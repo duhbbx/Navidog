@@ -1279,7 +1279,8 @@ enum class AlterKind {
   NoForceRowSecurity,
   AddIndex,
   DropIndex,
-  RenameIndex
+  RenameIndex,
+  SetIndexVisibility
 };
 enum class DropBehavior { Default, Cascade, Restrict, CascadeConstraints };
 enum class RowPolicyAction { Create, Alter, Rename, Drop };
@@ -1547,6 +1548,10 @@ struct IndexElement {
 };
 enum class TableIndexMethod { Default, Btree, Hash };
 enum class MySqlIndexKind { FullText, Spatial };
+struct MySqlIndexVisibility {
+  bool visible;
+  SourceRange origin;
+};
 template <class Name> struct BasicMySqlSpecialIndex {
   MySqlIndexKind kind;
   std::optional<Name> parser;
@@ -1558,6 +1563,7 @@ template <class Name> struct BasicTableIndex {
   TableIndexMethod method = TableIndexMethod::Default;
   bool unique = false;
   std::optional<BasicMySqlSpecialIndex<Name>> mysqlSpecialIndex;
+  std::optional<MySqlIndexVisibility> visibility;
   SourceRange origin;
 };
 template <class Name, class Qualified> struct BasicAlterAction {
@@ -1566,6 +1572,7 @@ template <class Name, class Qualified> struct BasicAlterAction {
   std::optional<BasicColumnSpec<Name, Qualified>> column;
   std::optional<BasicConstraint<Name, Qualified>> constraint;
   std::optional<BasicTableIndex<Name>> index;
+  std::optional<MySqlIndexVisibility> indexVisibility;
   std::optional<BasicTypeSpec<Qualified>> type;
   ExprId value = 0;
   bool defaultParenthesized = false;
@@ -1749,6 +1756,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<bool> postgresIndexNullsDistinct;
   bool postgresIndexConcurrently = false, postgresIndexOnly = false, postgresIndexDescendants = false;
   std::optional<BasicMySqlSpecialIndex<Name>> mysqlSpecialIndex;
+  std::optional<MySqlIndexVisibility> mysqlIndexVisibility;
   std::vector<BasicTableIndex<Name>> tableIndexes;
   std::vector<BasicTruncateTarget<Qualified>> truncateTargets;
   ExprId predicate = 0, commentValue = 0;

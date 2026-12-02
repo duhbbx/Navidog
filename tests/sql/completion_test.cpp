@@ -102,6 +102,16 @@ int main() {
       }
       check(!find(complete(Dialect::TiDB, "CREATE INDEX ix ON jobs ((AB|))", &catalog, "app"),
                   "ABS", CompletionKind::Function), "TiDB completion offered a function unavailable by default");
+      expect(complete(Dialect::MySQL, "ALTER TABLE jobs ALTER IN|", &catalog, "app"),
+             "INDEX", CompletionKind::Keyword);
+      expect(complete(Dialect::MariaDB, "ALTER TABLE jobs ALTER KEY ix_c|", &catalog, "app"),
+             "ix_contact", CompletionKind::Index);
+      expect(complete(Dialect::MariaDB, "ALTER TABLE jobs ALTER KEY ix_contact NOT IG|", &catalog, "app"),
+             "IGNORED", CompletionKind::Keyword);
+      expect(complete(Dialect::TiDB, "ALTER TABLE jobs ALTER INDEX ix_contact IN|", &catalog, "app"),
+             "INVISIBLE", CompletionKind::Keyword);
+      expect(complete(Dialect::MySQL, "CREATE INDEX ix ON jobs (contact) VIS|", &catalog, "app"),
+             "VISIBLE", CompletionKind::Keyword);
     }
     {
       const auto suggest = [&](Dialect dialect, std::string sql, LanguageOptions language = {}) {

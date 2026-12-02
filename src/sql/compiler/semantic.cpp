@@ -861,6 +861,10 @@ public:
     for (const auto &key : ddl.constraints)
       constraint(key);
     for (const auto &action : ddl.actions) {
+      if (action.indexVisibility && !action.indexVisibility->visible && action.name &&
+          asciiUpper(*action.name) == "PRIMARY")
+        c.report(DiagnosticCode::InvalidQueryShape, action.indexVisibility->origin,
+                 "the primary index cannot be excluded from optimization");
       scalar(action.value, action.kind == AlterKind::SetDefault ? "column defaults" : "");
       if (action.column)
         column(*action.column);

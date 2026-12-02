@@ -170,6 +170,7 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
     result.method = index.method;
     result.origin = index.origin;
     result.mysqlSpecialIndex = lowerSpecialIndex(index.mysqlSpecialIndex);
+    result.visibility = index.visibility;
     for (auto key : index.keys) {
       key.expression = id(key.expression);
       key.prefixLength = id(key.prefixLength);
@@ -192,6 +193,7 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
       action.type = type(*a.type);
     if (a.index)
       action.index = lowerTableIndex(*a.index);
+    action.indexVisibility = a.indexVisibility;
     action.value = id(a.value);
     action.defaultParenthesized = a.defaultParenthesized;
     action.nullable = a.nullable;
@@ -223,6 +225,7 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
   out.postgresIndexOnly = in.postgresIndexOnly;
   out.postgresIndexDescendants = in.postgresIndexDescendants;
   out.mysqlSpecialIndex = lowerSpecialIndex(in.mysqlSpecialIndex);
+  out.mysqlIndexVisibility = in.mysqlIndexVisibility;
   for (const auto &index : in.tableIndexes)
     out.tableIndexes.push_back(lowerTableIndex(index));
   for (const auto &opt : in.sequenceOptions)

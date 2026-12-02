@@ -572,6 +572,10 @@ class Layout {
         (dialect == Dialect::MySQL || dialect == Dialect::MariaDB) &&
         options.language.extension == SqlExtension::None &&
         (token.up == "MATCH" || token.up == "AGAINST" || token.up == "EXPANSION" || token.up == "BOOLEAN");
+    const bool mysqlIndexVisibilityKeyword =
+        featureStatus(dialect, options.language, SqlFeature::MySqlIndexVisibility) == FeatureStatus::Available &&
+        (dialect == Dialect::MariaDB ? token.up == "IGNORED" :
+         token.up == "VISIBLE" || token.up == "INVISIBLE");
     const bool oracleTypeKeyword = dialect == Dialect::Oracle &&
         (token.up == "TYPE" || token.up == "REF" || token.up == "CURSOR" || token.up == "ROWTYPE" ||
          token.up == "RECORD");
@@ -592,7 +596,7 @@ class Layout {
     if (style.keywordCase == KeywordCase::Preserve || !keywordAllowed(token) ||
         (!token.contextualKeyword && !arithmeticKeyword && !distributedKeyword && !hierarchyKeyword &&
          !identityOverrideKeyword && !postgresStatisticsKeyword && !h2Keyword &&
-         !oracleTypeKeyword && !mysqlFullTextKeyword && !cockroachIndexKeyword &&
+         !oracleTypeKeyword && !mysqlFullTextKeyword && !mysqlIndexVisibilityKeyword && !cockroachIndexKeyword &&
          !yugabyteLayoutKeyword && !sqlServerStatisticsKeyword && !windowNullKeyword && !keywords.count(token.up)))
       return token.raw;
     if (style.keywordCase == KeywordCase::Upper)

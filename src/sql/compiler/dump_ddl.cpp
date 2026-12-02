@@ -25,6 +25,14 @@ public:
     range(index.origin);
     out << '}';
   }
+  void mysqlIndexVisibility(const MySqlIndexVisibility &visibility) {
+    key("indexVisibility");
+    out << "{\"visible\":";
+    value(visibility.visible);
+    key("origin");
+    range(visibility.origin);
+    out << '}';
+  }
   template<class Name> void tableIndex(const BasicTableIndex<Name> &index) {
     out << "{\"name\":";
     if (index.name) value(*index.name);
@@ -34,6 +42,7 @@ public:
     key("method");
     out << int(index.method);
     if (index.mysqlSpecialIndex) mysqlSpecialIndex(*index.mysqlSpecialIndex);
+    if (index.visibility) mysqlIndexVisibility(*index.visibility);
     key("origin");
     range(index.origin);
     key("keys");
@@ -490,6 +499,7 @@ public:
         key("index");
         tableIndex(*a.index);
       }
+      if (a.indexVisibility) mysqlIndexVisibility(*a.indexVisibility);
       key("origin");
       range(a.origin);
       out << '}';
@@ -560,6 +570,7 @@ public:
       indexOptions(d.postgresIndexStorage);
     }
     if (d.mysqlSpecialIndex) mysqlSpecialIndex(*d.mysqlSpecialIndex);
+    if (d.mysqlIndexVisibility) mysqlIndexVisibility(*d.mysqlIndexVisibility);
     key("tableIndexes");
     out << '[';
     comma=false;

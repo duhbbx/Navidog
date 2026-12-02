@@ -48,6 +48,15 @@ class Printer {
     put(" WITH PARSER ");
     identifier(*index.parser);
   }
+  void mysqlIndexVisibility(const MySqlIndexVisibility &visibility) {
+    if (program.sourceDialect != dialect ||
+        !hasFeatureGrammar(program.sourceProfile(), SqlFeature::MySqlIndexVisibility))
+      fail("index visibility requires an explicit target optimizer policy");
+    if (dialect == Dialect::MariaDB)
+      put(visibility.visible ? " NOT IGNORED" : " IGNORED");
+    else
+      put(visibility.visible ? " VISIBLE" : " INVISIBLE");
+  }
   void indexExpression(const ModelStatement &q, const IndexElement &key, bool parenthesized = false) {
     if (key.mysqlExpressionKey) {
       if (program.sourceDialect != dialect ||
@@ -84,6 +93,7 @@ class Printer {
     if (definition.method!=TableIndexMethod::Default)
       put(definition.method==TableIndexMethod::Btree?" USING BTREE":" USING HASH");
     if (definition.mysqlSpecialIndex) mysqlIndexParser(*definition.mysqlSpecialIndex);
+    if (definition.visibility) mysqlIndexVisibility(*definition.visibility);
   }
   [[noreturn]] void
   fail(std::string message,
@@ -5569,6 +5579,7 @@ void Printer::ddl(const ModelStatement &q) {
         if (dialect != Dialect::OceanBase) fail("target cannot preserve OceanBase index scope");
         put(d.indexScope == IndexScope::Local ? " LOCAL" : " GLOBAL");
       }
+      if (d.mysqlIndexVisibility) mysqlIndexVisibility(*d.mysqlIndexVisibility);
       if (!d.includeColumns.empty()) {
         put(" INCLUDE (");
         separated(d.includeColumns, [&](const auto &n) { identifier(n); });
@@ -5666,13 +5677,15 @@ void Printer::ddl(const ModelStatement &q) {
         tableIndex(q, *a.index, a.ifNotExists);
         break;
       case AlterKind::DropIndex:
-      case AlterKind::RenameIndex: {
+      case AlterKind::RenameIndex:
+      case AlterKind::SetIndexVisibility: {
         if (program.sourceDialect != dialect || !hasFeatureGrammar(program.sourceProfile(), SqlFeature::MySqlAlterIndex))
           fail("index maintenance requires a native MySQL-family target");
         const bool rename = a.kind == AlterKind::RenameIndex;
+        const bool visibility = a.kind == AlterKind::SetIndexVisibility;
         if (!a.name || (rename && !a.newName))
           fail("index maintenance needs an index name", DiagnosticCode::InvalidQueryShape);
-        put(rename ? "RENAME INDEX " : "DROP INDEX ");
+        put(visibility ? "ALTER INDEX " : rename ? "RENAME INDEX " : "DROP INDEX ");
         if (a.ifExists) {
           if (!mysqlAlterIndexGuard(dialect, a.kind)) fail("target cannot preserve index IF EXISTS");
           put("IF EXISTS ");
@@ -5681,6 +5694,10 @@ void Printer::ddl(const ModelStatement &q) {
         if (rename) {
           put(" TO ");
           identifier(*a.newName);
+        }
+        if (visibility) {
+          if (!a.indexVisibility) fail("missing index visibility", DiagnosticCode::InvalidQueryShape);
+          mysqlIndexVisibility(*a.indexVisibility);
         }
         break;
       }

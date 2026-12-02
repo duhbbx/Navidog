@@ -244,6 +244,32 @@ IndexElement Parser::mysqlIndexKey(const DdlSyntax &owner, bool special, bool al
   if (!key.descending) eat("ASC");
   return key;
 }
+std::optional<MySqlIndexVisibility> Parser::mysqlIndexVisibility(bool required, bool suggest) {
+  const bool maria = context_.dialect == Dialect::MariaDB;
+  const auto status = featureStatus(context_.dialect, context_.options, SqlFeature::MySqlIndexVisibility);
+  if (suggest && status == FeatureStatus::Available && completionNameAhead())
+    nameCompletionProbe_->keywords = maria ? std::vector<std::string>{"IGNORED", "NOT IGNORED"}
+                                           : std::vector<std::string>{"VISIBLE", "INVISIBLE"};
+  const bool written = at("VISIBLE") || at("INVISIBLE") || at("IGNORED") ||
+      (at("NOT") && (required || at("IGNORED", 1)));
+  if (!written && !required) return {};
+  if (status != FeatureStatus::Available)
+    fail(maria ? "ignored indexes require MariaDB 10.6 or later" :
+                 "index visibility requires MySQL 8.0 or a supporting compatibility profile",
+         status == FeatureStatus::RequiresNewerVersion ? DiagnosticCode::UnsupportedVersion
+                                                       : DiagnosticCode::UnsupportedSyntax);
+  const auto start = current().range.begin;
+  bool visible;
+  if (maria) {
+    visible = eat("NOT");
+    if (visible && completionNameAhead()) nameCompletionProbe_->keywords = {"IGNORED"};
+    expect("IGNORED");
+  } else {
+    visible = eat("VISIBLE");
+    if (!visible) expect("INVISIBLE");
+  }
+  return MySqlIndexVisibility{visible, {start, previous().range.end}};
+}
 BasicTableIndex<NamePart> Parser::tableIndex(const DdlSyntax &owner, bool *ifNotExists) {
   syntaxNode();
   BasicTableIndex<NamePart> index;
@@ -293,6 +319,12 @@ BasicTableIndex<NamePart> Parser::tableIndex(const DdlSyntax &owner, bool *ifNot
   expect(")");
   if (eat("USING")) readMethod();
   if (index.mysqlSpecialIndex) mysqlSpecialIndexOptions(*index.mysqlSpecialIndex);
+  index.visibility = mysqlIndexVisibility(false, !index.mysqlSpecialIndex);
+  if (ifNotExists && context_.dialect == Dialect::OceanBase && index.visibility && !index.visibility->visible) {
+    context_.report(DiagnosticCode::UnsupportedSyntax, index.visibility->origin,
+                    "OceanBase ADD INDEX ignores INVISIBLE; set it with ALTER INDEX after creation");
+    throw ParseFailure{};
+  }
   index.origin.end=previous().range.end;
   return index;
 }
@@ -1395,6 +1427,11 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
       d.indexScope = eat("LOCAL") ? IndexScope::Local : IndexScope::Global;
       if (d.indexScope == IndexScope::Global) expect("GLOBAL");
     }
+    if (g.mysql) d.mysqlIndexVisibility = mysqlIndexVisibility(false, !d.mysqlSpecialIndex);
+    if (g.oceanbase && !d.mysqlIndexVisibility && d.indexScope == IndexScope::Unspecified && completionNameAhead()) {
+      auto &choices = nameCompletionProbe_->keywords;
+      choices.insert(choices.end(), {"LOCAL", "GLOBAL"});
+    }
     const bool cockroach = context_.options.extension == SqlExtension::CockroachDb;
     const auto storedColumnsAhead = [&] {
       return at("INCLUDE") || (cockroach && (at("STORING") || at("COVERING")));
@@ -1525,12 +1562,14 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
       take();
       action.kind = AlterKind::AddIndex;
       action.index = tableIndex(d, &action.ifNotExists);
-    } else if (indexAlter && (at("DROP") || at("RENAME")) &&
+    } else if (indexAlter && (at("DROP") || at("RENAME") || at("ALTER")) &&
                (at("INDEX", 1) || at("KEY", 1))) {
-      const bool rename = eat("RENAME");
-      if (!rename) expect("DROP");
+      const bool rename = at("RENAME"), visibility = at("ALTER");
       take();
-      action.kind = rename ? AlterKind::RenameIndex : AlterKind::DropIndex;
+      if (visibility && !maria) expect("INDEX");
+      else take();
+      action.kind = visibility ? AlterKind::SetIndexVisibility :
+                    rename ? AlterKind::RenameIndex : AlterKind::DropIndex;
       const bool guard = mysqlAlterIndexGuard(context_.dialect, action.kind);
       if (at("IF")) {
         if (!guard) fail("index IF EXISTS is unavailable for this ALTER TABLE action",
@@ -1551,6 +1590,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
         expect("TO");
         action.newName = namePart();
       }
+      if (visibility) action.indexVisibility = mysqlIndexVisibility(true);
     } else if (eat("ADD")) {
       const bool columnKeyword = eat("COLUMN");
       if (eat("IF")) {

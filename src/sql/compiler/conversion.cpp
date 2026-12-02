@@ -1814,10 +1814,27 @@ bool lowerTarget(ModelProgram &model, Dialect target,
                               "functional index keys require MySQL 8.0.13 or later"});
         }
       };
+      const auto checkVisibility = [&](const std::optional<MySqlIndexVisibility> &visibility) {
+        if (!visibility) return;
+        if (source != target)
+          issue(errors, visibility->origin, "index visibility requires an explicit target optimizer policy");
+        else if (featureStatus(target, targetLanguage, SqlFeature::MySqlIndexVisibility) != FeatureStatus::Available)
+          errors.push_back({DiagnosticCode::UnsupportedVersion, visibility->origin,
+                            "target version lacks this index visibility option"});
+      };
+      checkVisibility(d.mysqlIndexVisibility);
       checkExpressionKeys(d.keys);
-      for (const auto &index : d.tableIndexes) checkExpressionKeys(index.keys);
-      for (const auto &action : d.actions)
-        if (action.index) checkExpressionKeys(action.index->keys);
+      for (const auto &index : d.tableIndexes) {
+        checkExpressionKeys(index.keys);
+        checkVisibility(index.visibility);
+      }
+      for (const auto &action : d.actions) {
+        checkVisibility(action.indexVisibility);
+        if (action.index) {
+          checkExpressionKeys(action.index->keys);
+          checkVisibility(action.index->visibility);
+        }
+      }
       if (!d.mysqlAlterDirectives.empty()) {
         if (source != target)
           issue(errors, d.mysqlAlterDirectives.front().origin,

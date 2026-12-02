@@ -237,7 +237,7 @@ struct ScriptContext::Impl {
     } else {
       std::map<std::string, unsigned> uses;
       for (const auto &action : ddl.actions) {
-        if (!mysqlIndexAlteration(action.kind)) continue;
+        if (!mysqlIndexAlteration(action.kind) || action.kind == AlterKind::SetIndexVisibility) continue;
         if (action.name) ++uses[fold(*action.name)];
         if (action.newName) ++uses[fold(*action.newName)];
         if (action.index && action.index->name) ++uses[fold(*action.index->name)];

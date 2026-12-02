@@ -1782,6 +1782,52 @@ void mysqlFunctionalIndexKeys() {
     return diagnostic.code == DiagnosticCode::UnsupportedVersion;
   }));
 }
+void mysqlIndexVisibility() {
+  for (const auto dialect : {Dialect::MySQL, Dialect::MariaDB, Dialect::TiDB, Dialect::OceanBase}) {
+    const bool maria = dialect == Dialect::MariaDB;
+    const std::string off = maria ? "ignored" : "invisible", on = maria ? "not ignored" : "visible";
+    const std::string change = "alter table jobs alter index ix_value " + off + ";";
+    const auto parsed = compile(dialect, change);
+    success(*parsed);
+    const auto &action = parsed->model.front().ddl->actions.front();
+    CHECK(action.kind == AlterKind::SetIndexVisibility && action.indexVisibility && !action.indexVisibility->visible);
+    CHECK(parsed->source.slice(action.indexVisibility->origin) == off);
+    CHECK(dumpAST(*parsed).find("\"indexVisibility\":{\"visible\":false") != std::string::npos);
+    CHECK(dumpModel(*parsed).find("\"indexVisibility\":{\"visible\":false") != std::string::npos);
+    const auto inlineDdl = "create table jobs (id int primary key, value int, key ix_value (value) " + off + ");";
+    const auto standalone = "create index ix_value on jobs (value) " + on + ";";
+    for (const auto &sql : {change, inlineDdl, standalone}) {
+      const auto once = formatSql(dialect, sql);
+      CHECK(once.ok() && once.syntaxSupported && formatSql(dialect, once.sql).sql == once.sql);
+      const auto spelling = sql == standalone ? (maria ? "NOT IGNORED" : "VISIBLE")
+                                              : (maria ? "IGNORED" : "INVISIBLE");
+      CHECK(once.sql.find(spelling) != std::string::npos);
+      success(*compile(dialect, once.sql));
+      CHECK(convertSql(dialect, dialect, sql).ok());
+      CHECK(!convertSql(dialect, Dialect::PostgreSQL, sql).ok());
+    }
+    const auto add = compile(dialect, "alter table jobs add index ix_value (value) " + off + ";");
+    if (dialect == Dialect::OceanBase)
+      CHECK(has(*add, DiagnosticCode::UnsupportedSyntax));
+    else success(*add);
+    CHECK(has(*compile(dialect, "alter table jobs alter index `PRIMARY` " + off + ";"),
+              DiagnosticCode::InvalidQueryShape));
+    success(*compile(dialect, "alter table jobs alter index ix_value " + on + ";"));
+  }
+  success(*compile(Dialect::MariaDB, "ALTER TABLE jobs ALTER KEY IF EXISTS ix NOT IGNORED;"));
+  CHECK(!compile(Dialect::MySQL, "ALTER TABLE jobs ALTER KEY ix INVISIBLE")->ok());
+  CHECK(!compile(Dialect::TiDB, "ALTER TABLE jobs ALTER INDEX IF EXISTS ix INVISIBLE")->ok());
+  LanguageOptions my5, maria10;
+  my5.mySqlVersion = MySqlVersion{5, 7, 44};
+  maria10.mariaDbVersion = std::pair{10, 5};
+  CHECK(has(*compile(Dialect::MySQL, "CREATE INDEX ix ON jobs (id) INVISIBLE", my5),
+            DiagnosticCode::UnsupportedVersion));
+  CHECK(has(*compile(Dialect::MariaDB, "ALTER TABLE jobs ALTER INDEX ix IGNORED", maria10),
+            DiagnosticCode::UnsupportedVersion));
+  ConversionOptions legacy;
+  legacy.targetLanguage = my5;
+  CHECK(!convertSql(Dialect::MySQL, Dialect::MySQL, "CREATE INDEX ix ON jobs (id) INVISIBLE", legacy).ok());
+}
 void mysqlOnlineAlterDirectives() {
   constexpr auto mysql = Dialect::MySQL, maria = Dialect::MariaDB;
   const std::string sql = "alter table jobs algorithm inplace, add column priority int, lock=none;";
@@ -6081,6 +6127,7 @@ int main() {
       {"MySQL-family index changes preserve keys, guards, and each engine's input shape", mysqlFamilyAlterIndexes},
       {"MySQL-family script indexes follow scoped DDL and preserve guarded definitions", mysqlIndexScriptContext},
       {"MySQL-family functional index keys preserve syntax, binding, and native conversion", mysqlFunctionalIndexKeys},
+      {"MySQL-family index visibility carries native spelling and version policy", mysqlIndexVisibility},
       {"MySQL and MariaDB MATCH AGAINST preserves native search modes and validates known columns", mySqlFullTextSearches},
       {"TiDB historical reads keep their own timestamp and catalog context", tiDbHistoricalQueries},
       {"TiDB EXPLAIN retains format, execution and connection semantics", tiDbExplainQueries},

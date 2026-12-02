@@ -11,6 +11,7 @@ enum class SqlFeature {
   MySqlOnlineDdl,
   MySqlAlterIndex,
   MySqlExpressionIndex,
+  MySqlIndexVisibility,
   BoundedRecursiveUnion,
   PostgresJsonOperators,
   PostgresJsonPathOperators,
@@ -37,7 +38,8 @@ FeatureStatus featureStatus(Dialect dialect, const LanguageOptions &options, Sql
 bool oracleExistenceGuardObject(ObjectKind);
 bool mysqlAlterIndexGuard(Dialect, AlterKind, bool unique = false);
 constexpr bool mysqlIndexAlteration(AlterKind kind) {
-  return kind == AlterKind::AddIndex || kind == AlterKind::DropIndex || kind == AlterKind::RenameIndex;
+  return kind == AlterKind::AddIndex || kind == AlterKind::DropIndex || kind == AlterKind::RenameIndex ||
+         kind == AlterKind::SetIndexVisibility;
 }
 bool windowSupportsNullTreatment(Dialect, std::string_view nativeName);
 bool windowSupportsIgnoringNulls(Dialect);

@@ -3666,6 +3666,12 @@ class Completer {
     const bool drop=word(action,"DROP"), alter=word(action,"ALTER"), rename=word(action,"RENAME");
     const bool modify=word(action,"MODIFY"), change=word(action,"CHANGE");
     const bool addColumn=word(action,"ADD");
+    if (alter && action + 1 == before.size() && qualifier.empty() && !quotedPrefix &&
+        featureStatus(dialect, options.language, SqlFeature::MySqlIndexVisibility) == FeatureStatus::Available) {
+      add("INDEX", "INDEX ", "index visibility", CompletionKind::Keyword, 150);
+      if (dialect == Dialect::MariaDB)
+        add("KEY", "KEY ", "ignore index", CompletionKind::Keyword, 145);
+    }
     if ((addColumn || drop || rename) && action + 1 == before.size() && qualifier.empty() &&
         !quotedPrefix && hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::MySqlAlterIndex)) {
       add("INDEX", "INDEX ", "table index", CompletionKind::Keyword, 150);
