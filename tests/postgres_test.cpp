@@ -8038,6 +8038,60 @@ private slots:
           QVERIFY(findRule(plan)==plan.rules.end());
       }
     } catch(const std::exception &e){QFAIL(e.what());}}
+    void boundedNumericBranchAggregatesKeepNativeScale() {
+      try {
+        using namespace navidog;
+        using namespace navidog::sql::compiler;
+        namespace opt = navidog::sql::optimizer;
+        auto db = connectDatabase(profile_);
+        const auto token = cancellation();
+        const auto run = [&](const std::string &sql) {
+          auto result = db->execute(QString::fromStdString(sql), {}, token);
+          if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+          return result;
+        };
+        run("CREATE TABLE public.owned_exact_west(id int,amount numeric(38,7),unused int)");
+        run("CREATE TABLE public.owned_exact_east(id int,amount numeric(38,7),unused int)");
+        run("INSERT INTO public.owned_exact_west VALUES "
+            "(1,9999999999999999999999999999999.9999999,3),"
+            "(1,9999999999999999999999999999999.9999999,4),"
+            "(2,'NaN',7),(3,NULL,6),(NULL,0.0000001,8)");
+        run("INSERT INTO public.owned_exact_east VALUES "
+            "(1,-9999999999999999999999999999999.9999999,1),"
+            "(2,0.0000001,2),(3,NULL,3),(NULL,0.0000002,4)");
+        const auto snapshot = std::make_shared<const MetadataSnapshot>(
+            collectMetadata(*db, profile_, "public", token));
+        MetadataCatalog catalog(snapshot);
+        const NameResolutionContext names{profile_.database.toStdString(), "public", Dialect::PostgreSQL};
+        const std::string source = "SELECT id,SUM(amount) AS total,AVG(amount) AS average,COUNT(amount) AS n "
+            "FROM (SELECT id,amount,unused FROM public.owned_exact_west UNION ALL "
+            "SELECT id,amount,unused FROM public.owned_exact_east) u GROUP BY id ORDER BY id NULLS FIRST";
+        const auto query = compile(Dialect::PostgreSQL, source, {}, &catalog, names);
+        QVERIFY2(query->ok(), query->diagnostics.empty() ? "invalid fixture" : query->diagnostics.front().message.c_str());
+        opt::PlannerOptions options;
+        options.heuristic.rules = {opt::HepRule::AggregateUnionTranspose};
+        const auto plan = opt::optimize(query->model, nullptr, options);
+        QVERIFY(plan.ok());
+        QVERIFY(std::any_of(plan.rules.cbegin(), plan.rules.cend(), [](const auto &event) {
+          return event.rule == "HepAggregateUnionTranspose";
+        }));
+        const auto emitted = opt::generatePlanSql(plan.logical, plan.heuristicRoot);
+        QVERIFY2(emitted.ok(), emitted.diagnostics.empty() ? "missing SQL" : emitted.diagnostics.front().message.c_str());
+        auto replacement = emitted.sql;
+        if (!replacement.empty() && replacement.back() == ';') replacement.pop_back();
+        const auto rowSignatures = [&](const std::string &sql) {
+          return run("SELECT id,total::text,average::text,n,scale(total),scale(average),"
+              "pg_typeof(total)::text,pg_typeof(average)::text FROM (" + sql + ") q ORDER BY id NULLS FIRST");
+        };
+        const auto original = rowSignatures(source);
+        const auto alternative = rowSignatures(replacement);
+        QCOMPARE(alternative.rows, original.rows);
+        QCOMPARE(alternative.columns, original.columns);
+        QCOMPARE(alternative.columnTypes, original.columnTypes);
+      } catch (const std::exception &error) {
+        QFAIL(error.what());
+      }
+    }
     void nestedExtremumAggregatesMergeAcrossIntegerRollupsInOwnedPostgres(){try {
       using namespace navidog;
       using namespace navidog::sql::compiler;

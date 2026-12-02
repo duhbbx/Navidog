@@ -266,6 +266,9 @@ void branchUnionExtrema() {
   constexpr auto pg = sc::Dialect::PostgreSQL;
   const auto integer = std::make_shared<const sc::SqlType>(*sc::catalogTypeFromText(pg, "integer"));
   const auto bigint = std::make_shared<const sc::SqlType>(*sc::catalogTypeFromText(pg, "bigint"));
+  const auto numeric = std::make_shared<const sc::SqlType>(*sc::catalogTypeFromText(pg, "numeric(24,7)"));
+  const auto mismatched = std::make_shared<const sc::SqlType>(*sc::catalogTypeFromText(pg, "numeric(24,6)"));
+  const auto unbounded = std::make_shared<const sc::SqlType>(*sc::catalogTypeFromText(pg, "numeric"));
   const sc::NameResolutionContext names{"fixture", "public", pg};
   sc::MemoryCatalog catalog;
   for (int i = 1; i <= 10; ++i) {
@@ -276,6 +279,8 @@ void branchUnionExtrema() {
     table.columns = {{"g", sc::ValueType::Integer, integer}, {"a", sc::ValueType::Integer, integer},
                      {"b", sc::ValueType::Integer, i == 10 ? bigint : integer},
                      {"unused", sc::ValueType::Integer, integer}, {"amount", sc::ValueType::Integer, bigint}};
+    table.columns.push_back({"price", sc::ValueType::Decimal, i == 10 ? mismatched : numeric});
+    table.columns.push_back({"free_amount", sc::ValueType::Decimal, unbounded});
     table.rowSecurityDisabledKnown = table.noDescendantsKnown = true;
     catalog.tables.push_back(std::move(table));
   }
@@ -368,6 +373,26 @@ void branchUnionExtrema() {
         "AVG rewrite must use PostgreSQL exact numeric division");
   check(!fired(optimize("SELECT AVG(a) FROM (" + unionBody + ") u")),
         "unproved fixed-width average was decomposed");
+  const std::string typedRows = "SELECT g, price, unused FROM branch_1 UNION ALL "
+                               "SELECT g, price, unused FROM branch_2 UNION ALL "
+                               "SELECT g, price, unused FROM branch_3";
+  const auto decimals = optimize("SELECT g, SUM(price) AS total, AVG(price) AS mean, COUNT(price) AS n "
+                                 "FROM (" + typedRows + ") u GROUP BY g ORDER BY g");
+  check(fired(decimals), "bounded decimal SUM/AVG did not preaggregate");
+  const auto decimalSql = opt::generatePlanSql(decimals.logical, decimals.heuristicRoot);
+  check(decimalSql.ok(), decimalSql.diagnostics.empty() ? "decimal rollup SQL missing" :
+                                                           decimalSql.diagnostics.front().message);
+  check(decimalSql.sql.find("pg_catalog.numeric_div(") != std::string::npos &&
+        decimalSql.sql.find("\"unused\"") == std::string::npos &&
+        sc::compile(pg, decimalSql.sql, {}, &catalog, names)->ok(), "bounded decimal rollup lost its native types");
+  const auto different = "SELECT price FROM branch_1 UNION ALL SELECT price FROM branch_10";
+  check(!fired(optimize("SELECT SUM(price) FROM (" + std::string(different) + ") u")),
+        "incompatible numeric typmods crossed a UNION ALL aggregate boundary");
+  const auto freeRows = "SELECT free_amount FROM branch_1 UNION ALL SELECT free_amount FROM branch_2";
+  check(!fired(optimize("SELECT AVG(free_amount) FROM (" + std::string(freeRows) + ") u")),
+        "unconstrained numeric input preaggregated without an overflow proof");
+  check(!fired(optimize("SELECT AVG(DISTINCT price) FROM (" + typedRows + ") u")),
+        "bounded numeric DISTINCT was split across branch duplicates");
   check(!fired(optimize("SELECT MIN(a) AS lo FROM (" + arm(1) + " UNION ALL " + arm(2) +
                         ") u ORDER BY MAX(b)")),
         "UNION column pruning removed an unprojected sort aggregate");

@@ -226,8 +226,9 @@ class PlanRenderer {
         const auto &type = plan.program.types.get(argument.sqlType);
         const bool exactSum = name == "SUM" && type.family == TypeFamily::Decimal &&
             !type.arrayDimensions && !type.sqliteAffinity && type.opaqueName.empty() && type.flavor.empty();
-        if (!signedIntegerBits(type) && !exactSum)
-          fail(argument.origin,"relational SQL aggregate argument needs a verified integer or supported exact SUM type");
+        const bool boundedDecimal = (name == "AVG" || name == "COUNT") && boundedPostgresNumeric(type);
+        if (!signedIntegerBits(type) && !exactSum && !boundedDecimal)
+          fail(argument.origin,"relational SQL aggregate argument needs a verified integer or supported exact numeric type");
         break;
       }
       case ExprKind::AggregateFilter:
@@ -1024,7 +1025,7 @@ class PlanRenderer {
     const auto native = builtinOperator(Dialect::PostgreSQL, call.name, call.nameQuoted, 1);
     const auto &value = modelExpression(plan, {ref.query, call.operands.front()});
     const auto &type = plan.program.types.get(value.sqlType);
-    return native && native->name == "SUM" && signedIntegerBits(type) == 64 &&
+    return native && native->name == "SUM" && (signedIntegerBits(type) == 64 || boundedPostgresNumeric(type)) &&
         plan.program.types.get(call.sqlType) == resolveAggregateType(Dialect::PostgreSQL, "SUM", type).type;
   }
   void setOperation(const RelNode &n,const ModelStatement &query,const Demand &needed,

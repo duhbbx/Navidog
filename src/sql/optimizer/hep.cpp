@@ -2724,7 +2724,7 @@ class HepPlanner {
     }
     return &input;
   }
-  std::optional<std::vector<RelId>> verifiedIntegerUnionLeaves(const RelNode &root) {
+  std::optional<std::vector<RelId>> verifiedAggregateUnionLeaves(const RelNode &root) {
     constexpr std::size_t maxArms = 8;
     if (root.inputs.size() > maxArms) return {};
     const auto width = root.outputs.size();
@@ -2732,8 +2732,8 @@ class HepPlanner {
     pending.reserve(maxArms);
     leaves.reserve(maxArms);
     pending.insert(pending.end(), root.inputs.rbegin(), root.inputs.rend());
-    std::vector<int> widths(width);
-    c.charge((2 * maxArms * sizeof(RelId)) + (width * sizeof(int)));
+    std::vector<compiler::TypeId> types(width);
+    c.charge((2 * maxArms * sizeof(RelId)) + (width * sizeof(compiler::TypeId)));
     while (!pending.empty()) {
       c.stop();
       const auto id = pending.back();
@@ -2752,13 +2752,22 @@ class HepPlanner {
       }
       if (query.projections.size() != width ||
           (arm.kind != RelKind::Scan &&
-           (arm.kind != RelKind::Project || arm.inputs.size() != 1 ||
+           (arm.kind != RelKind::Project || arm.inputs.size() != 1 || arm.keys.size() != width ||
             plan.nodes.at(arm.inputs.front()).kind != RelKind::Scan))) return {};
       for (std::size_t i = 0; i < width; ++i) {
         const ExpressionRef field{query.id, query.projections[i].expression};
-        const auto bits = signedIntegerBits(plan.program.types.get(modelExpression(plan, field).sqlType));
-        if (!bits || !boundScalarColumn(plan, field) || (!leaves.empty() && widths[i] != *bits)) return {};
-        widths[i] = *bits;
+        if (arm.kind == RelKind::Project &&
+            (arm.keys[i].query != field.query || arm.keys[i].expression != field.expression)) return {};
+        const auto id = modelExpression(plan, field).sqlType;
+        const auto &type = plan.program.types.get(id);
+        const auto bits = signedIntegerBits(type);
+        const auto decimal = boundedPostgresNumeric(type);
+        if ((!bits && !decimal) || !boundScalarColumn(plan, field)) return {};
+        if (!leaves.empty()) {
+          const auto &expected = plan.program.types.get(types[i]);
+          if (bits != signedIntegerBits(expected) || decimal != boundedPostgresNumeric(expected)) return {};
+        }
+        types[i] = id;
       }
       leaves.push_back(id);
     }
@@ -2972,7 +2981,7 @@ class HepPlanner {
     const auto *operand = directSetInput(wrapper.inputs.front(), unionQuery.id);
     if (!operand || !isUnionAll(*operand) || operand->query != unionQuery.id || operand->inputs.size() < 2 ||
         operand->outputs.size() != wrapper.outputs.size()) return id;
-    const auto leaves = verifiedIntegerUnionLeaves(*operand);
+    const auto leaves = verifiedAggregateUnionLeaves(*operand);
     if (!leaves) return id;
     auto united = *operand;
 
@@ -2986,7 +2995,7 @@ class HepPlanner {
       return signedIntegerBits(plan.program.types.get(modelExpression(plan, ref).sqlType));
     };
     const auto position = [&](ExpressionRef ref) -> std::optional<std::size_t> {
-      if (ref.query != query.id || !integer(ref)) return {};
+      if (ref.query != query.id) return {};
       const auto column = boundScalarColumn(plan, ref);
       if (!column || column->table != *wrapper.table) return {};
       const auto index = modelExpression(plan, ref).binding->column;
@@ -2996,7 +3005,7 @@ class HepPlanner {
     for (const auto key : finalAggregate.keys) {
       c.stop();
       const auto index = position(key);
-      if (!index || grouping[*index]) return id;
+      if (!index || !integer(key) || grouping[*index]) return id;
       grouping[*index] = true;
       partialKeys.push_back(key);
       partialOutputs.push_back(wrapper.outputs[*index]);
@@ -3033,15 +3042,18 @@ class HepPlanner {
       const bool countRows = operation == AggregateState::Count && operand.kind == ExprKind::Star && operand.name.empty();
       const auto index = countRows ? std::optional<std::size_t>{width} : position(argument);
       if (!index) return id;
+      const auto &argumentType = plan.program.types.get(operand.sqlType);
+      const auto decimal = boundedPostgresNumeric(argumentType);
       if (operation == AggregateState::Sum) {
-        // SUM(bigint) has an exact numeric accumulator. Smaller integer
-        // SUMs can overflow bigint at a different point after reassociation.
-        if (integer(argument) != 64 || plan.program.types.get(call.sqlType) !=
-            resolveAggregateType(Dialect::PostgreSQL, name, plan.program.types.get(operand.sqlType)).type)
+        // A bigint or a numeric typmod bounds each finite input well below
+        // the native numeric result limit, even after a bigint row count.
+        // Smaller integer SUMs can overflow bigint after reassociation.
+        if ((integer(argument) != 64 && !decimal) || plan.program.types.get(call.sqlType) !=
+            resolveAggregateType(Dialect::PostgreSQL, name, argumentType).type)
           return id;
-      } else if (integer(ref) != (operation == AggregateState::Count ? std::optional<int>{64} : integer(argument))) {
-        return id;
-      }
+      } else if (operation == AggregateState::Count) {
+        if (integer(ref) != 64 || (!countRows && !integer(argument) && !decimal)) return id;
+      } else if (!integer(argument) || integer(ref) != integer(argument)) return id;
       AggregateOutput output{useState(*index, operation, ref, average), std::nullopt};
       if (average) output.divisor = useState(*index, AggregateState::Count, ref, true);
       finalStates[i] = output;

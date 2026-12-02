@@ -196,6 +196,14 @@ std::optional<int> signedIntegerBits(const compiler::SqlType &type) {
     return type.bits;
   return {};
 }
+std::optional<std::pair<int, int>> boundedPostgresNumeric(const compiler::SqlType &type) {
+  if (type.family == compiler::TypeFamily::Decimal && type.precision && type.scale &&
+      *type.precision >= 1 && *type.precision <= 1000 && *type.scale >= -1000 && *type.scale <= 1000 &&
+      !type.arrayDimensions && !type.sqliteAffinity && type.opaqueName.empty() && type.flavor.empty() &&
+      type.unsignedInteger != true)
+    return std::pair{*type.precision, *type.scale};
+  return {};
+}
 namespace {
 constexpr std::string_view arrayWhitespace=" \t\n\r\f\v";
 void skipArrayWhitespace(std::string_view &text) {
