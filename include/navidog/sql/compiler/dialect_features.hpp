@@ -23,6 +23,7 @@ enum class SqlFeature {
   WindowNullTreatment,
   WindowValuePosition,
   OracleExistenceGuard,
+  OracleGroupingAliases,
   SqlServerNamedWindows,
   SqlServerDistinctComparison,
   SqlServerJsonConstructor,

@@ -2049,6 +2049,13 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand) {
       requireScalar(s.where);
     }
     hierarchyClause(s);
+    const auto havingClause = [&] {
+      if (!eat("HAVING")) return;
+      if (s.having) fail("duplicate HAVING clause");
+      s.having = expression();
+      requireScalar(s.having);
+    };
+    if (context_.dialect == Dialect::Oracle) havingClause();
     if (eat("GROUP")) {
       expect("BY");
       s.groupByAll = (extension == SqlExtension::DuckDb ||
@@ -2064,10 +2071,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand) {
       if (!s.groupByAll) groupingClause(s);
       else if (at(",")) fail("GROUP BY ALL cannot be mixed with explicit grouping keys");
     }
-    if (eat("HAVING")) {
-      s.having = expression();
-      requireScalar(s.having);
-    }
+    havingClause();
     windowClause(s);
     if (hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::Qualify) && eat("QUALIFY")) {
       s.qualify = extension == SqlExtension::StarRocks ? starRocksQualify(s) : expression();

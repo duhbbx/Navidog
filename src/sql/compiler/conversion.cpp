@@ -832,6 +832,10 @@ bool lowerTarget(ModelProgram &model, Dialect target,
   targetLanguage.extension = SqlExtension::None;
   const bool explicitGrouping =
       featureStatus(target, targetLanguage, SqlFeature::PostgresGroupingQuantifier) == FeatureStatus::Available;
+  const bool inlineOracleAliases =
+      featureStatus(source, options.language, SqlFeature::OracleGroupingAliases) == FeatureStatus::Available &&
+      (source != target ||
+       featureStatus(target, targetLanguage, SqlFeature::OracleGroupingAliases) != FeatureStatus::Available);
   const bool legacySqlServer = target == Dialect::SQLServer &&
       featureStatus(target, targetLanguage, SqlFeature::SqlServerDistinctComparison) == FeatureStatus::RequiresNewerVersion;
   const auto mappedName=[&](auto &name,SourceRange origin) {
@@ -1905,7 +1909,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
               "target SQL boolean representation needs context-aware mapping");
     }
     q.expressions.insert(q.expressions.end(),std::make_move_iterator(appended.begin()),std::make_move_iterator(appended.end()));
-    if (!family) {
+    if (!family || inlineOracleAliases) {
       auto aliases = [&](ExprId root, bool inspectNested) {
         std::vector<ExprId> work;
         if (root)
@@ -1918,13 +1922,18 @@ bool lowerTarget(ModelProgram &model, Dialect target,
             continue;
           auto &e = q.expressions[id];
           if (e.outputColumn && *e.outputColumn < q.projections.size()) {
-            const auto ref = q.projections[*e.outputColumn].expression;
+            const auto index = *e.outputColumn;
+            const auto ref = q.projections[index].expression;
             if (ref == id) {
               issue(errors, e.origin, "cyclic output alias reference");
               continue;
             }
             const auto origin = e.origin;
-            e = q.expressions.at(ref);
+            const auto &replacement = q.expressions.at(ref);
+            change(Change::GroupingAlias, origin, e.name.empty() ? e.value : joinNames(e.name),
+                   replacement.kind == ExprKind::Name ? joinNames(replacement.name) :
+                                                        "SELECT expression " + std::to_string(index + 1));
+            e = replacement;
             e.origin = origin;
           } else if (e.kind == ExprKind::Name && !e.binding && !e.localSymbol &&
                      e.name.size() == 1 &&
@@ -1945,7 +1954,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
                                     target == Dialect::SQLite;
       const bool targetHavingAlias =
           mysqlFamily(target) || target == Dialect::SQLite;
-      if (!targetGroupAlias)
+      if (!targetGroupAlias || inlineOracleAliases)
         for (auto id : q.groupBy) {
           const auto &e = q.expressions[id];
           if ((mysqlFamily(source) || source == Dialect::PostgreSQL ||
@@ -1956,7 +1965,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
                   "before conversion");
           aliases(id, true);
         }
-      if (!targetHavingAlias)
+      if (!targetHavingAlias || inlineOracleAliases)
         aliases(q.having, true);
     }
     preserveNullOrdering(q.orderBy, q.origin);

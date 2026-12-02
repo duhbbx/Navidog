@@ -4813,6 +4813,31 @@ int main() {
       expect(complete(ti, "SET TRANSACTION READ ONLY AS OF TIMESTAMP N|", &catalog), "NOW", CompletionKind::Function);
     }
     {
+      constexpr auto ora = Dialect::Oracle;
+      CompletionOptions modern;
+      modern.language.oracleMajor = 23;
+      MemoryCatalog catalog;
+      catalog.tables.push_back({"APP", "PUBLIC", "SALES", {{"X", ValueType::Integer}, {"Y", ValueType::Integer}}});
+      const NameResolutionContext names{"APP", "PUBLIC", ora};
+      const auto at = [&](std::string sql, const CompletionOptions &language) {
+        lastCompletionInput = sql;
+        const auto cursor = sql.find('|');
+        sql.erase(cursor, 1);
+        return completeSql(ora, sql, cursor, &catalog, names, language);
+      };
+      const std::string group = "SELECT x + 1 AS BUCKET, COUNT(*) AS FOUND FROM sales GROUP BY BU|";
+      expect(at(group, modern), "BUCKET", CompletionKind::Column);
+      expect(at("SELECT x + 1 AS BUCKET, COUNT(*) AS FOUND FROM sales GROUP BY ROLLUP(BU|)", modern),
+             "BUCKET", CompletionKind::Column);
+      expect(at("SELECT x AS BUCKET, COUNT(*) AS FOUND FROM sales GROUP BY BUCKET HAVING COALESCE(FO|,0)>1", modern),
+             "FOUND", CompletionKind::Column);
+      check(!find(at("SELECT x AS BUCKET, COUNT(*) AS FOUND FROM sales GROUP BY FO|", modern), "FOUND", CompletionKind::Column),
+            "Oracle recommended an aggregate alias as a grouping key");
+      auto legacy = modern;
+      legacy.language.oracleMajor = 19;
+      check(!find(at(group, legacy), "BUCKET", CompletionKind::Column), "Oracle 19c offered a 23ai grouping alias");
+    }
+    {
       CompletionOptions duck;
       duck.language.extension = SqlExtension::DuckDb;
       auto catalog = fixture();

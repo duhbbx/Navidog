@@ -1595,6 +1595,67 @@ void tiDbIndexAdvisorCommands() {
   const auto innerError = checkSqlScript(ti, "RECOMMEND INDEX RUN FOR 'SELECT FROM items';", language);
   CHECK(innerError.ok() && !innerError.runtimeDiagnostics.empty());
 }
+void oracleGroupingAliases() {
+  constexpr auto ora = Dialect::Oracle;
+  LanguageOptions current;
+  current.oracleMajor = 23;
+  current.oracleReleaseUpdate = 26;
+  auto old = current;
+  old.oracleMajor = 19;
+  old.oracleReleaseUpdate = 28;
+  MemoryCatalog catalog;
+  const NameResolutionContext names{"APP", "PUBLIC", ora};
+  catalog.tables.push_back({"APP", "PUBLIC", "SALES", {{"X", ValueType::Integer}, {"Y", ValueType::Integer}}});
+  const std::string sql = "SELECT x + 1 AS bucket, COUNT(*) AS found FROM sales "
+                          "GROUP BY bucket HAVING COALESCE(found, 0) > 1 ORDER BY bucket;";
+  const auto compileWith = [&](std::string query, const LanguageOptions &language) {
+    return compile(ora, std::move(query), language, &catalog, names);
+  };
+  const auto parsed = compileWith(sql, current);
+  success(*parsed);
+  const auto &query = parsed->model.front();
+  CHECK(query.expressions.at(query.groupBy.front()).outputColumn == 0);
+  CHECK(std::any_of(query.expressions.begin(), query.expressions.end(), [](const auto &entry) {
+    return entry.name == std::vector<std::string>{"FOUND"} && entry.outputColumn == 1;
+  }));
+  CHECK(has(*compileWith(sql, old), DiagnosticCode::UnknownColumn));
+
+  FormatOptions formatting;
+  formatting.language = current;
+  const auto formatted = formatSql(ora, sql, {}, formatting);
+  CHECK(formatted.ok() && formatted.syntaxSupported);
+  success(*compileWith(formatted.sql, current));
+  CHECK(formatSql(ora, formatted.sql, {}, formatting).sql == formatted.sql);
+  ConversionOptions convert;
+  convert.catalog = &catalog;
+  convert.names = names;
+  convert.language = current;
+  convert.targetLanguage = old;
+  const auto legacy = convertSql(ora, ora, sql, convert);
+  CHECK(legacy.ok());
+  CHECK(std::count_if(legacy.changes.begin(), legacy.changes.end(), [](const auto &entry) {
+    return entry.kind == ConversionChangeKind::GroupingAlias;
+  }) == 2);
+  success(*compileWith(legacy.sql, old));
+  convert.targetLanguage.reset();
+  CHECK(convertSql(ora, Dialect::PostgreSQL, sql, convert).ok());
+
+  for (const auto *valid : {
+      "SELECT x+1 AS k, y+2 AS r, COUNT(*) AS n FROM sales GROUP BY GROUPING SETS ((k), (r)) HAVING n>0",
+      "SELECT x+1 AS \"mixedCase\", COUNT(*) AS \"Found\" FROM sales GROUP BY \"mixedCase\" HAVING \"Found\">1",
+      "SELECT x+1 AS k, COUNT(*) AS n FROM sales HAVING n>1 GROUP BY k ORDER BY k",
+      "SELECT x AS k, COUNT(*) AS x FROM sales GROUP BY k HAVING x=2"})
+    success(*compileWith(valid, current));
+  for (const auto *invalid : {
+      "SELECT y+1 AS x, COUNT(*) FROM sales GROUP BY x",
+      "SELECT x+1 AS k, COUNT(*) FROM sales GROUP BY k+0",
+      "SELECT x AS k, y AS k, COUNT(*) FROM sales GROUP BY k",
+      "SELECT x, COUNT(*) AS n FROM sales GROUP BY n",
+      "SELECT x, COUNT(*) FROM sales HAVING COUNT(*)>1 GROUP BY x HAVING COUNT(*)<10",
+      "SELECT y, COUNT(*) AS x FROM sales GROUP BY y HAVING x>1",
+      "SELECT x AS \"mixedCase\", COUNT(*) FROM sales GROUP BY mixedCase"})
+    CHECK(!compileWith(invalid, current)->ok());
+}
 void tiDbHistoricalQueries() {
   constexpr auto ti = Dialect::TiDB;
   MemoryCatalog catalog;
@@ -6402,6 +6463,7 @@ int main() {
       {"TiDB historical reads keep their own timestamp and catalog context", tiDbHistoricalQueries},
       {"TiDB EXPLAIN retains format, execution and connection semantics", tiDbExplainQueries},
       {"TiDB index advisor preserves its native options and embedded SQL", tiDbIndexAdvisorCommands},
+      {"Oracle 23ai grouping aliases preserve input-column precedence and legacy conversion", oracleGroupingAliases},
       {"TiDB historical transaction scope tracks script and physical reads", tiDbHistoricalTransactions},
       {"SQL Server ranked full-text row sources expose KEY and RANK", sqlServerRankedFullTextRows},
       {"MySQL and TiDB JSON membership preserves predicate precedence", mysqlJsonMembership},

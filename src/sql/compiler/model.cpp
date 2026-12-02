@@ -2481,6 +2481,8 @@ public:
     }
     const bool mysqlAliases = isMySqlDialect(c.dialect);
     const bool expressionAliases = mysqlAliases || c.dialect == Dialect::SQLite;
+    const bool oracleGroupingAliases =
+        featureStatus(c.dialect, c.options, SqlFeature::OracleGroupingAliases) == FeatureStatus::Available;
     const bool starOutput = std::any_of(
         m.projections.begin(), m.projections.end(), [&](const auto &p) {
           return m.expressions[p.expression].kind == ExprKind::Star;
@@ -2540,9 +2542,9 @@ public:
     }
     for (auto id : m.groupBy)
       bind(m, id, visible,
-           expressionAliases || c.dialect == Dialect::PostgreSQL, ctes, outer,
+           oracleGroupingAliases || expressionAliases || c.dialect == Dialect::PostgreSQL, ctes, outer,
            pendingQueries, visibleShape, 1, true, expressionAliases);
-    bind(m, m.having, visible, expressionAliases, ctes, outer, pendingQueries,
+    bind(m, m.having, visible, oracleGroupingAliases || expressionAliases, ctes, outer, pendingQueries,
          visibleShape, 1, true, true, mysqlAliases);
     if (m.qualify && !m.orderBy.empty() && c.options.extension == SqlExtension::StarRocks) {
       // StarRocks applies QUALIFY in a wrapper query. Its ORDER BY can see

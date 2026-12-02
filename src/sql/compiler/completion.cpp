@@ -189,7 +189,7 @@ class Completer {
     ScalarVariable
   };
   Expect expect = Expect::Expression;
-  enum class AliasClause { None, OrderBy, GroupBy, Qualify };
+  enum class AliasClause { None, OrderBy, GroupBy, Having, Qualify };
   AliasClause aliasClause = AliasClause::None;
   std::vector<std::string> inspectionWords, keywordChoices;
   CatalogObjectKind objectKind=CatalogObjectKind::Table;
@@ -5668,7 +5668,14 @@ class Completer {
       if (markerExpression(order.expression)) return AliasClause::OrderBy;
     for (const auto id : cursorQuery->distinctOn)
       if (markerExpression(id)) return AliasClause::OrderBy;
-    if (dialect == Dialect::PostgreSQL || mysql(dialect) || dialect == Dialect::SQLite)
+    const bool oracleGrouping =
+        featureStatus(dialect, options.language, SqlFeature::OracleGroupingAliases) == FeatureStatus::Available;
+    if (oracleGrouping && cursorQuery->having) {
+      const auto &predicate = cursorQuery->expressions.at(cursorQuery->having);
+      const auto at = result.replacement.begin - base;
+      if (predicate.origin.begin <= at && at < predicate.origin.end) return AliasClause::Having;
+    }
+    if (oracleGrouping || dialect == Dialect::PostgreSQL || mysql(dialect) || dialect == Dialect::SQLite)
       for (auto group : cursorQuery->groupBy)
         if (markerExpression(group)) return AliasClause::GroupBy;
     return AliasClause::None;
@@ -7165,14 +7172,47 @@ class Completer {
           CompletionKind::Statistic, 149);
     }
   }
+  bool oracleGroupingAlias(ExprId root, bool groupKey) {
+    std::vector<ExprId> pending{root};
+    for (std::size_t visits = 0; !pending.empty(); ++visits) {
+      if (visits == 128) return false;
+      stop();
+      const auto id = pending.back();
+      pending.pop_back();
+      const auto &expr = cursorQuery->expressions.at(id);
+      if (expr.query || expr.window || expr.localSymbol || expr.outputColumn) return false;
+      switch (expr.kind) {
+      case ExprKind::Name:
+        if (!expr.binding || expr.binding->scope != cursorQuery->id) return false;
+        break;
+      case ExprKind::Call: {
+        const auto kind = callKind(expr, dialect);
+        if (kind != RoutineKind::Scalar && (groupKey || kind != RoutineKind::Aggregate)) return false;
+        break;
+      }
+      case ExprKind::Star:
+        if (groupKey || id == root) return false;
+        break;
+      case ExprKind::Number: case ExprKind::String: case ExprKind::Null: case ExprKind::TypedLiteral:
+      case ExprKind::Binary: case ExprKind::Unary: case ExprKind::Cast: case ExprKind::Case:
+      case ExprKind::IsNull: case ExprKind::Between: case ExprKind::In:
+        break;
+      default: return false;
+      }
+      pending.insert(pending.end(), expr.operands.begin(), expr.operands.end());
+    }
+    return true;
+  }
   void outputAliases() {
     if (aliasClause == AliasClause::None) return;
     const bool grouping = aliasClause == AliasClause::GroupBy;
+    const bool having = aliasClause == AliasClause::Having;
+    const bool oracleGrouping = dialect == Dialect::Oracle && (grouping || having);
     const bool insensitive = mysql(dialect) || (catalog && catalog->columnNameEquals("a", "A"));
     const auto nameKey = [&](const std::string &name) { return insensitive ? fold(name) : name; };
     std::set<std::string> inputNames;
     std::size_t inspected = 0;
-    if (grouping) {
+    if (grouping || having) {
       for (const auto &table : cursorQuery->tables) {
         if (!table.definition || !table.definition->complete) return;
         for (const auto &column : table.definition->columns) {
@@ -7197,9 +7237,10 @@ class Completer {
       const auto name = nameKey(projection.alias);
       if (counts.at(name) > 1 || inputNames.count(name)) continue;
       const auto &expr = cursorQuery->expressions.at(projection.expression);
-      // A grouping alias that represents an aggregate or window expression
-      // is not legal. Start with known direct columns, where this is provable.
-      if (grouping && (expr.kind != ExprKind::Name || !expr.binding || expr.binding->scope != cursorQuery->id))
+      // Grouping keys must resolve to an eligible scalar projection.
+      if (oracleGrouping && !oracleGroupingAlias(projection.expression, grouping)) continue;
+      if (grouping && !oracleGrouping &&
+          (expr.kind != ExprKind::Name || !expr.binding || expr.binding->scope != cursorQuery->id))
         continue;
       add(projection.alias, spelling(projection.alias, quotedPrefix),
           std::string("SELECT output · ") + valueTypeName(expr.type), CompletionKind::Column, 145);
