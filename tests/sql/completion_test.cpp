@@ -4869,13 +4869,29 @@ int main() {
       current.language.sqlServerMajor = 16;
       current.language.sqlServerCompatibilityLevel = 110;
       MemoryCatalog catalog;
-      catalog.tables.push_back({"app", "dbo", "orders", {{"amount", ValueType::Integer}}});
+      catalog.tables.push_back({"app", "dbo", "orders", {{"amount", ValueType::Integer}, {"region", ValueType::String}}});
       const auto at = [&](std::string sql, const CompletionOptions &language) {
         lastCompletionInput = sql;
         const auto cursor = sql.find('|');
         sql.erase(cursor, 1);
         return completeSql(ss, sql, cursor, &catalog, {"app", "dbo", ss}, language);
       };
+      auto legacyEngine = current;
+      legacyEngine.language.sqlServerMajor = 15;
+      const auto exact = at("SELECT PERCENTILE_C|", legacyEngine);
+      const auto *snippet = find(exact, "PERCENTILE_CONT", CompletionKind::Function);
+      check(snippet && snippet->insertText.find("OVER ()") != std::string::npos,
+            "SQL Server analytic percentile snippet omitted OVER");
+      expect(at("SELECT PERCENTILE_DISC(|)", legacyEngine), "0.5", CompletionKind::Snippet);
+      expect(at("SELECT PERCENTILE_DISC(0.5) W|", legacyEngine), "WITHIN GROUP", CompletionKind::Keyword);
+      expect(at("SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY amount) OV| FROM orders", legacyEngine),
+             "OVER", CompletionKind::Keyword);
+      expect(at("SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY amount) OVER (PAR|) FROM orders", legacyEngine),
+             "PARTITION BY", CompletionKind::Keyword);
+      expect(at("SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY amount) OVER (PARTITION BY o.re|) FROM orders o", legacyEngine),
+             "region", CompletionKind::Column);
+      const auto partition = at("SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY amount) OVER (|) FROM orders", legacyEngine);
+      check(!find(partition, "ORDER BY", CompletionKind::Keyword), "SQL Server percentile window offered a second ORDER BY");
       expect(at("SELECT APPROX_PERCENTILE_C|", current), "APPROX_PERCENTILE_CONT", CompletionKind::Function);
       expect(at("SELECT APPROX_PERCENTILE_DISC(|)", current), "0.5", CompletionKind::Snippet);
       expect(at("SELECT APPROX_PERCENTILE_DISC(0.5) W|", current), "WITHIN GROUP", CompletionKind::Keyword);

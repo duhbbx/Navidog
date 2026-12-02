@@ -1811,6 +1811,73 @@ void oracleGroupedWildcards() {
   success(*unqualified);
   CHECK(unqualified->model.front().groupBy.size() == 2);
 }
+void sqlServerExactPercentiles() {
+  constexpr auto ss = Dialect::SQLServer;
+  LanguageOptions supported;
+  supported.sqlServerMajor = 11;
+  supported.sqlServerCompatibilityLevel = 110;
+  const std::string query =
+      "SELECT PERCENTILE_CONT(.95) WITHIN GROUP (ORDER BY CAST(price AS decimal(12,2)) DESC)"
+      " OVER (PARTITION BY category) AS c, "
+      "PERCENTILE_DISC(5e-1) WITHIN GROUP (ORDER BY CAST(price AS decimal(12,2))) OVER () AS d FROM orders;";
+  const auto parsed = compile(ss, query, supported);
+  success(*parsed);
+  const auto &root = parsed->model.front();
+  const auto &c = root.expressions.at(root.projections.at(0).expression);
+  const auto &d = root.expressions.at(root.projections.at(1).expression);
+  CHECK(c.kind == ExprKind::Window && c.window && c.window->partitions == 1 && c.window->ordering.empty());
+  CHECK(d.kind == ExprKind::Window && d.window && d.window->partitions == 0);
+  const auto &call = root.expressions.at(c.operands.front());
+  CHECK(call.withinGroup && call.withinGroup->descending && call.operands.size() == 2);
+  CHECK(callKind(call, ss) == RoutineKind::Window && callVolatility(call, ss) == FunctionVolatility::Volatile);
+  const auto ct = parsed->model.types.get(c.sqlType);
+  const auto dt = parsed->model.types.get(d.sqlType);
+  CHECK(ct.family == TypeFamily::Floating && ct.bits == 64);
+  CHECK(dt.family == TypeFamily::Decimal && dt.precision == 12 && dt.scale == 2 &&
+        dt.nullability == Nullability::Nullable);
+  const auto text = compile(ss,
+      "SELECT PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY CAST('x' AS varchar(30))) OVER ()", supported);
+  success(*text);
+  const auto &result = text->model.types.get(projection(*text).sqlType);
+  CHECK(result.family == TypeFamily::VarCharacter && result.length == 30);
+  const auto generated = generateSql(parsed->model,ss);
+  CHECK(generated.ok() && generated.sql.find("OVER (PARTITION BY") != std::string::npos);
+  success(*compile(ss, generated.sql, supported));
+  CHECK(!generateSql(parsed->model,Dialect::PostgreSQL).ok());
+  ConversionOptions conversion;
+  conversion.language = supported;
+  CHECK(convertSql(ss,ss,query,conversion).ok());
+  const auto x = convertSql(ss,Dialect::PostgreSQL,query,conversion);
+  CHECK(!x.ok() && x.sql.empty());
+  FormatOptions format;
+  format.language = supported;
+  const auto formatted = formatSql(ss,query,{},format);
+  CHECK(formatted.ok() && formatted.syntaxSupported);
+  success(*compile(ss,formatted.sql,supported));
+  CHECK(formatSql(ss,formatted.sql,{},format).sql == formatted.sql);
+  auto old = supported;
+  old.sqlServerMajor = 10;
+  CHECK(has(*compile(ss,query,old),DiagnosticCode::UnsupportedVersion));
+  old = supported;
+  old.sqlServerCompatibilityLevel = 100;
+  CHECK(has(*compile(ss,query,old),DiagnosticCode::UnsupportedVersion));
+  conversion.targetLanguage = old;
+  CHECK(!convertSql(ss,ss,query,conversion).ok());
+  for (const auto *sql : {
+      "SELECT PERCENTILE_CONT(.5) OVER ()",
+      "SELECT PERCENTILE_DISC(.5) WITHIN GROUP (ORDER BY 1)",
+      "SELECT PERCENTILE_CONT(.5) WITHIN GROUP (ORDER BY 1,2) OVER ()",
+      "SELECT PERCENTILE_CONT(.5) WITHIN GROUP (ORDER BY 1 NULLS FIRST) OVER ()",
+      "SELECT PERCENTILE_CONT(.5) WITHIN GROUP (ORDER BY CAST('x' AS varchar(2))) OVER ()",
+      "SELECT PERCENTILE_DISC(.5) WITHIN GROUP (ORDER BY CAST('<x/>' AS XML)) OVER ()",
+      "SELECT PERCENTILE_CONT(1.000000000000000000000000001) WITHIN GROUP (ORDER BY 1) OVER ()",
+      "SELECT PERCENTILE_CONT(@f) WITHIN GROUP (ORDER BY 1) OVER ()",
+      "SELECT PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY 1) OVER (ORDER BY a) FROM t",
+      "SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY 1) OVER (ROWS CURRENT ROW)",
+      "SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY 1) OVER named FROM t",
+      "SELECT 1 WHERE PERCENTILE_CONT(.5) WITHIN GROUP (ORDER BY 1) OVER () > 1"})
+    CHECK(!compile(ss,sql,supported)->ok());
+}
 void sqlServerApproximatePercentiles() {
   constexpr auto ss = Dialect::SQLServer;
   LanguageOptions current;
@@ -6786,6 +6853,7 @@ int main() {
       {"Oracle 26ai grouping positions respect session state and preserve grouping constants", oracleGroupingPositions},
       {"Oracle GROUP BY ALL derives whole eligible SELECT expressions", oracleGroupingAll},
       {"Oracle grouped wildcards expand verified slots without adding invisible fields", oracleGroupedWildcards},
+      {"SQL Server analytic percentiles bind ordered values and window partitions", sqlServerExactPercentiles},
       {"SQL Server approximate percentiles bind fractions, ordering and versioned return types", sqlServerApproximatePercentiles},
       {"TiDB historical transaction scope tracks script and physical reads", tiDbHistoricalTransactions},
       {"SQL Server ranked full-text row sources expose KEY and RANK", sqlServerRankedFullTextRows},

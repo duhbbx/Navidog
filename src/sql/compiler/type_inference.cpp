@@ -1747,20 +1747,26 @@ class Inference {
         break;
       }
       if (c.dialect == Dialect::SQLServer && e.withinGroup && op &&
-          sqlServerApproxPercentile(op->name) && operands.size() == 2) {
+          (sqlServerExactPercentile(op->name) || sqlServerApproxPercentile(op->name)) && operands.size() == 2) {
         const auto &order = operands.back();
         const auto opaque = order.opaqueName.size() == 1 ? asciiUpper(order.opaqueName.front()) : std::string{};
         const bool money = opaque == "MONEY" || opaque == "SMALLMONEY";
-        const bool continuous = op->name == "APPROX_PERCENTILE_CONT";
+        const bool approximate = sqlServerApproxPercentile(op->name);
+        const bool continuous = op->name == "PERCENTILE_CONT" || op->name == "APPROX_PERCENTILE_CONT";
         const bool numeric = order.family == TypeFamily::Integer || order.family == TypeFamily::Decimal ||
-                             order.family == TypeFamily::Floating || money;
+                             order.family == TypeFamily::Numeric || order.family == TypeFamily::Floating || money;
         const bool known = order.family != TypeFamily::Unknown && order.family != TypeFamily::Null;
-        if (order.arrayDimensions || (known && !numeric))
-          c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands.back()).origin,
-                   "SQL Server approximate percentiles require a numeric ORDER BY expression");
-        else if (!continuous && !money && (order.family == TypeFamily::Decimal ||
+        const bool unsortable = order.arrayDimensions || order.flavor == "TEXT" || order.flavor == "NTEXT" ||
+            opaque == "XML" || opaque == "IMAGE" || opaque == "GEOGRAPHY" || opaque == "GEOMETRY";
+        const auto location = q.expressions.at(e.operands.back()).origin;
+        if (unsortable)
+          c.report(DiagnosticCode::InvalidQueryShape, location, "SQL Server percentile ORDER BY requires a sortable type");
+        else if ((approximate || continuous) && known && !numeric)
+          c.report(DiagnosticCode::InvalidQueryShape, location,
+                   "SQL Server continuous and approximate percentiles require a numeric ORDER BY expression");
+        else if (approximate && !continuous && !money && (order.family == TypeFamily::Decimal ||
                  (order.family == TypeFamily::Floating && order.bits == 64)))
-          c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands.back()).origin,
+          c.report(DiagnosticCode::InvalidQueryShape, location,
                    "APPROX_PERCENTILE_DISC does not accept decimal or float(53) ordering");
         type = continuous ? catalogTypeFromText(Dialect::SQLServer, "float(53)").value_or(SqlType{}) : order;
         type.nullability = Nullability::Nullable;

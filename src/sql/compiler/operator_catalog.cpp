@@ -1,4 +1,5 @@
 #include "navidog/sql/compiler/operator_catalog.hpp"
+#include "navidog/sql/compiler/dialect_features.hpp"
 #include "parser.hpp"
 #include <limits>
 #include <algorithm>
@@ -56,7 +57,7 @@ const std::unordered_map<std::string,Entry> &registry() {
       add(name, agg, PG, 2, 2);
     add("MODE",agg,PG,1,1,ValueType::Unknown,true);
     for (auto name:{"PERCENTILE_DISC","PERCENTILE_CONT"})
-      add(name,agg,PG,2,2);
+      add(name,agg,PG|SS,2,2);
     for (auto name:{"MODE","PERCENTILE_DISC","PERCENTILE_CONT"})
       out.at(name).info.requiresWithinGroup=true;
     for (auto name : {"APPROX_PERCENTILE_CONT", "APPROX_PERCENTILE_DISC"}) {
@@ -317,16 +318,22 @@ std::optional<OperatorInfo> builtinOperator(Dialect dialect,
     const std::vector<std::string>& name,const std::vector<bool>& quoted,std::size_t arguments) {
   if(name.empty() || name.size()>2)return {};
   const auto last=name.size()-1;
-  if(dialect==Dialect::SQLServer && last<quoted.size() && quoted[last] &&
-      (asciiUpper(name[last])=="JSON_OBJECT" || asciiUpper(name[last])=="JSON_ARRAY"))return {};
+  const auto uppercaseName = asciiUpper(name[last]);
+  if (dialect == Dialect::SQLServer && last < quoted.size() && quoted[last] &&
+      (uppercaseName == "JSON_OBJECT" || uppercaseName == "JSON_ARRAY" ||
+       sqlServerExactPercentile(uppercaseName) || sqlServerApproxPercentile(uppercaseName))) return {};
   if(last<quoted.size() && quoted[last] && canonicalIdentifier(dialect,name[last],false)!=name[last])return {};
   const bool qualified=name.size()==2;
   const bool nativeSchema = qualified && ((dialect == Dialect::PostgreSQL && name[0] == "pg_catalog") ||
                                            (dialect == Dialect::Db2 && name[0] == "SYSIBM"));
   if (qualified && !nativeSchema) return {};
-  auto it=registry().find(asciiUpper(name[last]));
+  auto it=registry().find(uppercaseName);
   if(it==registry().end() || !(it->second.dialects & mask(dialect)) || (qualified && !it->second.pgQualified))return {};
   auto out=it->second.info;
+  if (dialect == Dialect::SQLServer && sqlServerExactPercentile(out.name)) {
+    out.kind = RoutineKind::Window;
+    out.volatility = FunctionVolatility::Volatile;
+  }
   if(out.name=="CURRENT_DATE")out.maxArguments=0;
   if(out.name=="GROUPING")out.maxArguments=(dialect==Dialect::Oracle || dialect==Dialect::SQLServer)?1:dialect==Dialect::PostgreSQL?31:64;
   if (dialect == Dialect::Db2 && out.name == "COALESCE") out.minArguments = 2;
@@ -342,7 +349,15 @@ std::optional<OperatorInfo> builtinOperator(Dialect dialect,
 }
 std::vector<OperatorInfo> builtinOperators(Dialect dialect) {
   std::vector<OperatorInfo> out;
-  for(const auto& entry:registry())if(entry.second.dialects & mask(dialect))out.push_back(entry.second.info);
+  for (const auto &entry : registry()) {
+    if (!(entry.second.dialects & mask(dialect))) continue;
+    auto info = entry.second.info;
+    if (dialect == Dialect::SQLServer && sqlServerExactPercentile(info.name)) {
+      info.kind = RoutineKind::Window;
+      info.volatility = FunctionVolatility::Volatile;
+    }
+    out.push_back(std::move(info));
+  }
   return out;
 }
 bool builtinAcceptsDistinct(Dialect dialect,std::string_view spelling) {

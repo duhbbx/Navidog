@@ -28,6 +28,7 @@ enum class SqlFeature {
   OracleGroupingAll,
   SqlServerNamedWindows,
   SqlServerApproxPercentiles,
+  SqlServerExactPercentiles,
   SqlServerDistinctComparison,
   SqlServerJsonConstructor,
   SqlServerJsonAggregate,
@@ -73,5 +74,6 @@ struct SqlServerJsonSyntax {
 
 std::optional<SqlServerJsonSyntax> sqlServerJsonSyntax(std::string_view uppercaseName);
 bool sqlServerApproxPercentile(std::string_view uppercaseName);
+bool sqlServerExactPercentile(std::string_view uppercaseName);
 
 } // namespace navidog::sql::compiler
