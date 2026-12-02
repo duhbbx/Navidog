@@ -11,6 +11,19 @@ class DdlJson {
 public:
   DdlJson(std::ostream &stream, const Compilation &compilation)
       : out(stream), c(compilation) {}
+  template<class Name>
+  void mysqlSpecialIndex(const BasicMySqlSpecialIndex<Name> &index) {
+    key("mysqlSpecialIndex");
+    out << "{\"kind\":";
+    value(std::string(index.kind == MySqlIndexKind::FullText ? "FULLTEXT" : "SPATIAL"));
+    if (index.parser) {
+      key("parser");
+      value(*index.parser);
+    }
+    key("origin");
+    range(index.origin);
+    out << '}';
+  }
   void value(const std::string &text) {
     out << '"';
     for (unsigned char ch : text) {
@@ -490,6 +503,7 @@ public:
       key("indexStorage");
       indexOptions(d.postgresIndexStorage);
     }
+    if (d.mysqlSpecialIndex) mysqlSpecialIndex(*d.mysqlSpecialIndex);
     key("tableIndexes");
     out << '[';
     comma=false;
@@ -503,6 +517,7 @@ public:
       value(index.unique);
       key("method");
       out << int(index.method);
+      if (index.mysqlSpecialIndex) mysqlSpecialIndex(*index.mysqlSpecialIndex);
       key("origin");
       range(index.origin);
       key("keys");

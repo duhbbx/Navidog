@@ -1549,11 +1549,18 @@ template<class Qualified> struct StandaloneIndexElement : IndexElement {
   std::size_t yugabyteHashGroupSize = 0; // Present on the first key of the group.
 };
 enum class TableIndexMethod { Default, Btree, Hash };
+enum class MySqlIndexKind { FullText, Spatial };
+template <class Name> struct BasicMySqlSpecialIndex {
+  MySqlIndexKind kind;
+  std::optional<Name> parser;
+  SourceRange origin;
+};
 template <class Name> struct BasicTableIndex {
   std::optional<Name> name;
   std::vector<IndexElement> keys;
   TableIndexMethod method = TableIndexMethod::Default;
   bool unique = false;
+  std::optional<BasicMySqlSpecialIndex<Name>> mysqlSpecialIndex;
   SourceRange origin;
 };
 template <class Qualified> struct BasicTruncateTarget {
@@ -1703,6 +1710,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::vector<typename ConflictTarget<Qualified>::Option> postgresIndexStorage;
   std::optional<bool> postgresIndexNullsDistinct;
   bool postgresIndexConcurrently = false, postgresIndexOnly = false, postgresIndexDescendants = false;
+  std::optional<BasicMySqlSpecialIndex<Name>> mysqlSpecialIndex;
   std::vector<BasicTableIndex<Name>> tableIndexes;
   std::vector<BasicTruncateTarget<Qualified>> truncateTargets;
   ExprId predicate = 0, commentValue = 0;

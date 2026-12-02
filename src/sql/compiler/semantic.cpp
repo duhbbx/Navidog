@@ -1,4 +1,5 @@
 #include "parser.hpp"
+#include "navidog/sql/compiler/dialect_features.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
 #include <charconv>
@@ -703,6 +704,16 @@ class Semantics {
 
 public:
   explicit Semantics(Compilation &context) : c(context) {}
+  void validateMySqlSpecialIndexes() {
+    for (const auto &q : c.model.queries) {
+      checkStop(c);
+      if (!q.ddl) continue;
+      const auto &ddl = *q.ddl;
+      if (ddl.mysqlSpecialIndex) validateMySqlSpecialIndex(q, *ddl.mysqlSpecialIndex, ddl.keys);
+      for (const auto &index : ddl.tableIndexes)
+        if (index.mysqlSpecialIndex) validateMySqlSpecialIndex(q, *index.mysqlSpecialIndex, index.keys);
+    }
+  }
   void mysqlTemporalOperands(const ModelSelect &q) {
     if (!isMySqlDialect(c.dialect) || c.options.extension == SqlExtension::ClickHouse) return;
     std::vector<bool> accepted(q.expressions.size());
@@ -800,6 +811,38 @@ public:
     scalar(ddl.predicate, "index predicates");
     for (const auto &option : ddl.sequenceOptions)
       scalar(option.second);
+  }
+  template<class Key>
+  void validateMySqlSpecialIndex(const ModelSelect &q, const BasicMySqlSpecialIndex<std::string> &index,
+                                 const std::vector<Key> &keys) {
+    const bool spatial = index.kind == MySqlIndexKind::Spatial;
+    if (keys.empty() || (spatial && keys.size() != 1))
+      c.report(DiagnosticCode::InvalidQueryShape, index.origin,
+               spatial ? "SPATIAL indexes require exactly one geometry column" : "FULLTEXT indexes require text columns");
+    for (const auto &key : keys) {
+      const auto &column = expr(q, key.expression);
+      if (column.kind != ExprKind::Name || column.name.size() != 1) {
+        report(column, "FULLTEXT and SPATIAL indexes require ordinary column names");
+        continue;
+      }
+      if (spatial && key.prefixLength)
+        report(expr(q, key.prefixLength), "SPATIAL index columns cannot use a prefix length");
+      const auto &type = c.model.types.get(column.sqlType);
+      const bool known = type.family != TypeFamily::Unknown || !type.opaqueName.empty();
+      if (!known) continue;
+      const bool text = type.family == TypeFamily::String || type.family == TypeFamily::Character ||
+          type.family == TypeFamily::VarCharacter;
+      const auto native = type.opaqueName.empty() ? std::string{} : asciiUpper(type.opaqueName.back());
+      static const std::set<std::string> geometry = {
+          "GEOMETRY", "POINT", "LINESTRING", "POLYGON", "MULTIPOINT", "MULTILINESTRING",
+          "MULTIPOLYGON", "GEOMETRYCOLLECTION", "GEOMCOLLECTION"};
+      if (!spatial && !text)
+        report(column, "FULLTEXT indexes require a CHAR, VARCHAR or TEXT column");
+      if (spatial && !geometry.count(native))
+        report(column, "SPATIAL indexes require a geometry column");
+      else if (spatial && type.nullability == Nullability::Nullable)
+        report(column, "columns in a SPATIAL index must be NOT NULL");
+    }
   }
   void mysqlAutoIncrement(const ModelSelect &q) {
     if ((c.dialect!=Dialect::MySQL && c.dialect!=Dialect::MariaDB) ||
@@ -1288,6 +1331,8 @@ void validateModelSemantics(Compilation &c) {
   validateGroupingSemantics(c);
 }
 void validateTypedDialectSemantics(Compilation &c) {
+  if (hasFeatureGrammar(c.model.sourceProfile(), SqlFeature::MySqlSpecialIndex))
+    Semantics(c).validateMySqlSpecialIndexes();
   if (c.dialect == Dialect::H2) validateH2TypedTables(c);
   if (c.options.extension == SqlExtension::DuckDb) validateDuckDbLambdas(c);
   if (c.dialect == Dialect::SQLite) validateSqliteJsonWalks(c);

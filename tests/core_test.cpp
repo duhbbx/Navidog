@@ -1029,6 +1029,15 @@ private slots:
         auto found=std::find_if(stats.tables.begin(),stats.tables.end(),[](const auto &t){return t.name=="orders";});QVERIFY(found!=stats.tables.end());QCOMPARE(found->rows,100000.);QVERIFY(found->rowBytesAssumed);
         auto snapshot=collectMetadata(*db,p,{},token);QVERIFY(snapshot.statistics);MetadataStore store(owned.filePath("cache.sqlite"));store.replace(snapshot);auto loaded=store.load(snapshot.key);QVERIFY(loaded&&loaded->statistics);QCOMPARE(loaded->statistics->tables.size(),snapshot.statistics->tables.size());QVERIFY(!loaded->verified);
         auto copy=plannerTableFromJson(plannerTableJson(*found));QCOMPARE(copy.name,found->name);QCOMPARE(copy.rows,found->rows);QCOMPARE(copy.source,sql::optimizer::StatisticsSource::ServerCatalog);
+        auto indexed = *found;
+        indexed.indexes = {{"lookup_hash", {"id"}, false, false, {}}, {"ordered_key", {"id"}, false, true, {}}};
+        auto saved = plannerTableJson(indexed);
+        QCOMPARE(plannerTableFromJson(saved).indexes.size(), std::size_t(2));
+        saved.remove("scalarIndexAccess");
+        const auto legacy = plannerTableFromJson(saved);
+        QCOMPARE(legacy.rows, found->rows);
+        QCOMPARE(legacy.indexes.size(), std::size_t(1));
+        QCOMPARE(QString::fromStdString(legacy.indexes.front().name), QString("ordered_key"));
         QCOMPARE(db->execute("SELECT count(*) FROM orders",{},token).rows[0][0].toInt(),before);
     }
     void metadataTypesArePreparedOnceAndRebuiltFromDisk() {

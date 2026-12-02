@@ -62,6 +62,20 @@ void expect(const CompletionResult &r, const std::string &label,
 int main() {
   try {
     {
+      auto catalog = fixture();
+      catalog.tables.push_back({"app", "app", "documents", {{"body", ValueType::String}, {"id", ValueType::Integer}}});
+      const auto suggest = [&](std::string sql, Dialect dialect = Dialect::MySQL) {
+        return complete(dialect, std::move(sql), &catalog, "app");
+      };
+      expect(suggest("CREATE FULL|"), "FULLTEXT INDEX", CompletionKind::Keyword);
+      expect(suggest("CREATE SPATIAL I|"), "INDEX", CompletionKind::Keyword);
+      expect(suggest("CREATE FULLTEXT INDEX idx ON documents (bo|)"), "body", CompletionKind::Column);
+      expect(suggest("CREATE FULLTEXT INDEX idx ON documents (body) WI|"), "WITH PARSER", CompletionKind::Keyword);
+      expect(suggest("CREATE TABLE locations (shape POINT NOT NULL, SPATIAL KEY i(sh|))"), "shape", CompletionKind::Column);
+      check(!find(suggest("CREATE FULL|", Dialect::TiDB), "FULLTEXT INDEX", CompletionKind::Keyword),
+            "TiDB inherited unverified full-text DDL");
+    }
+    {
       constexpr auto oracle = Dialect::Oracle;
       const auto suggest = [&](std::string sql, int update = 28,
                                SqlExtension extension = SqlExtension::None) {

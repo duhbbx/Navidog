@@ -184,14 +184,35 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
   type.origin.end = previous().range.end;
   return type;
 }
+std::optional<BasicMySqlSpecialIndex<NamePart>> Parser::mysqlSpecialIndex() {
+  if (!at("FULLTEXT") && !at("SPATIAL")) return {};
+  if (!hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::MySqlSpecialIndex))
+    fail("FULLTEXT or SPATIAL index syntax requires a verified MySQL-family profile", DiagnosticCode::UnsupportedSyntax);
+  const auto kind = at("FULLTEXT") ? MySqlIndexKind::FullText : MySqlIndexKind::Spatial;
+  return BasicMySqlSpecialIndex<NamePart>{kind, {}, take().range};
+}
+void Parser::mysqlSpecialIndexOptions(BasicMySqlSpecialIndex<NamePart> &index) {
+  if (!at("WITH")) return;
+  if (index.kind != MySqlIndexKind::FullText)
+    fail("WITH PARSER requires a FULLTEXT index", DiagnosticCode::InvalidQueryShape);
+  take();
+  expect("PARSER");
+  index.parser = namePart();
+}
 BasicTableIndex<NamePart> Parser::tableIndex() {
   syntaxNode();
   BasicTableIndex<NamePart> index;
   index.origin.begin=current().range.begin;
   index.unique=eat("UNIQUE");
-  if (!eat("KEY")) expect("INDEX");
+  if (!index.unique) index.mysqlSpecialIndex = mysqlSpecialIndex();
+  if (!eat("KEY")) {
+    if (index.mysqlSpecialIndex) eat("INDEX");
+    else expect("INDEX");
+  }
   if (!at("USING") && nameToken()) index.name=namePart();
   const auto readMethod=[&] {
+    if (index.mysqlSpecialIndex)
+      fail("USING is unavailable on FULLTEXT and SPATIAL indexes", DiagnosticCode::UnsupportedSyntax);
     if (index.method!=TableIndexMethod::Default)
       fail("duplicate index method",DiagnosticCode::InvalidQueryShape);
     if (eat("BTREE")) index.method=TableIndexMethod::Btree;
@@ -220,12 +241,15 @@ BasicTableIndex<NamePart> Parser::tableIndex() {
       key.prefixLength=node({ExprKind::Number,location,std::to_string(length),{},{}});
       expect(")");
     }
+    if (context_.dialect == Dialect::MySQL && index.mysqlSpecialIndex && (at("ASC") || at("DESC")))
+      fail("FULLTEXT and SPATIAL index keys cannot specify ordering", DiagnosticCode::InvalidQueryShape);
     key.descending=eat("DESC");
     if (!key.descending) eat("ASC");
     index.keys.push_back(key);
   } while (eat(","));
   expect(")");
   if (eat("USING")) readMethod();
+  if (index.mysqlSpecialIndex) mysqlSpecialIndexOptions(*index.mysqlSpecialIndex);
   index.origin.end=previous().range.end;
   return index;
 }
@@ -1155,7 +1179,10 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
     d.unlogged = true;
   }
   d.unique = eat("UNIQUE");
+  if (g.mysql && !d.unique) d.mysqlSpecialIndex = mysqlSpecialIndex();
   d.object = objectKind();
+  if (d.mysqlSpecialIndex && d.object != ObjectKind::Index)
+    fail("FULLTEXT or SPATIAL must precede INDEX", DiagnosticCode::InvalidQueryShape);
   if (d.sqlServerCreateOrAlter && d.object != ObjectKind::View)
     fail("CREATE OR ALTER is supported here for SQL Server views", DiagnosticCode::UnsupportedSyntax);
   if (g.postgres && d.object == ObjectKind::Index) {
@@ -1206,7 +1233,8 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
       if (at(")") && !g.postgres)
         fail("CREATE TABLE requires a column or constraint");
       if (!at(")")) do {
-        if (g.mysql && (at("INDEX") || at("KEY") || (at("UNIQUE") && (at("INDEX",1) || at("KEY",1)))))
+        if (g.mysql && (at("INDEX") || at("KEY") || at("FULLTEXT") || at("SPATIAL") ||
+                        (at("UNIQUE") && (at("INDEX",1) || at("KEY",1)))))
           d.tableIndexes.push_back(tableIndex());
         else if (constraintStart())
           d.constraints.push_back(constraintSpec());
@@ -1307,6 +1335,8 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
           if (at("(")) key.operatorClassOptions = postgresIndexOptions(false);
         }
       }
+      if (context_.dialect == Dialect::MySQL && d.mysqlSpecialIndex && (at("ASC") || at("DESC")))
+        fail("FULLTEXT and SPATIAL index keys cannot specify ordering", DiagnosticCode::InvalidQueryShape);
       if (yugabyte && eat("HASH")) {
         key.yugabyteOrder = YugabyteIndexOrder::Hash;
         key.yugabyteOrderOrigin = previous().range;
@@ -1329,6 +1359,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
       d.keys.push_back(key);
     } while (eat(","));
     expect(")");
+    if (d.mysqlSpecialIndex) mysqlSpecialIndexOptions(*d.mysqlSpecialIndex);
     if (g.oceanbase && (at("LOCAL") || at("GLOBAL"))) {
       d.indexScope = eat("LOCAL") ? IndexScope::Local : IndexScope::Global;
       if (d.indexScope == IndexScope::Global) expect("GLOBAL");

@@ -196,12 +196,20 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
   out.postgresIndexConcurrently = in.postgresIndexConcurrently;
   out.postgresIndexOnly = in.postgresIndexOnly;
   out.postgresIndexDescendants = in.postgresIndexDescendants;
+  const auto lowerSpecialIndex = [&](const auto &index) -> std::optional<BasicMySqlSpecialIndex<std::string>> {
+    if (!index) return {};
+    BasicMySqlSpecialIndex<std::string> result{index->kind, {}, index->origin};
+    if (index->parser) result.parser = name(*index->parser);
+    return result;
+  };
+  out.mysqlSpecialIndex = lowerSpecialIndex(in.mysqlSpecialIndex);
   for (const auto &index:in.tableIndexes) {
     BasicTableIndex<std::string> result;
     if (index.name) result.name=name(*index.name);
     result.unique=index.unique;
     result.method=index.method;
     result.origin=index.origin;
+    result.mysqlSpecialIndex = lowerSpecialIndex(index.mysqlSpecialIndex);
     for (auto key:index.keys) {
       key.expression=id(key.expression);
       key.prefixLength=id(key.prefixLength);

@@ -15,6 +15,11 @@ std::optional<MinimumVersion> featureVersion(DialectProfile profile, SqlFeature 
     if (profile.dialect == Dialect::MySQL && profile.extension == SqlExtension::None)
       return Version::MySql8_0_19;
     break;
+  case SqlFeature::MySqlSpecialIndex:
+    if ((profile.dialect == Dialect::MySQL || profile.dialect == Dialect::MariaDB) &&
+        profile.extension == SqlExtension::None)
+      return Version::Any;
+    break;
   case SqlFeature::BoundedRecursiveUnion:
     if (profile.extension != SqlExtension::None) break;
     if (profile.dialect == Dialect::MySQL) return Version::MySql8_0_19;

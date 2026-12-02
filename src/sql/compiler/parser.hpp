@@ -447,6 +447,8 @@ private:
   bool constraintStart() const;
   void columnList(std::vector<NamePart> &);
   BasicTableIndex<NamePart> tableIndex();
+  std::optional<BasicMySqlSpecialIndex<NamePart>> mysqlSpecialIndex();
+  void mysqlSpecialIndexOptions(BasicMySqlSpecialIndex<NamePart> &);
   void createDdl(Statement &, DdlSyntax &);
   void alterDdl(Statement &, DdlSyntax &);
   void mysqlViewHeader(DdlSyntax &, bool altering = false);

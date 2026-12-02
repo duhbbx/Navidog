@@ -90,7 +90,7 @@ PlannerStatisticsSnapshot collectPlannerStatistics(Database &db,
         "CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY "
         "k(attnum,ordinality) JOIN pg_attribute a ON a.attrelid=c.oid AND "
         "a.attnum=k.attnum WHERE i.indisvalid AND i.indisready AND i.indpred "
-        "IS NULL AND i.indexprs IS NULL AND k.ordinality<=i.indnkeyatts AND " +
+        "IS NULL AND i.indexprs IS NULL AND am.amname IN('btree','hash') AND k.ordinality<=i.indnkeyatts AND " +
         filter + " ORDER BY n.nspname,c.relname,ic.relname,k.ordinality";
   } else if (isMySqlFamily(p.driver)) {
     tables = "SELECT table_schema,table_name,table_rows,CASE WHEN "
@@ -105,7 +105,7 @@ PlannerStatisticsSnapshot collectPlannerStatistics(Database &db,
         "s.table_schema,s.table_name,s.column_name,s.cardinality,NULL,NULL "
         "FROM information_schema.statistics s WHERE s.table_schema=" +
         database +
-        " AND s.seq_in_index=1 AND s.column_name IS NOT NULL ORDER BY "
+        " AND s.index_type IN('BTREE','HASH') AND s.seq_in_index=1 AND s.column_name IS NOT NULL ORDER BY "
         "s.table_name,s.index_name";
     indexes = "SELECT "
               "s.table_schema,s.table_name,s.index_name,s.column_name,s.seq_in_"
@@ -113,7 +113,7 @@ PlannerStatisticsSnapshot collectPlannerStatistics(Database &db,
               "s.index_type='BTREE' AND s.collation='A' THEN 1 ELSE 0 END,NULL "
               "FROM information_schema.statistics s WHERE s.table_schema=" +
               database +
-              " AND s.column_name IS NOT NULL AND NOT EXISTS(SELECT 1 FROM "
+              " AND s.index_type IN('BTREE','HASH') AND s.column_name IS NOT NULL AND NOT EXISTS(SELECT 1 FROM "
               "information_schema.statistics e WHERE "
               "e.table_schema=s.table_schema AND e.table_name=s.table_name AND "
               "e.index_name=s.index_name AND e.column_name IS NULL) ORDER BY "
@@ -309,6 +309,7 @@ QJsonObject plannerTableJson(const opt::TableStatistics &t) {
     indexes.append(v);
   }
   o.insert("columns", columns);
+  o.insert("scalarIndexAccess", true);
   o.insert("indexes", indexes);
   return o;
 }
@@ -356,6 +357,8 @@ opt::TableStatistics plannerTableFromJson(const QJsonObject &o) {
     i.name = text(v, "name");
     i.unique = v["unique"].toBool();
     i.ordered = v["ordered"].toBool();
+    // Old snapshots did not distinguish hash access from specialized indexes.
+    if (!o["scalarIndexAccess"].toBool() && !i.ordered) continue;
     i.pages = optional(v, "pages");
     auto names = v["columns"].toArray();
     if (names.size() > 4096)

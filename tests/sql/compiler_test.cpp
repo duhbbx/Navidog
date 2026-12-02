@@ -1638,6 +1638,54 @@ void oracleSessionSettings() {
   CHECK(failed->model.at(failed->model.roots.back() - 1).context.schema == "MAIN");
 }
 
+void mySqlSpecialIndexes() {
+  constexpr auto mysql = Dialect::MySQL;
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"app", "app", "articles",
+      {{"id", ValueType::Integer}, {"body", ValueType::String}}});
+  const NameResolutionContext names{"app", "app", mysql};
+  const auto standalone = "CREATE FULLTEXT INDEX keyword_idx ON articles (body) WITH PARSER ngram;";
+  const auto parsed = compile(mysql, standalone, {}, &catalog, names);
+  success(*parsed);
+  CHECK(parsed->model.front().ddl->mysqlSpecialIndex->kind == MySqlIndexKind::FullText);
+  CHECK(parsed->model.front().ddl->mysqlSpecialIndex->parser == "ngram");
+  CHECK(dumpModel(*parsed).find("\"kind\":\"FULLTEXT\"") != std::string::npos);
+  CHECK(!generateSql(parsed->model, Dialect::PostgreSQL).ok());
+  CHECK(!convertSql(mysql, Dialect::PostgreSQL, standalone).ok());
+  CHECK(convertSql(mysql, mysql, standalone).ok());
+  for (const auto *sql : {
+         standalone,
+         "CREATE TABLE messages (body TEXT, FULLTEXT KEY lookup (body(10)) WITH PARSER ngram);",
+         "CREATE TABLE messages (body TEXT, FULLTEXT (body));",
+         "CREATE TABLE locations (shape GEOMETRY NOT NULL, SPATIAL INDEX shape_idx (shape));",
+         "CREATE SPATIAL INDEX shape_idx ON locations (shape);",
+         "CREATE TABLE locations (shape POINT NOT NULL, SPATIAL KEY (shape));"}) {
+    const auto compiled = compile(mysql, sql);
+    success(*compiled);
+    const auto &ddl = *compiled->model.front().ddl;
+    CHECK(ddl.mysqlSpecialIndex || (!ddl.tableIndexes.empty() && ddl.tableIndexes.front().mysqlSpecialIndex));
+    const auto generated = generateSql(compiled->model, mysql);
+    CHECK(generated.ok());
+    success(*compile(mysql, generated.sql));
+    const auto formatted = formatSql(mysql, sql, {});
+    CHECK(formatted.ok() && formatted.syntaxSupported);
+    CHECK(formatSql(mysql, formatted.sql, {}).sql == formatted.sql);
+    success(*compile(mysql, formatted.sql));
+  }
+  for (const auto *bad : {
+        "CREATE FULLTEXT INDEX keyword_idx ON articles (id);",
+        "CREATE TABLE invalid (body BLOB, FULLTEXT INDEX lookup (body));",
+        "CREATE TABLE invalid (shape POINT, SPATIAL INDEX lookup (shape));",
+        "CREATE TABLE invalid (shape INT NOT NULL, SPATIAL KEY lookup (shape));",
+        "CREATE TABLE invalid (shape POINT NOT NULL, SPATIAL INDEX lookup (shape(10)));",
+        "CREATE FULLTEXT INDEX keyword_idx ON articles (body DESC);",
+        "CREATE SPATIAL INDEX lookup ON locations (a,b);"}) {
+    CHECK(has(*compile(mysql, bad, {}, &catalog, names), DiagnosticCode::InvalidQueryShape));
+  }
+  CHECK(!compile(Dialect::TiDB, standalone)->ok());
+  success(*compile(Dialect::MariaDB, "CREATE FULLTEXT INDEX lookup ON articles (body);"));
+  success(*compile(Dialect::MariaDB, "CREATE SPATIAL INDEX lookup ON geo (point_column DESC);"));
+}
 void oracleExistenceGuards() {
   constexpr auto oracle = Dialect::Oracle;
   LanguageOptions current;
@@ -5385,6 +5433,7 @@ int main() {
       {"Oracle session settings and schema resolution", oracleSessionSettings},
       {"Oracle flashback snapshots and version columns are typed", oracleFlashbackQueries},
       {"Oracle guarded DDL checks release updates and keeps guard semantics", oracleExistenceGuards},
+      {"MySQL index access classes preserve FULLTEXT parsers and spatial key constraints", mySqlSpecialIndexes},
       {"TiDB historical reads keep their own timestamp and catalog context", tiDbHistoricalQueries},
       {"TiDB EXPLAIN retains format, execution and connection semantics", tiDbExplainQueries},
       {"TiDB historical transaction scope tracks script and physical reads", tiDbHistoricalTransactions},

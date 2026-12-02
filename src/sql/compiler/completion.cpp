@@ -2960,9 +2960,26 @@ class Completer {
     if (!word(0,"CREATE")) return false;
     const bool inlineTable=mysql(dialect) && (word(1,"TABLE") ||
         (word(1,"TEMPORARY") && word(2,"TABLE")));
-    const bool standalone=word(1,"INDEX") || (word(1,"UNIQUE") && word(2,"INDEX"));
-    if (!inlineTable && !standalone) return false;
     const auto last=before.size()-1;
+    const bool special = hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::MySqlSpecialIndex);
+    const auto specialWord = [&](std::size_t i) { return word(i, "FULLTEXT") || word(i, "SPATIAL"); };
+    if (special && !quotedPrefix && specialWord(last) &&
+        ((inlineTable && openColumnList()) || last == 1)) {
+      keywordChoices = inlineTable ? std::vector<std::string>{"INDEX", "KEY"} : std::vector<std::string>{"INDEX"};
+      expect = Expect::FixedKeywords;
+      return true;
+    }
+    const bool standalone=word(1,"INDEX") ||
+        ((word(1,"UNIQUE") || (special && specialWord(1))) && word(2,"INDEX"));
+    if (!inlineTable && !standalone) return false;
+    if (standalone && special && word(1,"FULLTEXT") && !quotedPrefix && !openColumnList()) {
+      if (word(last,"WITH") && last && symbol(last-1,")")) {
+        keywordChoices = {"PARSER"};
+        expect = Expect::FixedKeywords;
+        return true;
+      }
+      if (symbol(last,")")) add("WITH PARSER", "WITH PARSER ", "name a full-text parser plugin", CompletionKind::Keyword, 145);
+    }
     const bool yugabyte = options.language.extension == SqlExtension::YugabyteDb;
     if (standalone && yugabyte && word(last, "INDEX") && !quotedPrefix &&
         !prefix.empty() && std::string_view("NONCONCURRENTLY").substr(0, prefix.size()) == fold(prefix)) {
@@ -3090,10 +3107,11 @@ class Completer {
       if (head>=3 && word(head-2,"USING") && (word(head-1,"BTREE") || word(head-1,"HASH")))
         head-=2;
       const auto indexWord=[&](std::size_t i) { return word(i,"KEY") || word(i,"INDEX"); };
-      if (head>=2 && indexWord(head-1)) --head;
+      if (head>=2 && (indexWord(head-1) || (special && specialWord(head - 1)))) --head;
       else if (head>=3 && indexWord(head-2) && ident(before[head-1])) head-=2;
+      else if (head>=3 && special && specialWord(head-2) && ident(before[head-1])) head-=2;
       else return false;
-      if (head && word(head-1,"UNIQUE")) --head;
+      if (head && (word(head-1,"UNIQUE") || (special && specialWord(head - 1)))) --head;
       if (!head || (!symbol(head-1,",") && !symbol(head-1,"("))) return false;
     }
     std::size_t listDepth=0;
@@ -7951,6 +7969,10 @@ class Completer {
     }
     if (expect == Expect::CreateObject) {
       words={"TABLE","VIEW","INDEX"};
+      if (hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::MySqlSpecialIndex)) {
+        words.push_back("FULLTEXT INDEX");
+        words.push_back("SPATIAL INDEX");
+      }
       if (dialect!=Dialect::TiDB) {
         words.push_back("TRIGGER");
         if(dialect!=Dialect::SQLite)for(auto w:{"FUNCTION","PROCEDURE"})words.push_back(w);

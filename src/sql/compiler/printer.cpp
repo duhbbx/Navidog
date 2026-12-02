@@ -34,6 +34,18 @@ class Printer {
   bool oracle() const { return dialect == Dialect::Oracle; }
   bool mssql() const { return dialect == Dialect::SQLServer; }
   bool sqlite() const { return dialect == Dialect::SQLite; }
+  void mysqlSpecialIndexPrefix(const BasicMySqlSpecialIndex<std::string> &index) {
+    if (program.sourceDialect != dialect ||
+        !hasFeatureGrammar(program.sourceProfile(), SqlFeature::MySqlSpecialIndex))
+      fail("FULLTEXT and SPATIAL index semantics require the native source engine");
+    put(index.kind == MySqlIndexKind::FullText ? "FULLTEXT " : "SPATIAL ");
+  }
+  void mysqlIndexParser(const BasicMySqlSpecialIndex<std::string> &index) {
+    if (!index.parser) return;
+    if (index.kind != MySqlIndexKind::FullText) fail("WITH PARSER requires FULLTEXT");
+    put(" WITH PARSER ");
+    identifier(*index.parser);
+  }
   [[noreturn]] void
   fail(std::string message,
        DiagnosticCode code = DiagnosticCode::UnsupportedSyntax) const {
@@ -5281,6 +5293,7 @@ void Printer::ddl(const ModelStatement &q) {
       put("UNLOGGED ");
     if (d.unique)
       put("UNIQUE ");
+    if (d.mysqlSpecialIndex) mysqlSpecialIndexPrefix(*d.mysqlSpecialIndex);
     object();
     if (d.postgresIndexConcurrently) {
       if (!pg() || program.sourceDialect != Dialect::PostgreSQL || d.object != ObjectKind::Index)
@@ -5347,6 +5360,7 @@ void Printer::ddl(const ModelStatement &q) {
               constraint(q,d.constraints[key++]);
             else {
               const auto &definition=d.tableIndexes[index++];
+              if (definition.mysqlSpecialIndex) mysqlSpecialIndexPrefix(*definition.mysqlSpecialIndex);
               put(definition.unique?"UNIQUE KEY":"KEY");
               if (definition.name) {
                 put(" ");
@@ -5366,6 +5380,7 @@ void Printer::ddl(const ModelStatement &q) {
               put(")");
               if (definition.method!=TableIndexMethod::Default)
                 put(definition.method==TableIndexMethod::Btree?" USING BTREE":" USING HASH");
+              if (definition.mysqlSpecialIndex) mysqlIndexParser(*definition.mysqlSpecialIndex);
             }
           }
         }
@@ -5488,6 +5503,7 @@ void Printer::ddl(const ModelStatement &q) {
         }
       });
       put(")");
+      if (d.mysqlSpecialIndex) mysqlIndexParser(*d.mysqlSpecialIndex);
       if (d.indexScope != IndexScope::Unspecified) {
         if (dialect != Dialect::OceanBase) fail("target cannot preserve OceanBase index scope");
         put(d.indexScope == IndexScope::Local ? " LOCAL" : " GLOBAL");
