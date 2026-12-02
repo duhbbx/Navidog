@@ -3,6 +3,7 @@
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include "index_hints.hpp"
 #include "parser.hpp"
+#include "mysql_online_ddl.hpp"
 #include "postgres_explain.hpp"
 #include <algorithm>
 #include <set>
@@ -2801,6 +2802,8 @@ public:
     }
     if (m.ddl) {
       const auto &ddl = *m.ddl;
+      if (const auto error = mysqlAlterDirectiveError(c.dialect, c.options, ddl.mysqlAlterDirectives))
+        c.report(error->code, error->range, error->message);
       const auto ddlShape=m.source && !ddl.tableIndexes.empty()?shapeForTables(m,visible):visibleShape;
       auto bindDdl = [&](ExprId e, bool local) {
         bind(m, e, local ? visible : Visible{}, false, ctes, outer,

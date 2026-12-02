@@ -1724,6 +1724,12 @@ struct SqlServerAlterIndex {
   std::vector<SqlServerIndexOption> options;
   SourceRange origin;
 };
+enum class MySqlAlterAlgorithm { Default, Copy, Inplace, Instant, Nocopy };
+enum class MySqlAlterLock { Default, None, Shared, Exclusive };
+struct MySqlAlterDirective {
+  std::variant<MySqlAlterAlgorithm, MySqlAlterLock> value;
+  SourceRange origin;
+};
 template <class Name, class Qualified> struct BasicDdl {
   ObjectKind object = ObjectKind::Table;
   Qualified name, indexedTable, likeTable, indexMethod;
@@ -1733,6 +1739,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::vector<BasicColumnSpec<Name, Qualified>> definitions;
   std::vector<BasicConstraint<Name, Qualified>> constraints;
   std::vector<BasicAlterAction<Name, Qualified>> actions;
+  std::vector<MySqlAlterDirective> mysqlAlterDirectives;
   std::vector<StandaloneIndexElement<Qualified>> keys;
   std::vector<typename ConflictTarget<Qualified>::Option> postgresIndexStorage;
   std::optional<bool> postgresIndexNullsDistinct;

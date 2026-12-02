@@ -1612,6 +1612,8 @@ FormatResult runFormat(Dialect dialect, std::string source,
         }
         if (statement.ddl && statement.ddl->sqlServerAlterIndex)
           markTraversal(statement.ddl->sqlServerAlterIndex->origin);
+        if (statement.ddl)
+          for (const auto &directive : statement.ddl->mysqlAlterDirectives) markTraversal(directive.origin);
         if (statement.ddl && statement.ddl->partition) {
           const auto range = statement.ddl->partition->origin;
           static const std::unordered_set<std::string> words = {

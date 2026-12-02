@@ -1,4 +1,5 @@
 #include "sqlserver_alter_index.hpp"
+#include "mysql_online_ddl.hpp"
 #include "navidog/sql/compiler/compiler.hpp"
 #include <iomanip>
 #include <ostream>
@@ -309,6 +310,26 @@ public:
     list(d.indexedTable);
     key("indexMethod");
     list(d.indexMethod);
+    if (!d.mysqlAlterDirectives.empty()) {
+      key("mysqlAlterDirectives");
+      out << '[';
+      bool first = true;
+      for (const auto &directive : d.mysqlAlterDirectives) {
+        if (!first) out << ',';
+        first = false;
+        out << '{';
+        if (const auto *algorithm = std::get_if<MySqlAlterAlgorithm>(&directive.value)) {
+          out << "\"algorithm\":";
+          value(std::string(mysqlAlterAlgorithmName(*algorithm)));
+        } else {
+          out << "\"lock\":";
+          value(std::string(mysqlAlterLockName(std::get<MySqlAlterLock>(directive.value))));
+        }
+        key("origin"); range(directive.origin);
+        out << '}';
+      }
+      out << ']';
+    }
     if (d.sqlServerAlterIndex) {
       const auto &action = *d.sqlServerAlterIndex;
       key("sqlServerAlterIndex");

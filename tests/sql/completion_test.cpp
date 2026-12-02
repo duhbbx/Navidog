@@ -62,6 +62,31 @@ void expect(const CompletionResult &r, const std::string &label,
 int main() {
   try {
     {
+      const auto suggest = [&](Dialect dialect, std::string sql, LanguageOptions language = {}) {
+        lastCompletionInput = sql;
+        const auto cursor = sql.find('|');
+        sql.erase(cursor, 1);
+        CompletionOptions options;
+        options.language = language;
+        return completeSql(dialect, std::move(sql), cursor, nullptr, {}, options);
+      };
+      constexpr auto mysql = Dialect::MySQL, maria = Dialect::MariaDB;
+      expect(suggest(mysql, "ALTER TABLE jobs AL|"), "ALGORITHM", CompletionKind::Keyword);
+      expect(suggest(mysql, "ALTER TABLE jobs ADD COLUMN v INT, LO|"), "LOCK", CompletionKind::Keyword);
+      expect(suggest(mysql, "ALTER TABLE jobs ALGORITHM = INS|"), "INSTANT", CompletionKind::Keyword);
+      expect(suggest(maria, "ALTER TABLE jobs ALGORITHM NO|"), "NOCOPY", CompletionKind::Keyword);
+      const auto instant = suggest(mysql, "ALTER TABLE jobs ALGORITHM=INSTANT, LOCK=|");
+      expect(instant, "DEFAULT", CompletionKind::Keyword);
+      check(!find(instant, "NONE", CompletionKind::Keyword), "MySQL instant ALTER offered an unavailable lock");
+      expect(suggest(maria, "ALTER TABLE jobs ALGORITHM=COPY, LOCK=NO|"), "NONE", CompletionKind::Keyword);
+      LanguageOptions old;
+      old.mySqlVersion = MySqlVersion{8, 0, 11};
+      check(!find(suggest(mysql, "ALTER TABLE jobs ALGORITHM INS|", old), "INSTANT", CompletionKind::Keyword),
+            "MySQL 8.0.11 offered the later INSTANT algorithm");
+      check(!find(suggest(Dialect::TiDB, "ALTER TABLE jobs AL|"), "ALGORITHM", CompletionKind::Keyword),
+            "TiDB inherited unverified MySQL online ALTER syntax");
+    }
+    {
       auto catalog = fixture();
       catalog.tables.push_back({"app", "app", "documents", {{"body", ValueType::String}, {"id", ValueType::Integer}}});
       const auto suggest = [&](std::string sql, Dialect dialect = Dialect::MySQL) {

@@ -1462,8 +1462,9 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
          DiagnosticCode::UnsupportedSyntax);
   if (distributionOption(d, true)) return;
   do {
-    if (mysqlPartitionAlter(d, !d.actions.empty())) return;
+    if (mysqlPartitionAlter(d, !d.actions.empty() || !d.mysqlAlterDirectives.empty())) return;
     syntaxNode();
+    if (mysqlAlterDirective(d)) continue;
     BasicAlterAction<NamePart, QualifiedName> action;
     action.origin.begin = current().range.begin;
     const bool rowSecurity = g.postgres && context_.options.extension == SqlExtension::None &&

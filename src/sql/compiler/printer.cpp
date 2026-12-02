@@ -1,5 +1,6 @@
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "sqlserver_alter_index.hpp"
+#include "mysql_online_ddl.hpp"
 #include "navidog/sql/compiler/compiler.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include "parser.hpp"
@@ -5613,7 +5614,8 @@ void Printer::ddl(const ModelStatement &q) {
       distributionOptions(d, true);
       return;
     }
-    if (d.object != ObjectKind::Table || (d.actions.empty() && !d.partition && !d.partitionOperation))
+    if (d.object != ObjectKind::Table ||
+        (d.actions.empty() && !d.partition && !d.partitionOperation && d.mysqlAlterDirectives.empty()))
       fail("unsupported ALTER shape");
     if (!d.actions.empty()) put(" ");
     separated(d.actions, [&](const auto &a) {
@@ -5748,13 +5750,33 @@ void Printer::ddl(const ModelStatement &q) {
       }
       behavior(a.dropBehavior);
     });
+    if (!d.mysqlAlterDirectives.empty()) {
+      if (program.sourceDialect != dialect || !hasFeatureGrammar(program.sourceProfile(), SqlFeature::MySqlOnlineDdl))
+        fail("online ALTER TABLE controls require the native source engine");
+      if (const auto error = mysqlAlterDirectiveError(dialect, {}, d.mysqlAlterDirectives))
+        fail(error->message, error->code);
+      put(d.actions.empty() ? " " : ", ");
+      separated(d.mysqlAlterDirectives, [&](const auto &directive) {
+        if (const auto *algorithm = std::get_if<MySqlAlterAlgorithm>(&directive.value)) {
+          const auto value = mysqlAlterAlgorithmName(*algorithm);
+          if (value.empty()) fail("invalid ALTER TABLE ALGORITHM value", DiagnosticCode::InvalidQueryShape);
+          put("ALGORITHM = ");
+          put(value);
+        } else {
+          const auto value = mysqlAlterLockName(std::get<MySqlAlterLock>(directive.value));
+          if (value.empty()) fail("invalid ALTER TABLE LOCK value", DiagnosticCode::InvalidQueryShape);
+          put("LOCK = ");
+          put(value);
+        }
+      });
+    }
     if (d.partition) tablePartition(q, *d.partition);
     if (d.partitionOperation) {
       using Kind = PartitionOperationKind;
       const auto &operation = *d.partitionOperation;
       if (dialect != Dialect::MySQL || program.sourceDialect != Dialect::MySQL)
         fail("partition operation requires explicit mapping for this target");
-      put(" ");
+      put(!d.mysqlAlterDirectives.empty() && operation.kind != Kind::Remove ? ", " : " ");
       put(partitionOperationName(operation.kind));
       const auto emitDefinitions = [&] {
         if (!operation.partitionMethod || operation.definitions.empty())

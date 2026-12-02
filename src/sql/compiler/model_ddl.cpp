@@ -128,6 +128,7 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
   };
   ModelDdl out;
   out.object = in.object;
+  out.mysqlAlterDirectives = in.mysqlAlterDirectives;
   out.name = qualified(in.name);
   out.indexedTable = qualified(in.indexedTable);
   if (in.sqlServerAlterIndex) {

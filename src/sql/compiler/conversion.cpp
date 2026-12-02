@@ -1,5 +1,6 @@
 #include "conversion_internal.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
+#include "mysql_online_ddl.hpp"
 #include "navidog/sql/compiler/script_context.hpp"
 #include "parser.hpp"
 #include "sql_literal.hpp"
@@ -1803,6 +1804,13 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     }
     if (q.ddl) {
       auto &d = *q.ddl;
+      if (!d.mysqlAlterDirectives.empty()) {
+        if (source != target)
+          issue(errors, d.mysqlAlterDirectives.front().origin,
+                "online ALTER TABLE requires an explicit target storage and locking policy");
+        else if (const auto error = mysqlAlterDirectiveError(target, targetLanguage, d.mysqlAlterDirectives))
+          errors.push_back(*error);
+      }
       if (target == Dialect::Oracle && (d.ifExists || d.ifNotExists) &&
           featureStatus(target, targetLanguage, SqlFeature::OracleExistenceGuard) != FeatureStatus::Available)
         errors.push_back({DiagnosticCode::UnsupportedVersion, q.origin,

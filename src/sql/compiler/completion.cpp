@@ -3564,6 +3564,8 @@ class Completer {
       if (!sqlite) choices.push_back("ADD CONSTRAINT");
       if (mysqlSpecialIndexes)
         choices.insert(choices.end(), {"ADD FULLTEXT INDEX", "ADD SPATIAL INDEX"});
+      if (hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::MySqlOnlineDdl))
+        choices.insert(choices.end(), {"ALGORITHM", "LOCK"});
       if (pg || ms || family) choices.push_back("ALTER COLUMN");
       if (pg && options.language.extension == SqlExtension::None)
         choices.insert(choices.end(), {"ENABLE ROW LEVEL SECURITY", "DISABLE ROW LEVEL SECURITY",

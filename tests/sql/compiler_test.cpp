@@ -1638,6 +1638,75 @@ void oracleSessionSettings() {
   CHECK(failed->model.at(failed->model.roots.back() - 1).context.schema == "MAIN");
 }
 
+void mysqlOnlineAlterDirectives() {
+  constexpr auto mysql = Dialect::MySQL, maria = Dialect::MariaDB;
+  const std::string sql = "alter table jobs algorithm inplace, add column priority int, lock=none;";
+  for (auto dialect : {mysql, maria}) {
+    const auto parsed = compile(dialect, sql);
+    success(*parsed);
+    const auto &ddl = *parsed->model.front().ddl;
+    CHECK(ddl.actions.size() == 1 && ddl.actions.front().kind == AlterKind::AddColumn);
+    CHECK(ddl.mysqlAlterDirectives.size() == 2);
+    CHECK(std::get<MySqlAlterAlgorithm>(ddl.mysqlAlterDirectives.front().value) == MySqlAlterAlgorithm::Inplace);
+    CHECK(std::get<MySqlAlterLock>(ddl.mysqlAlterDirectives.back().value) == MySqlAlterLock::None);
+    CHECK(parsed->source.slice(ddl.mysqlAlterDirectives.front().origin) == "algorithm inplace");
+    CHECK(dumpModel(*parsed).find("\"algorithm\":\"INPLACE\"") != std::string::npos);
+    const auto generated = generateSql(parsed->model, dialect);
+    CHECK(generated.ok() && generated.sql.find("ALGORITHM = INPLACE, LOCK = NONE") != std::string::npos);
+    success(*compile(dialect, generated.sql));
+    const auto formatted = formatSql(dialect, sql, {});
+    CHECK(formatted.ok() && formatted.syntaxSupported && formatted.sql.find("ALGORITHM INPLACE") != std::string::npos);
+    CHECK(formatted.sql.find("LOCK = NONE") != std::string::npos);
+    CHECK(formatSql(dialect, formatted.sql, {}).sql == formatted.sql);
+    CHECK(convertSql(dialect, dialect, sql).ok());
+    CHECK(!convertSql(dialect, Dialect::PostgreSQL, sql).ok());
+    CHECK(!generateSql(parsed->model, Dialect::PostgreSQL).ok());
+    CHECK(!compile(dialect, "ALTER TABLE jobs ADD COLUMN v INT, ALGORITHM='INPLACE';")->ok());
+    success(*compile(dialect, "ALTER TABLE jobs ALGORITHM=INPLACE;"));
+    success(*compile(dialect, "ALTER TABLE jobs ADD COLUMN v INT, LOCK=NONE, "
+                                     "ALGORITHM=INSTANT, LOCK=DEFAULT;"));
+    CHECK(checkSqlScript(dialect, "CREATE TABLE jobs (id INT PRIMARY KEY); "
+             "ALTER TABLE jobs ALGORITHM=INPLACE, ADD COLUMN priority INT, LOCK=NONE; "
+             "SELECT priority FROM jobs;").ok());
+  }
+  CHECK(has(*compile(mysql, "ALTER TABLE jobs ADD COLUMN v INT, ALGORITHM=NOCOPY;"), DiagnosticCode::UnsupportedSyntax));
+  success(*compile(maria, "ALTER TABLE jobs ADD COLUMN v INT, ALGORITHM=NOCOPY, LOCK=NONE;"));
+  const std::string instant = "ALTER TABLE jobs ADD COLUMN v INT, ALGORITHM=INSTANT, LOCK=NONE;";
+  const auto invalid = compile(mysql, instant);
+  CHECK(has(*invalid, DiagnosticCode::InvalidQueryShape));
+  CHECK(invalid->source.slice(invalid->diagnostics.front().range) == "LOCK=NONE");
+  success(*compile(maria, instant));
+  LanguageOptions oldMySql;
+  oldMySql.mySqlVersion = MySqlVersion{8, 0, 11};
+  const std::string instantDefault = "ALTER TABLE jobs ADD COLUMN v INT, ALGORITHM=INSTANT, LOCK=DEFAULT;";
+  const auto old = compile(mysql, instantDefault, oldMySql);
+  CHECK(has(*old, DiagnosticCode::UnsupportedVersion));
+  CHECK(old->source.slice(old->diagnostics.front().range) == "INSTANT");
+  ConversionOptions target;
+  target.targetLanguage = oldMySql;
+  const auto downgraded = convertSql(mysql, mysql, instantDefault, target);
+  CHECK(!downgraded.ok() && downgraded.diagnostics.front().code == DiagnosticCode::UnsupportedVersion);
+  CHECK(!compile(Dialect::TiDB, instantDefault)->ok());
+  const std::string copyNone = "ALTER TABLE jobs ADD COLUMN v INT, ALGORITHM=COPY, LOCK=NONE;";
+  CHECK(has(*compile(mysql, copyNone), DiagnosticCode::InvalidQueryShape));
+  success(*compile(maria, copyNone));
+  LanguageOptions oldMaria;
+  oldMaria.mariaDbVersion = std::pair{11, 1};
+  CHECK(has(*compile(maria, copyNone, oldMaria), DiagnosticCode::UnsupportedVersion));
+  CHECK(!convertSql(maria, mysql, copyNone).ok());
+
+  for (const auto *partition : {
+         "ALTER TABLE jobs ALGORITHM=INPLACE, LOCK=NONE, ADD PARTITION (PARTITION p1 VALUES LESS THAN MAXVALUE);",
+         "ALTER TABLE jobs ALGORITHM=INPLACE, LOCK=NONE, DROP PARTITION p0;",
+         "ALTER TABLE jobs ALGORITHM=COPY, LOCK=SHARED REMOVE PARTITIONING;",
+         "ALTER TABLE jobs ALGORITHM=DEFAULT, LOCK=DEFAULT PARTITION BY HASH (id) PARTITIONS 2;"}) {
+    const auto parsed = compile(mysql, partition);
+    success(*parsed);
+    const auto generated = generateSql(parsed->model, mysql);
+    CHECK(generated.ok());
+    success(*compile(mysql, generated.sql));
+  }
+}
 void mySqlSpecialIndexes() {
   constexpr auto mysql = Dialect::MySQL;
   MemoryCatalog catalog;
@@ -5864,6 +5933,7 @@ int main() {
       {"Oracle guarded DDL checks release updates and keeps guard semantics", oracleExistenceGuards},
       {"Oracle routine existence guards preserve signatures and implicit commits", oracleRoutineExistenceGuards},
       {"MySQL index access classes preserve FULLTEXT parsers and spatial key constraints", mySqlSpecialIndexes},
+      {"MySQL and MariaDB ALTER TABLE algorithms and locks retain effective native controls", mysqlOnlineAlterDirectives},
       {"MySQL and MariaDB MATCH AGAINST preserves native search modes and validates known columns", mySqlFullTextSearches},
       {"TiDB historical reads keep their own timestamp and catalog context", tiDbHistoricalQueries},
       {"TiDB EXPLAIN retains format, execution and connection semantics", tiDbExplainQueries},

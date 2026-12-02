@@ -1162,6 +1162,8 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
 std::optional<Diagnostic> applyTableAlterations(
     TableDefinition &table, const ModelDdl &ddl, Dialect dialect,
     const std::function<bool(std::string_view, std::string_view)> &columnNameEquals) {
+  if (ddl.actions.empty() && !ddl.mysqlAlterDirectives.empty() && !ddl.partition && !ddl.partitionOperation)
+    return {};
   if (!ddl.actions.empty() && std::all_of(ddl.actions.begin(), ddl.actions.end(),
         [](const auto &action) { return action.kind == AlterKind::AddIndex; })) return {};
   // Constraint changes/dependencies need a dedicated key model. Never

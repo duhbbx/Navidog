@@ -251,6 +251,7 @@ protected:
   };
   std::vector<std::string> completionCtes_;
   bool completionNameAhead() const;
+  bool mysqlAlterDirective(DdlSyntax &);
   void noteReferencedName(NameCompletionKind);
   void noteTableColumn(const QualifiedName &table, const std::optional<NamePart> &alias = {});
   NameCompletionProbe *nameCompletionProbe_ = nullptr;
