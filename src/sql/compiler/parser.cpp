@@ -1391,8 +1391,18 @@ ExprId Parser::primary() {
         }
       }
       std::shared_ptr<PostgresAggregateOrder> aggregateOrder;
+      std::optional<WindowNullTreatmentSyntax> innerNullTreatment;
       std::vector<ExprId> orderKeys;
       if (!eat(")")) {
+        const bool oracleInnerWindow = context_.dialect == Dialect::Oracle &&
+            context_.options.extension == SqlExtension::None && !distinct && !all &&
+            (nativeName == "FIRST_VALUE" || nativeName == "LAST_VALUE");
+        struct WindowValueArgument {
+          bool &active;
+          bool original;
+          ~WindowValueArgument() { active = original; }
+        } windowArgument{oracleWindowValueArgument_, oracleWindowValueArgument_};
+        oracleWindowValueArgument_ |= oracleInnerWindow;
         std::unordered_set<std::string> namedArguments;
         args.push_back(callArgument(name, args.size(), namedArguments, false));
         while (eat(","))
@@ -1414,6 +1424,11 @@ ExprId Parser::primary() {
             orderKeys.push_back(order.expression);
             aggregateOrder->ordering.push_back({order.descending, std::move(order.nulls), order.explicitAscending});
           } while (eat(","));
+        }
+        if (oracleInnerWindow && args.size() == 1) {
+          // Oracle accepts the SQL-standard suffix and this legacy inner form.
+          if (windowProbeHere()) noteWindowModifiers({"IGNORE NULLS", "RESPECT NULLS"});
+          if (windowNullTreatmentAhead()) innerNullTreatment = readWindowNullTreatment();
         }
         expect(")");
         if (!namedArguments.empty() && context_.dialect == Dialect::Oracle &&
@@ -1504,6 +1519,7 @@ ExprId Parser::primary() {
                 std::move(args)};
       call.distinct = distinct;
       call.postgresAggregateOrder = std::move(aggregateOrder);
+      call.windowNullTreatment = innerNullTreatment;
       return node(std::move(call));
     }
     const auto kind = !name.back().quoted && context_.ast.identifier(

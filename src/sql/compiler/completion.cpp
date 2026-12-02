@@ -6264,7 +6264,7 @@ class Completer {
       }
       return;
     }
-    if (nameSite.postgresWindowNullTreatment) {
+    if (nameSite.windowModifiers) {
       expect = Expect::FixedKeywords;
       punctuationCompletion = true;
       if (qualifier.empty() && !quotedPrefix && !parameterPrefix)

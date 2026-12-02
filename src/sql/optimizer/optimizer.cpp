@@ -869,6 +869,9 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
       if (e.windowNullTreatment && (e.kind != compiler::ExprKind::Window || !e.window ||
            e.operands.empty() || compiler::windowNullTreatmentName(e.windowNullTreatment->mode).empty()))
         context.fail(e.origin, "invalid window NULL treatment in optimizer input");
+      if (e.windowValuePosition && (e.kind != compiler::ExprKind::Window || !e.window ||
+           e.operands.empty() || compiler::windowValuePositionName(e.windowValuePosition->direction).empty()))
+        context.fail(e.origin, "invalid NTH_VALUE position in optimizer input");
       if(e.window) {
         const auto &window=*e.window;
         if(window.ordering.size()>4096 || window.partitions>4096 ||

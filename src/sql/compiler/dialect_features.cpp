@@ -3,7 +3,7 @@
 namespace navidog::sql::compiler {
 namespace {
 
-enum class MinimumVersion { Any, MySql8_0_19, Postgres12, Postgres14, Postgres19, Oracle19_28, SqlServer2022, SqlServer2025 };
+enum class MinimumVersion { Any, MySql8, MySql8_0_19, Postgres12, Postgres14, Postgres19, Oracle19_28, SqlServer2022, SqlServer2025 };
 
 std::optional<MinimumVersion> featureVersion(DialectProfile profile, SqlFeature feature) {
   using Version = MinimumVersion;
@@ -36,9 +36,18 @@ std::optional<MinimumVersion> featureVersion(DialectProfile profile, SqlFeature 
       return Version::Postgres14;
     break;
   case SqlFeature::PostgresConflictSelect:
-  case SqlFeature::PostgresWindowNullTreatment:
     if (profile.dialect == Dialect::PostgreSQL && profile.extension == SqlExtension::None)
       return Version::Postgres19;
+    break;
+  case SqlFeature::WindowNullTreatment:
+  case SqlFeature::WindowValuePosition:
+    if (profile.extension != SqlExtension::None) break;
+    if (profile.dialect == Dialect::Oracle) return Version::Any;
+    if (profile.dialect == Dialect::MySQL) return Version::MySql8;
+    if (feature == SqlFeature::WindowNullTreatment) {
+      if (profile.dialect == Dialect::PostgreSQL) return Version::Postgres19;
+      if (profile.dialect == Dialect::SQLServer) return Version::SqlServer2022;
+    }
     break;
   case SqlFeature::OracleExistenceGuard:
     if (profile.dialect == Dialect::Oracle && profile.extension == SqlExtension::None)
@@ -58,6 +67,7 @@ std::optional<MinimumVersion> featureVersion(DialectProfile profile, SqlFeature 
 bool meetsMinimumVersion(const LanguageOptions &options, MinimumVersion version) {
   switch (version) {
   case MinimumVersion::Any: return true;
+  case MinimumVersion::MySql8: return options.mySqlAtLeast(8, 0);
   case MinimumVersion::MySql8_0_19: return options.mySqlAtLeast(8, 0, 19);
   case MinimumVersion::Postgres12: return options.postgresAtLeast(12);
   case MinimumVersion::Postgres14: return options.postgresAtLeast(14);
@@ -82,9 +92,15 @@ FeatureStatus featureStatus(Dialect dialect, const LanguageOptions &options, Sql
   return meetsMinimumVersion(options, *minimum) ? FeatureStatus::Available : FeatureStatus::RequiresNewerVersion;
 }
 
-bool windowSupportsNullTreatment(std::string_view nativeName) {
+bool windowSupportsNullTreatment(Dialect dialect, std::string_view nativeName) {
   return nativeName == "LEAD" || nativeName == "LAG" || nativeName == "FIRST_VALUE" ||
-         nativeName == "LAST_VALUE" || nativeName == "NTH_VALUE";
+         nativeName == "LAST_VALUE" || (dialect != Dialect::SQLServer && nativeName == "NTH_VALUE");
+}
+bool windowSupportsIgnoringNulls(Dialect dialect) {
+  return dialect == Dialect::PostgreSQL || dialect == Dialect::Oracle || dialect == Dialect::SQLServer;
+}
+bool windowSupportsLastPosition(Dialect dialect) {
+  return dialect == Dialect::Oracle;
 }
 
 bool oracleExistenceGuardObject(ObjectKind kind) {

@@ -256,6 +256,12 @@ struct WindowNullTreatmentSyntax {
   SourceRange origin;
 };
 std::string_view windowNullTreatmentName(WindowNullTreatment);
+enum class WindowValuePosition { First, Last };
+struct WindowValuePositionSyntax {
+  WindowValuePosition direction;
+  SourceRange origin;
+};
+std::string_view windowValuePositionName(WindowValuePosition);
 struct WindowOrdering {
   bool descending = false;
   std::string nulls;
@@ -413,6 +419,7 @@ struct Expr {
   std::optional<WindowSpec> window = {};
   // Belongs to this window invocation, independently of any named window.
   std::optional<WindowNullTreatmentSyntax> windowNullTreatment = {};
+  std::optional<WindowValuePositionSyntax> windowValuePosition = {};
   std::shared_ptr<const BasicTypeSpec<QualifiedName>> castType = {};
   std::shared_ptr<const IntervalSpec> interval = {};
   // Last operand is the per-row ordering argument for WITHIN GROUP.
@@ -2181,6 +2188,7 @@ struct ModelExpression {
   std::optional<WindowSpec> window = {};
   // Belongs to this window invocation, independently of any named window.
   std::optional<WindowNullTreatmentSyntax> windowNullTreatment = {};
+  std::optional<WindowValuePositionSyntax> windowValuePosition = {};
   // Resolved source routine facts. Unknown is not synonymous with scalar.
   bool routineResolved = false;
   std::shared_ptr<const SqlType> routineType = {};

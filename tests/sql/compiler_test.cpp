@@ -4746,6 +4746,78 @@ void postgresConflictSelect() {
   CHECK(has(*compile(pg, head + "ON CONFLICT(id) DO SELECT RETURNING excluded.id;", language, &catalog, names),
             DiagnosticCode::UnknownColumn));
 }
+void dialectWindowModifiers() {
+  struct Example {
+    Dialect dialect;
+    const char *expression;
+    WindowNullTreatment mode;
+    std::optional<WindowValuePosition> position;
+  };
+  using Mode = WindowNullTreatment;
+  using Position = WindowValuePosition;
+  const Example examples[] = {
+    {Dialect::Oracle, "FIRST_VALUE(v IGNORE NULLS) OVER (ORDER BY id)", Mode::Ignore, {}},
+    {Dialect::Oracle, "LAST_VALUE(v RESPECT NULLS) OVER (ORDER BY id)", Mode::Respect, {}},
+    {Dialect::Oracle, "FIRST_VALUE(COALESCE(v,0) IGNORE NULLS) OVER (ORDER BY id)", Mode::Ignore, {}},
+    {Dialect::Oracle, "LAG(v) IGNORE NULLS OVER (ORDER BY id)", Mode::Ignore, {}},
+    {Dialect::Oracle, "LEAD(v,0,-5) RESPECT NULLS OVER (ORDER BY id)", Mode::Respect, {}},
+    {Dialect::Oracle, "NTH_VALUE(v,2) FROM LAST IGNORE NULLS OVER (ORDER BY id)", Mode::Ignore, Position::Last},
+    {Dialect::Oracle, "NTH_VALUE(v,2) FROM FIRST RESPECT NULLS OVER (ORDER BY id)", Mode::Respect, Position::First},
+    {Dialect::MySQL, "NTH_VALUE(v,2) FROM FIRST RESPECT NULLS OVER (ORDER BY id)", Mode::Respect, Position::First},
+    {Dialect::MySQL, "LAG(v,0) RESPECT NULLS OVER (ORDER BY id)", Mode::Respect, {}},
+    {Dialect::SQLServer, "FIRST_VALUE(v) IGNORE NULLS OVER (ORDER BY id)", Mode::Ignore, {}},
+    {Dialect::SQLServer, "LAST_VALUE(v) RESPECT NULLS OVER (ORDER BY id)", Mode::Respect, {}},
+    {Dialect::SQLServer, "LEAD(v,2) IGNORE NULLS OVER (ORDER BY id)", Mode::Ignore, {}},
+  };
+  for (const auto &example : examples) {
+    const auto dialect = example.dialect;
+    const auto sql = std::string("SELECT ") + example.expression + " FROM window_data";
+    LanguageOptions language;
+    language.sqlServerMajor = 16;
+    const auto assertMode = [&](const Compilation &parsed) {
+      success(parsed);
+      const auto &window = projection(parsed);
+      CHECK(window.windowNullTreatment && window.windowNullTreatment->mode == example.mode);
+      CHECK(bool(window.windowValuePosition) == bool(example.position));
+      if (example.position) CHECK(window.windowValuePosition->direction == *example.position);
+      CHECK(!parsed.model.front().expressions.at(window.operands.front()).windowNullTreatment);
+    };
+    const auto parsed = compile(dialect, sql, language);
+    assertMode(*parsed);
+    const auto native = generateSql(parsed->model, dialect);
+    CHECK(native.ok());
+    assertMode(*compile(dialect, native.sql, language));
+    FormatOptions formatting;
+    formatting.language = language;
+    const auto format = formatSql(dialect, sql, {}, formatting);
+    CHECK(format.ok() && format.syntaxSupported);
+    CHECK(formatSql(dialect, format.sql, {}, formatting).sql == format.sql);
+    assertMode(*compile(dialect, format.sql, language));
+    ConversionOptions conversion;
+    conversion.language = language;
+    const auto same = convertSql(dialect, dialect, sql, conversion);
+    CHECK(same.ok());
+    assertMode(*compile(dialect, same.sql, language));
+    if (dialect == Dialect::SQLServer) {
+      language.sqlServerMajor = 15;
+      CHECK(has(*compile(dialect, sql, language), DiagnosticCode::UnsupportedVersion));
+    }
+  }
+  for (const auto *bad : {
+         "SELECT LEAD(v,0) IGNORE NULLS OVER (ORDER BY id) FROM t",
+         "SELECT LEAD(v,-1) RESPECT NULLS OVER (ORDER BY id) FROM t"})
+    CHECK(has(*compile(Dialect::Oracle, bad), DiagnosticCode::InvalidQueryShape));
+  CHECK(has(*compile(Dialect::MySQL, "SELECT LAG(v) IGNORE NULLS OVER (ORDER BY id) FROM t"), DiagnosticCode::UnsupportedSyntax));
+  CHECK(has(*compile(Dialect::MySQL, "SELECT NTH_VALUE(v,2) FROM LAST OVER (ORDER BY id) FROM t"), DiagnosticCode::UnsupportedSyntax));
+  CHECK(has(*compile(Dialect::SQLServer, "SELECT FIRST_VALUE(v) IGNORE NULLS OVER () FROM t"), DiagnosticCode::InvalidQueryShape));
+  CHECK(!compile(Dialect::Oracle, "SELECT FIRST_VALUE(v IGNORE NULLS) RESPECT NULLS OVER () FROM t")->ok());
+  CHECK(!compile(Dialect::Oracle, "SELECT FIRST_VALUE(v IGNORE NULLS) FROM t")->ok());
+  CHECK(!compile(Dialect::Oracle, "SELECT NTH_VALUE(v,2) IGNORE NULLS FROM LAST OVER () FROM t")->ok());
+  LanguageOptions oceanbase;
+  oceanbase.extension = SqlExtension::OceanBaseOracle;
+  CHECK(has(*compile(Dialect::Oracle, "SELECT LAG(v) IGNORE NULLS OVER (ORDER BY id) FROM t", oceanbase),
+            DiagnosticCode::UnsupportedSyntax));
+}
 void postgresWindowNullTreatments() {
   constexpr auto postgres = Dialect::PostgreSQL;
   LanguageOptions current;
@@ -5707,6 +5779,7 @@ int main() {
       {"PostgreSQL grouping quantifiers normalize bound duplicates and support safe downgrade", postgresGroupingQuantifier},
       {"PostgreSQL 19 conflict selection binds incoming rows and preserves row locks", postgresConflictSelect},
       {"PostgreSQL 19 window NULL treatment preserves named frames and checks target versions", postgresWindowNullTreatments},
+      {"Oracle, MySQL and SQL Server window modifiers use their own syntax and version policy", dialectWindowModifiers},
       {"ClickHouse time-series fill and interpolation preserve AST, model and format", clickHouseTimeSeriesFill},
       {"H2 keyed MERGE lowering and native generation", h2KeyedMerge},
       {"DuckDB COLUMNS selectors expand known fields with native ordering", duckDbColumnsSelectors},

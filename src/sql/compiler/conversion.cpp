@@ -1330,16 +1330,28 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         continue;
       }
       if(e.window)preserveExclusion(*e.window,e.origin);
-      if (e.windowNullTreatment &&
-          featureStatus(target, targetLanguage, SqlFeature::PostgresWindowNullTreatment) != FeatureStatus::Available) {
+      if (e.windowNullTreatment) {
+        const auto status = featureStatus(target, targetLanguage, SqlFeature::WindowNullTreatment);
         const auto &treatment = *e.windowNullTreatment;
-        if (treatment.mode == WindowNullTreatment::Respect) {
-          change(Change::WindowNullTreatment, treatment.origin, "RESPECT NULLS", "default window NULL treatment");
-          e.windowNullTreatment.reset();
+        if (source != target || status != FeatureStatus::Available) {
+          if (treatment.mode == WindowNullTreatment::Respect) {
+            change(Change::WindowNullTreatment, treatment.origin, "RESPECT NULLS", "default window NULL treatment");
+            e.windowNullTreatment.reset();
+          } else {
+            const auto code = source == target && status == FeatureStatus::RequiresNewerVersion ?
+                              DiagnosticCode::UnsupportedVersion : DiagnosticCode::UnsupportedSyntax;
+            errors.push_back({code, treatment.origin, "target would need an exact rewrite to skip NULL window values"});
+          }
+        }
+      }
+      if (e.windowValuePosition && (source != target ||
+          featureStatus(target, targetLanguage, SqlFeature::WindowValuePosition) != FeatureStatus::Available)) {
+        const auto &position = *e.windowValuePosition;
+        if (position.direction == WindowValuePosition::First) {
+          change(Change::WindowValuePosition, position.origin, "FROM FIRST", "default NTH_VALUE direction");
+          e.windowValuePosition.reset();
         } else {
-          errors.push_back({target == Dialect::PostgreSQL ? DiagnosticCode::UnsupportedVersion :
-                                                           DiagnosticCode::UnsupportedSyntax,
-                            treatment.origin, "target would need an exact rewrite to skip NULL window values"});
+          issue(errors, position.origin, "target needs an exact rewrite for NTH_VALUE from the end of the frame");
         }
       }
       if (source!=target && e.kind==ExprKind::Convert) {

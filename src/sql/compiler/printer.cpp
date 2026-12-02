@@ -809,8 +809,19 @@ class Printer {
           keys.erase(keys.begin(),keys.end()-e.windowSource->keys);
         }
         std::vector<Action> sequence{{e.operands.front(),{}}};
+        if (e.windowValuePosition) {
+          if (program.sourceDialect != dialect ||
+              !hasFeatureGrammar(program.sourceProfile(), SqlFeature::WindowValuePosition) ||
+              (e.windowValuePosition->direction == WindowValuePosition::Last && !windowSupportsLastPosition(dialect)))
+            fail("target does not have verified NTH_VALUE position semantics");
+          const auto position = windowValuePositionName(e.windowValuePosition->direction);
+          if (position.empty()) fail("invalid NTH_VALUE position", DiagnosticCode::InvalidQueryShape);
+          sequence.push_back({0, " " + std::string(position)});
+        }
         if (e.windowNullTreatment) {
-          if (!pg() || !hasFeatureGrammar(program.sourceProfile(), SqlFeature::PostgresWindowNullTreatment))
+          if (program.sourceDialect != dialect ||
+              !hasFeatureGrammar(program.sourceProfile(), SqlFeature::WindowNullTreatment) ||
+              (e.windowNullTreatment->mode == WindowNullTreatment::Ignore && !windowSupportsIgnoringNulls(dialect)))
             fail("target does not have verified window NULL treatment semantics");
           const auto treatment = windowNullTreatmentName(e.windowNullTreatment->mode);
           if (treatment.empty()) fail("invalid window NULL treatment", DiagnosticCode::InvalidQueryShape);

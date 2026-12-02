@@ -133,6 +133,32 @@ int main() {
             "null treatment offered on a normal aggregate");
     }
     {
+      const auto suggest = [](Dialect dialect, std::string sql, int major = 16) {
+        lastCompletionInput = sql;
+        const auto cursor = sql.find('|');
+        sql.erase(cursor, 1);
+        CompletionOptions options;
+        options.language.sqlServerMajor = major;
+        return completeSql(dialect, sql, cursor, nullptr, {}, options);
+      };
+      expect(suggest(Dialect::Oracle, "SELECT FIRST_VALUE(v IG|) OVER (ORDER BY id) FROM t"),
+             "IGNORE NULLS", CompletionKind::Keyword);
+      expect(suggest(Dialect::Oracle, "SELECT LAST_VALUE(v) RES| OVER (ORDER BY id) FROM t"),
+             "RESPECT NULLS", CompletionKind::Keyword);
+      expect(suggest(Dialect::Oracle, "SELECT NTH_VALUE(v,2) FROM LA| OVER (ORDER BY id) FROM t"),
+             "LAST", CompletionKind::Keyword);
+      expect(suggest(Dialect::Oracle, "SELECT NTH_VALUE(v,2) FROM LAST IG| OVER (ORDER BY id) FROM t"),
+             "IGNORE NULLS", CompletionKind::Keyword);
+      expect(suggest(Dialect::MySQL, "SELECT LAG(v) RES| OVER (ORDER BY id) FROM t"),
+             "RESPECT NULLS", CompletionKind::Keyword);
+      check(!find(suggest(Dialect::MySQL, "SELECT LAG(v) IG| OVER (ORDER BY id) FROM t"),
+                  "IGNORE NULLS", CompletionKind::Keyword), "MySQL offered unsupported IGNORE NULLS");
+      expect(suggest(Dialect::SQLServer, "SELECT LAG(v) IG| OVER (ORDER BY id) FROM t"),
+             "IGNORE NULLS", CompletionKind::Keyword);
+      check(!find(suggest(Dialect::SQLServer, "SELECT LAG(v) IG| OVER (ORDER BY id) FROM t", 15),
+                  "IGNORE NULLS", CompletionKind::Keyword), "SQL Server 2019 inherited IGNORE NULLS");
+    }
+    {
       constexpr auto oracle = Dialect::Oracle;
       const auto suggest = [&](std::string sql, int update = 28,
                                SqlExtension extension = SqlExtension::None) {

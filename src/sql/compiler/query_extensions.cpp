@@ -244,6 +244,13 @@ std::string_view windowNullTreatmentName(WindowNullTreatment mode) {
   return {};
 }
 
+std::string_view windowValuePositionName(WindowValuePosition position) {
+  switch (position) {
+  case WindowValuePosition::First: return "FROM FIRST";
+  case WindowValuePosition::Last: return "FROM LAST";
+  }
+  return {};
+}
 const char *windowExclusionName(WindowExclusion exclusion) {
   switch(exclusion) {
   case WindowExclusion::None:return "";
@@ -478,6 +485,102 @@ void Parser::rowMatchClause(TableSource &source) {
   source.rowMatch=std::move(match);
   source.alias=alias(true);
 }
+bool Parser::windowProbeHere(std::size_t ahead) const {
+  return nameCompletionProbe_ && cursor_ + ahead < tokens_.size() &&
+         tokens_[cursor_ + ahead].range.begin == nameCompletionProbe_->offset;
+}
+void Parser::noteWindowModifiers(std::initializer_list<const char *> keywords) {
+  if (!windowProbeHere()) return;
+  nameCompletionProbe_->windowModifiers = true;
+  nameCompletionProbe_->keywords.assign(keywords.begin(), keywords.end());
+}
+bool Parser::windowNullTreatmentAhead() const {
+  return (at("IGNORE") || at("RESPECT")) && (at("NULLS", 1) || windowProbeHere(1));
+}
+WindowNullTreatmentSyntax Parser::readWindowNullTreatment() {
+  const auto mode = at("IGNORE") ? WindowNullTreatment::Ignore : WindowNullTreatment::Respect;
+  if (mode == WindowNullTreatment::Ignore && !windowSupportsIgnoringNulls(context_.dialect))
+    fail("this dialect does not support IGNORE NULLS", DiagnosticCode::UnsupportedSyntax);
+  const auto start = take().range.begin;
+  noteWindowModifiers({"NULLS"});
+  expect("NULLS");
+  return {mode, {start, previous().range.end}};
+}
+std::pair<std::optional<WindowNullTreatmentSyntax>, std::optional<WindowValuePositionSyntax>>
+Parser::windowCallModifiers(ExprId base) {
+  auto &call = context_.ast.mutableExpression(base);
+  if (oracleWindowValueArgument_ && !call.windowNullTreatment && windowNullTreatmentAhead() && !at("OVER", 2))
+    return {}; // The containing Oracle FIRST_VALUE/LAST_VALUE argument owns this suffix.
+  auto mode = std::exchange(call.windowNullTreatment, {});
+  std::optional<WindowValuePositionSyntax> position;
+  const bool from = at("FROM") && (at("FIRST", 1) || at("LAST", 1) || windowProbeHere(1));
+  if (!mode && !from && !windowProbeHere() && !windowNullTreatmentAhead()) return {};
+  const auto dialect = context_.dialect;
+  const auto status = featureStatus(dialect, context_.options, SqlFeature::WindowNullTreatment);
+  std::optional<OperatorInfo> function;
+  if (status != FeatureStatus::Unavailable && call.kind == ExprKind::Call &&
+      !call.distinct && !call.withinGroup && !call.postgresAggregateOrder) {
+    std::vector<std::string> name;
+    std::vector<bool> quoted;
+    for (const auto &part : call.name) {
+      name.push_back(canonicalIdentifier(dialect, context_.ast.identifier(part.identifier), part.quoted));
+      quoted.push_back(part.quoted);
+    }
+    function = builtinOperator(dialect, name, quoted, call.operands.size());
+  }
+  const bool knownFunction = function && function->kind == RoutineKind::Window &&
+                             windowSupportsNullTreatment(dialect, function->name);
+  const auto positionStatus = featureStatus(dialect, context_.options, SqlFeature::WindowValuePosition);
+  const bool positioned = knownFunction && function->name == "NTH_VALUE" &&
+                          positionStatus != FeatureStatus::Unavailable;
+  const auto noteOptions = [&] {
+    if (!windowProbeHere() || status != FeatureStatus::Available || !knownFunction) return;
+    auto &probe = *nameCompletionProbe_;
+    probe.windowModifiers = true;
+    probe.keywords = {"OVER"};
+    if (!mode) {
+      probe.keywords.push_back("RESPECT NULLS");
+      if (windowSupportsIgnoringNulls(dialect)) probe.keywords.push_back("IGNORE NULLS");
+    }
+    if (positioned && !position && !mode) {
+      probe.keywords.push_back("FROM FIRST");
+      if (windowSupportsLastPosition(dialect)) probe.keywords.push_back("FROM LAST");
+    }
+  };
+  noteOptions();
+  if (from && positioned && !mode) {
+    if (positionStatus == FeatureStatus::RequiresNewerVersion)
+      fail("NTH_VALUE position requires MySQL 8.0 or later", DiagnosticCode::UnsupportedVersion);
+    const auto start = take().range.begin;
+    if (windowSupportsLastPosition(dialect)) noteWindowModifiers({"FIRST", "LAST"});
+    else noteWindowModifiers({"FIRST"});
+    if (at("LAST") && !windowSupportsLastPosition(dialect))
+      fail("this dialect does not support NTH_VALUE FROM LAST", DiagnosticCode::UnsupportedSyntax);
+    const auto direction = eat("LAST") ? WindowValuePosition::Last : WindowValuePosition::First;
+    if (direction == WindowValuePosition::First) expect("FIRST");
+    position = WindowValuePositionSyntax{direction, {start, previous().range.end}};
+    noteOptions();
+  }
+  if (windowNullTreatmentAhead()) {
+    if (mode) fail("use one window NULL treatment");
+    if (status == FeatureStatus::RequiresNewerVersion) {
+      const auto version = dialect == Dialect::PostgreSQL ? "PostgreSQL 19" :
+                           dialect == Dialect::SQLServer ? "SQL Server 2022" : "MySQL 8.0";
+      fail(std::string("window NULL treatment requires ") + version + " or later", DiagnosticCode::UnsupportedVersion);
+    }
+    if (status == FeatureStatus::Unavailable)
+      fail("this dialect profile does not support window NULL treatment", DiagnosticCode::UnsupportedSyntax);
+    if (!knownFunction)
+      fail("this function does not support IGNORE/RESPECT NULLS", DiagnosticCode::InvalidQueryShape);
+    mode = readWindowNullTreatment();
+  }
+  if (mode || position) {
+    if (mode) noteWindowModifiers({"OVER"});
+    if (!at("OVER")) fail("window function modifiers require an OVER clause");
+  }
+  return {mode, position};
+}
+
 ExprId Parser::window(ExprId base) {
   if (context_.ast.expression(base).mySqlFullText && (at("OVER") || at("FILTER") || at("WITHIN")))
     fail("MATCH AGAINST does not accept aggregate or window clauses");
@@ -582,53 +685,7 @@ ExprId Parser::window(ExprId base) {
               {},
               {base, predicate}});
   }
-  std::optional<WindowNullTreatmentSyntax> nullTreatment;
-  if (context_.dialect == Dialect::PostgreSQL) {
-    const auto probeHere = [&](std::size_t ahead = 0) {
-      return nameCompletionProbe_ && cursor_ + ahead < tokens_.size() &&
-             tokens_[cursor_ + ahead].range.begin == nameCompletionProbe_->offset;
-    };
-    const auto note = [&](std::initializer_list<const char *> keywords) {
-      if (!probeHere()) return;
-      nameCompletionProbe_->postgresWindowNullTreatment = true;
-      nameCompletionProbe_->keywords.assign(keywords.begin(), keywords.end());
-    };
-    const bool mode = at("IGNORE") || at("RESPECT");
-    if ((mode && (at("NULLS", 1) || probeHere(1))) || probeHere()) {
-      const auto status = featureStatus(context_.dialect, context_.options, SqlFeature::PostgresWindowNullTreatment);
-      const auto &call = context_.ast.expression(base);
-      std::optional<OperatorInfo> function;
-      if (status == FeatureStatus::Available && call.kind == ExprKind::Call &&
-          !call.distinct && !call.withinGroup && !call.postgresAggregateOrder) {
-        std::vector<std::string> name;
-        std::vector<bool> quoted;
-        for (const auto &part : call.name) {
-          name.push_back(canonicalIdentifier(context_.dialect, context_.ast.identifier(part.identifier), part.quoted));
-          quoted.push_back(part.quoted);
-        }
-        function = builtinOperator(context_.dialect, name, quoted, call.operands.size());
-      }
-      const bool supported = function && function->kind == RoutineKind::Window &&
-                             windowSupportsNullTreatment(function->name);
-      if (supported) note({"IGNORE NULLS", "RESPECT NULLS", "OVER"});
-      if (mode && (at("NULLS", 1) || (supported && probeHere(1)))) {
-        if (status == FeatureStatus::RequiresNewerVersion)
-          fail("window NULL treatment requires PostgreSQL 19 or later", DiagnosticCode::UnsupportedVersion);
-        if (status == FeatureStatus::Unavailable)
-          fail("this dialect profile does not support window NULL treatment", DiagnosticCode::UnsupportedSyntax);
-        if (!supported)
-          fail("IGNORE/RESPECT NULLS requires LEAD, LAG, FIRST_VALUE, LAST_VALUE or NTH_VALUE",
-               DiagnosticCode::InvalidQueryShape);
-        const auto choice = at("IGNORE") ? WindowNullTreatment::Ignore : WindowNullTreatment::Respect;
-        const auto start = take().range.begin;
-        note({"NULLS"});
-        expect("NULLS");
-        nullTreatment = WindowNullTreatmentSyntax{choice, {start, previous().range.end}};
-        note({"OVER"});
-        if (!at("OVER")) fail("IGNORE/RESPECT NULLS requires an OVER clause");
-      }
-    }
-  }
+  auto [nullTreatment, valuePosition] = windowCallModifiers(base);
   if (!eat("OVER"))
     return base;
   if (withinGroup)
@@ -659,6 +716,7 @@ ExprId Parser::window(ExprId base) {
               std::move(operands)};
   result.window = pending.spec;
   result.windowNullTreatment = nullTreatment;
+  result.windowValuePosition = valuePosition;
   result.windowSource = pending.source;
   if (pending.parent)
     result.value = "window:" + windowName(*pending.parent);

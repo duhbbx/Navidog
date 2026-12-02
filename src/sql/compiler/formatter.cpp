@@ -577,8 +577,8 @@ class Layout {
          token.up == "RECORD");
     const bool identityOverrideKeyword = dialect == Dialect::PostgreSQL && token.up == "OVERRIDING";
     const bool postgresStatisticsKeyword = dialect == Dialect::PostgreSQL && token.up == "STATISTICS";
-    const bool postgresWindowNullKeyword = dialect == Dialect::PostgreSQL && token.up == "RESPECT" &&
-        featureStatus(dialect, options.language, SqlFeature::PostgresWindowNullTreatment) == FeatureStatus::Available;
+    const bool windowNullKeyword = token.up == "RESPECT" &&
+        featureStatus(dialect, options.language, SqlFeature::WindowNullTreatment) == FeatureStatus::Available;
     const bool cockroachIndexKeyword = options.language.extension == SqlExtension::CockroachDb &&
         (token.up == "STORING" || token.up == "COVERING");
     const bool yugabyteLayoutKeyword = options.language.extension == SqlExtension::YugabyteDb &&
@@ -593,7 +593,7 @@ class Layout {
         (!token.contextualKeyword && !arithmeticKeyword && !distributedKeyword && !hierarchyKeyword &&
          !identityOverrideKeyword && !postgresStatisticsKeyword && !h2Keyword &&
          !oracleTypeKeyword && !mysqlFullTextKeyword && !cockroachIndexKeyword &&
-         !yugabyteLayoutKeyword && !sqlServerStatisticsKeyword && !postgresWindowNullKeyword && !keywords.count(token.up)))
+         !yugabyteLayoutKeyword && !sqlServerStatisticsKeyword && !windowNullKeyword && !keywords.count(token.up)))
       return token.raw;
     if (style.keywordCase == KeywordCase::Upper)
       return token.up;

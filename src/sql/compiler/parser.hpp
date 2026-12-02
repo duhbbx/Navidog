@@ -154,7 +154,7 @@ struct NameCompletionProbe {
   std::vector<std::string> sqlServerExecKeywords = {};
   std::vector<std::string> keywords = {};
   bool keywordPunctuation = false;
-  bool postgresWindowNullTreatment = false;
+  bool windowModifiers = false;
   bool preparedName = false, typeName = false, cursorName = false;
   bool collationName = false, collationSuffix = false;
   bool oraclePagination = false, oraclePaginationValue = false;
@@ -300,6 +300,13 @@ protected:
   ExprId intervalExpression();
   ExprId extractExpression();
   void intervalTypeTail(BasicTypeSpec<QualifiedName> &);
+  bool oracleWindowValueArgument_ = false;
+  bool windowProbeHere(std::size_t ahead = 0) const;
+  void noteWindowModifiers(std::initializer_list<const char *>);
+  bool windowNullTreatmentAhead() const;
+  WindowNullTreatmentSyntax readWindowNullTreatment();
+  std::pair<std::optional<WindowNullTreatmentSyntax>, std::optional<WindowValuePositionSyntax>>
+  windowCallModifiers(ExprId base);
   ExprId window(ExprId);
   ExprId oracleListAgg(QualifiedName, std::size_t begin);
   ExprId mysqlGroupConcat(QualifiedName, std::size_t begin);

@@ -186,9 +186,29 @@ class Semantics {
       report(call, "OVER requires an aggregate or window function");
     const auto name = call.name.empty() ? "" : asciiUpper(call.name.back());
     if (e.windowNullTreatment && (kind != RoutineKind::Window ||
-        (call.routineResolved && call.routineSchema != "pg_catalog")))
+        !windowSupportsNullTreatment(c.dialect, name) ||
+        (c.dialect == Dialect::PostgreSQL && call.routineResolved && call.routineSchema != "pg_catalog")))
       c.report(DiagnosticCode::InvalidQueryShape, e.windowNullTreatment->origin,
-               "IGNORE/RESPECT NULLS requires a native PostgreSQL window function");
+               "NULL treatment requires a native navigation window function");
+    if (e.windowValuePosition && (kind != RoutineKind::Window || name != "NTH_VALUE"))
+      c.report(DiagnosticCode::InvalidQueryShape, e.windowValuePosition->origin,
+               "FROM FIRST/LAST is specific to NTH_VALUE");
+    if (e.windowNullTreatment && c.dialect == Dialect::SQLServer && spec.ordering.empty())
+      report(e, "SQL Server window calls with explicit NULL treatment require ORDER BY");
+    if (e.windowNullTreatment && c.dialect == Dialect::Oracle && (name == "LAG" || name == "LEAD") &&
+        call.operands.size() >= 2) {
+      const auto &offset = expr(q, call.operands[1]);
+      const bool signedNumber = offset.kind == ExprKind::Unary && offset.operands.size() == 1 &&
+          (offset.value == "+" || offset.value == "-");
+      const auto &magnitude = signedNumber ? expr(q, offset.operands.front()) : offset;
+      if (magnitude.kind == ExprKind::Number && !magnitude.value.empty() &&
+          magnitude.value.find_first_not_of("0123456789") == std::string::npos) {
+        const bool zero = magnitude.value.find_first_not_of('0') == std::string::npos;
+        if ((!zero && signedNumber && offset.value == "-") ||
+            (zero && e.windowNullTreatment->mode == WindowNullTreatment::Ignore))
+          report(offset, "Oracle LAG/LEAD with IGNORE NULLS requires a positive offset; RESPECT NULLS permits zero");
+      }
+    }
     const bool strictOrder =
         c.dialect == Dialect::SQLServer || c.dialect == Dialect::Oracle;
     if (strictOrder && spec.ordering.empty() &&

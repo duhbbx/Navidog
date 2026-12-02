@@ -416,7 +416,7 @@ struct ConversionOptions {
 enum class ConversionChangeKind {
   Qualifier, Type, NullOrdering, Pagination, TableShorthand, DerivedValues,
   CteSyntax, WindowExclusion, SymmetricBounds, DateLiteral, OneRowSource,
-  UpdateTarget, DdlCommit, RoutineBody, AggregateFilter, GroupingQuantifier, WindowNullTreatment
+  UpdateTarget, DdlCommit, RoutineBody, AggregateFilter, GroupingQuantifier, WindowNullTreatment, WindowValuePosition
 };
 struct ConversionChange {
   ConversionChangeKind kind;
