@@ -18,6 +18,7 @@ inline constexpr Db2Register db2Registers[] = {
     {"CURRENT SCHEMA", "CURRENT_SCHEMA", TypeFamily::VarCharacter, 128},
     {"CURRENT SERVER", "CURRENT_SERVER", TypeFamily::VarCharacter, 18},
     {"CURRENT PATH", "CURRENT_PATH", TypeFamily::VarCharacter, 2048},
+    {"CURRENT PACKAGE PATH", "", TypeFamily::VarCharacter, 4096},
     {"CURRENT ISOLATION", "", TypeFamily::Character, 2},
     {"CURRENT MEMBER", "", TypeFamily::Integer, 32},
     {"CURRENT USER", "CURRENT_USER", TypeFamily::VarCharacter, 128},
@@ -50,4 +51,9 @@ inline bool db2SchemaHostVariable(std::string_view name) {
            (c >= '0' && c <= '9') || c == '_' || c == '$' || c >= 128;
   });
 }
+inline constexpr std::string_view db2SystemPath[] = {"SYSIBM", "SYSFUN", "SYSPROC", "SYSIBMADM", "SYSHADOOP"};
+inline bool db2PathContains(const std::vector<std::string> &path, std::string_view schema) {
+  return schema == "SYSIBM" || std::find(path.begin(), path.end(), schema) != path.end();
+}
+std::optional<Diagnostic> observeDb2Path(NameResolutionContext &, const Db2PathSetting &);
 } // namespace navidog::sql::compiler

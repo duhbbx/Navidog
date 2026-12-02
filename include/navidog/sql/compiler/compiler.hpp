@@ -852,12 +852,23 @@ enum class StatementKind {
   OracleSession,
   TiDbIndexAdvisor,
   Db2SetSchema,
-  Db2SetIsolation
+  Db2SetIsolation,
+  Db2SetPath
 };
 enum class Db2SchemaValueKind { Identifier, String, Authorization, HostVariable };
 struct Db2SchemaSetting {
   Db2SchemaValueKind kind = Db2SchemaValueKind::Identifier;
   std::string value;
+  SourceRange origin;
+};
+enum class Db2PathTermKind { Identifier, String, HostVariable, SystemPath, CurrentPath, PackagePath, User };
+struct Db2PathTerm {
+  Db2PathTermKind kind = Db2PathTermKind::Identifier;
+  std::string value;
+  SourceRange origin;
+};
+struct Db2PathSetting {
+  std::vector<Db2PathTerm> terms;
   SourceRange origin;
 };
 enum class OracleSessionValueKind { Identifier, String, Keyword, Number };
@@ -1998,6 +2009,7 @@ struct Statement {
   std::optional<TransactionSyntax> transaction;
   std::shared_ptr<const std::vector<OracleSessionSetting>> oracleSession;
   std::shared_ptr<const Db2SchemaSetting> db2Schema;
+  std::shared_ptr<const Db2PathSetting> db2SetPath = {};
   std::optional<OracleRoutineAlterSyntax> oracleRoutineAlter;
   std::optional<PreparedSyntax> prepared;
   std::optional<RoleControl> role;
@@ -2196,6 +2208,8 @@ struct NameResolutionContext {
   bool oracleGroupByPositionEnabled = false;
   bool db2SchemaUnknown = false;
   std::optional<Db2Isolation> db2SessionIsolation;
+  // Written CURRENT PATH entries. SYSIBM is implicit during routine lookup.
+  std::shared_ptr<const std::vector<std::string>> db2RoutinePath = {};
 };
 bool oraclePackagedRoutineMatches(const NameResolutionContext &, const RoutineDefinition &,
                                   const std::vector<std::string> &);
@@ -2480,6 +2494,7 @@ struct ModelStatement {
   std::optional<ModelTransaction> transaction;
   std::shared_ptr<const std::vector<OracleSessionSetting>> oracleSession;
   std::shared_ptr<const Db2SchemaSetting> db2Schema;
+  std::shared_ptr<const Db2PathSetting> db2SetPath = {};
   std::optional<ModelOracleRoutineAlter> oracleRoutineAlter;
   std::optional<ModelPrepared> prepared;
   std::optional<RoleControl> role;

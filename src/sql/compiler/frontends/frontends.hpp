@@ -74,6 +74,7 @@ private:
   void pagination(SelectStatement &) override;
   std::optional<Db2Isolation> isolationLevel();
   Statement setIsolation();
+  Statement setPath();
   DmlGrammar dmlGrammar() const override;
   DdlGrammar ddlGrammar() const override { return {}; }
   bool nameToken() const override;

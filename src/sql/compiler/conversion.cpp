@@ -8,7 +8,6 @@
 #include "sqlserver_syntax.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
-#include <charconv>
 #include <set>
 #include <sstream>
 
@@ -87,23 +86,6 @@ struct ConversionChanges {
     result->changes.push_back({kind, statement, origin, std::move(before), std::move(after)});
   }
 };
-std::optional<std::int64_t> sequenceInteger(const ModelStatement &query, ExprId id) {
-  if (!id) return {};
-  const auto *value = &query.expressions.at(id);
-  bool negative = false;
-  if (value->kind == ExprKind::Unary && value->operands.size() == 1 && (value->value == "+" || value->value == "-")) {
-    negative = value->value == "-";
-    value = &query.expressions.at(value->operands.front());
-  }
-  if (value->kind != ExprKind::Number || value->value.empty() ||
-      value->value.find_first_not_of("0123456789") != std::string::npos) return {};
-  const auto text = negative ? "-" + value->value : value->value;
-  std::int64_t number = 0;
-  const auto end = text.data() + text.size();
-  const auto parsed = std::from_chars(text.data(), end, number);
-  return parsed.ec == std::errc{} && parsed.ptr == end ? std::optional<std::int64_t>{number} : std::nullopt;
-}
-
 std::optional<std::string> convertSequence(ModelProgram &model, ModelStatement &query, ModelDdl &ddl,
     Dialect source, Dialect target, const LanguageOptions &targetLanguage, const ConversionChanges &change) {
   const auto supported = [](Dialect dialect) {
@@ -123,15 +105,15 @@ std::optional<std::string> convertSequence(ModelProgram &model, ModelStatement &
     if (!defined.insert(group).second)
       return "sequence options must define a single cache and cycle policy";
     switch (kind) {
-    case Kind::Start: first = sequenceInteger(query, expression); break;
-    case Kind::Increment: step = sequenceInteger(query, expression); break;
-    case Kind::Minimum: minimum = sequenceInteger(query, expression); break;
-    case Kind::Maximum: maximum = sequenceInteger(query, expression); break;
+    case Kind::Start: first = exactSignedIntegerLiteral(query, expression); break;
+    case Kind::Increment: step = exactSignedIntegerLiteral(query, expression); break;
+    case Kind::Minimum: minimum = exactSignedIntegerLiteral(query, expression); break;
+    case Kind::Maximum: maximum = exactSignedIntegerLiteral(query, expression); break;
     case Kind::NoMinimum:
     case Kind::NoMaximum:
       return "native sequence bounds differ; specify explicit MINVALUE and MAXVALUE";
     case Kind::Cache:
-      if (source != Dialect::PostgreSQL || sequenceInteger(query, expression) != 1)
+      if (source != Dialect::PostgreSQL || exactSignedIntegerLiteral(query, expression) != 1)
         return "sequence preallocation differs between engines; use CACHE 1 on PostgreSQL or NO CACHE/NOCACHE";
       cache = i;
       break;
@@ -1018,6 +1000,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       issue(errors, q.origin, "HANDLER requires native storage access and session state");
     if (q.db2Schema && (source != target || !options.qualifiers.empty()))
       issue(errors, q.origin, "Db2 SET SCHEMA requires the original session namespace");
+    if (q.db2SetPath && (source != target || !options.qualifiers.empty()))
+      issue(errors, q.origin, "Db2 SET PATH requires the original routine namespace and lookup order");
     if (q.oracleRoutineAlter) {
       auto &alter = *q.oracleRoutineAlter;
       if (source != target || model.sourceExtension != SqlExtension::None) {

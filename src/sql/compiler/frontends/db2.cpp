@@ -38,6 +38,10 @@ std::optional<ExprId> Parser::readDb2Register() {
     if (eat("FUNCTION")) {
       expect("PATH");
       reg = db2SpecialRegister("CURRENT PATH");
+    } else if (eat("PACKAGE")) {
+      if (completionNameAhead()) nameCompletionProbe_->keywords = {"PATH"};
+      expect("PATH");
+      reg = db2SpecialRegister("CURRENT PACKAGE PATH");
     } else {
       if (current().kind == TokenKind::Word)
         reg = db2SpecialRegister("CURRENT " + asciiUpper(current().value));
@@ -83,13 +87,15 @@ bool Db2Parser::nameToken() const {
 bool Db2Parser::sessionStatementAhead() const {
   if (!at("SET")) return false;
   const auto keyword = at("CURRENT", 1) ? 2u : 1u;
-  return at("SCHEMA", keyword) || at("ISOLATION", keyword) ||
-      (keyword == 2 && at("SQLID", keyword));
+  return at("SCHEMA", keyword) || at("ISOLATION", keyword) || at("PATH", keyword) ||
+      (keyword == 1 && at("CURRENT_PATH", keyword)) || (keyword == 2 && at("SQLID", keyword));
 }
 
 Statement Db2Parser::sessionStatement() {
   expect("SET");
+  if (eat("CURRENT_PATH")) return setPath();
   eat("CURRENT");
+  if (eat("PATH")) return setPath();
   if (eat("ISOLATION")) return setIsolation();
   if (!eat("SCHEMA")) expect("SQLID");
   eat("=");
@@ -115,6 +121,55 @@ Statement Db2Parser::sessionStatement() {
   statement.kind = StatementKind::Db2SetSchema;
   statement.db2Schema = std::move(target);
   return statement;
+}
+
+Statement Db2Parser::setPath() {
+  eat("=");
+  auto setting = std::make_shared<Db2PathSetting>();
+  setting->origin.begin = current().range.begin;
+  const auto offer = [&](std::initializer_list<const char *> words, bool schema = false) {
+    if (!completionNameAhead()) return;
+    nameCompletionProbe_->keywords.assign(words.begin(), words.end());
+    nameCompletionProbe_->keywordPunctuation = true;
+    nameCompletionProbe_->db2PathValue = schema;
+  };
+  do {
+    syntaxNode();
+    offer({"SYSTEM PATH", "CURRENT PATH", "CURRENT PACKAGE PATH", "USER"}, true);
+    Db2PathTerm term;
+    term.origin.begin = current().range.begin;
+    if (eat("SYSTEM")) {
+      offer({"PATH"});
+      expect("PATH");
+      term.kind = Db2PathTermKind::SystemPath;
+    } else if (eat("CURRENT_PATH")) {
+      term.kind = Db2PathTermKind::CurrentPath;
+    } else if (eat("CURRENT")) {
+      offer({"PATH", "PACKAGE PATH"});
+      const bool package = eat("PACKAGE");
+      if (package) offer({"PATH"});
+      expect("PATH");
+      term.kind = package ? Db2PathTermKind::PackagePath : Db2PathTermKind::CurrentPath;
+    } else if (eat("USER")) {
+      term.kind = Db2PathTermKind::User;
+    } else if (current().kind == TokenKind::Parameter || current().kind == TokenKind::String) {
+      auto token = take();
+      term.kind = token.kind == TokenKind::Parameter ? Db2PathTermKind::HostVariable : Db2PathTermKind::String;
+      term.value = std::move(token.value);
+      if (term.kind == Db2PathTermKind::HostVariable && !db2SchemaHostVariable(term.value))
+        fail("expected a Db2 path host variable");
+    } else {
+      const auto part = namePart();
+      term.value = canonicalIdentifier(context_.dialect, context_.ast.identifier(part.identifier), part.quoted);
+    }
+    term.origin.end = previous().range.end;
+    setting->terms.push_back(std::move(term));
+  } while (eat(","));
+  setting->origin.end = previous().range.end;
+  Statement result;
+  result.kind = StatementKind::Db2SetPath;
+  result.db2SetPath = std::move(setting);
+  return result;
 }
 
 std::optional<Db2Isolation> Db2Parser::isolationLevel() {

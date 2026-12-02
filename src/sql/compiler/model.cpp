@@ -355,8 +355,9 @@ public:
     m.fixedJoinOrder = s.fixedJoinOrder;
     m.oracleSession = s.oracleSession;
     m.db2Schema = s.db2Schema;
+    m.db2SetPath = s.db2SetPath;
     m.db2SetIsolation = s.db2SetIsolation;
-    if (m.db2Schema || m.db2SetIsolation)
+    if (m.db2Schema || m.db2SetPath || m.db2SetIsolation)
       m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
     if (s.oracleRoutineAlter) {
       const auto &syntax = *s.oracleRoutineAlter;

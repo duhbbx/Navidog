@@ -2,6 +2,8 @@
 #include "navidog/sql/compiler/conversion.hpp"
 #include "parser.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
+#include "navidog/sql/compiler/operator_catalog.hpp"
+#include "db2_registers.hpp"
 #include <algorithm>
 #include <iterator>
 #include <map>
@@ -402,6 +404,7 @@ void ScriptContext::invalidate() {
     d->names.schema.clear();
     d->names.db2SchemaUnknown = true;
     d->names.db2SessionIsolation.reset();
+    d->names.db2RoutinePath.reset();
   }
 }
 std::vector<std::string> ScriptContext::sqlServerCursorNames(bool globalOnly, std::size_t limit) const {
@@ -420,6 +423,7 @@ NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext resu
     result.schema = d->names.schema;
     result.db2SchemaUnknown = d->names.db2SchemaUnknown;
     result.db2SessionIsolation = d->names.db2SessionIsolation;
+    result.db2RoutinePath = d->names.db2RoutinePath;
   }
   if (d->dialect == Dialect::SQLServer) {
     result.sqlServerTables = d->names.sqlServerTables;
@@ -620,9 +624,19 @@ std::vector<RoutineDefinition>
 ScriptContext::findRoutines(const NameResolutionContext &ctx,
                             const std::vector<std::string> &name,
                             bool procedure) const {
-  // Db2 resolves unqualified routines in the SQL path, not CURRENT SCHEMA.
-  // The catalog does not expose an authoritative ordered routine path yet.
-  if (d->dialect == Dialect::Db2 && name.size() == 1) return {};
+  if (d->dialect == Dialect::Db2 && name.size() == 1) {
+    std::vector<RoutineDefinition> routines;
+    if (!routineLookupComplete(ctx, name, procedure)) return routines;
+    const auto append = [&](const std::string &schema) {
+      auto qualified = findRoutines(ctx, {schema, name.front()}, procedure);
+      routines.insert(routines.end(), std::make_move_iterator(qualified.begin()),
+                      std::make_move_iterator(qualified.end()));
+    };
+    const auto &path = *ctx.db2RoutinePath;
+    if (std::find(path.begin(), path.end(), "SYSIBM") == path.end()) append("SYSIBM");
+    for (const auto &schema : path) append(schema);
+    return routines;
+  }
   auto out = d->baseCurrent() ? d->base->findRoutines(ctx, name, procedure)
                               : std::vector<RoutineDefinition>{};
   out.erase(std::remove_if(out.begin(), out.end(), [&](const auto &item) {
@@ -654,7 +668,17 @@ ScriptContext::findRoutines(const NameResolutionContext &ctx,
 bool ScriptContext::routineLookupComplete(const NameResolutionContext &ctx,
                                           const std::vector<std::string> &name,
                                           bool procedure) const {
-  if (d->dialect == Dialect::Db2 && name.size() == 1) return false;
+  if (d->dialect == Dialect::Db2 && name.size() == 1) {
+    if (!ctx.db2RoutinePath || !d->baseCurrent() ||
+        (!procedure && builtinOperator(Dialect::Db2, name, {}, 0))) return false;
+    const auto verified = [&](const std::string &schema) {
+      return d->base->routineLookupComplete(ctx, {schema, name.front()}, procedure);
+    };
+    const auto &path = *ctx.db2RoutinePath;
+    return verified("SYSIBM") && std::all_of(path.begin(), path.end(), [&](const auto &schema) {
+      return schema == "SYSIBM" || verified(schema);
+    });
+  }
   if (!findRoutines(ctx, name, procedure).empty())
     return true;
   if (d->dialect == Dialect::Oracle && !name.empty() && name.size() <= 3) {
@@ -777,6 +801,7 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
                       {},
                       "invalid script statement reference"};
   const auto &q = program.queries[id - 1];
+  if (q.db2SetPath) return observeDb2Path(d->names, *q.db2SetPath);
   if (q.db2SetIsolation) {
     d->names.db2SessionIsolation = q.db2SetIsolation->level;
     return {};

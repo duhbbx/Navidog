@@ -1461,7 +1461,7 @@ class Completer {
         if (q.origin.end > localBegin)
           continue;
         if (q.ddl || q.transaction || q.role || q.mysqlHandler || q.oracleSession ||
-            q.db2Schema || q.db2SetIsolation || q.kind == StatementKind::Call) {
+            q.db2Schema || q.db2SetPath || q.db2SetIsolation || q.kind == StatementKind::Call) {
           if (auto error = context->observe(parsed->model, root)) {
             result.diagnostics.push_back(*error);
             break;
@@ -6467,8 +6467,17 @@ class Completer {
       expect = Expect::FixedKeywords;
       punctuationCompletion = true;
       keywordChoices = before.size() == 1 ? std::vector<std::string>{"SCHEMA", "CURRENT SCHEMA", "ISOLATION",
-                                                                    "CURRENT ISOLATION"}
-                                         : std::vector<std::string>{"SCHEMA", "SQLID", "ISOLATION"};
+                                                                    "CURRENT ISOLATION", "PATH", "CURRENT PATH", "CURRENT_PATH"}
+                                         : std::vector<std::string>{"SCHEMA", "SQLID", "ISOLATION", "PATH"};
+      return;
+    }
+    if (nameSite.db2PathValue) {
+      expect = Expect::FixedKeywords;
+      punctuationCompletion = true;
+      if (qualifier.empty() && !parameterPrefix) {
+        if (catalog) objects(CatalogObjectKind::Schema);
+        if (!quotedPrefix) keywordChoices = std::move(nameSite.keywords);
+      }
       return;
     }
     if (nameSite.db2SchemaValue) {
@@ -8103,10 +8112,12 @@ class Completer {
       if (!r.packageName.empty() && !scope->empty())
         add(label.substr(0, label.size() - 1), insertion, "Oracle package",
             CompletionKind::Package, 115);
+      const bool onDb2Path = dialect == Dialect::Db2 && names.db2RoutinePath &&
+          db2PathContains(*names.db2RoutinePath, r.schema);
       call(label + r.name, insertion + spelling(r.name, quotedPrefix),
            std::to_string(r.minArguments) + ".." + (r.variadic ? "*" : std::to_string(r.maxArguments)) +
-               " args" + std::string(category),
-           procedure ? CompletionKind::Procedure : CompletionKind::Function, 100);
+               " args" + std::string(category) + (onDb2Path ? " · SQL path" : ""),
+           procedure ? CompletionKind::Procedure : CompletionKind::Function, onDb2Path ? 125 : 100);
     };
     const bool handlerRead = nameSite.mysqlHandlerExpression ||
         (cursorQuery && cursorQuery->mysqlHandler &&
@@ -8350,7 +8361,7 @@ class Completer {
     if (dialect == Dialect::H2)
       words.insert(words.end(), {"TOP", "FETCH FIRST", "MINUS", "ILIKE"});
     if (dialect == Dialect::Db2 && expect == Expect::Statement)
-      words.insert(words.end(), {"VALUES", "SET SCHEMA", "SET CURRENT ISOLATION"});
+      words.insert(words.end(), {"VALUES", "SET SCHEMA", "SET PATH", "SET CURRENT ISOLATION"});
     if (dialect == Dialect::SQLServer)
       for (auto w : {"TOP", "OUTPUT", "GO", "MERGE", "CROSS APPLY",
                      "OUTER APPLY", "TRY", "CATCH", "EXEC"})

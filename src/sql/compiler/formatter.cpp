@@ -1563,7 +1563,7 @@ FormatResult runFormat(Dialect dialect, std::string source,
       }
     }
     if (dialect == Dialect::SQLServer || dialect == Dialect::PostgreSQL || dialect == Dialect::Oracle ||
-        mysql(dialect) || dialect == Dialect::SQLite) {
+        mysql(dialect) || dialect == Dialect::SQLite || dialect == Dialect::Db2) {
       const auto tokenAt = [&](std::size_t offset) {
         return std::lower_bound(tokens.begin(), tokens.end(), offset,
             [](const auto &entry, auto position) { return entry.range.begin < position; });
@@ -1604,6 +1604,7 @@ FormatResult runFormat(Dialect dialect, std::string source,
             token->contextualKeyword |= token->kind == TokenKind::Word && !token->identifier;
         };
         if (statement.tiDbRecovery) markTraversal(statement.tiDbRecovery->origin);
+        if (statement.db2SetPath) markTraversal(statement.range);
         if (statement.ddl && statement.ddl->tiDbTtl) markTraversal(statement.ddl->tiDbTtl->origin);
         if (statement.ddl && statement.ddl->object == ObjectKind::Sequence &&
             !statement.ddl->name.empty() && !statement.ddl->sequenceOptions.empty())

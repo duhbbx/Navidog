@@ -7008,6 +7008,78 @@ void postgresAlterGenerationExpression() {
   convert.targetLanguage->postgresMajor = 17;
   CHECK(convertSql(pg, pg, set, convert).ok());
 }
+void db2RoutinePath() {
+  constexpr auto db2 = Dialect::Db2;
+  struct VerifiedCatalog final : CatalogSnapshot {
+    MemoryCatalog entries;
+    bool systemComplete = true;
+    std::optional<TableDefinition> findTable(const NameResolutionContext &context,
+                                             const std::vector<std::string> &name) const override {
+      return entries.findTable(context, name);
+    }
+    std::vector<RoutineDefinition> findRoutines(const NameResolutionContext &context,
+                                                 const std::vector<std::string> &name,
+                                                 bool procedure) const override {
+      return entries.findRoutines(context, name, procedure);
+    }
+    bool routineLookupComplete(const NameResolutionContext &, const std::vector<std::string> &name,
+                               bool) const override {
+      return name.size() == 2 && (name.front() != "SYSIBM" || systemComplete);
+    }
+  } catalog;
+  catalog.entries.tables.push_back({"app", "BASE", "ITEM", {{"ID", ValueType::Integer}}});
+  catalog.entries.routines.push_back({"app", "SALES", "REPRICE", 1, 1, false, false, ValueType::Decimal, RoutineKind::Scalar});
+  catalog.entries.routines.push_back({"app", "LEGACY", "REPRICE", 2, 2, false, false, ValueType::String, RoutineKind::Scalar});
+  catalog.entries.routines.push_back({"app", "SYSIBM", "SYSTEM_EXACT", 0, 0, false, false, ValueType::Integer, RoutineKind::Scalar});
+  const NameResolutionContext names{"app", "BASE", db2};
+  const auto compileHere = [&](const std::string &sql) { return compile(db2, sql, {}, &catalog, names); };
+  const std::string sql =
+      "set current path = SALES, 'MiXeD ', \"With,Comma\"; "
+      "set current_path = current path, LEGACY; "
+      "SELECT id, reprice(1), system_exact(), current package path FROM item; "
+      "ROLLBACK; VALUES CURRENT PATH;";
+  const auto parsed = compileHere(sql);
+  success(*parsed);
+  const auto &query = parsed->model.at(parsed->model.roots.at(2) - 1);
+  const auto &afterRollback = parsed->model.at(parsed->model.roots.back() - 1);
+  CHECK(afterRollback.context.db2RoutinePath == query.context.db2RoutinePath);
+  CHECK(!afterRollback.catalogChecked);
+  CHECK(query.context.schema == "BASE" && query.context.db2RoutinePath);
+  CHECK((*query.context.db2RoutinePath == std::vector<std::string>{"SALES", "MiXeD", "With,Comma", "LEGACY"}));
+  CHECK(query.expressions.at(query.projections[1].expression).routineSchema == "SALES");
+  CHECK(query.expressions.at(query.projections[2].expression).routineSchema == "SYSIBM");
+  const auto &packagePath = query.expressions.at(query.projections[3].expression);
+  CHECK(packagePath.kind == ExprKind::Db2SpecialRegister && parsed->model.types.get(packagePath.sqlType).length == 4096);
+  CHECK(dumpAST(*parsed).find("\"db2SetPath\"") != std::string::npos);
+  CHECK(dumpModel(*parsed).find("\"db2RoutinePath\"") != std::string::npos);
+  const auto output = generateSql(parsed->model, db2);
+  CHECK(output.ok() && output.sql.find("SET PATH =") != std::string::npos &&
+        output.sql.find("CURRENT PACKAGE PATH") != std::string::npos);
+  success(*compileHere(output.sql));
+  CHECK(!convertSql(db2, Dialect::PostgreSQL, "SET PATH = sales;").ok());
+  CHECK(formatSql(db2, "set current_path = sales, system path;").sql.find("SYSTEM PATH") != std::string::npos);
+  const auto runtime = compileHere("SET PATH = sales, USER; SET PATH = :dynamic_schema, CURRENT PACKAGE PATH; "
+      "SELECT reprice(1,2,3) FROM item;");
+  success(*runtime);
+  CHECK(!runtime->model.at(runtime->model.roots.back() - 1).context.db2RoutinePath);
+  CHECK(generateSql(runtime->model, db2).sql.find(":dynamic_schema") != std::string::npos);
+
+  for (const auto *invalid : {"SET PATH = sales, SALES;", "SET PATH = a, 'A ';", "SET PATH = SYSPUBLIC;",
+                             "SET PATH = SYSTEM PATH, SYSFUN;", "SET PATH = sales; SET PATH = CURRENT_PATH, sales;",
+                             "SET PATH = USER, 'ALL', 'ALL';", "SET PATH = '  ';", "SET PATH = '';"} )
+    CHECK(has(*compileHere(invalid), DiagnosticCode::InvalidQueryShape));
+  std::string wide = "SET PATH = ";
+  for (int i = 0; i < 16; ++i) {
+    if (i) wide += ", ";
+    wide += "'" + std::to_string(i) + std::string(125, 'A') + "'";
+  }
+  CHECK(has(*compileHere(wide + ";"), DiagnosticCode::InvalidQueryShape));
+  CHECK(has(*compileHere("SET PATH = sales; SELECT reprice(1,2) FROM item;"), DiagnosticCode::RoutineArgumentCount));
+  CHECK(has(*compileHere("SET PATH = legacy; SELECT not_on_path() FROM item;"), DiagnosticCode::UnknownRoutine));
+  success(*compileHere("SET PATH = sales; SELECT legacy.reprice(1,2), ABS(4) FROM item;"));
+  catalog.systemComplete = false;
+  success(*compileHere("SET PATH = sales; SELECT reprice(1,2), not_on_path() FROM item;"));
+}
 void db2SpecialRegisters() {
   constexpr auto d = Dialect::Db2;
   const std::string source =
@@ -7282,6 +7354,7 @@ int main() {
       {"PostgreSQL ALTER generation expressions bind against the updated table", postgresAlterGenerationExpression},
       {"Db2 special registers retain session and datetime types", db2SpecialRegisters},
       {"Db2 session schema writes update only the relation namespace", db2SetSchema},
+      {"Db2 SQL paths remain independent of the table namespace", db2RoutinePath},
       {"Db2 isolation tracks requested statement and session scopes", db2IsolationSettings},
       {"MariaDB RETURNING binds the write target and respects version limits", mariaDbReturning},
       {"H2 EXPLAIN retains the planned statement and execution mode", h2Explain},

@@ -283,6 +283,9 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
       child(setting.parameter, setting.origin);
   if (sql.db2Schema)
     child(sql.db2Schema->value, sql.db2Schema->origin);
+  if (sql.db2SetPath)
+    for (const auto &term : sql.db2SetPath->terms)
+      child(excerpt(shifted(term.origin, shift)), term.origin);
   if (sql.db2SetIsolation)
     child(sql.db2SetIsolation->level ? std::string(db2IsolationName(*sql.db2SetIsolation->level)) : "RESET",
           sql.db2SetIsolation->origin);

@@ -1390,6 +1390,19 @@ void oracleSessionJson(std::ostream &out, const std::shared_ptr<const std::vecto
   out << ",\"oracleSession\":";
   oracleSettingsJson(out, *settings);
 }
+void db2PathJson(std::ostream &out, const std::shared_ptr<const Db2PathSetting> &setting) {
+  if (!setting) return;
+  out << ",\"db2SetPath\":[";
+  bool comma = false;
+  for (const auto &term : setting->terms) {
+    if (comma) out << ',';
+    comma = true;
+    out << "{\"kind\":" << int(term.kind) << ",\"value\":" << json(term.value)
+        << ",\"range\":[" << term.origin.begin << ',' << term.origin.end << "]}";
+  }
+  out << ']';
+}
+
 void db2SchemaJson(std::ostream &out, const std::shared_ptr<const Db2SchemaSetting> &setting) {
   if (!setting) return;
   out << ",\"db2Schema\":{\"kind\":" << int(setting->kind) << ",\"value\":" << json(setting->value)
@@ -2085,6 +2098,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   transactionJson(out, s.transaction, [&](const auto &n) { names(out, c, {n}); });
   oracleSessionJson(out, s.oracleSession);
   db2SchemaJson(out, s.db2Schema);
+  db2PathJson(out, s.db2SetPath);
   oracleRoutineAlterJson(out, s.oracleRoutineAlter, [&](const auto &n) { names(out, c, n); });
   preparedJson(out, c, s.prepared, s.source, [&](const auto &n) { names(out, c, {n}); });
   roleJson(out, s.role);
@@ -2371,6 +2385,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     transactionJson(out, m.transaction, [&](const auto &n) { out << json(n); });
     oracleSessionJson(out, m.oracleSession);
     db2SchemaJson(out, m.db2Schema);
+    db2PathJson(out, m.db2SetPath);
     oracleRoutineAlterJson(out, m.oracleRoutineAlter, [&](const auto &n) { strings(out, n); });
     preparedJson(out, c, m.prepared, m.source, [&](const auto &n) { out << json(n); });
     roleJson(out, m.role);
@@ -2636,6 +2651,10 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     db2IsolationJson(out, "db2WriteIsolation", m.db2WriteIsolation);
     if (m.context.db2SessionIsolation)
       out << ",\"db2SessionIsolation\":" << json(db2IsolationName(*m.context.db2SessionIsolation));
+    if (m.context.db2RoutinePath) {
+      out << ",\"db2RoutinePath\":";
+      strings(out, *m.context.db2RoutinePath);
+    }
     sqlServerOutputJson(out, m.sqlServerOutput);
     hierarchyJson(out, m.hierarchy);
     if (!m.distinctOn.empty()) {

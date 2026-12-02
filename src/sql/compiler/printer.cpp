@@ -3884,6 +3884,26 @@ public:
       put(value);
       break;
     }
+    case StatementKind::Db2SetPath: {
+      if (!db2() || program.sourceDialect != dialect || !q.db2SetPath || q.db2SetPath->terms.empty())
+        fail("Db2 SET PATH requires the native routine search path");
+      put("SET PATH = ");
+      separated(q.db2SetPath->terms, [&](const auto &term) {
+        switch (term.kind) {
+        case Db2PathTermKind::Identifier: identifier(term.value); break;
+        case Db2PathTermKind::String: literal(term.value); break;
+        case Db2PathTermKind::HostVariable:
+          if (!db2SchemaHostVariable(term.value)) fail("invalid Db2 path host variable");
+          put(term.value);
+          break;
+        case Db2PathTermKind::SystemPath: put("SYSTEM PATH"); break;
+        case Db2PathTermKind::CurrentPath: put("CURRENT PATH"); break;
+        case Db2PathTermKind::PackagePath: put("CURRENT PACKAGE PATH"); break;
+        case Db2PathTermKind::User: put("USER"); break;
+        }
+      });
+      break;
+    }
     case StatementKind::Db2SetSchema: {
       if (!db2() || program.sourceDialect != dialect || !q.db2Schema)
         fail("Db2 SET SCHEMA requires the native session namespace");

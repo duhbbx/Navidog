@@ -185,7 +185,7 @@ struct NameCompletionProbe {
   bool h2TypedTableName = false, h2TypedTableValue = false;
   bool oracleSessionKeywords = false;
   bool oracleSessionSchema = false;
-  bool db2SchemaValue = false;
+  bool db2SchemaValue = false, db2PathValue = false;
   bool oracleTransactionOptions = false;
   bool oracleTransactionName = false;
   bool sqliteJsonRoot = false;

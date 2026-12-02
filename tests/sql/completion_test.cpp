@@ -128,6 +128,19 @@ int main() {
       const auto d = Dialect::Db2;
       MemoryCatalog catalog;
       catalog.tables.push_back({"app", "SALES", "ORDERS", {{"ORDER_ID", ValueType::Integer}}});
+      expect(complete(d, "SET CURRENT PA|", &catalog), "PATH", CompletionKind::Keyword);
+      expect(complete(d, "SET CURRENT_PATH = SY|", &catalog), "SYSTEM PATH", CompletionKind::Keyword);
+      expect(complete(d, "SET PATH = SALES, CURRENT PACKAGE P|", &catalog), "PATH", CompletionKind::Keyword);
+      catalog.objects.push_back({CatalogObjectKind::Schema, "app", "SALES", "SALES"});
+      expect(complete(d, "SET PATH = SA|", &catalog), "SALES", CompletionKind::Schema);
+      catalog.routines.push_back({"app", "SALES", "REPORT_TOTAL", 1, 1, false, false, ValueType::Integer, RoutineKind::Scalar});
+      catalog.routines.push_back({"app", "HISTORY", "REPORT_TOTAL", 1, 1, false, false, ValueType::Integer, RoutineKind::Scalar});
+      const auto pathRoutines = complete(d, "SET PATH = SALES; VALUES (report_to|)", &catalog);
+      const auto *visible = find(pathRoutines, "SALES.REPORT_TOTAL", CompletionKind::Function);
+      const auto *other = find(pathRoutines, "HISTORY.REPORT_TOTAL", CompletionKind::Function);
+      check(visible && other && visible->detail.find("SQL path") != std::string::npos &&
+            other->detail.find("SQL path") == std::string::npos,
+            "Db2 routine completion ignored SQL path scope");
       catalog.tables.push_back({"app", "ARCHIVE", "ORDERS", {{"ARCHIVE_ID", ValueType::Integer}}});
       catalog.objects.push_back({CatalogObjectKind::Schema, "app", "ARCHIVE", "ARCHIVE"});
       catalog.routines.push_back({"app", "SALES", "REPORT", 0, 0, false, false});
