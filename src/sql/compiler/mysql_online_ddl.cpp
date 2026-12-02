@@ -34,10 +34,25 @@ std::optional<Diagnostic> lockError(Dialect dialect, const LanguageOptions &lang
   if (algorithm == Algorithm::Copy && lock == Lock::None) {
     if (dialect == Dialect::MySQL)
       return Diagnostic{DiagnosticCode::InvalidQueryShape, origin, "MySQL ALGORITHM=COPY does not support LOCK=NONE"};
-    if (!language.mariaDbAtLeast(11, 2))
+    if (dialect == Dialect::MariaDB && !language.mariaDbAtLeast(11, 2))
       return Diagnostic{DiagnosticCode::UnsupportedVersion, origin, "ALGORITHM=COPY with LOCK=NONE requires MariaDB 11.2 or later"};
   }
   return {};
+}
+std::optional<Diagnostic> onlineAlterError(Dialect dialect, const LanguageOptions &language, SourceRange origin) {
+  const auto status = featureStatus(dialect, language, SqlFeature::MySqlOnlineDdl);
+  if (status == FeatureStatus::Available) return {};
+  if (status == FeatureStatus::RequiresNewerVersion)
+    return Diagnostic{DiagnosticCode::UnsupportedVersion, origin, "TiDB algorithm assertions require TiDB 3.0 or later"};
+  return Diagnostic{DiagnosticCode::UnsupportedSyntax, origin,
+                    "online ALTER TABLE options require a native MySQL, MariaDB or TiDB profile"};
+}
+
+template<class Action>
+bool tiDbIndexBuild(const std::vector<Action> &actions) {
+  return std::any_of(actions.begin(), actions.end(), [](const auto &action) {
+    return action.kind == AlterKind::AddIndex;
+  });
 }
 
 template<class Enum, std::size_t N>
@@ -58,9 +73,7 @@ std::string_view mysqlAlterLockName(MySqlAlterLock lock) {
 std::optional<Diagnostic> mysqlAlterDirectiveError(Dialect dialect, const LanguageOptions &language,
     const std::vector<MySqlAlterDirective> &directives) {
   if (directives.empty()) return {};
-  if (!hasFeatureGrammar({dialect, language.extension}, SqlFeature::MySqlOnlineDdl))
-    return Diagnostic{DiagnosticCode::UnsupportedSyntax, directives.front().origin,
-                      "online ALTER TABLE options require a native MySQL or MariaDB profile"};
+  if (auto issue = onlineAlterError(dialect, language, directives.front().origin)) return issue;
   auto algorithm = Algorithm::Default;
   auto lock = Lock::Default;
   SourceRange lockOrigin;
@@ -76,21 +89,37 @@ std::optional<Diagnostic> mysqlAlterDirectiveError(Dialect dialect, const Langua
   return lockError(dialect, language, algorithm, lock, lockOrigin);
 }
 
+std::optional<Diagnostic> tiDbIndexAlgorithmError(const ModelDdl &ddl) {
+  if (!tiDbIndexBuild(ddl.actions)) return {};
+  for (auto i = ddl.mysqlAlterDirectives.rbegin(); i != ddl.mysqlAlterDirectives.rend(); ++i) {
+    const auto *algorithm = std::get_if<Algorithm>(&i->value);
+    if (!algorithm) continue;
+    if (*algorithm == Algorithm::Instant)
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, i->origin,
+                        "TiDB ADD INDEX needs index backfill; use ALGORITHM=INPLACE or DEFAULT"};
+    break;
+  }
+  return {};
+}
+
 bool Parser::mysqlAlterDirective(DdlSyntax &ddl) {
   const bool algorithm = at("ALGORITHM");
   if (!algorithm && !at("LOCK")) return false;
   const auto dialect = context_.dialect;
   const auto &language = context_.options;
-  if (!hasFeatureGrammar({dialect, language.extension}, SqlFeature::MySqlOnlineDdl))
-    fail("online ALTER TABLE options require a native MySQL or MariaDB profile", DiagnosticCode::UnsupportedSyntax);
+  if (const auto issue = onlineAlterError(dialect, language, current().range))
+    fail(issue->message, issue->code);
   const auto begin = take().range.begin;
   eat("=");
   const auto value = current().kind == TokenKind::Word ? asciiUpper(current().value) : std::string{};
   MySqlAlterDirective out;
   if (algorithm) {
-    if (completionNameAhead())
+    if (completionNameAhead()) {
+      const bool buildsIndex = dialect == Dialect::TiDB && tiDbIndexBuild(ddl.actions);
       for (const auto &[kind, text] : algorithms)
-        if (!algorithmError(dialect, language, kind, {})) nameCompletionProbe_->keywords.emplace_back(text);
+        if (!algorithmError(dialect, language, kind, {}) && (!buildsIndex || kind != Algorithm::Instant))
+          nameCompletionProbe_->keywords.emplace_back(text);
+    }
     const auto found = std::find_if(std::begin(algorithms), std::end(algorithms),
                                     [&](auto choice) { return choice.second == value; });
     if (found == std::end(algorithms))

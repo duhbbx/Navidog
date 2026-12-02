@@ -2311,6 +2311,21 @@ private slots:
         const auto mysqlFamily = navidog::compilerMySqlVersion(K::MySQL,V::MySQL5_7,V::MySQL8_4,"8.4.11");
         QVERIFY(mysqlFamily && mysqlFamily->major == 5 && mysqlFamily->minor == 7 && !mysqlFamily->patch);
         QVERIFY(!navidog::compilerMySqlVersion(K::MySQL,V::Auto,V::Unknown,"8.0.11-TiDB-v8.5.3"));
+        const auto tidb = navidog::compilerServerVersions(K::TiDB,V::Auto,V::TiDB8,"8.0.11-TiDB-v8.5.7");
+        QVERIFY(tidb.tiDbVersion && tidb.tiDbVersion->major == 8 && tidb.tiDbVersion->patch == 7);
+        QVERIFY(!tidb.mySqlVersion && !tidb.oceanBaseVersion);
+        const auto tidbFamily = navidog::compilerServerVersions(K::TiDB,V::TiDB7,V::TiDB8,"8.0.11-TiDB-v8.5.7");
+        QVERIFY(tidbFamily.tiDbVersion && tidbFamily.tiDbVersion->major == 7 && !tidbFamily.tiDbVersion->minor);
+        const auto bareOb = navidog::compilerServerVersions(K::OceanBase,V::Auto,V::Unknown,"4.3.5.5");
+        const auto taggedOb = navidog::compilerServerVersions(K::OceanBaseOracle,V::OceanBase4,V::OceanBase4,
+                                                              "5.7.25-OceanBase_CE-v4.3.5.5");
+        QVERIFY(bareOb == taggedOb);
+        QVERIFY(taggedOb.oceanBaseVersion && taggedOb.oceanBaseVersion->major == 4 &&
+                taggedOb.oceanBaseVersion->patch == 5 && taggedOb.oceanBaseVersion->revision == 5);
+        QCOMPARE(navidog::detectVersion(K::OceanBase,"5.7.25"),V::Unknown);
+        QCOMPARE(navidog::detectVersion(K::OceanBase,"8.0.11-TiDB-v8.5.7"),V::Unknown);
+        QVERIFY(!navidog::compilerServerVersions(K::OceanBase,V::Auto,V::OceanBase5,"5.7.25").oceanBaseVersion);
+        QVERIFY(!navidog::compilerServerVersions(K::OceanBase,V::Auto,V::Unknown,"4.3.5.5.2").oceanBaseVersion);
         QVERIFY(navidog::isMySqlFamily(K::MariaDB));QVERIFY(!navidog::isMySqlFamily(K::PostgreSQL));QCOMPARE(navidog::quoteIdentifier("a`b",K::MariaDB),QString("`a``b`"));
         QCOMPARE(navidog::detectVersion(K::PostgreSQL,"unknown"),V::Unknown);
         QVERIFY(!navidog::versionBelongsTo(V::MySQL8_4,K::PostgreSQL));

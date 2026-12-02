@@ -141,6 +141,29 @@ std::optional<std::pair<int, int>> mariaDbVersionNumbers(const QString& raw) {
     if (!majorOk || !minorOk || major <= 0) return {};
     return std::pair<int, int>{major, minor};
 }
+QString distributedMySqlVersionNumber(K kind, const QString &raw) {
+    static const QRegularExpression tidb(
+        R"((?:^|[- ])TiDB[- ]+v?([0-9]+\.[0-9]+(?:\.[0-9]+)?)(?:[-+ ].*)?$)",
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression oceanbase(
+        R"((?:^|[- ])OceanBase(?:_(?:CE|EE))?[- ]+v?([0-9]+\.[0-9]+(?:\.[0-9]+){0,2})(?:[-+ ].*)?$)",
+        QRegularExpression::CaseInsensitiveOption);
+    // OB_VERSION reports a bare release. Exclude ambiguous MySQL handshake
+    // versions such as 5.7.25 when a proxy strips the product label.
+    static const QRegularExpression bareOceanBase(
+        R"(^v?([0-9]+\.[0-9]+(?:\.[0-9]+){0,2})(?:[-+ ].*)?$)",
+        QRegularExpression::CaseInsensitiveOption);
+    const auto source = raw.trimmed();
+    if (kind == K::TiDB) return tidb.match(source).captured(1);
+    if (!isOceanBase(kind)) return {};
+    const auto labelled = oceanbase.match(source);
+    if (labelled.hasMatch()) return labelled.captured(1);
+    if (source.contains("TiDB", Qt::CaseInsensitive) || source.contains("MariaDB", Qt::CaseInsensitive)) return {};
+    const auto bare = bareOceanBase.match(source).captured(1);
+    if (bare.count('.') == 3 || bare.startsWith("3.") || bare.startsWith("4.") ||
+        bare == "5.0" || bare.startsWith("5.0.")) return bare;
+    return {};
+}
 V detectVersion(K kind,const QString& raw) {
     auto source = raw;
     if (kind == K::MariaDB) {
@@ -159,16 +182,11 @@ V detectVersion(K kind,const QString& raw) {
         if (match.hasMatch()) source=match.captured(1);
         else if (!QRegularExpression("^v?\\d+\\.\\d+(?:\\.\\d+)?$").match(raw.trimmed()).hasMatch()) return V::Unknown;
     }
-    if(kind==K::TiDB) {
-        const auto version=QRegularExpression(R"(TiDB[- ]*v?(\d+)\.(\d+))",QRegularExpression::CaseInsensitiveOption).match(raw);
-        if(!version.hasMatch())return V::Unknown;
-        source=version.captured(1)+"."+version.captured(2);
-    }
-    if(kind!=K::TiDB && raw.contains("-TiDB-",Qt::CaseInsensitive))return V::Unknown;
-    if(isOceanBase(kind)) {
-        auto match=QRegularExpression("OceanBase.*?[vV]?(\\d+)\\.(\\d+)",QRegularExpression::CaseInsensitiveOption).match(raw);
-        if(match.hasMatch()) source=match.captured(1)+"."+match.captured(2);
-    }
+    if (kind == K::TiDB || isOceanBase(kind)) {
+        source = distributedMySqlVersionNumber(kind, raw);
+        if (source.isEmpty()) return V::Unknown;
+    } else if (raw.contains("-TiDB-", Qt::CaseInsensitive) || raw.contains("OceanBase", Qt::CaseInsensitive))
+        return V::Unknown;
     auto match=QRegularExpression("(?:^|[^0-9])(\\d+)\\.(\\d+)(?:\\.|$|[^0-9])").match(source);
     if(!match.hasMatch()) return V::Unknown;
     int major=match.captured(1).toInt(), minor=match.captured(2).toInt();

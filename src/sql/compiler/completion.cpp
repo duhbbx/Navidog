@@ -3564,7 +3564,7 @@ class Completer {
       if (!sqlite) choices.push_back("ADD CONSTRAINT");
       if (mysqlSpecialIndexes)
         choices.insert(choices.end(), {"ADD FULLTEXT INDEX", "ADD SPATIAL INDEX"});
-      if (hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::MySqlOnlineDdl))
+      if (featureStatus(dialect, options.language, SqlFeature::MySqlOnlineDdl) == FeatureStatus::Available)
         choices.insert(choices.end(), {"ALGORITHM", "LOCK"});
       if (hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::MySqlAlterIndex))
         choices.insert(choices.end(), {"ADD INDEX", "ADD UNIQUE INDEX", "DROP INDEX", "RENAME INDEX"});
@@ -4062,9 +4062,13 @@ class Completer {
     if (last == "PLACEMENT" && tidb) return offer({"POLICY"});
     if (last == "SET" && !tidb && alter) return offer({"TABLEGROUP"});
     if (alter && (before.size() == 3 ||
-        (before.size() == 5 && before[3].value == ".")) && ident(before.back()))
-      return tidb ? offer({"PLACEMENT POLICY", "SHARD_ROW_ID_BITS", "AUTO_RANDOM_BASE", "ADD", "DROP", "MODIFY", "RENAME"})
-                  : offer({"SET TABLEGROUP", "ADD", "DROP", "MODIFY", "RENAME"});
+        (before.size() == 5 && before[3].value == ".")) && ident(before.back())) {
+      if (!tidb) return offer({"SET TABLEGROUP", "ADD", "DROP", "MODIFY", "RENAME"});
+      std::vector<std::string> choices{"PLACEMENT POLICY", "SHARD_ROW_ID_BITS", "AUTO_RANDOM_BASE", "ADD", "DROP", "MODIFY", "RENAME"};
+      if (featureStatus(dialect, options.language, SqlFeature::MySqlOnlineDdl) == FeatureStatus::Available)
+        choices.insert(choices.end(), {"ALGORITHM", "LOCK"});
+      return offer(std::move(choices));
+    }
     if (!create) return false;
 
     std::vector<std::size_t> opens;

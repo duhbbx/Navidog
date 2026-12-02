@@ -146,8 +146,16 @@ int main() {
       old.mySqlVersion = MySqlVersion{8, 0, 11};
       check(!find(suggest(mysql, "ALTER TABLE jobs ALGORITHM INS|", old), "INSTANT", CompletionKind::Keyword),
             "MySQL 8.0.11 offered the later INSTANT algorithm");
-      check(!find(suggest(Dialect::TiDB, "ALTER TABLE jobs AL|"), "ALGORITHM", CompletionKind::Keyword),
-            "TiDB inherited unverified MySQL online ALTER syntax");
+      constexpr auto tidb = Dialect::TiDB;
+      expect(suggest(tidb, "ALTER TABLE jobs AL|"), "ALGORITHM", CompletionKind::Keyword);
+      expect(suggest(tidb, "ALTER TABLE jobs ADD COLUMN quantity INT, ALGORITHM = INS|"), "INSTANT", CompletionKind::Keyword);
+      const auto indexBuild = suggest(tidb, "ALTER TABLE jobs ADD INDEX ix(quantity), ALGORITHM = |");
+      expect(indexBuild, "INPLACE", CompletionKind::Keyword);
+      check(!find(indexBuild, "INSTANT", CompletionKind::Keyword), "TiDB index backfill requires INPLACE");
+      LanguageOptions legacy;
+      legacy.tiDbVersion = parseEngineVersion("2.1.19");
+      check(!find(suggest(tidb, "ALTER TABLE jobs AL|", legacy), "ALGORITHM", CompletionKind::Keyword),
+            "TiDB 2.1 offered unsupported online DDL syntax");
     }
     {
       auto catalog = fixture();

@@ -2825,6 +2825,9 @@ public:
       auto &ddl = *m.ddl;
       if (const auto error = mysqlAlterDirectiveError(c.dialect, c.options, ddl.mysqlAlterDirectives))
         c.report(error->code, error->range, error->message);
+      else if (c.dialect == Dialect::TiDB)
+        if (const auto error = tiDbIndexAlgorithmError(ddl))
+          c.report(error->code, error->range, error->message);
       if (ddl.actions.size() == 1 && catalog && catalog->current()) {
         auto &action = ddl.actions.front();
         if (action.ifNotExists && action.index && action.index->name) {

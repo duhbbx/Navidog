@@ -122,6 +122,31 @@ inline std::optional<int> compilerSqlServerMajor(DatabaseKind kind, DatabaseVers
     default: return {};
     }
 }
+inline std::optional<sql::compiler::EngineVersion> compilerDistributedMySqlVersion(
+        DatabaseKind kind, DatabaseVersion selected, DatabaseVersion detected, const QString &raw) {
+    if (kind != DatabaseKind::TiDB && !isOceanBase(kind)) return {};
+    using V = DatabaseVersion;
+    const auto actual = sql::compiler::parseEngineVersion(distributedMySqlVersionNumber(kind, raw).toStdString());
+    if (selected == V::Auto || selected == V::Unknown) {
+        if (actual) return actual;
+        if (!raw.trimmed().isEmpty()) return {};
+        selected = detected;
+    }
+    if (!versionBelongsTo(selected, kind)) return {};
+    int major;
+    switch (selected) {
+    case V::TiDB6: major = 6; break;
+    case V::TiDB7: major = 7; break;
+    case V::TiDB8: major = 8; break;
+    case V::TiDB9: major = 9; break;
+    case V::OceanBase3: major = 3; break;
+    case V::OceanBase4: major = 4; break;
+    case V::OceanBase5: major = 5; break;
+    default: return {};
+    }
+    if (actual && actual->major == major) return actual;
+    return sql::compiler::EngineVersion{major, {}, {}, {}};
+}
 inline sql::compiler::ServerVersionOptions compilerServerVersions(
     DatabaseKind kind, DatabaseVersion selected, DatabaseVersion detected, const QString &raw) {
     sql::compiler::ServerVersionOptions result;
@@ -131,6 +156,10 @@ inline sql::compiler::ServerVersionOptions compilerServerVersions(
     result.sqlServerMajor = compilerSqlServerMajor(kind, selected, detected);
     result.mariaDbVersion = compilerMariaDbVersion(kind, selected, detected, raw);
     result.mySqlVersion = compilerMySqlVersion(kind, selected, detected, raw);
+    if (kind == DatabaseKind::TiDB)
+        result.tiDbVersion = compilerDistributedMySqlVersion(kind, selected, detected, raw);
+    else if (isOceanBase(kind))
+        result.oceanBaseVersion = compilerDistributedMySqlVersion(kind, selected, detected, raw);
     if (result.oracleMajor == 19 && raw.startsWith(QStringLiteral("19."))) {
         bool valid = false;
         const auto update = raw.section('.', 1, 1).toInt(&valid);

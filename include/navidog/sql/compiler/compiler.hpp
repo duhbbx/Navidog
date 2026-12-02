@@ -108,6 +108,14 @@ struct MySqlVersion {
   bool operator!=(const MySqlVersion &other) const { return !(*this == other); }
 };
 std::optional<MySqlVersion> parseMySqlVersion(std::string_view version);
+struct EngineVersion {
+  int major = 0;
+  std::optional<int> minor, patch, revision;
+  bool operator==(const EngineVersion &) const;
+  // A version family can omit the components it does not identify.
+  bool couldMeet(int major, int minor = 0, int patch = 0, int revision = 0) const;
+};
+std::optional<EngineVersion> parseEngineVersion(std::string_view version);
 struct ServerVersionOptions {
   bool mysqlLegacyLockPriority = false; // MySQL removed LOW_PRIORITY WRITE table locks in 8.4.
   std::optional<int> postgresMajor, oracleMajor, oracleReleaseUpdate, sqlServerMajor;
@@ -115,12 +123,14 @@ struct ServerVersionOptions {
   std::optional<bool> sqlServerCaseSensitiveIdentifiers;
   std::optional<std::pair<int, int>> mariaDbVersion;
   std::optional<MySqlVersion> mySqlVersion;
+  std::optional<EngineVersion> tiDbVersion, oceanBaseVersion;
   bool operator==(const ServerVersionOptions &other) const {
     return postgresMajor == other.postgresMajor && oracleMajor == other.oracleMajor &&
         oracleReleaseUpdate == other.oracleReleaseUpdate && sqlServerMajor == other.sqlServerMajor &&
         sqlServerCompatibilityLevel == other.sqlServerCompatibilityLevel &&
         sqlServerCaseSensitiveIdentifiers == other.sqlServerCaseSensitiveIdentifiers &&
         mySqlVersion == other.mySqlVersion && mariaDbVersion == other.mariaDbVersion &&
+        tiDbVersion == other.tiDbVersion && oceanBaseVersion == other.oceanBaseVersion &&
         mysqlLegacyLockPriority == other.mysqlLegacyLockPriority;
   }
   bool operator!=(const ServerVersionOptions &other) const { return !(*this == other); }

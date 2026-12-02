@@ -1876,7 +1876,7 @@ void mysqlOnlineAlterDirectives() {
   target.targetLanguage = oldMySql;
   const auto downgraded = convertSql(mysql, mysql, instantDefault, target);
   CHECK(!downgraded.ok() && downgraded.diagnostics.front().code == DiagnosticCode::UnsupportedVersion);
-  CHECK(!compile(Dialect::TiDB, instantDefault)->ok());
+  success(*compile(Dialect::TiDB, instantDefault));
   const std::string copyNone = "ALTER TABLE jobs ADD COLUMN v INT, ALGORITHM=COPY, LOCK=NONE;";
   CHECK(has(*compile(mysql, copyNone), DiagnosticCode::InvalidQueryShape));
   success(*compile(maria, copyNone));
@@ -1896,6 +1896,50 @@ void mysqlOnlineAlterDirectives() {
     CHECK(generated.ok());
     success(*compile(mysql, generated.sql));
   }
+}
+void tiDbOnlineAlterAssertions() {
+  constexpr auto tidb = Dialect::TiDB;
+  LanguageOptions current;
+  current.tiDbVersion = parseEngineVersion("v8.5.7");
+  CHECK(current.tiDbVersion && current.tiDbVersion->couldMeet(8, 5, 7));
+  CHECK(!current.tiDbVersion->couldMeet(8, 5, 8));
+  const auto oceanbase = parseEngineVersion("4.3.5.5");
+  CHECK(oceanbase && oceanbase->revision == 5 && !oceanbase->couldMeet(4, 3, 5, 6));
+  CHECK(!parseEngineVersion("0.1") && !parseEngineVersion("4..3"));
+  CHECK(!parseEngineVersion("4.3.5.5.1") && !parseEngineVersion("8.5.999999999999999999"));
+  CHECK(parseEngineVersion("8")->couldMeet(8, 5, 7) && !parseEngineVersion("8")->couldMeet(9));
+  const auto source = "alter table jobs algorithm inplace, add index ix_value(value), lock = exclusive;";
+  const auto compiled = compile(tidb, source, current);
+  success(*compiled);
+  const auto &ddl = *compiled->model.front().ddl;
+  CHECK(ddl.actions.front().kind == AlterKind::AddIndex && ddl.mysqlAlterDirectives.size() == 2);
+  CHECK(std::get<MySqlAlterAlgorithm>(ddl.mysqlAlterDirectives.front().value) == MySqlAlterAlgorithm::Inplace);
+  CHECK(std::get<MySqlAlterLock>(ddl.mysqlAlterDirectives.back().value) == MySqlAlterLock::Exclusive);
+  CHECK(dumpModel(*compiled).find("\"algorithm\":\"INPLACE\"") != std::string::npos);
+  const auto emitted = generateSql(compiled->model, tidb);
+  CHECK(emitted.ok() && emitted.sql.find("ALGORITHM = INPLACE, LOCK = EXCLUSIVE") != std::string::npos);
+  success(*compile(tidb, emitted.sql, current));
+  FormatOptions format;
+  format.language = current;
+  const auto formatted = formatSql(tidb, source, {}, format);
+  CHECK(formatted.ok() && formatted.syntaxSupported && formatted.sql.find("LOCK = EXCLUSIVE") != std::string::npos);
+  CHECK(formatSql(tidb, formatted.sql, {}, format).sql == formatted.sql);
+  ConversionOptions conversion;
+  conversion.language = current;
+  CHECK(convertSql(tidb, tidb, source, conversion).ok());
+  CHECK(!convertSql(tidb, Dialect::MySQL, source, conversion).ok());
+  auto legacy = current;
+  legacy.tiDbVersion = parseEngineVersion("2.1.19");
+  CHECK(has(*compile(tidb, source, legacy), DiagnosticCode::UnsupportedVersion));
+  conversion.targetLanguage = legacy;
+  const auto downgrade = convertSql(tidb, tidb, source, conversion);
+  CHECK(!downgrade.ok() && downgrade.diagnostics.front().code == DiagnosticCode::UnsupportedVersion);
+  success(*compile(tidb, "ALTER TABLE jobs ADD INDEX ix_value(value), ALGORITHM=COPY, LOCK=NONE;", current));
+  success(*compile(tidb, "ALTER TABLE jobs ALGORITHM=INSTANT, ADD INDEX ix_value(value), ALGORITHM=INPLACE;", current));
+  const auto rejected = compile(tidb, "ALTER TABLE jobs ALGORITHM=INPLACE, ADD INDEX ix_value(value), ALGORITHM=INSTANT;", current);
+  CHECK(rejected->syntaxValid && has(*rejected, DiagnosticCode::InvalidQueryShape));
+  CHECK(rejected->source.slice(rejected->diagnostics.front().range) == "ALGORITHM=INSTANT");
+  CHECK(has(*compile(tidb, "ALTER TABLE jobs ADD COLUMN q INT, ALGORITHM=NOCOPY;", current), DiagnosticCode::UnsupportedSyntax));
 }
 void mySqlSpecialIndexes() {
   constexpr auto mysql = Dialect::MySQL;
@@ -6196,6 +6240,7 @@ int main() {
       {"Oracle routine compilation preserves settings and invalidates affected signatures", oracleRoutineCompilation},
       {"MySQL index access classes preserve FULLTEXT parsers and spatial key constraints", mySqlSpecialIndexes},
       {"MySQL and MariaDB ALTER TABLE algorithms and locks retain effective native controls", mysqlOnlineAlterDirectives},
+      {"TiDB version policy validates online ALTER algorithms as native assertions", tiDbOnlineAlterAssertions},
       {"MySQL-family index changes preserve keys, guards, and each engine's input shape", mysqlFamilyAlterIndexes},
       {"MySQL-family script indexes follow scoped DDL and preserve guarded definitions", mysqlIndexScriptContext},
       {"MySQL-family functional index keys preserve syntax, binding, and native conversion", mysqlFunctionalIndexKeys},

@@ -13,10 +13,12 @@
 
 using namespace navidog::sql::compiler;
 namespace {
-enum class VersionOption { None, MariaDb, MySql, Oracle, Postgres, Sqlite, SqlServer, Compatibility };
+enum class VersionOption { None, MariaDb, MySql, TiDb, OceanBase, Oracle, Postgres, Sqlite, SqlServer, Compatibility };
 VersionOption versionOption(std::string_view option) {
   if (option == "mariadb-version") return VersionOption::MariaDb;
   if (option == "mysql-version") return VersionOption::MySql;
+  if (option == "tidb-version") return VersionOption::TiDb;
+  if (option == "oceanbase-version") return VersionOption::OceanBase;
   if (option == "oracle-version") return VersionOption::Oracle;
   if (option == "postgres-major") return VersionOption::Postgres;
   if (option == "sqlite-version") return VersionOption::Sqlite;
@@ -28,6 +30,8 @@ Dialect versionDialect(VersionOption option) {
   switch (option) {
   case VersionOption::MariaDb: return Dialect::MariaDB;
   case VersionOption::MySql: return Dialect::MySQL;
+  case VersionOption::TiDb: return Dialect::TiDB;
+  case VersionOption::OceanBase: return Dialect::OceanBase;
   case VersionOption::Oracle: return Dialect::Oracle;
   case VersionOption::Postgres: return Dialect::PostgreSQL;
   case VersionOption::Sqlite: return Dialect::SQLite;
@@ -38,6 +42,13 @@ Dialect versionDialect(VersionOption option) {
   throw std::logic_error("invalid version option");
 }
 bool readVersion(VersionOption option, std::string_view value, LanguageOptions &language) {
+  if (option == VersionOption::TiDb || option == VersionOption::OceanBase) {
+    const auto version = parseEngineVersion(value);
+    if (!version || (option == VersionOption::TiDb && version->revision)) return false;
+    if (option == VersionOption::TiDb) language.tiDbVersion = version;
+    else language.oceanBaseVersion = version;
+    return true;
+  }
   if (option == VersionOption::Postgres || option == VersionOption::SqlServer ||
       option == VersionOption::Compatibility) {
     if (value.empty()) return false;
@@ -184,7 +195,8 @@ int main(int argc, char **argv) {
                  "[--ast|--model|--emit source-dialect|--convert "
                  "target-dialect|--optimize|--emit-plan|--evaluate [--bind number|true|false|null]...|--format] [--style file] "
                  "[--preset Readable|Compact|Expanded] [--dump-format-config] [--calcite-extensions] [--mysql-ignore-space] "
-                 "[--mariadb-version major.minor] [--mysql-version major.minor[.patch]] [--postgres-major major] [--oracle-version major.update] [--sqlserver-major major] [--sqlserver-compatibility level] [--sqlite-version major.minor[.patch]] [file|-]\n"
+                 "[--mariadb-version major.minor] [--mysql-version major.minor[.patch]] [--postgres-major major] [--oracle-version major.update] [--sqlserver-major major] [--sqlserver-compatibility level] [--sqlite-version major.minor[.patch]]\n"
+                 "                 [--tidb-version major[.minor[.patch]]] [--oceanbase-version major[.minor[.patch[.revision]]]] [file|-]\n"
                  "       Conversion accepts independent --target-<version option>, for example --target-postgres-major 18.\n"
                  "       navidog-sql --dialect postgresql --evaluate --exchange-key column "
                  "[--exchange-key column]... [--exchange-partitions 4] [file|-]\n"

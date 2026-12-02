@@ -3,7 +3,7 @@
 namespace navidog::sql::compiler {
 namespace {
 
-enum class MinimumVersion { Any, MySql8, MySql8_0_13, MySql8_0_19, MariaDb10_6, Postgres12, Postgres14, Postgres19, Oracle19_28, SqlServer2022, SqlServerCompatibility160, SqlServer2025 };
+enum class MinimumVersion { Any, MySql8, MySql8_0_13, MySql8_0_19, MariaDb10_6, TiDb3, Postgres12, Postgres14, Postgres19, Oracle19_28, SqlServer2022, SqlServerCompatibility160, SqlServer2025 };
 
 std::optional<MinimumVersion> featureVersion(DialectProfile profile, SqlFeature feature) {
   using Version = MinimumVersion;
@@ -17,10 +17,14 @@ std::optional<MinimumVersion> featureVersion(DialectProfile profile, SqlFeature 
     break;
   case SqlFeature::MySqlSpecialIndex:
   case SqlFeature::MySqlFullTextSearch:
-  case SqlFeature::MySqlOnlineDdl:
     if ((profile.dialect == Dialect::MySQL || profile.dialect == Dialect::MariaDB) &&
         profile.extension == SqlExtension::None)
       return Version::Any;
+    break;
+  case SqlFeature::MySqlOnlineDdl:
+    if (profile.extension != SqlExtension::None) break;
+    if (profile.dialect == Dialect::MySQL || profile.dialect == Dialect::MariaDB) return Version::Any;
+    if (profile.dialect == Dialect::TiDB) return Version::TiDb3;
     break;
   case SqlFeature::MySqlAlterIndex:
     if (profile.extension == SqlExtension::None && isMySqlDialect(profile.dialect)) return Version::Any;
@@ -95,6 +99,7 @@ bool meetsMinimumVersion(const LanguageOptions &options, MinimumVersion version)
   case MinimumVersion::MySql8_0_13: return options.mySqlAtLeast(8, 0, 13);
   case MinimumVersion::MySql8_0_19: return options.mySqlAtLeast(8, 0, 19);
   case MinimumVersion::MariaDb10_6: return options.mariaDbAtLeast(10, 6);
+  case MinimumVersion::TiDb3: return !options.tiDbVersion || options.tiDbVersion->couldMeet(3);
   case MinimumVersion::Postgres12: return options.postgresAtLeast(12);
   case MinimumVersion::Postgres14: return options.postgresAtLeast(14);
   case MinimumVersion::Postgres19: return options.postgresAtLeast(19);
