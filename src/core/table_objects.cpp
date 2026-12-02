@@ -1,5 +1,6 @@
 #include "table_design_internal.hpp"
 #include "navidog/database_sql.hpp"
+#include <QCryptographicHash>
 #include <QJsonArray>
 #include <QSet>
 #include <algorithm>
@@ -78,6 +79,33 @@ QString dropObject(const ConnectionProfile& p,const TableDefinition& d,const Tab
     return "ALTER TABLE "+table+" DROP "+QString(mysql(k)?o.kind==TableObjectKind::ForeignKey?"FOREIGN KEY ":o.kind==TableObjectKind::Check?(k==K::MariaDB?"CONSTRAINT ":"CHECK "):"INDEX ":"CONSTRAINT ")+n;
 }
 bool stateOnly(const TableObject& old,const TableObject& current){if(old.enabled==current.enabled)return false;auto compare=current;compare.enabled=old.enabled;return compare==old;}
+bool canStageTiDbIndex(const TableObject &old, const TableObject &replacement) {
+    return old.kind == TableObjectKind::Index && !old.constraint && !replacement.constraint &&
+        old.sql.isEmpty() && replacement.sql.isEmpty() &&
+        old.protectedReason.isEmpty() && replacement.protectedReason.isEmpty();
+}
+QStringList stageTiDbIndex(const ConnectionProfile &profile, const TableDefinition &definition,
+                           const TableObject &old, const TableObject &replacement) {
+    const auto table = tableQualifiedName(profile, definition.node);
+    const auto rename = [&](const QString &from, const QString &to) {
+        return "ALTER TABLE " + table + " RENAME INDEX " + quoteIdentifier(from, K::TiDB) +
+            " TO " + quoteIdentifier(to, K::TiDB);
+    };
+    auto sameDefinition = replacement;
+    sameDefinition.name = old.name;
+    if (sameDefinition == old) return {rename(old.name, replacement.name)};
+    if (old.name.compare(replacement.name, Qt::CaseInsensitive) != 0)
+        return {indexSql(profile, definition, replacement), dropObject(profile, definition, old)};
+    const auto desired = indexSql(profile, definition, replacement);
+    const auto suffix = QString::fromLatin1(QCryptographicHash::hash(desired.toUtf8(), QCryptographicHash::Sha256)
+                                               .toHex().left(20));
+    auto candidate = replacement;
+    auto retained = old;
+    candidate.name = "navidog_index_" + suffix;
+    retained.name = "navidog_retired_" + suffix;
+    return {indexSql(profile, definition, candidate), rename(old.name, retained.name),
+            rename(candidate.name, replacement.name), dropObject(profile, definition, retained)};
+}
 QString stateSql(const ConnectionProfile& p,const TableDefinition& d,const TableObject& o){auto k=p.driver;auto table=tableQualifiedName(p,d.node),name=quoteIdentifier(o.name,k);if(o.kind==TableObjectKind::Trigger){if(navidog::usesNativePostgres(k))return "ALTER TABLE "+table+(o.enabled?" ENABLE TRIGGER ":" DISABLE TRIGGER ")+name;if(k==K::Oracle)return "ALTER TRIGGER "+qualifiedObject(p,d.node,o.name)+(o.enabled?" ENABLE":" DISABLE");if(k==K::SQLServer)return QString(o.enabled?"ENABLE":"DISABLE")+" TRIGGER "+qualifiedObject(p,d.node,o.name)+" ON "+table;}
     if (k == K::TiDB && o.kind == TableObjectKind::Index && !o.constraint && o.protectedReason.isEmpty())
         return "ALTER TABLE " + table + " ALTER INDEX " + name + (o.enabled ? " VISIBLE" : " INVISIBLE");
@@ -85,8 +113,33 @@ QString stateSql(const ConnectionProfile& p,const TableDefinition& d,const Table
 bool changed(const TableObject& old,const TableDefinition& after){auto it=std::find_if(after.objects.begin(),after.objects.end(),[&](const auto& o){return o.kind==old.kind && o.originalName==old.name;});return it==after.objects.end() || *it!=old;}
 }
 QStringList tableConstraints(const ConnectionProfile& p,const TableDefinition& d){QStringList out;QSet<QString> names;for(const auto& o:d.objects){auto key=o.name.toCaseFolded();if(o.kind==TableObjectKind::ForeignKey || o.kind==TableObjectKind::Check || o.constraint){if(!o.enabled && (navidog::usesNativePostgres(p.driver) || p.driver==K::SQLServer))continue;if(names.contains(key))fail("表约束名称重复："+o.name);names.insert(key);out<<constraintSql(p,o);}}return out;}
-QStringList tableObjectDrops(const ConnectionProfile& p,const TableDefinition& before,const TableDefinition& after){QStringList out;auto objects=before.objects;std::stable_sort(objects.begin(),objects.end(),[](const auto& a,const auto& b){auto priority=[](const auto& o){return o.kind==TableObjectKind::ForeignKey?0:o.kind==TableObjectKind::Check?1:o.kind==TableObjectKind::Trigger?2:3;};return priority(a)<priority(b);});for(const auto& o:objects)if(changed(o,after)){auto current=std::find_if(after.objects.begin(),after.objects.end(),[&](const auto& a){return a.kind==o.kind && a.originalName==o.name;});if(current!=after.objects.end() && stateOnly(o,*current) && !stateSql(p,after,*current).isEmpty())continue;if(!o.protectedReason.isEmpty())fail(o.protectedReason);if(p.driver==K::SQLite && (o.kind==TableObjectKind::ForeignKey || o.kind==TableObjectKind::Check || o.constraint))continue;out<<dropObject(p,before,o);}return out;}
+QStringList tableObjectDrops(const ConnectionProfile& p,const TableDefinition& before,const TableDefinition& after){
+    QStringList out;
+    auto objects=before.objects;
+    std::stable_sort(objects.begin(),objects.end(),[](const auto& a,const auto& b){
+        auto priority=[](const auto& o){return o.kind==TableObjectKind::ForeignKey?0:o.kind==TableObjectKind::Check?1:o.kind==TableObjectKind::Trigger?2:3;};
+        return priority(a)<priority(b);
+    });
+    const bool stageIndexes = p.driver == K::TiDB && before.columns == after.columns;
+    for (const auto &object : objects) {
+        if (!changed(object, after)) continue;
+        const auto current = std::find_if(after.objects.begin(), after.objects.end(),
+            [&](const auto &entry) { return entry.kind == object.kind && entry.originalName == object.name; });
+        if (current != after.objects.end() &&
+            ((stateOnly(object, *current) && !stateSql(p, after, *current).isEmpty()) ||
+             (stageIndexes && canStageTiDbIndex(object, *current)))) continue;
+        if (!object.protectedReason.isEmpty()) fail(object.protectedReason);
+        if (p.driver == K::SQLite && (object.kind == TableObjectKind::ForeignKey ||
+                                    object.kind == TableObjectKind::Check || object.constraint)) continue;
+        out << dropObject(p, before, object);
+    }
+    return out;
+}
 QStringList tableObjectCreates(const ConnectionProfile& p,const TableDefinition& before,const TableDefinition& after){QStringList out;auto k=p.driver;auto table=tableQualifiedName(p,after.node);QSet<QString> names;for(const auto& o:after.objects){name(o.name);auto key=tableObjectKindKey(o.kind)+":"+o.name.toCaseFolded();if(names.contains(key))fail("对象名称重复："+o.name);names.insert(key);auto old=std::find_if(before.objects.begin(),before.objects.end(),[&](const auto& a){return a.kind==o.kind && a.name==o.originalName;});if(old!=before.objects.end() && *old==o)continue;if(old!=before.objects.end() && stateOnly(*old,o)){auto statement=stateSql(p,after,o);if(!statement.isEmpty()){out<<statement;continue;}}if(!o.protectedReason.isEmpty())fail(o.protectedReason);
+        if (k == K::TiDB && old != before.objects.end() && before.columns == after.columns && canStageTiDbIndex(*old, o)) {
+            out << stageTiDbIndex(p, after, *old, o);
+            continue;
+        }
         if(o.kind==TableObjectKind::Index && !o.constraint){out<<indexSql(p,after,o);if(navidog::usesNativePostgres(k) && !o.comment.isEmpty())out<<"COMMENT ON INDEX "+qualifiedObject(p,after.node,o.name)+" IS "+ddlLiteral(o.comment,k);}
         else if(o.kind==TableObjectKind::Trigger){if(o.sql.trimmed().isEmpty())fail("请填写完整 CREATE TRIGGER 定义");validateObjectSql(p,after,o);auto ts=tokens(o.sql,k);int i=0;while(i<ts.size() && ts[i].kind==sql::TokenKind::Comment)++i;QString prefix;for(int j=i;j<qMin(int(ts.size()),i+40);++j)prefix+=ts[j].text.toUpper()+" ";if(!prefix.startsWith("CREATE ") || !prefix.contains("TRIGGER "))fail("触发器需要完整的 CREATE TRIGGER 定义");out<<o.sql;if(!o.enabled && (navidog::usesNativePostgres(k) || k==K::SQLServer || k==K::Oracle))out<<(navidog::usesNativePostgres(k)?"ALTER TABLE "+table+" DISABLE TRIGGER "+quoteIdentifier(o.name,k):k==K::SQLServer?"DISABLE TRIGGER "+qualifiedObject(p,after.node,o.name)+" ON "+table:"ALTER TRIGGER "+qualifiedObject(p,after.node,o.name)+" DISABLE");}
         else if((before.exists || !o.enabled) && k!=K::SQLite){auto definition=constraintSql(p,o);if(navidog::usesNativePostgres(k) && !o.enabled)definition+=" NOT VALID";out<<"ALTER TABLE "+table+(k==K::SQLServer && !o.enabled?" WITH NOCHECK ADD ":" ADD ")+definition;if(k==K::SQLServer && !o.enabled)out<<"ALTER TABLE "+table+" NOCHECK CONSTRAINT "+quoteIdentifier(o.name,k);}

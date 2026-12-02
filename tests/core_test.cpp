@@ -1112,10 +1112,19 @@ private slots:
         QVERIFY(!original.objects[position(original)].enabled);
         edited.objects[position(original)].predicate = "`score` > '2'";
         QVERIFY_THROWS_EXCEPTION(std::runtime_error, tableChangeSql(profile, original, edited));
+        edited.objects[position(original)].predicate = "`score` >= 1";
+        const auto conflict = tableChangeSql(profile, original, edited);
+        QCOMPARE(conflict.size(), 4);
+        QVERIFY(conflict.front().startsWith("CREATE UNIQUE INDEX `navidog_index_"));
+        const auto rejected = db->execute(conflict.front(), {}, cancel);
+        QVERIFY(!rejected.error.isEmpty());
+        const auto unchanged = readTableDefinition(*db, profile, node, cancel);
+        QVERIFY(position(unchanged) < unchanged.objects.size());
+        QCOMPARE(unchanged.objects[position(unchanged)].predicate, QString("`score` > 1"));
         edited.objects[position(original)].predicate = "`score` > 2";
         edited.objects[position(original)].comment = "worker's \\ queue";
         const auto rebuilt = tableChangeSql(profile, original, edited);
-        QCOMPARE(rebuilt.size(), 2);
+        QCOMPARE(rebuilt.size(), 4);
         for (const auto &statement : rebuilt) {
             const auto result = db->execute(statement, {}, cancel);
             QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
