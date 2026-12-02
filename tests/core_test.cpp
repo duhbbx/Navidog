@@ -4,6 +4,7 @@
 #include <QTemporaryDir>
 #include <QFile>
 #include <QBuffer>
+#include <QScopeGuard>
 #include <QProcess>
 #include <QTimer>
 #include <QUuid>
@@ -1039,6 +1040,49 @@ private slots:
         QCOMPARE(legacy.indexes.size(), std::size_t(1));
         QCOMPARE(QString::fromStdString(legacy.indexes.front().name), QString("ordered_key"));
         QCOMPARE(db->execute("SELECT count(*) FROM orders",{},token).rows[0][0].toInt(),before);
+    }
+    void tiDbPlannerExcludesPartialIndexEvidence() {
+        using namespace navidog;
+        bool configured = false;
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_TIDB_PARTIAL_PORT", &configured);
+        const auto database = qEnvironmentVariable("NAVIDOG_TEST_TIDB_PARTIAL_DATABASE");
+        if (!configured || database.isEmpty()) QSKIP("Provide an owned TiDB 8.5.7 scratch database with TLS");
+        ConnectionProfile profile;
+        profile.id = "tidb-partial-index-statistics";
+        profile.driver = DatabaseKind::TiDB;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.database = database;
+        profile.user = qEnvironmentVariable("NAVIDOG_TEST_TIDB_PARTIAL_USER", "root");
+        profile.password = qEnvironmentVariable("NAVIDOG_TEST_TIDB_PARTIAL_PASSWORD");
+        profile.credentialSource = profile.password.isEmpty() ? CredentialSource::Passwordless : CredentialSource::Prompt;
+        profile.secretsLoaded = !profile.password.isEmpty();
+        profile.tls = true;
+        const auto db = connectDatabase(profile);
+        const auto cancel = cancellation();
+        const auto tableName = "nvd_partial_" + QUuid::createUuid().toString(QUuid::Id128).left(12);
+        const auto table = quoteIdentifier(tableName, profile.driver);
+        const auto created = db->execute("CREATE TABLE " + table +
+            " (id INT PRIMARY KEY, score INT, label VARCHAR(30), INDEX full_score(score), "
+            "UNIQUE INDEX partial_label(label) WHERE score > 1)", {}, cancel);
+        QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
+        const auto cleanup = qScopeGuard([&] {
+            try { db->execute("DROP TABLE " + table, {}, cancellation()); } catch (const std::exception &) {}
+        });
+        const auto inserted = db->execute("INSERT INTO " + table + " VALUES (1,1,'same'),(2,2,'same'),(3,4,'other')", {}, cancel);
+        QVERIFY2(inserted.error.isEmpty(), qPrintable(inserted.error));
+        const auto analyzed = db->execute("ANALYZE TABLE " + table, {}, cancel);
+        QVERIFY2(analyzed.error.isEmpty(), qPrintable(analyzed.error));
+        const auto stats = collectPlannerStatistics(*db, profile, {}, cancel);
+        const auto found = std::find_if(stats.tables.begin(), stats.tables.end(),
+            [&](const auto &entry) { return QString::fromStdString(entry.name) == tableName; });
+        QVERIFY2(found != stats.tables.end(), qPrintable(stats.warning));
+        QVERIFY(std::any_of(found->indexes.begin(), found->indexes.end(),
+            [](const auto &index) { return index.name == "full_score"; }));
+        QVERIFY(std::none_of(found->indexes.begin(), found->indexes.end(),
+            [](const auto &index) { return index.name == "partial_label"; }));
+        QVERIFY(std::none_of(found->columns.begin(), found->columns.end(),
+            [](const auto &column) { return column.name == "label"; }));
     }
     void metadataTypesArePreparedOnceAndRebuiltFromDisk() {
       using namespace navidog;using namespace navidog::sql::compiler;

@@ -1918,17 +1918,28 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           errors.push_back({DiagnosticCode::UnsupportedVersion, visibility->origin,
                             "target version lacks this index visibility option"});
       };
+      const auto checkTiDbPredicate = [&](ExprId predicate) {
+        if (!predicate) return;
+        const auto origin = q.expressions.at(predicate).origin;
+        if (source != target)
+          issue(errors, origin, "TiDB partial indexes require an explicit target index mapping");
+        else if (featureStatus(target, targetLanguage, SqlFeature::TiDbPartialIndex) != FeatureStatus::Available)
+          errors.push_back({DiagnosticCode::UnsupportedVersion, origin, "partial indexes require a TiDB 8.5.7 or later target"});
+      };
+      if (source == Dialect::TiDB || target == Dialect::TiDB) checkTiDbPredicate(d.predicate);
       checkVisibility(d.mysqlIndexVisibility);
       checkExpressionKeys(d.keys);
       for (const auto &index : d.tableIndexes) {
         checkExpressionKeys(index.keys);
         checkVisibility(index.visibility);
+        checkTiDbPredicate(index.predicate);
       }
       for (const auto &action : d.actions) {
         checkVisibility(action.indexVisibility);
         if (action.index) {
           checkExpressionKeys(action.index->keys);
           checkVisibility(action.index->visibility);
+          checkTiDbPredicate(action.index->predicate);
         }
       }
       if (!d.mysqlAlterDirectives.empty()) {

@@ -2894,21 +2894,25 @@ public:
           }
         }
         for (const auto &action : ddl.actions)
-          if (action.index && !action.indexCreationSkipped)
+          if (action.index && !action.indexCreationSkipped) {
+            bind(m, action.index->predicate, indexScope, false, ctes, outer, pendingQueries, indexShape);
             for (const auto &key : action.index->keys) {
               bind(m, key.expression, indexScope, false, ctes, outer, pendingQueries, indexShape);
               bindDdl(key.prefixLength, false);
             }
+          }
       }
       for (const auto &key : ddl.keys) {
         bindDdl(key.expression, true);
         bindDdl(key.prefixLength, false);
       }
-      for (const auto &index:ddl.tableIndexes)
+      for (const auto &index:ddl.tableIndexes) {
+        bindDdl(index.predicate, true);
         for (const auto &key:index.keys) {
           bindDdl(key.expression,true);
           bindDdl(key.prefixLength,false);
         }
+      }
       const auto bindPartitionValues = [&](const auto &definitions) {
         for (const auto &definition : definitions)
           for (const auto &tuple : definition.values)

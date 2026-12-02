@@ -196,6 +196,9 @@ class ConversionDialog final : public navidog::ui::Dialog {
       if (version.version == navidog::DatabaseVersion::Oracle19) {
         targetVersion->addItem("Oracle 19.28", QVariant::fromValue(version.version));
         targetVersion->setItemData(targetVersion->count() - 1, QString("19.28"), Qt::UserRole + 1);
+      } else if (version.version == navidog::DatabaseVersion::TiDB8) {
+        targetVersion->addItem("TiDB 8.5.7", QVariant::fromValue(version.version));
+        targetVersion->setItemData(targetVersion->count() - 1, QString("TiDB 8.5.7"), Qt::UserRole + 1);
       }
     }
     targetVersion->setEnabled(targetVersion->count() > 1);

@@ -1,6 +1,7 @@
 #include "parser.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "sqlserver_syntax.hpp"
+#include "tidb_index.hpp"
 #include <algorithm>
 #include <charconv>
 #include <unordered_set>
@@ -270,6 +271,58 @@ std::optional<MySqlIndexVisibility> Parser::mysqlIndexVisibility(bool required, 
   }
   return MySqlIndexVisibility{visible, {start, previous().range.end}};
 }
+ExprId Parser::tiDbIndexPredicate(const DdlSyntax &owner) {
+  const auto status = featureStatus(context_.dialect, context_.options, SqlFeature::TiDbPartialIndex);
+  if (status == FeatureStatus::Available && completionNameAhead())
+    nameCompletionProbe_->keywords.emplace_back("WHERE");
+  if (!at("WHERE")) return 0;
+  if (status != FeatureStatus::Available)
+    fail("partial indexes require TiDB 8.5.7 or later",
+         status == FeatureStatus::RequiresNewerVersion ? DiagnosticCode::UnsupportedVersion
+                                                       : DiagnosticCode::UnsupportedSyntax);
+  take();
+  const auto begin = current().range.begin;
+  const auto operand = [&](bool offerColumn) {
+    if (at("(")) fail("TiDB partial index predicates require unparenthesized operands");
+    struct Restore {
+      const DdlSyntax *&slot;
+      const DdlSyntax *previous;
+      ~Restore() { slot = previous; }
+    } restore{tiDbPartialIndex_, tiDbPartialIndex_};
+    tiDbPartialIndex_ = offerColumn ? &owner : nullptr;
+    return primary();
+  };
+  const auto offer = [&](std::vector<std::string> choices) {
+    if (completionNameAhead()) {
+      nameCompletionProbe_->keywords = std::move(choices);
+      nameCompletionProbe_->keywordPunctuation = true;
+    }
+  };
+  const auto first = operand(true);
+  const bool isColumn = context_.ast.expression(first).kind == ExprKind::Name;
+  Expr value;
+  if (isColumn)
+    offer({"=", "<>", "<", "<=", ">", ">=", "IS NULL", "IS NOT NULL"});
+  if (eat("IS")) {
+    offer({"NULL", "NOT NULL"});
+    const bool negated = eat("NOT");
+    if (negated) offer({"NULL"});
+    expect("NULL");
+    value = {ExprKind::IsNull, {begin, previous().range.end}, negated ? "IS NOT NULL" : "IS NULL", {}, {first}};
+  } else {
+    if (current().kind != TokenKind::Symbol || !tiDbIndexComparison(current().value))
+      fail("TiDB partial indexes require a comparison or IS [NOT] NULL");
+    const auto comparison = take().value;
+    const auto second = operand(!isColumn);
+    value = {ExprKind::Binary, {begin, previous().range.end}, comparison, {}, {first, second}};
+  }
+  const auto predicate = node(std::move(value));
+  if (!tiDbIndexPredicateParts(predicate, [&](ExprId id) -> const Expr & { return context_.ast.expression(id); }))
+    fail("TiDB partial indexes compare one table column with a non-NULL literal", DiagnosticCode::InvalidQueryShape);
+  if (at("AND") || at("OR") || at("IN") || at("BETWEEN"))
+    fail("TiDB 8.5.7 supports a single comparison or NULL test as an index predicate", DiagnosticCode::UnsupportedSyntax);
+  return predicate;
+}
 BasicTableIndex<NamePart> Parser::tableIndex(const DdlSyntax &owner, bool *ifNotExists) {
   syntaxNode();
   BasicTableIndex<NamePart> index;
@@ -320,6 +373,11 @@ BasicTableIndex<NamePart> Parser::tableIndex(const DdlSyntax &owner, bool *ifNot
   if (eat("USING")) readMethod();
   if (index.mysqlSpecialIndex) mysqlSpecialIndexOptions(*index.mysqlSpecialIndex);
   index.visibility = mysqlIndexVisibility(false, !index.mysqlSpecialIndex);
+  if (context_.dialect == Dialect::TiDB) {
+    index.predicate = tiDbIndexPredicate(owner);
+    if (index.predicate && !index.visibility)
+      index.visibility = mysqlIndexVisibility(false, !index.mysqlSpecialIndex);
+  }
   if (ifNotExists && context_.dialect == Dialect::OceanBase && index.visibility && !index.visibility->visible) {
     context_.report(DiagnosticCode::UnsupportedSyntax, index.visibility->origin,
                     "OceanBase ADD INDEX ignores INVISIBLE; set it with ALTER INDEX after creation");
@@ -1459,7 +1517,11 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
     }
     if (yugabyteTabletOption(d) && at("SPLIT"))
       fail("duplicate SPLIT clause");
-    if (eat("WHERE")) {
+    if (g.tidb) {
+      d.predicate = tiDbIndexPredicate(d);
+      if (d.predicate && !d.mysqlIndexVisibility)
+        d.mysqlIndexVisibility = mysqlIndexVisibility(false, !d.mysqlSpecialIndex);
+    } else if (eat("WHERE")) {
       if (!g.postgres && !g.sqlserver && !g.sqlite)
         fail("partial indexes are unavailable in this dialect");
       d.predicate = expression();

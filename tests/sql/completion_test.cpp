@@ -158,6 +158,29 @@ int main() {
             "TiDB 2.1 offered unsupported online DDL syntax");
     }
     {
+      constexpr auto tidb = Dialect::TiDB;
+      auto catalog = fixture();
+      catalog.tables.push_back({"app", "app", "jobs", {{"score", ValueType::Integer}, {"label", ValueType::String}}});
+      const auto suggest = [&](std::string sql, std::string_view version = "8.5.7") {
+        lastCompletionInput = sql;
+        const auto cursor = sql.find('|');
+        sql.erase(cursor, 1);
+        CompletionOptions options;
+        options.language.tiDbVersion = parseEngineVersion(version);
+        return completeSql(tidb, std::move(sql), cursor, &catalog, {"app", "app", tidb}, options);
+      };
+      expect(suggest("CREATE INDEX ix ON jobs (label) WH|"), "WHERE", CompletionKind::Keyword);
+      expect(suggest("ALTER TABLE jobs ADD INDEX ix (label) WH|"), "WHERE", CompletionKind::Keyword);
+      const auto columns = suggest("CREATE INDEX ix ON jobs (label) WHERE sc|");
+      expect(columns, "score", CompletionKind::Column);
+      check(!find(columns, "COUNT", CompletionKind::Function), "TiDB partial index offered a function");
+      expect(suggest("ALTER TABLE jobs ADD INDEX ix (label) WHERE 5 < sco|"), "score", CompletionKind::Column);
+      expect(suggest("CREATE TABLE jobtwo (id INT, score INT, INDEX ix (id) WHERE sco|"), "score", CompletionKind::Column);
+      expect(suggest("CREATE INDEX ix ON jobs (label) WHERE score IS N|"), "NOT NULL", CompletionKind::Keyword);
+      check(!find(suggest("CREATE INDEX ix ON jobs (label) WH|", "8.5.6"), "WHERE", CompletionKind::Keyword),
+            "TiDB 8.5.6 offered a partial index predicate");
+    }
+    {
       auto catalog = fixture();
       catalog.tables.push_back({"app", "app", "documents", {{"body", ValueType::String}, {"id", ValueType::Integer}}});
       const auto suggest = [&](std::string sql, Dialect dialect = Dialect::MySQL) {

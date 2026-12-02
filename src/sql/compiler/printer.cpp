@@ -6,6 +6,7 @@
 #include "parser.hpp"
 #include "sqlserver_syntax.hpp"
 #include "postgres_explain.hpp"
+#include "tidb_index.hpp"
 #include <algorithm>
 #include <stdexcept>
 #include <unordered_set>
@@ -70,6 +71,22 @@ class Printer {
     expr(q, key.expression, key.mysqlExpressionKey ? ExpressionRoot::MySqlIndexKey : ExpressionRoot::Default);
     if (wrapped) put(")");
   }
+  void tiDbIndexPredicate(const ModelStatement &q, ExprId predicate) {
+    if (dialect != Dialect::TiDB || program.sourceDialect != Dialect::TiDB ||
+        !hasFeatureGrammar(program.sourceProfile(), SqlFeature::TiDbPartialIndex))
+      fail("TiDB partial indexes require an explicit target index mapping");
+    if (!tiDbIndexPredicateParts(predicate, [&](ExprId id) -> const ModelExpression & { return expression(q, id); }))
+      fail("invalid TiDB partial index predicate", DiagnosticCode::InvalidQueryShape);
+    const auto &value = expression(q, predicate);
+    put(" WHERE ");
+    expr(q, value.operands.front());
+    put(" ");
+    put(value.value);
+    if (value.kind == ExprKind::Binary) {
+      put(" ");
+      expr(q, value.operands.back());
+    }
+  }
   void tableIndex(const ModelStatement &q, const BasicTableIndex<std::string> &definition, bool guard = false) {
     if (definition.mysqlSpecialIndex) mysqlSpecialIndexPrefix(*definition.mysqlSpecialIndex);
     put(definition.unique?"UNIQUE KEY":"KEY");
@@ -93,6 +110,7 @@ class Printer {
     if (definition.method!=TableIndexMethod::Default)
       put(definition.method==TableIndexMethod::Btree?" USING BTREE":" USING HASH");
     if (definition.mysqlSpecialIndex) mysqlIndexParser(*definition.mysqlSpecialIndex);
+    if (definition.predicate) tiDbIndexPredicate(q, definition.predicate);
     if (definition.visibility) mysqlIndexVisibility(*definition.visibility);
   }
   [[noreturn]] void
@@ -5635,7 +5653,9 @@ void Printer::ddl(const ModelStatement &q) {
         put(" TABLESPACE ");
         identifier(d.tablespace);
       }
-      if (d.predicate) {
+      if (d.predicate && (dialect == Dialect::TiDB || program.sourceDialect == Dialect::TiDB)) {
+        tiDbIndexPredicate(q, d.predicate);
+      } else if (d.predicate) {
         if (mssql() && !validSqlServerIndexFilter(d.predicate,
             [&](ExprId id)->const ModelExpression & {return expression(q,id);}))
           fail("target SQL Server filtered index cannot preserve this predicate");

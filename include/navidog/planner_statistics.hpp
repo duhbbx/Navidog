@@ -3,6 +3,7 @@
 #include "sql/optimizer/optimizer.hpp"
 #include <QJsonObject>
 namespace navidog {
+inline constexpr int plannerIndexEligibilityVersion = 2;
 struct PlannerStatisticsSnapshot {
   std::vector<sql::optimizer::TableStatistics> tables;
   qint64 refreshedMs = 0;

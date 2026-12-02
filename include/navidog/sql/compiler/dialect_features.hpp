@@ -12,6 +12,7 @@ enum class SqlFeature {
   MySqlAlterIndex,
   MySqlExpressionIndex,
   MySqlIndexVisibility,
+  TiDbPartialIndex,
   BoundedRecursiveUnion,
   PostgresJsonOperators,
   PostgresJsonPathOperators,

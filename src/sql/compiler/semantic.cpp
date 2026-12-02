@@ -1,6 +1,7 @@
 #include "parser.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
+#include "tidb_index.hpp"
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -1467,7 +1468,10 @@ void validateTypedDialectSemantics(Compilation &c) {
       }
     }
   }
-  if (c.dialect == Dialect::TiDB) validateTiDbSnapshots(c);
+  if (c.dialect == Dialect::TiDB) {
+    validateTiDbSnapshots(c);
+    validateTiDbIndexPredicates(c);
+  }
   if (c.dialect != Dialect::Oracle) return;
   validateOracleFlashback(c);
   for (const auto &q : c.model.queries)

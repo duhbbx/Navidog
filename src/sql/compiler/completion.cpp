@@ -8418,7 +8418,7 @@ public:
           if (!assignedColumns.count(key(column)))
             add(column,spelling(column,quotedPrefix),columnListDetail,CompletionKind::Column,145);
         }
-        if (indexExpressionList) functions();
+        if (indexExpressionList && !nameSite.tiDbPartialIndexColumn) functions();
       }
       else if (expect == Expect::OutputColumn) outputAliases();
       else if(expect==Expect::CatalogObject)objects(objectKind);

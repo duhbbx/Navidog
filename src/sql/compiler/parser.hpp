@@ -145,6 +145,7 @@ struct NameCompletionProbe {
   bool expression = false;
   bool mysqlIndexExpression = false;
   std::vector<std::string> mysqlInlineIndexColumns = {};
+  bool tiDbPartialIndexColumn = false;
   bool sqlServerExecValue = false, sqlServerIndexPartitionExpression = false;
   bool sqlServerSchemaBoundView = false;
   SqlServerFullTextCompletion sqlServerFullText = SqlServerFullTextCompletion::None;
@@ -227,6 +228,7 @@ protected:
   bool postgresTriggerPredicate_ = false;
   bool oraclePaginationExpression_ = false;
   const DdlSyntax *mysqlExpressionIndex_ = nullptr;
+  const DdlSyntax *tiDbPartialIndex_ = nullptr;
   OracleFlashbackCompletion oracleFlashbackExpression_ = OracleFlashbackCompletion::None;
   std::vector<Diagnostic> analysisDiagnostics_;
   std::size_t projectionExpressionDepth_ = 0;
@@ -473,6 +475,7 @@ private:
   BasicTableIndex<NamePart> tableIndex(const DdlSyntax &owner,
                                       bool *ifNotExists = nullptr);
   IndexElement mysqlIndexKey(const DdlSyntax &owner, bool special, bool alter = false);
+  ExprId tiDbIndexPredicate(const DdlSyntax &owner);
   std::optional<MySqlIndexVisibility> mysqlIndexVisibility(bool required, bool suggest = true);
   std::optional<BasicMySqlSpecialIndex<NamePart>> mysqlSpecialIndex();
   void mysqlSpecialIndexOptions(BasicMySqlSpecialIndex<NamePart> &);

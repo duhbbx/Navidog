@@ -1044,8 +1044,9 @@ ExprId Parser::mySqlLiteral(std::string introducer) {
   return node(std::move(value));
 }
 ExprId Parser::primary() {
-  if (mysqlExpressionIndex_ && completionNameAhead()) {
-    const auto &owner = *mysqlExpressionIndex_;
+  if (const auto *index = mysqlExpressionIndex_ ? mysqlExpressionIndex_ : tiDbPartialIndex_;
+      index && completionNameAhead()) {
+    const auto &owner = *index;
     noteTableColumn(owner.object == ObjectKind::Index ? owner.indexedTable : owner.name);
     auto &site = *nameCompletionProbe_;
     site.kind = NameCompletionKind::MySqlIndexColumn;
@@ -1054,6 +1055,7 @@ ExprId Parser::primary() {
         site.mysqlInlineIndexColumns.push_back(canonicalIdentifier(context_.dialect,
             context_.ast.identifier(column.name.identifier), column.name.quoted));
     site.mysqlIndexExpression = true;
+    site.tiDbPartialIndexColumn = tiDbPartialIndex_ != nullptr;
   }
   if (tiDbSnapshotExpression_ && completionNameAhead())
     tiDbSnapshotNote(TiDbSnapshotCompletion::Value, {});

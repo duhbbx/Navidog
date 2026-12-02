@@ -100,12 +100,19 @@ PlannerStatisticsSnapshot collectPlannerStatistics(Database &db,
              database +
              " AND table_type='BASE TABLE' AND table_rows IS NOT NULL ORDER BY "
              "table_name";
+    const auto version = db.serverVersion();
+    const auto tiDbRelease = distributedMySqlVersionNumber(DatabaseKind::TiDB, version);
+    const bool tiDb = p.driver == DatabaseKind::TiDB || !tiDbRelease.isEmpty();
+    const auto tiDbVersion = sql::compiler::parseEngineVersion(tiDbRelease.toStdString());
+    const bool possiblePartialIndexes = tiDb && (!tiDbVersion || tiDbVersion->couldMeet(8, 5, 7));
     QSet<QString> indexFields;
     try {
+      const QString tiDbPredicate = tiDb ?
+          " OR (table_name='TIDB_INDEXES' AND UPPER(column_name)='PREDICATE')" : "";
       const auto capability = query(
           "SELECT UPPER(column_name) FROM information_schema.columns "
-          "WHERE table_schema='information_schema' AND table_name='STATISTICS' "
-          "AND UPPER(column_name) IN ('SUB_PART','EXPRESSION','IS_VISIBLE','IGNORED')", 4);
+          "WHERE table_schema='information_schema' AND ((table_name='STATISTICS' "
+          "AND UPPER(column_name) IN ('SUB_PART','EXPRESSION','IS_VISIBLE','IGNORED'))" + tiDbPredicate + ")", 5);
       if (!capability.truncated && !capability.cellTruncated)
         for (const auto &row : capability.rows) indexFields.insert(row.value(0).toString());
     } catch (const std::exception &) {
@@ -114,7 +121,6 @@ PlannerStatisticsSnapshot collectPlannerStatistics(Database &db,
     const bool expressions = indexFields.contains("EXPRESSION");
     const bool visible = indexFields.contains("IS_VISIBLE");
     const bool ignored = indexFields.contains("IGNORED");
-    const auto version = db.serverVersion();
     const auto native = sql::compiler::parseMySqlVersion(version.toStdString());
     const bool maria = version.contains("MariaDB", Qt::CaseInsensitive);
     const auto mariaVersion = maria ? sql::compiler::parseMySqlVersion(
@@ -123,13 +129,19 @@ PlannerStatisticsSnapshot collectPlannerStatistics(Database &db,
         !version.contains("TiDB", Qt::CaseInsensitive) && !version.contains("OceanBase", Qt::CaseInsensitive);
     const bool legacyMariaDb = (p.driver == DatabaseKind::MySQL || p.driver == DatabaseKind::MariaDB) &&
         mariaVersion && std::pair(mariaVersion->major, mariaVersion->minor) < std::pair(10, 6);
-    const bool distributed = p.driver == DatabaseKind::TiDB || p.driver == DatabaseKind::OceanBase ||
+    const bool distributed = tiDb || p.driver == DatabaseKind::OceanBase ||
                              p.driver == DatabaseKind::PolarDbMySql;
+    const bool findPartial = indexFields.contains("PREDICATE");
     if (indexFields.contains("SUB_PART") && (visible || ignored || legacyMySql || legacyMariaDb) &&
+        (!possiblePartialIndexes || findPartial) &&
         (!distributed || expressions)) {
       QString usable = " AND s.index_type IN('BTREE','HASH')";
       if (visible) usable += " AND s.is_visible='YES'";
       if (ignored) usable += " AND s.ignored='NO'";
+      if (findPartial)
+        usable += " AND EXISTS(SELECT 1 FROM information_schema.tidb_indexes ti WHERE "
+                  "ti.table_schema=" + database + " AND ti.table_name=s.table_name AND "
+                  "ti.key_name=s.index_name AND ti.seq_in_index=s.seq_in_index AND ti.predicate IS NULL)";
       const QString scalar = " AND s.column_name IS NOT NULL AND s.sub_part IS NULL" +
           QString(expressions ? " AND s.expression IS NULL" : "");
       const QString unsupported = "e.column_name IS NULL OR e.sub_part IS NOT NULL" +
@@ -346,7 +358,7 @@ QJsonObject plannerTableJson(const opt::TableStatistics &t) {
   }
   o.insert("columns", columns);
   o.insert("scalarIndexAccess", true);
-  o.insert("mySqlIndexEligibility", true);
+  o.insert("mySqlIndexEligibility", plannerIndexEligibilityVersion);
   o.insert("indexes", indexes);
   return o;
 }

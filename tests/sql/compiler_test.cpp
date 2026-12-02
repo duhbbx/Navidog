@@ -1941,6 +1941,64 @@ void tiDbOnlineAlterAssertions() {
   CHECK(rejected->source.slice(rejected->diagnostics.front().range) == "ALGORITHM=INSTANT");
   CHECK(has(*compile(tidb, "ALTER TABLE jobs ADD COLUMN q INT, ALGORITHM=NOCOPY;", current), DiagnosticCode::UnsupportedSyntax));
 }
+void tiDbPartialIndexes() {
+  constexpr auto tidb = Dialect::TiDB;
+  LanguageOptions language;
+  language.tiDbVersion = parseEngineVersion("8.5.7");
+  auto previous = language;
+  previous.tiDbVersion = parseEngineVersion("8.5.6");
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"app", "app", "jobs",
+      {{"id", ValueType::Integer}, {"score", ValueType::Integer}, {"label", ValueType::String}}});
+  const NameResolutionContext names{"app", "app", tidb};
+  const std::vector<std::string> statements{
+      "CREATE UNIQUE INDEX ix ON jobs (label) WHERE score > 10 INVISIBLE;",
+      "ALTER TABLE jobs ADD INDEX ix (label) INVISIBLE WHERE 10 < jobs.score;",
+      "CREATE TABLE jobs (id INT PRIMARY KEY, label VARCHAR(20), INDEX ix (label) WHERE score IS NOT NULL, score INT);",
+      "CREATE INDEX ix ON jobs ((LOWER(label))) WHERE score <> 10;"
+  };
+  for (const auto &statement : statements) {
+    const auto compiled = compile(tidb, statement, language, &catalog, names);
+    success(*compiled);
+    const auto &query = compiled->model.front();
+    const auto &ddl = *query.ddl;
+    const auto predicate = ddl.predicate ? ddl.predicate :
+        !ddl.tableIndexes.empty() ? ddl.tableIndexes.front().predicate : ddl.actions.front().index->predicate;
+    CHECK(predicate && !query.expressions.at(predicate).operands.empty());
+    CHECK(std::any_of(query.expressions.at(predicate).operands.begin(), query.expressions.at(predicate).operands.end(),
+        [&](auto child) { return query.expressions.at(child).binding.has_value(); }));
+    CHECK(has(*compile(tidb, statement, previous, &catalog, names), DiagnosticCode::UnsupportedVersion));
+    CHECK(!compile(Dialect::MySQL, statement)->ok());
+    const auto output = generateSql(compiled->model, tidb);
+    CHECK(output.ok() && output.sql.find(" WHERE ") != std::string::npos);
+    success(*compile(tidb, output.sql, language, &catalog, names));
+    CHECK(!generateSql(compiled->model, Dialect::PostgreSQL).ok());
+    FormatOptions format;
+    format.language = language;
+    const auto formatted = formatSql(tidb, statement, {}, format);
+    CHECK(formatted.ok() && formatted.syntaxSupported);
+    success(*compile(tidb, formatted.sql, language, &catalog, names));
+    CHECK(formatSql(tidb, formatted.sql, {}, format).sql == formatted.sql);
+    ConversionOptions conversion;
+    conversion.language = language;
+    conversion.catalog = &catalog;
+    conversion.names = names;
+    CHECK(convertSql(tidb, tidb, statement, conversion).ok());
+    conversion.targetLanguage = previous;
+    const auto rejected = convertSql(tidb, tidb, statement, conversion);
+    CHECK(!rejected.ok() && rejected.diagnostics.front().code == DiagnosticCode::UnsupportedVersion);
+  }
+  for (const auto &predicate : {"score > -1", "score > 1 AND id > 0", "(score > 1)", "score = NULL",
+                                "score > id", "ABS(score) > 1", "score IN (1, 2)"})
+    CHECK(!compile(tidb, std::string("CREATE INDEX ix ON jobs(label) WHERE ") + predicate, language)->ok());
+  const auto unknown = compile(tidb, "CREATE INDEX ix ON jobs(label) WHERE missing > 1", language, &catalog, names);
+  CHECK(has(*unknown, DiagnosticCode::UnknownColumn));
+  const auto wrong = compile(tidb, "CREATE INDEX ix ON jobs(label) WHERE score > '10'", language, &catalog, names);
+  CHECK(has(*wrong, DiagnosticCode::InvalidQueryShape));
+  CHECK(wrong->source.slice(wrong->diagnostics.front().range) == "'10'");
+  CHECK(!checkSqlScript(tidb, "CREATE TABLE jobs(id INT PRIMARY KEY, label VARCHAR(20)); "
+      "ALTER TABLE jobs ADD COLUMN score INT, ADD INDEX ix (label) WHERE score > 0;", language).ok());
+}
 void mySqlSpecialIndexes() {
   constexpr auto mysql = Dialect::MySQL;
   MemoryCatalog catalog;
@@ -6241,6 +6299,7 @@ int main() {
       {"MySQL index access classes preserve FULLTEXT parsers and spatial key constraints", mySqlSpecialIndexes},
       {"MySQL and MariaDB ALTER TABLE algorithms and locks retain effective native controls", mysqlOnlineAlterDirectives},
       {"TiDB version policy validates online ALTER algorithms as native assertions", tiDbOnlineAlterAssertions},
+      {"TiDB partial indexes retain predicates, table scope and release boundaries", tiDbPartialIndexes},
       {"MySQL-family index changes preserve keys, guards, and each engine's input shape", mysqlFamilyAlterIndexes},
       {"MySQL-family script indexes follow scoped DDL and preserve guarded definitions", mysqlIndexScriptContext},
       {"MySQL-family functional index keys preserve syntax, binding, and native conversion", mysqlFunctionalIndexKeys},

@@ -43,6 +43,10 @@ public:
     out << int(index.method);
     if (index.mysqlSpecialIndex) mysqlSpecialIndex(*index.mysqlSpecialIndex);
     if (index.visibility) mysqlIndexVisibility(*index.visibility);
+    if (index.predicate) {
+      key("predicate");
+      out << index.predicate;
+    }
     key("origin");
     range(index.origin);
     key("keys");

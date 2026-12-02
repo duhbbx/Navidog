@@ -21,6 +21,7 @@ BasicTypeSpec<std::vector<std::string>> lowerTypeSpec(const Compilation &c,const
 void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
   auto constraint = [&](const auto &k) { work.push_back(k.check); };
   const auto indexKeys = [&](const auto &index) {
+    work.push_back(index.predicate);
     for (const auto &key : index.keys) {
       work.push_back(key.expression);
       work.push_back(key.prefixLength);
@@ -171,6 +172,7 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
     result.origin = index.origin;
     result.mysqlSpecialIndex = lowerSpecialIndex(index.mysqlSpecialIndex);
     result.visibility = index.visibility;
+    result.predicate = id(index.predicate);
     for (auto key : index.keys) {
       key.expression = id(key.expression);
       key.prefixLength = id(key.prefixLength);

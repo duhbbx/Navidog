@@ -1589,6 +1589,7 @@ template <class Name> struct BasicTableIndex {
   bool unique = false;
   std::optional<BasicMySqlSpecialIndex<Name>> mysqlSpecialIndex;
   std::optional<MySqlIndexVisibility> visibility;
+  ExprId predicate = 0; // TiDB partial index on CREATE TABLE or ALTER TABLE.
   SourceRange origin;
 };
 template <class Name, class Qualified> struct BasicAlterAction {
