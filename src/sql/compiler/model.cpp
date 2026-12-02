@@ -4,6 +4,7 @@
 #include "index_hints.hpp"
 #include "parser.hpp"
 #include "mysql_online_ddl.hpp"
+#include "oracle_grouping.hpp"
 #include "postgres_explain.hpp"
 #include <algorithm>
 #include <set>
@@ -2483,6 +2484,8 @@ public:
     const bool expressionAliases = mysqlAliases || c.dialect == Dialect::SQLite;
     const bool oracleGroupingAliases =
         featureStatus(c.dialect, c.options, SqlFeature::OracleGroupingAliases) == FeatureStatus::Available;
+    const bool oracleGroupingPositions = m.context.oracleGroupByPositionEnabled &&
+        featureStatus(c.dialect, c.options, SqlFeature::OracleGroupingPositions) == FeatureStatus::Available;
     const bool starOutput = std::any_of(
         m.projections.begin(), m.projections.end(), [&](const auto &p) {
           return m.expressions[p.expression].kind == ExprKind::Star;
@@ -2529,11 +2532,21 @@ public:
       }
     };
     if (m.kind == StatementKind::Select) {
-      for (auto id : m.groupBy)
-        ordinal(id,
-                mysqlAliases || c.dialect == Dialect::PostgreSQL ||
-                    c.dialect == Dialect::SQLite,
-                "GROUP BY");
+      for (auto id : m.groupBy) {
+        if (!oracleGroupingPositions) {
+          ordinal(id, mysqlAliases || c.dialect == Dialect::PostgreSQL || c.dialect == Dialect::SQLite, "GROUP BY");
+          continue;
+        }
+        if (const auto position = oracleGroupingPosition(m, id)) {
+          auto &key = m.expressions.at(id);
+          if (*position == std::numeric_limits<std::size_t>::max())
+            c.report(DiagnosticCode::UnsupportedSyntax, key.origin, "cannot resolve this Oracle GROUP BY position exactly");
+          else if (!*position || (!starOutput && *position > m.projections.size()))
+            c.report(DiagnosticCode::InvalidQueryShape, key.origin, "GROUP BY position is outside the SELECT list");
+          else if (!starOutput)
+            key.outputColumn = *position - 1;
+        }
+      }
       for (const auto &order : m.orderBy)
         ordinal(order.expression, true, "ORDER BY");
       if (c.dialect == Dialect::PostgreSQL)

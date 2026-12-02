@@ -1,5 +1,6 @@
 #include "parser.hpp"
 #include "aggregate_functions.hpp"
+#include "oracle_grouping.hpp"
 #include <algorithm>
 #include <map>
 #include <set>
@@ -395,6 +396,9 @@ public:
       if (reference.kind == ExprKind::Number && !reference.outputColumn &&
           (c.dialect == Dialect::PostgreSQL || c.dialect == Dialect::SQLite ||
            isMySqlDialect(c.dialect)))
+        incompleteGroups = true;
+      if (c.dialect == Dialect::Oracle && q.context.oracleGroupByPositionEnabled &&
+          !reference.outputColumn && oracleGroupingPosition(q, id))
         incompleteGroups = true;
       if (reference.outputColumn &&
           *reference.outputColumn < q.projections.size())

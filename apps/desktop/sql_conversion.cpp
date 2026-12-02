@@ -43,6 +43,7 @@ QString changeReason(sc::ConversionChangeKind kind) {
   case Kind::AggregateFilter: return "将过滤掉的行映射为 NULL，保留计数值和整数宽度";
   case Kind::GroupingQuantifier: return "为目标方言显式保留分组集合及其重复次数";
   case Kind::GroupingAlias: return "将分组或 HAVING 中的别名展开为原表达式";
+  case Kind::GroupingPosition: return "解析分组位置或保留数值分组键的含义";
   case Kind::WindowNullTreatment: return "保留源窗口函数读取 NULL 的行为";
   case Kind::WindowValuePosition: return "保留从窗口末端或开头选择值的行为";
   case Kind::WindowDeclaration: return "将命名窗口展开成等价的窗口定义";

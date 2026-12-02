@@ -1,6 +1,7 @@
 #include "conversion_internal.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "mysql_online_ddl.hpp"
+#include "oracle_grouping.hpp"
 #include "navidog/sql/compiler/script_context.hpp"
 #include "parser.hpp"
 #include "sql_literal.hpp"
@@ -828,6 +829,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
   using Change = ConversionChangeKind;
   const auto source = model.sourceDialect;
   const bool family = sameFamily(source, target);
+  const bool oracleSource = source == Dialect::Oracle;
   auto targetLanguage = options.targetLanguage.value_or(options.language);
   targetLanguage.extension = SqlExtension::None;
   const bool explicitGrouping =
@@ -1909,7 +1911,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
               "target SQL boolean representation needs context-aware mapping");
     }
     q.expressions.insert(q.expressions.end(),std::make_move_iterator(appended.begin()),std::make_move_iterator(appended.end()));
-    if (!family || inlineOracleAliases) {
+    if (!family || inlineOracleAliases || (oracleSource && !q.groupBy.empty())) {
       auto aliases = [&](ExprId root, bool inspectNested) {
         std::vector<ExprId> work;
         if (root)
@@ -1930,7 +1932,9 @@ bool lowerTarget(ModelProgram &model, Dialect target,
             }
             const auto origin = e.origin;
             const auto &replacement = q.expressions.at(ref);
-            change(Change::GroupingAlias, origin, e.name.empty() ? e.value : joinNames(e.name),
+            const bool positional = e.kind == ExprKind::Number || (oracleSource && oracleGroupingNumericLiteral(q, id));
+            change(positional ? Change::GroupingPosition : Change::GroupingAlias, origin,
+                   positional ? "position " + std::to_string(index + 1) : joinNames(e.name),
                    replacement.kind == ExprKind::Name ? joinNames(replacement.name) :
                                                         "SELECT expression " + std::to_string(index + 1));
             e = replacement;
@@ -1954,9 +1958,15 @@ bool lowerTarget(ModelProgram &model, Dialect target,
                                     target == Dialect::SQLite;
       const bool targetHavingAlias =
           mysqlFamily(target) || target == Dialect::SQLite;
-      if (!targetGroupAlias || inlineOracleAliases)
-        for (auto id : q.groupBy) {
-          const auto &e = q.expressions[id];
+      for (auto id : q.groupBy) {
+        const bool oraclePosition = oracleSource && q.context.oracleGroupByPositionEnabled &&
+                                    oracleGroupingPosition(q, id).has_value();
+        if (oraclePosition && !q.expressions.at(id).outputColumn) {
+          issue(errors, q.expressions.at(id).origin, "Oracle GROUP BY position needs an expanded SELECT list");
+          continue;
+        }
+        if ((!targetGroupAlias && !family) || inlineOracleAliases || oraclePosition) {
+          const auto &e = q.expressions.at(id);
           if ((mysqlFamily(source) || source == Dialect::PostgreSQL ||
                source == Dialect::SQLite) &&
               e.kind == ExprKind::Number && !e.outputColumn)
@@ -1965,7 +1975,35 @@ bool lowerTarget(ModelProgram &model, Dialect target,
                   "before conversion");
           aliases(id, true);
         }
-      if (!targetHavingAlias || inlineOracleAliases)
+        if (!oracleSource || !oracleGroupingNumericLiteral(q, id)) continue;
+        const auto group = q.expressions.at(id);
+        if (target == Dialect::SQLServer) {
+          issue(errors, group.origin, "SQL Server needs a row-dependent GROUP BY key or a separate aggregate rewrite");
+          continue;
+        }
+        if (q.expressions.size() + 2 > targetLanguage.limits.nodes) {
+          errors.push_back({DiagnosticCode::ResourceLimit, group.origin, "grouping value rewrite exceeds the expression budget"});
+          continue;
+        }
+        // A bare number can denote a SELECT ordinal. A computed constant
+        // preserves the value without depending on target session settings.
+        const auto value = static_cast<ExprId>(q.expressions.size());
+        q.expressions.push_back(group);
+        ModelExpression zero;
+        zero.kind = ExprKind::Number;
+        zero.origin = group.origin;
+        zero.value = "0";
+        const auto zeroId = static_cast<ExprId>(q.expressions.size());
+        q.expressions.push_back(std::move(zero));
+        auto &expression = q.expressions.at(id);
+        expression.kind = ExprKind::Binary;
+        expression.value = "+";
+        expression.operands = {value, zeroId};
+        const auto literal = group.kind == ExprKind::Unary ?
+            group.value + q.expressions.at(group.operands.front()).value : group.value;
+        change(Change::GroupingPosition, group.origin, literal, literal + " + 0");
+      }
+      if ((!targetHavingAlias && !family) || inlineOracleAliases)
         aliases(q.having, true);
     }
     preserveNullOrdering(q.orderBy, q.origin);

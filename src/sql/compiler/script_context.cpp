@@ -64,6 +64,7 @@ struct ScriptContext::Impl {
   enum class OracleTransaction { Current, Active, ReadOnly };
   OracleTransaction oracleTransaction = OracleTransaction::Current;
   std::optional<std::string> oracleSessionSchema;
+  std::optional<bool> oracleGroupByPosition;
   bool startsWithSavepoint = false;
   struct PreparedHandle {
     bool allocated = true;
@@ -391,6 +392,7 @@ void ScriptContext::invalidate() {
   d->names.sqlServerTablesComplete = false;
   d->oracleTransaction = Impl::OracleTransaction::Current;
   d->oracleSessionSchema.reset();
+  d->oracleGroupByPosition.reset();
   d->names.tiDbReadContext = TiDbReadContext::Current;
 }
 std::vector<std::string> ScriptContext::sqlServerCursorNames(bool globalOnly, std::size_t limit) const {
@@ -403,6 +405,7 @@ std::vector<std::string> ScriptContext::sqlServerCursorNames(bool globalOnly, st
 }
 NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext result) const {
   if (d->oracleSessionSchema) result.schema = *d->oracleSessionSchema;
+  if (d->oracleGroupByPosition) result.oracleGroupByPositionEnabled = *d->oracleGroupByPosition;
   if (d->dialect == Dialect::TiDB) result.tiDbReadContext = d->names.tiDbReadContext;
   if (d->dialect == Dialect::SQLServer) {
     result.sqlServerTables = d->names.sqlServerTables;
@@ -761,8 +764,11 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       for (const auto &setting : *q.oracleSession)
         if (const auto issue = validateOracleSessionSetting(setting))
           return Diagnostic{DiagnosticCode::InvalidQueryShape, setting.valueOrigin, *issue};
-      for (const auto &setting : *q.oracleSession)
+      for (const auto &setting : *q.oracleSession) {
         if (setting.parameter == "CURRENT_SCHEMA") d->oracleSessionSchema = setting.value;
+        if (setting.parameter == "GROUP_BY_POSITION_ENABLED")
+          d->oracleGroupByPosition = setting.value == "TRUE";
+      }
       return {};
     }
     using State = Impl::OracleTransaction;

@@ -2127,6 +2127,7 @@ struct NameResolutionContext {
   std::shared_ptr<const LocalTables> sqlServerTables = {};
   bool sqlServerTablesComplete = false;
   TiDbReadContext tiDbReadContext = TiDbReadContext::Current;
+  bool oracleGroupByPositionEnabled = false;
 };
 bool oraclePackagedRoutineMatches(const NameResolutionContext &, const RoutineDefinition &,
                                   const std::vector<std::string> &);

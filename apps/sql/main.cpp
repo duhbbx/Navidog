@@ -1,5 +1,6 @@
 #include "navidog/sql/compiler/compiler.hpp"
 #include "navidog/sql/compiler/conversion.hpp"
+#include "navidog/sql/compiler/dialect_features.hpp"
 #include "navidog/sql/compiler/formatter.hpp"
 #include "navidog/sql/compiler/script_context.hpp"
 #include "navidog/sql/optimizer/optimizer.hpp"
@@ -182,6 +183,7 @@ int main(int argc, char **argv) {
   bool ddlReview = false, emitPlan = false;
   bool calciteExtensions = false;
   bool mysqlIgnoreSpace = false;
+  NameResolutionContext names;
   LanguageOptions options, targetLanguage;
   std::optional<Dialect> targetVersionDialect;
   navidog::sql::optimizer::LocalRow bindings;
@@ -196,7 +198,8 @@ int main(int argc, char **argv) {
                  "target-dialect|--optimize|--emit-plan|--evaluate [--bind number|true|false|null]...|--format] [--style file] "
                  "[--preset Readable|Compact|Expanded] [--dump-format-config] [--calcite-extensions] [--mysql-ignore-space] "
                  "[--mariadb-version major.minor] [--mysql-version major.minor[.patch]] [--postgres-major major] [--oracle-version major.update] [--sqlserver-major major] [--sqlserver-compatibility level] [--sqlite-version major.minor[.patch]]\n"
-                 "                 [--tidb-version major[.minor[.patch]]] [--oceanbase-version major[.minor[.patch[.revision]]]] [file|-]\n"
+                 "                 [--tidb-version major[.minor[.patch]]] [--oceanbase-version major[.minor[.patch[.revision]]]] "
+                 "[--oracle-group-by-position] [file|-]\n"
                  "       Conversion accepts independent --target-<version option>, for example --target-postgres-major 18.\n"
                  "       navidog-sql --dialect postgresql --evaluate --exchange-key column "
                  "[--exchange-key column]... [--exchange-partitions 4] [file|-]\n"
@@ -254,6 +257,8 @@ int main(int argc, char **argv) {
       calciteExtensions = true;
     else if (arg == "--mysql-ignore-space")
       mysqlIgnoreSpace = true;
+    else if (arg == "--oracle-group-by-position")
+      names.oracleGroupByPositionEnabled = true;
     else if (arg == "--optimize")
       optimize = true;
     else if (arg == "--evaluate")
@@ -309,6 +314,11 @@ int main(int argc, char **argv) {
   }
   if (!dialect) {
     usage();
+    return 2;
+  }
+  if (names.oracleGroupByPositionEnabled &&
+      featureStatus(*dialect, options, SqlFeature::OracleGroupingPositions) != FeatureStatus::Available) {
+    std::cerr << "--oracle-group-by-position requires Oracle 26ai\n";
     return 2;
   }
   if (targetVersionDialect && convertDialect != targetVersionDialect) {
@@ -398,6 +408,7 @@ int main(int argc, char **argv) {
     }
     ConversionOptions conversion;
     conversion.language = options;
+    conversion.names = names;
     if (targetVersionDialect) conversion.targetLanguage = targetLanguage;
     conversion.allowDdlTransactionChange = ddlReview;
     auto result = convertSql(*dialect, *convertDialect, source, conversion);
@@ -427,7 +438,7 @@ int main(int argc, char **argv) {
     std::cout << formatted.sql;
     return 0;
   }
-  auto result = compile(*dialect, std::move(source), options, nullptr, {},
+  auto result = compile(*dialect, std::move(source), options, nullptr, names,
                         path.empty() ? "<stdin>" : path);
   const auto reportDiagnostics = [&](const auto &diagnostics) {
     for (const auto &diagnostic : diagnostics) {

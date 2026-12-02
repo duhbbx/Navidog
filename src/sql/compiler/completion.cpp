@@ -7208,6 +7208,12 @@ class Completer {
     const bool grouping = aliasClause == AliasClause::GroupBy;
     const bool having = aliasClause == AliasClause::Having;
     const bool oracleGrouping = dialect == Dialect::Oracle && (grouping || having);
+    const bool oraclePositions = oracleGrouping && grouping && !quotedPrefix &&
+        cursorQuery->context.oracleGroupByPositionEnabled &&
+        featureStatus(dialect, options.language, SqlFeature::OracleGroupingPositions) == FeatureStatus::Available &&
+        std::none_of(cursorQuery->projections.begin(), cursorQuery->projections.end(), [&](const auto &p) {
+          return cursorQuery->expressions.at(p.expression).kind == ExprKind::Star;
+        });
     const bool insensitive = mysql(dialect) || (catalog && catalog->columnNameEquals("a", "A"));
     const auto nameKey = [&](const std::string &name) { return insensitive ? fold(name) : name; };
     std::set<std::string> inputNames;
@@ -7230,15 +7236,22 @@ class Completer {
       stop();
       if (!projection.alias.empty()) ++counts[nameKey(projection.alias)];
     }
-    for (const auto &projection : cursorQuery->projections) {
+    for (std::size_t index = 0; index < cursorQuery->projections.size(); ++index) {
       stop();
-      if (projection.alias.empty()) continue;
+      const auto &projection = cursorQuery->projections[index];
+      if (projection.alias.empty() && !oraclePositions) continue;
       if (++inspected > options.maxCatalogEntries) { result.truncated = true; break; }
+      if (oracleGrouping && !oracleGroupingAlias(projection.expression, grouping)) continue;
+      if (oraclePositions) {
+        const auto ordinal = std::to_string(index + 1);
+        add(ordinal, ordinal, projection.alias.empty() ? "SELECT output position" :
+            "SELECT output position · " + projection.alias, CompletionKind::Keyword, 139);
+      }
+      if (projection.alias.empty()) continue;
       const auto name = nameKey(projection.alias);
       if (counts.at(name) > 1 || inputNames.count(name)) continue;
       const auto &expr = cursorQuery->expressions.at(projection.expression);
       // Grouping keys must resolve to an eligible scalar projection.
-      if (oracleGrouping && !oracleGroupingAlias(projection.expression, grouping)) continue;
       if (grouping && !oracleGrouping &&
           (expr.kind != ExprKind::Name || !expr.binding || expr.binding->scope != cursorQuery->id))
         continue;

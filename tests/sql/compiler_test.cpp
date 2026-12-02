@@ -1656,6 +1656,62 @@ void oracleGroupingAliases() {
       "SELECT x AS \"mixedCase\", COUNT(*) FROM sales GROUP BY mixedCase"})
     CHECK(!compileWith(invalid, current)->ok());
 }
+void oracleGroupingPositions() {
+  constexpr auto ora = Dialect::Oracle;
+  LanguageOptions current;
+  current.oracleMajor = 23;
+  current.oracleReleaseUpdate = 26;
+  MemoryCatalog catalog;
+  NameResolutionContext names{"APP", "PUBLIC", ora};
+  catalog.tables.push_back({"APP", "PUBLIC", "SALES", {{"X", ValueType::Integer}, {"Y", ValueType::Integer}}});
+  const std::string select = "SELECT x, COUNT(*) AS n FROM sales GROUP BY ";
+  CHECK(!compile(ora, select + "1", current, &catalog, names)->ok());
+  const auto script = compile(ora, "ALTER SESSION SET GROUP_BY_POSITION_ENABLED=TRUE;" + select +
+      "1.9; ALTER SESSION SET GROUP_BY_POSITION_ENABLED=FALSE;"
+      "SELECT COUNT(*) FROM sales GROUP BY 1;", current, &catalog, names);
+  success(*script);
+  const auto &on = script->model.at(script->model.roots.at(1) - 1);
+  const auto &off = script->model.at(script->model.roots.at(3) - 1);
+  CHECK(on.context.oracleGroupByPositionEnabled && on.expressions.at(on.groupBy.front()).outputColumn == 0);
+  CHECK(!off.context.oracleGroupByPositionEnabled && !off.expressions.at(off.groupBy.front()).outputColumn);
+  CHECK(checkSqlScript(ora, "ALTER SESSION SET GROUP_BY_POSITION_ENABLED=TRUE;" + select + "1;",
+                       current, &catalog, names).ok());
+  auto old = current;
+  old.oracleReleaseUpdate = 9;
+  CHECK(has(*compile(ora, "ALTER SESSION SET GROUP_BY_POSITION_ENABLED=TRUE;", old), DiagnosticCode::UnsupportedVersion));
+  CHECK(!compile(ora, "ALTER SESSION SET GROUP_BY_POSITION_ENABLED='TRUE';", current)->ok());
+
+  names.oracleGroupByPositionEnabled = true;
+  for (const auto *position : {"1", "+1", "1.9", "1E0", "(1)", "ROLLUP(1)"}) {
+    const auto statement = compile(ora, select + position, current, &catalog, names);
+    success(*statement);
+    const auto &query = statement->model.front();
+    CHECK(query.expressions.at(query.groupBy.front()).outputColumn == 0);
+  }
+  for (const auto *position : {"0", "0.9", "-1", "3", "2", "1+0", "184467440737095516160"})
+    CHECK(!compile(ora, select + position, current, &catalog, names)->ok());
+  CHECK(has(*compile(ora, select + "1.9999999999999999999999999999999999999999999999",
+                     current, &catalog, names), DiagnosticCode::UnsupportedSyntax));
+
+  ConversionOptions options;
+  options.names = names;
+  options.catalog = &catalog;
+  options.language = current;
+  options.targetLanguage = old;
+  const auto legacy = convertSql(ora, ora, select + "1.7", options);
+  CHECK(legacy.ok());
+  const auto reparsed = compile(ora, legacy.sql, old, &catalog, names);
+  success(*reparsed);
+  const auto &reparsedKey = reparsed->model.front().expressions.at(reparsed->model.front().groupBy.front());
+  CHECK(reparsedKey.kind == ExprKind::Name && reparsedKey.name.back() == "X" && !reparsedKey.outputColumn);
+  options.targetLanguage.reset();
+  CHECK(convertSql(ora, Dialect::PostgreSQL, select + "1.7", options).ok());
+  CHECK(!convertSql(ora, Dialect::PostgreSQL, "SELECT sales.*, COUNT(*) FROM sales GROUP BY 1,2", options).ok());
+  options.names.oracleGroupByPositionEnabled = false;
+  const auto constant = convertSql(ora, Dialect::PostgreSQL, "SELECT COUNT(*) FROM sales GROUP BY 1", options);
+  CHECK(constant.ok() && constant.sql.find("1 + 0") != std::string::npos);
+  CHECK(!convertSql(ora, Dialect::SQLServer, "SELECT COUNT(*) FROM sales GROUP BY 1", options).ok());
+}
 void tiDbHistoricalQueries() {
   constexpr auto ti = Dialect::TiDB;
   MemoryCatalog catalog;
@@ -6464,6 +6520,7 @@ int main() {
       {"TiDB EXPLAIN retains format, execution and connection semantics", tiDbExplainQueries},
       {"TiDB index advisor preserves its native options and embedded SQL", tiDbIndexAdvisorCommands},
       {"Oracle 23ai grouping aliases preserve input-column precedence and legacy conversion", oracleGroupingAliases},
+      {"Oracle 26ai grouping positions respect session state and preserve grouping constants", oracleGroupingPositions},
       {"TiDB historical transaction scope tracks script and physical reads", tiDbHistoricalTransactions},
       {"SQL Server ranked full-text row sources expose KEY and RANK", sqlServerRankedFullTextRows},
       {"MySQL and TiDB JSON membership preserves predicate precedence", mysqlJsonMembership},

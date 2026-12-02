@@ -4836,6 +4836,14 @@ int main() {
       auto legacy = modern;
       legacy.language.oracleMajor = 19;
       check(!find(at(group, legacy), "BUCKET", CompletionKind::Column), "Oracle 19c offered a 23ai grouping alias");
+      modern.language.oracleReleaseUpdate = 26;
+      const std::string positions = "SELECT x+1 AS BUCKET, COUNT(*) AS FOUND FROM sales GROUP BY |";
+      expect(at("ALTER SESSION SET GROUP_BY_POSITION_ENABLED=TRUE; " + positions, modern), "1", CompletionKind::Keyword);
+      check(!find(at("ALTER SESSION SET GROUP_BY_POSITION_ENABLED=TRUE; " + positions, modern),
+                  "2", CompletionKind::Keyword), "Oracle proposed an ordinal for an aggregate");
+      check(!find(at(positions, modern), "1", CompletionKind::Keyword),
+            "Oracle offered unsupported positions before GROUP_BY_POSITION_ENABLED");
+      expect(at("ALTER SESSION SET GROUP_BY_POSITION_ENABLED = TR|", modern), "TRUE", CompletionKind::Keyword);
     }
     {
       CompletionOptions duck;
