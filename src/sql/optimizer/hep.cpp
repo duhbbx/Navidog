@@ -3722,6 +3722,210 @@ class HepPlanner {
     }
     return append(std::move(join));
   }
+  struct JoinComparison {
+    ColumnRef column;
+    std::string operation;
+    std::int64_t value;
+    compiler::ExprId literal;
+    compiler::SourceRange origin;
+    compiler::TypeId type;
+  };
+  using JoinRestriction = std::tuple<std::string, std::string, std::int64_t>;
+  struct JoinInference {
+    compiler::ExprId key;
+    JoinComparison condition;
+  };
+  std::optional<JoinComparison> transitiveComparison(ExpressionRef ref) {
+    using namespace compiler;
+    const auto &expr = modelExpression(plan, ref);
+    const auto &op = expr.value;
+    if (expr.kind != ExprKind::Binary || expr.operands.size() != 2 ||
+        (op != "=" && op != "<" && op != "<=" && op != ">" && op != ">=")) return {};
+    for (unsigned i = 0; i != 2; ++i) {
+      const ExpressionRef key{ref.query, expr.operands[i]}, literal{ref.query, expr.operands[1 - i]};
+      auto column = boundScalarColumn(plan, key);
+      if (!column || !signedIntegerBits(plan.program.types.get(modelExpression(plan, key).sqlType))) continue;
+      const auto number = exactIntegerLiteral(plan, literal);
+      if (!number) continue;
+      auto operation = op;
+      if (i && op != "=") operation.front() = op.front() == '<' ? '>' : '<';
+      return JoinComparison{std::move(*column), std::move(operation), *number, literal.expression, expr.origin, expr.sqlType};
+    }
+    return {};
+  }
+  bool totalTransitivePredicates(const std::vector<ExpressionRef> &terms, compiler::QueryId query) {
+    return terms.size() <= 32 && std::all_of(terms.begin(), terms.end(), [&](auto term) {
+      c.stop();
+      return term.query == query &&
+             (totalPredicateColumns(plan, term).has_value() || transitiveComparison(term).has_value());
+    });
+  }
+  std::optional<std::size_t> transitiveBaseTable(RelId input, const compiler::ModelStatement &q) {
+    const auto &scan = plan.nodes.at(input);
+    if (scan.kind != RelKind::Scan || scan.scanSource != ScanSource::BaseTable || scan.query != q.id ||
+        !scan.table || *scan.table >= q.tables.size() || !scan.inputs.empty() || !scan.predicates.empty() ||
+        scan.sampling || properties(input).mayHaveEffects)
+      return {};
+    const auto &table = q.tables[*scan.table].definition;
+    if (!table || !table->complete || !table->arityKnown ||
+        !table->rowSecurityDisabledKnown || !table->noDescendantsKnown)
+      return {};
+    return scan.table;
+  }
+  RelId filterInferredJoinInput(RelId input, compiler::ModelStatement &q, compiler::SourceRange origin,
+                               const std::vector<JoinInference> &inferred) {
+    using namespace compiler;
+    if (inferred.empty()) return input;
+    RelNode filter;
+    filter.kind = RelKind::Filter;
+    filter.query = q.id;
+    filter.origin = origin;
+    filter.inputs = {input};
+    filter.outputs = plan.nodes.at(input).outputs;
+    for (const auto &condition : inferred) {
+      ModelExpression expression;
+      expression.kind = ExprKind::Binary;
+      expression.type = ValueType::Boolean;
+      expression.sqlType = condition.condition.type;
+      expression.value = condition.condition.operation;
+      expression.origin = condition.condition.origin;
+      expression.operands = {condition.key, condition.condition.literal};
+      c.charge(sizeof(expression) + expression.value.size() + 2 * sizeof(ExprId));
+      filter.predicates.push_back({q.id, static_cast<ExprId>(q.expressions.size())});
+      q.expressions.push_back(std::move(expression));
+    }
+    return append(std::move(filter));
+  }
+  RelId pushTransitiveInnerGraph(RelId id, compiler::ModelStatement &q) {
+    using namespace compiler;
+    std::vector<RelId> pending{id}, traversal;
+    std::set<RelId> seen;
+    std::map<std::size_t, RelId> scans;
+    std::size_t predicateCount = 0;
+    while (!pending.empty()) {
+      c.stop();
+      const auto nodeId = pending.back();
+      pending.pop_back();
+      if (traversal.size() >= 40 || !seen.insert(nodeId).second) return id;
+      traversal.push_back(nodeId);
+      const auto &node = plan.nodes.at(nodeId);
+      if (node.query != q.id || node.fixedOrder || node.distinct || node.correlated) return id;
+      if (node.kind == RelKind::Scan) {
+        const auto table = transitiveBaseTable(nodeId, q);
+        if (!table || scans.size() >= 6 || !scans.emplace(*table, nodeId).second) return id;
+        continue;
+      }
+      if (node.kind == RelKind::Join) {
+        if (node.join != JoinKind::Inner || node.inputs.size() != 2) return id;
+      } else if (node.kind != RelKind::Filter || node.inputs.size() != 1) {
+        return id;
+      }
+      predicateCount += node.predicates.size();
+      if (predicateCount > 64 || !totalTransitivePredicates(node.predicates, q.id)) return id;
+      pending.insert(pending.end(), node.inputs.rbegin(), node.inputs.rend());
+    }
+    if (scans.size() < 3) return id;
+    c.charge(traversal.size() * 8 * sizeof(RelId) + predicateCount * sizeof(ExpressionRef));
+
+    using MemberKey = std::pair<std::size_t, std::string>;
+    struct Member {
+      ColumnRef column;
+      ExprId expression;
+      std::size_t parent;
+    };
+    std::map<MemberKey, std::size_t> positions;
+    std::vector<Member> members;
+    const auto insertMember = [&](const ColumnRef &field, ExprId expression) {
+      const auto [entry, inserted] = positions.emplace(MemberKey{field.table, field.name}, members.size());
+      if (inserted) {
+        c.charge(sizeof(Member) + sizeof(MemberKey) + 4 * sizeof(void *) + field.name.size() * 2);
+        members.push_back({field, expression, entry->second});
+      }
+      return entry->second;
+    };
+    const auto root = [&](std::size_t member) {
+      while (members[member].parent != member) {
+        members[member].parent = members[members[member].parent].parent;
+        member = members[member].parent;
+      }
+      return member;
+    };
+    std::map<RelId, std::size_t> singleTables;
+    std::map<std::size_t, std::set<JoinRestriction>> known;
+    std::vector<JoinComparison> facts;
+    for (auto it = traversal.rbegin(); it != traversal.rend(); ++it) {
+      const auto &node = plan.nodes.at(*it);
+      if (node.kind == RelKind::Scan) {
+        singleTables.emplace(*it, *node.table);
+      } else if (node.kind == RelKind::Filter) {
+        const auto child = singleTables.find(node.inputs.front());
+        if (child != singleTables.end()) singleTables.emplace(*it, child->second);
+      }
+      const auto local = singleTables.find(*it);
+      for (const auto term : node.predicates) {
+        c.stop();
+        if (const auto eq = integerEqualityColumns(plan, term, IntegerEquality::ExactSigned);
+            eq && eq->first.table != eq->second.table &&
+            scans.count(eq->first.table) && scans.count(eq->second.table)) {
+          const auto &expression = modelExpression(plan, term);
+          const auto left = insertMember(eq->first, expression.operands.front());
+          const auto right = insertMember(eq->second, expression.operands.back());
+          members[root(right)].parent = root(left);
+        }
+        if (auto comparison = transitiveComparison(term)) {
+          if (local != singleTables.end() && local->second == comparison->column.table) {
+            auto &restrictions = known[local->second];
+            if (restrictions.emplace(comparison->column.name, comparison->operation, comparison->value).second)
+              c.charge(sizeof(JoinRestriction) + 4 * sizeof(void *) +
+                       comparison->column.name.size() + comparison->operation.size());
+          }
+          c.charge(sizeof(JoinComparison) + comparison->column.name.size() + comparison->operation.size());
+          facts.push_back(std::move(*comparison));
+        }
+      }
+    }
+    std::map<std::size_t, std::vector<JoinInference>> inferred;
+    std::size_t count = 0;
+    for (const auto &fact : facts) {
+      const auto source = positions.find({fact.column.table, fact.column.name});
+      if (source == positions.end()) continue;
+      const auto component = root(source->second);
+      for (std::size_t i = 0; i < members.size(); ++i) {
+        c.stop();
+        const auto &member = members[i];
+        if (i == source->second || root(i) != component) continue;
+        auto &conditions = inferred[member.column.table];
+        if (conditions.size() >= 16 ||
+            !known[member.column.table].emplace(member.column.name, fact.operation, fact.value).second)
+          continue;
+        c.charge(sizeof(JoinRestriction) + sizeof(JoinInference) + 4 * sizeof(void *) +
+                 fact.column.name.size() + member.column.name.size() + 2 * fact.operation.size());
+        conditions.push_back({member.expression, fact});
+        ++count;
+      }
+    }
+    if (!count || q.expressions.size() + count > c.options.maxNodes) return id;
+    std::map<RelId, RelId> rebuilt;
+    for (auto it = traversal.rbegin(); it != traversal.rend(); ++it) {
+      auto node = plan.nodes.at(*it);
+      auto replacement = *it;
+      if (node.kind == RelKind::Scan) {
+        const auto filters = inferred.find(*node.table);
+        if (filters != inferred.end())
+          replacement = filterInferredJoinInput(*it, q, node.origin, filters->second);
+      } else {
+        bool changed = false;
+        for (auto &child : node.inputs) {
+          const auto next = rebuilt.at(child);
+          changed |= next != child;
+          child = next;
+        }
+        if (changed) replacement = append(std::move(node));
+      }
+      rebuilt.emplace(*it, replacement);
+    }
+    return rebuilt.at(id);
+  }
   RelId pushTransitiveJoinPredicates(RelId id, const RelNode &owner) {
     using namespace compiler;
     if (!c.options.filterPushdown || plan.program.sourceDialect != Dialect::PostgreSQL ||
@@ -3733,39 +3937,20 @@ class HepPlanner {
         (candidate.join != JoinKind::Inner && candidate.join != JoinKind::Left && candidate.join != JoinKind::Right)) return id;
     auto &q = plan.program.queries.at(candidate.query - 1);
     if (!q.catalogChecked) return id;
-    struct Comparison {
-      ColumnRef column;
-      std::string operation;
-      std::int64_t value;
-      ExprId literal;
-      SourceRange origin;
-      TypeId type;
-    };
-    const auto comparison = [&](ExpressionRef ref) -> std::optional<Comparison> {
-      const auto &expr = modelExpression(plan, ref);
-      const auto &op = expr.value;
-      if (expr.kind != ExprKind::Binary || expr.operands.size() != 2 ||
-          (op != "=" && op != "<" && op != "<=" && op != ">" && op != ">=")) return {};
-      for (unsigned i = 0; i != 2; ++i) {
-        const ExpressionRef key{q.id, expr.operands[i]}, literal{q.id, expr.operands[1 - i]};
-        auto column = boundScalarColumn(plan, key);
-        if (!column || !signedIntegerBits(plan.program.types.get(modelExpression(plan, key).sqlType))) continue;
-        const auto number = exactIntegerLiteral(plan, literal);
-        if (!number) continue;
-        auto operation = op;
-        if (i && op != "=") operation.front() = op.front() == '<' ? '>' : '<';
-        return Comparison{std::move(*column), std::move(operation), *number, literal.expression, expr.origin, expr.sqlType};
+    const auto nestedJoin = [&](RelId input) {
+      for (unsigned depth = 0; depth != 4; ++depth) {
+        const auto &node = plan.nodes.at(input);
+        if (node.kind == RelKind::Join) return true;
+        if (node.kind != RelKind::Filter || node.inputs.size() != 1) return false;
+        input = node.inputs.front();
       }
-      return {};
+      return false;
     };
-    const auto total = [&](ExpressionRef term) {
-      c.stop();
-      return term.query == q.id && (totalPredicateColumns(plan, term).has_value() || comparison(term).has_value());
-    };
-    const auto totalList = [&](const auto &predicates) {
-      return predicates.size() <= 32 && std::all_of(predicates.begin(), predicates.end(), total);
-    };
-    if (!totalList(candidate.predicates) || (external && !totalList(owner.predicates))) return id;
+    if (candidate.join == JoinKind::Inner && std::any_of(candidate.inputs.begin(), candidate.inputs.end(), nestedJoin)) {
+      if (const auto expanded = pushTransitiveInnerGraph(id, q); expanded != id) return expanded;
+    }
+    if (!totalTransitivePredicates(candidate.predicates, q.id) ||
+        (external && !totalTransitivePredicates(owner.predicates, q.id))) return id;
 
     std::array<std::size_t,2> tables{};
     std::array<std::vector<ExpressionRef>,2> filters;
@@ -3774,34 +3959,29 @@ class HepPlanner {
       for (unsigned depth = 0; plan.nodes.at(input).kind == RelKind::Filter; ++depth) {
         const auto &filter = plan.nodes.at(input);
         if (depth >= 4 || filter.inputs.size() != 1 || filter.query != q.id ||
-            !totalList(filter.predicates) || filter.predicates.size() + filters[side].size() > 32) return id;
+            !totalTransitivePredicates(filter.predicates, q.id) ||
+            filter.predicates.size() + filters[side].size() > 32) return id;
         filters[side].insert(filters[side].end(), filter.predicates.begin(), filter.predicates.end());
         input = filter.inputs.front();
       }
-      const auto &scan = plan.nodes.at(input);
-      if (scan.kind != RelKind::Scan || scan.scanSource != ScanSource::BaseTable || scan.query != q.id ||
-          !scan.table || *scan.table >= q.tables.size() || !scan.inputs.empty() || !scan.predicates.empty() ||
-          scan.sampling || properties(input).mayHaveEffects) return id;
-      const auto &table = q.tables[*scan.table].definition;
-      if (!table || !table->complete || !table->arityKnown ||
-          !table->rowSecurityDisabledKnown || !table->noDescendantsKnown) return id;
-      tables[side] = *scan.table;
+      const auto table = transitiveBaseTable(input, q);
+      if (!table) return id;
+      tables[side] = *table;
     }
     if (tables[0] == tables[1]) return id;
-    using Restriction = std::tuple<std::string, std::string, std::int64_t>;
-    std::array<std::set<Restriction>,2> known;
-    std::array<std::vector<Comparison>,2> facts;
+    std::array<std::set<JoinRestriction>,2> known;
+    std::array<std::vector<JoinComparison>,2> facts;
     const auto collect = [&](ExpressionRef ref, std::optional<std::size_t> below) {
       c.stop();
-      auto test = comparison(ref);
+      auto test = transitiveComparison(ref);
       if (!test) return;
       const auto side = test->column.table == tables[0] ? 0u : 1u;
       if (test->column.table != tables[side] || (below && *below != side)) return;
       if (below) {
         const auto [where, inserted] = known[side].emplace(test->column.name, test->operation, test->value);
-        if (inserted) c.charge(sizeof(Restriction) + 4 * sizeof(void *) + test->column.name.size() + test->operation.size());
+        if (inserted) c.charge(sizeof(JoinRestriction) + 4 * sizeof(void *) + test->column.name.size() + test->operation.size());
       }
-      c.charge(sizeof(Comparison) + test->column.name.size() + test->operation.size());
+      c.charge(sizeof(JoinComparison) + test->column.name.size() + test->operation.size());
       facts[side].push_back(std::move(*test));
     };
     for (std::size_t side = 0; side < filters.size(); ++side)
@@ -3810,11 +3990,7 @@ class HepPlanner {
     if (external)
       for (auto term : owner.predicates) collect(term, {});
 
-    struct Inference {
-      ExprId key;
-      Comparison condition;
-    };
-    std::array<std::vector<Inference>,2> inferred;
+    std::array<std::vector<JoinInference>,2> inferred;
     for (auto term : candidate.predicates) {
       c.stop();
       const auto equal = integerEqualityColumns(plan, term);
@@ -3831,7 +4007,7 @@ class HepPlanner {
         for (const auto &test : facts[from]) {
           if (inferred[to].size() >= 16 || !same(test.column, *columns[from])) continue;
           if (!known[to].emplace(columns[to]->name, test.operation, test.value).second) continue;
-          c.charge(sizeof(Inference) + sizeof(Restriction) + 4 * sizeof(void *) +
+          c.charge(sizeof(JoinInference) + sizeof(JoinRestriction) + 4 * sizeof(void *) +
                    test.column.name.size() + columns[to]->name.size() + 2 * test.operation.size());
           inferred[to].push_back({keys[to], test});
         }
@@ -3840,28 +4016,8 @@ class HepPlanner {
     const auto count = inferred[0].size() + inferred[1].size();
     if (!count || q.expressions.size() + count > c.options.maxNodes) return id;
     auto join = candidate;
-    for (std::size_t side = 0; side < inferred.size(); ++side) {
-      if (inferred[side].empty()) continue;
-      RelNode filter;
-      filter.kind = RelKind::Filter;
-      filter.query = q.id;
-      filter.origin = join.origin;
-      filter.inputs = {join.inputs[side]};
-      filter.outputs = plan.nodes.at(join.inputs[side]).outputs;
-      for (const auto &condition : inferred[side]) {
-        ModelExpression expression;
-        expression.kind = ExprKind::Binary;
-        expression.type = ValueType::Boolean;
-        expression.sqlType = condition.condition.type;
-        expression.value = condition.condition.operation;
-        expression.origin = condition.condition.origin;
-        expression.operands = {condition.key, condition.condition.literal};
-        c.charge(sizeof(expression) + expression.value.size() + 2 * sizeof(ExprId));
-        filter.predicates.push_back({q.id, static_cast<ExprId>(q.expressions.size())});
-        q.expressions.push_back(std::move(expression));
-      }
-      join.inputs[side] = append(std::move(filter));
-    }
+    for (std::size_t side = 0; side < inferred.size(); ++side)
+      join.inputs[side] = filterInferredJoinInput(join.inputs[side], q, join.origin, inferred[side]);
     const auto pushed = append(std::move(join));
     if (!external) return pushed;
     auto result = owner;

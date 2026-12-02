@@ -197,7 +197,7 @@ void transitiveJoinPredicates() {
     return result;
   };
   sc::MemoryCatalog catalog;
-  catalog.tables = {table("left_input"), table("right_input")};
+  catalog.tables = {table("left_input"), table("right_input"), table("third_input"), table("fourth_input")};
   const sc::NameResolutionContext names{"fixture", "public", sc::Dialect::PostgreSQL};
   const auto plan = [&](const char *sql, bool enabled = true) {
     auto parsed = sc::compile(names.dialect, sql, {}, &catalog, names);
@@ -233,6 +233,31 @@ void transitiveJoinPredicates() {
         "effectful or potentially throwing key computation was transposed");
   check(occurrences(plan("SELECT a.payload,b.payload FROM left_input a JOIN right_input b ON a.key=b.key WHERE a.key>=7;", false)) == 0,
         "disabled filter pushdown still inferred a join predicate");
+  for (const auto &[query, copies] : std::vector<std::pair<const char *, std::size_t>>{
+      {"SELECT a.payload,b.payload,c.payload FROM left_input a "
+       "JOIN right_input b ON a.key=b.key JOIN third_input c ON c.key=b.key WHERE 7<=a.key;", 2},
+      {"SELECT a.payload,d.payload FROM left_input a JOIN right_input b ON a.key=b.key "
+       "JOIN third_input c ON c.key=b.key JOIN fourth_input d ON d.key=c.key WHERE 7<=a.key;", 3},
+      {"SELECT a.payload,b.payload,c.payload FROM left_input a "
+       "JOIN right_input b ON b.key=a.key JOIN third_input c ON c.payload=b.payload WHERE 7<=a.key;", 1}
+  }) {
+    const auto optimized = plan(query);
+    check(occurrences(optimized) > 0 && optimized.heuristicComplete, "transitive graph rule did not converge");
+    const auto optimizedSql = opt::generatePlanSql(optimized.logical, optimized.heuristicRoot);
+    check(optimizedSql.ok(), optimizedSql.diagnostics.empty() ?
+          "no graph SQL" : optimizedSql.diagnostics.front().message);
+    std::size_t pushed = 0;
+    for (std::size_t pos = 0; (pos = optimizedSql.sql.find(" >= 7", pos)) != std::string::npos; ++pos)
+      ++pushed;
+    check(pushed == copies, "integer range crossed the wrong equivalence class or was repeated: " + optimizedSql.sql);
+    check(sc::compile(names.dialect, optimizedSql.sql, {}, &catalog, names)->ok(), "graph SQL did not reparse");
+  }
+  check(occurrences(plan("SELECT a.payload,b.payload,c.payload FROM left_input a LEFT JOIN right_input b "
+      "ON a.key=b.key JOIN third_input c ON b.key=c.key WHERE 7<=c.key;")) == 0,
+        "graph propagated through an outer-join boundary");
+  check(occurrences(plan("SELECT a.payload,b.payload,c.payload FROM left_input a JOIN right_input b "
+      "ON a.key=b.key JOIN third_input c ON b.key=c.key WHERE abs(a.key)>=7;")) == 0,
+        "graph propagated a potentially effectful predicate");
   catalog.tables.front().noDescendantsKnown = false;
   check(occurrences(plan("SELECT a.payload,b.payload FROM left_input a JOIN right_input b ON a.key=b.key WHERE a.key>=7;")) == 0,
         "unverified table inheritance was accepted");
