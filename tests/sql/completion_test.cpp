@@ -4799,6 +4799,14 @@ int main() {
       check(!find(modes, "JSON", CompletionKind::Keyword), "TiDB suggested unavailable JSON format");
       expect(complete(ti, "DESC FORMAT=ROW FOR CON|", &catalog), "CONNECTION", CompletionKind::Keyword);
       expect(complete(ti, "EXPLAIN ANALYZE SELECT o.am| FROM orders o", &catalog), "amount", CompletionKind::Column);
+      expect(complete(ti, "RECO|", &catalog), "RECOMMEND INDEX", CompletionKind::Keyword);
+      expect(complete(ti, "RECOMMEND IN|", &catalog), "INDEX", CompletionKind::Keyword);
+      expect(complete(ti, "RECOMMEND INDEX |", &catalog), "RUN", CompletionKind::Keyword);
+      expect(complete(ti, "RECOMMEND INDEX RUN F|", &catalog), "FOR", CompletionKind::Keyword);
+      expect(complete(ti, "RECOMMEND INDEX SET max_i|", &catalog), "max_index_columns", CompletionKind::Keyword);
+      expect(complete(ti, "RECOMMEND INDEX RUN WITH timeout=|", &catalog), "30s", CompletionKind::Snippet);
+      expect(complete(ti, "RECOMMEND INDEX RUN FOR 'SELECT o.am| FROM orders o';", &catalog), "amount", CompletionKind::Column);
+      expect(complete(ti, "RECOMMEND INDEX RUN FOR 'SELECT * FROM ord|", &catalog), "orders", CompletionKind::Table);
       expect(complete(ti, "START TRANSACTION READ ONLY AS OF TIM|", &catalog), "TIMESTAMP", CompletionKind::Keyword);
       expect(complete(ti, "SET TRANSACTION R|", &catalog), "READ ONLY AS OF TIMESTAMP", CompletionKind::Keyword);
       expect(complete(ti, "SET SESSION TRANSACTION READ ON|", &catalog), "ONLY AS OF TIMESTAMP", CompletionKind::Keyword);

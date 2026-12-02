@@ -1541,6 +1541,60 @@ void tiDbExplainQueries() {
   CHECK(!compile(ti, "EXPLAIN items 'id'")->ok());
   CHECK(formatSql(ti, "EXPLAIN ANALYZE UPDATE items SET v=5 WHERE id=7;").ok());
 }
+void tiDbIndexAdvisorCommands() {
+  constexpr auto ti = Dialect::TiDB;
+  LanguageOptions language;
+  language.tiDbVersion = parseEngineVersion("8.5.3");
+  const std::string sql = "recommend index run for 'SELECT a FROM items WHERE name = ''a;b''' "
+                          "WITH max_num_index=2, max_index_columns=3, timeout='1m20.5s';";
+  const auto compiled = compile(ti, sql, language);
+  success(*compiled);
+  const auto &query = compiled->model.front();
+  CHECK(query.kind == StatementKind::TiDbIndexAdvisor && query.tiDbIndexAdvisor);
+  const auto &advisor = *query.tiDbIndexAdvisor;
+  CHECK(advisor.action == TiDbAdvisorAction::Run && advisor.options.size() == 3);
+  CHECK(query.expressions.at(advisor.queryText).value == "SELECT a FROM items WHERE name = 'a;b'");
+  CHECK(std::get<std::uint64_t>(advisor.options.front().value) == 2);
+  CHECK(std::get<std::string>(advisor.options.back().value) == "1m20.5s");
+  CHECK(dumpAST(*compiled).find("\"indexAdvisor\":{\"action\":\"RUN\"") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"name\":\"timeout\"") != std::string::npos);
+  const auto generated = generateSql(compiled->model, ti);
+  CHECK(generated.ok());
+  success(*compile(ti, generated.sql, language));
+  CHECK(!generateSql(compiled->model, Dialect::MySQL).ok());
+  FormatOptions formatting;
+  formatting.language = language;
+  const auto fmt = formatSql(ti, sql, {}, formatting);
+  CHECK(fmt.ok() && fmt.syntaxSupported);
+  success(*compile(ti, fmt.sql, language));
+  CHECK(formatSql(ti, fmt.sql, {}, formatting).sql == fmt.sql);
+  auto old = language;
+  old.tiDbVersion = parseEngineVersion("8.4.0");
+  CHECK(has(*compile(ti, sql, old), DiagnosticCode::UnsupportedVersion));
+  ConversionOptions conversion;
+  conversion.language = language;
+  CHECK(convertSql(ti, ti, sql, conversion).ok());
+  CHECK(!convertSql(ti, Dialect::MySQL, sql, conversion).ok());
+  conversion.targetLanguage = old;
+  CHECK(!convertSql(ti, ti, sql, conversion).ok());
+
+  for (const auto *command : {"RECOMMEND INDEX SHOW", "RECOMMEND INDEX RUN",
+                             "RECOMMEND INDEX RUN WITH max_num_query=10",
+                             "RECOMMEND INDEX SET timeout='+.5s', max_num_index=3, max_num_query=50"})
+    success(*compile(ti, command, language));
+  for (const auto *command : {"RECOMMEND INDEX SHOW OPTION", "RECOMMEND INDEX SET",
+      "RECOMMEND INDEX APPLY 1", "RECOMMEND INDEX IGNORE 1", "RECOMMEND INDEX RUN FOR SELECT 1",
+      "RECOMMEND INDEX SET MAX_NUM_INDEX=2", "RECOMMEND INDEX SET max_num_index=0",
+      "RECOMMEND INDEX SET max_num_index='2'", "RECOMMEND INDEX SET timeout='soon'",
+      "RECOMMEND INDEX SET timeout='-1s'", "RECOMMEND INDEX SET timeout='3000000h'",
+      "RECOMMEND INDEX SET max_num_query=9223372036854775808",
+      "RECOMMEND INDEX RUN WITH timeout=2", "RECOMMEND INDEX RUN WITH max_num_index=1+1"})
+    CHECK(!compile(ti, command, language)->ok());
+
+  language.checkEmbeddedSql = true;
+  const auto innerError = checkSqlScript(ti, "RECOMMEND INDEX RUN FOR 'SELECT FROM items';", language);
+  CHECK(innerError.ok() && !innerError.runtimeDiagnostics.empty());
+}
 void tiDbHistoricalQueries() {
   constexpr auto ti = Dialect::TiDB;
   MemoryCatalog catalog;
@@ -6347,6 +6401,7 @@ int main() {
       {"MySQL and MariaDB MATCH AGAINST preserves native search modes and validates known columns", mySqlFullTextSearches},
       {"TiDB historical reads keep their own timestamp and catalog context", tiDbHistoricalQueries},
       {"TiDB EXPLAIN retains format, execution and connection semantics", tiDbExplainQueries},
+      {"TiDB index advisor preserves its native options and embedded SQL", tiDbIndexAdvisorCommands},
       {"TiDB historical transaction scope tracks script and physical reads", tiDbHistoricalTransactions},
       {"SQL Server ranked full-text row sources expose KEY and RANK", sqlServerRankedFullTextRows},
       {"MySQL and TiDB JSON membership preserves predicate precedence", mysqlJsonMembership},

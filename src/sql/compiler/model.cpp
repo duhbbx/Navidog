@@ -1055,6 +1055,11 @@ public:
     }
     auto tables = s.tables;
     std::size_t tableOffset = 0;
+    if (s.tiDbIndexAdvisor) {
+      auto command = std::make_shared<TiDbIndexAdvisor>(*s.tiDbIndexAdvisor);
+      command->queryText = ids.at(command->queryText);
+      m.tiDbIndexAdvisor = std::move(command);
+    }
     if (s.prepared) {
       auto &prepared = m.prepared.emplace();
       prepared.action = s.prepared->action;
@@ -3321,6 +3326,8 @@ private:
         work.push_back(dynamic->principal);
       }
     }
+    if (s.tiDbIndexAdvisor)
+      work.push_back(s.tiDbIndexAdvisor->queryText);
     if (s.prepared) {
       work.push_back(s.prepared->source);
       work.insert(work.end(), s.prepared->arguments.begin(), s.prepared->arguments.end());

@@ -1913,6 +1913,24 @@ void tiDbExplainJson(std::ostream &out, const std::optional<TiDbExplain> &explai
   if (explain->connection) out << ",\"connection\":" << json(std::to_string(*explain->connection));
   out << '}';
 }
+void tiDbAdvisorJson(std::ostream &out, const std::shared_ptr<const TiDbIndexAdvisor> &advisor) {
+  if (!advisor) return;
+  out << ",\"indexAdvisor\":{\"action\":" << json(tiDbAdvisorActionName(advisor->action));
+  if (advisor->queryText) out << ",\"queryText\":" << advisor->queryText;
+  out << ",\"options\":[";
+  bool comma = false;
+  for (const auto &option : advisor->options) {
+    if (comma) out << ',';
+    comma = true;
+    out << "{\"name\":" << json(tiDbAdvisorOptionName(option.kind)) << ",\"value\":";
+    if (const auto *duration = std::get_if<std::string>(&option.value)) out << json(*duration);
+    else out << json(std::to_string(std::get<std::uint64_t>(option.value)));
+    out << ",\"range\":";
+    range(out, option.origin);
+    out << '}';
+  }
+  out << "]}";
+}
 void h2ExplainJson(std::ostream &out, const std::optional<H2ExplainMode> &mode, QueryId query) {
   if (!mode) return;
   out << ",\"explain\":{\"query\":" << query
@@ -2025,6 +2043,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
       [&](const auto &n) { names(out, c, n); }, [&](const auto &columns) { names(out, c, columns); });
   h2ExplainJson(out, s.h2Explain, s.source);
   tiDbExplainJson(out, s.tiDbExplain, s.source);
+  tiDbAdvisorJson(out, s.tiDbIndexAdvisor);
   if (s.h2TableCall) out << ",\"h2TableCall\":true";
   explainJson(out, s.postgresExplain, s.source);
   postgresCursorJson(out, s.postgresCursor, s.source, [&](const auto &n) { names(out, c, {n}); });
@@ -2304,6 +2323,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
         [&](const auto &n) { strings(out, n); }, [&](const auto &columns) { strings(out, columns); });
     h2ExplainJson(out, m.h2Explain, m.source);
     tiDbExplainJson(out, m.tiDbExplain, m.source);
+    tiDbAdvisorJson(out, m.tiDbIndexAdvisor);
     if (m.h2TableCall) out << ",\"h2TableCall\":true";
     explainJson(out, m.postgresExplain, m.source);
     postgresCursorJson(out, m.postgresCursor, m.source, [&](const auto &n) { out << json(n); });

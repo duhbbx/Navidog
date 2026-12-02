@@ -129,6 +129,7 @@ inline bool possibleSqlServerFullTextColumn(ValueType type, const SqlType *descr
 }
 enum class DuckDbColumnCompletion { None, Argument, NameList };
 enum class TiDbExplainCompletion { None, Body, Format, Connection };
+enum class TiDbAdvisorCompletion { None, Keywords, QueryText, Option, Integer, Timeout };
 enum class TiDbSnapshotCompletion { None, OptionalClause, RequiredKeyword, Value };
 enum class OracleFlashbackCompletion { None, OptionalClause, Clause, Scn, Time, LowerScn, LowerTime, UpperScn, UpperTime };
 enum class MySqlMemberCompletion { None, Lead, Tail, Document };
@@ -171,6 +172,7 @@ struct NameCompletionProbe {
   bool clickHouseInterpolationTarget = false;
   OracleFlashbackCompletion oracleFlashback = OracleFlashbackCompletion::None;
   TiDbExplainCompletion tiDbExplain = TiDbExplainCompletion::None;
+  TiDbAdvisorCompletion tiDbAdvisor = TiDbAdvisorCompletion::None;
   TiDbSnapshotCompletion tiDbSnapshot = TiDbSnapshotCompletion::None;
   std::vector<std::string> tiDbSnapshotKeywords = {};
   bool h2TypedTableName = false, h2TypedTableValue = false;
@@ -370,6 +372,7 @@ protected:
   Statement h2Explain();
   Statement tiDbExplain();
   bool tiDbExplainAhead() const;
+  Statement tiDbIndexAdvisor();
   std::optional<H2RowFunctionKind> h2RowFunctionAhead() const;
   TableSource h2RowFunctionSource(JoinKind, H2RowFunctionKind);
   Statement h2CallTable();

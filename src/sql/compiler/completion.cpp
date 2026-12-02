@@ -489,6 +489,17 @@ class Completer {
     return at >= 3 && wordAt(list, at-3, "PREPARE") && ident(list[at-2]) &&
            wordAt(list, at-1, "FROM");
   }
+  bool tiDbAdvisorSource(const std::vector<Token> &list, std::size_t offset) const {
+    if (!allowEmbeddedSql || routineHeader ||
+        featureStatus(dialect, options.language, SqlFeature::TiDbIndexAdvisor) != FeatureStatus::Available)
+      return false;
+    const auto pos = std::lower_bound(list.begin(), list.end(), offset,
+        [](const Token &token, std::size_t at) { return token.range.begin < at; });
+    const auto index = std::size_t(pos - list.begin());
+    return index >= 4 && (index == 4 || isSymbol(list[index - 5], ";")) &&
+           wordAt(list, index - 4, "RECOMMEND") && wordAt(list, index - 3, "INDEX") &&
+           wordAt(list, index - 2, "RUN") && wordAt(list, index - 1, "FOR");
+  }
   bool preparedSource(const std::vector<Token> &list, const Token &literal) {
     if (!mysqlPreparedLiterals() || literal.kind != TokenKind::String)
       return false;
@@ -776,7 +787,8 @@ class Completer {
           duckDbColumnLiteral = t.range;
           break;
         }
-        if (preparedSource(significant, t)) {
+        if (preparedSource(significant, t) ||
+            (t.kind == TokenKind::String && tiDbAdvisorSource(significant, t.range.begin))) {
           result.suppressed = true;
           completeSqlLiteral(t);
           return false;
@@ -836,6 +848,13 @@ class Completer {
       if (at >= cursor)
         continue;
       const auto ch = source[at];
+      if (recoverLiteral && d.message == "unterminated quoted token" && d.range.end == code.size() &&
+          (ch == '\'' || (ch == '"' && !options.language.mysqlAnsiQuotes)) && tiDbAdvisorSource(significant, at)) {
+        auto closed = source;
+        closed.insert(base + code.size(), 1, ch);
+        result = Completer(dialect, std::move(closed), cursor, catalog, names, options, true, false).run();
+        return false;
+      }
       if (recoverLiteral && d.message == "unterminated quoted token" &&
           d.range.end == code.size() && routineDynamicPrefix(tokens, at) &&
           (ch == '\'' ||
@@ -6027,6 +6046,35 @@ class Completer {
     }
     return true;
   }
+  bool tiDbAdvisorGrammar() {
+    using Site = TiDbAdvisorCompletion;
+    const auto site = nameSite.tiDbAdvisor;
+    if (site == Site::None) return false;
+    expect = Expect::FixedKeywords;
+    punctuationCompletion = true;
+    if (site == Site::Keywords) {
+      keywordChoices = std::move(nameSite.keywords);
+      return true;
+    }
+    if (qualifier.empty() && !quotedPrefix && !parameterPrefix) {
+      if (site == Site::Option) {
+        const auto end = skipHorizontal(result.replacement.end);
+        const bool hasEquals = end < source.size() && source[end] == '=';
+        for (const auto option : {TiDbAdvisorOptionKind::MaxIndexCount, TiDbAdvisorOptionKind::MaxIndexColumns,
+                                  TiDbAdvisorOptionKind::MaxQueryCount, TiDbAdvisorOptionKind::Timeout}) {
+          const std::string name(tiDbAdvisorOptionName(option));
+          add(name, hasEquals ? name : name + " = ", "TiDB index advisor option", CompletionKind::Keyword, 150);
+        }
+      }
+      if (site == Site::QueryText)
+        add("SQL", "''", "query to analyze", CompletionKind::Snippet, 150, 1);
+      if (site == Site::Timeout)
+        add("30s", "'30s'", "duration", CompletionKind::Snippet, 150);
+      if (site == Site::Integer)
+        add("1", "1", "positive integer", CompletionKind::Snippet, 150);
+    }
+    return true;
+  }
   bool tiDbExplainGrammar() {
     if (dialect != Dialect::TiDB) return false;
     const auto site = nameSite.tiDbExplain;
@@ -6352,7 +6400,7 @@ class Completer {
           add(name, spelling(name, quotedPrefix), "DuckDB lambda parameter", CompletionKind::Variable, 185);
       return;
     }
-    if (tiDbExplainGrammar() || tiDbSnapshotGrammar() || oracleFlashbackGrammar() || oraclePaginationGrammar() || mySqlJsonValueGrammar() ||
+    if (tiDbAdvisorGrammar() || tiDbExplainGrammar() || tiDbSnapshotGrammar() || oracleFlashbackGrammar() || oraclePaginationGrammar() || mySqlJsonValueGrammar() ||
         mySqlJsonMembershipGrammar() || mySqlFullTextGrammar() || postgresJsonPredicateGrammar() ||
         postgresJsonGrammar() || sqlServerFullTextGrammar()) return;
     if (dialect == Dialect::SQLServer && before.size() == 1 &&
@@ -8128,6 +8176,8 @@ class Completer {
         words.push_back(dialect==Dialect::SQLServer?"EXEC":"CALL");
       if (dialect == Dialect::TiDB)
         words.insert(words.end(), {"ADMIN SHOW DDL", "RECOVER TABLE", "FLASHBACK TABLE", "FLASHBACK DATABASE"});
+      if (featureStatus(dialect, options.language, SqlFeature::TiDbIndexAdvisor) == FeatureStatus::Available)
+        words.push_back("RECOMMEND INDEX");
       if (dialect == Dialect::H2) words.insert(words.end(), {"MERGE INTO", "EXPLAIN"});
       if (mysql(dialect)) for(auto word:{"DELIMITER","SHOW","DESCRIBE","EXPLAIN"}) words.push_back(word);
       if (dialect == Dialect::PostgreSQL && options.language.extension == SqlExtension::None) {

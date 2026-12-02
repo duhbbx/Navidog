@@ -3613,6 +3613,41 @@ public:
       }
       break;
     }
+    case StatementKind::TiDbIndexAdvisor: {
+      if (dialect != Dialect::TiDB || program.sourceDialect != dialect || !q.tiDbIndexAdvisor)
+        fail("the index advisor requires native TiDB workload and settings semantics");
+      const auto &command = *q.tiDbIndexAdvisor;
+      const auto action = tiDbAdvisorActionName(command.action);
+      if (action.empty() || (command.action != TiDbAdvisorAction::Run && command.queryText) ||
+          (command.action == TiDbAdvisorAction::Show && !command.options.empty()) ||
+          (command.action == TiDbAdvisorAction::Set && command.options.empty()))
+        fail("invalid TiDB index advisor action or arguments", DiagnosticCode::InvalidQueryShape);
+      put("RECOMMEND INDEX ");
+      put(action);
+      if (command.queryText) {
+        const auto &text = expression(q, command.queryText);
+        if (text.kind != ExprKind::String)
+          fail("TiDB index advisor FOR expects quoted SQL text", DiagnosticCode::InvalidQueryShape);
+        put(" FOR ");
+        literal(text.value);
+      }
+      if (!command.options.empty()) put(command.action == TiDbAdvisorAction::Run ? " WITH " : " ");
+      bool comma = false;
+      for (const auto &option : command.options) {
+        const auto name = tiDbAdvisorOptionName(option.kind);
+        if (name.empty() || (option.kind == TiDbAdvisorOptionKind::Timeout) != std::holds_alternative<std::string>(option.value))
+          fail("invalid TiDB index advisor option", DiagnosticCode::InvalidQueryShape);
+        if (comma) put(", ");
+        comma = true;
+        put(name);
+        put(" = ");
+        if (const auto *duration = std::get_if<std::string>(&option.value))
+          literal(*duration);
+        else
+          put(std::to_string(std::get<std::uint64_t>(option.value)));
+      }
+      break;
+    }
     case StatementKind::Explain: {
       if (q.tiDbExplain) {
         if (dialect != Dialect::TiDB || program.sourceDialect != dialect)

@@ -205,6 +205,8 @@ const char *statementKindName(StatementKind k) {
     return "ALTER SESSION";
   case StatementKind::TiDbRecovery:
     return "RECOVERY";
+  case StatementKind::TiDbIndexAdvisor:
+    return "RECOMMEND INDEX";
   case StatementKind::SqlServerUpdateStatistics:
     return "UPDATE STATISTICS";
   case StatementKind::SqlServerCreateStatistics:

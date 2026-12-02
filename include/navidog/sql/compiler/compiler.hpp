@@ -818,7 +818,8 @@ enum class StatementKind {
   SqlServerCreateStatistics,
   SqlServerDropStatistics,
   TiDbRecovery,
-  OracleSession
+  OracleSession,
+  TiDbIndexAdvisor
 };
 enum class OracleSessionValueKind { Identifier, String, Keyword, Number };
 struct OracleSessionSetting {
@@ -973,6 +974,20 @@ struct TiDbExplain {
   std::optional<TiDbExplainFormat> format;
   std::optional<std::uint64_t> connection;
   SourceRange origin;
+};
+enum class TiDbAdvisorAction { Run, Show, Set };
+enum class TiDbAdvisorOptionKind { MaxIndexCount, MaxIndexColumns, MaxQueryCount, Timeout };
+std::string_view tiDbAdvisorActionName(TiDbAdvisorAction);
+std::string_view tiDbAdvisorOptionName(TiDbAdvisorOptionKind);
+struct TiDbAdvisorOption {
+  TiDbAdvisorOptionKind kind;
+  std::variant<std::uint64_t, std::string> value;
+  SourceRange origin;
+};
+struct TiDbIndexAdvisor {
+  TiDbAdvisorAction action = TiDbAdvisorAction::Run;
+  ExprId queryText = 0;
+  std::vector<TiDbAdvisorOption> options;
 };
 struct PostgresExplain {
   std::vector<PgExplainOption> options;
@@ -1915,6 +1930,7 @@ struct Statement {
   std::shared_ptr<const RowPolicySyntax> rowPolicy;
   std::optional<H2ExplainMode> h2Explain = {};
   std::optional<TiDbExplain> tiDbExplain;
+  std::shared_ptr<const TiDbIndexAdvisor> tiDbIndexAdvisor;
   bool h2TableCall = false;
   std::shared_ptr<const PostgresExplain> postgresExplain; // source owns the statement being planned.
   std::shared_ptr<const PgCursorSyntax> postgresCursor;
@@ -2382,6 +2398,7 @@ struct ModelStatement {
   std::shared_ptr<const ModelRowPolicy> rowPolicy;
   std::optional<H2ExplainMode> h2Explain = {};
   std::optional<TiDbExplain> tiDbExplain;
+  std::shared_ptr<const TiDbIndexAdvisor> tiDbIndexAdvisor;
   bool h2TableCall = false;
   std::shared_ptr<const PostgresExplain> postgresExplain;
   std::shared_ptr<const ModelPgCursor> postgresCursor;

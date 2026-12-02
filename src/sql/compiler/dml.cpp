@@ -141,6 +141,9 @@ Statement Parser::statement(bool nested) {
     } else if (tiDbExplainAhead()) {
       if (!ctes.empty() || nested) fail("EXPLAIN is a standalone TiDB statement");
       s = tiDbExplain();
+    } else if (context_.dialect == Dialect::TiDB && at("RECOMMEND")) {
+      if (!ctes.empty() || nested) fail("RECOMMEND INDEX is a standalone TiDB statement");
+      s = tiDbIndexAdvisor();
     } else if (context_.dialect == Dialect::TiDB && (at("RECOVER") || at("FLASHBACK"))) {
       if (!ctes.empty() || nested) fail("TiDB recovery is a standalone statement");
       s = tiDbRecovery();
