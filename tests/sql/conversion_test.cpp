@@ -99,9 +99,72 @@ void oraclePostgresWindowTransfers() {
           "PostgreSQL 18 received an explicit NULL modifier");
 }
 
+void oracleReverseWindowPosition() {
+  constexpr auto ora = Dialect::Oracle, pg = Dialect::PostgreSQL;
+  const auto numeric = std::make_shared<const SqlType>(*catalogTypeFromText(ora, "NUMBER(9,0)"));
+  MemoryCatalog catalog;
+  TableDefinition definition;
+  definition.database = "source_ora";
+  definition.schema = "APP";
+  definition.name = "events";
+  definition.columns = {{"id", ValueType::Decimal, numeric}, {"v", ValueType::Decimal, numeric},
+                        {"group_id", ValueType::Decimal, numeric}};
+  definition.primaryKeyKnown = true;
+  definition.primaryKey = {"group_id", "id"};
+  catalog.tables.push_back(std::move(definition));
+  ConversionOptions options;
+  options.catalog = &catalog;
+  options.names = {"source_ora", "APP", ora};
+  options.targetLanguage.emplace().postgresMajor = 19;
+  const std::string prefix = "SELECT NTH_VALUE(\"v\",2) FROM LAST IGNORE NULLS "
+                             "OVER (PARTITION BY \"group_id\" ORDER BY \"group_id\", \"id\" DESC NULLS LAST ";
+  const std::string suffix = ") AS picked FROM \"events\"";
+  const auto translated = good(ora, pg, prefix + "ROWS BETWEEN 1 PRECEDING AND 2 FOLLOWING" + suffix, options);
+  require(translated.sql.find("FROM LAST") == std::string::npos &&
+              std::any_of(translated.changes.begin(), translated.changes.end(), [](const auto &change) {
+                return change.kind == ConversionChangeKind::WindowValuePosition &&
+                       change.before == "FROM LAST" && change.after.find("ROWS") != std::string::npos;
+              }), "reversing the window was absent from the conversion report");
+  const auto parsed = compile(pg, translated.sql, *options.targetLanguage);
+  require(parsed->ok(), "reversed window failed target parsing");
+  const auto &q = parsed->model.front();
+  const auto &window = q.expressions.at(q.projections.front().expression);
+  require(window.window && window.windowNullTreatment && !window.windowValuePosition &&
+          window.windowNullTreatment->mode == WindowNullTreatment::Ignore, "reverse transfer lost NULL policy");
+  const auto &spec = *window.window;
+  require(spec.ordering.size() == 2 && spec.ordering[0].descending &&
+              !spec.ordering[1].descending && spec.ordering[1].nulls == "FIRST" &&
+              spec.start == WindowBound::Preceding && spec.end == WindowBound::Following &&
+              q.expressions.at(window.operands.at(window.operands.size()-2)).value == "2" &&
+              q.expressions.at(window.operands.back()).value == "1",
+          "reversed frame bounds, order keys or explicit NULL placement are wrong");
+  const auto shortFrame = good(ora, pg, prefix + "ROWS 3 PRECEDING" + suffix, options);
+  require(shortFrame.sql.find("ROWS BETWEEN CURRENT ROW AND 3 FOLLOWING") != std::string::npos,
+          "implicit frame end was not reflected correctly");
+  bad(ora, pg, prefix + "RANGE UNBOUNDED PRECEDING" + suffix, options);
+  bad(ora, pg, prefix + "ROWS UNBOUNDED PRECEDING) FROM \"events\" CROSS JOIN \"events\" e", options);
+  bad(ora, pg, "SELECT NTH_VALUE(\"v\",2) FROM LAST IGNORE NULLS "
+               "OVER (ORDER BY \"id\" ROWS UNBOUNDED PRECEDING) FROM \"events\"", options);
+  catalog.tables.front().kind = ObjectKind::View;
+  bad(ora, pg, prefix + "ROWS UNBOUNDED PRECEDING" + suffix, options);
+  catalog.tables.front().kind = ObjectKind::Table;
+  catalog.tables.front().primaryKeyKnown = false;
+  bad(ora, pg, prefix + "ROWS UNBOUNDED PRECEDING" + suffix, options);
+  catalog.tables.front().primaryKeyKnown = true;
+  options.targetLanguage->postgresMajor = 18;
+  bad(ora, pg, prefix + "ROWS UNBOUNDED PRECEDING" + suffix, options);
+  const auto oldTarget = good(ora, pg,
+      "SELECT NTH_VALUE(\"v\",2) FROM LAST RESPECT NULLS OVER "
+      "(ORDER BY \"id\", \"group_id\" ROWS UNBOUNDED PRECEDING) FROM \"events\"", options);
+  require(oldTarget.sql.find("RESPECT NULLS") == std::string::npos &&
+          oldTarget.sql.find("ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING") != std::string::npos,
+          "PostgreSQL 18 cannot use the exact reflected default window frame");
+}
+
 int main() {
   try {
     oraclePostgresWindowTransfers();
+    oracleReverseWindowPosition();
     {
       constexpr auto server = Dialect::SQLServer;
       const std::string constructors = "SELECT 1; SELECT JSON_ARRAY(42 NULL ON NULL RETURNING JSON);";

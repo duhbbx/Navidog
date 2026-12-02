@@ -664,6 +664,59 @@ static const char *windowTransferRefusal(const ModelProgram &program, const Mode
   return nullptr;
 }
 
+static bool hasTotalWindowOrder(const ModelStatement &q, const ModelExpression &window) {
+  if (q.kind != StatementKind::Select || q.tables.size() != 1 || !q.from ||
+      !q.groupBy.empty() || !q.groupingSets.empty() || q.setOperation)
+    return false;
+  const auto &leaf = q.relations.at(q.from - 1);
+  const auto &table = q.tables.front();
+  if (leaf.left || leaf.right || leaf.table != 0 || table.pseudo || table.query ||
+      !table.definition || table.definition->kind != ObjectKind::Table ||
+      !table.definition->complete || !table.definition->primaryKeyKnown ||
+      table.definition->primaryKey.empty())
+    return false;
+  const auto &definition = *table.definition;
+  const auto &spec = *window.window;
+  std::set<std::string_view> orderedColumns;
+  for (std::size_t i = 0; i < spec.ordering.size(); ++i) {
+    const auto &key = q.expressions.at(window.operands.at(1 + spec.partitions + i));
+    if (key.kind != ExprKind::Name || !key.binding || key.binding->scope != q.id ||
+        key.binding->table != 0 || key.binding->column >= definition.columns.size())
+      return false;
+    orderedColumns.insert(definition.columns[key.binding->column].name);
+  }
+  return std::all_of(definition.primaryKey.begin(), definition.primaryKey.end(), [&](const auto &key) {
+    return orderedColumns.count(key) != 0;
+  });
+}
+
+static WindowBound reversedWindowBound(WindowBound bound) {
+  switch (bound) {
+  case WindowBound::UnboundedPreceding: return WindowBound::UnboundedFollowing;
+  case WindowBound::Preceding: return WindowBound::Following;
+  case WindowBound::None: case WindowBound::CurrentRow: return WindowBound::CurrentRow;
+  case WindowBound::Following: return WindowBound::Preceding;
+  case WindowBound::UnboundedFollowing: return WindowBound::UnboundedPreceding;
+  }
+  return bound;
+}
+
+static void reverseWindowFrame(ModelExpression &window) {
+  auto &spec = *window.window;
+  for (auto &key : spec.ordering) {
+    key.descending = !key.descending;
+    key.explicitAscending = !key.descending;
+    if (!key.nulls.empty()) key.nulls = key.nulls == "FIRST" ? "LAST" : "FIRST";
+  }
+  const auto start = reversedWindowBound(spec.between ? spec.end : WindowBound::CurrentRow);
+  spec.end = reversedWindowBound(spec.start);
+  spec.start = start;
+  spec.between = true;
+  // Offsets appear after the partition and order keys in start/end order.
+  const auto offsetStart = window.operands.begin() + 1 + spec.partitions + spec.ordering.size();
+  std::reverse(offsetStart, window.operands.end());
+}
+
 bool lowerTarget(ModelProgram &model, Dialect target,
                  const ConversionOptions &options,
                  std::vector<Diagnostic> &errors, const ConversionChanges &change) {
@@ -1287,12 +1340,10 @@ bool lowerTarget(ModelProgram &model, Dialect target,
                                       (source == Dialect::Oracle && target == Dialect::PostgreSQL);
     if (postgresOracleWindow && model.sourceExtension == SqlExtension::None)
       for (std::size_t i = 1; i < q.expressions.size(); ++i) {
-        const auto &window = q.expressions[i];
+        auto &window = q.expressions[i];
         if (window.kind != ExprKind::Window || !window.window || window.operands.empty() ||
             (!window.windowNullTreatment && !window.windowValuePosition))
           continue;
-        if (window.windowValuePosition && window.windowValuePosition->direction == WindowValuePosition::Last)
-          continue; // Counting from the end also requires reversing the frame and tie order.
         const auto status = featureStatus(target, targetLanguage, SqlFeature::WindowNullTreatment);
         if (window.windowNullTreatment && window.windowNullTreatment->mode == WindowNullTreatment::Ignore &&
             status != FeatureStatus::Available) {
@@ -1303,6 +1354,16 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         } else if (const auto reason = windowTransferRefusal(model, q, window, target)) {
           issue(errors, window.origin, std::string("cannot convert this navigation window: ") + reason);
         } else {
+          if (window.windowValuePosition && window.windowValuePosition->direction == WindowValuePosition::Last) {
+            const auto origin = window.windowValuePosition->origin;
+            if (source != Dialect::Oracle || !hasTotalWindowOrder(q, window)) {
+              issue(errors, origin, "NTH_VALUE FROM LAST requires ORDER BY to cover a verified primary key on one table");
+              continue;
+            }
+            reverseWindowFrame(window);
+            change(Change::WindowValuePosition, origin, "FROM LAST", "reversed ORDER BY and ROWS frame");
+            window.windowValuePosition.reset();
+          }
           transferredWindowCalls.insert(window.operands.front());
           transferredWindows.insert(static_cast<ExprId>(i));
         }
@@ -1436,8 +1497,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           if (treatment.mode == WindowNullTreatment::Respect) {
             change(Change::WindowNullTreatment, treatment.origin, "RESPECT NULLS", "default window NULL treatment");
             e.windowNullTreatment.reset();
-          } else if (!postgresOracleWindow || model.sourceExtension != SqlExtension::None || (e.windowValuePosition &&
-                      e.windowValuePosition->direction == WindowValuePosition::Last)) {
+          } else if (!postgresOracleWindow || model.sourceExtension != SqlExtension::None) {
             const auto code = source == target && status == FeatureStatus::RequiresNewerVersion ?
                               DiagnosticCode::UnsupportedVersion : DiagnosticCode::UnsupportedSyntax;
             errors.push_back({code, treatment.origin, "target would need an exact rewrite to skip NULL window values"});
@@ -1450,7 +1510,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         if (position.direction == WindowValuePosition::First) {
           change(Change::WindowValuePosition, position.origin, "FROM FIRST", "default NTH_VALUE direction");
           e.windowValuePosition.reset();
-        } else {
+        } else if (!postgresOracleWindow || model.sourceExtension != SqlExtension::None) {
           issue(errors, position.origin, "target needs an exact rewrite for NTH_VALUE from the end of the frame");
         }
       }
