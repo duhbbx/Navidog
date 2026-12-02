@@ -3002,11 +3002,17 @@ class HepPlanner {
       partialOutputs.push_back(wrapper.outputs[*index]);
     }
     enum class AggregateState { Min, Max, Count, Sum };
-    struct PartialState { ExpressionRef call; AggregateState operation; };
+    struct PartialState { ExpressionRef call; AggregateState operation; bool synthesized; };
+    struct AggregateOutput { std::size_t value; std::optional<std::size_t> divisor; };
     std::map<std::pair<std::size_t, AggregateState>, std::size_t> stateOrdinals;
     std::vector<PartialState> states;
-    std::vector<std::optional<std::size_t>> finalStates(project.keys.size());
-    c.charge(project.keys.size() * 128);
+    std::vector<std::optional<AggregateOutput>> finalStates(project.keys.size());
+    c.charge(project.keys.size() * 256);
+    const auto useState = [&](std::size_t input, AggregateState operation, ExpressionRef call, bool synthesized = false) {
+      const auto [entry, inserted] = stateOrdinals.try_emplace({input, operation}, states.size());
+      if (inserted) states.push_back({call, operation, synthesized});
+      return entry->second;
+    };
     for (std::size_t i = 0; i < project.keys.size(); ++i) {
       c.stop();
       const auto ref = project.keys[i];
@@ -3016,9 +3022,10 @@ class HepPlanner {
         continue;
       }
       const auto name = nativeUnaryAggregate(ref);
-      if (name != "MIN" && name != "MAX" && name != "COUNT" && name != "SUM") return id;
+      const bool average = name == "AVG";
+      if (name != "MIN" && name != "MAX" && name != "COUNT" && name != "SUM" && !average) return id;
       const auto operation = name == "COUNT" ? AggregateState::Count :
-                             name == "SUM" ? AggregateState::Sum :
+                             name == "SUM" || average ? AggregateState::Sum :
                              name == "MIN" ? AggregateState::Min : AggregateState::Max;
       const auto &call = modelExpression(plan, ref);
       const ExpressionRef argument{query.id, call.operands.front()};
@@ -3030,16 +3037,17 @@ class HepPlanner {
         // SUM(bigint) has an exact numeric accumulator. Smaller integer
         // SUMs can overflow bigint at a different point after reassociation.
         if (integer(argument) != 64 || plan.program.types.get(call.sqlType) !=
-            resolveAggregateType(Dialect::PostgreSQL, "SUM", plan.program.types.get(operand.sqlType)).type)
+            resolveAggregateType(Dialect::PostgreSQL, name, plan.program.types.get(operand.sqlType)).type)
           return id;
       } else if (integer(ref) != (operation == AggregateState::Count ? std::optional<int>{64} : integer(argument))) {
         return id;
       }
-      const auto [entry, inserted] = stateOrdinals.try_emplace({*index, operation}, states.size());
-      if (inserted) states.push_back({ref, operation});
-      finalStates[i] = entry->second;
+      AggregateOutput output{useState(*index, operation, ref, average), std::nullopt};
+      if (average) output.divisor = useState(*index, AggregateState::Count, ref, true);
+      finalStates[i] = output;
     }
-    if (states.empty() || query.expressions.size() + 3 * states.size() > c.options.maxNodes) return id;
+    if (states.empty() || query.expressions.size() + 4 * states.size() + project.keys.size() > c.options.maxNodes)
+      return id;
 
     // Separate state slots let one source column serve as a group key and
     // feed distinct aggregates without changing the owning input relation.
@@ -3059,7 +3067,26 @@ class HepPlanner {
     };
     for (std::size_t i = 0; i < states.size(); ++i) {
       c.stop();
-      auto call = modelExpression(plan, states[i].call);
+      const auto &state = states[i];
+      auto partialRef = state.call;
+      auto call = modelExpression(plan, partialRef);
+      if (state.synthesized) {
+        const bool count = state.operation == AggregateState::Count;
+        const auto &operand = modelExpression(plan, {query.id, call.operands.front()});
+        const auto type = resolveAggregateType(Dialect::PostgreSQL, count ? "COUNT" : "SUM",
+                                               plan.program.types.get(operand.sqlType)).type;
+        const auto before = plan.program.types.accountedBytes();
+        ModelExpression partial;
+        partial.kind = ExprKind::Call;
+        partial.origin = call.origin;
+        partial.name = {"pg_catalog", count ? "count" : "sum"};
+        partial.operands = call.operands;
+        partial.sqlType = plan.program.types.intern(type);
+        partial.type = valueCategory(type);
+        c.charge(plan.program.types.accountedBytes() - before);
+        partialRef.expression = appendExpression(partial);
+        call = std::move(partial);
+      }
       const auto field = "aggregate_state_" + std::to_string(i + 1);
       stateShape->columns.push_back({field, call.type, std::make_shared<const SqlType>(plan.program.types.get(call.sqlType))});
       ModelExpression reference;
@@ -3070,9 +3097,9 @@ class HepPlanner {
       reference.sqlType = call.sqlType;
       reference.binding = ColumnBinding{stateTable, i, query.id};
       const auto stateRef = appendExpression(std::move(reference));
-      partialKeys.push_back(states[i].call);
+      partialKeys.push_back(partialRef);
       partialOutputs.push_back({query.id, stateTable, field});
-      if (states[i].operation != AggregateState::Count) {
+      if (state.operation != AggregateState::Count) {
         call.operands = {stateRef};
         rolledStates.push_back(appendExpression(std::move(call)));
         continue;
@@ -3107,7 +3134,23 @@ class HepPlanner {
     auto result = project;
     for (std::size_t i = 0; i < finalStates.size(); ++i) {
       if (!finalStates[i]) continue;
-      result.keys[i].expression = rolledStates[*finalStates[i]];
+      const auto output = *finalStates[i];
+      const auto value = rolledStates[output.value];
+      if (!output.divisor) {
+        result.keys[i].expression = value;
+        continue;
+      }
+      // A NULL sum denotes no non-NULL inputs. PostgreSQL's strict numeric
+      // division returns NULL in that case, including the empty global group.
+      const auto &average = modelExpression(plan, project.keys[i]);
+      ModelExpression division;
+      division.kind = ExprKind::Call;
+      division.origin = average.origin;
+      division.name = {"pg_catalog", "numeric_div"};
+      division.operands = {value, rolledStates[*output.divisor]};
+      division.type = average.type;
+      division.sqlType = average.sqlType;
+      result.keys[i].expression = appendExpression(std::move(division));
     }
     united.inputs.clear();
     united.outputs = partialOutputs;
@@ -4472,7 +4515,7 @@ class HepPlanner {
           reason="中间左连接的匹配键唯一，后续条件和结果都未使用该输入，可以移除这一层而保持整行重数";
         if(selected==HepRule::ProjectOverSumToSum0)reason="每个窗口帧都保留当前行，且整数求和参数已验证非空。运行时可省去每帧的非空计数";
         if(selected==HepRule::AggregateMerge)reason="外层分组键是内层分组键的子集，已验证的同类型 MIN/MIN 与 MAX/MAX 可只聚合一次，保留 NULL 和全局空组";
-        if(selected==HepRule::AggregateUnionTranspose)reason="先在 UNION ALL 分支计算整数极值、COUNT 或 bigint SUM，再按原分组键合并。保留精确累加、结果类型、NULL 和空输入";
+        if(selected==HepRule::AggregateUnionTranspose)reason="在 UNION ALL 分支先计算整数极值、COUNT 或 bigint 累加状态。AVG 共享精确 SUM 与非空 COUNT，保留原结果类型、NULL 和空输入";
         if(selected==HepRule::AggregateProjectPullUpConstants)reason="已验证的筛选让部分整数分组键保持同值。聚合仅使用变化的键，投影恢复原类型的常量，至少保留一个分组键以维护空输入语义";
         if(selected==HepRule::AggregateGroupingSetsToUnion)reason="各分组集合独立聚合后用 UNION ALL 合并。缺席的键补入同类型 NULL，按分支计算 GROUPING，保留重复集合和空输入上的总计";
         if(selected==HepRule::ValuesReduce)reason="在已知类型的字面量 VALUES 行上预先计算整数/布尔过滤，或按列位置完成直接投影。保留列名、重复行和三值逻辑";

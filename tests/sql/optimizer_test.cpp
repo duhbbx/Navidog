@@ -357,6 +357,17 @@ void branchUnionExtrema() {
         "fixed-width integer SUM was reassociated without an overflow proof");
   check(!fired(optimize("SELECT SUM(DISTINCT amount) FROM (" + bigRows + ") u")),
         "DISTINCT SUM was moved across UNION ALL duplicates");
+  const auto averages = optimize("SELECT g, AVG(amount) AS average, AVG(amount) AS again, COUNT(amount) AS present, "
+                                 "SUM(amount) AS total FROM (" + bigRows + ") u GROUP BY g");
+  check(fired(averages), "AVG(bigint) did not share sum and count in UNION ALL branches");
+  const auto emittedAverage = opt::generatePlanSql(averages.logical, averages.heuristicRoot);
+  check(emittedAverage.ok(), emittedAverage.diagnostics.empty() ? "average rollup SQL missing" :
+                                                                  emittedAverage.diagnostics.front().message);
+  check(emittedAverage.sql.find("pg_catalog.numeric_div(") != std::string::npos &&
+        sc::compile(pg, emittedAverage.sql, {}, &catalog, names)->ok(),
+        "AVG rewrite must use PostgreSQL exact numeric division");
+  check(!fired(optimize("SELECT AVG(a) FROM (" + unionBody + ") u")),
+        "unproved fixed-width average was decomposed");
   check(!fired(optimize("SELECT MIN(a) AS lo FROM (" + arm(1) + " UNION ALL " + arm(2) +
                         ") u ORDER BY MAX(b)")),
         "UNION column pruning removed an unprojected sort aggregate");
