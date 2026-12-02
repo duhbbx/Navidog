@@ -497,8 +497,7 @@ int main(int argc, char **argv) {
       reportDiagnostics(plan.diagnostics);
       return 1;
     }
-    const auto root=plan.heuristicRoot ? plan.heuristicRoot : plan.logical.root;
-    const auto generated=generatePlanSql(plan.logical,root);
+    const auto generated=generatePlanSql(plan);
     if (!generated.ok()) {
       reportDiagnostics(generated.diagnostics);
       return 1;

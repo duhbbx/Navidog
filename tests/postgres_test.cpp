@@ -6062,6 +6062,9 @@ private slots:
               QVERIFY2(found, opt::dumpOptimization(plan).c_str());
               QVERIFY(plan.best.nodes.at(plan.best.root).total.score() <
                       plan.baseline.nodes.at(plan.baseline.root).total.score());
+              const auto preview = opt::generatePlanSql(plan);
+              QVERIFY(preview.ok() && preview.sql.find("LIMIT 1") != std::string::npos);
+              QCOMPARE(signature(preview.sql).rows, signature(sql).rows);
             }
           }
         };

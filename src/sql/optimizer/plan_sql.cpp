@@ -1659,4 +1659,27 @@ GeneratedSql generatePlanSql(const LogicalPlan &plan,RelId root,GenerationOption
     return {{},{{DiagnosticCode::InvalidQueryShape,{},error.what()}}};
   }
 }
+GeneratedSql generatePlanSql(const OptimizationResult &result, GenerationOptions options) {
+  if (!result.diagnostics.empty()) return {{}, result.diagnostics};
+  if (!result.best.root)
+    return {{}, {{DiagnosticCode::InvalidQueryShape, {}, "optimization has no selected plan"}}};
+  const auto &plan = result.logical;
+  const auto fallback = result.heuristicRoot ? result.heuristicRoot : plan.root;
+  if (result.best.root && result.best.root < result.best.nodes.size()) {
+    const auto selected = result.best.nodes[result.best.root].logical;
+    if (selected && selected != fallback && selected != plan.root &&
+        selected < plan.nodes.size() && fallback < plan.nodes.size()) {
+      const auto &output = plan.nodes[selected].outputs;
+      const auto &expected = plan.nodes[fallback].outputs;
+      if (output.size() == expected.size() &&
+          std::equal(output.begin(), output.end(), expected.begin(), [](const auto &a, const auto &b) {
+            return a.query == b.query && a.table == b.table && a.name == b.name;
+          })) {
+        auto sql = generatePlanSql(plan, selected, options);
+        if (sql.ok() || sql.diagnostics.front().code == DiagnosticCode::Stopped) return sql;
+      }
+    }
+  }
+  return generatePlanSql(plan, fallback, std::move(options));
+}
 } // namespace navidog::sql::optimizer

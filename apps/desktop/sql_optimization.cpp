@@ -183,8 +183,7 @@ public:
           sc::GenerationOptions generation;
           generation.maxBytes=256*1024;
           generation.shouldStop=language.shouldStop;
-          const auto root=result.heuristicRoot?result.heuristicRoot:result.logical.root;
-          auto preview=opt::generatePlanSql(result.logical,root,generation);
+          auto preview=opt::generatePlanSql(result,generation);
           if (preview.ok()) {
             sc::FormatOptions format;
             format.language=language;
