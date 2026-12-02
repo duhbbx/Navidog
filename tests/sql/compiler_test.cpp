@@ -1706,7 +1706,8 @@ void oracleGroupingPositions() {
   CHECK(reparsedKey.kind == ExprKind::Name && reparsedKey.name.back() == "X" && !reparsedKey.outputColumn);
   options.targetLanguage.reset();
   CHECK(convertSql(ora, Dialect::PostgreSQL, select + "1.7", options).ok());
-  CHECK(!convertSql(ora, Dialect::PostgreSQL, "SELECT sales.*, COUNT(*) FROM sales GROUP BY 1,2", options).ok());
+  CHECK(convertSql(ora, Dialect::PostgreSQL, "SELECT sales.*, COUNT(*) FROM sales GROUP BY 1,2", options).ok());
+  CHECK(!compile(ora, "SELECT sales.*, COUNT(*) FROM sales GROUP BY 1", current, &catalog, names)->ok());
   options.names.oracleGroupByPositionEnabled = false;
   const auto constant = convertSql(ora, Dialect::PostgreSQL, "SELECT COUNT(*) FROM sales GROUP BY 1", options);
   CHECK(constant.ok() && constant.sql.find("1 + 0") != std::string::npos);
@@ -1768,10 +1769,47 @@ void oracleGroupingAll() {
   options.targetLanguage.reset();
   CHECK(convertSql(ora, Dialect::PostgreSQL, raw, options).ok());
   const std::string wildcard = "SELECT sales.*, COUNT(*) FROM sales GROUP BY ALL";
+  const auto expanded = compileWith(wildcard, current);
+  success(*expanded);
+  CHECK(expanded->model.front().projections.size() == 3);
+  CHECK(expanded->model.front().oracleGroupingKeysResolved && expanded->model.front().groupBy.size() == 2);
+  CHECK(convertSql(ora, Dialect::PostgreSQL, wildcard, options).ok());
+  catalog.tables[0].complete = false;
   const auto unresolved = compileWith(wildcard, current);
   success(*unresolved);
   CHECK(!unresolved->model.front().oracleGroupingKeysResolved && generateSql(unresolved->model, ora).ok());
   CHECK(!convertSql(ora, Dialect::PostgreSQL, wildcard, options).ok());
+}
+void oracleGroupedWildcards() {
+  constexpr auto ora = Dialect::Oracle;
+  LanguageOptions current;
+  current.oracleMajor = 23;
+  current.oracleReleaseUpdate = 26;
+  MemoryCatalog catalog;
+  const NameResolutionContext names{"APP", "PUBLIC", ora};
+  const auto integer = std::make_shared<const SqlType>(*catalogTypeFromText(ora, "NUMBER(9)"));
+  catalog.tables.push_back({"APP", "PUBLIC", "SALES",
+      {{"KEY", ValueType::Integer, integer}, {"mixed Label", ValueType::Integer, integer},
+       {"INVISIBLE", ValueType::Integer, integer, false, true}}});
+  catalog.tables.push_back({"APP", "PUBLIC", "RETURNS", {{"KEY", ValueType::Integer, integer}}});
+  const auto compileWith = [&](std::string sql) { return compile(ora, std::move(sql), current, &catalog, names); };
+  const auto query = compileWith("SELECT s.*, r.*, COUNT(*) AS n FROM sales s JOIN returns r ON r.key=s.key GROUP BY ALL");
+  success(*query);
+  const auto &root = query->model.front();
+  CHECK(root.projections.size() == 4 && root.groupBy.size() == 3);
+  CHECK(root.expressions.at(root.projections[0].expression).name == (std::vector<std::string>{"S", "KEY"}));
+  CHECK(root.expressions.at(root.projections[1].expression).name == (std::vector<std::string>{"S", "mixed Label"}));
+  CHECK(root.expressions.at(root.projections[2].expression).name == (std::vector<std::string>{"R", "KEY"}));
+  const auto native = generateSql(query->model, ora);
+  CHECK(native.ok() && native.sql.find("INVISIBLE") == std::string::npos);
+  success(*compileWith(native.sql));
+  const auto suspended = compileWith("SELECT * FROM sales JOIN returns USING (key) GROUP BY ALL");
+  success(*suspended);
+  CHECK(!suspended->model.front().oracleGroupingKeysResolved);
+  CHECK(!compileWith("SELECT *, COUNT(*) FROM sales GROUP BY ALL")->ok());
+  const auto unqualified = compileWith("SELECT * FROM sales GROUP BY ALL");
+  success(*unqualified);
+  CHECK(unqualified->model.front().groupBy.size() == 2);
 }
 void tiDbHistoricalQueries() {
   constexpr auto ti = Dialect::TiDB;
@@ -6583,6 +6621,7 @@ int main() {
       {"Oracle 23ai grouping aliases preserve input-column precedence and legacy conversion", oracleGroupingAliases},
       {"Oracle 26ai grouping positions respect session state and preserve grouping constants", oracleGroupingPositions},
       {"Oracle GROUP BY ALL derives whole eligible SELECT expressions", oracleGroupingAll},
+      {"Oracle grouped wildcards expand verified slots without adding invisible fields", oracleGroupedWildcards},
       {"TiDB historical transaction scope tracks script and physical reads", tiDbHistoricalTransactions},
       {"SQL Server ranked full-text row sources expose KEY and RANK", sqlServerRankedFullTextRows},
       {"MySQL and TiDB JSON membership preserves predicate precedence", mysqlJsonMembership},

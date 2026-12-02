@@ -2486,6 +2486,9 @@ public:
         featureStatus(c.dialect, c.options, SqlFeature::OracleGroupingAliases) == FeatureStatus::Available;
     const bool oracleGroupingPositions = m.context.oracleGroupByPositionEnabled &&
         featureStatus(c.dialect, c.options, SqlFeature::OracleGroupingPositions) == FeatureStatus::Available;
+    if (c.dialect == Dialect::Oracle && m.kind == StatementKind::Select &&
+        (m.groupByAll || (oracleGroupingPositions && !m.groupBy.empty())))
+      expandOracleGroupingWildcards(m, visible, *visibleShape);
     const bool starOutput = std::any_of(
         m.projections.begin(), m.projections.end(), [&](const auto &p) {
           return m.expressions[p.expression].kind == ExprKind::Star;
@@ -4685,6 +4688,120 @@ private:
                        [&](const auto &a, const auto &b) {
                          return relationEquals(a, b);
                        }));
+  }
+  void expandOracleGroupingWildcards(ModelSelect &m, const Visible &visible, const Shape &shape) {
+    if (std::none_of(m.projections.begin(), m.projections.end(), [&](const auto &projection) {
+          return m.expressions.at(projection.expression).kind == ExprKind::Star;
+        }) || std::any_of(m.relations.begin(), m.relations.end(), [](const auto &relation) {
+          return relation.natural || !relation.usingColumns.empty();
+        })) return;
+
+    struct Wildcard {
+      std::size_t projection;
+      std::vector<std::string> qualifier;
+      std::vector<ColumnBinding> fields;
+    };
+    std::vector<Wildcard> expansions;
+    std::set<std::size_t> checkedTables;
+    std::size_t fieldCount = 0;
+    const bool insensitiveColumns = catalog && catalog->columnNameEquals("a", "A");
+    const bool insensitiveRelations = catalog && catalog->relationNameEquals("a", "A");
+    const auto relationKey = [&](const std::string &name) { return insensitiveRelations ? asciiUpper(name) : name; };
+    std::map<std::string, std::size_t> aliases;
+    for (const auto table : visible) ++aliases[relationKey(m.scope.tables.at(table).name)];
+    const auto knownTable = [&](std::size_t id) {
+      if (!checkedTables.insert(id).second) return true;
+      const auto &definition = m.tables.at(id).definition;
+      if (!definition || !definition->complete || !definition->arityKnown) return false;
+      std::set<std::string> names;
+      for (const auto &column : definition->columns) {
+        checkStop(c);
+        if (column.name.empty() ||
+            !names.insert(insensitiveColumns ? asciiUpper(column.name) : column.name).second)
+          return false;
+      }
+      return true;
+    };
+
+    for (std::size_t i = 0; i < m.projections.size(); ++i) {
+      checkStop(c);
+      const auto &projection = m.projections[i];
+      const auto &value = m.expressions.at(projection.expression);
+      if (value.kind != ExprKind::Star) continue;
+      if (!projection.alias.empty() || value.localRecordMember) return;
+      Wildcard expansion{i, value.name, {}};
+      if (!expansion.qualifier.empty()) expansion.qualifier.pop_back();
+      if (expansion.qualifier.empty()) {
+        if (m.projections.size() != 1) {
+          c.report(DiagnosticCode::InvalidQueryShape, value.origin,
+                   "unqualified * must be the only Oracle SELECT item");
+          return;
+        }
+        if (!shape.complete || !shape.arityKnown) return;
+        for (const auto &column : shape.columns) {
+          checkStop(c);
+          if (column.hidden) continue;
+          if (column.bindings.size() != 1 || column.bindings.front().scope != m.id) return;
+          const auto binding = column.bindings.front();
+          const auto &alias = m.scope.tables.at(binding.table).name;
+          const auto match = aliases.find(relationKey(alias));
+          if ((visible.size() > 1 && alias.empty()) || match == aliases.end() || match->second != 1 ||
+              !knownTable(binding.table)) return;
+          expansion.fields.push_back(binding);
+        }
+      } else {
+        std::optional<std::size_t> table;
+        for (const auto candidate : visible) {
+          if (!matchesTable(m, candidate, expansion.qualifier)) continue;
+          if (table) return;
+          table = candidate;
+        }
+        if (!table || !knownTable(*table)) return;
+        const auto &columns = m.tables.at(*table).definition->columns;
+        for (std::size_t column = 0; column < columns.size(); ++column)
+          if (!columns[column].hidden) expansion.fields.push_back({*table, column, m.id});
+      }
+      if (expansion.fields.empty()) return;
+      fieldCount += expansion.fields.size();
+      if (fieldCount > c.options.limits.columnsPerQuery ||
+          m.expressions.size() + fieldCount > c.options.limits.nodes)
+        limit("Oracle grouping wildcard expansion exceeds the column or expression limit");
+      expansions.push_back(std::move(expansion));
+    }
+
+    const auto width = m.projections.size() - expansions.size() + fieldCount;
+    if (width > c.options.limits.columnsPerQuery) limit("expanded Oracle SELECT list exceeds the column limit");
+    chargeColumns(fieldCount);
+    std::vector<ModelProjection> projection;
+    projection.reserve(width);
+    auto next = expansions.begin();
+    for (std::size_t i = 0; i < m.projections.size(); ++i) {
+      if (next == expansions.end() || next->projection != i) {
+        projection.push_back(std::move(m.projections[i]));
+        continue;
+      }
+      const auto origin = m.expressions.at(m.projections[i].expression).origin;
+      for (const auto binding : next->fields) {
+        checkStop(c);
+        const auto &column = m.tables.at(binding.table).definition->columns.at(binding.column);
+        ModelExpression field;
+        field.kind = ExprKind::Name;
+        field.origin = origin;
+        field.name = next->qualifier;
+        if (field.name.empty() && !m.scope.tables.at(binding.table).name.empty())
+          field.name.push_back(m.scope.tables.at(binding.table).name);
+        field.name.push_back(column.name);
+        field.nameQuoted.assign(field.name.size(), true);
+        field.type = column.type;
+        if (column.sqlType) field.sqlType = c.model.types.intern(*column.sqlType);
+        field.binding = binding;
+        const auto ref = static_cast<ExprId>(m.expressions.size());
+        m.expressions.push_back(std::move(field));
+        projection.push_back({ref, {}});
+      }
+      ++next;
+    }
+    m.projections = std::move(projection);
   }
   void validateJsonOutputNames(const ModelSelect &m) {
     const bool path = m.sqlServerOutput->mode == SqlServerOutputMode::JsonPath;
