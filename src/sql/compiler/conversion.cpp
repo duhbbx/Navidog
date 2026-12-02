@@ -159,6 +159,29 @@ std::optional<std::string> convertSequence(ModelProgram &model, ModelStatement &
   return {};
 }
 
+bool exactSetArm(const ModelProgram &program, QueryId id, std::vector<std::optional<bool>> &memo) {
+  auto &known = memo.at(id - 1);
+  if (known) return *known;
+  known = false;
+  const auto &arm = program.at(id - 1);
+  if (arm.setOperation) {
+    const auto &set = *arm.setOperation;
+    known = !set.recursive && exactSetArm(program, set.left, memo) && exactSetArm(program, set.right, memo);
+  } else {
+    known = !arm.projections.empty() && std::all_of(arm.projections.begin(), arm.projections.end(),
+        [&](const auto &entry) {
+          const auto &expression = arm.expressions.at(entry.expression);
+          if (expression.kind == ExprKind::Null || exactSignedIntegerLiteral(arm, entry.expression)) return true;
+          const auto &type = program.types.get(expression.sqlType);
+          return type.opaqueName.empty() && !type.arrayDimensions && !type.sqliteAffinity &&
+              ((type.family == TypeFamily::Integer && type.unsignedInteger == false &&
+                type.bits && *type.bits <= 64) ||
+               (type.family == TypeFamily::Decimal && type.scale == 0 && type.precision && *type.precision <= 18));
+        });
+  }
+  return *known;
+}
+
 void mapName(std::vector<std::string> &name, const ConversionOptions &options) {
   if (name.size() < 2)
     return;
@@ -990,6 +1013,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     }
     else issue(errors,origin,"target has no supported equivalent for window EXCLUDE; frame subtraction is not an exact NULL / peer / aggregate rewrite");
   };
+  std::vector<std::optional<bool>> exactSetArms(model.queries.size());
   for (auto &q : model.queries) {
     if (options.language.shouldStop && options.language.shouldStop()) {
       errors.push_back(
@@ -1273,6 +1297,23 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       issue(errors, q.origin, "SQLite virtual tables require matching target modules and argument semantics");
     if (q.inspection && source != target)
       issue(errors, q.origin, "administrative inspection output, privileges and version semantics require explicit target mapping");
+    if (q.setOperation && q.setOperation->kind != SetKind::Union) {
+      const auto &set = *q.setOperation;
+      if (target == Dialect::MySQL &&
+          featureStatus(target, targetLanguage, SqlFeature::MySqlIntersectExcept) == FeatureStatus::RequiresNewerVersion)
+        errors.push_back({DiagnosticCode::UnsupportedVersion, set.origin, "INTERSECT and EXCEPT require MySQL 8.0.31 or later"});
+      if (set.all) {
+        if (target == Dialect::Oracle &&
+            featureStatus(target, targetLanguage, SqlFeature::OracleModernSetOperators) != FeatureStatus::Available)
+          errors.push_back({DiagnosticCode::UnsupportedVersion, set.origin, "INTERSECT ALL and MINUS ALL require Oracle 21c or later"});
+        else if (!supportsSetAll({target, targetLanguage.extension}, set.kind))
+          issue(errors, set.origin, "target has no native ALL form preserving duplicate counts");
+        else if (source != target) {
+          if (!exactSetArm(model, set.left, exactSetArms) || !exactSetArm(model, set.right, exactSetArms))
+            issue(errors, set.origin, "ALL set conversion requires signed integer or NULL values with matching equality semantics");
+        }
+      }
+    }
     if (source != target && q.setOperation && q.setOperation->recursive)
       issue(errors, q.origin, "recursive CTE conversion requires matching seed type, iteration and termination semantics");
     if (source != target && std::any_of(q.ctes.begin(), q.ctes.end(), [](const auto &cte) {

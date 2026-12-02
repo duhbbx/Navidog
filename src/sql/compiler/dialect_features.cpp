@@ -3,8 +3,8 @@
 namespace navidog::sql::compiler {
 namespace {
 
-enum class MinimumVersion { Any, MySql8, MySql8_0_13, MySql8_0_19, MariaDb10_6, TiDb3, TiDb6_5, TiDb6_6, TiDb8_5, TiDb8_5_7,
-                            Postgres12, Postgres13, Postgres14, Postgres17, Postgres18, Postgres19, Oracle19_28, Oracle23, Oracle26ai,
+enum class MinimumVersion { Any, MySql8, MySql8_0_13, MySql8_0_19, MySql8_0_31, MariaDb10_6, TiDb3, TiDb6_5, TiDb6_6, TiDb8_5, TiDb8_5_7,
+                            Postgres12, Postgres13, Postgres14, Postgres17, Postgres18, Postgres19, Oracle19_28, Oracle21, Oracle23, Oracle26ai,
                             SqlServer2022, SqlServer2012, SqlServer2012Compatibility110, SqlServer2017,
                             SqlServer2017Compatibility110, SqlServer2022Compatibility110,
                             SqlServerCompatibility160, SqlServer2025 };
@@ -37,6 +37,10 @@ std::optional<MinimumVersion> featureVersion(DialectProfile profile, SqlFeature 
     if (profile.extension != SqlExtension::None) break;
     if (profile.dialect == Dialect::MySQL) return Version::MySql8_0_13;
     if (profile.dialect == Dialect::TiDB || profile.dialect == Dialect::OceanBase) return Version::Any;
+    break;
+  case SqlFeature::MySqlIntersectExcept:
+    if (profile.dialect == Dialect::MySQL && profile.extension == SqlExtension::None)
+      return Version::MySql8_0_31;
     break;
   case SqlFeature::MySqlIndexVisibility:
     if (profile.extension != SqlExtension::None) break;
@@ -98,6 +102,10 @@ std::optional<MinimumVersion> featureVersion(DialectProfile profile, SqlFeature 
     if (profile.dialect == Dialect::Oracle && profile.extension == SqlExtension::None)
       return Version::Oracle19_28;
     break;
+  case SqlFeature::OracleModernSetOperators:
+    if (profile.dialect == Dialect::Oracle && profile.extension == SqlExtension::None)
+      return Version::Oracle21;
+    break;
   case SqlFeature::OracleGroupingAliases:
     if (profile.dialect == Dialect::Oracle && profile.extension == SqlExtension::None)
       return Version::Oracle23;
@@ -148,6 +156,7 @@ bool meetsMinimumVersion(const LanguageOptions &options, MinimumVersion version)
   case MinimumVersion::MySql8: return options.mySqlAtLeast(8, 0);
   case MinimumVersion::MySql8_0_13: return options.mySqlAtLeast(8, 0, 13);
   case MinimumVersion::MySql8_0_19: return options.mySqlAtLeast(8, 0, 19);
+  case MinimumVersion::MySql8_0_31: return options.mySqlAtLeast(8, 0, 31);
   case MinimumVersion::MariaDb10_6: return options.mariaDbAtLeast(10, 6);
   case MinimumVersion::TiDb3: return !options.tiDbVersion || options.tiDbVersion->couldMeet(3);
   case MinimumVersion::TiDb6_5: return !options.tiDbVersion || options.tiDbVersion->couldMeet(6, 5);
@@ -162,6 +171,7 @@ bool meetsMinimumVersion(const LanguageOptions &options, MinimumVersion version)
   case MinimumVersion::Postgres19: return options.postgresAtLeast(19);
   case MinimumVersion::Oracle19_28:
     return options.oracleMajor == 19 ? options.oracleReleaseUpdate.value_or(0) >= 28 : options.oracleAtLeast(23);
+  case MinimumVersion::Oracle21: return options.oracleAtLeast(21);
   case MinimumVersion::Oracle23: return options.oracleAtLeast(23);
   case MinimumVersion::Oracle26ai:
     return !options.oracleMajor || *options.oracleMajor >= 26 ||
@@ -184,6 +194,29 @@ bool meetsMinimumVersion(const LanguageOptions &options, MinimumVersion version)
 }
 
 } // namespace
+
+bool intersectBindsTighter(Dialect dialect) {
+  return dialect != Dialect::Oracle && dialect != Dialect::OceanBase && dialect != Dialect::SQLite;
+}
+
+bool supportsSetAll(DialectProfile profile, SetKind kind) {
+  if (kind == SetKind::Union) return true;
+  switch (profile.dialect) {
+  case Dialect::Oracle: return hasFeatureGrammar(profile, SqlFeature::OracleModernSetOperators);
+  case Dialect::SQLServer: case Dialect::SQLite: case Dialect::H2:
+  case Dialect::TiDB: case Dialect::OceanBase: return false;
+  default: return true;
+  }
+}
+
+bool supportsExplicitSetDistinct(DialectProfile profile, SetKind kind) {
+  if (profile.dialect == Dialect::Oracle)
+    return hasFeatureGrammar(profile, SqlFeature::OracleModernSetOperators);
+  if (profile.dialect == Dialect::SQLServer) return false;
+  if (profile.dialect == Dialect::H2 || profile.dialect == Dialect::OceanBase)
+    return kind == SetKind::Union;
+  return true;
+}
 
 bool hasFeatureGrammar(DialectProfile profile, SqlFeature feature) {
   return featureVersion(profile, feature).has_value();

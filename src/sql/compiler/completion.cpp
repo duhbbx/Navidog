@@ -8296,6 +8296,17 @@ class Completer {
         "REFERENCES",  "CHECK",      "UNIQUE",     "NOT NULL",    "DEFAULT",
         "BEGIN",       "RETURN",     "DECLARE",    "IF",          "WHILE",
         "COMMIT",      "ROLLBACK"};
+    if (cursorQuery && cursorQuery->kind == StatementKind::Select && !prefix.empty()) {
+      const auto oracleModern = featureStatus(dialect, options.language, SqlFeature::OracleModernSetOperators);
+      const bool mysqlSupportsSet =
+          featureStatus(dialect, options.language, SqlFeature::MySqlIntersectExcept) != FeatureStatus::RequiresNewerVersion;
+      if (mysqlSupportsSet) {
+        words.emplace_back("INTERSECT");
+        if (dialect != Dialect::Oracle || oracleModern == FeatureStatus::Available) words.emplace_back("EXCEPT");
+      }
+      if (dialect == Dialect::Oracle || dialect == Dialect::OceanBase || dialect == Dialect::H2)
+        words.emplace_back("MINUS");
+    }
     if (mysql(dialect) || dialect == Dialect::PostgreSQL ||
         dialect == Dialect::SQLite || dialect == Dialect::H2) {
       words.push_back("LIMIT");

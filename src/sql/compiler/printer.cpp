@@ -2870,16 +2870,16 @@ class Printer {
     }
   }
   int setPriority(SetKind kind) const {
-    return kind == SetKind::Intersect && !oracle() && !sqlite() ? 20 : 10;
+    return kind == SetKind::Intersect && intersectBindsTighter(dialect) ? 20 : 10;
   }
   void setQuery(const ModelStatement &q) {
     const auto &set = *q.setOperation;
     if (set.recursive && (q.limit || q.offset) && dialect != program.sourceDialect &&
         hasFeatureGrammar(program.sourceProfile(), SqlFeature::BoundedRecursiveUnion))
       fail("recursive CTE LIMIT needs the source engine's bounded recursion semantics");
-    if (set.all && set.kind != SetKind::Union &&
-        (oracle() || mssql() || sqlite() || h2()))
-      fail("target baseline does not support ALL for this set operator");
+    const DialectProfile target{dialect, program.sourceDialect == dialect ? program.sourceExtension : SqlExtension::None};
+    if (set.all && !supportsSetAll(target, set.kind))
+      fail("target does not support ALL for this set operator");
     auto operand = [&](QueryId id, bool right) {
       const auto &child = query(id);
       bool grouped = !child.ctes.empty() || !child.orderBy.empty() ||
@@ -2902,7 +2902,7 @@ class Printer {
     operand(set.left, false);
     put(set.kind == SetKind::Union       ? " UNION "
         : set.kind == SetKind::Intersect ? " INTERSECT "
-        : oracle()                       ? " MINUS "
+        : (oracle() || dialect == Dialect::OceanBase) ? " MINUS "
                                          : " EXCEPT ");
     if (set.all)
       put("ALL ");

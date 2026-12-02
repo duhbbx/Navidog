@@ -7008,6 +7008,57 @@ void postgresAlterGenerationExpression() {
   convert.targetLanguage->postgresMajor = 17;
   CHECK(convertSql(pg, pg, set, convert).ok());
 }
+void versionedSetOperators() {
+  constexpr auto ora = Dialect::Oracle, ob = Dialect::OceanBase, ti = Dialect::TiDB, my = Dialect::MySQL;
+  LanguageOptions modern;
+  modern.oracleMajor = 23;
+  const auto a = std::string("SELECT 1 FROM DUAL");
+  const auto b = std::string("SELECT 2 FROM DUAL");
+  for (const auto *op : {"EXCEPT", "EXCEPT ALL", "EXCEPT DISTINCT", "MINUS ALL", "INTERSECT ALL",
+                         "INTERSECT DISTINCT", "UNION DISTINCT"}) {
+    const auto query = compile(ora, a + " " + op + " " + b + ";", modern);
+    success(*query);
+    const auto generated = generateSql(query->model, ora);
+    CHECK(generated.ok());
+    success(*compile(ora, generated.sql, modern));
+    const auto kind = query->model.front().setOperation->kind;
+    CHECK((kind == SetKind::Except) == (std::string_view(op).find("EXCEPT") == 0 ||
+                                       std::string_view(op).find("MINUS") == 0));
+  }
+  LanguageOptions older;
+  older.oracleMajor = 19;
+  success(*compile(ora, a + " MINUS " + b + ";", older));
+  CHECK(has(*compile(ora, a + " EXCEPT " + b + ";", older), DiagnosticCode::UnsupportedVersion));
+  CHECK(has(*compile(ora, a + " MINUS ALL " + b + ";", older), DiagnosticCode::UnsupportedVersion));
+  LanguageOptions obOra = modern;
+  obOra.extension = SqlExtension::OceanBaseOracle;
+  CHECK(!compile(ora, a + " INTERSECT ALL " + b + ";", obOra)->ok());
+  success(*compile(ora, a + " UNION SELECT NULL FROM DUAL;", modern));
+  CHECK(has(*compile(ora, a + " MINUS SELECT 'not a number' FROM DUAL;", modern),
+            DiagnosticCode::InvalidQueryShape));
+  CHECK(!compile(ora, a + " UNION ALL DISTINCT " + b + ";", modern)->ok());
+  CHECK(formatSql(ora, a + " minus all " + b).sql.find("MINUS ALL") != std::string::npos);
+  for (const auto dialect : {ora, ob, my, ti}) {
+    const std::string one = dialect == ora ? a : "SELECT 1";
+    const std::string two = dialect == ora ? b : "SELECT 2";
+    const auto query = compile(dialect, one + " UNION " + two + " INTERSECT " + two + ";");
+    success(*query);
+    const auto kind = query->model.front().setOperation->kind;
+    CHECK(kind == (dialect == ora || dialect == ob ? SetKind::Intersect : SetKind::Union));
+  }
+  success(*compile(ob, "SELECT 1 MINUS SELECT 2;"));
+  success(*compile(ob, "SELECT 1 UNION DISTINCT SELECT 2;"));
+  CHECK(!compile(ob, "SELECT 1 EXCEPT DISTINCT SELECT 2;")->ok());
+  CHECK(!compile(ob, "SELECT 1 INTERSECT ALL SELECT 2;")->ok());
+  CHECK(!compile(ti, "SELECT 1 EXCEPT ALL SELECT 2;")->ok());
+  success(*compile(ti, "SELECT 1 EXCEPT DISTINCT SELECT 2;"));
+  LanguageOptions pre;
+  pre.mySqlVersion = parseMySqlVersion("8.0.30");
+  CHECK(has(*compile(my, "SELECT 1 EXCEPT SELECT 2;", pre), DiagnosticCode::UnsupportedVersion));
+  success(*compile(my, "SELECT 1 UNION ALL SELECT 2;", pre));
+  pre.mySqlVersion = parseMySqlVersion("8.0.31");
+  success(*compile(my, "SELECT 1 INTERSECT ALL SELECT 2;", pre));
+}
 void db2RoutinePath() {
   constexpr auto db2 = Dialect::Db2;
   struct VerifiedCatalog final : CatalogSnapshot {
@@ -7355,6 +7406,7 @@ int main() {
       {"Db2 special registers retain session and datetime types", db2SpecialRegisters},
       {"Db2 session schema writes update only the relation namespace", db2SetSchema},
       {"Db2 SQL paths remain independent of the table namespace", db2RoutinePath},
+      {"Set operators enforce engine versions, typing and precedence", versionedSetOperators},
       {"Db2 isolation tracks requested statement and session scopes", db2IsolationSettings},
       {"MariaDB RETURNING binds the write target and respects version limits", mariaDbReturning},
       {"H2 EXPLAIN retains the planned statement and execution mode", h2Explain},

@@ -925,10 +925,7 @@ bool Parser::valuesQueryAhead(std::size_t ahead) const {
 }
 int Parser::setPrecedence() const {
   if (at("INTERSECT"))
-    return context_.dialect == Dialect::Oracle ||
-                   context_.dialect == Dialect::SQLite
-               ? 10
-               : 20;
+    return intersectBindsTighter(context_.dialect) ? 20 : 10;
   if (at("UNION") || at("EXCEPT") || at("MINUS"))
     return 10;
   return 0;
@@ -938,32 +935,58 @@ Statement Parser::setTail(Statement left, int minimum) {
     const auto precedence = setPrecedence();
     const auto token = take();
     const auto op = asciiUpper(token.value);
-    if (op == "MINUS" && context_.dialect != Dialect::Oracle && context_.dialect != Dialect::H2)
-      fail("MINUS set operator requires Oracle or H2");
-    if (op == "EXCEPT" && context_.dialect == Dialect::Oracle)
-      fail("Oracle baseline uses MINUS instead of EXCEPT",
-           DiagnosticCode::UnsupportedSyntax);
-    const auto kind = op == "UNION"       ? SetKind::Union
-                      : op == "INTERSECT" ? SetKind::Intersect
-                                          : SetKind::Except;
+    const auto dialect = context_.dialect;
+    const DialectProfile profile{dialect, context_.options.extension};
+    const auto oracleModern = featureStatus(dialect, context_.options, SqlFeature::OracleModernSetOperators);
+    const auto indicate = [&](std::string message, DiagnosticCode code) {
+      context_.report(code, token.range, std::move(message));
+      throw ParseFailure{};
+    };
+    if (op == "MINUS" && dialect != Dialect::Oracle && dialect != Dialect::H2 && dialect != Dialect::OceanBase)
+      indicate("MINUS set operator requires Oracle, H2 or OceanBase", DiagnosticCode::UnsupportedSyntax);
+    if (op == "EXCEPT" && dialect == Dialect::Oracle && oracleModern != FeatureStatus::Available)
+      indicate("Oracle EXCEPT requires native Oracle 21c or later; use MINUS for distinct results",
+               oracleModern == FeatureStatus::RequiresNewerVersion ? DiagnosticCode::UnsupportedVersion
+                                                                  : DiagnosticCode::UnsupportedSyntax);
+    const auto kind = op == "UNION" ? SetKind::Union : op == "INTERSECT" ? SetKind::Intersect : SetKind::Except;
+    if (dialect == Dialect::MySQL && kind != SetKind::Union &&
+        featureStatus(dialect, context_.options, SqlFeature::MySqlIntersectExcept) == FeatureStatus::RequiresNewerVersion)
+      indicate("INTERSECT and EXCEPT require MySQL 8.0.31 or later", DiagnosticCode::UnsupportedVersion);
+    const auto allowAll = supportsSetAll(profile, kind) &&
+        (dialect != Dialect::Oracle || kind == SetKind::Union || oracleModern == FeatureStatus::Available);
+    const auto allowDistinct = supportsExplicitSetDistinct(profile, kind) &&
+        (dialect != Dialect::Oracle || oracleModern == FeatureStatus::Available);
+    const auto offer = [&](bool quantifier) {
+      if (!completionNameAhead()) return;
+      auto &site = *nameCompletionProbe_;
+      site.keywords = {"SELECT"};
+      if (dialect != Dialect::SQLite) site.keywords.emplace_back("(");
+      if (dialect == Dialect::MySQL || dialect == Dialect::PostgreSQL || dialect == Dialect::H2)
+        site.keywords.emplace_back("TABLE");
+      if (dialect == Dialect::MySQL || dialect == Dialect::PostgreSQL || dialect == Dialect::SQLite ||
+          dialect == Dialect::H2 || dialect == Dialect::Db2)
+        site.keywords.emplace_back("VALUES");
+      if (quantifier && allowAll) site.keywords.emplace_back("ALL");
+      if (quantifier && allowDistinct) site.keywords.emplace_back("DISTINCT");
+      site.keywordPunctuation = true;
+    };
+    offer(true);
     const bool all = eat("ALL");
-    if (at("DISTINCT")) {
-      if (context_.dialect == Dialect::H2 && (all || kind != SetKind::Union))
-        fail("DISTINCT is unavailable after this H2 set operator");
-      if (context_.dialect == Dialect::Oracle ||
-          context_.dialect == Dialect::SQLServer)
-        fail("explicit DISTINCT on set operators is not supported in this "
-             "baseline");
+    if (all && !allowAll) {
+      if (dialect == Dialect::H2) fail("H2 only permits ALL with UNION");
+      indicate("ALL is unavailable for this set operator on the selected server",
+               oracleModern == FeatureStatus::RequiresNewerVersion ? DiagnosticCode::UnsupportedVersion
+                                                                  : DiagnosticCode::UnsupportedSyntax);
+    }
+    const bool distinct = at("DISTINCT");
+    if (distinct) {
+      if (all || !allowDistinct)
+        fail("DISTINCT is unavailable after this set operator or quantifier",
+             !all && oracleModern == FeatureStatus::RequiresNewerVersion ? DiagnosticCode::UnsupportedVersion
+                                                                         : DiagnosticCode::ExpectedToken);
       take();
     }
-    if (all && kind != SetKind::Union && context_.dialect == Dialect::H2)
-      fail("H2 only permits ALL with UNION");
-    if (all && kind != SetKind::Union &&
-        (context_.dialect == Dialect::Oracle ||
-         context_.dialect == Dialect::SQLServer ||
-         context_.dialect == Dialect::SQLite))
-      fail("ALL is not supported for this set operator in the current baseline",
-           DiagnosticCode::UnsupportedSyntax);
+    if (all || distinct) offer(false);
     Statement right;
     if (eat("(")) {
       if (context_.dialect == Dialect::SQLite)

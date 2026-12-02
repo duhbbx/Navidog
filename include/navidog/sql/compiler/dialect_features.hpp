@@ -12,6 +12,7 @@ enum class SqlFeature {
   MySqlAlterIndex,
   MySqlExpressionIndex,
   MySqlIndexVisibility,
+  MySqlIntersectExcept,
   TiDbPartialIndex,
   TiDbTtl,
   TiDbTtlJobInterval,
@@ -28,6 +29,7 @@ enum class SqlFeature {
   OracleGroupingAliases,
   OracleGroupingPositions,
   OracleGroupingAll,
+  OracleModernSetOperators,
   SqlServerNamedWindows,
   SqlServerApproxPercentiles,
   SqlServerExactPercentiles,
@@ -45,6 +47,9 @@ enum class SqlFeature {
 };
 
 enum class FeatureStatus { Unavailable, RequiresNewerVersion, Available };
+bool intersectBindsTighter(Dialect);
+bool supportsSetAll(DialectProfile, SetKind);
+bool supportsExplicitSetDistinct(DialectProfile, SetKind);
 
 // Grammar shape independent of server version. IR consumers use this with the
 // source profile to identify semantics already established by the frontend.

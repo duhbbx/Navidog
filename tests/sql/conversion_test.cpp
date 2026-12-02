@@ -225,6 +225,29 @@ void oracleReverseWindowPosition() {
           "PostgreSQL 18 cannot use the exact reflected default window frame");
 }
 
+void versionedSetConversion() {
+  constexpr auto pg = Dialect::PostgreSQL, ora = Dialect::Oracle, ob = Dialect::OceanBase;
+  const auto intersect = good(pg, ora, "SELECT 7 INTERSECT ALL SELECT 7;");
+  require(intersect.sql.find("INTERSECT ALL") != std::string::npos, "Oracle conversion lost ALL multiplicity");
+  const auto difference = good(ora, pg, "SELECT 9 FROM SYS.DUAL MINUS ALL SELECT 1 FROM SYS.DUAL;");
+  require(difference.sql.find("EXCEPT ALL") != std::string::npos, "PostgreSQL conversion changed MINUS ALL semantics");
+  bad(ora, pg, "SELECT 'one' FROM SYS.DUAL EXCEPT ALL SELECT 'two' FROM SYS.DUAL;");
+  bad(pg, ob, "SELECT 9 EXCEPT ALL SELECT 1;");
+  bad(pg, Dialect::TiDB, "SELECT 9 EXCEPT ALL SELECT 1;");
+  const auto leftAssociative = good(ob, pg, "SELECT 1 UNION SELECT 2 INTERSECT SELECT 2;");
+  require(leftAssociative.sql.find("(") != std::string::npos, "OceanBase left-associative set input lost grouping");
+  const auto lowerPrecedence = good(pg, ob, "SELECT 1 UNION SELECT 2 INTERSECT SELECT 2;");
+  require(lowerPrecedence.sql.find("(") != std::string::npos, "OceanBase target lost PostgreSQL INTERSECT precedence");
+  ConversionOptions version;
+  version.language.oracleMajor = 23;
+  version.targetLanguage.emplace().oracleMajor = 19;
+  const auto downgraded = good(ora, ora, "SELECT 9 FROM SYS.DUAL EXCEPT DISTINCT SELECT 1 FROM SYS.DUAL;", version);
+  require(downgraded.sql.find(" MINUS ") != std::string::npos && downgraded.sql.find("DISTINCT") == std::string::npos,
+          "Oracle 19c needs the MINUS synonym for an ordinary difference");
+  bad(ora, ora, "SELECT 9 FROM SYS.DUAL EXCEPT ALL SELECT 1 FROM SYS.DUAL;", version);
+  version.targetLanguage->mySqlVersion = parseMySqlVersion("8.0.30");
+  bad(pg, Dialect::MySQL, "SELECT 9 INTERSECT SELECT 1;", version);
+}
 void portableSequences() {
   constexpr auto pg = Dialect::PostgreSQL, ora = Dialect::Oracle, ms = Dialect::SQLServer;
   const std::string declaration =
@@ -279,6 +302,7 @@ int main() {
   try {
     nativeNullSafeComparisons();
     portableSequences();
+    versionedSetConversion();
     oraclePostgresWindowTransfers();
     oracleReverseWindowPosition();
     {

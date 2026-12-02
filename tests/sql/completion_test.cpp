@@ -62,6 +62,23 @@ void expect(const CompletionResult &r, const std::string &label,
 int main() {
   try {
     {
+      constexpr auto ora = Dialect::Oracle, ob = Dialect::OceanBase, ti = Dialect::TiDB;
+      expect(complete(ora, "SELECT 1 FROM DUAL MINUS A|"), "ALL", CompletionKind::Keyword);
+      expect(complete(ora, "SELECT 1 FROM DUAL EXCEPT ALL |"), "SELECT", CompletionKind::Keyword);
+      const auto first = complete(ob, "SELECT 1 MINUS |");
+      expect(first, "SELECT", CompletionKind::Keyword);
+      check(!find(first, "ALL", CompletionKind::Keyword) && !find(first, "DISTINCT", CompletionKind::Keyword),
+            "OceanBase offered an unavailable difference quantifier");
+      const auto tidb = complete(ti, "SELECT 1 INTERSECT |");
+      expect(tidb, "DISTINCT", CompletionKind::Keyword);
+      check(!find(tidb, "ALL", CompletionKind::Keyword), "TiDB offered INTERSECT ALL");
+      CompletionOptions before21;
+      before21.language.oracleMajor = 19;
+      const std::string old = "SELECT 1 FROM DUAL INTERSECT ";
+      const auto early = completeSql(ora, old, old.size(), nullptr, {}, before21);
+      check(!find(early, "ALL", CompletionKind::Keyword), "Oracle 19c offered INTERSECT ALL");
+    }
+    {
       constexpr auto pg = Dialect::PostgreSQL, ora = Dialect::Oracle, ms = Dialect::SQLServer;
       expect(complete(pg, "CREATE SEQUENCE orders START W|"), "WITH", CompletionKind::Keyword);
       expect(complete(ora, "CREATE SEQUENCE orders NOCA|"), "NOCACHE", CompletionKind::Keyword);

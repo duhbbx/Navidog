@@ -688,19 +688,19 @@ class Inference {
         }))) return {};
     return expression(query,fields[column].expression,depth+1);
   }
-  enum class OracleUnpivotGroup { Numeric, Character, DateTime, Interval, Binary };
-  static std::optional<OracleUnpivotGroup> unpivotGroup(const SqlType &type) {
+  enum class OracleTypeGroup { Numeric, Character, DateTime, Interval, Binary };
+  static std::optional<OracleTypeGroup> oracleTypeGroup(const SqlType &type) {
     if (type.arrayDimensions || !type.opaqueName.empty()) return {};
     switch (type.family) {
     case TypeFamily::Integer:case TypeFamily::Numeric:case TypeFamily::Decimal:case TypeFamily::Floating:
-      return OracleUnpivotGroup::Numeric;
+      return OracleTypeGroup::Numeric;
     case TypeFamily::Character:case TypeFamily::VarCharacter:case TypeFamily::String:
-      return OracleUnpivotGroup::Character;
+      return OracleTypeGroup::Character;
     case TypeFamily::Date:case TypeFamily::Time:case TypeFamily::Timestamp:
-      return OracleUnpivotGroup::DateTime;
-    case TypeFamily::Interval:return OracleUnpivotGroup::Interval;
+      return OracleTypeGroup::DateTime;
+    case TypeFamily::Interval:return OracleTypeGroup::Interval;
     case TypeFamily::Binary:case TypeFamily::VarBinary:case TypeFamily::Bytes:
-      return OracleUnpivotGroup::Binary;
+      return OracleTypeGroup::Binary;
     default:return {};
     }
   }
@@ -711,12 +711,12 @@ class Inference {
   }
   SqlType oracleUnpivotType(const std::vector<SqlType> &types,
                             const std::vector<SourceRange> &origins,bool label) {
-    std::optional<OracleUnpivotGroup> group;
+    std::optional<OracleTypeGroup> group;
     bool unknown=false;
     for (std::size_t i=0;i<types.size();++i) {
       const auto &type=types[i];
       if (type.family==TypeFamily::Null) continue;
-      const auto found=unpivotGroup(type);
+      const auto found=oracleTypeGroup(type);
       if (!found) unknown=true;
       else if (group && group!=found) {
         c.report(DiagnosticCode::InvalidQueryShape,origins[i],label?
@@ -727,7 +727,7 @@ class Inference {
     }
     auto combinedType=common(types);
     if (unknown) return combinedType;
-    if (group==OracleUnpivotGroup::Numeric) {
+    if (group==OracleTypeGroup::Numeric) {
       const auto rank=[](const SqlType &type) {
         return type.family==TypeFamily::Floating?type.bits.value_or(32):0;
       };
@@ -735,7 +735,7 @@ class Inference {
       if (widest!=types.end() && rank(*widest)>0) combinedType=*widest;
       else if (label || combinedType.family!=TypeFamily::Decimal)
         combinedType=catalogTypeFromText(c.dialect,"NUMBER").value_or(SqlType{});
-    } else if (group==OracleUnpivotGroup::Character && (label || combinedType.family==TypeFamily::Unknown)) {
+    } else if (group==OracleTypeGroup::Character && (label || combinedType.family==TypeFamily::Unknown)) {
       combinedType=unpivotCharacter();
       if (!label && std::all_of(types.begin(),types.end(),[](const auto &type) {
             return type.family==TypeFamily::Character || type.family==TypeFamily::Null;
@@ -913,8 +913,16 @@ class Inference {
       }
     } else if(q.setOperation && binding.table==0) {
       type=projected(q.setOperation->left,binding.column,depth);
-      if(!q.setOperation->recursive)
-        type=commonResult({std::move(type),projected(q.setOperation->right,binding.column,depth)}, q.setOperation->origin);
+      if (!q.setOperation->recursive) {
+        auto right = projected(q.setOperation->right, binding.column, depth);
+        if (c.dialect == Dialect::Oracle) {
+          const auto leftGroup = oracleTypeGroup(type), rightGroup = oracleTypeGroup(right);
+          if (leftGroup && rightGroup && leftGroup != rightGroup)
+            c.report(DiagnosticCode::InvalidQueryShape, q.setOperation->origin,
+                     "corresponding Oracle set operands must belong to the same data type group");
+        }
+        type = commonResult({std::move(type), std::move(right)}, q.setOperation->origin);
+      }
     }
     else if (table.unpivot) {
       const auto &unpivot=*table.unpivot;
