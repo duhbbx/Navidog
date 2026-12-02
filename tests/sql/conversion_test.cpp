@@ -32,8 +32,76 @@ public:
   bool routineLookupComplete(const NameResolutionContext &,
       const std::vector<std::string> &,bool) const override { return true; }
 };
+void oraclePostgresWindowTransfers() {
+  constexpr auto pg = Dialect::PostgreSQL;
+  constexpr auto ora = Dialect::Oracle;
+  const auto pgInt = std::make_shared<const SqlType>(*catalogTypeFromText(pg, "integer"));
+  const auto oraInt = std::make_shared<const SqlType>(*catalogTypeFromText(ora, "NUMBER(9,0)"));
+  const auto text = std::make_shared<const SqlType>(*catalogTypeFromText(pg, "text"));
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"source_pg", "public", "events", {
+      {"id", ValueType::Integer, pgInt}, {"v", ValueType::Integer, pgInt},
+      {"group_id", ValueType::Integer, pgInt}, {"text_key", ValueType::String, text}}});
+  catalog.tables.push_back({"source_ora", "APP", "events", {
+      {"id", ValueType::Decimal, oraInt}, {"v", ValueType::Decimal, oraInt},
+      {"group_id", ValueType::Decimal, oraInt}}});
+  ConversionOptions fromPg;
+  fromPg.catalog = &catalog;
+  fromPg.names = {"source_pg", "public", pg};
+  fromPg.language.postgresMajor = 19;
+  ConversionOptions fromOra;
+  fromOra.catalog = &catalog;
+  fromOra.names = {"source_ora", "APP", ora};
+  fromOra.targetLanguage.emplace().postgresMajor = 19;
+  for (const auto *function : {
+          "LEAD(\"v\",2,-17) IGNORE NULLS OVER (PARTITION BY \"group_id\" ORDER BY \"id\")",
+          "LAG(\"v\",0,NULL) RESPECT NULLS OVER (ORDER BY \"id\")",
+          "FIRST_VALUE(\"v\") IGNORE NULLS OVER (ORDER BY \"id\" ROWS BETWEEN 1 PRECEDING AND 2 FOLLOWING)",
+          "LAST_VALUE(\"v\") RESPECT NULLS OVER (ORDER BY \"id\" ROWS UNBOUNDED PRECEDING)",
+          "NTH_VALUE(\"v\",2) IGNORE NULLS OVER (ORDER BY \"id\" ROWS UNBOUNDED PRECEDING)"}) {
+    const auto sql = std::string("SELECT ") + function + " AS picked FROM \"events\"";
+    for (const auto source : {pg, ora}) {
+      const auto target = source == pg ? ora : pg;
+      const auto result = good(source, target, sql, source == pg ? fromPg : fromOra);
+      const auto mode = sql.find("IGNORE NULLS") != std::string::npos ? "IGNORE NULLS" : "RESPECT NULLS";
+      require(result.sql.find(mode) != std::string::npos, "window null treatment changed during native transfer");
+    }
+  }
+  const auto qualified = good(pg, ora, "SELECT pg_catalog.lead(v) IGNORE NULLS OVER w AS next_v "
+      "FROM events WINDOW w AS (ORDER BY id)", fromPg);
+  require(qualified.sql.find("pg_catalog") == std::string::npos &&
+              std::any_of(qualified.changes.begin(), qualified.changes.end(), [](const auto &change) {
+                return change.kind == ConversionChangeKind::Qualifier;
+              }), "source routine qualifier remained on the converted builtin");
+  const auto direction = good(ora, pg, "SELECT NTH_VALUE(\"v\", 2) FROM FIRST IGNORE NULLS "
+      "OVER (ORDER BY \"id\" ROWS UNBOUNDED PRECEDING) FROM \"events\"", fromOra);
+  require(direction.sql.find("FROM FIRST") == std::string::npos &&
+              std::any_of(direction.changes.begin(), direction.changes.end(), [](const auto &change) {
+                return change.kind == ConversionChangeKind::WindowValuePosition;
+              }), "implicit NTH_VALUE direction was not recorded");
+  for (const auto *function : {
+          "LEAD(v,-1) IGNORE NULLS OVER (ORDER BY id)",
+          "LEAD(v,0) IGNORE NULLS OVER (ORDER BY id)",
+          "LEAD(v,id) IGNORE NULLS OVER (ORDER BY id)",
+          "LEAD(v,1,2147483648) IGNORE NULLS OVER (ORDER BY id)",
+          "FIRST_VALUE(v) IGNORE NULLS OVER (ORDER BY id)",
+          "FIRST_VALUE(v) IGNORE NULLS OVER (ORDER BY text_key ROWS UNBOUNDED PRECEDING)"})
+    bad(pg, ora, std::string("SELECT ") + function + " FROM events", fromPg);
+  bad(pg, ora, "SELECT LEAD(v) IGNORE NULLS OVER (ORDER BY id) FROM missing", fromPg);
+  good(pg, ora, "SELECT LEAD(42) IGNORE NULLS OVER (ORDER BY 1) FROM missing", fromPg);
+  fromOra.targetLanguage->postgresMajor = 18;
+  const auto tooOld = convertSql(ora, pg, "SELECT LAG(\"v\") IGNORE NULLS OVER (ORDER BY \"id\") FROM \"events\"", fromOra);
+  require(!tooOld.ok() && tooOld.sql.empty() && !tooOld.diagnostics.empty() &&
+              tooOld.diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
+          "PostgreSQL 18 accepted Oracle IGNORE NULLS");
+  const auto defaultMode = good(ora, pg, "SELECT LAG(\"v\") RESPECT NULLS OVER (ORDER BY \"id\") FROM \"events\"", fromOra);
+  require(defaultMode.sql.find("RESPECT NULLS") == std::string::npos,
+          "PostgreSQL 18 received an explicit NULL modifier");
+}
+
 int main() {
   try {
+    oraclePostgresWindowTransfers();
     {
       constexpr auto server = Dialect::SQLServer;
       const std::string constructors = "SELECT 1; SELECT JSON_ARRAY(42 NULL ON NULL RETURNING JSON);";

@@ -592,6 +592,78 @@ static bool portableCountPredicate(const ModelProgram &program,const ModelStatem
   }
   return true;
 }
+static bool portableWindowNumber(const SqlType &type) {
+  if (type.arrayDimensions || type.sqliteAffinity || !type.opaqueName.empty()) return false;
+  if (type.family == TypeFamily::Integer)
+    return type.bits && *type.bits > 0 && *type.bits <= 64 && type.unsignedInteger == false;
+  return (type.family == TypeFamily::Decimal || type.family == TypeFamily::Numeric) &&
+         type.precision && *type.precision >= 1 && *type.precision <= 38 && type.scale &&
+         *type.scale >= 0 && *type.scale <= *type.precision;
+}
+
+static bool portableWindowDefault(const ModelStatement &q, ExprId value, const SqlType &domain) {
+  if (q.expressions.at(value).kind == ExprKind::Null) return true;
+  const auto integer = exactSignedIntegerLiteral(q, value, false);
+  if (!integer) return false;
+  if (domain.family == TypeFamily::Integer && domain.bits) {
+    if (*domain.bits == 64) return true;
+    const auto bound = std::int64_t{1} << (*domain.bits - 1);
+    return *integer >= -bound && *integer < bound;
+  }
+  const auto digits = *domain.precision - *domain.scale;
+  auto text = std::to_string(*integer);
+  return *integer == 0 || std::size_t(digits) >= text.size() - std::size_t(text.front() == '-');
+}
+
+static const char *windowTransferRefusal(const ModelProgram &program, const ModelStatement &q,
+                                        const ModelExpression &window, Dialect target) {
+  const auto &spec = *window.window;
+  const auto &call = q.expressions.at(window.operands.front());
+  const auto builtin = builtinOperator(program.sourceDialect, call.name, call.nameQuoted, call.operands.size());
+  const auto targetRoutine = builtin ? builtinOperator(target, {builtin->name}, {false}, call.operands.size())
+                                    : std::nullopt;
+  if (!builtin || !targetRoutine || call.kind != ExprKind::Call || call.distinct ||
+      builtin->kind != RoutineKind::Window || targetRoutine->kind != RoutineKind::Window ||
+      !windowSupportsNullTreatment(program.sourceDialect, builtin->name) ||
+      !windowSupportsNullTreatment(target, targetRoutine->name) ||
+      (call.routineResolved && (program.sourceDialect != Dialect::PostgreSQL ||
+        call.routineKind != RoutineKind::Window || call.routineSchema != "pg_catalog")))
+    return "the source routine must resolve to a navigation function available in both engines";
+  if (call.operands.size() < builtin->minArguments || call.operands.size() > builtin->maxArguments)
+    return "window routine argument count differs between engines";
+  const auto &valueType = program.types.get(q.expressions.at(call.operands.front()).sqlType);
+  if (!portableWindowNumber(valueType))
+    return "the window value needs a known signed integer or bounded exact numeric type";
+  const auto keysEnd = 1 + spec.partitions + spec.ordering.size();
+  if (spec.ordering.empty() || keysEnd > window.operands.size())
+    return "the converted navigation window requires an explicit ORDER BY";
+  for (std::size_t i = 1; i < keysEnd; ++i)
+    if (!portableWindowNumber(program.types.get(q.expressions.at(window.operands[i]).sqlType)))
+      return "window partition and order keys need verified numeric comparison semantics";
+  const bool offset = builtin->name == "LAG" || builtin->name == "LEAD";
+  if (offset && (!spec.frameUnit.empty() || keysEnd != window.operands.size()))
+    return "LAG and LEAD need the default frame for Oracle/PostgreSQL conversion";
+  if (!offset && spec.frameUnit != "ROWS")
+    return "the navigation window needs a ROWS frame to preserve peer and frame behavior";
+  if (spec.exclusion != WindowExclusion::None && spec.exclusion != WindowExclusion::NoOthers)
+    return "window frame exclusions need a separate target mapping";
+  for (std::size_t i = keysEnd; i < window.operands.size(); ++i) {
+    const auto bound = exactSignedIntegerLiteral(q, window.operands[i], false);
+    if (!bound || *bound < 0 || *bound > 2147483647)
+      return "window frame bounds need verified nonnegative integer literals";
+  }
+  if (call.operands.size() > 1) {
+    const auto distance = exactSignedIntegerLiteral(q, call.operands[1], false);
+    const auto minimum = offset && (!window.windowNullTreatment ||
+        window.windowNullTreatment->mode == WindowNullTreatment::Respect) ? 0 : 1;
+    if (!distance || *distance < minimum || *distance > 2147483647)
+      return "the offset or frame position must be an integer literal accepted by both engines";
+  }
+  if (call.operands.size() == 3 && !portableWindowDefault(q, call.operands[2], valueType))
+    return "the LAG/LEAD default must be NULL or an integer literal within the value domain";
+  return nullptr;
+}
+
 bool lowerTarget(ModelProgram &model, Dialect target,
                  const ConversionOptions &options,
                  std::vector<Diagnostic> &errors, const ConversionChanges &change) {
@@ -1210,6 +1282,31 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     if(countFilterTarget)for(const auto& value:q.expressions)
       if(value.kind==ExprKind::Window && !value.operands.empty())
         windowBases.insert(value.operands.front());
+    std::set<ExprId> transferredWindowCalls, transferredWindows;
+    const bool postgresOracleWindow = (source == Dialect::PostgreSQL && target == Dialect::Oracle) ||
+                                      (source == Dialect::Oracle && target == Dialect::PostgreSQL);
+    if (postgresOracleWindow && model.sourceExtension == SqlExtension::None)
+      for (std::size_t i = 1; i < q.expressions.size(); ++i) {
+        const auto &window = q.expressions[i];
+        if (window.kind != ExprKind::Window || !window.window || window.operands.empty() ||
+            (!window.windowNullTreatment && !window.windowValuePosition))
+          continue;
+        if (window.windowValuePosition && window.windowValuePosition->direction == WindowValuePosition::Last)
+          continue; // Counting from the end also requires reversing the frame and tie order.
+        const auto status = featureStatus(target, targetLanguage, SqlFeature::WindowNullTreatment);
+        if (window.windowNullTreatment && window.windowNullTreatment->mode == WindowNullTreatment::Ignore &&
+            status != FeatureStatus::Available) {
+          errors.push_back({status == FeatureStatus::RequiresNewerVersion ? DiagnosticCode::UnsupportedVersion :
+                                                                         DiagnosticCode::UnsupportedSyntax,
+                            window.windowNullTreatment->origin,
+                            "target must support IGNORE NULLS to preserve the navigation result"});
+        } else if (const auto reason = windowTransferRefusal(model, q, window, target)) {
+          issue(errors, window.origin, std::string("cannot convert this navigation window: ") + reason);
+        } else {
+          transferredWindowCalls.insert(window.operands.front());
+          transferredWindows.insert(static_cast<ExprId>(i));
+        }
+      }
     std::vector<ModelExpression> appended;
     for (auto &e : q.expressions) {
       if (source != target && e.postgresAggregateOrder) {
@@ -1333,11 +1430,14 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       if (e.windowNullTreatment) {
         const auto status = featureStatus(target, targetLanguage, SqlFeature::WindowNullTreatment);
         const auto &treatment = *e.windowNullTreatment;
-        if (source != target || status != FeatureStatus::Available) {
+        const auto id = static_cast<ExprId>(&e - q.expressions.data());
+        const bool nativeTarget = source == target || transferredWindows.count(id);
+        if (!nativeTarget || status != FeatureStatus::Available) {
           if (treatment.mode == WindowNullTreatment::Respect) {
             change(Change::WindowNullTreatment, treatment.origin, "RESPECT NULLS", "default window NULL treatment");
             e.windowNullTreatment.reset();
-          } else {
+          } else if (!postgresOracleWindow || model.sourceExtension != SqlExtension::None || (e.windowValuePosition &&
+                      e.windowValuePosition->direction == WindowValuePosition::Last)) {
             const auto code = source == target && status == FeatureStatus::RequiresNewerVersion ?
                               DiagnosticCode::UnsupportedVersion : DiagnosticCode::UnsupportedSyntax;
             errors.push_back({code, treatment.origin, "target would need an exact rewrite to skip NULL window values"});
@@ -1469,6 +1569,15 @@ bool lowerTarget(ModelProgram &model, Dialect target,
               "required");
       if (e.kind == ExprKind::Call) {
         auto n = e.name.empty() ? "" : asciiUpper(e.name.back());
+        if (transferredWindowCalls.count(static_cast<ExprId>(&e - q.expressions.data()))) {
+          if (e.name.size() > 1)
+            change(Change::Qualifier, e.origin, joinNames(e.name), n);
+          e.name = {n};
+          e.nameQuoted = {false};
+          e.routineResolved = false;
+          e.routineSchema.clear();
+          continue;
+        }
         if((n=="SUM" || n=="AVG") && !e.routineResolved && e.operands.size()==1) {
           const auto &input=model.types.get(q.expressions.at(e.operands[0]).sqlType);
           const auto from=resolveAggregateType(source,n,input),to=resolveAggregateType(target,n,input);
