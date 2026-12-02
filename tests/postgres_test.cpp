@@ -8079,7 +8079,7 @@ private slots:
       const auto loaded = store.load(snapshot->key);
       QVERIFY(loaded && !loaded->verified);
       const auto found = std::find_if(loaded->objects.cbegin(), loaded->objects.cend(), [](const auto &object) {
-        return object.name == "owned_generated_metadata";
+        return object.kind == "table" && object.schema == "public" && object.name == "owned_generated_metadata";
       });
       QVERIFY(found != loaded->objects.cend() && found->columns.size() >= 2);
       QCOMPARE(found->columns[1].postgresGenerated, PostgresGeneratedStorage::Stored);
@@ -8130,7 +8130,8 @@ private slots:
             "MIN(amount) FILTER(WHERE unused > 3) AS lowest,MAX(amount) FILTER(WHERE unused > 3) AS highest" + from +
                 " GROUP BY id ORDER BY id NULLS FIRST",
             "SELECT MIN(id) AS id,SUM(amount) FILTER(WHERE FALSE) AS total,"
-                "AVG(amount) FILTER(WHERE unused IS NULL) AS average,COUNT(*) FILTER(WHERE unused > 100) AS n" + from}) {
+                "AVG(amount) FILTER(WHERE unused IS NULL) AS average,COUNT(*) FILTER(WHERE unused > 100) AS n,"
+                "MIN(amount) AS lowest,MAX(amount) FILTER(WHERE FALSE) AS highest" + from}) {
           const auto query = compile(Dialect::PostgreSQL, source, {}, &catalog, names);
           QVERIFY2(query->ok(), query->diagnostics.empty() ? "invalid fixture" : query->diagnostics.front().message.c_str());
           const auto plan = opt::optimize(query->model, nullptr, options);

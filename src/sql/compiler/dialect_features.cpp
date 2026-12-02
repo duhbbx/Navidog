@@ -5,7 +5,7 @@ namespace {
 
 enum class MinimumVersion { Any, MySql8, MySql8_0_13, MySql8_0_19, MariaDb10_6, TiDb3, TiDb6_5, TiDb6_6, TiDb8_5, TiDb8_5_7,
                             Postgres12, Postgres13, Postgres14, Postgres17, Postgres18, Postgres19, Oracle19_28, Oracle23, Oracle26ai,
-                            SqlServer2022, SqlServer2012Compatibility110, SqlServer2017,
+                            SqlServer2022, SqlServer2012, SqlServer2012Compatibility110, SqlServer2017,
                             SqlServer2017Compatibility110, SqlServer2022Compatibility110,
                             SqlServerCompatibility160, SqlServer2025 };
 
@@ -117,6 +117,10 @@ std::optional<MinimumVersion> featureVersion(DialectProfile profile, SqlFeature 
       return feature == SqlFeature::SqlServerApproxPercentiles ? Version::SqlServer2022Compatibility110
                                                                : Version::SqlServer2012Compatibility110;
     break;
+  case SqlFeature::SqlServerSequence:
+    if (profile.dialect == Dialect::SQLServer && profile.extension == SqlExtension::None)
+      return Version::SqlServer2012;
+    break;
   case SqlFeature::SqlServerStringAgg:
   case SqlFeature::SqlServerStringAggOrder:
     if (profile.dialect == Dialect::SQLServer && profile.extension == SqlExtension::None)
@@ -163,6 +167,7 @@ bool meetsMinimumVersion(const LanguageOptions &options, MinimumVersion version)
     return !options.oracleMajor || *options.oracleMajor >= 26 ||
         (*options.oracleMajor == 23 && options.oracleReleaseUpdate.value_or(26) >= 26);
   case MinimumVersion::SqlServer2022: return options.sqlServerAtLeast(16);
+  case MinimumVersion::SqlServer2012: return options.sqlServerAtLeast(11);
   case MinimumVersion::SqlServer2012Compatibility110:
     return options.sqlServerAtLeast(11) && options.sqlServerCompatibilityLevel.value_or(110) >= 110;
   case MinimumVersion::SqlServer2017: return options.sqlServerAtLeast(14);

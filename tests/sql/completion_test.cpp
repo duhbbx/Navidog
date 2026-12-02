@@ -62,6 +62,15 @@ void expect(const CompletionResult &r, const std::string &label,
 int main() {
   try {
     {
+      constexpr auto pg = Dialect::PostgreSQL, ora = Dialect::Oracle, ms = Dialect::SQLServer;
+      expect(complete(pg, "CREATE SEQUENCE orders START W|"), "WITH", CompletionKind::Keyword);
+      expect(complete(ora, "CREATE SEQUENCE orders NOCA|"), "NOCACHE", CompletionKind::Keyword);
+      expect(complete(ms, "CREATE SEQUENCE orders NO |"), "CACHE", CompletionKind::Keyword);
+      const auto partial = complete(pg, "CREATE SEQUENCE orders CACHE 1 |");
+      expect(partial, "INCREMENT BY", CompletionKind::Keyword);
+      check(!find(partial, "CACHE", CompletionKind::Keyword), "duplicate CACHE was suggested");
+    }
+    {
       constexpr auto tidb = Dialect::TiDB;
       const std::string definition = "CREATE TABLE logs(id integer, created_at TIMESTAMP, expires_on DATE) ";
       expect(complete(tidb, definition + "TT|"), "TTL", CompletionKind::Keyword);

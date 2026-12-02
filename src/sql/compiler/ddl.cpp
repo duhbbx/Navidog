@@ -1039,14 +1039,49 @@ void Parser::sequenceOptions(DdlSyntax &d, bool alter) {
   if (g.sqlite || (g.mysql && context_.dialect != Dialect::MariaDB))
     fail("sequences are unavailable in this dialect",
          DiagnosticCode::UnsupportedSyntax);
+  if (g.sqlserver && featureStatus(context_.dialect, context_.options, SqlFeature::SqlServerSequence) != FeatureStatus::Available)
+    fail("sequences require SQL Server 2012 or later", DiagnosticCode::UnsupportedVersion);
+  using Option = SequenceOptionKind;
+  const auto group = [](Option option) {
+    if (option == Option::NoMinimum) return Option::Minimum;
+    if (option == Option::NoMaximum) return Option::Maximum;
+    if (option == Option::NoCache) return Option::Cache;
+    if (option == Option::NoCycle) return Option::Cycle;
+    return option;
+  };
+  const auto used = [&](Option kind) {
+    return std::any_of(d.sequenceOptions.begin(), d.sequenceOptions.end(), [&](const auto &option) {
+      return group(option.first) == group(kind);
+    });
+  };
+  const auto offer = [&](std::initializer_list<const char *> words) {
+    if (completionNameAhead()) nameCompletionProbe_->keywords.assign(words.begin(), words.end());
+  };
   while (true) {
+    if (completionNameAhead()) {
+      auto &choices = nameCompletionProbe_->keywords;
+      if (!used(Option::Start) && !(g.sqlserver && alter)) choices.emplace_back("START WITH");
+      if (!used(Option::Increment)) choices.emplace_back("INCREMENT BY");
+      if (!used(Option::Minimum))
+        choices.insert(choices.end(), {"MINVALUE", g.oracle ? "NOMINVALUE" : "NO MINVALUE"});
+      if (!used(Option::Maximum))
+        choices.insert(choices.end(), {"MAXVALUE", g.oracle ? "NOMAXVALUE" : "NO MAXVALUE"});
+      if (!used(Option::Cycle))
+        choices.insert(choices.end(), {"CYCLE", g.oracle ? "NOCYCLE" : "NO CYCLE"});
+      if (!used(Option::Cache)) {
+        choices.emplace_back("CACHE");
+        if (g.oracle || g.sqlserver) choices.emplace_back(g.oracle ? "NOCACHE" : "NO CACHE");
+      }
+    }
     SequenceOptionKind kind;
     bool value = true;
     if (eat("START")) {
       if (g.sqlserver && alter) fail("ALTER SEQUENCE uses RESTART, not START");
+      offer({"WITH"});
       if (g.sqlserver) expect("WITH"); else eat("WITH");
       kind = SequenceOptionKind::Start;
     } else if (eat("INCREMENT")) {
+      offer({"BY"});
       if (g.sqlserver) expect("BY"); else eat("BY");
       kind = SequenceOptionKind::Increment;
     } else if (eat("MINVALUE"))
@@ -1059,6 +1094,9 @@ void Parser::sequenceOptions(DdlSyntax &d, bool alter) {
       kind = SequenceOptionKind::Cycle;
       value = false;
     } else if (eat("NO")) {
+      if (g.oracle) fail("Oracle sequences use the single-word NOMINVALUE, NOMAXVALUE, NOCYCLE and NOCACHE options");
+      if (g.sqlserver) offer({"MINVALUE", "MAXVALUE", "CYCLE", "CACHE"});
+      else offer({"MINVALUE", "MAXVALUE", "CYCLE"});
       value = false;
       if (eat("MINVALUE"))
         kind = SequenceOptionKind::NoMinimum;
@@ -1084,16 +1122,9 @@ void Parser::sequenceOptions(DdlSyntax &d, bool alter) {
       value = false;
     } else
       break;
-    const auto group=[](SequenceOptionKind option) {
-      if (option==SequenceOptionKind::NoMinimum) return SequenceOptionKind::Minimum;
-      if (option==SequenceOptionKind::NoMaximum) return SequenceOptionKind::Maximum;
-      if (option==SequenceOptionKind::NoCache) return SequenceOptionKind::Cache;
-      if (option==SequenceOptionKind::NoCycle) return SequenceOptionKind::Cycle;
-      return option;
-    };
-    for (const auto &option : d.sequenceOptions)
-      if (option.first == kind || (g.sqlserver && group(option.first)==group(kind)))
-        fail("duplicate sequence option");
+    if ((g.sqlserver || g.postgres || g.oracle) ? used(kind) :
+        std::any_of(d.sequenceOptions.begin(), d.sequenceOptions.end(), [&](const auto &option) { return option.first == kind; }))
+      fail("duplicate sequence option");
     if (g.sqlserver && kind==SequenceOptionKind::Cache &&
         current().kind!=TokenKind::Number && !at("+") && !at("-")) value=false;
     d.sequenceOptions.push_back({kind, value ? expression() : 0});

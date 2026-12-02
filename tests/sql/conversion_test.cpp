@@ -225,9 +225,60 @@ void oracleReverseWindowPosition() {
           "PostgreSQL 18 cannot use the exact reflected default window frame");
 }
 
+void portableSequences() {
+  constexpr auto pg = Dialect::PostgreSQL, ora = Dialect::Oracle, ms = Dialect::SQLServer;
+  const std::string declaration =
+      "CREATE SEQUENCE seq MINVALUE -120 MAXVALUE 500 START WITH 5 INCREMENT BY 3 ";
+  ConversionOptions options;
+  options.allowDdlTransactionChange = true;
+  const auto oracle = good(pg, ora, declaration + "CYCLE CACHE 1;", options);
+  require(oracle.sql.find("CYCLE") != std::string::npos && oracle.sql.find("NOCACHE") != std::string::npos &&
+          oracle.sql.find("MINVALUE -120") != std::string::npos,
+          "Oracle sequence lost cycle, cache or bounds");
+  require(std::any_of(oracle.changes.begin(), oracle.changes.end(), [](const auto &entry) {
+    return entry.kind == ConversionChangeKind::SequenceCache && entry.before == "CACHE 1" && entry.after == "NOCACHE";
+  }), "sequence conversion did not explain the allocation policy change");
+  const auto roundTrip = good(ora, pg, oracle.sql, options);
+  require(roundTrip.sql.find("CACHE 1") != std::string::npos && roundTrip.sql.find("START WITH 5") != std::string::npos,
+          "Oracle NOCACHE must become PostgreSQL CACHE 1");
+  const auto sqlServer = good(pg, ms, declaration + "NO CYCLE;");
+  require(sqlServer.sql.find("NO CYCLE") != std::string::npos && sqlServer.sql.find("NO CACHE") != std::string::npos,
+          "SQL Server conversion must materialize PostgreSQL's default single allocation");
+  good(ms, pg, sqlServer.sql);
+  good(ora, ms, declaration + "NOCYCLE NOCACHE;", options);
+  good(ms, ora, declaration + "NO CYCLE NO CACHE;", options);
+  good(pg, ora, "CREATE SEQUENCE quoted_seq START WITH -2 INCREMENT BY -3 "
+                "MINVALUE -20 MAXVALUE -1 NO CYCLE CACHE 1;", options);
+  good(pg, ora, "CREATE SEQUENCE long_seq START WITH -1 INCREMENT BY -5 "
+                "MINVALUE -9223372036854775808 MAXVALUE 9223372036854775807 CACHE 1;", options);
+  bad(pg, ora, declaration + "CACHE 1;"); // Implicit commit needs explicit consent.
+  bad(pg, Dialect::MySQL, declaration + "CACHE 1;", options);
+  bad(pg, ora, declaration + "CACHE 2;", options);
+  bad(ora, pg, declaration + "NOCYCLE;", options);
+  bad(ms, pg, declaration + "CACHE;");
+  bad(pg, ms, "CREATE SEQUENCE s START WITH 4 INCREMENT BY 1;");
+  bad(pg, ora, "CREATE SEQUENCE s START WITH 4 INCREMENT BY 1 NO MINVALUE MAXVALUE 100;", options);
+  bad(ora, pg, "CREATE SEQUENCE s START WITH 4 INCREMENT BY 1 MINVALUE 1 MAXVALUE 10000000000000000000 NOCACHE;", options);
+  bad(pg, ora, "CREATE SEQUENCE s START WITH 4 INCREMENT BY 0 MINVALUE 1 MAXVALUE 100;", options);
+  bad(pg, ora, "CREATE SEQUENCE s START WITH 4 INCREMENT BY 100 MINVALUE 1 MAXVALUE 100;", options);
+  bad(pg, ora, "ALTER SEQUENCE s CACHE 1;", options);
+  auto legacy = options;
+  legacy.targetLanguage.emplace().sqlServerMajor = 10;
+  const auto oldServer = convertSql(pg, ms, declaration + ";", legacy);
+  require(!oldServer.ok() && !oldServer.diagnostics.empty() &&
+          oldServer.diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
+          "SQL Server 2008 accepted CREATE SEQUENCE conversion");
+  legacy.targetLanguage->sqlServerMajor = 11;
+  good(pg, ms, declaration + ";", legacy);
+  const auto formatted = formatSql(ora, "create sequence seq minvalue 1 maxvalue 100 nocache nocycle;");
+  require(formatted.syntaxSupported && formatted.sql.find("MINVALUE") != std::string::npos &&
+          formatted.sql.find("NOCACHE") != std::string::npos, "Oracle sequence formatting lost contextual keywords");
+}
+
 int main() {
   try {
     nativeNullSafeComparisons();
+    portableSequences();
     oraclePostgresWindowTransfers();
     oracleReverseWindowPosition();
     {

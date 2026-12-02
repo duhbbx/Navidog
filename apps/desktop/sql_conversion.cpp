@@ -45,6 +45,7 @@ QString changeReason(sc::ConversionChangeKind kind) {
   case Kind::GroupingAlias: return "将分组或 HAVING 中的别名展开为原表达式";
   case Kind::GroupingPosition: return "解析分组位置或保留数值分组键的含义";
   case Kind::GroupingAll: return "从 SELECT 的有效表达式生成明确的分组键";
+  case Kind::SequenceCache: return "在目标数据库采用每次分配一个序列值的设置";
   case Kind::WindowNullTreatment: return "保留源窗口函数读取 NULL 的行为";
   case Kind::WindowValuePosition: return "保留从窗口末端或开头选择值的行为";
   case Kind::WindowDeclaration: return "将命名窗口展开成等价的窗口定义";

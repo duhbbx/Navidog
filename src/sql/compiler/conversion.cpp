@@ -8,6 +8,7 @@
 #include "sqlserver_syntax.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
+#include <charconv>
 #include <set>
 #include <sstream>
 
@@ -86,6 +87,96 @@ struct ConversionChanges {
     result->changes.push_back({kind, statement, origin, std::move(before), std::move(after)});
   }
 };
+std::optional<std::int64_t> sequenceInteger(const ModelStatement &query, ExprId id) {
+  if (!id) return {};
+  const auto *value = &query.expressions.at(id);
+  bool negative = false;
+  if (value->kind == ExprKind::Unary && value->operands.size() == 1 && (value->value == "+" || value->value == "-")) {
+    negative = value->value == "-";
+    value = &query.expressions.at(value->operands.front());
+  }
+  if (value->kind != ExprKind::Number || value->value.empty() ||
+      value->value.find_first_not_of("0123456789") != std::string::npos) return {};
+  const auto text = negative ? "-" + value->value : value->value;
+  std::int64_t number = 0;
+  const auto end = text.data() + text.size();
+  const auto parsed = std::from_chars(text.data(), end, number);
+  return parsed.ec == std::errc{} && parsed.ptr == end ? std::optional<std::int64_t>{number} : std::nullopt;
+}
+
+std::optional<std::string> convertSequence(ModelProgram &model, ModelStatement &query, ModelDdl &ddl,
+    Dialect source, Dialect target, const LanguageOptions &targetLanguage, const ConversionChanges &change) {
+  const auto supported = [](Dialect dialect) {
+    return dialect == Dialect::PostgreSQL || dialect == Dialect::Oracle || dialect == Dialect::SQLServer;
+  };
+  if (!supported(source) || !supported(target) || model.sourceExtension != SqlExtension::None ||
+      targetLanguage.extension != SqlExtension::None || query.kind != StatementKind::Create ||
+      ddl.temporary || ddl.orReplace || (ddl.ifNotExists && target == Dialect::SQLServer))
+    return "sequence conversion requires a standalone native CREATE SEQUENCE and a compatible guard";
+  using Kind = SequenceOptionKind;
+  std::optional<std::int64_t> first, step, minimum, maximum;
+  std::optional<std::size_t> cache;
+  std::set<Kind> defined;
+  for (std::size_t i = 0; i < ddl.sequenceOptions.size(); ++i) {
+    const auto [kind, expression] = ddl.sequenceOptions[i];
+    const auto group = kind == Kind::NoCache ? Kind::Cache : kind == Kind::NoCycle ? Kind::Cycle : kind;
+    if (!defined.insert(group).second)
+      return "sequence options must define a single cache and cycle policy";
+    switch (kind) {
+    case Kind::Start: first = sequenceInteger(query, expression); break;
+    case Kind::Increment: step = sequenceInteger(query, expression); break;
+    case Kind::Minimum: minimum = sequenceInteger(query, expression); break;
+    case Kind::Maximum: maximum = sequenceInteger(query, expression); break;
+    case Kind::NoMinimum:
+    case Kind::NoMaximum:
+      return "native sequence bounds differ; specify explicit MINVALUE and MAXVALUE";
+    case Kind::Cache:
+      if (source != Dialect::PostgreSQL || sequenceInteger(query, expression) != 1)
+        return "sequence preallocation differs between engines; use CACHE 1 on PostgreSQL or NO CACHE/NOCACHE";
+      cache = i;
+      break;
+    case Kind::NoCache:
+      if (source == Dialect::PostgreSQL) return "PostgreSQL sequences use CACHE 1 for single-value allocation";
+      cache = i;
+      break;
+    case Kind::Cycle:
+    case Kind::NoCycle:
+      break;
+    }
+  }
+  if (!first || !step || !minimum || !maximum)
+    return "sequence conversion requires explicit signed 64-bit START WITH, INCREMENT BY, MINVALUE and MAXVALUE";
+  if (!*step || *maximum <= *minimum || *first < *minimum || *first > *maximum)
+    return "sequence increment, starting point and bounds do not describe a valid sequence";
+  const auto span = static_cast<std::uint64_t>(*maximum) - static_cast<std::uint64_t>(*minimum);
+  const auto increment = static_cast<std::uint64_t>(*step);
+  const auto magnitude = *step < 0 ? std::uint64_t{0} - increment : increment;
+  if (magnitude >= span)
+    return "sequence increment must be smaller than the explicit range for portable allocation";
+  if (!cache && source != Dialect::PostgreSQL)
+    return "the source default sequence cache is engine-specific; specify NO CACHE or NOCACHE";
+  const auto settingName = [](Dialect dialect) {
+    return dialect == Dialect::PostgreSQL ? "CACHE 1" : dialect == Dialect::Oracle ? "NOCACHE" : "NO CACHE";
+  };
+  const std::string oldCache = cache ? settingName(source) : "default CACHE 1";
+  std::pair<Kind, ExprId> single{Kind::NoCache, 0};
+  if (target == Dialect::PostgreSQL) {
+    if (query.expressions.size() >= targetLanguage.limits.nodes)
+      return "the target expression budget does not allow an explicit CACHE 1";
+    ModelExpression one;
+    one.kind = ExprKind::Number;
+    one.value = "1";
+    one.type = ValueType::Integer;
+    one.origin = query.origin;
+    single = {Kind::Cache, static_cast<ExprId>(query.expressions.size())};
+    query.expressions.push_back(std::move(one));
+  }
+  if (cache) ddl.sequenceOptions[*cache] = single;
+  else ddl.sequenceOptions.push_back(single);
+  change(ConversionChangeKind::SequenceCache, query.origin, oldCache, settingName(target));
+  return {};
+}
+
 void mapName(std::vector<std::string> &name, const ConversionOptions &options) {
   if (name.size() < 2)
     return;
@@ -2215,10 +2306,12 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           issue(errors, q.origin,
                 "target has no equivalent native materialized view; refusing "
                 "to downgrade it to an ordinary view/table");
-        if (d.object == ObjectKind::Sequence)
-          issue(errors, q.origin,
-                "sequence bounds/cache/gap/ownership defaults need an explicit "
-                "migration policy");
+        if (d.object == ObjectKind::Sequence) {
+          if (target == Dialect::SQLServer && featureStatus(target, targetLanguage, SqlFeature::SqlServerSequence) != FeatureStatus::Available)
+            errors.push_back({DiagnosticCode::UnsupportedVersion, q.origin, "sequences require SQL Server 2012 or later"});
+          else if (const auto error = convertSequence(model, q, d, source, target, targetLanguage, change))
+            issue(errors, q.origin, *error);
+        }
         if (d.object == ObjectKind::Database || d.object == ObjectKind::Schema)
           issue(errors, q.origin,
                 "database/schema ownership and namespace semantics require an "

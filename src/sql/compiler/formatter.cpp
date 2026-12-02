@@ -1562,7 +1562,8 @@ FormatResult runFormat(Dialect dialect, std::string source,
             token->contextualKeyword = true;
       }
     }
-    if (dialect == Dialect::SQLServer || dialect == Dialect::PostgreSQL || mysql(dialect) || dialect == Dialect::SQLite) {
+    if (dialect == Dialect::SQLServer || dialect == Dialect::PostgreSQL || dialect == Dialect::Oracle ||
+        mysql(dialect) || dialect == Dialect::SQLite) {
       const auto tokenAt = [&](std::size_t offset) {
         return std::lower_bound(tokens.begin(), tokens.end(), offset,
             [](const auto &entry, auto position) { return entry.range.begin < position; });
@@ -1604,6 +1605,9 @@ FormatResult runFormat(Dialect dialect, std::string source,
         };
         if (statement.tiDbRecovery) markTraversal(statement.tiDbRecovery->origin);
         if (statement.ddl && statement.ddl->tiDbTtl) markTraversal(statement.ddl->tiDbTtl->origin);
+        if (statement.ddl && statement.ddl->object == ObjectKind::Sequence &&
+            !statement.ddl->name.empty() && !statement.ddl->sequenceOptions.empty())
+          markTraversal({statement.ddl->name.back().range.end, statement.range.end});
         if (statement.copy) {
           if (statement.copy->format) markTraversal(statement.copy->formatOrigin);
           if (statement.copy->forceArray) markTraversal(statement.copy->forceArrayOrigin);

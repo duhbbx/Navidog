@@ -32,6 +32,7 @@ enum class SqlFeature {
   SqlServerApproxPercentiles,
   SqlServerExactPercentiles,
   SqlServerStringAgg,
+  SqlServerSequence,
   SqlServerStringAggOrder,
   SqlServerDistinctComparison,
   SqlServerJsonConstructor,
