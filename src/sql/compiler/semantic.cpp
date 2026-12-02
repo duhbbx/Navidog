@@ -517,6 +517,14 @@ class Semantics {
     for (const auto &arm : q.conflicts) {
       condition(q, arm.where);
       condition(q, arm.targetWhere);
+      if (arm.action == ConflictClause::Action::Select) {
+        if (arm.targets.empty() && arm.constraint.empty())
+          c.report(DiagnosticCode::InvalidQueryShape, arm.actionRange,
+                   "PostgreSQL ON CONFLICT DO SELECT needs a conflict target or ON CONSTRAINT");
+        if (q.returning.empty())
+          c.report(DiagnosticCode::InvalidQueryShape, arm.actionRange,
+                   "PostgreSQL ON CONFLICT DO SELECT needs a RETURNING clause");
+      }
     }
     for (const auto &r : q.relations)
       condition(q, r.condition);

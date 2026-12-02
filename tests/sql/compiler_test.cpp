@@ -4497,6 +4497,57 @@ void groupingSetsAndBoundedExpansion() {
   CHECK(has(*compile(Dialect::PostgreSQL,"SELECT COUNT(*) FROM t GROUP BY CUBE(a,b,c);",small),DiagnosticCode::ResourceLimit));
   CHECK(has(*compile(Dialect::PostgreSQL,"SELECT COUNT(*) FROM t GROUP BY CUBE(a,b,c,d,e,f,g,h,i);"),DiagnosticCode::ResourceLimit));
 }
+void postgresConflictSelect() {
+  constexpr auto pg = Dialect::PostgreSQL;
+  LanguageOptions language;
+  language.postgresMajor = 19;
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"app", "public", "events", {{"id", ValueType::Integer}, {"label", ValueType::String}}});
+  const NameResolutionContext names{"app", "public", pg};
+  const std::string head = "INSERT INTO events AS e(id,label) VALUES (1,'candidate') ";
+  const auto source = head + "ON CONFLICT(id) DO SELECT FOR NO KEY UPDATE "
+      "WHERE e.label <> excluded.label RETURNING WITH (OLD AS before,NEW AS after) before.label,after.label;";
+  const auto parsed = compile(pg, source, language, &catalog, names);
+  success(*parsed);
+  const auto &q = parsed->model.front();
+  const auto &arm = q.conflicts.front();
+  CHECK(arm.action == ConflictClause::Action::Select && arm.selectLock == RowLockStrength::NoKeyUpdate);
+  CHECK(arm.incomingTable && arm.where && arm.assignments.empty() && q.returning.size() == 2);
+  const auto &predicate = q.expressions.at(arm.where);
+  const auto excluded = q.expressions.at(predicate.operands.at(1)).binding;
+  CHECK(excluded && excluded->table == *arm.incomingTable);
+  CHECK(dumpModel(*parsed).find("\"selectLock\":\"NO KEY UPDATE\"") != std::string::npos);
+  const auto generated = generateSql(parsed->model, pg);
+  CHECK(generated.ok() && generated.sql.find("DO SELECT FOR NO KEY UPDATE") != std::string::npos);
+  success(*compile(pg, generated.sql, language, &catalog, names));
+  const auto formatted = formatSql(pg, source, {});
+  CHECK(formatted.ok() && formatted.syntaxSupported);
+  CHECK(formatted.sql.find("DO SELECT FOR NO KEY UPDATE") != std::string::npos);
+  CHECK(formatSql(pg, formatted.sql, {}).sql == formatted.sql);
+  success(*compile(pg, formatted.sql, language, &catalog, names));
+  CHECK(convertSql(pg, pg, source).ok());
+  CHECK(!convertSql(pg, Dialect::SQLite, source).ok());
+  CHECK(!generateSql(parsed->model, Dialect::SQLite).ok());
+  auto old = language;
+  old.postgresMajor = 18;
+  const auto unsupported = compile(pg, source, old, &catalog, names);
+  CHECK(has(*unsupported, DiagnosticCode::UnsupportedVersion));
+  CHECK(unsupported->source.slice(unsupported->diagnostics.front().range) == "SELECT");
+  ConversionOptions downgrade;
+  downgrade.targetLanguage = old;
+  CHECK(!convertSql(pg, pg, source, downgrade).ok());
+
+  for (const auto *lock : {"", " FOR UPDATE", " FOR SHARE", " FOR KEY SHARE"}) {
+    success(*compile(pg, head + "ON CONFLICT ON CONSTRAINT events_pkey DO SELECT" + lock +
+                     " RETURNING id;", language, &catalog, names));
+  }
+  for (const auto *invalid : {"ON CONFLICT DO SELECT RETURNING id;", "ON CONFLICT(id) DO SELECT;",
+                             "ON CONFLICT(id) DO SELECT WHERE 1 RETURNING id;"})
+    CHECK(has(*compile(pg, head + invalid, language, &catalog, names), DiagnosticCode::InvalidQueryShape));
+  CHECK(!compile(pg, head + "ON CONFLICT(id) DO SELECT FOR UPDATE NOWAIT RETURNING id;", language)->ok());
+  CHECK(has(*compile(pg, head + "ON CONFLICT(id) DO SELECT RETURNING excluded.id;", language, &catalog, names),
+            DiagnosticCode::UnknownColumn));
+}
 void postgresGroupingQuantifier() {
   constexpr auto pg = Dialect::PostgreSQL;
   const std::string input = "SELECT a AS category, b, COUNT(*) FROM (VALUES (1,2),(1,3)) t(a,b) "
@@ -5386,6 +5437,7 @@ int main() {
       {"PostgreSQL row security flags and transaction scope",rowSecurityFlagsStayInTheScriptTransaction},
       {"grouping sets and bounded expansion",groupingSetsAndBoundedExpansion},
       {"PostgreSQL grouping quantifiers normalize bound duplicates and support safe downgrade", postgresGroupingQuantifier},
+      {"PostgreSQL 19 conflict selection binds incoming rows and preserves row locks", postgresConflictSelect},
       {"ClickHouse time-series fill and interpolation preserve AST, model and format", clickHouseTimeSeriesFill},
       {"H2 keyed MERGE lowering and native generation", h2KeyedMerge},
       {"DuckDB COLUMNS selectors expand known fields with native ordering", duckDbColumnsSelectors},

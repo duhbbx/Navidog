@@ -1447,6 +1447,8 @@ void conflictsJson(std::ostream &out, const std::vector<Arm> &arms, Names names,
     out << ",\"targetWhere\":" << arm.targetWhere << ",\"where\":" << arm.where
         << ",\"assignments\":";
     assignments(out, arm.assignments);
+    if (arm.selectLock)
+      out << ",\"selectLock\":" << json(rowLockStrengthName(*arm.selectLock));
     if (std::any_of(arm.targets.begin(), arm.targets.end(), [](const auto &target) {
           return !target.collation.empty() || target.sort != ConflictSort::Unspecified ||
               target.parenthesized || !target.operatorClass.empty();

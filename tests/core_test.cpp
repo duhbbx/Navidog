@@ -2238,6 +2238,7 @@ private slots:
         QCOMPARE(navidog::detectVersion(K::MySQL,"8.4.9"),V::MySQL8_4);
         QCOMPARE(navidog::detectVersion(K::MySQL,"8.0.46"),V::MySQL8_0);
         QCOMPARE(navidog::detectVersion(K::PostgreSQL,"15.18 (Alpine)"),V::PostgreSQL15);
+        QCOMPARE(navidog::detectVersion(K::PostgreSQL,"19.0 (Debian 19.0-2.pgdg13+1)"),V::PostgreSQL19);
         QCOMPARE(navidog::detectVersion(K::Oracle,"23.26.1"),V::Oracle23);
         QCOMPARE(navidog::detectVersion(K::OceanBase,"5.7.25-OceanBase_CE-v4.3.5.5"),V::OceanBase4);
         QCOMPARE(navidog::detectVersion(K::TiDB,"8.0.11-TiDB-v8.5.3"),V::TiDB8);

@@ -622,18 +622,7 @@ void PostgreSQLParser::lockingRead(SelectStatement &s) {
     syntaxNode();
     RowLockSyntax lock;
     lock.origin.begin = take().range.begin;
-    if (eat("NO")) {
-      expect("KEY");
-      expect("UPDATE");
-      lock.strength = RowLockStrength::NoKeyUpdate;
-    } else if (eat("KEY")) {
-      expect("SHARE");
-      lock.strength = RowLockStrength::KeyShare;
-    } else if (eat("SHARE")) {
-      lock.strength = RowLockStrength::Share;
-    } else {
-      expect("UPDATE");
-    }
+    lock.strength = postgresRowLockStrength();
     if (eat("OF")) {
       do {
         syntaxNode();

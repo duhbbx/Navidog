@@ -242,6 +242,15 @@ int main() {
         return completeSql(pg, sql, cursor, &catalog, {"app", "public", pg}, options);
       };
       expect(suggest("SELECT '{}' IS J|"), "JSON", CompletionKind::Keyword);
+      const std::string upsert = "INSERT INTO orders AS o (id) VALUES (1) ON CONFLICT (id) DO ";
+      expect(suggest(upsert + "SE|", 19), "SELECT", CompletionKind::Keyword);
+      check(!find(suggest(upsert + "SE|", 18), "SELECT", CompletionKind::Keyword), "PostgreSQL 18 offered DO SELECT");
+      expect(suggest(upsert + "SELECT |", 19), "RETURNING", CompletionKind::Keyword);
+      expect(suggest(upsert + "SELECT FOR N|", 19), "NO KEY UPDATE", CompletionKind::Keyword);
+      expect(suggest(upsert + "SELECT FOR KEY SHARE W|", 19), "WHERE", CompletionKind::Keyword);
+      expect(suggest(upsert + "SELECT WHERE excluded.us| > 0 RETURNING o.id", 19), "user_id", CompletionKind::Column);
+      check(!find(suggest(upsert + "SELECT RETURNING excluded.us|", 19), "user_id", CompletionKind::Column),
+            "EXCLUDED appeared in the RETURNING scope");
       expect(suggest("SELECT amount FROM orders GROUP BY D|"), "DISTINCT", CompletionKind::Keyword);
       expect(suggest("SELECT amount FROM orders GROUP BY A|"), "ALL", CompletionKind::Keyword);
       expect(suggest("SELECT amount FROM orders GROUP BY DISTINCT am|"), "amount", CompletionKind::Column);

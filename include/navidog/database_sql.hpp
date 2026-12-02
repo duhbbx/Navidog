@@ -39,6 +39,7 @@ inline std::optional<int> compilerPostgresMajor(DatabaseKind kind, DatabaseVersi
     case V::PostgreSQL16: return 16;
     case V::PostgreSQL17: return 17;
     case V::PostgreSQL18: return 18;
+    case V::PostgreSQL19: return 19;
     default: return {};
     }
 }

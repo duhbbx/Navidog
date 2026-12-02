@@ -1170,7 +1170,7 @@ template<class Name> struct ConflictTarget {
   std::vector<Option> operatorClassOptions;
 };
 struct ConflictClause {
-  enum class Action { None, Nothing, Update, DuplicateKey };
+  enum class Action { None, Nothing, Update, DuplicateKey, Select };
   Action action = Action::None;
   std::vector<ConflictTarget<QualifiedName>> targets;
   std::optional<NamePart> constraint;
@@ -1178,7 +1178,8 @@ struct ConflictClause {
   std::vector<Assignment> assignments;
   std::optional<NamePart> rowAlias; // MySQL VALUES / SET AS new.
   std::vector<NamePart> columnAliases;
-  SourceRange origin, updateRange;
+  std::optional<RowLockStrength> selectLock;
+  SourceRange origin, actionRange;
 };
 // Explicit binary relation tree; table indices refer to the statement's leaf
 // pool.
@@ -2266,7 +2267,8 @@ struct ModelConflict {
   std::string rowAlias;
   std::vector<std::string> columnAliases;
   std::optional<std::size_t> incomingTable; // Pseudo relation visible in this UPSERT branch.
-  SourceRange origin, updateRange;
+  std::optional<RowLockStrength> selectLock;
+  SourceRange origin, actionRange;
 };
 struct ModelStatement {
   StatementKind kind = StatementKind::Select;

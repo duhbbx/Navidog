@@ -1268,6 +1268,14 @@ public:
           continue;
         }
       }
+      if (top() && (t.is("SELECT") || t.is("FOR")) &&
+          featureStatus(dialect, options.language, SqlFeature::PostgresConflictSelect) == FeatureStatus::Available) {
+        const auto select = t.is("SELECT") ? i : previousCodeToken(i);
+        if (is(select, "SELECT") && is(previousCodeToken(select), "DO")) {
+          emit(i);
+          continue;
+        }
+      }
       if (top() && t.is("SELECT")) {
         if (state.kind != Kind::Select)
           newLine(state.base);

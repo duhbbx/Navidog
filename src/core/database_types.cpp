@@ -52,7 +52,7 @@ constexpr VersionInfo versions[]{
     {V::PostgreSQL12,K::PostgreSQL,"postgres12","PostgreSQL 12"},{V::PostgreSQL13,K::PostgreSQL,"postgres13","PostgreSQL 13"},
     {V::PostgreSQL14,K::PostgreSQL,"postgres14","PostgreSQL 14"},{V::PostgreSQL15,K::PostgreSQL,"postgres15","PostgreSQL 15"},
     {V::PostgreSQL16,K::PostgreSQL,"postgres16","PostgreSQL 16"},{V::PostgreSQL17,K::PostgreSQL,"postgres17","PostgreSQL 17"},
-    {V::PostgreSQL18,K::PostgreSQL,"postgres18","PostgreSQL 18"},
+    {V::PostgreSQL18,K::PostgreSQL,"postgres18","PostgreSQL 18"},{V::PostgreSQL19,K::PostgreSQL,"postgres19","PostgreSQL 19"},
     {V::Oracle11,K::Oracle,"oracle11","Oracle 11"},{V::Oracle12,K::Oracle,"oracle12","Oracle 12"},
     {V::Oracle18,K::Oracle,"oracle18","Oracle 18"},{V::Oracle19,K::Oracle,"oracle19","Oracle 19"},
     {V::Oracle21,K::Oracle,"oracle21","Oracle 21"},{V::Oracle23,K::Oracle,"oracle23","Oracle 23"},{V::Oracle26,K::Oracle,"oracle26","Oracle 26"},

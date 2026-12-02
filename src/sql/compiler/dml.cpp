@@ -690,10 +690,10 @@ void Parser::conflict(Statement &s) {
     expect("DUPLICATE");
     expect("KEY");
     expect("UPDATE");
-    arm.updateRange.begin = previous().range.begin;
+    arm.actionRange.begin = previous().range.begin;
     arm.action = ConflictClause::Action::DuplicateKey;
     assignments(arm.assignments, true);
-    arm.updateRange.end = arm.origin.end = previous().range.end;
+    arm.actionRange.end = arm.origin.end = previous().range.end;
     return;
   }
   if (!dmlGrammar().conflict)
@@ -753,20 +753,43 @@ void Parser::conflictArm(ConflictClause &arm) {
   if (eat("NOTHING"))
     arm.action = ConflictClause::Action::Nothing;
   else {
-    expect("UPDATE");
-    arm.updateRange.begin = previous().range.begin;
-    expect("SET");
-    arm.action = ConflictClause::Action::Update;
-    if (context_.dialect == Dialect::PostgreSQL && arm.targets.empty() && !arm.constraint)
-      fail("PostgreSQL DO UPDATE requires a conflict target");
-    assignments(arm.assignments, false);
+    const auto selectStatus = featureStatus(context_.dialect, context_.options, SqlFeature::PostgresConflictSelect);
+    if (at("SELECT") && selectStatus != FeatureStatus::Unavailable) {
+      if (selectStatus == FeatureStatus::RequiresNewerVersion)
+        fail("ON CONFLICT DO SELECT requires PostgreSQL 19 or later", DiagnosticCode::UnsupportedVersion);
+      arm.action = ConflictClause::Action::Select;
+      arm.actionRange.begin = take().range.begin;
+      if (eat("FOR")) arm.selectLock = postgresRowLockStrength();
+    } else {
+      expect("UPDATE");
+      arm.actionRange.begin = previous().range.begin;
+      expect("SET");
+      arm.action = ConflictClause::Action::Update;
+      if (context_.dialect == Dialect::PostgreSQL && arm.targets.empty() && !arm.constraint)
+        fail("PostgreSQL DO UPDATE requires a conflict target");
+      assignments(arm.assignments, false);
+    }
     if (eat("WHERE")) {
       arm.where = expression();
       requireScalar(arm.where);
     }
-    arm.updateRange.end = previous().range.end;
+    arm.actionRange.end = previous().range.end;
   }
   arm.origin.end = previous().range.end;
+}
+RowLockStrength Parser::postgresRowLockStrength() {
+  if (eat("NO")) {
+    expect("KEY");
+    expect("UPDATE");
+    return RowLockStrength::NoKeyUpdate;
+  }
+  if (eat("KEY")) {
+    expect("SHARE");
+    return RowLockStrength::KeyShare;
+  }
+  if (eat("SHARE")) return RowLockStrength::Share;
+  expect("UPDATE");
+  return RowLockStrength::Update;
 }
 IdentityOverride Parser::identityOverrideClause() {
   if (context_.dialect != Dialect::PostgreSQL || context_.options.extension != SqlExtension::None || !at("OVERRIDING"))

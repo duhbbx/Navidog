@@ -2235,7 +2235,8 @@ public:
       auto &out = m.conflicts.emplace_back();
       out.action = arm.action;
       out.origin = arm.origin;
-      out.updateRange = arm.updateRange;
+      out.actionRange = arm.actionRange;
+      out.selectLock = arm.selectLock;
       out.targetWhere = ids.at(arm.targetWhere);
       out.where = ids.at(arm.where);
       lowerAssignments(arm.assignments, out.assignments);
@@ -2688,7 +2689,7 @@ public:
       bind(m, arm.targetWhere, targetVisible, false, ctes, outer, pendingQueries, targetShape);
       Visible conflictVisible = targetVisible;
       auto conflictShape = targetShape;
-      if (arm.action == ConflictClause::Action::Update && m.target) {
+      if ((arm.action == ConflictClause::Action::Update || arm.action == ConflictClause::Action::Select) && m.target) {
         // SQLite gives a target explicitly named or aliased excluded priority
         // over the proposed row of the same name.
         const auto &targetName = m.target->alias.empty() ? m.target->name.back() : m.target->alias;

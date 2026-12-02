@@ -1596,15 +1596,15 @@ class Completer {
         }
         bool incomingRow = false;
         if (t.pseudo && !q->conflicts.empty()) {
-          bool fromConflict = false, inUpdate = false;
+          bool fromConflict = false, inAction = false;
           for (const auto &arm : q->conflicts) {
             stop();
             if (arm.incomingTable != i) continue;
             fromConflict = true;
             incomingRow = !arm.rowAlias.empty(); // MySQL also exposes unqualified incoming columns.
-            inUpdate |= arm.updateRange.end && arm.updateRange.begin <= at && at <= arm.updateRange.end;
+            inAction |= arm.actionRange.end && arm.actionRange.begin <= at && at <= arm.actionRange.end;
           }
-          if (fromConflict && q == chosen && !inUpdate) continue;
+          if (fromConflict && q == chosen && !inAction) continue;
         }
         const auto alias =
             t.alias.empty() ? (t.name.empty() ? std::string{} : t.name.back())
@@ -2206,33 +2206,61 @@ class Completer {
     expect=Expect::WriteColumn;
     return true;
   }
-  bool sqliteConflictGrammar() {
-    if (dialect != Dialect::SQLite || before.empty() || !qualifier.empty() || quotedPrefix || parameterPrefix)
+  bool conflictActionGrammar() {
+    const bool sqlite = dialect == Dialect::SQLite;
+    const auto select = featureStatus(dialect, options.language, SqlFeature::PostgresConflictSelect);
+    if ((!sqlite && select == FeatureStatus::Unavailable) || before.empty() ||
+        !qualifier.empty() || quotedPrefix || parameterPrefix)
       return false;
     const auto word = [&](std::size_t i, std::string_view spelling) {
       return i < before.size() && wordAt(before, i, spelling);
     };
     std::size_t depth = 0;
     bool insert = false;
-    std::optional<std::size_t> conflict;
+    std::optional<std::size_t> conflict, action;
     for (std::size_t i = 0; i < before.size(); ++i) {
       if ((i & 63u) == 0) stop();
       if (isSymbol(before[i], "(")) { ++depth; continue; }
       if (isSymbol(before[i], ")") && depth) { --depth; continue; }
       if (depth) continue;
       insert |= word(i, "INSERT") || word(i, "REPLACE");
-      if (insert && word(i, "ON") && word(i + 1, "CONFLICT")) conflict = i;
+      if (insert && word(i, "ON") && word(i + 1, "CONFLICT")) {
+        conflict = i;
+        action.reset();
+      }
+      if (conflict && word(i, "DO")) action = i;
       if (word(i, "RETURNING")) return false;
     }
     if (!conflict || depth) return false;
     const auto last = before.size() - 1;
-    if (word(last, "DO"))
-      keywordChoices = {"NOTHING", "UPDATE SET"};
-    else if (word(last, "UPDATE") && last > *conflict && word(last - 1, "DO"))
+    const auto targetAt = *conflict + 2;
+    const bool target = targetAt < before.size() &&
+        (isSymbol(before[targetAt], "(") || (word(targetAt, "ON") && word(targetAt + 1, "CONSTRAINT")));
+    if (action == last) {
+      keywordChoices = {"NOTHING"};
+      if (sqlite || target) keywordChoices.push_back("UPDATE SET");
+      if (target && select == FeatureStatus::Available) keywordChoices.push_back("SELECT");
+    } else if (word(last, "UPDATE") && last > *conflict && word(last - 1, "DO"))
       keywordChoices = {"SET"};
     else if (word(last, "CONFLICT") && last == *conflict + 1)
-      keywordChoices = {"DO NOTHING", "DO UPDATE SET"};
-    else return false;
+      keywordChoices = sqlite ? std::vector<std::string>{"DO NOTHING", "DO UPDATE SET"} :
+                                std::vector<std::string>{"ON CONSTRAINT", "DO NOTHING"};
+    else if (select == FeatureStatus::Available && action && word(*action + 1, "SELECT")) {
+      const auto after = *action + 2;
+      if (before.size() == after)
+        keywordChoices = {"RETURNING", "WHERE", "FOR UPDATE", "FOR NO KEY UPDATE", "FOR SHARE", "FOR KEY SHARE"};
+      else if (!word(after, "FOR")) return false;
+      else if (last == after)
+        keywordChoices = {"UPDATE", "NO KEY UPDATE", "SHARE", "KEY SHARE"};
+      else if (last == after + 1 && word(last, "NO")) keywordChoices = {"KEY UPDATE"};
+      else if (last == after + 1 && word(last, "KEY")) keywordChoices = {"SHARE"};
+      else if (last == after + 2 && word(after + 1, "NO") && word(last, "KEY")) keywordChoices = {"UPDATE"};
+      else if ((last == after + 1 && (word(last, "SHARE") || word(last, "UPDATE"))) ||
+               (last == after + 2 && word(after + 1, "KEY") && word(last, "SHARE")) ||
+               (last == after + 3 && word(after + 1, "NO") && word(after + 2, "KEY") && word(last, "UPDATE")))
+        keywordChoices = {"RETURNING", "WHERE"};
+      else return false;
+    } else return false;
     expect = Expect::FixedKeywords;
     return true;
   }
@@ -6563,7 +6591,7 @@ class Completer {
     }
     if (sqliteMaintenanceGrammar() || tableIndexHintGrammar() || postgresCteTraversalGrammar()) return;
     if (triggerRowGrammar() || constraintColumnGrammar() || indexColumnGrammar() ||
-        conflictColumnGrammar() || conflictAssignmentGrammar() || sqliteConflictGrammar() ||
+        conflictColumnGrammar() || conflictAssignmentGrammar() || conflictActionGrammar() ||
         postgresReturningGrammar() || postgresIdentityOverrideGrammar() ||
         outputIntoGrammar() || writeColumnGrammar() || referenceColumnGrammar()) return;
     aliasClause = aliasClauseAtCursor();

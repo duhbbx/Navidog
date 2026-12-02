@@ -3063,6 +3063,13 @@ class Printer {
     } else if (conflict.action != ConflictClause::Action::None) {
       if ((!pg() && !sqlite()) || program.sourceDialect != dialect)
         fail("ON CONFLICT requires the same dialect's uniqueness behavior");
+      const auto select = conflict.action == ConflictClause::Action::Select;
+      if (select && (!hasFeatureGrammar(program.sourceProfile(), SqlFeature::PostgresConflictSelect) ||
+                     (conflict.targets.empty() && conflict.constraint.empty()) || q.returning.empty() ||
+                     !conflict.assignments.empty()))
+        fail("ON CONFLICT DO SELECT needs a native PostgreSQL conflict target and RETURNING");
+      if (!select && conflict.selectLock)
+        fail("conflict row locking requires DO SELECT", DiagnosticCode::InvalidQueryShape);
       put(" ON CONFLICT");
       if (!conflict.targets.empty()) {
         put(" (");
@@ -3096,8 +3103,16 @@ class Printer {
       if (conflict.action == ConflictClause::Action::Nothing)
         put(" DO NOTHING");
       else {
-        put(" DO UPDATE SET ");
-        assignments(q, conflict.assignments);
+        if (select) {
+          put(" DO SELECT");
+          if (conflict.selectLock) {
+            put(" FOR ");
+            put(rowLockStrengthName(*conflict.selectLock));
+          }
+        } else {
+          put(" DO UPDATE SET ");
+          assignments(q, conflict.assignments);
+        }
         if (conflict.where) {
           put(" WHERE ");
           expr(q, conflict.where);

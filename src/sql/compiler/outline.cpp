@@ -227,6 +227,7 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
   }
   for (const auto &arm : sql.conflicts) {
     if (arm.action == ConflictClause::Action::DuplicateKey) child("ON DUPLICATE KEY UPDATE", arm.origin);
+    else if (arm.action == ConflictClause::Action::Select) child("ON CONFLICT DO SELECT", arm.origin);
     else if (arm.action != ConflictClause::Action::None)
       child(arm.action == ConflictClause::Action::Nothing ? "ON CONFLICT DO NOTHING" : "ON CONFLICT DO UPDATE", arm.origin);
   }

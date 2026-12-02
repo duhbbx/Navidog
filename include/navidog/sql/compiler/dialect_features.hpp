@@ -10,6 +10,7 @@ enum class SqlFeature {
   PostgresJsonOperators,
   PostgresJsonPathOperators,
   PostgresGroupingQuantifier,
+  PostgresConflictSelect,
   SqlServerJsonConstructor,
   SqlServerJsonAggregate,
   SqlServerJsonReturning

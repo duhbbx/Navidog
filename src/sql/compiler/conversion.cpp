@@ -1050,11 +1050,18 @@ bool lowerTarget(ModelProgram &model, Dialect target,
             "CALL/EXEC procedure calling conventions need signature/context "
             "mapping");
     if (!family && std::any_of(q.conflicts.begin(), q.conflicts.end(), [](const ModelConflict &arm) {
-          return arm.action != ConflictClause::Action::None;
+          return arm.action != ConflictClause::Action::None && arm.action != ConflictClause::Action::Select;
         }))
       issue(errors, q.origin,
             "upsert conflict targets and unique-key behavior have no automatic "
             "equivalent");
+    for (const auto &arm : q.conflicts)
+      if (arm.action == ConflictClause::Action::Select &&
+          featureStatus(target, targetLanguage, SqlFeature::PostgresConflictSelect) != FeatureStatus::Available) {
+        errors.push_back({target == Dialect::PostgreSQL ? DiagnosticCode::UnsupportedVersion :
+                                                         DiagnosticCode::UnsupportedSyntax,
+                          arm.actionRange, "atomic INSERT or SELECT requires a compatible PostgreSQL 19 target"});
+      }
     if (source != target && q.replaceExisting)
       issue(errors, q.origin, "REPLACE requires explicit mapping of unique keys, delete triggers and insert defaults");
     if (source == Dialect::SQLite && source != target &&

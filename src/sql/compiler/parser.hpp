@@ -378,6 +378,7 @@ protected:
   virtual void hierarchyClause(SelectStatement &) {}
   virtual void pagination(SelectStatement &statement);
   virtual void lockingRead(SelectStatement &) {}
+  RowLockStrength postgresRowLockStrength();
   virtual void queryTail(SelectStatement &s) { pagination(s); lockingRead(s); }
   virtual bool tableAliasWithAS() const { return true; }
   virtual bool fullJoin() const { return true; }
