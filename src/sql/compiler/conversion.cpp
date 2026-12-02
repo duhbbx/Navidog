@@ -880,6 +880,10 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     if (family)
       return;
     for (auto &order : ordering) {
+      if (source == Dialect::Db2 && order.nulls.empty()) {
+        issue(errors, origin, "Db2 default NULL ordering depends on the server; specify NULLS FIRST or NULLS LAST");
+        continue;
+      }
       const auto explicitBefore = !order.nulls.empty();
       const auto desired =
           order.nulls.empty()
@@ -887,9 +891,9 @@ bool lowerTarget(ModelProgram &model, Dialect target,
               : order.nulls;
       const bool explicitNulls = target == Dialect::PostgreSQL ||
                                  target == Dialect::Oracle ||
-                                 target == Dialect::SQLite;
+                                 target == Dialect::SQLite || target == Dialect::Db2;
       if (explicitNulls) {
-        if (!order.nulls.empty() || nullFirst(source) != nullFirst(target))
+        if (!order.nulls.empty() || target == Dialect::Db2 || nullFirst(source) != nullFirst(target))
           order.nulls = desired;
       } else if (desired ==
                  ((nullFirst(target) != order.descending) ? "FIRST" : "LAST"))
@@ -935,6 +939,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     }
     if (source != target && (q.tableLock || q.kind == StatementKind::UnlockTables))
       issue(errors, q.origin, "target cannot preserve the source dialect's table lock and transaction semantics");
+    if (q.db2Read && source != target)
+      issue(errors, q.db2Read->origin, "target has no proven equivalent for Db2 isolation, cursor or optimization semantics");
     for (auto &lock : q.rowLocks) {
       if (target != source)
         issue(errors, lock.origin, "target has no proven equivalent for the source row locking semantics");

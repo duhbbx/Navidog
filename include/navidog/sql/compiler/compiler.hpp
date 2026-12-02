@@ -24,7 +24,8 @@ enum class Dialect {
   MariaDB,
   OceanBase,
   TiDB,
-  H2
+  H2,
+  Db2
 };
 constexpr bool isMySqlDialect(Dialect dialect) {
   return dialect == Dialect::MySQL || dialect == Dialect::MariaDB ||
@@ -724,6 +725,19 @@ template<class Name> struct BasicRowLock {
 };
 using RowLockSyntax = BasicRowLock<QualifiedName>;
 using ModelRowLock = BasicRowLock<std::vector<std::string>>;
+enum class Db2Isolation { UncommittedRead, CursorStability, ReadStability, RepeatableRead };
+enum class Db2KeepLocks { Share, Update, Exclusive };
+
+struct Db2ReadOptions {
+  SourceRange origin;
+  std::optional<Db2Isolation> isolation;
+  std::optional<Db2KeepLocks> keepLocks;
+  std::optional<std::uint32_t> optimizeForRows;
+  bool readOnly = false;
+};
+std::string_view db2IsolationName(Db2Isolation);
+std::string_view db2KeepLocksName(Db2KeepLocks);
+
 enum class SqlServerOutputMode { Browse, JsonAuto, JsonPath, XmlRaw, XmlAuto, XmlExplicit, XmlPath };
 enum class XmlElementPolicy { None, Default, Absent, XsiNil };
 constexpr bool isSqlServerJsonOutput(SqlServerOutputMode mode) {
@@ -1988,6 +2002,7 @@ struct Statement {
   std::shared_ptr<const ClickHouseInterpolation> clickHouseInterpolation;
   RowLimit limit;
   std::vector<RowLockSyntax> rowLocks;
+  std::optional<Db2ReadOptions> db2Read;
   std::optional<SqlServerOutput> sqlServerOutput;
   std::optional<OracleHierarchy> hierarchy;
   std::vector<CommonTableExpression> ctes;
@@ -2466,6 +2481,7 @@ struct ModelStatement {
   bool limitWithTies = false;
   RowLimitUnit limitUnit = RowLimitUnit::Rows;
   std::vector<ModelRowLock> rowLocks;
+  std::optional<Db2ReadOptions> db2Read;
   std::optional<SqlServerOutput> sqlServerOutput;
   std::optional<OracleHierarchy> hierarchy;
   std::optional<SelectIntoAssignment> selectInto; // Bound routine symbols, never table creation.

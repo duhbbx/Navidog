@@ -48,7 +48,8 @@ navidog::sql::Dialect displayDialect(navidog::sql::compiler::Dialect dialect) {
   case sc::Dialect::MariaDB:
   case sc::Dialect::TiDB:
   case sc::Dialect::OceanBase: return View::MySQL;
-  case sc::Dialect::Oracle: return View::Oracle;
+  case sc::Dialect::Oracle:
+  case sc::Dialect::Db2: return View::Oracle;
   case sc::Dialect::SQLServer: return View::SQLServer;
   case sc::Dialect::SQLite: return View::SQLite;
   case sc::Dialect::H2:

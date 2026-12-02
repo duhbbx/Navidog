@@ -1793,6 +1793,20 @@ private slots:
         QCOMPARE(analysis.statements.size(),2);QCOMPARE(analysis.statements[0].state,SqlAnalysisState::Parsed);
         QCOMPARE(analysis.statements[1].state,SqlAnalysisState::NotCovered);QVERIFY(analysis.statements[1].detail.contains("argument"));
     }
+    void queryAnalysisUsesDb2Frontend() {
+        using namespace navidog;
+        auto profile = profile_;
+        profile.driver = DatabaseKind::Db2;
+        const std::string source =
+            "SELECT ID FROM APP.ITEMS FETCH FIRST 5 ROWS ONLY FOR READ ONLY OPTIMIZE FOR 2 ROWS WITH UR;";
+        const auto spans = sql::splitStatements(source, scriptDialect(profile.driver));
+        QCOMPARE(spans.size(), std::size_t(1));
+        const auto result = analyzeQueryScript(profile, "APP", source, spans, cancellation());
+        QCOMPARE(result.statements.size(), 1);
+        QCOMPARE(result.statements.front().state, SqlAnalysisState::Parsed);
+        QVERIFY(result.statements.front().generatedSql.contains("OPTIMIZE FOR 2 ROWS WITH UR"));
+        QVERIFY(!result.statements.front().unifiedAst.isEmpty());
+    }
     void queryAnalysisRecognizesPostgresDoSource() {
         using namespace navidog;
         auto profile = profile_;

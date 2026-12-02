@@ -411,7 +411,7 @@ protected:
   virtual bool tableAliasWithAS() const { return true; }
   virtual bool fullJoin() const { return true; }
   virtual bool nullOrdering() const { return false; }
-  virtual bool requiresFrom() const { return false; }
+  virtual std::string_view requiredFromMessage() const { return {}; }
   virtual std::pair<std::string, int> binaryOperator() const;
   virtual int precedence(std::string_view op) const;
   void limitOffset(SelectStatement &statement, bool comma, bool all);

@@ -5593,6 +5593,11 @@ class Completer {
         choices.push_back("FETCH FIRST");
       if (dialect == Dialect::SQLServer && clause == "ORDER") choices.push_back("OFFSET");
     }
+    if (dialect == Dialect::Db2 && !joinModifier &&
+        (page || clause == "FETCH" || ((clause == "WHERE" || clause == "HAVING") && finishedPredicate))) {
+      if (clause != "FETCH") choices.insert(choices.end(), {"OFFSET", "FETCH FIRST", "LIMIT"});
+      choices.insert(choices.end(), {"FOR READ ONLY", "OPTIMIZE FOR", "WITH UR", "WITH CS", "WITH RS", "WITH RR"});
+    }
     if (dialect == Dialect::Oracle && options.language.oracleAtLeast(12) &&
         (page || (!joinModifier && (clause == "WHERE" || clause == "HAVING") && finishedPredicate)))
       choices.insert(choices.end(), {"OFFSET", "FETCH FIRST"});
@@ -8216,6 +8221,8 @@ class Completer {
     }
     if (dialect == Dialect::H2)
       words.insert(words.end(), {"TOP", "FETCH FIRST", "MINUS", "ILIKE"});
+    if (dialect == Dialect::Db2 && expect == Expect::Statement)
+      words.push_back("VALUES");
     if (dialect == Dialect::SQLServer)
       for (auto w : {"TOP", "OUTPUT", "GO", "MERGE", "CROSS APPLY",
                      "OUTER APPLY", "TRY", "CATCH", "EXEC"})

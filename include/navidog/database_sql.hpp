@@ -169,7 +169,7 @@ inline sql::compiler::ServerVersionOptions compilerServerVersions(
 }
 inline std::optional<sql::compiler::Dialect> compilerDialectFor(DatabaseKind kind) {
     using D = sql::compiler::Dialect;
-    if (usesPostgresCompatibleSql(kind) || kind == DatabaseKind::Db2 || kind == DatabaseKind::DuckDb)
+    if (usesPostgresCompatibleSql(kind) || kind == DatabaseKind::DuckDb)
         return D::PostgreSQL;
     if (kind == DatabaseKind::PolarDbMySql || isAnalyticalMySql(kind) || kind == DatabaseKind::ClickHouse)
         return D::MySQL;

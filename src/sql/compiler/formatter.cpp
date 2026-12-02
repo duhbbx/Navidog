@@ -472,6 +472,10 @@ class Layout {
               ((dialect == Dialect::MySQL || dialect == Dialect::TiDB) && next(i, "SHARE")))) ||
              (is(i, "LOCK") && next(i, "IN"));
     if (dialect == Dialect::H2) return is(i, "FOR") && next(i, "UPDATE");
+    if (dialect == Dialect::Db2)
+      return (is(i, "FOR") && (next(i, "READ") || next(i, "FETCH"))) ||
+             (is(i, "OPTIMIZE") && next(i, "FOR")) ||
+             (is(i, "WITH") && (next(i, "UR") || next(i, "CS") || next(i, "RS") || next(i, "RR")));
     if (dialect == Dialect::Oracle)
       return (is(i, "FOR") && next(i, "UPDATE")) || (is(i, "START") && next(i, "WITH")) ||
              (is(i, "CONNECT") && next(i, "BY")) || (is(i, "ORDER") && next(i, "SIBLINGS"));
@@ -568,6 +572,9 @@ class Layout {
         "CONNECT", "NOCYCLE", "PRIOR", "CONNECT_BY_ROOT", "CONNECT_BY_ISLEAF", "CONNECT_BY_ISCYCLE", "SIBLINGS"};
     const bool hierarchyKeyword = dialect == Dialect::Oracle && hierarchyKeywords.count(token.up);
     const bool h2Keyword = dialect == Dialect::H2 && token.up == "MINUS";
+    static const std::unordered_set<std::string> db2Keywords = {
+        "OPTIMIZE", "UR", "CS", "RS", "RR", "USE", "KEEP", "LOCKS"};
+    const bool db2Keyword = dialect == Dialect::Db2 && db2Keywords.count(token.up);
     const bool mysqlFullTextKeyword =
         (dialect == Dialect::MySQL || dialect == Dialect::MariaDB) &&
         options.language.extension == SqlExtension::None &&
@@ -600,7 +607,7 @@ class Layout {
         sqlServerStatisticsKeywords.count(token.up);
     if (style.keywordCase == KeywordCase::Preserve || !keywordAllowed(token) ||
         (!token.contextualKeyword && !arithmeticKeyword && !distributedKeyword && !hierarchyKeyword &&
-         !identityOverrideKeyword && !postgresStatisticsKeyword && !h2Keyword &&
+         !identityOverrideKeyword && !postgresStatisticsKeyword && !h2Keyword && !db2Keyword &&
          !oracleTypeKeyword && !oracleCompileKeyword && !mysqlFullTextKeyword && !mysqlIndexVisibilityKeyword && !cockroachIndexKeyword &&
          !yugabyteLayoutKeyword && !sqlServerStatisticsKeyword && !windowNullKeyword && !keywords.count(token.up)))
       return token.raw;

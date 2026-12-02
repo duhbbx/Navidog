@@ -63,6 +63,19 @@ private:
   bool nullOrdering() const override { return true; }
   std::pair<std::string, int> binaryOperator() const override;
 };
+class Db2Parser final : public Parser {
+public:
+  using Parser::Parser;
+
+private:
+  DmlGrammar dmlGrammar() const override;
+  DdlGrammar ddlGrammar() const override { return {}; }
+  bool nameToken() const override;
+  std::string_view requiredFromMessage() const override;
+  void queryTail(SelectStatement &) override;
+  bool nullOrdering() const override { return true; }
+  std::pair<std::string, int> binaryOperator() const override;
+};
 class OracleParser final : public Parser {
 public:
   using Parser::Parser;
@@ -77,9 +90,9 @@ private:
   void lockingRead(SelectStatement &) override;
   ExprId paginationExpression();
   bool tableAliasWithAS() const override { return false; }
-  bool requiresFrom() const override {
-    return true;
-  } // Oracle 12c/19c grammar baseline.
+  std::string_view requiredFromMessage() const override {
+    return "FROM is required by the Oracle 12c/19c grammar baseline";
+  }
   bool nullOrdering() const override { return true; }
   std::pair<std::string, int> binaryOperator() const override;
 };

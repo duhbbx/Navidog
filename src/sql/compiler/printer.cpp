@@ -34,6 +34,7 @@ class Printer {
   }
   bool pg() const { return dialect == Dialect::PostgreSQL; }
   bool h2() const { return dialect == Dialect::H2; }
+  bool db2() const { return dialect == Dialect::Db2; }
   bool oracle() const { return dialect == Dialect::Oracle; }
   bool mssql() const { return dialect == Dialect::SQLServer; }
   bool sqlite() const { return dialect == Dialect::SQLite; }
@@ -785,6 +786,8 @@ class Printer {
         }
         auto op = e.value;
         if (op == "CONCAT") {
+          if (dialect != program.sourceDialect && (db2() || program.sourceDialect == Dialect::Db2))
+            fail("Db2 concatenation requires explicit mapping of implicit casts and string units");
           if (mysql() && !program.mysqlPipesAsConcat)
             fail("MySQL concat operator requires PIPES_AS_CONCAT");
           op = "||";
@@ -2887,6 +2890,7 @@ class Printer {
     pagination(q);
     lockingRead(q);
     sqlServerOutput(q);
+    db2ReadOptions(q);
   }
   void select(const ModelStatement &q) {
     if (q.h2TableCall) {
@@ -2903,7 +2907,7 @@ class Printer {
     }
     if (q.valuesQuery) {
       if (q.rows.empty() || (q.sqlServerValueConstructor && (!mssql() || q.limit || q.offset || !q.orderBy.empty())) ||
-          (!q.sqlServerValueConstructor && dialect != Dialect::MySQL && !pg() && !sqlite() && !h2()))
+          (!q.sqlServerValueConstructor && dialect != Dialect::MySQL && !pg() && !sqlite() && !h2() && !db2()))
         fail("invalid VALUES query or dialect");
       put("VALUES ");
       separated(q.rows, [&](const auto &row) {
@@ -2914,6 +2918,7 @@ class Printer {
       });
       order(q);
       pagination(q);
+      db2ReadOptions(q);
       return;
     }
     if (q.tableQuery != TableQuerySyntax::None) {
@@ -3027,6 +3032,34 @@ class Printer {
     pagination(q);
     lockingRead(q);
     sqlServerOutput(q);
+    db2ReadOptions(q);
+  }
+  void db2ReadOptions(const ModelStatement &q) {
+    if (!q.db2Read) return;
+    const auto &read = *q.db2Read;
+    if (read.readOnly) put(" FOR READ ONLY");
+    if (read.optimizeForRows) {
+      put(" OPTIMIZE FOR ");
+      if (!*read.optimizeForRows || *read.optimizeForRows > 2147483647u)
+        fail("invalid Db2 optimization row count", DiagnosticCode::InvalidQueryShape);
+      put(std::to_string(*read.optimizeForRows));
+      put(*read.optimizeForRows == 1 ? " ROW" : " ROWS");
+    }
+    if (read.isolation) {
+      const auto level = db2IsolationName(*read.isolation);
+      if (level.empty()) fail("invalid Db2 isolation level", DiagnosticCode::InvalidQueryShape);
+      put(" WITH ");
+      put(level);
+    }
+    if (read.keepLocks) {
+      const auto mode = db2KeepLocksName(*read.keepLocks);
+      if (mode.empty() || (read.isolation != Db2Isolation::RepeatableRead &&
+                           read.isolation != Db2Isolation::ReadStability))
+        fail("invalid Db2 retained-lock request", DiagnosticCode::InvalidQueryShape);
+      put(" USE AND KEEP ");
+      put(mode);
+      put(" LOCKS");
+    }
   }
   void sqlServerOutput(const ModelStatement &q) {
     if (!q.sqlServerOutput) return;
@@ -3106,14 +3139,14 @@ class Printer {
         put(" OFFSET ");
         expr(q, q.offset);
       }
-    } else if (oracle() || mssql()) {
+    } else if (oracle() || mssql() || db2()) {
       if (q.offset) {
         put(" OFFSET ");
         expr(q, q.offset);
         put(" ROWS");
       }
-      if (q.limit && (oracle() || q.offset)) {
-        put(" FETCH NEXT ");
+      if (q.limit && (oracle() || db2() || q.offset)) {
+        put(db2() && !q.offset ? " FETCH FIRST " : " FETCH NEXT ");
         expr(q, q.limit);
         put(q.limitUnit == RowLimitUnit::Percent ? " PERCENT ROWS ONLY" : " ROWS ONLY");
       }
@@ -3508,6 +3541,13 @@ public:
         }) ||
         std::any_of(q.tables.begin(), q.tables.end(), [](const auto &table) { return table.finalRead || table.clickHouseSampling; }))
       fail("target has no proven mapping for the source query modifier");
+    if (q.db2Read && (!db2() || program.sourceDialect != dialect || q.kind != StatementKind::Select))
+      fail("Db2 isolation, cursor and optimization clauses have no proven target mapping");
+    if (db2() && q.kind == StatementKind::Select && !q.from && !q.setOperation && !q.valuesQuery)
+      fail("Db2 SELECT requires a FROM relation; a FROM-less query needs an explicit rewrite");
+    if (db2() && (q.insertSource == InsertSource::DefaultValues ||
+                  ((q.kind == StatementKind::Update || q.kind == StatementKind::Delete) && q.sourceFrom)))
+      fail("target Db2 requires an explicit rewrite of this write statement");
     if (!q.rowLocks.empty() &&
         (dialect != program.sourceDialect || (!mysql() && !pg() && !oracle() && !h2()) ||
          (q.setOperation && !h2() && (!mysql() || dialect == Dialect::MySQL)) ||

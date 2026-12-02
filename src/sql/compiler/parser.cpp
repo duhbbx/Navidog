@@ -1929,14 +1929,16 @@ void Parser::valueRows(Statement &s) {
   s.valuesQuery = true;
   do {
     if (context_.dialect == Dialect::MySQL) expect("ROW");
-    expect("(");
+    const bool enclosed = eat("(");
+    if (!enclosed && context_.dialect != Dialect::Db2)
+      fail("expected '('");
     std::vector<ExprId> row;
     do {
       const auto cell = expression();
       requireScalar(cell);
       row.push_back(cell);
-    } while (eat(","));
-    expect(")");
+    } while (enclosed && eat(","));
+    if (enclosed) expect(")");
     s.rows.push_back(std::move(row));
   } while (eat(","));
 }
@@ -2037,8 +2039,8 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand) {
       s.systemTime = expression();
       requireScalar(s.systemTime);
     }
-    if (s.tables.empty() && requiresFrom())
-      fail("FROM is required by the Oracle 12c/19c grammar baseline");
+    if (s.tables.empty() && !requiredFromMessage().empty())
+      fail(std::string(requiredFromMessage()));
     if (context_.options.extension == SqlExtension::ClickHouse && eat("PREWHERE")) {
       if (s.tables.empty()) fail("PREWHERE requires FROM");
       s.prewhere = expression();
@@ -2129,6 +2131,11 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand) {
     }
   } else {
     queryTail(s);
+  }
+  if (s.db2Read && (nested || embedded || setPrecedence() != 0)) {
+    context_.report(DiagnosticCode::UnsupportedSyntax, s.db2Read->origin,
+                    "Db2 cursor and isolation clauses require the outer SELECT statement");
+    throw ParseFailure{};
   }
   if (!s.rowLocks.empty() && setPrecedence() != 0)
     fail("parenthesize a locked SELECT when using it as a set operand");

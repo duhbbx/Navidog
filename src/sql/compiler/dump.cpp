@@ -535,6 +535,17 @@ void limitByJson(std::ostream &out, const std::optional<GroupedRowLimit> &limit)
   }
   out << "]}";
 }
+void db2ReadJson(std::ostream &out, const std::optional<Db2ReadOptions> &read) {
+  if (!read) return;
+  out << ",\"db2Read\":{\"range\":";
+  range(out, read->origin);
+  out << ",\"readOnly\":" << (read->readOnly ? "true" : "false");
+  if (read->isolation) out << ",\"isolation\":" << json(db2IsolationName(*read->isolation));
+  if (read->keepLocks) out << ",\"keepLocks\":" << json(db2KeepLocksName(*read->keepLocks));
+  if (read->optimizeForRows) out << ",\"optimizeForRows\":" << *read->optimizeForRows;
+  out << '}';
+}
+
 template<class Name, class WriteName>
 void rowLocksJson(std::ostream &out, const std::vector<BasicRowLock<Name>> &locks, WriteName write) {
   if (locks.empty()) return;
@@ -2204,6 +2215,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
     out << ",\"groupQuantifier\":" << json(s.groupQuantifier->value == GroupingQuantifier::All ? "all" : "distinct");
   limitByJson(out, s.limitBy);
   rowLocksJson(out, s.rowLocks, [&](const auto &target) { names(out, c, target); });
+  db2ReadJson(out, s.db2Read);
   sqlServerOutputJson(out, s.sqlServerOutput);
   hierarchyJson(out, s.hierarchy);
   out << ",\"groupBy\":";
@@ -2596,6 +2608,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
           << ",\"groupingSetMultiplicityResolved\":" << (m.groupingSetMultiplicityResolved ? "true" : "false");
     limitByJson(out, m.limitBy);
     rowLocksJson(out, m.rowLocks, [&](const auto &target) { strings(out, target); });
+    db2ReadJson(out, m.db2Read);
     sqlServerOutputJson(out, m.sqlServerOutput);
     hierarchyJson(out, m.hierarchy);
     if (!m.distinctOn.empty()) {

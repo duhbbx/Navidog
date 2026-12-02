@@ -908,7 +908,8 @@ bool Parser::tableQueryAhead(std::size_t ahead) const {
 }
 bool Parser::valuesQueryAhead(std::size_t ahead) const {
   return (context_.dialect == Dialect::PostgreSQL || context_.dialect == Dialect::SQLite ||
-          context_.dialect == Dialect::MySQL || context_.dialect == Dialect::H2) && at("VALUES", ahead);
+          context_.dialect == Dialect::MySQL || context_.dialect == Dialect::H2 ||
+          context_.dialect == Dialect::Db2) && at("VALUES", ahead);
 }
 int Parser::setPrecedence() const {
   if (at("INTERSECT"))

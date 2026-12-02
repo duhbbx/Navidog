@@ -338,7 +338,7 @@ public:
     targetDialect->setObjectName("conversionTargetDialect");
     using Kind = navidog::DatabaseKind;
     for (auto engine : {Kind::MySQL, Kind::PostgreSQL, Kind::Oracle, Kind::SQLServer,
-                        Kind::SQLite, Kind::MariaDB, Kind::OceanBase, Kind::TiDB, Kind::H2}) {
+                        Kind::SQLite, Kind::MariaDB, Kind::OceanBase, Kind::TiDB, Kind::H2, Kind::Db2}) {
       const auto d = navidog::compilerDialectFor(engine);
       if (!d) continue;
       const auto label = navidog::databaseKindName(engine);

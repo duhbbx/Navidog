@@ -62,6 +62,20 @@ void expect(const CompletionResult &r, const std::string &label,
 int main() {
   try {
     {
+      const auto d = Dialect::Db2;
+      MemoryCatalog catalog;
+      catalog.tables.push_back({"app", "SALES", "ORDERS", {{"ORDER_ID", ValueType::Integer}}});
+      expect(complete(d, "SELECT * FROM or|", &catalog, "SALES"), "ORDERS", CompletionKind::Table);
+      expect(complete(d, "SELECT o.or| FROM orders o", &catalog, "SALES"), "ORDER_ID", CompletionKind::Column);
+      expect(complete(d, "SELECT * FROM orders |"), "OPTIMIZE FOR", CompletionKind::Keyword);
+      expect(complete(d, "SELECT * FROM orders WITH R|"), "RS", CompletionKind::Keyword);
+      expect(complete(d, "SELECT * FROM orders WITH R|"), "RR", CompletionKind::Keyword);
+      expect(complete(d, "SELECT * FROM orders WITH RR USE AND KEEP UP|"), "UPDATE LOCKS", CompletionKind::Keyword);
+      expect(complete(d, "SELECT * FROM orders FOR RE|"), "READ ONLY", CompletionKind::Keyword);
+      const auto cs = complete(d, "SELECT * FROM orders WITH CS |");
+      check(!find(cs, "USE AND KEEP", CompletionKind::Keyword), "Db2 CS offered retained locks");
+    }
+    {
       expect(complete(Dialect::SQLServer, "SELECT 1 WHERE 2 IS NOT DIS|"),
              "DISTINCT FROM", CompletionKind::Keyword);
       expect(complete(Dialect::PostgreSQL, "SELECT 1 WHERE 2 IS DISTINCT FR|"),

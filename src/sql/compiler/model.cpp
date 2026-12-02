@@ -402,6 +402,7 @@ public:
     m.recursiveWith = s.recursiveWith;
     m.tableQuery = s.tableQuery;
     m.valuesQuery = s.valuesQuery;
+    m.db2Read = s.db2Read;
     for (const auto &lock : s.rowLocks) {
       ModelRowLock out{lock.strength, lock.wait, {}, lock.legacyShare, lock.origin, lock.waitSeconds};
       for (const auto &target : lock.targets)

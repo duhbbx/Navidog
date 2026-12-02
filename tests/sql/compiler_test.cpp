@@ -6630,6 +6630,108 @@ void duckDbWildcardModifiers() {
   CHECK(formatSql(dialect, formatted.sql, {}, formatting).sql == formatted.sql);
   CHECK((names(formatted.sql) == std::vector<std::string>{"A", "Area"}));
 }
+void db2Frontend() {
+  const auto d = Dialect::Db2;
+  CHECK(parseDialectProfile("Db2")->dialect == d);
+  CHECK(std::string_view(dialectName(d)) == "db2");
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"APP", "SALES", "ORDERS",
+                            {{"ID", ValueType::Integer}, {"Mixed", ValueType::String}},
+                            true, true});
+  const auto parse = [&](std::string sql) {
+    return compile(d, std::move(sql), {}, &catalog, {"APP", "SALES", d});
+  };
+  const std::string input = R"(select id, "Mixed" from orders order by id
+offset 3 rows fetch next 4 rows only for fetch only optimize for 1 row
+with rs use and keep share locks;)";
+  const auto compiled = parse(input);
+  success(*compiled);
+  const auto &q = compiled->model.front();
+  CHECK(q.tables.front().name.front() == "ORDERS");
+  CHECK(projection(*compiled).binding);
+  CHECK(projection(*compiled, 1).name.front() == "Mixed");
+  CHECK(q.limit && q.offset && q.db2Read && q.db2Read->readOnly);
+  CHECK(q.db2Read->optimizeForRows == 1);
+  CHECK(q.db2Read->isolation == Db2Isolation::ReadStability);
+  CHECK(q.db2Read->keepLocks == Db2KeepLocks::Share);
+  CHECK(dumpAST(*compiled).find("\"isolation\":\"RS\"") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"keepLocks\":\"SHARE\"") != std::string::npos);
+
+  const auto generated = generateSql(compiled->model, d);
+  CHECK(generated.ok());
+  CHECK(generated.sql.find("FOR READ ONLY OPTIMIZE FOR 1 ROW WITH RS USE AND KEEP SHARE LOCKS") != std::string::npos);
+  success(*parse(generated.sql));
+  const auto native = convertSql(d, d, input);
+  CHECK(native.ok() && native.sql.find("WITH RS USE AND KEEP SHARE LOCKS") != std::string::npos);
+  const auto foreign = convertSql(d, Dialect::PostgreSQL, input);
+  CHECK(!foreign.ok() && foreign.sql.empty());
+  CHECK(!generateSql(compiled->model, Dialect::PostgreSQL).ok());
+  const auto formatted = formatSql(d, input);
+  CHECK(formatted.ok() && formatted.syntaxSupported);
+  CHECK(formatted.sql.find("WITH RS USE AND KEEP SHARE LOCKS") != std::string::npos);
+  CHECK(formatSql(d, formatted.sql).sql == formatted.sql);
+  success(*parse(formatted.sql));
+
+  for (auto sql : {
+      "SELECT id FROM orders WITH UR;",
+      "SELECT id FROM orders WITH CS;",
+      "SELECT id FROM orders LIMIT 1, 4 WITH UR;",
+      "SELECT id FROM orders LIMIT 4 OFFSET 1;",
+      "SELECT id FROM orders WITH RR USE AND KEEP UPDATE LOCKS;",
+      "SELECT id FROM orders UNION ALL SELECT id FROM orders FETCH FIRST ROW ONLY WITH RR;",
+      "SELECT d.id FROM (VALUES 1, 2, 3) AS d(id);",
+      "WITH d(id) AS (VALUES (1), (2)) SELECT id FROM d;",
+      "INSERT INTO orders(id) VALUES (1), (2);",
+      "UPDATE orders SET id=3 WHERE id=2;",
+      "DELETE FROM orders WHERE id=3;"}) {
+    const auto query = parse(sql);
+    success(*query);
+    const auto output = generateSql(query->model, d);
+    CHECK(output.ok());
+    success(*parse(output.sql));
+  }
+  const auto compound = parse("SELECT id FROM orders UNION ALL SELECT id FROM orders WITH RR;");
+  success(*compound);
+  const auto compoundSql = generateSql(compound->model, d);
+  CHECK(compoundSql.ok() && compoundSql.sql.find("WITH RR") != std::string::npos);
+  CHECK(!generateSql(compound->model, Dialect::PostgreSQL).ok());
+  const auto typedValues = parse("VALUES 1, 2, 3;");
+  success(*typedValues);
+  CHECK(typedValues->model.front().rows.size() == 3);
+  CHECK(has(*parse("SELECT missing FROM orders WITH UR"), DiagnosticCode::UnknownColumn));
+  CHECK(has(*parse("SELECT id FROM missing WITH UR"), DiagnosticCode::UnknownTable));
+  CHECK(has(*parse("SELECT mixed FROM orders WITH UR"), DiagnosticCode::UnknownColumn));
+
+  for (auto sql : {"SELECT 1;", "SELECT id FROM orders LIMIT ALL;",
+       "SELECT id FROM orders FETCH FIRST 2 ROWS WITH TIES;",
+       "SELECT id FROM orders OPTIMIZE FOR 0 ROWS;",
+       "SELECT id FROM orders OPTIMIZE FOR 2147483648 ROWS;",
+       "SELECT id FROM orders WITH CS USE AND KEEP UPDATE LOCKS;",
+       "SELECT id FROM orders WITH READ COMMITTED;",
+       "SELECT id FROM (SELECT id FROM orders FOR READ ONLY) d;",
+       "INSERT INTO orders(id) SELECT id FROM orders OPTIMIZE FOR 2 ROWS;",
+       "SELECT id FROM orders WITH UR OPTIMIZE FOR 1 ROW;"})
+    CHECK(!parse(sql)->syntaxValid);
+
+  const auto simple = convertSql(d, Dialect::PostgreSQL, "SELECT id FROM orders FETCH FIRST 3 ROWS ONLY;");
+  CHECK(simple.ok() && simple.sql.find("LIMIT 3") != std::string::npos);
+  const auto toDb2 = convertSql(Dialect::PostgreSQL, d, "SELECT id FROM orders LIMIT 3;");
+  CHECK(toDb2.ok() && toDb2.sql.find("FETCH FIRST 3 ROWS ONLY") != std::string::npos);
+  success(*compile(d, toDb2.sql));
+  CHECK(!convertSql(Dialect::PostgreSQL, d, "SELECT 1;").ok());
+  CHECK(!convertSql(d, Dialect::PostgreSQL, "SELECT id FROM orders ORDER BY id;").ok());
+  const auto explicitNulls = convertSql(d, Dialect::PostgreSQL,
+      "SELECT id FROM orders ORDER BY id NULLS LAST;");
+  CHECK(explicitNulls.ok() && explicitNulls.sql.find("NULLS LAST") != std::string::npos);
+  const auto defaultNulls = convertSql(Dialect::PostgreSQL, d, "SELECT id FROM orders ORDER BY id;");
+  CHECK(defaultNulls.ok() && defaultNulls.sql.find("NULLS LAST") != std::string::npos);
+  const auto concat = compile(d, "VALUES 1 + 2 CONCAT '3';");
+  success(*concat);
+  const auto &value = concat->statements.front().rows.front().front();
+  const auto &plus = concat->ast.expression(value);
+  CHECK(plus.value == "+" && concat->ast.expression(plus.operands.back()).value == "CONCAT");
+  CHECK(!convertSql(d, Dialect::PostgreSQL, "VALUES 1 CONCAT '3';").ok());
+}
 void formattingConfiguration() {
   for(auto preset:{"Readable","Compact","Expanded"}){
     const auto style=formatPreset(preset);const auto text=dumpFormatStyle(style);
@@ -6645,6 +6747,7 @@ void formattingConfiguration() {
 int main() {
   const std::vector<std::pair<const char *, std::function<void()>>> tests = {
       {"dialects", dialects},
+      {"Db2 frontend preserves native identifiers and read semantics", db2Frontend},
       {"MariaDB RETURNING binds the write target and respects version limits", mariaDbReturning},
       {"H2 EXPLAIN retains the planned statement and execution mode", h2Explain},
       {"YugabyteDB table primary key and split bound metadata", yugabyteTableLayout},
