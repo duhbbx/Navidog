@@ -2952,7 +2952,7 @@ class HepPlanner {
         wrapper.scalar || wrapper.materialized || wrapper.outputs.empty() ||
         wrapper.outputs.size() > 64) return id;
     if (!columns(finalAggregate.outputs, wrapper.outputs)) return id;
-    const auto &query = modelQuery(plan, project.query);
+    auto &query = plan.program.queries.at(project.query - 1);
     const auto &relation = query.tables.at(*wrapper.table);
     if (!query.catalogChecked || query.where || query.having || query.selectInto ||
         std::any_of(query.orderBy.begin(), query.orderBy.end(), [&](const auto &item) {
@@ -2970,9 +2970,11 @@ class HepPlanner {
     auto united = *operand;
 
     const auto width = wrapper.outputs.size();
-    std::vector<ExpressionRef> partialResults(width);
     std::vector<bool> grouping(width);
-    c.charge(width * (sizeof(ExpressionRef) + sizeof(bool)));
+    std::vector<ExpressionRef> partialKeys;
+    std::vector<ColumnRef> partialOutputs;
+    c.charge(width * sizeof(bool) + (finalAggregate.keys.size() + project.keys.size()) *
+                                     (sizeof(ExpressionRef) + sizeof(ColumnRef)));
     const auto integer = [&](ExpressionRef ref) {
       return signedIntegerBits(plan.program.types.get(modelExpression(plan, ref).sqlType));
     };
@@ -2989,31 +2991,70 @@ class HepPlanner {
       const auto index = position(key);
       if (!index || grouping[*index]) return id;
       grouping[*index] = true;
-      partialResults[*index] = key;
+      partialKeys.push_back(key);
+      partialOutputs.push_back(wrapper.outputs[*index]);
     }
-    bool hasExtremum = false;
-    for (const auto ref : project.keys) {
+    std::map<std::pair<std::size_t, bool>, std::size_t> stateOrdinals;
+    std::vector<ExpressionRef> states;
+    std::vector<std::optional<std::size_t>> finalStates(project.keys.size());
+    c.charge(project.keys.size() * 128);
+    for (std::size_t i = 0; i < project.keys.size(); ++i) {
       c.stop();
+      const auto ref = project.keys[i];
       if (ref.query != query.id) return id;
       if (const auto index = position(ref)) {
         if (!grouping[*index]) return id;
         continue;
       }
-      if (nativeExtremum(ref).empty()) return id;
+      const auto extremum = nativeExtremum(ref);
+      if (extremum.empty()) return id;
       const ExpressionRef argument{query.id, modelExpression(plan, ref).operands.front()};
       const auto index = position(argument);
-      if (!index || partialResults[*index].expression || integer(ref) != integer(argument)) return id;
-      partialResults[*index] = ref;
-      hasExtremum = true;
+      if (!index || integer(ref) != integer(argument)) return id;
+      const auto [entry, inserted] = stateOrdinals.try_emplace({*index, extremum == "MAX"}, states.size());
+      if (inserted) states.push_back(ref);
+      finalStates[i] = entry->second;
     }
-    if (!hasExtremum) return id;
-    std::vector<ExpressionRef> partialKeys;
-    std::vector<ColumnRef> partialOutputs;
-    c.charge(width * (sizeof(ExpressionRef) + sizeof(ColumnRef)));
-    for (std::size_t i = 0; i < width; ++i) {
-      if (!partialResults[i].expression) continue;
-      partialKeys.push_back(partialResults[i]);
-      partialOutputs.push_back(wrapper.outputs[i]);
+    if (states.empty()) return id;
+
+    // Separate state slots let one source column serve as a group key and
+    // feed distinct extrema without changing the owning input relation.
+    const auto stateTable = query.tables.size();
+    auto stateShape = std::make_shared<TableDefinition>();
+    ModelTable stateInput;
+    stateInput.pseudo = true;
+    stateInput.definition = stateShape;
+    c.charge(sizeof(TableDefinition) + sizeof(ModelTable) + states.size() * (sizeof(ColumnDefinition) + sizeof(SqlType)));
+    std::vector<ExprId> stateRefs;
+    const auto appendExpression = [&](ModelExpression expression) {
+      c.charge(sizeof(expression) + expression.operands.size() * sizeof(ExprId) + 64);
+      const auto id = static_cast<ExprId>(query.expressions.size());
+      query.expressions.push_back(std::move(expression));
+      return id;
+    };
+    for (std::size_t i = 0; i < states.size(); ++i) {
+      c.stop();
+      const auto &call = modelExpression(plan, states[i]);
+      const auto field = "extremum_" + std::to_string(i + 1);
+      stateShape->columns.push_back({field, call.type, std::make_shared<const SqlType>(plan.program.types.get(call.sqlType))});
+      ModelExpression reference;
+      reference.kind = ExprKind::Name;
+      reference.name = {field};
+      reference.origin = call.origin;
+      reference.type = call.type;
+      reference.sqlType = call.sqlType;
+      reference.binding = ColumnBinding{stateTable, i, query.id};
+      stateRefs.push_back(appendExpression(std::move(reference)));
+      partialKeys.push_back(states[i]);
+      partialOutputs.push_back({query.id, stateTable, field});
+    }
+    query.tables.push_back(std::move(stateInput));
+    auto result = project;
+    for (std::size_t i = 0; i < finalStates.size(); ++i) {
+      if (!finalStates[i]) continue;
+      auto call = modelExpression(plan, project.keys[i]);
+      call.operands = {stateRefs[*finalStates[i]]};
+      result.keys[i].expression = appendExpression(std::move(call));
     }
     united.inputs.clear();
     united.outputs = partialOutputs;
@@ -3030,7 +3071,6 @@ class HepPlanner {
     }
     finalAggregate.outputs = std::move(partialOutputs);
     finalAggregate.inputs = {append(std::move(united))};
-    auto result = project;
     result.inputs = {append(std::move(finalAggregate))};
     return append(std::move(result));
   }

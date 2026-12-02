@@ -310,6 +310,17 @@ void branchUnionExtrema() {
                                   ") UNION ALL (" + arm(3) + " UNION ALL " + arm(4) + ")) u");
   check(fired(ungrouped) && opt::generatePlanSql(ungrouped.logical, ungrouped.heuristicRoot).ok(),
         "ungrouped nested UNION could not preaggregate");
+  for (const auto &select : {
+      std::string("SELECT MIN(a) AS lo, MAX(a) AS hi, MIN(a) AS repeated FROM ("),
+      std::string("SELECT g, MIN(g) AS lower_group, MAX(g) AS upper_group, MIN(a) AS lo, MAX(a) AS hi FROM (")}) {
+    const auto body = arm(1) + " UNION ALL " + arm(2) + " UNION ALL " + arm(3);
+    const auto grouped = select.find("SELECT g,") == 0;
+    const auto rewritten = optimize(select + body + ") u" + (grouped ? " GROUP BY g" : ""));
+    check(fired(rewritten), "extrema that share an input should have independent intermediate states");
+    const auto emitted = opt::generatePlanSql(rewritten.logical, rewritten.heuristicRoot);
+    check(emitted.ok(), emitted.diagnostics.empty() ? "separate integer extrema did not emit" : emitted.diagnostics.front().message);
+    check(sc::compile(pg, emitted.sql, {}, &catalog, names)->ok(), "independent extrema output did not reparse");
+  }
   check(!fired(optimize("SELECT MIN(a) AS lo FROM (" + arm(1) + " UNION ALL " + arm(2) +
                         ") u ORDER BY MAX(b)")),
         "UNION column pruning removed an unprojected sort aggregate");
