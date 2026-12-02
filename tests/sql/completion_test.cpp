@@ -69,16 +69,16 @@ int main() {
       expect(complete(pg, prelude + "SELECT s.sam| FROM local_sample s;"), "sample_value", CompletionKind::Column);
       const auto removed = complete(pg, prelude + "DROP TABLE local_sample; SELECT s.sam| FROM local_sample s;");
       check(!find(removed, "sample_value", CompletionKind::Column), "long SELECT prelude masked a table drop");
-      const auto materialized = complete(pg, prelude + "SELECT 7 AS generated INTO TEMP TABLE local_result; "
-                                                         "SELECT r.gen| FROM local_result r;");
-      expect(materialized, "generated", CompletionKind::Column);
+      const auto altered = complete(pg, prelude + "ALTER TABLE local_sample ADD COLUMN generated_value numeric; "
+                                                    "SELECT s.gen| FROM local_sample s;");
+      expect(altered, "generated_value", CompletionKind::Column);
       CompletionOptions bounded;
       bounded.language.limits.statements = 2;
-      const std::string calls = "SELECT abs(1); SELECT abs(2); SELECT abs(3); SELECT ";
+      const std::string calls = "SELECT abs(1); SELECT abs(2); SELECT 7 INTO TEMP TABLE local_result; SELECT ";
       const auto stopped = completeSql(pg, calls, calls.size(), nullptr, {}, bounded);
       check(std::any_of(stopped.diagnostics.begin(), stopped.diagnostics.end(), [](const auto &diagnostic) {
         return diagnostic.code == DiagnosticCode::Stopped;
-      }), "call-heavy script bypassed the prelude budget");
+      }), "calls or SELECT INTO bypassed the prelude budget");
     }
     {
       constexpr auto ora = Dialect::Oracle;
