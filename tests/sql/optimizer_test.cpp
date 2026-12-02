@@ -235,11 +235,11 @@ void transitiveJoinPredicates() {
         "disabled filter pushdown still inferred a join predicate");
   for (const auto &[query, copies] : std::vector<std::pair<const char *, std::size_t>>{
       {"SELECT a.payload,b.payload,c.payload FROM left_input a "
-       "JOIN right_input b ON a.key=b.key JOIN third_input c ON c.key=b.key WHERE 7<=a.key;", 2},
+       "JOIN right_input b ON a.key=b.key JOIN third_input c ON c.key=b.key WHERE 7<=a.key;", 3},
       {"SELECT a.payload,d.payload FROM left_input a JOIN right_input b ON a.key=b.key "
-       "JOIN third_input c ON c.key=b.key JOIN fourth_input d ON d.key=c.key WHERE 7<=a.key;", 3},
+       "JOIN third_input c ON c.key=b.key JOIN fourth_input d ON d.key=c.key WHERE 7<=a.key;", 4},
       {"SELECT a.payload,b.payload,c.payload FROM left_input a "
-       "JOIN right_input b ON b.key=a.key JOIN third_input c ON c.payload=b.payload WHERE 7<=a.key;", 1}
+       "JOIN right_input b ON b.key=a.key JOIN third_input c ON c.payload=b.payload WHERE 7<=a.key;", 2}
   }) {
     const auto optimized = plan(query);
     check(occurrences(optimized) > 0 && optimized.heuristicComplete, "transitive graph rule did not converge");

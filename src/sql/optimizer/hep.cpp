@@ -3893,7 +3893,7 @@ class HepPlanner {
       for (std::size_t i = 0; i < members.size(); ++i) {
         c.stop();
         const auto &member = members[i];
-        if (i == source->second || root(i) != component) continue;
+        if (root(i) != component) continue;
         auto &conditions = inferred[member.column.table];
         if (conditions.size() >= 16 ||
             !known[member.column.table].emplace(member.column.name, fact.operation, fact.value).second)
