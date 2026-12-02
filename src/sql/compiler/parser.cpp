@@ -235,7 +235,7 @@ void Parser::expect(std::string_view value) {
   if (!eat(value))
     fail("expected '" + std::string(value) + "'");
 }
-[[noreturn]] void Parser::fail(std::string message, DiagnosticCode code) {
+[[noreturn]] void Parser::fail(std::string message, DiagnosticCode code) const {
   context_.report(code, current().range, std::move(message));
   throw ParseFailure{};
 }

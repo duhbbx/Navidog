@@ -1750,6 +1750,79 @@ void mysqlJsonValue() {
   CHECK(!compile(Dialect::MariaDB, input)->syntaxValid);
 }
 
+void postgresJsonOperators() {
+  constexpr auto pg = Dialect::PostgreSQL;
+  const auto sql = "SELECT '{\"a\":1}'::json -> 'a', '{\"a\":1}'::jsonb#>'{a}', "
+                   "'{\"a\":1}'::jsonb ->> 'a', '{\"a\":1}'::jsonb #>> ARRAY['a'], "
+                   "'{\"a\":1}'::jsonb ? 'a', '{\"a\":1}'::jsonb ?| ARRAY['a','b'], "
+                   "'{\"a\":1}'::jsonb ?& ARRAY['a'], '[1]'::jsonb @> '[1]', '[1]'::jsonb <@ '[1,2]', "
+                   "'{}'::jsonb @? '$.a', '{}'::jsonb @@ '$.a == 1', '{}'::jsonb #- ARRAY['a'];";
+  const auto parsed = compile(pg, sql);
+  success(*parsed);
+  const auto type = [&](std::size_t index) -> const SqlType & {
+    return parsed->model.types.get(projection(*parsed, index).sqlType);
+  };
+  CHECK(postgresNativeType(type(0), "json"));
+  CHECK(postgresNativeType(type(1), "jsonb"));
+  CHECK(type(2).flavor == "TEXT" && type(3).nullability == Nullability::Nullable);
+  for (std::size_t i = 4; i < 11; ++i) CHECK(type(i).family == TypeFamily::Boolean);
+  CHECK(type(10).nullability == Nullability::Nullable);
+  CHECK(postgresNativeType(type(11), "jsonb"));
+  for (const auto &token : parsed->tokens) CHECK(token.kind != TokenKind::Parameter);
+
+  const auto formatted = formatSql(pg, sql, {});
+  CHECK(formatted.ok() && formatted.syntaxSupported);
+  CHECK(formatSql(pg, formatted.sql, {}).sql == formatted.sql);
+  success(*compile(pg, formatted.sql));
+  const auto sameDialect = convertSql(pg, pg, sql);
+  CHECK(sameDialect.ok());
+  success(*compile(pg, sameDialect.sql));
+  CHECK(!convertSql(pg, Dialect::MySQL, "SELECT payload -> 'id' FROM events").ok());
+  CHECK(!generateSql(parsed->model, Dialect::SQLite).ok());
+
+  const auto chain = compile(pg, "SELECT '{}'::jsonb || '{}'::jsonb -> 'a' ->> -1");
+  success(*chain);
+  const auto &root = projection(*chain);
+  const auto &expressions = chain->model.front().expressions;
+  CHECK(root.value == "->>" && expressions.at(root.operands.front()).value == "->");
+  CHECK(expressions.at(expressions.at(root.operands.front()).operands.front()).value == "CONCAT");
+  const auto rightNested = compile(pg, "SELECT '{}'::jsonb || ('{}'::jsonb -> 'a')");
+  success(*rightNested);
+  GenerationOptions compact;
+  compact.compactExpressions = true;
+  const auto generated = generateSql(rightNested->model, pg, compact);
+  CHECK(generated.ok());
+  const auto roundTrip = compile(pg, generated.sql);
+  success(*roundTrip);
+  CHECK(projection(*roundTrip).value == "CONCAT");
+
+  const auto overloaded = compile(pg,
+      "SELECT ARRAY[1] @> ARRAY[1], numrange(1,2) @> 1::numeric, to_tsvector('a') @@ to_tsquery('a')");
+  success(*overloaded);
+  CHECK(overloaded->model.types.get(projection(*overloaded).sqlType).family == TypeFamily::Boolean);
+  LanguageOptions old;
+  old.postgresMajor = 11;
+  success(*compile(pg, "SELECT to_tsvector('a') @@ to_tsquery('a')", old));
+  CHECK(has(*compile(pg, "SELECT '{}'::jsonb @? '$'", old), DiagnosticCode::UnsupportedVersion));
+  CHECK(has(*compile(pg, "SELECT '{}'::jsonb @@ '$.a == 1'", old), DiagnosticCode::UnsupportedVersion));
+  success(*compile(pg, "SELECT '{}'::jsonb -> 1::smallint, '{}'::jsonb ?| ARRAY['a'::varchar]"));
+  for (const auto *bad : {"SELECT '{}'::jsonb -> 1::bigint", "SELECT '{}'::json ? 'a'",
+                          "SELECT '{}'::jsonb ? 1", "SELECT '{}'::jsonb #- ARRAY[1]",
+                          "SELECT '{}'::jsonb @> '{}'::text", "SELECT '{}'::jsonb @? '$'::text"})
+    CHECK(has(*compile(pg, bad), DiagnosticCode::InvalidQueryShape));
+
+  const auto binds = compile(pg, "SELECT '{}'::jsonb -> $1, '{}'::jsonb ?| $2, '{}'::jsonb @? $3, '{}'::jsonb @> $4");
+  success(*binds);
+  const auto argument = [&](std::size_t index) -> const SqlType & {
+    const auto &parameter = binds->model.front().expressions.at(projection(*binds, index).operands.back());
+    CHECK(parameter.kind == ExprKind::Parameter);
+    return binds->model.types.get(parameter.sqlType);
+  };
+  CHECK(argument(0).flavor == "TEXT");
+  CHECK(argument(1).flavor == "TEXT" && argument(1).arrayDimensions == 1);
+  CHECK(postgresNativeType(argument(2), "jsonpath") && postgresNativeType(argument(3), "jsonb"));
+}
+
 void postgresJsonTableSources() {
   constexpr auto pg = Dialect::PostgreSQL;
   LanguageOptions options;
@@ -5167,6 +5240,7 @@ int main() {
       {"MySQL and TiDB JSON membership preserves predicate precedence", mysqlJsonMembership},
       {"PostgreSQL SQL/JSON queries bind PASSING and infer the result", postgresSqlJsonQuery},
       {"PostgreSQL IS JSON predicate and version", postgresJsonPredicates},
+      {"PostgreSQL JSON operators retain overloads, precedence and bind types", postgresJsonOperators},
       {"PostgreSQL JSON_TABLE handles lateral type and column scope", postgresJsonTableSources},
       {"MySQL locking read AST, model, formatting and printing", mysqlLockingReads},
       {"PostgreSQL locking read AST, model, formatting and printing", postgresLockingReads},

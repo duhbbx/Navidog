@@ -256,6 +256,15 @@ int main() {
       check(!find(suggest("SELECT pg_catalog.JSON_Q|"), "JSON_QUERY", CompletionKind::Function),
             "SQL/JSON special syntax was offered as a pg_catalog routine");
       expect(suggest("SELECT JSON_VALUE('{}', |)"), "'$'", CompletionKind::Keyword);
+      expect(suggest("SELECT '{}'::jsonb -> |"), "JSON key", CompletionKind::Snippet);
+      expect(suggest("SELECT '{}'::jsonb ?|"), "JSON key", CompletionKind::Snippet);
+      expect(suggest("SELECT '{}'::jsonb ?& |"), "ARRAY of keys", CompletionKind::Snippet);
+      expect(suggest("SELECT '{}'::jsonb #> |"), "ARRAY of keys", CompletionKind::Snippet);
+      expect(suggest("SELECT '{}'::jsonb @? |"), "JSON path", CompletionKind::Snippet);
+      check(!find(suggest("SELECT '{}'::jsonb @? |", 11), "JSON path", CompletionKind::Snippet),
+            "PostgreSQL 11 offered a JSON path operator argument");
+      check(!find(suggest("SELECT to_tsvector('a') @@ |"), "JSON path", CompletionKind::Snippet),
+            "full-text matching offered a JSON path argument");
       expect(suggest("SELECT JSON_VALUE('{}' F|, '$')"), "FORMAT JSON", CompletionKind::Keyword);
       expect(suggest("SELECT JSON_VALUE('{}' FORMAT J|, '$')"), "JSON", CompletionKind::Keyword);
       expect(suggest("SELECT JSON_QUERY('{}', '$' R|)"), "RETURNING", CompletionKind::Keyword);

@@ -1,4 +1,5 @@
 #include "conversion_internal.hpp"
+#include "navidog/sql/compiler/dialect_features.hpp"
 #include "navidog/sql/compiler/script_context.hpp"
 #include "parser.hpp"
 #include "sql_literal.hpp"
@@ -1389,6 +1390,13 @@ bool lowerTarget(ModelProgram &model, Dialect target,
               "operator " + e.value +
                   " has precision/null/collation semantics requiring an "
                   "explicit rewrite");
+      if (source != target && e.kind == ExprKind::Binary &&
+          hasFeatureGrammar(model.sourceProfile(), SqlFeature::PostgresJsonOperators) &&
+          (postgresJsonOperator(e.value) ||
+           (e.value == "-" && e.operands.size() == 2 &&
+            postgresNativeType(model.types.get(q.expressions.at(e.operands.front()).sqlType), "jsonb"))))
+        issue(errors, e.origin, "PostgreSQL operator " + e.value +
+            " needs an explicit target mapping for its operand types and result semantics");
       if (e.kind == ExprKind::String && e.value.empty() &&
           (source == Dialect::Oracle || target == Dialect::Oracle))
         issue(errors, e.origin,

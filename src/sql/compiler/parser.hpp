@@ -224,7 +224,7 @@ protected:
   Token take();
   void expect(std::string_view spelling);
   [[noreturn]] void fail(std::string message,
-                         DiagnosticCode code = DiagnosticCode::ExpectedToken);
+                         DiagnosticCode code = DiagnosticCode::ExpectedToken) const;
   virtual bool nameToken() const;
   virtual bool functionNameToken() const { return nameToken(); }
   virtual bool typeNameToken() const { return nameToken(); }

@@ -7969,6 +7969,31 @@ class Completer {
         !qualifier.empty())
       return;
     if (expect == Expect::Expression && prefix.empty() && !before.empty()) {
+      if (before.back().kind == TokenKind::Symbol &&
+          hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::PostgresJsonOperators)) {
+        const auto &spelling = before.back().value;
+        if (const auto op = postgresJsonOperator(spelling)) {
+          switch (op->right) {
+          case PostgresOperatorOperand::KeyOrIndex:
+            add("JSON array index", "0", "choose a zero-based array element", CompletionKind::Snippet, 149, 0, 1);
+            [[fallthrough]];
+          case PostgresOperatorOperand::Key:
+            add("JSON key", "''", "choose a JSON object key", CompletionKind::Snippet, 150, 1);
+            break;
+          case PostgresOperatorOperand::Keys:
+            add("ARRAY of keys", "ARRAY['']", "supply JSON keys or path elements", CompletionKind::Snippet, 150, 7);
+            break;
+          case PostgresOperatorOperand::JsonPath:
+            if (featureStatus(dialect, options.language, SqlFeature::PostgresJsonPathOperators) == FeatureStatus::Available &&
+                (spelling == "@?" || (before.size() >= 4 && wordAt(before, before.size() - 2, "JSONB") &&
+                                      isSymbol(before[before.size() - 3], "::"))))
+              add("JSON path", "'$'", "supply a PostgreSQL JSON path", CompletionKind::Snippet, 150, 2);
+            break;
+          case PostgresOperatorOperand::Json:
+            break; // The same operator can expect an array, range or other native type.
+          }
+        }
+      }
       const auto word = [&](std::size_t previous) -> std::string {
         if (previous >= before.size()) return {};
         const auto &token = before[before.size()-1-previous];

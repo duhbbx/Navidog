@@ -464,6 +464,15 @@ public:
           return expression.postgresJson || expression.postgresJsonPredicate;
         }))
       context.fail(q.origin, "PostgreSQL SQL/JSON expressions require native JSON evaluation");
+    if (hasFeatureGrammar(plan.program.sourceProfile(), SqlFeature::PostgresJsonOperators)) {
+      const auto native = std::find_if(q.expressions.begin(), q.expressions.end(), [&](const auto &expression) {
+        return expression.kind == ExprKind::Binary && (postgresJsonOperator(expression.value) ||
+            ((expression.value == "CONCAT" || expression.value == "-") &&
+             postgresNativeType(plan.program.types.get(expression.sqlType), "jsonb")));
+      });
+      if (native != q.expressions.end())
+        context.fail(native->origin, "PostgreSQL operator " + native->value + " requires server evaluation");
+    }
     if (std::any_of(q.tables.begin(), q.tables.end(), [](const auto &table) {
           return bool(table.oracleFlashback);
         }))

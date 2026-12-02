@@ -3,7 +3,7 @@
 namespace navidog::sql::compiler {
 namespace {
 
-enum class MinimumVersion { Any, MySql8_0_19, SqlServer2022, SqlServer2025 };
+enum class MinimumVersion { Any, MySql8_0_19, Postgres12, SqlServer2022, SqlServer2025 };
 
 std::optional<MinimumVersion> featureVersion(DialectProfile profile, SqlFeature feature) {
   using Version = MinimumVersion;
@@ -20,6 +20,11 @@ std::optional<MinimumVersion> featureVersion(DialectProfile profile, SqlFeature 
     if (profile.dialect == Dialect::MySQL) return Version::MySql8_0_19;
     if (profile.dialect == Dialect::TiDB) return Version::Any;
     break;
+  case SqlFeature::PostgresJsonOperators:
+  case SqlFeature::PostgresJsonPathOperators:
+    if (profile.dialect == Dialect::PostgreSQL && profile.extension == SqlExtension::None)
+      return feature == SqlFeature::PostgresJsonOperators ? Version::Any : Version::Postgres12;
+    break;
   case SqlFeature::SqlServerJsonConstructor:
     if (profile.dialect == Dialect::SQLServer) return Version::SqlServer2022;
     break;
@@ -35,6 +40,7 @@ bool meetsMinimumVersion(const LanguageOptions &options, MinimumVersion version)
   switch (version) {
   case MinimumVersion::Any: return true;
   case MinimumVersion::MySql8_0_19: return options.mySqlAtLeast(8, 0, 19);
+  case MinimumVersion::Postgres12: return options.postgresAtLeast(12);
   case MinimumVersion::SqlServer2022: return options.sqlServerAtLeast(16);
   case MinimumVersion::SqlServer2025: return options.sqlServerAtLeast(17);
   }
@@ -51,6 +57,26 @@ FeatureStatus featureStatus(Dialect dialect, const LanguageOptions &options, Sql
   const auto minimum = featureVersion({dialect, options.extension}, feature);
   if (!minimum) return FeatureStatus::Unavailable;
   return meetsMinimumVersion(options, *minimum) ? FeatureStatus::Available : FeatureStatus::RequiresNewerVersion;
+}
+
+std::optional<PostgresJsonOperator> postgresJsonOperator(std::string_view spelling) {
+  using Operand = PostgresOperatorOperand;
+  using Result = PostgresOperatorResult;
+  if (spelling == "->") return PostgresJsonOperator{Operand::KeyOrIndex, Result::Document, true};
+  if (spelling == "->>") return PostgresJsonOperator{Operand::KeyOrIndex, Result::Text, false};
+  if (spelling == "#>") return PostgresJsonOperator{Operand::Keys, Result::Document, false};
+  if (spelling == "#>>") return PostgresJsonOperator{Operand::Keys, Result::Text, false};
+  if (spelling == "?") return PostgresJsonOperator{Operand::Key, Result::Boolean, true};
+  if (spelling == "?|" || spelling == "?&") return PostgresJsonOperator{Operand::Keys, Result::Boolean, true};
+  if (spelling == "@>" || spelling == "<@") return PostgresJsonOperator{Operand::Json, Result::Boolean, true};
+  if (spelling == "@?" || spelling == "@@") return PostgresJsonOperator{Operand::JsonPath, Result::Boolean, spelling == "@@"};
+  if (spelling == "#-") return PostgresJsonOperator{Operand::Keys, Result::Jsonb, false};
+  return {};
+}
+
+bool postgresNativeType(const SqlType &type, std::string_view name) {
+  return !type.arrayDimensions && !type.opaqueName.empty() && type.opaqueName.back() == name &&
+      (type.opaqueName.size() == 1 || (type.opaqueName.size() == 2 && type.opaqueName.front() == "pg_catalog"));
 }
 
 std::optional<SqlServerJsonSyntax> sqlServerJsonSyntax(std::string_view name) {

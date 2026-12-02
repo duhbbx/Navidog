@@ -1,4 +1,5 @@
 #include "parser.hpp"
+#include "navidog/sql/compiler/dialect_features.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
 #include <charconv>
@@ -387,6 +388,17 @@ SqlType pgNumericCommon(const std::vector<SqlType> &types) {
 bool pgUntyped(const SqlType &type) {
   return type.family == TypeFamily::Null || type.flavor == "untyped-string-literal" ||
       type.flavor == "postgres-bind-parameter";
+}
+bool pgJsonType(const SqlType &type) {
+  return postgresNativeType(type, "json") || postgresNativeType(type, "jsonb") ||
+      postgresNativeType(type, "jsonpath");
+}
+bool pgTypeIsUnresolved(const SqlType &type) {
+  return !type.arrayDimensions && type.family == TypeFamily::Unknown && type.opaqueName.empty();
+}
+bool pgKnownNonJson(const SqlType &type) {
+  return !pgUntyped(type) && (type.arrayDimensions || knownPgCategory(type) ||
+      postgresNativeType(type, "jsonpath"));
 }
 SqlType pgCommon(const std::vector<SqlType> &types) {
   if (types.empty()) return {};
@@ -1011,6 +1023,90 @@ class Inference {
     if (charset == "utf8mb3" && c.dialect == Dialect::TiDB) charset = "utf8";
     return charset;
   }
+  SqlType postgresJsonBinary(const ModelStatement &query, const ModelExpression &e,
+                             PostgresJsonOperator op, const std::vector<SqlType> &inputs) {
+    using Operand = PostgresOperatorOperand;
+    using Result = PostgresOperatorResult;
+    const auto &left = inputs[0], &right = inputs[1];
+    const bool json = postgresNativeType(left, "json"), jsonb = postgresNativeType(left, "jsonb");
+    const bool rightJsonb = postgresNativeType(right, "jsonb");
+    const bool extraction = op.result == Result::Document || op.result == Result::Text;
+    const bool containment = op.right == Operand::Json;
+    const bool rightUntyped = pgUntyped(right) || pgTypeIsUnresolved(right);
+    const bool leftUntyped = pgUntyped(left) || pgTypeIsUnresolved(left);
+    const auto invalid = [&](std::size_t operand, std::string message) {
+      c.report(DiagnosticCode::InvalidQueryShape, query.expressions.at(e.operands[operand]).origin,
+               "PostgreSQL operator " + e.value + " " + std::move(message));
+    };
+    const auto boolean = [&] { return categoryType(ValueType::Boolean, combined(inputs)); };
+
+    if (!json && !jsonb && op.overloaded && !(containment && rightJsonb)) {
+      // Arrays, ranges, geometric types, full text and extensions can use
+      // the same spelling. Leave unresolved overloads for the server.
+      if (containment && (left.arrayDimensions || right.arrayDimensions)) return boolean();
+      return {};
+    }
+    if ((json && !extraction) || pgKnownNonJson(left) ||
+        (!json && !jsonb && !leftUntyped && pgJsonType(left))) {
+      invalid(0, extraction ? "expects json or jsonb on the left" : "expects jsonb on the left");
+      return {};
+    }
+    if (!json && !jsonb && !leftUntyped && !rightJsonb) return {};
+    if (op.right == Operand::JsonPath &&
+        featureStatus(c.dialect, c.options, SqlFeature::PostgresJsonPathOperators) == FeatureStatus::RequiresNewerVersion) {
+      c.report(DiagnosticCode::UnsupportedVersion, e.origin,
+               "PostgreSQL JSON path operators require PostgreSQL 12 or later");
+      return {};
+    }
+
+    auto element = right;
+    element.arrayDimensions = 0;
+    const auto category = knownPgCategory(element);
+    const bool text = category == PgTypeCategory::Text || postgresNativeType(element, "name");
+    const bool integer = element.family == TypeFamily::Integer && !element.unsignedInteger.value_or(false) &&
+        element.bits.value_or(32) <= 32;
+    const bool known = category.has_value() || pgJsonType(element) || postgresNativeType(element, "name");
+    if (!rightUntyped && (known || right.arrayDimensions)) {
+      switch (op.right) {
+      case Operand::KeyOrIndex:
+        if (right.arrayDimensions || (!text && !integer)) invalid(1, "expects text or a 32-bit integer on the right");
+        break;
+      case Operand::Keys:
+        if (!right.arrayDimensions || (known && !text)) invalid(1, "expects a text array on the right");
+        break;
+      case Operand::Key:
+        if (right.arrayDimensions || !text) invalid(1, "expects a text key on the right");
+        break;
+      case Operand::Json:
+        if (!rightJsonb) invalid(1, "expects jsonb on the right");
+        break;
+      case Operand::JsonPath:
+        if (!postgresNativeType(right, "jsonpath")) invalid(1, "expects jsonpath on the right");
+        break;
+      }
+    }
+    switch (op.result) {
+    case Result::Document: {
+      auto result = json || jsonb ? left : SqlType{};
+      result.nullability = Nullability::Nullable;
+      return result;
+    }
+    case Result::Text: {
+      auto result = catalogTypeFromText(Dialect::PostgreSQL, "text").value_or(SqlType{});
+      result.nullability = Nullability::Nullable;
+      return result;
+    }
+    case Result::Boolean:
+      return e.value == "@@" ? categoryType(ValueType::Boolean, Nullability::Nullable) : boolean();
+    case Result::Jsonb: {
+      SqlType result;
+      result.opaqueName = {"jsonb"};
+      result.nullability = combined(inputs);
+      return result;
+    }
+    }
+    return {};
+  }
   SqlType expression(QueryId query,ExprId id,std::size_t depth) {
     tick(depth);
     if(!query || query>c.model.queries.size() || !id || id>=c.model.queries[query-1].expressions.size())return {};
@@ -1106,7 +1202,7 @@ class Inference {
       if (!e.localSymbol && c.dialect == Dialect::PostgreSQL && !e.value.empty() && e.value.front() == '$') {
         const auto &resolved = c.model.types.get(e.sqlType);
         if (const auto *declared = preparedParameterType(q, e)) type = *declared;
-        else if (resolved.family == TypeFamily::Unknown) type.flavor = "postgres-bind-parameter";
+        else if (pgTypeIsUnresolved(resolved)) type.flavor = "postgres-bind-parameter";
         else type = resolved;
       }
       break;
@@ -1305,6 +1401,27 @@ class Inference {
         break;
       }
       const bool pg=c.dialect==Dialect::PostgreSQL,ora=c.dialect==Dialect::Oracle;
+      if (hasFeatureGrammar(c.model.sourceProfile(), SqlFeature::PostgresJsonOperators)) {
+        if (const auto op = postgresJsonOperator(e.value)) {
+          type = postgresJsonBinary(q, e, *op, operands);
+          break;
+        }
+        const bool jsonb = postgresNativeType(a, "jsonb");
+        const bool jsonbConcat = e.value == "CONCAT" &&
+            ((jsonb && (postgresNativeType(b, "jsonb") || pgUntyped(b))) ||
+             (postgresNativeType(b, "jsonb") && pgUntyped(a)));
+        if (jsonb && e.value == "-") {
+          type = postgresJsonBinary(q, e,
+              {b.arrayDimensions ? PostgresOperatorOperand::Keys : PostgresOperatorOperand::KeyOrIndex,
+               PostgresOperatorResult::Jsonb, false}, operands);
+          break;
+        }
+        if (jsonbConcat) {
+          type = jsonb ? a : b;
+          type.nullability = combined(operands);
+          break;
+        }
+      }
       if(e.value=="+" || e.value=="-") {
         const auto dateTime=[](const SqlType &t){return t.family==TypeFamily::Date || t.family==TypeFamily::Time || t.family==TypeFamily::Timestamp;};
         if(dateTime(a) && b.family==TypeFamily::Interval) {
@@ -1930,7 +2047,7 @@ class Inference {
     const auto ordinal = postgresParameterOrdinal(value.value);
     if (!ordinal || *ordinal > parameters->size()) return nullptr;
     const auto &type = parameters->at(*ordinal - 1);
-    return type.family == TypeFamily::Unknown ? nullptr : &type;
+    return pgTypeIsUnresolved(type) ? nullptr : &type;
   }
   bool parameterTypes() {
     if (c.dialect != Dialect::PostgreSQL || c.names.environment != SemanticEnvironment::Sql)
@@ -1966,7 +2083,7 @@ class Inference {
               preparedParameterType(owner, owner.expressions[id])) return;
           auto scalarType = expectedType;
           scalarType.arrayDimensions = 0;
-          if (!knownPgCategory(scalarType)) return;
+          if (!knownPgCategory(scalarType) && !pgJsonType(scalarType)) return;
           const auto &e = owner.expressions[id];
           auto expected = expectedType;
           // A PostgreSQL parameter identity is a base type OID. Declared
@@ -1989,6 +2106,26 @@ class Inference {
           const auto &args = e.operands;
           if (args.size() == 1 && e.kind == ExprKind::Cast) {
             here(args.front(), c.model.types.get(e.sqlType));
+          } else if (e.kind == ExprKind::Binary && args.size() == 2 &&
+                     hasFeatureGrammar(c.model.sourceProfile(), SqlFeature::PostgresJsonOperators) &&
+                     postgresJsonOperator(e.value)) {
+            using Operand = PostgresOperatorOperand;
+            const auto op = *postgresJsonOperator(e.value);
+            const auto &left = typeOf(args.front()), &right = typeOf(args.back());
+            const bool json = postgresNativeType(left, "json"), jsonb = postgresNativeType(left, "jsonb");
+            if (jsonb || (json && (op.result == PostgresOperatorResult::Text ||
+                                   op.result == PostgresOperatorResult::Document))) {
+              SqlType expected;
+              if (op.right == Operand::Json || op.right == Operand::JsonPath) {
+                expected.opaqueName = {op.right == Operand::Json ? "jsonb" : "jsonpath"};
+              } else {
+                expected = catalogTypeFromText(Dialect::PostgreSQL, "text").value_or(SqlType{});
+                expected.arrayDimensions = op.right == Operand::Keys ? 1 : 0;
+              }
+              here(args.back(), expected);
+            }
+            if (op.right == Operand::Json && postgresNativeType(right, "jsonb"))
+              here(args.front(), right);
           } else if (e.kind==ExprKind::Subscript && !args.empty() && typeOf(args.front()).arrayDimensions) {
             for (auto i=std::next(args.begin());i!=args.end();++i) here(*i,integer);
           } else if (e.kind==ExprKind::In && !e.query && args.size()>1) {

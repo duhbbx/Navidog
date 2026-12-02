@@ -1,4 +1,5 @@
 #include "frontends.hpp"
+#include "navidog/sql/compiler/dialect_features.hpp"
 #include "../postgresql_keywords.hpp"
 #include <algorithm>
 #include <array>
@@ -649,6 +650,16 @@ void PostgreSQLParser::lockingRead(SelectStatement &s) {
   }
 }
 std::pair<std::string, int> PostgreSQLParser::binaryOperator() const {
+  if (current().kind == TokenKind::Symbol &&
+      hasFeatureGrammar({context_.dialect, context_.options.extension}, SqlFeature::PostgresJsonOperators)) {
+    if (const auto op = postgresJsonOperator(current().value)) {
+      if (op->right == PostgresOperatorOperand::JsonPath && current().value == "@?" &&
+          featureStatus(context_.dialect, context_.options, SqlFeature::PostgresJsonPathOperators) == FeatureStatus::RequiresNewerVersion)
+        fail("JSON path operator @? requires PostgreSQL 12 or later", DiagnosticCode::UnsupportedVersion);
+      // PostgreSQL's general operator class binds below + and - and above LIKE.
+      return {current().value, 70};
+    }
+  }
   if (at("ILIKE"))
     return {"ILIKE", 60};
   if (at("||"))

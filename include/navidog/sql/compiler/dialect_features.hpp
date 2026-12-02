@@ -7,6 +7,8 @@ enum class SqlFeature {
   Qualify,
   MySqlValuesRow,
   BoundedRecursiveUnion,
+  PostgresJsonOperators,
+  PostgresJsonPathOperators,
   SqlServerJsonConstructor,
   SqlServerJsonAggregate,
   SqlServerJsonReturning
@@ -20,6 +22,20 @@ bool hasFeatureGrammar(DialectProfile profile, SqlFeature feature);
 
 // Resolve the feature against the selected server version and compatibility mode.
 FeatureStatus featureStatus(Dialect dialect, const LanguageOptions &options, SqlFeature feature);
+
+enum class PostgresOperatorOperand { KeyOrIndex, Keys, Key, Json, JsonPath };
+enum class PostgresOperatorResult { Document, Text, Boolean, Jsonb };
+
+struct PostgresJsonOperator {
+  PostgresOperatorOperand right;
+  PostgresOperatorResult result;
+  bool overloaded;
+};
+
+std::optional<PostgresJsonOperator> postgresJsonOperator(std::string_view spelling);
+
+// Includes the pg_catalog-qualified spelling used by server metadata.
+bool postgresNativeType(const SqlType &type, std::string_view name);
 
 struct SqlServerJsonSyntax {
   SqlFeature feature;

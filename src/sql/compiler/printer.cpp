@@ -664,6 +664,13 @@ class Printer {
       case ExprKind::Binary: {
         if (e.operands.size() != 2)
           fail("invalid binary arity", DiagnosticCode::InvalidQueryShape);
+        const bool postgresOperators = hasFeatureGrammar(program.sourceProfile(), SqlFeature::PostgresJsonOperators);
+        const bool postgresNativeOperator = postgresOperators && bool(postgresJsonOperator(e.value));
+        const auto &left = expression(q, e.operands[0]);
+        const auto &right = expression(q, e.operands[1]);
+        if (!pg() && (postgresNativeOperator || (postgresOperators && e.value == "-" &&
+                     postgresNativeType(program.types.get(left.sqlType), "jsonb"))))
+          fail("operator " + e.value + " needs explicit PostgreSQL operand and result semantics for conversion");
         if (mysql() && (e.value == "->" || e.value == "->>")) {
           const auto &document = expression(q, e.operands[0]);
           const auto &path = expression(q, e.operands[1]);
@@ -698,7 +705,7 @@ class Printer {
             fail("null-safe equality is MySQL-specific");
           op = "<=>";
         } else if (op == "NOT LIKE") {
-        } else if (!operatorAllowed(op))
+        } else if (!postgresNativeOperator && !operatorAllowed(op))
           fail("unsupported operator: " + op);
         if (sqlite()) {
           if (op == "IS DISTINCT FROM") op = "IS NOT";
@@ -708,9 +715,12 @@ class Printer {
           put("(");
           text(")");
         }
-        const auto &left = expression(q, e.operands[0]);
-        const auto &right = expression(q, e.operands[1]);
         const auto binaryPriority = [&](std::string_view value) {
+          if (pg() && postgresOperators) {
+            if (value == "CONCAT" || postgresJsonOperator(value)) return 4;
+            const auto portable = portableBinaryPriority(value);
+            return portable >= 4 ? portable + 1 : portable;
+          }
           if (mysqlListBound && (value == "DIV" || value == "MOD"))
             return portableBinaryPriority("*");
           return portableBinaryPriority(value);
