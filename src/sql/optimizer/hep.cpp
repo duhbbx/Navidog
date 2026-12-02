@@ -3722,6 +3722,152 @@ class HepPlanner {
     }
     return append(std::move(join));
   }
+  RelId pushTransitiveJoinPredicates(RelId id, const RelNode &owner) {
+    using namespace compiler;
+    if (!c.options.filterPushdown || plan.program.sourceDialect != Dialect::PostgreSQL ||
+        plan.program.sourceExtension != SqlExtension::None) return id;
+    const bool external = owner.kind == RelKind::Filter && owner.inputs.size() == 1;
+    const auto &candidate = external ? plan.nodes.at(owner.inputs.front()) : owner;
+    if (candidate.kind != RelKind::Join || candidate.query != owner.query || candidate.inputs.size() != 2 ||
+        candidate.fixedOrder || candidate.distinct || candidate.correlated || candidate.predicates.empty() ||
+        (candidate.join != JoinKind::Inner && candidate.join != JoinKind::Left && candidate.join != JoinKind::Right)) return id;
+    auto &q = plan.program.queries.at(candidate.query - 1);
+    if (!q.catalogChecked) return id;
+    struct Comparison {
+      ColumnRef column;
+      std::string operation;
+      std::int64_t value;
+      ExprId literal;
+      SourceRange origin;
+      TypeId type;
+    };
+    const auto comparison = [&](ExpressionRef ref) -> std::optional<Comparison> {
+      const auto &expr = modelExpression(plan, ref);
+      const auto &op = expr.value;
+      if (expr.kind != ExprKind::Binary || expr.operands.size() != 2 ||
+          (op != "=" && op != "<" && op != "<=" && op != ">" && op != ">=")) return {};
+      for (unsigned i = 0; i != 2; ++i) {
+        const ExpressionRef key{q.id, expr.operands[i]}, literal{q.id, expr.operands[1 - i]};
+        auto column = boundScalarColumn(plan, key);
+        if (!column || !signedIntegerBits(plan.program.types.get(modelExpression(plan, key).sqlType))) continue;
+        const auto number = exactIntegerLiteral(plan, literal);
+        if (!number) continue;
+        auto operation = op;
+        if (i && op != "=") operation.front() = op.front() == '<' ? '>' : '<';
+        return Comparison{std::move(*column), std::move(operation), *number, literal.expression, expr.origin, expr.sqlType};
+      }
+      return {};
+    };
+    const auto total = [&](ExpressionRef term) {
+      c.stop();
+      return term.query == q.id && (totalPredicateColumns(plan, term).has_value() || comparison(term).has_value());
+    };
+    const auto totalList = [&](const auto &predicates) {
+      return predicates.size() <= 32 && std::all_of(predicates.begin(), predicates.end(), total);
+    };
+    if (!totalList(candidate.predicates) || (external && !totalList(owner.predicates))) return id;
+
+    std::array<std::size_t,2> tables{};
+    std::array<std::vector<ExpressionRef>,2> filters;
+    for (std::size_t side = 0; side < tables.size(); ++side) {
+      auto input = candidate.inputs[side];
+      for (unsigned depth = 0; plan.nodes.at(input).kind == RelKind::Filter; ++depth) {
+        const auto &filter = plan.nodes.at(input);
+        if (depth >= 4 || filter.inputs.size() != 1 || filter.query != q.id ||
+            !totalList(filter.predicates) || filter.predicates.size() + filters[side].size() > 32) return id;
+        filters[side].insert(filters[side].end(), filter.predicates.begin(), filter.predicates.end());
+        input = filter.inputs.front();
+      }
+      const auto &scan = plan.nodes.at(input);
+      if (scan.kind != RelKind::Scan || scan.scanSource != ScanSource::BaseTable || scan.query != q.id ||
+          !scan.table || *scan.table >= q.tables.size() || !scan.inputs.empty() || !scan.predicates.empty() ||
+          scan.sampling || properties(input).mayHaveEffects) return id;
+      const auto &table = q.tables[*scan.table].definition;
+      if (!table || !table->complete || !table->arityKnown ||
+          !table->rowSecurityDisabledKnown || !table->noDescendantsKnown) return id;
+      tables[side] = *scan.table;
+    }
+    if (tables[0] == tables[1]) return id;
+    using Restriction = std::tuple<std::string, std::string, std::int64_t>;
+    std::array<std::set<Restriction>,2> known;
+    std::array<std::vector<Comparison>,2> facts;
+    const auto collect = [&](ExpressionRef ref, std::optional<std::size_t> below) {
+      c.stop();
+      auto test = comparison(ref);
+      if (!test) return;
+      const auto side = test->column.table == tables[0] ? 0u : 1u;
+      if (test->column.table != tables[side] || (below && *below != side)) return;
+      if (below) {
+        const auto [where, inserted] = known[side].emplace(test->column.name, test->operation, test->value);
+        if (inserted) c.charge(sizeof(Restriction) + 4 * sizeof(void *) + test->column.name.size() + test->operation.size());
+      }
+      c.charge(sizeof(Comparison) + test->column.name.size() + test->operation.size());
+      facts[side].push_back(std::move(*test));
+    };
+    for (std::size_t side = 0; side < filters.size(); ++side)
+      for (auto term : filters[side]) collect(term, side);
+    for (auto term : candidate.predicates) collect(term, {});
+    if (external)
+      for (auto term : owner.predicates) collect(term, {});
+
+    struct Inference {
+      ExprId key;
+      Comparison condition;
+    };
+    std::array<std::vector<Inference>,2> inferred;
+    for (auto term : candidate.predicates) {
+      c.stop();
+      const auto equal = integerEqualityColumns(plan, term);
+      if (!equal) continue;
+      const auto reversed = equal->first.table == tables[1] && equal->second.table == tables[0];
+      if (!reversed && (equal->first.table != tables[0] || equal->second.table != tables[1])) continue;
+      const auto &expr = modelExpression(plan, term);
+      const std::array keys{expr.operands[reversed ? 1 : 0], expr.operands[reversed ? 0 : 1]};
+      const std::array<const ColumnRef *,2> columns{reversed ? &equal->second : &equal->first,
+                                                   reversed ? &equal->first : &equal->second};
+      for (std::size_t from = 0; from < facts.size(); ++from) {
+        if ((candidate.join == JoinKind::Left && from == 1) || (candidate.join == JoinKind::Right && from == 0)) continue;
+        const auto to = 1 - from;
+        for (const auto &test : facts[from]) {
+          if (inferred[to].size() >= 16 || !same(test.column, *columns[from])) continue;
+          if (!known[to].emplace(columns[to]->name, test.operation, test.value).second) continue;
+          c.charge(sizeof(Inference) + sizeof(Restriction) + 4 * sizeof(void *) +
+                   test.column.name.size() + columns[to]->name.size() + 2 * test.operation.size());
+          inferred[to].push_back({keys[to], test});
+        }
+      }
+    }
+    const auto count = inferred[0].size() + inferred[1].size();
+    if (!count || q.expressions.size() + count > c.options.maxNodes) return id;
+    auto join = candidate;
+    for (std::size_t side = 0; side < inferred.size(); ++side) {
+      if (inferred[side].empty()) continue;
+      RelNode filter;
+      filter.kind = RelKind::Filter;
+      filter.query = q.id;
+      filter.origin = join.origin;
+      filter.inputs = {join.inputs[side]};
+      filter.outputs = plan.nodes.at(join.inputs[side]).outputs;
+      for (const auto &condition : inferred[side]) {
+        ModelExpression expression;
+        expression.kind = ExprKind::Binary;
+        expression.type = ValueType::Boolean;
+        expression.sqlType = condition.condition.type;
+        expression.value = condition.condition.operation;
+        expression.origin = condition.condition.origin;
+        expression.operands = {condition.key, condition.condition.literal};
+        c.charge(sizeof(expression) + expression.value.size() + 2 * sizeof(ExprId));
+        filter.predicates.push_back({q.id, static_cast<ExprId>(q.expressions.size())});
+        q.expressions.push_back(std::move(expression));
+      }
+      join.inputs[side] = append(std::move(filter));
+    }
+    const auto pushed = append(std::move(join));
+    if (!external) return pushed;
+    auto result = owner;
+    result.inputs = {pushed};
+    return append(std::move(result));
+  }
   RelId rule(RelId id,HepRule rule) {
     const auto n=plan.nodes.at(id);
     if (rule == HepRule::DecorrelateExists)
@@ -3764,6 +3910,8 @@ class HepPlanner {
       return splitGroupingSets(id,n);
     if (rule == HepRule::JoinDeriveNotNull)
       return deriveJoinNullFilters(id, n);
+    if (rule == HepRule::JoinPushTransitivePredicates)
+      return pushTransitiveJoinPredicates(id, n);
     if (rule == HepRule::ValuesReduce)
       return reduceValues(id, n);
     if (rule == HepRule::ProjectMerge)
@@ -3843,7 +3991,7 @@ class HepPlanner {
     case HepRule::PruneEmpty:case HepRule::DecorrelateExists:case HepRule::RemoveUnusedOuterJoin:
     case HepRule::RewriteInSubquery:case HepRule::MarkToSemiOrAntiJoin:
     case HepRule::AggregateRemove:case HepRule::AggregateJoinRemove:
-    case HepRule::JoinDeriveNotNull:
+    case HepRule::JoinDeriveNotNull:case HepRule::JoinPushTransitivePredicates:
     case HepRule::AggregateCaseToFilter:case HepRule::AggregateMerge:case HepRule::ValuesReduce:
     case HepRule::AggregateReduceFunctionsOnGroupKeys:case HepRule::AggregateExtractProject:
     case HepRule::AggregateFilterToFilteredAggregate:
@@ -4031,6 +4179,7 @@ class HepPlanner {
         if(selected==HepRule::ValuesReduce)reason="在已知类型的字面量 VALUES 行上预先计算整数/布尔过滤，或按列位置完成直接投影。保留列名、重复行和三值逻辑";
         if(selected==HepRule::ProjectMerge)reason="按位置合并派生表的直接列投影。保留结果列名、顺序、类型与底层过滤，避免重复读取和投影无用字段";
         if(selected==HepRule::JoinDeriveNotNull)reason="已验证的整数等值键在 NULL 时无法匹配。仅过滤两侧内连接输入或外连接的可补 NULL 输入";
+        if(selected==HepRule::JoinPushTransitivePredicates)reason="整数等值键匹配时值相同。在对应输入提前应用已验证的范围条件，同时保留原条件、重复行和外连接补 NULL 语义";
         if(selected==HepRule::SimplifyOuterJoin)reason="WHERE 的标量 IS NOT NULL 拒绝对应一侧的补 NULL 行；保留原过滤条件、列身份与基线，统计估计不作证明";
         if(selected==HepRule::DecorrelateExists)reason="EXISTS / NOT EXISTS 只依赖是否有同类型整数等值匹配；保留左侧重复行，右侧重复不放大结果，NULL 不构成匹配";
         if(selected==HepRule::RewriteInSubquery)reason="WHERE IN 只保留找到等值匹配的行；NOT IN 必须证明两个键都非空，才能使用普通反连接";
@@ -4139,6 +4288,7 @@ const char* hepRuleName(HepRule rule) {
   case HepRule::AggregateProjectPullUpConstants:return "HepAggregateProjectPullUpConstants";
   case HepRule::ValuesReduce:return "HepValuesReduce";
   case HepRule::JoinDeriveNotNull:return "HepJoinDeriveNotNull";
+  case HepRule::JoinPushTransitivePredicates:return "HepJoinPushTransitivePredicates";
   case HepRule::FilterNullability:return "HepFilterNullability";
   case HepRule::PruneEmpty:return "HepPruneEmpty";
   case HepRule::SimplifyOuterJoin:return "HepSimplifyOuterJoin";

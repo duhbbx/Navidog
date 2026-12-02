@@ -184,6 +184,59 @@ void materializedViewMatching() {
         "overlapping column names in the two sources changed predicate ownership");
 
 }
+void transitiveJoinPredicates() {
+  const auto integer = std::make_shared<const sc::SqlType>(
+      *sc::catalogTypeFromText(sc::Dialect::PostgreSQL, "integer"));
+  const auto table = [&](const char *name) {
+    sc::TableDefinition result;
+    result.database = "fixture";
+    result.schema = "public";
+    result.name = name;
+    result.columns = {{"key", sc::ValueType::Integer, integer}, {"payload", sc::ValueType::Integer, integer}};
+    result.rowSecurityDisabledKnown = result.noDescendantsKnown = true;
+    return result;
+  };
+  sc::MemoryCatalog catalog;
+  catalog.tables = {table("left_input"), table("right_input")};
+  const sc::NameResolutionContext names{"fixture", "public", sc::Dialect::PostgreSQL};
+  const auto plan = [&](const char *sql, bool enabled = true) {
+    auto parsed = sc::compile(names.dialect, sql, {}, &catalog, names);
+    check(parsed->ok(), parsed->diagnostics.empty() ? "invalid join fixture" : parsed->diagnostics.front().message);
+    opt::PlannerOptions options;
+    options.filterPushdown = enabled;
+    options.heuristic.rules = {opt::HepRule::JoinPushTransitivePredicates};
+    const auto optimized = opt::optimize(parsed->model, nullptr, options);
+    check(optimized.ok() && optimized.heuristicComplete, optimized.diagnostics.empty() ?
+          "no complete transitive predicate plan" : optimized.diagnostics.front().message);
+    return optimized;
+  };
+  const auto occurrences = [](const auto &plan) {
+    return std::count_if(plan.rules.begin(), plan.rules.end(), [](const auto &rule) {
+      return rule.rule == "HepJoinPushTransitivePredicates";
+    });
+  };
+  for (const auto *query : {
+        "SELECT a.payload,b.payload FROM left_input a JOIN right_input b ON a.key=b.key WHERE -3<a.key;",
+        "SELECT a.payload,b.payload FROM left_input a LEFT JOIN right_input b ON a.key=b.key WHERE a.key>=7;",
+        "SELECT a.payload,b.payload FROM left_input a RIGHT JOIN right_input b ON a.key=b.key AND b.key<=9;"}) {
+    const auto optimized = plan(query);
+    check(occurrences(optimized) > 0 && occurrences(optimized) <= 2, "missing or repeated partition of equijoin predicates");
+    const auto emitted = opt::generatePlanSql(optimized.logical, optimized.heuristicRoot);
+    check(emitted.ok() && sc::compile(names.dialect, emitted.sql, {}, &catalog, names)->ok(),
+          emitted.diagnostics.empty() ? "emitted transitive filter did not reparse" : emitted.diagnostics.front().message);
+  }
+  check(occurrences(plan("SELECT a.payload,b.payload FROM left_input a LEFT JOIN right_input b ON a.key=b.key WHERE b.key>=7;")) == 0,
+        "null-extended WHERE propagated to the preserved side of a left join");
+  check(occurrences(plan("SELECT a.payload,b.payload FROM left_input a FULL JOIN right_input b ON a.key=b.key WHERE a.key>=7;")) == 0,
+        "filter propagated through both preserved sides of a full join");
+  check(occurrences(plan("SELECT a.payload,b.payload FROM left_input a JOIN right_input b ON a.key=b.key WHERE abs(a.key)>=7;")) == 0,
+        "effectful or potentially throwing key computation was transposed");
+  check(occurrences(plan("SELECT a.payload,b.payload FROM left_input a JOIN right_input b ON a.key=b.key WHERE a.key>=7;", false)) == 0,
+        "disabled filter pushdown still inferred a join predicate");
+  catalog.tables.front().noDescendantsKnown = false;
+  check(occurrences(plan("SELECT a.payload,b.payload FROM left_input a JOIN right_input b ON a.key=b.key WHERE a.key>=7;")) == 0,
+        "unverified table inheritance was accepted");
+}
 int main() {
   try {
     materializedViewMatching();
@@ -718,6 +771,7 @@ int main() {
       malformed=parse("SELECT COUNT(*) FROM a GROUP BY GROUPING SETS(());");malformed.queries[0].groupingSets.resize(257);
       check(!opt::optimize(malformed).ok(),"grouping budget ignored");
     }
+    transitiveJoinPredicates();
     auto unsupported = opt::optimize(parse("CREATE TABLE t(id INTEGER);"));
     check(!unsupported.ok(), "DDL incorrectly given query cost");
     std::cout << "PASS optimizer: relational lowering, memo, rules, costs, "
