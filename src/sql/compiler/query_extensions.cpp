@@ -276,12 +276,20 @@ QueryId Parser::nestedQuery() {
 
 bool Parser::namedWindowsAllowed() const {
   return context_.dialect == Dialect::PostgreSQL || context_.dialect == Dialect::H2 ||
-         context_.dialect == Dialect::SQLite || dmlGrammar().mysql;
+         context_.dialect == Dialect::SQLite || dmlGrammar().mysql ||
+         featureStatus(context_.dialect, context_.options, SqlFeature::SqlServerNamedWindows) == FeatureStatus::Available;
+}
+void Parser::requireNamedWindows() const {
+  if (namedWindowsAllowed()) return;
+  if (context_.dialect == Dialect::SQLServer)
+    fail("named windows require SQL Server 2022 or later and database compatibility level 160 or higher",
+         DiagnosticCode::UnsupportedVersion);
+  fail("named windows are unavailable in this dialect profile", DiagnosticCode::UnsupportedSyntax);
 }
 std::string Parser::windowName(const NamePart &part) const {
   auto value = canonicalIdentifier(
       context_.dialect, context_.ast.identifier(part.identifier), part.quoted);
-  if (dmlGrammar().mysql || context_.dialect == Dialect::SQLite)
+  if (dmlGrammar().mysql || context_.dialect == Dialect::SQLite || context_.dialect == Dialect::SQLServer)
     for (auto &c : value)
       if (c >= 'A' && c <= 'Z')
         c += 32;
@@ -292,9 +300,11 @@ Parser::PendingWindow Parser::windowBody() {
   PendingWindow result;
   auto &spec = result.spec;
   auto &operands = result.keys;
-  if (namedWindowsAllowed() && nameToken() && !at("PARTITION") && !at("RANGE") && !at("GROUPS") &&
-      !at("ROWS") && !at("EXCLUDE"))
+  if ((namedWindowsAllowed() || context_.dialect == Dialect::SQLServer) &&
+      nameToken() && !at("PARTITION") && !at("RANGE") && !at("GROUPS") && !at("ROWS") && !at("EXCLUDE")) {
+    requireNamedWindows();
     result.parent = namePart();
+  }
   if (eat("PARTITION")) {
     expect("BY");
     do {
@@ -385,6 +395,29 @@ bool Parser::deferWindowError(DiagnosticCode code,SourceRange range,std::string 
 Parser::PendingWindow Parser::inheritWindow(PendingWindow child,
                                             const PendingWindow &parent) {
   const auto location=child.parent?child.parent->range:previous().range;
+  if (context_.dialect == Dialect::SQLServer) {
+    const char *conflict = child.spec.partitions && parent.spec.partitions ? "PARTITION BY" :
+        !child.spec.ordering.empty() && !parent.spec.ordering.empty() ? "ORDER BY" :
+        !child.spec.frameUnit.empty() && !parent.spec.frameUnit.empty() ? "frame" : nullptr;
+    if (conflict) {
+      context_.report(DiagnosticCode::InvalidQueryShape, location,
+                      std::string("a named window cannot redefine ") + conflict);
+      throw ParseFailure{};
+    }
+    const auto &partition = child.spec.partitions ? child : parent;
+    const auto &order = child.spec.ordering.empty() ? parent : child;
+    const auto &frame = child.spec.frameUnit.empty() ? parent : child;
+    PendingWindow out;
+    out.spec = frame.spec;
+    out.spec.partitions = partition.spec.partitions;
+    out.spec.ordering = order.spec.ordering;
+    out.keys.insert(out.keys.end(), partition.keys.begin(), partition.keys.begin() + out.spec.partitions);
+    const auto orderStart = order.keys.begin() + order.spec.partitions;
+    out.keys.insert(out.keys.end(), orderStart, orderStart + out.spec.ordering.size());
+    const auto frameStart = frame.keys.begin() + frame.spec.partitions + frame.spec.ordering.size();
+    out.keys.insert(out.keys.end(), frameStart, frame.keys.end());
+    return out;
+  }
   if (child.spec.partitions) {
     if(deferWindowError(DiagnosticCode::InvalidQueryShape,location,"a copied window cannot override PARTITION BY")) return parent;
     fail("a copied window cannot override PARTITION BY",
@@ -700,9 +733,7 @@ ExprId Parser::window(ExprId base) {
   if (copy)
     pending = windowBody();
   else {
-    if (!namedWindowsAllowed())
-      fail("named windows require a newer dialect/version baseline",
-           DiagnosticCode::UnsupportedSyntax);
+    requireNamedWindows();
     pending.parent = namePart();
     if(context_.dialect==Dialect::PostgreSQL)
       pending.source=WindowSource{windowName(*pending.parent),true,{},0};
@@ -730,11 +761,9 @@ ExprId Parser::window(ExprId base) {
   return id;
 }
 void Parser::windowClause(Statement &) {
-  if (!eat("WINDOW"))
-    return;
-  if (!namedWindowsAllowed())
-    fail("WINDOW clause is not enabled in this dialect/version baseline",
-         DiagnosticCode::UnsupportedSyntax);
+  if (!at("WINDOW")) return;
+  requireNamedWindows();
+  take();
   auto *scope = windowScopes_.back().get();
   do {
     if (scope->names.size() >= 1024)
@@ -743,7 +772,7 @@ void Parser::windowClause(Statement &) {
     const auto key = windowName(name);
     expect("AS");
     auto definition = windowBody();
-    if (definition.parent && !isMySqlDialect(context_.dialect) &&
+    if (definition.parent && !isMySqlDialect(context_.dialect) && context_.dialect != Dialect::SQLServer &&
         !scope->definitions.count(windowName(*definition.parent))) {
       if(!deferWindowError(DiagnosticCode::InvalidQueryShape,definition.parent->range,
                           "copied window must refer to an earlier WINDOW definition"))

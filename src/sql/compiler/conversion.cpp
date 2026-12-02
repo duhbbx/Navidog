@@ -1779,6 +1779,11 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         aliases(q.having, true);
     }
     preserveNullOrdering(q.orderBy, q.origin);
+    if (source == Dialect::SQLServer && !q.namedWindows.empty()) {
+      for (const auto &window : q.namedWindows)
+        change(Change::WindowDeclaration, window.origin, "WINDOW " + window.name, "resolved inline OVER specification");
+      q.namedWindows.clear();
+    }
     for (auto &window : q.namedWindows) {
       preserveNullOrdering(window.specification.ordering, window.origin);
       preserveExclusion(window.specification,window.origin);

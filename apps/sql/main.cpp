@@ -114,7 +114,7 @@ int main(int argc, char **argv) {
   bool mysqlIgnoreSpace = false;
   std::optional<std::pair<int, int>> mariaDbVersion;
   std::optional<MySqlVersion> mySqlVersion;
-  std::optional<int> sqlServerMajor, postgresMajor, oracleMajor, oracleReleaseUpdate;
+  std::optional<int> sqlServerMajor, sqlServerCompatibility, postgresMajor, oracleMajor, oracleReleaseUpdate;
   std::optional<int> sqliteVersionNumber;
   navidog::sql::optimizer::LocalRow bindings;
   navidog::sql::optimizer::LocalExchangeSpec exchange;
@@ -127,7 +127,7 @@ int main(int argc, char **argv) {
                  "[--ast|--model|--emit source-dialect|--convert "
                  "target-dialect|--optimize|--emit-plan|--evaluate [--bind number|true|false|null]...|--format] [--style file] "
                  "[--preset Readable|Compact|Expanded] [--dump-format-config] [--calcite-extensions] [--mysql-ignore-space] "
-                  "[--mariadb-version major.minor] [--mysql-version major.minor[.patch]] [--postgres-major major] [--oracle-version major.update] [--sqlserver-major major] [--sqlite-version major.minor[.patch]] [file|-]\n"
+                  "[--mariadb-version major.minor] [--mysql-version major.minor[.patch]] [--postgres-major major] [--oracle-version major.update] [--sqlserver-major major] [--sqlserver-compatibility level] [--sqlite-version major.minor[.patch]] [file|-]\n"
                  "       navidog-sql --dialect postgresql --evaluate --exchange-key column "
                  "[--exchange-key column]... [--exchange-partitions 4] [file|-]\n"
                  "       navidog-sql --dialect postgresql --rewrite-materialized-view declarations.sql "
@@ -186,16 +186,19 @@ int main(int argc, char **argv) {
       }
       oracleMajor = release->major;
       oracleReleaseUpdate = release->minor;
-    } else if ((arg == "--sqlserver-major" || arg == "--postgres-major") && i + 1 < argc) {
+    } else if ((arg == "--sqlserver-major" || arg == "--postgres-major" ||
+                arg == "--sqlserver-compatibility") && i + 1 < argc) {
       const std::string_view value = argv[++i];
       const auto end = value.data() + value.size();
       int version = 0;
       const auto parsed = std::from_chars(value.data(), end, version);
       if (parsed.ec != std::errc{} || parsed.ptr != end || version <= 0) {
-        std::cerr << arg << " requires a positive product version number\n";
+        std::cerr << arg << " requires a positive version or compatibility number\n";
         return 2;
       }
-      (arg == "--sqlserver-major" ? sqlServerMajor : postgresMajor) = version;
+      if (arg == "--sqlserver-major") sqlServerMajor = version;
+      else if (arg == "--sqlserver-compatibility") sqlServerCompatibility = version;
+      else postgresMajor = version;
     } else if (arg == "--mariadb-version" && i + 1 < argc) {
       const std::string_view version = argv[++i];
       const auto dot = version.find('.');
@@ -331,6 +334,7 @@ int main(int argc, char **argv) {
   options.mariaDbVersion = mariaDbVersion;
   options.mySqlVersion = mySqlVersion;
   options.sqlServerMajor = sqlServerMajor;
+  options.sqlServerCompatibilityLevel = sqlServerCompatibility;
   options.postgresMajor = postgresMajor;
   options.oracleMajor = oracleMajor;
   options.oracleReleaseUpdate = oracleReleaseUpdate;

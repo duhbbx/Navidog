@@ -330,6 +330,7 @@ protected:
   std::size_t expandedWindowOperands_ = 0;
   PendingWindow windowBody();
   bool namedWindowsAllowed() const;
+  void requireNamedWindows() const;
   std::string windowName(const NamePart &) const;
   bool deferWindowError(DiagnosticCode,SourceRange,std::string);
   PendingWindow inheritWindow(PendingWindow, const PendingWindow &);

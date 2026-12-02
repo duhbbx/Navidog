@@ -4181,6 +4181,71 @@ void namedWindowsAndSemanticRules() {
   MemoryCatalog catalog;TableDefinition table;table.name="t";table.columns={{"x",ValueType::Integer}};catalog.tables.push_back(table);
   CHECK(!compile(Dialect::PostgreSQL,"SELECT x FROM t WINDOW unused AS(ORDER BY absent)",{},&catalog)->ok());
 }
+void sqlServerNamedWindows() {
+  constexpr auto server = Dialect::SQLServer;
+  LanguageOptions current;
+  current.sqlServerMajor = 16;
+  current.sqlServerCompatibilityLevel = 160;
+  auto older = current;
+  older.sqlServerCompatibilityLevel = 150;
+  const auto sql = "SELECT SUM(v) OVER child AS total FROM t "
+      "WINDOW child AS (base PARTITION BY bucket), base AS (ORDER BY id ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) "
+      "ORDER BY id";
+  const auto parsed = compile(server, sql, current);
+  success(*parsed);
+  const auto &q = parsed->model.front();
+  const auto &window = projection(*parsed);
+  CHECK(q.namedWindows.size() == 2);
+  CHECK(window.window && window.window->partitions == 1 && window.window->ordering.size() == 1 &&
+        window.window->frameUnit == "ROWS" && window.window->start == WindowBound::Preceding &&
+        window.window->end == WindowBound::CurrentRow && window.operands.size() == 4);
+  CHECK(q.expressions.at(window.operands[1]).name.front() == "bucket");
+  CHECK(q.expressions.at(window.operands[2]).name.front() == "id");
+  CHECK(q.expressions.at(window.operands[3]).value == "2");
+  CHECK(has(*compile(server, sql, older), DiagnosticCode::UnsupportedVersion));
+  auto previousServer = current;
+  previousServer.sqlServerMajor = 15;
+  CHECK(has(*compile(server, sql, previousServer), DiagnosticCode::UnsupportedVersion));
+  CHECK(has(*compile(server, "SELECT 1 WINDOW w AS ()", older), DiagnosticCode::UnsupportedVersion));
+  const auto generated = generateSql(parsed->model, server);
+  CHECK(generated.ok() && generated.sql.find("WINDOW") == std::string::npos);
+  const auto inlined = compile(server, generated.sql, older);
+  success(*inlined);
+  CHECK(projection(*inlined).window->partitions == 1);
+  FormatOptions formatting;
+  formatting.language = current;
+  const auto formatted = formatSql(server, sql, {}, formatting);
+  CHECK(formatted.ok() && formatted.syntaxSupported && formatted.sql.find("WINDOW") != std::string::npos);
+  success(*compile(server, formatted.sql, current));
+  ConversionOptions conversion;
+  conversion.language = current;
+  conversion.targetLanguage = previousServer;
+  const auto converted = convertSql(server, server, sql, conversion);
+  CHECK(converted.ok() && converted.sql.find("WINDOW") == std::string::npos);
+  CHECK(std::count_if(converted.changes.begin(), converted.changes.end(), [](const auto &change) {
+          return change.kind == ConversionChangeKind::WindowDeclaration;
+        }) == 2);
+  success(*compile(server, converted.sql, previousServer));
+  for (const auto *valid : {
+         "SELECT SUM(v) OVER (Base) FROM t WINDOW base AS (ORDER BY id ROWS UNBOUNDED PRECEDING)",
+         "SELECT SUM(v) OVER (base ORDER BY id) FROM t WINDOW base AS (PARTITION BY bucket)",
+         "SELECT id FROM t WINDOW win AS (ORDER BY id) ORDER BY SUM(v) OVER win",
+         "SELECT FIRST_VALUE(v) IGNORE NULLS OVER [Working] FROM t WINDOW [working] AS (ORDER BY id)"}) {
+    success(*compile(server, valid, current));
+  }
+  for (const auto *invalid : {
+         "SELECT SUM(v) OVER a FROM t WINDOW a AS (b), b AS (a)",
+         "SELECT SUM(v) OVER a FROM t WINDOW a AS (b)",
+         "SELECT SUM(v) OVER a FROM t WINDOW a AS (), A AS ()",
+         "SELECT SUM(v) OVER (a PARTITION BY x) FROM t WINDOW a AS (PARTITION BY y)",
+         "SELECT SUM(v) OVER (a ORDER BY x) FROM t WINDOW a AS (ORDER BY y)",
+         "SELECT SUM(v) OVER (a ROWS 1 PRECEDING) FROM t WINDOW a AS (ORDER BY y ROWS CURRENT ROW)",
+         "SELECT SUM(v) OVER a FROM t WINDOW a AS (ROWS CURRENT ROW)",
+         "SELECT (SELECT SUM(v) OVER a FROM inner_t) FROM t WINDOW a AS (ORDER BY id)"}) {
+    CHECK(has(*compile(server, invalid, current), DiagnosticCode::InvalidQueryShape) ||
+          !compile(server, invalid, current)->syntaxValid);
+  }
+}
 void windowsAndDialectDiagnostics() {
   for(auto d:{Dialect::MySQL,Dialect::PostgreSQL,Dialect::Oracle,Dialect::SQLServer,Dialect::SQLite,Dialect::MariaDB,Dialect::OceanBase}){
     for(auto source:{"SELECT ROW_NUMBER() OVER(PARTITION BY user_id ORDER BY created_at DESC) AS rn FROM orders",
@@ -5761,6 +5826,7 @@ int main() {
       {"grouped column semantics",groupedColumnSemantics},
       {"PostgreSQL source structure",postgresqlSourceStructure},
       {"named windows and semantic rules",namedWindowsAndSemanticRules},
+      {"SQL Server 2022 named windows resolve components and inline for older targets", sqlServerNamedWindows},
       {"windows and dialect diagnostics",windowsAndDialectDiagnostics},
       {"cross-dialect clause semantics", crossDialectClauseSemantics},
       {"window exclusions and typed frames",windowExclusionsAndTypedFrames},

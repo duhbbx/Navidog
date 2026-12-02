@@ -3,7 +3,7 @@
 namespace navidog::sql::compiler {
 namespace {
 
-enum class MinimumVersion { Any, MySql8, MySql8_0_19, Postgres12, Postgres14, Postgres19, Oracle19_28, SqlServer2022, SqlServer2025 };
+enum class MinimumVersion { Any, MySql8, MySql8_0_19, Postgres12, Postgres14, Postgres19, Oracle19_28, SqlServer2022, SqlServerCompatibility160, SqlServer2025 };
 
 std::optional<MinimumVersion> featureVersion(DialectProfile profile, SqlFeature feature) {
   using Version = MinimumVersion;
@@ -53,6 +53,10 @@ std::optional<MinimumVersion> featureVersion(DialectProfile profile, SqlFeature 
     if (profile.dialect == Dialect::Oracle && profile.extension == SqlExtension::None)
       return Version::Oracle19_28;
     break;
+  case SqlFeature::SqlServerNamedWindows:
+    if (profile.dialect == Dialect::SQLServer && profile.extension == SqlExtension::None)
+      return Version::SqlServerCompatibility160;
+    break;
   case SqlFeature::SqlServerJsonConstructor:
     if (profile.dialect == Dialect::SQLServer) return Version::SqlServer2022;
     break;
@@ -75,6 +79,9 @@ bool meetsMinimumVersion(const LanguageOptions &options, MinimumVersion version)
   case MinimumVersion::Oracle19_28:
     return options.oracleMajor == 19 ? options.oracleReleaseUpdate.value_or(0) >= 28 : options.oracleAtLeast(23);
   case MinimumVersion::SqlServer2022: return options.sqlServerAtLeast(16);
+  case MinimumVersion::SqlServerCompatibility160:
+    return options.sqlServerAtLeast(16) &&
+           (!options.sqlServerCompatibilityLevel || *options.sqlServerCompatibilityLevel >= 160);
   case MinimumVersion::SqlServer2025: return options.sqlServerAtLeast(17);
   }
   return false;

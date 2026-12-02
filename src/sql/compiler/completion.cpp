@@ -1041,9 +1041,16 @@ class Completer {
     }
     return result;
   }
+  bool sqlServerNamedWindowCompletion() const {
+    return featureStatus(dialect, options.language, SqlFeature::SqlServerNamedWindows) == FeatureStatus::Available;
+  }
+  bool namedWindowCompletion() const {
+    return dialect == Dialect::PostgreSQL || dialect == Dialect::SQLite || dialect == Dialect::H2 ||
+           mysql(dialect) || sqlServerNamedWindowCompletion();
+  }
   bool namedWindowDefinition(std::size_t opening) {
-    if ((dialect!=Dialect::PostgreSQL && dialect!=Dialect::SQLite && !mysql(dialect)) ||
-        opening<3 || !wordAt(before,opening-1,"AS") || !ident(before[opening-2])) return false;
+    if (!namedWindowCompletion() || opening<3 ||
+        !wordAt(before,opening-1,"AS") || !ident(before[opening-2])) return false;
     auto name=opening-2;
     while (name && !wordAt(before,name-1,"WINDOW")) {
       stop();
@@ -1063,11 +1070,22 @@ class Completer {
     }
     return {};
   }
-  WindowReference windowReferenceAtCursor() const {
+  WindowReference windowReferenceAtCursor() {
     if (parameterPrefix || !qualifier.empty() || before.size()<2) return WindowReference::None;
-    const auto end=before.size();
-    if (wordAt(before,end-1,"OVER") && isSymbol(before[end-2],")")) return WindowReference::Direct;
-    if (windowOpening && *windowOpening+1==end && *windowOpening && wordAt(before,*windowOpening-1,"OVER"))
+    const auto end = before.size();
+    if (wordAt(before, end - 1, "OVER")) {
+      auto callEnd = end - 2;
+      if (callEnd >= 2 && wordAt(before, callEnd, "NULLS") &&
+          (wordAt(before, callEnd - 1, "IGNORE") || wordAt(before, callEnd - 1, "RESPECT")))
+        callEnd -= 2;
+      if (callEnd >= 2 && (wordAt(before, callEnd, "FIRST") || wordAt(before, callEnd, "LAST")) &&
+          wordAt(before, callEnd - 1, "FROM"))
+        callEnd -= 2;
+      if (isSymbol(before[callEnd], ")")) return WindowReference::Direct;
+    }
+    if (windowOpening && *windowOpening + 1 == end && *windowOpening &&
+        (wordAt(before, *windowOpening - 1, "OVER") ||
+         (sqlServerNamedWindowCompletion() && namedWindowDefinition(*windowOpening))))
       return WindowReference::Copy;
     return WindowReference::None;
   }
@@ -1748,7 +1766,8 @@ class Completer {
   bool windowReferenceGrammar() {
     if (windowReference==WindowReference::None) return false;
     const bool copied=windowReference==WindowReference::Copy;
-    bool partitions=false,ordering=false;
+    const bool sqlServer = sqlServerNamedWindowCompletion();
+    bool partitions=false,ordering=false,frame=false;
     if (copied) {
       auto i=std::lower_bound(tokens.begin(),tokens.end(),result.replacement.end,
           [](const Token &token,std::size_t at) { return token.range.begin<at; });
@@ -1766,15 +1785,19 @@ class Completer {
           if (word=="FROM" || word=="WHERE" || word=="WINDOW") break;
           partitions|=word=="PARTITION";
           ordering|=word=="ORDER";
+          frame|=word=="ROWS" || word=="RANGE" || word=="GROUPS";
         }
       }
     }
-    const bool named=dialect==Dialect::PostgreSQL || dialect==Dialect::SQLite || mysql(dialect);
-    if (named && cursorQuery && !partitions)
+    const bool declaration = copied && sqlServer && windowOpening && namedWindowDefinition(*windowOpening);
+    if (namedWindowCompletion() && cursorQuery && (sqlServer || !partitions))
       for (const auto &window:cursorQuery->namedWindows) {
         stop();
-        if (copied && (!window.specification.frameUnit.empty() ||
-                       (ordering && !window.specification.ordering.empty()))) continue;
+        if (declaration && fold(window.name) == fold(canonical(before[*windowOpening - 2]))) continue;
+        if (copied && ((!sqlServer && !window.specification.frameUnit.empty()) ||
+            (frame && !window.specification.frameUnit.empty()) ||
+            (partitions && window.specification.partitions) ||
+            (ordering && !window.specification.ordering.empty()))) continue;
         add(window.name,spelling(window.name,quotedPrefix),"named window in this SELECT",CompletionKind::Alias,155);
       }
     if (copied) {
@@ -5531,6 +5554,10 @@ class Completer {
         (clause == "FROM" || clause == "FETCH" || clause == "OFFSET" ||
          (clause == "WHERE" && finishedPredicate) || (clause == "ORDER" && word(head + 1) == "BY")))
       choices.insert(choices.end(), {"FOR JSON PATH", "FOR XML PATH", "FOR BROWSE"});
+    if (sqlServerNamedWindowCompletion() && !joinModifier &&
+        (from || ((clause == "WHERE" || clause == "HAVING") && finishedPredicate) ||
+         (clause == "GROUP" && word(head + 1) == "BY")))
+      choices.push_back("WINDOW");
     if (hasFeatureGrammar({dialect, extension}, SqlFeature::Qualify) && !joinModifier &&
         (from || clause == "USING" || clause == "WHERE" || clause == "HAVING" ||
          clause == "WINDOW" || (clause == "ON" && finishedPredicate) ||

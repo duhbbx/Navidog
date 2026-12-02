@@ -193,8 +193,9 @@ class Semantics {
     if (e.windowValuePosition && (kind != RoutineKind::Window || name != "NTH_VALUE"))
       c.report(DiagnosticCode::InvalidQueryShape, e.windowValuePosition->origin,
                "FROM FIRST/LAST is specific to NTH_VALUE");
-    if (e.windowNullTreatment && c.dialect == Dialect::SQLServer && spec.ordering.empty())
-      report(e, "SQL Server window calls with explicit NULL treatment require ORDER BY");
+    if (e.kind == ExprKind::Window && c.dialect == Dialect::SQLServer && spec.ordering.empty() &&
+        (e.windowNullTreatment || !spec.frameUnit.empty()))
+      report(e, "SQL Server window frames and explicit NULL treatment require ORDER BY");
     if (e.windowNullTreatment && c.dialect == Dialect::Oracle && (name == "LAG" || name == "LEAD") &&
         call.operands.size() >= 2) {
       const auto &offset = expr(q, call.operands[1]);

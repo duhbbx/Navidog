@@ -159,6 +159,33 @@ int main() {
                   "IGNORE NULLS", CompletionKind::Keyword), "SQL Server 2019 inherited IGNORE NULLS");
     }
     {
+      const auto suggest = [](std::string sql, int level = 160) {
+        lastCompletionInput = sql;
+        const auto cursor = sql.find('|');
+        sql.erase(cursor, 1);
+        CompletionOptions options;
+        options.language.sqlServerMajor = 16;
+        options.language.sqlServerCompatibilityLevel = level;
+        return completeSql(Dialect::SQLServer, sql, cursor, nullptr, {}, options);
+      };
+      expect(suggest("SELECT SUM(v) OVER ba| FROM t WINDOW base AS (PARTITION BY bucket)"),
+             "base", CompletionKind::Alias);
+      expect(suggest("SELECT FIRST_VALUE(v) IGNORE NULLS OVER ba| FROM t WINDOW base AS (ORDER BY id)"),
+             "base", CompletionKind::Alias);
+      expect(suggest("SELECT SUM(v) OVER (ba| PARTITION BY bucket) FROM t "
+                     "WINDOW base AS (ORDER BY id ROWS CURRENT ROW)"), "base", CompletionKind::Alias);
+      check(!find(suggest("SELECT SUM(v) OVER (ba| PARTITION BY bucket) FROM t "
+                          "WINDOW base AS (PARTITION BY other_key)"), "base", CompletionKind::Alias),
+            "SQL Server suggested redefining an inherited PARTITION BY");
+      expect(suggest("SELECT SUM(v) OVER child FROM t WINDOW child AS (ba|), base AS (ORDER BY id)"),
+             "base", CompletionKind::Alias);
+      check(!find(suggest("SELECT SUM(v) OVER child FROM t WINDOW child AS (ch|), base AS (ORDER BY id)"),
+                  "child", CompletionKind::Alias), "SQL Server suggested a self-reference");
+      check(!find(suggest("SELECT SUM(v) OVER ba| FROM t WINDOW base AS (PARTITION BY bucket)", 150),
+                  "base", CompletionKind::Alias), "compatibility level 150 inherited named windows");
+      expect(suggest("SELECT SUM(v) OVER (PARTITION BY bucket) FROM t WI|"), "WINDOW", CompletionKind::Keyword);
+    }
+    {
       constexpr auto oracle = Dialect::Oracle;
       const auto suggest = [&](std::string sql, int update = 28,
                                SqlExtension extension = SqlExtension::None) {
