@@ -6,6 +6,7 @@ claim that an upstream implementation has been copied/fully ported.
 import argparse
 import hashlib
 import json
+import re
 import tarfile
 from collections import Counter
 from pathlib import Path
@@ -129,7 +130,7 @@ ANALOGUES = {
     'FilterTableScanRule': ('src/sql/optimizer/interpreter.cpp', 'The native federation provider accepts exact PostgreSQL signed smallint/integer/bigint comparisons, numeric comparisons, scalar NULL tests, and bounded integer membership. MySQL and MariaDB sources also accept verified signed integer comparisons, NULL tests and lookup keys. Supported conjunctions can intersect same-column key sets, and same-column disjunctions can union bounded point sets. The sources bind parameters and the interpreter rechecks every predicate. General Rex pushdown and other adapter requirements remain outside this counterpart.'),
     'FilterJoinRule': ('src/sql/optimizer/hep.cpp', 'Inner-join WHERE pushdown and bounded single-side ON pushdown in memo.cpp, plus outer-join simplification on proved integer keys and direct NULL tests. Other cases remain barriers.'),
     'AggregateRemoveDuplicateKeysRule': ('src/sql/optimizer/hep.cpp', 'PostgreSQL ordinary single-table integer GROUP BY with a verified complete non-null primary key. Only dependent grouping keys unused by projection, HAVING and sorting may be dropped. No ANY_VALUE reconstruction, general functional-dependency inference or grouping-set rewrite.'),
-    'AggregateRemoveRule': ('src/sql/optimizer/hep.cpp', 'Propagated non-null uniqueness proves singleton PostgreSQL groups over a verified scan or direct filter. Supports direct projections, COUNT(*), COUNT(column), signed integer MIN/MAX and integer SUM with typed cast. Filtered/distinct aggregates, HAVING and general singleton aggregate splitters are excluded.'),
+    'AggregateRemoveRule': ('src/sql/optimizer/hep.cpp', 'Propagated non-null uniqueness proves singleton PostgreSQL groups over a verified scan or direct filter. Supports direct projections, COUNT, signed integer and bounded numeric MIN/MAX/SUM, preserving the native result type. Filtered/distinct aggregates, HAVING and general singleton aggregate splitters are excluded.'),
     'JoinPushTransitivePredicatesRule': ('src/sql/optimizer/hep.cpp', 'Infer exact literal equality and range filters from bound signed integer equalities in verified PostgreSQL inner join graphs of up to six inputs. Binary left and right joins infer toward the null-extended input only. The federated interpreter also infers source restrictions on matching int32 keys. Non-total predicates, mixed outer join graphs and unverified types remain boundaries.'),
     'JoinDeriveIsNotNullFilterRule': ('src/sql/optimizer/hep.cpp', 'Derives source IS NOT NULL filters for exact bound integer equijoins over two verified PostgreSQL scans. Inner joins filter both inputs; left/right joins filter only the null-extended input. Federated PostgreSQL also applies this for exact int32 keys. Other predicates and full joins remain barriers.'),
     'JoinCommuteRule': ('src/sql/optimizer/memo.cpp', 'Inner join only, with stable output identity.'),
@@ -163,11 +164,15 @@ def inventory(archive):
                        '/src/main/java/' in m.name and m.name.endswith('.java'))
     modules = Counter(path.split('/')[1] for path in paths)
     rules = [p.split('/', 1)[1] for p in paths if '/rel/rules/' in p and p.endswith('Rule.java')]
+    cmake = (Path(__file__).resolve().parents[1] / 'CMakeLists.txt').read_text(encoding='utf-8')
+    native_version = re.search(r'^project\(Navidog VERSION (\d+\.\d+\.\d+)\b', cmake, re.MULTILINE)
+    if not native_version:
+        raise SystemExit('Navidog project version was not found in CMakeLists.txt.')
     return {
         'baseline': {'version': VERSION, 'commit': COMMIT, 'sha512': digest,
                      'source': f'https://downloads.apache.org/calcite/apache-calcite-{VERSION}/apache-calcite-{VERSION}-src.tar.gz'},
         'method': 'Main Java source counts, not LOC/coverage. Rule files may contain multiple rules or abstract classes.',
-        'nativeVersion': '0.53.0+development',
+        'nativeVersion': native_version[1],
         'fullParity': False,
         'statusMeaning': {'partial-analogue': 'Native subset with different API, bounds and proof conditions; upstream is not fully ported.',
                           'not-ported': 'No claimed native implementation of this upstream rule.'},

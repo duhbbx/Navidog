@@ -6557,8 +6557,11 @@ private slots:
         if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
         return result;
       };
-      run("CREATE TABLE public.singleton_group_owned(p INT,q INT,v BIGINT,n SMALLINT,PRIMARY KEY(p,q))");
-      run("INSERT INTO public.singleton_group_owned VALUES (1,1,NULL,NULL),(1,2,9223372036854775807,9),(2,1,-3,5)");
+      run("CREATE TABLE public.singleton_group_owned(p INT,q INT,v BIGINT,n SMALLINT,"
+          "amount NUMERIC(38,7), unrestricted NUMERIC,PRIMARY KEY(p,q))");
+      run("INSERT INTO public.singleton_group_owned(p,q,v,n,amount) VALUES "
+          "(1,1,NULL,NULL,NULL),(1,2,9223372036854775807,9,9999999999999999999999999999999.9999999),"
+          "(2,1,-3,5,'NaN'),(2,2,-4,8,-0.0000010)");
       const MetadataCatalog catalog(std::make_shared<const MetadataSnapshot>(collectMetadata(*db,profile_,"public",token)));
       const NameResolutionContext context{profile_.database.toStdString(),"public",Dialect::PostgreSQL};
       const auto check=[&](const QString &sql, bool allow) {
@@ -6598,10 +6601,16 @@ private slots:
                            "SUM(n) AS sum_n,SUM(v) AS sum_v FROM public.singleton_group_owned ";
       check(select+"GROUP BY p,q ORDER BY 1,2",true);
       check(select+"WHERE p=99 GROUP BY p,q ORDER BY 1,2",true);
+      const QString numeric = "SELECT p,q,MIN(amount) AS low,MAX(amount) AS high,SUM(amount) AS total "
+                              "FROM public.singleton_group_owned ";
+      check(numeric+"GROUP BY p,q ORDER BY 1,2",true);
+      check(numeric+"WHERE p=99 GROUP BY p,q ORDER BY 1,2",true);
       check("SELECT p,q FROM public.singleton_group_owned GROUP BY p,q ORDER BY p,q",true);
       check("SELECT p,COUNT(*) FROM public.singleton_group_owned GROUP BY p",false);
       check("SELECT p,COUNT(DISTINCT n) FROM public.singleton_group_owned GROUP BY p,q",false);
       check("SELECT p,AVG(n) FROM public.singleton_group_owned GROUP BY p,q",false);
+      check("SELECT p,AVG(amount) FROM public.singleton_group_owned GROUP BY p,q",false);
+      check("SELECT p,MIN(unrestricted) FROM public.singleton_group_owned GROUP BY p,q",false);
       check("SELECT p,COUNT(*) FROM public.singleton_group_owned GROUP BY p,q HAVING COUNT(*)=1",false);
       check("SELECT p,COUNT(*) FROM public.singleton_group_owned GROUP BY p,q ORDER BY COUNT(*)",false);
       run("DROP TABLE public.singleton_group_owned");

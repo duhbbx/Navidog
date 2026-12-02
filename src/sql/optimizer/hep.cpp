@@ -213,7 +213,7 @@ class HepPlanner {
     const auto &facts = properties(input);
     if (!coversNonNullUniqueKey(facts, groups)) return id;
 
-    enum class Rewrite { Keep, IntegerValue, CountOne, CountNullable, SumBigInt, SumNumeric };
+    enum class Rewrite { Keep, IntegerValue, CountOne, CountNullable, CastBigInt, CastNumeric };
     std::vector<Rewrite> actions;
     c.charge(project.keys.size() * sizeof(Rewrite));
     for (auto ref : project.keys) {
@@ -232,6 +232,9 @@ class HepPlanner {
       const ExpressionRef argument{q.id, entry.operands.front()};
       const auto &arg = modelExpression(plan, argument);
       const auto col = boundScalarColumn(plan, argument);
+      const auto &inputType = plan.program.types.get(arg.sqlType);
+      const auto &resultType = plan.program.types.get(entry.sqlType);
+      const bool extremum = builtin->name == "MIN" || builtin->name == "MAX";
       if (builtin->name == "COUNT" && bits(ref) == 64) {
         if (arg.kind == ExprKind::Star && arg.name.empty()) actions.push_back(Rewrite::CountOne);
         else if (col) {
@@ -239,14 +242,20 @@ class HepPlanner {
                                               [&](const auto &known) { return same(*col, known); });
           actions.push_back(notNull ? Rewrite::CountOne : Rewrite::CountNullable);
         } else return id;
-      } else if (col && bits(argument) && (builtin->name == "MIN" || builtin->name == "MAX") &&
-                 sameIntegerType(plan, ref, argument)) {
+      } else if (col && extremum && bits(argument) && sameIntegerType(plan, ref, argument)) {
         actions.push_back(Rewrite::IntegerValue);
+      } else if (col && (extremum || builtin->name == "SUM") && boundedPostgresNumeric(inputType) &&
+                 q.tables[arg.binding->table].definition->columns[arg.binding->column].postgresGenerated !=
+                     PostgresGeneratedStorage::Virtual &&
+                 resultType == resolveAggregateType(Dialect::PostgreSQL, builtin->name, inputType).type) {
+        // Aggregates return unmodified NUMERIC. A bare column would expose
+        // its declared precision and scale as part of the output schema.
+        actions.push_back(Rewrite::CastNumeric);
       } else if (col && bits(argument) && builtin->name == "SUM") {
-        const auto &result = plan.program.types.get(entry.sqlType);
-        if (bits(argument) != 64 && bits(ref) == 64) actions.push_back(Rewrite::SumBigInt);
-        else if (bits(argument) == 64 && result.family == TypeFamily::Decimal && !result.arrayDimensions &&
-                 result.opaqueName.empty() && !result.precision && !result.scale) actions.push_back(Rewrite::SumNumeric);
+        if (bits(argument) != 64 && bits(ref) == 64) actions.push_back(Rewrite::CastBigInt);
+        else if (bits(argument) == 64 && resultType.family == TypeFamily::Decimal && !resultType.arrayDimensions &&
+                 resultType.opaqueName.empty() && !resultType.precision && !resultType.scale)
+          actions.push_back(Rewrite::CastNumeric);
         else return id;
       } else return id;
     }
@@ -297,7 +306,7 @@ class HepPlanner {
         }
         c.charge(sizeof(BasicTypeSpec<std::vector<std::string>>) + sizeof(std::string) + 8);
         auto target = std::make_shared<BasicTypeSpec<std::vector<std::string>>>();
-        target->name = {action == Rewrite::SumNumeric ? "numeric" : "bigint"};
+        target->name = {action == Rewrite::CastNumeric ? "numeric" : "bigint"};
         replacement.kind = ExprKind::Cast;
         replacement.castType = std::move(target);
         replacement.operands = {operand};
