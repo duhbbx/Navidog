@@ -321,6 +321,24 @@ void branchUnionExtrema() {
     check(emitted.ok(), emitted.diagnostics.empty() ? "separate integer extrema did not emit" : emitted.diagnostics.front().message);
     check(sc::compile(pg, emitted.sql, {}, &catalog, names)->ok(), "independent extrema output did not reparse");
   }
+  const auto unionBody = arm(1) + " UNION ALL " + arm(2) + " UNION ALL " + arm(3);
+  for (const auto *grouping : {"", " GROUP BY g ORDER BY g NULLS FIRST"}) {
+    const std::string groupKey = *grouping ? "g, " : "";
+    const auto counts = optimize("SELECT " + groupKey + "COUNT(*) AS rows, COUNT(a) AS present, "
+                                 "COUNT(a) AS repeated, MIN(a) AS low FROM (" + unionBody + ") u" + grouping);
+    check(fired(counts), "COUNT and MIN did not share the bounded UNION ALL rewrite");
+    const auto emitted = opt::generatePlanSql(counts.logical, counts.heuristicRoot);
+    check(emitted.ok(), emitted.diagnostics.empty() ? "COUNT rollup could not emit SQL" : emitted.diagnostics.front().message);
+    check(emitted.sql.find("pg_catalog.sum(") != std::string::npos && emitted.sql.find("AS BIGINT") != std::string::npos &&
+          sc::compile(pg, emitted.sql, {}, &catalog, names)->ok(),
+          "recombined COUNT needs a checked bigint result and valid SQL");
+  }
+  for (const auto *argument : {"DISTINCT a", "a + 1"}) {
+    check(!fired(optimize("SELECT COUNT(" + std::string(argument) + ") FROM (" + unionBody + ") u")),
+          "aggregate preaggregation accepted an unverified COUNT argument");
+  }
+  check(!fired(optimize("SELECT COUNT(*) FILTER (WHERE a > 0) FROM (" + unionBody + ") u")),
+        "aggregate preaggregation crossed an aggregate filter");
   check(!fired(optimize("SELECT MIN(a) AS lo FROM (" + arm(1) + " UNION ALL " + arm(2) +
                         ") u ORDER BY MAX(b)")),
         "UNION column pruning removed an unprojected sort aggregate");
