@@ -11,6 +11,9 @@
 #include <QMainWindow>
 #include <QSplitter>
 #include <QTabWidget>
+#include <QThread>
+#include <QEventLoop>
+#include <memory>
 
 namespace {
 constexpr auto sessionKey = "workspace-session";
@@ -50,54 +53,80 @@ QString WorkspaceSessionStore::sqlDraftPath(const QString &id) const {
 void WorkspaceSessionStore::save(const QMainWindow &window, const QTabWidget &tabs,
                                   bool sidebarVisible) const {
     QJsonArray saved;
-    QStringList created;
+    QHash<QString, QString> newDrafts;
     QSet<QString> retained;
-    const auto previous = load();
     int active = 0;
-    try {
-        for (int i = 0; i < tabs.count(); ++i) {
-            auto *pane = dynamic_cast<const WorkspacePane *>(tabs.widget(i));
-            if (!pane)
-                continue;
-            auto state = pane->sessionState();
-            if (auto *query = dynamic_cast<const QueryPane *>(pane);
-                query && query->needsExternalDraft()) {
-                const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-                const auto path = sqlDraftPath(id);
-                if (!QDir().mkpath(QFileInfo(path).absolutePath()))
-                    throw std::runtime_error("无法创建 SQL 草稿目录");
-                navidog::writeScriptDocument({}, path, query->editor->toPlainText(),
-                                              false, navidog::editableScriptBytes * 2);
-                created.append(path);
-                state["draft"] = id;
-            }
-            const auto draft = state["draft"].toString();
-            if (!draft.isEmpty())
-                retained.insert(draft);
-            state["title"] = tabs.tabText(i);
-            if (i == tabs.currentIndex())
-                active = saved.size();
-            saved.append(state);
+    for (int i = 0; i < tabs.count(); ++i) {
+        const auto *pane = dynamic_cast<const WorkspacePane *>(tabs.widget(i));
+        if (!pane)
+            continue;
+        auto state = pane->sessionState();
+        const auto savedDraft = state["draft"].toString();
+        if (auto *query = dynamic_cast<const QueryPane *>(pane);
+            query && query->needsExternalDraft() &&
+            (savedDraft.isEmpty() || !QFileInfo(sqlDraftPath(savedDraft)).isFile())) {
+            const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+            newDrafts.insert(sqlDraftPath(id), query->editor->toPlainText());
+            state["draft"] = id;
         }
-        QJsonObject document{
-            {"version", 4},
-            {"queries", saved},
-            {"active", active},
-            {"windowGeometry", QString::fromLatin1(window.saveGeometry().toBase64())},
-            {"sidebarVisible", sidebarVisible}};
-        if (auto *splitter = window.findChild<QSplitter *>("workspaceSplitter"))
-            document["workspaceSplitter"] = QString::fromLatin1(splitter->saveState().toBase64());
-        navidog::LocalStore store(path_);
-        store.putDocument(sessionKey, QJsonDocument(document).toJson());
-    } catch (...) {
-        for (const auto &path : created)
-            QFile::remove(path);
-        throw;
+        const auto draft = state["draft"].toString();
+        if (!draft.isEmpty())
+            retained.insert(draft);
+        state["title"] = tabs.tabText(i);
+        if (i == tabs.currentIndex())
+            active = saved.size();
+        saved.append(state);
     }
-    if (previous && previous->tabs)
-        for (const auto &tab : *previous->tabs) {
-            const auto id = tab.toObject()["draft"].toString();
-            if (!id.isEmpty() && !retained.contains(id))
-                QFile::remove(sqlDraftPath(id));
+    QJsonObject document{
+        {"version", 4},
+        {"queries", saved},
+        {"active", active},
+        {"windowGeometry", QString::fromLatin1(window.saveGeometry().toBase64())},
+        {"sidebarVisible", sidebarVisible}};
+    if (auto *splitter = window.findChild<QSplitter *>("workspaceSplitter"))
+        document["workspaceSplitter"] = QString::fromLatin1(splitter->saveState().toBase64());
+
+    runWorkspaceDiskWrite([&, document = std::move(document)] {
+        QStringList created;
+        try {
+            const auto previous = load();
+            for (auto draft = newDrafts.cbegin(); draft != newDrafts.cend(); ++draft) {
+                if (!QDir().mkpath(QFileInfo(draft.key()).absolutePath()))
+                    throw std::runtime_error("无法创建 SQL 草稿目录");
+                navidog::writeScriptDocument({}, draft.key(), draft.value(), false,
+                                             navidog::editableScriptBytes * 2);
+                created.append(draft.key());
+            }
+            navidog::LocalStore store(path_);
+            store.putDocument(sessionKey, QJsonDocument(document).toJson(QJsonDocument::Compact));
+            if (previous && previous->tabs)
+                for (const auto &tab : *previous->tabs) {
+                    const auto id = tab.toObject()["draft"].toString();
+                    if (!id.isEmpty() && !retained.contains(id))
+                        QFile::remove(sqlDraftPath(id));
+                }
+        } catch (...) {
+            for (const auto &path : created)
+                QFile::remove(path);
+            throw;
         }
+    });
+}
+
+void runWorkspaceDiskWrite(const std::function<void()> &write) {
+    std::exception_ptr failure;
+    std::unique_ptr<QThread> writer(QThread::create([&] {
+        try {
+            write();
+        } catch (...) {
+            failure = std::current_exception();
+        }
+    }));
+    QEventLoop saving;
+    QObject::connect(writer.get(), &QThread::finished, &saving, &QEventLoop::quit);
+    writer->start();
+    saving.exec(QEventLoop::ExcludeUserInputEvents);
+    writer->wait();
+    if (failure)
+        std::rethrow_exception(failure);
 }

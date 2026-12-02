@@ -1019,6 +1019,10 @@ private slots:
     void slowBackgroundMetadataDoesNotQueueCatalogNavigation(){
         using namespace navidog;QTemporaryDir owned;auto lockedProfile=profile_;lockedProfile.id="owned-locked-metadata";lockedProfile.database=owned.filePath("locked.sqlite");{QFile file(lockedProfile.database);QVERIFY(file.open(QIODevice::WriteOnly));}auto lock=connectDatabase(lockedProfile);auto token=cancellation();QVERIFY(lock->execute("CREATE TABLE owned_lock(id INTEGER)",{},token).error.isEmpty());QVERIFY(lock->execute("BEGIN EXCLUSIVE",{},token).error.isEmpty());
         QueryService service;service.setMetadataCachePath(localStorePath(owned.path()));QSignalSpy synced(&service,&QueryService::metadataCompleted),catalog(&service,&QueryService::catalogCompleted);QVERIFY(service.metadata(lockedProfile,lockedProfile.database,{},"owned-blocked-refresh",true));QTest::qWait(80);QCOMPARE(synced.count(),0);
+        QVERIFY(service.metadata(profile_,profile_.database,{},"owned-independent-disk",false));
+        QTRY_COMPARE_WITH_TIMEOUT(synced.count(),1,600);
+        QCOMPARE(synced[0][0].toString(),QString("owned-independent-disk"));
+        QVERIFY(qvariant_cast<MetadataResult>(synced.takeFirst()[1]).error.isEmpty());
         CatalogNode root;root.kind="connection";QVERIFY(service.catalog(profile_,root,"owned-independent-navigation"));QTRY_COMPARE_WITH_TIMEOUT(catalog.count(),1,600);QCOMPARE(synced.count(),0);auto result=qvariant_cast<CatalogResult>(catalog[0][1]);QVERIFY2(result.error.isEmpty(),qPrintable(result.error));QVERIFY(!result.nodes.isEmpty());QVERIFY(lock->execute("ROLLBACK",{},cancellation()).error.isEmpty());QTRY_COMPARE_WITH_TIMEOUT(synced.count(),1,3000);auto metadata=qvariant_cast<MetadataResult>(synced[0][1]);QVERIFY2(metadata.error.isEmpty(),qPrintable(metadata.error));QVERIFY(metadata.snapshot);
     }
     void plannerCatalogStatisticsRoundTripWithoutScanningBusinessTables() {
@@ -2650,6 +2654,103 @@ private slots:
         QCOMPARE(a.tokens.size(), b.tokens.size()); QVERIFY(b.diagnostics.empty());
         for (std::size_t i = 0; i < a.tokens.size(); ++i) QCOMPARE(original.substr(a.tokens[i].begin, a.tokens[i].end-a.tokens[i].begin), output.substr(b.tokens[i].begin, b.tokens[i].end-b.tokens[i].begin));
         QCOMPARE(format(output, Dialect::PostgreSQL), output);
+    }
+    void streamedQueryShowsRowsBeforeCompletionAndCanBeCancelledIndependently() {
+        using namespace navidog;
+        QueryService service;
+        QSignalSpy previews(&service, &QueryService::previewReady);
+        QSignalSpy completed(&service, &QueryService::completed);
+        QSignalSpy pages(&service, &QueryService::dataPageCompleted);
+        QueryExecutionOptions options;
+        options.sessionId = "preview-test";
+        QVERIFY(service.run(profile_,
+            "SELECT 42 AS answer UNION ALL SELECT "
+            "(WITH RECURSIVE series(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM series WHERE n<1000000000) "
+            "SELECT sum(n) FROM series)", {}, options));
+        QTRY_VERIFY_WITH_TIMEOUT(!previews.isEmpty(), 3000);
+        QCOMPARE(previews.first()[0].toString(), options.sessionId);
+        const auto preview = qvariant_cast<QueryResult>(previews.first()[1]);
+        QCOMPARE(preview.rows.size(), 1);
+        QCOMPARE(preview.rows.front().front().toInt(), 42);
+        QCOMPARE(completed.count(), 0);
+
+        DataPageRequest page;
+        page.node.kind = "table";
+        page.node.schema = "main";
+        page.node.object = "orders";
+        page.pageSize = 2;
+        QVERIFY(service.dataPage(profile_, page, "page-while-running"));
+        QTRY_COMPARE_WITH_TIMEOUT(pages.count(), 1, 3000);
+        QCOMPARE(completed.count(), 0);
+        const auto data = qvariant_cast<DataPageResult>(pages.first()[1]);
+        QVERIFY2(data.error.isEmpty(), qPrintable(data.error));
+        QCOMPARE(data.result.rows.size(), 2);
+        service.cancelQuery(profile_.id, profile_.database, options.sessionId);
+        QTRY_COMPARE_WITH_TIMEOUT(completed.count(), 1, 3000);
+        const auto outcome = qvariant_cast<QueryOutcome>(completed.first()[0]);
+        QVERIFY(outcome.result.cancelled);
+        QVERIFY(outcome.result.rows.isEmpty());
+    }
+    void cachedDataReaderPaginatesStableDescendingOrderAndReloadsStructure() {
+        using namespace navidog;
+        QTemporaryDir owned;
+        auto profile = profile_;
+        profile.database = ensureDemoDatabase(owned.path());
+        auto token = cancellation();
+        auto db = connectDatabase(profile);
+        QVERIFY(db->execute("CREATE TABLE page_owned(id INTEGER PRIMARY KEY, score INTEGER NOT NULL)", {}, token).error.isEmpty());
+        QVERIFY(db->execute("INSERT INTO page_owned VALUES (1,3),(2,3),(3,3),(4,2),(5,1)", {}, token).error.isEmpty());
+        DataPageReader reader;
+        DataPageRequest request;
+        request.node.kind = "table";
+        request.node.schema = "main";
+        request.node.object = "page_owned";
+        request.pageSize = 2;
+        request.sortColumn = 1;
+        request.descending = true;
+        auto first = reader.read(profile, request, token);
+        QVERIFY2(first.error.isEmpty(), qPrintable(first.error));
+        QCOMPARE(first.result.rows.size(), 2);
+        QCOMPARE(first.result.rows[0][0].toInt(), 1);
+        QCOMPARE(first.result.rows[1][0].toInt(), 2);
+        request.offset = 2;
+        for (int key : dataPageCursorColumns(first.schema, request))
+            request.afterKey << first.result.rows.last()[key];
+        auto next = reader.read(profile, request, token);
+        QVERIFY2(next.error.isEmpty(), qPrintable(next.error));
+        QVERIFY(next.keyset);
+        QCOMPARE(next.result.rows.size(), 2);
+        QCOMPARE(next.result.rows[0][0].toInt(), 3);
+        QCOMPARE(next.result.rows[1][0].toInt(), 4);
+        QVERIFY(db->execute("ALTER TABLE page_owned ADD COLUMN info TEXT", {}, token).error.isEmpty());
+        reader.invalidate(profile.id, profile.database, false);
+        auto revised = reader.read(profile, request, token);
+        QVERIFY2(revised.error.isEmpty(), qPrintable(revised.error));
+        QCOMPARE(revised.schema.columns.size(), 3);
+        QVERIFY(db->execute("UPDATE page_owned SET info = 'one' WHERE id <= 3", {}, token).error.isEmpty());
+        for (bool descending : {false, true}) {
+            request.sortColumn = 2;
+            request.descending = descending;
+            request.offset = 0;
+            request.afterKey.clear();
+            QVector<int> ids;
+            for (int index = 0; index < 3; ++index) {
+                const auto page = reader.read(profile, request, token);
+                QVERIFY2(page.error.isEmpty(), qPrintable(page.error));
+                QCOMPARE(page.keyset, index != 0);
+                for (const auto &row : page.result.rows)
+                    ids << row[0].toInt();
+                if (!page.hasMore)
+                    break;
+                request.offset += page.result.rows.size();
+                request.afterKey.clear();
+                for (int key : dataPageCursorColumns(page.schema, request))
+                    request.afterKey << page.result.rows.last()[key];
+            }
+            const QVector<int> expected = descending ? QVector<int>{1, 2, 3, 4, 5}
+                                                       : QVector<int>{4, 5, 1, 2, 3};
+            QCOMPARE(ids, expected);
+        }
     }
     void serviceKeepsSessionAndGuiResponsive() {
         navidog::QueryService service; QSignalSpy spy(&service, &navidog::QueryService::completed);

@@ -1,0 +1,2739 @@
+case lock-share-valid-basic valid <<SQL
+SELECT * FROM jobs LOCK IN SHARE MODE;
+SQL
+
+case lock-share-valid-multi-table valid <<SQL
+SELECT j.id, c.id FROM jobs j JOIN claims c ON j.id = c.job_id LOCK IN SHARE MODE;
+SQL
+
+case lock-share-syntax-error-no-table syntax-error ExpectedToken <<SQL
+SELECT LOCK IN SHARE MODE FROM jobs;
+SQL
+
+case lock-share-syntax-error-missing-mode syntax-error ExpectedToken <<SQL
+SELECT * FROM jobs LOCK IN SHARE;
+SQL
+
+case lock-for-update-valid-basic valid <<SQL
+SELECT * FROM jobs FOR UPDATE;
+SQL
+
+case lock-for-update-valid-with-where valid <<SQL
+SELECT id, status FROM jobs WHERE status = 'pending' FOR UPDATE;
+SQL
+
+case lock-for-update-syntax-error-missing-table syntax-error ExpectedToken <<SQL
+SELECT FOR UPDATE FROM jobs;
+SQL
+
+case lock-for-share-valid-basic valid <<SQL
+SELECT * FROM jobs FOR SHARE;
+SQL
+
+case lock-for-update-nowait-valid valid <<SQL
+SELECT * FROM jobs WHERE id = 1 FOR UPDATE NOWAIT;
+SQL
+
+case lock-for-update-skip-locked-valid valid <<SQL
+SELECT * FROM jobs WHERE status = 'pending' FOR UPDATE SKIP LOCKED;
+SQL
+
+case lock-union-valid-parentheses valid <<SQL
+(SELECT id FROM jobs) UNION ALL (SELECT id FROM claims);
+SQL
+
+case lock-union-for-update-parenthesized valid <<SQL
+(SELECT id FROM jobs) UNION ALL (SELECT id FROM claims) FOR UPDATE;
+SQL
+
+case lock-union-requires-parentheses syntax-error ExpectedToken <<SQL
+SELECT id FROM jobs UNION ALL SELECT id FROM claims FOR UPDATE;
+SQL
+
+case union-order-by-individual-blocks-requires-parentheses syntax-error ExpectedToken <<SQL
+SELECT id FROM jobs ORDER BY id LIMIT 10 UNION ALL SELECT id FROM claims ORDER BY id LIMIT 10;
+SQL
+
+case union-order-by-parenthesized-valid valid <<SQL
+(SELECT id FROM jobs ORDER BY id LIMIT 10) UNION ALL (SELECT id FROM claims ORDER BY id LIMIT 10);
+SQL
+
+case union-outer-order-by-valid valid <<SQL
+SELECT id FROM jobs UNION ALL SELECT id FROM claims ORDER BY id;
+SQL
+
+case union-parenthesized-whole-with-limit-valid valid <<SQL
+(SELECT id FROM jobs UNION ALL SELECT id FROM claims) LIMIT 5;
+SQL
+
+case union-syntax-error-trailing-keyword syntax-error ExpectedToken <<SQL
+SELECT id FROM jobs UNION ALL SELECT id FROM claims UNION;
+SQL
+
+case subquery-scalar-valid valid <<SQL
+SELECT id FROM jobs WHERE id = (SELECT MAX(job_id) FROM claims);
+SQL
+
+case subquery-scalar-multi-row-runtime-error runtime-error CardinalityViolation <<SQL
+SELECT id FROM jobs WHERE id = (SELECT job_id FROM claims);
+SQL
+
+case subquery-in-valid valid <<SQL
+SELECT id FROM jobs WHERE id IN (SELECT job_id FROM claims WHERE status = 'active');
+SQL
+
+case subquery-correlated-valid valid <<SQL
+SELECT j.id FROM jobs j WHERE EXISTS (SELECT 1 FROM claims c WHERE c.job_id = j.id);
+SQL
+
+case subquery-syntax-error-missing-paren syntax-error ExpectedToken <<SQL
+SELECT id FROM jobs WHERE id IN SELECT job_id FROM claims;
+SQL
+
+case hex-literal-valid-even-digits valid <<SQL
+SELECT X'4A4F4253';
+SQL
+
+case hex-literal-odd-digits-syntax-error syntax-error ExpectedToken <<SQL
+SELECT X'FFF';
+SQL
+
+case hex-literal-0x-lowercase-valid valid <<SQL
+SELECT 0x4A4F4253;
+SQL
+
+case hex-literal-0X-uppercase-syntax-error syntax-error ExpectedToken <<SQL
+SELECT 0X4A4F4253;
+SQL
+
+case hex-literal-invalid-char-syntax-error syntax-error ExpectedToken <<SQL
+SELECT X'0G';
+SQL
+
+case delete-multi-table-valid-first-syntax valid <<SQL
+DELETE j, c FROM jobs j INNER JOIN claims c ON j.id = c.job_id WHERE j.status = 'cancelled';
+SQL
+
+case delete-multi-table-valid-using-syntax valid <<SQL
+DELETE FROM j, c USING jobs j INNER JOIN claims c ON j.id = c.job_id WHERE j.status = 'cancelled';
+SQL
+
+case delete-multi-table-with-order-by-syntax-error syntax-error ExpectedToken <<SQL
+DELETE j FROM jobs j INNER JOIN claims c ON j.id = c.job_id ORDER BY j.id;
+SQL
+
+case delete-multi-table-with-limit-syntax-error syntax-error ExpectedToken <<SQL
+DELETE j FROM jobs j INNER JOIN claims c ON j.id = c.job_id LIMIT 10;
+SQL
+
+case delete-single-table-with-alias-valid valid <<SQL
+DELETE FROM jobs WHERE id = 1;
+SQL
+
+case select-syntax-error-trailing-comma syntax-error ExpectedToken <<SQL
+SELECT id, name, FROM jobs;
+SQL
+
+case select-syntax-error-double-from syntax-error ExpectedToken <<SQL
+SELECT * FROM FROM jobs;
+SQL
+
+case select-empty-column-list-syntax-error syntax-error ExpectedToken <<SQL
+SELECT FROM jobs;
+SQL
+
+case select-distinct-valid valid <<SQL
+SELECT DISTINCT status FROM jobs;
+SQL
+
+case select-group-by-having-valid valid <<SQL
+SELECT status, COUNT(*) FROM jobs GROUP BY status HAVING COUNT(*) > 1;
+SQL
+
+case select-window-function-valid valid <<SQL
+SELECT id, ROW_NUMBER() OVER (PARTITION BY status ORDER BY id) AS rn FROM jobs;
+SQL
+
+case select-cte-valid valid <<SQL
+WITH pending_jobs AS (SELECT id FROM jobs WHERE status = 'pending') SELECT * FROM pending_jobs;
+SQL
+
+case select-cte-syntax-error-missing-as syntax-error ExpectedToken <<SQL
+WITH pending_jobs (SELECT id FROM jobs WHERE status = 'pending') SELECT * FROM pending_jobs;
+SQL
+
+
+case procedure-create-valid-with-delimiter valid <<SQL
+DELIMITER //
+CREATE PROCEDURE sp_test()
+BEGIN
+  SELECT 1;
+END //
+DELIMITER ;
+SQL
+
+case procedure-create-missing-delimiter-syntax-error syntax-error ExpectedToken <<SQL
+CREATE PROCEDURE sp_test()
+BEGIN
+  SELECT 1;
+END;
+SQL
+
+case procedure-create-keyword-typo-delimeter syntax-error ExpectedToken <<SQL
+DELIMETER //
+CREATE PROCEDURE sp_test()
+BEGIN
+  SELECT 1;
+END //
+DELIMETER ;
+SQL
+
+case procedure-create-drop-procedure-typo syntax-error ExpectedToken <<SQL
+DROP PORCEDURE IF EXISTS sp_test;
+SQL
+
+case procedure-create-via-driver-delimiter-fails syntax-error ExpectedToken <<SQL
+DELIMITER $$
+CREATE TRIGGER trg_test BEFORE INSERT ON t FOR EACH ROW SET NEW.x = 1;
+SQL
+
+case trigger-create-valid-basic valid <<SQL
+CREATE TRIGGER trg_before_insert BEFORE INSERT ON jobs FOR EACH ROW SET NEW.status = 'pending';
+SQL
+
+case trigger-create-invalid-name-star-syntax-error syntax-error ExpectedToken <<SQL
+CREATE TRIGGER trg*name BEFORE INSERT ON jobs FOR EACH ROW SET NEW.status = 'pending';
+SQL
+
+case trigger-create-invalid-name-number-syntax-error syntax-error ExpectedToken <<SQL
+CREATE TRIGGER 100 BEFORE INSERT ON jobs FOR EACH ROW SET NEW.status = 'pending';
+SQL
+
+case trigger-create-duplicate-name-runtime-error runtime-error ER_TRG_ALREADY_EXISTS <<SQL
+CREATE TRIGGER trg_dup BEFORE INSERT ON jobs FOR EACH ROW SET NEW.status = 'pending';
+SQL
+
+case trigger-create-wrong-schema-runtime-error runtime-error ER_TRG_IN_WRONG_SCHEMA <<SQL
+CREATE TRIGGER other_db.trg_x BEFORE INSERT ON jobs FOR EACH ROW SET NEW.status = 'pending';
+SQL
+
+case view-check-option-insert-violation-runtime-error runtime-error ER_VIEW_CHECK_FAILED <<SQL
+INSERT INTO v_pending_jobs VALUES (999, 'done');
+SQL
+
+case view-check-option-insert-ignore-valid valid <<SQL
+INSERT IGNORE INTO v_pending_jobs VALUES (1, 'pending'), (2, 'done');
+SQL
+
+case view-local-check-option-parent-ignored-runtime-error runtime-error ER_VIEW_CHECK_FAILED <<SQL
+INSERT INTO v_local_child VALUES (0);
+SQL
+
+case view-cascaded-check-option-parent-enforced-runtime-error runtime-error ER_VIEW_CHECK_FAILED <<SQL
+INSERT INTO v_cascaded_child VALUES (0);
+SQL
+
+case view-on-duplicate-key-update-check-violation-runtime-error runtime-error ER_VIEW_CHECK_FAILED <<SQL
+INSERT INTO v_pending_jobs VALUES (1, 'pending') ON DUPLICATE KEY UPDATE status = 'done';
+SQL
+
+case update-limit-valid valid <<SQL
+UPDATE jobs SET status = 'archived' WHERE status = 'done' ORDER BY id DESC LIMIT 10;
+SQL
+
+case update-limit-two-args-syntax-error syntax-error ExpectedToken <<SQL
+UPDATE jobs SET status = 'archived' LIMIT 10, 20;
+SQL
+
+case update-multi-table-order-by-syntax-error syntax-error ExpectedToken <<SQL
+UPDATE jobs j JOIN claims c ON j.id = c.job_id SET j.status = 'archived' ORDER BY j.id;
+SQL
+
+case update-multi-table-limit-syntax-error syntax-error ExpectedToken <<SQL
+UPDATE jobs j JOIN claims c ON j.id = c.job_id SET j.status = 'archived' LIMIT 10;
+SQL
+
+case delete-order-by-limit-valid valid <<SQL
+DELETE FROM jobs WHERE status = 'cancelled' ORDER BY id LIMIT 100;
+SQL
+
+case window-function-after-group-by-semantic-issue semantic-issue WrongAggregation <<SQL
+SELECT SUM(qty), id, SUM(qty) OVER () AS s FROM cte GROUP BY id;
+SQL
+
+case window-function-in-where-syntax-error syntax-error ExpectedToken <<SQL
+SELECT id FROM jobs WHERE ROW_NUMBER() OVER (ORDER BY id) = 1;
+SQL
+
+case window-function-in-having-syntax-error syntax-error ExpectedToken <<SQL
+SELECT status, COUNT(*) FROM jobs GROUP BY status HAVING ROW_NUMBER() OVER () = 1;
+SQL
+
+case cte-missing-as-syntax-error syntax-error ExpectedToken <<SQL
+WITH pending AS (SELECT id FROM jobs WHERE status = 'pending') SELECT * FROM pending;
+SQL
+
+case cte-multiple-missing-comma-syntax-error syntax-error ExpectedToken <<SQL
+WITH a AS (SELECT 1), b AS (SELECT 2) SELECT * FROM a, b;
+SQL
+
+case cte-recursive-without-keyword-syntax-error syntax-error ExpectedToken <<SQL
+WITH RECURSIVE cte AS (SELECT 1 UNION ALL SELECT n+1 FROM cte WHERE n < 5) SELECT * FROM cte;
+SQL
+
+case insert-on-duplicate-key-update-missing-clause-syntax-error syntax-error ExpectedToken <<SQL
+INSERT INTO jobs (id, status) VALUES (1, 'pending') ON DUPLICATE KEY UPDATE;
+SQL
+
+case replace-into-valid valid <<SQL
+REPLACE INTO jobs (id, status) VALUES (1, 'pending');
+SQL
+
+case insert-select-column-count-mismatch-runtime-error runtime-error ER_WRONG_VALUE_COUNT_ON_ROW <<SQL
+INSERT INTO jobs (id, status) SELECT id FROM claims;
+SQL
+
+case select-into-outfile-syntax-error-missing-path syntax-error ExpectedToken <<SQL
+SELECT * FROM jobs INTO OUTFILE;
+SQL
+
+case load-data-syntax-error-missing-infile syntax-error ExpectedToken <<SQL
+LOAD DATA LOCAL INTO TABLE jobs;
+SQL
+
+case transaction-savepoint-valid valid <<SQL
+SAVEPOINT sp1;
+SQL
+
+case transaction-rollback-to-missing-savepoint-runtime-error runtime-error ER_SP_DOES_NOT_EXIST <<SQL
+ROLLBACK TO SAVEPOINT sp_nonexistent;
+SQL
+
+case signal-sqlstate-valid valid <<SQL
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'custom error';
+SQL
+
+case signal-missing-sqlstate-syntax-error syntax-error ExpectedToken <<SQL
+SIGNAL SET MESSAGE_TEXT = 'custom error';
+SQL
+
+
+
+case datetime-zero-date-without-mode-runtime-error runtime-error ER_TRUNCATED_WRONG_VALUE <<SQL
+INSERT INTO events (id, event_time) VALUES (1, '0000-00-00 00:00:00');
+SQL
+
+case datetime-invalid-day-syntax-error syntax-error ER_TRUNCATED_WRONG_VALUE <<SQL
+SELECT CAST('2024-02-30' AS DATE);
+SQL
+
+case datetime-literal-with-t-valid valid <<SQL
+SELECT TIMESTAMP '2024-01-01T12:00:00';
+SQL
+
+case datetime-literal-missing-quotes-syntax-error syntax-error ExpectedToken <<SQL
+SELECT TIMESTAMP 2024-01-01T12:00:00;
+SQL
+
+case year-literal-out-of-range-runtime-error runtime-error ER_TRUNCATED_WRONG_VALUE <<SQL
+SELECT CAST(10000 AS YEAR);
+SQL
+
+case decimal-precision-overflow-runtime-error runtime-error ER_WARN_DATA_OUT_OF_RANGE <<SQL
+CREATE TABLE t_dec (v DECIMAL(5,2));
+INSERT INTO t_dec VALUES (1000.00);
+SQL
+
+case decimal-scale-truncation-valid valid <<SQL
+INSERT INTO t_dec VALUES (1.234);
+SQL
+
+case bit-literal-odd-bits-syntax-error syntax-error ExpectedToken <<SQL
+SELECT b'101';
+SQL
+
+case bit-literal-valid valid <<SQL
+SELECT b'1010';
+SQL
+
+case char-literal-charset-introducer-valid valid <<SQL
+SELECT _utf8mb4'hello';
+SQL
+
+case char-literal-unknown-charset-runtime-error runtime-error ER_UNKNOWN_CHARACTER_SET <<SQL
+SELECT _notacharset'hello';
+SQL
+
+case collation-mixed-utf8mb4-and-latin1-semantic-issue semantic-issue IllegalMixOfCollations <<SQL
+SELECT * FROM t_utf8 WHERE col = _latin1'abc';
+SQL
+
+case collation-in-comparison-syntax-error syntax-error ExpectedToken <<SQL
+SELECT * FROM jobs WHERE status COLLATE = 'pending';
+SQL
+
+case collation-valid-usage valid <<SQL
+SELECT * FROM jobs WHERE status = 'pending' COLLATE utf8mb4_bin;
+SQL
+
+case json-extract-valid valid <<SQL
+SELECT JSON_EXTRACT('{"a":{"b":1}}', '$.a.b');
+SQL
+
+case json-extract-invalid-path-syntax-error syntax-error ER_INVALID_JSON_PATH <<SQL
+SELECT JSON_EXTRACT('{"a":1}', '$.');
+SQL
+
+case json-extract-invalid-json-runtime-error runtime-error ER_INVALID_JSON_TEXT <<SQL
+SELECT JSON_EXTRACT('{a:1}', '$.a');
+SQL
+
+case json-arrow-operator-valid valid <<SQL
+SELECT '{"a":1}'->'$.a';
+SQL
+
+case json-arrow-operator-missing-path-syntax-error syntax-error ExpectedToken <<SQL
+SELECT '{"a":1}'->;
+SQL
+
+case json-arrow-unquote-operator-valid valid <<SQL
+SELECT '{"a":"x"}'->>'$.a';
+SQL
+
+case json-set-invalid-path-runtime-error runtime-error ER_INVALID_JSON_PATH <<SQL
+SELECT JSON_SET('{"a":1}', '$..a', 2);
+SQL
+
+case window-frame-rows-between-valid valid <<SQL
+SELECT id, SUM(qty) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM claims;
+SQL
+
+case window-frame-range-invalid-syntax-error syntax-error ExpectedToken <<SQL
+SELECT id, SUM(qty) OVER (ORDER BY id RANGE 1 PRECEDING AND 1 FOLLOWING) FROM claims;
+SQL
+
+case window-frame-missing-and-syntax-error syntax-error ExpectedToken <<SQL
+SELECT id, SUM(qty) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING 1 FOLLOWING) FROM claims;
+SQL
+
+case window-frame-invalid-bound-direction-syntax-error syntax-error ExpectedToken <<SQL
+SELECT id, SUM(qty) OVER (ORDER BY id ROWS BETWEEN FOLLOWING AND PRECEDING) FROM claims;
+SQL
+
+case window-frame-nth-value-valid valid <<SQL
+SELECT id, NTH_VALUE(qty, 2) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM claims;
+SQL
+
+case window-frame-lag-missing-args-syntax-error syntax-error ExpectedToken <<SQL
+SELECT LAG() OVER (ORDER BY id) FROM claims;
+SQL
+
+case partition-table-range-missing-less-than-syntax-error syntax-error ExpectedToken <<SQL
+CREATE TABLE t_part (id INT) PARTITION BY RANGE (id) (PARTITION p0 VALUES (10));
+SQL
+
+case partition-table-range-valid valid <<SQL
+CREATE TABLE t_part (id INT) PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (10), PARTITION p1 VALUES LESS THAN MAXVALUE);
+SQL
+
+case partition-table-hash-valid valid <<SQL
+CREATE TABLE t_hash (id INT) PARTITION BY HASH (id) PARTITIONS 4;
+SQL
+
+case partition-table-key-missing-columns-syntax-error syntax-error ExpectedToken <<SQL
+CREATE TABLE t_key (id INT) PARTITION BY KEY () PARTITIONS 4;
+SQL
+
+case partition-table-invalid-subpartition-syntax-error syntax-error ExpectedToken <<SQL
+CREATE TABLE t_sub (id INT) PARTITION BY RANGE (id) SUBPARTITION BY HASH (id) (PARTITION p0 VALUES LESS THAN (10));
+SQL
+
+case generated-column-stored-valid valid <<SQL
+CREATE TABLE t_gen (a INT, b INT AS (a + 1) STORED);
+SQL
+
+case generated-column-missing-type-syntax-error syntax-error ExpectedToken <<SQL
+CREATE TABLE t_gen (a INT, b AS (a + 1));
+SQL
+
+case generated-column-virtual-index-runtime-error runtime-error ER_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN <<SQL
+CREATE TABLE t_gen (a INT, b INT AS (a + 1) VIRTUAL, INDEX idx_b (b));
+SQL
+
+case generated-column-reference-other-generated-runtime-error runtime-error ER_GENERATED_COLUMN_NON_PRIOR <<SQL
+CREATE TABLE t_gen (a INT, b INT AS (c + 1) STORED, c INT);
+SQL
+
+case functional-index-valid valid <<SQL
+CREATE INDEX idx_upper ON jobs ((UPPER(status)));
+SQL
+
+case functional-index-missing-parens-syntax-error syntax-error ExpectedToken <<SQL
+CREATE INDEX idx_upper ON jobs (UPPER(status));
+SQL
+
+case index-prefix-length-valid valid <<SQL
+CREATE INDEX idx_name_prefix ON jobs (name(10));
+SQL
+
+case index-prefix-length-exceeds-column-runtime-error runtime-error ER_WRONG_SUB_KEY <<SQL
+CREATE INDEX idx_name_prefix ON jobs (name(1000));
+SQL
+
+case fulltext-index-valid valid <<SQL
+CREATE FULLTEXT INDEX idx_ft ON articles (body);
+SQL
+
+case fulltext-index-on-int-runtime-error runtime-error ER_WRONG_FIELD_WITH_GROUP <<SQL
+CREATE FULLTEXT INDEX idx_ft ON jobs (id);
+SQL
+
+case spatial-index-valid-requires-not-null valid <<SQL
+CREATE TABLE t_geo (g GEOMETRY NOT NULL, SPATIAL INDEX idx_g (g));
+SQL
+
+case spatial-index-nullable-runtime-error runtime-error ER_SPATIAL_COLUMN_NULLABLE <<SQL
+CREATE TABLE t_geo (g GEOMETRY, SPATIAL INDEX idx_g (g));
+SQL
+
+case enum-invalid-value-strict-runtime-error runtime-error ER_DATA_TOO_LONG <<SQL
+INSERT INTO t_enum (status) VALUES ('unknown');
+SQL
+
+case set-invalid-member-strict-runtime-error runtime-error ER_DATA_TOO_LONG <<SQL
+INSERT INTO t_set (tags) VALUES ('a,unknown');
+SQL
+
+case timestamp-auto-update-multiple-columns-runtime-error runtime-error ER_INVALID_DEFAULT <<SQL
+CREATE TABLE t_ts (a TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, b TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP);
+SQL
+
+case blob-default-value-runtime-error runtime-error ER_BLOB_CANT_HAVE_DEFAULT <<SQL
+CREATE TABLE t_blob (b BLOB DEFAULT 'x');
+SQL
+
+
+
+case ambiguous-column-in-join-runtime-error runtime-error ER_NON_UNIQUE_ERROR <<SQL
+SELECT id FROM jobs j JOIN claims c ON j.id = c.job_id;
+SQL
+
+case ambiguous-column-in-on-clause-runtime-error runtime-error ER_NON_UNIQUE_ERROR <<SQL
+SELECT * FROM jobs j LEFT JOIN claims c ON id = id;
+SQL
+
+case ambiguous-column-qualified-valid valid <<SQL
+SELECT j.id FROM jobs j JOIN claims c ON j.id = c.job_id;
+SQL
+
+case unknown-column-select-runtime-error runtime-error ER_BAD_FIELD_ERROR <<SQL
+SELECT non_existent_column FROM jobs;
+SQL
+
+case unknown-column-where-runtime-error runtime-error ER_BAD_FIELD_ERROR <<SQL
+SELECT id FROM jobs WHERE non_existent_column = 1;
+SQL
+
+case column-not-in-group-by-strict-runtime-error runtime-error ER_WRONG_FIELD_WITH_GROUP <<SQL
+SELECT id, status, COUNT(*) FROM jobs GROUP BY status;
+SQL
+
+case column-not-in-group-by-non-strict-semantic-issue semantic-issue NonDeterministic <<SQL
+SET sql_mode = '';
+SELECT id, status, COUNT(*) FROM jobs GROUP BY status;
+SQL
+
+case duplicate-column-alias-runtime-error runtime-error ER_DUP_FIELDNAME <<SQL
+SELECT id AS x, status AS x FROM jobs;
+SQL
+
+case duplicate-table-alias-runtime-error runtime-error ER_NONUNIQ_TABLE <<SQL
+SELECT * FROM jobs j JOIN claims j ON j.id = j.job_id;
+SQL
+
+case identifier-too-long-runtime-error runtime-error ER_TOO_LONG_IDENT <<SQL
+SELECT * FROM jobs AS this_is_a_very_long_alias_name_that_exceeds_sixty_four_characters_limit;
+SQL
+
+case reserved-word-as-alias-without-backtick-syntax-error syntax-error ExpectedToken <<SQL
+SELECT id AS rank FROM jobs;
+SQL
+
+case reserved-word-as-alias-backtick-valid valid <<SQL
+SELECT id AS `rank` FROM jobs;
+SQL
+
+case reserved-word-as-column-name-insert-syntax-error syntax-error ExpectedToken <<SQL
+INSERT INTO jobs (id, rank) VALUES (1, 2);
+SQL
+
+case reserved-word-as-column-name-backtick-valid valid <<SQL
+INSERT INTO jobs (id, `rank`) VALUES (1, 2);
+SQL
+
+case multiple-primary-key-runtime-error runtime-error ER_MULTIPLE_PRI_KEY <<SQL
+CREATE TABLE t_pk (a INT PRIMARY KEY, b INT PRIMARY KEY);
+SQL
+
+case duplicate-key-name-runtime-error runtime-error ER_DUP_KEYNAME <<SQL
+CREATE TABLE t_idx (a INT, b INT, INDEX idx_x (a), INDEX idx_x (b));
+SQL
+
+case duplicate-entry-on-unique-runtime-error runtime-error ER_DUP_ENTRY <<SQL
+INSERT INTO jobs (id, status) VALUES (1, 'pending');
+SQL
+
+case foreign-key-missing-parent-table-runtime-error runtime-error ER_CANT_CREATE_TABLE <<SQL
+CREATE TABLE claims (id INT, job_id INT, FOREIGN KEY (job_id) REFERENCES non_existent (id));
+SQL
+
+case foreign-key-column-type-mismatch-runtime-error runtime-error ER_CANT_CREATE_TABLE <<SQL
+CREATE TABLE claims (id INT, job_id VARCHAR(10), FOREIGN KEY (job_id) REFERENCES jobs (id));
+SQL
+
+case foreign-key-restrict-delete-violation-runtime-error runtime-error ER_ROW_IS_REFERENCED_2 <<SQL
+DELETE FROM jobs WHERE id = 1;
+SQL
+
+case foreign-key-set-null-valid valid <<SQL
+SET FOREIGN_KEY_CHECKS = 0;
+DELETE FROM jobs WHERE id = 1;
+SET FOREIGN_KEY_CHECKS = 1;
+SQL
+
+case check-constraint-violation-runtime-error runtime-error ER_CHECK_CONSTRAINT_VIOLATED <<SQL
+INSERT INTO jobs (id, status) VALUES (1, 'invalid_status');
+SQL
+
+case check-constraint-enforced-valid valid <<SQL
+INSERT INTO jobs (id, status) VALUES (1, 'pending');
+SQL
+
+case not-null-violation-runtime-error runtime-error ER_BAD_NULL_ERROR <<SQL
+INSERT INTO jobs (id, status) VALUES (1, NULL);
+SQL
+
+case update-with-self-reference-runtime-error runtime-error ER_UPDATE_TABLE_USED <<SQL
+UPDATE jobs SET status = 'done' WHERE id IN (SELECT id FROM jobs WHERE status = 'pending');
+SQL
+
+case update-self-reference-wrapped-valid valid <<SQL
+UPDATE jobs SET status = 'done' WHERE id IN (SELECT id FROM (SELECT id FROM jobs WHERE status = 'pending') AS tmp);
+SQL
+
+case delete-with-self-reference-runtime-error runtime-error ER_UPDATE_TABLE_USED <<SQL
+DELETE FROM jobs WHERE id IN (SELECT id FROM jobs WHERE status = 'cancelled');
+SQL
+
+case drop-nonexistent-table-runtime-error runtime-error ER_BAD_TABLE_ERROR <<SQL
+DROP TABLE non_existent_table;
+SQL
+
+case drop-nonexistent-table-if-exists-valid valid <<SQL
+DROP TABLE IF EXISTS non_existent_table;
+SQL
+
+case create-table-exists-runtime-error runtime-error ER_TABLE_EXISTS_ERROR <<SQL
+CREATE TABLE jobs (id INT);
+SQL
+
+case create-table-if-not-exists-valid valid <<SQL
+CREATE TABLE IF NOT EXISTS jobs (id INT);
+SQL
+
+case truncate-table-foreign-key-referenced-runtime-error runtime-error ER_TRUNCATE_ILLEGAL_FK <<SQL
+TRUNCATE TABLE jobs;
+SQL
+
+case alter-table-add-duplicate-column-runtime-error runtime-error ER_DUP_FIELDNAME <<SQL
+ALTER TABLE jobs ADD COLUMN status VARCHAR(20);
+SQL
+
+case alter-table-drop-nonexistent-column-runtime-error runtime-error ER_CANT_DROP_FIELD_OR_KEY <<SQL
+ALTER TABLE jobs DROP COLUMN non_existent_column;
+SQL
+
+case create-index-too-long-runtime-error runtime-error ER_TOO_LONG_KEY <<SQL
+CREATE INDEX idx_long ON jobs (description);
+SQL
+
+case create-index-blob-column-runtime-error runtime-error ER_BLOB_KEY_WITHOUT_LENGTH <<SQL
+CREATE INDEX idx_blob ON jobs (notes);
+SQL
+
+case create-index-blob-with-prefix-valid valid <<SQL
+CREATE INDEX idx_blob ON jobs (notes(100));
+SQL
+
+case select-empty-query-runtime-error runtime-error ER_EMPTY_QUERY <<SQL
+;
+SQL
+
+case select-only-comment-runtime-error runtime-error ER_EMPTY_QUERY <<SQL
+/* comment only */;
+SQL
+
+case insert-column-count-mismatch-runtime-error runtime-error ER_WRONG_VALUE_COUNT_ON_ROW <<SQL
+INSERT INTO jobs (id, status) VALUES (1, 'pending', 'extra');
+SQL
+
+case insert-select-column-count-mismatch-runtime-error runtime-error ER_WRONG_VALUE_COUNT_ON_ROW <<SQL
+INSERT INTO jobs (id, status) SELECT id FROM claims;
+SQL
+
+case strict-mode-date-truncation-runtime-error runtime-error ER_TRUNCATED_WRONG_VALUE <<SQL
+SET sql_mode = 'STRICT_TRANS_TABLES';
+INSERT INTO jobs (id, created_at) VALUES (1, '2024-02-30');
+SQL
+
+case non-strict-mode-date-truncation-warning valid <<SQL
+SET sql_mode = '';
+INSERT INTO jobs (id, created_at) VALUES (1, '2024-02-30');
+SQL
+
+case only-full-group-by-upgrade-issue-runtime-error runtime-error ER_WRONG_FIELD_WITH_GROUP <<SQL
+SET sql_mode = 'ONLY_FULL_GROUP_BY';
+SELECT id, status, COUNT(*) FROM jobs GROUP BY status;
+SQL
+
+case no-auto-create-user-mode-removed-runtime-error runtime-error ER_WRONG_VALUE_FOR_VAR <<SQL
+SET sql_mode = 'NO_AUTO_CREATE_USER';
+SQL
+
+case grant-all-privileges-valid valid <<SQL
+GRANT ALL PRIVILEGES ON db.* TO 'user'@'%';
+SQL
+
+case grant-invalid-privilege-syntax-error syntax-error ExpectedToken <<SQL
+GRANT SELECT, INVALID_PRIV ON db.* TO 'user'@'%';
+SQL
+
+case revoke-nonexistent-privilege-runtime-error runtime-error ER_NONEXISTING_GRANT <<SQL
+REVOKE SELECT ON db.* FROM 'user'@'%';
+SQL
+
+case create-user-exists-runtime-error runtime-error ER_CANNOT_USER <<SQL
+CREATE USER 'existing_user'@'%' IDENTIFIED BY 'pass';
+SQL
+
+case create-user-if-not-exists-valid valid <<SQL
+CREATE USER IF NOT EXISTS 'existing_user'@'%' IDENTIFIED BY 'pass';
+SQL
+
+case create-view-without-algorithm-syntax-error syntax-error ExpectedToken <<SQL
+CREATE VIEW v_test AS SELECT id FROM jobs;
+SQL
+
+case create-or-replace-view-valid valid <<SQL
+CREATE OR REPLACE VIEW v_test AS SELECT id FROM jobs;
+SQL
+
+case create-view-references-nonexistent-table-runtime-error runtime-error ER_VIEW_INVALID <<SQL
+CREATE VIEW v_bad AS SELECT id FROM non_existent_table;
+SQL
+
+case create-index-on-view-runtime-error runtime-error ER_WRONG_OBJECT <<SQL
+CREATE INDEX idx_v ON v_test (id);
+SQL
+
+case trigger-on-view-runtime-error runtime-error ER_TRG_ON_VIEW_OR_TEMP_TABLE <<SQL
+CREATE TRIGGER trg_v BEFORE INSERT ON v_test FOR EACH ROW SET @x = 1;
+SQL
+
+case drop-database-nonexistent-runtime-error runtime-error ER_DB_DROP_EXISTS <<SQL
+DROP DATABASE non_existent_db;
+SQL
+
+case drop-database-if-exists-valid valid <<SQL
+DROP DATABASE IF EXISTS non_existent_db;
+SQL
+
+case flush-privileges-valid valid <<SQL
+FLUSH PRIVILEGES;
+SQL
+
+case show-grants-for-nonexistent-user-runtime-error runtime-error ER_NONEXISTING_GRANT <<SQL
+SHOW GRANTS FOR 'non_existent_user'@'%';
+SQL
+
+case kill-nonexistent-connection-runtime-error runtime-error ER_NO_SUCH_THREAD <<SQL
+KILL 999999;
+SQL
+
+case set-global-invalid-variable-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SET GLOBAL non_existent_variable = 1;
+SQL
+
+case set-session-readonly-variable-runtime-error runtime-error ER_INCORRECT_GLOBAL_LOCAL_VAR <<SQL
+SET SESSION max_connections = 100;
+SQL
+
+case show-create-table-nonexistent-runtime-error runtime-error ER_BAD_TABLE_ERROR <<SQL
+SHOW CREATE TABLE non_existent_table;
+SQL
+
+case explain-valid-insert-valid valid <<SQL
+EXPLAIN INSERT INTO jobs (id, status) VALUES (1, 'pending');
+SQL
+
+case explain-analyze-valid valid <<SQL
+EXPLAIN ANALYZE SELECT * FROM jobs WHERE id = 1;
+SQL
+
+
+case procedure-declare-after-statement-syntax-error syntax-error ER_SP_DECL_NOT_ALLOWED <<SQL
+CREATE PROCEDURE sp_bad()
+BEGIN
+  SELECT 1;
+  DECLARE x INT;
+END;
+SQL
+
+case procedure-declare-order-cursor-before-var-syntax-error syntax-error ER_SP_DECL_ORDER <<SQL
+CREATE PROCEDURE sp_bad()
+BEGIN
+  DECLARE cur CURSOR FOR SELECT id FROM jobs;
+  DECLARE x INT;
+END;
+SQL
+
+case procedure-handler-before-cursor-syntax-error syntax-error ER_SP_DECL_ORDER <<SQL
+CREATE PROCEDURE sp_bad()
+BEGIN
+  DECLARE done INT DEFAULT 0;
+  DECLARE CONTINUE HANDLER FOR NOT FOUND SET done = 1;
+  DECLARE cur CURSOR FOR SELECT id FROM jobs;
+END;
+SQL
+
+case procedure-cursor-valid-basic valid <<SQL
+CREATE PROCEDURE sp_cursor()
+BEGIN
+  DECLARE v_id INT;
+  DECLARE done INT DEFAULT 0;
+  DECLARE cur CURSOR FOR SELECT id FROM jobs;
+  DECLARE CONTINUE HANDLER FOR NOT FOUND SET done = 1;
+  OPEN cur;
+  read_loop: LOOP
+    FETCH cur INTO v_id;
+    IF done THEN LEAVE read_loop; END IF;
+  END LOOP;
+  CLOSE cur;
+END;
+SQL
+
+case procedure-cursor-missing-handler-runtime-error runtime-error ER_SP_CURSOR_ALREADY_OPEN <<SQL
+CREATE PROCEDURE sp_bad_cursor()
+BEGIN
+  DECLARE v_id INT;
+  DECLARE cur CURSOR FOR SELECT id FROM jobs;
+  OPEN cur;
+  OPEN cur;
+END;
+SQL
+
+case procedure-fetch-before-open-runtime-error runtime-error ER_SP_CURSOR_NOT_OPEN <<SQL
+CREATE PROCEDURE sp_bad_fetch()
+BEGIN
+  DECLARE v_id INT;
+  DECLARE cur CURSOR FOR SELECT id FROM jobs;
+  FETCH cur INTO v_id;
+END;
+SQL
+
+case procedure-fetch-after-close-runtime-error runtime-error ER_SP_CURSOR_NOT_OPEN <<SQL
+CREATE PROCEDURE sp_bad_fetch()
+BEGIN
+  DECLARE v_id INT;
+  DECLARE cur CURSOR FOR SELECT id FROM jobs;
+  OPEN cur;
+  CLOSE cur;
+  FETCH cur INTO v_id;
+END;
+SQL
+
+case procedure-cursor-select-not-allowed-syntax-error syntax-error ER_SP_BAD_CURSOR_SELECT <<SQL
+CREATE PROCEDURE sp_bad()
+BEGIN
+  DECLARE cur CURSOR FOR SELECT id FROM jobs FOR UPDATE;
+END;
+SQL
+
+case procedure-undo-handler-valid valid <<SQL
+CREATE PROCEDURE sp_undo()
+BEGIN
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION
+  BEGIN
+    ROLLBACK;
+    RESIGNAL;
+  END;
+  START TRANSACTION;
+  INSERT INTO jobs (id) VALUES (1);
+  COMMIT;
+END;
+SQL
+
+case procedure-declare-condition-valid valid <<SQL
+CREATE PROCEDURE sp_cond()
+BEGIN
+  DECLARE dup_key CONDITION FOR SQLSTATE '23000';
+  DECLARE CONTINUE HANDLER FOR dup_key SELECT 'duplicate';
+END;
+SQL
+
+case procedure-declare-condition-invalid-sqlstate-syntax-error syntax-error ER_SP_BAD_SQLSTATE <<SQL
+CREATE PROCEDURE sp_bad()
+BEGIN
+  DECLARE x CONDITION FOR SQLSTATE 'ABCDE';
+END;
+SQL
+
+case procedure-signal-outside-handler-valid valid <<SQL
+CREATE PROCEDURE sp_signal()
+BEGIN
+  SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'custom error';
+END;
+SQL
+
+case procedure-resignal-outside-handler-runtime-error runtime-error ER_RESIGNAL_WITHOUT_ACTIVE_HANDLER <<SQL
+CREATE PROCEDURE sp_bad()
+BEGIN
+  RESIGNAL;
+END;
+SQL
+
+case procedure-get-diagnostics-before-handler-runtime-error runtime-error ER_GET_DIAGNOSTICS_WRONG <<SQL
+CREATE PROCEDURE sp_bad()
+BEGIN
+  DECLARE msg TEXT;
+  GET DIAGNOSTICS CONDITION 1 msg = MESSAGE_TEXT;
+END;
+SQL
+
+case function-recursive-create-runtime-error runtime-error ER_SP_NO_RECURSION <<SQL
+CREATE FUNCTION fn_rec(n INT) RETURNS INT DETERMINISTIC
+BEGIN
+  IF n <= 0 THEN RETURN 0;
+  ELSE RETURN fn_rec(n - 1);
+  END IF;
+END;
+SQL
+
+case procedure-recursive-disabled-default-runtime-error runtime-error ER_SP_RECURSION_LIMIT <<SQL
+CREATE PROCEDURE sp_rec(n INT)
+BEGIN
+  IF n > 0 THEN CALL sp_rec(n - 1); END IF;
+END;
+SQL
+
+case procedure-recursion-enabled-valid valid <<SQL
+SET max_sp_recursion_depth = 10;
+CREATE PROCEDURE sp_rec(n INT)
+BEGIN
+  IF n > 0 THEN CALL sp_rec(n - 1); END IF;
+END;
+SQL
+
+case procedure-use-statement-inside-syntax-error syntax-error ER_SP_BADSTATEMENT <<SQL
+CREATE PROCEDURE sp_bad()
+BEGIN
+  USE other_db;
+END;
+SQL
+
+case prepared-signal-not-allowed-syntax-error syntax-error ER_UNSUPPORTED_PS <<SQL
+PREPARE stmt FROM 'SIGNAL SQLSTATE ''45000''';
+SQL
+
+case prepared-get-diagnostics-not-allowed-syntax-error syntax-error ER_UNSUPPORTED_PS <<SQL
+PREPARE stmt FROM 'GET DIAGNOSTICS @x = NUMBER';
+SQL
+
+case prepared-execute-in-function-runtime-error runtime-error ER_SP_BADSTATEMENT <<SQL
+CREATE FUNCTION fn_bad() RETURNS INT DETERMINISTIC
+BEGIN
+  PREPARE stmt FROM 'SELECT 1';
+  RETURN 1;
+END;
+SQL
+
+case prepared-valid-in-procedure valid <<SQL
+CREATE PROCEDURE sp_prep()
+BEGIN
+  PREPARE stmt FROM 'SELECT ?';
+  SET @a = 1;
+  EXECUTE stmt USING @a;
+  DEALLOCATE PREPARE stmt;
+END;
+SQL
+
+case prepared-nested-not-allowed-syntax-error syntax-error ER_UNSUPPORTED_PS <<SQL
+PREPARE stmt FROM 'PREPARE stmt2 FROM ''SELECT 1''';
+SQL
+
+case prepared-cursor-not-allowed-runtime-error runtime-error ER_SP_CURSOR_ALREADY_OPEN <<SQL
+CREATE PROCEDURE sp_bad()
+BEGIN
+  DECLARE cur CURSOR FOR SELECT 1;
+  PREPARE stmt FROM 'SELECT id FROM jobs';
+END;
+SQL
+
+case fulltext-match-natural-language-valid valid <<SQL
+SELECT id FROM articles WHERE MATCH (title, body) AGAINST ('database' IN NATURAL LANGUAGE MODE);
+SQL
+
+case fulltext-match-boolean-valid valid <<SQL
+SELECT id FROM articles WHERE MATCH (title, body) AGAINST ('+mysql -oracle' IN BOOLEAN MODE);
+SQL
+
+case fulltext-match-query-expansion-valid valid <<SQL
+SELECT id FROM articles WHERE MATCH (title, body) AGAINST ('database' WITH QUERY EXPANSION);
+SQL
+
+case fulltext-match-column-not-in-index-runtime-error runtime-error ER_FULLTEXT_MATCH_WRONG_COLUMN <<SQL
+SELECT id FROM articles WHERE MATCH (title) AGAINST ('database');
+SQL
+
+case fulltext-match-with-rollup-select-runtime-error runtime-error ER_FULLTEXT_WITH_ROLLUP <<SQL
+SELECT MATCH (title, body) AGAINST ('db') FROM articles GROUP BY title WITH ROLLUP;
+SQL
+
+case fulltext-match-with-rollup-having-runtime-error runtime-error ER_FULLTEXT_WITH_ROLLUP <<SQL
+SELECT title FROM articles GROUP BY title WITH ROLLUP HAVING MATCH (title) AGAINST ('db');
+SQL
+
+case fulltext-match-with-rollup-order-by-runtime-error runtime-error ER_FULLTEXT_WITH_ROLLUP <<SQL
+SELECT title FROM articles GROUP BY title WITH ROLLUP ORDER BY MATCH (title) AGAINST ('db');
+SQL
+
+case fulltext-match-with-rollup-where-valid valid <<SQL
+SELECT title FROM articles WHERE MATCH (title) AGAINST ('db') GROUP BY title WITH ROLLUP;
+SQL
+
+case fulltext-match-non-constant-argument-runtime-error runtime-error ER_WRONG_ARGUMENTS <<SQL
+SELECT id FROM articles WHERE MATCH (title, body) AGAINST (body);
+SQL
+
+case mysql84-reserved-word-manual-syntax-error syntax-error ExpectedToken <<SQL
+SELECT id AS manual FROM jobs;
+SQL
+
+case mysql84-reserved-word-parallel-syntax-error syntax-error ExpectedToken <<SQL
+CREATE TABLE t (parallel INT);
+SQL
+
+case mysql84-reserved-word-qualify-syntax-error syntax-error ExpectedToken <<SQL
+SELECT id AS qualify FROM jobs;
+SQL
+
+case mysql84-reserved-word-tablesample-syntax-error syntax-error ExpectedToken <<SQL
+SELECT * FROM jobs AS tablesample;
+SQL
+
+case mysql84-default-auth-plugin-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SET GLOBAL default_authentication_plugin = 'mysql_native_password';
+SQL
+
+case mysql84-float-auto-increment-runtime-error runtime-error ER_WRONG_AUTO_KEY <<SQL
+CREATE TABLE t_bad (id FLOAT AUTO_INCREMENT PRIMARY KEY);
+SQL
+
+case mysql84-mysql-native-password-disabled-runtime-error runtime-error ER_PLUGIN_IS_NOT_LOADED <<SQL
+CREATE USER 'u'@'%' IDENTIFIED WITH mysql_native_password BY 'pass';
+SQL
+
+case mysql84-innodb-skip-option-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SET GLOBAL innodb = OFF;
+SQL
+
+
+case strict-mode-numeric-out-of-range-runtime-error runtime-error ER_WARN_DATA_OUT_OF_RANGE <<SQL
+SET sql_mode = 'STRICT_TRANS_TABLES';
+CREATE TABLE t_num (i TINYINT);
+INSERT INTO t_num VALUES (256);
+SQL
+
+case non-strict-mode-numeric-clipping-valid valid <<SQL
+SET sql_mode = '';
+CREATE TABLE t_num (i TINYINT);
+INSERT INTO t_num VALUES (256);
+SQL
+
+case strict-mode-division-by-zero-runtime-error runtime-error ER_DIVISION_BY_ZERO <<SQL
+SET sql_mode = 'STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO';
+INSERT INTO t_num (i) VALUES (1/0);
+SQL
+
+case non-strict-mode-division-by-zero-valid valid <<SQL
+SET sql_mode = '';
+INSERT INTO t_num (i) VALUES (1/0);
+SQL
+
+case integer-expression-overflow-runtime-error runtime-error ER_DATA_OUT_OF_RANGE <<SQL
+SELECT 9223372036854775807 + 1;
+SQL
+
+case unsigned-subtraction-negative-runtime-error runtime-error ER_DATA_OUT_OF_RANGE <<SQL
+SELECT CAST(0 AS UNSIGNED) - 1;
+SQL
+
+case no-zero-date-strict-runtime-error runtime-error ER_TRUNCATED_WRONG_VALUE <<SQL
+SET sql_mode = 'STRICT_TRANS_TABLES,NO_ZERO_DATE';
+INSERT INTO events (event_time) VALUES ('0000-00-00');
+SQL
+
+case no-zero-date-non-strict-valid valid <<SQL
+SET sql_mode = '';
+INSERT INTO events (event_time) VALUES ('0000-00-00');
+SQL
+
+case invalid-date-non-strict-converted-valid valid <<SQL
+SET sql_mode = '';
+INSERT INTO events (event_time) VALUES ('2024-04-31');
+SQL
+
+case srid-4326-axis-order-lat-first-valid valid <<SQL
+SELECT ST_GeomFromText('POINT(40 -74)', 4326);
+SQL
+
+case srid-4326-axis-order-long-lat-valid valid <<SQL
+SELECT ST_GeomFromText('POINT(-74 40)', 4326, 'axis-order=long-lat');
+SQL
+
+case srid-4326-coordinate-out-of-range-returns-null semantic-issue ReturnsNull <<SQL
+SELECT ST_GeomFromText('POINT(200 100)', 4326);
+SQL
+
+case srid-4326-wrong-axis-order-out-of-range semantic-issue ReturnsNull <<SQL
+SELECT ST_GeomFromText('POINT(-74 40)', 4326);
+SQL
+
+case geometry-column-srid-mismatch-runtime-error runtime-error ER_GIS_DIFFERENT_SRID_VALUES <<SQL
+INSERT INTO t_geo (location) VALUES (ST_GeomFromText('POINT(1 1)', 0));
+SQL
+
+case create-role-valid valid <<SQL
+CREATE ROLE 'app_read', 'app_write';
+SQL
+
+case create-role-duplicate-runtime-error runtime-error ER_ROLE_EXISTS <<SQL
+CREATE ROLE 'app_read';
+SQL
+
+case grant-role-to-user-valid valid <<SQL
+GRANT 'app_read' TO 'user1'@'%';
+SQL
+
+case grant-role-and-privilege-mixed-syntax-error syntax-error ER_SYNTAX_ERROR <<SQL
+GRANT SELECT ON db.*, 'app_read' TO 'user1'@'%';
+SQL
+
+case grant-mandatory-role-revoke-runtime-error runtime-error ER_CANNOT_USER <<SQL
+SET GLOBAL mandatory_roles = 'app_read';
+REVOKE 'app_read' FROM 'user1'@'%';
+SQL
+
+case set-default-role-valid valid <<SQL
+SET DEFAULT ROLE 'app_read' TO 'user1'@'%';
+SQL
+
+case set-role-none-valid valid <<SQL
+SET ROLE NONE;
+SQL
+
+case set-role-all-except-valid valid <<SQL
+SET ROLE ALL EXCEPT 'app_write';
+SQL
+
+case current-role-function-valid valid <<SQL
+SELECT CURRENT_ROLE();
+SQL
+
+case clone-instance-version-mismatch-runtime-error runtime-error ER_CLONE_DONOR <<SQL
+CLONE INSTANCE FROM 'donor_user'@'donor_host':3306 IDENTIFIED BY 'pass';
+SQL
+
+case clone-instance-missing-privilege-runtime-error runtime-error ER_CLONE_ACCESS_DENIED <<SQL
+CLONE INSTANCE FROM 'user_without_backup'@'host':3306 IDENTIFIED BY 'pass';
+SQL
+
+case clone-instance-same-server-runtime-error runtime-error ER_CLONE_SAME_SERVER <<SQL
+CLONE LOCAL DATA DIRECTORY = '/tmp/clone_data';
+SQL
+
+case recursive-cte-default-depth-exceeded-runtime-error runtime-error ER_CTE_MAX_RECURSION_DEPTH <<SQL
+WITH RECURSIVE cte (n) AS (
+  SELECT 1
+  UNION ALL
+  SELECT n + 1 FROM cte
+) SELECT * FROM cte;
+SQL
+
+case recursive-cte-session-depth-increased-valid valid <<SQL
+SET SESSION cte_max_recursion_depth = 2000;
+WITH RECURSIVE cte (n) AS (
+  SELECT 1
+  UNION ALL
+  SELECT n + 1 FROM cte WHERE n < 1500
+) SELECT * FROM cte;
+SQL
+
+case recursive-cte-limit-in-recursive-part-valid valid <<SQL
+WITH RECURSIVE cte (n) AS (
+  SELECT 1
+  UNION ALL
+  SELECT n + 1 FROM cte LIMIT 100
+) SELECT * FROM cte;
+SQL
+
+case recursive-cte-limit-before-8.0.19-syntax-error syntax-error ExpectedToken <<SQL
+WITH RECURSIVE cte (n) AS (
+  SELECT 1
+  UNION ALL
+  SELECT n + 1 FROM cte LIMIT 100
+) SELECT * FROM cte;
+SQL
+
+case insert-row-alias-on-duplicate-valid valid <<SQL
+INSERT INTO jobs (id, status) VALUES (1, 'pending') AS new_row
+ON DUPLICATE KEY UPDATE status = new_row.status;
+SQL
+
+case insert-row-alias-with-column-alias-valid valid <<SQL
+INSERT INTO jobs (id, status) VALUES (1, 'pending') AS new_row (new_id, new_status)
+ON DUPLICATE KEY UPDATE status = new_row.new_status;
+SQL
+
+case insert-values-row-constructor-valid valid <<SQL
+INSERT INTO jobs (id, status) VALUES ROW(1, 'pending'), ROW(2, 'done');
+SQL
+
+case insert-values-row-mixed-syntax-error syntax-error ExpectedToken <<SQL
+INSERT INTO jobs (id, status) VALUES (1, 'pending'), ROW(2, 'done');
+SQL
+
+case insert-row-alias-before-8.0.19-syntax-error syntax-error ExpectedToken <<SQL
+INSERT INTO jobs (id, status) VALUES (1, 'pending') AS new_row
+ON DUPLICATE KEY UPDATE status = new_row.status;
+SQL
+
+case load-data-fields-before-lines-valid valid <<SQL
+LOAD DATA INFILE '/tmp/data.txt' INTO TABLE jobs
+FIELDS TERMINATED BY ',' LINES TERMINATED BY '\n';
+SQL
+
+case load-data-lines-before-fields-syntax-error syntax-error ExpectedToken <<SQL
+LOAD DATA INFILE '/tmp/data.txt' INTO TABLE jobs
+LINES TERMINATED BY '\n' FIELDS TERMINATED BY ',';
+SQL
+
+case load-data-missing-infile-syntax-error syntax-error ExpectedToken <<SQL
+LOAD DATA INTO TABLE jobs;
+SQL
+
+case select-into-outfile-missing-fields-mismatch-semantic-issue semantic-issue FieldMismatch <<SQL
+SELECT * INTO OUTFILE '/tmp/data.txt' FIELDS TERMINATED BY ',' FROM jobs;
+LOAD DATA INFILE '/tmp/data.txt' INTO TABLE jobs FIELDS TERMINATED BY '\t';
+SQL
+
+
+case mysql84-start-slave-syntax-error syntax-error ExpectedToken <<SQL
+START SLAVE;
+SQL
+
+case mysql84-stop-slave-syntax-error syntax-error ExpectedToken <<SQL
+STOP SLAVE;
+SQL
+
+case mysql84-show-slave-status-syntax-error syntax-error ExpectedToken <<SQL
+SHOW SLAVE STATUS;
+SQL
+
+case mysql84-show-slave-hosts-syntax-error syntax-error ExpectedToken <<SQL
+SHOW SLAVE HOSTS;
+SQL
+
+case mysql84-reset-slave-syntax-error syntax-error ExpectedToken <<SQL
+RESET SLAVE;
+SQL
+
+case mysql84-change-master-to-syntax-error syntax-error ExpectedToken <<SQL
+CHANGE MASTER TO MASTER_HOST = 'host';
+SQL
+
+case mysql84-reset-master-syntax-error syntax-error ExpectedToken <<SQL
+RESET MASTER;
+SQL
+
+case mysql84-show-master-status-syntax-error syntax-error ExpectedToken <<SQL
+SHOW MASTER STATUS;
+SQL
+
+case mysql84-purge-master-logs-syntax-error syntax-error ExpectedToken <<SQL
+PURGE MASTER LOGS TO 'log.000001';
+SQL
+
+case mysql84-show-master-logs-syntax-error syntax-error ExpectedToken <<SQL
+SHOW MASTER LOGS;
+SQL
+
+case mysql84-start-replica-valid valid <<SQL
+START REPLICA;
+SQL
+
+case mysql84-show-replica-status-valid valid <<SQL
+SHOW REPLICA STATUS;
+SQL
+
+case mysql84-change-replication-source-master-host-option-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+CHANGE REPLICATION SOURCE TO MASTER_HOST = 'host';
+SQL
+
+case mysql84-change-replication-source-valid valid <<SQL
+CHANGE REPLICATION SOURCE TO SOURCE_HOST = 'host', SOURCE_PORT = 3306;
+SQL
+
+case mysql84-com-show-slave-status-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SHOW STATUS LIKE 'Com_show_slave_status';
+SQL
+
+case mysql84-default-auth-plugin-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SET GLOBAL default_authentication_plugin = 'caching_sha2_password';
+SQL
+
+case mysql84-authentication-policy-valid valid <<SQL
+SET GLOBAL authentication_policy = 'caching_sha2_password,';
+SQL
+
+case mysql84-binlog-transaction-dependency-tracking-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SET GLOBAL binlog_transaction_dependency_tracking = 'WRITESET';
+SQL
+
+case mysql84-avoid-temporal-upgrade-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SET GLOBAL avoid_temporal_upgrade = ON;
+SQL
+
+case mysql84-show-old-temporals-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SET GLOBAL show_old_temporals = ON;
+SQL
+
+case mysql84-have-ssl-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SHOW VARIABLES LIKE 'have_ssl';
+SQL
+
+case mysql84-have-openssl-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SHOW VARIABLES LIKE 'have_openssl';
+SQL
+
+case mysql84-admin-ssl-option-removed-syntax-error syntax-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SET GLOBAL admin_ssl = ON;
+SQL
+
+case mysql84-innodb-option-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SET GLOBAL innodb = OFF;
+SQL
+
+case mysql84-skip-innodb-option-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SET GLOBAL skip_innodb = ON;
+SQL
+
+case mysql84-language-option-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SET GLOBAL language = '/usr/share/english';
+SQL
+
+case mysql84-no-dd-upgrade-option-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SET GLOBAL no_dd_upgrade = ON;
+SQL
+
+case mysql84-group-replication-ip-whitelist-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SET GLOBAL group_replication_ip_whitelist = '127.0.0.1';
+SQL
+
+case mysql84-group-replication-ip-allowlist-valid valid <<SQL
+SET GLOBAL group_replication_ip_allowlist = '127.0.0.1';
+SQL
+
+case mysql84-float-auto-increment-syntax-error syntax-error ER_WRONG_AUTO_KEY <<SQL
+CREATE TABLE t_f (id FLOAT AUTO_INCREMENT PRIMARY KEY);
+SQL
+
+case mysql84-double-auto-increment-syntax-error syntax-error ER_WRONG_AUTO_KEY <<SQL
+CREATE TABLE t_d (id DOUBLE AUTO_INCREMENT PRIMARY KEY);
+SQL
+
+case mysql84-lock-tables-low-priority-syntax-error syntax-error ER_PARSE_ERROR <<SQL
+LOCK TABLES jobs WRITE LOW_PRIORITY;
+SQL
+
+case mysql84-alter-tablespace-engine-clause-syntax-error syntax-error ER_PARSE_ERROR <<SQL
+ALTER TABLESPACE ts1 ENGINE = InnoDB;
+SQL
+
+case mysql84-drop-tablespace-engine-clause-syntax-error syntax-error ER_PARSE_ERROR <<SQL
+DROP TABLESPACE ts1 ENGINE = InnoDB;
+SQL
+
+case mysql84-mysql-native-password-plugin-disabled-runtime-error runtime-error ER_PLUGIN_IS_NOT_LOADED <<SQL
+CREATE USER 'u'@'%' IDENTIFIED WITH mysql_native_password BY 'pass';
+SQL
+
+case mysql84-authentication-fido-plugin-removed-runtime-error runtime-error ER_PLUGIN_IS_NOT_LOADED <<SQL
+CREATE USER 'u'@'%' IDENTIFIED WITH authentication_fido;
+SQL
+
+case mysql84-authentication-webauthn-valid valid <<SQL
+CREATE USER 'u'@'%' IDENTIFIED WITH authentication_webauthn;
+SQL
+
+case mysql84-keyring-file-data-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SET GLOBAL keyring_file_data = '/path/to/keyring';
+SQL
+
+case mysql84-information-schema-tablespaces-removed-runtime-error runtime-error ER_BAD_TABLE_ERROR <<SQL
+SELECT * FROM INFORMATION_SCHEMA.TABLESPACES;
+SQL
+
+case mysql84-qualify-reserved-word-syntax-error syntax-error ExpectedToken <<SQL
+SELECT id, ROW_NUMBER() OVER () AS qualify FROM jobs;
+SQL
+
+case mysql84-qualify-reserved-word-backtick-valid valid <<SQL
+SELECT id, ROW_NUMBER() OVER () AS `qualify` FROM jobs;
+SQL
+
+case mysql84-intersect-reserved-word-syntax-error syntax-error ExpectedToken <<SQL
+SELECT id FROM jobs INTERSECT SELECT id FROM claims;
+SQL
+
+case mysql84-tablesample-reserved-word-syntax-error syntax-error ExpectedToken <<SQL
+SELECT * FROM jobs TABLESAMPLE BERNOULLI(10);
+SQL
+
+case mysql84-lag-reserved-word-alias-syntax-error syntax-error ExpectedToken <<SQL
+SELECT id AS lag FROM jobs;
+SQL
+
+case mysql84-recursive-reserved-word-alias-syntax-error syntax-error ExpectedToken <<SQL
+SELECT id AS recursive FROM jobs;
+SQL
+
+case mysql84-return-reserved-word-alias-syntax-error syntax-error ExpectedToken <<SQL
+SELECT id AS return FROM jobs;
+SQL
+
+case mysql84-insert-delayed-removed-warning valid <<SQL
+INSERT DELAYED INTO jobs (id, status) VALUES (1, 'pending');
+SQL
+
+case mysql84-insert-delayed-table-level-lock-runtime-error runtime-error ER_WARN_LEGACY_SYNTAX_CONVERTED <<SQL
+INSERT DELAYED INTO jobs (id, status) VALUES (1, 'pending');
+SQL
+
+case mysql84-sql-calc-found-rows-reserved-syntax-error syntax-error ExpectedToken <<SQL
+SELECT SQL_CALC_FOUND_ROWS id FROM jobs LIMIT 10;
+SQL
+
+case mysql84-sql-calc-found-rows-backtick-valid valid <<SQL
+SELECT `SQL_CALC_FOUND_ROWS` FROM jobs;
+SQL
+
+case stored-routine-lock-tables-not-permitted-syntax-error syntax-error ER_SP_BADSTATEMENT <<SQL
+CREATE PROCEDURE sp_lock()
+BEGIN
+  LOCK TABLES jobs WRITE;
+END;
+SQL
+
+case stored-routine-unlock-tables-not-permitted-syntax-error syntax-error ER_SP_BADSTATEMENT <<SQL
+CREATE PROCEDURE sp_unlock()
+BEGIN
+  UNLOCK TABLES;
+END;
+SQL
+
+case stored-routine-alter-view-not-permitted-syntax-error syntax-error ER_SP_BADSTATEMENT <<SQL
+CREATE PROCEDURE sp_alter_view()
+BEGIN
+  ALTER VIEW v_test AS SELECT id FROM jobs;
+END;
+SQL
+
+case stored-routine-load-data-not-permitted-syntax-error syntax-error ER_SP_BADSTATEMENT <<SQL
+CREATE PROCEDURE sp_load()
+BEGIN
+  LOAD DATA INFILE '/tmp/data.txt' INTO TABLE jobs;
+END;
+SQL
+
+case stored-routine-load-xml-not-permitted-syntax-error syntax-error ER_SP_BADSTATEMENT <<SQL
+CREATE PROCEDURE sp_load_xml()
+BEGIN
+  LOAD XML INFILE '/tmp/data.xml' INTO TABLE jobs;
+END;
+SQL
+
+case stored-function-prepared-not-permitted-runtime-error runtime-error ER_SP_BADSTATEMENT <<SQL
+CREATE FUNCTION fn_prep() RETURNS INT DETERMINISTIC
+BEGIN
+  PREPARE stmt FROM 'SELECT 1';
+  RETURN 1;
+END;
+SQL
+
+case stored-function-select-without-into-not-permitted-runtime-error runtime-error ER_SP_BADSELECT <<SQL
+CREATE FUNCTION fn_bad_select() RETURNS INT DETERMINISTIC
+BEGIN
+  SELECT id FROM jobs LIMIT 1;
+  RETURN 1;
+END;
+SQL
+
+case stored-function-show-not-permitted-runtime-error runtime-error ER_SP_BADSTATEMENT <<SQL
+CREATE FUNCTION fn_show() RETURNS INT DETERMINISTIC
+BEGIN
+  SHOW TABLES;
+  RETURN 1;
+END;
+SQL
+
+case stored-function-flush-not-permitted-runtime-error runtime-error ER_SP_BADSTATEMENT <<SQL
+CREATE FUNCTION fn_flush() RETURNS INT DETERMINISTIC
+BEGIN
+  FLUSH PRIVILEGES;
+  RETURN 1;
+END;
+SQL
+
+case stored-function-start-transaction-not-permitted-runtime-error runtime-error ER_SP_BADSTATEMENT <<SQL
+CREATE FUNCTION fn_tx() RETURNS INT DETERMINISTIC
+BEGIN
+  START TRANSACTION;
+  RETURN 1;
+END;
+SQL
+
+case stored-procedure-use-statement-not-permitted-syntax-error syntax-error ER_SP_BADSTATEMENT <<SQL
+CREATE PROCEDURE sp_use()
+BEGIN
+  USE other_db;
+END;
+SQL
+
+case stored-procedure-select-into-local-var-valid valid <<SQL
+CREATE PROCEDURE sp_into()
+BEGIN
+  DECLARE v_id INT;
+  SELECT id INTO v_id FROM jobs LIMIT 1;
+END;
+SQL
+
+case stored-function-select-into-valid valid <<SQL
+CREATE FUNCTION fn_into() RETURNS INT DETERMINISTIC
+BEGIN
+  DECLARE v_id INT;
+  SELECT id INTO v_id FROM jobs LIMIT 1;
+  RETURN v_id;
+END;
+SQL
+
+case declare-after-executable-statement-syntax-error syntax-error ER_SP_DECL_NOT_ALLOWED <<SQL
+CREATE PROCEDURE sp_decl_bad()
+BEGIN
+  SELECT 1;
+  DECLARE x INT;
+END;
+SQL
+
+case declare-cursor-before-variable-syntax-error syntax-error ER_SP_DECL_ORDER <<SQL
+CREATE PROCEDURE sp_order_bad()
+BEGIN
+  DECLARE cur CURSOR FOR SELECT id FROM jobs;
+  DECLARE x INT;
+END;
+SQL
+
+case declare-handler-before-cursor-syntax-error syntax-error ER_SP_DECL_ORDER <<SQL
+CREATE PROCEDURE sp_order_bad2()
+BEGIN
+  DECLARE done INT DEFAULT 0;
+  DECLARE CONTINUE HANDLER FOR NOT FOUND SET done = 1;
+  DECLARE cur CURSOR FOR SELECT id FROM jobs;
+END;
+SQL
+
+case declare-correct-order-valid valid <<SQL
+CREATE PROCEDURE sp_order_ok()
+BEGIN
+  DECLARE x INT;
+  DECLARE done INT DEFAULT 0;
+  DECLARE cur CURSOR FOR SELECT id FROM jobs;
+  DECLARE CONTINUE HANDLER FOR NOT FOUND SET done = 1;
+END;
+SQL
+
+case stored-function-recursive-runtime-error runtime-error ER_SP_NO_RECURSION <<SQL
+CREATE FUNCTION fn_rec(n INT) RETURNS INT DETERMINISTIC
+BEGIN
+  IF n <= 0 THEN RETURN 0;
+  ELSE RETURN fn_rec(n - 1);
+  END IF;
+END;
+SQL
+
+case stored-procedure-recursive-default-disabled-runtime-error runtime-error ER_SP_RECURSION_LIMIT <<SQL
+CREATE PROCEDURE sp_rec(n INT)
+BEGIN
+  IF n > 0 THEN CALL sp_rec(n - 1); END IF;
+END;
+SQL
+
+case stored-procedure-recursive-enabled-valid valid <<SQL
+SET max_sp_recursion_depth = 5;
+CREATE PROCEDURE sp_rec(n INT)
+BEGIN
+  IF n > 0 THEN CALL sp_rec(n - 1); END IF;
+END;
+SQL
+
+case signal-not-preparable-syntax-error syntax-error ER_UNSUPPORTED_PS <<SQL
+PREPARE stmt FROM 'SIGNAL SQLSTATE ''45000''';
+SQL
+
+case resignal-not-preparable-syntax-error syntax-error ER_UNSUPPORTED_PS <<SQL
+PREPARE stmt FROM 'RESIGNAL';
+SQL
+
+case get-diagnostics-not-preparable-syntax-error syntax-error ER_UNSUPPORTED_PS <<SQL
+PREPARE stmt FROM 'GET DIAGNOSTICS @x = NUMBER';
+SQL
+
+case signal-in-stored-procedure-valid valid <<SQL
+CREATE PROCEDURE sp_signal()
+BEGIN
+  SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'custom';
+END;
+SQL
+
+case clone-version-mismatch-pre-8.0.37-runtime-error runtime-error ER_CLONE_DONOR_VERSION <<SQL
+CLONE INSTANCE FROM 'user'@'host':3306 IDENTIFIED BY 'pass';
+SQL
+
+case clone-donor-missing-backup-admin-runtime-error runtime-error ER_CLONE_ACCESS_DENIED <<SQL
+CLONE INSTANCE FROM 'no_backup_user'@'host':3306 IDENTIFIED BY 'pass';
+SQL
+
+case clone-recipient-missing-clone-admin-runtime-error runtime-error ER_CLONE_ACCESS_DENIED <<SQL
+CLONE INSTANCE FROM 'user'@'host':3306 IDENTIFIED BY 'pass';
+SQL
+
+case clone-donor-not-in-valid-list-runtime-error runtime-error ER_CLONE_DONOR <<SQL
+SET GLOBAL clone_valid_donor_list = 'other_host:3306';
+CLONE INSTANCE FROM 'user'@'allowed_host':3306 IDENTIFIED BY 'pass';
+SQL
+
+case clone-local-data-directory-valid valid <<SQL
+CLONE LOCAL DATA DIRECTORY = '/tmp/clone_dir';
+SQL
+
+case clone-plugin-not-installed-runtime-error runtime-error ER_PLUGIN_IS_NOT_LOADED <<SQL
+CLONE INSTANCE FROM 'user'@'host':3306 IDENTIFIED BY 'pass';
+SQL
+
+case srid-4326-lat-long-order-returns-null semantic-issue ReturnsNull <<SQL
+SELECT ST_GeomFromText('POINT(40 -74)', 4326);
+SQL
+
+case srid-4326-long-lat-explicit-valid valid <<SQL
+SELECT ST_GeomFromText('POINT(-74 40)', 4326, 'axis-order=long-lat');
+SQL
+
+case srid-4326-latitude-out-of-range-error runtime-error ER_LATITUDE_OUT_OF_RANGE <<SQL
+SELECT ST_GeomFromText('POINT(-74 91)', 4326, 'axis-order=long-lat');
+SQL
+
+case srid-4326-longitude-out-of-range-error runtime-error ER_LONGITUDE_OUT_OF_RANGE <<SQL
+SELECT ST_GeomFromText('POINT(181 40)', 4326, 'axis-order=long-lat');
+SQL
+
+case geometry-column-srid-mismatch-insert-runtime-error runtime-error ER_GIS_DIFFERENT_SRID_VALUES <<SQL
+INSERT INTO t_geo (location) VALUES (ST_GeomFromText('POINT(1 1)', 0));
+SQL
+
+case window-lag-as-alias-without-backtick-syntax-error syntax-error ExpectedToken <<SQL
+SELECT id, LAG(id) OVER (ORDER BY id) AS lag FROM jobs;
+SQL
+
+case window-lag-as-alias-backtick-valid valid <<SQL
+SELECT id, LAG(id) OVER (ORDER BY id) AS `lag` FROM jobs;
+SQL
+
+case window-lag-invalid-n-negative-runtime-error runtime-error ER_WRONG_ARGUMENTS <<SQL
+SELECT LAG(id, -1) OVER (ORDER BY id) FROM jobs;
+SQL
+
+case window-lag-invalid-n-null-runtime-error runtime-error ER_WRONG_ARGUMENTS <<SQL
+SELECT LAG(id, NULL) OVER (ORDER BY id) FROM jobs;
+SQL
+
+
+
+case mysql84-change-replication-source-master-ssl-option-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+CHANGE REPLICATION SOURCE TO MASTER_SSL = 1;
+SQL
+
+case mysql84-start-replica-master-log-file-option-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+START REPLICA MASTER_LOG_FILE = 'binlog.000001';
+SQL
+
+case mysql84-show-binary-log-status-valid valid <<SQL
+SHOW BINARY LOG STATUS;
+SQL
+
+case mysql84-show-binary-logs-valid valid <<SQL
+SHOW BINARY LOGS;
+SQL
+
+case mysql84-reset-binary-logs-and-gtids-valid valid <<SQL
+RESET BINARY LOGS AND GTIDS;
+SQL
+
+case mysql84-purge-binary-logs-valid valid <<SQL
+PURGE BINARY LOGS TO 'binlog.000010';
+SQL
+
+case mysql84-change-replication-source-source-ssl-valid valid <<SQL
+CHANGE REPLICATION SOURCE TO SOURCE_SSL = 1;
+SQL
+
+case mysql84-authentication-policy-invalid-value-runtime-error runtime-error ER_WRONG_VALUE_FOR_VAR <<SQL
+SET GLOBAL authentication_policy = 'invalid_plugin';
+SQL
+
+case mysql84-authentication-policy-single-factor-valid valid <<SQL
+SET GLOBAL authentication_policy = 'caching_sha2_password';
+SQL
+
+case mysql84-authentication-policy-multi-factor-valid valid <<SQL
+SET GLOBAL authentication_policy = 'caching_sha2_password,authentication_webauthn';
+SQL
+
+case mysql84-create-user-mysql-native-password-not-loaded-runtime-error runtime-error ER_PLUGIN_IS_NOT_LOADED <<SQL
+CREATE USER 'legacy'@'%' IDENTIFIED WITH mysql_native_password BY 'pass';
+SQL
+
+case mysql84-create-user-default-plugin-valid valid <<SQL
+CREATE USER 'modern'@'%' IDENTIFIED BY 'pass';
+SQL
+
+case mysql84-auth-fido-plugin-removed-runtime-error runtime-error ER_PLUGIN_IS_NOT_LOADED <<SQL
+CREATE USER 'u'@'%' IDENTIFIED WITH authentication_fido;
+SQL
+
+case mysql84-auth-webauthn-plugin-valid valid <<SQL
+CREATE USER 'u'@'%' IDENTIFIED WITH authentication_webauthn;
+SQL
+
+case info-schema-tables-column-case-insensitive-valid valid <<SQL
+SELECT table_name FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'db';
+SQL
+
+case info-schema-tables-expiry-zero-returns-fresh-stats-valid valid <<SQL
+SET SESSION information_schema_stats_expiry = 0;
+SELECT TABLE_ROWS FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = 'jobs';
+SQL
+
+case info-schema-tables-expiry-default-cached-stats-valid valid <<SQL
+SET SESSION information_schema_stats_expiry = 86400;
+SELECT TABLE_ROWS FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = 'jobs';
+SQL
+
+case info-schema-create-table-like-view-fails-runtime-error runtime-error ER_WRONG_OBJECT <<SQL
+CREATE TABLE t_copy LIKE INFORMATION_SCHEMA.TABLES;
+SQL
+
+case info-schema-mysql-system-tables-invisible-runtime-error runtime-error ER_NO_SUCH_TABLE <<SQL
+SELECT * FROM mysql.innodb_table_stats;
+SQL
+
+case atomic-ddl-create-table-rollback-on-error-runtime-error runtime-error ER_CANT_CREATE_TABLE <<SQL
+CREATE TABLE t_atomic (id INT, FOREIGN KEY (id) REFERENCES non_existent (id));
+SQL
+
+case atomic-ddl-drop-multiple-tables-partial-failure-runtime-error runtime-error ER_BAD_TABLE_ERROR <<SQL
+DROP TABLE jobs, non_existent_table;
+SQL
+
+case atomic-ddl-inside-transaction-implicit-commit-semantic-issue ImplicitCommit <<SQL
+START TRANSACTION;
+INSERT INTO jobs (id) VALUES (1);
+CREATE TABLE t_ddl (id INT);
+ROLLBACK;
+SQL
+
+case atomic-ddl-non-innodb-not-atomic-semantic-issue NonAtomic <<SQL
+CREATE TABLE t_myisam (id INT) ENGINE = MyISAM;
+ALTER TABLE t_myisam ADD COLUMN name VARCHAR(10);
+SQL
+
+case atomic-ddl-create-user-rollback-on-duplicate-runtime-error runtime-error ER_CANNOT_USER <<SQL
+CREATE USER 'dup'@'%' IDENTIFIED BY 'pass';
+CREATE USER 'dup'@'%' IDENTIFIED BY 'pass', 'dup2'@'%' IDENTIFIED BY 'pass';
+SQL
+
+case atomic-ddl-grant-rollback-on-invalid-privilege-runtime-error runtime-error ER_SYNTAX_ERROR <<SQL
+GRANT SELECT, INVALID_PRIV ON db.* TO 'user'@'%';
+SQL
+
+case fk-non-unique-key-default-rejected-runtime-error runtime-error ER_FK_NO_INDEX_PARENT <<SQL
+CREATE TABLE child (pid INT, FOREIGN KEY (pid) REFERENCES parent (non_unique_col));
+SQL
+
+case fk-non-unique-key-allowed-when-restriction-off-valid valid <<SQL
+SET GLOBAL restrict_fk_on_non_standard_key = OFF;
+CREATE TABLE child (pid INT, FOREIGN KEY (pid) REFERENCES parent (non_unique_col));
+SQL
+
+case fk-partial-key-default-rejected-runtime-error runtime-error ER_FK_NO_INDEX_PARENT <<SQL
+CREATE TABLE child (pid VARCHAR(10), FOREIGN KEY (pid) REFERENCES parent (name(5)));
+SQL
+
+case fk-standard-unique-key-valid valid <<SQL
+CREATE TABLE child (pid INT, FOREIGN KEY (pid) REFERENCES parent (id));
+SQL
+
+case reserved-word-intersect-as-alias-syntax-error syntax-error ExpectedToken <<SQL
+SELECT id AS intersect FROM jobs;
+SQL
+
+case reserved-word-tablesample-as-column-syntax-error syntax-error ExpectedToken <<SQL
+CREATE TABLE t (tablesample INT);
+SQL
+
+case reserved-word-qualify-as-column-alias-backtick-valid valid <<SQL
+SELECT id AS `qualify` FROM jobs;
+SQL
+
+case reserved-word-manual-as-alias-syntax-error syntax-error ExpectedToken <<SQL
+SELECT id AS manual FROM jobs;
+SQL
+
+case float-auto-increment-create-error-runtime-error ER_WRONG_FIELD_SPEC <<SQL
+CREATE TABLE t_float (id FLOAT AUTO_INCREMENT PRIMARY KEY);
+SQL
+
+case double-auto-increment-create-error-runtime-error ER_WRONG_FIELD_SPEC <<SQL
+CREATE TABLE t_double (id DOUBLE AUTO_INCREMENT PRIMARY KEY);
+SQL
+
+case int-auto-increment-valid valid <<SQL
+CREATE TABLE t_int (id INT AUTO_INCREMENT PRIMARY KEY);
+SQL
+
+case select-into-outfile-secure-file-priv-runtime-error runtime-error ER_OPTION_PREVENTS_STATEMENT <<SQL
+SELECT * FROM jobs INTO OUTFILE '/root/outfile.txt';
+SQL
+
+case load-data-local-disabled-runtime-error runtime-error ER_OPTION_PREVENTS_STATEMENT <<SQL
+LOAD DATA LOCAL INFILE '/tmp/data.txt' INTO TABLE jobs;
+SQL
+
+case column-named-constraint-unique-syntax-error syntax-error ER_PARSE_ERROR <<SQL
+CREATE TABLE c (id INT, a INT CONSTRAINT uq UNIQUE);
+SQL
+
+case column-named-constraint-primary-key-syntax-error syntax-error ER_PARSE_ERROR <<SQL
+CREATE TABLE c (id INT CONSTRAINT pk PRIMARY KEY);
+SQL
+
+case column-named-constraint-references-syntax-error syntax-error ER_PARSE_ERROR <<SQL
+CREATE TABLE c (id INT, a INT CONSTRAINT fk REFERENCES p(id));
+SQL
+
+case column-named-constraint-not-null-syntax-error syntax-error ER_PARSE_ERROR <<SQL
+CREATE TABLE c (id INT, a INT CONSTRAINT nn NOT NULL);
+SQL
+
+case column-named-constraint-default-syntax-error syntax-error ER_PARSE_ERROR <<SQL
+CREATE TABLE c (id INT, a INT CONSTRAINT df DEFAULT 1);
+SQL
+
+case column-named-constraint-null-syntax-error syntax-error ER_PARSE_ERROR <<SQL
+CREATE TABLE c (id INT, a INT CONSTRAINT nl NULL);
+SQL
+
+case column-named-constraint-comment-syntax-error syntax-error ER_PARSE_ERROR <<SQL
+CREATE TABLE c (id INT, a INT CONSTRAINT x COMMENT 'c');
+SQL
+
+case column-named-constraint-check-valid valid <<SQL
+CREATE TABLE c (id INT, a INT CONSTRAINT ck CHECK (a > 0));
+SQL
+
+case table-level-named-unique-valid valid <<SQL
+CREATE TABLE c (id INT, a INT, CONSTRAINT uq UNIQUE (a));
+SQL
+
+case table-level-named-foreign-key-valid valid <<SQL
+CREATE TABLE c (id INT, pid INT, CONSTRAINT fk FOREIGN KEY (pid) REFERENCES p(id));
+SQL
+
+case column-level-references-bare-accepted-but-ignored semantic-issue SilentIgnore <<SQL
+CREATE TABLE child (a INT REFERENCES parents(id));
+SQL
+
+case column-level-references-bare-show-create-has-no-fk semantic-issue NoForeignKeyCreated <<SQL
+SHOW CREATE TABLE child;
+SQL
+
+case column-level-references-named-syntax-error syntax-error ER_PARSE_ERROR <<SQL
+CREATE TABLE child (a INT CONSTRAINT f REFERENCES parents(id));
+SQL
+
+case table-level-foreign-key-explicit-valid valid <<SQL
+CREATE TABLE child (a INT, FOREIGN KEY (a) REFERENCES parents(id));
+SQL
+
+case mysql84-ssl-server-option-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SET GLOBAL ssl = ON;
+SQL
+
+case mysql84-skip-ssl-server-option-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SET GLOBAL skip_ssl = ON;
+SQL
+
+case mysql84-have-ssl-query-returns-empty-valid valid <<SQL
+SHOW VARIABLES LIKE 'have_ssl';
+SQL
+
+case mysql84-keyring-file-data-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SET GLOBAL keyring_file_data = '/path/to/keyring';
+SQL
+
+case mysql84-keyring-encrypted-file-data-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SET GLOBAL keyring_encrypted_file_data = '/path/to/keyring';
+SQL
+
+case mysql84-keyring-oci-ca-certificate-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SET GLOBAL keyring_oci_ca_certificate = '/path/to/ca.pem';
+SQL
+
+case mysql84-keyring-oci-master-key-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SET GLOBAL keyring_oci_master_key = 'ocid1.key.xxx';
+SQL
+
+case mysql84-authentication-fido-rp-id-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SET GLOBAL authentication_fido_rp_id = 'example.com';
+SQL
+
+case mysql84-group-replication-recovery-complete-at-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SET GLOBAL group_replication_recovery_complete_at = 'TRANSACTIONS_APPLIED';
+SQL
+
+case mysql84-no-dd-upgrade-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SET GLOBAL no_dd_upgrade = ON;
+SQL
+
+case mysql84-old-option-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SET GLOBAL old = ON;
+SQL
+
+case mysql84-new-option-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SET GLOBAL new = ON;
+SQL
+
+case mysql84-character-set-client-handshake-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SET GLOBAL character_set_client_handshake = OFF;
+SQL
+
+case mysql84-old-style-user-limits-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SET GLOBAL old_style_user_limits = ON;
+SQL
+
+case mysql84-log-bin-use-v1-events-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SET GLOBAL log_bin_use_v1_events = ON;
+SQL
+
+case mysql84-relay-log-info-file-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SET GLOBAL relay_log_info_file = 'relay-log.info';
+SQL
+
+case mysql84-relay-log-info-repository-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SET GLOBAL relay_log_info_repository = 'TABLE';
+SQL
+
+case mysql84-master-info-file-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SET GLOBAL master_info_file = 'master.info';
+SQL
+
+case mysql84-master-info-repository-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SET GLOBAL master_info_repository = 'TABLE';
+SQL
+
+case mysql84-slave-rows-search-algorithms-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SET GLOBAL slave_rows_search_algorithms = 'INDEX_SCAN,HASH_SCAN';
+SQL
+
+case mysql84-change-replication-source-master-auto-position-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+CHANGE REPLICATION SOURCE TO MASTER_AUTO_POSITION = 1;
+SQL
+
+case mysql84-change-replication-source-master-bind-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+CHANGE REPLICATION SOURCE TO MASTER_BIND = '192.168.1.1';
+SQL
+
+case mysql84-change-replication-source-master-user-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+CHANGE REPLICATION SOURCE TO MASTER_USER = 'repl';
+SQL
+
+case mysql84-change-replication-source-master-delay-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+CHANGE REPLICATION SOURCE TO MASTER_DELAY = 60;
+SQL
+
+case mysql84-change-replication-source-master-retry-count-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+CHANGE REPLICATION SOURCE TO MASTER_RETRY_COUNT = 10;
+SQL
+
+case mysql84-change-replication-source-master-connect-retry-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+CHANGE REPLICATION SOURCE TO MASTER_CONNECT_RETRY = 30;
+SQL
+
+case mysql84-change-replication-source-master-tls-version-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+CHANGE REPLICATION SOURCE TO MASTER_TLS_VERSION = 'TLSv1.2';
+SQL
+
+case mysql84-change-replication-source-master-heartbeat-period-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+CHANGE REPLICATION SOURCE TO MASTER_HEARTBEAT_PERIOD = 10;
+SQL
+
+case mysql84-change-replication-source-master-compression-algorithms-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+CHANGE REPLICATION SOURCE TO MASTER_COMPRESSION_ALGORITHMS = 'zstd';
+SQL
+
+case mysql84-change-replication-source-master-zstd-compression-level-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+CHANGE REPLICATION SOURCE TO MASTER_ZSTD_COMPRESSION_LEVEL = 3;
+SQL
+
+case mysql84-change-replication-source-master-public-key-path-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+CHANGE REPLICATION SOURCE TO MASTER_PUBLIC_KEY_PATH = '/path/to/key.pub';
+SQL
+
+case mysql84-change-replication-source-get-master-public-key-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+CHANGE REPLICATION SOURCE TO GET_MASTER_PUBLIC_KEY = 1;
+SQL
+
+case mysql84-change-replication-source-master-ssl-ca-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+CHANGE REPLICATION SOURCE TO MASTER_SSL_CA = '/path/to/ca.pem';
+SQL
+
+case mysql84-change-replication-source-master-ssl-capath-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+CHANGE REPLICATION SOURCE TO MASTER_SSL_CAPATH = '/path/to/certs';
+SQL
+
+case mysql84-change-replication-source-master-ssl-cert-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+CHANGE REPLICATION SOURCE TO MASTER_SSL_CERT = '/path/to/cert.pem';
+SQL
+
+case mysql84-change-replication-source-master-ssl-cipher-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+CHANGE REPLICATION SOURCE TO MASTER_SSL_CIPHER = 'AES256-SHA';
+SQL
+
+case mysql84-change-replication-source-master-ssl-key-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+CHANGE REPLICATION SOURCE TO MASTER_SSL_KEY = '/path/to/key.pem';
+SQL
+
+case mysql84-change-replication-source-master-ssl-verify-server-cert-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+CHANGE REPLICATION SOURCE TO MASTER_SSL_VERIFY_SERVER_CERT = 1;
+SQL
+
+case mysql84-change-replication-source-master-ssl-crl-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+CHANGE REPLICATION SOURCE TO MASTER_SSL_CRL = '/path/to/crl.pem';
+SQL
+
+case mysql84-change-replication-source-master-ssl-crlpath-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+CHANGE REPLICATION SOURCE TO MASTER_SSL_CRLPATH = '/path/to/crls';
+SQL
+
+case mysql84-change-replication-source-master-log-file-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+CHANGE REPLICATION SOURCE TO MASTER_LOG_FILE = 'binlog.000001';
+SQL
+
+case mysql84-change-replication-source-master-log-pos-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+CHANGE REPLICATION SOURCE TO MASTER_LOG_POS = 4;
+SQL
+
+
+case mysql84-x-plugin-enabled-by-default-semantic-issue UnexpectedListener <<SQL
+SELECT 1;
+SQL
+
+case mysql84-mysqlx-bind-address-default-wildcard-semantic-issue SecurityRisk <<SQL
+SHOW VARIABLES LIKE 'mysqlx_bind_address';
+SQL
+
+case mysql84-mysqlx-bind-address-startup-only-runtime-error runtime-error ER_VARIABLE_IS_READONLY <<SQL
+SET GLOBAL mysqlx_bind_address = '127.0.0.1';
+SQL
+
+case mysql84-mysqlx-off-disable-valid valid <<SQL
+SET GLOBAL mysqlx = OFF;
+SQL
+
+case mysql84-mysqlx-unknown-option-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SET GLOBAL mysqlx_unknown_option = 1;
+SQL
+
+case mysql84-innodb-adaptive-hash-index-default-off-semantic-issue PerformanceRegression <<SQL
+SHOW VARIABLES LIKE 'innodb_adaptive_hash_index';
+SQL
+
+case mysql84-innodb-change-buffering-default-none-semantic-issue PerformanceRegression <<SQL
+SHOW VARIABLES LIKE 'innodb_change_buffering';
+SQL
+
+case mysql84-audit-log-plugin-deprecated-semantic-issue DeprecationWarning <<SQL
+INSTALL PLUGIN audit_log SONAME 'audit_log.so';
+SQL
+
+case mysql84-audit-log-filter-component-conflict-runtime-error runtime-error ER_PLUGIN_IS_NOT_LOADED <<SQL
+INSTALL COMPONENT 'file://component_audit_log_filter';
+INSTALL PLUGIN audit_log SONAME 'audit_log.so';
+SQL
+
+case mysql84-audit-log-legacy-variables-ignored-semantic-issue SilentIgnore <<SQL
+SET GLOBAL audit_log_policy = 'ALL';
+SQL
+
+case mysql84-audit-log-filter-variable-valid valid <<SQL
+SET GLOBAL audit_log_filter.max_size = 1073741824;
+SQL
+
+case mysql84-terminology-use-previous-before-8-2-0-valid valid <<SQL
+SET SESSION terminology_use_previous = 'BEFORE_8_2_0';
+SQL
+
+case mysql84-terminology-use-previous-server-valid valid <<SQL
+SET SESSION terminology_use_previous = 'SERVER';
+SQL
+
+case mysql84-terminology-use-previous-invalid-value-runtime-error runtime-error ER_WRONG_VALUE_FOR_VAR <<SQL
+SET SESSION terminology_use_previous = 'INVALID_VALUE';
+SQL
+
+case mysql84-group-replication-consistency-default-before-on-primary-failover-semantic-issue BehavioralChange <<SQL
+SHOW VARIABLES LIKE 'group_replication_consistency';
+SQL
+
+case mysql84-group-replication-exit-state-action-offline-mode-semantic-issue BehavioralChange <<SQL
+SHOW VARIABLES LIKE 'group_replication_exit_state_action';
+SQL
+
+case mysql84-source-retry-count-default-10-semantic-issue BehavioralChange <<SQL
+SHOW VARIABLES LIKE 'source_retry_count';
+SQL
+
+case mysql84-thread-pool-longrun-trx-limit-valid valid <<SQL
+SET GLOBAL thread_pool_longrun_trx_limit = 5000;
+SQL
+
+case mysql84-thread-pool-max-transactions-limit-zero-to-nonzero-runtime-error runtime-error ER_WRONG_VALUE_FOR_VAR <<SQL
+SET GLOBAL thread_pool_max_transactions_limit = 100;
+SQL
+
+case mysql84-set-any-definer-privilege-valid valid <<SQL
+GRANT SET_ANY_DEFINER ON *.* TO 'admin'@'%';
+SQL
+
+case mysql84-mysql-native-password-on-startup-valid valid <<SQL
+SET GLOBAL mysql_native_password = ON;
+SQL
+
+case mysql84-mysql-native-password-off-default-runtime-error runtime-error ER_PLUGIN_IS_NOT_LOADED <<SQL
+CREATE USER 'u'@'%' IDENTIFIED WITH mysql_native_password BY 'pass';
+SQL
+
+case mysql84-keyring-migration-from-component-valid valid <<SQL
+SET GLOBAL keyring_migration_from_component = 'component_keyring_file';
+SQL
+
+case mysql84-component-keyring-file-valid valid <<SQL
+INSTALL COMPONENT 'file://component_keyring_file';
+SQL
+
+case mysql84-restrict-fk-on-non-standard-key-deprecated-semantic-issue DeprecationWarning <<SQL
+SET GLOBAL restrict_fk_on_non_standard_key = OFF;
+SQL
+
+case mysql84-mysqlx-compression-algorithms-empty-valid valid <<SQL
+SET GLOBAL mysqlx_compression_algorithms = '';
+SQL
+
+case mysql84-mysqlx-max-connections-valid valid <<SQL
+SET GLOBAL mysqlx_max_connections = 200;
+SQL
+
+
+case mysql84-mysqlpump-client-removed-semantic-issue ToolUnavailable <<SQL
+mysqlpump --databases db1 --users > backup.sql;
+SQL
+
+case mysql84-mysqldump-replacement-valid valid <<SQL
+mysqldump --databases db1 --users > backup.sql;
+SQL
+
+case mysql84-thread-pool-information-schema-deprecated-semantic-issue DeprecationWarning <<SQL
+SELECT * FROM INFORMATION_SCHEMA.TP_THREAD_STATE;
+SQL
+
+case mysql84-thread-pool-performance-schema-valid valid <<SQL
+SELECT * FROM performance_schema.tp_thread_state;
+SQL
+
+case mysql84-thread-pool-information-schema-group-stats-deprecated-semantic-issue DeprecationWarning <<SQL
+SELECT * FROM INFORMATION_SCHEMA.TP_THREAD_GROUP_STATS;
+SQL
+
+case mysql84-thread-pool-performance-schema-group-stats-valid valid <<SQL
+SELECT * FROM performance_schema.tp_thread_group_stats;
+SQL
+
+case mysql84-deprecated-i-s-processlist-access-counter-valid valid <<SQL
+SHOW STATUS LIKE 'Deprecated_use_i_s_processlist_count';
+SQL
+
+case mysql84-deprecated-i-s-processlist-last-timestamp-valid valid <<SQL
+SHOW STATUS LIKE 'Deprecated_use_i_s_processlist_last_timestamp';
+SQL
+
+case mysql84-version-with-update-valid valid <<SQL
+SELECT VERSION_WITH_UPDATE();
+SQL
+
+case mysql84-tls-sni-server-name-status-valid valid <<SQL
+SHOW STATUS LIKE 'Tls_sni_server_name';
+SQL
+
+case mysql84-tls-certificates-enforced-validation-valid valid <<SQL
+SET GLOBAL tls_certificates_enforced_validation = ON;
+SQL
+
+case mysql84-thread-pool-longrun-trx-limit-introduced-valid valid <<SQL
+SET GLOBAL thread_pool_longrun_trx_limit = 10000;
+SQL
+
+case mysql84-create-event-disable-on-slave-deprecated-semantic-issue DeprecationWarning <<SQL
+CREATE EVENT e_test ON SCHEDULE EVERY 1 HOUR DISABLE ON SLAVE DO SELECT 1;
+SQL
+
+case mysql84-create-event-disable-on-replica-valid valid <<SQL
+CREATE EVENT e_test ON SCHEDULE EVERY 1 HOUR DISABLE ON REPLICA DO SELECT 1;
+SQL
+
+case mysql84-events-table-status-replica-side-disabled-valid valid <<SQL
+SELECT STATUS FROM INFORMATION_SCHEMA.EVENTS WHERE EVENT_NAME = 'e_test';
+SQL
+
+case mysql84-parallel-nonreserved-after-8-4-11-valid valid <<SQL
+CREATE TABLE t_parallel (parallel INT);
+SQL
+
+case mysql84-manual-nonreserved-after-8-4-11-valid valid <<SQL
+CREATE TABLE t_manual (manual INT);
+SQL
+
+case mysql84-transaction-write-set-extraction-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SET GLOBAL transaction_write_set_extraction = 'XXHASH64';
+SQL
+
+case mysql84-group-replication-primary-member-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SET GLOBAL group_replication_primary_member = 'member_uuid';
+SQL
+
+case mysql84-group-replication-allow-local-lower-version-join-deprecated-semantic-issue DeprecationWarning <<SQL
+SET GLOBAL group_replication_allow_local_lower_version_join = ON;
+SQL
+
+case mysql84-audit-log-direct-writes-status-valid valid <<SQL
+SHOW STATUS LIKE 'Audit_log_direct_writes';
+SQL
+
+case mysql84-audit-log-file-count-status-valid valid <<SQL
+SHOW STATUS LIKE 'Audit_log_file_count';
+SQL
+
+case mysql84-com-show-binary-log-status-valid valid <<SQL
+SHOW STATUS LIKE 'Com_show_binary_log_status';
+SQL
+
+case mysql84-mysql-native-password-startup-option-valid valid <<SQL
+SET GLOBAL mysql_native_password = ON;
+SQL
+
+case mysql84-restrict-fk-on-non-standard-key-deprecated-semantic-issue DeprecationWarning <<SQL
+SET GLOBAL restrict_fk_on_non_standard_key = OFF;
+SQL
+
+case mysql84-default-auth-plugin-removed-connect-uses-caching-sha2-semantic-issue SilentDefaultChange <<SQL
+CREATE USER 'u'@'%' IDENTIFIED BY 'pass';
+SQL
+
+
+case mysql84-innodb-buffer-pool-in-core-file-default-semantic-issue SilentDefaultChange <<SQL
+SHOW VARIABLES LIKE 'innodb_buffer_pool_in_core_file';
+SQL
+
+case mysql84-innodb-doublewrite-files-default-semantic-issue SilentDefaultChange <<SQL
+SHOW VARIABLES LIKE 'innodb_doublewrite_files';
+SQL
+
+case mysql84-innodb-doublewrite-pages-default-semantic-issue SilentDefaultChange <<SQL
+SHOW VARIABLES LIKE 'innodb_doublewrite_pages';
+SQL
+
+case mysql84-innodb-flush-method-linux-default-semantic-issue SilentDefaultChange <<SQL
+SHOW VARIABLES LIKE 'innodb_flush_method';
+SQL
+
+case mysql84-innodb-io-capacity-default-semantic-issue SilentDefaultChange <<SQL
+SHOW VARIABLES LIKE 'innodb_io_capacity';
+SQL
+
+case mysql84-innodb-log-buffer-size-default-semantic-issue SilentDefaultChange <<SQL
+SHOW VARIABLES LIKE 'innodb_log_buffer_size';
+SQL
+
+case mysql84-innodb-numa-interleave-default-semantic-issue SilentDefaultChange <<SQL
+SHOW VARIABLES LIKE 'innodb_numa_interleave';
+SQL
+
+case mysql84-innodb-page-cleaners-default-semantic-issue SilentDefaultChange <<SQL
+SHOW VARIABLES LIKE 'innodb_page_cleaners';
+SQL
+
+case mysql84-innodb-parallel-read-threads-default-semantic-issue SilentDefaultChange <<SQL
+SHOW VARIABLES LIKE 'innodb_parallel_read_threads';
+SQL
+
+case mysql84-innodb-purge-threads-default-semantic-issue SilentDefaultChange <<SQL
+SHOW VARIABLES LIKE 'innodb_purge_threads';
+SQL
+
+case mysql84-innodb-read-io-threads-default-semantic-issue SilentDefaultChange <<SQL
+SHOW VARIABLES LIKE 'innodb_read_io_threads';
+SQL
+
+case mysql84-innodb-use-fdatasync-default-semantic-issue SilentDefaultChange <<SQL
+SHOW VARIABLES LIKE 'innodb_use_fdatasync';
+SQL
+
+case mysql84-temptable-max-ram-default-semantic-issue SilentDefaultChange <<SQL
+SHOW VARIABLES LIKE 'temptable_max_ram';
+SQL
+
+case mysql84-temptable-max-mmap-default-semantic-issue SilentDefaultChange <<SQL
+SHOW VARIABLES LIKE 'temptable_max_mmap';
+SQL
+
+case mysql84-temptable-use-mmap-default-semantic-issue SilentDefaultChange <<SQL
+SHOW VARIABLES LIKE 'temptable_use_mmap';
+SQL
+
+case mysql84-show-master-status-syntax-error syntax-error ExpectedToken <<SQL
+SHOW MASTER STATUS;
+SQL
+
+case mysql84-show-master-logs-syntax-error syntax-error ExpectedToken <<SQL
+SHOW MASTER LOGS;
+SQL
+
+case mysql84-show-slave-status-syntax-error syntax-error ExpectedToken <<SQL
+SHOW SLAVE STATUS;
+SQL
+
+case mysql84-show-replica-status-valid valid <<SQL
+SHOW REPLICA STATUS;
+SQL
+
+case mysql84-show-replicas-valid valid <<SQL
+SHOW REPLICAS;
+SQL
+
+case mysql84-show-binary-log-status-valid valid <<SQL
+SHOW BINARY LOG STATUS;
+SQL
+
+case mysql84-show-binary-logs-valid valid <<SQL
+SHOW BINARY LOGS;
+SQL
+
+case mysql84-com-show-master-status-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SHOW STATUS LIKE 'Com_show_master_status';
+SQL
+
+case mysql84-com-show-slave-status-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SHOW STATUS LIKE 'Com_show_slave_status';
+SQL
+
+case mysql84-com-slave-start-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SHOW STATUS LIKE 'Com_slave_start';
+SQL
+
+case mysql84-com-slave-stop-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SHOW STATUS LIKE 'Com_slave_stop';
+SQL
+
+case mysql84-com-change-master-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SHOW STATUS LIKE 'Com_change_master';
+SQL
+
+case mysql84-information-schema-tablespaces-removed-runtime-error runtime-error ER_BAD_TABLE_ERROR <<SQL
+SELECT * FROM INFORMATION_SCHEMA.TABLESPACES;
+SQL
+
+case mysql84-keyring-file-plugin-removed-runtime-error runtime-error ER_PLUGIN_IS_NOT_LOADED <<SQL
+INSTALL PLUGIN keyring_file SONAME 'keyring_file.so';
+SQL
+
+case mysql84-keyring-encrypted-file-plugin-removed-runtime-error runtime-error ER_PLUGIN_IS_NOT_LOADED <<SQL
+INSTALL PLUGIN keyring_encrypted_file SONAME 'keyring_encrypted_file.so';
+SQL
+
+case mysql84-authentication-fido-plugin-removed-runtime-error runtime-error ER_PLUGIN_IS_NOT_LOADED <<SQL
+INSTALL PLUGIN authentication_fido SONAME 'authentication_fido.so';
+SQL
+
+case mysql84-authentication-webauthn-plugin-valid valid <<SQL
+CREATE USER 'u'@'%' IDENTIFIED WITH authentication_webauthn;
+SQL
+
+case mysql84-mysql-native-password-disabled-default-semantic-issue LoginFailure <<SQL
+CREATE USER 'legacy'@'%' IDENTIFIED WITH mysql_native_password BY 'pass';
+SQL
+
+case mysql84-mysql-native-password-enabled-via-option-valid valid <<SQL
+SET GLOBAL mysql_native_password = ON;
+CREATE USER 'legacy'@'%' IDENTIFIED WITH mysql_native_password BY 'pass';
+SQL
+
+case mysql84-authentication-policy-syntax-changed-semantic-issue BehavioralChange <<SQL
+SET GLOBAL authentication_policy = 'caching_sha2_password';
+SQL
+
+case mysql84-default-auth-plugin-in-config-ignored-semantic-issue SilentIgnore <<SQL
+SET GLOBAL default_authentication_plugin = 'mysql_native_password';
+SQL
+
+case mysql84-float-auto-increment-create-error-runtime-error ER_WRONG_FIELD_SPEC <<SQL
+CREATE TABLE t_f (id FLOAT AUTO_INCREMENT PRIMARY KEY);
+SQL
+
+case mysql84-double-auto-increment-create-error-runtime-error ER_WRONG_FIELD_SPEC <<SQL
+CREATE TABLE t_d (id DOUBLE AUTO_INCREMENT PRIMARY KEY);
+SQL
+
+case mysql84-manual-reserved-syntax-error syntax-error ExpectedToken <<SQL
+CREATE TABLE t (manual INT);
+SQL
+
+case mysql84-manual-backtick-valid valid <<SQL
+CREATE TABLE t (`manual` INT);
+SQL
+
+case mysql84-parallel-reserved-syntax-error syntax-error ExpectedToken <<SQL
+CREATE TABLE t (parallel INT);
+SQL
+
+case mysql84-parallel-backtick-valid valid <<SQL
+CREATE TABLE t (`parallel` INT);
+SQL
+
+case mysql84-qualify-reserved-syntax-error syntax-error ExpectedToken <<SQL
+SELECT id AS qualify FROM jobs;
+SQL
+
+case mysql84-qualify-backtick-valid valid <<SQL
+SELECT id AS `qualify` FROM jobs;
+SQL
+
+case mysql84-tablesample-reserved-syntax-error syntax-error ExpectedToken <<SQL
+CREATE TABLE t (tablesample INT);
+SQL
+
+case mysql84-tablesample-backtick-valid valid <<SQL
+CREATE TABLE t (`tablesample` INT);
+SQL
+
+
+case mysql84-change-replication-source-master-bind-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+CHANGE REPLICATION SOURCE TO MASTER_BIND = '192.168.1.1';
+SQL
+
+case mysql84-change-replication-source-master-retry-count-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+CHANGE REPLICATION SOURCE TO MASTER_RETRY_COUNT = 10;
+SQL
+
+case mysql84-change-replication-source-master-delay-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+CHANGE REPLICATION SOURCE TO MASTER_DELAY = 60;
+SQL
+
+case mysql84-change-replication-source-master-tls-version-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+CHANGE REPLICATION SOURCE TO MASTER_TLS_VERSION = 'TLSv1.2';
+SQL
+
+case mysql84-change-replication-source-master-tls-ciphersuites-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+CHANGE REPLICATION SOURCE TO MASTER_TLS_CIPHERSUITES = 'TLS_AES_256_GCM_SHA384';
+SQL
+
+case mysql84-change-replication-source-get-master-public-key-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+CHANGE REPLICATION SOURCE TO GET_MASTER_PUBLIC_KEY = 1;
+SQL
+
+case mysql84-change-replication-source-master-heartbeat-period-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+CHANGE REPLICATION SOURCE TO MASTER_HEARTBEAT_PERIOD = 10;
+SQL
+
+case mysql84-change-replication-source-master-compression-algorithms-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+CHANGE REPLICATION SOURCE TO MASTER_COMPRESSION_ALGORITHMS = 'zstd';
+SQL
+
+case mysql84-change-replication-source-master-zstd-compression-level-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+CHANGE REPLICATION SOURCE TO MASTER_ZSTD_COMPRESSION_LEVEL = 3;
+SQL
+
+case mysql84-start-replica-master-log-file-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+START REPLICA MASTER_LOG_FILE = 'binlog.000001';
+SQL
+
+case mysql84-start-replica-master-log-pos-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+START REPLICA MASTER_LOG_POS = 4;
+SQL
+
+case mysql84-wait-until-sql-thread-after-gtids-syntax-error syntax-error ER_SP_DOES_NOT_EXIST <<SQL
+SELECT WAIT_UNTIL_SQL_THREAD_AFTER_GTIDS('uuid:1-5');
+SQL
+
+case mysql84-wait-for-executed-gtid-set-valid valid <<SQL
+SELECT WAIT_FOR_EXECUTED_GTID_SET('uuid:1-5', 10);
+SQL
+
+case mysql84-expire-logs-days-removed-runtime-error runtime-error ER_UNKNOWN_SYSTEM_VARIABLE <<SQL
+SET GLOBAL expire_logs_days = 7;
+SQL
+
+case mysql84-binlog-expire-logs-seconds-valid valid <<SQL
+SET GLOBAL binlog_expire_logs_seconds = 604800;
+SQL
+
+case mysql84-group-replication-allow-local-lower-version-join-deprecated-warning valid <<SQL
+SET GLOBAL group_replication_allow_local_lower_version_join = ON;
+SQL
+
+case mysql84-group-replication-view-change-uuid-deprecated-warning valid <<SQL
+SET GLOBAL group_replication_view_change_uuid = 'uuid';
+SQL
+
+case mysql84-set-any-definer-privilege-valid valid <<SQL
+GRANT SET_ANY_DEFINER ON *.* TO 'admin'@'%';
+SQL
+
+case mysql84-audit-log-direct-writes-status-valid valid <<SQL
+SHOW STATUS LIKE 'Audit_log_direct_writes';
+SQL
+
+case mysql84-audit-log-file-count-status-valid valid <<SQL
+SHOW STATUS LIKE 'Audit_log_file_count';
+SQL
+
+case mysql84-com-show-binary-log-status-status-valid valid <<SQL
+SHOW STATUS LIKE 'Com_show_binary_log_status';
+SQL
+
+case mysql84-tls-sni-server-name-status-valid valid <<SQL
+SHOW STATUS LIKE 'Tls_sni_server_name';
+SQL
+
+case mysql84-version-with-update-function-valid valid <<SQL
+SELECT VERSION_WITH_UPDATE();
+SQL
+
+case mysql84-deprecated-i-s-processlist-count-status-valid valid <<SQL
+SHOW STATUS LIKE 'Deprecated_use_i_s_processlist_count';
+SQL
+
+case mysql84-deprecated-i-s-processlist-last-timestamp-status-valid valid <<SQL
+SHOW STATUS LIKE 'Deprecated_use_i_s_processlist_last_timestamp';
+SQL
+
+
+case mysql84-upgrade-obsolete-sql-mode-prevents-startup-runtime-error ER_WRONG_VALUE_FOR_VAR <<SQL
+SET GLOBAL sql_mode = 'DB2,MAXDB,NO_FIELD_OPTIONS';
+SQL
+
+case mysql84-upgrade-valid-sql-mode-valid valid <<SQL
+SET GLOBAL sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES';
+SQL
+
+case mysql84-enum-element-exceeds-255-chars-upgrade-blocked-semantic-issue UpgradeFailure <<SQL
+CREATE TABLE t_enum_bad (status ENUM(REPEAT('a', 256)));
+SQL
+
+case mysql84-enum-element-within-255-valid valid <<SQL
+CREATE TABLE t_enum_ok (status ENUM(REPEAT('a', 255)));
+SQL
+
+case mysql84-set-element-exceeds-255-chars-upgrade-blocked-semantic-issue UpgradeFailure <<SQL
+CREATE TABLE t_set_bad (tags SET(REPEAT('b', 256)));
+SQL
+
+case mysql84-set-element-within-255-valid valid <<SQL
+CREATE TABLE t_set_ok (tags SET(REPEAT('b', 255)));
+SQL
+
+case mysql84-spatial-index-drop-before-upgrade-recommended-semantic-issue UpgradeRecommendation <<SQL
+ALTER TABLE t_geo DROP INDEX idx_g;
+SQL
+
+case mysql84-spatial-index-recreate-after-upgrade-valid valid <<SQL
+ALTER TABLE t_geo ADD SPATIAL INDEX idx_g (g);
+SQL
+
+case mysql84-command-line-null-setting-rejected-runtime-error ER_WRONG_VALUE_FOR_VAR <<SQL
+SET GLOBAL max_connections = NULL;
+SQL
+
+case mysql84-command-line-null-allowed-for-basedir-valid valid <<SQL
+SET GLOBAL basedir = NULL;
+SQL
+
+case mysql84-command-line-null-allowed-for-tmpdir-valid valid <<SQL
+SET GLOBAL tmpdir = NULL;
+SQL
+
+case mysql84-command-line-null-allowed-for-socket-valid valid <<SQL
+SET GLOBAL socket = NULL;
+SQL
+
+case mysql84-wait-until-sql-thread-after-gtids-removed-syntax-error syntax-error ER_SP_DOES_NOT_EXIST <<SQL
+SELECT WAIT_UNTIL_SQL_THREAD_AFTER_GTIDS('uuid:1-5');
+SQL
+
+case mysql84-wait-for-executed-gtid-set-valid valid <<SQL
+SELECT WAIT_FOR_EXECUTED_GTID_SET('uuid:1-5', 10);
+SQL
+
+case mysql84-mysqlpump-removed-tool-unavailable-semantic-issue ToolUnavailable <<SQL
+mysqlpump --databases db1 --users > backup.sql;
+SQL
+
+case mysql84-mysqldump-replacement-for-users-valid valid <<SQL
+mysqldump --databases db1 --users > backup.sql;
+SQL
+
+case mysql84-deprecated-i-s-tp-thread-state-table-still-queryable-semantic-issue DeprecationWarning <<SQL
+SELECT * FROM INFORMATION_SCHEMA.TP_THREAD_STATE;
+SQL
+
+case mysql84-performance-schema-tp-thread-state-replacement-valid valid <<SQL
+SELECT * FROM performance_schema.tp_thread_state;
+SQL
+
+case mysql84-innodb-page-cleaners-default-changed-semantic-issue SilentDefaultChange <<SQL
+SHOW VARIABLES LIKE 'innodb_page_cleaners';
+SQL
+
+case mysql84-innodb-buffer-pool-instances-default-changed-semantic-issue SilentDefaultChange <<SQL
+SHOW VARIABLES LIKE 'innodb_buffer_pool_instances';
+SQL
+
+case mysql84-innodb-dedicated-server-interaction-changed-semantic-issue BehavioralChange <<SQL
+SET GLOBAL innodb_dedicated_server = ON;
+SQL
+
+
+case mysql84-upgrade-checker-foreign-key-non-unique-blocks-upgrade semantic-issue UpgradeBlocked <<SQL
+-- util.checkForServerUpgrade() 检测到外键引用非唯一索引
+-- 结果: error, upgrade will fail
+SQL
+
+case mysql84-upgrade-checker-float-double-auto-increment-blocks-upgrade semantic-issue UpgradeBlocked <<SQL
+SELECT table_schema, table_name, column_name, data_type
+FROM information_schema.columns
+WHERE extra LIKE '%auto_increment%'
+  AND data_type IN ('float', 'double');
+-- 若有结果，升级阻断
+SQL
+
+case mysql84-upgrade-checker-enum-set-element-length-blocks-upgrade semantic-issue UpgradeBlocked <<SQL
+-- ENUM/SET 元素超过 255 字符，升级检查报错
+SHOW CREATE TABLE t_enum_bad;
+SQL
+
+case mysql84-upgrade-checker-obsolete-sql-mode-blocks-startup semantic-issue UpgradeBlocked <<SQL
+SET GLOBAL sql_mode = 'MAXDB,DB2,NO_FIELD_OPTIONS';
+-- 8.4 无法以此 sql_mode 启动
+SQL
+
+case mysql84-upgrade-checker-removed-functions-detected semantic-issue UpgradeBlocked <<SQL
+-- 检查存储程序/视图中是否使用了 8.4 移除的函数
+-- 例如 WAIT_UNTIL_SQL_THREAD_AFTER_GTIDS
+SQL
+
+case mysql84-upgrade-checker-partition-prefix-key-detected semantic-issue UpgradeBlocked <<SQL
+-- 检查使用前缀索引的 key 分区表
+-- 8.4 不支持此类分区
+SQL
+
+case mysql84-float-auto-increment-blocks-upgrade-runtime-error ER_WRONG_FIELD_SPEC <<SQL
+CREATE TABLE t_f (id FLOAT AUTO_INCREMENT PRIMARY KEY);
+SQL
+
+case mysql84-double-auto-increment-blocks-upgrade-runtime-error ER_WRONG_FIELD_SPEC <<SQL
+CREATE TABLE t_d (id DOUBLE AUTO_INCREMENT PRIMARY KEY);
+SQL
+
+case mysql84-manual-unreserved-in-8-4-11-valid valid <<SQL
+CREATE TABLE t (manual INT);
+SQL
+
+case mysql84-parallel-unreserved-in-8-4-11-valid valid <<SQL
+CREATE TABLE t (parallel INT);
+SQL
+
+case mysql84-manual-reserved-before-8-4-11-syntax-error syntax-error ExpectedToken <<SQL
+CREATE TABLE t (manual INT);
+SQL
+
+case mysql84-parallel-reserved-before-8-4-11-syntax-error syntax-error ExpectedToken <<SQL
+CREATE TABLE t (parallel INT);
+SQL
+
+case mysql84-event-status-slaveside-disabled-deprecated-semantic-issue DeprecationWarning <<SQL
+CREATE EVENT e_test ON SCHEDULE EVERY 1 HOUR DISABLE ON SLAVE DO SELECT 1;
+SQL
+
+case mysql84-event-status-replica-side-disabled-valid valid <<SQL
+CREATE EVENT e_test ON SCHEDULE EVERY 1 HOUR DISABLE ON REPLICA DO SELECT 1;
+SQL
+
+case mysql84-information-schema-events-status-column-replica-semantic-issue OutputChange <<SQL
+SELECT STATUS FROM INFORMATION_SCHEMA.EVENTS WHERE EVENT_NAME = 'e_test';
+SQL
+
+case mysql84-mysql-native-password-enabled-startup-valid valid <<SQL
+SET GLOBAL mysql_native_password = ON;
+CREATE USER 'legacy'@'%' IDENTIFIED WITH mysql_native_password BY 'pass';
+SQL
+
+case mysql84-mysql-native-password-disabled-default-runtime-error ER_PLUGIN_IS_NOT_LOADED <<SQL
+CREATE USER 'legacy'@'%' IDENTIFIED WITH mysql_native_password BY 'pass';
+SQL
+
+case mysql84-upgrade-checker-plugin-usage-deprecated-detected semantic-issue UpgradeWarning <<SQL
+-- 检查已弃用插件（如 keyring_file）的使用
+SELECT PLUGIN_NAME, PLUGIN_STATUS FROM INFORMATION_SCHEMA.PLUGINS;
+SQL
+
+case mysql84-upgrade-checker-index-too-large-detected semantic-issue UpgradeBlocked <<SQL
+-- 检查超过 InnoDB 索引长度限制的索引
+SHOW CREATE TABLE t_large_index;
+SQL

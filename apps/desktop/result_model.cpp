@@ -27,3 +27,26 @@ QVariant ResultModel::headerData(int section, Qt::Orientation orientation, int r
     return orientation == Qt::Horizontal ? QVariant(result_.columns.value(section)+(result_.columnTypes.value(section).isEmpty()?QString{}:"\n"+result_.columnTypes.value(section))) : QVariant(section + 1);
 }
 void ResultModel::setResult(navidog::QueryResult result) { beginResetModel(); result_ = std::move(result); endResetModel(); }
+
+void ResultModel::appendPreview(const navidog::QueryResult &batch) {
+    if (batch.rows.isEmpty())
+        return;
+    const auto first = rowCount();
+    beginInsertRows({}, first, first + int(batch.rows.size()) - 1);
+    result_.rows += batch.rows;
+    result_.cachedBytes += batch.cachedBytes;
+    endInsertRows();
+}
+
+void ResultModel::finishPreview(const navidog::QueryResult &result) {
+    const auto oldCount = rowCount();
+    if (result_.columns != result.columns || oldCount > result.rows.size()) {
+        setResult(result);
+        return;
+    }
+    if (oldCount < result.rows.size())
+        beginInsertRows({}, oldCount, int(result.rows.size()) - 1);
+    result_ = result;
+    if (oldCount < result.rows.size())
+        endInsertRows();
+}

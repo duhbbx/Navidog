@@ -21,6 +21,7 @@
 #include <stdexcept>
 #include <mutex>
 #include <QHash>
+#include <QScopeGuard>
 #ifdef NAVIDOG_HAS_POSTGRES
 #include <libpq-fe.h>
 #endif
@@ -72,12 +73,19 @@ QueryResult Database::executeDefinition(const QString& query,QueryLimits limits,
     const bool previous=definitionMode_;definitionMode_=true;
     try{auto result=values.isEmpty()?execute(query,limits,cancel):executeBound(query,values,limits,cancel);definitionMode_=previous;return result;}catch(...){definitionMode_=previous;throw;}
 }
+QueryResult Database::executeWithPreview(const QString &query, const QVector<QVariant> *parameters,
+                                         QueryLimits limits, const Cancellation &cancel, Preview preview) {
+    preview_ = std::move(preview);
+    const auto reset = qScopeGuard([this] { preview_ = {}; });
+    return parameters ? executeBound(query, *parameters, limits, cancel) : execute(query, limits, cancel);
+}
 namespace {
 [[noreturn]] void fail(const QString& message) { throw std::runtime_error(message.toUtf8().constData()); }
 struct Collector {
     QueryResult result;
     QueryLimits limits;
     const ClientCodec* codec=nullptr;
+    const std::function<void(const QueryResult &)> *preview = nullptr;
     explicit Collector(QueryLimits l,const ClientCodec* encoding=nullptr) : limits(l),codec(encoding) {
         if (l.maxRows < 1 || l.maxRows > 100000 || l.maxBytes < 128 || l.maxCellBytes < 1 || l.maxCellBytes > 1048576)
             fail("结果缓存限制无效");
@@ -98,7 +106,11 @@ struct Collector {
         qint64 bytes = 64 + row.size() * 48;
         for (auto& value : row) bytes += value.userType() == QMetaType::QByteArray ? value.toByteArray().size() : value.toString().size() * 2;
         if (result.rows.size() >= limits.maxRows || result.cachedBytes + bytes > limits.maxBytes) { result.truncated = true; return false; }
-        result.cachedBytes += bytes; result.rows.push_back(std::move(row)); return true;
+        result.cachedBytes += bytes;
+        result.rows.push_back(std::move(row));
+        if (preview && *preview)
+            (*preview)(result);
+        return true;
     }
 };
 void validate(const QString& query, sql::Dialect dialect,bool definitionMode=false) {
@@ -124,7 +136,7 @@ public:
     ~SQLiteDatabase() override { if (db_) sqlite3_close(db_); }
     QueryResult execute(const QString& query, QueryLimits limits, const Cancellation& cancel) override { return executeBound(query,{},limits,cancel); }
     QueryResult executeBound(const QString& query,const QVector<QVariant>& parameters,QueryLimits limits,const Cancellation& cancel) override {
-        validate(query, sql::Dialect::SQLite,definitionMode_); Collector c(limits);
+        validate(query, sql::Dialect::SQLite,definitionMode_); Collector c(limits); c.preview = &preview_;
         const auto bytes = query.toUtf8(); sqlite3_stmt* raw = nullptr;const char* tail=nullptr;
         if (sqlite3_prepare_v2(db_, bytes.constData(), bytes.size(), &raw, &tail) != SQLITE_OK) fail(QString::fromUtf8(sqlite3_errmsg(db_)));
         std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> stmt(raw, sqlite3_finalize);
@@ -245,7 +257,7 @@ public:
     ~PostgresDatabase() override { if (db_) PQfinish(db_); }
     QueryResult execute(const QString& query, QueryLimits limits, const Cancellation& cancel) override { return executeBound(query,{},limits,cancel); }
     QueryResult executeBound(const QString& query,const QVector<QVariant>& parameters,QueryLimits limits,const Cancellation& cancel) override {
-        validate(query, sql::Dialect::PostgreSQL,definitionMode_); Collector c(limits,&codec_); auto bytes = codec_.encode(query);
+        validate(query, sql::Dialect::PostgreSQL,definitionMode_); Collector c(limits,&codec_); c.preview = &preview_; auto bytes = codec_.encode(query);
         if(parameters.size()>32767)fail("绑定参数过多");
         QVector<QByteArray> storage;QVector<const char*> values;QVector<int> lengths,formats;QVector<Oid> types;
         storage.reserve(parameters.size());
@@ -398,7 +410,7 @@ public:
         if(mysql_real_query(db_,bytes.constData(),bytes.size()))fail(codec_.decode(mysql_error(db_)));
 #endif
         QueryResult first;qint64 remaining=limits.maxBytes;int set=0;
-        for(;;){auto current=limits;current.maxBytes=qMax<qint64>(128,remaining);Collector c(current,&codec_);auto* raw=mysql_use_result(db_);
+        for(;;){auto current=limits;current.maxBytes=qMax<qint64>(128,remaining);Collector c(current,&codec_);if(set==0)c.preview=&preview_;auto* raw=mysql_use_result(db_);
             if(!raw){if(mysql_field_count(db_))fail(codec_.decode(mysql_error(db_)));c.result.affectedRows=static_cast<qint64>(mysql_affected_rows(db_));}
             else {std::unique_ptr<MYSQL_RES,decltype(&mysql_free_result)> owned(raw,mysql_free_result);auto count=mysql_num_fields(raw);auto* fields=mysql_fetch_fields(raw);if(count>4096)fail("结果列数超出上限");for(unsigned i=0;i<count;++i){c.result.columns<<codec_.decode(fields[i].name);c.result.columnTypes<<mysqlResultType(fields[i]);}MYSQL_ROW row=nullptr;
                 for(;;){
@@ -424,7 +436,7 @@ public:
     }
     QueryResult executeBound(const QString& query,const QVector<QVariant>& parameters,QueryLimits limits,const Cancellation& cancel)override{
         if(parameters.isEmpty())return execute(query,limits,cancel);
-        validate(query,sql::Dialect::MySQL);Collector c(limits,&codec_);auto rewritten=mysqlParameters(query,parameters);auto bytes=codec_.encode(QString::fromUtf8(rewritten.sql));auto* statement=mysql_stmt_init(db_);if(!statement)fail("无法创建 MySQL 参数语句");struct Release{MYSQL_STMT* statement;~Release(){mysql_stmt_close(statement);}}release{statement};auto check=[&](int status){if(status){auto code=mysql_stmt_errno(statement);if(code==2006 || code==2013 || code==2014 || code==2055)broken_=true;fail(codec_.decode(mysql_stmt_error(statement)));}};check(mysql_stmt_prepare(statement,bytes.constData(),bytes.size()));if(mysql_stmt_param_count(statement)!=static_cast<unsigned long>(rewritten.values.size()))fail("绑定参数数量不匹配");
+        validate(query,sql::Dialect::MySQL);Collector c(limits,&codec_);c.preview=&preview_;auto rewritten=mysqlParameters(query,parameters);auto bytes=codec_.encode(QString::fromUtf8(rewritten.sql));auto* statement=mysql_stmt_init(db_);if(!statement)fail("无法创建 MySQL 参数语句");struct Release{MYSQL_STMT* statement;~Release(){mysql_stmt_close(statement);}}release{statement};auto check=[&](int status){if(status){auto code=mysql_stmt_errno(statement);if(code==2006 || code==2013 || code==2014 || code==2055)broken_=true;fail(codec_.decode(mysql_stmt_error(statement)));}};check(mysql_stmt_prepare(statement,bytes.constData(),bytes.size()));if(mysql_stmt_param_count(statement)!=static_cast<unsigned long>(rewritten.values.size()))fail("绑定参数数量不匹配");
         struct Value{QByteArray bytes;long long integer=0;double real=0;};std::vector<Value> storage(rewritten.values.size());std::vector<MYSQL_BIND> bindings(rewritten.values.size());std::vector<unsigned long> lengths(rewritten.values.size());
         for(int i=0;i<rewritten.values.size();++i){const auto& value=rewritten.values[i];auto& bound=bindings[i];auto& saved=storage[i];if(!value.isValid() || value.isNull())bound.buffer_type=MYSQL_TYPE_NULL;else if(value.userType()==QMetaType::Int || value.userType()==QMetaType::LongLong || value.userType()==QMetaType::Bool){saved.integer=value.toLongLong();bound.buffer_type=MYSQL_TYPE_LONGLONG;bound.buffer=&saved.integer;}else if(value.userType()==QMetaType::Double){saved.real=value.toDouble();bound.buffer_type=MYSQL_TYPE_DOUBLE;bound.buffer=&saved.real;}else{bool binary=value.userType()==QMetaType::QByteArray;saved.bytes=binary?value.toByteArray():codec_.encode(value.toString());lengths[i]=saved.bytes.size();bound.buffer_type=binary?MYSQL_TYPE_BLOB:MYSQL_TYPE_STRING;bound.buffer=saved.bytes.data();bound.buffer_length=saved.bytes.size();bound.length=&lengths[i];}}
         if(!bindings.empty())check(mysql_stmt_bind_param(statement,bindings.data()));if(cancel->load()){c.result.cancelled=true;return c.result;}check(mysql_stmt_execute(statement));auto* raw=mysql_stmt_result_metadata(statement);if(!raw){if(mysql_stmt_field_count(statement))check(1);c.result.affectedRows=mysql_stmt_affected_rows(statement);return c.result;}std::unique_ptr<MYSQL_RES,decltype(&mysql_free_result)> metadata(raw,mysql_free_result);auto count=mysql_num_fields(raw);auto* fields=mysql_fetch_fields(raw);if(count>4096)fail("结果列数超出上限");std::vector<QByteArray> buffers(count);std::vector<MYSQL_BIND> outputs(count);std::vector<unsigned long> sizes(count);auto nulls=std::make_unique<bool[]>(count);auto errors=std::make_unique<bool[]>(count);
@@ -606,8 +618,21 @@ class LeasedDatabase final:public Database {
     std::unique_ptr<Database> database_;
 public:
     LeasedDatabase(std::unique_ptr<SessionLease> lease,std::unique_ptr<Database> db):lease_(std::move(lease)),database_(std::move(db)){}
-    QueryResult execute(const QString& sql,QueryLimits limits,const Cancellation& cancel)override{return definitionMode_?database_->executeDefinition(sql,limits,cancel):database_->execute(sql,limits,cancel);}
-    QueryResult executeBound(const QString& sql,const QVector<QVariant>& values,QueryLimits limits,const Cancellation& cancel)override{return definitionMode_?database_->executeDefinition(sql,limits,cancel,values):database_->executeBound(sql,values,limits,cancel);}
+    QueryResult execute(const QString &sql, QueryLimits limits, const Cancellation &cancel) override {
+        if (definitionMode_)
+            return database_->executeDefinition(sql, limits, cancel);
+        if (preview_)
+            return database_->executeWithPreview(sql, nullptr, limits, cancel, preview_);
+        return database_->execute(sql, limits, cancel);
+    }
+    QueryResult executeBound(const QString &sql, const QVector<QVariant> &values,
+                             QueryLimits limits, const Cancellation &cancel) override {
+        if (definitionMode_)
+            return database_->executeDefinition(sql, limits, cancel, values);
+        if (preview_)
+            return database_->executeWithPreview(sql, &values, limits, cancel, preview_);
+        return database_->executeBound(sql, values, limits, cancel);
+    }
     TransactionState transactionState()const override{return database_->transactionState();}
     bool healthy()const override{return database_->healthy();}
     void setAutoCommit(bool value)override{database_->setAutoCommit(value);}
@@ -629,8 +654,21 @@ class TunnelDatabase final:public Database {
     std::unique_ptr<Database> database_;
 public:
     TunnelDatabase(std::unique_ptr<SshTunnel> tunnel,std::unique_ptr<Database> database):tunnel_(std::move(tunnel)),database_(std::move(database)){}
-    QueryResult execute(const QString& sql,QueryLimits limits,const Cancellation& cancel)override{return definitionMode_?database_->executeDefinition(sql,limits,cancel):database_->execute(sql,limits,cancel);}
-    QueryResult executeBound(const QString& sql,const QVector<QVariant>& values,QueryLimits limits,const Cancellation& cancel)override{return definitionMode_?database_->executeDefinition(sql,limits,cancel,values):database_->executeBound(sql,values,limits,cancel);}
+    QueryResult execute(const QString &sql, QueryLimits limits, const Cancellation &cancel) override {
+        if (definitionMode_)
+            return database_->executeDefinition(sql, limits, cancel);
+        if (preview_)
+            return database_->executeWithPreview(sql, nullptr, limits, cancel, preview_);
+        return database_->execute(sql, limits, cancel);
+    }
+    QueryResult executeBound(const QString &sql, const QVector<QVariant> &values,
+                             QueryLimits limits, const Cancellation &cancel) override {
+        if (definitionMode_)
+            return database_->executeDefinition(sql, limits, cancel, values);
+        if (preview_)
+            return database_->executeWithPreview(sql, &values, limits, cancel, preview_);
+        return database_->executeBound(sql, values, limits, cancel);
+    }
     TransactionState transactionState()const override{return database_->transactionState();}
     bool healthy()const override{return database_->healthy();}
     void setAutoCommit(bool value)override{database_->setAutoCommit(value);}

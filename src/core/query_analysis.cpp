@@ -321,6 +321,7 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
     report.statements << std::move(item);
   }
   report.elapsedMs = timer.elapsed();
+  report.payloadBytes = qint64(astBytes + 2 * generatedBytes);
   return report;
 }
 QString queryAnalysisText(const QueryOutcome &outcome) {

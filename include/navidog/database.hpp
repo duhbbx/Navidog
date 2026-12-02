@@ -8,6 +8,8 @@ enum class JdbcMetadata : quint8 { Schemas, Tables, Columns, PrimaryKeys, Functi
 
 class Database {
 protected:
+    using Preview = std::function<void(const QueryResult &)>;
+    Preview preview_;
     bool definitionMode_=false;
 public:
     virtual ~Database() = default;
@@ -15,6 +17,8 @@ public:
     virtual QueryResult executeBound(const QString&,const QVector<QVariant>&,QueryLimits,const Cancellation&) {
         throw std::runtime_error("此驱动尚未实现参数绑定");
     }
+    QueryResult executeWithPreview(const QString &, const QVector<QVariant> *, QueryLimits,
+                                   const Cancellation &, Preview);
     // Schema editors may submit one compound CREATE TRIGGER to the native driver.
     QueryResult executeDefinition(const QString&,QueryLimits,const Cancellation&,
                                   const QVector<QVariant>& values = {});

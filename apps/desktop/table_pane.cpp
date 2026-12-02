@@ -236,10 +236,15 @@ void TablePane::updateSql() {
     }
 }
 
+void TablePane::updateWorkspaceActivity(Activity activity) {
+    exclusiveOperation_ = activity.exclusiveOperation;
+    setBusy(activity.busy);
+}
+
 void TablePane::setBusy(bool busy) {
     workspaceBusy_ = busy;
     const bool interactive = !busy && !designInProgress_;
-    reload->setEnabled(interactive);
+    reload->setEnabled(!exclusiveOperation_ && !designInProgress_);
     for (auto *button : {add, insert, remove, up, down})
         button->setEnabled(interactive && loaded && !profile.readOnly);
     sections->setEnabled(interactive && loaded);

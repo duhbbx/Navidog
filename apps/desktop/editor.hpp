@@ -46,6 +46,9 @@ private:
 };
 
 class SqlEditor final : public QPlainTextEdit {
+    mutable QString snapshotText_;
+    mutable int snapshotRevision_ = -1;
+    mutable const QTextDocument *snapshotDocument_ = nullptr;
     Q_OBJECT
 public:
     explicit SqlEditor(QWidget* parent = nullptr);
@@ -56,6 +59,7 @@ public:
     static constexpr int sqlSelectionLimit = 256 * 1024;
     bool largeDocument() const { return largeDocument_; }
     bool hasBoundedSqlSelection() const;
+    QString textSnapshot() const;
     void installLargeDocument(QTextDocument *source);
     void setPlainText(const QString &text);
 

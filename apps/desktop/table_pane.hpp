@@ -60,6 +60,7 @@ public:
     bool dirty()const;
     QString tabTitle() const;
     void setBusy(bool) override;
+    void updateWorkspaceActivity(Activity) override;
     void requestReload();
     void requestSave();
     void setConnectionProfile(const navidog::ConnectionProfile &);
@@ -73,7 +74,7 @@ public:
 private:
     navidog::ConnectionProfile profile;
     navidog::TableDefinition baseline;
-    bool designInProgress_ = false, workspaceBusy_ = false;
+    bool designInProgress_ = false, workspaceBusy_ = false, exclusiveOperation_ = false;
     bool loaded = false, needsReload = false;
     QString pendingKind, pendingName;
     int pendingOperation = 0;

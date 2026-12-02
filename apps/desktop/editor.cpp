@@ -240,7 +240,7 @@ SqlEditor::SqlEditor(QWidget *parent)
   diagnosticCard_ = new navidog::ui::DiagnosticCard(this);
   diagnosticController_ = new SqlDiagnosticController(
       [this] {
-        return toPlainText();
+        return textSnapshot();
       },
       this);
   connect(diagnosticController_, &SqlDiagnosticController::updated, this,
@@ -256,7 +256,7 @@ SqlEditor::SqlEditor(QWidget *parent)
   completionController_ = new SqlCompletionController(
       [this] {
         return std::pair<QString, int>{document()->characterCount() > sqlSelectionLimit + 1
-                                           ? QString{} : toPlainText(),
+                                           ? QString{} : textSnapshot(),
                                        textCursor().position()};
       },
       this);
@@ -849,6 +849,8 @@ void SqlEditor::enableLargeDocument() {
   if (largeDocument_)
     return;
   largeDocument_ = true;
+  snapshotDocument_ = nullptr;
+  snapshotText_.clear();
   diagnosticController_->setSuspended(true);
   completionController_->invalidate();
   // Defer detaching after a live edit because Qt may still be notifying the
@@ -882,6 +884,16 @@ bool requiresLargeEditor(const QString &text) {
 }
 }
 
+QString SqlEditor::textSnapshot() const {
+  const auto *source = document();
+  if (snapshotDocument_ != source || snapshotRevision_ != source->revision()) {
+    snapshotDocument_ = source;
+    snapshotRevision_ = source->revision();
+    snapshotText_ = toPlainText();
+  }
+  return snapshotText_;
+}
+
 void SqlEditor::setPlainText(const QString &text) {
   if (!largeDocument_ && requiresLargeEditor(text)) {
     enableLargeDocument();
@@ -911,6 +923,8 @@ void SqlEditor::observeDocument() {
 }
 
 void SqlEditor::installLargeDocument(QTextDocument *source) {
+  snapshotDocument_ = nullptr;
+  snapshotText_.clear();
   const navidog::OperationTimer elapsed(navidog::TimedOperation::DisplaySqlFile);
   const int top = verticalScrollBar()->value();
   const int left = horizontalScrollBar()->value();

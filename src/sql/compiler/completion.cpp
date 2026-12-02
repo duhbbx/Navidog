@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <set>
 #include <stdexcept>
 namespace navidog::sql::compiler {
@@ -801,13 +802,18 @@ class Completer {
         else if (dialect == Dialect::SQLServer) completeSqlServerDynamicSource(significant, t);
         return false;
       }
-    Compilation lexed(dialect, code, options.language, "<completion code>");
-    lex(lexed, true, true);
-    for (auto t : lexed.tokens) {
-      t.range.begin += base;
-      t.range.end += base;
-      tokens.push_back(std::move(t));
+    std::unique_ptr<Compilation> embedded;
+    if (base) {
+      embedded = std::make_unique<Compilation>(dialect, code, options.language, "<completion code>");
+      lex(*embedded, true, true);
     }
+    auto &lexed = embedded ? *embedded : outer;
+    tokens = std::move(lexed.tokens);
+    if (base)
+      for (auto &token : tokens) {
+        token.range.begin += base;
+        token.range.end += base;
+      }
     result.replacement = duckDbColumnLiteral.value_or(SourceRange{cursor, cursor});
     for (const auto &t : tokens) {
       if (t.range.begin > cursor || t.range.end < cursor ||

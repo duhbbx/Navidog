@@ -11,6 +11,8 @@
 #include "navidog/document_commands.hpp"
 #include <QElapsedTimer>
 #include <QHash>
+#include <QSemaphore>
+#include <QTimer>
 #include <map>
 #include <functional>
 
@@ -51,7 +53,8 @@ public:
             if (it->second.profile.id == id || it->first.startsWith(id + QChar(0x1f))) it = sessions.erase(it); else ++it;
         }
     }
-    QueryOutcome execute(const ConnectionProfile& profile,const QString& script,QueryLimits limits,const Cancellation& cancel,const QueryExecutionOptions& options,const std::function<void()>& connected={},const std::function<void()>& structureChanged={}) {
+    QueryOutcome execute(const ConnectionProfile& profile,const QString& script,QueryLimits limits,const Cancellation& cancel,const QueryExecutionOptions& options,const std::function<void()>& connected={},const std::function<void()>& structureChanged={},
+                         const std::function<void(const QueryResult &)> &preview={}) {
         const OperationTimer timing(options.analyzeOnly ? TimedOperation::SqlAnalyze
             : options.explain ? TimedOperation::Explain : TimedOperation::QueryExecute);
         QElapsedTimer timer;timer.start();QueryOutcome outcome;outcome.profileId=profile.id;outcome.database=profile.database;outcome.sessionId=options.sessionId;outcome.transactionAction=options.transaction;const auto key=profile.id+QChar(0x1f)+profile.database+(options.sessionId.isEmpty()?QString{}:QChar(0x1f)+options.sessionId);
@@ -246,7 +249,10 @@ public:
                         outcome.statementTrace << QueryStatementTrace{int(i), begin + leadingSpace, previousPosition,
                             queryTraceText(bound ? bound->sql : text)};
                     }
-                    if (bound) {
+                    if (preview && i == 0 && !span.compound && (first == "SELECT" || first == "WITH")) {
+                        result = active.db->executeWithPreview(bound ? bound->sql : text,
+                            bound ? &bound->values : nullptr, current, cancel, preview);
+                    } else if (bound) {
                         result = span.compound ? active.db->executeDefinition(bound->sql, current, cancel, bound->values)
                                                : active.db->executeBound(bound->sql, bound->values, current, cancel);
                     } else result = span.compound ? active.db->executeDefinition(text, current, cancel)
@@ -281,7 +287,38 @@ struct QueryLane {
     QueryLane(){worker->moveToThread(&thread);QObject::connect(&thread,&QThread::finished,worker,&QObject::deleteLater);thread.setObjectName("navidog-query-session");thread.start();}
     ~QueryLane(){if(token)token->store(true);thread.quit();thread.wait();}
 };
-bool QueryService::busy()const{if(busy_)return true;for(const auto& entry:queryLanes_)if(entry.second->busy || entry.second->closing)return true;return false;}
+struct DataReadLane {
+    QThread thread;
+    QObject *worker = new QObject;
+    std::unique_ptr<DataPageReader> reader;
+    QTimer *idle = nullptr;
+
+    DataReadLane() {
+        worker->moveToThread(&thread);
+        QObject::connect(&thread, &QThread::finished, worker, [this] { reader.reset(); });
+        QObject::connect(&thread, &QThread::finished, worker, &QObject::deleteLater);
+        thread.setObjectName("navidog-data-page");
+        thread.start();
+    }
+
+    ~DataReadLane() {
+        thread.quit();
+        thread.wait();
+    }
+
+    DataPageReader &pageReader() {
+        if (!idle) {
+            idle = new QTimer(worker);
+            idle->setSingleShot(true);
+            QObject::connect(idle, &QTimer::timeout, worker, [this] { reader.reset(); });
+        }
+        idle->start(60000);
+        if (!reader)
+            reader = std::make_unique<DataPageReader>();
+        return *reader;
+    }
+};
+bool QueryService::busy()const{if(busy_ || !dataReads_.isEmpty())return true;for(const auto& entry:queryLanes_)if(entry.second->busy || entry.second->closing)return true;return false;}
 bool QueryService::runQuery(const ConnectionProfile& profile,const QString& sql,QueryLimits limits,QueryExecutionOptions options){
     if(operationBusy())return false;int active=0;for(const auto& entry:queryLanes_)if(entry.second->busy)++active;if(active>=4)return false;
     const auto key=queryKey(profile.id,profile.database,options.sessionId);auto found=queryLanes_.find(key);
@@ -290,9 +327,52 @@ bool QueryService::runQuery(const ConnectionProfile& profile,const QString& sql,
     }
     auto* lane=found->second.get();if(lane->busy || lane->closing)return false;lane->busy=true;lane->token=cancellation();auto token=lane->token;
     QMetaObject::invokeMethod(lane->worker,[this,lane,key,profile,sql,limits,options,token]{
-        auto outcome=lane->worker->execute(profile,sql,limits,token,options,[this,lane,options]{const int count=lane->worker->sessions.size()+(options.explain?1:0);QMetaObject::invokeMethod(this,[this,lane,count]{lane->count=count;publishSessions();},Qt::QueuedConnection);},[this,profile]{QMetaObject::invokeMethod(this,[this,profile]{invalidateMetadata(profile.id,profile.database);},Qt::QueuedConnection);});const int count=lane->worker->sessions.size();
+        // The GUI gets at most two pending deliveries per query. Once it
+        // consumes a delivery, the next one resumes at the last sent row.
+        auto deliverySlots = std::make_shared<QSemaphore>(2);
+        qsizetype sentRows = 0;
+        QElapsedTimer delivery;
+        auto preview = [&](const QueryResult &partial) {
+            if (token->load() ||
+                (sentRows && partial.rows.size() - sentRows < 128 &&
+                 delivery.elapsed() < 30) ||
+                !deliverySlots->tryAcquire())
+                return;
+            const auto count = std::min<qsizetype>(128, partial.rows.size() - sentRows);
+            QueryResult batch;
+            batch.columns = partial.columns;
+            batch.columnTypes = partial.columnTypes;
+            batch.rows.reserve(int(count));
+            for (qsizetype i = 0; i < count; ++i)
+                batch.rows.push_back(partial.rows.at(sentRows + i));
+            sentRows += count;
+            delivery.start();
+            QMetaObject::invokeMethod(this, [this, id = options.sessionId, token, deliverySlots,
+                                           batch = std::move(batch)]() mutable {
+                if (!token->load())
+                    emit previewReady(id, std::move(batch));
+                deliverySlots->release();
+            }, Qt::QueuedConnection);
+        };
+        auto outcome = lane->worker->execute(profile, sql, limits, token, options,
+            [this, lane, options] {
+                const int count = lane->worker->sessions.size() + (options.explain ? 1 : 0);
+                QMetaObject::invokeMethod(this, [this, lane, count] {
+                    lane->count = count;
+                    publishSessions();
+                }, Qt::QueuedConnection);
+            },
+            [this, profile] {
+                QMetaObject::invokeMethod(this, [this, profile] {
+                    invalidateMetadata(profile.id, profile.database);
+                }, Qt::QueuedConnection);
+            }, preview);
+        const int count = lane->worker->sessions.size();
         QMetaObject::invokeMethod(this,[this,lane,key,count,outcome=std::move(outcome)]()mutable{
-            lane->count=count;lane->busy=false;if(!count && !lane->closing)queryLanes_.erase(key);publishSessions();emit completed(std::move(outcome));
+            lane->count=count;lane->busy=false;if(!count && !lane->closing)queryLanes_.erase(key);
+            if (outcome.catalogChanged)
+                invalidateDataReaders(outcome.profileId, outcome.database, false);
+            publishSessions();emit completed(std::move(outcome));
         },Qt::QueuedConnection);
     },Qt::QueuedConnection);return true;
 }
@@ -307,7 +387,7 @@ void QueryService::publishSessions(){
     int count=metadataCount_;auto ids=metadataProfiles_;for(const auto& entry:queryLanes_)if(entry.second->count){count+=entry.second->count;if(!ids.contains(entry.second->profileId))ids<<entry.second->profileId;}
     sessionCount_=count;connectedProfiles_=ids;emit sessionCountChanged(count);emit connectionStatesChanged(ids);
 }
-QueryService::QueryService(QObject* parent) : QObject(parent), worker_(new QueryWorker), metadataWorker_(new QObject) {
+QueryService::QueryService(QObject* parent) : QObject(parent), worker_(new QueryWorker), metadataWorker_(new QObject), metadataDiskWorker_(new QObject) {
     qRegisterMetaType<MetadataResult>();qRegisterMetaType<MetadataSnapshotPtr>();
     qRegisterMetaType<CatalogObjectDetails>();qRegisterMetaType<CatalogObjectChangeResult>();qRegisterMetaType<CatalogBatchDropResult>();
     qRegisterMetaType<SourceDesignResult>();qRegisterMetaType<TableTaskResult>();qRegisterMetaType<NamespaceOptions>();qRegisterMetaType<NamespaceResult>();qRegisterMetaType<QueryOutcome>(); qRegisterMetaType<CatalogResult>(); qRegisterMetaType<TableDesignResult>();qRegisterMetaType<DataPageResult>();qRegisterMetaType<DataCommitResult>(); worker_->moveToThread(&thread_);
@@ -316,8 +396,25 @@ QueryService::QueryService(QObject* parent) : QObject(parent), worker_(new Query
     metadataWorker_->moveToThread(&metadataThread_);
     connect(&metadataThread_, &QThread::finished, metadataWorker_, &QObject::deleteLater);
     metadataThread_.setObjectName("navidog-metadata-worker"); metadataThread_.start();
+    metadataDiskWorker_->moveToThread(&metadataDiskThread_);
+    connect(&metadataDiskThread_, &QThread::finished, metadataDiskWorker_, &QObject::deleteLater);
+    metadataDiskThread_.setObjectName("navidog-metadata-disk");
+    metadataDiskThread_.start();
 }
-QueryService::~QueryService() { if(metadataCancellation_)metadataCancellation_->store(true);cancel();metadataThread_.quit();thread_.quit();metadataThread_.wait();thread_.wait();queryLanes_.clear(); }
+QueryService::~QueryService() {
+    if (metadataCancellation_)
+        metadataCancellation_->store(true);
+    cancel();
+    metadataDiskThread_.quit();
+    metadataThread_.quit();
+    thread_.quit();
+    metadataDiskThread_.wait();
+    metadataThread_.wait();
+    thread_.wait();
+    for (auto &lane : dataReadLanes_)
+        lane.reset();
+    queryLanes_.clear();
+}
 bool QueryService::run(const ConnectionProfile& profile,const QString& sql,QueryLimits limits,QueryExecutionOptions options) {
     if(!options.sessionId.isEmpty())return runQuery(profile,sql,limits,options);
     if(busy())return false;
@@ -326,6 +423,8 @@ bool QueryService::run(const ConnectionProfile& profile,const QString& sql,Query
         auto outcome = worker_->execute(profile,sql,limits,token,options,{},[this,profile]{QMetaObject::invokeMethod(this,[this,profile]{invalidateMetadata(profile.id,profile.database);},Qt::QueuedConnection);});
         const int count = worker_->sessions.size(); const auto ids=worker_->connectedProfiles();
         QMetaObject::invokeMethod(this, [this, count, ids, outcome = std::move(outcome)]() mutable {
+            if (outcome.catalogChanged)
+                invalidateDataReaders(outcome.profileId, outcome.database, false);
             busy_ = false; updateSessions(count,ids); emit completed(std::move(outcome));
         }, Qt::QueuedConnection);
     }, Qt::QueuedConnection);
@@ -337,23 +436,25 @@ bool QueryService::metadata(const ConnectionProfile& original,const QString& dat
     auto token=refresh?metadataCancellation_:cancellation();auto profile=original;
     profile.database=metadataDatabase(profile,database);
     if(refresh){metadataProfileId_=profile.id;metadataDatabase_=profile.database;}
-    if(refresh)invalidateMetadata(profile.id,profile.database);
+    if(refresh)invalidateMetadata(profile.id,profile.database,false);
     const auto epoch=metadataEpochs_.value(profile.id);const auto path=metadataPath_;++metadataLoads_;
     // Catalog navigation must never queue behind a slow automatic metadata scan.
     // Each refresh owns a short-lived driver connection on this dedicated thread.
-    QMetaObject::invokeMethod(metadataWorker_,[this,profile,schema,requestId,refresh,token,epoch,path]{
+    QMetaObject::invokeMethod(refresh ? metadataWorker_ : metadataDiskWorker_,[this,profile,schema,requestId,refresh,token,epoch,path]{
         const OperationTimer timing(refresh ? TimedOperation::RefreshMetadata : TimedOperation::LoadMetadataCache);
         MetadataResult result;result.fromDisk=!refresh;
         try {MetadataStore store(path);if(refresh){if(token->load())throw std::runtime_error("metadata refresh cancelled");auto db=connectDatabase(profile);auto collected=collectMetadata(*db,profile,schema,token);if(token->load())throw std::runtime_error("metadata refresh cancelled");store.replace(collected);result.snapshot=std::make_shared<const MetadataSnapshot>(std::move(collected));}else result.snapshot=store.load(metadataKey(profile,profile.database,schema));}
         catch(const std::exception& e){result.error=QString::fromUtf8(e.what());}result.cancelled=token->load();if(result.cancelled){result.snapshot.reset();if(refresh)try{MetadataStore(path).invalidate(profile.id,profile.database);}catch(...){}}
         QMetaObject::invokeMethod(this,[this,profile,requestId,refresh,epoch,result]()mutable{
             --metadataLoads_;if(refresh){metadataRefreshing_=false;metadataProfileId_.clear();metadataDatabase_.clear();}
-            if(metadataEpochs_.value(profile.id)!=epoch){result.snapshot.reset();result.error="元数据刷新期间已失效，等待后台重试";const auto path=metadataPath_;QMetaObject::invokeMethod(metadataWorker_,[path,profile]{try{MetadataStore(path).invalidate(profile.id);}catch(...){}},Qt::QueuedConnection);}
+            if(metadataEpochs_.value(profile.id)!=epoch){result.snapshot.reset();result.error="元数据刷新期间已失效，等待后台重试";const auto path=metadataPath_;if(refresh)QMetaObject::invokeMethod(metadataWorker_,[path,profile]{try{MetadataStore(path).invalidate(profile.id);}catch(...){}},Qt::QueuedConnection);}
             emit metadataCompleted(requestId,result);
         },Qt::QueuedConnection);
     },Qt::QueuedConnection);return true;
 }
-void QueryService::invalidateMetadata(const QString& id,const QString& database) {
+void QueryService::invalidateMetadata(const QString& id,const QString& database,bool dataChanged) {
+    if (dataChanged)
+        invalidateDataReaders(id, database, false);
     ++metadataEpochs_[id];emit metadataInvalidated(id,database);if(metadataPath_.isEmpty())return;const auto path=metadataPath_;
     QMetaObject::invokeMethod(metadataWorker_,[path,id,database]{try{MetadataStore(path).invalidate(id,database);}catch(...){}},Qt::QueuedConnection);
 }
@@ -386,6 +487,7 @@ bool QueryService::catalog(const ConnectionProfile& original, const CatalogNode&
     return true;
 }
 void QueryService::disconnectProfile(const QString& id) {
+    invalidateDataReaders(id, {}, true);
     if(metadataRefreshing_ && metadataProfileId_==id && metadataCancellation_)metadataCancellation_->store(true);
     closeQueryLanes(id);
     QMetaObject::invokeMethod(worker_, [this,id] {
@@ -393,17 +495,32 @@ void QueryService::disconnectProfile(const QString& id) {
         QMetaObject::invokeMethod(this,[this,count,ids] { updateSessions(count,ids); },Qt::QueuedConnection);
     },Qt::QueuedConnection);
 }
-bool QueryService::tableDefinition(const ConnectionProfile& p,const CatalogNode& n,QString id) {
-    if(busy())return false;
-    busy_=true;cancellation_=cancellation();auto token=cancellation_;
-    QMetaObject::invokeMethod(worker_,[this,p,n,id,token]{
+bool QueryService::tableDefinition(const ConnectionProfile &profile, const CatalogNode &node, QString id) {
+    Cancellation token;
+    auto *lane = beginRead(profile, id, token);
+    if (!lane)
+        return false;
+    QMetaObject::invokeMethod(lane->worker, [this, profile, node, id, token] {
         const OperationTimer timing(TimedOperation::ReadTableDefinition);
         TableDesignResult result;
-        try {auto db=connectDatabase(p);result.definition=readTableDefinition(*db,p,n,token);}
-        catch(const std::exception& e){result.error=QString::fromUtf8(e.what());}
-        result.cancelled=token->load();
-        QMetaObject::invokeMethod(this,[this,id,result]{busy_=false;emit tableDesignCompleted(id,result);},Qt::QueuedConnection);
-    },Qt::QueuedConnection);return true;
+        if (!token->load()) {
+            try {
+                auto db = connectDatabase(profile);
+                result.definition = readTableDefinition(*db, profile, node, token);
+            } catch (const std::exception &error) {
+                result.error = QString::fromUtf8(error.what());
+            }
+        }
+        QMetaObject::invokeMethod(this, [this, id, token, result = std::move(result)]() mutable {
+            dataReads_.remove(id);
+            if (token->load()) {
+                result = {};
+                result.cancelled = true;
+            }
+            emit tableDesignCompleted(id, std::move(result));
+        }, Qt::QueuedConnection);
+    }, Qt::QueuedConnection);
+    return true;
 }
 bool QueryService::saveTable(const ConnectionProfile& p,const TableDefinition& before,const TableDefinition& after,QString id) {
     if(busy())return false;invalidateMetadata(p.id,p.database);
@@ -415,6 +532,7 @@ bool QueryService::saveTable(const ConnectionProfile& p,const TableDefinition& b
     },Qt::QueuedConnection);return true;
 }
 void QueryService::disconnectDatabase(const QString& id,const QString& database) {
+    invalidateDataReaders(id, database, true);
     if(metadataRefreshing_ && metadataProfileId_==id && metadataDatabase_==database && metadataCancellation_)metadataCancellation_->store(true);
     closeQueryLanes(id,&database);
     QMetaObject::invokeMethod(worker_,[this,id,database]{
@@ -422,13 +540,55 @@ void QueryService::disconnectDatabase(const QString& id,const QString& database)
         QMetaObject::invokeMethod(this,[this,count,ids]{updateSessions(count,ids);},Qt::QueuedConnection);
     },Qt::QueuedConnection);
 }
-bool QueryService::dataPage(const ConnectionProfile& p,const DataPageRequest& request,QString id) {
-    if(busy())return false;
-    busy_=true;cancellation_=cancellation();auto token=cancellation_;
-    QMetaObject::invokeMethod(worker_,[this,p,request,id,token]{
-        const OperationTimer timing(TimedOperation::ReadTableData);
-        auto result=readDataPage(p,request,token);QMetaObject::invokeMethod(this,[this,id,result]{busy_=false;emit dataPageCompleted(id,result);},Qt::QueuedConnection);},Qt::QueuedConnection);return true;
+void QueryService::cancelRead(const QString &id) {
+    const auto request = dataReads_.constFind(id);
+    if (request != dataReads_.cend())
+        request->token->store(true);
 }
+
+void QueryService::invalidateDataReaders(const QString &profileId, const QString &database, bool disconnect) {
+    for (const auto &request : std::as_const(dataReads_))
+        if (request.profileId == profileId && (database.isEmpty() || request.database == database))
+            request.token->store(true);
+    for (auto &entry : dataReadLanes_)
+        if (auto *lane = entry.get())
+            QMetaObject::invokeMethod(lane->worker, [lane, profileId, database, disconnect] {
+                if (lane->reader)
+                    lane->reader->invalidate(profileId, database, disconnect);
+            }, Qt::QueuedConnection);
+}
+
+DataReadLane *QueryService::beginRead(const ConnectionProfile &profile, const QString &id, Cancellation &token) {
+    if (operationBusy() || dataReads_.size() >= 8 || dataReads_.contains(id))
+        return nullptr;
+    auto &entry = dataReadLanes_[qHash(queryKey(profile.id, profile.database, {})) % dataReadLanes_.size()];
+    if (!entry)
+        entry = std::make_unique<DataReadLane>();
+    token = cancellation();
+    dataReads_.insert(id, {profile.id, profile.database, token});
+    return entry.get();
+}
+
+bool QueryService::dataPage(const ConnectionProfile &profile, const DataPageRequest &request, QString id) {
+    Cancellation token;
+    auto *lane = beginRead(profile, id, token);
+    if (!lane)
+        return false;
+    QMetaObject::invokeMethod(lane->worker, [this, lane, profile, request, id, token] {
+        const OperationTimer timing(TimedOperation::ReadTableData);
+        auto result = lane->pageReader().read(profile, request, token);
+        QMetaObject::invokeMethod(this, [this, id, token, result = std::move(result)]() mutable {
+            dataReads_.remove(id);
+            if (token->load()) {
+                result = {};
+                result.cancelled = true;
+            }
+            emit dataPageCompleted(id, std::move(result));
+        }, Qt::QueuedConnection);
+    }, Qt::QueuedConnection);
+    return true;
+}
+
 bool QueryService::commitData(const ConnectionProfile& p,const TableDefinition& schema,const QVector<DataRowChange>& changes,QString id) {
     if(busy())return false;
     busy_=true;cancellation_=cancellation();auto token=cancellation_;
@@ -575,7 +735,7 @@ bool QueryService::dropNamespace(const ConnectionProfile& p,NamespaceKind kind,c
     },Qt::QueuedConnection);
     return true;
 }
-void QueryService::cancel() {if(cancellation_)cancellation_->store(true);for(auto& entry:queryLanes_)if(entry.second->token)entry.second->token->store(true);}
+void QueryService::cancel() {for (const auto &read : std::as_const(dataReads_)) read.token->store(true);if(cancellation_)cancellation_->store(true);for(auto& entry:queryLanes_)if(entry.second->token)entry.second->token->store(true);}
 }
 
 void navidog::QueryService::cancelCatalog(){if(catalogBusy_ && cancellation_)cancellation_->store(true);}

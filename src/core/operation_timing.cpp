@@ -18,6 +18,8 @@ const char* operationName(TimedOperation operation) {
     case TimedOperation::SqlAnalyze: return "sql_analyze";
     case TimedOperation::Explain: return "explain";
     case TimedOperation::ApplyQueryResults: return "apply_query_results";
+    case TimedOperation::QueryFirstRows: return "query_first_rows";
+    case TimedOperation::ApplyQueryDetails: return "apply_query_details";
     case TimedOperation::OpenConnection: return "open_connection";
     case TimedOperation::TestConnection: return "test_connection";
     case TimedOperation::LoadCatalog: return "load_catalog";

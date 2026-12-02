@@ -12,10 +12,12 @@
 #include <QObject>
 #include <QThread>
 #include <map>
+#include <array>
 
 namespace navidog {
 class QueryWorker;
 struct QueryLane;
+struct DataReadLane;
 class QueryService final : public QObject {
     Q_OBJECT
 public:
@@ -24,7 +26,7 @@ public:
     bool run(const ConnectionProfile&, const QString&, QueryLimits = {},QueryExecutionOptions = {});
     void setMetadataCachePath(QString path){metadataPath_=std::move(path);}
     bool metadata(const ConnectionProfile&,const QString& database,const QString& schema,QString requestId,bool refresh);
-    void invalidateMetadata(const QString& profileId,const QString& database={});
+    void invalidateMetadata(const QString& profileId,const QString& database={}, bool dataChanged=true);
     void removeMetadata(const QString& profileId);
     bool catalog(const ConnectionProfile&, const CatalogNode&, QString requestId,bool isolated=false);
     bool tableDefinition(const ConnectionProfile&,const CatalogNode&,QString requestId);
@@ -47,6 +49,8 @@ public:
     void disconnectSession(const QString& id,const QString& database,const QString& sessionId);
     void cancel();
     void cancelCatalog();
+    void cancelRead(const QString &requestId);
+    void cancelOperation() { if (cancellation_) cancellation_->store(true); }
     void cancelQuery(const QString& profileId,const QString& database,const QString& sessionId);
     int sessionCount() const { return sessionCount_; }
     bool busy() const;
@@ -54,6 +58,7 @@ public:
     bool catalogBusy() const { return catalogBusy_; }
 signals:
     void completed(navidog::QueryOutcome outcome);
+    void previewReady(QString sessionId, navidog::QueryResult batch);
     void metadataCompleted(QString requestId,navidog::MetadataResult result);
     void metadataInvalidated(QString profileId,QString database);
     void catalogCompleted(QString requestId, navidog::CatalogResult result);
@@ -79,6 +84,16 @@ private:
     QueryWorker* worker_;
     QThread metadataThread_;
     QObject* metadataWorker_;
+    QThread metadataDiskThread_;
+    QObject* metadataDiskWorker_;
+    struct DataRead {
+        QString profileId, database;
+        Cancellation token;
+    };
+    std::array<std::unique_ptr<DataReadLane>, 2> dataReadLanes_;
+    QHash<QString, DataRead> dataReads_;
+    DataReadLane *beginRead(const ConnectionProfile &, const QString &id, Cancellation &);
+    void invalidateDataReaders(const QString &profileId, const QString &database, bool disconnect);
     Cancellation cancellation_;
     bool busy_ = false;
     bool catalogBusy_ = false;

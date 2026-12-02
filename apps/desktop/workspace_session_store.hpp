@@ -4,6 +4,7 @@
 #include <QJsonArray>
 #include <QString>
 #include <optional>
+#include <functional>
 
 class QMainWindow;
 class QTabWidget;
@@ -25,3 +26,6 @@ public:
 private:
     QString path_, legacyPath_;
 };
+
+// Runs disk work off the widget thread while still letting the window repaint.
+void runWorkspaceDiskWrite(const std::function<void()> &write);

@@ -222,7 +222,7 @@ void SqlEditorArea::launch() {
     auto *task = new OutlineTask;
     task->dialect = editor_->highlightDialect();
     task->cancel = std::make_shared<std::atomic_bool>(false);
-    task->source = editor_->toPlainText();
+    task->source = editor_->textSnapshot();
     const auto stamp = generation_;
     auto cancel = task->cancel;
     connect(task, &OutlineTask::finished, this, [this, result = task->result, stamp] {

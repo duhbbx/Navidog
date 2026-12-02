@@ -96,8 +96,11 @@ SqlAstView::SqlAstView(QWidget *parent) : QWidget(parent) {
   tree_->header()->setStretchLastSection(true);
   layout->addWidget(tree_);
   connect(copy, &QToolButton::clicked, this, [this] {
-    if (!json_.isEmpty())
-      QApplication::clipboard()->setText(QString::fromUtf8(json_));
+    if (!exported_.isEmpty())
+      QApplication::clipboard()->setText(QString::fromUtf8(QJsonDocument(exported_).toJson()));
+  });
+  connect(tree_, &QTreeView::expanded, this, [this](const QModelIndex &index) {
+    expandBranch(model_->itemFromIndex(index));
   });
   connect(collapse, &QToolButton::clicked, tree_, &QTreeView::collapseAll);
   connect(tree_, &QTreeView::doubleClicked, this,
@@ -125,80 +128,67 @@ SqlAstView::~SqlAstView() {
 void SqlAstView::reset() {
   prepareForClose();
   model_->removeRows(0, model_->rowCount());
-  json_.clear();
+  branches_.clear();
+  exported_ = {};
+  nodes_ = 0;
   sourceHash_.clear();
   status_->setText("正在后台解析…");
 }
+void SqlAstView::appendValue(QStandardItem *parent, const QString &name,
+                             const QJsonValue &value, int offset) {
+  auto *key = new QStandardItem(label(name));
+  parent->appendRow({key, new QStandardItem(preview(value))});
+  ++nodes_;
+  if (value.isObject()) {
+    const auto range = value.toObject().value("origin").toArray();
+    if (range.size() == 2)
+      key->setData(QVariantList{offset + range[0].toInt(), offset + range[1].toInt()}, Qt::UserRole);
+  }
+  if ((value.isObject() && !value.toObject().isEmpty()) ||
+      (value.isArray() && !value.toArray().isEmpty())) {
+    branches_.insert(key, {value, offset});
+    key->appendRow(new QStandardItem("展开加载"));
+  }
+}
+
+void SqlAstView::expandBranch(QStandardItem *item) {
+  const auto found = branches_.find(item);
+  if (found == branches_.end())
+    return;
+  const auto branch = found.value();
+  branches_.erase(found);
+  item->removeRow(0);
+  if (branch.value.isObject()) {
+    const auto object = branch.value.toObject();
+    for (auto it = object.begin(); it != object.end() && nodes_ < 2500; ++it)
+      appendValue(item, it.key(), it.value(), branch.offset);
+  } else {
+    const auto array = branch.value.toArray();
+    for (int i = 0; i < array.size() && nodes_ < 2500; ++i)
+      appendValue(item, QString("[%1]").arg(i), array[i], branch.offset);
+  }
+  if (nodes_ >= 2500)
+    status_->setText("统一 AST · 树已达到 2500 节点，可复制 JSON 查看完整报告");
+}
+
 void SqlAstView::setReport(const navidog::SqlExecutionAnalysis &report) {
   reset();
   sourceHash_ = report.sourceHash;
-  QJsonArray exported;
-  int nodes = 0;
-  bool truncated = false;
-  struct Work {
-    QStandardItem *parent;
-    QString key;
-    QJsonValue value;
-    int offset;
-  };
-  for (const auto &statement : report.statements)
-    exported.append(QJsonObject{{"index", statement.index},
-                                {"sourceBegin", statement.sourceBegin},
-                                {"kind", statement.kind},
-                                {"state", int(statement.state)},
-                                {"detail", statement.detail},
-                                {"astTruncated", statement.astTruncated},
-                                {"unifiedAst", statement.unifiedAst}});
   for (const auto &statement : report.statements) {
-    auto *title = new QStandardItem(
-        QString("第 %1 条 · %2")
-            .arg(statement.index + 1)
-            .arg(statement.kind.isEmpty() ? "SQL" : statement.kind));
-    auto *state = new QStandardItem(
-        statement.unifiedAst.isEmpty()
-            ? statement.astTruncated       ? "AST 超出展示大小上限"
-              : statement.detail.isEmpty() ? "未能解析 / 超限 / 停止"
-                                           : statement.detail
-            : "统一语句模型 · 双击有 origin 的节点定位源码");
+    exported_.append(QJsonObject{{"index", statement.index}, {"sourceBegin", statement.sourceBegin},
+        {"kind", statement.kind}, {"state", int(statement.state)}, {"detail", statement.detail},
+        {"astTruncated", statement.astTruncated}, {"unifiedAst", statement.unifiedAst}});
+    auto *title = new QStandardItem(QString("第 %1 条 · %2").arg(statement.index + 1)
+        .arg(statement.kind.isEmpty() ? "SQL" : statement.kind));
+    auto *state = new QStandardItem(statement.unifiedAst.isEmpty()
+        ? statement.astTruncated ? "AST 超出展示大小上限"
+          : statement.detail.isEmpty() ? "未能解析 / 超限 / 停止" : statement.detail
+        : "统一语句模型 · 双击有 origin 的节点定位源码");
     model_->appendRow({title, state});
-    ++nodes;
-
-    std::vector<Work> work{
-        {title, "统一 AST", statement.unifiedAst, statement.sourceBegin}};
-    while (!work.empty()) {
-      if (nodes >= 2500) {
-        truncated = true;
-        break;
-      }
-      auto entry = std::move(work.back());
-      work.pop_back();
-      auto *key = new QStandardItem(label(entry.key));
-      auto *value = new QStandardItem(preview(entry.value));
-      entry.parent->appendRow({key, value});
-      ++nodes;
-      if (entry.value.isObject()) {
-        const auto object = entry.value.toObject();
-        const auto range = object.value("origin").toArray();
-        if (range.size() == 2)
-          key->setData(QVariantList{entry.offset + range[0].toInt(),
-                                    entry.offset + range[1].toInt()},
-                       Qt::UserRole);
-        const auto keys = object.keys();
-        for (auto it = keys.crbegin(); it != keys.crend(); ++it)
-          work.push_back({key, *it, object.value(*it), entry.offset});
-      } else if (entry.value.isArray()) {
-        const auto array = entry.value.toArray();
-        for (int i = array.size() - 1; i >= 0; --i)
-          work.push_back({key, QString("[%1]").arg(i), array[i], entry.offset});
-      }
-    }
-    if (truncated)
-      break;
+    ++nodes_;
+    appendValue(title, "统一 AST", statement.unifiedAst, statement.sourceBegin);
   }
-  json_ = QJsonDocument(exported).toJson();
-  tree_->expandToDepth(1);
-  status_->setText(QString("统一 AST · %1 条%2%3")
-                       .arg(report.statements.size())
-                       .arg(truncated ? " · 树已截断至 2500 节点" : "")
+  status_->setText(QString("统一 AST · %1 条%2").arg(report.statements.size())
                        .arg(report.truncated ? " · 部分语句未分析" : ""));
+  tree_->expandToDepth(0);
 }

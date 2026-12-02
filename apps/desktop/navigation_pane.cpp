@@ -420,9 +420,9 @@ NavigationPane::NavigationPane(navidog::QueryService &service,
     layout->setContentsMargins(6, 6, 5, 5);
     layout->setSpacing(4);
     auto *header = new QHBoxLayout;
-    auto *title = new QLabel("我的连接");
-    title->setObjectName("sectionTitle");
-    header->addWidget(title);
+    // auto *title = new QLabel("我的连接");
+    // title->setObjectName("sectionTitle");
+    // header->addWidget(title);
     header->addStretch();
     layout->addLayout(header);
 

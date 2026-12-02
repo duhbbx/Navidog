@@ -47,6 +47,11 @@ signals:
 void CompletionTask::run() {
   EditorCompletionResult result;
   result.explicitRequest = activation == SqlCompletionController::Activation::Manual;
+  if (cancel->load()) {
+    emit completed(result);
+    completionSlots.release();
+    return;
+  }
   if (kind == navidog::DatabaseKind::MongoDb) {
     const auto source = text.left(cursor);
     static const QRegularExpression key(QStringLiteral("([{,])\\s*(\"?)([a-zA-Z0-9_$]*)$"));
@@ -140,6 +145,11 @@ void CompletionTask::run() {
       return flag->load() || std::chrono::steady_clock::now() > deadline;
     };
     const auto bytes = text.toUtf8();
+    if (bytes.size() > options.language.limits.sourceBytes) {
+      emit completed(result);
+      completionSlots.release();
+      return;
+    }
     const auto byteCursor = text.left(cursor).toUtf8().size();
     const bool hasMetadata = metadata || !related.isEmpty();
     navidog::MetadataCatalog catalog(metadata, related);
@@ -310,7 +320,7 @@ void SqlCompletionController::start() {
     return;
   }
   auto snapshot = read_();
-  if (snapshot.first.toUtf8().size() > 256 * 1024) {
+  if (snapshot.first.size() > 256 * 1024 || snapshot.second > snapshot.first.size()) {
     completionSlots.release();
     requested_ = false;
     emit cleared();

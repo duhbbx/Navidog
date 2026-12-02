@@ -54,6 +54,7 @@ public:
     navidog::QueryResult cachedRows() const { return model->exportResult(); }
     navidog::ui::ExportContext exportContext() const { return exportContext_; }
     void setBusy(bool) override;
+    void updateWorkspaceActivity(Activity activity) override { setBusy(activity.exclusiveOperation); }
     void finishCellEditing();
     void cancelLoad();
     void preventEditingAfterSchemaChange();
