@@ -69,12 +69,30 @@ void nativeNullSafeComparisons() {
   bad(pg, Dialect::Oracle, "SELECT 1 WHERE NULL IS DISTINCT FROM 2");
   ConversionOptions olderTarget;
   olderTarget.targetLanguage.emplace().sqlServerMajor = 15;
-  const auto older = convertSql(pg, sql, "SELECT 1 WHERE 2 IS DISTINCT FROM NULL", olderTarget);
-  require(!older.ok() && std::any_of(older.diagnostics.begin(), older.diagnostics.end(), [](const auto &d) {
-    return d.code == DiagnosticCode::UnsupportedVersion;
-  }), "SQL Server 2019 target accepted a 2022 comparison");
+  const auto older = good(pg, sql, "SELECT 1 WHERE 2 IS DISTINCT FROM NULL", olderTarget);
+  require(older.sql.find("IS NOT NULL") != std::string::npos && older.sql.find("DISTINCT FROM") == std::string::npos,
+          "literal NULL comparison should lower to a single test");
   LanguageOptions oldSqlServer;
   oldSqlServer.sqlServerMajor = 15;
+  require(compile(sql, older.sql, oldSqlServer)->ok(), "lowered predicate is invalid in SQL Server 2019");
+  olderTarget.names = fromPg.names;
+  olderTarget.catalog = &catalog;
+  const auto known = good(pg, sql, "SELECT id FROM jobs WHERE NOT (parent IS DISTINCT FROM 8)", olderTarget);
+  require(known.sql.find("<> 8") != std::string::npos && known.sql.find("IS NULL") != std::string::npos,
+          "comparison with one constant should retain two-valued negation");
+  const auto pair = good(pg, sql, "SELECT l.id FROM jobs l JOIN jobs r ON l.parent IS NOT DISTINCT FROM r.parent", olderTarget);
+  require(pair.sql.find("IS NOT NULL") != std::string::npos && pair.sql.find("IS NULL") != std::string::npos,
+          "nullable join equality needs explicit NULL and non-NULL cases");
+  good(pg, sql, "SELECT CASE WHEN NOT (id IS DISTINCT FROM parent) THEN 1 ELSE 0 END FROM jobs", olderTarget);
+  good(my, sql, "SELECT 1 WHERE NOT (NULL <=> -9223372036854775808)", olderTarget);
+  good(sqlite, sql, "SELECT 1 WHERE (-7 IS NOT -9) OR (NULL IS NULL)", olderTarget);
+  good(sql, sql, "SELECT 1 WHERE 2 IS NOT DISTINCT FROM 4", olderTarget);
+  bad(pg, sql, "SELECT id FROM jobs WHERE note IS DISTINCT FROM 'abc'", olderTarget);
+  bad(pg, sql, "SELECT id IS DISTINCT FROM parent FROM jobs", olderTarget);
+  bad(pg, sql, "SELECT id FROM jobs WHERE CAST(id + id AS INTEGER) IS DISTINCT FROM parent", olderTarget);
+  olderTarget.targetLanguage->limits.nodes = 10;
+  const auto bounded = convertSql(pg, sql, "SELECT id FROM jobs WHERE id IS NOT DISTINCT FROM parent", olderTarget);
+  require(!bounded.ok(), "legacy comparison lowering must obey the target node budget");
   require(!compile(sql, "SELECT 1 WHERE NULL IS DISTINCT FROM 2", oldSqlServer)->ok(),
           "SQL Server 2019 parser accepted a 2022 comparison");
 }

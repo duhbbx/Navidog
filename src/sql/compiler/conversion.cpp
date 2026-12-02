@@ -745,7 +745,7 @@ static std::vector<bool> predicateSites(const ModelStatement &q) {
   return sites;
 }
 static bool exactNullSafeOperand(const ModelProgram &model, const ModelStatement &q,
-                                 ExprId id, Dialect target) {
+                                 ExprId id, Dialect target, bool repeatable = false) {
   const auto &e = q.expressions.at(id);
   if (e.kind == ExprKind::Null || exactSignedIntegerLiteral(q, id, false)) return true;
   if (model.sourceDialect == Dialect::SQLite || target == Dialect::SQLite) return false;
@@ -756,7 +756,70 @@ static bool exactNullSafeOperand(const ModelProgram &model, const ModelStatement
     return false;
   if (e.kind == ExprKind::Name)
     return e.binding && !e.localSymbol && !e.outputColumn && e.coalescedBindings.empty();
-  return e.kind == ExprKind::Cast && exactIntegerCast(model, q, e, type, type);
+  return e.kind == ExprKind::Cast && exactIntegerCast(model, q, e, type, type) &&
+         (!repeatable || exactNullSafeOperand(model, q, e.operands.front(), target, true));
+}
+
+static bool lowerLegacySqlServerComparison(const ModelStatement &q, ModelExpression &expression,
+                                          std::vector<ModelExpression> &appended, std::size_t nodeLimit) {
+  const auto a = expression.operands[0], b = expression.operands[1];
+  const bool different = expression.value == "IS DISTINCT FROM";
+  const bool nullA = q.expressions.at(a).kind == ExprKind::Null;
+  const bool nullB = q.expressions.at(b).kind == ExprKind::Null;
+  if (nullA || nullB) {
+    expression.kind = ExprKind::IsNull;
+    expression.value = different ? "IS NOT NULL" : "IS NULL";
+    expression.operands = {nullA ? b : a};
+    return true;
+  }
+  const bool constantA = exactSignedIntegerLiteral(q, a, false).has_value();
+  const bool constantB = exactSignedIntegerLiteral(q, b, false).has_value();
+  const auto comparison = different ? "<>" : "=";
+  if (constantA && constantB) {
+    expression.value = comparison;
+    return true;
+  }
+
+  const auto used = q.expressions.size() + appended.size();
+  const std::size_t needed = constantA || constantB ? 2 : different ? 9 : 8;
+  if (used > nodeLimit || needed > nodeLimit - used) return false;
+  const auto append = [&](ExprKind kind, const char *op, std::vector<ExprId> operands) {
+    const auto id = static_cast<ExprId>(q.expressions.size() + appended.size());
+    ModelExpression node;
+    node.kind = kind;
+    node.origin = expression.origin;
+    node.value = op;
+    node.operands = std::move(operands);
+    node.type = ValueType::Boolean;
+    appended.push_back(std::move(node));
+    return id;
+  };
+  if (constantA || constantB) {
+    const auto compare = append(ExprKind::Binary, comparison, {a, b});
+    const auto test = append(ExprKind::IsNull, different ? "IS NULL" : "IS NOT NULL", {constantA ? b : a});
+    expression.value = different ? "OR" : "AND";
+    expression.operands = {compare, test};
+    return true;
+  }
+  // SQL's UNKNOWN from ordinary equality must be masked in both directions.
+  const auto equal = append(ExprKind::Binary, "=", {a, b});
+  const auto nonNullA = append(ExprKind::IsNull, "IS NOT NULL", {a});
+  const auto nonNullB = append(ExprKind::IsNull, "IS NOT NULL", {b});
+  const auto bothNonNull = append(ExprKind::Binary, "AND", {nonNullA, nonNullB});
+  const auto knownEqual = append(ExprKind::Binary, "AND", {equal, bothNonNull});
+  const auto missingA = append(ExprKind::IsNull, "IS NULL", {a});
+  const auto missingB = append(ExprKind::IsNull, "IS NULL", {b});
+  const auto bothNull = append(ExprKind::Binary, "AND", {missingA, missingB});
+  if (different) {
+    const auto same = append(ExprKind::Binary, "OR", {knownEqual, bothNull});
+    expression.kind = ExprKind::Unary;
+    expression.value = "NOT";
+    expression.operands = {same};
+  } else {
+    expression.value = "OR";
+    expression.operands = {knownEqual, bothNull};
+  }
+  return true;
 }
 
 bool lowerTarget(ModelProgram &model, Dialect target,
@@ -769,6 +832,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
   targetLanguage.extension = SqlExtension::None;
   const bool explicitGrouping =
       featureStatus(target, targetLanguage, SqlFeature::PostgresGroupingQuantifier) == FeatureStatus::Available;
+  const bool legacySqlServer = target == Dialect::SQLServer &&
+      featureStatus(target, targetLanguage, SqlFeature::SqlServerDistinctComparison) == FeatureStatus::RequiresNewerVersion;
   const auto mappedName=[&](auto &name,SourceRange origin) {
     if(options.qualifiers.empty() || name.size()<2)return;
     const auto before=joinNames(name);
@@ -1595,27 +1660,31 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         continue;
       }
       if (e.kind == ExprKind::Binary && nullSafeComparison(e.value)) {
-        if (target == Dialect::SQLServer &&
-            featureStatus(target, targetLanguage, SqlFeature::SqlServerDistinctComparison) != FeatureStatus::Available) {
-          errors.push_back({DiagnosticCode::UnsupportedVersion, e.origin,
-                            "native NULL-safe comparison requires SQL Server 2022 or later"});
-          continue;
-        }
-        if (!family) {
+        if (!family || legacySqlServer) {
           if (!predicateContext) predicateContext = predicateSites(q);
           const auto id = static_cast<std::size_t>(&e - q.expressions.data());
           if (model.sourceExtension != SqlExtension::None || !nativeNullSafePredicate(source) ||
               !nativeNullSafePredicate(target) || !predicateContext->at(id) || e.operands.size() != 2 ||
               !std::all_of(e.operands.begin(), e.operands.end(), [&](auto operand) {
-                return exactNullSafeOperand(model, q, operand, target);
+                return exactNullSafeOperand(model, q, operand, target, legacySqlServer);
               })) {
-            issue(errors, e.origin,
-                  "NULL-safe conversion requires an exact signed integer or NULL on each side of a search condition");
+            if (legacySqlServer)
+              errors.push_back({DiagnosticCode::UnsupportedVersion, e.origin,
+                  "SQL Server versions before 2022 require repeatable signed integer or NULL operands in a search condition"});
+            else
+              issue(errors, e.origin,
+                    "NULL-safe conversion requires an exact signed integer or NULL on each side of a search condition");
             continue;
           }
           const auto before = e.value == "NULL_SAFE_EQUAL" ? "<=>" : e.value;
           const bool different = e.value == "IS DISTINCT FROM";
-          if (mysqlFamily(target)) {
+          if (legacySqlServer) {
+            const auto limit = std::min(options.language.limits.nodes, targetLanguage.limits.nodes);
+            if (!lowerLegacySqlServerComparison(q, e, appended, limit))
+              errors.push_back({DiagnosticCode::ResourceLimit, e.origin, "target expression node limit exceeded"});
+            else
+              change(Change::NullSafeComparison, e.origin, before, "comparison with explicit NULL tests");
+          } else if (mysqlFamily(target)) {
             e.value = "NULL_SAFE_EQUAL";
             if (different) {
               if (q.expressions.size() + appended.size() >= options.language.limits.nodes) {
