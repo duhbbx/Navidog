@@ -1251,7 +1251,8 @@ enum class AlterKind {
   EnableRowSecurity,
   DisableRowSecurity,
   ForceRowSecurity,
-  NoForceRowSecurity
+  NoForceRowSecurity,
+  AddIndex
 };
 enum class DropBehavior { Default, Cascade, Restrict, CascadeConstraints };
 enum class RowPolicyAction { Create, Alter, Rename, Drop };
@@ -1511,11 +1512,32 @@ template <class Name, class Qualified> struct BasicColumnSpec {
   SourceRange origin;
   SourceRange nullabilityOrigin;
 };
+struct IndexElement {
+  ExprId expression = 0, prefixLength = 0;
+  bool descending = false;
+  std::string nulls;
+};
+enum class TableIndexMethod { Default, Btree, Hash };
+enum class MySqlIndexKind { FullText, Spatial };
+template <class Name> struct BasicMySqlSpecialIndex {
+  MySqlIndexKind kind;
+  std::optional<Name> parser;
+  SourceRange origin;
+};
+template <class Name> struct BasicTableIndex {
+  std::optional<Name> name;
+  std::vector<IndexElement> keys;
+  TableIndexMethod method = TableIndexMethod::Default;
+  bool unique = false;
+  std::optional<BasicMySqlSpecialIndex<Name>> mysqlSpecialIndex;
+  SourceRange origin;
+};
 template <class Name, class Qualified> struct BasicAlterAction {
   AlterKind kind = AlterKind::AddColumn;
   std::optional<Name> name, newName;
   std::optional<BasicColumnSpec<Name, Qualified>> column;
   std::optional<BasicConstraint<Name, Qualified>> constraint;
+  std::optional<BasicTableIndex<Name>> index;
   std::optional<BasicTypeSpec<Qualified>> type;
   ExprId value = 0;
   bool defaultParenthesized = false;
@@ -1523,11 +1545,6 @@ template <class Name, class Qualified> struct BasicAlterAction {
   bool ifExists = false, ifNotExists = false;
   DropBehavior dropBehavior = DropBehavior::Default;
   SourceRange origin;
-};
-struct IndexElement {
-  ExprId expression = 0, prefixLength = 0;
-  bool descending = false;
-  std::string nulls;
 };
 enum class YugabyteSplitBoundKind { Expression, Minimum, Maximum };
 struct YugabyteSplitBound {
@@ -1547,21 +1564,6 @@ template<class Qualified> struct StandaloneIndexElement : IndexElement {
   YugabyteIndexOrder yugabyteOrder = YugabyteIndexOrder::Implicit;
   SourceRange yugabyteOrderOrigin;
   std::size_t yugabyteHashGroupSize = 0; // Present on the first key of the group.
-};
-enum class TableIndexMethod { Default, Btree, Hash };
-enum class MySqlIndexKind { FullText, Spatial };
-template <class Name> struct BasicMySqlSpecialIndex {
-  MySqlIndexKind kind;
-  std::optional<Name> parser;
-  SourceRange origin;
-};
-template <class Name> struct BasicTableIndex {
-  std::optional<Name> name;
-  std::vector<IndexElement> keys;
-  TableIndexMethod method = TableIndexMethod::Default;
-  bool unique = false;
-  std::optional<BasicMySqlSpecialIndex<Name>> mysqlSpecialIndex;
-  SourceRange origin;
 };
 template <class Qualified> struct BasicTruncateTarget {
   Qualified name;

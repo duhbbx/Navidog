@@ -712,6 +712,9 @@ public:
       if (ddl.mysqlSpecialIndex) validateMySqlSpecialIndex(q, *ddl.mysqlSpecialIndex, ddl.keys);
       for (const auto &index : ddl.tableIndexes)
         if (index.mysqlSpecialIndex) validateMySqlSpecialIndex(q, *index.mysqlSpecialIndex, index.keys);
+      for (const auto &action : ddl.actions)
+        if (action.index && action.index->mysqlSpecialIndex)
+          validateMySqlSpecialIndex(q, *action.index->mysqlSpecialIndex, action.index->keys);
     }
   }
   void mysqlTemporalOperands(const ModelSelect &q) {
@@ -793,7 +796,7 @@ public:
     for (const auto &point : ddl.yugabyteSplitPoints)
       for (const auto &bound : point.bounds) scalar(bound.expression, "tablet split bounds");
     std::set<std::string> indexNames;
-    for (const auto &index:ddl.tableIndexes) {
+    const auto tableIndex = [&](const auto &index) {
       if (index.name) {
         const auto indexName=asciiUpper(*index.name);
         if (indexName=="PRIMARY" || !indexNames.insert(indexName).second)
@@ -807,7 +810,10 @@ public:
         scalar(key.expression,"index expressions");
         scalar(key.prefixLength);
       }
-    }
+    };
+    for (const auto &index : ddl.tableIndexes) tableIndex(index);
+    for (const auto &action : ddl.actions)
+      if (action.index) tableIndex(*action.index);
     scalar(ddl.predicate, "index predicates");
     for (const auto &option : ddl.sequenceOptions)
       scalar(option.second);

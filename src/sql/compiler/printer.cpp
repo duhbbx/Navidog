@@ -46,6 +46,29 @@ class Printer {
     put(" WITH PARSER ");
     identifier(*index.parser);
   }
+  void tableIndex(const ModelStatement &q, const BasicTableIndex<std::string> &definition) {
+    if (definition.mysqlSpecialIndex) mysqlSpecialIndexPrefix(*definition.mysqlSpecialIndex);
+    put(definition.unique?"UNIQUE KEY":"KEY");
+    if (definition.name) {
+      put(" ");
+      identifier(*definition.name);
+    }
+    put(" (");
+    if (definition.keys.empty()) fail("table index has no keys",DiagnosticCode::InvalidQueryShape);
+    separated(definition.keys,[&](const auto &part) {
+      expr(q,part.expression);
+      if (part.prefixLength) {
+        put("(");
+        expr(q,part.prefixLength);
+        put(")");
+      }
+      if (part.descending) put(" DESC");
+    });
+    put(")");
+    if (definition.method!=TableIndexMethod::Default)
+      put(definition.method==TableIndexMethod::Btree?" USING BTREE":" USING HASH");
+    if (definition.mysqlSpecialIndex) mysqlIndexParser(*definition.mysqlSpecialIndex);
+  }
   [[noreturn]] void
   fail(std::string message,
        DiagnosticCode code = DiagnosticCode::UnsupportedSyntax) const {
@@ -5359,28 +5382,7 @@ void Printer::ddl(const ModelStatement &q) {
             else if (constraintAt<=indexAt)
               constraint(q,d.constraints[key++]);
             else {
-              const auto &definition=d.tableIndexes[index++];
-              if (definition.mysqlSpecialIndex) mysqlSpecialIndexPrefix(*definition.mysqlSpecialIndex);
-              put(definition.unique?"UNIQUE KEY":"KEY");
-              if (definition.name) {
-                put(" ");
-                identifier(*definition.name);
-              }
-              put(" (");
-              if (definition.keys.empty()) fail("table index has no keys",DiagnosticCode::InvalidQueryShape);
-              separated(definition.keys,[&](const auto &part) {
-                expr(q,part.expression);
-                if (part.prefixLength) {
-                  put("(");
-                  expr(q,part.prefixLength);
-                  put(")");
-                }
-                if (part.descending) put(" DESC");
-              });
-              put(")");
-              if (definition.method!=TableIndexMethod::Default)
-                put(definition.method==TableIndexMethod::Btree?" USING BTREE":" USING HASH");
-              if (definition.mysqlSpecialIndex) mysqlIndexParser(*definition.mysqlSpecialIndex);
+              tableIndex(q, d.tableIndexes[index++]);
             }
           }
         }
@@ -5592,6 +5594,12 @@ void Printer::ddl(const ModelStatement &q) {
           fail("target cannot preserve ADD COLUMN IF NOT EXISTS");
         put(a.ifNotExists ? "ADD COLUMN IF NOT EXISTS " : "ADD ");
         column(q, *a.column);
+        break;
+      case AlterKind::AddIndex:
+        if (!a.index || !a.index->mysqlSpecialIndex)
+          fail("ADD INDEX missing its index definition", DiagnosticCode::InvalidQueryShape);
+        put("ADD ");
+        tableIndex(q, *a.index);
         break;
       case AlterKind::DropColumn:
         if (!a.name)

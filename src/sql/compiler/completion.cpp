@@ -3504,6 +3504,8 @@ class Completer {
     const bool maria=dialect==Dialect::MariaDB, tidb=dialect==Dialect::TiDB;
     const bool tableGuard=pg || maria, dropGuard=tableGuard || ms || tidb;
     const bool family=mysql(dialect), ora=dialect==Dialect::Oracle, sqlite=dialect==Dialect::SQLite;
+    const bool mysqlSpecialIndexes =
+        hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::MySqlSpecialIndex);
     std::size_t at=2;
     if (tableGuard && word(at,"IF")) {
       if (at+1==before.size()) return keywords({"EXISTS"});
@@ -3532,6 +3534,8 @@ class Completer {
     if (action==before.size() && qualifier.empty() && !quotedPrefix) {
       std::vector<std::string> choices{ms?"ADD":"ADD COLUMN","DROP COLUMN"};
       if (!sqlite) choices.push_back("ADD CONSTRAINT");
+      if (mysqlSpecialIndexes)
+        choices.insert(choices.end(), {"ADD FULLTEXT INDEX", "ADD SPATIAL INDEX"});
       if (pg || ms || family) choices.push_back("ALTER COLUMN");
       if (pg && options.language.extension == SqlExtension::None)
         choices.insert(choices.end(), {"ENABLE ROW LEVEL SECURITY", "DISABLE ROW LEVEL SECURITY",
@@ -3630,6 +3634,54 @@ class Completer {
     const bool drop=word(action,"DROP"), alter=word(action,"ALTER"), rename=word(action,"RENAME");
     const bool modify=word(action,"MODIFY"), change=word(action,"CHANGE");
     const bool addColumn=word(action,"ADD");
+    if (mysqlSpecialIndexes && addColumn && qualifier.empty()) {
+      const auto kind = action + 1;
+      const bool fulltext = word(kind, "FULLTEXT");
+      if (kind == before.size() && !quotedPrefix) {
+        add("FULLTEXT", "FULLTEXT ", "full-text index", CompletionKind::Keyword, 145);
+        add("SPATIAL", "SPATIAL ", "spatial index", CompletionKind::Keyword, 145);
+      }
+      if (fulltext || word(kind, "SPATIAL")) {
+        auto opening = kind + 1;
+        if (opening == before.size()) return keywords({"INDEX", "KEY"});
+        if (word(opening, "INDEX") || word(opening, "KEY")) ++opening;
+        if (identifier(opening)) ++opening;
+        const auto last = before.size() - 1;
+        if (!symbol(opening, "(")) return false;
+        if (depth == 0 && fulltext && !quotedPrefix) {
+          if (symbol(last, ")")) return keywords({"WITH PARSER"});
+          if (word(last, "WITH") && symbol(last - 1, ")")) return keywords({"PARSER"});
+        }
+        if (openColumnList() == opening && (symbol(last, "(") || symbol(last, ","))) {
+          const auto columnsFrom = [&](const ModelStatement &statement) {
+            if (statement.kind != StatementKind::Alter || !statement.ddl ||
+                statement.ddl->name != target || statement.tables.empty()) return false;
+            const auto &table = statement.tables.back();
+            if (table.definition)
+              for (const auto &column : table.definition->columns) {
+                stop();
+                if (listColumns.size() >= options.maxCatalogEntries) {
+                  result.truncated = true;
+                  break;
+                }
+                listColumns.push_back(column.name);
+              }
+            return true;
+          };
+          if (!cursorQuery || !columnsFrom(*cursorQuery)) {
+            auto prefixSql = source.substr(base, before.back().range.end - base);
+            prefixSql += " __nvd_index_column__)";
+            const auto partial = compile(dialect, std::move(prefixSql), options.language, catalog, names);
+            if (partial->syntaxValid && partial->model.roots.size() == 1)
+              columnsFrom(partial->model.at(partial->model.roots.front() - 1));
+          }
+          excludeEarlierListColumns(opening);
+          expect = Expect::ColumnList;
+          return true;
+        }
+        return false;
+      }
+    }
     if (dialect == Dialect::MySQL && action == at && action + 1 == before.size() &&
         (drop || addColumn) && qualifier.empty() && !quotedPrefix)
       add("PARTITION", "PARTITION", "partition operation", CompletionKind::Keyword, 145);

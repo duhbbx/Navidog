@@ -25,6 +25,9 @@ std::vector<std::string> sqlServerFullTextCatalogName(std::vector<std::string>,
 std::optional<Diagnostic> validateVirtualTableArgument(std::string_view, std::function<bool()> shouldStop);
 std::optional<std::string> copyOptionError(const ModelCopy &);
 void collectDdlExpressions(const DdlSyntax &, std::vector<ExprId> &);
+std::optional<Diagnostic> applyTableAlterations(
+    TableDefinition &, const ModelDdl &, Dialect,
+    const std::function<bool(std::string_view, std::string_view)> &columnNameEquals);
 ModelDdl lowerDdl(const Compilation &, const DdlSyntax &,
                   const std::unordered_map<ExprId, ExprId> &);
 void validateTablePartition(Compilation &, const ModelStatement &,

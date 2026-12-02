@@ -72,6 +72,19 @@ int main() {
       expect(suggest("CREATE FULLTEXT INDEX idx ON documents (bo|)"), "body", CompletionKind::Column);
       expect(suggest("CREATE FULLTEXT INDEX idx ON documents (body) WI|"), "WITH PARSER", CompletionKind::Keyword);
       expect(suggest("CREATE TABLE locations (shape POINT NOT NULL, SPATIAL KEY i(sh|))"), "shape", CompletionKind::Column);
+
+      expect(suggest("ALTER TABLE documents ADD FU|"), "FULLTEXT", CompletionKind::Keyword);
+      expect(suggest("ALTER TABLE documents ADD FULLTEXT I|"), "INDEX", CompletionKind::Keyword);
+      expect(suggest("ALTER TABLE documents ADD FULLTEXT INDEX idx (bo|)"), "body", CompletionKind::Column);
+      expect(suggest("ALTER TABLE documents ADD FULLTEXT INDEX idx (body) WI|"), "WITH PARSER", CompletionKind::Keyword);
+      expect(suggest("ALTER TABLE documents ADD COLUMN notes TEXT, ADD FULLTEXT INDEX f (no|"),
+             "notes", CompletionKind::Column);
+      expect(suggest("ALTER TABLE documents ADD SPATIAL INDEX f (lo|), ADD COLUMN location POINT NOT NULL;"),
+             "location", CompletionKind::Column);
+      check(!find(suggest("ALTER TABLE documents DROP COLUMN body, ADD FULLTEXT INDEX f (bo|)"),
+                  "body", CompletionKind::Column), "removed column was offered in an index key");
+      check(!find(suggest("ALTER TABLE documents ADD FU|", Dialect::TiDB), "FULLTEXT", CompletionKind::Keyword),
+            "TiDB inherited unverified ALTER TABLE index options");
       check(!find(suggest("CREATE FULL|", Dialect::TiDB), "FULLTEXT INDEX", CompletionKind::Keyword),
             "TiDB inherited unverified full-text DDL");
     }

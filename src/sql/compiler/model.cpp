@@ -2824,6 +2824,40 @@ public:
         if (action.constraint)
           constraint(*action.constraint);
       }
+      if (std::any_of(ddl.actions.begin(), ddl.actions.end(), [](const auto &action) { return bool(action.index); })) {
+        Visible indexScope = visible;
+        auto indexShape = ddlShape;
+        if (visible.size() == 1 &&
+            std::any_of(ddl.actions.begin(), ddl.actions.end(), [](const auto &action) { return !action.index; })) {
+          // A MySQL ALTER executes as a single schema change. Even an ADD
+          // INDEX written first sees columns added or changed later.
+          auto table = m.tables.at(visible.front());
+          TableDefinition result;
+          if (table.definition) result = *table.definition;
+          else {
+            result.name = ddl.name.back();
+            result.complete = result.arityKnown = false;
+          }
+          if (const auto error = applyTableAlterations(result, ddl, c.dialect,
+                [&](auto first, auto second) { checkStop(c); return columnEquals(first, second); }))
+            c.report(error->code, error->range, error->message);
+          else {
+            chargeColumns(result.columns.size());
+            table.definition = std::make_shared<const TableDefinition>(std::move(result));
+            table.pseudo = true;
+            indexScope = {m.tables.size()};
+            m.scope.tables.push_back({table.name.back(), indexScope.front()});
+            m.tables.push_back(std::move(table));
+            indexShape = shapeForTables(m, indexScope);
+          }
+        }
+        for (const auto &action : ddl.actions)
+          if (action.index)
+            for (const auto &key : action.index->keys) {
+              bind(m, key.expression, indexScope, false, ctes, outer, pendingQueries, indexShape);
+              bindDdl(key.prefixLength, false);
+            }
+      }
       for (const auto &key : ddl.keys) {
         bindDdl(key.expression, true);
         bindDdl(key.prefixLength, false);

@@ -24,6 +24,29 @@ public:
     range(index.origin);
     out << '}';
   }
+  template<class Name> void tableIndex(const BasicTableIndex<Name> &index) {
+    out << "{\"name\":";
+    if (index.name) value(*index.name);
+    else out << "null";
+    key("unique");
+    value(index.unique);
+    key("method");
+    out << int(index.method);
+    if (index.mysqlSpecialIndex) mysqlSpecialIndex(*index.mysqlSpecialIndex);
+    key("origin");
+    range(index.origin);
+    key("keys");
+    out << '[';
+    for (std::size_t i=0;i<index.keys.size();++i) {
+      if (i) out << ',';
+      const auto &part=index.keys[i];
+      out << "{\"expression\":" << part.expression << ",\"prefixLength\":" << part.prefixLength;
+      key("descending");
+      value(part.descending);
+      out << '}';
+    }
+    out << "]}";
+  }
   void value(const std::string &text) {
     out << '"';
     for (unsigned char ch : text) {
@@ -438,6 +461,10 @@ public:
       value(a.ifExists);
       key("ifNotExists");
       value(a.ifNotExists);
+      if (a.index) {
+        key("index");
+        tableIndex(*a.index);
+      }
       key("origin");
       range(a.origin);
       out << '}';
@@ -510,27 +537,7 @@ public:
     for (const auto &index:d.tableIndexes) {
       if (comma) out << ',';
       comma=true;
-      out << "{\"name\":";
-      if (index.name) value(*index.name);
-      else out << "null";
-      key("unique");
-      value(index.unique);
-      key("method");
-      out << int(index.method);
-      if (index.mysqlSpecialIndex) mysqlSpecialIndex(*index.mysqlSpecialIndex);
-      key("origin");
-      range(index.origin);
-      key("keys");
-      out << '[';
-      for (std::size_t i=0;i<index.keys.size();++i) {
-        if (i) out << ',';
-        const auto &part=index.keys[i];
-        out << "{\"expression\":" << part.expression << ",\"prefixLength\":" << part.prefixLength;
-        key("descending");
-        value(part.descending);
-        out << '}';
-      }
-      out << "]}";
+      tableIndex(index);
     }
     out << ']';
     key("truncateTargets");

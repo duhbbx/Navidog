@@ -20,6 +20,12 @@ BasicTypeSpec<std::vector<std::string>> lowerTypeSpec(const Compilation &c,const
 }
 void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
   auto constraint = [&](const auto &k) { work.push_back(k.check); };
+  const auto indexKeys = [&](const auto &index) {
+    for (const auto &key : index.keys) {
+      work.push_back(key.expression);
+      work.push_back(key.prefixLength);
+    }
+  };
   auto column = [&](const auto &col) {
     work.push_back(col.defaultValue);
     work.push_back(col.generated);
@@ -38,6 +44,7 @@ void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
       column(*a.column);
     if (a.constraint)
       constraint(*a.constraint);
+    if (a.index) indexKeys(*a.index);
   }
   for (const auto &key : d.keys) {
     work.push_back(key.expression);
@@ -45,11 +52,7 @@ void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
   }
   for (const auto &point : d.yugabyteSplitPoints)
     for (const auto &bound : point.bounds) work.push_back(bound.expression);
-  for (const auto &index:d.tableIndexes)
-    for (const auto &key:index.keys) {
-      work.push_back(key.expression);
-      work.push_back(key.prefixLength);
-    }
+  for (const auto &index:d.tableIndexes) indexKeys(index);
   for (const auto &option : d.sequenceOptions)
     work.push_back(option.second);
   const auto partitionValues = [&](const auto &definitions) {
@@ -153,6 +156,26 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
     out.definitions.push_back(column(col));
   for (const auto &k : in.constraints)
     out.constraints.push_back(constraint(k));
+  const auto lowerSpecialIndex = [&](const auto &index) -> std::optional<BasicMySqlSpecialIndex<std::string>> {
+    if (!index) return {};
+    BasicMySqlSpecialIndex<std::string> result{index->kind, {}, index->origin};
+    if (index->parser) result.parser = name(*index->parser);
+    return result;
+  };
+  const auto lowerTableIndex = [&](const auto &index) {
+    BasicTableIndex<std::string> result;
+    if (index.name) result.name = name(*index.name);
+    result.unique = index.unique;
+    result.method = index.method;
+    result.origin = index.origin;
+    result.mysqlSpecialIndex = lowerSpecialIndex(index.mysqlSpecialIndex);
+    for (auto key : index.keys) {
+      key.expression = id(key.expression);
+      key.prefixLength = id(key.prefixLength);
+      result.keys.push_back(std::move(key));
+    }
+    return result;
+  };
   for (const auto &a : in.actions) {
     BasicAlterAction<std::string, std::vector<std::string>> action;
     action.kind = a.kind;
@@ -166,6 +189,8 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
       action.constraint = constraint(*a.constraint);
     if (a.type)
       action.type = type(*a.type);
+    if (a.index)
+      action.index = lowerTableIndex(*a.index);
     action.value = id(a.value);
     action.defaultParenthesized = a.defaultParenthesized;
     action.nullable = a.nullable;
@@ -196,27 +221,9 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
   out.postgresIndexConcurrently = in.postgresIndexConcurrently;
   out.postgresIndexOnly = in.postgresIndexOnly;
   out.postgresIndexDescendants = in.postgresIndexDescendants;
-  const auto lowerSpecialIndex = [&](const auto &index) -> std::optional<BasicMySqlSpecialIndex<std::string>> {
-    if (!index) return {};
-    BasicMySqlSpecialIndex<std::string> result{index->kind, {}, index->origin};
-    if (index->parser) result.parser = name(*index->parser);
-    return result;
-  };
   out.mysqlSpecialIndex = lowerSpecialIndex(in.mysqlSpecialIndex);
-  for (const auto &index:in.tableIndexes) {
-    BasicTableIndex<std::string> result;
-    if (index.name) result.name=name(*index.name);
-    result.unique=index.unique;
-    result.method=index.method;
-    result.origin=index.origin;
-    result.mysqlSpecialIndex = lowerSpecialIndex(index.mysqlSpecialIndex);
-    for (auto key:index.keys) {
-      key.expression=id(key.expression);
-      key.prefixLength=id(key.prefixLength);
-      result.keys.push_back(std::move(key));
-    }
-    out.tableIndexes.push_back(std::move(result));
-  }
+  for (const auto &index : in.tableIndexes)
+    out.tableIndexes.push_back(lowerTableIndex(index));
   for (const auto &opt : in.sequenceOptions)
     out.sequenceOptions.push_back({opt.first, id(opt.second)});
   out.predicate = id(in.predicate);

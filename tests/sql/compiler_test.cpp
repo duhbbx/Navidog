@@ -1685,6 +1685,49 @@ void mySqlSpecialIndexes() {
   CHECK(!compile(Dialect::TiDB, standalone)->ok());
   success(*compile(Dialect::MariaDB, "CREATE FULLTEXT INDEX lookup ON articles (body);"));
   success(*compile(Dialect::MariaDB, "CREATE SPATIAL INDEX lookup ON geo (point_column DESC);"));
+
+  catalog.tables.push_back({"app", "app", "surveys",
+      {{"id", ValueType::Integer}, {"shape", ValueType::String}}});
+  for (const auto dialect : {mysql, Dialect::MariaDB}) {
+    for (const auto *sql : {
+           "ALTER TABLE articles ADD FULLTEXT KEY search_idx (body) WITH PARSER ngram;",
+           "ALTER TABLE surveys ADD SPATIAL INDEX loc_idx (location), ADD COLUMN location POINT NOT NULL;",
+           "ALTER TABLE surveys MODIFY shape POINT NOT NULL, ADD SPATIAL KEY loc_idx (shape);",
+           "ALTER TABLE surveys ADD FULLTEXT (abstract), ADD COLUMN abstract TEXT;",
+           "ALTER TABLE surveys ADD COLUMN abstract TEXT, ADD FULLTEXT (abstract);"}) {
+      const auto compiled = compile(dialect, sql, {}, &catalog, names);
+      success(*compiled);
+      const auto &statement = compiled->model.front();
+      const auto &actions = statement.ddl->actions;
+      const auto action = std::find_if(actions.begin(), actions.end(),
+                                       [](const auto &entry) { return entry.kind == AlterKind::AddIndex; });
+      CHECK(action != actions.end() && action->index && action->index->mysqlSpecialIndex);
+      CHECK(statement.expressions.at(action->index->keys.front().expression).binding);
+      CHECK(dumpModel(*compiled).find("\"mysqlSpecialIndex\"") != std::string::npos);
+      const auto generated = generateSql(compiled->model, dialect);
+      CHECK(generated.ok());
+      success(*compile(dialect, generated.sql, {}, &catalog, names));
+      const auto formatted = formatSql(dialect, sql, {});
+      CHECK(formatted.ok() && formatted.syntaxSupported);
+      CHECK(formatSql(dialect, formatted.sql, {}).sql == formatted.sql);
+      success(*compile(dialect, formatted.sql, {}, &catalog, names));
+      CHECK(convertSql(dialect, dialect, sql).ok());
+      CHECK(!convertSql(dialect, Dialect::PostgreSQL, sql).ok());
+    }
+  }
+  for (const auto *sql : {
+         "ALTER TABLE surveys ADD SPATIAL INDEX p(location), ADD COLUMN location POINT;",
+         "ALTER TABLE surveys ADD SPATIAL INDEX p(location), ADD COLUMN location INT NOT NULL;"}) {
+    CHECK(has(*compile(mysql, sql, {}, &catalog, names), DiagnosticCode::InvalidQueryShape));
+  }
+  CHECK(has(*compile(mysql, "ALTER TABLE articles ADD FULLTEXT KEY i(body), ADD FULLTEXT KEY i(body);",
+                     {}, &catalog, names), DiagnosticCode::DuplicateAlias));
+  CHECK(has(*compile(mysql, "ALTER TABLE articles ADD FULLTEXT KEY i(body), DROP COLUMN body;",
+                     {}, &catalog, names), DiagnosticCode::UnknownColumn));
+  CHECK(!compile(Dialect::TiDB, "ALTER TABLE articles ADD FULLTEXT KEY i(body);")->ok());
+  success(*compile(mysql, "CREATE TABLE article_archive (id INT PRIMARY KEY, body TEXT); "
+                          "ALTER TABLE article_archive ADD FULLTEXT KEY lookup (body); "
+                          "SELECT id FROM article_archive;"));
 }
 void oracleExistenceGuards() {
   constexpr auto oracle = Dialect::Oracle;

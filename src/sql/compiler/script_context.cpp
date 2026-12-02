@@ -1132,80 +1132,11 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       return d->put(std::move(key), {State::Unknown, {}}, q.origin);
     }
     auto table = *found;
-    // Constraint changes/dependencies need a dedicated key model. Never
-    // keep a primary-key exemption after an unmodeled ALTER.
-    table.primaryKeyKnown = false;
-    table.primaryKey.clear();
-    for(auto &column:table.columns)if(!column.nonNullKnown && column.sqlType && column.sqlType->nullability==Nullability::NotNull) {
-      auto type=*column.sqlType;type.nullability=Nullability::Unknown;column.sqlType=std::make_shared<const SqlType>(std::move(type));
-    }
+    if (auto error = applyTableAlterations(table, ddl, d->dialect,
+          [this](auto left, auto right) { return columnNameEquals(left, right); }))
+      return error;
     auto newKey = key;
-    for (const auto &action : ddl.actions) {
-      auto column = std::find_if(
-          table.columns.begin(), table.columns.end(), [&](const auto &col) {
-            return action.name && columnNameEquals(col.name, *action.name);
-          });
-      if (action.kind == AlterKind::AddColumn && action.column) {
-        const auto exists = std::any_of(
-            table.columns.begin(), table.columns.end(), [&](const auto &col) {
-              return columnNameEquals(col.name, action.column->name);
-            });
-        if (exists && !action.ifNotExists)
-          return Diagnostic{
-              DiagnosticCode::InvalidQueryShape, action.origin,
-              "column is already declared in this script context"};
-        if (!exists)
-          table.columns.push_back(declaredColumn(*action.column,d->dialect));
-      } else if (action.kind == AlterKind::DropColumn) {
-        if (column == table.columns.end() && table.complete && !action.ifExists)
-          return Diagnostic{DiagnosticCode::UnknownColumn, action.origin,
-                            "ALTER column not found in this script context"};
-        if (column != table.columns.end())
-          table.columns.erase(column);
-      } else if (action.kind == AlterKind::RenameColumn && action.newName) {
-        if (column == table.columns.end() && table.complete)
-          return Diagnostic{DiagnosticCode::UnknownColumn, action.origin,
-                            "ALTER column not found in this script context"};
-        if (std::any_of(table.columns.begin(), table.columns.end(),
-                        [&](const auto &other) {
-                          return (column == table.columns.end() ||
-                                  &other != &*column) &&
-                                 columnNameEquals(other.name, *action.newName);
-                        }))
-          return Diagnostic{
-              DiagnosticCode::InvalidQueryShape, action.origin,
-              "renamed column already exists in this script context"};
-        if (column != table.columns.end())
-          column->name = *action.newName;
-      } else if (action.kind == AlterKind::AlterType && action.type) {
-        if (column != table.columns.end()) {
-          column->type = action.type->arrayDimensions ? ValueType::Unknown : typeCategory(action.type->name,d->dialect);
-          auto type=resolveDeclaredType(*action.type,d->dialect).type;
-          if(column->sqlType)type.nullability=column->sqlType->nullability;
-          column->sqlType=std::make_shared<const SqlType>(std::move(type));
-        }
-      } else if ((action.kind == AlterKind::ModifyColumn ||
-                  action.kind == AlterKind::ChangeColumn) &&
-                 action.column) {
-        if (column != table.columns.end())
-          *column = declaredColumn(*action.column,d->dialect);
-        else
-          table.complete = false;
-      } else if(action.kind==AlterKind::SetNotNull || action.kind==AlterKind::DropNotNull) {
-        if(column!=table.columns.end()) {
-          auto type=column->sqlType?*column->sqlType:categoryType(column->type);
-          type.nullability=action.kind==AlterKind::SetNotNull?Nullability::NotNull:Nullability::Nullable;
-          column->nonNullKnown=action.kind==AlterKind::SetNotNull;
-          column->sqlType=std::make_shared<const SqlType>(std::move(type));
-        }
-      } else if (action.kind == AlterKind::EnableRowSecurity ||
-                 action.kind == AlterKind::DisableRowSecurity) {
-        table.rowSecurityDisabledKnown = action.kind == AlterKind::DisableRowSecurity;
-      } else if (action.kind == AlterKind::RenameTable && action.newName) {
-        table.name = *action.newName;
-        newKey.name = d->canonical(table.name);
-      }
-    }
+    if (table.name != found->name) newKey.name = d->canonical(table.name);
     if (newKey.name != key.name)
       if (auto error = d->put(key, {State::Absent, {}}, q.origin))
         return error;
@@ -1218,6 +1149,95 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     invalidate();
     d->mysqlHandlers = std::move(handlers);
     return {};
+  }
+  return {};
+}
+std::optional<Diagnostic> applyTableAlterations(
+    TableDefinition &table, const ModelDdl &ddl, Dialect dialect,
+    const std::function<bool(std::string_view, std::string_view)> &columnNameEquals) {
+  if (!ddl.actions.empty() && std::all_of(ddl.actions.begin(), ddl.actions.end(),
+        [](const auto &action) { return action.kind == AlterKind::AddIndex; })) return {};
+  // Constraint changes/dependencies need a dedicated key model. Never
+  // keep a primary-key exemption after an unmodeled ALTER.
+  table.primaryKeyKnown = false;
+  table.primaryKey.clear();
+  for(auto &column:table.columns)if(!column.nonNullKnown && column.sqlType && column.sqlType->nullability==Nullability::NotNull) {
+    auto type=*column.sqlType;type.nullability=Nullability::Unknown;column.sqlType=std::make_shared<const SqlType>(std::move(type));
+  }
+  for (const auto &action : ddl.actions) {
+    if (action.kind == AlterKind::AddIndex) continue;
+    const auto *name = action.name ? &*action.name : nullptr;
+    if (!name && isMySqlDialect(dialect) && action.kind == AlterKind::ModifyColumn && action.column)
+      name = &action.column->name;
+    auto column = std::find_if(
+        table.columns.begin(), table.columns.end(), [&](const auto &col) {
+          return name && columnNameEquals(col.name, *name);
+        });
+    if (action.kind == AlterKind::AddColumn && action.column) {
+      const auto exists = std::any_of(
+          table.columns.begin(), table.columns.end(), [&](const auto &col) {
+            return columnNameEquals(col.name, action.column->name);
+          });
+      if (exists && !action.ifNotExists)
+        return Diagnostic{
+            DiagnosticCode::InvalidQueryShape, action.origin,
+            "column is already declared in this script context"};
+      if (!exists)
+        table.columns.push_back(declaredColumn(*action.column,dialect));
+    } else if (action.kind == AlterKind::DropColumn) {
+      if (column == table.columns.end() && table.complete && !action.ifExists)
+        return Diagnostic{DiagnosticCode::UnknownColumn, action.origin,
+                          "ALTER column not found in this script context"};
+      if (column != table.columns.end())
+        table.columns.erase(column);
+    } else if (action.kind == AlterKind::RenameColumn && action.newName) {
+      if (column == table.columns.end() && table.complete)
+        return Diagnostic{DiagnosticCode::UnknownColumn, action.origin,
+                          "ALTER column not found in this script context"};
+      if (std::any_of(table.columns.begin(), table.columns.end(),
+                      [&](const auto &other) {
+                        return (column == table.columns.end() ||
+                                &other != &*column) &&
+                               columnNameEquals(other.name, *action.newName);
+                      }))
+        return Diagnostic{
+            DiagnosticCode::InvalidQueryShape, action.origin,
+            "renamed column already exists in this script context"};
+      if (column != table.columns.end())
+        column->name = *action.newName;
+    } else if (action.kind == AlterKind::AlterType && action.type) {
+      if (column != table.columns.end()) {
+        column->type = action.type->arrayDimensions ? ValueType::Unknown : typeCategory(action.type->name,dialect);
+        auto type=resolveDeclaredType(*action.type,dialect).type;
+        if(column->sqlType)type.nullability=column->sqlType->nullability;
+        column->sqlType=std::make_shared<const SqlType>(std::move(type));
+      }
+    } else if ((action.kind == AlterKind::ModifyColumn ||
+                action.kind == AlterKind::ChangeColumn) &&
+               action.column) {
+      if (column != table.columns.end()) {
+        *column = declaredColumn(*action.column,dialect);
+      } else if (isMySqlDialect(dialect) && name) {
+        if (table.complete)
+          return Diagnostic{DiagnosticCode::UnknownColumn, action.origin,
+                            "ALTER column not found in this script context"};
+        table.columns.push_back(declaredColumn(*action.column, dialect));
+      } else {
+        table.complete = false;
+      }
+    } else if(action.kind==AlterKind::SetNotNull || action.kind==AlterKind::DropNotNull) {
+      if(column!=table.columns.end()) {
+        auto type=column->sqlType?*column->sqlType:categoryType(column->type);
+        type.nullability=action.kind==AlterKind::SetNotNull?Nullability::NotNull:Nullability::Nullable;
+        column->nonNullKnown=action.kind==AlterKind::SetNotNull;
+        column->sqlType=std::make_shared<const SqlType>(std::move(type));
+      }
+    } else if (action.kind == AlterKind::EnableRowSecurity ||
+               action.kind == AlterKind::DisableRowSecurity) {
+      table.rowSecurityDisabledKnown = action.kind == AlterKind::DisableRowSecurity;
+    } else if (action.kind == AlterKind::RenameTable && action.newName) {
+      table.name = *action.newName;
+    }
   }
   return {};
 }
