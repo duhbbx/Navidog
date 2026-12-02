@@ -701,8 +701,27 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
     }
     if (!q.rowLocks.empty())
       context.fail(q.rowLocks.front().origin, "locking reads must use the database optimizer");
+    if (!q.distinctOn.empty())
+      context.fail(q.origin, "DISTINCT ON requires row selection with native PostgreSQL tie-breaking");
+    if (q.sqlServerOutput)
+      context.fail(q.sqlServerOutput->origin, "SQL Server FOR output must use the database optimizer");
+    if (q.hierarchy)
+      context.fail(q.hierarchy->connectByRange, "Oracle hierarchical queries must use the database optimizer");
+    for (const auto &cte : q.ctes) {
+      if (cte.search) context.fail(cte.search->origin, "recursive SEARCH must use the database optimizer");
+      if (cte.cycle) context.fail(cte.cycle->origin, "recursive CYCLE must use the database optimizer");
+    }
+    if (q.conflicts.size() > 1)
+      context.fail(q.origin, "ordered SQLite UPSERT branches must use the database optimizer");
+    if (q.identityOverride != compiler::IdentityOverride::None ||
+        std::any_of(q.mergeClauses.begin(), q.mergeClauses.end(), [](const auto &branch) {
+          return branch.identityOverride != compiler::IdentityOverride::None;
+        }))
+      context.fail(q.origin, "identity overrides must use the database optimizer");
     if (q.prewhere || q.qualify || q.systemTime || q.limitBy || q.groupByAll ||
-        std::any_of(q.tables.begin(), q.tables.end(), [](const auto &table) { return table.finalRead || table.clickHouseSampling; }))
+        std::any_of(q.tables.begin(), q.tables.end(), [](const auto &table) {
+          return table.finalRead || table.clickHouseSampling || !table.partitionSelection.empty();
+        }))
       context.fail(q.origin, "vendor query modifiers require the database optimizer");
     if (q.ddl || q.expressions.size() > 65536 ||
         q.tables.size() > options.maxNodes ||
@@ -713,7 +732,17 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
     if (q.context.locals.size() > 4096 || q.context.routines.size() > 4096 ||
         q.namedWindows.size() > 1024)
       context.fail(q.origin, "optimizer scope payload exceeds limits");
+    if (q.targetReference && !q.targetReference->sqlServerHints.empty())
+      context.fail(q.targetReference->sqlServerHints.front().origin, "SQL Server target hints must use the database optimizer");
     for (const auto &table : q.tables) {
+      if (!table.indexHints.empty())
+        context.fail(table.indexHints.front().origin, "table index hints must use the database optimizer");
+      if (!table.sqlServerHints.empty())
+        context.fail(table.sqlServerHints.front().origin, "SQL Server table hints must use the database optimizer");
+      if (table.sqlServerFunction)
+        context.fail(table.sourceNameOrigin, "SQL Server table-valued functions must use the database optimizer");
+      if (table.postgresTableFunction)
+        context.fail(table.sourceNameOrigin, "PostgreSQL functions in FROM must use the database optimizer");
       if (table.definition && table.definition->columns.size() > 4096)
         context.fail(q.origin, "optimizer table output exceeds 4096 columns");
       std::size_t bytes = table.alias.size();
@@ -758,10 +787,26 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
       }
     }
     std::size_t references = 0;
-    if (q.conflict.columnAliases.size() > 4096 ||
-        (q.conflict.incomingTable && *q.conflict.incomingTable >= q.tables.size()))
-      context.fail(q.origin, "invalid or over-budget UPSERT row alias");
-    context.charge(q.conflict.rowAlias.size());
+    if (q.conflicts.size()>options.maxNodes)
+      context.fail(q.origin, "UPSERT clause limit exceeded");
+    for (const auto &arm : q.conflicts) {
+      if (arm.columnAliases.size() > 4096 || arm.targets.size() > 4096 ||
+          (arm.incomingTable && *arm.incomingTable >= q.tables.size()))
+        context.fail(arm.origin, "invalid or over-budget UPSERT branch");
+      context.charge(sizeof(arm) + arm.rowAlias.size() + arm.constraint.size());
+      for (const auto &alias : arm.columnAliases) context.charge(sizeof(alias) + alias.size());
+      for (const auto &target : arm.targets) {
+        context.charge(sizeof(target));
+        for (const auto &part : target.collation) context.charge(sizeof(part)+part.size());
+        for (const auto &part : target.operatorClass) context.charge(sizeof(part)+part.size());
+        if (target.operatorClassOptions.size() > 4096)
+          context.fail(arm.origin, "operator class option limit exceeded");
+        for (const auto &option : target.operatorClassOptions) {
+          context.charge(sizeof(option)+option.argument.value.size());
+          for (const auto &part : option.name) context.charge(sizeof(part)+part.size());
+        }
+      }
+    }
     if (q.transaction && q.transaction->name)
       context.charge(q.transaction->name->size());
     if (q.prepared) {
@@ -769,8 +814,6 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
         context.fail(q.origin,"optimizer prepared argument limit exceeded");
       context.charge(q.prepared->name.size()+q.prepared->arguments.size()*sizeof(compiler::ExprId));
     }
-    for (const auto &alias : q.conflict.columnAliases)
-      context.charge(sizeof(alias) + alias.size());
     for (const auto &row : q.rows) {
       if (row.size() > 65536 || references > 65536 - row.size())
         context.fail(q.origin, "optimizer VALUES reference limit exceeded");
@@ -803,6 +846,14 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
       for (const auto &projection:output.projections) context.charge(projection.alias.size());
     }
     for (const auto &e : q.expressions) {
+      if (e.oracleListAgg) context.fail(e.origin, "Oracle LISTAGG must use the database optimizer");
+      if (e.mysqlGroupConcat) context.fail(e.origin, "GROUP_CONCAT must use the database optimizer");
+      if (e.postgresAggregateOrder)
+        context.fail(e.origin, "aggregate ORDER BY must use the database optimizer");
+      if (e.kind == compiler::ExprKind::NamedArgument || e.kind == compiler::ExprKind::OutputArgument)
+        context.fail(e.origin, "named and output routine arguments must use the database optimizer");
+      if (e.kind == compiler::ExprKind::BinaryLiteral)
+        context.fail(e.origin, "binary literals require native type and encoding semantics");
       std::size_t bytes =
           e.value.size() + e.routineSchema.size() + e.operands.size() * sizeof(compiler::ExprId);
       for (const auto &name : e.name)

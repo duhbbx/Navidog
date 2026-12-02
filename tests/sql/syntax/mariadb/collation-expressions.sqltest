@@ -1,0 +1,5 @@
+case collate-in-group-concat-and-window valid <<SQL
+SELECT GROUP_CONCAT(lower(n) COLLATE utf8mb4_general_ci ORDER BY n COLLATE utf8mb4_bin)
+FROM names;
+SELECT n, RANK() OVER (ORDER BY n COLLATE utf8mb4_bin) FROM names;
+SQL

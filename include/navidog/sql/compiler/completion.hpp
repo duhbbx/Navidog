@@ -12,6 +12,7 @@ enum class CompletionKind {
   Function,
   Procedure,
   Variable,
+  RoutineParameter,
   Type,
   Database, MaterializedView, Index, Sequence, Trigger, Synonym, Package, Event, Cursor, Label, PreparedStatement
 };

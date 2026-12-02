@@ -1,0 +1,52 @@
+case query-loop-record-and-output-alias routine-valid <<SQL
+DO $working$
+DECLARE selected record; result integer:=0;
+BEGIN
+  FOR selected IN
+      SELECT order_id, qty+1 AS derived_quantity FROM app.samples
+  LOOP
+    result := result + selected.derived_quantity;
+    CONTINUE WHEN selected.order_id = 3;
+  END LOOP;
+END
+$working$;
+SQL
+
+case query-loop-target-list routine-valid <<SQL
+DO $$ DECLARE v_id int; v_amount int;
+BEGIN
+  FOR v_id, v_amount IN UPDATE app.samples SET qty=qty+1 RETURNING order_id,qty
+  LOOP
+    PERFORM v_id + v_amount;
+  END LOOP;
+END $$;
+SQL
+
+case numeric-for-with-subquery-lower-bound routine-valid <<SQL
+DO $$ BEGIN
+  FOR i IN (SELECT min(qty) FROM app.samples) .. 30
+  LOOP
+    PERFORM i;
+  END LOOP;
+END $$;
+SQL
+
+case query-loop-missing-target routine-error UnknownColumn <<SQL
+DO $$ BEGIN FOR missing IN SELECT 1 LOOP NULL; END LOOP; END $$;
+SQL
+
+case query-loop-missing-field routine-error UnknownColumn <<SQL
+DO $$ DECLARE selected record;
+BEGIN
+  FOR selected IN SELECT 3 AS item_id LOOP
+    PERFORM selected.missing_id;
+  END LOOP;
+END $$;
+SQL
+
+case query-loop-no-rows-clause routine-error InvalidQueryShape <<SQL
+DO $$ DECLARE selected record;
+BEGIN
+  FOR selected IN DELETE FROM app.samples LOOP NULL; END LOOP;
+END $$;
+SQL

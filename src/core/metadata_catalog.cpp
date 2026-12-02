@@ -13,6 +13,10 @@ std::string indexKey(const std::string &kind, const std::string &schema,
   return kind + std::to_string(schema.size()) + ":" + schema +
          std::to_string(name.size()) + ":" + name;
 }
+std::string packagedRoutineKey(const std::string &kind, const std::string &schema,
+                               const std::string &package, const std::string &member) {
+  return indexKey(kind, schema, indexKey("package", package, member));
+}
 bool ascii(std::string_view name) {
   for (unsigned char c : name)
     if (c >= 128)
@@ -70,9 +74,12 @@ void prepareMetadataTypeFacts(MetadataSnapshot &snapshot,const Cancellation &can
   for (const auto &object : snapshot.objects)
     for (const auto &column : object.columns)
       if (!prepare(column.type)) return;
+  for (const auto &object : snapshot.objects)
+    for (const auto &column : object.resultColumns)
+      if (!prepare(column.type)) return;
   // Table/parameter types have priority within the same bounded dictionary.
   for (const auto &object : snapshot.objects)
-    if (object.kind == "function" && !prepare(object.type)) return;
+    if ((object.kind == "function" || object.kind == "package_function") && !prepare(object.type)) return;
 }
 struct MetadataLookupIndex {
   QVector<MetadataObject> objects;
@@ -80,9 +87,10 @@ struct MetadataLookupIndex {
   bool caseSensitive;
   std::map<std::string,std::shared_ptr<const sql::compiler::SqlType>> types;
   std::unordered_map<std::string,std::vector<std::size_t>> names;
+  std::unordered_map<std::string,std::vector<std::size_t>> tableIndexes;
 };
-MetadataCatalog::MetadataCatalog(MetadataSnapshotPtr snapshot)
-    : snapshot_(std::move(snapshot)) {
+MetadataCatalog::MetadataCatalog(MetadataSnapshotPtr snapshot, QVector<MetadataSnapshotPtr> related)
+    : snapshot_(std::move(snapshot)), related_(std::move(related)) {
   if (!snapshot_ || snapshot_->invalidated)
     return;
   const auto matches=[&](const auto &index) {
@@ -104,11 +112,15 @@ MetadataCatalog::MetadataCatalog(MetadataSnapshotPtr snapshot)
   for (int i = 0; i < snapshot_->objects.size(); ++i) {
     const auto &o = snapshot_->objects[i];
     const auto kind = o.kind == "view" || o.kind=="materializedView" ? "table" : o.kind.toStdString();
-    lookup->names[indexKey(kind, normalized(o.schema.toStdString()),
-                    (kind != "table" && isMySqlFamily(snapshot_->driver)
-                         ? folded(o.name.toStdString())
-                         : normalized(o.name.toStdString())))]
-        .push_back(std::size_t(i));
+    const auto schema = normalized(o.schema.toStdString());
+    const auto name = kind != "table" && isMySqlFamily(snapshot_->driver)
+        ? folded(o.name.toStdString()) : normalized(o.name.toStdString());
+    const auto key = o.packageName.isEmpty() ? indexKey(kind, schema, name)
+        : packagedRoutineKey(kind, schema, normalized(o.packageName.toStdString()), name);
+    lookup->names[key].push_back(std::size_t(i));
+    if (o.kind == "index" && !o.type.isEmpty())
+      lookup->tableIndexes[indexKey("index", normalized(o.schema.toStdString()),
+                                   normalized(o.type.toStdString()))].push_back(std::size_t(i));
   }
   // Publish the entire immutable index together. Concurrent workers use
   // the one that wins publication and never observe partially built names.
@@ -117,9 +129,82 @@ MetadataCatalog::MetadataCatalog(MetadataSnapshotPtr snapshot)
     return;
   lookup_=std::move(built);
 }
+MetadataSnapshotPtr MetadataCatalog::relatedSnapshot(std::string_view database) const {
+  if (database.empty() || (snapshot_ && database == snapshot_->database.toStdString()))
+    return {};
+  for (const auto &alternate : related_) {
+    if (!alternate || alternate->invalidated || database != alternate->database.toStdString()) continue;
+    if (snapshot_ && (alternate->profileId != snapshot_->profileId ||
+                     alternate->identity != snapshot_->identity || alternate->driver != snapshot_->driver))
+      continue;
+    return alternate;
+  }
+  return {};
+}
+MetadataSnapshotPtr MetadataCatalog::relatedSnapshot(
+    const sql::compiler::NameResolutionContext &ctx, const std::vector<std::string> &name) const {
+  using namespace sql::compiler;
+  if ((isMySqlDialect(ctx.dialect) && name.size() == 2) ||
+      (ctx.dialect == Dialect::SQLServer && name.size() == 3))
+    return relatedSnapshot(name.front());
+  return {};
+}
+const std::vector<std::size_t> *MetadataCatalog::indexesFor(
+    const sql::compiler::NameResolutionContext &ctx, const std::vector<std::string> &name) const {
+  if (!lookup_ || !current()) return nullptr;
+  for (const auto &schema : resolvedSchemas(ctx, name)) {
+    const auto schemaKey = normalized(schema);
+    const auto tableKey = normalized(name.back());
+    const auto relation = lookup_->names.find(indexKey("table", schemaKey, tableKey));
+    if (relation == lookup_->names.end()) continue;
+    const auto &object = snapshot_->objects[int(relation->second.front())];
+    if (object.kind != "table" && !(snapshot_->driver == DatabaseKind::SQLServer && object.kind == "view")) break;
+    const auto found = lookup_->tableIndexes.find(indexKey("index", schemaKey, tableKey));
+    return found == lookup_->tableIndexes.end() ? nullptr : &found->second;
+  }
+  return nullptr;
+}
+std::vector<std::string> MetadataCatalog::listTableIndexes(
+    const sql::compiler::NameResolutionContext &ctx, const std::vector<std::string> &name,
+    std::size_t limit) const {
+  if (auto alternate = relatedSnapshot(ctx, name)) {
+    auto scope = ctx;
+    scope.database = alternate->database.toStdString();
+    return MetadataCatalog(std::move(alternate)).listTableIndexes(scope, name, limit);
+  }
+  std::vector<std::string> indexes;
+  if (const auto *ids = indexesFor(ctx, name))
+    for (const auto id : *ids) {
+      if (indexes.size() >= limit) break;
+      indexes.push_back(snapshot_->objects[int(id)].name.toStdString());
+    }
+  return indexes;
+}
+std::vector<std::string> MetadataCatalog::tableIndexKeys(
+    const sql::compiler::NameResolutionContext &ctx, const std::vector<std::string> &name, std::string_view index) const {
+  if (auto alternate = relatedSnapshot(ctx, name)) {
+    auto scope = ctx;
+    scope.database = alternate->database.toStdString();
+    return MetadataCatalog(std::move(alternate)).tableIndexKeys(scope, name, index);
+  }
+  if (const auto *ids = indexesFor(ctx, name))
+    for (const auto id : *ids) {
+      const auto &object = snapshot_->objects[int(id)];
+      if (!columnNameEquals(object.name.toStdString(), index)) continue;
+      std::vector<std::string> keys;
+      for (const auto &column : object.columns) {
+        if (column.ordinal != int(keys.size()) + 1 || column.name.isEmpty()) return {};
+        keys.push_back(column.name.toStdString());
+      }
+      return keys;
+    }
+  return {};
+}
 std::vector<sql::compiler::CatalogObjectDefinition>
 MetadataCatalog::listObjects(const sql::compiler::NameResolutionContext &ctx,
     sql::compiler::CatalogObjectKind kind,std::size_t limit) const {
+  if (auto alternate = relatedSnapshot(ctx.database))
+    return MetadataCatalog(std::move(alternate)).listObjects(ctx, kind, limit);
   using K=sql::compiler::CatalogObjectKind;
   static const std::map<K,QString> kinds={{K::Database,"database"},{K::Schema,"schema"},{K::Index,"index"},
     {K::Sequence,"sequence"},{K::Trigger,"trigger"},{K::Type,"type"},{K::Synonym,"synonym"},
@@ -141,7 +226,9 @@ MetadataCatalog::listRelations(const sql::compiler::NameResolutionContext &ctx,
 }
 std::vector<sql::compiler::TableDefinition>
 MetadataCatalog::matchingRelations(const sql::compiler::NameResolutionContext &ctx,std::size_t limit,
-                                   const sql::compiler::CatalogNameFilter &accept) const {
+                                   const sql::compiler::RelationNameFilter &accept) const {
+  if (auto alternate = relatedSnapshot(ctx.database))
+    return MetadataCatalog(std::move(alternate)).matchingRelations(ctx, limit, accept);
   std::vector<sql::compiler::TableDefinition> out;
   if (!snapshot_ || snapshot_->invalidated ||
       ctx.database != snapshot_->database.toStdString())
@@ -155,12 +242,12 @@ MetadataCatalog::matchingRelations(const sql::compiler::NameResolutionContext &c
     t.database = o.database.toStdString();
     t.schema = o.schema.toStdString();
     t.name = o.name.toStdString();
-    if (accept && !accept(t.database,t.schema,t.name)) continue;
-    t.complete = snapshot_->columnsComplete;
-    t.arityKnown = t.complete;
     t.kind = o.kind == "table"  ? sql::compiler::ObjectKind::Table
              : o.kind == "view" ? sql::compiler::ObjectKind::View
                                 : sql::compiler::ObjectKind::MaterializedView;
+    if (accept && !accept(t.database,t.schema,t.name,t.kind)) continue;
+    t.complete = snapshot_->columnsComplete;
+    t.arityKnown = t.complete;
     out.push_back(std::move(t));
   }
   return out;
@@ -173,7 +260,9 @@ MetadataCatalog::listRoutines(const sql::compiler::NameResolutionContext &ctx,
 std::vector<sql::compiler::RoutineDefinition>
 MetadataCatalog::matchingRoutines(const sql::compiler::NameResolutionContext &ctx,
                                   bool procedure,std::size_t limit,
-                                  const sql::compiler::CatalogNameFilter &accept) const {
+                                  const sql::compiler::RoutineNameFilter &accept) const {
+  if (auto alternate = relatedSnapshot(ctx.database))
+    return MetadataCatalog(std::move(alternate)).matchingRoutines(ctx, procedure, limit, accept);
   std::vector<sql::compiler::RoutineDefinition> out;
   if (!snapshot_ || snapshot_->invalidated ||
       ctx.database != snapshot_->database.toStdString())
@@ -181,14 +270,17 @@ MetadataCatalog::matchingRoutines(const sql::compiler::NameResolutionContext &ct
   for (const auto &o : snapshot_->objects) {
     if (out.size() >= limit)
       break;
-    if (o.kind != (procedure ? "procedure" : "function"))
+    if (o.kind != (procedure ? "procedure" : "function") &&
+        o.kind != (procedure ? "package_procedure" : "package_function"))
       continue;
     auto database=o.database.toStdString(),schema=o.schema.toStdString(),name=o.name.toStdString();
-    if (accept && !accept(database,schema,name)) continue;
-    out.push_back({std::move(database), std::move(schema),
+    auto package = o.packageName.toStdString();
+    if (accept && !accept(database, schema, package, name)) continue;
+    auto &routine = out.emplace_back(sql::compiler::RoutineDefinition{std::move(database), std::move(schema),
                    std::move(name), std::size_t(o.minArgs),
                    std::size_t(o.maxArgs), procedure, o.variadic,
                    valueType(o.type, snapshot_->driver),o.routineKind,o.volatility});
+    routine.packageName = std::move(package);
   }
   return out;
 }
@@ -229,6 +321,11 @@ std::vector<std::string> MetadataCatalog::resolvedSchemas(
 std::optional<sql::compiler::TableDefinition>
 MetadataCatalog::findTable(const sql::compiler::NameResolutionContext &ctx,
                            const std::vector<std::string> &name) const {
+  if (auto alternate = relatedSnapshot(ctx, name)) {
+    auto scope = ctx;
+    scope.database = alternate->database.toStdString();
+    return MetadataCatalog(std::move(alternate)).findTable(scope, name);
+  }
   if (!snapshot_ || !snapshot_->usable())
     return {};
   for (const auto &schema : resolvedSchemas(ctx, name)) {
@@ -292,6 +389,11 @@ MetadataCatalog::findTable(const sql::compiler::NameResolutionContext &ctx,
 bool MetadataCatalog::tableLookupComplete(
     const sql::compiler::NameResolutionContext &ctx,
     const std::vector<std::string> &name) const {
+  if (auto alternate = relatedSnapshot(ctx, name)) {
+    auto scope = ctx;
+    scope.database = alternate->database.toStdString();
+    return MetadataCatalog(std::move(alternate)).tableLookupComplete(scope, name);
+  }
   if (snapshot_ && usesOracleSql(snapshot_->driver))
     return false; // Synonyms / database links need their own resolution layer.
   if (!snapshot_ || !snapshot_->usable() || !snapshot_->tablesComplete)
@@ -320,16 +422,18 @@ std::vector<sql::compiler::RoutineDefinition>
 MetadataCatalog::findRoutines(const sql::compiler::NameResolutionContext &ctx,
                               const std::vector<std::string> &name,
                               bool procedure) const {
+  if (auto alternate = relatedSnapshot(ctx, name)) {
+    auto scope = ctx;
+    scope.database = alternate->database.toStdString();
+    return MetadataCatalog(std::move(alternate)).findRoutines(scope, name, procedure);
+  }
   std::vector<sql::compiler::RoutineDefinition> result;
-  if (!snapshot_ || !snapshot_->usable() || !snapshot_->routinesComplete)
+  if (!snapshot_ || !snapshot_->usable() || name.empty() ||
+      ctx.database != snapshot_->database.toStdString())
     return result;
-  for (const auto &schema : resolvedSchemas(ctx, name)) {
-    const auto found = lookup_->names.find(
-        indexKey(procedure ? "procedure" : "function", normalized(schema),
-                 (isMySqlFamily(snapshot_->driver) ? folded(name.back())
-                                                   : normalized(name.back()))));
-    if (found == lookup_->names.end())
-      continue;
+  const auto append = [&](const std::string &key) {
+    const auto found = lookup_->names.find(key);
+    if (found == lookup_->names.end()) return;
     for (auto id : found->second) {
       using namespace sql::compiler;
       const auto &o = snapshot_->objects[int(id)];
@@ -338,20 +442,75 @@ MetadataCatalog::findRoutines(const sql::compiler::NameResolutionContext &ctx,
                                 std::size_t(std::max(0, o.minArgs)),
                                 std::size_t(std::max(0, o.maxArgs)), procedure,
                                 o.variadic, valueType(o.type, snapshot_->driver), o.routineKind, o.volatility};
-      if (!procedure && o.routineKind != RoutineKind::TableFunction) {
+      routine.packageName = o.packageName.toStdString();
+      const auto driver = snapshot_->driver;
+      if (usesNativePostgres(driver) || usesOracleSql(driver) || driver == DatabaseKind::SQLServer) {
+        auto formals = std::make_shared<std::vector<RoutineFormalParameter>>();
+        int defaults = std::max(0, o.maxArgs - o.minArgs - int(o.variadic));
+        for (auto column = o.columns.crbegin(); column != o.columns.crend(); ++column) {
+          if (!procedure && usesNativePostgres(driver) && !column->input) continue;
+          bool hasDefault = column->hasDefault;
+          if (usesNativePostgres(driver) && column->input && !column->variadic && defaults) {
+            hasDefault = true;
+            --defaults;
+          }
+          auto name = column->name.toStdString();
+          if (driver == DatabaseKind::SQLServer && !name.empty() && name.front() == '@')
+            name.erase(0, 1);
+          formals->push_back({std::move(name), hasDefault, column->variadic,
+                              driver != DatabaseKind::SQLServer || hasDefault,
+                              column->type.toStdString(), !column->input});
+        }
+        if (formals->size() == routine.maxArguments && (!usesNativePostgres(driver) || defaults == 0)) {
+          std::reverse(formals->begin(), formals->end());
+          routine.parameters = std::move(formals);
+        }
+      }
+      if (!procedure && (o.routineKind != RoutineKind::TableFunction || usesNativePostgres(driver))) {
         auto type = lookup_->types.find(o.type.toStdString());
         if (type != lookup_->types.end() && type->second->family != TypeFamily::Unknown &&
             type->second->opaqueName.empty())
           routine.sqlType = type->second;
       }
+      if (!procedure && !o.resultColumns.isEmpty() &&
+          (o.routineKind == RoutineKind::TableFunction || usesNativePostgres(driver))) {
+        auto output = std::make_shared<TableDefinition>();
+        output->database = routine.database;
+        output->schema = routine.schema;
+        output->name = routine.name;
+        for (const auto &column : o.resultColumns) {
+          auto &field = output->columns.emplace_back(ColumnDefinition{
+              column.name.toStdString(), valueType(column.type, snapshot_->driver)});
+          if (const auto type = lookup_->types.find(column.type.toStdString()); type != lookup_->types.end())
+            field.sqlType = type->second;
+          if (!snapshot_->caseSensitive && !ascii(field.name)) output->complete = false;
+        }
+        routine.tableResult = std::move(output);
+      }
       result.push_back(std::move(routine));
     }
+  };
+  if (snapshot_->routinesComplete)
+    for (const auto &schema : resolvedSchemas(ctx, name))
+      append(indexKey(procedure ? "procedure" : "function", normalized(schema),
+               isMySqlFamily(snapshot_->driver) ? folded(name.back()) : normalized(name.back())));
+  if (usesOracleSql(snapshot_->driver) && (name.size() == 2 || name.size() == 3)) {
+    auto owner = name.size() == 3 ? name[0] : ctx.schema;
+    if (owner.empty() && !snapshot_->searchPath.isEmpty()) owner = snapshot_->searchPath.front().toStdString();
+    if (!owner.empty())
+      append(packagedRoutineKey(procedure ? "package_procedure" : "package_function", normalized(owner),
+                           normalized(name[name.size() - 2]), normalized(name.back())));
   }
   return result;
 }
 bool MetadataCatalog::routineLookupComplete(
     const sql::compiler::NameResolutionContext &ctx,
     const std::vector<std::string> &name, bool procedure) const {
+  if (auto alternate = relatedSnapshot(ctx, name)) {
+    auto scope = ctx;
+    scope.database = alternate->database.toStdString();
+    return MetadataCatalog(std::move(alternate)).routineLookupComplete(scope, name, procedure);
+  }
   // An unqualified unknown function may be built in, an extension or a synonym.
   return snapshot_ && snapshot_->routinesComplete &&
          (procedure || name.size() > 1) && tableLookupComplete(ctx, name);

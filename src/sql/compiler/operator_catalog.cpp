@@ -33,6 +33,8 @@ const std::unordered_map<std::string,Entry> &registry() {
     add("TIDB_VERSION",scalar,TI,0,0,ValueType::String,false,false,false);
     add("TIDB_CURRENT_TSO",scalar,TI,0,0,ValueType::Integer,false,false,false,FunctionVolatility::Volatile);
     add("OB_VERSION",scalar,OB,0,0,ValueType::String,false,false,false);
+    for (auto name : {"DATABASE", "SCHEMA"})
+      add(name, scalar, MY, 0, 0, ValueType::String, false, false, false, FunctionVolatility::Stable);
     for(auto name:{"SUM","MIN","MAX"})add(name,agg,ALL,1,1,ValueType::Unknown,true);
     add("AVG",agg,ALL,1,1,ValueType::Decimal);
     add("TOTAL",agg,SQ,1,1,ValueType::Decimal);
@@ -45,13 +47,21 @@ const std::unordered_map<std::string,Entry> &registry() {
     add("STRING_AGG",agg,PG|SS,2,2,ValueType::String);
     add("GROUP_CONCAT",agg,MY|SQ,1,many,ValueType::String);
     add("LISTAGG",agg,ORA,1,2,ValueType::String);
-    for(auto name:{"ARRAY_AGG","JSON_AGG","JSONB_AGG"})add(name,agg,PG,1,1);
+    for (auto name : {"ARRAY_AGG", "JSON_AGG", "JSONB_AGG", "XMLAGG"})
+      add(name, agg, PG, 1, 1);
+    for (auto name : {"JSON_OBJECT_AGG", "JSONB_OBJECT_AGG"})
+      add(name, agg, PG, 2, 2);
     add("MODE",agg,PG,1,1,ValueType::Unknown,true);
     for (auto name:{"PERCENTILE_DISC","PERCENTILE_CONT"})
       add(name,agg,PG,2,2);
     for (auto name:{"MODE","PERCENTILE_DISC","PERCENTILE_CONT"})
       out.at(name).info.requiresWithinGroup=true;
     add("UNNEST",RoutineKind::TableFunction,PG,1,1,ValueType::Unknown);
+    for (const auto *name : {"SUPPRESS_REDUNDANT_UPDATES_TRIGGER", "TSVECTOR_UPDATE_TRIGGER",
+                             "TSVECTOR_UPDATE_TRIGGER_COLUMN"})
+      add(name, RoutineKind::TriggerFunction, PG, 0, 0, ValueType::Unknown, false, false, true,
+          FunctionVolatility::Volatile);
+    add("ROW_TO_JSON",scalar,PG,1,2);
     add("GENERATE_SERIES",RoutineKind::TableFunction,PG,2,4,ValueType::Unknown,
         false,false,true,FunctionVolatility::Stable);
     for(auto name:{"BOOL_AND","BOOL_OR"})add(name,agg,PG,1,1,ValueType::Boolean);
@@ -82,11 +92,21 @@ const std::unordered_map<std::string,Entry> &registry() {
     add("NVL",scalar,ORA,2,2,ValueType::Unknown,false,true);
     add("NVL2",scalar,ORA,3,3);
     add("DECODE",scalar,ORA,3,many);
+    add("SYS_CONNECT_BY_PATH",scalar,ORA,2,2,ValueType::String,false,false,false,
+        FunctionVolatility::Stable);
     add("ISNULL",scalar,SS,2,2,ValueType::Unknown,true);
     for(auto name:{"TO_CHAR","TO_DATE","TO_NUMBER"})add(name,scalar,PG|ORA,1,3);
     for(auto name:{"GREATEST","LEAST"})add(name,scalar,PG|ORA|MY,1,many,ValueType::Unknown,false,true,false);
     for(auto name:{"DATE_TRUNC","EXTRACT","SPLIT_PART"})add(name,scalar,PG,1,3);
     for(auto name:{"DATE_FORMAT","DATE_ADD","DATE_SUB","ADDDATE","SUBDATE"})add(name,scalar,MY,2,2);
+    for (auto name : {"DAY", "DAYOFMONTH", "DAYOFWEEK", "DAYOFYEAR", "HOUR", "MICROSECOND",
+                      "MINUTE", "MONTH", "QUARTER", "SECOND", "TO_DAYS", "TO_SECONDS", "WEEKDAY", "YEAR"})
+      add(name,scalar,MY,1,1,ValueType::Integer);
+    add("DATEDIFF",scalar,MY,2,2,ValueType::Integer);
+    add("YEARWEEK",scalar,MY,1,2,ValueType::Integer);
+    for (auto name : {"CEIL", "CEILING", "FLOOR", "TIME_TO_SEC"}) add(name,scalar,MY,1,1);
+    add("MOD",scalar,MY,2,2);
+    add("UNIX_TIMESTAMP",scalar,MY,0,1,ValueType::Unknown,false,false,true,FunctionVolatility::Stable);
     add("JSON_EXTRACT",scalar,MY|SQ,2,many);
     for (auto name:{"JSON_OBJECT","JSON_ARRAY"})add(name,scalar,SS,0,many,ValueType::String);
     for(auto name:{"ADD_MONTHS","MONTHS_BETWEEN","TRUNC"})add(name,scalar,ORA,1,2);
@@ -263,12 +283,12 @@ RoutineKind callKind(const ModelExpression& e,Dialect dialect) {
   if(e.kind==ExprKind::AggregateFilter)return RoutineKind::Aggregate;
   if(e.kind!=ExprKind::Call)return RoutineKind::Unknown;
   if(e.routineResolved)return e.routineKind;
-  auto op=builtinOperator(dialect,e.name,e.nameQuoted,e.operands.size());
-  return op?op->kind:RoutineKind::Unknown;
+  auto op=builtinOperator(dialect,e.name,e.nameQuoted,e.argumentCount());
+  return op ? op->kind : e.postgresAggregateOrder ? RoutineKind::Aggregate : RoutineKind::Unknown;
 }
 FunctionVolatility callVolatility(const ModelExpression& e,Dialect dialect) {
   if(e.routineResolved)return e.routineVolatility;
-  auto op=builtinOperator(dialect,e.name,e.nameQuoted,e.operands.size());
+  auto op=builtinOperator(dialect,e.name,e.nameQuoted,e.argumentCount());
   return op?op->volatility:FunctionVolatility::Unknown;
 }
 const char* routineKindName(RoutineKind kind) {
@@ -278,6 +298,7 @@ const char* routineKindName(RoutineKind kind) {
   case RoutineKind::Window:return "window";
   case RoutineKind::Procedure:return "procedure";
   case RoutineKind::TableFunction:return "table-function";
+  case RoutineKind::TriggerFunction:return "trigger-function";
   default:return "unknown";
   }
 }

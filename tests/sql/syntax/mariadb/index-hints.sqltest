@@ -1,0 +1,15 @@
+case order-and-access-hints valid <<SQL
+SELECT * FROM events e USE INDEX FOR ORDER BY (ix_time) IGNORE KEY FOR JOIN (ix_class);
+SQL
+
+case native-use-force-conflict semantic-error InvalidQueryShape <<SQL
+SELECT * FROM events USE INDEX FOR GROUP BY (ix_class) FORCE INDEX FOR ORDER BY (ix_time);
+SQL
+
+case native-empty-force-list syntax-error ExpectedToken <<SQL
+SELECT * FROM events FORCE INDEX ();
+SQL
+
+case no-index-on-single-delete-target syntax-error ExpectedToken <<SQL
+DELETE FROM events USE INDEX (ix_time) WHERE id=4;
+SQL

@@ -26,6 +26,8 @@ struct MetadataObject {
   bool rowSecurityDisabledKnown = false;
   QVector<QStringList> strictUniqueKeys; // Verified secondary keys with immediate integer equality.
   QString definition;
+  QVector<MetadataColumn> resultColumns; // Separate from routine parameters.
+  QString packageName;
 };
 struct MetadataLookupIndex;
 class MetadataLookupSlot {
@@ -76,6 +78,7 @@ struct CachedObjectName {
   QString database, schema, kind, name, parent;
 };
 QString metadataIdentity(const ConnectionProfile &);
+QString metadataDatabase(const ConnectionProfile &, const QString &selected);
 QString metadataKey(const ConnectionProfile &, const QString &database,
                     const QString &schema);
 MetadataSnapshot collectMetadata(Database &, const ConnectionProfile &,
@@ -103,14 +106,18 @@ private:
 };
 class MetadataCatalog final : public sql::compiler::CatalogSnapshot {
 public:
-  explicit MetadataCatalog(MetadataSnapshotPtr);
+  explicit MetadataCatalog(MetadataSnapshotPtr, QVector<MetadataSnapshotPtr> related = {});
   std::vector<sql::compiler::TableDefinition> listRelations(const sql::compiler::NameResolutionContext&,std::size_t)const override;
   std::vector<sql::compiler::RoutineDefinition> listRoutines(const sql::compiler::NameResolutionContext&,bool,std::size_t)const override;
   std::vector<sql::compiler::TableDefinition> matchingRelations(const sql::compiler::NameResolutionContext&,
-      std::size_t,const sql::compiler::CatalogNameFilter &) const override;
+      std::size_t,const sql::compiler::RelationNameFilter &) const override;
   std::vector<sql::compiler::RoutineDefinition> matchingRoutines(const sql::compiler::NameResolutionContext&,
-      bool,std::size_t,const sql::compiler::CatalogNameFilter &) const override;
+      bool,std::size_t,const sql::compiler::RoutineNameFilter &) const override;
   std::vector<sql::compiler::CatalogObjectDefinition> listObjects(const sql::compiler::NameResolutionContext&,sql::compiler::CatalogObjectKind,std::size_t) const override;
+  std::vector<std::string> listTableIndexes(const sql::compiler::NameResolutionContext &,
+      const std::vector<std::string> &, std::size_t) const override;
+  std::vector<std::string> tableIndexKeys(const sql::compiler::NameResolutionContext &,
+      const std::vector<std::string> &, std::string_view) const override;
   bool current()const override {return snapshot_ && snapshot_->usable();}
   std::optional<sql::compiler::TableDefinition>
   findTable(const sql::compiler::NameResolutionContext &,
@@ -128,7 +135,13 @@ public:
 
 private:
   MetadataSnapshotPtr snapshot_;
+  QVector<MetadataSnapshotPtr> related_;
   std::shared_ptr<const MetadataLookupIndex> lookup_;
+  MetadataSnapshotPtr relatedSnapshot(std::string_view database) const;
+  MetadataSnapshotPtr relatedSnapshot(const sql::compiler::NameResolutionContext &,
+                                      const std::vector<std::string> &name) const;
+  const std::vector<std::size_t> *indexesFor(const sql::compiler::NameResolutionContext &,
+      const std::vector<std::string> &) const;
   std::vector<std::string>
   resolvedSchemas(const sql::compiler::NameResolutionContext &,
                   const std::vector<std::string> &) const;

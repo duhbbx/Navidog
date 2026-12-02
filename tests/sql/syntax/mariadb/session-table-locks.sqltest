@@ -1,0 +1,21 @@
+case mariadb-concurrent-and-fractional-wait valid <<SQL
+LOCK TABLES inventory READ LOCAL, sales.invoices AS a WRITE CONCURRENT WAIT +1.25;
+UNLOCK TABLES;
+SQL
+
+case mariadb-legacy-priority-and-nowait valid <<SQL
+LOCK TABLE inventory temp_use LOW_PRIORITY WRITE NOWAIT;
+UNLOCK TABLE;
+SQL
+
+case mariadb-wait-negative syntax-error ExpectedToken <<SQL
+LOCK TABLES inventory READ WAIT -1;
+SQL
+
+case mariadb-wait-at-end syntax-error <<SQL
+LOCK TABLES inventory READ NOWAIT, references WRITE;
+SQL
+
+case mariadb-duplicate-base-target semantic-error DuplicateAlias <<SQL
+LOCK TABLES inventory WRITE, inventory READ;
+SQL

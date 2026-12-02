@@ -1,0 +1,38 @@
+case anonymous-dollar-block routine-valid <<SQL
+DO $work$
+DECLARE
+  v_count integer;
+BEGIN
+  SELECT count(*) INTO v_count FROM app.records;
+  PERFORM app.process_count(v_count);
+END
+$work$;
+SQL
+
+case anonymous-leading-language routine-valid <<SQL
+DO LANGUAGE plpgsql $$ BEGIN NULL; END; $$;
+SQL
+
+case anonymous-trailing-language routine-valid <<SQL
+DO $task$
+BEGIN
+  EXECUTE 'UPDATE app.records SET approved=true WHERE record_id=$1' USING 42;
+END
+$task$ LANGUAGE "plpgsql";
+SQL
+
+case anonymous-duplicate-language routine-error ExpectedToken <<SQL
+DO LANGUAGE plpgsql $$ BEGIN NULL; END $$ LANGUAGE plpgsql;
+SQL
+
+case anonymous-return-value routine-error UnsupportedSyntax <<SQL
+DO $$ BEGIN RETURN 42; END $$;
+SQL
+
+case anonymous-unsupported-language routine-error UnsupportedSyntax <<SQL
+DO LANGUAGE python $$ print("unsupported") $$;
+SQL
+
+case anonymous-undeclared-variable routine-error UnknownColumn <<SQL
+DO $$ BEGIN value_missing := 42; END $$;
+SQL

@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -69,7 +70,8 @@ enum class DiagnosticCode {
   Stopped,
   UnknownRoutine,
   RoutineArgumentCount,
-  CursorRuntime, PreparedRuntime
+  RoutineArgumentName,
+  CursorRuntime, PreparedRuntime, UnsupportedVersion, DynamicSqlRuntime
 };
 struct Diagnostic {
   DiagnosticCode code;
@@ -103,15 +105,24 @@ struct LanguageOptions {
   std::optional<int> mysqlDivisionPrecisionIncrement;
   std::optional<bool> mysqlNoUnsignedSubtraction;
   bool calciteExtensions = false;
-  bool describeSelectArity = false;
+  bool describeSelectArity = false, describeQueryOutput = false;
+  bool checkEmbeddedSql = false; // Runtime advisory on directly quoted SQL text.
   // MySQL/MariaDB/TiDB native function-token lookup skips whitespace in this mode.
   bool mysqlIgnoreSpace = false;
+  // MySQL removed LOW_PRIORITY WRITE table locks in 8.4.
+  bool mysqlLegacyLockPriority = false;
+  // Missing server facts allow the most recent covered PostgreSQL grammar.
+  std::optional<int> postgresMajor;
+  std::optional<int> oracleMajor = {};
+  bool oracleAtLeast(int version) const { return !oracleMajor || *oracleMajor >= version; }
+  bool postgresAtLeast(int version) const { return !postgresMajor || *postgresMajor >= version; }
 };
 enum class TokenKind {
   Word,
   Identifier,
   Number,
   String,
+  BinaryLiteral,
   Parameter,
   Symbol,
   Comment,
@@ -147,6 +158,9 @@ enum class ExprKind {
   Unary,
   Binary,
   Call,
+  NamedArgument,
+  OutputArgument,
+  BinaryLiteral,
   Cast,
   Between,
   In,
@@ -168,7 +182,10 @@ enum class ExprKind {
   Subscript,
   MergeAction,
   LikeEscape, // operands: [value, pattern, explicit escape expression].
-  Convert // SQL Server CONVERT/TRY_CONVERT/TRY_CAST; value + optional style, castType owns the target.
+  Convert, // SQL Server CONVERT/TRY_CONVERT/TRY_CAST; value + optional style, castType owns the target.
+  HierarchyValue, // Oracle LEVEL, CONNECT_BY_ISLEAF, and CONNECT_BY_ISCYCLE.
+  OracleCursorAttribute,
+  Collate // one scalar operand and the name of the explicitly selected collation.
 };
 // Subscript.value stores one kind per bracket pair. Operands start with the
 // base expression, followed by the indices and written slice bounds in order.
@@ -189,6 +206,38 @@ struct WindowOrdering {
   bool descending = false;
   std::string nulls;
   bool explicitAscending = false;
+};
+struct PostgresAggregateOrder {
+  std::size_t arguments = 0; // Remaining operands are row ordering keys.
+  std::vector<WindowOrdering> ordering;
+};
+enum class ListAggOverflow { Default, Error, Truncate };
+enum class ListAggOverflowCount { Default, WithCount, WithoutCount };
+struct OracleListAgg {
+  std::size_t arguments = 1;
+  bool indicator = false;
+  ListAggOverflow overflow = ListAggOverflow::Default;
+  ListAggOverflowCount count = ListAggOverflowCount::Default;
+  std::vector<WindowOrdering> ordering;
+  SourceRange overflowRange;
+};
+enum class GroupConcatSeparator { Default, Text, Hexadecimal };
+enum class GroupConcatLimit { None, Count, CountOffset, OffsetCount };
+struct GroupConcatOrdering {
+  bool descending = false;
+  bool explicitAscending = false;
+  bool parenthesizedLiteral = false;
+};
+struct MySqlGroupConcat {
+  std::size_t arguments = 0;
+  std::vector<GroupConcatOrdering> ordering;
+  GroupConcatSeparator separator = GroupConcatSeparator::Default;
+  std::string hexSeparator;
+  SourceRange separatorKeyword;
+  GroupConcatLimit limit = GroupConcatLimit::None;
+  std::size_t limitOperandCount() const {
+    return limit == GroupConcatLimit::None ? 0 : limit == GroupConcatLimit::Count ? 1 : 2;
+  }
 };
 struct WindowSpec {
   std::size_t partitions = 0;
@@ -246,6 +295,9 @@ struct Expr {
   // Syntax policy is structured separately from the owning argument expressions.
   std::optional<JsonConstructorSpec> jsonConstructor = {};
   std::optional<WindowSource> windowSource = {};
+  std::shared_ptr<const OracleListAgg> oracleListAgg = {};
+  std::shared_ptr<const MySqlGroupConcat> mysqlGroupConcat = {};
+  std::shared_ptr<const PostgresAggregateOrder> postgresAggregateOrder = {};
 };
 struct Projection {
   ExprId expression = 0;
@@ -333,14 +385,44 @@ struct BasicRowMatch {
 using RowMatchSyntax=BasicRowMatch<NamePart>;
 using ModelRowMatch=BasicRowMatch<std::string>;
 enum class PostgresRowFunction { None, Unnest, GenerateSeries };
+enum class SqlServerRowFunction { UserDefined, OpenJson, StringSplit, GenerateSeries };
+std::string_view sqlServerRowFunctionName(SqlServerRowFunction);
+struct SqlServerTableFunctionSyntax;
+struct PostgresTableFunctionSyntax;
+enum class IndexHintKind { IndexedBy, NotIndexed, Use, Force, Ignore };
+enum class IndexHintScope { Default, Join, OrderBy, GroupBy };
+template<class Name>
+struct BasicIndexHint {
+  IndexHintKind kind;
+  IndexHintScope scope = IndexHintScope::Default;
+  std::vector<Name> indexes;
+  SourceRange origin;
+};
+enum class SqlServerTableHintKind {
+  NoExpand, Index, ForceSeek, ForceScan, HoldLock, NoLock, NoWait, PageLock,
+  ReadCommitted, ReadCommittedLock, ReadPast, ReadUncommitted, RepeatableRead,
+  RowLock, Serializable, Snapshot, SpatialWindowMaxCells, TableLock, TableLockX,
+  UpdateLock, ExclusiveLock, KeepIdentity, KeepDefaults, IgnoreConstraints, IgnoreTriggers
+};
+std::string_view sqlServerTableHintName(SqlServerTableHintKind);
+template<class Name>
+struct BasicSqlServerTableHint {
+  SqlServerTableHintKind kind;
+  std::vector<std::variant<Name, std::uint32_t>> indexes;
+  std::vector<Name> seekColumns;
+  std::optional<std::uint32_t> spatialCells;
+  SourceRange origin;
+};
 struct TableSource {
   QualifiedName name;
+  bool sqlServerTableVariable = false;
   std::optional<NamePart> alias;
   JoinKind join = JoinKind::First;
   ExprId condition = 0;
   SourceRange range;
   QueryId query = 0;
   RelationId lateralLeft = 0;
+  RelationId lateralOuter = 0; // Earlier PostgreSQL FROM list items.
   TableInheritance inheritance = TableInheritance::Default;
   std::optional<TableSampling> sampling = {};
   bool finalRead = false;
@@ -354,6 +436,13 @@ struct TableSource {
   std::optional<NamePart> ordinalityColumn = {};
   bool inferredFunctionAlias = false;
   std::size_t functionColumnAliases = 0;
+  std::shared_ptr<const SqlServerTableFunctionSyntax> sqlServerFunction;
+  std::shared_ptr<const PostgresTableFunctionSyntax> postgresTableFunction;
+  bool sourceLateralKeyword = false;
+  std::vector<NamePart> partitionSelection;
+  SourceRange partitionSelectionRange;
+  std::vector<BasicIndexHint<NamePart>> indexHints;
+  std::vector<BasicSqlServerTableHint<NamePart>> sqlServerHints;
 };
 struct OrderItem {
   ExprId expression = 0;
@@ -372,7 +461,8 @@ struct RowLimit {
   LimitSyntax syntax = LimitSyntax::None;
   bool withTies = false;
 };
-enum class RowLockStrength { Update, Share };
+enum class RowLockStrength { Update, Share, NoKeyUpdate, KeyShare };
+std::string_view rowLockStrengthName(RowLockStrength);
 enum class RowLockWait { Wait, NoWait, SkipLocked };
 template<class Name> struct BasicRowLock {
   RowLockStrength strength = RowLockStrength::Update;
@@ -380,22 +470,66 @@ template<class Name> struct BasicRowLock {
   std::vector<Name> targets;
   bool legacyShare = false;
   SourceRange origin;
+  std::optional<std::string> waitSeconds = {}; // Native numeric spelling, including fractional waits.
 };
 using RowLockSyntax = BasicRowLock<QualifiedName>;
 using ModelRowLock = BasicRowLock<std::vector<std::string>>;
+enum class SqlServerOutputMode { Browse, JsonAuto, JsonPath, XmlRaw, XmlAuto, XmlExplicit, XmlPath };
+enum class XmlElementPolicy { None, Default, Absent, XsiNil };
+constexpr bool isSqlServerJsonOutput(SqlServerOutputMode mode) {
+  return mode == SqlServerOutputMode::JsonAuto || mode == SqlServerOutputMode::JsonPath;
+}
+std::string_view sqlServerOutputName(SqlServerOutputMode);
+struct OracleHierarchy {
+  ExprId startWith = 0, connectBy = 0;
+  bool noCycle = false;
+  SourceRange startWithRange, connectByRange, orderSiblingsRange;
+};
+struct SqlServerOutput {
+  SqlServerOutputMode mode = SqlServerOutputMode::Browse;
+  ExprId rowName = 0, rootName = 0, schemaNamespace = 0;
+  bool root = false, includeNullValues = false, withoutArrayWrapper = false;
+  bool typedXml = false, binaryBase64 = false, xmlData = false, xmlSchema = false;
+  XmlElementPolicy elements = XmlElementPolicy::None;
+  SourceRange origin;
+};
 enum class SelectIntoMode { FirstRowOrNull, ExactlyOne, SingleRowOrUnchanged };
 struct SelectIntoAssignment {
   SourceRange origin;
   std::vector<std::uint32_t> targets;
   SelectIntoMode mode = SelectIntoMode::FirstRowOrNull;
+  bool recordTarget = false;
+  struct Field {
+    std::size_t target;
+    std::vector<std::string> path;
+    SourceRange origin;
+  };
+  std::vector<Field> fields = {};
 };
 enum class CteMaterialization { Default, Materialized, NotMaterialized };
+enum class CteSearchOrder { DepthFirst, BreadthFirst };
+template<class Name>
+struct BasicCteSearch {
+  CteSearchOrder order;
+  std::vector<Name> keys;
+  Name sequenceColumn;
+  SourceRange origin;
+};
+template<class Name>
+struct BasicCteCycle {
+  std::vector<Name> keys;
+  Name markColumn, pathColumn;
+  ExprId markValue = 0, defaultValue = 0;
+  SourceRange origin;
+};
 struct CommonTableExpression {
   NamePart name;
   std::vector<NamePart> columns;
   QueryId query = 0;
   SourceRange range;
   CteMaterialization materialization = CteMaterialization::Default;
+  std::optional<BasicCteSearch<NamePart>> search;
+  std::optional<BasicCteCycle<NamePart>> cycle;
 };
 enum class StatementKind {
   Select,
@@ -419,9 +553,120 @@ enum class StatementKind {
   Trigger,
   TriggerSet,
   Package,
-  Copy
+  Copy,
+  SqliteMaintenance,
+  LockTable,
+  RowPolicy,
+  Explain,
+  Cursor,
+  MultiInsert,
+  DeclareTableVariable,
+  UnlockTables,
+  MySqlHandler
 };
 const char *statementKindName(StatementKind);
+enum class MySqlHandlerAction { Open, Read, Close };
+enum class MySqlHandlerAccess { First, Next, Prev, Last, Equal, Less, LessEqual, Greater, GreaterEqual };
+const char *mysqlHandlerAccess(MySqlHandlerAccess);
+template<class Name, class QualifiedNameT> struct BasicMySqlHandler {
+  MySqlHandlerAction action = MySqlHandlerAction::Open;
+  QualifiedNameT name;
+  std::optional<Name> alias, index;
+  MySqlHandlerAccess access = MySqlHandlerAccess::Next;
+  SourceRange nameOrigin, indexOrigin;
+};
+using MySqlHandlerSyntax = BasicMySqlHandler<NamePart, QualifiedName>;
+using ModelMySqlHandler = BasicMySqlHandler<std::string, std::vector<std::string>>;
+enum class PgExplainOptionKind { Analyze, Verbose, Costs, Settings, GenericPlan, Buffers,
+                                 Serialize, Wal, Timing, Summary, Memory, Format };
+enum class PgExplainFormat { Text, Xml, Json, Yaml };
+enum class PgExplainSerialize { None, Text, Binary };
+struct PgExplainOption {
+  PgExplainOptionKind kind = PgExplainOptionKind::Analyze;
+  std::variant<bool, PgExplainFormat, PgExplainSerialize> value = true;
+  SourceRange origin;
+};
+enum class PgCursorAction { Declare, Fetch, Move, Close };
+enum class PgCursorSensitivity { Default, Asensitive, Insensitive };
+enum class PgCursorScroll { Default, No, Yes };
+enum class PgCursorDirection { Next, Prior, First, Last, Absolute, Relative, Forward, Backward };
+const char *pgCursorDirectionName(PgCursorDirection);
+template<class Name> struct BasicPgCursor {
+  PgCursorAction action = PgCursorAction::Declare;
+  Name name = {};
+  PgCursorSensitivity sensitivity = PgCursorSensitivity::Default;
+  PgCursorScroll scroll = PgCursorScroll::Default;
+  PgCursorDirection direction = PgCursorDirection::Next;
+  std::optional<bool> hold;
+  std::optional<std::int64_t> count;
+  bool binary = false, all = false;
+};
+using PgCursorSyntax = BasicPgCursor<NamePart>;
+using ModelPgCursor = BasicPgCursor<std::string>;
+enum class CursorReferenceKind { Named, Global, Variable };
+enum class SqlServerCursorAction { Declare, DeclareVariable, Assign, Open, Fetch, Close, Deallocate };
+enum class SqlServerCursorScope { Default, Local, Global };
+enum class SqlServerCursorScroll { Default, ForwardOnly, Scroll };
+enum class SqlServerCursorStorage { Default, Static, Keyset, Dynamic, FastForward };
+enum class SqlServerCursorAccess { Default, ReadOnly, ScrollLocks, Optimistic };
+enum class SqlServerCursorTail { Default, ReadOnly, Update };
+template<class Name, class QName> struct BasicSqlServerCursor {
+  SqlServerCursorAction action = SqlServerCursorAction::Declare;
+  CursorReferenceKind reference = CursorReferenceKind::Named;
+  Name name;
+  SqlServerCursorScope scope = SqlServerCursorScope::Default;
+  SqlServerCursorScroll scroll = SqlServerCursorScroll::Default;
+  SqlServerCursorStorage storage = SqlServerCursorStorage::Default;
+  SqlServerCursorAccess access = SqlServerCursorAccess::Default;
+  SqlServerCursorTail tail = SqlServerCursorTail::Default;
+  bool insensitive = false, isoScroll = false, typeWarning = false;
+  std::optional<PgCursorDirection> fetch;
+  std::optional<std::int64_t> offset;
+  std::optional<Name> offsetVariable;
+  std::vector<Name> destinations;
+  std::vector<QName> updateColumns;
+};
+using SqlServerCursorSyntax = BasicSqlServerCursor<NamePart, QualifiedName>;
+struct ModelSqlServerCursor : BasicSqlServerCursor<std::string, std::vector<std::string>> {
+  std::uint32_t localSymbol = 0, offsetSymbol = 0;
+  SourceRange nameOrigin, offsetOrigin;
+  std::vector<std::uint32_t> destinationSymbols;
+  std::vector<SourceRange> destinationOrigins, updateOrigins;
+};
+template<class Name> struct BasicCurrentOf {
+  Name name;
+  CursorReferenceKind kind = CursorReferenceKind::Named;
+  SourceRange origin, nameOrigin;
+};
+using CurrentOfSyntax = BasicCurrentOf<NamePart>;
+struct ModelCurrentOf : BasicCurrentOf<std::string> {
+  std::uint32_t localSymbol = 0;
+};
+
+template<class Column, class Name> struct BasicOracleMultiInsert {
+  struct Target {
+    Name table;
+    std::vector<Column> columns;
+    std::vector<ExprId> values;
+    SourceRange origin, tableOrigin;
+  };
+  struct Branch {
+    ExprId condition = 0;
+    bool fallback = false;
+    std::vector<Target> targets;
+    SourceRange origin;
+  };
+  bool first = false;
+  std::vector<Branch> branches;
+};
+using OracleMultiInsert = BasicOracleMultiInsert<NamePart, QualifiedName>;
+using ModelOracleMultiInsert = BasicOracleMultiInsert<std::string, std::vector<std::string>>;
+
+struct PostgresExplain {
+  std::vector<PgExplainOption> options;
+  bool enabled(PgExplainOptionKind) const;
+  bool analyze() const { return enabled(PgExplainOptionKind::Analyze); }
+};
 enum class TransactionAction { Begin, Commit, Rollback, Savepoint, RollbackTo, Release, NamedRollback };
 enum class TransactionStartMode { Default, Deferred, Immediate, Exclusive };
 enum class TransactionIsolation { Default, ReadUncommitted, ReadCommitted, RepeatableRead, Serializable };
@@ -445,10 +690,12 @@ template<class Name> struct BasicPreparedStatement {
   Name name;
   ExprId source = 0;
   std::vector<ExprId> arguments;
+  std::vector<BasicTypeSpec<std::vector<Name>>> parameterTypes;
+  std::optional<std::size_t> parameterCount;
+  bool all = false;
 };
 using PreparedSyntax = BasicPreparedStatement<NamePart>;
 struct ModelPrepared : BasicPreparedStatement<std::string> {
-  std::optional<std::size_t> parameterCount;
   bool preservesHandles = false;
 };
 enum class RoleScope { Session, AccountDefault };
@@ -496,6 +743,17 @@ template<class QName> struct BasicPragma {
 using PragmaSyntax = BasicPragma<QualifiedName>;
 using ModelPragma = BasicPragma<std::vector<std::string>>;
 
+enum class SqliteMaintenanceAction { Vacuum, Analyze, Reindex };
+const char *sqliteMaintenanceName(SqliteMaintenanceAction);
+template<class QName> struct BasicSqliteMaintenance {
+  SqliteMaintenanceAction action = SqliteMaintenanceAction::Vacuum;
+  QName target;
+  ExprId filename = 0;
+  SourceRange targetRange;
+};
+using SqliteMaintenanceSyntax = BasicSqliteMaintenance<QualifiedName>;
+using ModelSqliteMaintenance = BasicSqliteMaintenance<std::vector<std::string>>;
+
 enum class VacuumOptionKind { Full, Freeze, Verbose, Analyze, DisablePageSkipping,
                               SkipLocked, IndexCleanup, ProcessToast, Truncate, Parallel };
 enum class VacuumIndexCleanup { Auto, Enabled, Disabled };
@@ -518,7 +776,32 @@ template<class Name, class QName> struct BasicVacuum {
 using VacuumSyntax = BasicVacuum<NamePart, QualifiedName>;
 using ModelVacuum = BasicVacuum<std::string, std::vector<std::string>>;
 
-enum class TriggerEvent { Insert, Update, Delete };
+enum class TableLockMode {
+  AccessShare, RowShare, RowExclusive, ShareUpdateExclusive, Share,
+  ShareRowExclusive, Exclusive, AccessExclusive, ShareUpdate,
+  Read, ReadLocal, Write, LowPriorityWrite, WriteConcurrent
+};
+std::string_view tableLockModeName(TableLockMode);
+template<class Name, class QName> struct BasicTableLockTarget {
+  QName name;
+  std::optional<Name> partition;
+  TableInheritance inheritance = TableInheritance::Default;
+  bool subpartition = false;
+  SourceRange origin;
+  std::optional<Name> alias;
+  std::optional<TableLockMode> sessionMode;
+};
+template<class Name, class QName> struct BasicTableLock {
+  std::vector<BasicTableLockTarget<Name, QName>> targets;
+  std::optional<TableLockMode> mode;
+  std::optional<std::uint64_t> waitSeconds;
+  bool nowait = false;
+  std::optional<std::string> decimalWaitSeconds;
+};
+using TableLockSyntax = BasicTableLock<NamePart, QualifiedName>;
+using ModelTableLock = BasicTableLock<std::string, std::vector<std::string>>;
+
+enum class TriggerEvent { Insert, Update, Delete, Truncate };
 enum class TriggerTiming { Default, Before, After, InsteadOf };
 enum class TriggerOrder { None, Follows, Precedes };
 struct TriggerDefiner {
@@ -527,6 +810,19 @@ struct TriggerDefiner {
 };
 const char *triggerEventName(TriggerEvent);
 const char *triggerTimingName(TriggerTiming);
+template<class Name, class QName> struct BasicPostgresTrigger {
+  struct Transition {
+    bool oldRow = false;
+    Name name;
+  };
+  std::vector<TriggerEvent> events;
+  QName function, referencedTable;
+  SourceRange functionOrigin, referencedTableOrigin;
+  std::vector<std::string> arguments;
+  std::vector<Transition> transitionTables;
+  bool replace = false, constraint = false, useProcedureKeyword = false;
+  std::optional<bool> deferrable, initiallyDeferred, cascade;
+};
 template<class Name, class QName> struct BasicTrigger {
   QName name, target;
   SourceRange targetOrigin;
@@ -540,6 +836,7 @@ template<class Name, class QName> struct BasicTrigger {
   std::vector<Name> updateColumns;
   ExprId when = 0;
   std::vector<QueryId> body;
+  std::shared_ptr<const BasicPostgresTrigger<Name, QName>> postgres;
 };
 using TriggerSyntax = BasicTrigger<NamePart, QualifiedName>;
 using ModelTrigger = BasicTrigger<std::string, std::vector<std::string>>;
@@ -569,6 +866,7 @@ struct Assignment {
 };
 enum class MergeMatch { Matched, NotMatchedTarget, NotMatchedSource };
 enum class MergeAction { Update, Delete, Insert, Nothing };
+enum class IdentityOverride { None, System, User };
 template<class Name>struct BasicMergeClause {
   MergeMatch match=MergeMatch::Matched;
   MergeAction action=MergeAction::Nothing;
@@ -577,20 +875,32 @@ template<class Name>struct BasicMergeClause {
   std::vector<Name> columns;
   std::vector<ExprId> values;
   bool defaultValues=false;
+  IdentityOverride identityOverride = IdentityOverride::None;
   SourceRange origin;
 };
 using MergeClause=BasicMergeClause<NamePart>;
 using ModelMergeClause=BasicMergeClause<std::string>;
 enum class InsertSource { None, Values, Query, DefaultValues, Assignments };
+enum class ConflictSort { Unspecified, Ascending, Descending };
+template<class Name> struct ConflictTarget {
+  struct Option { Name name; Token argument; };
+  ExprId expression = 0;
+  Name collation;
+  ConflictSort sort = ConflictSort::Unspecified;
+  bool parenthesized = false;
+  Name operatorClass;
+  std::vector<Option> operatorClassOptions;
+};
 struct ConflictClause {
   enum class Action { None, Nothing, Update, DuplicateKey };
   Action action = Action::None;
-  std::vector<ExprId> targets;
+  std::vector<ConflictTarget<QualifiedName>> targets;
   std::optional<NamePart> constraint;
   ExprId targetWhere = 0, where = 0;
   std::vector<Assignment> assignments;
   std::optional<NamePart> rowAlias; // MySQL VALUES / SET AS new.
   std::vector<NamePart> columnAliases;
+  SourceRange origin, updateRange;
 };
 // Explicit binary relation tree; table indices refer to the statement's leaf
 // pool.
@@ -608,7 +918,10 @@ struct Relation {
   bool comma = false;
   bool explicitLateral = false;
 };
-enum class ObjectKind { Table, View, Index, Schema, Database, Sequence, MaterializedView, TableGroup, LoadableFunction };
+enum class ObjectKind {
+  Table, View, Index, Schema, Database, Sequence, MaterializedView, TableGroup,
+  LoadableFunction, Column, Function, Procedure, Routine
+};
 enum class TransactionEffect {
   PreservesTransaction,
   TransactionalDdl,
@@ -649,9 +962,36 @@ enum class AlterKind {
   DropConstraint,
   RenameTable,
   ModifyColumn,
-  ChangeColumn
+  ChangeColumn,
+  EnableRowSecurity,
+  DisableRowSecurity,
+  ForceRowSecurity,
+  NoForceRowSecurity
 };
 enum class DropBehavior { Default, Cascade, Restrict, CascadeConstraints };
+enum class RowPolicyAction { Create, Alter, Rename, Drop };
+enum class RowPolicyBehavior { Permissive, Restrictive };
+enum class RowPolicyCommand { All, Select, Insert, Update, Delete };
+enum class RowPolicyRoleKind { Named, Public, CurrentRole, CurrentUser, SessionUser };
+std::string_view rowPolicyCommandName(RowPolicyCommand);
+std::string_view rowPolicyRoleName(RowPolicyRoleKind);
+template<class Name> struct BasicRowPolicyRole {
+  RowPolicyRoleKind kind = RowPolicyRoleKind::Named;
+  std::optional<Name> name;
+};
+template<class Name> struct BasicRowPolicy {
+  RowPolicyAction action = RowPolicyAction::Create;
+  Name name;
+  std::optional<Name> newName;
+  std::optional<RowPolicyBehavior> behavior;
+  std::optional<RowPolicyCommand> command;
+  std::vector<BasicRowPolicyRole<Name>> roles;
+  bool ifExists = false;
+  DropBehavior dropBehavior = DropBehavior::Default;
+  ExprId check = 0;
+};
+using RowPolicySyntax = BasicRowPolicy<NamePart>;
+using ModelRowPolicy = BasicRowPolicy<std::string>;
 enum class SequenceOptionKind {
   Start,
   Increment,
@@ -668,6 +1008,7 @@ struct TypeArgument {
   TokenKind kind = TokenKind::Number;
   std::string value;
 };
+enum class TypeAnchor { None, Type, RowType };
 template <class Qualified> struct BasicTypeSpec {
   Qualified name;
   std::vector<bool> nameQuoted;
@@ -677,6 +1018,41 @@ template <class Qualified> struct BasicTypeSpec {
   std::shared_ptr<const IntervalSpec> intervalType = {};
   int arrayDimensions = 0;
   SourceRange origin;
+  TypeAnchor anchor = TypeAnchor::None;
+};
+template<class Name, class Qualified> struct BasicPostgresTableFunction {
+  struct Column {
+    Name name;
+    BasicTypeSpec<Qualified> type;
+    SourceRange origin;
+  };
+  struct Member {
+    ExprId call = 0;
+    std::vector<Column> columns;
+  };
+  std::vector<Member> members;
+  bool rowsFrom = false;
+  bool withOrdinality = false;
+};
+struct PostgresTableFunctionSyntax : BasicPostgresTableFunction<NamePart, QualifiedName> {};
+struct ModelPostgresTableFunction : BasicPostgresTableFunction<std::string, std::vector<std::string>> {
+  std::vector<std::size_t> argumentTables;
+};
+template<class Name, class Qualified> struct BasicSqlServerTableFunction {
+  struct Column {
+    Name name;
+    BasicTypeSpec<Qualified> type;
+    ExprId path = 0;
+    bool asJson = false;
+    SourceRange origin;
+  };
+  SqlServerRowFunction kind = SqlServerRowFunction::UserDefined;
+  std::vector<ExprId> arguments;
+  std::vector<Column> columns;
+};
+struct SqlServerTableFunctionSyntax : BasicSqlServerTableFunction<NamePart, QualifiedName> {};
+struct ModelSqlServerTableFunction : BasicSqlServerTableFunction<std::string, std::vector<std::string>> {
+  std::vector<std::size_t> argumentTables;
 };
 enum class ParameterMode { In, Out, InOut };
 enum class PackageEdition { Default, Editionable, NonEditionable };
@@ -705,7 +1081,7 @@ template <class Name, class Qualified> struct BasicPackageSpec {
   std::vector<BasicPackageDeclaration<Name, Qualified>> declarations;
   PackageAuth auth=PackageAuth::Default;
   PackageEdition edition=PackageEdition::Default;
-  bool drop=false, replace=false;
+  bool drop=false, replace=false, bodyOnly=false;
 };
 using PackageSyntax=BasicPackageSpec<NamePart, QualifiedName>;
 using ModelPackage=BasicPackageSpec<std::string, std::vector<std::string>>;
@@ -791,6 +1167,12 @@ struct IndexElement {
   bool descending = false;
   std::string nulls;
 };
+// Standalone index keys have optional physical PostgreSQL attributes.
+template<class Qualified> struct StandaloneIndexElement : IndexElement {
+  Qualified collation, operatorClass;
+  std::vector<typename ConflictTarget<Qualified>::Option> operatorClassOptions;
+  SourceRange collationOrigin;
+};
 enum class TableIndexMethod { Default, Btree, Hash };
 template <class Name> struct BasicTableIndex {
   std::optional<Name> name;
@@ -803,12 +1185,58 @@ template <class Qualified> struct BasicTruncateTarget {
   Qualified name;
   bool only = false, descendants = false;
 };
-enum class PartitionMethod { Hash, Key };
-template <class Name> struct BasicTablePartition {
+enum class PartitionMethod { Hash, Key, Range, List };
+struct PartitionValue {
+  ExprId expression = 0;
+  bool maximum = false;
+  SourceRange origin;
+};
+template <class Name> struct SubpartitionDefinition {
+  Name name;
+  std::optional<Name> engine;
+  std::optional<std::string> comment;
+  SourceRange origin;
+};
+template <class Name> struct BasicSubpartition {
   PartitionMethod method = PartitionMethod::Hash;
   bool linear = false;
+  ExprId keyExpression = 0;
   std::vector<Name> columns;
   std::optional<std::uint32_t> count, algorithm;
+  SourceRange origin;
+};
+template <class Name> struct PartitionDefinition {
+  Name name;
+  std::vector<std::vector<PartitionValue>> values;
+  std::optional<Name> engine;
+  std::optional<std::string> comment;
+  std::vector<SubpartitionDefinition<Name>> subpartitions;
+  SourceRange origin;
+};
+template <class Name> struct BasicTablePartition {
+  PartitionMethod method = PartitionMethod::Hash;
+  bool linear = false, columnList = false;
+  ExprId keyExpression = 0;
+  std::vector<Name> columns;
+  std::optional<std::uint32_t> count, algorithm;
+  std::optional<BasicSubpartition<Name>> subpartition;
+  std::vector<PartitionDefinition<Name>> definitions;
+  SourceRange origin;
+};
+enum class PartitionOperationKind {
+  Remove, Add, Reorganize, Coalesce, Drop, Truncate, Analyze, Check, Optimize,
+  Rebuild, Repair, Exchange, DiscardTablespace, ImportTablespace
+};
+const char *partitionOperationName(PartitionOperationKind);
+template <class Name, class Qualified> struct BasicPartitionOperation {
+  PartitionOperationKind kind = PartitionOperationKind::Remove;
+  bool all = false;
+  std::vector<Name> targets;
+  std::optional<std::uint32_t> count;
+  std::optional<PartitionMethod> partitionMethod;
+  std::vector<PartitionDefinition<Name>> definitions;
+  Qualified exchangeTable;
+  std::optional<bool> validation;
   SourceRange origin;
 };
 struct VirtualTableArgument {
@@ -822,6 +1250,8 @@ template <class Name> struct BasicVirtualTable {
 };
 enum class MySqlViewAlgorithm { Unspecified, Undefined, Merge, TempTable };
 enum class MySqlViewSecurity { Unspecified, Definer, Invoker };
+enum class SqlServerViewAttribute { Encryption, SchemaBinding, ViewMetadata };
+const char *sqlServerViewAttributeName(SqlServerViewAttribute);
 struct MySqlViewOptions {
   MySqlViewAlgorithm algorithm = MySqlViewAlgorithm::Unspecified;
   MySqlViewSecurity security = MySqlViewSecurity::Unspecified;
@@ -847,6 +1277,44 @@ template <class Name> struct BasicOlapLayout {
   bool automaticBuckets = false;
   std::vector<std::pair<std::string,std::string>> properties;
 };
+enum class RoutineIdentityMode { Implicit, In, Out, InOut, Variadic };
+template <class Name, class Qualified> struct BasicRoutineIdentity {
+  struct Argument {
+    RoutineIdentityMode mode = RoutineIdentityMode::Implicit;
+    std::optional<Name> name;
+    BasicTypeSpec<Qualified> type;
+  };
+  std::vector<Argument> arguments;
+};
+enum class SqlServerIndexAction { Rebuild, Reorganize, Disable, Set, Resume, Pause, Abort };
+enum class SqlServerIndexOptionKind {
+  PadIndex, FillFactor, SortInTempdb, IgnoreDupKey, StatisticsNoRecompute, StatisticsIncremental,
+  Online, Resumable, MaxDuration, AllowRowLocks, AllowPageLocks, MaxDop, DataCompression,
+  XmlCompression, LobCompaction, CompressAllRowGroups, OptimizeForSequentialKey, CompressionDelay,
+  WaitAtLowPriority
+};
+enum class SqlServerIndexCompression { None, Row, Page, Columnstore, ColumnstoreArchive };
+enum class SqlServerIndexWaitAbort { None, Self, Blockers };
+struct SqlServerIndexWait {
+  unsigned duration = 0;
+  bool minutes = false;
+  SqlServerIndexWaitAbort abort = SqlServerIndexWaitAbort::None;
+};
+struct SqlServerIndexOption {
+  SqlServerIndexOptionKind kind = SqlServerIndexOptionKind::PadIndex;
+  std::variant<bool, unsigned, SqlServerIndexCompression> value = false;
+  bool minutes = false;
+  std::optional<SqlServerIndexWait> wait;
+  std::vector<std::pair<unsigned, std::optional<unsigned>>> partitions;
+  SourceRange origin;
+};
+struct SqlServerAlterIndex {
+  SqlServerIndexAction action = SqlServerIndexAction::Rebuild;
+  bool allPartitions = false, resumable = false;
+  ExprId partition = 0;
+  std::vector<SqlServerIndexOption> options;
+  SourceRange origin;
+};
 template <class Name, class Qualified> struct BasicDdl {
   ObjectKind object = ObjectKind::Table;
   Qualified name, indexedTable, likeTable, indexMethod;
@@ -856,10 +1324,17 @@ template <class Name, class Qualified> struct BasicDdl {
   std::vector<BasicColumnSpec<Name, Qualified>> definitions;
   std::vector<BasicConstraint<Name, Qualified>> constraints;
   std::vector<BasicAlterAction<Name, Qualified>> actions;
-  std::vector<IndexElement> keys;
+  std::vector<StandaloneIndexElement<Qualified>> keys;
+  std::vector<typename ConflictTarget<Qualified>::Option> postgresIndexStorage;
+  std::optional<bool> postgresIndexNullsDistinct;
+  bool postgresIndexConcurrently = false, postgresIndexOnly = false, postgresIndexDescendants = false;
   std::vector<BasicTableIndex<Name>> tableIndexes;
   std::vector<BasicTruncateTarget<Qualified>> truncateTargets;
   ExprId predicate = 0, commentValue = 0;
+  std::optional<Name> commentColumn;
+  // One signature slot per DROP target, or one for a routine COMMENT target.
+  // A missing signature differs from an explicit empty argument list.
+  std::vector<std::optional<BasicRoutineIdentity<Name, Qualified>>> routineIdentities;
   bool ifExists = false, ifNotExists = false, orReplace = false,
        temporary = false, globalTemporary = false, unlogged = false,
        unique = false, withNoData = false;
@@ -868,6 +1343,8 @@ template <class Name, class Qualified> struct BasicDdl {
   DropBehavior dropBehavior = DropBehavior::Default;
   std::string engine, characterSet, collation, tablespace, onCommit, viewCheck;
   std::optional<MySqlViewOptions> mysqlViewOptions;
+  std::vector<SqlServerViewAttribute> sqlServerViewAttributes;
+  bool sqlServerCreateOrAlter = false;
   std::optional<MySqlLoadableFunction> mysqlLoadableFunction;
   std::optional<std::string> tableComment;
   std::optional<BasicOlapLayout<Name>> olap;
@@ -875,7 +1352,9 @@ template <class Name, class Qualified> struct BasicDdl {
   std::vector<DistributionOption> distribution;
   IndexScope indexScope = IndexScope::Unspecified;
   std::optional<BasicTablePartition<Name>> partition;
+  std::optional<BasicPartitionOperation<Name, Qualified>> partitionOperation;
   std::shared_ptr<const BasicVirtualTable<Name>> virtualTable;
+  std::shared_ptr<const SqlServerAlterIndex> sqlServerAlterIndex;
   std::vector<std::pair<SequenceOptionKind, ExprId>> sequenceOptions;
 };
 using DdlSyntax = BasicDdl<NamePart, QualifiedName>;
@@ -894,12 +1373,56 @@ template<class Qualified,class Column,class OutputProjection> struct BasicOutput
   std::vector<OutputProjection> projections;
   SourceRange origin, tableOrigin;
 };
+enum class DmlRowVersion { Old, New };
+template<class Name> struct PostgresReturning {
+  struct Alias {
+    DmlRowVersion version;
+    Name name;
+    SourceRange origin;
+  };
+  std::vector<Alias> aliases;
+  SourceRange origin;
+};
+enum class SqlServerResultSets { Default, None, Undefined };
+enum class SqlServerExecutionPrincipal { None, Login, User };
+struct SqlServerDynamicExecute {
+  std::vector<ExprId> command;
+  SqlServerExecutionPrincipal principalKind = SqlServerExecutionPrincipal::None;
+  ExprId principal = 0;
+  std::optional<std::string> linkedServer;
+};
+struct SqlServerDynamicParameter {
+  std::string name, typeName;
+  std::shared_ptr<const SqlType> type;
+  bool output = false, readOnly = false;
+};
+struct SqlServerSpExecuteSql {
+  ExprId statement = 0, declarations = 0;
+  std::vector<SqlServerDynamicParameter> parameters;
+  bool parametersKnown = false;
+};
+struct SqlServerExecute {
+  ExprId returnStatus = 0, moduleVariable = 0;
+  std::optional<SqlServerDynamicExecute> dynamic;
+  std::optional<SqlServerSpExecuteSql> spExecuteSql;
+  bool recompile = false;
+  SqlServerResultSets resultSets = SqlServerResultSets::Default;
+};
 struct Statement {
   StatementKind kind = StatementKind::Select;
   std::optional<DdlSyntax> ddl;
   std::optional<InspectionSyntax> inspection;
   std::optional<PragmaSyntax> pragma;
+  std::optional<SqliteMaintenanceSyntax> sqliteMaintenance;
   std::shared_ptr<const VacuumSyntax> vacuum;
+  std::shared_ptr<const TableLockSyntax> tableLock;
+  std::shared_ptr<const MySqlHandlerSyntax> mysqlHandler;
+  std::shared_ptr<const RowPolicySyntax> rowPolicy;
+  std::shared_ptr<const PostgresExplain> postgresExplain; // source owns the statement being planned.
+  std::shared_ptr<const PgCursorSyntax> postgresCursor;
+  std::shared_ptr<const SqlServerCursorSyntax> sqlServerCursor;
+  std::optional<CurrentOfSyntax> currentOf;
+  std::shared_ptr<const OracleMultiInsert> oracleMultiInsert;
   std::shared_ptr<const TriggerSyntax> trigger;
   std::shared_ptr<const PackageSyntax> package;
   std::shared_ptr<const CopySyntax> copy;
@@ -907,6 +1430,7 @@ struct Statement {
   std::optional<PreparedSyntax> prepared;
   std::optional<RoleControl> role;
   QualifiedName routine;
+  std::optional<SqlServerExecute> sqlServerExecute;
   std::vector<ExprId> arguments;
   ExprId mergeOn=0;
   std::vector<MergeClause> mergeClauses;
@@ -914,21 +1438,24 @@ struct Statement {
   bool targetInTables = false;
   std::vector<NamePart> columns;
   InsertSource insertSource = InsertSource::None;
+  IdentityOverride identityOverride = IdentityOverride::None;
   bool replaceExisting = false; // MySQL REPLACE applies delete/insert semantics.
   std::vector<std::vector<ExprId>> rows;
   std::vector<Assignment> assignments;
   QueryId source = 0;
   std::vector<Projection> returning;
   std::vector<ExprId> returningInto;
+  std::optional<PostgresReturning<NamePart>> postgresReturning;
   std::optional<BasicOutputInto<QualifiedName,NamePart,Projection>> outputInto;
   std::vector<QualifiedName> deleteTargets;
   std::vector<std::string> modifiers;
-  ConflictClause conflict;
+  std::vector<ConflictClause> conflicts;
   std::vector<Relation> relations;
   RelationId from = 0;
 
   SourceRange range;
   bool distinct = false;
+  std::vector<ExprId> distinctOn;
   bool fixedJoinOrder = false;
   std::vector<Projection> projections;
   std::vector<TableSource> tables;
@@ -942,6 +1469,8 @@ struct Statement {
   std::vector<OrderItem> orderBy;
   RowLimit limit;
   std::vector<RowLockSyntax> rowLocks;
+  std::optional<SqlServerOutput> sqlServerOutput;
+  std::optional<OracleHierarchy> hierarchy;
   std::vector<CommonTableExpression> ctes;
   bool recursiveWith = false;
   TableQuerySyntax tableQuery = TableQuerySyntax::None;
@@ -1007,16 +1536,38 @@ struct TableDefinition {
   bool rowSecurityDisabledKnown = false;
   std::vector<std::vector<std::string>> strictUniqueKeys;
   bool sessionTemporary=false;
+  // Procedural records may contain record-valued fields. A null entry means
+  // the field is a record whose shape is not available at compile time.
+  using NestedRecords = std::map<std::string, std::shared_ptr<const TableDefinition>, std::less<>>;
+  std::shared_ptr<const NestedRecords> nestedRecords = {};
 };
+struct ProceduralRecordField {
+  std::shared_ptr<const TableDefinition> owner, nested;
+  const ColumnDefinition *column = nullptr;
+  bool missing = false, record = false;
+};
+ProceduralRecordField findProceduralRecordField(std::shared_ptr<const TableDefinition>,
+    std::vector<std::string>::const_iterator, std::vector<std::string>::const_iterator);
 ValueType typeCategory(const std::vector<std::string> &,Dialect);
 struct ExternalSymbol {
   std::vector<std::string> name;
   std::uint32_t symbol = 0;
   ValueType type = ValueType::Unknown;
   std::shared_ptr<const SqlType> sqlType = {};
+  bool record = false;
+  std::shared_ptr<const TableDefinition> recordDefinition = {};
+  bool preserveUnresolvedSpelling = false;
 };
-enum class RoutineKind { Unknown, Scalar, Aggregate, Window, Procedure, TableFunction };
+enum class RoutineKind { Unknown, Scalar, Aggregate, Window, Procedure, TableFunction, TriggerFunction };
 enum class FunctionVolatility { Unknown, Immutable, Stable, Volatile };
+struct RoutineFormalParameter {
+  std::string name;
+  bool hasDefault = false, variadic = false;
+  bool defaultKnown = true;
+  std::string typeName = {};
+  bool outputOnly = false;
+  bool notNull = false;
+};
 struct RoutineDefinition {
   std::string database, schema, name;
   std::size_t minArguments = 0, maxArguments = 0;
@@ -1025,17 +1576,35 @@ struct RoutineDefinition {
   RoutineKind kind = RoutineKind::Unknown;
   FunctionVolatility volatility = FunctionVolatility::Unknown;
   std::shared_ptr<const SqlType> sqlType = {};
+  std::shared_ptr<const TableDefinition> tableResult = {};
+  std::shared_ptr<const std::vector<RoutineFormalParameter>> parameters = {};
+  std::string packageName;
+  std::uint32_t proceduralScope = 0;
+  std::uint32_t oracleRecordType = 0;
+  std::string proceduralLabel = {};
+  bool proceduralUnqualified = true;
 };
+bool oracleLocalRoutineMatches(const RoutineDefinition &, const std::vector<std::string> &);
 enum class LocalNamePolicy { PreferLocals, PreferColumns, ErrorOnConflict };
 enum class SemanticEnvironment { Sql, ProceduralScalar, ProceduralCondition };
 struct NameResolutionContext {
+  struct LocalTable {
+    std::shared_ptr<const TableDefinition> definition;
+    SourceRange origin;
+  };
+  using LocalTables = std::vector<LocalTable>;
   std::string database, schema;
   Dialect dialect = Dialect::PostgreSQL;
   std::vector<ExternalSymbol> locals = {}; // Bound by the enclosing procedural scope.
   LocalNamePolicy localPolicy = LocalNamePolicy::PreferLocals;
   std::vector<RoutineDefinition> routines = {};
   SemanticEnvironment environment=SemanticEnvironment::Sql;
+  std::shared_ptr<const std::vector<SqlType>> postgresPreparedParameters = {};
+  std::shared_ptr<const LocalTables> sqlServerTables = {};
+  bool sqlServerTablesComplete = false;
 };
+bool oraclePackagedRoutineMatches(const NameResolutionContext &, const RoutineDefinition &,
+                                  const std::vector<std::string> &);
 // Positive, bounded symbol enumeration; separate from DDL grammar kinds and
 // negative existence proofs. Entries do not imply a live server connection.
 enum class CatalogObjectKind { Database, Schema, Table, View, MaterializedView,
@@ -1043,13 +1612,16 @@ enum class CatalogObjectKind { Database, Schema, Table, View, MaterializedView,
 struct CatalogObjectDefinition {
   CatalogObjectKind kind=CatalogObjectKind::Table;
   std::string database,schema,name,parent,detail;
+  std::vector<std::string> indexKeys = {};
 };
 // Providers receive dialect-normalized names. Database-specific catalogue
 // matching (e.g. MySQL lower_case_table_names) belongs to the snapshot
 // provider.
 
-using CatalogNameFilter=std::function<bool(const std::string &database,const std::string &schema,
-                                           const std::string &name)>;
+using RelationNameFilter = std::function<bool(const std::string &database, const std::string &schema,
+                                              const std::string &name, ObjectKind kind)>;
+using RoutineNameFilter = std::function<bool(const std::string &database, const std::string &schema,
+                                            const std::string &packageName, const std::string &name)>;
 class CatalogSnapshot {
 public:
   // Completion enumeration is bounded and must never perform network I/O.
@@ -1057,10 +1629,17 @@ public:
   virtual std::vector<RoutineDefinition> listRoutines(const NameResolutionContext&,bool,std::size_t) const {return {};}
   // These overloads can push an in-memory completion predicate ahead of the result cap.
   virtual std::vector<TableDefinition> matchingRelations(const NameResolutionContext&,std::size_t,
-                                                         const CatalogNameFilter &) const;
+                                                         const RelationNameFilter &) const;
   virtual std::vector<RoutineDefinition> matchingRoutines(const NameResolutionContext&,bool,std::size_t,
-                                                          const CatalogNameFilter &) const;
+                                                          const RoutineNameFilter &) const;
   virtual std::vector<CatalogObjectDefinition> listObjects(const NameResolutionContext&,CatalogObjectKind,std::size_t) const {return {};}
+  // Positive index names for the resolved table, including schema ownership.
+  // A missing entry has no meaning when metadata is partial or stale.
+  virtual std::vector<std::string> listTableIndexes(const NameResolutionContext &,
+      const std::vector<std::string> &, std::size_t) const { return {}; }
+  // Empty means the ordered key is unknown. Included columns are not keys.
+  virtual std::vector<std::string> tableIndexKeys(const NameResolutionContext &,
+      const std::vector<std::string> &, std::string_view) const { return {}; }
   virtual bool current() const {return true;}
   virtual ~CatalogSnapshot() = default;
   virtual std::optional<TableDefinition>
@@ -1092,12 +1671,16 @@ class MemoryCatalog final : public CatalogSnapshot {
 public:
   std::vector<CatalogObjectDefinition> objects;
   std::vector<CatalogObjectDefinition> listObjects(const NameResolutionContext&,CatalogObjectKind,std::size_t) const override;
+  std::vector<std::string> listTableIndexes(const NameResolutionContext &,
+      const std::vector<std::string> &, std::size_t) const override;
+  std::vector<std::string> tableIndexKeys(const NameResolutionContext &,
+      const std::vector<std::string> &, std::string_view) const override;
   std::vector<TableDefinition> listRelations(const NameResolutionContext&,std::size_t) const override;
   std::vector<RoutineDefinition> listRoutines(const NameResolutionContext&,bool,std::size_t) const override;
   std::vector<TableDefinition> matchingRelations(const NameResolutionContext&,std::size_t,
-                                                 const CatalogNameFilter &) const override;
+                                                 const RelationNameFilter &) const override;
   std::vector<RoutineDefinition> matchingRoutines(const NameResolutionContext&,bool,std::size_t,
-                                                  const CatalogNameFilter &) const override;
+                                                  const RoutineNameFilter &) const override;
   std::vector<TableDefinition> tables;
   std::vector<RoutineDefinition> routines;
   std::vector<RoutineDefinition> findRoutines(const NameResolutionContext &,
@@ -1111,6 +1694,10 @@ struct ColumnBinding {
   std::size_t table = 0, column = 0;
   QueryId scope = 0;
 };
+struct RowBinding {
+  std::size_t table = 0;
+  QueryId scope = 0;
+};
 // Owning, dialect-neutral model: no references into parser/AST/source storage.
 struct ModelExpression {
   ExprKind kind = ExprKind::Null;
@@ -1121,6 +1708,11 @@ struct ModelExpression {
   bool unicodeString = false;
   bool unresolvedBooleanName = false; // SQLite TRUE/FALSE may name a column.
   std::uint32_t localSymbol = 0;
+  bool localRecordMember = false;
+  std::uint32_t oracleRecordConstructor = 0;
+  bool oracleRecordOthers = false;
+  std::uint8_t localRecordMembers = 0; // Trailing name components owned by the record, excluding its qualifier.
+  std::shared_ptr<const TableDefinition> localRecord = {}; // Bound record shape for a field or .* expression.
   std::optional<std::size_t> outputColumn; // Resolved SELECT output alias / positional reference.
   std::vector<ExprId> operands;
   ValueType type = ValueType::Unknown;
@@ -1129,6 +1721,7 @@ struct ModelExpression {
   std::shared_ptr<const BasicTypeSpec<std::vector<std::string>>> castType = {};
   std::shared_ptr<const IntervalSpec> interval = {};
   std::optional<ColumnBinding> binding;
+  std::optional<RowBinding> rowBinding;
   std::vector<ColumnBinding> coalescedBindings;
   QueryId query = 0;
   bool distinct = false;
@@ -1143,6 +1736,12 @@ struct ModelExpression {
   std::optional<JsonConstructorSpec> jsonConstructor = {};
   std::optional<WindowSource> windowSource = {};
   bool implicitCaseElse = false;
+  std::shared_ptr<const OracleListAgg> oracleListAgg = {};
+  std::shared_ptr<const MySqlGroupConcat> mysqlGroupConcat = {};
+  std::shared_ptr<const PostgresAggregateOrder> postgresAggregateOrder = {};
+  std::size_t argumentCount() const {
+    return postgresAggregateOrder ? postgresAggregateOrder->arguments : operands.size();
+  }
 };
 struct ModelProjection {
   ExprId expression = 0;
@@ -1157,6 +1756,8 @@ struct ModelTable {
   std::shared_ptr<const TableDefinition> definition;
   QueryId query = 0;   // Derived query or CTE definition, if present.
   bool pseudo = false; // excluded / inserted / deleted, not a catalog table.
+  bool mysqlDual = false; // DUAL keyword in a MySQL event schedule.
+  bool sqlServerTableVariable = false;
   QueryId workingTableOf = 0; // Owning recursive union; query points at the seed for typing.
   CteMaterialization cteMaterialization = CteMaterialization::Default;
   TableInheritance inheritance = TableInheritance::Default;
@@ -1175,6 +1776,14 @@ struct ModelTable {
   SourceRange sourceNameOrigin;
   bool inferredFunctionAlias = false;
   std::optional<std::size_t> sourceFunctionColumnAliases = {};
+  std::shared_ptr<const ModelSqlServerTableFunction> sqlServerFunction;
+  std::shared_ptr<const ModelPostgresTableFunction> postgresTableFunction;
+  bool sourceLateralKeyword = false;
+  std::optional<DmlRowVersion> rowVersion;
+  std::vector<std::string> partitionSelection;
+  SourceRange partitionSelectionRange;
+  std::vector<BasicIndexHint<std::string>> indexHints;
+  std::vector<BasicSqlServerTableHint<std::string>> sqlServerHints;
 };
 struct ScopeSymbol {
   std::string name;
@@ -1201,20 +1810,30 @@ struct ModelRelation {
 };
 struct ModelConflict {
   ConflictClause::Action action = ConflictClause::Action::None;
-  std::vector<ExprId> targets;
+  std::vector<ConflictTarget<std::vector<std::string>>> targets;
   std::string constraint;
   ExprId targetWhere = 0, where = 0;
   std::vector<Assignment> assignments;
   std::string rowAlias;
   std::vector<std::string> columnAliases;
-  std::optional<std::size_t> incomingTable; // Pseudo relation visible in UPSERT values.
+  std::optional<std::size_t> incomingTable; // Pseudo relation visible in this UPSERT branch.
+  SourceRange origin, updateRange;
 };
 struct ModelStatement {
   StatementKind kind = StatementKind::Select;
   std::optional<ModelDdl> ddl;
   std::optional<ModelInspection> inspection;
   std::optional<ModelPragma> pragma;
+  std::optional<ModelSqliteMaintenance> sqliteMaintenance;
   std::shared_ptr<const ModelVacuum> vacuum;
+  std::shared_ptr<const ModelTableLock> tableLock;
+  std::shared_ptr<const ModelMySqlHandler> mysqlHandler;
+  std::shared_ptr<const ModelRowPolicy> rowPolicy;
+  std::shared_ptr<const PostgresExplain> postgresExplain;
+  std::shared_ptr<const ModelPgCursor> postgresCursor;
+  std::shared_ptr<const ModelSqlServerCursor> sqlServerCursor;
+  std::optional<ModelCurrentOf> currentOf;
+  std::shared_ptr<const ModelOracleMultiInsert> oracleMultiInsert;
   std::shared_ptr<const ModelTrigger> trigger;
   std::shared_ptr<const ModelPackage> package;
   std::shared_ptr<const ModelCopy> copy;
@@ -1222,6 +1841,7 @@ struct ModelStatement {
   std::optional<ModelPrepared> prepared;
   std::optional<RoleControl> role;
   std::vector<std::string> routine;
+  std::optional<SqlServerExecute> sqlServerExecute;
   std::vector<ExprId> arguments;
   ExprId mergeOn=0;
   std::vector<ModelMergeClause> mergeClauses;
@@ -1232,21 +1852,24 @@ struct ModelStatement {
   std::optional<std::size_t> targetTable;
   std::vector<std::string> columns, modifiers;
   InsertSource insertSource = InsertSource::None;
+  IdentityOverride identityOverride = IdentityOverride::None;
   bool replaceExisting = false;
   std::vector<std::vector<ExprId>> rows;
   std::vector<Assignment> assignments;
   QueryId source = 0;
   std::vector<ModelProjection> returning;
   std::vector<ExprId> returningInto;
+  std::optional<PostgresReturning<std::string>> postgresReturning;
   std::optional<BasicOutputInto<std::vector<std::string>,std::string,ModelProjection>> outputInto;
   std::vector<std::vector<std::string>> deleteTargets;
-  ModelConflict conflict;
+  std::vector<ModelConflict> conflicts;
   std::vector<ModelRelation> relations;
   RelationId from = 0, sourceFrom = 0;
 
   QueryId id = 0;
   NameResolutionContext context;
   bool distinct = false;
+  std::vector<ExprId> distinctOn;
   bool fixedJoinOrder = false;
   std::vector<ModelExpression> expressions; // ID 0 reserved.
   std::vector<ModelProjection> projections;
@@ -1263,6 +1886,8 @@ struct ModelStatement {
   LimitSyntax limitSyntax = LimitSyntax::None;
   bool limitWithTies = false;
   std::vector<ModelRowLock> rowLocks;
+  std::optional<SqlServerOutput> sqlServerOutput;
+  std::optional<OracleHierarchy> hierarchy;
   std::optional<SelectIntoAssignment> selectInto; // Bound routine symbols, never table creation.
   QueryScope scope;
   bool catalogChecked = false;
@@ -1272,6 +1897,8 @@ struct ModelStatement {
     QueryId query = 0;
     std::shared_ptr<const TableDefinition> definition;
     CteMaterialization materialization = CteMaterialization::Default;
+    std::optional<BasicCteSearch<std::string>> search;
+    std::optional<BasicCteCycle<std::string>> cycle;
   };
   std::vector<CTE> ctes;
   bool recursiveWith = false;
@@ -1325,6 +1952,7 @@ struct Compilation {
   ModelProgram model;
   std::vector<Diagnostic> diagnostics;
   std::optional<std::size_t> selectArity;
+  std::shared_ptr<const TableDefinition> queryOutput;
   bool syntaxValid = false;
   bool ok() const { return syntaxValid && diagnostics.empty(); }
   void report(DiagnosticCode code, SourceRange range, std::string message);
@@ -1337,7 +1965,10 @@ std::unique_ptr<Compilation> compile(Dialect dialect, std::string sql,
 struct GenerationOptions {
   std::size_t maxBytes = 2 * 1024 * 1024, maxNesting = 128, maxVisits = 250000;
   std::function<bool()> shouldStop;
-  struct LocalName { std::string scope, name; };
+  struct LocalName {
+    std::string scope, name;
+    std::size_t positional = 0; // PostgreSQL parameter declared without a name.
+  };
   std::vector<LocalName> localNames;
   bool compactExpressions = false;
 };

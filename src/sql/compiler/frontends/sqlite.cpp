@@ -1,8 +1,70 @@
 #include "frontends.hpp"
 #include <unordered_set>
 namespace navidog::sql::compiler {
+bool Parser::sqliteJoinOperator(JoinKind &kind, bool &natural, bool &comma) {
+  if (eat(",")) {
+    kind = JoinKind::Cross;
+    comma = true;
+    return true;
+  }
+  if (eat("JOIN")) {
+    kind = JoinKind::Inner;
+    return true;
+  }
+  bool left = false, right = false, inner = false, outer = false, cross = false;
+  unsigned attributes = 0;
+  while (at("LEFT") || at("RIGHT") || at("FULL") || at("OUTER") || at("INNER") || at("CROSS") || at("NATURAL")) {
+    if (++attributes > 3) fail("SQLite JOIN accepts at most three join attributes");
+    if (eat("LEFT")) left = true;
+    else if (eat("RIGHT")) right = true;
+    else if (eat("FULL")) left = right = true;
+    else if (eat("OUTER")) outer = true;
+    else if (eat("INNER")) inner = true;
+    else if (eat("CROSS")) cross = true;
+    else { expect("NATURAL"); natural = true; }
+  }
+  if (!attributes) return false;
+  if (((left || right || outer) && (inner || cross)) || (outer && !left && !right))
+    fail("contradictory SQLite join attributes");
+  expect("JOIN");
+  kind = left && right ? JoinKind::Full : left ? JoinKind::Left : right ? JoinKind::Right :
+         cross ? JoinKind::Cross : JoinKind::Inner;
+  return true;
+}
 Statement Parser::pragmaStatement() {
   fail("PRAGMA requires the SQLite frontend", DiagnosticCode::UnsupportedSyntax);
+}
+Statement Parser::sqliteMaintenanceStatement() {
+  Statement result;
+  result.kind = StatementKind::SqliteMaintenance;
+  auto &operation = result.sqliteMaintenance.emplace();
+  if (eat("ANALYZE")) operation.action = SqliteMaintenanceAction::Analyze;
+  else if (eat("REINDEX")) operation.action = SqliteMaintenanceAction::Reindex;
+  else expect("VACUUM");
+  const bool vacuum = operation.action == SqliteMaintenanceAction::Vacuum;
+  const auto targetName = [&]() {
+    if (current().kind != TokenKind::String) return namePart();
+    const auto token = take();
+    context_.identifierRanges.push_back(token.range);
+    return NamePart{context_.ast.intern(token.value), true, token.range};
+  };
+  if ((!vacuum || !at("INTO")) && (nameToken() || current().kind == TokenKind::String)) {
+    operation.targetRange.begin = current().range.begin;
+    operation.target.push_back(targetName());
+    if (eat(".")) {
+      if (vacuum) fail("SQLite VACUUM accepts a schema name without a table qualifier");
+      operation.target.push_back(targetName());
+    }
+    operation.targetRange.end = previous().range.end;
+    if (at(".")) fail("SQLite maintenance object names permit at most a schema qualifier");
+  }
+  if (vacuum && eat("INTO")) {
+    operation.filename = expression();
+    requireScalar(operation.filename);
+  }
+  if (current().kind != TokenKind::End && !at(";"))
+    fail("unexpected token after SQLite maintenance arguments");
+  return result;
 }
 Statement Parser::triggerStatement() {
   fail("trigger grammar is unavailable for this dialect", DiagnosticCode::UnsupportedSyntax);
@@ -42,7 +104,7 @@ Statement SQLiteParser::triggerStatement() {
       } while (eat(","));
     }
     expect("ON");
-    trigger->target = qualifiedName();
+    trigger->target = referencedName(NameCompletionKind::Relation);
     if (trigger->target.size() > 2) fail("SQLite trigger target permits only a database qualifier");
     trigger->targetOrigin = {trigger->target.front().range.begin, trigger->target.back().range.end};
     if (eat("FOR")) {
@@ -64,6 +126,11 @@ Statement SQLiteParser::triggerStatement() {
       auto step = statement();
       if (step.target && step.target->name.size() != 1)
         fail("SQLite trigger DML targets must be unqualified", DiagnosticCode::InvalidQueryShape);
+      if (step.target && !step.target->indexHints.empty()) {
+        context_.report(DiagnosticCode::InvalidQueryShape, step.target->indexHints.front().origin,
+                        "SQLite trigger UPDATE and DELETE targets cannot use index clauses");
+        throw ParseFailure{};
+      }
       if (!step.returning.empty() || step.insertSource == InsertSource::DefaultValues ||
           ((step.kind == StatementKind::Update || step.kind == StatementKind::Delete) &&
            (!step.orderBy.empty() || step.limit.count || step.limit.offset)))

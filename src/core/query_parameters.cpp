@@ -202,6 +202,11 @@ void inferParameters(DatabaseKind kind, std::string input, const QHash<int,int>&
         for (const auto& expression : query.expressions) {
             const auto& args = expression.operands;
             if (args.empty()) continue;
+            if (expression.mysqlGroupConcat) {
+                const auto count = expression.mysqlGroupConcat->limitOperandCount();
+                for (auto i = args.size() - count; i < args.size(); ++i)
+                    hint(args[i], ParameterType::Integer, "GROUP_CONCAT LIMIT");
+            }
             if ((expression.kind == ExprKind::Cast || expression.kind == ExprKind::Convert) && expression.castType) {
                 const auto type = expressionType(ExprId(&expression - query.expressions.data()));
                 hint(args.front(), type, "显式类型转换", true);
@@ -226,7 +231,7 @@ void inferParameters(DatabaseKind kind, std::string input, const QHash<int,int>&
                     hint(assignment.value, expressionType(assignment.targets.front()), "赋值目标字段");
         };
         assignments(query.assignments);
-        assignments(query.conflict.assignments);
+        for (const auto& arm : query.conflicts) assignments(arm.assignments);
         for (const auto& clause : query.mergeClauses) assignments(clause.assignments);
 
         const auto* target = query.target && query.target->definition ? query.target->definition.get() : nullptr;
@@ -301,6 +306,20 @@ QueryParameterPlan inspectQueryParameters(DatabaseKind kind, const QString& text
         }
         // PREPARE declares its own parameters. Routine definitions own their bodies.
         if (first == "PREPARE" || (span.compound && first != "DECLARE" && first != "BEGIN")) continue;
+        if (kind == DatabaseKind::PostgreSQL && first == "EXPLAIN" &&
+            original.size() <= 1024 * 1024 && std::chrono::steady_clock::now() < deadline) {
+            LanguageOptions options;
+            options.limits.statements = 1;
+            options.limits.nodes = 12000;
+            options.limits.tokens = 30000;
+            options.shouldStop = [deadline] { return std::chrono::steady_clock::now() >= deadline; };
+            const auto parsed = compile(parser, std::string(original), options);
+            if (parsed->syntaxValid && parsed->statements.size() == 1) {
+                const auto& explain = parsed->statements.front().postgresExplain;
+                if (explain && explain->enabled(PgExplainOptionKind::GenericPlan))
+                    continue; // PostgreSQL's generic plan owns the written positional placeholders.
+            }
+        }
 
         QHash<QString,int> namedSlots;
         QHash<int,int> numberedSlots;

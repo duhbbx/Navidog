@@ -1,0 +1,114 @@
+catalog hierarchy <<DDL
+CREATE TABLE nodes (id NUMBER, parent_id NUMBER, label VARCHAR2(20));
+DDL
+
+case rooted-tree valid catalog=hierarchy <<SQL
+SELECT LEVEL, id, CONNECT_BY_ROOT label AS root_label, CONNECT_BY_ISLEAF leaf,
+  SYS_CONNECT_BY_PATH(label, '/') path
+FROM nodes WHERE id > 0 START WITH parent_id IS NULL
+CONNECT BY NOCYCLE PRIOR id = parent_id ORDER SIBLINGS BY id;
+SQL
+
+case reverse-clause-order-and-row-limit valid catalog=hierarchy <<SQL
+SELECT n.id FROM nodes n CONNECT BY NOCYCLE PRIOR n.id = n.parent_id
+START WITH n.id = 1 ORDER SIBLINGS BY n.id FETCH FIRST 2 ROWS ONLY;
+SQL
+
+case no-prior-required valid <<SQL
+SELECT LEVEL FROM DUAL CONNECT BY LEVEL <= 3;
+SQL
+
+case include-cycle-flag valid catalog=hierarchy <<SQL
+SELECT CONNECT_BY_ISCYCLE FROM nodes CONNECT BY NOCYCLE PRIOR id = parent_id;
+SQL
+
+case level-in-root-condition valid catalog=hierarchy <<SQL
+SELECT id FROM nodes START WITH LEVEL = 1 CONNECT BY PRIOR id = parent_id;
+SQL
+
+case quoted-level-is-a-column valid <<SQL
+SELECT q."LEVEL" FROM (SELECT 9 AS "LEVEL" FROM DUAL) q;
+SQL
+
+case qualified-leaf-is-a-column valid <<SQL
+SELECT q.CONNECT_BY_ISLEAF FROM (SELECT 9 AS "CONNECT_BY_ISLEAF" FROM DUAL) q;
+SQL
+
+case regular-order-uses-path valid catalog=hierarchy <<SQL
+SELECT id FROM nodes CONNECT BY PRIOR id = parent_id
+ORDER BY SYS_CONNECT_BY_PATH(label, '/');
+SQL
+
+case group-with-ordinary-order valid catalog=hierarchy <<SQL
+SELECT id FROM nodes CONNECT BY PRIOR id = parent_id GROUP BY id ORDER BY id;
+SQL
+
+case prior-in-where valid catalog=hierarchy <<SQL
+SELECT id FROM nodes WHERE PRIOR id = parent_id CONNECT BY PRIOR id = parent_id;
+SQL
+
+case duplicate-start syntax-error ExpectedToken <<SQL
+SELECT id FROM nodes START WITH id = 1 CONNECT BY PRIOR id = parent_id START WITH id = 2;
+SQL
+
+case repeated-connect-outside-documented-grammar unsupported <<SQL
+SELECT id FROM nodes CONNECT BY PRIOR id = parent_id CONNECT BY PRIOR id = parent_id;
+SQL
+
+case where-after-connect syntax-error ExpectedToken <<SQL
+SELECT id FROM nodes CONNECT BY PRIOR id = parent_id WHERE id > 1;
+SQL
+
+case missing-connect semantic-error InvalidQueryShape <<SQL
+SELECT id FROM nodes START WITH id = 1;
+SQL
+
+case level-outside-hierarchy semantic-error InvalidQueryShape <<SQL
+SELECT LEVEL FROM DUAL;
+SQL
+
+case hierarchy-cannot-leak-into-subquery semantic-error InvalidQueryShape <<SQL
+SELECT (SELECT LEVEL FROM DUAL) FROM DUAL CONNECT BY LEVEL <= 3;
+SQL
+
+case cycle-requires-nocycle semantic-error InvalidQueryShape <<SQL
+SELECT CONNECT_BY_ISCYCLE FROM nodes CONNECT BY PRIOR id = parent_id;
+SQL
+
+case root-operator-in-connect semantic-error InvalidQueryShape <<SQL
+SELECT id FROM nodes CONNECT BY CONNECT_BY_ROOT id = parent_id;
+SQL
+
+case prior-in-start semantic-error InvalidQueryShape <<SQL
+SELECT id FROM nodes START WITH PRIOR id = 1 CONNECT BY PRIOR id = parent_id;
+SQL
+
+case leaf-in-join semantic-error InvalidQueryShape <<SQL
+SELECT n.id FROM nodes n JOIN nodes p ON n.parent_id = p.id AND CONNECT_BY_ISLEAF = 1
+CONNECT BY PRIOR n.id = n.parent_id;
+SQL
+
+case siblings-without-hierarchy semantic-error InvalidQueryShape <<SQL
+SELECT id FROM nodes ORDER SIBLINGS BY id;
+SQL
+
+case grouping-with-sibling-order semantic-error InvalidQueryShape <<SQL
+SELECT id FROM nodes CONNECT BY PRIOR id = parent_id GROUP BY id ORDER SIBLINGS BY id;
+SQL
+
+case path-in-start-condition semantic-error InvalidQueryShape <<SQL
+SELECT id FROM nodes START WITH SYS_CONNECT_BY_PATH(label, '/') = '/root'
+CONNECT BY PRIOR id = parent_id;
+SQL
+
+case unknown-start-column semantic-error UnknownColumn catalog=hierarchy <<SQL
+SELECT id FROM nodes START WITH parent_key IS NULL CONNECT BY PRIOR id = parent_id;
+SQL
+
+case unknown-connect-column semantic-error UnknownColumn catalog=hierarchy <<SQL
+SELECT id FROM nodes CONNECT BY PRIOR id = parent_key;
+SQL
+
+case connect-predicate-required semantic-error InvalidQueryShape <<SQL
+SELECT id FROM nodes CONNECT BY LEVEL;
+SQL

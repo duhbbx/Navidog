@@ -1,0 +1,87 @@
+catalog jobs <<DDL
+CREATE TABLE distinct_jobs (id integer, priority integer, active boolean);
+DDL
+
+case most-recent-per-job valid catalog=jobs <<SQL
+SELECT DISTINCT ON (j.id) j.id, j.priority
+FROM distinct_jobs j ORDER BY j.id, j.priority DESC;
+SQL
+
+case no-order-is-valid valid catalog=jobs <<SQL
+SELECT DISTINCT ON (id) priority FROM distinct_jobs;
+SQL
+
+case key-not-projected valid catalog=jobs <<SQL
+SELECT DISTINCT ON (id) priority FROM distinct_jobs ORDER BY id, priority DESC;
+SQL
+
+case same-prefix-set-in-different-order valid catalog=jobs <<SQL
+SELECT DISTINCT ON (id, priority) id, priority FROM distinct_jobs ORDER BY priority, id, active;
+SQL
+
+case short-order-prefix valid catalog=jobs <<SQL
+SELECT DISTINCT ON (id, priority) id, priority FROM distinct_jobs ORDER BY id;
+SQL
+
+case repeated-keys-valid valid catalog=jobs <<SQL
+SELECT DISTINCT ON (id, id) priority FROM distinct_jobs ORDER BY id, priority;
+SQL
+
+case output-alias-takes-priority valid catalog=jobs <<SQL
+SELECT DISTINCT ON (id) priority AS id FROM distinct_jobs ORDER BY id;
+SQL
+
+case output-position-valid valid catalog=jobs <<SQL
+SELECT DISTINCT ON (2) id, priority FROM distinct_jobs ORDER BY priority, id;
+SQL
+
+case qualified-same-column valid catalog=jobs <<SQL
+SELECT DISTINCT ON (id) id FROM distinct_jobs j ORDER BY j.id;
+SQL
+
+case key-expression-matches-order-expression valid catalog=jobs <<SQL
+SELECT DISTINCT ON (priority * 2) priority FROM distinct_jobs ORDER BY priority * 2, id;
+SQL
+
+case cte-query-keys valid catalog=jobs <<SQL
+WITH best AS (
+  SELECT DISTINCT ON (id) id, priority FROM distinct_jobs ORDER BY id, priority DESC
+)
+SELECT best.priority FROM best;
+SQL
+
+case set-operand-owns-key-list valid catalog=jobs <<SQL
+SELECT DISTINCT ON (id) priority FROM distinct_jobs UNION ALL SELECT priority FROM distinct_jobs;
+SQL
+
+case different-order-prefix semantic-error InvalidQueryShape catalog=jobs <<SQL
+SELECT DISTINCT ON (id, priority) id, priority FROM distinct_jobs ORDER BY id, active, priority;
+SQL
+
+case different-output-position semantic-error InvalidQueryShape catalog=jobs <<SQL
+SELECT DISTINCT ON (1) id, priority FROM distinct_jobs ORDER BY priority;
+SQL
+
+case out-of-range-output-position semantic-error InvalidQueryShape catalog=jobs <<SQL
+SELECT DISTINCT ON (6) id, priority FROM distinct_jobs;
+SQL
+
+case null-constant-invalid semantic-error InvalidQueryShape catalog=jobs <<SQL
+SELECT DISTINCT ON (NULL) id FROM distinct_jobs;
+SQL
+
+case unknown-key-column semantic-error UnknownColumn catalog=jobs <<SQL
+SELECT DISTINCT ON (missing_id) id FROM distinct_jobs;
+SQL
+
+case cannot-lock-distinct-result semantic-error InvalidQueryShape catalog=jobs <<SQL
+SELECT DISTINCT ON (id) id FROM distinct_jobs FOR SHARE;
+SQL
+
+case empty-keys syntax-error ExpectedToken <<SQL
+SELECT DISTINCT ON () id FROM distinct_jobs;
+SQL
+
+case dangling-key-comma syntax-error ExpectedToken <<SQL
+SELECT DISTINCT ON (id,) id FROM distinct_jobs;
+SQL

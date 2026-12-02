@@ -1,0 +1,21 @@
+case collate-database-default-and-window valid <<SQL
+SELECT LOWER(u.name) COLLATE database_default AS label,
+       ROW_NUMBER() OVER (ORDER BY u.name COLLATE Latin1_General_BIN2) AS rn
+FROM dbo.users AS u WHERE u.name COLLATE Latin1_General_BIN2 = N'A';
+SQL
+
+case collate-column-default valid <<SQL
+CREATE TABLE dbo.names (n nvarchar(50) COLLATE database_default DEFAULT N'none');
+SQL
+
+case collate-type-diagnostic semantic-error InvalidQueryShape <<SQL
+SELECT CAST(1 AS INT) COLLATE database_default;
+SQL
+
+case collate-cannot-use-local-variable syntax-error ExpectedToken <<SQL
+SELECT N'hello' COLLATE @collation;
+SQL
+
+case collate-cannot-repeat-without-parentheses syntax-error ExpectedToken <<SQL
+SELECT N'hello' COLLATE database_default COLLATE Latin1_General_BIN2;
+SQL

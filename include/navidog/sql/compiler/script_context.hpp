@@ -3,6 +3,7 @@
 #include <memory>
 
 namespace navidog::sql::compiler {
+struct RoutineCompilation;
 // One analysis operation owns one context. It overlays declarations made by a
 // hypothetical script on an immutable catalog; it never changes that catalog,
 // persists state, opens a connection, or assumes the script has been executed.
@@ -14,11 +15,24 @@ public:
   ScriptContext &operator=(const ScriptContext &) = delete;
 
   std::optional<Diagnostic> observe(const ModelProgram &, QueryId);
+  std::optional<Diagnostic> observe(const RoutineCompilation &);
   std::optional<Diagnostic> declareRoutine(const std::vector<std::string> &,
                                            RoutineDefinition, SourceRange = {},
                                            bool ifNotExists = false);
   // Unmodeled namespace or transaction changes remove assumptions.
   void invalidate();
+  std::vector<std::string> preparedNames(std::size_t limit) const;
+  std::vector<std::string> cursorNames(std::size_t limit) const;
+  struct MySqlHandlerBinding {
+    std::string alias;
+    std::vector<std::string> table;
+    bool open = false;
+  };
+  std::optional<MySqlHandlerBinding> mysqlHandler(std::string_view alias) const;
+  std::vector<MySqlHandlerBinding> mysqlHandlers(std::size_t limit) const;
+  std::vector<std::string> sqlServerCursorNames(bool globalOnly, std::size_t limit) const;
+  void sqlServerBatchBoundary();
+  NameResolutionContext namesAtStatement(NameResolutionContext) const;
   bool current() const override;
   bool relationNameEquals(std::string_view, std::string_view) const override;
   bool columnNameEquals(std::string_view, std::string_view) const override;
@@ -34,14 +48,18 @@ public:
                              const std::vector<std::string> &,
                              bool) const override;
   std::vector<CatalogObjectDefinition> listObjects(const NameResolutionContext&,CatalogObjectKind,std::size_t) const override;
+  std::vector<std::string> listTableIndexes(const NameResolutionContext &,
+      const std::vector<std::string> &, std::size_t) const override;
+  std::vector<std::string> tableIndexKeys(const NameResolutionContext &,
+      const std::vector<std::string> &, std::string_view) const override;
   std::vector<TableDefinition> listRelations(const NameResolutionContext &,
                                              std::size_t) const override;
   std::vector<RoutineDefinition> listRoutines(const NameResolutionContext &,
                                               bool, std::size_t) const override;
   std::vector<TableDefinition> matchingRelations(const NameResolutionContext &,std::size_t,
-                                                 const CatalogNameFilter &) const override;
+                                                 const RelationNameFilter &) const override;
   std::vector<RoutineDefinition> matchingRoutines(const NameResolutionContext &,bool,std::size_t,
-                                                  const CatalogNameFilter &) const override;
+                                                  const RoutineNameFilter &) const override;
 
 private:
   struct Impl;

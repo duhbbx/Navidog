@@ -1,0 +1,97 @@
+catalog inventory_fixture <<DDL
+CREATE TABLE inventory (id NUMBER PRIMARY KEY, amount NUMBER);
+DDL
+
+case record-declaration-and-defaults routine-valid catalog=inventory_fixture <<SQL
+DECLARE
+  seed NUMBER := 3;
+  TYPE inventory_row IS RECORD (
+    item_id inventory.id%TYPE NOT NULL := seed,
+    available NUMBER DEFAULT seed * 2
+  );
+  row_data inventory_row;
+BEGIN
+  row_data.available := row_data.available + row_data.item_id;
+END;
+/
+SQL
+
+case record-scoped-type-and-field-reference routine-valid catalog=inventory_fixture <<SQL
+<<outer_block>>
+DECLARE
+  TYPE inventory_row IS RECORD (available inventory.amount%TYPE);
+  row_data outer_block.inventory_row;
+  stock row_data.available%TYPE := 2;
+  other_row row_data%TYPE;
+BEGIN
+  other_row.available := stock;
+END;
+/
+SQL
+
+case record-used-as-strong-cursor-return-type routine-valid catalog=inventory_fixture <<SQL
+DECLARE
+  TYPE inventory_row IS RECORD (item NUMBER, available NUMBER);
+  TYPE inventory_cursor IS REF CURSOR RETURN inventory_row;
+  rows_handle inventory_cursor;
+  row_data rows_handle%ROWTYPE;
+BEGIN
+  OPEN rows_handle FOR SELECT id, amount FROM inventory;
+  FETCH rows_handle INTO row_data;
+  row_data.available := row_data.available + 1;
+  CLOSE rows_handle;
+END;
+/
+SQL
+
+case nested-record-declaration routine-valid <<SQL
+DECLARE
+  TYPE part_details IS RECORD (amount NUMBER DEFAULT 5);
+  TYPE product_details IS RECORD (part part_details);
+  product product_details;
+BEGIN NULL; END;
+/
+SQL
+
+case record-member-not-found routine-error UnknownColumn <<SQL
+DECLARE TYPE item_t IS RECORD (amount NUMBER); item item_t;
+BEGIN item.missing := 3; END;
+/
+SQL
+
+case record-type-duplicate-field routine-error DuplicateAlias <<SQL
+DECLARE TYPE item_t IS RECORD (amount NUMBER, amount NUMBER);
+BEGIN NULL; END;
+/
+SQL
+
+case record-missing-nonnull-default routine-error InvalidQueryShape <<SQL
+DECLARE TYPE item_t IS RECORD (amount NUMBER NOT NULL); item item_t;
+BEGIN NULL; END;
+/
+SQL
+
+case record-literal-null-default routine-error InvalidQueryShape <<SQL
+DECLARE TYPE item_t IS RECORD (amount NUMBER NOT NULL DEFAULT NULL); item item_t;
+BEGIN NULL; END;
+/
+SQL
+
+case record-column-anchor-not-found routine-error UnknownColumn catalog=inventory_fixture <<SQL
+DECLARE TYPE item_t IS RECORD (amount inventory.missing%TYPE); item item_t;
+BEGIN NULL; END;
+/
+SQL
+
+case record-table-anchor-not-found routine-error UnknownTable catalog=inventory_fixture <<SQL
+DECLARE TYPE item_t IS RECORD (amount missing_table.amount%TYPE); item item_t;
+BEGIN NULL; END;
+/
+SQL
+
+case local-record-anchor-not-found routine-error UnknownColumn <<SQL
+DECLARE TYPE item_t IS RECORD (amount NUMBER);
+item item_t; missing item.missing_field%TYPE;
+BEGIN NULL; END;
+/
+SQL

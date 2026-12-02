@@ -1,0 +1,9 @@
+case sqlserver-positioned-cursor valid <<SQL
+UPDATE dbo.inventory SET quantity = 9 WHERE CURRENT OF current_item;
+DELETE FROM dbo.inventory WHERE CURRENT OF GLOBAL global_cursor;
+DELETE FROM dbo.inventory OUTPUT deleted.id WHERE CURRENT OF @cursor_handle;
+SQL
+
+case sqlserver-positioned-global-variable-invalid syntax-error ExpectedToken <<SQL
+UPDATE dbo.inventory SET quantity = 9 WHERE CURRENT OF GLOBAL @cursor_handle;
+SQL

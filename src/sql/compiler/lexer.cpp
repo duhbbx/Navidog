@@ -147,15 +147,7 @@ public:
       if (oracle && (s[i] == 'q' || s[i] == 'Q') && i + 2 < s.size() &&
           s[i + 1] == '\'') {
         char open = s[i + 2];
-        char close = open;
-        if (open == '[')
-          close = ']';
-        else if (open == '(')
-          close = ')';
-        else if (open == '{')
-          close = '}';
-        else if (open == '<')
-          close = '>';
+        const char close = oracleAlternativeQuoteCloser(open);
         if (space(open) || open == '\'') {
           i += 3;
           error(start, "invalid alternative quote delimiter");
@@ -225,6 +217,14 @@ public:
           emit(TokenKind::Variable, start);
         continue;
       }
+      if (mssql && s.compare(i, 2, "@@") == 0) {
+        i += 2;
+        const auto name = i;
+        while (i < s.size() && word(s[i])) ++i;
+        if (i == name) error(start, "expected SQL Server system variable name");
+        else emit(TokenKind::Variable, start);
+        continue;
+      }
       if ((s[i] == ':' && (oracle || sqlite) && i + 1 < s.size() &&
            s[i + 1] != ':' && s[i + 1] != '=') ||
           (s[i] == '@' && (mssql || sqlite)) || (s[i] == '$' && sqlite)) {
@@ -243,6 +243,36 @@ public:
           while (i < s.size() && digit(s[i]))
             ++i;
         emit(TokenKind::Parameter, start);
+        continue;
+      }
+      // Preserve MySQL binary literal spelling as one token. Its grammar
+      // position determines whether the bytes are a string or numeric value.
+      if (mysql && i + 1 < s.size()) {
+        const auto prefix = s[i];
+        const auto next = s[i + 1];
+        if (prefix == '0' && (next == 'x' || next == 'b')) {
+          i += 2;
+          while (i < s.size() && word(s[i])) ++i;
+          emit(TokenKind::BinaryLiteral, start);
+          continue;
+        }
+        if ((prefix == 'x' || prefix == 'X' || prefix == 'b' || prefix == 'B') &&
+            next == '\'') {
+          i = s.find('\'', i + 2);
+          if (i == std::string::npos) {
+            i = s.size();
+            error(start, "unterminated MySQL binary literal");
+          } else {
+            ++i;
+            emit(TokenKind::BinaryLiteral, start);
+          }
+          continue;
+        }
+      }
+      if (mssql && (s.compare(i, 2, "0x") == 0 || s.compare(i, 2, "0X") == 0)) {
+        i += 2;
+        while (i < s.size() && word(s[i])) ++i;
+        emit(TokenKind::BinaryLiteral, start);
         continue;
       }
       if (digit(s[i]) || (s[i] == '.' && i + 1 < s.size() && digit(s[i + 1]))) {
@@ -298,6 +328,11 @@ public:
         emit(TokenKind::Symbol, start);
         continue;
       }
+      if ((pg || oracle) && s.compare(i, 2, "=>") == 0) {
+        i += 2;
+        emit(TokenKind::Symbol, start);
+        continue;
+      }
       bool combined = false;
       if ((pg || oracle) && s.compare(i, 2, "..") == 0) {
         i += 2;
@@ -340,8 +375,8 @@ private:
   const std::string &s;
   bool mysql, pg, oracle, mssql, sqlite, opaqueComments, recoverSymbols;
   enum class RolePrefix {
-    Start, Set, SetDefault, Accounts, Create, CreateOr, CreateAlgorithm,
-    CreateAlgorithmValue, Definer, Other
+    Start, Set, SetDefault, Accounts, Create, CreateOr, Definition, DefinitionAlgorithm,
+    DefinitionAlgorithmValue, Definer, Other
   };
   RolePrefix rolePrefix = RolePrefix::Start;
   std::size_t i = 0, trailingSignsEnd = 0;
@@ -457,14 +492,18 @@ private:
           rolePrefix = RolePrefix::CreateOr;
         else if (rolePrefix == RolePrefix::CreateOr && keyword == "REPLACE")
           rolePrefix = RolePrefix::Create;
-        else if (rolePrefix == RolePrefix::Create && keyword == "ALGORITHM")
-          rolePrefix = RolePrefix::CreateAlgorithm;
-        else if (rolePrefix == RolePrefix::CreateAlgorithm && kind == TokenKind::Symbol && value == "=")
-          rolePrefix = RolePrefix::CreateAlgorithmValue;
-        else if (rolePrefix == RolePrefix::CreateAlgorithmValue &&
+        else if (rolePrefix == RolePrefix::Start && keyword == "ALTER")
+          rolePrefix = RolePrefix::Definition;
+        else if ((rolePrefix == RolePrefix::Create || rolePrefix == RolePrefix::Definition) &&
+                 keyword == "ALGORITHM")
+          rolePrefix = RolePrefix::DefinitionAlgorithm;
+        else if (rolePrefix == RolePrefix::DefinitionAlgorithm && kind == TokenKind::Symbol && value == "=")
+          rolePrefix = RolePrefix::DefinitionAlgorithmValue;
+        else if (rolePrefix == RolePrefix::DefinitionAlgorithmValue &&
                  (keyword == "MERGE" || keyword == "UNDEFINED" || keyword == "TEMPTABLE"))
-          rolePrefix = RolePrefix::Create;
-        else if(rolePrefix == RolePrefix::Create && keyword=="DEFINER")
+          rolePrefix = RolePrefix::Definition;
+        else if ((rolePrefix == RolePrefix::Create || rolePrefix == RolePrefix::Definition) &&
+                 keyword == "DEFINER")
           rolePrefix=RolePrefix::Definer;
         else if (rolePrefix == RolePrefix::Start && keyword == "SET")
           rolePrefix = RolePrefix::Set;

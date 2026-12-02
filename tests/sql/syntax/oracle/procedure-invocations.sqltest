@@ -1,0 +1,84 @@
+case direct-without-parentheses valid <<SQL
+CREATE PROCEDURE relay AS
+BEGIN
+  notify_owner;
+END;
+SQL
+
+case direct-with-empty-parentheses valid <<SQL
+CREATE PROCEDURE relay AS
+BEGIN
+  notify_owner();
+END;
+SQL
+
+case direct-named-arguments-and-qualified-name valid <<SQL
+CREATE PROCEDURE relay(counter IN OUT NUMBER) AS
+  amount NUMBER := 2;
+BEGIN
+  reporting.refresh_api.apply_delta(delta => amount, total => counter);
+  counter := counter + amount;
+END;
+SQL
+
+case direct-calls-in-branches valid <<SQL
+CREATE PROCEDURE relay(flag IN NUMBER) AS
+BEGIN
+  IF flag > 0 THEN
+    "Ops Team"."Notify Owner";
+  ELSE
+    sys.dbms_output.put_line('idle');
+  END IF;
+END;
+SQL
+
+case invalid-direct-positional-after-named routine-error ExpectedToken <<SQL
+CREATE PROCEDURE relay AS
+BEGIN
+  notify_owner(owner_name => 'ops', 15);
+END;
+SQL
+
+case invalid-direct-missing-close routine-error ExpectedToken <<SQL
+CREATE PROCEDURE relay AS
+BEGIN
+  notify_owner('ops';
+END;
+SQL
+
+case invalid-not-invocation routine-error <<SQL
+CREATE PROCEDURE relay AS
+BEGIN
+  notify_owner + 1;
+END;
+SQL
+
+case anonymous-local-declarations routine-valid <<SQL
+DECLARE
+  amount NUMBER := 2;
+BEGIN
+  notify_owner(amount);
+END;
+/
+SQL
+
+case anonymous-label-and-nested-scope routine-valid <<SQL
+<<outer_scope>>
+DECLARE
+  amount NUMBER := 1;
+BEGIN
+  DECLARE amount NUMBER := 3;
+  BEGIN
+    notify_owner(amount);
+    outer_scope.amount := amount;
+  END;
+END outer_scope;
+SQL
+
+case anonymous-no-terminator routine-error ExpectedToken <<SQL
+BEGIN NULL; END
+SQL
+
+case anonymous-empty-statement-list routine-error ExpectedToken <<SQL
+BEGIN END;
+SQL

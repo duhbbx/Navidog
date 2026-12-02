@@ -10,6 +10,8 @@
 #include <QElapsedTimer>
 #include <QDir>
 #include "navidog/database.hpp"
+#include "navidog/metadata_cache.hpp"
+#include "navidog/sql.hpp"
 #include "navidog/query_service.hpp"
 #include "navidog/query_plan.hpp"
 #include "navidog/source_design.hpp"
@@ -17,6 +19,9 @@
 #include "navidog/data_edit.hpp"
 #include "navidog/namespace_design.hpp"
 #include "navidog/sql/compiler/compiler.hpp"
+#include "navidog/sql/compiler/completion.hpp"
+#include "navidog/sql/compiler/conversion.hpp"
+#include "navidog/sql/compiler/formatter.hpp"
 #include "navidog/sql/optimizer/optimizer.hpp"
 // Starts only a disposable, labelled Oracle container on a random loopback port.
 // All passwords are generated in memory and passed over process stdin, never saved.
@@ -46,6 +51,330 @@ private slots:
         }
         if(!ready)qWarning().noquote()<<redactedLog();QVERIFY2(ready,"Owned Oracle container did not become ready");
         QVERIFY2(sqlPlus("ALTER SESSION SET CONTAINER=FREEPDB1;\nCREATE TABLESPACE NAVIDOG_DATA DATAFILE '/opt/oracle/oradata/navidog-owned-data.dbf' SIZE 20M;\nCREATE USER NAVIDOG_OWNED IDENTIFIED BY \""+p_.password+"\";\nGRANT CREATE SESSION, CREATE TABLE, CREATE VIEW, CREATE MATERIALIZED VIEW, CREATE PROCEDURE, CREATE TRIGGER, CREATE SEQUENCE, CREATE USER, UNLIMITED TABLESPACE TO NAVIDOG_OWNED;\nCREATE USER NAVIDOG_NAMESPACE_ADMIN IDENTIFIED BY \""+adminPassword_+"\";\nGRANT CREATE USER, CREATE SESSION TO NAVIDOG_NAMESPACE_ADMIN WITH ADMIN OPTION;\nGRANT SELECT ON SYS.DBA_USERS TO NAVIDOG_NAMESPACE_ADMIN;\nGRANT SELECT ON SYS.DBA_TS_QUOTAS TO NAVIDOG_NAMESPACE_ADMIN;\nGRANT SELECT ON SYS.DBA_TABLESPACES TO NAVIDOG_NAMESPACE_ADMIN;"),"Owned Oracle bootstrap failed");qInfo()<<"Owned Oracle fixture ready";
+    }
+    void packageSpecificationNamesRemainVisibleAfterBodyDrop() {
+        using namespace navidog;
+        using namespace navidog::sql::compiler;
+        try {
+            auto db = connectDatabase(p_);
+            db->setAutoCommit(true);
+            const auto token = cancellation();
+            const auto run = [&](std::string sql, bool definition = false) {
+                if (!definition && !sql.empty() && sql.back() == ';') sql.pop_back();
+                const auto text = QString::fromStdString(sql);
+                auto result = definition ? db->executeDefinition(text, {}, token)
+                                         : db->execute(text, {}, token);
+                if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+                return result;
+            };
+            run("CREATE PACKAGE future_api AS PROCEDURE run_first; "
+                "PROCEDURE run_later(p_count NUMBER); FUNCTION get_total RETURN NUMBER; END future_api;", true);
+            const std::string body =
+                "CREATE PACKAGE BODY future_api AS total NUMBER := 0; "
+                "PROCEDURE run_first IS BEGIN run_later(5); END run_first; "
+                "PROCEDURE run_later(p_count NUMBER) IS BEGIN total := p_count; END run_later; "
+                "FUNCTION get_total RETURN NUMBER AS BEGIN RETURN total; END get_total; END future_api;";
+            run(body, true);
+            run("BEGIN future_api.run_first; END;", true);
+            QCOMPARE(run("SELECT future_api.get_total() FROM dual").rows.front().front().toInt(), 5);
+            const auto ora = Dialect::Oracle;
+            auto snapshot = std::make_shared<MetadataSnapshot>(collectMetadata(*db, p_, p_.user, token));
+            MetadataCatalog catalog(snapshot);
+            const NameResolutionContext names{p_.database.toStdString(), p_.user.toStdString(), ora};
+            auto edited = body;
+            const auto prefix = edited.find("run_later(5)");
+            QVERIFY(prefix != std::string::npos);
+            edited.erase(prefix + 5, 4);
+            const auto completion = completeSql(ora, edited, prefix + 5, &catalog, names);
+            QVERIFY(std::any_of(completion.items.begin(), completion.items.end(), [](const auto &item) {
+                return item.kind == CompletionKind::Procedure && item.label == "RUN_LATER";
+            }));
+            const auto drop = convertSql(ora, ora, "DROP PACKAGE BODY future_api;");
+            QVERIFY(drop.ok());
+            run(drop.sql);
+            auto counts = run("SELECT object_type FROM user_objects WHERE object_name='FUTURE_API'");
+            QCOMPARE(counts.rows.size(), qsizetype(1));
+            QCOMPARE(counts.rows.front().front().toString(), QString("PACKAGE"));
+            run("DROP PACKAGE future_api");
+        } catch (const std::exception &e) { QFAIL(e.what()); }
+    }
+    void packageBodyPreservesMemberBindingsAndInitialization() {
+        using namespace navidog;
+        using namespace navidog::sql::compiler;
+        try {
+            auto db = connectDatabase(p_);
+            db->setAutoCommit(true);
+            const auto token = cancellation();
+            const auto run = [&](const std::string &sql, bool definition = false) {
+                const auto text = QString::fromStdString(sql);
+                auto result = definition ? db->executeDefinition(text, {}, token)
+                                         : db->execute(text, {}, token);
+                if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+                return result;
+            };
+            run("CREATE TABLE PACKAGE_ITEMS (id NUMBER, quantity NUMBER)");
+            run("INSERT INTO PACKAGE_ITEMS VALUES (1, 7)");
+            run("CREATE OR REPLACE PACKAGE test_package AS "
+                "PROCEDURE refresh_stats(p_key IN NUMBER); FUNCTION get_result RETURN NUMBER; "
+                "END test_package;", true);
+            const std::string body = R"plsql(
+CREATE OR REPLACE PACKAGE BODY test_package AS
+  g_multiplier CONSTANT NUMBER := 2;
+  g_result NUMBER := 8;
+  FUNCTION adjust(p_quantity NUMBER) RETURN NUMBER IS
+  BEGIN
+    RETURN p_quantity * g_multiplier;
+  END adjust;
+  PROCEDURE refresh_stats(p_key IN NUMBER) IS
+    quantity_found NUMBER;
+  BEGIN
+    SELECT p.quantity INTO quantity_found FROM package_items p WHERE p.id = p_key;
+    g_result := adjust(quantity_found);
+  END refresh_stats;
+  FUNCTION get_result RETURN NUMBER AS
+  BEGIN
+    RETURN g_result;
+  END get_result;
+BEGIN
+  g_result := g_result + 1;
+END test_package;
+)plsql";
+            auto snapshot = std::make_shared<MetadataSnapshot>(collectMetadata(*db, p_, p_.user, token));
+            MetadataCatalog catalog(snapshot);
+            const auto ora = Dialect::Oracle;
+            const NameResolutionContext names{p_.database.toStdString(), p_.user.toStdString(), ora};
+            const auto routine = compileRoutine(ora, body, {}, &catalog, names);
+            QVERIFY2(routine.ok(), routine.diagnostics.empty() ? "missing package IR" : routine.diagnostics.front().message.c_str());
+            QVERIFY(routine.ast.oraclePackageBody && routine.ast.oraclePackageBody->initialization);
+            QCOMPARE(routine.ast.oraclePackageBody->declarations.size(), std::size_t(5));
+            const auto formatted = formatSql(ora, body);
+            QVERIFY2(formatted.ok(), formatted.diagnostics.empty() ? "" : formatted.diagnostics.front().message.c_str());
+            ConversionOptions options;
+            options.catalog = &catalog;
+            options.names = names;
+            const auto emitted = convertSql(ora, ora, body, options);
+            QVERIFY2(emitted.ok(), emitted.diagnostics.empty() ? "" : emitted.diagnostics.front().message.c_str());
+            for (const auto &variant : {body, formatted.sql, emitted.sql}) {
+                const auto spans = sql::splitStatements(variant, sql::Dialect::Oracle);
+                QCOMPARE(spans.size(), std::size_t(1));
+                run(std::string(sql::statementSource(variant, spans.front(), sql::Dialect::Oracle)), true);
+                const auto errors = run("SELECT text FROM user_errors WHERE name='TEST_PACKAGE' "
+                                        "AND type='PACKAGE BODY' AND attribute='ERROR' ORDER BY sequence");
+                if (!errors.rows.empty()) {
+                    QStringList messages;
+                    for (const auto &row : errors.rows) messages << row[0].toString();
+                    QFAIL(qPrintable(messages.join(" ")));
+                }
+                QCOMPARE(run("SELECT test_package.get_result() FROM dual").rows.front().front().toInt(), 9);
+                run("BEGIN test_package.refresh_stats(1); END;", true);
+                QCOMPARE(run("SELECT test_package.get_result() FROM dual").rows.front().front().toInt(), 14);
+                run("BEGIN DBMS_SESSION.RESET_PACKAGE; END;", true);
+            }
+            run("DROP PACKAGE test_package");
+            run("DROP TABLE PACKAGE_ITEMS PURGE");
+        } catch (const std::exception &e) { QFAIL(e.what()); }
+    }
+    void nativeTableLockModesSurviveFormattingAndGeneration() {
+        using namespace navidog;
+        using namespace navidog::sql::compiler;
+        try {
+            auto holder = connectDatabase(p_);
+            auto contender = connectDatabase(p_);
+            const auto token = cancellation();
+            const auto run = [&](Database &db, std::string sql) {
+                if (!sql.empty() && sql.back() == ';') sql.pop_back();
+                const auto out = db.execute(QString::fromStdString(sql), {}, token);
+                if (!out.error.isEmpty()) throw std::runtime_error(out.error.toStdString());
+            };
+            run(*holder, "CREATE TABLE LOCK_SAMPLE_OWNED(id NUMBER) PARTITION BY RANGE(id) "
+                         "(PARTITION p1 VALUES LESS THAN (10), PARTITION p2 VALUES LESS THAN (MAXVALUE))");
+            holder->setAutoCommit(false);
+            contender->setAutoCommit(false);
+            const auto ora = Dialect::Oracle;
+            const std::string source = "LOCK TABLE LOCK_SAMPLE_OWNED PARTITION (p1) IN EXCLUSIVE MODE WAIT 0;";
+            const auto native = formatSql(ora, source);
+            const auto regenerated = convertSql(ora, ora, source);
+            QVERIFY2(native.ok(), native.diagnostics.empty() ? "" : native.diagnostics.front().message.c_str());
+            QVERIFY2(regenerated.ok(), regenerated.diagnostics.empty() ? "" : regenerated.diagnostics.front().message.c_str());
+            for (const auto &sql : {source, native.sql, regenerated.sql}) {
+                run(*holder, sql);
+                QString blocked;
+                try {
+                    blocked = contender->execute(
+                        "LOCK TABLE LOCK_SAMPLE_OWNED PARTITION (p1) IN EXCLUSIVE MODE NOWAIT", {}, token).error;
+                } catch (const std::runtime_error &error) {
+                    blocked = QString::fromUtf8(error.what());
+                }
+                QVERIFY2(blocked.contains("ORA-00054"), qPrintable(blocked));
+                auto rolledBack = holder->transaction(navidog::TransactionAction::Rollback, token);
+                QVERIFY2(rolledBack.error.isEmpty(), qPrintable(rolledBack.error));
+                run(*contender, "LOCK TABLE LOCK_SAMPLE_OWNED PARTITION (p1) IN EXCLUSIVE MODE NOWAIT");
+                rolledBack = contender->transaction(navidog::TransactionAction::Rollback, token);
+                QVERIFY2(rolledBack.error.isEmpty(), qPrintable(rolledBack.error));
+            }
+            run(*holder, "DROP TABLE LOCK_SAMPLE_OWNED PURGE");
+        } catch (const std::exception &e) { QFAIL(e.what()); }
+    }
+    void anchoredTypesKeepFieldCompletionAndRoutineResults() {
+        using namespace navidog;
+        using namespace navidog::sql::compiler;
+        try {
+            auto db = connectDatabase(p_);
+            const auto token = cancellation();
+            db->setAutoCommit(true);
+            const auto run = [&](const std::string &sql, bool definition = false) {
+                const auto text = QString::fromStdString(sql);
+                const auto result = definition ? db->executeDefinition(text, {}, token)
+                                               : db->execute(text, {}, token);
+                if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+                return result;
+            };
+            run("CREATE TABLE ANCHOR_TYPES_OWNED(id NUMBER, note VARCHAR2(30))");
+            run("INSERT INTO ANCHOR_TYPES_OWNED VALUES(7, 'demo')");
+            const auto metadata = std::make_shared<MetadataSnapshot>(collectMetadata(*db, p_, p_.user, token));
+            const MetadataCatalog catalog(metadata);
+            const auto dialect = Dialect::Oracle;
+            const NameResolutionContext names{p_.database.toStdString(), p_.user.toStdString(), dialect};
+            const std::string source =
+                "CREATE OR REPLACE FUNCTION anchor_lookup_owned(p ANCHOR_TYPES_OWNED.id%TYPE) "
+                "RETURN ANCHOR_TYPES_OWNED.note%TYPE AS saved ANCHOR_TYPES_OWNED%ROWTYPE; "
+                "lookup_id ANCHOR_TYPES_OWNED.id%TYPE; copied lookup_id%TYPE; BEGIN lookup_id := p; copied := lookup_id; "
+                "SELECT * INTO saved FROM ANCHOR_TYPES_OWNED WHERE id=copied; "
+                "saved.note := upper(saved.note); RETURN saved.note; END;";
+            const auto compiled = compileRoutine(dialect, source, {}, &catalog, names);
+            QVERIFY2(compiled.ok(), compiled.diagnostics.empty() ? "routine parse failed" : compiled.diagnostics.front().message.c_str());
+            const auto formatted = formatSql(dialect, source);
+            QVERIFY(formatted.ok());
+            ConversionOptions options;
+            options.catalog = &catalog;
+            options.names = names;
+            const auto generated = convertSql(dialect, dialect, source, options);
+            QVERIFY2(generated.ok(), generated.diagnostics.empty() ? "routine emission failed" : generated.diagnostics.front().message.c_str());
+            std::size_t version = 0;
+            for (const auto &variant : {source, formatted.sql, generated.sql}) {
+                const auto statements = sql::splitStatements(variant, sql::Dialect::Oracle);
+                QCOMPARE(statements.size(), std::size_t(1));
+                run(std::string(sql::statementSource(variant, statements.front(), sql::Dialect::Oracle)), true);
+                const auto errors = run("SELECT text FROM user_errors WHERE name='ANCHOR_LOOKUP_OWNED' "
+                                        "AND attribute='ERROR' ORDER BY sequence");
+                if (!errors.rows.empty()) {
+                    QStringList messages;
+                    for (const auto &row : errors.rows) messages << row[0].toString();
+                    const auto report = QString("variant %1: ").arg(version) + messages.join(" ");
+                    QFAIL(qPrintable(report));
+                }
+                ++version;
+                const auto actual = run("SELECT ANCHOR_LOOKUP_OWNED(7) FROM DUAL");
+                QCOMPARE(actual.rows[0][0].toString(), QString("DEMO"));
+            }
+            const auto field = completeSql(dialect, source, source.find("saved.note") + 8, &catalog, names);
+            QVERIFY(std::any_of(field.items.begin(), field.items.end(), [](const auto &item) {
+                return item.kind == CompletionKind::Column && item.label == "NOTE";
+            }));
+            const std::string comment = "COMMENT ON COLUMN ANCHOR_TYPES_OWNED.note IS 'owner''s note'";
+            const auto emittedComment = convertSql(dialect, dialect, comment, options);
+            const auto formattedComment = formatSql(dialect, comment);
+            QVERIFY(emittedComment.ok() && formattedComment.ok());
+            for (const auto &variant : {comment, formattedComment.sql, emittedComment.sql}) {
+                run(variant);
+                const auto remarks = run("SELECT comments FROM user_col_comments "
+                                         "WHERE table_name='ANCHOR_TYPES_OWNED' AND column_name='NOTE'");
+                QCOMPARE(remarks.rows[0][0].toString(), QString("owner's note"));
+            }
+            const auto drop = convertSql(dialect, dialect, "DROP FUNCTION ANCHOR_LOOKUP_OWNED", options);
+            QVERIFY(drop.ok());
+            run(drop.sql);
+            QCOMPARE(run("SELECT COUNT(*) FROM user_objects WHERE object_name='ANCHOR_LOOKUP_OWNED'")
+                         .rows[0][0].toInt(), 0);
+            run("DROP TABLE ANCHOR_TYPES_OWNED");
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+    }
+    void packagedRoutinesUseNativeSignaturesAndQualifiedScopes() {
+        using namespace navidog;
+        using namespace navidog::sql::compiler;
+        try {
+            auto db = connectDatabase(p_);
+            auto token = cancellation();
+            db->setAutoCommit(true);
+            const auto run = [&](const std::string &statement) {
+                const auto text = QString::fromStdString(statement);
+                const auto result = sql::isCompoundDefinition(statement, sql::Dialect::Oracle)
+                    ? db->executeDefinition(text, {}, token) : db->execute(text, {}, token);
+                if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+                return result;
+            };
+            run("CREATE TABLE PACKAGE_EVENTS_OWNED(amount NUMBER, note VARCHAR2(30))");
+            run("CREATE PACKAGE PACKAGE_API_OWNED AS PROCEDURE PING; "
+                "PROCEDURE ADD_VALUE(amount NUMBER, note VARCHAR2 DEFAULT 'ok'); "
+                "PROCEDURE ADD_VALUE(message VARCHAR2); "
+                "FUNCTION PLUS_ONE(value NUMBER) RETURN NUMBER; END PACKAGE_API_OWNED;");
+            run("CREATE PACKAGE BODY PACKAGE_API_OWNED AS "
+                "PROCEDURE PING IS BEGIN NULL; END; "
+                "PROCEDURE ADD_VALUE(amount NUMBER, note VARCHAR2 DEFAULT 'ok') IS "
+                "BEGIN INSERT INTO PACKAGE_EVENTS_OWNED VALUES(amount,note); END; "
+                "PROCEDURE ADD_VALUE(message VARCHAR2) IS "
+                "BEGIN INSERT INTO PACKAGE_EVENTS_OWNED VALUES(0,message); END; "
+                "FUNCTION PLUS_ONE(value NUMBER) RETURN NUMBER IS BEGIN RETURN value+1; END; "
+                "END PACKAGE_API_OWNED;");
+            const auto current = collectMetadata(*db, p_, p_.user, token);
+            QTemporaryDir dir;
+            MetadataStore store(dir.filePath("oracle-meta.sqlite"));
+            store.replace(current);
+            const auto loaded = store.load(current.key);
+            QVERIFY(loaded && loaded->identity == current.identity && !loaded->verified);
+            auto verified = std::make_shared<MetadataSnapshot>(*loaded);
+            verified->verified = true;
+            const MetadataCatalog catalog(verified);
+            const NameResolutionContext names{p_.database.toStdString(), p_.user.toStdString(), Dialect::Oracle};
+            const auto overloads = catalog.findRoutines(names, {"PACKAGE_API_OWNED", "ADD_VALUE"}, true);
+            QCOMPARE(overloads.size(), std::size_t(2));
+            QVERIFY(std::any_of(overloads.begin(), overloads.end(), [](const auto &item) {
+                return item.packageName == "PACKAGE_API_OWNED" && item.parameters &&
+                       item.parameters->size() == 2 && item.parameters->back().hasDefault;
+            }));
+            QVERIFY(catalog.findRoutines(names, {"ADD_VALUE"}, true).empty());
+            const auto member = catalog.findRoutines(names,
+                {p_.user.toStdString(), "PACKAGE_API_OWNED", "PLUS_ONE"}, false);
+            QCOMPARE(member.size(), std::size_t(1));
+            QVERIFY(member.front().parameters && member.front().parameters->front().name == "VALUE");
+            const std::string partial = "BEGIN PACKAGE_API_OWNED.ADD_VAL; END;";
+            const auto suggestions = completeSql(Dialect::Oracle, partial, partial.find("ADD_VAL") + 7,
+                                                 &catalog, names);
+            QVERIFY(std::any_of(suggestions.items.begin(), suggestions.items.end(), [](const auto &item) {
+                return item.kind == CompletionKind::Procedure && item.label == "ADD_VALUE";
+            }));
+            const std::string original = "BEGIN PACKAGE_API_OWNED.PING;\n"
+                "PACKAGE_API_OWNED.ADD_VALUE(amount => PACKAGE_API_OWNED.PLUS_ONE(value => 41)); END;";
+            QVERIFY(checkSqlScript(Dialect::Oracle, original, {}, &catalog, names).ok());
+            const auto bad = checkSqlScript(Dialect::Oracle,
+                "BEGIN PACKAGE_API_OWNED.ADD_VALUE(unknown_argument => 3); END;", {}, &catalog, names);
+            QVERIFY(std::any_of(bad.diagnostics.begin(), bad.diagnostics.end(), [](const auto &entry) {
+                return entry.code == DiagnosticCode::RoutineArgumentName;
+            }));
+            ConversionOptions conversion;
+            conversion.names = names;
+            conversion.catalog = &catalog;
+            const auto generated = convertSql(Dialect::Oracle, Dialect::Oracle, original, conversion);
+            const auto formatted = formatSql(Dialect::Oracle, original);
+            QVERIFY(generated.ok() && formatted.ok());
+            for (const auto &script : {original, generated.sql, formatted.sql}) {
+                const auto statements = sql::splitStatements(script, sql::Dialect::Oracle);
+                QCOMPARE(statements.size(), std::size_t(1));
+                run(std::string(sql::statementSource(script, statements.front(), sql::Dialect::Oracle)));
+            }
+            const auto rows = run("SELECT amount,note FROM PACKAGE_EVENTS_OWNED");
+            QCOMPARE(rows.rows.size(), 3);
+            for (const auto &row : rows.rows) {
+                QCOMPARE(row.at(0).toInt(), 42);
+                QCOMPARE(row.at(1).toString(), QString("ok"));
+            }
+            run("DROP PACKAGE PACKAGE_API_OWNED");
+            run("DROP TABLE PACKAGE_EVENTS_OWNED PURGE");
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
     }
     void navigationCompileReportsOracleStatusAndErrors() {
         using namespace navidog;

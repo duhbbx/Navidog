@@ -1,5 +1,63 @@
 #include "frontends.hpp"
 namespace navidog::sql::compiler {
+ExprId Parser::oracleListAgg(QualifiedName name, std::size_t begin) {
+  auto syntax = std::make_shared<OracleListAgg>();
+  const bool distinct = eat("DISTINCT");
+  if (!distinct) eat("ALL");
+  const auto value = [&]() {
+    const auto id = expression();
+    requireScalar(id);
+    if (context_.ast.expression(id).kind == ExprKind::Star)
+      fail("LISTAGG requires an expression instead of a wildcard");
+    return id;
+  };
+  std::vector<ExprId> operands{value()};
+  if (eat(",")) operands.push_back(value());
+  syntax->arguments = operands.size();
+  if (eat("ON")) {
+    syntax->overflowRange.begin = previous().range.begin;
+    expect("OVERFLOW");
+    if (eat("ERROR")) syntax->overflow = ListAggOverflow::Error;
+    else {
+      expect("TRUNCATE");
+      syntax->overflow = ListAggOverflow::Truncate;
+      if (!at(")") && !at("WITH") && !at("WITHOUT")) {
+        operands.push_back(value());
+        syntax->indicator = true;
+      }
+      if (eat("WITH")) syntax->count = ListAggOverflowCount::WithCount;
+      else if (eat("WITHOUT")) syntax->count = ListAggOverflowCount::WithoutCount;
+      if (syntax->count != ListAggOverflowCount::Default) expect("COUNT");
+    }
+    syntax->overflowRange.end = previous().range.end;
+  }
+  expect(")");
+  if (eat("WITHIN")) {
+    expect("GROUP");
+    expect("(");
+    expect("ORDER");
+    expect("BY");
+    do {
+      if (syntax->ordering.size() >= context_.options.limits.columnsPerQuery)
+        fail("LISTAGG ordering key limit exceeded", DiagnosticCode::ResourceLimit);
+      syntaxNode();
+      operands.push_back(value());
+      WindowOrdering order;
+      order.descending = eat("DESC");
+      if (!order.descending) order.explicitAscending = eat("ASC");
+      if (eat("NULLS")) {
+        if (eat("FIRST")) order.nulls = "FIRST";
+        else { expect("LAST"); order.nulls = "LAST"; }
+      }
+      syntax->ordering.push_back(std::move(order));
+    } while (eat(","));
+    expect(")");
+  }
+  Expr out{ExprKind::Call, {begin, previous().range.end}, {}, std::move(name), std::move(operands)};
+  out.distinct = distinct;
+  out.oracleListAgg = std::move(syntax);
+  return node(std::move(out));
+}
 Statement Parser::packageStatement() {
   fail("package syntax requires the Oracle frontend",DiagnosticCode::UnsupportedSyntax);
 }
@@ -15,8 +73,10 @@ Statement OracleParser::packageStatement() {
     else if(eat("NONEDITIONABLE"))package->edition=PackageEdition::NonEditionable;
   }
   expect("PACKAGE");
-  if(at("BODY"))fail("Oracle package bodies need their own PL/SQL grammar",DiagnosticCode::UnsupportedSyntax);
-  package->name=qualifiedName();
+  if (at("BODY") && !package->drop)
+    fail("CREATE PACKAGE BODY uses the procedural compiler", DiagnosticCode::UnsupportedSyntax);
+  package->bodyOnly = package->drop && eat("BODY");
+  package->name = package->drop ? referencedName(NameCompletionKind::Package) : qualifiedName();
   if(package->name.size()>2)fail("Oracle package names allow only a schema qualifier");
   if(!package->drop) {
     if(eat("AUTHID")) {
@@ -92,6 +152,29 @@ Parser::DmlGrammar OracleParser::dmlGrammar() const {
   g.leadingWith = false;
   return g;
 }
+bool OracleParser::nameToken() const {
+  return at("VALUE") || (!at("LEVEL") && !at("PRIOR") && Parser::nameToken());
+}
+void OracleParser::hierarchyClause(SelectStatement &s) {
+  if (!at("START") && !at("CONNECT")) return;
+  auto &hierarchy = s.hierarchy.emplace();
+  while (at("START") || at("CONNECT")) {
+    const bool start = at("START");
+    auto &condition = start ? hierarchy.startWith : hierarchy.connectBy;
+    auto &range = start ? hierarchy.startWithRange : hierarchy.connectByRange;
+    if (condition && start) fail("duplicate START WITH clause");
+    if (condition)
+      fail("multiple CONNECT BY clauses are outside the documented Oracle hierarchy grammar",
+           DiagnosticCode::UnsupportedSyntax);
+    const auto clause = take();
+    expect(start ? "WITH" : "BY");
+    if (!start) hierarchy.noCycle = eat("NOCYCLE");
+    condition = expression();
+    requireScalar(condition);
+    range = {clause.range.begin, previous().range.end};
+  }
+  if (at("WHERE")) fail("Oracle WHERE must precede START WITH and CONNECT BY");
+}
 ExprId OracleParser::paginationLiteralExpression() {
   // Oracle 19c permits numeric expressions, NULL and signed/fractional values.
   // Keep this first extension independent of unresolved column/function scope.
@@ -132,6 +215,34 @@ void OracleParser::pagination(SelectStatement &s) {
     s.limit.syntax=LimitSyntax::Fetch;
   }
   if (at("OFFSET") || at("FETCH")) fail("Oracle row limiting requires OFFSET before a single FETCH clause");
+}
+void OracleParser::lockingRead(SelectStatement &s) {
+  if (!at("FOR")) return;
+  syntaxNode();
+  RowLockSyntax lock;
+  lock.origin.begin = take().range.begin;
+  expect("UPDATE");
+  if (eat("OF")) {
+    do {
+      syntaxNode();
+      lock.targets.push_back(qualifiedName());
+    } while (eat(","));
+  }
+  if (eat("NOWAIT")) lock.wait = RowLockWait::NoWait;
+  else if (eat("SKIP")) {
+    expect("LOCKED");
+    lock.wait = RowLockWait::SkipLocked;
+  } else if (eat("WAIT")) {
+    if (at("FOREVER"))
+      fail("WAIT FOREVER is outside the Oracle 19c locking syntax baseline", DiagnosticCode::UnsupportedSyntax);
+    lock.waitSeconds = std::to_string(ddlUnsignedInteger());
+    if (at("SECONDS") || at("MILLISECONDS") || at("MICROSECONDS"))
+      fail("explicit WAIT units are outside the Oracle 19c locking syntax baseline", DiagnosticCode::UnsupportedSyntax);
+  }
+  if (at("FOR") || at("NOWAIT") || at("WAIT") || at("SKIP"))
+    fail("Oracle permits a single FOR UPDATE clause with a single wait option");
+  lock.origin.end = previous().range.end;
+  s.rowLocks.push_back(std::move(lock));
 }
 std::pair<std::string, int> OracleParser::binaryOperator() const {
   if (at("||"))

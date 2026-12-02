@@ -1,0 +1,65 @@
+catalog sample <<DDL
+CREATE TABLE incoming (order_id NUMBER, qty NUMBER, source_name VARCHAR2(30));
+CREATE TABLE ship_now (id NUMBER, qty NUMBER);
+CREATE TABLE ship_later (id NUMBER, qty NUMBER);
+CREATE TABLE all_orders (id NUMBER, qty NUMBER);
+DDL
+
+case oracle-unconditional-insert-all valid catalog=sample <<SQL
+INSERT ALL INTO ship_now (id, qty) VALUES (order_key, adjusted_qty)
+           INTO all_orders (id, qty) VALUES (order_key, adjusted_qty)
+SELECT order_id AS order_key, qty + 1 AS adjusted_qty FROM incoming;
+SQL
+
+case oracle-insert-first-when-and-else valid catalog=sample <<SQL
+INSERT FIRST
+  WHEN order_qty >= 10 THEN INTO ship_now (id, qty) VALUES (order_key, order_qty)
+  WHEN order_qty > 0 THEN INTO ship_later (id, qty) VALUES (order_key, order_qty)
+  ELSE INTO all_orders (id, qty) VALUES (order_key, order_qty)
+SELECT order_id AS order_key, qty AS order_qty FROM incoming;
+SQL
+
+case oracle-bare-when-selects-all-matching-branches valid catalog=sample <<SQL
+INSERT WHEN order_qty > 0 THEN INTO ship_now (id, qty)
+       WHEN order_qty < 10 THEN INTO ship_later (id, qty)
+  SELECT order_id, qty AS order_qty FROM incoming;
+SQL
+
+case oracle-multi-insert-needs-source-query syntax-error ExpectedToken <<SQL
+INSERT ALL INTO ship_now (id, qty) VALUES (1, 2);
+SQL
+
+case oracle-multi-insert-first-needs-conditional-branch syntax-error ExpectedToken <<SQL
+INSERT FIRST INTO ship_now (id, qty) VALUES (1, 2) SELECT 1 FROM dual;
+SQL
+
+case oracle-multi-insert-explicit-width syntax-error InvalidQueryShape <<SQL
+INSERT ALL INTO ship_now (id, qty) VALUES (1) SELECT 1 FROM dual;
+SQL
+
+case oracle-multi-insert-implicit-width semantic-error InvalidQueryShape catalog=sample <<SQL
+INSERT ALL INTO ship_now (id, qty) SELECT order_id FROM incoming;
+SQL
+
+case oracle-multi-insert-missing-target semantic-error UnknownTable catalog=sample <<SQL
+INSERT ALL INTO missing (id, qty) SELECT order_id, qty FROM incoming;
+SQL
+
+case oracle-multi-insert-missing-target-column semantic-error UnknownColumn catalog=sample <<SQL
+INSERT ALL INTO ship_now (not_a_column, qty) SELECT order_id, qty FROM incoming;
+SQL
+
+case oracle-multi-insert-missing-projected-field semantic-error UnknownColumn catalog=sample <<SQL
+INSERT FIRST WHEN unselected > 0 THEN INTO ship_now (id, qty) VALUES (order_id, qty)
+SELECT order_id, qty FROM incoming;
+SQL
+
+case oracle-multi-insert-retains-procedure-scope routine-valid <<SQL
+CREATE PROCEDURE route_order(minimum NUMBER) AS
+BEGIN
+  INSERT FIRST
+    WHEN order_qty >= minimum THEN INTO ship_now (id, qty) VALUES (order_key, order_qty)
+    ELSE INTO ship_later (id, qty) VALUES (order_key, order_qty)
+  SELECT order_id AS order_key, qty AS order_qty FROM incoming;
+END;
+SQL

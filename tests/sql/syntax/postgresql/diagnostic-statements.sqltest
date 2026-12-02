@@ -1,0 +1,93 @@
+case raise-format-with-percent-and-array-values routine-valid <<SQL
+DO $$
+DECLARE list integer[] := ARRAY[1,2];
+BEGIN
+  RAISE NOTICE 'done %% %, %', list, ARRAY[1,2] USING DETAIL = 'numbers';
+END;
+$$;
+SQL
+
+case raise-sqlstate-and-sql-message-expressions routine-valid <<SQL
+CREATE PROCEDURE report_failure(wanted int) LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE WARNING SQLSTATE 'APP42' USING MESSAGE := upper(o.label) FROM orders o WHERE o.id = report_failure.wanted,
+      DETAIL = 'from an owned test case',
+      HINT = (SELECT t.note FROM test_notes t WHERE t.id = report_failure.wanted);
+END;
+$$;
+SQL
+
+case raise-condition-and-bare-rethrow routine-valid <<SQL
+DO $$
+BEGIN
+  BEGIN
+    RAISE unique_violation USING MESSAGE = 'duplicate';
+  EXCEPTION WHEN unique_violation THEN
+    RAISE;
+  END;
+END;
+$$;
+SQL
+
+case raise-options-only routine-valid <<SQL
+DO $$
+BEGIN
+  RAISE USING ERRCODE = 'APP42', MESSAGE = 'test', SCHEMA = 'public', TABLE = 'orders';
+END;
+$$;
+SQL
+
+case raise-missing-format-argument routine-error RoutineArgumentCount <<SQL
+DO $$ BEGIN RAISE NOTICE 'given % and %% and %', 1; END; $$;
+SQL
+
+case raise-extra-format-argument routine-error RoutineArgumentCount <<SQL
+DO $$ BEGIN RAISE NOTICE 'given %% only', 1; END; $$;
+SQL
+
+case raise-invalid-sqlstate routine-error ExpectedToken <<SQL
+DO $$ BEGIN RAISE SQLSTATE ' aB12'; END; $$;
+SQL
+
+case raise-duplicate-option routine-error DuplicateAlias <<SQL
+DO $$ BEGIN RAISE WARNING USING DETAIL = 'one', DETAIL = 'two'; END; $$;
+SQL
+
+case raise-duplicates-format-message routine-error DuplicateAlias <<SQL
+DO $$ BEGIN RAISE WARNING 'one' USING MESSAGE = 'two'; END; $$;
+SQL
+
+case raise-duplicates-explicit-errcode routine-error DuplicateAlias <<SQL
+DO $$ BEGIN RAISE WARNING SQLSTATE 'APP42' USING ERRCODE = 'P0001'; END; $$;
+SQL
+
+case assert-condition-message-and-routine-variable routine-valid <<SQL
+DO $$
+<<scope_vars>>
+DECLARE wanted int := 42;
+BEGIN
+  ASSERT EXISTS (SELECT 1 FROM orders AS o WHERE o.id = scope_vars.wanted),
+       'order ' || wanted || ' must exist';
+  ASSERT 1;
+END;
+$$;
+SQL
+
+case assert-boolean-coercion-array-routine-error routine-error InvalidQueryShape <<SQL
+DO $$ BEGIN ASSERT ARRAY[1,2]; END; $$;
+SQL
+
+case assert-known-integer-coercion-invalid routine-error InvalidQueryShape <<SQL
+DO $$ BEGIN ASSERT 42; END; $$;
+SQL
+
+case raise-and-assert-are-local-identifiers-when-assigned routine-valid <<SQL
+DO $$
+DECLARE raise int; assert int;
+BEGIN
+  raise := 42;
+  assert := 9;
+  ASSERT raise > assert;
+END;
+$$;
+SQL

@@ -121,6 +121,14 @@ private slots:
       QVERIFY(std::any_of(checked.diagnostics.begin(),checked.diagnostics.end(),[](const auto &d){return d.error && d.message.contains("missing");}));
       checked=checkEditorSql("CREATE TABLE script_owned(id INTEGER);SELECT id FROM script_owned;",DatabaseKind::PostgreSQL,{},{},token);QVERIFY(checked.diagnostics.isEmpty());
       checked=checkEditorSql("CREATE TABLE script_owned(id INTEGER);DROP TABLE script_owned;SELECT id FROM script_owned;",DatabaseKind::PostgreSQL,{},{},token);QVERIFY(!checked.diagnostics.isEmpty());QVERIFY(checked.diagnostics.back().error);
+      const QString versions = "UPDATE script_owned SET id=1 RETURNING WITH (OLD AS was) was.id;";
+      checked = checkEditorSql(versions, DatabaseKind::PostgreSQL, {}, {}, token, {}, false, 17);
+      QVERIFY(std::any_of(checked.diagnostics.begin(), checked.diagnostics.end(), [&](const auto &issue) {
+          return issue.error && issue.message.contains("PostgreSQL 18") &&
+              versions.mid(issue.begin, issue.end - issue.begin) == "WITH";
+      }));
+      checked = checkEditorSql(versions, DatabaseKind::PostgreSQL, {}, {}, token, {}, false, 18);
+      QVERIFY(checked.diagnostics.isEmpty());
     }
     void routineDiagnosticsCheckScopesAndCurrentCatalogWithoutExecuting() {
         using namespace navidog;auto token=std::make_shared<std::atomic_bool>(false);
@@ -325,6 +333,107 @@ private slots:
         const auto sqlItems = qvariant_cast<EditorCompletionResult>(ready.takeLast().at(0)).items;
         QVERIFY(std::any_of(sqlItems.begin(), sqlItems.end(),
             [](const auto& item) { return item.label == "PREWHERE"; }));
+    }
+    void completionUsesExplicitDatabaseScopes() {
+        using namespace navidog;
+        const auto makeSnapshot = [](QString database, QString table, QString column) {
+            auto snapshot = std::make_shared<MetadataSnapshot>();
+            snapshot->driver = DatabaseKind::MySQL;
+            snapshot->database = database;
+            snapshot->searchPath = {database};
+            snapshot->profileId = "owned-profile";
+            snapshot->identity = "owned-identity";
+            snapshot->refreshedMs = QDateTime::currentMSecsSinceEpoch();
+            snapshot->verified = snapshot->tablesComplete = snapshot->columnsComplete = true;
+            MetadataObject object;
+            object.kind = "table";
+            object.database = object.schema = database;
+            object.name = std::move(table);
+            object.columns = {{std::move(column), "varchar(40)"}};
+            snapshot->objects.push_back(std::move(object));
+            return snapshot;
+        };
+        auto primary = makeSnapshot("active", "active_orders", "active_label");
+        auto related = makeSnapshot("archive", "archived_orders", "receipt_code");
+        auto unrelated = makeSnapshot("private", "private_orders", "private_number");
+        unrelated->profileId = "another-profile";
+        SqlEditor editor;
+        editor.setDiagnosticContext(DatabaseKind::MySQL, "active", {});
+        editor.setMetadataSnapshot(primary, {related, unrelated});
+        auto* controller = editor.findChild<SqlCompletionController*>();
+        QVERIFY(controller);
+        QSignalSpy ready(controller, &SqlCompletionController::ready);
+        const auto request = [&](QString text) {
+            const auto end = text.indexOf('|');
+            text.remove(end, 1);
+            editor.setPlainText(text);
+            auto cursor = editor.textCursor();
+            cursor.setPosition(int(end));
+            editor.setTextCursor(cursor);
+            ready.clear();
+            controller->request(SqlCompletionController::Activation::Manual);
+        };
+        const auto contains = [&](const QString &name) {
+            const auto result = qvariant_cast<EditorCompletionResult>(ready.first().first());
+            return std::any_of(result.items.begin(), result.items.end(),
+                               [&](const auto &item) { return item.label == name; });
+        };
+        request("SELECT * FROM archive.arch|");
+        QTRY_VERIFY(!ready.isEmpty());
+        QVERIFY(contains("archived_orders"));
+        request("SELECT o.rece| FROM archive.archived_orders o");
+        QTRY_VERIFY(!ready.isEmpty());
+        QVERIFY(contains("receipt_code"));
+        request("SELECT * FROM private.pri|");
+        QTRY_VERIFY(!ready.isEmpty());
+        QVERIFY(!contains("private_orders"));
+        request("SELECT * FROM arch|");
+        QTRY_VERIFY(!ready.isEmpty());
+        QVERIFY(!contains("archived_orders"));
+        auto invalidated = std::make_shared<MetadataSnapshot>(*related);
+        invalidated->invalidated = true;
+        editor.setMetadataSnapshot(primary, {invalidated});
+        request("SELECT * FROM archive.arch|");
+        QTRY_VERIFY(!ready.isEmpty());
+        QVERIFY(!contains("archived_orders"));
+    }
+    void privilegeColumnsCompleteWhenOpeningTheList() {
+        using namespace navidog;
+        auto snapshot = std::make_shared<MetadataSnapshot>();
+        snapshot->driver = DatabaseKind::PostgreSQL;
+        snapshot->database = "owned";
+        snapshot->schema = "public";
+        snapshot->searchPath = {"public"};
+        snapshot->refreshedMs = QDateTime::currentMSecsSinceEpoch();
+        snapshot->verified = snapshot->tablesComplete = snapshot->columnsComplete = true;
+        MetadataObject table;
+        table.kind = "table";
+        table.database = snapshot->database;
+        table.schema = snapshot->schema;
+        table.name = "orders";
+        table.columns = {{"order_total", "decimal"}};
+        snapshot->objects.push_back(std::move(table));
+
+        SqlEditor editor;
+        editor.setDiagnosticContext(DatabaseKind::PostgreSQL, snapshot->database, snapshot->schema);
+        editor.setMetadataSnapshot(snapshot);
+        const QString text = "GRANT SELECT ) ON public.orders TO auditor;";
+        editor.setPlainText(text);
+        auto cursor = editor.textCursor();
+        cursor.setPosition(int(text.indexOf(')')));
+        editor.setTextCursor(cursor);
+        editor.resize(800, 500);
+        editor.show();
+        editor.activateWindow();
+        editor.setFocus();
+
+        auto *popup = editor.findChild<QTreeView *>("sqlCompletionPopup");
+        QVERIFY(popup);
+        QTest::keyClicks(&editor, "(");
+        QTRY_VERIFY(popup->isVisible());
+        QCOMPARE(popup->currentIndex().data().toString(), QString("order_total"));
+        QTest::keyClick(&editor, Qt::Key_Tab);
+        QCOMPARE(editor.toPlainText(), QString("GRANT SELECT (order_total) ON public.orders TO auditor;"));
     }
     void completionReplacementPreservesUnicodeDocumentOffsets() {
         using namespace navidog;
@@ -1557,9 +1666,13 @@ private slots:
             windowChoices.push_back(popup->model()->index(row,0).data().toString());
         QVERIFY(windowChoices.contains("PARTITION BY") && windowChoices.contains("ORDER BY"));
         punctuationReady.clear();
-        typePunctuation("SELECT COALESCE", "(");
+        typePunctuation("SELECT id FROM owned_users WHERE COALESCE", "(");
         QTRY_VERIFY(!punctuationReady.isEmpty());
-        QVERIFY(!popup->isVisible());
+        QTRY_VERIFY(popup->isVisible());
+        QStringList argumentChoices;
+        for (int row = 0; row < popup->model()->rowCount(); ++row)
+            argumentChoices.push_back(popup->model()->index(row, 0).data().toString());
+        QVERIFY(argumentChoices.contains("id") && argumentChoices.contains("name"));
         editor.setDiagnosticContext(DatabaseKind::MySQL,"different",{});editor.setPlainText("SELECT * FROM own");cursor=editor.textCursor();cursor.movePosition(QTextCursor::End);editor.setTextCursor(cursor);QTest::keyClick(&editor,Qt::Key_Space,Qt::ControlModifier);QTest::qWait(300);QVERIFY(!popup->isVisible());
     }
     void conversionDoesNotRequireTablesInAFreshDirectorySnapshot() {
@@ -2173,6 +2286,37 @@ a
         result=checkEditorSql("SELECT 'not closed",DatabaseKind::MySQL,{},{},cancel);QVERIFY(!result.diagnostics.isEmpty());QVERIFY(result.diagnostics[0].error);
         QString broken=QString("SELECT '")+QChar(0xd800)+"'; SELECT FROM";result=checkEditorSql(broken,DatabaseKind::MySQL,{},{},cancel);QVERIFY(!result.diagnostics.isEmpty());QCOMPARE(result.diagnostics[0].begin,broken.indexOf("FROM"));
         result=checkEditorSql("CREATE TABLE t(a int,a int)",DatabaseKind::PostgreSQL,{},{},cancel);QVERIFY(!result.diagnostics.isEmpty());QVERIFY(result.diagnostics[0].error);
+        const QString anonymousPg = "SELECT 1; DO $$ DECLARE item record; BEGIN "
+                                    "FOR item IN SELECT 1 AS id LOOP PERFORM item.missing; END LOOP; END $$;";
+        result=checkEditorSql(anonymousPg,DatabaseKind::PostgreSQL,"owned","public",cancel);
+        QCOMPARE(result.diagnostics.size(),1);
+        QVERIFY(result.diagnostics.front().error);
+        QCOMPARE(anonymousPg.mid(result.diagnostics.front().begin,
+                                 result.diagnostics.front().end-result.diagnostics.front().begin),
+                 QString("item.missing"));
+        const QString anonymousOra = "<<outer_block>> DECLARE n NUMBER; BEGIN "
+                                     "FOR item IN (SELECT 1 AS id FROM dual) LOOP n := item.missing; END LOOP; END;";
+        result=checkEditorSql(anonymousOra,DatabaseKind::Oracle,"owned","OWNED",cancel);
+        QCOMPARE(result.diagnostics.size(),1);
+        QVERIFY(result.diagnostics.front().error);
+        QCOMPARE(anonymousOra.mid(result.diagnostics.front().begin,
+                                  result.diagnostics.front().end-result.diagnostics.front().begin),
+                 QString("item.missing"));
+        const QString dynamic = "PREPARE q FROM 'SELECT ''前😀缀'', FROM records';";
+        result=checkEditorSql(dynamic,DatabaseKind::MySQL,"owned",{},cancel);
+        QCOMPARE(result.diagnostics.size(),1);
+        QVERIFY(!result.diagnostics.front().error);
+        QVERIFY(result.status.contains("动态 SQL 提示"));
+        QCOMPARE(result.diagnostics.front().begin,dynamic.lastIndexOf("FROM"));
+        QCOMPARE(result.diagnostics.front().end,dynamic.lastIndexOf("FROM")+4);
+        const QString fetch = "DECLARE CURSOR lines IS SELECT 1 AS line_qty FROM SYS.DUAL; "
+            "line lines%ROWTYPE; BEGIN OPEN lines; FETCH lines INTO line.missing_qty; "
+            "CLOSE lines; END;";
+        result=checkEditorSql(fetch,DatabaseKind::Oracle,{}, {},cancel);
+        QCOMPARE(result.diagnostics.size(),1);
+        QVERIFY(result.diagnostics.front().error);
+        QCOMPARE(result.diagnostics.front().begin,fetch.indexOf("missing_qty"));
+        QCOMPARE(result.diagnostics.front().end,fetch.indexOf("missing_qty")+11);
         result=checkEditorSql(QString(1024*1024+1,'x'),DatabaseKind::SQLite,{},{},cancel);QVERIFY(result.status.contains("上限"));QVERIFY(result.diagnostics.isEmpty());
         cancel->store(true);result=checkEditorSql("SELECT 1",DatabaseKind::SQLite,{},{},cancel);QVERIFY(result.status.contains("未完成"));QVERIFY(result.diagnostics.isEmpty());
     }
@@ -2262,6 +2406,48 @@ a
         mode=1;tree->setCurrentItem(root);window.findChild<QAction*>("menuEditConnection")->trigger();QCOMPARE(tabs->count(),3);QVERIFY(target);QVERIFY(draft);QVERIFY(target->dirty());QVERIFY(!edited);
         mode=2;tree->setCurrentItem(root);window.findChild<QAction*>("menuEditConnection")->trigger();QTRY_VERIFY_WITH_TIMEOUT(edited,3000);QTRY_COMPARE(tabs->count(),1);QCOMPARE(tabs->widget(0),unrelated.data());QTRY_VERIFY(target.isNull());QTRY_VERIFY(draft.isNull());QCOMPARE(store.load().size(),2);
     }
+    void queryContextSelectFitsNamesAndResizesAnOpenList() {
+        QWidget window;
+        auto *layout = new QHBoxLayout(&window);
+        layout->setAlignment(Qt::AlignTop);
+        navidog::ui::applyTheme(&window);
+        auto *combo = new navidog::ui::ContextSelect(&window);
+        combo->setEditable(true);
+        combo->setMinimumWidth(130);
+        combo->setMaximumWidth(300);
+        layout->addWidget(combo);
+        layout->addStretch();
+        window.resize(650, 250);
+        window.show();
+
+        combo->addItem("information_schema");
+        const auto textWidth = combo->lineEdit()->fontMetrics().horizontalAdvance(combo->currentText());
+        QTRY_VERIFY(combo->lineEdit()->contentsRect().width() > textWidth);
+        int requests = 0;
+        combo->opening = [&requests] { ++requests; };
+        combo->showPopup();
+        auto *list = combo->view();
+        QTRY_VERIFY(list->isVisible());
+        const int cachedHeight = list->viewport()->height();
+        const QString longName = "customer_billing_archive_for_reporting_2026";
+        {
+            const QSignalBlocker block(combo);
+            for (int i = 0; i < 30; ++i)
+                combo->addItem(longName + QString::number(i));
+        }
+        combo->refreshDisplay();
+        QTRY_VERIFY(list->viewport()->height() > cachedHeight);
+        QTRY_VERIFY(list->verticalScrollBar()->maximum() > 0);
+        QVERIFY(list->viewport()->width() > list->fontMetrics().horizontalAdvance(longName));
+        QCOMPARE(combo->currentText(), QString("information_schema"));
+        QCOMPARE(requests, 1);
+        const int loadedHeight = list->viewport()->height();
+        combo->hidePopup();
+        combo->showPopup();
+        QTRY_COMPARE(list->viewport()->height(), loadedHeight);
+        QCOMPARE(requests, 2);
+        combo->hidePopup();
+    }
     void typedContextAndItemsWithoutDataKeepTheirDatabaseNames(){
         using namespace navidog;QTemporaryDir dir;ConnectionProfile pg;pg.id="owned-typed-context";pg.name="Owned context";pg.driver=DatabaseKind::PostgreSQL;pg.database="initial";pg.credentialSource=CredentialSource::Passwordless;ProfileStore(QDir(dir.path()).filePath("navidog.sqlite")).save({pg});
         MainWindow window(dir.path());window.show();auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(pane);
@@ -2296,6 +2482,9 @@ a
         QVERIFY(pane->analysis->toPlainText().contains("PRAGMA · 结构已识别 · 执行成功"));
         pane->editor->setPlainText("ANALYZE");
         QTest::mouseClick(pane->run,Qt::LeftButton);QTRY_COMPARE_WITH_TIMEOUT(done.count(),5,3000);
+        QVERIFY(pane->analysis->toPlainText().contains("ANALYZE · 结构已识别 · 执行成功"));
+        pane->editor->setPlainText("EXPLAIN QUERY PLAN SELECT 42");
+        QTest::mouseClick(pane->run,Qt::LeftButton);QTRY_COMPARE_WITH_TIMEOUT(done.count(),6,3000);
         QVERIFY(pane->analysis->toPlainText().contains("本地未能解析 · 执行成功"));
         pane->resultTabs->setCurrentWidget(analysis);QCOMPARE(pane->resultTabs->currentWidget(),analysis);
     }
@@ -4260,7 +4449,28 @@ a
             MainWindow window(dir.path());window.show();auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* root=tree->topLevelItem(0);root->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(root->childCount(),1,3000);auto* database=root->child(0);database->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(database->childCount(),3,3000);auto* folder=database->child(0);folder->setExpanded(true);QTRY_VERIFY_WITH_TIMEOUT(folder->childCount()>=4,3000);QTreeWidgetItem* table=nullptr;for(int i=0;i<folder->childCount();++i)if(folder->child(i)->text(0)=="ui_children")table=folder->child(i);QVERIFY(table);tree->setCurrentItem(table);window.findChild<QAction*>("menuAlterTable")->trigger();auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<TablePane*>(tabs->currentWidget());QVERIFY(pane);QTRY_VERIFY_WITH_TIMEOUT(pane->isLoaded(),3000);QVERIFY(!pane->dirty());QSignalSpy done(&window,&MainWindow::queryFinished);
             pane->focusObject("indexes",{},1);pane->commitEditor();auto* indexes=pane->objectModels[int(TableObjectKind::Index)];QCOMPARE(indexes->rowCount(),1);indexes->setData(indexes->index(0,1),"note");QVERIFY(pane->sql->toPlainText().contains("CREATE INDEX"));QTRY_VERIFY(pane->save->isEnabled());QTest::mouseClick(pane->save,Qt::LeftButton);QTRY_COMPARE_WITH_TIMEOUT(done.count(),1,3000);QVERIFY(!pane->dirty());QCOMPARE(db->execute("SELECT count(*) FROM pragma_index_list('ui_children')",{},token).rows[0][0].toInt(),1);
             pane->focusObject("checks",{},1);pane->commitEditor();auto* checks=pane->objectModels[int(TableObjectKind::Check)];checks->setData(checks->index(0,1),"length(note)<20");QTRY_VERIFY(pane->save->isEnabled());QTest::mouseClick(pane->save,Qt::LeftButton);QTRY_COMPARE_WITH_TIMEOUT(done.count(),2,3000);QVERIFY(!pane->dirty());
-            pane->focusObject("triggers",{},1);pane->commitEditor();pane->triggerSql->setPlainText("CREATE TRIGGER trigger_1 AFTER INSERT ON ui_children BEGIN INSERT INTO ui_child_audit VALUES(NEW.note); END");QTRY_VERIFY(pane->save->isEnabled());QTest::mouseClick(pane->save,Qt::LeftButton);QTRY_COMPARE_WITH_TIMEOUT(done.count(),3,3000);QVERIFY(!pane->dirty());db->execute("INSERT INTO ui_children VALUES(1,'saved')",{},token);QCOMPARE(db->execute("SELECT note FROM ui_child_audit",{},token).rows[0][0].toString(),QString("saved"));
+            pane->focusObject("triggers", {}, 1);
+            pane->commitEditor();
+            auto *completion = pane->triggerSql->findChild<SqlCompletionController *>();
+            QVERIFY(completion);
+            QSignalSpy triggerReady(completion, &SqlCompletionController::ready);
+            const QString prefix = "CREATE TRIGGER trigger_1 AFTER INSERT ON ui_children "
+                                   "BEGIN INSERT INTO ui_child_audit SELECT NEW.no";
+            pane->triggerSql->setPlainText(prefix + "; END");
+            auto triggerCursor = pane->triggerSql->textCursor();
+            triggerCursor.setPosition(int(prefix.size()));
+            pane->triggerSql->setTextCursor(triggerCursor);
+            auto hasNote = [&] {
+                for (const auto &notification : triggerReady) {
+                    const auto result = qvariant_cast<EditorCompletionResult>(notification.at(0));
+                    for (const auto &item : result.items)
+                        if (item.label == "note" && item.kind == "column") return true;
+                }
+                completion->request(SqlCompletionController::Activation::Manual);
+                return false;
+            };
+            QTRY_VERIFY_WITH_TIMEOUT(hasNote(), 3000);
+            pane->triggerSql->setPlainText("CREATE TRIGGER trigger_1 AFTER INSERT ON ui_children BEGIN INSERT INTO ui_child_audit VALUES(NEW.note); END");QTRY_VERIFY(pane->save->isEnabled());QTest::mouseClick(pane->save,Qt::LeftButton);QTRY_COMPARE_WITH_TIMEOUT(done.count(),3,3000);QVERIFY(!pane->dirty());db->execute("INSERT INTO ui_children VALUES(1,'saved')",{},token);QCOMPARE(db->execute("SELECT note FROM ui_child_audit",{},token).rows[0][0].toString(),QString("saved"));
             pane->focusObject("index",pane->objectModels[int(TableObjectKind::Index)]->objects[0].name,2);QVERIFY(pane->dirty());QVERIFY(pane->sql->toPlainText().contains("DROP INDEX"));QVERIFY(window.close());
         }
         MainWindow restored(dir.path());auto* pane=dynamic_cast<TablePane*>(restored.findChild<QTabWidget*>("queryTabs")->currentWidget());QVERIFY(pane);QVERIFY(pane->dirty());QCOMPARE(pane->originalDefinition().objects.size(),3);QCOMPARE(pane->definition().objects.size(),2);QCOMPARE(db->execute("SELECT count(*) FROM pragma_index_list('ui_children')",{},token).rows[0][0].toInt(),1);
@@ -4532,6 +4742,94 @@ a
         QCOMPARE(!result->releasePage.isEmpty(), hasUpdate);
         if (hasUpdate)
             QCOMPARE(result->releasePage, QUrl("https://github.com/duhbbx/Navidog/releases/tag/v0.53.100"));
+    }
+
+    void githubReleaseCheckHonorsCooldown_data() {
+        QTest::addColumn<QByteArray>("status");
+        QTest::addColumn<QByteArray>("headers");
+        QTest::addColumn<QByteArray>("body");
+        QTest::addColumn<int>("waitSeconds");
+        QTest::newRow("primary") << QByteArray("403 Forbidden")
+            << QByteArray("X-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: %RESET%\r\n")
+            << QByteArray("{}") << 300;
+        QTest::newRow("retry-after") << QByteArray("429 Too Many Requests")
+            << QByteArray("Retry-After: 120\r\n") << QByteArray("{}") << 120;
+        QTest::newRow("secondary-without-headers") << QByteArray("403 Forbidden")
+            << QByteArray() << QByteArray(R"({"message":"You have exceeded a secondary rate limit"})") << 60;
+        QTest::newRow("unrelated-forbidden") << QByteArray("403 Forbidden")
+            << QByteArray("X-RateLimit-Remaining: 34\r\n") << QByteArray(R"({"message":"Forbidden"})") << 0;
+    }
+
+    void githubReleaseCheckHonorsCooldown() {
+        QFETCH(QByteArray, status);
+        QFETCH(QByteArray, headers);
+        QFETCH(QByteArray, body);
+        QFETCH(int, waitSeconds);
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto storePath = navidog::localStorePath(directory.path());
+        const auto now = QDateTime::currentSecsSinceEpoch();
+        headers.replace("%RESET%", QByteArray::number(now + 300));
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        const QUrl endpoint(QString("http://127.0.0.1:%1/releases/latest").arg(server.serverPort()));
+        int requests = 0;
+        connect(&server, &QTcpServer::newConnection, &server, [&] {
+            auto* socket = server.nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, socket, [&, socket] {
+                if (!socket->readAll().startsWith("GET "))
+                    return;
+                ++requests;
+                socket->write("HTTP/1.1 " + status + "\r\n" + headers + "Content-Length: " +
+                              QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+                socket->disconnectFromHost();
+            });
+            connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+        });
+
+        ReleaseChecker checker("0.54.99", endpoint, storePath);
+        QString error;
+        connect(&checker, &ReleaseChecker::finished, this,
+                [&](const ReleaseCheckResult& result) { error = result.error; });
+        checker.check();
+        QTRY_VERIFY(!error.isEmpty());
+        QCOMPARE(requests, 1);
+
+        navidog::LocalStore store(storePath);
+        const auto readCooldown = [&] { return store.document("github-update-retry-after"); };
+        if (!waitSeconds) {
+            QVERIFY(error.contains("HTTP 403"));
+            QVERIFY(!readCooldown().has_value());
+            return;
+        }
+        QVERIFY(error.contains("可在"));
+        QTRY_VERIFY(readCooldown().has_value());
+        const auto stored = readCooldown();
+        const auto retryAt = stored->toLongLong();
+        QVERIFY(retryAt >= now + waitSeconds);
+        QVERIFY(retryAt <= QDateTime::currentSecsSinceEpoch() + waitSeconds);
+        const auto limitMessage = error;
+        error.clear();
+        checker.check();
+        QCOMPARE(error, limitMessage);
+        QCOMPARE(requests, 1);
+
+        ReleaseChecker restarted("0.54.99", endpoint, storePath);
+        error.clear();
+        connect(&restarted, &ReleaseChecker::finished, this,
+                [&](const ReleaseCheckResult& result) { error = result.error; });
+        restarted.check();
+        QTRY_COMPARE(error, limitMessage);
+        QCOMPARE(requests, 1);
+
+        store.putDocument("github-update-retry-after", QByteArray::number(now - 1));
+        ReleaseChecker expired("0.54.99", endpoint, storePath);
+        connect(&expired, &ReleaseChecker::finished, this,
+                [&](const ReleaseCheckResult& result) { error = result.error; });
+        error.clear();
+        expired.check();
+        QTRY_VERIFY(!error.isEmpty());
+        QCOMPARE(requests, 2);
     }
 
     void startupLogOpensWithCurrentLaunchTimings() {

@@ -1,0 +1,90 @@
+case postgres-prepare-tuple valid <<SQL
+PREPARE search_orders(integer, numeric(12, 2), text) AS
+  SELECT orders.id FROM orders WHERE orders.id >= $1 AND orders.amount >= $2 AND orders.status = $3;
+EXECUTE search_orders(4, abs(-10), 'paid');
+DEALLOCATE PREPARE search_orders;
+SQL
+
+case postgres-inferred-ordinal-types valid <<SQL
+PREPARE query_orders(integer) AS
+  WITH params AS (SELECT $1 AS key, $2::numeric AS amount)
+  SELECT key, amount FROM params;
+EXECUTE query_orders(21, 15.5);
+SQL
+
+case postgres-prepare-select-no-parameters valid <<SQL
+PREPARE constant AS SELECT 1;
+EXECUTE constant;
+DEALLOCATE constant;
+SQL
+
+case postgres-prepare-allow-explicit-unused-type valid <<SQL
+PREPARE spare(integer, text, boolean) AS SELECT $1;
+EXECUTE spare(1, 'unused', false);
+SQL
+
+case postgres-prepare-quoted-handle-is-case-sensitive valid <<SQL
+PREPARE "Find" AS SELECT 42;
+PREPARE "find" AS SELECT 30;
+EXECUTE "Find";
+DEALLOCATE ALL;
+SQL
+
+case postgres-explain-execute valid <<SQL
+PREPARE lookup(integer) AS SELECT id FROM orders WHERE id = $1;
+EXPLAIN (FORMAT JSON, COSTS OFF) EXECUTE lookup(24);
+EXECUTE lookup(26);
+SQL
+
+case postgres-prepare-deallocation-releases-name valid <<SQL
+PREPARE again AS VALUES (1);
+DEALLOCATE again;
+PREPARE again (text) AS SELECT $1;
+EXECUTE again('new');
+SQL
+
+case postgres-prepare-unused-inferred-parameter syntax-error InvalidQueryShape <<SQL
+PREPARE skip_one AS SELECT $2::integer;
+SQL
+
+case postgres-prepare-zero-ordinal syntax-error LexicalError <<SQL
+PREPARE illegal AS SELECT $0;
+SQL
+
+case postgres-prepare-explicit-empty-parameter-list syntax-error ExpectedToken <<SQL
+PREPARE empty () AS SELECT 1;
+SQL
+
+case postgres-prepare-execute-empty-arguments syntax-error ExpectedToken <<SQL
+EXECUTE empty ();
+SQL
+
+case postgres-prepare-invalid-body syntax-error ExpectedToken <<SQL
+PREPARE invalid AS DROP TABLE orders;
+SQL
+
+case postgres-prepare-duplicate-name semantic-error InvalidQueryShape <<SQL
+PREPARE named AS SELECT 1;
+PREPARE named AS SELECT 2;
+SQL
+
+case postgres-execute-wrong-width semantic-error InvalidQueryShape <<SQL
+PREPARE lookup(integer) AS SELECT $1;
+EXECUTE lookup(1, 2);
+SQL
+
+case postgres-explain-execute-wrong-width semantic-error InvalidQueryShape <<SQL
+PREPARE lookup(integer) AS SELECT $1;
+EXPLAIN EXECUTE lookup;
+SQL
+
+case postgres-execute-after-deallocate semantic-error InvalidQueryShape <<SQL
+PREPARE lookup(integer) AS SELECT $1;
+DEALLOCATE lookup;
+EXECUTE lookup(3);
+SQL
+
+case postgres-execute-after-deallocate-all semantic-error InvalidQueryShape <<SQL
+DEALLOCATE PREPARE ALL;
+EXECUTE unknown_handle;
+SQL

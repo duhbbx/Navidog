@@ -1,0 +1,92 @@
+case record-empty-constructor routine-valid <<SQL
+DECLARE
+  TYPE item_t IS RECORD (item_id NUMBER, quantity NUMBER DEFAULT 2);
+  item item_t := item_t();
+BEGIN NULL; END;
+/
+SQL
+
+case record-positional-prefix-constructor routine-valid <<SQL
+DECLARE
+  TYPE item_t IS RECORD (item_id NUMBER, quantity NUMBER DEFAULT 2);
+  item item_t := item_t(7);
+BEGIN NULL; END;
+/
+SQL
+
+case record-named-constructor routine-valid <<SQL
+DECLARE
+  TYPE item_t IS RECORD (item_id NUMBER, quantity NUMBER DEFAULT 2);
+  item item_t := item_t(quantity => 8, item_id => 7);
+BEGIN NULL; END;
+/
+SQL
+
+case record-nested-constructor routine-valid <<SQL
+DECLARE
+  TYPE item_t IS RECORD (quantity NUMBER DEFAULT 2);
+  TYPE box_t IS RECORD (item item_t, amount NUMBER);
+  box box_t;
+BEGIN box := box_t(item_t(quantity => 12), amount => 7); END;
+/
+SQL
+
+case record-qualified-constructor-with-others routine-valid <<SQL
+<<warehouse>>
+DECLARE
+  TYPE item_t IS RECORD (item_id NUMBER, quantity NUMBER DEFAULT 2, stock NUMBER);
+  item item_t := warehouse.item_t(7, OTHERS => 3);
+BEGIN NULL; END;
+/
+SQL
+
+case unknown-record-constructor-field routine-error RoutineArgumentName <<SQL
+DECLARE TYPE item_t IS RECORD (item_id NUMBER); item item_t := item_t(missing => 3);
+BEGIN NULL; END;
+/
+SQL
+
+case record-constructor-initializes-field-twice routine-error RoutineArgumentName <<SQL
+DECLARE TYPE item_t IS RECORD (item_id NUMBER); item item_t := item_t(1, item_id => 3);
+BEGIN NULL; END;
+/
+SQL
+
+case record-constructor-too-many-values routine-error RoutineArgumentCount <<SQL
+DECLARE TYPE item_t IS RECORD (item_id NUMBER); item item_t := item_t(1, 3);
+BEGIN NULL; END;
+/
+SQL
+
+case record-constructor-others-not-last routine-error RoutineArgumentName <<SQL
+DECLARE TYPE item_t IS RECORD (item_id NUMBER, stock NUMBER); item item_t := item_t(OTHERS => 3, stock => 1);
+BEGIN NULL; END;
+/
+SQL
+
+case record-constructor-no-fields-for-others routine-error RoutineArgumentCount <<SQL
+DECLARE TYPE item_t IS RECORD (item_id NUMBER); item item_t := item_t(3, OTHERS => 1);
+BEGIN NULL; END;
+/
+SQL
+
+case record-constructor-null-field routine-error InvalidQueryShape <<SQL
+DECLARE TYPE item_t IS RECORD (item_id NUMBER NOT NULL := 2); item item_t := item_t(NULL);
+BEGIN NULL; END;
+/
+SQL
+
+case record-constructor-others-null-field routine-error InvalidQueryShape <<SQL
+DECLARE TYPE item_t IS RECORD (item_id NUMBER NOT NULL := 2); item item_t := item_t(OTHERS => NULL);
+BEGIN NULL; END;
+/
+SQL
+
+case record-constructor-declared-type-mismatch routine-error InvalidQueryShape <<SQL
+DECLARE
+  TYPE item_t IS RECORD (item_id NUMBER);
+  TYPE old_t IS RECORD (item_id NUMBER);
+  item old_t := item_t(3);
+BEGIN NULL; END;
+/
+SQL

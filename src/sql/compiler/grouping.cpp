@@ -97,6 +97,23 @@ class Grouping {
       key << int(e.kind) << ':' << e.localSymbol << ':' << e.distinct << ':'
           << e.query << ':';
       if (e.withinGroup) key << "within:" << e.withinGroup->descending << ':' << e.withinGroup->nulls << ':';
+      if (e.oracleListAgg) {
+        const auto &list = *e.oracleListAgg;
+        key << "listagg:" << list.arguments << ':' << list.indicator << ':' << int(list.overflow) << ':' << int(list.count) << ':';
+        for (const auto &order : list.ordering) key << order.descending << ':' << order.nulls << ':';
+      }
+      if (e.mysqlGroupConcat) {
+        const auto &aggregate = *e.mysqlGroupConcat;
+        key << "group_concat:" << aggregate.arguments << ':' << int(aggregate.separator) << ':'
+            << aggregate.hexSeparator << ':' << int(aggregate.limit) << ':';
+        for (const auto &order : aggregate.ordering)
+          key << order.descending << ':' << order.parenthesizedLiteral << ':';
+      }
+      if (e.postgresAggregateOrder) {
+        key << "aggregate-order:" << e.argumentCount() << ':';
+        for (const auto &order : e.postgresAggregateOrder->ordering)
+          key << order.descending << ':' << order.nulls << ':';
+      }
       if (e.jsonConstructor) key << "json:" << int(e.jsonConstructor->nullPolicy) << ':' << e.jsonConstructor->returningJson << ':';
       bool complete = true;
       if (e.kind == ExprKind::Name && !e.localSymbol) {
@@ -142,6 +159,8 @@ class Grouping {
       work.push_back({p.expression, false});
     for (const auto &o : q.orderBy)
       work.push_back({o.expression, false});
+    for (const auto key : q.distinctOn)
+      work.push_back({key, false});
     if (q.having)
       work.push_back({q.having, false});
     for(const auto &window:q.namedWindows)
@@ -200,8 +219,38 @@ class Grouping {
     return keys;
   }
   void distinctOrder() {
-    if (c.dialect != Dialect::PostgreSQL || !q.distinct || q.orderBy.empty() ||
-        std::any_of(q.projections.begin(), q.projections.end(),
+    if (c.dialect != Dialect::PostgreSQL || !q.distinct || q.orderBy.empty())
+      return;
+    if (!q.distinctOn.empty()) {
+      std::map<std::size_t, ExprId> keys;
+      for (const auto key : q.distinctOn) {
+        // '*' expansion does not assign an AST expression to every output position.
+        if (expression(key).kind == ExprKind::Number && !expression(key).outputColumn)
+          return;
+        const auto shape = fingerprint(key);
+        if (!shape) return;
+        keys.emplace(*shape, key);
+      }
+      std::set<std::size_t> matched;
+      for (const auto &order : q.orderBy) {
+        const auto &value = expression(order.expression);
+        if (value.kind == ExprKind::Number && !value.outputColumn) return;
+        const auto shape = fingerprint(order.expression);
+        if (!shape) return;
+        if (keys.count(*shape)) {
+          matched.insert(*shape);
+          if (matched.size() == keys.size()) return;
+        } else {
+          const auto missing = std::find_if(q.distinctOn.begin(), q.distinctOn.end(),
+              [&](const auto key) { return !matched.count(*fingerprint(key)); });
+          c.report(DiagnosticCode::InvalidQueryShape, expression(*missing).origin,
+                   "DISTINCT ON expressions must match the initial ORDER BY expressions");
+          return;
+        }
+      }
+      return;
+    }
+    if (std::any_of(q.projections.begin(), q.projections.end(),
                     [&](const auto &p) {
                       return expression(p.expression).kind == ExprKind::Star;
                     }))
@@ -232,6 +281,28 @@ public:
   Grouping(Compilation &context, const ModelSelect &query)
       : c(context), q(query) {}
   void run() {
+    if (c.dialect == Dialect::PostgreSQL)
+      for (const auto &call : q.expressions) {
+        budget();
+        if (!call.postgresAggregateOrder || !call.distinct) continue;
+        auto arguments = std::set<std::size_t>{};
+        bool resolved = true;
+        for (std::size_t i = 0; i < call.argumentCount(); ++i) {
+          const auto key = fingerprint(call.operands[i]);
+          if (!key) {
+            resolved = false;
+            break;
+          }
+          arguments.insert(*key);
+        }
+        if (!resolved) continue;
+        for (std::size_t i = call.argumentCount(); i < call.operands.size(); ++i) {
+          const auto key = fingerprint(call.operands[i]);
+          if (key && !arguments.count(*key))
+            c.report(DiagnosticCode::InvalidQueryShape, expression(call.operands[i]).origin,
+                     "aggregate ORDER BY expression must appear among DISTINCT arguments");
+        }
+      }
     if (q.kind != StatementKind::Select || q.setOperation ||
         (c.dialect != Dialect::PostgreSQL && c.dialect != Dialect::Oracle &&
          c.dialect != Dialect::SQLServer && c.dialect != Dialect::SQLite))
@@ -248,6 +319,19 @@ public:
                "query-block feature inspection stopped or exceeded limits");
       throw CompilationAborted{};
     }
+    if (c.dialect == Dialect::PostgreSQL && !q.rowLocks.empty()) {
+      if (q.distinct || !q.groupBy.empty() || !q.groupingSets.empty() || q.having ||
+          features->aggregate || features->window || features->tableFunction)
+        c.report(DiagnosticCode::InvalidQueryShape, q.rowLocks.front().origin,
+                 "PostgreSQL row locking requires a query without DISTINCT, grouping, aggregates, window functions, or set-returning projection functions");
+      for (const auto &lock : q.rowLocks)
+        if (q.limitWithTies && lock.wait == RowLockWait::SkipLocked)
+          c.report(DiagnosticCode::InvalidQueryShape, lock.origin, "SKIP LOCKED cannot be used with WITH TIES");
+    }
+    if (c.dialect == Dialect::Oracle && !q.rowLocks.empty() &&
+        (q.distinct || !q.groupBy.empty() || !q.groupingSets.empty() || q.having || features->aggregate))
+      c.report(DiagnosticCode::InvalidQueryShape, q.rowLocks.front().origin,
+               "Oracle FOR UPDATE requires a query without DISTINCT, grouping, or aggregates");
     if (c.dialect == Dialect::SQLite) {
       const bool unknownCall = std::any_of(
           q.expressions.begin(), q.expressions.end(), [&](const auto &e) {

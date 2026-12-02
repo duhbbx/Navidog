@@ -852,6 +852,7 @@ TablePane *MainWindow::createTablePane(const navidog::ConnectionProfile &profile
     const auto index = addWorkspaceTab(pane, existing ? pane->tabTitle() : "新建表");
     tabs_->setCurrentIndex(index);
     pane->setBusy(service_.busy());
+    metadata_->updateContext(*pane);
     return pane;
 }
 
@@ -1632,6 +1633,13 @@ void MainWindow::updateServerInfo(const QString &id, const QString &raw,
     for (auto &p : profiles_)
         if (p.id == id) {
             if (p.serverVersion != raw || p.detectedVersion != detected) {
+                const bool languageChanged =
+                    navidog::compilerPostgresMajor(p.driver, p.version, p.detectedVersion) !=
+                        navidog::compilerPostgresMajor(p.driver, p.version, detected) ||
+                    navidog::compilerMysqlLegacyLockPriority(p.driver, p.version, p.detectedVersion) !=
+                        navidog::compilerMysqlLegacyLockPriority(p.driver, p.version, detected) ||
+                    navidog::compilerOracleMajor(p.driver, p.version, p.detectedVersion) !=
+                        navidog::compilerOracleMajor(p.driver, p.version, detected);
                 p.serverVersion = raw;
                 p.detectedVersion = detected;
                 try {
@@ -1640,6 +1648,10 @@ void MainWindow::updateServerInfo(const QString &id, const QString &raw,
                 } catch (const std::exception &e) {
                     status_->setText(QString::fromUtf8(e.what()));
                 }
+                if (languageChanged)
+                    for (int i = 0; i < tabs_->count(); ++i)
+                        if (auto *pane = qobject_cast<QueryPane *>(tabs_->widget(i)); pane && pane->profileId == id)
+                            pane->updateEditorContext(p);
             }
             navigation_->updateConnectionTooltip(p);
             break;

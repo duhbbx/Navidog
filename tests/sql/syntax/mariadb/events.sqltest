@@ -1,0 +1,13 @@
+case event-or-replace routine-valid <<SQL
+CREATE OR REPLACE DEFINER = CURRENT_USER EVENT compact_inventory
+ON SCHEDULE EVERY 1 DAY DISABLE ON SLAVE DO CALL archive_items();
+SQL
+
+case event-or-replace-if-not-exists routine-error ExpectedToken <<SQL
+CREATE OR REPLACE EVENT IF NOT EXISTS compact_inventory
+ON SCHEDULE EVERY 1 DAY DO CALL archive_items();
+SQL
+
+case event-replica-keyword routine-error ExpectedToken <<SQL
+CREATE EVENT compact_inventory ON SCHEDULE EVERY 1 DAY DISABLE ON REPLICA DO SELECT 1;
+SQL

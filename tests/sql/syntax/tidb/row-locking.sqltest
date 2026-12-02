@@ -1,0 +1,40 @@
+catalog jobs <<DDL
+CREATE TABLE jobs (id INT PRIMARY KEY);
+CREATE TABLE audit_jobs (id INT);
+DDL
+
+case table-namespace-lock valid catalog=jobs <<SQL
+SELECT j.id FROM jobs AS j FOR UPDATE OF jobs, audit_jobs WAIT 5;
+SQL
+
+case alias-lock-newer-tidb valid catalog=jobs <<SQL
+SELECT j.id FROM jobs AS j FOR UPDATE OF j NOWAIT;
+SQL
+
+case repeated-table-lock valid catalog=jobs <<SQL
+SELECT id FROM jobs FOR UPDATE OF jobs, jobs SKIP LOCKED;
+SQL
+
+case share-syntax-valid-despite-runtime-mode valid <<SQL
+SELECT id FROM jobs FOR SHARE NOWAIT;
+SQL
+
+case set-operation-lock valid <<SQL
+SELECT id FROM jobs UNION SELECT id FROM audit_jobs LIMIT 1 FOR UPDATE;
+SQL
+
+case missing-catalog-table semantic-error UnknownTable catalog=jobs <<SQL
+SELECT id FROM jobs FOR UPDATE OF missing_table;
+SQL
+
+case share-wait-seconds-unavailable syntax-error ExpectedToken <<SQL
+SELECT id FROM jobs FOR SHARE WAIT 1;
+SQL
+
+case legacy-share-has-no-wait-policy syntax-error ExpectedToken <<SQL
+SELECT id FROM jobs LOCK IN SHARE MODE NOWAIT;
+SQL
+
+case noninteger-wait syntax-error ExpectedToken <<SQL
+SELECT id FROM jobs FOR UPDATE WAIT 0.5;
+SQL

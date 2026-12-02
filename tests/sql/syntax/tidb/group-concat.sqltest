@@ -1,0 +1,55 @@
+catalog measurements <<DDL
+CREATE TABLE items (id INT, label VARCHAR(20));
+DDL
+
+case ordered-values valid catalog=measurements <<SQL
+SELECT GROUP_CONCAT(DISTINCTROW label, id ORDER BY 2 DESC, label ASC SEPARATOR '|') FROM items;
+SQL
+
+case decimal-order-is-expression valid catalog=measurements <<SQL
+SELECT GROUP_CONCAT(label ORDER BY 2.5 SEPARATOR '') FROM items;
+SQL
+
+case reject-wildcard syntax-error ExpectedToken <<SQL
+SELECT GROUP_CONCAT(*) FROM items;
+SQL
+
+case reject-nonliteral-separator syntax-error ExpectedToken <<SQL
+SELECT GROUP_CONCAT(label SEPARATOR CONCAT('a','b')) FROM items;
+SQL
+
+case require-by syntax-error ExpectedToken <<SQL
+SELECT GROUP_CONCAT(label ORDER id) FROM items;
+SQL
+
+case missing-order-position semantic-error InvalidQueryShape catalog=measurements <<SQL
+SELECT GROUP_CONCAT(label ORDER BY 2) FROM items;
+SQL
+
+case zero-order-position semantic-error InvalidQueryShape catalog=measurements <<SQL
+SELECT GROUP_CONCAT(label ORDER BY 0) FROM items;
+SQL
+
+case hexadecimal-separator-is-unavailable syntax-error ExpectedToken <<SQL
+SELECT GROUP_CONCAT(label SEPARATOR 0x7c) FROM items;
+SQL
+
+case unary-plus-constant-expression valid catalog=measurements <<SQL
+SELECT GROUP_CONCAT(label ORDER BY +2) FROM items;
+SQL
+
+case unsigned-outside-signed-ordinal-range valid catalog=measurements <<SQL
+SELECT GROUP_CONCAT(label ORDER BY 9223372036854775808) FROM items;
+SQL
+
+case inner-limit-is-mariadb-only syntax-error ExpectedToken <<SQL
+SELECT GROUP_CONCAT(label LIMIT 1) FROM items;
+SQL
+
+case grouped-integer-is-an-expression valid catalog=measurements <<SQL
+SELECT GROUP_CONCAT(ALL label ORDER BY (2)) FROM items;
+SQL
+
+case window-usage semantic-error InvalidQueryShape catalog=measurements <<SQL
+SELECT GROUP_CONCAT(label ORDER BY id) OVER () FROM items;
+SQL

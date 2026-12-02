@@ -3,6 +3,22 @@
 #include <unordered_set>
 
 namespace navidog::sql::compiler {
+void TiDBParser::lockingRead(SelectStatement &s) {
+  if (!at("FOR") && !at("LOCK")) return;
+  auto lock = rowLockPrefix(true, true);
+  if (!lock.legacyShare) {
+    if (eat("NOWAIT")) lock.wait = RowLockWait::NoWait;
+    else if (eat("SKIP")) {
+      expect("LOCKED");
+      lock.wait = RowLockWait::SkipLocked;
+    } else if (lock.strength == RowLockStrength::Update && eat("WAIT"))
+      lock.waitSeconds = std::to_string(ddlUnsignedInteger());
+  }
+  if (at("FOR") || at("LOCK") || at("WAIT") || at("NOWAIT") || at("SKIP"))
+    fail("unsupported wait option or additional locking clause in TiDB");
+  lock.origin.end = previous().range.end;
+  s.rowLocks.push_back(std::move(lock));
+}
 bool TiDBParser::nameToken() const {
   if (current().kind==TokenKind::Word && (at("SSL") || at("REQUIRE"))) return false;
   return MySQLParser::nameToken();

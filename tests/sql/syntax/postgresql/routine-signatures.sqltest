@@ -1,0 +1,40 @@
+case unnamed-sql-parameters routine-valid <<SQL
+CREATE FUNCTION add_pair(integer, DOUBLE PRECISION) RETURNS double precision
+LANGUAGE SQL AS $$ SELECT $1 + $2 $$;
+SQL
+
+case qualified-unnamed-type-and-mode-after-name routine-valid <<SQL
+CREATE FUNCTION add_pair(IN public.price_type, step IN integer) RETURNS integer
+LANGUAGE SQL RETURN $1 + step;
+SQL
+
+case returns-table-with-named-outputs routine-valid <<SQL
+CREATE FUNCTION top_entries(limit_to integer) RETURNS TABLE(id bigint, "Label" text)
+LANGUAGE SQL AS $$
+SELECT id, name FROM public.entries ORDER BY id DESC LIMIT top_entries.limit_to
+$$;
+SQL
+
+case scalar-set-return-value routine-valid <<SQL
+CREATE FUNCTION one_entry(integer) RETURNS SETOF integer LANGUAGE SQL RETURN $1;
+SQL
+
+case unnamed-parameters-in-plpgsql routine-valid <<SQL
+CREATE FUNCTION add_pair(integer, integer) RETURNS integer LANGUAGE plpgsql AS $$
+BEGIN RETURN $1 + $2; END;
+$$;
+SQL
+
+case duplicate-return-column routine-error DuplicateAlias <<SQL
+CREATE FUNCTION top_entries() RETURNS TABLE(id bigint, id text)
+LANGUAGE SQL AS $$ SELECT 1::bigint, 'text' $$;
+SQL
+
+case returns-table-with-out-parameter routine-error InvalidQueryShape <<SQL
+CREATE FUNCTION top_entries(OUT result bigint) RETURNS TABLE(id bigint)
+LANGUAGE SQL AS $$ SELECT 1::bigint $$;
+SQL
+
+case unknown-positional-argument routine-error UnknownColumn <<SQL
+CREATE FUNCTION top_entries(integer) RETURNS int LANGUAGE SQL RETURN $2;
+SQL

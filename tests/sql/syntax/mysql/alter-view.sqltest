@@ -1,0 +1,23 @@
+case alter-view-select valid <<SQL
+ALTER VIEW inventory_report AS SELECT item_id, quantity FROM inventory;
+SQL
+
+case alter-view-characteristics-and-columns valid <<SQL
+ALTER ALGORITHM = MERGE DEFINER = CURRENT_USER SQL SECURITY INVOKER
+VIEW inventory_report (item_id, on_hand)
+AS SELECT item_id, quantity FROM inventory WHERE quantity > 0 WITH LOCAL CHECK OPTION;
+SQL
+
+case alter-view-with-scalar-subquery valid <<SQL
+ALTER VIEW inventory_report AS
+SELECT i.item_id, (SELECT MAX(box.qty) FROM box WHERE box.item_id = i.item_id) AS amount
+FROM inventory i;
+SQL
+
+case alter-view-invalid-output-count semantic-error InvalidQueryShape <<SQL
+ALTER VIEW inventory_report (item_id) AS SELECT item_id, quantity FROM inventory;
+SQL
+
+case alter-view-disallows-variable semantic-error InvalidQueryShape <<SQL
+ALTER VIEW inventory_report AS SELECT @session_quantity AS quantity;
+SQL

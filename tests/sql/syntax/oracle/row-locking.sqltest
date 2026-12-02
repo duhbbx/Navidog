@@ -1,0 +1,73 @@
+catalog jobs <<DDL
+CREATE TABLE jobs (id NUMBER, owner_id NUMBER);
+CREATE TABLE owners (id NUMBER);
+DDL
+
+case qualified-column-wait valid catalog=jobs <<SQL
+SELECT j.id FROM jobs j JOIN owners o ON j.owner_id = o.id
+ORDER BY j.id FOR UPDATE OF j.owner_id WAIT 2;
+SQL
+
+case unprojected-lock-column valid catalog=jobs <<SQL
+SELECT id FROM jobs FOR UPDATE OF owner_id NOWAIT;
+SQL
+
+case timed-zero valid <<SQL
+SELECT id FROM jobs FOR UPDATE WAIT 0;
+SQL
+
+case timed-maximum valid <<SQL
+SELECT id FROM jobs FOR UPDATE WAIT 4294967295;
+SQL
+
+case skip-locked valid <<SQL
+SELECT id FROM jobs FOR UPDATE SKIP LOCKED;
+SQL
+
+case locking-with-analytic valid <<SQL
+SELECT COUNT(*) OVER () FROM jobs FOR UPDATE;
+SQL
+
+case missing-column semantic-error UnknownColumn catalog=jobs <<SQL
+SELECT j.id FROM jobs j FOR UPDATE OF j.missing;
+SQL
+
+case projection-alias-is-not-lock-target semantic-error UnknownColumn catalog=jobs <<SQL
+SELECT id AS projected_id FROM jobs FOR UPDATE OF projected_id;
+SQL
+
+case ambiguous-lock-column semantic-error AmbiguousColumn catalog=jobs <<SQL
+SELECT j.id FROM jobs j JOIN owners o ON j.owner_id = o.id FOR UPDATE OF id;
+SQL
+
+case row-limit-with-lock semantic-error InvalidQueryShape <<SQL
+SELECT id FROM jobs ORDER BY id FETCH FIRST 1 ROW ONLY FOR UPDATE;
+SQL
+
+case lock-distinct semantic-error InvalidQueryShape catalog=jobs <<SQL
+SELECT DISTINCT id FROM jobs FOR UPDATE;
+SQL
+
+case lock-aggregate semantic-error InvalidQueryShape catalog=jobs <<SQL
+SELECT COUNT(*) FROM jobs FOR UPDATE;
+SQL
+
+case lock-subquery syntax-error ExpectedToken <<SQL
+SELECT id FROM (SELECT id FROM jobs FOR UPDATE) j;
+SQL
+
+case wait-non-integer syntax-error ExpectedToken <<SQL
+SELECT id FROM jobs FOR UPDATE WAIT 1.5;
+SQL
+
+case wait-too-large semantic-error InvalidQueryShape <<SQL
+SELECT id FROM jobs FOR UPDATE WAIT 4294967296;
+SQL
+
+case wait-option-cannot-repeat syntax-error ExpectedToken <<SQL
+SELECT id FROM jobs FOR UPDATE NOWAIT WAIT 6;
+SQL
+
+case wait-time-unit-newer-baseline unsupported <<SQL
+SELECT id FROM jobs FOR UPDATE WAIT 3 MILLISECONDS;
+SQL

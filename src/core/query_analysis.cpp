@@ -95,6 +95,10 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
     try {
       sql::compiler::LanguageOptions options;
       options.extension = compilerExtensionFor(profile.driver);
+      options.postgresMajor = compilerPostgresMajor(profile.driver, profile.version, profile.detectedVersion);
+      options.mysqlLegacyLockPriority = compilerMysqlLegacyLockPriority(
+          profile.driver, profile.version, profile.detectedVersion);
+      options.oracleMajor = compilerOracleMajor(profile.driver, profile.version, profile.detectedVersion);
       options.limits.sourceBytes = statementBytes;
       options.limits.tokens = 40000;
       options.limits.nodes = 20000;
@@ -109,9 +113,11 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
           scriptDialect(profile.driver));
       const bool mysqlTrigger=span.compound && isMySqlFamily(profile.driver) &&
           sql::isCreateTrigger(original,sql::Dialect::MySQL);
+      const bool postgresTrigger = span.compound && dialect(profile.driver) == sql::compiler::Dialect::PostgreSQL &&
+          sql::isCreateTrigger(original, sql::Dialect::PostgreSQL);
       const bool oraclePackage=span.compound && usesOracleSql(profile.driver) &&
           sql::isPackageSpecification(original,sql::Dialect::Oracle);
-      if (span.compound && profile.driver != DatabaseKind::SQLite && !mysqlTrigger && !oraclePackage) {
+      if (span.compound && profile.driver != DatabaseKind::SQLite && !mysqlTrigger && !postgresTrigger && !oraclePackage) {
         auto routine = sql::compiler::compileRoutine(
             dialect(profile.driver), std::string(original), options,
             declarations.get(),
@@ -119,23 +125,12 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
              schema.toStdString(),
              dialect(profile.driver),
              {}});
-        item.kind = routine.ast.function ? "FUNCTION" : "PROCEDURE";
+        item.kind = routine.ast.oraclePackageBody ? "PACKAGE BODY"
+                  : routine.ast.anonymousBlock ? (routine.ast.dialect == sql::compiler::Dialect::PostgreSQL
+                                                   ? "DO" : "PL/SQL BLOCK")
+                  : routine.ast.function ? "FUNCTION" : "PROCEDURE";
         if (routine.ok()) {
-          sql::compiler::RoutineDefinition definition;
-          definition.procedure = !routine.ast.function;
-          definition.minArguments = definition.maxArguments =
-              routine.ast.parameters.size();
-          definition.resultType =
-              routine.ast.result.arrayDimensions
-                  ? sql::compiler::ValueType::Unknown
-                  : sql::compiler::typeCategory(routine.ast.result.name,
-                                                dialect(profile.driver));
-          for (auto id : routine.ast.parameters)
-            if (routine.ast.symbols[id].initializer.end >
-                routine.ast.symbols[id].initializer.begin)
-              --definition.minArguments;
-          if (auto error = declarations->declareRoutine(
-                  routine.ast.name, std::move(definition), routine.ast.origin))
+          if (auto error = declarations->observe(routine))
             routine.diagnostics.push_back(*error);
         }
         if (routine.ok()) {
@@ -153,7 +148,7 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
           QStringList routineName;
           for (const auto &part : routine.ast.name)
             routineName << QString::fromStdString(part);
-          item.objects << routineName.join('.').left(256);
+          if (!routineName.isEmpty()) item.objects << routineName.join('.').left(256);
           for (const auto &node : routine.model.nodes)
             for (const auto &query : node.code.queries) {
               ++item.queries;
@@ -237,8 +232,15 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
         }
       if (result->ok()) {
         item.state = SqlAnalysisState::Parsed;
-        item.kind = QString::fromLatin1(sql::compiler::statementKindName(
-            result->model[result->model.roots.front() - 1].kind));
+        const auto &statement = result->model[result->model.roots.front() - 1];
+        if (statement.postgresExplain && statement.postgresExplain->analyze() && statement.source) {
+          const auto &planned = result->model.at(statement.source - 1);
+          item.explainCreatesObject = planned.kind == sql::compiler::StatementKind::Create && bool(planned.ddl);
+          item.explainCreatesTemporaryObject = item.explainCreatesObject && planned.ddl->temporary;
+        }
+        item.kind = QString::fromLatin1(statement.sqliteMaintenance
+            ? sql::compiler::sqliteMaintenanceName(statement.sqliteMaintenance->action)
+            : statement.sqlServerExecute ? "EXEC" : sql::compiler::statementKindName(statement.kind));
         try {
           const auto json =
               sql::compiler::dumpModel(*result, 2 * 1024 * 1024 - astBytes);

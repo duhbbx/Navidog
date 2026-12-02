@@ -1,5 +1,108 @@
 #include "frontends.hpp"
 namespace navidog::sql::compiler {
+ExprId Parser::mysqlGroupConcat(QualifiedName name, std::size_t begin) {
+  auto syntax = std::make_shared<MySqlGroupConcat>();
+  const bool distinct = eat("DISTINCT") || eat("DISTINCTROW");
+  if (at("ALL")) {
+    if (context_.dialect != Dialect::TiDB)
+      fail("GROUP_CONCAT has no ALL quantifier production in this dialect");
+    take();
+  }
+  const auto value = [&] {
+    const auto id = expression();
+    if (context_.ast.expression(id).kind == ExprKind::Star)
+      fail("GROUP_CONCAT requires a value instead of a wildcard");
+    requireScalar(id);
+    return id;
+  };
+  std::vector<ExprId> operands;
+  do {
+    if (syntax->arguments >= context_.options.limits.columnsPerQuery)
+      fail("GROUP_CONCAT argument count exceeds budget", DiagnosticCode::ResourceLimit);
+    operands.push_back(value());
+    ++syntax->arguments;
+  } while (eat(","));
+  if (eat("ORDER")) {
+    expect("BY");
+    do {
+      if (syntax->ordering.size() >= context_.options.limits.columnsPerQuery)
+        fail("GROUP_CONCAT ordering key count exceeds budget", DiagnosticCode::ResourceLimit);
+      syntaxNode();
+      const bool grouped = at("(");
+      const auto order = value();
+      operands.push_back(order);
+      GroupConcatOrdering key;
+      key.parenthesizedLiteral = context_.dialect == Dialect::TiDB && grouped &&
+          context_.ast.expression(order).kind == ExprKind::Number;
+      key.descending = eat("DESC");
+      if (!key.descending) key.explicitAscending = eat("ASC");
+      syntax->ordering.push_back(std::move(key));
+    } while (eat(","));
+  }
+  if (eat("SEPARATOR")) {
+    syntax->separatorKeyword = previous().range;
+    if (current().kind == TokenKind::String) {
+      syntax->separator = GroupConcatSeparator::Text;
+      operands.push_back(primary());
+    } else if ((context_.dialect == Dialect::MySQL || context_.dialect == Dialect::MariaDB) &&
+               current().kind == TokenKind::BinaryLiteral) {
+      syntax->separator = GroupConcatSeparator::Hexadecimal;
+      const auto &raw = current().value;
+      const bool prefixed = raw.front() == '0';
+      const auto base = prefixed ? raw[1] : raw[0];
+      const auto digits = std::string_view(raw).substr(2, raw.size() - (prefixed ? 2 : 3));
+      if ((prefixed && digits.empty()) ||
+          ((base == 'x' || base == 'X') && !prefixed && (digits.size() % 2)))
+        fail("invalid binary GROUP_CONCAT separator");
+      if (base == 'x' || base == 'X') {
+        if (digits.find_first_not_of("0123456789abcdefABCDEF") != std::string_view::npos)
+          fail("invalid hexadecimal GROUP_CONCAT separator");
+        syntax->hexSeparator = (digits.size() % 2 ? "0" : "") + asciiUpper(std::string(digits));
+      } else {
+        if (digits.find_first_not_of("01") != std::string_view::npos)
+          fail("invalid bit literal as a GROUP_CONCAT separator");
+        const auto padded = (8 - digits.size() % 8) % 8;
+        std::size_t bitCount = padded;
+        unsigned nibble = 0;
+        if (bitCount >= 4) {
+          syntax->hexSeparator.push_back('0');
+          bitCount -= 4;
+        }
+        for (std::size_t i = 0; i < digits.size(); ++i) {
+          if ((i & 4095u) == 0) checkStop(context_);
+          const auto digit = digits[i];
+          nibble = (nibble << 1) | unsigned(digit - '0');
+          if (++bitCount == 4) {
+            syntax->hexSeparator.push_back("0123456789ABCDEF"[nibble]);
+            bitCount = nibble = 0;
+          }
+        }
+      }
+      take();
+    } else {
+      fail("GROUP_CONCAT SEPARATOR requires a literal supported by this dialect");
+    }
+  }
+  if (eat("LIMIT")) {
+    if (context_.dialect != Dialect::MariaDB)
+      fail("GROUP_CONCAT LIMIT is MariaDB-specific");
+    syntax->limit = GroupConcatLimit::Count;
+    operands.push_back(limitValue());
+    if (eat("OFFSET")) {
+      syntax->limit = GroupConcatLimit::CountOffset;
+      operands.push_back(limitValue());
+    } else if (eat(",")) {
+      syntax->limit = GroupConcatLimit::OffsetCount;
+      operands.push_back(limitValue());
+    }
+  }
+  expect(")");
+  Expr result{ExprKind::Call, {begin, previous().range.end}, {}, std::move(name), std::move(operands)};
+  result.distinct = distinct;
+  result.mysqlGroupConcat = std::move(syntax);
+  return node(std::move(result));
+}
+
 Parser::DdlGrammar MySQLParser::ddlGrammar() const {
   DdlGrammar g;
   g.mysql = true;
@@ -15,6 +118,33 @@ Parser::DmlGrammar MySQLParser::dmlGrammar() const {
 void MySQLParser::pagination(SelectStatement &s) {
   limitOffset(s, true, false);
 }
+RowLockSyntax MySQLParser::rowLockPrefix(bool forShare, bool tableTargets) {
+  syntaxNode();
+  RowLockSyntax lock;
+  lock.origin.begin = current().range.begin;
+  if (eat("FOR")) {
+    if (forShare && eat("SHARE")) lock.strength = RowLockStrength::Share;
+    else expect("UPDATE");
+    if (tableTargets && eat("OF")) {
+      do {
+        syntaxNode();
+        auto target = qualifiedName();
+        if (target.size() > 2) fail("lock targets allow only a database qualifier");
+        lock.targets.push_back(std::move(target));
+      } while (eat(","));
+    } else if (at("OF")) {
+      fail("this dialect does not accept an OF list for locking reads");
+    }
+  } else {
+    expect("LOCK");
+    expect("IN");
+    expect("SHARE");
+    expect("MODE");
+    lock.strength = RowLockStrength::Share;
+    lock.legacyShare = true;
+  }
+  return lock;
+}
 void MySQLParser::lockingRead(SelectStatement &s) {
   if (context_.dialect != Dialect::MySQL || context_.options.extension != SqlExtension::None)
     return;
@@ -23,22 +153,8 @@ void MySQLParser::lockingRead(SelectStatement &s) {
       fail("MySQL requires parentheses around a SELECT with row locks in a set operation");
     if (s.valuesQuery)
       fail("MySQL row locking requires SELECT");
-    syntaxNode();
-    RowLockSyntax clause;
-    clause.origin.begin = current().range.begin;
-    if (eat("FOR")) {
-      if (!eat("UPDATE")) {
-        expect("SHARE");
-        clause.strength = RowLockStrength::Share;
-      }
-      if (eat("OF")) {
-        do {
-          syntaxNode();
-          auto target = qualifiedName();
-          if (target.size() > 2) fail("MySQL lock targets allow only a database qualifier");
-          clause.targets.push_back(std::move(target));
-        } while (eat(","));
-      }
+    auto clause = rowLockPrefix(true, true);
+    if (!clause.legacyShare) {
       if (eat("NOWAIT")) clause.wait = RowLockWait::NoWait;
       else if (eat("SKIP")) {
         expect("LOCKED");
@@ -46,13 +162,6 @@ void MySQLParser::lockingRead(SelectStatement &s) {
       }
       if (at("NOWAIT") || at("SKIP"))
         fail("use only one wait option for a MySQL locking clause");
-    } else {
-      expect("LOCK");
-      expect("IN");
-      expect("SHARE");
-      expect("MODE");
-      clause.strength = RowLockStrength::Share;
-      clause.legacyShare = true;
     }
     clause.origin.end = previous().range.end;
     if (!s.rowLocks.empty() && (clause.targets.empty() || s.rowLocks.front().targets.empty()))
@@ -84,7 +193,7 @@ Statement MySQLParser::triggerStatement() {
     else if(eat("UPDATE"))trigger->event=TriggerEvent::Update;
     else {expect("DELETE");trigger->event=TriggerEvent::Delete;}
     expect("ON");
-    trigger->target=qualifiedName();
+    trigger->target=referencedName(NameCompletionKind::Table);
     if(trigger->target.size()>2)fail("MySQL trigger targets allow only a database qualifier");
     trigger->targetOrigin={trigger->target.front().range.begin,trigger->target.back().range.end};
     expect("FOR");expect("EACH");expect("ROW");

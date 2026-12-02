@@ -1,0 +1,118 @@
+catalog inventory_fixture <<DDL
+CREATE TABLE inventory (id INT PRIMARY KEY, sku INT, stock_amount INT);
+DDL
+
+case handler-open-aliased valid catalog=inventory_fixture <<SQL
+HANDLER inventory OPEN AS stock_rows;
+SQL
+
+case handler-scan-filter valid catalog=inventory_fixture <<SQL
+HANDLER inventory OPEN stock_rows;
+HANDLER stock_rows READ FIRST WHERE ABS(stock_rows.stock_amount) > 1 LIMIT 2;
+HANDLER stock_rows READ NEXT;
+HANDLER stock_rows CLOSE;
+SQL
+
+case handler-indexed-read valid catalog=inventory_fixture <<SQL
+HANDLER inventory OPEN;
+HANDLER inventory READ `PRIMARY` >= (ABS(-12)) LIMIT 1 OFFSET 2;
+HANDLER inventory READ `PRIMARY` PREV;
+HANDLER inventory CLOSE;
+SQL
+
+case handler-stays-open-across-transactions valid catalog=inventory_fixture <<SQL
+START TRANSACTION;
+HANDLER inventory OPEN;
+COMMIT;
+HANDLER inventory READ NEXT;
+START TRANSACTION;
+ROLLBACK;
+HANDLER inventory READ NEXT;
+HANDLER inventory CLOSE;
+SQL
+
+case handler-session-state-may-predate-script valid <<SQL
+HANDLER stock_rows READ NEXT WHERE unknown_column > 1;
+SQL
+
+case handler-open-missing-table semantic-error UnknownTable catalog=inventory_fixture <<SQL
+HANDLER missing_table OPEN;
+SQL
+
+case handler-open-view semantic-error InvalidQueryShape catalog=inventory_fixture <<SQL
+CREATE VIEW inventory_view AS SELECT id FROM inventory;
+HANDLER inventory_view OPEN;
+SQL
+
+case handler-prefix-arity semantic-error InvalidQueryShape <<SQL
+CREATE TABLE inventory (id INT PRIMARY KEY, sku INT);
+HANDLER inventory OPEN;
+HANDLER inventory READ `PRIMARY` = (1,2);
+SQL
+
+case handler-missing-column semantic-error UnknownColumn catalog=inventory_fixture <<SQL
+HANDLER inventory OPEN;
+HANDLER inventory READ FIRST WHERE missing_column <> 1;
+SQL
+
+case handler-read-table-qualifier-not-original semantic-error UnknownColumn catalog=inventory_fixture <<SQL
+HANDLER inventory OPEN AS stock_rows;
+HANDLER stock_rows READ FIRST WHERE inventory.stock_amount > 1;
+SQL
+
+case handler-key-expression-cannot-use-columns semantic-error UnknownColumn catalog=inventory_fixture <<SQL
+HANDLER inventory OPEN;
+HANDLER inventory READ `PRIMARY` = (sku);
+SQL
+
+case handler-index-name-must-quote-primary syntax-error ExpectedToken <<SQL
+HANDLER inventory READ PRIMARY FIRST;
+SQL
+
+case handler-invalid-key-operator syntax-error ExpectedToken <<SQL
+HANDLER inventory READ by_sku <> (1);
+SQL
+
+case handler-subquery-prohibited syntax-error ExpectedToken <<SQL
+HANDLER inventory READ FIRST WHERE id > (SELECT 1);
+SQL
+
+case handler-qualified-read-invalid syntax-error ExpectedToken <<SQL
+HANDLER app.inventory READ FIRST;
+SQL
+
+case handler-known-duplicate-open semantic-error DuplicateAlias catalog=inventory_fixture <<SQL
+HANDLER inventory OPEN AS stock_rows;
+HANDLER inventory OPEN AS stock_rows;
+SQL
+
+case handler-known-closed-alias semantic-error InvalidQueryShape catalog=inventory_fixture <<SQL
+HANDLER inventory OPEN AS stock_rows;
+HANDLER stock_rows CLOSE;
+HANDLER stock_rows READ NEXT;
+SQL
+
+case handler-invalid-after-table-change semantic-error InvalidQueryShape catalog=inventory_fixture <<SQL
+HANDLER inventory OPEN AS stock_rows;
+ALTER TABLE inventory MODIFY stock_amount INT NOT NULL;
+HANDLER stock_rows READ NEXT;
+SQL
+
+case handler-in-procedure-invalid routine-error InvalidQueryShape <<SQL
+CREATE PROCEDURE read_stock()
+BEGIN
+  HANDLER inventory OPEN;
+END;
+SQL
+
+case handler-invalid-after-rename semantic-error InvalidQueryShape catalog=inventory_fixture <<SQL
+HANDLER inventory OPEN AS stock_rows;
+RENAME TABLE inventory TO inventory_staging;
+HANDLER stock_rows READ NEXT;
+SQL
+
+case handler-invalid-after-index-change semantic-error InvalidQueryShape catalog=inventory_fixture <<SQL
+HANDLER inventory OPEN AS stock_rows;
+CREATE INDEX idx_sku ON inventory (sku);
+HANDLER stock_rows READ NEXT;
+SQL

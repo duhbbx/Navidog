@@ -1,0 +1,78 @@
+catalog event_tables <<DDL
+CREATE TABLE items (id INT, amount INT);
+DDL
+
+case create-event-single routine-valid catalog=event_tables <<SQL
+CREATE DEFINER = 'scheduler'@'localhost' EVENT IF NOT EXISTS daily_event
+ON SCHEDULE AT CURRENT_TIMESTAMP + INTERVAL 1 DAY
+ON COMPLETION PRESERVE DISABLE COMMENT 'Updates the inventory'
+DO UPDATE items SET amount = amount + 1 WHERE id = 1;
+SQL
+
+case create-event-repeating-body routine-valid catalog=event_tables <<SQL
+DELIMITER $$
+CREATE EVENT repeating_event
+  ON SCHEDULE EVERY '1:10' DAY_HOUR
+  STARTS '2035-01-01 09:00:00' ENDS '2035-03-01 09:00:00'
+  ON COMPLETION NOT PRESERVE DISABLE
+  DO BEGIN
+    DECLARE expected_id INT DEFAULT 1;
+    UPDATE items SET amount = ABS(amount) WHERE id = expected_id;
+  END$$
+DELIMITER ;
+SQL
+
+case alter-event-schedule-and-body routine-valid catalog=event_tables <<SQL
+ALTER EVENT repeating_event ON SCHEDULE EVERY 6 HOUR
+ON COMPLETION PRESERVE RENAME TO renamed_event DISABLE COMMENT 'Updated'
+DO DELETE FROM items WHERE id = 1;
+SQL
+
+case alter-event-comment-only routine-valid <<SQL
+ALTER EVENT daily_event COMMENT 'New description';
+SQL
+
+case create-event-missing-schedule routine-error ExpectedToken <<SQL
+CREATE EVENT daily_event DO SELECT 1;
+SQL
+
+case create-event-missing-body routine-error ExpectedToken <<SQL
+CREATE EVENT daily_event ON SCHEDULE EVERY 2 HOUR;
+SQL
+
+case create-event-missing-interval-unit routine-error ExpectedToken <<SQL
+CREATE EVENT daily_event ON SCHEDULE EVERY 2 DO SELECT 1;
+SQL
+
+case create-event-unknown-table routine-error UnknownTable catalog=event_tables <<SQL
+CREATE EVENT daily_event ON SCHEDULE EVERY 1 DAY DO UPDATE missing SET amount = 0;
+SQL
+
+case create-event-unknown-column routine-error UnknownColumn catalog=event_tables <<SQL
+CREATE EVENT daily_event ON SCHEDULE EVERY 1 DAY DO UPDATE items SET missing = 0;
+SQL
+
+case mysql-event-or-replace routine-error UnsupportedSyntax <<SQL
+CREATE OR REPLACE EVENT daily_event ON SCHEDULE EVERY 1 DAY DO SELECT 1;
+SQL
+
+case alter-event-missing-attribute routine-error ExpectedToken <<SQL
+ALTER EVENT daily_event;
+SQL
+
+case create-event-zero-period routine-error InvalidQueryShape <<SQL
+CREATE EVENT daily_event ON SCHEDULE EVERY 0 DAY DO SELECT 1;
+SQL
+
+case create-event-schedule-virtual-source routine-valid catalog=event_tables <<SQL
+CREATE EVENT daily_event ON SCHEDULE AT (SELECT '2035-01-01 00:00:00' FROM DUAL)
+DO TRUNCATE TABLE items;
+SQL
+
+case create-event-invalid-table-in-schedule routine-error InvalidQueryShape <<SQL
+CREATE EVENT daily_event ON SCHEDULE AT (SELECT '2035-01-01' FROM items) DO SELECT 1;
+SQL
+
+case event-once-with-subsecond-offset routine-valid <<SQL
+CREATE EVENT daily_event ON SCHEDULE AT CURRENT_TIMESTAMP + INTERVAL 1 MICROSECOND DO SELECT 1;
+SQL

@@ -24,8 +24,9 @@ public:
   using Read = std::function<std::pair<QString, int>()>;
   SqlCompletionController(Read, QObject *parent = nullptr);
   ~SqlCompletionController() override;
-  void setContext(navidog::DatabaseKind, const QString &, const QString &, bool calciteExtensions);
-  void setMetadataSnapshot(navidog::MetadataSnapshotPtr);
+  void setContext(navidog::DatabaseKind, const QString &, const QString &, bool calciteExtensions,
+                  std::optional<int> postgresMajor={}, bool mysqlLegacyLockPriority=false, std::optional<int> oracleMajor={});
+  void setMetadataSnapshot(navidog::MetadataSnapshotPtr, QVector<navidog::MetadataSnapshotPtr> related);
   void invalidate();
   void request(Activation = Activation::Automatic);
 signals:
@@ -38,7 +39,11 @@ private:
   navidog::DatabaseKind kind_ = navidog::DatabaseKind::Unknown;
   QString database_, schema_;
   navidog::MetadataSnapshotPtr metadata_;
+  QVector<navidog::MetadataSnapshotPtr> related_;
   bool calciteExtensions_ = false;
+  std::optional<int> postgresMajor_;
+  bool mysqlLegacyLockPriority_ = false;
+  std::optional<int> oracleMajor_;
   std::uint64_t generation_ = 0, runningGeneration_ = 0;
   bool running_ = false, requested_ = false;
   Activation activation_ = Activation::Automatic;

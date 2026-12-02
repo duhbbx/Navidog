@@ -1,0 +1,97 @@
+catalog invoice <<DDL
+CREATE TABLE invoice (id integer, customer_id integer);
+CREATE TABLE customer (id integer);
+DDL
+
+case strengths-and-policies valid catalog=invoice <<SQL
+SELECT i.id FROM invoice AS i JOIN customer AS c ON c.id = i.customer_id
+ORDER BY i.id LIMIT 15 FOR NO KEY UPDATE OF i SKIP LOCKED FOR KEY SHARE OF c NOWAIT;
+SQL
+
+case locking-before-pagination valid <<SQL
+SELECT id FROM invoice FOR UPDATE OFFSET 2 LIMIT 5;
+SQL
+
+case overlapping-lock-clauses valid <<SQL
+SELECT id FROM invoice FOR UPDATE FOR SHARE OF invoice, invoice NOWAIT;
+SQL
+
+case parenthesized-locks valid <<SQL
+(SELECT id FROM invoice FOR SHARE) ORDER BY id LIMIT 1 FOR UPDATE;
+SQL
+
+case lock-inside-source valid <<SQL
+SELECT i.id FROM (SELECT id FROM invoice FOR KEY SHARE) AS i;
+SQL
+
+case lock-table-query valid <<SQL
+TABLE invoice FOR KEY SHARE;
+SQL
+
+case legacy-read-only valid <<SQL
+SELECT DISTINCT id FROM invoice FOR READ ONLY LIMIT 3;
+SQL
+
+case non-nullable-side valid catalog=invoice <<SQL
+SELECT i.id FROM invoice i LEFT JOIN customer c ON i.customer_id = c.id FOR UPDATE OF i;
+SQL
+
+case alias-instead-of-base-name semantic-error InvalidQueryShape <<SQL
+SELECT i.id FROM invoice AS i FOR UPDATE OF invoice;
+SQL
+
+case unqualified-lock-target semantic-error InvalidQueryShape <<SQL
+SELECT id FROM public.invoice FOR UPDATE OF public.invoice;
+SQL
+
+case nullable-side-explicit semantic-error InvalidQueryShape catalog=invoice <<SQL
+SELECT i.id FROM invoice i LEFT JOIN customer c ON i.customer_id = c.id FOR UPDATE OF c;
+SQL
+
+case nullable-side-implicit semantic-error InvalidQueryShape catalog=invoice <<SQL
+SELECT i.id FROM invoice i LEFT JOIN customer c ON i.customer_id = c.id FOR UPDATE;
+SQL
+
+case explicit-cte-target semantic-error InvalidQueryShape <<SQL
+WITH pending AS (SELECT id FROM invoice) SELECT id FROM pending FOR UPDATE OF pending;
+SQL
+
+case explicit-function-target semantic-error InvalidQueryShape <<SQL
+SELECT * FROM generate_series(1, 2) AS g FOR UPDATE OF g;
+SQL
+
+case aggregate-lock semantic-error InvalidQueryShape catalog=invoice <<SQL
+SELECT SUM(id) FROM invoice FOR SHARE;
+SQL
+
+case window-lock semantic-error InvalidQueryShape <<SQL
+SELECT ROW_NUMBER() OVER (ORDER BY id) FROM invoice FOR SHARE;
+SQL
+
+case set-lock semantic-error InvalidQueryShape <<SQL
+SELECT id FROM invoice UNION SELECT id FROM customer FOR SHARE;
+SQL
+
+case values-lock semantic-error InvalidQueryShape <<SQL
+VALUES (1) FOR UPDATE;
+SQL
+
+case ties-with-skip-locked semantic-error InvalidQueryShape <<SQL
+SELECT id FROM invoice ORDER BY id FETCH FIRST ROW WITH TIES FOR UPDATE SKIP LOCKED;
+SQL
+
+case missing-mode syntax-error ExpectedToken <<SQL
+SELECT id FROM invoice FOR NO KEY;
+SQL
+
+case missing-target syntax-error ExpectedToken <<SQL
+SELECT id FROM invoice FOR UPDATE OF;
+SQL
+
+case no-mixing-read-only-with-locks syntax-error ExpectedToken <<SQL
+SELECT id FROM invoice FOR READ ONLY FOR UPDATE;
+SQL
+
+case pagination-splits-locks syntax-error ExpectedToken <<SQL
+SELECT id FROM invoice FOR UPDATE LIMIT 1 FOR SHARE;
+SQL

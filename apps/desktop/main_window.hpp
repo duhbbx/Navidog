@@ -106,7 +106,7 @@ class MainWindow final : public QMainWindow {
     void requestQueryCatalog(QueryPane *, bool schema);
     bool changeQueryContext(QueryPane *, QueryContextPart part);
     void cacheQueryCatalog(const QString &, const navidog::CatalogNode &,
-                           const navidog::CatalogResult &);
+                           const navidog::CatalogResult &, const QueryPane *requestingPane = nullptr);
     navidog::ui::QuickEntryBar *quickEntries_;
     QToolButton *removeConnectionButton_;
     QAction *newConnectionAction_ = nullptr, *renameAction_ = nullptr,

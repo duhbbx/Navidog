@@ -29,16 +29,25 @@
 #include <QVBoxLayout>
 
 namespace {using A=navidog::TableAction;bool dangerous(A a){return a==A::Drop || a==A::DeleteRows || a==A::Truncate;}bool fileAction(A a){return a==A::ImportCsv || a==A::ExportCsv || a==A::ExportSql || a==A::Dictionary;}}
+constexpr int GenerationRuleKeysRole = Qt::UserRole;
+
 class GenerationRuleModel final : public QAbstractTableModel {
     struct Entry {
         navidog::TableColumn column;
-        QString kind, value, distribution, reference;
+        QString kind, value, distribution, reference, enumPreview;
+        bool requiresEnum = false;
         bool readOnly = false;
     };
     QVector<Entry> entries_;
     QJsonObject suggested_;
     const QStringList keys_ = navidog::generationRuleKeys();
     const QStringList labels_ = navidog::generationRuleLabels();
+    bool allowsRule(const Entry& field, const QString& kind) const {
+        if (kind == "foreign") return !field.reference.isEmpty();
+        if (kind == "enum") return field.requiresEnum || !field.enumPreview.isEmpty();
+        if (kind == "default") return !field.requiresEnum;
+        return true;
+    }
 public:
     explicit GenerationRuleModel(QObject* parent) : QAbstractTableModel(parent) {}
 
@@ -55,6 +64,14 @@ public:
     QVariant data(const QModelIndex& index, int role) const override {
         if (!index.isValid()) return {};
         const auto& field = entries_[index.row()];
+        if (role == GenerationRuleKeysRole && index.column() == 2) {
+            QStringList allowed;
+            for (const auto& key : keys_)
+                if (allowsRule(field, key)) allowed << key;
+            return allowed;
+        }
+        if (role == Qt::ToolTipRole && index.column() == 3 && field.kind == "enum")
+            return field.enumPreview;
         if (role == Qt::ToolTipRole && !field.reference.isEmpty()) return field.reference;
         if (role != Qt::DisplayRole && role != Qt::EditRole) return {};
         switch (index.column()) {
@@ -62,7 +79,10 @@ public:
                        ? field.column.name + "  ↗" : field.column.name;
         case 1: return field.column.type;
         case 2: return role == Qt::EditRole ? field.kind : labels_.value(keys_.indexOf(field.kind));
-        case 3: return field.kind == "foreign" ? (role == Qt::EditRole ? QString{} : field.reference) : field.value;
+        case 3:
+            if (field.kind == "foreign") return role == Qt::EditRole ? QString{} : field.reference;
+            if (field.kind == "enum") return field.enumPreview;
+            return field.value;
         case 4: return role == Qt::DisplayRole && field.distribution.isEmpty() &&
                        (field.kind == "number" || field.kind == "temporal")
                        ? QString("均匀") : field.distribution;
@@ -75,7 +95,8 @@ public:
         const auto& field = entries_[index.row()];
         if (field.readOnly) return flags;
         if (index.column() == 2 ||
-            (index.column() == 3 && field.kind != "foreign" && field.kind != "default" && field.kind != "null") ||
+            (index.column() == 3 && field.kind != "foreign" && field.kind != "default" &&
+             field.kind != "null" && field.kind != "enum") ||
             (index.column() == 4 && (field.kind == "number" || field.kind == "temporal")))
             flags |= Qt::ItemIsEditable;
         return flags;
@@ -84,10 +105,11 @@ public:
         if (role != Qt::EditRole || !(flags(index) & Qt::ItemIsEditable)) return false;
         auto& field = entries_[index.row()];
         if (index.column() == 2) {
-            if (!keys_.contains(value.toString())) return false;
-            if (field.kind == value.toString()) return true;
-            field.kind = value.toString();
-            field.value = navidog::generationRuleExample(field.kind, field.column);
+            const auto kind = value.toString();
+            if (!keys_.contains(kind) || !allowsRule(field, kind)) return false;
+            if (field.kind == kind) return true;
+            field.kind = kind;
+            field.value = kind == "enum" ? QString{} : navidog::generationRuleExample(kind, field.column);
             field.distribution.clear();
             emit dataChanged(this->index(index.row(), 2), this->index(index.row(), 4));
             return true;
@@ -108,6 +130,8 @@ public:
             entry.column = column;
             entry.kind = rule.value("kind").toString();
             entry.value = rule.value("value").toString();
+            entry.requiresEnum = entry.kind == "enum";
+            if (navidog::isMySqlFamily(driver)) entry.enumPreview = navidog::generationRuleExample("enum", column);
             entry.readOnly = column.autoIncrement || !column.generation.isEmpty() ||
                              !column.generatedExpression.isEmpty() || column.protectedReason.contains("标识") ||
                              column.protectedReason.contains("生成") || column.protectedReason.contains("计算");
@@ -138,7 +162,9 @@ public:
     int applyConfiguration(const QJsonObject& configuration) {
         const auto compatibleRule = [&](const Entry& field) {
             auto rule = configuration.value(field.column.name).toObject();
-            if (rule.value("kind") == "foreign" && field.reference.isEmpty()) rule = {};
+            const auto kind = rule.value("kind").toString();
+            if (kind == "default" && field.requiresEnum) return suggested_.value(field.column.name).toObject();
+            if (!allowsRule(field, kind)) rule = {};
             return rule;
         };
         int matched = 0;
@@ -151,7 +177,7 @@ public:
             auto rule = compatibleRule(field);
             if (rule.isEmpty()) rule = suggested_.value(field.column.name).toObject();
             field.kind = rule.value("kind").toString();
-            field.value = rule.value("value").toString();
+            field.value = field.kind == "enum" ? QString{} : rule.value("value").toString();
             field.distribution = rule.value("distribution").toString();
         }
         if (!entries_.isEmpty()) emit dataChanged(index(0, 2), index(rowCount() - 1, 4));
@@ -172,9 +198,9 @@ public:
         }
         const auto keys = navidog::generationRuleKeys();
         const auto labels = navidog::generationRuleLabels();
-        const bool foreign = !index.data(Qt::ToolTipRole).toString().isEmpty();
+        const auto allowed = index.data(GenerationRuleKeysRole).toStringList();
         for (int i = 0; i < keys.size(); ++i)
-            if (keys[i] != "foreign" || foreign) select->addItem(labels[i], keys[i]);
+            if (allowed.contains(keys[i])) select->addItem(labels[i], keys[i]);
         return select;
     }
     void setEditorData(QWidget* editor, const QModelIndex& index) const override {
@@ -571,6 +597,8 @@ void TableTaskDialog::updateRuleHelp() {
         ruleHelp_->setText("输入日期范围或 ISO 时间。按小时分布时使用整日范围，可填 0..5@80;6..23@20。时间按 UTC 生成。");
     else if (kind == "choice")
         ruleHelp_->setText("候选项用分号分隔，例如 A@70;B@30。省略 @权重时，该项权重为 1。");
+    else if (kind == "enum")
+        ruleHelp_->setText("从当前表定义的枚举候选值中等概率抽取，无需填写规则参数。");
     else if (kind == "regex")
         ruleHelp_->setText("正则会生成全匹配文本，例如 [A-Z]{2}-[0-9]{4}。支持字符组、分支、分组和重复。");
     else if (kind == "foreign")

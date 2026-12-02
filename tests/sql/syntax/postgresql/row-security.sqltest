@@ -1,0 +1,14 @@
+case configuration-valid valid <<SQL
+ALTER TABLE app.documents ENABLE ROW LEVEL SECURITY;
+ALTER TABLE app.documents FORCE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS app.documents NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE app.documents DISABLE ROW LEVEL SECURITY;
+SQL
+
+case configuration-mixed-actions valid <<SQL
+ALTER TABLE documents ENABLE ROW LEVEL SECURITY, ADD COLUMN category text, FORCE ROW LEVEL SECURITY;
+SQL
+
+case incomplete-clause syntax-error ExpectedToken <<SQL
+ALTER TABLE documents FORCE ROW SECURITY;
+SQL

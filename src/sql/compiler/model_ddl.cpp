@@ -16,7 +16,7 @@ BasicTypeSpec<std::vector<std::string>> lowerTypeSpec(const Compilation &c,const
     out.nameQuoted.push_back(part.quoted);
   }
   out.arguments=t.arguments;out.modifiers=t.modifiers;out.lengthSemantics=t.lengthSemantics;
-  out.intervalType=t.intervalType;out.arrayDimensions=t.arrayDimensions;out.origin=t.origin;return out;
+  out.intervalType=t.intervalType;out.arrayDimensions=t.arrayDimensions;out.origin=t.origin;out.anchor=t.anchor;return out;
 }
 void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
   auto constraint = [&](const auto &k) { work.push_back(k.check); };
@@ -50,6 +50,18 @@ void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
     }
   for (const auto &option : d.sequenceOptions)
     work.push_back(option.second);
+  const auto partitionValues = [&](const auto &definitions) {
+    for (const auto &definition : definitions)
+      for (const auto &tuple : definition.values)
+        for (const auto &value : tuple) work.push_back(value.expression);
+  };
+  if (d.partition) {
+    work.push_back(d.partition->keyExpression);
+    if (d.partition->subpartition) work.push_back(d.partition->subpartition->keyExpression);
+    partitionValues(d.partition->definitions);
+  }
+  if (d.partitionOperation) partitionValues(d.partitionOperation->definitions);
+  if (d.sqlServerAlterIndex) work.push_back(d.sqlServerAlterIndex->partition);
   work.push_back(d.predicate);
   work.push_back(d.commentValue);
 }
@@ -112,6 +124,11 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
   out.object = in.object;
   out.name = qualified(in.name);
   out.indexedTable = qualified(in.indexedTable);
+  if (in.sqlServerAlterIndex) {
+    auto alteration = std::make_shared<SqlServerAlterIndex>(*in.sqlServerAlterIndex);
+    alteration->partition = id(alteration->partition);
+    out.sqlServerAlterIndex = std::move(alteration);
+  }
   out.likeTable = qualified(in.likeTable);
   out.indexMethod = qualified(in.indexMethod);
   if (in.virtualTable) {
@@ -155,11 +172,24 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
     action.origin = a.origin;
     out.actions.push_back(std::move(action));
   }
-  for (auto key : in.keys) {
-    key.expression = id(key.expression);
-    key.prefixLength = id(key.prefixLength);
-    out.keys.push_back(key);
+  const auto lowerIndexOptions = [&](const auto &input, auto &output) {
+    for (const auto &option : input) output.push_back({qualified(option.name), option.argument});
+  };
+  for (const auto &key : in.keys) {
+    auto &lowered = out.keys.emplace_back();
+    static_cast<IndexElement &>(lowered) = key;
+    lowered.expression = id(key.expression);
+    lowered.prefixLength = id(key.prefixLength);
+    lowered.collation = qualified(key.collation);
+    lowered.operatorClass = qualified(key.operatorClass);
+    lowered.collationOrigin = key.collationOrigin;
+    lowerIndexOptions(key.operatorClassOptions, lowered.operatorClassOptions);
   }
+  lowerIndexOptions(in.postgresIndexStorage, out.postgresIndexStorage);
+  out.postgresIndexNullsDistinct = in.postgresIndexNullsDistinct;
+  out.postgresIndexConcurrently = in.postgresIndexConcurrently;
+  out.postgresIndexOnly = in.postgresIndexOnly;
+  out.postgresIndexDescendants = in.postgresIndexDescendants;
   for (const auto &index:in.tableIndexes) {
     BasicTableIndex<std::string> result;
     if (index.name) result.name=name(*index.name);
@@ -177,6 +207,18 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
     out.sequenceOptions.push_back({opt.first, id(opt.second)});
   out.predicate = id(in.predicate);
   out.commentValue = id(in.commentValue);
+  if (in.commentColumn) out.commentColumn = name(*in.commentColumn);
+  for (const auto &signature : in.routineIdentities) {
+    auto &output = out.routineIdentities.emplace_back();
+    if (!signature) continue;
+    output.emplace();
+    for (const auto &argument : signature->arguments) {
+      auto &lowered = output->arguments.emplace_back();
+      lowered.mode = argument.mode;
+      if (argument.name) lowered.name = name(*argument.name);
+      lowered.type = lowerTypeSpec(c, argument.type);
+    }
+  }
   for (const auto &target : in.truncateTargets)
     out.truncateTargets.push_back(
         {qualified(target.name), target.only, target.descendants});
@@ -200,6 +242,8 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
   out.tablespace = in.tablespace;
   out.onCommit = in.onCommit;
   out.viewCheck = in.viewCheck;
+  out.sqlServerCreateOrAlter = in.sqlServerCreateOrAlter;
+  out.sqlServerViewAttributes = in.sqlServerViewAttributes;
   out.mysqlViewOptions = in.mysqlViewOptions;
   out.mysqlLoadableFunction = in.mysqlLoadableFunction;
   out.tableComment = in.tableComment;
@@ -221,15 +265,61 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
   }
   out.distribution = in.distribution;
   out.indexScope = in.indexScope;
+  const auto lowerPartitions = [&](const auto &input, auto &output) {
+    for (const auto &in : input) {
+      auto &definition = output.emplace_back();
+      definition.name = name(in.name);
+      definition.origin = in.origin;
+      if (in.engine) definition.engine = name(*in.engine);
+      definition.comment = in.comment;
+      definition.values = in.values;
+      for (auto &tuple : definition.values)
+        for (auto &value : tuple) value.expression = id(value.expression);
+      for (const auto &child : in.subpartitions) {
+        auto &sub = definition.subpartitions.emplace_back();
+        sub.name = name(child.name);
+        if (child.engine) sub.engine = name(*child.engine);
+        sub.comment = child.comment;
+        sub.origin = child.origin;
+      }
+    }
+  };
+  if (in.partitionOperation) {
+    const auto &source = *in.partitionOperation;
+    auto &operation = out.partitionOperation.emplace();
+    operation.kind = source.kind;
+    operation.all = source.all;
+    operation.count = source.count;
+    operation.partitionMethod = source.partitionMethod;
+    lowerPartitions(source.definitions, operation.definitions);
+    operation.targets = qualified(source.targets);
+    operation.exchangeTable = qualified(source.exchangeTable);
+    operation.validation = source.validation;
+    operation.origin = source.origin;
+  }
   if (in.partition) {
     const auto &source = *in.partition;
     auto &partition = out.partition.emplace();
     partition.origin = source.origin;
     partition.method = source.method;
     partition.linear = source.linear;
+    partition.columnList = source.columnList;
+    partition.keyExpression = id(source.keyExpression);
     partition.count = source.count;
     partition.algorithm = source.algorithm;
     for (const auto &column : source.columns) partition.columns.push_back(name(column));
+    if (source.subpartition) {
+      const auto &input = *source.subpartition;
+      auto &sub = partition.subpartition.emplace();
+      sub.method = input.method;
+      sub.linear = input.linear;
+      sub.keyExpression = id(input.keyExpression);
+      sub.count = input.count;
+      sub.algorithm = input.algorithm;
+      sub.origin = input.origin;
+      for (const auto &column : input.columns) sub.columns.push_back(name(column));
+    }
+    lowerPartitions(source.definitions, partition.definitions);
   }
   return out;
 }

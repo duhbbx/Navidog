@@ -1,0 +1,112 @@
+case postgres-cursor-declare-fetch-move valid <<SQL
+BEGIN;
+DECLARE target_cursor INSENSITIVE SCROLL CURSOR WITHOUT HOLD FOR
+  WITH items AS (SELECT id FROM orders) SELECT id FROM items ORDER BY id;
+FETCH NEXT FROM target_cursor;
+FETCH RELATIVE -1 IN target_cursor;
+MOVE ABSOLUTE -2 FROM target_cursor;
+FETCH ALL target_cursor;
+CLOSE target_cursor;
+COMMIT;
+SQL
+
+case postgres-cursor-held-across-commit valid <<SQL
+BEGIN;
+DECLARE held_cursor NO SCROLL CURSOR WITH HOLD FOR SELECT id FROM orders;
+COMMIT;
+FETCH FORWARD 10 FROM held_cursor;
+CLOSE ALL;
+SQL
+
+case postgres-cursor-explain-does-not-declare valid <<SQL
+EXPLAIN (FORMAT JSON) DECLARE items SCROLL CURSOR FOR SELECT * FROM orders;
+BEGIN;
+DECLARE items CURSOR FOR SELECT * FROM orders;
+CLOSE ALL;
+COMMIT;
+SQL
+
+case postgres-cursor-case-and-directions valid <<SQL
+BEGIN;
+DECLARE "Team" SCROLL CURSOR FOR VALUES (1), (2), (3), (4);
+FETCH FORWARD FROM "Team";
+FETCH +02 FROM "Team";
+FETCH BACKWARD ALL IN "Team";
+FETCH RELATIVE 1 FROM "Team";
+MOVE PRIOR FROM "Team";
+CLOSE "Team";
+COMMIT;
+SQL
+
+case postgres-cursor-survives-savepoint-rollback valid <<SQL
+BEGIN;
+DECLARE retained CURSOR FOR SELECT 1;
+SAVEPOINT before_later;
+DECLARE temporary_cursor CURSOR FOR SELECT 2;
+ROLLBACK TO before_later;
+FETCH NEXT FROM retained;
+CLOSE retained;
+COMMIT;
+SQL
+
+case postgres-cursor-with-exclusive-scroll-flags syntax-error InvalidQueryShape <<SQL
+BEGIN;
+DECLARE invalid SCROLL NO SCROLL CURSOR FOR SELECT 1;
+ROLLBACK;
+SQL
+
+case postgres-cursor-does-not-allow-dml-cte syntax-error InvalidQueryShape <<SQL
+DECLARE invalid CURSOR FOR WITH removed AS (DELETE FROM orders RETURNING id) SELECT id FROM removed;
+SQL
+
+case postgres-cursor-conflicting-row-lock-hold syntax-error InvalidQueryShape <<SQL
+DECLARE invalid CURSOR WITH HOLD FOR SELECT * FROM orders FOR UPDATE;
+SQL
+
+case postgres-cursor-fetch-absolute-needs-count syntax-error ExpectedToken <<SQL
+FETCH ABSOLUTE FROM c;
+SQL
+
+case postgres-cursor-fetch-count-is-int32 syntax-error ExpectedToken <<SQL
+FETCH FORWARD 2147483648 FROM c;
+SQL
+
+case postgres-cursor-duplicate-declaration semantic-error InvalidQueryShape <<SQL
+BEGIN;
+DECLARE cursor_one CURSOR FOR SELECT 1;
+DECLARE cursor_one CURSOR FOR SELECT 2;
+ROLLBACK;
+SQL
+
+case postgres-cursor-nohold-ends-with-commit semantic-error InvalidQueryShape <<SQL
+BEGIN;
+DECLARE cursor_one CURSOR WITHOUT HOLD FOR SELECT 1;
+COMMIT;
+FETCH FROM cursor_one;
+SQL
+
+case postgres-cursor-new-cursor-rolled-back semantic-error InvalidQueryShape <<SQL
+BEGIN;
+SAVEPOINT cutoff;
+DECLARE later_cursor CURSOR WITH HOLD FOR SELECT 2;
+ROLLBACK TO SAVEPOINT cutoff;
+FETCH later_cursor;
+ROLLBACK;
+SQL
+
+case postgres-cursor-close-is-not-rolled-back semantic-error InvalidQueryShape <<SQL
+BEGIN;
+DECLARE cursor_one CURSOR FOR SELECT 1;
+SAVEPOINT cutoff;
+CLOSE cursor_one;
+ROLLBACK TO SAVEPOINT cutoff;
+FETCH cursor_one;
+ROLLBACK;
+SQL
+
+case postgres-cursor-noscan-backwards semantic-error InvalidQueryShape <<SQL
+BEGIN;
+DECLARE cursor_one NO SCROLL CURSOR FOR SELECT 1;
+FETCH PRIOR FROM cursor_one;
+ROLLBACK;
+SQL

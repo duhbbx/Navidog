@@ -1596,7 +1596,8 @@ class Interpreter {
     const auto width = n.outputs.size(), leftWidth = lhs.outputs.size(), rightWidth = rhs.outputs.size();
     const bool preserveLeft = n.join == JoinKind::Left || n.join == JoinKind::Full;
     const bool preserveRight = n.join == JoinKind::Right || n.join == JoinKind::Full;
-    if (n.distinct || n.fixedOrder || n.correlated || n.join == JoinKind::First ||
+    const bool unsupportedOrder = n.fixedOrder && !(sqlite && n.join == JoinKind::Cross);
+    if (n.distinct || unsupportedOrder || n.correlated || n.join == JoinKind::First ||
         width != leftWidth + rightWidth)
       fail(n.origin, "local join requires independent inputs without column coalescing");
     const auto expressions = compilePredicates(n, n);

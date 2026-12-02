@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <charconv>
 #include <chrono>
+#include <iterator>
 #include <stdexcept>
 
 namespace navidog {
@@ -91,20 +92,21 @@ struct Head {
     bool opaque = false;
 };
 
-Head mutationHead(std::string_view source, sql::Dialect dialect) {
+Head mutationHead(std::string_view source, sql::Dialect dialect, bool* explainStart = nullptr) {
     const auto tokens = sql::lex(source, dialect).tokens;
     int depth = 0;
     bool with = false, alter = false, first = true, explain = false, analyze = false, opening = false;
     bool procedural = false;
     Head possible;
-    for (const auto& t : tokens) {
+    for (auto current = tokens.begin(); current != tokens.end(); ++current) {
+        const auto& t = *current;
         const auto spelling = source.substr(t.begin, t.end - t.begin);
         if (t.kind == sql::TokenKind::Comment) {
             const auto prefix = spelling.substr(0, 4);
             if (dialect == sql::Dialect::MySQL &&
                 (prefix.substr(0, 3) == "/*!" || prefix == "/*M!")) {
                 static const QRegularExpression contained(
-                    R"(\b(?:UPDATE|DELETE|TRUNCATE|DROP)\b)", QRegularExpression::CaseInsensitiveOption);
+                    R"(\b(?:UPDATE|DELETE|TRUNCATE|DROP|DISCARD)\b)", QRegularExpression::CaseInsensitiveOption);
                 if (contained.match(fromSql(spelling)).hasMatch())
                     possible = {"可执行注释", t.begin, t.end, true};
             }
@@ -125,13 +127,23 @@ Head mutationHead(std::string_view source, sql::Dialect dialect) {
             with = word == "WITH";
             alter = word == "ALTER";
             explain = word == "EXPLAIN";
+            if (explainStart) *explainStart = explain;
             procedural = word == "BEGIN" || word == "DECLARE" || word == "DO" || word == "MERGE";
         }
         if (firstInCte && (word == "DELETE" || word == "UPDATE")) {
             possible = {word, t.begin, t.end, true};
             continue;
         }
-        if (word == "ANALYZE" && explain) analyze = true;
+        if (explain && (word == "ANALYZE" || word == "ANALYSE")) analyze = true;
+        if (explain && analyze && depth == 0 && word == "WITH") with = true;
+        if (alter && depth == 0 && dialect == sql::Dialect::MySQL &&
+            (word == "DROP" || word == "TRUNCATE" || word == "DISCARD")) {
+            const auto next = std::find_if(std::next(current), tokens.end(),
+                [](const auto& token) { return token.kind != sql::TokenKind::Comment; });
+            if (next != tokens.end() && next->kind == sql::TokenKind::Word &&
+                fromSql(source.substr(next->begin, next->end - next->begin)).compare("PARTITION", Qt::CaseInsensitive) == 0)
+                return {word + " PARTITION", t.begin, next->end, false};
+        }
         if (depth == 0 && (word == "DELETE" || word == "UPDATE" || word == "TRUNCATE") &&
             (!explain || analyze)) {
             if (with && possible.opaque) return possible;
@@ -151,7 +163,7 @@ void planRelationalProbe(QuerySafetyFinding& finding, std::string_view source,
         stmt.limit.withTies || stmt.outputInto ||
         (stmt.targetInTables ? stmt.tables.size() != 1 : !stmt.tables.empty())) return;
     const auto& target = *stmt.target;
-    if (target.sampling || target.clickHouseSampling || target.jsonTable ||
+    if (!target.sqlServerHints.empty() || target.sampling || target.clickHouseSampling || target.jsonTable ||
         target.pivot || target.unpivot || target.rowMatch ||
         target.postgresFunction != sc::PostgresRowFunction::None) return;
     if (stmt.limit.count) {
@@ -353,7 +365,7 @@ bool mightNeedQuerySafety(DatabaseKind kind, const QString& text) {
     if (text.isEmpty()) return false;
     if (isCommandDatabase(kind)) return true;
     static const QRegularExpression candidate(
-        R"(\b(?:UPDATE|DELETE|TRUNCATE|DROP)\b)", QRegularExpression::CaseInsensitiveOption);
+        R"(\b(?:UPDATE|DELETE|TRUNCATE|DROP|DISCARD)\b)", QRegularExpression::CaseInsensitiveOption);
     return candidate.match(text).hasMatch();
 }
 
@@ -368,6 +380,15 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
     const auto spans = sql::splitStatements(source, dialect);
     const auto frontend = compilerDialectFor(kind).value_or(sc::Dialect::Oracle);
     const auto deadline = Clock::now() + std::chrono::milliseconds(220);
+    const auto parse = [&](std::string_view sql) {
+        sc::LanguageOptions options;
+        options.extension = compilerExtensionFor(kind);
+        options.limits.nodes = 12000;
+        options.limits.tokens = 30000;
+        options.limits.statements = 1;
+        options.shouldStop = [stop, deadline] { return (stop && stop->load()) || Clock::now() >= deadline; };
+        return sc::compile(frontend, std::string(sql), options);
+    };
     std::size_t lastByte = 0;
     int position = 0, line = 1;
     const auto advance = [&](std::size_t byte) {
@@ -380,7 +401,29 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
         if (stop && stop->load()) break;
         const auto span = spans[i];
         const auto original = sql::statementSource(source, span, dialect);
-        const auto head = mutationHead(original, dialect);
+        bool explainStart = false;
+        auto head = mutationHead(original, dialect, &explainStart);
+        std::unique_ptr<sc::Compilation> parsedExplain;
+        const sc::Statement* explainedWrite = nullptr;
+        if (explainStart && kind == DatabaseKind::PostgreSQL &&
+            original.size() <= 1024 * 1024 && Clock::now() < deadline) {
+            try {
+                parsedExplain = parse(original);
+                if (parsedExplain->syntaxValid && parsedExplain->statements.size() == 1) {
+                    const auto& explain = parsedExplain->statements.front();
+                    if (explain.postgresExplain && explain.source) {
+                        if (!explain.postgresExplain->analyze()) continue;
+                        explainedWrite = &parsedExplain->ast.query(explain.source);
+                        const auto start = explainedWrite->range.begin;
+                        head = mutationHead(original.substr(start), dialect);
+                        head.begin += start;
+                        head.end += start;
+                    }
+                }
+            } catch (const std::exception&) {
+                // Retain the lexical finding if the wrapper could not be compiled.
+            }
+        }
         if (head.operation.isEmpty()) continue;
         advance(span.begin + head.begin);
         QuerySafetyFinding item;
@@ -390,18 +433,13 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
         advance(span.begin + head.end);
         item.end = position;
         item.operation = head.operation;
-        item.risk = (head.operation == "TRUNCATE" || head.operation == "DROP") ?
+        const bool partitionOperation = head.operation.endsWith(" PARTITION");
+        item.risk = (head.operation == "TRUNCATE" || head.operation == "DROP" || partitionOperation) ?
             QueryRisk::Destructive : QueryRisk::Unverified;
         item.impact = {ImpactStatus::Unavailable, 0, -1, false, "此写入形式没有可安全生成的预查"};
         if (!head.opaque && original.size() <= 1024 * 1024 && Clock::now() < deadline) {
-            sc::LanguageOptions options;
-            options.extension = compilerExtensionFor(kind);
-            options.limits.nodes = 12000;
-            options.limits.tokens = 30000;
-            options.limits.statements = 1;
-            options.shouldStop = [stop, deadline] { return (stop && stop->load()) || Clock::now() >= deadline; };
             try {
-                auto parsed = sc::compile(frontend, std::string(original), options);
+                auto parsed = parsedExplain ? std::move(parsedExplain) : parse(original);
                 item.syntaxError = !parsed->syntaxValid && std::any_of(
                     parsed->diagnostics.begin(), parsed->diagnostics.end(), [](const auto& diagnostic) {
                         using Code = sc::DiagnosticCode;
@@ -409,23 +447,50 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
                             diagnostic.code == Code::LexicalError || diagnostic.code == Code::InvalidEncoding;
                     });
                 if (parsed->syntaxValid && parsed->statements.size() == 1) {
-                    const auto& stmt = parsed->statements.front();
+                    const auto& stmt = explainedWrite ? *explainedWrite : parsed->statements.front();
                     if (stmt.kind == sc::StatementKind::Update || stmt.kind == sc::StatementKind::Delete) {
                         if (stmt.target && !stmt.target->name.empty()) {
                             const auto& name = stmt.target->name;
+                            const auto end = stmt.target->partitionSelection.empty() ? name.back().range.end
+                                : stmt.target->partitionSelectionRange.end;
                             item.target = fromSql(original.substr(name.front().range.begin,
-                                name.back().range.end - name.front().range.begin)).left(240);
+                                end - name.front().range.begin)).left(240);
                         }
-                        item.risk = !stmt.where ? QueryRisk::NoFilter :
-                            constantTruth(parsed->ast, stmt.where, kind) == true ? QueryRisk::AlwaysTrue : QueryRisk::None;
-                        planRelationalProbe(item, original, *parsed, stmt);
+                        if (stmt.currentOf) {
+                            item.risk = QueryRisk::None;
+                            item.writeLimit = 1;
+                            item.impact.detail = "游标定位单行，影响范围由当前会话中的游标决定";
+                        } else {
+                            item.risk = !stmt.where ? QueryRisk::NoFilter :
+                                constantTruth(parsed->ast, stmt.where, kind) == true ? QueryRisk::AlwaysTrue : QueryRisk::None;
+                            planRelationalProbe(item, original, *parsed, stmt);
+                        }
                     } else if (stmt.ddl && (stmt.kind == sc::StatementKind::Truncate ||
-                               stmt.kind == sc::StatementKind::Drop)) {
+                               stmt.kind == sc::StatementKind::Drop ||
+                               (partitionOperation && stmt.ddl->partitionOperation))) {
                         const auto& ddl = *stmt.ddl;
                         if (!ddl.name.empty()) {
                             const auto range = sc::SourceRange{ddl.name.front().range.begin, ddl.name.back().range.end};
                             const auto table = original.substr(range.begin, range.end - range.begin);
                             item.target = fromSql(table).left(240);
+                            if (const auto& operation = ddl.partitionOperation) {
+                                QByteArray partitionList;
+                                if (operation->all) {
+                                    item.target += " (ALL)";
+                                } else if (!operation->targets.empty()) {
+                                    const auto start = operation->targets.front().range.begin;
+                                    const auto end = operation->targets.back().range.end;
+                                    const auto names = original.substr(start, end - start);
+                                    item.target += " (" + fromSql(names).left(240) + ")";
+                                    partitionList = QByteArray(names.data(), int(names.size()));
+                                }
+                                if (operation->kind == sc::PartitionOperationKind::Truncate &&
+                                    (operation->all || !partitionList.isEmpty())) {
+                                    item.table = QByteArray(table.data(), int(table.size()));
+                                    if (!partitionList.isEmpty()) item.table += " PARTITION (" + partitionList + ")";
+                                    item.impact.status = ImpactStatus::Pending;
+                                }
+                            }
                             if (stmt.kind == sc::StatementKind::Truncate && ddl.truncateTargets.size() == 1 &&
                                 ddl.dropBehavior != sc::DropBehavior::Cascade) {
                                 item.table = QByteArray(table.data(), int(table.size()));
@@ -529,8 +594,8 @@ void measureQueryImpact(const ConnectionProfile& original, const QString& schema
 
 QString queryRiskMessage(QueryRisk risk) {
     switch (risk) {
-    case QueryRisk::NoFilter: return "缺少筛选条件，可能影响整个表或集合。";
-    case QueryRisk::AlwaysTrue: return "筛选条件恒为真，可能影响整个表。";
+    case QueryRisk::NoFilter: return "缺少筛选条件，当前操作范围内的全部数据都可能受影响。";
+    case QueryRisk::AlwaysTrue: return "筛选条件恒为真，当前操作范围内的全部数据都可能受影响。";
     case QueryRisk::Destructive: return "此语句可能清除数据或删除对象。";
     case QueryRisk::Unverified: return "检测到写入语句，本地无法确认其限制条件。";
     default: return {};

@@ -1,0 +1,113 @@
+catalog inventory_fixture <<DDL
+CREATE TABLE inventory (id integer PRIMARY KEY, amount integer);
+DDL
+
+case bound-named-cursor routine-valid catalog=inventory_fixture <<SQL
+DO $$
+DECLARE
+  c SCROLL CURSOR (minimum integer) IS
+    SELECT id, amount FROM inventory WHERE id >= minimum ORDER BY id;
+  number integer;
+  value integer;
+BEGIN
+  OPEN c(minimum := 1);
+  FETCH LAST FROM c INTO number, value;
+  MOVE BACKWARD ALL FROM c;
+  CLOSE c;
+END;
+$$;
+SQL
+
+case loop-local-record routine-valid catalog=inventory_fixture <<SQL
+DO $$
+DECLARE
+  c CURSOR FOR SELECT amount AS remaining FROM inventory;
+  result integer;
+BEGIN
+  FOR current_row IN c LOOP
+    result := current_row.remaining * 2;
+  END LOOP;
+END;
+$$;
+SQL
+
+case invalid-cursor-loop-field routine-error UnknownColumn catalog=inventory_fixture <<SQL
+DO $$
+DECLARE
+  c CURSOR FOR SELECT amount AS remaining FROM inventory;
+  result integer;
+BEGIN
+  FOR current_row IN c LOOP
+    result := current_row.missing * 2;
+  END LOOP;
+END;
+$$;
+SQL
+
+case refcursor-dynamic-open routine-valid <<SQL
+DO $$
+DECLARE
+  c refcursor;
+  output_value integer;
+BEGIN
+  OPEN c NO SCROLL FOR EXECUTE 'SELECT $1::int' USING 42;
+  FETCH c INTO output_value;
+  CLOSE c;
+END;
+$$;
+SQL
+
+case refcursor-input-parameter routine-valid catalog=inventory_fixture <<SQL
+CREATE FUNCTION load_ref_cursor(refcursor) RETURNS refcursor LANGUAGE plpgsql AS $$
+BEGIN
+  OPEN $1 FOR SELECT amount FROM inventory;
+  RETURN $1;
+END;
+$$;
+SQL
+
+case move-count-expression routine-valid <<SQL
+DO $$
+DECLARE c CURSOR FOR SELECT 1; v integer := 2;
+BEGIN
+  OPEN c;
+  MOVE RELATIVE v + 1 FROM c;
+  CLOSE c;
+END;
+$$;
+SQL
+
+case invalid-scroll-lock routine-error InvalidQueryShape catalog=inventory_fixture <<SQL
+DO $$
+DECLARE c SCROLL CURSOR FOR SELECT id FROM inventory FOR UPDATE;
+BEGIN NULL; END;
+$$;
+SQL
+
+case invalid-multiple-fetch-rows routine-error InvalidQueryShape <<SQL
+DO $$
+DECLARE c CURSOR FOR SELECT 1; v integer;
+BEGIN FETCH ALL FROM c INTO v; END;
+$$;
+SQL
+
+case invalid-non-cursor-target routine-error InvalidQueryShape <<SQL
+DO $$
+DECLARE c integer;
+BEGIN OPEN c FOR SELECT 1; END;
+$$;
+SQL
+
+case invalid-bound-cursor-open-argument routine-error InvalidQueryShape <<SQL
+DO $$
+DECLARE c CURSOR (initial integer) FOR SELECT initial;
+BEGIN OPEN c(unknown => 10); END;
+$$;
+SQL
+
+case invalid-bound-cursor-missing-argument routine-error InvalidQueryShape <<SQL
+DO $$
+DECLARE c CURSOR (initial integer) FOR SELECT initial;
+BEGIN OPEN c; END;
+$$;
+SQL

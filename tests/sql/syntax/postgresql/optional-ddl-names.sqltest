@@ -56,7 +56,7 @@ case qualified-created-index-name syntax-error ExpectedToken <<SQL
 CREATE INDEX owned.audit_idx ON audit_items(item_id);
 SQL
 
-case concurrent-index-deployment-gap unsupported <<SQL
+case concurrent-index-server-chosen-name valid <<SQL
 CREATE INDEX CONCURRENTLY ON audit_items(item_id);
 SQL
 

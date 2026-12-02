@@ -1,0 +1,35 @@
+case locking-after-limit valid <<SQL
+SELECT id FROM jobs ORDER BY id LIMIT 2 FOR UPDATE SKIP LOCKED;
+SQL
+
+case legacy-share-with-wait valid <<SQL
+SELECT id FROM jobs LOCK IN SHARE MODE WAIT 1.9;
+SQL
+
+case legacy-share-nowait valid <<SQL
+SELECT id FROM jobs LOCK IN SHARE MODE NOWAIT;
+SQL
+
+case signed-positive-interval valid <<SQL
+SELECT id FROM jobs FOR UPDATE WAIT +1e2;
+SQL
+
+case locking-set-tail valid <<SQL
+SELECT id FROM jobs UNION SELECT id FROM archive FOR UPDATE WAIT 2;
+SQL
+
+case lock-listed-table-unsupported syntax-error ExpectedToken <<SQL
+SELECT id FROM jobs FOR UPDATE OF jobs;
+SQL
+
+case for-share-is-not-mariadb syntax-error ExpectedToken <<SQL
+SELECT id FROM jobs FOR SHARE;
+SQL
+
+case two-wait-options syntax-error ExpectedToken <<SQL
+SELECT id FROM jobs FOR UPDATE NOWAIT SKIP LOCKED;
+SQL
+
+case negative-wait syntax-error ExpectedToken <<SQL
+SELECT id FROM jobs FOR UPDATE WAIT -1;
+SQL

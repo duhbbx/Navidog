@@ -95,7 +95,98 @@ TableSource Parser::postgresFunctionSource(PostgresRowFunction kind) {
   source.range={start,previous().range.end};
   return source;
 }
-RelationId Parser::tableFactor(Statement &s) {
+bool Parser::postgresTableFunctionAhead() const {
+  if (context_.dialect != Dialect::PostgreSQL) return false;
+  if (at("ROWS") && at("FROM", 1) && at("(", 2)) return true;
+  if (!nameToken()) return false;
+  std::size_t name = 0;
+  while (name < 6 && at(".", name + 1)) name += 2;
+  return at("(", name + 1);
+}
+TableSource Parser::postgresTableFunctionSource() {
+  const auto start = current().range.begin;
+  auto function = std::make_shared<PostgresTableFunctionSyntax>();
+  function->rowsFrom = at("ROWS") && at("FROM", 1);
+  if (function->rowsFrom) {
+    take();
+    take();
+    expect("(");
+  }
+  const auto columnDefinitions = [&](auto &columns, NamePart first) {
+    auto name = std::move(first);
+    for (;;) {
+      if (columns.size() >= context_.options.limits.columnsPerQuery)
+        fail("function output column limit exceeded", DiagnosticCode::ResourceLimit);
+      auto type = typeSpec();
+      const SourceRange origin{name.range.begin, type.origin.end};
+      columns.push_back({std::move(name), std::move(type), origin});
+      if (!eat(",")) break;
+      name = namePart();
+    }
+    expect(")");
+  };
+  TableSource source;
+  do {
+    if (function->members.size() >=
+        std::min<std::size_t>(64, context_.options.limits.columnsPerQuery))
+      fail("ROWS FROM function limit exceeded", DiagnosticCode::ResourceLimit);
+    noteReferencedName(NameCompletionKind::RowFunction);
+    const auto call = primary();
+    const auto &expression = context_.ast.expression(call);
+    if (expression.kind != ExprKind::Call || expression.name.empty() ||
+        expression.distinct || expression.withinGroup || expression.window ||
+        std::any_of(expression.operands.begin(), expression.operands.end(), [&](auto arg) {
+          return context_.ast.expression(arg).kind == ExprKind::Star;
+        }))
+      fail("expected an ordinary function call at this PostgreSQL row source");
+    if (source.name.empty()) source.name = expression.name;
+    auto &member = function->members.emplace_back();
+    member.call = call;
+    if (function->rowsFrom && eat("AS")) {
+      expect("(");
+      columnDefinitions(member.columns, namePart());
+    }
+  } while (function->rowsFrom && eat(","));
+  if (function->rowsFrom) expect(")");
+  if (at("WITH") && at("ORDINALITY", 1)) {
+    take();
+    take();
+    function->withOrdinality = true;
+  }
+  if (at("AS") && at("(", 1)) {
+    take();
+    take();
+    if (function->members.size() != 1 || function->withOrdinality ||
+        !function->members.front().columns.empty())
+      fail("put typed column definitions on the individual ROWS FROM member");
+    columnDefinitions(function->members.front().columns, namePart());
+  } else {
+    source.alias = alias(true);
+    if (source.alias && eat("(")) {
+      auto first = namePart();
+      if (!at(",") && !at(")")) {
+        if (function->members.size() != 1 || function->withOrdinality ||
+            !function->members.front().columns.empty())
+          fail("put typed column definitions on the individual ROWS FROM member");
+        columnDefinitions(function->members.front().columns, std::move(first));
+      } else {
+        source.columnAliases.push_back(std::move(first));
+        while (eat(",")) {
+          if (source.columnAliases.size() >= context_.options.limits.columnsPerQuery)
+            fail("function output column alias limit exceeded", DiagnosticCode::ResourceLimit);
+          source.columnAliases.push_back(namePart());
+        }
+        expect(")");
+      }
+    }
+  }
+  source.inferredFunctionAlias = !source.alias;
+  if (!source.alias) source.alias = source.name.back();
+  source.range = {start, previous().range.end};
+  source.postgresTableFunction = std::move(function);
+  return source;
+}
+RelationId Parser::tableFactor(Statement &s, RelationId preceding) {
   if (at("(") && !derivedTableAhead()) {
     if (depth_ >= context_.options.limits.nesting)
       fail("join nesting limit exceeded", DiagnosticCode::ResourceLimit);
@@ -105,133 +196,162 @@ RelationId Parser::tableFactor(Statement &s) {
       ~Guard() { --d; }
     } guard(depth_);
     take();
-    const auto root = joinedTable(s);
+    const auto root = joinedTable(s, preceding);
     expect(")");
     if (at("AS") || nameToken())
       fail("aliases on joined table groups require a separate namespace",
            DiagnosticCode::UnsupportedSyntax);
     return root;
   }
+  const bool lateralKeyword = context_.dialect == Dialect::PostgreSQL && eat("LATERAL");
+  if (lateralKeyword) noteReferencedName(NameCompletionKind::RowFunction);
   const bool json = at("JSON_TABLE") && at("(", 1);
   if (json && (context_.dialect != Dialect::MySQL || s.kind != StatementKind::Select))
     fail("JSON_TABLE relation is supported in MySQL SELECT queries",
          DiagnosticCode::UnsupportedSyntax);
   const auto function=postgresRowFunctionAhead();
-  const bool postgresFunction=function!=PostgresRowFunction::None;
-  if (postgresFunction && s.kind!=StatementKind::Select)
-    fail("PostgreSQL set-returning functions in data modification require row-source lowering",
+  const bool builtin = function != PostgresRowFunction::None && s.kind == StatementKind::Select;
+  const bool postgresFunction = builtin || postgresTableFunctionAhead();
+  if (lateralKeyword && !postgresFunction)
+    fail("a leading LATERAL currently requires a PostgreSQL function row source",
          DiagnosticCode::UnsupportedSyntax);
-  auto source=json?jsonTableSource():postgresFunction?postgresFunctionSource(function):table(JoinKind::First);
+  auto source = json ? jsonTableSource()
+      : builtin ? postgresFunctionSource(function)
+      : postgresFunction ? postgresTableFunctionSource()
+      : sqlServerTableFunctionAhead() ? sqlServerTableFunctionSource()
+      : table(JoinKind::First, false, false, SqlServerHintSite::From, true);
+  source.sourceLateralKeyword = lateralKeyword;
+  if (postgresFunction) source.lateralOuter = preceding;
   Relation r;
   r.table = s.tables.size();
   r.range = source.range;
   s.tables.push_back(std::move(source));
   return relation(s, std::move(r));
 }
-RelationId Parser::joinedTable(Statement &s) {
-  auto left = tableFactor(s);
+RelationId Parser::joinedTable(Statement &s, RelationId preceding) {
+  auto left = tableFactor(s, preceding);
+  const bool sqlite = context_.dialect == Dialect::SQLite;
   while (true) {
     const auto begin = s.relations[left - 1].range.begin;
     JoinKind kind;
     bool apply = false;
     bool fixedOrder = false;
-    bool natural = eat("NATURAL");
-    if (natural && !dmlGrammar().naturalUsing)
-      fail("NATURAL JOIN is unavailable in this dialect",
-           DiagnosticCode::UnsupportedSyntax);
-    if (eat("STRAIGHT_JOIN")) {
-      if (!dmlGrammar().mysql || natural)
-        fail("STRAIGHT_JOIN requires a non-NATURAL MySQL-family join", DiagnosticCode::UnsupportedSyntax);
-      kind = JoinKind::Inner;
-      fixedOrder = true;
-    } else if (eat("JOIN"))
-      kind = JoinKind::Inner;
-    else if (eat("INNER")) {
-      if (natural && context_.dialect==Dialect::TiDB)
-        fail("TiDB NATURAL JOIN does not accept an explicit INNER keyword");
-      expect("JOIN");
-      kind = JoinKind::Inner;
-    } else if (eat("CROSS")) {
-      if (natural)
-        fail("NATURAL CROSS JOIN is not supported");
-      apply = eat("APPLY");
-      if (!apply) expect("JOIN");
-      kind = JoinKind::Cross;
-    } else if (eat("OUTER")) {
-      expect("APPLY");
-      apply = true;
-      kind = JoinKind::Left;
-    } else if (eat("LEFT")) {
-      eat("OUTER");
-      expect("JOIN");
-      kind = JoinKind::Left;
-    } else if (eat("RIGHT")) {
-      eat("OUTER");
-      expect("JOIN");
-      kind = JoinKind::Right;
-    } else if (eat("FULL")) {
-      if (!fullJoin())
-        fail("FULL JOIN is unavailable in this dialect",
-             DiagnosticCode::UnsupportedSyntax);
-      eat("OUTER");
-      expect("JOIN");
-      kind = JoinKind::Full;
+    bool natural = false;
+    bool comma = false;
+    if (sqlite) {
+      if (!sqliteJoinOperator(kind, natural, comma)) break;
+      fixedOrder = kind == JoinKind::Cross && !comma;
     } else {
-      if (natural)
-        fail("expected JOIN after NATURAL");
-      break;
+      natural = eat("NATURAL");
+      if (natural && !dmlGrammar().naturalUsing)
+        fail("NATURAL JOIN is unavailable in this dialect",
+             DiagnosticCode::UnsupportedSyntax);
+      if (eat("STRAIGHT_JOIN")) {
+        if (!dmlGrammar().mysql || natural)
+          fail("STRAIGHT_JOIN requires a non-NATURAL MySQL-family join", DiagnosticCode::UnsupportedSyntax);
+        kind = JoinKind::Inner;
+        fixedOrder = true;
+      } else if (eat("JOIN"))
+        kind = JoinKind::Inner;
+      else if (eat("INNER")) {
+        if (natural && context_.dialect==Dialect::TiDB)
+          fail("TiDB NATURAL JOIN does not accept an explicit INNER keyword");
+        expect("JOIN");
+        kind = JoinKind::Inner;
+      } else if (eat("CROSS")) {
+        if (natural)
+          fail("NATURAL CROSS JOIN is not supported");
+        apply = eat("APPLY");
+        if (!apply) expect("JOIN");
+        kind = JoinKind::Cross;
+      } else if (eat("OUTER")) {
+        expect("APPLY");
+        apply = true;
+        kind = JoinKind::Left;
+      } else if (eat("LEFT")) {
+        eat("OUTER");
+        expect("JOIN");
+        kind = JoinKind::Left;
+      } else if (eat("RIGHT")) {
+        eat("OUTER");
+        expect("JOIN");
+        kind = JoinKind::Right;
+      } else if (eat("FULL")) {
+        if (!fullJoin())
+          fail("FULL JOIN is unavailable in this dialect",
+               DiagnosticCode::UnsupportedSyntax);
+        eat("OUTER");
+        expect("JOIN");
+        kind = JoinKind::Full;
+      } else {
+        if (natural)
+          fail("expected JOIN after NATURAL");
+        break;
+      }
     }
     const bool lateralKeyword = context_.dialect == Dialect::PostgreSQL && eat("LATERAL");
     const bool lateral = apply || lateralKeyword;
+    if (lateral && (context_.dialect == Dialect::SQLServer || context_.dialect == Dialect::PostgreSQL))
+      noteReferencedName(NameCompletionKind::RowFunction);
     if (apply && context_.dialect != Dialect::SQLServer && context_.dialect != Dialect::Oracle)
       fail("APPLY is unavailable in this dialect", DiagnosticCode::UnsupportedSyntax);
-    if (lateral && (s.kind != StatementKind::Select || natural ||
-        (!(at("(") && derivedTableAhead()) && postgresRowFunctionAhead()==PostgresRowFunction::None) ||
+    const bool genericPostgresAhead = postgresTableFunctionAhead() &&
+        (s.kind != StatementKind::Select || postgresRowFunctionAhead() == PostgresRowFunction::None);
+    if (lateral && !genericPostgresAhead && (s.kind != StatementKind::Select || natural ||
+        (!(at("(") && derivedTableAhead()) && !postgresTableFunctionAhead() &&
+         !sqlServerTableFunctionAhead()) ||
         (kind != JoinKind::Cross && kind != JoinKind::Inner && kind != JoinKind::Left)))
-      fail("lateral joins currently require a derived query and a CROSS, INNER or LEFT join",
+      fail("lateral joins require a supported table function or derived query and a CROSS, INNER or LEFT join",
            DiagnosticCode::UnsupportedSyntax);
     Relation r;
     r.left = left;
-    r.right = tableFactor(s);
+    r.right = tableFactor(s, preceding);
     const auto &rightRelation = s.relations[r.right - 1];
-    const bool postgresFunction=!rightRelation.left && s.tables[rightRelation.table].postgresFunction!=PostgresRowFunction::None;
-    const bool postgresLateral=lateralKeyword || postgresFunction;
+    const auto *rightTable = rightRelation.left ? nullptr : &s.tables[rightRelation.table];
+    const bool genericPostgresFunction = rightTable && rightTable->postgresTableFunction;
+    const bool postgresFunction = rightTable &&
+        (genericPostgresFunction || rightTable->postgresFunction != PostgresRowFunction::None);
+    const bool postgresLateral = lateralKeyword || postgresFunction;
     r.implicitLateral = !rightRelation.left && s.tables[rightRelation.table].jsonTable != nullptr;
     if (r.implicitLateral && (natural ||
         (kind != JoinKind::Cross && kind != JoinKind::Inner && kind != JoinKind::Left)))
       fail("JSON_TABLE requires a CROSS, INNER or LEFT join to the preceding relation",
            DiagnosticCode::UnsupportedSyntax);
-    if (postgresFunction && (natural || (kind!=JoinKind::Cross && kind!=JoinKind::Inner && kind!=JoinKind::Left)))
+    if (postgresFunction && !genericPostgresFunction &&
+        (natural || (kind!=JoinKind::Cross && kind!=JoinKind::Inner && kind!=JoinKind::Left)))
       fail("PostgreSQL set-returning function requires CROSS, INNER or LEFT join in this subset",DiagnosticCode::UnsupportedSyntax);
     r.join = kind;
     r.natural = natural;
-    r.lateral = lateral || r.implicitLateral || postgresFunction;
+    const bool forbidsLeftReference = genericPostgresFunction && (kind == JoinKind::Right || kind == JoinKind::Full);
+    r.lateral = !forbidsLeftReference && (lateral || r.implicitLateral || postgresFunction);
     r.explicitLateral = lateralKeyword;
     r.fixedOrder = fixedOrder;
+    r.comma = comma;
     if (eat("ON")) {
-      if (apply || natural || (kind == JoinKind::Cross && !dmlGrammar().mysql))
+      if (apply || natural || (kind == JoinKind::Cross && !dmlGrammar().mysql && !sqlite))
         fail("ON is invalid on this join");
       r.condition = expression();
       requireScalar(r.condition);
-      if (postgresLateral) {
+      if (postgresLateral && !genericPostgresFunction) {
         const auto &on = context_.ast.expression(r.condition);
         if (on.kind != ExprKind::Boolean || asciiUpper(on.value) != "TRUE")
           fail("lateral joins with a nontrivial ON condition require dependent predicate lowering",
                DiagnosticCode::UnsupportedSyntax);
       }
     } else if (eat("USING")) {
-      if (postgresLateral)
+      if (postgresLateral && !genericPostgresFunction)
         fail("lateral joins with USING require correlated column coalescing", DiagnosticCode::UnsupportedSyntax);
       if (r.implicitLateral)
         fail("JSON_TABLE JOIN USING requires implicit lateral column coalescing", DiagnosticCode::UnsupportedSyntax);
-      if (apply || natural || fixedOrder || kind == JoinKind::Cross || !dmlGrammar().naturalUsing)
+      if (apply || natural || (!sqlite && !dmlGrammar().mysql && kind == JoinKind::Cross) ||
+          !dmlGrammar().naturalUsing)
         fail("USING is invalid on this join");
       expect("(");
       do {
         r.usingColumns.push_back(namePart());
       } while (eat(","));
       expect(")");
-    } else if (!apply && !natural && kind != JoinKind::Cross &&
+    } else if (!sqlite && !apply && !natural && kind != JoinKind::Cross &&
                !(dmlGrammar().mysql && kind == JoinKind::Inner))
       fail("expected ON or USING join condition");
     r.range = {begin, previous().range.end};
@@ -250,7 +370,7 @@ void Parser::fromClause(Statement &s) {
   while (eat(",")) {
     Relation r;
     r.left = left;
-    r.right = joinedTable(s);
+    r.right = joinedTable(s, left);
     r.join = JoinKind::Cross;
     r.comma = true;
     r.range = {s.relations[left - 1].range.begin, previous().range.end};
@@ -261,10 +381,8 @@ void Parser::fromClause(Statement &s) {
         r.lateral = r.implicitLateral = true;
         leaf.lateralLeft = left;
       }
-      if (leaf.postgresFunction!=PostgresRowFunction::None) {
-        r.lateral=true;
-        leaf.lateralLeft=left;
-      }
+      if (leaf.postgresFunction != PostgresRowFunction::None || leaf.postgresTableFunction)
+        r.lateral = true;
     }
     left = relation(s, std::move(r));
   }

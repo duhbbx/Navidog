@@ -1,0 +1,26 @@
+case mysql-session-locks-synonyms-and-aliases valid <<SQL
+LOCK TABLE inventory READ LOCAL, sales.invoices AS i WRITE;
+SELECT id FROM sales.invoices AS i;
+UNLOCK TABLE;
+SQL
+
+case mysql-allows-two-locks-with-distinct-aliases valid <<SQL
+LOCK TABLES inventory WRITE, inventory AS snapshot READ;
+UNLOCK TABLES;
+SQL
+
+case mysql-repeated-alias semantic-error DuplicateAlias <<SQL
+LOCK TABLES inventory AS i READ, locations AS i WRITE;
+SQL
+
+case mysql-no-mariadb-wait syntax-error ExpectedToken <<SQL
+LOCK TABLES inventory WRITE NOWAIT;
+SQL
+
+case mysql-no-write-concurrent syntax-error ExpectedToken <<SQL
+LOCK TABLES inventory WRITE CONCURRENT;
+SQL
+
+case mysql-session-locks-cannot-be-used-in-a-stored-program routine-error InvalidQueryShape <<SQL
+CREATE PROCEDURE stock_refresh() BEGIN LOCK TABLES inventory READ; END;
+SQL

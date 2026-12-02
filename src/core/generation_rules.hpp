@@ -7,10 +7,11 @@
 namespace navidog::generation {
 using Random = std::mt19937_64;
 
-enum class Family { Integer, Decimal, Text, Date, Time, DateTime, Boolean, Binary, Other };
+enum class Family { Integer, Decimal, Text, Date, Time, DateTime, Boolean, Binary, Enum, Other };
 struct FieldType {
     Family family = Family::Other;
     QString name;
+    QStringList enumValues;
     int width = 0;
     int precision = 0;
     int scale = 0;
@@ -33,6 +34,7 @@ struct IntegerBounds {
 [[noreturn]] void fail(const QString&);
 FieldType fieldType(const TableColumn&);
 bool readOnlyColumn(const TableColumn&);
+bool requiresEnumRule(const TableColumn&, const FieldType&, DatabaseKind);
 QString numericRuleExample(const FieldType&);
 IntegerBounds integerBounds(const FieldType&, DatabaseKind);
 IntegerBounds checkBounds(const TableDefinition&, const QString& column, IntegerBounds);

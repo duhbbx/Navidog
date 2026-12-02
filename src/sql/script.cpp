@@ -5,6 +5,27 @@
 namespace navidog::sql {
 namespace {
 std::string upper(std::string_view text){std::string out(text);std::transform(out.begin(),out.end(),out.begin(),[](unsigned char c){return std::toupper(c);});return out;}
+bool postgresAtomicStart(std::string_view source, const std::vector<Token> &tokens,
+                         std::size_t statement, std::size_t begin) {
+    auto look = begin + 1;
+    while (look < tokens.size() && tokens[look].kind == TokenKind::Comment) ++look;
+    if (look == tokens.size() || tokens[look].kind != TokenKind::Word ||
+        upper(source.substr(tokens[look].begin, tokens[look].end - tokens[look].begin)) != "ATOMIC")
+        return false;
+    auto first = std::lower_bound(tokens.begin(), tokens.end(), statement,
+        [](const auto &token, auto offset) { return token.begin < offset; });
+    const auto eat = [&](std::string_view word) {
+        while (first != tokens.end() && first->kind == TokenKind::Comment) ++first;
+        if (first == tokens.end() || first->kind != TokenKind::Word ||
+            upper(source.substr(first->begin, first->end - first->begin)) != word)
+            return false;
+        ++first;
+        return true;
+    };
+    if (!eat("CREATE")) return false;
+    if (eat("OR") && !eat("REPLACE")) return false;
+    return eat("FUNCTION") || eat("PROCEDURE");
+}
 bool white(std::string_view text){return std::all_of(text.begin(),text.end(),[](unsigned char c){return std::isspace(c);});}
 std::vector<std::string> prefix(std::string_view source,Dialect dialect){auto parsed=lex(source,dialect);std::vector<std::string> words;for(auto token:parsed.tokens){if(token.kind==TokenKind::Comment)continue;words.push_back(upper(source.substr(token.begin,token.end-token.begin)));if(words.size()==12)break;}return words;}
 }
@@ -12,7 +33,13 @@ bool isCompoundDefinition(std::string_view source,Dialect dialect) {
     const auto words = prefix(source, dialect);
     if (words.empty()) return false;
     const auto& operation = words.front();
-    if (dialect == Dialect::Oracle && (operation == "BEGIN" || operation == "DECLARE")) return true;
+    if (dialect == Dialect::PostgreSQL && operation == "DO") return true;
+    if (dialect == Dialect::Oracle) {
+        if (operation == "BEGIN" || operation == "DECLARE") return true;
+        if (words.size() > 5 && words[0] == "<" && words[1] == "<" &&
+            words[3] == ">" && words[4] == ">" &&
+            (words[5] == "BEGIN" || words[5] == "DECLARE")) return true;
+    }
     const bool alterMySqlEvent = dialect == Dialect::MySQL && operation == "ALTER";
     if (operation != "CREATE" && !(dialect == Dialect::SQLServer && operation == "ALTER") && !alterMySqlEvent)
         return false;
@@ -45,6 +72,7 @@ std::string_view statementSource(std::string_view source,StatementSpan span,Dial
 std::vector<StatementSpan> splitStatements(std::string_view source,Dialect dialect){
     if(source.size()>4*1024*1024)throw std::runtime_error("SQL 脚本超过 4 MB");auto parsed=lex(source,dialect);if(!parsed.diagnostics.empty())throw std::runtime_error(parsed.diagnostics.front().message);
     std::vector<StatementSpan> result;std::size_t start=0,index=0;std::string delimiter=";";bool leading=true;int triggerDepth=0;bool triggerBody=false,sqliteTrigger=false;
+    std::size_t postgresAtomicDepth = 0;
     auto content=[&](std::size_t a,std::size_t b){auto part=lex(source.substr(a,b-a),dialect);return std::any_of(part.tokens.begin(),part.tokens.end(),[](auto token){return token.kind!=TokenKind::Comment;});};
     auto append=[&](std::size_t end){if(content(start,end)){if(result.size()>=200)throw std::runtime_error("每次最多运行 200 条 SQL");result.push_back({start,end,isCompoundDefinition(source.substr(start,end-start),dialect)});}triggerDepth=0;triggerBody=false;sqliteTrigger=false;};
     for(std::size_t i=0;i<source.size();){
@@ -58,7 +86,19 @@ std::vector<StatementSpan> splitStatements(std::string_view source,Dialect diale
         auto part=source.substr(start,i-start+1);
         if(dialect==Dialect::SQLite && !sqliteTrigger && index<parsed.tokens.size() && parsed.tokens[index].begin==i && parsed.tokens[index].kind==TokenKind::Word){auto token=parsed.tokens[index];if(upper(source.substr(token.begin,token.end-token.begin))=="TRIGGER")sqliteTrigger=isCompoundDefinition(source.substr(start,token.end-start),dialect);}
         if(sqliteTrigger && index<parsed.tokens.size() && parsed.tokens[index].begin==i && parsed.tokens[index].kind==TokenKind::Word){auto token=parsed.tokens[index];auto word=upper(source.substr(token.begin,token.end-token.begin));if(word=="BEGIN"){++triggerDepth;triggerBody=true;}else if(word=="CASE" && triggerBody)++triggerDepth;else if(word=="END" && triggerBody && triggerDepth>0)--triggerDepth;}
+        if (dialect == Dialect::PostgreSQL && index < parsed.tokens.size() &&
+            parsed.tokens[index].begin == i && parsed.tokens[index].kind == TokenKind::Word) {
+            const auto token = parsed.tokens[index];
+            const auto word = upper(source.substr(token.begin, token.end - token.begin));
+            if (postgresAtomicDepth) {
+                if (word == "CASE") ++postgresAtomicDepth;
+                else if (word == "END") --postgresAtomicDepth;
+            } else if (word == "BEGIN" && postgresAtomicStart(source, parsed.tokens, start, index)) {
+                postgresAtomicDepth = 1;
+            }
+        }
         if(source.substr(i,delimiter.size())==delimiter){
+            if (postgresAtomicDepth) { i += delimiter.size(); continue; }
             bool compound=isCompoundDefinition(part,dialect);
             if((dialect==Dialect::Oracle || dialect==Dialect::SQLServer) && compound){i+=delimiter.size();continue;}
             if(sqliteTrigger && triggerDepth>0){i+=delimiter.size();continue;}

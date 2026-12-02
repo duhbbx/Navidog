@@ -1,0 +1,59 @@
+catalog invoices <<DDL
+CREATE TABLE invoices (id NUMBER);
+DDL
+
+case ordered-members-with-state routine-valid catalog=invoices <<SQL
+CREATE OR REPLACE PACKAGE BODY sales_api AS
+  g_total NUMBER := 0;
+  g_offset CONSTANT NUMBER := 1;
+  FUNCTION adjust(n NUMBER) RETURN NUMBER IS
+  BEGIN
+    RETURN n + g_offset;
+  END adjust;
+  PROCEDURE save(n NUMBER) AS
+    saved NUMBER;
+  BEGIN
+    SELECT id INTO saved FROM invoices WHERE id = n;
+    g_total := adjust(saved);
+  END save;
+BEGIN
+  save(1);
+END sales_api;
+SQL
+
+case module-with-forward-declaration routine-valid <<SQL
+CREATE EDITIONABLE PACKAGE BODY operations AS
+  PROCEDURE later_run(n NUMBER);
+  PROCEDURE begin_run AS BEGIN later_run(1); END begin_run;
+  PROCEDURE later_run(n NUMBER) IS BEGIN NULL; END later_run;
+END operations;
+SQL
+
+case missing-local-record-field routine-error UnknownColumn <<SQL
+CREATE PACKAGE BODY inventory AS
+  PROCEDURE update_record AS
+  BEGIN
+    missing_counter := 0;
+  END;
+END inventory;
+SQL
+
+case package-constant-read-only routine-error InvalidQueryShape <<SQL
+CREATE PACKAGE BODY pricing AS
+  minimum_value CONSTANT NUMBER := 0;
+  PROCEDURE reset AS
+  BEGIN
+    minimum_value := 10;
+  END;
+END pricing;
+SQL
+
+case mismatched-package-end-name routine-error InvalidQueryShape <<SQL
+CREATE PACKAGE BODY inventory AS
+  PROCEDURE update_record AS BEGIN NULL; END update_record;
+END wrong_package;
+SQL
+
+case standalone-body-accepts-named-end routine-valid <<SQL
+CREATE PROCEDURE notify_recipient AS BEGIN NULL; END notify_recipient;
+SQL

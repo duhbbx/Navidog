@@ -29,7 +29,11 @@ public:
   int cursor = 0;
   navidog::DatabaseKind kind;
   bool calciteExtensions = false;
+  std::optional<int> postgresMajor;
+  bool mysqlLegacyLockPriority = false;
+  std::optional<int> oracleMajor;
   navidog::MetadataSnapshotPtr metadata;
+  QVector<navidog::MetadataSnapshotPtr> related;
   SqlCompletionController::Activation activation = SqlCompletionController::Activation::Automatic;
   std::shared_ptr<std::atomic_bool> cancel;
   void run() override;
@@ -116,6 +120,9 @@ void CompletionTask::run() {
     sc::CompletionOptions options;
     options.language.calciteExtensions=calciteExtensions;
     options.language.extension=navidog::compilerExtensionFor(kind);
+    options.language.postgresMajor=postgresMajor;
+    options.language.mysqlLegacyLockPriority=mysqlLegacyLockPriority;
+    options.language.oracleMajor=oracleMajor;
     options.language.limits.sourceBytes = 256 * 1024;
     options.language.limits.tokens = 20000;
     options.maxItems = 128;
@@ -127,12 +134,13 @@ void CompletionTask::run() {
     };
     const auto bytes = text.toUtf8();
     const auto byteCursor = text.left(cursor).toUtf8().size();
-    navidog::MetadataCatalog catalog(metadata);
+    const bool hasMetadata = metadata || !related.isEmpty();
+    navidog::MetadataCatalog catalog(metadata, related);
     sc::NameResolutionContext context{database.toStdString(),
                                       schema.toStdString(), dialect};
     auto completed =
         sc::completeSql(dialect, bytes.toStdString(), std::size_t(byteCursor),
-                        metadata ? &catalog : nullptr, context, options);
+                        hasMetadata ? &catalog : nullptr, context, options);
     std::unordered_map<std::size_t,int> positions{{0,0}};
     const auto documentPosition=[&](std::size_t offset) {
       auto [entry,inserted]=positions.try_emplace(offset);
@@ -197,7 +205,7 @@ void CompletionTask::run() {
           QString::fromStdString(completed.diagnostics.front().message);
     else if (completed.suppressed)
       result.status = "字符串或注释内不补全";
-    else if (metadata && !completed.metadataFresh)
+    else if (hasMetadata && !completed.metadataFresh)
       result.status = "目录候选来自本地缓存，尚未验证";
     else
       result.status =
@@ -225,30 +233,44 @@ SqlCompletionController::~SqlCompletionController() {
 void SqlCompletionController::setContext(navidog::DatabaseKind kind,
                                          const QString &database,
                                          const QString &schema,
-                                         bool calciteExtensions) {
+                                         bool calciteExtensions, std::optional<int> postgresMajor,
+                                         bool mysqlLegacyLockPriority, std::optional<int> oracleMajor) {
   const bool sameScope=kind_==kind && database_==database && schema_==schema;
-  if (sameScope && calciteExtensions_==calciteExtensions)
+  if (sameScope && calciteExtensions_==calciteExtensions && postgresMajor_==postgresMajor &&
+      mysqlLegacyLockPriority_==mysqlLegacyLockPriority && oracleMajor_==oracleMajor)
     return;
   kind_ = kind;
   database_ = database;
   schema_ = schema;
   calciteExtensions_=calciteExtensions;
-  if (!sameScope) metadata_.reset();
+  postgresMajor_=postgresMajor;
+  mysqlLegacyLockPriority_=mysqlLegacyLockPriority;
+  oracleMajor_=oracleMajor;
+  if (!sameScope) {
+    metadata_.reset();
+    related_.clear();
+  }
   invalidate();
 }
 void SqlCompletionController::setMetadataSnapshot(
-    navidog::MetadataSnapshotPtr metadata) {
-  if (metadata_ == metadata)
-    return;
+    navidog::MetadataSnapshotPtr metadata, QVector<navidog::MetadataSnapshotPtr> related) {
   if (metadata &&
       (metadata->driver != kind_ || metadata->database != database_))
     metadata.reset();
+  related.erase(std::remove_if(related.begin(), related.end(), [&](const auto &candidate) {
+    return !candidate || candidate->driver != kind_ || candidate->database == database_ ||
+        candidate->invalidated || (metadata && (candidate->profileId != metadata->profileId ||
+                                               candidate->identity != metadata->identity));
+  }), related.end());
+  if (metadata_ == metadata && related_ == related)
+    return;
   // Refresh the active request against the new snapshot without requiring
   // another keystroke. A request already invalidated by focus or an edit
   // is not reopened by a background cache update.
   const bool refresh = requested_ || (running_ && generation_ == runningGeneration_);
   const auto activation = activation_;
   metadata_ = std::move(metadata);
+  related_ = std::move(related);
   invalidate();
   if (refresh)
     request(activation);
@@ -286,9 +308,13 @@ void SqlCompletionController::start() {
   task->cursor = snapshot.second;
   task->kind = kind_;
   task->calciteExtensions=calciteExtensions_;
+  task->postgresMajor=postgresMajor_;
+  task->mysqlLegacyLockPriority=mysqlLegacyLockPriority_;
+  task->oracleMajor=oracleMajor_;
   task->database = database_;
   task->schema = schema_;
   task->metadata = metadata_;
+  task->related = related_;
   task->activation = activation_;
   task->cancel = std::make_shared<std::atomic_bool>(false);
   cancel_ = task->cancel;

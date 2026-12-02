@@ -295,7 +295,7 @@ SqlEditor::SqlEditor(QWidget *parent)
         static const QMap<QString, QString> labels = {
             {"table", "表"},      {"view", "视图"},      {"column", "字段"},
             {"alias", "别名"},    {"function", "函数"},  {"procedure", "过程"}, {"cursor", "游标"},
-            {"variable", "变量"}, {"keyword", "关键字"}, {"snippet", "模板"},
+            {"variable", "变量"}, {"parameter", "例程参数"}, {"keyword", "关键字"}, {"snippet", "模板"},
             {"type", "类型"},     {"schema", "模式"},{"database","数据库"},{"index","索引"},
             {"sequence","序列"},{"trigger","触发器"},{"materializedView","物化视图"},
             {"synonym","同义词"},{"package","包"},{"event","事件"}};
@@ -579,17 +579,20 @@ void SqlEditor::requestCompletionForText(const QString &inserted) {
   if (largeDocument_ || !completionEnabled_ || isReadOnly() || inserted.isEmpty() ||
       document()->characterCount() > sqlSelectionLimit + 1)
     return;
-  if (inserted == "(" || inserted == ",") {
+  const auto caret = textCursor();
+  const auto offset = caret.positionInBlock();
+  const bool namedArgument = inserted == ">" && offset >= 2 &&
+      caret.block().text().mid(offset - 2, 2) == "=>";
+  if (inserted == "(" || inserted == "," || namedArgument) {
     completionController_->request(SqlCompletionController::Activation::ColumnList);
     return;
   }
   auto cursor = textCursor();
   cursor.select(QTextCursor::WordUnderCursor);
   const auto word = cursor.selectedText();
-  const auto caret = textCursor();
   const auto spaceAfterToken = inserted == " " && caret.positionInBlock() >= 2 &&
       !caret.block().text().at(caret.positionInBlock() - 2).isSpace();
-  if (inserted == "." ||
+  if (inserted == "." || inserted == "%" ||
       (word.size() >= completionPrefix_ &&
        (inserted.back().isLetterOrNumber() || inserted.back() == '_' ||
         inserted.back() == '@' || inserted.back() == '$' || inserted.back() == '#')) ||
@@ -644,12 +647,13 @@ void SqlEditor::setHighlightDialect(navidog::sql::compiler::Dialect dialect) {
 void SqlEditor::setDiagnosticContext(navidog::DatabaseKind kind,
                                      const QString &database,
                                      const QString &schema,
-                                     bool calciteExtensions) {
+                                     bool calciteExtensions, std::optional<int> postgresMajor,
+                                     bool mysqlLegacyLockPriority, std::optional<int> oracleMajor) {
   extension_ = navidog::compilerExtensionFor(kind);
   setHighlightDialect(displayDialect(kind));
   highlighter_->setCommandMode(navidog::isCommandDatabase(kind) ? kind : navidog::DatabaseKind::Unknown);
-  diagnosticController_->setContext(kind, database, schema, calciteExtensions);
-  completionController_->setContext(kind, database, schema, calciteExtensions);
+  diagnosticController_->setContext(kind, database, schema, calciteExtensions, postgresMajor, mysqlLegacyLockPriority, oracleMajor);
+  completionController_->setContext(kind, database, schema, calciteExtensions, postgresMajor, mysqlLegacyLockPriority, oracleMajor);
 }
 void SqlEditor::setQuerySafetyPolicy(const navidog::QuerySafetyPolicy& policy) {
   setLiveSafetyMarks({});
@@ -793,9 +797,10 @@ void SqlEditor::setMetadataSyncState(const QString &state) {
     diagnosticController_->invalidate();
 }
 
-void SqlEditor::setMetadataSnapshot(navidog::MetadataSnapshotPtr snapshot) {
+void SqlEditor::setMetadataSnapshot(navidog::MetadataSnapshotPtr snapshot,
+                                    QVector<navidog::MetadataSnapshotPtr> related) {
   diagnosticController_->setMetadataSnapshot(snapshot);
-  completionController_->setMetadataSnapshot(std::move(snapshot));
+  completionController_->setMetadataSnapshot(std::move(snapshot), std::move(related));
 }
 
 void SqlEditor::checkDocumentSize(int position) {

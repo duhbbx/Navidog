@@ -1,6 +1,7 @@
 #include "conversion_internal.hpp"
 #include "navidog/sql/compiler/script_context.hpp"
 #include "parser.hpp"
+#include "sql_literal.hpp"
 #include "sqlserver_syntax.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
@@ -373,6 +374,8 @@ std::string normalizeConversionScript(Dialect dialect,
     if (!protectedAt(begin) && dialect == Dialect::Oracle && text == "/")
       directive = true;
     if (directive) {
+      if (clientSeparators && dialect == Dialect::SQLServer && up == "GO")
+        clientSeparators->push_back(begin);
       for (auto i = begin; i < end; ++i)
         result[i] = ' ';
       if ((dialect == Dialect::SQLServer && up == "GO") ||
@@ -396,28 +399,14 @@ std::string normalizeConversionScript(Dialect dialect,
   }
   return result;
 }
-static std::optional<Diagnostic> rememberRoutine(ScriptContext &context,
-                                                 const RoutineAst &ast) {
-  RoutineDefinition def;
-  def.procedure = !ast.function;
-  def.minArguments = def.maxArguments = ast.parameters.size();
-  if(ast.function)def.sqlType=std::make_shared<const SqlType>(resolveDeclaredType(ast.result,ast.dialect,TypeUse::Signature).type);
-  def.resultType = ast.result.arrayDimensions
-                       ? ValueType::Unknown
-                       : typeCategory(ast.result.name, ast.dialect);
-  for (auto id : ast.parameters)
-    if (id < ast.symbols.size() &&
-        ast.symbols[id].initializer.end > ast.symbols[id].initializer.begin)
-      --def.minArguments;
-  return context.declareRoutine(ast.name, std::move(def), ast.origin, ast.ifNotExists);
-}
 ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
                                  LanguageOptions options,
                                  const CatalogSnapshot *catalog,
                                  NameResolutionContext names) {
   ScriptCheckResult result;
+  std::vector<std::size_t> separators;
   auto normalized =
-      normalizeConversionScript(dialect, source, options, result.diagnostics);
+      normalizeConversionScript(dialect, source, options, result.diagnostics, &separators);
   if (!result.diagnostics.empty()) {
     result.complete = false;
     return result;
@@ -441,6 +430,7 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
       tokens.push_back(t);
   ScriptContext context(dialect, catalog, names);
   const auto *activeCatalog = &context;
+  auto batch = separators.begin();
   for (std::size_t i = 0;
        i < tokens.size() && tokens[i].kind != TokenKind::End;) {
     if (statementSeparator(tokens[i])) {
@@ -461,6 +451,11 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
       break;
     }
     const auto begin = tokens[i].range.begin;
+    if (dialect == Dialect::SQLServer)
+      while (batch != separators.end() && *batch < begin) {
+        context.sqlServerBatchBoundary();
+        ++batch;
+      }
     std::size_t end = begin;
     std::vector<Diagnostic> errors;
     if (isRoutineStart(dialect, tokens, i)) {
@@ -473,7 +468,7 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
         if (result.runtimeDiagnostics.size() < std::max<std::size_t>(1, options.limits.diagnostics))
           result.runtimeDiagnostics.push_back(std::move(warning));
       if (routine.ok())
-        if (auto error = rememberRoutine(context, routine.ast))
+        if (auto error = context.observe(routine))
           errors.push_back(*error);
       end = begin + routine.ast.origin.end;
       if (!routine.ok() && end <= begin) {
@@ -487,15 +482,22 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
       const auto next = statementEndIndex(dialect, tokens, i);
       end = next < tokens.size() ? tokens[next].range.end : normalized.size();
       auto c = compile(dialect, normalized.substr(begin, end - begin), options,
-                       activeCatalog, names);
+                       activeCatalog, context.namesAtStatement(names));
       errors = c->diagnostics;
       if (c->ok()) {
+        std::vector<Diagnostic> warnings;
+        checkStatementSqlLiterals(*c, warnings);
+        shift(warnings, begin);
+        for (auto &warning : warnings)
+          if (result.runtimeDiagnostics.size() < std::max<std::size_t>(1, options.limits.diagnostics))
+            result.runtimeDiagnostics.push_back(std::move(warning));
         for (auto root : c->model.roots)
           if (auto error = context.observe(c->model, root))
             errors.push_back(*error);
       } else {
         const auto word = asciiUpper(tokens[i].value);
-        if (word == "SET" || word == "USE" || word == "DO" || word == "BEGIN" ||
+        if ((dialect == Dialect::SQLServer && word == "DECLARE") ||
+            word == "SET" || word == "USE" || word == "DO" || word == "BEGIN" ||
             word == "START" || word == "COMMIT" || word == "ROLLBACK" ||
             word == "SAVEPOINT" || word == "RELEASE" || word == "DISCARD")
           context.invalidate();
@@ -672,12 +674,22 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           {DiagnosticCode::Stopped, q.origin, "conversion cancelled"});
       return false;
     }
+    if (q.mysqlHandler && (source != target || !options.qualifiers.empty()))
+      issue(errors, q.origin, "HANDLER requires native storage access and session state");
+    if (source != target && (q.tableLock || q.kind == StatementKind::UnlockTables))
+      issue(errors, q.origin, "target cannot preserve the source dialect's table lock and transaction semantics");
     for (auto &lock : q.rowLocks) {
-      if (target != Dialect::MySQL)
-        issue(errors, lock.origin, "target has no proven equivalent for MySQL locking reads");
-      else
+      if (target != source)
+        issue(errors, lock.origin, "target has no proven equivalent for the source row locking semantics");
+      else if (source == Dialect::MySQL)
         for (auto &name : lock.targets) mappedName(name, lock.origin);
     }
+    if (!q.distinctOn.empty() && source != target)
+      issue(errors, q.origin, "DISTINCT ON requires an explicit rewrite that preserves tie-breaking and output order");
+    if (q.sqlServerOutput && source != target)
+      issue(errors, q.sqlServerOutput->origin, "SQL Server FOR output requires equivalent serialization or cursor semantics");
+    if (q.hierarchy && source != target)
+      issue(errors, q.hierarchy->connectByRange, "Oracle CONNECT BY requires a recursive rewrite preserving root selection, cycles, and sibling order");
     if (!family && q.having && q.groupBy.empty() && q.groupingSets.empty() &&
         mysqlFamily(source) != mysqlFamily(target)) {
       const auto features =
@@ -822,6 +834,11 @@ bool lowerTarget(ModelProgram &model, Dialect target,
             "MERGE requires explicit uniqueness/cardinality, trigger and "
             "concurrency policies; dialect syntax alone does not establish an "
             "equivalent upsert");
+    if (source != target && (q.identityOverride != IdentityOverride::None ||
+        std::any_of(q.mergeClauses.begin(), q.mergeClauses.end(), [](const auto &branch) {
+          return branch.identityOverride != IdentityOverride::None;
+        })))
+      issue(errors, q.origin, "OVERRIDING requires an explicit target identity generation policy");
     if (source != target && std::any_of(q.tables.begin(), q.tables.end(), [](const auto &table) {
           return table.pivot != nullptr;
         }))
@@ -830,6 +847,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       issue(errors,q.origin,"UNPIVOT requires explicit target NULL, label and output type semantics");
     if (q.pragma && source != target)
       issue(errors, q.origin, "SQLite PRAGMA settings and side effects require explicit target mapping");
+    if (q.sqliteMaintenance && source != target)
+      issue(errors, q.origin, "SQLite maintenance requires equivalent file, index and statistics semantics");
     if (q.vacuum && source != target)
       issue(errors, q.origin, "PostgreSQL VACUUM changes storage and transaction behavior and requires an explicit target policy");
     if (q.copy && source != target)
@@ -903,6 +922,10 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       }
       if (std::any_of(q.tables.begin(), q.tables.end(), [](const auto &table) { return table.jsonTable != nullptr; }))
         issue(errors, q.origin, "JSON_TABLE path and conversion behavior require a native target implementation");
+      for (const auto &cte : q.ctes) {
+        if (cte.search) issue(errors, cte.search->origin, "CTE SEARCH requires native traversal order and record types");
+        if (cte.cycle) issue(errors, cte.cycle->origin, "CTE CYCLE requires matching traversal termination and path types");
+      }
       if (source == Dialect::PostgreSQL && q.recursiveWith) {
         // Lowering assigns query IDs to WITH definitions in dependency order.
         // The target receives that order when dropping the source RECURSIVE syntax.
@@ -925,7 +948,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           issue(errors, q.origin, "VALUES query conversion requires compatible column names and coercion");
       }
       if (source == Dialect::PostgreSQL) for (auto &cte : q.ctes) {
-        if (cte.columns.empty()) continue;
+        if (cte.columns.empty() || cte.search || cte.cycle) continue;
         if (!cte.definition || !cte.definition->arityKnown || !cte.definition->complete) {
           issue(errors, q.origin, "target requires one alias per CTE column; all source output names must be known");
           continue;
@@ -965,9 +988,13 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       if (std::any_of(q.tables.begin(),q.tables.end(),[](const auto &table) { return table.rowMatch.has_value(); }))
         issue(errors,q.origin,"MATCH_RECOGNIZE requires equivalent target row pattern semantics");
       if (std::any_of(q.tables.begin(),q.tables.end(),[](const auto &table) {
-            return table.postgresFunction!=PostgresRowFunction::None;
+            return table.postgresFunction!=PostgresRowFunction::None || bool(table.postgresTableFunction);
           }))
         issue(errors,q.origin,"PostgreSQL set-returning function requires equivalent target row-source semantics");
+      if (std::any_of(q.tables.begin(), q.tables.end(), [](const auto &table) {
+            return bool(table.sqlServerFunction);
+          }))
+        issue(errors, q.origin, "SQL Server table-valued function requires equivalent target row-source semantics");
       if(q.tableQuery==TableQuerySyntax::Table)
         change(Change::TableShorthand,q.origin,"TABLE relation","SELECT * FROM relation");
       q.tableQuery = TableQuerySyntax::None;
@@ -976,23 +1003,38 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       issue(errors, q.origin,
             "CALL/EXEC procedure calling conventions need signature/context "
             "mapping");
-    if (!family && q.conflict.action != ConflictClause::Action::None)
+    if (!family && std::any_of(q.conflicts.begin(), q.conflicts.end(), [](const ModelConflict &arm) {
+          return arm.action != ConflictClause::Action::None;
+        }))
       issue(errors, q.origin,
             "upsert conflict targets and unique-key behavior have no automatic "
             "equivalent");
     if (source != target && q.replaceExisting)
       issue(errors, q.origin, "REPLACE requires explicit mapping of unique keys, delete triggers and insert defaults");
+    if (source == Dialect::SQLite && source != target &&
+        std::any_of(q.modifiers.begin(), q.modifiers.end(), [](const auto &modifier) {
+          return modifier.rfind("OR ", 0) == 0;
+        }))
+      issue(errors, q.origin, "SQLite conflict algorithms require a target constraint and transaction policy");
     if (source != target && q.transaction)
       issue(errors, q.origin, "transaction controls require explicit session, DDL and savepoint policy for the target");
     if (source != target && q.prepared)
       issue(errors, q.origin, "prepared statements require a target session and parameter-binding policy");
     if (source != target && q.role)
       issue(errors, q.origin, "MySQL role controls require a target account and privilege mapping");
-    if (!mysqlFamily(target) &&
+    if (source != target && !mysqlFamily(target) &&
         (q.fixedJoinOrder || std::any_of(q.relations.begin(), q.relations.end(),
                                         [](const auto &relation) { return relation.fixedOrder; })))
       issue(errors, q.origin, "fixed join order has no equivalent directive in the target dialect");
-    if (source != target && !q.conflict.rowAlias.empty())
+    if (source == Dialect::SQLite && source != target &&
+        std::any_of(q.relations.begin(), q.relations.end(), [](const auto &relation) {
+          return relation.left && ((relation.comma && (relation.condition || !relation.usingColumns.empty())) ||
+              (!relation.natural && relation.join != JoinKind::Cross && !relation.condition && relation.usingColumns.empty()));
+        }))
+      issue(errors, q.origin, "SQLite comma joins and omitted join conditions require a target rewrite");
+    if (source != target && std::any_of(q.conflicts.begin(), q.conflicts.end(), [](const ModelConflict &arm) {
+          return !arm.rowAlias.empty();
+        }))
       issue(errors, q.origin, "MySQL incoming UPSERT row aliases require target conflict and assignment mapping");
     if (!family && (!q.returning.empty() || !q.returningInto.empty()))
       issue(errors, q.origin,
@@ -1047,8 +1089,10 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       };
       condition(q.where);
       condition(q.having);
-      condition(q.conflict.where);
-      condition(q.conflict.targetWhere);
+      for (const auto &arm : q.conflicts) {
+        condition(arm.where);
+        condition(arm.targetWhere);
+      }
       for (const auto &r : q.relations)
         condition(r.condition);
       if (q.ddl) {
@@ -1087,8 +1131,18 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       mappedName(q.target->name, q.origin);
     if (q.targetReference)
       mappedName(q.targetReference->name, q.origin);
-    for (auto &t : q.tables)
+    if (source != target && q.targetReference && !q.targetReference->sqlServerHints.empty())
+      issue(errors, q.targetReference->sqlServerHints.front().origin,
+            "SQL Server target hints require native locking and access-path semantics");
+    for (auto &t : q.tables) {
+      if (source != target && !t.partitionSelection.empty())
+        issue(errors, t.partitionSelectionRange, "partition selection requires an explicit target mapping");
+      if (source != target && !t.indexHints.empty())
+        issue(errors, t.indexHints.front().origin, "table index hints require the original dialect and physical indexes");
+      if (source != target && !t.sqlServerHints.empty())
+        issue(errors, t.sqlServerHints.front().origin, "SQL Server table hints require native locking and access-path semantics");
       mappedName(t.name, q.origin);
+    }
     const bool countFilterTarget=source==Dialect::PostgreSQL &&
         (target==Dialect::MySQL || target==Dialect::SQLServer);
     std::set<ExprId> windowBases;
@@ -1097,6 +1151,14 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         windowBases.insert(value.operands.front());
     std::vector<ModelExpression> appended;
     for (auto &e : q.expressions) {
+      if (source != target && e.postgresAggregateOrder) {
+        issue(errors, e.origin, "aggregate ORDER BY requires equivalent target ordering and NULL semantics");
+        continue;
+      }
+      if (source != target && e.kind == ExprKind::Collate) {
+        issue(errors, e.origin, "COLLATE requires equivalent target collation and coercion rules");
+        continue;
+      }
       if (source!=target && e.kind==ExprKind::LikeEscape) {
         issue(errors,e.origin,"LIKE/ILIKE ESCAPE requires an explicit target escape and collation policy");
         continue;
@@ -1176,6 +1238,26 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         preserveNullOrdering(e.window->ordering, e.origin);
       if (source!=target && e.withinGroup) {
         issue(errors,e.origin,"ordered-set aggregate requires an explicit target mapping");
+        continue;
+      }
+      if (source != target && e.oracleListAgg) {
+        issue(errors, e.origin, "Oracle LISTAGG requires equivalent overflow, byte limits, ordering and return type");
+        continue;
+      }
+      if (source != target && e.mysqlGroupConcat) {
+        issue(errors, e.origin, "GROUP_CONCAT requires an explicit mapping for aggregate order, separator and length limits");
+        continue;
+      }
+      if (source == Dialect::SQLServer && source != target && e.kind == ExprKind::Variable) {
+        issue(errors, e.origin, "SQL Server system variable requires an explicit target session mapping");
+        continue;
+      }
+      if (source != target && e.kind == ExprKind::BinaryLiteral) {
+        issue(errors, e.origin, "binary literal requires a verified target type and encoding");
+        continue;
+      }
+      if (source != target && e.kind == ExprKind::NamedArgument) {
+        issue(errors, e.origin, "named argument requires a verified mapping to the target routine signature");
         continue;
       }
       if (source!=target && e.jsonConstructor) {
@@ -1439,6 +1521,9 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     if (q.ddl) {
       auto &d = *q.ddl;
       if (source != target) {
+        if ((q.kind == StatementKind::Alter && d.object == ObjectKind::View && q.source) ||
+            d.sqlServerCreateOrAlter || !d.sqlServerViewAttributes.empty())
+          issue(errors, q.origin, "view replacement and attributes require an explicit target deployment policy");
         if (d.object == ObjectKind::TableGroup)
           issue(errors, q.origin, "OceanBase TABLEGROUP requires an explicit target mapping");
         for (const auto &option : d.distribution)
@@ -1462,8 +1547,13 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           if (action.constraint) checkConstraint(*action.constraint);
         }
       }
+      if (d.sqlServerAlterIndex && source != target)
+        issue(errors, d.sqlServerAlterIndex->origin,
+              "SQL Server index maintenance requires an explicit target deployment policy");
       if (d.partition && source != target)
         issue(errors, d.partition->origin, "physical partition routing requires explicit target partition mapping");
+      if (d.partitionOperation && source != target)
+        issue(errors, d.partitionOperation->origin, "partition operation requires explicit mapping for this target");
       mappedName(d.name,q.origin);
       mappedName(d.indexedTable,q.origin);
       mappedName(d.likeTable,q.origin);
@@ -1475,6 +1565,13 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       }
       for (auto &t : d.truncateTargets)
         mappedName(t.name,q.origin);
+      if (source != target && d.object == ObjectKind::Index &&
+          (d.postgresIndexConcurrently || d.postgresIndexOnly || d.postgresIndexDescendants ||
+           d.postgresIndexNullsDistinct || !d.postgresIndexStorage.empty() ||
+           std::any_of(d.keys.begin(), d.keys.end(), [](const auto &key) {
+             return !key.collation.empty() || !key.operatorClass.empty();
+           })))
+        issue(errors, q.origin, "native PostgreSQL index options require an explicit target deployment policy");
       if (!family) {
         const bool sourceCommit =
             mysqlFamily(source) || source == Dialect::Oracle;
@@ -1582,8 +1679,9 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
   auto targetLanguage = options.language;
   targetLanguage.extension = SqlExtension::None;
   try {
+    std::vector<std::size_t> separators;
     auto normalized = normalizeConversionScript(source, text, options.language,
-                                                result.diagnostics);
+                                                result.diagnostics, &separators);
     if (!result.diagnostics.empty())
       return result;
     Compilation tokens(source, normalized, options.language, "<conversion>");
@@ -1605,6 +1703,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
     bool comma = false;
     std::string generated;
     bool sqlServerBatchClosed=false,insertedSqlServerBatch=false;
+    auto batch = separators.begin();
     while (cursor < stream.size() && stream[cursor].kind != TokenKind::End) {
       if (statementSeparator(stream[cursor])) {
         ++cursor;
@@ -1616,6 +1715,13 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
         break;
       }
       auto begin = stream[cursor].range.begin;
+      bool sourceBatch = false;
+      if (source == Dialect::SQLServer)
+        while (batch != separators.end() && *batch < begin) {
+          context.sqlServerBatchBoundary();
+          sourceBatch = true;
+          ++batch;
+        }
       std::size_t end = begin;
       std::string sql, model;
       bool needsSqlServerBatch=false,closesSqlServerBatch=false;
@@ -1629,7 +1735,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
           break;
         }
         end = begin + routine.ast.origin.end;
-        if (auto error = rememberRoutine(context, routine.ast)) {
+        if (auto error = context.observe(routine)) {
           result.diagnostics.push_back(*error);
           shift(result.diagnostics, begin);
           break;
@@ -1643,7 +1749,10 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
           break;
         }
         sql = emitted.sql;
-        auto validated = compileRoutine(target, sql, targetLanguage);
+        const bool sqlBody = routine.ast.postgresBody != PostgresRoutineBody::PlPgSql;
+        const auto *targetCatalog = (sqlBody || routine.ast.oraclePackageBody) &&
+            source == target && options.qualifiers.empty() ? &context : nullptr;
+        auto validated = compileRoutine(target, sql, targetLanguage, targetCatalog, options.names);
         if (!validated.ok()) {
           result.diagnostics = validated.diagnostics;
           for (auto &d : result.diagnostics) {
@@ -1679,8 +1788,10 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
       } else {
         const auto next = statementEndIndex(source, stream, cursor);
         end = next < stream.size() ? stream[next].range.end : normalized.size();
+        auto sourceNames = context.namesAtStatement(options.names);
+        sourceNames.sqlServerTablesComplete = false;
         auto c = compile(source, normalized.substr(begin, end - begin),
-                         options.language, &context, options.names);
+                         options.language, &context, std::move(sourceNames));
         if (!c->ok()) {
           result.diagnostics = c->diagnostics;
           shift(result.diagnostics, begin);
@@ -1757,8 +1868,9 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
       }
       report << "{\"sourceRange\":{\"begin\":" << begin << ",\"end\":" << end
              << "},\"model\":" << model << "}";
+      const bool newTargetBatch = needsSqlServerBatch || (sourceBatch && target == Dialect::SQLServer);
       const std::string separator=generated.empty()?"":
-          needsSqlServerBatch && !sqlServerBatchClosed?"\nGO\n\n":"\n\n";
+          newTargetBatch && !sqlServerBatchClosed?"\nGO\n\n":"\n\n";
       if (separator=="\nGO\n\n") insertedSqlServerBatch=true;
       if (generated.size()>options.generation.maxBytes ||
           separator.size()>options.generation.maxBytes-generated.size() ||

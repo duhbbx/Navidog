@@ -73,9 +73,10 @@ public:
     void setHighlightDialect(navidog::sql::compiler::Dialect);
     navidog::sql::compiler::Dialect highlightDialect() const { return highlightDialect_; }
     void setDiagnosticContext(navidog::DatabaseKind, const QString& database={}, const QString& schema={},
-                              bool calciteExtensions=false);
+                              bool calciteExtensions=false, std::optional<int> postgresMajor={}, bool mysqlLegacyLockPriority=false, std::optional<int> oracleMajor={});
     void setMetadataSyncState(const QString&);
-    void setMetadataSnapshot(navidog::MetadataSnapshotPtr);
+    void setMetadataSnapshot(navidog::MetadataSnapshotPtr,
+                             QVector<navidog::MetadataSnapshotPtr> related = {});
     void setQuerySafetyPolicy(const navidog::QuerySafetyPolicy&);
     void setLiveSafetyMarks(QVector<SqlEditorDiagnostic>);
     const QVector<SqlEditorDiagnostic>& diagnostics() const { return diagnostics_; }

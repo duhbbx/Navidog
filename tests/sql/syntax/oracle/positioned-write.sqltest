@@ -1,0 +1,31 @@
+case oracle-positioned-write-in-block routine-valid <<SQL
+DECLARE
+  CURSOR items IS SELECT id FROM ledger ORDER BY id FOR UPDATE;
+  current_id NUMBER;
+BEGIN
+  OPEN items;
+  FETCH items INTO current_id;
+  UPDATE ledger SET amount = amount + 1 WHERE CURRENT OF items;
+  FETCH items INTO current_id;
+  DELETE FROM ledger WHERE CURRENT OF items;
+  CLOSE items;
+END;
+SQL
+
+case oracle-positioned-write-requires-for-update routine-error InvalidQueryShape <<SQL
+DECLARE
+  CURSOR items IS SELECT id FROM ledger;
+  current_id NUMBER;
+BEGIN
+  OPEN items;
+  FETCH items INTO current_id;
+  UPDATE ledger SET amount = amount + 1 WHERE CURRENT OF items;
+  CLOSE items;
+END;
+SQL
+
+case oracle-positioned-write-requires-visible-cursor routine-error InvalidQueryShape <<SQL
+BEGIN
+  DELETE FROM ledger WHERE CURRENT OF unavailable;
+END;
+SQL

@@ -1,0 +1,39 @@
+case for-execute-literal-and-binds routine-valid <<SQL
+DO $body$ DECLARE row_value record; id_limit integer:=3;
+BEGIN
+  FOR row_value IN EXECUTE 'SELECT id AS item_id FROM items WHERE id>$1' USING id_limit LOOP
+    PERFORM row_value.item_id;
+  END LOOP;
+END $body$;
+SQL
+
+case for-execute-expression-and-scalar-list routine-valid <<SQL
+DO $$ DECLARE id_value int; qty_value int; schema_name text:='public';
+BEGIN
+  FOR id_value,qty_value IN EXECUTE format('SELECT id,qty FROM %I.items WHERE id>$1',schema_name) USING 1
+  LOOP
+    PERFORM id_value + qty_value;
+  END LOOP;
+END $$;
+SQL
+
+case for-execute-unknown-bind routine-error UnknownColumn <<SQL
+DO $$ DECLARE row_value record;
+BEGIN
+  FOR row_value IN EXECUTE 'SELECT $1 AS id' USING undeclared_limit LOOP NULL; END LOOP;
+END $$;
+SQL
+
+case for-execute-known-record-invalid-field routine-error UnknownColumn <<SQL
+DO $$ DECLARE row_value record;
+BEGIN
+  FOR row_value IN EXECUTE 'SELECT 2 AS id' LOOP PERFORM row_value.qty; END LOOP;
+END $$;
+SQL
+
+case for-execute-into-unsupported routine-error InvalidQueryShape <<SQL
+DO $$ DECLARE row_value record;
+BEGIN
+  FOR row_value IN EXECUTE 'SELECT 1' INTO row_value LOOP NULL; END LOOP;
+END $$;
+SQL

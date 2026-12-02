@@ -3,6 +3,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QString>
+#include <QThreadPool>
 #include <QUrl>
 
 class QAction;
@@ -24,7 +25,8 @@ class ReleaseChecker final : public QObject {
 
 public:
   ReleaseChecker(QString currentVersion, QUrl endpoint,
-                 QObject *parent = nullptr);
+                 QString cooldownStore = {}, QObject *parent = nullptr);
+  ~ReleaseChecker() override;
   void check();
 
 signals:
@@ -33,6 +35,11 @@ signals:
 private:
   QString currentVersion_;
   QUrl endpoint_;
+  QString cooldownStore_;
+  qint64 retryAt_ = 0;
+  bool loadedCooldown_ = false;
+  bool readingCooldown_ = false;
+  QThreadPool storage_;
   QNetworkAccessManager *network_ = nullptr;
   QNetworkReply *reply_ = nullptr;
 };

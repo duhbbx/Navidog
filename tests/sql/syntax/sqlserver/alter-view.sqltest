@@ -1,0 +1,64 @@
+catalog inventory <<DDL
+CREATE TABLE dbo.inventory (item_id INT, quantity INT);
+DDL
+
+case alter-view-replaces-select valid <<SQL
+ALTER VIEW dbo.inventory_report (item_id, on_hand) AS
+SELECT item_id, quantity FROM dbo.inventory WHERE quantity >= 0 WITH CHECK OPTION;
+SQL
+
+case create-or-alter-view-schema-bound valid catalog=inventory <<SQL
+CREATE OR ALTER VIEW dbo.inventory_report WITH SCHEMABINDING, VIEW_METADATA AS
+SELECT inv.item_id, ABS(inv.quantity) AS on_hand FROM dbo.inventory AS inv;
+SQL
+
+case create-view-encrypted valid <<SQL
+CREATE VIEW dbo.inventory_report WITH ENCRYPTION AS SELECT 1 AS item_id;
+SQL
+
+case alter-view-uses-cte valid <<SQL
+ALTER VIEW dbo.inventory_report AS
+WITH selected AS (SELECT item_id, quantity FROM dbo.inventory)
+SELECT item_id, quantity FROM selected;
+SQL
+
+case alter-view-diagnostic-source-table semantic-error UnknownTable catalog=inventory <<SQL
+CREATE OR ALTER VIEW dbo.inventory_report AS SELECT item_id FROM dbo.inventory_unavailable;
+SQL
+
+case alter-view-diagnostic-source-column semantic-error UnknownColumn catalog=inventory <<SQL
+CREATE OR ALTER VIEW dbo.inventory_report AS SELECT missing_quantity FROM dbo.inventory;
+SQL
+
+case alter-view-diagnostic-object-kind semantic-error InvalidQueryShape catalog=inventory <<SQL
+ALTER VIEW dbo.inventory AS SELECT 1 AS item_id;
+SQL
+
+case alter-view-diagnostic-target-missing semantic-error UnknownTable catalog=inventory <<SQL
+ALTER VIEW dbo.inventory_report AS SELECT item_id FROM dbo.inventory;
+SQL
+
+case alter-view-diagnostic-duplicate-attribute syntax-error InvalidQueryShape <<SQL
+ALTER VIEW dbo.inventory_report WITH ENCRYPTION, ENCRYPTION AS SELECT 1 AS item_id;
+SQL
+
+case alter-view-diagnostic-unqualified-schema-bound-source semantic-error InvalidQueryShape <<SQL
+ALTER VIEW dbo.inventory_report WITH SCHEMABINDING AS SELECT item_id FROM inventory;
+SQL
+
+case alter-view-diagnostic-schema-bound-star semantic-error InvalidQueryShape <<SQL
+ALTER VIEW dbo.inventory_report WITH SCHEMABINDING AS SELECT * FROM dbo.inventory;
+SQL
+
+case alter-view-diagnostic-local-variable semantic-error InvalidQueryShape <<SQL
+ALTER VIEW dbo.inventory_report AS SELECT @item_id AS item_id;
+SQL
+
+case alter-view-diagnostic-temp-table semantic-error InvalidQueryShape <<SQL
+ALTER VIEW dbo.inventory_report AS SELECT item_id FROM #inventory;
+SQL
+
+case alter-view-needs-own-batch syntax-error ExpectedToken <<SQL
+SELECT 1;
+ALTER VIEW dbo.inventory_report AS SELECT 2 AS item_id;
+SQL

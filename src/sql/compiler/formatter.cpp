@@ -65,7 +65,7 @@ struct FToken {
   SourceRange range;
   std::string raw, up;
   int opaque = 0; // 1 = DELIMITER directive, 2 = custom statement separator, 3 = module argument
-  bool identifier = false, changedBody = false, diagnosticKeyword = false;
+  bool identifier = false, changedBody = false, contextualKeyword = false, tableHint = false;
   bool is(std::string_view value) const {
     return opaque == 0 && !identifier && kind == TokenKind::Word && up == value;
   }
@@ -458,10 +458,23 @@ class Layout {
     if (is(before, "NOT")) before = previousCodeToken(before);
     return !is(before, "IS");
   }
-  bool lockingClauseStart(std::size_t i) const {
-    return dialect == Dialect::MySQL && options.language.extension == SqlExtension::None &&
-           ((is(i, "FOR") && (next(i, "UPDATE") || next(i, "SHARE"))) ||
-            (is(i, "LOCK") && next(i, "IN")));
+  bool queryTailStart(std::size_t i) const {
+    if (options.language.extension != SqlExtension::None) return false;
+    if (dialect == Dialect::SQLServer)
+      return is(i, "FOR") && (next(i, "JSON") || next(i, "XML") || next(i, "BROWSE"));
+    if (isMySqlDialect(dialect))
+      return (is(i, "FOR") && (next(i, "UPDATE") ||
+              ((dialect == Dialect::MySQL || dialect == Dialect::TiDB) && next(i, "SHARE")))) ||
+             (is(i, "LOCK") && next(i, "IN"));
+    if (dialect == Dialect::Oracle)
+      return (is(i, "FOR") && next(i, "UPDATE")) || (is(i, "START") && next(i, "WITH")) ||
+             (is(i, "CONNECT") && next(i, "BY")) || (is(i, "ORDER") && next(i, "SIBLINGS"));
+    return dialect == Dialect::PostgreSQL && is(i, "FOR") &&
+           (next(i, "UPDATE") || next(i, "SHARE") || next(i, "NO") ||
+            next(i, "KEY") || next(i, "READ"));
+  }
+  bool conflictStart(std::size_t i) const {
+    return is(i, "ON") && (next(i, "CONFLICT") || (mysql(dialect) && next(i, "DUPLICATE")));
   }
   bool loopJumpCondition(std::size_t i) const {
     auto previous = previousCodeToken(i);
@@ -495,10 +508,11 @@ class Layout {
         "HAVING",    "ORDER",       "ASC",       "DESC",       "LIMIT",
         "OFFSET",    "FETCH",       "FIRST",     "NEXT",       "ROWS",
         "ROW",       "ARRAY",       "ONLY",       "WITH",      "RECURSIVE", "AS",
-        "PARTITIONS", "LINEAR", "HASH", "ALGORITHM", "PIVOT", "UNPIVOT", "INCLUDE",
+        "PARTITIONS", "SUBPARTITION", "SUBPARTITIONS", "LINEAR", "HASH", "ALGORITHM", "PIVOT", "UNPIVOT", "INCLUDE",
+        "CONCURRENTLY", "TABLESPACE",
         "UNION",     "ALL",         "DISTINCT",  "INTERSECT",  "EXCEPT",
         "JOIN",      "STRAIGHT_JOIN", "LEFT",    "RIGHT",      "FULL",       "INNER",
-        "OUTER",     "CROSS",       "NATURAL",   "ON",         "USING",
+        "OUTER",     "CROSS",       "APPLY",     "NATURAL",    "ON",         "USING",
         "AND",       "OR",          "NOT",       "IN",         "EXISTS",
         "BETWEEN",   "SYMMETRIC",   "ASYMMETRIC", "LIKE",      "ILIKE", "IS", "NULL", "UNKNOWN",
         "TRUE",      "FALSE",       "CASE",      "WHEN",       "THEN",
@@ -516,14 +530,17 @@ class Layout {
         "LANGUAGE",  "FUNCTION",    "PROCEDURE", "PROC",       "PACKAGE",
         "BODY",      "TRIGGER",     "BEGIN",     "DECLARE",    "RETURN",
         "RETURNS",   "SONAME",      "AGGREGATE", "ELSIF",      "ELSEIF",    "LOOP",       "WHILE",
-        "FOR",       "REVERSE",     "EACH",      "DO",        "REPEAT", "UNTIL", "EXIT", "CONTINUE", "LEAVE", "ITERATE",
-        "LOCK",      "SHARE",       "MODE",      "NOWAIT",    "SKIP",   "LOCKED",
-        "EXCEPTION", "RAISE",       "EXECUTE",   "EXEC",       "CALL",
+        "FOR",       "FOREACH", "SLICE", "REVERSE", "EACH", "DO", "REPEAT", "UNTIL", "EXIT", "CONTINUE", "LEAVE", "ITERATE",
+        "LOCK", "UNLOCK", "READ", "WRITE", "CONCURRENT", "LOW_PRIORITY", "SHARE", "MODE",
+        "HANDLER", "OPEN", "CLOSE", "PREV", "LAST",
+        "NOWAIT", "NO_WAIT", "SKIP", "LOCKED", "WAIT",
+        "EXCEPTION", "RAISE", "ASSERT", "DEBUG", "LOG", "INFO", "NOTICE", "WARNING",
+        "SQLSTATE", "MESSAGE", "DETAIL", "HINT", "ERRCODE", "DATATYPE", "EXECUTE", "EXEC", "CALL",
         "MERGE",     "MATCHED",     "TOP",       "PERCENT",    "TRY",
         "CATCH",     "TRANSACTION", "TRAN",      "COMMIT",     "ROLLBACK",
         "SAVEPOINT", "RELEASE",     "START",     "WORK",       "CHAIN",
         "PREPARE",   "EXECUTE",     "DEALLOCATE", "ROLE", "NONE", "PRAGMA",
-        "VACUUM", "ANALYZE", "ANALYSE", "FREEZE", "VERBOSE", "DISABLE_PAGE_SKIPPING",
+        "VACUUM", "ANALYZE", "ANALYSE", "REINDEX", "FREEZE", "VERBOSE", "DISABLE_PAGE_SKIPPING",
         "SKIP_LOCKED", "INDEX_CLEANUP", "PROCESS_TOAST", "PARALLEL", "AUTO", "OFF",
         "COPY", "STDIN", "STDOUT", "FORMAT", "HEADER", "DELIMITER", "ENCODING",
         "QUOTE", "ESCAPE", "FORCE_QUOTE", "FORCE_NOT_NULL", "FORCE_NULL",
@@ -532,7 +549,7 @@ class Layout {
         "CONSISTENT","SNAPSHOT",    "READ",      "WRITE",      "SERIALIZABLE",
         "REPEATABLE","UNCOMMITTED", "COMMITTED", "INOUT",      "OUT", "IN",
         "OF",        "BEFORE",      "AFTER",     "INSTEAD",    "ENABLE",
-        "EXTRACT", "YEAR", "QUARTER", "MONTH", "WEEK", "DAY", "HOUR", "MINUTE", "SECOND", "MICROSECOND", "YEAR_MONTH", "DAY_HOUR", "DAY_MINUTE", "DAY_SECOND", "HOUR_MINUTE", "HOUR_SECOND", "MINUTE_SECOND", "DAY_MICROSECOND", "HOUR_MICROSECOND", "MINUTE_MICROSECOND", "SECOND_MICROSECOND", "EPOCH", "DOW", "DOY", "ISODOW", "ISOYEAR", "TIMEZONE", "TIMEZONE_HOUR", "TIMEZONE_MINUTE", "TIMEZONE_REGION", "TIMEZONE_ABBR", "DATE", "TIME", "TIMESTAMP", "INTERVAL", "ZONE", "WITHOUT", "LOCAL", "DISABLE", "SHOW", "DESCRIBE", "DATABASES", "SCHEMAS", "TABLES", "COLUMNS", "FIELDS", "INDEXES", "KEYS", "STATUS", "VARIABLES", "GLOBAL", "SESSION", "PROCESSLIST", "EXTENDED", "EVENT"};
+        "EXTRACT", "YEAR", "QUARTER", "MONTH", "WEEK", "DAY", "HOUR", "MINUTE", "SECOND", "MICROSECOND", "YEAR_MONTH", "DAY_HOUR", "DAY_MINUTE", "DAY_SECOND", "HOUR_MINUTE", "HOUR_SECOND", "MINUTE_SECOND", "DAY_MICROSECOND", "HOUR_MICROSECOND", "MINUTE_MICROSECOND", "SECOND_MICROSECOND", "EPOCH", "DOW", "DOY", "ISODOW", "ISOYEAR", "TIMEZONE", "TIMEZONE_HOUR", "TIMEZONE_MINUTE", "TIMEZONE_REGION", "TIMEZONE_ABBR", "DATE", "TIME", "TIMESTAMP", "INTERVAL", "ZONE", "WITHOUT", "LOCAL", "DISABLE", "SHOW", "DESCRIBE", "DATABASES", "SCHEMAS", "TABLES", "COLUMNS", "FIELDS", "INDEXES", "KEYS", "STATUS", "VARIABLES", "GLOBAL", "SESSION", "PROCESSLIST", "EXTENDED", "EVENT", "SCHEDULE", "EVERY", "STARTS", "ENDS", "COMPLETION", "PRESERVE", "REPLICA"};
     const bool arithmeticKeyword = mysql(dialect) && (token.up == "DIV" || token.up == "MOD");
     static const std::unordered_set<std::string> tidbKeywords = {
         "AUTO_RANDOM", "AUTO_RANDOM_BASE", "SHARD_ROW_ID_BITS", "PRE_SPLIT_REGIONS",
@@ -541,8 +558,16 @@ class Layout {
         "TABLEGROUP", "TABLEGROUPS", "SHARDING"};
     const bool distributedKeyword = (dialect == Dialect::TiDB && tidbKeywords.count(token.up)) ||
         (dialect == Dialect::OceanBase && oceanbaseKeywords.count(token.up));
+    static const std::unordered_set<std::string> hierarchyKeywords = {
+        "CONNECT", "NOCYCLE", "PRIOR", "CONNECT_BY_ROOT", "CONNECT_BY_ISLEAF", "CONNECT_BY_ISCYCLE", "SIBLINGS"};
+    const bool hierarchyKeyword = dialect == Dialect::Oracle && hierarchyKeywords.count(token.up);
+    const bool oracleTypeKeyword = dialect == Dialect::Oracle &&
+        (token.up == "TYPE" || token.up == "REF" || token.up == "CURSOR" || token.up == "ROWTYPE" ||
+         token.up == "RECORD");
+    const bool identityOverrideKeyword = dialect == Dialect::PostgreSQL && token.up == "OVERRIDING";
     if (style.keywordCase == KeywordCase::Preserve || !keywordAllowed(token) ||
-        (!token.diagnosticKeyword && !arithmeticKeyword && !distributedKeyword && !keywords.count(token.up)))
+        (!token.contextualKeyword && !arithmeticKeyword && !distributedKeyword && !hierarchyKeyword &&
+         !identityOverrideKeyword && !oracleTypeKeyword && !keywords.count(token.up)))
       return token.raw;
     if (style.keywordCase == KeywordCase::Upper)
       return token.up;
@@ -565,6 +590,8 @@ class Layout {
     // A standalone MySQL @ joins the user and host of an account name.
     if (mysql(dialect) && (a.symbol("@") || b.symbol("@")))
       return false;
+    if (dialect == Dialect::Oracle && (a.symbol("%") || b.symbol("%")))
+      return false;
     const bool gap = b.range.begin > a.range.end;
     if (nonStructuralSymbol(a) && nonStructuralSymbol(b))
       return gap;
@@ -580,6 +607,18 @@ class Layout {
     if (a.symbol(","))
       return style.spaceAfterComma;
     if (b.symbol("(")) {
+      if (dialect == Dialect::PostgreSQL && a.is("ON") && is(previousCodeToken(i - 1), "DISTINCT"))
+        return true;
+      if (a.is("CONFLICT") && is(previousCodeToken(i - 1), "ON")) return true;
+      if (dialect == Dialect::PostgreSQL && a.is("WITH") && is(previousCodeToken(i - 1), "RETURNING"))
+        return true;
+      if (dialect == Dialect::MySQL && a.is("PARTITION") && a.contextualKeyword) return true;
+      if (a.tableHint && b.tableHint && (mysql(dialect) || a.is("WITH"))) return true;
+      if (dialect == Dialect::MySQL && (state.kind == Kind::Create || state.kind == Kind::Alter) &&
+          state.ddl == "TABLE" &&
+          (next(i, "PARTITION") || next(i, "SUBPARTITION") || a.is("THAN") || (a.contextualKeyword &&
+           (a.is("COLUMNS") || a.is("LIST") || a.is("RANGE") || a.is("KEY") || a.is("HASH")))))
+        return true;
       const bool function = a.kind == TokenKind::Identifier ||
                             a.kind == TokenKind::Word || a.symbol(")");
       if (function && !a.is("IN") && !a.is("VALUES") && !a.is("EXISTS") &&
@@ -653,9 +692,10 @@ class Layout {
   bool joinStart(std::size_t i) const {
     return is(i, "JOIN") || (is(i, "STRAIGHT_JOIN") && state.clause != Clause::Select) ||
            ((is(i, "LEFT") || is(i, "RIGHT") || is(i, "FULL") ||
-             is(i, "INNER") || is(i, "CROSS") || is(i, "NATURAL")) &&
+             is(i, "INNER") || is(i, "CROSS") || is(i, "OUTER") || is(i, "NATURAL")) &&
             (next(i, "JOIN") || next(i, "OUTER") || next(i, "LEFT") ||
-             next(i, "RIGHT") || next(i, "FULL")));
+             next(i, "RIGHT") || next(i, "FULL") ||
+             (dialect == Dialect::SQLServer && next(i, "APPLY"))));
   }
   bool joinTail(std::size_t i) const {
     return i > 0 &&
@@ -690,7 +730,7 @@ class Layout {
                state.ddl == "TABLE" && parens.size() == state.depth) {
       kind = ParenKind::Ddl;
       layout = style.ddlColumns;
-    } else if (state.kind == Kind::Insert && state.clause != Clause::Values &&
+    } else if (!tokens[i].tableHint && state.kind == Kind::Insert && state.clause != Clause::Values &&
                top()) {
       kind = ParenKind::InsertColumns;
       layout = style.insertColumns;
@@ -811,12 +851,12 @@ public:
       if (j < tokens.size()) {
         if (tokens[j].symbol("(") && matching[j] < tokens.size())
           clauseEnds[i] = clauseEnds[matching[j]];
-        else if (tokens[j].symbol(")") || tokens[j].symbol(";") ||
+        else if (tokens[j].symbol(")") || tokens[j].symbol(";") || (!tokens[j].tableHint && (
                  fromClauseWord(j) || tokens[j].is("WHERE") ||
                  tokens[j].is("GROUP") || tokens[j].is("ORDER") ||
                  tokens[j].is("HAVING") || tokens[j].is("WINDOW") || tokens[j].is("RETURNING") ||
                  tokens[j].is("OUTPUT") || tokens[j].is("VALUES") ||
-                 tokens[j].is("UNION") || lockingClauseStart(j))
+                 tokens[j].is("UNION") || queryTailStart(j) || conflictStart(j))))
           clauseEnds[i] = j;
         else
           clauseEnds[i] = clauseEnds[j];
@@ -1144,7 +1184,7 @@ public:
         state.group = groups++;
         if (t.is("SELECT") || t.is("WITH"))
           state.kind = Kind::Select;
-        else if (t.is("INSERT") || (mysql(dialect) && t.is("REPLACE")))
+        else if (t.is("INSERT") || ((mysql(dialect) || dialect == Dialect::SQLite) && t.is("REPLACE")))
           state.kind = Kind::Insert;
         else if (t.is("UPDATE"))
           state.kind = Kind::Update;
@@ -1210,7 +1250,7 @@ public:
                     vertical(style.selectList, i, clauseEnd(i), state.base));
         continue;
       }
-      if (top() && joinStart(i) && !joinTail(i) &&
+      if (top() && !t.tableHint && joinStart(i) && !joinTail(i) &&
           (state.kind == Kind::Select || state.kind == Kind::Update ||
            state.kind == Kind::Delete)) {
         if (style.breakBeforeJoin)
@@ -1220,12 +1260,19 @@ public:
         emit(i);
         continue;
       }
-      if (top() &&
+      if (top() && mysql(dialect) && (state.kind == Kind::Create || state.kind == Kind::Alter) &&
+          state.ddl == "TABLE" &&
+          (t.is("PARTITION") || t.is("SUBPARTITION")) && next(i, "BY")) {
+        startClause(i, Clause::Other);
+        continue;
+      }
+      if (top() && !t.tableHint &&
           ((fromClauseWord(i) && state.kind != Kind::Delete) || t.is("WHERE") ||
            (t.is("GROUP") && next(i, "BY")) ||
            (t.is("ORDER") && next(i, "BY")) || t.is("HAVING") || t.is("WINDOW") ||
            t.is("LIMIT") || t.is("OFFSET") || t.is("FETCH") ||
-           (state.kind == Kind::Select && lockingClauseStart(i)) ||
+           (state.kind == Kind::Select && queryTailStart(i)) ||
+           ((state.kind == Kind::Insert || state.kind == Kind::Select) && conflictStart(i)) ||
            t.is("RETURNING") || t.is("OUTPUT") ||
            (t.is("VALUES") && state.kind == Kind::Insert) ||
            (t.is("SET") && state.kind == Kind::Update) || t.is("UNION") ||
@@ -1327,6 +1374,111 @@ FormatResult runFormat(Dialect dialect, std::string source,
     }
     for (auto &token : tokens)
       token.identifier = names.count(token.range.begin);
+    if (mysql(dialect)) {
+      for (ExprId id = 1; id <= ast->ast.size(); ++id) {
+        const auto &expr = ast->ast.expression(id);
+        if (!expr.mysqlGroupConcat || !expr.mysqlGroupConcat->separatorKeyword.end) continue;
+        const auto at = expr.mysqlGroupConcat->separatorKeyword.begin;
+        auto token = std::lower_bound(tokens.begin(), tokens.end(), at,
+            [](const auto &entry, auto position) { return entry.range.begin < position; });
+        if (token != tokens.end() && token->range.begin == at)
+          token->contextualKeyword = true;
+      }
+    }
+    if (dialect == Dialect::Oracle) {
+      for (ExprId id = 1; id <= ast->ast.size(); ++id) {
+        const auto &expr = ast->ast.expression(id);
+        if (!expr.oracleListAgg || expr.oracleListAgg->overflow == ListAggOverflow::Default) continue;
+        const auto &range = expr.oracleListAgg->overflowRange;
+        auto token = std::lower_bound(tokens.begin(), tokens.end(), range.begin,
+            [](const auto &entry, auto position) { return entry.range.begin < position; });
+        for (; token != tokens.end() && token->range.begin < range.end; ++token)
+          if (token->kind == TokenKind::Word && !token->identifier && (token->up == "OVERFLOW" ||
+              token->up == "TRUNCATE" || token->up == "ERROR" || token->up == "WITHOUT" || token->up == "COUNT"))
+            token->contextualKeyword = true;
+      }
+    }
+    if (dialect == Dialect::SQLServer || dialect == Dialect::PostgreSQL || mysql(dialect) || dialect == Dialect::SQLite) {
+      const auto tokenAt = [&](std::size_t offset) {
+        return std::lower_bound(tokens.begin(), tokens.end(), offset,
+            [](const auto &entry, auto position) { return entry.range.begin < position; });
+      };
+      const auto markContext = [&](const Statement &statement) {
+        const auto markHints = [&](SourceRange origin) {
+          for (auto token = tokenAt(origin.begin);
+               token != tokens.end() && token->range.begin < origin.end; ++token) {
+              token->tableHint = true;
+              token->contextualKeyword |= token->kind == TokenKind::Word && !token->identifier;
+          }
+        };
+        const auto markSelection = [&](const TableSource &table) {
+          for (const auto &hint : table.indexHints) markHints(hint.origin);
+          if (!table.sqlServerHints.empty()) {
+            auto start = tokenAt(table.sqlServerHints.front().origin.begin);
+            auto previous = [&](auto token) {
+              while (token != tokens.begin() && (--token)->kind == TokenKind::Comment) {}
+              return token;
+            };
+            const auto open = previous(start);
+            if (open->symbol("(")) {
+              const auto with = previous(open);
+              start = with->is("WITH") ? with : open;
+            }
+            markHints({start->range.begin, table.sqlServerHints.back().origin.end});
+          }
+          if (table.partitionSelection.empty()) return;
+          const auto token = tokenAt(table.partitionSelectionRange.begin);
+          if (token != tokens.end() && token->range.begin == table.partitionSelectionRange.begin)
+            token->contextualKeyword = true;
+        };
+        if (statement.target) markSelection(*statement.target);
+        for (const auto &table : statement.tables) markSelection(table);
+        const auto markTraversal = [&](SourceRange origin) {
+          for (auto token = tokenAt(origin.begin);
+               token != tokens.end() && token->range.begin < origin.end; ++token)
+            token->contextualKeyword |= token->kind == TokenKind::Word && !token->identifier;
+        };
+        for (const auto &cte : statement.ctes) {
+          if (cte.search) markTraversal(cte.search->origin);
+          if (cte.cycle) markTraversal(cte.cycle->origin);
+        }
+        if (const auto &output = statement.sqlServerOutput) {
+          auto token = tokenAt(output->origin.begin);
+          for (; token != tokens.end() && token->range.begin < output->origin.end; ++token)
+            token->contextualKeyword = token->kind == TokenKind::Word;
+        }
+        if (const auto &output = statement.postgresReturning)
+          for (const auto &alias : output->aliases) {
+            const auto token = tokenAt(alias.origin.begin);
+            if (token != tokens.end() && token->range.begin == alias.origin.begin)
+              token->contextualKeyword = true;
+          }
+        if (statement.ddl && !statement.ddl->sqlServerViewAttributes.empty()) {
+          for (auto token = tokenAt(statement.range.begin);
+               token != tokens.end() && token->range.begin < statement.range.end && !token->is("AS"); ++token) {
+            for (const auto attribute : statement.ddl->sqlServerViewAttributes)
+              if (token->kind == TokenKind::Word && !token->identifier &&
+                  token->is(sqlServerViewAttributeName(attribute))) token->contextualKeyword = true;
+          }
+        }
+        if (statement.ddl && statement.ddl->sqlServerAlterIndex)
+          markTraversal(statement.ddl->sqlServerAlterIndex->origin);
+        if (statement.ddl && statement.ddl->partition) {
+          const auto range = statement.ddl->partition->origin;
+          static const std::unordered_set<std::string> words = {
+              "COLUMNS", "LIST", "RANGE", "HASH", "KEY", "LESS", "THAN", "MAXVALUE", "STORAGE"};
+          for (auto token = tokenAt(range.begin); token != tokens.end() && token->range.begin < range.end; ++token)
+            token->contextualKeyword |= token->kind == TokenKind::Word && words.count(token->up);
+        }
+        if (statement.ddl && statement.ddl->partitionOperation) {
+          const auto range = statement.ddl->partitionOperation->origin;
+          for (auto token = tokenAt(range.begin); token != tokens.end() && token->range.begin < range.end; ++token)
+            token->contextualKeyword |= token->kind == TokenKind::Word;
+        }
+      };
+      for (const auto &statement : ast->statements) markContext(statement);
+      for (QueryId id = 1; id <= ast->ast.queryCount(); ++id) markContext(ast->ast.query(id));
+    }
     if (depth && dialect == Dialect::PostgreSQL) {
       for (std::size_t i = 0; i + 1 < tokens.size(); ++i) {
         if (!tokens[i].is("GET")) continue;
@@ -1344,13 +1496,13 @@ FormatResult runFormat(Dialect dialect, std::string source,
           do { ++header; } while (header < tokens.size() && tokens[header].kind == TokenKind::Comment);
         }
         if (header == tokens.size() || !tokens[header].is("DIAGNOSTICS")) continue;
-        tokens[i].diagnosticKeyword = tokens[header].diagnosticKeyword = true;
-        if (area != header) tokens[area].diagnosticKeyword = true;
+        tokens[i].contextualKeyword = tokens[header].contextualKeyword = true;
+        if (area != header) tokens[area].contextualKeyword = true;
         bool field = false;
         for (i = header + 1; i < tokens.size() && !tokens[i].symbol(";"); ++i) {
           auto &token = tokens[i];
           if (token.kind == TokenKind::Comment) continue;
-          if (field) token.diagnosticKeyword = std::any_of(std::begin(pgDiagnosticFields), std::end(pgDiagnosticFields),
+          if (field) token.contextualKeyword = std::any_of(std::begin(pgDiagnosticFields), std::end(pgDiagnosticFields),
               [&](const auto &value) { return token.is(value.spelling); });
           field = token.symbol("=") || token.symbol(":=");
         }

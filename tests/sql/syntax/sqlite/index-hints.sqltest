@@ -1,0 +1,63 @@
+catalog indexed <<DDL
+CREATE TABLE events (id INTEGER, parent_id INTEGER);
+DDL
+
+case indexed-source-and-unindexed-join valid catalog=indexed <<SQL
+SELECT x.id FROM events AS x INDEXED BY events_parent
+JOIN events y NOT INDEXED ON x.parent_id=y.id;
+SQL
+
+case indexed-update valid catalog=indexed <<SQL
+UPDATE events AS e INDEXED BY events_parent SET parent_id=1 WHERE e.id=2;
+SQL
+
+case aliased-delete valid catalog=indexed <<SQL
+DELETE FROM events AS e NOT INDEXED WHERE e.id=2 RETURNING id;
+SQL
+
+case grouped-indexed-table valid catalog=indexed <<SQL
+SELECT * FROM (events INDEXED BY events_parent JOIN events AS e NOT INDEXED ON e.id=events.id);
+SQL
+
+case cte-not-indexed valid catalog=indexed <<SQL
+WITH e AS (SELECT * FROM events) SELECT * FROM e NOT INDEXED;
+SQL
+
+case required-index-missing-name syntax-error ExpectedToken <<SQL
+SELECT * FROM events INDEXED BY;
+SQL
+
+case required-index-before-alias syntax-error ExpectedToken <<SQL
+SELECT * FROM events INDEXED BY events_parent AS e;
+SQL
+
+case derived-source-index-clause syntax-error ExpectedToken <<SQL
+SELECT * FROM (SELECT * FROM events) AS e INDEXED BY events_parent;
+SQL
+
+case required-index-on-cte semantic-error InvalidQueryShape catalog=indexed <<SQL
+WITH e AS (SELECT * FROM events) SELECT * FROM e INDEXED BY events_parent;
+SQL
+
+case required-index-on-view semantic-error InvalidQueryShape catalog=indexed <<SQL
+CREATE VIEW parent_events AS SELECT * FROM events;
+SELECT * FROM parent_events INDEXED BY events_parent;
+SQL
+
+case index-required-in-trigger-select valid catalog=indexed <<SQL
+CREATE TRIGGER tr AFTER INSERT ON events BEGIN
+  SELECT id FROM events INDEXED BY events_parent;
+END;
+SQL
+
+case index-required-on-trigger-update syntax-error InvalidQueryShape <<SQL
+CREATE TRIGGER tr AFTER INSERT ON events BEGIN
+  UPDATE events INDEXED BY events_parent SET parent_id=0;
+END;
+SQL
+
+case no-index-on-trigger-delete syntax-error InvalidQueryShape <<SQL
+CREATE TRIGGER tr AFTER INSERT ON events BEGIN
+  DELETE FROM events NOT INDEXED WHERE id=2;
+END;
+SQL

@@ -1,0 +1,48 @@
+case declare-table-variable valid <<SQL
+DECLARE @incoming AS TABLE (
+  id integer NOT NULL PRIMARY KEY,
+  label varchar(50) DEFAULT 'pending',
+  qty decimal(10,2) CHECK (qty >= 0),
+  UNIQUE (label)
+);
+SQL
+
+case select-from-table-variable valid <<SQL
+SELECT i.id, SUM(i.qty) FROM @incoming AS i GROUP BY i.id;
+SQL
+
+case insert-into-table-variable valid <<SQL
+INSERT INTO @incoming (id, qty) SELECT id, qty FROM inventory WHERE qty > 0;
+SQL
+
+case update-table-variable valid <<SQL
+UPDATE @incoming SET qty = qty + 1 WHERE id = 2;
+SQL
+
+case delete-table-variable valid <<SQL
+DELETE FROM @incoming WHERE id = 2;
+SQL
+
+case procedure-local-table routine-valid <<SQL
+CREATE PROCEDURE prepare_inventory AS
+BEGIN
+  DECLARE @incoming TABLE (id int PRIMARY KEY, qty int);
+  INSERT INTO @incoming (id, qty) SELECT id, qty FROM inventory;
+  SELECT i.qty FROM @incoming i;
+END;
+SQL
+
+case wrong-procedure-local-column routine-error UnknownColumn <<SQL
+CREATE PROCEDURE check_inventory AS
+BEGIN
+  DECLARE @incoming TABLE (id int PRIMARY KEY, qty int);
+  SELECT i.missing FROM @incoming i;
+END;
+SQL
+
+case missing-procedure-local-table routine-error UnknownTable <<SQL
+CREATE PROCEDURE check_inventory AS
+BEGIN
+  SELECT * FROM @incoming;
+END;
+SQL

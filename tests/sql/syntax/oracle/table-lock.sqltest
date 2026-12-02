@@ -1,0 +1,36 @@
+catalog sample <<DDL
+CREATE TABLE jobs (id NUMBER);
+CREATE TABLE related_jobs (id NUMBER);
+DDL
+
+case mode-and-wait valid catalog=sample <<SQL
+LOCK TABLE jobs, related_jobs IN SHARE ROW EXCLUSIVE MODE WAIT 0;
+SQL
+
+case share-update-alias valid <<SQL
+LOCK TABLE HR.jobs IN SHARE UPDATE MODE NOWAIT;
+SQL
+
+case named-partitions-valid valid <<SQL
+LOCK TABLE HR.jobs PARTITION (Q4), HR.tasks SUBPARTITION (Q4_EAST)
+IN ROW EXCLUSIVE MODE WAIT 5;
+SQL
+
+case unknown-lock-table semantic-error UnknownTable catalog=sample <<SQL
+LOCK TABLE missing IN ROW SHARE MODE;
+SQL
+
+case lock-in-procedure routine-valid <<SQL
+CREATE PROCEDURE take_lock AS
+BEGIN
+  LOCK TABLE jobs IN ROW SHARE MODE WAIT 0;
+END;
+SQL
+
+case missing-mode syntax-error ExpectedToken <<SQL
+LOCK TABLE jobs NOWAIT;
+SQL
+
+case postgresql-only-strength syntax-error ExpectedToken <<SQL
+LOCK TABLE jobs IN ACCESS SHARE MODE;
+SQL

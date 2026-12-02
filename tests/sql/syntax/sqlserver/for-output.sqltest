@@ -1,0 +1,106 @@
+catalog jobs <<DDL
+CREATE TABLE jobs (id int, title nvarchar(20), completed bit);
+DDL
+
+case json-ordered-page valid catalog=jobs <<SQL
+SELECT id AS [task.id], title AS [task.title] FROM jobs ORDER BY id
+OFFSET 2 ROWS FETCH NEXT 3 ROWS ONLY
+FOR JSON PATH, ROOT(N'任务'), INCLUDE_NULL_VALUES;
+SQL
+
+case json-auto valid catalog=jobs <<SQL
+SELECT id, title FROM jobs FOR JSON AUTO;
+SQL
+
+case bare-root valid <<SQL
+SELECT 1 AS id FOR JSON PATH, ROOT;
+SQL
+
+case json-scalar-subquery valid catalog=jobs <<SQL
+SELECT (SELECT j.id, j.title FROM jobs j FOR JSON PATH) AS payload;
+SQL
+
+case json-derived-output-is-one-column valid <<SQL
+SELECT j.payload FROM
+(SELECT 1 AS id, N'sample' AS title FOR JSON PATH) AS j(payload);
+SQL
+
+case json-server-result-feeds-openjson valid <<SQL
+SELECT f.[key], f.value FROM OPENJSON((SELECT 1 AS id FOR JSON PATH)) f;
+SQL
+
+case json-serializer-after-set valid <<SQL
+SELECT 1 AS id UNION ALL SELECT 2 AS id FOR JSON PATH;
+SQL
+
+case json-auto-requires-source semantic-error InvalidQueryShape <<SQL
+SELECT 1 AS id FOR JSON AUTO;
+SQL
+
+case json-output-expression-requires-name semantic-error InvalidQueryShape <<SQL
+SELECT 1 FOR JSON PATH;
+SQL
+
+case json-invalid-dotted-property semantic-error InvalidQueryShape <<SQL
+SELECT 1 AS [a..b] FOR JSON PATH;
+SQL
+
+case json-colliding-property semantic-error InvalidQueryShape <<SQL
+SELECT 1 AS a, 2 AS [a.b] FOR JSON PATH;
+SQL
+
+case json-duplicate-property semantic-error InvalidQueryShape <<SQL
+SELECT 1 AS a, 2 AS a FOR JSON PATH;
+SQL
+
+case json-nested-set-needs-wrapper semantic-error InvalidQueryShape <<SQL
+SELECT (SELECT 1 AS id UNION SELECT 2 AS id FOR JSON PATH) AS payload;
+SQL
+
+case json-root-and-no-wrapper-are-exclusive syntax-error ExpectedToken <<SQL
+SELECT 1 AS id FOR JSON PATH, ROOT('task'), WITHOUT_ARRAY_WRAPPER;
+SQL
+
+case json-options-require-a-comma syntax-error <<SQL
+SELECT 1 AS id FOR JSON PATH ROOT('task');
+SQL
+
+case json-root-needs-a-literal syntax-error ExpectedToken <<SQL
+SELECT 1 AS id FOR JSON PATH, ROOT(@name);
+SQL
+
+case xml-path-suppresses-row-element valid catalog=jobs <<SQL
+SELECT id, title FROM jobs FOR XML PATH(''), ROOT('tasks'), TYPE, ELEMENTS XSINIL;
+SQL
+
+case xml-elements-absent-and-schema valid catalog=jobs <<SQL
+SELECT id, title FROM jobs FOR XML AUTO, XMLSCHEMA(N'urn:job'), ELEMENTS ABSENT, TYPE;
+SQL
+
+case xml-raw-binary-output valid catalog=jobs <<SQL
+SELECT id FROM jobs FOR XML RAW('task'), BINARY BASE64;
+SQL
+
+case xml-explicit-mode valid <<SQL
+SELECT 1 AS Tag, NULL AS Parent, 'test' AS [task!1!title] FOR XML EXPLICIT, XMLDATA;
+SQL
+
+case xml-mode-incompatible-with-elements semantic-error InvalidQueryShape <<SQL
+SELECT 1 AS Tag, NULL AS Parent FOR XML EXPLICIT, ELEMENTS;
+SQL
+
+case xml-path-does-not-use-xmlschema semantic-error InvalidQueryShape <<SQL
+SELECT 1 AS id FOR XML PATH, XMLSCHEMA;
+SQL
+
+case xml-duplicate-directive syntax-error ExpectedToken <<SQL
+SELECT 1 AS id FOR XML PATH, TYPE, TYPE;
+SQL
+
+case browse-top-level valid catalog=jobs <<SQL
+SELECT id FROM jobs FOR BROWSE;
+SQL
+
+case browse-not-on-set semantic-error InvalidQueryShape <<SQL
+SELECT 1 UNION SELECT 2 FOR BROWSE;
+SQL

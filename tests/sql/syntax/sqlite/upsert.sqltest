@@ -1,0 +1,106 @@
+catalog upsert <<DDL
+CREATE TABLE contacts (id INTEGER PRIMARY KEY, email TEXT COLLATE NOCASE UNIQUE, name TEXT);
+CREATE TABLE imported (id INTEGER, email TEXT, name TEXT);
+DDL
+
+case ordered-conflict-branches valid catalog=upsert <<SQL
+INSERT INTO contacts VALUES (1, 'one@example.net', 'One'), (2, 'two@example.net', 'Two')
+ON CONFLICT (id ASC) DO UPDATE SET name = excluded.name WHERE contacts.name <> excluded.name
+ON CONFLICT (email COLLATE NOCASE DESC) DO NOTHING
+ON CONFLICT DO UPDATE SET (email, name) = (excluded.email, excluded.name)
+RETURNING id, email, name;
+SQL
+
+case partial-expression-index-target valid catalog=upsert <<SQL
+INSERT INTO contacts VALUES (1, 'one@example.net', 'One')
+ON CONFLICT (LOWER(email) COLLATE NOCASE) WHERE name IS NOT NULL DO NOTHING
+ON CONFLICT DO UPDATE SET name = excluded.name;
+SQL
+
+case catchall-without-earlier-target valid catalog=upsert <<SQL
+INSERT INTO contacts VALUES (1, 'one@example.net', 'One') ON CONFLICT DO UPDATE SET name = excluded.name;
+SQL
+
+case duplicate-arbiter-is-legal valid catalog=upsert <<SQL
+INSERT INTO contacts VALUES (1, 'one@example.net', 'One')
+ON CONFLICT (id) DO NOTHING ON CONFLICT (id) DO UPDATE SET name = excluded.name;
+SQL
+
+case target-alias-names-existing-row valid catalog=upsert <<SQL
+INSERT INTO contacts AS excluded VALUES (1, 'one@example.net', 'One')
+ON CONFLICT (id) DO UPDATE SET name = excluded.name || '!' RETURNING name;
+SQL
+
+case excluded-pseudo-in-correlated-subquery valid catalog=upsert <<SQL
+INSERT INTO contacts VALUES (1, 'one@example.net', 'One')
+ON CONFLICT (id) DO UPDATE SET name = (SELECT excluded.name)
+ON CONFLICT (email) DO UPDATE SET name = excluded.name;
+SQL
+
+case sqlite-replace-shorthand valid catalog=upsert <<SQL
+REPLACE INTO contacts VALUES (1, 'one@example.net', 'One')
+ON CONFLICT (id) DO UPDATE SET name = excluded.name;
+SQL
+
+case insert-select-where-resolves-on valid catalog=upsert <<SQL
+INSERT INTO contacts SELECT * FROM imported WHERE 1
+ON CONFLICT (id) DO NOTHING ON CONFLICT DO NOTHING;
+SQL
+
+case insert-select-limit-resolves-on valid catalog=upsert <<SQL
+INSERT INTO contacts SELECT * FROM imported LIMIT 1 ON CONFLICT DO NOTHING;
+SQL
+
+case insert-select-join-using-resolves-on valid catalog=upsert <<SQL
+INSERT INTO contacts SELECT a.id, a.email, a.name FROM imported a JOIN contacts b USING (id)
+ON CONFLICT DO NOTHING;
+SQL
+
+case insert-compound-order-resolves-on valid catalog=upsert <<SQL
+INSERT INTO contacts SELECT id, email, name FROM contacts UNION ALL SELECT id, email, name FROM imported
+ORDER BY 1 ON CONFLICT DO NOTHING;
+SQL
+
+case missing-where-select-ambiguity syntax-error ExpectedToken catalog=upsert <<SQL
+INSERT INTO contacts SELECT * FROM imported ON CONFLICT DO NOTHING;
+SQL
+
+case compound-final-source-ambiguity syntax-error ExpectedToken catalog=upsert <<SQL
+INSERT INTO contacts SELECT 1, 'a', 'A' UNION ALL SELECT * FROM imported ON CONFLICT DO NOTHING;
+SQL
+
+case catchall-must-be-final syntax-error ExpectedToken <<SQL
+INSERT INTO contacts VALUES (1, 'a', 'A') ON CONFLICT DO NOTHING ON CONFLICT (id) DO NOTHING;
+SQL
+
+case no-upsert-on-default-values syntax-error ExpectedToken <<SQL
+INSERT INTO contacts DEFAULT VALUES ON CONFLICT DO NOTHING;
+SQL
+
+case no-named-constraint syntax-error ExpectedToken <<SQL
+INSERT INTO contacts VALUES (1, 'a', 'A') ON CONFLICT ON CONSTRAINT unique_email DO NOTHING;
+SQL
+
+case conflict-target-has-no-nulls-ordering syntax-error ExpectedToken <<SQL
+INSERT INTO contacts VALUES (1, 'a', 'A') ON CONFLICT (email DESC NULLS LAST) DO NOTHING;
+SQL
+
+case unknown-later-target semantic-error UnknownColumn catalog=upsert <<SQL
+INSERT INTO contacts VALUES (1, 'a', 'A') ON CONFLICT (id) DO NOTHING
+ON CONFLICT (missing) DO NOTHING;
+SQL
+
+case unknown-incoming-column-in-later-arm semantic-error UnknownColumn catalog=upsert <<SQL
+INSERT INTO contacts VALUES (1, 'a', 'A') ON CONFLICT (id) DO NOTHING
+ON CONFLICT DO UPDATE SET name = excluded.missing;
+SQL
+
+case excluded-unavailable-in-index-predicate semantic-error UnknownColumn catalog=upsert <<SQL
+INSERT INTO contacts VALUES (1, 'a', 'A') ON CONFLICT (id) WHERE excluded.id > 0 DO NOTHING
+ON CONFLICT DO UPDATE SET name = excluded.name;
+SQL
+
+case excluded-unavailable-in-returning semantic-error UnknownColumn catalog=upsert <<SQL
+INSERT INTO contacts VALUES (1, 'a', 'A') ON CONFLICT (id) DO UPDATE SET name = excluded.name
+ON CONFLICT DO NOTHING RETURNING excluded.name;
+SQL

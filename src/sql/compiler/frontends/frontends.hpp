@@ -13,6 +13,7 @@ protected:
   DdlGrammar ddlGrammar() const override;
   void pagination(SelectStatement &) override;
   void lockingRead(SelectStatement &) override;
+  RowLockSyntax rowLockPrefix(bool forShare, bool tableTargets);
   bool fullJoin() const override { return false; }
   std::pair<std::string, int> binaryOperator() const override;
   int precedence(std::string_view op) const override;
@@ -25,6 +26,7 @@ public:
 private:
   Statement vacuumStatement() override;
   Statement copyStatement() override;
+  Statement triggerStatement() override;
   int optionInteger(int max);
   bool optionBoolean();
   ExprId paginationValue(bool restricted=false);
@@ -36,7 +38,10 @@ private:
   ExprId postfix(ExprId) override;
   DmlGrammar dmlGrammar() const override;
   DdlGrammar ddlGrammar() const override;
+  void selectPrefix(SelectStatement &) override;
   void pagination(SelectStatement &) override;
+  void lockingRead(SelectStatement &) override;
+  void queryTail(SelectStatement &) override;
   bool nullOrdering() const override { return true; }
   std::pair<std::string, int> binaryOperator() const override;
   int precedence(std::string_view op) const override;
@@ -46,10 +51,13 @@ public:
   using Parser::Parser;
 
 private:
+  bool nameToken() const override;
+  void hierarchyClause(SelectStatement &) override;
   Statement packageStatement() override;
   DmlGrammar dmlGrammar() const override;
   DdlGrammar ddlGrammar() const override;
   void pagination(SelectStatement &) override;
+  void lockingRead(SelectStatement &) override;
   ExprId paginationLiteralExpression();
   bool tableAliasWithAS() const override { return false; }
   bool requiresFrom() const override {
@@ -85,6 +93,7 @@ private:
   DmlGrammar dmlGrammar() const override;
   DdlGrammar ddlGrammar() const override;
   void pagination(SelectStatement &) override;
+  void queryTail(SelectStatement &) override;
   ExprId limitValue() override;
   std::pair<std::string, int> binaryOperator() const override;
   int precedence(std::string_view op) const override;
@@ -95,6 +104,7 @@ class MariaDBParser final : public MySQLParser {
 public:
   explicit MariaDBParser(Compilation &);
 private:
+  void lockingRead(SelectStatement &) override;
   int precedence(std::string_view op) const override;
 };
 class OceanBaseParser final : public MySQLParser {
@@ -102,6 +112,7 @@ public:
   explicit OceanBaseParser(Compilation &);
 
 private:
+  void lockingRead(SelectStatement &) override;
   DdlGrammar ddlGrammar() const override;
   Statement inspectionStatement() override;
 };
@@ -110,6 +121,7 @@ public:
   using MySQLParser::MySQLParser;
 
 private:
+  void lockingRead(SelectStatement &) override;
   bool nameToken() const override;
   void validateColumnType(const BasicTypeSpec<QualifiedName> &) override;
   DdlGrammar ddlGrammar() const override;

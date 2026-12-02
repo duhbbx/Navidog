@@ -1,3 +1,4 @@
+#include "sqlserver_alter_index.hpp"
 #include "navidog/sql/compiler/compiler.hpp"
 #include <iomanip>
 #include <ostream>
@@ -51,6 +52,50 @@ public:
     value(std::string(name));
     out << ':';
   }
+  template<class Name>
+  void partitionDefinitions(const std::vector<PartitionDefinition<Name>> &definitions) {
+    out << '[';
+    for (std::size_t i = 0; i < definitions.size(); ++i) {
+      if (i) out << ',';
+      const auto &definition = definitions[i];
+      out << "{\"name\":";
+      value(definition.name);
+      key("engine"); value(definition.engine);
+      key("comment"); value(definition.comment);
+      key("origin"); range(definition.origin);
+      key("values"); out << '[';
+      for (std::size_t n = 0; n < definition.values.size(); ++n) {
+        if (n) out << ',';
+        out << '[';
+        for (std::size_t j = 0; j < definition.values[n].size(); ++j) {
+          if (j) out << ',';
+          const auto &bound = definition.values[n][j];
+          out << "{\"expression\":" << bound.expression;
+          key("maximum"); value(bound.maximum);
+          key("origin"); range(bound.origin); out << '}';
+        }
+        out << ']';
+      }
+      out << ']';
+      if (!definition.subpartitions.empty()) {
+        key("subpartitions"); out << '[';
+        bool comma = false;
+        for (const auto &sub : definition.subpartitions) {
+          if (comma) out << ',';
+          comma = true;
+          out << "{\"name\":"; value(sub.name);
+          key("engine"); value(sub.engine);
+          key("comment"); value(sub.comment);
+          key("origin"); range(sub.origin);
+          out << '}';
+        }
+        out << ']';
+      }
+      out << '}';
+    }
+    out << ']';
+  }
+
   void range(SourceRange origin) {
     out << '[' << origin.begin << ',' << origin.end << ']';
   }
@@ -76,6 +121,10 @@ public:
     value(t.lengthSemantics);
     key("arrayDimensions");
     out << t.arrayDimensions;
+    if (t.anchor != TypeAnchor::None) {
+      key("typeAnchor");
+      value(std::string(t.anchor == TypeAnchor::Type ? "%TYPE" : "%ROWTYPE"));
+    }
     if(t.intervalType) {
       const auto &s=*t.intervalType;key("intervalType");out<<"{\"leading\":";value(std::string(intervalFieldName(s.leading)));
       key("trailing");value(std::string(intervalFieldName(s.trailing)));
@@ -166,6 +215,20 @@ public:
     range(col.origin);
     out << '}';
   }
+  template <class Options> void indexOptions(const Options &options) {
+    out << '[';
+    for (std::size_t i = 0; i < options.size(); ++i) {
+      if (i) out << ',';
+      const auto &option = options[i];
+      out << "{\"name\":";
+      list(option.name);
+      key("value");
+      if (option.argument.kind == TokenKind::End) out << "null";
+      else value(option.argument.value);
+      out << '}';
+    }
+    out << ']';
+  }
   template <class N, class Q> void ddl(const BasicDdl<N, Q> &d) {
     out << "{\"object\":";
     value(std::string(objectKindName(d.object)));
@@ -175,6 +238,50 @@ public:
     list(d.indexedTable);
     key("indexMethod");
     list(d.indexMethod);
+    if (d.sqlServerAlterIndex) {
+      const auto &action = *d.sqlServerAlterIndex;
+      key("sqlServerAlterIndex");
+      out << "{\"action\":";
+      value(std::string(sqlServerIndexActionName(action.action)));
+      key("allPartitions"); value(action.allPartitions);
+      key("partition"); out << action.partition;
+      key("resumable"); value(action.resumable);
+      key("options"); out << '[';
+      bool first = true;
+      for (const auto &option : action.options) {
+        if (!first) out << ',';
+        first = false;
+        out << "{\"kind\":";
+        value(std::string(sqlServerIndexOptionName(option.kind)));
+        key("value");
+        if (option.kind == SqlServerIndexOptionKind::WaitAtLowPriority) out << "null";
+        else if (const auto *toggle = std::get_if<bool>(&option.value)) value(*toggle);
+        else if (const auto *number = std::get_if<unsigned>(&option.value)) out << *number;
+        else value(std::string(sqlServerIndexCompressionName(std::get<SqlServerIndexCompression>(option.value))));
+        if (option.minutes) { key("minutes"); value(true); }
+        if (option.wait) {
+          key("wait"); out << "{\"duration\":" << option.wait->duration;
+          key("minutes"); value(option.wait->minutes);
+          key("abort"); value(std::string(sqlServerIndexWaitAbortName(option.wait->abort)));
+          out << '}';
+        }
+        if (!option.partitions.empty()) {
+          key("partitions"); out << '[';
+          bool firstPartition = true;
+          for (const auto &partition : option.partitions) {
+            if (!firstPartition) out << ',';
+            firstPartition = false;
+            out << '[' << partition.first;
+            if (partition.second) out << ',' << *partition.second;
+            out << ']';
+          }
+          out << ']';
+        }
+        key("origin"); range(option.origin);
+        out << '}';
+      }
+      out << "]}";
+    }
     key("likeTable");
     list(d.likeTable);
     if (d.virtualTable) {
@@ -300,9 +407,41 @@ public:
       value(k.nulls);
       out << ",\"descending\":";
       value(k.descending);
+      if (!k.collation.empty()) {
+        key("collation");
+        list(k.collation);
+        key("collationOrigin");
+        range(k.collationOrigin);
+      }
+      if (!k.operatorClass.empty()) {
+        key("operatorClass");
+        list(k.operatorClass);
+        key("operatorClassOptions");
+        indexOptions(k.operatorClassOptions);
+      }
       out << '}';
     }
     out << ']';
+    if (d.postgresIndexConcurrently) {
+      key("indexConcurrently");
+      value(true);
+    }
+    if (d.postgresIndexOnly) {
+      key("indexOnly");
+      value(true);
+    }
+    if (d.postgresIndexDescendants) {
+      key("indexDescendants");
+      value(true);
+    }
+    if (d.postgresIndexNullsDistinct) {
+      key("indexNullsDistinct");
+      value(*d.postgresIndexNullsDistinct);
+    }
+    if (!d.postgresIndexStorage.empty()) {
+      key("indexStorage");
+      indexOptions(d.postgresIndexStorage);
+    }
     key("tableIndexes");
     out << '[';
     comma=false;
@@ -351,6 +490,31 @@ public:
     out << d.predicate;
     key("commentValue");
     out << d.commentValue;
+    if (d.commentColumn) {
+      key("commentColumn");
+      value(*d.commentColumn);
+    }
+    if (!d.routineIdentities.empty()) {
+      key("routineIdentities");
+      out << '[';
+      for (std::size_t i = 0; i < d.routineIdentities.size(); ++i) {
+        if (i) out << ',';
+        const auto &signature = d.routineIdentities[i];
+        if (!signature) { out << "null"; continue; }
+        out << '[';
+        for (std::size_t j = 0; j < signature->arguments.size(); ++j) {
+          if (j) out << ',';
+          const auto &argument = signature->arguments[j];
+          out << "{\"mode\":" << int(argument.mode);
+          if (argument.name) { key("name"); value(*argument.name); }
+          key("type");
+          type(argument.type);
+          out << '}';
+        }
+        out << ']';
+      }
+      out << ']';
+    }
     key("ifExists");
     value(d.ifExists);
     key("ifNotExists");
@@ -391,6 +555,16 @@ public:
     value(d.onCommit);
     key("viewCheck");
     value(d.viewCheck);
+    if (d.sqlServerCreateOrAlter) { key("sqlServerCreateOrAlter"); value(true); }
+    if (!d.sqlServerViewAttributes.empty()) {
+      key("sqlServerViewAttributes");
+      out << '[';
+      for (std::size_t index = 0; index < d.sqlServerViewAttributes.size(); ++index) {
+        if (index) out << ',';
+        value(std::string(sqlServerViewAttributeName(d.sqlServerViewAttributes[index])));
+      }
+      out << ']';
+    }
     if (d.mysqlViewOptions) {
       const auto &header = *d.mysqlViewOptions;
       key("mysqlViewOptions");
@@ -468,19 +642,60 @@ public:
       }
       out << ']';
     }
+    if (d.partitionOperation) {
+      const auto &operation = *d.partitionOperation;
+      key("partitionOperation"); out << "{\"kind\":";
+      value(std::string(partitionOperationName(operation.kind)));
+      key("all"); value(operation.all);
+      key("targets"); list(operation.targets);
+      key("count");
+      if (operation.count) out << *operation.count; else out << "null";
+      if (operation.partitionMethod) {
+        const auto method = *operation.partitionMethod;
+        key("partitionMethod");
+        value(std::string(method == PartitionMethod::Range ? "range" : method == PartitionMethod::List ? "list" : "hash"));
+        key("definitions"); partitionDefinitions(operation.definitions);
+      }
+      key("exchangeTable"); list(operation.exchangeTable);
+      key("validation");
+      if (operation.validation) value(*operation.validation); else out << "null";
+      key("origin"); range(operation.origin);
+      out << '}';
+    }
     if (d.partition) {
       const auto &partition = *d.partition;
       key("partition");
       out << "{\"method\":";
-      value(std::string(partition.method == PartitionMethod::Hash ? "hash" : "key"));
+      value(std::string(partition.method == PartitionMethod::Hash ? "hash" : partition.method == PartitionMethod::Key ? "key" :
+                        partition.method == PartitionMethod::Range ? "range" : "list"));
       key("linear");
       value(partition.linear);
+      key("columnList");
+      value(partition.columnList);
+      key("keyExpression");
+      out << partition.keyExpression;
       key("columns");
       list(partition.columns);
       key("count");
       if (partition.count) out << *partition.count; else out << "null";
       key("algorithm");
       if (partition.algorithm) out << *partition.algorithm; else out << "null";
+      if (partition.subpartition) {
+        const auto &sub = *partition.subpartition;
+        key("subpartition");
+        out << "{\"method\":";
+        value(std::string(sub.method == PartitionMethod::Key ? "key" : "hash"));
+        key("linear"); value(sub.linear);
+        key("keyExpression"); out << sub.keyExpression;
+        key("columns"); list(sub.columns);
+        key("count");
+        if (sub.count) out << *sub.count; else out << "null";
+        key("algorithm");
+        if (sub.algorithm) out << *sub.algorithm; else out << "null";
+        key("origin"); range(sub.origin);
+        out << '}';
+      }
+      key("definitions"); partitionDefinitions(partition.definitions);
       out << '}';
     }
     key("sequenceOptions");

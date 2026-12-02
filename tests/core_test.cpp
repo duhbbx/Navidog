@@ -76,7 +76,59 @@ private slots:
         QVERIFY(findings.isEmpty());
         findings = inspectQuerySafety(K::MySQL, "DELETE FROM t WHERE 1", policy);
         QCOMPARE(findings.front().risk, QueryRisk::AlwaysTrue);
+        findings = inspectQuerySafety(K::MySQL,
+            "ALTER TABLE samples CHECK PARTITION ALL;\n"
+            "ALTER TABLE samples DROP PARTITION p0,p1;\n"
+            "ALTER TABLE samples TRUNCATE /* keep */ PARTITION ALL;\n"
+            "ALTER TABLE samples TRUNCATE PARTITION `recent`, history;\n"
+            "ALTER TABLE samples DISCARD PARTITION p2 TABLESPACE;", policy);
+        QCOMPARE(findings.size(), 4);
+        QCOMPARE(findings[0].operation, QString("DROP PARTITION"));
+        QCOMPARE(findings[0].target, QString("samples (p0,p1)"));
+        QCOMPARE(findings[1].target, QString("samples (ALL)"));
+        QCOMPARE(findings[2].target, QString("samples (`recent`, history)"));
+        QCOMPARE(findings[3].target, QString("samples (p2)"));
+        QCOMPARE(findings[0].impact.status, ImpactStatus::Unavailable);
+        QCOMPARE(findings[1].impact.status, ImpactStatus::Pending);
+        QCOMPARE(findings[1].table, QByteArray("samples"));
+        QCOMPARE(findings[2].impact.status, ImpactStatus::Pending);
+        QCOMPARE(findings[2].table, QByteArray("samples PARTITION (`recent`, history)"));
+        QCOMPARE(findings[3].impact.status, ImpactStatus::Unavailable);
+        for (const auto& finding : findings) {
+            QCOMPARE(finding.risk, QueryRisk::Destructive);
+            QVERIFY(!finding.syntaxError);
+        }
+        findings = inspectQuerySafety(K::MySQL,
+            "UPDATE samples PARTITION (p1) AS selected SET n = 3 WHERE selected.id = 2;", policy);
+        QCOMPARE(findings.size(), 1);
+        QCOMPARE(findings[0].target, QString("samples PARTITION (p1)"));
+        QCOMPARE(findings[0].table, QByteArray("samples PARTITION (p1) AS selected"));
+        QCOMPARE(findings[0].impact.status, ImpactStatus::Pending);
         QVERIFY(!inspectQuerySafety(K::MySQL, "/*! DELETE FROM t */ WHERE id=1", policy).isEmpty());
+        const auto generic = inspectQueryParameters(K::PostgreSQL,
+            "EXPLAIN (GENERIC_PLAN) SELECT $1::integer;", {}, {});
+        QVERIFY(generic.parameters.isEmpty());
+        const auto custom = inspectQueryParameters(K::PostgreSQL,
+            "EXPLAIN (GENERIC_PLAN OFF) SELECT $1::integer;", {}, {});
+        QCOMPARE(custom.parameters.size(), 1);
+        for (const auto kind : {K::PostgreSQL, K::Oracle, K::SQLServer}) {
+            const auto positioned = inspectQuerySafety(kind,
+                "UPDATE ledger SET amount = 3 WHERE CURRENT OF row_cursor;", policy);
+            QCOMPARE(positioned.size(), 1);
+            QCOMPARE(positioned.front().risk, QueryRisk::None);
+            QVERIFY(positioned.front().writeLimit == 1);
+            QVERIFY(positioned.front().table.isEmpty());
+            QVERIFY(positioned.front().predicate.isEmpty());
+        }
+        findings = inspectQuerySafety(K::PostgreSQL, "EXPLAIN (ANALYZE OFF) DELETE FROM t", policy);
+        QVERIFY(findings.isEmpty());
+        findings = inspectQuerySafety(K::PostgreSQL, "EXPLAIN (ANALYZE ON, FORMAT JSON) DELETE FROM t", policy);
+        QCOMPARE(findings.size(), 1);
+        QCOMPARE(findings.front().risk, QueryRisk::NoFilter);
+        QCOMPARE(findings.front().target, QString("t"));
+        findings = inspectQuerySafety(K::PostgreSQL,
+            "EXPLAIN ANALYSE WITH deleted AS (DELETE FROM t RETURNING id) SELECT * FROM deleted", policy);
+        QVERIFY(!findings.isEmpty());
         findings = inspectQuerySafety(K::PostgreSQL, "WITH deleted AS (DELETE FROM t RETURNING id) SELECT * FROM deleted", policy);
         QVERIFY(!findings.isEmpty() && findings.front().risk == QueryRisk::Unverified);
         findings = inspectQuerySafety(K::Redis, "# fixture\n  FLUSHDB", policy);
@@ -218,6 +270,13 @@ private slots:
             "SELECT @session, @@version, '?', CAST(? AS SIGNED); -- ?\nSELECT 2", {}, {});
         QCOMPARE(plan.parameters.size(), 1);
         QCOMPARE(plan.parameters[0].type, Type::Integer);
+
+        plan = inspectQueryParameters(DatabaseKind::MariaDB,
+            "SELECT GROUP_CONCAT(label ORDER BY label LIMIT ? OFFSET ?) FROM entries", {}, {});
+        QCOMPARE(plan.parameters.size(), 2);
+        QCOMPARE(plan.parameters[0].type, Type::Integer);
+        QCOMPARE(plan.parameters[1].type, Type::Integer);
+        QCOMPARE(plan.statements[0].parameters, QVector<int>({0, 1}));
 
         plan = inspectQueryParameters(DatabaseKind::Oracle,
             "SELECT q'[ :ignored ]', CAST(:value AS DATE), :VALUE FROM dual;\n"
@@ -967,8 +1026,34 @@ private slots:
       QVERIFY(!snapshot.typeFacts.at("nvarchar").length);
       QCOMPARE(*snapshot.typeFacts.at("int").bits,32);
       const auto published=std::make_shared<const MetadataSnapshot>(snapshot);
+      auto archive = std::make_shared<MetadataSnapshot>(snapshot);
+      archive->database = "archive";
+      archive->objects[0].database = "archive";
+      archive->objects[0].name = "archived_invoice";
+      archive->objects[1].database = "archive";
+      archive->objects[1].name = "archive_identity";
+      auto unrelated = std::make_shared<MetadataSnapshot>(*archive);
+      unrelated->database = "private";
+      unrelated->profileId = "other-connection";
+      unrelated->objects[0].database = "private";
       MetadataCatalog catalog(published);
       NameResolutionContext context{"owned","dbo",Dialect::SQLServer};
+      MetadataCatalog crossDatabase(published, {archive, unrelated});
+      QVERIFY(crossDatabase.findTable(context, {"archive", "dbo", "archived_invoice"}));
+      QVERIFY(!crossDatabase.findTable(context, {"archived_invoice"}));
+      QVERIFY(!crossDatabase.findTable(context, {"private", "dbo", "archived_invoice"}));
+      QVERIFY(crossDatabase.tableLookupComplete(context, {"archive", "dbo", "unknown"}));
+      const auto archiveFunction = crossDatabase.findRoutines(context, {"archive", "dbo", "archive_identity"}, false);
+      QCOMPARE(archiveFunction.size(), std::size_t(1));
+      QCOMPARE(archiveFunction.front().database, std::string("archive"));
+      auto cached = std::make_shared<MetadataSnapshot>(*archive);
+      cached->verified = false;
+      MetadataCatalog unverified(published, {cached});
+      QVERIFY(!unverified.findTable(context, {"archive", "dbo", "archived_invoice"}));
+      QVERIFY(!unverified.tableLookupComplete(context, {"archive", "dbo", "unknown"}));
+      auto crossContext = context;
+      crossContext.database = "archive";
+      QCOMPARE(unverified.listRelations(crossContext, 10).size(), std::size_t(1));
       const auto first=catalog.findTable(context,{"typed"});
       const auto reused=MetadataCatalog(published).findTable(context,{"typed"});
       QVERIFY(first && reused && first->columns.front().sqlType);
@@ -989,7 +1074,9 @@ private slots:
       late.name="late_typed";
       many->objects.push_back(late);
       const auto matches=MetadataCatalog(many).matchingRelations(context,1,
-          [](const auto &,const auto &,const auto &name) { return name=="late_typed"; });
+          [](const auto &, const auto &, const auto &name, auto kind) {
+            return name == "late_typed" && kind == ObjectKind::Table;
+          });
       QCOMPARE(matches.size(),std::size_t(1));
       QCOMPARE(matches.front().name,std::string("late_typed"));
       auto parsed=compile(Dialect::SQLServer,"SELECT amount,label,id FROM typed;",{},&catalog,context);
@@ -1007,6 +1094,53 @@ private slots:
       QVERIFY(loaded->typeFacts.at("bigint")==snapshot.typeFacts.at("bigint"));
       QVERIFY(MetadataCatalog(loaded).findRoutines(context,{"dbo","identity_value"},false).empty());
       auto cancelled=cancellation();cancelled->store(true);prepareMetadataTypeFacts(snapshot,cancelled);QVERIFY(snapshot.typeFacts.empty());
+    }
+    void sqlServerTableFunctionResultMetadataSurvivesCache() {
+      using namespace navidog;
+      using namespace navidog::sql::compiler;
+      MetadataSnapshot snapshot;
+      snapshot.key = "owned-table-function";
+      snapshot.profileId = "owned-sqlserver";
+      snapshot.driver = DatabaseKind::SQLServer;
+      snapshot.database = "owned";
+      snapshot.schema = "dbo";
+      snapshot.searchPath = {"dbo"};
+      snapshot.refreshedMs = QDateTime::currentMSecsSinceEpoch();
+      snapshot.verified = snapshot.tablesComplete = snapshot.columnsComplete = snapshot.routinesComplete = true;
+      MetadataObject routine;
+      routine.key = "reports-for-key";
+      routine.kind = "function";
+      routine.database = "owned";
+      routine.schema = "dbo";
+      routine.name = "reports_for";
+      routine.minArgs = routine.maxArgs = 1;
+      routine.routineKind = RoutineKind::TableFunction;
+      routine.columns = {{"@id", "int", "IN", 1}};
+      routine.resultColumns = {{"total", "decimal(12,2)", {}, 1}, {"title", "nvarchar(80)", {}, 2}};
+      snapshot.objects.push_back(routine);
+      QTemporaryDir directory;
+      MetadataStore cache(directory.filePath("metadata.sqlite"));
+      cache.replace(snapshot);
+      const auto loaded = cache.load(snapshot.key);
+      QVERIFY(loaded);
+      QCOMPARE(loaded->objects.front().columns.front().name, QString("@id"));
+      QCOMPARE(loaded->objects.front().resultColumns.size(), 2);
+      auto verified = std::make_shared<MetadataSnapshot>(*loaded);
+      verified->verified = true;
+      MetadataCatalog catalog(verified);
+      const NameResolutionContext context{"owned", "dbo", Dialect::SQLServer};
+      const auto parsed = compile(Dialect::SQLServer,
+          "SELECT r.total FROM dbo.reports_for(42) r;", {}, &catalog, context);
+      QVERIFY2(parsed->ok(), parsed->diagnostics.empty() ? "no model" : parsed->diagnostics.front().message.c_str());
+      const auto &query = parsed->model.front();
+      const auto &type = parsed->model.types.get(query.expressions.at(query.projections.front().expression).sqlType);
+      QCOMPARE(type.family, TypeFamily::Decimal);
+      QCOMPARE(type.precision, std::optional<int>(12));
+      QCOMPARE(type.scale, std::optional<int>(2));
+      const auto missing = compile(Dialect::SQLServer,
+          "SELECT r.typo FROM dbo.reports_for(42) r;", {}, &catalog, context);
+      QVERIFY(std::any_of(missing->diagnostics.begin(), missing->diagnostics.end(),
+          [](const auto &diagnostic) { return diagnostic.code == DiagnosticCode::UnknownColumn; }));
     }
     void metadataStoreAndSnapshotLifetime(){
         using namespace navidog;auto db=connectDatabase(profile_);auto token=cancellation();auto r=db->execute("CREATE TABLE metadata_owned(Id INTEGER PRIMARY KEY,note TEXT)",{},token);QVERIFY(r.error.isEmpty());
@@ -1033,11 +1167,68 @@ private slots:
       auto snapshot=collectMetadata(*db,p,{},token);QVERIFY2(snapshot.objectWarning.isEmpty(),qPrintable(snapshot.objectWarning));
       MetadataCatalog catalog(std::make_shared<const MetadataSnapshot>(snapshot));NameResolutionContext context{p.database.toStdString(),"main",Dialect::SQLite};
       auto indexes=catalog.listObjects(context,CatalogObjectKind::Index,20);QCOMPARE(indexes.size(),std::size_t(1));QCOMPARE(indexes[0].name,std::string("owned_objects_idx"));
+      QCOMPARE(catalog.listTableIndexes(context,{"main","owned_objects"},20),
+               std::vector<std::string>{"owned_objects_idx"});
+      QVERIFY(catalog.listTableIndexes(context,{"missing","owned_objects"},20).empty());
+      const auto indexed = db->execute("SELECT n FROM owned_objects INDEXED BY owned_objects_idx",{},token);
+      QVERIFY2(indexed.error.isEmpty(),qPrintable(indexed.error));
       auto triggers=catalog.listObjects(context,CatalogObjectKind::Trigger,20);QCOMPARE(triggers.size(),std::size_t(1));
       MetadataStore store(owned.filePath("cache.sqlite"));store.replace(snapshot);auto loaded=store.load(snapshot.key);QVERIFY(loaded);
       MetadataCatalog cached(loaded);QCOMPARE(cached.listObjects(context,CatalogObjectKind::Trigger,20).size(),std::size_t(1));
+      QVERIFY(cached.listTableIndexes(context,{"owned_objects"},20).empty());
       auto check=compile(Dialect::SQLite,"SELECT n FROM owned_objects",{},&catalog,context);QVERIFY(check->ok());
       QCOMPARE(db->execute("SELECT COUNT(*) FROM owned_objects",{},token).rows[0][0].toInt(),0);
+    }
+    void sqlServerIndexKeyMetadataKeepsTableOwnershipAndOrder() {
+      using namespace navidog;
+      using namespace navidog::sql::compiler;
+      const QTemporaryDir storage;
+      MetadataSnapshot snapshot;
+      snapshot.key = "ordered-index-probe";
+      snapshot.profileId = "test-profile";
+      snapshot.identity = "memory-fixture";
+      snapshot.database = "app";
+      snapshot.driver = DatabaseKind::SQLServer;
+      snapshot.caseSensitive = false;
+      snapshot.verified = true;
+      snapshot.refreshedMs = QDateTime::currentMSecsSinceEpoch();
+      snapshot.searchPath = QStringList{QStringLiteral("sales"), QStringLiteral("dbo")};
+      for (const auto *schema : {"sales", "dbo"}) {
+        MetadataObject table;
+        table.key = QString(schema) + "-requests";
+        table.kind = "table";
+        table.database = "app";
+        table.schema = schema;
+        table.name = "requests";
+        snapshot.objects.push_back(table);
+        MetadataObject index;
+        index.key = QString(schema) + "-index";
+        index.kind = "index";
+        index.database = "app";
+        index.schema = schema;
+        index.name = "IX_Request";
+        index.type = "requests";
+        index.columns.push_back({QString(schema) == "sales" ? "region_id" : "request_id", {}, {}, 1});
+        index.columns.push_back({"created_at", {}, {}, 2});
+        snapshot.objects.push_back(index);
+      }
+      const NameResolutionContext context{"app", "sales", Dialect::SQLServer};
+      const MetadataCatalog catalog(std::make_shared<const MetadataSnapshot>(snapshot));
+      QCOMPARE(catalog.tableIndexKeys(context, {"requests"}, "ix_request"),
+               (std::vector<std::string>{"region_id", "created_at"}));
+      QCOMPARE(catalog.tableIndexKeys(context, {"dbo", "requests"}, "ix_request"),
+               (std::vector<std::string>{"request_id", "created_at"}));
+      MetadataStore store(storage.filePath("metadata.sqlite"));
+      store.replace(snapshot);
+      const auto loaded = store.load(snapshot.key);
+      QVERIFY(loaded);
+      const MetadataCatalog unverified(loaded);
+      QVERIFY(unverified.tableIndexKeys(context, {"requests"}, "ix_request").empty());
+      auto verified = std::make_shared<MetadataSnapshot>(*loaded);
+      verified->verified = true;
+      const MetadataCatalog reloaded(verified);
+      QCOMPARE(reloaded.tableIndexKeys(context, {"dbo", "requests"}, "IX_Request"),
+               (std::vector<std::string>{"request_id", "created_at"}));
     }
     void routineMetadataPropertiesPersistAndReplace() {
       using namespace navidog;using namespace navidog::sql::compiler;
@@ -1403,6 +1594,21 @@ private slots:
         QCOMPARE(analysis.statements.size(),2);QCOMPARE(analysis.statements[0].state,SqlAnalysisState::Parsed);
         QCOMPARE(analysis.statements[1].state,SqlAnalysisState::NotCovered);QVERIFY(analysis.statements[1].detail.contains("argument"));
     }
+    void queryAnalysisRecognizesPostgresDoSource() {
+        using namespace navidog;
+        auto profile = profile_;
+        profile.driver = DatabaseKind::PostgreSQL;
+        const std::string source = "SELECT 1; DO LANGUAGE plpgsql $body$ "
+                                   "DECLARE n int; BEGIN SELECT 2 INTO n; END $body$; SELECT 3;";
+        const auto spans = sql::splitStatements(source, sql::Dialect::PostgreSQL);
+        QCOMPARE(spans.size(), std::size_t(3));
+        QVERIFY(spans[1].compound);
+        const auto analysis = analyzeQueryScript(profile, "public", source, spans, cancellation());
+        QCOMPARE(analysis.statements.size(), 3);
+        QCOMPARE(analysis.statements[1].state, SqlAnalysisState::Parsed);
+        QCOMPARE(analysis.statements[1].kind, QString("DO"));
+        QCOMPARE(analysis.statements[2].state, SqlAnalysisState::Parsed);
+    }
     void routineQueryAnalysisExposesScopesBindingsAndNestedSqlWithoutConnecting(){
         using namespace navidog;
         const QVector<QPair<DatabaseKind,QString>> cases={
@@ -1420,6 +1626,23 @@ private slots:
           for(const auto &node:nodes)if(node.toObject()["code"].isObject()){code=true;QVERIFY(node.toObject()["origin"].isArray());}
           QVERIFY(code);QVERIFY(!item.generatedSql.isEmpty());
         }
+    }
+    void oracleAnonymousBlockAnalysisUsesProceduralModel() {
+        using namespace navidog;
+        auto profile = profile_;
+        profile.driver = DatabaseKind::Oracle;
+        const std::string source = "<<outer_block>> DECLARE amount NUMBER := 3;\n"
+            "BEGIN report_value(amount => outer_block.amount); END outer_block;\n/\nSELECT 1 FROM DUAL;";
+        const auto spans = sql::splitStatements(source, sql::Dialect::Oracle);
+        QCOMPARE(spans.size(), std::size_t(2));
+        QVERIFY(spans.front().compound);
+        const auto result = analyzeQueryScript(profile, {}, source, spans, cancellation());
+        QCOMPARE(result.statements.size(), 2);
+        const auto &item = result.statements.front();
+        QVERIFY2(item.state == SqlAnalysisState::Parsed, qPrintable(item.detail));
+        QCOMPARE(item.kind, QString("PL/SQL BLOCK"));
+        QCOMPARE(item.unifiedAst["kind"].toString(), QString("anonymousBlock"));
+        QVERIFY(item.generatedSql.contains("REPORT_VALUE"));
     }
     void queryAnalysisUsesDialectContextAndHasBounds(){
         using namespace navidog;auto token=cancellation();
@@ -1504,6 +1727,15 @@ private slots:
         QVERIFY(spans[0].compound);
         QVERIFY(!spans[1].compound);
         text="CREATE FUNCTION owned() RETURNS int LANGUAGE plpgsql AS $body$BEGIN RETURN 1; END;$body$; SELECT 2;";QCOMPARE(splitStatements(text,Dialect::PostgreSQL).size(),std::size_t(2));
+        text="CREATE OR REPLACE FUNCTION owned(value int) RETURNS int LANGUAGE SQL "
+             "BEGIN /* block */ ATOMIC SELECT value; "
+             "RETURN CASE WHEN value > 1 THEN value ELSE 0 END; END; SELECT owned(2);";
+        spans=splitStatements(text,Dialect::PostgreSQL);
+        QCOMPARE(spans.size(),std::size_t(2));
+        QVERIFY(spans[0].compound);
+        QVERIFY(!spans[1].compound);
+        QVERIFY(statementSource(text,spans[0],Dialect::PostgreSQL).find("RETURN CASE")!=std::string_view::npos);
+        QCOMPARE(statementSource(text,spans[1],Dialect::PostgreSQL),std::string_view(" SELECT owned(2)"));
         text="\nBEGIN NULL; NULL; END;\n/\nSELECT 1 FROM dual;";spans=splitStatements(text,Dialect::Oracle);QCOMPARE(spans.size(),std::size_t(2));QVERIFY(spans[0].compound);
         QVERIFY_THROWS_EXCEPTION(std::runtime_error,splitStatements("CREATE PROCEDURE p() BEGIN SELECT 1; END;",Dialect::MySQL));
         text=std::string(100000,' ')+"SELECT 1; SELECT 2";QCOMPARE(splitStatements(text,Dialect::SQLite).size(),std::size_t(2));

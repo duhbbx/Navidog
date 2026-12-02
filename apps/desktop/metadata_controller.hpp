@@ -60,8 +60,10 @@ private:
   void complete(const QString &requestId, const navidog::MetadataResult &);
   void invalidate(const QString &id, const QString &database);
   void evictSnapshots();
-  void publish(const QString &key, const QString &database,
+  void publish(const QString &key, const QString &profileId,
                const navidog::MetadataResult *refreshResult = nullptr);
+  void updateEditorSnapshots(const Context &);
+  QVector<navidog::MetadataSnapshotPtr> relatedSnapshots(const Context &) const;
   void editorChanged();
   void scheduleRefresh();
   void refreshCurrent();

@@ -1,0 +1,120 @@
+catalog changes <<DDL
+CREATE TABLE items (id integer PRIMARY KEY, label text NOT NULL, amount integer, old text);
+CREATE TABLE imported (id integer, new_label text, amount integer);
+DDL
+
+case update-with-explicit-row-aliases valid catalog=changes <<SQL
+UPDATE items AS i SET amount = i.amount + 10
+RETURNING WITH (OLD AS before_row, NEW AS after_row)
+  before_row.amount AS before_amount, after_row.amount AS after_amount, i.id;
+SQL
+
+case update-unaliased-row-versions valid catalog=changes <<SQL
+UPDATE items SET amount = 9 RETURNING old.amount, new.amount, label;
+SQL
+
+case insert-old-row-may-be-absent valid catalog=changes <<SQL
+INSERT INTO items (id, label, amount) VALUES (1, 'added', 10)
+ON CONFLICT (id) DO UPDATE SET label = EXCLUDED.label
+RETURNING OLD.label AS old_label, NEW.label AS new_label;
+SQL
+
+case delete-can-return-new-row-columns valid catalog=changes <<SQL
+DELETE FROM items WHERE id = 3 RETURNING OLD.label, NEW.label, NEW.id IS NULL;
+SQL
+
+case explicit-alias-takes-implicit-name valid catalog=changes <<SQL
+UPDATE items AS i SET amount = 10 RETURNING WITH (OLD AS new) new.amount, i.amount;
+SQL
+
+case source-name-takes-implicit-row-name valid catalog=changes <<SQL
+UPDATE items i SET amount = old.amount FROM imported old WHERE i.id = old.id
+RETURNING old.new_label, new.label;
+SQL
+
+case row-alias-in-correlated-subquery valid catalog=changes <<SQL
+UPDATE items SET amount = 10 RETURNING WITH (OLD AS before_row)
+  before_row.*, (SELECT before_row.label), row_to_json(before_row.*);
+SQL
+
+case alias-as-composite-expression valid catalog=changes <<SQL
+UPDATE items SET amount = 10 RETURNING WITH (OLD AS before_row)
+  before_row IS NULL, row_to_json(before_row), row_to_json(new);
+SQL
+
+case unqualified-column-has-priority-over-row valid catalog=changes <<SQL
+UPDATE items SET amount = 10 RETURNING old AS display_label, OLD.label AS original_label;
+SQL
+
+case data-modifying-cte-returns-old-star valid catalog=changes <<SQL
+WITH removed AS (DELETE FROM items WHERE id = 4 RETURNING OLD.*)
+SELECT id, label, amount FROM removed;
+SQL
+
+case merge-returning-with-all-branches valid catalog=changes <<SQL
+MERGE INTO items i USING imported s ON i.id = s.id
+WHEN MATCHED THEN UPDATE SET label = s.new_label
+WHEN NOT MATCHED BY TARGET THEN INSERT (id, label, amount) VALUES (s.id, s.new_label, s.amount)
+WHEN NOT MATCHED BY SOURCE THEN DELETE
+RETURNING WITH (OLD AS was, NEW AS now_row) MERGE_ACTION(), was.label, now_row.label, s.new_label;
+SQL
+
+case merge-emits-default-action-column valid catalog=changes <<SQL
+WITH changes AS (
+  MERGE INTO items i USING imported s ON i.id = s.id WHEN MATCHED THEN DELETE
+  RETURNING MERGE_ACTION(), i.id
+)
+SELECT merge_action, id FROM changes;
+SQL
+
+case action-allowed-in-nested-returning-expression valid catalog=changes <<SQL
+MERGE INTO items i USING imported s ON i.id = s.id WHEN MATCHED THEN DELETE
+RETURNING (SELECT MERGE_ACTION()) AS change_kind;
+SQL
+
+case missing-previous-row-key semantic-error UnknownColumn catalog=changes <<SQL
+UPDATE items SET amount = 10 RETURNING old.no_such_column;
+SQL
+
+case legacy-alias-is-hidden semantic-error UnknownColumn catalog=changes <<SQL
+UPDATE items SET amount = 10 RETURNING WITH (OLD AS was) old.amount;
+SQL
+
+case duplicate-row-kind semantic-error DuplicateAlias <<SQL
+UPDATE items SET amount = 10 RETURNING WITH (OLD AS was, OLD AS was2) was.amount;
+SQL
+
+case duplicate-row-alias semantic-error DuplicateAlias <<SQL
+UPDATE items SET amount = 10 RETURNING WITH (OLD AS was, NEW AS was) was.amount;
+SQL
+
+case alias-conflicts-with-source semantic-error DuplicateAlias catalog=changes <<SQL
+UPDATE items i SET amount = 10 FROM imported s WHERE i.id = s.id
+RETURNING WITH (NEW AS s) s.amount;
+SQL
+
+case row-version-is-out-of-scope-in-set semantic-error UnknownColumn catalog=changes <<SQL
+UPDATE items SET amount = was.amount RETURNING WITH (NEW AS was) was.label;
+SQL
+
+case merge-by-source-hides-source semantic-error UnknownColumn catalog=changes <<SQL
+MERGE INTO items i USING imported s ON i.id = s.id
+WHEN NOT MATCHED BY SOURCE AND s.amount > 0 THEN DELETE RETURNING i.id;
+SQL
+
+case merge-by-target-hides-target semantic-error UnknownColumn catalog=changes <<SQL
+MERGE INTO items i USING imported s ON i.id = s.id
+WHEN NOT MATCHED BY TARGET AND i.amount > 0 THEN DO NOTHING RETURNING i.id;
+SQL
+
+case action-outside-merge-output syntax-error InvalidQueryShape <<SQL
+UPDATE items SET amount = 10 RETURNING MERGE_ACTION();
+SQL
+
+case action-takes-no-arguments syntax-error ExpectedToken <<SQL
+MERGE INTO items i USING imported s ON i.id = s.id WHEN MATCHED THEN DELETE RETURNING MERGE_ACTION(1);
+SQL
+
+case alias-must-follow-old-or-new syntax-error ExpectedToken <<SQL
+UPDATE items SET amount = 10 RETURNING WITH (PREVIOUS AS was) was.amount;
+SQL

@@ -1,0 +1,14 @@
+case collate-text-and-numeric-expressions valid <<SQL
+SELECT 'A' COLLATE 'utf8mb4_bin' = 'a', 1 COLLATE utf8mb4_bin,
+       -1 COLLATE utf8mb4_bin, (-1) COLLATE utf8mb4_bin;
+SQL
+
+case collate-in-group-concat-and-window valid <<SQL
+SELECT GROUP_CONCAT(lower(n) COLLATE utf8mb4_general_ci ORDER BY n COLLATE utf8mb4_bin)
+FROM names;
+SELECT n, RANK() OVER (ORDER BY n COLLATE utf8mb4_bin) FROM names;
+SQL
+
+case collate-binary-requires-a-quoted-name syntax-error ExpectedToken <<SQL
+SELECT 'a' COLLATE BINARY;
+SQL

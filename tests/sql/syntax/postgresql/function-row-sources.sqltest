@@ -1,0 +1,81 @@
+case scalar-call-as-source valid <<SQL
+SELECT s FROM app.scalar_value(17) AS s;
+SQL
+
+case typed-output-no-alias valid <<SQL
+SELECT key, description FROM app.dynamic_rows(17) AS (key bigint, description text);
+SQL
+
+case typed-output-table-alias valid <<SQL
+SELECT r.key FROM app.dynamic_rows(17) AS r(key bigint, description text);
+SQL
+
+case multiple-members-and-ordinality valid <<SQL
+SELECT r.name, r.rank FROM ROWS FROM (
+  app.dynamic_rows(17) AS (row_id bigint, note text), app.lookup_names(kind => 3)
+) WITH ORDINALITY AS r(row_id, note, name, rank);
+SQL
+
+case record-and-ordinary-row-alias-list valid <<SQL
+SELECT d.key FROM ROWS FROM (app.dynamic_rows() AS (id int, name text)) AS d(key, title);
+SQL
+
+case lateral-after-comma valid <<SQL
+SELECT r.value FROM (SELECT 17 AS id) AS p, LATERAL app.expand_rows(p.id) AS r(value);
+SQL
+
+case lateral-first valid <<SQL
+SELECT r.value FROM LATERAL app.expand_rows(3) r(value);
+SQL
+
+case nontrivial-left-join valid <<SQL
+SELECT r.value FROM (SELECT 17 AS id) AS p LEFT JOIN LATERAL app.expand_rows(p.id) r(value)
+ON r.value > p.id;
+SQL
+
+case update-from-a-function valid <<SQL
+UPDATE settings AS s SET flag = 2 FROM app.lookup_version(2) AS l
+WHERE s.id = l.setting_id;
+SQL
+
+case delete-using-function valid <<SQL
+DELETE FROM settings AS s USING app.lookup_version(2) AS l WHERE s.id = l.setting_id;
+SQL
+
+case merge-using-function valid <<SQL
+MERGE INTO settings AS s USING app.lookup_version(2) AS l ON s.id = l.setting_id
+WHEN MATCHED THEN UPDATE SET flag = l.flag;
+SQL
+
+case duplicate-output-name semantic-error DuplicateAlias <<SQL
+SELECT * FROM app.dynamic_rows(1) AS r(value bigint, value text);
+SQL
+
+case output-list-for-known-scalar semantic-error InvalidQueryShape <<SQL
+SELECT * FROM abs(-2) AS r(v bigint);
+SQL
+
+case ordinality-outside-typed-list syntax-error ExpectedToken <<SQL
+SELECT * FROM app.dynamic_rows(1) WITH ORDINALITY AS r(value bigint);
+SQL
+
+case aggregate-is-not-a-table-function semantic-error InvalidQueryShape <<SQL
+SELECT * FROM sum(1);
+SQL
+
+case right-lateral-without-interdependency valid <<SQL
+SELECT * FROM (SELECT 17 AS id) t RIGHT JOIN LATERAL app.expand_rows(5) r ON r.id = t.id;
+SQL
+
+case natural-function-join valid <<SQL
+SELECT * FROM (SELECT 17 AS id) t NATURAL LEFT JOIN app.expand_rows(t.id) r;
+SQL
+
+case joined-source-sees-preceding-comma-source valid <<SQL
+SELECT t.id FROM (SELECT 17 AS id) t, (SELECT 3 AS id) u
+JOIN app.expand_rows(t.id) r(value) ON r.value > u.id;
+SQL
+
+case lateral-using-function-output valid <<SQL
+SELECT * FROM (SELECT 17 AS id) t LEFT JOIN app.expand_rows(t.id) r USING (id);
+SQL

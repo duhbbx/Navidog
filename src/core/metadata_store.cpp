@@ -69,6 +69,12 @@ QString metadataIdentity(const ConnectionProfile &p) {
                int(p.oracle.addressKind), int(p.oracle.role),
                p.oracle.configDirectory, p.oracle.externalAuthentication});
 }
+QString metadataDatabase(const ConnectionProfile &profile, const QString &selected) {
+  if (selected.isEmpty() || isFileDatabase(profile.driver) ||
+      usesSchemaAtConnection(profile.driver))
+    return profile.database;
+  return selected;
+}
 QString metadataKey(const ConnectionProfile &p, const QString &database,
                     const QString &schema) {
   return hash({p.id, metadataIdentity(p), database, schema});
@@ -165,6 +171,12 @@ MetadataStore::MetadataStore(const QString &path)
           "CREATE TABLE IF NOT EXISTS routine_properties(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
           "routine_kind INTEGER NOT NULL,volatility INTEGER NOT NULL,PRIMARY KEY(scope,object_key),"
           "FOREIGN KEY(scope,object_key) REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
+          "CREATE TABLE IF NOT EXISTS routine_package_names(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
+          "package_name TEXT NOT NULL,PRIMARY KEY(scope,object_key),"
+          "FOREIGN KEY(scope,object_key) REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
+          "CREATE TABLE IF NOT EXISTS routine_result_columns(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
+          "ordinal INTEGER NOT NULL,name TEXT NOT NULL,type TEXT NOT NULL,PRIMARY KEY(scope,object_key,ordinal),"
+          "FOREIGN KEY(scope,object_key) REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
           "CREATE TABLE IF NOT EXISTS member_constraints(scope TEXT NOT NULL,object_key TEXT NOT NULL,ordinal INTEGER NOT NULL,"
           "not_null_known INTEGER NOT NULL CHECK(not_null_known IN(0,1)),PRIMARY KEY(scope,object_key,ordinal),"
           "FOREIGN KEY(scope,object_key,ordinal) REFERENCES members(scope,object_key,ordinal) ON DELETE CASCADE) WITHOUT ROWID;"
@@ -216,10 +228,11 @@ MetadataSnapshotPtr MetadataStore::load(const QString &key) {
        QJsonDocument::fromJson(scope.text(12).toUtf8()).array())
     out->searchPath << value.toString();
   Stmt objects(d->db,"SELECT o.object_key,o.kind,o.database_name,o.schema_name,o.name,o.type,o.min_args,o.max_args,"
-             "o.variadic,p.routine_kind,p.volatility,t.no_descendants_known,t.primary_key_json,s.object_key IS NOT NULL "
+             "o.variadic,p.routine_kind,p.volatility,t.no_descendants_known,t.primary_key_json,s.object_key IS NOT NULL,n.package_name "
              "FROM objects o LEFT JOIN routine_properties p ON p.scope=o.scope AND p.object_key=o.object_key "
              "LEFT JOIN table_proofs t ON t.scope=o.scope AND t.object_key=o.object_key "
              "LEFT JOIN row_security_disabled s ON s.scope=o.scope AND s.object_key=o.object_key "
+             "LEFT JOIN routine_package_names n ON n.scope=o.scope AND n.object_key=o.object_key "
              "WHERE o.scope=? ORDER BY o.object_key");
   objects.bind(1, key);
   QHash<QString, int> positions;
@@ -237,8 +250,12 @@ MetadataSnapshotPtr MetadataStore::load(const QString &key) {
     o.minArgs = objects.number(6);
     o.maxArgs = objects.number(7);
     o.variadic = objects.number(8);
+    o.packageName = objects.text(14);
+    loadedBytes += 2LL * o.packageName.size();
     const auto kind=objects.number(9),volatility=objects.number(10);
-    if(kind>=0 && kind<=static_cast<int>(sql::compiler::RoutineKind::TableFunction))o.routineKind=static_cast<sql::compiler::RoutineKind>(kind);
+    if(kind>=0 && kind<=static_cast<int>(sql::compiler::RoutineKind::TriggerFunction))o.routineKind=static_cast<sql::compiler::RoutineKind>(kind);
+    if (usesNativePostgres(out->driver) && o.kind == "function" && o.type == "trigger")
+      o.routineKind = sql::compiler::RoutineKind::TriggerFunction;
     if(volatility>=0 && volatility<=static_cast<int>(sql::compiler::FunctionVolatility::Volatile))o.volatility=static_cast<sql::compiler::FunctionVolatility>(volatility);
     if (o.kind == "table") {
       o.noDescendantsKnown = objects.number(11) == 1;
@@ -282,6 +299,20 @@ MetadataSnapshotPtr MetadataStore::load(const QString &key) {
     if (loadedBytes > 16 * 1024 * 1024)
       throw std::runtime_error("metadata cache snapshot byte limit exceeded");
     out->objects[*found].columns << c;
+  }
+  Stmt resultColumns(d->db, "SELECT object_key,ordinal,name,type FROM routine_result_columns "
+                            "WHERE scope=? ORDER BY object_key,ordinal");
+  resultColumns.bind(1, key);
+  while (resultColumns.row()) {
+    if (++count > 100000)
+      throw std::runtime_error("metadata cache member limit exceeded");
+    const auto found = positions.constFind(resultColumns.text(0));
+    if (found == positions.cend()) continue;
+    MetadataColumn column{resultColumns.text(2), resultColumns.text(3), {}, int(resultColumns.number(1))};
+    loadedBytes += 2LL * (column.name.size() + column.type.size());
+    if (loadedBytes > 16 * 1024 * 1024)
+      throw std::runtime_error("metadata cache snapshot byte limit exceeded");
+    out->objects[*found].resultColumns << std::move(column);
   }
   {
     Stmt definitions(d->db, "SELECT complete FROM definition_scopes WHERE scope=?");
@@ -434,6 +465,8 @@ void MetadataStore::replace(const MetadataSnapshot &s, qint64 expectedGeneration
     }
     Stmt object(d->db, "INSERT INTO objects VALUES(?,?,?,?,?,?,?,?,?,?)"),
         member(d->db, "INSERT INTO members VALUES(?,?,?,?,?,?,?,?,?)"),
+        resultColumn(d->db, "INSERT INTO routine_result_columns VALUES(?,?,?,?,?)"),
+        packageName(d->db, "INSERT INTO routine_package_names VALUES(?,?,?)"),
         property(d->db,"INSERT INTO routine_properties VALUES(?,?,?,?)"),
         constraint(d->db,"INSERT INTO member_constraints VALUES(?,?,?,1)"),
         tableProof(d->db,"INSERT INTO table_proofs VALUES(?,?,?,?)"),
@@ -445,7 +478,7 @@ void MetadataStore::replace(const MetadataSnapshot &s, qint64 expectedGeneration
     qint64 bytes = 0;
     for (const auto &o : s.objects) {
       bytes += (o.name.size() + o.type.size() + o.key.size() + o.schema.size() +
-                o.database.size() + o.kind.size()) *
+                o.database.size() + o.kind.size() + o.packageName.size()) *
                2LL;
       if (bytes > 16 * 1024 * 1024)
         throw std::runtime_error("metadata cache snapshot byte limit exceeded");
@@ -460,6 +493,12 @@ void MetadataStore::replace(const MetadataSnapshot &s, qint64 expectedGeneration
       object.bind(9, o.maxArgs);
       object.bind(10, o.variadic);
       object.done();
+      if (!o.packageName.isEmpty()) {
+        packageName.bind(1, s.key);
+        packageName.bind(2, o.key);
+        packageName.bind(3, o.packageName);
+        packageName.done();
+      }
       if (!o.definition.isEmpty() && s.definitionsRead) {
         source.bind(1, s.key);
         source.bind(2, o.key);
@@ -503,6 +542,19 @@ void MetadataStore::replace(const MetadataSnapshot &s, qint64 expectedGeneration
         member.bind(9, c.variadic);
         member.done();
         if(c.nonNullKnown && o.kind=="table") {constraint.bind(1,s.key);constraint.bind(2,o.key);constraint.bind(3,c.ordinal);constraint.done();}
+      }
+      for (const auto &column : o.resultColumns) {
+        if (++count > 100000)
+          throw std::runtime_error("metadata cache member limit exceeded");
+        bytes += 2LL * (column.name.size() + column.type.size());
+        if (bytes > 16 * 1024 * 1024)
+          throw std::runtime_error("metadata cache snapshot byte limit exceeded");
+        resultColumn.bind(1, s.key);
+        resultColumn.bind(2, o.key);
+        resultColumn.bind(3, column.ordinal);
+        resultColumn.bind(4, column.name);
+        resultColumn.bind(5, column.type);
+        resultColumn.done();
       }
     }
     // Store optional proofs only after all required names and fields fit.

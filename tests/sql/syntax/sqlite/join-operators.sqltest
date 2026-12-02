@@ -1,0 +1,84 @@
+catalog joins <<DDL
+CREATE TABLE a (aa TEXT, key_id INT, secondary INT);
+CREATE TABLE b (bb TEXT, secondary INT, key_id INT);
+CREATE TABLE c (cc TEXT, key_id INT, secondary INT);
+DDL
+
+case comma-precedence-before-full-join valid catalog=joins <<SQL
+SELECT a.key_id, b.key_id, c.key_id FROM a, b FULL JOIN c ON a.key_id = c.key_id;
+SQL
+
+case cross-join-accepts-on valid catalog=joins <<SQL
+SELECT a.aa, b.bb FROM a CROSS JOIN b ON a.key_id = b.key_id;
+SQL
+
+case cross-join-accepts-using valid catalog=joins <<SQL
+SELECT key_id FROM a CROSS JOIN b USING (key_id);
+SQL
+
+case comma-can-have-on valid catalog=joins <<SQL
+SELECT a.key_id, b.key_id FROM a, b ON a.key_id = b.key_id;
+SQL
+
+case comma-can-have-using valid catalog=joins <<SQL
+SELECT key_id FROM a, b USING (key_id);
+SQL
+
+case all-join-families-can-omit-on valid catalog=joins <<SQL
+SELECT a.key_id, b.key_id, c.key_id FROM a LEFT JOIN b FULL JOIN c;
+SQL
+
+case mixed-attribute-order valid catalog=joins <<SQL
+SELECT * FROM a OUTER LEFT NATURAL JOIN b;
+SQL
+
+case left-right-attributes-form-full-join valid catalog=joins <<SQL
+SELECT key_id FROM a LEFT RIGHT JOIN b USING (key_id);
+SQL
+
+case sqlite-allows-natural-cross-join valid catalog=joins <<SQL
+SELECT * FROM a NATURAL CROSS JOIN b;
+SQL
+
+case parenthesized-join-overrides-default-precedence valid catalog=joins <<SQL
+SELECT a.aa, b.bb, c.cc FROM a, (b FULL JOIN c ON b.key_id = c.key_id);
+SQL
+
+case using-follows-native-column-order valid catalog=joins <<SQL
+WITH result(left_name, key_id, secondary, right_name) AS (
+  SELECT * FROM a RIGHT JOIN b USING (secondary, key_id)
+)
+SELECT left_name, secondary, right_name FROM result;
+SQL
+
+case inner-using-allows-first-of-duplicate-left-columns valid catalog=joins <<SQL
+SELECT * FROM a JOIN b ON TRUE JOIN c USING (key_id);
+SQL
+
+case repeated-using-name-is-allowed valid catalog=joins <<SQL
+SELECT * FROM a JOIN b USING (key_id, key_id);
+SQL
+
+case using-does-not-hide-other-left-duplicates semantic-error AmbiguousColumn catalog=joins <<SQL
+SELECT key_id FROM a JOIN b ON TRUE JOIN c USING (key_id);
+SQL
+
+case requires-present-using-key semantic-error UnknownColumn catalog=joins <<SQL
+SELECT * FROM a JOIN b USING (missing);
+SQL
+
+case full-join-rejects-ambiguous-left-using-key semantic-error AmbiguousColumn catalog=joins <<SQL
+SELECT * FROM a JOIN b ON TRUE FULL JOIN c USING (key_id);
+SQL
+
+case outer-must-have-a-direction syntax-error ExpectedToken <<SQL
+SELECT * FROM a OUTER JOIN b;
+SQL
+
+case cross-full-join-is-contradictory syntax-error ExpectedToken <<SQL
+SELECT * FROM a CROSS FULL JOIN b;
+SQL
+
+case natural-and-on-are-exclusive syntax-error ExpectedToken <<SQL
+SELECT * FROM a NATURAL JOIN b ON a.key_id = b.key_id;
+SQL

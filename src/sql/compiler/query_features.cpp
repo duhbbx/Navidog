@@ -1,7 +1,16 @@
 #include "parser.hpp"
 #include "aggregate_functions.hpp"
+#include <algorithm>
 #include <set>
 namespace navidog::sql::compiler {
+bool postgresRowVersionMayBeMissing(const ModelStatement &query, DmlRowVersion version) {
+  if (query.kind == StatementKind::Insert) return version == DmlRowVersion::Old;
+  if (query.kind == StatementKind::Delete) return version == DmlRowVersion::New;
+  const auto absentOn = version == DmlRowVersion::Old ? MergeAction::Insert : MergeAction::Delete;
+  return std::any_of(query.mergeClauses.begin(), query.mergeClauses.end(), [&](const auto &branch) {
+    return branch.action == absentOn;
+  });
+}
 std::optional<QueryFeatures>
 inspectQueryFeatures(const ModelStatement &q, Dialect dialect,
                      std::size_t maxVisits, std::function<bool()> shouldStop) {
@@ -17,6 +26,8 @@ inspectQueryFeatures(const ModelStatement &q, Dialect dialect,
     work.push_back({p.expression, false});
   for (const auto &o : q.orderBy)
     work.push_back({o.expression, false});
+  for (const auto key : q.distinctOn)
+    work.push_back({key, false});
   if (q.having)
     work.push_back({q.having, false});
   for (const auto &window : q.namedWindows)

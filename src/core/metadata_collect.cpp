@@ -70,7 +70,8 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
       throw std::runtime_error("metadata collection byte budget exceeded");
     return r;
   };
-  QString tables, columns, routines, parameters;
+  QString tables, columns, routines, parameters, postgresRoutineColumns;
+  QString oraclePackageRoutines, oraclePackageParameters;
   auto sch = literal(schema, p), database = literal(p.database, p);
   if (isMySqlFamily(p.driver)) {
     auto settings = query("SELECT @@lower_case_table_names", 1);
@@ -164,8 +165,8 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     parameters =
         "SELECT n.nspname,p.proname,CASE WHEN p.prokind='p' THEN 'procedure' "
         "ELSE 'function' "
-        "END,p.oid::text,a.ordinality,COALESCE(p.proargnames[a.ordinality],'"
-        "arg_'||a.ordinality),format_type(a.type,NULL),COALESCE(p.proargmodes["
+        "END,p.oid::text,a.ordinality,COALESCE(p.proargnames[a.ordinality],''),"
+        "format_type(a.type,NULL),COALESCE(p.proargmodes["
         "a.ordinality],'i'),CASE WHEN "
         "COALESCE(p.proargmodes[a.ordinality],'i') IN('i','b','v') THEN 1 ELSE "
         "0 END,0,CASE WHEN COALESCE(p.proargmodes[a.ordinality],'i')='v' THEN "
@@ -176,6 +177,25 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         filter +
         " AND has_function_privilege(p.oid,'EXECUTE') ORDER BY "
         "p.oid,a.ordinality";
+    postgresRoutineColumns =
+        "WITH visible AS (SELECT n.nspname,p.oid,p.prorettype,p.proallargtypes,"
+        "p.proargmodes,p.proargnames FROM pg_catalog.pg_proc p JOIN "
+        "pg_catalog.pg_namespace n ON n.oid=p.pronamespace WHERE " + filter +
+        " AND p.prokind='f' AND pg_catalog.has_function_privilege(p.oid,'EXECUTE')) "
+        "SELECT v.nspname,v.oid::text,a.attnum::bigint,a.attname::text,"
+        "pg_catalog.format_type(a.atttypid,a.atttypmod) FROM visible v "
+        "JOIN pg_catalog.pg_type t ON t.oid=v.prorettype "
+        "JOIN pg_catalog.pg_attribute a ON a.attrelid=t.typrelid "
+        "WHERE a.attnum>0 AND NOT a.attisdropped "
+        "UNION ALL "
+        "SELECT v.nspname,v.oid::text,o.pos,"
+        "COALESCE(NULLIF(o.name,''),'column'||o.pos),pg_catalog.format_type(o.type,NULL) "
+        "FROM visible v JOIN pg_catalog.pg_type t ON t.oid=v.prorettype "
+        "CROSS JOIN LATERAL (SELECT a.type,v.proargnames[a.ord] AS name,"
+        "pg_catalog.row_number() OVER (ORDER BY a.ord) AS pos,pg_catalog.count(*) OVER () AS width "
+        "FROM pg_catalog.unnest(v.proallargtypes) WITH ORDINALITY a(type,ord) "
+        "WHERE v.proargmodes[a.ord] IN('o','b','t')) o "
+        "WHERE t.typrelid=0 AND (o.width>1 OR o.name<>'') ORDER BY 1,2,3";
   } else if (p.driver == DatabaseKind::SQLite) {
     out.caseSensitive = false;
     out.searchPath = QStringList{"main"};
@@ -240,6 +260,30 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         " AND p.procedure_name IS NULL AND o.object_type "
         "IN('FUNCTION','PROCEDURE') AND a.data_level=0 AND a.position>0 ORDER "
         "BY p.object_id,p.subprogram_id,a.position";
+    const auto packageMembers = "p.owner=" + sch +
+        " AND p.object_type='PACKAGE' AND p.procedure_name IS NOT NULL";
+    oraclePackageRoutines =
+        "SELECT p.owner,p.procedure_name,CASE WHEN MAX(CASE WHEN a.position=0 "
+        "AND a.data_type IS NOT NULL THEN 1 ELSE 0 END)=1 "
+        "THEN 'package_function' ELSE 'package_procedure' END,"
+        "MAX(CASE WHEN a.position=0 THEN a.data_type END),"
+        "TO_CHAR(p.object_id)||':'||p.subprogram_id,"
+        "SUM(CASE WHEN a.position>0 AND NVL(a.defaulted,'N')<>'Y' THEN 1 ELSE 0 END),"
+        "COUNT(CASE WHEN a.position>0 THEN 1 END),p.object_name "
+        "FROM all_procedures p LEFT JOIN all_arguments a ON a.owner=p.owner "
+        "AND a.object_id=p.object_id AND a.subprogram_id=p.subprogram_id "
+        "AND a.data_level=0 WHERE " + packageMembers +
+        " GROUP BY p.owner,p.procedure_name,p.object_name,p.object_id,p.subprogram_id "
+        "ORDER BY p.object_name,p.procedure_name,p.subprogram_id";
+    oraclePackageParameters =
+        "SELECT p.owner,TO_CHAR(p.object_id)||':'||p.subprogram_id,"
+        "a.position,a.argument_name,a.data_type,a.in_out,"
+        "CASE WHEN a.in_out IN('IN','IN/OUT') THEN 1 ELSE 0 END,"
+        "CASE WHEN a.defaulted='Y' THEN 1 ELSE 0 END "
+        "FROM all_procedures p JOIN all_arguments a ON a.owner=p.owner "
+        "AND a.object_id=p.object_id AND a.subprogram_id=p.subprogram_id "
+        "WHERE a.data_level=0 AND a.position>0 AND " + packageMembers +
+        " ORDER BY p.object_id,p.subprogram_id,a.position";
   } else if (p.driver == DatabaseKind::SQLServer) {
     auto current = query("SELECT SCHEMA_NAME(),CASE WHEN 'a' COLLATE "
                          "DATABASE_DEFAULT='A' THEN 0 ELSE 1 END",
@@ -260,7 +304,8 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         "o.is_ms_shipped=0 ORDER BY s.name,o.name,c.column_id";
     routines =
         "SELECT s.name,o.name,CASE WHEN o.type IN('P','PC') THEN 'procedure' "
-        "ELSE 'function' END,'',CONVERT(varchar(20),o.object_id),0,COUNT(CASE "
+        "ELSE 'function' END,'',CONVERT(varchar(20),o.object_id),"
+        "CASE WHEN o.type IN('IF','TF','FT') THEN COUNT(CASE WHEN p.parameter_id>0 THEN 1 END) ELSE 0 END,COUNT(CASE "
         "WHEN p.parameter_id>0 THEN 1 END),0,o.type FROM sys.objects o JOIN "
         "sys.schemas s ON s.schema_id=o.schema_id LEFT JOIN sys.parameters p "
         "ON p.object_id=o.object_id WHERE o.type "
@@ -328,6 +373,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
       o.routineKind=kind=="a"?RK::Aggregate:kind=="w"?RK::Window:kind=="p"?RK::Procedure:
         row[10].toBool()?RK::TableFunction:kind=="f"?RK::Scalar:RK::Unknown;
       o.volatility=volatility=="i"?FV::Immutable:volatility=="s"?FV::Stable:volatility=="v"?FV::Volatile:FV::Unknown;
+      if (o.routineKind==RK::Scalar && o.type=="trigger") o.routineKind=RK::TriggerFunction;
     }
     if(p.driver==DatabaseKind::SQLite && row.size()>=10) {
       const auto kind=row[8].toString();
@@ -468,7 +514,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
   if(isMySqlFamily(p.driver)) {
     extraObjects="SELECT '',schema_name,'database','',schema_name FROM information_schema.schemata UNION ALL "
       "SELECT table_schema,index_name,'index',table_name,CONCAT(table_name,':',index_name) FROM information_schema.statistics WHERE table_schema="+database+
-      " AND index_name<>'PRIMARY' GROUP BY table_schema,table_name,index_name UNION ALL "
+      " GROUP BY table_schema,table_name,index_name UNION ALL "
       "SELECT trigger_schema,trigger_name,'trigger',event_object_table,trigger_name FROM information_schema.triggers WHERE trigger_schema="+database+
       " UNION ALL SELECT event_schema,event_name,'event','',event_name FROM information_schema.events WHERE event_schema="+database;
   } else if(usesNativePostgres(p.driver)) {
@@ -485,7 +531,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
   } else if(p.driver==DatabaseKind::SQLServer) {
     extraObjects="SELECT '' COLLATE DATABASE_DEFAULT,name COLLATE DATABASE_DEFAULT,'database','',CONVERT(nvarchar(20),database_id) FROM sys.databases WHERE HAS_DBACCESS(name)=1 UNION ALL "
       "SELECT '',name COLLATE DATABASE_DEFAULT,'schema','',CONVERT(nvarchar(20),schema_id) FROM sys.schemas UNION ALL "
-      "SELECT s.name COLLATE DATABASE_DEFAULT,i.name COLLATE DATABASE_DEFAULT,'index',o.name COLLATE DATABASE_DEFAULT,CONCAT(o.object_id,':',i.index_id) FROM sys.indexes i JOIN sys.objects o ON o.object_id=i.object_id JOIN sys.schemas s ON s.schema_id=o.schema_id WHERE i.name IS NOT NULL AND o.is_ms_shipped=0 AND i.is_primary_key=0 UNION ALL "
+      "SELECT s.name COLLATE DATABASE_DEFAULT,i.name COLLATE DATABASE_DEFAULT,'index',o.name COLLATE DATABASE_DEFAULT,CONCAT(o.object_id,':',i.index_id) FROM sys.indexes i JOIN sys.objects o ON o.object_id=i.object_id JOIN sys.schemas s ON s.schema_id=o.schema_id WHERE i.name IS NOT NULL AND o.is_ms_shipped=0 AND i.is_disabled=0 AND i.is_hypothetical=0 UNION ALL "
       "SELECT s.name COLLATE DATABASE_DEFAULT,o.name COLLATE DATABASE_DEFAULT,CASE o.type WHEN 'SO' THEN 'sequence' WHEN 'SN' THEN 'synonym' ELSE 'trigger' END,'',CONVERT(nvarchar(20),o.object_id) FROM sys.objects o JOIN sys.schemas s ON s.schema_id=o.schema_id WHERE o.type IN('SO','SN','TR','TA') AND o.is_ms_shipped=0 UNION ALL "
       "SELECT s.name COLLATE DATABASE_DEFAULT,t.name COLLATE DATABASE_DEFAULT,'type','',CONVERT(nvarchar(20),t.user_type_id) FROM sys.types t JOIN sys.schemas s ON s.schema_id=t.schema_id WHERE t.is_user_defined=1";
   }
@@ -507,6 +553,44 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     if (cancel->load()) throw std::runtime_error("metadata refresh cancelled");
     out.refreshedMs = QDateTime::currentMSecsSinceEpoch();
     return out;
+  }
+  if (p.driver == DatabaseKind::SQLServer && !cancel->load() && elapsed.elapsed() < 12000) {
+    QHash<QString, int> indexes;
+    for (int i = 0; i < out.objects.size(); ++i)
+      if (out.objects[i].kind == "index") indexes.insert(out.objects[i].key, i);
+    if (!indexes.isEmpty()) {
+      const auto previousBytes = total;
+      try {
+        const auto found = query(
+            "SELECT s.name,CONCAT(i.object_id,':',i.index_id),ic.key_ordinal,c.name "
+            "FROM sys.indexes i JOIN sys.objects o ON o.object_id=i.object_id "
+            "JOIN sys.schemas s ON s.schema_id=o.schema_id "
+            "JOIN sys.index_columns ic ON ic.object_id=i.object_id AND ic.index_id=i.index_id "
+            "JOIN sys.columns c ON c.object_id=ic.object_id AND c.column_id=ic.column_id "
+            "WHERE i.type IN(1,2) AND i.name IS NOT NULL AND i.is_disabled=0 AND i.is_hypothetical=0 "
+            "AND o.is_ms_shipped=0 AND ic.key_ordinal>0 ORDER BY i.object_id,i.index_id,ic.key_ordinal", 20000);
+        if (!found.truncated && !found.cellTruncated) {
+          QHash<int, QVector<MetadataColumn>> keys;
+          for (const auto &row : found.rows) {
+            if (row.size() != 4) throw std::runtime_error("unexpected SQL Server index key shape");
+            const auto id = indexes.constFind(stableKey("index", row[0].toString(), row[1].toString()));
+            if (id == indexes.cend()) continue;
+            auto &columns = keys[*id];
+            const auto ordinal = row[2].toInt();
+            const auto name = row[3].toString();
+            if (ordinal != columns.size() + 1 || name.isEmpty())
+              throw std::runtime_error("unexpected SQL Server index key order");
+            columns.push_back({name, {}, {}, ordinal});
+          }
+          for (auto it = keys.begin(); it != keys.end(); ++it)
+            out.objects[it.key()].columns = std::move(it.value());
+        } else {
+          total = previousBytes;
+        }
+      } catch (const std::exception &) {
+        total = previousBytes;
+      }
+    }
   }
   // Optional cost metadata must not disable name validation when statistics
   // permissions, server versions or analysis coverage differ.
@@ -562,6 +646,134 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     } catch (const std::exception &) {
       if (!out.statisticsWarning.isEmpty()) out.statisticsWarning+=" · ";
       out.statisticsWarning+="唯一索引约束信息未读取";
+    }
+  }
+  if (!searchOnly && !oraclePackageRoutines.isEmpty() && out.objects.size() < 20000) {
+    const auto previousBytes = total;
+    try {
+      const auto result = query(oraclePackageRoutines, std::min(6000, 20000 - int(out.objects.size())));
+      if (!result.truncated && !result.cellTruncated) {
+        QVector<MetadataObject> members;
+        QHash<QString, qsizetype> membersById;
+        for (const auto &row : result.rows) {
+          if (row.size() != 8 || row[1].toString().isEmpty() || row[7].toString().isEmpty()) continue;
+          MetadataObject object;
+          object.schema = row[0].toString();
+          object.name = row[1].toString();
+          object.kind = row[2].toString();
+          object.type = row[3].toString();
+          object.key = stableKey("package_member", object.schema, row[4].toString());
+          object.database = p.database;
+          object.minArgs = row[5].toInt();
+          object.maxArgs = row[6].toInt();
+          object.packageName = row[7].toString();
+          using RK = sql::compiler::RoutineKind;
+          object.routineKind = object.kind == "package_function" ? RK::Scalar : RK::Procedure;
+          membersById.insert(object.key, members.size());
+          members.push_back(std::move(object));
+        }
+        if (!members.isEmpty()) {
+          const auto formals = query(oraclePackageParameters, 24000);
+          if (!formals.truncated && !formals.cellTruncated)
+            for (const auto &row : formals.rows) {
+              if (row.size() != 8) continue;
+              const auto found = membersById.constFind(stableKey("package_member", row[0].toString(), row[1].toString()));
+              if (found == membersById.cend()) continue;
+              MetadataColumn parameter{row[3].toString(), row[4].toString(), row[5].toString(), row[2].toInt()};
+              parameter.input = row[6].toBool();
+              parameter.hasDefault = row[7].toBool();
+              members[*found].columns.push_back(std::move(parameter));
+            }
+          out.objects += std::move(members);
+        }
+      }
+    } catch (const std::exception &) {
+      total = previousBytes; // Optional package signatures must not discard standalone metadata.
+    }
+  }
+  if (!searchOnly && !postgresRoutineColumns.isEmpty()) {
+    const auto previousBytes = total;
+    try {
+      const auto result = query(postgresRoutineColumns, 20000);
+      if (!result.truncated && !result.cellTruncated)
+        for (const auto &row : result.rows) {
+          if (row.size() != 5) continue;
+          const auto key = stableKey("function", row[0].toString(), row[1].toString());
+          const auto found = routineIds.constFind(key);
+          if (found != routineIds.cend())
+            out.objects[*found].resultColumns.push_back(
+                {row[3].toString(), row[4].toString(), {}, row[2].toInt()});
+        }
+    } catch (const std::exception &) {
+      total = previousBytes; // Result shapes are optional catalog facts.
+    }
+  }
+  if (!searchOnly && usesNativePostgres(p.driver) && out.tablesComplete && out.columnsComplete &&
+      std::any_of(out.objects.cbegin(), out.objects.cend(), [](const auto &object) {
+        return object.routineKind == sql::compiler::RoutineKind::TriggerFunction;
+      })) {
+    const auto previousBytes = total;
+    try {
+      const auto result = query(
+          "WITH attached AS (SELECT tgfoid,min(tgrelid) AS relation_id "
+          "FROM pg_catalog.pg_trigger WHERE NOT tgisinternal GROUP BY tgfoid "
+          "HAVING count(DISTINCT tgrelid)=1 AND bool_and((tgtype & 1)<>0)) "
+          "SELECT fn.nspname,p.oid::text,tn.nspname,c.relname FROM attached a "
+          "JOIN pg_catalog.pg_proc p ON p.oid=a.tgfoid "
+          "JOIN pg_catalog.pg_namespace fn ON fn.oid=p.pronamespace "
+          "JOIN pg_catalog.pg_class c ON c.oid=a.relation_id "
+          "JOIN pg_catalog.pg_namespace tn ON tn.oid=c.relnamespace "
+          "WHERE p.prorettype='pg_catalog.trigger'::regtype "
+          "ORDER BY fn.nspname,p.oid", 20000);
+      // Functions can share the same source table. Bound the additional
+      // serialized metadata, even though their in-memory Qt lists are shared.
+      qint64 remaining = 1024 * 1024;
+      if (!result.truncated && !result.cellTruncated)
+        for (const auto &row : result.rows) {
+          if (row.size() != 4) continue;
+          const auto routine = routineIds.constFind(stableKey("function", row[0].toString(), row[1].toString()));
+          const auto relation = relations.constFind({row[2].toString(), row[3].toString()});
+          if (routine == routineIds.cend() || relation == relations.cend()) continue;
+          const auto &fields = out.objects[*relation].columns;
+          qint64 bytes = 0;
+          for (const auto &field : fields)
+            bytes += 2LL * (field.name.size() + field.type.size()) + 64;
+          if (bytes > remaining) break;
+          out.objects[*routine].resultColumns = fields;
+          remaining -= bytes;
+        }
+    } catch (const std::exception &) {
+      total = previousBytes; // Trigger row shapes are optional catalog facts.
+    }
+  }
+  if (p.driver == DatabaseKind::SQLServer && !searchOnly &&
+      std::any_of(out.objects.cbegin(), out.objects.cend(), [](const auto &object) {
+        return object.routineKind == sql::compiler::RoutineKind::TableFunction;
+      })) {
+    const auto previousBytes = total;
+    try {
+      const auto result = query(
+          "SELECT s.name,CONVERT(varchar(20),o.object_id),c.column_id,c.name,"
+          "CASE WHEN t.is_user_defined=1 THEN QUOTENAME(SCHEMA_NAME(t.schema_id))+'.'+QUOTENAME(t.name) "
+          "WHEN t.name IN('char','varchar','nchar','nvarchar','binary','varbinary') "
+          "THEN CONCAT(t.name,'(',CASE WHEN c.max_length=-1 THEN 'max' "
+          "ELSE CONVERT(varchar(10),c.max_length/CASE WHEN t.name IN('nchar','nvarchar') THEN 2 ELSE 1 END) END,')') "
+          "WHEN t.name IN('numeric','decimal') THEN CONCAT(t.name,'(',c.precision,',',c.scale,')') "
+          "WHEN t.name IN('time','datetime2','datetimeoffset') THEN CONCAT(t.name,'(',c.scale,')') "
+          "ELSE t.name END "
+          "FROM sys.objects o JOIN sys.schemas s ON s.schema_id=o.schema_id "
+          "JOIN sys.columns c ON c.object_id=o.object_id JOIN sys.types t ON t.user_type_id=c.user_type_id "
+          "WHERE o.type IN('IF','TF','FT') AND o.is_ms_shipped=0 ORDER BY o.object_id,c.column_id", 20000);
+      if (!result.truncated && !result.cellTruncated)
+        for (const auto &row : result.rows) {
+          const auto key = stableKey("function", row[0].toString(), row[1].toString());
+          const auto found = routineIds.constFind(key);
+          if (found != routineIds.cend())
+            out.objects[*found].resultColumns.push_back(
+                {row[3].toString(), row[4].toString(), {}, row[2].toInt()});
+        }
+    } catch (const std::exception &) {
+      total = previousBytes; // Return the usable table and routine metadata.
     }
   }
   if(cancel->load())throw std::runtime_error("metadata refresh cancelled");

@@ -1,0 +1,69 @@
+case append-scalar-and-query-results routine-valid <<SQL
+CREATE FUNCTION values_for(input_value int) RETURNS SETOF int LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN NEXT input_value;
+  RETURN QUERY VALUES(input_value + 1), (input_value + 2);
+  RETURN;
+END;
+$$;
+SQL
+
+case named-output-variables-and-positional-assignments routine-valid <<SQL
+CREATE FUNCTION read_values(input_value integer) RETURNS TABLE(value int, label text) AS $$
+BEGIN
+  $2 := input_value;
+  label := 'first';
+  RETURN NEXT;
+  RETURN QUERY SELECT input_value + 1, 'second';
+END;
+$$ LANGUAGE plpgsql;
+SQL
+
+case dynamic-results-with-parameters routine-valid <<SQL
+CREATE FUNCTION values_for(input_value int) RETURNS SETOF int LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN QUERY EXECUTE format('SELECT $1::%s + $2', 'int') USING input_value, 2;
+END;
+$$;
+SQL
+
+case return-query-data-modification-with-returning routine-valid <<SQL
+CREATE FUNCTION append_value(input_value int) RETURNS SETOF integer LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN QUERY INSERT INTO history(id) VALUES(input_value) RETURNING history.id;
+END;
+$$;
+SQL
+
+case return-query-requires-rows routine-error InvalidQueryShape <<SQL
+CREATE FUNCTION append_value(input_value int) RETURNS SETOF integer LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN QUERY INSERT INTO history(id) VALUES(input_value);
+END;
+$$;
+SQL
+
+case scalar-routine-rejects-return-next routine-error InvalidQueryShape <<SQL
+CREATE FUNCTION return_one() RETURNS integer LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN NEXT 1;
+  RETURN 1;
+END;
+$$;
+SQL
+
+case set-returning-function-rejects-final-return-value routine-error InvalidQueryShape <<SQL
+CREATE FUNCTION return_one() RETURNS SETOF integer LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN 1;
+END;
+$$;
+SQL
+
+case output-table-rejects-return-next-expression routine-error InvalidQueryShape <<SQL
+CREATE FUNCTION return_one() RETURNS TABLE(id integer) LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN NEXT 1;
+END;
+$$;
+SQL

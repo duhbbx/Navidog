@@ -1,5 +1,6 @@
 #include "bounded_output.hpp"
 #include "navidog/sql/compiler/compiler.hpp"
+#include "postgres_explain.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
 #include <iomanip>
@@ -70,6 +71,57 @@ void withinGroupJson(std::ostream &out,const std::shared_ptr<const WindowOrderin
   out << ",\"withinGroup\":{\"descending\":" << (order->descending?"true":"false")
       << ",\"nulls\":" << json(order->nulls) << '}';
 }
+void postgresAggregateOrderJson(std::ostream &out,
+                                const std::shared_ptr<const PostgresAggregateOrder> &aggregate) {
+  if (!aggregate) return;
+  out << ",\"postgresAggregateOrder\":{\"arguments\":" << aggregate->arguments
+      << ",\"ordering\":[";
+  for (std::size_t i = 0; i < aggregate->ordering.size(); ++i) {
+    if (i) out << ',';
+    const auto &key = aggregate->ordering[i];
+    out << "{\"descending\":" << (key.descending ? "true" : "false")
+        << ",\"explicitAscending\":" << (key.explicitAscending ? "true" : "false")
+        << ",\"nulls\":\"" << key.nulls << "\"}";
+  }
+  out << "]}";
+}
+void oracleListAggJson(std::ostream &out, const std::shared_ptr<const OracleListAgg> &list) {
+  if (!list) return;
+  static constexpr const char *overflow[] = {"default", "error", "truncate"};
+  static constexpr const char *count[] = {"default", "withCount", "withoutCount"};
+  out << ",\"oracleListAgg\":{\"arguments\":" << list->arguments
+      << ",\"overflow\":" << json(overflow[static_cast<std::size_t>(list->overflow)])
+      << ",\"count\":" << json(count[static_cast<std::size_t>(list->count)])
+      << ",\"indicator\":" << (list->indicator ? "true" : "false") << ",\"ordering\":[";
+  bool comma = false;
+  for (const auto &order : list->ordering) {
+    if (comma) out << ',';
+    comma = true;
+    out << "{\"descending\":" << (order.descending ? "true" : "false")
+        << ",\"explicitAscending\":" << (order.explicitAscending ? "true" : "false")
+        << ",\"nulls\":" << json(order.nulls) << '}';
+  }
+  out << "]}";
+}
+void groupConcatJson(std::ostream &out, const std::shared_ptr<const MySqlGroupConcat> &aggregate) {
+  if (!aggregate) return;
+  static constexpr const char *separators[] = {"default", "text", "hexadecimal"};
+  static constexpr const char *limits[] = {"none", "count", "countOffset", "offsetCount"};
+  out << ",\"mysqlGroupConcat\":{\"arguments\":" << aggregate->arguments
+      << ",\"separator\":" << json(separators[static_cast<std::size_t>(aggregate->separator)])
+      << ",\"limit\":" << json(limits[static_cast<std::size_t>(aggregate->limit)]);
+  if (aggregate->separator == GroupConcatSeparator::Hexadecimal)
+    out << ",\"hexSeparator\":" << json(aggregate->hexSeparator);
+  out << ",\"ordering\":[";
+  for (std::size_t i = 0; i < aggregate->ordering.size(); ++i) {
+    if (i) out << ',';
+    const auto &order = aggregate->ordering[i];
+    out << "{\"descending\":" << (order.descending ? "true" : "false")
+        << ",\"explicitAscending\":" << (order.explicitAscending ? "true" : "false")
+        << ",\"parenthesizedLiteral\":" << (order.parenthesizedLiteral ? "true" : "false") << '}';
+  }
+  out << "]}";
+}
 void constructorJson(std::ostream &out,const std::optional<JsonConstructorSpec> &spec) {
   if (!spec) return;
   const auto policy=spec->nullPolicy==JsonNullPolicy::NullOnNull?"NULL ON NULL":
@@ -111,16 +163,28 @@ const char *kind(ExprKind k) {
     return "star";
   case ExprKind::Unary:
     return "unary";
+  case ExprKind::HierarchyValue:
+    return "hierarchyValue";
+  case ExprKind::OracleCursorAttribute:
+    return "oracleCursorAttribute";
   case ExprKind::Binary:
     return "binary";
   case ExprKind::LikeEscape:
     return "likeEscape";
   case ExprKind::Call:
     return "call";
+  case ExprKind::NamedArgument:
+    return "namedArgument";
+  case ExprKind::OutputArgument:
+    return "outputArgument";
+  case ExprKind::BinaryLiteral:
+    return "binaryLiteral";
   case ExprKind::Window:
     return "window";
   case ExprKind::AggregateFilter:
     return "aggregateFilter";
+  case ExprKind::Collate:
+    return "collate";
   case ExprKind::Cast:
     return "cast";
   case ExprKind::Convert:
@@ -156,6 +220,77 @@ const char *kind(ExprKind k) {
 }
 void range(std::ostream &out, SourceRange r) {
   out << '[' << r.begin << ',' << r.end << ']';
+}
+template<class Name, class PrintNames>
+void indexHintsJson(std::ostream &out, const std::vector<BasicIndexHint<Name>> &hints, PrintNames printNames) {
+  if (hints.empty()) return;
+  static constexpr const char *kinds[] = {"indexedBy", "notIndexed", "use", "force", "ignore"};
+  static constexpr const char *scopes[] = {"default", "join", "orderBy", "groupBy"};
+  out << ",\"indexHints\":[";
+  bool comma = false;
+  for (const auto &hint : hints) {
+    if (comma) out << ',';
+    comma = true;
+    out << "{\"kind\":" << json(kinds[static_cast<std::size_t>(hint.kind)])
+        << ",\"scope\":" << json(scopes[static_cast<std::size_t>(hint.scope)]) << ",\"indexes\":";
+    printNames(hint.indexes);
+    out << ",\"range\":";
+    range(out, hint.origin);
+    out << '}';
+  }
+  out << ']';
+}
+template<class Name, class PrintIndex, class PrintNames>
+void sqlServerHintsJson(std::ostream &out, const std::vector<BasicSqlServerTableHint<Name>> &hints,
+                        PrintIndex printIndex, PrintNames printNames) {
+  if (hints.empty()) return;
+  out << ",\"tableHints\":[";
+  bool comma = false;
+  for (const auto &hint : hints) {
+    if (comma) out << ',';
+    comma = true;
+    out << "{\"kind\":" << json(sqlServerTableHintName(hint.kind)) << ",\"indexes\":[";
+    bool separateIndex = false;
+    for (const auto &index : hint.indexes) {
+      if (separateIndex) out << ',';
+      separateIndex = true;
+      if (const auto *number = std::get_if<std::uint32_t>(&index)) out << *number;
+      else printIndex(std::get<Name>(index));
+    }
+    out << "],\"seekColumns\":";
+    printNames(hint.seekColumns);
+    if (hint.spatialCells) out << ",\"spatialCells\":" << *hint.spatialCells;
+    out << ",\"range\":";
+    range(out, hint.origin);
+    out << '}';
+  }
+  out << ']';
+}
+template<class Cte, class PrintName, class PrintNames>
+void cteTraversalJson(std::ostream &out, const Cte &cte, PrintName printName, PrintNames printNames) {
+  if (cte.search) {
+    const auto &search = *cte.search;
+    out << ",\"search\":{\"order\":" << json(search.order == CteSearchOrder::DepthFirst ? "depthFirst" : "breadthFirst")
+        << ",\"keys\":";
+    printNames(search.keys);
+    out << ",\"sequenceColumn\":";
+    printName(search.sequenceColumn);
+    out << ",\"range\":";
+    range(out, search.origin);
+    out << '}';
+  }
+  if (cte.cycle) {
+    const auto &cycle = *cte.cycle;
+    out << ",\"cycle\":{\"keys\":";
+    printNames(cycle.keys);
+    out << ",\"markColumn\":";
+    printName(cycle.markColumn);
+    out << ",\"pathColumn\":";
+    printName(cycle.pathColumn);
+    out << ",\"markValue\":" << cycle.markValue << ",\"defaultValue\":" << cycle.defaultValue << ",\"range\":";
+    range(out, cycle.origin);
+    out << '}';
+  }
 }
 template <typename T>
 void numbers(std::ostream &out, const std::vector<T> &values) {
@@ -260,11 +395,12 @@ void rowLocksJson(std::ostream &out, const std::vector<BasicRowLock<Name>> &lock
   for (std::size_t i = 0; i < locks.size(); ++i) {
     if (i) out << ',';
     const auto &lock = locks[i];
-    out << "{\"strength\":" << json(lock.strength == RowLockStrength::Update ? "UPDATE" : "SHARE")
+    out << "{\"strength\":" << json(rowLockStrengthName(lock.strength))
         << ",\"wait\":" << json(lock.wait == RowLockWait::NoWait ? "NOWAIT" :
                                   lock.wait == RowLockWait::SkipLocked ? "SKIP LOCKED" : "WAIT")
-        << ",\"legacyShare\":" << (lock.legacyShare ? "true" : "false")
-        << ",\"targets\":[";
+        << ",\"legacyShare\":" << (lock.legacyShare ? "true" : "false");
+    if (lock.waitSeconds) out << ",\"waitSeconds\":" << json(*lock.waitSeconds);
+    out << ",\"targets\":[";
     for (std::size_t j = 0; j < lock.targets.size(); ++j) {
       if (j) out << ',';
       write(lock.targets[j]);
@@ -272,6 +408,26 @@ void rowLocksJson(std::ostream &out, const std::vector<BasicRowLock<Name>> &lock
     out << "]}";
   }
   out << ']';
+}
+void sqlServerOutputJson(std::ostream &out, const std::optional<SqlServerOutput> &output) {
+  if (!output) return;
+  out << ",\"sqlServerOutput\":{\"mode\":" << json(sqlServerOutputName(output->mode))
+      << ",\"rowName\":" << output->rowName << ",\"rootName\":" << output->rootName
+      << ",\"root\":" << (output->root ? "true" : "false")
+      << ",\"includeNullValues\":" << (output->includeNullValues ? "true" : "false")
+      << ",\"withoutArrayWrapper\":" << (output->withoutArrayWrapper ? "true" : "false")
+      << ",\"typedXml\":" << (output->typedXml ? "true" : "false")
+      << ",\"binaryBase64\":" << (output->binaryBase64 ? "true" : "false")
+      << ",\"xmlData\":" << (output->xmlData ? "true" : "false")
+      << ",\"xmlSchema\":" << (output->xmlSchema ? "true" : "false")
+      << ",\"schemaNamespace\":" << output->schemaNamespace
+      << ",\"elements\":" << static_cast<int>(output->elements) << '}';
+}
+void hierarchyJson(std::ostream &out, const std::optional<OracleHierarchy> &tree) {
+  if (!tree) return;
+  out << ",\"hierarchy\":{\"startWith\":" << tree->startWith << ",\"connectBy\":" << tree->connectBy
+      << ",\"noCycle\":" << (tree->noCycle ? "true" : "false")
+      << ",\"orderSiblings\":" << (tree->orderSiblingsRange.end ? "true" : "false") << '}';
 }
 template<class Name,class WriteName>
 void rowMatchJson(std::ostream &out,const std::optional<BasicRowMatch<Name>> &match,WriteName write) {
@@ -326,16 +482,76 @@ void jsonTableJson(std::ostream &out, const Compilation &c,
   out << '}';
 }
 template<class Spec, class WriteName>
-void preparedJson(std::ostream &out, const std::optional<Spec> &prepared, WriteName writeName) {
+void postgresTableFunctionJson(std::ostream &out, const Compilation &c,
+                               const std::shared_ptr<const Spec> &function, WriteName writeName) {
+  if (!function) return;
+  out << ",\"postgresTableFunction\":{\"rowsFrom\":" << (function->rowsFrom ? "true" : "false")
+      << ",\"withOrdinality\":" << (function->withOrdinality ? "true" : "false") << ",\"members\":[";
+  bool memberComma = false;
+  for (const auto &member : function->members) {
+    if (memberComma) out << ',';
+    memberComma = true;
+    out << "{\"call\":" << member.call << ",\"columns\":[";
+    bool columnComma = false;
+    for (const auto &column : member.columns) {
+      if (columnComma) out << ',';
+      columnComma = true;
+      out << "{\"name\":";
+      writeName(column.name);
+      out << ",\"type\":";
+      dumpTypeSpec(out, c, column.type);
+      out << '}';
+    }
+    out << "]}";
+  }
+  out << "]}";
+}
+template<class Spec, class WriteName>
+void sqlServerTableFunctionJson(std::ostream &out, const Compilation &c,
+                                const std::shared_ptr<const Spec> &function, WriteName writeName) {
+  if (!function) return;
+  const auto builtin = sqlServerRowFunctionName(function->kind);
+  out << ",\"tableFunction\":{\"kind\":" << json(builtin.empty() ? "user-defined" : std::string(builtin))
+      << ",\"arguments\":";
+  numbers(out, function->arguments);
+  out << ",\"columns\":[";
+  bool comma = false;
+  for (const auto &column : function->columns) {
+    if (comma) out << ',';
+    comma = true;
+    out << "{\"name\":";
+    writeName(column.name);
+    out << ",\"type\":";
+    dumpTypeSpec(out, c, column.type);
+    out << ",\"path\":" << column.path << ",\"asJson\":" << (column.asJson ? "true" : "false") << '}';
+  }
+  out << "]}";
+}
+template<class Spec, class WriteName>
+void preparedJson(std::ostream &out, const Compilation &c, const std::optional<Spec> &prepared,
+                  QueryId query, WriteName writeName) {
   out << ",\"prepared\":";
   if (!prepared) {
     out << "null";
     return;
   }
   out << "{\"action\":" << int(prepared->action) << ",\"name\":";
-  writeName(prepared->name);
+  if (prepared->all) out << "null";
+  else writeName(prepared->name);
   out << ",\"source\":" << prepared->source << ",\"arguments\":";
   numbers(out, prepared->arguments);
+  if (query) out << ",\"query\":" << query;
+  if (prepared->all) out << ",\"all\":true";
+  if (!prepared->parameterTypes.empty()) {
+    out << ",\"parameterTypes\":[";
+    bool comma = false;
+    for (const auto &type : prepared->parameterTypes) {
+      if (comma) out << ',';
+      comma = true;
+      dumpTypeSpec(out, c, type);
+    }
+    out << ']';
+  }
   out << '}';
 }
 template<class Spec, class WriteName, class WriteQName>
@@ -416,6 +632,83 @@ void pragmaJson(std::ostream &out, const std::optional<Spec> &pragma, WriteName 
       pragma->style == PragmaArgumentStyle::Parenthesized ? "parenthesized" : "none";
   out << ",\"argumentStyle\":" << json(style) << ",\"argument\":" << pragma->argument << '}';
 }
+template<class Spec, class WriteName>
+void sqliteMaintenanceJson(std::ostream &out, const std::optional<Spec> &operation, WriteName writeName) {
+  if (!operation) return;
+  out << ",\"sqliteMaintenance\":{\"action\":" << json(sqliteMaintenanceName(operation->action)) << ",\"target\":";
+  writeName(operation->target);
+  out << ",\"filename\":" << operation->filename << ",\"targetRange\":";
+  range(out, operation->targetRange);
+  out << '}';
+}
+template<class Spec, class WriteName>
+void rowPolicyJson(std::ostream &out, const std::shared_ptr<const Spec> &spec,
+                    ExprId usingPredicate, WriteName writeName) {
+  if (!spec) return;
+  out << ",\"rowPolicy\":{\"action\":" << json(spec->action == RowPolicyAction::Create ? "CREATE" :
+        spec->action == RowPolicyAction::Drop ? "DROP" :
+        spec->action == RowPolicyAction::Rename ? "RENAME" : "ALTER") << ",\"name\":";
+  writeName(spec->name);
+  if (spec->newName) {
+    out << ",\"newName\":";
+    writeName(*spec->newName);
+  }
+  if (spec->behavior)
+    out << ",\"behavior\":" << json(*spec->behavior == RowPolicyBehavior::Permissive ? "PERMISSIVE" : "RESTRICTIVE");
+  if (spec->command) out << ",\"command\":" << json(rowPolicyCommandName(*spec->command));
+  out << ",\"ifExists\":" << (spec->ifExists ? "true" : "false");
+  if (spec->dropBehavior != DropBehavior::Default)
+    out << ",\"dropBehavior\":" << json(spec->dropBehavior == DropBehavior::Cascade ? "CASCADE" : "RESTRICT");
+  out << ",\"using\":" << usingPredicate << ",\"check\":" << spec->check << ",\"roles\":[";
+  bool comma = false;
+  for (const auto &role : spec->roles) {
+    if (comma) out << ',';
+    comma = true;
+    if (role.name) {
+      out << "{\"name\":";
+      writeName(*role.name);
+    } else {
+      out << "{\"keyword\":" << json(rowPolicyRoleName(role.kind));
+    }
+    out << '}';
+  }
+  out << "]}";
+}
+template<class Spec, class WriteNames, class WriteName>
+void tableLockJson(std::ostream &out, const std::shared_ptr<const Spec> &lock,
+                   WriteNames writeNames, WriteName writeName) {
+  if (!lock) return;
+  out << ",\"tableLock\":{\"mode\":";
+  if (lock->mode) out << json(tableLockModeName(*lock->mode));
+  else out << "null";
+  out << ",\"nowait\":" << (lock->nowait ? "true" : "false");
+  if (lock->waitSeconds) out << ",\"waitSeconds\":" << *lock->waitSeconds;
+  if (lock->decimalWaitSeconds) out << ",\"decimalWaitSeconds\":" << json(*lock->decimalWaitSeconds);
+  out << ",\"targets\":[";
+  bool comma = false;
+  for (const auto &target : lock->targets) {
+    if (comma) out << ',';
+    comma = true;
+    out << "{\"name\":";
+    writeNames(target.name);
+    if (target.alias) {
+      out << ",\"alias\":";
+      writeName(*target.alias);
+    }
+    if (target.sessionMode)
+      out << ",\"sessionMode\":" << json(tableLockModeName(*target.sessionMode));
+    out << ",\"inheritance\":" << json(target.inheritance == TableInheritance::Only ? "only" :
+        target.inheritance == TableInheritance::IncludeDescendants ? "include descendants" : "default");
+    if (target.partition) {
+      out << (target.subpartition ? ",\"subpartition\":" : ",\"partition\":");
+      writeName(*target.partition);
+    }
+    out << ",\"range\":";
+    range(out, target.origin);
+    out << '}';
+  }
+  out << "]}";
+}
 template<class Spec, class WriteNames>
 void vacuumJson(std::ostream &out, const std::shared_ptr<const Spec> &vacuum, WriteNames writer) {
   if (!vacuum) return;
@@ -450,6 +743,7 @@ void packageJson(std::ostream &out,const Compilation &c,
   out<<",\"package\":{\"name\":";
   writer(package->name);
   out<<",\"drop\":"<<(package->drop?"true":"false")
+     <<",\"bodyOnly\":"<<(package->bodyOnly?"true":"false")
      <<",\"replace\":"<<(package->replace?"true":"false")
      <<",\"edition\":"<<json(package->edition==PackageEdition::Editionable?"EDITIONABLE":
           package->edition==PackageEdition::NonEditionable?"NONEDITIONABLE":"default")
@@ -524,6 +818,41 @@ void triggerJson(std::ostream &out, const std::shared_ptr<const Spec> &trigger, 
       out << trigger->body[i];
     }
     out << ']';
+  }
+  if (trigger->postgres) {
+    const auto &native = *trigger->postgres;
+    if (trigger->drop) {
+      out << ",\"target\":";
+      writer(trigger->target);
+    }
+    out << ",\"postgres\":{\"constraint\":" << (native.constraint ? "true" : "false")
+        << ",\"replace\":" << (native.replace ? "true" : "false")
+        << ",\"useProcedureKeyword\":" << (native.useProcedureKeyword ? "true" : "false")
+        << ",\"events\":[";
+    for (std::size_t i = 0; i < native.events.size(); ++i) {
+      if (i) out << ',';
+      out << json(triggerEventName(native.events[i]));
+    }
+    out << "],\"function\":";
+    writer(native.function);
+    out << ",\"referencedTable\":";
+    writer(native.referencedTable);
+    out << ",\"arguments\":";
+    strings(out, native.arguments);
+    if (native.deferrable) out << ",\"deferrable\":" << (*native.deferrable ? "true" : "false");
+    if (native.initiallyDeferred) out << ",\"initiallyDeferred\":" << (*native.initiallyDeferred ? "true" : "false");
+    if (native.cascade) out << ",\"cascade\":" << (*native.cascade ? "true" : "false");
+    out << ",\"transitionTables\":[";
+    bool comma = false;
+    for (const auto &table : native.transitionTables) {
+      if (comma) out << ',';
+      comma = true;
+      out << "{\"oldRow\":" << (table.oldRow ? "true" : "false") << ",\"name\":";
+      const decltype(trigger->updateColumns) names{table.name};
+      writer(names);
+      out << '}';
+    }
+    out << "]}";
   }
   out << '}';
 }
@@ -663,6 +992,77 @@ void assignments(std::ostream &out, const std::vector<Assignment> &values) {
   }
   out << ']';
 }
+template <class Arm, class Names, class Collation>
+void conflictsJson(std::ostream &out, const std::vector<Arm> &arms, Names names, Collation collation) {
+  auto write = [&](const Arm &arm) {
+    out << "{\"action\":" << int(arm.action) << ",\"targets\":[";
+    for (std::size_t i = 0; i < arm.targets.size(); ++i) {
+      if (i) out << ',';
+      out << arm.targets[i].expression;
+    }
+    out << ']';
+    names(arm);
+    out << ",\"targetWhere\":" << arm.targetWhere << ",\"where\":" << arm.where
+        << ",\"assignments\":";
+    assignments(out, arm.assignments);
+    if (std::any_of(arm.targets.begin(), arm.targets.end(), [](const auto &target) {
+          return !target.collation.empty() || target.sort != ConflictSort::Unspecified ||
+              target.parenthesized || !target.operatorClass.empty();
+        })) {
+      out << ",\"targetModifiers\":[";
+      for (std::size_t i = 0; i < arm.targets.size(); ++i) {
+        if (i) out << ',';
+        const auto &target = arm.targets[i];
+        out << "{\"collation\":";
+        collation(target.collation);
+        out << ",\"sort\":" << int(target.sort) << ",\"parenthesized\":" << (target.parenthesized ? "true" : "false");
+        if (!target.operatorClass.empty()) {
+          out << ",\"operatorClass\":";
+          collation(target.operatorClass);
+          out << ",\"operatorClassOptions\":[";
+          for (std::size_t n = 0; n < target.operatorClassOptions.size(); ++n) {
+            if (n) out << ',';
+            const auto &option = target.operatorClassOptions[n];
+            out << "{\"name\":";
+            collation(option.name);
+            out << ",\"kind\":" << int(option.argument.kind) << ",\"argument\":" << json(option.argument.value) << '}';
+          }
+          out << ']';
+        }
+        out << '}';
+      }
+      out << ']';
+    }
+    out << '}';
+  };
+  // Keep the existing single-arm export for readers of IR version 1.
+  out << ",\"conflict\":";
+  if (arms.empty()) write(Arm{});
+  else write(arms.front());
+  if (arms.size() <= 1) return;
+  out << ",\"conflicts\":[";
+  for (std::size_t i = 0; i < arms.size(); ++i) {
+    if (i) out << ',';
+    write(arms[i]);
+  }
+  out << ']';
+}
+template <class Name, class WriteName>
+void postgresReturningJson(std::ostream &out, const std::optional<PostgresReturning<Name>> &output,
+                           WriteName writeName) {
+  if (!output) return;
+  out << ",\"postgresReturning\":{\"aliases\":[";
+  for (std::size_t i = 0; i < output->aliases.size(); ++i) {
+    if (i) out << ',';
+    const auto &alias = output->aliases[i];
+    out << "{\"version\":" << json(alias.version == DmlRowVersion::Old ? "old" : "new") << ",\"name\":";
+    writeName(alias.name);
+    out << '}';
+  }
+  out << "],\"origin\":";
+  range(out, output->origin);
+  out << '}';
+}
 void rows(std::ostream &out, const std::vector<std::vector<ExprId>> &values) {
   out << '[';
   bool comma = false;
@@ -698,6 +1098,8 @@ void mergeJson(std::ostream &out, ExprId on, RelationId source,
         << ",\"defaultValues\":" << (clause.defaultValues ? "true" : "false")
         << ",\"origin\":";
     range(out, clause.origin);
+    if (clause.identityOverride != IdentityOverride::None)
+      out << ",\"identityOverride\":" << json(clause.identityOverride == IdentityOverride::System ? "system" : "user");
     out << ",\"columns\":";
     columns(clause.columns);
     out << ",\"values\":";
@@ -708,6 +1110,41 @@ void mergeJson(std::ostream &out, ExprId on, RelationId source,
   }
   out << "]}";
 }
+void sqlServerExecuteJson(std::ostream &out, const std::optional<SqlServerExecute> &execute) {
+  if (!execute) return;
+  out << ",\"sqlServerExecute\":{\"returnStatus\":" << execute->returnStatus
+      << ",\"moduleVariable\":" << execute->moduleVariable
+      << ",\"recompile\":" << (execute->recompile ? "true" : "false")
+      << ",\"resultSets\":" << static_cast<int>(execute->resultSets);
+  if (execute->dynamic) {
+    const auto &dynamic = *execute->dynamic;
+    out << ",\"dynamic\":{\"command\":";
+    numbers(out, dynamic.command);
+    out << ",\"principalKind\":" << int(dynamic.principalKind)
+        << ",\"principal\":" << dynamic.principal;
+    if (dynamic.linkedServer) {
+      out << ",\"linkedServer\":";
+      out << json(*dynamic.linkedServer);
+    }
+    out << '}';
+  }
+  if (const auto &system = execute->spExecuteSql) {
+    out << ",\"spExecuteSql\":{\"statement\":" << system->statement
+        << ",\"declarations\":" << system->declarations
+        << ",\"parametersKnown\":" << (system->parametersKnown ? "true" : "false")
+        << ",\"parameters\":[";
+    bool comma = false;
+    for (const auto &parameter : system->parameters) {
+      if (comma) out << ',';
+      comma = true;
+      out << "{\"name\":" << json(parameter.name) << ",\"type\":" << json(parameter.typeName)
+          << ",\"output\":" << (parameter.output ? "true" : "false")
+          << ",\"readOnly\":" << (parameter.readOnly ? "true" : "false") << '}';
+    }
+    out << "]}";
+  }
+  out << '}';
+}
 void syntaxDml(std::ostream &out, const Compilation &c, const Statement &s) {
   if (s.kind == StatementKind::Merge)
     mergeJson(out, s.mergeOn, s.from, s.mergeClauses,
@@ -716,13 +1153,22 @@ void syntaxDml(std::ostream &out, const Compilation &c, const Statement &s) {
   names(out, c, s.routine);
   out << ",\"arguments\":";
   numbers(out, s.arguments);
+  sqlServerExecuteJson(out, s.sqlServerExecute);
   out << ",\"target\":";
   if (s.target) {
     out << "{\"name\":";
     names(out, c, s.target->name);
     out << ",\"alias\":";
     alias(out, c, s.target->alias);
-    out << ",\"inheritance\":" << int(s.target->inheritance) << '}';
+    out << ",\"inheritance\":" << int(s.target->inheritance);
+    if (!s.target->partitionSelection.empty()) {
+      out << ",\"partitionSelection\":";
+      names(out, c, s.target->partitionSelection);
+    }
+    indexHintsJson(out, s.target->indexHints, [&](const auto &entries) { names(out, c, entries); });
+    sqlServerHintsJson(out, s.target->sqlServerHints, [&](const auto &entry) { alias(out, c, entry); },
+                       [&](const auto &entries) { names(out, c, entries); });
+    out << '}';
   } else
     out << "null";
   out << ",\"columns\":";
@@ -730,6 +1176,8 @@ void syntaxDml(std::ostream &out, const Compilation &c, const Statement &s) {
   out << ",\"insertSource\":" << int(s.insertSource)
       << ",\"replaceExisting\":" << (s.replaceExisting ? "true" : "false")
       << ",\"source\":" << s.source;
+  if (s.identityOverride != IdentityOverride::None)
+    out << ",\"identityOverride\":" << json(s.identityOverride == IdentityOverride::System ? "system" : "user");
   out << ",\"rows\":";
   rows(out, s.rows);
   out << ",\"assignments\":";
@@ -746,6 +1194,7 @@ void syntaxDml(std::ostream &out, const Compilation &c, const Statement &s) {
   }
   out << "],\"returningInto\":";
   numbers(out, s.returningInto);
+  postgresReturningJson(out, s.postgresReturning, [&](const NamePart &part) { names(out, c, {part}); });
   if (s.outputInto) {
     const auto &sink=*s.outputInto;
     out << ",\"outputInto\":{\"table\":";
@@ -772,19 +1221,14 @@ void syntaxDml(std::ostream &out, const Compilation &c, const Statement &s) {
     names(out, c, target);
   }
   out << ']';
-  out << ",\"conflict\":{\"action\":" << int(s.conflict.action)
-      << ",\"targets\":";
-  numbers(out, s.conflict.targets);
-  out << ",\"constraint\":";
-  alias(out, c, s.conflict.constraint);
-  out << ",\"rowAlias\":";
-  alias(out, c, s.conflict.rowAlias);
-  out << ",\"columnAliases\":";
-  names(out, c, s.conflict.columnAliases);
-  out << ",\"targetWhere\":" << s.conflict.targetWhere
-      << ",\"where\":" << s.conflict.where << ",\"assignments\":";
-  assignments(out, s.conflict.assignments);
-  out << '}';
+  conflictsJson(out, s.conflicts, [&](const ConflictClause &arm) {
+    out << ",\"constraint\":";
+    alias(out, c, arm.constraint);
+    out << ",\"rowAlias\":";
+    alias(out, c, arm.rowAlias);
+    out << ",\"columnAliases\":";
+    names(out, c, arm.columnAliases);
+  }, [&](const QualifiedName &collation) { names(out, c, collation); });
   out << ",\"from\":" << s.from << ",\"relations\":[";
   comma = false;
   for (const auto &r : s.relations) {
@@ -813,12 +1257,17 @@ void modelDml(std::ostream &out, const ModelStatement &m) {
   strings(out, m.routine);
   out << ",\"arguments\":";
   numbers(out, m.arguments);
+  sqlServerExecuteJson(out, m.sqlServerExecute);
   out << ",\"target\":";
   if (m.target) {
     out << "{\"name\":";
     strings(out, m.target->name);
     out << ",\"alias\":" << json(m.target->alias)
-        << ",\"inheritance\":" << int(m.target->inheritance) << '}';
+        << ",\"inheritance\":" << int(m.target->inheritance);
+    indexHintsJson(out, m.target->indexHints, [&](const auto &entries) { strings(out, entries); });
+    sqlServerHintsJson(out, m.target->sqlServerHints, [&](const auto &entry) { out << json(entry); },
+                       [&](const auto &entries) { strings(out, entries); });
+    out << '}';
   } else
     out << "null";
   out << ",\"targetReference\":";
@@ -826,7 +1275,11 @@ void modelDml(std::ostream &out, const ModelStatement &m) {
     out << "{\"name\":";
     strings(out, m.targetReference->name);
     out << ",\"alias\":" << json(m.targetReference->alias)
-        << ",\"inheritance\":" << int(m.targetReference->inheritance) << '}';
+        << ",\"inheritance\":" << int(m.targetReference->inheritance);
+    indexHintsJson(out, m.targetReference->indexHints, [&](const auto &entries) { strings(out, entries); });
+    sqlServerHintsJson(out, m.targetReference->sqlServerHints, [&](const auto &entry) { out << json(entry); },
+                       [&](const auto &entries) { strings(out, entries); });
+    out << '}';
   } else
     out << "null";
   out << ",\"targetTable\":";
@@ -839,6 +1292,8 @@ void modelDml(std::ostream &out, const ModelStatement &m) {
   out << ",\"insertSource\":" << int(m.insertSource)
       << ",\"replaceExisting\":" << (m.replaceExisting ? "true" : "false")
       << ",\"source\":" << m.source;
+  if (m.identityOverride != IdentityOverride::None)
+    out << ",\"identityOverride\":" << json(m.identityOverride == IdentityOverride::System ? "system" : "user");
   out << ",\"rows\":";
   rows(out, m.rows);
   out << ",\"assignments\":";
@@ -854,6 +1309,7 @@ void modelDml(std::ostream &out, const ModelStatement &m) {
   }
   out << "],\"returningInto\":";
   numbers(out, m.returningInto);
+  postgresReturningJson(out, m.postgresReturning, [&](const std::string &name) { out << json(name); });
   if (m.outputInto) {
     const auto &sink=*m.outputInto;
     out << ",\"outputInto\":{\"table\":";
@@ -879,22 +1335,14 @@ void modelDml(std::ostream &out, const ModelStatement &m) {
     strings(out, target);
   }
   out << ']';
-  out << ",\"conflict\":{\"action\":" << int(m.conflict.action)
-      << ",\"targets\":";
-  numbers(out, m.conflict.targets);
-  out << ",\"constraint\":" << json(m.conflict.constraint)
-      << ",\"rowAlias\":" << json(m.conflict.rowAlias)
-      << ",\"columnAliases\":";
-  strings(out, m.conflict.columnAliases);
-  out << ",\"incomingTable\":";
-  if (m.conflict.incomingTable)
-    out << *m.conflict.incomingTable;
-  else
-    out << "null";
-  out << ",\"targetWhere\":" << m.conflict.targetWhere
-      << ",\"where\":" << m.conflict.where << ",\"assignments\":";
-  assignments(out, m.conflict.assignments);
-  out << '}';
+  conflictsJson(out, m.conflicts, [&](const ModelConflict &arm) {
+    out << ",\"constraint\":" << json(arm.constraint) << ",\"rowAlias\":" << json(arm.rowAlias)
+        << ",\"columnAliases\":";
+    strings(out, arm.columnAliases);
+    out << ",\"incomingTable\":";
+    if (arm.incomingTable) out << *arm.incomingTable;
+    else out << "null";
+  }, [&](const std::vector<std::string> &collation) { strings(out, collation); });
   out << ",\"sourceFrom\":" << m.sourceFrom << ",\"from\":" << m.from
       << ",\"relations\":[";
   comma = false;
@@ -915,17 +1363,163 @@ void modelDml(std::ostream &out, const ModelStatement &m) {
   }
   out << ']';
 }
+template<class Name, class QName, class WriteName, class WriteQualified>
+void sqlServerCursorJson(std::ostream &out, const BasicSqlServerCursor<Name, QName> &cursor,
+                         QueryId source, WriteName writeName, WriteQualified writeQualified) {
+  out << ",\"sqlServerCursor\":{\"action\":" << static_cast<int>(cursor.action)
+      << ",\"reference\":" << static_cast<int>(cursor.reference) << ",\"name\":";
+  writeName(cursor.name);
+  out << ",\"scope\":" << static_cast<int>(cursor.scope) << ",\"scroll\":" << static_cast<int>(cursor.scroll)
+      << ",\"storage\":" << static_cast<int>(cursor.storage) << ",\"access\":" << static_cast<int>(cursor.access)
+      << ",\"tail\":" << static_cast<int>(cursor.tail) << ",\"query\":" << source;
+  if (cursor.insensitive) out << ",\"insensitive\":true";
+  if (cursor.isoScroll) out << ",\"isoScroll\":true";
+  if (cursor.typeWarning) out << ",\"typeWarning\":true";
+  if (cursor.fetch) out << ",\"direction\":" << json(pgCursorDirectionName(*cursor.fetch));
+  if (cursor.offset) out << ",\"offset\":" << *cursor.offset;
+  if (cursor.offsetVariable) {
+    out << ",\"offsetVariable\":";
+    writeName(*cursor.offsetVariable);
+  }
+  const auto nameList = [&](const char *field, const std::vector<Name> &list) {
+    if (list.empty()) return;
+    out << ',' << json(field) << ":[";
+    for (std::size_t i = 0; i < list.size(); ++i) {
+      if (i) out << ',';
+      writeName(list[i]);
+    }
+    out << ']';
+  };
+  nameList("destinations", cursor.destinations);
+  if (!cursor.updateColumns.empty()) {
+    out << ",\"updateColumns\":[";
+    for (std::size_t i = 0; i < cursor.updateColumns.size(); ++i) {
+      if (i) out << ',';
+      writeQualified(cursor.updateColumns[i]);
+    }
+    out << ']';
+  }
+  out << '}';
+}
+template<class Name, class WriteName>
+void postgresCursorJson(std::ostream &out, const std::shared_ptr<const BasicPgCursor<Name>> &cursor,
+                        QueryId query, WriteName writeName) {
+  if (!cursor) return;
+  out << ",\"postgresCursor\":{\"action\":" << int(cursor->action) << ",\"name\":";
+  if (cursor->action == PgCursorAction::Close && cursor->all) out << "null";
+  else writeName(cursor->name);
+  if (query) out << ",\"query\":" << query;
+  if (cursor->hold) out << ",\"hold\":" << (*cursor->hold ? "true" : "false");
+  if (cursor->count) out << ",\"count\":" << *cursor->count;
+  out << ",\"scroll\":" << int(cursor->scroll)
+      << ",\"sensitivity\":" << int(cursor->sensitivity)
+      << ",\"direction\":" << json(pgCursorDirectionName(cursor->direction))
+      << ",\"binary\":" << (cursor->binary ? "true" : "false")
+      << ",\"all\":" << (cursor->all ? "true" : "false") << '}';
+}
+void explainJson(std::ostream &out, const std::shared_ptr<const PostgresExplain> &explain, QueryId query) {
+  if (!explain) return;
+  out << ",\"explain\":{\"query\":" << query << ",\"analyze\":" << (explain->analyze() ? "true" : "false")
+      << ",\"options\":[";
+  bool comma = false;
+  for (const auto &option : explain->options) {
+    if (comma) out << ',';
+    comma = true;
+    out << "{\"name\":" << json(std::string(pgExplainOptionName(option.kind))) << ",\"value\":";
+    if (const auto *value = std::get_if<bool>(&option.value))
+      out << (*value ? "true" : "false");
+    else if (const auto *format = std::get_if<PgExplainFormat>(&option.value))
+      out << json(std::string(pgExplainFormatName(*format)));
+    else
+      out << json(std::string(pgExplainSerializeName(std::get<PgExplainSerialize>(option.value))));
+    out << ",\"range\":";
+    range(out, option.origin);
+    out << '}';
+  }
+  out << "]}";
+}
+template<class Spec, class WriteName, class WriteColumn>
+void multiInsertJson(std::ostream &out, const std::shared_ptr<const Spec> &insert, QueryId source,
+                     WriteName writeName, WriteColumn writeColumns) {
+  if (!insert) return;
+  out << ",\"multiInsert\":{\"source\":" << source << ",\"first\":" << (insert->first ? "true" : "false")
+      << ",\"branches\":[";
+  bool comma = false;
+  for (const auto &branch : insert->branches) {
+    if (comma) out << ',';
+    comma = true;
+    out << "{\"when\":" << branch.condition << ",\"else\":" << (branch.fallback ? "true" : "false")
+        << ",\"targets\":[";
+    bool separator = false;
+    for (const auto &target : branch.targets) {
+      if (separator) out << ',';
+      separator = true;
+      out << "{\"table\":";
+      writeName(target.table);
+      out << ",\"columns\":";
+      writeColumns(target.columns);
+      out << ",\"values\":";
+      numbers(out, target.values);
+      out << '}';
+    }
+    out << "]}";
+  }
+  out << "]}";
+}
+template<class Spec, class WriteName>
+void currentOfJson(std::ostream &out, const std::optional<Spec> &cursor, WriteName writeName) {
+  if (!cursor) return;
+  out << ",\"currentOf\":{\"cursor\":";
+  writeName(cursor->name);
+  out << ",\"kind\":" << int(cursor->kind) << ",\"range\":";
+  range(out, cursor->origin);
+  out << '}';
+}
+template<class Spec, class WriteName, class WriteQualified>
+void mysqlHandlerJson(std::ostream &out, const std::shared_ptr<const Spec> &command,
+                      WriteName writeName, WriteQualified writeQualified) {
+  if (!command) return;
+  out << ",\"mysqlHandler\":{\"action\":" << json(command->action == MySqlHandlerAction::Open ? "open"
+      : command->action == MySqlHandlerAction::Read ? "read" : "close") << ",\"name\":";
+  writeQualified(command->name);
+  if (command->alias) {
+    out << ",\"alias\":";
+    writeName(*command->alias);
+  }
+  if (command->action == MySqlHandlerAction::Read) {
+    if (command->index) {
+      out << ",\"index\":";
+      writeName(*command->index);
+    }
+    out << ",\"access\":" << json(mysqlHandlerAccess(command->access));
+  }
+  out << '}';
+}
 void syntaxQuery(std::ostream &out, const Compilation &c,
                  const SelectStatement &s) {
   out << "{\"kind\":" << json(statementKindName(s.kind)) << ",\"range\":";
   range(out, s.range);
   syntaxDml(out, c, s);
+  currentOfJson(out, s.currentOf, [&](const auto &n) { names(out, c, {n}); });
+  multiInsertJson(out, s.oracleMultiInsert, s.source,
+      [&](const auto &n) { names(out, c, n); }, [&](const auto &columns) { names(out, c, columns); });
+  explainJson(out, s.postgresExplain, s.source);
+  postgresCursorJson(out, s.postgresCursor, s.source, [&](const auto &n) { names(out, c, {n}); });
+  if (s.sqlServerCursor)
+    sqlServerCursorJson(out, *s.sqlServerCursor, s.source, [&](const auto &n) { names(out, c, {n}); },
+                        [&](const auto &q) { names(out, c, q); });
   inspectionJson(out, s.inspection, [&](const auto &n) { names(out, c, {n}); },
                   [&](const auto &target) { names(out, c, target); });
   transactionJson(out, s.transaction, [&](const auto &n) { names(out, c, {n}); });
-  preparedJson(out, s.prepared, [&](const auto &n) { names(out, c, {n}); });
+  preparedJson(out, c, s.prepared, s.source, [&](const auto &n) { names(out, c, {n}); });
   roleJson(out, s.role);
   pragmaJson(out, s.pragma, [&](const auto &n) { names(out, c, n); });
+  sqliteMaintenanceJson(out, s.sqliteMaintenance, [&](const auto &n) { names(out, c, n); });
+  rowPolicyJson(out, s.rowPolicy, s.where, [&](const auto &n) { out << json(c.ast.identifier(n.identifier)); });
+  tableLockJson(out, s.tableLock, [&](const auto &n) { names(out, c, n); },
+                [&](const auto &n) { out << json(c.ast.identifier(n.identifier)); });
+  mysqlHandlerJson(out, s.mysqlHandler, [&](const auto &n) { out << json(c.ast.identifier(n.identifier)); },
+                   [&](const auto &n) { names(out, c, n); });
   vacuumJson(out, s.vacuum, [&](const auto &n) { names(out, c, n); });
   triggerJson(out, s.trigger, [&](const auto &n) { names(out, c, n); });
   packageJson(out,c,s.package,[&](const auto &n){names(out,c,n);});
@@ -951,7 +1545,10 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
     out << ",\"columns\":";
     names(out, c, cte.columns);
     out << ",\"query\":" << cte.query
-        << ",\"materialization\":" << int(cte.materialization) << '}';
+        << ",\"materialization\":" << int(cte.materialization);
+    cteTraversalJson(out, cte, [&](const auto &entry) { alias(out, c, entry); },
+                     [&](const auto &keys) { names(out, c, keys); });
+    out << '}';
   }
   out << "],\"projections\":[";
   comma = false;
@@ -979,6 +1576,13 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
         << ",\"query\":" << t.query << ",\"lateralLeft\":" << t.lateralLeft
         << ",\"inheritance\":" << int(t.inheritance);
     samplingJson(out,t.sampling);
+    if (!t.partitionSelection.empty()) {
+      out << ",\"partitionSelection\":";
+      names(out, c, t.partitionSelection);
+    }
+    indexHintsJson(out, t.indexHints, [&](const auto &entries) { names(out, c, entries); });
+    sqlServerHintsJson(out, t.sqlServerHints, [&](const auto &entry) { alias(out, c, entry); },
+                       [&](const auto &entries) { names(out, c, entries); });
     clickHouseSamplingJson(out, t.clickHouseSampling);
     if (t.finalRead) out << ",\"finalRead\":true";
     rowMatchJson(out,t.rowMatch,[&](const auto &field) { names(out,c,{field}); });
@@ -989,6 +1593,8 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
       alias(out,c,t.ordinalityColumn);
     }
     jsonTableJson(out, c, t.jsonTable, [&](const auto &n) { names(out, c, {n}); });
+    postgresTableFunctionJson(out, c, t.postgresTableFunction, [&](const auto &n) { names(out, c, {n}); });
+    sqlServerTableFunctionJson(out, c, t.sqlServerFunction, [&](const auto &n) { names(out, c, {n}); });
     pivotJson(out, t.pivot, [&](const auto &n) { names(out, c, {n}); },
              [&](const auto &n) { names(out, c, n); });
     unpivotJson(out,t.unpivot,[&](const auto &n) { names(out,c,{n}); });
@@ -1000,6 +1606,8 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   if (s.groupByAll) out << ",\"groupByAll\":true";
   limitByJson(out, s.limitBy);
   rowLocksJson(out, s.rowLocks, [&](const auto &target) { names(out, c, target); });
+  sqlServerOutputJson(out, s.sqlServerOutput);
+  hierarchyJson(out, s.hierarchy);
   out << ",\"groupBy\":";
   numbers(out, s.groupBy);
   out<<",\"groupingSets\":[";for(std::size_t i=0;i<s.groupingSets.size();++i){if(i)out<<',';numbers(out,s.groupingSets[i]);}out<<']';
@@ -1022,6 +1630,10 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
     out << '}';
   }
   out << "]";
+  if (!s.distinctOn.empty()) {
+    out << ",\"distinctOn\":";
+    numbers(out, s.distinctOn);
+  }
   setJson(out, s.setOperation);
   out << '}';
 }
@@ -1043,6 +1655,9 @@ std::string dumpAST(const Compilation &c) {
     numbers(out, e.operands);
     if(e.castType){out<<(e.kind==ExprKind::TypedLiteral?",\"literalType\":":",\"castType\":");dumpTypeSpec(out,c,*e.castType);}
     windowJson(out, e.window);windowSourceJson(out,e.windowSource);intervalJson(out,e.interval);withinGroupJson(out,e.withinGroup);constructorJson(out,e.jsonConstructor);
+    oracleListAggJson(out, e.oracleListAgg);
+    groupConcatJson(out, e.mysqlGroupConcat);
+    postgresAggregateOrderJson(out, e.postgresAggregateOrder);
     out << ",\"query\":" << e.query
         << ",\"distinct\":" << (e.distinct ? "true" : "false")
         << ",\"explicitElse\":" << (e.explicitElse ? "true" : "false") << '}';
@@ -1092,12 +1707,28 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
         << ",\"origin\":";
     range(out, m.origin);
     modelDml(out, m);
+    currentOfJson(out, m.currentOf, [&](const auto &n) { out << json(n); });
+    multiInsertJson(out, m.oracleMultiInsert, m.source,
+        [&](const auto &n) { strings(out, n); }, [&](const auto &columns) { strings(out, columns); });
+    explainJson(out, m.postgresExplain, m.source);
+    postgresCursorJson(out, m.postgresCursor, m.source, [&](const auto &n) { out << json(n); });
+    if (m.sqlServerCursor)
+      sqlServerCursorJson(out, static_cast<const BasicSqlServerCursor<std::string,
+                              std::vector<std::string>>&>(*m.sqlServerCursor),
+                          m.source, [&](const auto &n) { out << json(n); },
+                          [&](const auto &q) { strings(out, q); });
     inspectionJson(out, m.inspection, [&](const auto &n) { out << json(n); },
                     [&](const auto &target) { strings(out, target); });
     transactionJson(out, m.transaction, [&](const auto &n) { out << json(n); });
-    preparedJson(out, m.prepared, [&](const auto &n) { out << json(n); });
+    preparedJson(out, c, m.prepared, m.source, [&](const auto &n) { out << json(n); });
     roleJson(out, m.role);
     pragmaJson(out, m.pragma, [&](const auto &n) { strings(out, n); });
+    sqliteMaintenanceJson(out, m.sqliteMaintenance, [&](const auto &n) { strings(out, n); });
+    rowPolicyJson(out, m.rowPolicy, m.where, [&](const auto &n) { out << json(n); });
+    tableLockJson(out, m.tableLock, [&](const auto &n) { strings(out, n); },
+                  [&](const auto &n) { out << json(n); });
+    mysqlHandlerJson(out, m.mysqlHandler, [&](const auto &n) { out << json(n); },
+                     [&](const auto &n) { strings(out, n); });
     vacuumJson(out, m.vacuum, [&](const auto &n) { strings(out, n); });
     triggerJson(out, m.trigger, [&](const auto &n) { strings(out, n); });
     packageJson(out,c,m.package,[&](const auto &n){strings(out,n);});
@@ -1141,12 +1772,21 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       out << "],\"unicodeString\":" << (e.unicodeString ? "true" : "false");
       if (e.unresolvedBooleanName) out << ",\"unresolvedBooleanName\":true";
       out << ",\"localSymbol\":" << e.localSymbol;
+      if (e.oracleRecordConstructor) out << ",\"oracleRecordConstructor\":" << e.oracleRecordConstructor;
+      if (e.oracleRecordOthers) out << ",\"oracleRecordOthers\":true";
+      if (e.localRecordMember)
+        out << ",\"localRecordField\":" << json(e.name.back());
+      if (e.localRecordMembers > 1)
+        out << ",\"localRecordMembers\":" << static_cast<unsigned>(e.localRecordMembers);
       if (e.outputColumn)
         out << ",\"outputColumn\":" << *e.outputColumn;
       out << ",\"operands\":";
       numbers(out, e.operands);
       if(e.castType){out<<(e.kind==ExprKind::TypedLiteral?",\"literalType\":":",\"castType\":");dumpTypeSpec(out,c,*e.castType);}
       windowJson(out, e.window);windowSourceJson(out,e.windowSource);intervalJson(out,e.interval);withinGroupJson(out,e.withinGroup);constructorJson(out,e.jsonConstructor);
+      oracleListAggJson(out, e.oracleListAgg);
+      groupConcatJson(out, e.mysqlGroupConcat);
+      postgresAggregateOrderJson(out, e.postgresAggregateOrder);
       if(e.kind==ExprKind::Case) out << ",\"implicitCaseElse\":" << (e.implicitCaseElse?"true":"false");
       if(e.kind==ExprKind::Call) out<<",\"routineKind\":"<<json(routineKindName(callKind(e,c.dialect)))
           <<",\"volatility\":"<<json(volatilityName(callVolatility(e,c.dialect)))
@@ -1172,6 +1812,8 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
         out << ",\"binding\":{\"table\":" << e.binding->table
             << ",\"column\":" << e.binding->column
             << ",\"scope\":" << e.binding->scope << '}';
+      if (e.rowBinding)
+        out << ",\"rowBinding\":{\"table\":" << e.rowBinding->table << ",\"scope\":" << e.rowBinding->scope << '}';
       out << '}';
     }
     out << "],\"tableQuery\":" << int(m.tableQuery)
@@ -1187,6 +1829,8 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       strings(out, cte.columns);
       out << ",\"query\":" << cte.query
           << ",\"materialization\":" << int(cte.materialization);
+      cteTraversalJson(out, cte, [&](const auto &entry) { out << json(entry); },
+                       [&](const auto &keys) { strings(out, keys); });
       if (cte.definition) {
         out << ",\"arityKnown\":" << (cte.definition->arityKnown ? "true" : "false")
             << ",\"outputColumns\":[";
@@ -1222,7 +1866,17 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
           << ",\"workingTableOf\":" << t.workingTableOf
           << ",\"inheritance\":" << int(t.inheritance)
           << ",\"pseudo\":" << (t.pseudo ? "true" : "false");
+      if (t.mysqlDual) out << ",\"mysqlDual\":true";
+      if (t.sqlServerTableVariable) out << ",\"tableVariable\":true";
+      if (t.rowVersion) out << ",\"rowVersion\":" << json(*t.rowVersion == DmlRowVersion::Old ? "old" : "new");
       samplingJson(out,t.sampling);
+      if (!t.partitionSelection.empty()) {
+        out << ",\"partitionSelection\":";
+        strings(out, t.partitionSelection);
+      }
+      indexHintsJson(out, t.indexHints, [&](const auto &entries) { strings(out, entries); });
+      sqlServerHintsJson(out, t.sqlServerHints, [&](const auto &entry) { out << json(entry); },
+                         [&](const auto &entries) { strings(out, entries); });
       clickHouseSamplingJson(out, t.clickHouseSampling);
       if (t.finalRead) out << ",\"finalRead\":true";
       rowMatchJson(out,t.rowMatch,[&](const auto &field) { out << json(field); });
@@ -1232,6 +1886,8 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
         out << (t.postgresFunction==PostgresRowFunction::Unnest?",\"unnestOrdinality\":":",\"ordinalityColumn\":")
             << json(*t.ordinalityColumn);
       jsonTableJson(out, c, t.jsonTable, [&](const auto &n) { out << json(n); });
+      postgresTableFunctionJson(out, c, t.postgresTableFunction, [&](const auto &n) { out << json(n); });
+      sqlServerTableFunctionJson(out, c, t.sqlServerFunction, [&](const auto &n) { out << json(n); });
       pivotJson(out, t.pivot, [&](const auto &n) { out << json(n); },
                 [&](const auto &n) { strings(out, n); });
       unpivotJson(out,t.unpivot,[&](const auto &n) { out << json(n); });
@@ -1261,6 +1917,12 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     if (m.groupByAll) out << ",\"groupByAll\":true";
     limitByJson(out, m.limitBy);
     rowLocksJson(out, m.rowLocks, [&](const auto &target) { strings(out, target); });
+    sqlServerOutputJson(out, m.sqlServerOutput);
+    hierarchyJson(out, m.hierarchy);
+    if (!m.distinctOn.empty()) {
+      out << ",\"distinctOn\":";
+      numbers(out, m.distinctOn);
+    }
     out << ",\"groupBy\":";
     numbers(out, m.groupBy);
     out<<",\"groupingSets\":[";for(std::size_t i=0;i<m.groupingSets.size();++i){if(i)out<<',';numbers(out,m.groupingSets[i]);}out<<']';
@@ -1282,6 +1944,20 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     if (m.selectInto) {
       out << ",\"selectInto\":{\"mode\":" << int(m.selectInto->mode) << ",\"targets\":";
       numbers(out, m.selectInto->targets);
+      if (!m.selectInto->fields.empty()) {
+        out << ",\"fields\":[";
+        for (std::size_t i = 0; i < m.selectInto->fields.size(); ++i) {
+          const auto &field = m.selectInto->fields[i];
+          if (i) out << ',';
+          out << "{\"target\":" << field.target << ",\"path\":";
+          strings(out, field.path);
+          out << ",\"range\":";
+          range(out, field.origin);
+          out << '}';
+        }
+        out << ']';
+      }
+      if (m.selectInto->recordTarget) out << ",\"recordTarget\":true";
       out << '}';
     }
     out << '}';

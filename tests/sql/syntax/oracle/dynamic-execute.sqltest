@@ -1,0 +1,66 @@
+case dynamic-sql-value-and-inout routine-valid <<SQL
+CREATE PROCEDURE p(p_id IN NUMBER, result OUT NUMBER) AS
+  data_row my_table%ROWTYPE;
+BEGIN
+  EXECUTE IMMEDIATE q'[SELECT qty FROM my_table WHERE id=:id]' INTO data_row.qty USING p_id;
+  EXECUTE IMMEDIATE 'BEGIN :x := :x + 3; END;' USING IN OUT data_row.qty;
+  result := data_row.qty;
+END p;
+SQL
+
+case dynamic-sql-returning-and-bulk routine-valid <<SQL
+CREATE PROCEDURE p(p_id NUMBER, result OUT NUMBER, numbers OUT SYS.ODCINUMBERLIST) AS
+BEGIN
+  EXECUTE IMMEDIATE 'UPDATE my_table SET qty=qty+1 WHERE id=:id RETURNING qty INTO :value'
+    USING IN p_id RETURNING INTO result;
+  EXECUTE IMMEDIATE 'SELECT qty FROM my_table' BULK COLLECT INTO numbers;
+END p;
+SQL
+
+case dynamic-sql-return-bulk routine-valid <<SQL
+CREATE PROCEDURE p(numbers OUT SYS.ODCINUMBERLIST) AS
+BEGIN
+  EXECUTE IMMEDIATE 'DELETE FROM my_table RETURNING qty INTO :value'
+    RETURN BULK COLLECT INTO numbers;
+END p;
+SQL
+
+case dynamic-sql-unknown-destination routine-error UnknownColumn <<SQL
+BEGIN
+  EXECUTE IMMEDIATE 'SELECT 1 FROM dual' INTO missing;
+END;
+SQL
+
+case dynamic-sql-output-literal routine-error ExpectedToken <<SQL
+BEGIN
+  EXECUTE IMMEDIATE q'[BEGIN :value := 1; END;]' USING OUT 3;
+END;
+SQL
+
+case dynamic-sql-using-null routine-error InvalidQueryShape <<SQL
+BEGIN
+  EXECUTE IMMEDIATE 'DELETE FROM my_table WHERE id=:id' USING NULL;
+END;
+SQL
+
+case dynamic-sql-constant-output routine-error InvalidQueryShape <<SQL
+DECLARE v CONSTANT NUMBER := 1;
+BEGIN
+  EXECUTE IMMEDIATE 'BEGIN :value := 1; END;' USING OUT v;
+END;
+SQL
+
+case dynamic-sql-combined-select-and-returning routine-error InvalidQueryShape <<SQL
+DECLARE v NUMBER;
+BEGIN
+  EXECUTE IMMEDIATE 'SELECT 1 FROM dual' INTO v RETURNING INTO v;
+END;
+SQL
+
+case dynamic-sql-conflicting-bind-and-returning routine-error InvalidQueryShape <<SQL
+DECLARE v NUMBER;
+BEGIN
+  EXECUTE IMMEDIATE 'UPDATE my_table SET qty=qty+1 RETURNING qty INTO :val'
+    USING OUT v RETURNING INTO v;
+END;
+SQL

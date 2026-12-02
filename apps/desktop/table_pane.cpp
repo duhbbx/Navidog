@@ -1,4 +1,6 @@
 #include "table_pane.hpp"
+#include "navidog/database_sql.hpp"
+#include "navidog/metadata_cache.hpp"
 #include "editor.hpp"
 #include "sql_outline.hpp"
 #include "components.hpp"
@@ -97,7 +99,10 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
             auto *editor = new SqlEditor;
             triggerSql = editor;
             editor->setObjectName("tableTriggerSql");
-            editor->setDiagnosticContext(p.driver, n.database, n.schema);
+            editor->setDiagnosticContext(p.driver, navidog::metadataDatabase(p, n.database), n.schema, false,
+                navidog::compilerPostgresMajor(p.driver, p.version, p.detectedVersion),
+                navidog::compilerMysqlLegacyLockPriority(p.driver, p.version, p.detectedVersion),
+                navidog::compilerOracleMajor(p.driver, p.version, p.detectedVersion));
             editor->setPlaceholderText("选择触发器，在这里编辑完整 CREATE TRIGGER 定义");
             auto *outlineToggle = new navidog::ui::Button("结构导航", "toggleSqlOutline");
             auto *triggerArea = new QWidget;
@@ -170,7 +175,11 @@ void TablePane::requestSave() {
 
 void TablePane::setConnectionProfile(const navidog::ConnectionProfile &value) {
     profile = value;
-    triggerSql->setDiagnosticContext(profile.driver, baseline.node.database, baseline.node.schema);
+    if (!triggerSql) return;
+    triggerSql->setDiagnosticContext(profile.driver, navidog::metadataDatabase(profile, baseline.node.database), baseline.node.schema, false,
+        navidog::compilerPostgresMajor(profile.driver, profile.version, profile.detectedVersion),
+        navidog::compilerMysqlLegacyLockPriority(profile.driver, profile.version, profile.detectedVersion),
+        navidog::compilerOracleMajor(profile.driver, profile.version, profile.detectedVersion));
 }
 
 void TablePane::setDesignInProgress(bool running, const QString &status) {

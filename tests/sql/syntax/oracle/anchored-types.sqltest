@@ -1,0 +1,26 @@
+case plsql-table-and-column-anchor routine-valid <<SQL
+CREATE OR REPLACE FUNCTION account_label(p SALES.ACCOUNTS.ID%TYPE)
+RETURN SALES.ACCOUNTS.LABEL%TYPE AS
+  account_row SALES.ACCOUNTS%ROWTYPE;
+  source_key SALES.ACCOUNTS.ID%TYPE;
+  key_to_read source_key%TYPE;
+BEGIN
+  key_to_read := p;
+  SELECT * INTO account_row FROM SALES.ACCOUNTS WHERE id = account_label.p;
+  account_row.label := UPPER(account_row.label);
+  RETURN account_row.label;
+END account_label;
+/
+SQL
+
+case oracle-anchored-type-assignment routine-valid <<SQL
+DECLARE
+  balance NUMBER := 4;
+  balance_copy balance%TYPE;
+  current_row accounts%ROWTYPE;
+BEGIN
+  balance_copy := balance;
+  current_row.balance := balance_copy;
+END;
+/
+SQL

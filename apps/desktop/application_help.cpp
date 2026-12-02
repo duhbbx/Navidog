@@ -1,9 +1,11 @@
 #include "application_help.hpp"
 #include "components.hpp"
 #include "startup_timing.hpp"
+#include "navidog/local_store.hpp"
 #include "navidog/operation_timing.hpp"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDesktopServices>
 #include <QFile>
 #include <QFontDatabase>
@@ -23,9 +25,32 @@
 namespace {
 const auto latestReleaseApi =
     "https://api.github.com/repos/duhbbx/Navidog/releases/latest";
+const auto releasesPage = "https://github.com/duhbbx/Navidog/releases";
 const auto releasePages = "https://github.com/duhbbx/Navidog/releases/tag/";
+const auto cooldownKey = "github-update-retry-after";
 constexpr int maxReleaseBytes = 512 * 1024;
 constexpr int maxLogBytes = 128 * 1024;
+
+QString rateLimitMessage(qint64 retryAt) {
+  const auto localTime = QDateTime::fromSecsSinceEpoch(retryAt);
+  return QString("GitHub API 请求已达上限。可在 %1 后重新检查，或直接打开发布页。")
+      .arg(localTime.toString("yyyy-MM-dd HH:mm:ss"));
+}
+
+qint64 retryTime(const QNetworkReply &reply, int status, const QByteArray &body) {
+  if (status != 403 && status != 429)
+    return 0;
+  const auto wait = reply.rawHeader("Retry-After").toInt();
+  const bool exhausted = reply.rawHeader("X-RateLimit-Remaining").trimmed() == "0";
+  if (status == 403 && wait <= 0 && !exhausted &&
+      !QJsonDocument::fromJson(body).object().value("message").toString()
+           .contains("rate limit", Qt::CaseInsensitive))
+    return 0;
+  const auto now = QDateTime::currentSecsSinceEpoch();
+  const auto reset = exhausted ? reply.rawHeader("X-RateLimit-Reset").toLongLong() : 0;
+  const auto retryAt = std::max(reset, now + std::max(0, wait));
+  return retryAt > now ? retryAt : now + 60;
+}
 
 QVersionNumber stableVersion(const QString &text) {
   static const QRegularExpression pattern(
@@ -126,13 +151,42 @@ private:
 }
 
 ReleaseChecker::ReleaseChecker(QString currentVersion, QUrl endpoint,
-                               QObject *parent)
+                               QString cooldownStore, QObject *parent)
     : QObject(parent), currentVersion_(std::move(currentVersion)),
-      endpoint_(std::move(endpoint)) {}
+      endpoint_(std::move(endpoint)), cooldownStore_(std::move(cooldownStore)) {
+  storage_.setMaxThreadCount(1);
+}
+
+ReleaseChecker::~ReleaseChecker() {
+  storage_.waitForDone();
+}
 
 void ReleaseChecker::check() {
-  if (reply_)
+  if (reply_ || readingCooldown_)
     return;
+  if (!loadedCooldown_ && !cooldownStore_.isEmpty()) {
+    readingCooldown_ = true;
+    storage_.start(QRunnable::create([this, path = cooldownStore_] {
+      qint64 retryAt = 0;
+      try {
+        const auto stored = navidog::LocalStore(path).document(cooldownKey);
+        if (stored) retryAt = stored->toLongLong();
+      } catch (const std::exception &) {
+        // Keep update checks available if the local cache is inaccessible.
+      }
+      QMetaObject::invokeMethod(this, [this, retryAt] {
+        retryAt_ = retryAt;
+        loadedCooldown_ = true;
+        readingCooldown_ = false;
+        check();
+      }, Qt::QueuedConnection);
+    }));
+    return;
+  }
+  if (retryAt_ > QDateTime::currentSecsSinceEpoch()) {
+    emit finished({{}, {}, rateLimitMessage(retryAt_)});
+    return;
+  }
   if (!network_)
     network_ = new QNetworkAccessManager(this);
   QNetworkRequest request(endpoint_);
@@ -162,25 +216,38 @@ void ReleaseChecker::check() {
       result.error = "连接 GitHub 超时，请稍后重试。";
     } else if (reply->bytesAvailable() > maxReleaseBytes) {
       result.error = "GitHub 发布信息超过大小限制。";
-    } else if (status == 403 || status == 429) {
-      result.error = "GitHub 暂时限制了请求，请稍后重试。";
-    } else if (status == 404) {
-      result.error = "GitHub 上暂时没有正式发布的版本。";
-    } else if (status != 200 || reply->error() != QNetworkReply::NoError) {
-      result.error = status ? QString("GitHub 请求失败（HTTP %1）。").arg(status)
-                            : "无法连接 GitHub，请检查网络后重试。";
     } else {
-      const auto object = QJsonDocument::fromJson(reply->readAll()).object();
-      const auto tag = object.value("tag_name").toString();
-      const auto latest = stableVersion(tag);
-      const auto current = stableVersion(currentVersion_);
-      if (latest.isNull() || current.isNull() || object.value("draft").toBool() ||
-          object.value("prerelease").toBool()) {
-        result.error = "无法识别 GitHub 返回的正式版本。";
+      const auto body = reply->readAll();
+      if (const auto retryAt = retryTime(*reply, status, body); retryAt > 0) {
+        retryAt_ = retryAt;
+        if (!cooldownStore_.isEmpty()) {
+          storage_.start(QRunnable::create([path = cooldownStore_, retryAt] {
+            try {
+              navidog::LocalStore(path).putDocument(cooldownKey, QByteArray::number(retryAt));
+            } catch (const std::exception &) {
+              // This session still honors the cooldown.
+            }
+          }));
+        }
+        result.error = rateLimitMessage(retryAt_);
+      } else if (status == 404) {
+        result.error = "GitHub 发布信息暂不可用，请在发布页查看。";
+      } else if (status != 200 || reply->error() != QNetworkReply::NoError) {
+        result.error = status ? QString("GitHub 请求失败（HTTP %1）。").arg(status)
+                              : "无法连接 GitHub，请检查网络后重试。";
       } else {
-        result.latestVersion = latest.toString();
-        if (latest > current)
-          result.releasePage = QUrl(QString::fromLatin1(releasePages) + tag);
+        const auto object = QJsonDocument::fromJson(body).object();
+        const auto tag = object.value("tag_name").toString();
+        const auto latest = stableVersion(tag);
+        const auto current = stableVersion(currentVersion_);
+        if (latest.isNull() || current.isNull() || object.value("draft").toBool() ||
+            object.value("prerelease").toBool()) {
+          result.error = "无法识别 GitHub 返回的正式版本。";
+        } else {
+          result.latestVersion = latest.toString();
+          if (latest > current)
+            result.releasePage = QUrl(QString::fromLatin1(releasePages) + tag);
+        }
       }
     }
     emit finished(result);
@@ -193,7 +260,8 @@ ApplicationHelp::ApplicationHelp(QMenu *menu, QWidget *owner,
     : QObject(owner), owner_(owner),
       dataDirectory_(dataDirectory),
       startupTiming_(startupTiming),
-      checker_(QCoreApplication::applicationVersion(), QUrl(latestReleaseApi)) {
+      checker_(QCoreApplication::applicationVersion(), QUrl(latestReleaseApi),
+               navidog::localStorePath(dataDirectory_)) {
   checkAction_ = menu->addAction("检查更新…", this, [this] {
     checkForUpdates(true);
   });
@@ -248,8 +316,11 @@ void ApplicationHelp::showUpdateResult(const ReleaseCheckResult &result) {
     lastOfferedRelease_ = result.releasePage;
     dialog->setText(QString("Navidog %1 已发布。当前版本 %2。")
                         .arg(result.latestVersion, current));
+  }
+  if (!result.error.isEmpty() || !result.releasePage.isEmpty()) {
+    const auto page = result.releasePage.isEmpty() ? QUrl(releasesPage) : result.releasePage;
     auto *release = dialog->addButton("查看 GitHub 发布", QMessageBox::ActionRole);
-    connect(release, &QPushButton::clicked, dialog, [page = result.releasePage] {
+    connect(release, &QPushButton::clicked, dialog, [page] {
       QDesktopServices::openUrl(page);
     });
   }

@@ -1,0 +1,11 @@
+case drop-function-list valid <<SQL
+DROP FUNCTION IF EXISTS dbo.calculate_total, reporting.calculate_total;
+SQL
+
+case drop-proc-alias-and-list valid <<SQL
+DROP PROC IF EXISTS dbo.process_report, reporting.[summary];
+SQL
+
+case drop-excludes-database-and-server syntax-error InvalidQueryShape <<SQL
+DROP PROCEDURE otherdb.dbo.process_report;
+SQL

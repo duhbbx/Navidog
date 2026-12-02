@@ -1,0 +1,87 @@
+catalog subscriptions <<DDL
+CREATE TABLE newsletter (id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY, email TEXT COLLATE "C" UNIQUE, active INTEGER);
+CREATE TABLE imported (id INTEGER, email TEXT, active INTEGER);
+DDL
+
+case explicit-system-identity valid catalog=subscriptions <<SQL
+INSERT INTO newsletter (id,email,active) OVERRIDING SYSTEM VALUE VALUES (900,'tech@example.net',1)
+RETURNING id;
+SQL
+
+case use-generated-user-identity-from-select valid catalog=subscriptions <<SQL
+INSERT INTO newsletter OVERRIDING USER VALUE SELECT id,email,active FROM imported RETURNING id;
+SQL
+
+case override-without-named-identity-column valid catalog=subscriptions <<SQL
+INSERT INTO newsletter (email) OVERRIDING USER VALUE VALUES ('tech@example.net');
+SQL
+
+case sequence-override-in-merge valid catalog=subscriptions <<SQL
+MERGE INTO newsletter AS n USING imported AS src ON n.email = src.email
+WHEN NOT MATCHED THEN INSERT (id,email,active) OVERRIDING SYSTEM VALUE VALUES (src.id,src.email,src.active)
+RETURNING merge_action(), n.id;
+SQL
+
+case conflict-simple-operator-class valid catalog=subscriptions <<SQL
+INSERT INTO newsletter (email) VALUES('tech@example.net') ON CONFLICT (email text_ops) DO NOTHING;
+SQL
+
+case conflict-collation-and-qualified-operator-class valid catalog=subscriptions <<SQL
+INSERT INTO newsletter (email,active) VALUES('tech@example.net',1)
+ON CONFLICT (email COLLATE pg_catalog."C" pg_catalog.text_ops) DO UPDATE SET active = EXCLUDED.active;
+SQL
+
+case conflict-operator-class-options valid catalog=subscriptions <<SQL
+INSERT INTO newsletter (email) VALUES('tech@example.net')
+ON CONFLICT (email pg_catalog.text_ops (scale = -1, mode = 'fast')) DO NOTHING;
+SQL
+
+case conflict-parenthesized-qualified-column valid catalog=subscriptions <<SQL
+INSERT INTO newsletter (email) VALUES('tech@example.net') ON CONFLICT ((newsletter.email)) DO NOTHING;
+SQL
+
+case conflict-bare-function-inference valid catalog=subscriptions <<SQL
+INSERT INTO newsletter (email) VALUES('tech@example.net') ON CONFLICT (LOWER(email)) DO NOTHING;
+SQL
+
+case conflict-parenthesized-expression valid catalog=subscriptions <<SQL
+INSERT INTO newsletter (email,active) VALUES('tech@example.net',1)
+ON CONFLICT ((email || '!')) WHERE active = 1 DO NOTHING;
+SQL
+
+case no-override-with-default-values syntax-error ExpectedToken <<SQL
+INSERT INTO newsletter OVERRIDING SYSTEM VALUE DEFAULT VALUES;
+SQL
+
+case invalid-override-kind syntax-error ExpectedToken <<SQL
+INSERT INTO newsletter OVERRIDING DEFAULT VALUE VALUES (1,'tech@example.net',1);
+SQL
+
+case no-merge-override-with-default-values syntax-error ExpectedToken <<SQL
+MERGE INTO newsletter n USING imported s ON n.email=s.email
+WHEN NOT MATCHED THEN INSERT OVERRIDING USER VALUE DEFAULT VALUES;
+SQL
+
+case bad-target-sort-order syntax-error ExpectedToken <<SQL
+INSERT INTO newsletter (email) VALUES('tech@example.net') ON CONFLICT (email DESC) DO NOTHING;
+SQL
+
+case bad-target-nulls-order syntax-error ExpectedToken <<SQL
+INSERT INTO newsletter (email) VALUES('tech@example.net') ON CONFLICT (email NULLS FIRST) DO NOTHING;
+SQL
+
+case unparenthesized-infix-inference syntax-error ExpectedToken <<SQL
+INSERT INTO newsletter (email) VALUES('tech@example.net') ON CONFLICT (email || 'x') DO NOTHING;
+SQL
+
+case unknown-infer-column semantic-error UnknownColumn catalog=subscriptions <<SQL
+INSERT INTO newsletter (email) VALUES('tech@example.net') ON CONFLICT (missing_name text_ops) DO NOTHING;
+SQL
+
+case no-subquery-in-conflict-expression semantic-error InvalidQueryShape <<SQL
+INSERT INTO newsletter (email) VALUES('tech@example.net') ON CONFLICT ((SELECT 1)) DO NOTHING;
+SQL
+
+case no-stable-function-in-conflict-expression semantic-error InvalidQueryShape <<SQL
+INSERT INTO newsletter (email) VALUES('tech@example.net') ON CONFLICT (NOW()) DO NOTHING;
+SQL

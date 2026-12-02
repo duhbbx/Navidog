@@ -3,6 +3,15 @@
 #include <limits>
 
 namespace navidog::sql::compiler {
+std::string_view rowLockStrengthName(RowLockStrength strength) {
+  switch (strength) {
+  case RowLockStrength::Update: return "UPDATE";
+  case RowLockStrength::Share: return "SHARE";
+  case RowLockStrength::NoKeyUpdate: return "NO KEY UPDATE";
+  case RowLockStrength::KeyShare: return "KEY SHARE";
+  }
+  return {};
+}
 bool allowsDerivedColumnAliases(Dialect dialect) {
   return dialect == Dialect::PostgreSQL || dialect == Dialect::MySQL || dialect == Dialect::SQLServer;
 }
@@ -124,8 +133,15 @@ const char *objectKindName(ObjectKind k) {
     return "TABLEGROUP";
   case ObjectKind::MaterializedView:
     return "MATERIALIZED VIEW";
+  case ObjectKind::Column:
+    return "COLUMN";
   case ObjectKind::LoadableFunction:
+  case ObjectKind::Function:
     return "FUNCTION";
+  case ObjectKind::Procedure:
+    return "PROCEDURE";
+  case ObjectKind::Routine:
+    return "ROUTINE";
   }
   return "UNKNOWN";
 }
@@ -140,10 +156,57 @@ const char *distributionOptionName(DistributionOptionKind kind) {
   }
   return "";
 }
+ProceduralRecordField findProceduralRecordField(std::shared_ptr<const TableDefinition> owner,
+    std::vector<std::string>::const_iterator first, std::vector<std::string>::const_iterator end) {
+  while (owner && first != end) {
+    const auto &name = *first++;
+    const auto field = std::find_if(owner->columns.begin(), owner->columns.end(),
+        [&](const auto &column) { return column.name == name; });
+    if (field == owner->columns.end()) {
+      const bool complete = owner->complete;
+      return {std::move(owner), {}, nullptr, complete};
+    }
+    if (owner->nestedRecords) {
+      const auto child = owner->nestedRecords->find(name);
+      if (child != owner->nestedRecords->end()) {
+        if (first == end) return {owner, child->second, &*field, false, true};
+        owner = child->second;
+        continue;
+      }
+    }
+    if (first == end) return {std::move(owner), {}, &*field, false};
+    const bool scalar = field->sqlType && field->sqlType->family != TypeFamily::Unknown;
+    return {scalar ? std::move(owner) : nullptr, {}, nullptr, scalar};
+  }
+  return {};
+}
+bool oracleLocalRoutineMatches(const RoutineDefinition &routine, const std::vector<std::string> &name) {
+  if (!routine.proceduralScope || name.empty() || routine.name != name.back()) return false;
+  return name.size() == 1 ? routine.proceduralUnqualified
+                         : name.size() == 2 && !routine.proceduralLabel.empty() && routine.proceduralLabel == name.front();
+}
 const char *statementKindName(StatementKind k) {
   switch (k) {
+  case StatementKind::SqliteMaintenance:
+    return "SQLITE MAINTENANCE";
   case StatementKind::Vacuum:
     return "VACUUM";
+  case StatementKind::LockTable:
+    return "LOCK TABLE";
+  case StatementKind::UnlockTables:
+    return "UNLOCK TABLES";
+  case StatementKind::MySqlHandler:
+    return "HANDLER";
+  case StatementKind::Explain:
+    return "EXPLAIN";
+  case StatementKind::Cursor:
+    return "CURSOR";
+  case StatementKind::DeclareTableVariable:
+    return "DECLARE TABLE";
+  case StatementKind::MultiInsert:
+    return "INSERT";
+  case StatementKind::RowPolicy:
+    return "POLICY";
   case StatementKind::Trigger:
     return "TRIGGER";
   case StatementKind::TriggerSet:
@@ -189,6 +252,15 @@ const char *statementKindName(StatementKind k) {
   }
   return "UNKNOWN";
 }
+
+const char *sqliteMaintenanceName(SqliteMaintenanceAction action) {
+  switch (action) {
+  case SqliteMaintenanceAction::Vacuum: return "VACUUM";
+  case SqliteMaintenanceAction::Analyze: return "ANALYZE";
+  case SqliteMaintenanceAction::Reindex: return "REINDEX";
+  }
+  return "";
+}
 const char *copyFormatName(CopyFormat format) {
   switch (format) {
   case CopyFormat::Text: return "text";
@@ -210,6 +282,7 @@ const char *triggerEventName(TriggerEvent event) {
   case TriggerEvent::Insert: return "INSERT";
   case TriggerEvent::Update: return "UPDATE";
   case TriggerEvent::Delete: return "DELETE";
+  case TriggerEvent::Truncate: return "TRUNCATE";
   }
   return "";
 }
@@ -290,11 +363,11 @@ std::optional<DialectProfile> parseDialectProfile(std::string_view name) {
   if (const auto dialect = parseDialect(name)) return DialectProfile{*dialect};
   return {};
 }
-std::unique_ptr<Compilation> compile(Dialect d, std::string sql,
+static std::unique_ptr<Compilation> compileSource(Dialect d, std::string sql,
                                      LanguageOptions options,
                                      const CatalogSnapshot *catalog,
                                      NameResolutionContext names,
-                                     std::string file) {
+                                     std::string file, NameCompletionProbe *probe) {
   // SourceBuffer indexing must also be bounded before its allocation.
   if (sql.size() > options.limits.sourceBytes) {
     auto out = std::make_unique<Compilation>(d, "", options, std::move(file));
@@ -312,6 +385,7 @@ std::unique_ptr<Compilation> compile(Dialect d, std::string sql,
     std::unique_ptr<Parser> parser;
     if (out->diagnostics.empty()) {
       parser=createParser(*out);
+      parser->setNameCompletionProbe(probe);
       parser->parse();
     }
     out->syntaxValid = out->diagnostics.empty();
@@ -366,6 +440,18 @@ std::unique_ptr<Compilation> compile(Dialect d, std::string sql,
     out->model.roots.clear();
   }
   return out;
+}
+std::unique_ptr<Compilation> compile(Dialect dialect, std::string sql,
+                                     LanguageOptions options, const CatalogSnapshot *catalog,
+                                     NameResolutionContext names, std::string file) {
+  return compileSource(dialect, std::move(sql), std::move(options), catalog, std::move(names),
+                       std::move(file), nullptr);
+}
+std::unique_ptr<Compilation> compileWithNameCompletion(
+    Dialect dialect, std::string sql, LanguageOptions options, const CatalogSnapshot *catalog,
+    NameResolutionContext names, NameCompletionProbe &probe) {
+  return compileSource(dialect, std::move(sql), std::move(options), catalog, std::move(names),
+                       "<completion>", &probe);
 }
 void checkStop(Compilation &c) {
   if (c.options.shouldStop && c.options.shouldStop()) {

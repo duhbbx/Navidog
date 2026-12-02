@@ -1,3 +1,4 @@
+#include "sqlserver_alter_index.hpp"
 #include "navidog/sql/compiler/outline.hpp"
 #include "conversion_internal.hpp"
 #include "parser.hpp"
@@ -132,6 +133,16 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
             key.origin);
     for (const auto &index : ddl.tableIndexes)
       child(withName("INDEX", index.name ? ast.identifier(index.name->identifier) : ""), index.origin);
+    if (ddl.sqlServerAlterIndex) {
+      const auto &action = *ddl.sqlServerAlterIndex;
+      if (!ddl.indexedTable.empty())
+        child(withName("ON", nameOf(ast, ddl.indexedTable)),
+              {ddl.indexedTable.front().range.begin, ddl.indexedTable.back().range.end});
+      if (auto *entry = child(std::string(sqlServerIndexActionName(action.action)), action.origin))
+        for (const auto &option : action.options)
+          add(entry->children, std::string(sqlServerIndexOptionName(option.kind)),
+              shifted(option.origin, shift), depth + 1);
+    }
     for (const auto &action : ddl.actions)
       child(excerpt(shifted(action.origin, shift)), action.origin);
     if (ddl.names.size() > 1)
@@ -168,6 +179,12 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
             shifted(trigger.targetOrigin, shift), depth + 1);
       if (trigger.when)
         add(header->children, "WHEN", shifted(ast.expression(trigger.when).range, shift), depth + 1);
+      if (trigger.postgres && !trigger.postgres->referencedTable.empty())
+        add(header->children, withName("FROM", nameOf(ast, trigger.postgres->referencedTable)),
+            shifted(trigger.postgres->referencedTableOrigin, shift), depth + 1);
+      if (trigger.postgres && !trigger.postgres->function.empty())
+        add(header->children, withName("EXECUTE FUNCTION", nameOf(ast, trigger.postgres->function)),
+            shifted(trigger.postgres->functionOrigin, shift), depth + 1);
     }
     if (auto *body = child("BODY", {bodyBegin, sql.range.end}))
       for (auto id : trigger.body) {
@@ -178,16 +195,76 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
       }
   }
   std::unordered_set<QueryId> included;
+  if (sql.sqliteMaintenance) {
+    const auto &operation = *sql.sqliteMaintenance;
+    if (!operation.target.empty()) child(nameOf(ast, operation.target), operation.targetRange);
+    if (operation.filename) child("INTO", ast.expression(operation.filename).range);
+  }
   for (const auto &cte : sql.ctes) {
     included.insert(cte.query);
-    if (auto *entry = child(withName("CTE", ast.identifier(cte.name.identifier)), cte.range))
+    if (auto *entry = child(withName("CTE", ast.identifier(cte.name.identifier)), cte.range)) {
       query(*entry, cte.query);
+      if (cte.search)
+        add(entry->children, cte.search->order == CteSearchOrder::DepthFirst ? "SEARCH DEPTH FIRST" : "SEARCH BREADTH FIRST",
+            shifted(cte.search->origin, shift), depth + 1);
+      if (cte.cycle)
+        add(entry->children, "CYCLE", shifted(cte.cycle->origin, shift), depth + 1);
+    }
+  }
+  for (const auto &lock : sql.rowLocks)
+    child(lock.legacyShare ? "LOCK IN SHARE MODE" : "FOR " + std::string(rowLockStrengthName(lock.strength)),
+          lock.origin);
+  if (!sql.distinctOn.empty())
+    child("DISTINCT ON", {ast.expression(sql.distinctOn.front()).range.begin,
+                         ast.expression(sql.distinctOn.back()).range.end});
+  if (sql.sqlServerOutput)
+    child("FOR " + std::string(sqlServerOutputName(sql.sqlServerOutput->mode)), sql.sqlServerOutput->origin);
+  if (sql.hierarchy) {
+    const auto &tree = *sql.hierarchy;
+    if (tree.startWith) child("START WITH", tree.startWithRange);
+    if (tree.connectBy) child(tree.noCycle ? "CONNECT BY NOCYCLE" : "CONNECT BY", tree.connectByRange);
+    if (tree.orderSiblingsRange.end) child("ORDER SIBLINGS BY", tree.orderSiblingsRange);
+  }
+  for (const auto &arm : sql.conflicts) {
+    if (arm.action == ConflictClause::Action::DuplicateKey) child("ON DUPLICATE KEY UPDATE", arm.origin);
+    else if (arm.action != ConflictClause::Action::None)
+      child(arm.action == ConflictClause::Action::Nothing ? "ON CONFLICT DO NOTHING" : "ON CONFLICT DO UPDATE", arm.origin);
+  }
+  if (sql.postgresReturning) child("RETURNING", sql.postgresReturning->origin);
+  const auto addPartitions = [&](Node &parent, const auto &definitions) {
+    for (const auto &part : definitions) {
+      auto *entry = add(parent.children, withName("PARTITION", ast.identifier(part.name.identifier)),
+                        shifted(part.origin, shift), depth + 1);
+      if (!entry) break;
+      for (const auto &sub : part.subpartitions)
+        if (!add(entry->children, withName("SUBPARTITION", ast.identifier(sub.name.identifier)),
+                 shifted(sub.origin, shift), depth + 2)) break;
+    }
+  };
+  if (sql.ddl && sql.ddl->partitionOperation) {
+    const auto &operation = *sql.ddl->partitionOperation;
+    if (auto *entry = child(partitionOperationName(operation.kind), operation.origin))
+      addPartitions(*entry, operation.definitions);
+  }
+  if (sql.target && !sql.targetInTables && !sql.target->partitionSelection.empty())
+    child("PARTITION", sql.target->partitionSelectionRange);
+  if (sql.ddl && sql.ddl->partition) {
+    const auto &partition = *sql.ddl->partition;
+    if (auto *entry = child("PARTITION BY", partition.origin)) {
+      if (partition.subpartition)
+        add(entry->children, "SUBPARTITION BY", shifted(partition.subpartition->origin, shift), depth + 1);
+      addPartitions(*entry, partition.definitions);
+    }
   }
   for (const auto &table : sql.tables) {
     auto label = table.join == JoinKind::First ? "FROM" : "JOIN";
+    if (table.sqlServerFunction && table.lateralLeft)
+      label = table.join == JoinKind::Left ? "OUTER APPLY" : "CROSS APPLY";
     if (auto *entry = child(withName(label, table.query
             ? table.alias ? ast.identifier(table.alias->identifier) : "(SELECT)"
             : nameOf(ast, table.name)), table.range)) {
+      if (!table.partitionSelection.empty())
+        add(entry->children, "PARTITION", shifted(table.partitionSelectionRange, shift), depth + 1);
       included.insert(table.query);
       query(*entry, table.query);
     }
@@ -197,7 +274,21 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
     const auto &sub = ast.query(id);
     if (auto *entry = child(std::move(label), sub.range)) query(*entry, id);
   };
-  addQuery(sql.source, "SELECT");
+  if (sql.currentOf) {
+    const auto &cursor = *sql.currentOf;
+    const auto name = ast.identifier(cursor.name.identifier);
+    child(withName(cursor.kind == CursorReferenceKind::Global ? "CURRENT OF GLOBAL" : "CURRENT OF", name),
+          cursor.origin);
+  }
+  if (sql.source && (sql.postgresExplain || sql.postgresCursor || sql.sqlServerCursor ||
+                     (sql.prepared && sql.prepared->action == PreparedAction::Prepare))) {
+    const auto &nested = ast.query(sql.source);
+    std::string label = statementKindName(nested.kind);
+    if (nested.target) label = withName(label, nameOf(ast, nested.target->name));
+    addQuery(sql.source, std::move(label));
+  } else {
+    addQuery(sql.source, "SELECT");
+  }
   if (sql.setOperation) {
     addQuery(sql.setOperation->left, "SELECT");
     addQuery(sql.setOperation->right, "SELECT");
@@ -205,10 +296,28 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
 
   // Follow expression references without publishing a node for every literal.
   std::vector<ExprId> expressions{sql.where, sql.having};
+  if (sql.hierarchy) {
+    expressions.push_back(sql.hierarchy->startWith);
+    expressions.push_back(sql.hierarchy->connectBy);
+  }
+  expressions.insert(expressions.end(), sql.distinctOn.begin(), sql.distinctOn.end());
   for (const auto &item : sql.projections) expressions.push_back(item.expression);
   for (const auto &item : sql.returning) expressions.push_back(item.expression);
-  for (const auto &table : sql.tables) expressions.push_back(table.condition);
+  for (const auto &table : sql.tables) {
+    expressions.push_back(table.condition);
+    if (table.postgresTableFunction)
+      for (const auto &member : table.postgresTableFunction->members)
+        expressions.push_back(member.call);
+    if (table.sqlServerFunction)
+      expressions.insert(expressions.end(), table.sqlServerFunction->arguments.begin(),
+                         table.sqlServerFunction->arguments.end());
+  }
   for (const auto &item : sql.assignments) expressions.push_back(item.value);
+  for (const auto &arm : sql.conflicts) {
+    expressions.push_back(arm.targetWhere);
+    expressions.push_back(arm.where);
+    for (const auto &assignment : arm.assignments) expressions.push_back(assignment.value);
+  }
   std::unordered_set<ExprId> seen;
   while (!expressions.empty() && room(depth)) {
     const auto id = expressions.back();
@@ -237,6 +346,17 @@ std::string statementName(const Compilation &parsed, const Statement &stmt,
                     nameOf(parsed.ast, stmt.ddl->name));
   if (stmt.trigger) return withName(verb + " TRIGGER", nameOf(parsed.ast, stmt.trigger->name));
   if (stmt.package) return withName(verb + " PACKAGE", nameOf(parsed.ast, stmt.package->name));
+  if (stmt.sqliteMaintenance)
+    return withName(sqliteMaintenanceName(stmt.sqliteMaintenance->action), nameOf(parsed.ast, stmt.sqliteMaintenance->target));
+  if (stmt.sqlServerCursor)
+    return withName(verb, parsed.ast.identifier(stmt.sqlServerCursor->name.identifier));
+  if (stmt.postgresCursor) {
+    const auto &cursor = *stmt.postgresCursor;
+    if (cursor.action == PgCursorAction::Close && cursor.all) return "CLOSE ALL";
+    return withName(verb, parsed.ast.identifier(cursor.name.identifier));
+  }
+  if (stmt.prepared && !stmt.prepared->all)
+    return withName(verb, parsed.ast.identifier(stmt.prepared->name.identifier));
   if (stmt.target) return withName(statementKindName(stmt.kind), nameOf(parsed.ast, stmt.target->name));
   if (!stmt.routine.empty()) return withName(verb, nameOf(parsed.ast, stmt.routine));
   return stmt.kind == StatementKind::Select ? verb : statementKindName(stmt.kind);
@@ -257,6 +377,17 @@ void routineNodes(OutlineBuilder &out, std::vector<Node> &nodes, const RoutineAs
   switch (entry.kind) {
   case Kind::Block: label = "BEGIN … END"; break;
   case Kind::TsqlTryCatch: label = "TRY … CATCH"; break;
+  case Kind::OracleLocalSubprogram:
+    label = out.excerpt(shifted(ast.oracleSubprograms.at(entry.oracleSubprogram).declaration.header, offset));
+    break;
+  case Kind::QueryFor:
+    label = entry.queryFor ? out.excerpt({range.begin, offset + ast.nodes.at(entry.queryFor->source).origin.end})
+                           : out.excerpt(range);
+    break;
+  case Kind::ArrayFor:
+    label = entry.arrayForSource ? out.excerpt({range.begin, offset + ast.nodes.at(entry.arrayForSource).origin.end})
+                           : out.excerpt(range);
+    break;
   case Kind::If: case Kind::While: case Kind::NumericFor:
   case Kind::Case: case Kind::CaseWhen: case Kind::ExceptionHandler:
     if (entry.expression.end > entry.expression.begin)
@@ -277,6 +408,29 @@ void routineNodes(OutlineBuilder &out, std::vector<Node> &nodes, const RoutineAs
   if (routineBody) label.insert(0, "BODY · ");
   auto *node = out.add(nodes, std::move(label), out.throughSemicolon(range), depth);
   if (!node) return;
+  if (entry.queryFor)
+    routineNodes(out, node->children, ast, entry.queryFor->source, offset, depth + 1);
+  if (entry.arrayForSource)
+    routineNodes(out, node->children, ast, entry.arrayForSource, offset, depth + 1);
+  if (entry.oracleRecord)
+    for (const auto &field : ast.oracleRecordTypes.at(entry.oracleRecord).fields) {
+      auto *item = out.add(node->children, field.name, shifted(field.origin, offset), depth + 1);
+      if (item && field.initializer)
+        routineNodes(out, item->children, ast, field.initializer, offset, depth + 2);
+    }
+  if (entry.oracleSubprogram) {
+    const auto &local = ast.oracleSubprograms.at(entry.oracleSubprogram);
+    for (const auto id : local.defaults)
+      if (id) routineNodes(out, node->children, ast, id, offset, depth + 1);
+    if (local.declaration.body)
+      routineNodes(out, node->children, ast, local.declaration.body, offset, depth + 1, true);
+  }
+  if (entry.pgRaise) {
+    for (const auto id : entry.pgRaise->arguments)
+      routineNodes(out, node->children, ast, id, offset, depth + 1);
+    for (const auto &option : entry.pgRaise->options)
+      routineNodes(out, node->children, ast, option.second, offset, depth + 1);
+  }
   auto append = [&](std::vector<Node> &parent, const std::vector<std::uint32_t> &children,
                     std::size_t childDepth) {
     for (auto child : children) routineNodes(out, parent, ast, child, offset, childDepth);
@@ -308,14 +462,17 @@ void routineNodes(OutlineBuilder &out, std::vector<Node> &nodes, const RoutineAs
 bool addRoutine(OutlineBuilder &out, const RoutineAst &ast, std::size_t offset,
                 const std::string &normalized, const std::vector<Token> &tokens,
                 std::size_t tokenIndex) {
-  if (!ast.body || ast.name.empty() || !ast.origin.end) return false;
+  if (ast.oraclePackageBody || (!ast.body && !ast.mysqlEvent) ||
+      (!ast.anonymousBlock && ast.name.empty()) || !ast.origin.end)
+    return false;
   const auto verb = ast.action == RoutineDefinitionAction::Alter ? "ALTER" : "CREATE";
   auto range = shifted(ast.origin, offset);
   if (range.end > normalized.size() || range.end <= range.begin) return false;
   if (normalized[range.end - 1] == ';' && out.source[range.end - 1] != ';') --range.end;
-  auto *root = out.add(out.result.roots, withName(std::string(verb) +
-      (ast.function ? " FUNCTION" : " PROCEDURE"), joinedName(ast.name)), range);
-  if (!root) return true;
+  const auto anonymous = ast.dialect == Dialect::PostgreSQL ? "DO" : "PL/SQL block";
+  auto *root = out.add(out.result.roots, ast.anonymousBlock ? anonymous : withName(std::string(verb) +
+      (ast.mysqlEvent ? " EVENT" : ast.function ? " FUNCTION" : " PROCEDURE"), joinedName(ast.name)), range);
+  if (!root || !ast.body) return true;
   const auto &body = ast.nodes.at(ast.body);
   auto headerEnd = offset + body.origin.begin;
   if (ast.dialect == Dialect::PostgreSQL) {

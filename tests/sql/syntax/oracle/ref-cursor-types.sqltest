@@ -1,0 +1,127 @@
+catalog inventory_fixture <<DDL
+CREATE TABLE inventory (id NUMBER PRIMARY KEY, amount NUMBER);
+DDL
+
+case weak-cursor-type-alias routine-valid catalog=inventory_fixture <<SQL
+DECLARE
+  TYPE item_cursor IS REF CURSOR;
+  cursor_value item_cursor;
+  other_cursor cursor_value%TYPE;
+  present_qty NUMBER;
+BEGIN
+  OPEN other_cursor FOR 'SELECT amount FROM inventory WHERE id = :id' USING 1;
+  FETCH other_cursor INTO present_qty;
+  CLOSE other_cursor;
+END;
+/
+SQL
+
+case strong-cursor-anchored-to-table routine-valid catalog=inventory_fixture <<SQL
+DECLARE
+  TYPE item_cursor IS REF CURSOR RETURN inventory%ROWTYPE;
+  cursor_value item_cursor;
+  row_entry cursor_value%ROWTYPE;
+BEGIN
+  OPEN cursor_value FOR SELECT id, amount FROM inventory;
+  FETCH cursor_value INTO row_entry;
+  IF cursor_value%FOUND THEN row_entry.amount := 3; END IF;
+  CLOSE cursor_value;
+END;
+/
+SQL
+
+case strong-cursor-explicit-query-row routine-valid catalog=inventory_fixture <<SQL
+DECLARE
+  CURSOR source_rows IS SELECT amount AS total FROM inventory;
+  TYPE item_cursor IS REF CURSOR RETURN source_rows%ROWTYPE;
+  cursor_value item_cursor;
+  row_entry cursor_value%ROWTYPE;
+BEGIN
+  OPEN cursor_value FOR SELECT amount FROM inventory;
+  FETCH cursor_value INTO row_entry;
+  row_entry.total := row_entry.total + 1;
+  CLOSE cursor_value;
+END;
+/
+SQL
+
+case strong-cursor-record-type-anchor routine-valid catalog=inventory_fixture <<SQL
+<<outer_block>>
+DECLARE
+  row_entry inventory%ROWTYPE;
+  TYPE item_cursor IS REF CURSOR RETURN row_entry%TYPE;
+  cursor_value outer_block.item_cursor;
+BEGIN
+  OPEN cursor_value FOR SELECT * FROM inventory;
+  FETCH cursor_value INTO row_entry;
+  IF row_entry.amount > 1 THEN CLOSE cursor_value; END IF;
+END;
+/
+SQL
+
+case strong-cursor-shadowed-type-qualified routine-valid catalog=inventory_fixture <<SQL
+<<outer_block>>
+DECLARE
+  TYPE item_cursor IS REF CURSOR RETURN inventory%ROWTYPE;
+BEGIN
+  DECLARE
+    TYPE item_cursor IS REF CURSOR;
+    cursor_value outer_block.item_cursor;
+    row_entry cursor_value%ROWTYPE;
+  BEGIN
+    OPEN cursor_value FOR SELECT id, amount FROM inventory;
+    FETCH cursor_value INTO row_entry;
+    CLOSE cursor_value;
+  END;
+END;
+/
+SQL
+
+case bad-strong-cursor-query-width routine-error InvalidQueryShape catalog=inventory_fixture <<SQL
+DECLARE TYPE item_cursor IS REF CURSOR RETURN inventory%ROWTYPE; cursor_value item_cursor;
+BEGIN OPEN cursor_value FOR SELECT id FROM inventory; END;
+/
+SQL
+
+case bad-strong-cursor-fetch-width routine-error InvalidQueryShape catalog=inventory_fixture <<SQL
+DECLARE TYPE item_cursor IS REF CURSOR RETURN inventory%ROWTYPE; cursor_value item_cursor; row_amount NUMBER;
+BEGIN FETCH cursor_value INTO row_amount; END;
+/
+SQL
+
+case bad-strong-cursor-dynamic-open routine-error InvalidQueryShape <<SQL
+DECLARE TYPE item_cursor IS REF CURSOR RETURN inventory%ROWTYPE; cursor_value item_cursor;
+BEGIN OPEN cursor_value FOR 'SELECT * FROM inventory'; END;
+/
+SQL
+
+case bad-weak-cursor-rowtype routine-error InvalidQueryShape <<SQL
+DECLARE TYPE item_cursor IS REF CURSOR; cursor_value item_cursor; row_value cursor_value%ROWTYPE;
+BEGIN NULL; END;
+/
+SQL
+
+case bad-strong-cursor-number-anchor routine-error InvalidQueryShape <<SQL
+DECLARE x NUMBER; TYPE item_cursor IS REF CURSOR RETURN x%TYPE; BEGIN NULL; END;
+/
+SQL
+
+case bad-cursor-result-as-cursor-type routine-error InvalidQueryShape <<SQL
+DECLARE TYPE item_cursor IS REF CURSOR RETURN inventory%ROWTYPE;
+  TYPE another_cursor IS REF CURSOR RETURN item_cursor;
+BEGIN NULL; END;
+/
+SQL
+
+case bad-unknown-strong-cursor-field routine-error UnknownColumn catalog=inventory_fixture <<SQL
+DECLARE TYPE item_cursor IS REF CURSOR RETURN inventory%ROWTYPE; cursor_value item_cursor;
+  row_value cursor_value%ROWTYPE;
+BEGIN row_value.missing := 1; END;
+/
+SQL
+
+case bad-unknown-strong-cursor-table routine-error UnknownTable catalog=inventory_fixture <<SQL
+DECLARE TYPE item_cursor IS REF CURSOR RETURN missing%ROWTYPE; cursor_value item_cursor;
+BEGIN NULL; END;
+/
+SQL

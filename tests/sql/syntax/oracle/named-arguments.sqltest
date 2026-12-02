@@ -1,0 +1,35 @@
+case function-named valid <<SQL
+SELECT reference_fn(second_input => 'b', first_input => 'a') FROM DUAL;
+SQL
+
+case function-mixed valid <<SQL
+SELECT reference_fn('a', uppercase => 1) FROM DUAL;
+SQL
+
+case call-named valid <<SQL
+CALL namespace.reference_proc(uppercase => 1, first_input => 'a');
+SQL
+
+case quoted-formal valid <<SQL
+SELECT reference_fn("Input Value" => 4) FROM DUAL;
+SQL
+
+case duplicate-formal syntax-error ExpectedToken <<SQL
+SELECT reference_fn(input_arg => 1, input_arg => 2) FROM DUAL;
+SQL
+
+case positional-after-named syntax-error ExpectedToken <<SQL
+CALL reference_proc(input_arg => 1, 2);
+SQL
+
+case association-is-not-a-scalar-operator syntax-error <<SQL
+SELECT first_value => second_value FROM DUAL;
+SQL
+
+case assignment-operator-is-not-named-syntax syntax-error ExpectedToken <<SQL
+SELECT reference_fn(input := 1) FROM DUAL;
+SQL
+
+case builtin-round-positional-only syntax-error ExpectedToken <<SQL
+SELECT ROUND(n => 1.23, precision => 1) FROM DUAL;
+SQL

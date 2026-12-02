@@ -1,0 +1,47 @@
+case oracle-cursor-for-with-projection routine-valid <<SQL
+DECLARE subtotal NUMBER := 0;
+BEGIN
+  <<item_loop>>
+  FOR item IN (SELECT sales_id, qty * 2 AS adjusted_qty FROM app.sales) LOOP
+    item.adjusted_qty := item.adjusted_qty + 1;
+    subtotal := subtotal + item_loop.item.adjusted_qty;
+    CONTINUE item_loop WHEN item.sales_id = 100;
+  END LOOP item_loop;
+END;
+SQL
+
+case oracle-cursor-for-with-cte routine-valid <<SQL
+BEGIN
+  FOR row_value IN (WITH computed AS (SELECT 1 AS id FROM dual)
+                    SELECT id AS item_id FROM computed) LOOP
+    process_row(row_value.item_id);
+  END LOOP;
+END;
+SQL
+
+case oracle-cursor-for-unknown-field routine-error UnknownColumn <<SQL
+DECLARE target NUMBER;
+BEGIN
+  FOR item IN (SELECT 3 AS item_id FROM dual) LOOP
+    target := item.missing_id;
+  END LOOP;
+END;
+SQL
+
+case oracle-cursor-for-outside-scope routine-error UnknownColumn <<SQL
+DECLARE target NUMBER;
+BEGIN
+  FOR item IN (SELECT 3 AS item_id FROM dual) LOOP
+    NULL;
+  END LOOP;
+  target := item.item_id;
+END;
+SQL
+
+case oracle-cursor-for-duplicate-projection routine-error DuplicateAlias <<SQL
+BEGIN
+  FOR item IN (SELECT 1 AS item_id, 2 AS item_id FROM dual) LOOP
+    NULL;
+  END LOOP;
+END;
+SQL

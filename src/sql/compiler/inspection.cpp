@@ -47,17 +47,20 @@ Statement MySQLParser::inspectionStatement() {
     auto t = take();
     out.pattern = node({ExprKind::String, t.range, std::move(t.value), {}, {}});
   };
-  auto target = [&] {
-    out.target = qualifiedName();
+  auto target = [&](NameCompletionKind kind = NameCompletionKind::Relation) {
+    out.target = referencedName(kind);
     if (out.target.size() > 2)
       fail("MySQL inspection names accept at most database.object");
   };
-  if (eat("DESCRIBE") || eat("DESC")) {
-    if (at("SELECT") || at("INSERT") || at("UPDATE") || at("DELETE") || at("FORMAT"))
-      fail("DESCRIBE query-plan form is not implemented in the local parser",
+  if (eat("DESCRIBE") || eat("DESC") || eat("EXPLAIN")) {
+    if (at("SELECT") || at("INSERT") || at("REPLACE") || at("UPDATE") ||
+        at("DELETE") || at("WITH") || at("FORMAT") || at("ANALYZE") ||
+        at("FOR") || at("TABLE") || at("VALUES") || at("("))
+      fail("EXPLAIN query-plan form is not implemented in the local parser",
            DiagnosticCode::UnsupportedSyntax);
     out.kind = InspectionKind::Describe;
     target();
+    noteTableColumn(out.target);
     if (current().kind == TokenKind::String)
       pattern();
     else if (nameToken())
@@ -107,7 +110,12 @@ Statement MySQLParser::inspectionStatement() {
         (out.object == InspectionObject::Function || out.object == InspectionObject::Procedure ||
          out.object == InspectionObject::Trigger || out.object == InspectionObject::Event))
       fail("TiDB has no such stored object type", DiagnosticCode::UnsupportedSyntax);
-    target();
+    const auto kind = out.object == InspectionObject::View ? NameCompletionKind::View
+        : out.object == InspectionObject::Function ? NameCompletionKind::FunctionObject
+        : out.object == InspectionObject::Procedure ? NameCompletionKind::ProcedureObject
+        : out.object == InspectionObject::Table ? NameCompletionKind::Relation
+        : NameCompletionKind::None;
+    target(kind);
     if (out.object == InspectionObject::Database && out.target.size() != 1)
       fail("SHOW CREATE DATABASE requires one database name");
   } else {

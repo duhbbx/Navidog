@@ -234,9 +234,77 @@ protected:
 };
 class ContextSelect : public Select {
 public:
-    using Select::Select;
+    explicit ContextSelect(QWidget *parent = nullptr) : Select(parent) {
+        setStyleSheet("QComboBox { combobox-popup: 0; }"
+                      "QComboBox QLineEdit { border: 0; padding: 0; min-height: 0; background: transparent; }");
+        setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        setMaxVisibleItems(12);
+        auto *list = new QListView;
+        list->setUniformItemSizes(true);
+        list->setTextElideMode(Qt::ElideMiddle);
+        list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        list->setVerticalScrollMode(QAbstractItemView::ScrollPerItem);
+        setView(list);
+        connect(this, QOverload<int>::of(&QComboBox::currentIndexChanged),
+                this, &ContextSelect::refreshLabel);
+    }
+
     std::function<void()> opening;
-    void showPopup() override {if(opening)opening();Select::showPopup();}
+
+    QSize sizeHint() const override {
+        auto size = Select::sizeHint();
+        QStyleOptionComboBox option;
+        initStyleOption(&option);
+        option.rect.setWidth(qMax(size.width(), minimumWidth()));
+        const auto field = style()->subControlRect(QStyle::CC_ComboBox, &option,
+                                                   QStyle::SC_ComboBoxEditField, this);
+        const auto *edit = lineEdit();
+        const auto metrics = edit ? edit->fontMetrics() : fontMetrics();
+        const int chrome = option.rect.width() - field.width() + 6;
+        const int text = metrics.horizontalAdvance(itemText(currentIndex()));
+        size.setWidth(qBound(minimumWidth(), qMax(size.width(), text + chrome), maximumWidth()));
+        return size;
+    }
+
+    void refreshDisplay() {
+        refreshLabel();
+        if (view()->isVisible()) {
+            // Qt sizes this popup when it opens. Reapply that sizing after an
+            // asynchronous catalog update without requesting the catalog again.
+            layoutPopup();
+        }
+    }
+
+    void showPopup() override {
+        if (opening) opening();
+        layoutPopup();
+    }
+
+private:
+    void refreshLabel() {
+        updateGeometry();
+        if (auto *edit = lineEdit(); edit && !edit->hasFocus() && !edit->isModified())
+            edit->setCursorPosition(0);
+    }
+
+    void layoutPopup() {
+        view()->doItemsLayout();
+        Select::showPopup();
+        const auto *display = screen();
+        if (!display || !view()->isVisible()) return;
+        auto *popup = view()->window();
+        const auto available = display->availableGeometry();
+        auto geometry = popup->geometry();
+        const auto metrics = view()->fontMetrics();
+        const int chrome = view()->style()->pixelMetric(QStyle::PM_ScrollBarExtent, nullptr, view()) + 16;
+        int width = geometry.width();
+        for (int i = 0; i < count() && width < available.width(); ++i)
+            width = qMax(width, metrics.horizontalAdvance(itemText(i)) + chrome);
+        geometry.setWidth(qMin(width, available.width()));
+        geometry.moveLeft(qBound(available.left(), geometry.left(),
+                                 available.right() - geometry.width() + 1));
+        popup->setGeometry(geometry);
+    }
 };
 class DecimalInput : public QDoubleSpinBox { public: using QDoubleSpinBox::QDoubleSpinBox; };
 class NumberInput : public QSpinBox { public: using QSpinBox::QSpinBox; };

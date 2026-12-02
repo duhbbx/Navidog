@@ -1,0 +1,11 @@
+case drop-qualified-procedure valid <<SQL
+DROP PROCEDURE IF EXISTS app.refresh_summary;
+SQL
+
+case drop-qualified-function valid <<SQL
+DROP FUNCTION app.calculate_total;
+SQL
+
+case multiple-procedures-require-separate-statements syntax-error ExpectedToken <<SQL
+DROP PROCEDURE IF EXISTS first_proc, second_proc;
+SQL

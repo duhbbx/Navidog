@@ -1,0 +1,406 @@
+case year-ranges-and-named-final-bound valid <<SQL
+CREATE TABLE sales (id BIGINT NOT NULL, sold DATE NOT NULL, PRIMARY KEY(id, sold))
+ENGINE=InnoDB PARTITION BY RANGE (YEAR(sold)) PARTITIONS 3 (
+  PARTITION archived VALUES LESS THAN (2024) COMMENT='historical',
+  PARTITION recent VALUES LESS THAN (2026),
+  PARTITION future VALUES LESS THAN MAXVALUE
+);
+SQL
+
+case range-columns-and-interior-maxvalue valid <<SQL
+CREATE TABLE requests (tenant_id INT, region VARCHAR(10))
+PARTITION BY RANGE COLUMNS (tenant_id, region) (
+  PARTITION north VALUES LESS THAN (2, MAXVALUE),
+  PARTITION central VALUES LESS THAN (3, 'x'),
+  PARTITION remaining VALUES LESS THAN (MAXVALUE, MAXVALUE)
+);
+SQL
+
+case range-storage-engine-and-comment valid <<SQL
+CREATE TABLE allocation (id INT) ENGINE=InnoDB PARTITION BY RANGE (id) (
+  PARTITION small VALUES LESS THAN (10) STORAGE ENGINE=InnoDB COMMENT 'up through nine',
+  PARTITION rest VALUES LESS THAN (MAXVALUE)
+);
+SQL
+
+case list-columns-with-nulls valid <<SQL
+CREATE TABLE area (region_code INT, label VARCHAR(10))
+PARTITION BY LIST COLUMNS (region_code, label) (
+  PARTITION east VALUES IN ((1, 'NY'), (2, NULL)), PARTITION west VALUES IN ((3, 'LA'))
+);
+SQL
+
+case list-with-signed-literals valid <<SQL
+CREATE TABLE buckets (code INT) PARTITION BY LIST (code) (
+  PARTITION negative_values VALUES IN (-3, -2, -1, - (2+3)),
+  PARTITION other_values VALUES IN (0, 1, NULL, -4 + 11, 2 * 3 + 4, 3 DIV 2 + 8)
+);
+SQL
+
+case timestamp-epoch-bound-expression valid <<SQL
+CREATE TABLE events (entry_time TIMESTAMP) PARTITION BY RANGE (UNIX_TIMESTAMP(entry_time)) (
+  PARTITION old_events VALUES LESS THAN (UNIX_TIMESTAMP('2025-01-01 00:00:00')),
+  PARTITION newer_events VALUES LESS THAN (MAXVALUE)
+);
+SQL
+
+case range-of-unsigned-bigint valid <<SQL
+CREATE TABLE horizon (id BIGINT UNSIGNED) PARTITION BY RANGE (id) (
+  PARTITION almost_all VALUES LESS THAN (18446744073709551615), PARTITION remaining_values VALUES LESS THAN (MAXVALUE)
+);
+SQL
+
+case linear-hash-expression-with-explicit-names valid <<SQL
+CREATE TABLE feed (id INT) PARTITION BY LINEAR HASH (id DIV 2 + 1) (
+  PARTITION first_feed, PARTITION next_feed
+);
+SQL
+
+case original-key-syntax valid <<SQL
+CREATE TABLE keyed (id INT PRIMARY KEY) PARTITION BY LINEAR KEY ALGORITHM=2 (id) PARTITIONS 3;
+SQL
+
+case key-with-named-partitions valid <<SQL
+CREATE TABLE keyed (id INT PRIMARY KEY) PARTITION BY KEY (id) (PARTITION first_key, PARTITION second_key);
+SQL
+
+case range-needs-definitions syntax-error ExpectedToken <<SQL
+CREATE TABLE missing_ranges (id INT) PARTITION BY RANGE (id);
+SQL
+
+case tuple-width-does-not-match syntax-error ExpectedToken <<SQL
+CREATE TABLE narrow (id INT, region VARCHAR(5)) PARTITION BY RANGE COLUMNS (id, region) (
+  PARTITION a VALUES LESS THAN (10)
+);
+SQL
+
+case list-no-single-column-row-values syntax-error ExpectedToken <<SQL
+CREATE TABLE list_one (id INT) PARTITION BY LIST COLUMNS (id) (PARTITION a VALUES IN ((1)));
+SQL
+
+case no-maxvalue-in-list syntax-error ExpectedToken <<SQL
+CREATE TABLE max_in_list (id INT) PARTITION BY LIST (id) (PARTITION p VALUES IN (MAXVALUE));
+SQL
+
+case mismatch-partition-count syntax-error InvalidQueryShape <<SQL
+CREATE TABLE counts (id INT) PARTITION BY RANGE (id) PARTITIONS 2 (PARTITION p VALUES LESS THAN (1));
+SQL
+
+case duplicate-by-sign-and-leading-zero semantic-error InvalidQueryShape <<SQL
+CREATE TABLE contains_dupes (id INT) PARTITION BY LIST (id) (
+  PARTITION low_ids VALUES IN (+01,2), PARTITION high_ids VALUES IN (1,3)
+);
+SQL
+
+case duplicate-list-null-values semantic-error InvalidQueryShape <<SQL
+CREATE TABLE has_dupes (id INT, region VARCHAR(10)) PARTITION BY LIST COLUMNS (id,region) (
+  PARTITION p VALUES IN ((2,NULL)), PARTITION q VALUES IN ((2,NULL))
+);
+SQL
+
+case duplicate-partition-name semantic-error DuplicateAlias <<SQL
+CREATE TABLE duplicate_names (id INT) PARTITION BY RANGE (id) (
+  PARTITION p VALUES LESS THAN (1), PARTITION P VALUES LESS THAN (2)
+);
+SQL
+
+case duplicate-partition-column semantic-error DuplicateAlias <<SQL
+CREATE TABLE duplicate_cols (id INT) PARTITION BY RANGE COLUMNS (id, ID) (
+  PARTITION a VALUES LESS THAN (1,2)
+);
+SQL
+
+case decreasing-range semantic-error InvalidQueryShape <<SQL
+CREATE TABLE decreasing (id INT) PARTITION BY RANGE (id) (
+  PARTITION p VALUES LESS THAN (-2), PARTITION q VALUES LESS THAN (-3)
+);
+SQL
+
+case following-maxvalue-is-unreachable semantic-error InvalidQueryShape <<SQL
+CREATE TABLE too_late (id INT) PARTITION BY RANGE (id) (
+  PARTITION p VALUES LESS THAN (MAXVALUE), PARTITION q VALUES LESS THAN (9)
+);
+SQL
+
+case no-null-in-range semantic-error InvalidQueryShape <<SQL
+CREATE TABLE null_range (id INT) PARTITION BY RANGE (id) (PARTITION p VALUES LESS THAN (NULL));
+SQL
+
+case fractional-bound-is-not-integer semantic-error InvalidQueryShape <<SQL
+CREATE TABLE invalid_number (id INT) PARTITION BY RANGE (id) (PARTITION p VALUES LESS THAN (1.5));
+SQL
+
+case out-of-domain-unsigned-bound semantic-error InvalidQueryShape <<SQL
+CREATE TABLE invalid_domain (id BIGINT UNSIGNED) PARTITION BY RANGE (id) (PARTITION p VALUES LESS THAN (-1));
+SQL
+
+case range-columns-tinyint-domain semantic-error InvalidQueryShape <<SQL
+CREATE TABLE invalid_domain (id TINYINT UNSIGNED) PARTITION BY RANGE COLUMNS (id) (PARTITION p VALUES LESS THAN (1000));
+SQL
+
+case range-columns-does-not-coerce-string-numbers semantic-error InvalidQueryShape <<SQL
+CREATE TABLE invalid_number (id INT) PARTITION BY RANGE COLUMNS (id) (PARTITION p VALUES LESS THAN ('42'));
+SQL
+
+case range-columns-rejects-text semantic-error InvalidQueryShape <<SQL
+CREATE TABLE invalid_type (message TEXT) PARTITION BY RANGE COLUMNS (message) (PARTITION p VALUES LESS THAN ('m'));
+SQL
+
+case unknown-key-expression-column semantic-error UnknownColumn <<SQL
+CREATE TABLE unresolved (id INT) PARTITION BY HASH (missing + 100) PARTITIONS 2;
+SQL
+
+case nonconstant-bound semantic-error InvalidQueryShape <<SQL
+CREATE TABLE nonconstant (id INT) PARTITION BY RANGE (id) (PARTITION p VALUES LESS THAN (id));
+SQL
+
+case random-partition-expression semantic-error InvalidQueryShape <<SQL
+CREATE TABLE volatile_key (id INT) PARTITION BY HASH (id + RAND()) PARTITIONS 2;
+SQL
+
+case missing-partition-column-in-unique-index semantic-error InvalidQueryShape <<SQL
+CREATE TABLE invalid_unique (id INT, bucket INT, UNIQUE KEY id_key(id)) PARTITION BY HASH (bucket + 1) PARTITIONS 2;
+SQL
+
+case prefixed-index-does-not-contain-whole-partition-field semantic-error InvalidQueryShape <<SQL
+CREATE TABLE invalid_prefix (code VARCHAR(20), UNIQUE KEY short_code(code(2))) PARTITION BY KEY (code) PARTITIONS 2;
+SQL
+
+case range-with-hash-subpartitions valid <<SQL
+CREATE TABLE composite (id INT, kind INT) PARTITION BY RANGE (id) SUBPARTITION BY HASH (kind) SUBPARTITIONS 2 (
+  PARTITION low_ids VALUES LESS THAN (100), PARTITION high_ids VALUES LESS THAN MAXVALUE
+);
+SQL
+
+case range-with-key-subpartitions valid <<SQL
+CREATE TABLE sales (id INT, placed DATE, PRIMARY KEY (id, placed))
+PARTITION BY RANGE (YEAR(placed)) PARTITIONS 2
+SUBPARTITION BY LINEAR KEY ALGORITHM=1 (id) SUBPARTITIONS 2
+(PARTITION historical VALUES LESS THAN (2025), PARTITION recent VALUES LESS THAN MAXVALUE);
+SQL
+
+case list-with-named-subpartitions valid <<SQL
+CREATE TABLE orders (id INT, stage INT)
+PARTITION BY LIST (stage) SUBPARTITION BY HASH (id + stage)
+(PARTITION p1 VALUES IN (0) COMMENT 'pending'
+  (SUBPARTITION s0 COMMENT 'first', SUBPARTITION s1),
+ PARTITION p2 VALUES IN (1) (SUBPARTITION s2, SUBPARTITION s3));
+SQL
+
+case subpartition-may-use-parent-key-column valid <<SQL
+CREATE TABLE t (id INT PRIMARY KEY) PARTITION BY RANGE (id) SUBPARTITION BY HASH (id)
+(PARTITION p VALUES LESS THAN MAXVALUE);
+SQL
+
+case subpartition-key-must-have-explicit-columns syntax-error ExpectedToken <<SQL
+CREATE TABLE t (id INT PRIMARY KEY) PARTITION BY RANGE (id) SUBPARTITION BY KEY()
+(PARTITION p VALUES LESS THAN MAXVALUE);
+SQL
+
+case unique-key-must-cover-both-partition-keys semantic-error InvalidQueryShape <<SQL
+CREATE TABLE t (id INT, tenant INT, PRIMARY KEY (id)) PARTITION BY RANGE (id) SUBPARTITION BY KEY(tenant)
+(PARTITION p VALUES LESS THAN MAXVALUE);
+SQL
+
+case unknown-subpartition-key semantic-error UnknownColumn <<SQL
+CREATE TABLE t (id INT) PARTITION BY RANGE (id) SUBPARTITION BY HASH(missing)
+(PARTITION p VALUES LESS THAN MAXVALUE);
+SQL
+
+case subpartition-hash-must-reference-a-field semantic-error InvalidQueryShape <<SQL
+CREATE TABLE t (id INT) PARTITION BY RANGE (id) SUBPARTITION BY HASH(1)
+(PARTITION p VALUES LESS THAN MAXVALUE);
+SQL
+
+case subpartitions-must-be-balanced semantic-error InvalidQueryShape <<SQL
+CREATE TABLE t (id INT) PARTITION BY RANGE (id) SUBPARTITION BY HASH(id)
+(PARTITION a VALUES LESS THAN (10) (SUBPARTITION s0, SUBPARTITION s1),
+ PARTITION b VALUES LESS THAN MAXVALUE (SUBPARTITION s2));
+SQL
+
+case subpartitions-cannot-mix-implicit-and-explicit semantic-error InvalidQueryShape <<SQL
+CREATE TABLE t (id INT) PARTITION BY RANGE (id) SUBPARTITION BY HASH(id) SUBPARTITIONS 1
+(PARTITION a VALUES LESS THAN (10) (SUBPARTITION s0), PARTITION b VALUES LESS THAN MAXVALUE);
+SQL
+
+case partition-name-is-unique-across-levels semantic-error DuplicateAlias <<SQL
+CREATE TABLE t (id INT) PARTITION BY RANGE (id) SUBPARTITION BY HASH(id)
+(PARTITION a VALUES LESS THAN (10) (SUBPARTITION b),
+ PARTITION b VALUES LESS THAN MAXVALUE (SUBPARTITION s1));
+SQL
+
+case total-partitions-limited-including-subpartitions semantic-error InvalidQueryShape <<SQL
+CREATE TABLE t (id INT) PARTITION BY RANGE (id) SUBPARTITION BY KEY(id) SUBPARTITIONS 4097
+(PARTITION a VALUES LESS THAN (10), PARTITION b VALUES LESS THAN MAXVALUE);
+SQL
+
+catalog existing <<DDL
+CREATE TABLE sales (id INT, placed DATE);
+CREATE TABLE staged (id INT, placed DATE);
+DDL
+
+case alter-table-add-partition-layout valid catalog=existing <<SQL
+ALTER TABLE sales PARTITION BY RANGE (YEAR(placed))
+  SUBPARTITION BY KEY (id) SUBPARTITIONS 2
+  (PARTITION historical VALUES LESS THAN (2025), PARTITION recent VALUES LESS THAN MAXVALUE);
+SQL
+
+case alter-can-use-added-column-in-partition-expression valid catalog=existing <<SQL
+ALTER TABLE sales ADD bucket INT PARTITION BY HASH (bucket + 1) PARTITIONS 3;
+SQL
+
+case alter-cannot-partition-on-removed-column semantic-error UnknownColumn catalog=existing <<SQL
+ALTER TABLE sales DROP COLUMN placed PARTITION BY KEY (placed) PARTITIONS 2;
+SQL
+
+case alter-can-use-renamed-column-in-partition-expression valid catalog=existing <<SQL
+ALTER TABLE sales RENAME COLUMN placed TO sold PARTITION BY HASH (year(sold)) PARTITIONS 2;
+SQL
+
+case alter-partition-unknown-column semantic-error UnknownColumn catalog=existing <<SQL
+ALTER TABLE sales PARTITION BY KEY (missing) PARTITIONS 2;
+SQL
+
+case alter-remove-partitioning-with-add valid catalog=existing <<SQL
+ALTER TABLE sales ADD archive_since DATE REMOVE PARTITIONING;
+SQL
+
+case alter-drop-named-partitions valid <<SQL
+ALTER TABLE sales DROP PARTITION p2024,p2025;
+SQL
+
+case alter-drop-partition-with-all-rejected syntax-error ExpectedToken <<SQL
+ALTER TABLE sales DROP PARTITION ALL;
+SQL
+
+case alter-truncate-all-and-named valid <<SQL
+ALTER TABLE sales TRUNCATE PARTITION ALL;
+ALTER TABLE sales TRUNCATE PARTITION `all`, recent;
+SQL
+
+case alter-increase-and-coalesce valid <<SQL
+ALTER TABLE sales ADD PARTITION PARTITIONS 3;
+ALTER TABLE sales COALESCE PARTITION 2;
+SQL
+
+case alter-maintenance-partition-actions valid <<SQL
+ALTER TABLE sales ANALYZE PARTITION ALL;
+ALTER TABLE sales CHECK PARTITION p1,p3;
+ALTER TABLE sales OPTIMIZE PARTITION p3;
+ALTER TABLE sales REPAIR PARTITION ALL;
+ALTER TABLE sales REBUILD PARTITION p1;
+SQL
+
+case alter-exchange-partitions valid catalog=existing <<SQL
+ALTER TABLE sales EXCHANGE PARTITION recent WITH TABLE staged WITHOUT VALIDATION;
+ALTER TABLE sales EXCHANGE PARTITION recent WITH TABLE staged WITH VALIDATION;
+SQL
+
+case alter-exchange-missing-staging-table semantic-error UnknownTable catalog=existing <<SQL
+ALTER TABLE sales EXCHANGE PARTITION recent WITH TABLE missing;
+SQL
+
+case alter-move-partition-tablespaces valid <<SQL
+ALTER TABLE sales DISCARD PARTITION historical TABLESPACE;
+ALTER TABLE sales IMPORT PARTITION ALL TABLESPACE;
+SQL
+
+case alter-cannot-mix-partition-maintenance-and-column-edits syntax-error ExpectedToken <<SQL
+ALTER TABLE sales ADD COLUMN note INT, OPTIMIZE PARTITION ALL;
+SQL
+
+case alter-cannot-combine-partition-by-using-comma syntax-error ExpectedToken <<SQL
+ALTER TABLE sales ADD COLUMN note INT, PARTITION BY HASH (note) PARTITIONS 2;
+SQL
+
+case select-assigned-partitions valid catalog=existing <<SQL
+SELECT s.id FROM sales PARTITION (historical, recent, historical) AS s WHERE s.id > 0;
+SQL
+
+case join-two-physical-partitions valid catalog=existing <<SQL
+SELECT s.id FROM sales PARTITION (historical) s
+JOIN staged PARTITION (queue) b ON b.id = s.id;
+SQL
+
+case insert-and-replace-into-partitions valid catalog=existing <<SQL
+INSERT INTO sales PARTITION (recent) (id,placed) VALUES (1,'2025-02-01');
+REPLACE INTO sales PARTITION (recent) (id,placed) VALUES (1,'2025-02-01');
+SQL
+
+case update-and-delete-through-partitions valid catalog=existing <<SQL
+UPDATE sales PARTITION (recent) s SET s.placed = '2025-03-01' WHERE s.id = 1;
+DELETE FROM sales AS s PARTITION (historical) WHERE s.id = 3;
+SQL
+
+case delete-multiple-from-partitioned-sources valid catalog=existing <<SQL
+DELETE s FROM sales PARTITION (recent) AS s JOIN staged AS b ON s.id = b.id;
+DELETE FROM s USING sales PARTITION (recent) AS s JOIN staged AS b ON s.id = b.id;
+SQL
+
+case partition-selection-is-not-a-delete-alias syntax-error ExpectedToken <<SQL
+DELETE FROM sales PARTITION (recent) USING sales;
+SQL
+
+case delete-alias-must-precede-partition-selection syntax-error ExpectedToken <<SQL
+DELETE FROM sales PARTITION (recent) AS s WHERE s.id = 1;
+SQL
+
+case partition-selection-cannot-target-cte semantic-error InvalidQueryShape <<SQL
+WITH t AS (SELECT 1 AS id) SELECT * FROM t PARTITION (p0);
+SQL
+
+case partition-selection-requires-at-least-one-name syntax-error ExpectedToken <<SQL
+SELECT id FROM sales PARTITION ();
+SQL
+
+case partition-selection-does-not-accept-symbolic-all syntax-error ExpectedToken <<SQL
+SELECT id FROM sales PARTITION (ALL);
+SQL
+
+case add-range-partitions-with-named-bounds valid <<SQL
+ALTER TABLE sales ADD PARTITION (PARTITION p2 VALUES LESS THAN (30), PARTITION p3 VALUES LESS THAN MAXVALUE);
+SQL
+
+case add-partition-with-named-hash-layout valid <<SQL
+ALTER TABLE sales ADD PARTITION (PARTITION new_shard COMMENT 'added shard');
+SQL
+
+case add-list-subpartitions-with-tuples valid <<SQL
+ALTER TABLE sales ADD PARTITION (
+  PARTITION new_items VALUES IN ((1,'A'), (2,'B')) (SUBPARTITION p0, SUBPARTITION p1)
+);
+SQL
+
+case split-and-merge-range-partitions valid <<SQL
+ALTER TABLE sales REORGANIZE PARTITION recent, historical INTO
+(PARTITION current_year VALUES LESS THAN (2025), PARTITION archived VALUES LESS THAN MAXVALUE);
+SQL
+
+case reorganize-partition-without-explicit-targets valid <<SQL
+ALTER TABLE sales REORGANIZE PARTITION;
+SQL
+
+case reorganize-must-name-partitions-for-into syntax-error ExpectedToken <<SQL
+ALTER TABLE sales REORGANIZE PARTITION ALL INTO (PARTITION new_shard);
+SQL
+
+case add-list-names-are-unique semantic-error DuplicateAlias <<SQL
+ALTER TABLE sales ADD PARTITION (PARTITION new_items VALUES IN (1), PARTITION new_items VALUES IN (2));
+SQL
+
+case add-range-bounds-are-monotone semantic-error InvalidQueryShape <<SQL
+ALTER TABLE sales ADD PARTITION (PARTITION early_items VALUES LESS THAN (7), PARTITION late_items VALUES LESS THAN (6));
+SQL
+
+case add-list-tuples-have-consistent-width syntax-error ExpectedToken <<SQL
+ALTER TABLE sales ADD PARTITION (PARTITION new_items VALUES IN ((1,'A'), (2,'B',3)));
+SQL
+
+case partition-catalog-filter-by-current-database valid <<SQL
+SELECT partition_name FROM information_schema.partitions WHERE table_schema = DATABASE();
+SELECT SCHEMA (), DATABASE ();
+SQL
+
+case current-database-cannot-take-arguments syntax-error ExpectedToken <<SQL
+SELECT DATABASE(1);
+SQL

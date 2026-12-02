@@ -1,0 +1,74 @@
+catalog measurements <<DDL
+CREATE TABLE items (id INT, label VARCHAR(20));
+DDL
+
+case ordered-values valid catalog=measurements <<SQL
+SELECT GROUP_CONCAT(DISTINCTROW label, id ORDER BY 2 DESC, label ASC SEPARATOR '|') FROM items;
+SQL
+
+case decimal-order-is-expression valid catalog=measurements <<SQL
+SELECT GROUP_CONCAT(label ORDER BY 2.5 SEPARATOR '') FROM items;
+SQL
+
+case reject-wildcard syntax-error ExpectedToken <<SQL
+SELECT GROUP_CONCAT(*) FROM items;
+SQL
+
+case reject-nonliteral-separator syntax-error ExpectedToken <<SQL
+SELECT GROUP_CONCAT(label SEPARATOR CONCAT('a','b')) FROM items;
+SQL
+
+case require-by syntax-error ExpectedToken <<SQL
+SELECT GROUP_CONCAT(label ORDER id) FROM items;
+SQL
+
+case missing-order-position semantic-error InvalidQueryShape catalog=measurements <<SQL
+SELECT GROUP_CONCAT(label ORDER BY 2) FROM items;
+SQL
+
+case zero-order-position semantic-error InvalidQueryShape catalog=measurements <<SQL
+SELECT GROUP_CONCAT(label ORDER BY 0) FROM items;
+SQL
+
+case hexadecimal-and-bit-delimiter valid catalog=measurements <<SQL
+SELECT GROUP_CONCAT(label ORDER BY id SEPARATOR 0x7), GROUP_CONCAT(label SEPARATOR B'1111100') FROM items;
+SQL
+
+case require-even-quoted-hexadecimal syntax-error ExpectedToken <<SQL
+SELECT GROUP_CONCAT(label SEPARATOR X'1') FROM items;
+SQL
+
+case reject-malformed-bits syntax-error ExpectedToken <<SQL
+SELECT GROUP_CONCAT(label SEPARATOR 0b12) FROM items;
+SQL
+
+case unsigned-outside-ordinal-range valid catalog=measurements <<SQL
+SELECT GROUP_CONCAT(label ORDER BY 18446744073709551616) FROM items;
+SQL
+
+case unary-plus-ordinal semantic-error InvalidQueryShape catalog=measurements <<SQL
+SELECT GROUP_CONCAT(label ORDER BY +2) FROM items;
+SQL
+
+case all-limit-forms valid catalog=measurements <<SQL
+SELECT GROUP_CONCAT(label ORDER BY id LIMIT 3),
+       GROUP_CONCAT(label SEPARATOR ':' LIMIT 2 OFFSET 1),
+       GROUP_CONCAT(label ORDER BY id DESC LIMIT 1, 2)
+FROM items;
+SQL
+
+case limit-parameters valid catalog=measurements <<SQL
+SELECT GROUP_CONCAT(label ORDER BY id LIMIT ? OFFSET ?) FROM items;
+SQL
+
+case limit-count-must-be-integer syntax-error ExpectedToken <<SQL
+SELECT GROUP_CONCAT(label LIMIT 1.5) FROM items;
+SQL
+
+case negative-ordinal-is-not-a-field semantic-error InvalidQueryShape catalog=measurements <<SQL
+SELECT GROUP_CONCAT(label ORDER BY -1) FROM items;
+SQL
+
+case window-usage semantic-error InvalidQueryShape catalog=measurements <<SQL
+SELECT GROUP_CONCAT(label ORDER BY id) OVER () FROM items;
+SQL

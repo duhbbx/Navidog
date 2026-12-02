@@ -1,0 +1,43 @@
+case procedural-anchored-parameters-and-rows routine-valid <<SQL
+CREATE FUNCTION account_label(p billing.accounts.id%TYPE) RETURNS billing.accounts.label%TYPE
+LANGUAGE plpgsql AS $body$
+<<outer_scope>>
+DECLARE
+  account_row billing.accounts%ROWTYPE;
+  key_to_read p%TYPE;
+  id_list billing.accounts.id%TYPE[];
+  next_key outer_scope.key_to_read%TYPE;
+BEGIN
+  key_to_read := p;
+  SELECT * INTO account_row FROM billing.accounts WHERE id = outer_scope.key_to_read;
+  account_row.label := upper(account_row.label);
+  RETURN account_row.label;
+END;
+$body$;
+SQL
+
+case record-into-and-fields routine-valid <<SQL
+CREATE FUNCTION read_record() RETURNS text LANGUAGE plpgsql AS $$
+DECLARE
+  row_data record;
+BEGIN
+  SELECT 4 AS id, 'sample' AS label INTO row_data;
+  row_data.label := upper(row_data.label);
+  RETURN row_data.label;
+END;
+$$;
+SQL
+
+case unknown-local-type-anchor routine-error UnknownColumn <<SQL
+CREATE FUNCTION sample() RETURNS int LANGUAGE plpgsql AS $$
+DECLARE x missing%TYPE;
+BEGIN RETURN 0; END;
+$$;
+SQL
+
+case anchored-row-with-scalar-target routine-error InvalidQueryShape <<SQL
+CREATE PROCEDURE sample() LANGUAGE plpgsql AS $$
+DECLARE r object_name%ROWTYPE; other_value int;
+BEGIN SELECT 1, 2 INTO r, other_value; END;
+$$;
+SQL

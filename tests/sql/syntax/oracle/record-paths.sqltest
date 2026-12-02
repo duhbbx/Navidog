@@ -1,0 +1,119 @@
+catalog inventory_fixture <<DDL
+CREATE TABLE inventory (id NUMBER PRIMARY KEY, amount NUMBER);
+DDL
+
+case nested-field-assignment routine-valid <<SQL
+DECLARE TYPE entry_t IS RECORD (amount NUMBER DEFAULT 3);
+  TYPE payload_t IS RECORD (details entry_t);
+  payload payload_t;
+BEGIN payload.details.amount := payload.details.amount + 1; END;
+/
+SQL
+
+case nested-scoped-field-assignment routine-valid <<SQL
+<<outer_block>>
+DECLARE TYPE entry_t IS RECORD (amount NUMBER);
+  TYPE payload_t IS RECORD (details entry_t);
+  payload payload_t;
+BEGIN outer_block.payload.details.amount := 4; END;
+/
+SQL
+
+case nested-member-type-anchor routine-valid <<SQL
+<<outer_block>>
+DECLARE TYPE entry_t IS RECORD (amount NUMBER);
+  TYPE payload_t IS RECORD (details entry_t);
+  payload payload_t;
+  actual_qty outer_block.payload.details.amount%TYPE := 4;
+  copied_entry payload.details%TYPE;
+BEGIN copied_entry.amount := actual_qty; END;
+/
+SQL
+
+case nested-rowtype-from-catalog routine-valid catalog=inventory_fixture <<SQL
+DECLARE TYPE payload_t IS RECORD (details inventory%ROWTYPE);
+  payload payload_t;
+BEGIN payload.details.amount := payload.details.id; END;
+/
+SQL
+
+case select-into-nested-scalar-fields routine-valid catalog=inventory_fixture <<SQL
+DECLARE TYPE entry_t IS RECORD (item_id NUMBER, amount NUMBER);
+  TYPE payload_t IS RECORD (details entry_t);
+  payload payload_t;
+BEGIN
+  SELECT id, amount INTO payload.details.item_id, payload.details.amount
+  FROM inventory WHERE id = 1;
+END;
+/
+SQL
+
+case select-into-nested-record-field routine-valid catalog=inventory_fixture <<SQL
+DECLARE TYPE entry_t IS RECORD (item_id NUMBER, amount NUMBER);
+  TYPE payload_t IS RECORD (details entry_t);
+  payload payload_t;
+BEGIN SELECT id, amount INTO payload.details FROM inventory WHERE id = 1; END;
+/
+SQL
+
+case select-into-nested-record-width-invalid routine-error InvalidQueryShape catalog=inventory_fixture <<SQL
+DECLARE TYPE entry_t IS RECORD (item_id NUMBER, amount NUMBER);
+  TYPE payload_t IS RECORD (details entry_t);
+  payload payload_t;
+BEGIN SELECT id INTO payload.details FROM inventory WHERE id = 1; END;
+/
+SQL
+
+case unknown-nested-member-read routine-error UnknownColumn <<SQL
+DECLARE TYPE entry_t IS RECORD (amount NUMBER);
+  TYPE payload_t IS RECORD (details entry_t);
+  payload payload_t;
+BEGIN payload.details.amount := payload.details.missing; END;
+/
+SQL
+
+case unknown-nested-assignment-target routine-error UnknownColumn <<SQL
+DECLARE TYPE entry_t IS RECORD (amount NUMBER);
+  TYPE payload_t IS RECORD (details entry_t);
+  payload payload_t;
+BEGIN payload.details.missing := 4; END;
+/
+SQL
+
+case unknown-nested-into-target routine-error UnknownColumn <<SQL
+DECLARE TYPE entry_t IS RECORD (amount NUMBER);
+  TYPE payload_t IS RECORD (details entry_t);
+  payload payload_t;
+BEGIN SELECT 4 INTO payload.details.missing FROM DUAL; END;
+/
+SQL
+
+case scalar-field-cannot-qualify-another-member routine-error UnknownColumn <<SQL
+DECLARE TYPE entry_t IS RECORD (amount NUMBER);
+  TYPE payload_t IS RECORD (details entry_t);
+  payload payload_t;
+BEGIN payload.details.amount.nonexistent := 4; END;
+/
+SQL
+
+case unknown-nested-type-anchor routine-error UnknownColumn <<SQL
+DECLARE TYPE entry_t IS RECORD (amount NUMBER);
+  TYPE payload_t IS RECORD (details entry_t);
+  payload payload_t;
+  actual_qty payload.details.missing%TYPE;
+BEGIN NULL; END;
+/
+SQL
+
+case cursor-into-nested-record-member routine-valid catalog=inventory_fixture <<SQL
+DECLARE TYPE entry_t IS RECORD (amount NUMBER);
+  TYPE payload_t IS RECORD (details entry_t);
+  payload payload_t;
+  cursor_value SYS_REFCURSOR;
+BEGIN
+  OPEN cursor_value FOR SELECT amount FROM inventory;
+  FETCH cursor_value INTO payload.details.amount;
+  CLOSE cursor_value;
+END;
+/
+SQL

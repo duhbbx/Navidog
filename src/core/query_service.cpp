@@ -218,7 +218,14 @@ public:
                     if((first=="COMMIT" || first=="END") && active.db->transactionState()==TransactionState::Failed)throw std::runtime_error("事务已失败，请执行 ROLLBACK");
                     const bool control=QStringList{"BEGIN","START","COMMIT","ROLLBACK","SAVEPOINT","RELEASE","END"}.contains(first);
                     if(!options.autoCommit && !control && active.db->transactionState()==TransactionState::Idle){auto began=active.db->transaction(TransactionAction::Begin,cancel);if(!began.error.isEmpty())throw std::runtime_error(began.error.toStdString());}
-                    const bool catalogShape=QStringList{"CREATE","ALTER","DROP","RENAME","COMMENT"}.contains(first);
+                    const auto* analysis = i < std::size_t(outcome.analysis.statements.size()) ?
+                        &outcome.analysis.statements[int(i)] : nullptr;
+                    const bool explainedDdl = first == "EXPLAIN" && analysis &&
+                        analysis->index == int(i) && analysis->explainCreatesObject;
+                    const bool catalogShape = explainedDdl ||
+                        QStringList{"CREATE","ALTER","DROP","RENAME","COMMENT"}.contains(first);
+                    if (explainedDdl && analysis->explainCreatesTemporaryObject)
+                        outcome.sessionContextChanged = true;
                     const bool structure=catalogShape || QStringList{"TRUNCATE","GRANT","REVOKE","SET","USE","DO","CALL","EXEC","EXECUTE","DECLARE","DISCARD"}.contains(first);
                     if(structure && !outcome.metadataChanged){outcome.metadataChanged=true;if(structureChanged)structureChanged();}
                     if(first=="SET" || first=="USE" || first=="DECLARE" || first=="DISCARD" || first=="CALL" || first=="EXEC" || first=="EXECUTE" || first=="DO")outcome.sessionContextChanged=true;
@@ -326,7 +333,7 @@ bool QueryService::metadata(const ConnectionProfile& original,const QString& dat
     if(metadataPath_.isEmpty() || metadataLoads_>=8 || (refresh && (busy() || metadataRefreshing_)))return false;
     if(refresh){metadataRefreshing_=true;metadataCancellation_=cancellation();}
     auto token=refresh?metadataCancellation_:cancellation();auto profile=original;
-    if(!database.isEmpty() && profile.driver!=DatabaseKind::SQLite && !usesSchemaAtConnection(profile.driver))profile.database=database;
+    profile.database=metadataDatabase(profile,database);
     if(refresh){metadataProfileId_=profile.id;metadataDatabase_=profile.database;}
     if(refresh)invalidateMetadata(profile.id,profile.database);
     const auto epoch=metadataEpochs_.value(profile.id);const auto path=metadataPath_;++metadataLoads_;

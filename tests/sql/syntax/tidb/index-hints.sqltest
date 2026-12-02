@@ -1,0 +1,16 @@
+case empty-force-and-ignore-lists valid <<SQL
+SELECT * FROM events FORCE INDEX ();
+SELECT * FROM events IGNORE INDEX ();
+SQL
+
+case native-use-force-combination valid <<SQL
+SELECT * FROM events USE INDEX FOR GROUP BY (ix_class) FORCE INDEX FOR ORDER BY (ix_time);
+SQL
+
+case single-delete-hint valid <<SQL
+DELETE FROM events USE INDEX (ix_time) WHERE id=2;
+SQL
+
+case not-a-string-index-name syntax-error ExpectedToken <<SQL
+SELECT * FROM events USE INDEX ('ix_time');
+SQL

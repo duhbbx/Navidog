@@ -1,0 +1,35 @@
+case fractional-wait valid <<SQL
+SELECT id FROM jobs FOR UPDATE WAIT 0.125;
+SQL
+
+case exponent-wait valid <<SQL
+SELECT id FROM jobs FOR UPDATE WAIT 1e2;
+SQL
+
+case no-wait-alternative valid <<SQL
+SELECT id FROM jobs FOR UPDATE NO_WAIT;
+SQL
+
+case update-skip-locked valid <<SQL
+SELECT id FROM jobs LIMIT 10 FOR UPDATE SKIP LOCKED;
+SQL
+
+case standard-legacy-share valid <<SQL
+SELECT id FROM jobs LOCK IN SHARE MODE;
+SQL
+
+case compound-locking-tail valid <<SQL
+SELECT id FROM jobs UNION SELECT id FROM archive FOR UPDATE;
+SQL
+
+case legacy-share-without-options syntax-error ExpectedToken <<SQL
+SELECT id FROM jobs LOCK IN SHARE MODE NOWAIT;
+SQL
+
+case no-table-list-in-mysql-mode syntax-error ExpectedToken <<SQL
+SELECT id FROM jobs FOR UPDATE OF jobs;
+SQL
+
+case no-modified-share-in-mysql-mode syntax-error ExpectedToken <<SQL
+SELECT id FROM jobs FOR SHARE;
+SQL

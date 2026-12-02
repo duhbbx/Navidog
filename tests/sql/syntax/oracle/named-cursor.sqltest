@@ -1,0 +1,87 @@
+case oracle-named-cursor-parameters routine-valid <<SQL
+DECLARE
+  min_value NUMBER := 5;
+  total NUMBER := 0;
+  CURSOR lines(p_min IN NUMBER, p_max NUMBER DEFAULT min_value + 5)
+    IS SELECT item_id, qty AS ordered_quantity FROM items WHERE qty BETWEEN p_min AND p_max;
+BEGIN
+  FOR line IN lines(1) LOOP
+    total := total + line.ordered_quantity;
+  END LOOP;
+  FOR line IN lines(p_max => min_value, p_min => 2) LOOP
+    total := total + line.item_id;
+  END LOOP;
+END;
+SQL
+
+case oracle-cursor-defaults-no-parentheses routine-valid <<SQL
+DECLARE CURSOR quantities(max_qty NUMBER DEFAULT 10) IS
+  SELECT 1 AS item_qty FROM dual WHERE 1 <= max_qty;
+BEGIN
+  FOR row_value IN quantities LOOP
+    process_row(row_value.item_qty);
+  END LOOP;
+END;
+SQL
+
+case oracle-cursor-same-scope-duplicate routine-error DuplicateAlias <<SQL
+DECLARE CURSOR items IS SELECT 1 AS first_item FROM dual;
+        CURSOR items IS SELECT 2 AS second_item FROM dual;
+BEGIN NULL; END;
+SQL
+
+case oracle-cursor-rejects-constrained-formal routine-error InvalidQueryShape <<SQL
+DECLARE CURSOR items(p_id NUMBER(5, 2)) IS SELECT 1 AS first_item FROM dual;
+BEGIN NULL; END;
+SQL
+
+case oracle-cursor-select-into-invalid routine-error InvalidQueryShape <<SQL
+DECLARE target NUMBER;
+        CURSOR items IS SELECT 1 AS item_id INTO target FROM dual;
+BEGIN NULL; END;
+SQL
+
+case oracle-cursor-select-projections-need-distinct-names routine-error DuplicateAlias <<SQL
+DECLARE CURSOR items IS SELECT 1 AS item_id, 2 AS item_id FROM dual;
+BEGIN NULL; END;
+SQL
+
+case oracle-cursor-formal-must-be-bound routine-error InvalidQueryShape <<SQL
+DECLARE CURSOR items(p_min NUMBER) IS SELECT p_min AS item_id FROM dual;
+BEGIN FOR item IN items LOOP NULL; END LOOP; END;
+SQL
+
+case oracle-cursor-formal-cannot-be-bound-twice routine-error InvalidQueryShape <<SQL
+DECLARE CURSOR items(p_min NUMBER) IS SELECT p_min AS item_id FROM dual;
+BEGIN FOR item IN items(1, p_min => 2) LOOP NULL; END LOOP; END;
+SQL
+
+case oracle-cursor-formal-must-exist routine-error InvalidQueryShape <<SQL
+DECLARE CURSOR items(p_min NUMBER DEFAULT 1) IS SELECT p_min AS item_id FROM dual;
+BEGIN FOR item IN items(unknown_arg => 2) LOOP NULL; END LOOP; END;
+SQL
+
+case oracle-cursor-scalar-record-field-must-exist routine-error UnknownColumn <<SQL
+DECLARE CURSOR items IS SELECT 1 AS item_id FROM dual;
+        total NUMBER := 0;
+BEGIN FOR item IN items LOOP total := item.unknown_field; END LOOP; END;
+SQL
+
+case oracle-cursor-formals-are-not-block-variables routine-error UnknownColumn <<SQL
+DECLARE CURSOR items(p_min NUMBER) IS SELECT p_min AS item_id FROM dual;
+        total NUMBER := 0;
+BEGIN total := p_min; END;
+SQL
+
+case oracle-package-body-private-cursor routine-valid <<SQL
+CREATE OR REPLACE PACKAGE BODY item_tools AS
+  CURSOR items IS SELECT 1 AS item_id FROM dual;
+  FUNCTION first_item RETURN NUMBER AS
+  BEGIN
+    FOR item IN items LOOP
+      RETURN item.item_id;
+    END LOOP;
+    RETURN NULL;
+  END first_item;
+END item_tools;
+SQL

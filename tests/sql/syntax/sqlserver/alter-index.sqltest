@@ -1,0 +1,111 @@
+catalog warehouse <<DDL
+CREATE TABLE dbo.inventory (id INT, quantity INT);
+CREATE TABLE dbo.shipments (id INT);
+DDL
+
+case rebuild-index valid catalog=warehouse <<SQL
+ALTER INDEX ix_inventory ON dbo.inventory REBUILD WITH (FILLFACTOR = 80, PAD_INDEX = ON, MAXDOP = 2);
+SQL
+
+case disable-all-indexes valid catalog=warehouse <<SQL
+ALTER INDEX ALL ON dbo.inventory DISABLE;
+SQL
+
+case quoted-index-all-is-an-index-name valid catalog=warehouse <<SQL
+ALTER INDEX [ALL] ON dbo.inventory DISABLE;
+SQL
+
+case reorganize-index valid catalog=warehouse <<SQL
+ALTER INDEX ix_inventory ON dbo.inventory REORGANIZE PARTITION = 2 WITH (LOB_COMPACTION = OFF);
+SQL
+
+case reorganize-columnstore-index valid catalog=warehouse <<SQL
+ALTER INDEX ix_inventory ON dbo.inventory REORGANIZE WITH (COMPRESS_ALL_ROW_GROUPS = ON);
+SQL
+
+case set-index-options valid catalog=warehouse <<SQL
+ALTER INDEX ix_inventory ON dbo.inventory SET (ALLOW_ROW_LOCKS = OFF, OPTIMIZE_FOR_SEQUENTIAL_KEY = ON);
+SQL
+
+case set-index-compression-delay valid catalog=warehouse <<SQL
+ALTER INDEX ix_inventory ON dbo.inventory SET (COMPRESSION_DELAY = 20 MINUTES);
+SQL
+
+case rebuild-index-with-scalar-partition valid catalog=warehouse <<SQL
+ALTER INDEX ix_inventory ON dbo.inventory REBUILD PARTITION = ABS(2) WITH (MAXDOP = 2);
+SQL
+
+case rebuild-index-with-subquery-partition valid catalog=warehouse <<SQL
+ALTER INDEX ix_inventory ON dbo.inventory REBUILD PARTITION = (SELECT MAX(id) FROM dbo.shipments);
+SQL
+
+case rebuild-all-partitions-compress-ranges valid catalog=warehouse <<SQL
+ALTER INDEX ix_inventory ON dbo.inventory REBUILD PARTITION = ALL WITH
+  (DATA_COMPRESSION = ROW ON PARTITIONS (1, 4 TO 6),
+   DATA_COMPRESSION = PAGE ON PARTITIONS (2 TO 3),
+   XML_COMPRESSION = ON ON PARTITIONS (1 TO 6));
+SQL
+
+case online-rebuild-with-low-priority valid catalog=warehouse <<SQL
+ALTER INDEX ix_inventory ON dbo.inventory REBUILD PARTITION = 2 WITH
+  (ONLINE = ON (WAIT_AT_LOW_PRIORITY (MAX_DURATION = 5 MINUTES, ABORT_AFTER_WAIT = SELF)));
+SQL
+
+case rebuild-resumable valid catalog=warehouse <<SQL
+ALTER INDEX ix_inventory ON dbo.inventory REBUILD WITH (ONLINE = ON, RESUMABLE = ON, MAX_DURATION = 20);
+SQL
+
+case resume-index-valid-options valid catalog=warehouse <<SQL
+ALTER INDEX ix_inventory ON dbo.inventory RESUME WITH
+  (MAXDOP = 2, MAX_DURATION = 20 MINUTES, WAIT_AT_LOW_PRIORITY (MAX_DURATION = 0, ABORT_AFTER_WAIT = NONE));
+SQL
+
+case pause-index-on-view valid <<SQL
+ALTER INDEX ix_summary ON dbo.inventory_summary PAUSE;
+SQL
+
+case abort-index-with-default-schema valid <<SQL
+ALTER INDEX ix_inventory ON app..inventory ABORT;
+SQL
+
+case alter-index-missing-table semantic-error UnknownTable catalog=warehouse <<SQL
+ALTER INDEX ix_inventory ON dbo.nonexistent REBUILD;
+SQL
+
+case alter-index-no-option-for-matching-action syntax-error ExpectedToken <<SQL
+ALTER INDEX ix_inventory ON dbo.inventory SET (FILLFACTOR = 90);
+SQL
+
+case alter-index-invalid-boolean syntax-error ExpectedToken <<SQL
+ALTER INDEX ix_inventory ON dbo.inventory REORGANIZE WITH (LOB_COMPACTION = YES);
+SQL
+
+case alter-index-compression-ranges-require-explicit-partition syntax-error ExpectedToken <<SQL
+ALTER INDEX ix_inventory ON dbo.inventory REBUILD WITH (DATA_COMPRESSION = ROW ON PARTITIONS (2));
+SQL
+
+case alter-index-duplicate-option syntax-error InvalidQueryShape <<SQL
+ALTER INDEX ix_inventory ON dbo.inventory REBUILD WITH (FILLFACTOR = 80, FILLFACTOR = 90);
+SQL
+
+case alter-index-invalid-fillfactor syntax-error InvalidQueryShape <<SQL
+ALTER INDEX ix_inventory ON dbo.inventory REBUILD WITH (FILLFACTOR = 150);
+SQL
+
+case alter-index-invalid-partition-range syntax-error InvalidQueryShape <<SQL
+ALTER INDEX ix_inventory ON dbo.inventory REBUILD PARTITION = ALL WITH
+  (DATA_COMPRESSION = ROW ON PARTITIONS (9 TO 1));
+SQL
+
+case alter-index-resumable-requires-online syntax-error InvalidQueryShape <<SQL
+ALTER INDEX ix_inventory ON dbo.inventory REBUILD WITH (RESUMABLE = ON);
+SQL
+
+case alter-index-resume-requires-index-name syntax-error InvalidQueryShape <<SQL
+ALTER INDEX ALL ON dbo.inventory RESUME;
+SQL
+
+case alter-index-abort-self-needs-wait syntax-error InvalidQueryShape <<SQL
+ALTER INDEX ix_inventory ON dbo.inventory RESUME WITH
+  (WAIT_AT_LOW_PRIORITY (MAX_DURATION = 0, ABORT_AFTER_WAIT = SELF));
+SQL

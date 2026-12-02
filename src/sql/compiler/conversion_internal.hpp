@@ -1,6 +1,11 @@
 #pragma once
 #include "navidog/sql/compiler/conversion.hpp"
+#include <set>
 namespace navidog::sql::compiler {
+inline constexpr std::string_view postgresRaiseLevels[]{
+    "DEBUG", "LOG", "INFO", "NOTICE", "WARNING", "EXCEPTION"};
+inline constexpr std::string_view postgresRaiseOptions[]{
+    "MESSAGE", "DETAIL", "HINT", "ERRCODE", "COLUMN", "CONSTRAINT", "DATATYPE", "TABLE", "SCHEMA"};
 struct PgDiagnosticFieldInfo {
   PgDiagnosticField id;
   const char *spelling;
@@ -71,14 +76,78 @@ inline bool isSimpleMySqlUserVariable(const std::string &value) {
   return value.size()>1 && value.front()=='@' &&
          value.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789$_",1)==std::string::npos;
 }
+enum class OracleLocalCallable { Subprogram, RecordConstructor };
+RoutineDefinition oracleLocalSignature(const RoutineAst &, const OracleLocalSubprogram &);
+RoutineDefinition oracleRecordSignature(const RoutineAst &, OracleRecordTypeId);
+template<class Visit>
+void forEachOracleLocalCallable(const RoutineAst &ast, ProceduralScopeId scope, std::size_t offset, Visit visit) {
+  std::set<std::string> inner;
+  for (; scope; scope = ast.scopes.at(scope).parent) {
+    const auto &block = ast.scopes.at(scope);
+    std::set<std::string> here;
+    for (const auto id : block.oracleSubprograms) {
+      const auto &local = ast.oracleSubprograms.at(id);
+      if (local.declaration.header.end > offset) continue;
+      visit(OracleLocalCallable::Subprogram, id, !inner.count(local.declaration.name));
+      here.insert(local.declaration.name);
+    }
+    for (const auto id : block.oracleRecordTypes) {
+      const auto &record = ast.oracleRecordTypes.at(id);
+      if (record.origin.end > offset) continue;
+      visit(OracleLocalCallable::RecordConstructor, id, !inner.count(record.name));
+      here.insert(record.name);
+    }
+    inner.merge(here);
+  }
+}
 inline const std::string &routineSymbolLabel(const RoutineAst &ast, const ProceduralSymbol &symbol) {
   static const std::string noQualifier;
   if (isMySqlDialect(ast.dialect)) return noQualifier;
   const auto &scope = ast.scopes.at(symbol.scope);
   return symbol.kind == SymbolKind::ExceptionStatus ? ast.scopes.at(scope.parent).label : scope.label;
 }
+inline std::shared_ptr<const TableDefinition> proceduralRecordType(
+    const RoutineCompilation &routine, ProceduralScopeId scope, ProceduralSymbolId symbol) {
+  for (auto id = scope; id; id = routine.ast.scopes.at(id).parent) {
+    const auto entry = routine.queryLoopRecords.find(id);
+    if (entry != routine.queryLoopRecords.end() && entry->second.first == symbol)
+      return entry->second.second;
+  }
+  const auto definition = routine.records.find(symbol);
+  return definition == routine.records.end() ? nullptr : definition->second;
+}
+inline bool isPostgresTriggerRow(const RoutineAst &ast, const ProceduralSymbol &symbol) {
+  return ast.postgresTrigger && symbol.kind == SymbolKind::Implicit &&
+         (symbol.name == "new" || symbol.name == "old");
+}
+inline bool sqlRoutineSymbolVisible(const RoutineAst &ast, const ProceduralSymbol &symbol) {
+  return ast.postgresBody == PostgresRoutineBody::PlPgSql ||
+         symbol.kind != SymbolKind::Parameter || symbol.mode != ParameterMode::Out;
+}
+template<class Visit> void forEachPostgresParameter(const RoutineAst &ast, Visit visit) {
+  std::size_t ordinal = 0;
+  for (const auto id : ast.parameters)
+    if (sqlRoutineSymbolVisible(ast, ast.symbols[id]))
+      visit(++ordinal, id);
+  for (const auto &column : ast.postgresOutputColumns)
+    if (column.symbol)
+      visit(++ordinal, column.symbol);
+}
+inline bool postgresRoutineHasOutputParameters(const RoutineAst &ast) {
+  if (!ast.postgresOutputColumns.empty()) return true;
+  for (const auto id : ast.parameters)
+    if (ast.symbols[id].mode != ParameterMode::In)
+      return true;
+  return false;
+}
+inline bool postgresFunctionAllowsBareReturn(const RoutineAst &ast) {
+  return ast.postgresSetReturning || postgresRoutineHasOutputParameters(ast) ||
+         (ast.result.anchor == TypeAnchor::None && !ast.result.name.empty() &&
+          ast.result.name.back() == "void" &&
+          (ast.result.name.size() == 1 || (ast.result.name.size() == 2 && ast.result.name.front() == "pg_catalog")));
+}
 inline bool routineSymbolWritable(Dialect dialect, const ProceduralSymbol &symbol) {
-  return symbol.kind != SymbolKind::ExceptionStatus &&
+  return !symbol.constant && symbol.kind != SymbolKind::ExceptionStatus &&
          !(dialect == Dialect::Oracle &&
            (symbol.kind == SymbolKind::LoopIndex ||
             (symbol.kind == SymbolKind::Parameter && symbol.mode == ParameterMode::In)));
@@ -93,23 +162,59 @@ std::string normalizeConversionScript(Dialect, const std::string &,
                                       std::vector<std::size_t> *clientSeparators = nullptr);
 RoutineCompilation compileRoutinePrefix(Dialect, std::string, LanguageOptions,
                                         const CatalogSnapshot *, NameResolutionContext = {});
+inline bool oracleRefcursor(const ProceduralSymbol &symbol) {
+  if (symbol.oracleRefCursorType || symbol.inheritedOracleCursor) return true;
+  const auto &type = symbol.type;
+  return type.anchor == TypeAnchor::None && !type.arrayDimensions &&
+      !type.name.empty() && type.name.back() == "SYS_REFCURSOR" &&
+      (type.name.size() == 1 || (type.name.size() == 2 && type.name[0] == "STANDARD") ||
+       (type.name.size() == 3 && type.name[0] == "SYS" && type.name[1] == "STANDARD"));
+}
+inline bool postgresRefcursor(const ProceduralSymbol &symbol) {
+  const auto &type = symbol.type;
+  return type.anchor == TypeAnchor::None && !type.arrayDimensions &&
+         !type.name.empty() && type.name.back() == "refcursor" &&
+         (type.name.size() == 1 || (type.name.size() == 2 && type.name.front() == "pg_catalog"));
+}
 struct RoutineCompletionSite {
   std::size_t offset = std::string::npos;
   bool statement = false;
+  bool oracleProcedureName = false;
+  bool oraclePackageName = false;
+  bool returnQueryStart = false;
+  bool queryForStart = false;
+  bool oracleCursorForStart = false;
+  bool postgresCursorForStart = false;
+  bool cursorOpenQueryStart = false;
+  bool oracleCursorOpenStatic = false;
+  std::vector<std::string> cursorKeywords;
+  std::map<std::string, bool> sqlServerDeclaredCursors; // Spelling and explicit GLOBAL scope.
+  bool cursorAssociationPresent = false;
+  std::vector<std::string> cursorArguments;
   bool closesIf = false;
   bool cursorName = false;
   bool variableTarget = false;
   bool scalarVariable = false;
   bool labelTarget = false;
   bool preparedNameTarget = false;
+  bool preparedSqlLiteral = false;
+  bool dynamicSqlLiteral = false;
+  bool declarationType = false;
+  bool oracleRefCursorReturn = false;
+  bool anchorCanBeColumn = true;
+  bool anchorSuffix = false;
+  bool anchorCanBeRow = false;
+  bool anchorLocalAllowed = false;
+  bool anchorCursorAllowed = false;
   std::vector<std::string> keywords, conditionNames, preparedNames;
   std::vector<std::pair<std::string,bool>> labels; // Name and whether it names a loop.
 };
 RoutineCompilation parseRoutineForCompletion(Dialect, std::string, LanguageOptions,
                                              RoutineCompletionSite * = nullptr);
+struct NameCompletionProbe;
 RoutineCompilation compileRoutineForCompletion(Dialect, std::string, LanguageOptions,
                                               const CatalogSnapshot *, NameResolutionContext,
-                                              std::size_t cursor, RoutineCompletionSite * = nullptr);
+                                              std::size_t cursor, RoutineCompletionSite *, NameCompletionProbe *);
 bool lowerTarget(ModelProgram &, Dialect, const ConversionOptions &,
                  std::vector<Diagnostic> &);
 bool lowerTypeTarget(BasicTypeSpec<std::vector<std::string>> &, Dialect,

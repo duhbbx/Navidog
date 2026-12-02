@@ -1,0 +1,130 @@
+catalog documents <<DDL
+CREATE TABLE documents (id int, payload nvarchar(max), tags nvarchar(200));
+CREATE TABLE later_input (id int, tags nvarchar(200));
+DDL
+
+case string-split-cross-apply valid catalog=documents <<SQL
+SELECT d.id, s.value, s.ordinal
+FROM documents d CROSS APPLY STRING_SPLIT(d.tags, N',', 1) s
+ORDER BY s.ordinal;
+SQL
+
+case openjson-default-output valid <<SQL
+SELECT j.[key], j.value, j.type FROM OPENJSON(N'{"a":1}') j;
+SQL
+
+case openjson-schema-output valid catalog=documents <<SQL
+SELECT d.id, j.item_id, j.payload
+FROM documents d OUTER APPLY OPENJSON(d.payload, N'$.items')
+WITH (item_id int '$.id', payload nvarchar(max) '$.payload' AS JSON) AS j;
+SQL
+
+case openjson-late-bound-path valid <<SQL
+SELECT * FROM OPENJSON(N'{"a":1}', @path);
+SQL
+
+case generate-series valid <<SQL
+SELECT series.value FROM GENERATE_SERIES(CAST(1 AS bigint), CAST(3 AS bigint)) series;
+SQL
+
+case built-in-table-function-cannot-alias-output-columns syntax-error ExpectedToken <<SQL
+SELECT s.item, s.position FROM STRING_SPLIT('a,b', ',', 1) AS s(item, position);
+SQL
+
+case built-in-table-function-columns-can-be-renamed-from-a-derived-table valid <<SQL
+SELECT s.item, s.position
+FROM (SELECT value, ordinal FROM STRING_SPLIT('a,b', ',', 1)) AS s(item, position);
+SQL
+
+case aliased-user-defined-table-function-columns valid <<SQL
+SELECT s.item FROM dbo.records_for(1) AS s(item, position);
+SQL
+
+case openjson-alias-list-must-use-schema-instead syntax-error ExpectedToken <<SQL
+SELECT * FROM OPENJSON(N'{}') WITH (item int) AS j(replacement);
+SQL
+
+case table-valued-user-function valid <<SQL
+SELECT f.* FROM app.dbo.records_for(DEFAULT, 2) AS f;
+SQL
+
+case table-function-subquery-argument valid catalog=documents <<SQL
+SELECT x.* FROM dbo.records_for((SELECT MAX(id) FROM documents)) x;
+SQL
+
+case only-ordinal-when-enabled semantic-error UnknownColumn <<SQL
+SELECT s.ordinal FROM STRING_SPLIT('a,b', ',', NULL) AS s;
+SQL
+
+case numbered-flag-not-a-table-column semantic-error InvalidQueryShape catalog=documents <<SQL
+SELECT s.value FROM documents d CROSS APPLY STRING_SPLIT(d.tags, ',', d.id) s;
+SQL
+
+case ordinal-flag-must-be-zero-or-one semantic-error InvalidQueryShape <<SQL
+SELECT s.value FROM STRING_SPLIT('a,b', ',', 2) AS s;
+SQL
+
+case ordinal-flag-with-leading-zeroes valid <<SQL
+SELECT s.ordinal FROM STRING_SPLIT('a,b', ',', +001) AS s;
+SQL
+
+case signed-zero-does-not-add-ordinal semantic-error UnknownColumn <<SQL
+SELECT s.ordinal FROM STRING_SPLIT('a,b', ',', -00) AS s;
+SQL
+
+case ordinal-flag-cannot-be-negative semantic-error InvalidQueryShape <<SQL
+SELECT s.value FROM STRING_SPLIT('a,b', ',', -01) AS s;
+SQL
+
+case ordinal-flag-cannot-be-decimal semantic-error InvalidQueryShape <<SQL
+SELECT s.value FROM STRING_SPLIT('a,b', ',', 0.0) AS s;
+SQL
+
+case no-forward-scope-in-apply semantic-error UnknownColumn catalog=documents <<SQL
+SELECT s.value FROM documents d CROSS APPLY STRING_SPLIT(r.tags, ',') s
+JOIN later_input r ON r.id = d.id;
+SQL
+
+case right-source-correlations-require-apply semantic-error UnknownColumn catalog=documents <<SQL
+SELECT s.value FROM documents d JOIN STRING_SPLIT(d.tags, ',') s ON d.id = 1;
+SQL
+
+case openjson-unknown-column semantic-error UnknownColumn <<SQL
+SELECT j.missing FROM OPENJSON(N'{}') WITH (item int) j;
+SQL
+
+case openjson-as-json-requires-max semantic-error InvalidQueryShape <<SQL
+SELECT j.item FROM OPENJSON(N'{}') WITH (item nvarchar(50) AS JSON) j;
+SQL
+
+case openjson-known-arity semantic-error RoutineArgumentCount <<SQL
+SELECT * FROM OPENJSON();
+SQL
+
+case generate-series-zero-step semantic-error InvalidQueryShape <<SQL
+SELECT * FROM GENERATE_SERIES(1, 9, 0);
+SQL
+
+case generate-series-signed-decimal-zero-step semantic-error InvalidQueryShape <<SQL
+SELECT * FROM GENERATE_SERIES(1.0, 9.0, -00.0);
+SQL
+
+case generate-series-negative-step valid <<SQL
+SELECT s.value FROM GENERATE_SERIES(9, -1, -2) AS s;
+SQL
+
+case join-syntax-for-apply syntax-error ExpectedToken <<SQL
+SELECT s.value FROM documents d CROSS APPLY STRING_SPLIT(d.tags, ',') s ON d.id = 1;
+SQL
+
+case openjson-column-path-must-be-literal syntax-error ExpectedToken <<SQL
+SELECT * FROM OPENJSON(N'{}') WITH (item int @path) j;
+SQL
+
+case function-distinct-arguments syntax-error ExpectedToken <<SQL
+SELECT * FROM dbo.records_for(DISTINCT 3);
+SQL
+
+case remote-table-function unsupported <<SQL
+SELECT * FROM remote_server.app.dbo.records_for(3);
+SQL

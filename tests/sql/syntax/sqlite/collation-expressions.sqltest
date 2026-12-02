@@ -1,0 +1,18 @@
+case collate-string-names-and-binary valid <<SQL
+SELECT 'A' COLLATE 'nocase' = 'a', 'A' COLLATE BINARY = 'a';
+SQL
+
+case collate-sorting-and-window valid <<SQL
+SELECT lower(n) COLLATE NOCASE, row_number() OVER (ORDER BY n COLLATE NOCASE)
+FROM names WHERE n COLLATE NOCASE = 'N' ORDER BY n COLLATE RTRIM, n;
+SQL
+
+case collate-index-and-conflict-clauses valid <<SQL
+CREATE TABLE names(n TEXT COLLATE NOCASE UNIQUE);
+CREATE INDEX ix ON names(n COLLATE RTRIM DESC);
+INSERT INTO names(n) VALUES ('a') ON CONFLICT(n COLLATE 'nocase') DO NOTHING;
+SQL
+
+case collate-does-not-impose-text-type-on-sqlite-values valid <<SQL
+SELECT 1 COLLATE NOCASE;
+SQL

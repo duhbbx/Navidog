@@ -1,0 +1,35 @@
+case index-native-ordering-and-storage-options valid <<SQL
+CREATE INDEX CONCURRENTLY IF NOT EXISTS names_lookup ON ONLY public.names USING btree
+  (name COLLATE pg_catalog."C" pg_catalog.text_pattern_ops DESC NULLS LAST)
+  INCLUDE (id) NULLS DISTINCT WITH (fillfactor = 75, deduplicate_items = off)
+  TABLESPACE pg_default WHERE active;
+SQL
+
+case index-null-equality-and-explicit-descendants valid <<SQL
+CREATE UNIQUE INDEX online_dedup ON names* (name) NULLS NOT DISTINCT;
+SQL
+
+case index-function-key-and-operator-class-options valid <<SQL
+CREATE INDEX notes_lookup ON ONLY (notes) USING gist
+  (lower(label) gist_trgm_ops (siglen = 32)) WITH (buffering = auto);
+SQL
+
+case index-with-flag-storage-option valid <<SQL
+CREATE INDEX note_order ON notes(label) WITH (deduplicate_items);
+SQL
+
+case index-included-column-does-not-need-to-be-a-new-key valid <<SQL
+CREATE INDEX notes_idx ON notes(label) INCLUDE (label, label);
+SQL
+
+case index-predicate-order-after-storage syntax-error ExpectedToken <<SQL
+CREATE INDEX notes_idx ON notes(label) WITH (fillfactor = 85) INCLUDE (id);
+SQL
+
+case index-key-collation-type semantic-error InvalidQueryShape <<SQL
+CREATE INDEX invalid_collation ON numbers ((42) COLLATE "C");
+SQL
+
+case index-option-values-are-not-general-expressions syntax-error ExpectedToken <<SQL
+CREATE INDEX malformed ON numbers (n) WITH (fillfactor = 60 + 5);
+SQL

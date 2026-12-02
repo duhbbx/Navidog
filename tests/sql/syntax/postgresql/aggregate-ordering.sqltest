@@ -1,0 +1,68 @@
+case ordered-array-aggregate valid <<SQL
+SELECT array_agg(v ORDER BY v DESC NULLS LAST) FROM (VALUES (1),(3),(NULL),(2)) AS vals(v);
+SQL
+
+case ordered-multiarg-string-aggregate valid <<SQL
+SELECT string_agg(a, ',' ORDER BY b ASC NULLS FIRST, a COLLATE "C" DESC)
+FROM (VALUES ('a',2),('b',1),('c',NULL)) AS vals(a,b);
+SQL
+
+case ordered-jsonb-object-aggregate valid <<SQL
+SELECT pg_catalog.jsonb_object_agg(k, v ORDER BY v DESC)
+FROM (VALUES ('k1', 3), ('k1', 1), ('k2', 9)) AS vals(k, v);
+SQL
+
+case distinct-order-matches-argument valid <<SQL
+SELECT array_agg(DISTINCT v COLLATE "C" ORDER BY vals.v COLLATE "C" DESC)
+FROM (VALUES ('a'),('b'),('a')) vals(v);
+SQL
+
+case distinct-order-must-match-argument semantic-error InvalidQueryShape <<SQL
+SELECT array_agg(DISTINCT id ORDER BY amount) FROM (VALUES (1,10),(1,20)) t(id,amount);
+SQL
+
+case scalar-function-does-not-accept-aggregate-order semantic-error InvalidQueryShape <<SQL
+SELECT lower(name ORDER BY name) FROM (VALUES ('a')) t(name);
+SQL
+
+case ordering-keys-are-not-function-arguments semantic-error RoutineArgumentCount <<SQL
+SELECT string_agg(name ORDER BY name, '-') FROM (VALUES ('a')) t(name);
+SQL
+
+case aggregate-order-and-filter valid <<SQL
+SELECT array_agg(id ORDER BY amount DESC) FILTER (WHERE paid)
+FROM (VALUES (1,10,TRUE),(2,5,FALSE)) t(id,amount,paid);
+SQL
+
+case filter-and-ordered-window-rejected semantic-error InvalidQueryShape <<SQL
+SELECT array_agg(id ORDER BY id) FILTER (WHERE id > 0) OVER ()
+FROM (VALUES (1),(2)) t(id);
+SQL
+
+case sort-key-is-not-an-output-ordinal valid <<SQL
+SELECT string_agg(name, '-' ORDER BY 27, id) FROM (VALUES ('a',1),('b',2)) t(name,id);
+SQL
+
+case within-group-and-inline-order-cannot-combine syntax-error ExpectedToken <<SQL
+SELECT percentile_cont(0.5 ORDER BY n) WITHIN GROUP (ORDER BY n) FROM (VALUES (1),(2)) t(n);
+SQL
+
+case aggregate-order-requires-normal-args syntax-error ExpectedToken <<SQL
+SELECT count(* ORDER BY n) FROM (VALUES (1),(2)) t(n);
+SQL
+
+case nested-ordered-aggregate-routine valid <<SQL
+SELECT array_agg(id ORDER BY (SELECT max(quantity) FROM stock s WHERE s.id = o.id))
+FROM orders o;
+SQL
+
+case foreach-consumes-an-ordered-aggregate routine-valid <<SQL
+DO $$
+DECLARE one_value integer;
+BEGIN
+  FOREACH one_value IN ARRAY array_agg(o.amount ORDER BY o.id) FROM orders o LOOP
+    PERFORM one_value;
+  END LOOP;
+END;
+$$;
+SQL

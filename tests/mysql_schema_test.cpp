@@ -82,6 +82,46 @@ private slots:
         QCOMPARE(db->execute("SELECT COUNT(*) FROM safety_fixture WHERE state=1", {}, token).rows.front().front().toInt(), 3);
         QVERIFY(db->execute("DROP TABLE safety_fixture", {}, token).error.isEmpty());
     }
+    void partitionImpactReadsOnlySelectedPartitions() {
+        using namespace navidog;
+        if (p_.driver != DatabaseKind::MySQL) QSKIP("Uses the MySQL partition grammar");
+        auto db = connectDatabase(p_);
+        const auto token = cancellation();
+        QVERIFY(db->execute(
+            "CREATE TABLE partition_impact_fixture(id INT PRIMARY KEY, state INT) "
+            "PARTITION BY RANGE(id) (PARTITION past VALUES LESS THAN (10), PARTITION present VALUES LESS THAN MAXVALUE)",
+            {}, token).error.isEmpty());
+        QVERIFY(db->execute("INSERT INTO partition_impact_fixture VALUES (1,1),(2,2),(11,1),(13,1),(15,2)",
+                            {}, token).error.isEmpty());
+
+        const QuerySafetyPolicy policy;
+        QStringList probed;
+        const auto trace = [&](int, ImpactQueryKind, const QString& sql) { probed.push_back(sql); };
+        auto findings = inspectQuerySafety(p_.driver,
+            "ALTER TABLE partition_impact_fixture TRUNCATE PARTITION present", policy);
+        QCOMPARE(findings.size(), 1);
+        measureQueryImpact(p_, {}, policy, {}, findings, token, trace);
+        QCOMPARE(findings.front().impact.status, ImpactStatus::Measured);
+        QCOMPARE(findings.front().impact.matched, 3);
+        QVERIFY(requiresQueryConfirmation(findings.front(), policy));
+        QVERIFY(!probed.isEmpty());
+        for (const auto& sql : probed) QVERIFY(sql.contains("PARTITION (present)"));
+
+        probed.clear();
+        const QString update = "UPDATE partition_impact_fixture PARTITION (present) t SET state = ? WHERE t.state = ?";
+        const auto parameters = inspectQueryParameters(p_.driver, update, p_.database, {});
+        const auto bound = bindQueryParameters(parameters, {99, 1});
+        findings = inspectQuerySafety(p_.driver, update, policy);
+        measureQueryImpact(p_, {}, policy, bound, findings, token, trace);
+        QCOMPARE(findings.front().impact.status, ImpactStatus::Measured);
+        QCOMPARE(findings.front().impact.matched, 2);
+        QCOMPARE(findings.front().impact.total, 3);
+        QVERIFY(!probed.isEmpty());
+        for (const auto& sql : probed) QVERIFY(sql.contains("PARTITION (present)"));
+        QCOMPARE(db->execute("SELECT COUNT(*) FROM partition_impact_fixture", {}, token).rows.front().front().toInt(), 5);
+        QCOMPARE(db->execute("SELECT MAX(state) FROM partition_impact_fixture", {}, token).rows.front().front().toInt(), 2);
+        QVERIFY(db->execute("DROP TABLE partition_impact_fixture", {}, token).error.isEmpty());
+    }
     void lockingReadsParseAndRespectAnotherMysqlTransaction() {
         using namespace navidog;
         if (p_.driver != DatabaseKind::MySQL) QSKIP("MySQL locking grammar and behavior");
@@ -164,6 +204,58 @@ private slots:
         QCOMPARE(result.rows.front()[1].toInt(), 2);
         QVERIFY(result.rows.front()[2].toInt() >= 2);
         QVERIFY(result.rows.front()[3].toInt() >= 6);
+    }
+    void generationSamplesRequiredEnumsAndPreservesExplicitDefaults() {
+        using namespace navidog;
+        auto db = connectDatabase(p_);
+        const auto cancel = cancellation();
+        const auto created = db->execute(R"sql(
+            CREATE TABLE gen_enum (
+                id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                type ENUM('image','video') NOT NULL,
+                status ENUM('pending','ready','failed') NOT NULL DEFAULT 'pending',
+                flavor ENUM('O''Reilly','a,b','semi;colon','a@b','C:\\dir','a\nb','中文','') NOT NULL
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        )sql", {}, cancel);
+        QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
+        TableTask task;
+        task.node.kind = "table";
+        task.node.database = p_.database;
+        task.node.object = "gen_enum";
+        task.action = TableAction::GenerateData;
+        task.generation.size = "128";
+        const auto schema = readTableDefinition(*db, p_, task.node, cancel);
+        task.generationRules = suggestedGenerationRules(schema, p_.driver);
+        QCOMPARE(task.generationRules.value("type").toObject().value("kind").toString(), QString("enum"));
+        QCOMPARE(task.generationRules.value("status").toObject().value("kind").toString(), QString("default"));
+        QCOMPARE(task.generationRules.value("flavor").toObject().value("kind").toString(), QString("enum"));
+
+        task.generationRules["type"] = QJsonObject{{"kind", "default"}};
+        task.generation.preview = true;
+        const auto preview = runTableTask(p_, task, cancel);
+        QVERIFY2(preview.error.isEmpty(), qPrintable(preview.error));
+        QCOMPARE(preview.result.columns.at(1), QString("type"));
+        QCOMPARE(preview.result.columns.at(2), QString("status（数据库默认）"));
+        QVERIFY(!preview.result.rows.isEmpty());
+        for (const auto& sample : preview.result.rows)
+            QVERIFY(sample.at(1) == QString("image") || sample.at(1) == QString("video"));
+        const auto before = db->execute("SELECT COUNT(*) FROM gen_enum", {}, cancel);
+        QVERIFY2(before.error.isEmpty(), qPrintable(before.error));
+        QCOMPARE(before.rows.front().front().toInt(), 0);
+
+        task.generation.preview = false;
+        const auto inserted = runTableTask(p_, task, cancel);
+        QVERIFY2(inserted.applied, qPrintable(inserted.error));
+        QCOMPARE(inserted.rows, qint64(128));
+        const auto written = db->execute("SELECT COUNT(*), COUNT(DISTINCT type), SUM(status='pending'),"
+                                         " COUNT(DISTINCT flavor), MIN(flavor+0) FROM gen_enum", {}, cancel);
+        QVERIFY2(written.error.isEmpty(), qPrintable(written.error));
+        const auto& row = written.rows.front();
+        QCOMPARE(row.at(0).toInt(), 128);
+        QCOMPARE(row.at(1).toInt(), 2);
+        QCOMPARE(row.at(2).toInt(), 128);
+        QCOMPARE(row.at(3).toInt(), 8);
+        QCOMPARE(row.at(4).toInt(), 1);
     }
     void erReverseAndDiffUseNativeCatalog() { try {
         using namespace navidog;

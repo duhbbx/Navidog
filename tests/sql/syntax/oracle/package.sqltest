@@ -38,3 +38,19 @@ SQL
 case drop-selected-package valid <<SQL
 DROP PACKAGE "OwnedPackage";
 SQL
+
+case body-only-drop valid <<SQL
+DROP PACKAGE BODY HR."OwnedPackage";
+SQL
+
+case value-is-an-oracle-parameter-name valid <<SQL
+CREATE PACKAGE owned_api AS FUNCTION new_amount(value NUMBER) RETURN NUMBER; END owned_api;
+SQL
+
+case empty-package-member-list syntax-error ExpectedToken <<SQL
+CREATE PACKAGE owned_api AS PROCEDURE notify_owner(); END owned_api;
+SQL
+
+case empty-routine-parameter-list routine-error ExpectedToken <<SQL
+CREATE PROCEDURE notify_owner() AS BEGIN NULL; END;
+SQL

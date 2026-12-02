@@ -1,0 +1,56 @@
+catalog documents <<DDL
+CREATE TABLE documents(id int, owner_id int, visible boolean);
+CREATE TABLE memberships(person_id int, group_id int);
+DDL
+
+case both-predicates-use-bound-row valid catalog=documents <<SQL
+CREATE POLICY p ON documents AS RESTRICTIVE FOR UPDATE TO report_user
+USING (visible AND owner_id > 0) WITH CHECK (owner_id > 0);
+SQL
+
+case nested-query-scope valid catalog=documents <<SQL
+CREATE POLICY by_group ON documents FOR SELECT TO CURRENT_USER
+USING (EXISTS (SELECT 1 FROM memberships m WHERE m.person_id=documents.owner_id));
+SQL
+
+case change-and-rename valid catalog=documents <<SQL
+ALTER POLICY p ON documents TO PUBLIC USING (visible);
+ALTER POLICY p ON documents RENAME TO renamed;
+DROP POLICY IF EXISTS renamed ON documents CASCADE;
+SQL
+
+case insert-policy-with-check valid catalog=documents <<SQL
+CREATE POLICY imported ON documents FOR INSERT WITH CHECK (id > 0);
+SQL
+
+case type-must-be-boolean semantic-error InvalidQueryShape catalog=documents <<SQL
+CREATE POLICY p ON documents WITH CHECK (owner_id);
+SQL
+
+case unknown-field-in-check semantic-error UnknownColumn catalog=documents <<SQL
+CREATE POLICY p ON documents WITH CHECK (missing_field = 1);
+SQL
+
+case unknown-field-in-using semantic-error UnknownColumn catalog=documents <<SQL
+ALTER POLICY p ON documents USING (missing_field = 1);
+SQL
+
+case select-policy-rejects-check syntax-error InvalidQueryShape catalog=documents <<SQL
+CREATE POLICY p ON documents FOR SELECT WITH CHECK (visible);
+SQL
+
+case insert-policy-rejects-using syntax-error InvalidQueryShape catalog=documents <<SQL
+CREATE POLICY p ON documents FOR INSERT USING (visible);
+SQL
+
+case no-window-in-policy semantic-error InvalidQueryShape catalog=documents <<SQL
+CREATE POLICY p ON documents USING (row_number() OVER () > 1);
+SQL
+
+case guarded-missing-relation valid catalog=documents <<SQL
+DROP POLICY IF EXISTS already_removed ON missing_table;
+SQL
+
+case missing-relation semantic-error UnknownTable catalog=documents <<SQL
+DROP POLICY not_removed ON missing_table;
+SQL

@@ -1,0 +1,94 @@
+case oracle-cursor-open-fetch-close-attributes routine-valid <<SQL
+DECLARE
+  CURSOR lines(p_min NUMBER DEFAULT 1) IS SELECT 1 AS line_qty FROM dual;
+  line lines%ROWTYPE;
+  count_rows NUMBER := 0;
+BEGIN
+  OPEN lines(p_min => 2);
+  LOOP
+    FETCH lines INTO line;
+    EXIT WHEN lines%NOTFOUND;
+    count_rows := count_rows + line.line_qty;
+  END LOOP;
+  IF lines%ISOPEN THEN
+    count_rows := count_rows + lines%ROWCOUNT;
+    CLOSE lines;
+  END IF;
+END;
+SQL
+
+case oracle-cursor-fetch-mixed-field-targets routine-valid <<SQL
+DECLARE
+  CURSOR lines IS SELECT 1 AS line_qty, 2 AS line_id FROM dual;
+  line lines%ROWTYPE;
+  line_id NUMBER;
+BEGIN
+  OPEN lines;
+  FETCH lines INTO line.line_qty, line_id;
+  CLOSE lines;
+END;
+SQL
+
+case oracle-cursor-checked-width routine-error InvalidQueryShape <<SQL
+DECLARE
+  CURSOR lines IS SELECT 1 AS line_qty, 2 AS line_id FROM dual;
+  line_id NUMBER;
+BEGIN
+  OPEN lines;
+  FETCH lines INTO line_id;
+  CLOSE lines;
+END;
+SQL
+
+case oracle-cursor-invalid-fetch-field routine-error UnknownColumn <<SQL
+DECLARE
+  CURSOR lines IS SELECT 1 AS line_qty FROM dual;
+  line lines%ROWTYPE;
+BEGIN
+  OPEN lines;
+  FETCH lines INTO line.missing_qty;
+  CLOSE lines;
+END;
+SQL
+
+case oracle-cursor-invalid-record-field routine-error UnknownColumn <<SQL
+DECLARE
+  CURSOR lines IS SELECT 1 AS line_qty FROM dual;
+  line lines%ROWTYPE;
+  total NUMBER;
+BEGIN
+  OPEN lines;
+  FETCH lines INTO line;
+  total := line.missing_qty;
+  CLOSE lines;
+END;
+SQL
+
+case oracle-cursor-attribute-needs-visible-cursor routine-error InvalidQueryShape <<SQL
+BEGIN
+  IF unknown_cursor%ISOPEN THEN NULL; END IF;
+END;
+SQL
+
+case oracle-implicit-cursor-attribute routine-valid <<SQL
+DECLARE affected NUMBER;
+BEGIN
+  UPDATE items SET qty = 2 WHERE item_id = 1;
+  affected := SQL%ROWCOUNT;
+END;
+SQL
+
+case oracle-cursor-attribute-not-sql-expression routine-error InvalidQueryShape <<SQL
+DECLARE affected NUMBER;
+BEGIN
+  affected := (SELECT SQL%ROWCOUNT FROM dual);
+END;
+SQL
+
+case oracle-cursor-duplicate-variable routine-error DuplicateAlias <<SQL
+DECLARE
+  CURSOR items IS SELECT 1 AS item_id FROM dual;
+  items NUMBER;
+BEGIN NULL;
+END;
+SQL

@@ -1,0 +1,36 @@
+catalog sample <<DDL
+CREATE TABLE tasks (id integer);
+CREATE TABLE related_tasks (id integer);
+DDL
+
+case mode-and-inheritance valid catalog=sample <<SQL
+LOCK TABLE ONLY tasks, related_tasks IN SHARE UPDATE EXCLUSIVE MODE NOWAIT;
+SQL
+
+case default-mode-and-included-descendants valid <<SQL
+LOCK public.tasks *;
+SQL
+
+case row-exclusive valid <<SQL
+LOCK TABLE tasks IN ROW EXCLUSIVE MODE;
+SQL
+
+case unknown-lock-table semantic-error UnknownTable catalog=sample <<SQL
+LOCK TABLE missing IN ROW SHARE MODE;
+SQL
+
+case lock-in-procedure routine-valid <<SQL
+CREATE PROCEDURE take_lock() LANGUAGE plpgsql AS $$
+BEGIN
+  LOCK TABLE tasks IN ROW SHARE MODE;
+END;
+$$;
+SQL
+
+case missing-lock-mode syntax-error ExpectedToken <<SQL
+LOCK TABLE tasks IN ROW MODE;
+SQL
+
+case wait-unsupported syntax-error ExpectedToken <<SQL
+LOCK TABLE tasks IN SHARE MODE WAIT 5;
+SQL

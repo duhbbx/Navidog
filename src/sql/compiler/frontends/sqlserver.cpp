@@ -1,6 +1,343 @@
 #include "frontends.hpp"
 #include "../sqlserver_keywords.hpp"
+#include <set>
 namespace navidog::sql::compiler {
+std::vector<SqlServerDynamicParameter> Parser::sqlServerDynamicParameterDeclarations() {
+  std::vector<SqlServerDynamicParameter> output;
+  std::set<std::string> names;
+  if (current().kind == TokenKind::End) return output;
+  do {
+    if (output.size() >= context_.options.limits.columnsPerQuery)
+      fail("dynamic SQL parameter count exceeds the column limit", DiagnosticCode::ResourceLimit);
+    if (current().kind != TokenKind::Parameter || current().value.size() < 2 ||
+        current().value.front() != '@')
+      fail("sp_executesql parameter declaration requires a local name");
+    SqlServerDynamicParameter parameter;
+    parameter.name = take().value;
+    if (!names.insert(asciiUpper(parameter.name)).second)
+      fail("sp_executesql parameter is declared more than once", DiagnosticCode::RoutineArgumentName);
+    const auto syntax = typeSpec();
+    auto type = resolveDeclaredType(lowerTypeSpec(context_, syntax), Dialect::SQLServer, TypeUse::Signature);
+    if (!type.error.empty()) fail(std::move(type.error), DiagnosticCode::InvalidQueryShape);
+    parameter.type = std::make_shared<const SqlType>(std::move(type.type));
+    parameter.typeName = context_.source.slice(syntax.origin);
+    parameter.output = eat("OUTPUT") || eat("OUT");
+    if (!parameter.output) parameter.readOnly = eat("READONLY");
+    output.push_back(std::move(parameter));
+  } while (eat(","));
+  if (current().kind != TokenKind::End)
+    fail("trailing tokens in sp_executesql parameter declarations");
+  return output;
+}
+Statement Parser::sqlServerExecuteStatement() {
+  take(); // EXEC or EXECUTE.
+  Statement statement;
+  statement.kind = StatementKind::Call;
+  auto &execute = statement.sqlServerExecute.emplace();
+  const auto local = [](const Token &token) {
+    return token.kind == TokenKind::Parameter && token.value.size() > 1 && token.value.front() == '@';
+  };
+  if (local(current()) && at("=", 1)) {
+    execute.returnStatus = primary();
+    expect("=");
+  }
+  if (eat("(")) {
+    if (execute.returnStatus) fail("dynamic EXECUTE cannot assign a module return status");
+    auto &dynamic = execute.dynamic.emplace();
+    do {
+      if (dynamic.command.size() >= context_.options.limits.columnsPerQuery)
+        fail("dynamic EXECUTE command fragment limit exceeded", DiagnosticCode::ResourceLimit);
+      if (!local(current()) && current().kind != TokenKind::String)
+        fail("dynamic EXECUTE requires a character string literal or local variable");
+      dynamic.command.push_back(primary());
+    } while (eat("+"));
+  } else if (local(current())) {
+    execute.moduleVariable = primary();
+  } else {
+    noteReferencedName(NameCompletionKind::Procedure);
+    statement.routine.push_back(namePart());
+    while (eat(".")) {
+      if (statement.routine.size() >= 4)
+        fail("SQL Server module names have at most four components");
+      if (at("."))
+        statement.routine.push_back({context_.ast.intern(""), false, current().range});
+      else
+        statement.routine.push_back(namePart(true));
+    }
+    for (std::size_t i = 0; i < statement.routine.size(); ++i) {
+      const auto &part = statement.routine[i];
+      if (context_.ast.identifier(part.identifier).empty() &&
+          (i + 2 != statement.routine.size() || statement.routine.size() < 3))
+        fail("only a middle schema name can be omitted in EXECUTE");
+    }
+  }
+
+  const bool arguments = execute.dynamic ? eat(",")
+      : !at(";") && !at("WITH") && current().kind != TokenKind::End;
+  if (arguments) {
+    std::unordered_set<std::string> named;
+    do {
+      if (statement.arguments.size() >= context_.options.limits.columnsPerQuery)
+        fail("EXECUTE argument limit exceeded", DiagnosticCode::ResourceLimit);
+      syntaxNode();
+      const auto argBegin = current().range.begin;
+      std::optional<NamePart> parameter;
+      const bool association = local(current()) && at("=", 1);
+      if (completionNameAhead() && !statement.routine.empty()) {
+        CallArgumentSite site{{}, statement.arguments.size(), named, true, association};
+        for (const auto &part : statement.routine)
+          site.routine.push_back(context_.ast.identifier(part.identifier));
+        nameCompletionProbe_->callArgument = std::move(site);
+      }
+      if (association) {
+        const auto token = take();
+        const auto name = token.value.substr(1);
+        parameter = NamePart{context_.ast.intern(name), false, token.range};
+        named.insert(name);
+        expect("=");
+      } else if (!named.empty()) {
+        fail("a positional argument cannot follow a named argument");
+      }
+      if (nameCompletionProbe_ && current().range.begin == nameCompletionProbe_->offset)
+        nameCompletionProbe_->sqlServerExecValue = true;
+
+      ExprId value;
+      const bool variable = local(current());
+      if (eat("DEFAULT")) {
+        value = node({ExprKind::Default, previous().range, {}, {}, {}});
+      } else if (eat("-")) {
+        const auto sign = previous().range.begin;
+        if (current().kind != TokenKind::Number) fail("expected numeric literal after minus");
+        auto number = take();
+        value = node({ExprKind::Number, {sign, number.range.end}, "-" + number.value, {}, {}});
+      } else if (variable || current().kind == TokenKind::Variable || current().kind == TokenKind::String ||
+                 current().kind == TokenKind::Number || current().kind == TokenKind::BinaryLiteral || at("NULL")) {
+        value = primary();
+      } else if (current().kind == TokenKind::Symbol && !current().value.empty() && current().value.front() == '$') {
+        fail("SQL Server currency literals require a dedicated type model", DiagnosticCode::UnsupportedSyntax);
+      } else {
+        fail("EXECUTE arguments require a literal, variable or DEFAULT");
+      }
+      if (eat("OUT") || eat("OUTPUT")) {
+        if (!variable) fail("EXECUTE OUTPUT requires a local variable");
+        const auto begin = context_.ast.expression(value).range.begin;
+        value = node({ExprKind::OutputArgument, {begin, previous().range.end}, {}, {}, {value}});
+      }
+      if (parameter)
+        value = node({ExprKind::NamedArgument, {argBegin, previous().range.end}, "=", {*parameter}, {value}});
+      statement.arguments.push_back(value);
+    } while (eat(","));
+  }
+  const auto noteLocalCommand = [&] {
+    if (!nameCompletionProbe_ || !execute.dynamic || execute.dynamic->linkedServer ||
+        execute.dynamic->principalKind != SqlServerExecutionPrincipal::None ||
+        execute.dynamic->command.size() != 1 || !statement.arguments.empty()) return;
+    const auto &command = context_.ast.expression(execute.dynamic->command.front());
+    nameCompletionProbe_->sqlServerDynamicLiteral =
+        command.kind == ExprKind::String && nameCompletionProbe_->offset == command.range.begin;
+  };
+  if (execute.dynamic) {
+    auto &dynamic = *execute.dynamic;
+    if (current().kind == TokenKind::End) noteLocalCommand();
+    expect(")");
+    if (eat("AS")) {
+      if (eat("USER")) dynamic.principalKind = SqlServerExecutionPrincipal::User;
+      else {
+        expect("LOGIN");
+        dynamic.principalKind = SqlServerExecutionPrincipal::Login;
+      }
+      expect("=");
+      if (current().kind != TokenKind::String)
+        fail("EXECUTE AS requires a principal string literal");
+      dynamic.principal = primary();
+    }
+    if (eat("AT")) {
+      const auto server = namePart();
+      dynamic.linkedServer = context_.ast.identifier(server.identifier);
+    }
+  }
+  if (eat("WITH")) {
+    do {
+      if (completionNameAhead()) {
+        if (!execute.recompile) nameCompletionProbe_->sqlServerExecKeywords.push_back("RECOMPILE");
+        if (execute.resultSets == SqlServerResultSets::Default)
+          nameCompletionProbe_->sqlServerExecKeywords.push_back("RESULT SETS");
+      }
+      if (eat("RECOMPILE")) {
+        if (execute.recompile) fail("duplicate EXECUTE RECOMPILE option");
+        execute.recompile = true;
+      } else {
+        expect("RESULT");
+        if (completionNameAhead()) nameCompletionProbe_->sqlServerExecKeywords = {"SETS"};
+        expect("SETS");
+        if (completionNameAhead()) nameCompletionProbe_->sqlServerExecKeywords = {"NONE", "UNDEFINED"};
+        if (execute.resultSets != SqlServerResultSets::Default)
+          fail("duplicate EXECUTE RESULT SETS option");
+        if (eat("NONE")) execute.resultSets = SqlServerResultSets::None;
+        else if (eat("UNDEFINED")) execute.resultSets = SqlServerResultSets::Undefined;
+        else fail("explicit EXECUTE result column descriptors require a dedicated result schema",
+                  DiagnosticCode::UnsupportedSyntax);
+      }
+    } while (eat(","));
+  }
+  if (at(";") || current().kind == TokenKind::End) {
+    noteLocalCommand();
+    const auto &module = statement.routine;
+    const auto modulePart = [&](std::size_t index) {
+      return asciiUpper(context_.ast.identifier(module.at(index).identifier));
+    };
+    if (!module.empty() && module.size() <= 3 && modulePart(module.size() - 1) == "SP_EXECUTESQL" &&
+        (module.size() == 1 || modulePart(module.size() - 2) == "SYS")) {
+      auto &system = execute.spExecuteSql.emplace();
+      const auto argument = [&](std::size_t index, const char *expected) -> ExprId {
+        if (index >= statement.arguments.size()) return 0;
+        const auto id = statement.arguments[index];
+        const auto &value = context_.ast.expression(id);
+        if (value.kind != ExprKind::NamedArgument) return id;
+        const auto name = asciiUpper(context_.ast.identifier(value.name.front().identifier));
+        return name == expected ? value.operands.front() : 0;
+      };
+      system.statement = argument(0, "STMT");
+      system.declarations = argument(1, "PARAMS");
+      system.parametersKnown = !system.declarations;
+      if (system.declarations) {
+        const auto &declarations = context_.ast.expression(system.declarations);
+        if (declarations.kind == ExprKind::Null) system.parametersKnown = true;
+        else if (declarations.kind == ExprKind::String) {
+          Compilation formal(Dialect::SQLServer, declarations.value, context_.options,
+                             "<sp_executesql parameter declarations>");
+          lex(formal);
+          if (formal.diagnostics.empty()) {
+            try {
+              system.parameters = createParser(formal)->sqlServerDynamicParameterDeclarations();
+              system.parametersKnown = true;
+            } catch (const ParseFailure &) {
+              // The server checks the parameter declaration string at execution.
+            }
+          }
+        }
+      }
+      if (nameCompletionProbe_ && system.statement) {
+        const auto &command = context_.ast.expression(system.statement);
+        if (command.kind == ExprKind::String && nameCompletionProbe_->offset == command.range.begin) {
+          nameCompletionProbe_->sqlServerDynamicLiteral = true;
+          if (module.size() == 3)
+            nameCompletionProbe_->sqlServerDynamicDatabase = context_.ast.identifier(module.front().identifier);
+          if (system.parametersKnown) nameCompletionProbe_->sqlServerDynamicParameters = system.parameters;
+        }
+      }
+    }
+  }
+  return statement;
+}
+std::string_view sqlServerOutputName(SqlServerOutputMode mode) {
+  switch (mode) {
+  case SqlServerOutputMode::Browse: return "BROWSE";
+  case SqlServerOutputMode::JsonAuto: return "JSON AUTO";
+  case SqlServerOutputMode::JsonPath: return "JSON PATH";
+  case SqlServerOutputMode::XmlRaw: return "XML RAW";
+  case SqlServerOutputMode::XmlAuto: return "XML AUTO";
+  case SqlServerOutputMode::XmlExplicit: return "XML EXPLICIT";
+  case SqlServerOutputMode::XmlPath: return "XML PATH";
+  }
+  return {};
+}
+SqlType sqlServerSerializedType(const SqlServerOutput &output) {
+  SqlType type;
+  if (output.typedXml)
+    type.opaqueName = {"xml"};
+  else {
+    type.family = TypeFamily::VarCharacter;
+    type.nationalCharacter = true;
+    type.lengthUnit = LengthUnit::Utf16CodeUnits;
+    type.flavor = "max";
+  }
+  return type;
+}
+std::string_view sqlServerRowFunctionName(SqlServerRowFunction kind) {
+  switch (kind) {
+  case SqlServerRowFunction::OpenJson: return "OPENJSON";
+  case SqlServerRowFunction::StringSplit: return "STRING_SPLIT";
+  case SqlServerRowFunction::GenerateSeries: return "GENERATE_SERIES";
+  case SqlServerRowFunction::UserDefined: return {};
+  }
+  return {};
+}
+bool Parser::sqlServerTableFunctionAhead() const {
+  if (context_.dialect != Dialect::SQLServer || !nameToken()) return false;
+  auto end = std::size_t{1};
+  while (at(".", end) && end < 9) end += 2;
+  const bool legacyLock = sqlServerLegacyHintAhead(end) && at(")", end + 2);
+  return at("(", end) && !legacyLock;
+}
+TableSource Parser::sqlServerTableFunctionSource() {
+  const auto start = current().range.begin;
+  TableSource source;
+  auto function = std::make_shared<SqlServerTableFunctionSyntax>();
+  source.name = referencedName(NameCompletionKind::RowFunction);
+  if (source.name.size() > 3)
+    fail("remote table-valued functions are unavailable in SQL Server", DiagnosticCode::UnsupportedSyntax);
+  if (source.name.size() == 1 && !source.name.front().quoted) {
+    const auto spelling = asciiUpper(std::string(context_.ast.identifier(source.name.front().identifier)));
+    for (const auto kind : {SqlServerRowFunction::OpenJson, SqlServerRowFunction::StringSplit, SqlServerRowFunction::GenerateSeries})
+      if (spelling == sqlServerRowFunctionName(kind)) function->kind = kind;
+  }
+  expect("(");
+  if (!eat(")")) {
+    do {
+      syntaxNode();
+      if (at("DISTINCT") || at("ALL"))
+        fail("table-valued function arguments cannot use aggregate set quantifiers");
+      ExprId argument;
+      if (function->kind == SqlServerRowFunction::UserDefined && eat("DEFAULT"))
+        argument = node({ExprKind::Default, previous().range, {}, {}, {}});
+      else {
+        argument = expression();
+        requireScalar(argument);
+      }
+      function->arguments.push_back(argument);
+    } while (eat(","));
+    expect(")");
+  }
+  if (function->kind == SqlServerRowFunction::OpenJson && eat("WITH")) {
+    expect("(");
+    do {
+      syntaxNode();
+      if (function->columns.size() >= context_.options.limits.columnsPerQuery)
+        fail("OPENJSON output column limit exceeded", DiagnosticCode::ResourceLimit);
+      SqlServerTableFunctionSyntax::Column column;
+      column.origin.begin = current().range.begin;
+      column.name = namePart();
+      column.type = typeSpec();
+      if (current().kind == TokenKind::String) column.path = primary();
+      if (eat("AS")) {
+        expect("JSON");
+        column.asJson = true;
+      }
+      column.origin.end = previous().range.end;
+      function->columns.push_back(std::move(column));
+    } while (eat(","));
+    expect(")");
+  }
+  source.alias = alias(true);
+  if (source.alias && at("(")) {
+    if (function->kind != SqlServerRowFunction::UserDefined)
+      fail("built-in SQL Server table functions do not accept output column alias lists");
+    take();
+    do {
+      syntaxNode();
+      if (source.columnAliases.size() >= context_.options.limits.columnsPerQuery)
+        fail("table function output alias limit exceeded", DiagnosticCode::ResourceLimit);
+      source.columnAliases.push_back(namePart());
+    } while (eat(","));
+    expect(")");
+  }
+  source.sqlServerFunction = std::move(function);
+  pivotClause(source);
+  unpivotClause(source);
+  source.range = {start, previous().range.end};
+  return source;
+}
 bool SQLServerParser::nameToken() const {
   if (current().kind==TokenKind::Word && sqlServerReservedWord(asciiUpper(current().value))) return false;
   return Parser::nameToken();
@@ -16,7 +353,8 @@ bool SQLServerParser::contextualIdentifier(std::string_view word) const {
   const auto spelling=asciiUpper(std::string(word));
   // TRUE/FALSE are ordinary identifiers in this T-SQL profile, not SQL scalar
   // boolean literals. This also admits them as projection alias names.
-  return spelling=="RETURNING" || spelling=="TRUE" || spelling=="FALSE";
+  return spelling=="RETURNING" || spelling=="TRUE" || spelling=="FALSE" ||
+         spelling=="VALUE" || spelling=="TYPE";
 }
 Parser::DdlGrammar SQLServerParser::ddlGrammar() const {
   DdlGrammar g;
@@ -91,6 +429,80 @@ void SQLServerParser::pagination(SelectStatement &s) {
       work.insert(work.end(),value.operands.begin(),value.operands.end());
     }
   }
+}
+void SQLServerParser::queryTail(SelectStatement &s) {
+  Parser::queryTail(s);
+  if (!at("FOR") || (!at("JSON", 1) && !at("XML", 1) && !at("BROWSE", 1))) return;
+  if (s.sqlServerOutput) fail("a query can contain only one FOR output clause");
+  using Mode = SqlServerOutputMode;
+  auto &output = s.sqlServerOutput.emplace();
+  output.origin.begin = take().range.begin;
+  const auto optionalName = [&]() -> ExprId {
+    if (!eat("(")) return 0;
+    if (current().kind != TokenKind::String) fail("expected a string literal for the FOR output name");
+    const auto id = primary();
+    expect(")");
+    return id;
+  };
+  if (eat("BROWSE")) {
+    output.mode = Mode::Browse;
+  } else if (eat("JSON")) {
+    if (eat("AUTO")) output.mode = Mode::JsonAuto;
+    else { expect("PATH"); output.mode = Mode::JsonPath; }
+    while (eat(",")) {
+      if (eat("ROOT")) {
+        if (output.root || output.withoutArrayWrapper)
+          fail("FOR JSON ROOT cannot repeat or be combined with WITHOUT_ARRAY_WRAPPER");
+        output.root = true;
+        output.rootName = optionalName();
+      } else if (eat("WITHOUT_ARRAY_WRAPPER")) {
+        if (output.withoutArrayWrapper || output.root)
+          fail("FOR JSON WITHOUT_ARRAY_WRAPPER cannot repeat or be combined with ROOT");
+        output.withoutArrayWrapper = true;
+      } else if (eat("INCLUDE_NULL_VALUES")) {
+        if (output.includeNullValues) fail("FOR JSON INCLUDE_NULL_VALUES cannot repeat");
+        output.includeNullValues = true;
+      } else fail("expected ROOT, INCLUDE_NULL_VALUES, or WITHOUT_ARRAY_WRAPPER");
+    }
+  } else {
+    expect("XML");
+    if (eat("RAW")) { output.mode = Mode::XmlRaw; output.rowName = optionalName(); }
+    else if (eat("AUTO")) output.mode = Mode::XmlAuto;
+    else if (eat("EXPLICIT")) output.mode = Mode::XmlExplicit;
+    else { expect("PATH"); output.mode = Mode::XmlPath; output.rowName = optionalName(); }
+    while (eat(",")) {
+      if (eat("ROOT")) {
+        if (output.root) fail("FOR XML ROOT cannot repeat");
+        output.root = true;
+        output.rootName = optionalName();
+      } else if (eat("BINARY")) {
+        if (output.binaryBase64) fail("FOR XML BINARY BASE64 cannot repeat");
+        expect("BASE64");
+        output.binaryBase64 = true;
+      } else if (eat("TYPE")) {
+        if (output.typedXml) fail("FOR XML TYPE cannot repeat");
+        output.typedXml = true;
+      } else if (eat("ELEMENTS")) {
+        if (output.elements != XmlElementPolicy::None) fail("FOR XML ELEMENTS cannot repeat");
+        if (eat("XSINIL")) output.elements = XmlElementPolicy::XsiNil;
+        else if (eat("ABSENT")) output.elements = XmlElementPolicy::Absent;
+        else output.elements = XmlElementPolicy::Default;
+      } else if (eat("XMLDATA")) {
+        if (output.xmlData) fail("FOR XML XMLDATA cannot repeat");
+        output.xmlData = true;
+      } else if (eat("XMLSCHEMA")) {
+        if (output.xmlSchema) fail("FOR XML XMLSCHEMA cannot repeat");
+        output.xmlSchema = true;
+        output.schemaNamespace = optionalName();
+      } else fail("expected a FOR XML output directive");
+    }
+  }
+  if (at("ROOT") || at("INCLUDE_NULL_VALUES") || at("WITHOUT_ARRAY_WRAPPER") ||
+      at("BINARY") || at("TYPE") || at("ELEMENTS") || at("XMLDATA") || at("XMLSCHEMA"))
+    fail("separate FOR output directives with commas");
+  if (at("FOR"))
+    fail("FOR output must follow the final SELECT, ordering, and pagination");
+  output.origin.end = previous().range.end;
 }
 std::pair<std::string, int> SQLServerParser::binaryOperator() const {
   if (at("%"))

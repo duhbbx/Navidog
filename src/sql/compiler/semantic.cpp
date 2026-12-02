@@ -4,6 +4,7 @@
 #include <charconv>
 #include <cmath>
 #include <iterator>
+#include <limits>
 #include <set>
 #include <tuple>
 #include <unordered_set>
@@ -120,13 +121,13 @@ void inferModelTypes(ModelSelect &query, Dialect dialect) {
     if (e.kind != ExprKind::Call || e.name.empty())
       continue;
     if(e.routineResolved) continue;
-    auto op=builtinOperator(dialect,e.name,e.nameQuoted,e.operands.size());
+    auto op=builtinOperator(dialect,e.name,e.nameQuoted,e.argumentCount());
     if(!op)continue;
     if(op->fixedResult!=ValueType::Unknown)e.type=op->fixedResult;
     else if(op->resultFromFirst)e.type=child(0);
     else if(op->commonResult) {
       auto type=ValueType::Null;
-      for(std::size_t i=0;i<e.operands.size();++i)type=common(type,child(i));
+      for(std::size_t i=0;i<e.argumentCount();++i)type=common(type,child(i));
       e.type=type;
     }
   }
@@ -134,7 +135,7 @@ void inferModelTypes(ModelSelect &query, Dialect dialect) {
 namespace {
 bool builtinCandidate(const ModelExpression &e,Dialect dialect) {
   return !e.routineResolved && e.kind==ExprKind::Call &&
-         bool(builtinOperator(dialect,e.name,e.nameQuoted,e.operands.size()));
+         bool(builtinOperator(dialect,e.name,e.nameQuoted,e.argumentCount()));
 }
 bool aggregate(const ModelExpression &e,Dialect dialect) {
   return callKind(e,dialect)==RoutineKind::Aggregate;
@@ -280,9 +281,15 @@ class Semantics {
     }
   }
   void arity(const ModelExpression &e) {
+    if (e.oracleListAgg || e.mysqlGroupConcat) return;
+    if (e.postgresAggregateOrder) {
+      const auto kind = callKind(e, c.dialect);
+      if (kind != RoutineKind::Aggregate && kind != RoutineKind::Unknown)
+        report(e, "ORDER BY in an argument list requires a PostgreSQL aggregate");
+    }
     if (e.routineResolved && e.routineSchema!="pg_catalog")
       return;
-    auto op=builtinOperator(c.dialect,e.name,e.nameQuoted,e.operands.size());
+    auto op=builtinOperator(c.dialect,e.name,e.nameQuoted,e.argumentCount());
     if(!op)return;
     if (c.dialect==Dialect::PostgreSQL && e.distinct && op->kind==RoutineKind::Scalar &&
         (!e.routineResolved || e.routineKind==RoutineKind::Scalar))
@@ -292,11 +299,57 @@ class Semantics {
       return;
     }
     if (e.routineResolved) return;
-    const auto count=e.operands.size();
+    const auto count=e.argumentCount();
     const bool multi=(isMySqlDialect(c.dialect)) && op->name=="COUNT" && e.distinct && count>1;
     const bool sqliteCount=c.dialect==Dialect::SQLite && op->name=="COUNT" && count==0;
     if(!multi && !sqliteCount && (count<op->minArguments || count>op->maxArguments))
       report(e,"invalid argument count for "+op->name,DiagnosticCode::RoutineArgumentCount);
+  }
+
+  void groupConcatArguments(const ModelSelect &q, const ModelExpression &e) {
+    const auto &aggregate = *e.mysqlGroupConcat;
+    const bool signedOrdinals = c.dialect == Dialect::TiDB || c.dialect == Dialect::OceanBase;
+    const auto maxSigned = std::uint64_t(std::numeric_limits<std::int64_t>::max());
+    for (std::size_t i = 0; i < aggregate.ordering.size(); ++i) {
+      if (aggregate.ordering[i].parenthesizedLiteral) continue;
+      const auto &key = expr(q, e.operands.at(aggregate.arguments + i));
+      const auto *number = &key;
+      const bool negative = c.dialect == Dialect::MariaDB && key.kind == ExprKind::Unary && key.value == "-";
+      if (negative || (!signedOrdinals && key.kind == ExprKind::Unary && key.value == "+"))
+        number = &expr(q, key.operands.front());
+      if (number->kind != ExprKind::Number ||
+          number->value.find_first_not_of("0123456789") != std::string::npos)
+        continue;
+      std::uint64_t position = 0;
+      const auto parsed = std::from_chars(number->value.data(), number->value.data() + number->value.size(), position);
+      if (parsed.ec != std::errc{} || (signedOrdinals && position > maxSigned) ||
+          (negative && position > maxSigned + 1))
+        continue; // A decimal constant outside the native ordinal range.
+      if (negative || position == 0 || position > aggregate.arguments)
+        report(key, "GROUP_CONCAT ORDER BY position is outside the argument list");
+    }
+  }
+
+  void listAggArguments(const ModelSelect &q, const ModelExpression &e) {
+    const auto &list = *e.oracleListAgg;
+    const auto check = [&](ExprId id, bool literal, const char *detail) {
+      std::vector<ExprId> work{id};
+      for (std::size_t examined = 0; !work.empty() && examined < 1024; ++examined) {
+        if ((examined & 63u) == 0) checkStop(c);
+        const auto &arg = expr(q, work.back());
+        work.pop_back();
+        if (arg.query || (literal && (arg.kind == ExprKind::Parameter || arg.kind == ExprKind::Variable || arg.localSymbol)) ||
+            (arg.kind == ExprKind::Name && (arg.binding ||
+             (!arg.localSymbol && arg.name.size() <= 2 && q.context.environment == SemanticEnvironment::Sql)))) {
+          report(arg, detail);
+          return;
+        }
+        work.insert(work.end(), arg.operands.begin(), arg.operands.end());
+      }
+    };
+    if (list.arguments == 2) check(e.operands[1], false, "LISTAGG delimiter must be constant within the query");
+    if (list.indicator)
+      check(e.operands[list.arguments], true, "LISTAGG truncation indicator must be a literal or a constant expression");
   }
 
   void condition(const ModelSelect &q, ExprId id) {
@@ -375,8 +428,8 @@ class Semantics {
         value(id);
     for (const auto &a : q.assignments)
       value(a.value);
-    for (const auto &a : q.conflict.assignments)
-      value(a.value);
+    for (const auto &arm : q.conflicts)
+      for (const auto &a : arm.assignments) value(a.value);
     for (const auto &branch : q.mergeClauses) {
       for (auto id : branch.values)
         value(id);
@@ -415,11 +468,21 @@ class Semantics {
       condition(q, clause.deleteWhere);
     }
     condition(q, q.where);
+    if (q.rowPolicy) condition(q, q.rowPolicy->check);
+    if (q.oracleMultiInsert)
+      for (const auto &branch : q.oracleMultiInsert->branches)
+        condition(q, branch.condition);
+    if (q.hierarchy) {
+      condition(q, q.hierarchy->startWith);
+      condition(q, q.hierarchy->connectBy);
+    }
     condition(q, q.prewhere);
     condition(q, q.qualify);
     condition(q, q.having);
-    condition(q, q.conflict.where);
-    condition(q, q.conflict.targetWhere);
+    for (const auto &arm : q.conflicts) {
+      condition(q, arm.where);
+      condition(q, arm.targetWhere);
+    }
     for (const auto &r : q.relations)
       condition(q, r.condition);
     for (const auto &e : q.expressions) {
@@ -553,6 +616,19 @@ class Semantics {
                      ? "window functions cannot be arguments of an aggregate"
                      : "window functions are not allowed in this SQL clause");
         frame(q, e);
+        if (!e.operands.empty() && c.dialect == Dialect::PostgreSQL) {
+          const auto &body = expr(q, e.operands.front());
+          const auto &call = body.kind == ExprKind::AggregateFilter && !body.operands.empty()
+                              ? expr(q, body.operands.front()) : body;
+          if (call.postgresAggregateOrder)
+            report(call, "PostgreSQL does not allow aggregate ORDER BY in a window function");
+        }
+        if (e.window && !e.operands.empty() && expr(q, e.operands.front()).oracleListAgg &&
+            (!e.window->ordering.empty() || !e.window->frameUnit.empty()))
+          report(e, "Oracle LISTAGG OVER supports only a PARTITION BY clause");
+        if (c.dialect != Dialect::OceanBase && !e.operands.empty() &&
+            expr(q, e.operands.front()).mysqlGroupConcat)
+          report(e, "GROUP_CONCAT cannot be used as a window function in this dialect");
       }
       if (agg) {
         if (!allowAggregate)
@@ -569,7 +645,9 @@ class Semantics {
         if(!allowAggregate || w.aggregate)report(e,"GROUPING is only allowed in grouped output, HAVING or ORDER BY");
         if(q.groupBy.empty() && q.groupingSets.empty() && !q.groupByAll)report(e,"GROUPING requires a grouped query");
       }
-      if (e.kind == ExprKind::Call)
+      if (e.oracleListAgg) listAggArguments(q, e);
+      else if (e.mysqlGroupConcat) groupConcatArguments(q, e);
+      else if (e.kind == ExprKind::Call)
         arity(e);
       for (std::size_t i = 0; i < e.operands.size(); ++i) {
         if (filtered && i == 1)
@@ -713,10 +791,13 @@ public:
       }
     c.report(DiagnosticCode::InvalidQueryShape,autoColumn->origin,"AUTO_INCREMENT requires an index on this column");
   }
-  void mysqlView(const ModelSelect &view) {
-    if ((c.dialect != Dialect::MySQL && c.dialect != Dialect::MariaDB) ||
-        view.kind != StatementKind::Create || !view.ddl ||
-        view.ddl->object != ObjectKind::View || !view.source) return;
+  void viewDefinition(const ModelSelect &view) {
+    const bool sqlServer = c.dialect == Dialect::SQLServer;
+    if ((!sqlServer && c.dialect != Dialect::MySQL && c.dialect != Dialect::MariaDB && c.dialect != Dialect::OceanBase) ||
+        !view.ddl || view.ddl->object != ObjectKind::View || !view.source) return;
+    const auto &attributes = view.ddl->sqlServerViewAttributes;
+    const bool schemaBound = std::find(attributes.begin(), attributes.end(),
+        SqlServerViewAttribute::SchemaBinding) != attributes.end();
     const auto &source = c.model.queries.at(view.source - 1);
     const auto &declared = view.ddl->columns;
     std::set<std::string> names;
@@ -737,6 +818,15 @@ public:
         const auto &value = expr(source, projection.expression);
         if (!projection.alias.empty()) duplicate(projection.alias, value.origin);
         else if (value.kind == ExprKind::Name && !value.name.empty()) duplicate(value.name.back(), value.origin);
+        else if (sqlServer && value.kind != ExprKind::Star)
+          report(value, "SQL Server view expression requires an output column name");
+      }
+    }
+    if (schemaBound) {
+      for (const auto &projection : source.projections) {
+        const auto &value = expr(source, projection.expression);
+        if (value.kind == ExprKind::Star)
+          report(value, "schema-bound view output must list its columns explicitly");
       }
     }
 
@@ -751,11 +841,20 @@ public:
       for (const auto &value : query.expressions) {
         if ((++visits & 63u) == 0) checkStop(c);
         if (value.kind == ExprKind::Variable || value.kind == ExprKind::Parameter || value.localSymbol)
-          report(value, "MySQL view definitions cannot reference variables or parameters");
+          report(value, "view definitions cannot reference variables or parameters");
         if (value.query) pending.push_back(value.query);
       }
       for (const auto &relation : query.tables) {
-        if (relation.definition && relation.definition->sessionTemporary && !relation.name.empty()) {
+        if (schemaBound && !relation.query && !relation.pseudo && !relation.sqlServerFunction &&
+            !relation.sqlServerTableVariable && !relation.name.empty() && relation.name.size() != 2) {
+          const auto origin = relation.sourceNameOrigin.end ? relation.sourceNameOrigin : query.origin;
+          c.report(DiagnosticCode::InvalidQueryShape, origin,
+                   "schema-bound view relation requires a two-part schema and object name");
+        }
+        const bool sqlServerTemporary = sqlServer && !relation.name.empty() &&
+            relation.name.back().find('#') == 0;
+        if ((sqlServerTemporary || (relation.definition && relation.definition->sessionTemporary)) &&
+            !relation.name.empty()) {
           const auto origin=relation.sourceNameOrigin.end?relation.sourceNameOrigin:query.origin;
           c.report(DiagnosticCode::InvalidQueryShape,origin,
                    "view definitions cannot reference temporary tables: "+relation.name.back());
@@ -821,11 +920,119 @@ public:
       }
     }
   }
+  void oracleHierarchy(const ModelSelect &q) {
+    const auto *tree = q.hierarchy ? &*q.hierarchy : nullptr;
+    const bool hierarchical = tree && tree->connectBy;
+    const bool siblings = tree && tree->orderSiblingsRange.end;
+    if (tree && tree->startWith && !hierarchical)
+      c.report(DiagnosticCode::InvalidQueryShape, tree->startWithRange, "START WITH requires CONNECT BY in the same query block");
+    if (siblings && (!hierarchical || !q.groupBy.empty() || !q.groupingSets.empty()))
+      c.report(DiagnosticCode::InvalidQueryShape, tree->orderSiblingsRange,
+               "ORDER SIBLINGS BY requires CONNECT BY and does not accept GROUP BY");
+    if (hierarchical) {
+      walk(q, tree->startWith, false, false, "START WITH");
+      walk(q, tree->connectBy, false, false, "CONNECT BY");
+    }
+    const auto within = [](SourceRange outer, SourceRange inner) {
+      return outer.end && inner.begin >= outer.begin && inner.end <= outer.end;
+    };
+    const auto markOperands = [&](std::vector<ExprId> roots) {
+      std::vector<bool> marked(q.expressions.size());
+      while (!roots.empty()) {
+        const auto id = roots.back();
+        roots.pop_back();
+        if (!id) continue;
+        const auto &node = expr(q, id);
+        if (marked[id]) continue;
+        marked[id] = true;
+        if ((++visits & 127u) == 0) checkStop(c);
+        roots.insert(roots.end(), node.operands.begin(), node.operands.end());
+      }
+      return marked;
+    };
+    std::vector<bool> pathAllowed, joinConditions;
+    for (ExprId id = 1; id < q.expressions.size(); ++id) {
+      const auto &e = q.expressions[id];
+      if ((++visits & 127u) == 0) checkStop(c);
+      const bool pseudo = e.kind == ExprKind::HierarchyValue;
+      const bool unary = e.kind == ExprKind::Unary && (e.value == "PRIOR" || e.value == "CONNECT_BY_ROOT");
+      const bool path = e.kind == ExprKind::Call && e.name.size() == 1 &&
+          (e.nameQuoted.empty() || !e.nameQuoted.front()) && asciiUpper(e.name.front()) == "SYS_CONNECT_BY_PATH";
+      if (!pseudo && !unary && !path) continue;
+      const std::string_view spelling = path ? "SYS_CONNECT_BY_PATH" : std::string_view(e.value);
+      if (!hierarchical) {
+        report(e, std::string(spelling) + " requires CONNECT BY in the same query block");
+        continue;
+      }
+      if (e.value == "CONNECT_BY_ISCYCLE" && !tree->noCycle) {
+        report(e, "CONNECT_BY_ISCYCLE requires CONNECT BY NOCYCLE");
+        continue;
+      }
+      const bool start = within(tree->startWithRange, e.origin);
+      const bool connect = within(tree->connectByRange, e.origin);
+      if ((unary && start) || (e.value == "CONNECT_BY_ROOT" && connect) ||
+          (pseudo && e.value != "LEVEL" && (start || connect))) {
+        report(e, std::string(spelling) + (start ? " is not allowed in START WITH" : " is not allowed in CONNECT BY"));
+        continue;
+      }
+      if ((unary || pseudo) && joinConditions.empty()) {
+        std::vector<ExprId> roots;
+        for (const auto &relation : q.relations)
+          if (relation.condition) roots.push_back(relation.condition);
+        joinConditions = markOperands(std::move(roots));
+      }
+      if ((unary || pseudo) && joinConditions[id])
+        report(e, std::string(spelling) + " is not allowed in an ANSI JOIN condition");
+      if (path && pathAllowed.empty()) {
+        std::vector<ExprId> roots;
+        for (const auto &projection : q.projections) roots.push_back(projection.expression);
+        if (!siblings) for (const auto &order : q.orderBy) roots.push_back(order.expression);
+        pathAllowed = markOperands(std::move(roots));
+      }
+      if (path && !pathAllowed[id])
+        report(e, "SYS_CONNECT_BY_PATH requires the SELECT list or ordinary ORDER BY");
+    }
+  }
+  void sqlServerCursorColumns(const ModelSelect &command) {
+    if (!command.sqlServerCursor || !command.source ||
+        command.sqlServerCursor->updateColumns.empty()) return;
+    const auto &source = c.model.at(command.source - 1);
+    if (source.tables.empty() || !source.catalogChecked ||
+        std::any_of(source.tables.begin(), source.tables.end(), [](const auto &table) {
+          return table.query || !table.definition || !table.definition->complete;
+        })) return;
+    const auto &cursor = *command.sqlServerCursor;
+    for (std::size_t i = 0; i < cursor.updateColumns.size(); ++i) {
+      const auto &name = cursor.updateColumns[i];
+      const auto matches = [&](const auto &table) {
+        checkStop(c);
+        if (name.size() > 1) {
+          if (!table.alias.empty()) {
+            if (name.size() != 2 || asciiUpper(table.alias) != asciiUpper(name.front())) return false;
+          } else {
+            const auto parts = name.size() - 1;
+            if (parts > table.name.size() ||
+                !std::equal(name.begin(), std::prev(name.end()), table.name.end() - parts,
+                            [](const auto &a, const auto &b) { return asciiUpper(a) == asciiUpper(b); }))
+              return false;
+          }
+        }
+        return std::any_of(table.definition->columns.begin(), table.definition->columns.end(),
+                           [&](const auto &column) { return asciiUpper(column.name) == asciiUpper(name.back()); });
+      };
+      if (std::none_of(source.tables.begin(), source.tables.end(), matches))
+        c.report(DiagnosticCode::UnknownColumn, cursor.updateOrigins[i],
+                 "FOR UPDATE OF column not found in the cursor sources: " + name.back());
+    }
+  }
+
   void run() {
     for (const auto &q : c.model.queries) {
+      sqlServerCursorColumns(q);
       mysqlTemporalOperands(q);
       checkStop(c);
       conditions(q);
+      if (c.dialect == Dialect::Oracle) oracleHierarchy(q);
       clickHouseSamples(q);
       sqlBooleanValues(q);
       for (const auto &p : q.projections)
@@ -842,11 +1049,42 @@ public:
           walk(q, a.value, false, false);
       }
       walk(q, q.where, false, false);
+      if (q.rowPolicy) walk(q, q.rowPolicy->check, false, false);
       walk(q, q.prewhere, false, false);
       walk(q, q.qualify, true, true);
+      if (q.sqliteMaintenance && q.sqliteMaintenance->filename) {
+        const auto id = q.sqliteMaintenance->filename;
+        const auto &filename = expr(q, id);
+        const auto nonTextCast = [&] {
+          if (filename.kind != ExprKind::Cast || !filename.castType) return false;
+          if (!filename.operands.empty() && expr(q, filename.operands.front()).kind == ExprKind::Null) return true;
+          std::string name;
+          for (const auto &part : filename.castType->name) name += " " + asciiUpper(part);
+          // CAST enforces SQLite affinity even when coercion is lossy. INT
+          // takes precedence over the text patterns in a compound type name.
+          return name.find("INT") != std::string::npos || (name.find("CHAR") == std::string::npos &&
+              name.find("CLOB") == std::string::npos && name.find("TEXT") == std::string::npos);
+        };
+        if (filename.kind == ExprKind::Number || filename.kind == ExprKind::Null || filename.kind == ExprKind::Boolean ||
+            (filename.kind == ExprKind::Unary && (filename.value == "-" || filename.value == "~" || filename.value == "NOT")) ||
+            nonTextCast())
+          report(filename, "SQLite VACUUM INTO requires a text filename expression");
+        walk(q, id, false, false);
+      }
       walk(q, q.systemTime, false, false);
       if (q.limitBy) for (auto id : q.limitBy->keys) walk(q, id, false, false);
-      if (q.trigger) walk(q, q.trigger->when, false, false);
+      if (q.trigger && q.trigger->when) {
+        walk(q, q.trigger->when, false, false);
+        if (q.trigger->postgres) {
+          const auto &predicate = expr(q, q.trigger->when);
+          if (predicate.type != ValueType::Unknown && predicate.type != ValueType::Null &&
+              predicate.type != ValueType::Boolean)
+            report(predicate, "PostgreSQL trigger WHEN requires a boolean expression");
+          for (const auto &value : q.expressions)
+            if (value.query)
+              report(value, "subqueries are not allowed in PostgreSQL trigger WHEN");
+        }
+      }
       walk(q, q.having, false, true);
       for (auto id : q.groupBy)
         walk(q, id, false, false);
@@ -859,12 +1097,14 @@ public:
         walk(q, a.value, false, false);
       for (auto id : q.arguments)
         walk(q, id, false, false);
-      for (auto id : q.conflict.targets)
-        walk(q, id, false, false);
-      walk(q, q.conflict.targetWhere, false, false);
-      walk(q, q.conflict.where, false, false);
-      for (const auto &a : q.conflict.assignments)
-        walk(q, a.value, false, false);
+      for (const auto &arm : q.conflicts) {
+        const bool pgTarget = c.dialect == Dialect::PostgreSQL;
+        for (const auto &target : arm.targets)
+          walk(q, target.expression, false, false, pgTarget ? "index expressions" : "");
+        walk(q, arm.targetWhere, false, false, pgTarget ? "index predicates" : "");
+        walk(q, arm.where, false, false);
+        for (const auto &a : arm.assignments) walk(q, a.value, false, false);
+      }
       walk(q, q.limit, false, false,{},c.dialect==Dialect::PostgreSQL);
       walk(q, q.offset, false, false,{},c.dialect==Dialect::PostgreSQL);
       if (c.dialect==Dialect::PostgreSQL) {
@@ -912,17 +1152,20 @@ public:
           walk(q,p.expression,false,false,"SQL Server OUTPUT");
       schemaExpressions(q);
       mysqlAutoIncrement(q);
-      mysqlView(q);
+      viewDefinition(q);
       for (const auto &window : q.namedWindows) {
         ModelExpression declaration;declaration.window=window.specification;declaration.origin=window.origin;
         declaration.operands.push_back(0);declaration.operands.insert(declaration.operands.end(),window.keys.begin(),window.keys.end());
         frame(q,declaration);
         for (auto id : window.keys)walk(q,id,false,true);
       }
-      for (const auto &e : q.expressions)
+      for (const auto &e : q.expressions) {
+        if (e.kind == ExprKind::Call && callKind(e, c.dialect) == RoutineKind::TriggerFunction)
+          report(e, "PostgreSQL trigger functions must be attached with CREATE TRIGGER");
         if (e.kind == ExprKind::Call && e.distinct && e.operands.size() == 1 &&
             expr(q, e.operands[0]).kind == ExprKind::Star)
           report(e, "DISTINCT cannot be applied to the * wildcard");
+      }
     }
   }
 };

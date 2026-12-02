@@ -1,0 +1,49 @@
+case dollar-quoted-sql-with-language-after-body routine-valid <<SQL
+CREATE FUNCTION plus_one(p_result integer) RETURNS integer AS $sql$
+ SELECT $1+1
+$sql$ LANGUAGE SQL IMMUTABLE;
+SQL
+
+case sql-standard-return routine-valid <<SQL
+CREATE FUNCTION plus_two(p_result integer) RETURNS integer RETURN p_result+2;
+SQL
+
+case sql-standard-atomic-case-end routine-valid <<SQL
+CREATE FUNCTION plus_two(p_result integer) RETURNS integer LANGUAGE SQL
+BEGIN ATOMIC
+  SELECT p_result;
+  RETURN CASE WHEN p_result > 0 THEN p_result+2 ELSE 0 END;
+END;
+SQL
+
+case sql-standard-procedure-several-statements routine-valid <<SQL
+CREATE PROCEDURE write_values(p_result integer) LANGUAGE SQL
+BEGIN ATOMIC
+  INSERT INTO results VALUES (p_result);
+  UPDATE results SET id=id+1 WHERE id=write_values.p_result;
+END;
+SQL
+
+case function-without-returned-rows routine-error InvalidQueryShape <<SQL
+CREATE FUNCTION write_values(p_result integer) RETURNS integer LANGUAGE SQL AS $$
+ INSERT INTO results VALUES (p_result);
+$$;
+SQL
+
+case void-function-accepts-statement-without-rows routine-valid <<SQL
+CREATE FUNCTION write_values(p_result integer) RETURNS void LANGUAGE SQL AS $$
+ INSERT INTO results VALUES (p_result);
+$$;
+SQL
+
+case plain-sql-function-does-not-declare-found routine-error UnknownColumn <<SQL
+CREATE FUNCTION plus_two(p_result integer) RETURNS bool LANGUAGE SQL RETURN found;
+SQL
+
+case standard-body-requires-sql-language routine-error InvalidQueryShape <<SQL
+CREATE FUNCTION plus_two(p_result integer) RETURNS integer LANGUAGE plpgsql RETURN p_result+2;
+SQL
+
+case sql-functions-cannot-commit routine-error InvalidQueryShape <<SQL
+CREATE FUNCTION plus_two(p_result integer) RETURNS void LANGUAGE SQL AS $$ COMMIT; $$;
+SQL

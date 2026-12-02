@@ -1,0 +1,99 @@
+case breadth-first-sequence-and-boolean-cycle valid <<SQL
+WITH RECURSIVE walk(id) AS (VALUES (1) UNION ALL SELECT id + 1 FROM walk WHERE id < 4)
+SEARCH BREADTH FIRST BY id SET visit_order
+CYCLE id SET repeated USING trail
+SELECT id, visit_order, repeated, trail FROM walk ORDER BY visit_order;
+SQL
+
+case depth-first-with-explicit-text-marks valid <<SQL
+WITH RECURSIVE walk(id, parent_id) AS (
+  SELECT 1, 0 UNION ALL SELECT id + 1, id FROM walk WHERE id < 4
+) SEARCH DEPTH FIRST BY id, parent_id SET visit_order
+CYCLE id, parent_id SET repeated TO 'loop' DEFAULT 'new' USING trail
+SELECT * FROM walk ORDER BY visit_order;
+SQL
+
+case typed-constant-marks valid <<SQL
+WITH RECURSIVE walk(id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM walk WHERE id < 4)
+CYCLE id SET repeated TO DATE '2020-01-01' DEFAULT DATE '2020-01-02' USING trail
+SELECT repeated, trail FROM walk;
+SQL
+
+case null-and-numeric-marks valid <<SQL
+WITH RECURSIVE walk(id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM walk WHERE id < 4)
+CYCLE id SET repeated TO NULL DEFAULT 1 USING trail
+SELECT repeated, trail FROM walk;
+SQL
+
+case generated-columns-visible-to-siblings valid <<SQL
+WITH RECURSIVE walk(id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM walk WHERE id < 4)
+CYCLE id SET repeated USING trail,
+terminal AS (SELECT trail FROM walk WHERE repeated IS FALSE)
+SELECT * FROM terminal;
+SQL
+
+case partial-alias-list-and-inferred-key valid <<SQL
+WITH RECURSIVE walk(id) AS (SELECT 1 AS source_id, 0 AS parent_id
+  UNION ALL SELECT id + 1, id FROM walk WHERE id < 4)
+SEARCH DEPTH FIRST BY parent_id SET visit_order SELECT visit_order FROM walk;
+SQL
+
+case no-search-on-nonrecursive-with-item semantic-error InvalidQueryShape <<SQL
+WITH RECURSIVE walk(id) AS (SELECT 1 UNION ALL SELECT 2)
+SEARCH DEPTH FIRST BY id SET visit_order SELECT * FROM walk;
+SQL
+
+case no-search-on-nested-set-operands semantic-error InvalidQueryShape <<SQL
+WITH RECURSIVE walk(id) AS ((SELECT 1 UNION ALL SELECT 2) UNION ALL SELECT id+1 FROM walk WHERE id<4)
+SEARCH DEPTH FIRST BY id SET visit_order SELECT * FROM walk;
+SQL
+
+case no-search-on-unnamed-key semantic-error UnknownColumn <<SQL
+WITH RECURSIVE walk(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM walk WHERE id<4)
+SEARCH DEPTH FIRST BY missing SET visit_order SELECT * FROM walk;
+SQL
+
+case no-duplicate-key semantic-error DuplicateAlias <<SQL
+WITH RECURSIVE walk(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM walk WHERE id<4)
+CYCLE id,id SET repeated USING trail SELECT * FROM walk;
+SQL
+
+case no-generated-name-that-matches-output semantic-error DuplicateAlias <<SQL
+WITH RECURSIVE walk(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM walk WHERE id<4)
+SEARCH DEPTH FIRST BY id SET id SELECT * FROM walk;
+SQL
+
+case search-and-cycle-generated-name-collision semantic-error DuplicateAlias <<SQL
+WITH RECURSIVE walk(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM walk WHERE id<4)
+SEARCH BREADTH FIRST BY id SET trail CYCLE id SET repeated USING trail SELECT * FROM walk;
+SQL
+
+case cycle-mark-and-path-name-collision semantic-error DuplicateAlias <<SQL
+WITH RECURSIVE walk(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM walk WHERE id<4)
+CYCLE id SET trail USING trail SELECT * FROM walk;
+SQL
+
+case cycle-incompatible-mark-types semantic-error InvalidQueryShape <<SQL
+WITH RECURSIVE walk(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM walk WHERE id<4)
+CYCLE id SET repeated TO TRUE DEFAULT 0 USING trail SELECT * FROM walk;
+SQL
+
+case malformed-boolean-mark semantic-error InvalidQueryShape <<SQL
+WITH RECURSIVE walk(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM walk WHERE id<4)
+CYCLE id SET repeated TO TRUE DEFAULT 'bogus' USING trail SELECT * FROM walk;
+SQL
+
+case cycle-mark-is-not-an-expression syntax-error ExpectedToken <<SQL
+WITH RECURSIVE walk(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM walk WHERE id<4)
+CYCLE id SET repeated TO 1+2 DEFAULT 0 USING trail SELECT * FROM walk;
+SQL
+
+case cycle-mark-rejects-cast-expression syntax-error ExpectedToken <<SQL
+WITH RECURSIVE walk(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM walk WHERE id<4)
+CYCLE id SET repeated TO '2020-01-01'::date DEFAULT NULL USING trail SELECT * FROM walk;
+SQL
+
+case search-requires-first-keyword syntax-error ExpectedToken <<SQL
+WITH RECURSIVE walk(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM walk WHERE id<4)
+SEARCH BREADTH BY id SET visit_order SELECT * FROM walk;
+SQL

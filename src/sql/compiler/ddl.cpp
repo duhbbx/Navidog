@@ -5,6 +5,18 @@
 #include <unordered_set>
 
 namespace navidog::sql::compiler {
+NameCompletionKind ddlNameCompletionKind(ObjectKind kind) {
+  switch (kind) {
+  case ObjectKind::Table: return NameCompletionKind::Table;
+  case ObjectKind::View: return NameCompletionKind::View;
+  case ObjectKind::MaterializedView: return NameCompletionKind::MaterializedView;
+  case ObjectKind::Function: return NameCompletionKind::FunctionObject;
+  case ObjectKind::Procedure: return NameCompletionKind::ProcedureObject;
+  case ObjectKind::Routine: return NameCompletionKind::RoutineObject;
+  default: return NameCompletionKind::None;
+  }
+}
+
 ObjectKind Parser::objectKind() {
   if (at("TABLEGROUP") || (at("TABLE") && at("GROUP", 1))) {
     if (!ddlGrammar().oceanbase)
@@ -269,7 +281,7 @@ Parser::constraintSpec(std::optional<NamePart> column) {
   }
   if (constraint.kind == ConstraintKind::ForeignKey) {
     expect("REFERENCES");
-    constraint.referencedTable = qualifiedName();
+    constraint.referencedTable = referencedName(NameCompletionKind::Table);
     if (at("("))
       columnList(constraint.referencedColumns);
     if (!constraint.referencedColumns.empty() &&
@@ -358,7 +370,8 @@ Parser::columnSpec(bool allowMissingType) {
       if (col.defaultValue)
         fail("duplicate DEFAULT");
       col.defaultParenthesized = context_.dialect == Dialect::MySQL && eat("(");
-      col.defaultValue = expression();
+      col.defaultValue = expression(0, false, !col.defaultParenthesized &&
+                                   context_.dialect != Dialect::SQLServer);
       if (col.defaultParenthesized) expect(")");
       requireScalar(col.defaultValue);
     } else if (at("AUTO_RANDOM")) {
@@ -414,7 +427,7 @@ Parser::columnSpec(bool allowMissingType) {
           fail("PostgreSQL generated columns require STORED in the baseline");
       }
     } else if (eat("COLLATE"))
-      col.collation = qualifiedName();
+      col.collation = collationPrecedence() >= 0 ? collationName() : qualifiedName();
     else if (ddlGrammar().mysql && eat("CHARACTER")) {
       expect("SET");
       col.characterSet = qualifiedName();
@@ -449,52 +462,6 @@ Parser::columnSpec(bool allowMissingType) {
   }
   col.origin.end = previous().range.end;
   return col;
-}
-void Parser::mysqlPartition(DdlSyntax &ddl) {
-  auto &partition = ddl.partition.emplace();
-  partition.origin.begin = current().range.begin;
-  expect("PARTITION");
-  expect("BY");
-  if (ddl.temporary)
-    fail("MySQL temporary tables cannot be partitioned", DiagnosticCode::InvalidQueryShape);
-  partition.linear = eat("LINEAR");
-  if (eat("HASH")) partition.method = PartitionMethod::Hash;
-  else if (eat("KEY")) partition.method = PartitionMethod::Key;
-  else fail("MySQL partition method is outside the supported direct HASH / KEY subset",
-            DiagnosticCode::UnsupportedSyntax);
-  const auto positive = [&](std::uint32_t maximum, const char *description) {
-    const auto &token = current();
-    std::uint32_t value = 0;
-    const auto *end = token.value.data() + token.value.size();
-    const auto parsed = std::from_chars(token.value.data(), end, value);
-    if (token.kind != TokenKind::Number || parsed.ec != std::errc{} || parsed.ptr != end ||
-        value == 0 || value > maximum)
-      fail(description, DiagnosticCode::InvalidQueryShape);
-    take();
-    return value;
-  };
-  if (partition.method == PartitionMethod::Key && eat("ALGORITHM")) {
-    expect("=");
-    partition.algorithm = positive(2, "KEY partition ALGORITHM requires 1 or 2");
-  }
-  expect("(");
-  if (partition.method == PartitionMethod::Hash) {
-    partition.columns.push_back(namePart());
-    if (!at(")")) fail("HASH partitioning currently requires a direct integer column",
-                       DiagnosticCode::UnsupportedSyntax);
-  } else if (!at(")")) {
-    do {
-      if (partition.columns.size() >= context_.options.limits.columnsPerQuery)
-        fail("partition column limit exceeded", DiagnosticCode::ResourceLimit);
-      partition.columns.push_back(namePart());
-    } while (eat(","));
-  }
-  expect(")");
-  if (eat("PARTITIONS"))
-    partition.count = positive(8192, "PARTITIONS requires an integer between 1 and 8192");
-  if (at("SUBPARTITION") || at("("))
-    fail("explicit partition definitions and subpartitions are not covered", DiagnosticCode::UnsupportedSyntax);
-  partition.origin.end = previous().range.end;
 }
 std::uint64_t Parser::ddlUnsignedInteger() {
   const auto &token = current();
@@ -829,6 +796,161 @@ TriggerDefiner Parser::storedObjectDefiner() {
   }
   return definer;
 }
+std::vector<ConflictTarget<QualifiedName>::Option> Parser::postgresIndexOptions(bool storage) {
+  std::vector<ConflictTarget<QualifiedName>::Option> options;
+  expect("(");
+  do {
+    syntaxNode();
+    // PostgreSQL reloptions use ColLabel, including reserved identifiers.
+    QualifiedName name;
+    if (storage) {
+      name.push_back(namePart(true));
+      if (eat(".")) name.push_back(namePart(true));
+    } else {
+      name = qualifiedName();
+      if (name.size() > 2) fail("operator class option names allow one qualifier");
+    }
+    Token argument{TokenKind::End, previous().range, {}};
+    if (!storage || at("=")) {
+      expect("=");
+      const auto sign = at("-") || at("+") ? take().value : std::string{};
+      const auto kind = current().kind;
+      if ((!sign.empty() && kind != TokenKind::Number) ||
+          (kind != TokenKind::Number && kind != TokenKind::String &&
+           kind != TokenKind::Word && kind != TokenKind::Identifier))
+        fail("index option requires a numeric value, string, or name");
+      argument = take();
+      if (kind == TokenKind::Word || kind == TokenKind::Identifier)
+        context_.identifierRanges.push_back(argument.range);
+      argument.value = sign + argument.value;
+    }
+    options.push_back({std::move(name), std::move(argument)});
+  } while (eat(","));
+  expect(")");
+  return options;
+}
+const char *sqlServerViewAttributeName(SqlServerViewAttribute attribute) {
+  switch (attribute) {
+  case SqlServerViewAttribute::Encryption: return "ENCRYPTION";
+  case SqlServerViewAttribute::SchemaBinding: return "SCHEMABINDING";
+  case SqlServerViewAttribute::ViewMetadata: return "VIEW_METADATA";
+  }
+  return "";
+}
+
+void Parser::mysqlViewHeader(DdlSyntax &d, bool altering) {
+  if ((context_.dialect != Dialect::MySQL && context_.dialect != Dialect::MariaDB) ||
+      !(at("ALGORITHM") || at("DEFINER") || at("SQL"))) return;
+  const auto words = [&](std::initializer_list<std::string_view> choices) {
+    if (!nameCompletionProbe_ || nameCompletionProbe_->offset != current().range.begin) return;
+    for (auto choice : choices) nameCompletionProbe_->keywords.emplace_back(choice);
+    nameCompletionProbe_->keywordPunctuation = true;
+  };
+  auto &header = d.mysqlViewOptions.emplace();
+  if (eat("ALGORITHM")) {
+    expect("=");
+    words({"UNDEFINED", "MERGE", "TEMPTABLE"});
+    if (eat("UNDEFINED")) header.algorithm = MySqlViewAlgorithm::Undefined;
+    else if (eat("MERGE")) header.algorithm = MySqlViewAlgorithm::Merge;
+    else {
+      expect("TEMPTABLE");
+      header.algorithm = MySqlViewAlgorithm::TempTable;
+    }
+  }
+  words({"DEFINER", "SQL SECURITY", "VIEW"});
+  if (eat("DEFINER")) {
+    header.definer = storedObjectDefiner();
+    words({"SQL SECURITY", "VIEW"});
+  }
+  if (eat("SQL")) {
+    words({"SECURITY"});
+    expect("SECURITY");
+    words({"DEFINER", "INVOKER"});
+    if (eat("DEFINER")) header.security = MySqlViewSecurity::Definer;
+    else {
+      expect("INVOKER");
+      header.security = MySqlViewSecurity::Invoker;
+    }
+  }
+  words({"VIEW"});
+  if (header.definer && header.algorithm == MySqlViewAlgorithm::Unspecified &&
+      header.security == MySqlViewSecurity::Unspecified) {
+    words({"EVENT"});
+    if (!altering) words({"FUNCTION", "PROCEDURE", "TRIGGER"});
+  }
+  if (!at("VIEW")) fail("MySQL view options must be followed by VIEW");
+}
+
+void Parser::viewDefinition(Statement &s, DdlSyntax &d) {
+  const auto g = ddlGrammar();
+  if (at("("))
+    columnList(d.columns);
+  const auto words = [&](std::initializer_list<std::string_view> choices) {
+    if (!nameCompletionProbe_ || nameCompletionProbe_->offset != current().range.begin) return;
+    for (auto choice : choices) nameCompletionProbe_->keywords.emplace_back(choice);
+    nameCompletionProbe_->keywordPunctuation = true;
+  };
+  if (g.sqlserver) {
+    words({"WITH", "AS"});
+    if (eat("WITH")) {
+      do {
+        std::optional<SqlServerViewAttribute> attribute;
+        for (const auto candidate : {SqlServerViewAttribute::Encryption, SqlServerViewAttribute::SchemaBinding,
+                                     SqlServerViewAttribute::ViewMetadata}) {
+          const auto seen = std::find(d.sqlServerViewAttributes.begin(), d.sqlServerViewAttributes.end(), candidate);
+          const auto name = sqlServerViewAttributeName(candidate);
+          if (seen == d.sqlServerViewAttributes.end()) words({name});
+          if (!at(name)) continue;
+          if (seen != d.sqlServerViewAttributes.end())
+            fail("duplicate SQL Server view attribute", DiagnosticCode::InvalidQueryShape);
+          attribute = candidate;
+        }
+        if (!attribute) fail("expected a SQL Server view attribute");
+        take();
+        d.sqlServerViewAttributes.push_back(*attribute);
+      } while (eat(","));
+    }
+  }
+  words({"AS"});
+  expect("AS");
+  words({"SELECT", "WITH"});
+  if (nameCompletionProbe_ && nameCompletionProbe_->offset >= current().range.begin &&
+      std::find(d.sqlServerViewAttributes.begin(), d.sqlServerViewAttributes.end(),
+                SqlServerViewAttribute::SchemaBinding) != d.sqlServerViewAttributes.end())
+    nameCompletionProbe_->sqlServerSchemaBoundView = true;
+  auto source = select(false, true);
+  if (g.sqlserver && !source.orderBy.empty() && source.limit.syntax==LimitSyntax::None)
+    fail("ORDER BY in a SQL Server view requires TOP or OFFSET");
+  s.source = storeQuery(std::move(source));
+  if(d.object==ObjectKind::MaterializedView) {
+    if(eat("WITH")){if(!g.postgres)fail("materialized WITH DATA is PostgreSQL-specific");d.withNoData=eat("NO");expect("DATA");}
+    return;
+  }
+  if (!g.sqlite && (!g.oceanbase || s.kind != StatementKind::Alter)) words({"WITH"});
+  if (eat("WITH")) {
+    if (g.oceanbase && s.kind == StatementKind::Alter)
+      fail("OceanBase ALTER VIEW has no CHECK OPTION in this grammar");
+    if (g.sqlite)
+      fail("SQLite views have no CHECK OPTION");
+    if (g.postgres || g.mysql) words({"LOCAL CHECK OPTION", "CASCADED CHECK OPTION"});
+    words({"CHECK OPTION"});
+    if (eat("LOCAL")) {
+      if (!g.postgres && !g.mysql)
+        fail("LOCAL view check is unavailable in this dialect");
+      d.viewCheck = "LOCAL";
+    } else if (eat("CASCADED")) {
+      if (!g.postgres && !g.mysql)
+        fail("CASCADED view check is unavailable in this dialect");
+      d.viewCheck = "CASCADED";
+    } else
+      d.viewCheck = "DEFAULT";
+    words({"CHECK OPTION"});
+    expect("CHECK");
+    words({"OPTION"});
+    expect("OPTION");
+  }
+}
+
 void Parser::createDdl(Statement &s, DdlSyntax &d) {
   const auto g = ddlGrammar();
   if (eat("VIRTUAL")) {
@@ -836,8 +958,11 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
     return;
   }
   if (eat("OR")) {
-    expect("REPLACE");
-    d.orReplace = true;
+    if (g.sqlserver && eat("ALTER")) d.sqlServerCreateOrAlter = true;
+    else {
+      expect("REPLACE");
+      d.orReplace = true;
+    }
   }
   if (g.mysql && mysqlLoadableFunctionAhead(tokens_,cursor_)) {
     const auto dialect=context_.dialect;
@@ -863,29 +988,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
     function.library=take().value;
     return;
   }
-  if ((context_.dialect == Dialect::MySQL || context_.dialect == Dialect::MariaDB) &&
-      (at("ALGORITHM") || at("DEFINER") || at("SQL"))) {
-    auto &header = d.mysqlViewOptions.emplace();
-    if (eat("ALGORITHM")) {
-      expect("=");
-      if (eat("UNDEFINED")) header.algorithm = MySqlViewAlgorithm::Undefined;
-      else if (eat("MERGE")) header.algorithm = MySqlViewAlgorithm::Merge;
-      else {
-        expect("TEMPTABLE");
-        header.algorithm = MySqlViewAlgorithm::TempTable;
-      }
-    }
-    if (eat("DEFINER")) header.definer = storedObjectDefiner();
-    if (eat("SQL")) {
-      expect("SECURITY");
-      if (eat("DEFINER")) header.security = MySqlViewSecurity::Definer;
-      else {
-        expect("INVOKER");
-        header.security = MySqlViewSecurity::Invoker;
-      }
-    }
-    if (!at("VIEW")) fail("MySQL view options must be followed by VIEW");
-  }
+  mysqlViewHeader(d);
   if (eat("GLOBAL")) {
     expect("TEMPORARY");
     d.temporary = d.globalTemporary = true;
@@ -902,15 +1005,17 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
   }
   d.unique = eat("UNIQUE");
   d.object = objectKind();
-  if (g.postgres && d.object==ObjectKind::Index && at("CONCURRENTLY"))
-    fail("concurrent index creation requires separate transaction/deployment semantics",DiagnosticCode::UnsupportedSyntax);
+  if (d.sqlServerCreateOrAlter && d.object != ObjectKind::View)
+    fail("CREATE OR ALTER is supported here for SQL Server views", DiagnosticCode::UnsupportedSyntax);
+  if (g.postgres && d.object == ObjectKind::Index)
+    d.postgresIndexConcurrently = eat("CONCURRENTLY");
   ifNotExists(d);
   if (g.postgres && d.object==ObjectKind::Index) {
     // IF NOT EXISTS requires a name; ordinary PostgreSQL indexes may let the
     // server choose it. CREATE INDEX names themselves are never qualified.
     if (d.ifNotExists || !at("ON")) d.name.push_back(namePart());
   } else
-    d.name = qualifiedName();
+    d.name = d.sqlServerCreateOrAlter ? referencedName(NameCompletionKind::View) : qualifiedName();
   if (g.sqlserver && (d.object==ObjectKind::Sequence || d.object==ObjectKind::View) && d.name.size()>2)
     fail("SQL Server sequence/view names permit at most a schema qualifier");
   if (g.sqlserver && d.object==ObjectKind::View &&
@@ -939,7 +1044,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
     if (eat("LIKE")) {
       if (!g.mysql)
         fail("CREATE TABLE LIKE is MySQL-specific in this grammar");
-      d.likeTable = qualifiedName();
+      d.likeTable = referencedName(NameCompletionKind::Table);
       return;
     }
     if (eat("(")) {
@@ -979,43 +1084,22 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
     return;
   }
   if (d.object == ObjectKind::View || d.object == ObjectKind::MaterializedView) {
-    if (at("("))
-      columnList(d.columns);
-    expect("AS");
-    auto source=select(false,true);
-    if (g.sqlserver && !source.orderBy.empty() && source.limit.syntax==LimitSyntax::None)
-      fail("ORDER BY in a SQL Server view requires TOP or OFFSET");
-    s.source = storeQuery(std::move(source));
-    if(d.object==ObjectKind::MaterializedView) {
-      if(eat("WITH")){if(!g.postgres)fail("materialized WITH DATA is PostgreSQL-specific");d.withNoData=eat("NO");expect("DATA");}
-      return;
-    }
-    if (eat("WITH")) {
-      if (g.sqlite)
-        fail("SQLite views have no CHECK OPTION");
-      if (eat("LOCAL")) {
-        if (!g.postgres && !g.mysql)
-          fail("LOCAL view check is unavailable in this dialect");
-        d.viewCheck = "LOCAL";
-      } else if (eat("CASCADED")) {
-        if (!g.postgres && !g.mysql)
-          fail("CASCADED view check is unavailable in this dialect");
-        d.viewCheck = "CASCADED";
-      } else
-        d.viewCheck = "DEFAULT";
-      expect("CHECK");
-      expect("OPTION");
-    }
+    viewDefinition(s, d);
     return;
   }
   if (d.object == ObjectKind::Index) {
     expect("ON");
-    d.indexedTable = qualifiedName();
+    d.postgresIndexOnly = g.postgres && eat("ONLY");
+    const bool wrapped = d.postgresIndexOnly && eat("(");
+    d.indexedTable = referencedName(g.postgres ? NameCompletionKind::IndexRelation : NameCompletionKind::Table);
+    if (wrapped) expect(")");
+    d.postgresIndexDescendants = g.postgres && !d.postgresIndexOnly && eat("*");
     if (g.postgres && eat("USING"))
       d.indexMethod.push_back(namePart());
     expect("(");
     do {
-      IndexElement key;
+      syntaxNode();
+      StandaloneIndexElement<QualifiedName> key;
       if (g.sqlserver) {
         const auto column=namePart();
         key.expression=node({ExprKind::Name,column.range,"",{column},{}});
@@ -1052,6 +1136,21 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
       } else
         key.expression = expression();
       requireScalar(key.expression);
+      if (g.postgres) {
+        if (nameCompletionProbe_ && current().range.begin == nameCompletionProbe_->offset)
+          nameCompletionProbe_->collationSuffix = true;
+        if (eat("COLLATE")) {
+          key.collationOrigin.begin = previous().range.begin;
+          key.collation = collationName();
+          key.collationOrigin.end = previous().range.end;
+        }
+        // These are ordering keywords even where they qualify as PG names.
+        if (!at("ASC") && !at("DESC") && !at("NULLS") && nameToken()) {
+          key.operatorClass = qualifiedName();
+          if (key.operatorClass.size() > 2) fail("operator class allows only a schema qualifier");
+          if (at("(")) key.operatorClassOptions = postgresIndexOptions(false);
+        }
+      }
       key.descending = eat("DESC");
       if (!key.descending)
         eat("ASC");
@@ -1073,8 +1172,24 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
       if (d.indexScope == IndexScope::Global) expect("GLOBAL");
     }
     if (g.sqlserver || g.postgres) {
-      if (eat("INCLUDE"))
+      if (eat("INCLUDE")) {
+        if (g.postgres && !context_.options.postgresAtLeast(11))
+          fail("INCLUDE requires PostgreSQL 11 or later", DiagnosticCode::UnsupportedSyntax);
         columnList(d.includeColumns);
+      }
+    }
+    if (g.postgres) {
+      if (eat("NULLS")) {
+        if (!context_.options.postgresAtLeast(15))
+          fail("NULLS DISTINCT/NOT DISTINCT requires PostgreSQL 15 or later", DiagnosticCode::UnsupportedSyntax);
+        d.postgresIndexNullsDistinct = !eat("NOT");
+        expect("DISTINCT");
+      }
+      if (eat("WITH")) d.postgresIndexStorage = postgresIndexOptions(true);
+      if (eat("TABLESPACE")) {
+        auto tablespace = namePart();
+        d.tablespace = canonicalIdentifier(context_.dialect, context_.ast.identifier(tablespace.identifier), tablespace.quoted);
+      }
     }
     if (eat("WHERE")) {
       if (!g.postgres && !g.sqlserver && !g.sqlite)
@@ -1085,6 +1200,8 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
           [&](ExprId id)->const Expr & {return context_.ast.expression(id);}))
         fail("SQL Server filtered indexes require column predicates joined by AND and literal comparison values with at most one CAST/CONVERT");
     }
+    if (g.postgres && (at("INCLUDE") || at("NULLS") || at("WITH") || at("TABLESPACE") || at("WHERE")))
+      fail("PostgreSQL index clauses must appear once in order: INCLUDE, NULLS, WITH, TABLESPACE, WHERE");
     return;
   }
   if (d.object == ObjectKind::Sequence) {
@@ -1098,9 +1215,20 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
   if (g.mysql)
     tableOptions(d);
 }
-void Parser::alterDdl(Statement &, DdlSyntax &d) {
+void Parser::alterDdl(Statement &s, DdlSyntax &d) {
   const auto g = ddlGrammar();
   const bool maria = context_.dialect == Dialect::MariaDB;
+  const bool viewDefinitionSupported = g.sqlserver || g.oceanbase ||
+      context_.dialect == Dialect::MySQL || maria;
+  if (viewDefinitionSupported) mysqlViewHeader(d, true);
+  if (viewDefinitionSupported && eat("VIEW")) {
+    d.object = ObjectKind::View;
+    d.name = referencedName(NameCompletionKind::View);
+    if (d.name.size() > 2 || (g.sqlserver && context_.ast.identifier(d.name.back().identifier).find('#') == 0))
+      fail("ALTER VIEW requires a non-temporary name with at most one qualifier");
+    viewDefinition(s, d);
+    return;
+  }
   if (eat("TEMPORARY")) {
     if (!g.mysql)
       fail("DROP TEMPORARY is MySQL-specific");
@@ -1117,7 +1245,11 @@ void Parser::alterDdl(Statement &, DdlSyntax &d) {
     fail("object kind is unavailable for DROP in this dialect");
   if (d.ifExists && !g.postgres && !(maria && d.object == ObjectKind::Table))
     fail("ALTER IF EXISTS is unavailable for this object in this dialect");
-  d.name = qualifiedName();
+  if (g.sqlserver && d.object == ObjectKind::Index) {
+    sqlServerAlterIndex(d);
+    return;
+  }
+  d.name = referencedName(ddlNameCompletionKind(d.object));
   if (d.object == ObjectKind::Sequence) {
     if (g.sqlserver && d.name.size()>2)
       fail("SQL Server sequence names permit at most a schema qualifier");
@@ -1129,10 +1261,26 @@ void Parser::alterDdl(Statement &, DdlSyntax &d) {
          DiagnosticCode::UnsupportedSyntax);
   if (distributionOption(d, true)) return;
   do {
+    if (mysqlPartitionAlter(d, !d.actions.empty())) return;
     syntaxNode();
     BasicAlterAction<NamePart, QualifiedName> action;
     action.origin.begin = current().range.begin;
-    if (eat("ADD")) {
+    const bool rowSecurity = g.postgres && context_.options.extension == SqlExtension::None &&
+        (((at("ENABLE") || at("DISABLE") || at("FORCE")) && at("ROW", 1)) ||
+         (at("NO") && at("FORCE", 1) && at("ROW", 2)));
+    if (rowSecurity) {
+      if (eat("ENABLE")) action.kind = AlterKind::EnableRowSecurity;
+      else if (eat("DISABLE")) action.kind = AlterKind::DisableRowSecurity;
+      else if (eat("FORCE")) action.kind = AlterKind::ForceRowSecurity;
+      else {
+        expect("NO");
+        expect("FORCE");
+        action.kind = AlterKind::NoForceRowSecurity;
+      }
+      expect("ROW");
+      expect("LEVEL");
+      expect("SECURITY");
+    } else if (eat("ADD")) {
       const bool columnKeyword = eat("COLUMN");
       if (eat("IF")) {
         if (!g.postgres && !maria && !(g.tidb && columnKeyword))
@@ -1309,6 +1457,74 @@ void Parser::alterDdl(Statement &, DdlSyntax &d) {
     action.origin.end = previous().range.end;
     d.actions.push_back(std::move(action));
   } while (eat(","));
+  mysqlPartitionAlter(d);
+}
+std::optional<ObjectKind> Parser::routineDdlObject() {
+  const auto g = ddlGrammar();
+  if (g.sqlite || g.tidb) return {};
+  if (eat("FUNCTION")) return ObjectKind::Function;
+  if (eat("PROCEDURE") || (g.sqlserver && eat("PROC"))) return ObjectKind::Procedure;
+  if (g.postgres && eat("ROUTINE")) return ObjectKind::Routine;
+  return {};
+}
+std::optional<BasicRoutineIdentity<NamePart, QualifiedName>>
+Parser::routineIdentity(const QualifiedName &routine, ObjectKind kind) {
+  if (!eat("(")) return {};
+  BasicRoutineIdentity<NamePart, QualifiedName> result;
+  const auto mode = [&] {
+    if (eat("IN")) return eat("OUT") ? RoutineIdentityMode::InOut : RoutineIdentityMode::In;
+    if (eat("OUT")) return RoutineIdentityMode::Out;
+    if (eat("INOUT")) return RoutineIdentityMode::InOut;
+    if (eat("VARIADIC")) return RoutineIdentityMode::Variadic;
+    return RoutineIdentityMode::Implicit;
+  };
+  const auto spelling = [&](const auto &part) {
+    return canonicalIdentifier(context_.dialect, context_.ast.identifier(part.identifier), part.quoted);
+  };
+  const auto noteType = [&](RoutineIdentityMode mode) {
+    if (!completionNameAhead()) return;
+    auto &site = nameCompletionProbe_->routineIdentity.emplace();
+    for (const auto &part : routine) site.name.push_back(spelling(part));
+    site.object = kind;
+    site.index = result.arguments.size();
+    site.outputOnly = mode == RoutineIdentityMode::Out;
+  };
+  if (eat(")")) return result;
+  do {
+    syntaxNode();
+    BasicRoutineIdentity<NamePart, QualifiedName>::Argument argument;
+    argument.mode = mode();
+    const auto start = cursor_;
+    const bool mayHaveName = nameToken();
+    noteType(argument.mode);
+    argument.type = typeSpec();
+    if (mayHaveName && !at(",") && !at(")") && !at("%")) {
+      cursor_ = start;
+      argument.name = namePart();
+      if (argument.mode == RoutineIdentityMode::Implicit) argument.mode = mode();
+      noteType(argument.mode);
+      argument.type = typeSpec();
+    }
+    if (eat("%")) {
+      const auto &anchor = argument.type.name;
+      if (nameCompletionProbe_ && anchor.size() > 1 &&
+          anchor.back().range.begin == nameCompletionProbe_->offset) {
+        nameCompletionProbe_->kind = NameCompletionKind::QualifiedRelationColumn;
+        nameCompletionProbe_->routineIdentity.reset();
+        for (auto owner = anchor.begin(); owner != anchor.end() - 1; ++owner)
+          nameCompletionProbe_->columnTable.push_back(spelling(*owner));
+      }
+      if (argument.type.name.size() < 2 || argument.type.arrayDimensions ||
+          !argument.type.arguments.empty() || !argument.type.modifiers.empty() || argument.type.intervalType)
+        fail("routine argument %TYPE requires a qualified column");
+      expect("TYPE");
+      argument.type.anchor = TypeAnchor::Type;
+      argument.type.origin.end = previous().range.end;
+    }
+    result.arguments.push_back(std::move(argument));
+  } while (eat(","));
+  expect(")");
+  return result;
 }
 void Parser::dropDdl(DdlSyntax &d) {
   const auto g = ddlGrammar();
@@ -1316,6 +1532,28 @@ void Parser::dropDdl(DdlSyntax &d) {
     if (!g.mysql)
       fail("DROP TEMPORARY is MySQL-specific");
     d.temporary = true;
+  }
+  if (const auto routine = routineDdlObject()) {
+    d.object = *routine;
+    if (d.temporary) fail("DROP TEMPORARY requires TABLE");
+    if (g.oracle) ifExists(d);
+    else if (eat("IF")) { expect("EXISTS"); d.ifExists = true; }
+    do {
+      syntaxNode();
+      auto name = referencedName(ddlNameCompletionKind(d.object));
+      if (name.size() > (g.postgres ? 3U : 2U))
+        fail("routine name has too many qualifiers", DiagnosticCode::InvalidQueryShape);
+      d.names.push_back(std::move(name));
+      d.routineIdentities.push_back(g.postgres ? routineIdentity(d.names.back(), d.object) : std::nullopt);
+      if (!g.postgres && !g.sqlserver && at(","))
+        fail("this DROP statement accepts one routine");
+    } while (eat(","));
+    d.name = d.names.front();
+    if (g.postgres) {
+      if (eat("CASCADE")) d.dropBehavior = DropBehavior::Cascade;
+      else if (eat("RESTRICT")) d.dropBehavior = DropBehavior::Restrict;
+    }
+    return;
   }
   d.object = objectKind();
   ifExists(d);
@@ -1335,7 +1573,7 @@ void Parser::dropDdl(DdlSyntax &d) {
   }
   do {
     syntaxNode();
-    d.names.push_back(qualifiedName());
+    d.names.push_back(referencedName(ddlNameCompletionKind(d.object)));
     if ((g.oracle || g.sqlite) && at(","))
       fail("multiple DROP targets are unavailable in this dialect");
   } while (eat(","));
@@ -1350,7 +1588,7 @@ void Parser::dropDdl(DdlSyntax &d) {
       fail("multiple DROP INDEX targets require separate ON clauses",
            DiagnosticCode::UnsupportedSyntax);
     expect("ON");
-    d.indexedTable = qualifiedName();
+    d.indexedTable = referencedName(NameCompletionKind::Table);
   }
   if (eat("CASCADE")) {
     if (g.oracle) {
@@ -1383,7 +1621,7 @@ void Parser::truncateDdl(DdlSyntax &d) {
         fail("ONLY is PostgreSQL-specific");
       target.only = true;
     }
-    target.name = qualifiedName();
+    target.name = referencedName(NameCompletionKind::Table);
     if (eat("*")) {
       if (!g.postgres || target.only)
         fail("inheritance * requires a non-ONLY PostgreSQL target");
@@ -1430,7 +1668,7 @@ void Parser::renameDdl(DdlSyntax &d) {
   d.object = ObjectKind::Table;
   do {
     syntaxNode();
-    auto oldName = qualifiedName();
+    auto oldName = referencedName(NameCompletionKind::Relation);
     expect("TO");
     auto newName = qualifiedName();
     d.renames.push_back({std::move(oldName), std::move(newName)});
@@ -1449,6 +1687,14 @@ Statement Parser::ddl() {
       if(at("OR",next) && at("REPLACE",next+1))next+=2;
       if(at("EDITIONABLE",next) || at("NONEDITIONABLE",next))++next;
       if(at("PACKAGE",next))return packageStatement();
+    }
+  }
+  if (context_.dialect == Dialect::PostgreSQL) {
+    if (at("DROP") && at("TRIGGER", 1)) return triggerStatement();
+    if (at("CREATE")) {
+      std::size_t next = at("OR", 1) && at("REPLACE", 2) ? 3 : 1;
+      if (at("CONSTRAINT", next)) ++next;
+      if (at("TRIGGER", next)) return triggerStatement();
     }
   }
   if(grammar.mysql) {
@@ -1483,8 +1729,30 @@ Statement Parser::ddl() {
       fail("COMMENT ON is unavailable in this dialect");
     s.kind = StatementKind::Comment;
     expect("ON");
-    d.object = objectKind();
-    d.name = qualifiedName();
+    if (eat("COLUMN")) {
+      d.object = ObjectKind::Column;
+      auto qualified = referencedName(NameCompletionKind::Relation);
+      const auto completing = nameCompletionProbe_ && qualified.back().range.begin == nameCompletionProbe_->offset;
+      if (qualified.size() < 2)
+        fail("COMMENT ON COLUMN requires a relation and column");
+      d.commentColumn = qualified.back();
+      qualified.pop_back();
+      if (completing) {
+        nameCompletionProbe_->kind = NameCompletionKind::QualifiedRelationColumn;
+        for (const auto &part : qualified)
+          nameCompletionProbe_->columnTable.push_back(canonicalIdentifier(context_.dialect,
+              context_.ast.identifier(part.identifier), part.quoted));
+      }
+      d.name = std::move(qualified);
+    } else if (ddlGrammar().postgres && (at("FUNCTION") || at("PROCEDURE") || at("ROUTINE"))) {
+      d.object = *routineDdlObject();
+      d.name = referencedName(ddlNameCompletionKind(d.object));
+      if (d.name.size() > 3) fail("routine name has too many qualifiers", DiagnosticCode::InvalidQueryShape);
+      d.routineIdentities.push_back(routineIdentity(d.name, d.object));
+    } else {
+      d.object = objectKind();
+      d.name = referencedName(ddlNameCompletionKind(d.object));
+    }
     expect("IS");
     if (current().kind != TokenKind::String && !at("NULL"))
       fail("COMMENT requires a literal string or NULL");

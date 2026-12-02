@@ -32,11 +32,19 @@ void fill(QComboBox *combo, const QString &current, QStringList values,
   values.removeAll(QString{});
   values.removeDuplicates();
   values.sort(Qt::CaseInsensitive);
-  for (const auto &value : values)
+  for (const auto &value : values) {
     combo->addItem(value, value);
-  if (!current.isEmpty() && combo->findData(current) < 0)
+    combo->setItemData(combo->count() - 1, "<qt>" + value.toHtmlEscaped() + "</qt>", Qt::ToolTipRole);
+  }
+  if (!current.isEmpty() && combo->findData(current) < 0) {
     combo->addItem(current, current);
+    combo->setItemData(combo->count() - 1, "<qt>" + current.toHtmlEscaped() + "</qt>", Qt::ToolTipRole);
+  }
   combo->setCurrentIndex(qMax(0, combo->findData(current)));
+}
+void setContextHelp(QComboBox *combo, const QString &help) {
+  combo->setToolTip(QStringLiteral("<b>%1</b><br>%2")
+                       .arg(combo->currentText().toHtmlEscaped(), help.toHtmlEscaped()));
 }
 } // namespace
 
@@ -63,11 +71,7 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
     pane->schema.clear();
   const auto database = pane->database.isEmpty() ? p.database : pane->database;
   pane->selectedExportContext = navidog::ui::exportContext(p, database, pane->schema);
-  pane->editor->setDiagnosticContext(pane->kind ==
-                                             navidog::WorkspaceTabKind::Query
-                                         ? p.driver
-                                         : navidog::DatabaseKind::Unknown,
-                                     database, pane->schema);
+  pane->updateEditorContext(p);
   metadata_->updateContext(*pane);
   auto databases = queryDatabases_.value(p.id),
        schemas = querySchemas_.value(schemaKey(p.id, database));
@@ -107,7 +111,7 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
                                                    : "默认 Schema",
         QString{});
   }
-  pane->databaseContext->setToolTip(
+  setContextHelp(pane->databaseContext,
       p.driver == navidog::DatabaseKind::Dameng ? "达梦在连接内按 Schema 组织对象"
       : navidog::usesOracleSql(p.driver)
           ? "Oracle 服务 / SID / TNS 由连接决定，请切换连接来改变服务"
@@ -115,7 +119,7 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
           ? p.database
           : "数据库；展开列表读取可访问数据库，也可以输入名称。切换会重建本标签"
             "会话。");
-  pane->schemaContext->setToolTip(
+  setContextHelp(pane->schemaContext,
       p.http.enabled ? "HTTP 不保留会话，请在 SQL 中使用 Schema 限定名称"
       : navidog::isMySqlFamily(p.driver)
           ? "MySQL / MariaDB 的 Schema 与数据库相同，使用左侧数据库列表切换"
@@ -126,11 +130,15 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
   if (pendingDatabase && dbSelectable) {
     QSignalBlocker block(pane->databaseContext);
     pane->databaseContext->setEditText(databaseInput);
+    pane->databaseContext->lineEdit()->setModified(true);
   }
   if (pendingSchema && schemaSelectable) {
     QSignalBlocker block(pane->schemaContext);
     pane->schemaContext->setEditText(schemaInput);
+    pane->schemaContext->lineEdit()->setModified(true);
   }
+  pane->databaseContext->refreshDisplay();
+  pane->schemaContext->refreshDisplay();
   pane->setProperty("configuringQueryContext", false);
   pane->updateWorkspaceActivity({service_.busy(), service_.operationBusy()});
 }
@@ -198,7 +206,8 @@ bool MainWindow::changeQueryContext(QueryPane *pane, QueryContextPart part) {
 
 void MainWindow::cacheQueryCatalog(const QString &id,
                                    const navidog::CatalogNode &node,
-                                   const navidog::CatalogResult &result) {
+                                   const navidog::CatalogResult &result,
+                                   const QueryPane *requestingPane) {
   if (!result.error.isEmpty() || result.cancelled)
     return;
   QStringList databases, schemas;
@@ -220,7 +229,7 @@ void MainWindow::cacheQueryCatalog(const QString &id,
     querySchemas_[schemaKey(id, node.database)] = schemas;
   for (int i = 0; i < tabs_->count(); ++i)
     if (auto *p = dynamic_cast<QueryPane *>(tabs_->widget(i));
-        p && p->profileId == id && !p->databaseContext->hasFocus() &&
+        p && p != requestingPane && p->profileId == id && !p->databaseContext->hasFocus() &&
         !p->schemaContext->hasFocus())
       configureQueryContext(p, true);
 }
@@ -269,7 +278,7 @@ void MainWindow::handleQueryCatalog(const QString &request,
                       !navidog::usesSchemaAtConnection(profile->driver)
                   ? "database"
                   : "connection";
-  cacheQueryCatalog(requested.profileId, node, result);
+  cacheQueryCatalog(requested.profileId, node, result, requested.pane);
   auto currentDatabase =
       requested.pane ? requested.pane->database : QString{};
   if (currentDatabase.isEmpty() && profile != profiles_.end())

@@ -1,0 +1,70 @@
+case dynamic-command-and-two-clause-orders routine-valid <<SQL
+CREATE FUNCTION run_lookup(key_value integer) RETURNS integer AS $body$
+DECLARE result integer;
+BEGIN
+  EXECUTE 'SELECT $1' INTO STRICT result USING key_value;
+  EXECUTE 'SELECT $1' USING result + 1 INTO result;
+  RETURN result;
+END;
+$body$ LANGUAGE plpgsql;
+SQL
+
+case execute-record-field-and-scalar-target routine-valid <<SQL
+CREATE PROCEDURE run_lookup() LANGUAGE plpgsql AS $$
+DECLARE r record; other_value integer;
+BEGIN
+  EXECUTE 'SELECT 42 AS id' INTO r;
+  EXECUTE 'SELECT 1, 2' INTO r.id, other_value;
+END;
+$$;
+SQL
+
+case missing-dynamic-command routine-error ExpectedToken <<SQL
+CREATE PROCEDURE run_lookup() LANGUAGE plpgsql AS $$
+BEGIN
+  EXECUTE USING 5;
+END;
+$$;
+SQL
+
+case undeclared-dynamic-target routine-error UnknownColumn <<SQL
+CREATE PROCEDURE run_lookup() LANGUAGE plpgsql AS $$
+BEGIN
+  EXECUTE 'SELECT 1' INTO missing_value;
+END;
+$$;
+SQL
+
+case undeclared-bind-argument routine-error UnknownColumn <<SQL
+CREATE PROCEDURE run_lookup() LANGUAGE plpgsql AS $$
+BEGIN
+  EXECUTE 'SELECT $1' USING missing_value;
+END;
+$$;
+SQL
+
+case duplicate-into-clause routine-error InvalidQueryShape <<SQL
+CREATE PROCEDURE run_lookup() LANGUAGE plpgsql AS $$
+DECLARE first_value integer; second_value integer;
+BEGIN
+  EXECUTE 'SELECT 1' INTO first_value INTO second_value;
+END;
+$$;
+SQL
+
+case missing-using-argument routine-error ExpectedToken <<SQL
+CREATE PROCEDURE run_lookup() LANGUAGE plpgsql AS $$
+BEGIN
+  EXECUTE 'SELECT 1' USING ;
+END;
+$$;
+SQL
+
+case return-query-execute-with-into routine-error InvalidQueryShape <<SQL
+CREATE FUNCTION run_lookup() RETURNS SETOF integer LANGUAGE plpgsql AS $$
+DECLARE result integer;
+BEGIN
+  RETURN QUERY EXECUTE 'SELECT 1' INTO result;
+END;
+$$;
+SQL

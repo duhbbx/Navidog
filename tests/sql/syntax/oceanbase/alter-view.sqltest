@@ -1,0 +1,3 @@
+case alter-view-select valid <<SQL
+ALTER VIEW inventory_report (item_id, on_hand) AS SELECT item_id, quantity FROM inventory;
+SQL

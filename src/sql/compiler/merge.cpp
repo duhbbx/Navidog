@@ -4,17 +4,20 @@
 namespace navidog::sql::compiler {
 Statement Parser::merge() {
   const auto grammar = ddlGrammar();
+  const bool postgresModern = grammar.postgres && context_.options.extension == SqlExtension::None;
   if (!grammar.postgres && !grammar.oracle && !grammar.sqlserver)
     fail("MERGE is unavailable in this dialect baseline");
   Statement s;
   s.kind = StatementKind::Merge;
+  if (postgresModern && !context_.options.postgresAtLeast(15))
+    fail("MERGE requires PostgreSQL 15 or later", DiagnosticCode::UnsupportedVersion);
   expect("MERGE");
   if (grammar.sqlserver) {
     dmlTop(s);
     eat("INTO");
   } else
     expect("INTO");
-  s.target = table(JoinKind::First);
+  s.target = table(JoinKind::First, false, false, SqlServerHintSite::Merge);
   if (s.target->query)
     fail("MERGE target must be a named relation");
   expect("USING");
@@ -42,10 +45,12 @@ Statement Parser::merge() {
     if (eat("NOT")) {
       expect("MATCHED");
       clause.match = MergeMatch::NotMatchedTarget;
-      if (eat("BY")) {
-        if (!grammar.sqlserver)
-          fail("BY SOURCE/TARGET requires a newer PostgreSQL baseline or SQL "
-               "Server",
+      if (at("BY")) {
+        if (postgresModern && !context_.options.postgresAtLeast(17))
+          fail("MERGE BY SOURCE / BY TARGET requires PostgreSQL 17 or later", DiagnosticCode::UnsupportedVersion);
+        take();
+        if (!grammar.sqlserver && !postgresModern)
+          fail("BY SOURCE/TARGET requires PostgreSQL 17 or SQL Server syntax",
                DiagnosticCode::UnsupportedSyntax);
         if (eat("SOURCE"))
           clause.match = MergeMatch::NotMatchedSource;
@@ -68,7 +73,7 @@ Statement Parser::merge() {
         fail("unmatched target branch cannot UPDATE");
       clause.action = MergeAction::Update;
       expect("SET");
-      assignments(clause.assignments, !grammar.postgres);
+      assignments(clause.assignments, !grammar.postgres, &*s.target);
       if (grammar.oracle) {
         for (const auto &a : clause.assignments)
           if (a.targets.size() != 1)
@@ -95,6 +100,7 @@ Statement Parser::merge() {
       if (eat("(")) {
         std::set<std::string> seen;
         do {
+          noteTableColumn(s.target->name, s.target->alias);
           auto name = qualifiedName();
           if (name.size() > 1) {
             if (!grammar.oracle || name.size() != 2)
@@ -121,6 +127,7 @@ Statement Parser::merge() {
         } while (eat(","));
         expect(")");
       }
+      clause.identityOverride = identityOverrideClause();
       if (eat("DEFAULT")) {
         if (grammar.oracle)
           fail("Oracle MERGE requires an explicit VALUES list");
@@ -174,7 +181,9 @@ Statement Parser::merge() {
   }
   if (s.mergeClauses.empty())
     fail("MERGE requires at least one WHEN branch");
-  if (grammar.sqlserver) returning(s);
+  if (postgresModern && !context_.options.postgresAtLeast(17) && at("RETURNING"))
+    fail("MERGE RETURNING requires PostgreSQL 17 or later", DiagnosticCode::UnsupportedVersion);
+  if (grammar.sqlserver || postgresModern) returning(s);
   if (at("OUTPUT") || at("RETURNING"))
     fail("MERGE output clauses require additional pseudo-column/version rules",
          DiagnosticCode::UnsupportedSyntax);

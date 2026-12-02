@@ -34,8 +34,636 @@ public:
 };
 int main() {
   try {
+    {
+      constexpr auto my = Dialect::MySQL;
+      const std::string lock = "LOCK TABLE inventory AS sample LOW_PRIORITY WRITE;";
+      require(!compile(my, lock)->ok(), "removed LOW_PRIORITY WRITE accepted in default MySQL grammar");
+      LanguageOptions old;
+      old.mysqlLegacyLockPriority = true;
+      const auto accepted = compile(my, lock + " UNLOCK TABLES;", old);
+      require(accepted->ok() && accepted->model.at(0).transactionEffect == TransactionEffect::ImplicitCommit &&
+                  accepted->model.at(1).transactionEffect == TransactionEffect::Dynamic,
+              "session lock transaction effects or MySQL 8.0 grammar were lost");
+      const auto generated = generateSql(accepted->model, my);
+      require(generated.ok() && generated.sql.find("LOW_PRIORITY WRITE") != std::string::npos,
+              "MySQL 8.0 lock mode was dropped during generation");
+      bad(my, Dialect::PostgreSQL, "LOCK TABLE inventory WRITE;");
+      bad(my, Dialect::MariaDB, "UNLOCK TABLES;");
+    }
+
+    {
+      const std::string sql = "SELECT string_agg(n, ',' ORDER BY a ASC NULLS FIRST, n DESC) FROM names;";
+      const auto same = good(Dialect::PostgreSQL, Dialect::PostgreSQL, sql);
+      require(same.sql.find("ORDER BY \"a\" ASC NULLS FIRST, \"n\" DESC") != std::string::npos,
+              "aggregate argument ordering was not preserved");
+      bad(Dialect::PostgreSQL, Dialect::MySQL, sql);
+    }
+
+    {
+      constexpr auto mssql = Dialect::SQLServer;
+      const std::string declaration =
+          "DECLARE @input TABLE (id int PRIMARY KEY, amount decimal(10,2)); ";
+      const auto script = declaration + "INSERT @input (id, amount) VALUES (1, 10.2); "
+          "UPDATE @input SET amount=amount+1 WHERE id=1; "
+          "SELECT i.amount FROM @input i; DELETE FROM @input WHERE id=1;";
+      require(checkSqlScript(mssql, script).ok(), "table variables bind in a batch");
+      const auto generated = good(mssql, mssql, script);
+      require(generated.sql.find("DECLARE @input TABLE") != std::string::npos &&
+              generated.sql.find("FROM @input") != std::string::npos &&
+              checkSqlScript(mssql, generated.sql).ok(),
+              "same-dialect generation must preserve local table syntax and type");
+      bad(mssql, Dialect::PostgreSQL, script);
+      const auto repeat = good(mssql, mssql, declaration + "\nGO\n" + declaration);
+      require(repeat.sql.find("\nGO\n") != std::string::npos &&
+              checkSqlScript(mssql, repeat.sql).ok(), "table variables must remain in separate batches");
+      const auto after = checkSqlScript(mssql, declaration + "\nGO\nSELECT id FROM @input;");
+      require(!after.ok() && after.diagnostics.front().code == DiagnosticCode::UnknownTable,
+              "GO must end the local table namespace");
+      const auto missing = checkSqlScript(mssql, declaration + "SELECT x.missing FROM @input x;");
+      require(!missing.ok() && missing.diagnostics.front().code == DiagnosticCode::UnknownColumn,
+              "table variable output columns must be checked against their definition");
+      const auto repeated = checkSqlScript(mssql, declaration + declaration);
+      require(!repeated.ok() && repeated.diagnostics.front().code == DiagnosticCode::DuplicateAlias,
+              "one batch must not declare a table variable twice");
+      const auto isolated = checkSqlScript(mssql, declaration + "CREATE PROCEDURE p AS "
+          "BEGIN SELECT * FROM @input; END;");
+      require(!isolated.ok() && isolated.diagnostics.front().code == DiagnosticCode::UnknownTable,
+              "a stored procedure cannot read a table variable from its defining batch");
+    }
+
+    {
+      constexpr auto oracle = Dialect::Oracle;
+      const std::string source = "DECLARE rows_cursor SYS_REFCURSOR; value NUMBER; "
+          "BEGIN OPEN rows_cursor FOR SELECT 1 FROM SYS.DUAL; FETCH rows_cursor INTO value; "
+          "IF rows_cursor%ISOPEN AND rows_cursor%FOUND AND rows_cursor%ROWCOUNT = 1 "
+          "THEN CLOSE rows_cursor; END IF; END;";
+      const auto result = good(oracle, oracle, source);
+      require(result.sql.find("%ISOPEN") != std::string::npos &&
+              result.sql.find("%FOUND") != std::string::npos &&
+              result.sql.find("%ROWCOUNT") != std::string::npos &&
+              result.sql.find("ROWS_CURSOR") == std::string::npos,
+              "cursor attributes must survive alpha-renaming");
+      bad(oracle, Dialect::PostgreSQL, source);
+      const std::string strong = "DECLARE CURSOR base_cursor IS SELECT 1 AS item_id FROM SYS.DUAL;"
+          " TYPE rows_type IS REF CURSOR RETURN base_cursor%ROWTYPE;"
+          " rows_cursor rows_type; row_value rows_cursor%ROWTYPE;"
+          " BEGIN OPEN rows_cursor FOR SELECT 1 FROM SYS.DUAL; FETCH rows_cursor INTO row_value;"
+          " IF rows_cursor%FOUND THEN CLOSE rows_cursor; END IF; END;";
+      const auto compiled = compileRoutine(oracle, strong);
+      require(compiled.ok() && compiled.ast.oracleRefCursorTypes.size() == 2 &&
+              compiled.ast.oracleRefCursorTypes[1].resultCursor != 0 &&
+              compiled.ast.symbols[1].oracleRefCursorType == 1 &&
+              compiled.ast.symbols[2].oracleCursorRowType == 1 &&
+              compiled.records.at(2)->columns.front().name == "ITEM_ID",
+              "strong cursor and dependent record need a typed row in the procedural model");
+      const auto emitted = good(oracle, oracle, strong);
+      require(emitted.sql.find("IS REF CURSOR RETURN") != std::string::npos &&
+              compileRoutine(oracle, emitted.sql).ok(), "strong cursor must round-trip");
+      bad(oracle, Dialect::PostgreSQL, strong);
+      const std::string record = "DECLARE TYPE entry_data IS RECORD (quantity NUMBER NOT NULL := 4,"
+          " item_id NUMBER); row_value entry_data; saved row_value.quantity%TYPE := 9; "
+          "BEGIN row_value.quantity := saved + row_value.quantity; END;";
+      const auto typed = compileRoutine(oracle, record);
+      require(typed.ok() && typed.ast.oracleRecordTypes.size() == 2 &&
+              typed.ast.oracleRecordTypes[1].fields.front().notNull &&
+              typed.ast.oracleRecordTypes[1].fields.front().initializer &&
+              typed.ast.symbols[2].typeSourceFields == std::vector<std::string>{"QUANTITY"} &&
+              typed.records.at(1)->columns.front().nonNullKnown,
+              "local record defaults and anchored fields must be modeled");
+      const auto recordSql = good(oracle, oracle, record);
+      require(recordSql.sql.find("IS RECORD") != std::string::npos &&
+              recordSql.sql.find("NOT NULL := 4") != std::string::npos &&
+              compileRoutine(oracle, recordSql.sql).ok(), "Oracle record types must round-trip");
+      bad(oracle, Dialect::PostgreSQL, record);
+      const std::string nested = "DECLARE TYPE stock_row IS RECORD (quantity NUMBER);"
+          " TYPE box_row IS RECORD (stock stock_row); packet box_row; saved packet.stock.quantity%TYPE;"
+          " BEGIN SELECT 4 INTO packet.stock.quantity FROM SYS.DUAL;"
+          " saved := packet.stock.quantity; packet.stock.quantity := saved + 1; END;";
+      const auto structured = compileRoutine(oracle, nested);
+      require(structured.ok() && structured.ast.symbols[2].typeSourceFields ==
+              std::vector<std::string>{"STOCK", "QUANTITY"} &&
+              std::any_of(structured.model.nodes.begin(), structured.model.nodes.end(), [](const auto &node) {
+                return node.syntax.selectInto && node.syntax.selectInto->fields.size() == 1 &&
+                       node.syntax.selectInto->fields.front().path.size() == 2;
+              }), "nested field paths must bind in anchored types, reads and SELECT INTO");
+      const auto nestedSql = good(oracle, oracle, nested);
+      require(nestedSql.sql.find("\"STOCK\".\"QUANTITY\"") != std::string::npos &&
+              compileRoutine(oracle, nestedSql.sql).ok(), "nested record SQL must preserve the full field path");
+      const std::string local = "<<warehouse>> DECLARE qty NUMBER := 3;"
+          " FUNCTION get_stock(wanted NUMBER DEFAULT qty) RETURN NUMBER IS"
+          " BEGIN RETURN wanted * 2; END get_stock;"
+          " PROCEDURE save_stock(p IN OUT NOCOPY NUMBER) IS"
+          " BEGIN p := p + warehouse.get_stock(); END save_stock;"
+          " BEGIN save_stock(qty); END;";
+      const auto localRoutine = compileRoutine(oracle, local);
+      require(localRoutine.ok() && localRoutine.ast.oracleSubprograms.size() == 3 &&
+              localRoutine.ast.oracleSubprograms[1].defaults.front() != 0,
+              "local routine declarations and default expressions need independent scopes");
+      const auto localSql = good(oracle, oracle, local);
+      require(localSql.sql.find("NOCOPY") != std::string::npos &&
+              localSql.sql.find("WAREHOUSE") != std::string::npos &&
+              compileRoutine(oracle, localSql.sql).ok(),
+              "local subprogram declarations and qualified references must round-trip");
+      bad(oracle, Dialect::PostgreSQL, local);
+    }
+
+    for (const auto dialect : {Dialect::MySQL, Dialect::MariaDB}) {
+      constexpr auto update = "CREATE EVENT app.compact_inventory ON SCHEDULE "
+          "EVERY '1:30' HOUR_MINUTE STARTS '2035-01-01' ON COMPLETION NOT PRESERVE DISABLE "
+          "DO UPDATE inventory SET quantity = quantity + 1";
+      const auto compiled = compileRoutine(dialect, update);
+      require(compiled.ok() && compiled.ast.mysqlEvent && compiled.ast.mysqlEvent->schedule &&
+              compiled.ast.mysqlEvent->schedule->unit == IntervalUnit::HourMinute &&
+              compiled.ast.mysqlEvent->preserve == false &&
+              compiled.ast.mysqlEvent->status == MySqlEventStatus::Disabled,
+              "scheduled events need typed intervals and an executable definition");
+      const auto script = checkSqlScript(dialect, std::string(update) + "; SELECT 1;");
+      require(script.ok() && script.statements == 2, "events must not absorb the following statement");
+      const auto altered = good(dialect, dialect, "ALTER EVENT app.compact_inventory DISABLE;");
+      require(altered.sql.find("DO") == std::string::npos &&
+              altered.sql.find("RENAME") == std::string::npos,
+              "ALTER EVENT must preserve omitted attributes");
+      const auto oneRow = good(dialect, dialect, "CREATE EVENT e ON SCHEDULE "
+          "AT (SELECT '2035-01-01' FROM DUAL) DO TRUNCATE TABLE audit_log;");
+      require(oneRow.sql.find("FROM DUAL") != std::string::npos,
+              "the virtual DUAL source must retain keyword spelling");
+      bad(dialect, Dialect::PostgreSQL, update);
+      require(!compileRoutine(dialect, "CREATE EVENT e ON SCHEDULE "
+          "AT (SELECT '2035-01-01' FROM app.inventory) DO SELECT 1;").ok(),
+          "event schedules cannot reference user tables");
+      auto catalog = MemoryCatalog{};
+      catalog.routines.push_back({"app", "", "schedule_time", 0, 0, false, false});
+      const auto knownFunction = compileRoutine(dialect, "CREATE EVENT app.e ON SCHEDULE "
+          "AT schedule_time() DO SELECT 1;", {}, &catalog, {"app", "", dialect});
+      require(!knownFunction.ok(), "known stored routines are unavailable in schedules");
+    }
+
+    {
+      constexpr auto ora = Dialect::Oracle;
+      const std::string sql = "INSERT FIRST WHEN quantity >= 10 THEN INTO shipping (id, qty) "
+          "VALUES (order_key, quantity) ELSE INTO deferred (id, qty) "
+          "SELECT order_id AS order_key, qty AS quantity FROM incoming;";
+      const auto parsed = compile(ora, sql);
+      require(parsed->ok(), parsed->diagnostics.empty() ? "Oracle multi-table INSERT must parse"
+                                                        : parsed->diagnostics.front().message.c_str());
+      const auto &root = parsed->model.at(parsed->model.roots.front() - 1);
+      require(root.oracleMultiInsert && root.oracleMultiInsert->first &&
+              root.oracleMultiInsert->branches.size() == 2 &&
+              root.oracleMultiInsert->branches[1].fallback && root.source,
+              "conditional INSERT lowering must retain branches and source");
+      const auto &target = root.oracleMultiInsert->branches.front().targets.front();
+      const auto &value = root.expressions.at(target.values.front());
+      require(value.binding && value.name.front() == "ORDER_KEY", "VALUES must bind to the source projection");
+      const auto generated = convertSql(ora, ora, sql);
+      require(generated.ok() && compile(ora, generated.sql)->ok(), "Oracle multi-table INSERT round trip");
+      require(!convertSql(ora, Dialect::PostgreSQL, sql).ok(), "conditional row routing needs equivalent target semantics");
+    }
+    {
+      const auto pg = Dialect::PostgreSQL;
+      const std::string code = "DO $$ DECLARE work_cursor refcursor := 'held_rows'; "
+          "BEGIN UPDATE orders SET amount = amount + 1 WHERE CURRENT OF work_cursor; END; $$;";
+      const auto parsed = compileRoutine(pg, code);
+      require(parsed.ok() && std::any_of(parsed.model.nodes.begin(), parsed.model.nodes.end(),
+          [](const auto &node) {
+            return !node.code.empty() && node.code.front().currentOf && node.code.front().currentOf->localSymbol;
+          }), "PL/pgSQL positioned cursor must bind to its refcursor variable");
+      const auto generated = convertSql(pg, pg, code);
+      require(generated.ok() && generated.sql.find("work_cursor") == std::string::npos &&
+              compileRoutine(pg, generated.sql).ok(), "generation must rename the refcursor variable consistently");
+    }
+    {
+      const std::string source = "DELETE FROM dbo.inventory OUTPUT deleted.id WHERE CURRENT OF @cursor_handle;";
+      const auto ms = Dialect::SQLServer;
+      const auto parsed = compile(ms, source);
+      require(parsed->ok(), parsed->diagnostics.empty() ? "missing positioned write" :
+                                                         parsed->diagnostics.front().message.c_str());
+      const auto &write = parsed->model.at(parsed->model.roots.front()-1);
+      require(write.currentOf && write.currentOf->kind == CursorReferenceKind::Variable &&
+              write.currentOf->name == "@cursor_handle" && !write.where,
+              "CURRENT OF needs its own model representation");
+      const auto generated = convertSql(ms, ms, source);
+      require(generated.ok() && compile(ms, generated.sql)->ok(), "SQL Server cursor variable must round trip");
+      require(!convertSql(ms, Dialect::PostgreSQL, source).ok(), "positioned writes need source cursor semantics");
+    }
+    {
+      const auto pg = Dialect::PostgreSQL;
+      const std::string sql = "BEGIN; DECLARE slices SCROLL CURSOR WITH HOLD FOR VALUES (1),(2),(3); "
+          "COMMIT; FETCH RELATIVE -2 FROM slices; MOVE FORWARD ALL FROM slices; CLOSE ALL;";
+      const auto compiled = compile(pg, sql);
+      require(compiled->ok(), "SQL-level PostgreSQL cursor script must compile");
+      const auto &declare = compiled->model.at(compiled->model.roots[1] - 1);
+      const auto &fetch = compiled->model.at(compiled->model.roots[3] - 1);
+      require(declare.postgresCursor && declare.postgresCursor->hold == true && declare.source &&
+              fetch.postgresCursor && fetch.postgresCursor->direction == PgCursorDirection::Relative &&
+              fetch.postgresCursor->count == -2,
+              "PostgreSQL cursor model must retain holdability, query and signed count");
+      const auto generated = convertSql(pg, pg, sql);
+      require(generated.ok() && compile(pg, generated.sql)->ok(), "SQL cursor model must reparse");
+      require(!convertSql(pg, Dialect::Oracle, sql).ok(), "SQL cursor lifetime semantics are source-specific");
+    }
+    {
+      const auto pg = Dialect::PostgreSQL;
+      const std::string script =
+          "PREPARE cached_amount(numeric(3,1), text) AS SELECT $1 AS amount, $2 AS title; "
+          "EXPLAIN (FORMAT JSON) EXECUTE cached_amount(42.725, 'Rust'); "
+          "EXECUTE cached_amount(42.725, 'Rust'); DEALLOCATE ALL;";
+      const auto parsed = compile(pg, script);
+      require(parsed->ok(), parsed->diagnostics.empty() ? "expected PostgreSQL PREPARE"
+                                                        : parsed->diagnostics.front().message.c_str());
+      const auto &prepare = parsed->model.at(parsed->model.roots[0] - 1);
+      require(prepare.prepared && prepare.prepared->parameterCount == 2 &&
+              prepare.prepared->parameterTypes.size() == 2 && prepare.source,
+              "typed PostgreSQL PREPARE must own a parameter list and query");
+      const auto &query = parsed->model.at(prepare.source - 1);
+      const auto &amount = query.expressions.at(query.projections.at(0).expression);
+      const auto &amountType = parsed->model.types.get(amount.sqlType);
+      require(amount.kind == ExprKind::Parameter && amountType.family == TypeFamily::Decimal &&
+              !amountType.precision && !amountType.scale,
+              "PREPARE derives the underlying parameter type without typmods");
+      const auto generated = convertSql(pg, pg, script);
+      require(generated.ok() && compile(pg, generated.sql)->ok(),
+              generated.diagnostics.empty() ? "prepared commands did not round trip" :
+                                             generated.diagnostics.front().message.c_str());
+    }
+    {
+      constexpr auto pg = Dialect::PostgreSQL;
+      const std::string source = "EXPLAIN (FORMAT JSON, ANALYZE true, ANALYZE false) "
+          "UPDATE items SET price = price + 1 WHERE id = 10 RETURNING id;";
+      LanguageOptions options;
+      options.describeQueryOutput = true;
+      const auto parsed = compile(pg, source, options);
+      require(parsed->ok(), "EXPLAIN must compile an enclosed UPDATE");
+      const auto &root = parsed->model.at(parsed->model.roots.front() - 1);
+      require(root.kind == StatementKind::Explain && root.postgresExplain && !root.postgresExplain->analyze() &&
+              parsed->model.at(root.source - 1).kind == StatementKind::Update,
+              "EXPLAIN and its planned statement need distinct model nodes");
+      require(parsed->queryOutput && parsed->queryOutput->columns.size() == 1 &&
+              parsed->queryOutput->columns.front().name == "QUERY PLAN",
+              "EXPLAIN must expose the plan, not the UPDATE RETURNING columns");
+      const auto generated = convertSql(pg, pg, source);
+      require(generated.ok() && compile(pg, generated.sql)->ok(), "EXPLAIN PostgreSQL round trip");
+      require(!convertSql(pg, Dialect::MySQL, source).ok(),
+              "EXPLAIN must preserve PostgreSQL and its execution options");
+      options.postgresMajor = 16;
+      const auto old = compile(pg, "EXPLAIN (MEMORY) SELECT 42;", options);
+      require(!old->ok() && old->diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
+              "MEMORY needs PostgreSQL 17 or newer");
+      options.postgresMajor = 17;
+      const auto noAnalyze = compile(pg, "EXPLAIN (BUFFERS TRUE) SELECT 42;", options);
+      require(!noAnalyze->ok() && noAnalyze->diagnostics.front().code == DiagnosticCode::InvalidQueryShape,
+              "BUFFERS without ANALYZE needs PostgreSQL 18 or newer");
+      options.postgresMajor = 18;
+      require(compile(pg, "EXPLAIN (BUFFERS TRUE) SELECT 42;", options)->ok(), "EXPLAIN BUFFERS on 18");
+    }
+    {
+      const auto ora = Dialect::Oracle;
+      const std::string source = R"SQL(
+DECLARE
+  CURSOR order_lines IS SELECT 1 AS line_qty FROM SYS.DUAL;
+  line order_lines%ROWTYPE;
+  count_value NUMBER;
+BEGIN
+  OPEN order_lines;
+  FETCH order_lines INTO line;
+  IF order_lines%ISOPEN THEN
+    count_value := line.line_qty + order_lines%ROWCOUNT;
+    CLOSE order_lines;
+  END IF;
+END;
+)SQL";
+      const auto compiled = compileRoutine(ora, source);
+      require(compiled.ok(), compiled.diagnostics.empty() ? "missing Oracle explicit cursor IR"
+                                                          : compiled.diagnostics.front().message.c_str());
+      require(compiled.ast.symbols[1].typeCursor == 1 &&
+              compiled.records.at(1)->columns.front().name == "LINE_QTY",
+              "the cursor record must bind to the output of the named query");
+      require(dumpRoutineModel(compiled).find("oracleCursorAttribute") != std::string::npos,
+              "cursor attributes must retain a typed expression in the model");
+      const auto generated = convertSql(ora, ora, source);
+      require(generated.ok() && compileRoutine(ora, generated.sql).ok(),
+              generated.diagnostics.empty() ? "regenerated explicit cursor did not reparse"
+                                            : generated.diagnostics.front().message.c_str());
+    }
+    {
+      constexpr auto ora = Dialect::Oracle;
+      const std::string source = R"SQL(
+DECLARE
+  cutoff NUMBER := 1;
+  total NUMBER := 0;
+  CURSOR selected_rows(p_min NUMBER, p_max NUMBER DEFAULT cutoff + 10) IS
+    SELECT id AS row_id FROM items WHERE id BETWEEN p_min AND p_max;
+BEGIN
+  FOR item IN selected_rows(p_min => cutoff) LOOP
+    total := total + item.row_id;
+  END LOOP;
+END;
+)SQL";
+      const auto compiled = compileRoutine(ora, source);
+      require(compiled.ok(), compiled.diagnostics.empty() ? "missing Oracle cursor IR"
+                                                           : compiled.diagnostics.front().message.c_str());
+      require(compiled.ast.cursors.size() == 2 && compiled.ast.cursors[1].parameters.size() == 2 &&
+              compiled.ast.cursors[1].parameters[1].initializer != 0 &&
+              compiled.queryLoopRecords.size() == 1 &&
+              compiled.queryLoopRecords.begin()->second.second->columns.front().name == "ROW_ID",
+              "cursor parameter and loop record are represented in the model");
+      const auto generated = convertSql(ora, ora, source);
+      require(generated.ok() && compileRoutine(ora, generated.sql).ok(),
+              generated.diagnostics.empty() ? "regenerated named cursor did not reparse"
+                                            : generated.diagnostics.front().message.c_str());
+    }
+    {
+      constexpr auto pg = Dialect::PostgreSQL;
+      constexpr auto mysql = Dialect::MySQL;
+      const std::string source = "CREATE FUNCTION scalar_query() RETURNS integer LANGUAGE plpgsql "
+          "AS $$ DECLARE qty integer DEFAULT amount FROM inventory WHERE id = 1; BEGIN "
+          "IF amount > 0 FROM inventory WHERE id = 1 THEN "
+          "qty := amount FROM inventory ORDER BY id LIMIT 1 FOR SHARE; END IF;"
+          "RETURN DISTINCT qty AS total WHERE true ORDER BY total LIMIT 1; END; $$;";
+      const auto routine = compileRoutine(pg, source);
+      require(routine.ok() && std::count_if(routine.model.nodes.begin(), routine.model.nodes.end(),
+              [](const auto &node) { return node.postgresScalarQuery; }) == 4,
+              "PL/pgSQL expressions must retain their SELECT tails in IR");
+      const auto sql = good(pg, pg, source);
+      require(sql.sql.find("FROM") != std::string::npos && sql.sql.find("FOR SHARE") != std::string::npos &&
+              sql.sql.find("DISTINCT") != std::string::npos && sql.sql.find("ORDER BY") != std::string::npos &&
+              compileRoutine(pg, sql.sql).ok(), "generated scalar queries must keep their whole query");
+      bad(pg, mysql, source);
+    }
+    {
+      LanguageOptions options;
+      options.checkEmbeddedSql = true;
+      const std::vector<std::pair<Dialect, std::string>> dynamic = {
+        {Dialect::MySQL, "PREPARE q FROM 'SELECT ''前😀缀'', FROM orders';"},
+        {Dialect::MariaDB, "CREATE PROCEDURE p() BEGIN PREPARE q FROM 'SELECT ''前'', FROM orders'; END;"},
+        {Dialect::PostgreSQL, "DO $$ BEGIN EXECUTE $cmd$SELECT '前', FROM orders$cmd$; END $$;"},
+        {Dialect::Oracle, "DECLARE v NUMBER; BEGIN EXECUTE IMMEDIATE q'[SELECT '前', FROM dual]' INTO v; END;"},
+        {Dialect::SQLServer, "EXEC (N'SELECT N''前😀缀'', FROM [dbo].orders');"},
+        {Dialect::SQLServer, "EXEC sys.sp_executesql @stmt=N'SELECT N''前'', FROM dbo.orders';"},
+      };
+      for (const auto &[dialect, source] : dynamic) {
+        const auto checked = checkSqlScript(dialect, source, options);
+        require(checked.ok() && checked.runtimeDiagnostics.size() == 1,
+                "a known dynamic SQL syntax error was not surfaced as an advisory");
+        const auto &warning = checked.runtimeDiagnostics.front();
+        require(warning.code == DiagnosticCode::DynamicSqlRuntime &&
+                warning.range.begin == source.rfind("FROM ") &&
+                source.substr(warning.range.begin, warning.range.end - warning.range.begin) == "FROM",
+                "embedded SQL diagnostic lost its original byte coordinates");
+        require(checkSqlScript(dialect, source).runtimeDiagnostics.empty(),
+                "ordinary check changed when embedded SQL diagnostics were not requested");
+      }
+      const auto multiple = checkSqlScript(Dialect::MySQL, "PREPARE q FROM 'SELECT 1; SELECT 2';", options);
+      require(multiple.ok() && multiple.runtimeDiagnostics.size() == 1 &&
+              multiple.runtimeDiagnostics.front().message.find("one SQL statement") != std::string::npos,
+              "PREPARE with a batch did not receive a runtime advisory");
+      const auto bound = checkSqlScript(Dialect::SQLServer,
+          "EXEC (N'SELECT 1, FROM a') AT [linked source]; SELECT N'SELECT 1, FROM b';",
+          options);
+      require(bound.ok() && bound.runtimeDiagnostics.empty(),
+              "ordinary text or remote SQL was inspected as local SQL");
+      const auto expression = checkSqlScript(Dialect::PostgreSQL,
+          "DO $$ BEGIN EXECUTE format('SELECT 1, FROM %I', 'orders'); END $$;", options);
+      require(expression.ok() && expression.runtimeDiagnostics.empty(),
+              "computed SQL was analyzed as a complete static command");
+    }
+    {
+      const auto pg = Dialect::PostgreSQL;
+      const std::string source =
+          "DO LANGUAGE plpgsql $outer$ DECLARE v int := 1; BEGIN PERFORM v; END $outer$;";
+      const auto block = compileRoutine(pg, source);
+      require(block.ok() && block.ast.anonymousBlock && block.ast.name.empty(),
+              "PostgreSQL DO did not preserve the anonymous procedural model");
+      const auto native = good(pg, pg, source + " SELECT 42;");
+      require(native.sql.find("DO $") != std::string::npos &&
+              native.sql.find("CREATE ") == std::string::npos &&
+              checkSqlScript(pg, native.sql).statements == 2, "DO output changed the script roots");
+      const auto beforeFailure = checkSqlScript(pg,
+          "DO $$ BEGIN missing := 1; END $$; SELECT 1 + ;");
+      require(beforeFailure.statements == 2 && beforeFailure.diagnostics.size() == 2,
+              "an invalid anonymous block stopped checking independently delimited SQL");
+      bad(pg, Dialect::Oracle, source);
+    }
     auto my = Dialect::MySQL, pg = Dialect::PostgreSQL, ora = Dialect::Oracle,
          ms = Dialect::SQLServer, sq = Dialect::SQLite;
+    {
+      const std::string sql =
+          "create or alter view dbo.active_items (item_id) with schemabinding, view_metadata as "
+          "select item_id from dbo.items where item_id > 1 with check option;";
+      const auto parsed = compile(ms, sql);
+      require(parsed->ok() && parsed->model.front().ddl->sqlServerCreateOrAlter &&
+              parsed->model.front().ddl->sqlServerViewAttributes.size() == 2 &&
+              dumpModel(*parsed).find("SCHEMABINDING") != std::string::npos,
+              "CREATE OR ALTER VIEW lost its dependencies and attributes in IR");
+      const auto generated = good(ms, ms, sql);
+      require(generated.sql.find("CREATE OR ALTER VIEW") != std::string::npos &&
+              generated.sql.find("WITH SCHEMABINDING, VIEW_METADATA") != std::string::npos &&
+              generated.sql.find("WITH CHECK OPTION") != std::string::npos &&
+              compile(ms, generated.sql)->ok(), "SQL Server view attributes were lost after generation");
+      const auto formatted = formatSql(ms, sql);
+      require(formatted.ok() && formatted.syntaxSupported &&
+              formatted.sql.find("WITH SCHEMABINDING") != std::string::npos, "view attributes were not formatted");
+      bad(ms, pg, sql);
+      const std::string myView = "ALTER DEFINER=root@localhost SQL SECURITY INVOKER VIEW active_items "
+          "AS SELECT id FROM items WHERE id > 2 WITH CASCADED CHECK OPTION;";
+      const auto sameDialect = good(my, my, myView);
+      require(sameDialect.sql.find("ALTER DEFINER = 'root'@'localhost' SQL SECURITY INVOKER VIEW") != std::string::npos &&
+              compile(my, sameDialect.sql)->ok(), "ALTER VIEW lost the definer or changed the operation");
+      bad(my, pg, myView);
+    }
+    {
+      const std::string source =
+          "alter index [idx_Items] on app..inventory rebuild partition = abs(2) with "
+          "(online = on (wait_at_low_priority (max_duration = 5 minutes, abort_after_wait = self)), "
+          "resumable = on, max_duration = 10 minutes);";
+      const auto compilation = compile(ms, source);
+      require(compilation->ok(), "SQL Server ALTER INDEX model failed to compile");
+      const auto &action = *compilation->model.front().ddl->sqlServerAlterIndex;
+      require(action.action == SqlServerIndexAction::Rebuild && action.partition &&
+              action.options.size() == 3 && action.options.front().wait->duration == 5 &&
+              compilation->model.front().transactionEffect == TransactionEffect::ForbiddenInTransaction &&
+              dumpModel(*compilation).find("sqlServerAlterIndex") != std::string::npos,
+              "ALTER INDEX lost its partition, wait options or transaction effect");
+      const auto generated = good(ms, ms, source);
+      require(generated.sql.find("[app]..[inventory]") != std::string::npos &&
+              compile(ms, generated.sql)->ok(), "ALTER INDEX lost its implicit schema or options");
+      const auto formatted = formatSql(ms, source);
+      require(formatted.ok() && formatted.syntaxSupported &&
+              formatted.sql.find("REBUILD") != std::string::npos &&
+              formatted.sql.find("WAIT_AT_LOW_PRIORITY") != std::string::npos &&
+              compile(ms, formatted.sql)->ok(), "ALTER INDEX format must preserve its grammar");
+      bad(ms, pg, source);
+    }
+    {
+      const std::string source = "vacuum main into (select 'backup-' || :snapshot || '.sqlite');";
+      const auto fmt = formatSql(sq, source);
+      require(fmt.ok() && fmt.syntaxSupported && fmt.sql.find("VACUUM main INTO") != std::string::npos,
+              "SQLite VACUUM formatting lost its destination");
+      const auto generated = good(sq, sq, source);
+      require(generated.sql.find("VACUUM \"main\" INTO") != std::string::npos && compile(sq, generated.sql)->ok(),
+              "SQLite VACUUM generation lost the schema or filename expression");
+      const auto parsed = compile(sq, "VACUUM INTO :file;");
+      require(parsed->ok() && parsed->model.front().transactionEffect == TransactionEffect::ForbiddenInTransaction &&
+              parsed->model.types.get(parsed->model.front().expressions.at(parsed->model.front().sqliteMaintenance->filename).sqlType).family == TypeFamily::String,
+              "SQLite VACUUM lost its transaction or text parameter semantics");
+      const auto targeted = good(sq, sq, "ANALYZE main.ix; REINDEX NOCASE;");
+      require(targeted.sql.find("ANALYZE \"main\".\"ix\"") != std::string::npos &&
+              targeted.sql.find("REINDEX \"NOCASE\"") != std::string::npos,
+              "SQLite maintenance target was lost in generation");
+      bad(sq, pg, source);
+    }
+    {
+      constexpr auto ms = Dialect::SQLServer;
+      const std::string source = "exec @rc = app..refresh_list @qty = -2.5, @mask = 0x00F, "
+                                 "@result = @v out with result sets none, recompile;";
+      const auto parsed = compile(ms, source);
+      require(parsed->ok() && parsed->model.front().transactionEffect == TransactionEffect::Dynamic &&
+              parsed->model.front().sqlServerExecute->returnStatus &&
+              dumpModel(*parsed).find("outputArgument") != std::string::npos,
+              "EXEC result, named argument or output variable was erased");
+      const auto rebuilt = good(ms, ms, source);
+      require(rebuilt.sql.find("[app]..[refresh_list]") != std::string::npos &&
+              rebuilt.sql.find("@qty = -2.5") != std::string::npos &&
+              rebuilt.sql.find("@mask = 0x00F") != std::string::npos &&
+              rebuilt.sql.find("@result = @v OUTPUT") != std::string::npos &&
+              rebuilt.sql.find("WITH RECOMPILE, RESULT SETS NONE") != std::string::npos &&
+              compile(ms, rebuilt.sql)->ok(), "EXEC did not preserve native argument and option semantics");
+      const auto formatted = formatSql(ms, source);
+      require(formatted.ok() && formatted.syntaxSupported && compile(ms, formatted.sql)->ok(),
+              "formatter changed an EXEC or binary literal into invalid tokens");
+      bad(ms, pg, source);
+      bad(ms, my, "SELECT @@SPID;");
+    }
+    {
+      const std::string named = "select app.format_value(\"Input Value\"=>1, uppercase:=true);";
+      const auto formatted = formatSql(pg, named);
+      require(formatted.ok() && formatted.syntaxSupported && compile(pg, formatted.sql)->ok(),
+              "named associations became invalid after formatting");
+      const auto original = compile(pg, named);
+      require(original->ok() && dumpModel(*original).find("namedArgument") != std::string::npos,
+              "named association was erased from the unified model");
+      const auto emitted = good(pg, pg, named);
+      require(emitted.sql.find("\"Input Value\" => 1") != std::string::npos &&
+              emitted.sql.find("\"uppercase\" := TRUE") != std::string::npos,
+              "PostgreSQL named argument order or token spelling was lost");
+      bad(pg, my, named);
+      good(ora, ora, "CALL order_task(SECOND_ARG => 2, FIRST_ARG => 1);");
+    }
+    {
+      const std::string sql = "select group_concat(distinct label order by id desc separator 0b1111100) from items";
+      const auto formatted = formatSql(my, sql);
+      require(formatted.ok() && formatted.syntaxSupported &&
+              formatted.sql.find("ORDER BY id DESC SEPARATOR 0b1111100") != std::string::npos &&
+              compile(my, formatted.sql)->ok(), "formatting split a binary separator or changed aggregate order");
+      const auto native = good(my, my, sql);
+      require(native.sql.find("ORDER BY `id` DESC SEPARATOR X'7C'") != std::string::npos &&
+              compile(my, native.sql)->ok(), "GROUP_CONCAT ordering or binary separator was lost");
+      bad(my, pg, sql);
+      const auto ma = Dialect::MariaDB;
+      const auto offsets = good(ma, ma, "SELECT GROUP_CONCAT(label ORDER BY id LIMIT ?, ?) FROM items");
+      require(offsets.sql.find("LIMIT ?, ?") != std::string::npos, "MariaDB GROUP_CONCAT changed positional bind order");
+      const auto ti = Dialect::TiDB;
+      const auto grouping = good(ti, ti, "SELECT GROUP_CONCAT(label ORDER BY (2)) FROM items");
+      require(grouping.sql.find("ORDER BY (2)") != std::string::npos && compile(ti, grouping.sql)->ok(),
+              "TiDB GROUP_CONCAT turned a constant ORDER BY into an ordinal");
+    }
+    {
+      const std::string source = "select listagg(distinct 'x', ';' on overflow truncate lower('XX') without count) "
+          "within group(order by 1 asc nulls first, 2 desc) over(partition by 1) from dual;";
+      const auto formatted = formatSql(ora, source);
+      require(formatted.ok() && formatted.syntaxSupported &&
+              formatted.sql.find("ON OVERFLOW TRUNCATE") != std::string::npos &&
+              formatted.sql.find("WITHOUT COUNT") != std::string::npos,
+              "Oracle LISTAGG overflow formatting lost contextual keywords");
+      const auto generated = good(ora, ora, source);
+      require(generated.sql.find("ON OVERFLOW TRUNCATE LOWER('XX') WITHOUT COUNT") != std::string::npos &&
+              generated.sql.find("WITHIN GROUP (ORDER BY 1 ASC NULLS FIRST, 2 DESC)") != std::string::npos &&
+              compile(ora, generated.sql)->ok(), "Oracle LISTAGG clauses were lost in regeneration");
+      bad(ora, pg, source);
+    }
+    {
+      const std::string hints = "select r.id from reports as r use key for order by(ix_date) "
+                                "ignore index for join(primary) where id=4;";
+      const auto formatted = formatSql(my, hints);
+      require(formatted.ok() && formatted.syntaxSupported &&
+              formatted.sql.find("USE KEY FOR ORDER BY (ix_date)") != std::string::npos &&
+              formatted.sql.find("IGNORE INDEX FOR JOIN (PRIMARY)") != std::string::npos,
+              "scoped index hints did not format inline");
+      const auto native = good(my, my, hints);
+      require(native.sql.find("USE INDEX FOR ORDER BY (`ix_date`)") != std::string::npos &&
+              compile(my, native.sql)->syntaxValid, "MySQL hint was lost in the round trip");
+      bad(my, pg, hints);
+      const std::string update = "UPDATE events AS e INDEXED BY ix_parent SET parent=1 WHERE e.id=2;";
+      const auto nativeUpdate = good(sq, sq, update);
+      require(nativeUpdate.sql.find("AS \"e\" INDEXED BY \"ix_parent\"") != std::string::npos &&
+              compile(sq, nativeUpdate.sql)->syntaxValid, "SQLite UPDATE hint was lost in the round trip");
+      const auto nativeDelete = good(sq, sq, "DELETE FROM events AS e NOT INDEXED WHERE e.id=2;");
+      require(nativeDelete.sql.find("AS \"e\" NOT INDEXED") != std::string::npos,
+              "SQLite DELETE hint was lost in the round trip");
+      const auto partitionInsert = good(my, my, "INSERT INTO events PARTITION (p0) (id) VALUES (1);");
+      require(partitionInsert.sql.find("PARTITION (`p0`)") != std::string::npos,
+              "DML target partition was lost in the round trip");
+      bad(sq, pg, update);
+      const auto nativeOcean = good(Dialect::OceanBase, Dialect::OceanBase,
+                                    "DELETE FROM events USE INDEX (ix_parent) WHERE id=2;");
+      require(nativeOcean.sql.find("USE INDEX (`ix_parent`)") != std::string::npos,
+              "OceanBase DELETE hint was lost in the round trip");
+      const std::string sqlServerSource = "select r.id from dbo.reports r with(updlock, index(ix_regular, 1)) where r.id=3;";
+      const auto formattedSqlServer = formatSql(ms, sqlServerSource);
+      require(formattedSqlServer.ok() && formattedSqlServer.syntaxSupported &&
+              formattedSqlServer.sql.find("WITH (UPDLOCK, INDEX(") != std::string::npos,
+              "SQL Server table hints formatted as other SQL clauses");
+      const auto mssql = good(ms, ms, sqlServerSource);
+      require(mssql.sql.find("AS [r] WITH (UPDLOCK, INDEX ([ix_regular], 1))") != std::string::npos &&
+              compile(ms, mssql.sql)->ok(), "SQL Server index names and IDs were lost");
+      bad(ms, pg, sqlServerSource);
+      const std::string merge = "MERGE dbo.reports WITH (HOLDLOCK) AS r USING dbo.incoming i "
+                                "ON r.id=i.id WHEN MATCHED THEN UPDATE SET r.id=i.id;";
+      const auto mssqlMerge = good(ms, ms, merge);
+      require(mssqlMerge.sql.find("WITH (HOLDLOCK) AS [r] USING") != std::string::npos &&
+              compile(ms, mssqlMerge.sql)->ok(), "MERGE hint moved behind its target alias");
+      const auto seek = good(ms, ms, "SELECT * FROM reports WITH (FORCESEEK (2 (id, region))); ");
+      require(seek.sql.find("FORCESEEK (2 ([id], [region]))") != std::string::npos,
+              "FORCESEEK ordered seek-column list was lost");
+      MemoryCatalog sqlServerCatalog;
+      sqlServerCatalog.tables.push_back({"app", "dbo", "reports", {{"id", ValueType::Integer},
+          {"region", ValueType::Integer}, {"month", ValueType::Integer}, {"payload", ValueType::String}}});
+      sqlServerCatalog.objects.push_back({CatalogObjectKind::Index,"app","dbo","ix_report","reports",{},
+          {"region", "month", "id"}});
+      const NameResolutionContext sqlServerScope{"app", "dbo", ms};
+      const auto correct = compile(ms, "SELECT * FROM reports r WITH (FORCESEEK (ix_report (region, month)));",
+                                   {}, &sqlServerCatalog, sqlServerScope);
+      require(correct->ok(), "a leading prefix of the SQL Server index was rejected");
+      const std::string wrong = "SELECT * FROM reports r WITH (FORCESEEK (ix_report (region, id)));";
+      const auto skipped = compile(ms, wrong, {}, &sqlServerCatalog, sqlServerScope);
+      require(!skipped->ok() && skipped->diagnostics.front().range.begin == wrong.find("id)"),
+              "SQL Server skipped key was not diagnosed at the supplied column");
+      const auto unknownIndex = compile(ms, "SELECT * FROM reports WITH (FORCESEEK (another_ix (id)));",
+                                       {}, &sqlServerCatalog, sqlServerScope);
+      require(unknownIndex->ok(), "missing positive index metadata became an existence error");
+      const std::string recursive = "with recursive walk(id) as (select 1 union all select id+1 from walk where id<4) "
+          "search breadth first by id set visit_order cycle id set repeated to 'yes' default 'no' using trail "
+          "select visit_order, repeated, trail from walk order by visit_order;";
+      const auto formattedCte = formatSql(pg, recursive);
+      require(formattedCte.ok() && formattedCte.syntaxSupported && formattedCte.sql.find("SEARCH BREADTH FIRST BY") != std::string::npos &&
+              formattedCte.sql.find("CYCLE id SET repeated TO 'yes' DEFAULT 'no' USING trail") != std::string::npos,
+              "recursive traversal clauses did not format in their grammatical context");
+      const auto nativeCte = good(pg, pg, recursive);
+      const auto reparsedCte = compile(pg, nativeCte.sql);
+      require(reparsedCte->ok(), "native SEARCH/CYCLE regeneration did not reparse");
+      const auto &cte = reparsedCte->model.at(reparsedCte->model.roots.front()-1).ctes.front();
+      require(cte.search && cte.cycle && cte.definition->columns.size() == 4 &&
+              cte.definition->columns[1].sqlType->opaqueName == std::vector<std::string>{"pg_catalog","record"} &&
+              cte.definition->columns[1].sqlType->arrayDimensions == 0 &&
+              cte.definition->columns[2].sqlType->family == TypeFamily::VarCharacter &&
+              cte.definition->columns[3].sqlType->arrayDimensions == 1,
+              "recursive traversal lost its generated output types or field order");
+      bad(pg, my, recursive);
+      LanguageOptions pg13;
+      pg13.postgresMajor = 13;
+      const auto old = compile(pg, recursive, pg13);
+      require(!old->ok() && old->diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
+              "PostgreSQL 13 accepted SEARCH/CYCLE locally");
+    }
     {
       bad(my,pg,"SELECT 'item' LIKE 'i%' ESCAPE NULL;");
       bad(my,Dialect::MariaDB,"SELECT 'item' LIKE 'i%' ESCAPE NULL;");
@@ -1120,8 +1748,12 @@ int main() {
     }
     bad(my,pg,"SELECT a.id FROM a STRAIGHT_JOIN b ON b.id=a.id;");
     bad(my,pg,"SELECT STRAIGHT_JOIN a.id FROM a JOIN b ON b.id=a.id;");
-    require(!compile(my,"SELECT a.id FROM a STRAIGHT_JOIN b USING(id);")->ok(),
-            "STRAIGHT_JOIN accepted unsupported USING");
+    for (const auto dialect : {my, Dialect::MariaDB, Dialect::TiDB, Dialect::OceanBase}) {
+      good(dialect,dialect,"SELECT a.id FROM a STRAIGHT_JOIN b USING(id);");
+      good(dialect,dialect,"SELECT a.id FROM a CROSS JOIN b USING(id);");
+    }
+    bad(my,pg,"SELECT a.id FROM a STRAIGHT_JOIN b USING(id);");
+    good(my,pg,"SELECT a.id FROM a CROSS JOIN b ON a.id = b.id;");
     good(my,my,"START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY; SAVEPOINT sp; "
                "ROLLBACK TO sp; RELEASE SAVEPOINT sp; COMMIT AND NO CHAIN NO RELEASE;");
     good(pg,pg,"START TRANSACTION ISOLATION LEVEL SERIALIZABLE READ ONLY DEFERRABLE; "
@@ -1777,6 +2409,69 @@ int main() {
               missingParam.diagnostics.front().range.end==missing.find("$2")+2,
               "out-of-scope positional reference did not point at the parameter");
       const std::string unknownTarget="CREATE PROCEDURE p AS BEGIN missing := 1; END;";
+      const std::string invoked =
+          "CREATE PROCEDURE relay(counter IN OUT NUMBER) AS BEGIN "
+          "notify_owner; notify_owner(); reporting.refresh_api.apply_delta("
+          "delta => 2, total => counter); END;";
+      const auto calls = compileRoutine(ora, invoked);
+      require(calls.ok(), "direct PL/SQL procedure calls failed to compile");
+      const auto printed = convertSql(ora, ora, invoked);
+      require(printed.ok() && printed.sql.find("\"NOTIFY_OWNER\";") != std::string::npos &&
+              printed.sql.find("\"NOTIFY_OWNER\"();") != std::string::npos &&
+              printed.sql.find("\"DELTA\" => 2, \"TOTAL\" => \"RELAY\".\"COUNTER\"") != std::string::npos &&
+              printed.sql.find("CALL ") == std::string::npos && convertSql(ora, ora, printed.sql).ok(),
+              "direct PL/SQL procedure calls did not preserve syntax and scope");
+      require(!convertSql(ora, pg, invoked).ok(),
+              "direct PL/SQL procedure calls were silently moved to another dialect");
+      const std::string block =
+          "-- retain source offsets\n<<outer_block>>\nDECLARE v NUMBER := 2;\nBEGIN "
+          "BEGIN outer_block.v := outer_block.v + 3; END; notify_owner(v); END outer_block;\n/\n";
+      const auto compiledBlock = compileRoutine(ora, block);
+      require(compiledBlock.ok() && compiledBlock.ast.anonymousBlock && compiledBlock.ast.name.empty() &&
+              compiledBlock.ast.origin.begin == block.find("<<"),
+              "anonymous Oracle block did not preserve origin and inner scopes");
+      const auto blockScript = checkSqlScript(ora, block + "SELECT 17 FROM DUAL;");
+      require(blockScript.ok() && blockScript.statements == 2 && blockScript.routines == 1,
+              "anonymous Oracle block did not keep its statement boundary");
+      const auto outputBlock = convertSql(ora, ora, block);
+      require(outputBlock.ok() && outputBlock.sql.find("CREATE ") == std::string::npos &&
+              outputBlock.sql.find("\n/") != std::string::npos && compileRoutine(ora, outputBlock.sql).ok(),
+              "anonymous block acquired a stored declaration while emitting");
+      require(!convertSql(ora, pg, block).ok(), "an anonymous Oracle block crossed dialects");
+      const NameResolutionContext dynamicNames{"app", "PUBLIC", ora};
+      MemoryCatalog database;
+      database.tables.push_back({"app", "PUBLIC", "REPORT_INPUT", {}, true, true});
+      ScriptContext dynamicContext(ora, &database, dynamicNames);
+      require(dynamicContext.current(), "initial dynamic SQL fixture catalog is unavailable");
+      const auto dynamicBlock = compileRoutine(ora,
+          "BEGIN EXECUTE IMMEDIATE 'DROP TABLE report_input'; END;");
+      require(dynamicBlock.ok() && !dynamicContext.observe(dynamicBlock) && !dynamicContext.current(),
+              "an executing anonymous SQL block left outdated schema metadata in scope");
+
+      {
+        const NameResolutionContext names{"app", "PUBLIC", ora};
+        const std::string package =
+            "CREATE PACKAGE public.orders_api AS "
+            "PROCEDURE send_notice(amount NUMBER, flag NUMBER DEFAULT 0); "
+            "PROCEDURE send_notice(message VARCHAR2); "
+            "FUNCTION calc_number(input_value NUMBER) RETURN NUMBER; END orders_api;\n/\n";
+        const auto valid = checkSqlScript(ora, package +
+            "BEGIN orders_api.send_notice(amount => public.orders_api.calc_number(input_value => 42)); END;",
+            {}, nullptr, names);
+        require(valid.ok() && valid.statements == 2, "packaged routine signatures did not bind after CREATE PACKAGE");
+        const auto invalid = checkSqlScript(ora, package +
+            "SELECT public.orders_api.calc_number(wrong_parameter => 42) FROM DUAL;",
+            {}, nullptr, names);
+        require(!invalid.ok() && std::any_of(invalid.diagnostics.begin(), invalid.diagnostics.end(),
+            [](const auto &diag) { return diag.code == DiagnosticCode::RoutineArgumentName; }),
+            "unknown named argument of script-declared package member went unnoticed");
+        const auto dropped = checkSqlScript(ora, package +
+            "DROP PACKAGE public.orders_api; SELECT public.orders_api.calc_number(42) FROM DUAL;",
+            {}, nullptr, names);
+        require(!dropped.ok() && std::any_of(dropped.diagnostics.begin(), dropped.diagnostics.end(),
+            [](const auto &diag) { return diag.code == DiagnosticCode::UnknownRoutine; }),
+            "a dropped fully qualified package function stayed visible");
+      }
       const auto undeclared=compileRoutine(ora,unknownTarget);
       require(!undeclared.ok() && undeclared.diagnostics.front().range.begin==unknownTarget.find("missing"),
               "assignment error underlined the assignment operator instead of the target");

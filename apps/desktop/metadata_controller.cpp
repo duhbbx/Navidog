@@ -2,20 +2,12 @@
 #include "navidog/query_service.hpp"
 #include "query_pane.hpp"
 #include "source_pane.hpp"
+#include "table_pane.hpp"
 #include <QTabWidget>
 #include <QUuid>
 #include <algorithm>
 
 namespace {
-QString databaseFor(const navidog::ConnectionProfile &profile,
-                    const QString &selected) {
-  // Match the database used by QueryService when reading or refreshing a snapshot.
-  if (selected.isEmpty() || navidog::isFileDatabase(profile.driver) ||
-      navidog::usesOracleSql(profile.driver))
-    return profile.database;
-  return selected;
-}
-
 qint64 snapshotBytes(const navidog::MetadataSnapshot &s) {
   qint64 bytes = sizeof(s);
   for (const auto &o : s.objects) {
@@ -24,6 +16,8 @@ qint64 snapshotBytes(const navidog::MetadataSnapshot &s) {
                               o.definition.size());
     for (const auto &c : o.columns)
       bytes += sizeof(c) + 2 * (c.name.size() + c.type.size() + c.mode.size());
+    for (const auto &c : o.resultColumns)
+      bytes += sizeof(c) + 2 * (c.name.size() + c.type.size());
   }
   if (s.statistics)
     for (const auto &t : s.statistics->tables) {
@@ -91,6 +85,9 @@ MetadataController::Context MetadataController::contextFor(const WorkspacePane &
   } else if (auto *source = dynamic_cast<const SourcePane *>(&pane)) {
     context.editor = source->editor;
     context.schema = source->node.schema;
+  } else if (auto *table = dynamic_cast<const TablePane *>(&pane); table && table->triggerSql) {
+    context.editor = table->triggerSql;
+    context.schema = table->tableNode().schema;
   } else {
     return context;
   }
@@ -99,7 +96,7 @@ MetadataController::Context MetadataController::contextFor(const WorkspacePane &
                                     [&](const auto &p) { return p.id == pane.profileId; });
   if (profile != profiles_.cend() && !navidog::isCommandDatabase(profile->driver)) {
     context.profile = &*profile;
-    context.database = databaseFor(*profile, pane.database);
+    context.database = navidog::metadataDatabase(*profile, pane.database);
     context.key = navidog::metadataKey(*profile, context.database, context.schema);
   }
   return context;
@@ -108,7 +105,7 @@ MetadataController::Context MetadataController::contextFor(const WorkspacePane &
 navidog::MetadataSnapshotPtr MetadataController::snapshot(
     const navidog::ConnectionProfile &profile, const QString &database,
     const QString &schema) const {
-  return snapshot(navidog::metadataKey(profile, databaseFor(profile, database), schema));
+  return snapshot(navidog::metadataKey(profile, navidog::metadataDatabase(profile, database), schema));
 }
 
 navidog::MetadataSnapshotPtr MetadataController::snapshot(const QString &key) const {
@@ -170,13 +167,39 @@ void MetadataController::updateContext(WorkspacePane &pane) {
   if (pane.property("metadataKey").toString() != context.key)
     context.editor->setMetadataSyncState({});
   pane.setProperty("metadataKey", context.key);
-  context.editor->setMetadataSnapshot(
-      context.profile && !context.sessionLocal &&
-              !transactionOpen(context.profile->id, context.database)
-          ? snapshot(context.key)
-          : navidog::MetadataSnapshotPtr{});
+  updateEditorSnapshots(context);
   if (context.profile && !cache_.contains(context.key))
     request(context, false);
+}
+
+void MetadataController::updateEditorSnapshots(const Context &context) {
+  if (!context.profile || context.sessionLocal ||
+      transactionOpen(context.profile->id, context.database)) {
+    context.editor->setMetadataSnapshot({});
+    return;
+  }
+  context.editor->setMetadataSnapshot(snapshot(context.key), relatedSnapshots(context));
+}
+
+QVector<navidog::MetadataSnapshotPtr> MetadataController::relatedSnapshots(const Context &context) const {
+  QVector<navidog::MetadataSnapshotPtr> related;
+  const auto &profile = *context.profile;
+  if (!navidog::isMySqlFamily(profile.driver) && profile.driver != navidog::DatabaseKind::SQLServer)
+    return related;
+  const auto identity = navidog::metadataIdentity(profile);
+  for (auto entry = snapshotOrder_.crbegin(); entry != snapshotOrder_.crend(); ++entry) {
+    const auto candidate = snapshot(*entry);
+    if (!candidate || candidate->profileId != profile.id || candidate->identity != identity ||
+        candidate->invalidated || candidate->database == context.database ||
+        transactionOpen(profile.id, candidate->database))
+      continue;
+    const auto previous = std::find_if(related.begin(), related.end(), [&](const auto &known) {
+      return known->database == candidate->database;
+    });
+    if (previous == related.end()) related.push_back(candidate);
+    else if (!(*previous)->usable() && candidate->usable()) *previous = candidate;
+  }
+  return related;
 }
 
 bool MetadataController::request(const Context &context, bool refresh) {
@@ -217,7 +240,7 @@ void MetadataController::complete(const QString &requestId, const navidog::Metad
 
   if (result.snapshot)
     evictSnapshots();
-  publish(request.key, request.database, request.refresh ? &result : nullptr);
+  publish(request.key, request.profileId, request.refresh ? &result : nullptr);
 }
 
 void MetadataController::invalidate(const QString &id, const QString &database) {
@@ -229,7 +252,7 @@ void MetadataController::invalidate(const QString &id, const QString &database) 
     auto invalidated = std::make_shared<navidog::MetadataSnapshot>(*snapshot);
     invalidated->invalidated = true;
     it->snapshot = std::move(invalidated);
-    publish(it.key(), it->snapshot->database);
+    publish(it.key(), id);
   }
 }
 
@@ -241,29 +264,30 @@ void MetadataController::evictSnapshots() {
     const auto key = snapshotOrder_.takeFirst();
     const auto entry = cache_.take(key);
     bytes -= snapshotBytes(*entry.snapshot);
-    publish(key, entry.snapshot->database);
+    publish(key, entry.profileId);
   }
 }
 
-void MetadataController::publish(const QString &key, const QString &database,
+void MetadataController::publish(const QString &key, const QString &profileId,
                                  const navidog::MetadataResult *refreshResult) {
-  const auto cached = snapshot(key);
-  const bool transaction = cached && transactionOpen(cached->profileId, database);
   for (int i = 0; i < tabs_.count(); ++i) {
     auto *pane = dynamic_cast<WorkspacePane *>(tabs_.widget(i));
-    if (!pane || pane->property("metadataKey").toString() != key)
+    if (!pane || pane->profileId != profileId || pane->property("closingWorkspace").toBool())
       continue;
     const auto context = contextFor(*pane);
-    if (!context.editor)
+    if (!context.editor || !context.profile)
       continue;
-    if (refreshResult) {
+    const bool primary = context.key == key;
+    if (!primary && !navidog::isMySqlFamily(context.profile->driver) &&
+        context.profile->driver != navidog::DatabaseKind::SQLServer)
+      continue;
+    if (primary && refreshResult) {
       context.editor->setProperty("metadataSyncError", refreshResult->error);
       context.editor->setMetadataSyncState(refreshResult->error.isEmpty()
                                                ? QString{}
                                                : "后台校验失败，将自动重试");
     }
-    context.editor->setMetadataSnapshot(
-        context.sessionLocal || transaction ? navidog::MetadataSnapshotPtr{} : cached);
+    updateEditorSnapshots(context);
   }
 }
 
@@ -298,7 +322,7 @@ void MetadataController::refreshCurrent() {
     if (entry->retryAt > QDateTime::currentMSecsSinceEpoch())
       return;
     if (entry->snapshot && entry->snapshot->usable()) {
-      context.editor->setMetadataSnapshot(entry->snapshot);
+      updateEditorSnapshots(context);
       context.editor->setMetadataSyncState({});
       return;
     }

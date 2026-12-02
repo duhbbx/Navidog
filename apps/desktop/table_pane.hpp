@@ -41,7 +41,7 @@ public:
     QTabWidget* sections;
     QMap<int,TableObjectModel*> objectModels;
     QMap<int,QTableView*> objectViews;
-    SqlEditor *triggerSql;
+    SqlEditor *triggerSql = nullptr;
     QPlainTextEdit *comment;
     QMap<QString,QLineEdit*> options;
     QCheckBox *withoutRowid,*strict;

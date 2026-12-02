@@ -1,5 +1,7 @@
 #include "source_pane.hpp"
 #include "navidog/object_management.hpp"
+#include "navidog/database_sql.hpp"
+#include "navidog/metadata_cache.hpp"
 #include "components.hpp"
 #include "editor.hpp"
 #include "sql_outline.hpp"
@@ -23,7 +25,12 @@ SourcePane::SourcePane(const navidog::ConnectionProfile& p,const navidog::Catalo
     setObjectName("sourceDesigner");profileId=p.id;database=n.database;requestId=QUuid::createUuid().toString(QUuid::Id128);baseline.node=n;baseline.exists=existing;loaded=!existing;kind=navidog::WorkspaceTabKind::Definition;
     auto* layout=new QVBoxLayout(this);layout->setContentsMargins(0,0,0,0);layout->setSpacing(0);auto* tools=new QWidget;auto* toolbar=new QHBoxLayout(tools);toolbar->setContentsMargins(10,6,10,6);save=new navidog::ui::Button("保存","saveSource");reload=new navidog::ui::Button("重新读取","reloadSource");run=new navidog::ui::Button(navidog::isSourceRelation(n.kind)?"查看数据":"生成调用 SQL","callSource");stop=new navidog::ui::Button("停止","stopSource");copy=new navidog::ui::Button("复制定义","copySource");toolbar->addWidget(save);toolbar->addWidget(reload);toolbar->addWidget(run);toolbar->addWidget(stop);auto* format=new navidog::ui::Button("格式化 SQL","formatSource");toolbar->addWidget(format);auto* convert=new navidog::ui::Button("转换 SQL…","convertSource");toolbar->addWidget(convert);auto *outlineToggle = new navidog::ui::Button("结构导航", "toggleSqlOutline");toolbar->addWidget(outlineToggle);connect(convert,&QToolButton::clicked,this,[this]{openSqlTool(EditorSqlTool::Convert);});connect(format,&QToolButton::clicked,this,&SourcePane::formatRequested);toolbar->addStretch();toolbar->addWidget(copy);layout->addWidget(tools);
     auto* identity=new QWidget;auto* row=new QHBoxLayout(identity);row->setContentsMargins(12,5,12,8);row->addWidget(new QLabel(navidog::catalogObjectTypeName(n.kind)+"名称"));name=new navidog::ui::TextInput;name->setObjectName("sourceName");name->setMaximumWidth(300);name->setText(n.object);name->setReadOnly(existing);row->addWidget(name);auto* context=new QLabel(p.name+(!n.database.isEmpty()?" / "+n.database:QString{})+(!n.schema.isEmpty() && n.schema!=n.database?" / "+n.schema:QString{}));context->setObjectName("muted");row->addWidget(context);row->addStretch();layout->addWidget(identity);
-    auto* tabs=new QTabWidget;tabs->setObjectName("sourceSections");editor=new SqlEditor;editor->setSqlToolsEnabled(true,true);connect(editor,&SqlEditor::conversionRequested,this,[this]{openSqlTool(EditorSqlTool::Convert);});connect(editor,&SqlEditor::optimizationRequested,this,[this]{openSqlTool(EditorSqlTool::Optimize);});editor->setDiagnosticContext(p.driver,n.database.isEmpty()?p.database:n.database,n.schema);editor->setObjectName("sourceEditor");editorArea_ = new SqlEditorArea(editor, outlineToggle, true);
+    auto* tabs=new QTabWidget;tabs->setObjectName("sourceSections");editor=new SqlEditor;editor->setSqlToolsEnabled(true,true);connect(editor,&SqlEditor::conversionRequested,this,[this]{openSqlTool(EditorSqlTool::Convert);});connect(editor,&SqlEditor::optimizationRequested,this,[this]{openSqlTool(EditorSqlTool::Optimize);});
+    editor->setDiagnosticContext(p.driver, navidog::metadataDatabase(p, n.database), n.schema, false,
+        navidog::compilerPostgresMajor(p.driver, p.version, p.detectedVersion),
+        navidog::compilerMysqlLegacyLockPriority(p.driver, p.version, p.detectedVersion),
+        navidog::compilerOracleMajor(p.driver, p.version, p.detectedVersion));
+    editor->setObjectName("sourceEditor");editorArea_ = new SqlEditorArea(editor, outlineToggle, true);
     tabs->addTab(editorArea_, "定义");
     connect(outlineToggle, &QToolButton::toggled, tabs, [tabs, area = editorArea_](bool open) {
         if (open) tabs->setCurrentWidget(area);

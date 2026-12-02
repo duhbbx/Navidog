@@ -1,0 +1,111 @@
+catalog inventory_fixture <<DDL
+CREATE TABLE inventory (id NUMBER PRIMARY KEY, amount NUMBER);
+DDL
+
+case nested-function-and-procedure routine-valid catalog=inventory_fixture <<SQL
+DECLARE
+  selected_qty NUMBER;
+  FUNCTION get_qty(wanted NUMBER) RETURN NUMBER IS
+    result_qty NUMBER;
+  BEGIN
+    SELECT amount INTO result_qty FROM inventory WHERE id = wanted;
+    RETURN result_qty;
+  END get_qty;
+  PROCEDURE save_qty(quantity IN NUMBER) IS
+  BEGIN selected_qty := quantity; END save_qty;
+BEGIN save_qty(quantity => get_qty(1)); END;
+/
+SQL
+
+case local-forward-and-default routine-valid <<SQL
+DECLARE
+  PROCEDURE visit_rows(n NUMBER DEFAULT 1);
+  PROCEDURE recurse_rows(n NUMBER) IS
+  BEGIN IF n > 0 THEN visit_rows(n - 1); END IF; END;
+  PROCEDURE visit_rows(n NUMBER) IS
+  BEGIN recurse_rows(n); END;
+BEGIN visit_rows; END;
+/
+SQL
+
+case local-recursive-function routine-valid <<SQL
+<<outer_block>>
+DECLARE
+  n NUMBER;
+  FUNCTION steps_from(wanted NUMBER) RETURN NUMBER IS
+  BEGIN
+    IF wanted = 0 THEN RETURN 0; END IF;
+    RETURN 1 + steps_from(wanted - 1);
+  END;
+BEGIN n := outer_block.steps_from(5); END;
+/
+SQL
+
+case local-bare-function routine-valid <<SQL
+DECLARE
+  n NUMBER;
+  FUNCTION initial_value RETURN NUMBER IS BEGIN RETURN 6; END;
+BEGIN n := initial_value; END;
+/
+SQL
+
+case local-overloaded-routines routine-valid <<SQL
+DECLARE
+  n NUMBER := 1;
+  PROCEDURE add_qty(amount NUMBER) IS BEGIN n := n + amount; END;
+  PROCEDURE add_qty(first_qty NUMBER, second_qty NUMBER) IS BEGIN n := n + first_qty + second_qty; END;
+BEGIN add_qty(2); add_qty(first_qty => 3, second_qty => 4); END;
+/
+SQL
+
+case local-procedure-in-function routine-valid <<SQL
+DECLARE
+  report_qty NUMBER;
+  FUNCTION get_qty(seed NUMBER) RETURN NUMBER IS
+    n NUMBER := seed;
+    PROCEDURE bump_qty(p IN OUT NOCOPY NUMBER) IS
+    BEGIN p := p + 1; RETURN; END;
+  BEGIN bump_qty(n); RETURN n; END;
+BEGIN report_qty := get_qty(2); END;
+/
+SQL
+
+case local-missing-forward-definition routine-error InvalidQueryShape <<SQL
+DECLARE PROCEDURE pending_qty(n NUMBER);
+BEGIN NULL; END;
+/
+SQL
+
+case local-mismatched-forward-parameter routine-error InvalidQueryShape <<SQL
+DECLARE
+  PROCEDURE pending_qty(n NUMBER);
+  PROCEDURE pending_qty(wrong_name NUMBER) IS BEGIN NULL; END;
+BEGIN NULL; END;
+/
+SQL
+
+case local-too-many-arguments routine-error RoutineArgumentCount <<SQL
+DECLARE PROCEDURE save_qty(n NUMBER) IS BEGIN NULL; END;
+BEGIN save_qty(1,2); END;
+/
+SQL
+
+case local-invalid-named-argument routine-error RoutineArgumentName <<SQL
+DECLARE PROCEDURE save_qty(n NUMBER) IS BEGIN NULL; END;
+BEGIN save_qty(missing => 1); END;
+/
+SQL
+
+case local-function-in-embedded-sql-invalid routine-error InvalidQueryShape <<SQL
+DECLARE n NUMBER; FUNCTION local_qty(p NUMBER) RETURN NUMBER IS BEGIN RETURN p + 1; END;
+BEGIN SELECT local_qty(1) INTO n FROM DUAL; END;
+/
+SQL
+
+case local-variables-must-precede-routines routine-error ExpectedToken <<SQL
+DECLARE
+  FUNCTION local_qty RETURN NUMBER IS BEGIN RETURN 1; END;
+  n NUMBER;
+BEGIN NULL; END;
+/
+SQL

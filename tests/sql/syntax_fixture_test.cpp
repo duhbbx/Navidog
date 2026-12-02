@@ -29,6 +29,7 @@ constexpr std::pair<sql::DiagnosticCode, std::string_view> diagnosticNames[] = {
     {sql::DiagnosticCode::Stopped, "Stopped"},
     {sql::DiagnosticCode::UnknownRoutine, "UnknownRoutine"},
     {sql::DiagnosticCode::RoutineArgumentCount, "RoutineArgumentCount"},
+    {sql::DiagnosticCode::RoutineArgumentName, "RoutineArgumentName"},
     {sql::DiagnosticCode::CursorRuntime, "CursorRuntime"},
 };
 

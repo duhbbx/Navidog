@@ -26,6 +26,40 @@ inline sql::compiler::SqlExtension compilerExtensionFor(DatabaseKind kind) {
     if (kind == DatabaseKind::YugabyteDb) return E::YugabyteDb;
     return E::None;
 }
+inline std::optional<int> compilerPostgresMajor(DatabaseKind kind, DatabaseVersion selected, DatabaseVersion detected) {
+    if (kind != DatabaseKind::PostgreSQL) return {};
+    using V = DatabaseVersion;
+    switch (selected == V::Auto || selected == V::Unknown ? detected : selected) {
+    case V::PostgreSQL12: return 12;
+    case V::PostgreSQL13: return 13;
+    case V::PostgreSQL14: return 14;
+    case V::PostgreSQL15: return 15;
+    case V::PostgreSQL16: return 16;
+    case V::PostgreSQL17: return 17;
+    case V::PostgreSQL18: return 18;
+    default: return {};
+    }
+}
+inline bool compilerMysqlLegacyLockPriority(DatabaseKind kind, DatabaseVersion selected, DatabaseVersion detected) {
+    if (kind != DatabaseKind::MySQL) return false;
+    using V = DatabaseVersion;
+    const auto version = selected == V::Auto || selected == V::Unknown ? detected : selected;
+    return version == V::MySQL5_7 || version == V::MySQL8_0;
+}
+inline std::optional<int> compilerOracleMajor(DatabaseKind kind, DatabaseVersion selected, DatabaseVersion detected) {
+    if (kind != DatabaseKind::Oracle) return {};
+    using V = DatabaseVersion;
+    switch (selected == V::Auto || selected == V::Unknown ? detected : selected) {
+    case V::Oracle11: return 11;
+    case V::Oracle12: return 12;
+    case V::Oracle18: return 18;
+    case V::Oracle19: return 19;
+    case V::Oracle21: return 21;
+    case V::Oracle23: return 23;
+    case V::Oracle26: return 26;
+    default: return {};
+    }
+}
 inline std::optional<sql::compiler::Dialect> compilerDialectFor(DatabaseKind kind) {
     using D = sql::compiler::Dialect;
     if (usesPostgresCompatibleSql(kind) || kind == DatabaseKind::H2 || kind == DatabaseKind::Db2 || kind == DatabaseKind::DuckDb)

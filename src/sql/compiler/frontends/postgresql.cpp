@@ -5,6 +5,216 @@
 #include <charconv>
 #include <set>
 namespace navidog::sql::compiler {
+Statement PostgreSQLParser::triggerStatement() {
+  Statement result;
+  result.kind = StatementKind::Trigger;
+  auto trigger = std::make_shared<TriggerSyntax>();
+  auto native = std::make_shared<BasicPostgresTrigger<NamePart, QualifiedName>>();
+  const auto keywords = [&](std::initializer_list<const char *> choices) {
+    if (nameCompletionProbe_ && nameCompletionProbe_->offset == current().range.begin)
+      nameCompletionProbe_->keywords.assign(choices.begin(), choices.end());
+  };
+  const auto invalid = [&](const char *message) {
+    if (analysisDiagnostics_.size() < std::max<std::size_t>(1, context_.options.limits.diagnostics))
+      analysisDiagnostics_.push_back({DiagnosticCode::InvalidQueryShape, previous().range, message});
+  };
+  const auto relation = [&](QualifiedName &target, SourceRange &origin) {
+    origin.begin = current().range.begin;
+    target = referencedName(NameCompletionKind::Table);
+    origin.end = previous().range.end;
+  };
+  trigger->drop = eat("DROP");
+  if (!trigger->drop) {
+    expect("CREATE");
+    if (eat("OR")) {
+      expect("REPLACE");
+      native->replace = true;
+      if (!context_.options.postgresAtLeast(14))
+        fail("CREATE OR REPLACE TRIGGER requires PostgreSQL 14 or later", DiagnosticCode::UnsupportedVersion);
+    }
+    native->constraint = eat("CONSTRAINT");
+    if (native->constraint && native->replace)
+      invalid("CREATE OR REPLACE CONSTRAINT TRIGGER is unavailable");
+  }
+  expect("TRIGGER");
+  if (trigger->drop && eat("IF")) {
+    expect("EXISTS");
+    trigger->ifGuard = true;
+  }
+  trigger->name = {namePart()};
+  if (trigger->drop) {
+    expect("ON");
+    relation(trigger->target, trigger->targetOrigin);
+    if (eat("CASCADE")) native->cascade = true;
+    else if (eat("RESTRICT")) native->cascade = false;
+    trigger->postgres = std::move(native);
+    result.trigger = std::move(trigger);
+    return result;
+  }
+  keywords(native->constraint ? std::initializer_list<const char *>{"AFTER"}
+                              : std::initializer_list<const char *>{"BEFORE", "AFTER", "INSTEAD OF"});
+  if (eat("BEFORE")) trigger->timing = TriggerTiming::Before;
+  else if (eat("AFTER")) trigger->timing = TriggerTiming::After;
+  else {
+    expect("INSTEAD");
+    expect("OF");
+    trigger->timing = TriggerTiming::InsteadOf;
+  }
+  do {
+    keywords({"INSERT", "UPDATE", "DELETE", "TRUNCATE"});
+    TriggerEvent event;
+    if (eat("INSERT")) event = TriggerEvent::Insert;
+    else if (eat("DELETE")) event = TriggerEvent::Delete;
+    else if (eat("TRUNCATE")) event = TriggerEvent::Truncate;
+    else {
+      expect("UPDATE");
+      event = TriggerEvent::Update;
+    }
+    if (std::find(native->events.begin(), native->events.end(), event) != native->events.end())
+      invalid("duplicate trigger event");
+    else
+      native->events.push_back(event);
+    if (event == TriggerEvent::Update && eat("OF")) {
+      do {
+        if (trigger->updateColumns.size() >= context_.options.limits.columnsPerQuery)
+          fail("trigger column limit exceeded", DiagnosticCode::ResourceLimit);
+        trigger->updateColumns.push_back(namePart());
+      } while (eat(","));
+    }
+  } while (eat("OR"));
+  trigger->event = native->events.front();
+  expect("ON");
+  relation(trigger->target, trigger->targetOrigin);
+  if (nameCompletionProbe_ &&
+      std::any_of(trigger->updateColumns.begin(), trigger->updateColumns.end(), [&](const auto &column) {
+        return column.range.begin == nameCompletionProbe_->offset;
+      })) {
+    auto &site = *nameCompletionProbe_;
+    site.kind = NameCompletionKind::TableColumn;
+    for (const auto &part : trigger->target)
+      site.columnTable.push_back(canonicalIdentifier(context_.dialect,
+          context_.ast.identifier(part.identifier), part.quoted));
+    site.columnAlias = site.columnTable.back();
+  }
+  if (native->constraint) {
+    if (eat("FROM")) relation(native->referencedTable, native->referencedTableOrigin);
+    if (eat("NOT")) {
+      expect("DEFERRABLE");
+      native->deferrable = false;
+    } else if (eat("DEFERRABLE")) native->deferrable = true;
+    if (eat("INITIALLY")) {
+      if (eat("DEFERRED")) native->initiallyDeferred = true;
+      else {
+        expect("IMMEDIATE");
+        native->initiallyDeferred = false;
+      }
+      if (native->initiallyDeferred.value() && !native->deferrable.value_or(true))
+        invalid("INITIALLY DEFERRED requires a deferrable constraint trigger");
+    }
+  }
+  const auto hasEvent = [&](TriggerEvent event) {
+    return std::find(native->events.begin(), native->events.end(), event) != native->events.end();
+  };
+  if (eat("REFERENCING")) {
+    if (native->constraint || trigger->timing != TriggerTiming::After ||
+        native->events.size() != 1 || hasEvent(TriggerEvent::Truncate) ||
+        !trigger->updateColumns.empty())
+      invalid("transition tables require a single AFTER event without an UPDATE OF list or constraint");
+    do {
+      const bool oldRow = eat("OLD");
+      if (!oldRow) expect("NEW");
+      expect("TABLE");
+      eat("AS");
+      auto alias = namePart();
+      if ((oldRow && hasEvent(TriggerEvent::Insert)) || (!oldRow && hasEvent(TriggerEvent::Delete)) ||
+          std::any_of(native->transitionTables.begin(), native->transitionTables.end(),
+              [&](const auto &entry) {
+                return entry.oldRow == oldRow ||
+                    canonicalIdentifier(context_.dialect, context_.ast.identifier(entry.name.identifier), entry.name.quoted) ==
+                    canonicalIdentifier(context_.dialect, context_.ast.identifier(alias.identifier), alias.quoted);
+              }))
+        invalid("invalid or duplicate transition table for this trigger event");
+      native->transitionTables.push_back({oldRow, std::move(alias)});
+    } while (at("OLD") || at("NEW"));
+  }
+  if (eat("FOR")) {
+    eat("EACH");
+    keywords({"ROW", "STATEMENT"});
+    trigger->explicitRow = eat("ROW");
+    if (!trigger->explicitRow) expect("STATEMENT");
+  }
+  if (native->constraint && (!trigger->explicitRow || trigger->timing != TriggerTiming::After))
+    invalid("constraint triggers require AFTER ... FOR EACH ROW");
+  if (trigger->timing == TriggerTiming::InsteadOf &&
+      (!trigger->explicitRow || !trigger->updateColumns.empty() || hasEvent(TriggerEvent::Truncate)))
+    invalid("INSTEAD OF triggers require row events without an UPDATE OF list");
+  if (trigger->explicitRow && hasEvent(TriggerEvent::Truncate))
+    invalid("TRUNCATE triggers must be statement-level");
+  if (eat("WHEN")) {
+    if (trigger->timing == TriggerTiming::InsteadOf)
+      invalid("INSTEAD OF triggers cannot include a WHEN condition");
+    expect("(");
+    const auto conditionStart = current().range.begin;
+    const auto noteWhenScope = [&] {
+      if (!nameCompletionProbe_ || nameCompletionProbe_->offset < conditionStart ||
+          nameCompletionProbe_->offset > current().range.begin) return;
+      auto &site = nameCompletionProbe_->postgresTriggerWhen.emplace();
+      for (const auto &part : trigger->target)
+        site.table.push_back(canonicalIdentifier(context_.dialect,
+            context_.ast.identifier(part.identifier), part.quoted));
+      site.oldRow = trigger->explicitRow && !hasEvent(TriggerEvent::Insert);
+      site.newRow = trigger->explicitRow && !hasEvent(TriggerEvent::Delete);
+    };
+    struct PredicateContext {
+      bool &active;
+      explicit PredicateContext(bool &flag) : active(flag) { active = true; }
+      ~PredicateContext() { active = false; }
+    } predicate(postgresTriggerPredicate_);
+    try {
+      trigger->when = expression();
+    } catch (const ParseFailure &) {
+      noteWhenScope();
+      throw;
+    }
+    noteWhenScope();
+    requireScalar(trigger->when);
+    expect(")");
+  }
+  expect("EXECUTE");
+  if (context_.options.postgresAtLeast(11))
+    keywords({"FUNCTION", "PROCEDURE"});
+  else
+    keywords({"PROCEDURE"});
+  native->useProcedureKeyword = eat("PROCEDURE");
+  if (!native->useProcedureKeyword) {
+    expect("FUNCTION");
+    if (!context_.options.postgresAtLeast(11))
+      fail("EXECUTE FUNCTION requires PostgreSQL 11 or later", DiagnosticCode::UnsupportedVersion);
+  }
+  native->functionOrigin.begin = current().range.begin;
+  native->function = referencedName(NameCompletionKind::TriggerFunction);
+  native->functionOrigin.end = previous().range.end;
+  expect("(");
+  if (!eat(")")) {
+    do {
+      if (native->arguments.size() >= context_.options.limits.columnsPerQuery)
+        fail("trigger argument limit exceeded", DiagnosticCode::ResourceLimit);
+      const auto kind = current().kind;
+      if (kind == TokenKind::String || kind == TokenKind::Number || kind == TokenKind::Identifier ||
+          (kind == TokenKind::Word && nameToken())) {
+        auto argument = take();
+        native->arguments.push_back(argument.kind == TokenKind::Word
+            ? canonicalIdentifier(context_.dialect, argument.value, false) : std::move(argument.value));
+      } else {
+        fail("trigger arguments must be literal strings, numbers or identifiers");
+      }
+    } while (eat(","));
+    expect(")");
+  }
+  trigger->postgres = std::move(native);
+  result.trigger = std::move(trigger);
+  return result;
+}
 int PostgreSQLParser::optionInteger(int max) {
   const bool negative = eat("-");
   if (!negative) eat("+");
@@ -41,6 +251,7 @@ Statement PostgreSQLParser::copyStatement() {
     std::vector<NamePart> list;
     do {
       syntaxNode();
+      noteTableColumn(result.target->name);
       list.push_back(namePart());
     } while (eat(","));
     expect(")");
@@ -52,7 +263,7 @@ Statement PostgreSQLParser::copyStatement() {
   } else {
     TableSource target;
     target.range.begin = current().range.begin;
-    target.name = qualifiedName();
+    target.name = referencedName(NameCompletionKind::Relation);
     target.range.end = previous().range.end;
     if (target.name.size() > 3) fail("COPY table name has too many qualifiers");
     result.target = std::move(target);
@@ -219,12 +430,13 @@ Statement PostgreSQLParser::vacuumStatement() {
       const auto begin = current().range.begin;
       if (at("ONLY")) fail("VACUUM ONLY requires PostgreSQL syntax newer than version 15", DiagnosticCode::UnsupportedSyntax);
       auto &target = vacuum->targets.emplace_back();
-      target.name = qualifiedName();
+      target.name = referencedName(NameCompletionKind::Table);
       if (at("*")) fail("explicit VACUUM inheritance requires PostgreSQL syntax newer than version 15", DiagnosticCode::UnsupportedSyntax);
       if (target.name.size() > 3) fail("VACUUM table name has too many qualifiers");
       if (eat("(")) {
         do {
           syntaxNode();
+          noteTableColumn(target.name);
           target.columns.push_back(namePart());
         } while (eat(","));
         expect(")");
@@ -330,6 +542,7 @@ bool PostgreSQLParser::paginationPrimary(std::size_t begin,ExprId id) const {
   switch (e.kind) {
   case ExprKind::Binary:case ExprKind::LikeEscape:case ExprKind::Between:
   case ExprKind::In:case ExprKind::IsNull:case ExprKind::TruthTest:case ExprKind::Quantified:
+  case ExprKind::Collate:
     return false;
   case ExprKind::Unary:
     return cursor_==begin+2 && (symbol(begin,"+") || symbol(begin,"-")) &&
@@ -347,6 +560,23 @@ ExprId PostgreSQLParser::paginationValue(bool restricted) {
   if (restricted && !paginationPrimary(begin,value))
     fail("FETCH and OFFSET ROWS require a primary expression, parentheses or a signed numeric literal");
   return value;
+}
+void PostgreSQLParser::selectPrefix(SelectStatement &s) {
+  if (!s.distinct || !eat("ON")) return;
+  if (context_.options.extension != SqlExtension::None)
+    fail("DISTINCT ON requires dialect-specific row selection rules", DiagnosticCode::UnsupportedSyntax);
+  expect("(");
+  do {
+    syntaxNode();
+    if (s.distinctOn.size() >= context_.options.limits.columnsPerQuery)
+      fail("DISTINCT ON expression limit exceeded", DiagnosticCode::ResourceLimit);
+    if (at(")") || at(","))
+      fail("DISTINCT ON requires an expression");
+    const auto key = expression();
+    requireScalar(key);
+    s.distinctOn.push_back(key);
+  } while (eat(","));
+  expect(")");
 }
 void PostgreSQLParser::pagination(SelectStatement &s) {
   const auto limit = [&] {
@@ -379,6 +609,55 @@ void PostgreSQLParser::pagination(SelectStatement &s) {
     else expect("ONLY");
     s.limit.syntax=LimitSyntax::Fetch;
     if (!s.limit.offset) offset();
+  }
+}
+void PostgreSQLParser::queryTail(SelectStatement &s) {
+  if (at("FOR") && context_.options.extension == SqlExtension::None) {
+    lockingRead(s);
+    pagination(s);
+    if (at("FOR")) fail("locking clauses must appear together on one side of pagination");
+  } else {
+    Parser::queryTail(s);
+  }
+}
+void PostgreSQLParser::lockingRead(SelectStatement &s) {
+  if (context_.options.extension != SqlExtension::None) return;
+  if (at("FOR") && at("READ", 1)) {
+    take();
+    take();
+    expect("ONLY");
+    if (at("FOR")) fail("FOR READ ONLY cannot be combined with a locking clause here");
+    return;
+  }
+  while (at("FOR")) {
+    syntaxNode();
+    RowLockSyntax lock;
+    lock.origin.begin = take().range.begin;
+    if (eat("NO")) {
+      expect("KEY");
+      expect("UPDATE");
+      lock.strength = RowLockStrength::NoKeyUpdate;
+    } else if (eat("KEY")) {
+      expect("SHARE");
+      lock.strength = RowLockStrength::KeyShare;
+    } else if (eat("SHARE")) {
+      lock.strength = RowLockStrength::Share;
+    } else {
+      expect("UPDATE");
+    }
+    if (eat("OF")) {
+      do {
+        syntaxNode();
+        lock.targets.push_back(qualifiedName());
+      } while (eat(","));
+    }
+    if (eat("NOWAIT")) lock.wait = RowLockWait::NoWait;
+    else if (eat("SKIP")) {
+      expect("LOCKED");
+      lock.wait = RowLockWait::SkipLocked;
+    }
+    lock.origin.end = previous().range.end;
+    s.rowLocks.push_back(std::move(lock));
   }
 }
 std::pair<std::string, int> PostgreSQLParser::binaryOperator() const {

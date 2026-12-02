@@ -56,6 +56,10 @@ QString message(const Diagnostic &d) {
     return "未找到该函数或存储过程。";
   case DiagnosticCode::RoutineArgumentCount:
     return "参数个数与已缓存的所有重载均不匹配。";
+  case DiagnosticCode::RoutineArgumentName:
+    return "命名参数与例程签名不匹配，请检查参数名、已传位置及必填参数。";
+  case DiagnosticCode::DynamicSqlRuntime:
+    return "动态 SQL 执行时可能报错\n" + detail;
   case DiagnosticCode::CursorRuntime:
     return "游标调用时可能失败：" + detail;
   case DiagnosticCode::PreparedRuntime:
@@ -79,6 +83,8 @@ QString message(const Diagnostic &d) {
   case DiagnosticCode::UnsupportedSyntax:
     return "本地解析器暂未覆盖或无法确认此语法；这不表示数据库一定不支持。\n" +
            detail;
+  case DiagnosticCode::UnsupportedVersion:
+    return "当前连接的数据库版本不支持此语法。\n" + detail;
   default:
     return detail;
   }
@@ -89,13 +95,17 @@ public:
   QString source, database, schema;
   navidog::DatabaseKind kind;
   bool calciteExtensions = false;
+  std::optional<int> postgresMajor;
+  bool mysqlLegacyLockPriority = false;
+  std::optional<int> oracleMajor;
   quint64 revision;
   navidog::MetadataSnapshotPtr snapshot;
   navidog::QuerySafetyPolicy safety;
   std::shared_ptr<std::atomic_bool> cancel;
   void run() override {
     auto result = kind == navidog::DatabaseKind::Dameng ? SqlCheckResult{{}, "达梦 SQL 由服务器校验"} :
-        checkEditorSql(source, kind, database, schema, cancel, snapshot, calciteExtensions);
+        checkEditorSql(source, kind, database, schema, cancel, snapshot, calciteExtensions,
+                       postgresMajor, mysqlLegacyLockPriority, oracleMajor);
     if (safety.enabled && safety.warnings && !cancel->load() && source.size() <= 1024 * 1024) {
       try {
         const auto marks = querySafetyMarks(navidog::inspectQuerySafety(kind, source, safety, cancel), safety);
@@ -131,7 +141,8 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
                               const QString &database, const QString &schema,
                               const std::shared_ptr<std::atomic_bool> &cancel,
                               navidog::MetadataSnapshotPtr snapshot,
-                              bool calciteExtensions) {
+                              bool calciteExtensions, std::optional<int> postgresMajor,
+                                         bool mysqlLegacyLockPriority, std::optional<int> oracleMajor) {
   SqlCheckResult out;
   constexpr int maxBytes = 1024 * 1024;
   if (text.size() > maxBytes) {
@@ -185,12 +196,16 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
     LanguageOptions options;
     options.calciteExtensions=calciteExtensions;
     options.extension=navidog::compilerExtensionFor(kind);
+    options.postgresMajor=postgresMajor;
+    options.mysqlLegacyLockPriority=mysqlLegacyLockPriority;
+    options.oracleMajor=oracleMajor;
     options.limits.sourceBytes = maxBytes;
     options.limits.tokens = 40000;
     options.limits.nodes = 20000;
     options.limits.nesting = 64;
     options.limits.statements = 128;
     options.limits.diagnostics = 32;
+    options.checkEmbeddedSql = true;
     const auto deadline =
         std::chrono::steady_clock::now() + std::chrono::milliseconds(150);
     options.shouldStop = [cancel, deadline] {
@@ -200,14 +215,13 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
     auto c = compile(compilerDialect(kind),
                      std::string(bytes.constData(), bytes.size()), options,
                      nullptr, {database.toStdString(), schema.toStdString()});
+    const auto dialect = compilerDialect(kind);
     const auto lexicalKind =
-        kind == navidog::DatabaseKind::PostgreSQL
-            ? navidog::sql::Dialect::PostgreSQL
-        : navidog::usesOracleSql(kind) ? navidog::sql::Dialect::Oracle
-        : kind == navidog::DatabaseKind::SQLServer
-            ? navidog::sql::Dialect::SQLServer
-        : kind == navidog::DatabaseKind::SQLite ? navidog::sql::Dialect::SQLite
-                                               : navidog::sql::Dialect::MySQL;
+        dialect == Dialect::PostgreSQL ? navidog::sql::Dialect::PostgreSQL
+        : dialect == Dialect::Oracle  ? navidog::sql::Dialect::Oracle
+        : dialect == Dialect::SQLServer ? navidog::sql::Dialect::SQLServer
+        : dialect == Dialect::SQLite ? navidog::sql::Dialect::SQLite
+                                     : navidog::sql::Dialect::MySQL;
     const auto source = std::string(bytes.constData(), bytes.size());
     const auto originalTokens = navidog::sql::lex(source, lexicalKind);
     auto catalogSource = source;
@@ -304,23 +318,33 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
       }
     }
     bool metadataUsed = false, metadataTableOnly = false;
-    bool procedural = false, declarations = false;
+    bool procedural = false, declarations = false, dynamicBatch = false;
     std::vector<QString> words;
+    bool statementStart = true;
     for (const auto &token : originalTokens.tokens) {
-      if (token.kind == navidog::sql::TokenKind::Comment)
-        continue;
-      if (token.kind == navidog::sql::TokenKind::Word)
-        words.push_back(QString::fromUtf8(source.data() + token.begin,
-                                          int(token.end - token.begin))
-                            .toUpper());
-      else
+      if (token.kind == navidog::sql::TokenKind::Comment) continue;
+      if (token.kind == navidog::sql::TokenKind::Word) {
+        auto word = QString::fromUtf8(source.data() + token.begin, int(token.end - token.begin)).toUpper();
+        if (statementStart) {
+          procedural |= (dialect == Dialect::PostgreSQL && word == "DO") ||
+                        (dialect == Dialect::Oracle && (word == "BEGIN" || word == "DECLARE"));
+          dynamicBatch |= (isMySqlDialect(dialect) && word == "PREPARE") ||
+                          (dialect == Dialect::SQLServer && (word == "EXEC" || word == "EXECUTE"));
+        }
+        words.push_back(std::move(word));
+      } else {
+        if (statementStart && dialect == Dialect::Oracle && source.compare(token.begin, 2, "<<") == 0)
+          procedural = true;
         words.push_back({});
+      }
+      statementStart = token.kind == navidog::sql::TokenKind::Symbol &&
+                       source.compare(token.begin, token.end - token.begin, ";") == 0;
     }
     for (const auto &word : words)
       if (word == "CREATE" || word == "ALTER" || word == "DROP" ||
           word == "RENAME")
         declarations = true;
-    const auto usesScriptContext = [&] { return procedural || declarations; };
+    const auto usesScriptContext = [&] { return procedural || declarations || dynamicBatch; };
     for (std::size_t i = 0; i < words.size(); ++i)
       if (words[i] == "CREATE") {
         auto j = i + 1;
@@ -448,7 +472,8 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
                 diagnostic.code != DiagnosticCode::UnknownColumn &&
                 diagnostic.code != DiagnosticCode::AmbiguousColumn &&
                 diagnostic.code != DiagnosticCode::UnknownRoutine &&
-                diagnostic.code != DiagnosticCode::RoutineArgumentCount)
+                diagnostic.code != DiagnosticCode::RoutineArgumentCount &&
+                diagnostic.code != DiagnosticCode::RoutineArgumentName)
               continue;
             diagnostic.range.begin += span.begin;
             diagnostic.range.end += span.begin;
@@ -506,7 +531,7 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
       offsets[byte] = position;
     }
     bool limited = false;
-    int errors=0,unsupported=0,metadataIssues=0,cursorWarnings=0,preparedWarnings=0;
+    int errors=0,unsupported=0,metadataIssues=0,cursorWarnings=0,preparedWarnings=0,dynamicWarnings=0;
     for (std::size_t index = 0; index < c->diagnostics.size(); ++index) {
       const auto &d = c->diagnostics[index];
       if (d.code == DiagnosticCode::Stopped ||
@@ -520,7 +545,8 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
       mark.end = offsets[int(std::min<std::size_t>(d.range.end, bytes.size()))];
       mark.error = d.code != DiagnosticCode::UnsupportedSyntax &&
                    d.code != DiagnosticCode::CursorRuntime &&
-                   d.code != DiagnosticCode::PreparedRuntime;
+                   d.code != DiagnosticCode::PreparedRuntime &&
+                   d.code != DiagnosticCode::DynamicSqlRuntime;
       mark.metadata = catalogMarks[index];
       if (mark.metadata)
         mark.error = false;
@@ -561,6 +587,8 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
         ++cursorWarnings;
       else if (d.code == DiagnosticCode::PreparedRuntime)
         ++preparedWarnings;
+      else if (d.code == DiagnosticCode::DynamicSqlRuntime)
+        ++dynamicWarnings;
       else
         ++unsupported;
     }
@@ -574,6 +602,8 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
       out.status = QString("%1 处游标运行提示").arg(cursorWarnings);
     else if (preparedWarnings)
       out.status = QString("%1 处预处理语句运行提示").arg(preparedWarnings);
+    else if (dynamicWarnings)
+      out.status = QString("%1 处动态 SQL 提示").arg(dynamicWarnings);
     else
       out.status = "已覆盖语法未发现问题";
     if (errors && metadataIssues)
@@ -582,6 +612,8 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
       out.status += QString(" · %1 处游标运行提示").arg(cursorWarnings);
     if (preparedWarnings && (errors || metadataIssues || unsupported || cursorWarnings))
       out.status += QString(" · %1 处预处理语句运行提示").arg(preparedWarnings);
+    if (dynamicWarnings && (errors || metadataIssues || unsupported || cursorWarnings || preparedWarnings))
+      out.status += QString(" · %1 处动态 SQL 提示").arg(dynamicWarnings);
     if (limited)
       out.status += " · 检查未完成（上限）";
     if (!snapshot)
@@ -625,9 +657,11 @@ SqlDiagnosticController::~SqlDiagnosticController() {
 void SqlDiagnosticController::setContext(navidog::DatabaseKind kind,
                                          const QString &database,
                                          const QString &schema,
-                                         bool calciteExtensions) {
+                                         bool calciteExtensions, std::optional<int> postgresMajor,
+                                         bool mysqlLegacyLockPriority, std::optional<int> oracleMajor) {
   const bool sameScope=kind_==kind && database_==database && schema_==schema;
-  if (sameScope && calciteExtensions_==calciteExtensions)
+  if (sameScope && calciteExtensions_==calciteExtensions && postgresMajor_==postgresMajor &&
+      mysqlLegacyLockPriority_==mysqlLegacyLockPriority && oracleMajor_==oracleMajor)
     return;
   if (!sameScope) {
     snapshot_.reset();
@@ -637,6 +671,9 @@ void SqlDiagnosticController::setContext(navidog::DatabaseKind kind,
   database_ = database;
   schema_ = schema;
   calciteExtensions_=calciteExtensions;
+  postgresMajor_=postgresMajor;
+  mysqlLegacyLockPriority_=mysqlLegacyLockPriority;
+  oracleMajor_=oracleMajor;
   invalidate();
 }
 void SqlDiagnosticController::setSuspended(bool suspended) {
@@ -673,6 +710,9 @@ void SqlDiagnosticController::launch() {
   task->source = source_();
   task->kind = kind_;
   task->calciteExtensions=calciteExtensions_;
+  task->postgresMajor=postgresMajor_;
+  task->mysqlLegacyLockPriority=mysqlLegacyLockPriority_;
+  task->oracleMajor=oracleMajor_;
   task->database = database_;
   task->schema = schema_;
   task->revision = revision_;

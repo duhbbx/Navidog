@@ -1,0 +1,26 @@
+case postgres-positioned-update-and-delete valid <<SQL
+BEGIN;
+DECLARE items CURSOR FOR SELECT id, amount FROM ledger ORDER BY id FOR UPDATE;
+FETCH NEXT FROM items;
+UPDATE ledger SET amount = amount + 1 WHERE CURRENT OF items RETURNING id;
+FETCH NEXT FROM items;
+DELETE FROM ledger WHERE CURRENT OF items RETURNING id;
+CLOSE items;
+COMMIT;
+SQL
+
+case postgres-positioned-write-after-close semantic-error InvalidQueryShape <<SQL
+BEGIN;
+DECLARE items CURSOR FOR SELECT id FROM ledger FOR UPDATE;
+CLOSE items;
+DELETE FROM ledger WHERE CURRENT OF items;
+ROLLBACK;
+SQL
+
+case postgres-positioned-write-cannot-add-another-predicate unsupported <<SQL
+UPDATE ledger SET amount = 3 WHERE CURRENT OF items AND id = 2;
+SQL
+
+case postgres-current-as-normal-column valid <<SQL
+UPDATE ledger SET amount = 3 WHERE current = 2;
+SQL

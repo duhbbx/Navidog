@@ -1,0 +1,11 @@
+case comment-column valid <<SQL
+COMMENT ON COLUMN SALES.ORDERS."OrderTotal" IS 'Total before tax';
+SQL
+
+case drop-function-with-owner valid <<SQL
+DROP FUNCTION SALES.CALCULATE_TOTAL;
+SQL
+
+case drop-procedure-with-owner valid <<SQL
+DROP PROCEDURE SALES.UPDATE_TOTAL;
+SQL

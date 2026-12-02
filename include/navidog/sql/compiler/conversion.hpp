@@ -1,4 +1,5 @@
 #pragma once
+#include <map>
 #include "compiler.hpp"
 #include <array>
 #include <variant>
@@ -7,7 +8,9 @@ namespace navidog::sql::compiler {
 using ProceduralScopeId = std::uint32_t;
 using ProceduralSymbolId = std::uint32_t;
 using ProceduralCursorId = std::uint32_t;
-enum class SymbolKind { Parameter, Variable, Implicit, LoopIndex, ExceptionStatus };
+using OracleRefCursorTypeId = std::uint32_t;
+using OracleRecordTypeId = std::uint32_t;
+enum class SymbolKind { Parameter, Variable, Implicit, LoopIndex, ExceptionStatus, OutputParameter, LoopRecord, CursorParameter };
 enum class ProceduralKind {
   Block,
   Declare,
@@ -43,7 +46,27 @@ enum class ProceduralKind {
   MySqlSignal,
   MySqlResignal,
   MySqlSignalValue,
-  MySqlGetDiagnostics
+  MySqlGetDiagnostics,
+  ReturnNext,
+  ReturnQuery,
+  DynamicSqlArgument,
+  ExecuteDynamic,
+  QueryFor,
+  QueryForSource,
+  CursorExpression,
+  EventScheduleExpression,
+  CursorMove,
+  SqlServerTableDeclaration,
+  ArrayFor,
+  ArrayForSource,
+  PostgresRaise,
+  PostgresAssert,
+  PostgresDiagnosticValue,
+  OracleRefCursorDeclaration,
+  OracleRecordDeclaration,
+  OracleRecordFieldDefault,
+  OracleLocalSubprogram,
+  OracleParameterDefault
 };
 struct ProceduralScope {
   ProceduralScopeId id = 0, parent = 0;
@@ -51,17 +74,74 @@ struct ProceduralScope {
   std::vector<ProceduralSymbolId> symbols;
   std::string label;
   std::vector<ProceduralCursorId> cursors;
+  std::vector<OracleRefCursorTypeId> oracleRefCursorTypes;
+  std::vector<OracleRecordTypeId> oracleRecordTypes;
+  std::vector<std::uint32_t> oracleSubprograms;
+};
+struct ProceduralCursorParameter {
+  ProceduralSymbolId symbol = 0;
+  std::uint32_t initializer = 0;
+};
+struct ProceduralCursorArgument {
+  std::string name;
+  std::uint32_t expression = 0;
 };
 struct ProceduralCursor {
   ProceduralCursorId id = 0;
   ProceduralScopeId scope = 0;
   std::string name;
   SourceRange origin;
+  std::vector<ProceduralCursorParameter> parameters;
+  ProceduralSymbolId postgresVariable = 0;
+  PgCursorScroll scroll = PgCursorScroll::Default;
+};
+struct OracleRefCursorType {
+  ProceduralScopeId scope = 0;
+  std::string name;
+  SourceRange origin;
+  std::optional<BasicTypeSpec<std::vector<std::string>>> result;
+  ProceduralSymbolId resultSymbol = 0;
+  ProceduralCursorId resultCursor = 0;
+  OracleRecordTypeId resultRecord = 0;
+  OracleRefCursorTypeId shape = 0;
+};
+struct OracleRecordField {
+  std::string name;
+  SourceRange origin;
+  BasicTypeSpec<std::vector<std::string>> type;
+  ProceduralSymbolId typeSource = 0;
+  std::vector<std::string> typeSourceFields;
+  ProceduralCursorId typeCursor = 0;
+  OracleRecordTypeId recordType = 0;
+  bool notNull = false;
+  std::uint32_t initializer = 0;
+};
+struct OracleRecordType {
+  ProceduralScopeId scope = 0;
+  std::string name;
+  SourceRange origin;
+  std::vector<OracleRecordField> fields;
+};
+struct ProceduralWriteTarget {
+  ProceduralSymbolId symbol = 0;
+  std::optional<std::string> field;
+  SourceRange origin, fieldOrigin;
+  std::vector<std::string> fieldPath = {};
+};
+struct ProceduralCursorMovement {
+  PgCursorDirection direction = PgCursorDirection::Next;
+  std::uint32_t count = 0;
+  bool all = false;
 };
 struct CursorUse {
   ProceduralCursorId cursor = 0;
   SourceRange origin;
   std::vector<ProceduralSymbolId> targets;
+  std::vector<ProceduralCursorArgument> arguments;
+  std::vector<ProceduralWriteTarget> destinations;
+  ProceduralSymbolId variable = 0;
+  PgCursorScroll openScroll = PgCursorScroll::Default;
+  std::optional<ProceduralCursorMovement> movement = {};
 };
 struct ProceduralSymbol {
   ProceduralSymbolId id = 0;
@@ -71,6 +151,16 @@ struct ProceduralSymbol {
   std::string name;
   BasicTypeSpec<std::vector<std::string>> type;
   SourceRange origin, initializer;
+  bool record = false;
+  ProceduralSymbolId typeSource = 0;
+  bool constant = false;
+  ProceduralCursorId typeCursor = 0;
+  OracleRefCursorTypeId oracleRefCursorType = 0;
+  OracleRefCursorTypeId oracleCursorRowType = 0;
+  bool inheritedOracleCursor = false;
+  bool nocopy = false;
+  OracleRecordTypeId oracleRecordType = 0;
+  std::vector<std::string> typeSourceFields;
 };
 enum class ExceptionConditionKind { Named, SqlState, Others, MySqlErrorCode, SqlWarning, NotFound, SqlException };
 enum class MySqlHandlerMode { Continue, Exit };
@@ -109,11 +199,47 @@ struct PgDiagnosticsRead {
   PgDiagnosticArea area = PgDiagnosticArea::Current;
   std::vector<PgDiagnosticTarget> targets;
 };
+enum class PgRaiseLevel { Debug, Log, Info, Notice, Warning, Exception };
+enum class PgRaiseOption { Message, Detail, Hint, Errcode, Column, Constraint, Datatype, Table, Schema };
+struct PgRaise {
+  std::optional<PgRaiseLevel> level;
+  std::optional<std::string> format;
+  std::optional<ExceptionCondition> condition;
+  std::vector<std::uint32_t> arguments;
+  std::vector<std::pair<PgRaiseOption, std::uint32_t>> options;
+};
 struct TsqlThrowArgument {
   std::variant<ProceduralSymbolId, std::int64_t, std::string> value;
   bool unicode = false;
   SourceRange origin;
 };
+enum class OracleProcedureInvocation { Bare, Parenthesized };
+enum class OracleDynamicDestination { None, Select, SelectBulk, Returning, ReturningBulk };
+struct OracleDynamicBind {
+  ParameterMode mode = ParameterMode::In;
+  std::variant<std::uint32_t, ProceduralWriteTarget> value;
+  SourceRange origin;
+};
+struct OracleDynamicSql {
+  OracleDynamicDestination destination = OracleDynamicDestination::None;
+  std::vector<ProceduralWriteTarget> targets;
+  std::vector<OracleDynamicBind> binds;
+};
+struct ProceduralQueryFor {
+  std::uint32_t source = 0;
+  std::vector<ProceduralWriteTarget> targets;
+};
+struct PostgresArrayFor {
+  std::optional<std::uint32_t> slice;
+  SourceRange sliceOrigin;
+  std::vector<ProceduralWriteTarget> targets;
+};
+struct PostgresDynamicInto {
+  std::vector<ProceduralWriteTarget> targets;
+  SourceRange origin;
+  bool strict = false;
+};
+
 // Syntax nodes retain source spans; lowering creates owning expression/query
 // IR.
 struct ProceduralAstNode {
@@ -140,15 +266,75 @@ struct ProceduralAstNode {
   // Only names from the corresponding vendor grammar are stored here.
   std::string conditionName, sessionVariable;
   std::optional<PgDiagnosticsRead> pgDiagnostics;
+  std::optional<PgRaise> pgRaise;
   std::optional<std::array<TsqlThrowArgument,3>> throwArguments;
   std::optional<CursorUse> cursor;
+  OracleRefCursorTypeId oracleRefCursor = 0;
+  OracleRecordTypeId oracleRecord = 0;
+  std::uint32_t oracleSubprogram = 0;
+  std::optional<OracleProcedureInvocation> oracleProcedureInvocation;
   bool discardRows = false; // PL/pgSQL PERFORM executes a query without returning its rows.
+  std::optional<std::string> targetField; // Assignment to a procedural record member.
+  SourceRange targetFieldOrigin;
+  std::vector<std::string> targetFieldPath;
+  std::optional<std::vector<std::uint32_t>> dynamicSqlArguments;
+  std::optional<PostgresDynamicInto> postgresDynamicInto;
+  std::optional<OracleDynamicSql> oracleDynamicSql;
+  std::optional<ProceduralQueryFor> queryFor;
+  std::uint32_t arrayForSource = 0;
+  std::optional<PostgresArrayFor> arrayFor;
+  ProceduralScopeId loopBodyScope = 0;
 };
 enum class RoutineDefinitionAction { Create, CreateOrReplace, CreateOrAlter, Alter };
+enum class PostgresRoutineBody { PlPgSql, SqlString, SqlAtomic, SqlReturn };
 enum class RoutineDataAccess { Unspecified, ContainsSql, NoSql, ReadsSqlData, ModifiesSqlData };
+struct RoutineOutputColumn {
+  std::string name;
+  BasicTypeSpec<std::vector<std::string>> type;
+  SourceRange origin;
+  ProceduralSymbolId symbol = 0;
+};
+struct OraclePackageMember {
+  std::string name, heading;
+  bool function = false;
+  std::vector<ProceduralSymbolId> parameters;
+  BasicTypeSpec<std::vector<std::string>> result;
+  ProceduralSymbolId resultTypeSource = 0;
+  ProceduralScopeId scope = 0;
+  std::uint32_t body = 0; // A forward declaration has no body.
+  SourceRange origin, header;
+};
+struct OracleLocalSubprogram {
+  OraclePackageMember declaration;
+  ProceduralScopeId enclosingScope = 0;
+  bool deterministic = false;
+  std::vector<std::string> resultTypeFields;
+  std::vector<std::uint32_t> defaults;
+};
+struct OraclePackageBody {
+  PackageEdition edition = PackageEdition::Default;
+  ProceduralScopeId scope = 0;
+  std::vector<std::variant<std::uint32_t, OraclePackageMember>> declarations;
+  std::optional<std::uint32_t> initialization;
+};
+enum class MySqlEventStatus { Enabled, Disabled, DisabledOnReplica, DisabledOnSlave };
+struct MySqlEventSchedule {
+  std::uint32_t at = 0, every = 0, starts = 0, ends = 0;
+  IntervalUnit unit = IntervalUnit::None;
+};
+struct MySqlEvent {
+  std::optional<MySqlEventSchedule> schedule;
+  std::optional<bool> preserve;
+  std::optional<MySqlEventStatus> status;
+  std::vector<std::string> renameTo;
+  bool compoundBody = false, currentRole = false;
+};
 struct RoutineAst {
   Dialect dialect = Dialect::PostgreSQL;
   bool function = false;
+  bool anonymousBlock = false;
+  bool postgresTrigger = false;
+  PostgresRoutineBody postgresBody = PostgresRoutineBody::PlPgSql;
   RoutineDefinitionAction action = RoutineDefinitionAction::Create;
   RoutineDataAccess dataAccess = RoutineDataAccess::Unspecified;
   bool securityDefiner = false, deterministic = false, explicitLanguageSql = false;
@@ -158,19 +344,29 @@ struct RoutineAst {
   std::string volatility = "VOLATILE";
   std::vector<std::string> name;
   BasicTypeSpec<std::vector<std::string>> result;
+  ProceduralSymbolId resultTypeSource = 0;
+  bool postgresSetReturning = false;
+  std::vector<RoutineOutputColumn> postgresOutputColumns;
+  std::optional<OraclePackageBody> oraclePackageBody;
+  std::optional<MySqlEvent> mysqlEvent;
   std::vector<ProceduralScope> scopes; // ID 0 reserved.
   std::vector<ProceduralSymbol> symbols;
   std::vector<ProceduralCursor> cursors; // ID 0 reserved, separate from scalar names.
+  std::vector<OracleRefCursorType> oracleRefCursorTypes; // ID 0 reserved.
+  std::vector<OracleRecordType> oracleRecordTypes; // ID 0 reserved.
+  std::vector<OracleLocalSubprogram> oracleSubprograms; // ID 0 reserved.
   std::vector<ProceduralAstNode> nodes;
   std::vector<ProceduralSymbolId> parameters;
   std::uint32_t body = 0;
   SourceRange origin;
 };
 // The token stream contains significant tokens, in source order.
+// Oracle anonymous PL/SQL blocks use the same procedural parser.
 bool isRoutineStart(Dialect, const std::vector<Token> &, std::size_t index = 0);
 struct ProceduralModelNode {
   ProceduralAstNode syntax;
   ModelProgram code; // Scalar projection or complete embedded SQL statement.
+  bool postgresScalarQuery = false; // The server evaluates a SELECT tail and enforces scalar cardinality.
   std::optional<std::size_t> cursorArity; // Known output width on a cursor declaration.
 };
 struct RoutineModel {
@@ -180,10 +376,16 @@ struct RoutineModel {
 struct RoutineCompilation {
   RoutineAst ast;
   RoutineModel model;
+  std::map<ProceduralSymbolId, std::shared_ptr<const TableDefinition>> records;
+  std::shared_ptr<const NameResolutionContext::LocalTables> sqlServerLocalTables;
+  std::map<ProceduralScopeId, std::pair<ProceduralSymbolId, std::shared_ptr<const TableDefinition>>> queryLoopRecords;
   std::vector<Diagnostic> diagnostics;
   std::vector<Diagnostic> runtimeDiagnostics;
-  bool ok() const { return diagnostics.empty() && ast.body != 0; }
+  bool ok() const {
+    return diagnostics.empty() && (ast.body != 0 || (ast.mysqlEvent && ast.origin.end));
+  }
 };
+RoutineDefinition routineSignature(const RoutineAst &);
 RoutineCompilation compileRoutine(Dialect, std::string, LanguageOptions = {},
                                   const CatalogSnapshot * = nullptr, NameResolutionContext = {});
 struct ScriptCheckResult {

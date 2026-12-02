@@ -23,6 +23,7 @@
 #include "navidog/namespace_design.hpp"
 #include "navidog/sql.hpp"
 #include "navidog/sql/compiler/compiler.hpp"
+#include "navidog/sql/compiler/completion.hpp"
 #include "navidog/sql/compiler/conversion.hpp"
 #include "navidog/sql/compiler/formatter.hpp"
 #include "navidog/sql/compiler/script_context.hpp"
@@ -877,7 +878,11 @@ private slots:
     }catch(const std::exception &e){QFAIL(e.what());}}
     void metadataBulkCollectionAndRoutineValidation(){try{
         using namespace navidog;using namespace navidog::sql::compiler;auto db=connectDatabase(profile_);auto token=cancellation();
-        auto run=[&](const QString& sql){auto result=db->execute(sql,{},token);if(!result.error.isEmpty())throw std::runtime_error(result.error.toStdString());};
+        auto run = [&](const QString &sql) {
+            auto result = db->execute(sql, {}, token);
+            if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+            return result;
+        };
         run("CREATE TABLE public.metadata_pg_owned(id int,note text)");
         run("CREATE FUNCTION public.metadata_sum(a int,b int DEFAULT 2) RETURNS int LANGUAGE sql AS $$ SELECT a+b $$");
         run("CREATE FUNCTION public.metadata_sum(a text) RETURNS text LANGUAGE sql AS $$ SELECT a $$");
@@ -885,6 +890,23 @@ private slots:
         auto snapshot=collectMetadata(*db,profile_,"public",token);QVERIFY(snapshot.tablesComplete);QVERIFY(snapshot.columnsComplete);QVERIFY(snapshot.routinesComplete);
         MetadataCatalog catalog(std::make_shared<const MetadataSnapshot>(snapshot));NameResolutionContext context{profile_.database.toStdString(),"public",Dialect::PostgreSQL};
         auto routines=catalog.findRoutines(context,{"public","metadata_sum"},false);QCOMPARE(routines.size(),std::size_t(2));
+        const auto namedOverload = std::find_if(routines.begin(), routines.end(), [](const auto &routine) {
+            return routine.maxArguments == 2;
+        });
+        QVERIFY(namedOverload != routines.end() && namedOverload->parameters);
+        QCOMPARE(namedOverload->parameters->at(0).name, std::string("a"));
+        QCOMPARE(namedOverload->parameters->at(1).name, std::string("b"));
+        QVERIFY(!namedOverload->parameters->at(0).hasDefault && namedOverload->parameters->at(1).hasDefault);
+        auto namedFunction = compile(Dialect::PostgreSQL, "SELECT public.metadata_sum(b => 2, a => 4)", {}, &catalog, context);
+        QVERIFY(namedFunction->ok());
+        QCOMPARE(run("SELECT public.metadata_sum(b => 2, a => 4)").rows.front().front().toInt(), 6);
+        auto namedProcedure = compile(Dialect::PostgreSQL, "CALL public.metadata_proc(b => NULL, a => 4)", {}, &catalog, context);
+        QVERIFY(namedProcedure->ok());
+        QCOMPARE(run("CALL public.metadata_proc(b => NULL, a => 4)").rows.front().front().toInt(), 5);
+        auto missingFormal = compile(Dialect::PostgreSQL, "SELECT public.metadata_sum(b => 5)", {}, &catalog, context);
+        QVERIFY(!missingFormal->ok());
+        QCOMPARE(missingFormal->diagnostics.front().code, DiagnosticCode::RoutineArgumentName);
+
         for(const auto& sql:{"SELECT id,note FROM public.metadata_pg_owned", "SELECT public.metadata_sum(1)","SELECT public.metadata_sum(1,2)","CALL public.metadata_proc(1,NULL)"}){auto c=compile(Dialect::PostgreSQL,sql,{},&catalog,context);QVERIFY2(c->ok(),c->diagnostics.empty()?"missing diagnostic":c->diagnostics[0].message.c_str());}
         const auto arity=compile(Dialect::PostgreSQL,"SELECT public.metadata_sum(1,2), public.metadata_sum(1);",{},&catalog,context);
         QVERIFY(arity->ok());
@@ -1418,6 +1440,434 @@ private slots:
       const auto rounding=run("SELECT CAST(1.5 AS INTEGER),CAST(-1.5 AS INTEGER)");QCOMPARE(rounding.rows[0][0].toInt(),2);QCOMPARE(rounding.rows[0][1].toInt(),-2);
       QVERIFY(!convertSql(Dialect::PostgreSQL,Dialect::SQLServer,"SELECT CAST(1.5 AS INTEGER)").ok());
     }catch(const std::exception &e){QFAIL(e.what());}}
+    void nativeTriggerDefinitionBindsOwnerColumnsAndReturnsTrigger() {
+        using namespace navidog;
+        using namespace navidog::sql::compiler;
+        try {
+            auto db = connectDatabase(profile_);
+            auto token = cancellation();
+            const auto run = [&](const QString &sql) {
+                const auto result = db->execute(sql, {}, token);
+                if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+                return result;
+            };
+            run("CREATE TABLE trigger_input_owned(id int, note text)");
+            run("CREATE TABLE trigger_log_owned(id int, label text)");
+            run("CREATE FUNCTION trigger_body_owned() RETURNS trigger LANGUAGE plpgsql AS $$ "
+                "BEGIN INSERT INTO trigger_log_owned VALUES(NEW.id,TG_ARGV[0]); RETURN NEW; END; $$");
+            run("CREATE FUNCTION trigger_scalar_owned() RETURNS int LANGUAGE SQL AS 'SELECT 1'");
+            const auto snapshot = std::make_shared<MetadataSnapshot>(collectMetadata(*db, profile_, "public", token));
+            const MetadataCatalog catalog(snapshot);
+            const auto dialect = Dialect::PostgreSQL;
+            const NameResolutionContext names{profile_.database.toStdString(), "public", dialect};
+            const std::string source =
+                "CREATE TRIGGER log_owned AFTER UPDATE OF note ON trigger_input_owned "
+                "FOR EACH ROW WHEN (old.* IS DISTINCT FROM new.*) EXECUTE FUNCTION trigger_body_owned('log')";
+            const auto result = compile(dialect, source, {}, &catalog, names);
+            QVERIFY2(result->ok(), result->diagnostics.empty() ? "trigger parse failed" : result->diagnostics.front().message.c_str());
+            const auto &trigger = result->model.queries.at(result->model.roots.front() - 1).trigger;
+            QVERIFY(trigger && trigger->postgres && trigger->postgres->arguments == std::vector<std::string>{"log"});
+            const std::string partial = "CREATE TRIGGER log_owned AFTER UPDATE ON trigger_input_owned EXECUTE FUNCTION trigger_";
+            const auto candidates = completeSql(dialect, partial, partial.size(), &catalog, names);
+            const auto offered = [&](std::string_view label) {
+                return std::any_of(candidates.items.begin(), candidates.items.end(),
+                    [&](const auto &item) { return item.kind == CompletionKind::Function && item.label == label; });
+            };
+            QVERIFY(offered("trigger_body_owned"));
+            QVERIFY(!offered("trigger_scalar_owned"));
+            const auto bad = compile(dialect, partial + "scalar_owned()", {}, &catalog, names);
+            QVERIFY(std::any_of(bad->diagnostics.begin(), bad->diagnostics.end(),
+                [](const auto &item) { return item.code == DiagnosticCode::InvalidQueryShape; }));
+            const auto generated = generateSql(result->model, dialect);
+            QVERIFY(generated.ok());
+            run("INSERT INTO trigger_input_owned VALUES(1,'before')");
+            for (const auto &variant : {source, generated.sql}) {
+                run(QString::fromStdString(variant));
+                run("UPDATE trigger_input_owned SET note=note");
+                run("UPDATE trigger_input_owned SET note=note || ' change'");
+                run("DROP TRIGGER log_owned ON trigger_input_owned");
+            }
+            const auto checked = run("SELECT id,label FROM trigger_log_owned");
+            QCOMPARE(checked.rows.size(), 2);
+            for (const auto &row : checked.rows) {
+                QCOMPARE(row[0].toInt(), 1);
+                QCOMPARE(row[1].toString(), QString("log"));
+            }
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+    }
+    void nativeSqlRoutineSignaturesPreservePositionalArgumentsAndRowFields() {
+        using namespace navidog;
+        using namespace navidog::sql::compiler;
+        try {
+            auto db = connectDatabase(profile_);
+            const auto token = cancellation();
+            const auto run = [&](std::string_view sql, bool definition = false) {
+                const auto text = QString::fromUtf8(sql.data(), qsizetype(sql.size()));
+                const auto result = definition ? db->executeDefinition(text, {}, token)
+                                               : db->execute(text, {}, token);
+                if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+                return result;
+            };
+            run("CREATE SCHEMA sql_signatures_owned");
+            const auto dialect = Dialect::PostgreSQL;
+            const NameResolutionContext names{profile_.database.toStdString(), "sql_signatures_owned", dialect};
+            const std::string source =
+                "CREATE OR REPLACE FUNCTION sql_signatures_owned.pair_rows(integer, item_label text) "
+                "RETURNS TABLE(item_id integer, \"ItemLabel\" text) LANGUAGE SQL AS $$ "
+                "SELECT $1, upper(item_label) UNION ALL SELECT $1+1, lower(item_label) $$; "
+                "CREATE OR REPLACE FUNCTION sql_signatures_owned.numbers(integer) "
+                "RETURNS SETOF integer LANGUAGE SQL RETURN $1+2; "
+                "CREATE OR REPLACE FUNCTION sql_signatures_owned.out_first(OUT reply int, int) "
+                "RETURNS int LANGUAGE SQL RETURN $1 + 3;";
+            ConversionOptions options;
+            options.names = names;
+            const auto generated = convertSql(dialect, dialect, source, options);
+            QVERIFY2(generated.ok(), generated.diagnostics.empty() ? "routine emission failed" : generated.diagnostics.front().message.c_str());
+            const auto formatted = formatSql(dialect, source);
+            QVERIFY(formatted.ok());
+            const auto matches = [](const auto &suggestions) {
+                return std::any_of(suggestions.items.begin(), suggestions.items.end(), [](const auto &item) {
+                    return item.kind == CompletionKind::Column && item.label == "ItemLabel" &&
+                           item.insertText == "\"ItemLabel\"";
+                });
+            };
+            const auto queryDraft = std::string("SELECT r.ItemL FROM sql_signatures_owned.pair_rows(1,'X') r");
+            const auto draft = source + " " + queryDraft;
+            QVERIFY(matches(completeSql(dialect, draft, draft.find("r.ItemL") + 7, nullptr, names)));
+            for (const auto &variant : {source, formatted.sql, generated.sql}) {
+                for (const auto &statement : sql::splitStatements(variant, sql::Dialect::PostgreSQL))
+                    run(sql::statementSource(variant, statement, sql::Dialect::PostgreSQL), statement.compound);
+                const auto rows = run("SELECT * FROM sql_signatures_owned.pair_rows(5,'Entry') ORDER BY item_id");
+                QCOMPARE(rows.rows.size(), 2);
+                QCOMPARE(rows.columns[1], QString("ItemLabel"));
+                QCOMPARE(rows.rows[0][0].toInt(), 5);
+                QCOMPARE(rows.rows[0][1].toString(), QString("ENTRY"));
+                QCOMPARE(rows.rows[1][0].toInt(), 6);
+                QCOMPARE(rows.rows[1][1].toString(), QString("entry"));
+                const auto scalar = run("SELECT sql_signatures_owned.numbers(5), sql_signatures_owned.out_first(5)");
+                QCOMPARE(scalar.rows[0][0].toInt(), 7);
+                QCOMPARE(scalar.rows[0][1].toInt(), 8);
+            }
+            const auto metadata = std::make_shared<MetadataSnapshot>(
+                collectMetadata(*db, profile_, "sql_signatures_owned", token));
+            const MetadataCatalog catalog(metadata);
+            QVERIFY(matches(completeSql(dialect, queryDraft, queryDraft.find("r.ItemL") + 7, &catalog, names)));
+            run("DROP SCHEMA sql_signatures_owned CASCADE");
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+    }
+    void nativeSqlLanguageBodiesPreserveColumnsAndDefinitionTiming() {
+        using namespace navidog;
+        using namespace navidog::sql::compiler;
+        try {
+            auto db = connectDatabase(profile_);
+            const auto token = cancellation();
+            const auto run = [&](std::string_view sql, bool definition = false) {
+                const auto text = QString::fromUtf8(sql.data(), qsizetype(sql.size()));
+                const auto result = definition ? db->executeDefinition(text, {}, token)
+                                               : db->execute(text, {}, token);
+                if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+                return result;
+            };
+            run("CREATE SCHEMA sql_bodies_owned");
+            run("CREATE TABLE sql_bodies_owned.items(id int, note text)");
+            run("CREATE TABLE sql_bodies_owned.log(id int)");
+            run("INSERT INTO sql_bodies_owned.items VALUES(7, 'seven'),(8, 'eight')");
+            const auto metadata = std::make_shared<MetadataSnapshot>(
+                collectMetadata(*db, profile_, "sql_bodies_owned", token));
+            const MetadataCatalog catalog(metadata);
+            const auto dialect = Dialect::PostgreSQL;
+            const NameResolutionContext names{profile_.database.toStdString(), "sql_bodies_owned", dialect};
+            const std::string source =
+                "CREATE OR REPLACE FUNCTION sql_bodies_owned.total_id(id integer) RETURNS int LANGUAGE SQL "
+                "BEGIN /* comment */ ATOMIC SELECT SUM(id)::int FROM sql_bodies_owned.items; END; "
+                "CREATE OR REPLACE FUNCTION sql_bodies_owned.read_note(id integer) RETURNS text AS $body$ "
+                "SELECT note FROM sql_bodies_owned.items WHERE items.id=read_note.id "
+                "$body$ LANGUAGE SQL; "
+                "CREATE OR REPLACE FUNCTION sql_bodies_owned.increment(value int) RETURNS int "
+                "RETURN CASE WHEN value IS NULL THEN 0 ELSE value + 1 END; "
+                "CREATE OR REPLACE PROCEDURE sql_bodies_owned.add_log(value int) LANGUAGE SQL BEGIN ATOMIC "
+                "INSERT INTO sql_bodies_owned.log VALUES(value); "
+                "INSERT INTO sql_bodies_owned.log VALUES(value+1); END; "
+                "CALL sql_bodies_owned.add_log(9);";
+            const auto checked = checkSqlScript(dialect, source, {}, &catalog, names);
+            QVERIFY2(checked.ok(), checked.diagnostics.empty() ? "script check failed" : checked.diagnostics.front().message.c_str());
+            QCOMPARE(checked.routines, 4U);
+            ConversionOptions options;
+            options.catalog = &catalog;
+            options.names = names;
+            const auto generated = convertSql(dialect, dialect, source, options);
+            QVERIFY2(generated.ok(), generated.diagnostics.empty() ? "routine emission failed" : generated.diagnostics.front().message.c_str());
+            const auto formatted = formatSql(dialect, source);
+            QVERIFY(formatted.ok());
+            for (const auto &variant : {source, formatted.sql, generated.sql}) {
+                run("TRUNCATE sql_bodies_owned.log");
+                const auto statements = sql::splitStatements(variant, sql::Dialect::PostgreSQL);
+                QCOMPARE(statements.size(), 5U);
+                for (const auto &statement : statements)
+                    run(sql::statementSource(variant, statement, sql::Dialect::PostgreSQL), statement.compound);
+                const auto values = run("SELECT sql_bodies_owned.total_id(42), "
+                                        "sql_bodies_owned.read_note(7), sql_bodies_owned.increment(3)");
+                QCOMPARE(values.rows[0][0].toInt(), 15);
+                QCOMPARE(values.rows[0][1].toString(), QString("seven"));
+                QCOMPARE(values.rows[0][2].toInt(), 4);
+                const auto log = run("SELECT id FROM sql_bodies_owned.log ORDER BY id");
+                QCOMPARE(log.rows.size(), 2);
+                QCOMPARE(log.rows[0][0].toInt(), 9);
+                QCOMPARE(log.rows[1][0].toInt(), 10);
+                const auto dependencies = run(
+                    "SELECT p.proname,CASE WHEN p.prosqlbody IS NOT NULL THEN 1 ELSE 0 END FROM pg_proc p "
+                    "JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='sql_bodies_owned' ORDER BY p.proname");
+                QCOMPARE(dependencies.rows.size(), 4);
+                for (const auto &row : dependencies.rows)
+                    QCOMPARE(row[1].toInt(), row[0].toString() != "read_note" ? 1 : 0);
+            }
+            run("DROP SCHEMA sql_bodies_owned CASCADE");
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+    }
+    void nativeAnchoredTypesKeepFieldCompletionAndRoutineResults() {
+        using namespace navidog;
+        using namespace navidog::sql::compiler;
+        try {
+            auto db = connectDatabase(profile_);
+            const auto token = cancellation();
+            const auto run = [&](const std::string &sql) {
+                const auto result = db->execute(QString::fromStdString(sql), {}, token);
+                if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+                return result;
+            };
+            run("CREATE SCHEMA anchor_types_owned");
+            run("CREATE TABLE anchor_types_owned.items(id int, \"Label\" text)");
+            run("INSERT INTO anchor_types_owned.items VALUES(7, 'demo')");
+            const auto metadata = std::make_shared<MetadataSnapshot>(
+                collectMetadata(*db, profile_, "anchor_types_owned", token));
+            const MetadataCatalog catalog(metadata);
+            const auto dialect = Dialect::PostgreSQL;
+            const NameResolutionContext names{profile_.database.toStdString(), "anchor_types_owned", dialect};
+            const std::string source =
+                "CREATE OR REPLACE FUNCTION anchor_types_owned.lookup(p anchor_types_owned.items.id%TYPE) "
+                "RETURNS anchor_types_owned.items.\"Label\"%TYPE LANGUAGE plpgsql AS $$ "
+                "DECLARE saved anchor_types_owned.items%ROWTYPE; copied p%TYPE; "
+                "BEGIN copied := p; "
+                "SELECT * INTO saved FROM anchor_types_owned.items WHERE id=copied; "
+                "saved.\"Label\" := upper(saved.\"Label\"); RETURN saved.\"Label\"; END; $$;";
+            const auto compiled = compileRoutine(dialect, source, {}, &catalog, names);
+            QVERIFY2(compiled.ok(), compiled.diagnostics.empty() ? "routine parse failed" : compiled.diagnostics.front().message.c_str());
+            ConversionOptions options;
+            options.catalog = &catalog;
+            options.names = names;
+            const auto generated = convertSql(dialect, dialect, source, options);
+            QVERIFY2(generated.ok(), generated.diagnostics.empty() ? "routine emission failed" : generated.diagnostics.front().message.c_str());
+            const auto formatted = formatSql(dialect, source);
+            QVERIFY(formatted.ok());
+            for (const auto &variant : {source, formatted.sql, generated.sql}) {
+                run(variant);
+                const auto actual = run("SELECT anchor_types_owned.lookup(7)");
+                QCOMPARE(actual.rows[0][0].toString(), QString("DEMO"));
+            }
+            const auto anchor = source.find("items.\"Label\"") + 9;
+            const auto field = completeSql(dialect, source, anchor, &catalog, names);
+            QVERIFY(std::any_of(field.items.begin(), field.items.end(), [](const auto &item) {
+                return item.kind == CompletionKind::Column && item.label == "Label";
+            }));
+            auto missing = source;
+            missing.replace(source.find("items.id%TYPE") + 6, 2, "missing");
+            const auto bad = compileRoutine(dialect, missing, {}, &catalog, names);
+            QVERIFY(std::any_of(bad.diagnostics.begin(), bad.diagnostics.end(), [](const auto &item) {
+                return item.code == DiagnosticCode::UnknownColumn && item.message.find("%TYPE") != std::string::npos;
+            }));
+            run("DROP SCHEMA anchor_types_owned CASCADE");
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+    }
+    void nativeTriggerBodyScopesUseCachedOwnerRecord() {
+        using namespace navidog;
+        using namespace navidog::sql::compiler;
+        try {
+            auto db = connectDatabase(profile_);
+            const auto token = cancellation();
+            const auto run = [&](const QString &sql) {
+                const auto result = db->execute(sql, {}, token);
+                if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+                return result;
+            };
+            run("CREATE SCHEMA trigger_scope_owned");
+            run("CREATE TABLE trigger_scope_owned.items(id int, note text)");
+            run("CREATE TABLE trigger_scope_owned.archive(id int, note text)");
+            run("CREATE FUNCTION trigger_scope_owned.save_item() RETURNS trigger "
+                "LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END; $$");
+            run("CREATE TRIGGER save_row BEFORE INSERT ON trigger_scope_owned.items "
+                "FOR EACH ROW EXECUTE FUNCTION trigger_scope_owned.save_item('fresh')");
+            const auto snapshot = collectMetadata(*db, profile_, "trigger_scope_owned", token);
+            QTemporaryDir disk;
+            MetadataStore store(disk.filePath("triggers.sqlite"));
+            store.replace(snapshot);
+            auto cached = store.load(snapshot.key);
+            QVERIFY(cached);
+            auto verified = std::make_shared<MetadataSnapshot>(*cached);
+            verified->verified = true;
+            const MetadataCatalog catalog(verified);
+            const auto dialect = Dialect::PostgreSQL;
+            const NameResolutionContext names{profile_.database.toStdString(), "trigger_scope_owned", dialect};
+            const auto signatures = catalog.findRoutines(names, {"trigger_scope_owned", "save_item"}, false);
+            QCOMPARE(signatures.size(), 1U);
+            QVERIFY(signatures[0].tableResult);
+            QCOMPARE(signatures[0].tableResult->columns.size(), 2U);
+
+            const std::string source =
+                "CREATE OR REPLACE FUNCTION trigger_scope_owned.save_item() RETURNS trigger "
+                "LANGUAGE plpgsql AS $$ BEGIN "
+                "IF TG_OP = 'INSERT' THEN NEW.note := coalesce(TG_ARGV[0], NEW.note); END IF; "
+                "INSERT INTO trigger_scope_owned.archive SELECT save_item.NEW.*; "
+                "RETURN NEW; END; $$;";
+            const auto compiled = compileRoutine(dialect, source, {}, &catalog, names);
+            QVERIFY2(compiled.ok(), compiled.diagnostics.empty() ? "routine parse failed" : compiled.diagnostics.front().message.c_str());
+            ConversionOptions options;
+            options.catalog = &catalog;
+            options.names = names;
+            const auto generated = convertSql(dialect, dialect, source, options);
+            QVERIFY2(generated.ok(), generated.diagnostics.empty() ? "routine emission failed" : generated.diagnostics.front().message.c_str());
+            const auto formatted = formatSql(dialect, source);
+            QVERIFY(formatted.ok());
+            for (const auto &variant : {source, formatted.sql, generated.sql}) {
+                run(QString::fromStdString(variant));
+                run("INSERT INTO trigger_scope_owned.items VALUES(7,'ignored')");
+            }
+            const auto actual = run("SELECT id,note FROM trigger_scope_owned.items");
+            QCOMPARE(actual.rows.size(), 3);
+            QCOMPARE(run("SELECT id,note FROM trigger_scope_owned.archive").rows, actual.rows);
+            for (const auto &row : actual.rows) {
+                QCOMPARE(row[0].toInt(), 7);
+                QCOMPARE(row[1].toString(), QString("fresh"));
+            }
+            const auto cursor = source.find("NEW.note") + 6;
+            const auto completion = completeSql(dialect, source, cursor, &catalog, names);
+            QVERIFY(std::any_of(completion.items.begin(), completion.items.end(),
+                [](const auto &candidate) { return candidate.kind == CompletionKind::Column && candidate.label == "note"; }));
+            auto invalid = source;
+            invalid.replace(source.find("NEW.note") + 4, 4, "missing");
+            const auto mismatch = compileRoutine(dialect, invalid, {}, &catalog, names);
+            QVERIFY(std::any_of(mismatch.diagnostics.begin(), mismatch.diagnostics.end(), [](const auto &diagnostic) {
+                return diagnostic.code == DiagnosticCode::UnknownColumn && diagnostic.message.find("trigger row") != std::string::npos;
+            }));
+            run("CREATE TRIGGER save_other BEFORE INSERT ON trigger_scope_owned.archive "
+                "FOR EACH ROW EXECUTE FUNCTION trigger_scope_owned.save_item()");
+            const auto shared = std::make_shared<MetadataSnapshot>(
+                collectMetadata(*db, profile_, "trigger_scope_owned", token));
+            const auto sharedSignatures = MetadataCatalog(shared).findRoutines(names, {"save_item"}, false);
+            QCOMPARE(sharedSignatures.size(), 1U);
+            QVERIFY(!sharedSignatures[0].tableResult);
+            run("DROP SCHEMA trigger_scope_owned CASCADE");
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+    }
+    void nativeFunctionRowSourcesKeepCachedOutputShapesAndResults() {
+        using namespace navidog;
+        using namespace navidog::sql::compiler;
+        try {
+            auto db = connectDatabase(profile_);
+            auto token = cancellation();
+            const auto run = [&](const QString &sql) {
+                auto result = db->execute(sql, {}, token);
+                if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+                return result;
+            };
+            run("CREATE SCHEMA row_result_test");
+            run("CREATE TYPE row_result_test.pair AS (point_id bigint, note text)");
+            run("CREATE FUNCTION row_result_test.pair_rows(p int) RETURNS SETOF row_result_test.pair "
+                "LANGUAGE SQL AS 'SELECT p::bigint, ''label''::text'");
+            run("CREATE FUNCTION row_result_test.report_rows(p int, step int DEFAULT 2) "
+                "RETURNS TABLE (item bigint, label text) LANGUAGE SQL AS 'SELECT (p+step)::bigint, ''ok''::text'");
+            run("CREATE FUNCTION row_result_test.single_out(p int, OUT value int) "
+                "LANGUAGE SQL AS 'SELECT p+1'");
+            run("CREATE FUNCTION row_result_test.pair_out(p int, OUT value row_result_test.pair) "
+                "LANGUAGE SQL AS 'SELECT ROW(p::bigint, ''value''::text)::row_result_test.pair'");
+            run("CREATE FUNCTION row_result_test.unnamed_out(p int, OUT int, OUT text) "
+                "LANGUAGE SQL AS 'SELECT p+1, ''value''::text'");
+            run("CREATE FUNCTION row_result_test.record_rows(p int) RETURNS SETOF record "
+                "LANGUAGE SQL AS 'SELECT p, ''record''::text'");
+            auto snapshot = collectMetadata(*db, profile_, "row_result_test", token);
+            QVERIFY(snapshot.routinesComplete);
+            QTemporaryDir disk;
+            MetadataStore store(disk.filePath("metadata.sqlite"));
+            store.replace(snapshot);
+            auto cached = store.load(snapshot.key);
+            QVERIFY(cached && !cached->verified);
+            QCOMPARE(cached->identity, snapshot.identity);
+            QCOMPARE(cached->serverVersion, snapshot.serverVersion);
+            auto verified = std::make_shared<MetadataSnapshot>(*cached);
+            verified->verified = true;
+            MetadataCatalog catalog(verified);
+            const auto dialect = Dialect::PostgreSQL;
+            const NameResolutionContext names{profile_.database.toStdString(), "row_result_test", dialect};
+            const auto verifyShape = [&](const std::string &name, const std::vector<std::string> &expected) {
+                const auto routines = catalog.findRoutines(names, {"row_result_test", name}, false);
+                if (routines.size() != 1 || !routines.front().tableResult)
+                    throw std::runtime_error("missing cached result columns for " + name);
+                std::vector<std::string> actual;
+                for (const auto &column : routines.front().tableResult->columns) actual.push_back(column.name);
+                if (actual != expected) throw std::runtime_error("wrong cached result columns for " + name);
+            };
+            verifyShape("pair_rows", {"point_id", "note"});
+            verifyShape("report_rows", {"item", "label"});
+            verifyShape("single_out", {"value"});
+            verifyShape("pair_out", {"point_id", "note"});
+            verifyShape("unnamed_out", {"column1", "column2"});
+            const QStringList samples {
+                "SELECT p.point_id,p.note FROM row_result_test.pair_rows(3) AS p",
+                "SELECT r.value FROM row_result_test.single_out(3) AS r",
+                "SELECT r.note FROM row_result_test.pair_out(3) AS r",
+                "SELECT r.column2 FROM row_result_test.unnamed_out(3) AS r",
+                "SELECT r.item,r.ordinality FROM row_result_test.report_rows(p=>3) WITH ORDINALITY AS r",
+                "SELECT r.entry,r.message FROM row_result_test.record_rows(3) AS r(entry int,message text)",
+                "SELECT * FROM ROWS FROM(row_result_test.record_rows(3) AS (entry int,message text), "
+                "row_result_test.report_rows(4)) WITH ORDINALITY AS r(a,b,c,d,e)",
+                "SELECT r.item FROM (SELECT 4 AS id UNION ALL SELECT 9) t "
+                "LEFT JOIN row_result_test.report_rows(t.id) r ON r.item>10 ORDER BY t.id",
+                "SELECT r.item FROM (SELECT 4 AS id) a, (SELECT 9 AS id) b "
+                "JOIN LATERAL row_result_test.report_rows(a.id,b.id) r ON r.item>=b.id",
+                "SELECT * FROM (SELECT 5 AS item) t RIGHT JOIN LATERAL row_result_test.report_rows(3) r "
+                "ON r.item=t.item",
+                "SELECT * FROM (SELECT 4 AS item) t NATURAL LEFT JOIN row_result_test.report_rows(t.item) r"
+            };
+            for (const auto &source : samples) {
+                const auto original = run(source);
+                const auto compiled = compile(dialect, source.toStdString(), {}, &catalog, names);
+                QVERIFY2(compiled->ok(), compiled->diagnostics.empty() ? qPrintable(source)
+                              : compiled->diagnostics.front().message.c_str());
+                const auto generated = generateSql(compiled->model, dialect);
+                QVERIFY2(generated.ok(), generated.diagnostics.empty() ? qPrintable(source)
+                              : generated.diagnostics.front().message.c_str());
+                QCOMPARE(run(QString::fromStdString(generated.sql)).rows, original.rows);
+                const auto formatted = formatSql(dialect, source.toStdString());
+                QVERIFY(formatted.ok());
+                QCOMPARE(run(QString::fromStdString(formatted.sql)).rows, original.rows);
+            }
+            const auto malformed = compile(dialect, "SELECT r.missing_column FROM row_result_test.report_rows(3) AS r",
+                                           {}, &catalog, names);
+            QVERIFY(std::any_of(malformed->diagnostics.begin(), malformed->diagnostics.end(),
+                [](const auto &item) { return item.code == DiagnosticCode::UnknownColumn; }));
+            const std::string signature = "DROP FUNCTION row_result_test.report_rows(inte)";
+            const auto formal = completeSql(dialect, signature, signature.size() - 1, &catalog, names);
+            QVERIFY(std::any_of(formal.items.begin(), formal.items.end(),
+                [](const auto &item) { return item.kind == CompletionKind::Type && item.label == "integer" &&
+                                              item.detail.find("routine overload") != std::string::npos; }));
+            const std::string edit = "SELECT r.la FROM row_result_test.report_rows(3) AS r";
+            const auto candidates = completeSql(dialect, edit, edit.find("r.la") + 4, &catalog, names);
+            QVERIFY(std::any_of(candidates.items.begin(), candidates.items.end(),
+                [](const auto &item) { return item.kind == CompletionKind::Column && item.label == "label"; }));
+            run("DROP SCHEMA row_result_test CASCADE");
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+    }
     void nativeNonNullMetadataDrivesProvedFilters() {try {
       using namespace navidog;using namespace navidog::sql::compiler;namespace opt=navidog::sql::optimizer;
       auto db=connectDatabase(profile_);auto token=cancellation();

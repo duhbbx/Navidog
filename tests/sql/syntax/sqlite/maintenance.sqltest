@@ -1,0 +1,104 @@
+case vacuum-default valid <<SQL
+VACUUM;
+SQL
+
+case vacuum-schema valid <<SQL
+VACUUM temp;
+VACUUM 'main';
+SQL
+
+case vacuum-into-literal valid <<SQL
+VACUUM INTO 'copy.db';
+SQL
+
+case vacuum-double-quoted-filename-preserves-engine-fallback valid <<SQL
+VACUUM main INTO "copy.db";
+SQL
+
+case vacuum-after-a-closed-transaction valid <<SQL
+BEGIN;
+COMMIT;
+VACUUM;
+SQL
+
+case vacuum-cannot-run-in-open-transaction semantic-error InvalidQueryShape <<SQL
+BEGIN;
+VACUUM;
+COMMIT;
+SQL
+
+case vacuum-qualified-and-parameter-output valid <<SQL
+VACUUM main INTO :destination;
+SQL
+
+case vacuum-into-text-expression valid <<SQL
+VACUUM INTO 'copy-' || LOWER('NEW') || '.db';
+SQL
+
+case vacuum-into-scalar-subquery valid <<SQL
+VACUUM INTO (SELECT 'copy.db');
+SQL
+
+case vacuum-into-scalar-case valid <<SQL
+VACUUM INTO CASE WHEN :is_weekly THEN 'weekly.db' ELSE 'daily.db' END;
+SQL
+
+case vacuum-does-not-accept-a-table-name syntax-error ExpectedToken <<SQL
+VACUUM main.inventory;
+SQL
+
+case vacuum-requires-destination-after-into syntax-error ExpectedToken <<SQL
+VACUUM INTO;
+SQL
+
+case vacuum-nontext-filename semantic-error InvalidQueryShape <<SQL
+VACUUM INTO 10;
+SQL
+
+case vacuum-null-filename semantic-error InvalidQueryShape <<SQL
+VACUUM INTO NULL;
+SQL
+
+case vacuum-explicit-integer-filename semantic-error InvalidQueryShape <<SQL
+VACUUM INTO CAST('10' AS INTEGER);
+SQL
+
+case vacuum-explicit-text-filename valid <<SQL
+VACUUM INTO CAST('backup.sqlite' AS VARCHAR(128));
+SQL
+
+case analyze-entire-connection-and-schema valid <<SQL
+ANALYZE;
+ANALYZE main;
+SQL
+
+case analyze-table-and-index valid <<SQL
+ANALYZE main.sample;
+ANALYZE main.[some index];
+SQL
+
+case analyze-cannot-use-into syntax-error ExpectedToken <<SQL
+ANALYZE main INTO 'copy.db';
+SQL
+
+case reindex-global-and-collation valid <<SQL
+REINDEX;
+REINDEX NOCASE;
+SQL
+
+case reindex-qualified-table-or-index valid <<SQL
+REINDEX 'main'.'orders_by_name';
+SQL
+
+case reindex-expressions-is-contextual-name valid <<SQL
+REINDEX EXPRESSIONS;
+REINDEX main.[EXPRESSIONS];
+SQL
+
+case reindex-single-target syntax-error ExpectedToken <<SQL
+REINDEX main.orders_by_name, main.second;
+SQL
+
+case no-third-identifier-in-maintenance-target syntax-error ExpectedToken <<SQL
+ANALYZE database.main.inventory;
+SQL

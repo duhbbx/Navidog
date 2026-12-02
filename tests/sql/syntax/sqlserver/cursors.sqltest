@@ -1,0 +1,91 @@
+catalog cursor_inventory <<DDL
+CREATE TABLE inventory (id INTEGER PRIMARY KEY, quantity INTEGER);
+DDL
+
+case extended-cursor valid catalog=cursor_inventory <<SQL
+DECLARE inventory_cursor CURSOR LOCAL SCROLL KEYSET OPTIMISTIC TYPE_WARNING
+FOR SELECT id, quantity FROM inventory WHERE quantity > 0 ORDER BY id
+FOR UPDATE OF quantity;
+SQL
+
+case iso-insensitive-cursor valid catalog=cursor_inventory <<SQL
+DECLARE stock INSENSITIVE SCROLL CURSOR FOR SELECT id FROM inventory FOR READ ONLY;
+SQL
+
+case cursor-variable-declaration valid <<SQL
+DECLARE @stock CURSOR;
+SQL
+
+case assignment-cursor-query valid catalog=cursor_inventory <<SQL
+SET @stock = CURSOR FORWARD_ONLY STATIC READ_ONLY FOR SELECT quantity FROM inventory;
+SQL
+
+case fetch-relative-variable valid <<SQL
+FETCH RELATIVE @offset FROM GLOBAL inventory_cursor INTO @id, @quantity;
+SQL
+
+case fetch-absolute-negative valid <<SQL
+FETCH ABSOLUTE -2 FROM @inventory INTO @id;
+SQL
+
+case open-close-deallocate valid <<SQL
+OPEN LOCAL_ROWSET;
+CLOSE GLOBAL SHARED_ROWSET;
+DEALLOCATE @rowset;
+SQL
+
+case unknown-updatable-column semantic-error UnknownColumn catalog=cursor_inventory <<SQL
+DECLARE inventory_cursor CURSOR FOR SELECT id FROM inventory FOR UPDATE OF unknown_quantity;
+SQL
+
+case invalid-scroll-fastforward syntax-error InvalidQueryShape <<SQL
+DECLARE stock CURSOR SCROLL FAST_FORWARD FOR SELECT 1;
+SQL
+
+case invalid-fetch-destination syntax-error ExpectedToken <<SQL
+FETCH NEXT FROM inventory_cursor INTO quantity;
+SQL
+
+case invalid-fetch-missing-direction-from syntax-error ExpectedToken <<SQL
+FETCH NEXT inventory_cursor;
+SQL
+
+case invalid-global-variable syntax-error ExpectedToken <<SQL
+OPEN GLOBAL @stock;
+SQL
+
+case cursor-procedure routine-valid catalog=cursor_inventory <<SQL
+CREATE PROCEDURE get_inventory AS
+BEGIN
+  DECLARE @position smallint;
+  DECLARE @quantity integer;
+  DECLARE @stock CURSOR;
+  SET @stock = CURSOR SCROLL STATIC FOR SELECT quantity FROM inventory;
+  OPEN @stock;
+  FETCH ABSOLUTE @position FROM @stock INTO @quantity;
+  CLOSE @stock;
+  DEALLOCATE @stock;
+END;
+SQL
+
+case cursor-procedure-invalid-target-type routine-error InvalidQueryShape <<SQL
+CREATE PROCEDURE get_inventory AS
+BEGIN
+  DECLARE @stock integer;
+  OPEN @stock;
+END;
+SQL
+
+case qualified-update-column valid catalog=cursor_inventory <<SQL
+DECLARE inventory_cursor CURSOR FOR
+SELECT i.id FROM inventory AS i FOR UPDATE OF i.quantity;
+SQL
+
+case unknown-qualified-update-column semantic-error UnknownColumn catalog=cursor_inventory <<SQL
+DECLARE inventory_cursor CURSOR FOR
+SELECT i.id FROM inventory AS i FOR UPDATE OF missing.quantity;
+SQL
+
+case cursor-variable-declare-as valid <<SQL
+DECLARE @stock AS CURSOR;
+SQL

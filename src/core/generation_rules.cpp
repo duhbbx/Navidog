@@ -13,11 +13,70 @@ namespace navidog::generation {
     throw std::runtime_error(message.toStdString());
 }
 
+namespace {
+QStringList enumValues(const QString& definition) {
+    auto pos = definition.indexOf('(');
+    if (pos < 0) return {};
+    const auto size = definition.size();
+    const auto skipSpace = [&] {
+        while (pos < size && definition.at(pos).isSpace()) ++pos;
+    };
+    QStringList values;
+    // MySQL and MariaDB serialize COLUMN_TYPE with doubled quotes and backslash
+    // escapes, independently of the session's NO_BACKSLASH_ESCAPES setting.
+    while (++pos < size) {
+        skipSpace();
+        if (pos == size || definition.at(pos++) != '\'') return {};
+        QString value = QStringLiteral("");
+        bool closed = false;
+        while (pos < size) {
+            const auto ch = definition.at(pos++);
+            if (ch == '\'' && (pos == size || definition.at(pos) != '\'')) {
+                closed = true;
+                break;
+            }
+            if (ch == '\'') ++pos;
+            if (ch != '\\') {
+                value += ch;
+                continue;
+            }
+            if (pos == size) return {};
+            switch (definition.at(pos++).unicode()) {
+            case '0': value += QChar::Null; break;
+            case 'b': value += '\b'; break;
+            case 'n': value += '\n'; break;
+            case 'r': value += '\r'; break;
+            case 't': value += '\t'; break;
+            case 'Z': value += QChar(0x1a); break;
+            case '\'': value += '\''; break;
+            case '\\': value += '\\'; break;
+            default: return {};
+            }
+        }
+        if (!closed) return {};
+        values << std::move(value);
+        skipSpace();
+        if (pos == size) return {};
+        if (definition.at(pos) == ',') continue;
+        if (definition.at(pos++) != ')') return {};
+        skipSpace();
+        return pos == size ? values : QStringList{};
+    }
+    return {};
+}
+}
+
 FieldType fieldType(const TableColumn& column) {
+    FieldType out;
+    if (column.type.section('(', 0, 0).trimmed().compare("enum", Qt::CaseInsensitive) == 0) {
+        out.family = Family::Enum;
+        out.name = "enum";
+        out.enumValues = enumValues(column.type);
+        return out;
+    }
     const auto type = column.type.toLower().simplified();
     static const QRegularExpression modifiers(R"rx(\((\d+)(?:\s*,\s*(-?\d+))?(?:\s+(byte|char))?\))rx");
     const auto match = modifiers.match(type);
-    FieldType out;
     if (match.hasMatch()) {
         out.width = match.captured(1).toInt();
         out.precision = out.width;
@@ -58,6 +117,11 @@ bool readOnlyColumn(const TableColumn& column) {
     return column.autoIncrement || !column.generatedExpression.isEmpty() ||
            !column.generation.isEmpty() || column.protectedReason.contains("标识") ||
            column.protectedReason.contains("生成") || column.protectedReason.contains("计算");
+}
+
+bool requiresEnumRule(const TableColumn& column, const FieldType& type, DatabaseKind driver) {
+    return isMySqlFamily(driver) && type.family == Family::Enum && !readOnlyColumn(column) &&
+           !column.nullable && column.defaultExpression.isEmpty();
 }
 
 IntegerBounds integerBounds(const FieldType& type, DatabaseKind driver) {
@@ -358,13 +422,21 @@ QString numericRuleExample(const FieldType& type) {
 
 Rule prepareRule(const TableColumn& column, const FieldType& type, DatabaseKind driver,
                  IntegerBounds bounds, const QJsonObject& config, std::optional<qint64> nextId) {
-    const auto kind = config.value("kind").toString("default");
+    auto kind = config.value("kind").toString("default");
+    if (kind == "default" && requiresEnumRule(column, type, driver)) kind = "enum";
     const auto value = config.value("value").toString();
     const auto distribution = config.value("distribution").toString();
     if (value.size() > 32768 || distribution.size() > 4096) fail("字段规则的参数过长");
     if (kind == "default") return {kind, {}, {}};
     if (readOnlyColumn(column)) fail("标识或计算字段需使用数据库默认值");
     if (kind == "foreign") return {kind, {}, {}};
+    if (kind == "enum") {
+        if (!isMySqlFamily(driver) || type.family != Family::Enum) fail("枚举候选值规则需要 MySQL 兼容的 ENUM 字段");
+        if (type.enumValues.isEmpty()) fail("无法读取 ENUM 候选值，请重新读取字段或手动指定固定值");
+        return {kind, [values = type.enumValues](qint64, Random& random) {
+            return values.at(std::uniform_int_distribution<int>(0, int(values.size()) - 1)(random));
+        }, {}};
+    }
     if (kind == "null") {
         if (!column.nullable || column.primaryKey) fail("字段不允许 NULL");
         return {kind, [](qint64, Random&) { return QVariant{}; }, {}};

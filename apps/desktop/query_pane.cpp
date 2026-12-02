@@ -1,4 +1,5 @@
 #include "navidog/database_sql.hpp"
+#include "navidog/metadata_cache.hpp"
 #include "query_pane.hpp"
 #include "editor_sql_tools.hpp"
 #include "navidog/operation_timing.hpp"
@@ -223,6 +224,14 @@ void QueryPane::setConnectionCapabilities(navidog::DatabaseKind driver,
                                           bool transactionsSupported) {
     statementDriver_ = driver;
     transactionsSupported_ = transactionsSupported;
+}
+
+void QueryPane::updateEditorContext(const navidog::ConnectionProfile &profile) {
+    const auto dialect = kind == navidog::WorkspaceTabKind::Query ? profile.driver : navidog::DatabaseKind::Unknown;
+    editor->setDiagnosticContext(dialect, navidog::metadataDatabase(profile, database), schema, false,
+        navidog::compilerPostgresMajor(dialect, profile.version, profile.detectedVersion),
+        navidog::compilerMysqlLegacyLockPriority(dialect, profile.version, profile.detectedVersion),
+        navidog::compilerOracleMajor(dialect, profile.version, profile.detectedVersion));
 }
 
 bool QueryPane::canRun(bool exclusiveOperation) const {

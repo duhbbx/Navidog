@@ -1,0 +1,85 @@
+catalog measures <<DDL
+CREATE TABLE sample (id NUMBER, label VARCHAR2(100), separator VARCHAR2(20), payload RAW(100));
+DDL
+
+case one-argument-with-default-indicator valid <<SQL
+SELECT LISTAGG('x' ON OVERFLOW TRUNCATE) FROM dual;
+SQL
+
+case explicit-overflow-error valid catalog=measures <<SQL
+SELECT LISTAGG(label, ', ' ON OVERFLOW ERROR) WITHIN GROUP (ORDER BY id) FROM sample;
+SQL
+
+case multiple-keys-indicator-and-count valid catalog=measures <<SQL
+SELECT LISTAGG(DISTINCT label, ', ' ON OVERFLOW TRUNCATE '[...]' WITHOUT COUNT)
+  WITHIN GROUP (ORDER BY id DESC NULLS LAST, label ASC NULLS FIRST) FROM sample;
+SQL
+
+case analytic-with-partition-only valid catalog=measures <<SQL
+SELECT id, LISTAGG(label, '|' ON OVERFLOW TRUNCATE WITH COUNT)
+  WITHIN GROUP (ORDER BY label) OVER (PARTITION BY id) FROM sample;
+SQL
+
+case all-explicit-and-empty-window valid catalog=measures <<SQL
+SELECT LISTAGG(ALL label, ', ' ON OVERFLOW TRUNCATE) OVER () FROM sample;
+SQL
+
+case foldable-indicator-expression valid catalog=measures <<SQL
+SELECT LISTAGG(label, ', ' ON OVERFLOW TRUNCATE LOWER('[OMITTED]') WITHOUT COUNT) FROM sample;
+SQL
+
+case delimiter-bind-is-query-constant valid catalog=measures <<SQL
+SELECT LISTAGG(label, :sep ON OVERFLOW TRUNCATE NULL WITH COUNT) FROM sample;
+SQL
+
+case raw-listagg-result valid catalog=measures <<SQL
+SELECT LISTAGG(payload, '2C' ON OVERFLOW TRUNCATE '3D') WITHIN GROUP (ORDER BY id) FROM sample;
+SQL
+
+case overflow-requires-mode syntax-error ExpectedToken <<SQL
+SELECT LISTAGG('x' ON OVERFLOW) FROM dual;
+SQL
+
+case error-does-not-take-indicator syntax-error ExpectedToken <<SQL
+SELECT LISTAGG('x' ON OVERFLOW ERROR '...') FROM dual;
+SQL
+
+case no-third-direct-argument syntax-error ExpectedToken <<SQL
+SELECT LISTAGG('x', '/', '>') FROM dual;
+SQL
+
+case count-requires-with-or-without syntax-error ExpectedToken <<SQL
+SELECT LISTAGG('x' ON OVERFLOW TRUNCATE '...' COUNT) FROM dual;
+SQL
+
+case no-group-order-inside-arguments syntax-error ExpectedToken <<SQL
+SELECT LISTAGG('x' ON OVERFLOW TRUNCATE WITH COUNT WITHIN GROUP (ORDER BY 1)) FROM dual;
+SQL
+
+case unknown-ordering-key semantic-error UnknownColumn catalog=measures <<SQL
+SELECT LISTAGG(label, ',' ON OVERFLOW TRUNCATE) WITHIN GROUP (ORDER BY missing_key) FROM sample;
+SQL
+
+case delimiter-must-not-be-a-table-column semantic-error InvalidQueryShape catalog=measures <<SQL
+SELECT LISTAGG(label, separator ON OVERFLOW TRUNCATE) FROM sample;
+SQL
+
+case indicator-must-not-be-a-table-column semantic-error InvalidQueryShape catalog=measures <<SQL
+SELECT LISTAGG(label, ',' ON OVERFLOW TRUNCATE separator WITHOUT COUNT) FROM sample;
+SQL
+
+case indicator-must-not-be-runtime-bind semantic-error InvalidQueryShape <<SQL
+SELECT LISTAGG('label', ',' ON OVERFLOW TRUNCATE :indicator WITHOUT COUNT) FROM dual;
+SQL
+
+case delimiter-cannot-use-subquery semantic-error InvalidQueryShape <<SQL
+SELECT LISTAGG('x', (SELECT 'sep' FROM dual) ON OVERFLOW TRUNCATE) FROM dual;
+SQL
+
+case ordered-window-must-use-within-group semantic-error InvalidQueryShape <<SQL
+SELECT LISTAGG('x') WITHIN GROUP (ORDER BY 1) OVER (ORDER BY 1) FROM dual;
+SQL
+
+case analytic-listagg-does-not-accept-frame semantic-error InvalidQueryShape <<SQL
+SELECT LISTAGG('x') OVER (PARTITION BY 1 ROWS UNBOUNDED PRECEDING) FROM dual;
+SQL

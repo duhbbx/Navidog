@@ -29,14 +29,14 @@ SqlCheckResult checkEditorSql(const QString &, navidog::DatabaseKind,
                               const QString &database, const QString &schema,
                               const std::shared_ptr<std::atomic_bool> &cancel,
                               navidog::MetadataSnapshotPtr snapshot = {},
-                              bool calciteExtensions=false);
+                              bool calciteExtensions=false, std::optional<int> postgresMajor={}, bool mysqlLegacyLockPriority=false, std::optional<int> oracleMajor={});
 class SqlDiagnosticController final : public QObject {
   Q_OBJECT
 public:
   SqlDiagnosticController(std::function<QString()> source, QObject *parent);
   ~SqlDiagnosticController() override;
   void setContext(navidog::DatabaseKind, const QString &database,
-                  const QString &schema, bool calciteExtensions);
+                  const QString &schema, bool calciteExtensions, std::optional<int> postgresMajor={}, bool mysqlLegacyLockPriority=false, std::optional<int> oracleMajor={});
   void invalidate();
   void setSuspended(bool suspended);
   void setMetadataSnapshot(navidog::MetadataSnapshotPtr);
@@ -52,6 +52,9 @@ private:
   navidog::DatabaseKind kind_ = navidog::DatabaseKind::Unknown;
   QString database_, schema_;
   bool calciteExtensions_ = false;
+  std::optional<int> postgresMajor_;
+  bool mysqlLegacyLockPriority_ = false;
+  std::optional<int> oracleMajor_;
   quint64 revision_ = 0;
   bool running_ = false;
   std::shared_ptr<std::atomic_bool> cancel_;

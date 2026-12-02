@@ -1,0 +1,76 @@
+case postgres-explain-select valid <<SQL
+EXPLAIN (COSTS OFF, FORMAT JSON, SETTINGS) SELECT a.id FROM items a JOIN sales b ON a.id=b.item_id;
+SQL
+
+case postgres-explain-legacy-dml valid <<SQL
+EXPLAIN ANALYSE VERBOSE UPDATE sales SET qty = qty + 1 WHERE id = 8;
+SQL
+
+case postgres-explain-data-modifying-cte valid <<SQL
+EXPLAIN (ANALYZE off, FORMAT json) WITH gone AS (DELETE FROM sales RETURNING id) SELECT id FROM gone;
+SQL
+
+case postgres-explain-plan-for-table-and-values valid <<SQL
+EXPLAIN TABLE sales;
+EXPLAIN VALUES (1, 2);
+SQL
+
+case postgres-explain-no-data-create-model valid <<SQL
+EXPLAIN (FORMAT json) CREATE TEMP TABLE new_sales AS SELECT 1 AS item_id;
+SQL
+
+case postgres-explain-analyze-create-materialized-view valid <<SQL
+EXPLAIN (ANALYZE ON, FORMAT 'json') CREATE MATERIALIZED VIEW public.report AS SELECT id FROM sales;
+SQL
+
+case postgres-explain-explicit-duplicate-last-wins valid <<SQL
+EXPLAIN (ANALYZE ON, WAL ON, ANALYZE OFF, WAL OFF, FORMAT 'text', FORMAT 'json') SELECT 42;
+SQL
+
+case postgres-explain-integer-boolean valid <<SQL
+EXPLAIN ("analyze" +0001, COSTS -0, MEMORY 'yes', TIMING 'f') SELECT 42;
+SQL
+
+case postgres-explain-generic-plan-parameter valid <<SQL
+EXPLAIN (GENERIC_PLAN TRUE) SELECT id FROM sales WHERE qty >= $1;
+SQL
+
+case postgres-explain-conflicting-analyze-generic syntax-error InvalidQueryShape <<SQL
+EXPLAIN (GENERIC_PLAN TRUE, ANALYZE TRUE) SELECT 42;
+SQL
+
+case postgres-explain-wal-requires-analyze syntax-error InvalidQueryShape <<SQL
+EXPLAIN (ANALYZE OFF, WAL TRUE) SELECT 42;
+SQL
+
+case postgres-explain-timing-requires-analyze syntax-error InvalidQueryShape <<SQL
+EXPLAIN (TIMING ON) SELECT 42;
+SQL
+
+case postgres-explain-serialize-requires-analyze syntax-error InvalidQueryShape <<SQL
+EXPLAIN (SERIALIZE BINARY) SELECT 42;
+SQL
+
+case postgres-explain-invalid-option-value syntax-error ExpectedToken <<SQL
+EXPLAIN (FORMAT CSV) SELECT 42;
+SQL
+
+case postgres-explain-invalid-case-quoted-option unsupported <<SQL
+EXPLAIN ("FORMAT" json) SELECT 42;
+SQL
+
+case postgres-explain-invalid-case-quoted-value syntax-error ExpectedToken <<SQL
+EXPLAIN (FORMAT 'JSON') SELECT 42;
+SQL
+
+case postgres-explain-invalid-legacy-order syntax-error ExpectedToken <<SQL
+EXPLAIN VERBOSE ANALYZE SELECT 42;
+SQL
+
+case postgres-explain-invalid-nested-create syntax-error InvalidQueryShape <<SQL
+EXPLAIN (FORMAT json) CREATE TABLE items (id integer);
+SQL
+
+case postgres-explain-missing-query syntax-error ExpectedToken <<SQL
+EXPLAIN (FORMAT JSON);
+SQL

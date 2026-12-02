@@ -1,4 +1,6 @@
 #include "navidog/sql/compiler/script_context.hpp"
+#include "navidog/sql/compiler/conversion.hpp"
+#include "parser.hpp"
 #include <algorithm>
 #include <iterator>
 #include <map>
@@ -42,11 +44,12 @@ struct ScriptContext::Impl {
                                        std::optional<typename Map::mapped_type>>>;
   Relations relations;
   std::vector<RoutineDefinition> routines;
+  std::map<Key, std::vector<RoutineDefinition>> packages;
   Objects objects;
   UndoLog<Relations> relationUndo;
   UndoLog<Objects> objectUndo;
   struct Checkpoint {
-    std::size_t relationEdits, objectEdits, routines, bytes;
+    std::size_t relationEdits, objectEdits, routines, bytes, cursorGeneration;
   };
   struct Savepoint {
     std::string name;
@@ -61,6 +64,17 @@ struct ScriptContext::Impl {
     bool preservesHandles = false;
   };
   std::map<std::string, PreparedHandle> prepared;
+  bool preparedNamespaceComplete = false;
+  struct CursorHandle {
+    std::size_t generation = 0;
+    bool open = false, held = false;
+    PgCursorScroll scroll = PgCursorScroll::Default;
+  };
+  std::map<std::string, CursorHandle> cursors;
+  std::map<std::pair<bool,std::string>, std::string> sqlServerCursors;
+  std::map<std::string, MySqlHandlerBinding> mysqlHandlers;
+  std::size_t cursorGeneration = 0;
+  bool cursorNamespaceComplete = false;
 
   template<class Map>
   static void remember(Map &map, UndoLog<Map> &log, const typename Map::key_type &key) {
@@ -79,7 +93,7 @@ struct ScriptContext::Impl {
     }
   }
   Checkpoint checkpoint() const {
-    return {relationUndo.size(), objectUndo.size(), routines.size(), bytes};
+    return {relationUndo.size(), objectUndo.size(), routines.size(), bytes, cursorGeneration};
   }
   void begin(bool fromSavepoint = false) {
     if (!transactionStart) {
@@ -92,6 +106,10 @@ struct ScriptContext::Impl {
     rewind(objects, objectUndo, state.objectEdits);
     routines.resize(state.routines);
     bytes = state.bytes;
+    for (auto &[name, cursor] : cursors) {
+      (void)name;
+      if (cursor.generation > state.cursorGeneration) cursor.open = false;
+    }
   }
   void finish() {
     transactionStart.reset();
@@ -105,6 +123,7 @@ struct ScriptContext::Impl {
     inherited = false;
     relations.clear();
     routines.clear();
+    packages.clear();
     objects.clear();
     bytes = 0;
   }
@@ -130,6 +149,9 @@ struct ScriptContext::Impl {
     out.schema = canonical(out.schema);
     out.name = canonical(out.name);
     return out;
+  }
+  Key packageKey(const std::string &database, const std::string &owner, const std::string &name) const {
+    return key({database, owner, dialect}, {name});
   }
   bool baseCurrent() const { return inherited && base && base->current(); }
   std::optional<Diagnostic> put(Key key, DeclaredRelation relation,
@@ -216,6 +238,7 @@ ScriptContext::ScriptContext(Dialect dialect, const CatalogSnapshot *base,
   d->base = base;
   d->names = std::move(names);
   d->names.dialect = dialect;
+  d->names.sqlServerTablesComplete = dialect == Dialect::SQLServer;
   d->insensitive =
       base ? base->relationNameEquals("A", "a")
            : (dialect == Dialect::SQLServer || dialect == Dialect::SQLite);
@@ -224,6 +247,68 @@ ScriptContext::~ScriptContext() = default;
 void ScriptContext::invalidate() {
   d->clearDeclarations();
   d->prepared.clear();
+  d->preparedNamespaceComplete = false;
+  d->cursors.clear();
+  d->cursorGeneration = 0;
+  d->cursorNamespaceComplete = false;
+  d->sqlServerCursors.clear();
+  d->mysqlHandlers.clear();
+  d->names.sqlServerTablesComplete = false;
+}
+std::vector<std::string> ScriptContext::sqlServerCursorNames(bool globalOnly, std::size_t limit) const {
+  std::vector<std::string> names;
+  for (const auto &[key, cursor] : d->sqlServerCursors) {
+    if (names.size() >= limit) break;
+    if (!globalOnly || key.first) names.push_back(cursor);
+  }
+  return names;
+}
+NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext result) const {
+  if (d->dialect == Dialect::SQLServer) {
+    result.sqlServerTables = d->names.sqlServerTables;
+    result.sqlServerTablesComplete = d->names.sqlServerTablesComplete;
+  }
+  return result;
+}
+void ScriptContext::sqlServerBatchBoundary() {
+  d->names.sqlServerTables.reset();
+  d->names.sqlServerTablesComplete = true;
+  for (auto it = d->sqlServerCursors.begin(); it != d->sqlServerCursors.end();)
+    if (!it->first.first) it = d->sqlServerCursors.erase(it);
+    else ++it;
+}
+std::vector<std::string> ScriptContext::cursorNames(std::size_t limit) const {
+  std::vector<std::string> names;
+  for (const auto &[name, handle] : d->cursors) {
+    if (names.size() >= limit) break;
+    if (handle.open) names.push_back(name);
+  }
+  return names;
+}
+std::vector<std::string> ScriptContext::preparedNames(std::size_t limit) const {
+  std::vector<std::string> names;
+  for (const auto &[name, handle] : d->prepared) {
+    if (names.size() >= limit) break;
+    if (handle.allocated) names.push_back(name);
+  }
+  return names;
+}
+std::optional<ScriptContext::MySqlHandlerBinding> ScriptContext::mysqlHandler(std::string_view alias) const {
+  if (const auto found = d->mysqlHandlers.find(d->canonical(std::string(alias)));
+      found != d->mysqlHandlers.end())
+    return found->second;
+  if (d->inherited)
+    if (const auto *prior = dynamic_cast<const ScriptContext *>(d->base))
+      return prior->mysqlHandler(alias);
+  return {};
+}
+std::vector<ScriptContext::MySqlHandlerBinding> ScriptContext::mysqlHandlers(std::size_t limit) const {
+  std::vector<MySqlHandlerBinding> active;
+  for (const auto &[key, binding] : d->mysqlHandlers) {
+    if (active.size() >= limit) break;
+    if (binding.open) active.push_back(binding);
+  }
+  return active;
 }
 bool ScriptContext::current() const {
   return d->baseCurrent() || !d->relations.empty() || !d->routines.empty() || !d->objects.empty();
@@ -281,6 +366,46 @@ ScriptContext::listObjects(const NameResolutionContext &ctx,CatalogObjectKind ki
   if(out.size()>limit)out.resize(limit);
   return out;
 }
+std::vector<std::string> ScriptContext::listTableIndexes(const NameResolutionContext &ctx,
+    const std::vector<std::string> &name, std::size_t limit) const {
+  const auto declared = d->relations.find(d->key(ctx, name));
+  if (declared != d->relations.end() && declared->second.state != State::Present) return {};
+  auto out = declared == d->relations.end() && d->baseCurrent()
+      ? d->base->listTableIndexes(ctx, name, limit) : std::vector<std::string>{};
+  const auto table = findTable(ctx, name);
+  if (!table || (table->kind != ObjectKind::Table && d->dialect != Dialect::SQLServer)) return out;
+  const NameResolutionContext owner{table->database, table->schema, d->dialect};
+  const auto canonicalOwner = d->canonical(table->name);
+  const auto ownerKey = d->key(owner, {table->name});
+  const bool tableOwned = mysql(d->dialect) || d->dialect == Dialect::SQLServer;
+  const auto dropKey = [&](const std::string &index) {
+    return Impl::ObjectKey{CatalogObjectKind::Index, d->key(owner, {index}),
+                          tableOwned ? canonicalOwner : std::string{}};
+  };
+  out.erase(std::remove_if(out.begin(), out.end(), [&](const auto &index) {
+    return d->objects.count(dropKey(index)) != 0;
+  }), out.end());
+  for (const auto &[entry, object] : d->objects) {
+    if (out.size() >= limit) break;
+    const auto &[kind, key, parent] = entry;
+    if (kind == CatalogObjectKind::Index && object && key.database == ownerKey.database &&
+        key.schema == ownerKey.schema && d->canonical(object->parent) == canonicalOwner)
+      out.push_back(object->name);
+  }
+  return out;
+}
+std::vector<std::string> ScriptContext::tableIndexKeys(const NameResolutionContext &ctx,
+    const std::vector<std::string> &name, std::string_view index) const {
+  const auto table = findTable(ctx, name);
+  if (!table) return {};
+  const NameResolutionContext owner{table->database, table->schema, d->dialect};
+  const bool tableOwned = mysql(d->dialect) || d->dialect == Dialect::SQLServer;
+  const auto found = d->objects.find({CatalogObjectKind::Index, d->key(owner, {std::string(index)}),
+                                    tableOwned ? d->canonical(table->name) : std::string{}});
+  if (found != d->objects.end()) return found->second ? found->second->indexKeys : std::vector<std::string>{};
+  if (d->relations.count(d->key(ctx, name)) || !d->baseCurrent()) return {};
+  return d->base->tableIndexKeys(ctx, name, index);
+}
 std::vector<TableDefinition>
 ScriptContext::listRelations(const NameResolutionContext &ctx,
                              std::size_t limit) const {
@@ -288,9 +413,10 @@ ScriptContext::listRelations(const NameResolutionContext &ctx,
 }
 std::vector<TableDefinition>
 ScriptContext::matchingRelations(const NameResolutionContext &ctx,std::size_t limit,
-                                 const CatalogNameFilter &accept) const {
-  const auto visible=[&](const std::string &database,const std::string &schema,const std::string &name) {
-    return (!accept || accept(database,schema,name)) &&
+                                 const RelationNameFilter &accept) const {
+  const auto visible=[&](const std::string &database,const std::string &schema,
+                         const std::string &name, ObjectKind kind) {
+    return (!accept || accept(database,schema,name,kind)) &&
         !d->relations.count(d->key({database,schema,d->dialect},{name}));
   };
   auto out = d->baseCurrent() ? d->base->matchingRelations(ctx,limit,visible)
@@ -298,7 +424,7 @@ ScriptContext::matchingRelations(const NameResolutionContext &ctx,std::size_t li
   for (const auto &entry : d->relations)
     if (out.size() < limit && entry.second.state == State::Present &&
         entry.first.database == d->canonical(ctx.database) &&
-        (!accept || accept(entry.second.table.database,entry.second.table.schema,entry.second.table.name)))
+        (!accept || accept(entry.second.table.database,entry.second.table.schema,entry.second.table.name,entry.second.table.kind)))
       out.push_back(entry.second.table);
   if (out.size() > limit)
     out.resize(limit);
@@ -313,19 +439,32 @@ ScriptContext::findRoutines(const NameResolutionContext &ctx,
   const auto key = d->key(ctx, name);
   for (const auto &routine : d->routines)
     if (routine.procedure == procedure &&
-        d->key({routine.database, routine.schema, d->dialect}, {routine.name})
-                .database == key.database &&
-        d->key({routine.database, routine.schema, d->dialect}, {routine.name})
-                .schema == key.schema &&
-        (mysql(d->dialect) ? fold(routine.name) == fold(key.name)
-                           : relationNameEquals(routine.name, key.name)))
+        (routine.packageName.empty()
+          ? d->key({routine.database, routine.schema, d->dialect}, {routine.name}).database == key.database &&
+            d->key({routine.database, routine.schema, d->dialect}, {routine.name}).schema == key.schema &&
+            (mysql(d->dialect) ? fold(routine.name) == fold(key.name) : relationNameEquals(routine.name, key.name))
+          : oraclePackagedRoutineMatches(ctx, routine, name)))
       out.push_back(routine);
+  if (d->dialect == Dialect::Oracle && name.size() >= 2 && name.size() <= 3) {
+    const auto &owner = name.size() == 3 ? name.front() : ctx.schema;
+    const auto package = d->packages.find(d->packageKey(ctx.database, owner, name[name.size() - 2]));
+    if (package != d->packages.end()) {
+      out.erase(std::remove_if(out.begin(), out.end(), [&](const auto &item) {
+        return oraclePackagedRoutineMatches(ctx, item, name);
+      }), out.end());
+      for (const auto &item : package->second)
+        if (item.procedure == procedure && item.name == name.back()) out.push_back(item);
+    }
+  }
   return out;
 }
 bool ScriptContext::routineLookupComplete(const NameResolutionContext &ctx,
                                           const std::vector<std::string> &name,
                                           bool procedure) const {
   if (!findRoutines(ctx, name, procedure).empty())
+    return true;
+  if (d->dialect == Dialect::Oracle && name.size() == 3 &&
+      d->packages.count(d->packageKey(ctx.database, name[0], name[1])))
     return true;
   return d->baseCurrent() &&
          d->base->routineLookupComplete(ctx, name, procedure);
@@ -337,14 +476,25 @@ ScriptContext::listRoutines(const NameResolutionContext &ctx, bool procedure,
 }
 std::vector<RoutineDefinition>
 ScriptContext::matchingRoutines(const NameResolutionContext &ctx,bool procedure,std::size_t limit,
-                                const CatalogNameFilter &accept) const {
-  auto out = d->baseCurrent() ? d->base->matchingRoutines(ctx,procedure,limit,accept)
-                              : std::vector<RoutineDefinition>{};
-  for (const auto &routine : d->routines)
-    if (out.size() < limit && routine.procedure == procedure &&
-        relationNameEquals(routine.database, ctx.database) &&
-        (!accept || accept(routine.database,routine.schema,routine.name)))
-      out.push_back(routine);
+                                const RoutineNameFilter &accept) const {
+  auto out = d->baseCurrent() ? d->base->matchingRoutines(ctx, procedure, limit,
+      [&](const auto &database, const auto &schema, const auto &package, const auto &name) {
+        return (package.empty() || !d->packages.count(d->packageKey(database, schema, package))) &&
+               (!accept || accept(database, schema, package, name));
+      }) : std::vector<RoutineDefinition>{};
+  const auto append = [&](const auto &routines) {
+    for (const auto &routine : routines) {
+      if (out.size() >= limit) break;
+      if (routine.procedure == procedure && relationNameEquals(routine.database, ctx.database) &&
+          (!accept || accept(routine.database, routine.schema, routine.packageName, routine.name)))
+        out.push_back(routine);
+    }
+  };
+  append(d->routines);
+  for (const auto &package : d->packages) {
+    if (out.size() >= limit) break;
+    append(package.second);
+  }
   if (out.size() > limit)
     out.resize(limit);
   return out;
@@ -379,6 +529,35 @@ ScriptContext::declareRoutine(const std::vector<std::string> &name,
   d->routines.push_back(std::move(definition));
   return {};
 }
+std::optional<Diagnostic> ScriptContext::observe(const RoutineCompilation &routine) {
+  const auto &ast = routine.ast;
+  if (ast.oraclePackageBody || ast.mysqlEvent) return {};
+  if (!ast.anonymousBlock)
+    return declareRoutine(ast.name, routineSignature(ast), ast.origin, ast.ifNotExists);
+  // An anonymous block executes now. A routine definition only declares a name.
+  for (const auto &node : routine.model.nodes) {
+    if (node.syntax.dynamicSqlArguments || node.syntax.oracleDynamicSql ||
+        std::any_of(node.code.queries.begin(), node.code.queries.end(),
+                    [](const auto &query) { return query.kind == StatementKind::Call; })) {
+      invalidate();
+      return {};
+    }
+  }
+  return {};
+}
+namespace {
+std::optional<Diagnostic> checkPostgresPreparedCall(const ModelStatement &statement, bool allocated,
+                                                    bool known, std::optional<std::size_t> parameters) {
+  const auto &command = *statement.prepared;
+  if (known && !allocated)
+    return Diagnostic{DiagnosticCode::InvalidQueryShape, statement.origin,
+                      "prepared statement is not allocated: " + command.name};
+  if (command.action == PreparedAction::Execute && parameters && *parameters != command.arguments.size())
+    return Diagnostic{DiagnosticCode::InvalidQueryShape, statement.origin,
+                      "EXECUTE argument count does not match the prepared statement"};
+  return {};
+}
+}
 std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
                                                  QueryId id) {
   if (!id || id > program.queries.size())
@@ -386,6 +565,115 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
                       {},
                       "invalid script statement reference"};
   const auto &q = program.queries[id - 1];
+  if (q.postgresExplain) {
+    if (q.source && q.source <= program.queries.size()) {
+      const auto &statement = program.queries[q.source - 1];
+      if (statement.prepared && statement.prepared->action == PreparedAction::Execute) {
+        if (!q.postgresExplain->analyze()) {
+          const auto known = d->prepared.find(statement.prepared->name);
+          return checkPostgresPreparedCall(statement, known != d->prepared.end() && known->second.allocated,
+              known != d->prepared.end() || d->preparedNamespaceComplete,
+              known != d->prepared.end() ? known->second.parameters : std::nullopt);
+        }
+        return observe(program, q.source);
+      }
+      if (q.postgresExplain->analyze() && (statement.kind == StatementKind::Create || statement.currentOf))
+        return observe(program, q.source);
+    }
+    return {};
+  }
+  if (q.currentOf && !q.currentOf->localSymbol && d->dialect == Dialect::PostgreSQL) {
+    const auto &reference = *q.currentOf;
+    const auto cursor = d->cursors.find(reference.name);
+    if (cursor != d->cursors.end() ? !cursor->second.open : d->cursorNamespaceComplete)
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, reference.nameOrigin,
+                        "cursor is closed or undeclared: " + reference.name};
+  }
+  if (q.kind == StatementKind::DeclareTableVariable)
+    return declareSqlServerLocalTable(d->names, q);
+  if (q.sqlServerCursor) {
+    const auto &cursor = *q.sqlServerCursor;
+    using Action = SqlServerCursorAction;
+    const auto spelling = fold(cursor.name);
+    if (cursor.action == Action::Declare || cursor.action == Action::DeclareVariable ||
+        cursor.action == Action::Assign) {
+      const bool variable = cursor.reference == CursorReferenceKind::Variable;
+      const bool global = !variable && cursor.scope == SqlServerCursorScope::Global;
+      if (d->sqlServerCursors.size() < 1024 || d->sqlServerCursors.count({global, spelling}))
+        d->sqlServerCursors[{global, spelling}] = cursor.name;
+    } else if (cursor.action == Action::Deallocate) {
+      const bool global = cursor.reference == CursorReferenceKind::Global;
+      if (!d->sqlServerCursors.erase({global, spelling}) &&
+          cursor.reference == CursorReferenceKind::Named)
+        d->sqlServerCursors.erase({true, spelling});
+    }
+    return {};
+  }
+  if (q.mysqlHandler) {
+    const auto &command = *q.mysqlHandler;
+    const auto &alias = command.alias ? *command.alias : command.name.back();
+    const auto key = d->canonical(alias);
+    const auto active = mysqlHandler(alias);
+    if (command.action == MySqlHandlerAction::Read || command.action == MySqlHandlerAction::Close) {
+      if (active && !active->open)
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, command.nameOrigin,
+                          "HANDLER was closed earlier in this script: " + alias};
+      if (command.action == MySqlHandlerAction::Read) return {};
+    } else if (active && active->open) {
+      return Diagnostic{DiagnosticCode::DuplicateAlias, command.nameOrigin,
+                        "HANDLER already has an open table or alias: " + alias};
+    }
+    if (alias.size() > 1024 || (!d->mysqlHandlers.count(key) && d->mysqlHandlers.size() >= 1024))
+      return Diagnostic{DiagnosticCode::ResourceLimit, command.nameOrigin, "HANDLER context limit exceeded"};
+    if (command.action == MySqlHandlerAction::Close) {
+      d->mysqlHandlers[key] = {alias, {}, false};
+    } else {
+      auto name = command.name;
+      if (name.size() == 1 && !q.context.database.empty()) name.insert(name.begin(), q.context.database);
+      d->mysqlHandlers[key] = {alias, std::move(name), true};
+    }
+    return {};
+  }
+  if (q.postgresCursor) {
+    const auto &command = *q.postgresCursor;
+    using Action = PgCursorAction;
+    if (command.action == Action::Close && command.all) {
+      d->cursors.clear();
+      d->cursorNamespaceComplete = true;
+      return {};
+    }
+    const auto known = d->cursors.find(command.name);
+    const bool used = known != d->cursors.end();
+    const bool open = used && known->second.open;
+    if (command.action == Action::Declare || command.action == Action::Close) {
+      if (command.name.empty() || command.name.size() > 4096 ||
+          (!used && d->cursors.size() >= 1024))
+        return Diagnostic{DiagnosticCode::ResourceLimit, q.origin, "cursor declaration context limit exceeded"};
+    }
+    if (command.action == Action::Declare) {
+      if (open)
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "cursor is already declared: " + command.name};
+      d->cursors[command.name] = {++d->cursorGeneration, true, command.hold == true, command.scroll};
+      return {};
+    }
+    if (!open && (used || d->cursorNamespaceComplete))
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "cursor is closed or undeclared: " + command.name};
+    if (command.action == Action::Close) {
+      d->cursors[command.name].open = false;
+    } else if (open && known->second.scroll == PgCursorScroll::No) {
+      const auto direction = command.direction;
+      const bool movesBackwards = direction == PgCursorDirection::Prior ||
+          (direction == PgCursorDirection::Backward && (!command.count || *command.count > 0)) ||
+          ((direction == PgCursorDirection::Forward || direction == PgCursorDirection::Relative) &&
+           command.count && *command.count < 0);
+      if (movesBackwards)
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "cursor was declared NO SCROLL: " + command.name};
+    }
+    return {};
+  }
+  if (d->transactionStart && q.sqliteMaintenance && q.sqliteMaintenance->action == SqliteMaintenanceAction::Vacuum)
+    return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
+                      "SQLite VACUUM must run outside the active script transaction"};
   if (q.role) {
     if (q.role->scope == RoleScope::Session)
       d->clearDeclarations();
@@ -393,14 +681,27 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
   }
   if (q.prepared) {
     const auto &command = *q.prepared;
-    const auto name = fold(command.name);
+    const bool postgres = d->dialect == Dialect::PostgreSQL;
+    if (postgres && command.action == PreparedAction::Deallocate && command.all) {
+      d->prepared.clear();
+      d->preparedNamespaceComplete = true;
+      return {};
+    }
+    const auto name = postgres ? command.name : fold(command.name);
     const auto known = d->prepared.find(name);
     if (name.empty() || name.size() > 4096 ||
         (known == d->prepared.end() && d->prepared.size() >= 1024))
       return Diagnostic{DiagnosticCode::ResourceLimit, q.origin, "prepared statement context limit exceeded"};
     if (command.action == PreparedAction::Prepare) {
+      if (postgres && known != d->prepared.end() && known->second.allocated)
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "prepared statement already exists: " + name};
       d->prepared[name] = {true, command.parameterCount, command.preservesHandles};
     } else {
+      if (postgres)
+        if (auto error = checkPostgresPreparedCall(q, known != d->prepared.end() && known->second.allocated,
+                known != d->prepared.end() || d->preparedNamespaceComplete,
+                known != d->prepared.end() ? known->second.parameters : std::nullopt))
+          return error;
       if (known != d->prepared.end() && !known->second.allocated)
         return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "prepared statement has been deallocated: " + command.name};
       if (command.action == PreparedAction::Deallocate) {
@@ -412,7 +713,7 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
                             "EXECUTE USING argument count does not match the prepared statement"};
         // A runtime statement may execute DDL or invoke a procedure that
         // alters the session's prepared statements.
-        if (known != d->prepared.end() && known->second.preservesHandles)
+        if (postgres || (known != d->prepared.end() && known->second.preservesHandles))
           d->clearDeclarations();
         else
           invalidate();
@@ -436,6 +737,10 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       d->begin();
       break;
     case TransactionAction::Commit:
+      for (auto &[name, cursor] : d->cursors) {
+        (void)name;
+        if (!cursor.held) cursor.open = false;
+      }
       d->finish();
       if (control.chain == TransactionEndOption::Yes) d->begin();
       break;
@@ -486,9 +791,76 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     invalidate();
     return {};
   }
+  if (q.package) {
+    const auto &package = *q.package;
+    if (package.drop && package.bodyOnly) {
+      d->finish();
+      return {}; // A body drop keeps the public specification and its declarations.
+    }
+    const auto owner = d->key(d->names, package.name);
+    auto charge = sizeof(Key) + owner.database.size() + owner.schema.size() + owner.name.size();
+    std::vector<RoutineDefinition> declared;
+    for (const auto &member : package.declarations) {
+      const bool procedure = member.kind == PackageDeclarationKind::Procedure;
+      if (!procedure && member.kind != PackageDeclarationKind::Function) continue;
+      RoutineDefinition routine{owner.database, owner.schema, member.name,
+                                member.parameters.size(), member.parameters.size(), procedure};
+      routine.packageName = owner.name;
+      routine.kind = procedure ? RoutineKind::Procedure : RoutineKind::Scalar;
+      routine.resultType = typeCategory(member.type.name, d->dialect);
+      if (!procedure)
+        routine.sqlType = std::make_shared<const SqlType>(
+            resolveDeclaredType(member.type, d->dialect, TypeUse::Signature).type);
+      auto parameters = std::make_shared<std::vector<RoutineFormalParameter>>();
+      charge += sizeof(RoutineDefinition) + member.name.size() + routine.packageName.size() +
+                owner.database.size() + owner.schema.size() + typeSyntaxBytes(member.type);
+      for (const auto &parameter : member.parameters) {
+        if (parameter.defaultValue) --routine.minArguments;
+        parameters->push_back({parameter.name, parameter.defaultValue != 0});
+        charge += sizeof(RoutineFormalParameter) + parameter.name.size();
+      }
+      routine.parameters = std::move(parameters);
+      declared.push_back(std::move(routine));
+      if (declared.size() >= 1024 || charge > 8 * 1024 * 1024 - d->bytes)
+        return Diagnostic{DiagnosticCode::ResourceLimit, q.origin, "script package signature budget exceeded"};
+    }
+    if ((d->packages.size() >= 1024 && !d->packages.count(owner)) ||
+        charge > 8 * 1024 * 1024 - d->bytes)
+      return Diagnostic{DiagnosticCode::ResourceLimit, q.origin, "script package declaration budget exceeded"};
+    d->finish(); // Oracle package DDL implicitly commits.
+    d->packages.insert_or_assign(owner, std::move(declared));
+    d->bytes += charge;
+    const Impl::ObjectKey object{CatalogObjectKind::Package, owner, {}};
+    if (package.drop) d->putObject(object, {});
+    else d->putObject(object, CatalogObjectDefinition{CatalogObjectKind::Package,
+        owner.database, owner.schema, owner.name, {}, "PL/SQL package"});
+    return {};
+  }
   if (!q.ddl)
     return {};
   const auto &ddl = *q.ddl;
+  const bool tableChanged = ddl.object == ObjectKind::Table &&
+      (q.kind == StatementKind::Alter || q.kind == StatementKind::Drop ||
+       q.kind == StatementKind::Truncate || q.kind == StatementKind::Rename);
+  const bool indexChanged = ddl.object == ObjectKind::Index && !ddl.indexedTable.empty() &&
+      (q.kind == StatementKind::Create || q.kind == StatementKind::Drop);
+  if (!d->mysqlHandlers.empty() && (tableChanged || indexChanged)) {
+    for (auto &[alias, handler] : d->mysqlHandlers) {
+      (void)alias;
+      if (!handler.open) continue;
+      const auto source = d->key(q.context, handler.table);
+      const auto affects = [&](const auto &target) {
+        const auto key = d->key(q.context, target);
+        return source.database == key.database && source.schema == key.schema && source.name == key.name;
+      };
+      if (indexChanged ? affects(ddl.indexedTable) :
+          (!ddl.name.empty() && affects(ddl.name)) ||
+          std::any_of(ddl.names.begin(), ddl.names.end(), affects) ||
+          std::any_of(ddl.renames.begin(), ddl.renames.end(),
+                      [&](const auto &rename) { return affects(rename.first); }))
+        handler.open = false;
+    }
+  }
   if (ddl.definitions.size() > 8192 || ddl.columns.size() > 8192 ||
       ddl.actions.size() > 8192)
     return Diagnostic{DiagnosticCode::ResourceLimit, q.origin,
@@ -509,10 +881,19 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       const auto parent=ddl.object==ObjectKind::Index && !ddl.indexedTable.empty()?ddl.indexedTable.back():std::string{};
       const auto owner=ddl.object==ObjectKind::Index && (mysql(d->dialect) || d->dialect==Dialect::SQLServer)?d->canonical(parent):std::string{};
       std::size_t charge=sizeof(CatalogObjectDefinition)+sizeof(Key)+key.database.size()*2+key.schema.size()*2+key.name.size()*2+parent.size()*2;
+      std::vector<std::string> keys;
+      if (present && ddl.object == ObjectKind::Index && d->dialect == Dialect::SQLServer) {
+        for (const auto &entry : ddl.keys) {
+          const auto &expression = q.expressions.at(entry.expression);
+          if (expression.kind != ExprKind::Name || expression.name.size() != 1) { keys.clear(); break; }
+          keys.push_back(expression.name.front());
+          charge += sizeof(std::string) + keys.back().size();
+        }
+      }
       if(d->objects.size()>=1024 || charge>8*1024*1024-d->bytes)
         return Diagnostic{DiagnosticCode::ResourceLimit,q.origin,"script object context budget exceeded"};
       d->bytes+=charge;
-      if(present)d->putObject({kind,key,owner},CatalogObjectDefinition{kind,key.database,key.schema,name.empty()?std::string{}:name.back(),parent,"script declaration"});
+      if(present)d->putObject({kind,key,owner},CatalogObjectDefinition{kind,key.database,key.schema,name.empty()?std::string{}:name.back(),parent,"script declaration",std::move(keys)});
       else d->putObject({kind,key,owner},std::nullopt);
       return {};
     };
@@ -541,10 +922,18 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       invalidate();
     return {};
   }
-  if (q.kind == StatementKind::Create) {
+  const bool replacingView = q.kind == StatementKind::Alter && ddl.object == ObjectKind::View && q.source;
+  if (q.kind == StatementKind::Create || replacingView) {
+    if (replacingView) {
+      const auto target = findTable(q.context, ddl.name);
+      if (!target && tableLookupComplete(q.context, ddl.name))
+        return Diagnostic{DiagnosticCode::UnknownTable, q.origin, "view to alter does not exist"};
+      if (target && target->kind != ObjectKind::View)
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "view definition targets a different object kind"};
+    }
     auto prior = d->relations.find(key);
     if (prior != d->relations.end() && prior->second.state == State::Present &&
-        !ddl.ifNotExists && !ddl.orReplace && !ddl.temporary)
+        !ddl.ifNotExists && !ddl.orReplace && !ddl.sqlServerCreateOrAlter && !replacingView && !ddl.temporary)
       return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
                         "relation is already declared in this script context"};
     if (ddl.ifNotExists) {
@@ -695,6 +1084,9 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
           column->nonNullKnown=action.kind==AlterKind::SetNotNull;
           column->sqlType=std::make_shared<const SqlType>(std::move(type));
         }
+      } else if (action.kind == AlterKind::EnableRowSecurity ||
+                 action.kind == AlterKind::DisableRowSecurity) {
+        table.rowSecurityDisabledKnown = action.kind == AlterKind::DisableRowSecurity;
       } else if (action.kind == AlterKind::RenameTable && action.newName) {
         table.name = *action.newName;
         newKey.name = d->canonical(table.name);
@@ -707,7 +1099,10 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
                   q.origin);
   }
   if (q.kind == StatementKind::Rename) {
+    // A MySQL RENAME TABLE closes handlers on the source tables only.
+    auto handlers = std::move(d->mysqlHandlers);
     invalidate();
+    d->mysqlHandlers = std::move(handlers);
     return {};
   }
   return {};

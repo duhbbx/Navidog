@@ -103,6 +103,7 @@ SqlType pgNumericLiteral(std::string_view spelling, bool negative = false) {
   return type;
 }
 SqlType tsqlNumericLiteral(std::string_view spelling) {
+  if (!spelling.empty() && spelling.front() == '-') spelling.remove_prefix(1);
   SqlType type;
   type.nullability = Nullability::NotNull;
   if (spelling.find_first_of("eE") != std::string_view::npos) {
@@ -545,6 +546,17 @@ class Inference {
   }
   void outerNullable(std::size_t query) {
     const auto &q=c.model.queries[query];auto &nullable=nullableTables[query];nullable.resize(q.tables.size());
+    if (q.postgresReturning) {
+      const bool losesSource = q.kind == StatementKind::Merge &&
+          std::any_of(q.mergeClauses.begin(), q.mergeClauses.end(), [](const auto &branch) {
+            return branch.match == MergeMatch::NotMatchedSource && branch.action != MergeAction::Nothing;
+          });
+      for (std::size_t i = 0; i < q.tables.size(); ++i) {
+        const auto &table = q.tables[i];
+        if (table.rowVersion) nullable[i] = postgresRowVersionMayBeMissing(q, *table.rowVersion);
+        else if (losesSource && !table.pseudo && q.targetTable != i) nullable[i] = true;
+      }
+    }
     auto mark=[&](RelationId root) {
       std::vector<RelationId> work{root};std::set<RelationId> seen;
       while(!work.empty()) {
@@ -563,6 +575,8 @@ class Inference {
   SqlType projected(QueryId query,std::size_t column,std::size_t depth) {
     if(!query || query>c.model.queries.size())return {};
     const auto &q=c.model.queries[query-1];
+    if (q.sqlServerOutput && q.sqlServerOutput->mode != SqlServerOutputMode::Browse)
+      return column == 0 ? sqlServerSerializedType(*q.sqlServerOutput) : SqlType{};
     const auto &fields=q.kind==StatementKind::Select?q.projections:q.returning;
     if(column>=fields.size())return {};
     // An expanded star can shift later expression ordinals. Its bound
@@ -887,6 +901,11 @@ class Inference {
         report("numeric RANGE ordering requires a compatible numeric offset");
     }
   }
+  bool definitelyNonCollatable(const SqlType &type) const {
+    const auto family = type.family;
+    return type.opaqueName.empty() && family != TypeFamily::Unknown && family != TypeFamily::Null &&
+           family != TypeFamily::String && family != TypeFamily::Character && family != TypeFamily::VarCharacter;
+  }
   SqlType expression(QueryId query,ExprId id,std::size_t depth) {
     tick(depth);
     if(!query || query>c.model.queries.size() || !id || id>=c.model.queries[query-1].expressions.size())return {};
@@ -899,16 +918,36 @@ class Inference {
     auto child=[&](std::size_t index){return index<operands.size()?operands[index]:SqlType{};};
     if(e.outputColumn && *e.outputColumn<q.projections.size() && q.projections[*e.outputColumn].expression!=id)
       type=expression(query,q.projections[*e.outputColumn].expression,depth+1);
+    else if (e.localRecordMember) {
+      if (e.kind != ExprKind::Star && e.localRecord)
+        for (const auto &column : e.localRecord->columns)
+          if (column.name == e.name.back() && column.sqlType) {
+            type = *column.sqlType;
+            type.nullability = Nullability::Unknown;
+            break;
+          }
+    }
     else if(e.localSymbol && localTypes.count(e.localSymbol) && localTypes.at(e.localSymbol))type=*localTypes.at(e.localSymbol);
     else if(e.binding)type=binding(*e.binding,depth+1);
+    else if(e.rowBinding) {
+      const auto &row = *e.rowBinding;
+      const auto &owner = c.model.queries.at(row.scope - 1);
+      type = {};
+      type.opaqueName = owner.target ? owner.target->name : std::vector<std::string>{"record"};
+      type.nullability = nullableTables.at(row.scope - 1).at(row.table) ? Nullability::Nullable : Nullability::NotNull;
+    }
     else if(!e.coalescedBindings.empty()) {
       std::vector<SqlType> columns;for(const auto &column:e.coalescedBindings)columns.push_back(binding(column,depth+1));
       type=common(columns);type.nullability=Nullability::Unknown;
     } else switch(e.kind) {
     case ExprKind::Null:type=categoryType(ValueType::Null);break;
+    case ExprKind::HierarchyValue:
+      type.family=TypeFamily::Decimal; // Oracle NUMBER without declared precision or scale.
+      type.nullability=Nullability::NotNull;
+      break;
     case ExprKind::MergeAction: {
       static const auto actionType=catalogTypeFromText(Dialect::SQLServer,"nvarchar(10)").value_or(SqlType{});
-      type=actionType;
+      type=c.dialect == Dialect::PostgreSQL ? catalogTypeFromText(Dialect::PostgreSQL,"text").value_or(SqlType{}) : actionType;
       type.nullability=Nullability::NotNull;
       break;
     }
@@ -918,9 +957,12 @@ class Inference {
       if(c.dialect==Dialect::PostgreSQL)type.family=TypeFamily::Unknown;
       break;
     case ExprKind::Parameter:
+      if (c.dialect == Dialect::SQLite && q.sqliteMaintenance && q.sqliteMaintenance->filename == id)
+        type = categoryType(ValueType::String);
       if (!e.localSymbol && c.dialect == Dialect::PostgreSQL && !e.value.empty() && e.value.front() == '$') {
         const auto &resolved = c.model.types.get(e.sqlType);
-        if (resolved.family == TypeFamily::Unknown) type.flavor = "postgres-bind-parameter";
+        if (const auto *declared = preparedParameterType(q, e)) type = *declared;
+        else if (resolved.family == TypeFamily::Unknown) type.flavor = "postgres-bind-parameter";
         else type = resolved;
       }
       break;
@@ -972,6 +1014,22 @@ class Inference {
         type.nullability=Nullability::Unknown;
       }
       break;
+    case ExprKind::Collate: {
+      type = child(0);
+      const auto family = type.family;
+      if (c.dialect == Dialect::PostgreSQL &&
+          (family == TypeFamily::Null || type.flavor == "untyped-string-literal")) {
+        const auto nullable = type.nullability;
+        type = catalogTypeFromText(c.dialect, "text").value_or(SqlType{});
+        type.nullability = nullable;
+      }
+      if ((c.dialect == Dialect::PostgreSQL || c.dialect == Dialect::SQLServer) &&
+          definitelyNonCollatable(type))
+        c.report(DiagnosticCode::InvalidQueryShape, e.origin, "COLLATE requires a collatable character expression");
+      type.collation = e.name;
+      e.type = valueCategory(type);
+      break;
+    }
     case ExprKind::Cast:case ExprKind::Convert:
       if(e.castType) {
         validate(*e.castType,TypeUse::Cast);const auto resolved=resolveDeclaredType(*e.castType,c.dialect,TypeUse::Cast);
@@ -994,6 +1052,7 @@ class Inference {
     case ExprKind::Unary:
       if(e.value=="IS NULL" || e.value=="IS NOT NULL")type=categoryType(ValueType::Boolean,Nullability::NotNull);
       else {type=e.value=="NOT"?categoryType(ValueType::Boolean):child(0);type.nullability=combined(operands);}
+      if (e.value == "PRIOR") type.nullability = Nullability::Nullable;
       if (c.dialect == Dialect::PostgreSQL && e.value == "-" && e.operands.size() == 1) {
         // PostgreSQL folds chains of raw negative constants before choosing
         // int4/int8/numeric. Unary plus and casts remain actual operators.
@@ -1182,8 +1241,76 @@ class Inference {
       if(!operands.empty())branches.push_back(operands.back());
       type=commonResult(branches, e.origin);break;
     }
+    case ExprKind::BinaryLiteral:
+      type.family = TypeFamily::VarBinary;
+      type.length = (e.value.size() + 1) / 2;
+      type.lengthUnit = LengthUnit::Bytes;
+      type.nullability = Nullability::NotNull;
+      break;
+    case ExprKind::OutputArgument:
+    case ExprKind::NamedArgument: type = child(0); break;
     case ExprKind::Call: {
-      const auto op=builtinOperator(c.dialect,e.name,e.nameQuoted,e.operands.size());
+      const auto op=builtinOperator(c.dialect,e.name,e.nameQuoted,e.argumentCount());
+      if (e.postgresAggregateOrder) operands.resize(e.argumentCount());
+      if (c.dialect == Dialect::PostgreSQL && op &&
+          (!e.routineResolved || e.routineSchema == "pg_catalog")) {
+        if (op->name == "ARRAY_AGG" && operands.size() == 1) {
+          type = commonResult({child(0)});
+          if (type.family != TypeFamily::Unknown || !type.opaqueName.empty()) type.arrayDimensions = 1;
+          type.nullability = Nullability::Nullable;
+          break;
+        }
+        if (op->name == "JSON_AGG" || op->name == "JSON_OBJECT_AGG" ||
+            op->name == "JSONB_AGG" || op->name == "JSONB_OBJECT_AGG" || op->name == "XMLAGG") {
+          type = {};
+          type.opaqueName = {op->name == "XMLAGG" ? "xml" : op->name.rfind("JSONB", 0) == 0 ? "jsonb" : "json"};
+          type.nullability = Nullability::Nullable;
+          break;
+        }
+        if (op->name == "STRING_AGG" && valueCategory(child(0)) == ValueType::Binary) {
+          type = child(0);
+          type.nullability = Nullability::Nullable;
+          break;
+        }
+      }
+      if (e.mysqlGroupConcat) {
+        const auto count = e.mysqlGroupConcat->arguments;
+        bool known = true, binary = false, text = false;
+        for (std::size_t i = 0; i < count; ++i) {
+          const auto &arg = child(i);
+          if (arg.family == TypeFamily::Null) continue;
+          known &= arg.family != TypeFamily::Unknown && arg.opaqueName.empty();
+          const bool bytes = arg.family == TypeFamily::Binary || arg.family == TypeFamily::VarBinary ||
+                             arg.family == TypeFamily::Bytes;
+          binary |= bytes;
+          text |= !bytes;
+        }
+        type = {};
+        if (known && binary != text) type.family = binary ? TypeFamily::VarBinary : TypeFamily::VarCharacter;
+        type.nullability = Nullability::Nullable;
+        break;
+      }
+      if (c.dialect == Dialect::Oracle && e.oracleListAgg) {
+        const auto &measure = child(0);
+        type = {};
+        if (measure.family == TypeFamily::VarBinary && measure.flavor != "BLOB") {
+          type.family = TypeFamily::VarBinary;
+          type.lengthUnit = LengthUnit::Bytes;
+        } else if (measure.family != TypeFamily::Unknown) {
+          type.family = TypeFamily::VarCharacter;
+          type.lengthUnit = LengthUnit::Bytes;
+          type.nationalCharacter = false;
+        }
+        type.nullability = Nullability::Nullable;
+        break;
+      }
+      if (c.dialect == Dialect::PostgreSQL && op && op->name == "ROW_TO_JSON" &&
+          (!e.routineResolved || e.routineSchema == "pg_catalog")) {
+        type = {};
+        type.opaqueName = {"json"};
+        type.nullability = combined(operands);
+        break;
+      }
       if (c.dialect==Dialect::SQLServer && e.jsonConstructor) {
         if (e.jsonConstructor->returningJson) {
           type={};
@@ -1487,6 +1614,14 @@ class Inference {
     }
     e.sqlType=intern(std::move(type));state=2;return c.model.types.get(e.sqlType);
   }
+  static const SqlType *preparedParameterType(const ModelStatement &query, const ModelExpression &value) {
+    const auto &parameters = query.context.postgresPreparedParameters;
+    if (!parameters) return nullptr;
+    const auto ordinal = postgresParameterOrdinal(value.value);
+    if (!ordinal || *ordinal > parameters->size()) return nullptr;
+    const auto &type = parameters->at(*ordinal - 1);
+    return type.family == TypeFamily::Unknown ? nullptr : &type;
+  }
   bool parameterTypes() {
     if (c.dialect != Dialect::PostgreSQL || c.names.environment != SemanticEnvironment::Sql)
       return false;
@@ -1517,7 +1652,8 @@ class Inference {
           return c.model.types.get(q.expressions.at(id).sqlType);
         };
         const auto observe = [&](const ModelStatement &owner, ExprId id, const SqlType &expectedType) {
-          if (!id || id >= owner.expressions.size() || !parameter(owner.expressions[id])) return;
+          if (!id || id >= owner.expressions.size() || !parameter(owner.expressions[id]) ||
+              preparedParameterType(owner, owner.expressions[id])) return;
           auto scalarType = expectedType;
           scalarType.arrayDimensions = 0;
           if (!knownPgCategory(scalarType)) return;
@@ -1633,8 +1769,14 @@ class Inference {
         here(q.where, boolean);
         here(q.qualify, boolean);
         here(q.having, boolean);
-        here(q.conflict.targetWhere, boolean);
-        here(q.conflict.where, boolean);
+        if (q.hierarchy) {
+          here(q.hierarchy->startWith, boolean);
+          here(q.hierarchy->connectBy, boolean);
+        }
+        for (const auto &arm : q.conflicts) {
+          here(arm.targetWhere, boolean);
+          here(arm.where, boolean);
+        }
         here(q.mergeOn, boolean);
         for (const auto &clause : q.mergeClauses) here(clause.condition, boolean);
         if ((localParameters || q.insertSource == InsertSource::Query) && q.catalogChecked &&
@@ -1688,7 +1830,7 @@ class Inference {
               }
             };
             assigned(q.assignments);
-            assigned(q.conflict.assignments);
+            for (const auto &arm : q.conflicts) assigned(arm.assignments);
             if (q.insertSource == InsertSource::Values)
               for (const auto &values : q.rows) row(q.columns, values);
             if (q.insertSource == InsertSource::Query && q.source > first && q.source <= end) {
@@ -1810,7 +1952,19 @@ public:
       for (auto &q:c.model.queries)
         for (auto &t:q.tables)
           if (t.pivot) finalizePostgresPivot(q,t);
-    for (const auto &q : c.model.queries) recursiveTypes(q);
+    for (const auto &q : c.model.queries) {
+      recursiveTypes(q);
+      if (c.dialect != Dialect::PostgreSQL || q.kind != StatementKind::Create ||
+          !q.ddl || q.ddl->object != ObjectKind::Index) continue;
+      for (const auto &key : q.ddl->keys) {
+        tick(0);
+        if (key.collation.empty()) continue;
+        const auto &value = q.expressions.at(key.expression);
+        if (definitelyNonCollatable(c.model.types.get(value.sqlType)))
+          c.report(DiagnosticCode::InvalidQueryShape, key.collationOrigin,
+                   "index COLLATE requires a collatable character expression");
+      }
+    }
     if (c.dialect==Dialect::PostgreSQL)
       for (const auto &q:c.model.queries)
         for (const auto id:{q.limit,q.offset}) if (id) {
@@ -1861,4 +2015,52 @@ public:
 };
 }
 void inferSqlTypes(Compilation &compilation) { Inference(compilation).run(); }
+SqlType postgresCycleMarkType(Compilation &c, const ModelExpression &mark, const ModelExpression &normal) {
+  const auto typeOf = [&](const ModelExpression &entry) {
+    switch (entry.kind) {
+    case ExprKind::Number: return pgNumericLiteral(entry.value);
+    case ExprKind::Boolean: return categoryType(ValueType::Boolean, Nullability::NotNull);
+    case ExprKind::Null: return categoryType(ValueType::Null, Nullability::Nullable);
+    case ExprKind::String: {
+      auto type = categoryType(ValueType::String, Nullability::NotNull);
+      type.flavor = "untyped-string-literal";
+      return type;
+    }
+    case ExprKind::TypedLiteral:
+      if (entry.castType) return resolveDeclaredType(*entry.castType, Dialect::PostgreSQL, TypeUse::Literal).type;
+      break;
+    case ExprKind::Interval: {
+      SqlType type;
+      type.family = TypeFamily::Interval;
+      return type;
+    }
+    default: break;
+    }
+    return SqlType{};
+  };
+  auto marked = typeOf(mark), unmarked = typeOf(normal);
+  const auto markCategory = knownPgCategory(marked), defaultCategory = knownPgCategory(unmarked);
+  if (markCategory && defaultCategory && markCategory != defaultCategory) {
+    c.report(DiagnosticCode::InvalidQueryShape, normal.origin, "CYCLE mark and default must have a common PostgreSQL type");
+    return {};
+  }
+  auto result = pgCommon({marked, unmarked});
+  if (result.opaqueName == std::vector<std::string>{"json"} ||
+      result.opaqueName == std::vector<std::string>{"pg_catalog", "json"})
+    c.report(DiagnosticCode::InvalidQueryShape, mark.origin, "CYCLE mark type json has no inequality operator");
+  if (result.family == TypeFamily::Boolean) {
+    for (const auto *value : {&mark, &normal}) {
+      if (value->kind != ExprKind::String) continue;
+      const auto first = value->value.find_first_not_of(" \t\n\r\f\v");
+      const auto last = value->value.find_last_not_of(" \t\n\r\f\v");
+      const auto word = first == std::string::npos ? std::string{} :
+          asciiUpper(std::string_view(value->value).substr(first, last - first + 1));
+      static constexpr std::string_view valid[] = {"1", "0", "T", "TR", "TRU", "TRUE", "F", "FA", "FAL", "FALS", "FALSE",
+          "Y", "YE", "YES", "N", "NO", "ON", "OF", "OFF"};
+      if (std::find(std::begin(valid), std::end(valid), word) == std::end(valid))
+        c.report(DiagnosticCode::InvalidQueryShape, value->origin, "CYCLE mark literal cannot be coerced to PostgreSQL boolean");
+    }
+  }
+  return result;
+}
 } // namespace navidog::sql::compiler

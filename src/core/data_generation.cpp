@@ -3,6 +3,8 @@
 #include "navidog/data_edit.hpp"
 #include <QDate>
 #include <QElapsedTimer>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QLocale>
 #include <QMap>
 #include <QRegularExpression>
@@ -23,7 +25,7 @@ const QVector<QPair<QString, QString>>& ruleOptions() {
     static const QVector<QPair<QString, QString>> choices{
         {"default", "数据库默认值"}, {"sequence", "递增整数"}, {"number", "数值分布"},
         {"name", "随机姓名"}, {"regex", "正则文本"}, {"temporal", "日期 / 时间分布"},
-        {"choice", "加权候选值"}, {"foreign", "引用已有外键"}, {"series", "文本加序号"},
+        {"choice", "加权候选值"}, {"enum", "枚举候选值"}, {"foreign", "引用已有外键"}, {"series", "文本加序号"},
         {"constant", "固定值"}, {"null", "NULL"}
     };
     return choices;
@@ -53,6 +55,8 @@ QStringList generationRuleKeys() {
 
 QString generationRuleExample(const QString& kind, const TableColumn& column) {
     const auto type = fieldType(column);
+    if (kind == "enum" && !type.enumValues.isEmpty())
+        return QString::fromUtf8(QJsonDocument(QJsonArray::fromStringList(type.enumValues)).toJson(QJsonDocument::Compact));
     if (kind == "sequence") return "auto";
     if (kind == "regex") return type.width == 1 ? "[A-Z]" : "[A-Z0-9]{2,8}";
     if (kind == "name") return "中文";
@@ -73,6 +77,7 @@ QString generationRuleExample(const QString& kind, const TableColumn& column) {
     }
     if (kind == "series") return !type.width || type.width >= 8 ? "sample_" : QString{};
     if (kind == "constant") {
+        if (type.family == Family::Enum) return type.enumValues.value(0);
         if (type.family == Family::Binary) return "hex:00";
         if (type.family == Family::Boolean) return "true";
         if (type.family == Family::Date) return QDate::currentDate().toString(Qt::ISODate);
@@ -99,7 +104,8 @@ QJsonObject suggestedGenerationRules(const TableDefinition& table, K kind) {
         QString rule = "default";
         if (foreign.contains(name) && !generation::readOnlyColumn(column)) rule = "foreign";
         else if (!defaultValue) {
-            if (type.family == Family::Integer && (column.primaryKey || name == "id")) rule = "sequence";
+            if (generation::requiresEnumRule(column, type, kind)) rule = "enum";
+            else if (type.family == Family::Integer && (column.primaryKey || name == "id")) rule = "sequence";
             else if (type.family == Family::Integer || type.family == Family::Decimal) rule = "number";
             else if (type.family == Family::Date || type.family == Family::Time || type.family == Family::DateTime) rule = "temporal";
             else if (type.family == Family::Boolean) rule = "choice";
@@ -110,7 +116,7 @@ QJsonObject suggestedGenerationRules(const TableDefinition& table, K kind) {
                 else rule = "regex";
             } else if (column.nullable) rule = "null";
         }
-        auto value = generationRuleExample(rule, column);
+        auto value = rule == "enum" ? QString{} : generationRuleExample(rule, column);
         if (rule == "name" && isMySqlFamily(kind)) {
             const auto charset = column.collation.isEmpty() ? table.charset.toLower()
                 : column.collation.section('_', 0, 0).toLower();
@@ -470,6 +476,7 @@ void validateValue(const Field& field, const QVariant& value, K kind) {
 int typedBytes(const Field& field, const QVariant& value, K driver) {
     if (!field.omitted && !field.foreignUnavailable && (!value.isValid() || value.isNull())) return 0;
     const auto& type = field.type;
+    if (type.family == Family::Enum && isMySqlFamily(driver)) return type.enumValues.size() > 255 ? 2 : 1;
     if (type.family == Family::Boolean) return 1;
     if (type.family == Family::Integer) {
         if (driver == K::SQLite && !field.omitted) {
@@ -779,6 +786,8 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
         }
         if (count > 1 && field.unique && field.rule.kind == "constant")
             fail("唯一字段不能为多行使用同一个固定值：" + field.definition->name);
+        if (field.unique && field.rule.kind == "enum" && count > field.type.enumValues.size())
+            fail("枚举候选值数量不足，无法满足字段唯一约束：" + field.definition->name);
     }
 
     Random random(task.generation.seed);

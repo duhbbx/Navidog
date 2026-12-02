@@ -1,0 +1,99 @@
+catalog inventory_fixture <<DDL
+CREATE TABLE inventory (id NUMBER PRIMARY KEY, amount NUMBER);
+DDL
+
+case weak-refcursor-static routine-valid catalog=inventory_fixture <<SQL
+DECLARE
+  work_cursor SYS_REFCURSOR;
+  present_qty NUMBER;
+BEGIN
+  OPEN work_cursor FOR SELECT amount FROM inventory WHERE id = 1;
+  FETCH work_cursor INTO present_qty;
+  IF work_cursor%ISOPEN THEN
+    CLOSE work_cursor;
+  END IF;
+END;
+/
+SQL
+
+case weak-refcursor-dynamic routine-valid <<SQL
+DECLARE
+  work_cursor SYS_REFCURSOR;
+  wanted_id NUMBER := 2;
+  present_qty NUMBER;
+BEGIN
+  OPEN work_cursor FOR 'SELECT amount FROM inventory WHERE id = :id' USING IN wanted_id;
+  FETCH work_cursor INTO present_qty;
+  CLOSE work_cursor;
+END;
+/
+SQL
+
+case weak-refcursor-out-param routine-valid catalog=inventory_fixture <<SQL
+CREATE OR REPLACE PROCEDURE open_items(work_cursor OUT SYS_REFCURSOR) AS
+BEGIN
+  OPEN work_cursor FOR SELECT amount FROM inventory ORDER BY id;
+END;
+/
+SQL
+
+case weak-refcursor-unknown-column routine-error UnknownColumn catalog=inventory_fixture <<SQL
+DECLARE
+  work_cursor SYS_REFCURSOR;
+BEGIN
+  OPEN work_cursor FOR SELECT missing FROM inventory;
+END;
+/
+SQL
+
+case weak-refcursor-open-without-query routine-error ExpectedToken <<SQL
+DECLARE
+  work_cursor SYS_REFCURSOR;
+BEGIN
+  OPEN work_cursor;
+END;
+/
+SQL
+
+case weak-refcursor-shadowed routine-error InvalidQueryShape <<SQL
+DECLARE
+  CURSOR item_cursor IS SELECT 1 AS quantity FROM SYS.DUAL;
+BEGIN
+  DECLARE item_cursor NUMBER;
+  BEGIN
+    OPEN item_cursor;
+  END;
+END;
+/
+SQL
+
+case weak-refcursor-static-using-join routine-valid catalog=inventory_fixture <<SQL
+DECLARE
+  work_cursor SYS_REFCURSOR;
+  wanted_id NUMBER := 1;
+BEGIN
+  OPEN work_cursor FOR SELECT id FROM inventory a JOIN inventory b USING (id)
+  WHERE id = wanted_id;
+  CLOSE work_cursor;
+END;
+/
+SQL
+
+case open-cursor-output-bind-invalid routine-error InvalidQueryShape <<SQL
+DECLARE
+  work_cursor SYS_REFCURSOR;
+  wanted_id NUMBER;
+BEGIN
+  OPEN work_cursor FOR 'SELECT :id FROM dual' USING OUT wanted_id;
+END;
+/
+SQL
+
+case open-cursor-parenthesized-query-invalid routine-error ExpectedToken <<SQL
+DECLARE
+  work_cursor SYS_REFCURSOR;
+BEGIN
+  OPEN work_cursor FOR (SELECT 1 FROM dual);
+END;
+/
+SQL

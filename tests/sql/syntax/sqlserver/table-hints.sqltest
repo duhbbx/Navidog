@@ -1,0 +1,144 @@
+catalog hinted <<DDL
+CREATE TABLE dbo.events (id int NOT NULL, parent_id int);
+CREATE TABLE dbo.incoming (id int NOT NULL, parent_id int);
+DDL
+
+case typed-locked-join valid catalog=hinted <<SQL
+SELECT e.id FROM dbo.events AS e WITH (ROWLOCK, INDEX (ix_parent, 1))
+JOIN dbo.incoming i WITH (UPDLOCK, READPAST) ON e.id=i.id;
+SQL
+
+case heap-index-by-assignment valid <<SQL
+SELECT * FROM dbo.events WITH (INDEX = 0, FORCESCAN);
+SQL
+
+case force-seek-with-key-prefix valid catalog=hinted <<SQL
+SELECT * FROM dbo.events e WITH (FORCESEEK (ix_parent (parent_id, id))) WHERE e.id=1;
+SQL
+
+case force-seek-by-index-id valid catalog=hinted <<SQL
+SELECT * FROM dbo.events WITH (FORCESEEK (2 (parent_id)));
+SQL
+
+case force-seek-with-separate-index valid catalog=hinted <<SQL
+SELECT * FROM dbo.events WITH (FORCESEEK, INDEX (ix_parent));
+SQL
+
+case legacy-parenthesized-with-trailing-alias valid catalog=hinted <<SQL
+SELECT e.id FROM dbo.events (NOLOCK) AS e;
+SQL
+
+case legacy-parenthesized-after-alias valid catalog=hinted <<SQL
+SELECT e.id FROM dbo.events e (UPDLOCK);
+SQL
+
+case bare-holdlock valid catalog=hinted <<SQL
+SELECT id FROM dbo.events HOLDLOCK;
+SQL
+
+case bare-nolock-is-an-alias valid catalog=hinted <<SQL
+SELECT NOLOCK.id FROM dbo.events NOLOCK;
+SQL
+
+case legacy-multi-arguments-mean-table-function valid <<SQL
+SELECT v.* FROM (VALUES (1, 2)) AS source(NOLOCK, READPAST)
+CROSS APPLY dbo.f(NOLOCK, READPAST) AS v;
+SQL
+
+case legacy-whitespace-separators-with-with valid <<SQL
+SELECT * FROM dbo.events WITH (UPDLOCK READPAST);
+SQL
+
+case insert-hint-before-column-list valid catalog=hinted <<SQL
+INSERT INTO dbo.events WITH (TABLOCK) (id) VALUES (1);
+SQL
+
+case update-with-target-alias-bound-by-from valid catalog=hinted <<SQL
+UPDATE e WITH (UPDLOCK, READPAST) SET parent_id=0 FROM dbo.events e WHERE e.id=1;
+SQL
+
+case update-with-source-index valid catalog=hinted <<SQL
+UPDATE e SET parent_id=i.parent_id FROM dbo.events e JOIN dbo.incoming i WITH (INDEX(ix_new)) ON e.id=i.id;
+SQL
+
+case delete-with-target-hints valid catalog=hinted <<SQL
+DELETE FROM dbo.events WITH (ROWLOCK, UPDLOCK) WHERE id=1;
+SQL
+
+case merge-hints-before-alias valid catalog=hinted <<SQL
+MERGE dbo.events WITH (HOLDLOCK, INDEX(ix_parent)) AS e
+USING dbo.incoming i WITH (READPAST) ON e.id=i.id
+WHEN MATCHED THEN UPDATE SET e.parent_id=i.parent_id;
+SQL
+
+case spatial-cells-literal valid <<SQL
+SELECT * FROM dbo.events WITH (SPATIAL_WINDOW_MAX_CELLS = 8192);
+SQL
+
+case empty-hint-list syntax-error ExpectedToken <<SQL
+SELECT * FROM dbo.events WITH ();
+SQL
+
+case legacy-hints-after-alias-require-with-for-list syntax-error ExpectedToken <<SQL
+SELECT * FROM dbo.events AS e (UPDLOCK, READPAST);
+SQL
+
+case index-assignment-does-not-take-list syntax-error ExpectedToken <<SQL
+SELECT * FROM dbo.events WITH (INDEX = (0));
+SQL
+
+case direct-insert-index-hint syntax-error ExpectedToken <<SQL
+INSERT INTO dbo.events WITH (INDEX (ix_parent)) (id) VALUES (1);
+SQL
+
+case alias-after-modern-from-hint syntax-error ExpectedToken <<SQL
+SELECT * FROM dbo.events WITH (NOLOCK) AS e;
+SQL
+
+case derived-with-table-hint syntax-error ExpectedToken <<SQL
+SELECT * FROM (SELECT 1 AS id) AS e WITH (NOLOCK);
+SQL
+
+case sql-server-scan-and-seek-conflict semantic-error InvalidQueryShape <<SQL
+SELECT * FROM dbo.events WITH (FORCESEEK, FORCESCAN);
+SQL
+
+case sql-server-duplicate-index-clause semantic-error InvalidQueryShape <<SQL
+SELECT * FROM dbo.events WITH (INDEX (ix_child), INDEX (ix_parent));
+SQL
+
+case row-and-table-size-conflict semantic-error InvalidQueryShape <<SQL
+SELECT * FROM dbo.events WITH (ROWLOCK, TABLOCK);
+SQL
+
+case dirty-and-repeatable-read-conflict semantic-error InvalidQueryShape <<SQL
+SELECT * FROM dbo.events WITH (NOLOCK, REPEATABLEREAD);
+SQL
+
+case named-force-seek-plus-index-conflict semantic-error InvalidQueryShape <<SQL
+SELECT * FROM dbo.events WITH (FORCESEEK (ix_parent (parent_id)), INDEX(ix_child));
+SQL
+
+case heap-does-not-support-seek semantic-error InvalidQueryShape <<SQL
+SELECT * FROM dbo.events WITH (FORCESEEK (0 (id)));
+SQL
+
+case seek-column-belongs-to-table semantic-error UnknownColumn catalog=hinted <<SQL
+SELECT * FROM dbo.events WITH (FORCESEEK (ix_parent (missing_column)));
+SQL
+
+case excessive-cells semantic-error InvalidQueryShape <<SQL
+SELECT * FROM dbo.events WITH (SPATIAL_WINDOW_MAX_CELLS = 8193);
+SQL
+
+case no-uncommitted-dml-target semantic-error InvalidQueryShape <<SQL
+DELETE FROM dbo.events WITH (NOLOCK) WHERE id=1;
+SQL
+
+case no-force-scan-on-update-target semantic-error InvalidQueryShape <<SQL
+UPDATE dbo.events WITH (FORCESCAN) SET id=1;
+SQL
+
+case bulk-hint-needs-bulk-source semantic-error InvalidQueryShape <<SQL
+INSERT INTO dbo.events WITH (KEEPIDENTITY) VALUES (1);
+SQL

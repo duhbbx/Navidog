@@ -1,0 +1,141 @@
+case positional-values valid <<SQL
+EXECUTE dbo.recalculate 10, N'test', @counter OUTPUT;
+SQL
+
+case named-arguments-with-return-status valid <<SQL
+EXEC @rc = app.dbo.recalculate @amount = 10, @counter = @out OUTPUT WITH RECOMPILE;
+SQL
+
+case mixed-with-default valid <<SQL
+EXEC dbo.recalculate 10, @flag = DEFAULT;
+SQL
+
+case negative-decimal-with-short-output valid <<SQL
+EXEC @rc = dbo.recalculate @amount = -2.5, @counter = @out OUT;
+SQL
+
+case variable-module valid <<SQL
+EXEC @rc = @procedure_name @amount = @value;
+SQL
+
+case omitted-schema valid <<SQL
+EXEC app..recalculate @flag = NULL;
+SQL
+
+case linked-server-qualification valid <<SQL
+EXEC [LinkedServer].[app].[dbo].[recalculate] @amount = 1;
+SQL
+
+case result-policy-options valid <<SQL
+EXEC dbo.recalculate WITH RESULT SETS NONE, RECOMPILE;
+EXEC dbo.recalculate WITH RESULT SETS UNDEFINED;
+SQL
+
+case system-variable-and-binary-values valid <<SQL
+EXEC dbo.recalculate @@SPID, 0x, 0Xf, 0x0012;
+SQL
+
+case binary-values-in-select valid <<SQL
+SELECT 0x0001 AS payload, 0x10 AS other_payload;
+SQL
+
+case positive-sign-syntax syntax-error ExpectedToken <<SQL
+EXEC dbo.recalculate +3;
+SQL
+
+case invalid-binary-digit syntax-error ExpectedToken <<SQL
+EXEC dbo.recalculate 0xZ3;
+SQL
+
+case positional-after-named syntax-error ExpectedToken <<SQL
+EXEC dbo.recalculate @flag = 1, 2;
+SQL
+
+case duplicate-argument-name semantic-error RoutineArgumentName <<SQL
+EXEC dbo.recalculate @flag = 1, @flag = 2;
+SQL
+
+case output-requires-variable syntax-error ExpectedToken <<SQL
+EXEC dbo.recalculate @counter = 5 OUTPUT;
+SQL
+
+case default-does-not-take-output syntax-error ExpectedToken <<SQL
+EXEC dbo.recalculate @counter = DEFAULT OUTPUT;
+SQL
+
+case expression-is-not-a-module-argument syntax-error ExpectedToken <<SQL
+EXEC dbo.recalculate GETDATE();
+SQL
+
+case dynamic-query-string valid <<SQL
+EXEC (N'SELECT 1');
+EXEC (@command + N'SELECT 2' + @suffix);
+EXEC (N'SELECT 1') AS USER = N'reader' WITH RESULT SETS UNDEFINED;
+EXEC (N'SELECT 1') AS LOGIN = 'operator';
+EXEC (N'SELECT ?', 5, @amount OUT) AT [analytics server] WITH RESULT SETS NONE;
+SQL
+
+case dynamic-query-fragment-must-be-string syntax-error ExpectedToken <<SQL
+EXEC (N'SELECT 1' + 5);
+SQL
+
+case dynamic-query-return-status syntax-error ExpectedToken <<SQL
+EXEC @result = (N'SELECT 1');
+SQL
+
+case dynamic-query-output-must-be-variable syntax-error ExpectedToken <<SQL
+EXEC (N'SELECT ?', 5 OUTPUT) AT analytics;
+SQL
+
+case dynamic-query-impersonated-principal syntax-error ExpectedToken <<SQL
+EXEC (N'SELECT 1') AS USER = @reader;
+SQL
+
+case dynamic-query-in-procedure routine-valid <<SQL
+CREATE PROCEDURE dbo.read_dynamic @keyword nvarchar(40)
+AS
+BEGIN
+  DECLARE @command nvarchar(100) = N'SELECT 1';
+  EXEC (@command + @keyword);
+END;
+SQL
+
+case dynamic-query-unknown-local routine-error UnknownColumn <<SQL
+CREATE PROCEDURE dbo.read_dynamic AS
+BEGIN
+  EXEC (N'SELECT 1' + @undeclared_cmd);
+END;
+SQL
+
+case dynamic-query-not-supported-in-function routine-error InvalidQueryShape <<SQL
+CREATE FUNCTION dbo.read_dynamic() RETURNS INT AS
+BEGIN
+  EXEC (N'SELECT 1');
+  RETURN 1;
+END;
+SQL
+
+case explicit-result-set-schema unsupported <<SQL
+EXEC dbo.recalculate WITH RESULT SETS ((v int));
+SQL
+
+case routine-nested-execute routine-valid <<SQL
+CREATE PROCEDURE dbo.sequence_flow
+  @message nvarchar(20)
+AS
+BEGIN
+  DECLARE @status int;
+  EXEC @status = dbo.recalculate @name = @message;
+END;
+SQL
+
+case sp-executesql-typed-declarations valid <<SQL
+EXEC sys.sp_executesql
+  @stmt = N'SELECT @id, @label',
+  @params = N'@id DECIMAL(9, 2), @label NVARCHAR(50) OUTPUT',
+  @id = 1,
+  @label = @local_label OUTPUT;
+EXEC app.sys.sp_executesql N'SELECT id FROM dbo.items';
+EXEC sp_executesql N'SELECT @table_id FROM @data',
+    N'@table_id int, @data dbo.ItemList READONLY', 1, @selected_data;
+SQL

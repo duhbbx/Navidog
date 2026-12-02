@@ -1,0 +1,43 @@
+catalog orders <<DDL
+CREATE TABLE orders(id int, total numeric);
+DDL
+
+case comment-column-with-qualified-owner valid <<SQL
+COMMENT ON COLUMN public.orders."OrderTotal" IS 'Total before tax';
+SQL
+
+case comment-missing-column semantic-error UnknownColumn catalog=orders <<SQL
+COMMENT ON COLUMN orders.unavailable_field IS 'A description';
+SQL
+
+case comment-without-relation syntax-error ExpectedToken <<SQL
+COMMENT ON COLUMN amount IS 'A description';
+SQL
+
+case comment-existing-function-with-argument-type valid <<SQL
+COMMENT ON FUNCTION billing.charges(IN p_amount numeric(10, 2), OUT message text) IS 'Current rate';
+SQL
+
+case comment-variadic-routine valid <<SQL
+COMMENT ON ROUTINE billing.labels(variadic p_tags text[]) IS NULL;
+SQL
+
+case comment-procedure-omitted-signature valid <<SQL
+COMMENT ON PROCEDURE billing.refresh_totals IS 'Refresh the totals';
+SQL
+
+case drop-mixed-signature-forms valid <<SQL
+DROP FUNCTION IF EXISTS billing.charges(IN amount integer), billing.charges(text), cleanup(), only_one RESTRICT;
+SQL
+
+case drop-routine-mode-after-name valid <<SQL
+DROP ROUTINE billing.worker(p_total INOUT bigint, p_summary OUT text) CASCADE;
+SQL
+
+case drop-anchored-signature valid <<SQL
+DROP PROCEDURE billing.worker(billing.accounts.id%TYPE);
+SQL
+
+case drop-signature-requires-type syntax-error ExpectedToken <<SQL
+DROP PROCEDURE worker(IN);
+SQL

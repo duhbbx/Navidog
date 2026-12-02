@@ -1,0 +1,103 @@
+catalog inventory_fixture <<DDL
+CREATE TABLE inventory (id integer PRIMARY KEY, qty integer);
+DDL
+
+case plpgsql-select-tail-assignment routine-valid catalog=inventory_fixture <<SQL
+DO $$
+DECLARE current_qty integer;
+BEGIN
+  current_qty := max(i.qty) FROM inventory AS i WHERE i.id > 0;
+END;
+$$;
+SQL
+
+case plpgsql-select-tail-default routine-valid catalog=inventory_fixture <<SQL
+DO $$
+DECLARE current_qty integer DEFAULT i.qty FROM inventory AS i WHERE i.id = 1;
+BEGIN NULL; END;
+$$;
+SQL
+
+case plpgsql-select-tail-condition routine-valid catalog=inventory_fixture <<SQL
+DO $$
+BEGIN
+  IF i.qty < 10 FROM inventory AS i WHERE i.id = 1 THEN NULL; END IF;
+END;
+$$;
+SQL
+
+case plpgsql-select-tail-return routine-valid catalog=inventory_fixture <<SQL
+CREATE FUNCTION get_qty() RETURNS integer LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN DISTINCT i.qty AS remaining FROM inventory AS i ORDER BY remaining LIMIT 1;
+END;
+$$;
+SQL
+
+case plpgsql-select-tail-missing-table routine-error UnknownTable catalog=inventory_fixture <<SQL
+DO $$
+DECLARE current_qty integer;
+BEGIN current_qty := qty FROM missing_inventory; END;
+$$;
+SQL
+
+case plpgsql-select-tail-missing-column routine-error UnknownColumn catalog=inventory_fixture <<SQL
+DO $$
+DECLARE current_qty integer;
+BEGIN current_qty := i.invalid_qty FROM inventory AS i; END;
+$$;
+SQL
+
+case plpgsql-select-tail-ambiguous-variable routine-error AmbiguousColumn catalog=inventory_fixture <<SQL
+DO $$
+DECLARE qty integer; current_qty integer;
+BEGIN current_qty := qty FROM inventory WHERE id = 1; END;
+$$;
+SQL
+
+case plpgsql-select-tail-qualified-variable routine-valid catalog=inventory_fixture <<SQL
+DO $$
+<<routine_block>>
+DECLARE qty integer := 3; current_qty integer;
+BEGIN current_qty := i.qty + routine_block.qty FROM inventory i WHERE i.id = 1; END;
+$$;
+SQL
+
+case plpgsql-select-tail-two-columns routine-error InvalidQueryShape catalog=inventory_fixture <<SQL
+DO $$
+DECLARE x integer;
+BEGIN x := id, qty FROM inventory WHERE id = 1; END;
+$$;
+SQL
+
+case plpgsql-select-tail-expanded-star routine-error InvalidQueryShape catalog=inventory_fixture <<SQL
+DO $$
+DECLARE row_value record;
+BEGIN row_value := i.* FROM inventory i WHERE id = 1; END;
+$$;
+SQL
+
+case plpgsql-select-tail-into-table-invalid routine-error UnsupportedSyntax catalog=inventory_fixture <<SQL
+DO $$
+DECLARE result_qty integer;
+BEGIN result_qty := qty INTO copy_of_inventory FROM inventory WHERE id = 1; END;
+$$;
+SQL
+
+case plpgsql-select-tail-top-level-union-invalid routine-error InvalidQueryShape <<SQL
+CREATE FUNCTION get_qty() RETURNS integer LANGUAGE plpgsql AS $$
+BEGIN RETURN 1 UNION ALL SELECT 2; END;
+$$;
+SQL
+
+case plpgsql-select-tail-nested-union routine-valid <<SQL
+CREATE FUNCTION get_qty() RETURNS integer LANGUAGE plpgsql AS $$
+BEGIN RETURN (SELECT 1 WHERE false UNION ALL SELECT 2); END;
+$$;
+SQL
+
+case plpgsql-select-tail-window routine-valid catalog=inventory_fixture <<SQL
+CREATE FUNCTION get_qty() RETURNS bigint LANGUAGE plpgsql AS $$
+BEGIN RETURN SUM(qty) OVER (ORDER BY id) FROM inventory ORDER BY id DESC LIMIT 1; END;
+$$;
+SQL

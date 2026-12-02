@@ -1,0 +1,104 @@
+case row-filter-and-several-events valid <<SQL
+CREATE TRIGGER audit_changes AFTER INSERT OR UPDATE OF note, id ON public.settings
+FOR EACH ROW WHEN (new.id > 3) EXECUTE FUNCTION logging.audit('channel', 13, "Case");
+SQL
+
+case referenced-table-and-deferrability valid <<SQL
+CREATE CONSTRAINT TRIGGER audit_reference AFTER UPDATE ON settings FROM referenced
+DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION audit_reference();
+SQL
+
+case transition-tables valid <<SQL
+CREATE OR REPLACE TRIGGER audit_changes AFTER UPDATE ON settings
+REFERENCING NEW TABLE AS refreshed OLD TABLE AS previous
+FOR EACH STATEMENT EXECUTE FUNCTION audit_changes();
+SQL
+
+case legacy-handler-keyword valid <<SQL
+CREATE TRIGGER audit_changes AFTER DELETE ON settings FOR EACH ROW EXECUTE PROCEDURE audit_changes();
+SQL
+
+case truncate-statement-event valid <<SQL
+CREATE TRIGGER audit_remove AFTER TRUNCATE ON settings EXECUTE FUNCTION audit_changes();
+SQL
+
+case drop-on-owning-table valid <<SQL
+DROP TRIGGER IF EXISTS audit_changes ON public.settings CASCADE;
+SQL
+
+case cannot-use-row-trigger-on-truncate semantic-error InvalidQueryShape <<SQL
+CREATE TRIGGER audit_changes AFTER TRUNCATE ON settings FOR EACH ROW EXECUTE FUNCTION audit_changes();
+SQL
+
+case bad-transition-multiple-events semantic-error InvalidQueryShape <<SQL
+CREATE TRIGGER audit_changes AFTER INSERT OR UPDATE ON settings REFERENCING NEW TABLE AS next
+EXECUTE FUNCTION audit_changes();
+SQL
+
+case old-row-unavailable semantic-error UnknownColumn <<SQL
+CREATE TRIGGER audit_changes AFTER INSERT OR UPDATE ON settings FOR EACH ROW WHEN(old.id > 1)
+EXECUTE FUNCTION audit_changes();
+SQL
+
+case statement-when-cannot-read-row semantic-error UnknownColumn <<SQL
+CREATE TRIGGER audit_changes AFTER UPDATE ON settings FOR EACH STATEMENT WHEN(new.id > 1)
+EXECUTE FUNCTION audit_changes();
+SQL
+
+case predicate-must-be-boolean semantic-error InvalidQueryShape <<SQL
+CREATE TRIGGER audit_changes AFTER UPDATE ON settings WHEN(1) EXECUTE FUNCTION audit_changes();
+SQL
+
+case predicate-cannot-have-subquery semantic-error InvalidQueryShape <<SQL
+CREATE TRIGGER audit_changes AFTER UPDATE ON settings WHEN(EXISTS (SELECT 1)) EXECUTE FUNCTION audit_changes();
+SQL
+
+case trigger-arguments-are-literals syntax-error ExpectedToken <<SQL
+CREATE TRIGGER audit_changes AFTER UPDATE ON settings EXECUTE FUNCTION audit_changes(-1);
+SQL
+
+case function-different-from-trigger-call semantic-error InvalidQueryShape <<SQL
+SELECT suppress_redundant_updates_trigger();
+SQL
+
+case compare-entire-old-and-new-row valid <<SQL
+CREATE TRIGGER audit_changes AFTER UPDATE ON settings FOR EACH ROW
+WHEN (OLD.* IS DISTINCT FROM NEW.*) EXECUTE FUNCTION audit_changes();
+SQL
+
+case implicit-trigger-row-and-metadata-variables routine-valid <<SQL
+CREATE FUNCTION audit_update() RETURNS trigger AS $body$
+BEGIN
+  IF TG_OP = 'UPDATE' AND OLD.note IS DISTINCT FROM NEW.note THEN
+    NEW.note := coalesce(TG_ARGV[0], NEW.note);
+    audit_update.NEW."Next" := TG_NARGS;
+  END IF;
+  RETURN NEW;
+END;
+$body$ LANGUAGE plpgsql;
+SQL
+
+case trigger-row-expansion-in-embedded-sql routine-valid <<SQL
+CREATE FUNCTION audit_insert() RETURNS pg_catalog.trigger LANGUAGE plpgsql AS $body$
+BEGIN
+  INSERT INTO audit_log SELECT NEW.*;
+  RETURN NEW;
+END;
+$body$;
+SQL
+
+case cannot-reference-trigger-variable-in-plain-function routine-error UnknownColumn <<SQL
+CREATE FUNCTION audit_value() RETURNS text AS $body$
+BEGIN
+  RETURN TG_OP;
+END;
+$body$ LANGUAGE plpgsql;
+SQL
+
+case trigger-arguments-belong-to-tg-argv routine-error InvalidQueryShape <<SQL
+CREATE FUNCTION audit_value(comment text) RETURNS trigger AS $body$
+BEGIN
+  RETURN NEW;
+END;
+$body$ LANGUAGE plpgsql;
+SQL

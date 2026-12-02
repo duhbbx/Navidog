@@ -1,0 +1,179 @@
+case foreach-elements-and-labeled-exit routine-valid <<SQL
+CREATE FUNCTION sum_values(input integer[]) RETURNS bigint AS $$
+DECLARE item integer; total bigint := 0;
+BEGIN
+  <<outer_loop>>
+  FOREACH item IN ARRAY input LOOP
+    CONTINUE outer_loop WHEN item < 0;
+    total := total + item;
+    EXIT outer_loop WHEN total > 100;
+  END LOOP outer_loop;
+  RETURN total;
+END;
+$$ LANGUAGE plpgsql;
+SQL
+
+case foreach-slices-and-numbered-parameter routine-valid <<SQL
+CREATE FUNCTION product_rows(input integer[][]) RETURNS integer AS $$
+DECLARE cells integer[]; total integer := 0;
+BEGIN
+  FOREACH cells SLICE 1 IN ARRAY $1 LOOP
+    total := total + cells[1] * cells[2];
+  END LOOP;
+  RETURN total;
+END;
+$$ LANGUAGE plpgsql;
+SQL
+
+case foreach-array-from-a-subquery routine-valid <<SQL
+DO $$
+DECLARE item integer;
+BEGIN
+  FOREACH item SLICE 0 IN ARRAY ARRAY(SELECT t.id FROM orders AS t ORDER BY t.id) LOOP
+    NULL;
+  END LOOP;
+END;
+$$;
+SQL
+
+case foreach-composite-and-multiple-destinations routine-valid <<SQL
+CREATE PROCEDURE read_records(input public.inventory[]) LANGUAGE plpgsql AS $$
+DECLARE item_id integer; item_name text; row_item record;
+BEGIN
+  FOREACH item_id, item_name IN ARRAY input LOOP
+    NULL;
+  END LOOP;
+  FOREACH row_item IN ARRAY input LOOP
+    PERFORM upper(row_item.name);
+  END LOOP;
+END;
+$$;
+SQL
+
+case foreach-element-and-record-field routine-valid <<SQL
+DO $$
+DECLARE selected orders%ROWTYPE;
+BEGIN
+  FOREACH selected.id IN ARRAY ARRAY[1,2] LOOP
+    NULL;
+  END LOOP;
+END;
+$$;
+SQL
+
+case foreach-variable-needs-declaration routine-error UnknownColumn <<SQL
+DO $$
+BEGIN
+  FOREACH missing IN ARRAY ARRAY[1,2] LOOP
+    NULL;
+  END LOOP;
+END;
+$$;
+SQL
+
+case foreach-known-scalar-source routine-error InvalidQueryShape <<SQL
+DO $$
+DECLARE item int;
+BEGIN
+  FOREACH item IN ARRAY 42 LOOP
+    NULL;
+  END LOOP;
+END;
+$$;
+SQL
+
+case foreach-null-source routine-error InvalidQueryShape <<SQL
+DO $$
+DECLARE item int;
+BEGIN
+  FOREACH item IN ARRAY NULL LOOP
+    NULL;
+  END LOOP;
+END;
+$$;
+SQL
+
+case foreach-scalar-destination-for-slice routine-error InvalidQueryShape <<SQL
+DO $$
+DECLARE item int;
+BEGIN
+  FOREACH item SLICE 1 IN ARRAY ARRAY[1,2] LOOP
+    NULL;
+  END LOOP;
+END;
+$$;
+SQL
+
+case foreach-array-destination-for-elements routine-error InvalidQueryShape <<SQL
+DO $$
+DECLARE item int[];
+BEGIN
+  FOREACH item IN ARRAY ARRAY[1,2] LOOP
+    NULL;
+  END LOOP;
+END;
+$$;
+SQL
+
+case foreach-list-needs-composite-values routine-error InvalidQueryShape <<SQL
+DO $$
+DECLARE item int; other int;
+BEGIN
+  FOREACH item, other IN ARRAY ARRAY[1,2] LOOP
+    NULL;
+  END LOOP;
+END;
+$$;
+SQL
+
+case foreach-slice-count-cannot-be-negative routine-error ExpectedToken <<SQL
+DO $$
+DECLARE item int[];
+BEGIN
+  FOREACH item SLICE -1 IN ARRAY ARRAY[1,2] LOOP
+    NULL;
+  END LOOP;
+END;
+$$;
+SQL
+
+case foreach-slice-count-limit routine-error InvalidQueryShape <<SQL
+DO $$
+DECLARE item int[];
+BEGIN
+  FOREACH item SLICE 7 IN ARRAY ARRAY[1,2] LOOP
+    NULL;
+  END LOOP;
+END;
+$$;
+SQL
+
+case foreach-quoted-variable routine-valid <<SQL
+CREATE FUNCTION increment() RETURNS int LANGUAGE plpgsql AS $$
+DECLARE "foreach" int := 1;
+BEGIN
+  "foreach" := "foreach" + 1;
+  RETURN "foreach";
+END;
+$$;
+SQL
+
+case foreach-reserved-variable-name routine-error ExpectedToken <<SQL
+DO $$
+DECLARE foreach int;
+BEGIN
+  NULL;
+END;
+$$;
+SQL
+
+case foreach-select-tail-routine-expression routine-valid <<SQL
+DO $$
+DECLARE item integer;
+BEGIN
+  FOREACH item IN ARRAY array_agg(t.id) FROM orders AS t WHERE t.id > 0 LOOP
+    NULL;
+  END LOOP;
+END;
+$$;
+SQL

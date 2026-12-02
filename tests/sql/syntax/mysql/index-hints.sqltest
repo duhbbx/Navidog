@@ -1,0 +1,56 @@
+case hint-for-each-source valid <<SQL
+SELECT t.id FROM reports AS t USE KEY FOR ORDER BY (ix_report_date) IGNORE INDEX FOR JOIN (PRIMARY)
+JOIN categories AS c FORCE INDEX FOR GROUP BY (ix_category) ON c.id=t.category_id;
+SQL
+
+case empty-use-list valid <<SQL
+SELECT * FROM reports USE INDEX ();
+SQL
+
+case repeated-use-lists valid <<SQL
+SELECT * FROM reports USE INDEX (ix_report_date) USE INDEX (ix_status);
+SQL
+
+case partition-alias-and-index valid <<SQL
+SELECT * FROM reports PARTITION (archived) r FORCE INDEX (ix_date);
+SQL
+
+case update-with-source-index valid <<SQL
+UPDATE reports AS r USE INDEX (ix_report_date) SET status=1 WHERE r.id=4;
+SQL
+
+case multi-delete-with-source-index valid <<SQL
+DELETE r FROM reports AS r FORCE INDEX (ix_report_date) WHERE r.id=4;
+SQL
+
+case mixed-methods semantic-error InvalidQueryShape <<SQL
+SELECT * FROM reports USE INDEX FOR ORDER BY (ix_report_date) FORCE INDEX FOR GROUP BY (ix_status);
+SQL
+
+case empty-force-list syntax-error ExpectedToken <<SQL
+SELECT * FROM reports FORCE INDEX ();
+SQL
+
+case empty-ignore-list syntax-error ExpectedToken <<SQL
+SELECT * FROM reports IGNORE INDEX ();
+SQL
+
+case missing-by syntax-error ExpectedToken <<SQL
+SELECT * FROM reports FORCE INDEX FOR ORDER (ix_report_date);
+SQL
+
+case invalid-index-scope syntax-error ExpectedToken <<SQL
+SELECT * FROM reports USE INDEX FOR WHERE (ix_report_date);
+SQL
+
+case no-index-on-insert-target syntax-error ExpectedToken <<SQL
+INSERT INTO reports USE INDEX (ix_report_date) VALUES (4);
+SQL
+
+case no-index-on-single-delete-target syntax-error ExpectedToken <<SQL
+DELETE FROM reports USE INDEX (ix_report_date) WHERE id=4;
+SQL
+
+case no-index-on-derived-tables syntax-error ExpectedToken <<SQL
+SELECT * FROM (SELECT * FROM reports) AS r USE INDEX (ix_report_date);
+SQL

@@ -1,0 +1,30 @@
+case collate-text-array-and-qualification valid <<SQL
+SELECT x.n COLLATE pg_catalog."C", ARRAY['a','B'] COLLATE "POSIX" FROM names AS x
+WHERE upper(x.n) COLLATE "C" = 'A' ORDER BY x.n COLLATE "C";
+SQL
+
+case collate-is-below-unary-and-above-concat valid <<SQL
+SELECT 'a' || 'B' COLLATE "C", 'b' COLLATE "POSIX"::text, NULL COLLATE "C";
+SQL
+
+case collate-retains-projection-name-on-derived-table valid <<SQL
+WITH names AS (SELECT text 'one' AS label)
+SELECT folded.lower FROM (SELECT lower(names.label) COLLATE "C" FROM names) AS folded;
+SQL
+
+case collate-default-and-conflict-column-clauses valid <<SQL
+CREATE TABLE names (label TEXT DEFAULT 'A' COLLATE "C" UNIQUE);
+INSERT INTO names(label) VALUES ('B') ON CONFLICT(label COLLATE "C") DO NOTHING;
+SQL
+
+case collate-cannot-apply-to-integer semantic-error InvalidQueryShape <<SQL
+SELECT 10 COLLATE "C";
+SQL
+
+case collate-cannot-apply-to-integer-array semantic-error InvalidQueryShape <<SQL
+SELECT ARRAY[1, 2] COLLATE "C";
+SQL
+
+case collate-lower-bound-requires-grouping syntax-error ExpectedToken <<SQL
+SELECT 'c' BETWEEN 'b' COLLATE "C" AND 'z';
+SQL

@@ -1,0 +1,3 @@
+case alter-view-unsupported unsupported <<SQL
+ALTER VIEW inventory_report AS SELECT item_id, quantity FROM inventory;
+SQL
