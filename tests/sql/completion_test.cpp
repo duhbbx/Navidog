@@ -62,6 +62,19 @@ void expect(const CompletionResult &r, const std::string &label,
 int main() {
   try {
     {
+      constexpr auto pg = Dialect::PostgreSQL;
+      const std::string prefix = "CREATE TABLE readings (reading integer, display_value integer ";
+      expect(complete(pg, prefix + "GENERATED AL|"), "ALWAYS", CompletionKind::Keyword);
+      expect(complete(pg, prefix + "GENERATED ALWAYS AS (reading + 1) VI|"), "VIRTUAL", CompletionKind::Keyword);
+      expect(complete(pg, prefix + "GENERATED ALWAYS AS (reading + 1) ST|"), "STORED", CompletionKind::Keyword);
+      const auto prior = prefix + "GENERATED ALWAYS AS (reading + 1) ";
+      CompletionOptions options;
+      options.language.postgresMajor = 17;
+      const auto legacy = completeSql(pg, prior, prior.size(), nullptr, {}, options);
+      check(find(legacy, "STORED", CompletionKind::Keyword), "PostgreSQL 17 lost STORED after a generation expression");
+      check(!find(legacy, "VIRTUAL", CompletionKind::Keyword), "PostgreSQL 17 suggested virtual generated columns");
+    }
+    {
       const auto d = Dialect::Db2;
       MemoryCatalog catalog;
       catalog.tables.push_back({"app", "SALES", "ORDERS", {{"ORDER_ID", ValueType::Integer}}});

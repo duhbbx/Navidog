@@ -2113,6 +2113,19 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           featureStatus(target, targetLanguage, SqlFeature::OracleExistenceGuard) != FeatureStatus::Available)
         errors.push_back({DiagnosticCode::UnsupportedVersion, q.origin,
                           "guarded DDL requires an Oracle 19.28 or 23+ conversion target"});
+      if (source == target && target == Dialect::PostgreSQL && model.sourceExtension == SqlExtension::None) {
+        const auto checkGeneration = [&](const auto &column) {
+          if (!column.generated) return;
+          const auto feature = column.stored ? SqlFeature::PostgresStoredGenerated : SqlFeature::PostgresVirtualGenerated;
+          if (featureStatus(target, targetLanguage, feature) != FeatureStatus::Available)
+            errors.push_back({DiagnosticCode::UnsupportedVersion, column.origin,
+                              column.stored ? "stored generated columns require PostgreSQL 12 or later"
+                                            : "virtual generated columns require PostgreSQL 18 or later"});
+        };
+        for (const auto &column : d.definitions) checkGeneration(column);
+        for (const auto &action : d.actions)
+          if (action.column) checkGeneration(*action.column);
+      }
       if (source != target) {
         if ((q.kind == StatementKind::Alter && d.object == ObjectKind::View && q.source) ||
             d.sqlServerCreateOrAlter || !d.sqlServerViewAttributes.empty())

@@ -49,6 +49,8 @@ bool sqliteJsonWalkAvailable(const LanguageOptions &, SqliteJsonWalkKind);
 std::optional<SqliteJsonWalkKind> sqliteJsonWalkRelation(const std::vector<std::string> &);
 TableDefinition sqliteJsonWalkOutput(std::string name);
 std::optional<std::string> validateOracleSessionSetting(const OracleSessionSetting &);
+std::string_view postgresGenerationSystemColumn(const ModelDdl &, const ModelExpression &);
+void validatePostgresGeneratedColumns(Compilation &);
 std::optional<std::string> validateOracleCompilerSetting(const OracleSessionSetting &);
 void validateOracleFlashback(Compilation &);
 void validateTiDbSnapshots(Compilation &);

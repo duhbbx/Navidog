@@ -611,32 +611,61 @@ Parser::columnSpec(bool allowMissingType) {
       col.identity = IdentityKind::Identity;
       identityOptions();
     } else if (at("GENERATED") || (ddlGrammar().mysql && at("AS"))) {
+      if (col.generated || col.identity != IdentityKind::None)
+        fail("duplicate generated column or identity clause");
+      const bool postgres = ddlGrammar().postgres;
+      const auto virtualStatus = featureStatus(context_.dialect, context_.options, SqlFeature::PostgresVirtualGenerated);
+      const auto storedStatus = featureStatus(context_.dialect, context_.options, SqlFeature::PostgresStoredGenerated);
+      const auto offer = [&](std::initializer_list<const char *> words) {
+        if (postgres && completionNameAhead()) {
+          nameCompletionProbe_->keywords.assign(words.begin(), words.end());
+          nameCompletionProbe_->keywordPunctuation = true;
+        }
+      };
       bool generated = eat("GENERATED");
       IdentityKind mode = IdentityKind::GeneratedAlways;
       if (generated) {
+        offer({"ALWAYS", "BY DEFAULT"});
         if (eat("BY")) {
+          offer({"DEFAULT"});
           expect("DEFAULT");
           mode = IdentityKind::GeneratedByDefault;
         } else
           expect("ALWAYS");
       }
+      offer({"AS"});
       expect("AS");
+      if (postgres && mode == IdentityKind::GeneratedAlways && storedStatus != FeatureStatus::RequiresNewerVersion)
+        offer({"IDENTITY", "("});
+      else
+        offer({"IDENTITY"});
       if (eat("IDENTITY")) {
         if (!ddlGrammar().postgres && !ddlGrammar().oracle && !ddlGrammar().h2)
           fail("generated identity is unavailable in this dialect");
         col.identity = mode;
         identityOptions();
       } else {
+        if (postgres && mode != IdentityKind::GeneratedAlways)
+          fail("PostgreSQL generated expressions require GENERATED ALWAYS");
+        if (storedStatus == FeatureStatus::RequiresNewerVersion)
+          fail("PostgreSQL generated columns require server version 12 or later", DiagnosticCode::UnsupportedVersion);
         expect("(");
         col.generated = expression();
         requireScalar(col.generated);
         expect(")");
+        if (virtualStatus == FeatureStatus::Available)
+          offer({"STORED", "VIRTUAL"});
+        else
+          offer({"STORED"});
         if (eat("STORED"))
           col.stored = true;
-        else if (eat("VIRTUAL"))
+        else if (at("VIRTUAL")) {
+          if (postgres && virtualStatus != FeatureStatus::Available)
+            fail("VIRTUAL generated columns require native PostgreSQL 18 or later", DiagnosticCode::UnsupportedVersion);
+          take();
           col.stored = false;
-        else if (ddlGrammar().postgres)
-          fail("PostgreSQL generated columns require STORED in the baseline");
+        } else if (postgres && virtualStatus != FeatureStatus::Available)
+          fail("this PostgreSQL version requires STORED for a generated expression", DiagnosticCode::UnsupportedVersion);
       }
     } else if (eat("COLLATE"))
       col.collation = collationPrecedence() >= 0 ? collationName() : qualifiedName();
@@ -654,6 +683,8 @@ Parser::columnSpec(bool allowMissingType) {
   }
   if (col.defaultValue && col.generated)
     fail("generated column cannot also have DEFAULT");
+  if (ddlGrammar().postgres && col.defaultValue && col.identity != IdentityKind::None)
+    fail("PostgreSQL identity columns cannot also have DEFAULT");
   if (context_.dialect == Dialect::MySQL && col.defaultValue && col.type.name.size() == 1) {
     const auto &value = context_.ast.expression(col.defaultValue);
     const auto type = asciiUpper(context_.ast.identifier(col.type.name.front().identifier));

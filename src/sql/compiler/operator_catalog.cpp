@@ -131,6 +131,10 @@ const std::unordered_map<std::string,Entry> &registry() {
     for(auto name:{"DATE","TIME"})add(name,scalar,MY,1,1);
     add("TIMESTAMP",scalar,MY,1,2);
     add("NOW",scalar,PG|MY,0,1,ValueType::Unknown,false,false,true,FunctionVolatility::Stable);
+    for (const auto *clock : {"CLOCK_TIMESTAMP", "TIMEOFDAY"})
+      add(clock, scalar, PG, 0, 0, ValueType::Unknown, false, false, true, FunctionVolatility::Volatile);
+    for (const auto *clock : {"STATEMENT_TIMESTAMP", "TRANSACTION_TIMESTAMP"})
+      add(clock, scalar, PG, 0, 0, ValueType::Unknown, false, false, true, FunctionVolatility::Stable);
     add("TIDB_BOUNDED_STALENESS",scalar,TI,2,2,ValueType::Unknown,false,false,true,FunctionVolatility::Stable);
     for(auto name:{"CURDATE","UTC_DATE"})
       add(name,scalar,MY,0,0,ValueType::Unknown,false,false,false,FunctionVolatility::Stable);

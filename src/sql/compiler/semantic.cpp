@@ -1450,7 +1450,10 @@ void validateTypedDialectSemantics(Compilation &c) {
   if (c.dialect == Dialect::H2) validateH2TypedTables(c);
   if (c.options.extension == SqlExtension::DuckDb) validateDuckDbLambdas(c);
   if (c.dialect == Dialect::SQLite) validateSqliteJsonWalks(c);
-  if (c.dialect == Dialect::PostgreSQL) validatePostgresJsonSemantics(c);
+  if (c.dialect == Dialect::PostgreSQL) {
+    validatePostgresJsonSemantics(c);
+    if (c.options.extension == SqlExtension::None) validatePostgresGeneratedColumns(c);
+  }
   if (c.dialect == Dialect::Oracle)
     for (const auto &query : c.model.queries) {
       if (!query.transaction || !query.transaction->oracleTransactionName) continue;

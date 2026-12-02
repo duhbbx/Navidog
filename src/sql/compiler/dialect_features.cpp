@@ -3,7 +3,11 @@
 namespace navidog::sql::compiler {
 namespace {
 
-enum class MinimumVersion { Any, MySql8, MySql8_0_13, MySql8_0_19, MariaDb10_6, TiDb3, TiDb8_5, TiDb8_5_7, Postgres12, Postgres14, Postgres19, Oracle19_28, Oracle23, Oracle26ai, SqlServer2022, SqlServer2012Compatibility110, SqlServer2017, SqlServer2017Compatibility110, SqlServer2022Compatibility110, SqlServerCompatibility160, SqlServer2025 };
+enum class MinimumVersion { Any, MySql8, MySql8_0_13, MySql8_0_19, MariaDb10_6, TiDb3, TiDb8_5, TiDb8_5_7,
+                            Postgres12, Postgres14, Postgres18, Postgres19, Oracle19_28, Oracle23, Oracle26ai,
+                            SqlServer2022, SqlServer2012Compatibility110, SqlServer2017,
+                            SqlServer2017Compatibility110, SqlServer2022Compatibility110,
+                            SqlServerCompatibility160, SqlServer2025 };
 
 std::optional<MinimumVersion> featureVersion(DialectProfile profile, SqlFeature feature) {
   using Version = MinimumVersion;
@@ -59,6 +63,11 @@ std::optional<MinimumVersion> featureVersion(DialectProfile profile, SqlFeature 
   case SqlFeature::PostgresGroupingQuantifier:
     if (profile.dialect == Dialect::PostgreSQL && profile.extension == SqlExtension::None)
       return Version::Postgres14;
+    break;
+  case SqlFeature::PostgresStoredGenerated:
+  case SqlFeature::PostgresVirtualGenerated:
+    if (profile.dialect == Dialect::PostgreSQL && profile.extension == SqlExtension::None)
+      return feature == SqlFeature::PostgresStoredGenerated ? Version::Postgres12 : Version::Postgres18;
     break;
   case SqlFeature::PostgresConflictSelect:
   case SqlFeature::PostgresCopyJson:
@@ -131,6 +140,7 @@ bool meetsMinimumVersion(const LanguageOptions &options, MinimumVersion version)
   case MinimumVersion::TiDb8_5_7: return !options.tiDbVersion || options.tiDbVersion->couldMeet(8, 5, 7);
   case MinimumVersion::Postgres12: return options.postgresAtLeast(12);
   case MinimumVersion::Postgres14: return options.postgresAtLeast(14);
+  case MinimumVersion::Postgres18: return options.postgresAtLeast(18);
   case MinimumVersion::Postgres19: return options.postgresAtLeast(19);
   case MinimumVersion::Oracle19_28:
     return options.oracleMajor == 19 ? options.oracleReleaseUpdate.value_or(0) >= 28 : options.oracleAtLeast(23);

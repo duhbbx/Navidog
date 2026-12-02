@@ -2869,15 +2869,15 @@ public:
         }
       }
       const auto ddlShape=m.source && !ddl.tableIndexes.empty()?shapeForTables(m,visible):visibleShape;
-      auto bindDdl = [&](ExprId e, bool local) {
+      auto bindDdl = [&](ExprId e, bool local, bool generation = false) {
         bind(m, e, local ? visible : Visible{}, false, ctes, outer,
              pendingQueries,
-             local ? ddlShape : std::make_shared<const Shape>());
+             local ? ddlShape : std::make_shared<const Shape>(), 1, false, false, false, generation);
       };
       auto constraint = [&](const auto &k) { bindDdl(k.check, true); };
       auto column = [&](const auto &col) {
         bindDdl(col.defaultValue, false);
-        bindDdl(col.generated, true);
+        bindDdl(col.generated, true, c.dialect == Dialect::PostgreSQL);
         bindDdl(col.identityStart, false);
         bindDdl(col.identityIncrement, false);
         for (const auto &k : col.constraints)
@@ -6234,7 +6234,7 @@ private:
             std::unordered_map<ExprId, QueryId> &pending,
             std::shared_ptr<const Shape> shape, std::size_t expectedColumns = 1,
             bool inputFirst = false, bool nestedAliases = false,
-            bool groupInputOnly = false) {
+            bool groupInputOnly = false, bool postgresGeneration = false) {
     if (!root)
       return;
     checkStop(c);
@@ -6303,6 +6303,7 @@ private:
       const bool quotedFilename = m.sqliteMaintenance && e.kind == ExprKind::Name && e.name.size() == 1 &&
           c.source.slice(e.origin).substr(0, 1) == "\"";
       if (!quotedFilename && !bindSqliteBooleanName(m, e, visible, outer, shape) &&
+          !(postgresGeneration && m.ddl && !postgresGenerationSystemColumn(*m.ddl, e).empty()) &&
           (e.kind == ExprKind::Name || e.kind == ExprKind::Star))
         bindName(m, e, visible, outer, shape);
     }

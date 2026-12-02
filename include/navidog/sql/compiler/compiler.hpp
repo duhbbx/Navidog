@@ -2075,6 +2075,7 @@ enum class ValueType {
   String,
   Binary
 };
+enum class PostgresGeneratedStorage { None, Stored, Virtual };
 struct ColumnDefinition {
   std::string name;
   ValueType type = ValueType::Unknown;
@@ -2082,6 +2083,7 @@ struct ColumnDefinition {
   // Explicit immediate schema guarantee, independent of soft inferred types.
   bool nonNullKnown=false;
   bool hidden=false; // Explicitly addressable but absent from wildcard expansion.
+  PostgresGeneratedStorage postgresGenerated = PostgresGeneratedStorage::None;
 };
 ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<std::string>> &,Dialect);
 struct TableDefinition {

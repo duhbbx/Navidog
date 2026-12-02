@@ -5114,15 +5114,16 @@ void Printer::column(
     }
   }
   if (col.generated) {
+    if (pg() && !col.stored &&
+        (program.sourceDialect != dialect || !hasFeatureGrammar(program.sourceProfile(), SqlFeature::PostgresVirtualGenerated)))
+      fail("virtual generated columns require the native PostgreSQL storage semantics");
     put(" GENERATED ALWAYS AS (");
     expr(q, col.generated);
     put(")");
     if (col.stored)
       put(" STORED");
-    else if (!pg())
-      put(" VIRTUAL");
     else
-      fail("PostgreSQL baseline requires STORED generated columns");
+      put(" VIRTUAL");
   }
   if (col.nullable)
     put(*col.nullable ? " NULL" : " NOT NULL");
