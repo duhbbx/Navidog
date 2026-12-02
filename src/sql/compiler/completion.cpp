@@ -328,6 +328,26 @@ class Completer {
     }
     return at;
   }
+  bool plainPreludeRead(const std::vector<Token> &list, std::size_t begin, std::size_t end) {
+    if (!wordAt(list, begin, "SELECT")) return false;
+    for (auto i = begin + 1; i < end; ++i) {
+      if ((i & 63u) == 0) stop();
+      const auto &token = list[i];
+      // Calls, nested statements, assignments and dialect-specific clauses
+      // still go through the script observer and its ordinary work budget.
+      if (token.kind == TokenKind::Variable || token.kind == TokenKind::Parameter || isSymbol(token, "(") ||
+          isSymbol(token, ":=") || isSymbol(token, ":")) return false;
+      if (token.kind != TokenKind::Word) continue;
+      const auto word = fold(token.value);
+      if (word == "INTO" || word == "FOR" || word == "LOCK" || word == "WITH" ||
+          word == "SET" || word == "USE" || word == "CALL" || word == "EXEC" ||
+          word == "EXECUTE" || word == "BEGIN" || word == "DECLARE" ||
+          word == "CREATE" || word == "DROP" || word == "ALTER" || word == "TRUNCATE" ||
+          word == "INSERT" || word == "UPDATE" || word == "DELETE" || word == "MERGE" ||
+          (word == "AS" && wordAt(list, i + 1, "OF"))) return false;
+    }
+    return true;
+  }
   void scriptPrelude() {
     // Keep byte coordinates unchanged: hide complete neighbouring statements
     // in this private analysis copy, and retain their declarations in an
@@ -350,6 +370,10 @@ class Completer {
     auto context = std::make_unique<ScriptContext>(dialect, catalog, names);
     std::size_t keepBegin = 0, keepEnd = normalized.size(), count = 0;
     bool inherited = false;
+    const auto chargeStatement = [&] {
+      if (++count > std::min<std::size_t>(options.language.limits.statements, 256))
+        throw CompilationAborted{};
+    };
     auto batch = separators.begin();
     for (std::size_t i = 0;
          i < significant.size() && significant[i].kind != TokenKind::End;) {
@@ -366,13 +390,11 @@ class Completer {
         keepBegin = significant[i++].range.end;
         continue;
       }
-      if (++count >
-          std::min<std::size_t>(options.language.limits.statements, 256))
-        throw CompilationAborted{};
       const auto begin = significant[i].range.begin;
       const bool isRoutine = isRoutineStart(dialect, significant, i);
       std::size_t end = begin;
       if (isRoutine) {
+        chargeStatement();
         auto previous = parseRoutineForCompletion(dialect, normalized.substr(begin), options.language);
         if (previous.ast.origin.end == 0)
           break;
@@ -403,6 +425,12 @@ class Completer {
           keepEnd = end;
           break;
         }
+        if (plainPreludeRead(significant, i, next)) {
+          keepBegin = end;
+          i = next + 1;
+          continue;
+        }
+        chargeStatement();
         auto previous = compile(dialect, normalized.substr(begin, end - begin),
                                 options.language, context.get(), context->namesAtStatement(names));
         if (previous->ok()) {
