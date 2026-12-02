@@ -1116,8 +1116,9 @@ private slots:
         const auto conflict = tableChangeSql(profile, original, edited);
         QCOMPARE(conflict.size(), 4);
         QVERIFY(conflict.front().startsWith("CREATE UNIQUE INDEX `navidog_index_"));
-        const auto rejected = db->execute(conflict.front(), {}, cancel);
+        const auto rejected = applyTableChanges(profile, original, edited, cancel);
         QVERIFY(!rejected.error.isEmpty());
+        QCOMPARE(rejected.appliedStatements, 0);
         const auto unchanged = readTableDefinition(*db, profile, node, cancel);
         QVERIFY(position(unchanged) < unchanged.objects.size());
         QCOMPARE(unchanged.objects[position(unchanged)].predicate, QString("`score` > 1"));
@@ -1125,11 +1126,11 @@ private slots:
         edited.objects[position(original)].comment = "worker's \\ queue";
         const auto rebuilt = tableChangeSql(profile, original, edited);
         QCOMPARE(rebuilt.size(), 4);
-        for (const auto &statement : rebuilt) {
-            const auto result = db->execute(statement, {}, cancel);
-            QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
-        }
-        const auto result = readTableDefinition(*db, profile, node, cancel);
+        const auto changedDesign = applyTableChanges(profile, original, edited, cancel);
+        QVERIFY2(changedDesign.error.isEmpty(), qPrintable(changedDesign.error));
+        QVERIFY2(changedDesign.refreshError.isEmpty(), qPrintable(changedDesign.refreshError));
+        QCOMPARE(changedDesign.appliedStatements, 4);
+        const auto &result = changedDesign.definition;
         QVERIFY(position(result) < result.objects.size());
         const auto &changed = result.objects[position(result)];
         QCOMPARE(changed.predicate, QString("`score` > 2"));
