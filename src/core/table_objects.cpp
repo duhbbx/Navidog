@@ -31,7 +31,7 @@ void validateTiDbIndexSql(const ConnectionProfile &profile, const TableDefinitio
     options.setServerVersions(compilerServerVersions(profile.driver, profile.version,
                                                       profile.detectedVersion, profile.serverVersion));
     const auto modes = definition.sqlMode.split(',');
-    options.mysqlNoBackslashEscapes = modes.contains("NO_BACKSLASH_ESCAPES");
+    options.mysqlNoBackslashEscapes = true; // The table change service sets this for generated DDL.
     options.mysqlAnsiQuotes = modes.contains("ANSI_QUOTES");
     const auto database = (definition.node.database.isEmpty() ? profile.database : definition.node.database).toStdString();
     sc::MemoryCatalog catalog;
@@ -50,8 +50,9 @@ void validateTiDbIndexSql(const ConnectionProfile &profile, const TableDefinitio
     const auto checked = sc::compile(dialect, statement.toStdString(), options,
         definition.columns.isEmpty() ? nullptr : &catalog, {database, database, dialect});
     if (!checked->ok()) fail(QString::fromStdString(checked->diagnostics.front().message));
+    if (checked->model.roots.size() != 1) fail("请填写单个 TiDB 索引定义。");
 }
-QString indexSql(const ConnectionProfile& p,const TableDefinition& d,const TableObject& o){auto k=p.driver;name(o.name);if(!o.sql.trimmed().isEmpty()){validateObjectSql(p,d,o);return o.sql.trimmed();}if(o.expression.trimmed().isEmpty())fail("请填写索引字段或表达式");expression("("+o.expression+")",k);if(!o.predicate.trimmed().isEmpty())expression(o.predicate,k);
+QString indexSql(const ConnectionProfile& p,const TableDefinition& d,const TableObject& o){auto k=p.driver;name(o.name);if(!o.sql.trimmed().isEmpty()){validateObjectSql(p,d,o);return o.sql.trimmed();}if(o.expression.trimmed().isEmpty())fail("请填写索引字段或表达式");expression("("+o.expression+")",k);if(k!=K::TiDB && !o.predicate.trimmed().isEmpty())expression(o.predicate,k);
     auto method=o.method.trimmed().toUpper();if(!method.isEmpty() && !QRegularExpression("^[A-Z][A-Z0-9_]*$").match(method).hasMatch())fail("索引方法格式无效");
     auto index=quoteIdentifier(o.name,k);if(k==K::SQLite || k==K::Oracle)index=qualifiedObject(p,d.node,o.name);
     auto table=tableQualifiedName(p,d.node);if(k==K::SQLite)table=quoteIdentifier(d.node.object,k);
@@ -64,12 +65,7 @@ QString indexSql(const ConnectionProfile& p,const TableDefinition& d,const Table
     out+=" ("+o.expression+")";if(mysql(k) && !method.isEmpty())out+=" USING "+method;
     if(!o.predicate.trimmed().isEmpty()){if(k!=K::SQLite && k!=K::PostgreSQL && k!=K::SQLServer && k!=K::TiDB)fail("该引擎不支持筛选索引");out+=" WHERE "+o.predicate;}
     if (k == K::TiDB && !o.enabled) out += " INVISIBLE";
-    if (mysql(k) && !o.comment.isEmpty()) {
-        auto comment = o.comment;
-        if (k == K::TiDB && !d.sqlMode.split(',').contains("NO_BACKSLASH_ESCAPES"))
-            comment.replace("\\", "\\\\");
-        out += " COMMENT " + ddlLiteral(comment, k);
-    }
+    if (mysql(k) && !o.comment.isEmpty()) out += " COMMENT " + ddlLiteral(o.comment, k);
     if (k == K::TiDB) validateTiDbIndexSql(p, d, out);
     return out;
 }

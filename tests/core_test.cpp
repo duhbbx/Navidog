@@ -1065,7 +1065,8 @@ private slots:
         const auto table = quoteIdentifier(tableName, profile.driver);
         const auto created = db->execute("CREATE TABLE " + table +
             " (id INT PRIMARY KEY, score INT, label VARCHAR(30), INDEX full_score(score), "
-            "UNIQUE INDEX partial_label(label) WHERE score > 1 COMMENT 'current scope')", {}, cancel);
+            "UNIQUE INDEX partial_label(label) WHERE score > 1 COMMENT 'current scope', "
+            "INDEX partial_text(score) WHERE label = 'a\\\\b')", {}, cancel);
         QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
         const auto cleanup = qScopeGuard([&] {
             try { db->execute("DROP TABLE " + table, {}, cancellation()); } catch (const std::exception &) {}
@@ -1136,6 +1137,20 @@ private slots:
         QCOMPARE(changed.predicate, QString("`score` > 2"));
         QCOMPARE(changed.comment, QString("worker's \\ queue"));
         QVERIFY(changed.unique && !changed.enabled);
+        auto textEdit = result;
+        auto filter = std::find_if(textEdit.objects.begin(), textEdit.objects.end(),
+                                   [](const auto &object) { return object.name == "partial_text"; });
+        QVERIFY(filter != textEdit.objects.end());
+        QVERIFY2(filter->protectedReason.isEmpty(), qPrintable(filter->protectedReason));
+        QVERIFY(filter->predicate.contains("'a\\b'"));
+        const auto savedPredicate = filter->predicate;
+        filter->comment = "preserve text comparison";
+        const auto preserved = applyTableChanges(profile, result, textEdit, cancel);
+        QVERIFY2(preserved.error.isEmpty(), qPrintable(preserved.error));
+        const auto stored = std::find_if(preserved.definition.objects.begin(), preserved.definition.objects.end(),
+                                      [](const auto &object) { return object.name == "partial_text"; });
+        QVERIFY(stored != preserved.definition.objects.end());
+        QCOMPARE(stored->predicate, savedPredicate);
     }
     void metadataTypesArePreparedOnceAndRebuiltFromDisk() {
       using namespace navidog;using namespace navidog::sql::compiler;

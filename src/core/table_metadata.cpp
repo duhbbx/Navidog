@@ -6,6 +6,28 @@
 namespace navidog {
 using namespace design;
 namespace {
+QString tiDbPredicateInDefinitionMode(const QString &predicate, QString &protectedReason) {
+    if (!predicate.contains('\\')) return predicate;
+    namespace sc = sql::compiler;
+    const QByteArray prefix = "CREATE INDEX ix ON t (k) WHERE ";
+    auto source = prefix + predicate.toUtf8();
+    const auto parsed = sc::compile(sc::Dialect::TiDB, source.toStdString());
+    if (parsed->ok() && parsed->model.roots.size() == 1) {
+        for (auto it = parsed->tokens.rbegin(); it != parsed->tokens.rend(); ++it) {
+            if (it->kind != sc::TokenKind::String) continue;
+            const auto value = QString::fromStdString(it->value);
+            if (value.contains(QChar::Null)) {
+                protectedReason = "索引条件包含需保留的转义，请使用完整 SQL 修改。";
+                return predicate;
+            }
+            source.replace(static_cast<int>(it->range.begin), static_cast<int>(it->range.end - it->range.begin),
+                           ddlLiteral(value, K::TiDB).toUtf8());
+        }
+        return QString::fromUtf8(source.mid(prefix.size()));
+    }
+    protectedReason = "索引条件包含需保留的转义，请使用完整 SQL 修改。";
+    return predicate;
+}
 void readTiDbIndexOptions(Database &db, TableDefinition &definition,
                           const QMap<QString, int> &indexes, const Cancellation &cancel) {
     if (indexes.isEmpty()) return;
@@ -30,7 +52,7 @@ void readTiDbIndexOptions(Database &db, TableDefinition &definition,
         if (position == indexes.cend()) continue;
         seen.insert(name);
         auto &index = definition.objects[*position];
-        index.predicate = row.value(1).toString();
+        index.predicate = tiDbPredicateInDefinitionMode(row.value(1).toString(), index.protectedReason);
         const auto visible = row.value(2).toString();
         index.enabled = visible != "NO";
         if (row.value(3).toBool())
