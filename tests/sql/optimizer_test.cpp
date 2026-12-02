@@ -310,6 +310,9 @@ void branchUnionExtrema() {
                                   ") UNION ALL (" + arm(3) + " UNION ALL " + arm(4) + ")) u");
   check(fired(ungrouped) && opt::generatePlanSql(ungrouped.logical, ungrouped.heuristicRoot).ok(),
         "ungrouped nested UNION could not preaggregate");
+  check(!fired(optimize("SELECT MIN(a) AS lo FROM (" + arm(1) + " UNION ALL " + arm(2) +
+                        ") u ORDER BY MAX(b)")),
+        "UNION column pruning removed an unprojected sort aggregate");
   for (const auto &invalid : {
       arm(1) + " UNION ALL " + arm(10),
       "(" + arm(1) + " UNION " + arm(2) + ") UNION ALL " + arm(3),

@@ -2955,6 +2955,9 @@ class HepPlanner {
     const auto &query = modelQuery(plan, project.query);
     const auto &relation = query.tables.at(*wrapper.table);
     if (!query.catalogChecked || query.where || query.having || query.selectInto ||
+        std::any_of(query.orderBy.begin(), query.orderBy.end(), [&](const auto &item) {
+          return !modelExpression(plan, {query.id, item.expression}).outputColumn;
+        }) ||
         !relation.query || !relation.definition || !relation.definition->arityKnown) return id;
     const auto &unionQuery = modelQuery(plan, relation.query);
     if (!unionQuery.setOperation || unionQuery.setOperation->recursive || unionQuery.limit || unionQuery.offset ||
