@@ -4746,6 +4746,73 @@ void postgresConflictSelect() {
   CHECK(has(*compile(pg, head + "ON CONFLICT(id) DO SELECT RETURNING excluded.id;", language, &catalog, names),
             DiagnosticCode::UnknownColumn));
 }
+void postgresWindowNullTreatments() {
+  constexpr auto postgres = Dialect::PostgreSQL;
+  LanguageOptions current;
+  current.postgresMajor = 19;
+  auto older = current;
+  older.postgresMajor = 18;
+  FormatOptions formatting;
+  formatting.language = current;
+  for (const auto *call : {
+         "lead(v) ignore nulls over w",
+         "lag(v, 1, -1) ignore nulls over (w rows unbounded preceding)",
+         "first_value(v) ignore nulls over (w rows unbounded preceding exclude current row)",
+         "last_value(v) respect nulls over w",
+         "nth_value(v, 2) ignore nulls over w",
+         "pg_catalog.\"lead\"(v) ignore nulls over w"}) {
+    const auto sql = std::string("select ") + call +
+        " from (values (1, 10), (2, null), (3, 30)) t(id,v) window w as (order by id)";
+    const auto compiled = compile(postgres, sql, current);
+    success(*compiled);
+    const auto &window = projection(*compiled);
+    CHECK(window.kind == ExprKind::Window && window.windowNullTreatment);
+    CHECK(window.windowNullTreatment->mode == (sql.find("respect") == std::string::npos ?
+          WindowNullTreatment::Ignore : WindowNullTreatment::Respect));
+    CHECK(dumpAST(*compiled).find("\"windowNullTreatment\"") != std::string::npos);
+    CHECK(dumpModel(*compiled).find("\"windowNullTreatment\"") != std::string::npos);
+    const auto prior = compile(postgres, sql, older);
+    CHECK(has(*prior, DiagnosticCode::UnsupportedVersion));
+    const auto marker = prior->source.slice(prior->diagnostics.front().range);
+    CHECK(marker == "ignore" || marker == "respect");
+    const auto generated = generateSql(compiled->model, postgres);
+    CHECK(generated.ok());
+    const auto regenerated = compile(postgres, generated.sql, current);
+    success(*regenerated);
+    CHECK(projection(*regenerated).windowNullTreatment->mode == window.windowNullTreatment->mode);
+    const auto formatted = formatSql(postgres, sql, {}, formatting);
+    CHECK(formatted.ok() && formatted.syntaxSupported);
+    CHECK(formatSql(postgres, formatted.sql, {}, formatting).sql == formatted.sql);
+    const auto formattedParsed = compile(postgres, formatted.sql, current);
+    success(*formattedParsed);
+    CHECK(projection(*formattedParsed).windowNullTreatment->mode == window.windowNullTreatment->mode);
+    ConversionOptions conversion;
+    conversion.language = current;
+    CHECK(convertSql(postgres, postgres, sql, conversion).ok());
+    conversion.targetLanguage = older;
+    const auto downgraded = convertSql(postgres, postgres, sql, conversion);
+    if (window.windowNullTreatment->mode == WindowNullTreatment::Respect) {
+      CHECK(downgraded.ok() && downgraded.sql.find("RESPECT NULLS") == std::string::npos);
+      CHECK(std::any_of(downgraded.changes.begin(), downgraded.changes.end(), [](const auto &change) {
+        return change.kind == ConversionChangeKind::WindowNullTreatment;
+      }));
+      success(*compile(postgres, downgraded.sql, older));
+    } else {
+      CHECK(!downgraded.ok() && downgraded.sql.empty() &&
+            downgraded.diagnostics.front().code == DiagnosticCode::UnsupportedVersion);
+      CHECK(!generateSql(compiled->model, Dialect::MySQL).ok());
+      CHECK(!convertSql(postgres, Dialect::MySQL, sql, conversion).ok());
+    }
+  }
+  CHECK(has(*compile(postgres, "select sum(1) ignore nulls over ()", current), DiagnosticCode::InvalidQueryShape));
+  CHECK(has(*compile(postgres, "select row_number() respect nulls over ()", current), DiagnosticCode::InvalidQueryShape));
+  CHECK(!compile(postgres, "select lead(1) ignore nulls", current)->ok());
+  CHECK(!compile(postgres, "select nth_value(1,2) from first ignore nulls over ()", current)->ok());
+  success(*compile(postgres, "select abs(1) respect", current));
+  auto compatibility = current;
+  compatibility.extension = SqlExtension::YugabyteDb;
+  CHECK(has(*compile(postgres, "select lead(1) ignore nulls over ()", compatibility), DiagnosticCode::UnsupportedSyntax));
+}
 void postgresGroupingQuantifier() {
   constexpr auto pg = Dialect::PostgreSQL;
   const std::string input = "SELECT a AS category, b, COUNT(*) FROM (VALUES (1,2),(1,3)) t(a,b) "
@@ -5639,6 +5706,7 @@ int main() {
       {"grouping sets and bounded expansion",groupingSetsAndBoundedExpansion},
       {"PostgreSQL grouping quantifiers normalize bound duplicates and support safe downgrade", postgresGroupingQuantifier},
       {"PostgreSQL 19 conflict selection binds incoming rows and preserves row locks", postgresConflictSelect},
+      {"PostgreSQL 19 window NULL treatment preserves named frames and checks target versions", postgresWindowNullTreatments},
       {"ClickHouse time-series fill and interpolation preserve AST, model and format", clickHouseTimeSeriesFill},
       {"H2 keyed MERGE lowering and native generation", h2KeyedMerge},
       {"DuckDB COLUMNS selectors expand known fields with native ordering", duckDbColumnsSelectors},

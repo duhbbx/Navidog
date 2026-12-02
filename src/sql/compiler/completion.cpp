@@ -6264,6 +6264,13 @@ class Completer {
       }
       return;
     }
+    if (nameSite.postgresWindowNullTreatment) {
+      expect = Expect::FixedKeywords;
+      punctuationCompletion = true;
+      if (qualifier.empty() && !quotedPrefix && !parameterPrefix)
+        keywordChoices = std::move(nameSite.keywords);
+      return;
+    }
     if (nameSite.sqlServerJsonKeywords) {
       expect = Expect::FixedKeywords;
       punctuationCompletion = true;

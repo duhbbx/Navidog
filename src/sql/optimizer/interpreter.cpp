@@ -2022,6 +2022,7 @@ class Interpreter {
     std::vector<std::string> nullOrdering;
     WindowFrame frame;
     bool sumZero=false;
+    bool ignoreNulls=false;
   };
   std::size_t windowIntegerArgument(ExpressionRef ref, bool allowZero = false) {
     const auto &arg = modelExpression(plan, ref);
@@ -2101,6 +2102,7 @@ class Interpreter {
     const bool filtered = base.kind == ExprKind::AggregateFilter && base.operands.size() == 2;
     const auto &call = filtered ? modelExpression(plan, {ref.query, base.operands.front()}) : base;
     WindowTerm term{Ranking::RowNumber, e.origin, {}, {}, {}, {}, {}};
+    term.ignoreNulls = e.windowNullTreatment && e.windowNullTreatment->mode == WindowNullTreatment::Ignore;
     const auto frameOffset = 1 + e.window->partitions + e.window->ordering.size();
     const bool defaultFrame = e.window->frameUnit.empty() && e.window->exclusion == WindowExclusion::None &&
                               frameOffset == e.operands.size();
@@ -2226,9 +2228,29 @@ class Interpreter {
       rows[order[start + i]][slot] = static_cast<std::int64_t>(bucket + 1);
     }
   }
+  struct NonNullWindowPositions {
+    std::vector<std::size_t> before, positions;
+  };
+  NonNullWindowPositions nonNullWindowPositions(const WindowTerm &term, const Scalar &value,
+        std::size_t first, std::size_t last, const std::vector<std::size_t> &order, const Rows &rows) {
+    const auto count = last - first;
+    charge(term.origin, (count + 1) * sizeof(std::size_t));
+    charge(term.origin, count * sizeof(std::size_t));
+    NonNullWindowPositions index;
+    index.before.resize(count + 1);
+    index.positions.reserve(count);
+    for (std::size_t i = 0; i < count; ++i) {
+      step(term.origin);
+      if (!isNull(eval(value, rows[order[first + i]]))) index.positions.push_back(i);
+      index.before[i + 1] = index.positions.size();
+    }
+    return index;
+  }
   void offsetPartition(const WindowTerm &term, const OffsetValue &value, std::size_t first,
                        std::size_t last, const std::vector<std::size_t> &order, Rows &rows,
                        std::size_t slot) {
+    const auto nonNull = term.ignoreNulls ? nonNullWindowPositions(term, value.value, first, last, order, rows)
+                                          : NonNullWindowPositions{};
     for (auto i = first; i < last; ++i) {
       step(term.origin);
       auto &row = rows[order[i]];
@@ -2240,10 +2262,16 @@ class Interpreter {
         following=following!=(*integer<0);
         distance=std::size_t(*integer<0?-*integer:*integer);
       }
-      const bool exists = following ? distance < last - i : distance <= i - first;
-      if (exists) {
-        const auto neighbor = following ? i + distance : i - distance;
-        row[slot] = eval(value.value, rows[order[neighbor]]);
+      std::optional<std::size_t> neighbor;
+      if (term.ignoreNulls && distance) {
+        const auto pivot = nonNull.before[i - first + std::size_t(following)];
+        if (following ? distance <= nonNull.positions.size() - pivot : distance <= pivot)
+          neighbor = first + nonNull.positions[following ? pivot + distance - 1 : pivot - distance];
+      } else if (following ? distance < last - i : distance <= i - first) {
+        neighbor = following ? i + distance : i - distance;
+      }
+      if (neighbor) {
+        row[slot] = eval(value.value, rows[order[*neighbor]]);
       } else if (!value.fallback.empty()) {
         row[slot] = eval(value.fallback, row);
       }
@@ -2357,6 +2385,8 @@ class Interpreter {
   void frameValuePartition(const WindowTerm &term, const FrameValue &value,
                            std::size_t first, std::size_t last, const std::vector<std::size_t> &order,
                            const Rows &keys, Rows &rows, std::size_t slot) {
+    const auto nonNull = term.ignoreNulls ? nonNullWindowPositions(term, value.value, first, last, order, rows)
+                                          : NonNullWindowPositions{};
     windowFrames(term, first, last, order, keys, [&](std::size_t i, const FrameSlices &frame) {
       auto position = value.position - 1;
       auto &current=rows[order[first+i]];
@@ -2370,9 +2400,12 @@ class Interpreter {
       }
       for (std::size_t index = 0; index < frame.size; ++index) {
         const auto &segment = frame.slices[value.fromEnd ? frame.size - 1 - index : index];
-        const auto size = segment.end - segment.begin;
+        const auto begin = term.ignoreNulls ? nonNull.before[segment.begin] : segment.begin;
+        const auto end = term.ignoreNulls ? nonNull.before[segment.end] : segment.end;
+        const auto size = end - begin;
         if (position < size) {
-          const auto selected = value.fromEnd ? segment.end - 1 - position : segment.begin + position;
+          const auto rank = value.fromEnd ? end - 1 - position : begin + position;
+          const auto selected = term.ignoreNulls ? nonNull.positions[rank] : rank;
           current[slot] = eval(value.value, rows[order[first + selected]]);
           return;
         }

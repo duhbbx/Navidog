@@ -651,6 +651,7 @@ public:
       }
       out.distinct = e.distinct;
       out.window = e.window;
+      out.windowNullTreatment = e.windowNullTreatment;
       out.windowSource = e.windowSource;
       out.implicitCaseElse=e.kind==ExprKind::Case && !e.explicitElse;
       out.withinGroup = e.withinGroup;

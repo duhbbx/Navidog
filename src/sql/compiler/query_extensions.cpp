@@ -1,4 +1,6 @@
 #include "parser.hpp"
+#include "navidog/sql/compiler/dialect_features.hpp"
+#include "navidog/sql/compiler/operator_catalog.hpp"
 #include <charconv>
 
 namespace navidog::sql::compiler {
@@ -234,6 +236,14 @@ void Parser::unpivotClause(TableSource &table) {
     fail("UNPIVOT needs an output relation alias in this dialect");
   table.unpivot=std::move(unpivot);
 }
+std::string_view windowNullTreatmentName(WindowNullTreatment mode) {
+  switch (mode) {
+  case WindowNullTreatment::Respect: return "RESPECT NULLS";
+  case WindowNullTreatment::Ignore: return "IGNORE NULLS";
+  }
+  return {};
+}
+
 const char *windowExclusionName(WindowExclusion exclusion) {
   switch(exclusion) {
   case WindowExclusion::None:return "";
@@ -572,6 +582,53 @@ ExprId Parser::window(ExprId base) {
               {},
               {base, predicate}});
   }
+  std::optional<WindowNullTreatmentSyntax> nullTreatment;
+  if (context_.dialect == Dialect::PostgreSQL) {
+    const auto probeHere = [&](std::size_t ahead = 0) {
+      return nameCompletionProbe_ && cursor_ + ahead < tokens_.size() &&
+             tokens_[cursor_ + ahead].range.begin == nameCompletionProbe_->offset;
+    };
+    const auto note = [&](std::initializer_list<const char *> keywords) {
+      if (!probeHere()) return;
+      nameCompletionProbe_->postgresWindowNullTreatment = true;
+      nameCompletionProbe_->keywords.assign(keywords.begin(), keywords.end());
+    };
+    const bool mode = at("IGNORE") || at("RESPECT");
+    if ((mode && (at("NULLS", 1) || probeHere(1))) || probeHere()) {
+      const auto status = featureStatus(context_.dialect, context_.options, SqlFeature::PostgresWindowNullTreatment);
+      const auto &call = context_.ast.expression(base);
+      std::optional<OperatorInfo> function;
+      if (status == FeatureStatus::Available && call.kind == ExprKind::Call &&
+          !call.distinct && !call.withinGroup && !call.postgresAggregateOrder) {
+        std::vector<std::string> name;
+        std::vector<bool> quoted;
+        for (const auto &part : call.name) {
+          name.push_back(canonicalIdentifier(context_.dialect, context_.ast.identifier(part.identifier), part.quoted));
+          quoted.push_back(part.quoted);
+        }
+        function = builtinOperator(context_.dialect, name, quoted, call.operands.size());
+      }
+      const bool supported = function && function->kind == RoutineKind::Window &&
+                             windowSupportsNullTreatment(function->name);
+      if (supported) note({"IGNORE NULLS", "RESPECT NULLS", "OVER"});
+      if (mode && (at("NULLS", 1) || (supported && probeHere(1)))) {
+        if (status == FeatureStatus::RequiresNewerVersion)
+          fail("window NULL treatment requires PostgreSQL 19 or later", DiagnosticCode::UnsupportedVersion);
+        if (status == FeatureStatus::Unavailable)
+          fail("this dialect profile does not support window NULL treatment", DiagnosticCode::UnsupportedSyntax);
+        if (!supported)
+          fail("IGNORE/RESPECT NULLS requires LEAD, LAG, FIRST_VALUE, LAST_VALUE or NTH_VALUE",
+               DiagnosticCode::InvalidQueryShape);
+        const auto choice = at("IGNORE") ? WindowNullTreatment::Ignore : WindowNullTreatment::Respect;
+        const auto start = take().range.begin;
+        note({"NULLS"});
+        expect("NULLS");
+        nullTreatment = WindowNullTreatmentSyntax{choice, {start, previous().range.end}};
+        note({"OVER"});
+        if (!at("OVER")) fail("IGNORE/RESPECT NULLS requires an OVER clause");
+      }
+    }
+  }
   if (!eat("OVER"))
     return base;
   if (withinGroup)
@@ -601,6 +658,7 @@ ExprId Parser::window(ExprId base) {
               {},
               std::move(operands)};
   result.window = pending.spec;
+  result.windowNullTreatment = nullTreatment;
   result.windowSource = pending.source;
   if (pending.parent)
     result.value = "window:" + windowName(*pending.parent);

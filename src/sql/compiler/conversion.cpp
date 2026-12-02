@@ -1330,6 +1330,18 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         continue;
       }
       if(e.window)preserveExclusion(*e.window,e.origin);
+      if (e.windowNullTreatment &&
+          featureStatus(target, targetLanguage, SqlFeature::PostgresWindowNullTreatment) != FeatureStatus::Available) {
+        const auto &treatment = *e.windowNullTreatment;
+        if (treatment.mode == WindowNullTreatment::Respect) {
+          change(Change::WindowNullTreatment, treatment.origin, "RESPECT NULLS", "default window NULL treatment");
+          e.windowNullTreatment.reset();
+        } else {
+          errors.push_back({target == Dialect::PostgreSQL ? DiagnosticCode::UnsupportedVersion :
+                                                           DiagnosticCode::UnsupportedSyntax,
+                            treatment.origin, "target would need an exact rewrite to skip NULL window values"});
+        }
+      }
       if (source!=target && e.kind==ExprKind::Convert) {
         issue(errors,e.origin,"SQL Server CONVERT/TRY conversion requires an explicit style, failure/null and target-type mapping");
         continue;

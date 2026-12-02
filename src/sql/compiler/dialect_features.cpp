@@ -36,6 +36,7 @@ std::optional<MinimumVersion> featureVersion(DialectProfile profile, SqlFeature 
       return Version::Postgres14;
     break;
   case SqlFeature::PostgresConflictSelect:
+  case SqlFeature::PostgresWindowNullTreatment:
     if (profile.dialect == Dialect::PostgreSQL && profile.extension == SqlExtension::None)
       return Version::Postgres19;
     break;
@@ -79,6 +80,11 @@ FeatureStatus featureStatus(Dialect dialect, const LanguageOptions &options, Sql
   const auto minimum = featureVersion({dialect, options.extension}, feature);
   if (!minimum) return FeatureStatus::Unavailable;
   return meetsMinimumVersion(options, *minimum) ? FeatureStatus::Available : FeatureStatus::RequiresNewerVersion;
+}
+
+bool windowSupportsNullTreatment(std::string_view nativeName) {
+  return nativeName == "LEAD" || nativeName == "LAG" || nativeName == "FIRST_VALUE" ||
+         nativeName == "LAST_VALUE" || nativeName == "NTH_VALUE";
 }
 
 bool oracleExistenceGuardObject(ObjectKind kind) {

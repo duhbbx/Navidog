@@ -250,6 +250,12 @@ enum class WindowBound {
 };
 enum class WindowExclusion { None, NoOthers, CurrentRow, Group, Ties };
 const char *windowExclusionName(WindowExclusion);
+enum class WindowNullTreatment { Respect, Ignore };
+struct WindowNullTreatmentSyntax {
+  WindowNullTreatment mode;
+  SourceRange origin;
+};
+std::string_view windowNullTreatmentName(WindowNullTreatment);
 struct WindowOrdering {
   bool descending = false;
   std::string nulls;
@@ -405,6 +411,8 @@ struct Expr {
   QueryId query = 0;
   bool distinct = false, explicitElse = false;
   std::optional<WindowSpec> window = {};
+  // Belongs to this window invocation, independently of any named window.
+  std::optional<WindowNullTreatmentSyntax> windowNullTreatment = {};
   std::shared_ptr<const BasicTypeSpec<QualifiedName>> castType = {};
   std::shared_ptr<const IntervalSpec> interval = {};
   // Last operand is the per-row ordering argument for WITHIN GROUP.
@@ -2171,6 +2179,8 @@ struct ModelExpression {
   QueryId query = 0;
   bool distinct = false;
   std::optional<WindowSpec> window = {};
+  // Belongs to this window invocation, independently of any named window.
+  std::optional<WindowNullTreatmentSyntax> windowNullTreatment = {};
   // Resolved source routine facts. Unknown is not synonymous with scalar.
   bool routineResolved = false;
   std::shared_ptr<const SqlType> routineType = {};

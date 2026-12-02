@@ -114,6 +114,25 @@ int main() {
             "TiDB inherited unverified full-text search");
     }
     {
+      const auto suggest = [](std::string sql, unsigned major = 19) {
+        lastCompletionInput = sql;
+        const auto cursor = sql.find('|');
+        sql.erase(cursor, 1);
+        CompletionOptions options;
+        options.language.postgresMajor = major;
+        return completeSql(Dialect::PostgreSQL, sql, cursor, nullptr, {}, options);
+      };
+      expect(suggest("SELECT LAG(v) IGN| FROM t"), "IGNORE NULLS", CompletionKind::Keyword);
+      expect(suggest("SELECT pg_catalog.lead(v) RES| OVER (ORDER BY id) FROM t"),
+             "RESPECT NULLS", CompletionKind::Keyword);
+      expect(suggest("SELECT FIRST_VALUE(v) IGNORE NU| FROM t"), "NULLS", CompletionKind::Keyword);
+      expect(suggest("SELECT LAST_VALUE(v) RESPECT NULLS OV|"), "OVER", CompletionKind::Keyword);
+      check(!find(suggest("SELECT LAG(v) IG| FROM t", 18), "IGNORE NULLS", CompletionKind::Keyword),
+            "PostgreSQL 18 inherited newer window NULL treatment");
+      check(!find(suggest("SELECT SUM(v) IG| FROM t"), "IGNORE NULLS", CompletionKind::Keyword),
+            "null treatment offered on a normal aggregate");
+    }
+    {
       constexpr auto oracle = Dialect::Oracle;
       const auto suggest = [&](std::string sql, int update = 28,
                                SqlExtension extension = SqlExtension::None) {

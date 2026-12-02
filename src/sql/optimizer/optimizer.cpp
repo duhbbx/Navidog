@@ -866,6 +866,9 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
           e.value.size() + e.routineSchema.size() + e.operands.size() * sizeof(compiler::ExprId);
       for (const auto &name : e.name)
         bytes += sizeof(std::string) + name.size();
+      if (e.windowNullTreatment && (e.kind != compiler::ExprKind::Window || !e.window ||
+           e.operands.empty() || compiler::windowNullTreatmentName(e.windowNullTreatment->mode).empty()))
+        context.fail(e.origin, "invalid window NULL treatment in optimizer input");
       if(e.window) {
         const auto &window=*e.window;
         if(window.ordering.size()>4096 || window.partitions>4096 ||

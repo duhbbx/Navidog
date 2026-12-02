@@ -61,6 +61,11 @@ void windowJson(std::ostream &out, const std::optional<WindowSpec> &spec) {
       << ",\"exclusion\":" << json(windowExclusionName(spec->exclusion))
       << '}';
 }
+void windowNullTreatmentJson(std::ostream &out, const std::optional<WindowNullTreatmentSyntax> &treatment) {
+  if (!treatment) return;
+  out << ",\"windowNullTreatment\":{\"mode\":" << json(windowNullTreatmentName(treatment->mode))
+      << ",\"range\":[" << treatment->origin.begin << ',' << treatment->origin.end << "]}";
+}
 void windowSourceJson(std::ostream &out,const std::optional<WindowSource> &source) {
   if (!source) return;
   out << ",\"windowSource\":{\"reference\":" << json(source->reference)
@@ -2201,7 +2206,7 @@ std::string dumpAST(const Compilation &c) {
     out << ",\"operands\":";
     numbers(out, e.operands);
     if(e.castType){out<<(e.kind==ExprKind::TypedLiteral ? ",\"literalType\":" : (e.mySqlJsonValue || e.postgresJson) ? ",\"returnType\":" : ",\"castType\":");dumpTypeSpec(out,c,*e.castType);}
-    windowJson(out, e.window);windowSourceJson(out,e.windowSource);intervalJson(out,e.interval);withinGroupJson(out,e.withinGroup);constructorJson(out,e.jsonConstructor);
+    windowJson(out, e.window);windowNullTreatmentJson(out,e.windowNullTreatment);windowSourceJson(out,e.windowSource);intervalJson(out,e.interval);withinGroupJson(out,e.withinGroup);constructorJson(out,e.jsonConstructor);
     oracleListAggJson(out, e.oracleListAgg);
     groupConcatJson(out, e.mysqlGroupConcat);
     postgresAggregateOrderJson(out, e.postgresAggregateOrder);
@@ -2351,7 +2356,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       out << ",\"operands\":";
       numbers(out, e.operands);
       if(e.castType){out<<(e.kind==ExprKind::TypedLiteral ? ",\"literalType\":" : (e.mySqlJsonValue || e.postgresJson) ? ",\"returnType\":" : ",\"castType\":");dumpTypeSpec(out,c,*e.castType);}
-      windowJson(out, e.window);windowSourceJson(out,e.windowSource);intervalJson(out,e.interval);withinGroupJson(out,e.withinGroup);constructorJson(out,e.jsonConstructor);
+      windowJson(out, e.window);windowNullTreatmentJson(out,e.windowNullTreatment);windowSourceJson(out,e.windowSource);intervalJson(out,e.interval);withinGroupJson(out,e.withinGroup);constructorJson(out,e.jsonConstructor);
       oracleListAggJson(out, e.oracleListAgg);
       groupConcatJson(out, e.mysqlGroupConcat);
       postgresAggregateOrderJson(out, e.postgresAggregateOrder);

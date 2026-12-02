@@ -185,6 +185,10 @@ class Semantics {
         kind == RoutineKind::Procedure)
       report(call, "OVER requires an aggregate or window function");
     const auto name = call.name.empty() ? "" : asciiUpper(call.name.back());
+    if (e.windowNullTreatment && (kind != RoutineKind::Window ||
+        (call.routineResolved && call.routineSchema != "pg_catalog")))
+      c.report(DiagnosticCode::InvalidQueryShape, e.windowNullTreatment->origin,
+               "IGNORE/RESPECT NULLS requires a native PostgreSQL window function");
     const bool strictOrder =
         c.dialect == Dialect::SQLServer || c.dialect == Dialect::Oracle;
     if (strictOrder && spec.ordering.empty() &&

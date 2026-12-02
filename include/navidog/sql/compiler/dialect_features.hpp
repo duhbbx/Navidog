@@ -13,6 +13,7 @@ enum class SqlFeature {
   PostgresJsonPathOperators,
   PostgresGroupingQuantifier,
   PostgresConflictSelect,
+  PostgresWindowNullTreatment,
   OracleExistenceGuard,
   SqlServerJsonConstructor,
   SqlServerJsonAggregate,
@@ -28,6 +29,7 @@ bool hasFeatureGrammar(DialectProfile profile, SqlFeature feature);
 // Resolve the feature against the selected server version and compatibility mode.
 FeatureStatus featureStatus(Dialect dialect, const LanguageOptions &options, SqlFeature feature);
 bool oracleExistenceGuardObject(ObjectKind);
+bool windowSupportsNullTreatment(std::string_view nativeName);
 
 enum class PostgresOperatorOperand { KeyOrIndex, Keys, Key, Json, JsonPath };
 enum class PostgresOperatorResult { Document, Text, Boolean, Jsonb };

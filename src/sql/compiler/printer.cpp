@@ -809,6 +809,13 @@ class Printer {
           keys.erase(keys.begin(),keys.end()-e.windowSource->keys);
         }
         std::vector<Action> sequence{{e.operands.front(),{}}};
+        if (e.windowNullTreatment) {
+          if (!pg() || !hasFeatureGrammar(program.sourceProfile(), SqlFeature::PostgresWindowNullTreatment))
+            fail("target does not have verified window NULL treatment semantics");
+          const auto treatment = windowNullTreatmentName(e.windowNullTreatment->mode);
+          if (treatment.empty()) fail("invalid window NULL treatment", DiagnosticCode::InvalidQueryShape);
+          sequence.push_back({0, " " + std::string(treatment)});
+        }
         if(bare) sequence.push_back({0," OVER "+quotedIdentifier(reference)});
         else {
           sequence.push_back({0," OVER ("});

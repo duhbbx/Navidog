@@ -4117,13 +4117,15 @@ class Memo {
     case RelKind::Window: {
       base.rows=inputRows;
       base.kind = PhysicalKind::Window;
-      std::size_t ordered=0,functions=0,extrema=0;
+      std::size_t ordered=0,functions=0,extrema=0,ignoreNulls=0;
       for (const auto &group:n.windowGroups) {
         ordered+=group.ordered;
         functions+=group.functions.size();
         for (const auto ref:group.functions) {
           c.stop();
           const auto &window=modelExpression(logical,ref);
+          if (window.windowNullTreatment && window.windowNullTreatment->mode == WindowNullTreatment::Ignore)
+            ++ignoreNulls;
           if (window.operands.empty()) continue;
           const auto *call=&modelExpression(logical,{ref.query,window.operands.front()});
           if (call->kind==ExprKind::AggregateFilter && !call->operands.empty())
@@ -4135,14 +4137,17 @@ class Memo {
       const auto passes=std::log2(std::max(2.0,inputRows));
       base.self.cpu =
           bounded(inputRows*(passes*(ordered+extrema)+
-              std::max<std::size_t>(1,functions)-n.nonNullWindowSums.size()*.05));
-      base.self.memory = bounded(inputRows*(base.rowBytes+(extrema?2*sizeof(std::optional<std::int64_t>):0)));
+              std::max<std::size_t>(1,functions) + ignoreNulls - n.nonNullWindowSums.size()*.05));
+      const auto workspace = std::max(extrema ? 2*sizeof(std::optional<std::int64_t>) : 0,
+                                      ignoreNulls ? 2*sizeof(std::size_t) : 0);
+      base.self.memory = bounded(inputRows*(base.rowBytes + workspace) + (ignoreNulls ? sizeof(std::size_t) : 0));
       base.self.io = base.self.memory > c.options.memoryBytes
                          ? 2 * base.self.memory / c.options.pageBytes
                          : 0;
       base.description = std::to_string(n.windowGroups.size())+" window groups; "+
                          std::to_string(ordered)+" partition/order passes";
       if (extrema) base.description+=", "+std::to_string(extrema)+" frame extrema";
+      if (ignoreNulls) base.description += ", " + std::to_string(ignoreNulls) + " non-null position indexes";
       return addPlan(base);
     }
     case RelKind::Subquery:

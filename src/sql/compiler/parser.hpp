@@ -154,6 +154,7 @@ struct NameCompletionProbe {
   std::vector<std::string> sqlServerExecKeywords = {};
   std::vector<std::string> keywords = {};
   bool keywordPunctuation = false;
+  bool postgresWindowNullTreatment = false;
   bool preparedName = false, typeName = false, cursorName = false;
   bool collationName = false, collationSuffix = false;
   bool oraclePagination = false, oraclePaginationValue = false;
