@@ -13,6 +13,7 @@ struct MetadataColumn {
   int ordinal = 0;
   bool input = true, hasDefault = false, variadic = false;
   bool nonNullKnown=false; // Verified immediate constraint on an ordinary table column.
+  sql::compiler::PostgresGeneratedStorage postgresGenerated = sql::compiler::PostgresGeneratedStorage::Unknown;
 };
 struct MetadataObject {
   QString key, kind, database, schema, name, type;

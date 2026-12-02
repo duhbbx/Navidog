@@ -6838,6 +6838,49 @@ void postgresVirtualGeneratedColumns() {
   success(*compile(pg, "CREATE TABLE t(a int, b int GENERATED ALWAYS AS (a + 1) STORED UNIQUE); "
                       "CREATE INDEX ix ON t(b);", modern));
 }
+void postgresGeneratedWrites() {
+  constexpr auto pg = Dialect::PostgreSQL;
+  LanguageOptions version;
+  version.postgresMajor = 18;
+  const std::string ddl = "CREATE TABLE readings(a int PRIMARY KEY, "
+      "v int GENERATED ALWAYS AS (a + 1), s int GENERATED ALWAYS AS (a + 2) STORED); ";
+  for (const auto *source : {
+      "INSERT INTO readings VALUES (1);",
+      "INSERT INTO readings(a,v,s) VALUES (1,DEFAULT,DEFAULT),(2,DEFAULT,DEFAULT);",
+      "INSERT INTO readings(a) SELECT 3;",
+      "INSERT INTO readings DEFAULT VALUES;",
+      "UPDATE readings SET v=DEFAULT, s=DEFAULT;",
+      "UPDATE readings SET (a,v,s) = (1,DEFAULT,DEFAULT);",
+      "INSERT INTO readings(a) VALUES(1) ON CONFLICT(a) DO UPDATE SET s=DEFAULT;",
+      "MERGE INTO readings r USING (VALUES(1)) t(id) ON r.a=t.id "
+      "WHEN MATCHED THEN UPDATE SET v=DEFAULT "
+      "WHEN NOT MATCHED THEN INSERT (a,v) VALUES (t.id,DEFAULT);"})
+    success(*compile(pg, ddl + source, version));
+  for (const auto *source : {
+      "INSERT INTO readings VALUES (1, 9);",
+      "INSERT INTO readings(a,v) VALUES (1,DEFAULT),(2,NULL);",
+      "INSERT INTO readings OVERRIDING USER VALUE VALUES (1,2,DEFAULT);",
+      "INSERT INTO readings(v) SELECT 1;",
+      "INSERT INTO readings SELECT 1, 2;",
+      "UPDATE readings SET v=NULL;",
+      "UPDATE readings SET (a,s) = (1,9);",
+      "UPDATE readings SET (a,v) = (SELECT 1,9);",
+      "INSERT INTO readings(a) VALUES(1) ON CONFLICT(a) DO UPDATE SET s=99;",
+      "MERGE INTO readings r USING (VALUES(1)) t(id) ON r.a=t.id WHEN MATCHED THEN UPDATE SET v=9;",
+      "MERGE INTO readings r USING (VALUES(1)) t(id) ON r.a=t.id "
+      "WHEN NOT MATCHED THEN INSERT (a,v) VALUES (t.id,9);"})
+    CHECK(has(*compile(pg, ddl + source, version), DiagnosticCode::InvalidQueryShape));
+  MemoryCatalog catalog;
+  TableDefinition partial{"app", "public", "readings", {{"v", ValueType::Integer}}};
+  partial.complete = partial.arityKnown = false;
+  partial.columns.front().postgresGenerated = PostgresGeneratedStorage::Virtual;
+  catalog.tables.push_back(std::move(partial));
+  const NameResolutionContext context{"app", "public", pg};
+  CHECK(has(*compile(pg, "INSERT INTO readings(v) VALUES (1);", version, &catalog, context),
+            DiagnosticCode::InvalidQueryShape));
+  success(*compile(pg, "INSERT INTO readings VALUES (1);", version, &catalog, context));
+  success(*compile(pg, "UPDATE readings SET v=1;", version)); // No catalog proof.
+}
 void db2SpecialRegisters() {
   constexpr auto d = Dialect::Db2;
   const std::string source =
@@ -7108,6 +7151,7 @@ int main() {
       {"dialects", dialects},
       {"Db2 frontend preserves native identifiers and read semantics", db2Frontend},
       {"PostgreSQL generated columns preserve storage and expression constraints", postgresVirtualGeneratedColumns},
+      {"PostgreSQL only permits DEFAULT writes into verified generated columns", postgresGeneratedWrites},
       {"Db2 special registers retain session and datetime types", db2SpecialRegisters},
       {"Db2 session schema writes update only the relation namespace", db2SetSchema},
       {"Db2 isolation tracks requested statement and session scopes", db2IsolationSettings},

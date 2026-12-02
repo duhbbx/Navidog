@@ -33,10 +33,10 @@ bool foreignType(const std::vector<std::string> &name) {
 }
 
 Storage boundStorage(const ModelStatement &query, const ModelExpression &expression) {
-  if (!expression.binding || expression.binding->scope != query.id) return Storage::None;
+  if (!expression.binding || expression.binding->scope != query.id) return Storage::Unknown;
   const auto &binding = *expression.binding;
   const auto &table = query.tables.at(binding.table);
-  if (!table.definition || binding.column >= table.definition->columns.size()) return Storage::None;
+  if (!table.definition || binding.column >= table.definition->columns.size()) return Storage::Unknown;
   return table.definition->columns[binding.column].postgresGenerated;
 }
 
@@ -55,7 +55,7 @@ void validateColumn(Compilation &c, const ModelStatement &q, const ColumnSpec &c
       const auto system = postgresGenerationSystemColumn(ddl, expression);
       if (!system.empty() && system != "tableoid")
         error("only tableoid can be used as a PostgreSQL system column in a generation expression");
-      if (boundStorage(q, expression) != Storage::None ||
+      if (postgresGeneratedColumn(boundStorage(q, expression)) ||
           (refersTo(expression.name, ddl.name) && generated.count(expression.name.back())))
         error("PostgreSQL generation expressions cannot reference a generated column");
     }
@@ -81,7 +81,7 @@ void validateConstraints(Compilation &c, const ModelStatement &q) {
   for (const auto &table : q.tables) {
     if (!table.definition || table.name != ddl.name) continue;
     for (const auto &column : table.definition->columns)
-      if (column.postgresGenerated != Storage::None)
+      if (postgresGeneratedColumn(column.postgresGenerated))
         generated.emplace(column.name, column.postgresGenerated);
   }
   const auto remember = [&](const ColumnSpec &column) {
@@ -149,6 +149,83 @@ void validatePostgresGeneratedColumns(Compilation &c) {
       validateConstraints(c, query);
     if (ddl.object == ObjectKind::Index && query.kind == StatementKind::Create)
       validateIndex(c, query);
+  }
+}
+
+void validatePostgresGeneratedWrites(Compilation &c, const ModelStatement &q,
+                                     std::optional<std::size_t> sourceWidth) {
+  if ((q.kind != StatementKind::Insert && q.kind != StatementKind::Update && q.kind != StatementKind::Merge) ||
+      !q.targetTable || !q.target || !q.target->definition || q.target->definition->kind != ObjectKind::Table)
+    return;
+  const auto &table = *q.target->definition;
+  std::map<std::string_view, std::size_t> generated;
+  for (std::size_t i = 0; i < table.columns.size(); ++i) {
+    checkStop(c);
+    const auto &column = table.columns[i];
+    if (postgresGeneratedColumn(column.postgresGenerated)) generated.emplace(column.name, i);
+  }
+  if (generated.empty()) return;
+  const auto reject = [&](SourceRange origin, std::string_view column) {
+    c.report(DiagnosticCode::InvalidQueryShape, origin,
+             "PostgreSQL generated column " + std::string(column) + " accepts only DEFAULT");
+  };
+  const auto positions = [&](const std::vector<std::string> &names) {
+    std::vector<std::pair<std::size_t, std::string_view>> result;
+    if (names.empty()) {
+      // A partial catalog can describe named columns without proving ordinals.
+      if (table.complete && table.arityKnown)
+        for (const auto &[name, index] : generated)
+          result.emplace_back(index, name);
+    } else {
+      for (std::size_t i = 0; i < names.size(); ++i) {
+        checkStop(c);
+        if (const auto known = generated.find(names[i]); known != generated.end())
+          result.emplace_back(i, known->first);
+      }
+    }
+    return result;
+  };
+  const auto values = [&](const auto &destinations, const std::vector<ExprId> &row) {
+    for (const auto &[ordinal, name] : destinations) {
+      checkStop(c);
+      if (ordinal >= row.size()) continue;
+      const auto &expression = q.expressions.at(row[ordinal]);
+      if (expression.kind != ExprKind::Default) reject(expression.origin, name);
+    }
+  };
+  const auto assignments = [&](const std::vector<Assignment> &entries) {
+    for (const auto &entry : entries) {
+      const auto &expression = q.expressions.at(entry.value);
+      for (std::size_t i = 0; i < entry.targets.size(); ++i) {
+        checkStop(c);
+        const auto &lvalue = q.expressions.at(entry.targets[i]);
+        const auto &field = lvalue.kind == ExprKind::Subscript
+            ? q.expressions.at(lvalue.operands.front()) : lvalue;
+        if (field.name.empty() || !field.binding || field.binding->scope != q.id ||
+            field.binding->table != *q.targetTable || !generated.count(field.name.back()))
+          continue;
+        const auto &value = expression.kind == ExprKind::Row && expression.operands.size() == entry.targets.size()
+            ? q.expressions.at(expression.operands[i]) : expression;
+        if (value.kind != ExprKind::Default) reject(value.origin, field.name.back());
+      }
+    }
+  };
+  if (q.kind == StatementKind::Insert) {
+    const auto targets = positions(q.columns);
+    for (const auto &row : q.rows) values(targets, row);
+    if (q.insertSource == InsertSource::Query && q.source) {
+      const auto width = sourceWidth.value_or(q.columns.size());
+      for (const auto &[ordinal, name] : targets)
+        if (ordinal < width) reject(c.model.queries.at(q.source - 1).origin, name);
+    }
+    for (const auto &conflict : q.conflicts) assignments(conflict.assignments);
+  } else if (q.kind == StatementKind::Update) {
+    assignments(q.assignments);
+  } else {
+    for (const auto &clause : q.mergeClauses) {
+      if (clause.action == MergeAction::Update) assignments(clause.assignments);
+      if (clause.action == MergeAction::Insert) values(positions(clause.columns), clause.values);
+    }
   }
 }
 } // namespace navidog::sql::compiler

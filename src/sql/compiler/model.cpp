@@ -2387,6 +2387,7 @@ public:
       combined.arityKnown=source.arityKnown;
       table.definition=std::make_shared<const TableDefinition>(std::move(combined));
     }
+    std::optional<std::size_t> insertSourceWidth;
     if (m.kind == StatementKind::Insert || m.h2MergeKeys) {
       const auto *definition = m.target ? m.target->definition.get() : nullptr;
       const auto label = m.h2MergeKeys ? "MERGE" : "INSERT";
@@ -2430,6 +2431,7 @@ public:
         const auto &source = c.model.queries[m.source - 1];
         const auto sourceOutput = output(source);
         if (sourceOutput.arityKnown) {
+          insertSourceWidth = sourceOutput.columns.size();
           if (!m.columns.empty() && m.columns.size() != sourceOutput.columns.size())
             c.report(DiagnosticCode::InvalidQueryShape, source.origin,
                      std::string(label) + " column/source query counts differ");
@@ -3003,6 +3005,8 @@ public:
       bind(m, timestamp, {}, false, ctes, {}, pendingQueries, std::make_shared<const Shape>());
       validateTiDbTimestamp(c, m, timestamp);
     }
+    if (c.dialect == Dialect::PostgreSQL && c.options.extension == SqlExtension::None)
+      validatePostgresGeneratedWrites(c, m, insertSourceWidth);
     auto id = m.id;
     inferModelTypes(m, c.dialect);
     if (c.options.extension == SqlExtension::DuckDb)

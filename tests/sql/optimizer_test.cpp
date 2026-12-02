@@ -433,6 +433,28 @@ int main() {
   try {
     materializedViewMatching();
     {
+      constexpr auto pg = sc::Dialect::PostgreSQL;
+      sc::MemoryCatalog catalog;
+      sc::TableDefinition table{"app", "public", "readings",
+          {{"raw_value", sc::ValueType::Integer}, {"dynamic_value", sc::ValueType::Integer}}};
+      table.columns[1].postgresGenerated = sc::PostgresGeneratedStorage::Virtual;
+      table.noDescendantsKnown = table.rowSecurityDisabledKnown = true;
+      catalog.tables.push_back(std::move(table));
+      const auto plan = [&](const char *sql) {
+        const auto parsed = sc::compile(pg, sql, {}, &catalog, {"app", "public", pg});
+        check(parsed->ok(), "generated expression planner fixture did not bind");
+        auto result = opt::optimize(parsed->model);
+        check(result.ok(), "generated expression query needs a readable local plan");
+        return result;
+      };
+      const auto virtualColumn = plan("SELECT dynamic_value FROM readings WHERE raw_value > 0;");
+      check(!opt::generatePlanSql(virtualColumn.logical, virtualColumn.logical.root).ok(),
+            "alternative plan SQL changed native virtual-column evaluation");
+      const auto ordinary = plan("SELECT raw_value FROM readings;");
+      check(opt::generatePlanSql(ordinary.logical, ordinary.logical.root).ok(),
+            "unused virtual column prevented emitting an ordinary scan");
+    }
+    {
       const auto dialect = sc::Dialect::PostgreSQL;
       sc::MemoryCatalog catalog;
       catalog.tables.push_back({"app", "public", "sales", {{"id", sc::ValueType::Integer}}, true, true});

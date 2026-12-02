@@ -423,6 +423,8 @@ class PlanRenderer {
       const auto &ref=n.outputs[i];
       if (ref.query!=q.id || ref.table!=*n.table || ref.name!=table->columns[i].name)
         fail(n.origin,"relational SQL scan column identity changed",DiagnosticCode::InvalidQueryShape);
+      if (table->columns[i].postgresGenerated == PostgresGeneratedStorage::Virtual)
+        fail(n.origin,"virtual generated columns require native evaluation order");
       identifier(alias);
       write(".");
       identifier(ref.name);

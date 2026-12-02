@@ -1402,6 +1402,10 @@ struct RelMetadataQuery::Impl {
           source.inheritance==compiler::TableInheritance::Only ||
           q.tableQuery==compiler::TableQuerySyntax::Only || (table && table->noDescendantsKnown);
       p.mayHaveEffects |= !verifiedBase && !verifiedMaterialization;
+      if (verifiedBase && std::any_of(table->columns.begin(), table->columns.end(), [](const auto &column) {
+            return column.postgresGenerated == compiler::PostgresGeneratedStorage::Virtual;
+          }))
+        p.mayHaveEffects = true;
       if(verifiedBase && scansOnlyKnownRows) {
         if(table->columns.size()>4096)return fail(MetadataStatus::ResourceLimit,"relational non-null column budget exceeded");
         for(const auto &column:table->columns)if(column.nonNullKnown) {

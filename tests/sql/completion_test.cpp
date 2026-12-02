@@ -73,6 +73,11 @@ int main() {
       const auto legacy = completeSql(pg, prior, prior.size(), nullptr, {}, options);
       check(find(legacy, "STORED", CompletionKind::Keyword), "PostgreSQL 17 lost STORED after a generation expression");
       check(!find(legacy, "VIRTUAL", CompletionKind::Keyword), "PostgreSQL 17 suggested virtual generated columns");
+      const auto columns = complete(pg, "CREATE TABLE readings(a integer, display_value integer "
+          "GENERATED ALWAYS AS (a + 1)); INSERT INTO readings (disp|)");
+      const auto *generated = find(columns, "display_value", CompletionKind::Column);
+      check(generated && generated->detail.find("virtual generated") != std::string::npos,
+            "PostgreSQL generated storage was not carried into write completion");
     }
     {
       const auto d = Dialect::Db2;

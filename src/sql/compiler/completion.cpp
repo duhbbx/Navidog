@@ -3539,8 +3539,10 @@ class Completer {
           std::any_of(definition->primaryKey.begin(), definition->primaryKey.end(), [&](const auto &field) {
             return key(field) == key(column.name);
           });
+      const auto generated = column.postgresGenerated == PostgresGeneratedStorage::Virtual ? " · virtual generated" :
+          column.postgresGenerated == PostgresGeneratedStorage::Stored ? " · stored generated" : "";
       add(column.name, spelling(column.name, quotedPrefix),
-          columnListTarget.back() + " · " + valueTypeName(column.type) + (primary ? " · primary key" : ""),
+          columnListTarget.back() + " · " + valueTypeName(column.type) + (primary ? " · primary key" : "") + generated,
           CompletionKind::Column, primary ? 145 : 130);
     }
   }

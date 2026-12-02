@@ -13,8 +13,11 @@
 namespace navidog::sql::compiler {
 ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<std::string>> &syntax,Dialect dialect) {
   ColumnDefinition column;column.name=syntax.name;
-  if (dialect == Dialect::PostgreSQL && syntax.generated)
-    column.postgresGenerated = syntax.stored ? PostgresGeneratedStorage::Stored : PostgresGeneratedStorage::Virtual;
+  if (dialect == Dialect::PostgreSQL) {
+    column.postgresGenerated = PostgresGeneratedStorage::Ordinary;
+    if (syntax.generated)
+      column.postgresGenerated = syntax.stored ? PostgresGeneratedStorage::Stored : PostgresGeneratedStorage::Virtual;
+  }
   column.type=syntax.type.arrayDimensions?ValueType::Unknown:typeCategory(syntax.type.name,dialect);
   auto type=resolveDeclaredType(syntax.type,dialect).type;
   type.nullability=syntax.nullable?(*syntax.nullable?Nullability::Nullable:Nullability::NotNull):

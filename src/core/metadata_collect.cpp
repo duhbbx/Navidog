@@ -141,7 +141,9 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     columns =
         "SELECT "
         "n.nspname,c.relname,a.attnum,a.attname,format_type(a.atttypid,a."
-        "atttypmod),CASE WHEN a.attnotnull AND a.attgenerated='' THEN 1 ELSE 0 END FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid "
+        "atttypmod),CASE WHEN a.attnotnull AND a.attgenerated='' THEN 1 ELSE 0 END,"
+        "CASE a.attgenerated WHEN 's' THEN 'stored' WHEN 'v' THEN 'virtual' WHEN '' THEN 'ordinary' END "
+        "FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid "
         "JOIN pg_namespace n ON n.oid=c.relnamespace WHERE a.attnum>0 AND NOT "
         "a.attisdropped AND c.relkind IN('r','p','v','m','f') AND " +
         filter +
@@ -361,6 +363,13 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     if (found != relations.cend()) {
       MetadataColumn column{row[3].toString(),row[4].toString(),{},row[2].toInt()};
       column.nonNullKnown=row.size()>5 && row[5].toInt()==1 && out.objects[*found].kind=="table";
+      if (usesNativePostgres(p.driver) && row.size() > 6 && out.objects[*found].kind == "table") {
+        using Storage = sql::compiler::PostgresGeneratedStorage;
+        const auto native = row[6].toString();
+        if (native == "virtual") column.postgresGenerated = Storage::Virtual;
+        else if (native == "stored") column.postgresGenerated = Storage::Stored;
+        else if (native == "ordinary") column.postgresGenerated = Storage::Ordinary;
+      }
       out.objects[*found].columns << std::move(column);
     }
   }

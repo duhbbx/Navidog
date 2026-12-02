@@ -8038,6 +8038,48 @@ private slots:
           QVERIFY(findRule(plan)==plan.rules.end());
       }
     } catch(const std::exception &e){QFAIL(e.what());}}
+    void postgresGeneratedColumnMetadataRoundTrips() {
+      using namespace navidog;
+      using namespace navidog::sql::compiler;
+      auto db = connectDatabase(profile_);
+      const auto token = cancellation();
+      const auto server = db->execute("SHOW server_version_num", {}, token);
+      QVERIFY(server.error.isEmpty() && !server.rows.isEmpty());
+      const bool virtualColumns = server.rows.front().front().toInt() >= 180000;
+      const auto ddl = QString("CREATE TABLE public.owned_generated_metadata(a int, "
+          "stored_value int GENERATED ALWAYS AS (a + 1) STORED%1)")
+          .arg(virtualColumns ? ", virtual_value int GENERATED ALWAYS AS (a + 2) VIRTUAL" : "");
+      QVERIFY(db->execute(ddl, {}, token).error.isEmpty());
+      const auto snapshot = std::make_shared<const MetadataSnapshot>(collectMetadata(*db, profile_, "public", token));
+      const MetadataCatalog catalog(snapshot);
+      const NameResolutionContext names{profile_.database.toStdString(), "public", Dialect::PostgreSQL};
+      const auto table = catalog.findTable(names, {"owned_generated_metadata"});
+      QVERIFY(table && table->complete);
+      QCOMPARE(table->columns.size(), virtualColumns ? std::size_t(3) : std::size_t(2));
+      QCOMPARE(table->columns[0].postgresGenerated, PostgresGeneratedStorage::Ordinary);
+      QCOMPARE(table->columns[1].postgresGenerated, PostgresGeneratedStorage::Stored);
+      if (virtualColumns)
+        QCOMPARE(table->columns[2].postgresGenerated, PostgresGeneratedStorage::Virtual);
+      const std::string update = "UPDATE owned_generated_metadata SET stored_value=7;";
+      QVERIFY(!compile(Dialect::PostgreSQL, update, {}, &catalog, names)->ok());
+      QVERIFY(compile(Dialect::PostgreSQL, "UPDATE owned_generated_metadata SET stored_value=DEFAULT;",
+                      {}, &catalog, names)->ok());
+      QVERIFY(!db->execute(QString::fromStdString(update), {}, token).error.isEmpty());
+      QVERIFY(db->execute("INSERT INTO public.owned_generated_metadata(a,stored_value) VALUES (7,DEFAULT)",
+                          {}, token).error.isEmpty());
+      QTemporaryDir cache;
+      MetadataStore store(cache.filePath("catalog.sqlite"));
+      store.replace(*snapshot);
+      const auto loaded = store.load(snapshot->key);
+      QVERIFY(loaded && !loaded->verified);
+      const auto found = std::find_if(loaded->objects.cbegin(), loaded->objects.cend(), [](const auto &object) {
+        return object.name == "owned_generated_metadata";
+      });
+      QVERIFY(found != loaded->objects.cend() && found->columns.size() >= 2);
+      QCOMPARE(found->columns[1].postgresGenerated, PostgresGeneratedStorage::Stored);
+      if (virtualColumns)
+        QCOMPARE(found->columns[2].postgresGenerated, PostgresGeneratedStorage::Virtual);
+    }
     void boundedNumericBranchAggregatesKeepNativeScale() {
       try {
         using namespace navidog;
