@@ -10,6 +10,7 @@
 #include <QInputDialog>
 #include <QLabel>
 #include <QMessageBox>
+#include <QPointer>
 #include <QTabWidget>
 #include <QTimer>
 #include <algorithm>
@@ -32,6 +33,61 @@ ErPane* MainWindow::createErPane() {
         return profile == profiles_.cend() ? QString{} : profile->name;
     };
     pane->reverseRequested = [this] { importErProject(navigation_->currentItem()); };
+    pane->compareRequested = [this,pane] {
+        auto* dialog=new ui::Dialog(this);dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->setObjectName("erCompareDialog");dialog->setWindowTitle("选择结构比对目标");
+        auto* form=new QFormLayout(dialog);
+        auto* connections=new ui::Select;connections->setObjectName("erCompareConnection");
+        for(const auto& p:profiles_) if(m::supportsReverse(p.driver) &&
+            (p.driver==pane->project().driver || (navidog::isMySqlFamily(p.driver) && navidog::isMySqlFamily(pane->project().driver)))) connections->addItem(p.name,p.id);
+        auto* database=new ui::ContextSelect;database->setEditable(true);database->setObjectName("erCompareDatabase");
+        auto* schema=new ui::ContextSelect;schema->setEditable(true);schema->setObjectName("erCompareSchema");
+        auto* description=new QLabel("读取所选范围的表、字段、约束和视图，与当前模型比较。不会修改数据库或覆盖模型。");description->setWordWrap(true);
+        form->addRow(description);form->addRow("目标连接",connections);form->addRow("数据库",database);form->addRow("Schema",schema);
+        const auto fillSchemas=[this,connections,database,schema] {
+            const QSignalBlocker blocker(schema);
+            const auto selected=schema->currentText();schema->clear();
+            for(const auto& node:navigation_->namespaces(connections->currentData().toString()))
+                if(!node.schema.isEmpty() && (node.database.isEmpty() || node.database==database->currentText()) && schema->findText(node.schema)<0) schema->addItem(node.schema);
+            schema->setCurrentText(selected);
+        };
+        connect(database,&QComboBox::currentTextChanged,dialog,[fillSchemas](const QString&){fillSchemas();});
+        const auto defaults=[this,pane,connections,database,schema,fillSchemas] {
+            auto p=std::find_if(profiles_.cbegin(),profiles_.cend(),[&](const auto& value){return value.id==connections->currentData().toString();});
+            if(p==profiles_.cend()) return;
+            const bool same=p->id==pane->project().profileId;
+            const QSignalBlocker blocker(database);
+            database->clear();
+            for(const auto& node:navigation_->namespaces(p->id))
+                if(!node.database.isEmpty() && database->findText(node.database)<0) database->addItem(node.database);
+            database->setCurrentText(same && !pane->project().database.isEmpty()?pane->project().database:p->database);
+            database->setEnabled(p->driver!=K::SQLite && p->driver!=K::Oracle);
+            schema->setEnabled(!navidog::isMySqlFamily(p->driver) && p->driver!=K::SQLite);
+            schema->setCurrentText(same?pane->project().schema:QString{});
+            fillSchemas();
+            schema->lineEdit()->setPlaceholderText("留空使用连接当前 Schema");
+        };
+        connections->setCurrentIndex(std::max(0,connections->findData(pane->project().profileId)));
+        connect(connections,QOverload<int>::of(&QComboBox::currentIndexChanged),dialog,defaults);defaults();
+        auto* buttons=new ui::FormButtons;buttons->button(QDialogButtonBox::Save)->setText("开始比对");buttons->button(QDialogButtonBox::Save)->setEnabled(connections->count()>0);form->addRow(buttons);
+        const QPointer<ErPane> guard(pane);
+        connect(pane,&QObject::destroyed,dialog,&QDialog::reject);
+        connect(buttons,&QDialogButtonBox::rejected,dialog,&QDialog::reject);
+        connect(buttons,&QDialogButtonBox::accepted,dialog,[this,guard,dialog,connections,database,schema] {
+            if(!guard || guard->busy()) return;
+            auto p=std::find_if(profiles_.begin(),profiles_.end(),[&](const auto& value){return value.id==connections->currentData().toString();});
+            if(p==profiles_.end() || !promptPassword(*p)) return;
+            auto profile=*p;profile.advanced.initialSql.clear();
+            if(profile.driver!=K::SQLite && profile.driver!=K::Oracle) profile.database=database->currentText().trimmed();
+            m::ImportOptions options;options.schema=navidog::isMySqlFamily(profile.driver)?profile.database:schema->currentText().trimmed();
+            QTimer::singleShot(0,guard,[guard,profile=std::move(profile),options=std::move(options)]() mutable {
+                if(guard) guard->compareWith(std::move(profile),std::move(options));
+            });
+            dialog->accept();
+        });
+        dialog->show();
+    };
+
     pane->detailsRequested = [this,pane](int index) {
         const auto& model = pane->project();
         auto it = std::find_if(profiles_.begin(),profiles_.end(),[&](const auto& p) { return p.id == model.profileId; });

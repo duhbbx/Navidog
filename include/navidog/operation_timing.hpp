@@ -11,6 +11,8 @@ enum class TimedOperation {
     SqlAnalyze,
     Explain,
     ApplyQueryResults,
+    QueryFirstRows,
+    ApplyQueryDetails,
     OpenConnection,
     TestConnection,
     LoadCatalog,

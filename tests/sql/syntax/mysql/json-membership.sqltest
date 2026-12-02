@@ -1,0 +1,36 @@
+# Independently verified on MySQL 8.4.11.
+case shorthand valid <<SQL
+SELECT 3 MEMBER (JSON_ARRAY(2,3));
+SQL
+
+case operator-precedence valid <<SQL
+SELECT 1+2 MEMBER OF (JSON_ARRAY(3)), 2 = 1 MEMBER OF ('[1]');
+SQL
+
+case simple-operand-parentheses syntax-error ExpectedToken <<SQL
+SELECT 1 MEMBER OF (1 + 2);
+SQL
+
+case scalar-subquery-operand valid <<SQL
+SELECT 1 MEMBER OF ((SELECT JSON_ARRAY(1)));
+SQL
+
+case missing-right-parentheses syntax-error ExpectedToken <<SQL
+SELECT 1 MEMBER OF JSON_ARRAY(1);
+SQL
+
+case no-infix-not syntax-error ExpectedToken <<SQL
+SELECT 1 NOT MEMBER OF (JSON_ARRAY(1));
+SQL
+
+case right-numeric-type semantic-error InvalidQueryShape <<SQL
+SELECT 1 MEMBER OF (42);
+SQL
+
+case null-is-valid valid <<SQL
+SELECT 1 MEMBER OF (NULL);
+SQL
+
+case invalid-json-document semantic-error InvalidQueryShape <<SQL
+SELECT 1 MEMBER OF ('not json');
+SQL

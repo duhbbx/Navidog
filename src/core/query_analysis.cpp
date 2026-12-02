@@ -95,10 +95,15 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
     try {
       sql::compiler::LanguageOptions options;
       options.extension = compilerExtensionFor(profile.driver);
+      if (profile.driver == DatabaseKind::SQLite) configureSqliteCompiler(options);
       options.postgresMajor = compilerPostgresMajor(profile.driver, profile.version, profile.detectedVersion);
       options.mysqlLegacyLockPriority = compilerMysqlLegacyLockPriority(
           profile.driver, profile.version, profile.detectedVersion);
       options.oracleMajor = compilerOracleMajor(profile.driver, profile.version, profile.detectedVersion);
+      options.mariaDbVersion = compilerMariaDbVersion(
+          profile.driver, profile.version, profile.detectedVersion, profile.serverVersion);
+      options.mySqlVersion = compilerMySqlVersion(
+          profile.driver, profile.version, profile.detectedVersion, profile.serverVersion);
       options.limits.sourceBytes = statementBytes;
       options.limits.tokens = 40000;
       options.limits.nodes = 20000;
@@ -240,7 +245,9 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
         }
         item.kind = QString::fromLatin1(statement.sqliteMaintenance
             ? sql::compiler::sqliteMaintenanceName(statement.sqliteMaintenance->action)
-            : statement.sqlServerExecute ? "EXEC" : sql::compiler::statementKindName(statement.kind));
+            : statement.sqlServerExecute ? "EXEC" : statement.tiDbRecovery
+                ? sql::compiler::tiDbRecoveryName(statement.tiDbRecovery->action)
+                : sql::compiler::statementKindName(statement.kind));
         try {
           const auto json =
               sql::compiler::dumpModel(*result, 2 * 1024 * 1024 - astBytes);
@@ -313,6 +320,7 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
     report.statements << std::move(item);
   }
   report.elapsedMs = timer.elapsed();
+  report.payloadBytes = qint64(astBytes + 2 * generatedBytes);
   return report;
 }
 QString queryAnalysisText(const QueryOutcome &outcome) {

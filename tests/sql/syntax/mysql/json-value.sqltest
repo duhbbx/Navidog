@@ -1,0 +1,36 @@
+# Independently authored and compared on MySQL 8.4.11.
+case typed-path-and-defaults valid <<SQL
+SELECT JSON_VALUE('{"one":1}', N'$.one' RETURNING DECIMAL(12,3) DEFAULT -1.25 ON EMPTY ERROR ON ERROR);
+SQL
+
+case national-return-type valid <<SQL
+SELECT JSON_VALUE('{"one":"A"}', _utf8mb4 '$.one' RETURNING NCHAR(12));
+SQL
+
+case charset-return-type valid <<SQL
+SELECT JSON_VALUE('{"one":"A"}', '$.one' RETURNING CHAR(12) CHARACTER SET utf8mb4);
+SQL
+
+case adjacent-path-literals valid <<SQL
+SELECT JSON_VALUE('{"one":"A"}', '$' '.one');
+SQL
+
+case range-and-quoted-member valid <<SQL
+SELECT JSON_VALUE('{}', '$[last - 2 to last]."mixed-name"');
+SQL
+
+case invalid-default-expression syntax-error ExpectedToken <<SQL
+SELECT JSON_VALUE('{}', '$.one' DEFAULT ABS(2) ON EMPTY);
+SQL
+
+case wrong-clause-order syntax-error ExpectedToken <<SQL
+SELECT JSON_VALUE('{}', '$.one' NULL ON ERROR NULL ON EMPTY);
+SQL
+
+case invalid-json-path semantic-error InvalidQueryShape <<SQL
+SELECT JSON_VALUE('{}', '$[2 to 1]');
+SQL
+
+case default-type-incompatible semantic-error InvalidQueryShape <<SQL
+SELECT JSON_VALUE('{}', '$.one' RETURNING UNSIGNED DEFAULT '-1' ON EMPTY);
+SQL

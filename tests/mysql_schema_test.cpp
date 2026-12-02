@@ -2045,6 +2045,22 @@ private slots:
         QCOMPARE(result.rows.at(0).at(0).toInt(), 2);
         QCOMPARE(result.rows.at(0).at(1).toInt(), 5);
     }
+    void stringInsertWhileRoundTripsAndExecutes() {
+        using namespace navidog;namespace sc=navidog::sql::compiler;
+        auto db=connectDatabase(p_);const auto token=cancellation();
+        const auto dialect=p_.driver==DatabaseKind::MariaDB?sc::Dialect::MariaDB:sc::Dialect::MySQL;
+        const std::string sql="CREATE PROCEDURE audit_string_insert_loop(OUT output_bytes VARBINARY(255)) BEGIN DECLARE i INT DEFAULT 1; DECLARE s2_len INT DEFAULT 10; DECLARE cv1 VARBINARY(255) DEFAULT REPEAT(CHAR(0),11); WHILE i <= s2_len DO SET cv1 = INSERT(cv1, i + 1, 1, CHAR(i)); SET i = i + 1; END WHILE; SET output_bytes = cv1; END;";
+        const auto generated=sc::convertSql(dialect,dialect,sql);QVERIFY2(generated.ok(),generated.diagnostics.empty()?"no generated SQL":generated.diagnostics.front().message.c_str());
+        const auto spans=navidog::sql::splitStatements(generated.sql,navidog::sql::Dialect::MySQL);QCOMPARE(spans.size(),std::size_t(1));
+        const auto body=std::string(navidog::sql::statementSource(generated.sql,spans.front(),navidog::sql::Dialect::MySQL));
+        for(const auto& definition:{sql,body}) {
+            const auto created=db->executeDefinition(QString::fromStdString(definition),{},token);QVERIFY2(created.error.isEmpty(),qPrintable(created.error));
+            const auto called=db->execute("CALL audit_string_insert_loop(@audit_bytes)",{},token);QVERIFY2(called.error.isEmpty(),qPrintable(called.error));
+            const auto result=db->execute("SELECT HEX(@audit_bytes)",{},token);QVERIFY2(result.error.isEmpty(),qPrintable(result.error));
+            QCOMPARE(result.rows[0][0].toString(),QString("000102030405060708090A"));
+            QVERIFY(db->execute("DROP PROCEDURE audit_string_insert_loop",{},token).error.isEmpty());
+        }
+    }
     void cursorRoutineRoundTripsAndUsesNativeExecution() {
         using namespace navidog;
         namespace sc = navidog::sql::compiler;

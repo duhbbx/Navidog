@@ -1,0 +1,72 @@
+catalog live_objects <<DDL
+CREATE TABLE current_orders (id INT PRIMARY KEY, value INT);
+CREATE TABLE active_orders (id INT PRIMARY KEY);
+DDL
+
+case named-recovery-with-history-outside-current-catalog valid catalog=live_objects <<SQL
+RECOVER TABLE retired_orders;
+SQL
+
+case qualified-named-recovery valid <<SQL
+RECOVER TABLE legacy.retired_orders 7;
+SQL
+
+case recovery-by-job valid <<SQL
+RECOVER TABLE BY JOB 9223372036854775807;
+SQL
+
+case recovery-by-zero-job-native-syntax valid <<SQL
+RECOVER TABLE BY JOB 0;
+SQL
+
+case missing-job-id syntax-error ExpectedToken <<SQL
+RECOVER TABLE BY JOB;
+SQL
+
+case recovery-negative-job syntax-error ExpectedToken <<SQL
+RECOVER TABLE BY JOB -1;
+SQL
+
+case recovery-exponential-job syntax-error ExpectedToken <<SQL
+RECOVER TABLE BY JOB 1e3;
+SQL
+
+case recovery-signed-overflow syntax-error ExpectedToken <<SQL
+RECOVER TABLE BY JOB 9223372036854775808;
+SQL
+
+case recovery-invalid-prefix syntax-error ExpectedToken <<SQL
+RECOVER TABLE BY LOG 17;
+SQL
+
+case recovery-new-name-not-allowed syntax-error <<SQL
+RECOVER TABLE retired_orders TO restored_orders;
+SQL
+
+case flashback-truncated-to-new-name valid catalog=live_objects <<SQL
+FLASHBACK TABLE current_orders TO restored_orders;
+SQL
+
+case flashback-timestamp-identifier valid <<SQL
+FLASHBACK TABLE retired_orders TO timestamp;
+SQL
+
+case flashback-qualified-destination syntax-error ExpectedToken <<SQL
+FLASHBACK TABLE legacy.retired_orders TO legacy.restored_orders;
+SQL
+
+case flashback-target-already-present semantic-error InvalidQueryShape catalog=live_objects <<SQL
+FLASHBACK TABLE retired_orders TO active_orders;
+SQL
+
+case flashback-db valid <<SQL
+FLASHBACK DATABASE retired TO restored;
+SQL
+
+case flashback-schema valid <<SQL
+FLASHBACK SCHEMA retired TO restored;
+SQL
+
+case flashback-point-in-time unsupported <<SQL
+FLASHBACK TABLE retired_orders TO TIMESTAMP '2025-01-01 00:00:00';
+SQL

@@ -10,7 +10,7 @@ struct DataPageRequest {
     qint64 offset=0;
     DataFilter filter=DataFilter::None;
     QVariant filterValue;
-    bool descending=false;
+    bool descending=false, refreshSchema=false;
     QVector<QVariant> afterKey;
 };
 struct DataRowChange {
@@ -35,6 +35,17 @@ struct DataCommitResult {
 };
 bool supportsDataEditing(DatabaseKind);
 QVector<int> primaryKeyColumns(const TableDefinition&);
+class DataPageReader {
+public:
+    DataPageReader();
+    ~DataPageReader();
+    DataPageResult read(const ConnectionProfile &, const DataPageRequest &, const Cancellation &);
+    void invalidate(const QString &profileId, const QString &database, bool disconnect);
+private:
+    struct Cache;
+    std::unique_ptr<Cache> cache_;
+};
+QVector<int> dataPageCursorColumns(const TableDefinition &, const DataPageRequest &);
 DataPageResult readDataPage(const ConnectionProfile&,const DataPageRequest&,const Cancellation&);
 DataCommitResult commitDataChanges(const ConnectionProfile&,const TableDefinition&,const QVector<DataRowChange>&,const Cancellation&);
 }

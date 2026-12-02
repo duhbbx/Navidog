@@ -1,0 +1,63 @@
+catalog shop <<SQL
+CREATE TABLE sales (id INT, amount INT, region VARCHAR(50));
+SQL
+
+case rank valid catalog=shop <<SQL
+SELECT id, region FROM sales
+QUALIFY ROW_NUMBER() OVER (PARTITION BY region ORDER BY amount DESC) <= 3
+ORDER BY id;
+SQL
+
+case alias-and-null-safe-comparison valid catalog=shop <<SQL
+SELECT s.id AS sale_id FROM sales s
+QUALIFY DENSE_RANK() OVER (ORDER BY s.amount) AS r <=> 1
+ORDER BY sale_id;
+SQL
+
+case aggregate-window valid catalog=shop <<SQL
+SELECT id FROM sales QUALIFY SUM(amount) OVER () > 1;
+SQL
+
+case native-expression-comparison valid catalog=shop <<SQL
+SELECT id FROM sales QUALIFY amount + 1 > 2 AND id >= 1;
+SQL
+
+case maximum-literal valid catalog=shop <<SQL
+SELECT id FROM sales QUALIFY RANK() OVER (ORDER BY amount) = 9223372036854775807;
+SQL
+
+case star-projection syntax-error <<SQL
+SELECT * FROM sales QUALIFY RANK() OVER (ORDER BY amount) = 1;
+SQL
+
+case computed-projection syntax-error <<SQL
+SELECT id + 1 AS next_id FROM sales QUALIFY RANK() OVER (ORDER BY amount) = 1;
+SQL
+
+case negative-literal syntax-error <<SQL
+SELECT id FROM sales QUALIFY RANK() OVER (ORDER BY amount) = -1;
+SQL
+
+case overflowing-literal syntax-error <<SQL
+SELECT id FROM sales QUALIFY RANK() OVER (ORDER BY amount) = 9223372036854775808;
+SQL
+
+case parenthesized-literal syntax-error <<SQL
+SELECT id FROM sales QUALIFY RANK() OVER (ORDER BY amount) = (1);
+SQL
+
+case missing-window-column semantic-error UnknownColumn catalog=shop <<SQL
+SELECT id FROM sales QUALIFY ROW_NUMBER() OVER (ORDER BY missing) = 1;
+SQL
+
+case alias-hidden-from-window semantic-error UnknownColumn catalog=shop <<SQL
+SELECT id AS sale_id FROM sales QUALIFY ROW_NUMBER() OVER (ORDER BY sale_id) = 1;
+SQL
+
+case unprojected-order-column semantic-error UnknownColumn catalog=shop <<SQL
+SELECT id FROM sales QUALIFY ROW_NUMBER() OVER (ORDER BY amount) = 1 ORDER BY amount;
+SQL
+
+case inner-qualifier-hidden-from-order semantic-error UnknownColumn catalog=shop <<SQL
+SELECT s.id FROM sales s QUALIFY ROW_NUMBER() OVER (ORDER BY s.amount) = 1 ORDER BY s.id;
+SQL

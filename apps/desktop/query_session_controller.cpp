@@ -33,6 +33,16 @@ QuerySessionController::QuerySessionController(
     liveSafetyTimer_.setSingleShot(true);
     connect(&liveSafetyTimer_, &QTimer::timeout, this, &QuerySessionController::checkLiveSafety);
     connect(&tabs_, &QTabWidget::currentChanged, this, &QuerySessionController::refreshLiveSafety);
+    connect(&service_, &navidog::QueryService::previewReady, this,
+            [this](const QString &sessionId, const navidog::QueryResult &batch) {
+        const auto request = pending_.constFind(sessionId);
+        if (request == pending_.cend() || !request->pane || request->pane->sessionId != sessionId)
+            return;
+        const bool first = !request->pane->hasQueryPreview();
+        request->pane->showQueryPreview(batch);
+        if (first)
+            navidog::recordOperationTiming(navidog::TimedOperation::QueryFirstRows, request->submitted.elapsed());
+    });
     connect(&service_, &navidog::QueryService::completed,
             this, &QuerySessionController::complete);
 }
@@ -303,7 +313,9 @@ void QuerySessionController::execute(QueryPane &pane, const navidog::ConnectionP
         emit statusChanged("最多同时执行 4 个查询、保留 16 个查询会话；请等待执行完成或关闭不用的查询会话后重试");
         return;
     }
-    pending_.insert(pane.sessionId, {&pane, target.id, target.database, source});
+    QElapsedTimer submitted;
+    submitted.start();
+    pending_.insert(pane.sessionId, {&pane, target.id, target.database, source, submitted});
     if (!options.analyzeOnly)
         pane.sessionDatabase = target.database;
     pane.startExecution(options.analyzeOnly, options.transaction);
@@ -373,7 +385,35 @@ void QuerySessionController::complete(const navidog::QueryOutcome &outcome) {
         const auto *profile = !outcome.analyzedOnly &&
                               outcome.transactionAction == navidog::TransactionAction::None
                                   ? profileFor(outcome.profileId) : nullptr;
+        const bool hasPreview = request.pane->hasQueryPreview();
         request.pane->applyOutcome(outcome, message, profile, request.source);
+        if (!hasPreview && request.submitted.isValid() && !result.cancelled && result.error.isEmpty()) {
+            for (const auto &part : outcome.results)
+                if (!part.rows.isEmpty()) {
+                    navidog::recordOperationTiming(navidog::TimedOperation::QueryFirstRows, request.submitted.elapsed());
+                    break;
+                }
+        }
+    }
+    constexpr qint64 budget = 64 * 1024 * 1024;
+    QVector<QueryPane *> inactive;
+    qint64 bytes = 0;
+    for (int i = 0; i < tabs_.count(); ++i) {
+        auto *pane = qobject_cast<QueryPane *>(tabs_.widget(i));
+        if (!pane)
+            continue;
+        bytes += pane->cachedResultBytes();
+        if (pane != tabs_.currentWidget() && pane != request.pane && !pane->executing)
+            inactive.push_back(pane);
+    }
+    for (auto *pane : inactive) {
+        if (bytes <= budget)
+            break;
+        const auto cached = pane->cachedResultBytes();
+        if (cached > 0) {
+            bytes -= cached;
+            pane->discardCachedResults();
+        }
     }
     if (outcome.analyzedOnly) {
         emit statusChanged(result.cancelled ? "本地解析已停止"

@@ -1,0 +1,27 @@
+catalog shop <<SQL
+CREATE TABLE sales (id INT, amount INT, paid INT);
+SQL
+
+case single-column valid catalog=shop <<SQL
+SELECT * EXCEPT paid FROM sales;
+SQL
+
+case qualified-wildcard valid catalog=shop <<SQL
+SELECT s.* EXCEPT (id, paid) FROM sales s;
+SQL
+
+case non-existent-column-is-ignored valid catalog=shop <<SQL
+SELECT * EXCEPT (missing) FROM sales;
+SQL
+
+case excluded-from-derived-output semantic-error UnknownColumn catalog=shop <<SQL
+SELECT s.id FROM (SELECT * EXCEPT (id) FROM sales) s;
+SQL
+
+case empty-projection semantic-error InvalidQueryShape catalog=shop <<SQL
+SELECT * EXCEPT (id, amount, paid) FROM sales;
+SQL
+
+case set-except-is-independent valid catalog=shop <<SQL
+SELECT * FROM sales EXCEPT SELECT * FROM sales;
+SQL

@@ -1,0 +1,32 @@
+catalog shop <<SQL
+CREATE TABLE sales (id INT, amount INT, paid BOOLEAN);
+CREATE TABLE customers (id INT, name VARCHAR(50));
+SQL
+
+case qualified-and-case-insensitive valid catalog=shop <<SQL
+SELECT s.* EXCLUDE (ID, paid), c.name FROM sales s JOIN customers c ON c.id = s.id;
+SQL
+
+case except-spelling-and-duplicate valid catalog=shop <<SQL
+SELECT * EXCEPT (id, ID) FROM sales;
+SQL
+
+case excluded-from-derived-output semantic-error UnknownColumn catalog=shop <<SQL
+SELECT s.paid FROM (SELECT * EXCLUDE (paid) FROM sales) s;
+SQL
+
+case unknown-exclusion semantic-error UnknownColumn catalog=shop <<SQL
+SELECT s.* EXCLUDE (name), c.name FROM sales s JOIN customers c ON c.id = s.id;
+SQL
+
+case no-columns-in-wildcard semantic-error InvalidQueryShape catalog=shop <<SQL
+SELECT * EXCLUDE (id, amount, paid), 42 FROM sales;
+SQL
+
+case missing-parentheses syntax-error <<SQL
+SELECT * EXCLUDE paid FROM sales;
+SQL
+
+case set-operation-is-independent valid catalog=shop <<SQL
+SELECT * EXCLUDE (paid) FROM sales EXCEPT SELECT id, amount FROM sales;
+SQL

@@ -65,7 +65,9 @@ struct FToken {
   SourceRange range;
   std::string raw, up;
   int opaque = 0; // 1 = DELIMITER directive, 2 = custom statement separator, 3 = module argument
-  bool identifier = false, changedBody = false, contextualKeyword = false, tableHint = false;
+  bool identifier = false, changedBody = false, contextualKeyword = false, tableHint = false, wildcardModifier = false;
+  bool clickHouseFillBound = false, clickHouseInterpolation = false;
+  bool adjacentStringIntroducer = false;
   bool is(std::string_view value) const {
     return opaque == 0 && !identifier && kind == TokenKind::Word && up == value;
   }
@@ -451,7 +453,7 @@ class Layout {
     return i ? i - 1 : tokens.size();
   }
   bool fromClauseWord(std::size_t i) const {
-    if (!is(i, "FROM")) return false;
+    if (!is(i, "FROM") || tokens[i].clickHouseFillBound) return false;
     const auto distinct = previousCodeToken(i);
     if (!is(distinct, "DISTINCT")) return true;
     auto before = previousCodeToken(distinct);
@@ -459,6 +461,8 @@ class Layout {
     return !is(before, "IS");
   }
   bool queryTailStart(std::size_t i) const {
+    if (i < tokens.size() && tokens[i].clickHouseInterpolation) return true;
+    if (supportsQualify(dialect, options.language.extension) && is(i, "QUALIFY")) return true;
     if (options.language.extension != SqlExtension::None) return false;
     if (dialect == Dialect::SQLServer)
       return is(i, "FOR") && (next(i, "JSON") || next(i, "XML") || next(i, "BROWSE"));
@@ -466,6 +470,7 @@ class Layout {
       return (is(i, "FOR") && (next(i, "UPDATE") ||
               ((dialect == Dialect::MySQL || dialect == Dialect::TiDB) && next(i, "SHARE")))) ||
              (is(i, "LOCK") && next(i, "IN"));
+    if (dialect == Dialect::H2) return is(i, "FOR") && next(i, "UPDATE");
     if (dialect == Dialect::Oracle)
       return (is(i, "FOR") && next(i, "UPDATE")) || (is(i, "START") && next(i, "WITH")) ||
              (is(i, "CONNECT") && next(i, "BY")) || (is(i, "ORDER") && next(i, "SIBLINGS"));
@@ -503,7 +508,7 @@ class Layout {
   }
   std::string spelling(const FToken &token) const {
     static const std::unordered_set<std::string> keywords = {
-        "OVER", "WINDOW", "FILTER", "WITHIN", "PARTITION", "RANGE", "GROUPS", "UNBOUNDED", "PRECEDING", "FOLLOWING", "EXCLUDE", "CURRENT", "NULLS", "OTHERS", "TIES", "NO",
+        "OVER", "WINDOW", "QUALIFY", "FILTER", "WITHIN", "PARTITION", "RANGE", "GROUPS", "UNBOUNDED", "PRECEDING", "FOLLOWING", "EXCLUDE", "CURRENT", "NULLS", "OTHERS", "TIES", "NO",
         "SELECT",    "FROM",        "WHERE",     "GROUP",      "BY",
         "HAVING",    "ORDER",       "ASC",       "DESC",       "LIMIT",
         "OFFSET",    "FETCH",       "FIRST",     "NEXT",       "ROWS",
@@ -561,13 +566,27 @@ class Layout {
     static const std::unordered_set<std::string> hierarchyKeywords = {
         "CONNECT", "NOCYCLE", "PRIOR", "CONNECT_BY_ROOT", "CONNECT_BY_ISLEAF", "CONNECT_BY_ISCYCLE", "SIBLINGS"};
     const bool hierarchyKeyword = dialect == Dialect::Oracle && hierarchyKeywords.count(token.up);
+    const bool h2Keyword = dialect == Dialect::H2 && token.up == "MINUS";
     const bool oracleTypeKeyword = dialect == Dialect::Oracle &&
         (token.up == "TYPE" || token.up == "REF" || token.up == "CURSOR" || token.up == "ROWTYPE" ||
          token.up == "RECORD");
     const bool identityOverrideKeyword = dialect == Dialect::PostgreSQL && token.up == "OVERRIDING";
+    const bool postgresStatisticsKeyword = dialect == Dialect::PostgreSQL && token.up == "STATISTICS";
+    const bool cockroachIndexKeyword = options.language.extension == SqlExtension::CockroachDb &&
+        (token.up == "STORING" || token.up == "COVERING");
+    const bool yugabyteLayoutKeyword = options.language.extension == SqlExtension::YugabyteDb &&
+        (token.up == "SPLIT" || token.up == "TABLETS" || token.up == "HASH" ||
+         token.up == "AT" || token.up == "MINVALUE" || token.up == "MAXVALUE" || token.up == "NONCONCURRENTLY");
+    static const std::unordered_set<std::string> sqlServerStatisticsKeywords = {
+        "STATISTICS", "FULLSCAN", "SAMPLE", "RESAMPLE", "NORECOMPUTE",
+        "PERSIST_SAMPLE_PERCENT", "INCREMENTAL", "MAXDOP", "AUTO_DROP"};
+    const bool sqlServerStatisticsKeyword = dialect == Dialect::SQLServer &&
+        sqlServerStatisticsKeywords.count(token.up);
     if (style.keywordCase == KeywordCase::Preserve || !keywordAllowed(token) ||
         (!token.contextualKeyword && !arithmeticKeyword && !distributedKeyword && !hierarchyKeyword &&
-         !identityOverrideKeyword && !oracleTypeKeyword && !keywords.count(token.up)))
+         !identityOverrideKeyword && !postgresStatisticsKeyword && !h2Keyword &&
+         !oracleTypeKeyword && !cockroachIndexKeyword &&
+         !yugabyteLayoutKeyword && !sqlServerStatisticsKeyword && !keywords.count(token.up)))
       return token.raw;
     if (style.keywordCase == KeywordCase::Upper)
       return token.up;
@@ -583,6 +602,8 @@ class Layout {
            t.raw != "[" && t.raw != "]";
   }
   bool wantSpace(std::size_t i) const {
+    if (i && tokens[i - 1].adjacentStringIntroducer && tokens[i].kind == TokenKind::String)
+      return false;
     if (i == 0 || out.atStart)
       return false;
     const auto &a = tokens[i - 1];
@@ -606,7 +627,11 @@ class Layout {
       return false;
     if (a.symbol(","))
       return style.spaceAfterComma;
+    if (b.wildcardModifier || a.clickHouseInterpolation) return true;
     if (b.symbol("(")) {
+      if (a.wildcardModifier) return true;
+      if (options.language.extension == SqlExtension::CockroachDb &&
+          (a.is("STORING") || a.is("COVERING"))) return true;
       if (dialect == Dialect::PostgreSQL && a.is("ON") && is(previousCodeToken(i - 1), "DISTINCT"))
         return true;
       if (a.is("CONFLICT") && is(previousCodeToken(i - 1), "ON")) return true;
@@ -1274,9 +1299,10 @@ public:
            (state.kind == Kind::Select && queryTailStart(i)) ||
            ((state.kind == Kind::Insert || state.kind == Kind::Select) && conflictStart(i)) ||
            t.is("RETURNING") || t.is("OUTPUT") ||
-           (t.is("VALUES") && state.kind == Kind::Insert) ||
+           (t.is("VALUES") && (state.kind == Kind::Insert ||
+                               (dialect == Dialect::H2 && state.kind == Kind::Merge))) ||
            (t.is("SET") && state.kind == Kind::Update) || t.is("UNION") ||
-           t.is("INTERSECT") || t.is("EXCEPT") || (t.is("ON") && state.join) ||
+           t.is("INTERSECT") || (t.is("EXCEPT") && !t.wildcardModifier) || (t.is("ON") && state.join) ||
            (t.is("USING") && state.kind == Kind::Merge) ||
            (t.is("ON") && state.kind == Kind::Merge) ||
            (t.is("WHEN") && state.kind == Kind::Merge))) {
@@ -1374,6 +1400,78 @@ FormatResult runFormat(Dialect dialect, std::string source,
     }
     for (auto &token : tokens)
       token.identifier = names.count(token.range.begin);
+    if (options.language.extension == SqlExtension::ClickHouse) {
+      const auto atOffset = [&](std::size_t offset) {
+        return std::lower_bound(tokens.begin(), tokens.end(), offset,
+            [](const auto &token, std::size_t at) { return token.range.begin < at; });
+      };
+      const auto mark = [&](const auto &statement) {
+        for (const auto &order : statement.orderBy) {
+          const auto &fill = order.clickHouseFill;
+          if (!fill) continue;
+          const auto fillToken = atOffset(fill->fillKeyword.begin);
+          if (fillToken != tokens.end() && fillToken->range.begin == fill->fillKeyword.begin)
+            fillToken->contextualKeyword = true;
+          for (const auto word : {fill->fromKeyword, fill->toKeyword, fill->stepKeyword, fill->stalenessKeyword}) {
+            if (word.begin == word.end) continue;
+            const auto token = atOffset(word.begin);
+            if (token != tokens.end() && token->range.begin == word.begin)
+              token->contextualKeyword = token->clickHouseFillBound = true;
+          }
+        }
+        if (statement.clickHouseInterpolation) {
+          const auto at = statement.clickHouseInterpolation->origin.begin;
+          const auto token = atOffset(at);
+          if (token != tokens.end() && token->range.begin == at)
+            token->contextualKeyword = token->clickHouseInterpolation = true;
+        }
+      };
+      for (const auto &statement : ast->statements) mark(statement);
+      for (QueryId id = 1; id <= ast->ast.queryCount(); ++id) mark(ast->ast.query(id));
+    }
+    if (options.language.extension == SqlExtension::DuckDb ||
+        options.language.extension == SqlExtension::ClickHouse ||
+        isOlapExtension(options.language.extension)) {
+      const auto markProjection = [&](const Projection &projection) {
+        for (const auto origin : {projection.exclusionKeyword, projection.replacementKeyword, projection.renameKeyword}) {
+          if (!origin.end) continue;
+          const auto at = std::lower_bound(tokens.begin(), tokens.end(), origin.begin,
+              [](const auto &entry, auto position) { return entry.range.begin < position; });
+          if (at != tokens.end() && at->range.begin == origin.begin) at->wildcardModifier = true;
+        }
+      };
+      const auto mark = [&](const SelectStatement &statement) {
+        for (const auto &projection : statement.projections) markProjection(projection);
+      };
+      for (const auto &statement : ast->statements) mark(statement);
+      for (QueryId id = 1; id <= ast->ast.queryCount(); ++id) mark(ast->ast.query(id));
+      if (options.language.extension == SqlExtension::DuckDb)
+        for (ExprId id = 1; id <= ast->ast.size(); ++id) {
+          const auto &selection = ast->ast.expression(id).duckDbColumns;
+          if (selection && selection->wildcard) markProjection(*selection->wildcard);
+        }
+    }
+    if (dialect == Dialect::MySQL && options.language.extension == SqlExtension::None)
+      for (ExprId id = 1; id <= ast->ast.size(); ++id) {
+        const auto &value = ast->ast.expression(id);
+        if (!value.mySqlJsonValue || asciiUpper(value.mySqlJsonValue->pathIntroducer) != "N") continue;
+        const auto start = ast->ast.expression(value.operands[1]).range.begin;
+        const auto intro = std::lower_bound(tokens.begin(), tokens.end(), start,
+            [](const auto &entry, auto at) { return entry.range.begin < at; });
+        if (intro != tokens.end() && intro->range.begin == start)
+          intro->adjacentStringIntroducer = true;
+      }
+    if (jsonMembershipDialect(dialect) && options.language.extension == SqlExtension::None)
+      for (ExprId id = 1; id <= ast->ast.size(); ++id) {
+        const auto &predicate = ast->ast.expression(id);
+        if (predicate.kind != ExprKind::Binary || predicate.value != "MEMBER OF") continue;
+        const auto left = ast->ast.expression(predicate.operands.front()).range.end;
+        const auto right = ast->ast.expression(predicate.operands.back()).range.begin;
+        auto first = std::lower_bound(tokens.begin(), tokens.end(), left,
+            [](const auto &entry, auto at) { return entry.range.begin < at; });
+        for (; first != tokens.end() && first->range.begin < right; ++first)
+          if (first->is("MEMBER") || first->is("OF")) first->contextualKeyword = true;
+      }
     if (mysql(dialect)) {
       for (ExprId id = 1; id <= ast->ast.size(); ++id) {
         const auto &expr = ast->ast.expression(id);
@@ -1438,6 +1536,7 @@ FormatResult runFormat(Dialect dialect, std::string source,
                token != tokens.end() && token->range.begin < origin.end; ++token)
             token->contextualKeyword |= token->kind == TokenKind::Word && !token->identifier;
         };
+        if (statement.tiDbRecovery) markTraversal(statement.tiDbRecovery->origin);
         for (const auto &cte : statement.ctes) {
           if (cte.search) markTraversal(cte.search->origin);
           if (cte.cycle) markTraversal(cte.cycle->origin);

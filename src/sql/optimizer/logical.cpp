@@ -437,6 +437,34 @@ public:
       }
     } leave{depth, active, id};
     const auto &q = query(id);
+    if (std::any_of(q.tables.begin(), q.tables.end(), [](const auto &table) {
+          return bool(table.h2RowFunction);
+        }))
+      context.fail(q.origin, "H2 row functions require the native query planner");
+    if (std::any_of(q.expressions.begin(), q.expressions.end(), [](const auto &expression) {
+          return bool(expression.duckDbColumns);
+        }))
+      context.fail(q.origin, "DuckDB COLUMNS requires native column expansion");
+    if (std::any_of(q.expressions.begin(), q.expressions.end(), [](const auto &expression) {
+          return bool(expression.postgresJson);
+        }))
+      context.fail(q.origin, "PostgreSQL SQL/JSON queries require native JSON path evaluation");
+    if (std::any_of(q.tables.begin(), q.tables.end(), [](const auto &table) {
+          return bool(table.oracleFlashback);
+        }))
+      context.fail(q.origin, "Oracle flashback must be evaluated by the database at the requested snapshot");
+    if (std::any_of(q.tables.begin(), q.tables.end(), [](const auto &table) {
+          return table.sqlServerFunction && table.sqlServerFunction->fullText.has_value();
+        }))
+      context.fail(q.origin, "ranked full-text searches require SQL Server's full-text index");
+    if (std::any_of(q.tables.begin(), q.tables.end(), [](const auto &table) {
+          return bool(table.postgresJsonTable);
+        }))
+      context.fail(q.origin, "PostgreSQL JSON_TABLE requires native JSON path evaluation and row expansion");
+    if (std::any_of(q.tables.begin(), q.tables.end(), [](const auto &table) {
+          return table.sqliteJsonWalk.has_value();
+        }))
+      context.fail(q.origin, "SQLite JSON walkers require the native virtual-table planner");
     if (q.kind != StatementKind::Select && q.kind != StatementKind::Insert &&
         q.kind != StatementKind::Update && q.kind != StatementKind::Delete && q.kind!=StatementKind::Merge)
       context.fail(q.origin, "local relational planning requires SELECT or a supported row modification");
@@ -593,6 +621,8 @@ public:
       project.outputs.clear();
       for (const auto &p : q.projections) {
         const auto &e = expression(q, p.expression);
+        if (!p.excludedColumns.empty() || !p.replacements.empty() || !p.renames.empty())
+          context.fail(e.origin, "local planning does not yet model wildcard exclusions");
         project.keys.push_back({q.id, p.expression});
         if (e.kind == ExprKind::Star) {
           for (const auto &col : plan.nodes[root].outputs) {

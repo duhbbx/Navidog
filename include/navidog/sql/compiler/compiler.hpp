@@ -23,7 +23,8 @@ enum class Dialect {
   SQLServer,
   MariaDB,
   OceanBase,
-  TiDB
+  TiDB,
+  H2
 };
 constexpr bool isMySqlDialect(Dialect dialect) {
   return dialect == Dialect::MySQL || dialect == Dialect::MariaDB ||
@@ -88,11 +89,25 @@ enum class SqlExtension { None, DuckDb, ClickHouse, CockroachDb, Doris, StarRock
 struct DialectProfile { Dialect dialect; SqlExtension extension = SqlExtension::None; };
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
 constexpr bool supportsQualify(SqlExtension extension) {
-  return extension == SqlExtension::DuckDb || extension == SqlExtension::ClickHouse;
+  return extension == SqlExtension::DuckDb || extension == SqlExtension::ClickHouse ||
+         extension == SqlExtension::StarRocks;
+}
+constexpr bool supportsQualify(Dialect dialect, SqlExtension extension) {
+  return dialect == Dialect::H2 || supportsQualify(extension);
 }
 constexpr bool isOlapExtension(SqlExtension extension) {
   return extension == SqlExtension::Doris || extension == SqlExtension::StarRocks;
 }
+struct MySqlVersion {
+  int major = 0;
+  int minor = 0;
+  std::optional<int> patch;
+  bool operator==(const MySqlVersion &other) const {
+    return major == other.major && minor == other.minor && patch == other.patch;
+  }
+  bool operator!=(const MySqlVersion &other) const { return !(*this == other); }
+};
+std::optional<MySqlVersion> parseMySqlVersion(std::string_view version);
 struct LanguageOptions {
   SqlExtension extension = SqlExtension::None;
   Limits limits;
@@ -114,9 +129,27 @@ struct LanguageOptions {
   // Missing server facts allow the most recent covered PostgreSQL grammar.
   std::optional<int> postgresMajor;
   std::optional<int> oracleMajor = {};
+  std::optional<std::pair<int, int>> mariaDbVersion = {};
+  std::optional<MySqlVersion> mySqlVersion = {};
+  // SQLite's native major*1000000 + minor*1000 + patch version encoding.
+  std::optional<int> sqliteVersionNumber = {};
+  // Library builds can omit JSON modules, even when the release number qualifies.
+  std::optional<bool> sqliteTextJsonWalk, sqliteBinaryJsonWalk;
+  bool mySqlAtLeast(int major, int minor, int patch = 0) const {
+    if (!mySqlVersion) return true;
+    if (mySqlVersion->major != major) return mySqlVersion->major > major;
+    if (mySqlVersion->minor != minor) return mySqlVersion->minor > minor;
+    return !mySqlVersion->patch || *mySqlVersion->patch >= patch;
+  }
+  bool mariaDbAtLeast(int major, int minor = 0) const {
+    return mariaDbVersion.value_or(std::pair<int, int>{11, 4}) >= std::pair<int, int>{major, minor};
+  }
   bool oracleAtLeast(int version) const { return !oracleMajor || *oracleMajor >= version; }
   bool postgresAtLeast(int version) const { return !postgresMajor || *postgresMajor >= version; }
 };
+constexpr bool jsonMembershipDialect(Dialect dialect) {
+  return dialect == Dialect::MySQL || dialect == Dialect::TiDB;
+}
 enum class TokenKind {
   Word,
   Identifier,
@@ -272,11 +305,62 @@ struct JsonConstructorSpec {
   JsonNullPolicy nullPolicy=JsonNullPolicy::Default;
   bool returningJson=false; // SQL Server 2025 RETURNING JSON; otherwise nvarchar(max).
 };
+enum class SqlServerFullTextTarget { Column, Columns, AllColumns, Property };
+struct SqlServerFullTextProperty {
+  std::string name;
+  SourceRange origin;
+  bool unicodeString = false;
+};
+struct SqlServerFullTextPredicate {
+  SqlServerFullTextTarget target = SqlServerFullTextTarget::Column;
+  std::optional<SqlServerFullTextProperty> property;
+};
 std::string validateIntervalSpec(const IntervalSpec &,Dialect);
 bool validExtractField(std::string_view,Dialect);
 const char *intervalFieldName(IntervalField);
 const char *intervalUnitName(IntervalUnit);
 template<class Qualified> struct BasicTypeSpec;
+struct Projection;
+struct ModelProjection;
+enum class DuckDbColumnSelectionKind { Star, Names, Regex, Computed };
+struct DuckDbColumnLiteral {
+  std::string value;
+  SourceRange origin;
+};
+template<class Wildcard> struct DuckDbColumnSelection {
+  DuckDbColumnSelectionKind kind = DuckDbColumnSelectionKind::Star;
+  std::vector<DuckDbColumnLiteral> literals;
+  std::shared_ptr<const Wildcard> wildcard;
+  std::vector<std::string> qualifierSpelling;
+};
+enum class JsonValueResponse { Unspecified, Null, Error, Default };
+struct MySqlJsonValueSpec {
+  std::string pathIntroducer;
+  std::string characterSet;
+  JsonValueResponse onEmpty = JsonValueResponse::Unspecified;
+  JsonValueResponse onError = JsonValueResponse::Unspecified;
+};
+enum class PostgresJsonFunction { Exists, Value, Query };
+enum class PostgresJsonFormat { Default, Json, JsonUtf8 };
+enum class PostgresJsonWrapper { Default, Without, Conditional, Unconditional };
+enum class PostgresJsonQuotes { Default, Keep, Omit };
+enum class PostgresJsonResponse { Unspecified, Null, Error, Default, True, False, Unknown, EmptyArray, EmptyObject };
+template<class Name> struct BasicPostgresJsonArgument {
+  Name name;
+  PostgresJsonFormat format = PostgresJsonFormat::Default;
+};
+template<class Name> struct BasicPostgresJsonCall {
+  PostgresJsonFunction function = PostgresJsonFunction::Exists;
+  PostgresJsonFormat inputFormat = PostgresJsonFormat::Default;
+  PostgresJsonFormat outputFormat = PostgresJsonFormat::Default;
+  PostgresJsonWrapper wrapper = PostgresJsonWrapper::Default;
+  PostgresJsonQuotes quotes = PostgresJsonQuotes::Default;
+  PostgresJsonResponse onEmpty = PostgresJsonResponse::Unspecified;
+  PostgresJsonResponse onError = PostgresJsonResponse::Unspecified;
+  // Operands are context, path, PASSING values, and the explicit DEFAULT values
+  // for ON EMPTY and ON ERROR, in that order.
+  std::vector<BasicPostgresJsonArgument<Name>> passing;
+};
 struct Expr {
   ExprKind kind = ExprKind::Null;
   SourceRange range;
@@ -298,10 +382,30 @@ struct Expr {
   std::shared_ptr<const OracleListAgg> oracleListAgg = {};
   std::shared_ptr<const MySqlGroupConcat> mysqlGroupConcat = {};
   std::shared_ptr<const PostgresAggregateOrder> postgresAggregateOrder = {};
+  std::shared_ptr<const SqlServerFullTextPredicate> sqlServerFullText = {};
+  std::shared_ptr<const DuckDbColumnSelection<Projection>> duckDbColumns = {};
+  std::shared_ptr<const MySqlJsonValueSpec> mySqlJsonValue = {};
+  std::shared_ptr<const BasicPostgresJsonCall<NamePart>> postgresJson = {};
+};
+template<class Name> struct WildcardReplacement {
+  ExprId expression = 0;
+  Name target;
+  SourceRange targetOrigin;
+};
+template<class Qualified, class Name> struct WildcardRename {
+  Qualified source;
+  Name target;
+  SourceRange origin;
 };
 struct Projection {
   ExprId expression = 0;
   std::optional<NamePart> alias;
+  std::vector<QualifiedName> excludedColumns = {};
+  SourceRange exclusionKeyword = {};
+  std::vector<WildcardReplacement<NamePart>> replacements = {};
+  SourceRange replacementKeyword = {};
+  std::vector<WildcardRename<QualifiedName, NamePart>> renames = {};
+  SourceRange renameKeyword = {};
 };
 enum class JoinKind { First, Cross, Inner, Left, Right, Full };
 enum class SetKind { Union, Intersect, Except };
@@ -318,6 +422,9 @@ enum class TableInheritance { Default, Only, IncludeDescendants };
 template<class Name, class Qualified> struct BasicJsonTable;
 using JsonTableSyntax = BasicJsonTable<NamePart, QualifiedName>;
 using ModelJsonTable = BasicJsonTable<std::string, std::vector<std::string>>;
+template<class Name, class Qualified> struct BasicPostgresJsonTable;
+using PostgresJsonTableSyntax = BasicPostgresJsonTable<NamePart, QualifiedName>;
+using ModelPostgresJsonTable = BasicPostgresJsonTable<std::string, std::vector<std::string>>;
 template<class Name> struct BasicPivotBucket {
   // SQL Server names output columns. Oracle and Calcite bind static values.
   std::optional<Name> name;
@@ -385,8 +492,11 @@ struct BasicRowMatch {
 using RowMatchSyntax=BasicRowMatch<NamePart>;
 using ModelRowMatch=BasicRowMatch<std::string>;
 enum class PostgresRowFunction { None, Unnest, GenerateSeries };
-enum class SqlServerRowFunction { UserDefined, OpenJson, StringSplit, GenerateSeries };
+enum class SqlServerRowFunction { UserDefined, OpenJson, StringSplit, GenerateSeries, ContainsTable, FreeTextTable };
 std::string_view sqlServerRowFunctionName(SqlServerRowFunction);
+constexpr bool sqlServerRankedFullText(SqlServerRowFunction kind) {
+  return kind == SqlServerRowFunction::ContainsTable || kind == SqlServerRowFunction::FreeTextTable;
+}
 struct SqlServerTableFunctionSyntax;
 struct PostgresTableFunctionSyntax;
 enum class IndexHintKind { IndexedBy, NotIndexed, Use, Force, Ignore };
@@ -413,6 +523,51 @@ struct BasicSqlServerTableHint {
   std::optional<std::uint32_t> spatialCells;
   SourceRange origin;
 };
+enum class H2RowFunctionKind { SystemRange, GenerateSeries, Unnest, Table, TableDistinct };
+const char *h2RowFunctionName(H2RowFunctionKind);
+constexpr bool h2TypedTable(H2RowFunctionKind kind) {
+  return kind == H2RowFunctionKind::Table || kind == H2RowFunctionKind::TableDistinct;
+}
+template<class Name, class Qualified> struct BasicH2TableColumn {
+  Name name;
+  std::shared_ptr<const BasicTypeSpec<Qualified>> type;
+  SourceRange origin;
+};
+template<class Name, class Qualified> struct BasicH2RowFunction {
+  H2RowFunctionKind kind = H2RowFunctionKind::SystemRange;
+  std::vector<ExprId> arguments;
+  // Typed table sources have one declaration per input argument.
+  std::vector<BasicH2TableColumn<Name, Qualified>> columns;
+  bool withOrdinality = false;
+  std::optional<std::string> rangeSchema = {};
+  SourceRange origin;
+};
+using H2RowFunctionSyntax = BasicH2RowFunction<NamePart, QualifiedName>;
+using ModelH2RowFunction = BasicH2RowFunction<std::string, std::vector<std::string>>;
+enum class OracleFlashbackUnit { Scn, Timestamp };
+struct OracleFlashbackPoint {
+  OracleFlashbackUnit unit = OracleFlashbackUnit::Scn;
+  ExprId value = 0;
+  SourceRange origin;
+};
+struct OracleVersionRange {
+  OracleFlashbackUnit unit = OracleFlashbackUnit::Scn;
+  ExprId lower = 0; // Omitted expression represents MINVALUE.
+  ExprId upper = 0; // Omitted expression represents MAXVALUE.
+  SourceRange origin;
+};
+struct OracleFlashback {
+  std::optional<OracleFlashbackPoint> asOf;
+  std::optional<OracleVersionRange> versions;
+  SourceRange origin;
+};
+enum class SqliteJsonWalkKind { Each, Tree, BinaryEach, BinaryTree };
+struct SqliteJsonWalk {
+  SqliteJsonWalkKind kind = SqliteJsonWalkKind::Each;
+  std::vector<ExprId> arguments;
+  bool explicitCall = true;
+  SourceRange origin;
+};
 struct TableSource {
   QualifiedName name;
   bool sqlServerTableVariable = false;
@@ -425,9 +580,12 @@ struct TableSource {
   RelationId lateralOuter = 0; // Earlier PostgreSQL FROM list items.
   TableInheritance inheritance = TableInheritance::Default;
   std::optional<TableSampling> sampling = {};
+  std::optional<OracleFlashback> oracleFlashback = {};
+  std::optional<SqliteJsonWalk> sqliteJsonWalk = {};
   bool finalRead = false;
   std::optional<ClickHouseSampling> clickHouseSampling = {};
   std::shared_ptr<const JsonTableSyntax> jsonTable;
+  std::shared_ptr<const PostgresJsonTableSyntax> postgresJsonTable = {};
   std::vector<NamePart> columnAliases = {};
   std::shared_ptr<const PivotSyntax> pivot;
   std::shared_ptr<const UnpivotSyntax> unpivot;
@@ -439,16 +597,31 @@ struct TableSource {
   std::shared_ptr<const SqlServerTableFunctionSyntax> sqlServerFunction;
   std::shared_ptr<const PostgresTableFunctionSyntax> postgresTableFunction;
   bool sourceLateralKeyword = false;
+  std::optional<H2RowFunctionSyntax> h2RowFunction = {};
   std::vector<NamePart> partitionSelection;
   SourceRange partitionSelectionRange;
   std::vector<BasicIndexHint<NamePart>> indexHints;
   std::vector<BasicSqlServerTableHint<NamePart>> sqlServerHints;
+};
+struct ClickHouseOrderFill {
+  ExprId from = 0, to = 0, step = 0, staleness = 0;
+  SourceRange origin, fillKeyword, fromKeyword, toKeyword, stepKeyword, stalenessKeyword;
+};
+struct ClickHouseInterpolationItem {
+  ExprId target = 0, expression = 0;
+  SourceRange origin;
+};
+struct ClickHouseInterpolation {
+  bool explicitList = false;
+  std::vector<ClickHouseInterpolationItem> items;
+  SourceRange origin;
 };
 struct OrderItem {
   ExprId expression = 0;
   bool descending = false;
   std::string nulls;
   bool explicitAscending = false;
+  std::shared_ptr<const ClickHouseOrderFill> clickHouseFill = {};
 };
 struct GroupedRowLimit {
   ExprId count = 0, offset = 0;
@@ -456,10 +629,12 @@ struct GroupedRowLimit {
   bool all = false;
 };
 enum class LimitSyntax { None, LimitOffset, CommaLimit, Fetch, Top };
+enum class RowLimitUnit { Rows, Percent };
 struct RowLimit {
   ExprId count = 0, offset = 0;
   LimitSyntax syntax = LimitSyntax::None;
   bool withTies = false;
+  RowLimitUnit unit = RowLimitUnit::Rows;
 };
 enum class RowLockStrength { Update, Share, NoKeyUpdate, KeyShare };
 std::string_view rowLockStrengthName(RowLockStrength);
@@ -562,9 +737,55 @@ enum class StatementKind {
   MultiInsert,
   DeclareTableVariable,
   UnlockTables,
-  MySqlHandler
+  MySqlHandler,
+  SqlServerUpdateStatistics,
+  PostgresStatistics,
+  SqlServerCreateStatistics,
+  SqlServerDropStatistics,
+  TiDbRecovery
 };
 const char *statementKindName(StatementKind);
+enum class SqlServerStatisticsOptionKind {
+  FullScan, Sample, Resample, All, Columns, Index, NoRecompute, PersistSamplePercent,
+  Incremental, MaxDop, AutoDrop
+};
+std::string_view sqlServerStatisticsOptionName(SqlServerStatisticsOptionKind);
+struct SqlServerStatisticsSample {
+  std::uint64_t size = 0;
+  bool percent = false;
+};
+using SqlServerStatisticsPartitions = std::vector<std::pair<std::uint64_t, std::optional<std::uint64_t>>>;
+struct SqlServerStatisticsOption {
+  SqlServerStatisticsOptionKind kind = SqlServerStatisticsOptionKind::FullScan;
+  std::variant<std::monostate, SqlServerStatisticsSample, SqlServerStatisticsPartitions, bool, std::uint64_t> value;
+  SourceRange origin;
+};
+template<class Name, class Qualified> struct BasicSqlServerUpdateStatistics {
+  Qualified table;
+  std::vector<Name> statistics;
+  bool parenthesized = false;
+  std::vector<SqlServerStatisticsOption> options;
+  SourceRange tableOrigin;
+};
+using SqlServerUpdateStatisticsSyntax = BasicSqlServerUpdateStatistics<NamePart, QualifiedName>;
+using ModelSqlServerUpdateStatistics = BasicSqlServerUpdateStatistics<std::string, std::vector<std::string>>;
+template<class Name, class Qualified> struct BasicSqlServerCreateStatistics {
+  Name name;
+  Qualified table;
+  SourceRange tableOrigin;
+  std::vector<Name> columns;
+  ExprId filter = 0;
+  std::vector<SqlServerStatisticsOption> options;
+};
+using SqlServerCreateStatisticsSyntax = BasicSqlServerCreateStatistics<NamePart, QualifiedName>;
+using ModelSqlServerCreateStatistics = BasicSqlServerCreateStatistics<std::string, std::vector<std::string>>;
+template<class Name, class Qualified> struct BasicSqlServerStatisticsTarget {
+  Qualified table;
+  Name name;
+  SourceRange origin, nameOrigin;
+};
+using SqlServerStatisticsTarget = BasicSqlServerStatisticsTarget<NamePart, QualifiedName>;
+using ModelSqlServerStatisticsTarget = BasicSqlServerStatisticsTarget<std::string, std::vector<std::string>>;
 enum class MySqlHandlerAction { Open, Read, Close };
 enum class MySqlHandlerAccess { First, Next, Prev, Last, Equal, Less, LessEqual, Greater, GreaterEqual };
 const char *mysqlHandlerAccess(MySqlHandlerAccess);
@@ -662,6 +883,7 @@ template<class Column, class Name> struct BasicOracleMultiInsert {
 using OracleMultiInsert = BasicOracleMultiInsert<NamePart, QualifiedName>;
 using ModelOracleMultiInsert = BasicOracleMultiInsert<std::string, std::vector<std::string>>;
 
+enum class H2ExplainMode { Plain, PlanFor, Analyze };
 struct PostgresExplain {
   std::vector<PgExplainOption> options;
   bool enabled(PgExplainOptionKind) const;
@@ -992,6 +1214,28 @@ template<class Name> struct BasicRowPolicy {
 };
 using RowPolicySyntax = BasicRowPolicy<NamePart>;
 using ModelRowPolicy = BasicRowPolicy<std::string>;
+enum class PostgresStatisticsAction { Create, Target, Rename, SetSchema, Owner, Drop };
+enum class PostgresStatisticsKind { Distinct, Dependencies, MostCommonValues };
+std::string_view postgresStatisticsKindName(PostgresStatisticsKind);
+struct PostgresStatisticsElement {
+  ExprId expression = 0;
+  bool parenthesized = false;
+  SourceRange origin;
+};
+template<class Name, class Qualified> struct BasicPostgresStatistics {
+  PostgresStatisticsAction action = PostgresStatisticsAction::Create;
+  std::vector<Qualified> names;
+  std::vector<PostgresStatisticsKind> kinds;
+  std::vector<PostgresStatisticsElement> elements;
+  std::optional<Name> newName, relationAlias;
+  BasicRowPolicyRole<Name> owner;
+  std::optional<int> target;
+  bool ifExists = false, ifNotExists = false;
+  DropBehavior dropBehavior = DropBehavior::Default;
+  SourceRange targetOrigin;
+};
+using PostgresStatisticsSyntax = BasicPostgresStatistics<NamePart, QualifiedName>;
+using ModelPostgresStatistics = BasicPostgresStatistics<std::string, std::vector<std::string>>;
 enum class SequenceOptionKind {
   Start,
   Increment,
@@ -1017,6 +1261,7 @@ template <class Qualified> struct BasicTypeSpec {
   std::optional<std::string> lengthSemantics;
   std::shared_ptr<const IntervalSpec> intervalType = {};
   int arrayDimensions = 0;
+  std::vector<std::optional<std::uint64_t>> h2ArrayCardinalities = {};
   SourceRange origin;
   TypeAnchor anchor = TypeAnchor::None;
 };
@@ -1038,6 +1283,18 @@ struct PostgresTableFunctionSyntax : BasicPostgresTableFunction<NamePart, Qualif
 struct ModelPostgresTableFunction : BasicPostgresTableFunction<std::string, std::vector<std::string>> {
   std::vector<std::size_t> argumentTables;
 };
+template<class Name, class Qualified> struct BasicSqlServerFullTextTable {
+  struct Column {
+    Name name;
+    SourceRange origin;
+  };
+  Qualified relation;
+  SourceRange relationOrigin;
+  SqlServerFullTextPredicate target;
+  std::vector<Column> columns;
+  bool language = false;
+  bool limit = false;
+};
 template<class Name, class Qualified> struct BasicSqlServerTableFunction {
   struct Column {
     Name name;
@@ -1047,8 +1304,10 @@ template<class Name, class Qualified> struct BasicSqlServerTableFunction {
     SourceRange origin;
   };
   SqlServerRowFunction kind = SqlServerRowFunction::UserDefined;
+  // Ranked full-text arguments are search, optional LANGUAGE, optional rank limit.
   std::vector<ExprId> arguments;
   std::vector<Column> columns;
+  std::optional<BasicSqlServerFullTextTable<Name, Qualified>> fullText;
 };
 struct SqlServerTableFunctionSyntax : BasicSqlServerTableFunction<NamePart, QualifiedName> {};
 struct ModelSqlServerTableFunction : BasicSqlServerTableFunction<std::string, std::vector<std::string>> {
@@ -1101,6 +1360,13 @@ struct AutoRandom {
   std::optional<std::uint64_t> shardBits, rangeBits;
   SourceRange origin;
 };
+enum class YugabyteIndexOrder { Implicit, Hash, Ascending, Descending };
+struct YugabytePrimaryKeyPart {
+  YugabyteIndexOrder order = YugabyteIndexOrder::Implicit;
+  std::string nulls;
+  SourceRange origin;
+  std::size_t hashGroupSize = 0;
+};
 template <class Name, class Qualified> struct BasicConstraint {
   ConstraintKind kind = ConstraintKind::Check;
   std::optional<Name> name;
@@ -1112,6 +1378,7 @@ template <class Name, class Qualified> struct BasicConstraint {
   std::optional<bool> deferrable, initiallyDeferred;
   PrimaryKeyClustering clustering = PrimaryKeyClustering::Unspecified;
   SourceRange origin;
+  std::vector<YugabytePrimaryKeyPart> yugabyteKeyOrder = {};
 };
 enum class JsonTableColumnKind { Path, Exists, Ordinality, Nested };
 enum class JsonTableResponseKind { Unspecified, Null, Error, Default };
@@ -1133,6 +1400,38 @@ template<class Name, class Qualified> struct BasicJsonTable {
   std::string path;
   std::vector<std::size_t> documentTables;
   std::vector<BasicJsonTableColumn<Name,Qualified>> columns;
+};
+struct PostgresJsonBehavior {
+  PostgresJsonResponse response = PostgresJsonResponse::Unspecified;
+  ExprId fallback = 0;
+  SourceRange origin;
+};
+template<class Name, class Qualified> struct BasicPostgresJsonTableColumn {
+  JsonTableColumnKind kind = JsonTableColumnKind::Path;
+  std::optional<Name> name;
+  std::optional<Name> pathName;
+  std::optional<std::string> path;
+  BasicTypeSpec<Qualified> type;
+  PostgresJsonFormat format = PostgresJsonFormat::Default;
+  PostgresJsonWrapper wrapper = PostgresJsonWrapper::Default;
+  PostgresJsonQuotes quotes = PostgresJsonQuotes::Default;
+  PostgresJsonBehavior onEmpty, onError;
+  std::vector<BasicPostgresJsonTableColumn> children;
+  SourceRange origin;
+};
+template<class Name, class Qualified> struct BasicPostgresJsonTable {
+  struct Argument {
+    BasicPostgresJsonArgument<Name> declaration;
+    ExprId value = 0;
+  };
+  ExprId document = 0;
+  PostgresJsonFormat format = PostgresJsonFormat::Default;
+  std::string path;
+  std::optional<Name> pathName;
+  std::vector<Argument> passing;
+  std::vector<BasicPostgresJsonTableColumn<Name, Qualified>> columns;
+  std::vector<std::size_t> argumentTables;
+  PostgresJsonBehavior onError;
 };
 template <class Name, class Qualified> struct BasicColumnSpec {
   Name name;
@@ -1167,11 +1466,24 @@ struct IndexElement {
   bool descending = false;
   std::string nulls;
 };
-// Standalone index keys have optional physical PostgreSQL attributes.
+enum class YugabyteSplitBoundKind { Expression, Minimum, Maximum };
+struct YugabyteSplitBound {
+  YugabyteSplitBoundKind kind = YugabyteSplitBoundKind::Expression;
+  ExprId expression = 0;
+  SourceRange origin;
+};
+struct YugabyteSplitPoint {
+  std::vector<YugabyteSplitBound> bounds;
+  SourceRange origin;
+};
+// Standalone index keys have optional physical index attributes.
 template<class Qualified> struct StandaloneIndexElement : IndexElement {
   Qualified collation, operatorClass;
   std::vector<typename ConflictTarget<Qualified>::Option> operatorClassOptions;
   SourceRange collationOrigin;
+  YugabyteIndexOrder yugabyteOrder = YugabyteIndexOrder::Implicit;
+  SourceRange yugabyteOrderOrigin;
+  std::size_t yugabyteHashGroupSize = 0; // Present on the first key of the group.
 };
 enum class TableIndexMethod { Default, Btree, Hash };
 template <class Name> struct BasicTableIndex {
@@ -1349,6 +1661,27 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<std::string> tableComment;
   std::optional<BasicOlapLayout<Name>> olap;
   std::optional<std::uint32_t> tabletCount;
+  std::vector<YugabyteSplitPoint> yugabyteSplitPoints;
+  SourceRange yugabyteSplitOrigin;
+  bool yugabyteIndexNonconcurrently = false;
+  bool yugabyteIndexHasRangePrefix() const {
+    return !keys.empty() && (keys.front().yugabyteOrder == YugabyteIndexOrder::Ascending ||
+                            keys.front().yugabyteOrder == YugabyteIndexOrder::Descending);
+  }
+  const BasicConstraint<Name, Qualified> *yugabyteTablePrimaryKey() const {
+    for (const auto &constraint : constraints)
+      if (constraint.kind == ConstraintKind::PrimaryKey) return &constraint;
+    for (const auto &column : definitions)
+      for (const auto &constraint : column.constraints)
+        if (constraint.kind == ConstraintKind::PrimaryKey) return &constraint;
+    return nullptr;
+  }
+  bool yugabyteTableHasRangePrefix() const {
+    const auto *primary = yugabyteTablePrimaryKey();
+    if (!primary || primary->yugabyteKeyOrder.empty()) return false;
+    const auto first = primary->yugabyteKeyOrder.front().order;
+    return first == YugabyteIndexOrder::Ascending || first == YugabyteIndexOrder::Descending;
+  }
   std::vector<DistributionOption> distribution;
   IndexScope indexScope = IndexScope::Unspecified;
   std::optional<BasicTablePartition<Name>> partition;
@@ -1408,16 +1741,34 @@ struct SqlServerExecute {
   bool recompile = false;
   SqlServerResultSets resultSets = SqlServerResultSets::Default;
 };
+enum class TiDbRecoveryAction { RecoverTable, RecoverJob, FlashbackTable, FlashbackDatabase };
+const char *tiDbRecoveryName(TiDbRecoveryAction);
+template<class Names, class Name> struct BasicTiDbRecovery {
+  TiDbRecoveryAction action = TiDbRecoveryAction::RecoverTable;
+  Names historicalName;
+  std::optional<Name> newName;
+  std::optional<std::uint64_t> job; // Job ID after BY JOB, or count after a table name.
+  SourceRange origin;
+};
+using TiDbRecoverySyntax = BasicTiDbRecovery<QualifiedName, NamePart>;
+using ModelTiDbRecovery = BasicTiDbRecovery<std::vector<std::string>, std::string>;
 struct Statement {
   StatementKind kind = StatementKind::Select;
   std::optional<DdlSyntax> ddl;
   std::optional<InspectionSyntax> inspection;
+  std::optional<TiDbRecoverySyntax> tiDbRecovery = {};
   std::optional<PragmaSyntax> pragma;
   std::optional<SqliteMaintenanceSyntax> sqliteMaintenance;
+  std::optional<SqlServerUpdateStatisticsSyntax> sqlServerUpdateStatistics;
+  std::optional<SqlServerCreateStatisticsSyntax> sqlServerCreateStatistics;
+  std::vector<SqlServerStatisticsTarget> sqlServerDropStatistics;
+  std::optional<PostgresStatisticsSyntax> postgresStatistics;
   std::shared_ptr<const VacuumSyntax> vacuum;
   std::shared_ptr<const TableLockSyntax> tableLock;
   std::shared_ptr<const MySqlHandlerSyntax> mysqlHandler;
   std::shared_ptr<const RowPolicySyntax> rowPolicy;
+  std::optional<H2ExplainMode> h2Explain = {};
+  bool h2TableCall = false;
   std::shared_ptr<const PostgresExplain> postgresExplain; // source owns the statement being planned.
   std::shared_ptr<const PgCursorSyntax> postgresCursor;
   std::shared_ptr<const SqlServerCursorSyntax> sqlServerCursor;
@@ -1434,6 +1785,7 @@ struct Statement {
   std::vector<ExprId> arguments;
   ExprId mergeOn=0;
   std::vector<MergeClause> mergeClauses;
+  std::optional<std::vector<NamePart>> h2MergeKeys;
   std::optional<TableSource> target;
   bool targetInTables = false;
   std::vector<NamePart> columns;
@@ -1467,6 +1819,7 @@ struct Statement {
   // vector is the explicit grand-total grouping set; duplicates are retained.
   std::vector<std::vector<ExprId>> groupingSets;
   std::vector<OrderItem> orderBy;
+  std::shared_ptr<const ClickHouseInterpolation> clickHouseInterpolation;
   RowLimit limit;
   std::vector<RowLockSyntax> rowLocks;
   std::optional<SqlServerOutput> sqlServerOutput;
@@ -1519,6 +1872,7 @@ struct ColumnDefinition {
   std::shared_ptr<const SqlType> sqlType = {};
   // Explicit immediate schema guarantee, independent of soft inferred types.
   bool nonNullKnown=false;
+  bool hidden=false; // Explicitly addressable but absent from wildcard expansion.
 };
 ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<std::string>> &,Dialect);
 struct TableDefinition {
@@ -1608,7 +1962,7 @@ bool oraclePackagedRoutineMatches(const NameResolutionContext &, const RoutineDe
 // Positive, bounded symbol enumeration; separate from DDL grammar kinds and
 // negative existence proofs. Entries do not imply a live server connection.
 enum class CatalogObjectKind { Database, Schema, Table, View, MaterializedView,
-  Index, Sequence, Trigger, Function, Procedure, Type, Synonym, Package, Event };
+  Index, Sequence, Trigger, Function, Procedure, Type, Synonym, Package, Event, Statistic };
 struct CatalogObjectDefinition {
   CatalogObjectKind kind=CatalogObjectKind::Table;
   std::string database,schema,name,parent,detail;
@@ -1636,6 +1990,9 @@ public:
   // Positive index names for the resolved table, including schema ownership.
   // A missing entry has no meaning when metadata is partial or stale.
   virtual std::vector<std::string> listTableIndexes(const NameResolutionContext &,
+      const std::vector<std::string> &, std::size_t) const { return {}; }
+  // Statistics names that can be managed independently of indexes.
+  virtual std::vector<std::string> listTableStatistics(const NameResolutionContext &,
       const std::vector<std::string> &, std::size_t) const { return {}; }
   // Empty means the ordered key is unknown. Included columns are not keys.
   virtual std::vector<std::string> tableIndexKeys(const NameResolutionContext &,
@@ -1672,6 +2029,8 @@ public:
   std::vector<CatalogObjectDefinition> objects;
   std::vector<CatalogObjectDefinition> listObjects(const NameResolutionContext&,CatalogObjectKind,std::size_t) const override;
   std::vector<std::string> listTableIndexes(const NameResolutionContext &,
+      const std::vector<std::string> &, std::size_t) const override;
+  std::vector<std::string> listTableStatistics(const NameResolutionContext &,
       const std::vector<std::string> &, std::size_t) const override;
   std::vector<std::string> tableIndexKeys(const NameResolutionContext &,
       const std::vector<std::string> &, std::string_view) const override;
@@ -1739,7 +2098,13 @@ struct ModelExpression {
   std::shared_ptr<const OracleListAgg> oracleListAgg = {};
   std::shared_ptr<const MySqlGroupConcat> mysqlGroupConcat = {};
   std::shared_ptr<const PostgresAggregateOrder> postgresAggregateOrder = {};
+  std::shared_ptr<const SqlServerFullTextPredicate> sqlServerFullText = {};
+  std::shared_ptr<const DuckDbColumnSelection<ModelProjection>> duckDbColumns = {};
+  std::shared_ptr<const MySqlJsonValueSpec> mySqlJsonValue = {};
+  std::shared_ptr<const BasicPostgresJsonCall<std::string>> postgresJson = {};
+  bool oracleVersionColumn = false;
   std::size_t argumentCount() const {
+    if (mySqlJsonValue || postgresJson) return 2;
     return postgresAggregateOrder ? postgresAggregateOrder->arguments : operands.size();
   }
 };
@@ -1747,6 +2112,14 @@ struct ModelProjection {
   ExprId expression = 0;
   std::string alias;
   bool implicitAlias = false; // Binding/output name inferred without source AS.
+  struct ExcludedColumn {
+    std::vector<std::string> name;
+    SourceRange origin;
+  };
+  std::vector<ExcludedColumn> excludedColumns = {};
+  std::vector<WildcardReplacement<std::string>> replacements = {};
+  std::vector<WildcardRename<std::vector<std::string>, std::string>> renames = {};
+  std::shared_ptr<const TableDefinition> duckDbExpanded = {};
 };
 struct ModelTable {
   std::vector<std::string> name;
@@ -1762,9 +2135,12 @@ struct ModelTable {
   CteMaterialization cteMaterialization = CteMaterialization::Default;
   TableInheritance inheritance = TableInheritance::Default;
   std::optional<TableSampling> sampling = {};
+  std::optional<OracleFlashback> oracleFlashback = {};
+  std::optional<SqliteJsonWalk> sqliteJsonWalk = {};
   bool finalRead = false;
   std::optional<ClickHouseSampling> clickHouseSampling = {};
   std::shared_ptr<const ModelJsonTable> jsonTable;
+  std::shared_ptr<const ModelPostgresJsonTable> postgresJsonTable = {};
   std::vector<std::string> columnAliases = {};
   std::shared_ptr<const ModelPivot> pivot;
   std::shared_ptr<const ModelUnpivot> unpivot;
@@ -1779,6 +2155,7 @@ struct ModelTable {
   std::shared_ptr<const ModelSqlServerTableFunction> sqlServerFunction;
   std::shared_ptr<const ModelPostgresTableFunction> postgresTableFunction;
   bool sourceLateralKeyword = false;
+  std::optional<ModelH2RowFunction> h2RowFunction = {};
   std::optional<DmlRowVersion> rowVersion;
   std::vector<std::string> partitionSelection;
   SourceRange partitionSelectionRange;
@@ -1823,12 +2200,19 @@ struct ModelStatement {
   StatementKind kind = StatementKind::Select;
   std::optional<ModelDdl> ddl;
   std::optional<ModelInspection> inspection;
+  std::optional<ModelTiDbRecovery> tiDbRecovery = {};
   std::optional<ModelPragma> pragma;
   std::optional<ModelSqliteMaintenance> sqliteMaintenance;
+  std::optional<ModelSqlServerUpdateStatistics> sqlServerUpdateStatistics;
+  std::optional<ModelSqlServerCreateStatistics> sqlServerCreateStatistics;
+  std::vector<ModelSqlServerStatisticsTarget> sqlServerDropStatistics;
+  std::optional<ModelPostgresStatistics> postgresStatistics;
   std::shared_ptr<const ModelVacuum> vacuum;
   std::shared_ptr<const ModelTableLock> tableLock;
   std::shared_ptr<const ModelMySqlHandler> mysqlHandler;
   std::shared_ptr<const ModelRowPolicy> rowPolicy;
+  std::optional<H2ExplainMode> h2Explain = {};
+  bool h2TableCall = false;
   std::shared_ptr<const PostgresExplain> postgresExplain;
   std::shared_ptr<const ModelPgCursor> postgresCursor;
   std::shared_ptr<const ModelSqlServerCursor> sqlServerCursor;
@@ -1845,6 +2229,7 @@ struct ModelStatement {
   std::vector<ExprId> arguments;
   ExprId mergeOn=0;
   std::vector<ModelMergeClause> mergeClauses;
+  std::optional<std::vector<std::string>> h2MergeKeys;
   std::string sourceFile;
   TransactionEffect transactionEffect = TransactionEffect::PreservesTransaction;
   SourceRange origin;
@@ -1882,9 +2267,11 @@ struct ModelStatement {
   // vector is the explicit grand-total grouping set; duplicates are retained.
   std::vector<std::vector<ExprId>> groupingSets;
   std::vector<OrderItem> orderBy;
+  std::shared_ptr<const ClickHouseInterpolation> clickHouseInterpolation;
   ExprId limit = 0, offset = 0;
   LimitSyntax limitSyntax = LimitSyntax::None;
   bool limitWithTies = false;
+  RowLimitUnit limitUnit = RowLimitUnit::Rows;
   std::vector<ModelRowLock> rowLocks;
   std::optional<SqlServerOutput> sqlServerOutput;
   std::optional<OracleHierarchy> hierarchy;

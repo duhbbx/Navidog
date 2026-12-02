@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QElapsedTimer>
 #include "navidog/types.hpp"
 #include "navidog/metadata_cache.hpp"
 #include "query_safety_controller.hpp"
@@ -57,6 +58,7 @@ private:
         QPointer<QueryPane> pane;
         QString profileId, database;
         QueryMessageSource source;
+        QElapsedTimer submitted;
     };
     const navidog::ConnectionProfile *profileFor(const QString &id) const;
     void submit(QueryPane &, const QString &, Mode, int documentStart = -1,

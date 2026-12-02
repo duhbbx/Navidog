@@ -102,6 +102,10 @@ void MainWindow::closeWorkspacePanes(const QVector<QPointer<WorkspacePane>>& tar
     workspaceCloseFlow_=true;
     const auto restoreControls=qScopeGuard([this]{workspaceCloseFlow_=false;refreshWorkspaceActivity();});
     for(const auto& ptr:targets)if(ptr && tabs_->indexOf(ptr)>=0) {
+        if (auto *query = qobject_cast<QueryPane *>(ptr.data()); query && query->savingScript()) {
+            status_->setText("请等待 SQL 文件保存完成再关闭标签");
+            return;
+        }
         const auto* data=dynamic_cast<DataPane*>(ptr.data());
         const bool dataWrite=data && data->isCommitting();
         const auto* table=dynamic_cast<TablePane*>(ptr.data());

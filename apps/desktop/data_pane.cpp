@@ -100,8 +100,10 @@ DataPane::DataPane(const navidog::ConnectionProfile &p, const navidog::CatalogNo
     connect(commit, &QToolButton::clicked, this, &DataPane::commitChanges);
     connect(discard, &QToolButton::clicked, model, &DataGridModel::discard);
     connect(stop, &QToolButton::clicked, this, [this] {
-        if (operation_ != Operation::Idle)
-            service_.cancel();
+        if (operation_ == Operation::Load)
+            service_.cancelRead(requestId_);
+        else if (operation_ == Operation::Commit)
+            service_.cancelOperation();
     });
     connect(cell, &QToolButton::clicked, this, &DataPane::showCell);
     connect(exportButton, &QToolButton::clicked, this, &DataPane::exportData);
@@ -109,7 +111,24 @@ DataPane::DataPane(const navidog::ConnectionProfile &p, const navidog::CatalogNo
     connect(apply,&QToolButton::clicked,this,[this]{if(confirmDiscard())queue(controlsRequest(),{});});connect(filterValue,&QLineEdit::returnPressed,apply,&QToolButton::click);
     connect(first,&QToolButton::clicked,this,[this]{auto request=page.request;request.offset=0;request.afterKey.clear();queue(request,{});});
     connect(previous,&QToolButton::clicked,this,[this]{if(history_.isEmpty())return;auto history=history_;auto request=history.takeLast();queue(request,history);});
-    connect(next,&QToolButton::clicked,this,[this]{auto request=page.request;request.offset+=page.result.rows.size();request.afterKey.clear();auto keys=navidog::primaryKeyColumns(page.schema);if(!keys.isEmpty() && !request.descending && (request.sortColumn==-1 || request.sortColumn==keys[0]) && !page.result.rows.isEmpty() && !page.result.cellTruncated){for(int key:keys)request.afterKey<<page.result.rows.last()[key];}auto history=history_;history<<page.request;queue(request,history);});
+    connect(next, &QToolButton::clicked, this, [this] {
+        auto request = page.request;
+        request.offset += page.result.rows.size();
+        request.afterKey.clear();
+        if (!page.result.rows.isEmpty() && !page.result.cellTruncated) {
+            const auto &last = page.result.rows.constLast();
+            for (int key : navidog::dataPageCursorColumns(page.schema, request)) {
+                if (nullValue(last[key]) && page.schema.columns[key].primaryKey) {
+                    request.afterKey.clear();
+                    break;
+                }
+                request.afterKey << last[key];
+            }
+        }
+        auto history = history_;
+        history << page.request;
+        queue(request, history);
+    });
     connect(pageSize,QOverload<int>::of(&QComboBox::activated),this,[this]{if(confirmDiscard())queue(controlsRequest(),{});});
     connect(filterOp,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[this]{auto op=navidog::DataFilter(filterOp->currentData().toInt());filterValue->setEnabled(op!=navidog::DataFilter::IsNull && op!=navidog::DataFilter::IsNotNull && !busy_);});
     grid->setContextMenuPolicy(Qt::CustomContextMenu);connect(grid,&QWidget::customContextMenuRequested,this,[this](QPoint point){auto index=grid->indexAt(point);if(!index.isValid())return;grid->setCurrentIndex(index);navidog::ui::ContextMenu menu(this);menu.addAction("查看单元格",this,&DataPane::showCell);menu.addAction("复制并包含列名",this,[this]{try{auto text=navidog::ui::resultSelectionText(grid,true,Qt::EditRole);if(!text.isNull())QApplication::clipboard()->setText(text);}catch(const std::exception& e){summary->setText(QString::fromUtf8(e.what()));}});if(model->flags(index)&Qt::ItemIsEditable){menu.addAction("设为 NULL",this,[this,index]{model->setData(index,QVariant{});});menu.addAction("还原单元格",this,[this,index]{model->restoreCell(index);});if(model->rows[index.row()].state==navidog::DataRowState::Inserted)menu.addAction("使用默认值",this,[this,index]{model->useDefault(index);});}menu.execAt(grid->viewport()->mapToGlobal(point),grid);});
@@ -118,7 +137,7 @@ DataPane::DataPane(const navidog::ConnectionProfile &p, const navidog::CatalogNo
             this, &DataPane::finishPage);
     connect(&service_, &navidog::QueryService::dataCommitCompleted,
             this, &DataPane::finishCommit);
-    setBusy(service_.busy());
+    setBusy(service_.operationBusy());
 }
 
 void DataPane::updateActions() {
@@ -127,7 +146,7 @@ void DataPane::updateActions() {
     const bool canFilter = loaded && !busy_;
     add->setEnabled(writable && model->rowCount() < 1000);
     remove->setEnabled(writable && grid->currentIndex().isValid());
-    commit->setEnabled(writable && dirty);
+    commit->setEnabled(writable && dirty && !service_.busy());
     discard->setEnabled(!busy_ && dirty);
     refresh->setEnabled(!busy_);
     stop->setEnabled(operation_ != Operation::Idle);
@@ -162,14 +181,14 @@ std::optional<navidog::ConnectionProfile> DataPane::targetProfile() {
 }
 
 bool DataPane::loadPage() {
-    if (service_.busy()) {
-        emit statusChanged("请等待当前数据库操作完成");
-        return false;
-    }
     const auto profile = targetProfile();
     const auto id = QUuid::createUuid().toString(QUuid::Id128);
-    if (!profile || !service_.dataPage(*profile, pending, id))
+    if (!profile)
         return false;
+    if (!service_.dataPage(*profile, pending, id)) {
+        emit statusChanged("数据读取队列已满或正在执行其他数据库操作");
+        return false;
+    }
     startOperation(Operation::Load, id, "正在读取表数据…");
     return true;
 }
@@ -196,7 +215,7 @@ void DataPane::startOperation(Operation operation, const QString &id, const QStr
 void DataPane::finishOperation() {
     operation_ = Operation::Idle;
     requestId_.clear();
-    setBusy(service_.busy());
+    setBusy(service_.operationBusy());
     emit activityChanged();
 }
 
@@ -235,7 +254,7 @@ void DataPane::finishCellEditing() {
 void DataPane::cancelLoad() {
     if (operation_ != Operation::Load)
         return;
-    service_.cancel();
+    service_.cancelRead(requestId_);
     finishOperation();
 }
 
@@ -348,8 +367,11 @@ void DataPane::queue(const navidog::DataPageRequest &request,
 }
 
 void DataPane::requestRefresh() {
-    if (!busy_ && confirmDiscard())
-        queue(page.request, history_);
+    if (!busy_ && confirmDiscard()) {
+        auto request = page.request;
+        request.refreshSchema = true;
+        queue(request, history_);
+    }
 }
 
 void DataPane::prepareFirstPage(){auto request=page.request;request.offset=0;request.afterKey.clear();pending=request;pendingHistory_.clear();}

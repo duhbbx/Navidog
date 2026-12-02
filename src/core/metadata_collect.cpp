@@ -592,6 +592,32 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
       }
     }
   }
+  if (p.driver == DatabaseKind::SQLServer && !cancel->load() && elapsed.elapsed() < 12000 &&
+      out.objects.size() < 20000) {
+    try {
+      const int limit = std::min(2048, 20000 - int(out.objects.size()));
+      const auto stats = query(
+          "SELECT s.name, st.name, o.name, CONVERT(nvarchar(20), st.object_id) + ':' + "
+          "CONVERT(nvarchar(20), st.stats_id) "
+          "FROM sys.stats st JOIN sys.objects o ON o.object_id = st.object_id "
+          "JOIN sys.schemas s ON s.schema_id = o.schema_id "
+          "WHERE o.is_ms_shipped = 0 AND (st.user_created = 1 OR st.auto_created = 1) "
+          "ORDER BY st.user_created DESC, st.object_id, st.stats_id", limit);
+      for (const auto &row : stats.rows) {
+        if (row.size() != 4) continue;
+        MetadataObject object;
+        object.database = p.database;
+        object.schema = row[0].toString();
+        object.name = row[1].toString();
+        object.type = row[2].toString();
+        object.kind = "statistic";
+        object.key = stableKey(object.kind, object.schema, row[3].toString());
+        out.objects.push_back(std::move(object));
+      }
+    } catch (const std::exception &) {
+      // Positive completion hints may be absent when the catalog is unavailable.
+    }
+  }
   // Optional cost metadata must not disable name validation when statistics
   // permissions, server versions or analysis coverage differ.
   if (!cancel->load() && elapsed.elapsed() < 12000) {

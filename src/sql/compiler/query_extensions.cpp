@@ -1,6 +1,75 @@
 #include "parser.hpp"
+#include <charconv>
 
 namespace navidog::sql::compiler {
+ExprId Parser::starRocksQualify(const SelectStatement &select) {
+  for (const auto &projection : select.projections) {
+    const auto &item = context_.ast.expression(projection.expression);
+    if (item.kind != ExprKind::Name) {
+      context_.report(DiagnosticCode::ExpectedToken, item.range,
+                      "StarRocks QUALIFY requires named columns in the SELECT list");
+      throw ParseFailure{};
+    }
+  }
+
+  // The server treats the last comparison as part of the clause, even
+  // when the left operand has a lower-precedence operator of its own.
+  const auto tail = [&](std::size_t index) {
+    if (index >= tokens_.size() || tokens_[index].kind == TokenKind::End) return true;
+    const auto ahead = index - cursor_;
+    return at(";", ahead) || at(")", ahead) || at("ORDER", ahead) ||
+           at("LIMIT", ahead) || at("UNION", ahead) || at("INTERSECT", ahead) ||
+           at("EXCEPT", ahead) || at("INTO", ahead);
+  };
+  std::optional<std::size_t> comparison;
+  std::size_t nesting = 0;
+  for (auto i = cursor_; i < tokens_.size(); ++i) {
+    if ((i & 255u) == 0) checkStop(context_);
+    const auto &token = tokens_[i];
+    if (!nesting && tail(i)) break;
+    if (token.kind != TokenKind::Symbol) continue;
+    if (token.value == "(" || token.value == "[") {
+      ++nesting;
+    } else if (token.value == ")" || token.value == "]") {
+      if (!nesting) break;
+      --nesting;
+    } else if (!nesting &&
+               (token.value == "=" || token.value == "!=" || token.value == "<>" ||
+                token.value == "<" || token.value == ">" || token.value == "<=" ||
+                token.value == ">=" || token.value == "<=>")) {
+      if (i + 1 < tokens_.size() && tokens_[i + 1].kind == TokenKind::Number && tail(i + 2)) {
+        comparison = i;
+        break;
+      }
+    }
+  }
+  if (!comparison)
+    fail("StarRocks QUALIFY must end with a comparison to an unsigned integer literal");
+  const auto begin = current().range.begin;
+  const auto left = [&] {
+    struct RestoreComparison {
+      std::optional<std::size_t> &slot, saved;
+      ~RestoreComparison() { slot = saved; }
+    } restore{qualifyComparison_, qualifyComparison_};
+    qualifyComparison_ = comparison;
+    return expression();
+  }();
+  requireScalar(left);
+  if (cursor_ < *comparison) (void)alias(false);
+  if (cursor_ != *comparison)
+    fail("expected a comparison operator in StarRocks QUALIFY");
+  const auto op = binaryOperator().first;
+  take();
+  const auto &literal = current();
+  std::int64_t value = 0;
+  const auto end = literal.value.data() + literal.value.size();
+  const auto parsed = std::from_chars(literal.value.data(), end, value);
+  if (parsed.ec != std::errc{} || parsed.ptr != end || value < 0)
+    fail("StarRocks QUALIFY requires an integer literal between 0 and 9223372036854775807");
+  const auto right = primary();
+  return node({ExprKind::Binary, {begin, previous().range.end}, op, {}, {left, right}});
+}
+
 std::string unpivotDefaultLabel(const std::vector<std::string> &columns) {
   std::string label;
   for (std::size_t i=0;i<columns.size();++i) {
@@ -178,12 +247,18 @@ const char *windowExclusionName(WindowExclusion exclusion) {
 QueryId Parser::nestedQuery() {
   if (!queryAhead())
     fail("expected a query expression", DiagnosticCode::UnsupportedSyntax);
+  struct CompletionScope {
+    bool &active;
+    bool previous;
+    ~CompletionScope() { active = previous; }
+  } scope{oraclePaginationExpression_, oraclePaginationExpression_};
+  oraclePaginationExpression_ = false;
   auto query = select(true);
   return storeQuery(std::move(query));
 }
 
 bool Parser::namedWindowsAllowed() const {
-  return context_.dialect == Dialect::PostgreSQL ||
+  return context_.dialect == Dialect::PostgreSQL || context_.dialect == Dialect::H2 ||
          context_.dialect == Dialect::SQLite || dmlGrammar().mysql;
 }
 std::string Parser::windowName(const NamePart &part) const {
@@ -479,7 +554,7 @@ ExprId Parser::window(ExprId base) {
     base=node(std::move(call));
   }
   if (eat("FILTER")) {
-    if (context_.dialect != Dialect::PostgreSQL &&
+    if (context_.dialect != Dialect::PostgreSQL && context_.dialect != Dialect::H2 &&
         context_.dialect != Dialect::SQLite)
       fail("FILTER aggregate clauses are unavailable in this dialect baseline");
     if (context_.ast.expression(base).kind != ExprKind::Call)
@@ -633,12 +708,12 @@ bool Parser::queryAhead(std::size_t ahead) const {
          valuesQueryAhead(ahead);
 }
 bool Parser::tableQueryAhead(std::size_t ahead) const {
-  return (context_.dialect == Dialect::PostgreSQL || context_.dialect == Dialect::MySQL) &&
-         at("TABLE", ahead);
+  return (context_.dialect == Dialect::PostgreSQL || context_.dialect == Dialect::MySQL ||
+          context_.dialect == Dialect::H2) && at("TABLE", ahead);
 }
 bool Parser::valuesQueryAhead(std::size_t ahead) const {
   return (context_.dialect == Dialect::PostgreSQL || context_.dialect == Dialect::SQLite ||
-          context_.dialect == Dialect::MySQL) && at("VALUES", ahead);
+          context_.dialect == Dialect::MySQL || context_.dialect == Dialect::H2) && at("VALUES", ahead);
 }
 int Parser::setPrecedence() const {
   if (at("INTERSECT"))
@@ -655,8 +730,8 @@ Statement Parser::setTail(Statement left, int minimum) {
     const auto precedence = setPrecedence();
     const auto token = take();
     const auto op = asciiUpper(token.value);
-    if (op == "MINUS" && context_.dialect != Dialect::Oracle)
-      fail("MINUS set operator is only supported in the Oracle baseline");
+    if (op == "MINUS" && context_.dialect != Dialect::Oracle && context_.dialect != Dialect::H2)
+      fail("MINUS set operator requires Oracle or H2");
     if (op == "EXCEPT" && context_.dialect == Dialect::Oracle)
       fail("Oracle baseline uses MINUS instead of EXCEPT",
            DiagnosticCode::UnsupportedSyntax);
@@ -665,12 +740,16 @@ Statement Parser::setTail(Statement left, int minimum) {
                                           : SetKind::Except;
     const bool all = eat("ALL");
     if (at("DISTINCT")) {
+      if (context_.dialect == Dialect::H2 && (all || kind != SetKind::Union))
+        fail("DISTINCT is unavailable after this H2 set operator");
       if (context_.dialect == Dialect::Oracle ||
           context_.dialect == Dialect::SQLServer)
         fail("explicit DISTINCT on set operators is not supported in this "
              "baseline");
       take();
     }
+    if (all && kind != SetKind::Union && context_.dialect == Dialect::H2)
+      fail("H2 only permits ALL with UNION");
     if (all && kind != SetKind::Union &&
         (context_.dialect == Dialect::Oracle ||
          context_.dialect == Dialect::SQLServer ||

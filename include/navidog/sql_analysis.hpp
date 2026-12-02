@@ -24,6 +24,7 @@ struct SqlExecutionAnalysis {
     int totalStatements = 0;
     QByteArray sourceHash;
     qint64 elapsedMs = 0;
+    qint64 payloadBytes = 0;
     bool truncated = false;
 };
 } // namespace navidog

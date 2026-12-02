@@ -29,6 +29,7 @@ class Printer {
     return isMySqlDialect(dialect);
   }
   bool pg() const { return dialect == Dialect::PostgreSQL; }
+  bool h2() const { return dialect == Dialect::H2; }
   bool oracle() const { return dialect == Dialect::Oracle; }
   bool mssql() const { return dialect == Dialect::SQLServer; }
   bool sqlite() const { return dialect == Dialect::SQLite; }
@@ -86,12 +87,13 @@ class Printer {
     }
     put(value);
   }
-  void name(const std::vector<std::string> &parts) {
+  void name(const std::vector<std::string> &parts, bool allowOmittedSchema = false) {
     if (parts.empty())
       fail("missing qualified name", DiagnosticCode::InvalidQueryShape);
     for (std::size_t i = 0; i < parts.size(); ++i) {
       if (i)
         put(".");
+      if (allowOmittedSchema && i == 1 && parts.size() == 3 && parts[i].empty()) continue;
       identifier(parts[i]);
     }
   }
@@ -499,6 +501,17 @@ class Printer {
         put(e.value);
         break;
       case ExprKind::BinaryLiteral:
+        if (mysql() && program.sourceDialect == dialect && mySqlBinaryLiteral(e.value)) {
+          put(e.value);
+          break;
+        }
+        if (sqlite() && program.sourceDialect == dialect && e.value.size() % 2 == 0 &&
+            e.value.find_first_not_of("0123456789ABCDEFabcdef") == std::string::npos) {
+          put("X'");
+          put(e.value);
+          put("'");
+          break;
+        }
         if (!mssql() || program.sourceDialect != dialect ||
             e.value.find_first_not_of("0123456789ABCDEFabcdef") != std::string::npos)
           fail("binary literal requires its source encoding and dialect");
@@ -629,6 +642,16 @@ class Printer {
       case ExprKind::Binary: {
         if (e.operands.size() != 2)
           fail("invalid binary arity", DiagnosticCode::InvalidQueryShape);
+        if (e.value == "MEMBER OF") {
+          if (!jsonMembershipDialect(dialect) || program.sourceDialect != dialect)
+            fail("JSON membership requires its native operand conversion semantics");
+          put("(");
+          text("))");
+          child(e.operands[1]);
+          text(" MEMBER OF (");
+          child(e.operands[0]);
+          break;
+        }
         auto op = e.value;
         if (op == "CONCAT") {
           if (mysql() && !program.mysqlPipesAsConcat)
@@ -678,7 +701,7 @@ class Printer {
         break;
       }
       case ExprKind::AggregateFilter: {
-        if (dialect != Dialect::PostgreSQL && dialect != Dialect::SQLite)
+        if (!pg() && !sqlite() && !h2())
           fail("FILTER is unavailable in target dialect");
         if (e.operands.size() != 2 ||
             expression(q, e.operands[0]).kind != ExprKind::Call)
@@ -741,6 +764,177 @@ class Printer {
       case ExprKind::Call: {
         if (e.name.empty())
           fail("call has no name", DiagnosticCode::InvalidQueryShape);
+        if (e.mySqlJsonValue) {
+          using Response = JsonValueResponse;
+          const auto &syntax = *e.mySqlJsonValue;
+          const auto expected = 2u + unsigned(syntax.onEmpty == Response::Default) +
+                                unsigned(syntax.onError == Response::Default);
+          if (dialect != Dialect::MySQL || program.sourceDialect != dialect || e.name.size() != 1 ||
+              asciiUpper(e.name.front()) != "JSON_VALUE" || e.operands.size() != expected ||
+              expression(q, e.operands[1]).kind != ExprKind::String || e.distinct || e.withinGroup)
+            fail("JSON_VALUE needs native MySQL path and fallback semantics");
+          if (!syntax.characterSet.empty() &&
+              (!e.castType || e.castType->name.size() != 1 || asciiUpper(e.castType->name.front()) != "CHAR"))
+            fail("unexpected JSON_VALUE character set", DiagnosticCode::InvalidQueryShape);
+          if (!syntax.pathIntroducer.empty() && asciiUpper(syntax.pathIntroducer) != "N" &&
+              (syntax.pathIntroducer.front() != '_' || syntax.pathIntroducer.size() == 1 ||
+               syntax.pathIntroducer.find_first_not_of("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_") != std::string::npos))
+            fail("invalid JSON_VALUE string introducer", DiagnosticCode::InvalidQueryShape);
+          put("JSON_VALUE(");
+          text(")");
+          std::size_t argument = e.operands.size();
+          const auto response = [&](Response mode, std::string event) {
+            if (mode == Response::Unspecified) return;
+            if (mode == Response::Null) text(" NULL ON " + event);
+            else if (mode == Response::Error) text(" ERROR ON " + event);
+            else if (mode == Response::Default) {
+              const auto id = e.operands[--argument];
+              const auto &value = expression(q, id);
+              text(" ON " + event);
+              if (value.kind == ExprKind::Unary) {
+                if ((value.value != "+" && value.value != "-") || value.operands.size() != 1 ||
+                    expression(q, value.operands.front()).kind != ExprKind::Number)
+                  fail("invalid JSON_VALUE signed default", DiagnosticCode::InvalidQueryShape);
+                child(value.operands.front());
+                text(value.value);
+              } else {
+                if (value.kind != ExprKind::String && value.kind != ExprKind::Number &&
+                    value.kind != ExprKind::Boolean && value.kind != ExprKind::BinaryLiteral &&
+                    value.kind != ExprKind::TypedLiteral)
+                  fail("JSON_VALUE default must be a literal", DiagnosticCode::InvalidQueryShape);
+                child(id);
+              }
+              text(" DEFAULT ");
+            }
+          };
+          response(syntax.onError, "ERROR");
+          response(syntax.onEmpty, "EMPTY");
+          if (e.castType) {
+            if (!syntax.characterSet.empty()) text(" CHARACTER SET " + quotedIdentifier(syntax.characterSet));
+            work.push_back({0, {}, 0, action.id});
+            text(" RETURNING ");
+          }
+          child(e.operands[1]);
+          if (!syntax.pathIntroducer.empty()) text(syntax.pathIntroducer);
+          text(", ");
+          child(e.operands[0]);
+          break;
+        }
+        if (e.postgresJson) {
+          using Function = PostgresJsonFunction;
+          using Format = PostgresJsonFormat;
+          using Wrapper = PostgresJsonWrapper;
+          using Quotes = PostgresJsonQuotes;
+          using Response = PostgresJsonResponse;
+          const auto &syntax = *e.postgresJson;
+          const auto format = [](Format value) {
+            return value == Format::Default ? "" :
+                   value == Format::Json ? " FORMAT JSON" : " FORMAT JSON ENCODING UTF8";
+          };
+          const bool emptyDefault = syntax.onEmpty == Response::Default;
+          const bool errorDefault = syntax.onError == Response::Default;
+          const auto count = 2 + syntax.passing.size();
+          const auto *function = syntax.function == Function::Exists ? "JSON_EXISTS" :
+                                 syntax.function == Function::Value ? "JSON_VALUE" : "JSON_QUERY";
+          if (!pg() || program.sourceDialect != dialect || columns)
+            fail("PostgreSQL SQL/JSON requires native JSON path and response semantics");
+          if (e.name.size() != 1 || asciiUpper(e.name.front()) != function ||
+              e.operands.size() != count + emptyDefault + errorDefault)
+            fail("invalid PostgreSQL SQL/JSON expression", DiagnosticCode::InvalidQueryShape);
+          put(std::string(function) + "(");
+          text(")");
+          const auto respond = [&](Response response, const char *event, std::size_t operand) {
+            if (response == Response::Unspecified) return;
+            text(event);
+            switch (response) {
+            case Response::Null: text(" NULL"); break;
+            case Response::Error: text(" ERROR"); break;
+            case Response::Default: child(e.operands[operand]); text(" DEFAULT "); break;
+            case Response::True: text(" TRUE"); break;
+            case Response::False: text(" FALSE"); break;
+            case Response::Unknown: text(" UNKNOWN"); break;
+            case Response::EmptyArray: text(" EMPTY ARRAY"); break;
+            case Response::EmptyObject: text(" EMPTY OBJECT"); break;
+            case Response::Unspecified: break;
+            }
+          };
+          respond(syntax.onError, " ON ERROR", count + emptyDefault);
+          respond(syntax.onEmpty, " ON EMPTY", count);
+          if (syntax.quotes == Quotes::Keep) text(" KEEP QUOTES");
+          if (syntax.quotes == Quotes::Omit) text(" OMIT QUOTES");
+          switch (syntax.wrapper) {
+          case Wrapper::Default: break;
+          case Wrapper::Without: text(" WITHOUT WRAPPER"); break;
+          case Wrapper::Conditional: text(" WITH CONDITIONAL WRAPPER"); break;
+          case Wrapper::Unconditional: text(" WITH UNCONDITIONAL WRAPPER"); break;
+          }
+          if (e.castType) {
+            if (syntax.outputFormat != Format::Default) text(format(syntax.outputFormat));
+            work.push_back({0, {}, 0, action.id});
+            text(" RETURNING ");
+          }
+          for (std::size_t i = syntax.passing.size(); i > 0; --i) {
+            const auto &argument = syntax.passing[i - 1];
+            text(" AS " + quotedIdentifier(argument.name));
+            if (argument.format != Format::Default) text(format(argument.format));
+            child(e.operands[i + 1]);
+            text(i == 1 ? " PASSING " : ", ");
+          }
+          child(e.operands[1]);
+          text(", ");
+          if (syntax.inputFormat != Format::Default) text(format(syntax.inputFormat));
+          child(e.operands[0]);
+          break;
+        }
+        if (e.sqlServerFullText) {
+          using Target = SqlServerFullTextTarget;
+          const auto function = asciiUpper(e.name.front());
+          const auto &syntax = *e.sqlServerFullText;
+          const bool property = syntax.target == Target::Property;
+          if (!mssql() || program.sourceDialect != dialect || columns || e.name.size() != 1 ||
+              (function != "CONTAINS" && function != "FREETEXT") || e.distinct || e.withinGroup ||
+              e.operands.size() < 2 || e.operands.size() > 3 || property != syntax.property.has_value())
+            fail("full-text predicate requires its native SQL Server syntax");
+          const auto &target = expression(q, e.operands[0]);
+          const auto &search = expression(q, e.operands[1]);
+          const auto variable = [](const ModelExpression &argument) {
+            return (argument.kind == ExprKind::Parameter || argument.kind == ExprKind::Variable) &&
+                   argument.value.size() > 1 && argument.value.front() == '@';
+          };
+          if (search.kind != ExprKind::String && !variable(search))
+            fail("invalid full-text search argument", DiagnosticCode::InvalidQueryShape);
+          if ((syntax.target == Target::AllColumns && target.kind != ExprKind::Star) ||
+              (syntax.target == Target::Columns && (target.kind != ExprKind::Row || target.operands.empty())) ||
+              ((syntax.target == Target::Column || property) && target.kind != ExprKind::Name) ||
+              (property && target.name.size() != 1))
+            fail("invalid full-text column selection", DiagnosticCode::InvalidQueryShape);
+          put(function + "(");
+          text(")");
+          if (e.operands.size() == 3) {
+            const auto &language = expression(q, e.operands[2]);
+            if (language.kind != ExprKind::String && !variable(language) &&
+                language.kind != ExprKind::BinaryLiteral &&
+                (language.kind != ExprKind::Number ||
+                 language.value.find_first_not_of("0123456789") != std::string::npos))
+              fail("invalid full-text LANGUAGE argument", DiagnosticCode::InvalidQueryShape);
+            child(e.operands[2]);
+            text(", LANGUAGE ");
+          }
+          child(e.operands[1]);
+          if (property) {
+            put("PROPERTY(");
+            name(target.name);
+            put(", ");
+            literal(syntax.property->name, syntax.property->unicodeString);
+            put("), ");
+          } else {
+            text(", ");
+            child(e.operands[0]);
+          }
+          break;
+        }
+        if (e.duckDbColumns)
+          fail("DuckDB COLUMNS needs native column expansion; no equivalent target SQL is guaranteed");
         if (e.jsonConstructor) {
           const auto function=asciiUpper(e.name.back());
           const bool object=function=="JSON_OBJECT";
@@ -1072,7 +1266,8 @@ class Printer {
       }
       case ExprKind::Row:
         if (e.value=="ROW") {
-          if (!pg()) fail("explicit PostgreSQL row constructor requires target row equality semantics");
+          if (!pg() && (dialect != Dialect::H2 || program.sourceDialect != dialect))
+            fail("explicit row constructor requires compatible target row semantics");
           put("ROW");
         }
         put("(");
@@ -1080,7 +1275,8 @@ class Printer {
         operands(e);
         break;
       case ExprKind::ArrayConstructor:
-        if (!pg()) fail("array constructors require a target array-type mapping");
+        if (!pg() && (dialect != Dialect::H2 || program.sourceDialect != dialect))
+          fail("array constructors require a target array-type mapping");
         if (e.query) {
           put("ARRAY(");
           expressionQuery(e.query);
@@ -1092,7 +1288,8 @@ class Printer {
         }
         break;
       case ExprKind::Subscript: {
-        if (!pg()) fail("subscripting requires a target array or document mapping");
+        if (!pg() && (dialect != Dialect::H2 || program.sourceDialect != dialect))
+          fail("subscripting requires a target array or document mapping");
         if (e.operands.empty() || e.value.empty())
           fail("invalid subscript expression",DiagnosticCode::InvalidQueryShape);
         std::vector<Action> sequence;
@@ -1398,6 +1595,45 @@ class Printer {
       postgresUnpivot(q,t);
       return;
     }
+    if (t.h2RowFunction) {
+      if (dialect != Dialect::H2 || program.sourceDialect != dialect)
+        fail("H2 row functions require native row-source semantics");
+      const auto &function = *t.h2RowFunction;
+      if (function.rangeSchema) {
+        identifier(*function.rangeSchema);
+        put(".");
+      }
+      put(h2RowFunctionName(function.kind));
+      put("(");
+      if (h2TypedTable(function.kind)) {
+        if (function.columns.empty() || function.columns.size() != function.arguments.size() ||
+            function.withOrdinality || function.rangeSchema)
+          fail("invalid H2 typed table declaration", DiagnosticCode::InvalidQueryShape);
+        for (std::size_t i = 0; i < function.columns.size(); ++i) {
+          if (i) put(", ");
+          const auto &column = function.columns[i];
+          identifier(column.name);
+          put(" ");
+          type(*column.type);
+          put(" = ");
+          expr(q, function.arguments[i]);
+        }
+      } else {
+        separated(function.arguments, [&](const auto &argument) { expr(q, argument); });
+      }
+      put(")");
+      if (function.withOrdinality) put(" WITH ORDINALITY");
+      if (!t.alias.empty()) {
+        put(" AS ");
+        identifier(t.alias);
+        if (!t.columnAliases.empty()) {
+          put("(");
+          separated(t.columnAliases, [&](const auto &column) { identifier(column); });
+          put(")");
+        }
+      }
+      return;
+    }
     if (t.postgresTableFunction) {
       if (!pg() || program.sourceDialect != Dialect::PostgreSQL)
         fail("PostgreSQL functions in FROM require native row-source semantics");
@@ -1475,7 +1711,48 @@ class Printer {
       if (builtin.empty()) name(t.name);
       else put(builtin);
       put("(");
-      separated(function.arguments, [&](const auto id) { expr(q, id); });
+      if (const auto &fts = function.fullText) {
+        using Target = SqlServerFullTextTarget;
+        const auto property = fts->target.target == Target::Property;
+        const auto list = fts->target.target == Target::Columns;
+        const auto all = fts->target.target == Target::AllColumns;
+        if (!sqlServerRankedFullText(function.kind) || fts->relation.empty() || fts->relation.size() > 4 ||
+            fts->relation.back().empty() || (fts->relation.size() == 4 && !fts->relation.front().empty()) ||
+            function.arguments.size() != 1u + std::size_t(fts->language) + std::size_t(fts->limit) ||
+            (all ? !fts->columns.empty() : list ? fts->columns.empty() : fts->columns.size() != 1) ||
+            property != fts->target.property.has_value())
+          fail("invalid SQL Server ranked full-text row source", DiagnosticCode::InvalidQueryShape);
+        for (std::size_t i = 0; i < fts->relation.size(); ++i) {
+          if (i) put(".");
+          if (!fts->relation[i].empty()) identifier(fts->relation[i]);
+        }
+        put(", ");
+        if (all) {
+          put("*");
+        } else if (property) {
+          put("PROPERTY(");
+          identifier(fts->columns.front().name);
+          put(", ");
+          literal(fts->target.property->name, fts->target.property->unicodeString);
+          put(")");
+        } else {
+          if (list) put("(");
+          separated(fts->columns, [&](const auto &column) { identifier(column.name); });
+          if (list) put(")");
+        }
+        put(", ");
+        expr(q, function.arguments.front());
+        if (fts->language) {
+          put(", LANGUAGE ");
+          expr(q, function.arguments.at(1));
+        }
+        if (fts->limit) {
+          put(", ");
+          expr(q, function.arguments.back());
+        }
+      } else {
+        separated(function.arguments, [&](const auto id) { expr(q, id); });
+      }
       put(")");
       if (!function.columns.empty()) {
         put(" WITH (");
@@ -1493,6 +1770,41 @@ class Printer {
         });
         put(")");
       }
+    } else if (t.postgresJsonTable) {
+      if (!pg() || program.sourceDialect != dialect)
+        fail("PostgreSQL JSON_TABLE requires native path evaluation and row expansion");
+      const auto &json = *t.postgresJsonTable;
+      if (t.sourceLateralKeyword) put("LATERAL ");
+      put("JSON_TABLE(");
+      expr(q, json.document);
+      postgresJsonFormat(json.format);
+      put(", ");
+      literal(json.path);
+      if (json.pathName) {
+        put(" AS ");
+        identifier(*json.pathName);
+      }
+      if (!json.passing.empty()) {
+        put(" PASSING ");
+        separated(json.passing, [&](const auto &argument) {
+          expr(q, argument.value);
+          postgresJsonFormat(argument.declaration.format);
+          put(" AS ");
+          identifier(argument.declaration.name);
+        });
+      }
+      postgresJsonColumns(q, json.columns, 0);
+      postgresJsonResponse(q, json.onError, " ON ERROR");
+      put(")");
+    } else if (t.sqliteJsonWalk) {
+      if (!sqlite() || program.sourceDialect != dialect)
+        fail("SQLite JSON walkers require the native virtual-table semantics");
+      tableName(t);
+      if (t.sqliteJsonWalk->explicitCall) {
+        put("(");
+        separated(t.sqliteJsonWalk->arguments, [&](const auto argument) { expr(q, argument); });
+        put(")");
+      }
     } else if (t.jsonTable) {
       if (dialect != Dialect::MySQL || program.sourceDialect != dialect || t.alias.empty())
         fail("JSON_TABLE requires a native MySQL document and relation alias");
@@ -1508,6 +1820,29 @@ class Printer {
       put(")");
     } else
       tableName(t);
+    if (t.oracleFlashback) {
+      if (!oracle() || program.sourceDialect != dialect)
+        fail("Oracle flashback requires native historical row-source semantics");
+      const auto &flashback = *t.oracleFlashback;
+      const auto unit = [&](OracleFlashbackUnit value) {
+        put(value == OracleFlashbackUnit::Scn ? " SCN " : " TIMESTAMP ");
+      };
+      if (flashback.versions) {
+        const auto &range = *flashback.versions;
+        put(" VERSIONS BETWEEN");
+        unit(range.unit);
+        if (range.lower) expr(q, range.lower);
+        else put("MINVALUE");
+        put(" AND ");
+        if (range.upper) expr(q, range.upper);
+        else put("MAXVALUE");
+      }
+      if (flashback.asOf) {
+        put(" AS OF");
+        unit(flashback.asOf->unit);
+        expr(q, flashback.asOf->value);
+      }
+    }
     if (t.rowMatch) rowMatch(*t.rowMatch);
     std::string inputAlias=t.alias;
     if (t.pivot) inputAlias=t.pivot->inputAlias.value_or(std::string{});
@@ -1522,7 +1857,7 @@ class Printer {
     sqlServerTableHints(t);
     if (!t.columnAliases.empty()) {
       if (!allowsDerivedColumnAliases(dialect) || inputAlias.empty() ||
-          (!t.sqlServerFunction && (!t.query || !t.name.empty())))
+          (!t.sqlServerFunction && !t.postgresJsonTable && (!t.query || !t.name.empty())))
         fail("target does not support this derived table column alias list");
       if (dialect != program.sourceDialect && !pg() &&
           (!t.definition || !t.definition->arityKnown || t.definition->columns.size() != t.columnAliases.size()))
@@ -1787,6 +2122,74 @@ class Printer {
       identifier(*pivot.relationAlias);
     }
   }
+  void postgresJsonFormat(PostgresJsonFormat format) {
+    if (format == PostgresJsonFormat::Default) return;
+    put(" FORMAT JSON");
+    if (format == PostgresJsonFormat::JsonUtf8) put(" ENCODING UTF8");
+  }
+  void postgresJsonResponse(const ModelStatement &q, const PostgresJsonBehavior &behavior, const char *event) {
+    using Response = PostgresJsonResponse;
+    switch (behavior.response) {
+    case Response::Unspecified: return;
+    case Response::Null: put(" NULL"); break;
+    case Response::Error: put(" ERROR"); break;
+    case Response::Default: put(" DEFAULT "); expr(q, behavior.fallback); break;
+    case Response::True: put(" TRUE"); break;
+    case Response::False: put(" FALSE"); break;
+    case Response::Unknown: put(" UNKNOWN"); break;
+    case Response::EmptyArray: put(" EMPTY ARRAY"); break;
+    case Response::EmptyObject: put(" EMPTY OBJECT"); break;
+    }
+    put(event);
+  }
+  void postgresJsonColumns(const ModelStatement &q,
+      const std::vector<BasicPostgresJsonTableColumn<std::string, std::vector<std::string>>> &columns,
+      std::size_t depth) {
+    using Kind = JsonTableColumnKind;
+    using Wrapper = PostgresJsonWrapper;
+    if (columns.empty()) fail("JSON_TABLE requires at least one column", DiagnosticCode::InvalidQueryShape);
+    if (depth >= 128)
+      fail("JSON_TABLE column nesting exceeds output limit", DiagnosticCode::ResourceLimit);
+    put(" COLUMNS (");
+    separated(columns, [&](const auto &column) {
+      if (column.kind == Kind::Nested) {
+        if (!column.path) fail("NESTED PATH requires a path literal", DiagnosticCode::InvalidQueryShape);
+        put("NESTED PATH ");
+        literal(*column.path);
+        if (column.pathName) {
+          put(" AS ");
+          identifier(*column.pathName);
+        }
+        postgresJsonColumns(q, column.children, depth + 1);
+        return;
+      }
+      if (!column.name) fail("JSON_TABLE column lacks a name", DiagnosticCode::InvalidQueryShape);
+      identifier(*column.name);
+      if (column.kind == Kind::Ordinality) {
+        put(" FOR ORDINALITY");
+        return;
+      }
+      put(" ");
+      type(column.type);
+      if (column.kind == Kind::Exists) put(" EXISTS");
+      postgresJsonFormat(column.format);
+      if (column.path) {
+        put(" PATH ");
+        literal(*column.path);
+      }
+      switch (column.wrapper) {
+      case Wrapper::Default: break;
+      case Wrapper::Without: put(" WITHOUT WRAPPER"); break;
+      case Wrapper::Conditional: put(" WITH CONDITIONAL WRAPPER"); break;
+      case Wrapper::Unconditional: put(" WITH UNCONDITIONAL WRAPPER"); break;
+      }
+      if (column.quotes == PostgresJsonQuotes::Keep) put(" KEEP QUOTES");
+      if (column.quotes == PostgresJsonQuotes::Omit) put(" OMIT QUOTES");
+      postgresJsonResponse(q, column.onEmpty, " ON EMPTY");
+      postgresJsonResponse(q, column.onError, " ON ERROR");
+    });
+    put(")");
+  }
   void jsonTableColumns(const std::vector<BasicJsonTableColumn<std::string,std::vector<std::string>>> &columns,
                         std::size_t depth) {
     if (columns.empty() || depth >= options.maxNesting)
@@ -1940,6 +2343,10 @@ class Printer {
     if (projections.empty())
       fail("empty projection list", DiagnosticCode::InvalidQueryShape);
     separated(projections, [&](const auto &p) {
+      if (!p.excludedColumns.empty())
+        fail("wildcard exclusions require a verified target-specific rewrite");
+      if (!p.replacements.empty() || !p.renames.empty())
+        fail("wildcard replacements or renames require a verified target-specific rewrite");
       expr(q, p.expression, true);
       bool nativeDefault=false;
       if(pg() && program.sourceDialect==Dialect::PostgreSQL && p.implicitAlias) {
@@ -2137,6 +2544,9 @@ class Printer {
     }
     if (q.returning.empty())
       return;
+    if ((dialect == Dialect::MariaDB || program.sourceDialect == Dialect::MariaDB) &&
+        dialect != program.sourceDialect)
+      fail("MariaDB RETURNING requires the original write and result-set semantics");
     if (q.postgresReturning && (!pg() || dialect != program.sourceDialect))
       fail("PostgreSQL RETURNING requires the source row-version output semantics");
     put(mssql() ? " OUTPUT " : " RETURNING ");
@@ -2187,7 +2597,7 @@ class Printer {
   void setQuery(const ModelStatement &q) {
     const auto &set = *q.setOperation;
     if (set.all && set.kind != SetKind::Union &&
-        (oracle() || mssql() || sqlite()))
+        (oracle() || mssql() || sqlite() || h2()))
       fail("target baseline does not support ALL for this set operator");
     auto operand = [&](QueryId id, bool right) {
       const auto &child = query(id);
@@ -2225,13 +2635,21 @@ class Printer {
     sqlServerOutput(q);
   }
   void select(const ModelStatement &q) {
+    if (q.h2TableCall) {
+      if (dialect != Dialect::H2 || program.sourceDialect != dialect || q.tables.size() != 1 ||
+          !q.tables.front().h2RowFunction || !h2TypedTable(q.tables.front().h2RowFunction->kind))
+        fail("H2 CALL TABLE requires native row-source semantics");
+      put("CALL ");
+      table(q, 0);
+      return;
+    }
     if (q.setOperation) {
       setQuery(q);
       return;
     }
     if (q.valuesQuery) {
       if (q.rows.empty() || (q.sqlServerValueConstructor && (!mssql() || q.limit || q.offset || !q.orderBy.empty())) ||
-          (!q.sqlServerValueConstructor && dialect != Dialect::MySQL && !pg() && !sqlite()))
+          (!q.sqlServerValueConstructor && dialect != Dialect::MySQL && !pg() && !sqlite() && !h2()))
         fail("invalid VALUES query or dialect");
       put("VALUES ");
       separated(q.rows, [&](const auto &row) {
@@ -2246,7 +2664,7 @@ class Printer {
     }
     if (q.tableQuery != TableQuerySyntax::None) {
       if (q.tables.size() != 1 || q.tables.front().name.empty() ||
-          (dialect != Dialect::MySQL && !pg()) ||
+          (dialect != Dialect::MySQL && !pg() && !h2()) ||
           (!pg() && q.tableQuery != TableQuerySyntax::Table))
         fail("invalid TABLE-query relation or dialect");
       put(q.tableQuery == TableQuerySyntax::Only ? "TABLE ONLY " : "TABLE ");
@@ -2261,8 +2679,8 @@ class Printer {
     if (q.distinct) {
       put("DISTINCT ");
       if (!q.distinctOn.empty()) {
-        if (!pg() || program.sourceDialect != dialect)
-          fail("DISTINCT ON requires native PostgreSQL row-selection semantics");
+        if ((!pg() && !h2()) || program.sourceDialect != dialect)
+          fail("DISTINCT ON requires its native row-selection semantics");
         put("ON (");
         separated(q.distinctOn, [&](auto key) { expr(q, key, true); });
         put(") ");
@@ -2337,6 +2755,10 @@ class Printer {
       expr(q, q.having, true);
     }
     namedWindowClause(q);
+    if (q.qualify) {
+      put(" QUALIFY ");
+      expr(q, q.qualify, true);
+    }
     order(q);
     pagination(q);
     lockingRead(q);
@@ -2399,7 +2821,7 @@ class Printer {
     }
   }
   void pagination(const ModelStatement &q) {
-    if (q.limitWithTies && (pg() || oracle())) {
+    if (q.limitWithTies && (pg() || oracle() || h2())) {
       if (q.offset) {
         put(" OFFSET ");
         expr(q, q.offset);
@@ -2407,10 +2829,10 @@ class Printer {
       }
       put(" FETCH FIRST ");
       expr(q, q.limit);
-      put(" ROWS WITH TIES");
+      put(q.limitUnit == RowLimitUnit::Percent ? " PERCENT ROWS WITH TIES" : " ROWS WITH TIES");
       return;
     }
-    if (mysql() || pg() || sqlite()) {
+    if (mysql() || pg() || sqlite() || h2()) {
       if (q.limit) {
         put(" LIMIT ");
         expr(q, q.limit);
@@ -2429,7 +2851,7 @@ class Printer {
       if (q.limit && (oracle() || q.offset)) {
         put(" FETCH NEXT ");
         expr(q, q.limit);
-        put(" ROWS ONLY");
+        put(q.limitUnit == RowLimitUnit::Percent ? " PERCENT ROWS ONLY" : " ROWS ONLY");
       }
     }
   }
@@ -2459,14 +2881,7 @@ class Printer {
     identityOverride(q.identityOverride, q.insertSource == InsertSource::DefaultValues);
     switch (q.insertSource) {
     case InsertSource::Values:
-      put(" VALUES ");
-      if (q.rows.empty())
-        fail("INSERT has no rows", DiagnosticCode::InvalidQueryShape);
-      separated(q.rows, [&](const auto &row) {
-        put("(");
-        separated(row, [&](auto e) { expr(q, e); });
-        put(")");
-      });
+      writeValues(q);
       break;
     case InsertSource::Query:
       put(" ");
@@ -2600,9 +3015,9 @@ class Printer {
   }
   void deleteStatement(const ModelStatement &q) {
     const auto &deletionTarget=q.targetReference?q.targetReference:q.target;
-    if (dialect==Dialect::MariaDB && q.deleteTargets.empty() && deletionTarget &&
-        !deletionTarget->alias.empty())
-      fail("single-table DELETE aliases require a newer MariaDB baseline");
+    if (dialect == Dialect::MariaDB && program.sourceDialect != Dialect::MariaDB &&
+        q.deleteTargets.empty() && deletionTarget && !deletionTarget->alias.empty())
+      fail("MariaDB single-table DELETE aliases require a version-aware source");
     if (!mysql() && !q.modifiers.empty()) fail("DELETE modifiers require a MySQL-family target");
     put("DELETE ");
     for (const auto &modifier : q.modifiers) {
@@ -2649,7 +3064,67 @@ class Printer {
     if (!mssql())
       returning(q);
   }
+  void writeValues(const ModelStatement &q) {
+    if (q.rows.empty()) fail("VALUES has no rows", DiagnosticCode::InvalidQueryShape);
+    put(" VALUES ");
+    separated(q.rows, [&](const auto &row) {
+      put("(");
+      separated(row, [&](auto value) { expr(q, value); });
+      put(")");
+    });
+  }
+  void h2KeyedMerge(const ModelStatement &q) {
+    put("MERGE INTO ");
+    target(q, false);
+    if (!q.columns.empty()) {
+      put(" (");
+      separated(q.columns, [&](const auto &column) { identifier(column); });
+      put(")");
+    }
+    if (!q.h2MergeKeys->empty()) {
+      put(" KEY (");
+      separated(*q.h2MergeKeys, [&](const auto &column) { identifier(column); });
+      put(")");
+    }
+    if (q.insertSource == InsertSource::Values)
+      writeValues(q);
+    else if (q.insertSource == InsertSource::Query) {
+      put(" ");
+      statement(q.source);
+    } else {
+      fail("H2 MERGE requires VALUES or a source query", DiagnosticCode::InvalidQueryShape);
+    }
+  }
+  void sqlServerStatisticsOptions(const std::vector<SqlServerStatisticsOption> &options) {
+    if (options.empty()) return;
+    put(" WITH ");
+    separated(options, [&](const auto &option) {
+      put(sqlServerStatisticsOptionName(option.kind));
+      if (const auto *sample = std::get_if<SqlServerStatisticsSample>(&option.value)) {
+        put(" " + std::to_string(sample->size));
+        put(sample->percent ? " PERCENT" : " ROWS");
+      } else if (const auto *partitions = std::get_if<SqlServerStatisticsPartitions>(&option.value)) {
+        put(" ON PARTITIONS (");
+        separated(*partitions, [&](const auto &partition) {
+          put(std::to_string(partition.first));
+          if (partition.second) put(" TO " + std::to_string(*partition.second));
+        });
+        put(")");
+      } else if (const auto *value = std::get_if<bool>(&option.value)) {
+        put(*value ? " = ON" : " = OFF");
+      } else if (const auto *value = std::get_if<std::uint64_t>(&option.value)) {
+        put(" = " + std::to_string(*value));
+      }
+    });
+  }
   void merge(const ModelStatement &q) {
+    if ((h2() || program.sourceDialect == Dialect::H2) && dialect != program.sourceDialect)
+      fail("H2 MERGE requires native row matching and update semantics");
+    if (q.h2MergeKeys) {
+      if (!h2()) fail("KEY-based MERGE requires H2");
+      h2KeyedMerge(q);
+      return;
+    }
     if ((!mssql() && q.outputInto) || (!mssql() && !pg() && !q.returning.empty()) || !q.returningInto.empty())
       fail("MERGE output clauses are not covered");
     if (mysql() || sqlite())
@@ -2746,12 +3221,17 @@ public:
     const auto &q = query(id);
     const auto oldOrigin = origin;
     origin = q.origin;
-    if (q.prewhere || q.qualify || q.systemTime || q.limitBy || q.groupByAll ||
+    if (q.prewhere || (q.qualify && (!h2() || program.sourceDialect != dialect)) ||
+        q.systemTime || q.limitBy || q.groupByAll ||
+        q.clickHouseInterpolation ||
+        std::any_of(q.orderBy.begin(), q.orderBy.end(), [](const auto &item) {
+          return bool(item.clickHouseFill);
+        }) ||
         std::any_of(q.tables.begin(), q.tables.end(), [](const auto &table) { return table.finalRead || table.clickHouseSampling; }))
       fail("target has no proven mapping for the source query modifier");
     if (!q.rowLocks.empty() &&
-        (dialect != program.sourceDialect || (!mysql() && !pg() && !oracle()) ||
-         (q.setOperation && (!mysql() || dialect == Dialect::MySQL)) ||
+        (dialect != program.sourceDialect || (!mysql() && !pg() && !oracle() && !h2()) ||
+         (q.setOperation && !h2() && (!mysql() || dialect == Dialect::MySQL)) ||
          q.valuesQuery || q.kind != StatementKind::Select))
       fail("cannot generate row locking for the target dialect or statement");
     if (!q.distinctOn.empty() && (!q.distinct || q.kind != StatementKind::Select ||
@@ -2772,8 +3252,12 @@ public:
         (mysql() && q.selectInto->mode != SelectIntoMode::SingleRowOrUnchanged) ||
         (!pg() && !oracle() && !mysql())))
       fail("invalid SELECT INTO assignment for target dialect", DiagnosticCode::InvalidQueryShape);
+    if (q.limitUnit == RowLimitUnit::Percent &&
+        (!oracle() || program.sourceDialect != Dialect::Oracle || q.kind != StatementKind::Select ||
+         !q.limit || q.limitSyntax != LimitSyntax::Fetch))
+      fail("percentage pagination requires native Oracle FETCH semantics");
     if (q.limitWithTies && (q.kind != StatementKind::Select || !q.limit ||
-        (q.orderBy.empty() && !oracle()) || (!pg() && !oracle() &&
+        (q.orderBy.empty() && !oracle()) || (!pg() && !oracle() && !h2() &&
          (!mssql() || q.offset || q.setOperation))))
       fail("target cannot express this WITH TIES row limit");
     if (!q.ctes.empty()) {
@@ -2829,7 +3313,47 @@ public:
       put(" ");
     }
     switch (q.kind) {
+    case StatementKind::TiDbRecovery: {
+      if (dialect != Dialect::TiDB || program.sourceDialect != dialect || !q.tiDbRecovery)
+        fail("recovery requires the original TiDB DDL history semantics");
+      using Action = TiDbRecoveryAction;
+      const auto &command = *q.tiDbRecovery;
+      const bool byJob = command.action == Action::RecoverJob;
+      const bool recover = byJob || command.action == Action::RecoverTable;
+      if ((byJob && (!command.job || !command.historicalName.empty())) ||
+          (!recover && command.job) || (recover && command.newName) ||
+          (command.job && *command.job > static_cast<std::uint64_t>(INT64_MAX)))
+        fail("invalid TiDB recovery command arguments", DiagnosticCode::InvalidQueryShape);
+      put(tiDbRecoveryName(command.action));
+      if (command.action != Action::RecoverJob) {
+        if (command.historicalName.empty() || command.historicalName.size() >
+            (command.action == Action::FlashbackDatabase ? 1u : 2u))
+          fail("invalid historical recovery name", DiagnosticCode::InvalidQueryShape);
+        put(" ");
+        name(command.historicalName);
+      }
+      if (command.job) put(" " + std::to_string(*command.job));
+      if (command.newName) {
+        put(" TO ");
+        identifier(*command.newName);
+      }
+      break;
+    }
     case StatementKind::Explain: {
+      if (q.h2Explain) {
+        if (dialect != Dialect::H2 || program.sourceDialect != dialect || !q.source)
+          fail("H2 EXPLAIN requires the original dialect and explained statement");
+        using Kind = StatementKind;
+        const auto kind = query(q.source).kind;
+        if (kind != Kind::Select && kind != Kind::Insert && kind != Kind::Update &&
+            kind != Kind::Delete && kind != Kind::Merge)
+          fail("invalid H2 EXPLAIN statement", DiagnosticCode::InvalidQueryShape);
+        put("EXPLAIN ");
+        if (*q.h2Explain == H2ExplainMode::PlanFor) put("PLAN FOR ");
+        if (*q.h2Explain == H2ExplainMode::Analyze) put("ANALYZE ");
+        statement(q.source);
+        break;
+      }
       if (!pg() || program.sourceDialect != dialect || !q.postgresExplain || !q.source ||
           query(q.source).kind == StatementKind::Explain)
         fail("EXPLAIN requires the source PostgreSQL query and option semantics");
@@ -3392,6 +3916,118 @@ public:
       }
       break;
     }
+    case StatementKind::SqlServerUpdateStatistics: {
+      if (!mssql() || program.sourceDialect != Dialect::SQLServer || !q.sqlServerUpdateStatistics)
+        fail("UPDATE STATISTICS requires native SQL Server statistics");
+      const auto &statistics = *q.sqlServerUpdateStatistics;
+      if (statistics.table.empty() || statistics.table.size() > 3)
+        fail("UPDATE STATISTICS requires a valid target", DiagnosticCode::InvalidQueryShape);
+      put("UPDATE STATISTICS ");
+      name(statistics.table, true);
+      if (!statistics.statistics.empty()) {
+        const bool list = statistics.parenthesized || statistics.statistics.size() > 1;
+        put(list ? " (" : " ");
+        separated(statistics.statistics, [&](const auto &statistic) { identifier(statistic); });
+        if (list) put(")");
+      }
+      sqlServerStatisticsOptions(statistics.options);
+      break;
+    }
+    case StatementKind::SqlServerCreateStatistics: {
+      if (!mssql() || program.sourceDialect != Dialect::SQLServer || !q.sqlServerCreateStatistics)
+        fail("CREATE STATISTICS requires native SQL Server statistics");
+      const auto &statistics = *q.sqlServerCreateStatistics;
+      if (statistics.table.empty() || statistics.table.size() > 3 || statistics.columns.empty())
+        fail("CREATE STATISTICS requires a table and columns", DiagnosticCode::InvalidQueryShape);
+      put("CREATE STATISTICS ");
+      identifier(statistics.name);
+      put(" ON ");
+      name(statistics.table, true);
+      put(" (");
+      separated(statistics.columns, [&](const auto &column) { identifier(column); });
+      put(")");
+      if (statistics.filter) {
+        if (!validSqlServerIndexFilter(statistics.filter, [&](ExprId id) -> const ModelExpression & {
+            return expression(q, id);
+          }))
+          fail("invalid SQL Server statistics filter", DiagnosticCode::InvalidQueryShape);
+        put(" WHERE ");
+        expr(q, statistics.filter);
+      }
+      sqlServerStatisticsOptions(statistics.options);
+      break;
+    }
+    case StatementKind::SqlServerDropStatistics: {
+      if (!mssql() || program.sourceDialect != Dialect::SQLServer || q.sqlServerDropStatistics.empty())
+        fail("DROP STATISTICS requires native SQL Server statistics");
+      put("DROP STATISTICS ");
+      separated(q.sqlServerDropStatistics, [&](const auto &statistic) {
+        if (statistic.table.empty() || statistic.table.size() > 3)
+          fail("DROP STATISTICS requires a table and name", DiagnosticCode::InvalidQueryShape);
+        name(statistic.table, true);
+        put(".");
+        identifier(statistic.name);
+      });
+      break;
+    }
+    case StatementKind::PostgresStatistics: {
+      if (!pg() || program.sourceDialect != Dialect::PostgreSQL || !q.postgresStatistics)
+        fail("extended statistics require PostgreSQL");
+      const auto &statistics = *q.postgresStatistics;
+      using Action = PostgresStatisticsAction;
+      if (statistics.action == Action::Create) {
+        if (q.tables.empty() || statistics.elements.empty())
+          fail("statistics are missing a relation or dimension", DiagnosticCode::InvalidQueryShape);
+        put("CREATE STATISTICS");
+        if (statistics.ifNotExists) put(" IF NOT EXISTS");
+        if (!statistics.names.empty()) { put(" "); name(statistics.names.front()); }
+        if (!statistics.kinds.empty()) {
+          put(" (");
+          separated(statistics.kinds, [&](const auto kind) { put(postgresStatisticsKindName(kind)); });
+          put(")");
+        }
+        put(" ON ");
+        separated(statistics.elements, [&](const auto &element) {
+          if (element.parenthesized) put("(");
+          expr(q, element.expression);
+          if (element.parenthesized) put(")");
+        });
+        const auto &table = q.tables.front();
+        put(" FROM ");
+        if (table.inheritance == TableInheritance::Only) put("ONLY ");
+        name(table.name);
+        if (table.inheritance == TableInheritance::IncludeDescendants) put("*");
+        if (statistics.relationAlias) { put(" AS "); identifier(*statistics.relationAlias); }
+        break;
+      }
+      if (statistics.names.empty())
+        fail("expected a statistics object name", DiagnosticCode::InvalidQueryShape);
+      if (statistics.action == Action::Drop) {
+        put("DROP STATISTICS ");
+        if (statistics.ifExists) put("IF EXISTS ");
+        separated(statistics.names, [&](const auto &entry) { name(entry); });
+        if (statistics.dropBehavior == DropBehavior::Cascade) put(" CASCADE");
+        else if (statistics.dropBehavior == DropBehavior::Restrict) put(" RESTRICT");
+        break;
+      }
+      put("ALTER STATISTICS ");
+      if (statistics.ifExists) put("IF EXISTS ");
+      name(statistics.names.front());
+      if (statistics.action == Action::Target) {
+        put(" SET STATISTICS ");
+        put(statistics.target ? std::to_string(*statistics.target) : "DEFAULT");
+      } else if (statistics.action == Action::Owner) {
+        put(" OWNER TO ");
+        if (statistics.owner.name) identifier(*statistics.owner.name);
+        else put(rowPolicyRoleName(statistics.owner.kind));
+      } else {
+        if (!statistics.newName)
+          fail("statistics are missing an alteration target", DiagnosticCode::InvalidQueryShape);
+        put(statistics.action == Action::Rename ? " RENAME TO " : " SET SCHEMA ");
+        identifier(*statistics.newName);
+      }
+      break;
+    }
     case StatementKind::SqliteMaintenance: {
       if (!sqlite() || program.sourceDialect != dialect || !q.sqliteMaintenance)
         fail("SQLite maintenance requires the original storage engine and file semantics");
@@ -3805,13 +4441,25 @@ void Printer::type(const BasicTypeSpec<std::vector<std::string>> &t) {
     }
   if (t.arrayDimensions < 0 || t.arrayDimensions > 128)
     fail("invalid array dimensions", DiagnosticCode::ResourceLimit);
-  for (int i = 0; i < t.arrayDimensions; ++i)
-    put("[]");
+  if (!t.h2ArrayCardinalities.empty() && dialect != Dialect::H2)
+    fail("H2 array declarations require native cardinality and element semantics");
+  for (int i = 0; i < t.arrayDimensions; ++i) {
+    if (dialect == Dialect::H2) {
+      put(" ARRAY");
+      if (std::size_t(i) < t.h2ArrayCardinalities.size() && t.h2ArrayCardinalities[i]) {
+        put("[" + std::to_string(*t.h2ArrayCardinalities[i]) + "]");
+      }
+    } else {
+      put("[]");
+    }
+  }
 }
 void Printer::constraint(
     const ModelStatement &q,
     const BasicConstraint<std::string, std::vector<std::string>> &k,
     bool inlineColumn) {
+  if (!k.yugabyteKeyOrder.empty())
+    fail("target has no proven mapping for YugabyteDB primary key sharding");
   if (k.name) {
     put("CONSTRAINT ");
     identifier(*k.name);
@@ -3973,7 +4621,7 @@ void Printer::column(
     }
   } else if (col.identity == IdentityKind::GeneratedAlways ||
              col.identity == IdentityKind::GeneratedByDefault) {
-    if (!pg() && !oracle())
+    if (!pg() && !oracle() && !h2())
       fail("generated identity unsupported in this dialect");
     put(col.identity == IdentityKind::GeneratedAlways
             ? " GENERATED ALWAYS AS IDENTITY"
@@ -4243,11 +4891,7 @@ void Printer::ddl(const ModelStatement &q) {
     if (d.name.empty()) put("ALL");
     else name(d.name);
     put(" ON ");
-    for (std::size_t i = 0; i < d.indexedTable.size(); ++i) {
-      if (i) put(".");
-      if (i == 1 && d.indexedTable.size() == 3 && d.indexedTable[i].empty()) continue;
-      identifier(d.indexedTable[i]);
-    }
+    name(d.indexedTable, true);
     put(" ");
     put(sqlServerIndexActionName(action.action));
     if (action.allPartitions) put(" PARTITION = ALL");
@@ -4289,8 +4933,8 @@ void Printer::ddl(const ModelStatement &q) {
     }
     return;
   }
-  if (d.olap || d.tabletCount)
-    fail("target has no proven mapping for the distributed table layout");
+  if (d.olap || d.tabletCount || !d.yugabyteSplitPoints.empty())
+    fail("target has no proven mapping for the distributed layout");
   const auto routine = d.object == ObjectKind::Function || d.object == ObjectKind::Procedure ||
                        d.object == ObjectKind::Routine;
   if (routine && (dialect != program.sourceDialect || (q.kind != StatementKind::Drop &&
@@ -4585,6 +5229,12 @@ void Printer::ddl(const ModelStatement &q) {
       }
       break;
     case ObjectKind::Index: {
+      if (d.yugabyteIndexNonconcurrently)
+        fail("target syntax cannot preserve an explicit YugabyteDB index build mode");
+      if (std::any_of(d.keys.begin(), d.keys.end(), [](const auto &key) {
+            return key.yugabyteOrder != YugabyteIndexOrder::Implicit;
+          }))
+        fail("target has no proven mapping for YugabyteDB index key distribution");
       if (pg() && d.name.size()>1)
         fail("PostgreSQL CREATE INDEX names cannot have a schema qualifier");
       if (pg() && d.indexMethod.size()>1)

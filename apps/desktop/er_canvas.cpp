@@ -55,7 +55,7 @@ QFont diagramFont(int pixels, bool bold = false) {
 }
 
 CardAnnotations positionNotes(const m::Entity& entity,int table) {
-    CardAnnotations notes{table,{}, {}, {},columnTop};
+    CardAnnotations notes{table,{},columnTop,columnTop};
     const QFontMetricsF metrics(diagramFont(11));
     const auto placeNote = [&](const QString& text,qreal left,qreal gap) {
         if (text.isEmpty()) return QRectF{};
@@ -66,24 +66,24 @@ CardAnnotations positionNotes(const m::Entity& entity,int table) {
         return note;
     };
     notes.tableNote = placeNote(entity.table.comment,10,6);
-    for (const auto& column : entity.table.columns) {
-        notes.fieldTops.push_back(notes.contentBottom);
-        notes.contentBottom += columnHeight;
-        notes.fieldNotes.push_back(placeNote(column.comment,14,5));
-    }
+    notes.fieldsTop = notes.contentBottom;
+    notes.contentBottom += columnHeight*entity.table.columns.size();
     return notes;
 }
 
 void drawText(QPainter& painter, const QRectF& rect, const QString& text) {
-    painter.drawText(rect,Qt::AlignLeft | Qt::AlignVCenter,
-                     painter.fontMetrics().elidedText(text,Qt::ElideRight,int(rect.width())));
+    auto line=text;
+    for (const QChar separator : {QChar('\r'),QChar('\n'),QChar('\t'),QChar(0x2028),QChar(0x2029)})
+        line.replace(separator,QChar(' '));
+    painter.drawText(rect,Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine,
+                     painter.fontMetrics().elidedText(line,Qt::ElideRight,int(rect.width())));
 }
 
 qreal port(const m::Entity& e,const QRectF& box,const QStringList& keys,const CardAnnotations* notes) {
     if (!keys.isEmpty())
         for (int i = 0, count = displayedColumns(e,box); i < count; ++i)
             if (e.table.columns[i].name == keys.front())
-                return box.top()+(notes ? notes->fieldTops[i] : columnTop+columnHeight*i)+columnHeight/2;
+                return box.top()+(notes ? notes->fieldsTop+columnHeight*i : columnTop+columnHeight*i)+columnHeight/2;
     return box.top()+m::cardHeight/2;
 }
 
@@ -153,19 +153,39 @@ void drawCard(QPainter& p, const m::Entity& e, const QRectF& box, const QRectF& 
     p.setFont(field);
     if (notes) note(notes->tableNote,e.table.comment);
     const int shown = displayedColumns(e,box);
-    const auto rowsTop = box.top()+columnTop;
-    const int first = notes ? 0 : std::clamp(int(std::floor((region.top()-rowsTop)/columnHeight)),0,shown);
-    const int last = notes ? shown : std::clamp(int(std::ceil((region.bottom()-rowsTop)/columnHeight)),0,shown);
+    const auto rowsTop = box.top()+(notes ? notes->fieldsTop : columnTop);
+    const int first = std::clamp(int(std::floor((region.top()-rowsTop)/columnHeight)),0,shown);
+    const int last = std::clamp(int(std::ceil((region.bottom()-rowsTop)/columnHeight)),0,shown);
+    QSet<QString> uniqueColumns;
+    for (const auto& key:e.table.objects) {
+        if (!key.enabled || key.kind!=navidog::TableObjectKind::Index || !key.unique) continue;
+        auto names=key.columns;
+        if (names.isEmpty() && !key.expression.isEmpty()) {
+            try { names=navidog::parseIdentifierList(key.expression); } catch (const std::exception&) {}
+        }
+        for (const auto& name:names) uniqueColumns.insert(name);
+    }
     for (int i = first; i < last; ++i) {
         const auto& c = e.table.columns[i];
-        const auto y = notes ? box.top()+notes->fieldTops[i] : rowsTop+i*columnHeight;
+        const auto y = rowsTop+i*columnHeight;
         if (y < region.bottom() && y+columnHeight > region.top()) {
             p.setPen(c.primaryKey ? accent : ink);
-            drawText(p,{box.left()+10,y,132,columnHeight},(c.primaryKey ? QString("PK  ") : QString{}) + c.name);
+            const bool unique = uniqueColumns.contains(c.name);
+            if (c.primaryKey || unique) {
+                const QPointF center(box.left()+15,y+columnHeight/2);
+                p.setPen(QPen(c.primaryKey ? QColor("#b07b12") : QColor("#685c92"),1.5));
+                p.setBrush(Qt::NoBrush);
+                p.drawEllipse(center-QPointF(3,0),3,3);
+                p.drawLine(center,center+QPointF(6,0));
+                p.drawLine(center+QPointF(4,0),center+QPointF(4,3));
+            }
+            p.setPen(c.primaryKey ? accent : ink);
+            drawText(p,{box.left()+29,y,137,columnHeight},c.name);
             p.setPen(muted);
-            drawText(p,{box.left()+153,y,89,columnHeight},c.type);
+            drawText(p,{box.left()+172,y,106,columnHeight},c.type);
+            if (notes) drawText(p,{box.left()+285,y,box.width()-295,columnHeight},c.comment);
         }
-        if (notes) note(notes->fieldNotes[i],c.comment);
+
     }
     if (e.table.columns.size() > shown) {
         p.setPen(interactive ? accent : muted);
@@ -188,7 +208,7 @@ QPointF mousePosition(const QMouseEvent* event) {
 void paintDiagram(QPainter& p, const m::Project& project, const m::Graph& graph,
                   const m::Arrangement& scene, const m::SpatialIndex& index,
                   QHash<int, QVector<QPointF>>& routes, const QVector<int>& visible, const QRectF& region,
-                  qreal scale, int selected, const m::Group* only, const CardAnnotations* annotations) {
+                  qreal scale, int selected, const m::Group* only, const QHash<int,CardAnnotations>* annotations) {
     p.setRenderHint(QPainter::Antialiasing,scale >= .26);
     const auto label = diagramFont(15,true);
     const auto title = diagramFont(13,true);
@@ -227,9 +247,9 @@ void paintDiagram(QPainter& p, const m::Project& project, const m::Graph& graph,
             if (route == routes.cend()) {
                 if (routes.size() >= 8192) routes.clear();
                 const auto fromY = port(source, scene.boxes[edge.from], key.columns,
-                                       annotations && annotations->table == edge.from ? annotations : nullptr);
+                                       annotations && annotations->contains(edge.from) ? &annotations->constFind(edge.from).value() : nullptr);
                 const auto toY = port(target, scene.boxes[edge.to], key.referenceColumns,
-                                     annotations && annotations->table == edge.to ? annotations : nullptr);
+                                     annotations && annotations->contains(edge.to) ? &annotations->constFind(edge.to).value() : nullptr);
                 route = routes.insert(id, m::routeRelation(scene, index, edge.from, edge.to,
                                                           fromY, toY, id % 7 - 3));
             }
@@ -273,7 +293,7 @@ void paintDiagram(QPainter& p, const m::Project& project, const m::Graph& graph,
     const bool showColumns = scale >= columnZoom;
     for (int i : visible)
         drawCard(p,project.entities[i],scene.boxes[i],region,i == selected,showColumns,!only,title,field,
-                 annotations && annotations->table == i ? annotations : nullptr);
+                 annotations && annotations->contains(i) ? &annotations->constFind(i).value() : nullptr);
 }
 }
 
@@ -289,7 +309,9 @@ QImage groupImage(const m::Project& project,const m::Graph& graph,const m::Arran
     painter.scale(scale,scale);
     painter.translate(-region.topLeft());
     QHash<int, QVector<QPointF>> routes;
-    paintDiagram(painter,project,graph,scene,index,routes,group.members,region,scale,-1,&group,nullptr);
+    QHash<int,CardAnnotations> notes;
+    for (int i:group.members) notes.insert(i,{i,{},columnTop,columnTop});
+    paintDiagram(painter,project,graph,scene,index,routes,group.members,region,scale,-1,&group,&notes);
     return image;
 }
 
@@ -300,7 +322,7 @@ Canvas::Canvas(QWidget* parent) : QWidget(parent) {
     setCursor(Qt::OpenHandCursor);
     setAttribute(Qt::WA_OpaquePaintEvent);
     setAccessibleName("ER 图画布");
-    setToolTip("拖动空白区域平移，滚轮缩放。点击卡片底部展开字段，在工具栏切换所选表的注释。");
+    setToolTip("拖动空白区域平移，滚轮缩放。点击卡片底部展开字段，在工具栏切换所有表的注释。金色钥匙为主键，紫色钥匙为唯一键。");
 }
 
 void Canvas::reset(const m::Project& project, const m::Graph& graph, m::Arrangement scene,
@@ -308,7 +330,7 @@ void Canvas::reset(const m::Project& project, const m::Graph& graph, m::Arrangem
     expanded_.reset();
     if (!keepCardState) {
         expandedFields_.clear();
-        annotatedCard_.reset();
+        showComments_ = false;
         selection_ = -1;
     }
     pressedCard_ = pendingOpen_ = -1;
@@ -334,26 +356,20 @@ bool Canvas::hitsFieldsLink(int table,const QPointF& point) const {
     if (table < 0 || scale_ < columnZoom) return false;
     const auto& box = arrangement().boxes[table];
     const auto& entity = project_->entities[table];
-    const bool annotated = annotatedCard_ == entity.id;
+    const bool annotated = showComments_;
     return !annotated && fieldsLink(box).contains(point) && entity.table.columns.size() > previewColumns;
 }
 bool Canvas::canShowAnnotations() const {
-    return project_ && selection_ >= 0 && selection_ < arrangement_.boxes.size() &&
-        arrangement_.boxes[selection_].isValid() && hasComments(project_->entities[selection_]);
+    return project_ && graph_ && std::any_of(graph_->active.cbegin(),graph_->active.cend(),[&](int i) {
+        return hasComments(project_->entities[i]);
+    });
 }
-bool Canvas::annotationsVisible() const {
-    return expanded_ && expanded_->annotations && expanded_->annotations->table == selection_;
-}
+bool Canvas::annotationsVisible() const { return showComments_; }
 void Canvas::setAnnotationsVisible(bool visible) {
-    if (!canShowAnnotations() || visible == annotationsVisible()) return;
-    if (visible) annotatedCard_ = project_->entities[selection_].id;
-    else annotatedCard_.reset();
+    if (!project_ || visible == showComments_) return;
+    showComments_ = visible;
     fitted_ = false;
     rebuildExpandedLayout(selection_);
-    if (!visible) return;
-    const QRectF viewport(origin_,QSizeF(width()/scale_,height()/scale_));
-    const auto title = arrangement().boxes[selection_].topLeft()+QPointF(m::cardWidth/2,headerHeight/2);
-    if (scale_ < columnZoom || !viewport.contains(title)) select(selection_,true);
 }
 void Canvas::rebuildExpandedLayout(int anchorTable) {
     const auto anchor = anchorTable >= 0 ? arrangement().boxes[anchorTable] : QRectF{};
@@ -369,13 +385,14 @@ void Canvas::rebuildExpandedLayout(int anchorTable) {
                        columnHeight * (project_->entities[i].table.columns.size() - previewColumns));
         ++it;
     }
-    std::optional<CardAnnotations> notes;
-    if (annotatedCard_) {
-        const int i = graph_->byId.value(*annotatedCard_, -1);
-        if (i >= 0 && arrangement_.boxes[i].isValid() && hasComments(project_->entities[i])) {
-            notes = positionNotes(project_->entities[i], i);
-            heights.insert(i, std::max(arrangement_.boxes[i].height(), notes->contentBottom + 8));
-        } else annotatedCard_.reset();
+    QHash<int,CardAnnotations> notes;
+    if (showComments_) {
+        for (int i : graph_->active) {
+            if (!arrangement_.boxes[i].isValid()) continue;
+            auto note = positionNotes(project_->entities[i],i);
+            heights.insert(i,std::max(arrangement_.boxes[i].height(),note.contentBottom+8));
+            notes.insert(i,std::move(note));
+        }
     }
 
     if (heights.isEmpty()) expanded_.reset();
@@ -400,7 +417,7 @@ void Canvas::rebuildExpandedLayout(int anchorTable) {
         for (int i = 0; i < next.scene.boxes.size(); ++i) {
             auto& box = next.scene.boxes[i];
             if (!box.isValid()) continue;
-            box.translate(0, offsetAt(box.top()));
+            if (!project_->entities[i].position) box.translate(0, offsetAt(box.top()));
             box.setHeight(heights.value(i, box.height()));
         }
         const auto extendBounds = [&](QRectF& bounds) {
@@ -472,7 +489,7 @@ void Canvas::paintEvent(QPaintEvent*) {
     const auto visible = index.intersecting(screen,arrangement());
     painter.scale(scale_,scale_);
     painter.translate(-origin_);
-    const auto* notes = expanded_ && expanded_->annotations ? &*expanded_->annotations : nullptr;
+    const auto* notes = expanded_ && showComments_ ? &expanded_->annotations : nullptr;
     paintDiagram(painter,*project_,*graph_,arrangement(),index,routes_,visible,screen,scale_,selection_,nullptr,notes);
 }
 void Canvas::resizeEvent(QResizeEvent* event) {
@@ -495,6 +512,7 @@ void Canvas::mousePressEvent(QMouseEvent* event) {
     dragged_ = false;
     setCursor(pressedCard_ >= 0 ? Qt::PointingHandCursor : Qt::ClosedHandCursor);
     if (dragging_ >= 0) {
+        fitted_ = false;
         draggingStart_ = arrangement().boxes[dragging_].topLeft();
         select(dragging_,false);
         if (selected) selected(dragging_);
@@ -550,11 +568,10 @@ void Canvas::mouseReleaseEvent(QMouseEvent* event) {
     }
     if (dragged_ && completed >= 0) {
         auto& box = arrangement_.boxes[completed];
-        const bool expandedLayout = expanded_.has_value();
         if (expanded_) {
             const auto before = box;
-            box.translate(expanded_->scene.boxes[completed].topLeft() - draggingStart_);
-            index_.move(completed, before, box);
+            box.moveTopLeft(expanded_->scene.boxes[completed].topLeft());
+            index_.move(completed,before,box);
         }
         for (auto& group : arrangement_.groups)
             if (group.members.contains(completed)) {
@@ -562,7 +579,7 @@ void Canvas::mouseReleaseEvent(QMouseEvent* event) {
                 break;
             }
         arrangement_.bounds |= box;
-        if (expandedLayout) rebuildExpandedLayout(completed);
+        fitted_ = false;
         if (moved) moved(completed,box.topLeft());
     }
 }
@@ -575,7 +592,7 @@ void Canvas::keyPressEvent(QKeyEvent* event) {
     if (event->key() == Qt::Key_Escape && expanded_ && selection_ >= 0) {
         const auto id = project_->entities[selection_].id;
         expandedFields_.remove(id);
-        if (annotatedCard_ == id) annotatedCard_.reset();
+        if (showComments_) showComments_ = false;
         rebuildExpandedLayout(selection_);
     } else if (event->key() == Qt::Key_Plus || event->key() == Qt::Key_Equal) zoom(1.25);
     else if (event->key() == Qt::Key_Minus) zoom(.8);

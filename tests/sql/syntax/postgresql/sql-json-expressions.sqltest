@@ -1,0 +1,102 @@
+case json-path-and-passing valid <<SQL
+SELECT JSON_EXISTS(payload FORMAT JSON, '$.n ? (@ > $min)' PASSING n * 2 AS min UNKNOWN ON ERROR)
+FROM (VALUES ('{"n":2}', 1)) AS data(payload, n);
+SQL
+
+case json-query-explicit-lateral-input valid <<SQL
+SELECT x.result FROM (VALUES ('{}', 1)) AS t(payload, n)
+CROSS JOIN LATERAL (SELECT JSON_QUERY(t.payload, '$.x' PASSING t.n AS n
+RETURNING jsonb WITH CONDITIONAL ARRAY WRAPPER EMPTY ARRAY ON EMPTY EMPTY OBJECT ON ERROR)) AS x(result);
+SQL
+
+case json-value-output-types-and-defaults valid <<SQL
+SELECT JSON_VALUE('{}', '$.missing' RETURNING int[] DEFAULT '{1,2}' ON EMPTY),
+       JSON_VALUE('{}', '$.missing' RETURNING int DEFAULT length('abc') + 1 ON EMPTY);
+SQL
+
+case json-utf8-input-and-output valid <<SQL
+SELECT JSON_QUERY('{"x":1}'::bytea FORMAT JSON ENCODING UTF8, '$.x' RETURNING bytea FORMAT JSON ENCODING UTF8);
+SQL
+
+case json-query-no-wrapper-can-control-quotes valid <<SQL
+SELECT JSON_QUERY('{"x":"value"}', '$.x' RETURNING text WITHOUT WRAPPER OMIT QUOTES ON SCALAR STRING);
+SQL
+
+case duplicate-passing-names-preserve-first valid <<SQL
+SELECT JSON_EXISTS('{"x":5}', '$.x ? (@ == $n)' PASSING 5 AS n, 9 AS n);
+SQL
+
+case json-exists-no-returning syntax-error ExpectedToken <<SQL
+SELECT JSON_EXISTS('{}', '$' RETURNING bool);
+SQL
+
+case json-on-empty-follows-error syntax-error ExpectedToken <<SQL
+SELECT JSON_VALUE('{}', '$' ERROR ON ERROR NULL ON EMPTY);
+SQL
+
+case json-exists-rejects-null-response semantic-error InvalidQueryShape <<SQL
+SELECT JSON_EXISTS('{}', '$' NULL ON ERROR);
+SQL
+
+case json-value-rejects-array-response semantic-error InvalidQueryShape <<SQL
+SELECT JSON_VALUE('{}', '$' EMPTY ARRAY ON EMPTY);
+SQL
+
+case json-query-rejects-boolean-response semantic-error InvalidQueryShape <<SQL
+SELECT JSON_QUERY('{}', '$' TRUE ON EMPTY);
+SQL
+
+case json-query-rejects-wrapper-and-quotes semantic-error InvalidQueryShape <<SQL
+SELECT JSON_QUERY('{}', '$' WITH ARRAY WRAPPER OMIT QUOTES);
+SQL
+
+case json-context-rejects-int semantic-error InvalidQueryShape <<SQL
+SELECT JSON_EXISTS(1, '$');
+SQL
+
+case json-path-rejects-int semantic-error InvalidQueryShape <<SQL
+SELECT JSON_EXISTS('{}', 1);
+SQL
+
+case json-utf8-input-requires-bytea semantic-error InvalidQueryShape <<SQL
+SELECT JSON_EXISTS('{}' FORMAT JSON ENCODING UTF8, '$');
+SQL
+
+case json-utf8-output-requires-bytea semantic-error InvalidQueryShape <<SQL
+SELECT JSON_QUERY('{}', '$' RETURNING text FORMAT JSON ENCODING UTF8);
+SQL
+
+case json-default-cannot-pull-from-row semantic-error InvalidQueryShape <<SQL
+SELECT JSON_VALUE('{}', '$.x' DEFAULT lower(t.value) ON ERROR) FROM (VALUES ('a')) t(value);
+SQL
+
+case json-default-cannot-be-scalar-subquery semantic-error InvalidQueryShape <<SQL
+SELECT JSON_VALUE('{}', '$.x' DEFAULT (SELECT 4) ON EMPTY);
+SQL
+
+case json-default-cannot-be-window semantic-error InvalidQueryShape <<SQL
+SELECT JSON_VALUE('{}', '$.x' DEFAULT sum(4) OVER () ON EMPTY);
+SQL
+
+case json-passing-formatted-and-reserved-label valid <<SQL
+SELECT JSON_EXISTS('{"x":3}', '$.x ? (@ > $limit)' PASSING 2 FORMAT JSON AS limit,
+                   '{}'::bytea FORMAT JSON ENCODING "UTF8" AS details);
+SQL
+
+case json-passing-encoding-requires-a-binary-value semantic-error InvalidQueryShape <<SQL
+SELECT JSON_EXISTS('{}', '$' PASSING 22 FORMAT JSON ENCODING UTF8 AS minimum);
+SQL
+
+case json-identity-cast-does-not-make-case-a-valid-default semantic-error InvalidQueryShape <<SQL
+SELECT JSON_VALUE('{}', '$' RETURNING int DEFAULT (CASE WHEN true THEN 1 ELSE 2 END)::int ON EMPTY);
+SQL
+
+case equivalent-json-expressions-can-group valid <<SQL
+SELECT JSON_EXISTS(doc, '$.x' PASSING 1 AS n) FROM (VALUES ('{}')) v(doc)
+GROUP BY JSON_EXISTS(doc, '$.x' PASSING 1 AS n);
+SQL
+
+case different-json-passing-names-cannot-group semantic-error InvalidQueryShape <<SQL
+SELECT JSON_EXISTS(doc, '$.x' PASSING 1 AS n) FROM (VALUES ('{}')) v(doc)
+GROUP BY JSON_EXISTS(doc, '$.x' PASSING 1 AS other);
+SQL

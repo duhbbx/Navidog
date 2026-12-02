@@ -1,0 +1,87 @@
+catalog metrics <<SQL
+CREATE TABLE readings (id BIGINT, amount DECIMAL(12, 2), category INT);
+SQL
+
+case sequence valid catalog=metrics <<SQL
+SELECT id, amount FROM readings
+ORDER BY id WITH FILL FROM 1 TO 10 STEP 2 INTERPOLATE (amount);
+SQL
+
+case multiple-keys valid catalog=metrics <<SQL
+SELECT id, amount, category FROM readings
+ORDER BY category WITH FILL FROM 1 TO 5, id DESCENDING NULLS LAST WITH FILL TO 0 STEP -1
+INTERPOLATE (amount AS amount + 1) LIMIT 10;
+SQL
+
+case constant-alias valid catalog=metrics <<SQL
+SELECT 0 AS first_id, id, amount FROM readings
+ORDER BY id WITH FILL FROM first_id TO 10 INTERPOLATE ();
+SQL
+
+case constant-casts valid <<SQL
+SELECT CAST('2025-01-01' AS DATE) AS d
+ORDER BY d WITH FILL FROM CAST('2025-01-01' AS DATE)
+TO CAST('2025-01-04' AS DATE) STEP INTERVAL 1 DAY;
+SQL
+
+case interval-staleness valid <<SQL
+SELECT CAST('2025-01-01' AS DATE) AS d
+ORDER BY d WITH FILL STEP INTERVAL 1 DAY STALENESS INTERVAL 2 DAY INTERPOLATE;
+SQL
+
+case set-output valid <<SQL
+SELECT 1 AS id, 10 AS amount UNION ALL SELECT 2 AS id, 20 AS amount
+ORDER BY id WITH FILL TO 5 INTERPOLATE (amount);
+SQL
+
+case from-and-staleness semantic-error InvalidQueryShape catalog=metrics <<SQL
+SELECT id FROM readings ORDER BY id WITH FILL FROM 0 STALENESS 3;
+SQL
+
+case zero-step semantic-error InvalidQueryShape catalog=metrics <<SQL
+SELECT id FROM readings ORDER BY id WITH FILL STEP +0.00e9;
+SQL
+
+case wrong-step semantic-error InvalidQueryShape catalog=metrics <<SQL
+SELECT id FROM readings ORDER BY id DESC WITH FILL STEP 1;
+SQL
+
+case wrong-range semantic-error InvalidQueryShape catalog=metrics <<SQL
+SELECT id FROM readings ORDER BY id WITH FILL FROM 10 TO 1;
+SQL
+
+case row-bound semantic-error InvalidQueryShape catalog=metrics <<SQL
+SELECT id FROM readings ORDER BY id WITH FILL FROM amount + 1;
+SQL
+
+case nonnumeric-bound semantic-error InvalidQueryShape catalog=metrics <<SQL
+SELECT id FROM readings ORDER BY id WITH FILL TO '10';
+SQL
+
+case unknown-target semantic-error UnknownColumn catalog=metrics <<SQL
+SELECT id, amount FROM readings ORDER BY id WITH FILL INTERPOLATE (missing);
+SQL
+
+case repeated-target semantic-error InvalidQueryShape catalog=metrics <<SQL
+SELECT id, amount FROM readings ORDER BY id WITH FILL INTERPOLATE (amount, amount);
+SQL
+
+case interpolated-sort-key semantic-error InvalidQueryShape catalog=metrics <<SQL
+SELECT id AS tick, amount FROM readings ORDER BY tick WITH FILL INTERPOLATE (id);
+SQL
+
+case options-out-of-order syntax-error <<SQL
+SELECT 1 AS id ORDER BY id WITH FILL TO 10 FROM 0;
+SQL
+
+case repeated-option syntax-error <<SQL
+SELECT 1 AS id ORDER BY id WITH FILL STEP 1 STEP 2;
+SQL
+
+case no-fill syntax-error <<SQL
+SELECT 1 AS id, 0 AS amount ORDER BY id INTERPOLATE (amount);
+SQL
+
+case qualified-target syntax-error <<SQL
+SELECT t.id, t.amount FROM readings AS t ORDER BY t.id WITH FILL INTERPOLATE (t.amount);
+SQL

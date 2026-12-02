@@ -746,14 +746,16 @@ void MainWindow::closeConnection(QTreeWidgetItem *item) {
     refreshWorkspaceActivity();
 }
 void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
-    if (service_.busy()) {
-        status_->setText("请等待当前操作完成");
-        return;
-    }
     auto node = item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>();
     auto id = item->data(0, Qt::UserRole).toString();
     for (const auto &p : profiles_)
         if (p.id == id) {
+            const bool opensData = !definition && node.kind != "materializedView" &&
+                navidog::supportsDataEditing(p.driver);
+            if (opensData ? service_.operationBusy() : service_.busy()) {
+                status_->setText("请等待当前操作完成");
+                return;
+            }
             if (definition && node.kind == "materializedView") {
                 showObjectProperties(id, node);
                 return;
@@ -762,7 +764,7 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
                 openSource(item, true);
                 return;
             }
-            if (!definition && node.kind != "materializedView" && navidog::supportsDataEditing(p.driver)) {
+            if (opensData) {
                 createDataPane(p, node)->requestRefresh();
                 return;
             }
@@ -852,7 +854,7 @@ TablePane *MainWindow::createTablePane(const navidog::ConnectionProfile &profile
 
     const auto index = addWorkspaceTab(pane, existing ? pane->tabTitle() : "新建表");
     tabs_->setCurrentIndex(index);
-    pane->setBusy(service_.busy());
+    pane->updateWorkspaceActivity({service_.busy(), service_.operationBusy()});
     metadata_->updateContext(*pane);
     return pane;
 }
@@ -1493,6 +1495,10 @@ void MainWindow::exportCurrent() {
     navidog::ui::ExportContext context;
     auto kind = navidog::DatabaseKind::SQLite;
     if (auto *pane = currentPane()) {
+        if (pane->hasQueryPreview()) {
+            status_->setText("请等待查询完成后再导出");
+            return;
+        }
         auto *grid = qobject_cast<QTableView *>(pane->resultTabs->currentWidget());
         auto *model = grid ? dynamic_cast<ResultModel *>(grid->model()) : pane->model;
         if (model)
@@ -1640,7 +1646,11 @@ void MainWindow::updateServerInfo(const QString &id, const QString &raw,
                     navidog::compilerMysqlLegacyLockPriority(p.driver, p.version, p.detectedVersion) !=
                         navidog::compilerMysqlLegacyLockPriority(p.driver, p.version, detected) ||
                     navidog::compilerOracleMajor(p.driver, p.version, p.detectedVersion) !=
-                        navidog::compilerOracleMajor(p.driver, p.version, detected);
+                        navidog::compilerOracleMajor(p.driver, p.version, detected) ||
+                    navidog::compilerMariaDbVersion(p.driver, p.version, p.detectedVersion, p.serverVersion) !=
+                        navidog::compilerMariaDbVersion(p.driver, p.version, detected, raw) ||
+                    navidog::compilerMySqlVersion(p.driver, p.version, p.detectedVersion, p.serverVersion) !=
+                        navidog::compilerMySqlVersion(p.driver, p.version, detected, raw);
                 p.serverVersion = raw;
                 p.detectedVersion = detected;
                 try {
@@ -1960,6 +1970,12 @@ void MainWindow::closeEvent(QCloseEvent *event) {
         event->ignore();
         return;
     }
+    for (int i = 0; i < tabs_->count(); ++i)
+        if (auto *pane = qobject_cast<QueryPane *>(tabs_->widget(i)); pane && pane->savingScript()) {
+            status_->setText("请等待 SQL 文件保存完成再退出");
+            event->ignore();
+            return;
+        }
     if (service_.busy()) {
         status_->setText("请等待当前数据库请求完成或停止后再退出");
         event->ignore();
@@ -2012,6 +2028,8 @@ void MainWindow::closeEvent(QCloseEvent *event) {
                 return;
             }
     try {
+        workspaceCloseFlow_ = true;
+        const auto resetCloseFlow = qScopeGuard([this] { workspaceCloseFlow_ = false; });
         WorkspaceSessionStore(dataDirectory_).save(*this, *tabs_, !navigation_->isHidden());
     } catch (const std::exception &e) {
         status_->setText("查询标签保存失败：" + QString::fromUtf8(e.what()));

@@ -16,7 +16,7 @@ BasicTypeSpec<std::vector<std::string>> lowerTypeSpec(const Compilation &c,const
     out.nameQuoted.push_back(part.quoted);
   }
   out.arguments=t.arguments;out.modifiers=t.modifiers;out.lengthSemantics=t.lengthSemantics;
-  out.intervalType=t.intervalType;out.arrayDimensions=t.arrayDimensions;out.origin=t.origin;out.anchor=t.anchor;return out;
+  out.intervalType=t.intervalType;out.arrayDimensions=t.arrayDimensions;out.h2ArrayCardinalities=t.h2ArrayCardinalities;out.origin=t.origin;out.anchor=t.anchor;return out;
 }
 void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
   auto constraint = [&](const auto &k) { work.push_back(k.check); };
@@ -43,6 +43,8 @@ void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
     work.push_back(key.expression);
     work.push_back(key.prefixLength);
   }
+  for (const auto &point : d.yugabyteSplitPoints)
+    for (const auto &bound : point.bounds) work.push_back(bound.expression);
   for (const auto &index:d.tableIndexes)
     for (const auto &key:index.keys) {
       work.push_back(key.expression);
@@ -95,6 +97,7 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
     out.deferrable = k.deferrable;
     out.initiallyDeferred = k.initiallyDeferred;
     out.clustering = k.clustering;
+    out.yugabyteKeyOrder = k.yugabyteKeyOrder;
     out.origin = k.origin;
     return out;
   };
@@ -183,6 +186,9 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
     lowered.collation = qualified(key.collation);
     lowered.operatorClass = qualified(key.operatorClass);
     lowered.collationOrigin = key.collationOrigin;
+    lowered.yugabyteOrder = key.yugabyteOrder;
+    lowered.yugabyteOrderOrigin = key.yugabyteOrderOrigin;
+    lowered.yugabyteHashGroupSize = key.yugabyteHashGroupSize;
     lowerIndexOptions(key.operatorClassOptions, lowered.operatorClassOptions);
   }
   lowerIndexOptions(in.postgresIndexStorage, out.postgresIndexStorage);
@@ -248,6 +254,11 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
   out.mysqlLoadableFunction = in.mysqlLoadableFunction;
   out.tableComment = in.tableComment;
   out.tabletCount = in.tabletCount;
+  out.yugabyteSplitOrigin = in.yugabyteSplitOrigin;
+  out.yugabyteIndexNonconcurrently = in.yugabyteIndexNonconcurrently;
+  out.yugabyteSplitPoints = in.yugabyteSplitPoints;
+  for (auto &point : out.yugabyteSplitPoints)
+    for (auto &bound : point.bounds) bound.expression = id(bound.expression);
   if (in.olap) {
     const auto &source = *in.olap;
     auto &layout = out.olap.emplace();

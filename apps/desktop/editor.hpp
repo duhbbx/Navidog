@@ -46,6 +46,9 @@ private:
 };
 
 class SqlEditor final : public QPlainTextEdit {
+    mutable QString snapshotText_;
+    mutable int snapshotRevision_ = -1;
+    mutable const QTextDocument *snapshotDocument_ = nullptr;
     Q_OBJECT
 public:
     explicit SqlEditor(QWidget* parent = nullptr);
@@ -56,6 +59,7 @@ public:
     static constexpr int sqlSelectionLimit = 256 * 1024;
     bool largeDocument() const { return largeDocument_; }
     bool hasBoundedSqlSelection() const;
+    QString textSnapshot() const;
     void installLargeDocument(QTextDocument *source);
     void setPlainText(const QString &text);
 
@@ -80,7 +84,9 @@ public:
     void setHighlightDialect(navidog::sql::compiler::Dialect);
     navidog::sql::compiler::Dialect highlightDialect() const { return highlightDialect_; }
     void setDiagnosticContext(navidog::DatabaseKind, const QString& database={}, const QString& schema={},
-                              bool calciteExtensions=false, std::optional<int> postgresMajor={}, bool mysqlLegacyLockPriority=false, std::optional<int> oracleMajor={});
+                              bool calciteExtensions=false, std::optional<int> postgresMajor={}, bool mysqlLegacyLockPriority=false, std::optional<int> oracleMajor={},
+                              std::optional<std::pair<int, int>> mariaDbVersion={},
+                              std::optional<navidog::sql::compiler::MySqlVersion> mySqlVersion={});
     void setMetadataSyncState(const QString&);
     void setMetadataSnapshot(navidog::MetadataSnapshotPtr,
                              QVector<navidog::MetadataSnapshotPtr> related = {});
@@ -90,6 +96,8 @@ public:
     QString diagnosticAtPosition(int position) const;
     QString diagnosticStatus() const { return diagnosticStatus_; }
     navidog::sql::compiler::SqlExtension sqlExtension() const { return extension_; }
+    std::optional<std::pair<int, int>> mariaDbVersion() const { return mariaDbVersion_; }
+    std::optional<navidog::sql::compiler::MySqlVersion> mySqlVersion() const { return mySqlVersion_; }
 signals:
     void largeDocumentChanged(bool);
     void highlightDialectChanged();
@@ -139,6 +147,8 @@ private:
     QVector<SqlEditorDiagnostic> diagnostics_, localDiagnostics_, liveSafetyMarks_;
     void refreshDiagnostics();
     QString diagnosticStatus_;
+    std::optional<std::pair<int, int>> mariaDbVersion_;
+    std::optional<navidog::sql::compiler::MySqlVersion> mySqlVersion_;
     navidog::sql::compiler::SqlExtension extension_ = navidog::sql::compiler::SqlExtension::None;
     void updateEditorSelections();
     void scheduleEditorSelections();

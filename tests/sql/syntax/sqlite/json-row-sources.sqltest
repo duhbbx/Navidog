@@ -1,0 +1,64 @@
+# https://sqlite.org/json1.html#jeach
+case immediate-children valid <<SQL
+SELECT j.value, j.fullkey
+FROM json_each('[1,{"a":2}]') AS j;
+SQL
+
+case recursive-start-path valid <<SQL
+SELECT key, value, id, parent
+FROM main.json_tree('{"a":{"b":3}}', '$.a');
+SQL
+
+case hidden-columns valid <<SQL
+SELECT j.*, j.json, j.root
+FROM json_each('[1]') AS j;
+SQL
+
+case bare-virtual-relation valid <<SQL
+SELECT j.fullkey
+FROM json_each AS j
+WHERE j.json = '[1,2]';
+SQL
+
+case implicit-lateral valid <<SQL
+WITH records AS (SELECT '[1,2]' AS payload)
+SELECT j.value FROM records AS r, json_each(r.payload) AS j;
+SQL
+
+case forward-reference valid <<SQL
+WITH records AS (SELECT '[1,2]' AS payload)
+SELECT j.value FROM json_each(r.payload) AS j, records AS r;
+SQL
+
+case binary-input valid <<SQL
+SELECT * FROM json_tree(X'5b315d');
+SQL
+
+case binary-values valid <<SQL
+SELECT typeof(value), quote(value) FROM jsonb_tree('[{"a":1},2]');
+SQL
+
+case null-document valid <<SQL
+SELECT * FROM json_each(NULL, 'bad path');
+SQL
+
+case empty-arguments valid <<SQL
+SELECT * FROM json_each();
+SQL
+
+case excessive-arguments syntax-error RoutineArgumentCount <<SQL
+SELECT * FROM json_each('[1]', '$', 7);
+SQL
+
+case absent-field semantic-error UnknownColumn <<SQL
+SELECT j.missing FROM json_each('[1]') AS j;
+SQL
+
+case ambiguous-hidden-column semantic-error AmbiguousColumn <<SQL
+WITH records AS (SELECT '[1,2]' AS json)
+SELECT json FROM records r, json_each(r.json) j;
+SQL
+
+case invalid-root-prefix semantic-error InvalidQueryShape <<SQL
+SELECT * FROM json_each('[1]', 'bad path');
+SQL

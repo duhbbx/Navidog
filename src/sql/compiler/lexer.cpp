@@ -269,6 +269,17 @@ public:
           continue;
         }
       }
+      if (sqlite && (s[i] == 'x' || s[i] == 'X') && i + 1 < s.size() && s[i+1] == '\'') {
+        const auto end = s.find('\'', i + 2);
+        if (end == std::string::npos) {
+          i = s.size();
+          error(start, "unterminated SQLite blob literal");
+        } else {
+          i = end + 1;
+          emit(TokenKind::BinaryLiteral, start);
+        }
+        continue;
+      }
       if (mssql && (s.compare(i, 2, "0x") == 0 || s.compare(i, 2, "0X") == 0)) {
         i += 2;
         while (i < s.size() && word(s[i])) ++i;
@@ -354,7 +365,7 @@ public:
       }
       if (combined)
         continue;
-      if ((pg && (s[i] == '[' || s[i] == ']')) ||
+      if (((pg || c.dialect == Dialect::H2) && (s[i] == '[' || s[i] == ']')) ||
           std::string_view("+-*/%=<>!(),.;:").find(s[i]) !=
               std::string_view::npos) {
         ++i;

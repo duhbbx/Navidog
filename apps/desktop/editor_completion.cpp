@@ -30,6 +30,8 @@ public:
   navidog::DatabaseKind kind;
   bool calciteExtensions = false;
   std::optional<int> postgresMajor;
+  std::optional<std::pair<int, int>> mariaDbVersion;
+  std::optional<navidog::sql::compiler::MySqlVersion> mySqlVersion;
   bool mysqlLegacyLockPriority = false;
   std::optional<int> oracleMajor;
   navidog::MetadataSnapshotPtr metadata;
@@ -44,6 +46,11 @@ signals:
 void CompletionTask::run() {
   EditorCompletionResult result;
   result.explicitRequest = activation == SqlCompletionController::Activation::Manual;
+  if (cancel->load()) {
+    emit completed(result);
+    completionSlots.release();
+    return;
+  }
   if (kind == navidog::DatabaseKind::MongoDb) {
     const auto source = text.left(cursor);
     static const QRegularExpression key(QStringLiteral("([{,])\\s*(\"?)([a-zA-Z0-9_$]*)$"));
@@ -120,7 +127,10 @@ void CompletionTask::run() {
     sc::CompletionOptions options;
     options.language.calciteExtensions=calciteExtensions;
     options.language.extension=navidog::compilerExtensionFor(kind);
+    if (kind == navidog::DatabaseKind::SQLite) navidog::configureSqliteCompiler(options.language);
     options.language.postgresMajor=postgresMajor;
+    options.language.mariaDbVersion=mariaDbVersion;
+    options.language.mySqlVersion=mySqlVersion;
     options.language.mysqlLegacyLockPriority=mysqlLegacyLockPriority;
     options.language.oracleMajor=oracleMajor;
     options.language.limits.sourceBytes = 256 * 1024;
@@ -133,6 +143,11 @@ void CompletionTask::run() {
       return flag->load() || std::chrono::steady_clock::now() > deadline;
     };
     const auto bytes = text.toUtf8();
+    if (bytes.size() > options.language.limits.sourceBytes) {
+      emit completed(result);
+      completionSlots.release();
+      return;
+    }
     const auto byteCursor = text.left(cursor).toUtf8().size();
     const bool hasMetadata = metadata || !related.isEmpty();
     navidog::MetadataCatalog catalog(metadata, related);
@@ -234,10 +249,12 @@ void SqlCompletionController::setContext(navidog::DatabaseKind kind,
                                          const QString &database,
                                          const QString &schema,
                                          bool calciteExtensions, std::optional<int> postgresMajor,
-                                         bool mysqlLegacyLockPriority, std::optional<int> oracleMajor) {
+                                         bool mysqlLegacyLockPriority, std::optional<int> oracleMajor,
+                                         std::optional<std::pair<int, int>> mariaDbVersion,
+                                         std::optional<navidog::sql::compiler::MySqlVersion> mySqlVersion) {
   const bool sameScope=kind_==kind && database_==database && schema_==schema;
   if (sameScope && calciteExtensions_==calciteExtensions && postgresMajor_==postgresMajor &&
-      mysqlLegacyLockPriority_==mysqlLegacyLockPriority && oracleMajor_==oracleMajor)
+      mysqlLegacyLockPriority_==mysqlLegacyLockPriority && oracleMajor_==oracleMajor && mariaDbVersion_==mariaDbVersion && mySqlVersion_==mySqlVersion)
     return;
   kind_ = kind;
   database_ = database;
@@ -246,6 +263,8 @@ void SqlCompletionController::setContext(navidog::DatabaseKind kind,
   postgresMajor_=postgresMajor;
   mysqlLegacyLockPriority_=mysqlLegacyLockPriority;
   oracleMajor_=oracleMajor;
+  mariaDbVersion_=mariaDbVersion;
+  mySqlVersion_=mySqlVersion;
   if (!sameScope) {
     metadata_.reset();
     related_.clear();
@@ -297,7 +316,7 @@ void SqlCompletionController::start() {
     return;
   }
   auto snapshot = read_();
-  if (snapshot.first.toUtf8().size() > 256 * 1024) {
+  if (snapshot.first.size() > 256 * 1024 || snapshot.second > snapshot.first.size()) {
     completionSlots.release();
     requested_ = false;
     emit cleared();
@@ -309,6 +328,8 @@ void SqlCompletionController::start() {
   task->kind = kind_;
   task->calciteExtensions=calciteExtensions_;
   task->postgresMajor=postgresMajor_;
+  task->mariaDbVersion=mariaDbVersion_;
+  task->mySqlVersion=mySqlVersion_;
   task->mysqlLegacyLockPriority=mysqlLegacyLockPriority_;
   task->oracleMajor=oracleMajor_;
   task->database = database_;

@@ -48,6 +48,7 @@ constexpr VersionInfo versions[]{
     {V::MySQL8_4,K::MySQL,"mysql84","MySQL 8.4"},{V::MySQL9,K::MySQL,"mysql9","MySQL 9.x"},
     {V::MariaDB10_6,K::MariaDB,"mariadb106","MariaDB 10.6"},{V::MariaDB10_11,K::MariaDB,"mariadb1011","MariaDB 10.11"},
     {V::MariaDB11_4,K::MariaDB,"mariadb114","MariaDB 11.4"},{V::MariaDB11_8,K::MariaDB,"mariadb118","MariaDB 11.8"},{V::MariaDB12,K::MariaDB,"mariadb12","MariaDB 12.x"},
+    {V::MariaDB13,K::MariaDB,"mariadb13","MariaDB 13.x"},
     {V::PostgreSQL12,K::PostgreSQL,"postgres12","PostgreSQL 12"},{V::PostgreSQL13,K::PostgreSQL,"postgres13","PostgreSQL 13"},
     {V::PostgreSQL14,K::PostgreSQL,"postgres14","PostgreSQL 14"},{V::PostgreSQL15,K::PostgreSQL,"postgres15","PostgreSQL 15"},
     {V::PostgreSQL16,K::PostgreSQL,"postgres16","PostgreSQL 16"},{V::PostgreSQL17,K::PostgreSQL,"postgres17","PostgreSQL 17"},
@@ -127,9 +128,28 @@ QVector<VersionInfo> versionsFor(K kind) {
     return out;
 }
 bool versionBelongsTo(V version,K kind) { if(isOceanBase(kind))kind=K::OceanBase; if(version==V::Auto || version==V::Unknown)return true; for(auto v:versions) if(v.version==version) return v.kind==kind; return false; }
+std::optional<std::pair<int, int>> mariaDbVersionNumbers(const QString& raw) {
+    static const QRegularExpression tagged(R"((?<!\d)(\d+)\.(\d+)(?:\.\d+)?-MariaDB\b)",
+                                            QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression numeric(R"(^v?(\d+)\.(\d+)(?:\.\d+)?$)");
+    auto match = tagged.match(raw);
+    if (!match.hasMatch()) match = numeric.match(raw.trimmed());
+    if (!match.hasMatch()) return {};
+    bool majorOk = false, minorOk = false;
+    const int major = match.captured(1).toInt(&majorOk);
+    const int minor = match.captured(2).toInt(&minorOk);
+    if (!majorOk || !minorOk || major <= 0) return {};
+    return std::pair<int, int>{major, minor};
+}
 V detectVersion(K kind,const QString& raw) {
-    if(raw.contains("MariaDB",Qt::CaseInsensitive) && kind!=K::MariaDB)return V::Unknown;
-    auto source=raw;
+    auto source = raw;
+    if (kind == K::MariaDB) {
+        const auto version = mariaDbVersionNumbers(raw);
+        if (!version) return V::Unknown;
+        source = QString::number(version->first) + "." + QString::number(version->second);
+    } else if (raw.contains("MariaDB", Qt::CaseInsensitive)) {
+        return V::Unknown;
+    }
     if (isDistributedPostgres(kind) || isAnalyticalMySql(kind)) {
         const QString label = kind==K::CockroachDb ? "CockroachDB(?: CCL| OSS)?" :
                               kind==K::YugabyteDb ? "YugabyteDB|YB" :
@@ -145,7 +165,6 @@ V detectVersion(K kind,const QString& raw) {
         source=version.captured(1)+"."+version.captured(2);
     }
     if(kind!=K::TiDB && raw.contains("-TiDB-",Qt::CaseInsensitive))return V::Unknown;
-    if(kind==K::MariaDB){auto maria=QRegularExpression("(\\d+)\\.(\\d+)(?:\\.\\d+)?-MariaDB",QRegularExpression::CaseInsensitiveOption).match(raw);if(maria.hasMatch())source=maria.captured(1)+"."+maria.captured(2);}
     if(isOceanBase(kind)) {
         auto match=QRegularExpression("OceanBase.*?[vV]?(\\d+)\\.(\\d+)",QRegularExpression::CaseInsensitiveOption).match(raw);
         if(match.hasMatch()) source=match.captured(1)+"."+match.captured(2);
@@ -181,9 +200,13 @@ V detectVersion(K kind,const QString& raw) {
         if(major==8 && minor==4)return V::MySQL8_4;
         return major==9 ? V::MySQL9 : V::Unknown;
     case K::MariaDB:
-        if(major==10 && minor==6)return V::MariaDB10_6;if(major==10 && minor==11)return V::MariaDB10_11;
-        if(major==11 && minor==4)return V::MariaDB11_4;if(major==11 && minor==8)return V::MariaDB11_8;
-        return major==12?V::MariaDB12:V::Unknown;
+        if (major == 10 && minor == 6) return V::MariaDB10_6;
+        if (major == 10 && minor == 11) return V::MariaDB10_11;
+        if (major == 11 && minor == 4) return V::MariaDB11_4;
+        if (major == 11 && minor == 8) return V::MariaDB11_8;
+        if (major == 12) return V::MariaDB12;
+        if (major == 13) return V::MariaDB13;
+        return V::Unknown;
     case K::TiDB:
         for(auto v:versionsFor(kind)) if(QString(v.key)=="tidb"+QString::number(major))return v.version;
         break;

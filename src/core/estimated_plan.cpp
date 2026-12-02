@@ -534,6 +534,7 @@ EstimatedPlan decodeEstimatedPlan(DatabaseKind kind, const QueryResult &result,
                             kind == DatabaseKind::OpenGauss;
   if (kind == DatabaseKind::CockroachDb) plan.format = "cockroach-text";
   if (isAnalyticalMySql(kind)) plan.format = databaseKindKey(kind) + "-fragments";
+  if (kind == DatabaseKind::H2) plan.format = "h2-text";
   if (kind == DatabaseKind::DuckDb) plan.format = "duckdb-json";
   if (kind == DatabaseKind::ClickHouse) plan.format = "clickhouse-json";
   if (kind == DatabaseKind::OpenGauss) plan.format = "opengauss-json";
@@ -591,6 +592,13 @@ EstimatedPlan decodeEstimatedPlan(DatabaseKind kind, const QueryResult &result,
         if (bytes > limits.maxBytes * 2ll)
           throw std::runtime_error("执行计划原始数据超过字节限额");
       }
+    if (kind == DatabaseKind::H2) {
+      if (result.columns.size() != 1 || result.columns.front().compare("PLAN", Qt::CaseInsensitive) != 0 ||
+          result.rows.size() != 1 || result.rows.front().size() != 1 || plan.raw.isEmpty())
+        throw std::runtime_error("H2 执行计划应包含一个非空 PLAN 文本单元格");
+      plan.warning = "H2 返回文本执行计划";
+      return plan;
+    }
     Decoder decoder{plan, limits, {}};
     if (textPlan) {
       decoder.textPlan(result, kind == DatabaseKind::CockroachDb);

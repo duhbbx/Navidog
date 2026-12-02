@@ -22,8 +22,11 @@ inspectQueryFeatures(const ModelStatement &q, Dialect dialect,
     bool covered;
   };
   std::vector<Work> work;
-  for (const auto &p : q.projections)
+  for (const auto &p : q.projections) {
     work.push_back({p.expression, false});
+    for (const auto &replacement : p.replacements)
+      work.push_back({replacement.expression, false});
+  }
   for (const auto &o : q.orderBy)
     work.push_back({o.expression, false});
   for (const auto key : q.distinctOn)

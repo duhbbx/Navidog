@@ -1,0 +1,69 @@
+catalog fulltext_documents <<DDL
+CREATE TABLE dbo.documents (id INT, title NVARCHAR(200), body NVARCHAR(MAX), details XML);
+CREATE TABLE dbo.messages (id INT, subject VARCHAR(80));
+DDL
+
+case ranked-text-join valid catalog=fulltext_documents <<SQL
+SELECT d.id, hits.[KEY], hits.RANK
+FROM dbo.documents d JOIN CONTAINSTABLE(dbo.documents, (title, body), N'NEAR(metal, steel)',
+                                        LANGUAGE 1033, 20) hits
+ON d.id=hits.[KEY] ORDER BY hits.RANK DESC;
+SQL
+
+case empty-schema-and-alternate-option-order valid <<SQL
+SELECT hits.RANK
+FROM FREETEXTTABLE(catalog1..documents, *, @search, 15, LANGUAGE N'English') hits;
+SQL
+
+case document-property-search valid catalog=fulltext_documents <<SQL
+SELECT [KEY], RANK FROM CONTAINSTABLE(dbo.documents, PROPERTY(details, N'Caption'), N'metal');
+SQL
+
+case ranked-search-as-apply-source valid catalog=fulltext_documents <<SQL
+SELECT d.id, q.[KEY] FROM dbo.documents d
+CROSS APPLY FREETEXTTABLE(dbo.documents, title, @term, @quantity) q;
+SQL
+
+case short-column-list-is-valid valid <<SQL
+SELECT [KEY], RANK FROM CONTAINSTABLE(dbo.documents, (title), N'metal');
+SQL
+
+case omitted-leading-name-is-preserved valid <<SQL
+SELECT * FROM CONTAINSTABLE(.dbo.documents, *, N'metal');
+SQL
+
+case remote-target-cannot-use-full-text-index semantic-error InvalidQueryShape <<SQL
+SELECT * FROM CONTAINSTABLE(remote.catalog1.dbo.documents, *, N'metal');
+SQL
+
+case target-columns-are-bound-to-its-input semantic-error UnknownColumn catalog=fulltext_documents <<SQL
+SELECT * FROM dbo.messages m JOIN CONTAINSTABLE(dbo.documents, subject, N'metal') q ON m.id=q.[KEY];
+SQL
+
+case missing-source-table semantic-error UnknownTable catalog=fulltext_documents <<SQL
+SELECT * FROM FREETEXTTABLE(dbo.missing, *, N'metal');
+SQL
+
+case numeric-target-is-ineligible semantic-error InvalidQueryShape catalog=fulltext_documents <<SQL
+SELECT * FROM CONTAINSTABLE(dbo.documents, id, N'metal');
+SQL
+
+case missing-result-column semantic-error UnknownColumn catalog=fulltext_documents <<SQL
+SELECT q.body FROM CONTAINSTABLE(dbo.documents, *, N'metal') q;
+SQL
+
+case limit-requires-an-int-or-variable syntax-error ExpectedToken <<SQL
+SELECT * FROM CONTAINSTABLE(dbo.documents, body, N'metal', 2.5);
+SQL
+
+case limit-cannot-be-duplicated syntax-error ExpectedToken <<SQL
+SELECT * FROM CONTAINSTABLE(dbo.documents, body, N'metal', 10, 20);
+SQL
+
+case language-cannot-be-duplicated syntax-error ExpectedToken <<SQL
+SELECT * FROM CONTAINSTABLE(dbo.documents, title, N'metal', LANGUAGE 0, LANGUAGE 1033);
+SQL
+
+case rank-source-is-not-a-scalar-call syntax-error ExpectedToken <<SQL
+SELECT CONTAINSTABLE(dbo.documents, body, N'metal');
+SQL

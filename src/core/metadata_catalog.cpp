@@ -87,7 +87,7 @@ struct MetadataLookupIndex {
   bool caseSensitive;
   std::map<std::string,std::shared_ptr<const sql::compiler::SqlType>> types;
   std::unordered_map<std::string,std::vector<std::size_t>> names;
-  std::unordered_map<std::string,std::vector<std::size_t>> tableIndexes;
+  std::unordered_map<std::string,std::vector<std::size_t>> relationObjects;
 };
 MetadataCatalog::MetadataCatalog(MetadataSnapshotPtr snapshot, QVector<MetadataSnapshotPtr> related)
     : snapshot_(std::move(snapshot)), related_(std::move(related)) {
@@ -118,9 +118,8 @@ MetadataCatalog::MetadataCatalog(MetadataSnapshotPtr snapshot, QVector<MetadataS
     const auto key = o.packageName.isEmpty() ? indexKey(kind, schema, name)
         : packagedRoutineKey(kind, schema, normalized(o.packageName.toStdString()), name);
     lookup->names[key].push_back(std::size_t(i));
-    if (o.kind == "index" && !o.type.isEmpty())
-      lookup->tableIndexes[indexKey("index", normalized(o.schema.toStdString()),
-                                   normalized(o.type.toStdString()))].push_back(std::size_t(i));
+    if ((kind == "index" || kind == "statistic") && !o.type.isEmpty())
+      lookup->relationObjects[indexKey(kind, schema, normalized(o.type.toStdString()))].push_back(std::size_t(i));
   }
   // Publish the entire immutable index together. Concurrent workers use
   // the one that wins publication and never observe partially built names.
@@ -149,8 +148,9 @@ MetadataSnapshotPtr MetadataCatalog::relatedSnapshot(
     return relatedSnapshot(name.front());
   return {};
 }
-const std::vector<std::size_t> *MetadataCatalog::indexesFor(
-    const sql::compiler::NameResolutionContext &ctx, const std::vector<std::string> &name) const {
+const std::vector<std::size_t> *MetadataCatalog::relationObjectsFor(
+    const sql::compiler::NameResolutionContext &ctx, const std::vector<std::string> &name,
+    const std::string &kind) const {
   if (!lookup_ || !current()) return nullptr;
   for (const auto &schema : resolvedSchemas(ctx, name)) {
     const auto schemaKey = normalized(schema);
@@ -159,26 +159,36 @@ const std::vector<std::size_t> *MetadataCatalog::indexesFor(
     if (relation == lookup_->names.end()) continue;
     const auto &object = snapshot_->objects[int(relation->second.front())];
     if (object.kind != "table" && !(snapshot_->driver == DatabaseKind::SQLServer && object.kind == "view")) break;
-    const auto found = lookup_->tableIndexes.find(indexKey("index", schemaKey, tableKey));
-    return found == lookup_->tableIndexes.end() ? nullptr : &found->second;
+    const auto found = lookup_->relationObjects.find(indexKey(kind, schemaKey, tableKey));
+    return found == lookup_->relationObjects.end() ? nullptr : &found->second;
   }
   return nullptr;
 }
 std::vector<std::string> MetadataCatalog::listTableIndexes(
     const sql::compiler::NameResolutionContext &ctx, const std::vector<std::string> &name,
     std::size_t limit) const {
+  return listRelationObjects(ctx, name, limit, "index");
+}
+std::vector<std::string> MetadataCatalog::listTableStatistics(
+    const sql::compiler::NameResolutionContext &ctx, const std::vector<std::string> &name,
+    std::size_t limit) const {
+  return listRelationObjects(ctx, name, limit, "statistic");
+}
+std::vector<std::string> MetadataCatalog::listRelationObjects(
+    const sql::compiler::NameResolutionContext &ctx, const std::vector<std::string> &name,
+    std::size_t limit, const std::string &kind) const {
   if (auto alternate = relatedSnapshot(ctx, name)) {
     auto scope = ctx;
     scope.database = alternate->database.toStdString();
-    return MetadataCatalog(std::move(alternate)).listTableIndexes(scope, name, limit);
+    return MetadataCatalog(std::move(alternate)).listRelationObjects(scope, name, limit, kind);
   }
-  std::vector<std::string> indexes;
-  if (const auto *ids = indexesFor(ctx, name))
+  std::vector<std::string> objects;
+  if (const auto *ids = relationObjectsFor(ctx, name, kind))
     for (const auto id : *ids) {
-      if (indexes.size() >= limit) break;
-      indexes.push_back(snapshot_->objects[int(id)].name.toStdString());
+      if (objects.size() >= limit) break;
+      objects.push_back(snapshot_->objects[int(id)].name.toStdString());
     }
-  return indexes;
+  return objects;
 }
 std::vector<std::string> MetadataCatalog::tableIndexKeys(
     const sql::compiler::NameResolutionContext &ctx, const std::vector<std::string> &name, std::string_view index) const {
@@ -187,7 +197,7 @@ std::vector<std::string> MetadataCatalog::tableIndexKeys(
     scope.database = alternate->database.toStdString();
     return MetadataCatalog(std::move(alternate)).tableIndexKeys(scope, name, index);
   }
-  if (const auto *ids = indexesFor(ctx, name))
+  if (const auto *ids = relationObjectsFor(ctx, name, "index"))
     for (const auto id : *ids) {
       const auto &object = snapshot_->objects[int(id)];
       if (!columnNameEquals(object.name.toStdString(), index)) continue;
@@ -208,7 +218,7 @@ MetadataCatalog::listObjects(const sql::compiler::NameResolutionContext &ctx,
   using K=sql::compiler::CatalogObjectKind;
   static const std::map<K,QString> kinds={{K::Database,"database"},{K::Schema,"schema"},{K::Index,"index"},
     {K::Sequence,"sequence"},{K::Trigger,"trigger"},{K::Type,"type"},{K::Synonym,"synonym"},
-    {K::Package,"package"},{K::Event,"event"}};
+    {K::Package,"package"},{K::Event,"event"},{K::Statistic,"statistic"}};
   std::vector<sql::compiler::CatalogObjectDefinition> out;
   if(!snapshot_ || snapshot_->invalidated || ctx.database!=snapshot_->database.toStdString())return out;
   auto found=kinds.find(kind);if(found==kinds.end())return out;

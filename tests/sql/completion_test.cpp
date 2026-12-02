@@ -62,6 +62,337 @@ void expect(const CompletionResult &r, const std::string &label,
 int main() {
   try {
     {
+      constexpr auto dialect = Dialect::SQLServer;
+      auto catalog = fixture();
+      catalog.tables.push_back({"app","dbo","docs",
+          {{"id",ValueType::Integer},{"title",ValueType::String},{"body",ValueType::String}}});
+      catalog.tables.push_back({"app","dbo","notes",
+          {{"other_text",ValueType::String}}});
+      const auto suggest = [&](std::string sql) { return complete(dialect, std::move(sql), &catalog, "dbo"); };
+      expect(suggest("SELECT * FROM CONTAINST|"), "CONTAINSTABLE", CompletionKind::Function);
+      expect(suggest("SELECT * FROM FREETEXTTABLE(dbo.doc|, *, N'x')"), "docs", CompletionKind::Table);
+      expect(suggest("SELECT * FROM FREETEXTTABLE(dbo.docs, b|, N'x')"), "body", CompletionKind::Column);
+      expect(suggest("SELECT * FROM CONTAINSTABLE(dbo.docs, (title, b|), N'x')"), "body", CompletionKind::Column);
+      expect(suggest("SELECT * FROM CONTAINSTABLE(app..docs, PROPERTY(ti|, N'Caption'), N'x')"),
+             "title", CompletionKind::Column);
+      check(!find(suggest("SELECT * FROM dbo.notes n CROSS APPLY FREETEXTTABLE(dbo.docs, other_|, N'x')"),
+                  "other_text", CompletionKind::Column), "ranked search offered a different source column");
+      check(!find(suggest("SELECT * FROM CONTAINSTABLE(dbo.docs, i|, N'x')"),
+                  "id", CompletionKind::Column), "ranked search offered an integer target column");
+      expect(suggest("SELECT * FROM CONTAINSTABLE(dbo.docs, *, N'x', L|)"), "LANGUAGE", CompletionKind::Keyword);
+      expect(suggest("SELECT r.RA| FROM CONTAINSTABLE(dbo.docs, title, N'x') r"),
+             "RANK", CompletionKind::Column);
+      const auto keyCompletion = suggest("SELECT r.K| FROM FREETEXTTABLE(dbo.docs, *, N'x') r");
+      expect(keyCompletion, "KEY", CompletionKind::Column);
+      check(find(keyCompletion, "KEY", CompletionKind::Column)->insertText == "[KEY]",
+            "ranked search KEY insertion failed to quote the reserved name");
+    }
+    {
+      constexpr auto pg = Dialect::PostgreSQL;
+      const auto catalog = fixture();
+      const auto suggest = [&](std::string sql, int major = 17) {
+        lastCompletionInput = sql;
+        const auto cursor = sql.find('|');
+        sql.erase(cursor, 1);
+        CompletionOptions options;
+        options.language.postgresMajor = major;
+        return completeSql(pg, sql, cursor, &catalog, {"app", "public", pg}, options);
+      };
+      expect(suggest("SELECT * FROM JSON_TAB|"), "JSON_TABLE", CompletionKind::Function);
+      check(!find(suggest("SELECT * FROM JSON_TAB|", 16), "JSON_TABLE", CompletionKind::Function),
+            "JSON_TABLE offered in PostgreSQL 16");
+      expect(suggest("SELECT * FROM JSON_TABLE('{}', | COLUMNS(n FOR ORDINALITY))"),
+             "'$'", CompletionKind::Keyword);
+      expect(suggest("SELECT * FROM JSON_TABLE('{}', '$' COL|)"),
+             "COLUMNS", CompletionKind::Keyword);
+      expect(suggest("SELECT * FROM JSON_TABLE('{}', '$' COLUMNS(NES|))"),
+             "NESTED PATH", CompletionKind::Keyword);
+      expect(suggest("SELECT * FROM JSON_TABLE('{}', '$' COLUMNS(n FO|))"),
+             "FOR ORDINALITY", CompletionKind::Keyword);
+      expect(suggest("SELECT * FROM JSON_TABLE('{}', '$' COLUMNS(n INT|))"),
+             "INTEGER", CompletionKind::Type);
+      expect(suggest("SELECT j.child_| FROM JSON_TABLE('{}','$' COLUMNS(NESTED '$.items[*]' "
+                     "COLUMNS(child_id INT PATH '$.id'))) j"), "child_id", CompletionKind::Column);
+      expect(suggest("SELECT j.x FROM (VALUES ('{}',1)) v(payload, id), "
+                     "JSON_TABLE(v.pay|, '$' COLUMNS(x INT)) j"), "payload", CompletionKind::Column);
+      expect(suggest("SELECT * FROM orders o, JSON_TABLE('{}', '$' PASSING o.user_| AS m COLUMNS(x INT)) j"),
+             "user_id", CompletionKind::Column);
+    }
+    {
+      constexpr auto ora = Dialect::Oracle;
+      auto catalog = fixture();
+      expect(complete(ora, "SELECT * FROM orders AS OF S|", &catalog), "SCN", CompletionKind::Keyword);
+      expect(complete(ora, "SELECT * FROM orders AS OF T|", &catalog), "TIMESTAMP", CompletionKind::Keyword);
+      expect(complete(ora, "SELECT * FROM orders VERSIONS B|", &catalog), "BETWEEN SCN", CompletionKind::Keyword);
+      expect(complete(ora, "SELECT * FROM orders VERSIONS BETWEEN SCN M| AND MAXVALUE", &catalog),
+             "MINVALUE", CompletionKind::Keyword);
+      expect(complete(ora, "SELECT * FROM orders VERSIONS BETWEEN SCN MINVALUE AND M|", &catalog),
+             "MAXVALUE", CompletionKind::Keyword);
+      expect(complete(ora, "SELECT * FROM orders AS OF TIMESTAMP SYS|", &catalog),
+             "SYSTIMESTAMP", CompletionKind::Keyword);
+      expect(complete(ora, "SELECT * FROM orders AS OF SCN DBMS_FLASHBACK.GET_SYS|", &catalog),
+             "GET_SYSTEM_CHANGE_NUMBER", CompletionKind::Function);
+      check(!find(complete(ora, "SELECT * FROM orders AS OF SCN ID|", &catalog), "id", CompletionKind::Column),
+            "Oracle flashback snapshot offered a row column");
+      expect(complete(ora, "SELECT r.VERSIONS_ST| FROM orders VERSIONS BETWEEN SCN MINVALUE AND MAXVALUE r", &catalog),
+             "VERSIONS_STARTSCN", CompletionKind::Column);
+      check(!find(complete(ora, "SELECT r.VERSIONS_ST| FROM orders AS OF SCN :n r", &catalog),
+                  "VERSIONS_STARTSCN", CompletionKind::Column), "point-in-time flashback offered a version column");
+      expect(complete(ora, "SELECT * FROM orders AS OF SCN :snap| WHERE id = :snapshot_scn", &catalog),
+             ":snapshot_scn", CompletionKind::Variable);
+    }
+    {
+      constexpr auto h2 = Dialect::H2;
+      auto catalog = fixture();
+      catalog.tables.push_back({"app", "PUBLIC", "DEMO", {{"ID", ValueType::Integer}}});
+      const auto suggest = [&](std::string sql) { return complete(h2, std::move(sql), &catalog, "PUBLIC"); };
+      expect(suggest("SELECT * FROM TABLE_D|"), "TABLE_DISTINCT", CompletionKind::Function);
+      expect(suggest("CALL TAB|"), "TABLE", CompletionKind::Function);
+      expect(suggest("SELECT * FROM TABLE(|)"), "Typed column", CompletionKind::Snippet);
+      expect(suggest("SELECT * FROM TABLE(V SM|=ARRAY[1])"), "SMALLINT", CompletionKind::Type);
+      expect(suggest("SELECT * FROM TABLE(V INT A|)"), "ARRAY", CompletionKind::Keyword);
+      expect(suggest("SELECT * FROM TABLE(V INT=AR|"), "ARRAY", CompletionKind::Keyword);
+      expect(suggest("SELECT t.la| FROM TABLE(V INT=ARRAY[1], LABEL VARCHAR=ARRAY['one']) t"),
+             "LABEL", CompletionKind::Column);
+      check(!find(suggest("SELECT * FROM DEMO d, TABLE(V INT=d.I|) t"),
+                  "ID", CompletionKind::Column), "H2 typed table argument saw a sibling table");
+      check(!find(suggest("SELECT * FROM PUBLIC.TABLE_D|"), "TABLE_DISTINCT", CompletionKind::Function),
+            "H2 typed table was offered as a schema-qualified function");
+    }
+    {
+      const auto json = [&](std::string sql, const std::string &version = "8.4.11") {
+        lastCompletionInput = sql;
+        const auto at = sql.find('|');
+        sql.erase(at, 1);
+        CompletionOptions options;
+        options.language.mySqlVersion = parseMySqlVersion(version);
+        return completeSql(Dialect::MySQL, sql, at, nullptr, {}, options);
+      };
+      expect(json("SELECT JSON_VAL|"), "JSON_VALUE", CompletionKind::Function);
+      check(!find(json("SELECT JSON_VAL|", "8.0.20"), "JSON_VALUE", CompletionKind::Function),
+            "old MySQL offered JSON_VALUE");
+      expect(json("SELECT JSON_VALUE('{}',|)"), "'$'", CompletionKind::Keyword);
+      expect(json("SELECT JSON_VALUE('{}','$.x' RET|)"), "RETURNING", CompletionKind::Keyword);
+      expect(json("SELECT JSON_VALUE('{}','$.x' RETURNING DEC|)"), "DECIMAL", CompletionKind::Type);
+      check(!find(json("SELECT JSON_VALUE('{}','$.x' RETURNING YE|)", "8.0.21"),
+                  "YEAR", CompletionKind::Type), "MySQL 8.0.21 offered YEAR");
+      expect(json("SELECT JSON_VALUE('{}','$.x' RETURNING CHAR(8) CHARACTER SET ut|)"), "utf8mb4", CompletionKind::Keyword);
+      expect(json("SELECT JSON_VALUE('{}','$.x' DEFAULT 1 ON EM|)"), "EMPTY", CompletionKind::Keyword);
+      expect(json("SELECT JSON_VALUE('{}','$.x' NULL ON EMPTY ERROR ON |)"), "ERROR", CompletionKind::Keyword);
+      check(!find(json("SELECT JSON_VALUE('{}','$.x' NULL ON EMPTY ERROR ON |)"), "EMPTY",
+                  CompletionKind::Keyword), "duplicate ON EMPTY was offered");
+    }
+    {
+      constexpr auto pg = Dialect::PostgreSQL;
+      const auto catalog = fixture();
+      const auto suggest = [&](std::string sql, int major = 17) {
+        lastCompletionInput = sql;
+        const auto cursor = sql.find('|');
+        sql.erase(cursor, 1);
+        CompletionOptions options;
+        options.language.postgresMajor = major;
+        return completeSql(pg, sql, cursor, &catalog, {"app", "public", pg}, options);
+      };
+      expect(suggest("SELECT JSON_Q|"), "JSON_QUERY", CompletionKind::Function);
+      check(!find(suggest("SELECT JSON_Q|", 16), "JSON_QUERY", CompletionKind::Function),
+            "PostgreSQL 16 offered a PostgreSQL 17 SQL/JSON function");
+      check(!find(suggest("SELECT pg_catalog.JSON_Q|"), "JSON_QUERY", CompletionKind::Function),
+            "SQL/JSON special syntax was offered as a pg_catalog routine");
+      expect(suggest("SELECT JSON_VALUE('{}', |)"), "'$'", CompletionKind::Keyword);
+      expect(suggest("SELECT JSON_VALUE('{}' F|, '$')"), "FORMAT JSON", CompletionKind::Keyword);
+      expect(suggest("SELECT JSON_VALUE('{}' FORMAT J|, '$')"), "JSON", CompletionKind::Keyword);
+      expect(suggest("SELECT JSON_QUERY('{}', '$' R|)"), "RETURNING", CompletionKind::Keyword);
+      check(!find(suggest("SELECT JSON_EXISTS('{}', '$' R|)"), "RETURNING", CompletionKind::Keyword),
+            "JSON_EXISTS offered RETURNING");
+      expect(suggest("SELECT JSON_VALUE('{}', '$' RETURNING INT|)"), "INTEGER", CompletionKind::Type);
+      expect(suggest("SELECT JSON_QUERY('{}', '$' WITH C|)"), "CONDITIONAL WRAPPER", CompletionKind::Keyword);
+      expect(suggest("SELECT JSON_EXISTS('{}', '$' FALSE ON E|)"), "ERROR", CompletionKind::Keyword);
+      expect(suggest("SELECT JSON_EXISTS('{}', '$' PASSING o.us| AS n) FROM orders o"),
+             "user_id", CompletionKind::Column);
+      expect(suggest("SELECT JSON_EXISTS('{}', '$' PASSING o.id A| n) FROM orders o"),
+             "AS", CompletionKind::Keyword);
+      check(!find(suggest("SELECT JSON_VALUE('{}', '$' DEFAULT am| ON EMPTY) FROM orders"),
+                  "amount", CompletionKind::Column), "SQL/JSON DEFAULT offered a row column");
+    }
+    {
+      MemoryCatalog catalog;
+      catalog.tables.push_back({"app", "app", "events",
+          {{"id", ValueType::Integer}, {"payload", ValueType::String}}});
+      const auto member = [&](std::string input, Dialect dialect, const std::string &version) {
+        lastCompletionInput = input;
+        const auto at = input.find('|');
+        input.erase(at, 1);
+        CompletionOptions options;
+        options.language.mySqlVersion = parseMySqlVersion(version);
+        return completeSql(dialect, input, at, &catalog, {"app", "app", dialect}, options);
+      };
+      expect(member("SELECT id MEM| FROM events", Dialect::MySQL, "8.0.17"),
+             "MEMBER OF", CompletionKind::Keyword);
+      check(!find(member("SELECT id MEM| FROM events", Dialect::MySQL, "8.0.16"),
+                  "MEMBER OF", CompletionKind::Keyword), "MySQL 8.0.16 offered MEMBER OF");
+      expect(member("SELECT id MEMBER O| FROM events", Dialect::TiDB, "8.0.11"),
+             "OF", CompletionKind::Keyword);
+      expect(member("SELECT id MEMBER OF (e.pay|) FROM events e", Dialect::MySQL, "8.4"),
+             "payload", CompletionKind::Column);
+      check(!find(member("SELECT id MEMBER OF (e.i|) FROM events e", Dialect::MySQL, "8.4"),
+                  "id", CompletionKind::Column), "numeric field offered as a JSON document");
+      expect(member("SELECT id MEMBER OF (JSON_A|) FROM events", Dialect::TiDB, "8.0.11"),
+             "JSON_ARRAY", CompletionKind::Function);
+    }
+    {
+      constexpr auto maria = Dialect::MariaDB;
+      auto catalog = fixture();
+      for (auto &table : catalog.tables) table.schema.clear();
+      const auto suggest = [&](std::string sql, int major = 13, int minor = 0) {
+        lastCompletionInput = sql;
+        const auto at = sql.find('|');
+        sql.erase(at, 1);
+        CompletionOptions options;
+        options.language.mariaDbVersion = {{major, minor}};
+        return completeSql(maria, sql, at, &catalog, {"app", "", maria}, options);
+      };
+      expect(suggest("INSERT INTO users VALUES(1,'new','New') RET|"), "RETURNING", CompletionKind::Keyword);
+      expect(suggest("REPLACE INTO users VALUES(1,'new','New') |"), "RETURNING", CompletionKind::Keyword);
+      expect(suggest("DELETE FROM users WHERE id=1 RET|"), "RETURNING", CompletionKind::Keyword);
+      expect(suggest("DELETE FROM users RET|"), "RETURNING", CompletionKind::Keyword);
+      expect(suggest("INSERT INTO users SELECT id,'a','b' FROM orders RET|"), "RETURNING", CompletionKind::Keyword);
+      expect(suggest("UPDATE users SET name='new' RE|"), "RETURNING", CompletionKind::Keyword);
+      check(!find(suggest("UPDATE users SET name='new' RE|", 11, 4), "RETURNING", CompletionKind::Keyword),
+            "MariaDB 11.4 offered UPDATE RETURNING");
+      check(!find(suggest("INSERT INTO users VALUES(1,'new','New') RE|", 10, 4),
+                  "RETURNING", CompletionKind::Keyword), "MariaDB 10.4 offered INSERT RETURNING");
+      check(!find(suggest("UPDATE users u JOIN orders o ON u.id=o.user_id SET u.name='new' RET|"),
+                  "RETURNING", CompletionKind::Keyword), "multi-table UPDATE offered RETURNING");
+      expect(suggest("DELETE FROM users AS u WHERE id=1 RETURNING u.na|;"), "name", CompletionKind::Column);
+      expect(suggest("UPDATE users AS u SET name='new' RETURNING u.na|;"), "name", CompletionKind::Column);
+      expect(suggest("INSERT INTO users SELECT id,'a','b' FROM orders RETURNING na|;"), "name", CompletionKind::Column);
+      check(!find(suggest("INSERT INTO users SELECT id,'a','b' FROM orders RETURNING user_|;"),
+                  "user_id", CompletionKind::Column), "INSERT query source leaked into RETURNING");
+    }
+    {
+      MemoryCatalog catalog;
+      catalog.tables.push_back({"app", "PUBLIC", "READINGS",
+                               {{"ID", ValueType::Integer}, {"TOTAL_AMOUNT", ValueType::Decimal}}});
+      const auto h2 = [&](std::string sql) { return complete(Dialect::H2, std::move(sql), &catalog, "PUBLIC"); };
+      expect(h2("SELECT * FROM SYSTEM_R|"), "SYSTEM_RANGE", CompletionKind::Function);
+      expect(h2("SELECT * FROM PUBLIC.GEN|"), "GENERATE_SERIES", CompletionKind::Function);
+      expect(h2("SELECT * FROM UNN|"), "UNNEST", CompletionKind::Function);
+      expect(h2("SELECT * FROM UNNEST(ARRAY[1,2]) WI|"), "WITH ORDINALITY", CompletionKind::Keyword);
+      expect(h2("SELECT * FROM UNNEST(ARRAY[1,2]) WITH O|"), "ORDINALITY", CompletionKind::Keyword);
+      expect(h2("SELECT s.x| FROM SYSTEM_RANGE(1,2) s"), "X", CompletionKind::Column);
+      expect(h2("SELECT src.n| FROM UNNEST(ARRAY[1,2]) WITH ORDINALITY src"), "NORD", CompletionKind::Column);
+      expect(h2("SELECT src.c| FROM UNNEST(ARRAY[1,2], ARRAY['text']) src"), "C2", CompletionKind::Column);
+      expect(h2("SELECT r.total| FROM SYSTEM_RANGE(1,3) r(total_amount)"), "TOTAL_AMOUNT", CompletionKind::Column);
+      check(!find(h2("SELECT * FROM readings a CROSS JOIN SYSTEM_RANGE(1,a.to|)"),
+                  "TOTAL_AMOUNT", CompletionKind::Column), "H2 row-function arguments exposed outer aliases");
+      check(!find(h2("SELECT UNN|"), "UNNEST", CompletionKind::Function),
+            "H2 row function suggested in a scalar expression");
+      expect(h2("EXP|"), "EXPLAIN", CompletionKind::Keyword);
+      expect(h2("EXPLAIN |"), "ANALYZE", CompletionKind::Keyword);
+      expect(h2("EXPLAIN P|"), "PLAN FOR", CompletionKind::Keyword);
+      expect(h2("EXPLAIN PLAN |"), "FOR", CompletionKind::Keyword);
+      expect(h2("EXPLAIN PLAN FOR V|"), "VALUES", CompletionKind::Keyword);
+      expect(h2("EXPLAIN ANALYZE TABLE REA|"), "READINGS", CompletionKind::Table);
+      expect(h2("EXPLAIN PLAN FOR SELECT r.total| FROM READINGS r"), "TOTAL_AMOUNT", CompletionKind::Column);
+      expect(h2("EXPLAIN ANALYZE UPDATE READINGS SET total| = 2"), "TOTAL_AMOUNT", CompletionKind::Column);
+      check(!find(h2("EXPLAIN ANALYZE P|"), "PLAN FOR", CompletionKind::Keyword),
+            "H2 offered incompatible EXPLAIN modes");
+      expect(h2("MER|"), "MERGE INTO", CompletionKind::Keyword);
+      expect(h2("MERGE I|"), "INTO", CompletionKind::Keyword);
+      expect(h2("MERGE INTO REA|"), "READINGS", CompletionKind::Table);
+      expect(h2("MERGE INTO READINGS (totalam|"), "TOTAL_AMOUNT", CompletionKind::Column);
+      expect(h2("MERGE INTO READINGS KE|"), "KEY", CompletionKind::Keyword);
+      expect(h2("MERGE INTO READINGS KEY (i|"), "ID", CompletionKind::Column);
+      expect(h2("MERGE INTO READINGS KEY (ID) VAL|"), "VALUES", CompletionKind::Keyword);
+      expect(h2("SELECT H2VER|"), "H2VERSION", CompletionKind::Function);
+      expect(h2("SELECT id FROM readings FOR UPDATE W|"), "WAIT", CompletionKind::Keyword);
+      expect(h2("SELECT id FROM readings QUA|"), "QUALIFY", CompletionKind::Keyword);
+      expect(h2("SELECT ROW_NUMBER() OVER (ORDER BY id) AS rank_n FROM readings QUALIFY rank|"),
+             "RANK_N", CompletionKind::Column);
+      expect(h2("MERGE INTO readings t USING readings s ON t.id = s.id WHEN MA|"),
+             "MATCHED", CompletionKind::Keyword);
+      expect(h2("MERGE INTO readings t USING readings s ON t.id = s.id WHEN MATCHED THEN UP|"),
+             "UPDATE SET", CompletionKind::Keyword);
+      expect(h2("MERGE INTO readings t USING readings s ON t.id = s.tot| WHEN MATCHED THEN DELETE"),
+             "TOTAL_AMOUNT", CompletionKind::Column);
+    }
+    {
+      constexpr auto oracle = Dialect::Oracle;
+      MemoryCatalog catalog;
+      catalog.tables.push_back({"app", "public", "USERS", {{"ID", ValueType::Integer}}});
+      catalog.tables.push_back({"app", "public", "ORDERS", {{"AMOUNT", ValueType::Decimal}}});
+      const auto page = [&](std::string sql) { return complete(oracle, std::move(sql), &catalog); };
+      expect(page("SELECT id FROM users ORDER BY id OFF|"), "OFFSET", CompletionKind::Keyword);
+      expect(page("SELECT id FROM users ORDER BY id FETCH N|"), "NEXT", CompletionKind::Keyword);
+      expect(page("SELECT id FROM users FETCH FIRST AB|"), "ABS", CompletionKind::Function);
+      expect(page("SELECT id FROM users OFFSET ABS(ROU|) ROWS"), "ROUND", CompletionKind::Function);
+      expect(page("SELECT id FROM users FETCH FIRST 12.5 PER|"), "PERCENT", CompletionKind::Keyword);
+      expect(page("SELECT id FROM users FETCH FIRST 12.5 PERCENT RO|"), "ROWS", CompletionKind::Keyword);
+      expect(page("SELECT id FROM users FETCH FIRST 12.5 PERCENT ROWS |"), "WITH TIES", CompletionKind::Keyword);
+      expect(page("SELECT id FROM users FETCH FIRST 12.5 PERCENT ROWS WITH TI|"), "TIES", CompletionKind::Keyword);
+      expect(page("SELECT id FROM users OFFSET ABS(2) ROWS FET|"), "FETCH NEXT", CompletionKind::Keyword);
+      check(!find(page("SELECT id FROM users u FETCH FIRST u.|"), "ID", CompletionKind::Column),
+            "Oracle row limiting offered a current row column");
+      expect(page("SELECT id FROM users WHERE id = :take FETCH FIRST :ta| ROWS ONLY"),
+             ":take", CompletionKind::Variable);
+      expect(page("SELECT id FROM users FETCH FIRST (SELECT o.am| FROM orders o) ROWS ONLY"),
+             "AMOUNT", CompletionKind::Column);
+    }
+    {
+      constexpr auto dialect = Dialect::SQLServer;
+      MemoryCatalog catalog;
+      catalog.tables.push_back({"app", "dbo", "docs", {{"doc_id", ValueType::Integer},
+          {"title", ValueType::String}, {"body", ValueType::String}, {"attachment", ValueType::Binary}}});
+      catalog.tables.push_back({"app", "dbo", "tags", {{"tag_id", ValueType::Integer}, {"caption", ValueType::String}}});
+      const auto tsql = [&](std::string sql) { return complete(dialect, std::move(sql), &catalog, "dbo"); };
+      expect(tsql("SELECT * FROM docs d WHERE CONTA|"), "CONTAINS", CompletionKind::Function);
+      check(!find(tsql("SELECT CONTA| FROM docs"), "CONTAINS", CompletionKind::Function),
+            "full-text predicate offered as a scalar projection");
+      expect(tsql("SELECT * FROM docs d WHERE CONTAINS(d.ti|"), "title", CompletionKind::Column);
+      expect(tsql("SELECT * FROM docs d WHERE CONTAINS(PROPERTY(at|"), "attachment", CompletionKind::Column);
+      expect(tsql("SELECT * FROM docs d WHERE CONTAINS(PR|"), "PROPERTY", CompletionKind::Keyword);
+      expect(tsql("SELECT * FROM docs d WHERE FREETEXT(|"), "*", CompletionKind::Keyword);
+      check(!find(tsql("SELECT * FROM docs d WHERE CONTAINS(d.doc_|"), "doc_id", CompletionKind::Column),
+            "ineligible integer column offered to a full-text predicate");
+      const auto list = tsql("SELECT * FROM docs d JOIN tags t ON d.doc_id=t.tag_id WHERE CONTAINS((d.title, |");
+      expect(list, "body", CompletionKind::Column);
+      check(!find(list, "caption", CompletionKind::Column), "unrelated column offered to a full-text list");
+      expect(tsql("SELECT * FROM docs d WHERE CONTAINS(title, N'a', LA|"), "LANGUAGE", CompletionKind::Keyword);
+      expect(tsql("SELECT * FROM docs d WHERE FREETEXT(title, |"), "N''", CompletionKind::Keyword);
+      expect(tsql("CREATE PROCEDURE probe @query NVARCHAR(200) AS SELECT * FROM docs WHERE CONTAINS(title, @qu|"),
+             "query", CompletionKind::Variable);
+    }
+    {
+      constexpr auto dialect = Dialect::SQLServer;
+      MemoryCatalog catalog;
+      catalog.tables.push_back({"app", "dbo", "inventory", {{"id", ValueType::Integer}, {"amount", ValueType::Decimal}}});
+      catalog.tables.push_back({"app", "dbo", "other", {{"id", ValueType::Integer}}});
+      catalog.objects.push_back({CatalogObjectKind::Statistic, "app", "dbo", "inv_active", "inventory"});
+      catalog.objects.push_back({CatalogObjectKind::Statistic, "app", "dbo", "other_active", "other"});
+      catalog.objects.push_back({CatalogObjectKind::Index, "app", "dbo", "inventory_idx", "inventory"});
+      const auto at = [&](std::string sql) { return complete(dialect, std::move(sql), &catalog, "dbo"); };
+      expect(at("CREATE STAT|"), "STATISTICS", CompletionKind::Keyword);
+      expect(at("CREATE STATISTICS active O|"), "ON", CompletionKind::Keyword);
+      expect(at("CREATE STATISTICS active ON dbo.inven|"), "inventory", CompletionKind::Table);
+      expect(at("CREATE STATISTICS active ON dbo.inventory (am|)"), "amount", CompletionKind::Column);
+      expect(at("CREATE STATISTICS active ON dbo.inventory (id) WHERE am|"), "amount", CompletionKind::Column);
+      expect(at("CREATE STATISTICS active ON dbo.inventory (id) WHERE id > 1 AND am|"),
+             "amount", CompletionKind::Column);
+      expect(at("CREATE STATISTICS active ON dbo.inventory (id) WITH FU|"), "FULLSCAN", CompletionKind::Keyword);
+      check(!find(at("CREATE STATISTICS active ON dbo.inventory (id) WITH RE|"), "RESAMPLE", CompletionKind::Keyword),
+            "RESAMPLE cannot be suggested in CREATE STATISTICS");
+      expect(at("DROP STATISTICS dbo.inventory.inv|"), "inv_active", CompletionKind::Statistic);
+      check(!find(at("DROP STATISTICS dbo.inventory.|"), "inventory_idx", CompletionKind::Index),
+            "DROP STATISTICS must exclude index-owned statistics");
+      check(!find(at("DROP STATISTICS dbo.inventory.|"), "other_active", CompletionKind::Statistic),
+            "DROP STATISTICS must use the correct relation");
+      expect(at("UPDATE STATISTICS dbo.inventory (inv|)"), "inv_active", CompletionKind::Statistic);
+      expect(at("CREATE STATISTICS recent ON dbo.inventory (id); DROP STATISTICS dbo.inventory.rec|"),
+             "recent", CompletionKind::Statistic);
+      check(!find(at("DROP STATISTICS dbo.inventory.inv_active; DROP STATISTICS dbo.inventory.inv|"),
+                  "inv_active", CompletionKind::Statistic), "drop must hide statistics in later statements");
+    }
+    {
       auto catalog = fixture();
       catalog.tables.push_back({"app", "public", "account_summary", {{"id", ValueType::Integer}},
                                true, true, ObjectKind::View});
@@ -213,6 +544,22 @@ int main() {
              "ALLOW_ROW_LOCKS", CompletionKind::Keyword);
       expect(at("ALTER INDEX ix_items ON dbo.inventory RESUME WITH (WAIT_AT_LOW_PRIORITY "
                 "(MAX_DURATION = 2, ABORT_AFTER_WAIT = SE|));"), "SELF", CompletionKind::Keyword);
+      expect(at("UPDATE STAT|"), "STATISTICS", CompletionKind::Keyword);
+      expect(at("UPDATE STATISTICS dbo.inv|"), "inventory", CompletionKind::Table);
+      expect(at("UPDATE STATISTICS dbo.inventory WIT|"), "WITH", CompletionKind::Keyword);
+      const auto statisticsNames = at("UPDATE STATISTICS dbo.inventory (ix_|)");
+      expect(statisticsNames, "ix_items", CompletionKind::Index);
+      check(!find(statisticsNames, "ix_shipments", CompletionKind::Index),
+            "statistics names must belong to the selected table");
+      expect(at("UPDATE STATISTICS dbo.inventory WITH SAM|"), "SAMPLE", CompletionKind::Keyword);
+      expect(at("UPDATE STATISTICS dbo.inventory WITH SAMPLE 42 PE|"), "PERCENT", CompletionKind::Keyword);
+      expect(at("UPDATE STATISTICS dbo.inventory WITH RESAMPLE ON PAR|"), "PARTITIONS", CompletionKind::Keyword);
+      expect(at("UPDATE STATISTICS dbo.inventory WITH INCREMENTAL = O|"), "OFF", CompletionKind::Keyword);
+      const auto moreOptions = at("UPDATE STATISTICS dbo.inventory WITH FULLSCAN, |");
+      expect(moreOptions, "NORECOMPUTE", CompletionKind::Keyword);
+      check(!find(moreOptions, "SAMPLE", CompletionKind::Keyword) &&
+            !find(moreOptions, "FULLSCAN", CompletionKind::Keyword),
+            "a completed sampling option must suppress competing choices");
     }
     {
       MemoryCatalog catalog;
@@ -821,6 +1168,31 @@ int main() {
              "calculate", CompletionKind::Function);
       const auto closed = complete(pg, head + "DEALLOCATE ALL; EXECUTE lookup_o|", &catalog);
       check(!find(closed, "lookup_order", CompletionKind::PreparedStatement), "closed handle still appeared in completion");
+    }
+    {
+      constexpr auto dialect = Dialect::TiDB;
+      const auto catalog = fixture();
+      expect(complete(dialect, "REC|"), "RECOVER TABLE", CompletionKind::Keyword);
+      expect(complete(dialect, "RECOVER T|"), "TABLE", CompletionKind::Keyword);
+      expect(complete(dialect, "RECOVER TABLE B|"), "BY JOB", CompletionKind::Keyword);
+      expect(complete(dialect, "RECOVER TABLE BY |"), "JOB", CompletionKind::Keyword);
+      expect(complete(dialect, "DROP TABLE old_orders; RECOVER TABLE old_|", &catalog),
+             "old_orders", CompletionKind::Table);
+      expect(complete(dialect, "DROP TABLE archive.old_orders; FLASHBACK TABLE archive.old|", &catalog),
+             "old_orders", CompletionKind::Table);
+      expect(complete(dialect, "FLASHBACK TABLE old_orders T|"), "TO", CompletionKind::Keyword);
+      expect(complete(dialect, "DROP TABLE users; FLASHBACK TABLE u|", &catalog),
+             "users", CompletionKind::Table);
+      expect(complete(dialect, "TRUNCATE TABLE users; FLASHBACK TABLE u|", &catalog),
+             "users", CompletionKind::Table);
+      expect(complete(dialect, "DROP DATABASE old_data; FLASHBACK DATABASE old|", &catalog),
+             "old_data", CompletionKind::Database);
+      check(!find(complete(dialect, "RECOVER TABLE u|", &catalog), "users", CompletionKind::Table),
+            "live table suggested as a historical name");
+      check(!find(complete(dialect, "TRUNCATE TABLE users; RECOVER TABLE u|", &catalog), "users", CompletionKind::Table),
+            "current table suggested as an unqualified recovery destination after TRUNCATE");
+      check(!find(complete(dialect, "FLASHBACK TABLE old_orders TO u|", &catalog), "users", CompletionKind::Table),
+            "live table suggested as a new recovery name");
     }
     {
       constexpr auto pg = Dialect::PostgreSQL;
@@ -1777,6 +2149,21 @@ int main() {
              "SAMPLE", CompletionKind::Keyword);
       expect(completeExtension(Dialect::MySQL, SqlExtension::ClickHouse, "SELECT id FROM sales SAMPLE 1/4 O"),
              "OFFSET", CompletionKind::Keyword);
+      expect(completeExtension(Dialect::MySQL, SqlExtension::ClickHouse,
+                               "SELECT id FROM sales ORDER BY id WI"),
+             "WITH FILL", CompletionKind::Keyword);
+      expect(completeExtension(Dialect::MySQL, SqlExtension::ClickHouse,
+                               "SELECT id FROM sales ORDER BY id WITH F"),
+             "FILL", CompletionKind::Keyword);
+      expect(completeExtension(Dialect::MySQL, SqlExtension::ClickHouse,
+                               "SELECT id FROM sales ORDER BY id WITH FILL FROM 1 "),
+             "STEP", CompletionKind::Keyword);
+      check(!find(completeExtension(Dialect::MySQL, SqlExtension::ClickHouse,
+                                     "SELECT id FROM sales ORDER BY id WITH FILL FROM 1 "),
+                  "STALENESS", CompletionKind::Keyword), "FROM cannot be mixed with STALENESS");
+      expect(completeExtension(Dialect::MySQL, SqlExtension::ClickHouse,
+                               "SELECT id FROM sales ORDER BY id WITH FILL TO 10 INT"),
+             "INTERPOLATE", CompletionKind::Keyword);
       expect(completeExtension(Dialect::PostgreSQL, SqlExtension::None,
                                "SELECT id FROM sales TABLESAMPLE S"),
              "SYSTEM", CompletionKind::Keyword);
@@ -1795,6 +2182,44 @@ int main() {
       expect(completeExtension(Dialect::PostgreSQL, SqlExtension::YugabyteDb,
                                "CREATE TABLE sales (id INT PRIMARY KEY) SPLIT INTO 4 TAB"),
              "TABLETS", CompletionKind::Keyword);
+      const auto yugabyte = [&](const std::string &sql) {
+        lastCompletionInput = sql;
+        return completeExtension(Dialect::PostgreSQL, SqlExtension::YugabyteDb, sql);
+      };
+      const std::string key = "CREATE TABLE sample (tenant_id INT, stamp INT, PRIMARY KEY ";
+      expect(yugabyte(key + "(ten"), "tenant_id", CompletionKind::Column);
+      expect(yugabyte(key + "((tenant_id, st"), "stamp", CompletionKind::Column);
+      expect(yugabyte(key + "((tenant_id, stamp) H"), "HASH", CompletionKind::Keyword);
+      expect(yugabyte(key + "(tenant_id DE"), "DESC", CompletionKind::Keyword);
+      expect(yugabyte(key + "(tenant_id ASC NULLS F"), "FIRST", CompletionKind::Keyword);
+      check(!find(yugabyte(key + "(tenant_id ASC, stamp HA"), "HASH", CompletionKind::Keyword),
+            "Yugabyte suggested HASH following a range key");
+      expect(yugabyte(key + "(tenant_id ASC, stamp)) SPL"), "SPLIT AT VALUES", CompletionKind::Keyword);
+      expect(yugabyte(key + "(tenant_id ASC, stamp)) SPLIT A"), "AT VALUES", CompletionKind::Keyword);
+      expect(yugabyte(key + "(tenant_id ASC, stamp)) SPLIT AT V"), "VALUES", CompletionKind::Keyword);
+      expect(yugabyte(key + "(tenant_id ASC, stamp)) SPLIT AT VALUES ((MIN"), "MINVALUE", CompletionKind::Keyword);
+      expect(yugabyte(key + "(tenant_id ASC, stamp)) SPLIT (AT VALUES ((1, MAX"), "MAXVALUE", CompletionKind::Keyword);
+      check(!find(yugabyte(key + "(tenant_id ASC, stamp)) SPLIT I"), "INTO", CompletionKind::Keyword),
+            "range table received hash-only SPLIT INTO");
+      expect(yugabyte(key + "((tenant_id, stamp) HASH)) SPL"), "SPLIT INTO", CompletionKind::Keyword);
+      expect(yugabyte("CREATE INDEX by_id ON sales (id HA"), "HASH", CompletionKind::Keyword);
+      expect(yugabyte("CREATE INDEX by_id ON sales (id HASH, amount ASC) SP"),
+             "SPLIT INTO", CompletionKind::Keyword);
+      expect(yugabyte("CREATE INDEX by_id ON sales (id) SPLIT IN"), "INTO", CompletionKind::Keyword);
+      expect(yugabyte("CREATE INDEX by_id ON sales (id) SPLIT INTO 2 TAB"),
+             "TABLETS", CompletionKind::Keyword);
+      check(!find(yugabyte("CREATE INDEX by_id ON sales (id ASC) SP"), "SPLIT INTO", CompletionKind::Keyword),
+            "range index offered hash-only tablet count");
+      expect(yugabyte("CREATE INDEX NONC"), "NONCONCURRENTLY", CompletionKind::Keyword);
+      expect(yugabyte("CREATE INDEX by_id ON sales ((id, amount) H"), "HASH", CompletionKind::Keyword);
+      expect(yugabyte("CREATE INDEX by_id ON sales ((id, amount) HASH) SP"),
+             "SPLIT INTO", CompletionKind::Keyword);
+      expect(yugabyte("CREATE INDEX by_id ON sales (id DESC) SPL"),
+             "SPLIT AT VALUES", CompletionKind::Keyword);
+      expect(yugabyte("CREATE INDEX by_id ON sales (id DESC) SPLIT AT VAL"),
+             "VALUES", CompletionKind::Keyword);
+      expect(yugabyte("CREATE INDEX by_id ON sales (id DESC) SPLIT AT VALUES ((MIN"),
+             "MINVALUE", CompletionKind::Keyword);
       const std::string table = "CREATE TABLE sales (id INT NOT NULL, amount DECIMAL(12,2)) ";
       expect(completeExtension(Dialect::MySQL, SqlExtension::Doris, table + "UNIQUE KEY(id) ORD"),
              "ORDER BY", CompletionKind::Keyword);
@@ -1810,6 +2235,166 @@ int main() {
       expect(methods, "HASH", CompletionKind::Keyword);
       check(!find(methods, "RANDOM", CompletionKind::Keyword),
             "StarRocks primary key offered random distribution");
+    }
+    {
+      const auto catalog = fixture();
+      const auto at = [&](Dialect dialect, SqlExtension extension, std::string sql) {
+        lastCompletionInput = sql;
+        const auto cursor = sql.find('|');
+        sql.erase(cursor, 1);
+        CompletionOptions options;
+        options.language.extension = extension;
+        return completeSql(dialect, std::move(sql), cursor, &catalog, {"app", "public", dialect}, options);
+      };
+      const auto duck = [&](std::string sql) {
+        return at(Dialect::PostgreSQL, SqlExtension::DuckDb, std::move(sql));
+      };
+      const auto click = [&](std::string sql) {
+        return at(Dialect::MySQL, SqlExtension::ClickHouse, std::move(sql));
+      };
+      const auto interpolation = click("SELECT id AS tick, amount AS total FROM orders ORDER BY tick WITH FILL "
+                                       "INTERPOLATE (total, |");
+      expect(interpolation, "amount", CompletionKind::Column);
+      check(!find(interpolation, "total", CompletionKind::Column) &&
+            !find(interpolation, "tick", CompletionKind::Column) &&
+            !find(interpolation, "id", CompletionKind::Column),
+            "INTERPOLATE repeated a target or offered a filling key");
+      const auto star = [&](std::string sql) {
+        return at(Dialect::MySQL, SqlExtension::StarRocks, std::move(sql));
+      };
+      const auto doris = [&](std::string sql) {
+        return at(Dialect::MySQL, SqlExtension::Doris, std::move(sql));
+      };
+      expect(duck("SELECT 1 FROM orders WHERE COLU|"), "COLUMNS", CompletionKind::Function);
+      expect(duck("SELECT COLUMNS(|) FROM orders o"), "o.*", CompletionKind::Alias);
+      expect(duck("SELECT COLUMNS(o.|) FROM orders o"), "*", CompletionKind::Keyword);
+      expect(duck("SELECT COLUMNS([am|]) FROM orders"), "amount", CompletionKind::Column);
+      const auto literal = duck("SELECT COLUMNS(['am|']) FROM orders");
+      expect(literal, "amount", CompletionKind::Column);
+      check(find(literal, "amount", CompletionKind::Column)->insertText == "'amount'",
+            "DuckDB column selector needs a quoted SQL string");
+      const auto pending = duck("SELECT * FROM orders WHERE COLUMNS(['am|");
+      expect(pending, "amount", CompletionKind::Column);
+      const auto remaining = duck("SELECT COLUMNS(['id', |]) FROM orders");
+      expect(remaining, "amount", CompletionKind::Column);
+      check(!find(remaining, "id", CompletionKind::Column), "DuckDB repeated a selected name");
+      expect(duck("SELECT q.am| FROM (SELECT COLUMNS(['amount','id']) FROM orders) q"),
+             "amount", CompletionKind::Column);
+      expect(duck("SELECT * EXC| FROM users"), "EXCLUDE", CompletionKind::Keyword);
+      expect(duck("SELECT * REPL| FROM orders"), "REPLACE", CompletionKind::Keyword);
+      expect(duck("SELECT * EXCLUDE (id) REPLACE (user_id + 1 AS am|) FROM orders"),
+             "amount", CompletionKind::Column);
+      check(!find(duck("SELECT * EXCLUDE (id) REPLACE (user_id + 1 AS |) FROM orders"),
+                  "id", CompletionKind::Column), "excluded field was offered for REPLACE");
+      expect(duck("SELECT * EXCLUDE (o.am|) FROM orders o JOIN users u ON u.id = o.user_id"),
+             "amount", CompletionKind::Column);
+      expect(duck("SELECT o.* REPLACE (u.na| AS amount) FROM orders o JOIN users u ON u.id = o.user_id"),
+             "name", CompletionKind::Column);
+      expect(duck("SELECT * EXCLUDE id RENAME (am| FROM orders"), "amount", CompletionKind::Column);
+      check(!find(duck("SELECT * RENAME (amount AS |) FROM orders"), "id", CompletionKind::Column),
+            "rename alias should not insert input columns");
+      const auto aliasScope = duck("SELECT * EXCLUDE (o.id) RENAME (u.|) FROM orders o JOIN users u ON u.id = o.user_id");
+      expect(aliasScope, "id", CompletionKind::Column);
+      check(!find(aliasScope, "user_id", CompletionKind::Column),
+            "qualified DuckDB wildcard candidates crossed relation scope");
+      expect(click("SELECT * EXC| FROM users"), "EXCEPT", CompletionKind::Keyword);
+      expect(duck("SELECT * EXCLUDE na| FROM public.users"), "name", CompletionKind::Column);
+      expect(duck("SELECT * EXCLUDE (na| FROM public.users"), "name", CompletionKind::Column);
+      const auto selected = duck("SELECT o.* EXCLUDE (\"ID\", |) FROM orders o JOIN users u ON u.id = o.user_id");
+      expect(selected, "amount", CompletionKind::Column);
+      check(!find(selected, "id", CompletionKind::Column) &&
+            !find(selected, "name", CompletionKind::Column),
+            "exclusion should omit assigned columns and columns of other relations");
+      expect(click("SELECT * EXCEPT (am|) FROM app.orders"), "amount", CompletionKind::Column);
+      expect(doris("SELECT * EXC| FROM app.orders"), "EXCEPT", CompletionKind::Keyword);
+      expect(doris("SELECT * EXCEPT (o.am|) FROM app.orders o JOIN app.users u ON o.id = u.id"),
+             "amount", CompletionKind::Column);
+      const auto ambiguous = doris("SELECT * EXCEPT (i|) FROM app.orders o JOIN app.users u ON o.id = u.id");
+      expect(ambiguous, "o.id", CompletionKind::Column);
+      expect(ambiguous, "u.id", CompletionKind::Column);
+      check(!find(ambiguous, "id", CompletionKind::Column), "Doris offered an ambiguous bare exclusion");
+      const auto alreadyExcluded = doris(
+          "SELECT * EXCEPT (o.ID, |) FROM app.orders o JOIN app.users u ON o.id = u.id");
+      check(!find(alreadyExcluded, "o.id", CompletionKind::Column) &&
+             find(alreadyExcluded, "u.id", CompletionKind::Column),
+            "a qualified Doris exclusion must leave homonyms from other tables available");
+      expect(doris("SELECT * REP| FROM app.orders"), "REPLACE", CompletionKind::Keyword);
+      expect(doris("SELECT * EXCEPT (status) REP| FROM app.orders"), "REPLACE", CompletionKind::Keyword);
+      expect(doris("SELECT * REPLACE (amount * 2 AS amount) EXC| FROM app.orders"), "EXCEPT", CompletionKind::Keyword);
+      expect(doris("SELECT * REPLACE (am| * 2 AS amount) FROM app.orders"), "amount", CompletionKind::Column);
+      const auto replacementTarget = doris(
+          "SELECT * EXCEPT (user_id) REPLACE (amount * 2 AS amount, 5 AS |) FROM app.orders");
+      expect(replacementTarget, "id", CompletionKind::Column);
+      check(!find(replacementTarget, "user_id", CompletionKind::Column) &&
+             !find(replacementTarget, "amount", CompletionKind::Column),
+            "Doris must not offer excluded or already replaced columns");
+      const auto reverseOrder = doris(
+          "SELECT * REPLACE (amount * 2 AS amount) EXCEPT (|) FROM app.orders");
+      expect(reverseOrder, "user_id", CompletionKind::Column);
+      check(!find(reverseOrder, "amount", CompletionKind::Column),
+            "Doris cannot exclude a column already replaced");
+      const auto modifiers = star("SELECT * EXC| FROM app.orders");
+      expect(modifiers, "EXCLUDE", CompletionKind::Keyword);
+      expect(modifiers, "EXCEPT", CompletionKind::Keyword);
+      expect(star("SELECT * EXCEPT (am|) FROM app.orders"), "amount", CompletionKind::Column);
+      const auto starColumns = star("SELECT o.* EXCLUDE (ID, |) FROM orders o JOIN users u ON u.id = o.user_id");
+      expect(starColumns, "amount", CompletionKind::Column);
+      check(!find(starColumns, "id", CompletionKind::Column) && !find(starColumns, "name", CompletionKind::Column),
+            "StarRocks wildcard candidates must omit exclusions and columns of other relations");
+      expect(star("SELECT id FROM app.orders QUA|"), "QUALIFY", CompletionKind::Keyword);
+      expect(star("SELECT id FROM app.orders QUALIFY ROW_N|"), "ROW_NUMBER", CompletionKind::Function);
+      expect(star("SELECT id FROM app.orders QUALIFY am|"), "amount", CompletionKind::Column);
+      expect(star("SELECT id FROM app.orders QUALIFY RANK() OV|"), "OVER", CompletionKind::Keyword);
+      expect(star("SELECT id FROM app.orders QUALIFY RANK() OVER (ORDER BY am|) <= 2"),
+             "amount", CompletionKind::Column);
+      expect(star("SELECT id FROM app.orders QUALIFY RANK() OVER (ORDER BY amount) |"),
+             "= 1", CompletionKind::Keyword);
+      const auto projected = star("SELECT id AS order_id, status FROM app.orders "
+                                  "QUALIFY RANK() OVER (ORDER BY amount) = 1 ORDER BY |");
+      expect(projected, "order_id", CompletionKind::Column);
+      expect(projected, "status", CompletionKind::Column);
+      check(!find(projected, "amount", CompletionKind::Column) && !find(projected, "id", CompletionKind::Column),
+            "StarRocks ORDER BY after QUALIFY can only see projected names");
+      check(!find(at(Dialect::PostgreSQL, SqlExtension::None, "SELECT * EXC| FROM users"),
+                  "EXCLUDE", CompletionKind::Keyword), "DuckDB exclusion leaked into PostgreSQL");
+    }
+    {
+      const auto catalog = fixture();
+      const auto at = [&](std::string sql) { return complete(Dialect::PostgreSQL, sql, &catalog); };
+      expect(at("CREATE STAT|"), "STATISTICS", CompletionKind::Keyword);
+      expect(at("CREATE STATISTICS metrics (mc|) ON id, amount FROM orders"), "mcv", CompletionKind::Keyword);
+      expect(at("CREATE STATISTICS metrics ON am|, id FROM orders"), "amount", CompletionKind::Column);
+      expect(at("CREATE STATISTICS metrics ON id, (am| + 1) FROM orders"), "amount", CompletionKind::Column);
+      expect(at("CREATE STATISTICS metrics ON id, amount FRO| orders"), "FROM", CompletionKind::Keyword);
+      expect(at("CREATE STATISTICS metrics ON id, amount FROM or|"), "orders", CompletionKind::Table);
+      expect(at("ALTER STATISTICS metrics SET STATISTICS DEF|"), "DEFAULT", CompletionKind::Keyword);
+      expect(at("ALTER STATISTICS metrics OWNER TO CUR|"), "CURRENT_USER", CompletionKind::Keyword);
+      expect(at("DROP STATISTICS IF EX|"), "EXISTS", CompletionKind::Keyword);
+    }
+    {
+      auto catalog = fixture();
+      catalog.tables.front().primaryKeyKnown = true;
+      catalog.tables.front().primaryKey = {"id"};
+      const auto at = [&](SqlExtension extension, std::string sql) {
+        lastCompletionInput = sql;
+        const auto cursor = sql.find('|');
+        sql.erase(cursor, 1);
+        CompletionOptions options;
+        options.language.extension = extension;
+        return completeSql(Dialect::PostgreSQL, std::move(sql), cursor, &catalog,
+                           {"app", "public", Dialect::PostgreSQL}, options);
+      };
+      const auto cockroach = SqlExtension::CockroachDb;
+      expect(at(cockroach, "CREATE INDEX idx ON users (name) STOR|"), "STORING", CompletionKind::Keyword);
+      expect(at(cockroach, "CREATE INDEX idx ON users (name) COV|"), "COVERING", CompletionKind::Keyword);
+      const auto choices = at(cockroach, "CREATE INDEX idx ON users (name) STORING (|)");
+      expect(choices, "DisplayName", CompletionKind::Column);
+      check(!find(choices, "id", CompletionKind::Column) && !find(choices, "name", CompletionKind::Column),
+            "CockroachDB storing list offered a key column");
+      expect(at(cockroach, "CREATE INDEX idx ON users (name) COVERING (Dis|"),
+             "DisplayName", CompletionKind::Column);
+      check(!find(at(SqlExtension::None, "CREATE INDEX idx ON users (name) STOR|"),
+                  "STORING", CompletionKind::Keyword), "CockroachDB syntax leaked into PostgreSQL");
     }
     {
       constexpr auto pg=Dialect::PostgreSQL;
@@ -3775,6 +4360,28 @@ int main() {
     check(!find(complete(pg,"SELECT u.ord| FROM pg_catalog.unnest(CAST('{1}' AS integer[])) "
                            "WITH ORDINALITY AS u(element, pos);"),"ordinality",CompletionKind::Column),
           "renamed ordinal column suggested under its default name");
+    {
+      constexpr auto sqlite = Dialect::SQLite;
+      const auto rows = complete(sqlite, "SELECT * FROM json_e|");
+      expect(rows, "json_each", CompletionKind::Function);
+      check(find(rows, "json_each", CompletionKind::Function)->insertText == "json_each()",
+            "SQLite JSON walker did not insert an invocation");
+      expect(complete(sqlite, "SELECT * FROM main.json_t|"), "json_tree", CompletionKind::Function);
+      expect(complete(sqlite, "SELECT j.fullk| FROM json_tree('[1,2]') AS j;"),
+             "fullkey", CompletionKind::Column);
+      expect(complete(sqlite, "SELECT j.ro| FROM json_each AS j WHERE j.json='[1]';"),
+             "root", CompletionKind::Column);
+      expect(complete(sqlite, "WITH d AS (SELECT '[1,2]' AS payload) "
+                             "SELECT * FROM d, json_each(d.pay|"), "payload", CompletionKind::Column);
+      expect(complete(sqlite, "SELECT * FROM json_each('[1]', |"), "'$'", CompletionKind::Keyword);
+      CompletionOptions old;
+      old.language.sqliteBinaryJsonWalk = false;
+      const std::string from = "SELECT * FROM json";
+      auto textOnly = completeSql(sqlite, from, from.size(), nullptr, {}, old);
+      check(find(textOnly, "json_each", CompletionKind::Function) &&
+            !find(textOnly, "jsonb_each", CompletionKind::Function),
+            "SQLite completion ignored actual JSON module availability");
+    }
     CompletionOptions o;
     o.language.shouldStop = [] { return true; };
     r = completeSql(pg, "SELECT x", 8, &c, {}, o);

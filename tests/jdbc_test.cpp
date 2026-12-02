@@ -6,6 +6,7 @@
 #include "navidog/database.hpp"
 #include "navidog/query_context.hpp"
 #include "navidog/query_plan.hpp"
+#include "navidog/estimated_plan.hpp"
 #include "navidog/table_design.hpp"
 #include "navidog/profile_store.hpp"
 #include "navidog/ssh_tunnel.hpp"
@@ -289,6 +290,23 @@ private slots:
             const auto rows = db->execute(previewSql(profile, table), {}, token);
             QVERIFY2(rows.error.isEmpty(), qPrintable(rows.error));
             QVERIFY(rows.columns.contains("NOTE"));
+            const auto seeded = db->execute("INSERT INTO INVENTORY(ID, QUANTITY) VALUES(1, 27)", {}, token);
+            QVERIFY2(seeded.error.isEmpty(), qPrintable(seeded.error));
+            PlanRequestTrace trace;
+            const auto estimated = readQueryPlan(profile, "DELETE FROM INVENTORY WHERE ID=1",
+                {}, token, {}, "PUBLIC", &trace);
+            QCOMPARE(estimated.columns, QStringList{"PLAN"});
+            QVERIFY(trace.issued && trace.received);
+            QCOMPARE(trace.commands, QStringList{"EXPLAIN PLAN FOR DELETE FROM INVENTORY WHERE ID=1"});
+            const auto decoded = decodeEstimatedPlan(profile.driver, estimated);
+            QCOMPARE(decoded.format, QString("h2-text"));
+            QVERIFY(decoded.raw.contains("DELETE"));
+            QVERIFY(!decoded.complete && decoded.nodes.isEmpty());
+            QCOMPARE(db->execute("SELECT COUNT(*) FROM INVENTORY", {}, token).rows.first().first().toInt(), 1);
+            const auto values = readQueryPlan(profile, "VALUES (27)", {}, token);
+            QCOMPARE(values.columns, QStringList{"PLAN"});
+            QVERIFY(values.rows.front().front().toString().startsWith("VALUES"));
+
         } catch (const std::exception& error) {
             QFAIL(error.what());
         }

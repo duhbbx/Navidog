@@ -121,6 +121,16 @@ public:
     value(t.lengthSemantics);
     key("arrayDimensions");
     out << t.arrayDimensions;
+    if (!t.h2ArrayCardinalities.empty()) {
+      key("h2ArrayCardinalities");
+      out << '[';
+      for (std::size_t i = 0; i < t.h2ArrayCardinalities.size(); ++i) {
+        if (i) out << ',';
+        if (t.h2ArrayCardinalities[i]) out << *t.h2ArrayCardinalities[i];
+        else out << "null";
+      }
+      out << ']';
+    }
     if (t.anchor != TypeAnchor::None) {
       key("typeAnchor");
       value(std::string(t.anchor == TypeAnchor::Type ? "%TYPE" : "%ROWTYPE"));
@@ -159,6 +169,31 @@ public:
     if (k.clustering != PrimaryKeyClustering::Unspecified) {
       key("clustering");
       value(std::string(k.clustering == PrimaryKeyClustering::Clustered ? "clustered" : "nonclustered"));
+    }
+    if (!k.yugabyteKeyOrder.empty()) {
+      key("yugabyteKeyOrder");
+      out << '[';
+      bool comma = false;
+      for (const auto &part : k.yugabyteKeyOrder) {
+        if (comma) out << ',';
+        comma = true;
+        using Order = YugabyteIndexOrder;
+        out << "{\"order\":";
+        value(std::string(part.order == Order::Hash ? "HASH" : part.order == Order::Ascending ? "ASC" :
+                          part.order == Order::Descending ? "DESC" : "implicit"));
+        if (part.hashGroupSize) {
+          key("hashGroupSize");
+          out << part.hashGroupSize;
+        }
+        if (!part.nulls.empty()) {
+          key("nulls");
+          value(part.nulls);
+        }
+        key("origin");
+        range(part.origin);
+        out << '}';
+      }
+      out << ']';
     }
     key("origin");
     range(k.origin);
@@ -407,6 +442,15 @@ public:
       value(k.nulls);
       out << ",\"descending\":";
       value(k.descending);
+      if (k.yugabyteOrder != YugabyteIndexOrder::Implicit) {
+        key("yugabyteOrder");
+        value(std::string(k.yugabyteOrder == YugabyteIndexOrder::Hash ? "HASH" :
+                          k.yugabyteOrder == YugabyteIndexOrder::Ascending ? "ASC" : "DESC"));
+      }
+      if (k.yugabyteHashGroupSize) {
+        key("yugabyteHashGroupSize");
+        out << k.yugabyteHashGroupSize;
+      }
       if (!k.collation.empty()) {
         key("collation");
         list(k.collation);
@@ -424,6 +468,10 @@ public:
     out << ']';
     if (d.postgresIndexConcurrently) {
       key("indexConcurrently");
+      value(true);
+    }
+    if (d.yugabyteIndexNonconcurrently) {
+      key("yugabyteIndexNonconcurrently");
       value(true);
     }
     if (d.postgresIndexOnly) {
@@ -599,6 +647,31 @@ public:
     if (d.tabletCount) {
       key("tabletCount");
       out << *d.tabletCount;
+    }
+    if (!d.yugabyteSplitPoints.empty()) {
+      key("yugabyteSplitPoints");
+      out << '[';
+      bool first = true;
+      for (const auto &point : d.yugabyteSplitPoints) {
+        if (!first) out << ',';
+        first = false;
+        out << "{\"origin\":";
+        range(point.origin);
+        out << ",\"bounds\":[";
+        bool firstBound = true;
+        for (const auto &bound : point.bounds) {
+          if (!firstBound) out << ',';
+          firstBound = false;
+          out << "{\"kind\":";
+          value(std::string(bound.kind == YugabyteSplitBoundKind::Minimum ? "MINVALUE" :
+                            bound.kind == YugabyteSplitBoundKind::Maximum ? "MAXVALUE" : "expression"));
+          key("expression"); out << bound.expression;
+          key("origin"); range(bound.origin);
+          out << '}';
+        }
+        out << "]}";
+      }
+      out << ']';
     }
     if (d.olap) {
       const auto &layout = *d.olap;

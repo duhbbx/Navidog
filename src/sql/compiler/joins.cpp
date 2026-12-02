@@ -206,22 +206,24 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding) {
   const bool lateralKeyword = context_.dialect == Dialect::PostgreSQL && eat("LATERAL");
   if (lateralKeyword) noteReferencedName(NameCompletionKind::RowFunction);
   const bool json = at("JSON_TABLE") && at("(", 1);
-  if (json && (context_.dialect != Dialect::MySQL || s.kind != StatementKind::Select))
-    fail("JSON_TABLE relation is supported in MySQL SELECT queries",
-         DiagnosticCode::UnsupportedSyntax);
+  const bool pgJson = json && context_.dialect == Dialect::PostgreSQL &&
+                      context_.options.extension == SqlExtension::None;
+  if (json && !pgJson && (context_.dialect != Dialect::MySQL || s.kind != StatementKind::Select))
+    fail("JSON_TABLE is unavailable in this statement or dialect", DiagnosticCode::UnsupportedSyntax);
   const auto function=postgresRowFunctionAhead();
   const bool builtin = function != PostgresRowFunction::None && s.kind == StatementKind::Select;
   const bool postgresFunction = builtin || postgresTableFunctionAhead();
-  if (lateralKeyword && !postgresFunction)
+  if (lateralKeyword && !postgresFunction && !pgJson)
     fail("a leading LATERAL currently requires a PostgreSQL function row source",
          DiagnosticCode::UnsupportedSyntax);
-  auto source = json ? jsonTableSource()
+  auto source = pgJson ? postgresJsonTableSource() : json ? jsonTableSource()
       : builtin ? postgresFunctionSource(function)
       : postgresFunction ? postgresTableFunctionSource()
       : sqlServerTableFunctionAhead() ? sqlServerTableFunctionSource()
+      : sqliteJsonWalkAhead() ? sqliteJsonWalkSource()
       : table(JoinKind::First, false, false, SqlServerHintSite::From, true);
   source.sourceLateralKeyword = lateralKeyword;
-  if (postgresFunction) source.lateralOuter = preceding;
+  if (postgresFunction || pgJson) source.lateralOuter = preceding;
   Relation r;
   r.table = s.tables.size();
   r.range = source.range;
@@ -295,8 +297,10 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding) {
       noteReferencedName(NameCompletionKind::RowFunction);
     if (apply && context_.dialect != Dialect::SQLServer && context_.dialect != Dialect::Oracle)
       fail("APPLY is unavailable in this dialect", DiagnosticCode::UnsupportedSyntax);
-    const bool genericPostgresAhead = postgresTableFunctionAhead() &&
-        (s.kind != StatementKind::Select || postgresRowFunctionAhead() == PostgresRowFunction::None);
+    const bool pgJsonAhead = context_.dialect == Dialect::PostgreSQL &&
+        context_.options.extension == SqlExtension::None && at("JSON_TABLE") && at("(", 1);
+    const bool genericPostgresAhead = pgJsonAhead || (postgresTableFunctionAhead() &&
+        (s.kind != StatementKind::Select || postgresRowFunctionAhead() == PostgresRowFunction::None));
     if (lateral && !genericPostgresAhead && (s.kind != StatementKind::Select || natural ||
         (!(at("(") && derivedTableAhead()) && !postgresTableFunctionAhead() &&
          !sqlServerTableFunctionAhead()) ||
@@ -308,7 +312,8 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding) {
     r.right = tableFactor(s, preceding);
     const auto &rightRelation = s.relations[r.right - 1];
     const auto *rightTable = rightRelation.left ? nullptr : &s.tables[rightRelation.table];
-    const bool genericPostgresFunction = rightTable && rightTable->postgresTableFunction;
+    const bool genericPostgresFunction = rightTable &&
+        (rightTable->postgresTableFunction || rightTable->postgresJsonTable);
     const bool postgresFunction = rightTable &&
         (genericPostgresFunction || rightTable->postgresFunction != PostgresRowFunction::None);
     const bool postgresLateral = lateralKeyword || postgresFunction;
@@ -381,7 +386,7 @@ void Parser::fromClause(Statement &s) {
         r.lateral = r.implicitLateral = true;
         leaf.lateralLeft = left;
       }
-      if (leaf.postgresFunction != PostgresRowFunction::None || leaf.postgresTableFunction)
+      if (leaf.postgresFunction != PostgresRowFunction::None || leaf.postgresTableFunction || leaf.postgresJsonTable)
         r.lateral = true;
     }
     left = relation(s, std::move(r));

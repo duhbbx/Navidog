@@ -1,0 +1,12 @@
+# Independently verified on TiDB 8.5.3.
+case native-member-of valid <<SQL
+SELECT JSON_ARRAY(1,2) MEMBER OF (JSON_ARRAY(JSON_ARRAY(1,2)));
+SQL
+
+case no-mysql-shorthand syntax-error ExpectedToken <<SQL
+SELECT 1 MEMBER (JSON_ARRAY(1));
+SQL
+
+case untyped-null semantic-error InvalidQueryShape <<SQL
+SELECT 1 MEMBER OF (NULL);
+SQL

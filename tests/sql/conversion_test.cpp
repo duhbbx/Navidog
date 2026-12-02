@@ -35,6 +35,15 @@ public:
 int main() {
   try {
     {
+      const std::string source="CREATE PROCEDURE audit_string_loop() BEGIN DECLARE i INT DEFAULT 1; DECLARE s2_len INT DEFAULT 10; DECLARE cv1 VARBINARY(255) DEFAULT ''; WHILE i <= s2_len DO SET cv1 = INSERT(cv1, i + 1, 1, CHAR(i)); SET i = i + 1; END WHILE; END;";
+      const auto routine=compileRoutine(Dialect::MySQL,source);
+      require(routine.ok(),routine.diagnostics.empty()?"missing routine body":routine.diagnostics.front().message.c_str());
+      const auto script=checkSqlScript(Dialect::MySQL,source);
+      require(script.ok(),script.diagnostics.empty()?"incomplete script":script.diagnostics.front().message.c_str());
+      good(Dialect::MySQL,Dialect::MySQL,source);
+    }
+
+    {
       constexpr auto my = Dialect::MySQL;
       const std::string lock = "LOCK TABLE inventory AS sample LOW_PRIORITY WRITE;";
       require(!compile(my, lock)->ok(), "removed LOW_PRIORITY WRITE accepted in default MySQL grammar");

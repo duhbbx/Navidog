@@ -259,12 +259,16 @@ std::string_view sqlServerRowFunctionName(SqlServerRowFunction kind) {
   case SqlServerRowFunction::OpenJson: return "OPENJSON";
   case SqlServerRowFunction::StringSplit: return "STRING_SPLIT";
   case SqlServerRowFunction::GenerateSeries: return "GENERATE_SERIES";
+  case SqlServerRowFunction::ContainsTable: return "CONTAINSTABLE";
+  case SqlServerRowFunction::FreeTextTable: return "FREETEXTTABLE";
   case SqlServerRowFunction::UserDefined: return {};
   }
   return {};
 }
 bool Parser::sqlServerTableFunctionAhead() const {
-  if (context_.dialect != Dialect::SQLServer || !nameToken()) return false;
+  if (context_.dialect != Dialect::SQLServer) return false;
+  if ((at("CONTAINSTABLE") || at("FREETEXTTABLE")) && at("(", 1)) return true;
+  if (!nameToken()) return false;
   auto end = std::size_t{1};
   while (at(".", end) && end < 9) end += 2;
   const bool legacyLock = sqlServerLegacyHintAhead(end) && at(")", end + 2);
@@ -274,16 +278,26 @@ TableSource Parser::sqlServerTableFunctionSource() {
   const auto start = current().range.begin;
   TableSource source;
   auto function = std::make_shared<SqlServerTableFunctionSyntax>();
-  source.name = referencedName(NameCompletionKind::RowFunction);
-  if (source.name.size() > 3)
-    fail("remote table-valued functions are unavailable in SQL Server", DiagnosticCode::UnsupportedSyntax);
+  if (at("CONTAINSTABLE") || at("FREETEXTTABLE")) {
+    const auto token = take();
+    source.name = {{context_.ast.intern(token.value), false, token.range}};
+    function->kind = asciiUpper(token.value) == "CONTAINSTABLE" ? SqlServerRowFunction::ContainsTable
+                                                                : SqlServerRowFunction::FreeTextTable;
+  } else {
+    source.name = referencedName(NameCompletionKind::RowFunction);
+    if (source.name.size() > 3)
+      fail("remote table-valued functions are unavailable in SQL Server", DiagnosticCode::UnsupportedSyntax);
+  }
   if (source.name.size() == 1 && !source.name.front().quoted) {
     const auto spelling = asciiUpper(std::string(context_.ast.identifier(source.name.front().identifier)));
     for (const auto kind : {SqlServerRowFunction::OpenJson, SqlServerRowFunction::StringSplit, SqlServerRowFunction::GenerateSeries})
       if (spelling == sqlServerRowFunctionName(kind)) function->kind = kind;
   }
   expect("(");
-  if (!eat(")")) {
+  if (sqlServerRankedFullText(function->kind)) {
+    sqlServerFullTextTableArguments(*function);
+    expect(")");
+  } else if (!eat(")")) {
     do {
       syntaxNode();
       if (at("DISTINCT") || at("ALL"))

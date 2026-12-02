@@ -1,0 +1,48 @@
+catalog returning_fixture <<DDL
+CREATE TABLE audit_items (id INT PRIMARY KEY, value INT NOT NULL);
+CREATE TABLE audit_input (id INT, source_value INT);
+DDL
+
+case insert-returning-values valid catalog=returning_fixture <<SQL
+INSERT INTO audit_items(id, value) VALUES(1,5), (2,8) RETURNING id, value + 1 AS next_value;
+SQL
+
+case insert-returning-set valid catalog=returning_fixture <<SQL
+INSERT INTO audit_items SET id=1, value=5 RETURNING audit_items.*;
+SQL
+
+case insert-returning-source-scope semantic-error UnknownColumn catalog=returning_fixture <<SQL
+INSERT INTO audit_items SELECT id, source_value FROM audit_input RETURNING source_value;
+SQL
+
+case replace-returning-subquery valid catalog=returning_fixture <<SQL
+REPLACE INTO audit_items VALUES(1,5) RETURNING id, (SELECT MAX(source_value) FROM audit_input) AS maximum;
+SQL
+
+case returning-duplicate-key-update valid catalog=returning_fixture <<SQL
+INSERT INTO audit_items VALUES(1,5) ON DUPLICATE KEY UPDATE value = value + 1 RETURNING id, value;
+SQL
+
+case delete-returning-order-limit valid catalog=returning_fixture <<SQL
+DELETE FROM audit_items WHERE value > 1 ORDER BY value DESC LIMIT 1 RETURNING id, value;
+SQL
+
+case delete-multi-table-returning syntax-error ExpectedToken catalog=returning_fixture <<SQL
+DELETE a FROM audit_items a JOIN audit_input b ON b.id=a.id RETURNING a.id;
+SQL
+
+case update-returning-older-server syntax-error catalog=returning_fixture <<SQL
+UPDATE audit_items SET value = value + 1 RETURNING id;
+SQL
+
+case returning-aggregate semantic-error InvalidQueryShape catalog=returning_fixture <<SQL
+INSERT INTO audit_items VALUES(1,5) RETURNING SUM(value);
+SQL
+
+case returning-window semantic-error InvalidQueryShape catalog=returning_fixture <<SQL
+INSERT INTO audit_items VALUES(1,5) RETURNING RANK() OVER (ORDER BY value);
+SQL
+
+case returning-into syntax-error ExpectedToken catalog=returning_fixture <<SQL
+DELETE FROM audit_items RETURNING id INTO @returned;
+SQL

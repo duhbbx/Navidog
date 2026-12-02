@@ -51,6 +51,7 @@ navidog::sql::Dialect displayDialect(navidog::sql::compiler::Dialect dialect) {
   case sc::Dialect::Oracle: return View::Oracle;
   case sc::Dialect::SQLServer: return View::SQLServer;
   case sc::Dialect::SQLite: return View::SQLite;
+  case sc::Dialect::H2:
   case sc::Dialect::PostgreSQL: return View::PostgreSQL;
   }
   return View::PostgreSQL;
@@ -239,7 +240,7 @@ SqlEditor::SqlEditor(QWidget *parent)
   diagnosticCard_ = new navidog::ui::DiagnosticCard(this);
   diagnosticController_ = new SqlDiagnosticController(
       [this] {
-        return toPlainText();
+        return textSnapshot();
       },
       this);
   connect(diagnosticController_, &SqlDiagnosticController::updated, this,
@@ -255,7 +256,7 @@ SqlEditor::SqlEditor(QWidget *parent)
   completionController_ = new SqlCompletionController(
       [this] {
         return std::pair<QString, int>{document()->characterCount() > sqlSelectionLimit + 1
-                                           ? QString{} : toPlainText(),
+                                           ? QString{} : textSnapshot(),
                                        textCursor().position()};
       },
       this);
@@ -670,12 +671,16 @@ void SqlEditor::setDiagnosticContext(navidog::DatabaseKind kind,
                                      const QString &database,
                                      const QString &schema,
                                      bool calciteExtensions, std::optional<int> postgresMajor,
-                                     bool mysqlLegacyLockPriority, std::optional<int> oracleMajor) {
+                                     bool mysqlLegacyLockPriority, std::optional<int> oracleMajor,
+                                         std::optional<std::pair<int, int>> mariaDbVersion,
+                                         std::optional<navidog::sql::compiler::MySqlVersion> mySqlVersion) {
   extension_ = navidog::compilerExtensionFor(kind);
   setHighlightDialect(displayDialect(kind));
   highlighter_->setCommandMode(navidog::isCommandDatabase(kind) ? kind : navidog::DatabaseKind::Unknown);
-  diagnosticController_->setContext(kind, database, schema, calciteExtensions, postgresMajor, mysqlLegacyLockPriority, oracleMajor);
-  completionController_->setContext(kind, database, schema, calciteExtensions, postgresMajor, mysqlLegacyLockPriority, oracleMajor);
+  mariaDbVersion_ = mariaDbVersion;
+  mySqlVersion_ = mySqlVersion;
+  diagnosticController_->setContext(kind, database, schema, calciteExtensions, postgresMajor, mysqlLegacyLockPriority, oracleMajor, mariaDbVersion, mySqlVersion);
+  completionController_->setContext(kind, database, schema, calciteExtensions, postgresMajor, mysqlLegacyLockPriority, oracleMajor, mariaDbVersion, mySqlVersion);
 }
 void SqlEditor::setQuerySafetyPolicy(const navidog::QuerySafetyPolicy& policy) {
   setLiveSafetyMarks({});
@@ -842,6 +847,8 @@ void SqlEditor::enableLargeDocument() {
   if (largeDocument_)
     return;
   largeDocument_ = true;
+  snapshotDocument_ = nullptr;
+  snapshotText_.clear();
   diagnosticController_->setSuspended(true);
   completionController_->invalidate();
   // Defer detaching after a live edit because Qt may still be notifying the
@@ -875,6 +882,16 @@ bool requiresLargeEditor(const QString &text) {
 }
 }
 
+QString SqlEditor::textSnapshot() const {
+  const auto *source = document();
+  if (snapshotDocument_ != source || snapshotRevision_ != source->revision()) {
+    snapshotDocument_ = source;
+    snapshotRevision_ = source->revision();
+    snapshotText_ = toPlainText();
+  }
+  return snapshotText_;
+}
+
 void SqlEditor::setPlainText(const QString &text) {
   if (!largeDocument_ && requiresLargeEditor(text)) {
     enableLargeDocument();
@@ -904,6 +921,8 @@ void SqlEditor::observeDocument() {
 }
 
 void SqlEditor::installLargeDocument(QTextDocument *source) {
+  snapshotDocument_ = nullptr;
+  snapshotText_.clear();
   const navidog::OperationTimer elapsed(navidog::TimedOperation::DisplaySqlFile);
   const int top = verticalScrollBar()->value();
   const int left = horizontalScrollBar()->value();

@@ -14,8 +14,10 @@ TableDesignController::TableDesignController(TablePane &pane, navidog::QueryServ
     connect(&pane_, &TablePane::reloadRequested, this, &TableDesignController::reload);
     connect(&pane_, &TablePane::saveRequested, this, &TableDesignController::save);
     connect(&pane_, &TablePane::stopRequested, this, [this] {
-        if (operation_ != Operation::Idle)
-            service_.cancel();
+        if (operation_ == Operation::Read)
+            service_.cancelRead(requestId_);
+        else if (operation_ == Operation::Save)
+            service_.cancelOperation();
     });
     connect(&service_, &navidog::QueryService::tableDesignCompleted,
             this, &TableDesignController::complete);
@@ -24,7 +26,7 @@ TableDesignController::TableDesignController(TablePane &pane, navidog::QueryServ
 void TableDesignController::reload() {
     if (pane_.property("closingWorkspace").toBool() || operation_ != Operation::Idle)
         return;
-    if (service_.busy()) {
+    if (service_.operationBusy()) {
         emit statusChanged("请等待当前操作完成后重新读取");
         return;
     }

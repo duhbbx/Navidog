@@ -657,6 +657,8 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
         context.fail(q.origin,"local planning requires read-only, bound CTEs");
     if (q.selectInto)
       context.fail(q.origin, "procedural SELECT INTO changes local state and requires a routine plan");
+    if (q.limitUnit == compiler::RowLimitUnit::Percent)
+      context.fail(q.origin, "Oracle percentage pagination requires the native query planner");
     if (q.limitWithTies && (q.kind != compiler::StatementKind::Select ||
         !q.limit || q.limit >= q.expressions.size() ||
         (q.orderBy.empty() && model.sourceDialect != compiler::Dialect::Oracle)))
@@ -676,6 +678,8 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
     }
     if (q.kind==compiler::StatementKind::Merge) {
       using namespace compiler;
+      if (q.h2MergeKeys)
+        context.fail(q.origin, "H2 KEY-based MERGE requires the database optimizer");
       if (!q.mergeOn || q.mergeOn>=q.expressions.size() || !q.targetTable ||
           *q.targetTable>=q.tables.size() || !q.sourceFrom || q.sourceFrom>=q.relations.size() ||
           q.mergeClauses.empty() || q.mergeClauses.size()>256 || q.limit || q.offset)
@@ -719,6 +723,10 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
         }))
       context.fail(q.origin, "identity overrides must use the database optimizer");
     if (q.prewhere || q.qualify || q.systemTime || q.limitBy || q.groupByAll ||
+        q.clickHouseInterpolation ||
+        std::any_of(q.orderBy.begin(), q.orderBy.end(), [](const auto &item) {
+          return bool(item.clickHouseFill);
+        }) ||
         std::any_of(q.tables.begin(), q.tables.end(), [](const auto &table) {
           return table.finalRead || table.clickHouseSampling || !table.partitionSelection.empty();
         }))

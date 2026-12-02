@@ -76,9 +76,8 @@ QueryResult readQueryPlan(const ConnectionProfile &profile, const QString &text,
                   .toUpper();
       break;
     }
-  if (!QStringList{"SELECT", "WITH", "INSERT", "UPDATE", "DELETE", "MERGE",
-                   "REPLACE"}
-           .contains(first))
+  const bool h2Query = k == DatabaseKind::H2 && (first == "TABLE" || first == "VALUES");
+  if (!h2Query && !QStringList{"SELECT", "WITH", "INSERT", "UPDATE", "DELETE", "MERGE", "REPLACE"}.contains(first))
     fail("执行计划仅支持 SELECT / WITH / INSERT / UPDATE / DELETE / MERGE "
          "等数据语句");
   if (binding) {
@@ -131,6 +130,8 @@ QueryResult readQueryPlan(const ConnectionProfile &profile, const QString &text,
   }
   if (k == DatabaseKind::SQLite)
     return document(checked(*db, "EXPLAIN QUERY PLAN " + statement, limits, cancel,trace,binding));
+  if (k == DatabaseKind::H2)
+    return document(checked(*db, "EXPLAIN PLAN FOR " + statement, limits, cancel, trace, binding));
   if (k == DatabaseKind::DuckDb)
     return document(checked(*db, "EXPLAIN (FORMAT JSON) " + statement, limits, cancel, trace,binding));
   if (k == DatabaseKind::ClickHouse) {

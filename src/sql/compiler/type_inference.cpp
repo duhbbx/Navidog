@@ -414,6 +414,62 @@ SqlType pgCommon(const std::vector<SqlType> &types) {
   }
   return chosen;
 }
+bool nonJsonMySqlType(TypeFamily family) {
+  switch (family) {
+  case TypeFamily::Integer: case TypeFamily::Numeric: case TypeFamily::Decimal: case TypeFamily::Floating:
+  case TypeFamily::Boolean: case TypeFamily::Date: case TypeFamily::Time:
+  case TypeFamily::Timestamp: case TypeFamily::Interval:
+    return true;
+  default:
+    return false;
+  }
+}
+std::string_view trimMySqlNumber(std::string_view text) {
+  constexpr std::string_view whitespace = " \t\r\n\f\v";
+  const auto begin = text.find_first_not_of(whitespace);
+  if (begin == text.npos) return {};
+  return text.substr(begin, text.find_last_not_of(whitespace) - begin + 1);
+}
+bool mySqlJsonDefaultFits(const ModelSelect &query, const ModelExpression &expression, const SqlType &type) {
+  const auto *literal = &expression;
+  bool negative = false;
+  if (expression.kind == ExprKind::Unary && expression.operands.size() == 1) {
+    negative = expression.value == "-";
+    literal = &query.expressions.at(expression.operands.front());
+  }
+  if (type.family == TypeFamily::VarCharacter && type.length && literal->kind == ExprKind::String &&
+      std::none_of(literal->value.begin(), literal->value.end(), [](unsigned char ch) { return ch >= 128; }))
+    return literal->value.size() <= *type.length;
+  if (type.family != TypeFamily::Integer && type.family != TypeFamily::Decimal) return true;
+  if (literal->kind != ExprKind::Number && literal->kind != ExprKind::String) return true;
+
+  auto value = trimMySqlNumber(literal->value);
+  if (!value.empty() && (value.front() == '-' || value.front() == '+')) {
+    negative = value.front() == '-';
+    value.remove_prefix(1);
+  }
+  if (type.family == TypeFamily::Integer) {
+    if (literal->kind == ExprKind::Number && value.find_first_of("eE") != value.npos) return true;
+    std::uint64_t magnitude = 0;
+    if (value.empty()) return false;
+    const auto end = value.data() + value.size();
+    const auto integer = std::from_chars(value.data(), end, magnitude);
+    if (integer.ec != std::errc{} || integer.ptr != end) return false;
+    if (type.unsignedInteger.value_or(false)) return !negative || magnitude == 0;
+    return magnitude <= std::uint64_t(std::numeric_limits<std::int64_t>::max()) + unsigned(negative);
+  }
+  if (!type.precision || !type.scale || value.empty()) return true;
+  const auto dot = value.find('.');
+  const auto whole = value.substr(0, dot);
+  const auto fraction = dot == value.npos ? std::string_view{} : value.substr(dot + 1);
+  if (whole.find_first_not_of("0123456789") != whole.npos ||
+      fraction.find_first_not_of("0123456789") != fraction.npos)
+    return true; // Native exponent and character-set conversion.
+  const auto first = whole.find_first_not_of('0');
+  const auto last = fraction.find_last_not_of('0');
+  return (first == whole.npos || whole.size() - first <= std::size_t(*type.precision - *type.scale)) &&
+         (last == fraction.npos || last < std::size_t(*type.scale));
+}
 class Inference {
   Compilation &c;
   std::vector<std::vector<unsigned char>> states;
@@ -459,6 +515,18 @@ class Inference {
     return pgCommon(types);
   }
   SqlType arrayType(QueryId query,ExprId id,const ModelExpression &e,std::vector<SqlType> elements) {
+    if (c.dialect == Dialect::H2) {
+      int dimensions = 0;
+      for (auto &element : elements) {
+        dimensions = std::max(dimensions, element.arrayDimensions);
+        element.arrayDimensions = 0;
+      }
+      auto type = commonResult(elements, e.origin);
+      if (elements.empty()) type.family = TypeFamily::Null;
+      type.arrayDimensions = dimensions + 1;
+      type.nullability = Nullability::NotNull;
+      return type;
+    }
     const auto key=std::make_pair(query,id);
     const auto expected=arrayCastTypes.find(key);
     if (elements.empty() && expected==arrayCastTypes.end()) {
@@ -765,11 +833,27 @@ class Inference {
       table.pivotInput=std::make_shared<const TableDefinition>(std::move(input));
     }
   }
+  SqlType h2UnnestElement(QueryId query, ExprId argument, std::size_t depth) {
+    auto type = expression(query, argument, depth + 1);
+    if (type.arrayDimensions) {
+      --type.arrayDimensions;
+    } else if (type.opaqueName.empty() || asciiUpper(type.opaqueName.back()) != "JSON") {
+      const auto original = type.family;
+      type = {};
+      if (original != TypeFamily::Unknown) type.family = TypeFamily::Null;
+    }
+    type.nullability = Nullability::Nullable;
+    return type;
+  }
+
   SqlType binding(const ColumnBinding &binding,std::size_t depth) {
     if(!binding.scope || binding.scope>c.model.queries.size())return {};
     const auto &q=c.model.queries[binding.scope-1];
     if(binding.table>=q.tables.size())return {};
     const auto &table=q.tables[binding.table];SqlType type;
+    if (const auto &function = table.h2RowFunction;
+        function && function->kind == H2RowFunctionKind::Unnest && binding.column < function->arguments.size())
+      return h2UnnestElement(q.id, function->arguments[binding.column], depth);
     if(q.valuesQuery && binding.table==0) {
       const auto key=std::make_pair(binding.scope,binding.column);
       if(auto known=valuesTypes.find(key);known!=valuesTypes.end())type=known->second;
@@ -823,7 +907,8 @@ class Inference {
     if(type.family==TypeFamily::Unknown && table.definition && binding.column<table.definition->columns.size()) {
       const auto &column=table.definition->columns[binding.column];
       type=column.sqlType?*column.sqlType:categoryType(column.type);
-      if(!q.catalogChecked)type.nullability=Nullability::Unknown;
+      if (table.h2RowFunction) type.nullability = Nullability::Nullable;
+      else if(!q.catalogChecked)type.nullability=Nullability::Unknown;
       else if(column.nonNullKnown || (table.definition->primaryKeyKnown && std::find(table.definition->primaryKey.begin(),table.definition->primaryKey.end(),column.name)!=table.definition->primaryKey.end()))type.nullability=Nullability::NotNull;
     }
     const bool mergeOutputNullable=c.dialect==Dialect::SQLServer && q.kind==StatementKind::Merge &&
@@ -929,6 +1014,7 @@ class Inference {
     }
     else if(e.localSymbol && localTypes.count(e.localSymbol) && localTypes.at(e.localSymbol))type=*localTypes.at(e.localSymbol);
     else if(e.binding)type=binding(*e.binding,depth+1);
+    else if(e.oracleVersionColumn)type=oracleVersionColumnType(e.name.back()).value_or(SqlType{});
     else if(e.rowBinding) {
       const auto &row = *e.rowBinding;
       const auto &owner = c.model.queries.at(row.scope - 1);
@@ -955,6 +1041,10 @@ class Inference {
       type=categoryType(c.dialect==Dialect::Oracle && e.value.empty()?ValueType::Null:ValueType::String,Nullability::NotNull);
       type.flavor=c.dialect==Dialect::PostgreSQL?"untyped-string-literal":"connection-string-literal";
       if(c.dialect==Dialect::PostgreSQL)type.family=TypeFamily::Unknown;
+      else if (c.dialect == Dialect::H2) {
+        type.family = TypeFamily::VarCharacter;
+        type.lengthUnit = LengthUnit::Characters;
+      }
       break;
     case ExprKind::Parameter:
       if (c.dialect == Dialect::SQLite && q.sqliteMaintenance && q.sqliteMaintenance->filename == id)
@@ -967,7 +1057,8 @@ class Inference {
       }
       break;
     case ExprKind::Number:
-      if (c.dialect == Dialect::PostgreSQL) {
+      if (c.dialect == Dialect::PostgreSQL ||
+          (c.dialect == Dialect::H2 && e.value.find_first_not_of("0123456789") == std::string::npos)) {
         type = pgNumericLiteral(e.value);
         if (type.family == TypeFamily::Decimal) e.type = ValueType::Decimal;
       } else if (c.dialect == Dialect::SQLServer) {
@@ -1112,6 +1203,19 @@ class Inference {
     }
     case ExprKind::Binary: {
       const auto a=child(0),b=child(1);
+      if (e.value == "MEMBER OF") {
+        const auto &right = q.expressions.at(e.operands.at(1));
+        if (right.kind == ExprKind::Row || nonJsonMySqlType(b.family) ||
+            (c.dialect == Dialect::TiDB && right.kind == ExprKind::Null))
+          c.report(DiagnosticCode::InvalidQueryShape, right.origin,
+                   "MEMBER OF expects a JSON document or JSON text as the right operand");
+        if (right.kind == ExprKind::String && !possibleJsonLiteral(right.value, true))
+          c.report(DiagnosticCode::InvalidQueryShape, right.origin,
+                   "invalid JSON text on the right of MEMBER OF");
+        type.family = TypeFamily::Boolean;
+        type.nullability = combined(operands);
+        break;
+      }
       const bool pg=c.dialect==Dialect::PostgreSQL,ora=c.dialect==Dialect::Oracle;
       if(e.value=="+" || e.value=="-") {
         const auto dateTime=[](const SqlType &t){return t.family==TypeFamily::Date || t.family==TypeFamily::Time || t.family==TypeFamily::Timestamp;};
@@ -1196,6 +1300,11 @@ class Inference {
     case ExprKind::Subscript: {
       type=child(0);
       type.nullability=Nullability::Nullable;
+      if (c.dialect == Dialect::H2) {
+        if (type.arrayDimensions) --type.arrayDimensions;
+        else type = {};
+        break;
+      }
       const auto nativeJson=[&](std::string_view name) {
         return !type.opaqueName.empty() && type.opaqueName.back()==name &&
             (type.opaqueName.size()==1 || (type.opaqueName.size()==2 && type.opaqueName.front()=="pg_catalog"));
@@ -1243,14 +1352,84 @@ class Inference {
     }
     case ExprKind::BinaryLiteral:
       type.family = TypeFamily::VarBinary;
-      type.length = (e.value.size() + 1) / 2;
+      if (isMySqlDialect(c.dialect) && mySqlBinaryLiteral(e.value)) {
+        const auto prefix = asciiUpper(std::string_view(e.value).substr(0, 2));
+        const bool quoted = e.value[1] == '\'';
+        const bool bits = prefix == "0B" || prefix == "B'";
+        const auto count = e.value.size() - 2 - std::size_t(quoted);
+        type.length = bits ? (count + 7) / 8 : (count + 1) / 2;
+      } else {
+        type.length = (e.value.size() + 1) / 2;
+      }
       type.lengthUnit = LengthUnit::Bytes;
       type.nullability = Nullability::NotNull;
       break;
     case ExprKind::OutputArgument:
     case ExprKind::NamedArgument: type = child(0); break;
     case ExprKind::Call: {
+      if (e.postgresJson) {
+        if (e.castType) {
+          const auto resolved = resolveDeclaredType(*e.castType, c.dialect, TypeUse::Cast);
+          if (resolved.error.empty()) type = resolved.type;
+          else c.report(DiagnosticCode::InvalidQueryShape, e.castType->origin, resolved.error);
+        } else {
+          switch (e.postgresJson->function) {
+          case PostgresJsonFunction::Exists: type.family = TypeFamily::Boolean; break;
+          case PostgresJsonFunction::Value: type.family = TypeFamily::String; break;
+          case PostgresJsonFunction::Query: type.opaqueName = {"jsonb"}; break;
+          }
+        }
+        type.nullability = Nullability::Nullable;
+        break;
+      }
       const auto op=builtinOperator(c.dialect,e.name,e.nameQuoted,e.argumentCount());
+      if (e.mySqlJsonValue) {
+        const auto &document = q.expressions.at(e.operands.front());
+        const auto &path = q.expressions.at(e.operands.at(1));
+        if (document.kind == ExprKind::Row || nonJsonMySqlType(child(0).family))
+          c.report(DiagnosticCode::InvalidQueryShape, document.origin, "JSON_VALUE expects a JSON document or JSON text");
+        else if (document.kind == ExprKind::String && !possibleJsonLiteral(document.value, true))
+          c.report(DiagnosticCode::InvalidQueryShape, document.origin, "invalid JSON_VALUE document literal");
+        if (asciiUpper(e.mySqlJsonValue->pathIntroducer) == "_BINARY" || !possibleMySqlJsonPath(path.value))
+          c.report(DiagnosticCode::InvalidQueryShape, path.origin, "invalid MySQL JSON_VALUE path");
+        if (e.castType) {
+          const auto resolved = resolveDeclaredType(*e.castType, Dialect::MySQL, TypeUse::Cast);
+          type = resolved.type;
+          if (!resolved.error.empty())
+            c.report(DiagnosticCode::InvalidQueryShape, e.castType->origin, resolved.error);
+          else
+            for (std::size_t i = 2; i < e.operands.size(); ++i) {
+              const auto &fallback = q.expressions.at(e.operands[i]);
+              if (!mySqlJsonDefaultFits(q, fallback, type))
+                c.report(DiagnosticCode::InvalidQueryShape, fallback.origin,
+                         "JSON_VALUE default is incompatible with the declared return type");
+            }
+        } else {
+          type.family = TypeFamily::VarCharacter;
+          type.length = 512;
+          type.lengthUnit = LengthUnit::Characters;
+        }
+        if (type.family == TypeFamily::VarCharacter && !type.nationalCharacter.value_or(false)) {
+          const auto &charset = e.mySqlJsonValue->characterSet;
+          type.characterSet = {charset.empty() ? "utf8mb4" : charset};
+          if (asciiUpper(charset) == "BINARY") {
+            type.family = TypeFamily::VarBinary;
+            type.lengthUnit = LengthUnit::Bytes;
+          } else if (charset.empty() && c.options.mySqlVersion &&
+                     c.options.mySqlVersion->major == 8 && c.options.mySqlVersion->minor == 4) {
+            type.collation = {"utf8mb4_0900_bin"};
+          }
+        }
+        type.nullability = Nullability::Nullable;
+        break;
+      }
+      if (jsonMembershipDialect(c.dialect) && op && !e.routineResolved &&
+          (op->name == "JSON_ARRAY" || op->name == "JSON_OBJECT" || op->name == "JSON_EXTRACT")) {
+        type = {};
+        type.opaqueName = {"json"};
+        type.nullability = op->name == "JSON_EXTRACT" ? Nullability::Nullable : Nullability::NotNull;
+        break;
+      }
       if (e.postgresAggregateOrder) operands.resize(e.argumentCount());
       if (c.dialect == Dialect::PostgreSQL && op &&
           (!e.routineResolved || e.routineSchema == "pg_catalog")) {
@@ -1948,6 +2127,19 @@ public:
       for (auto &queryStates : states) std::fill(queryStates.begin(), queryStates.end(), 0);
       inferExpressions();
     }
+    if (c.dialect == Dialect::H2)
+      for (auto &q : c.model.queries)
+        for (auto &table : q.tables) {
+          const auto &function = table.h2RowFunction;
+          if (!function || function->kind != H2RowFunctionKind::Unnest || !table.definition) continue;
+          auto definition = *table.definition;
+          for (std::size_t i = 0; i < function->arguments.size(); ++i) {
+            auto type = h2UnnestElement(q.id, function->arguments[i], 0);
+            definition.columns[i].type = valueCategory(type);
+            definition.columns[i].sqlType = std::make_shared<const SqlType>(std::move(type));
+          }
+          table.definition = std::make_shared<const TableDefinition>(std::move(definition));
+        }
     if (c.dialect==Dialect::PostgreSQL)
       for (auto &q:c.model.queries)
         for (auto &t:q.tables)

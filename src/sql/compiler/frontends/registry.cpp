@@ -6,6 +6,8 @@ std::unique_ptr<Parser> createParser(Compilation &c) {
         return std::make_unique<MySQLParser>(c);
     case Dialect::PostgreSQL:
         return std::make_unique<PostgreSQLParser>(c);
+    case Dialect::H2:
+        return std::make_unique<H2Parser>(c);
     case Dialect::Oracle:
         return std::make_unique<OracleParser>(c);
     case Dialect::SQLite:

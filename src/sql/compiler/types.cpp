@@ -117,6 +117,12 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
   TypeResolution result;auto &type=result.type;
   type.arrayDimensions=dialect==Dialect::PostgreSQL && syntax.arrayDimensions>0?1:syntax.arrayDimensions;
   if(syntax.name.empty())return result;
+  if (dialect == Dialect::H2)
+    for (const auto maximum : syntax.h2ArrayCardinalities)
+      if (maximum && *maximum > 65536) {
+        result.error = "H2 array cardinality cannot exceed 65536";
+        return result;
+      }
   if(dialect==Dialect::SQLite) {
     type.sqliteAffinity=true;type.opaqueName=syntax.name;type.opaqueModifiers=syntax.modifiers;
     for(const auto &arg:syntax.arguments)type.opaqueArguments.push_back(std::to_string(int(arg.kind))+":"+arg.value);
@@ -224,7 +230,7 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
   if((postgresType && dialect!=Dialect::PostgreSQL) ||
      ((name=="VARCHAR2" || name=="NVARCHAR2" || name=="NUMBER" || name=="RAW" || name=="PLS_INTEGER" || name=="BINARY_INTEGER" || name=="BINARY_FLOAT" || name=="BINARY_DOUBLE") && dialect!=Dialect::Oracle) ||
      ((name=="DATETIME2" || name=="DATETIMEOFFSET") && dialect!=Dialect::SQLServer) ||
-     (name=="TINYINT" && !mysql(dialect) && dialect!=Dialect::SQLServer) ||
+     (name=="TINYINT" && !mysql(dialect) && dialect!=Dialect::SQLServer && dialect!=Dialect::H2) ||
      (name=="MEDIUMINT" && !mysql(dialect))) {opaque();return result;}
   if(syntax.name.size()!=1 || (!syntax.nameQuoted.empty() && syntax.nameQuoted.front())) {opaque();return result;}
   auto has=[&](const char *modifier){return std::find(syntax.modifiers.begin(),syntax.modifiers.end(),modifier)!=syntax.modifiers.end();};
@@ -314,6 +320,7 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     const bool fixed=((name=="CHAR" || name=="CHARACTER") && !has("VARYING")) || name=="NCHAR" || name=="BINARY";
     type.family=binary?(fixed?TypeFamily::Binary:TypeFamily::VarBinary):(fixed?TypeFamily::Character:TypeFamily::VarCharacter);
     type.lengthUnit=binary?LengthUnit::Bytes:dialect==Dialect::PostgreSQL || mysql(dialect)?LengthUnit::Characters:LengthUnit::Unknown;
+    if (dialect == Dialect::H2 && !binary) type.lengthUnit = LengthUnit::Utf16CodeUnits;
     if(dialect==Dialect::SQLServer && !binary)type.lengthUnit=name=="NCHAR" || name=="NVARCHAR" || name=="NTEXT"?LengthUnit::Utf16CodeUnits:LengthUnit::Bytes;
     if(dialect==Dialect::Oracle && !binary)type.lengthUnit=name=="NCHAR" || name=="NVARCHAR2"?LengthUnit::Characters:
         syntax.lengthSemantics==std::optional<std::string>{"CHAR"}?LengthUnit::Characters:

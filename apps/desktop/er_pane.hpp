@@ -22,6 +22,7 @@ public:
     const navidog::er::Project& project() const { return project_; }
     void useProject(navidog::er::Project);
     void importFrom(navidog::ConnectionProfile, navidog::er::ImportOptions);
+    void compareWith(navidog::ConnectionProfile, navidog::er::ImportOptions);
     void loadDetails(int index, navidog::ConnectionProfile);
     void openFile(const QString& path);
     void restore(const QJsonObject&);
@@ -31,6 +32,7 @@ public:
     void persistDraft() const;
     QJsonObject sessionState() const override;
     std::function<void()> reverseRequested;
+    std::function<void()> compareRequested;
     std::function<QString(const QString&)> connectionName;
     std::function<void(int)> detailsRequested;
     std::function<bool(const QString&)> openSqlRequested;

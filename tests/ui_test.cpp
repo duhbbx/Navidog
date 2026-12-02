@@ -577,7 +577,7 @@ private slots:
             return format.start==typeStart && format.length==3;
         }));
     }
-    void erToolbarTogglesCommentsForTheSelectedTable() {
+    void erToolbarTogglesCommentsForAllTables() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         ErPane pane(dir.path());
@@ -605,7 +605,7 @@ private slots:
         auto* comments = pane.findChild<QToolButton*>("erToggleComments");
         auto* list = pane.findChild<QListView*>("erTableList");
         auto* canvas = static_cast<navidog::ui::er::Canvas*>(pane.findChild<QWidget*>("erCanvas"));
-        QVERIFY(comments && comments->isVisible() && !comments->isEnabled());
+        QVERIFY(comments && comments->isVisible() && comments->isEnabled());
         list->setCurrentIndex(list->model()->index(0,0));
         QVERIFY(comments->isEnabled());
         const auto collapsed = canvas->arrangement().boxes[0];
@@ -616,8 +616,9 @@ private slots:
         QVERIFY(canvas->arrangement().boxes[0].height() > collapsed.height());
 
         list->setCurrentIndex(list->model()->index(1,0));
-        QVERIFY(!comments->isEnabled());
-        QVERIFY(!comments->isChecked());
+        QVERIFY(comments->isEnabled());
+        QVERIFY(comments->isChecked());
+        QVERIFY(canvas->annotationsVisible());
         list->setCurrentIndex(list->model()->index(0,0));
         QVERIFY(comments->isChecked());
         QTest::mouseClick(comments,Qt::LeftButton);
@@ -627,6 +628,52 @@ private slots:
         QVERIFY(!comments->isChecked());
         QCOMPARE(comments->text(),QString("显示注释"));
         QVERIFY(!pane.dirty());
+    }
+    void erDragKeepsPointerPositionWithExpandedComments() {
+        navidog::er::Project project;
+        for(int i=0;i<3;++i) {
+            navidog::TableDefinition t;t.node.kind="table";t.node.object=QString("table_%1").arg(i);t.comment="表注释";
+            for(int j=0;j<8;++j) {navidog::TableColumn c;c.name=QString("field_%1").arg(j);c.type="INTEGER";c.comment="字段注释";t.columns.push_back(c);}
+            project.add(t);
+        }
+        auto graph=navidog::er::makeGraph(project);auto scene=navidog::er::arrange(project,graph);navidog::er::SpatialIndex index;index.reset(scene);
+        navidog::ui::er::Canvas canvas;canvas.resize(1000,700);canvas.show();
+        qreal scale=1;canvas.zoomed=[&](qreal value){scale=value;};
+        canvas.reset(project,graph,scene,index);canvas.setAnnotationsVisible(true);canvas.select(1,true);
+        const auto before=canvas.arrangement().boxes[1].topLeft();
+        const QPoint start=canvas.rect().center(),delta(103,47);
+        bool moved=false;
+        canvas.moved=[&](int i,const QPointF& position){project.entities[i].position=position;moved=true;};
+        QTest::mousePress(&canvas,Qt::LeftButton,Qt::NoModifier,start);
+        QMouseEvent move(QEvent::MouseMove,start+delta,Qt::NoButton,Qt::LeftButton,Qt::NoModifier);
+        QApplication::sendEvent(&canvas,&move);
+        const auto during=canvas.arrangement().boxes[1].topLeft();
+        QTest::mouseRelease(&canvas,Qt::LeftButton,Qt::NoModifier,start+delta);
+        QVERIFY(moved);QCOMPARE(canvas.arrangement().boxes[1].topLeft(),during);
+        QVERIFY(QLineF(during,before+QPointF(delta)/scale).length()<2);
+        scene=navidog::er::arrange(project,graph);index.reset(scene);canvas.reset(project,graph,scene,index,true);
+        QCOMPARE(canvas.arrangement().boxes[1].topLeft(),during);
+    }
+    void erComparisonUsesOwnedDatabaseWithoutOverwritingModel() {
+        using namespace navidog;
+        QTemporaryDir dir;
+        ConnectionProfile profile;profile.driver=DatabaseKind::SQLite;profile.database=ensureDemoDatabase(dir.path());
+        auto db=connectDatabase(profile);const auto token=cancellation();
+        QVERIFY(db->execute("CREATE TABLE audit_er_compare(id INTEGER PRIMARY KEY)",{},token).error.isEmpty());
+        CatalogNode node;node.kind="table";node.object="audit_er_compare";node.schema="main";node.database=profile.database;
+        er::Project model;model.driver=profile.driver;model.schema="main";model.add(readTableDefinition(*db,profile,node,token),true);
+        ErPane pane(dir.path());pane.useProject(model);pane.show();
+        QVERIFY(db->execute("ALTER TABLE audit_er_compare ADD COLUMN added TEXT",{},token).error.isEmpty());
+        er::ImportOptions options;options.schema="main";
+        pane.compareWith(profile,options);
+        QTRY_VERIFY_WITH_TIMEOUT(pane.findChild<QDialog*>("erComparisonResult"),10000);
+        auto* tree=pane.findChild<QTreeWidget*>("erComparisonTree");QVERIFY(tree && tree->topLevelItemCount()>0);
+        QCOMPARE(pane.project().entities[0].table.columns.size(),1);QVERIFY(!pane.dirty());
+    }
+    void mysqlStringInsertInWhileHasNoEditorError() {
+        const QString sql="CREATE PROCEDURE audit_loop() BEGIN DECLARE i INT DEFAULT 1; DECLARE s2_len INT DEFAULT 10; DECLARE cv1 VARBINARY(255) DEFAULT ''; WHILE i <= s2_len DO SET cv1 = INSERT(cv1, i + 1, 1, CHAR(i)); SET i = i + 1; END WHILE; END;";
+        const auto checked=checkEditorSql(sql,navidog::DatabaseKind::MySQL,{}, {},std::make_shared<std::atomic_bool>(false));
+        for(const auto& d:checked.diagnostics) QVERIFY2(!d.error,qPrintable(d.message));
     }
     void erCanvasEditingWaitsForMouseRelease() {
         QTemporaryDir directory;
@@ -2381,11 +2428,11 @@ a
         using namespace navidog;QTemporaryDir dir;MainWindow window(dir.path());window.show();auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(pane);
         QSignalSpy done(&window,&MainWindow::queryFinished);pane->editor->setPlainText("SELECT 17 AS saved_result");pane->run->click();QTRY_COMPARE_WITH_TIMEOUT(done.count(),1,3000);QCOMPARE(pane->model->index(0,0).data().toInt(),17);
         pane->editor->setPlainText("INSERT INTO ast_never_created(id) SELECT id FROM source_items WHERE EXISTS(SELECT 1 FROM other_items);UPDATE ast_never_created SET id=3;DELETE FROM ast_never_created");
-        pane->parseAst->click();QVERIFY(pane->executing);QTRY_COMPARE_WITH_TIMEOUT(done.count(),2,3000);QCOMPARE(pane->model->index(0,0).data().toInt(),17);QCOMPARE(pane->resultTabs->currentWidget(),pane->astView);QVERIFY(pane->generatedSql->isReadOnly());QVERIFY(pane->generatedSql->toPlainText().contains("INSERT INTO"));
+        pane->parseAst->click();QVERIFY(pane->executing);QTRY_COMPARE_WITH_TIMEOUT(done.count(),2,3000);QCOMPARE(pane->model->index(0,0).data().toInt(),17);QCOMPARE(pane->resultTabs->currentWidget(),pane->astView);QVERIFY(pane->generatedSql->isReadOnly());pane->resultTabs->setCurrentWidget(pane->generatedSql->parentWidget());QVERIFY(pane->generatedSql->toPlainText().contains("INSERT INTO"));
         auto* tree=pane->findChild<QTreeView*>("queryAstTree");QVERIFY(tree);QCOMPARE(tree->model()->rowCount(),3);QVERIFY(tree->model()->index(0,0).data().toString().contains("INSERT"));
-        QCOMPARE(pane->transactionState,TransactionState::Idle);QVERIFY(pane->analysis->toPlainText().contains("仅解析 · 未执行"));
+        QCOMPARE(pane->transactionState,TransactionState::Idle);pane->resultTabs->setCurrentWidget(pane->analysis);QVERIFY(pane->analysis->toPlainText().contains("仅解析 · 未执行"));
         pane->findChild<QToolButton*>("copyUnifiedAst")->click();auto json=QJsonDocument::fromJson(QApplication::clipboard()->text().toUtf8()).array();QCOMPARE(json.size(),3);QVERIFY(!json[0].toObject()["unifiedAst"].toObject()["queries"].toArray().isEmpty());
-        pane->editor->setPlainText("SELECT FROM");pane->parseAst->click();QTRY_COMPARE_WITH_TIMEOUT(done.count(),3,3000);QCOMPARE(tree->model()->rowCount(),1);QCOMPARE(pane->model->index(0,0).data().toInt(),17);QVERIFY(pane->analysis->toPlainText().contains("本地未能解析"));
+        pane->editor->setPlainText("SELECT FROM");pane->parseAst->click();QTRY_COMPARE_WITH_TIMEOUT(done.count(),3,3000);QCOMPARE(tree->model()->rowCount(),1);QCOMPARE(pane->model->index(0,0).data().toInt(),17);pane->resultTabs->setCurrentWidget(pane->analysis);QVERIFY(pane->analysis->toPlainText().contains("本地未能解析"));
     }
     void astSelectionCanResetAndCloseWithAccessibilityActive(){
         using namespace navidog;QAccessible::setActive(true);QTemporaryDir dir;MainWindow window(dir.path());window.show();auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<QueryPane*>(tabs->currentWidget());
@@ -2508,26 +2555,26 @@ a
         auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(pane);
         pane->editor->setPlainText("WITH q AS (SELECT 41 AS n) SELECT CASE WHEN n=41 THEN n+1 ELSE 0 END AS answer FROM q");
         QTest::mouseClick(pane->run,Qt::LeftButton);QTRY_COMPARE_WITH_TIMEOUT(done.count(),1,3000);
-        QCOMPARE(pane->model->index(0,0).data().toInt(),42);QVERIFY(pane->analysis->toPlainText().contains("结构已识别"));
+        QCOMPARE(pane->model->index(0,0).data().toInt(),42);pane->resultTabs->setCurrentWidget(pane->analysis);QVERIFY(pane->analysis->toPlainText().contains("结构已识别"));
         QVERIFY(pane->analysis->toPlainText().contains("2 个语句 / 子查询节点"));QVERIFY(pane->analysis->toPlainText().contains("执行成功"));
         QCOMPARE(pane->resultTabs->tabText(pane->resultTabs->indexOf(pane->analysis)),QString("SQL 分析"));
         auto* analysis=pane->analysis;pane->editor->setPlainText("SELECT sum(1) OVER(ROWS UNBOUNDED PRECEDING EXCLUDE NO OTHERS) AS answer");
         QTest::mouseClick(pane->run,Qt::LeftButton);QTRY_COMPARE_WITH_TIMEOUT(done.count(),2,3000);
         QCOMPARE(pane->model->index(0,0).data().toInt(),1);QCOMPARE(pane->analysis,analysis);
-        QVERIFY(pane->analysis->toPlainText().contains("结构已识别"));
+        pane->resultTabs->setCurrentWidget(pane->analysis);QVERIFY(pane->analysis->toPlainText().contains("结构已识别"));
         pane->editor->setPlainText("WITH RECURSIVE q(n) AS(SELECT 1 UNION ALL SELECT n+1 FROM q WHERE n<3) SELECT MAX(n) AS answer FROM q");
         QTest::mouseClick(pane->run,Qt::LeftButton);QTRY_COMPARE_WITH_TIMEOUT(done.count(),3,3000);
         QCOMPARE(pane->model->index(0,0).data().toInt(),3);QCOMPARE(pane->analysis,analysis);
-        QVERIFY(pane->analysis->toPlainText().contains("结构已识别"));
+        pane->resultTabs->setCurrentWidget(pane->analysis);QVERIFY(pane->analysis->toPlainText().contains("结构已识别"));
         pane->editor->setPlainText("PRAGMA schema_version");
         QTest::mouseClick(pane->run,Qt::LeftButton);QTRY_COMPARE_WITH_TIMEOUT(done.count(),4,3000);
-        QVERIFY(pane->analysis->toPlainText().contains("PRAGMA · 结构已识别 · 执行成功"));
+        pane->resultTabs->setCurrentWidget(pane->analysis);QVERIFY(pane->analysis->toPlainText().contains("PRAGMA · 结构已识别 · 执行成功"));
         pane->editor->setPlainText("ANALYZE");
         QTest::mouseClick(pane->run,Qt::LeftButton);QTRY_COMPARE_WITH_TIMEOUT(done.count(),5,3000);
-        QVERIFY(pane->analysis->toPlainText().contains("ANALYZE · 结构已识别 · 执行成功"));
+        pane->resultTabs->setCurrentWidget(pane->analysis);QVERIFY(pane->analysis->toPlainText().contains("ANALYZE · 结构已识别 · 执行成功"));
         pane->editor->setPlainText("EXPLAIN QUERY PLAN SELECT 42");
         QTest::mouseClick(pane->run,Qt::LeftButton);QTRY_COMPARE_WITH_TIMEOUT(done.count(),6,3000);
-        QVERIFY(pane->analysis->toPlainText().contains("本地未能解析 · 执行成功"));
+        pane->resultTabs->setCurrentWidget(pane->analysis);QVERIFY(pane->analysis->toPlainText().contains("本地未能解析 · 执行成功"));
         pane->resultTabs->setCurrentWidget(analysis);QCOMPARE(pane->resultTabs->currentWidget(),analysis);
     }
     void queryEntrypointsCarryTreeContextAndSelectorsPreserveDrafts(){
@@ -3194,7 +3241,7 @@ a
         QCOMPARE(service.sessionCount(), 0);
     }
     void queryTabsOwnTransactionsAndShowMultipleResults(){
-        QTemporaryDir dir;MainWindow window(dir.path());window.show();auto* editor=window.findChild<SqlEditor*>();QVERIFY(editor);editor->setPlainText("SELECT 1 AS first; SELECT 2 AS second;");QSignalSpy done(&window,&MainWindow::queryFinished);window.runCurrent();QTRY_COMPARE_WITH_TIMEOUT(done.count(),1,3000);auto* results=window.findChild<QTabWidget*>("resultTabs");QCOMPARE(results->count(),7);QCOMPARE(results->tabText(1),QString("结果 2"));auto* second=qobject_cast<QTableView*>(results->widget(1));QCOMPARE(second->model()->index(0,0).data(Qt::UserRole).toInt(),2);
+        QTemporaryDir dir;MainWindow window(dir.path());window.show();auto* editor=window.findChild<SqlEditor*>();QVERIFY(editor);editor->setPlainText("SELECT 1 AS first; SELECT 2 AS second;");QSignalSpy done(&window,&MainWindow::queryFinished);window.runCurrent();QTRY_COMPARE_WITH_TIMEOUT(done.count(),1,3000);auto* results=window.findChild<QTabWidget*>("resultTabs");QCOMPARE(results->count(),7);QCOMPARE(results->tabText(1),QString("结果 2"));auto* second=qobject_cast<QTableView*>(results->widget(1));QVERIFY(second);QVERIFY(!second->model());results->setCurrentIndex(1);QVERIFY(second->model());QCOMPARE(second->model()->index(0,0).data(Qt::UserRole).toInt(),2);
         auto* begin=window.findChild<QToolButton*>("beginTransaction");auto* rollback=window.findChild<QToolButton*>("rollbackTransaction");QVERIFY(begin->isEnabled());begin->click();QTRY_COMPARE_WITH_TIMEOUT(done.count(),2,3000);QVERIFY(rollback->isEnabled());QCOMPARE(results->count(),7);QVERIFY(!begin->isEnabled());rollback->click();QTRY_COMPARE_WITH_TIMEOUT(done.count(),3,3000);QVERIFY(!rollback->isEnabled());QCOMPARE(results->count(),7);QVERIFY(begin->isEnabled());
         auto* current=window.findChild<QToolButton*>("runStatement");editor->setPlainText("SELECT 3; SELECT 4;");auto cursor=editor->textCursor();cursor.setPosition(14);editor->setTextCursor(cursor);current->click();QTRY_COMPARE_WITH_TIMEOUT(done.count(),4,3000);auto* first=window.findChild<QTableView*>("resultTable");QCOMPARE(first->model()->index(0,0).data(Qt::UserRole).toInt(),4);
     }

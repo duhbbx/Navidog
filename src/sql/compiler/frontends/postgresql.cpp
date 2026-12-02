@@ -562,21 +562,9 @@ ExprId PostgreSQLParser::paginationValue(bool restricted) {
   return value;
 }
 void PostgreSQLParser::selectPrefix(SelectStatement &s) {
-  if (!s.distinct || !eat("ON")) return;
-  if (context_.options.extension != SqlExtension::None)
+  if (s.distinct && at("ON") && context_.options.extension != SqlExtension::None)
     fail("DISTINCT ON requires dialect-specific row selection rules", DiagnosticCode::UnsupportedSyntax);
-  expect("(");
-  do {
-    syntaxNode();
-    if (s.distinctOn.size() >= context_.options.limits.columnsPerQuery)
-      fail("DISTINCT ON expression limit exceeded", DiagnosticCode::ResourceLimit);
-    if (at(")") || at(","))
-      fail("DISTINCT ON requires an expression");
-    const auto key = expression();
-    requireScalar(key);
-    s.distinctOn.push_back(key);
-  } while (eat(","));
-  expect(")");
+  distinctOnClause(s);
 }
 void PostgreSQLParser::pagination(SelectStatement &s) {
   const auto limit = [&] {

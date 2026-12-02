@@ -1,0 +1,108 @@
+catalog warehouse <<SQL
+CREATE TABLE readings (id INT PRIMARY KEY, amount INT DEFAULT 7);
+CREATE TABLE staged (id INT, amount INT);
+CREATE TABLE "MixedCase" (id INT PRIMARY KEY, "amount" INT);
+CREATE TABLE no_pk (id INT, amount INT);
+SQL
+
+case keyed-values valid catalog=warehouse <<SQL
+MERGE INTO readings (id, amount) KEY (id) VALUES (1, 11), ROW(2, DEFAULT);
+SQL
+
+case defaults-to-primary-key valid catalog=warehouse <<SQL
+MERGE INTO readings VALUES (1, 11);
+SQL
+
+case explicit-key-need-not-be-primary valid catalog=warehouse <<SQL
+MERGE INTO readings KEY (amount) VALUES (1, NULL);
+SQL
+
+case query-values valid catalog=warehouse <<SQL
+MERGE INTO readings (id, amount) KEY(id) (SELECT 1, 11);
+SQL
+
+case query-with valid catalog=warehouse <<SQL
+MERGE INTO readings KEY (id)
+WITH source_data(id, amount) AS (SELECT 2, 20)
+SELECT id, amount FROM source_data;
+SQL
+
+case table-query valid catalog=warehouse <<SQL
+MERGE INTO readings KEY (id) TABLE staged;
+SQL
+
+case using-values valid catalog=warehouse <<SQL
+MERGE INTO readings AS t USING (VALUES (1, 20), (2, 30)) s(i, v)
+ON t.id = s.i
+WHEN MATCHED AND t.amount < s.v THEN UPDATE SET t.amount = s.v
+WHEN NOT MATCHED THEN INSERT VALUES (s.i, s.v);
+SQL
+
+case using-unconditional-ordered valid catalog=warehouse <<SQL
+MERGE INTO readings t USING staged s ON t.id = s.id
+WHEN MATCHED THEN UPDATE SET amount = s.amount
+WHEN MATCHED THEN DELETE;
+SQL
+
+case quoted-names valid catalog=warehouse <<SQL
+MERGE INTO "MixedCase" (id, "amount") KEY (ID) VALUES (1, 2);
+SQL
+
+case unknown-table semantic-error UnknownTable catalog=warehouse <<SQL
+MERGE INTO missing KEY (id) VALUES (1, 2);
+SQL
+
+case unknown-key-column semantic-error UnknownColumn catalog=warehouse <<SQL
+MERGE INTO readings (id, amount) KEY (missing) VALUES (1, 2);
+SQL
+
+case duplicate-key-column semantic-error InvalidQueryShape catalog=warehouse <<SQL
+MERGE INTO readings (id, amount) KEY (id, "ID") VALUES (1, 2);
+SQL
+
+case duplicate-target-column semantic-error InvalidQueryShape catalog=warehouse <<SQL
+MERGE INTO readings (id, "ID") KEY (id) SELECT 1, 2;
+SQL
+
+case missing-key-in-values semantic-error InvalidQueryShape catalog=warehouse <<SQL
+MERGE INTO readings (amount) KEY (id) VALUES (2);
+SQL
+
+case no-primary-key semantic-error InvalidQueryShape catalog=warehouse <<SQL
+MERGE INTO no_pk VALUES (1, 2);
+SQL
+
+case wrong-row-width semantic-error InvalidQueryShape catalog=warehouse <<SQL
+MERGE INTO readings (id, amount) KEY (id) VALUES (1, 2), (3);
+SQL
+
+case implicit-width semantic-error InvalidQueryShape catalog=warehouse <<SQL
+MERGE INTO readings KEY (id) VALUES (1);
+SQL
+
+case query-width semantic-error InvalidQueryShape catalog=warehouse <<SQL
+MERGE INTO readings (id, amount) KEY (id) SELECT 1, 2, 3;
+SQL
+
+case wrong-quoted-case semantic-error UnknownColumn catalog=warehouse <<SQL
+MERGE INTO "MixedCase" (id, amount) VALUES (1, 2);
+SQL
+
+case no-key-columns syntax-error <<SQL
+MERGE INTO readings KEY () VALUES (2, 30);
+SQL
+
+case leading-with syntax-error <<SQL
+WITH source_data AS (SELECT 2 AS id)
+MERGE INTO readings KEY(id) SELECT id FROM source_data;
+SQL
+
+case default-in-using-branch syntax-error <<SQL
+MERGE INTO readings t USING staged s ON t.id = s.id
+WHEN NOT MATCHED THEN INSERT DEFAULT VALUES;
+SQL
+
+case different-dialect-by-target syntax-error <<SQL
+MERGE INTO readings t USING staged s ON t.id = s.id
+WHEN NOT MATCHED BY TARGET THEN INSERT VALUES (s.id, s.amount);
+SQL

@@ -1,0 +1,52 @@
+catalog shop <<SQL
+CREATE TABLE sales (id INT, amount INT, region VARCHAR(20));
+CREATE TABLE orders (id INT, customer VARCHAR(40));
+SQL
+
+case qualified-exclusion valid catalog=shop <<SQL
+SELECT * EXCEPT (s.ID) FROM sales s JOIN orders o ON s.id = o.id;
+SQL
+
+case other-table-slot-is-retained valid catalog=shop <<SQL
+SELECT w.id FROM (SELECT * EXCEPT (s.id) FROM sales s JOIN orders o ON s.id = o.id) w;
+SQL
+
+case exclude-outside-qualified-star valid catalog=shop <<SQL
+SELECT w.id FROM (SELECT s.* EXCEPT (o.id) FROM sales s JOIN orders o ON s.id = o.id) w;
+SQL
+
+case duplicate-case-insensitive-mask valid catalog=shop <<SQL
+SELECT s.* EXCEPT (region, s.REGION) FROM sales s;
+SQL
+
+case missing-exclusion semantic-error UnknownColumn catalog=shop <<SQL
+SELECT * EXCEPT (s.missing) FROM sales s;
+SQL
+
+case ambiguous-exclusion semantic-error AmbiguousColumn catalog=shop <<SQL
+SELECT s.* EXCEPT (id) FROM sales s JOIN orders o ON s.id = o.id;
+SQL
+
+case using-slot-excluded semantic-error UnknownColumn catalog=shop <<SQL
+SELECT w.id FROM (SELECT * EXCEPT (id) FROM sales s JOIN orders o USING (id)) w;
+SQL
+
+case using-other-side-slot valid catalog=shop <<SQL
+SELECT w.id FROM (SELECT * EXCEPT (o.id) FROM sales s JOIN orders o USING (id)) w;
+SQL
+
+case all-star-slots-excluded semantic-error InvalidQueryShape catalog=shop <<SQL
+SELECT * EXCEPT (id, amount, region), 9 FROM sales;
+SQL
+
+case missing-parentheses syntax-error <<SQL
+SELECT * EXCEPT id FROM sales;
+SQL
+
+case expression-instead-of-column syntax-error <<SQL
+SELECT * EXCEPT (id + 1) FROM sales;
+SQL
+
+case independent-set-operator valid catalog=shop <<SQL
+SELECT * EXCEPT (region) FROM sales EXCEPT SELECT id, amount FROM sales;
+SQL

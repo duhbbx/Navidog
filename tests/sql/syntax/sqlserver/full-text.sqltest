@@ -1,0 +1,51 @@
+case qualified-wildcard valid <<SQL
+SELECT d.id FROM dbo.docs d WHERE FREETEXT(d.*, 'search', LANGUAGE @@LANGUAGE);
+SQL
+
+case singleton-column-list valid <<SQL
+SELECT d.id FROM dbo.docs d WHERE CONTAINS((d.title), @search);
+SQL
+
+case property valid <<SQL
+SELECT d.id FROM dbo.docs d WHERE CONTAINS(PROPERTY([attachment], N'Author'), @search, LANGUAGE 0x409);
+SQL
+
+case searched-case valid <<SQL
+SELECT CASE WHEN CONTAINS(title, @search) THEN 1 ELSE 0 END FROM dbo.docs;
+SQL
+
+case wildcard-in-list syntax-error ExpectedToken <<SQL
+SELECT id FROM dbo.docs d WHERE CONTAINS((d.title,d.*), N'search');
+SQL
+
+case trailing-column-comma syntax-error ExpectedToken <<SQL
+SELECT id FROM dbo.docs d WHERE CONTAINS((d.title,), N'search');
+SQL
+
+case empty-column-list syntax-error ExpectedToken <<SQL
+SELECT id FROM dbo.docs d WHERE CONTAINS((), N'search');
+SQL
+
+case qualified-property-column syntax-error ExpectedToken <<SQL
+SELECT id FROM dbo.docs d WHERE FREETEXT(PROPERTY(d.attachment, N'Author'), @search);
+SQL
+
+case property-variable syntax-error ExpectedToken <<SQL
+SELECT id FROM dbo.docs d WHERE CONTAINS(PROPERTY(attachment, @p), @search);
+SQL
+
+case concatenated-search syntax-error ExpectedToken <<SQL
+SELECT id FROM dbo.docs d WHERE CONTAINS(d.title, N'a' + N'b');
+SQL
+
+case decimal-language syntax-error ExpectedToken <<SQL
+SELECT id FROM dbo.docs d WHERE FREETEXT(d.title, @search, LANGUAGE 17.2);
+SQL
+
+case oversized-decimal-language syntax-error ExpectedToken <<SQL
+SELECT id FROM dbo.docs d WHERE FREETEXT(d.title, @search, LANGUAGE 2147483648);
+SQL
+
+case unquoted-language syntax-error ExpectedToken <<SQL
+SELECT id FROM dbo.docs d WHERE FREETEXT(d.title, @search, LANGUAGE English);
+SQL

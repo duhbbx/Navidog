@@ -874,6 +874,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         }))
       issue(errors, q.origin, "CTE materialization and evaluation sharing require matching target semantics");
     if (source != target) {
+      if (q.limitUnit == RowLimitUnit::Percent)
+        issue(errors, q.origin, "Oracle percentage pagination requires matching percentage, offset and ties semantics");
       if (q.limit || q.offset) {
         const auto simple=[&](ExprId id) {
           if (!id) return true;

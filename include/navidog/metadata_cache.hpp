@@ -116,6 +116,8 @@ public:
   std::vector<sql::compiler::CatalogObjectDefinition> listObjects(const sql::compiler::NameResolutionContext&,sql::compiler::CatalogObjectKind,std::size_t) const override;
   std::vector<std::string> listTableIndexes(const sql::compiler::NameResolutionContext &,
       const std::vector<std::string> &, std::size_t) const override;
+  std::vector<std::string> listTableStatistics(const sql::compiler::NameResolutionContext &,
+      const std::vector<std::string> &, std::size_t) const override;
   std::vector<std::string> tableIndexKeys(const sql::compiler::NameResolutionContext &,
       const std::vector<std::string> &, std::string_view) const override;
   bool current()const override {return snapshot_ && snapshot_->usable();}
@@ -140,8 +142,10 @@ private:
   MetadataSnapshotPtr relatedSnapshot(std::string_view database) const;
   MetadataSnapshotPtr relatedSnapshot(const sql::compiler::NameResolutionContext &,
                                       const std::vector<std::string> &name) const;
-  const std::vector<std::size_t> *indexesFor(const sql::compiler::NameResolutionContext &,
-      const std::vector<std::string> &) const;
+  const std::vector<std::size_t> *relationObjectsFor(const sql::compiler::NameResolutionContext &,
+      const std::vector<std::string> &, const std::string &kind) const;
+  std::vector<std::string> listRelationObjects(const sql::compiler::NameResolutionContext &,
+      const std::vector<std::string> &, std::size_t limit, const std::string &kind) const;
   std::vector<std::string>
   resolvedSchemas(const sql::compiler::NameResolutionContext &,
                   const std::vector<std::string> &) const;

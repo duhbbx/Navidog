@@ -1,5 +1,6 @@
 #include "navidog/operation_timing.hpp"
 #include "er_pane.hpp"
+#include <QTreeWidget>
 #include "components.hpp"
 #include "editor.hpp"
 #include "report_export.hpp"
@@ -145,6 +146,7 @@ ErPane::ErPane(const QString& draftDirectory,QWidget* parent)
         return control;
     };
     button("逆向导入…","erReverse",[this] { if (reverseRequested) reverseRequested(); });
+    button("比对数据库…","erCompare",[this] { if (!busy() && compareRequested) compareRequested(); });
     button("新建表","erNewTable",[this] { editTable(-1,false); });
     button("新建视图","erNewView",[this] { editTable(-1,true); });
     edit_ = button("编辑","erEdit",[this] { if (selected_ >= 0) editTable(selected_,project_.entities[selected_].table.node.kind=="view"); });
@@ -222,7 +224,7 @@ ErPane::ErPane(const QString& draftDirectory,QWidget* parent)
     viewTools->addWidget(reflow);
     auto* annotations = new ui::Button("显示注释","erToggleComments");
     annotations->setCheckable(true);
-    annotations->setToolTip("显示或隐藏所选表或视图的表注释和字段注释");
+    annotations->setToolTip("显示或隐藏所有表和视图的注释；字段名、类型和注释在同一行");
     viewTools->addWidget(annotations);
     viewTools->addStretch();
     auto* zoomOut = new ui::Button("−","erZoomOut");
@@ -999,3 +1001,41 @@ bool ErPane::prepareClose() {
 }
 
 void ErPane::forgetDraft() { QFile::remove(draftPath()); }
+
+void ErPane::compareWith(navidog::ConnectionProfile profile,m::ImportOptions options) {
+    if(busy()) return;
+    auto model=project_;
+    const auto scope=profile.name+" · "+profile.database+" · "+options.schema;
+    profile.advanced.initialSql.clear();
+    if(profile.driver==navidog::DatabaseKind::SQLite) profile.readOnly=true;
+    start("正在读取目标结构并比对…",[model=std::move(model),profile=std::move(profile),options=std::move(options)](const auto& cancel,const Progress& report) {
+        auto db=navidog::connectDatabase(profile);
+        auto target=m::reverse(*db,profile,options,cancel);
+        int count=0;
+        for(auto& entity:target.project.entities) {
+            if(cancel->load()) throw std::runtime_error("结构比对已停止");
+            report(QString("正在读取完整结构（%1 / %2）").arg(++count).arg(target.project.entities.size()));
+            if(entity.table.node.kind=="table") entity.table=navidog::readTableDefinition(*db,profile,entity.table.node,cancel);
+        }
+        if(std::any_of(model.entities.cbegin(),model.entities.cend(),[](const auto& e){return !e.removed && e.baseline && !e.table.detailsLoaded;}))
+            target.notices << "模型包含尚未读取完整结构的对象，差异可能包含模型中未读取的信息。";
+        return std::make_pair(m::compare(model,target.project,cancel),target.notices);
+    },[this,scope](std::pair<QVector<m::StructureDifference>,QStringList> result) {
+        auto* dialog=new ui::Dialog(this);dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->setObjectName("erComparisonResult");dialog->setWindowTitle("模型与数据库结构差异");dialog->resize(1000,650);
+        auto* layout=new QVBoxLayout(dialog);
+        auto* summary=new QLabel(scope+QString("\n%1 项差异。左侧为模型，右侧为目标；本次只读取结构，未执行 DDL。").arg(result.first.size()));
+        summary->setWordWrap(true);summary->setTextFormat(Qt::PlainText);layout->addWidget(summary);
+        if(!result.second.isEmpty()) {auto* notices=new QLabel(result.second.join("\n"));notices->setWordWrap(true);notices->setTextFormat(Qt::PlainText);layout->addWidget(notices);}
+        auto* tree=new QTreeWidget;tree->setObjectName("erComparisonTree");tree->setHeaderLabels({"对象 / 属性","模型","数据库"});
+        QHash<QString,QTreeWidgetItem*> objects;
+        for(const auto& change:result.first) {
+            auto* object=objects.value(change.object);
+            if(!object) {object=new QTreeWidgetItem(tree,{change.object});objects.insert(change.object,object);}
+            new QTreeWidgetItem(object,{change.property,change.modelValue,change.databaseValue});
+        }
+        tree->setColumnWidth(0,320);tree->setColumnWidth(1,270);tree->expandToDepth(0);layout->addWidget(tree);
+        auto* close=new ui::PushButton("关闭");connect(close,&QPushButton::clicked,dialog,&QDialog::accept);layout->addWidget(close);dialog->show();
+        status_->setText(QString("结构比对完成：%1 项差异").arg(result.first.size()));
+    });
+}

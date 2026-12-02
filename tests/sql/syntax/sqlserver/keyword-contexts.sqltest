@@ -225,15 +225,15 @@ case fulltext-language-keyword-required syntax-error ExpectedToken <<SQL
 SELECT 17 FROM audit_items WHERE CONTAINS(label,'item','en');
 SQL
 
-case fulltext-language-gap unsupported <<SQL
+case fulltext-language valid <<SQL
 SELECT 17 FROM audit_items WHERE CONTAINS(label,'item',LANGUAGE 1033);
 SQL
 
-case fulltext-star-gap unsupported <<SQL
+case fulltext-star valid <<SQL
 SELECT 17 FROM audit_items WHERE CONTAINS(*,'item');
 SQL
 
-case fulltext-column-list-gap unsupported <<SQL
+case fulltext-column-list valid <<SQL
 SELECT 17 FROM audit_items WHERE CONTAINS((label,other_label),'item');
 SQL
 

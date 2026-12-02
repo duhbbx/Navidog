@@ -2,10 +2,69 @@
 #include <array>
 #include <set>
 namespace navidog::sql::compiler {
+bool Parser::h2MergeUsingAhead() const {
+  if (!at("INTO", 1)) return false;
+  std::size_t afterTable = 3;
+  while (afterTable <= 9 && at(".", afterTable)) afterTable += 2;
+  return at("USING", afterTable) ||
+         (!at("KEY", afterTable) && !queryAhead(afterTable) && !at("(", afterTable) &&
+          at("USING", afterTable + (at("AS", afterTable) ? 2 : 1)));
+}
+
+Statement Parser::h2MergeInto() {
+  expect("MERGE");
+  if (nameCompletionProbe_ && current().range.begin == nameCompletionProbe_->offset) {
+    nameCompletionProbe_->keywords.emplace_back("INTO");
+    nameCompletionProbe_->keywordPunctuation = true;
+  }
+  expect("INTO");
+  Statement statement;
+  statement.kind = StatementKind::Merge;
+  auto &keys = statement.h2MergeKeys.emplace();
+  auto &target = statement.target.emplace();
+  target.range.begin = current().range.begin;
+  target.name = referencedName(NameCompletionKind::Table);
+  if (target.name.size() > 2) fail("H2 MERGE requires a table with at most one schema qualifier");
+  target.range.end = previous().range.end;
+  const auto columnList = [&](std::vector<NamePart> &columns) {
+    expect("(");
+    do {
+      syntaxNode();
+      if (columns.size() >= context_.options.limits.columnsPerQuery)
+        fail("MERGE column limit exceeded", DiagnosticCode::ResourceLimit);
+      noteTableColumn(target.name);
+      columns.push_back(namePart());
+    } while (eat(","));
+    expect(")");
+  };
+  if (at("(") && !queryAhead(1)) columnList(statement.columns);
+  const auto offer = [&](std::initializer_list<const char *> options) {
+    if (!nameCompletionProbe_ || current().range.begin != nameCompletionProbe_->offset) return;
+    auto &site = *nameCompletionProbe_;
+    site.keywords.insert(site.keywords.end(), options.begin(), options.end());
+    site.keywordPunctuation = true;
+  };
+  offer({"KEY"});
+  if (statement.columns.empty()) offer({"USING"});
+  if (eat("KEY")) columnList(keys);
+  offer({"VALUES", "SELECT", "WITH", "TABLE"});
+  if (eat("VALUES")) {
+    writeValues(statement, false, true);
+  } else if (queryAhead()) {
+    statement.insertSource = InsertSource::Query;
+    const auto parenthesized = eat("(");
+    statement.source = storeQuery(select(parenthesized, true));
+    if (parenthesized) expect(")");
+  } else {
+    fail("expected H2 MERGE VALUES, SELECT, WITH or TABLE");
+  }
+  return statement;
+}
+
 Statement Parser::merge() {
   const auto grammar = ddlGrammar();
   const bool postgresModern = grammar.postgres && context_.options.extension == SqlExtension::None;
-  if (!grammar.postgres && !grammar.oracle && !grammar.sqlserver)
+  if (!grammar.postgres && !grammar.oracle && !grammar.sqlserver && !grammar.h2)
     fail("MERGE is unavailable in this dialect baseline");
   Statement s;
   s.kind = StatementKind::Merge;
@@ -20,11 +79,20 @@ Statement Parser::merge() {
   s.target = table(JoinKind::First, false, false, SqlServerHintSite::Merge);
   if (s.target->query)
     fail("MERGE target must be a named relation");
+  if (grammar.h2 && s.target->name.size() > 2)
+    fail("H2 MERGE requires a table with at most one schema qualifier");
+  const auto offerH2 = [&](std::initializer_list<const char *> options) {
+    if (!grammar.h2 || !nameCompletionProbe_ || current().range.begin != nameCompletionProbe_->offset) return;
+    auto &site = *nameCompletionProbe_;
+    site.keywords.insert(site.keywords.end(), options.begin(), options.end());
+    site.keywordPunctuation = true;
+  };
   expect("USING");
   s.from = tableFactor(s);
   if (s.relations.at(s.from - 1).left)
     fail("MERGE joined sources require an explicit source subquery",
          DiagnosticCode::UnsupportedSyntax);
+  offerH2({"ON"});
   expect("ON");
   if (grammar.oracle) {
     expect("(");
@@ -37,15 +105,19 @@ Statement Parser::merge() {
   std::array<std::size_t, 3> counts{};
   std::array<MergeAction, 3> firstAction{};
   std::array<bool, 3> firstConditional{};
+  offerH2({"WHEN MATCHED", "WHEN NOT MATCHED"});
   while (eat("WHEN")) {
     if (s.mergeClauses.size() >= 256)
       fail("MERGE clause count exceeds budget", DiagnosticCode::ResourceLimit);
     MergeClause clause;
     clause.origin.begin = previous().range.begin;
+    offerH2({"MATCHED", "NOT MATCHED"});
     if (eat("NOT")) {
+      offerH2({"MATCHED"});
       expect("MATCHED");
       clause.match = MergeMatch::NotMatchedTarget;
       if (at("BY")) {
+        if (grammar.h2) fail("H2 MERGE uses WHEN NOT MATCHED without BY SOURCE or BY TARGET");
         if (postgresModern && !context_.options.postgresAtLeast(17))
           fail("MERGE BY SOURCE / BY TARGET requires PostgreSQL 17 or later", DiagnosticCode::UnsupportedVersion);
         take();
@@ -60,6 +132,7 @@ Statement Parser::merge() {
     } else
       expect("MATCHED");
     const auto category = std::size_t(clause.match);
+    offerH2({"AND", "THEN"});
     if (eat("AND")) {
       if (grammar.oracle)
         fail(
@@ -67,7 +140,12 @@ Statement Parser::merge() {
       clause.condition = expression();
       requireScalar(clause.condition);
     }
+    offerH2({"THEN"});
     expect("THEN");
+    if (clause.match == MergeMatch::NotMatchedTarget)
+      offerH2({"INSERT"});
+    else
+      offerH2({"UPDATE SET", "DELETE"});
     if (eat("UPDATE")) {
       if (clause.match == MergeMatch::NotMatchedTarget)
         fail("unmatched target branch cannot UPDATE");
@@ -129,8 +207,8 @@ Statement Parser::merge() {
       }
       clause.identityOverride = identityOverrideClause();
       if (eat("DEFAULT")) {
-        if (grammar.oracle)
-          fail("Oracle MERGE requires an explicit VALUES list");
+        if (grammar.oracle || grammar.h2)
+          fail("MERGE requires an explicit VALUES list in this dialect");
         expect("VALUES");
         clause.defaultValues = true;
       } else {
@@ -178,6 +256,7 @@ Statement Parser::merge() {
     }
     clause.origin.end = previous().range.end;
     s.mergeClauses.push_back(std::move(clause));
+    offerH2({"WHEN MATCHED", "WHEN NOT MATCHED"});
   }
   if (s.mergeClauses.empty())
     fail("MERGE requires at least one WHEN branch");

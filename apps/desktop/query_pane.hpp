@@ -40,6 +40,14 @@ class QueryPane : public WorkspacePane {
     void showReturnedDefinition(const navidog::QueryOutcome &);
     navidog::DatabaseKind statementDriver_ = navidog::DatabaseKind::Unknown;
     QWidget *generatedSqlPage_;
+    navidog::QueryOutcome analysisOutcome_;
+    bool analysisPending_ = false, astPending_ = false, generatedPending_ = false;
+    navidog::DatabaseKind analysisDriver_ = navidog::DatabaseKind::Unknown;
+    QHash<QWidget *, navidog::QueryResult> pendingResultGrids_;
+    void materializeResultPage();
+    void resetResultDetails();
+    void showResults(const navidog::QueryOutcome &);
+    bool previewing_ = false, savingScript_ = false;
     bool transactionsSupported_ = true;
     const EditorSqlTools *sqlTools_ = nullptr;
     QLabel *scriptPolicy_;
@@ -48,6 +56,7 @@ class QueryPane : public WorkspacePane {
     bool restoringScript_ = false;
     QString pendingReadPath_;
     QString draftId_;
+    int draftRevision_ = -1;
     bool restoreModified_ = false;
     void startReadingScript();
     void finishScriptLoad();
@@ -58,6 +67,11 @@ class QueryPane : public WorkspacePane {
 public:
     navidog::ScriptDocument script;
     bool dirty()const;
+    bool savingScript() const { return savingScript_; }
+    bool hasQueryPreview() const { return previewing_; }
+    void showQueryPreview(const navidog::QueryResult &);
+    void discardCachedResults();
+    qint64 cachedResultBytes() const;
     void restoreOutlineState(const QJsonObject &state) { editorArea_->setOutlineOpen(state["outlineOpen"].toBool()); }
     bool saveSqlFile(bool saveAs=false);
     navidog::ui::ExportContext scriptExportContext() const;
@@ -70,6 +84,7 @@ public:
     bool allowSqlAction();
     bool externalScriptState() const;
     bool needsExternalDraft() const;
+    QString reusableDraft() const;
     void restoreScriptState(const QJsonObject&);
     void setContextEditable(bool database, bool schema);
     void setConnectionCapabilities(navidog::DatabaseKind driver, bool transactionsSupported);
@@ -178,21 +193,6 @@ public:
     }
     void setEditorFocus(bool value){editorFocus=value;resultArea->setVisible(!value);focusEditor->setText(value?"恢复结果":"专注编辑");}
     void setResultsLayout(bool horizontal){setEditorFocus(false);resultSplitter->setOrientation(horizontal?Qt::Horizontal:Qt::Vertical);resultSplitter->setSizes(horizontal?QList<int>{600,600}:QList<int>{360,350});}
-private:
-    void showResults(const navidog::QueryOutcome& outcome){
-        if(editorFocus)setEditorFocus(false);
-        analysis->setPlainText(navidog::queryAnalysisText(outcome));astView->setReport(outcome.analysis);
-        QString generatedText;for(const auto& statement:outcome.analysis.statements){generatedText+=QString("-- 第 %1 条 · %2 · 同方言规范输出\n").arg(statement.index+1).arg(statement.kind);generatedText+=statement.generatedSql.isEmpty()?"-- 未生成："+QString(statement.generationDetail.isEmpty()?statement.detail:statement.generationDetail).replace('\n',' '):statement.generatedSql;generatedText+="\n\n";}generatedSql->setDatabaseKind(statementDriver_);generatedSql->setSourceSql(generatedText);
-        if(outcome.analyzedOnly){resultTabs->setCurrentWidget(astView);return;}
-        for(int i=resultTabs->count()-1;i>=0;--i){auto* widget=resultTabs->widget(i);if(widget!=table && widget!=messages && widget!=analysis && widget!=astView && widget!=generatedSqlPage_ && widget!=planView){resultTabs->removeTab(i);widget->deleteLater();}}
-        planView->setExportContext(resultExportContext);
-        planView->setPlan(outcome.explained?outcome.estimatedPlan:navidog::EstimatedPlan{});
-        model->setResult({});int count=0;for(const auto& result:outcome.results){if(result.columns.isEmpty())continue;if(count>=32)break;if(count==0){model->setResult(result);resultTabs->setTabText(resultTabs->indexOf(table),outcome.explained?"执行计划":"结果 1");}else{auto* grid=new navidog::ui::ObjectGrid;grid->setObjectName("resultTable");auto* data=new ResultModel(grid);data->setResult(result);grid->setModel(data);navidog::ui::configureResultGrid(grid);resultTabs->insertTab(resultTabs->indexOf(messages),grid,QString("结果 %1").arg(count+1));}++count;}
-        if(outcome.results.isEmpty() && outcome.result.error.isEmpty())model->setResult(outcome.result);
-        resultTabs->setCurrentWidget(!outcome.result.error.isEmpty() || outcome.result.cancelled || count==0?static_cast<QWidget*>(messages):static_cast<QWidget*>(table));if(outcome.explained && outcome.estimatedPlan.complete)resultTabs->setCurrentWidget(planView);
-        showReturnedDefinition(outcome);
-    }
-public:
     QJsonObject sessionState() const override;
 protected:
     void showEvent(QShowEvent *) override;

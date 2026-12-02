@@ -1,6 +1,7 @@
 #include "navidog/database_sql.hpp"
 #include "navidog/metadata_cache.hpp"
 #include "query_pane.hpp"
+#include "workspace_session_store.hpp"
 #include "editor_sql_tools.hpp"
 #include "navidog/operation_timing.hpp"
 #include <algorithm>
@@ -8,6 +9,7 @@
 #include <QMessageBox>
 #include <QFileInfo>
 #include <QSignalBlocker>
+#include <QScopedValueRollback>
 #include <QRunnable>
 #include <QThreadPool>
 #include <QThread>
@@ -119,6 +121,9 @@ navidog::sql::Dialect dialectFor(navidog::DatabaseKind driver) {
 } // namespace
 
 void QueryPane::connectControls() {
+    connect(resultTabs, &QTabWidget::currentChanged, this,
+            [this] { materializeResultPage(); });
+
     connect(editor, &SqlEditor::largeDocumentChanged, this, [this] {
         updateScriptPolicy();
         updateSqlActions();
@@ -231,7 +236,9 @@ void QueryPane::updateEditorContext(const navidog::ConnectionProfile &profile) {
     editor->setDiagnosticContext(dialect, navidog::metadataDatabase(profile, database), schema, false,
         navidog::compilerPostgresMajor(dialect, profile.version, profile.detectedVersion),
         navidog::compilerMysqlLegacyLockPriority(dialect, profile.version, profile.detectedVersion),
-        navidog::compilerOracleMajor(dialect, profile.version, profile.detectedVersion));
+        navidog::compilerOracleMajor(dialect, profile.version, profile.detectedVersion),
+        navidog::compilerMariaDbVersion(dialect, profile.version, profile.detectedVersion, profile.serverVersion),
+        navidog::compilerMySqlVersion(dialect, profile.version, profile.detectedVersion, profile.serverVersion));
 }
 
 bool QueryPane::canRun(bool exclusiveOperation) const {
@@ -317,7 +324,7 @@ QString QueryPane::statementAtCursor(int *documentStart) const {
         if (documentStart) *documentStart = cursor.selectionStart();
         return cursor.selectedText();
     }
-    const auto sql = editor->toPlainText();
+    const auto sql = editor->textSnapshot();
     const auto bytes = sql.toUtf8();
     const auto spans = navidog::sql::splitStatements(bytes.toStdString(),
                                                      dialectFor(statementDriver_));
@@ -383,6 +390,147 @@ void QueryPane::resetSession() {
     updateTransaction(false);
 }
 
+void QueryPane::resetResultDetails() {
+    analysisOutcome_ = {};
+    analysisPending_ = astPending_ = generatedPending_ = false;
+    astView->reset();
+    generatedSql->setSourceSql({});
+}
+
+void QueryPane::materializeResultPage() {
+    const navidog::OperationTimer timing(navidog::TimedOperation::ApplyQueryDetails);
+    auto *active = resultTabs->currentWidget();
+    if (active == analysis && std::exchange(analysisPending_, false)) {
+        analysis->setPlainText(navidog::queryAnalysisText(analysisOutcome_));
+    } else if (active == astView && std::exchange(astPending_, false)) {
+        astView->setReport(analysisOutcome_.analysis);
+    } else if (active == generatedSqlPage_ && std::exchange(generatedPending_, false)) {
+        QString text;
+        for (const auto &statement : analysisOutcome_.analysis.statements) {
+            text += QString("-- 第 %1 条 · %2 · 同方言规范输出\n").arg(statement.index + 1).arg(statement.kind);
+            text += statement.generatedSql.isEmpty()
+                ? "-- 未生成：" + QString(statement.generationDetail.isEmpty()
+                    ? statement.detail : statement.generationDetail).replace('\n', ' ')
+                : statement.generatedSql;
+            text += "\n\n";
+        }
+        generatedSql->setDatabaseKind(analysisDriver_);
+        generatedSql->setSourceSql(text);
+    } else if (auto entry = pendingResultGrids_.find(active); entry != pendingResultGrids_.end()) {
+        auto *grid = static_cast<navidog::ui::ObjectGrid *>(active);
+        auto *data = new ResultModel(grid);
+        data->setResult(std::move(entry.value()));
+        pendingResultGrids_.erase(entry);
+        grid->setModel(data);
+        navidog::ui::configureResultGrid(grid);
+    }
+}
+
+void QueryPane::showResults(const navidog::QueryOutcome &outcome) {
+    if (editorFocus)
+        setEditorFocus(false);
+    // The analysis text needs execution status and the report, not row storage.
+    analysisOutcome_.analysis = outcome.analysis;
+    analysisOutcome_.analyzedOnly = outcome.analyzedOnly;
+    analysisOutcome_.explained = outcome.explained;
+    analysisOutcome_.attemptedStatements = outcome.attemptedStatements;
+    analysisOutcome_.failedStatement = outcome.failedStatement;
+    analysisOutcome_.result.error = outcome.result.error;
+    analysisOutcome_.result.cancelled = outcome.result.cancelled;
+    analysisDriver_ = statementDriver_;
+    analysisPending_ = astPending_ = generatedPending_ = true;
+    if (outcome.analyzedOnly) {
+        resultTabs->setCurrentWidget(astView);
+        materializeResultPage();
+        return;
+    }
+
+    const QSignalBlocker pauseSelection(resultTabs);
+    for (int i = resultTabs->count() - 1; i >= 0; --i) {
+        auto *widget = resultTabs->widget(i);
+        if (widget == table || widget == messages || widget == analysis || widget == astView ||
+            widget == generatedSqlPage_ || widget == planView)
+            continue;
+        pendingResultGrids_.remove(widget);
+        resultTabs->removeTab(i);
+        delete widget;
+    }
+    planView->setExportContext(resultExportContext);
+    planView->setPlan(outcome.explained ? outcome.estimatedPlan : navidog::EstimatedPlan{});
+    int count = 0;
+    for (const auto &result : outcome.results) {
+        if (result.columns.isEmpty())
+            continue;
+        if (count >= 32)
+            break;
+        if (count == 0) {
+            if (previewing_ && !outcome.result.cancelled && outcome.result.error.isEmpty())
+                model->finishPreview(result);
+            else
+                model->setResult(result);
+            resultTabs->setTabText(resultTabs->indexOf(table), outcome.explained ? "执行计划" : "结果 1");
+        } else {
+            auto *grid = new navidog::ui::ObjectGrid;
+            grid->setObjectName("resultTable");
+            pendingResultGrids_.insert(grid, result);
+            resultTabs->insertTab(resultTabs->indexOf(messages), grid, QString("结果 %1").arg(count + 1));
+        }
+        ++count;
+    }
+    if (count == 0) {
+        if (outcome.results.isEmpty() && outcome.result.error.isEmpty() && !outcome.result.cancelled)
+            model->setResult(outcome.result);
+        else
+            model->setResult({});
+    }
+    previewing_ = false;
+    resultTabs->setCurrentWidget(outcome.result.error.isEmpty() && !outcome.result.cancelled && count
+        ? static_cast<QWidget *>(table) : messages);
+    if (outcome.explained && (outcome.estimatedPlan.complete ||
+        (outcome.estimatedPlan.format == "h2-text" && !outcome.estimatedPlan.raw.isEmpty())))
+        resultTabs->setCurrentWidget(planView);
+    showReturnedDefinition(outcome);
+}
+
+void QueryPane::showQueryPreview(const navidog::QueryResult &batch) {
+    if (!executing)
+        return;
+    if (!previewing_) {
+        if (editorFocus)
+            setEditorFocus(false);
+        model->setResult(batch);
+        previewing_ = true;
+        resultTabs->setTabText(resultTabs->indexOf(table), "结果 1");
+        resultTabs->setCurrentWidget(table);
+    } else {
+        model->appendPreview(batch);
+    }
+    summary->setText(QString("正在接收… 已显示 %1 行").arg(model->rowCount()));
+}
+
+qint64 QueryPane::cachedResultBytes() const {
+    qint64 total = model->result().cachedBytes + analysisOutcome_.analysis.payloadBytes;
+    for (const auto &result : pendingResultGrids_)
+        total += result.cachedBytes;
+    for (int i = 0; i < resultTabs->count(); ++i)
+        if (auto *grid = qobject_cast<QTableView *>(resultTabs->widget(i)); grid && grid != table)
+            if (auto *secondary = dynamic_cast<ResultModel *>(grid->model()))
+                total += secondary->result().cachedBytes;
+    return total;
+}
+
+void QueryPane::discardCachedResults() {
+    model->setResult({});
+    for (int i = 0; i < resultTabs->count(); ++i)
+        if (auto *grid = qobject_cast<QTableView *>(resultTabs->widget(i)); grid && grid != table)
+            if (auto *secondary = dynamic_cast<ResultModel *>(grid->model()))
+                secondary->setResult({});
+    pendingResultGrids_.clear();
+    analysis->clear();
+    resetResultDetails();
+    summary->setText("为释放内存，已清理此标签的缓存结果。可重新执行查询。");
+}
+
 void QueryPane::startExecution(bool analyzeOnly, navidog::TransactionAction action) {
     executing = true;
     if (action != navidog::TransactionAction::None)
@@ -390,7 +538,7 @@ void QueryPane::startExecution(bool analyzeOnly, navidog::TransactionAction acti
     if (!analyzeOnly)
         summary->setText("正在执行…");
     analysis->setPlainText(analyzeOnly ? "正在本地解析 · SQL 未执行" : "正在解析和执行…");
-    astView->reset();
+    resetResultDetails();
 }
 
 void QueryPane::showReturnedDefinition(const navidog::QueryOutcome &outcome) {
@@ -470,7 +618,7 @@ bool QueryPane::dirty() const {
     if (!scriptReady())
         return restoreModified_;
     return editor->document()->isModified() ||
-        (!editor->largeDocument() && !script.path.isEmpty() && script.text != editor->toPlainText());
+        (!editor->largeDocument() && !script.path.isEmpty() && script.text != editor->textSnapshot());
 }
 
 void QueryPane::setScriptDocument(const navidog::ScriptDocument &document) {
@@ -484,7 +632,7 @@ void QueryPane::finishScriptLoad() {
     restoringScript_ = false;
     editor->document()->setModified(restoreModified_);
     restoreModified_ = false;
-    draftId_.clear();
+    draftRevision_ = editor->document()->revision();
     editor->setReadOnly(false);
     editor->setPlaceholderText({});
     emit documentChanged();
@@ -494,6 +642,8 @@ void QueryPane::finishScriptLoad() {
 }
 
 void QueryPane::openScriptFile(const QString &path) {
+    draftId_.clear();
+    draftRevision_ = -1;
     script.path = path;
     pendingReadPath_ = path;
     restoringScript_ = true;
@@ -580,6 +730,12 @@ void QueryPane::restoreScriptState(const QJsonObject &state) {
     emit documentChanged();
 }
 
+QString QueryPane::reusableDraft() const {
+    if (!scriptReady() || (needsExternalDraft() && editor->document()->revision() == draftRevision_))
+        return draftId_;
+    return {};
+}
+
 bool QueryPane::externalScriptState() const {
     return editor->largeDocument() || !scriptReady();
 }
@@ -603,10 +759,10 @@ QJsonObject QueryPane::sessionState() const {
         {"rowLimit", limit->currentData().toInt()}};
     if (externalScriptState()) {
         state["externalSql"] = true;
-        if (!draftId_.isEmpty())
-            state["draft"] = draftId_;
+        if (const auto draft = reusableDraft(); !draft.isEmpty())
+            state["draft"] = draft;
     } else {
-        state["sql"] = editor->toPlainText();
+        state["sql"] = editor->textSnapshot();
     }
     return state;
 }
@@ -615,15 +771,53 @@ navidog::ui::ExportContext QueryPane::scriptExportContext() const {
     context.connection = connection->itemText(connection->findData(profileId));
     return context;
 }
-bool QueryPane::saveSqlFile(bool saveAs){
-    if (kind != navidog::WorkspaceTabKind::Query || !scriptReady()) return false;
-    QString path=script.path;bool chosen=saveAs || path.isEmpty();if(chosen){path=navidog::ui::chooseExportFile(this,"保存 SQL 文件",scriptExportContext(),"查询脚本","SQL 文件 (*.sql);;所有文件 (*)");if(path.isEmpty())return false;}
-    try{
-        try{script=navidog::writeScriptDocument(script,path,editor->toPlainText(),chosen,navidog::editableScriptBytes);}
-        catch(const navidog::ScriptConflict&){if(QMessageBox::question(this,"SQL 文件已改变","磁盘上的文件已被其他程序修改或删除。是否用当前编辑内容覆盖？",QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Yes)return false;script=navidog::writeScriptDocument(script,path,editor->toPlainText(),true,navidog::editableScriptBytes);}
-        if (editor->largeDocument()) script.text.clear();
-        editor->document()->setModified(false);emit documentChanged();return true;
-    }catch(const std::exception& e){QMessageBox::warning(this,"保存 SQL 失败",QString::fromUtf8(e.what()));return false;}
+bool QueryPane::saveSqlFile(bool saveAs) {
+    if (kind != navidog::WorkspaceTabKind::Query || !scriptReady() || savingScript_)
+        return false;
+    const QScopedValueRollback<bool> saving(savingScript_, true);
+    auto path = script.path;
+    const bool chosen = saveAs || path.isEmpty();
+    if (chosen) {
+        path = navidog::ui::chooseExportFile(this, "保存 SQL 文件", scriptExportContext(),
+            "查询脚本", "SQL 文件 (*.sql);;所有文件 (*)");
+        if (path.isEmpty())
+            return false;
+    }
+    const auto revision = editor->document()->revision();
+    const auto text = editor->toPlainText();
+    const auto original = script;
+    const bool large = editor->largeDocument();
+    const auto save = [&](bool allowChanged) {
+        navidog::ScriptDocument saved;
+        const auto write = [&] {
+            saved = navidog::writeScriptDocument(original, path, text, allowChanged, navidog::editableScriptBytes);
+            if (large)
+                saved.text.clear();
+        };
+        if (large)
+            runWorkspaceDiskWrite(write);
+        else
+            write();
+        return saved;
+    };
+    try {
+        try {
+            script = save(chosen);
+        } catch (const navidog::ScriptConflict &) {
+            if (QMessageBox::question(this, "SQL 文件已改变",
+                    "磁盘上的文件已被其他程序修改或删除。是否用当前编辑内容覆盖？",
+                    QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
+                return false;
+            script = save(true);
+        }
+        if (editor->document()->revision() == revision)
+            editor->document()->setModified(false);
+        emit documentChanged();
+        return true;
+    } catch (const std::exception &error) {
+        QMessageBox::warning(this, "保存 SQL 失败", QString::fromUtf8(error.what()));
+        return false;
+    }
 }
 
 #include "query_pane.moc"

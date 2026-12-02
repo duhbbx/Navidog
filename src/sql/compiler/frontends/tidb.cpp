@@ -3,6 +3,79 @@
 #include <unordered_set>
 
 namespace navidog::sql::compiler {
+Statement Parser::tiDbRecovery() {
+  using Action = TiDbRecoveryAction;
+  Statement statement;
+  statement.kind = StatementKind::TiDbRecovery;
+  auto &command = statement.tiDbRecovery.emplace();
+  command.origin.begin = current().range.begin;
+  const auto probe = [&]() -> NameCompletionProbe * {
+    return nameCompletionProbe_ && current().range.begin == nameCompletionProbe_->offset
+        ? nameCompletionProbe_ : nullptr;
+  };
+  const auto offer = [&](std::initializer_list<std::string_view> choices) {
+    if (auto *site = probe())
+      for (const auto choice : choices) site->keywords.emplace_back(choice);
+  };
+  const auto jobNumber = [&]() {
+    const auto origin = current().range;
+    const auto job = ddlUnsignedInteger();
+    if (job > static_cast<std::uint64_t>(INT64_MAX)) {
+      context_.report(DiagnosticCode::ExpectedToken, origin, "TiDB recovery job number exceeds the signed 64-bit range");
+      throw ParseFailure{};
+    }
+    return job;
+  };
+  const auto historicalName = [&](bool database) -> QualifiedName {
+    if (auto *site = probe()) site->tiDbHistoricalName = command.action;
+    QualifiedName name{namePart()};
+    if (!database && eat(".")) {
+      if (auto *site = probe()) site->tiDbHistoricalName = command.action;
+      name.push_back(namePart());
+    }
+    return name;
+  };
+  if (eat("RECOVER")) {
+    offer({"TABLE"});
+    expect("TABLE");
+    offer({"BY JOB"});
+    if (eat("BY")) {
+      command.action = Action::RecoverJob;
+      offer({"JOB"});
+      expect("JOB");
+      if (auto *site = probe()) site->tiDbRecoveryDestination = true;
+      command.job = jobNumber();
+    } else {
+      command.historicalName = historicalName(false);
+      if (current().kind == TokenKind::Number) command.job = jobNumber();
+      if (at("TO")) fail("RECOVER TABLE keeps the original name. Use FLASHBACK TABLE to set a new name");
+    }
+  } else {
+    expect("FLASHBACK");
+    offer({"TABLE", "DATABASE", "SCHEMA"});
+    if (at("CLUSTER"))
+      fail("TiDB cluster point-in-time flashback requires server-side planning", DiagnosticCode::UnsupportedSyntax);
+    if (eat("DATABASE") || eat("SCHEMA"))
+      command.action = Action::FlashbackDatabase;
+    else {
+      expect("TABLE");
+      command.action = Action::FlashbackTable;
+    }
+    command.historicalName = historicalName(command.action == Action::FlashbackDatabase);
+    offer({"TO"});
+    if (at(",") || (at("TO") && (at("TSO", 1) || at("TIMESTAMP", 1)) &&
+        (tokens_[cursor_ + 2].kind == TokenKind::String || tokens_[cursor_ + 2].kind == TokenKind::Number)))
+      fail("TiDB point-in-time flashback requires server-side planning", DiagnosticCode::UnsupportedSyntax);
+    if (eat("TO")) {
+      if (auto *site = probe()) site->tiDbRecoveryDestination = true;
+      command.newName = namePart();
+      if (at(".")) fail("a TiDB recovery destination is an unqualified name");
+    }
+  }
+  command.origin.end = previous().range.end;
+  return statement;
+}
+
 void TiDBParser::lockingRead(SelectStatement &s) {
   if (!at("FOR") && !at("LOCK")) return;
   auto lock = rowLockPrefix(true, true);
