@@ -2955,10 +2955,14 @@ class HepPlanner {
     auto &query = plan.program.queries.at(project.query - 1);
     const auto &relation = query.tables.at(*wrapper.table);
     if (!query.catalogChecked || query.where || query.having || query.selectInto ||
-        std::any_of(query.orderBy.begin(), query.orderBy.end(), [&](const auto &item) {
-          return !modelExpression(plan, {query.id, item.expression}).outputColumn;
-        }) ||
         !relation.query || !relation.definition || !relation.definition->arityKnown) return id;
+    for (const auto &item : query.orderBy) {
+      const ExpressionRef key{query.id, item.expression};
+      const auto &expression = modelExpression(plan, key);
+      if (expression.outputColumn && *expression.outputColumn < project.outputs.size()) continue;
+      const auto column = boundScalarColumn(plan, key);
+      if (!column || !containsOutput(project, *column)) return id;
+    }
     const auto &unionQuery = modelQuery(plan, relation.query);
     if (!unionQuery.setOperation || unionQuery.setOperation->recursive || unionQuery.limit || unionQuery.offset ||
         !unionQuery.orderBy.empty()) return id;

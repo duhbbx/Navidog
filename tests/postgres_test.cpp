@@ -7976,10 +7976,11 @@ private slots:
             return event.rule=="HepAggregateUnionTranspose";
           });
       };
-      const auto verify=[&](bool grouped) {
+      const auto verify=[&](bool grouped, bool sharedInput = false) {
           const auto fields=grouped?std::string("id,")+ "MIN(low_value) AS low,MAX(high_value) AS high":
               "MIN(low_value) AS low,MAX(high_value) AS high";
-          const std::string prefix="SELECT "+fields+" FROM (";
+          const std::string prefix="SELECT "+fields+
+              (sharedInput?",MAX(low_value) AS upper_low,MIN(low_value) AS repeated_low":"")+" FROM (";
           const std::string source=grouped?
               "SELECT k,lo,hi FROM public.owned_extreme_west UNION ALL "
               "SELECT g,p,q FROM public.owned_extreme_east":
@@ -8000,43 +8001,23 @@ private slots:
           QCOMPARE(united.kind,opt::RelKind::SetOperation);
           QCOMPARE(united.inputs.size(),std::size_t(2));
           QVERIFY(!united.distinct);
-          std::string partialSql;
           for (const auto id:united.inputs) {
               const auto &output=plan.logical.nodes.at(id);
               const auto &partial=plan.logical.nodes.at(output.inputs.front());
-              const auto &wrapped=plan.logical.nodes.at(partial.inputs.front());
-              const auto &arm=plan.logical.nodes.at(wrapped.inputs.front());
               QCOMPARE(partial.kind,opt::RelKind::Aggregate);
               QCOMPARE(partial.keys.size(),grouped?std::size_t(1):std::size_t(0));
-              QCOMPARE(output.outputs.size(),grouped?std::size_t(3):std::size_t(2));
-              auto sourceSql=plan.logical.program;
-              sourceSql.roots={arm.query};
-              auto generated=generateSql(sourceSql,Dialect::PostgreSQL);
-              QVERIFY2(generated.ok(),generated.diagnostics.empty()?"no SQL":generated.diagnostics.front().message.c_str());
-              if (generated.sql.back()==';') generated.sql.pop_back();
-              if (!partialSql.empty()) partialSql+=" UNION ALL ";
-              partialSql+="SELECT ";
-              for (std::size_t i=0;i<output.keys.size();++i) {
-                  if (i) partialSql+=",";
-                  const auto ref=output.keys.at(i);
-                  const auto &owner=plan.logical.program.queries.at(ref.query-1);
-                  const auto &expr=owner.expressions.at(ref.expression);
-                  if (expr.kind==ExprKind::Call)
-                      partialSql+=expr.name.back()+"("+owner.expressions.at(expr.operands.front()).name.back()+")";
-                  else
-                      partialSql+=expr.name.back();
-                  partialSql+=" AS "+output.outputs.at(i).name;
-              }
-              partialSql+=" FROM ("+generated.sql+") AS branch";
-              partialSql+=grouped?"(id,low_value,high_value) GROUP BY id":"(low_value,high_value)";
+              QCOMPARE(output.outputs.size(),std::size_t(2+grouped+sharedInput));
           }
+          const auto generated=opt::generatePlanSql(plan.logical,plan.heuristicRoot);
+          QVERIFY2(generated.ok(),generated.diagnostics.empty()?"no SQL":generated.diagnostics.front().message.c_str());
           const auto original=run(sql);
-          const auto alternative=run(prefix+partialSql+suffix);
+          const auto alternative=run(generated.sql);
           QCOMPARE(alternative.rows,original.rows);
           QCOMPARE(alternative.columns,original.columns);
           QCOMPARE(alternative.columnTypes,original.columnTypes);
       };
       verify(true);
+      verify(true,true);
       verify(false);
       run("TRUNCATE public.owned_extreme_east");
       verify(true);
@@ -8046,7 +8027,7 @@ private slots:
       for (const auto *barrier:{
           "SELECT SUM(x) FROM (SELECT lo FROM public.owned_extreme_west UNION ALL SELECT p FROM public.owned_extreme_east) s(x)",
           "SELECT MIN(x) FROM (SELECT lo FROM public.owned_extreme_west UNION SELECT p FROM public.owned_extreme_east) s(x)",
-          "SELECT MIN(x),MAX(x) FROM (SELECT lo FROM public.owned_extreme_west UNION ALL SELECT p FROM public.owned_extreme_east) s(x)"}) {
+          "SELECT MIN(x) FROM (SELECT lo FROM public.owned_extreme_west UNION ALL SELECT p FROM public.owned_extreme_east) s(x) ORDER BY MAX(x)"}) {
           const auto query=compile(Dialect::PostgreSQL,barrier,{},&catalog,names);
           QVERIFY(query->ok());
           const auto plan=opt::optimize(query->model,nullptr,options);
