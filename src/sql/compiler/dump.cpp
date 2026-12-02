@@ -2139,6 +2139,8 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
       << ",\"qualify\":" << s.qualify;
   if (s.systemTime) out << ",\"systemTime\":" << s.systemTime;
   if (s.groupByAll) out << ",\"groupByAll\":true";
+  if (s.groupQuantifier)
+    out << ",\"groupQuantifier\":" << json(s.groupQuantifier->value == GroupingQuantifier::All ? "all" : "distinct");
   limitByJson(out, s.limitBy);
   rowLocksJson(out, s.rowLocks, [&](const auto &target) { names(out, c, target); });
   sqlServerOutputJson(out, s.sqlServerOutput);
@@ -2522,6 +2524,9 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
         << ",\"qualify\":" << m.qualify;
     if (m.systemTime) out << ",\"systemTime\":" << m.systemTime;
     if (m.groupByAll) out << ",\"groupByAll\":true";
+    if (m.groupQuantifier)
+      out << ",\"groupQuantifier\":" << json(m.groupQuantifier->value == GroupingQuantifier::All ? "all" : "distinct")
+          << ",\"groupingSetMultiplicityResolved\":" << (m.groupingSetMultiplicityResolved ? "true" : "false");
     limitByJson(out, m.limitBy);
     rowLocksJson(out, m.rowLocks, [&](const auto &target) { strings(out, target); });
     sqlServerOutputJson(out, m.sqlServerOutput);

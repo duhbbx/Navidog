@@ -242,6 +242,11 @@ int main() {
         return completeSql(pg, sql, cursor, &catalog, {"app", "public", pg}, options);
       };
       expect(suggest("SELECT '{}' IS J|"), "JSON", CompletionKind::Keyword);
+      expect(suggest("SELECT amount FROM orders GROUP BY D|"), "DISTINCT", CompletionKind::Keyword);
+      expect(suggest("SELECT amount FROM orders GROUP BY A|"), "ALL", CompletionKind::Keyword);
+      expect(suggest("SELECT amount FROM orders GROUP BY DISTINCT am|"), "amount", CompletionKind::Column);
+      check(!find(suggest("SELECT amount FROM orders GROUP BY D|", 13), "DISTINCT", CompletionKind::Keyword),
+            "PostgreSQL 13 offered the grouping-set DISTINCT quantifier");
       expect(suggest("SELECT '{}' IS NOT J|"), "JSON", CompletionKind::Keyword);
       expect(suggest("SELECT '{}' IS JSON A|"), "ARRAY", CompletionKind::Keyword);
       expect(suggest("SELECT '{}' IS JSON OBJECT WI|"), "WITH UNIQUE KEYS", CompletionKind::Keyword);

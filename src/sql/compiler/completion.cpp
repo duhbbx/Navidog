@@ -7909,11 +7909,18 @@ class Completer {
     if ((expect == Expect::Statement || expect == Expect::QueryStart) &&
         options.language.extension == SqlExtension::DuckDb)
       words.push_back("FROM");
-    if ((options.language.extension == SqlExtension::ClickHouse ||
-         options.language.extension == SqlExtension::DuckDb) && before.size() >= 2 &&
-        before[before.size() - 2].kind == TokenKind::Word && before.back().kind == TokenKind::Word &&
-        fold(before[before.size() - 2].value) == "GROUP" && fold(before.back().value) == "BY")
-      words.push_back("ALL");
+    if (before.size() >= 2 && wordAt(before, before.size() - 2, "GROUP") &&
+        wordAt(before, before.size() - 1, "BY")) {
+      const auto grouping = featureStatus(dialect, options.language, SqlFeature::PostgresGroupingQuantifier);
+      if (grouping == FeatureStatus::Available) {
+        add("ALL", "ALL ", "retain duplicate grouping sets", CompletionKind::Keyword, 145);
+        add("DISTINCT", "DISTINCT ", "remove duplicate grouping sets", CompletionKind::Keyword, 145);
+      } else if (options.language.extension == SqlExtension::ClickHouse ||
+                 options.language.extension == SqlExtension::DuckDb) {
+        words.push_back("ALL");
+      }
+      words.erase(std::remove(words.begin(), words.end(), "DISTINCT"), words.end());
+    }
     if (expect == Expect::CreateObject) {
       words={"TABLE","VIEW","INDEX"};
       if (dialect!=Dialect::TiDB) {

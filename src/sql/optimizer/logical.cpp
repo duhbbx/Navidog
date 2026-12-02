@@ -438,6 +438,8 @@ public:
       }
     } leave{depth, active, id};
     const auto &q = query(id);
+    if (q.groupQuantifier && !q.groupingSetMultiplicityResolved)
+      context.fail(q.groupQuantifier->origin, "GROUP BY DISTINCT needs server-resolved grouping expression identities");
     if (std::any_of(q.tables.begin(), q.tables.end(), [](const auto &table) {
           return bool(table.h2RowFunction);
         }))

@@ -2861,6 +2861,12 @@ class Printer {
       expr(q, tree.connectBy, true);
       if (!startFirst) startWith();
     }
+    if (q.groupQuantifier && (!pg() || program.sourceDialect != dialect || q.groupByAll ||
+                              (q.groupBy.empty() && q.groupingSets.empty())))
+      fail("explicit grouping-set quantifiers require PostgreSQL 14 or an equivalent target rewrite");
+    const auto grouping = q.groupQuantifier ?
+        (q.groupQuantifier->value == GroupingQuantifier::All ? " GROUP BY ALL " : " GROUP BY DISTINCT ") :
+        " GROUP BY ";
     if(!q.groupingSets.empty()) {
       if(q.groupingSets.size()>4096)fail("grouping set generation limit exceeded",DiagnosticCode::ResourceLimit);
       if(sqlite())fail("SQLite cannot represent grouping sets");
@@ -2871,10 +2877,10 @@ class Printer {
         if(!rollup)fail("target MySQL-family syntax cannot represent these grouping sets without a relational rewrite");
         put(" GROUP BY ");separated(q.groupBy,[&](auto e){expr(q,e);});put(" WITH ROLLUP");
       } else {
-        put(" GROUP BY GROUPING SETS (");separated(q.groupingSets,[&](const auto &set){tick();put("(");separated(set,[&](auto e){expr(q,e);});put(")");});put(")");
+        put(grouping);put("GROUPING SETS (");separated(q.groupingSets,[&](const auto &set){tick();put("(");separated(set,[&](auto e){expr(q,e);});put(")");});put(")");
       }
     } else if (!q.groupBy.empty()) {
-      put(" GROUP BY ");
+      put(grouping);
       separated(q.groupBy, [&](auto e) { expr(q, e); });
     }
     if (q.having) {

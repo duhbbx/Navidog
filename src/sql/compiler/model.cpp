@@ -1499,6 +1499,7 @@ public:
     m.qualify = ids[s.qualify];
     m.systemTime = ids[s.systemTime];
     m.groupByAll = s.groupByAll;
+    m.groupQuantifier = s.groupQuantifier;
     if (s.limitBy) {
       m.limitBy = *s.limitBy;
       m.limitBy->count = ids.at(m.limitBy->count);

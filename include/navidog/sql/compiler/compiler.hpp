@@ -176,6 +176,11 @@ using IdentifierId = std::uint32_t;
 using ExprId =
     std::uint32_t; // 0 is invalid; ASTContext owns all expression nodes.
 using QueryId = std::uint32_t; // 1-based arena index, 0 means no nested query.
+enum class GroupingQuantifier { All, Distinct };
+struct GroupingSetQuantifier {
+  GroupingQuantifier value;
+  SourceRange origin;
+};
 struct NamePart {
   IdentifierId identifier = 0;
   bool quoted = false;
@@ -1867,6 +1872,7 @@ struct Statement {
   ExprId where = 0, having = 0, prewhere = 0, qualify = 0, systemTime = 0;
   std::optional<GroupedRowLimit> limitBy;
   bool groupByAll = false;
+  std::optional<GroupingSetQuantifier> groupQuantifier;
   std::vector<ExprId> groupBy;
   // Empty vector: ordinary GROUP BY / no explicit grouping. A member empty
   // vector is the explicit grand-total grouping set; duplicates are retained.
@@ -2330,9 +2336,11 @@ struct ModelStatement {
   ExprId where = 0, having = 0, prewhere = 0, qualify = 0, systemTime = 0;
   std::optional<GroupedRowLimit> limitBy;
   bool groupByAll = false;
+  std::optional<GroupingSetQuantifier> groupQuantifier;
+  bool groupingSetMultiplicityResolved = false;
   std::vector<ExprId> groupBy;
-  // Empty vector: ordinary GROUP BY / no explicit grouping. A member empty
-  // vector is the explicit grand-total grouping set; duplicates are retained.
+  // A member empty vector is the explicit grand-total grouping set.
+  // DISTINCT removes duplicate sets when their bound column identities are known.
   std::vector<std::vector<ExprId>> groupingSets;
   std::vector<OrderItem> orderBy;
   std::shared_ptr<const ClickHouseInterpolation> clickHouseInterpolation;

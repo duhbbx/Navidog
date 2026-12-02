@@ -499,10 +499,44 @@ public:
     }
   }
 };
+void resolveGroupingSetMultiplicity(Compilation &c, ModelSelect &q) {
+  if (!q.groupQuantifier) return;
+  if (q.groupQuantifier->value == GroupingQuantifier::All || q.groupingSets.empty()) {
+    q.groupingSetMultiplicityResolved = true;
+    return;
+  }
+  using Column = std::pair<std::size_t, std::size_t>;
+  std::set<std::vector<Column>> seen;
+  std::vector<std::vector<ExprId>> normalized;
+  normalized.reserve(q.groupingSets.size());
+  for (const auto &set : q.groupingSets) {
+    checkStop(c);
+    std::set<Column> columns;
+    std::vector<ExprId> keys;
+    keys.reserve(set.size());
+    for (auto id : set) {
+      if (const auto output = q.expressions.at(id).outputColumn) {
+        if (*output >= q.projections.size()) return;
+        id = q.projections[*output].expression;
+      }
+      const auto &e = q.expressions.at(id);
+      if (e.kind != ExprKind::Name || !e.binding || e.binding->scope != q.id ||
+          e.localSymbol || e.outputColumn || !e.coalescedBindings.empty())
+        return; // Server expression identity is required for this grouping key.
+      if (columns.emplace(e.binding->table, e.binding->column).second)
+        keys.push_back(id);
+    }
+    if (seen.emplace(columns.begin(), columns.end()).second)
+      normalized.push_back(std::move(keys));
+  }
+  q.groupingSets = std::move(normalized);
+  q.groupingSetMultiplicityResolved = true;
+}
 } // namespace
 void validateGroupingSemantics(Compilation &c) {
-  for (const auto &q : c.model.queries) {
+  for (auto &q : c.model.queries) {
     checkStop(c);
+    resolveGroupingSetMultiplicity(c, q);
     Grouping(c, q).run();
   }
 }

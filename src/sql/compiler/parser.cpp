@@ -2002,6 +2002,14 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand) {
       expect("BY");
       s.groupByAll = (extension == SqlExtension::DuckDb ||
                       extension == SqlExtension::ClickHouse) && eat("ALL");
+      if ((at("ALL") || at("DISTINCT")) &&
+          hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::PostgresGroupingQuantifier)) {
+        if (featureStatus(context_.dialect, context_.options, SqlFeature::PostgresGroupingQuantifier) ==
+            FeatureStatus::RequiresNewerVersion)
+          fail("GROUP BY ALL or DISTINCT requires PostgreSQL 14 or later", DiagnosticCode::UnsupportedVersion);
+        const auto quantifier = at("ALL") ? GroupingQuantifier::All : GroupingQuantifier::Distinct;
+        s.groupQuantifier = GroupingSetQuantifier{quantifier, take().range};
+      }
       if (!s.groupByAll) groupingClause(s);
       else if (at(",")) fail("GROUP BY ALL cannot be mixed with explicit grouping keys");
     }

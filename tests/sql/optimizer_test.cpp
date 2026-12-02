@@ -681,6 +681,18 @@ int main() {
       auto grouped=opt::optimize(parse("SELECT id,COUNT(*) FROM a GROUP BY GROUPING SETS ((id),(id),(),());"),&groupedStats);
       check(grouped.ok(),grouped.diagnostics.empty()?"grouping sets no plan":grouped.diagnostics.front().message);
       check(grouped.best.nodes[grouped.best.root].rows==22,"grouping-set duplicates/cardinality lost");
+      sc::MemoryCatalog groupingCatalog;
+      groupingCatalog.tables.push_back({"", "", "a", {{"id", sc::ValueType::Integer}}});
+      const auto distinct = sc::compile(sc::Dialect::PostgreSQL,
+          "SELECT id,COUNT(*) FROM a GROUP BY DISTINCT GROUPING SETS ((id),(a.id),(id,id),(),());",
+          {}, &groupingCatalog);
+      check(distinct->ok(), "GROUP BY DISTINCT fixture failed compilation");
+      const auto distinctPlan = opt::optimize(distinct->model, &groupedStats);
+      check(distinctPlan.ok() && distinctPlan.best.nodes.at(distinctPlan.best.root).rows == 11,
+            "GROUP BY DISTINCT counted redundant grouping sets");
+      check(!opt::optimize(parse("SELECT id+1 FROM a GROUP BY DISTINCT GROUPING SETS ((id+1),(id+1));"),
+                           &groupedStats).ok(),
+            "local planning guessed the identity of unresolved grouping expressions");
       bool aggregateFound=false;
       for(const auto &node:grouped.logical.nodes)if(node.kind==opt::RelKind::Aggregate && !node.distinct) {
         aggregateFound=true;check(node.groupingSets.size()==4,"logical grouping sets missing");

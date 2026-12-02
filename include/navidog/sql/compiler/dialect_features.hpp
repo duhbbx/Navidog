@@ -9,6 +9,7 @@ enum class SqlFeature {
   BoundedRecursiveUnion,
   PostgresJsonOperators,
   PostgresJsonPathOperators,
+  PostgresGroupingQuantifier,
   SqlServerJsonConstructor,
   SqlServerJsonAggregate,
   SqlServerJsonReturning

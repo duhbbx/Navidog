@@ -598,6 +598,10 @@ bool lowerTarget(ModelProgram &model, Dialect target,
   using Change = ConversionChangeKind;
   const auto source = model.sourceDialect;
   const bool family = sameFamily(source, target);
+  auto targetLanguage = options.targetLanguage.value_or(options.language);
+  targetLanguage.extension = SqlExtension::None;
+  const bool explicitGrouping =
+      featureStatus(target, targetLanguage, SqlFeature::PostgresGroupingQuantifier) == FeatureStatus::Available;
   const auto mappedName=[&](auto &name,SourceRange origin) {
     if(options.qualifiers.empty() || name.size()<2)return;
     const auto before=joinNames(name);
@@ -687,6 +691,24 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     }
     if (!q.distinctOn.empty() && source != target)
       issue(errors, q.origin, "DISTINCT ON requires an explicit rewrite that preserves tie-breaking and output order");
+    if (q.groupQuantifier && !explicitGrouping) {
+      const auto modifier = *q.groupQuantifier;
+      const auto distinct = modifier.value == GroupingQuantifier::Distinct;
+      const bool sets = !q.groupingSets.empty();
+      const bool targetHasSets = target == Dialect::PostgreSQL || target == Dialect::SQLServer ||
+                                target == Dialect::Oracle;
+      const bool requiresAliasMapping = source != target && (!sets || !distinct) &&
+          std::any_of(q.groupBy.begin(), q.groupBy.end(), [&](ExprId id) {
+            return q.expressions.at(id).outputColumn.has_value();
+          });
+      if (!q.groupingSetMultiplicityResolved || (sets && !targetHasSets) || requiresAliasMapping) {
+        issue(errors, modifier.origin, "target requires a proven rewrite of grouping-set multiplicity and keys");
+      } else {
+        change(Change::GroupingQuantifier, modifier.origin, distinct ? "GROUP BY DISTINCT" : "GROUP BY ALL",
+               sets ? "GROUP BY GROUPING SETS" : "GROUP BY");
+        q.groupQuantifier.reset();
+      }
+    }
     if (q.sqlServerOutput && source != target)
       issue(errors, q.sqlServerOutput->origin, "SQL Server FOR output requires equivalent serialization or cursor semantics");
     if (q.hierarchy && source != target)

@@ -40,6 +40,7 @@ QString changeReason(sc::ConversionChangeKind kind) {
   case Kind::DdlCommit: return "按授权保留目标数据库的 DDL 提交行为";
   case Kind::RoutineBody: return "用目标过程语言重新生成作用域、声明和控制流";
   case Kind::AggregateFilter: return "将过滤掉的行映射为 NULL，保留计数值和整数宽度";
+  case Kind::GroupingQuantifier: return "为目标方言显式保留分组集合及其重复次数";
   }
   return {};
 }

@@ -3,7 +3,7 @@
 namespace navidog::sql::compiler {
 namespace {
 
-enum class MinimumVersion { Any, MySql8_0_19, Postgres12, SqlServer2022, SqlServer2025 };
+enum class MinimumVersion { Any, MySql8_0_19, Postgres12, Postgres14, SqlServer2022, SqlServer2025 };
 
 std::optional<MinimumVersion> featureVersion(DialectProfile profile, SqlFeature feature) {
   using Version = MinimumVersion;
@@ -25,6 +25,10 @@ std::optional<MinimumVersion> featureVersion(DialectProfile profile, SqlFeature 
     if (profile.dialect == Dialect::PostgreSQL && profile.extension == SqlExtension::None)
       return feature == SqlFeature::PostgresJsonOperators ? Version::Any : Version::Postgres12;
     break;
+  case SqlFeature::PostgresGroupingQuantifier:
+    if (profile.dialect == Dialect::PostgreSQL && profile.extension == SqlExtension::None)
+      return Version::Postgres14;
+    break;
   case SqlFeature::SqlServerJsonConstructor:
     if (profile.dialect == Dialect::SQLServer) return Version::SqlServer2022;
     break;
@@ -41,6 +45,7 @@ bool meetsMinimumVersion(const LanguageOptions &options, MinimumVersion version)
   case MinimumVersion::Any: return true;
   case MinimumVersion::MySql8_0_19: return options.mySqlAtLeast(8, 0, 19);
   case MinimumVersion::Postgres12: return options.postgresAtLeast(12);
+  case MinimumVersion::Postgres14: return options.postgresAtLeast(14);
   case MinimumVersion::SqlServer2022: return options.sqlServerAtLeast(16);
   case MinimumVersion::SqlServer2025: return options.sqlServerAtLeast(17);
   }

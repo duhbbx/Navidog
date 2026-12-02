@@ -4497,6 +4497,57 @@ void groupingSetsAndBoundedExpansion() {
   CHECK(has(*compile(Dialect::PostgreSQL,"SELECT COUNT(*) FROM t GROUP BY CUBE(a,b,c);",small),DiagnosticCode::ResourceLimit));
   CHECK(has(*compile(Dialect::PostgreSQL,"SELECT COUNT(*) FROM t GROUP BY CUBE(a,b,c,d,e,f,g,h,i);"),DiagnosticCode::ResourceLimit));
 }
+void postgresGroupingQuantifier() {
+  constexpr auto pg = Dialect::PostgreSQL;
+  const std::string input = "SELECT a AS category, b, COUNT(*) FROM (VALUES (1,2),(1,3)) t(a,b) "
+      "GROUP BY DISTINCT GROUPING SETS ((category,b),(b,t.a),(1,b),(a,a),(),());";
+  const auto compiled = compile(pg, input);
+  success(*compiled);
+  const auto &q = compiled->model.front();
+  CHECK(q.groupQuantifier && q.groupQuantifier->value == GroupingQuantifier::Distinct);
+  CHECK(q.groupingSetMultiplicityResolved && q.groupingSets.size() == 3);
+  CHECK(dumpAST(*compiled).find("\"groupQuantifier\":\"distinct\"") != std::string::npos);
+  CHECK(q.groupingSets[0].size() == 2 && q.groupingSets[1].size() == 1 && q.groupingSets[2].empty());
+  const auto generated = generateSql(compiled->model, pg);
+  CHECK(generated.ok() && generated.sql.find("GROUP BY DISTINCT GROUPING SETS") != std::string::npos);
+  success(*compile(pg, generated.sql));
+  const auto formatted = formatSql(pg, input, {});
+  CHECK(formatted.ok() && formatted.syntaxSupported);
+  CHECK(formatSql(pg, formatted.sql, {}).sql == formatted.sql);
+  success(*compile(pg, formatted.sql));
+
+  LanguageOptions older;
+  older.postgresMajor = 13;
+  const auto rejected = compile(pg, input, older);
+  CHECK(has(*rejected, DiagnosticCode::UnsupportedVersion));
+  CHECK(rejected->source.slice(rejected->diagnostics.front().range) == "DISTINCT");
+  ConversionOptions downgrade;
+  downgrade.targetLanguage = older;
+  const auto converted = convertSql(pg, pg, input, downgrade);
+  CHECK(converted.ok());
+  CHECK(converted.sql.find("GROUP BY DISTINCT") == std::string::npos);
+  CHECK(std::any_of(converted.changes.begin(), converted.changes.end(), [](const auto &change) {
+    return change.kind == ConversionChangeKind::GroupingQuantifier;
+  }));
+  success(*compile(pg, converted.sql, older));
+  const auto sqlServer = convertSql(pg, Dialect::SQLServer,
+      "SELECT a,b FROM (VALUES (1,2),(1,3)) t(a,b) GROUP BY DISTINCT GROUPING SETS ((a,b),(b,a),(a),(),());");
+  CHECK(sqlServer.ok());
+  const auto target = compile(Dialect::SQLServer, sqlServer.sql);
+  success(*target);
+  CHECK(target->model.front().groupingSets.size() == 3);
+
+  auto unresolved = compile(pg, "SELECT a+1 FROM t GROUP BY DISTINCT GROUPING SETS ((a+1),(a+1));");
+  success(*unresolved);
+  CHECK(!unresolved->model.front().groupingSetMultiplicityResolved);
+  CHECK(generateSql(unresolved->model, pg).ok());
+  CHECK(!convertSql(pg, pg, "SELECT a+1 FROM t GROUP BY DISTINCT GROUPING SETS ((a+1),(a+1));", downgrade).ok());
+  auto all = compile(pg, "SELECT a FROM (VALUES (1)) t(a) GROUP BY ALL GROUPING SETS ((a),(a));");
+  success(*all);
+  CHECK(all->model.front().groupingSetMultiplicityResolved && all->model.front().groupingSets.size() == 2);
+  CHECK(all->model.front().groupQuantifier->value == GroupingQuantifier::All);
+  CHECK(!compile(pg, "SELECT a FROM (VALUES (1)) t(a) GROUP BY ALL;")->ok());
+}
 void operatorCatalogAndRoutineFacts() {
   using RK=RoutineKind;using FV=FunctionVolatility;
   CHECK(builtinOperator(Dialect::PostgreSQL,{"pg_catalog","sum"},{},1)->kind==RK::Aggregate);
@@ -5334,6 +5385,7 @@ int main() {
       {"PostgreSQL and Oracle table lock model",tableLockStatements},
       {"PostgreSQL row security flags and transaction scope",rowSecurityFlagsStayInTheScriptTransaction},
       {"grouping sets and bounded expansion",groupingSetsAndBoundedExpansion},
+      {"PostgreSQL grouping quantifiers normalize bound duplicates and support safe downgrade", postgresGroupingQuantifier},
       {"ClickHouse time-series fill and interpolation preserve AST, model and format", clickHouseTimeSeriesFill},
       {"H2 keyed MERGE lowering and native generation", h2KeyedMerge},
       {"DuckDB COLUMNS selectors expand known fields with native ordering", duckDbColumnsSelectors},
