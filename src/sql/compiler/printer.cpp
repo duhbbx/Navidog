@@ -5965,6 +5965,22 @@ void Printer::ddl(const ModelStatement &q) {
         if (a.nullable)
           put(*a.nullable ? " NULL" : " NOT NULL");
         break;
+      case AlterKind::SetGenerationExpression:
+      case AlterKind::DropGenerationExpression:
+        if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None)
+          fail("ALTER generation expression requires native PostgreSQL semantics");
+        if (!a.name) fail("ALTER generation expression is missing its column");
+        put("ALTER COLUMN ");
+        identifier(*a.name);
+        if (a.kind == AlterKind::SetGenerationExpression) {
+          put(" SET EXPRESSION AS (");
+          expr(q, a.value);
+          put(")");
+        } else {
+          put(" DROP EXPRESSION");
+          if (a.ifExists) put(" IF EXISTS");
+        }
+        break;
       case AlterKind::SetDefault:
       case AlterKind::DropDefault:
       case AlterKind::SetNotNull:

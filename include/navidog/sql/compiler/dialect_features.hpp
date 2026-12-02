@@ -36,7 +36,9 @@ enum class SqlFeature {
   SqlServerJsonAggregate,
   SqlServerJsonReturning,
   PostgresStoredGenerated,
-  PostgresVirtualGenerated
+  PostgresVirtualGenerated,
+  PostgresSetGenerationExpression,
+  PostgresDropGenerationExpression
 };
 
 enum class FeatureStatus { Unavailable, RequiresNewerVersion, Available };

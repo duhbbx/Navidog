@@ -1851,6 +1851,18 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
             if (!literal && !signedNumber)
               fail("TiDB ALTER COLUMN DEFAULT expressions require parentheses");
           }
+        } else if (eat("EXPRESSION")) {
+          const auto status = featureStatus(context_.dialect, context_.options, SqlFeature::PostgresSetGenerationExpression);
+          if (status == FeatureStatus::Unavailable)
+            fail("SET EXPRESSION requires native PostgreSQL syntax", DiagnosticCode::UnsupportedSyntax);
+          if (status == FeatureStatus::RequiresNewerVersion)
+            fail("SET EXPRESSION requires PostgreSQL 17 or later", DiagnosticCode::UnsupportedVersion);
+          action.kind = AlterKind::SetGenerationExpression;
+          expect("AS");
+          expect("(");
+          action.value = expression();
+          requireScalar(action.value);
+          expect(")");
         } else {
           expect("NOT");
           expect("NULL");
@@ -1861,7 +1873,18 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
       } else if (eat("DROP")) {
         if (eat("DEFAULT"))
           action.kind = AlterKind::DropDefault;
-        else {
+        else if (eat("EXPRESSION")) {
+          const auto status = featureStatus(context_.dialect, context_.options, SqlFeature::PostgresDropGenerationExpression);
+          if (status == FeatureStatus::Unavailable)
+            fail("DROP EXPRESSION requires native PostgreSQL syntax", DiagnosticCode::UnsupportedSyntax);
+          if (status == FeatureStatus::RequiresNewerVersion)
+            fail("DROP EXPRESSION requires PostgreSQL 13 or later", DiagnosticCode::UnsupportedVersion);
+          action.kind = AlterKind::DropGenerationExpression;
+          if (eat("IF")) {
+            expect("EXISTS");
+            action.ifExists = true;
+          }
+        } else {
           expect("NOT");
           expect("NULL");
           if (!g.postgres)

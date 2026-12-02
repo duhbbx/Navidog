@@ -1634,6 +1634,14 @@ FormatResult runFormat(Dialect dialect, std::string source,
           markTraversal(statement.ddl->sqlServerAlterIndex->origin);
         if (statement.ddl)
           for (const auto &directive : statement.ddl->mysqlAlterDirectives) markTraversal(directive.origin);
+        if (statement.ddl)
+          for (const auto &action : statement.ddl->actions) {
+            if (action.kind != AlterKind::SetGenerationExpression && action.kind != AlterKind::DropGenerationExpression)
+              continue;
+            for (auto token = tokenAt(action.origin.begin);
+                 token != tokens.end() && token->range.begin < action.origin.end; ++token)
+              if (token->is("EXPRESSION") && !token->identifier) token->contextualKeyword = true;
+          }
         if (statement.ddl && statement.ddl->partition) {
           const auto range = statement.ddl->partition->origin;
           static const std::unordered_set<std::string> words = {

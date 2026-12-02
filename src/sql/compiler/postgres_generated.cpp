@@ -40,14 +40,10 @@ Storage boundStorage(const ModelStatement &query, const ModelExpression &express
   return table.definition->columns[binding.column].postgresGenerated;
 }
 
-void validateColumn(Compilation &c, const ModelStatement &q, const ColumnSpec &column,
-                    const GeneratedColumns &generated) {
-  if (!column.generated) return;
+void validateExpression(Compilation &c, const ModelStatement &q, ExprId root, bool virtualColumn,
+                        std::string_view target, const GeneratedColumns &generated) {
   const auto &ddl = *q.ddl;
-  if (!column.stored && foreignType(column.type.name))
-    c.report(DiagnosticCode::InvalidQueryShape, column.type.origin,
-             "PostgreSQL virtual generated columns require a built-in data type");
-  visitExpression(c, q, column.generated, [&](const ModelExpression &expression) {
+  visitExpression(c, q, root, [&](const ModelExpression &expression) {
     const auto error = [&](std::string message) {
       c.report(DiagnosticCode::InvalidQueryShape, expression.origin, std::move(message));
     };
@@ -56,7 +52,8 @@ void validateColumn(Compilation &c, const ModelStatement &q, const ColumnSpec &c
       if (!system.empty() && system != "tableoid")
         error("only tableoid can be used as a PostgreSQL system column in a generation expression");
       if (postgresGeneratedColumn(boundStorage(q, expression)) ||
-          (refersTo(expression.name, ddl.name) && generated.count(expression.name.back())))
+          (refersTo(expression.name, ddl.name) &&
+           (expression.name.back() == target || generated.count(expression.name.back()))))
         error("PostgreSQL generation expressions cannot reference a generated column");
     }
     if (expression.kind == ExprKind::Parameter || expression.kind == ExprKind::Variable ||
@@ -66,11 +63,11 @@ void validateColumn(Compilation &c, const ModelStatement &q, const ColumnSpec &c
       const auto volatility = callVolatility(expression, Dialect::PostgreSQL);
       if (volatility == FunctionVolatility::Stable || volatility == FunctionVolatility::Volatile)
         error("PostgreSQL generation expressions require IMMUTABLE functions");
-      else if (!column.stored && ((!expression.routineSchema.empty() && expression.routineSchema != "pg_catalog") ||
+      else if (virtualColumn && ((!expression.routineSchema.empty() && expression.routineSchema != "pg_catalog") ||
                                   foreignType(expression.name)))
         error("PostgreSQL virtual generated columns require built-in functions");
     }
-    if (!column.stored && expression.castType && foreignType(expression.castType->name))
+    if (virtualColumn && expression.castType && foreignType(expression.castType->name))
       error("PostgreSQL virtual generated columns cannot cast to a user-defined data type");
   });
 }
@@ -78,12 +75,13 @@ void validateColumn(Compilation &c, const ModelStatement &q, const ColumnSpec &c
 void validateConstraints(Compilation &c, const ModelStatement &q) {
   const auto &ddl = *q.ddl;
   GeneratedColumns generated;
-  for (const auto &table : q.tables) {
-    if (!table.definition || table.name != ddl.name) continue;
-    for (const auto &column : table.definition->columns)
+  const auto table = std::find_if(q.tables.rbegin(), q.tables.rend(), [&](const auto &candidate) {
+    return candidate.definition && candidate.name == ddl.name;
+  });
+  if (table != q.tables.rend())
+    for (const auto &column : table->definition->columns)
       if (postgresGeneratedColumn(column.postgresGenerated))
         generated.emplace(column.name, column.postgresGenerated);
-  }
   const auto remember = [&](const ColumnSpec &column) {
     if (column.generated)
       generated.insert_or_assign(column.name, column.stored ? Storage::Stored : Storage::Virtual);
@@ -102,12 +100,22 @@ void validateConstraints(Compilation &c, const ModelStatement &q) {
                "PostgreSQL virtual generated columns cannot be used in primary, unique or foreign keys");
   };
   const auto column = [&](const ColumnSpec &spec) {
-    validateColumn(c, q, spec, generated);
+    if (spec.generated) {
+      if (!spec.stored && foreignType(spec.type.name))
+        c.report(DiagnosticCode::InvalidQueryShape, spec.type.origin,
+                 "PostgreSQL virtual generated columns require a built-in data type");
+      validateExpression(c, q, spec.generated, !spec.stored, spec.name, generated);
+    }
     for (const auto &constraint : spec.constraints) check(constraint);
   };
   for (const auto &spec : ddl.definitions) column(spec);
   for (const auto &constraint : ddl.constraints) check(constraint);
   for (const auto &action : ddl.actions) {
+    if (action.kind == AlterKind::SetGenerationExpression && action.name) {
+      const auto target = generated.find(*action.name);
+      validateExpression(c, q, action.value, target != generated.end() && target->second == Storage::Virtual,
+                         *action.name, generated);
+    }
     if (action.column) column(*action.column);
     if (action.constraint) check(*action.constraint);
   }

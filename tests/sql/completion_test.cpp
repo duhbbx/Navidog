@@ -78,6 +78,24 @@ int main() {
       const auto *generated = find(columns, "display_value", CompletionKind::Column);
       check(generated && generated->detail.find("virtual generated") != std::string::npos,
             "PostgreSQL generated storage was not carried into write completion");
+      const std::string alter = "ALTER TABLE readings ALTER COLUMN display_value ";
+      expect(complete(pg, alter + "SET EXP|"), "EXPRESSION AS", CompletionKind::Keyword);
+      expect(complete(pg, alter + "DROP EXPRESSION IF |"), "EXISTS", CompletionKind::Keyword);
+      MemoryCatalog catalog;
+      catalog.tables.push_back({"app", "public", "readings",
+                                {{"reading", ValueType::Integer}, {"display_value", ValueType::Integer},
+                                 {"generated_value", ValueType::Integer}}});
+      catalog.tables.front().columns.back().postgresGenerated = PostgresGeneratedStorage::Stored;
+      const auto expression = complete(pg, alter + "SET EXPRESSION AS (|", &catalog);
+      expect(expression, "reading", CompletionKind::Column);
+      check(!find(expression, "display_value", CompletionKind::Column) &&
+            !find(expression, "generated_value", CompletionKind::Column),
+            "generation expression suggested a self-reference or another generated column");
+      options.language.postgresMajor = 16;
+      const auto older = completeSql(pg, alter, alter.size(), nullptr, {}, options);
+      check(!find(older, "SET EXPRESSION AS", CompletionKind::Keyword) &&
+            find(older, "DROP EXPRESSION", CompletionKind::Keyword), "ALTER EXPRESSION version gates are incorrect");
+
     }
     {
       const auto d = Dialect::Db2;

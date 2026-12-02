@@ -1491,6 +1491,32 @@ std::optional<Diagnostic> applyTableAlterations(
       } else {
         table.complete = false;
       }
+    } else if (dialect == Dialect::PostgreSQL &&
+               (action.kind == AlterKind::SetGenerationExpression || action.kind == AlterKind::DropGenerationExpression ||
+                action.kind == AlterKind::SetDefault || action.kind == AlterKind::DropDefault)) {
+      if (column == table.columns.end()) {
+        if (table.complete)
+          return Diagnostic{DiagnosticCode::UnknownColumn, action.origin,
+                            "ALTER column not found in this script context"};
+        continue;
+      }
+      auto &storage = column->postgresGenerated;
+      using Storage = PostgresGeneratedStorage;
+      const auto reject = [&](std::string message) {
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, action.origin, std::move(message)};
+      };
+      if (action.kind == AlterKind::SetGenerationExpression) {
+        if (storage == Storage::Ordinary)
+          return reject("SET EXPRESSION requires a generated column");
+      } else if (action.kind == AlterKind::DropGenerationExpression) {
+        if (storage == Storage::Virtual)
+          return reject("DROP EXPRESSION requires a stored generated column");
+        if (storage == Storage::Ordinary && !action.ifExists)
+          return reject("DROP EXPRESSION requires a generated column");
+        storage = Storage::Ordinary;
+      } else if (postgresGeneratedColumn(storage)) {
+        return reject("generated columns do not have an independent DEFAULT");
+      }
     } else if(action.kind==AlterKind::SetNotNull || action.kind==AlterKind::DropNotNull) {
       if(column!=table.columns.end()) {
         auto type=column->sqlType?*column->sqlType:categoryType(column->type);

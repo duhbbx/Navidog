@@ -2095,6 +2095,16 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         checkTiDbPredicate(index.predicate);
       }
       for (const auto &action : d.actions) {
+        if (action.kind == AlterKind::SetGenerationExpression || action.kind == AlterKind::DropGenerationExpression) {
+          const bool setting = action.kind == AlterKind::SetGenerationExpression;
+          const auto feature = setting ? SqlFeature::PostgresSetGenerationExpression : SqlFeature::PostgresDropGenerationExpression;
+          if (source != target)
+            issue(errors, action.origin, "ALTER generation expression requires a target-specific storage migration");
+          else if (featureStatus(target, targetLanguage, feature) != FeatureStatus::Available)
+            errors.push_back({DiagnosticCode::UnsupportedVersion, action.origin,
+                              setting ? "SET EXPRESSION requires PostgreSQL 17 or later"
+                                      : "DROP EXPRESSION requires PostgreSQL 13 or later"});
+        }
         checkVisibility(action.indexVisibility);
         if (action.index) {
           checkExpressionKeys(action.index->keys);

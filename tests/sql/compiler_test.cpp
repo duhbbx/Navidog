@@ -6881,6 +6881,66 @@ void postgresGeneratedWrites() {
   success(*compile(pg, "INSERT INTO readings VALUES (1);", version, &catalog, context));
   success(*compile(pg, "UPDATE readings SET v=1;", version)); // No catalog proof.
 }
+void postgresAlterGenerationExpression() {
+  constexpr auto pg = Dialect::PostgreSQL;
+  LanguageOptions native;
+  native.postgresMajor = 18;
+  const std::string table =
+      "CREATE TABLE t(a int, s int GENERATED ALWAYS AS (a+1) STORED, v int GENERATED ALWAYS AS (a+2)); ";
+  const std::string set = "alter table t alter column s set expression as (a + 3);";
+  const std::string drop = "ALTER TABLE t ALTER COLUMN s DROP EXPRESSION IF EXISTS;";
+  const auto parsed = compile(pg, table + set + drop + "UPDATE t SET s = 99;", native);
+  success(*parsed);
+  const auto &action = parsed->model.at(parsed->model.roots[1] - 1).ddl->actions.front();
+  CHECK(action.kind == AlterKind::SetGenerationExpression && action.value);
+  const auto regenerated = generateSql(parsed->model, pg);
+  CHECK(regenerated.ok());
+  success(*compile(pg, regenerated.sql, native));
+  FormatOptions formatter;
+  formatter.language = native;
+  const auto formatted = formatSql(pg, set, {}, formatter);
+  CHECK(formatted.ok() && formatted.sql.find("SET EXPRESSION AS") != std::string::npos);
+  CHECK(formatSql(pg, "select expression from t;", {}, formatter).sql.find("expression") != std::string::npos);
+  for (const auto *valid : {
+      "ALTER TABLE t ALTER COLUMN a DROP EXPRESSION IF EXISTS;",
+      "ALTER TABLE t ALTER COLUMN v SET EXPRESSION AS (a + 4);",
+      "ALTER TABLE t ADD COLUMN b int, ALTER COLUMN s SET EXPRESSION AS (b + 3);",
+      "ALTER TABLE t ALTER COLUMN s DROP EXPRESSION, ALTER COLUMN v SET EXPRESSION AS (s + 5);",
+      "ALTER TABLE t ADD COLUMN z int GENERATED ALWAYS AS (a + 1) STORED, ADD COLUMN later int;"})
+    success(*compile(pg, table + valid, native));
+  for (const auto *invalid : {
+      "ALTER TABLE t ALTER COLUMN a SET EXPRESSION AS (42);",
+      "ALTER TABLE t ALTER COLUMN s SET EXPRESSION AS (s + 1);",
+      "ALTER TABLE t ALTER COLUMN s SET EXPRESSION AS (v + 1);",
+      "ALTER TABLE t ALTER COLUMN v SET EXPRESSION AS (custom.convert(a));",
+      "ALTER TABLE t ALTER COLUMN s SET EXPRESSION AS (random());",
+      "ALTER TABLE t ALTER COLUMN s SET EXPRESSION AS ((SELECT 1));",
+      "ALTER TABLE t ALTER COLUMN s SET EXPRESSION AS (SUM(a));",
+      "ALTER TABLE t ALTER COLUMN a DROP EXPRESSION;",
+      "ALTER TABLE t ALTER COLUMN s SET DEFAULT 1;",
+      "ALTER TABLE t ALTER COLUMN v DROP DEFAULT;",
+      "ALTER TABLE t ALTER COLUMN v DROP EXPRESSION IF EXISTS;"})
+    CHECK(has(*compile(pg, table + invalid, native), DiagnosticCode::InvalidQueryShape));
+  CHECK(has(*compile(pg, table + "ALTER TABLE t ALTER COLUMN missing DROP EXPRESSION IF EXISTS;", native),
+            DiagnosticCode::UnknownColumn));
+  CHECK(has(*compile(pg, table + "ALTER TABLE t ALTER COLUMN s SET EXPRESSION AS (missing + 1);", native),
+            DiagnosticCode::UnknownColumn));
+  CHECK(has(*compile(pg, table + "ALTER TABLE t ADD COLUMN z int GENERATED ALWAYS AS (later+1) STORED, ADD COLUMN later int;", native),
+            DiagnosticCode::UnknownColumn));
+  success(*compile(pg, set, native)); // Offline conversion allows unknown table shape.
+  LanguageOptions older = native;
+  older.postgresMajor = 16;
+  CHECK(has(*compile(pg, set, older), DiagnosticCode::UnsupportedVersion));
+  older.postgresMajor = 12;
+  CHECK(has(*compile(pg, drop, older), DiagnosticCode::UnsupportedVersion));
+  ConversionOptions convert;
+  convert.language = native;
+  convert.targetLanguage = older;
+  CHECK(!convertSql(pg, pg, drop, convert).ok());
+  CHECK(!convertSql(pg, Dialect::MySQL, set, convert).ok());
+  convert.targetLanguage->postgresMajor = 17;
+  CHECK(convertSql(pg, pg, set, convert).ok());
+}
 void db2SpecialRegisters() {
   constexpr auto d = Dialect::Db2;
   const std::string source =
@@ -7152,6 +7212,7 @@ int main() {
       {"Db2 frontend preserves native identifiers and read semantics", db2Frontend},
       {"PostgreSQL generated columns preserve storage and expression constraints", postgresVirtualGeneratedColumns},
       {"PostgreSQL only permits DEFAULT writes into verified generated columns", postgresGeneratedWrites},
+      {"PostgreSQL ALTER generation expressions bind against the updated table", postgresAlterGenerationExpression},
       {"Db2 special registers retain session and datetime types", db2SpecialRegisters},
       {"Db2 session schema writes update only the relation namespace", db2SetSchema},
       {"Db2 isolation tracks requested statement and session scopes", db2IsolationSettings},

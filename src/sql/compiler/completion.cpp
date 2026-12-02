@@ -195,6 +195,7 @@ class Completer {
   std::vector<std::string> inspectionWords, keywordChoices;
   CatalogObjectKind objectKind=CatalogObjectKind::Table;
   std::vector<std::string> columnListTarget, listColumns;
+  bool generationExpressionSlot = false;
   bool indexExpressionList = false;
   bool punctuationCompletion = false;
   const char *columnListDetail="column of the indexed table";
@@ -3534,7 +3535,8 @@ class Completer {
     for (const auto &column : definition->columns) {
       stop();
       if (++visited > options.maxCatalogEntries) { result.truncated = true; break; }
-      if (assignedColumns.count(key(column.name))) continue;
+      if (assignedColumns.count(key(column.name)) ||
+          (generationExpressionSlot && postgresGeneratedColumn(column.postgresGenerated))) continue;
       const bool primary = expect == Expect::ReferenceColumn && definition->primaryKeyKnown &&
           std::any_of(definition->primaryKey.begin(), definition->primaryKey.end(), [&](const auto &field) {
             return key(field) == key(column.name);
@@ -3831,17 +3833,44 @@ class Completer {
       }
       return false;
     }
+    const bool canSetGeneration = featureStatus(dialect, options.language,
+        SqlFeature::PostgresSetGenerationExpression) == FeatureStatus::Available;
+    const bool canDropGeneration = featureStatus(dialect, options.language,
+        SqlFeature::PostgresDropGenerationExpression) == FeatureStatus::Available;
     if (slot+1==before.size() && qualifier.empty()) {
       if (drop && pg) return keywords({"CASCADE","RESTRICT"});
       if (rename && (explicitColumn || pg)) return keywords({"TO"});
-      if (alter && pg) return keywords({"TYPE","SET DATA TYPE","SET DEFAULT","DROP DEFAULT","SET NOT NULL","DROP NOT NULL"});
+      if (alter && pg) {
+        std::vector<std::string> choices{"TYPE","SET DATA TYPE","SET DEFAULT","DROP DEFAULT","SET NOT NULL","DROP NOT NULL"};
+        if (canSetGeneration) choices.push_back("SET EXPRESSION AS");
+        if (canDropGeneration) choices.push_back("DROP EXPRESSION");
+        return keywords(std::move(choices));
+      }
       if (alter && family) return keywords({"SET DEFAULT","DROP DEFAULT"});
       if (change) { expect=Expect::ObjectDeclaration; return true; }
     }
     if (alter && (pg || family) && (word(slot+1,"SET") || word(slot+1,"DROP"))) {
+      const bool setting = word(slot+1, "SET");
       if (slot+2==before.size()) {
         if (!pg) return keywords({"DEFAULT"});
-        return word(slot+1,"SET")?keywords({"DATA TYPE","DEFAULT","NOT NULL"}):keywords({"DEFAULT","NOT NULL"});
+        std::vector<std::string> choices{"DEFAULT", "NOT NULL"};
+        if (setting) choices.push_back("DATA TYPE");
+        if (setting ? canSetGeneration : canDropGeneration)
+          choices.push_back(setting ? "EXPRESSION AS" : "EXPRESSION");
+        return keywords(std::move(choices));
+      }
+      if (word(slot+2, "EXPRESSION")) {
+        if (setting && canSetGeneration) {
+          if (slot+3==before.size()) return keywords({"AS"});
+          if (word(slot+3, "AS") && symbol(slot+4, "(") && depth) {
+            generationExpressionSlot = true;
+            assignedColumns.insert(key(canonical(before[slot])));
+            return columns({});
+          }
+        } else if (!setting && canDropGeneration) {
+          if (slot+3==before.size()) return keywords({"IF EXISTS"});
+          if (word(slot+3, "IF") && slot+4==before.size()) return keywords({"EXISTS"});
+        }
       }
       if (pg && slot+3==before.size() && word(slot+1,"SET") && word(slot+2,"DATA"))
         return keywords({"TYPE"});

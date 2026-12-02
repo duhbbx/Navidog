@@ -886,7 +886,8 @@ public:
           asciiUpper(*action.name) == "PRIMARY")
         c.report(DiagnosticCode::InvalidQueryShape, action.indexVisibility->origin,
                  "the primary index cannot be excluded from optimization");
-      scalar(action.value, action.kind == AlterKind::SetDefault ? "column defaults" : "");
+      scalar(action.value, action.kind == AlterKind::SetDefault ? "column defaults" :
+                           action.kind == AlterKind::SetGenerationExpression ? "generated column expressions" : "");
       if (action.column)
         column(*action.column);
       if (action.constraint)

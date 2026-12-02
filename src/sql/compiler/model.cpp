@@ -2871,15 +2871,48 @@ public:
         }
       }
       const auto ddlShape=m.source && !ddl.tableIndexes.empty()?shapeForTables(m,visible):visibleShape;
-      auto bindDdl = [&](ExprId e, bool local, bool generation = false) {
-        bind(m, e, local ? visible : Visible{}, false, ctes, outer,
-             pendingQueries,
-             local ? ddlShape : std::make_shared<const Shape>(), 1, false, false, false, generation);
+      Visible generationScope = visible;
+      auto generationShape = ddlShape;
+      const bool pgGeneration = c.dialect == Dialect::PostgreSQL && c.options.extension == SqlExtension::None;
+      if (pgGeneration && visible.size() == 1 &&
+          std::any_of(ddl.actions.begin(), ddl.actions.end(), [](const auto &action) {
+            return action.kind == AlterKind::SetGenerationExpression;
+          }) &&
+          std::any_of(ddl.actions.begin(), ddl.actions.end(), [](const auto &action) {
+            return action.kind == AlterKind::AddColumn || action.kind == AlterKind::DropColumn ||
+                   action.kind == AlterKind::DropGenerationExpression;
+          })) {
+        auto table = m.tables.at(visible.front());
+        TableDefinition result;
+        if (table.definition) result = *table.definition;
+        else {
+          result.name = ddl.name.back();
+          result.complete = result.arityKnown = false;
+        }
+        // PostgreSQL binds generation expressions after the column changes.
+        if (const auto error = applyTableAlterations(result, ddl, c.dialect,
+              [&](auto first, auto second) { checkStop(c); return columnEquals(first, second); }))
+          c.report(error->code, error->range, error->message);
+        else {
+          chargeColumns(result.columns.size());
+          table.definition = std::make_shared<const TableDefinition>(std::move(result));
+          table.pseudo = true;
+          generationScope = {m.tables.size()};
+          m.scope.tables.push_back({table.name.back(), generationScope.front()});
+          m.tables.push_back(std::move(table));
+          generationShape = shapeForTables(m, generationScope);
+        }
+      }
+      auto bindDdl = [&](ExprId e, bool local, bool generation = false, bool afterAlter = false) {
+        const auto localScope = afterAlter ? generationScope : local ? visible : Visible{};
+        const auto localShape = afterAlter ? generationShape : local ? ddlShape : std::make_shared<const Shape>();
+        bind(m, e, localScope, false, ctes, outer, pendingQueries, localShape,
+             1, false, false, false, generation);
       };
       auto constraint = [&](const auto &k) { bindDdl(k.check, true); };
       auto column = [&](const auto &col) {
         bindDdl(col.defaultValue, false);
-        bindDdl(col.generated, true, c.dialect == Dialect::PostgreSQL);
+        bindDdl(col.generated, true, pgGeneration);
         bindDdl(col.identityStart, false);
         bindDdl(col.identityIncrement, false);
         for (const auto &k : col.constraints)
@@ -2890,7 +2923,8 @@ public:
       for (const auto &k : ddl.constraints)
         constraint(k);
       for (const auto &action : ddl.actions) {
-        bindDdl(action.value, action.kind == AlterKind::AlterType);
+        const bool altersGeneration = action.kind == AlterKind::SetGenerationExpression;
+        bindDdl(action.value, action.kind == AlterKind::AlterType, altersGeneration, altersGeneration);
         if (action.column)
           column(*action.column);
         if (action.constraint)
