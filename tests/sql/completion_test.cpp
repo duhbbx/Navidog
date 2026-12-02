@@ -200,6 +200,11 @@ int main() {
       };
       expect(suggest("CREATE TABLE I|"), "IF NOT EXISTS", CompletionKind::Keyword);
       expect(suggest("CREATE TABLE IF N|"), "NOT EXISTS", CompletionKind::Keyword);
+      expect(suggest("CREATE FUNCTION IF N|"), "NOT EXISTS", CompletionKind::Keyword);
+      expect(suggest("CREATE PROCEDURE IF NOT E|"), "EXISTS", CompletionKind::Keyword);
+      check(!find(suggest("CREATE FUNCTION IF N|", 27), "NOT EXISTS", CompletionKind::Keyword),
+            "Oracle 19.27 inherited guarded routine completion");
+
       expect(suggest("ALTER TABLE IF E|"), "EXISTS", CompletionKind::Keyword);
       expect(suggest("DROP VIEW I|"), "IF EXISTS", CompletionKind::Keyword);
       check(!find(suggest("CREATE TABLE I|", 27), "IF NOT EXISTS", CompletionKind::Keyword),

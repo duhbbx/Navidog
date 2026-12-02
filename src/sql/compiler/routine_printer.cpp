@@ -1,4 +1,5 @@
 #include "conversion_internal.hpp"
+#include "navidog/sql/compiler/dialect_features.hpp"
 #include <utility>
 #include <algorithm>
 #include <map>
@@ -28,8 +29,9 @@ class RoutineEmitter {
   bool pg() const { return target == Dialect::PostgreSQL; }
   bool oracle() const { return target == Dialect::Oracle; }
   bool mssql() const { return target == Dialect::SQLServer; }
-  [[noreturn]] void fail(SourceRange range, const std::string &message) {
-    throw EmitFailure{{DiagnosticCode::UnsupportedSyntax, range, message}};
+  [[noreturn]] void fail(SourceRange range, const std::string &message,
+                         DiagnosticCode code = DiagnosticCode::UnsupportedSyntax) {
+    throw EmitFailure{{code, range, message}};
   }
   void append(const std::string &s) {
     if ((options.language.shouldStop && options.language.shouldStop()) ||
@@ -244,6 +246,15 @@ class RoutineEmitter {
       fail(ast().origin, "Oracle package bodies require the original package and schema scope");
     if (ast().name.empty() && !ast().anonymousBlock)
       fail(ast().origin, "routine name is missing");
+    const auto guardOrigin = ast().ifNotExistsOrigin.value_or(ast().origin);
+    if (ast().ifNotExists && oracle() && ast().dialect == target) {
+      const auto language = options.targetLanguage.value_or(options.language);
+      const auto status = featureStatus(target, language, SqlFeature::OracleExistenceGuard);
+      if (status != FeatureStatus::Available)
+        fail(guardOrigin, "target routine IF NOT EXISTS requires Oracle 19.28 or 23 and later",
+             status == FeatureStatus::RequiresNewerVersion ? DiagnosticCode::UnsupportedVersion :
+                                                             DiagnosticCode::UnsupportedSyntax);
+    }
     const bool postgresSql = ast().postgresBody != PostgresRoutineBody::PlPgSql;
     if (target != ast().dialect) {
       if (postgresSql || ast().postgresSetReturning)
@@ -261,7 +272,7 @@ class RoutineEmitter {
       if (ast().comment)
         fail(ast().origin,"routine COMMENT requires a target metadata mapping");
       if (ast().ifNotExists)
-        fail(ast().origin,"routine IF NOT EXISTS requires a target deployment policy");
+        fail(guardOrigin, "routine IF NOT EXISTS requires a target deployment policy");
       for (const auto &node : ast().nodes) {
         if (node.kind == ProceduralKind::ExceptionHandler || node.kind == ProceduralKind::TsqlTryCatch ||
             node.kind == ProceduralKind::TsqlThrow || node.kind == ProceduralKind::MySqlHandler ||
@@ -391,16 +402,34 @@ class RoutineEmitter {
         fail(node.syntax.origin,
              "procedure RETURN requires an outer LEAVE label rewrite in MySQL");
       if (node.syntax.kind == ProceduralKind::Sql &&
-          (ast().dialect == Dialect::Oracle ||
-           ast().dialect == Dialect::PostgreSQL))
-        for (const auto &q : node.code.queries)
-          if (!q.tables.empty() && !q.catalogChecked)
-            for (const auto &e : q.expressions)
-              if (e.localSymbol && e.name.size() == 1)
-                fail(
-                    e.origin,
-                    "column/variable ambiguity needs catalog-backed procedural "
-                    "resolution; qualify variables with a block/routine label");
+          (ast().dialect == Dialect::Oracle || ast().dialect == Dialect::PostgreSQL)) {
+        for (const auto &q : node.code.queries) {
+          if (q.tables.empty() || q.catalogChecked) continue;
+          std::vector<bool> valuesScope;
+          if (ast().dialect == Dialect::Oracle && q.kind == StatementKind::Insert &&
+              q.insertSource == InsertSource::Values) {
+            // The INSERT target does not supply columns to scalar VALUES
+            // expressions. Subqueries and RETURNING have separate scopes.
+            valuesScope.resize(q.expressions.size());
+            std::vector<ExprId> pending;
+            for (const auto &row : q.rows) pending.insert(pending.end(), row.begin(), row.end());
+            while (!pending.empty()) {
+              const auto id = pending.back();
+              pending.pop_back();
+              if (valuesScope.at(id)) continue;
+              valuesScope[id] = true;
+              const auto &value = q.expressions.at(id);
+              pending.insert(pending.end(), value.operands.begin(), value.operands.end());
+            }
+          }
+          for (std::size_t i = 1; i < q.expressions.size(); ++i) {
+            const auto &e = q.expressions[i];
+            if (e.localSymbol && e.name.size() == 1 && (valuesScope.empty() || !valuesScope[i]))
+              fail(e.origin, "column/variable ambiguity needs catalog-backed procedural "
+                             "resolution; qualify variables with a block/routine label");
+          }
+        }
+      }
       if (node.syntax.discardRows && !pg())
         fail(node.syntax.origin, "PERFORM needs a target mapping for discarded rows and FOUND status");
       if (!postgresSql && node.syntax.kind == ProceduralKind::Sql && !node.syntax.selectInto &&

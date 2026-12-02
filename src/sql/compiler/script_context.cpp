@@ -554,9 +554,16 @@ ScriptContext::declareRoutine(const std::vector<std::string> &name,
 }
 std::optional<Diagnostic> ScriptContext::observe(const RoutineCompilation &routine) {
   const auto &ast = routine.ast;
-  if (ast.oraclePackageBody || ast.mysqlEvent) return {};
-  if (!ast.anonymousBlock)
-    return declareRoutine(ast.name, routineSignature(ast), ast.origin, ast.ifNotExists);
+  if (ast.oraclePackageBody || ast.mysqlEvent) {
+    if (ast.oraclePackageBody) d->oracleTransaction = Impl::OracleTransaction::Current;
+    return {};
+  }
+  if (!ast.anonymousBlock) {
+    auto result = declareRoutine(ast.name, routineSignature(ast), ast.origin, ast.ifNotExists);
+    if (!result && d->dialect == Dialect::Oracle)
+      d->oracleTransaction = Impl::OracleTransaction::Current;
+    return result;
+  }
   // An anonymous block executes now. A routine definition only declares a name.
   for (const auto &node : routine.model.nodes) {
     if (node.syntax.dynamicSqlArguments || node.syntax.oracleDynamicSql ||

@@ -1399,6 +1399,15 @@ FormatResult runFormat(Dialect dialect, std::string source,
     };
     auto ast = compile(dialect, source, language);
     result.syntaxSupported = ast->syntaxValid;
+    const bool routineHeader = !depth && !result.syntaxSupported &&
+        std::any_of(tokens.begin(), tokens.end(), [](const auto &token) {
+          return token.is("FUNCTION") || token.is("PROCEDURE") || token.is("PROC") ||
+                 token.is("PACKAGE") || token.is("EVENT");
+        });
+    if (routineHeader) {
+      const auto script = checkSqlScript(dialect, source, language);
+      result.syntaxSupported = script.routines != 0 && script.ok();
+    }
     for (const auto &error : ast->diagnostics)
       if (error.code == DiagnosticCode::ResourceLimit ||
           error.code == DiagnosticCode::Stopped)

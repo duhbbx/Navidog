@@ -1787,6 +1787,63 @@ void mySqlFullTextSearches() {
   }
   CHECK(!compile(Dialect::TiDB, "SELECT MATCH(title) AGAINST('forest') FROM articles")->ok());
 }
+void oracleRoutineExistenceGuards() {
+  constexpr auto ora = Dialect::Oracle;
+  LanguageOptions current;
+  current.oracleMajor = 19;
+  current.oracleReleaseUpdate = 28;
+  auto older = current;
+  older.oracleReleaseUpdate = 27;
+  const std::string function = "CREATE FUNCTION IF NOT EXISTS safe_value(a NUMBER) RETURN NUMBER AS "
+                               "BEGIN RETURN a + 2; END;";
+  const std::string procedure = "CREATE PROCEDURE IF NOT EXISTS safe_update(a NUMBER) AS "
+                                "seen NUMBER; BEGIN seen := a; INSERT INTO work_log VALUES(a); END;";
+  for (const auto &sql : {function, procedure}) {
+    const auto parsed = compileRoutine(ora, sql, current);
+    CHECK(parsed.ok() && parsed.ast.ifNotExists && parsed.ast.ifNotExistsOrigin);
+    const auto range = *parsed.ast.ifNotExistsOrigin;
+    CHECK(sql.substr(range.begin, range.end - range.begin) == "IF NOT EXISTS");
+    CHECK(dumpRoutineModel(parsed).find("\"ifNotExistsRange\"") != std::string::npos);
+    const auto unsupported = compileRoutine(ora, sql, older);
+    CHECK(!unsupported.ok() && unsupported.diagnostics.front().code == DiagnosticCode::UnsupportedVersion);
+    const auto oldRange = unsupported.diagnostics.front().range;
+    CHECK(sql.substr(oldRange.begin, oldRange.end - oldRange.begin) == "IF");
+    auto compatibility = current;
+    compatibility.extension = SqlExtension::OceanBaseOracle;
+    const auto job = compileRoutine(ora, sql, compatibility);
+    CHECK(!job.ok() && job.diagnostics.front().code == DiagnosticCode::UnsupportedSyntax);
+    ConversionOptions options;
+    options.language = current;
+    const auto same = convertSql(ora, ora, sql, options);
+    CHECK(same.ok() && same.sql.find("IF NOT EXISTS") != std::string::npos);
+    CHECK(compileRoutine(ora, same.sql, current).ok());
+    options.targetLanguage = older;
+    const auto rejected = convertSql(ora, ora, sql, options);
+    CHECK(!rejected.ok() && rejected.sql.empty() && rejected.diagnostics.front().code == DiagnosticCode::UnsupportedVersion);
+    CHECK(rejected.diagnostics.front().range.begin == range.begin);
+    CHECK(!convertSql(ora, Dialect::PostgreSQL, sql, options).ok());
+    FormatOptions formatting;
+    formatting.language = current;
+    const auto formatted = formatSql(ora, sql, {}, formatting);
+    CHECK(formatted.ok() && formatted.syntaxSupported && compileRoutine(ora, formatted.sql, current).ok());
+  }
+  CHECK(!compileRoutine(ora, "CREATE OR REPLACE " + function.substr(7), current).ok());
+  CHECK(!compileRoutine(ora, "CREATE PROCEDURE IF EXISTS p AS BEGIN NULL; END;", current).ok());
+  const auto transaction = checkSqlScript(ora,
+      "INSERT INTO work_log VALUES(1);\n" + procedure +
+      "\n/\nSET TRANSACTION READ ONLY;\nSELECT 1 FROM dual;", current);
+  CHECK(transaction.ok());
+  const auto unchanged = checkSqlScript(ora,
+      "CREATE FUNCTION safe_value(a NUMBER) RETURN NUMBER AS BEGIN RETURN a; END;\n/\n"
+      "CREATE FUNCTION IF NOT EXISTS safe_value(a NUMBER, b NUMBER) RETURN NUMBER AS "
+      "BEGIN RETURN b; END;\n/\nSELECT safe_value(1) FROM dual;", current);
+  CHECK(unchanged.ok());
+  const auto wrongSignature = checkSqlScript(ora,
+      "CREATE FUNCTION safe_value(a NUMBER) RETURN NUMBER AS BEGIN RETURN a; END;\n/\n"
+      "CREATE FUNCTION IF NOT EXISTS safe_value(a NUMBER, b NUMBER) RETURN NUMBER AS "
+      "BEGIN RETURN b; END;\n/\nSELECT safe_value(1,2) FROM dual;", current);
+  CHECK(!wrongSignature.ok());
+}
 void oracleExistenceGuards() {
   constexpr auto oracle = Dialect::Oracle;
   LanguageOptions current;
@@ -5743,6 +5800,7 @@ int main() {
       {"Oracle session settings and schema resolution", oracleSessionSettings},
       {"Oracle flashback snapshots and version columns are typed", oracleFlashbackQueries},
       {"Oracle guarded DDL checks release updates and keeps guard semantics", oracleExistenceGuards},
+      {"Oracle routine existence guards preserve signatures and implicit commits", oracleRoutineExistenceGuards},
       {"MySQL index access classes preserve FULLTEXT parsers and spatial key constraints", mySqlSpecialIndexes},
       {"MySQL and MariaDB MATCH AGAINST preserves native search modes and validates known columns", mySqlFullTextSearches},
       {"TiDB historical reads keep their own timestamp and catalog context", tiDbHistoricalQueries},
