@@ -718,6 +718,47 @@ static void reverseWindowFrame(ModelExpression &window) {
   std::reverse(offsetStart, window.operands.end());
 }
 
+static bool nullSafeComparison(std::string_view spelling) {
+  return spelling == "NULL_SAFE_EQUAL" || spelling == "IS DISTINCT FROM" || spelling == "IS NOT DISTINCT FROM";
+}
+static bool nativeNullSafePredicate(Dialect dialect) {
+  return mysqlFamily(dialect) || dialect == Dialect::PostgreSQL || dialect == Dialect::SQLite ||
+         dialect == Dialect::SQLServer;
+}
+static std::vector<bool> predicateSites(const ModelStatement &q) {
+  std::vector<bool> sites(q.expressions.size());
+  std::vector<ExprId> work{q.where, q.having};
+  for (const auto &relation : q.relations) work.push_back(relation.condition);
+  for (const auto &e : q.expressions)
+    if (e.kind == ExprKind::Case && e.value == "searched")
+      for (std::size_t i = 0; i + 2 < e.operands.size(); i += 2) work.push_back(e.operands[i]);
+  while (!work.empty()) {
+    const auto id = work.back();
+    work.pop_back();
+    if (!id || sites.at(id)) continue;
+    sites[id] = true;
+    const auto &e = q.expressions.at(id);
+    if ((e.kind == ExprKind::Binary && (e.value == "AND" || e.value == "OR")) ||
+        (e.kind == ExprKind::Unary && e.value == "NOT"))
+      work.insert(work.end(), e.operands.begin(), e.operands.end());
+  }
+  return sites;
+}
+static bool exactNullSafeOperand(const ModelProgram &model, const ModelStatement &q,
+                                 ExprId id, Dialect target) {
+  const auto &e = q.expressions.at(id);
+  if (e.kind == ExprKind::Null || exactSignedIntegerLiteral(q, id, false)) return true;
+  if (model.sourceDialect == Dialect::SQLite || target == Dialect::SQLite) return false;
+  const auto &type = model.types.get(e.sqlType);
+  if (type.family != TypeFamily::Integer || type.unsignedInteger != false ||
+      !type.bits || *type.bits <= 0 || *type.bits > 64 || type.arrayDimensions ||
+      type.sqliteAffinity || !type.opaqueName.empty())
+    return false;
+  if (e.kind == ExprKind::Name)
+    return e.binding && !e.localSymbol && !e.outputColumn && e.coalescedBindings.empty();
+  return e.kind == ExprKind::Cast && exactIntegerCast(model, q, e, type, type);
+}
+
 bool lowerTarget(ModelProgram &model, Dialect target,
                  const ConversionOptions &options,
                  std::vector<Diagnostic> &errors, const ConversionChanges &change) {
@@ -1382,6 +1423,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         }
       }
     std::vector<ModelExpression> appended;
+    std::optional<std::vector<bool>> predicateContext;
     for (auto &e : q.expressions) {
       if (source != target && e.postgresAggregateOrder) {
         issue(errors, e.origin, "aggregate ORDER BY requires equivalent target ordering and NULL semantics");
@@ -1537,6 +1579,49 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         change(Change::Type,e.origin,before,e.castType?typeSpelling(*e.castType):joinNames(e.name));
         continue;
       }
+      if (e.kind == ExprKind::Binary && nullSafeComparison(e.value)) {
+        if (target == Dialect::SQLServer &&
+            featureStatus(target, targetLanguage, SqlFeature::SqlServerDistinctComparison) != FeatureStatus::Available) {
+          errors.push_back({DiagnosticCode::UnsupportedVersion, e.origin,
+                            "native NULL-safe comparison requires SQL Server 2022 or later"});
+          continue;
+        }
+        if (!family) {
+          if (!predicateContext) predicateContext = predicateSites(q);
+          const auto id = static_cast<std::size_t>(&e - q.expressions.data());
+          if (model.sourceExtension != SqlExtension::None || !nativeNullSafePredicate(source) ||
+              !nativeNullSafePredicate(target) || !predicateContext->at(id) || e.operands.size() != 2 ||
+              !std::all_of(e.operands.begin(), e.operands.end(), [&](auto operand) {
+                return exactNullSafeOperand(model, q, operand, target);
+              })) {
+            issue(errors, e.origin,
+                  "NULL-safe conversion requires an exact signed integer or NULL on each side of a search condition");
+            continue;
+          }
+          const auto before = e.value == "NULL_SAFE_EQUAL" ? "<=>" : e.value;
+          const bool different = e.value == "IS DISTINCT FROM";
+          if (mysqlFamily(target)) {
+            e.value = "NULL_SAFE_EQUAL";
+            if (different) {
+              if (q.expressions.size() + appended.size() >= options.language.limits.nodes) {
+                issue(errors, e.origin, "target expression node limit exceeded");
+                continue;
+              }
+              const auto operand = static_cast<ExprId>(q.expressions.size() + appended.size());
+              appended.push_back(e);
+              e.kind = ExprKind::Unary;
+              e.value = "NOT";
+              e.operands = {operand};
+            }
+            change(Change::NullSafeComparison, e.origin, before, different ? "NOT (<=>)" : "<=>");
+          } else {
+            e.value = different ? "IS DISTINCT FROM" : "IS NOT DISTINCT FROM";
+            const auto after = target == Dialect::SQLite ? (different ? "IS NOT" : "IS") : e.value;
+            change(Change::NullSafeComparison, e.origin, before, after);
+          }
+          continue;
+        }
+      }
       if (family) {
         if (source != target && e.kind == ExprKind::Call && !e.routineResolved) {
           const auto builtin = builtinOperator(source, e.name, e.nameQuoted, e.operands.size());
@@ -1621,8 +1706,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         issue(errors, e.origin, "SQLite TRUE/FALSE needs column metadata to distinguish a name from a literal");
       if (e.kind == ExprKind::Binary &&
           (e.value == "/" || e.value == "%" || e.value == "DIV" || e.value == "XOR" || e.value == "ILIKE" ||
-           e.value == "NULL_SAFE_EQUAL" || e.value == "NOT ILIKE" ||
-           e.value == "IS DISTINCT FROM" || e.value == "IS NOT DISTINCT FROM" ||
+           e.value == "NOT ILIKE" ||
            e.value == "CONCAT"))
         issue(errors, e.origin,
               "operator " + e.value +

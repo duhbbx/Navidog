@@ -46,6 +46,7 @@ QString changeReason(sc::ConversionChangeKind kind) {
   case Kind::WindowValuePosition: return "保留从窗口末端或开头选择值的行为";
   case Kind::WindowDeclaration: return "将命名窗口展开成等价的窗口定义";
   case Kind::CopyOption: return "沿用与源设置等价的目标导出默认值";
+  case Kind::NullSafeComparison: return "保留两侧为 NULL、单侧为 NULL 与整数比较的结果";
   }
   return {};
 }

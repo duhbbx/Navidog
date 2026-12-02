@@ -663,6 +663,19 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
         take();
       if (eat("IS")) {
         bool negate = eat("NOT");
+        const bool sqlServer = context_.dialect == Dialect::SQLServer;
+        const auto distinctStatus = sqlServer
+            ? featureStatus(context_.dialect, context_.options, SqlFeature::SqlServerDistinctComparison)
+            : FeatureStatus::Unavailable;
+        if (sqlServer && completionNameAhead()) {
+          auto &choices = nameCompletionProbe_->keywords;
+          choices = {"NULL"};
+          if (!negate) choices.emplace_back("NOT NULL");
+          if (distinctStatus == FeatureStatus::Available) {
+            choices.emplace_back("DISTINCT FROM");
+            if (!negate) choices.emplace_back("NOT DISTINCT FROM");
+          }
+        }
         if (context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None) {
           if (completionNameAhead() && context_.options.postgresAtLeast(16))
             nameCompletionProbe_->postgresJsonPredicate = PostgresJsonPredicateCompletion::Operator;
@@ -672,10 +685,14 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
           }
         }
         const bool sqlite = context_.dialect == Dialect::SQLite;
-        const bool distinctForm = (sqlite || context_.dialect == Dialect::PostgreSQL ||
-                                   context_.dialect == Dialect::SQLServer) && eat("DISTINCT");
+        if (sqlServer && at("DISTINCT") && distinctStatus != FeatureStatus::Available)
+          fail("IS [NOT] DISTINCT FROM requires SQL Server 2022 or later", DiagnosticCode::UnsupportedVersion);
+        const bool distinctForm = (sqlite || context_.dialect == Dialect::PostgreSQL || sqlServer) && eat("DISTINCT");
         if (sqlite || distinctForm) {
-          if (distinctForm) expect("FROM");
+          if (distinctForm) {
+            if (completionNameAhead()) nameCompletionProbe_->keywords = {"FROM"};
+            expect("FROM");
+          }
           auto right = expression(predicatePower + 1,postgresqlRestricted);
           const bool different = distinctForm != negate;
           if (sqlite && context_.ast.expression(right).kind == ExprKind::Null) {

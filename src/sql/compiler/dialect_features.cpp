@@ -73,6 +73,10 @@ std::optional<MinimumVersion> featureVersion(DialectProfile profile, SqlFeature 
     if (profile.dialect == Dialect::SQLServer && profile.extension == SqlExtension::None)
       return Version::SqlServerCompatibility160;
     break;
+  case SqlFeature::SqlServerDistinctComparison:
+    if (profile.dialect == Dialect::SQLServer && profile.extension == SqlExtension::None)
+      return Version::SqlServer2022;
+    break;
   case SqlFeature::SqlServerJsonConstructor:
     if (profile.dialect == Dialect::SQLServer) return Version::SqlServer2022;
     break;

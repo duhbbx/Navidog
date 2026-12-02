@@ -62,6 +62,17 @@ void expect(const CompletionResult &r, const std::string &label,
 int main() {
   try {
     {
+      expect(complete(Dialect::SQLServer, "SELECT 1 WHERE 2 IS NOT DIS|"),
+             "DISTINCT FROM", CompletionKind::Keyword);
+      expect(complete(Dialect::PostgreSQL, "SELECT 1 WHERE 2 IS DISTINCT FR|"),
+             "FROM", CompletionKind::Keyword);
+      const std::string input = "SELECT 1 WHERE 2 IS DIS";
+      CompletionOptions legacy;
+      legacy.language.sqlServerMajor = 15;
+      const auto old = completeSql(Dialect::SQLServer, input, input.size(), nullptr, {}, legacy);
+      check(!find(old, "DISTINCT FROM", CompletionKind::Keyword), "SQL Server 2019 offered a later predicate");
+    }
+    {
       MemoryCatalog catalog;
       catalog.tables.push_back({"app", "app", "jobs", {{"contact", ValueType::String}, {"number", ValueType::Integer}}});
       catalog.objects.push_back({CatalogObjectKind::Index, "app", "app", "ix_contact", "jobs"});

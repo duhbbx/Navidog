@@ -32,6 +32,52 @@ public:
   bool routineLookupComplete(const NameResolutionContext &,
       const std::vector<std::string> &,bool) const override { return true; }
 };
+void nativeNullSafeComparisons() {
+  constexpr auto pg = Dialect::PostgreSQL, my = Dialect::MySQL, sql = Dialect::SQLServer, sqlite = Dialect::SQLite;
+  const auto distinct = good(pg, my, "SELECT 1 WHERE NOT (NULL IS DISTINCT FROM -7)");
+  require(distinct.sql.find("<=>") != std::string::npos && distinct.sql.find("IS DISTINCT") == std::string::npos,
+          "MySQL NULL-safe comparison was not emitted");
+  require(std::any_of(distinct.changes.begin(), distinct.changes.end(), [](const auto &change) {
+    return change.kind == ConversionChangeKind::NullSafeComparison && change.before == "IS DISTINCT FROM";
+  }), "NULL-safe comparison must appear in the conversion details");
+  const auto opposite = good(my, pg, "SELECT CASE WHEN 5 <=> NULL THEN 1 ELSE 2 END AS result");
+  require(opposite.sql.find("IS NOT DISTINCT FROM") != std::string::npos,
+          "PostgreSQL NULL-safe equality was not emitted");
+  const auto toSqlite = good(pg, sqlite, "SELECT 1 WHERE 7 IS DISTINCT FROM 9");
+  require(toSqlite.sql.find(" IS NOT ") != std::string::npos, "SQLite should use its equivalent short operator");
+  good(sqlite, my, "SELECT 1 WHERE (-7 IS NOT -9) AND (7 IS 7)");
+  good(pg, sql, "SELECT 1 WHERE NULL IS NOT DISTINCT FROM NULL");
+  good(sql, my, "SELECT 1 WHERE NULL IS DISTINCT FROM 7");
+  for (auto dialect : {Dialect::MariaDB, Dialect::TiDB, Dialect::OceanBase})
+    good(pg, dialect, "SELECT 1 WHERE NULL IS DISTINCT FROM -12");
+
+  const auto integer = std::make_shared<const SqlType>(*catalogTypeFromText(pg, "int4"));
+  const auto text = std::make_shared<const SqlType>(*catalogTypeFromText(pg, "text"));
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"app", "public", "jobs", {
+    {"id", ValueType::Integer, integer}, {"parent", ValueType::Integer, integer}, {"note", ValueType::String, text}
+  }});
+  ConversionOptions fromPg;
+  fromPg.names = {"app", "public", pg};
+  fromPg.catalog = &catalog;
+  good(pg, my, "SELECT l.id FROM jobs l JOIN jobs r ON l.parent IS NOT DISTINCT FROM r.parent", fromPg);
+  good(pg, my, "UPDATE jobs SET id=17 WHERE parent IS DISTINCT FROM 8", fromPg);
+  bad(pg, my, "SELECT id FROM jobs WHERE note IS NOT DISTINCT FROM 'abc'", fromPg);
+  bad(pg, my, "SELECT id IS DISTINCT FROM parent FROM jobs", fromPg);
+  bad(pg, my, "SELECT 1 WHERE untyped_a IS DISTINCT FROM untyped_b");
+  bad(pg, my, "SELECT 1 WHERE 1.25 IS DISTINCT FROM 1.5");
+  bad(pg, Dialect::Oracle, "SELECT 1 WHERE NULL IS DISTINCT FROM 2");
+  ConversionOptions olderTarget;
+  olderTarget.targetLanguage.emplace().sqlServerMajor = 15;
+  const auto older = convertSql(pg, sql, "SELECT 1 WHERE 2 IS DISTINCT FROM NULL", olderTarget);
+  require(!older.ok() && std::any_of(older.diagnostics.begin(), older.diagnostics.end(), [](const auto &d) {
+    return d.code == DiagnosticCode::UnsupportedVersion;
+  }), "SQL Server 2019 target accepted a 2022 comparison");
+  LanguageOptions oldSqlServer;
+  oldSqlServer.sqlServerMajor = 15;
+  require(!compile(sql, "SELECT 1 WHERE NULL IS DISTINCT FROM 2", oldSqlServer)->ok(),
+          "SQL Server 2019 parser accepted a 2022 comparison");
+}
 void oraclePostgresWindowTransfers() {
   constexpr auto pg = Dialect::PostgreSQL;
   constexpr auto ora = Dialect::Oracle;
@@ -163,6 +209,7 @@ void oracleReverseWindowPosition() {
 
 int main() {
   try {
+    nativeNullSafeComparisons();
     oraclePostgresWindowTransfers();
     oracleReverseWindowPosition();
     {
