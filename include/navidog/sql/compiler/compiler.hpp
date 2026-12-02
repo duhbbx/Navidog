@@ -117,6 +117,14 @@ struct EngineVersion {
   bool couldMeet(int major, int minor = 0, int patch = 0, int revision = 0) const;
 };
 std::optional<EngineVersion> parseEngineVersion(std::string_view version);
+enum class Db2DecimalMode { Default, Dec15, Dec31 };
+struct Db2AggregateOptions {
+  std::optional<bool> largeAggregation;
+  std::optional<Db2DecimalMode> decimalMode;
+  bool operator==(const Db2AggregateOptions &other) const {
+    return largeAggregation == other.largeAggregation && decimalMode == other.decimalMode;
+  }
+};
 struct ServerVersionOptions {
   bool mysqlLegacyLockPriority = false; // MySQL removed LOW_PRIORITY WRITE table locks in 8.4.
   std::optional<int> postgresMajor, oracleMajor, oracleReleaseUpdate, sqlServerMajor;
@@ -124,6 +132,7 @@ struct ServerVersionOptions {
   std::optional<bool> sqlServerCaseSensitiveIdentifiers;
   std::optional<std::pair<int, int>> mariaDbVersion;
   std::optional<MySqlVersion> mySqlVersion;
+  Db2AggregateOptions db2Aggregates;
   std::optional<EngineVersion> tiDbVersion, oceanBaseVersion;
   bool operator==(const ServerVersionOptions &other) const {
     return postgresMajor == other.postgresMajor && oracleMajor == other.oracleMajor &&
@@ -131,6 +140,7 @@ struct ServerVersionOptions {
         sqlServerCompatibilityLevel == other.sqlServerCompatibilityLevel &&
         sqlServerCaseSensitiveIdentifiers == other.sqlServerCaseSensitiveIdentifiers &&
         mySqlVersion == other.mySqlVersion && mariaDbVersion == other.mariaDbVersion &&
+        db2Aggregates == other.db2Aggregates &&
         tiDbVersion == other.tiDbVersion && oceanBaseVersion == other.oceanBaseVersion &&
         mysqlLegacyLockPriority == other.mysqlLegacyLockPriority;
   }

@@ -8360,6 +8360,8 @@ class Completer {
         for (auto w : {"TEXT", "JSONB", "JSON", "BOOLEAN", "UUID", "BYTEA",
                        "TIMESTAMPTZ"})
           words.push_back(w);
+      if (dialect == Dialect::Db2)
+        words.insert(words.end(), {"DECFLOAT", "REAL", "DOUBLE", "BOOLEAN", "TIME", "CLOB", "BLOB", "XML"});
       if (dialect == Dialect::Oracle)
         words = {"NUMBER",      "VARCHAR2",  "NVARCHAR2", "CHAR",
                  "DATE",        "TIMESTAMP", "CLOB",      "BLOB",

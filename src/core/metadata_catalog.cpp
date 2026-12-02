@@ -7,13 +7,19 @@ namespace navidog {
 sql::compiler::ServerVersionOptions compilerVersionsWithMetadata(
     sql::compiler::ServerVersionOptions versions, DatabaseKind kind, const QString &database,
     const MetadataSnapshotPtr &snapshot) {
-  if (kind != DatabaseKind::SQLServer || !snapshot || snapshot->driver != kind ||
-      snapshot->database != database || !snapshot->usable())
+  if (!snapshot || snapshot->driver != kind || snapshot->database != database || !snapshot->usable())
     return versions;
-  if (!versions.sqlServerCompatibilityLevel)
-    versions.sqlServerCompatibilityLevel = snapshot->sqlServerCompatibilityLevel;
-  if (!versions.sqlServerCaseSensitiveIdentifiers)
-    versions.sqlServerCaseSensitiveIdentifiers = snapshot->caseSensitive;
+  if (kind == DatabaseKind::SQLServer) {
+    if (!versions.sqlServerCompatibilityLevel)
+      versions.sqlServerCompatibilityLevel = snapshot->sqlServerCompatibilityLevel;
+    if (!versions.sqlServerCaseSensitiveIdentifiers)
+      versions.sqlServerCaseSensitiveIdentifiers = snapshot->caseSensitive;
+  } else if (kind == DatabaseKind::Db2) {
+    if (!versions.db2Aggregates.largeAggregation)
+      versions.db2Aggregates.largeAggregation = snapshot->db2Aggregates.largeAggregation;
+    if (!versions.db2Aggregates.decimalMode)
+      versions.db2Aggregates.decimalMode = snapshot->db2Aggregates.decimalMode;
+  }
   return versions;
 }
 namespace {

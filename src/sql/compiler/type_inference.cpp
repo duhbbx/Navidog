@@ -1853,8 +1853,9 @@ class Inference {
         // The catalog binds a family of native overloads by name and arity.
         // Infer its exact aggregate result from the bound argument instead of
         // treating the intersection of all overloads as an exact result.
-        if (c.dialect != Dialect::PostgreSQL || e.routineSchema != "pg_catalog" ||
-            e.routineKind != RoutineKind::Aggregate || !op || op->kind != RoutineKind::Aggregate)
+        const bool nativeAggregate = (c.dialect == Dialect::PostgreSQL && e.routineSchema == "pg_catalog") ||
+                                     (c.dialect == Dialect::Db2 && e.routineSchema == "SYSIBM");
+        if (!nativeAggregate || e.routineKind != RoutineKind::Aggregate || !op || op->kind != RoutineKind::Aggregate)
           break;
       }
       if(!op)break;
@@ -1990,9 +1991,9 @@ class Inference {
         } else if(my && precisionFunction)type.precision=0;
       }
       if(op->kind==RoutineKind::Aggregate) {
-        const auto resolved=resolveAggregateType(c.dialect,name,child(0));
+        const auto resolved=resolveAggregateType(c.dialect,name,child(0),c.options.db2Aggregates);
         if(!resolved.error.empty())c.report(DiagnosticCode::InvalidQueryShape,e.operands.empty()?e.origin:q.expressions.at(e.operands[0]).origin,resolved.error);
-        if(resolved.type.family!=TypeFamily::Unknown)type=resolved.type;
+        if(resolved.type.family!=TypeFamily::Unknown || !resolved.type.opaqueName.empty())type=resolved.type;
         if (c.dialect == Dialect::MySQL && type.family == TypeFamily::Decimal &&
             (name == "SUM" || name == "AVG") && !e.operands.empty()) {
           type.unsignedInteger = false;
@@ -2006,6 +2007,10 @@ class Inference {
       }
       if(name=="COUNT" || name=="COUNT_BIG" || name=="ROW_NUMBER" || name=="RANK" || name=="DENSE_RANK" || name=="GROUPING") {
         type.nullability=Nullability::NotNull;
+        if (c.dialect == Dialect::Db2 && op->kind == RoutineKind::Window) {
+          type.bits = 64;
+          type.unsignedInteger = false;
+        }
         if(c.dialect==Dialect::SQLServer && (name=="COUNT" || name=="COUNT_BIG"))type.nullability=Nullability::Unknown;
       } else if(name=="COALESCE") {
 

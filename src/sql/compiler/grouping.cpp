@@ -339,6 +339,7 @@ public:
     if (q.kind != StatementKind::Select || q.setOperation ||
         (c.dialect != Dialect::PostgreSQL && c.dialect != Dialect::Oracle &&
          c.dialect != Dialect::SQLServer && c.dialect != Dialect::SQLite &&
+         c.dialect != Dialect::Db2 &&
          (c.dialect != Dialect::H2 || q.rowLocks.empty())))
       return;
     distinctOrder();

@@ -1365,6 +1365,31 @@ private slots:
       cached = store.load(fixture.key);
       QVERIFY(cached && !cached->sqlServerCompatibilityLevel);
     }
+    void db2CompilerOptionsUseOnlyVerifiedDatabaseMetadata() {
+      using namespace navidog;
+      using namespace navidog::sql::compiler;
+      MetadataSnapshot fixture;
+      fixture.driver = DatabaseKind::Db2;
+      fixture.database = "SAMPLE";
+      fixture.refreshedMs = QDateTime::currentMSecsSinceEpoch();
+      fixture.verified = true;
+      fixture.db2Aggregates = {false, Db2DecimalMode::Dec31};
+      const auto read = [&](const QString &database, ServerVersionOptions explicitOptions = {}) {
+        return compilerVersionsWithMetadata(explicitOptions, DatabaseKind::Db2, database,
+                                            std::make_shared<const MetadataSnapshot>(fixture)).db2Aggregates;
+      };
+      QVERIFY(read("SAMPLE") == fixture.db2Aggregates);
+      QVERIFY(read("OTHER") == Db2AggregateOptions{});
+      ServerVersionOptions overrides;
+      overrides.db2Aggregates.largeAggregation = true;
+      QVERIFY(read("SAMPLE", overrides).largeAggregation == true);
+      QVERIFY(read("SAMPLE", overrides).decimalMode == Db2DecimalMode::Dec31);
+      fixture.verified = false;
+      QVERIFY(read("SAMPLE") == Db2AggregateOptions{});
+      fixture.verified = true;
+      fixture.refreshedMs -= MetadataSnapshot::ttlMs + 1;
+      QVERIFY(read("SAMPLE") == Db2AggregateOptions{});
+    }
     void sqlServerIndexKeyMetadataKeepsTableOwnershipAndOrder() {
       using namespace navidog;
       using namespace navidog::sql::compiler;

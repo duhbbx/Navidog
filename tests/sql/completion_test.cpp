@@ -72,6 +72,8 @@ int main() {
       expect(complete(d, "SELECT * FROM orders WITH R|"), "RR", CompletionKind::Keyword);
       expect(complete(d, "SELECT * FROM orders WITH RR USE AND KEEP UP|"), "UPDATE LOCKS", CompletionKind::Keyword);
       expect(complete(d, "SELECT * FROM orders FOR RE|"), "READ ONLY", CompletionKind::Keyword);
+      expect(complete(d, "SELECT count_b| FROM orders"), "COUNT_BIG", CompletionKind::Function);
+      expect(complete(d, "SELECT CAST(amount AS decf|) FROM orders"), "DECFLOAT", CompletionKind::Type);
       const auto cs = complete(d, "SELECT * FROM orders WITH CS |");
       check(!find(cs, "USE AND KEEP", CompletionKind::Keyword), "Db2 CS offered retained locks");
     }

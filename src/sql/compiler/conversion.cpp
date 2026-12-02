@@ -1833,6 +1833,9 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           e.routineSchema.clear();
           continue;
         }
+        if ((source == Dialect::Db2 || target == Dialect::Db2) &&
+            (n == "COUNT" || n == "COUNT_BIG" || n == "SUM" || n == "AVG"))
+          issue(errors, e.origin, "Db2 aggregates require an explicit result width, precision and overflow mapping");
         if((n=="SUM" || n=="AVG") && !e.routineResolved && e.operands.size()==1) {
           const auto &input=model.types.get(q.expressions.at(e.operands[0]).sqlType);
           const auto from=resolveAggregateType(source,n,input),to=resolveAggregateType(target,n,input);

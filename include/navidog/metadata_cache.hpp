@@ -50,6 +50,7 @@ struct MetadataSnapshot {
   QString key, profileId, identity, database, schema, serverVersion;
   DatabaseKind driver = DatabaseKind::Unknown;
   std::optional<int> sqlServerCompatibilityLevel;
+  sql::compiler::Db2AggregateOptions db2Aggregates; // Current server settings, only used from a live snapshot.
   QStringList searchPath;
   QVector<MetadataObject> objects;
   std::shared_ptr<const PlannerStatisticsSnapshot> statistics;

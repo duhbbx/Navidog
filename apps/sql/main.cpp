@@ -14,7 +14,8 @@
 
 using namespace navidog::sql::compiler;
 namespace {
-enum class VersionOption { None, MariaDb, MySql, TiDb, OceanBase, Oracle, Postgres, Sqlite, SqlServer, Compatibility };
+enum class VersionOption { None, MariaDb, MySql, TiDb, OceanBase, Oracle, Postgres, Sqlite, SqlServer, Compatibility,
+                           Db2LargeAggregation, Db2DecimalMode };
 VersionOption versionOption(std::string_view option) {
   if (option == "mariadb-version") return VersionOption::MariaDb;
   if (option == "mysql-version") return VersionOption::MySql;
@@ -25,6 +26,8 @@ VersionOption versionOption(std::string_view option) {
   if (option == "sqlite-version") return VersionOption::Sqlite;
   if (option == "sqlserver-major") return VersionOption::SqlServer;
   if (option == "sqlserver-compatibility") return VersionOption::Compatibility;
+  if (option == "db2-large-aggregation") return VersionOption::Db2LargeAggregation;
+  if (option == "db2-decimal-mode") return VersionOption::Db2DecimalMode;
   return VersionOption::None;
 }
 Dialect versionDialect(VersionOption option) {
@@ -38,11 +41,25 @@ Dialect versionDialect(VersionOption option) {
   case VersionOption::Sqlite: return Dialect::SQLite;
   case VersionOption::SqlServer:
   case VersionOption::Compatibility: return Dialect::SQLServer;
+  case VersionOption::Db2LargeAggregation:
+  case VersionOption::Db2DecimalMode: return Dialect::Db2;
   case VersionOption::None: throw std::logic_error("version dialect requires a version option");
   }
   throw std::logic_error("invalid version option");
 }
 bool readVersion(VersionOption option, std::string_view value, LanguageOptions &language) {
+  if (option == VersionOption::Db2LargeAggregation) {
+    if (value != "yes" && value != "no") return false;
+    language.db2Aggregates.largeAggregation = value == "yes";
+    return true;
+  }
+  if (option == VersionOption::Db2DecimalMode) {
+    if (value == "default") language.db2Aggregates.decimalMode = Db2DecimalMode::Default;
+    else if (value == "dec15") language.db2Aggregates.decimalMode = Db2DecimalMode::Dec15;
+    else if (value == "dec31") language.db2Aggregates.decimalMode = Db2DecimalMode::Dec31;
+    else return false;
+    return true;
+  }
   if (option == VersionOption::TiDb || option == VersionOption::OceanBase) {
     const auto version = parseEngineVersion(value);
     if (!version || (option == VersionOption::TiDb && version->revision)) return false;
@@ -199,6 +216,7 @@ int main(int argc, char **argv) {
                  "[--preset Readable|Compact|Expanded] [--dump-format-config] [--calcite-extensions] [--mysql-ignore-space] "
                  "[--mariadb-version major.minor] [--mysql-version major.minor[.patch]] [--postgres-major major] [--oracle-version major.update] [--sqlserver-major major] [--sqlserver-compatibility level] [--sqlite-version major.minor[.patch]]\n"
                  "                 [--tidb-version major[.minor[.patch]]] [--oceanbase-version major[.minor[.patch[.revision]]]] "
+                 "[--db2-large-aggregation yes|no] [--db2-decimal-mode default|dec15|dec31] "
                  "[--oracle-group-by-position] [file|-]\n"
                  "       Conversion accepts independent --target-<version option>, for example --target-postgres-major 18.\n"
                  "       navidog-sql --dialect postgresql --evaluate --exchange-key column "
@@ -214,7 +232,7 @@ int main(int argc, char **argv) {
     if (setting != VersionOption::None) {
       auto &language = isTargetVersion ? targetLanguage : options;
       if (i + 1 == argc || !readVersion(setting, argv[++i], language)) {
-        std::cerr << arg << " requires a valid version number\n";
+        std::cerr << arg << " requires a valid option value\n";
         return 2;
       }
       if (isTargetVersion) {

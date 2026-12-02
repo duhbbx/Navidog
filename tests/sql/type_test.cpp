@@ -127,6 +127,70 @@ void qualifiedNativeTypes() {
   for(std::size_t i=0;i<3;++i)check(projected(*names,i)==projected(*namesAgain,i),"opaque type identity changed after generation");
   auto aggregate=parse(Dialect::PostgreSQL,"SELECT SUM(CAST(1 AS pg_catalog.int4));");check(projected(*aggregate).bits==64,"qualified native type not used by aggregate inference");
 }
+void db2AggregateDomains() {
+  constexpr auto dialect = Dialect::Db2;
+  constexpr auto query =
+      "SELECT COUNT(*), SYSIBM.COUNT_BIG(*), SUM(CAST(n AS SMALLINT)), SUM(CAST(n AS BIGINT)), "
+      "AVG(CAST(n AS BIGINT)), SUM(CAST(n AS DECIMAL(8,3))), AVG(CAST(n AS DECIMAL(8,3))), "
+      "AVG(CAST(n AS DECIMAL(31,0))), SUM(CAST(n AS REAL)), MIN(CAST(n AS DECIMAL(8,3))), "
+      "SUM(CAST(n AS DECFLOAT(16))) FROM (VALUES 1, 2) AS source(n);";
+  const auto run = [&](std::optional<bool> large, std::optional<Db2DecimalMode> mode) {
+    LanguageOptions language;
+    language.db2Aggregates = {large, mode};
+    auto compiled = compile(dialect, query, language);
+    if (!compiled->ok())
+      throw std::runtime_error(compiled->diagnostics.empty() ? "Db2 aggregate compilation failed"
+                                                            : compiled->diagnostics.front().message);
+    return compiled;
+  };
+  const auto precisionScale = [&](const Compilation &c, std::size_t i, int precision, int scale) {
+    const auto &type = projected(c, i);
+    return type.family == TypeFamily::Decimal && type.precision == precision && type.scale == scale;
+  };
+  const auto defaultMode = run(false, Db2DecimalMode::Default);
+  check(projected(*defaultMode).bits == 32 && projected(*defaultMode).nullability == Nullability::NotNull,
+        "Db2 default COUNT width or nullability lost");
+  check(precisionScale(*defaultMode, 1, 31, 0), "Db2 COUNT_BIG must return DECIMAL(31,0)");
+  check(projected(*defaultMode, 2).bits == 32 && projected(*defaultMode, 3).bits == 64 &&
+        projected(*defaultMode, 4).bits == 64, "Db2 normal integer aggregation domains lost");
+  check(precisionScale(*defaultMode, 5, 31, 3) && precisionScale(*defaultMode, 6, 31, 26) &&
+        precisionScale(*defaultMode, 7, 31, 0), "Db2 default decimal aggregation precision or scale");
+  check(projected(*defaultMode, 8).family == TypeFamily::Floating && projected(*defaultMode, 8).bits == 64 &&
+        precisionScale(*defaultMode, 9, 8, 3), "Db2 REAL SUM and decimal MIN should preserve native domains");
+  check(projected(*defaultMode, 10).opaqueName == std::vector<std::string>{"DECFLOAT"} &&
+        projected(*defaultMode, 10).opaqueArguments ==
+          std::vector<std::string>{std::to_string(int(TokenKind::Number)) + ":34"},
+        "Db2 DECFLOAT aggregate changed numeric representation");
+  const auto large = run(true, Db2DecimalMode::Dec15);
+  check(precisionScale(*large, 0, 31, 0) && projected(*large, 2).bits == 64 &&
+        precisionScale(*large, 4, 31, 6) && precisionScale(*large, 5, 15, 3) &&
+        precisionScale(*large, 6, 15, 10) && precisionScale(*large, 7, 31, 0),
+        "Db2 large aggregation or DEC15 result domain");
+  const auto decimal31 = run(false, Db2DecimalMode::Dec31);
+  check(precisionScale(*decimal31, 5, 18, 3) && precisionScale(*decimal31, 6, 31, 23),
+        "Db2 DEC31 aggregate result domain");
+  const auto unknown = run({}, {});
+  check(projected(*unknown).family == TypeFamily::Numeric && !projected(*unknown).precision &&
+        !projected(*unknown, 2).bits && projected(*unknown, 3).bits == 64 &&
+        projected(*unknown, 5).scale == 3 && !projected(*unknown, 5).precision &&
+        !projected(*unknown, 6).scale, "Db2 unknown settings manufactured an aggregate result type");
+  const auto rank = parse(dialect, "SELECT ROW_NUMBER() OVER(ORDER BY n) FROM (VALUES 1) AS src(n);");
+  check(projected(*rank).bits == 64, "Db2 ROW_NUMBER does not return bigint");
+  const auto declaration = declared(dialect, "DECIMAL");
+  check(declaration.precision == 5 && declaration.scale == 0, "Db2 DECIMAL declaration defaults");
+  for (const auto *sql : {"CREATE TABLE t(n DECIMAL(32,2));", "CREATE TABLE t(n DECFLOAT(15));",
+       "SELECT SUM(*) FROM t;", "SELECT COUNT(DISTINCT *) FROM t;", "SELECT COUNT_BIG() FROM t;",
+       "SELECT AVG(CAST('x' AS VARCHAR(4))) FROM t;", "SELECT id, COUNT(*) FROM t;",
+       "SELECT ROW_NUMBER() FROM t;", "SELECT id FROM t WHERE MAX(n) > 1;"})
+    check(!compile(dialect, sql)->ok(), "Db2 ignored invalid aggregate or data type");
+  check(!convertSql(dialect, Dialect::PostgreSQL, "SELECT COUNT(*) FROM t;").ok(),
+        "Db2 count conversion lost result-domain and overflow constraints");
+  check(!convertSql(Dialect::PostgreSQL, dialect, "SELECT AVG(n) FROM t;").ok(),
+        "Db2 conversion guessed a configuration-dependent aggregate result");
+  const auto emitted = generateSql(defaultMode->model, dialect);
+  check(emitted.ok() && compile(dialect, emitted.sql, defaultMode->options)->ok(),
+        "Db2 aggregate native regeneration lost syntax");
+}
 void aggregateResultDomains() {
   auto pg=parse(Dialect::PostgreSQL,"SELECT SUM(CAST(1 AS SMALLINT)),SUM(CAST(1 AS INTEGER)),SUM(CAST(1 AS BIGINT)),AVG(CAST(1 AS INTEGER)),AVG(CAST(1 AS REAL)),SUM(CAST(1 AS REAL)),SUM(CAST(1 AS NUMERIC(8,3))),COUNT(*);");
   check(projected(*pg).bits==64 && projected(*pg,1).bits==64,"PG small / integer SUM did not widen to bigint");
@@ -604,6 +668,6 @@ void mysqlNumericArithmetic() {
 
 }
 int main(){try{
-  canonicalArena();declaredDomains();catalogTypeParsing();typedCastsAndOwnership();qualifiedNativeTypes();aggregateResultDomains();postgresNumericResolution();postgresParameterTypes();sqlServerNumericArithmetic();mysqlNumericArithmetic();castDialectContracts();typedLiterals();intervalAndExtractContexts();intervalDeclarationContexts();storedNullabilityConstraints();nullableScopes();routineTypeContexts();scriptTypesAndLimits();
+  canonicalArena();declaredDomains();catalogTypeParsing();typedCastsAndOwnership();qualifiedNativeTypes();aggregateResultDomains();db2AggregateDomains();postgresNumericResolution();postgresParameterTypes();sqlServerNumericArithmetic();mysqlNumericArithmetic();castDialectContracts();typedLiterals();intervalAndExtractContexts();intervalDeclarationContexts();storedNullabilityConstraints();nullableScopes();routineTypeContexts();scriptTypesAndLimits();
   std::cout<<"PASS canonical type contexts, declarations, casts, scopes, script updates and budgets\n";return 0;
 }catch(const std::exception &e){std::cerr<<"FAIL SQL types: "<<e.what()<<'\n';return 1;}}

@@ -316,7 +316,7 @@ class Semantics {
       }
     }
   }
-  void arity(const ModelExpression &e) {
+  void arity(const ModelStatement &q, const ModelExpression &e) {
     if (e.oracleListAgg || e.mysqlGroupConcat) return;
     if (e.postgresAggregateOrder) {
       const auto kind = callKind(e, c.dialect);
@@ -327,7 +327,11 @@ class Semantics {
       return;
     auto op=builtinOperator(c.dialect,e.name,e.nameQuoted,e.argumentCount());
     if(!op)return;
-    if (c.dialect==Dialect::PostgreSQL && e.distinct && op->kind==RoutineKind::Scalar &&
+    if (c.dialect == Dialect::Db2 && e.argumentCount() == 1 &&
+        expr(q, e.operands.front()).kind == ExprKind::Star &&
+        (e.distinct || (op->name != "COUNT" && op->name != "COUNT_BIG")))
+      report(e, "Db2 only accepts an unqualified * argument in COUNT(*) or COUNT_BIG(*)");
+    if ((c.dialect==Dialect::PostgreSQL || c.dialect==Dialect::Db2) && e.distinct && op->kind==RoutineKind::Scalar &&
         (!e.routineResolved || e.routineKind==RoutineKind::Scalar))
       report(e,"DISTINCT requires an aggregate rather than a scalar function");
     if (op->requiresWithinGroup && !e.withinGroup) {
@@ -761,7 +765,7 @@ class Semantics {
       if (e.oracleListAgg) listAggArguments(q, e);
       else if (e.mysqlGroupConcat) groupConcatArguments(q, e);
       else if (e.kind == ExprKind::Call)
-        arity(e);
+        arity(q, e);
       for (std::size_t i = 0; i < e.operands.size(); ++i) {
         if (filtered && i == 1)
           continue;
