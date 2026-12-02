@@ -1808,6 +1808,127 @@ private slots:
         poll.start();QTimer watchdog;watchdog.setSingleShot(true);connect(&watchdog,&QTimer::timeout,[&]{if(active)active->reject();else if(auto* d=qobject_cast<QDialog*>(QApplication::activeModalWidget()))d->reject();});watchdog.start(5000);
         showSqlConversion(nullptr,Dialect::MySQL,original);poll.stop();QCOMPARE(stage,3);QVERIFY(success);QVERIFY(scope);QVERIFY(explained);QVERIFY(highlighted);QVERIFY(cleared);QVERIFY(failed);
     }
+    void sqlConversionVersionsAreIndependent() {
+        using namespace navidog::sql::compiler;
+        using navidog::DatabaseKind;
+        using navidog::DatabaseVersion;
+        const QString source = "COPY (SELECT 1 AS id) TO STDOUT WITH (FORMAT CSV, FORCE_ARRAY FALSE);";
+        ServerVersionOptions versions;
+        versions.postgresMajor = 19;
+        int stage = 0;
+        QString failure;
+        QTimer poll;
+        poll.setInterval(15);
+        connect(&poll, &QTimer::timeout, this, [&] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!dialog || dialog->objectName() != "sqlConversionDialog") return;
+            auto *dialect = dialog->findChild<QComboBox *>("conversionTargetDialect");
+            auto *target = dialog->findChild<QComboBox *>("conversionTargetVersion");
+            auto *editor = dialog->findChild<SqlEditor *>("conversionSource");
+            auto *output = dialog->findChild<QPlainTextEdit *>("conversionOutput");
+            auto *start = dialog->findChild<QToolButton *>("convertSqlNow");
+            auto *changes = dialog->findChild<QListWidget *>("conversionChanges");
+            if (!dialect || !target || !editor || !output || !start || !changes ||
+                editor->serverVersions().postgresMajor != 19) {
+                failure = "missing conversion version controls";
+                dialog->reject();
+                return;
+            }
+            if (!start->isEnabled()) return;
+            const auto choose = [&](DatabaseVersion version) {
+                const auto index = target->findData(QVariant::fromValue(version));
+                if (index < 0) {
+                    failure = "requested PostgreSQL version was unavailable";
+                    dialog->reject();
+                    return false;
+                }
+                target->setCurrentIndex(index);
+                return true;
+            };
+            if (stage == 0) {
+                dialect->setCurrentIndex(dialect->findData(int(Dialect::PostgreSQL)));
+                if (!choose(DatabaseVersion::PostgreSQL18)) return;
+                stage = 1;
+                start->click();
+            } else if (stage == 1) {
+                if (output->toPlainText().isEmpty() || output->toPlainText().contains("FORCE_ARRAY") ||
+                    !changes->count() || !changes->item(0)->text().contains("FORCE_ARRAY FALSE")) {
+                    failure = "PostgreSQL 18 downgrade lost the output or option change";
+                    dialog->reject();
+                    return;
+                }
+                if (!choose(DatabaseVersion::PostgreSQL19)) return;
+                if (!output->toPlainText().isEmpty()) {
+                    failure = "target version change retained invalidated output";
+                    dialog->reject();
+                    return;
+                }
+                stage = 2;
+                start->click();
+            } else {
+                if (output->toPlainText().contains("FORCE_ARRAY FALSE")) stage = 3;
+                else failure = "PostgreSQL 19 output did not retain FORCE_ARRAY";
+                dialog->accept();
+            }
+        });
+        QTimer deadline;
+        deadline.setSingleShot(true);
+        connect(&deadline, &QTimer::timeout, this, [&] {
+            failure = "version-specific conversion timed out";
+            if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) dialog->reject();
+        });
+        poll.start();
+        deadline.start(8000);
+        showSqlConversion(nullptr, Dialect::PostgreSQL, source, {}, {}, {}, {},
+                          DatabaseKind::PostgreSQL, versions);
+        QVERIFY2(failure.isEmpty(), qPrintable(failure));
+        QCOMPARE(stage, 3);
+    }
+    void localOptimizationUsesTheQueryServerVersion() {
+        using namespace navidog::sql::compiler;
+        ServerVersionOptions versions;
+        versions.postgresMajor = 18;
+        NameResolutionContext context;
+        context.dialect = Dialect::PostgreSQL;
+        int stage = 0;
+        QString failure;
+        QTimer poll;
+        poll.setInterval(15);
+        connect(&poll, &QTimer::timeout, this, [&] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!dialog || dialog->objectName() != "sqlOptimizationDialog") return;
+            auto *start = dialog->findChild<QToolButton *>("optimizeSqlNow");
+            auto *advice = dialog->findChild<QListWidget *>("optimizationAdvice");
+            auto *editor = dialog->findChild<SqlEditor *>("optimizationSource");
+            if (!start || !advice || !editor || editor->serverVersions().postgresMajor != 18) {
+                failure = "optimization editor has no connection version";
+                dialog->reject();
+                return;
+            }
+            if (!start->isEnabled()) return;
+            if (stage == 0) {
+                stage = 1;
+                start->click();
+            } else {
+                if (advice->count() && advice->item(0)->text().contains("PostgreSQL 19")) stage = 2;
+                else failure = "optimization parser did not enforce the PostgreSQL version";
+                dialog->accept();
+            }
+        });
+        QTimer deadline;
+        deadline.setSingleShot(true);
+        connect(&deadline, &QTimer::timeout, this, [&] {
+            failure = "version-specific optimization timed out";
+            if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) dialog->reject();
+        });
+        poll.start();
+        deadline.start(8000);
+        showSqlOptimization(nullptr, Dialect::PostgreSQL,
+            "SELECT FIRST_VALUE(v) IGNORE NULLS OVER (ORDER BY v) FROM (VALUES (1)) t(v);",
+            context, {}, {}, {}, {}, {}, navidog::DatabaseKind::PostgreSQL, versions);
+        QVERIFY2(failure.isEmpty(), qPrintable(failure));
+        QCOMPARE(stage, 2);
+    }
     void queryToolbarHitTargetsFollowTheVisibleTab() {
         QTemporaryDir owned;MainWindow window(owned.path());window.resize(1728,970);window.show();
         auto* tabs=window.findChild<QTabWidget*>("queryTabs");

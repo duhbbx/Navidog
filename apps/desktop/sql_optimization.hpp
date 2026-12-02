@@ -10,4 +10,5 @@ void showSqlOptimization(QWidget *, navidog::sql::compiler::Dialect,
                          const QString &cacheKey,
                          const ApplicationSettings &settings = {},
                          navidog::ui::ExportContext = {},
-                         navidog::DatabaseKind = navidog::DatabaseKind::Unknown);
+                         navidog::DatabaseKind = navidog::DatabaseKind::Unknown,
+                         navidog::sql::compiler::ServerVersionOptions = {});
