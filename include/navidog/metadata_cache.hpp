@@ -79,6 +79,7 @@ struct MetadataResult {
   MetadataSnapshotPtr snapshot;
   QString error;
   bool cancelled = false, fromDisk = false;
+  bool superseded = false;
 };
 struct CachedObjectName {
   QString database, schema, kind, name, parent;

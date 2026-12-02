@@ -1564,7 +1564,16 @@ private slots:
         QVERIFY(service.metadata(profile_,profile_.database,{},"refresh",true));QVERIFY(ready.wait(5000));auto result=qvariant_cast<MetadataResult>(ready.takeFirst()[1]);QVERIFY2(result.error.isEmpty(),qPrintable(result.error));QVERIFY(result.snapshot && result.snapshot->usable());
         QSignalSpy done(&service,&QueryService::completed);QVERIFY(service.run(profile_,"CREATE TABLE metadata_service_owned(n)"));QVERIFY(done.wait(3000));QVERIFY(invalidated.count()>=1);auto outcome=qvariant_cast<QueryOutcome>(done.takeFirst()[0]);QVERIFY(outcome.metadataChanged);
         QVERIFY(service.metadata(profile_,profile_.database,{},"disk-after-ddl",false));QVERIFY(ready.wait(3000));result=qvariant_cast<MetadataResult>(ready.takeFirst()[1]);QVERIFY(result.snapshot && result.snapshot->invalidated);QVERIFY(!result.snapshot->usable());
-        QVERIFY(service.metadata(profile_,profile_.database,{},"race-refresh",true));service.invalidateMetadata(profile_.id,profile_.database);QVERIFY(ready.wait(5000));result=qvariant_cast<MetadataResult>(ready.takeFirst()[1]);QVERIFY(!result.snapshot);QVERIFY(result.error.contains("已失效"));
+        QVERIFY(service.metadata(profile_, profile_.database, {}, "race-refresh", true));
+        service.invalidateMetadata(profile_.id, profile_.database);
+        QVERIFY(ready.wait(5000));
+        result = qvariant_cast<MetadataResult>(ready.takeFirst()[1]);
+        QVERIFY(!result.snapshot && result.superseded && !result.cancelled);
+        QVERIFY(result.error.contains("已失效"));
+        QVERIFY(service.metadata(profile_, profile_.database, {}, "retry-refresh", true));
+        QVERIFY(ready.wait(5000));
+        result = qvariant_cast<MetadataResult>(ready.takeFirst()[1]);
+        QVERIFY(result.snapshot && result.snapshot->usable() && !result.superseded);
         auto db=connectDatabase(profile_);db->execute("DROP TABLE metadata_service_owned",{},cancellation());
     }
     void nativeNonNullFactsRequireCurrentSnapshotAndSurviveCache() {try {

@@ -348,7 +348,15 @@ bool QueryService::metadata(const ConnectionProfile& original,const QString& dat
         catch(const std::exception& e){result.error=QString::fromUtf8(e.what());}result.cancelled=token->load();if(result.cancelled){result.snapshot.reset();if(refresh)try{MetadataStore(path).invalidate(profile.id,profile.database);}catch(...){}}
         QMetaObject::invokeMethod(this,[this,profile,requestId,refresh,epoch,result]()mutable{
             --metadataLoads_;if(refresh){metadataRefreshing_=false;metadataProfileId_.clear();metadataDatabase_.clear();}
-            if(metadataEpochs_.value(profile.id)!=epoch){result.snapshot.reset();result.error="元数据刷新期间已失效，等待后台重试";const auto path=metadataPath_;QMetaObject::invokeMethod(metadataWorker_,[path,profile]{try{MetadataStore(path).invalidate(profile.id);}catch(...){}},Qt::QueuedConnection);}
+            if (metadataEpochs_.value(profile.id) != epoch) {
+                result.snapshot.reset();
+                result.superseded = !result.cancelled;
+                result.error = "元数据刷新期间已失效，等待后台重试";
+                const auto path = metadataPath_;
+                QMetaObject::invokeMethod(metadataWorker_, [path, profile] {
+                    try { MetadataStore(path).invalidate(profile.id); } catch (...) {}
+                }, Qt::QueuedConnection);
+            }
             emit metadataCompleted(requestId,result);
         },Qt::QueuedConnection);
     },Qt::QueuedConnection);return true;
