@@ -3331,6 +3331,10 @@ class Interpreter {
     if (!relations) return {};
     const auto lookup = matchExtremumLookup(plan, project);
     if (!lookup) return {};
+    // A bounded native numeric scan can hide NaN in rows outside its prefix.
+    // Local numeric execution must keep validating every scanned value.
+    if (!signedIntegerBits(plan.program.types.get(modelExpression(plan, lookup->argument).sqlType)))
+      return {};
     const auto &source = plan.nodes.at(lookup->scan);
     const auto &scope = modelQuery(plan, source.query);
     if (!relations->supportsOrderedReads(*scope.tables[*source.table].definition)) return {};

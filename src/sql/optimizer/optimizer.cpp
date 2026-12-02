@@ -466,10 +466,19 @@ std::optional<ExtremumLookup> matchExtremumLookup(const LogicalPlan &plan, const
   if (name != "MIN" && name != "MAX") return {};
   const ExpressionRef argument{key.query, call.operands.front()};
   const auto &value = modelExpression(plan, argument);
+  const auto &inputType = plan.program.types.get(value.sqlType);
   if (!boundScalarColumn(plan, argument) || !value.binding || value.binding->table != *scan.table ||
       value.binding->column >= scan.outputs.size() ||
       scan.outputs[value.binding->column].name != table->columns[value.binding->column].name ||
-      !signedIntegerBits(plan.program.types.get(value.sqlType)) || !sameIntegerType(plan, key, argument)) return {};
+      table->columns[value.binding->column].postgresGenerated == PostgresGeneratedStorage::Virtual)
+    return {};
+  if (signedIntegerBits(inputType)) {
+    if (!sameIntegerType(plan, key, argument)) return {};
+  } else if (!boundedPostgresNumeric(inputType) ||
+             plan.program.types.get(call.sqlType) !=
+                 resolveAggregateType(Dialect::PostgreSQL, name, inputType).type) {
+    return {};
+  }
   return ExtremumLookup{scanId, argument, value.binding->column, name == "MAX"};
 }
 bool isUnionAll(const RelNode &rel) {

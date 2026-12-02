@@ -2916,7 +2916,7 @@ class Memo {
     auto answer = project;
     answer.inputs = {make(std::move(aggregate))};
     equivalent(group, std::move(answer), "AggregateMinMaxToLimit", id,
-               "对定宽整数 MIN / MAX 先跳过 NULL，再取有序首行，最终聚合保留空输入的 NULL");
+               "对有确定范围的数值列，MIN / MAX 跳过 NULL 后取有序首行，最终聚合保留空输入的 NULL");
   }
   std::optional<RelNode> unnestInput(const RelNode &relation) {
     if (logical.program.sourceDialect!=Dialect::PostgreSQL || relation.kind!=RelKind::Correlate ||
@@ -3432,8 +3432,9 @@ class Memo {
     const auto key = sort.keys.front();
     const auto column = boundScalarColumn(logical, key);
     const auto nonNull = boundScalarColumn(logical, {predicate.query, condition.operands.front()});
+    const auto &type = logical.program.types.get(modelExpression(logical, key).sqlType);
     if (!column || !nonNull || !sameColumn(*column, *nonNull) || column->query != scan.query ||
-        column->table != *scan.table || !signedIntegerBits(logical.program.types.get(modelExpression(logical, key).sqlType)))
+        column->table != *scan.table || (!signedIntegerBits(type) && !boundedPostgresNumeric(type)))
       return {};
     const auto &stats = table(scan.query, *scan.table);
     const IndexStatistics *best = nullptr;

@@ -5995,6 +5995,96 @@ private slots:
         check("MIN",false,false);check("MAX",false,false);
         run("DROP TABLE public.extremum_owned");
     }catch(const std::exception &e){QFAIL(e.what());}}
+    void boundedNumericExtremaMatchNativeOrderedReads() {
+      try {
+        using namespace navidog;
+        using namespace navidog::sql::compiler;
+        namespace opt = navidog::sql::optimizer;
+        auto db = connectDatabase(profile_);
+        const auto token = cancellation();
+        const auto run = [&](const std::string &sql) {
+          auto result = db->execute(QString::fromStdString(sql), {}, token);
+          if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+          return result;
+        };
+        const bool negativeScale = run("SHOW server_version_num").rows.front().front().toInt() >= 150000;
+        run(std::string("CREATE TABLE public.owned_numeric_extrema(amount numeric(38,7),rounded ") +
+            (negativeScale ? "numeric(5,-2)" : "numeric(7,0)") + ", freely_scaled numeric)");
+        run("CREATE INDEX owned_numeric_extrema_amount ON public.owned_numeric_extrema(amount)");
+        run("CREATE INDEX owned_numeric_extrema_rounded ON public.owned_numeric_extrema(rounded)");
+        run("INSERT INTO public.owned_numeric_extrema(amount,rounded) "
+            "SELECT i::numeric/10000000,i FROM generate_series(-1024,1024) s(i)");
+        run("INSERT INTO public.owned_numeric_extrema(amount,rounded) VALUES "
+            "(-9999999999999999999999999999999.9999999,-12345),"
+            "(9999999999999999999999999999999.9999999,12345),('NaN','NaN'),(NULL,NULL)");
+        run("ANALYZE public.owned_numeric_extrema");
+        const auto snapshot = std::make_shared<const MetadataSnapshot>(
+            collectMetadata(*db, profile_, "public", token));
+        MetadataCatalog catalog(snapshot);
+        const NameResolutionContext names{profile_.database.toStdString(), "public", Dialect::PostgreSQL};
+        const auto statistics = collectPlannerStatistics(*db, profile_, "public", token);
+        QVERIFY2(statistics.complete, qPrintable(statistics.warning));
+        opt::MemoryStatistics stats;
+        stats.tables = statistics.tables;
+        const auto signature = [&](std::string sql) {
+          if (sql.ends_with(';')) sql.pop_back();
+          return run("SELECT edge::text,pg_typeof(edge)::text,scale(edge) FROM (" + sql + ") q");
+        };
+        const auto compare = [&](bool checkIndex) {
+          for (const std::string column : {"amount", "rounded"}) {
+            for (const std::string function : {"MIN", "MAX"}) {
+              const auto sql = "SELECT " + function + "(" + column +
+                  ") AS edge FROM public.owned_numeric_extrema";
+              const auto compiled = compile(names.dialect, sql, {}, &catalog, names);
+              QVERIFY(compiled->ok());
+              const auto plan = opt::optimize(compiled->model, &stats);
+              QVERIFY(plan.ok());
+              const auto rule = std::find_if(plan.rules.begin(), plan.rules.end(), [](const auto &event) {
+                return event.rule == "AggregateMinMaxToLimit";
+              });
+              QVERIFY2(rule != plan.rules.end(), opt::dumpOptimization(plan).c_str());
+              const auto emitted = opt::generatePlanSql(plan.logical, rule->after);
+              QVERIFY2(emitted.ok(), emitted.diagnostics.empty() ? "missing SQL" :
+                       emitted.diagnostics.front().message.c_str());
+              QCOMPARE(signature(emitted.sql).rows, signature(sql).rows);
+              if (!checkIndex) continue;
+              std::vector<opt::PlanId> reachable{plan.best.root};
+              bool found = false;
+              while (!reachable.empty()) {
+                const auto &node = plan.best.nodes.at(reachable.back());
+                reachable.pop_back();
+                found |= node.kind == opt::PhysicalKind::IndexScan &&
+                    node.index == "owned_numeric_extrema_" + column &&
+                    node.description.find(function == "MIN" ? "forward ordered" : "backward ordered") !=
+                        std::string::npos;
+                reachable.insert(reachable.end(), node.inputs.begin(), node.inputs.end());
+              }
+              QVERIFY2(found, opt::dumpOptimization(plan).c_str());
+              QVERIFY(plan.best.nodes.at(plan.best.root).total.score() <
+                      plan.baseline.nodes.at(plan.baseline.root).total.score());
+            }
+          }
+        };
+        compare(true);
+        const auto unbounded = compile(names.dialect,
+            "SELECT MIN(freely_scaled) FROM public.owned_numeric_extrema", {}, &catalog, names);
+        QVERIFY(unbounded->ok());
+        const auto unboundedPlan = opt::optimize(unbounded->model, &stats);
+        QVERIFY(unboundedPlan.ok());
+        QVERIFY(std::none_of(unboundedPlan.rules.begin(), unboundedPlan.rules.end(), [](const auto &event) {
+          return event.rule == "AggregateMinMaxToLimit";
+        }));
+        run("DELETE FROM public.owned_numeric_extrema WHERE amount < 'NaN'::numeric");
+        compare(false);
+        run("DELETE FROM public.owned_numeric_extrema WHERE amount = 'NaN'::numeric");
+        compare(false);
+        run("TRUNCATE public.owned_numeric_extrema");
+        compare(false);
+        run("DROP TABLE public.owned_numeric_extrema");
+      } catch (const std::exception &error) {
+        QFAIL(error.what());
+      }
+    }
     void emptyAggregateFoldingPreservesResultTypes() {try {
         using namespace navidog;
         using namespace navidog::sql::compiler;
