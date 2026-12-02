@@ -10,6 +10,12 @@
 #include <tuple>
 #include <unordered_set>
 namespace navidog::sql::compiler {
+bool possibleMySqlFullTextColumn(ValueType category, const SqlType *type) {
+  if (!type || (type->family == TypeFamily::Unknown && type->opaqueName.empty()))
+    return category == ValueType::Unknown || category == ValueType::String;
+  return !type->arrayDimensions && (type->family == TypeFamily::String ||
+      type->family == TypeFamily::Character || type->family == TypeFamily::VarCharacter);
+}
 ValueType typeCategory(const std::vector<std::string> &name, Dialect dialect) {
   if (name.size() != 1)
     return ValueType::Unknown;
@@ -420,6 +426,31 @@ class Semantics {
     else
       field(target);
   }
+  void mySqlFullTextSearch(const ModelSelect &q, const ModelExpression &search) {
+    std::optional<std::pair<QueryId, std::size_t>> source;
+    for (std::size_t i = 0; i + 1 < search.operands.size(); ++i) {
+      checkStop(c);
+      const auto &column = expr(q, search.operands[i]);
+      if (!possibleMySqlFullTextColumn(column.type, &c.model.types.get(column.sqlType)))
+        report(column, "MATCH requires a CHAR, VARCHAR or TEXT column");
+      if (!column.binding) continue;
+      const auto identity = std::pair{column.binding->scope, column.binding->table};
+      if (source && *source != identity)
+        report(column, "MATCH columns must refer to the same table source");
+      if (!source) source = identity;
+    }
+    std::vector<ExprId> work{search.operands.back()};
+    while (!work.empty()) {
+      checkStop(c);
+      const auto &part = expr(q, work.back());
+      work.pop_back();
+      if (part.binding || part.rowBinding || !part.coalescedBindings.empty()) {
+        report(part, "AGAINST must use a search term that is independent of the current row");
+        return;
+      }
+      work.insert(work.end(), part.operands.begin(), part.operands.end());
+    }
+  }
   void sqlServerFullTextOperands(const ModelSelect &q, const ModelExpression &parent) {
     if ((parent.kind == ExprKind::Unary && parent.value == "NOT") ||
         (parent.kind == ExprKind::Binary && (parent.value == "AND" || parent.value == "OR"))) return;
@@ -717,6 +748,16 @@ public:
           validateMySqlSpecialIndex(q, *action.index->mysqlSpecialIndex, action.index->keys);
     }
   }
+  void validateMySqlFullTextSearches() {
+    for (const auto &q : c.model.queries) {
+      checkStop(c);
+      for (std::size_t i = 1; i < q.expressions.size(); ++i) {
+        if ((i & 255u) == 0) checkStop(c);
+        if (q.expressions[i].mySqlFullText)
+          mySqlFullTextSearch(q, q.expressions[i]);
+      }
+    }
+  }
   void mysqlTemporalOperands(const ModelSelect &q) {
     if (!isMySqlDialect(c.dialect) || c.options.extension == SqlExtension::ClickHouse) return;
     std::vector<bool> accepted(q.expressions.size());
@@ -836,13 +877,11 @@ public:
       const auto &type = c.model.types.get(column.sqlType);
       const bool known = type.family != TypeFamily::Unknown || !type.opaqueName.empty();
       if (!known) continue;
-      const bool text = type.family == TypeFamily::String || type.family == TypeFamily::Character ||
-          type.family == TypeFamily::VarCharacter;
       const auto native = type.opaqueName.empty() ? std::string{} : asciiUpper(type.opaqueName.back());
       static const std::set<std::string> geometry = {
           "GEOMETRY", "POINT", "LINESTRING", "POLYGON", "MULTIPOINT", "MULTILINESTRING",
           "MULTIPOLYGON", "GEOMETRYCOLLECTION", "GEOMCOLLECTION"};
-      if (!spatial && !text)
+      if (!spatial && !possibleMySqlFullTextColumn(column.type, &type))
         report(column, "FULLTEXT indexes require a CHAR, VARCHAR or TEXT column");
       if (spatial && !geometry.count(native))
         report(column, "SPATIAL indexes require a geometry column");
@@ -1339,6 +1378,8 @@ void validateModelSemantics(Compilation &c) {
 void validateTypedDialectSemantics(Compilation &c) {
   if (hasFeatureGrammar(c.model.sourceProfile(), SqlFeature::MySqlSpecialIndex))
     Semantics(c).validateMySqlSpecialIndexes();
+  if (hasFeatureGrammar(c.model.sourceProfile(), SqlFeature::MySqlFullTextSearch))
+    Semantics(c).validateMySqlFullTextSearches();
   if (c.dialect == Dialect::H2) validateH2TypedTables(c);
   if (c.options.extension == SqlExtension::DuckDb) validateDuckDbLambdas(c);
   if (c.dialect == Dialect::SQLite) validateSqliteJsonWalks(c);

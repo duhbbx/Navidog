@@ -568,6 +568,10 @@ class Layout {
         "CONNECT", "NOCYCLE", "PRIOR", "CONNECT_BY_ROOT", "CONNECT_BY_ISLEAF", "CONNECT_BY_ISCYCLE", "SIBLINGS"};
     const bool hierarchyKeyword = dialect == Dialect::Oracle && hierarchyKeywords.count(token.up);
     const bool h2Keyword = dialect == Dialect::H2 && token.up == "MINUS";
+    const bool mysqlFullTextKeyword =
+        (dialect == Dialect::MySQL || dialect == Dialect::MariaDB) &&
+        options.language.extension == SqlExtension::None &&
+        (token.up == "MATCH" || token.up == "AGAINST" || token.up == "EXPANSION" || token.up == "BOOLEAN");
     const bool oracleTypeKeyword = dialect == Dialect::Oracle &&
         (token.up == "TYPE" || token.up == "REF" || token.up == "CURSOR" || token.up == "ROWTYPE" ||
          token.up == "RECORD");
@@ -586,7 +590,7 @@ class Layout {
     if (style.keywordCase == KeywordCase::Preserve || !keywordAllowed(token) ||
         (!token.contextualKeyword && !arithmeticKeyword && !distributedKeyword && !hierarchyKeyword &&
          !identityOverrideKeyword && !postgresStatisticsKeyword && !h2Keyword &&
-         !oracleTypeKeyword && !cockroachIndexKeyword &&
+         !oracleTypeKeyword && !mysqlFullTextKeyword && !cockroachIndexKeyword &&
          !yugabyteLayoutKeyword && !sqlServerStatisticsKeyword && !keywords.count(token.up)))
       return token.raw;
     if (style.keywordCase == KeywordCase::Upper)

@@ -16,6 +16,7 @@ std::optional<MinimumVersion> featureVersion(DialectProfile profile, SqlFeature 
       return Version::MySql8_0_19;
     break;
   case SqlFeature::MySqlSpecialIndex:
+  case SqlFeature::MySqlFullTextSearch:
     if ((profile.dialect == Dialect::MySQL || profile.dialect == Dialect::MariaDB) &&
         profile.extension == SqlExtension::None)
       return Version::Any;

@@ -660,6 +660,7 @@ public:
       out.postgresAggregateOrder = e.postgresAggregateOrder;
       out.mySqlJsonValue = e.mySqlJsonValue;
       out.sqlServerFullText = e.sqlServerFullText;
+      out.mySqlFullText = e.mySqlFullText;
       out.postgresJsonPredicate = e.postgresJsonPredicate;
       if (e.postgresJson) {
         const auto &source = *e.postgresJson;
@@ -6094,6 +6095,10 @@ private:
         else if (e.postgresJson->function == PostgresJsonFunction::Value) e.type = ValueType::String;
       } else if (e.sqlServerFullText) {
         e.type = ValueType::Boolean;
+      } else if (e.mySqlFullText) {
+        e.type = ValueType::Decimal;
+        e.routineKind = RoutineKind::Scalar;
+        e.routineResolved = true;
       } else if (c.options.extension == SqlExtension::DuckDb && e.kind == ExprKind::Call &&
                  duckDbLambdaFunction(e.name)) {
         e.routineKind = RoutineKind::Scalar;

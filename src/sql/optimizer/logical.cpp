@@ -453,6 +453,10 @@ public:
                  (expression.kind == ExprKind::Binary && (expression.value == "->" || expression.value == "->>"));
         }))
       context.fail(q.origin, "MySQL binary, character-set and JSON path expressions require native evaluation");
+    const auto fullText = std::find_if(q.expressions.begin(), q.expressions.end(),
+                                      [](const auto &e) { return e.mySqlFullText.has_value(); });
+    if (fullText != q.expressions.end())
+      context.fail(fullText->origin, "MATCH AGAINST selectivity and ranking require the server's full-text index; use native EXPLAIN");
     if (std::any_of(q.expressions.begin(), q.expressions.end(), [](const auto &expression) {
           return expression.jsonConstructor && expression.jsonConstructor->aggregate;
         }))

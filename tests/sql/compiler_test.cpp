@@ -1729,6 +1729,64 @@ void mySqlSpecialIndexes() {
                           "ALTER TABLE article_archive ADD FULLTEXT KEY lookup (body); "
                           "SELECT id FROM article_archive;"));
 }
+void mySqlFullTextSearches() {
+  using Mode = MySqlFullTextMode;
+  for (const auto dialect : {Dialect::MySQL, Dialect::MariaDB}) {
+    MemoryCatalog catalog;
+    catalog.tables.push_back({"app", "app", "articles",
+        {{"id", ValueType::Integer}, {"title", ValueType::String}, {"body", ValueType::String}}});
+    catalog.tables.push_back({"app", "app", "notes", {{"body", ValueType::String}}});
+    const NameResolutionContext names{"app", "app", dialect};
+    const std::pair<Mode,const char *> examples[] = {
+      {Mode::Default, "select match(a.title) against(?) from articles a"},
+      {Mode::NaturalLanguage, "select match(title) against('forest' in natural language mode) from articles"},
+      {Mode::Boolean, "select match(title,body) against(lower('+FOREST') in boolean mode) from articles"},
+      {Mode::QueryExpansion, "select match(title) against((select 'forest') with query expansion) from articles"},
+      {Mode::NaturalLanguageExpansion, "select match(a.title, a.body) against(@word "
+          "in natural language mode with query expansion) from articles a"},
+      {Mode::Default, "select match(title) against(('forest' = 'forest')) from articles"},
+      {Mode::Default, "select match(title) against(NULL) from articles"},
+      {Mode::Default, "select match(title,title) against(123) from articles"},
+    };
+    for (const auto &[mode, sql] : examples) {
+      const auto compiled = compile(dialect, sql, {}, &catalog, names);
+      success(*compiled);
+      const auto &search = projection(*compiled);
+      CHECK(search.mySqlFullText == mode && search.type == ValueType::Decimal);
+      CHECK(compiled->model.types.get(search.sqlType).family == TypeFamily::Floating);
+      CHECK(compiled->model.types.get(search.sqlType).bits == 64);
+      CHECK(compiled->model.front().expressions.at(search.operands.front()).binding);
+      CHECK(dumpAST(*compiled).find("\"mySqlFullText\"") != std::string::npos);
+      CHECK(dumpModel(*compiled).find("\"mySqlFullText\"") != std::string::npos);
+      const auto generated = generateSql(compiled->model, dialect);
+      CHECK(generated.ok());
+      const auto roundTrip = compile(dialect, generated.sql, {}, &catalog, names);
+      success(*roundTrip);
+      CHECK(projection(*roundTrip).mySqlFullText == mode);
+      const auto formatted = formatSql(dialect, sql, {});
+      CHECK(formatted.ok() && formatted.syntaxSupported);
+      CHECK(formatSql(dialect, formatted.sql, {}).sql == formatted.sql);
+      const auto formattedParsed = compile(dialect, formatted.sql, {}, &catalog, names);
+      success(*formattedParsed);
+      CHECK(projection(*formattedParsed).mySqlFullText == mode);
+      CHECK(convertSql(dialect, dialect, sql).ok());
+      CHECK(!convertSql(dialect, Dialect::PostgreSQL, sql).ok());
+      CHECK(!generateSql(compiled->model, Dialect::PostgreSQL).ok());
+    }
+    for (const auto *bad : {
+           "select match(id) against('x') from articles",
+           "select match(a.title, n.body) against('x') from articles a cross join notes n",
+           "select match(title) against(lower(body)) from articles"})
+      CHECK(has(*compile(dialect, bad, {}, &catalog, names), DiagnosticCode::InvalidQueryShape));
+    for (const auto *bad : {
+           "select match() against('forest') from articles",
+           "select match(title) against('forest' = 'forest') from articles",
+           "select match(title) against('forest' in boolean mode with query expansion) from articles",
+           "select match(title) against('forest') over() from articles"})
+      CHECK(!compile(dialect, bad)->syntaxValid);
+  }
+  CHECK(!compile(Dialect::TiDB, "SELECT MATCH(title) AGAINST('forest') FROM articles")->ok());
+}
 void oracleExistenceGuards() {
   constexpr auto oracle = Dialect::Oracle;
   LanguageOptions current;
@@ -5477,6 +5535,7 @@ int main() {
       {"Oracle flashback snapshots and version columns are typed", oracleFlashbackQueries},
       {"Oracle guarded DDL checks release updates and keeps guard semantics", oracleExistenceGuards},
       {"MySQL index access classes preserve FULLTEXT parsers and spatial key constraints", mySqlSpecialIndexes},
+      {"MySQL and MariaDB MATCH AGAINST preserves native search modes and validates known columns", mySqlFullTextSearches},
       {"TiDB historical reads keep their own timestamp and catalog context", tiDbHistoricalQueries},
       {"TiDB EXPLAIN retains format, execution and connection semantics", tiDbExplainQueries},
       {"TiDB historical transaction scope tracks script and physical reads", tiDbHistoricalTransactions},

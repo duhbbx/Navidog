@@ -1594,6 +1594,11 @@ class Inference {
       type = child(0);
       break;
     case ExprKind::Call: {
+      if (e.mySqlFullText) {
+        type.family = TypeFamily::Floating;
+        type.bits = 64;
+        break;
+      }
       if (c.options.extension == SqlExtension::DuckDb && e.argumentCount() >= 2 &&
           q.expressions.at(e.operands[1]).duckDbLambda) {
         if (const auto function = duckDbLambdaFunction(e.name)) {

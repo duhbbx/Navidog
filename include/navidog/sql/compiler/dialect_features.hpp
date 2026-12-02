@@ -7,6 +7,7 @@ enum class SqlFeature {
   Qualify,
   MySqlValuesRow,
   MySqlSpecialIndex,
+  MySqlFullTextSearch,
   BoundedRecursiveUnion,
   PostgresJsonOperators,
   PostgresJsonPathOperators,

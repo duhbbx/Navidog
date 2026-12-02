@@ -469,6 +469,8 @@ void Parser::rowMatchClause(TableSource &source) {
   source.alias=alias(true);
 }
 ExprId Parser::window(ExprId base) {
+  if (context_.ast.expression(base).mySqlFullText && (at("OVER") || at("FILTER") || at("WITHIN")))
+    fail("MATCH AGAINST does not accept aggregate or window clauses");
   if ((context_.ast.expression(base).jsonConstructor || context_.ast.expression(base).kind==ExprKind::Convert) &&
       (at("OVER") || at("FILTER") || at("WITHIN")))
     fail("scalar JSON constructors and conversions do not accept aggregate/window clauses");

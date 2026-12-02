@@ -845,6 +845,26 @@ class Printer {
       case ExprKind::Call: {
         if (e.name.empty())
           fail("call has no name", DiagnosticCode::InvalidQueryShape);
+        if (e.mySqlFullText) {
+          if (program.sourceDialect != dialect || !hasFeatureGrammar(program.sourceProfile(), SqlFeature::MySqlFullTextSearch))
+            fail("MATCH AGAINST requires native full-text index and parser semantics");
+          if (e.name.size() != 1 || asciiUpper(e.name.front()) != "MATCH" ||
+              e.operands.size() < 2 || e.distinct || e.withinGroup || e.window)
+            fail("invalid MATCH AGAINST expression", DiagnosticCode::InvalidQueryShape);
+          put("MATCH(");
+          text(")");
+          const auto mode = mySqlFullTextModeName(*e.mySqlFullText);
+          if (!mode.empty()) text(" " + std::string(mode));
+          child(e.operands.back());
+          text(") AGAINST(");
+          for (std::size_t i = e.operands.size() - 1; i > 0; --i) {
+            if (expression(q, e.operands[i - 1]).kind != ExprKind::Name)
+              fail("MATCH requires column references", DiagnosticCode::InvalidQueryShape);
+            child(e.operands[i - 1]);
+            if (i > 1) text(", ");
+          }
+          break;
+        }
         if (e.mySqlJsonValue) {
           using Response = JsonValueResponse;
           const auto &syntax = *e.mySqlJsonValue;

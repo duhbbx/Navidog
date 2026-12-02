@@ -128,6 +128,11 @@ void sqlServerFullTextJson(std::ostream &out, const SqlServerFullTextPredicate *
   }
   out << '}';
 }
+void mySqlFullTextJson(std::ostream &out, std::optional<MySqlFullTextMode> mode) {
+  if (!mode) return;
+  const auto name = mySqlFullTextModeName(*mode);
+  out << ",\"mySqlFullText\":{\"mode\":" << json(name.empty() ? "DEFAULT" : name) << '}';
+}
 void postgresAggregateOrderJson(std::ostream &out,
                                 const std::shared_ptr<const PostgresAggregateOrder> &aggregate) {
   if (!aggregate) return;
@@ -2201,6 +2206,7 @@ std::string dumpAST(const Compilation &c) {
     groupConcatJson(out, e.mysqlGroupConcat);
     postgresAggregateOrderJson(out, e.postgresAggregateOrder);
     sqlServerFullTextJson(out, e.sqlServerFullText.get());
+    mySqlFullTextJson(out, e.mySqlFullText);
     postgresJsonPredicateJson(out, e.postgresJsonPredicate);
     postgresJsonCall(out, e.postgresJson, [&](const NamePart &name) { return c.ast.identifier(name.identifier); });
     duckDbColumnsJson(out, e.duckDbColumns);
@@ -2350,6 +2356,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       groupConcatJson(out, e.mysqlGroupConcat);
       postgresAggregateOrderJson(out, e.postgresAggregateOrder);
       sqlServerFullTextJson(out, e.sqlServerFullText.get());
+      mySqlFullTextJson(out, e.mySqlFullText);
       postgresJsonPredicateJson(out, e.postgresJsonPredicate);
       postgresJsonCall(out, e.postgresJson, [](const std::string &name) { return name; });
       duckDbColumnsJson(out, e.duckDbColumns);

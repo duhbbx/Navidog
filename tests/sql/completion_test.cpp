@@ -89,6 +89,31 @@ int main() {
             "TiDB inherited unverified full-text DDL");
     }
     {
+      auto catalog = fixture();
+      catalog.tables.push_back({"app", "app", "documents",
+          {{"body", ValueType::String}, {"title", ValueType::String}, {"id", ValueType::Integer}}});
+      catalog.tables.push_back({"app", "app", "notes", {{"caption", ValueType::String}}});
+      const auto suggest = [&](std::string sql, Dialect dialect = Dialect::MySQL) {
+        return complete(dialect, std::move(sql), &catalog, "app");
+      };
+      expect(suggest("SELECT MAT| FROM documents"), "MATCH", CompletionKind::Function);
+      expect(suggest("SELECT MATCH(bo|) AGAINST ('word') FROM documents"), "body", CompletionKind::Column);
+      check(!find(suggest("SELECT MATCH(i|) AGAINST ('word') FROM documents"), "id", CompletionKind::Column),
+            "MATCH offered a numeric column");
+      expect(suggest("SELECT MATCH(d.title, bo|) AGAINST ('word') FROM documents d CROSS JOIN notes n"),
+             "body", CompletionKind::Column);
+      check(!find(suggest("SELECT MATCH(d.title, cap|) AGAINST ('word') FROM documents d CROSS JOIN notes n"),
+                  "caption", CompletionKind::Column), "MATCH offered a column from a different table");
+      expect(suggest("SELECT MATCH(body) AGA| FROM documents"), "AGAINST", CompletionKind::Keyword);
+      expect(suggest("SELECT MATCH(body) AGAINST (|) FROM documents"), "''", CompletionKind::Keyword);
+      expect(suggest("SELECT MATCH(body) AGAINST ('forest' IN BO|) FROM documents"), "BOOLEAN MODE", CompletionKind::Keyword);
+      expect(suggest("SELECT MATCH(body) AGAINST ('forest' WITH QU|) FROM documents"), "QUERY EXPANSION", CompletionKind::Keyword);
+      expect(suggest("SELECT MATCH(body) AGAINST ('forest' IN NATURAL LANGUAGE MODE WI|) FROM documents"),
+             "WITH QUERY EXPANSION", CompletionKind::Keyword);
+      check(!find(suggest("SELECT MAT| FROM documents", Dialect::TiDB), "MATCH", CompletionKind::Function),
+            "TiDB inherited unverified full-text search");
+    }
+    {
       constexpr auto oracle = Dialect::Oracle;
       const auto suggest = [&](std::string sql, int update = 28,
                                SqlExtension extension = SqlExtension::None) {

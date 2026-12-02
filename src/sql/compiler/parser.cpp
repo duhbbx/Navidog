@@ -1288,6 +1288,11 @@ ExprId Parser::primary() {
   }
   if (dmlGrammar().mysql && at("INSERT") && !at("(",1))
     fail("INSERT string function requires an opening parenthesis",DiagnosticCode::ExpectedToken);
+  if (dmlGrammar().mysql && at("MATCH") && at("(", 1)) {
+    if (!hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::MySqlFullTextSearch))
+      fail("MATCH AGAINST requires a database profile with native full-text search", DiagnosticCode::UnsupportedSyntax);
+    return mySqlFullTextSearch();
+  }
   const bool mysqlKeywordCall=dmlGrammar().mysql && (at("TIME") || at("INSERT")) && at("(",1);
   const bool postgresFunction=context_.dialect==Dialect::PostgreSQL && functionNameToken() && at("(",1);
   const bool sqlServerKeywordFunction=context_.dialect==Dialect::SQLServer && current().kind==TokenKind::Word &&

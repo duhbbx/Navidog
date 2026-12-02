@@ -392,6 +392,9 @@ template<class Name> struct DuckDbLambdaParameter {
   Name name;
   std::uint32_t symbol = 0;
 };
+enum class MySqlFullTextMode { Default, NaturalLanguage, Boolean, QueryExpansion, NaturalLanguageExpansion };
+std::string_view mySqlFullTextModeName(MySqlFullTextMode);
+
 struct Expr {
   ExprKind kind = ExprKind::Null;
   SourceRange range;
@@ -414,6 +417,8 @@ struct Expr {
   std::shared_ptr<const MySqlGroupConcat> mysqlGroupConcat = {};
   std::shared_ptr<const PostgresAggregateOrder> postgresAggregateOrder = {};
   std::shared_ptr<const SqlServerFullTextPredicate> sqlServerFullText = {};
+  // MATCH columns followed by the AGAINST search expression.
+  std::optional<MySqlFullTextMode> mySqlFullText = {};
   std::shared_ptr<const DuckDbColumnSelection<Projection>> duckDbColumns = {};
   std::shared_ptr<const std::vector<DuckDbLambdaParameter<NamePart>>> duckDbLambda;
   std::uint32_t duckDbLambdaSymbol = 0;
@@ -2180,6 +2185,8 @@ struct ModelExpression {
   std::shared_ptr<const MySqlGroupConcat> mysqlGroupConcat = {};
   std::shared_ptr<const PostgresAggregateOrder> postgresAggregateOrder = {};
   std::shared_ptr<const SqlServerFullTextPredicate> sqlServerFullText = {};
+  // MATCH columns followed by the AGAINST search expression.
+  std::optional<MySqlFullTextMode> mySqlFullText = {};
   std::shared_ptr<const DuckDbColumnSelection<ModelProjection>> duckDbColumns = {};
   std::shared_ptr<const std::vector<DuckDbLambdaParameter<std::string>>> duckDbLambda;
   std::uint32_t duckDbLambdaSymbol = 0;

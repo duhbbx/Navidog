@@ -131,6 +131,8 @@ enum class TiDbSnapshotCompletion { None, OptionalClause, RequiredKeyword, Value
 enum class OracleFlashbackCompletion { None, OptionalClause, Clause, Scn, Time, LowerScn, LowerTime, UpperScn, UpperTime };
 enum class MySqlMemberCompletion { None, Lead, Tail, Document };
 enum class MySqlJsonValueCompletion { None, Path, Clauses, Type, Charset, DefaultValue, Events };
+enum class MySqlFullTextCompletion { None, Column, Against, Term, Modifier };
+bool possibleMySqlFullTextColumn(ValueType, const SqlType *);
 enum class PostgresJsonPredicateCompletion { None, Operator, Kind, Uniqueness, UniqueKeyword, KeysKeyword };
 enum class PostgresJsonCompletion { None, AfterDocument, Path, Clauses, PassingName, ResultType, Format, Wrapper, Quotes, Fallback, ResponseEvent, TablePath, TableColumn, TableColumnType };
 struct NameCompletionProbe {
@@ -144,6 +146,8 @@ struct NameCompletionProbe {
   SqlServerFullTextCompletion sqlServerFullText = SqlServerFullTextCompletion::None;
   std::vector<std::string> sqlServerFullTextTable;
   std::vector<std::string> sqlServerFullTextFirstColumn = {};
+  MySqlFullTextCompletion mySqlFullText = MySqlFullTextCompletion::None;
+  std::vector<std::string> mySqlFullTextFirstColumn;
   bool sqlServerDynamicLiteral = false;
   std::optional<std::string> sqlServerDynamicDatabase = {};
   std::vector<SqlServerDynamicParameter> sqlServerDynamicParameters = {};
@@ -273,6 +277,7 @@ protected:
   ExprId sqlServerFullTextLanguageTerm();
   void sqlServerFullTextTableArguments(SqlServerTableFunctionSyntax &);
   ExprId mySqlJsonValue(QualifiedName, std::size_t begin);
+  ExprId mySqlFullTextSearch();
   ExprId postgresJsonFunction(QualifiedName, std::size_t begin);
   void notePostgresJson(PostgresJsonCompletion, std::initializer_list<const char *> = {});
   PostgresJsonFormat postgresJsonFormat();

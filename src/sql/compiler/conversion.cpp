@@ -1305,6 +1305,10 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         issue(errors, e.origin, "Oracle LISTAGG requires equivalent overflow, byte limits, ordering and return type");
         continue;
       }
+      if (source != target && e.mySqlFullText) {
+        issue(errors, e.origin, "MATCH AGAINST requires a target mapping for tokenization, index coverage and relevance scores");
+        continue;
+      }
       if (source != target && e.mysqlGroupConcat) {
         issue(errors, e.origin, "GROUP_CONCAT requires an explicit mapping for aggregate order, separator and length limits");
         continue;

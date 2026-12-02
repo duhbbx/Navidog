@@ -6139,6 +6139,28 @@ class Completer {
     }
     return true;
   }
+  bool mySqlFullTextGrammar() {
+    using Site = MySqlFullTextCompletion;
+    const auto site = nameSite.mySqlFullText;
+    if (site == Site::None) return false;
+    expect = Expect::FixedKeywords;
+    punctuationCompletion = true;
+    if (site == Site::Column) {
+      if (!parameterPrefix) columns();
+    } else if (site == Site::Term) {
+      variables();
+      if (prefix.empty() && qualifier.empty() && !quotedPrefix && !parameterPrefix)
+        add("''", "''", "full-text search term", CompletionKind::Keyword, 145, 1);
+      if (!parameterPrefix) functions();
+    } else if (qualifier.empty() && !quotedPrefix && !parameterPrefix) {
+      const auto end = skipHorizontal(result.replacement.end);
+      if (site == Site::Against && (end == source.size() || source[end] != '('))
+        add("AGAINST", "AGAINST ()", "full-text search term", CompletionKind::Keyword, 150, 9);
+      else
+        keywordChoices = std::move(nameSite.keywords);
+    }
+    return true;
+  }
   bool mySqlJsonValueGrammar() {
     using Site = MySqlJsonValueCompletion;
     const auto site = nameSite.mySqlJsonValue;
@@ -6268,7 +6290,8 @@ class Completer {
       return;
     }
     if (tiDbExplainGrammar() || tiDbSnapshotGrammar() || oracleFlashbackGrammar() || oraclePaginationGrammar() || mySqlJsonValueGrammar() ||
-        mySqlJsonMembershipGrammar() || postgresJsonPredicateGrammar() || postgresJsonGrammar() || sqlServerFullTextGrammar()) return;
+        mySqlJsonMembershipGrammar() || mySqlFullTextGrammar() || postgresJsonPredicateGrammar() ||
+        postgresJsonGrammar() || sqlServerFullTextGrammar()) return;
     if (dialect == Dialect::SQLServer && before.size() == 1 &&
         (wordAt(before, 0, "CREATE") || wordAt(before, 0, "UPDATE") || wordAt(before, 0, "DROP")) &&
         qualifier.empty() && !parameterPrefix && !quotedPrefix)
@@ -7039,7 +7062,8 @@ class Completer {
         if (local.name.size() == 1) locals.insert(key(local.name.front()));
     using Site = SqlServerFullTextCompletion;
     const auto site = nameSite.sqlServerFullText;
-    const bool fullTextColumn = site != Site::None;
+    const bool mySqlFullText = nameSite.mySqlFullText == MySqlFullTextCompletion::Column;
+    const bool fullTextColumn = mySqlFullText || site != Site::None;
     const bool property = site == Site::PropertyColumn;
     const auto matches = [&](const VisibleRelation &relation, const std::vector<std::string> &parts,
                              std::size_t count) {
@@ -7050,12 +7074,35 @@ class Completer {
           relation.table.alias.empty() && count == relation.table.name.size() &&
           std::equal(parts.begin(), parts.begin() + count, relation.table.name.begin(), equal);
     };
-    const auto &first = nameSite.sqlServerFullTextFirstColumn;
+    const auto &first = mySqlFullText ? nameSite.mySqlFullTextFirstColumn : nameSite.sqlServerFullTextFirstColumn;
     const VisibleRelation *preferred = nullptr;
-    if (site == Site::Column && first.size() > 1) {
+    if ((site == Site::Column && first.size() > 1) || (mySqlFullText && !first.empty())) {
+      std::size_t inspected = 0;
       for (const auto &relation : visible) {
         stop();
-        if (!matches(relation, first, first.size() - 1)) continue;
+        if (first.size() > 1) {
+          if (!matches(relation, first, first.size() - 1)) continue;
+        } else {
+          const auto table = definition(relation);
+          if (!table || !table->complete) {
+            preferred = nullptr;
+            break;
+          }
+          bool found = false;
+          for (const auto &column : table->columns) {
+            if (++inspected > options.maxCatalogEntries) break;
+            if (key(column.name) == key(first.front())) {
+              found = true;
+              break;
+            }
+          }
+          if (inspected > options.maxCatalogEntries) {
+            preferred = nullptr;
+            result.truncated = true;
+            break;
+          }
+          if (!found) continue;
+        }
         if (preferred) {
           preferred = nullptr;
           break;
@@ -7104,7 +7151,8 @@ class Completer {
             (col.type == ValueType::Integer || col.type == ValueType::Decimal || col.type == ValueType::Boolean))
           continue;
         if (fullTextColumn && ((preferred && preferred != &relation) ||
-                               !possibleSqlServerFullTextColumn(col.type, col.sqlType.get())))
+              !(mySqlFullText ? possibleMySqlFullTextColumn(col.type, col.sqlType.get())
+                              : possibleSqlServerFullTextColumn(col.type, col.sqlType.get()))))
           continue;
         columns.push_back({col.name, relation.alias, col.type, qualifiedOnly});
       }
@@ -7595,6 +7643,14 @@ class Completer {
       add(label, name + (parentheses ? "" : "()"), detail, kind, priority,
           parentheses ? name.size() : name.size() + 1);
     };
+    if (site == Invocation::Expression && qualifier.empty() && !quotedPrefix && !parameterPrefix &&
+        nameSite.mySqlFullText != MySqlFullTextCompletion::Term &&
+        hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::MySqlFullTextSearch)) {
+      const auto end = skipHorizontal(result.replacement.end);
+      const bool opened = end < source.size() && source[end] == '(';
+      add("MATCH", opened ? "MATCH" : "MATCH() AGAINST ('')", "full-text relevance",
+          CompletionKind::Function, 145, opened ? 5 : 6);
+    }
     if (dialect == Dialect::PostgreSQL && options.language.extension == SqlExtension::None &&
         options.language.postgresAtLeast(17) && site == Invocation::Expression &&
         qualifier.empty() && !quotedPrefix)
