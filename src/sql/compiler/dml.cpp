@@ -1029,6 +1029,7 @@ Statement Parser::deleteStatement() {
   s.kind = StatementKind::Delete;
   expect("DELETE");
   const auto g = dmlGrammar();
+  const bool oracle = context_.dialect == Dialect::Oracle;
   if (g.mysql) {
     bool low=false,quick=false,ignore=false;
     if (context_.dialect==Dialect::TiDB) {
@@ -1069,12 +1070,17 @@ Statement Parser::deleteStatement() {
     target.range={target.name.front().range.begin,target.name.back().range.end};
     s.target = target;
   } else {
-    if (!g.output)
+    if (!g.output && !oracle)
       expect("FROM");
     else
       eat("FROM");
     if (g.mysql && at("(")) fail("DELETE requires a named target table");
     s.target = table(JoinKind::First,false,g.mysql,SqlServerHintSite::Delete);
+    const auto oracleDirect = featureStatus(context_.dialect, context_.options, SqlFeature::OracleDirectDelete);
+    if (oracleDirect == FeatureStatus::Available && nameCompletionProbe_ &&
+        (completionNameAhead() || (s.target->alias && s.target->alias->range.begin == nameCompletionProbe_->offset))) {
+      nameCompletionProbe_->keywords = {"FROM", "USING", "WHERE", "RETURNING"};
+    }
     const bool wildcard=g.mysql && !s.target->name.back().quoted &&
         context_.ast.identifier(s.target->name.back().identifier)=="*";
     if (wildcard) s.target->name.pop_back();
@@ -1102,6 +1108,14 @@ Statement Parser::deleteStatement() {
       s.targetInTables = true;
     } else if (g.output && eat("FROM"))
       fromClause(s);
+    else if (oracle && (at("FROM") || at("USING"))) {
+      if (oracleDirect == FeatureStatus::Unavailable)
+        fail("direct joined DELETE is unavailable for this Oracle-compatible dialect", DiagnosticCode::UnsupportedSyntax);
+      if (oracleDirect != FeatureStatus::Available)
+        fail("DELETE with a direct join requires Oracle Database 23ai or later", DiagnosticCode::UnsupportedVersion);
+      take();
+      fromClause(s);
+    }
     else if (g.deleteUsing && eat("USING"))
       fromClause(s);
     else if (g.mysql && eat("USING")) {

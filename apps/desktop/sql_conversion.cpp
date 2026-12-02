@@ -38,6 +38,7 @@ QString changeReason(sc::ConversionChangeKind kind) {
   case Kind::DateLiteral: return "使用不依赖会话日期格式的目标写法";
   case Kind::OneRowSource: return "按目标方言生成单行常量查询";
   case Kind::UpdateTarget: return "根据目标方言重写单表更新的目标引用";
+  case Kind::DeleteTarget: return "保留唯一删除目标，用目标方言表示参与匹配的来源表";
   case Kind::DdlCommit: return "按授权保留目标数据库的 DDL 提交行为";
   case Kind::RoutineBody: return "用目标过程语言重新生成作用域、声明和控制流";
   case Kind::AggregateFilter: return "将过滤掉的行映射为 NULL，保留计数值和整数宽度";

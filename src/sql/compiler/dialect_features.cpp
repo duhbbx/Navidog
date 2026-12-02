@@ -107,6 +107,7 @@ std::optional<MinimumVersion> featureVersion(DialectProfile profile, SqlFeature 
       return Version::Oracle21;
     break;
   case SqlFeature::OracleGroupingAliases:
+  case SqlFeature::OracleDirectDelete:
     if (profile.dialect == Dialect::Oracle && profile.extension == SqlExtension::None)
       return Version::Oracle23;
     break;

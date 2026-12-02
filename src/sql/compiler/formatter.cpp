@@ -1324,8 +1324,11 @@ public:
         startClause(i, Clause::Other);
         continue;
       }
+      const bool directDeleteSource = state.kind == Kind::Delete && state.clause == Clause::None &&
+          !state.join && ((t.is("USING") && (dialect == Dialect::PostgreSQL || dialect == Dialect::Oracle)) ||
+          (dialect == Dialect::Oracle && fromClauseWord(i) && !is(previousCodeToken(i), "DELETE")));
       if (top() && !t.tableHint &&
-          ((fromClauseWord(i) && state.kind != Kind::Delete) || t.is("WHERE") ||
+          ((fromClauseWord(i) && state.kind != Kind::Delete) || directDeleteSource || t.is("WHERE") ||
            (t.is("GROUP") && next(i, "BY")) ||
            (t.is("ORDER") && next(i, "BY")) || t.is("HAVING") || t.is("WINDOW") ||
            t.is("LIMIT") || t.is("OFFSET") || t.is("FETCH") ||
@@ -1341,7 +1344,7 @@ public:
            (t.is("USING") && state.kind == Kind::Merge) ||
            (t.is("ON") && state.kind == Kind::Merge) ||
            (t.is("WHEN") && state.kind == Kind::Merge))) {
-        Clause clause = t.is("FROM")     ? Clause::From
+        Clause clause = t.is("FROM") || directDeleteSource ? Clause::From
                         : t.is("WHERE")  ? Clause::Where
                         : t.is("HAVING") ? Clause::Having
                         : t.is("SET")    ? Clause::Set

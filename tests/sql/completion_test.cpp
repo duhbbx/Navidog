@@ -62,6 +62,20 @@ void expect(const CompletionResult &r, const std::string &label,
 int main() {
   try {
     {
+      constexpr auto ora = Dialect::Oracle;
+      auto catalog = fixture();
+      expect(complete(ora, "DELETE FROM \"users\" u US|"), "USING", CompletionKind::Keyword);
+      expect(complete(ora, "DELETE FROM \"users\" u FR|"), "FROM", CompletionKind::Keyword);
+      expect(complete(ora, "DELETE FROM \"users\" u USING ord|", &catalog), "orders", CompletionKind::Table);
+      expect(complete(ora, "DELETE FROM \"users\" u FROM \"orders\" o WHERE o.am|", &catalog),
+             "amount", CompletionKind::Column);
+      CompletionOptions old;
+      old.language.oracleMajor = 19;
+      const std::string sql = "DELETE FROM \"users\" u US";
+      check(!find(completeSql(ora, sql, sql.size(), &catalog, {"app", "public", ora}, old),
+                  "USING", CompletionKind::Keyword), "Oracle 19c offered a direct delete join");
+    }
+    {
       constexpr auto ora = Dialect::Oracle, ob = Dialect::OceanBase, ti = Dialect::TiDB;
       expect(complete(ora, "SELECT 1 FROM DUAL MINUS A|"), "ALL", CompletionKind::Keyword);
       expect(complete(ora, "SELECT 1 FROM DUAL EXCEPT ALL |"), "SELECT", CompletionKind::Keyword);

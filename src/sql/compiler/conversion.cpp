@@ -86,6 +86,49 @@ struct ConversionChanges {
     result->changes.push_back({kind, statement, origin, std::move(before), std::move(after)});
   }
 };
+bool rewriteJoinedDelete(ModelStatement &query, Dialect source, Dialect target,
+                         const LanguageOptions &targetLanguage, const ConversionChanges &change) {
+  if ((source != Dialect::PostgreSQL && source != Dialect::Oracle) ||
+      (target != Dialect::PostgreSQL && target != Dialect::Oracle &&
+       target != Dialect::MySQL && target != Dialect::SQLServer) ||
+      (target == Dialect::Oracle &&
+       featureStatus(target, targetLanguage, SqlFeature::OracleDirectDelete) != FeatureStatus::Available) ||
+      !query.targetTable || !query.targetReference || !query.from ||
+      !query.ctes.empty() || query.currentOf || !query.returning.empty() || !query.returningInto.empty() ||
+      std::any_of(query.expressions.begin(), query.expressions.end(), [](const auto &expression) {
+        return expression.query != 0;
+      }))
+    return false;
+  std::set<std::string> exposedNames;
+  for (const auto &table : query.tables) {
+    if (table.rowVersion) continue;
+    if (table.name.empty() || table.query || table.pseudo || table.inheritance != TableInheritance::Default ||
+        table.oracleFlashback || table.sampling || (table.definition && table.definition->kind != ObjectKind::Table))
+      return false;
+    if (!exposedNames.insert(asciiUpper(table.alias.empty() ? table.name.back() : table.alias)).second)
+      return false;
+  }
+  auto before = source == Dialect::Oracle ? "DELETE … FROM source" : "DELETE … USING source";
+  if (target == Dialect::Oracle || target == Dialect::PostgreSQL) {
+    change(ConversionChangeKind::DeleteTarget, query.origin, before,
+           target == Dialect::Oracle ? "DELETE … FROM source" : "DELETE … USING source");
+    return true;
+  }
+  const auto &table = query.tables.at(*query.targetTable);
+  const auto &targetName = table.alias.empty() ? table.name.back() : table.alias;
+  if (target == Dialect::MySQL) {
+    query.deleteTargets = {table.alias.empty() ? table.name : std::vector<std::string>{targetName}};
+  } else {
+    ModelTable alias;
+    alias.name = table.alias.empty() ? table.name : std::vector<std::string>{targetName};
+    query.targetReference = std::move(alias);
+  }
+  // Lowering already builds the target joined to the read-only source list.
+  query.sourceFrom = query.from;
+  change(ConversionChangeKind::DeleteTarget, query.origin, before,
+         "DELETE target FROM target JOIN source");
+  return true;
+}
 std::optional<std::string> convertSequence(ModelProgram &model, ModelStatement &query, ModelDdl &ddl,
     Dialect source, Dialect target, const LanguageOptions &targetLanguage, const ConversionChanges &change) {
   const auto supported = [](Dialect dialect) {
@@ -1232,9 +1275,14 @@ bool lowerTarget(ModelProgram &model, Dialect target,
             !q.targetReference->alias.empty())
           issue(errors, q.origin,
                 "UPDATE aliases require a SQL Server FROM rewrite");
-      } else if (q.sourceFrom)
-        issue(errors, q.origin,
-              "joined DELETE needs key/cardinality-based target rewriting");
+      } else if (q.sourceFrom && !rewriteJoinedDelete(q, source, target, targetLanguage, change)) {
+        if (target == Dialect::Oracle && featureStatus(target, targetLanguage, SqlFeature::OracleDirectDelete) ==
+              FeatureStatus::RequiresNewerVersion)
+          errors.push_back({DiagnosticCode::UnsupportedVersion, q.origin,
+                            "direct joined DELETE requires Oracle Database 23ai or later"});
+        else
+          issue(errors, q.origin, "joined DELETE requires a supported single-table target and equivalent read sources");
+      }
     }
     if (!family && q.kind == StatementKind::Merge)
       issue(errors, q.origin,

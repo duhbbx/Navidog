@@ -7008,6 +7008,49 @@ void postgresAlterGenerationExpression() {
   convert.targetLanguage->postgresMajor = 17;
   CHECK(convertSql(pg, pg, set, convert).ok());
 }
+void oracleDirectDelete() {
+  constexpr auto ora = Dialect::Oracle;
+  LanguageOptions modern;
+  modern.oracleMajor = 23;
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"app", "APP", "ITEMS", {{"ID", ValueType::Integer}, {"STATUS", ValueType::Integer}}});
+  catalog.tables.push_back({"app", "APP", "RETIREMENTS", {{"ITEM_ID", ValueType::Integer}}});
+  const NameResolutionContext names{"app", "APP", ora};
+  const auto lower = [&](std::string sql, LanguageOptions language) {
+    return compile(ora, std::move(sql), language, &catalog, names);
+  };
+  for (const auto *intro : {"FROM", "USING"}) {
+    const auto sql = std::string("DELETE FROM ITEMS i ") + intro +
+        " RETIREMENTS r WHERE i.ID = r.ITEM_ID AND i.STATUS > 0;";
+    const auto parsed = lower(sql, modern);
+    success(*parsed);
+    const auto &write = parsed->model.front();
+    CHECK(write.kind == StatementKind::Delete && write.targetTable == 0 &&
+          write.sourceFrom && write.from != write.sourceFrom && write.tables.size() == 2);
+    CHECK(write.tables[0].alias == "I" && write.tables[1].alias == "R");
+    const auto &clause = write.expressions.at(write.where);
+    const auto &match = write.expressions.at(clause.operands.front());
+    CHECK(write.expressions.at(match.operands.front()).binding->table == 0);
+    CHECK(write.expressions.at(match.operands.back()).binding->table == 1);
+    const auto emitted = generateSql(parsed->model, ora);
+    CHECK(emitted.ok());
+    success(*lower(emitted.sql, modern));
+    const auto formatted = formatSql(ora, sql);
+    CHECK(formatted.sql.find(std::string("\n") + intro + " RETIREMENTS") != std::string::npos);
+    success(*lower(formatted.sql, modern));
+    auto legacy = modern;
+    legacy.oracleMajor = 19;
+    CHECK(has(*lower(sql, legacy), DiagnosticCode::UnsupportedVersion));
+  }
+  success(*lower("DELETE ITEMS i FROM RETIREMENTS r WHERE i.ID=r.ITEM_ID;", modern));
+  CHECK(has(*lower("DELETE FROM ITEMS i USING RETIREMENTS r WHERE r.BAD=i.ID;", modern),
+            DiagnosticCode::UnknownColumn));
+  CHECK(!lower("DELETE FROM ITEMS AS i USING RETIREMENTS r WHERE r.ITEM_ID=i.ID;", modern)->ok());
+  CHECK(!lower("DELETE FROM ITEMS i FROM ;", modern)->ok());
+  modern.extension = SqlExtension::OceanBaseOracle;
+  CHECK(has(*lower("DELETE FROM ITEMS i USING RETIREMENTS r WHERE r.ITEM_ID=i.ID;", modern),
+            DiagnosticCode::UnsupportedSyntax));
+}
 void versionedSetOperators() {
   constexpr auto ora = Dialect::Oracle, ob = Dialect::OceanBase, ti = Dialect::TiDB, my = Dialect::MySQL;
   LanguageOptions modern;
@@ -7406,6 +7449,7 @@ int main() {
       {"Db2 special registers retain session and datetime types", db2SpecialRegisters},
       {"Db2 session schema writes update only the relation namespace", db2SetSchema},
       {"Db2 SQL paths remain independent of the table namespace", db2RoutinePath},
+      {"Oracle direct DELETE binds the target and read source separately", oracleDirectDelete},
       {"Set operators enforce engine versions, typing and precedence", versionedSetOperators},
       {"Db2 isolation tracks requested statement and session scopes", db2IsolationSettings},
       {"MariaDB RETURNING binds the write target and respects version limits", mariaDbReturning},

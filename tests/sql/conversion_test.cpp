@@ -225,6 +225,33 @@ void oracleReverseWindowPosition() {
           "PostgreSQL 18 cannot use the exact reflected default window frame");
 }
 
+void joinedDeleteConversion() {
+  constexpr auto pg = Dialect::PostgreSQL, ora = Dialect::Oracle, my = Dialect::MySQL, ms = Dialect::SQLServer;
+  const std::string sql = "DELETE FROM items i USING retirements r WHERE i.id = r.item_id AND i.state > 0;";
+  const auto oracle = good(pg, ora, sql);
+  require(oracle.sql.find(" FROM \"retirements\"") != std::string::npos, "Oracle DELETE lost its direct join");
+  require(std::any_of(oracle.changes.begin(), oracle.changes.end(), [](const auto &entry) {
+    return entry.kind == ConversionChangeKind::DeleteTarget;
+  }), "joined DELETE conversion did not explain the source clause change");
+  require(good(ora, pg, oracle.sql).sql.find(" USING ") != std::string::npos, "PostgreSQL DELETE lost USING");
+  const auto mysql = good(pg, my, sql);
+  require(mysql.sql.find("DELETE `i` FROM") == 0 && mysql.sql.find("CROSS JOIN") != std::string::npos,
+          "MySQL DELETE needs exactly one write target and both read relations");
+  const auto server = good(pg, ms, sql);
+  require(server.sql.find("DELETE [i] FROM") == 0 && server.sql.find("CROSS JOIN") != std::string::npos,
+          "SQL Server DELETE needs to name the target alias");
+  good(ora, my, "DELETE FROM ITEMS i FROM RETIREMENTS r WHERE i.ID=r.ITEM_ID;");
+  good(pg, my, "DELETE FROM items USING retirements WHERE items.id=retirements.item_id;");
+  ConversionOptions old;
+  old.targetLanguage.emplace().oracleMajor = 19;
+  bad(pg, ora, sql, old);
+  bad(pg, my, "DELETE FROM items i USING retirements r WHERE i.id=r.item_id RETURNING i.id;");
+  bad(pg, my, "DELETE FROM items i USING retirements r WHERE i.id=r.item_id "
+              "AND EXISTS (SELECT 1 FROM items another WHERE another.id=i.id);");
+  bad(pg, ora, "DELETE FROM items i USING (SELECT id FROM retirements) r WHERE i.id=r.id;");
+  bad(pg, my, "DELETE FROM ONLY items i USING retirements r WHERE i.id=r.item_id;");
+  bad(my, pg, "DELETE i,r FROM items i JOIN retirements r ON i.id=r.item_id;");
+}
 void versionedSetConversion() {
   constexpr auto pg = Dialect::PostgreSQL, ora = Dialect::Oracle, ob = Dialect::OceanBase;
   const auto intersect = good(pg, ora, "SELECT 7 INTERSECT ALL SELECT 7;");
@@ -303,6 +330,7 @@ int main() {
     nativeNullSafeComparisons();
     portableSequences();
     versionedSetConversion();
+    joinedDeleteConversion();
     oraclePostgresWindowTransfers();
     oracleReverseWindowPosition();
     {

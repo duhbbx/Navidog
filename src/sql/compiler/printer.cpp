@@ -3385,7 +3385,7 @@ class Printer {
       if (mssql())
         returning(q);
       if (q.sourceFrom) {
-        put(" USING ");
+        put(oracle() ? " FROM " : " USING ");
         relation(q, q.sourceFrom);
       }
     }
