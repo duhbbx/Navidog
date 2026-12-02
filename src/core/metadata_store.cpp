@@ -362,7 +362,13 @@ MetadataSnapshotPtr MetadataStore::load(const QString &key) {
         auto document = QJsonDocument::fromJson(payload);
         if (!document.isObject())
           throw std::runtime_error("invalid planner statistics JSON");
-        stats->tables.push_back(plannerTableFromJson(document.object()));
+        const auto tableJson = document.object();
+        auto table = plannerTableFromJson(tableJson);
+        if (isMySqlFamily(out->driver) && !tableJson["mySqlIndexEligibility"].toBool()) {
+          table.columns.clear();
+          table.indexes.clear();
+        }
+        stats->tables.push_back(std::move(table));
       }
       out->statistics = stats;
     }
