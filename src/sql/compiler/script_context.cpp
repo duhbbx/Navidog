@@ -215,7 +215,7 @@ struct ScriptContext::Impl {
       if (!guard && !index.mysqlSpecialIndex) {
         for (const auto &key : index.keys) {
           const auto &expr = q.expressions.at(key.expression);
-          if (expr.kind != ExprKind::Name || expr.name.size() != 1) {
+          if (key.mysqlExpressionKey || expr.kind != ExprKind::Name || expr.name.size() != 1) {
             fields.clear();
             break;
           }

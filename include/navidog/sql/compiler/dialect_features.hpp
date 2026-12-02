@@ -10,6 +10,7 @@ enum class SqlFeature {
   MySqlFullTextSearch,
   MySqlOnlineDdl,
   MySqlAlterIndex,
+  MySqlExpressionIndex,
   BoundedRecursiveUnion,
   PostgresJsonOperators,
   PostgresJsonPathOperators,

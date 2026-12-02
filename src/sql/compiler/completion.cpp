@@ -6598,8 +6598,15 @@ class Completer {
       }
       return;
     }
-    if (nameSite.kind == NameCompletionKind::MySqlAlterIndexColumn) {
+    if (nameSite.kind == NameCompletionKind::MySqlIndexColumn) {
       expect = Expect::ColumnList;
+      indexExpressionList = nameSite.mysqlIndexExpression;
+      if (!qualifier.empty()) {
+        if (!indexExpressionList || qualifier.size() > nameSite.columnTable.size() ||
+            !std::equal(qualifier.rbegin(), qualifier.rend(), nameSite.columnTable.rbegin(),
+                        [&](const auto &a, const auto &b) { return key(a) == key(b); }))
+          return;
+      }
       const auto fill = [&](const TableDefinition &table) {
         for (const auto &column : table.columns) {
           stop();
@@ -6610,12 +6617,15 @@ class Completer {
           listColumns.push_back(column.name);
         }
       };
-      if (cursorQuery && cursorQuery->kind == StatementKind::Alter && !cursorQuery->tables.empty() &&
+      if (cursorQuery && !cursorQuery->tables.empty() &&
           cursorQuery->tables.back().definition)
         fill(*cursorQuery->tables.back().definition);
+      else if (!nameSite.mysqlInlineIndexColumns.empty())
+        listColumns = std::move(nameSite.mysqlInlineIndexColumns);
       else if (catalog)
         if (const auto table = catalog->findTable(names, nameSite.columnTable)) fill(*table);
-      if (const auto list = openColumnList()) excludeEarlierListColumns(*list);
+      if (!indexExpressionList)
+        if (const auto list = openColumnList()) excludeEarlierListColumns(*list);
       return;
     }
     if (nameSite.sqlServerIndexPartitionExpression) {
@@ -7729,6 +7739,16 @@ class Completer {
       add(label, name + (parentheses ? "" : "()"), detail, kind, priority,
           parentheses ? name.size() : name.size() + 1);
     };
+    if (nameSite.mysqlIndexExpression) {
+      if (qualifier.empty() && !quotedPrefix && !parameterPrefix) {
+        for (const auto *name : {"JSON_DEPTH", "JSON_LENGTH"})
+          call(name, name, "expression index function", CompletionKind::Function, 120);
+        if (dialect != Dialect::TiDB)
+          for (const auto *name : {"ABS", "LOWER", "TRIM"})
+            call(name, name, "expression index function", CompletionKind::Function, 120);
+      }
+      return;
+    }
     if (site == Invocation::Expression && qualifier.empty() && !quotedPrefix && !parameterPrefix &&
         nameSite.mySqlFullText != MySqlFullTextCompletion::Term &&
         hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::MySqlFullTextSearch)) {

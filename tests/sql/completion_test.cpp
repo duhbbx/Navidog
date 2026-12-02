@@ -88,6 +88,20 @@ int main() {
       expect(scoped, "ix_current", CompletionKind::Index);
       check(!find(scoped, "ix_inline", CompletionKind::Index) &&
             !find(scoped, "ix_extra", CompletionKind::Index), "index completion used the pre-DDL state");
+      for (const auto dialect : {Dialect::MySQL, Dialect::TiDB, Dialect::OceanBase}) {
+        expect(complete(dialect, "CREATE INDEX ix ON jobs ((num| + 1))", &catalog, "app"),
+               "number", CompletionKind::Column);
+        expect(complete(dialect, "ALTER TABLE jobs ADD INDEX ix ((ABS(num|)))", &catalog, "app"),
+               "number", CompletionKind::Column);
+        expect(complete(dialect, "CREATE TABLE draft (number INT, KEY ix ((num| + 1)))", nullptr, "app"),
+               "number", CompletionKind::Column);
+        expect(complete(dialect, "CREATE TABLE draft (number INT, KEY ix ((ABS(num|", nullptr, "app"),
+               "number", CompletionKind::Column);
+        expect(complete(dialect, "CREATE INDEX ix ON jobs ((JSON_L|))", &catalog, "app"),
+               "JSON_LENGTH", CompletionKind::Function);
+      }
+      check(!find(complete(Dialect::TiDB, "CREATE INDEX ix ON jobs ((AB|))", &catalog, "app"),
+                  "ABS", CompletionKind::Function), "TiDB completion offered a function unavailable by default");
     }
     {
       const auto suggest = [&](Dialect dialect, std::string sql, LanguageOptions language = {}) {

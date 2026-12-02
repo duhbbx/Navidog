@@ -27,6 +27,7 @@ class Printer {
   std::vector<QueryId> active;
   bool allowNamedWindowReferences = true;
   SourceRange origin;
+  enum class ExpressionRoot { Default, Delimited, MySqlListBound, MySqlIndexKey };
   bool mysql() const {
     return isMySqlDialect(dialect);
   }
@@ -47,6 +48,19 @@ class Printer {
     put(" WITH PARSER ");
     identifier(*index.parser);
   }
+  void indexExpression(const ModelStatement &q, const IndexElement &key, bool parenthesized = false) {
+    if (key.mysqlExpressionKey) {
+      if (program.sourceDialect != dialect ||
+          !hasFeatureGrammar(program.sourceProfile(), SqlFeature::MySqlExpressionIndex))
+        fail("expression indexes require an explicit mapping to the target engine");
+      if (key.prefixLength)
+        fail("functional index keys do not accept prefix lengths", DiagnosticCode::InvalidQueryShape);
+    }
+    const bool wrapped = parenthesized || key.mysqlExpressionKey;
+    if (wrapped) put("(");
+    expr(q, key.expression, key.mysqlExpressionKey ? ExpressionRoot::MySqlIndexKey : ExpressionRoot::Default);
+    if (wrapped) put(")");
+  }
   void tableIndex(const ModelStatement &q, const BasicTableIndex<std::string> &definition, bool guard = false) {
     if (definition.mysqlSpecialIndex) mysqlSpecialIndexPrefix(*definition.mysqlSpecialIndex);
     put(definition.unique?"UNIQUE KEY":"KEY");
@@ -58,7 +72,7 @@ class Printer {
     put(" (");
     if (definition.keys.empty()) fail("table index has no keys",DiagnosticCode::InvalidQueryShape);
     separated(definition.keys,[&](const auto &part) {
-      expr(q,part.expression);
+      indexExpression(q, part);
       if (part.prefixLength) {
         put("(");
         expr(q,part.prefixLength);
@@ -410,10 +424,12 @@ class Printer {
       put(")");
     }
   }
-  void expr(const ModelStatement &q, ExprId root, bool delimited = false, bool mysqlListBound = false) {
+  void expr(const ModelStatement &q, ExprId root, ExpressionRoot position = ExpressionRoot::Default) {
     using Action=ExpressionAction;
+    const bool mysqlListBound = position == ExpressionRoot::MySqlListBound;
+    const bool indexKey = position == ExpressionRoot::MySqlIndexKey;
     std::vector<Action> work{{root, {}, 0, 0,
-        mysqlListBound || (options.compactExpressions && delimited)}};
+        mysqlListBound || indexKey || (options.compactExpressions && position == ExpressionRoot::Delimited)}};
     auto text = [&](std::string value) {
       work.push_back({0, std::move(value)});
     };
@@ -671,7 +687,7 @@ class Printer {
              !(oracle() && program.sourceDialect == dialect && q.hierarchy &&
                q.hierarchy->connectBy && (e.value == "PRIOR" || e.value == "CONNECT_BY_ROOT"))))
           fail("invalid unary expression", DiagnosticCode::InvalidQueryShape);
-        if (!mysqlListBound || !action.noOuter) {
+        if ((!mysqlListBound && !indexKey) || !action.noOuter) {
           put("(");
           text(")");
         }
@@ -2435,7 +2451,7 @@ class Printer {
       auto a = std::move(work.back());
       work.pop_back();
       if (a.expression) {
-        expr(q, a.expression, true);
+        expr(q, a.expression, ExpressionRoot::Delimited);
         continue;
       }
       if (!a.relation) {
@@ -2541,7 +2557,7 @@ class Printer {
         fail("wildcard exclusions require a verified target-specific rewrite");
       if (!p.replacements.empty() || !p.renames.empty())
         fail("wildcard replacements or renames require a verified target-specific rewrite");
-      expr(q, p.expression, true);
+      expr(q, p.expression, ExpressionRoot::Delimited);
       bool nativeDefault=false;
       if(pg() && program.sourceDialect==Dialect::PostgreSQL && p.implicitAlias) {
         auto field=p.expression;
@@ -2573,7 +2589,7 @@ class Printer {
       if (a.targets.size() > 1)
         put(")");
       put(" = ");
-      expr(q, a.value, true);
+      expr(q, a.value, ExpressionRoot::Delimited);
     });
   }
   void order(const ModelStatement &q) {
@@ -2581,7 +2597,7 @@ class Printer {
       return;
     put(q.hierarchy && q.hierarchy->orderSiblingsRange.end ? " ORDER SIBLINGS BY " : " ORDER BY ");
     separated(q.orderBy, [&](const auto &o) {
-      expr(q, o.expression, true);
+      expr(q, o.expression, ExpressionRoot::Delimited);
       if (o.descending)
         put(" DESC");
       else if (o.explicitAscending && pg() && program.sourceDialect==Dialect::PostgreSQL)
@@ -2611,7 +2627,7 @@ class Printer {
         identifier(local ? options.localNames[local].name : cursor.name);
     } else if (q.where) {
       put(" WHERE ");
-      expr(q, q.where, true);
+      expr(q, q.where, ExpressionRoot::Delimited);
     }
   }
   void sqlServerCursor(const ModelStatement &q) {
@@ -2884,7 +2900,7 @@ class Printer {
         if ((!pg() && !h2()) || program.sourceDialect != dialect)
           fail("DISTINCT ON requires its native row-selection semantics");
         put("ON (");
-        separated(q.distinctOn, [&](auto key) { expr(q, key, true); });
+        separated(q.distinctOn, [&](auto key) { expr(q, key, ExpressionRoot::Delimited); });
         put(") ");
       }
     }
@@ -2928,12 +2944,12 @@ class Printer {
       const auto startWith = [&] {
         if (!tree.startWith) return;
         put(" START WITH ");
-        expr(q, tree.startWith, true);
+        expr(q, tree.startWith, ExpressionRoot::Delimited);
       };
       const bool startFirst = tree.startWithRange.begin < tree.connectByRange.begin;
       if (startFirst) startWith();
       put(tree.noCycle ? " CONNECT BY NOCYCLE " : " CONNECT BY ");
-      expr(q, tree.connectBy, true);
+      expr(q, tree.connectBy, ExpressionRoot::Delimited);
       if (!startFirst) startWith();
     }
     if (q.groupQuantifier && (!pg() || program.sourceDialect != dialect || q.groupByAll ||
@@ -2960,12 +2976,12 @@ class Printer {
     }
     if (q.having) {
       put(" HAVING ");
-      expr(q, q.having, true);
+      expr(q, q.having, ExpressionRoot::Delimited);
     }
     namedWindowClause(q);
     if (q.qualify) {
       put(" QUALIFY ");
-      expr(q, q.qualify, true);
+      expr(q, q.qualify, ExpressionRoot::Delimited);
     }
     order(q);
     pagination(q);
@@ -3150,7 +3166,7 @@ class Printer {
         put(" (");
         separated(conflict.targets, [&](const auto &target) {
           if (target.parenthesized) put("(");
-          expr(q, target.expression, target.parenthesized);
+          expr(q, target.expression, target.parenthesized ? ExpressionRoot::Delimited : ExpressionRoot::Default);
           if (target.parenthesized) put(")");
           if (!target.collation.empty()) {
             put(" COLLATE ");
@@ -3699,7 +3715,7 @@ public:
           }
           if (!destination.values.empty()) {
             put(" VALUES (");
-            separated(destination.values, [&](auto value) { expr(q, value, true); });
+            separated(destination.values, [&](auto value) { expr(q, value, ExpressionRoot::Delimited); });
             put(")");
           }
         }
@@ -5113,7 +5129,8 @@ void Printer::partitionDefinitions(const ModelStatement &q,
         if (list && width > 1) put("(");
         separated(tuple, [&](const auto &value) {
           if (value.maximum && range && !value.expression) put("MAXVALUE");
-          else if (!value.maximum && value.expression) expr(q, value.expression, false, list && width == 1);
+          else if (!value.maximum && value.expression)
+            expr(q, value.expression, list && width == 1 ? ExpressionRoot::MySqlListBound : ExpressionRoot::Default);
           else fail("invalid partition bound value", DiagnosticCode::InvalidQueryShape);
         });
         if (list && width > 1) put(")");
@@ -5516,12 +5533,10 @@ void Printer::ddl(const ModelStatement &q) {
           if (column.kind!=ExprKind::Name || column.name.size()!=1 || key.prefixLength || !key.nulls.empty())
             fail("SQL Server index keys require unqualified columns");
         }
-        const auto &indexExpression=expression(q,key.expression);
+        const auto &value = expression(q, key.expression);
         const bool postgresExpression=pg() &&
-            !(indexExpression.kind==ExprKind::Name && indexExpression.name.size()==1);
-        if (postgresExpression) put("(");
-        expr(q, key.expression);
-        if (postgresExpression) put(")");
+            !(value.kind == ExprKind::Name && value.name.size() == 1);
+        indexExpression(q, key, postgresExpression);
         if (key.prefixLength) {
           put("(");
           expr(q, key.prefixLength);

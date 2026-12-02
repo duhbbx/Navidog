@@ -679,6 +679,18 @@ class Semantics {
         report(e,"PostgreSQL pagination cannot reference a column of the current query");
       if (e.query && !schemaClause.empty())
         report(e, "subqueries are not allowed in " + std::string(schemaClause));
+      if (schemaClause == "functional index keys") {
+        if (e.kind == ExprKind::Variable || e.kind == ExprKind::Parameter || e.localSymbol)
+          report(e, "functional index keys cannot depend on parameters or variables");
+        if (e.kind == ExprKind::Row || e.kind == ExprKind::Default)
+          report(e, "functional index keys require a scalar expression");
+        if (e.kind == ExprKind::Call) {
+          const auto volatility = callVolatility(e, c.dialect);
+          if (e.routineResolved || e.name.size() > 1 || volatility == FunctionVolatility::Stable ||
+              volatility == FunctionVolatility::Volatile)
+            report(e, "functional index keys require deterministic native expressions");
+        }
+      }
       if (c.dialect==Dialect::PostgreSQL && e.kind==ExprKind::Call &&
           (schemaClause=="index expressions" || schemaClause=="index predicates")) {
         const auto volatility=callVolatility(e,c.dialect);
@@ -855,10 +867,16 @@ public:
       if (action.constraint)
         constraint(*action.constraint);
     }
-    for (const auto &key : ddl.keys) {
-      scalar(key.expression, "index expressions");
+    const auto indexKey = [&](const auto &key) {
+      if (key.mysqlExpressionKey) {
+        const auto &part = expr(q, key.expression);
+        if (part.kind == ExprKind::Name)
+          report(part, "use an ordinary index column for a bare column reference");
+      }
+      scalar(key.expression, key.mysqlExpressionKey ? "functional index keys" : "index expressions");
       scalar(key.prefixLength);
-    }
+    };
+    for (const auto &key : ddl.keys) indexKey(key);
     for (const auto &point : ddl.yugabyteSplitPoints)
       for (const auto &bound : point.bounds) scalar(bound.expression, "tablet split bounds");
     std::set<std::string> indexNames;
@@ -871,10 +889,9 @@ public:
       std::set<std::string> columns;
       for (const auto &key:index.keys) {
         const auto &part=expr(q,key.expression);
-        if (!part.name.empty() && !columns.insert(asciiUpper(part.name.front())).second)
+        if (!key.mysqlExpressionKey && !part.name.empty() && !columns.insert(asciiUpper(part.name.front())).second)
           c.report(DiagnosticCode::DuplicateAlias,part.origin,"duplicate table index column: "+part.name.front());
-        scalar(key.expression,"index expressions");
-        scalar(key.prefixLength);
+        indexKey(key);
       }
     };
     for (const auto &index : ddl.tableIndexes) tableIndex(index);

@@ -44,6 +44,10 @@ public:
       out << "{\"expression\":" << part.expression << ",\"prefixLength\":" << part.prefixLength;
       key("descending");
       value(part.descending);
+      if (part.mysqlExpressionKey) {
+        key("mysqlExpressionKey");
+        value(true);
+      }
       out << '}';
     }
     out << "]}";
@@ -503,6 +507,10 @@ public:
       value(k.nulls);
       out << ",\"descending\":";
       value(k.descending);
+      if (k.mysqlExpressionKey) {
+        key("mysqlExpressionKey");
+        value(true);
+      }
       if (k.yugabyteOrder != YugabyteIndexOrder::Implicit) {
         key("yugabyteOrder");
         value(std::string(k.yugabyteOrder == YugabyteIndexOrder::Hash ? "HASH" :

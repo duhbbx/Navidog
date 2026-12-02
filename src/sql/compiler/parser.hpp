@@ -93,7 +93,7 @@ enum class NameCompletionKind {
   TableColumn, TriggerFunction, FunctionObject, ProcedureObject, RoutineObject, QualifiedRelationColumn,
   LockRelation, Package, IndexRelation, MySqlHandlerName, MySqlHandlerIndex,
   SqlServerAlterIndexName, SqlServerAlterIndexRelation, SqlServerStatisticsName, SqlServerDropStatisticsName,
-  MySqlAlterIndexName, MySqlAlterIndexColumn
+  MySqlAlterIndexName, MySqlIndexColumn
 };
 struct CallArgumentSite {
   std::vector<std::string> routine;
@@ -142,6 +142,8 @@ struct NameCompletionProbe {
   std::vector<std::string> columnTable = {};
   std::string columnAlias = {};
   bool expression = false;
+  bool mysqlIndexExpression = false;
+  std::vector<std::string> mysqlInlineIndexColumns;
   bool sqlServerExecValue = false, sqlServerIndexPartitionExpression = false;
   bool sqlServerSchemaBoundView = false;
   SqlServerFullTextCompletion sqlServerFullText = SqlServerFullTextCompletion::None;
@@ -223,6 +225,7 @@ protected:
   bool postgresReturning_ = false;
   bool postgresTriggerPredicate_ = false;
   bool oraclePaginationExpression_ = false;
+  const DdlSyntax *mysqlExpressionIndex_ = nullptr;
   OracleFlashbackCompletion oracleFlashbackExpression_ = OracleFlashbackCompletion::None;
   std::vector<Diagnostic> analysisDiagnostics_;
   std::size_t projectionExpressionDepth_ = 0;
@@ -465,8 +468,9 @@ private:
   void referenceTail(BasicConstraint<NamePart, QualifiedName> &);
   bool constraintStart() const;
   void columnList(std::vector<NamePart> &);
-  BasicTableIndex<NamePart> tableIndex(const QualifiedName *alterTarget = nullptr,
+  BasicTableIndex<NamePart> tableIndex(const DdlSyntax &owner,
                                       bool *ifNotExists = nullptr);
+  IndexElement mysqlIndexKey(const DdlSyntax &owner, bool special, bool alter = false);
   std::optional<BasicMySqlSpecialIndex<NamePart>> mysqlSpecialIndex();
   void mysqlSpecialIndexOptions(BasicMySqlSpecialIndex<NamePart> &);
   void createDdl(Statement &, DdlSyntax &);

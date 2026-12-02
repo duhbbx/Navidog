@@ -1543,6 +1543,7 @@ struct IndexElement {
   ExprId expression = 0, prefixLength = 0;
   bool descending = false;
   std::string nulls;
+  bool mysqlExpressionKey = false;
 };
 enum class TableIndexMethod { Default, Btree, Hash };
 enum class MySqlIndexKind { FullText, Spatial };

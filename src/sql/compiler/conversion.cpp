@@ -1803,6 +1803,21 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     }
     if (q.ddl) {
       auto &d = *q.ddl;
+      const auto checkExpressionKeys = [&](const auto &keys) {
+        for (const auto &key : keys) {
+          if (!key.mysqlExpressionKey) continue;
+          const auto origin = q.expressions.at(key.expression).origin;
+          if (source != target)
+            issue(errors, origin, "functional index keys require an explicit target index mapping");
+          else if (featureStatus(target, targetLanguage, SqlFeature::MySqlExpressionIndex) != FeatureStatus::Available)
+            errors.push_back({DiagnosticCode::UnsupportedVersion, origin,
+                              "functional index keys require MySQL 8.0.13 or later"});
+        }
+      };
+      checkExpressionKeys(d.keys);
+      for (const auto &index : d.tableIndexes) checkExpressionKeys(index.keys);
+      for (const auto &action : d.actions)
+        if (action.index) checkExpressionKeys(action.index->keys);
       if (!d.mysqlAlterDirectives.empty()) {
         if (source != target)
           issue(errors, d.mysqlAlterDirectives.front().origin,

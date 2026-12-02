@@ -1731,6 +1731,57 @@ void mysqlIndexScriptContext() {
     CHECK(context.listTableIndexes(names, {"fresh"}, 10) == std::vector<std::string>{"ix_second"});
   }
 }
+void mysqlFunctionalIndexKeys() {
+  const std::string inlineDdl =
+      "CREATE TABLE jobs (qty INT, note VARCHAR(40), KEY ix_calc ((qty + 1) DESC, note(4)));";
+  const std::string standaloneDdl = "CREATE INDEX ix_calc ON jobs ((qty + 1) DESC, note(4));";
+  const std::string alterDdl = "ALTER TABLE jobs ADD UNIQUE INDEX ix_calc ((qty + 1), note);";
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"app", "app", "jobs", {{"qty", ValueType::Integer},
+      {"note", ValueType::String}, {"payload", ValueType::Unknown}}});
+  for (const auto dialect : {Dialect::MySQL, Dialect::TiDB, Dialect::OceanBase}) {
+    const NameResolutionContext names{"app", "app", dialect};
+    for (const auto &sql : {inlineDdl, standaloneDdl, alterDdl}) {
+      const auto parsed = compile(dialect, sql, {}, &catalog, names);
+      success(*parsed);
+      CHECK(dumpAST(*parsed).find("\"mysqlExpressionKey\":true") != std::string::npos);
+      CHECK(dumpModel(*parsed).find("\"mysqlExpressionKey\":true") != std::string::npos);
+      const auto emitted = generateSql(parsed->model, dialect);
+      CHECK(emitted.ok() && emitted.sql.find("((") != std::string::npos);
+      CHECK(emitted.sql.find("(((") == std::string::npos);
+      success(*compile(dialect, emitted.sql, {}, &catalog, names));
+      const auto formatting = formatSql(dialect, sql);
+      CHECK(formatting.ok() && formatting.syntaxSupported);
+      CHECK(formatSql(dialect, formatting.sql).sql == formatting.sql);
+      success(*compile(dialect, formatting.sql, {}, &catalog, names));
+      CHECK(convertSql(dialect, dialect, sql).ok());
+      CHECK(!convertSql(dialect, Dialect::PostgreSQL, sql).ok());
+    }
+    success(*compile(dialect, "CREATE INDEX ix_json ON jobs ((JSON_LENGTH(payload)));", {}, &catalog, names));
+    const auto plain = compile(dialect, "CREATE INDEX ix_calc ON jobs (qty + 1);");
+    CHECK(!plain->syntaxValid);
+    CHECK(has(*compile(dialect, "CREATE INDEX ix_calc ON jobs ((qty));", {}, &catalog, names),
+              DiagnosticCode::InvalidQueryShape));
+    CHECK(has(*compile(dialect, "CREATE INDEX ix_calc ON jobs ((typo + 1));", {}, &catalog, names),
+              DiagnosticCode::UnknownColumn));
+    for (const auto *sql : {"CREATE INDEX ix ON jobs ((RAND() + qty));",
+                            "ALTER TABLE jobs ADD INDEX ix ((qty + @delta));",
+                            "CREATE TABLE x (qty INT, KEY ix ((SUM(qty))));",
+                            "CREATE INDEX ix ON jobs (((SELECT 1)));"})
+      CHECK(has(*compile(dialect, sql, {}, &catalog, names), DiagnosticCode::InvalidQueryShape));
+  }
+  CHECK(has(*compile(Dialect::MariaDB, standaloneDdl), DiagnosticCode::UnsupportedSyntax));
+  LanguageOptions legacy;
+  legacy.mySqlVersion = MySqlVersion{8, 0, 12};
+  CHECK(has(*compile(Dialect::MySQL, standaloneDdl, legacy), DiagnosticCode::UnsupportedVersion));
+  ConversionOptions options;
+  options.targetLanguage = legacy;
+  const auto downgraded = convertSql(Dialect::MySQL, Dialect::MySQL, standaloneDdl, options);
+  CHECK(!downgraded.ok());
+  CHECK(std::any_of(downgraded.diagnostics.begin(), downgraded.diagnostics.end(), [](const auto &diagnostic) {
+    return diagnostic.code == DiagnosticCode::UnsupportedVersion;
+  }));
+}
 void mysqlOnlineAlterDirectives() {
   constexpr auto mysql = Dialect::MySQL, maria = Dialect::MariaDB;
   const std::string sql = "alter table jobs algorithm inplace, add column priority int, lock=none;";
@@ -6029,6 +6080,7 @@ int main() {
       {"MySQL and MariaDB ALTER TABLE algorithms and locks retain effective native controls", mysqlOnlineAlterDirectives},
       {"MySQL-family index changes preserve keys, guards, and each engine's input shape", mysqlFamilyAlterIndexes},
       {"MySQL-family script indexes follow scoped DDL and preserve guarded definitions", mysqlIndexScriptContext},
+      {"MySQL-family functional index keys preserve syntax, binding, and native conversion", mysqlFunctionalIndexKeys},
       {"MySQL and MariaDB MATCH AGAINST preserves native search modes and validates known columns", mySqlFullTextSearches},
       {"TiDB historical reads keep their own timestamp and catalog context", tiDbHistoricalQueries},
       {"TiDB EXPLAIN retains format, execution and connection semantics", tiDbExplainQueries},

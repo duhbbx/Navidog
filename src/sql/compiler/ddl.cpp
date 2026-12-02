@@ -199,7 +199,52 @@ void Parser::mysqlSpecialIndexOptions(BasicMySqlSpecialIndex<NamePart> &index) {
   expect("PARSER");
   index.parser = namePart();
 }
-BasicTableIndex<NamePart> Parser::tableIndex(const QualifiedName *alterTarget, bool *ifNotExists) {
+IndexElement Parser::mysqlIndexKey(const DdlSyntax &owner, bool special, bool alter) {
+  IndexElement key;
+  if (at("(")) {
+    const auto status = featureStatus(context_.dialect, context_.options, SqlFeature::MySqlExpressionIndex);
+    if (special || status != FeatureStatus::Available)
+      fail(status == FeatureStatus::RequiresNewerVersion
+               ? "functional index keys require MySQL 8.0.13 or later"
+               : "expression keys are unavailable for this index type or dialect",
+           status == FeatureStatus::RequiresNewerVersion ? DiagnosticCode::UnsupportedVersion
+                                                         : DiagnosticCode::UnsupportedSyntax);
+    take();
+    struct RestoreOwner {
+      const DdlSyntax *&slot;
+      const DdlSyntax *previous;
+      ~RestoreOwner() { slot = previous; }
+    } restore{mysqlExpressionIndex_, mysqlExpressionIndex_};
+    mysqlExpressionIndex_ = &owner;
+    key.expression = expression();
+    requireScalar(key.expression);
+    expect(")");
+    key.mysqlExpressionKey = true;
+  } else {
+    if (alter && !special && completionNameAhead()) {
+      noteTableColumn(owner.name);
+      nameCompletionProbe_->kind = NameCompletionKind::MySqlIndexColumn;
+    }
+    const auto column = namePart();
+    key.expression = node({ExprKind::Name, column.range, "", {column}, {}});
+    if (eat("(")) {
+      const auto location = current().range;
+      const auto length = ddlUnsignedInteger();
+      if (!length || length > UINT32_MAX) {
+        context_.report(DiagnosticCode::InvalidQueryShape, location, "index prefix length requires a positive integer");
+        throw ParseFailure{};
+      }
+      key.prefixLength = node({ExprKind::Number, location, std::to_string(length), {}, {}});
+      expect(")");
+    }
+  }
+  if (context_.dialect == Dialect::MySQL && special && (at("ASC") || at("DESC")))
+    fail("FULLTEXT and SPATIAL index keys cannot specify ordering", DiagnosticCode::InvalidQueryShape);
+  key.descending = eat("DESC");
+  if (!key.descending) eat("ASC");
+  return key;
+}
+BasicTableIndex<NamePart> Parser::tableIndex(const DdlSyntax &owner, bool *ifNotExists) {
   syntaxNode();
   BasicTableIndex<NamePart> index;
   index.origin.begin=current().range.begin;
@@ -243,30 +288,7 @@ BasicTableIndex<NamePart> Parser::tableIndex(const QualifiedName *alterTarget, b
   do {
     if (index.keys.size()>=context_.options.limits.columnsPerQuery)
       fail("table index key count exceeds the column limit",DiagnosticCode::ResourceLimit);
-    if (at("("))
-      fail("inline functional indexes require expression-key support",DiagnosticCode::UnsupportedSyntax);
-    IndexElement key;
-    if (alterTarget && completionNameAhead()) {
-      noteTableColumn(*alterTarget);
-      nameCompletionProbe_->kind = NameCompletionKind::MySqlAlterIndexColumn;
-    }
-    const auto column=namePart();
-    key.expression=node({ExprKind::Name,column.range,"",{column},{}});
-    if (eat("(")) {
-      const auto location=current().range;
-      const auto length=ddlUnsignedInteger();
-      if (!length || length>UINT32_MAX) {
-        context_.report(DiagnosticCode::InvalidQueryShape,location,"index prefix length requires a positive integer");
-        throw ParseFailure{};
-      }
-      key.prefixLength=node({ExprKind::Number,location,std::to_string(length),{},{}});
-      expect(")");
-    }
-    if (context_.dialect == Dialect::MySQL && index.mysqlSpecialIndex && (at("ASC") || at("DESC")))
-      fail("FULLTEXT and SPATIAL index keys cannot specify ordering", DiagnosticCode::InvalidQueryShape);
-    key.descending=eat("DESC");
-    if (!key.descending) eat("ASC");
-    index.keys.push_back(key);
+    index.keys.push_back(mysqlIndexKey(owner, index.mysqlSpecialIndex.has_value(), ifNotExists != nullptr));
   } while (eat(","));
   expect(")");
   if (eat("USING")) readMethod();
@@ -1256,7 +1278,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
       if (!at(")")) do {
         if (g.mysql && (at("INDEX") || at("KEY") || at("FULLTEXT") || at("SPATIAL") ||
                         (at("UNIQUE") && (at("INDEX",1) || at("KEY",1)))))
-          d.tableIndexes.push_back(tableIndex());
+          d.tableIndexes.push_back(tableIndex(d));
         else if (constraintStart())
           d.constraints.push_back(constraintSpec());
         else
@@ -1305,6 +1327,11 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
       if (yugabyte && yugabyteHashIndexGroup(d)) continue;
       syntaxNode();
       StandaloneIndexElement<QualifiedName> key;
+      if (g.mysql) {
+        static_cast<IndexElement &>(key) = mysqlIndexKey(d, d.mysqlSpecialIndex.has_value());
+        d.keys.push_back(std::move(key));
+        continue;
+      }
       if (g.sqlserver) {
         const auto column=namePart();
         key.expression=node({ExprKind::Name,column.range,"",{column},{}});
@@ -1323,21 +1350,6 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
                 value.kind==ExprKind::Extract))
             fail("PostgreSQL index expressions require parentheses");
         }
-      } else if (g.mysql && nameToken() && at("(", 1) &&
-          current().kind != TokenKind::End &&
-          tokens_[std::min(cursor_ + 2, tokens_.size() - 1)].kind ==
-              TokenKind::Number &&
-          at(")", 3)) {
-        const auto begin = current().range.begin;
-        auto col = qualifiedName();
-        key.expression = node({ExprKind::Name,
-                               {begin, previous().range.end},
-                               "",
-                               std::move(col),
-                               {}});
-        expect("(");
-        key.prefixLength = limitValue();
-        expect(")");
       } else
         key.expression = expression();
       requireScalar(key.expression);
@@ -1356,8 +1368,6 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
           if (at("(")) key.operatorClassOptions = postgresIndexOptions(false);
         }
       }
-      if (context_.dialect == Dialect::MySQL && d.mysqlSpecialIndex && (at("ASC") || at("DESC")))
-        fail("FULLTEXT and SPATIAL index keys cannot specify ordering", DiagnosticCode::InvalidQueryShape);
       if (yugabyte && eat("HASH")) {
         key.yugabyteOrder = YugabyteIndexOrder::Hash;
         key.yugabyteOrderOrigin = previous().range;
@@ -1508,13 +1518,13 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
     } else if (g.mysql && at("ADD") && (at("FULLTEXT", 1) || at("SPATIAL", 1))) {
       take();
       action.kind = AlterKind::AddIndex;
-      action.index = tableIndex();
+      action.index = tableIndex(d);
     } else if (indexAlter && at("ADD") &&
         (at("INDEX", 1) || at("KEY", 1) ||
          (at("UNIQUE", 1) && (at("INDEX", 2) || at("KEY", 2))))) {
       take();
       action.kind = AlterKind::AddIndex;
-      action.index = tableIndex(&d.name, &action.ifNotExists);
+      action.index = tableIndex(d, &action.ifNotExists);
     } else if (indexAlter && (at("DROP") || at("RENAME")) &&
                (at("INDEX", 1) || at("KEY", 1))) {
       const bool rename = eat("RENAME");
