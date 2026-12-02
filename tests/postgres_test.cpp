@@ -7981,7 +7981,7 @@ private slots:
               "MIN(low_value) AS low,MAX(high_value) AS high";
           const std::string prefix="SELECT "+fields+ (sharedInput?
               ",MAX(low_value) AS upper_low,MIN(low_value) AS repeated_low,COUNT(*) AS total,"
-              "COUNT(low_value) AS present,COUNT(low_value) AS repeated_present":"")+" FROM (";
+              "COUNT(low_value) AS present,COUNT(low_value) AS repeated_present,SUM(low_value) AS total_value":"")+" FROM (";
           const std::string source=grouped?
               "SELECT k,lo,hi FROM public.owned_extreme_west UNION ALL "
               "SELECT g,p,q FROM public.owned_extreme_east":
@@ -8007,7 +8007,7 @@ private slots:
               const auto &partial=plan.logical.nodes.at(output.inputs.front());
               QCOMPARE(partial.kind,opt::RelKind::Aggregate);
               QCOMPARE(partial.keys.size(),grouped?std::size_t(1):std::size_t(0));
-              QCOMPARE(output.outputs.size(),std::size_t(2+grouped+3*sharedInput));
+              QCOMPARE(output.outputs.size(),std::size_t(2+grouped+4*sharedInput));
           }
           const auto generated=opt::generatePlanSql(plan.logical,plan.heuristicRoot);
           QVERIFY2(generated.ok(),generated.diagnostics.empty()?"no SQL":generated.diagnostics.front().message.c_str());
@@ -8027,7 +8027,8 @@ private slots:
       verify(false);
       verify(false,true);
       for (const auto *barrier:{
-          "SELECT SUM(x) FROM (SELECT lo FROM public.owned_extreme_west UNION ALL SELECT p FROM public.owned_extreme_east) s(x)",
+          "SELECT SUM(x) FROM (SELECT k FROM public.owned_extreme_west UNION ALL SELECT g FROM public.owned_extreme_east) s(x)",
+          "SELECT SUM(DISTINCT x) FROM (SELECT lo FROM public.owned_extreme_west UNION ALL SELECT p FROM public.owned_extreme_east) s(x)",
           "SELECT MIN(x) FROM (SELECT lo FROM public.owned_extreme_west UNION SELECT p FROM public.owned_extreme_east) s(x)",
           "SELECT MIN(x) FROM (SELECT lo FROM public.owned_extreme_west UNION ALL SELECT p FROM public.owned_extreme_east) s(x) ORDER BY MAX(x)"}) {
           const auto query=compile(Dialect::PostgreSQL,barrier,{},&catalog,names);

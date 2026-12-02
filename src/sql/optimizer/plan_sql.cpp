@@ -223,8 +223,11 @@ class PlanRenderer {
           continue;
         if (name=="COUNT" && e.distinct && argument.kind==ExprKind::Row && argument.value=="ROW")
           break;
-        if (!signedIntegerBits(plan.program.types.get(argument.sqlType)))
-          fail(argument.origin,"relational SQL aggregate argument needs a verified signed integer type");
+        const auto &type = plan.program.types.get(argument.sqlType);
+        const bool exactSum = name == "SUM" && type.family == TypeFamily::Decimal &&
+            !type.arrayDimensions && !type.sqliteAffinity && type.opaqueName.empty() && type.flavor.empty();
+        if (!signedIntegerBits(type) && !exactSum)
+          fail(argument.origin,"relational SQL aggregate argument needs a verified integer or supported exact SUM type");
         break;
       }
       case ExprKind::AggregateFilter:
@@ -1009,6 +1012,21 @@ class PlanRenderer {
       write(n.setKind==SetKind::Except && arm?") = 0":") > 0");
     }
   }
+  bool exactSumState(RelId id, std::size_t ordinal) {
+    const auto &input = node(id);
+    if ((input.kind != RelKind::Project && input.kind != RelKind::Calc) ||
+        input.keys.size() != input.outputs.size() || ordinal >= input.keys.size())
+      return false;
+    const auto ref = input.keys[ordinal];
+    const auto &call = modelExpression(plan, ref);
+    if (call.kind != ExprKind::Call || call.operands.size() != 1 || call.distinct || call.window)
+      return false;
+    const auto native = builtinOperator(Dialect::PostgreSQL, call.name, call.nameQuoted, 1);
+    const auto &value = modelExpression(plan, {ref.query, call.operands.front()});
+    const auto &type = plan.program.types.get(value.sqlType);
+    return native && native->name == "SUM" && signedIntegerBits(type) == 64 &&
+        plan.program.types.get(call.sqlType) == resolveAggregateType(Dialect::PostgreSQL, "SUM", type).type;
+  }
   void setOperation(const RelNode &n,const ModelStatement &query,const Demand &needed,
                     bool visible,std::size_t depth) {
     if (!query.setOperation && !query.groupingSets.empty()) {
@@ -1018,15 +1036,22 @@ class PlanRenderer {
     if (n.inputs.size()<2 || n.inputs.size()>64)
       fail(n.origin,"relational SQL set operation needs bounded explicit arms");
     std::vector<int> widths(n.outputs.size());
+    std::vector<bool> exactNumeric(n.outputs.size());
+    const bool allowExactNumeric = n.setKind == SetKind::Union && !n.distinct && n.setAlgorithm == SetAlgorithm::Native;
     for (std::size_t arm=0;arm<n.inputs.size();++arm) {
       const auto child=n.inputs[arm];
       if (n.outputs.size()!=node(child).outputs.size())
         fail(n.origin,"relational SQL set operation changed the column count",DiagnosticCode::InvalidQueryShape);
       for (std::size_t i=0;i<n.outputs.size();++i) {
         const auto width=integerWidth(child,i);
-        if (!width || (n.setAlgorithm!=SetAlgorithm::Native && arm && *width!=widths[i]))
-          fail(n.origin,"relational SQL set inputs require independently typed signed integer columns");
-        if (!arm) widths[i]=*width;
+        const bool exact = !width && allowExactNumeric && exactSumState(child, i);
+        if ((!width && !exact) || (arm && exact != exactNumeric[i]) ||
+            (n.setAlgorithm != SetAlgorithm::Native && arm && width != widths[i]))
+          fail(n.origin,"relational SQL set inputs require independently typed integers or exact UNION ALL states");
+        if (!arm) {
+          widths[i] = width.value_or(0);
+          exactNumeric[i] = exact;
+        }
       }
     }
     if (n.setAlgorithm!=SetAlgorithm::Native) {

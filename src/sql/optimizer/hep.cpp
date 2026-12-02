@@ -3001,7 +3001,7 @@ class HepPlanner {
       partialKeys.push_back(key);
       partialOutputs.push_back(wrapper.outputs[*index]);
     }
-    enum class AggregateState { Min, Max, Count };
+    enum class AggregateState { Min, Max, Count, Sum };
     struct PartialState { ExpressionRef call; AggregateState operation; };
     std::map<std::pair<std::size_t, AggregateState>, std::size_t> stateOrdinals;
     std::vector<PartialState> states;
@@ -3016,15 +3016,25 @@ class HepPlanner {
         continue;
       }
       const auto name = nativeUnaryAggregate(ref);
-      if (name != "MIN" && name != "MAX" && name != "COUNT") return id;
+      if (name != "MIN" && name != "MAX" && name != "COUNT" && name != "SUM") return id;
       const auto operation = name == "COUNT" ? AggregateState::Count :
+                             name == "SUM" ? AggregateState::Sum :
                              name == "MIN" ? AggregateState::Min : AggregateState::Max;
-      const ExpressionRef argument{query.id, modelExpression(plan, ref).operands.front()};
+      const auto &call = modelExpression(plan, ref);
+      const ExpressionRef argument{query.id, call.operands.front()};
       const auto &operand = modelExpression(plan, argument);
       const bool countRows = operation == AggregateState::Count && operand.kind == ExprKind::Star && operand.name.empty();
       const auto index = countRows ? std::optional<std::size_t>{width} : position(argument);
-      if (!index || integer(ref) != (operation == AggregateState::Count ? std::optional<int>{64} : integer(argument)))
+      if (!index) return id;
+      if (operation == AggregateState::Sum) {
+        // SUM(bigint) has an exact numeric accumulator. Smaller integer
+        // SUMs can overflow bigint at a different point after reassociation.
+        if (integer(argument) != 64 || plan.program.types.get(call.sqlType) !=
+            resolveAggregateType(Dialect::PostgreSQL, "SUM", plan.program.types.get(operand.sqlType)).type)
+          return id;
+      } else if (integer(ref) != (operation == AggregateState::Count ? std::optional<int>{64} : integer(argument))) {
         return id;
+      }
       const auto [entry, inserted] = stateOrdinals.try_emplace({*index, operation}, states.size());
       if (inserted) states.push_back({ref, operation});
       finalStates[i] = entry->second;
@@ -4462,7 +4472,7 @@ class HepPlanner {
           reason="中间左连接的匹配键唯一，后续条件和结果都未使用该输入，可以移除这一层而保持整行重数";
         if(selected==HepRule::ProjectOverSumToSum0)reason="每个窗口帧都保留当前行，且整数求和参数已验证非空。运行时可省去每帧的非空计数";
         if(selected==HepRule::AggregateMerge)reason="外层分组键是内层分组键的子集，已验证的同类型 MIN/MIN 与 MAX/MAX 可只聚合一次，保留 NULL 和全局空组";
-        if(selected==HepRule::AggregateUnionTranspose)reason="先在 UNION ALL 分支计算整数极值或 COUNT，再按原分组键合并。保持 NULL、空输入与计数的 bigint 类型";
+        if(selected==HepRule::AggregateUnionTranspose)reason="先在 UNION ALL 分支计算整数极值、COUNT 或 bigint SUM，再按原分组键合并。保留精确累加、结果类型、NULL 和空输入";
         if(selected==HepRule::AggregateProjectPullUpConstants)reason="已验证的筛选让部分整数分组键保持同值。聚合仅使用变化的键，投影恢复原类型的常量，至少保留一个分组键以维护空输入语义";
         if(selected==HepRule::AggregateGroupingSetsToUnion)reason="各分组集合独立聚合后用 UNION ALL 合并。缺席的键补入同类型 NULL，按分支计算 GROUPING，保留重复集合和空输入上的总计";
         if(selected==HepRule::ValuesReduce)reason="在已知类型的字面量 VALUES 行上预先计算整数/布尔过滤，或按列位置完成直接投影。保留列名、重复行和三值逻辑";

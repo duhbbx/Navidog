@@ -275,7 +275,7 @@ void branchUnionExtrema() {
     table.name = "branch_" + std::to_string(i);
     table.columns = {{"g", sc::ValueType::Integer, integer}, {"a", sc::ValueType::Integer, integer},
                      {"b", sc::ValueType::Integer, i == 10 ? bigint : integer},
-                     {"unused", sc::ValueType::Integer, integer}};
+                     {"unused", sc::ValueType::Integer, integer}, {"amount", sc::ValueType::Integer, bigint}};
     table.rowSecurityDisabledKnown = table.noDescendantsKnown = true;
     catalog.tables.push_back(std::move(table));
   }
@@ -339,6 +339,24 @@ void branchUnionExtrema() {
   }
   check(!fired(optimize("SELECT COUNT(*) FILTER (WHERE a > 0) FROM (" + unionBody + ") u")),
         "aggregate preaggregation crossed an aggregate filter");
+  const std::string bigRows = "SELECT g,amount,unused FROM branch_1 UNION ALL "
+                              "SELECT g,amount,unused FROM branch_2 UNION ALL "
+                              "SELECT g,amount,unused FROM branch_3";
+  const auto sums = optimize("SELECT g, SUM(amount) AS total, SUM(amount) AS repeated, "
+                             "COUNT(amount) AS present FROM (" + bigRows + ") u GROUP BY g ORDER BY g");
+  check(fired(sums), "exact bigint SUM did not use per-branch numeric states");
+  const auto sumSql = opt::generatePlanSql(sums.logical, sums.heuristicRoot);
+  check(sumSql.ok(), sumSql.diagnostics.empty() ? "numeric SUM states did not emit" : sumSql.diagnostics.front().message);
+  const auto parsed = sc::compile(pg, sumSql.sql, {}, &catalog, names);
+  check(parsed->ok() && sumSql.sql.find("\"unused\"") == std::string::npos,
+        "numeric SUM SQL lost type or projection pruning");
+  const auto &sumQuery = parsed->model.front();
+  const auto &sumType = parsed->model.types.get(sumQuery.expressions.at(sumQuery.projections.at(1).expression).sqlType);
+  check(sumType.family == sc::TypeFamily::Decimal, "recombined SUM lost its numeric result");
+  check(!fired(optimize("SELECT SUM(a) FROM (" + unionBody + ") u")),
+        "fixed-width integer SUM was reassociated without an overflow proof");
+  check(!fired(optimize("SELECT SUM(DISTINCT amount) FROM (" + bigRows + ") u")),
+        "DISTINCT SUM was moved across UNION ALL duplicates");
   check(!fired(optimize("SELECT MIN(a) AS lo FROM (" + arm(1) + " UNION ALL " + arm(2) +
                         ") u ORDER BY MAX(b)")),
         "UNION column pruning removed an unprojected sort aggregate");
