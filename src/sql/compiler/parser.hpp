@@ -434,6 +434,7 @@ private:
   bool transactionAhead() const;
   virtual bool sessionStatementAhead() const { return false; }
   virtual Statement sessionStatement();
+  virtual void writeStatementTail(Statement &) {}
   void oracleTransactionOptions(TransactionSyntax &);
   Statement oracleSessionStatement();
   Statement oracleRoutineAlter();

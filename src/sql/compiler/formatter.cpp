@@ -574,7 +574,7 @@ class Layout {
     const bool hierarchyKeyword = dialect == Dialect::Oracle && hierarchyKeywords.count(token.up);
     const bool h2Keyword = dialect == Dialect::H2 && token.up == "MINUS";
     static const std::unordered_set<std::string> db2Keywords = {
-        "OPTIMIZE", "UR", "CS", "RS", "RR", "USE", "KEEP", "LOCKS", "SQLID"};
+        "OPTIMIZE", "UR", "CS", "RS", "RR", "USE", "KEEP", "LOCKS", "SQLID", "RESET", "DIRTY", "STABILITY"};
     const bool db2Keyword = dialect == Dialect::Db2 && (db2Keywords.count(token.up) ||
         db2SpecialRegister(token.up) || db2SpecialRegister("CURRENT " + token.up));
     const bool mysqlFullTextKeyword =
@@ -1329,7 +1329,9 @@ public:
            (t.is("GROUP") && next(i, "BY")) ||
            (t.is("ORDER") && next(i, "BY")) || t.is("HAVING") || t.is("WINDOW") ||
            t.is("LIMIT") || t.is("OFFSET") || t.is("FETCH") ||
-           (state.kind == Kind::Select && queryTailStart(i)) ||
+           ((state.kind == Kind::Select || (dialect == Dialect::Db2 &&
+             (state.kind == Kind::Update || state.kind == Kind::Delete || state.kind == Kind::Insert))) &&
+             queryTailStart(i)) ||
            ((state.kind == Kind::Insert || state.kind == Kind::Select) && conflictStart(i)) ||
            t.is("RETURNING") || t.is("OUTPUT") ||
            (t.is("VALUES") && (state.kind == Kind::Insert ||

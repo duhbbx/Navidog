@@ -84,6 +84,11 @@ int main() {
       expect(complete(d, "SELECT CAST(amount AS decf|) FROM orders"), "DECFLOAT", CompletionKind::Type);
       expect(complete(d, "SET SCH|"), "SCHEMA", CompletionKind::Keyword);
       expect(complete(d, "SET CURRENT SQ|"), "SQLID", CompletionKind::Keyword);
+      expect(complete(d, "SET CURRENT ISO|"), "ISOLATION", CompletionKind::Keyword);
+      expect(complete(d, "SET ISOLATION TO RE|"), "RESET", CompletionKind::Keyword);
+      expect(complete(d, "SET CURRENT ISOLATION READ C|"), "COMMITTED", CompletionKind::Keyword);
+      expect(complete(d, "DELETE FROM orders WHERE id = 3 WITH R|"), "RS", CompletionKind::Keyword);
+      expect(complete(d, "INSERT INTO orders(id) SELECT id FROM sales.orders WITH C|"), "CS", CompletionKind::Keyword);
       expect(complete(d, "SET SCHEMA = SES|"), "SESSION_USER", CompletionKind::Keyword);
       expect(complete(d, "SET CURRENT SCHEMA = AR|", &catalog, "SALES"), "ARCHIVE", CompletionKind::Schema);
       expect(complete(d, "SET SCHEMA archive; SELECT a.ar| FROM orders a", &catalog, "SALES"),

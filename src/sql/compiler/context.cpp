@@ -203,6 +203,8 @@ const char *statementKindName(StatementKind k) {
   switch (k) {
   case StatementKind::Db2SetSchema:
     return "SET SCHEMA";
+  case StatementKind::Db2SetIsolation:
+    return "SET CURRENT ISOLATION";
   case StatementKind::OracleSession:
     return "ALTER SESSION";
   case StatementKind::TiDbRecovery:

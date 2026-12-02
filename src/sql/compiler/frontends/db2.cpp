@@ -81,17 +81,17 @@ bool Db2Parser::nameToken() const {
 }
 
 bool Db2Parser::sessionStatementAhead() const {
-  return at("SET") && (at("SCHEMA", 1) || at("CURRENT_SCHEMA", 1) ||
-      (at("CURRENT", 1) && (at("SCHEMA", 2) || at("SQLID", 2))));
+  if (!at("SET")) return false;
+  const auto keyword = at("CURRENT", 1) ? 2u : 1u;
+  return at("SCHEMA", keyword) || at("ISOLATION", keyword) ||
+      (keyword == 2 && at("SQLID", keyword));
 }
 
 Statement Db2Parser::sessionStatement() {
   expect("SET");
-  if (eat("CURRENT")) {
-    if (!eat("SCHEMA")) expect("SQLID");
-  } else if (!eat("CURRENT_SCHEMA")) {
-    expect("SCHEMA");
-  }
+  eat("CURRENT");
+  if (eat("ISOLATION")) return setIsolation();
+  if (!eat("SCHEMA")) expect("SQLID");
   eat("=");
   if (completionNameAhead()) nameCompletionProbe_->db2SchemaValue = true;
   auto target = std::make_shared<Db2SchemaSetting>();
@@ -117,6 +117,66 @@ Statement Db2Parser::sessionStatement() {
   return statement;
 }
 
+std::optional<Db2Isolation> Db2Parser::isolationLevel() {
+  constexpr Db2Isolation levels[] = {Db2Isolation::UncommittedRead, Db2Isolation::CursorStability,
+                                    Db2Isolation::ReadStability, Db2Isolation::RepeatableRead};
+  for (const auto level : levels)
+    if (eat(db2IsolationName(level))) return level;
+  return {};
+}
+
+Statement Db2Parser::setIsolation() {
+  const auto offer = [&](std::initializer_list<const char *> words) {
+    if (completionNameAhead())
+      nameCompletionProbe_->keywords.assign(words.begin(), words.end());
+  };
+  if (!eat("=")) eat("TO");
+  const auto begin = current().range.begin;
+  offer({"UR", "CS", "RS", "RR", "RESET", "DIRTY READ", "READ UNCOMMITTED",
+         "READ COMMITTED", "CURSOR STABILITY", "REPEATABLE READ", "SERIALIZABLE"});
+  auto level = isolationLevel();
+  if (!level && !eat("RESET")) {
+    if (eat("DIRTY")) {
+      offer({"READ"});
+      expect("READ");
+      level = Db2Isolation::UncommittedRead;
+    } else if (eat("READ")) {
+      offer({"COMMITTED", "UNCOMMITTED"});
+      if (eat("COMMITTED")) level = Db2Isolation::CursorStability;
+      else {
+        expect("UNCOMMITTED");
+        level = Db2Isolation::UncommittedRead;
+      }
+    } else if (eat("CURSOR")) {
+      offer({"STABILITY"});
+      expect("STABILITY");
+      level = Db2Isolation::CursorStability;
+    } else if (eat("REPEATABLE")) {
+      offer({"READ"});
+      expect("READ");
+      level = Db2Isolation::RepeatableRead;
+    } else if (eat("SERIALIZABLE")) {
+      level = Db2Isolation::RepeatableRead;
+    } else {
+      fail("expected a Db2 isolation level or RESET");
+    }
+  }
+  Statement result;
+  result.kind = StatementKind::Db2SetIsolation;
+  result.db2SetIsolation = Db2IsolationSetting{level, {begin, previous().range.end}};
+  return result;
+}
+
+void Db2Parser::writeStatementTail(Statement &statement) {
+  if (completionNameAhead()) nameCompletionProbe_->keywords = {"WITH"};
+  if (!eat("WITH")) return;
+  const auto begin = previous().range.begin;
+  if (completionNameAhead()) nameCompletionProbe_->keywords = {"UR", "CS", "RS", "RR"};
+  const auto level = isolationLevel();
+  if (!level) fail("Db2 WITH isolation requires UR, CS, RS or RR");
+  statement.db2WriteIsolation = Db2IsolationSetting{level, {begin, previous().range.end}};
+}
+
 std::string_view Db2Parser::requiredFromMessage() const {
   return "Db2 SELECT requires FROM in the local LUW baseline; use VALUES for standalone expressions";
 }
@@ -126,12 +186,15 @@ std::pair<std::string, int> Db2Parser::binaryOperator() const {
   return Parser::binaryOperator();
 }
 
-void Db2Parser::queryTail(SelectStatement &query) {
+void Db2Parser::pagination(SelectStatement &query) {
   if (at("LIMIT")) limitOffset(query, true, false);
   else offsetFetch(query, false);
   if (query.limit.withTies)
     fail("Db2 FETCH uses ONLY; WITH TIES is unavailable in the local LUW grammar");
+}
 
+void Db2Parser::queryTail(SelectStatement &query) {
+  pagination(query);
   const auto offer = [&](std::initializer_list<const char *> words) {
     if (completionNameAhead())
       nameCompletionProbe_->keywords.assign(words.begin(), words.end());
@@ -164,13 +227,7 @@ void Db2Parser::queryTail(SelectStatement &query) {
   }
   if (eat("WITH")) {
     offer({"UR", "CS", "RS", "RR"});
-    constexpr Db2Isolation levels[] = {Db2Isolation::UncommittedRead, Db2Isolation::CursorStability,
-                                      Db2Isolation::ReadStability, Db2Isolation::RepeatableRead};
-    for (const auto level : levels) {
-      if (!eat(db2IsolationName(level))) continue;
-      options.isolation = level;
-      break;
-    }
+    options.isolation = isolationLevel();
     if (!options.isolation) fail("Db2 WITH isolation requires UR, CS, RS or RR");
     const bool retainedLocks = *options.isolation == Db2Isolation::ReadStability ||
                                *options.isolation == Db2Isolation::RepeatableRead;

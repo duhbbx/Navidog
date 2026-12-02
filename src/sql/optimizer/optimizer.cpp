@@ -713,6 +713,9 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
     }
     if (q.db2Read)
       context.fail(q.db2Read->origin, "Db2 cursor and isolation clauses require the database optimizer");
+    if (q.db2WriteIsolation || q.context.db2SessionIsolation)
+      context.fail(q.db2WriteIsolation ? q.db2WriteIsolation->origin : q.origin,
+                   "Db2 write or session isolation requires the database optimizer");
     if (!q.rowLocks.empty())
       context.fail(q.rowLocks.front().origin, "locking reads must use the database optimizer");
     if (!q.distinctOn.empty())

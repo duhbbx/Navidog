@@ -217,6 +217,9 @@ Statement Parser::statement(bool nested) {
   if (!ctes.empty() && s.kind == StatementKind::Insert && dmlGrammar().mysql)
     fail("MySQL INSERT places WITH before its source SELECT",
          DiagnosticCode::UnsupportedSyntax);
+  if (s.kind == StatementKind::Insert || s.kind == StatementKind::Update ||
+      s.kind == StatementKind::Delete)
+    writeStatementTail(s);
   if (recursive && s.kind == StatementKind::Merge && context_.dialect == Dialect::PostgreSQL)
     fail("PostgreSQL MERGE does not allow WITH RECURSIVE", DiagnosticCode::InvalidQueryShape);
   if (!ctes.empty()) {

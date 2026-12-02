@@ -740,6 +740,10 @@ using RowLockSyntax = BasicRowLock<QualifiedName>;
 using ModelRowLock = BasicRowLock<std::vector<std::string>>;
 enum class Db2Isolation { UncommittedRead, CursorStability, ReadStability, RepeatableRead };
 enum class Db2KeepLocks { Share, Update, Exclusive };
+struct Db2IsolationSetting {
+  std::optional<Db2Isolation> level;
+  SourceRange origin;
+};
 
 struct Db2ReadOptions {
   SourceRange origin;
@@ -847,7 +851,8 @@ enum class StatementKind {
   TiDbRecovery,
   OracleSession,
   TiDbIndexAdvisor,
-  Db2SetSchema
+  Db2SetSchema,
+  Db2SetIsolation
 };
 enum class Db2SchemaValueKind { Identifier, String, Authorization, HostVariable };
 struct Db2SchemaSetting {
@@ -2024,6 +2029,8 @@ struct Statement {
   RowLimit limit;
   std::vector<RowLockSyntax> rowLocks;
   std::optional<Db2ReadOptions> db2Read;
+  std::optional<Db2IsolationSetting> db2WriteIsolation;
+  std::optional<Db2IsolationSetting> db2SetIsolation;
   std::optional<SqlServerOutput> sqlServerOutput;
   std::optional<OracleHierarchy> hierarchy;
   std::vector<CommonTableExpression> ctes;
@@ -2165,6 +2172,7 @@ struct NameResolutionContext {
   TiDbReadContext tiDbReadContext = TiDbReadContext::Current;
   bool oracleGroupByPositionEnabled = false;
   bool db2SchemaUnknown = false;
+  std::optional<Db2Isolation> db2SessionIsolation;
 };
 bool oraclePackagedRoutineMatches(const NameResolutionContext &, const RoutineDefinition &,
                                   const std::vector<std::string> &);
@@ -2505,6 +2513,8 @@ struct ModelStatement {
   RowLimitUnit limitUnit = RowLimitUnit::Rows;
   std::vector<ModelRowLock> rowLocks;
   std::optional<Db2ReadOptions> db2Read;
+  std::optional<Db2IsolationSetting> db2WriteIsolation;
+  std::optional<Db2IsolationSetting> db2SetIsolation;
   std::optional<SqlServerOutput> sqlServerOutput;
   std::optional<OracleHierarchy> hierarchy;
   std::optional<SelectIntoAssignment> selectInto; // Bound routine symbols, never table creation.

@@ -6823,7 +6823,7 @@ select audit_id, sales.amount_of(1), amount_of(1) from orders;
 commit work;
 select audit_id from orders;
 rollback;
-set current_schema=sales;
+set schema=sales;
 select sales_id from orders;)";
   const auto result = parse(source);
   success(*result);
@@ -6861,9 +6861,62 @@ select sales_id from orders;)";
   success(*parse("SET SCHEMA \"Audit\"; SELECT audit_id FROM orders;"));
   success(*parse("SET SCHEMA future_schema;"));
   for (const auto *sql : {"SET SCHEMA '';", "SET SCHEMA 1;", "SET CURRENT SQLID sales.orders;",
-       "SET SCHEMA NULL;", "SET SCHEMA CURRENT DATE;", "SET SCHEMA;"})
+       "SET SCHEMA NULL;", "SET SCHEMA CURRENT DATE;", "SET SCHEMA;", "SET CURRENT_SCHEMA SALES;"})
     CHECK(!parse(sql)->ok());
   CHECK(!parse("SET SCHEMA '" + std::string(129, 'x') + "';")->ok());
+}
+void db2IsolationSettings() {
+  constexpr auto d = Dialect::Db2;
+  const std::string sql =
+      "set current isolation to read committed; "
+      "select id from sales.orders; "
+      "insert into sales.orders(id) values (1) with rs; "
+      "insert into sales.orders(id) select id from archive.orders with rr; "
+      "update sales.orders set id = 4 where id = 1 with ur; "
+      "delete from sales.orders where id = 4 with cs; "
+      "rollback work; "
+      "select id from sales.orders with rr; "
+      "set isolation reset; "
+      "select id from sales.orders;";
+  const auto compiled = compile(d, sql);
+  success(*compiled);
+  const auto root = [&](std::size_t i) -> const ModelStatement & {
+    return compiled->model.at(compiled->model.roots[i] - 1);
+  };
+  CHECK(root(0).kind == StatementKind::Db2SetIsolation);
+  CHECK(root(0).db2SetIsolation->level == Db2Isolation::CursorStability);
+  CHECK(root(0).transactionEffect == TransactionEffect::NonTransactionalWithoutCommit);
+  CHECK(root(1).context.db2SessionIsolation == Db2Isolation::CursorStability);
+  CHECK(root(2).db2WriteIsolation->level == Db2Isolation::ReadStability);
+  CHECK(root(3).db2WriteIsolation->level == Db2Isolation::RepeatableRead);
+  CHECK(!compiled->model.at(root(3).source - 1).db2Read);
+  CHECK(root(4).db2WriteIsolation->level == Db2Isolation::UncommittedRead);
+  CHECK(root(5).db2WriteIsolation->level == Db2Isolation::CursorStability);
+  CHECK(root(7).db2Read->isolation == Db2Isolation::RepeatableRead);
+  CHECK(root(7).context.db2SessionIsolation == Db2Isolation::CursorStability);
+  CHECK(root(8).db2SetIsolation && !root(8).db2SetIsolation->level);
+  CHECK(!root(9).context.db2SessionIsolation);
+  const auto generated = generateSql(compiled->model, d);
+  CHECK(generated.ok() && generated.sql.find("SET CURRENT ISOLATION = CS") != std::string::npos &&
+        generated.sql.find("SET CURRENT ISOLATION = RESET") != std::string::npos);
+  success(*compile(d, generated.sql));
+  const auto formatted = formatSql(d, sql);
+  CHECK(formatted.ok() && formatted.syntaxSupported);
+  CHECK(formatSql(d, formatted.sql).sql == formatted.sql);
+  success(*compile(d, formatted.sql));
+  CHECK(convertSql(d, d, sql).ok());
+  CHECK(!convertSql(d, Dialect::PostgreSQL, sql).ok());
+  CHECK(!convertSql(d, Dialect::PostgreSQL, "UPDATE sales.orders SET id=9 WITH RR;").ok());
+  for (const auto *source : {"SET ISOLATION DIRTY READ;", "SET ISOLATION = READ UNCOMMITTED;",
+       "SET CURRENT ISOLATION TO CURSOR STABILITY;", "SET CURRENT ISOLATION REPEATABLE READ;",
+       "SET CURRENT ISOLATION SERIALIZABLE;", "SET CURRENT ISOLATION RS;",
+       "INSERT INTO SALES.ORDERS (ID) SELECT ID FROM ARCHIVE.ORDERS ORDER BY ID FETCH FIRST ROW ONLY WITH RR;"})
+    success(*compile(d, source));
+  for (const auto *source : {"SET CURRENT ISOLATION NULL;", "SET CURRENT ISOLATION 'RR';",
+       "SET ISOLATION = READ STABILITY;", "SET ISOLATION SNAPSHOT;", "SET ISOLATION RR RESET;",
+       "UPDATE sales.orders SET id=9 WITH RESET;", "DELETE FROM orders WITH RS USE AND KEEP UPDATE LOCKS;",
+       "SELECT id FROM (SELECT id FROM orders WITH RR) d;"})
+    CHECK(!compile(d, source)->syntaxValid);
 }
 void db2Frontend() {
   const auto d = Dialect::Db2;
@@ -6985,6 +7038,7 @@ int main() {
       {"Db2 frontend preserves native identifiers and read semantics", db2Frontend},
       {"Db2 special registers retain session and datetime types", db2SpecialRegisters},
       {"Db2 session schema writes update only the relation namespace", db2SetSchema},
+      {"Db2 isolation tracks requested statement and session scopes", db2IsolationSettings},
       {"MariaDB RETURNING binds the write target and respects version limits", mariaDbReturning},
       {"H2 EXPLAIN retains the planned statement and execution mode", h2Explain},
       {"YugabyteDB table primary key and split bound metadata", yugabyteTableLayout},

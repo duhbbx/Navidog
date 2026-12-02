@@ -70,6 +70,10 @@ public:
 private:
   bool sessionStatementAhead() const override;
   Statement sessionStatement() override;
+  void writeStatementTail(Statement &) override;
+  void pagination(SelectStatement &) override;
+  std::optional<Db2Isolation> isolationLevel();
+  Statement setIsolation();
   DmlGrammar dmlGrammar() const override;
   DdlGrammar ddlGrammar() const override { return {}; }
   bool nameToken() const override;

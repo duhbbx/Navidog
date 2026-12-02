@@ -3544,6 +3544,13 @@ class Printer {
     if (mssql() || pg()) returning(q);
   }
   void ddl(const ModelStatement &);
+  void writeIsolation(const ModelStatement &q) {
+    if (!q.db2WriteIsolation) return;
+    const auto level = db2IsolationName(*q.db2WriteIsolation->level);
+    if (level.empty()) fail("invalid Db2 write isolation level", DiagnosticCode::InvalidQueryShape);
+    put(" WITH ");
+    put(level);
+  }
 
 public:
   Printer(const ModelProgram &p,Dialect d,GenerationOptions opts,ExpressionColumnResolver resolver={},
@@ -3567,6 +3574,10 @@ public:
       fail("target has no proven mapping for the source query modifier");
     if (q.db2Read && (!db2() || program.sourceDialect != dialect || q.kind != StatementKind::Select))
       fail("Db2 isolation, cursor and optimization clauses have no proven target mapping");
+    if (q.db2WriteIsolation &&
+        (!db2() || program.sourceDialect != dialect || !q.db2WriteIsolation->level ||
+         (q.kind != StatementKind::Insert && q.kind != StatementKind::Update && q.kind != StatementKind::Delete)))
+      fail("Db2 write isolation requires a native INSERT, UPDATE or DELETE");
     if (db2() && q.kind == StatementKind::Select && !q.from && !q.setOperation && !q.valuesQuery)
       fail("Db2 SELECT requires a FROM relation; a FROM-less query needs an explicit rewrite");
     if (db2() && (q.insertSource == InsertSource::DefaultValues ||
@@ -3861,6 +3872,16 @@ public:
       }
       put(" ");
       statement(q.source);
+      break;
+    }
+    case StatementKind::Db2SetIsolation: {
+      if (!db2() || program.sourceDialect != dialect || !q.db2SetIsolation)
+        fail("Db2 SET CURRENT ISOLATION requires the native session semantics");
+      const auto level = q.db2SetIsolation->level;
+      const auto value = level ? db2IsolationName(*level) : std::string_view("RESET");
+      if (value.empty()) fail("invalid Db2 session isolation level", DiagnosticCode::InvalidQueryShape);
+      put("SET CURRENT ISOLATION = ");
+      put(value);
       break;
     }
     case StatementKind::Db2SetSchema: {
@@ -4626,12 +4647,15 @@ public:
       break;
     case StatementKind::Insert:
       insert(q);
+      writeIsolation(q);
       break;
     case StatementKind::Update:
       update(q);
+      writeIsolation(q);
       break;
     case StatementKind::Delete:
       deleteStatement(q);
+      writeIsolation(q);
       break;
     case StatementKind::DeclareTableVariable: {
       if (!mssql() || dialect != program.sourceDialect || !q.ddl || q.ddl->name.size() != 1 ||

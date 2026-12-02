@@ -1460,7 +1460,7 @@ class Completer {
         if (q.origin.end > localBegin)
           continue;
         if (q.ddl || q.transaction || q.role || q.mysqlHandler || q.oracleSession ||
-            q.db2Schema || q.kind == StatementKind::Call) {
+            q.db2Schema || q.db2SetIsolation || q.kind == StatementKind::Call) {
           if (auto error = context->observe(parsed->model, root)) {
             result.diagnostics.push_back(*error);
             break;
@@ -6424,8 +6424,9 @@ class Completer {
           (before.size() == 2 && wordAt(before, 1, "CURRENT")))) {
       expect = Expect::FixedKeywords;
       punctuationCompletion = true;
-      keywordChoices = before.size() == 1 ? std::vector<std::string>{"SCHEMA", "CURRENT SCHEMA"}
-                                         : std::vector<std::string>{"SCHEMA", "SQLID"};
+      keywordChoices = before.size() == 1 ? std::vector<std::string>{"SCHEMA", "CURRENT SCHEMA", "ISOLATION",
+                                                                    "CURRENT ISOLATION"}
+                                         : std::vector<std::string>{"SCHEMA", "SQLID", "ISOLATION"};
       return;
     }
     if (nameSite.db2SchemaValue) {
@@ -8294,7 +8295,7 @@ class Completer {
     if (dialect == Dialect::H2)
       words.insert(words.end(), {"TOP", "FETCH FIRST", "MINUS", "ILIKE"});
     if (dialect == Dialect::Db2 && expect == Expect::Statement)
-      words.insert(words.end(), {"VALUES", "SET SCHEMA"});
+      words.insert(words.end(), {"VALUES", "SET SCHEMA", "SET CURRENT ISOLATION"});
     if (dialect == Dialect::SQLServer)
       for (auto w : {"TOP", "OUTPUT", "GO", "MERGE", "CROSS APPLY",
                      "OUTER APPLY", "TRY", "CATCH", "EXEC"})

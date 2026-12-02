@@ -282,6 +282,11 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
       child(setting.parameter, setting.origin);
   if (sql.db2Schema)
     child(sql.db2Schema->value, sql.db2Schema->origin);
+  if (sql.db2SetIsolation)
+    child(sql.db2SetIsolation->level ? std::string(db2IsolationName(*sql.db2SetIsolation->level)) : "RESET",
+          sql.db2SetIsolation->origin);
+  if (sql.db2WriteIsolation && sql.db2WriteIsolation->level)
+    child("WITH " + std::string(db2IsolationName(*sql.db2WriteIsolation->level)), sql.db2WriteIsolation->origin);
   if (sql.transaction && sql.transaction->action == TransactionAction::OracleSet)
     child("SET TRANSACTION options", sql.transaction->oracleOptionsRange);
   if (sql.transaction && sql.transaction->tiDbSnapshot)

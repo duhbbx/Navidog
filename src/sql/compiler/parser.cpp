@@ -2132,6 +2132,8 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand) {
         locked = &context_.ast.queries_.at(locked->setOperation->right - 1);
       lockingRead(*locked);
     }
+  } else if (context_.dialect == Dialect::Db2 && embedded) {
+    pagination(s); // An INSERT source's isolation suffix belongs to the INSERT.
   } else {
     queryTail(s);
   }

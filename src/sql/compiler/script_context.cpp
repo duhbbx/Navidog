@@ -400,6 +400,7 @@ void ScriptContext::invalidate() {
   if (d->dialect == Dialect::Db2) {
     d->names.schema.clear();
     d->names.db2SchemaUnknown = true;
+    d->names.db2SessionIsolation.reset();
   }
 }
 std::vector<std::string> ScriptContext::sqlServerCursorNames(bool globalOnly, std::size_t limit) const {
@@ -417,6 +418,7 @@ NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext resu
   if (d->dialect == Dialect::Db2) {
     result.schema = d->names.schema;
     result.db2SchemaUnknown = d->names.db2SchemaUnknown;
+    result.db2SessionIsolation = d->names.db2SessionIsolation;
   }
   if (d->dialect == Dialect::SQLServer) {
     result.sqlServerTables = d->names.sqlServerTables;
@@ -774,6 +776,10 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
                       {},
                       "invalid script statement reference"};
   const auto &q = program.queries[id - 1];
+  if (q.db2SetIsolation) {
+    d->names.db2SessionIsolation = q.db2SetIsolation->level;
+    return {};
+  }
   if (q.db2Schema) {
     const auto &setting = *q.db2Schema;
     d->names.db2SchemaUnknown = setting.kind == Db2SchemaValueKind::Authorization ||

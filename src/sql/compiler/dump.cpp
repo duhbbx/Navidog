@@ -548,6 +548,15 @@ void db2ReadJson(std::ostream &out, const std::optional<Db2ReadOptions> &read) {
   if (read->optimizeForRows) out << ",\"optimizeForRows\":" << *read->optimizeForRows;
   out << '}';
 }
+void db2IsolationJson(std::ostream &out, std::string_view key,
+                      const std::optional<Db2IsolationSetting> &setting) {
+  if (!setting) return;
+  out << ',' << json(key) << ":{\"level\":"
+      << json(setting->level ? db2IsolationName(*setting->level) : std::string_view("RESET"))
+      << ",\"range\":";
+  range(out, setting->origin);
+  out << '}';
+}
 
 template<class Name, class WriteName>
 void rowLocksJson(std::ostream &out, const std::vector<BasicRowLock<Name>> &locks, WriteName write) {
@@ -2227,6 +2236,8 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   limitByJson(out, s.limitBy);
   rowLocksJson(out, s.rowLocks, [&](const auto &target) { names(out, c, target); });
   db2ReadJson(out, s.db2Read);
+  db2IsolationJson(out, "db2SetIsolation", s.db2SetIsolation);
+  db2IsolationJson(out, "db2WriteIsolation", s.db2WriteIsolation);
   sqlServerOutputJson(out, s.sqlServerOutput);
   hierarchyJson(out, s.hierarchy);
   out << ",\"groupBy\":";
@@ -2621,6 +2632,10 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     limitByJson(out, m.limitBy);
     rowLocksJson(out, m.rowLocks, [&](const auto &target) { strings(out, target); });
     db2ReadJson(out, m.db2Read);
+    db2IsolationJson(out, "db2SetIsolation", m.db2SetIsolation);
+    db2IsolationJson(out, "db2WriteIsolation", m.db2WriteIsolation);
+    if (m.context.db2SessionIsolation)
+      out << ",\"db2SessionIsolation\":" << json(db2IsolationName(*m.context.db2SessionIsolation));
     sqlServerOutputJson(out, m.sqlServerOutput);
     hierarchyJson(out, m.hierarchy);
     if (!m.distinctOn.empty()) {
