@@ -8063,31 +8063,39 @@ private slots:
             collectMetadata(*db, profile_, "public", token));
         MetadataCatalog catalog(snapshot);
         const NameResolutionContext names{profile_.database.toStdString(), "public", Dialect::PostgreSQL};
-        const std::string source = "SELECT id,SUM(amount) AS total,AVG(amount) AS average,COUNT(amount) AS n "
-            "FROM (SELECT id,amount,unused FROM public.owned_exact_west UNION ALL "
-            "SELECT id,amount,unused FROM public.owned_exact_east) u GROUP BY id ORDER BY id NULLS FIRST";
-        const auto query = compile(Dialect::PostgreSQL, source, {}, &catalog, names);
-        QVERIFY2(query->ok(), query->diagnostics.empty() ? "invalid fixture" : query->diagnostics.front().message.c_str());
+        const std::string from = " FROM (SELECT id,amount,unused FROM public.owned_exact_west UNION ALL "
+            "SELECT id,amount,unused FROM public.owned_exact_east) u";
         opt::PlannerOptions options;
         options.heuristic.rules = {opt::HepRule::AggregateUnionTranspose};
-        const auto plan = opt::optimize(query->model, nullptr, options);
-        QVERIFY(plan.ok());
-        QVERIFY(std::any_of(plan.rules.cbegin(), plan.rules.cend(), [](const auto &event) {
-          return event.rule == "HepAggregateUnionTranspose";
-        }));
-        const auto emitted = opt::generatePlanSql(plan.logical, plan.heuristicRoot);
-        QVERIFY2(emitted.ok(), emitted.diagnostics.empty() ? "missing SQL" : emitted.diagnostics.front().message.c_str());
-        auto replacement = emitted.sql;
-        if (!replacement.empty() && replacement.back() == ';') replacement.pop_back();
         const auto rowSignatures = [&](const std::string &sql) {
           return run("SELECT id,total::text,average::text,n,scale(total),scale(average),"
               "pg_typeof(total)::text,pg_typeof(average)::text FROM (" + sql + ") q ORDER BY id NULLS FIRST");
         };
-        const auto original = rowSignatures(source);
-        const auto alternative = rowSignatures(replacement);
-        QCOMPARE(alternative.rows, original.rows);
-        QCOMPARE(alternative.columns, original.columns);
-        QCOMPARE(alternative.columnTypes, original.columnTypes);
+        for (const auto &source : {
+            "SELECT id,SUM(amount) AS total,AVG(amount) AS average,COUNT(amount) AS n" + from +
+                " GROUP BY id ORDER BY id NULLS FIRST",
+            "SELECT id,SUM(amount) FILTER(WHERE unused > 3) AS total,"
+                "AVG(amount) FILTER(WHERE unused > 3) AS average,COUNT(amount) FILTER(WHERE FALSE) AS n" + from +
+                " GROUP BY id ORDER BY id NULLS FIRST",
+            "SELECT MIN(id) AS id,SUM(amount) FILTER(WHERE FALSE) AS total,"
+                "AVG(amount) FILTER(WHERE unused IS NULL) AS average,COUNT(*) FILTER(WHERE unused > 100) AS n" + from}) {
+          const auto query = compile(Dialect::PostgreSQL, source, {}, &catalog, names);
+          QVERIFY2(query->ok(), query->diagnostics.empty() ? "invalid fixture" : query->diagnostics.front().message.c_str());
+          const auto plan = opt::optimize(query->model, nullptr, options);
+          QVERIFY(plan.ok());
+          QVERIFY(std::any_of(plan.rules.cbegin(), plan.rules.cend(), [](const auto &event) {
+            return event.rule == "HepAggregateUnionTranspose";
+          }));
+          const auto emitted = opt::generatePlanSql(plan.logical, plan.heuristicRoot);
+          QVERIFY2(emitted.ok(), emitted.diagnostics.empty() ? "missing SQL" : emitted.diagnostics.front().message.c_str());
+          auto replacement = emitted.sql;
+          if (!replacement.empty() && replacement.back() == ';') replacement.pop_back();
+          const auto original = rowSignatures(source);
+          const auto alternative = rowSignatures(replacement);
+          QCOMPARE(alternative.rows, original.rows);
+          QCOMPARE(alternative.columns, original.columns);
+          QCOMPARE(alternative.columnTypes, original.columnTypes);
+        }
       } catch (const std::exception &error) {
         QFAIL(error.what());
       }

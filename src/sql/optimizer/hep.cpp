@@ -3011,15 +3011,38 @@ class HepPlanner {
       partialOutputs.push_back(wrapper.outputs[*index]);
     }
     enum class AggregateState { Min, Max, Count, Sum };
-    struct PartialState { ExpressionRef call; AggregateState operation; bool synthesized; };
+    struct PartialState { ExpressionRef call; AggregateState operation; ExprId predicate; bool synthesized; };
     struct AggregateOutput { std::size_t value; std::optional<std::size_t> divisor; };
-    std::map<std::pair<std::size_t, AggregateState>, std::size_t> stateOrdinals;
+    using FilterOperand = std::variant<std::size_t, std::string>;
+    using FilterKey = std::tuple<ExprKind, std::string, std::vector<FilterOperand>>;
+    std::map<FilterKey, ExprId> verifiedFilters;
+    std::map<std::tuple<std::size_t, AggregateState, ExprId>, std::size_t> stateOrdinals;
     std::vector<PartialState> states;
     std::vector<std::optional<AggregateOutput>> finalStates(project.keys.size());
     c.charge(project.keys.size() * 256);
-    const auto useState = [&](std::size_t input, AggregateState operation, ExpressionRef call, bool synthesized = false) {
-      const auto [entry, inserted] = stateOrdinals.try_emplace({input, operation}, states.size());
-      if (inserted) states.push_back({call, operation, synthesized});
+    const auto verifiedFilter = [&](ExprId predicate) -> std::optional<ExprId> {
+      const auto &condition = modelExpression(plan, {query.id, predicate});
+      const auto fields = totalPredicateColumns(plan, {query.id, predicate});
+      if (!fields || !std::all_of(fields->begin(), fields->end(), [&](const auto &field) {
+            return containsOutput(wrapper, field);
+          })) return {};
+      std::vector<FilterOperand> operands;
+      for (const auto operand : condition.operands) {
+        if (const auto index = position({query.id, operand})) {
+          operands.push_back(*index);
+        } else {
+          const auto &value = modelExpression(plan, {query.id, operand});
+          if (value.kind != ExprKind::Number) return {};
+          operands.push_back(value.value);
+        }
+      }
+      return verifiedFilters.try_emplace({condition.kind, condition.value, std::move(operands)}, predicate)
+          .first->second;
+    };
+    const auto useState = [&](std::size_t input, AggregateState operation, ExprId predicate,
+                              ExpressionRef call, bool synthesized = false) {
+      const auto [entry, inserted] = stateOrdinals.try_emplace({input, operation, predicate}, states.size());
+      if (inserted) states.push_back({call, operation, predicate, synthesized});
       return entry->second;
     };
     for (std::size_t i = 0; i < project.keys.size(); ++i) {
@@ -3030,13 +3053,23 @@ class HepPlanner {
         if (!grouping[*index]) return id;
         continue;
       }
-      const auto name = nativeUnaryAggregate(ref);
+      auto callRef = ref;
+      ExprId predicate = 0;
+      const auto &result = modelExpression(plan, ref);
+      if (result.kind == ExprKind::AggregateFilter) {
+        if (result.operands.size() != 2) return id;
+        const auto verified = verifiedFilter(result.operands[1]);
+        if (!verified) return id;
+        predicate = *verified;
+        callRef.expression = result.operands.front();
+      }
+      const auto name = nativeUnaryAggregate(callRef);
       const bool average = name == "AVG";
       if (name != "MIN" && name != "MAX" && name != "COUNT" && name != "SUM" && !average) return id;
       const auto operation = name == "COUNT" ? AggregateState::Count :
                              name == "SUM" || average ? AggregateState::Sum :
                              name == "MIN" ? AggregateState::Min : AggregateState::Max;
-      const auto &call = modelExpression(plan, ref);
+      const auto &call = modelExpression(plan, callRef);
       const ExpressionRef argument{query.id, call.operands.front()};
       const auto &operand = modelExpression(plan, argument);
       const bool countRows = operation == AggregateState::Count && operand.kind == ExprKind::Star && operand.name.empty();
@@ -3054,11 +3087,11 @@ class HepPlanner {
       } else if (operation == AggregateState::Count) {
         if (integer(ref) != 64 || (!countRows && !integer(argument) && !decimal)) return id;
       } else if (!integer(argument) || integer(ref) != integer(argument)) return id;
-      AggregateOutput output{useState(*index, operation, ref, average), std::nullopt};
-      if (average) output.divisor = useState(*index, AggregateState::Count, ref, true);
+      AggregateOutput output{useState(*index, operation, predicate, callRef, average), std::nullopt};
+      if (average) output.divisor = useState(*index, AggregateState::Count, predicate, callRef, true);
       finalStates[i] = output;
     }
-    if (states.empty() || query.expressions.size() + 4 * states.size() + project.keys.size() > c.options.maxNodes)
+    if (states.empty() || query.expressions.size() + 5 * states.size() + project.keys.size() > c.options.maxNodes)
       return id;
 
     // Separate state slots let one source column serve as a group key and
@@ -3098,6 +3131,15 @@ class HepPlanner {
         c.charge(plan.program.types.accountedBytes() - before);
         partialRef.expression = appendExpression(partial);
         call = std::move(partial);
+      }
+      if (state.predicate) {
+        ModelExpression filtered;
+        filtered.kind = ExprKind::AggregateFilter;
+        filtered.origin = call.origin;
+        filtered.type = call.type;
+        filtered.sqlType = call.sqlType;
+        filtered.operands = {partialRef.expression, state.predicate};
+        partialRef.expression = appendExpression(std::move(filtered));
       }
       const auto field = "aggregate_state_" + std::to_string(i + 1);
       stateShape->columns.push_back({field, call.type, std::make_shared<const SqlType>(plan.program.types.get(call.sqlType))});
@@ -4527,7 +4569,7 @@ class HepPlanner {
           reason="中间左连接的匹配键唯一，后续条件和结果都未使用该输入，可以移除这一层而保持整行重数";
         if(selected==HepRule::ProjectOverSumToSum0)reason="每个窗口帧都保留当前行，且整数求和参数已验证非空。运行时可省去每帧的非空计数";
         if(selected==HepRule::AggregateMerge)reason="外层分组键是内层分组键的子集，已验证的同类型 MIN/MIN 与 MAX/MAX 可只聚合一次，保留 NULL 和全局空组";
-        if(selected==HepRule::AggregateUnionTranspose)reason="在 UNION ALL 分支先计算整数极值、COUNT 或 bigint 累加状态。AVG 共享精确 SUM 与非空 COUNT，保留原结果类型、NULL 和空输入";
+        if(selected==HepRule::AggregateUnionTranspose)reason="在 UNION ALL 分支先计算整数极值、计数及精确数值状态。FILTER 保留在各分支的聚合中；AVG 共享同条件的 SUM 和非空 COUNT，保留原结果类型与空组";
         if(selected==HepRule::AggregateProjectPullUpConstants)reason="已验证的筛选让部分整数分组键保持同值。聚合仅使用变化的键，投影恢复原类型的常量，至少保留一个分组键以维护空输入语义";
         if(selected==HepRule::AggregateGroupingSetsToUnion)reason="各分组集合独立聚合后用 UNION ALL 合并。缺席的键补入同类型 NULL，按分支计算 GROUPING，保留重复集合和空输入上的总计";
         if(selected==HepRule::ValuesReduce)reason="在已知类型的字面量 VALUES 行上预先计算整数/布尔过滤，或按列位置完成直接投影。保留列名、重复行和三值逻辑";

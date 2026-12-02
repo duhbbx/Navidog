@@ -342,8 +342,20 @@ void branchUnionExtrema() {
     check(!fired(optimize("SELECT COUNT(" + std::string(argument) + ") FROM (" + unionBody + ") u")),
           "aggregate preaggregation accepted an unverified COUNT argument");
   }
-  check(!fired(optimize("SELECT COUNT(*) FILTER (WHERE a > 0) FROM (" + unionBody + ") u")),
-        "aggregate preaggregation crossed an aggregate filter");
+  const auto filtered = optimize("SELECT g, COUNT(*) FILTER (WHERE a > 0) AS valid, "
+      "MIN(a) FILTER (WHERE b IS NULL) AS lowest, COUNT(*) FILTER (WHERE FALSE) AS absent "
+      "FROM (" + unionBody + ") u GROUP BY g ORDER BY g NULLS FIRST");
+  check(fired(filtered), "total predicates blocked branch aggregate preaggregation");
+  const auto filteredSql = opt::generatePlanSql(filtered.logical, filtered.heuristicRoot);
+  check(filteredSql.ok() && filteredSql.sql.find("FILTER (WHERE") != std::string::npos &&
+        filteredSql.sql.find("\"unused\"") == std::string::npos &&
+        sc::compile(pg, filteredSql.sql, {}, &catalog, names)->ok(),
+        filteredSql.diagnostics.empty() ? "filtered aggregates lost filters or pruning" : filteredSql.diagnostics.front().message);
+  for (const auto *filter : {"a + 1 > 0", "random() > 0.5", "a > 0 OR b > 0"}) {
+    const auto plan = optimize("SELECT COUNT(*) FILTER (WHERE " + std::string(filter) +
+                               ") AS n FROM (" + unionBody + ") u");
+    check(!fired(plan), "aggregate preaggregation crossed an unproven filter");
+  }
   const std::string bigRows = "SELECT g,amount,unused FROM branch_1 UNION ALL "
                               "SELECT g,amount,unused FROM branch_2 UNION ALL "
                               "SELECT g,amount,unused FROM branch_3";
@@ -385,6 +397,18 @@ void branchUnionExtrema() {
   check(decimalSql.sql.find("pg_catalog.numeric_div(") != std::string::npos &&
         decimalSql.sql.find("\"unused\"") == std::string::npos &&
         sc::compile(pg, decimalSql.sql, {}, &catalog, names)->ok(), "bounded decimal rollup lost its native types");
+  const auto conditions = optimize("SELECT g, SUM(price) FILTER (WHERE unused > 4) AS total, "
+      "AVG(price) FILTER (WHERE unused > 4) AS mean, COUNT(price) FILTER (WHERE unused > 4) AS n, "
+      "COUNT(price) FILTER (WHERE unused > 8) AS others "
+      "FROM (" + typedRows + ") u GROUP BY g ORDER BY g");
+  check(fired(conditions), "filtered numeric states could not be pushed into branches");
+  const auto conditionsSql = opt::generatePlanSql(conditions.logical, conditions.heuristicRoot);
+  check(conditionsSql.ok() && sc::compile(pg, conditionsSql.sql, {}, &catalog, names)->ok(),
+        conditionsSql.diagnostics.empty() ? "filtered numeric SQL did not reparse" : conditionsSql.diagnostics.front().message);
+  std::size_t filters = 0;
+  for (std::size_t i = 0; (i = conditionsSql.sql.find("FILTER (WHERE", i)) != std::string::npos; ++i)
+    ++filters;
+  check(filters == 9, "same filters should share sum and count; different filters must use separate states");
   const auto different = "SELECT price FROM branch_1 UNION ALL SELECT price FROM branch_10";
   check(!fired(optimize("SELECT SUM(price) FROM (" + std::string(different) + ") u")),
         "incompatible numeric typmods crossed a UNION ALL aggregate boundary");

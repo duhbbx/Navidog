@@ -1019,7 +1019,9 @@ class PlanRenderer {
         input.keys.size() != input.outputs.size() || ordinal >= input.keys.size())
       return false;
     const auto ref = input.keys[ordinal];
-    const auto &call = modelExpression(plan, ref);
+    const auto &expression = modelExpression(plan, ref);
+    const auto &call = expression.kind == ExprKind::AggregateFilter && expression.operands.size() == 2
+        ? modelExpression(plan, {ref.query, expression.operands.front()}) : expression;
     if (call.kind != ExprKind::Call || call.operands.size() != 1 || call.distinct || call.window)
       return false;
     const auto native = builtinOperator(Dialect::PostgreSQL, call.name, call.nameQuoted, 1);
