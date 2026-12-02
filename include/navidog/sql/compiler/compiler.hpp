@@ -1150,7 +1150,7 @@ using TriggerSyntax = BasicTrigger<NamePart, QualifiedName>;
 using ModelTrigger = BasicTrigger<std::string, std::vector<std::string>>;
 
 enum class CopyDirection { From, To };
-enum class CopyFormat { Text, Csv, Binary };
+enum class CopyFormat { Text, Csv, Binary, Json };
 enum class CopyHeader { Disabled, Enabled, Match };
 const char *copyFormatName(CopyFormat);
 const char *copyHeaderName(CopyHeader);
@@ -1158,9 +1158,10 @@ struct CopyOptions {
   CopyDirection direction = CopyDirection::From;
   std::optional<CopyFormat> format;
   std::optional<CopyHeader> header;
-  std::optional<bool> freeze;
+  std::optional<bool> freeze, forceArray;
   std::optional<std::string> delimiter, nullMarker, quote, escape, encoding;
   bool forceQuoteAll = false;
+  SourceRange formatOrigin, forceArrayOrigin;
 };
 template<class Name> struct BasicCopy : CopyOptions {
   std::vector<Name> columns, forceQuote, forceNotNull, forceNull;

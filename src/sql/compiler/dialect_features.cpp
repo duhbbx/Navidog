@@ -36,6 +36,7 @@ std::optional<MinimumVersion> featureVersion(DialectProfile profile, SqlFeature 
       return Version::Postgres14;
     break;
   case SqlFeature::PostgresConflictSelect:
+  case SqlFeature::PostgresCopyJson:
     if (profile.dialect == Dialect::PostgreSQL && profile.extension == SqlExtension::None)
       return Version::Postgres19;
     break;

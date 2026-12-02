@@ -1276,6 +1276,7 @@ void copyJson(std::ostream &out, const std::shared_ptr<const Spec> &copy, WriteN
   if (copy->format) out << ",\"format\":" << json(copyFormatName(*copy->format));
   if (copy->header) out << ",\"header\":" << json(copyHeaderName(*copy->header));
   if (copy->freeze) out << ",\"freeze\":" << (*copy->freeze ? "true" : "false");
+  if (copy->forceArray) out << ",\"forceArray\":" << (*copy->forceArray ? "true" : "false");
   const auto option = [&](std::string_view key, const std::optional<std::string> &value) {
     if (value) out << ',' << json(key) << ':' << json(*value);
   };

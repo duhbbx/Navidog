@@ -13,6 +13,7 @@ enum class SqlFeature {
   PostgresJsonPathOperators,
   PostgresGroupingQuantifier,
   PostgresConflictSelect,
+  PostgresCopyJson,
   WindowNullTreatment,
   WindowValuePosition,
   OracleExistenceGuard,

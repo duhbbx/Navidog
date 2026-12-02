@@ -1877,7 +1877,7 @@ public:
       copy->forceQuote = qualified(c, syntax.forceQuote);
       copy->forceNotNull = qualified(c, syntax.forceNotNull);
       copy->forceNull = qualified(c, syntax.forceNull);
-      if (const auto error = copyOptionError(*copy)) c.report(DiagnosticCode::InvalidQueryShape, s.range, *error);
+      if (const auto error = copyOptionError(*copy, s.range)) c.report(error->code, error->range, error->message);
       const auto checkColumns = [&](const auto &cols, const auto &parts, bool force) {
         std::set<std::string> seen;
         for (std::size_t i = 0; i < cols.size(); ++i) {

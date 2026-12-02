@@ -1020,8 +1020,21 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       issue(errors, q.origin, "SQLite maintenance requires equivalent file, index and statistics semantics");
     if (q.vacuum && source != target)
       issue(errors, q.origin, "PostgreSQL VACUUM changes storage and transaction behavior and requires an explicit target policy");
-    if (q.copy && source != target)
-      issue(errors, q.origin, "PostgreSQL COPY requires a matching client transfer protocol and data format");
+    if (q.copy) {
+      const auto &copy = *q.copy;
+      if (source != target)
+        issue(errors, q.origin, "PostgreSQL COPY requires a matching client transfer protocol and data format");
+      else if (featureStatus(target, targetLanguage, SqlFeature::PostgresCopyJson) != FeatureStatus::Available) {
+        if (copy.format == CopyFormat::Json)
+          errors.push_back({DiagnosticCode::UnsupportedVersion, copy.formatOrigin, "COPY FORMAT JSON requires a PostgreSQL 19 target"});
+        else if (copy.forceArray == false) {
+          auto native = std::make_shared<ModelCopy>(copy);
+          native->forceArray.reset();
+          change(Change::CopyOption, copy.forceArrayOrigin, "FORCE_ARRAY FALSE", "default row output");
+          q.copy = std::move(native);
+        }
+      }
+    }
     if (q.trigger && source != target)
       issue(errors, q.origin, "triggers need an explicit mapping for trigger rows, event timing, security, and transactional behavior");
     if(q.package && source!=target)

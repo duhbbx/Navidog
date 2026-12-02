@@ -1978,6 +1978,29 @@ int main() {
       relation(pg, "COPY public.ord|");
       relation(pg, "VACUUM (ANALYZE) public.ord|");
       expect(complete(pg, "COPY public.orders(am|", &catalog), "amount", CompletionKind::Column);
+      const auto suggestCopy = [&](std::string sql, int major = 19) {
+        lastCompletionInput = sql;
+        const auto cursor = sql.find('|');
+        sql.erase(cursor, 1);
+        CompletionOptions options;
+        options.language.postgresMajor = major;
+        return completeSql(pg, std::move(sql), cursor, &catalog, {"app", "public", pg}, options);
+      };
+      expect(suggestCopy("COPY (SELECT 1) T|"), "TO", CompletionKind::Keyword);
+      expect(suggestCopy("COPY public.orders F|"), "FROM", CompletionKind::Keyword);
+      expect(suggestCopy("COPY public.orders TO STD|"), "STDOUT", CompletionKind::Keyword);
+      expect(suggestCopy("COPY public.orders TO STDOUT WITH (FORMAT J|"), "JSON", CompletionKind::Keyword);
+      expect(suggestCopy("COPY public.orders TO STDOUT WITH (FORMAT JSON, FO|"), "FORCE_ARRAY", CompletionKind::Keyword);
+      expect(suggestCopy("COPY public.orders TO STDOUT WITH (FORMAT JSON, FORCE_ARRAY F|"), "FALSE", CompletionKind::Keyword);
+      check(!find(suggestCopy("COPY public.orders FROM STDIN WITH (FORMAT J|"), "JSON", CompletionKind::Keyword),
+            "COPY FROM offered the export-only JSON format");
+      check(!find(suggestCopy("COPY public.orders TO STDOUT WITH (FORMAT J|", 18), "JSON", CompletionKind::Keyword),
+            "PostgreSQL 18 offered the later JSON COPY format");
+      const auto jsonOptions = suggestCopy("COPY public.orders TO STDOUT WITH (FORMAT JSON, |");
+      check(!find(jsonOptions, "FORMAT", CompletionKind::Keyword) &&
+            !find(jsonOptions, "FORCE_QUOTE", CompletionKind::Keyword) &&
+            !find(jsonOptions, "DELIMITER", CompletionKind::Keyword),
+            "JSON COPY offered an incompatible or already specified option");
       expect(complete(pg, "VACUUM (ANALYZE) public.orders(am|", &catalog), "amount", CompletionKind::Column);
       const std::string merge = "MERGE INTO orders o USING users u ON o.user_id=u.id ";
       expect(complete(pg, merge + "WHEN MATCHED THEN UPDATE SET am|", &catalog), "amount", CompletionKind::Column);

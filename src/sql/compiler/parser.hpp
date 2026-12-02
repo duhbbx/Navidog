@@ -23,7 +23,7 @@ bool isOracleCursorAttribute(std::string_view);
 std::vector<std::string> sqlServerFullTextCatalogName(std::vector<std::string>,
                                                      const NameResolutionContext &);
 std::optional<Diagnostic> validateVirtualTableArgument(std::string_view, std::function<bool()> shouldStop);
-std::optional<std::string> copyOptionError(const ModelCopy &);
+std::optional<Diagnostic> copyOptionError(const ModelCopy &, SourceRange = {});
 void collectDdlExpressions(const DdlSyntax &, std::vector<ExprId> &);
 std::optional<Diagnostic> applyTableAlterations(
     TableDefinition &, const ModelDdl &, Dialect,

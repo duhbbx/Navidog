@@ -4822,6 +4822,68 @@ void groupingSetsAndBoundedExpansion() {
   CHECK(has(*compile(Dialect::PostgreSQL,"SELECT COUNT(*) FROM t GROUP BY CUBE(a,b,c);",small),DiagnosticCode::ResourceLimit));
   CHECK(has(*compile(Dialect::PostgreSQL,"SELECT COUNT(*) FROM t GROUP BY CUBE(a,b,c,d,e,f,g,h,i);"),DiagnosticCode::ResourceLimit));
 }
+void postgresCopyJson() {
+  constexpr auto pg = Dialect::PostgreSQL;
+  LanguageOptions current;
+  current.postgresMajor = 19;
+  auto older = current;
+  older.postgresMajor = 18;
+  const std::string source = "copy (select 1 as id, 'json' as force_array) to stdout "
+                             "with (format json, force_array, encoding 'UTF8', header false);";
+  const auto parsed = compile(pg, source, current);
+  success(*parsed);
+  const auto &copy = *parsed->model.front().copy;
+  CHECK(copy.format == CopyFormat::Json && copy.forceArray == true && copy.direction == CopyDirection::To);
+  CHECK(parsed->model.front().source && copy.header == CopyHeader::Disabled && copy.encoding == "UTF8");
+  CHECK(parsed->source.slice(copy.formatOrigin) == "json");
+  CHECK(parsed->source.slice(copy.forceArrayOrigin) == "force_array");
+  CHECK(dumpModel(*parsed).find("\"forceArray\":true") != std::string::npos);
+  const auto generated = generateSql(parsed->model, pg);
+  CHECK(generated.ok() && generated.sql.find("FORCE_ARRAY TRUE") != std::string::npos);
+  success(*compile(pg, generated.sql, current));
+  FormatOptions format;
+  format.language = current;
+  const auto formatted = formatSql(pg, source, {}, format);
+  CHECK(formatted.ok() && formatted.syntaxSupported && formatted.sql.find("FORMAT JSON, FORCE_ARRAY") != std::string::npos);
+  CHECK(formatted.sql.find("'json' AS force_array") != std::string::npos);
+  CHECK(formatSql(pg, formatted.sql, {}, format).sql == formatted.sql);
+  success(*compile(pg, formatted.sql, current));
+  CHECK(convertSql(pg, pg, source).ok());
+  CHECK(!convertSql(pg, Dialect::SQLServer, source).ok());
+  CHECK(!generateSql(parsed->model, Dialect::SQLServer).ok());
+  const auto unavailable = compile(pg, source, older);
+  CHECK(has(*unavailable, DiagnosticCode::UnsupportedVersion));
+  CHECK(unavailable->source.slice(unavailable->diagnostics.front().range) == "json");
+  auto yugabyte = current;
+  yugabyte.extension = SqlExtension::YugabyteDb;
+  CHECK(has(*compile(pg, source, yugabyte), DiagnosticCode::UnsupportedSyntax));
+  ConversionOptions downgrade;
+  downgrade.language = current;
+  downgrade.targetLanguage = older;
+  const auto rejected = convertSql(pg, pg, source, downgrade);
+  CHECK(!rejected.ok() && rejected.sql.empty() && rejected.diagnostics.front().code == DiagnosticCode::UnsupportedVersion);
+  CHECK(source.substr(rejected.diagnostics.front().range.begin, 4) == "json");
+
+  const std::string noop = "COPY (SELECT 1 AS id) TO STDOUT WITH (FORMAT CSV, FORCE_ARRAY FALSE);";
+  const auto preserved = convertSql(pg, pg, noop);
+  CHECK(preserved.ok() && preserved.sql.find("FORCE_ARRAY FALSE") != std::string::npos);
+  const auto compatible = convertSql(pg, pg, noop, downgrade);
+  CHECK(compatible.ok() && compatible.sql.find("FORCE_ARRAY") == std::string::npos && compatible.changes.size() == 1);
+  CHECK(compatible.changes.front().kind == ConversionChangeKind::CopyOption);
+  success(*compile(pg, compatible.sql, older));
+  CHECK(has(*compile(pg, noop, older), DiagnosticCode::UnsupportedVersion));
+  success(*compile(pg, "COPY t (id, label) TO STDOUT WITH (FORCE_ARRAY ON, FORMAT 'json');", current));
+  success(*compile(pg, "COPY t FROM STDIN WITH (FORMAT CSV, FORCE_ARRAY FALSE);", current));
+  success(*compile(pg, "COPY (SELECT 1 AS id) TO STDOUT WITH (FORMAT CSV, FORCE_QUOTE (id));", current));
+  for (const auto *invalid : {
+         "COPY t FROM STDIN WITH (FORMAT JSON);",
+         "COPY t TO STDOUT WITH (FORMAT CSV, FORCE_ARRAY);",
+         "COPY t TO STDOUT WITH (FORMAT JSON, HEADER TRUE);",
+         "COPY t TO STDOUT WITH (FORMAT JSON, FREEZE);",
+         "COPY t TO STDOUT WITH (FORMAT JSON, DELIMITER ',');",
+         "COPY t TO STDOUT WITH (FORMAT JSON, FORCE_ARRAY, FORCE_ARRAY FALSE);"})
+    CHECK(has(*compile(pg, invalid, current), DiagnosticCode::InvalidQueryShape));
+}
 void postgresConflictSelect() {
   constexpr auto pg = Dialect::PostgreSQL;
   LanguageOptions language;
@@ -5908,6 +5970,7 @@ int main() {
       {"PostgreSQL grouping quantifiers normalize bound duplicates and support safe downgrade", postgresGroupingQuantifier},
       {"PostgreSQL 19 conflict selection binds incoming rows and preserves row locks", postgresConflictSelect},
       {"PostgreSQL 19 window NULL treatment preserves named frames and checks target versions", postgresWindowNullTreatments},
+      {"PostgreSQL 19 COPY JSON retains stream options and gates target versions", postgresCopyJson},
       {"Oracle, MySQL and SQL Server window modifiers use their own syntax and version policy", dialectWindowModifiers},
       {"ClickHouse time-series fill and interpolation preserve AST, model and format", clickHouseTimeSeriesFill},
       {"H2 keyed MERGE lowering and native generation", h2KeyedMerge},

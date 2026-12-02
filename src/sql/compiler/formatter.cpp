@@ -1583,6 +1583,10 @@ FormatResult runFormat(Dialect dialect, std::string source,
             token->contextualKeyword |= token->kind == TokenKind::Word && !token->identifier;
         };
         if (statement.tiDbRecovery) markTraversal(statement.tiDbRecovery->origin);
+        if (statement.copy) {
+          if (statement.copy->format) markTraversal(statement.copy->formatOrigin);
+          if (statement.copy->forceArray) markTraversal(statement.copy->forceArrayOrigin);
+        }
         for (const auto &cte : statement.ctes) {
           if (cte.search) markTraversal(cte.search->origin);
           if (cte.cycle) markTraversal(cte.cycle->origin);

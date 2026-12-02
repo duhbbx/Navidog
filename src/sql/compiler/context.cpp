@@ -291,6 +291,7 @@ const char *copyFormatName(CopyFormat format) {
   case CopyFormat::Text: return "text";
   case CopyFormat::Csv: return "csv";
   case CopyFormat::Binary: return "binary";
+  case CopyFormat::Json: return "json";
   }
   return "";
 }

@@ -3743,7 +3743,10 @@ public:
           bool(q.source) == bool(q.target) || (q.source && (from || !copy.columns.empty())) ||
           (!from && q.where) || (copy.forceQuoteAll && !copy.forceQuote.empty()))
         fail("invalid PostgreSQL COPY transfer shape", DiagnosticCode::InvalidQueryShape);
-      if (const auto error = copyOptionError(copy)) fail(*error, DiagnosticCode::InvalidQueryShape);
+      if ((copy.format == CopyFormat::Json || copy.forceArray) &&
+          !hasFeatureGrammar(program.sourceProfile(), SqlFeature::PostgresCopyJson))
+        fail("COPY JSON options require the native PostgreSQL profile");
+      if (const auto error = copyOptionError(copy)) fail(error->message, error->code);
       const auto names = [&](const auto &columns) {
         put("(");
         separated(columns, [&](const auto &column) { identifier(column); });
@@ -3775,6 +3778,7 @@ public:
         option("HEADER"); put(copyHeaderName(*copy.header));
       }
       if (copy.freeze) { option("FREEZE"); put(*copy.freeze ? "TRUE" : "FALSE"); }
+      if (copy.forceArray) { option("FORCE_ARRAY"); put(*copy.forceArray ? "TRUE" : "FALSE"); }
       const auto stringOption = [&](std::string_view label, const std::optional<std::string> &value) {
         if (value) { option(label); literal(*value); }
       };
