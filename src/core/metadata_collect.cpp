@@ -285,10 +285,22 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         "WHERE a.data_level=0 AND a.position>0 AND " + packageMembers +
         " ORDER BY p.object_id,p.subprogram_id,a.position";
   } else if (p.driver == DatabaseKind::SQLServer) {
-    auto current = query("SELECT SCHEMA_NAME(),CASE WHEN 'a' COLLATE "
-                         "DATABASE_DEFAULT='A' THEN 0 ELSE 1 END",
-                         1);
+    const auto current = query("SELECT SCHEMA_NAME(),CASE WHEN 'a' COLLATE "
+                               "DATABASE_DEFAULT='A' THEN 0 ELSE 1 END", 1);
     out.caseSensitive = current.rows.value(0).value(1).toBool();
+    if (!searchOnly) {
+      try {
+        const auto capability = query(
+            "SELECT compatibility_level FROM sys.databases WHERE database_id=DB_ID()", 1);
+        bool known = false;
+        const auto level = capability.rows.value(0).value(0).toInt(&known);
+        if (known && level > 0 && level <= 255)
+          out.sqlServerCompatibilityLevel = level;
+      } catch (const std::exception &) {
+        if (cancel->load()) throw;
+        // Visibility of database properties is independent of object metadata.
+      }
+    }
     out.searchPath = QStringList{
         schema.isEmpty() ? current.rows.value(0).value(0).toString() : schema};
     if (!out.searchPath.contains("dbo"))

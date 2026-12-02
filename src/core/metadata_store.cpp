@@ -188,6 +188,8 @@ MetadataStore::MetadataStore(const QString &path)
           "CREATE TABLE IF NOT EXISTS row_security_disabled(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
           "PRIMARY KEY(scope,object_key),FOREIGN KEY(scope,object_key) "
           "REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
+          "CREATE TABLE IF NOT EXISTS sqlserver_scope_properties(scope TEXT PRIMARY KEY REFERENCES scopes(cache_key) "
+          "ON DELETE CASCADE,compatibility_level INTEGER NOT NULL CHECK(compatibility_level BETWEEN 1 AND 255));"
           "CREATE TABLE IF NOT EXISTS definition_scopes(scope TEXT PRIMARY KEY REFERENCES scopes(cache_key) "
           "ON DELETE CASCADE,complete INTEGER NOT NULL);"
           "CREATE TABLE IF NOT EXISTS object_definitions(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
@@ -224,6 +226,11 @@ MetadataSnapshotPtr MetadataStore::load(const QString &key) {
   out->columnsComplete = scope.number(9);
   out->routinesComplete = scope.number(10);
   out->caseSensitive = scope.number(11);
+  if (out->driver == DatabaseKind::SQLServer) {
+    Stmt properties(d->db, "SELECT compatibility_level FROM sqlserver_scope_properties WHERE scope=?");
+    properties.bind(1, key);
+    if (properties.row()) out->sqlServerCompatibilityLevel = int(properties.number(0));
+  }
   for (const auto &value :
        QJsonDocument::fromJson(scope.text(12).toUtf8()).array())
     out->searchPath << value.toString();
@@ -457,6 +464,13 @@ void MetadataStore::replace(const MetadataSnapshot &s, qint64 expectedGeneration
                        QJsonDocument(path).toJson(QJsonDocument::Compact)));
     scope.bind(15, QDateTime::currentMSecsSinceEpoch());
     scope.done();
+    if (s.driver == DatabaseKind::SQLServer && s.sqlServerCompatibilityLevel &&
+        *s.sqlServerCompatibilityLevel > 0 && *s.sqlServerCompatibilityLevel <= 255) {
+      Stmt properties(d->db, "INSERT INTO sqlserver_scope_properties VALUES(?,?)");
+      properties.bind(1, s.key);
+      properties.bind(2, *s.sqlServerCompatibilityLevel);
+      properties.done();
+    }
     if (s.definitionsRead) {
       Stmt definitions(d->db, "INSERT INTO definition_scopes VALUES(?,?)");
       definitions.bind(1, s.key);

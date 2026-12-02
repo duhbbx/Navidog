@@ -1211,6 +1211,48 @@ private slots:
       auto check=compile(Dialect::SQLite,"SELECT n FROM owned_objects",{},&catalog,context);QVERIFY(check->ok());
       QCOMPARE(db->execute("SELECT COUNT(*) FROM owned_objects",{},token).rows[0][0].toInt(),0);
     }
+    void sqlServerScopeMetadataKeepsCompatibilityAndCollation() {
+      using namespace navidog;
+      using namespace navidog::sql::compiler;
+      QTemporaryDir storage;
+      QVERIFY(storage.isValid());
+      MetadataSnapshot fixture;
+      fixture.key = "sqlserver-scope-compiler-test";
+      fixture.profileId = "owned-profile";
+      fixture.identity = "owned-server";
+      fixture.database = "legacy";
+      fixture.schema = "dbo";
+      fixture.driver = DatabaseKind::SQLServer;
+      fixture.sqlServerCompatibilityLevel = 150;
+      fixture.caseSensitive = true;
+      fixture.refreshedMs = QDateTime::currentMSecsSinceEpoch();
+      fixture.verified = true;
+      const auto live = std::make_shared<const MetadataSnapshot>(fixture);
+      ServerVersionOptions defaults;
+      defaults.sqlServerMajor = 16;
+      auto versions = compilerVersionsWithMetadata(defaults, DatabaseKind::SQLServer, "legacy", live);
+      QCOMPARE(versions.sqlServerCompatibilityLevel.value_or(0), 150);
+      QVERIFY(versions.sqlServerCaseSensitiveIdentifiers.value_or(false));
+      QVERIFY(compilerVersionsWithMetadata(defaults, DatabaseKind::SQLServer, "other", live) == defaults);
+      QVERIFY(compilerVersionsWithMetadata(defaults, DatabaseKind::PostgreSQL, "legacy", live) == defaults);
+      auto explicitOverrides = defaults;
+      explicitOverrides.sqlServerCompatibilityLevel = 160;
+      explicitOverrides.sqlServerCaseSensitiveIdentifiers = false;
+      QVERIFY(compilerVersionsWithMetadata(explicitOverrides, DatabaseKind::SQLServer, "legacy", live) == explicitOverrides);
+      MetadataStore store(storage.filePath("metadata.sqlite"));
+      store.replace(fixture);
+      auto cached = store.load(fixture.key);
+      QVERIFY(cached);
+      QCOMPARE(cached->sqlServerCompatibilityLevel.value_or(0), 150);
+      QVERIFY(compilerVersionsWithMetadata(defaults, DatabaseKind::SQLServer, "legacy", cached) == defaults);
+      fixture.invalidated = true;
+      QVERIFY(compilerVersionsWithMetadata(defaults, DatabaseKind::SQLServer, "legacy",
+                 std::make_shared<const MetadataSnapshot>(fixture)) == defaults);
+      fixture.sqlServerCompatibilityLevel.reset();
+      store.replace(fixture);
+      cached = store.load(fixture.key);
+      QVERIFY(cached && !cached->sqlServerCompatibilityLevel);
+    }
     void sqlServerIndexKeyMetadataKeepsTableOwnershipAndOrder() {
       using namespace navidog;
       using namespace navidog::sql::compiler;

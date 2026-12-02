@@ -90,7 +90,7 @@ public:
     QString diagnosticAtPosition(int position) const;
     QString diagnosticStatus() const { return diagnosticStatus_; }
     navidog::sql::compiler::SqlExtension sqlExtension() const { return extension_; }
-    const navidog::sql::compiler::ServerVersionOptions &serverVersions() const { return serverVersions_; }
+    navidog::sql::compiler::ServerVersionOptions serverVersions() const;
 signals:
     void largeDocumentChanged(bool);
     void highlightDialectChanged();
@@ -141,6 +141,9 @@ private:
     void refreshDiagnostics();
     QString diagnosticStatus_;
     navidog::sql::compiler::ServerVersionOptions serverVersions_;
+    navidog::DatabaseKind diagnosticKind_ = navidog::DatabaseKind::Unknown;
+    QString diagnosticDatabase_;
+    navidog::MetadataSnapshotPtr compilerMetadata_;
     navidog::sql::compiler::SqlExtension extension_ = navidog::sql::compiler::SqlExtension::None;
     void updateEditorSelections();
     void scheduleEditorSelections();

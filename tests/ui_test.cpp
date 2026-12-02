@@ -1973,6 +1973,28 @@ private slots:
         QTest::keyClick(&editor, Qt::Key_Tab);
         QCOMPARE(editor.toPlainText(), QString("SELECT o.user_id FROM order_items o"));
     }
+    void sqlServerEditorUsesTheSelectedDatabaseCompatibility() {
+        using namespace navidog;
+        sql::compiler::ServerVersionOptions options;
+        options.sqlServerMajor = 16;
+        SqlEditor editor;
+        editor.setDiagnosticContext(DatabaseKind::SQLServer, "legacy", "dbo", false, options);
+        auto metadata = std::make_shared<MetadataSnapshot>();
+        metadata->driver = DatabaseKind::SQLServer;
+        metadata->database = "legacy";
+        metadata->schema = "dbo";
+        metadata->caseSensitive = true;
+        metadata->sqlServerCompatibilityLevel = 150;
+        metadata->verified = true;
+        metadata->refreshedMs = QDateTime::currentMSecsSinceEpoch();
+        editor.setMetadataSnapshot(metadata);
+        QCOMPARE(editor.serverVersions().sqlServerCompatibilityLevel.value_or(0), 150);
+        QVERIFY(editor.serverVersions().sqlServerCaseSensitiveIdentifiers.value_or(false));
+        editor.setDiagnosticContext(DatabaseKind::SQLServer, "modern", "dbo", false, options);
+        QVERIFY(editor.serverVersions() == options);
+        editor.setMetadataSnapshot(metadata);
+        QVERIFY(editor.serverVersions() == options);
+    }
     void procedureDesignerCompletesVariablesAndCachedRelations() {
         using namespace navidog;
         QTemporaryDir directory;

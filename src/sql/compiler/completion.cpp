@@ -1793,7 +1793,12 @@ class Completer {
     if (namedWindowCompletion() && cursorQuery && (sqlServer || !partitions))
       for (const auto &window:cursorQuery->namedWindows) {
         stop();
-        if (declaration && fold(window.name) == fold(canonical(before[*windowOpening - 2]))) continue;
+        if (declaration) {
+          const auto declared = canonical(before[*windowOpening - 2]);
+          const bool same = options.language.sqlServerCaseSensitiveIdentifiers.value_or(false) ?
+              window.name == declared : fold(window.name) == fold(declared);
+          if (same) continue;
+        }
         if (copied && ((!sqlServer && !window.specification.frameUnit.empty()) ||
             (frame && !window.specification.frameUnit.empty()) ||
             (partitions && window.specification.partitions) ||

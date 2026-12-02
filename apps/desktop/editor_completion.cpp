@@ -301,7 +301,7 @@ void SqlCompletionController::start() {
   task->cursor = snapshot.second;
   task->kind = kind_;
   task->calciteExtensions=calciteExtensions_;
-  task->versions = serverVersions_;
+  task->versions = navidog::compilerVersionsWithMetadata(serverVersions_, kind_, database_, metadata_);
   task->database = database_;
   task->schema = schema_;
   task->metadata = metadata_;

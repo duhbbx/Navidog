@@ -674,6 +674,9 @@ void SqlEditor::setDiagnosticContext(navidog::DatabaseKind kind,
   extension_ = navidog::compilerExtensionFor(kind);
   setHighlightDialect(displayDialect(kind));
   highlighter_->setCommandMode(navidog::isCommandDatabase(kind) ? kind : navidog::DatabaseKind::Unknown);
+  if (diagnosticKind_ != kind || diagnosticDatabase_ != database) compilerMetadata_.reset();
+  diagnosticKind_ = kind;
+  diagnosticDatabase_ = database;
   serverVersions_ = versions;
   diagnosticController_->setContext(kind, database, schema, calciteExtensions, versions);
   completionController_->setContext(kind, database, schema, calciteExtensions, versions);
@@ -821,8 +824,13 @@ void SqlEditor::setMetadataSyncState(const QString &state) {
     diagnosticController_->invalidate();
 }
 
+navidog::sql::compiler::ServerVersionOptions SqlEditor::serverVersions() const {
+  return navidog::compilerVersionsWithMetadata(serverVersions_, diagnosticKind_, diagnosticDatabase_, compilerMetadata_);
+}
+
 void SqlEditor::setMetadataSnapshot(navidog::MetadataSnapshotPtr snapshot,
                                     QVector<navidog::MetadataSnapshotPtr> related) {
+  compilerMetadata_ = snapshot;
   diagnosticController_->setMetadataSnapshot(snapshot);
   completionController_->setMetadataSnapshot(std::move(snapshot), std::move(related));
 }

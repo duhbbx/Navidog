@@ -112,12 +112,14 @@ struct ServerVersionOptions {
   bool mysqlLegacyLockPriority = false; // MySQL removed LOW_PRIORITY WRITE table locks in 8.4.
   std::optional<int> postgresMajor, oracleMajor, oracleReleaseUpdate, sqlServerMajor;
   std::optional<int> sqlServerCompatibilityLevel;
+  std::optional<bool> sqlServerCaseSensitiveIdentifiers;
   std::optional<std::pair<int, int>> mariaDbVersion;
   std::optional<MySqlVersion> mySqlVersion;
   bool operator==(const ServerVersionOptions &other) const {
     return postgresMajor == other.postgresMajor && oracleMajor == other.oracleMajor &&
         oracleReleaseUpdate == other.oracleReleaseUpdate && sqlServerMajor == other.sqlServerMajor &&
         sqlServerCompatibilityLevel == other.sqlServerCompatibilityLevel &&
+        sqlServerCaseSensitiveIdentifiers == other.sqlServerCaseSensitiveIdentifiers &&
         mySqlVersion == other.mySqlVersion && mariaDbVersion == other.mariaDbVersion &&
         mysqlLegacyLockPriority == other.mysqlLegacyLockPriority;
   }

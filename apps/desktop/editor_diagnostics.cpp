@@ -702,7 +702,7 @@ void SqlDiagnosticController::launch() {
   task->source = source_();
   task->kind = kind_;
   task->calciteExtensions=calciteExtensions_;
-  task->versions = serverVersions_;
+  task->versions = navidog::compilerVersionsWithMetadata(serverVersions_, kind_, database_, snapshot_);
   task->database = database_;
   task->schema = schema_;
   task->revision = revision_;

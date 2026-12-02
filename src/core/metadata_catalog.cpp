@@ -4,6 +4,18 @@
 #include <map>
 #include <set>
 namespace navidog {
+sql::compiler::ServerVersionOptions compilerVersionsWithMetadata(
+    sql::compiler::ServerVersionOptions versions, DatabaseKind kind, const QString &database,
+    const MetadataSnapshotPtr &snapshot) {
+  if (kind != DatabaseKind::SQLServer || !snapshot || snapshot->driver != kind ||
+      snapshot->database != database || !snapshot->usable())
+    return versions;
+  if (!versions.sqlServerCompatibilityLevel)
+    versions.sqlServerCompatibilityLevel = snapshot->sqlServerCompatibilityLevel;
+  if (!versions.sqlServerCaseSensitiveIdentifiers)
+    versions.sqlServerCaseSensitiveIdentifiers = snapshot->caseSensitive;
+  return versions;
+}
 namespace {
 std::optional<sql::compiler::Dialect> compilerDialect(DatabaseKind kind) {
   return compilerDialectFor(kind);

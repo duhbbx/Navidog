@@ -4226,6 +4226,11 @@ void sqlServerNamedWindows() {
           return change.kind == ConversionChangeKind::WindowDeclaration;
         }) == 2);
   success(*compile(server, converted.sql, previousServer));
+  auto caseSensitive = current;
+  caseSensitive.sqlServerCaseSensitiveIdentifiers = true;
+  success(*compile(server, "SELECT SUM(v) OVER A FROM t WINDOW A AS (), a AS ()", caseSensitive));
+  CHECK(!compile(server, "SELECT SUM(v) OVER A FROM t WINDOW a AS ()", caseSensitive)->ok());
+  success(*compile(server, "SELECT SUM(v) OVER A FROM t WINDOW a AS ()", current));
   for (const auto *valid : {
          "SELECT SUM(v) OVER (Base) FROM t WINDOW base AS (ORDER BY id ROWS UNBOUNDED PRECEDING)",
          "SELECT SUM(v) OVER (base ORDER BY id) FROM t WINDOW base AS (PARTITION BY bucket)",

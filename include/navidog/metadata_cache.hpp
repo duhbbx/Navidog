@@ -49,6 +49,7 @@ public:
 struct MetadataSnapshot {
   QString key, profileId, identity, database, schema, serverVersion;
   DatabaseKind driver = DatabaseKind::Unknown;
+  std::optional<int> sqlServerCompatibilityLevel;
   QStringList searchPath;
   QVector<MetadataObject> objects;
   std::shared_ptr<const PlannerStatisticsSnapshot> statistics;
@@ -68,6 +69,10 @@ struct MetadataSnapshot {
   }
 };
 using MetadataSnapshotPtr = std::shared_ptr<const MetadataSnapshot>;
+// Database and collation facts are scoped to the selected database and a
+// verified snapshot. Explicit compiler overrides retain precedence.
+sql::compiler::ServerVersionOptions compilerVersionsWithMetadata(
+    sql::compiler::ServerVersionOptions, DatabaseKind, const QString &database, const MetadataSnapshotPtr &);
 void prepareMetadataTypeFacts(MetadataSnapshot &,const Cancellation & = {});
 struct MetadataResult {
   MetadataSnapshotPtr snapshot;

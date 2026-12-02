@@ -289,7 +289,9 @@ void Parser::requireNamedWindows() const {
 std::string Parser::windowName(const NamePart &part) const {
   auto value = canonicalIdentifier(
       context_.dialect, context_.ast.identifier(part.identifier), part.quoted);
-  if (dmlGrammar().mysql || context_.dialect == Dialect::SQLite || context_.dialect == Dialect::SQLServer)
+  const bool sqlServerIgnoreCase = context_.dialect == Dialect::SQLServer &&
+      !context_.options.sqlServerCaseSensitiveIdentifiers.value_or(false);
+  if (dmlGrammar().mysql || context_.dialect == Dialect::SQLite || sqlServerIgnoreCase)
     for (auto &c : value)
       if (c >= 'A' && c <= 'Z')
         c += 32;
