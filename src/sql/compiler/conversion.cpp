@@ -461,7 +461,7 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
     if (isRoutineStart(dialect, tokens, i)) {
       ++result.routines;
       auto routine = compileRoutinePrefix(dialect, normalized.substr(begin),
-                                          options, activeCatalog, names);
+                                          options, activeCatalog, context.namesAtStatement(names));
       errors = routine.diagnostics;
       shift(routine.runtimeDiagnostics, begin);
       for (auto &warning : routine.runtimeDiagnostics)
@@ -713,6 +713,27 @@ bool lowerTarget(ModelProgram &model, Dialect target,
               "DML modifiers/multi-target/ordering/row limits need a "
               "deterministic target rewrite");
       if (q.kind == StatementKind::Update) {
+        if (source == Dialect::Oracle && q.target) {
+          const auto &table = *q.target;
+          for (const auto &assignment : q.assignments)
+            for (const auto id : assignment.targets) {
+              auto &lhs = q.expressions.at(id);
+              if (lhs.kind != ExprKind::Name || lhs.name.size() < 2) continue;
+              const bool matchedBinding = lhs.binding && q.targetTable && lhs.binding->scope == q.id &&
+                  lhs.binding->table == *q.targetTable;
+              const bool matchedSpelling = table.alias.empty()
+                  ? lhs.name.size() - 1 <= table.name.size() &&
+                    std::equal(lhs.name.rbegin() + 1, lhs.name.rend(), table.name.rbegin())
+                  : lhs.name.size() == 2 && lhs.name.front() == table.alias;
+              if (!matchedBinding && !matchedSpelling) {
+                issue(errors, lhs.origin, "Oracle SET qualifier could not be bound to the update target");
+                continue;
+              }
+              lhs.name.erase(lhs.name.begin(), lhs.name.end() - 1);
+              if (!lhs.nameQuoted.empty()) lhs.nameQuoted.erase(lhs.nameQuoted.begin(), lhs.nameQuoted.end() - 1);
+              change(Change::UpdateTarget, lhs.origin, "Oracle qualified assignment", "target column assignment");
+            }
+        }
         if (mysqlFamily(source) != mysqlFamily(target) &&
             q.assignments.size() > 1) {
           // MySQL single-table assignments read earlier updated values; the
@@ -874,6 +895,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         }))
       issue(errors, q.origin, "CTE materialization and evaluation sharing require matching target semantics");
     if (source != target) {
+      if (q.limitUnit == RowLimitUnit::Percent)
+        issue(errors, q.origin, "Oracle percentage pagination requires matching percentage, offset and ties semantics");
       if (q.limit || q.offset) {
         const auto simple=[&](ExprId id) {
           if (!id) return true;
@@ -1658,6 +1681,11 @@ bool lowerTarget(ModelProgram &model, Dialect target,
   if (!errors.empty())
     return false;
   model.sourceDialect = target;
+  model.sourceExtension = SqlExtension::None;
+  if (options.targetLanguage && isMySqlDialect(target)) {
+    model.mysqlNoBackslashEscapes = options.targetLanguage->mysqlNoBackslashEscapes;
+    model.mysqlPipesAsConcat = options.targetLanguage->mysqlPipesAsConcat;
+  }
   return true;
 }
 bool lowerTarget(ModelProgram &model, Dialect target, const ConversionOptions &options,
@@ -1676,8 +1704,19 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
   ConversionResult result;
   result.source = source;
   result.target = target;
-  auto targetLanguage = options.language;
+  auto targetLanguage = options.targetLanguage.value_or(options.language);
+  if (options.targetLanguage && targetLanguage.extension != SqlExtension::None) {
+    issue(result.diagnostics, {}, "the conversion target has no SQL emitter for this dialect extension");
+    return result;
+  }
   targetLanguage.extension = SqlExtension::None;
+  if (options.targetLanguage && options.language.shouldStop) {
+    const auto stopSource = options.language.shouldStop;
+    const auto stopTarget = targetLanguage.shouldStop;
+    targetLanguage.shouldStop = [stopSource, stopTarget] {
+      return stopSource() || (stopTarget && stopTarget());
+    };
+  }
   try {
     std::vector<std::size_t> separators;
     auto normalized = normalizeConversionScript(source, text, options.language,
@@ -1728,7 +1767,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
       if (isRoutineStart(source, stream, cursor)) {
         auto routine =
             compileRoutinePrefix(source, normalized.substr(begin),
-                                 options.language, &context, options.names);
+                                 options.language, &context, context.namesAtStatement(options.names));
         if (!routine.ok()) {
           result.diagnostics = routine.diagnostics;
           shift(result.diagnostics, begin);

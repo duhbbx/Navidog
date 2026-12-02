@@ -134,7 +134,7 @@ EstimatedPlanView::EstimatedPlanView(QWidget *parent):QWidget(parent) {
   connect(copy_,&QToolButton::clicked,this,[this]{try{QApplication::clipboard()->setText(QString::fromUtf8(navidog::estimatedPlanJson(plan_)));}catch(const std::exception &e){QMessageBox::warning(this,"复制失败",QString::fromUtf8(e.what()));}});
   auto exportData=[this](bool raw){try{
     auto bytes=raw?plan_.raw:navidog::estimatedPlanJson(plan_);const bool xml=raw && plan_.format.contains("xml");
-    const bool text = raw && (plan_.format == "cockroach-text" || plan_.format.endsWith("-fragments"));
+    const bool text = raw && (plan_.format.endsWith("-text") || plan_.format.endsWith("-fragments"));
     auto path=navidog::ui::chooseExportFile(this,"导出数据库估计计划",exportContext_,raw?"原始执行计划":"执行计划",
         xml?"SQL Server 计划 (*.sqlplan);;XML (*.xml)":text?"文本 (*.txt)":"JSON (*.json)");
     if(path.isEmpty())return;QSaveFile file(path);if(!file.open(QIODevice::WriteOnly) || file.write(bytes)!=bytes.size() || !file.commit())throw std::runtime_error(file.errorString().toStdString());
@@ -174,6 +174,16 @@ void EstimatedPlanView::setPlan(const navidog::EstimatedPlan &plan) {
   request_->setDatabaseKind(plan.driver);
   request_->setSourceSql(request.left(512 * 1024));
   request_->setFormattingEnabled(!truncated && request.size() <= 512 * 1024 && !r.commands.isEmpty());
+  const bool h2Text = plan.format == "h2-text" && !plan.raw.isEmpty();
+  for (const auto *name : {"planTreeMode", "planTableMode"})
+    if (auto *mode = findChild<QToolButton *>(name)) mode->setEnabled(!h2Text);
+  if (h2Text) {
+    status_->setText(plan.warning);
+    pages_->setCurrentIndex(2);
+    if (auto *rawMode = findChild<QToolButton *>("planRawMode")) rawMode->setChecked(true);
+    details_->hide();
+    return;
+  }
   if(!plan.complete){status_->setText(plan.warning.isEmpty()?"点击“解释”，读取当前数据库的估计执行计划。":plan.warning+"；可切换原文或原始结果查看。");return;}
   struct Work {int id,parentId,depth;QStandardItem *parent;};QVector<Work> work;
   for(auto it=plan.roots.rbegin();it!=plan.roots.rend();++it)work.append({*it,-1,0,model_->invisibleRootItem()});

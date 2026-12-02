@@ -96,6 +96,7 @@ codesign --force --deep --sign - "$stage_dir"
 codesign --verify --deep --strict "$stage_dir"
 if [[ "${NAVIDOG_PACKAGE_SMOKE_TEST:-1}" == 1 ]]; then
   "$stage_dir/Contents/MacOS/navidog" --version
+  "$stage_dir/Contents/MacOS/navidog" --verify-app-icon
   if [[ -x "$build_dir/jdbc/runtime/bin/java" ]]; then
     "$build_dir/jdbc/runtime/bin/java" -version
   fi

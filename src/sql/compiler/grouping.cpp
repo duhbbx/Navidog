@@ -69,6 +69,20 @@ class Grouping {
       return {};
     return std::to_string(*table) + ":" + e.name.back();
   }
+  std::size_t unaryNotShape(std::size_t child) {
+    const auto key = "boolean-not:" + std::to_string(child);
+    return shapes.emplace(key, shapes.size() + 1).first->second;
+  }
+  std::optional<std::size_t> positiveJsonPredicateShape(const ModelExpression &e, std::size_t depth) {
+    const auto child = fingerprint(e.operands.front(), depth + 1);
+    if (!child) return {};
+    const auto &predicate = *e.postgresJsonPredicate;
+    const auto kind = predicate.kind == PostgresJsonPredicateKind::Default
+        ? PostgresJsonPredicateKind::Value : predicate.kind;
+    const auto key = "postgres-json-predicate:" + std::to_string(int(kind)) + ':' +
+        std::to_string(predicate.keys == PostgresJsonKeys::WithUnique) + ':' + std::to_string(*child);
+    return shapes.emplace(key, shapes.size() + 1).first->second;
+  }
   std::optional<std::size_t> fingerprint(ExprId id, std::size_t depth = 0) {
     budget();
     if (auto found = fingerprints.find(id); found != fingerprints.end())
@@ -82,7 +96,7 @@ class Grouping {
     // Cast identities, routine OIDs/search paths and structurally identical
     // subqueries require richer type/catalog facts. Their arena IDs or raw
     // spellings alone cannot prove that two expressions differ.
-    if (e.query || e.kind == ExprKind::Cast || e.kind == ExprKind::Convert ||
+    if (e.query || (e.postgresJson && e.castType) || e.kind == ExprKind::Cast || e.kind == ExprKind::Convert ||
         (e.kind == ExprKind::Call && e.name.size() != 1)) {
       active.erase(id);
       fingerprints[id] = std::nullopt;
@@ -92,7 +106,12 @@ class Grouping {
     if (e.outputColumn && *e.outputColumn < q.projections.size())
       result =
           fingerprint(q.projections[*e.outputColumn].expression, depth + 1);
-    else {
+    else if (e.postgresJsonPredicate) {
+      result = positiveJsonPredicateShape(e, depth);
+      if (result && e.postgresJsonPredicate->negated) result = unaryNotShape(*result);
+    } else if (e.kind == ExprKind::Unary && e.value == "NOT") {
+      if (const auto child = fingerprint(e.operands.front(), depth + 1)) result = unaryNotShape(*child);
+    } else {
       std::ostringstream key;
       key << int(e.kind) << ':' << e.localSymbol << ':' << e.distinct << ':'
           << e.query << ':';
@@ -114,7 +133,20 @@ class Grouping {
         for (const auto &order : e.postgresAggregateOrder->ordering)
           key << order.descending << ':' << order.nulls << ':';
       }
-      if (e.jsonConstructor) key << "json:" << int(e.jsonConstructor->nullPolicy) << ':' << e.jsonConstructor->returningJson << ':';
+      if (e.jsonConstructor) {
+        const auto &json = *e.jsonConstructor;
+        key << "json:" << int(json.nullPolicy) << ':' << json.returningJson << ':' << json.aggregate << ':';
+        if (json.ordering)
+          for (const auto &order : *json.ordering) key << order.descending << ':';
+      }
+      if (e.postgresJson) {
+        const auto &json = *e.postgresJson;
+        key << "postgres-json:" << int(json.function) << ':' << int(json.inputFormat) << ':'
+            << int(json.outputFormat) << ':' << int(json.wrapper) << ':' << int(json.quotes) << ':'
+            << int(json.onEmpty) << ':' << int(json.onError) << ':';
+        for (const auto &argument : json.passing)
+          key << argument.name.size() << ':' << argument.name << ':' << int(argument.format) << ':';
+      }
       bool complete = true;
       if (e.kind == ExprKind::Name && !e.localSymbol) {
         if (auto name = column(e))
@@ -305,7 +337,8 @@ public:
       }
     if (q.kind != StatementKind::Select || q.setOperation ||
         (c.dialect != Dialect::PostgreSQL && c.dialect != Dialect::Oracle &&
-         c.dialect != Dialect::SQLServer && c.dialect != Dialect::SQLite))
+         c.dialect != Dialect::SQLServer && c.dialect != Dialect::SQLite &&
+         (c.dialect != Dialect::H2 || q.rowLocks.empty())))
       return;
     distinctOrder();
     const auto features = inspectQueryFeatures(
@@ -318,6 +351,13 @@ public:
                q.origin,
                "query-block feature inspection stopped or exceeded limits");
       throw CompilationAborted{};
+    }
+    if (c.dialect == Dialect::H2) {
+      if (q.distinct || !q.groupBy.empty() || !q.groupingSets.empty() || q.having ||
+          features->aggregate)
+        c.report(DiagnosticCode::InvalidQueryShape, q.rowLocks.front().origin,
+                 "H2 FOR UPDATE is unavailable in DISTINCT or grouped queries");
+      return;
     }
     if (c.dialect == Dialect::PostgreSQL && !q.rowLocks.empty()) {
       if (q.distinct || !q.groupBy.empty() || !q.groupingSets.empty() || q.having ||
@@ -413,6 +453,9 @@ public:
         continue;
       if (auto shape = fingerprint(current.id); shape && grouped.count(*shape))
         continue;
+      if (e.postgresJsonPredicate && e.postgresJsonPredicate->negated)
+        if (const auto shape = positiveJsonPredicateShape(e, 0); shape && grouped.count(*shape))
+          continue;
       if (e.kind == ExprKind::Star) {
         // Do not expand unknown table shapes into invented columns.
         if (q.groupBy.empty() && !q.tables.empty() &&

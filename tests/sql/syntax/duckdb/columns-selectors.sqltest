@@ -1,0 +1,66 @@
+# Authored against DuckDB 1.5.4.
+catalog sales <<SQL
+CREATE TABLE sales(id INTEGER,a INTEGER,b VARCHAR);
+CREATE TABLE products(id INTEGER,a INTEGER,c VARCHAR);
+SQL
+
+case name-list-and-name-template valid catalog=sales <<SQL
+SELECT COLUMNS(['b','ID','b',]) AS 'column_\0' FROM sales;
+SQL
+
+case qualifier-and-modifiers valid catalog=sales <<SQL
+SELECT COLUMNS(s.* EXCLUDE a RENAME (b AS note)) FROM sales s;
+SQL
+
+case expression-and-filter valid catalog=sales <<SQL
+SELECT SUM(COLUMNS(['id','a'])) FROM sales WHERE COLUMNS(['id','a']) > 0;
+SQL
+
+case computed-pattern valid catalog=sales <<SQL
+SELECT COLUMNS(LOWER('A')), COLUMNS('b' || '') FROM sales;
+SQL
+
+case advanced-regex-with-capture-alias valid catalog=sales <<SQL
+SELECT COLUMNS('(\w+)(\w)') AS '\1_\2' FROM sales;
+SQL
+
+case returning-only-binds-target valid catalog=sales <<SQL
+UPDATE sales SET a=5 FROM products p WHERE sales.id=p.id RETURNING COLUMNS(*);
+SQL
+
+case invalid-source-member semantic-error UnknownColumn catalog=sales <<SQL
+SELECT COLUMNS(['a','missing']) FROM sales;
+SQL
+
+case multiple-different-selectors semantic-error InvalidQueryShape catalog=sales <<SQL
+SELECT COLUMNS(['a','id']) + COLUMNS(['id','a']) FROM sales;
+SQL
+
+case list-cannot-be-empty semantic-error InvalidQueryShape catalog=sales <<SQL
+SELECT COLUMNS([]) FROM sales;
+SQL
+
+case disallowed-grouping-clause semantic-error InvalidQueryShape catalog=sales <<SQL
+SELECT a FROM sales GROUP BY COLUMNS(['a']);
+SQL
+
+case incompatible-selector-type semantic-error InvalidQueryShape catalog=sales <<SQL
+SELECT COLUMNS(5) FROM sales;
+SQL
+
+case lambda-selector-valid valid catalog=sales <<SQL
+SELECT COLUMNS(lambda c: c LIKE 'b%') FROM sales;
+SQL
+
+case columns-lambda-at-name-or-index valid <<SQL
+SELECT COLUMNS(lambda n, i: n LIKE 'a%' OR i = 3)
+FROM (SELECT 1 AS a, 2 AS b, 3 AS x) d;
+SQL
+
+case columns-lambda-captures-row semantic-error InvalidQueryShape <<SQL
+SELECT COLUMNS(lambda n: d.a > 0) FROM (SELECT 1 AS a) d;
+SQL
+
+case columns-lambda-complex-shape valid <<SQL
+SELECT COLUMNS(lambda n: list_reduce([n,n], lambda a,b: a || b) LIKE '%a') FROM (SELECT 1 AS a) d;
+SQL

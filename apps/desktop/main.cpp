@@ -20,9 +20,8 @@ int main(int argc, char** argv) {
     app.setOrganizationName("Navidog");
     app.setApplicationDisplayName("Navidog");
     app.setApplicationVersion(NAVIDOG_VERSION);
-#ifndef Q_OS_MACOS
-    app.setWindowIcon(QIcon(QStringLiteral(":/branding/navidog.png")));
-#endif
+    const QIcon applicationIcon(QStringLiteral(":/branding/navidog.png"));
+    if (!applicationIcon.isNull()) app.setWindowIcon(applicationIcon);
 #ifdef Q_OS_LINUX
     app.setDesktopFileName(QStringLiteral("navidog"));
 #endif
@@ -45,9 +44,12 @@ int main(int argc, char** argv) {
     parser.addHelpOption();
     parser.addVersionOption();
 
+    parser.addOption({"verify-app-icon", "Validate the embedded application icon and exit"});
     parser.addOption({"data-dir", "Local workspace directory", "path"});
     parser.addOption({"screenshot", "Run demo, save a screenshot and exit", "path"});
     parser.process(app);
+    if (parser.isSet("verify-app-icon"))
+        return applicationIcon.isNull() || applicationIcon.pixmap(32,32).isNull() ? 2 : 0;
 
     const auto legacy=QDir(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)).filePath("Harbor/HarborDB");
     // Renaming the app must preserve the existing workspace, profiles and drafts.

@@ -13,6 +13,7 @@
 #include "navidog/catalog.hpp"
 #include "navidog/node_actions.hpp"
 #include "navidog/database.hpp"
+#include "navidog/database_sql.hpp"
 #include "navidog/database_tools.hpp"
 #include "navidog/profile_store.hpp"
 #include "navidog/connection_archive.hpp"
@@ -131,6 +132,28 @@ private slots:
         QVERIFY(!findings.isEmpty());
         findings = inspectQuerySafety(K::PostgreSQL, "WITH deleted AS (DELETE FROM t RETURNING id) SELECT * FROM deleted", policy);
         QVERIFY(!findings.isEmpty() && findings.front().risk == QueryRisk::Unverified);
+        QVERIFY(inspectQuerySafety(K::H2, "EXPLAIN PLAN FOR DELETE FROM t", policy).isEmpty());
+        findings = inspectQuerySafety(K::H2, "EXPLAIN ANALYZE /* execute */ DELETE FROM t", policy);
+        QCOMPARE(findings.size(), 1);
+        QCOMPARE(findings.front().risk, QueryRisk::NoFilter);
+        QCOMPARE(findings.front().target, QString("t"));
+        QCOMPARE(findings.front().begin, 30);
+        findings = inspectQuerySafety(K::H2, "EXPLAIN ANALYZE UPDATE t SET id = 1 WHERE id = 7", policy);
+        QCOMPARE(findings.size(), 1);
+        QCOMPARE(findings.front().risk, QueryRisk::None);
+        QCOMPARE(findings.front().impact.status, ImpactStatus::Pending);
+        QVERIFY(inspectQuerySafety(K::TiDB, "EXPLAIN FORMAT='brief' DELETE FROM t", policy).isEmpty());
+        findings = inspectQuerySafety(K::TiDB, "DESC ANALYZE FORMAT='tidb_json' DELETE FROM t", policy);
+        QCOMPARE(findings.size(), 1);
+        QCOMPARE(findings.first().operation, QString("DELETE"));
+        QCOMPARE(findings.first().risk, QueryRisk::NoFilter);
+        findings = inspectQuerySafety(K::TiDB, "DESCRIBE ANALYZE UPDATE t SET id=1 WHERE id=7", policy);
+        QCOMPARE(findings.size(), 1);
+        QCOMPARE(findings.first().operation, QString("UPDATE"));
+        QCOMPARE(findings.first().impact.status, ImpactStatus::Pending);
+        findings = inspectQuerySafety(K::TiDB, "UPDATE t AS OF TIMESTAMP '2026-10-18 14:15:16' SET id=1", policy);
+        QCOMPARE(findings.size(), 1);
+        QCOMPARE(findings.first().impact.status, ImpactStatus::Unavailable);
         findings = inspectQuerySafety(K::Redis, "# fixture\n  FLUSHDB", policy);
         QCOMPARE(findings.size(), 1);
         QCOMPARE(findings.front().begin, 12);
@@ -1211,6 +1234,14 @@ private slots:
         index.columns.push_back({QString(schema) == "sales" ? "region_id" : "request_id", {}, {}, 1});
         index.columns.push_back({"created_at", {}, {}, 2});
         snapshot.objects.push_back(index);
+        MetadataObject statistic;
+        statistic.key = QString(schema) + "-statistic";
+        statistic.kind = "statistic";
+        statistic.database = "app";
+        statistic.schema = schema;
+        statistic.name = QString(schema) + "_request_stats";
+        statistic.type = "requests";
+        snapshot.objects.push_back(std::move(statistic));
       }
       const NameResolutionContext context{"app", "sales", Dialect::SQLServer};
       const MetadataCatalog catalog(std::make_shared<const MetadataSnapshot>(snapshot));
@@ -1229,6 +1260,11 @@ private slots:
       const MetadataCatalog reloaded(verified);
       QCOMPARE(reloaded.tableIndexKeys(context, {"dbo", "requests"}, "IX_Request"),
                (std::vector<std::string>{"request_id", "created_at"}));
+      QCOMPARE(reloaded.listTableStatistics(context, {"requests"}, 20),
+               (std::vector<std::string>{"sales_request_stats"}));
+      QCOMPARE(reloaded.listTableStatistics(context, {"dbo", "requests"}, 20),
+               (std::vector<std::string>{"dbo_request_stats"}));
+      QVERIFY(reloaded.listTableStatistics(context, {"unknown", "requests"}, 20).empty());
     }
     void routineMetadataPropertiesPersistAndReplace() {
       using namespace navidog;using namespace navidog::sql::compiler;
@@ -2211,6 +2247,18 @@ private slots:
         QCOMPARE(navidog::detectVersion(K::SQLServer,"16.00.1000"),V::SQLServer2022);
         QCOMPARE(navidog::detectVersion(K::MySQL,"10.11.0-MariaDB"),V::Unknown);
         QCOMPARE(navidog::detectVersion(K::MariaDB,"5.5.5-11.4.11-MariaDB-ubu2404"),V::MariaDB11_4);QCOMPARE(navidog::detectVersion(K::MariaDB,"10.11.9-MariaDB"),V::MariaDB10_11);
+        QCOMPARE(navidog::detectVersion(K::MariaDB,"13.0.2-MariaDB"),V::MariaDB13);
+        QCOMPARE(navidog::versionFromKey("mariadb13"),V::MariaDB13);
+        QVERIFY((navidog::compilerMariaDbVersion(K::MariaDB,V::Auto,V::Unknown,"5.5.5-11.6.2-MariaDB") ==
+                 std::pair<int,int>{11,6}));
+        QVERIFY((navidog::compilerMariaDbVersion(K::MariaDB,V::MariaDB11_4,V::MariaDB13,"13.0.2-MariaDB") ==
+                 std::pair<int,int>{11,4}));
+        QVERIFY(!navidog::compilerMariaDbVersion(K::MySQL,V::Auto,V::Unknown,"13.0.2-MariaDB"));
+        const auto mysqlPatch = navidog::compilerMySqlVersion(K::MySQL,V::MySQL8_0,V::MySQL8_0,"8.0.16-report");
+        QVERIFY(mysqlPatch && mysqlPatch->patch == 16);
+        const auto mysqlFamily = navidog::compilerMySqlVersion(K::MySQL,V::MySQL5_7,V::MySQL8_4,"8.4.11");
+        QVERIFY(mysqlFamily && mysqlFamily->major == 5 && mysqlFamily->minor == 7 && !mysqlFamily->patch);
+        QVERIFY(!navidog::compilerMySqlVersion(K::MySQL,V::Auto,V::Unknown,"8.0.11-TiDB-v8.5.3"));
         QVERIFY(navidog::isMySqlFamily(K::MariaDB));QVERIFY(!navidog::isMySqlFamily(K::PostgreSQL));QCOMPARE(navidog::quoteIdentifier("a`b",K::MariaDB),QString("`a``b`"));
         QCOMPARE(navidog::detectVersion(K::PostgreSQL,"unknown"),V::Unknown);
         QVERIFY(!navidog::versionBelongsTo(V::MySQL8_4,K::PostgreSQL));

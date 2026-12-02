@@ -1,0 +1,89 @@
+catalog json_tables <<DDL
+CREATE TABLE documents (id integer, payload jsonb);
+CREATE TABLE targets (id integer, label text);
+DDL
+
+case typed-columns-and-default-path valid <<SQL
+SELECT * FROM JSON_TABLE('[{"id":3,"label":"orange"}]', '$[*]' COLUMNS(n FOR ORDINALITY,
+    id INT, label VARCHAR(20), has_label BOOLEAN EXISTS PATH '$.label'));
+SQL
+
+case nested-sibling-paths valid <<SQL
+SELECT jt.* FROM JSON_TABLE('[{"a":[1],"b":[2]}]', '$[*]' AS root
+  COLUMNS(n FOR ORDINALITY, NESTED PATH '$.a[*]' AS a_rows COLUMNS(a int PATH '$'),
+          NESTED '$.b[*]' AS b_rows COLUMNS(b int PATH '$'))) jt;
+SQL
+
+case named-passing-and-formatted-document valid <<SQL
+SELECT jt.a FROM JSON_TABLE('{"a":[1,2,3]}'::bytea FORMAT JSON ENCODING UTF8,
+  '$.a[*] ? (@ > $cut)' PASSING 1 AS cut COLUMNS(a INTEGER PATH '$')) jt;
+SQL
+
+case implicit-lateral-and-lateral-predicate valid catalog=json_tables <<SQL
+SELECT d.id, jt.label FROM documents d
+JOIN LATERAL JSON_TABLE(d.payload, '$' PASSING d.id AS object_id COLUMNS(label text PATH '$.label')) jt
+ON jt.label IS NOT NULL;
+SQL
+
+case lateral-comma valid catalog=json_tables <<SQL
+SELECT d.id, jt.label FROM documents d, JSON_TABLE(d.payload, '$' COLUMNS(label text PATH '$.label')) jt;
+SQL
+
+case update-from-json-table valid catalog=json_tables <<SQL
+UPDATE targets t SET label=j.label FROM JSON_TABLE('[{"id":1,"label":"ok"}]', '$[*]'
+    COLUMNS(id int, label text)) j WHERE t.id=j.id;
+SQL
+
+case returning-partial-aliases valid <<SQL
+SELECT jt.a,jt.label FROM JSON_TABLE('{}','$' COLUMNS(n FOR ORDINALITY, label text)) jt(a);
+SQL
+
+case parent-ordinality-is-first valid <<SQL
+SELECT jt.first_col FROM JSON_TABLE('{"a":[1]}','$'
+  COLUMNS(NESTED '$.a[*]' COLUMNS(child_value int PATH '$'), n FOR ORDINALITY)) jt(first_col);
+SQL
+
+case duplicate-path-name semantic-error DuplicateAlias <<SQL
+SELECT * FROM JSON_TABLE('{}','$' AS p COLUMNS(NESTED '$.a' AS p COLUMNS(a int)));
+SQL
+
+case duplicate-name-across-levels semantic-error DuplicateAlias <<SQL
+SELECT * FROM JSON_TABLE('{}','$' COLUMNS(a int, NESTED '$.b' COLUMNS(a int)));
+SQL
+
+case duplicate-ordinality-same-level semantic-error InvalidQueryShape <<SQL
+SELECT * FROM JSON_TABLE('{}','$' COLUMNS(a FOR ORDINALITY, b FOR ORDINALITY));
+SQL
+
+case invalid-document-type semantic-error InvalidQueryShape <<SQL
+SELECT * FROM JSON_TABLE(101,'$' COLUMNS(a int));
+SQL
+
+case fallback-cannot-reference-input-row semantic-error InvalidQueryShape catalog=json_tables <<SQL
+SELECT * FROM documents d, JSON_TABLE(d.payload, '$' COLUMNS(x int DEFAULT d.id ON EMPTY)) jt;
+SQL
+
+case format-json-and-wrapper valid <<SQL
+SELECT * FROM JSON_TABLE('{}','$' COLUMNS(a text FORMAT JSON PATH '$.a' WITH ARRAY WRAPPER
+ EMPTY ARRAY ON EMPTY EMPTY OBJECT ON ERROR));
+SQL
+
+case explicit-format-rejects-integer-output semantic-error InvalidQueryShape <<SQL
+SELECT * FROM JSON_TABLE('{}','$' COLUMNS(a integer FORMAT JSON));
+SQL
+
+case incompatible-wrapper-and-quote-settings semantic-error InvalidQueryShape <<SQL
+SELECT * FROM JSON_TABLE('{}','$' COLUMNS(a TEXT PATH '$.a' WITH WRAPPER OMIT QUOTES));
+SQL
+
+case root-error-response-must-be-empty-or-error semantic-error InvalidQueryShape <<SQL
+SELECT * FROM JSON_TABLE('{}','$' COLUMNS(a int) NULL ON ERROR);
+SQL
+
+case row-path-must-be-literal syntax-error InvalidQueryShape <<SQL
+SELECT * FROM JSON_TABLE('{}', concat('$.','a') COLUMNS(a int));
+SQL
+
+case missing-output-column semantic-error UnknownColumn <<SQL
+SELECT a.missing FROM JSON_TABLE('{}','$' COLUMNS(n INTEGER)) a;
+SQL

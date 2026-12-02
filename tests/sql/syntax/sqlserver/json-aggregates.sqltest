@@ -1,0 +1,39 @@
+# https://learn.microsoft.com/en-us/sql/t-sql/functions/json-arrayagg-transact-sql
+# https://learn.microsoft.com/en-us/sql/t-sql/functions/json-objectagg-transact-sql
+catalog events <<SQL
+CREATE TABLE dbo.events(id INT, value NVARCHAR(40), category NVARCHAR(20));
+SQL
+
+case json-array-order-with-policies valid catalog=events <<SQL
+SELECT JSON_ARRAYAGG(value ORDER BY id DESC, category ASC NULL ON NULL RETURNING JSON)
+FROM dbo.events;
+SQL
+
+case json-object-nulls-and-groups valid catalog=events <<SQL
+SELECT category, JSON_OBJECTAGG(value : id ABSENT ON NULL), COUNT(*)
+FROM dbo.events GROUP BY GROUPING SETS ((category), ());
+SQL
+
+case json-array-ordering-column-must-exist semantic-error UnknownColumn catalog=events <<SQL
+SELECT JSON_ARRAYAGG(value ORDER BY missing) FROM dbo.events;
+SQL
+
+case json-aggregate-in-filter semantic-error InvalidQueryShape catalog=events <<SQL
+SELECT id FROM dbo.events WHERE JSON_ARRAYAGG(value) IS NOT NULL;
+SQL
+
+case json-array-aggregate-nested semantic-error InvalidQueryShape catalog=events <<SQL
+SELECT JSON_ARRAYAGG(COUNT(*)) FROM dbo.events;
+SQL
+
+case json-order-only-in-array syntax-error ExpectedToken catalog=events <<SQL
+SELECT JSON_OBJECTAGG(category:value ORDER BY id) FROM dbo.events;
+SQL
+
+case json-return-type-required syntax-error ExpectedToken catalog=events <<SQL
+SELECT JSON_ARRAYAGG(value RETURNING nvarchar(max)) FROM dbo.events;
+SQL
+
+case json-array-single-value syntax-error ExpectedToken catalog=events <<SQL
+SELECT JSON_ARRAYAGG(value, id) FROM dbo.events;
+SQL

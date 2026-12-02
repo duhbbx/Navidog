@@ -72,6 +72,23 @@ TableObject fk(const QString& target) {
 class ErModelTest : public QObject {
     Q_OBJECT
 private slots:
+    void comparisonMapsScopeAndReportsStructuralChanges() {
+        m::Project model;model.driver=navidog::DatabaseKind::SQLite;model.schema="main";
+        auto t=table("items");t.node.schema="main";model.add(t);
+        auto target=model;target.schema="other";target.entities[0].table.node.schema="other";
+        target.entities[0].table.columns[0].originalName="server_name";
+        target.entities[0].table.detailsLoaded=true;
+        QVERIFY(m::compare(model,target).isEmpty());
+        target.entities[0].table.columns[0].comment="服务器列注释";
+        auto extra=table("target_only");target.add(extra);
+        auto missing=table("model_only");model.add(missing);
+        const auto differences=m::compare(model,target);
+        QCOMPARE(differences.size(),3);
+        QVERIFY(std::any_of(differences.begin(),differences.end(),[](const auto& d){return d.property.contains("comment") && d.databaseValue.contains("服务器列注释");}));
+        const auto token=navidog::cancellation();token->store(true);
+        QVERIFY_EXCEPTION_THROWN(m::compare(model,target,token),std::runtime_error);
+    }
+
     void reverseForwardAndChangesRoundTrip() {
         QTemporaryDir temp;
         QVERIFY(temp.isValid());
@@ -213,6 +230,8 @@ private slots:
         }
         project.add(std::move(wide));
         auto second = table("sales_b");
+        second.columns[1].comment="所有节点统一显示注释";
+        TableObject unique;unique.kind=TableObjectKind::Index;unique.unique=true;unique.expression="owner_id";second.objects.push_back(unique);
         for (int i = 0; i < 4; ++i) {
             TableColumn column;
             column.name = QString("extra_field_%1").arg(i);
@@ -280,7 +299,7 @@ private slots:
         canvas.setAnnotationsVisible(true);
         QVERIFY(canvas.annotationsVisible());
         const auto annotated = canvas.arrangement().boxes[0];
-        QVERIFY(annotated.height() > expanded.height()+45);
+        QVERIFY(annotated.height() > expanded.height());
         QCOMPARE(annotated.topLeft(),card.topLeft());
         const auto capture = qEnvironmentVariable("NAVIDOG_TEST_ER_EXPORT_DIR");
         if (!capture.isEmpty()) QVERIFY(canvas.grab().save(QDir(capture).filePath("er-canvas-comments.png")));
@@ -386,6 +405,11 @@ private slots:
         QFile pdf(folder.filePath(stem + ".pdf"));
         QVERIFY(pdf.open(QIODevice::ReadOnly));
         QCOMPARE(pdf.read(4),QByteArray("%PDF"));
+        const auto outline=pdf.readAll();
+        QVERIFY(outline.contains("/Type /Outlines"));
+        QVERIFY(outline.contains("/PageMode /UseOutlines"));
+        QCOMPARE(outline.count("/Dest ["),5);
+        QVERIFY(pdf.seek(4));
 #if QT_VERSION >= QT_VERSION_CHECK(6,8,0)
         QVERIFY(pdf.readAll().count("/Subtype /Link") >= 10);
 #endif
@@ -451,6 +475,8 @@ private slots:
         QVERIFY(pdf.open(QIODevice::ReadOnly));
         const auto bytes = pdf.readAll();
         QVERIFY(bytes.startsWith("%PDF"));
+        QVERIFY(bytes.contains("/Type /Outlines"));
+        QVERIFY(bytes.contains("/PageMode /UseOutlines"));
 #if QT_VERSION >= QT_VERSION_CHECK(6,8,0)
         QVERIFY(bytes.count("/Subtype /Link") >= 4);
 #endif

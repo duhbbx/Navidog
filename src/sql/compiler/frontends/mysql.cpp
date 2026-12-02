@@ -128,7 +128,7 @@ RowLockSyntax MySQLParser::rowLockPrefix(bool forShare, bool tableTargets) {
     if (tableTargets && eat("OF")) {
       do {
         syntaxNode();
-        auto target = qualifiedName();
+        auto target = qualifiedName(false, NameCompletionKind::LockRelation);
         if (target.size() > 2) fail("lock targets allow only a database qualifier");
         lock.targets.push_back(std::move(target));
       } while (eat(","));

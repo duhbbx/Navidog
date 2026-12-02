@@ -30,7 +30,10 @@ SourcePane::SourcePane(const navidog::ConnectionProfile& p,const navidog::Catalo
     editor->setDiagnosticContext(p.driver, navidog::metadataDatabase(p, n.database), n.schema, false,
         navidog::compilerPostgresMajor(p.driver, p.version, p.detectedVersion),
         navidog::compilerMysqlLegacyLockPriority(p.driver, p.version, p.detectedVersion),
-        navidog::compilerOracleMajor(p.driver, p.version, p.detectedVersion));
+        navidog::compilerOracleMajor(p.driver, p.version, p.detectedVersion),
+        navidog::compilerMariaDbVersion(p.driver, p.version, p.detectedVersion, p.serverVersion),
+        navidog::compilerMySqlVersion(p.driver, p.version, p.detectedVersion, p.serverVersion),
+        navidog::compilerSqlServerMajor(p.driver, p.version, p.detectedVersion));
     editor->setObjectName("sourceEditor");editorArea_ = new SqlEditorArea(editor, outlineToggle, true);
     tabs->addTab(editorArea_, "定义");
     connect(outlineToggle, &QToolButton::toggled, tabs, [tabs, area = editorArea_](bool open) {

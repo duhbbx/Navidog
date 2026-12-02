@@ -66,15 +66,17 @@ class RoutineEmitter {
     return out + "'";
   }
   std::string commentLiteral(const std::string &value) {
+    const bool noBackslashEscapes = options.targetLanguage
+        ? options.targetLanguage->mysqlNoBackslashEscapes : options.language.mysqlNoBackslashEscapes;
     std::string literal = "'";
     for (char ch : value) {
       if (ch == '\0') {
-        if (options.language.mysqlNoBackslashEscapes)
+        if (noBackslashEscapes)
           fail(ast().origin, "routine COMMENT with NUL requires MySQL string escapes");
         literal += "\\0";
         continue;
       }
-      if (ch == '\'' || (ch == '\\' && !options.language.mysqlNoBackslashEscapes))
+      if (ch == '\'' || (ch == '\\' && !noBackslashEscapes))
         literal += ch;
       literal += ch;
     }

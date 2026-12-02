@@ -1,0 +1,56 @@
+# https://dev.mysql.com/doc/relnotes/mysql/8.0/en/news-8-0-19.html
+
+catalog rows <<SQL
+CREATE TABLE events (id INT DEFAULT 99, status VARCHAR(16) DEFAULT 'new');
+SQL
+
+case insert-explicit-rows valid catalog=rows <<SQL
+INSERT INTO events (id, status) VALUES ROW(1, 'pending'), ROW(2, 'done');
+SQL
+
+case insert-explicit-empty-row valid catalog=rows <<SQL
+INSERT INTO events VALUES ROW();
+SQL
+
+case replace-explicit-defaults valid catalog=rows <<SQL
+REPLACE INTO events VALUES ROW(1, DEFAULT), ROW(2, 'done');
+SQL
+
+case no-row-with-singular-value syntax-error ExpectedToken catalog=rows <<SQL
+INSERT INTO events VALUE ROW(1, 'pending');
+SQL
+
+case existing-row-form-cannot-pick-up-explicit-rows syntax-error ExpectedToken catalog=rows <<SQL
+INSERT INTO events VALUES (1, 'pending'), ROW(2, 'done');
+SQL
+
+case explicit-form-requires-row-each-time syntax-error ExpectedToken catalog=rows <<SQL
+INSERT INTO events VALUES ROW(1, 'pending'), (2, 'done');
+SQL
+
+case row-alias-unavailable-with-explicit-rows syntax-error ExpectedToken catalog=rows <<SQL
+INSERT INTO events VALUES ROW(1, 'pending') AS incoming ON DUPLICATE KEY UPDATE status = incoming.status;
+SQL
+
+case explicit-rows-as-ordered-query valid catalog=rows <<SQL
+INSERT INTO events VALUES ROW(1, 'pending'), ROW(2, 'done') ORDER BY 1 DESC LIMIT 1;
+SQL
+
+case explicit-rows-as-set-query valid catalog=rows <<SQL
+INSERT INTO events VALUES ROW(1, 'pending') UNION ALL VALUES ROW(2, 'done');
+SQL
+
+case cap-recursive-expansion valid <<SQL
+WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r LIMIT 3 OFFSET 1)
+SELECT n FROM r;
+SQL
+
+case recursive-member-cannot-have-its-own-limit semantic-error UnsupportedSyntax <<SQL
+WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL (SELECT n + 1 FROM r LIMIT 3))
+SELECT n FROM r;
+SQL
+
+case recursive-union-cannot-have-order-by semantic-error UnsupportedSyntax <<SQL
+WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r ORDER BY n LIMIT 3)
+SELECT n FROM r;
+SQL

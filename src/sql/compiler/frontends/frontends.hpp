@@ -46,6 +46,23 @@ private:
   std::pair<std::string, int> binaryOperator() const override;
   int precedence(std::string_view op) const override;
 };
+class H2Parser final : public Parser {
+public:
+  using Parser::Parser;
+
+private:
+  DmlGrammar dmlGrammar() const override;
+  DdlGrammar ddlGrammar() const override;
+  bool nameToken() const override;
+  ExprId postfix(ExprId) override;
+  void selectPrefix(SelectStatement &) override;
+  void pagination(SelectStatement &) override;
+  ExprId limitValue() override;
+  void lockingRead(SelectStatement &) override;
+  bool fullJoin() const override { return false; }
+  bool nullOrdering() const override { return true; }
+  std::pair<std::string, int> binaryOperator() const override;
+};
 class OracleParser final : public Parser {
 public:
   using Parser::Parser;
@@ -58,7 +75,7 @@ private:
   DdlGrammar ddlGrammar() const override;
   void pagination(SelectStatement &) override;
   void lockingRead(SelectStatement &) override;
-  ExprId paginationLiteralExpression();
+  ExprId paginationExpression();
   bool tableAliasWithAS() const override { return false; }
   bool requiresFrom() const override {
     return true;
@@ -104,6 +121,7 @@ class MariaDBParser final : public MySQLParser {
 public:
   explicit MariaDBParser(Compilation &);
 private:
+  DmlGrammar dmlGrammar() const override;
   void lockingRead(SelectStatement &) override;
   int precedence(std::string_view op) const override;
 };

@@ -14,7 +14,7 @@ constexpr unsigned mask(Dialect d) {
 constexpr unsigned PG=mask(Dialect::PostgreSQL), ORA=mask(Dialect::Oracle),
  SS=mask(Dialect::SQLServer), SQ=mask(Dialect::SQLite),
  TI=mask(Dialect::TiDB), OB=mask(Dialect::OceanBase),
- MY=mask(Dialect::MySQL)|mask(Dialect::MariaDB)|OB|TI, ALL=PG|ORA|SS|SQ|MY;
+ H2=mask(Dialect::H2), MY=mask(Dialect::MySQL)|mask(Dialect::MariaDB)|OB|TI, ALL=PG|ORA|SS|SQ|MY|H2;
 constexpr auto many=std::numeric_limits<std::size_t>::max();
 struct Entry { OperatorInfo info;unsigned dialects;bool pgQualified; };
 const std::unordered_map<std::string,Entry> &registry() {
@@ -31,6 +31,8 @@ const std::unordered_map<std::string,Entry> &registry() {
     add("COUNT",agg,ALL,1,1,ValueType::Integer);
     add("COUNT_BIG",agg,SS,1,1,ValueType::Integer);
     add("TIDB_VERSION",scalar,TI,0,0,ValueType::String,false,false,false);
+    add("H2VERSION",scalar,H2,0,0,ValueType::String,false,false,false,FunctionVolatility::Stable);
+    add("RANDOM_UUID",scalar,H2,0,1,ValueType::Unknown,false,false,false,FunctionVolatility::Volatile);
     add("TIDB_CURRENT_TSO",scalar,TI,0,0,ValueType::Integer,false,false,false,FunctionVolatility::Volatile);
     add("OB_VERSION",scalar,OB,0,0,ValueType::String,false,false,false);
     for (auto name : {"DATABASE", "SCHEMA"})
@@ -41,9 +43,10 @@ const std::unordered_map<std::string,Entry> &registry() {
     for(auto name:{"STDDEV","STDDEV_POP","STDDEV_SAMP","VARIANCE","VAR_POP","VAR_SAMP"})
       add(name,agg,PG|ORA|MY,1,1,ValueType::Decimal);
     add("STD",agg,MY,1,1,ValueType::Decimal);
-    for(auto name:{"BIT_AND","BIT_OR","BIT_XOR","JSON_ARRAYAGG"})
+    for(auto name:{"BIT_AND","BIT_OR","BIT_XOR"})
       add(name,agg,MY,1,1);
-    add("JSON_OBJECTAGG",agg,MY,2,2);
+    add("JSON_ARRAYAGG",agg,MY|SS,1,1);
+    add("JSON_OBJECTAGG",agg,MY|SS,2,2);
     add("STRING_AGG",agg,PG|SS,2,2,ValueType::String);
     add("GROUP_CONCAT",agg,MY|SQ,1,many,ValueType::String);
     add("LISTAGG",agg,ORA,1,2,ValueType::String);
@@ -66,7 +69,7 @@ const std::unordered_map<std::string,Entry> &registry() {
         false,false,true,FunctionVolatility::Stable);
     for(auto name:{"BOOL_AND","BOOL_OR"})add(name,agg,PG,1,1,ValueType::Boolean);
     for(auto name:{"ROW_NUMBER","RANK","DENSE_RANK"})add(name,win,ALL,0,0,ValueType::Integer);
-    for(auto name:{"PERCENT_RANK","CUME_DIST"})add(name,win,PG|ORA|MY|SQ|SS,0,0,ValueType::Decimal);
+    for(auto name:{"PERCENT_RANK","CUME_DIST"})add(name,win,ALL,0,0,ValueType::Decimal);
     add("NTILE",win,ALL,1,1,ValueType::Integer);
     for(auto name:{"LAG","LEAD"})add(name,win,ALL,1,3,ValueType::Unknown,true);
     for(auto name:{"FIRST_VALUE","LAST_VALUE"})add(name,win,ALL,1,1,ValueType::Unknown,true);
@@ -78,6 +81,7 @@ const std::unordered_map<std::string,Entry> &registry() {
     for(auto name:{"LOWER","UPPER"})add(name,scalar,ALL,1,1,ValueType::String);
     for(auto name:{"TRIM","LTRIM","RTRIM"})add(name,scalar,ALL,1,2,ValueType::String);
     add("REPLACE",scalar,ALL,3,3,ValueType::String);
+    add("INSERT",scalar,MY,4,4,ValueType::String);
     for(auto name:{"CONCAT","CONCAT_WS"})add(name,scalar,PG|MY|SS,1,many,ValueType::String);
     add("SUBSTRING",scalar,PG|MY|SS|SQ,2,3,ValueType::String);
     add("LENGTH",scalar,PG|ORA|MY|SQ,1,1,ValueType::Integer);
@@ -105,10 +109,13 @@ const std::unordered_map<std::string,Entry> &registry() {
     add("DATEDIFF",scalar,MY,2,2,ValueType::Integer);
     add("YEARWEEK",scalar,MY,1,2,ValueType::Integer);
     for (auto name : {"CEIL", "CEILING", "FLOOR", "TIME_TO_SEC"}) add(name,scalar,MY,1,1);
-    add("MOD",scalar,MY,2,2);
+    add("MOD",scalar,MY|ORA,2,2);
     add("UNIX_TIMESTAMP",scalar,MY,0,1,ValueType::Unknown,false,false,true,FunctionVolatility::Stable);
+    for (const auto name : {"CHARSET", "COLLATION"}) add(name,scalar,MY,1,1,ValueType::String);
+    add("COERCIBILITY",scalar,MY,1,1,ValueType::Integer);
     add("JSON_EXTRACT",scalar,MY|SQ,2,many);
-    for (auto name:{"JSON_OBJECT","JSON_ARRAY"})add(name,scalar,SS,0,many,ValueType::String);
+    add("JSON_VALUE", scalar, mask(Dialect::MySQL) | mask(Dialect::MariaDB), 2, 2, ValueType::String);
+    for (auto name:{"JSON_OBJECT","JSON_ARRAY"})add(name,scalar,SS|MY,0,many,ValueType::String);
     for(auto name:{"ADD_MONTHS","MONTHS_BETWEEN","TRUNC"})add(name,scalar,ORA,1,2);
     for(auto name:{"DATEADD","DATEDIFF","CONVERT","TRY_CONVERT","TRY_CAST"})add(name,scalar,SS,1,4);
     for(auto name:{"ERROR_NUMBER","ERROR_SEVERITY","ERROR_STATE","ERROR_LINE"})
@@ -119,12 +126,13 @@ const std::unordered_map<std::string,Entry> &registry() {
     for(auto name:{"DATE","TIME"})add(name,scalar,MY,1,1);
     add("TIMESTAMP",scalar,MY,1,2);
     add("NOW",scalar,PG|MY,0,1,ValueType::Unknown,false,false,true,FunctionVolatility::Stable);
+    add("TIDB_BOUNDED_STALENESS",scalar,TI,2,2,ValueType::Unknown,false,false,true,FunctionVolatility::Stable);
     for(auto name:{"CURDATE","UTC_DATE"})
       add(name,scalar,MY,0,0,ValueType::Unknown,false,false,false,FunctionVolatility::Stable);
     for(auto name:{"CURTIME","UTC_TIME","UTC_TIMESTAMP"})
       add(name,scalar,MY,0,1,ValueType::Unknown,false,false,false,FunctionVolatility::Stable);
     add("CURRENT_DATE",scalar,ALL,0,0,ValueType::Unknown,false,false,false,FunctionVolatility::Stable);
-    add("CURRENT_USER",scalar,PG|MY|SS,0,0,ValueType::String,false,false,false,FunctionVolatility::Stable);
+    add("CURRENT_USER",scalar,PG|MY|SS|H2,0,0,ValueType::String,false,false,false,FunctionVolatility::Stable);
     for (auto name:{"CURRENT_CATALOG","CURRENT_ROLE","CURRENT_SCHEMA","USER"})
       add(name,scalar,PG,0,0,ValueType::String,false,false,false,FunctionVolatility::Stable);
     for (auto name:{"USER","SESSION_USER","SYSTEM_USER"})
@@ -133,6 +141,8 @@ const std::unordered_map<std::string,Entry> &registry() {
     for(auto name:{"CURRENT_TIME","CURRENT_TIMESTAMP","LOCALTIME","LOCALTIMESTAMP"})
       add(name,scalar,std::string_view(name)=="CURRENT_TIMESTAMP"?ALL:ALL&~SS,0,1,ValueType::Unknown,false,false,false,FunctionVolatility::Stable);
     for(auto name:{"SYSDATE","SYSTIMESTAMP"})add(name,scalar,ORA,0,0,ValueType::Unknown,false,false,false,FunctionVolatility::Stable);
+    for (auto name : {"SESSIONTIMEZONE", "DBTIMEZONE"})
+      add(name,scalar,ORA,0,0,ValueType::String,false,false,false,FunctionVolatility::Stable);
     add("INTERVAL",scalar,MY,2,many,ValueType::Integer);
     for(auto name:{"GETDATE","SYSDATETIME"})add(name,scalar,SS,0,0,ValueType::Unknown,false,false,true,FunctionVolatility::Stable);
     add("RANDOM",scalar,PG|SQ,0,0,ValueType::Unknown,false,false,true,FunctionVolatility::Volatile);
@@ -282,6 +292,7 @@ bool builtinAcceptsDistinctAll(Dialect dialect,std::string_view spelling) {
 RoutineKind callKind(const ModelExpression& e,Dialect dialect) {
   if(e.kind==ExprKind::AggregateFilter)return RoutineKind::Aggregate;
   if(e.kind!=ExprKind::Call)return RoutineKind::Unknown;
+  if(e.postgresJson)return RoutineKind::Scalar;
   if(e.routineResolved)return e.routineKind;
   auto op=builtinOperator(dialect,e.name,e.nameQuoted,e.argumentCount());
   return op ? op->kind : e.postgresAggregateOrder ? RoutineKind::Aggregate : RoutineKind::Unknown;

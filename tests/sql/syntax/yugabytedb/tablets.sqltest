@@ -5,3 +5,80 @@ SQL
 case missing-tablets-keyword syntax-error <<SQL
 CREATE TABLE events (id INTEGER PRIMARY KEY) SPLIT INTO 4;
 SQL
+
+case split-secondary-index valid <<SQL
+CREATE INDEX by_label ON events (label) SPLIT INTO 4 TABLETS;
+SQL
+
+case explicit-hash-and-predicate valid <<SQL
+CREATE INDEX by_label ON events (label HASH, created_at ASC) SPLIT INTO 2 TABLETS WHERE label IS NOT NULL;
+SQL
+
+case index-count-zero valid <<SQL
+CREATE INDEX by_label ON events (label) SPLIT INTO 0 TABLETS;
+SQL
+
+case table-count-zero valid <<SQL
+CREATE TABLE events (id INTEGER PRIMARY KEY) SPLIT INTO 0 TABLETS;
+SQL
+
+case index-count-overflow syntax-error <<SQL
+CREATE INDEX by_label ON events (label) SPLIT INTO 2147483648 TABLETS;
+SQL
+
+case range-index-with-count semantic-error InvalidQueryShape <<SQL
+CREATE INDEX by_label ON events (label ASC) SPLIT INTO 2 TABLETS;
+SQL
+
+case gin-index-with-count semantic-error InvalidQueryShape <<SQL
+CREATE INDEX by_label ON events USING ybgin (data) SPLIT INTO 0 TABLETS;
+SQL
+
+case hash-key-after-implicit-range semantic-error InvalidQueryShape <<SQL
+CREATE INDEX by_label ON events (label, created_at HASH);
+SQL
+
+case disjoint-hash-keys semantic-error InvalidQueryShape <<SQL
+CREATE INDEX by_label ON events (label HASH, created_at HASH);
+SQL
+
+case duplicate-index-count syntax-error <<SQL
+CREATE INDEX by_label ON events (label) SPLIT INTO 0 TABLETS SPLIT INTO 2 TABLETS;
+SQL
+
+case composite-hash-key valid <<SQL
+CREATE INDEX NONCONCURRENTLY by_label ON events ((label, category) HASH, created_at DESC) SPLIT INTO 2 TABLETS;
+SQL
+
+case implicit-hash-group valid <<SQL
+CREATE INDEX by_label ON events (((label + 1), category), created_at DESC) SPLIT (INTO 2 TABLETS);
+SQL
+
+case late-hash-group semantic-error InvalidQueryShape <<SQL
+CREATE INDEX by_label ON events (created_at DESC, (label, category) HASH);
+SQL
+
+case range-points valid <<SQL
+CREATE INDEX by_label ON events (label ASC, category DESC) SPLIT AT VALUES ((1), (2, MAXVALUE), (3, ABS(-4)))
+WHERE category IS NOT NULL;
+SQL
+
+case wrapped-range-points valid <<SQL
+CREATE INDEX by_label ON events (label DESC) SPLIT (AT VALUES ((10), (1)));
+SQL
+
+case split-points-on-hash semantic-error InvalidQueryShape <<SQL
+CREATE INDEX by_label ON events (label) SPLIT AT VALUES ((1));
+SQL
+
+case split-point-too-wide semantic-error InvalidQueryShape <<SQL
+CREATE INDEX by_label ON events (label ASC) SPLIT AT VALUES ((1, 2));
+SQL
+
+case null-bound semantic-error InvalidQueryShape <<SQL
+CREATE INDEX by_label ON events (label ASC) SPLIT AT VALUES ((NULL));
+SQL
+
+case nonconstant-bound semantic-error UnknownColumn <<SQL
+CREATE INDEX by_label ON events (label ASC) SPLIT AT VALUES ((label));
+SQL

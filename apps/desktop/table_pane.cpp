@@ -102,7 +102,10 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
             editor->setDiagnosticContext(p.driver, navidog::metadataDatabase(p, n.database), n.schema, false,
                 navidog::compilerPostgresMajor(p.driver, p.version, p.detectedVersion),
                 navidog::compilerMysqlLegacyLockPriority(p.driver, p.version, p.detectedVersion),
-                navidog::compilerOracleMajor(p.driver, p.version, p.detectedVersion));
+                navidog::compilerOracleMajor(p.driver, p.version, p.detectedVersion),
+        navidog::compilerMariaDbVersion(p.driver, p.version, p.detectedVersion, p.serverVersion),
+        navidog::compilerMySqlVersion(p.driver, p.version, p.detectedVersion, p.serverVersion),
+        navidog::compilerSqlServerMajor(p.driver, p.version, p.detectedVersion));
             editor->setPlaceholderText("选择触发器，在这里编辑完整 CREATE TRIGGER 定义");
             auto *outlineToggle = new navidog::ui::Button("结构导航", "toggleSqlOutline");
             auto *triggerArea = new QWidget;
@@ -179,7 +182,10 @@ void TablePane::setConnectionProfile(const navidog::ConnectionProfile &value) {
     triggerSql->setDiagnosticContext(profile.driver, navidog::metadataDatabase(profile, baseline.node.database), baseline.node.schema, false,
         navidog::compilerPostgresMajor(profile.driver, profile.version, profile.detectedVersion),
         navidog::compilerMysqlLegacyLockPriority(profile.driver, profile.version, profile.detectedVersion),
-        navidog::compilerOracleMajor(profile.driver, profile.version, profile.detectedVersion));
+        navidog::compilerOracleMajor(profile.driver, profile.version, profile.detectedVersion),
+        navidog::compilerMariaDbVersion(profile.driver, profile.version, profile.detectedVersion, profile.serverVersion),
+        navidog::compilerMySqlVersion(profile.driver, profile.version, profile.detectedVersion, profile.serverVersion),
+        navidog::compilerSqlServerMajor(profile.driver, profile.version, profile.detectedVersion));
 }
 
 void TablePane::setDesignInProgress(bool running, const QString &status) {

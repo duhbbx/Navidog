@@ -222,7 +222,9 @@ public:
                         &outcome.analysis.statements[int(i)] : nullptr;
                     const bool explainedDdl = first == "EXPLAIN" && analysis &&
                         analysis->index == int(i) && analysis->explainCreatesObject;
-                    const bool catalogShape = explainedDdl ||
+                    const bool recoveredCatalog = profile.driver == DatabaseKind::TiDB &&
+                        (first == "RECOVER" || first == "FLASHBACK");
+                    const bool catalogShape = explainedDdl || recoveredCatalog ||
                         QStringList{"CREATE","ALTER","DROP","RENAME","COMMENT"}.contains(first);
                     if (explainedDdl && analysis->explainCreatesTemporaryObject)
                         outcome.sessionContextChanged = true;

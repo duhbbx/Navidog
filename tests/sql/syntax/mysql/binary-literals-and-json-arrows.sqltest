@@ -1,0 +1,53 @@
+# https://dev.mysql.com/doc/refman/8.4/en/hexadecimal-literals.html
+# https://dev.mysql.com/doc/refman/8.4/en/bit-value-literals.html
+case hex-and-bit-literals valid <<SQL
+SELECT X'CAFE', x'', 0xA, b'101', B'', 0b111111111;
+SQL
+
+case introduced-string-and-binary-literals valid <<SQL
+SELECT _utf8mb4 'hello' ' there', _latin1 X'41', _binary b'101', N'national';
+SQL
+
+case odd-hexadecimal-string syntax-error ExpectedToken <<SQL
+SELECT X'ABC';
+SQL
+
+case invalid-quoted-bit-string syntax-error ExpectedToken <<SQL
+SELECT B'012';
+SQL
+
+case numeric-looking-columns-are-identifiers valid <<SQL
+SELECT 0XAA, 0b012, d.0xG FROM (SELECT 1 AS 0XAA, 2 AS 0b012, 3 AS 0xG) d;
+SQL
+
+case introduced-collation-conflict semantic-error InvalidQueryShape <<SQL
+SELECT _latin1 'x' COLLATE utf8mb4_bin;
+SQL
+
+case literal-json-column-path valid <<SQL
+SELECT d.doc->'$.x', d.doc->>'$.x[0]' AS text_value FROM (SELECT '{"x":["a"]}' AS doc) d;
+SQL
+
+case direct-literal-json-path-needs-function syntax-error ExpectedToken <<SQL
+SELECT '{"x":1}'->'$.x';
+SQL
+
+case numeric-json-document semantic-error InvalidQueryShape <<SQL
+SELECT d.doc->'$.x' FROM (SELECT 1 AS doc) d;
+SQL
+
+case malformed-json-path semantic-error InvalidQueryShape <<SQL
+SELECT d.doc->>'$.' FROM (SELECT '{"x":1}' AS doc) d;
+SQL
+
+case json-path-must-be-quoted syntax-error ExpectedToken <<SQL
+SELECT d.doc->? FROM (SELECT '{"x":1}' AS doc) d;
+SQL
+
+case charset-introducer-rejects-invalid-utf8 semantic-error InvalidQueryShape <<SQL
+SELECT _utf8mb4 X'FF';
+SQL
+
+case charset-introducer-valid-utf8-and-nul valid <<SQL
+SELECT CHARSET(_utf8mb4 X'E78CAB00'), COERCIBILITY(_utf8mb4 b'0');
+SQL

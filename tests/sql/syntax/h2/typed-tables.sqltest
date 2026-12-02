@@ -1,0 +1,84 @@
+catalog typed_table_source <<DDL
+CREATE TABLE source_values (id INT, number_list INT ARRAY[3]);
+DDL
+
+case row-and-array-column-inputs valid <<SQL
+SELECT * FROM TABLE(V INT=ROW(1,2), LABEL VARCHAR(5)=ARRAY['a', 'b']) AS input_rows;
+SQL
+
+case table-distinct-native-call valid <<SQL
+CALL TABLE_DISTINCT(V INT=(2, 2, 1));
+SQL
+
+case null-and-scalar-values-are-valid valid <<SQL
+SELECT * FROM TABLE(V INT=NULL, LABEL VARCHAR='one', ACTIVE BOOLEAN=TRUE);
+SQL
+
+case array-query-input-is-independent valid catalog=typed_table_source <<SQL
+SELECT t.v FROM TABLE(V INT=ARRAY(SELECT id FROM source_values ORDER BY id)) t;
+SQL
+
+case sibling-input-is-not-visible semantic-error UnknownColumn catalog=typed_table_source <<SQL
+SELECT * FROM source_values s, TABLE(V INT=s.number_list) v;
+SQL
+
+case arrays-support-cardinality valid <<SQL
+SELECT * FROM TABLE(V SMALLINT ARRAY[2]=ARRAY[ARRAY[1,2], ARRAY[3]]);
+SQL
+
+case timezone-literal-and-declaration valid <<SQL
+SELECT * FROM TABLE(D TIME WITH TIME ZONE=ARRAY[TIME WITH TIME ZONE '12:00:00+02:00']);
+SQL
+
+case exact-alias-count valid <<SQL
+SELECT t.alias_v,t.alias_label
+FROM TABLE(V INT=ARRAY[1], LABEL VARCHAR=ARRAY['one']) t(alias_v,alias_label);
+SQL
+
+case partial-alias-list-rejected semantic-error InvalidQueryShape <<SQL
+SELECT * FROM TABLE(V INT=1, B INT=2) t(alias_v);
+SQL
+
+case duplicate-column-name semantic-error DuplicateAlias <<SQL
+SELECT * FROM TABLE(v INT=1, V INT=2);
+SQL
+
+case case-sensitive-quoted-name-is-distinct valid <<SQL
+SELECT * FROM TABLE(v INT=1, "v" INT=2);
+SQL
+
+case maximum-array-cardinality semantic-error InvalidQueryShape <<SQL
+SELECT * FROM TABLE(v INT ARRAY[65537]=ARRAY[ARRAY[1]]);
+SQL
+
+case oversized-array-literal semantic-error InvalidQueryShape <<SQL
+SELECT * FROM TABLE(v INT ARRAY[2]=ARRAY[ARRAY[1,2,3]]);
+SQL
+
+case supplementary-characters-count-two-code-units semantic-error InvalidQueryShape <<SQL
+SELECT * FROM TABLE(v VARCHAR(1)=ARRAY['😀']);
+SQL
+
+case char-trailing-padding-is-allowed valid <<SQL
+SELECT * FROM TABLE(v CHAR(1)=ROW('a  '));
+SQL
+
+case integer-value-too-large semantic-error InvalidQueryShape <<SQL
+SELECT * FROM TABLE(v TINYINT=ARRAY[128]);
+SQL
+
+case nonnumeric-integer-text semantic-error InvalidQueryShape <<SQL
+SELECT * FROM TABLE(v SMALLINT='not a number');
+SQL
+
+case boolean-text-conversion semantic-error InvalidQueryShape <<SQL
+SELECT * FROM TABLE(v BOOLEAN='off');
+SQL
+
+case table-column-expression-must-have-assignment syntax-error ExpectedToken <<SQL
+SELECT * FROM TABLE(v INTEGER ARRAY[5]);
+SQL
+
+case cannot-request-ordinality syntax-error ExpectedToken <<SQL
+SELECT * FROM TABLE(v INT=ARRAY[1]) WITH ORDINALITY;
+SQL

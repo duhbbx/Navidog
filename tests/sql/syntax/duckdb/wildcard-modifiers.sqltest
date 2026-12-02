@@ -1,0 +1,89 @@
+catalog shop <<SQL
+CREATE TABLE sales (id INT, a INT, b VARCHAR);
+CREATE TABLE products (id INT, a INT, c VARCHAR);
+SQL
+
+case ordered-combination valid catalog=shop <<SQL
+SELECT * EXCLUDE id REPLACE (a + 1 AS A) RENAME (b AS region) FROM sales;
+SQL
+
+case single-forms valid catalog=shop <<SQL
+SELECT * REPLACE (a + 1) AS a RENAME b AS region FROM sales;
+SQL
+
+case unrelated-rename-no-op valid catalog=shop <<SQL
+SELECT s.* RENAME (p.a AS new_name) FROM sales s JOIN products p USING(id);
+SQL
+
+case qualified-different-tables valid catalog=shop <<SQL
+SELECT * EXCLUDE (s.a) RENAME (p.a AS quantity)
+FROM sales s JOIN products p ON s.id = p.id;
+SQL
+
+case using-exclude-on-either-side valid catalog=shop <<SQL
+SELECT * EXCLUDE (s.id) FROM sales s RIGHT JOIN products p USING (id);
+SQL
+
+case repeated-source-name-replaced-once valid catalog=shop <<SQL
+SELECT * REPLACE (9 AS a) FROM sales s JOIN products p ON s.id = p.id;
+SQL
+
+case empty-star-with-another-projection valid catalog=shop <<SQL
+SELECT * EXCLUDE (id, a, b), 1 AS one FROM sales;
+SQL
+
+case grouping-with-replacement valid catalog=shop <<SQL
+SELECT * REPLACE (SUM(a) AS a) FROM sales GROUP BY id, b;
+SQL
+
+case empty-projection semantic-error InvalidQueryShape catalog=shop <<SQL
+SELECT * EXCLUDE (id, a, b) FROM sales;
+SQL
+
+case ungrouped-star-with-aggregate semantic-error InvalidQueryShape catalog=shop <<SQL
+SELECT * REPLACE (SUM(a) AS a) FROM sales;
+SQL
+
+case absent-target semantic-error UnknownColumn catalog=shop <<SQL
+SELECT * REPLACE (5 AS absent) FROM sales;
+SQL
+
+case outside-star semantic-error UnknownColumn catalog=shop <<SQL
+SELECT s.* REPLACE (5 AS c) FROM sales s JOIN products p ON s.id = p.id;
+SQL
+
+case excluded-other-table semantic-error UnknownColumn catalog=shop <<SQL
+SELECT s.* EXCLUDE (p.a) FROM sales s JOIN products p ON s.id = p.id;
+SQL
+
+case without-from semantic-error InvalidQueryShape <<SQL
+SELECT * RENAME (x AS y);
+SQL
+
+case earlier-replace syntax-error <<SQL
+SELECT * REPLACE (1 AS a) EXCLUDE (b) FROM sales;
+SQL
+
+case duplicate-replacement syntax-error <<SQL
+SELECT * REPLACE (1 AS a, 2 AS "A") FROM sales;
+SQL
+
+case duplicate-qualified-rename syntax-error <<SQL
+SELECT * RENAME (a AS amount, s.a AS quantity) FROM sales s;
+SQL
+
+case shared-exclude-and-replace syntax-error <<SQL
+SELECT * EXCLUDE (s.a) REPLACE (1 AS a) FROM sales s;
+SQL
+
+case shared-replace-and-rename syntax-error <<SQL
+SELECT * REPLACE (1 AS a) RENAME (a AS amount) FROM sales;
+SQL
+
+case implicit-replacement-alias syntax-error <<SQL
+SELECT * REPLACE (a + 1 a) FROM sales;
+SQL
+
+case qualified-replacement-target syntax-error <<SQL
+SELECT * REPLACE (1 AS s.a) FROM sales s;
+SQL

@@ -1,0 +1,83 @@
+catalog sales <<SQL
+CREATE TABLE dbo.inventory(id int, amount decimal(12,2), status int, paid_at datetime);
+CREATE TABLE dbo.orders(id int, total_amount decimal(12,2));
+SQL
+
+case create-filtered valid catalog=sales <<SQL
+CREATE STATISTICS [inventory_active] ON dbo.inventory (status, amount)
+WHERE status IN (1, 2) AND paid_at IS NOT NULL
+WITH FULLSCAN, PERSIST_SAMPLE_PERCENT = ON, NORECOMPUTE, MAXDOP = 4, AUTO_DROP = ON;
+SQL
+
+case create-sampled valid catalog=sales <<SQL
+CREATE STATISTICS inventory_sample ON dbo.inventory (amount) WITH SAMPLE 25 PERCENT;
+SQL
+
+case create-database-qualifier valid <<SQL
+CREATE STATISTICS inv_sample ON warehouse..inventory (id) WHERE id <> CAST('1' AS INT);
+SQL
+
+case drop-batch valid catalog=sales <<SQL
+DROP STATISTICS dbo.inventory.inventory_active, dbo.orders.orders_2025;
+SQL
+
+case drop-omitted-schema valid <<SQL
+DROP STATISTICS warehouse..inventory.inv_sample;
+SQL
+
+case duplicate-columns semantic-error InvalidQueryShape catalog=sales <<SQL
+CREATE STATISTICS s ON dbo.inventory (id, id);
+SQL
+
+case unknown-column semantic-error UnknownColumn catalog=sales <<SQL
+CREATE STATISTICS s ON dbo.inventory (missing);
+SQL
+
+case unknown-filter-column semantic-error UnknownColumn catalog=sales <<SQL
+CREATE STATISTICS s ON dbo.inventory (id) WHERE absent = 1;
+SQL
+
+case unknown-target semantic-error UnknownTable catalog=sales <<SQL
+CREATE STATISTICS s ON dbo.missing (id);
+SQL
+
+case invalid-sample semantic-error InvalidQueryShape catalog=sales <<SQL
+CREATE STATISTICS s ON dbo.inventory (id) WITH SAMPLE 101 PERCENT;
+SQL
+
+case conflicting-sampling semantic-error InvalidQueryShape <<SQL
+CREATE STATISTICS s ON dbo.inventory (id) WITH FULLSCAN, SAMPLE 10 ROWS;
+SQL
+
+case filtered-incremental semantic-error InvalidQueryShape catalog=sales <<SQL
+CREATE STATISTICS s ON dbo.inventory (id) WHERE status = 1 WITH INCREMENTAL = ON;
+SQL
+
+case compare-to-null semantic-error InvalidQueryShape catalog=sales <<SQL
+CREATE STATISTICS s ON dbo.inventory (id) WHERE paid_at = NULL;
+SQL
+
+case filter-disjunction syntax-error <<SQL
+CREATE STATISTICS s ON dbo.inventory (id) WHERE status = 1 OR status = 2;
+SQL
+
+case update-only-option syntax-error <<SQL
+CREATE STATISTICS s ON dbo.inventory (id) WITH RESAMPLE;
+SQL
+
+case duplicate-drop semantic-error InvalidQueryShape catalog=sales <<SQL
+DROP STATISTICS dbo.inventory.active_st, dbo.inventory.active_st;
+SQL
+
+case drop-index-owned semantic-error InvalidQueryShape catalog=sales <<SQL
+CREATE INDEX ix_inventory ON dbo.inventory(id);
+DROP STATISTICS dbo.inventory.ix_inventory;
+SQL
+
+case unqualified-drop syntax-error <<SQL
+DROP STATISTICS active_st;
+SQL
+
+case no-if-exists syntax-error <<SQL
+DROP STATISTICS IF EXISTS dbo.inventory.active_st;
+SQL

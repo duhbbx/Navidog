@@ -409,6 +409,9 @@ struct ConversionOptions {
   const CatalogSnapshot *catalog = nullptr;
   NameResolutionContext names;
   bool allowDdlTransactionChange = false;
+  // Omit this for the existing shared version settings. Supplying it selects
+  // an independent target version and session grammar for revalidation.
+  std::optional<LanguageOptions> targetLanguage;
 };
 enum class ConversionChangeKind {
   Qualifier, Type, NullOrdering, Pagination, TableShorthand, DerivedValues,

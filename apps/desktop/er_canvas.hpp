@@ -12,8 +12,7 @@ namespace navidog::ui::er {
 struct CardAnnotations {
     int table;
     QRectF tableNote;
-    QVector<qreal> fieldTops;
-    QVector<QRectF> fieldNotes;
+    qreal fieldsTop;
     qreal contentBottom;
 };
 QImage groupImage(const navidog::er::Project&, const navidog::er::Graph&,
@@ -54,11 +53,11 @@ private:
     struct ExpandedLayout {
         navidog::er::Arrangement scene;
         navidog::er::SpatialIndex index;
-        std::optional<CardAnnotations> annotations;
+        QHash<int,CardAnnotations> annotations;
     };
     std::optional<ExpandedLayout> expanded_;
     QSet<navidog::er::EntityId> expandedFields_;
-    std::optional<navidog::er::EntityId> annotatedCard_;
+    bool showComments_ = false;
     QHash<int, QVector<QPointF>> routes_;
     QPointF origin_, anchor_, draggingStart_, last_;
     qreal scale_ = 1;

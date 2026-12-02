@@ -1,3 +1,4 @@
+#include "navidog/sql/compiler/dialect_features.hpp"
 #include "optimizer_internal.hpp"
 #include <algorithm>
 #include <cmath>
@@ -437,11 +438,61 @@ public:
       }
     } leave{depth, active, id};
     const auto &q = query(id);
+    if (std::any_of(q.tables.begin(), q.tables.end(), [](const auto &table) {
+          return bool(table.h2RowFunction);
+        }))
+      context.fail(q.origin, "H2 row functions require the native query planner");
+    if (isMySqlDialect(plan.program.sourceDialect) &&
+        std::any_of(q.expressions.begin(), q.expressions.end(), [](const auto &expression) {
+          return !expression.mySqlLiteralIntroducer.empty() || expression.kind == ExprKind::BinaryLiteral ||
+                 (expression.kind == ExprKind::Binary && (expression.value == "->" || expression.value == "->>"));
+        }))
+      context.fail(q.origin, "MySQL binary, character-set and JSON path expressions require native evaluation");
+    if (std::any_of(q.expressions.begin(), q.expressions.end(), [](const auto &expression) {
+          return expression.jsonConstructor && expression.jsonConstructor->aggregate;
+        }))
+      context.fail(q.origin, "SQL Server JSON aggregates require native aggregation and JSON serialization");
+    if (std::any_of(q.expressions.begin(), q.expressions.end(), [](const auto &expression) {
+          return bool(expression.duckDbColumns);
+        }))
+      context.fail(q.origin, "DuckDB COLUMNS requires native column expansion");
+    if (std::any_of(q.expressions.begin(), q.expressions.end(), [](const auto &expression) {
+          return expression.kind == ExprKind::DuckDbLambda;
+        }))
+      context.fail(q.origin, "DuckDB lambdas require native list evaluation");
+    if (std::any_of(q.expressions.begin(), q.expressions.end(), [](const auto &expression) {
+          return expression.postgresJson || expression.postgresJsonPredicate;
+        }))
+      context.fail(q.origin, "PostgreSQL SQL/JSON expressions require native JSON evaluation");
+    if (std::any_of(q.tables.begin(), q.tables.end(), [](const auto &table) {
+          return bool(table.oracleFlashback);
+        }))
+      context.fail(q.origin, "Oracle flashback must be evaluated by the database at the requested snapshot");
+    if (std::any_of(q.tables.begin(), q.tables.end(), [&](const auto &table) {
+          return table.tiDbSnapshot || (tiDbHistoricalRead(q.context.tiDbReadContext) &&
+                                        !table.pseudo && !table.query && !table.name.empty());
+        }))
+      context.fail(q.origin, "TiDB stale read requires a native historical snapshot");
+    if (std::any_of(q.tables.begin(), q.tables.end(), [](const auto &table) {
+          return table.sqlServerFunction && table.sqlServerFunction->fullText.has_value();
+        }))
+      context.fail(q.origin, "ranked full-text searches require SQL Server's full-text index");
+    if (std::any_of(q.tables.begin(), q.tables.end(), [](const auto &table) {
+          return bool(table.postgresJsonTable);
+        }))
+      context.fail(q.origin, "PostgreSQL JSON_TABLE requires native JSON path evaluation and row expansion");
+    if (std::any_of(q.tables.begin(), q.tables.end(), [](const auto &table) {
+          return table.sqliteJsonWalk.has_value();
+        }))
+      context.fail(q.origin, "SQLite JSON walkers require the native virtual-table planner");
     if (q.kind != StatementKind::Select && q.kind != StatementKind::Insert &&
         q.kind != StatementKind::Update && q.kind != StatementKind::Delete && q.kind!=StatementKind::Merge)
       context.fail(q.origin, "local relational planning requires SELECT or a supported row modification");
     RelId root = 0;
     if (q.setOperation) {
+      if (q.setOperation->recursive && (q.limit || q.offset) &&
+          hasFeatureGrammar(plan.program.sourceProfile(), SqlFeature::BoundedRecursiveUnion))
+        context.fail(q.origin, "bounded recursive CTEs require the native planner");
       RelNode n;
       n.kind = q.setOperation->recursive ? RelKind::RepeatUnion : RelKind::SetOperation;
       n.query = q.id;
@@ -593,6 +644,8 @@ public:
       project.outputs.clear();
       for (const auto &p : q.projections) {
         const auto &e = expression(q, p.expression);
+        if (!p.excludedColumns.empty() || !p.replacements.empty() || !p.renames.empty())
+          context.fail(e.origin, "local planning does not yet model wildcard exclusions");
         project.keys.push_back({q.id, p.expression});
         if (e.kind == ExprKind::Star) {
           for (const auto &col : plan.nodes[root].outputs) {

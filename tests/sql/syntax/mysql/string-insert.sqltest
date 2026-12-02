@@ -1,0 +1,12 @@
+# INSERT is also a reserved string-function production inside MySQL expressions.
+case string-insert valid <<SQL
+SELECT INSERT('abcdef', 2, 3, CHAR(88)), INSERT('abc', 0, 2, 'x');
+SQL
+
+case string-insert-arity syntax-error ExpectedToken <<SQL
+SELECT INSERT('abc', 1, 'x');
+SQL
+
+case string-insert-not-an-identifier syntax-error <<SQL
+SELECT INSERT FROM t;
+SQL

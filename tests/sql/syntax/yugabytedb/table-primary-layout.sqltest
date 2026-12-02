@@ -1,0 +1,98 @@
+# Verified with the single-node YugabyteDB 2026.1.3.0 fixture.
+case ordered-composite-prefix-values valid <<SQL
+CREATE TABLE events (a INT, b INT, PRIMARY KEY(a ASC, b DESC))
+SPLIT AT VALUES ((-10), (0, 100), (0, 10), (9));
+SQL
+
+case reversed-primary-sort valid <<SQL
+CREATE TABLE events (a INT, b INT, PRIMARY KEY(a DESC, b ASC))
+SPLIT AT VALUES ((9), (4), (0));
+SQL
+
+case wrong-split-order semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (a INT, b INT, PRIMARY KEY(a DESC, b ASC))
+SPLIT AT VALUES ((0), (2), (9));
+SQL
+
+case duplicate-numeric-split semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (a INT, PRIMARY KEY(a ASC)) SPLIT AT VALUES ((1), ('01'));
+SQL
+
+case missing-suffix-is-minvalue semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (a INT, b INT, PRIMARY KEY(a ASC, b DESC))
+SPLIT AT VALUES ((3), (3, MINVALUE));
+SQL
+
+case text-split valid <<SQL
+CREATE TABLE events (label TEXT, PRIMARY KEY(label ASC)) SPLIT AT VALUES (('a'), ('z'));
+SQL
+
+case invalid-integer-literal semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (a INT, PRIMARY KEY(a ASC)) SPLIT AT VALUES (('not_int'));
+SQL
+
+case split-cast-and-minmax valid <<SQL
+CREATE TABLE events (a INT, b INT, PRIMARY KEY(a ASC, b DESC))
+SPLIT AT VALUES (((1 + 2)::INT, MINVALUE), (3, MAXVALUE));
+SQL
+
+case split-many-components semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT, PRIMARY KEY(id ASC)) SPLIT AT VALUES ((1, 2));
+SQL
+
+case split-null-value semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT, PRIMARY KEY(id ASC)) SPLIT AT VALUES ((NULL));
+SQL
+
+case split-references-column semantic-error UnknownColumn <<SQL
+CREATE TABLE events (id INT, PRIMARY KEY(id ASC)) SPLIT AT VALUES ((id));
+SQL
+
+case split-explicit-range-by-count semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT, PRIMARY KEY(id ASC)) SPLIT INTO 0 TABLETS;
+SQL
+
+case split-implicit-hash-at-values semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT PRIMARY KEY) SPLIT AT VALUES ((1));
+SQL
+
+case split-inline-hash-syntax syntax-error ExpectedToken <<SQL
+CREATE TABLE events (id INT PRIMARY KEY HASH) SPLIT INTO 2 TABLETS;
+SQL
+
+case split-key-single-hash-group valid <<SQL
+CREATE TABLE events (id INT, stamp INT, PRIMARY KEY ((id) HASH, stamp DESC)) SPLIT INTO 0 TABLETS;
+SQL
+
+case split-multi-column-key-implicit-hash-group valid <<SQL
+CREATE TABLE events (tenant INT, id INT, stamp INT, PRIMARY KEY ((tenant,id), stamp DESC)) SPLIT INTO 2 TABLETS;
+SQL
+
+case split-disjoint-hash semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (a INT, b INT, PRIMARY KEY(a HASH, b HASH)) SPLIT INTO 2 TABLETS;
+SQL
+
+case split-late-group semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (a INT, b INT, c INT, PRIMARY KEY(a DESC, (b,c) HASH));
+SQL
+
+case split-duplicate-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (a INT, PRIMARY KEY ((a,a) HASH));
+SQL
+
+case split-null-order-and-wrapper valid <<SQL
+CREATE TABLE events (a INT, b INT, PRIMARY KEY (a ASC NULLS FIRST, b))
+SPLIT (AT VALUES ((1)));
+SQL
+
+case split-integer-overflow semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT, PRIMARY KEY(id ASC)) SPLIT AT VALUES ((2147483648));
+SQL
+
+case split-quoted-smallint-overflow semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id SMALLINT, PRIMARY KEY(id ASC)) SPLIT AT VALUES (('32768'));
+SQL
+
+case split-ignored-on-local-temp valid <<SQL
+CREATE TEMP TABLE events (id INT PRIMARY KEY) SPLIT INTO 2 TABLETS;
+SQL

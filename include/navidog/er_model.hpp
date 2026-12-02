@@ -48,6 +48,8 @@ struct Graph {
     QHash<QString, int> byName;
 };
 
+struct StructureDifference { QString object, property, modelValue, databaseValue; };
+QVector<StructureDifference> compare(const Project&,const Project&,const Cancellation& cancel = {});
 QString nameKey(const CatalogNode&, DatabaseKind);
 QString displayName(const CatalogNode&, DatabaseKind);
 QString groupName(const Project&, const Entity&);
@@ -70,7 +72,7 @@ struct Arrangement {
     QRectF bounds;
 };
 
-constexpr qreal cardWidth = 250;
+constexpr qreal cardWidth = 440;
 constexpr qreal cardHeight = 128;
 Arrangement arrange(const Project&, const Graph&);
 

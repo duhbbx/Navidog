@@ -84,7 +84,8 @@ void inferModelTypes(ModelSelect &query, Dialect dialect) {
               : child(0);
       continue;
     }
-    if (e.kind == ExprKind::LikeEscape || e.kind == ExprKind::IsNull || e.kind == ExprKind::TruthTest || e.kind == ExprKind::In ||
+    if (e.kind == ExprKind::LikeEscape || e.kind == ExprKind::IsNull || e.kind == ExprKind::TruthTest ||
+        e.kind == ExprKind::PostgresJsonPredicate || e.kind == ExprKind::In ||
         e.kind == ExprKind::Between || e.kind == ExprKind::Quantified ||
         e.kind == ExprKind::Exists) {
       e.type = ValueType::Boolean;
@@ -104,7 +105,9 @@ void inferModelTypes(ModelSelect &query, Dialect dialect) {
                                       isMySqlDialect(dialect))
                        ? ValueType::Decimal
                        : common(a, b);
-      } else if (e.value == "CONCAT")
+      } else if (e.value == "->" || e.value == "->>")
+        e.type = e.value == "->>" ? ValueType::String : ValueType::Unknown;
+      else if (e.value == "CONCAT")
         e.type = ValueType::String;
       else
         e.type = ValueType::Boolean;
@@ -300,6 +303,8 @@ class Semantics {
     }
     if (e.routineResolved) return;
     const auto count=e.argumentCount();
+    if (isMySqlDialect(c.dialect) && op->name == "JSON_OBJECT" && count % 2)
+      report(e, "JSON_OBJECT requires key/value argument pairs", DiagnosticCode::RoutineArgumentCount);
     const bool multi=(isMySqlDialect(c.dialect)) && op->name=="COUNT" && e.distinct && count>1;
     const bool sqliteCount=c.dialect==Dialect::SQLite && op->name=="COUNT" && count==0;
     if(!multi && !sqliteCount && (count<op->minArguments || count>op->maxArguments))
@@ -397,6 +402,36 @@ class Semantics {
       return;
     report(e,
            "condition requires a boolean/predicate expression in this dialect");
+  }
+  void sqlServerFullTextColumns(const ModelSelect &q, const ModelExpression &e) {
+    const auto &target = expr(q, e.operands.front());
+    if (target.kind == ExprKind::Star) return; // Index membership and wildcard expansion belong to the server.
+    std::optional<std::pair<QueryId, std::size_t>> source;
+    const auto field = [&](const ModelExpression &column) {
+      if (!column.binding) return;
+      const auto identity = std::pair{column.binding->scope, column.binding->table};
+      if (source && *source != identity)
+        report(column, "SQL Server full-text column lists must refer to the same table source");
+      if (!source) source = identity;
+    };
+    if (target.kind == ExprKind::Row)
+      for (const auto id : target.operands) field(expr(q, id));
+    else
+      field(target);
+  }
+  void sqlServerFullTextOperands(const ModelSelect &q, const ModelExpression &parent) {
+    if ((parent.kind == ExprKind::Unary && parent.value == "NOT") ||
+        (parent.kind == ExprKind::Binary && (parent.value == "AND" || parent.value == "OR"))) return;
+    for (std::size_t i = 0; i < parent.operands.size(); ++i) {
+      const auto id = parent.operands[i];
+      if (!id) continue;
+      const auto &operand = expr(q, id);
+      if (!operand.sqlServerFullText) continue;
+      if (parent.kind == ExprKind::Case && parent.value == "searched" &&
+          i % 2 == 0 && i + 1 < parent.operands.size())
+        continue;
+      report(operand, "SQL Server full-text search is a predicate and requires a condition");
+    }
   }
   void sqlBooleanValues(const ModelSelect &q) {
     if (c.dialect != Dialect::SQLServer &&
@@ -661,7 +696,7 @@ class Semantics {
 public:
   explicit Semantics(Compilation &context) : c(context) {}
   void mysqlTemporalOperands(const ModelSelect &q) {
-    if(!isMySqlDialect(c.dialect))return;
+    if (!isMySqlDialect(c.dialect) || c.options.extension == SqlExtension::ClickHouse) return;
     std::vector<bool> accepted(q.expressions.size());
     const auto rangeOffset=[&](ExprId id) {
       accepted.at(id)=true;
@@ -736,6 +771,8 @@ public:
       scalar(key.expression, "index expressions");
       scalar(key.prefixLength);
     }
+    for (const auto &point : ddl.yugabyteSplitPoints)
+      for (const auto &bound : point.bounds) scalar(bound.expression, "tablet split bounds");
     std::set<std::string> indexNames;
     for (const auto &index:ddl.tableIndexes) {
       if (index.name) {
@@ -1026,6 +1063,33 @@ public:
     }
   }
 
+  void h2RowFunctions(const ModelStatement &q) {
+    for (const auto &table : q.tables) {
+      if (!table.h2RowFunction) continue;
+      const auto &function = *table.h2RowFunction;
+      for (const auto id : function.arguments) {
+        walk(q, id, false, false);
+        const auto &argument = expr(q, id);
+        if (!h2TypedTable(function.kind) && function.kind != H2RowFunctionKind::Unnest && argument.kind == ExprKind::Null)
+          report(argument, "H2 range bounds and step cannot be NULL");
+      }
+      if (h2TypedTable(function.kind) || function.kind == H2RowFunctionKind::Unnest || function.arguments.size() != 3) continue;
+      const auto &step = expr(q, function.arguments.back());
+      const auto &operand = step.kind == ExprKind::Unary && step.operands.size() == 1 &&
+          (step.value == "+" || step.value == "-") ? expr(q, step.operands.front()) : step;
+      if (operand.kind == ExprKind::Number) {
+        const auto exp = operand.value.find_first_of("eE");
+        const std::string_view mantissa(operand.value.data(), exp == std::string::npos ? operand.value.size() : exp);
+        const auto point = mantissa.find('.');
+        const bool roundsToZero = exp == std::string::npos && point != std::string::npos &&
+            point + 1 < mantissa.size() && mantissa.substr(0, point).find_first_not_of('0') == std::string::npos &&
+            mantissa[point + 1] < '5';
+        if (roundsToZero || mantissa.find_first_not_of("0.") == std::string::npos)
+          report(step, "H2 range step must not be zero");
+      }
+    }
+  }
+
   void run() {
     for (const auto &q : c.model.queries) {
       sqlServerCursorColumns(q);
@@ -1033,12 +1097,29 @@ public:
       checkStop(c);
       conditions(q);
       if (c.dialect == Dialect::Oracle) oracleHierarchy(q);
+      if (c.dialect == Dialect::H2) h2RowFunctions(q);
       clickHouseSamples(q);
+      validateClickHouseFill(c, q);
       sqlBooleanValues(q);
-      for (const auto &p : q.projections)
+      for (const auto &p : q.projections) {
         walk(q, p.expression, q.kind == StatementKind::Select, true);
-      for (const auto &o : q.orderBy)
+        if (!p.replacements.empty()) {
+          const bool duckDb = c.options.extension == SqlExtension::DuckDb;
+          if (!duckDb && (q.having || !q.groupBy.empty() || !q.groupingSets.empty() || q.groupByAll))
+            report(expr(q, p.expression), "Doris wildcard REPLACE is unavailable in a grouped query");
+          for (const auto &replacement : p.replacements)
+            walk(q, replacement.expression, duckDb, true, "wildcard replacements");
+        }
+      }
+      for (const auto &o : q.orderBy) {
         walk(q, o.expression, q.kind == StatementKind::Select, true);
+        if (const auto &fill = o.clickHouseFill)
+          for (const auto id : {fill->from, fill->to, fill->step, fill->staleness})
+            walk(q, id, false, false);
+      }
+      if (q.clickHouseInterpolation)
+        for (const auto &item : q.clickHouseInterpolation->items)
+          walk(q, item.expression, false, false);
       walk(q, q.mergeOn, false, false);
       for (const auto &clause : q.mergeClauses) {
         walk(q, clause.condition, false, false);
@@ -1151,6 +1232,26 @@ public:
         for (const auto &p:q.outputInto->projections)
           walk(q,p.expression,false,false,"SQL Server OUTPUT");
       schemaExpressions(q);
+      if (c.options.extension == SqlExtension::YugabyteDb) validateYugabyteTableLayout(c, q);
+      if (q.sqlServerCreateStatistics && q.sqlServerCreateStatistics->filter) {
+        const auto filter = q.sqlServerCreateStatistics->filter;
+        walk(q, filter, false, false, "statistics filter");
+        std::vector<ExprId> predicates{filter};
+        while (!predicates.empty()) {
+          checkStop(c);
+          const auto &term = expr(q, predicates.back());
+          predicates.pop_back();
+          if (term.kind != ExprKind::Binary || term.operands.size() != 2) continue;
+          if (term.value == "AND")
+            predicates.insert(predicates.end(), term.operands.begin(), term.operands.end());
+          else if (term.value != "IS DISTINCT FROM" && term.value != "IS NOT DISTINCT FROM" &&
+                   expr(q, term.operands[1]).kind == ExprKind::Null)
+            report(expr(q, term.operands[1]), "statistics filters use IS NULL or IS NOT NULL to compare to NULL");
+        }
+      }
+      if (q.postgresStatistics)
+        for (const auto &element : q.postgresStatistics->elements)
+          walk(q, element.expression, false, false, "statistics expressions");
       mysqlAutoIncrement(q);
       viewDefinition(q);
       for (const auto &window : q.namedWindows) {
@@ -1160,6 +1261,10 @@ public:
         for (auto id : window.keys)walk(q,id,false,true);
       }
       for (const auto &e : q.expressions) {
+        if (c.dialect == Dialect::SQLServer) {
+          if (e.sqlServerFullText) sqlServerFullTextColumns(q, e);
+          sqlServerFullTextOperands(q, e);
+        }
         if (e.kind == ExprKind::Call && callKind(e, c.dialect) == RoutineKind::TriggerFunction)
           report(e, "PostgreSQL trigger functions must be attached with CREATE TRIGGER");
         if (e.kind == ExprKind::Call && e.distinct && e.operands.size() == 1 &&
@@ -1173,5 +1278,74 @@ public:
 void validateModelSemantics(Compilation &c) {
   Semantics(c).run();
   validateGroupingSemantics(c);
+}
+void validateTypedDialectSemantics(Compilation &c) {
+  if (c.dialect == Dialect::H2) validateH2TypedTables(c);
+  if (c.options.extension == SqlExtension::DuckDb) validateDuckDbLambdas(c);
+  if (c.dialect == Dialect::SQLite) validateSqliteJsonWalks(c);
+  if (c.dialect == Dialect::PostgreSQL) validatePostgresJsonSemantics(c);
+  if (c.dialect == Dialect::Oracle)
+    for (const auto &query : c.model.queries) {
+      if (!query.transaction || !query.transaction->oracleTransactionName) continue;
+      const auto &name = *query.transaction->oracleTransactionName;
+      // The server character set determines the byte length of non-ASCII names.
+      if (name.size() > 255 && std::all_of(name.begin(), name.end(), [](unsigned char ch) { return ch < 128; }))
+        c.report(DiagnosticCode::InvalidQueryShape, query.transaction->oracleTransactionNameRange,
+                 "Oracle transaction names may use up to 255 bytes");
+    }
+  if (c.dialect == Dialect::SQLServer) {
+    const auto validateLanguage = [&](const ModelExpression &language) {
+      if (language.kind == ExprKind::BinaryLiteral && language.value.size() > 8)
+        c.report(DiagnosticCode::InvalidQueryShape, language.origin,
+                 "SQL Server full-text hexadecimal language LCID accepts up to eight digits");
+    };
+    for (const auto &query : c.model.queries) {
+      for (const auto &table : query.tables)
+        if (table.sqlServerFunction && table.sqlServerFunction->fullText &&
+            table.sqlServerFunction->fullText->language)
+          validateLanguage(query.expressions.at(table.sqlServerFunction->arguments.at(1)));
+      for (const auto &e : query.expressions) {
+        if (!e.sqlServerFullText) continue;
+        checkStop(c);
+        if (e.operands.size() == 3) validateLanguage(query.expressions.at(e.operands[2]));
+        const auto &target = query.expressions.at(e.operands.front());
+        const auto check = [&](const ModelExpression &column) {
+          if (column.binding && !possibleSqlServerFullTextColumn(column.type, &c.model.types.get(column.sqlType)))
+            c.report(DiagnosticCode::InvalidQueryShape, column.origin,
+                     "column type is ineligible for a SQL Server full-text index");
+        };
+        if (target.kind == ExprKind::Row)
+          for (const auto id : target.operands) check(query.expressions.at(id));
+        else if (target.kind == ExprKind::Name)
+          check(target);
+      }
+    }
+  }
+  if (c.dialect == Dialect::TiDB) validateTiDbSnapshots(c);
+  if (c.dialect != Dialect::Oracle) return;
+  validateOracleFlashback(c);
+  for (const auto &q : c.model.queries)
+    for (const auto id : {q.limit, q.offset}) {
+      if (!id) continue;
+      checkStop(c);
+      const auto &bound = q.expressions.at(id);
+      const auto &type = c.model.types.get(bound.sqlType);
+      const auto numeric = [&] {
+        if (type.arrayDimensions) return false;
+        switch (type.family) {
+        case TypeFamily::Unknown: case TypeFamily::Null:
+        case TypeFamily::Integer: case TypeFamily::Numeric: case TypeFamily::Decimal: case TypeFamily::Floating:
+        case TypeFamily::String: case TypeFamily::Character: case TypeFamily::VarCharacter:
+          return true;
+        case TypeFamily::Boolean:
+          return c.options.oracleAtLeast(23);
+        default:
+          return false;
+        }
+      };
+      if (!numeric())
+        c.report(DiagnosticCode::InvalidQueryShape, bound.origin,
+                 "Oracle row limiting requires a numeric or numerically convertible scalar expression");
+    }
 }
 } // namespace navidog::sql::compiler

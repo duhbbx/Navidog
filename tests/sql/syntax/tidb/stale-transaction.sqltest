@@ -1,0 +1,90 @@
+# https://docs.pingcap.com/tidb/stable/as-of-timestamp/
+catalog t <<DDL
+CREATE TABLE items(id INT, current_value INT);
+DDL
+
+case scoped-historical-schema valid catalog=t <<SQL
+START TRANSACTION READ ONLY AS OF TIMESTAMP '2026-10-18 14:15:16';
+SELECT former_value FROM items;
+SELECT former_value FROM items;
+COMMIT;
+SELECT current_value FROM items;
+SQL
+
+case pending-is-consumed-on-first-read valid catalog=t <<SQL
+SET SESSION TRANSACTION READ ONLY AS OF TIMESTAMP '2026-10-18 14:15:16';
+SELECT 1;
+SELECT former_value FROM items;
+SELECT current_value FROM items;
+SQL
+
+case pending-starts-historical-transaction valid catalog=t <<SQL
+SET TRANSACTION READ ONLY AS OF TIMESTAMP NOW() - INTERVAL 10 SECOND;
+BEGIN;
+SELECT former_value FROM items;
+SELECT former_value FROM items;
+ROLLBACK;
+SELECT current_value FROM items;
+SQL
+
+case explicit-output-plan-consumes-pending valid catalog=t <<SQL
+SET TRANSACTION READ ONLY AS OF TIMESTAMP NOW() - INTERVAL 10 SECOND;
+EXPLAIN SELECT former_value FROM items;
+SELECT current_value FROM items;
+SQL
+
+case current-schema-after-implicit-commit valid catalog=t <<SQL
+START TRANSACTION READ ONLY AS OF TIMESTAMP '2026-10-18 14:15:16';
+CREATE TABLE fresh (id INT);
+SELECT current_value FROM items;
+SQL
+
+case former-value-is-invalid-after-commit semantic-error UnknownColumn catalog=t <<SQL
+START TRANSACTION READ ONLY AS OF TIMESTAMP '2026-10-18 14:15:16';
+SELECT former_value FROM items;
+COMMIT;
+SELECT former_value FROM items;
+SQL
+
+case locking-in-historical-transaction semantic-error InvalidQueryShape catalog=t <<SQL
+START TRANSACTION READ ONLY AS OF TIMESTAMP NOW() - INTERVAL 1 SECOND;
+SELECT * FROM items FOR UPDATE;
+SQL
+
+case writing-in-historical-transaction semantic-error InvalidQueryShape catalog=t <<SQL
+START TRANSACTION READ ONLY AS OF TIMESTAMP NOW() - INTERVAL 1 SECOND;
+UPDATE items SET current_value=12 WHERE id=7;
+SQL
+
+case analyze-write-in-historical-transaction semantic-error InvalidQueryShape catalog=t <<SQL
+START TRANSACTION READ ONLY AS OF TIMESTAMP NOW() - INTERVAL 1 SECOND;
+EXPLAIN ANALYZE DELETE FROM items WHERE id=7;
+SQL
+
+case pending-rejects-writes semantic-error InvalidQueryShape catalog=t <<SQL
+SET TRANSACTION READ ONLY AS OF TIMESTAMP NOW() - INTERVAL 1 SECOND;
+DELETE FROM items WHERE id=7;
+SQL
+
+case cannot-use-table-snapshot-inside-begin semantic-error InvalidQueryShape catalog=t <<SQL
+BEGIN;
+SELECT former_value FROM items AS OF TIMESTAMP '2026-10-18 14:15:16';
+SQL
+
+case cannot-set-historical-snapshot-inside-begin semantic-error InvalidQueryShape <<SQL
+BEGIN;
+SET TRANSACTION READ ONLY AS OF TIMESTAMP '2026-10-18 14:15:16';
+SQL
+
+case no-double-snapshot semantic-error InvalidQueryShape <<SQL
+SET TRANSACTION READ ONLY AS OF TIMESTAMP NOW() - INTERVAL 2 SECOND;
+START TRANSACTION READ ONLY AS OF TIMESTAMP NOW() - INTERVAL 2 SECOND;
+SQL
+
+case cannot-set-global-snapshot syntax-error ExpectedToken <<SQL
+SET GLOBAL TRANSACTION READ ONLY AS OF TIMESTAMP '2026-10-18 14:15:16';
+SQL
+
+case cannot-start-null-snapshot semantic-error InvalidQueryShape <<SQL
+START TRANSACTION READ ONLY AS OF TIMESTAMP NULL;
+SQL

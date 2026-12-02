@@ -50,6 +50,8 @@ public:
   std::vector<CatalogObjectDefinition> listObjects(const NameResolutionContext&,CatalogObjectKind,std::size_t) const override;
   std::vector<std::string> listTableIndexes(const NameResolutionContext &,
       const std::vector<std::string> &, std::size_t) const override;
+  std::vector<std::string> listTableStatistics(const NameResolutionContext &,
+      const std::vector<std::string> &, std::size_t) const override;
   std::vector<std::string> tableIndexKeys(const NameResolutionContext &,
       const std::vector<std::string> &, std::string_view) const override;
   std::vector<TableDefinition> listRelations(const NameResolutionContext &,
@@ -62,6 +64,8 @@ public:
                                                   const RoutineNameFilter &) const override;
 
 private:
+  std::vector<std::string> listRelationObjects(const NameResolutionContext &, const std::vector<std::string> &,
+      std::size_t limit, CatalogObjectKind) const;
   struct Impl;
   std::unique_ptr<Impl> d;
 };

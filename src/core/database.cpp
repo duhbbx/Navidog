@@ -33,6 +33,32 @@
 #endif
 
 namespace navidog {
+void configureSqliteCompiler(sql::compiler::LanguageOptions &options) {
+    struct JsonModules {
+        std::optional<bool> text;
+        std::optional<bool> binary;
+    };
+    static const auto modules = [] {
+        JsonModules result;
+        sqlite3 *db = nullptr;
+        if (sqlite3_open(":memory:", &db) == SQLITE_OK) {
+            const auto available = [db](const char *sql) {
+                sqlite3_stmt *statement = nullptr;
+                const int status = sqlite3_prepare_v2(db, sql, -1, &statement, nullptr);
+                sqlite3_finalize(statement);
+                return status == SQLITE_OK;
+            };
+            result.text = available("SELECT 1 FROM json_each('[]'), json_tree('[]')");
+            result.binary = available("SELECT 1 FROM jsonb_each('[]'), jsonb_tree('[]')");
+        }
+        sqlite3_close(db);
+        return result;
+    }();
+    options.sqliteVersionNumber = sqlite3_libversion_number();
+    options.sqliteTextJsonWalk = modules.text;
+    options.sqliteBinaryJsonWalk = modules.binary;
+}
+
 #ifdef NAVIDOG_HAS_SQLSERVER
 std::unique_ptr<Database> connectSqlServer(const ConnectionProfile&);
 QString microsoftOdbcDriver();

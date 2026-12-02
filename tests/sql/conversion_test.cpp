@@ -35,6 +35,45 @@ public:
 int main() {
   try {
     {
+      constexpr auto server = Dialect::SQLServer;
+      const std::string constructors = "SELECT 1; SELECT JSON_ARRAY(42 NULL ON NULL RETURNING JSON);";
+      ConversionOptions versions;
+      versions.language.sqlServerMajor = 17;
+      versions.targetLanguage.emplace().sqlServerMajor = 16;
+      const auto rejected = convertSql(server, server, constructors, versions);
+      require(!rejected.ok() && rejected.sql.empty() && !rejected.diagnostics.empty() &&
+                  rejected.diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
+              "target SQL Server 2022 accepted SQL Server 2025 RETURNING JSON");
+      versions.targetLanguage->sqlServerMajor = 17;
+      good(server, server, constructors, versions);
+      versions.language.sqlServerMajor = 16;
+      bad(server, server, constructors, versions);
+      versions.targetLanguage->extension = SqlExtension::DuckDb;
+      bad(Dialect::PostgreSQL, Dialect::PostgreSQL, "SELECT 1", versions);
+    }
+    {
+      constexpr auto my = Dialect::MySQL;
+      ConversionOptions modes;
+      modes.language.mysqlNoBackslashEscapes = true;
+      modes.targetLanguage.emplace();
+      const auto converted = good(my, my, R"(SELECT 'a\b';)", modes);
+      const auto validated = compile(my, converted.sql, *modes.targetLanguage);
+      require(validated->ok(), "target string failed to parse");
+      const auto &query = validated->model.front();
+      require(query.expressions.at(query.projections.front().expression).value == R"(a\b)",
+              "target string escaping changed the value");
+    }
+
+    {
+      const std::string source="CREATE PROCEDURE audit_string_loop() BEGIN DECLARE i INT DEFAULT 1; DECLARE s2_len INT DEFAULT 10; DECLARE cv1 VARBINARY(255) DEFAULT ''; WHILE i <= s2_len DO SET cv1 = INSERT(cv1, i + 1, 1, CHAR(i)); SET i = i + 1; END WHILE; END;";
+      const auto routine=compileRoutine(Dialect::MySQL,source);
+      require(routine.ok(),routine.diagnostics.empty()?"missing routine body":routine.diagnostics.front().message.c_str());
+      const auto script=checkSqlScript(Dialect::MySQL,source);
+      require(script.ok(),script.diagnostics.empty()?"incomplete script":script.diagnostics.front().message.c_str());
+      good(Dialect::MySQL,Dialect::MySQL,source);
+    }
+
+    {
       constexpr auto my = Dialect::MySQL;
       const std::string lock = "LOCK TABLE inventory AS sample LOW_PRIORITY WRITE;";
       require(!compile(my, lock)->ok(), "removed LOW_PRIORITY WRITE accepted in default MySQL grammar");

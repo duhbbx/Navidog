@@ -1,4 +1,5 @@
 #include "parser.hpp"
+#include <charconv>
 #include <algorithm>
 #include <limits>
 
@@ -13,6 +14,7 @@ std::string_view rowLockStrengthName(RowLockStrength strength) {
   return {};
 }
 bool allowsDerivedColumnAliases(Dialect dialect) {
+  if (dialect == Dialect::H2) return true;
   return dialect == Dialect::PostgreSQL || dialect == Dialect::MySQL || dialect == Dialect::SQLServer;
 }
 SourceBuffer::SourceBuffer(std::string text, std::string name)
@@ -69,6 +71,7 @@ Compilation::Compilation(Dialect d, std::string sql, LanguageOptions o,
                          std::string file)
     : dialect(d), options(o), source(std::move(sql), std::move(file)) {
   model.sourceDialect = d;
+  model.sourceExtension = options.extension;
   model.mysqlNoBackslashEscapes = options.mysqlNoBackslashEscapes;
   model.mysqlPipesAsConcat = options.mysqlPipesAsConcat;
 }
@@ -88,7 +91,7 @@ std::string asciiUpper(std::string_view s) {
 std::string canonicalIdentifier(Dialect d, std::string value, bool quoted) {
   if (quoted)
     return value;
-  if (d == Dialect::Oracle)
+  if (d == Dialect::Oracle || d == Dialect::H2)
     return asciiUpper(value);
   if (d == Dialect::PostgreSQL)
     for (char &c : value)
@@ -185,8 +188,30 @@ bool oracleLocalRoutineMatches(const RoutineDefinition &routine, const std::vect
   return name.size() == 1 ? routine.proceduralUnqualified
                          : name.size() == 2 && !routine.proceduralLabel.empty() && routine.proceduralLabel == name.front();
 }
+const char *tiDbRecoveryName(TiDbRecoveryAction action) {
+  using Action = TiDbRecoveryAction;
+  switch (action) {
+  case Action::RecoverTable: return "RECOVER TABLE";
+  case Action::RecoverJob: return "RECOVER TABLE BY JOB";
+  case Action::FlashbackTable: return "FLASHBACK TABLE";
+  case Action::FlashbackDatabase: return "FLASHBACK DATABASE";
+  }
+  return "";
+}
 const char *statementKindName(StatementKind k) {
   switch (k) {
+  case StatementKind::OracleSession:
+    return "ALTER SESSION";
+  case StatementKind::TiDbRecovery:
+    return "RECOVERY";
+  case StatementKind::SqlServerUpdateStatistics:
+    return "UPDATE STATISTICS";
+  case StatementKind::SqlServerCreateStatistics:
+    return "CREATE STATISTICS";
+  case StatementKind::SqlServerDropStatistics:
+    return "DROP STATISTICS";
+  case StatementKind::PostgresStatistics:
+    return "STATISTICS";
   case StatementKind::SqliteMaintenance:
     return "SQLITE MAINTENANCE";
   case StatementKind::Vacuum:
@@ -318,50 +343,28 @@ const char *vacuumIndexCleanupName(VacuumIndexCleanup value) {
   }
   return "";
 }
-const char *dialectName(Dialect d) {
-  switch (d) {
-  case Dialect::MySQL:
-    return "mysql";
-  case Dialect::PostgreSQL:
-    return "postgresql";
-  case Dialect::Oracle:
-    return "oracle";
-  case Dialect::SQLite:
-    return "sqlite";
-  case Dialect::SQLServer:
-    return "sqlserver";
-  case Dialect::MariaDB:
-    return "mariadb";
-  case Dialect::OceanBase:
-    return "oceanbase";
-  case Dialect::TiDB:
-    return "tidb";
+std::optional<MySqlVersion> parseMySqlVersion(std::string_view version) {
+  version = version.substr(0, version.find_first_of("-+"));
+  if (!version.empty() && (version.front() == 'v' || version.front() == 'V')) version.remove_prefix(1);
+  const auto first = version.find('.');
+  if (first == version.npos) return {};
+  const auto second = version.find('.', first + 1);
+  const auto digits = [](std::string_view text, int &out) {
+    if (text.empty()) return false;
+    const auto end = text.data() + text.size();
+    const auto parsed = std::from_chars(text.data(), end, out);
+    return parsed.ptr == end && parsed.ec == std::errc{} && out >= 0;
+  };
+  MySqlVersion result;
+  if (!digits(version.substr(0, first), result.major) || !result.major ||
+      !digits(version.substr(first + 1, second == version.npos ? version.npos : second - first - 1), result.minor))
+    return {};
+  if (second != version.npos) {
+    int patch = 0;
+    if (!digits(version.substr(second + 1), patch)) return {};
+    result.patch = patch;
   }
-  return "unknown";
-}
-std::optional<Dialect> parseDialect(std::string_view name) {
-  const auto key = asciiUpper(name);
-  // Existing connection profiles use "postgres" as their persistent key.
-  if (key == "POSTGRES")
-    return Dialect::PostgreSQL;
-  for (auto d :
-       {Dialect::MySQL, Dialect::PostgreSQL, Dialect::Oracle, Dialect::SQLite,
-        Dialect::SQLServer, Dialect::MariaDB, Dialect::OceanBase, Dialect::TiDB})
-    if (key == asciiUpper(dialectName(d)))
-      return d;
-  return {};
-}
-std::optional<DialectProfile> parseDialectProfile(std::string_view name) {
-  const auto key = asciiUpper(name);
-  if (key == "DUCKDB") return DialectProfile{Dialect::PostgreSQL, SqlExtension::DuckDb};
-  if (key == "CLICKHOUSE") return DialectProfile{Dialect::MySQL, SqlExtension::ClickHouse};
-  if (key == "COCKROACHDB") return DialectProfile{Dialect::PostgreSQL, SqlExtension::CockroachDb};
-  if (key == "DORIS") return DialectProfile{Dialect::MySQL, SqlExtension::Doris};
-  if (key == "STARROCKS") return DialectProfile{Dialect::MySQL, SqlExtension::StarRocks};
-  if (key == "YUGABYTEDB") return DialectProfile{Dialect::PostgreSQL, SqlExtension::YugabyteDb};
-  if (key == "OPENGAUSS") return DialectProfile{Dialect::PostgreSQL};
-  if (const auto dialect = parseDialect(name)) return DialectProfile{*dialect};
-  return {};
+  return result;
 }
 static std::unique_ptr<Compilation> compileSource(Dialect d, std::string sql,
                                      LanguageOptions options,
@@ -399,6 +402,7 @@ static std::unique_ptr<Compilation> compileSource(Dialect d, std::string sql,
       lowerAndBind(*out, catalog, names);
       validateModelSemantics(*out);
       inferSqlTypes(*out);
+      validateTypedDialectSemantics(*out);
       const auto exactSignedDomain=[](const SqlType &type,int dimensions) {
         return type.family==TypeFamily::Integer && type.unsignedInteger==false &&
             (type.bits==16 || type.bits==32 || type.bits==64) && type.arrayDimensions==dimensions &&

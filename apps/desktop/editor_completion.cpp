@@ -30,8 +30,11 @@ public:
   navidog::DatabaseKind kind;
   bool calciteExtensions = false;
   std::optional<int> postgresMajor;
+  std::optional<std::pair<int, int>> mariaDbVersion;
+  std::optional<navidog::sql::compiler::MySqlVersion> mySqlVersion;
   bool mysqlLegacyLockPriority = false;
   std::optional<int> oracleMajor;
+  std::optional<int> sqlServerMajor;
   navidog::MetadataSnapshotPtr metadata;
   QVector<navidog::MetadataSnapshotPtr> related;
   SqlCompletionController::Activation activation = SqlCompletionController::Activation::Automatic;
@@ -120,9 +123,13 @@ void CompletionTask::run() {
     sc::CompletionOptions options;
     options.language.calciteExtensions=calciteExtensions;
     options.language.extension=navidog::compilerExtensionFor(kind);
+    if (kind == navidog::DatabaseKind::SQLite) navidog::configureSqliteCompiler(options.language);
     options.language.postgresMajor=postgresMajor;
+    options.language.mariaDbVersion=mariaDbVersion;
+    options.language.mySqlVersion=mySqlVersion;
     options.language.mysqlLegacyLockPriority=mysqlLegacyLockPriority;
     options.language.oracleMajor=oracleMajor;
+    options.language.sqlServerMajor=sqlServerMajor;
     options.language.limits.sourceBytes = 256 * 1024;
     options.language.limits.tokens = 20000;
     options.maxItems = 128;
@@ -234,10 +241,13 @@ void SqlCompletionController::setContext(navidog::DatabaseKind kind,
                                          const QString &database,
                                          const QString &schema,
                                          bool calciteExtensions, std::optional<int> postgresMajor,
-                                         bool mysqlLegacyLockPriority, std::optional<int> oracleMajor) {
+                                         bool mysqlLegacyLockPriority, std::optional<int> oracleMajor,
+                                         std::optional<std::pair<int, int>> mariaDbVersion,
+                                         std::optional<navidog::sql::compiler::MySqlVersion> mySqlVersion,
+                                         std::optional<int> sqlServerMajor) {
   const bool sameScope=kind_==kind && database_==database && schema_==schema;
   if (sameScope && calciteExtensions_==calciteExtensions && postgresMajor_==postgresMajor &&
-      mysqlLegacyLockPriority_==mysqlLegacyLockPriority && oracleMajor_==oracleMajor)
+      mysqlLegacyLockPriority_==mysqlLegacyLockPriority && oracleMajor_==oracleMajor && mariaDbVersion_==mariaDbVersion && mySqlVersion_==mySqlVersion && sqlServerMajor_==sqlServerMajor)
     return;
   kind_ = kind;
   database_ = database;
@@ -246,6 +256,9 @@ void SqlCompletionController::setContext(navidog::DatabaseKind kind,
   postgresMajor_=postgresMajor;
   mysqlLegacyLockPriority_=mysqlLegacyLockPriority;
   oracleMajor_=oracleMajor;
+  mariaDbVersion_=mariaDbVersion;
+  mySqlVersion_=mySqlVersion;
+  sqlServerMajor_=sqlServerMajor;
   if (!sameScope) {
     metadata_.reset();
     related_.clear();
@@ -309,8 +322,11 @@ void SqlCompletionController::start() {
   task->kind = kind_;
   task->calciteExtensions=calciteExtensions_;
   task->postgresMajor=postgresMajor_;
+  task->mariaDbVersion=mariaDbVersion_;
+  task->mySqlVersion=mySqlVersion_;
   task->mysqlLegacyLockPriority=mysqlLegacyLockPriority_;
   task->oracleMajor=oracleMajor_;
+  task->sqlServerMajor=sqlServerMajor_;
   task->database = database_;
   task->schema = schema_;
   task->metadata = metadata_;

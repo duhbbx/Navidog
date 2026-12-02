@@ -1,24 +1,86 @@
 #include "frontends.hpp"
+#include <algorithm>
+#include <iterator>
+#include <stdexcept>
+
 namespace navidog::sql::compiler {
-std::unique_ptr<Parser> createParser(Compilation &c) {
-    switch (c.dialect) {
-    case Dialect::MySQL:
-        return std::make_unique<MySQLParser>(c);
-    case Dialect::PostgreSQL:
-        return std::make_unique<PostgreSQLParser>(c);
-    case Dialect::Oracle:
-        return std::make_unique<OracleParser>(c);
-    case Dialect::SQLite:
-        return std::make_unique<SQLiteParser>(c);
-    case Dialect::SQLServer:
-        return std::make_unique<SQLServerParser>(c);
-    case Dialect::MariaDB:
-        return std::make_unique<MariaDBParser>(c);
-    case Dialect::OceanBase:
-        return std::make_unique<OceanBaseParser>(c);
-    case Dialect::TiDB:
-        return std::make_unique<TiDBParser>(c);
-    }
-    throw std::invalid_argument("unregistered SQL dialect");
+namespace {
+
+template<class Frontend>
+std::unique_ptr<Parser> makeParser(Compilation &compilation) {
+  return std::make_unique<Frontend>(compilation);
 }
+
+struct FrontendRegistration {
+  Dialect dialect;
+  const char *name;
+  std::unique_ptr<Parser> (*create)(Compilation &);
+};
+
+constexpr FrontendRegistration frontends[] = {
+    {Dialect::MySQL, "mysql", makeParser<MySQLParser>},
+    {Dialect::PostgreSQL, "postgresql", makeParser<PostgreSQLParser>},
+    {Dialect::Oracle, "oracle", makeParser<OracleParser>},
+    {Dialect::SQLite, "sqlite", makeParser<SQLiteParser>},
+    {Dialect::SQLServer, "sqlserver", makeParser<SQLServerParser>},
+    {Dialect::MariaDB, "mariadb", makeParser<MariaDBParser>},
+    {Dialect::OceanBase, "oceanbase", makeParser<OceanBaseParser>},
+    {Dialect::TiDB, "tidb", makeParser<TiDBParser>},
+    {Dialect::H2, "h2", makeParser<H2Parser>}
+};
+
+struct NamedProfile {
+  std::string_view name;
+  DialectProfile profile;
+};
+
+constexpr NamedProfile compatibleProfiles[] = {
+    {"duckdb", {Dialect::PostgreSQL, SqlExtension::DuckDb}},
+    {"clickhouse", {Dialect::MySQL, SqlExtension::ClickHouse}},
+    {"cockroachdb", {Dialect::PostgreSQL, SqlExtension::CockroachDb}},
+    {"doris", {Dialect::MySQL, SqlExtension::Doris}},
+    {"starrocks", {Dialect::MySQL, SqlExtension::StarRocks}},
+    {"yugabytedb", {Dialect::PostgreSQL, SqlExtension::YugabyteDb}},
+    {"opengauss", {Dialect::PostgreSQL}}
+};
+
+const FrontendRegistration *findFrontend(Dialect dialect) {
+  const auto found = std::find_if(std::begin(frontends), std::end(frontends),
+      [dialect](const auto &entry) { return dialect == entry.dialect; });
+  return found == std::end(frontends) ? nullptr : found;
+}
+
+bool matchesKey(std::string_view input, std::string_view key) {
+  return std::equal(input.begin(), input.end(), key.begin(), key.end(), [](char actual, char expected) {
+    if (actual >= 'A' && actual <= 'Z') actual += 'a' - 'A';
+    return actual == expected;
+  });
+}
+} // namespace
+
+std::unique_ptr<Parser> createParser(Compilation &compilation) {
+  if (const auto *frontend = findFrontend(compilation.dialect)) return frontend->create(compilation);
+  throw std::invalid_argument("unregistered SQL dialect");
+}
+
+const char *dialectName(Dialect dialect) {
+  if (const auto *frontend = findFrontend(dialect)) return frontend->name;
+  return "unknown";
+}
+
+std::optional<Dialect> parseDialect(std::string_view name) {
+  // Older connection profiles use the key "postgres".
+  if (matchesKey(name, "postgres")) return Dialect::PostgreSQL;
+  for (const auto &entry : frontends)
+    if (matchesKey(name, entry.name)) return entry.dialect;
+  return {};
+}
+
+std::optional<DialectProfile> parseDialectProfile(std::string_view name) {
+  for (const auto &entry : compatibleProfiles)
+    if (matchesKey(name, entry.name)) return entry.profile;
+  if (const auto dialect = parseDialect(name)) return DialectProfile{*dialect};
+  return {};
+}
+
 } // namespace navidog::sql::compiler

@@ -549,6 +549,7 @@ std::optional<ModelProgram> flattenProjectedStar(const ModelProgram &model,const
 
   ModelProgram flattened;
   flattened.sourceDialect=model.sourceDialect;
+  flattened.sourceExtension=model.sourceExtension;
   flattened.types=model.types;
   flattened.roots={1};
   flattened.queries={inner};

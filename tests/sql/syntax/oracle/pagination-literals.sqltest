@@ -1,5 +1,4 @@
-# Authored Oracle 19c row-limiting cases: official SELECT docs + pinned PL/SQL ANTLR.
-# No Oracle server execution is claimed; unsupported forms retain explicit scope gaps.
+# Authored from Oracle SELECT documentation and observed Oracle 26ai Free behavior.
 # NULL/fractional/negative bounds are not given PostgreSQL/SQLite semantics.
 
 case negative-offset valid <<SQL
@@ -58,20 +57,51 @@ case ordered-fractional-ties valid <<SQL
 SELECT 17 FROM dual ORDER BY 1 FETCH FIRST 1.5 ROWS WITH TIES;
 SQL
 
-case percentage-explicit-gap unsupported <<SQL
+case percentage-explicit valid <<SQL
 SELECT 17 FROM dual FETCH FIRST 25 PERCENT ROWS ONLY;
 SQL
 
-case function-expression-gap unsupported <<SQL
+case function-expression valid <<SQL
 SELECT 17 FROM dual FETCH FIRST ABS(1) ROWS ONLY;
 SQL
 
-case string-conversion-gap unsupported <<SQL
+case string-conversion valid <<SQL
 SELECT 17 FROM dual FETCH FIRST '1' ROWS ONLY;
 SQL
 
-case name-scope-gap unsupported <<SQL
+case row-name-unavailable semantic-error UnknownColumn <<SQL
 SELECT item_id FROM audit_items FETCH FIRST item_id ROWS ONLY;
+SQL
+
+case row-limit-subquery-with-cte valid <<SQL
+WITH counts AS (SELECT 3 AS n FROM dual)
+SELECT 17 FROM dual OFFSET ABS(-1) ROWS FETCH NEXT (SELECT n FROM counts) PERCENT ROWS ONLY;
+SQL
+
+case rank-not-allowed semantic-error InvalidQueryShape <<SQL
+SELECT 17 FROM dual FETCH FIRST ROW_NUMBER() OVER(ORDER BY 1) ROWS ONLY;
+SQL
+
+case date-not-numeric semantic-error InvalidQueryShape <<SQL
+SELECT 17 FROM dual FETCH FIRST DATE '2026-01-01' ROWS ONLY;
+SQL
+
+case interval-not-numeric semantic-error InvalidQueryShape <<SQL
+SELECT 17 FROM dual FETCH FIRST INTERVAL '2' DAY ROWS ONLY;
+SQL
+
+case aggregate-not-allowed semantic-error InvalidQueryShape <<SQL
+SELECT 17 FROM dual FETCH FIRST COUNT(*) ROWS ONLY;
+SQL
+
+case correlated-limit-subquery semantic-error UnknownColumn <<SQL
+SELECT 17 FROM (SELECT 19 AS n FROM dual) t
+FETCH FIRST (SELECT t.n FROM dual) ROWS ONLY;
+SQL
+
+case other-query-level-not-visible semantic-error UnknownColumn <<SQL
+SELECT (SELECT 17 FROM dual FETCH NEXT t.n ROWS ONLY)
+FROM (SELECT 19 AS n FROM dual) t;
 SQL
 
 case missing-offset-value syntax-error ExpectedToken <<SQL

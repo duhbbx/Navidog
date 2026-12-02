@@ -1,0 +1,83 @@
+catalog h2_source <<DDL
+CREATE TABLE seed (id INTEGER, amount INTEGER);
+DDL
+
+case range-shape valid <<SQL
+SELECT demo.X FROM SYSTEM_RANGE(1, 10, 2) AS demo;
+SQL
+
+case range-alias-shape valid <<SQL
+SELECT r.row_number FROM "PUBLIC".GENERATE_SERIES(1, 3) AS r(row_number);
+SQL
+
+case generate-series-implicit-range-name valid <<SQL
+SELECT SYSTEM_RANGE.X FROM GENERATE_SERIES(3, 1, -1);
+SQL
+
+case generate-series-is-not-implicit-name semantic-error UnknownColumn <<SQL
+SELECT GENERATE_SERIES.X FROM GENERATE_SERIES(3, 1, -1);
+SQL
+
+case range-bad-arity syntax-error ExpectedToken <<SQL
+SELECT * FROM SYSTEM_RANGE(1);
+SQL
+
+case range-zero semantic-error InvalidQueryShape <<SQL
+SELECT * FROM SYSTEM_RANGE(1, 3, -0);
+SQL
+
+case range-zero-after-rounding semantic-error InvalidQueryShape <<SQL
+SELECT * FROM SYSTEM_RANGE(1, 3, +0.4);
+SQL
+
+case range-null semantic-error InvalidQueryShape <<SQL
+SELECT * FROM SYSTEM_RANGE(NULL, 3);
+SQL
+
+case range-no-implicit-lateral semantic-error UnknownColumn catalog=h2_source <<SQL
+SELECT * FROM seed s CROSS JOIN SYSTEM_RANGE(1, s.id);
+SQL
+
+case range-argument-subquery valid catalog=h2_source <<SQL
+SELECT X FROM SYSTEM_RANGE(1, (SELECT MAX(s.id) FROM seed s));
+SQL
+
+case h2-unnest-ordinality-and-padded-rows valid <<SQL
+SELECT u.C1, u.C2, u.NORD FROM UNNEST(ARRAY[1,2], ARRAY['x']) WITH ORDINALITY u;
+SQL
+
+case h2-unnest-array-subquery valid <<SQL
+SELECT * FROM UNNEST(ARRAY(SELECT X FROM SYSTEM_RANGE(1, 3)));
+SQL
+
+case h2-unnest-json-with-ordinality valid <<SQL
+SELECT u.first_element, u.ordinal FROM UNNEST(JSON '[1,null,2]') WITH ORDINALITY AS u(first_element, ordinal);
+SQL
+
+case h2-unnest-empty-array valid <<SQL
+SELECT C1, NORD FROM UNNEST(ARRAY[]) WITH ORDINALITY;
+SQL
+
+case h2-unnest-record-value valid <<SQL
+SELECT C1 FROM UNNEST((1,2));
+SQL
+
+case h2-array-multi-dimensional-reading valid <<SQL
+SELECT ARRAY[ARRAY[1,2], ARRAY[3]][2][1];
+SQL
+
+case h2-unnest-excess-output-aliases semantic-error InvalidQueryShape <<SQL
+SELECT * FROM UNNEST(ARRAY[1,2]) AS r(num, extra);
+SQL
+
+case h2-unnest-no-ordinality semantic-error UnknownColumn <<SQL
+SELECT NORD FROM UNNEST(ARRAY[1,2]);
+SQL
+
+case h2-unnest-no-args syntax-error ExpectedToken <<SQL
+SELECT * FROM UNNEST();
+SQL
+
+case h2-unnest-scalar-call syntax-error ExpectedToken <<SQL
+SELECT UNNEST(ARRAY[1]);
+SQL

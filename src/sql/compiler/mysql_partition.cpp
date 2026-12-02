@@ -121,8 +121,8 @@ void Parser::mysqlPartition(DdlSyntax &ddl) {
 }
 
 void Parser::mysqlPartitionSelection(TableSource &table) {
-  if (context_.dialect != Dialect::MySQL || context_.options.extension != SqlExtension::None ||
-      !at("PARTITION")) return;
+  if ((context_.dialect != Dialect::MySQL && context_.dialect != Dialect::TiDB) ||
+      context_.options.extension != SqlExtension::None || !at("PARTITION")) return;
   table.partitionSelectionRange.begin = take().range.begin;
   expect("(");
   do {

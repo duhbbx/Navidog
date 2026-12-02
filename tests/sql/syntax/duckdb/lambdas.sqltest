@@ -1,0 +1,66 @@
+# https://www.duckdb.org/docs/current/sql/functions/lambda
+case transform valid <<SQL
+SELECT list_transform([1, 2], lambda item: item * 2);
+SQL
+
+case filter-with-index valid <<SQL
+SELECT list_filter([1, 4, 2, 8], lambda item, pos: item > pos);
+SQL
+
+case list-reduce-initial-value valid <<SQL
+SELECT list_reduce([1, 2], lambda acc, item, pos: acc + item * pos, 100);
+SQL
+
+case inner-and-outer-scope valid <<SQL
+SELECT list_transform([1, 2], lambda base:
+  list_transform([4], lambda current, pos: base + current * pos)[1]);
+SQL
+
+case empty-and-null-lists valid <<SQL
+SELECT list_transform([], lambda x: x + 1), list_apply(NULL, lambda x: x);
+SQL
+
+case ragged-list-constructor valid <<SQL
+SELECT list_transform([NULL, [1], [2, 3],], lambda element: length(element));
+SQL
+
+case qualified-operator valid <<SQL
+SELECT system.main.list_transform([1,2], lambda e: e + 2);
+SQL
+
+case case-sensitive-parameters valid <<SQL
+WITH records AS (SELECT 100 AS value)
+SELECT list_transform([1,2], lambda Value: Value + value) FROM records;
+SQL
+
+case qualified-table-over-lambda-field valid <<SQL
+WITH records AS (SELECT 7 AS id)
+SELECT list_transform([1,2], lambda records: records.id) FROM records;
+SQL
+
+case duplicated-parameter syntax-error DuplicateAlias <<SQL
+SELECT list_transform([1,2], lambda x, X: x);
+SQL
+
+case reduction-missing-element semantic-error RoutineArgumentCount <<SQL
+SELECT list_reduce([1, 2], lambda acc: acc);
+SQL
+
+case unexpected-lambda-parameter semantic-error RoutineArgumentCount <<SQL
+SELECT list_transform([1, 2], lambda a, b, c: a + b + c);
+SQL
+
+case lambda-subquery semantic-error InvalidQueryShape <<SQL
+SELECT list_transform([1, 2], lambda x: x + (SELECT 1));
+SQL
+
+case lambda-with-nonlist semantic-error InvalidQueryShape <<SQL
+SELECT list_transform(17, lambda x: x + 1);
+SQL
+case incompatible-initial-value semantic-error InvalidQueryShape <<SQL
+SELECT list_reduce([1, 2], lambda a, b: a || b, 'seed');
+SQL
+
+case empty-reduce-without-initial-value semantic-error InvalidQueryShape <<SQL
+SELECT list_reduce([], lambda a, b: a + b);
+SQL

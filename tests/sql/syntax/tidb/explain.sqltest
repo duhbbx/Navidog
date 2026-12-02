@@ -1,0 +1,56 @@
+# https://docs.pingcap.com/tidb/stable/sql-statement-explain/
+case plain-plan valid <<SQL
+EXPLAIN SELECT id FROM records;
+SQL
+
+case plan-alias valid <<SQL
+DESCRIBE UPDATE records SET amount=12 WHERE id=7;
+SQL
+
+case format-valid valid <<SQL
+EXPLAIN FORMAT='cost_trace' SELECT id FROM records;
+SQL
+
+case format-keyword valid <<SQL
+EXPLAIN ANALYZE FORMAT=TIDB_JSON SELECT id FROM records;
+SQL
+
+case unquoted-cost-trace syntax-error ExpectedToken <<SQL
+EXPLAIN FORMAT=cost_trace SELECT id FROM records;
+SQL
+
+case unsupported-json syntax-error InvalidQueryShape <<SQL
+EXPLAIN FORMAT=JSON SELECT id FROM records;
+SQL
+
+case analyze-order syntax-error ExpectedToken <<SQL
+EXPLAIN FORMAT='brief' ANALYZE SELECT id FROM records;
+SQL
+
+case explain-replace valid <<SQL
+EXPLAIN REPLACE INTO records VALUES (7, 12);
+SQL
+
+case explain-with valid <<SQL
+EXPLAIN WITH r AS (SELECT id FROM records) SELECT * FROM r;
+SQL
+
+case connection-plan valid <<SQL
+EXPLAIN FORMAT=DOT FOR CONNECTION 18446744073709551615;
+SQL
+
+case connection-overflow syntax-error ExpectedToken <<SQL
+EXPLAIN FOR CONNECTION 18446744073709551616;
+SQL
+
+case connection-cannot-analyze syntax-error ExpectedToken <<SQL
+EXPLAIN ANALYZE FOR CONNECTION 9;
+SQL
+
+case nested-explain syntax-error ExpectedToken <<SQL
+EXPLAIN ANALYZE EXPLAIN SELECT id FROM records;
+SQL
+
+case still-describes-tables valid <<SQL
+DESC records id;
+SQL

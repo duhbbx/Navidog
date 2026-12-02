@@ -1,0 +1,47 @@
+# https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/ALTER-SESSION.html
+
+case session-settings valid <<SQL
+ALTER SESSION SET TIME_ZONE = LOCAL;
+ALTER SESSION SET TIME_ZONE = DBTIMEZONE;
+ALTER SESSION SET TIME_ZONE = 'Asia/Shanghai';
+ALTER SESSION SET ISOLATION_LEVEL = READ COMMITTED;
+ALTER SESSION SET ISOLATION_LEVEL = SERIALIZABLE;
+ALTER SESSION SET CURRENT_SCHEMA = "MixedCase";
+ALTER SESSION SET NLS_DATE_FORMAT = q'[YYYY-MM-DD]' NLS_DATE_LANGUAGE = AMERICAN;
+ALTER SESSION SET NLS_NUMERIC_CHARACTERS = '.,' NLS_LENGTH_SEMANTICS = 'CHAR';
+ALTER SESSION SET ERROR_ON_OVERLAP_TIME = FALSE DDL_LOCK_TIMEOUT = 5;
+SQL
+
+case comma-delimiter syntax-error ExpectedToken <<SQL
+ALTER SESSION SET NLS_DATE_FORMAT='YYYY', NLS_DATE_LANGUAGE=AMERICAN;
+SQL
+
+case schema-requires-identifier syntax-error ExpectedToken <<SQL
+ALTER SESSION SET CURRENT_SCHEMA = 'APP';
+SQL
+
+case invalid-time-zone semantic-error InvalidQueryShape <<SQL
+ALTER SESSION SET TIME_ZONE = UTC;
+SQL
+
+case invalid-isolation-keyword semantic-error InvalidQueryShape <<SQL
+ALTER SESSION SET ISOLATION_LEVEL = 'SERIALIZABLE';
+SQL
+
+case invalid-length-unit semantic-error InvalidQueryShape <<SQL
+ALTER SESSION SET NLS_LENGTH_SEMANTICS = WORD;
+SQL
+
+case duplicate-separators semantic-error InvalidQueryShape <<SQL
+ALTER SESSION SET NLS_NUMERIC_CHARACTERS = ',,';
+SQL
+
+case forbidden-separator semantic-error InvalidQueryShape <<SQL
+ALTER SESSION SET NLS_NUMERIC_CHARACTERS = '.1';
+SQL
+
+case read-only-still-active semantic-error InvalidQueryShape <<SQL
+SET TRANSACTION READ ONLY;
+ALTER SESSION SET NLS_DATE_FORMAT = 'YYYY-MM-DD';
+UPDATE records SET amount = 0;
+SQL

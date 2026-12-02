@@ -1,0 +1,75 @@
+catalog flashback_events <<DDL
+CREATE TABLE events (id NUMBER, amount NUMBER);
+CREATE TABLE ordinary (id NUMBER, versions_startscn NUMBER);
+DDL
+
+case scalar-point-with-alias valid catalog=flashback_events <<SQL
+SELECT e.id FROM events AS OF SCN (123456 + 5) e;
+SQL
+
+case time-point-with-interval valid catalog=flashback_events <<SQL
+SELECT e.id FROM events AS OF TIMESTAMP SYSTIMESTAMP - INTERVAL '5' MINUTE e;
+SQL
+
+case different-join-snapshots valid catalog=flashback_events <<SQL
+SELECT a.id, a.amount, b.amount
+FROM events AS OF SCN :scn_before a JOIN events AS OF SCN :scn_after b ON a.id = b.id;
+SQL
+
+case range-and-point-combination valid catalog=flashback_events <<SQL
+SELECT e.versions_operation, e.versions_startscn, e.id
+FROM events VERSIONS BETWEEN SCN MINVALUE AND MAXVALUE AS OF SCN :current_scn e;
+SQL
+
+case version-bounds-may-use-a-scalar-subquery valid catalog=flashback_events <<SQL
+SELECT id FROM events VERSIONS BETWEEN SCN (SELECT MIN(id) FROM events) AND 123457;
+SQL
+
+case derived-table-with-native-snapshot valid catalog=flashback_events <<SQL
+SELECT a.id FROM (SELECT id FROM events) AS OF SCN 123456 a;
+SQL
+
+case physical-column-precedes-unqualified-pseudocolumn valid catalog=flashback_events <<SQL
+SELECT versions_startscn, a.versions_startscn, b.versions_startscn
+FROM events VERSIONS BETWEEN SCN MINVALUE AND MAXVALUE a JOIN ordinary b ON a.id=b.id;
+SQL
+
+case version-column-only-in-version-query semantic-error UnknownColumn catalog=flashback_events <<SQL
+SELECT e.versions_operation FROM events AS OF SCN 123456 e;
+SQL
+
+case explicit-null-point semantic-error InvalidQueryShape <<SQL
+SELECT id FROM events AS OF SCN NULL;
+SQL
+
+case snapshot-point-needs-a-positive-integer semantic-error InvalidQueryShape <<SQL
+SELECT id FROM events AS OF SCN 10.5;
+SQL
+
+case timestamp-point-incompatible-type semantic-error InvalidQueryShape <<SQL
+SELECT id FROM events AS OF TIMESTAMP 123456;
+SQL
+
+case snapshot-point-cannot-use-a-column semantic-error InvalidQueryShape <<SQL
+SELECT id FROM events AS OF SCN id;
+SQL
+
+case snapshot-point-cannot-use-a-subquery semantic-error InvalidQueryShape <<SQL
+SELECT id FROM events AS OF SCN (SELECT 123456 FROM dual);
+SQL
+
+case inverted-scn-range semantic-error InvalidQueryShape <<SQL
+SELECT id FROM events VERSIONS BETWEEN SCN 123456 AND 123400;
+SQL
+
+case historical-read-cannot-take-write-lock semantic-error InvalidQueryShape <<SQL
+SELECT id FROM events AS OF SCN 123456 FOR UPDATE;
+SQL
+
+case historical-read-cannot-be-write-target syntax-error InvalidQueryShape <<SQL
+UPDATE events AS OF SCN 123456 SET id = 1;
+SQL
+
+case snapshot-cte-is-unsupported semantic-error UnsupportedSyntax <<SQL
+WITH c AS (SELECT id FROM events) SELECT id FROM c AS OF SCN 123456;
+SQL

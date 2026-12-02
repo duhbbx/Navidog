@@ -92,7 +92,8 @@ struct Head {
     bool opaque = false;
 };
 
-Head mutationHead(std::string_view source, sql::Dialect dialect, bool* explainStart = nullptr) {
+Head mutationHead(std::string_view source, sql::Dialect dialect, bool* explainStart = nullptr,
+                  bool explainAliases = false) {
     const auto tokens = sql::lex(source, dialect).tokens;
     int depth = 0;
     bool with = false, alter = false, first = true, explain = false, analyze = false, opening = false;
@@ -126,7 +127,7 @@ Head mutationHead(std::string_view source, sql::Dialect dialect, bool* explainSt
             first = false;
             with = word == "WITH";
             alter = word == "ALTER";
-            explain = word == "EXPLAIN";
+            explain = word == "EXPLAIN" || (explainAliases && (word == "DESC" || word == "DESCRIBE"));
             if (explainStart) *explainStart = explain;
             procedural = word == "BEGIN" || word == "DECLARE" || word == "DO" || word == "MERGE";
         }
@@ -164,7 +165,7 @@ void planRelationalProbe(QuerySafetyFinding& finding, std::string_view source,
         (stmt.targetInTables ? stmt.tables.size() != 1 : !stmt.tables.empty())) return;
     const auto& target = *stmt.target;
     if (!target.sqlServerHints.empty() || target.sampling || target.clickHouseSampling || target.jsonTable ||
-        target.pivot || target.unpivot || target.rowMatch ||
+        target.tiDbSnapshot || target.pivot || target.unpivot || target.rowMatch ||
         target.postgresFunction != sc::PostgresRowFunction::None) return;
     if (stmt.limit.count) {
         const auto& limit = parsed.ast.expression(stmt.limit.count);
@@ -402,17 +403,21 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
         const auto span = spans[i];
         const auto original = sql::statementSource(source, span, dialect);
         bool explainStart = false;
-        auto head = mutationHead(original, dialect, &explainStart);
+        auto head = mutationHead(original, dialect, &explainStart, kind == DatabaseKind::TiDB);
         std::unique_ptr<sc::Compilation> parsedExplain;
         const sc::Statement* explainedWrite = nullptr;
-        if (explainStart && kind == DatabaseKind::PostgreSQL &&
+        if (explainStart && (kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::H2 ||
+                             kind == DatabaseKind::TiDB) &&
             original.size() <= 1024 * 1024 && Clock::now() < deadline) {
             try {
                 parsedExplain = parse(original);
                 if (parsedExplain->syntaxValid && parsedExplain->statements.size() == 1) {
                     const auto& explain = parsedExplain->statements.front();
-                    if (explain.postgresExplain && explain.source) {
-                        if (!explain.postgresExplain->analyze()) continue;
+                    if ((explain.postgresExplain || explain.h2Explain || explain.tiDbExplain) && explain.source) {
+                        const bool analyze = (explain.postgresExplain && explain.postgresExplain->analyze()) ||
+                            explain.h2Explain == sc::H2ExplainMode::Analyze ||
+                            (explain.tiDbExplain && explain.tiDbExplain->analyze);
+                        if (!analyze) continue;
                         explainedWrite = &parsedExplain->ast.query(explain.source);
                         const auto start = explainedWrite->range.begin;
                         head = mutationHead(original.substr(start), dialect);

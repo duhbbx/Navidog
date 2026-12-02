@@ -1,0 +1,57 @@
+catalog app <<SQL
+CREATE TABLE dbo.sales (id INT NOT NULL, amount DECIMAL(10, 2), region INT);
+SQL
+
+case table-with-default-sampling valid catalog=app <<SQL
+UPDATE STATISTICS dbo.sales;
+SQL
+
+case all-selected-stats valid catalog=app <<SQL
+UPDATE STATISTICS dbo.sales (sales_by_region, sales_by_amount)
+WITH SAMPLE 64 PERCENT, PERSIST_SAMPLE_PERCENT = ON, NORECOMPUTE, MAXDOP = 4;
+SQL
+
+case quoted-identifier-and-rows valid catalog=app <<SQL
+UPDATE STATISTICS dbo.sales [Sales Quantity] WITH SAMPLE 100000 ROWS, COLUMNS;
+SQL
+
+case partition-list valid catalog=app <<SQL
+UPDATE STATISTICS dbo.sales sales_by_region
+WITH RESAMPLE ON PARTITIONS (1, 3 TO 6, 8), INCREMENTAL = ON, AUTO_DROP = OFF;
+SQL
+
+case database-with-omitted-schema valid <<SQL
+UPDATE STATISTICS [Warehouse]..[Sales] WITH FULLSCAN;
+SQL
+
+case missing-table semantic-error UnknownTable catalog=app <<SQL
+UPDATE STATISTICS dbo.missing WITH FULLSCAN;
+SQL
+
+case sampling-conflict semantic-error InvalidQueryShape catalog=app <<SQL
+UPDATE STATISTICS dbo.sales WITH FULLSCAN, SAMPLE 20 PERCENT;
+SQL
+
+case percent-out-of-range semantic-error InvalidQueryShape catalog=app <<SQL
+UPDATE STATISTICS dbo.sales WITH SAMPLE 101 PERCENT;
+SQL
+
+case overlapping-scope semantic-error InvalidQueryShape catalog=app <<SQL
+UPDATE STATISTICS dbo.sales WITH COLUMNS, INDEX;
+SQL
+
+case reversed-partition-range semantic-error InvalidQueryShape catalog=app <<SQL
+UPDATE STATISTICS dbo.sales WITH RESAMPLE ON PARTITIONS (3 TO 2);
+SQL
+
+case maxdop-out-of-range semantic-error InvalidQueryShape catalog=app <<SQL
+UPDATE STATISTICS dbo.sales WITH MAXDOP = 65;
+SQL
+
+case missing-sampling-unit syntax-error <<SQL
+UPDATE STATISTICS dbo.sales WITH SAMPLE 20;
+SQL
+
+case empty-options syntax-error <<SQL
+UPDATE STATISTICS dbo.sales WITH;
+SQL

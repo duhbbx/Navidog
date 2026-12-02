@@ -1,5 +1,6 @@
 #include <QUrl>
 #include "report_export.hpp"
+#include "pdf_outline.hpp"
 #include "er_canvas.hpp"
 #include "navidog/database_tools.hpp"
 #include <QDataStream>
@@ -413,7 +414,7 @@ class PdfReport {
 public:
     PdfReport(const QString& path,const QString& title,bool measure = false,
               const DictionaryLayout* options = nullptr)
-        : file_(path),writer_(std::make_unique<QPdfWriter>(&file_)),
+        : destination_(path),writer_(std::make_unique<QPdfWriter>(&file_)),
           baseFont_(QGuiApplication::font()), options_(options),
           colors_(options ? dictionaryColors(options->theme) : DictionaryColors{contentsLinkColor,headingFill,alternateFill,gridColor}) {
         writer_->setTitle(title);
@@ -421,7 +422,7 @@ public:
         writer_->setPageLayout(options_ ? options_->pageLayout() : QPageLayout(QPageSize(QPageSize::A4),QPageLayout::Portrait,
                                             QMarginsF(16,16,16,16),QPageLayout::Millimeter));
         if (measure) return;
-        if (!file_.open(QIODevice::WriteOnly)) fail(file_.errorString());
+        if (!file_.open()) fail(file_.errorString());
         if (!painter_.begin(writer_.get())) fail("无法开始 PDF 绘制");
     }
     int page() const { return page_; }
@@ -433,6 +434,7 @@ public:
         const auto height = layout->boundingRect().height();
         if (cursor_ > 0 && cursor_+height+spacing+reserve > contentBottom()) newPage();
         const auto firstPage = page_;
+        if (anchor > 0) outlines_.push_back({value,firstPage,true});
         for (int i = 0; i < layout->lineCount(); ++i) {
             const auto line = layout->lineAt(i);
             if (cursor_+line.height() > contentBottom()) newPage();
@@ -518,7 +520,9 @@ public:
     }
     int tableTitle(const QString& name,bool hasFields,int anchor) {
         cursor_ += 12;
-        return text(name,19,true,false,hasFields ? 70 : 0,anchor,options_ ? &options_->objectFont : nullptr);
+        const int page = text(name,19,true,false,hasFields ? 70 : 0,anchor,options_ ? &options_->objectFont : nullptr);
+        if (anchor && !outlines_.isEmpty()) outlines_.back().group=false;
+        return page;
     }
     void objectTitle() {
         cursor_ += 8;
@@ -580,10 +584,21 @@ public:
         footer();
         if (!painter_.end()) fail("无法完成 PDF 绘制");
         writer_.reset();
-        if (!file_.commit()) fail(file_.errorString());
+        appendPdfOutlines(file_,outlines_);
+        if (!file_.seek(0)) fail(file_.errorString());
+        QSaveFile output(destination_);
+        if (!output.open(QIODevice::WriteOnly)) fail(output.errorString());
+        while (!file_.atEnd()) {
+            const auto chunk=file_.read(1024*1024);
+            if (chunk.isEmpty() && file_.error()!=QFileDevice::NoError) fail(file_.errorString());
+            write(output,chunk);
+        }
+        if (!output.commit()) fail(output.errorString());
     }
 private:
-    QSaveFile file_;
+    QString destination_;
+    QTemporaryFile file_;
+    QVector<PdfOutlineEntry> outlines_;
     std::unique_ptr<QPdfWriter> writer_;
     QPainter painter_;
     QFont baseFont_;

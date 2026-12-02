@@ -231,7 +231,10 @@ void QueryPane::updateEditorContext(const navidog::ConnectionProfile &profile) {
     editor->setDiagnosticContext(dialect, navidog::metadataDatabase(profile, database), schema, false,
         navidog::compilerPostgresMajor(dialect, profile.version, profile.detectedVersion),
         navidog::compilerMysqlLegacyLockPriority(dialect, profile.version, profile.detectedVersion),
-        navidog::compilerOracleMajor(dialect, profile.version, profile.detectedVersion));
+        navidog::compilerOracleMajor(dialect, profile.version, profile.detectedVersion),
+        navidog::compilerMariaDbVersion(dialect, profile.version, profile.detectedVersion, profile.serverVersion),
+        navidog::compilerMySqlVersion(dialect, profile.version, profile.detectedVersion, profile.serverVersion),
+        navidog::compilerSqlServerMajor(dialect, profile.version, profile.detectedVersion));
 }
 
 bool QueryPane::canRun(bool exclusiveOperation) const {

@@ -1,3 +1,4 @@
+#include "navidog/sql/compiler/dialect_features.hpp"
 #include "parser.hpp"
 #include <algorithm>
 #include <unordered_set>
@@ -17,7 +18,7 @@ std::vector<CommonTableExpression> Parser::withClause(bool &recursive) {
   recursive = eat("RECURSIVE");
   if (recursive && context_.dialect != Dialect::PostgreSQL &&
       context_.dialect != Dialect::SQLite && context_.dialect != Dialect::MySQL &&
-      context_.dialect != Dialect::MariaDB)
+      context_.dialect != Dialect::MariaDB && context_.dialect != Dialect::TiDB)
     fail("this dialect has no WITH RECURSIVE support in the local grammar",
          DiagnosticCode::UnsupportedSyntax);
   do {
@@ -59,9 +60,12 @@ Statement Parser::statement(bool nested) {
   if (queryAhead())
     s = select(nested);
   else {
-    if (!ctes.empty() && !dmlGrammar().leadingWith)
+    if (!ctes.empty() && !dmlGrammar().leadingWith) {
+      if (context_.dialect == Dialect::H2)
+        fail("H2 accepts WITH before a query, including a source query after the write target");
       fail("this dialect does not accept a leading WITH on DML",
            DiagnosticCode::UnsupportedSyntax);
+    }
     if (transactionAhead()) {
       if (!ctes.empty()) fail("WITH cannot precede a transaction statement");
       s = transactionStatement();
@@ -83,10 +87,24 @@ Statement Parser::statement(bool nested) {
     } else if (sqlServerCursorAhead()) {
       if (!ctes.empty()) fail("WITH cannot precede a cursor statement");
       s = sqlServerCursor();
+    } else if (context_.dialect == Dialect::SQLServer && at("UPDATE") && at("STATISTICS", 1)) {
+      if (!ctes.empty()) fail("WITH cannot precede UPDATE STATISTICS");
+      s = sqlServerUpdateStatistics();
+    } else if (context_.dialect == Dialect::SQLServer && at("STATISTICS", 1) &&
+               (at("CREATE") || at("DROP"))) {
+      if (!ctes.empty()) fail("WITH cannot precede statistics DDL");
+      s = at("CREATE") ? sqlServerCreateStatistics() : sqlServerDropStatistics();
+    } else if (context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None &&
+               (at("CREATE") || at("ALTER") || at("DROP")) && at("STATISTICS", 1)) {
+      if (!ctes.empty()) fail("WITH cannot precede PostgreSQL statistics commands");
+      s = postgresStatisticsStatement();
     } else if (context_.dialect == Dialect::MySQL && at("SET") &&
                (at("ROLE", 1) || (at("DEFAULT", 1) && at("ROLE", 2)))) {
       if (!ctes.empty()) fail("WITH cannot precede a role statement");
       s = roleStatement();
+    } else if (context_.dialect == Dialect::Oracle && at("ALTER") && at("SESSION", 1)) {
+      if (!ctes.empty() || nested) fail("ALTER SESSION is a standalone Oracle statement");
+      s = oracleSessionStatement();
     } else if (at("PRAGMA")) {
       if (!ctes.empty()) fail("WITH cannot precede a PRAGMA statement");
       s = pragmaStatement();
@@ -113,10 +131,19 @@ Statement Parser::statement(bool nested) {
     } else if (at("COPY")) {
       if (!ctes.empty()) fail("WITH cannot precede a COPY statement");
       s = copyStatement();
+    } else if (context_.dialect == Dialect::H2 && at("EXPLAIN")) {
+      if (!ctes.empty() || nested) fail("EXPLAIN is a standalone H2 statement");
+      s = h2Explain();
     } else if (context_.dialect == Dialect::PostgreSQL && at("EXPLAIN") &&
                context_.options.extension == SqlExtension::None) {
       if (!ctes.empty()) fail("WITH cannot precede EXPLAIN");
       s = postgresExplain();
+    } else if (tiDbExplainAhead()) {
+      if (!ctes.empty() || nested) fail("EXPLAIN is a standalone TiDB statement");
+      s = tiDbExplain();
+    } else if (context_.dialect == Dialect::TiDB && (at("RECOVER") || at("FLASHBACK"))) {
+      if (!ctes.empty() || nested) fail("TiDB recovery is a standalone statement");
+      s = tiDbRecovery();
     } else if (at("SHOW") || at("DESCRIBE") || at("DESC") ||
                (dmlGrammar().mysql && at("EXPLAIN")) ||
                (context_.dialect == Dialect::TiDB && at("ADMIN"))) {
@@ -125,10 +152,13 @@ Statement Parser::statement(bool nested) {
     } else if (context_.dialect == Dialect::SQLServer && (at("EXEC") || at("EXECUTE"))) {
       if (!ctes.empty()) fail("WITH cannot precede an EXECUTE statement");
       s = sqlServerExecuteStatement();
+    } else if (context_.dialect == Dialect::H2 && at("CALL") &&
+               at("(", 2) && (at("TABLE", 1) || at("TABLE_DISTINCT", 1))) {
+      s = h2CallTable();
     } else if (at("CALL"))
       s = callStatement();
     else if (at("MERGE"))
-      s=merge();
+      s = context_.dialect == Dialect::H2 && !h2MergeUsingAhead() ? h2MergeInto() : merge();
     else if (at("INSERT"))
       s = insert();
     else if ((dmlGrammar().mysql || context_.dialect == Dialect::SQLite) && at("REPLACE"))
@@ -267,10 +297,10 @@ QueryId Parser::storeQuery(Statement s) {
     fail("AST query limit exceeded", DiagnosticCode::ResourceLimit);
   return context_.ast.addQuery(std::move(s));
 }
-void Parser::projections(std::vector<Projection> &out,bool allowAssignmentAliases) {
+void Parser::projections(std::vector<Projection> &out, bool selectList) {
   do {
     std::optional<NamePart> assignedAlias;
-    if (allowAssignmentAliases && context_.dialect==Dialect::SQLServer && at("=",1)) {
+    if (selectList && context_.dialect==Dialect::SQLServer && at("=",1)) {
       if (current().kind==TokenKind::Parameter)
         fail("T-SQL SELECT variable assignments require a structured assignment model",DiagnosticCode::UnsupportedSyntax);
       if (current().kind==TokenKind::String) {
@@ -296,10 +326,58 @@ void Parser::projections(std::vector<Projection> &out,bool allowAssignmentAliase
     }
     if (assignedAlias && (at("AS") || nameToken() || current().kind==TokenKind::String))
       fail("a T-SQL projection cannot declare both assignment and trailing aliases");
-    auto a = assignedAlias?assignedAlias:alias(false);
-    if (a && context_.ast.expression(e).kind == ExprKind::Star)
-      fail("wildcard cannot have an alias");
-    out.push_back({e, a});
+    Projection projection;
+    projection.expression = e;
+    const auto extension = context_.options.extension;
+    const bool star = context_.ast.expression(e).kind == ExprKind::Star;
+    const bool starRocks = extension == SqlExtension::StarRocks;
+    const bool doris = extension == SqlExtension::Doris;
+    const bool duckDb = extension == SqlExtension::DuckDb;
+    if (selectList && star && duckDb) duckDbWildcardModifiers(projection);
+    while (selectList && star && !duckDb) {
+      const bool exclude = starRocks && at("EXCLUDE");
+      const bool except = (extension == SqlExtension::ClickHouse || starRocks || doris) && at("EXCEPT") &&
+          !at("ALL", 1) && !at("DISTINCT", 1) && !queryAhead(1);
+      if (exclude || except) {
+        if (projection.exclusionKeyword.end) fail("wildcard exclusion may appear only once");
+        projection.exclusionKeyword = take().range;
+        const bool list = at("(") || starRocks || doris;
+        if (list) expect("(");
+        do {
+          syntaxNode();
+          auto column = doris ? qualifiedName() : QualifiedName{namePart()};
+          if (at("."))
+            fail("qualified wildcard exclusions are not yet supported", DiagnosticCode::UnsupportedSyntax);
+          projection.excludedColumns.push_back(std::move(column));
+        } while (list && eat(","));
+        if (list) expect(")");
+      } else if (doris && at("REPLACE")) {
+        if (projection.replacementKeyword.end) fail("wildcard REPLACE may appear only once");
+        projection.replacementKeyword = take().range;
+        expect("(");
+        do {
+          syntaxNode();
+          const auto value = expression();
+          requireScalar(value);
+          const auto target = alias(false);
+          if (!target) fail("a wildcard replacement expression requires its target column alias");
+          projection.replacements.push_back({value, *target, target->range});
+        } while (eat(","));
+        expect(")");
+      } else {
+        break;
+      }
+      if (!doris) break;
+    }
+    if (duckDb && at("AS") && cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::String) {
+      take();
+      const auto literal = take();
+      projection.alias = NamePart{context_.ast.intern(literal.value), true, literal.range};
+    } else {
+      projection.alias = assignedAlias ? assignedAlias : alias(false);
+    }
+    if (projection.alias && star) fail("wildcard cannot have an alias");
+    out.push_back(std::move(projection));
   } while (eat(","));
 }
 ExprId Parser::assignmentValue() {
@@ -374,6 +452,32 @@ void Parser::dmlTop(Statement &s) {
 }
 void Parser::returning(Statement &s) {
   const auto g = dmlGrammar();
+  const bool mariaDb = context_.dialect == Dialect::MariaDB;
+  const bool multiTable = (s.kind == StatementKind::Update && s.tables.size() > 1) ||
+                          (s.kind == StatementKind::Delete && !s.deleteTargets.empty());
+  const bool modernWrite = (s.kind != StatementKind::Update || context_.options.mariaDbAtLeast(13)) &&
+                           (s.kind != StatementKind::Insert || context_.options.mariaDbAtLeast(10, 5));
+  if (mariaDb && !multiTable && modernWrite && nameCompletionProbe_) {
+    const auto offset = nameCompletionProbe_->offset;
+    bool atContinuation = current().range.begin == offset;
+    // A bare word after the target (or INSERT's source query) can parse as a
+    // table/projection alias. Offer the clause while typing that partial word.
+    if (!atContinuation && cursor_ >= 2 && previous().range.begin == offset &&
+        asciiUpper(tokens_[cursor_ - 2].value) != "AS") {
+      const auto aliasAtCursor = [offset](const std::optional<NamePart> &alias) {
+        return alias && alias->range.begin == offset;
+      };
+      if (s.kind == StatementKind::Delete && s.target)
+        atContinuation = aliasAtCursor(s.target->alias);
+      if (s.insertSource == InsertSource::Query) {
+        const auto &query = context_.ast.query(s.source);
+        atContinuation = (!query.tables.empty() && !query.tables.back().query &&
+                          aliasAtCursor(query.tables.back().alias)) ||
+                         (!query.projections.empty() && aliasAtCursor(query.projections.back().alias));
+      }
+    }
+    if (atContinuation) nameCompletionProbe_->keywords.emplace_back("RETURNING");
+  }
   if (eat(g.output ? "OUTPUT" : "RETURNING")) {
     struct RestoreOutputScope {
       bool &merge;
@@ -388,6 +492,22 @@ void Parser::returning(Statement &s) {
     if (!g.output && !g.returning)
       fail("RETURNING is not available in this dialect",
            DiagnosticCode::UnsupportedSyntax);
+    if (mariaDb) {
+      const auto returningOrigin = previous().range;
+      const auto versionError = [&](const char *message) {
+        context_.report(DiagnosticCode::UnsupportedVersion, returningOrigin, message);
+        throw ParseFailure{};
+      };
+      if (s.kind == StatementKind::Update && !context_.options.mariaDbAtLeast(13))
+        versionError("UPDATE RETURNING requires MariaDB 13.0 or later");
+      if (s.kind == StatementKind::Insert && !context_.options.mariaDbAtLeast(10, 5))
+        versionError("INSERT or REPLACE RETURNING requires MariaDB 10.5 or later");
+      if (multiTable) {
+        context_.report(DiagnosticCode::ExpectedToken, returningOrigin,
+                        "MariaDB RETURNING is available only for single-table UPDATE or DELETE");
+        throw ParseFailure{};
+      }
+    }
     if (postgresReturning_ && !context_.options.postgresAtLeast(18) && at("WITH"))
       fail("RETURNING WITH requires PostgreSQL 18 or later", DiagnosticCode::UnsupportedVersion);
     if (postgresReturning_) {
@@ -409,6 +529,7 @@ void Parser::returning(Statement &s) {
       }
     }
     projections(s.returning);
+    if (mariaDb && at("INTO")) fail("MariaDB RETURNING does not accept INTO");
     if (s.postgresReturning) s.postgresReturning->origin.end = previous().range.end;
     if (g.output && eat("INTO")) {
       auto &sink=s.outputInto.emplace();
@@ -461,10 +582,11 @@ OrderItem Parser::orderItem() {
   OrderItem order;
   order.expression = expression();
   requireScalar(order.expression);
-  order.descending = eat("DESC");
-  if (!order.descending) order.explicitAscending = eat("ASC");
+  const bool clickHouse = context_.options.extension == SqlExtension::ClickHouse;
+  order.descending = eat("DESC") || (clickHouse && eat("DESCENDING"));
+  if (!order.descending) order.explicitAscending = eat("ASC") || (clickHouse && eat("ASCENDING"));
   if (eat("NULLS")) {
-    if (!nullOrdering())
+    if (!nullOrdering() && !clickHouse)
       fail("NULLS FIRST/LAST is not available in this frontend", DiagnosticCode::UnsupportedSyntax);
     if (eat("FIRST")) order.nulls = "FIRST";
     else {
@@ -478,10 +600,14 @@ void Parser::orderBy(Statement &s) {
   if (eat("ORDER")) {
     const auto begin = previous().range.begin;
     const bool siblings = context_.dialect == Dialect::Oracle && eat("SIBLINGS");
+    const bool clickHouse = context_.options.extension == SqlExtension::ClickHouse && s.kind == StatementKind::Select;
     expect("BY");
     do {
-      s.orderBy.push_back(orderItem());
+      auto item = orderItem();
+      if (clickHouse) clickHouseOrderFill(item);
+      s.orderBy.push_back(std::move(item));
     } while (eat(","));
+    if (clickHouse) clickHouseInterpolate(s);
     if (siblings) {
       if (!s.hierarchy) s.hierarchy.emplace();
       s.hierarchy->orderSiblingsRange = {begin, previous().range.end};
@@ -654,6 +780,28 @@ IdentityOverride Parser::identityOverrideClause() {
   if (at("DEFAULT")) fail("OVERRIDING requires VALUES or an INSERT source query");
   return system ? IdentityOverride::System : IdentityOverride::User;
 }
+bool Parser::mysqlInsertRowQueryAhead() const {
+  // A query suffix makes VALUES ROW a table source. The direct insert form
+  // instead permits row defaults and empty tuples.
+  std::size_t depth = 0;
+  for (std::size_t i = cursor_ + 2; i < tokens_.size(); ++i) {
+    if ((i & 255) == 0) checkStop(context_);
+    const auto &token = tokens_[i];
+    if (token.kind == TokenKind::Symbol) {
+      if (token.value == "(") ++depth;
+      else if (token.value == ")") {
+        if (!depth) return false;
+        --depth;
+      } else if (token.value == ";") return false;
+    } else if (!depth && token.kind == TokenKind::Word) {
+      const auto keyword = asciiUpper(token.value);
+      if (keyword == "ORDER" || keyword == "LIMIT" || keyword == "UNION" ||
+          keyword == "INTERSECT" || keyword == "EXCEPT") return true;
+      if (keyword != "ROW") return false;
+    }
+  }
+  return false;
+}
 Statement Parser::insert(bool replaceExisting) {
   Statement s;
   s.kind = StatementKind::Insert;
@@ -713,30 +861,28 @@ Statement Parser::insert(bool replaceExisting) {
   if (g.output)
     returning(s);
   s.identityOverride = identityOverrideClause();
+  const auto rowFeature = featureStatus(context_.dialect, context_.options, SqlFeature::MySqlValuesRow);
+  const bool explicitRowAvailable = rowFeature == FeatureStatus::Available;
+  const bool explicitRow = rowFeature != FeatureStatus::Unavailable && at("VALUES") && at("ROW", 1);
+  if (explicitRow && !explicitRowAvailable)
+    fail("VALUES ROW requires MySQL 8.0.19 or later", DiagnosticCode::UnsupportedVersion);
   if (eat("DEFAULT")) {
     if (!g.defaultValues)
       fail("DEFAULT VALUES is not available in this dialect",
            DiagnosticCode::UnsupportedSyntax);
     expect("VALUES");
     s.insertSource = InsertSource::DefaultValues;
-  } else if (eat("VALUES") || (g.mysql && eat("VALUE"))) {
-    s.insertSource = InsertSource::Values;
-    do {
-      expect("(");
-      std::vector<ExprId> row;
-      if (!eat(")")) {
-        do {
-          row.push_back(assignmentValue());
-        } while (eat(","));
-        expect(")");
-      }
-      if (row.empty() && !g.mysql)
-        fail("empty VALUES row is only available in MySQL mode");
-      s.rows.push_back(std::move(row));
-      if (at(",") && !g.multiValues)
-        fail("multi-row VALUES is unavailable in the Oracle 19c baseline",
-             DiagnosticCode::UnsupportedSyntax);
-    } while (eat(","));
+  } else if (explicitRow && mysqlInsertRowQueryAhead()) {
+    s.insertSource = InsertSource::Query;
+    s.source = storeQuery(select(false, true));
+  } else if (at("VALUES") || (g.mysql && at("VALUE"))) {
+    const bool offerRow = explicitRowAvailable && at("VALUES");
+    take();
+    if (offerRow && completionNameAhead()) {
+      nameCompletionProbe_->keywords = {"ROW", "("};
+      nameCompletionProbe_->keywordPunctuation = true;
+    }
+    writeValues(s, g.mysql, g.multiValues, explicitRow);
   } else if (g.mysql && eat("SET")) {
     if (explicitColumns) fail("INSERT SET cannot be combined with an explicit column list");
     s.insertSource = InsertSource::Assignments;
@@ -752,6 +898,7 @@ Statement Parser::insert(bool replaceExisting) {
   if (g.mysql && !replaceExisting &&
       (s.insertSource == InsertSource::Values || s.insertSource == InsertSource::Assignments) &&
       eat("AS")) {
+    if (explicitRow) fail("MySQL row aliases use VALUES (...) or SET");
     if (context_.dialect != Dialect::MySQL)
       fail("VALUES/SET row aliases require the MySQL dialect", DiagnosticCode::UnsupportedSyntax);
     auto &incoming = s.conflicts.emplace_back();
@@ -776,6 +923,33 @@ Statement Parser::insert(bool replaceExisting) {
   if (!g.output)
     returning(s);
   return s;
+}
+void Parser::writeValues(Statement &statement, bool allowEmpty, bool multiple, bool explicitRow) {
+  statement.insertSource = InsertSource::Values;
+  do {
+    if (explicitRow) {
+      if (completionNameAhead()) nameCompletionProbe_->keywords = {"ROW"};
+      expect("ROW");
+    } else if (context_.dialect == Dialect::H2) {
+      eat("ROW");
+    }
+    expect("(");
+    std::vector<ExprId> row;
+    if (!eat(")")) {
+      do {
+        const auto cell = assignmentValue();
+        if (explicitRow) requireScalar(cell);
+        row.push_back(cell);
+      } while (eat(","));
+      expect(")");
+    }
+    if (row.empty() && !allowEmpty)
+      fail("empty VALUES row is only available in MySQL mode");
+    statement.rows.push_back(std::move(row));
+    if (at(",") && !multiple)
+      fail("multi-row VALUES is unavailable in the Oracle 19c baseline",
+           DiagnosticCode::UnsupportedSyntax);
+  } while (eat(","));
 }
 Statement Parser::update() {
   Statement s;
@@ -802,11 +976,16 @@ Statement Parser::update() {
   } else
     s.target = table(JoinKind::First,true,false,SqlServerHintSite::Update);
   expect("SET");
-  assignments(s.assignments, g.qualifiedAssignment);
+  const bool oracle = context_.dialect == Dialect::Oracle;
+  assignments(s.assignments, g.qualifiedAssignment, oracle ? &*s.target : nullptr);
   if (g.output)
     returning(s);
-  if (g.updateFrom && eat("FROM"))
+  if (g.updateFrom && at("FROM")) {
+    if (oracle && !context_.options.oracleAtLeast(23))
+      fail("UPDATE FROM requires Oracle Database 23ai or later", DiagnosticCode::UnsupportedVersion);
+    take();
     fromClause(s);
+  }
   dmlTail(s, s.tables.size() <= 1);
   return s;
 }
@@ -895,8 +1074,13 @@ Statement Parser::deleteStatement() {
       fromClause(s);
       s.targetInTables = true;
     }
-    if (context_.dialect==Dialect::MariaDB && s.deleteTargets.empty() && s.target->alias)
-      fail("single-table DELETE aliases are unavailable in the MariaDB 11.4 baseline");
+    if (context_.dialect == Dialect::MariaDB && s.deleteTargets.empty() && s.target->alias &&
+        !context_.options.mariaDbAtLeast(11, 6)) {
+      if (nameCompletionProbe_ && s.target->alias->range.begin == nameCompletionProbe_->offset &&
+          previous().range.begin == nameCompletionProbe_->offset)
+        returning(s);
+      fail("single-table DELETE aliases require MariaDB 11.6 or later");
+    }
   }
   dmlTail(s, s.deleteTargets.empty());
   return s;

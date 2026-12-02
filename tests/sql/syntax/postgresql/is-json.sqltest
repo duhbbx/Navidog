@@ -1,0 +1,60 @@
+# https://www.postgresql.org/docs/16/functions-json.html
+case json-predicate-kinds valid <<SQL
+SELECT 'null' IS JSON SCALAR, '[]' IS JSON ARRAY, '{}' IS JSON OBJECT, 'false' IS JSON VALUE;
+SQL
+
+case nested-duplicate-keys valid <<SQL
+SELECT '[{"a":1,"a":2}]' IS JSON ARRAY WITH UNIQUE KEYS,
+       '[{"a":1,"a":2}]' IS JSON ARRAY WITHOUT UNIQUE,
+       '{"a":1,"a":2}'::jsonb IS NOT JSON OBJECT WITH UNIQUE;
+SQL
+
+case json-predicate-byte-text-and-null valid <<SQL
+SELECT '\x5b5d'::bytea IS JSON ARRAY, '[]'::varchar(9) IS JSON,
+       NULL IS NOT JSON, 'bad' IS JSON, '[]' IS JSON IS TRUE;
+SQL
+
+case json-predicate-where-column valid <<SQL
+SELECT t.payload FROM (VALUES ('[]'), (NULL)) AS t(payload)
+WHERE t.payload IS NOT JSON OBJECT AND t.payload IS JSON VALUE;
+SQL
+
+case json-predicate-check valid <<SQL
+CREATE TABLE t(payload text CHECK (payload IS JSON OBJECT WITH UNIQUE KEYS));
+SQL
+
+case json-predicate-numeric semantic-error InvalidQueryShape <<SQL
+SELECT 42 IS JSON;
+SQL
+
+case json-predicate-sql-array semantic-error InvalidQueryShape <<SQL
+SELECT ARRAY['[]'] IS JSON;
+SQL
+
+case json-predicate-jsonpath semantic-error InvalidQueryShape <<SQL
+SELECT '$'::jsonpath IS JSON;
+SQL
+
+case json-predicate-comparison-type semantic-error InvalidQueryShape <<SQL
+SELECT '[]' <> 'x' IS JSON;
+SQL
+
+case json-predicate-requires-unique syntax-error <<SQL
+SELECT '{}' IS JSON OBJECT WITH KEYS;
+SQL
+
+case json-predicate-group-key-normalization valid <<SQL
+SELECT j IS NOT JSON VALUE WITHOUT UNIQUE KEYS FROM (VALUES ('{}')) d(j) GROUP BY j IS JSON;
+SQL
+
+case json-predicate-project-and-order-negation valid <<SQL
+SELECT DISTINCT j IS NOT JSON FROM (VALUES ('{}')) d(j) ORDER BY NOT (j IS JSON VALUE);
+SQL
+
+case json-predicate-different-uniqueness-keys semantic-error InvalidQueryShape <<SQL
+SELECT j IS JSON OBJECT WITH UNIQUE KEYS FROM (VALUES ('{}')) d(j) GROUP BY j IS JSON OBJECT;
+SQL
+
+case json-predicate-uuid-type semantic-error InvalidQueryShape <<SQL
+SELECT 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid IS JSON;
+SQL

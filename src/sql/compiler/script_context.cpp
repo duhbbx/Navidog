@@ -57,6 +57,9 @@ struct ScriptContext::Impl {
   };
   std::optional<Checkpoint> transactionStart;
   std::vector<Savepoint> savepoints;
+  enum class OracleTransaction { Current, Active, ReadOnly };
+  OracleTransaction oracleTransaction = OracleTransaction::Current;
+  std::optional<std::string> oracleSessionSchema;
   bool startsWithSavepoint = false;
   struct PreparedHandle {
     bool allocated = true;
@@ -238,6 +241,9 @@ ScriptContext::ScriptContext(Dialect dialect, const CatalogSnapshot *base,
   d->base = base;
   d->names = std::move(names);
   d->names.dialect = dialect;
+  if (dialect == Dialect::TiDB)
+    if (const auto *parent = dynamic_cast<const ScriptContext *>(base))
+      d->names.tiDbReadContext = parent->namesAtStatement({}).tiDbReadContext;
   d->names.sqlServerTablesComplete = dialect == Dialect::SQLServer;
   d->insensitive =
       base ? base->relationNameEquals("A", "a")
@@ -254,6 +260,9 @@ void ScriptContext::invalidate() {
   d->sqlServerCursors.clear();
   d->mysqlHandlers.clear();
   d->names.sqlServerTablesComplete = false;
+  d->oracleTransaction = Impl::OracleTransaction::Current;
+  d->oracleSessionSchema.reset();
+  d->names.tiDbReadContext = TiDbReadContext::Current;
 }
 std::vector<std::string> ScriptContext::sqlServerCursorNames(bool globalOnly, std::size_t limit) const {
   std::vector<std::string> names;
@@ -264,6 +273,8 @@ std::vector<std::string> ScriptContext::sqlServerCursorNames(bool globalOnly, st
   return names;
 }
 NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext result) const {
+  if (d->oracleSessionSchema) result.schema = *d->oracleSessionSchema;
+  if (d->dialect == Dialect::TiDB) result.tiDbReadContext = d->names.tiDbReadContext;
   if (d->dialect == Dialect::SQLServer) {
     result.sqlServerTables = d->names.sqlServerTables;
     result.sqlServerTablesComplete = d->names.sqlServerTablesComplete;
@@ -360,7 +371,9 @@ std::vector<CatalogObjectDefinition>
 ScriptContext::listObjects(const NameResolutionContext &ctx,CatalogObjectKind kind,std::size_t limit) const {
   auto out=d->baseCurrent()?d->base->listObjects(ctx,kind,limit):std::vector<CatalogObjectDefinition>{};
   out.erase(std::remove_if(out.begin(),out.end(),[&](const auto &o){return d->objects.count({kind,d->key({o.database,o.schema,d->dialect},{o.name}),
-    kind==CatalogObjectKind::Index && (mysql(d->dialect) || d->dialect==Dialect::SQLServer)?d->canonical(o.parent):std::string{}});}),out.end());
+    kind == CatalogObjectKind::Statistic ||
+        (kind == CatalogObjectKind::Index && (mysql(d->dialect) || d->dialect == Dialect::SQLServer))
+        ? d->canonical(o.parent) : std::string{}});}),out.end());
   for(const auto &entry:d->objects)
     if(out.size()<limit && std::get<0>(entry.first)==kind && entry.second && std::get<1>(entry.first).database==d->canonical(ctx.database))out.push_back(*entry.second);
   if(out.size()>limit)out.resize(limit);
@@ -368,19 +381,29 @@ ScriptContext::listObjects(const NameResolutionContext &ctx,CatalogObjectKind ki
 }
 std::vector<std::string> ScriptContext::listTableIndexes(const NameResolutionContext &ctx,
     const std::vector<std::string> &name, std::size_t limit) const {
+  return listRelationObjects(ctx, name, limit, CatalogObjectKind::Index);
+}
+std::vector<std::string> ScriptContext::listTableStatistics(const NameResolutionContext &ctx,
+    const std::vector<std::string> &name, std::size_t limit) const {
+  return listRelationObjects(ctx, name, limit, CatalogObjectKind::Statistic);
+}
+std::vector<std::string> ScriptContext::listRelationObjects(const NameResolutionContext &ctx,
+    const std::vector<std::string> &name, std::size_t limit, CatalogObjectKind type) const {
   const auto declared = d->relations.find(d->key(ctx, name));
   if (declared != d->relations.end() && declared->second.state != State::Present) return {};
-  auto out = declared == d->relations.end() && d->baseCurrent()
-      ? d->base->listTableIndexes(ctx, name, limit) : std::vector<std::string>{};
+  std::vector<std::string> out;
+  if (declared == d->relations.end() && d->baseCurrent())
+    out = type == CatalogObjectKind::Index ? d->base->listTableIndexes(ctx, name, limit)
+                                          : d->base->listTableStatistics(ctx, name, limit);
   const auto table = findTable(ctx, name);
   if (!table || (table->kind != ObjectKind::Table && d->dialect != Dialect::SQLServer)) return out;
   const NameResolutionContext owner{table->database, table->schema, d->dialect};
   const auto canonicalOwner = d->canonical(table->name);
   const auto ownerKey = d->key(owner, {table->name});
   const bool tableOwned = mysql(d->dialect) || d->dialect == Dialect::SQLServer;
-  const auto dropKey = [&](const std::string &index) {
-    return Impl::ObjectKey{CatalogObjectKind::Index, d->key(owner, {index}),
-                          tableOwned ? canonicalOwner : std::string{}};
+  const auto dropKey = [&](const std::string &object) {
+    return Impl::ObjectKey{type, d->key(owner, {object}),
+                          tableOwned || type == CatalogObjectKind::Statistic ? canonicalOwner : std::string{}};
   };
   out.erase(std::remove_if(out.begin(), out.end(), [&](const auto &index) {
     return d->objects.count(dropKey(index)) != 0;
@@ -388,7 +411,7 @@ std::vector<std::string> ScriptContext::listTableIndexes(const NameResolutionCon
   for (const auto &[entry, object] : d->objects) {
     if (out.size() >= limit) break;
     const auto &[kind, key, parent] = entry;
-    if (kind == CatalogObjectKind::Index && object && key.database == ownerKey.database &&
+    if (kind == type && object && key.database == ownerKey.database &&
         key.schema == ownerKey.schema && d->canonical(object->parent) == canonicalOwner)
       out.push_back(object->name);
   }
@@ -565,6 +588,61 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
                       {},
                       "invalid script statement reference"};
   const auto &q = program.queries[id - 1];
+  const auto initialTiDbRead = d->names.tiDbReadContext;
+  if (d->dialect == Dialect::TiDB)
+    if (auto issue = observeTiDbSnapshotContext(d->names.tiDbReadContext, program, id)) return issue;
+  if (d->dialect == Dialect::Oracle) {
+    if (q.oracleSession) {
+      for (const auto &setting : *q.oracleSession)
+        if (const auto issue = validateOracleSessionSetting(setting))
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, setting.valueOrigin, *issue};
+      for (const auto &setting : *q.oracleSession)
+        if (setting.parameter == "CURRENT_SCHEMA") d->oracleSessionSchema = setting.value;
+      return {};
+    }
+    using State = Impl::OracleTransaction;
+    const auto action = q.transaction ? std::optional<TransactionAction>(q.transaction->action) : std::nullopt;
+    if (action == TransactionAction::OracleSet) {
+      if (d->oracleTransaction != State::Current)
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
+                          "SET TRANSACTION must be the first statement of the Oracle transaction"};
+      d->oracleTransaction = q.transaction->access == TransactionAccess::ReadOnly ? State::ReadOnly : State::Active;
+    } else if (action == TransactionAction::Commit || action == TransactionAction::Rollback ||
+               q.transactionEffect == TransactionEffect::ImplicitCommit || q.kind == StatementKind::Call ||
+               q.transactionEffect == TransactionEffect::Dynamic) {
+      d->oracleTransaction = State::Current;
+    } else {
+      const bool write = q.kind == StatementKind::Insert || q.kind == StatementKind::Update ||
+                         q.kind == StatementKind::Delete || q.kind == StatementKind::Merge;
+      if (d->oracleTransaction == State::ReadOnly && (write || !q.rowLocks.empty()))
+        return Diagnostic{DiagnosticCode::InvalidQueryShape,
+                          q.rowLocks.empty() ? q.origin : q.rowLocks.front().origin,
+                          "Oracle read-only transaction does not allow DML or SELECT FOR UPDATE"};
+      // UPDATE, DELETE, MERGE and row locks may affect no rows. A successful
+      // INSERT VALUES always starts a transaction, including in an empty table.
+      if (q.kind == StatementKind::Insert && q.insertSource == InsertSource::Values)
+        d->oracleTransaction = State::Active;
+    }
+  }
+  if (q.tiDbRecovery) {
+    using Action = TiDbRecoveryAction;
+    const auto &command = *q.tiDbRecovery;
+    if (command.action == Action::RecoverJob || command.action == Action::FlashbackDatabase) {
+      invalidate();
+      return {};
+    }
+    auto name = command.historicalName;
+    if (name.empty())
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "missing TiDB recovery table name"};
+    if (command.newName) name.back() = *command.newName;
+    const auto key = d->key(q.context, name);
+    TableDefinition restored;
+    restored.database = key.database;
+    restored.schema = key.schema;
+    restored.name = name.back();
+    restored.complete = restored.arityKnown = false;
+    return d->put(key, {State::Present, std::move(restored)}, q.origin);
+  }
   if (q.postgresExplain) {
     if (q.source && q.source <= program.queries.size()) {
       const auto &statement = program.queries[q.source - 1];
@@ -727,8 +805,9 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     if (!tracked) {
       if (control.release == TransactionEndOption::Yes)
         invalidate();
-      else if (control.action == TransactionAction::Rollback || control.action == TransactionAction::RollbackTo ||
-          control.action == TransactionAction::NamedRollback)
+      else if (!tiDbHistoricalRead(initialTiDbRead) &&
+               (control.action == TransactionAction::Rollback || control.action == TransactionAction::RollbackTo ||
+                control.action == TransactionAction::NamedRollback))
         d->clearDeclarations();
       return {};
     }
@@ -781,6 +860,8 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       }
       break;
     }
+    case TransactionAction::SetSnapshot:
+    case TransactionAction::OracleSet:
     case TransactionAction::NamedRollback:
       invalidate();
       break;
@@ -834,6 +915,39 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     if (package.drop) d->putObject(object, {});
     else d->putObject(object, CatalogObjectDefinition{CatalogObjectKind::Package,
         owner.database, owner.schema, owner.name, {}, "PL/SQL package"});
+    return {};
+  }
+  if (q.sqlServerCreateStatistics || !q.sqlServerDropStatistics.empty()) {
+    const auto count = q.sqlServerCreateStatistics ? 1 : q.sqlServerDropStatistics.size();
+    if (count > 1024 || d->objects.size() > 1024 - count)
+      return Diagnostic{DiagnosticCode::ResourceLimit, q.origin, "script statistics context exceeds object budget"};
+    struct Change {
+      Impl::ObjectKey key;
+      std::optional<CatalogObjectDefinition> object;
+    };
+    std::vector<Change> changes;
+    std::size_t charge = 0;
+    const auto record = [&](const std::vector<std::string> &table, const std::string &name, bool create) {
+      auto relation = d->key(q.context, table);
+      if (const auto resolved = findTable(q.context, table))
+        relation = d->key({resolved->database, resolved->schema, d->dialect}, {resolved->name});
+      auto key = d->key({relation.database, relation.schema, d->dialect}, {name});
+      constexpr auto kind = CatalogObjectKind::Statistic;
+      charge += sizeof(Change) + 2 * (key.database.size() + key.schema.size() + name.size() + relation.name.size());
+      Change change{{kind, key, relation.name}, {}};
+      if (create)
+        change.object = CatalogObjectDefinition{kind, key.database, key.schema, name, relation.name, "script declaration"};
+      changes.push_back(std::move(change));
+    };
+    if (const auto &statistics = q.sqlServerCreateStatistics)
+      record(statistics->table, statistics->name, true);
+    else
+      for (const auto &target : q.sqlServerDropStatistics)
+        record(target.table, target.name, false);
+    if (charge > 8 * 1024 * 1024 - d->bytes)
+      return Diagnostic{DiagnosticCode::ResourceLimit, q.origin, "script statistics context exceeds byte budget"};
+    for (auto &change : changes) d->putObject(std::move(change.key), std::move(change.object));
+    d->bytes += charge;
     return {};
   }
   if (!q.ddl)

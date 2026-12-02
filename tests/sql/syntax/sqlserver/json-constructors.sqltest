@@ -148,11 +148,11 @@ case quoted-generic-colon syntax-error ExpectedToken <<SQL
 SELECT [JSON_OBJECT]('item':17);
 SQL
 
-case object-aggregate-grammar-pending unsupported <<SQL
+case object-aggregate-colon valid <<SQL
 SELECT JSON_OBJECTAGG('item':17);
 SQL
 
-case array-aggregate-grammar-pending unsupported <<SQL
+case array-aggregate-order valid <<SQL
 SELECT JSON_ARRAYAGG(item_id ORDER BY item_id) FROM audit_items;
 SQL
 

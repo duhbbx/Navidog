@@ -1,0 +1,53 @@
+catalog shop <<SQL
+CREATE TABLE sales (id INT, amount INT, region VARCHAR(20));
+CREATE TABLE orders (id INT, customer VARCHAR(40));
+SQL
+
+case replacement-with-explicit-alias valid catalog=shop <<SQL
+SELECT s.* REPLACE (s.amount * 2 AS AMOUNT) FROM sales s;
+SQL
+
+case replacement-without-as valid catalog=shop <<SQL
+SELECT * REPLACE ('online' region) FROM sales;
+SQL
+
+case both-modifiers-in-either-order valid catalog=shop <<SQL
+SELECT * EXCEPT (id) REPLACE (amount * 2 AS amount) FROM sales;
+SELECT * REPLACE (amount * 2 AS amount) EXCEPT (id) FROM sales;
+SQL
+
+case replacement-output-visible valid catalog=shop <<SQL
+SELECT w.amount FROM (SELECT * REPLACE ('fixed' AS amount) FROM sales) w;
+SQL
+
+case unknown-target semantic-error UnknownColumn catalog=shop <<SQL
+SELECT * REPLACE (3 AS missing) FROM sales;
+SQL
+
+case unknown-expression-column semantic-error UnknownColumn catalog=shop <<SQL
+SELECT * REPLACE (missing AS amount) FROM sales;
+SQL
+
+case duplicate-target semantic-error InvalidQueryShape catalog=shop <<SQL
+SELECT * REPLACE (3 AS amount, 4 AS AMOUNT) FROM sales;
+SQL
+
+case ambiguous-target semantic-error AmbiguousColumn catalog=shop <<SQL
+SELECT s.* REPLACE (3 AS id) FROM sales s JOIN orders o ON s.id = o.id;
+SQL
+
+case target-outside-wildcard semantic-error InvalidQueryShape catalog=shop <<SQL
+SELECT s.* REPLACE ('fixed' AS customer) FROM sales s JOIN orders o ON s.id = o.id;
+SQL
+
+case excluded-target semantic-error InvalidQueryShape catalog=shop <<SQL
+SELECT * EXCEPT (amount) REPLACE (3 AS amount) FROM sales;
+SQL
+
+case grouped-query semantic-error InvalidQueryShape catalog=shop <<SQL
+SELECT * REPLACE (SUM(amount) AS amount) FROM sales GROUP BY id;
+SQL
+
+case missing-alias syntax-error <<SQL
+SELECT * REPLACE (amount + 1) FROM sales;
+SQL

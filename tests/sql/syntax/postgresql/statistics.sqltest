@@ -1,0 +1,99 @@
+catalog stats <<SQL
+CREATE TABLE events (a INT, b INT, c INT, d INT, e INT, f INT, g INT, h INT, i INT, label TEXT);
+SQL
+
+case multivariate-statistics valid catalog=stats <<SQL
+CREATE STATISTICS IF NOT EXISTS event_dimensions (dependencies, ndistinct, mcv) ON a, b FROM events;
+SQL
+
+case omitted-statistics-name valid catalog=stats <<SQL
+CREATE STATISTICS (mcv) ON a, b FROM events;
+SQL
+
+case single-scalar-function valid catalog=stats <<SQL
+CREATE STATISTICS by_label ON lower(label) FROM ONLY (events);
+SQL
+
+case qualified-source-and-ignored-alias valid catalog=stats <<SQL
+CREATE STATISTICS by_fields ON (events.a), (events.b) FROM events AS not_a_binding;
+SQL
+
+case explicit-descendants valid catalog=stats <<SQL
+CREATE STATISTICS by_fields ON a, b FROM events*;
+SQL
+
+case repeated-kinds valid catalog=stats <<SQL
+CREATE STATISTICS event_dimensions (mcv, mcv, dependencies) ON a, b FROM events;
+SQL
+
+case materialized-view valid catalog=stats <<SQL
+CREATE MATERIALIZED VIEW snapshot AS SELECT a, b FROM events;
+CREATE STATISTICS snapshot_dimensions ON a, b FROM snapshot;
+SQL
+
+case ordinary-view semantic-error InvalidQueryShape catalog=stats <<SQL
+CREATE VIEW basic_report AS SELECT a, b FROM events;
+CREATE STATISTICS report_dimensions ON a, b FROM basic_report;
+SQL
+
+case missing-source-column semantic-error UnknownColumn catalog=stats <<SQL
+CREATE STATISTICS report_dimensions ON a, missing FROM events;
+SQL
+
+case alias-does-not-bind-in-stats semantic-error UnknownColumn catalog=stats <<SQL
+CREATE STATISTICS report_dimensions ON (e.a + 1), b FROM events AS e;
+SQL
+
+case single-column semantic-error InvalidQueryShape catalog=stats <<SQL
+CREATE STATISTICS one_column ON (a) FROM events;
+SQL
+
+case kind-with-single-expression semantic-error InvalidQueryShape catalog=stats <<SQL
+CREATE STATISTICS single_expression (mcv) ON (a + 1) FROM events;
+SQL
+
+case duplicate-column semantic-error InvalidQueryShape catalog=stats <<SQL
+CREATE STATISTICS duplicate ON a, (events.a) FROM events;
+SQL
+
+case duplicate-expression semantic-error InvalidQueryShape catalog=stats <<SQL
+CREATE STATISTICS duplicate ON (a + 1), (a + 1) FROM events;
+SQL
+
+case aggregate-forbidden semantic-error InvalidQueryShape catalog=stats <<SQL
+CREATE STATISTICS by_total ON (SUM(a)) FROM events;
+SQL
+
+case untyped-null semantic-error InvalidQueryShape catalog=stats <<SQL
+CREATE STATISTICS null_dimension ON (NULL) FROM events;
+SQL
+
+case system-column-in-expression semantic-error InvalidQueryShape catalog=stats <<SQL
+CREATE STATISTICS oid_dimension ON (tableoid::text), a FROM events;
+SQL
+
+case more-than-eight-dimensions semantic-error InvalidQueryShape catalog=stats <<SQL
+CREATE STATISTICS too_wide ON a, b, c, d, e, f, g, h, i FROM events;
+SQL
+
+case target-and-lifecycle valid <<SQL
+ALTER STATISTICS IF EXISTS public.st SET STATISTICS -1;
+ALTER STATISTICS public.st SET STATISTICS DEFAULT;
+ALTER STATISTICS public.st SET STATISTICS 10001;
+ALTER STATISTICS public.st SET SCHEMA other;
+ALTER STATISTICS other.st RENAME TO renamed;
+ALTER STATISTICS other.renamed OWNER TO CURRENT_USER;
+DROP STATISTICS IF EXISTS other.renamed, public.backup RESTRICT;
+SQL
+
+case target-too-low semantic-error InvalidQueryShape <<SQL
+ALTER STATISTICS public.st SET STATISTICS -2;
+SQL
+
+case bad-statistics-kind syntax-error <<SQL
+CREATE STATISTICS bad (histogram) ON a, b FROM events;
+SQL
+
+case multiple-relations-unsupported syntax-error <<SQL
+CREATE STATISTICS bad ON a, b FROM events, extras;
+SQL

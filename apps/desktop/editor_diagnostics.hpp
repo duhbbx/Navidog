@@ -2,6 +2,7 @@
 #include "navidog/database_types.hpp"
 #include "navidog/metadata_cache.hpp"
 #include "navidog/query_safety.hpp"
+#include "navidog/sql/compiler/compiler.hpp"
 #include <QObject>
 #include <QTimer>
 #include <QVector>
@@ -29,14 +30,20 @@ SqlCheckResult checkEditorSql(const QString &, navidog::DatabaseKind,
                               const QString &database, const QString &schema,
                               const std::shared_ptr<std::atomic_bool> &cancel,
                               navidog::MetadataSnapshotPtr snapshot = {},
-                              bool calciteExtensions=false, std::optional<int> postgresMajor={}, bool mysqlLegacyLockPriority=false, std::optional<int> oracleMajor={});
+                              bool calciteExtensions=false, std::optional<int> postgresMajor={}, bool mysqlLegacyLockPriority=false, std::optional<int> oracleMajor={},
+                              std::optional<std::pair<int, int>> mariaDbVersion={},
+                              std::optional<navidog::sql::compiler::MySqlVersion> mySqlVersion={},
+                              std::optional<int> sqlServerMajor={});
 class SqlDiagnosticController final : public QObject {
   Q_OBJECT
 public:
   SqlDiagnosticController(std::function<QString()> source, QObject *parent);
   ~SqlDiagnosticController() override;
   void setContext(navidog::DatabaseKind, const QString &database,
-                  const QString &schema, bool calciteExtensions, std::optional<int> postgresMajor={}, bool mysqlLegacyLockPriority=false, std::optional<int> oracleMajor={});
+                  const QString &schema, bool calciteExtensions, std::optional<int> postgresMajor={}, bool mysqlLegacyLockPriority=false, std::optional<int> oracleMajor={},
+                              std::optional<std::pair<int, int>> mariaDbVersion={},
+                              std::optional<navidog::sql::compiler::MySqlVersion> mySqlVersion={},
+                              std::optional<int> sqlServerMajor={});
   void invalidate();
   void setSuspended(bool suspended);
   void setMetadataSnapshot(navidog::MetadataSnapshotPtr);
@@ -53,8 +60,11 @@ private:
   QString database_, schema_;
   bool calciteExtensions_ = false;
   std::optional<int> postgresMajor_;
+  std::optional<std::pair<int, int>> mariaDbVersion_;
+  std::optional<navidog::sql::compiler::MySqlVersion> mySqlVersion_;
   bool mysqlLegacyLockPriority_ = false;
   std::optional<int> oracleMajor_;
+  std::optional<int> sqlServerMajor_;
   quint64 revision_ = 0;
   bool running_ = false;
   std::shared_ptr<std::atomic_bool> cancel_;

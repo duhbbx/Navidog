@@ -96,8 +96,11 @@ public:
   navidog::DatabaseKind kind;
   bool calciteExtensions = false;
   std::optional<int> postgresMajor;
+  std::optional<std::pair<int, int>> mariaDbVersion;
+  std::optional<navidog::sql::compiler::MySqlVersion> mySqlVersion;
   bool mysqlLegacyLockPriority = false;
   std::optional<int> oracleMajor;
+  std::optional<int> sqlServerMajor;
   quint64 revision;
   navidog::MetadataSnapshotPtr snapshot;
   navidog::QuerySafetyPolicy safety;
@@ -105,7 +108,7 @@ public:
   void run() override {
     auto result = kind == navidog::DatabaseKind::Dameng ? SqlCheckResult{{}, "达梦 SQL 由服务器校验"} :
         checkEditorSql(source, kind, database, schema, cancel, snapshot, calciteExtensions,
-                       postgresMajor, mysqlLegacyLockPriority, oracleMajor);
+                       postgresMajor, mysqlLegacyLockPriority, oracleMajor, mariaDbVersion, mySqlVersion, sqlServerMajor);
     if (safety.enabled && safety.warnings && !cancel->load() && source.size() <= 1024 * 1024) {
       try {
         const auto marks = querySafetyMarks(navidog::inspectQuerySafety(kind, source, safety, cancel), safety);
@@ -142,7 +145,10 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
                               const std::shared_ptr<std::atomic_bool> &cancel,
                               navidog::MetadataSnapshotPtr snapshot,
                               bool calciteExtensions, std::optional<int> postgresMajor,
-                                         bool mysqlLegacyLockPriority, std::optional<int> oracleMajor) {
+                                         bool mysqlLegacyLockPriority, std::optional<int> oracleMajor,
+                                         std::optional<std::pair<int, int>> mariaDbVersion,
+                                         std::optional<navidog::sql::compiler::MySqlVersion> mySqlVersion,
+                                         std::optional<int> sqlServerMajor) {
   SqlCheckResult out;
   constexpr int maxBytes = 1024 * 1024;
   if (text.size() > maxBytes) {
@@ -196,9 +202,13 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
     LanguageOptions options;
     options.calciteExtensions=calciteExtensions;
     options.extension=navidog::compilerExtensionFor(kind);
+    if (kind == navidog::DatabaseKind::SQLite) navidog::configureSqliteCompiler(options);
     options.postgresMajor=postgresMajor;
+    options.mariaDbVersion=mariaDbVersion;
+    options.mySqlVersion=mySqlVersion;
     options.mysqlLegacyLockPriority=mysqlLegacyLockPriority;
     options.oracleMajor=oracleMajor;
+    options.sqlServerMajor=sqlServerMajor;
     options.limits.sourceBytes = maxBytes;
     options.limits.tokens = 40000;
     options.limits.nodes = 20000;
@@ -658,10 +668,13 @@ void SqlDiagnosticController::setContext(navidog::DatabaseKind kind,
                                          const QString &database,
                                          const QString &schema,
                                          bool calciteExtensions, std::optional<int> postgresMajor,
-                                         bool mysqlLegacyLockPriority, std::optional<int> oracleMajor) {
+                                         bool mysqlLegacyLockPriority, std::optional<int> oracleMajor,
+                                         std::optional<std::pair<int, int>> mariaDbVersion,
+                                         std::optional<navidog::sql::compiler::MySqlVersion> mySqlVersion,
+                                         std::optional<int> sqlServerMajor) {
   const bool sameScope=kind_==kind && database_==database && schema_==schema;
   if (sameScope && calciteExtensions_==calciteExtensions && postgresMajor_==postgresMajor &&
-      mysqlLegacyLockPriority_==mysqlLegacyLockPriority && oracleMajor_==oracleMajor)
+      mysqlLegacyLockPriority_==mysqlLegacyLockPriority && oracleMajor_==oracleMajor && mariaDbVersion_==mariaDbVersion && mySqlVersion_==mySqlVersion && sqlServerMajor_==sqlServerMajor)
     return;
   if (!sameScope) {
     snapshot_.reset();
@@ -674,6 +687,9 @@ void SqlDiagnosticController::setContext(navidog::DatabaseKind kind,
   postgresMajor_=postgresMajor;
   mysqlLegacyLockPriority_=mysqlLegacyLockPriority;
   oracleMajor_=oracleMajor;
+  mariaDbVersion_=mariaDbVersion;
+  mySqlVersion_=mySqlVersion;
+  sqlServerMajor_=sqlServerMajor;
   invalidate();
 }
 void SqlDiagnosticController::setSuspended(bool suspended) {
@@ -711,8 +727,11 @@ void SqlDiagnosticController::launch() {
   task->kind = kind_;
   task->calciteExtensions=calciteExtensions_;
   task->postgresMajor=postgresMajor_;
+  task->mariaDbVersion=mariaDbVersion_;
+  task->mySqlVersion=mySqlVersion_;
   task->mysqlLegacyLockPriority=mysqlLegacyLockPriority_;
   task->oracleMajor=oracleMajor_;
+  task->sqlServerMajor=sqlServerMajor_;
   task->database = database_;
   task->schema = schema_;
   task->revision = revision_;

@@ -1,6 +1,11 @@
 #include "frontends.hpp"
 namespace navidog::sql::compiler {
 MariaDBParser::MariaDBParser(Compilation &c) : MySQLParser(c) {}
+Parser::DmlGrammar MariaDBParser::dmlGrammar() const {
+  auto grammar = MySQLParser::dmlGrammar();
+  grammar.returning = true;
+  return grammar;
+}
 void MariaDBParser::lockingRead(SelectStatement &s) {
   if (!at("FOR") && !at("LOCK")) return;
   auto lock = rowLockPrefix(false, false);

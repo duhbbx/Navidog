@@ -189,7 +189,9 @@ private:
         planView->setPlan(outcome.explained?outcome.estimatedPlan:navidog::EstimatedPlan{});
         model->setResult({});int count=0;for(const auto& result:outcome.results){if(result.columns.isEmpty())continue;if(count>=32)break;if(count==0){model->setResult(result);resultTabs->setTabText(resultTabs->indexOf(table),outcome.explained?"执行计划":"结果 1");}else{auto* grid=new navidog::ui::ObjectGrid;grid->setObjectName("resultTable");auto* data=new ResultModel(grid);data->setResult(result);grid->setModel(data);navidog::ui::configureResultGrid(grid);resultTabs->insertTab(resultTabs->indexOf(messages),grid,QString("结果 %1").arg(count+1));}++count;}
         if(outcome.results.isEmpty() && outcome.result.error.isEmpty())model->setResult(outcome.result);
-        resultTabs->setCurrentWidget(!outcome.result.error.isEmpty() || outcome.result.cancelled || count==0?static_cast<QWidget*>(messages):static_cast<QWidget*>(table));if(outcome.explained && outcome.estimatedPlan.complete)resultTabs->setCurrentWidget(planView);
+        resultTabs->setCurrentWidget(!outcome.result.error.isEmpty() || outcome.result.cancelled || count==0?static_cast<QWidget*>(messages):static_cast<QWidget*>(table));if (outcome.explained && (outcome.estimatedPlan.complete ||
+            (outcome.estimatedPlan.format == "h2-text" && !outcome.estimatedPlan.raw.isEmpty())))
+            resultTabs->setCurrentWidget(planView);
         showReturnedDefinition(outcome);
     }
 public:

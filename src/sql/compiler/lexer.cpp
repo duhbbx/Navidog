@@ -12,45 +12,41 @@ bool word(unsigned char c) { return alpha(c) || digit(c) || c == '$'; }
 bool space(unsigned char c) {
   return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f';
 }
+std::size_t utf8CharacterBytes(std::string_view input, bool allowNul) {
+  const auto first = static_cast<unsigned char>(input.front());
+  if (first < 128) return first || allowNul ? 1 : 0;
+  std::size_t count = 0;
+  std::uint32_t codepoint = 0;
+  if (first >= 0xc2 && first <= 0xdf) {
+    count = 2;
+    codepoint = first & 31;
+  } else if (first >= 0xe0 && first <= 0xef) {
+    count = 3;
+    codepoint = first & 15;
+  } else if (first >= 0xf0 && first <= 0xf4) {
+    count = 4;
+    codepoint = first & 7;
+  }
+  if (!count || input.size() < count) return 0;
+  for (std::size_t i = 1; i < count; ++i) {
+    const auto next = static_cast<unsigned char>(input[i]);
+    if ((next & 0xc0) != 0x80) return 0;
+    codepoint = (codepoint << 6) | (next & 63);
+  }
+  const auto minimum = count == 2 ? 0x80u : count == 3 ? 0x800u : 0x10000u;
+  return codepoint >= minimum && codepoint <= 0x10ffff &&
+         !(codepoint >= 0xd800 && codepoint <= 0xdfff) ? count : 0;
+}
 bool validUTF8(Compilation &c) {
-  const auto &s = c.source.text();
-  for (std::size_t i = 0; i < s.size();) {
-    if ((i & 4095u) == 0)
-      checkStop(c);
-    const auto b = static_cast<unsigned char>(s[i]);
-    std::size_t n = 0;
-    std::uint32_t cp = 0;
-    if (b > 0 && b < 128) {
-      ++i;
-      continue;
-    }
-    if (b >= 0xc2 && b <= 0xdf) {
-      n = 2;
-      cp = b & 31;
-    } else if (b >= 0xe0 && b <= 0xef) {
-      n = 3;
-      cp = b & 15;
-    } else if (b >= 0xf0 && b <= 0xf4) {
-      n = 4;
-      cp = b & 7;
-    }
-    bool good = n && i + n <= s.size();
-    for (std::size_t j = 1; good && j < n; ++j) {
-      auto next = static_cast<unsigned char>(s[i + j]);
-      good = (next & 0xc0) == 0x80;
-      cp = (cp << 6) | (next & 63);
-    }
-    good = good &&
-           cp >= (n == 2   ? 0x80u
-                  : n == 3 ? 0x800u
-                           : 0x10000u) &&
-           cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff);
-    if (!good) {
-      c.report(DiagnosticCode::InvalidEncoding, {i, i + 1},
-               "expected UTF-8 without NUL bytes");
+  const std::string_view input = c.source.text();
+  for (std::size_t i = 0; i < input.size();) {
+    if ((i & 4095u) == 0) checkStop(c);
+    const auto count = utf8CharacterBytes(input.substr(i), false);
+    if (!count) {
+      c.report(DiagnosticCode::InvalidEncoding, {i, i + 1}, "expected UTF-8 without NUL bytes");
       return false;
     }
-    i += n;
+    i += count;
   }
   return true;
 }
@@ -245,15 +241,24 @@ public:
         emit(TokenKind::Parameter, start);
         continue;
       }
+      const auto mysqlBinaryName = [&](std::size_t at) {
+        if (!mysql || at + 1 >= s.size() || s[at] != '0') return false;
+        const auto next = s[at + 1];
+        return next == 'x' || next == 'X' || next == 'b' || next == 'B';
+      };
       // Preserve MySQL binary literal spelling as one token. Its grammar
       // position determines whether the bytes are a string or numeric value.
       if (mysql && i + 1 < s.size()) {
         const auto prefix = s[i];
         const auto next = s[i + 1];
-        if (prefix == '0' && (next == 'x' || next == 'b')) {
+        if (mysqlBinaryName(i)) {
+          const bool qualified = !c.tokens.empty() && c.tokens.back().kind == TokenKind::Symbol &&
+                                 c.tokens.back().value == ".";
           i += 2;
           while (i < s.size() && word(s[i])) ++i;
-          emit(TokenKind::BinaryLiteral, start);
+          const auto spelling = std::string_view(s).substr(start, i - start);
+          const bool literal = !qualified && (c.dialect == Dialect::TiDB || mySqlBinaryLiteral(spelling));
+          emit(literal ? TokenKind::BinaryLiteral : TokenKind::Word, start);
           continue;
         }
         if ((prefix == 'x' || prefix == 'X' || prefix == 'b' || prefix == 'B') &&
@@ -269,13 +274,24 @@ public:
           continue;
         }
       }
+      if (sqlite && (s[i] == 'x' || s[i] == 'X') && i + 1 < s.size() && s[i+1] == '\'') {
+        const auto end = s.find('\'', i + 2);
+        if (end == std::string::npos) {
+          i = s.size();
+          error(start, "unterminated SQLite blob literal");
+        } else {
+          i = end + 1;
+          emit(TokenKind::BinaryLiteral, start);
+        }
+        continue;
+      }
       if (mssql && (s.compare(i, 2, "0x") == 0 || s.compare(i, 2, "0X") == 0)) {
         i += 2;
         while (i < s.size() && word(s[i])) ++i;
         emit(TokenKind::BinaryLiteral, start);
         continue;
       }
-      if (digit(s[i]) || (s[i] == '.' && i + 1 < s.size() && digit(s[i + 1]))) {
+      if (digit(s[i]) || (s[i] == '.' && i + 1 < s.size() && digit(s[i + 1]) && !mysqlBinaryName(i + 1))) {
         while (i < s.size() && digit(s[i]))
           ++i;
         if (i < s.size() && s[i] == '.' && (!(pg || oracle) || s.compare(i, 2, "..") != 0)) {
@@ -339,6 +355,11 @@ public:
         emit(TokenKind::Symbol, start);
         continue;
       }
+      if ((c.dialect == Dialect::MySQL || c.dialect == Dialect::TiDB) && s.compare(i, 2, "->") == 0) {
+        i += s.compare(i, 3, "->>") == 0 ? 3 : 2;
+        emit(TokenKind::Symbol, start);
+        continue;
+      }
       if (sqlite && s.compare(i, 2, "==") == 0) {
         i += 2;
         emit(TokenKind::Symbol, start);
@@ -354,7 +375,7 @@ public:
       }
       if (combined)
         continue;
-      if ((pg && (s[i] == '[' || s[i] == ']')) ||
+      if (((pg || c.dialect == Dialect::H2) && (s[i] == '[' || s[i] == ']')) ||
           std::string_view("+-*/%=<>!(),.;:").find(s[i]) !=
               std::string_view::npos) {
         ++i;
@@ -598,5 +619,33 @@ private:
 void lex(Compilation &c, bool opaqueComments, bool recoverSymbols) {
   if (validUTF8(c))
     Lexer(c, opaqueComments, recoverSymbols).run();
+}
+bool mySqlBinaryLiteralHasValidUtf8(std::string_view literal, bool allowFourBytes) {
+  if (literal.size() > 16 * 1024 || !mySqlBinaryLiteral(literal)) return true;
+  const bool quoted = literal[1] == '\'';
+  const bool bits = literal[0] == 'b' || literal[0] == 'B' || literal[1] == 'b';
+  auto digits = literal.substr(2, literal.size() - 2 - std::size_t(quoted));
+  const std::size_t unit = bits ? 8 : 2;
+  const unsigned radix = bits ? 2 : 16;
+  std::string bytes;
+  bytes.reserve((digits.size() + unit - 1) / unit);
+  auto count = digits.size() % unit;
+  if (!count) count = unit;
+  while (!digits.empty()) {
+    unsigned value = 0;
+    for (const unsigned char ch : digits.substr(0, count)) {
+      const auto nibble = ch <= '9' ? ch - '0' : (ch | 32) - 'a' + 10;
+      value = value * radix + unsigned(nibble);
+    }
+    bytes.push_back(static_cast<char>(value));
+    digits.remove_prefix(count);
+    count = unit;
+  }
+  for (std::string_view data = bytes; !data.empty();) {
+    const auto width = utf8CharacterBytes(data, true);
+    if (!width || (!allowFourBytes && width == 4)) return false;
+    data.remove_prefix(width);
+  }
+  return true;
 }
 } // namespace navidog::sql::compiler

@@ -112,6 +112,10 @@ int main(int argc, char **argv) {
   bool ddlReview = false, emitPlan = false;
   bool calciteExtensions = false;
   bool mysqlIgnoreSpace = false;
+  std::optional<std::pair<int, int>> mariaDbVersion;
+  std::optional<MySqlVersion> mySqlVersion;
+  std::optional<int> sqlServerMajor;
+  std::optional<int> sqliteVersionNumber;
   navidog::sql::optimizer::LocalRow bindings;
   navidog::sql::optimizer::LocalExchangeSpec exchange;
   bool exchangeCountSpecified=false;
@@ -119,11 +123,11 @@ int main(int argc, char **argv) {
   auto usage = [] {
     std::cerr << "Usage: navidog-sql --dialect "
                  "mysql|postgresql|oracle|sqlite|sqlserver|mariadb|oceanbase|tidb|"
-                 "duckdb|clickhouse|cockroachdb|doris|starrocks|yugabytedb|opengauss "
+                 "duckdb|clickhouse|cockroachdb|doris|starrocks|yugabytedb|opengauss|h2 "
                  "[--ast|--model|--emit source-dialect|--convert "
                  "target-dialect|--optimize|--emit-plan|--evaluate [--bind number|true|false|null]...|--format] [--style file] "
                  "[--preset Readable|Compact|Expanded] [--dump-format-config] [--calcite-extensions] [--mysql-ignore-space] "
-                 "[file|-]\n"
+                  "[--mariadb-version major.minor] [--mysql-version major.minor[.patch]] [--sqlserver-major major] [--sqlite-version major.minor[.patch]] [file|-]\n"
                  "       navidog-sql --dialect postgresql --evaluate --exchange-key column "
                  "[--exchange-key column]... [--exchange-partitions 4] [file|-]\n"
                  "       navidog-sql --dialect postgresql --rewrite-materialized-view declarations.sql "
@@ -161,7 +165,45 @@ int main(int argc, char **argv) {
       calciteExtensions = true;
     else if (arg == "--mysql-ignore-space")
       mysqlIgnoreSpace = true;
-    else if (arg == "--optimize")
+    else if (arg == "--sqlite-version" && i + 1 < argc) {
+      const auto version = parseMySqlVersion(argv[++i]);
+      if (!version || version->major > 999 || version->minor > 999 || version->patch.value_or(0) > 999) {
+        std::cerr << "--sqlite-version requires major.minor or major.minor.patch\n";
+        return 2;
+      }
+      sqliteVersionNumber = version->major * 1000000 + version->minor * 1000 + version->patch.value_or(0);
+    } else if (arg == "--mysql-version" && i + 1 < argc) {
+      mySqlVersion = parseMySqlVersion(argv[++i]);
+      if (!mySqlVersion) {
+        std::cerr << "--mysql-version requires major.minor or major.minor.patch\n";
+        return 2;
+      }
+    } else if (arg == "--sqlserver-major" && i + 1 < argc) {
+      const std::string_view value = argv[++i];
+      const auto end = value.data() + value.size();
+      int version = 0;
+      const auto parsed = std::from_chars(value.data(), end, version);
+      if (parsed.ec != std::errc{} || parsed.ptr != end || version <= 0) {
+        std::cerr << "--sqlserver-major requires a positive product version number\n";
+        return 2;
+      }
+      sqlServerMajor = version;
+    } else if (arg == "--mariadb-version" && i + 1 < argc) {
+      const std::string_view version = argv[++i];
+      const auto dot = version.find('.');
+      int major = 0, minor = 0;
+      auto parse = [](std::string_view value, int &number) {
+        const auto end = value.data() + value.size();
+        const auto result = std::from_chars(value.data(), end, number);
+        return result.ec == std::errc{} && result.ptr == end && number >= 0;
+      };
+      if (dot == version.npos || !parse(version.substr(0, dot), major) || major == 0 ||
+          !parse(version.substr(dot + 1), minor)) {
+        std::cerr << "--mariadb-version requires major.minor\n";
+        return 2;
+      }
+      mariaDbVersion = std::pair<int, int>{major, minor};
+    } else if (arg == "--optimize")
       optimize = true;
     else if (arg == "--evaluate")
       evaluate = true;
@@ -278,6 +320,10 @@ int main(int argc, char **argv) {
   }
   LanguageOptions options;
   options.extension = extension;
+  options.mariaDbVersion = mariaDbVersion;
+  options.mySqlVersion = mySqlVersion;
+  options.sqlServerMajor = sqlServerMajor;
+  options.sqliteVersionNumber = sqliteVersionNumber;
   options.calciteExtensions=calciteExtensions;
   options.mysqlIgnoreSpace=mysqlIgnoreSpace;
   std::string source;

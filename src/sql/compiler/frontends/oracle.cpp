@@ -145,6 +145,8 @@ Parser::DdlGrammar OracleParser::ddlGrammar() const {
 }
 Parser::DmlGrammar OracleParser::dmlGrammar() const {
   DmlGrammar g;
+  g.qualifiedAssignment = true;
+  g.updateFrom = true;
   g.returning = true;
   g.returningInto = true;
   g.defaultValues = false;
@@ -175,44 +177,62 @@ void OracleParser::hierarchyClause(SelectStatement &s) {
   }
   if (at("WHERE")) fail("Oracle WHERE must precede START WITH and CONNECT BY");
 }
-ExprId OracleParser::paginationLiteralExpression() {
-  // Oracle 19c permits numeric expressions, NULL and signed/fractional values.
-  // Keep this first extension independent of unresolved column/function scope.
+ExprId OracleParser::paginationExpression() {
   if (at("ROW") || at("ROWS") || at("ONLY") || at("WITH") || at("PERCENT") || at("OFFSET") || at("FETCH"))
     fail("expected an Oracle row-count/offset expression");
-  const auto root=expression(51);
-  std::vector<ExprId> work{root};
-  while (!work.empty()) {
-    checkStop(context_);
-    const auto &value=context_.ast.expression(work.back());
-    work.pop_back();
-    const bool scalar=value.kind==ExprKind::Number || value.kind==ExprKind::Null || value.kind==ExprKind::Parameter;
-    const bool sign=value.kind==ExprKind::Unary && (value.value=="+" || value.value=="-");
-    const bool arithmetic=value.kind==ExprKind::Binary &&
-        (value.value=="+" || value.value=="-" || value.value=="*" || value.value=="/");
-    if (!scalar && !sign && !arithmetic)
-      fail("Oracle pagination currently covers numeric literals/arithmetic, NULL and bind parameters; other expression scope requires further validation",
-           DiagnosticCode::UnsupportedSyntax);
-    work.insert(work.end(),value.operands.begin(),value.operands.end());
-  }
+  struct CompletionScope {
+    bool &active;
+    bool previous;
+    ~CompletionScope() { active = previous; }
+  } scope{oraclePaginationExpression_, oraclePaginationExpression_};
+  oraclePaginationExpression_ = nameCompletionProbe_ != nullptr;
+  const auto root = expression(51);
+  requireScalar(root);
   return root;
 }
 void OracleParser::pagination(SelectStatement &s) {
+  if ((at("OFFSET") || at("FETCH")) && !context_.options.oracleAtLeast(12))
+    fail("Oracle OFFSET and FETCH require Oracle 12c or later", DiagnosticCode::UnsupportedVersion);
+  const auto complete = [&](std::initializer_list<const char *> alternatives, bool value = false) {
+    if (!nameCompletionProbe_ || current().range.begin != nameCompletionProbe_->offset) return;
+    auto &site = *nameCompletionProbe_;
+    site.oraclePagination = true;
+    site.oraclePaginationValue = value;
+    site.keywordPunctuation = true;
+    site.keywords.assign(alternatives.begin(), alternatives.end());
+  };
   if (eat("OFFSET")) {
-    s.limit.offset=paginationLiteralExpression();
+    complete({"NULL"}, true);
+    s.limit.offset = paginationExpression();
+    complete({"ROWS", "ROW"});
     if (!eat("ROW")) expect("ROWS");
-    s.limit.syntax=LimitSyntax::Fetch;
+    s.limit.syntax = LimitSyntax::Fetch;
+    complete({"FETCH FIRST", "FETCH NEXT"});
   }
   if (eat("FETCH")) {
+    complete({"FIRST", "NEXT"});
     if (!eat("FIRST")) expect("NEXT");
-    s.limit.count=(at("ROW") || at("ROWS"))?
-        node({ExprKind::Number,current().range,"1",{}, {}}):paginationLiteralExpression();
-    if (at("PERCENT"))
-      fail("Oracle percentage pagination requires a separate percentage/row-count model",DiagnosticCode::UnsupportedSyntax);
+    complete({"ROWS", "ROW", "NULL"}, true);
+    if (at("ROW") || at("ROWS")) {
+      s.limit.count = node({ExprKind::Number, current().range, "1", {}, {}});
+    } else {
+      s.limit.count = paginationExpression();
+      complete({"ROWS", "ROW", "PERCENT"});
+      if (eat("PERCENT")) {
+        s.limit.unit = RowLimitUnit::Percent;
+        complete({"ROWS", "ROW"});
+      }
+    }
     if (!eat("ROW")) expect("ROWS");
-    if (eat("WITH")) {expect("TIES");s.limit.withTies=true;}
-    else expect("ONLY");
-    s.limit.syntax=LimitSyntax::Fetch;
+    complete({"ONLY", "WITH TIES"});
+    if (eat("WITH")) {
+      complete({"TIES"});
+      expect("TIES");
+      s.limit.withTies = true;
+    } else {
+      expect("ONLY");
+    }
+    s.limit.syntax = LimitSyntax::Fetch;
   }
   if (at("OFFSET") || at("FETCH")) fail("Oracle row limiting requires OFFSET before a single FETCH clause");
 }

@@ -134,7 +134,7 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
        (ddlGrammar().oracle && (base=="TIME" || modifier=="WITHOUT")))
       fail("time zone type modifier is invalid in this dialect");
     type.modifiers.push_back(modifier + " TIME ZONE");
-    if (!ddlGrammar().postgres && !ddlGrammar().oracle)
+    if (!ddlGrammar().postgres && !ddlGrammar().oracle && !ddlGrammar().h2)
       fail("time zone type modifier is unavailable in this dialect",
            DiagnosticCode::UnsupportedSyntax);
   }
@@ -149,6 +149,17 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
       fail("array types are PostgreSQL-specific in this frontend");
     expect("]");
     ++type.arrayDimensions;
+  }
+  if (ddlGrammar().h2) {
+    while (eat("ARRAY")) {
+      if (++type.arrayDimensions > 32) fail("H2 array type nesting limit exceeded", DiagnosticCode::ResourceLimit);
+      std::optional<std::uint64_t> cardinality;
+      if (eat("[")) {
+        cardinality = ddlUnsignedInteger();
+        expect("]");
+      }
+      type.h2ArrayCardinalities.push_back(cardinality);
+    }
   }
   type.origin.end = previous().range.end;
   return type;
@@ -268,6 +279,9 @@ Parser::constraintSpec(std::optional<NamePart> column) {
   if (constraint.kind != ConstraintKind::Check) {
     if (column)
       constraint.columns.push_back(*column);
+    else if (constraint.kind == ConstraintKind::PrimaryKey &&
+             context_.options.extension == SqlExtension::YugabyteDb)
+      yugabytePrimaryKey(constraint);
     else
       columnList(constraint.columns);
   }
@@ -388,8 +402,8 @@ Parser::columnSpec(bool allowMissingType) {
       }
       random.origin.end = previous().range.end;
     } else if (eat("AUTO_INCREMENT")) {
-      if (!ddlGrammar().mysql)
-        fail("AUTO_INCREMENT is MySQL-specific");
+      if (!ddlGrammar().mysql && !ddlGrammar().h2)
+        fail("AUTO_INCREMENT requires MySQL-compatible or H2 syntax");
       col.identity = IdentityKind::AutoIncrement;
     } else if (eat("IDENTITY")) {
       if (!ddlGrammar().sqlserver)
@@ -410,7 +424,7 @@ Parser::columnSpec(bool allowMissingType) {
       }
       expect("AS");
       if (eat("IDENTITY")) {
-        if (!ddlGrammar().postgres && !ddlGrammar().oracle)
+        if (!ddlGrammar().postgres && !ddlGrammar().oracle && !ddlGrammar().h2)
           fail("generated identity is unavailable in this dialect");
         col.identity = mode;
         identityOptions();
@@ -532,8 +546,132 @@ void Parser::tableGroupSharding(DdlSyntax &d) {
                             {begin, previous().range.end}});
 }
 
+void Parser::yugabytePrimaryKey(BasicConstraint<NamePart, QualifiedName> &key) {
+  using Order = YugabyteIndexOrder;
+  bool explicitLayout = false;
+  const auto add = [&]() -> YugabytePrimaryKeyPart & {
+    syntaxNode();
+    if (key.columns.size() >= context_.options.limits.columnsPerQuery)
+      fail("primary key column budget exceeded", DiagnosticCode::ResourceLimit);
+    key.columns.push_back(namePart());
+    auto &part = key.yugabyteKeyOrder.emplace_back();
+    part.origin = key.columns.back().range;
+    return part;
+  };
+  expect("(");
+  do {
+    if (at("(")) {
+      const auto start = take().range.begin;
+      const auto first = key.columns.size();
+      do {
+        add().order = Order::Hash;
+      } while (eat(","));
+      expect(")");
+      eat("HASH");
+      auto &group = key.yugabyteKeyOrder[first];
+      group.hashGroupSize = key.columns.size() - first;
+      group.origin = {start, previous().range.end};
+      explicitLayout = true;
+    } else {
+      auto &part = add();
+      if (eat("HASH")) part.order = Order::Hash;
+      else if (eat("ASC")) part.order = Order::Ascending;
+      else if (eat("DESC")) part.order = Order::Descending;
+      if (part.order != Order::Hash && eat("NULLS")) {
+        if (eat("FIRST")) part.nulls = "FIRST";
+        else {
+          expect("LAST");
+          part.nulls = "LAST";
+        }
+      }
+      explicitLayout |= part.order != Order::Implicit || !part.nulls.empty();
+      part.origin.end = previous().range.end;
+    }
+  } while (eat(","));
+  expect(")");
+  if (!explicitLayout) key.yugabyteKeyOrder.clear();
+}
+
+bool Parser::yugabyteTabletOption(DdlSyntax &d) {
+  if (context_.options.extension != SqlExtension::YugabyteDb || !eat("SPLIT")) return false;
+  const auto begin = previous().range.begin;
+  if (d.tabletCount || !d.yugabyteSplitPoints.empty()) fail("duplicate SPLIT clause");
+  const bool wrapped = eat("(");
+  if (eat("INTO")) {
+    const auto count = ddlUnsignedInteger();
+    if (count > 2147483647)
+      fail("tablet count exceeds the YugabyteDB integer limit");
+    expect("TABLETS");
+    d.tabletCount = static_cast<std::uint32_t>(count);
+  } else {
+    expect("AT");
+    expect("VALUES");
+    expect("(");
+    do {
+      const auto rowStart = current().range.begin;
+      expect("(");
+      auto &point = d.yugabyteSplitPoints.emplace_back();
+      do {
+        syntaxNode();
+        const auto valueStart = current().range.begin;
+        YugabyteSplitBound bound;
+        if (eat("MINVALUE")) bound.kind = YugabyteSplitBoundKind::Minimum;
+        else if (eat("MAXVALUE")) bound.kind = YugabyteSplitBoundKind::Maximum;
+        else {
+          bound.expression = expression();
+          requireScalar(bound.expression);
+        }
+        bound.origin = {valueStart, previous().range.end};
+        point.bounds.push_back(bound);
+      } while (eat(","));
+      expect(")");
+      point.origin = {rowStart, previous().range.end};
+    } while (eat(","));
+    expect(")");
+  }
+  if (wrapped) expect(")");
+  d.yugabyteSplitOrigin = {begin, previous().range.end};
+  return true;
+}
+bool Parser::yugabyteHashIndexGroup(DdlSyntax &d) {
+  if (!at("(")) return false;
+  std::size_t nested = 0;
+  bool group = false;
+  for (auto i = cursor_ + 1; i < tokens_.size(); ++i) {
+    if ((i & 255u) == 0) checkStop(context_);
+    const auto &token = tokens_[i];
+    if (token.kind != TokenKind::Symbol) continue;
+    if (token.value == "(" || token.value == "[") ++nested;
+    else if (token.value == ")" || token.value == "]") {
+      if (!nested) break;
+      --nested;
+    } else if (!nested && token.value == ",") {
+      group = true;
+      break;
+    } else if (token.value == ";") {
+      break;
+    }
+  }
+  if (!group) return false;
+  const auto begin = take().range.begin;
+  const auto first = d.keys.size();
+  do {
+    syntaxNode();
+    StandaloneIndexElement<QualifiedName> key;
+    key.expression = expression();
+    requireScalar(key.expression);
+    key.yugabyteOrder = YugabyteIndexOrder::Hash;
+    d.keys.push_back(std::move(key));
+  } while (eat(","));
+  expect(")");
+  eat("HASH");
+  d.keys[first].yugabyteHashGroupSize = d.keys.size() - first;
+  d.keys[first].yugabyteOrderOrigin = {begin, previous().range.end};
+  return true;
+}
 bool Parser::vendorTableOption(DdlSyntax &d) {
   if (d.object != ObjectKind::Table) return false;
+  if (yugabyteTabletOption(d)) return true;
   const auto extension = context_.options.extension;
   auto positiveCount = [&]() {
     const auto token = current();
@@ -545,13 +683,6 @@ bool Parser::vendorTableOption(DdlSyntax &d) {
     take();
     return count;
   };
-  if (extension == SqlExtension::YugabyteDb && eat("SPLIT")) {
-    if (d.tabletCount) fail("duplicate SPLIT INTO clause");
-    expect("INTO");
-    d.tabletCount = positiveCount();
-    expect("TABLETS");
-    return true;
-  }
   if (!isOlapExtension(extension)) return false;
   auto layout = [&]() -> BasicOlapLayout<NamePart> & {
     if (!d.olap) d.olap.emplace();
@@ -992,7 +1123,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
   if (eat("GLOBAL")) {
     expect("TEMPORARY");
     d.temporary = d.globalTemporary = true;
-    if (!g.oracle && !g.postgres)
+    if (!g.oracle && !g.postgres && !g.h2)
       fail("GLOBAL TEMPORARY is unavailable in this dialect");
   } else if (eat("TEMPORARY") || eat("TEMP")) {
     d.temporary = true;
@@ -1007,8 +1138,11 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
   d.object = objectKind();
   if (d.sqlServerCreateOrAlter && d.object != ObjectKind::View)
     fail("CREATE OR ALTER is supported here for SQL Server views", DiagnosticCode::UnsupportedSyntax);
-  if (g.postgres && d.object == ObjectKind::Index)
+  if (g.postgres && d.object == ObjectKind::Index) {
     d.postgresIndexConcurrently = eat("CONCURRENTLY");
+    if (!d.postgresIndexConcurrently && context_.options.extension == SqlExtension::YugabyteDb)
+      d.yugabyteIndexNonconcurrently = eat("NONCONCURRENTLY");
+  }
   ifNotExists(d);
   if (g.postgres && d.object==ObjectKind::Index) {
     // IF NOT EXISTS requires a name; ordinary PostgreSQL indexes may let the
@@ -1088,6 +1222,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
     return;
   }
   if (d.object == ObjectKind::Index) {
+    const bool yugabyte = context_.options.extension == SqlExtension::YugabyteDb;
     expect("ON");
     d.postgresIndexOnly = g.postgres && eat("ONLY");
     const bool wrapped = d.postgresIndexOnly && eat("(");
@@ -1098,6 +1233,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
       d.indexMethod.push_back(namePart());
     expect("(");
     do {
+      if (yugabyte && yugabyteHashIndexGroup(d)) continue;
       syntaxNode();
       StandaloneIndexElement<QualifiedName> key;
       if (g.sqlserver) {
@@ -1145,15 +1281,21 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
           key.collationOrigin.end = previous().range.end;
         }
         // These are ordering keywords even where they qualify as PG names.
-        if (!at("ASC") && !at("DESC") && !at("NULLS") && nameToken()) {
+        if (!at("ASC") && !at("DESC") && !at("NULLS") && !(yugabyte && at("HASH")) && nameToken()) {
           key.operatorClass = qualifiedName();
           if (key.operatorClass.size() > 2) fail("operator class allows only a schema qualifier");
           if (at("(")) key.operatorClassOptions = postgresIndexOptions(false);
         }
       }
-      key.descending = eat("DESC");
-      if (!key.descending)
-        eat("ASC");
+      if (yugabyte && eat("HASH")) {
+        key.yugabyteOrder = YugabyteIndexOrder::Hash;
+        key.yugabyteOrderOrigin = previous().range;
+      } else {
+        key.descending = eat("DESC");
+        const bool ascending = !key.descending && eat("ASC");
+        if (yugabyte && (ascending || key.descending))
+          key.yugabyteOrder = ascending ? YugabyteIndexOrder::Ascending : YugabyteIndexOrder::Descending;
+      }
       if (eat("NULLS")) {
         if (!nullOrdering())
           fail("NULLS ordering is unavailable for this index dialect");
@@ -1171,9 +1313,14 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
       d.indexScope = eat("LOCAL") ? IndexScope::Local : IndexScope::Global;
       if (d.indexScope == IndexScope::Global) expect("GLOBAL");
     }
+    const bool cockroach = context_.options.extension == SqlExtension::CockroachDb;
+    const auto storedColumnsAhead = [&] {
+      return at("INCLUDE") || (cockroach && (at("STORING") || at("COVERING")));
+    };
     if (g.sqlserver || g.postgres) {
-      if (eat("INCLUDE")) {
-        if (g.postgres && !context_.options.postgresAtLeast(11))
+      if (storedColumnsAhead()) {
+        take();
+        if (g.postgres && !cockroach && !context_.options.postgresAtLeast(11))
           fail("INCLUDE requires PostgreSQL 11 or later", DiagnosticCode::UnsupportedSyntax);
         columnList(d.includeColumns);
       }
@@ -1191,6 +1338,8 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
         d.tablespace = canonicalIdentifier(context_.dialect, context_.ast.identifier(tablespace.identifier), tablespace.quoted);
       }
     }
+    if (yugabyteTabletOption(d) && at("SPLIT"))
+      fail("duplicate SPLIT clause");
     if (eat("WHERE")) {
       if (!g.postgres && !g.sqlserver && !g.sqlite)
         fail("partial indexes are unavailable in this dialect");
@@ -1200,8 +1349,9 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
           [&](ExprId id)->const Expr & {return context_.ast.expression(id);}))
         fail("SQL Server filtered indexes require column predicates joined by AND and literal comparison values with at most one CAST/CONVERT");
     }
-    if (g.postgres && (at("INCLUDE") || at("NULLS") || at("WITH") || at("TABLESPACE") || at("WHERE")))
-      fail("PostgreSQL index clauses must appear once in order: INCLUDE, NULLS, WITH, TABLESPACE, WHERE");
+    if (g.postgres && (storedColumnsAhead() || at("NULLS") || at("WITH") || at("TABLESPACE") || at("WHERE")))
+      fail(cockroach ? "index stored-column clause must appear once, before WHERE" :
+                     "PostgreSQL index clauses must appear once in order: INCLUDE, NULLS, WITH, TABLESPACE, WHERE");
     return;
   }
   if (d.object == ObjectKind::Sequence) {

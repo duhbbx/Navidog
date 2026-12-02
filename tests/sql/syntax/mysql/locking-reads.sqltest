@@ -19,8 +19,16 @@ case lock-legacy-share valid <<SQL
 SELECT * FROM jobs LOCK IN SHARE MODE;
 SQL
 
-case lock-union-requires-parentheses syntax-error ExpectedToken <<SQL
-SELECT id FROM jobs UNION ALL SELECT id FROM claims FOR UPDATE;
+case lock-union-last-operand valid <<SQL
+SELECT id FROM jobs UNION ALL SELECT id FROM claims FOR UPDATE OF claims;
+SQL
+
+case lock-union-parenthesized-last-operand valid <<SQL
+(SELECT id FROM jobs) UNION ALL (SELECT id FROM claims) LIMIT 5 FOR SHARE OF claims;
+SQL
+
+case lock-union-cannot-name-left-table semantic-error InvalidQueryShape <<SQL
+SELECT id FROM jobs UNION ALL SELECT id FROM claims FOR UPDATE OF jobs;
 SQL
 
 case lock-wait-options-exclusive syntax-error ExpectedToken <<SQL

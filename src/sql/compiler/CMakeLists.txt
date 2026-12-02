@@ -1,9 +1,14 @@
 # Can also be built without Qt/drivers through NAVIDOG_COMPILER_ONLY.
 add_library(navidog_sql_frontend STATIC
-    temporal.cpp types.cpp type_inference.cpp inspection.cpp table_lock.cpp mysql_handler.cpp row_policy.cpp postgres_explain.cpp postgres_cursor.cpp sqlserver_cursor.cpp sqlserver_local_table.cpp sqlserver_alter_index.cpp oracle_multi_insert.cpp transaction.cpp prepared.cpp postgres_prepared.cpp sql_literal.cpp json_table.cpp operator_catalog.cpp merge.cpp script_context.cpp semantic.cpp grouping.cpp query_features.cpp completion.cpp conversion.cpp outline.cpp routine.cpp routine_printer.cpp
-    format_style.cpp formatter.cpp context.cpp lexer.cpp parser.cpp dml.cpp ddl.cpp mysql_partition.cpp index_hints.cpp postgres_cte.cpp joins.cpp query_extensions.cpp model.cpp model_ddl.cpp dump.cpp dump_ddl.cpp printer.cpp
+    temporal.cpp types.cpp type_inference.cpp inspection.cpp table_lock.cpp oracle_flashback.cpp oracle_session.cpp tidb_snapshot.cpp tidb_explain.cpp mysql_handler.cpp row_policy.cpp postgres_explain.cpp postgres_cursor.cpp sqlserver_cursor.cpp sqlserver_local_table.cpp sqlserver_alter_index.cpp oracle_multi_insert.cpp transaction.cpp prepared.cpp postgres_prepared.cpp sql_literal.cpp json_table.cpp sqlite_json_rows.cpp postgres_json.cpp postgres_json_table.cpp operator_catalog.cpp merge.cpp script_context.cpp semantic.cpp grouping.cpp query_features.cpp completion.cpp conversion.cpp outline.cpp routine.cpp routine_printer.cpp
+    format_style.cpp formatter.cpp context.cpp dialect_features.cpp lexer.cpp parser.cpp dml.cpp ddl.cpp mysql_partition.cpp index_hints.cpp postgres_cte.cpp joins.cpp query_extensions.cpp model.cpp model_ddl.cpp dump.cpp dump_ddl.cpp printer.cpp
     frontends/registry.cpp frontends/mysql.cpp frontends/postgresql.cpp
-    frontends/oracle.cpp frontends/sqlite.cpp frontends/sqlserver.cpp
+    frontends/oracle.cpp frontends/sqlite.cpp frontends/sqlserver.cpp frontends/h2.cpp
+    sqlserver_statistics.cpp sqlserver_fulltext.cpp frontends/sqlserver_json.cpp
+    postgres_statistics.cpp
+    clickhouse_fill.cpp
+    duckdb_wildcard.cpp duckdb_lambda.cpp
+    yugabyte_layout.cpp
     frontends/mariadb.cpp frontends/oceanbase.cpp frontends/tidb.cpp)
 target_include_directories(navidog_sql_frontend PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/../../../include")
 target_compile_features(navidog_sql_frontend PUBLIC cxx_std_17)

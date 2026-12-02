@@ -1,10 +1,12 @@
 #pragma once
 #include "navidog/sql/compiler/compiler.hpp"
+#include <array>
 #include <map>
 #include <stdexcept>
 #include <unordered_set>
 
 namespace navidog::sql::compiler {
+struct SqlServerJsonSyntax;
 void lex(Compilation &compilation, bool opaqueComments = false,
          bool recoverSymbols = false);
 inline char oracleAlternativeQuoteCloser(char opening) {
@@ -18,6 +20,8 @@ inline char oracleAlternativeQuoteCloser(char opening) {
 }
 inline constexpr std::string_view oracleCursorAttributes[] = {"FOUND", "ISOPEN", "NOTFOUND", "ROWCOUNT"};
 bool isOracleCursorAttribute(std::string_view);
+std::vector<std::string> sqlServerFullTextCatalogName(std::vector<std::string>,
+                                                     const NameResolutionContext &);
 std::optional<Diagnostic> validateVirtualTableArgument(std::string_view, std::function<bool()> shouldStop);
 std::optional<std::string> copyOptionError(const ModelCopy &);
 void collectDdlExpressions(const DdlSyntax &, std::vector<ExprId> &);
@@ -26,15 +30,52 @@ ModelDdl lowerDdl(const Compilation &, const DdlSyntax &,
 void validateTablePartition(Compilation &, const ModelStatement &,
                             const BasicTablePartition<NamePart> &, const TableDefinition * = nullptr);
 void validatePartitionAlterBounds(Compilation &, const ModelStatement &);
+void validateSqlServerStatisticsOptions(Compilation &, const std::vector<SqlServerStatisticsOption> &, bool create, bool filtered = false);
+void validatePostgresStatistics(Compilation &, const ModelStatement &);
+void validateClickHouseFill(Compilation &, const ModelStatement &);
 void lowerAndBind(Compilation &, const CatalogSnapshot *,
                   const NameResolutionContext &);
 std::vector<std::size_t> relationLeaves(const ModelStatement &, RelationId,
                                        const std::function<void()> &checkCancellation);
 void validateModelSemantics(Compilation &);
+void validateTypedDialectSemantics(Compilation &);
+void validateSqliteJsonWalks(Compilation &);
+std::optional<SqliteJsonWalkKind> sqliteJsonWalkKind(std::string_view);
+std::string_view sqliteJsonWalkName(SqliteJsonWalkKind);
+bool sqliteJsonWalkAvailable(const LanguageOptions &, SqliteJsonWalkKind);
+std::optional<SqliteJsonWalkKind> sqliteJsonWalkRelation(const std::vector<std::string> &);
+TableDefinition sqliteJsonWalkOutput(std::string name);
+std::optional<std::string> validateOracleSessionSetting(const OracleSessionSetting &);
+void validateOracleFlashback(Compilation &);
+void validateTiDbSnapshots(Compilation &);
+void validateTiDbTimestamp(Compilation &, const ModelStatement &, ExprId);
+std::optional<Diagnostic> observeTiDbSnapshotContext(TiDbReadContext &, const ModelProgram &, QueryId);
+std::optional<bool> duckDbColumnLambdaMatches(const ModelStatement &, ExprId lambda,
+                                               std::string_view name, std::size_t index, std::size_t &budget);
+void validateDuckDbLambdas(Compilation &);
+std::optional<SqlType> oracleVersionColumnType(std::string_view name);
+const std::array<std::string_view, 6> &oracleVersionColumnNames();
+void validateH2TypedTables(Compilation &);
+bool possibleMySqlJsonPath(std::string_view);
+inline constexpr std::string_view mySqlJsonValueTypes[] = {
+    "BINARY", "CHAR", "DATE", "DATETIME", "DECIMAL", "DOUBLE", "FLOAT", "JSON",
+    "NCHAR", "REAL", "SIGNED", "TIME", "UNSIGNED", "YEAR"};
+bool mySqlBinaryLiteral(std::string_view);
+bool mySqlBinaryLiteralHasValidUtf8(std::string_view, bool allowFourBytes);
+inline constexpr std::string_view mySqlLiteralCharsets[] = {
+    "armscii8", "ascii", "big5", "binary", "cp1250", "cp1251", "cp1256", "cp1257", "cp850",
+    "cp852", "cp866", "cp932", "dec8", "eucjpms", "euckr", "gb18030", "gb2312", "gbk", "geostd8",
+    "greek", "hebrew", "hp8", "keybcs2", "koi8r", "koi8u", "latin1", "latin2", "latin5", "latin7",
+    "macce", "macroman", "sjis", "swe7", "tis620", "ucs2", "ujis", "utf16", "utf16le", "utf32",
+    "utf8", "utf8mb3", "utf8mb4"};
+std::string mySqlLiteralCharacterSet(std::string_view introducer);
+void validatePostgresJsonSemantics(Compilation &);
+bool possibleJsonLiteral(std::string_view, bool allowBom = false);
 void inferSqlTypes(Compilation &);
 BasicTypeSpec<std::vector<std::string>> lowerTypeSpec(const Compilation &,const BasicTypeSpec<QualifiedName> &);
 void validateGroupingSemantics(Compilation &);
 void inferModelTypes(ModelSelect &,Dialect);
+void validateYugabyteTableLayout(Compilation &, const ModelStatement &);
 SqlType postgresCycleMarkType(Compilation &, const ModelExpression &, const ModelExpression &);
 SqlType sqlServerSerializedType(const SqlServerOutput &);
 bool postgresRowVersionMayBeMissing(const ModelStatement &, DmlRowVersion);
@@ -48,7 +89,7 @@ enum class NameCompletionKind {
   None, Relation, RowSource, RowFunction, TableQuery, Table, View, MaterializedView, Procedure,
   TableColumn, TriggerFunction, FunctionObject, ProcedureObject, RoutineObject, QualifiedRelationColumn,
   LockRelation, Package, IndexRelation, MySqlHandlerName, MySqlHandlerIndex,
-  SqlServerAlterIndexName, SqlServerAlterIndexRelation
+  SqlServerAlterIndexName, SqlServerAlterIndexRelation, SqlServerStatisticsName, SqlServerDropStatisticsName
 };
 struct CallArgumentSite {
   std::vector<std::string> routine;
@@ -66,6 +107,29 @@ struct RoutineIdentityCompletionSite {
   std::size_t index;
   bool outputOnly;
 };
+enum class SqlServerFullTextCompletion {
+  None, Target, Column, PropertyColumn, Search, LanguageKeyword, LanguageValue, RankLimit, RankOrLanguage
+};
+inline bool possibleSqlServerFullTextColumn(ValueType type, const SqlType *descriptor = nullptr) {
+  if (descriptor && descriptor->family != TypeFamily::Unknown) {
+    switch (descriptor->family) {
+    case TypeFamily::Character: case TypeFamily::VarCharacter: case TypeFamily::String:
+    case TypeFamily::Binary: case TypeFamily::VarBinary: case TypeFamily::Bytes:
+      return true;
+    default:
+      return false;
+    }
+  }
+  return type == ValueType::String || type == ValueType::Binary || type == ValueType::Unknown;
+}
+enum class DuckDbColumnCompletion { None, Argument, NameList };
+enum class TiDbExplainCompletion { None, Body, Format, Connection };
+enum class TiDbSnapshotCompletion { None, OptionalClause, RequiredKeyword, Value };
+enum class OracleFlashbackCompletion { None, OptionalClause, Clause, Scn, Time, LowerScn, LowerTime, UpperScn, UpperTime };
+enum class MySqlMemberCompletion { None, Lead, Tail, Document };
+enum class MySqlJsonValueCompletion { None, Path, Clauses, Type, Charset, DefaultValue, Events };
+enum class PostgresJsonPredicateCompletion { None, Operator, Kind, Uniqueness, UniqueKeyword, KeysKeyword };
+enum class PostgresJsonCompletion { None, AfterDocument, Path, Clauses, PassingName, ResultType, Format, Wrapper, Quotes, Fallback, ResponseEvent, TablePath, TableColumn, TableColumnType };
 struct NameCompletionProbe {
   std::size_t offset;
   NameCompletionKind kind = NameCompletionKind::None;
@@ -74,6 +138,9 @@ struct NameCompletionProbe {
   bool expression = false;
   bool sqlServerExecValue = false, sqlServerIndexPartitionExpression = false;
   bool sqlServerSchemaBoundView = false;
+  SqlServerFullTextCompletion sqlServerFullText = SqlServerFullTextCompletion::None;
+  std::vector<std::string> sqlServerFullTextTable;
+  std::vector<std::string> sqlServerFullTextFirstColumn = {};
   bool sqlServerDynamicLiteral = false;
   std::optional<std::string> sqlServerDynamicDatabase = {};
   std::vector<SqlServerDynamicParameter> sqlServerDynamicParameters = {};
@@ -82,11 +149,37 @@ struct NameCompletionProbe {
   bool keywordPunctuation = false;
   bool preparedName = false, typeName = false, cursorName = false;
   bool collationName = false, collationSuffix = false;
+  bool oraclePagination = false, oraclePaginationValue = false;
   bool mysqlHandlerAliasOnly = false, mysqlHandlerExpression = false;
   std::string mysqlHandlerAlias = {};
   bool sqlServerGlobalCursor = false, sqlServerCursorUpdateColumns = false;
   bool sqlServerCursorDestination = false, sqlServerTableVariable = false;
   bool sqlServerOutputIntoColumn = false, sqlServerOutputIntoLocal = false;
+  bool clickHouseInterpolationTarget = false;
+  OracleFlashbackCompletion oracleFlashback = OracleFlashbackCompletion::None;
+  TiDbExplainCompletion tiDbExplain = TiDbExplainCompletion::None;
+  TiDbSnapshotCompletion tiDbSnapshot = TiDbSnapshotCompletion::None;
+  std::vector<std::string> tiDbSnapshotKeywords = {};
+  bool h2TypedTableName = false, h2TypedTableValue = false;
+  bool oracleSessionKeywords = false;
+  bool oracleSessionSchema = false;
+  bool oracleTransactionOptions = false;
+  bool oracleTransactionName = false;
+  bool sqliteJsonRoot = false;
+  bool mySqlJsonArrowPath = false;
+  bool sqlServerJsonKeywords = false;
+  MySqlMemberCompletion mySqlMember = MySqlMemberCompletion::None;
+  MySqlJsonValueCompletion mySqlJsonValue = MySqlJsonValueCompletion::None;
+  bool jsonValueMayReturn = false, jsonValueMayEmpty = false, jsonValueMayError = false;
+  PostgresJsonCompletion postgresJson = PostgresJsonCompletion::None;
+  PostgresJsonPredicateCompletion postgresJsonPredicate = PostgresJsonPredicateCompletion::None;
+  DuckDbColumnCompletion duckDbColumns = DuckDbColumnCompletion::None;
+  std::vector<std::string> duckDbSelectedColumns = {};
+  std::vector<std::string> duckDbLambdaLocals = {};
+  bool duckDbColumnLambdaBody = false;
+  std::optional<DuckDbLambdaFunction> duckDbLambdaArgument;
+  std::optional<TiDbRecoveryAction> tiDbHistoricalName = {};
+  bool tiDbRecoveryDestination = false;
   std::optional<std::string> oracleCursorForAttribute = {};
   std::vector<std::string> ctes = {};
   std::optional<CallArgumentSite> callArgument = {};
@@ -120,6 +213,8 @@ protected:
   bool mergeOutput_ = false;
   bool postgresReturning_ = false;
   bool postgresTriggerPredicate_ = false;
+  bool oraclePaginationExpression_ = false;
+  OracleFlashbackCompletion oracleFlashbackExpression_ = OracleFlashbackCompletion::None;
   std::vector<Diagnostic> analysisDiagnostics_;
   std::size_t projectionExpressionDepth_ = 0;
   const Token &current() const;
@@ -160,13 +255,31 @@ protected:
   // (such as a conflict index key and a column definition with DEFAULT).
   ExprId expression(int minimumPrecedence = 0, bool postgresqlRestricted = false,
                     bool enclosingCollation = false);
+  std::optional<std::size_t> qualifyComparison_;
+  ExprId starRocksQualify(const SelectStatement &);
   QualifiedName collationName();
   std::vector<ConflictTarget<QualifiedName>::Option> postgresIndexOptions(bool storage);
   int collationPrecedence() const;
   int mysqlExpressionLevel(ExprId) const;
   int postgresqlNonAssociativeLevel(ExprId) const;
   ExprId primary();
-  ExprId sqlServerJsonConstructor(QualifiedName, std::size_t begin);
+  ExprId mySqlLiteral(std::string introducer = {});
+  ExprId sqlServerJsonConstructor(QualifiedName, std::size_t begin, SqlServerJsonSyntax);
+  ExprId sqlServerFullTextPredicate(QualifiedName, std::size_t begin);
+  ExprId sqlServerFullTextSearchTerm();
+  ExprId sqlServerFullTextLanguageTerm();
+  void sqlServerFullTextTableArguments(SqlServerTableFunctionSyntax &);
+  ExprId mySqlJsonValue(QualifiedName, std::size_t begin);
+  ExprId postgresJsonFunction(QualifiedName, std::size_t begin);
+  void notePostgresJson(PostgresJsonCompletion, std::initializer_list<const char *> = {});
+  PostgresJsonFormat postgresJsonFormat();
+  ExprId postgresJsonPredicate(ExprId, std::size_t, bool);
+  PostgresJsonWrapper postgresJsonWrapper();
+  PostgresJsonQuotes postgresJsonQuotes();
+  bool postgresJsonBehaviorAhead() const;
+  PostgresJsonBehavior postgresJsonBehavior();
+  TableSource postgresJsonTableSource();
+  std::vector<BasicPostgresJsonTableColumn<NamePart, QualifiedName>> postgresJsonTableColumns(std::size_t &);
   ExprId sqlServerConversion(std::string function, std::size_t begin);
   ExprId patternEscapeOperand(int minimum);
   ExprId functionArgument(const QualifiedName &,std::size_t index);
@@ -221,7 +334,7 @@ protected:
   virtual DmlGrammar dmlGrammar() const = 0;
   struct DdlGrammar {
     bool mysql = false, oracle = false, postgres = false, sqlserver = false,
-         sqlite = false, tidb = false, oceanbase = false;
+         sqlite = false, tidb = false, oceanbase = false, h2 = false;
   };
   virtual DdlGrammar ddlGrammar() const = 0;
   virtual Statement inspectionStatement();
@@ -229,7 +342,14 @@ protected:
   Statement mysqlSessionLocks();
   Statement mysqlHandler();
   Statement rowPolicyStatement();
+  Statement h2Explain();
+  Statement tiDbExplain();
+  bool tiDbExplainAhead() const;
+  std::optional<H2RowFunctionKind> h2RowFunctionAhead() const;
+  TableSource h2RowFunctionSource(JoinKind, H2RowFunctionKind);
+  Statement h2CallTable();
   Statement postgresExplain();
+  Statement tiDbRecovery();
   Statement postgresPrepared();
   Statement postgresCursor();
   bool sqlServerCursorAhead() const;
@@ -254,6 +374,7 @@ protected:
   std::uint64_t ddlUnsignedInteger();
   virtual ExprId postfix(ExprId base);
   virtual void selectPrefix(SelectStatement &statement);
+  void distinctOnClause(SelectStatement &);
   virtual void hierarchyClause(SelectStatement &) {}
   virtual void pagination(SelectStatement &statement);
   virtual void lockingRead(SelectStatement &) {}
@@ -271,11 +392,22 @@ protected:
 private:
   Statement callStatement();
   Statement sqlServerExecuteStatement();
+  Statement sqlServerUpdateStatistics();
+  Statement sqlServerCreateStatistics();
+  Statement sqlServerDropStatistics();
+  QualifiedName sqlServerStatisticsName(std::size_t maximum);
+  void sqlServerStatisticsOptions(std::vector<SqlServerStatisticsOption> &, bool create);
+  void sqlServerStatisticsKeywords(std::initializer_list<std::string_view>);
+  Statement postgresStatisticsStatement();
   bool transactionAhead() const;
+  void oracleTransactionOptions(TransactionSyntax &);
+  Statement oracleSessionStatement();
   Statement transactionStatement();
   Statement preparedStatement();
   Statement roleStatement();
   TableSource jsonTableSource();
+  bool sqliteJsonWalkAhead() const;
+  TableSource sqliteJsonWalkSource();
   bool sqlServerTableFunctionAhead() const;
   TableSource sqlServerTableFunctionSource();
   enum class SqlServerHintSite { From, Insert, Update, Delete, Merge };
@@ -285,6 +417,15 @@ private:
   std::vector<CommonTableExpression> withClause(bool &recursive);
   void postgresCteTraversal(CommonTableExpression &);
   ExprId arrayConstructor(bool named);
+  bool duckDbLambdaAhead() const;
+  ExprId duckDbLambda();
+  std::uint32_t duckDbLambdaReference(const QualifiedName &) const;
+  void noteDuckDbLambdaLocals();
+  using DuckDbLambdaScope = std::vector<DuckDbLambdaParameter<NamePart>>;
+  std::vector<DuckDbLambdaScope> duckDbLambdaScopes_;
+  std::uint32_t nextDuckDbLambdaSymbol_ = 0;
+  bool duckDbColumnLambdaBody_ = false;
+  std::size_t duckDbLambdaVisibleFrom_ = 0;
   QueryId nestedCteBody();
   Statement select(bool nested = false, bool embedded = false,
                    bool setOperand = false);
@@ -327,10 +468,17 @@ private:
   PartitionValue mysqlPartitionValue(bool allowMaximum);
   void tableOptions(DdlSyntax &);
   bool vendorTableOption(DdlSyntax &);
+  void yugabytePrimaryKey(BasicConstraint<NamePart, QualifiedName> &);
+  bool yugabyteTabletOption(DdlSyntax &);
+  bool yugabyteHashIndexGroup(DdlSyntax &);
   bool distributionOption(DdlSyntax &, bool alter = false);
   void tableGroupSharding(DdlSyntax &);
   void ifExists(DdlSyntax &);
   Statement merge();
+  bool h2MergeUsingAhead() const;
+  Statement h2MergeInto();
+  bool mysqlInsertRowQueryAhead() const;
+  void writeValues(Statement &, bool allowEmpty, bool multiple, bool explicitRow = false);
   Statement insert(bool replaceExisting = false);
   Statement update();
   Statement deleteStatement();
@@ -343,8 +491,12 @@ private:
   void dmlTop(Statement &);
   void dmlTail(Statement &, bool allowLimit);
   OrderItem orderItem();
+  void clickHouseOrderFill(OrderItem &);
+  void clickHouseInterpolate(Statement &);
   void orderBy(Statement &);
-  void projections(std::vector<Projection> &,bool allowAssignmentAliases=false);
+  void projections(std::vector<Projection> &, bool selectList = false);
+  void duckDbWildcardModifiers(Projection &, bool nested = false);
+  ExprId duckDbColumnSelector();
   void fromClause(Statement &);
   RelationId joinedTable(Statement &, RelationId preceding = 0);
   bool sqliteJoinOperator(JoinKind &, bool &natural, bool &comma);
@@ -356,6 +508,13 @@ private:
   TableSource table(JoinKind kind, bool updateTarget=false, bool allowDeleteWildcard=false,
                     SqlServerHintSite hintSite=SqlServerHintSite::From, bool rowSource=false);
   bool pivotAhead() const;
+  bool oracleFlashbackAhead() const;
+  bool tiDbSnapshotAhead() const;
+  void tiDbSnapshotNote(TiDbSnapshotCompletion, std::initializer_list<const char *>);
+  void tiDbTableSnapshot(TableSource &, bool beforeAlias);
+  TiDbSnapshot tiDbSnapshotClause();
+  bool tiDbSnapshotExpression_ = false;
+  void oracleFlashbackClause(TableSource &, bool readable);
   void pivotClause(TableSource &);
   bool unpivotAhead() const;
   void unpivotClause(TableSource &);

@@ -1,0 +1,39 @@
+catalog shop <<SQL
+CREATE TABLE customers (id INT PRIMARY KEY, email TEXT, name TEXT, city TEXT);
+SQL
+
+case storing valid catalog=shop <<SQL
+CREATE INDEX by_email ON customers (email) STORING (name, city);
+SQL
+
+case covering valid catalog=shop <<SQL
+CREATE INDEX by_email ON customers (email) COVERING (name) WHERE city IS NOT NULL;
+SQL
+
+case include valid catalog=shop <<SQL
+CREATE INDEX by_email ON customers (email) INCLUDE (name);
+SQL
+
+case unknown-stored semantic-error UnknownColumn catalog=shop <<SQL
+CREATE INDEX by_email ON customers (email) STORING (missing);
+SQL
+
+case primary-already-present semantic-error InvalidQueryShape catalog=shop <<SQL
+CREATE INDEX by_email ON customers (email) STORING (id);
+SQL
+
+case key-already-present semantic-error InvalidQueryShape <<SQL
+CREATE INDEX by_email ON customers (email) STORING (email);
+SQL
+
+case duplicate-stored semantic-error InvalidQueryShape catalog=shop <<SQL
+CREATE INDEX by_email ON customers (email) COVERING (city, city);
+SQL
+
+case duplicate-clause syntax-error <<SQL
+CREATE INDEX by_email ON customers (email) STORING (name) INCLUDE (city);
+SQL
+
+case empty-list syntax-error <<SQL
+CREATE INDEX by_email ON customers (email) STORING ();
+SQL

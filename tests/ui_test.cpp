@@ -577,7 +577,7 @@ private slots:
             return format.start==typeStart && format.length==3;
         }));
     }
-    void erToolbarTogglesCommentsForTheSelectedTable() {
+    void erToolbarTogglesCommentsForAllTables() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         ErPane pane(dir.path());
@@ -605,7 +605,7 @@ private slots:
         auto* comments = pane.findChild<QToolButton*>("erToggleComments");
         auto* list = pane.findChild<QListView*>("erTableList");
         auto* canvas = static_cast<navidog::ui::er::Canvas*>(pane.findChild<QWidget*>("erCanvas"));
-        QVERIFY(comments && comments->isVisible() && !comments->isEnabled());
+        QVERIFY(comments && comments->isVisible() && comments->isEnabled());
         list->setCurrentIndex(list->model()->index(0,0));
         QVERIFY(comments->isEnabled());
         const auto collapsed = canvas->arrangement().boxes[0];
@@ -616,8 +616,9 @@ private slots:
         QVERIFY(canvas->arrangement().boxes[0].height() > collapsed.height());
 
         list->setCurrentIndex(list->model()->index(1,0));
-        QVERIFY(!comments->isEnabled());
-        QVERIFY(!comments->isChecked());
+        QVERIFY(comments->isEnabled());
+        QVERIFY(comments->isChecked());
+        QVERIFY(canvas->annotationsVisible());
         list->setCurrentIndex(list->model()->index(0,0));
         QVERIFY(comments->isChecked());
         QTest::mouseClick(comments,Qt::LeftButton);
@@ -627,6 +628,52 @@ private slots:
         QVERIFY(!comments->isChecked());
         QCOMPARE(comments->text(),QString("显示注释"));
         QVERIFY(!pane.dirty());
+    }
+    void erDragKeepsPointerPositionWithExpandedComments() {
+        navidog::er::Project project;
+        for(int i=0;i<3;++i) {
+            navidog::TableDefinition t;t.node.kind="table";t.node.object=QString("table_%1").arg(i);t.comment="表注释";
+            for(int j=0;j<8;++j) {navidog::TableColumn c;c.name=QString("field_%1").arg(j);c.type="INTEGER";c.comment="字段注释";t.columns.push_back(c);}
+            project.add(t);
+        }
+        auto graph=navidog::er::makeGraph(project);auto scene=navidog::er::arrange(project,graph);navidog::er::SpatialIndex index;index.reset(scene);
+        navidog::ui::er::Canvas canvas;canvas.resize(1000,700);canvas.show();
+        qreal scale=1;canvas.zoomed=[&](qreal value){scale=value;};
+        canvas.reset(project,graph,scene,index);canvas.setAnnotationsVisible(true);canvas.select(1,true);
+        const auto before=canvas.arrangement().boxes[1].topLeft();
+        const QPoint start=canvas.rect().center(),delta(103,47);
+        bool moved=false;
+        canvas.moved=[&](int i,const QPointF& position){project.entities[i].position=position;moved=true;};
+        QTest::mousePress(&canvas,Qt::LeftButton,Qt::NoModifier,start);
+        QMouseEvent move(QEvent::MouseMove,start+delta,Qt::NoButton,Qt::LeftButton,Qt::NoModifier);
+        QApplication::sendEvent(&canvas,&move);
+        const auto during=canvas.arrangement().boxes[1].topLeft();
+        QTest::mouseRelease(&canvas,Qt::LeftButton,Qt::NoModifier,start+delta);
+        QVERIFY(moved);QCOMPARE(canvas.arrangement().boxes[1].topLeft(),during);
+        QVERIFY(QLineF(during,before+QPointF(delta)/scale).length()<2);
+        scene=navidog::er::arrange(project,graph);index.reset(scene);canvas.reset(project,graph,scene,index,true);
+        QCOMPARE(canvas.arrangement().boxes[1].topLeft(),during);
+    }
+    void erComparisonUsesOwnedDatabaseWithoutOverwritingModel() {
+        using namespace navidog;
+        QTemporaryDir dir;
+        ConnectionProfile profile;profile.driver=DatabaseKind::SQLite;profile.database=ensureDemoDatabase(dir.path());
+        auto db=connectDatabase(profile);const auto token=cancellation();
+        QVERIFY(db->execute("CREATE TABLE audit_er_compare(id INTEGER PRIMARY KEY)",{},token).error.isEmpty());
+        CatalogNode node;node.kind="table";node.object="audit_er_compare";node.schema="main";node.database=profile.database;
+        er::Project model;model.driver=profile.driver;model.schema="main";model.add(readTableDefinition(*db,profile,node,token),true);
+        ErPane pane(dir.path());pane.useProject(model);pane.show();
+        QVERIFY(db->execute("ALTER TABLE audit_er_compare ADD COLUMN added TEXT",{},token).error.isEmpty());
+        er::ImportOptions options;options.schema="main";
+        pane.compareWith(profile,options);
+        QTRY_VERIFY_WITH_TIMEOUT(pane.findChild<QDialog*>("erComparisonResult"),10000);
+        auto* tree=pane.findChild<QTreeWidget*>("erComparisonTree");QVERIFY(tree && tree->topLevelItemCount()>0);
+        QCOMPARE(pane.project().entities[0].table.columns.size(),1);QVERIFY(!pane.dirty());
+    }
+    void mysqlStringInsertInWhileHasNoEditorError() {
+        const QString sql="CREATE PROCEDURE audit_loop() BEGIN DECLARE i INT DEFAULT 1; DECLARE s2_len INT DEFAULT 10; DECLARE cv1 VARBINARY(255) DEFAULT ''; WHILE i <= s2_len DO SET cv1 = INSERT(cv1, i + 1, 1, CHAR(i)); SET i = i + 1; END WHILE; END;";
+        const auto checked=checkEditorSql(sql,navidog::DatabaseKind::MySQL,{}, {},std::make_shared<std::atomic_bool>(false));
+        for(const auto& d:checked.diagnostics) QVERIFY2(!d.error,qPrintable(d.message));
     }
     void erCanvasEditingWaitsForMouseRelease() {
         QTemporaryDir directory;

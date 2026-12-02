@@ -1,0 +1,84 @@
+# https://docs.pingcap.com/tidb/stable/as-of-timestamp/
+case table-snapshot valid <<SQL
+SELECT inv.total FROM invoices AS inv AS OF TIMESTAMP '2026-10-18 14:15:16.150'
+WHERE inv.id = 7;
+SQL
+
+case matching-snapshot-per-source valid <<SQL
+SELECT i.total, a.name
+FROM invoices AS i AS OF TIMESTAMP '2026-10-18 14:15:16.1'
+JOIN accounts AS a AS OF TIMESTAMP '2026-10-18 14:15:16.100' ON a.id=i.account_id;
+SQL
+
+case relative-snapshot valid <<SQL
+SELECT id FROM invoices AS OF TIMESTAMP NOW(3) - INTERVAL 10 SECOND;
+SQL
+
+case bounded-snapshot valid <<SQL
+SELECT id FROM invoices AS OF TIMESTAMP TIDB_BOUNDED_STALENESS(NOW(3) - INTERVAL 30 SECOND, NOW(3));
+SQL
+
+case select-constant-union valid <<SQL
+SELECT id FROM invoices AS OF TIMESTAMP CURRENT_TIMESTAMP - INTERVAL 5 SECOND UNION ALL SELECT 42;
+SQL
+
+case scalar-subquery-expression valid <<SQL
+SELECT id FROM invoices AS OF TIMESTAMP (SELECT CURRENT_TIMESTAMP);
+SQL
+
+case explain-historical-query valid <<SQL
+EXPLAIN SELECT id FROM invoices AS OF TIMESTAMP '2026-10-18 14:15:16';
+SQL
+
+case snapshots-with-index-hints valid <<SQL
+SELECT id FROM invoices PARTITION (p0) AS i AS OF TIMESTAMP '2026-10-18 14:15:16' USE INDEX (PRIMARY);
+SQL
+
+case alias-after-snapshot syntax-error ExpectedToken <<SQL
+SELECT i.id FROM invoices AS OF TIMESTAMP '2026-10-18 14:15:16' AS i;
+SQL
+
+case missing-timestamp-expression syntax-error ExpectedToken <<SQL
+SELECT id FROM invoices AS OF TIMESTAMP;
+SQL
+
+case as-of-cte-reference semantic-error InvalidQueryShape <<SQL
+WITH history AS (SELECT id FROM invoices)
+SELECT id FROM history AS OF TIMESTAMP '2026-10-18 14:15:16';
+SQL
+
+case snapshot-mismatch semantic-error InvalidQueryShape <<SQL
+SELECT i.id, a.id
+FROM invoices AS i AS OF TIMESTAMP '2026-10-18 14:15:16'
+JOIN accounts AS a AS OF TIMESTAMP '2026-10-18 14:15:17' ON a.id=i.account_id;
+SQL
+
+case mixed-latest-and-history semantic-error InvalidQueryShape <<SQL
+SELECT i.id, a.id
+FROM invoices AS i AS OF TIMESTAMP '2026-10-18 14:15:16'
+JOIN accounts AS a ON a.id=i.account_id;
+SQL
+
+case mixed-union semantic-error InvalidQueryShape <<SQL
+SELECT id FROM invoices AS OF TIMESTAMP '2026-10-18 14:15:16' UNION ALL SELECT id FROM accounts;
+SQL
+
+case cannot-lock-historical-rows semantic-error InvalidQueryShape <<SQL
+SELECT id FROM invoices AS OF TIMESTAMP '2026-10-18 14:15:16' FOR UPDATE;
+SQL
+
+case null-snapshot semantic-error InvalidQueryShape <<SQL
+SELECT id FROM invoices AS OF TIMESTAMP NULL;
+SQL
+
+case timestamp-does-not-see-current-row semantic-error UnknownColumn <<SQL
+SELECT id FROM invoices AS OF TIMESTAMP updated_at;
+SQL
+
+case no-false-write-protection semantic-error InvalidQueryShape <<SQL
+UPDATE invoices AS OF TIMESTAMP '2026-10-18 14:15:16' SET total=0 WHERE id=42;
+SQL
+
+case insert-snapshot semantic-error InvalidQueryShape <<SQL
+INSERT INTO invoices_archive (id) SELECT id FROM invoices AS OF TIMESTAMP '2026-10-18 14:15:16';
+SQL

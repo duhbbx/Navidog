@@ -1,0 +1,9 @@
+case bounded-recursive-cte valid <<SQL
+WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r LIMIT 3)
+SELECT n FROM r;
+SQL
+
+case recursive-member-limit semantic-error UnsupportedSyntax <<SQL
+WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL (SELECT n + 1 FROM r LIMIT 3))
+SELECT n FROM r;
+SQL

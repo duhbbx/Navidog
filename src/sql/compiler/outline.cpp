@@ -265,6 +265,8 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
             : nameOf(ast, table.name)), table.range)) {
       if (!table.partitionSelection.empty())
         add(entry->children, "PARTITION", shifted(table.partitionSelectionRange, shift), depth + 1);
+      if (table.tiDbSnapshot)
+        add(entry->children, "AS OF TIMESTAMP", shifted(table.tiDbSnapshot->origin, shift), depth + 1);
       included.insert(table.query);
       query(*entry, table.query);
     }
@@ -274,13 +276,20 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
     const auto &sub = ast.query(id);
     if (auto *entry = child(std::move(label), sub.range)) query(*entry, id);
   };
+  if (sql.oracleSession)
+    for (const auto &setting : *sql.oracleSession)
+      child(setting.parameter, setting.origin);
+  if (sql.transaction && sql.transaction->action == TransactionAction::OracleSet)
+    child("SET TRANSACTION options", sql.transaction->oracleOptionsRange);
+  if (sql.transaction && sql.transaction->tiDbSnapshot)
+    child("AS OF TIMESTAMP", sql.transaction->tiDbSnapshot->origin);
   if (sql.currentOf) {
     const auto &cursor = *sql.currentOf;
     const auto name = ast.identifier(cursor.name.identifier);
     child(withName(cursor.kind == CursorReferenceKind::Global ? "CURRENT OF GLOBAL" : "CURRENT OF", name),
           cursor.origin);
   }
-  if (sql.source && (sql.postgresExplain || sql.postgresCursor || sql.sqlServerCursor ||
+  if (sql.source && (sql.h2Explain || sql.postgresExplain || sql.tiDbExplain || sql.postgresCursor || sql.sqlServerCursor ||
                      (sql.prepared && sql.prepared->action == PreparedAction::Prepare))) {
     const auto &nested = ast.query(sql.source);
     std::string label = statementKindName(nested.kind);

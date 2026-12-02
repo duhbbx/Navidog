@@ -51,6 +51,7 @@ navidog::sql::Dialect displayDialect(navidog::sql::compiler::Dialect dialect) {
   case sc::Dialect::Oracle: return View::Oracle;
   case sc::Dialect::SQLServer: return View::SQLServer;
   case sc::Dialect::SQLite: return View::SQLite;
+  case sc::Dialect::H2:
   case sc::Dialect::PostgreSQL: return View::PostgreSQL;
   }
   return View::PostgreSQL;
@@ -670,12 +671,18 @@ void SqlEditor::setDiagnosticContext(navidog::DatabaseKind kind,
                                      const QString &database,
                                      const QString &schema,
                                      bool calciteExtensions, std::optional<int> postgresMajor,
-                                     bool mysqlLegacyLockPriority, std::optional<int> oracleMajor) {
+                                     bool mysqlLegacyLockPriority, std::optional<int> oracleMajor,
+                                         std::optional<std::pair<int, int>> mariaDbVersion,
+                                         std::optional<navidog::sql::compiler::MySqlVersion> mySqlVersion,
+                                         std::optional<int> sqlServerMajor) {
   extension_ = navidog::compilerExtensionFor(kind);
   setHighlightDialect(displayDialect(kind));
   highlighter_->setCommandMode(navidog::isCommandDatabase(kind) ? kind : navidog::DatabaseKind::Unknown);
-  diagnosticController_->setContext(kind, database, schema, calciteExtensions, postgresMajor, mysqlLegacyLockPriority, oracleMajor);
-  completionController_->setContext(kind, database, schema, calciteExtensions, postgresMajor, mysqlLegacyLockPriority, oracleMajor);
+  mariaDbVersion_ = mariaDbVersion;
+  mySqlVersion_ = mySqlVersion;
+  sqlServerMajor_ = sqlServerMajor;
+  diagnosticController_->setContext(kind, database, schema, calciteExtensions, postgresMajor, mysqlLegacyLockPriority, oracleMajor, mariaDbVersion, mySqlVersion, sqlServerMajor);
+  completionController_->setContext(kind, database, schema, calciteExtensions, postgresMajor, mysqlLegacyLockPriority, oracleMajor, mariaDbVersion, mySqlVersion, sqlServerMajor);
 }
 void SqlEditor::setQuerySafetyPolicy(const navidog::QuerySafetyPolicy& policy) {
   setLiveSafetyMarks({});

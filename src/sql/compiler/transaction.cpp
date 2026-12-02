@@ -5,6 +5,19 @@ bool Parser::transactionAhead() const {
   const bool mssql = context_.dialect == Dialect::SQLServer;
   const bool pg = context_.dialect == Dialect::PostgreSQL;
   const bool sqlite = context_.dialect == Dialect::SQLite;
+  if (context_.dialect == Dialect::TiDB && at("SET")) {
+    const std::size_t transaction = at("SESSION", 1) || at("GLOBAL", 1) ? 2 : 1;
+    const auto probeAt = [&](std::size_t ahead) {
+      return nameCompletionProbe_ && cursor_ + ahead < tokens_.size() &&
+             tokens_[cursor_ + ahead].range.begin == nameCompletionProbe_->offset;
+    };
+    if (at("TRANSACTION", transaction) &&
+        (probeAt(transaction + 1) || (at("READ", transaction + 1) &&
+         (probeAt(transaction + 2) || (at("ONLY", transaction + 2) &&
+          (probeAt(transaction + 3) || at("AS", transaction + 3)))))))
+      return true;
+  }
+  if (context_.dialect == Dialect::Oracle && at("SET") && at("TRANSACTION", 1)) return true;
   return at("COMMIT") || at("ROLLBACK") ||
          (!mssql && at("SAVEPOINT")) || (mssql && at("SAVE")) ||
          ((pg || sqlite || dmlGrammar().mysql) && at("RELEASE")) ||
@@ -12,6 +25,57 @@ bool Parser::transactionAhead() const {
          ((pg || dmlGrammar().mysql) && at("START")) ||
          (at("BEGIN") && (pg || sqlite || dmlGrammar().mysql ||
                         (mssql && (at("TRAN", 1) || at("TRANSACTION", 1)))));
+}
+
+void Parser::oracleTransactionOptions(TransactionSyntax &control) {
+  control.action = TransactionAction::OracleSet;
+  control.oracleOptionsRange.begin = current().range.begin;
+  const auto note = [&](std::initializer_list<const char *> choices) {
+    if (!completionNameAhead()) return;
+    nameCompletionProbe_->oracleTransactionOptions = true;
+    nameCompletionProbe_->keywords.assign(choices.begin(), choices.end());
+  };
+  note({"READ ONLY", "READ WRITE", "ISOLATION LEVEL", "USE ROLLBACK SEGMENT", "NAME"});
+  if (eat("READ")) {
+    note({"ONLY", "WRITE"});
+    if (eat("ONLY")) control.access = TransactionAccess::ReadOnly;
+    else { expect("WRITE"); control.access = TransactionAccess::ReadWrite; }
+  } else if (eat("ISOLATION")) {
+    note({"LEVEL"});
+    expect("LEVEL");
+    note({"READ COMMITTED", "SERIALIZABLE"});
+    if (eat("SERIALIZABLE")) control.isolation = TransactionIsolation::Serializable;
+    else {
+      expect("READ");
+      note({"COMMITTED"});
+      expect("COMMITTED");
+      control.isolation = TransactionIsolation::ReadCommitted;
+    }
+  } else if (eat("USE")) {
+    note({"ROLLBACK SEGMENT"});
+    expect("ROLLBACK");
+    note({"SEGMENT"});
+    expect("SEGMENT");
+    control.oracleRollbackSegment = namePart();
+  } else if (!at("NAME")) {
+    fail("Oracle SET TRANSACTION requires READ, ISOLATION LEVEL, USE ROLLBACK SEGMENT or NAME");
+  }
+  note({"NAME"});
+  if (eat("NAME")) {
+    if (completionNameAhead()) nameCompletionProbe_->oracleTransactionName = true;
+    if (at("N") && cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::String &&
+        current().range.end == tokens_[cursor_ + 1].range.begin) {
+      take();
+      control.oracleNationalName = true;
+    }
+    if (current().kind != TokenKind::String) fail("Oracle transaction name requires a quoted character literal");
+    const auto label = take();
+    control.oracleTransactionNameRange = label.range;
+    control.oracleTransactionName = label.value;
+  }
+  if (at("READ") || at("ISOLATION") || at("USE") || at("NAME") || at(","))
+    fail("Oracle SET TRANSACTION accepts a single option and an optional NAME");
+  control.oracleOptionsRange.end = previous().range.end;
 }
 
 Statement Parser::transactionStatement() {
@@ -25,6 +89,25 @@ Statement Parser::transactionStatement() {
   const auto transactionKeyword = [&] {
     if (!eat("TRAN")) expect("TRANSACTION");
   };
+  if (context_.dialect == Dialect::Oracle && eat("SET")) {
+    expect("TRANSACTION");
+    oracleTransactionOptions(control);
+    return statement;
+  }
+  if (context_.dialect == Dialect::TiDB && eat("SET")) {
+    using Site = TiDbSnapshotCompletion;
+    if (at("GLOBAL")) fail("TiDB historical transaction timestamps are session-scoped");
+    control.tiDbExplicitSession = eat("SESSION");
+    expect("TRANSACTION");
+    if (completionNameAhead()) tiDbSnapshotNote(Site::RequiredKeyword, {"READ ONLY AS OF TIMESTAMP"});
+    expect("READ");
+    if (completionNameAhead()) tiDbSnapshotNote(Site::RequiredKeyword, {"ONLY AS OF TIMESTAMP"});
+    expect("ONLY");
+    control.action = TransactionAction::SetSnapshot;
+    control.access = TransactionAccess::ReadOnly;
+    control.tiDbSnapshot = tiDbSnapshotClause();
+    return statement;
+  }
   if (at("BEGIN") || at("START")) {
     const bool start = eat("START");
     if (!start) expect("BEGIN");
@@ -49,8 +132,18 @@ Statement Parser::transactionStatement() {
         if (eat("READ")) {
           if (control.access != TransactionAccess::Default)
             fail("transaction access mode specified more than once");
-          if (eat("ONLY")) control.access = TransactionAccess::ReadOnly;
-          else { expect("WRITE"); control.access = TransactionAccess::ReadWrite; }
+          if (eat("ONLY")) {
+            control.access = TransactionAccess::ReadOnly;
+            if (context_.dialect == Dialect::TiDB && start) {
+              if (completionNameAhead()) tiDbSnapshotNote(TiDbSnapshotCompletion::OptionalClause, {"AS OF TIMESTAMP"});
+              if (at("AS")) {
+                if (comma || control.consistentSnapshot)
+                  fail("TiDB historical transaction clauses cannot be combined with other transaction characteristics");
+                control.tiDbSnapshot = tiDbSnapshotClause();
+                return statement;
+              }
+            }
+          } else { expect("WRITE"); control.access = TransactionAccess::ReadWrite; }
         } else if (pg && eat("ISOLATION")) {
           if (control.isolation != TransactionIsolation::Default)
             fail("transaction isolation level specified more than once");

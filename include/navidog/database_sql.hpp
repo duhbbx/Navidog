@@ -5,6 +5,8 @@
 #include "navidog/sql/compiler/compiler.hpp"
 
 namespace navidog {
+void configureSqliteCompiler(sql::compiler::LanguageOptions &);
+
 inline sql::Dialect scriptDialect(DatabaseKind kind) {
     if (isMySqlFamily(kind) || isAnalyticalMySql(kind) || kind == DatabaseKind::ClickHouse)
         return sql::Dialect::MySQL;
@@ -40,6 +42,49 @@ inline std::optional<int> compilerPostgresMajor(DatabaseKind kind, DatabaseVersi
     default: return {};
     }
 }
+inline std::optional<std::pair<int, int>> compilerMariaDbVersion(
+        DatabaseKind kind, DatabaseVersion selected, DatabaseVersion detected, const QString &raw) {
+    if (kind != DatabaseKind::MariaDB) return {};
+    using V = DatabaseVersion;
+    if (selected == V::Auto || selected == V::Unknown) {
+        if (auto exact = mariaDbVersionNumbers(raw)) return exact;
+        selected = detected;
+    }
+    switch (selected) {
+    case V::MariaDB10_6: return {{10, 6}};
+    case V::MariaDB10_11: return {{10, 11}};
+    case V::MariaDB11_4: return {{11, 4}};
+    case V::MariaDB11_8: return {{11, 8}};
+    case V::MariaDB12: return {{12, 0}};
+    case V::MariaDB13: return {{13, 0}};
+    default: return {};
+    }
+}
+inline std::optional<sql::compiler::MySqlVersion> compilerMySqlVersion(
+        DatabaseKind kind, DatabaseVersion selected, DatabaseVersion detected, const QString &raw) {
+    if (kind != DatabaseKind::MySQL) return {};
+    using V = DatabaseVersion;
+    using Version = sql::compiler::MySqlVersion;
+    const bool otherProduct = raw.contains("MariaDB", Qt::CaseInsensitive) ||
+                              raw.contains("TiDB", Qt::CaseInsensitive) ||
+                              raw.contains("OceanBase", Qt::CaseInsensitive);
+    const auto actual = otherProduct ? std::nullopt : sql::compiler::parseMySqlVersion(raw.trimmed().toStdString());
+    if (selected == V::Auto || selected == V::Unknown) {
+        if (actual) return actual;
+        selected = detected;
+    }
+    std::optional<Version> family;
+    switch (selected) {
+    case V::MySQL5_7: family = Version{5, 7, {}}; break;
+    case V::MySQL8_0: family = Version{8, 0, {}}; break;
+    case V::MySQL8_4: family = Version{8, 4, {}}; break;
+    case V::MySQL9: family = Version{9, 0, {}}; break;
+    default: return {};
+    }
+    if (actual && actual->major == family->major && (actual->minor == family->minor || selected == V::MySQL9))
+        return actual;
+    return family;
+}
 inline bool compilerMysqlLegacyLockPriority(DatabaseKind kind, DatabaseVersion selected, DatabaseVersion detected) {
     if (kind != DatabaseKind::MySQL) return false;
     using V = DatabaseVersion;
@@ -60,9 +105,24 @@ inline std::optional<int> compilerOracleMajor(DatabaseKind kind, DatabaseVersion
     default: return {};
     }
 }
+inline std::optional<int> compilerSqlServerMajor(DatabaseKind kind, DatabaseVersion selected, DatabaseVersion detected) {
+    if (kind != DatabaseKind::SQLServer) return {};
+    using V = DatabaseVersion;
+    switch (selected == V::Auto || selected == V::Unknown ? detected : selected) {
+    case V::SQLServer2008: return 10;
+    case V::SQLServer2012: return 11;
+    case V::SQLServer2014: return 12;
+    case V::SQLServer2016: return 13;
+    case V::SQLServer2017: return 14;
+    case V::SQLServer2019: return 15;
+    case V::SQLServer2022: return 16;
+    case V::SQLServer2025: return 17;
+    default: return {};
+    }
+}
 inline std::optional<sql::compiler::Dialect> compilerDialectFor(DatabaseKind kind) {
     using D = sql::compiler::Dialect;
-    if (usesPostgresCompatibleSql(kind) || kind == DatabaseKind::H2 || kind == DatabaseKind::Db2 || kind == DatabaseKind::DuckDb)
+    if (usesPostgresCompatibleSql(kind) || kind == DatabaseKind::Db2 || kind == DatabaseKind::DuckDb)
         return D::PostgreSQL;
     if (kind == DatabaseKind::PolarDbMySql || isAnalyticalMySql(kind) || kind == DatabaseKind::ClickHouse)
         return D::MySQL;
