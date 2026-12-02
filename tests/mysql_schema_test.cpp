@@ -1559,6 +1559,7 @@ private slots:
         QVERIFY(table != stats.tables.end());
         std::vector<std::string> indexes;
         for (const auto &index : table->indexes) indexes.push_back(index.name);
+        std::sort(indexes.begin(), indexes.end());
         QCOMPARE(indexes, (std::vector<std::string>{"PRIMARY", "ix_visible"}));
         QVERIFY(std::none_of(table->columns.begin(), table->columns.end(),
                            [](const auto &column) { return column.name == "blocked_value" || column.name == "prefix_value"; }));
