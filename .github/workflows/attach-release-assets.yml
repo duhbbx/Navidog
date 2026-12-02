@@ -1,4 +1,4 @@
-name: Attach desktop release assets
+name: Attach release assets
 
 on:
   workflow_dispatch:
@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       run_id:
-        description: Desktop build run ID
+        description: Desktop builds or Vendor SDK release build run ID
         required: true
         type: string
 
@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - name: Upload verified desktop packages
+      - name: Upload verified release packages
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE: ${{ inputs.release_tag }}
@@ -30,21 +30,50 @@ jobs:
           [[ "$RELEASE" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$BUILD_RUN" =~ ^[0-9]+$ ]]
           version="${RELEASE#v}"
           tag_sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE" --jq '.sha')"
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN" |
-            jq -e --arg repository "$GITHUB_REPOSITORY" --arg sha "$tag_sha" '
-              .head_repository.full_name == $repository and .head_sha == $sha and
-              .head_branch == "main" and .path == ".github/workflows/build.yml" and
-              (.event == "push" or .event == "workflow_dispatch") and
-              .status == "completed" and .conclusion == "success"
-            ' >/dev/null
+          workflow="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN" |
+            jq -er --arg repository "$GITHUB_REPOSITORY" --arg sha "$tag_sha" --arg tag "$RELEASE" '
+              select(.head_repository.full_name == $repository and .head_sha == $sha and
+                     .status == "completed" and .conclusion == "success") |
+              (.path | split("@")[0]) as $path |
+              if $path == ".github/workflows/build.yml" and .head_branch == "main"
+                 and (.event == "push" or .event == "workflow_dispatch") then "desktop"
+              elif $path == ".github/workflows/vendor-build.yml" and .event == "workflow_dispatch"
+                   and (.head_branch == "main" or .head_branch == $tag) then "vendor"
+              else error("Unexpected build workflow or ref") end
+            ')"
           dir="$(mktemp -d)"
+          trap 'rm -rf -- "$dir"' EXIT
           mkdir "$dir/upload"
-          gh run download "$BUILD_RUN" --repo "$GITHUB_REPOSITORY" --pattern 'Navidog-*' --dir "$dir/download"
+          pattern='Navidog-*'
+          if [[ "$workflow" == vendor ]]; then pattern='Navidog-vendor-*'; fi
+          gh run download "$BUILD_RUN" --repo "$GITHUB_REPOSITORY" --pattern "$pattern" --dir "$dir/download"
+          vendor_version="${version//./[.]}"
           while IFS= read -r -d '' asset; do
             filename="$(basename "$asset")"
+            artifact="$(basename "$(dirname "$asset")")"
+            if [[ "$workflow" == vendor ]]; then
+              case "$artifact" in
+                Navidog-vendor-uos-*) distro='UOS-(uos|uniontech)' ;;
+                Navidog-vendor-kylin-*) distro='Kylin-(kylin|kylinlinux|openkylin|neokylin)' ;;
+                Navidog-vendor-harmonyos-arm64-v8a)
+                  [[ "$filename" == "Navidog-$version-HarmonyOS-arm64-v8a.hap" ]] || exit 1
+                  ;;
+                Navidog-vendor-harmonyos-cli-arm64-v8a)
+                  [[ "$filename" == "Navidog-$version-HarmonyOS-SQL-arm64-v8a.tar.gz" ]] || exit 1
+                  ;;
+                *) exit 1 ;;
+              esac
+              if [[ "$artifact" == Navidog-vendor-uos-* || "$artifact" == Navidog-vendor-kylin-* ]]; then
+                [[ "$filename" =~ ^Navidog-$vendor_version-$distro-[[:alnum:]._-]+-[[:alnum:]_]+(-Portable[.]tar[.]gz|[.]deb|[.]rpm)$ ]] || exit 1
+              fi
+              test -s "$asset"
+              test ! -e "$dir/upload/$filename"
+              install -m 644 "$asset" "$dir/upload/$filename"
+              (cd "$dir/upload" && sha256sum "$filename" > "$filename.sha256")
+              continue
+            fi
             case "$filename" in
               "navidog_${version}_"*.deb)
-                artifact="$(basename "$(dirname "$asset")")"
                 case "$artifact" in
                   Navidog-ubuntu-x64) filename="Navidog-$version-Ubuntu-24.04-amd64.deb" ;;
                   Navidog-debian-x64) filename="Navidog-$version-Debian-13-amd64.deb" ;;

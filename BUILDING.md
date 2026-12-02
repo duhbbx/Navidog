@@ -62,6 +62,12 @@ scripts\build-windows7.cmd 8
 
 每条命令都在对应发行版上运行。生成 DEB 包需要安装 `dpkg-dev` 和 `file`。UOS 与麒麟的产物绑定构建机的架构、系统库和 Qt ABI。用 GitHub Actions 时，注册带 `uos` 或 `kylin` 标签的 Linux 自托管 Runner，并预装上述工具及本发行版的 DEB 或 RPM 打包工具。
 
+### 发布到 GitHub Releases
+
+在准备发布的同一提交上运行 **Vendor SDK builds**。选择 `uos`、`kylin`、`harmonyos` 或 `harmonyos-cli`，勾选 **Prepare versioned assets for GitHub Release**。UOS 和麒麟需要各自发行版上的 Linux 自托管 Runner。Linux 产物名包含发行版 ID、系统版本和 CPU 架构，每次构建同时提供便携包及 DEB 或 RPM。
+
+构建成功后，运行 **Attach release assets**，填入已创建的 Release 标签及该次构建的运行 ID。每个 Vendor SDK 运行单独提交一次。流程核对构建来源与 Release 标签的提交一致，再上传安装包、便携包和 SHA-256 校验文件。可重复运行，已上传的同名文件会跳过。
+
 ## HarmonyOS
 
 在安装官方 SDK 的工作站上选择图形或命令行构建。GitHub Actions 使用带 `harmonyos` 标签的 Linux 自托管 Runner，并在 Runner 服务环境中设置所需变量。
@@ -76,7 +82,7 @@ export NAVIDOG_SQLITE_SOURCE=/path/to/sqlite-amalgamation
 ./scripts/build-harmonyos.sh --gui
 ```
 
-HAP 要安装到真机时，按 [Qt HAP 签名说明](https://doc.qt.io/qt-6/harmonyos-deploy-qt-tool.html#signing-the-hap) 在本机配置签名。构建并签名后需在 HarmonyOS 设备上验收。CLI 构建只需要官方 NDK：
+HAP 要安装到真机时，按 [Qt HAP 签名说明](https://doc.qt.io/qt-6/harmonyos-deploy-qt-tool.html#signing-the-hap) 在本机配置签名。发布 GUI HAP 时，在 Runner 设置 `NAVIDOG_OHOS_DEPLOY_TOOL` 指向同一 Qt 套件的宿主机 `harmonydeployqt`，并通过 Qt 文档中的 `QT_HARMONYOS_SIGNING_*` 环境变量配置签名。发布模式明确执行 `--release`，只接受与应用版本相符的已签名 HAP。构建并签名后需在 HarmonyOS 设备上验收。CLI 构建只需要官方 NDK：
 
 ```sh
 export NAVIDOG_OHOS_NATIVE=/path/to/harmonyos/sdk/native
