@@ -6808,6 +6808,63 @@ void db2SpecialRegisters() {
        "VALUES CURRENT SCHEMA(1);", "VALUES CURRENT FOO;"})
     CHECK(!compile(d, sql)->ok());
 }
+void db2SetSchema() {
+  constexpr auto d = Dialect::Db2;
+  MemoryCatalog catalog;
+  catalog.tables = {
+      {"APP", "SALES", "ORDERS", {{"SALES_ID", ValueType::Integer}}},
+      {"APP", "Audit", "ORDERS", {{"AUDIT_ID", ValueType::String}}}};
+  catalog.routines = {{"APP", "SALES", "AMOUNT_OF", 1, 1, false, false, ValueType::Integer}};
+  const auto parse = [&](std::string sql) {
+    return compile(d, std::move(sql), {}, &catalog, {"APP", "SALES", d});
+  };
+  const std::string source = R"(set current sqlid = 'Audit';
+select audit_id, sales.amount_of(1), amount_of(1) from orders;
+commit work;
+select audit_id from orders;
+rollback;
+set current_schema=sales;
+select sales_id from orders;)";
+  const auto result = parse(source);
+  success(*result);
+  const auto root = [&](std::size_t position) -> const ModelStatement & {
+    return result->model.at(result->model.roots[position] - 1);
+  };
+  CHECK(root(0).kind == StatementKind::Db2SetSchema);
+  CHECK(root(0).transactionEffect == TransactionEffect::NonTransactionalWithoutCommit);
+  CHECK(root(0).db2Schema->kind == Db2SchemaValueKind::String && root(0).db2Schema->value == "Audit");
+  CHECK(root(1).context.schema == "Audit" && root(1).expressions[root(1).projections[0].expression].binding);
+  CHECK(root(1).expressions[root(1).projections[1].expression].routineResolved);
+  CHECK(!root(1).expressions[root(1).projections[2].expression].routineResolved);
+  CHECK(root(3).context.schema == "Audit" && root(3).expressions[root(3).projections[0].expression].binding);
+  CHECK(root(4).context.schema == "Audit");
+  CHECK(root(6).context.schema == "SALES");
+  CHECK(dumpAST(*result).find("\"db2Schema\"") != std::string::npos);
+  CHECK(dumpModel(*result).find("\"db2Schema\"") != std::string::npos);
+  const auto nativeSql = generateSql(result->model, d);
+  CHECK(nativeSql.ok() && nativeSql.sql.find("SET SCHEMA = 'Audit'") != std::string::npos);
+  success(*parse(nativeSql.sql));
+  const auto formatted = formatSql(d, source);
+  CHECK(formatted.ok() && formatted.syntaxSupported && formatted.sql.find("SET CURRENT SQLID") != std::string::npos);
+  CHECK(formatSql(d, formatted.sql).sql == formatted.sql);
+  success(*parse(formatted.sql));
+  CHECK(convertSql(d, d, source).ok());
+  CHECK(!convertSql(d, Dialect::Oracle, source).ok());
+  CHECK(has(*parse("SET SCHEMA 'Audit'; SELECT sales_id FROM orders;"), DiagnosticCode::UnknownColumn));
+  CHECK(has(*parse("SET SCHEMA USER; SELECT missing FROM sales.orders;"), DiagnosticCode::UnknownColumn));
+  const auto unknown = parse("SET SCHEMA :host_schema; SELECT missing FROM orders; "
+      "WITH local(id) AS (VALUES 3) SELECT id FROM local;");
+  success(*unknown);
+  CHECK(unknown->model.at(unknown->model.roots[1] - 1).context.db2SchemaUnknown);
+  const auto unknownSql = generateSql(unknown->model, d);
+  CHECK(unknownSql.ok() && unknownSql.sql.find("SET SCHEMA = :host_schema") != std::string::npos);
+  success(*parse("SET SCHEMA \"Audit\"; SELECT audit_id FROM orders;"));
+  success(*parse("SET SCHEMA future_schema;"));
+  for (const auto *sql : {"SET SCHEMA '';", "SET SCHEMA 1;", "SET CURRENT SQLID sales.orders;",
+       "SET SCHEMA NULL;", "SET SCHEMA CURRENT DATE;", "SET SCHEMA;"})
+    CHECK(!parse(sql)->ok());
+  CHECK(!parse("SET SCHEMA '" + std::string(129, 'x') + "';")->ok());
+}
 void db2Frontend() {
   const auto d = Dialect::Db2;
   CHECK(parseDialectProfile("Db2")->dialect == d);
@@ -6927,6 +6984,7 @@ int main() {
       {"dialects", dialects},
       {"Db2 frontend preserves native identifiers and read semantics", db2Frontend},
       {"Db2 special registers retain session and datetime types", db2SpecialRegisters},
+      {"Db2 session schema writes update only the relation namespace", db2SetSchema},
       {"MariaDB RETURNING binds the write target and respects version limits", mariaDbReturning},
       {"H2 EXPLAIN retains the planned statement and execution mode", h2Explain},
       {"YugabyteDB table primary key and split bound metadata", yugabyteTableLayout},

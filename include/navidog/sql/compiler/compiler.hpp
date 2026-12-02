@@ -846,7 +846,14 @@ enum class StatementKind {
   SqlServerDropStatistics,
   TiDbRecovery,
   OracleSession,
-  TiDbIndexAdvisor
+  TiDbIndexAdvisor,
+  Db2SetSchema
+};
+enum class Db2SchemaValueKind { Identifier, String, Authorization, HostVariable };
+struct Db2SchemaSetting {
+  Db2SchemaValueKind kind = Db2SchemaValueKind::Identifier;
+  std::string value;
+  SourceRange origin;
 };
 enum class OracleSessionValueKind { Identifier, String, Keyword, Number };
 struct OracleSessionSetting {
@@ -1969,6 +1976,7 @@ struct Statement {
   std::shared_ptr<const CopySyntax> copy;
   std::optional<TransactionSyntax> transaction;
   std::shared_ptr<const std::vector<OracleSessionSetting>> oracleSession;
+  std::shared_ptr<const Db2SchemaSetting> db2Schema;
   std::optional<OracleRoutineAlterSyntax> oracleRoutineAlter;
   std::optional<PreparedSyntax> prepared;
   std::optional<RoleControl> role;
@@ -2156,6 +2164,7 @@ struct NameResolutionContext {
   bool sqlServerTablesComplete = false;
   TiDbReadContext tiDbReadContext = TiDbReadContext::Current;
   bool oracleGroupByPositionEnabled = false;
+  bool db2SchemaUnknown = false;
 };
 bool oraclePackagedRoutineMatches(const NameResolutionContext &, const RoutineDefinition &,
                                   const std::vector<std::string> &);
@@ -2439,6 +2448,7 @@ struct ModelStatement {
   std::shared_ptr<const ModelCopy> copy;
   std::optional<ModelTransaction> transaction;
   std::shared_ptr<const std::vector<OracleSessionSetting>> oracleSession;
+  std::shared_ptr<const Db2SchemaSetting> db2Schema;
   std::optional<ModelOracleRoutineAlter> oracleRoutineAlter;
   std::optional<ModelPrepared> prepared;
   std::optional<RoleControl> role;

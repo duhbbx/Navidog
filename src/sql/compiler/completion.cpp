@@ -1459,7 +1459,8 @@ class Completer {
         const auto &q = parsed->model.queries.at(root - 1);
         if (q.origin.end > localBegin)
           continue;
-        if (q.ddl || q.transaction || q.role || q.mysqlHandler || q.oracleSession || q.kind == StatementKind::Call) {
+        if (q.ddl || q.transaction || q.role || q.mysqlHandler || q.oracleSession ||
+            q.db2Schema || q.kind == StatementKind::Call) {
           if (auto error = context->observe(parsed->model, root)) {
             result.diagnostics.push_back(*error);
             break;
@@ -6418,6 +6419,24 @@ class Completer {
         for (const std::string kind : {"FUNCTION", "PROCEDURE", "PACKAGE"})
           add(kind, kind + " ", "alter a PL/SQL object", CompletionKind::Keyword, 148);
     }
+    if (dialect == Dialect::Db2 && wordAt(before, 0, "SET") && qualifier.empty() &&
+        !quotedPrefix && !parameterPrefix && (before.size() == 1 ||
+          (before.size() == 2 && wordAt(before, 1, "CURRENT")))) {
+      expect = Expect::FixedKeywords;
+      punctuationCompletion = true;
+      keywordChoices = before.size() == 1 ? std::vector<std::string>{"SCHEMA", "CURRENT SCHEMA"}
+                                         : std::vector<std::string>{"SCHEMA", "SQLID"};
+      return;
+    }
+    if (nameSite.db2SchemaValue) {
+      expect = Expect::FixedKeywords;
+      punctuationCompletion = true;
+      if (qualifier.empty() && !parameterPrefix) {
+        if (catalog) objects(CatalogObjectKind::Schema);
+        if (!quotedPrefix) keywordChoices = {"USER", "SESSION_USER", "CURRENT_USER", "SYSTEM_USER"};
+      }
+      return;
+    }
     if (nameSite.oracleSessionSchema || nameSite.oracleSessionKeywords) {
       expect = Expect::FixedKeywords;
       punctuationCompletion = true;
@@ -7969,7 +7988,8 @@ class Completer {
       if (package.empty()) {
         if (!catalogQualifierMatches(database, schema)) return {};
         const bool qualify = qualifier.empty() && !schema.empty() &&
-            ((dialect == Dialect::SQLServer && !procedure) || key(schema) != key(names.schema)) &&
+            ((dialect == Dialect::SQLServer && !procedure) || dialect == Dialect::Db2 ||
+             key(schema) != key(names.schema)) &&
             !mysql(dialect);
         return qualify ? std::vector<std::string>{schema} : std::vector<std::string>{};
       }
@@ -8274,7 +8294,7 @@ class Completer {
     if (dialect == Dialect::H2)
       words.insert(words.end(), {"TOP", "FETCH FIRST", "MINUS", "ILIKE"});
     if (dialect == Dialect::Db2 && expect == Expect::Statement)
-      words.push_back("VALUES");
+      words.insert(words.end(), {"VALUES", "SET SCHEMA"});
     if (dialect == Dialect::SQLServer)
       for (auto w : {"TOP", "OUTPUT", "GO", "MERGE", "CROSS APPLY",
                      "OUTER APPLY", "TRY", "CATCH", "EXEC"})

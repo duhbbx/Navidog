@@ -574,7 +574,7 @@ class Layout {
     const bool hierarchyKeyword = dialect == Dialect::Oracle && hierarchyKeywords.count(token.up);
     const bool h2Keyword = dialect == Dialect::H2 && token.up == "MINUS";
     static const std::unordered_set<std::string> db2Keywords = {
-        "OPTIMIZE", "UR", "CS", "RS", "RR", "USE", "KEEP", "LOCKS"};
+        "OPTIMIZE", "UR", "CS", "RS", "RR", "USE", "KEEP", "LOCKS", "SQLID"};
     const bool db2Keyword = dialect == Dialect::Db2 && (db2Keywords.count(token.up) ||
         db2SpecialRegister(token.up) || db2SpecialRegister("CURRENT " + token.up));
     const bool mysqlFullTextKeyword =

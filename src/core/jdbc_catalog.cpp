@@ -202,8 +202,23 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
     out.searchPath = QStringList{current};
     out.caseSensitive = p.driver == DatabaseKind::Db2;
     if (p.driver == DatabaseKind::Db2) {
+        const auto addSchema = [&](const QString& name) {
+            MetadataObject object;
+            object.database = p.database;
+            object.schema = object.name = name;
+            object.kind = "schema";
+            object.key = "schema:" + name;
+            out.objects << std::move(object);
+        };
+        addSchema(current);
         try {
             out.db2Aggregates = db2AggregateOptions(db, cancel);
+            const auto schemas = query(db, JdbcMetadata::Schemas, {}, {}, 5000, cancel);
+            for (const auto& row : schemas.result.rows) {
+                const auto name = schemas.get(row, "TABLE_SCHEM").toString();
+                if (!name.isEmpty() && name != current)
+                    addSchema(name);
+            }
         } catch (const std::exception&) {
             if (cancel->load()) throw;
         }

@@ -80,6 +80,43 @@ bool Db2Parser::nameToken() const {
   return !(at("OPTIMIZE") && at("FOR", 1)) && Parser::nameToken();
 }
 
+bool Db2Parser::sessionStatementAhead() const {
+  return at("SET") && (at("SCHEMA", 1) || at("CURRENT_SCHEMA", 1) ||
+      (at("CURRENT", 1) && (at("SCHEMA", 2) || at("SQLID", 2))));
+}
+
+Statement Db2Parser::sessionStatement() {
+  expect("SET");
+  if (eat("CURRENT")) {
+    if (!eat("SCHEMA")) expect("SQLID");
+  } else if (!eat("CURRENT_SCHEMA")) {
+    expect("SCHEMA");
+  }
+  eat("=");
+  if (completionNameAhead()) nameCompletionProbe_->db2SchemaValue = true;
+  auto target = std::make_shared<Db2SchemaSetting>();
+  target->origin = current().range;
+  const auto word = asciiUpper(current().value);
+  if (current().kind == TokenKind::Word && db2SchemaAuthorization(word)) {
+    target->kind = Db2SchemaValueKind::Authorization;
+    target->value = word;
+    take();
+  } else if (current().kind == TokenKind::String || current().kind == TokenKind::Parameter) {
+    const auto token = take();
+    target->kind = token.kind == TokenKind::String ? Db2SchemaValueKind::String : Db2SchemaValueKind::HostVariable;
+    target->value = token.value;
+  } else {
+    const auto name = namePart();
+    target->value = canonicalIdentifier(context_.dialect, context_.ast.identifier(name.identifier), name.quoted);
+  }
+  if (target->kind != Db2SchemaValueKind::HostVariable && !db2SchemaValueFits(target->value))
+    context_.report(DiagnosticCode::InvalidQueryShape, target->origin, "Db2 schema names must occupy 1 to 128 bytes");
+  Statement statement;
+  statement.kind = StatementKind::Db2SetSchema;
+  statement.db2Schema = std::move(target);
+  return statement;
+}
+
 std::string_view Db2Parser::requiredFromMessage() const {
   return "Db2 SELECT requires FROM in the local LUW baseline; use VALUES for standalone expressions";
 }

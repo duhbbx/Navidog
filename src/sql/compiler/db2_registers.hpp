@@ -34,4 +34,20 @@ inline const Db2Register *db2SpecialRegister(std::string_view name) {
   });
   return found == std::end(db2Registers) ? nullptr : found;
 }
+
+inline bool db2SchemaAuthorization(std::string_view name) {
+  return name == "USER" || name == "CURRENT_USER" || name == "SESSION_USER" || name == "SYSTEM_USER";
+}
+
+inline bool db2SchemaValueFits(std::string_view name) {
+  return !name.empty() && name.size() <= 128 && name.find('\0') == std::string_view::npos;
+}
+
+inline bool db2SchemaHostVariable(std::string_view name) {
+  if (name.size() < 2 || name.front() != ':') return false;
+  return std::all_of(name.begin() + 1, name.end(), [](unsigned char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+           (c >= '0' && c <= '9') || c == '_' || c == '$' || c >= 128;
+  });
+}
 } // namespace navidog::sql::compiler

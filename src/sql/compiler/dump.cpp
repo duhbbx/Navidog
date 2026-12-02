@@ -1381,6 +1381,13 @@ void oracleSessionJson(std::ostream &out, const std::shared_ptr<const std::vecto
   out << ",\"oracleSession\":";
   oracleSettingsJson(out, *settings);
 }
+void db2SchemaJson(std::ostream &out, const std::shared_ptr<const Db2SchemaSetting> &setting) {
+  if (!setting) return;
+  out << ",\"db2Schema\":{\"kind\":" << int(setting->kind) << ",\"value\":" << json(setting->value)
+      << ",\"range\":";
+  range(out, setting->origin);
+  out << '}';
+}
 template<class Qualified, class WriteName>
 void oracleRoutineAlterJson(std::ostream &out, const std::optional<BasicOracleRoutineAlter<Qualified>> &alter,
                            WriteName writeName) {
@@ -2068,6 +2075,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
                   [&](const auto &target) { names(out, c, target); });
   transactionJson(out, s.transaction, [&](const auto &n) { names(out, c, {n}); });
   oracleSessionJson(out, s.oracleSession);
+  db2SchemaJson(out, s.db2Schema);
   oracleRoutineAlterJson(out, s.oracleRoutineAlter, [&](const auto &n) { names(out, c, n); });
   preparedJson(out, c, s.prepared, s.source, [&](const auto &n) { names(out, c, {n}); });
   roleJson(out, s.role);
@@ -2351,6 +2359,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
                     [&](const auto &target) { strings(out, target); });
     transactionJson(out, m.transaction, [&](const auto &n) { out << json(n); });
     oracleSessionJson(out, m.oracleSession);
+    db2SchemaJson(out, m.db2Schema);
     oracleRoutineAlterJson(out, m.oracleRoutineAlter, [&](const auto &n) { strings(out, n); });
     preparedJson(out, c, m.prepared, m.source, [&](const auto &n) { out << json(n); });
     roleJson(out, m.role);

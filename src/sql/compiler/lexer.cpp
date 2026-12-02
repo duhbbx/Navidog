@@ -228,7 +228,7 @@ public:
         else emit(TokenKind::Variable, start);
         continue;
       }
-      if ((s[i] == ':' && (oracle || sqlite) && i + 1 < s.size() &&
+      if ((s[i] == ':' && (oracle || sqlite || c.dialect == Dialect::Db2) && i + 1 < s.size() &&
            s[i + 1] != ':' && s[i + 1] != '=') ||
           (s[i] == '@' && (mssql || sqlite)) || (s[i] == '$' && sqlite)) {
         ++i;

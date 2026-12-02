@@ -374,6 +374,9 @@ ScriptContext::ScriptContext(Dialect dialect, const CatalogSnapshot *base,
   if (dialect == Dialect::TiDB)
     if (const auto *parent = dynamic_cast<const ScriptContext *>(base))
       d->names.tiDbReadContext = parent->namesAtStatement({}).tiDbReadContext;
+  if (dialect == Dialect::Db2)
+    if (const auto *parent = dynamic_cast<const ScriptContext *>(base))
+      d->names = parent->namesAtStatement(std::move(d->names));
   d->names.sqlServerTablesComplete = dialect == Dialect::SQLServer;
   d->insensitive =
       base ? base->relationNameEquals("A", "a")
@@ -394,6 +397,10 @@ void ScriptContext::invalidate() {
   d->oracleSessionSchema.reset();
   d->oracleGroupByPosition.reset();
   d->names.tiDbReadContext = TiDbReadContext::Current;
+  if (d->dialect == Dialect::Db2) {
+    d->names.schema.clear();
+    d->names.db2SchemaUnknown = true;
+  }
 }
 std::vector<std::string> ScriptContext::sqlServerCursorNames(bool globalOnly, std::size_t limit) const {
   std::vector<std::string> names;
@@ -407,6 +414,10 @@ NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext resu
   if (d->oracleSessionSchema) result.schema = *d->oracleSessionSchema;
   if (d->oracleGroupByPosition) result.oracleGroupByPositionEnabled = *d->oracleGroupByPosition;
   if (d->dialect == Dialect::TiDB) result.tiDbReadContext = d->names.tiDbReadContext;
+  if (d->dialect == Dialect::Db2) {
+    result.schema = d->names.schema;
+    result.db2SchemaUnknown = d->names.db2SchemaUnknown;
+  }
   if (d->dialect == Dialect::SQLServer) {
     result.sqlServerTables = d->names.sqlServerTables;
     result.sqlServerTablesComplete = d->names.sqlServerTablesComplete;
@@ -474,6 +485,7 @@ ScriptContext::findTable(const NameResolutionContext &ctx,
                          const std::vector<std::string> &name) const {
   if (name.empty() || name.size() > 3)
     return {};
+  if (ctx.db2SchemaUnknown && name.size() == 1) return {};
   if (d->dialect == Dialect::Oracle &&
       name == std::vector<std::string>{"SYS", "DUAL"}) {
     TableDefinition table;
@@ -495,6 +507,7 @@ bool ScriptContext::tableLookupComplete(
     const std::vector<std::string> &name) const {
   if (name.empty() || name.size() > 3)
     return false;
+  if (ctx.db2SchemaUnknown && name.size() == 1) return false;
   if (auto it = d->relations.find(d->key(ctx, name)); it != d->relations.end())
     return it->second.state != State::Unknown;
   return d->baseCurrent() && d->base->tableLookupComplete(ctx, name);
@@ -538,6 +551,7 @@ std::vector<std::string> ScriptContext::listTableStatistics(const NameResolution
 }
 std::vector<std::string> ScriptContext::listRelationObjects(const NameResolutionContext &ctx,
     const std::vector<std::string> &name, std::size_t limit, CatalogObjectKind type) const {
+  if (ctx.db2SchemaUnknown && name.size() == 1) return {};
   const auto declared = d->relations.find(d->key(ctx, name));
   if (declared != d->relations.end() && declared->second.state != State::Present) return {};
   std::vector<std::string> out;
@@ -603,6 +617,9 @@ std::vector<RoutineDefinition>
 ScriptContext::findRoutines(const NameResolutionContext &ctx,
                             const std::vector<std::string> &name,
                             bool procedure) const {
+  // Db2 resolves unqualified routines in the SQL path, not CURRENT SCHEMA.
+  // The catalog does not expose an authoritative ordered routine path yet.
+  if (d->dialect == Dialect::Db2 && name.size() == 1) return {};
   auto out = d->baseCurrent() ? d->base->findRoutines(ctx, name, procedure)
                               : std::vector<RoutineDefinition>{};
   out.erase(std::remove_if(out.begin(), out.end(), [&](const auto &item) {
@@ -634,6 +651,7 @@ ScriptContext::findRoutines(const NameResolutionContext &ctx,
 bool ScriptContext::routineLookupComplete(const NameResolutionContext &ctx,
                                           const std::vector<std::string> &name,
                                           bool procedure) const {
+  if (d->dialect == Dialect::Db2 && name.size() == 1) return false;
   if (!findRoutines(ctx, name, procedure).empty())
     return true;
   if (d->dialect == Dialect::Oracle && !name.empty() && name.size() <= 3) {
@@ -756,6 +774,13 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
                       {},
                       "invalid script statement reference"};
   const auto &q = program.queries[id - 1];
+  if (q.db2Schema) {
+    const auto &setting = *q.db2Schema;
+    d->names.db2SchemaUnknown = setting.kind == Db2SchemaValueKind::Authorization ||
+                                setting.kind == Db2SchemaValueKind::HostVariable;
+    d->names.schema = d->names.db2SchemaUnknown ? std::string{} : setting.value;
+    return {};
+  }
   const auto initialTiDbRead = d->names.tiDbReadContext;
   if (d->dialect == Dialect::TiDB)
     if (auto issue = observeTiDbSnapshotContext(d->names.tiDbReadContext, program, id)) return issue;
@@ -1180,8 +1205,20 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     return Diagnostic{DiagnosticCode::ResourceLimit, q.origin,
                       "script declaration column/action budget exceeded"};
   if (ddl.object == ObjectKind::Database || ddl.object == ObjectKind::Schema) {
-    invalidate();
+    if (d->dialect == Dialect::Db2) d->clearDeclarations();
+    else invalidate();
     return {};
+  }
+  if (q.context.db2SchemaUnknown) {
+    const auto usesCurrent = [](const auto &name) { return name.size() == 1; };
+    if (usesCurrent(ddl.name) || usesCurrent(ddl.indexedTable) ||
+        std::any_of(ddl.names.begin(), ddl.names.end(), usesCurrent) ||
+        std::any_of(ddl.renames.begin(), ddl.renames.end(), [&](const auto &rename) {
+          return usesCurrent(rename.first);
+        })) {
+      d->clearDeclarations();
+      return {};
+    }
   }
   if(ddl.object==ObjectKind::Index || ddl.object==ObjectKind::Sequence) {
     const auto kind=ddl.object==ObjectKind::Index?CatalogObjectKind::Index:CatalogObjectKind::Sequence;

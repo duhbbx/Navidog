@@ -341,6 +341,10 @@ std::vector<std::string> MetadataCatalog::resolvedSchemas(
       return {};
     return {schema};
   }
+  if (ctx.dialect == sql::compiler::Dialect::Db2) {
+    if (ctx.db2SchemaUnknown) return {};
+    if (!ctx.schema.empty()) return {ctx.schema};
+  }
   std::vector<std::string> result;
   for (const auto &p : snapshot_->searchPath)
     result.push_back(p.toStdString());
@@ -437,7 +441,9 @@ bool MetadataCatalog::tableLookupComplete(
     bool known = snapshot_->searchPath.contains(QString::fromStdString(schema));
     if (!known)
       for (const auto &object : snapshot_->objects)
-        if (object.schema.toStdString() == schema) {
+        if (object.schema.toStdString() == schema &&
+            (ctx.dialect != sql::compiler::Dialect::Db2 || object.kind == "table" ||
+             object.kind == "view" || object.kind == "materializedView")) {
           known = true;
           break;
         }

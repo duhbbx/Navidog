@@ -925,6 +925,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     }
     if (q.mysqlHandler && (source != target || !options.qualifiers.empty()))
       issue(errors, q.origin, "HANDLER requires native storage access and session state");
+    if (q.db2Schema && (source != target || !options.qualifiers.empty()))
+      issue(errors, q.origin, "Db2 SET SCHEMA requires the original session namespace");
     if (q.oracleRoutineAlter) {
       auto &alter = *q.oracleRoutineAlter;
       if (source != target || model.sourceExtension != SqlExtension::None) {

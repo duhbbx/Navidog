@@ -66,7 +66,10 @@ Statement Parser::statement(bool nested) {
       fail("this dialect does not accept a leading WITH on DML",
            DiagnosticCode::UnsupportedSyntax);
     }
-    if (transactionAhead()) {
+    if (sessionStatementAhead()) {
+      if (!ctes.empty() || nested) fail("session settings require a standalone statement");
+      s = sessionStatement();
+    } else if (transactionAhead()) {
       if (!ctes.empty()) fail("WITH cannot precede a transaction statement");
       s = transactionStatement();
     } else if (dmlGrammar().mysql && (at("PREPARE") || at("EXECUTE") || at("DEALLOCATE") ||
@@ -226,6 +229,9 @@ Statement Parser::statement(bool nested) {
   s.range = {begin, previous().range.end};
   endStatement(nested);
   return s;
+}
+Statement Parser::sessionStatement() {
+  fail("this dialect does not support the requested session setting", DiagnosticCode::UnsupportedSyntax);
 }
 Statement Parser::roleStatement() {
   Statement result;

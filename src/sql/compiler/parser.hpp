@@ -178,6 +178,7 @@ struct NameCompletionProbe {
   bool h2TypedTableName = false, h2TypedTableValue = false;
   bool oracleSessionKeywords = false;
   bool oracleSessionSchema = false;
+  bool db2SchemaValue = false;
   bool oracleTransactionOptions = false;
   bool oracleTransactionName = false;
   bool sqliteJsonRoot = false;
@@ -431,6 +432,8 @@ private:
   void sqlServerStatisticsKeywords(std::initializer_list<std::string_view>);
   Statement postgresStatisticsStatement();
   bool transactionAhead() const;
+  virtual bool sessionStatementAhead() const { return false; }
+  virtual Statement sessionStatement();
   void oracleTransactionOptions(TransactionSyntax &);
   Statement oracleSessionStatement();
   Statement oracleRoutineAlter();

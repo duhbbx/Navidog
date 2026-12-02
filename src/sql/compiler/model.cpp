@@ -354,6 +354,8 @@ public:
     }
     m.fixedJoinOrder = s.fixedJoinOrder;
     m.oracleSession = s.oracleSession;
+    m.db2Schema = s.db2Schema;
+    if (m.db2Schema) m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
     if (s.oracleRoutineAlter) {
       const auto &syntax = *s.oracleRoutineAlter;
       auto &alter = m.oracleRoutineAlter.emplace();
@@ -434,7 +436,8 @@ public:
     }
     for (const auto &target : s.deleteTargets)
       m.deleteTargets.push_back(qualified(c, target));
-    if ((c.dialect == Dialect::Oracle || c.dialect == Dialect::TiDB) && loweringDepth == 1)
+    if ((c.dialect == Dialect::Oracle || c.dialect == Dialect::TiDB || c.dialect == Dialect::Db2) &&
+        loweringDepth == 1)
       if (const auto *script = dynamic_cast<const ScriptContext *>(catalog))
         names = script->namesAtStatement(std::move(names));
     m.context = names;
@@ -6092,6 +6095,7 @@ private:
     }
     for (const auto &routine : names.routines) {
       if (routine.proceduralScope || name.empty() || name.size() > 3 ||
+          (c.dialect == Dialect::Db2 && name.size() == 1) ||
           (routine.procedure != procedure && !scalarModule(routine)))
         continue;
       const auto database = name.size() == 3 ? name[0] : names.database;

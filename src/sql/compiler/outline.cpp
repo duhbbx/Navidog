@@ -280,6 +280,8 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
   if (sql.oracleSession)
     for (const auto &setting : *sql.oracleSession)
       child(setting.parameter, setting.origin);
+  if (sql.db2Schema)
+    child(sql.db2Schema->value, sql.db2Schema->origin);
   if (sql.transaction && sql.transaction->action == TransactionAction::OracleSet)
     child("SET TRANSACTION options", sql.transaction->oracleOptionsRange);
   if (sql.transaction && sql.transaction->tiDbSnapshot)

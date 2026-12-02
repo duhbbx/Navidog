@@ -65,6 +65,9 @@ int main() {
       const auto d = Dialect::Db2;
       MemoryCatalog catalog;
       catalog.tables.push_back({"app", "SALES", "ORDERS", {{"ORDER_ID", ValueType::Integer}}});
+      catalog.tables.push_back({"app", "ARCHIVE", "ORDERS", {{"ARCHIVE_ID", ValueType::Integer}}});
+      catalog.objects.push_back({CatalogObjectKind::Schema, "app", "ARCHIVE", "ARCHIVE"});
+      catalog.routines.push_back({"app", "SALES", "REPORT", 0, 0, false, false});
       expect(complete(d, "SELECT * FROM or|", &catalog, "SALES"), "ORDERS", CompletionKind::Table);
       expect(complete(d, "SELECT o.or| FROM orders o", &catalog, "SALES"), "ORDER_ID", CompletionKind::Column);
       expect(complete(d, "SELECT * FROM orders |"), "OPTIMIZE FOR", CompletionKind::Keyword);
@@ -79,6 +82,17 @@ int main() {
                   "CURRENT SCHEMA", CompletionKind::Keyword), "qualified Db2 expression offered a session register");
       expect(complete(d, "SELECT count_b| FROM orders"), "COUNT_BIG", CompletionKind::Function);
       expect(complete(d, "SELECT CAST(amount AS decf|) FROM orders"), "DECFLOAT", CompletionKind::Type);
+      expect(complete(d, "SET SCH|"), "SCHEMA", CompletionKind::Keyword);
+      expect(complete(d, "SET CURRENT SQ|"), "SQLID", CompletionKind::Keyword);
+      expect(complete(d, "SET SCHEMA = SES|"), "SESSION_USER", CompletionKind::Keyword);
+      expect(complete(d, "SET CURRENT SCHEMA = AR|", &catalog, "SALES"), "ARCHIVE", CompletionKind::Schema);
+      expect(complete(d, "SET SCHEMA archive; SELECT a.ar| FROM orders a", &catalog, "SALES"),
+             "ARCHIVE_ID", CompletionKind::Column);
+      const auto unknownSchema = complete(d, "SET SCHEMA USER; SELECT a.or| FROM orders a", &catalog, "SALES");
+      check(!find(unknownSchema, "ORDER_ID", CompletionKind::Column), "unknown Db2 schema leaked previous table columns");
+      expect(complete(d, "SET SCHEMA USER; SELECT a.or| FROM sales.orders a", &catalog, "SALES"),
+             "ORDER_ID", CompletionKind::Column);
+      expect(complete(d, "SELECT rep| FROM orders", &catalog, "SALES"), "SALES.REPORT", CompletionKind::Function);
       const auto cs = complete(d, "SELECT * FROM orders WITH CS |");
       check(!find(cs, "USE AND KEEP", CompletionKind::Keyword), "Db2 CS offered retained locks");
     }

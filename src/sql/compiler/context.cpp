@@ -201,6 +201,8 @@ const char *tiDbRecoveryName(TiDbRecoveryAction action) {
 }
 const char *statementKindName(StatementKind k) {
   switch (k) {
+  case StatementKind::Db2SetSchema:
+    return "SET SCHEMA";
   case StatementKind::OracleSession:
     return "ALTER SESSION";
   case StatementKind::TiDbRecovery:

@@ -3863,6 +3863,31 @@ public:
       statement(q.source);
       break;
     }
+    case StatementKind::Db2SetSchema: {
+      if (!db2() || program.sourceDialect != dialect || !q.db2Schema)
+        fail("Db2 SET SCHEMA requires the native session namespace");
+      const auto &setting = *q.db2Schema;
+      put("SET SCHEMA = ");
+      if (setting.kind != Db2SchemaValueKind::HostVariable && !db2SchemaValueFits(setting.value))
+        fail("invalid Db2 schema setting", DiagnosticCode::InvalidQueryShape);
+      switch (setting.kind) {
+      case Db2SchemaValueKind::Identifier:
+        identifier(setting.value);
+        break;
+      case Db2SchemaValueKind::String:
+        literal(setting.value);
+        break;
+      case Db2SchemaValueKind::HostVariable:
+        if (!db2SchemaHostVariable(setting.value)) fail("invalid Db2 schema host variable");
+        put(setting.value);
+        break;
+      case Db2SchemaValueKind::Authorization:
+        if (!db2SchemaAuthorization(setting.value)) fail("invalid Db2 schema authorization register");
+        put(setting.value);
+        break;
+      }
+      break;
+    }
     case StatementKind::OracleSession: {
       if (!oracle() || program.sourceDialect != dialect || !q.oracleSession || q.oracleSession->empty())
         fail("ALTER SESSION SET requires Oracle session settings");

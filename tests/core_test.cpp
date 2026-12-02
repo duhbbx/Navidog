@@ -1390,6 +1390,45 @@ private slots:
       fixture.refreshedMs -= MetadataSnapshot::ttlMs + 1;
       QVERIFY(read("SAMPLE") == Db2AggregateOptions{});
     }
+    void db2SchemaSwitchUsesVerifiedCatalogAndDoesNotFallBackToOldSchema() {
+      using namespace navidog;
+      using namespace navidog::sql::compiler;
+      MetadataSnapshot snapshot;
+      snapshot.driver = DatabaseKind::Db2;
+      snapshot.database = "SAMPLE";
+      snapshot.searchPath = QStringList{"SALES"};
+      snapshot.refreshedMs = QDateTime::currentMSecsSinceEpoch();
+      snapshot.verified = snapshot.tablesComplete = snapshot.columnsComplete = true;
+      for (const auto &schema : {QString("SALES"), QString("Archive")}) {
+        MetadataObject table;
+        table.kind = "table";
+        table.database = snapshot.database;
+        table.schema = schema;
+        table.name = "ITEMS";
+        table.columns = {{schema == "SALES" ? "LIVE_ID" : "ARCHIVE_ID", "INTEGER", {}, 1}};
+        snapshot.objects.push_back(std::move(table));
+      }
+      MetadataObject schema;
+      schema.kind = "schema";
+      schema.database = snapshot.database;
+      schema.schema = schema.name = "UNLOADED";
+      snapshot.objects.push_back(std::move(schema));
+      const MetadataCatalog catalog(std::make_shared<const MetadataSnapshot>(snapshot));
+      const NameResolutionContext names{"SAMPLE", "SALES", Dialect::Db2};
+      const auto check = [&](const char* sql) { return compile(Dialect::Db2, sql, {}, &catalog, names); };
+      const auto valid = check("SET SCHEMA 'Archive'; SELECT archive_id FROM items;");
+      QVERIFY(valid->ok());
+      const auto &select = valid->model.at(valid->model.roots.back() - 1);
+      QVERIFY(select.expressions[select.projections.front().expression].binding);
+      const auto wrong = check("SET SCHEMA 'Archive'; SELECT live_id FROM items;");
+      QVERIFY(!wrong->ok());
+      QVERIFY(wrong->diagnostics.front().code == DiagnosticCode::UnknownColumn);
+      const auto deferred = check("SET SCHEMA USER; SELECT live_id FROM items;");
+      QVERIFY(deferred->ok());
+      const auto &unknown = deferred->model.at(deferred->model.roots.back() - 1);
+      QVERIFY(!unknown.expressions[unknown.projections.front().expression].binding);
+      QVERIFY(check("SET SCHEMA UNLOADED; SELECT * FROM items;")->ok());
+    }
     void sqlServerIndexKeyMetadataKeepsTableOwnershipAndOrder() {
       using namespace navidog;
       using namespace navidog::sql::compiler;
