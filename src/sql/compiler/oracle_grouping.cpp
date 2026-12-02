@@ -1,4 +1,7 @@
 #include "oracle_grouping.hpp"
+#include "navidog/sql/compiler/operator_catalog.hpp"
+#include "parser.hpp"
+#include <algorithm>
 #include <charconv>
 #include <limits>
 
@@ -49,5 +52,49 @@ std::optional<std::size_t> oracleGroupingPosition(const ModelStatement &q, ExprI
   std::size_t position = 0;
   const auto result = std::from_chars(digits.data(), digits.data() + digits.size(), position);
   return result.ec == std::errc{} ? position : outOfRange;
+}
+
+void resolveOracleGroupingAll(Compilation &c, ModelStatement &q) {
+  if (!q.groupByAll || c.dialect != Dialect::Oracle) return;
+  std::vector<ExprId> keys;
+  std::size_t visits = 0;
+  const auto maxVisits = std::min<std::size_t>(c.options.limits.nodes, 250000) * 4;
+  for (const auto &projection : q.projections) {
+    checkStop(c);
+    const auto id = projection.expression;
+    const auto &root = q.expressions.at(id);
+    if (root.kind == ExprKind::Star) return;
+    if (root.kind == ExprKind::Number || root.kind == ExprKind::String || root.kind == ExprKind::Null ||
+        root.kind == ExprKind::Boolean || root.kind == ExprKind::TypedLiteral || root.kind == ExprKind::Parameter ||
+        root.localSymbol || (root.kind == ExprKind::Unary && root.value == "+" && groupingLiteral(q, id)))
+      continue;
+    bool excluded = false, unknown = false;
+    std::vector<ExprId> pending{id};
+    while (!pending.empty() && !excluded) {
+      if (++visits > maxVisits) {
+        c.report(DiagnosticCode::ResourceLimit, root.origin, "Oracle GROUP BY ALL expression limit exceeded");
+        return;
+      }
+      if ((visits & 127u) == 0) checkStop(c);
+      const auto ref = pending.back();
+      pending.pop_back();
+      const auto &value = q.expressions.at(ref);
+      excluded = value.query || value.window || value.kind == ExprKind::Window || value.kind == ExprKind::AggregateFilter;
+      if (value.kind == ExprKind::Call) {
+        const auto kind = callKind(value, Dialect::Oracle);
+        const auto native = !value.routineResolved ?
+            builtinOperator(Dialect::Oracle, value.name, value.nameQuoted, value.operands.size()) : std::nullopt;
+        excluded |= kind == RoutineKind::Aggregate || kind == RoutineKind::Window ||
+            (native && (native->name == "GROUPING" || native->name == "GROUPING_ID"));
+        unknown |= kind == RoutineKind::Unknown || kind == RoutineKind::TableFunction;
+      }
+      if (!excluded) pending.insert(pending.end(), value.operands.begin(), value.operands.end());
+    }
+    if (excluded) continue;
+    if (unknown) return;
+    keys.push_back(id);
+  }
+  q.groupBy = std::move(keys);
+  q.oracleGroupingKeysResolved = true;
 }
 } // namespace navidog::sql::compiler

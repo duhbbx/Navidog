@@ -2993,7 +2993,11 @@ class Printer {
     const auto grouping = q.groupQuantifier ?
         (q.groupQuantifier->value == GroupingQuantifier::All ? " GROUP BY ALL " : " GROUP BY DISTINCT ") :
         " GROUP BY ";
-    if(!q.groupingSets.empty()) {
+    if (q.groupByAll) {
+      if (!oracle() || program.sourceDialect != dialect || !q.groupingSets.empty())
+        fail("GROUP BY ALL requires native Oracle semantics or explicit inferred group keys");
+      put(" GROUP BY ALL");
+    } else if(!q.groupingSets.empty()) {
       if(q.groupingSets.size()>4096)fail("grouping set generation limit exceeded",DiagnosticCode::ResourceLimit);
       if(sqlite())fail("SQLite cannot represent grouping sets");
       if(mysql()) {
@@ -3496,7 +3500,7 @@ public:
     const auto oldOrigin = origin;
     origin = q.origin;
     if (q.prewhere || (q.qualify && (!h2() || program.sourceDialect != dialect)) ||
-        q.systemTime || q.limitBy || q.groupByAll ||
+        q.systemTime || q.limitBy || (q.groupByAll && (!oracle() || program.sourceDialect != dialect)) ||
         q.clickHouseInterpolation ||
         std::any_of(q.orderBy.begin(), q.orderBy.end(), [](const auto &item) {
           return bool(item.clickHouseFill);

@@ -1712,6 +1712,67 @@ void oracleGroupingPositions() {
   CHECK(constant.ok() && constant.sql.find("1 + 0") != std::string::npos);
   CHECK(!convertSql(ora, Dialect::SQLServer, "SELECT COUNT(*) FROM sales GROUP BY 1", options).ok());
 }
+void oracleGroupingAll() {
+  constexpr auto ora = Dialect::Oracle;
+  LanguageOptions current;
+  current.oracleMajor = 23;
+  current.oracleReleaseUpdate = 26;
+  auto old = current;
+  old.oracleReleaseUpdate = 9;
+  MemoryCatalog catalog;
+  const NameResolutionContext names{"APP", "PUBLIC", ora};
+  catalog.tables.push_back({"APP", "PUBLIC", "SALES", {{"X", ValueType::Integer}, {"Y", ValueType::Integer}}});
+  const auto compileWith = [&](std::string query, const LanguageOptions &language) {
+    return compile(ora, std::move(query), language, &catalog, names);
+  };
+  const std::string raw = "SELECT x, y+1 AS shifted, COUNT(*) AS n FROM sales GROUP BY ALL HAVING n>0";
+  const auto parsed = compileWith(raw, current);
+  success(*parsed);
+  const auto &query = parsed->model.front();
+  CHECK(query.groupByAll && query.oracleGroupingKeysResolved && query.groupBy.size() == 2);
+  CHECK(query.groupBy.front() == query.projections.front().expression);
+  CHECK(has(*compileWith(raw, old), DiagnosticCode::UnsupportedVersion));
+  CHECK(!compileWith("SELECT x, COUNT(*) FROM sales GROUP BY ALL,x", current)->ok());
+  CHECK(!compileWith("SELECT x+SUM(y) FROM sales GROUP BY ALL", current)->ok());
+  success(*compileWith("SELECT x, x+SUM(y) FROM sales GROUP BY ALL", current));
+
+  for (const auto &[projection, keyCount] : std::vector<std::pair<std::string, std::size_t>>{
+      {"COUNT(*)", 0}, {"42, COUNT(*)", 0}, {"+42, COUNT(*)", 0}, {"-42, COUNT(*)", 1},
+      {"CAST(NULL AS NUMBER), COUNT(*)", 1}, {"1+2, COUNT(*)", 1}, {"NULL, COUNT(*)", 0},
+      {"x, GROUPING(x), COUNT(*)", 1}, {"x, ROW_NUMBER() OVER(ORDER BY x), COUNT(*)", 1}}) {
+    const auto statement = compileWith("SELECT " + projection + " FROM sales GROUP BY ALL", current);
+    success(*statement);
+    CHECK(statement->model.front().oracleGroupingKeysResolved &&
+          statement->model.front().groupBy.size() == keyCount);
+  }
+
+  const auto native = generateSql(parsed->model, ora);
+  CHECK(native.ok() && native.sql.find("GROUP BY ALL") != std::string::npos);
+  success(*compileWith(native.sql, current));
+  FormatOptions format;
+  format.language = current;
+  const auto formatted = formatSql(ora, raw, {}, format);
+  CHECK(formatted.ok() && formatted.syntaxSupported);
+  CHECK(formatSql(ora, formatted.sql, {}, format).sql == formatted.sql);
+  ConversionOptions options;
+  options.language = current;
+  options.targetLanguage = old;
+  options.catalog = &catalog;
+  options.names = names;
+  const auto legacy = convertSql(ora, ora, raw, options);
+  CHECK(legacy.ok() && legacy.sql.find("GROUP BY ALL") == std::string::npos);
+  success(*compileWith(legacy.sql, old));
+  CHECK(std::any_of(legacy.changes.begin(), legacy.changes.end(), [](const auto &entry) {
+    return entry.kind == ConversionChangeKind::GroupingAll;
+  }));
+  options.targetLanguage.reset();
+  CHECK(convertSql(ora, Dialect::PostgreSQL, raw, options).ok());
+  const std::string wildcard = "SELECT sales.*, COUNT(*) FROM sales GROUP BY ALL";
+  const auto unresolved = compileWith(wildcard, current);
+  success(*unresolved);
+  CHECK(!unresolved->model.front().oracleGroupingKeysResolved && generateSql(unresolved->model, ora).ok());
+  CHECK(!convertSql(ora, Dialect::PostgreSQL, wildcard, options).ok());
+}
 void tiDbHistoricalQueries() {
   constexpr auto ti = Dialect::TiDB;
   MemoryCatalog catalog;
@@ -6521,6 +6582,7 @@ int main() {
       {"TiDB index advisor preserves its native options and embedded SQL", tiDbIndexAdvisorCommands},
       {"Oracle 23ai grouping aliases preserve input-column precedence and legacy conversion", oracleGroupingAliases},
       {"Oracle 26ai grouping positions respect session state and preserve grouping constants", oracleGroupingPositions},
+      {"Oracle GROUP BY ALL derives whole eligible SELECT expressions", oracleGroupingAll},
       {"TiDB historical transaction scope tracks script and physical reads", tiDbHistoricalTransactions},
       {"SQL Server ranked full-text row sources expose KEY and RANK", sqlServerRankedFullTextRows},
       {"MySQL and TiDB JSON membership preserves predicate precedence", mysqlJsonMembership},

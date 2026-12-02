@@ -2058,8 +2058,13 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand) {
     if (context_.dialect == Dialect::Oracle) havingClause();
     if (eat("GROUP")) {
       expect("BY");
-      s.groupByAll = (extension == SqlExtension::DuckDb ||
-                      extension == SqlExtension::ClickHouse) && eat("ALL");
+      if (context_.dialect == Dialect::Oracle && at("ALL")) {
+        if (featureStatus(context_.dialect, context_.options, SqlFeature::OracleGroupingAll) != FeatureStatus::Available)
+          fail("GROUP BY ALL requires Oracle 26ai", DiagnosticCode::UnsupportedVersion);
+        s.groupByAll = eat("ALL");
+      } else {
+        s.groupByAll = (extension == SqlExtension::DuckDb || extension == SqlExtension::ClickHouse) && eat("ALL");
+      }
       if ((at("ALL") || at("DISTINCT")) &&
           hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::PostgresGroupingQuantifier)) {
         if (featureStatus(context_.dialect, context_.options, SqlFeature::PostgresGroupingQuantifier) ==

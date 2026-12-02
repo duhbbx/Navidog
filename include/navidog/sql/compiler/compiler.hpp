@@ -2454,6 +2454,7 @@ struct ModelStatement {
   bool groupByAll = false;
   std::optional<GroupingSetQuantifier> groupQuantifier;
   bool groupingSetMultiplicityResolved = false;
+  bool oracleGroupingKeysResolved = false;
   std::vector<ExprId> groupBy;
   // A member empty vector is the explicit grand-total grouping set.
   // DISTINCT removes duplicate sets when their bound column identities are known.

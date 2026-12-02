@@ -8293,6 +8293,8 @@ class Completer {
       if (grouping == FeatureStatus::Available) {
         add("ALL", "ALL ", "retain duplicate grouping sets", CompletionKind::Keyword, 145);
         add("DISTINCT", "DISTINCT ", "remove duplicate grouping sets", CompletionKind::Keyword, 145);
+      } else if (featureStatus(dialect, options.language, SqlFeature::OracleGroupingAll) == FeatureStatus::Available) {
+        add("ALL", "ALL", "derive grouping keys from eligible SELECT expressions", CompletionKind::Keyword, 145);
       } else if (options.language.extension == SqlExtension::ClickHouse ||
                  options.language.extension == SqlExtension::DuckDb) {
         words.push_back("ALL");

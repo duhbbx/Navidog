@@ -84,6 +84,7 @@ std::optional<MinimumVersion> featureVersion(DialectProfile profile, SqlFeature 
       return Version::Oracle23;
     break;
   case SqlFeature::OracleGroupingPositions:
+  case SqlFeature::OracleGroupingAll:
     if (profile.dialect == Dialect::Oracle && profile.extension == SqlExtension::None)
       return Version::Oracle26ai;
     break;

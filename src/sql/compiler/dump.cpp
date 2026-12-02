@@ -2589,6 +2589,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
         << ",\"qualify\":" << m.qualify;
     if (m.systemTime) out << ",\"systemTime\":" << m.systemTime;
     if (m.groupByAll) out << ",\"groupByAll\":true";
+    if (m.oracleGroupingKeysResolved) out << ",\"oracleGroupingKeysResolved\":true";
     if (m.context.oracleGroupByPositionEnabled) out << ",\"oracleGroupByPositionEnabled\":true";
     if (m.groupQuantifier)
       out << ",\"groupQuantifier\":" << json(m.groupQuantifier->value == GroupingQuantifier::All ? "all" : "distinct")

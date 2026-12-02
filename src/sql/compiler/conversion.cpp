@@ -834,6 +834,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
   targetLanguage.extension = SqlExtension::None;
   const bool explicitGrouping =
       featureStatus(target, targetLanguage, SqlFeature::PostgresGroupingQuantifier) == FeatureStatus::Available;
+  const bool nativeOracleGroupingAll =
+      featureStatus(target, targetLanguage, SqlFeature::OracleGroupingAll) == FeatureStatus::Available;
   const bool inlineOracleAliases =
       featureStatus(source, options.language, SqlFeature::OracleGroupingAliases) == FeatureStatus::Available &&
       (source != target ||
@@ -1911,6 +1913,25 @@ bool lowerTarget(ModelProgram &model, Dialect target,
               "target SQL boolean representation needs context-aware mapping");
     }
     q.expressions.insert(q.expressions.end(),std::make_move_iterator(appended.begin()),std::make_move_iterator(appended.end()));
+    bool expandedGroupByAll = false;
+    if (oracleSource && q.groupByAll && !nativeOracleGroupingAll) {
+      if (!q.oracleGroupingKeysResolved) {
+        issue(errors, q.origin, "GROUP BY ALL requires a proven SELECT expansion and routine kinds before conversion");
+      } else if (q.expressions.size() + q.groupBy.size() > targetLanguage.limits.nodes) {
+        errors.push_back({DiagnosticCode::ResourceLimit, q.origin, "GROUP BY ALL rewrite exceeds the expression budget"});
+      } else {
+        // Keep SELECT expressions independent of any target grouping-key rewrite.
+        for (auto &key : q.groupBy) {
+          auto expression = q.expressions.at(key);
+          key = static_cast<ExprId>(q.expressions.size());
+          q.expressions.push_back(std::move(expression));
+        }
+        q.groupByAll = false;
+        expandedGroupByAll = true;
+        change(Change::GroupingAll, q.origin, "GROUP BY ALL",
+               q.groupBy.empty() ? "no explicit grouping key" : std::to_string(q.groupBy.size()) + " explicit grouping keys");
+      }
+    }
     if (!family || inlineOracleAliases || (oracleSource && !q.groupBy.empty())) {
       auto aliases = [&](ExprId root, bool inspectNested) {
         std::vector<ExprId> work;
@@ -1959,13 +1980,14 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       const bool targetHavingAlias =
           mysqlFamily(target) || target == Dialect::SQLite;
       for (auto id : q.groupBy) {
+        if (q.groupByAll) break;
         const bool oraclePosition = oracleSource && q.context.oracleGroupByPositionEnabled &&
                                     oracleGroupingPosition(q, id).has_value();
         if (oraclePosition && !q.expressions.at(id).outputColumn) {
           issue(errors, q.expressions.at(id).origin, "Oracle GROUP BY position needs an expanded SELECT list");
           continue;
         }
-        if ((!targetGroupAlias && !family) || inlineOracleAliases || oraclePosition) {
+        if (!expandedGroupByAll && ((!targetGroupAlias && !family) || inlineOracleAliases || oraclePosition)) {
           const auto &e = q.expressions.at(id);
           if ((mysqlFamily(source) || source == Dialect::PostgreSQL ||
                source == Dialect::SQLite) &&
@@ -2003,7 +2025,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
             group.value + q.expressions.at(group.operands.front()).value : group.value;
         change(Change::GroupingPosition, group.origin, literal, literal + " + 0");
       }
-      if ((!targetHavingAlias && !family) || inlineOracleAliases)
+      if ((!targetHavingAlias && !family) || inlineOracleAliases || expandedGroupByAll)
         aliases(q.having, true);
     }
     preserveNullOrdering(q.orderBy, q.origin);

@@ -383,11 +383,12 @@ public:
                  "SQLite HAVING requires an aggregate/grouped query");
       return;
     }
-    if (q.groupBy.empty() && q.groupingSets.empty() && !q.groupByAll &&
+    if (q.groupBy.empty() && q.groupingSets.empty() && (!q.groupByAll || q.oracleGroupingKeysResolved) &&
         !q.having && !features->aggregate)
       return;
     std::set<std::size_t> grouped;
-    bool incompleteGroups = false;
+    const bool unresolvedOracleGrouping = q.groupByAll && c.dialect == Dialect::Oracle && !q.oracleGroupingKeysResolved;
+    bool incompleteGroups = unresolvedOracleGrouping;
     std::map<std::size_t, std::set<std::string>> groupedColumns;
     const bool inferred = q.groupByAll && c.options.extension == SqlExtension::DuckDb;
     auto groupingKeys = inferred ? duckDbGroupingKeys(incompleteGroups) : q.groupBy;
@@ -462,7 +463,7 @@ public:
           continue;
       if (e.kind == ExprKind::Star) {
         // Do not expand unknown table shapes into invented columns.
-        if (q.groupBy.empty() && !q.tables.empty() &&
+        if (!unresolvedOracleGrouping && q.groupBy.empty() && !q.tables.empty() &&
             std::any_of(
                 q.projections.begin(), q.projections.end(),
                 [&](const auto &p) { return p.expression == current.id; }))
@@ -540,6 +541,7 @@ void resolveGroupingSetMultiplicity(Compilation &c, ModelSelect &q) {
 void validateGroupingSemantics(Compilation &c) {
   for (auto &q : c.model.queries) {
     checkStop(c);
+    resolveOracleGroupingAll(c, q);
     resolveGroupingSetMultiplicity(c, q);
     Grouping(c, q).run();
   }

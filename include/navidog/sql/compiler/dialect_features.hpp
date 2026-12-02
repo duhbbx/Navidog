@@ -25,6 +25,7 @@ enum class SqlFeature {
   OracleExistenceGuard,
   OracleGroupingAliases,
   OracleGroupingPositions,
+  OracleGroupingAll,
   SqlServerNamedWindows,
   SqlServerDistinctComparison,
   SqlServerJsonConstructor,
