@@ -516,7 +516,7 @@ QVector<DriverInfo> driverRegistry() {
     return drivers;
 }
 namespace {
-std::unique_ptr<Database> connectDirect(const ConnectionProfile& p) {
+std::unique_ptr<Database> connectDirect(const ConnectionProfile& p,bool isolatedProcess=false) {
     if (p.driver == DatabaseKind::SQLite) return std::make_unique<SQLiteDatabase>(p);
 #ifdef NAVIDOG_HAS_DUCKDB
     if (p.driver == DatabaseKind::DuckDb) return connectDuckDb(p);
@@ -544,7 +544,7 @@ std::unique_ptr<Database> connectDirect(const ConnectionProfile& p) {
 #endif
     if (usesJdbcDriver(p.driver)) {
 #ifdef NAVIDOG_HAS_JDBC
-        return p.driver == DatabaseKind::Dameng ? connectDameng(p) : connectJdbcProduct(p);
+        return p.driver == DatabaseKind::Dameng ? connectDameng(p) : connectJdbcProduct(p,isolatedProcess);
 #else
         fail("此构建未包含 JDBC 组件");
 #endif
@@ -622,12 +622,12 @@ public:
     QString serverVersion()override{return database_->serverVersion();}
 };
 }
-std::unique_ptr<Database> connectDatabase(const ConnectionProfile& original){
+static std::unique_ptr<Database> connectDatabaseSession(const ConnectionProfile& original,bool isolatedProcess){
     if(!versionBelongsTo(original.version,original.driver))fail("数据库版本与类型不匹配");auto p=resolveCredentials(original);validateConnectionOptions(p);
     auto lease=std::make_unique<SessionLease>(p);
     if(p.http.enabled){if(!p.advanced.initialSql.trimmed().isEmpty())fail("HTTP 隧道不支持跨请求保存初始会话设置");return std::make_unique<LeasedDatabase>(std::move(lease),connectHttpTunnel(p)); }
     std::unique_ptr<SshTunnel> tunnel;if(p.ssh.enabled){tunnel=openSshTunnel(p);p.transportHost="127.0.0.1";p.transportPort=tunnel->port();}
-    auto database=connectDirect(p);
+    auto database=connectDirect(p,isolatedProcess);
     if(p.driver==DatabaseKind::MongoDb && !p.advanced.initialSql.trimmed().isEmpty()){
         const auto result=database->execute(p.advanced.initialSql,{},cancellation());
         if(!result.error.isEmpty())fail("MongoDB 初始命令失败："+result.error);
@@ -644,5 +644,8 @@ std::unique_ptr<Database> connectDatabase(const ConnectionProfile& original){
     if(tunnel)database=std::make_unique<TunnelDatabase>(std::move(tunnel),std::move(database));
     return std::make_unique<LeasedDatabase>(std::move(lease),std::move(database));
 }
+
+std::unique_ptr<Database> connectDatabase(const ConnectionProfile& p){return connectDatabaseSession(p,false);}
+std::unique_ptr<Database> connectDebugDatabase(const ConnectionProfile& p){return connectDatabaseSession(p,true);}
 
 }

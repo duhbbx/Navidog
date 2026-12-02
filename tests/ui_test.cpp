@@ -1,4 +1,6 @@
 #include "task_center.hpp"
+#include "debug_pane.hpp"
+#include "debug_controller.hpp"
 #include "navidog/query_parameters.hpp"
 #include <algorithm>
 #include <QtTest>
@@ -108,6 +110,46 @@ class UiTest : public QObject {
     }
 
 private slots:
+    void debugGutterAndExecutionDoNotChangeSql() {
+        SqlEditor editor;editor.setPlainText("BEGIN\n v_total := 2;\nEND;");editor.setReadOnly(true);editor.setDebugGutterEnabled(true);editor.resize(600,240);editor.show();
+        editor.setDebugBreakpoints({{2,{true,"v_total > 1"}},{3,{false,{}}}});
+        editor.setDebugExecutionLine(2);QCOMPARE(editor.toPlainText(),QString("BEGIN\n v_total := 2;\nEND;"));
+        bool yellow=false;for(const auto& mark:editor.extraSelections())yellow|=mark.format.background().color()==QColor("#fff0a8");QVERIFY(yellow);
+        QSignalSpy toggles(&editor,&SqlEditor::debugBreakpointRequested);auto* gutter=editor.findChild<QWidget*>("sqlLineNumbers");QVERIFY(gutter);QTest::mouseClick(gutter,Qt::LeftButton,Qt::ShiftModifier,QPoint(17,editor.fontMetrics().height()+7));QCOMPARE(toggles.size(),1);QCOMPARE(toggles[0][0].toInt(),2);QVERIFY(toggles[0][1].toBool());
+        editor.setDebugExecutionLine(0);for(const auto& mark:editor.extraSelections())QVERIFY(mark.format.background().color()!=QColor("#fff0a8"));
+    }
+    void assistedDebuggerIsNonblockingAndRestoresOnlyDrafts() {
+        navidog::ConnectionProfile profile;profile.driver=navidog::DatabaseKind::MySQL;profile.name="Owned fixture";
+        navidog::CatalogNode node;node.kind="procedure";node.object=node.name="demo_debug";node.schema=node.database="owned";
+        SourcePane pane(profile,node,true);navidog::SourceDefinition definition;definition.exists=true;definition.node=node;definition.sql="CREATE PROCEDURE demo_debug(IN p_value INT) BEGIN SELECT p_value; END";pane.acceptDefinition(definition);pane.resize(1000,700);pane.show();
+        pane.startDebugger(profile);auto* notice=pane.findChild<QDialog*>("debugAssistanceDialog");QVERIFY(notice);QVERIFY(notice->isVisible());QVERIFY(!notice->isModal());auto* suppress=notice->findChild<QCheckBox*>();QVERIFY(suppress);QVERIFY(!suppress->isChecked());QVERIFY(!pane.debugging());
+        QApplication::processEvents();auto* continueButton=pane.findChild<QToolButton*>("debugContinue");QVERIFY(continueButton);QVERIFY(continueButton->isHidden());
+        suppress->setChecked(true);notice->close();auto state=pane.sessionState();QVERIFY(state["debugger"].toObject()["suppressAssistance"].toBool());
+        SourcePane restored(profile,node,true);restored.restoreState(state);QVERIFY(!restored.debugging());QCOMPARE(restored.editor->toPlainText(),definition.sql);QVERIFY(!restored.dirty());QCOMPARE(restored.sessionState()["debugger"].toObject()["suppressAssistance"].toBool(),true);
+    }
+    void debuggerPausedPresentationKeepsDefinition() {
+        using namespace navidog;ConnectionProfile profile;profile.driver=DatabaseKind::PostgreSQL;profile.name="Owned test";
+        CatalogNode node;node.kind="function";node.object=node.name="calculate_total";node.schema="public";node.key="101";SourcePane pane(profile,node,true);
+        SourceDefinition definition;definition.node=node;definition.exists=true;definition.sql="CREATE FUNCTION public.calculate_total(p_value integer) RETURNS integer LANGUAGE plpgsql AS $body$\nDECLARE\n v_total integer;\nBEGIN\n v_total := p_value + 1;\n RETURN v_total;\nEND;\n$body$;";pane.acceptDefinition(definition);
+        DebugBreakpoint bp;bp.routine=node.object;bp.schema=node.schema;bp.key=node.key;bp.line=5;pane.debugger->restoreState({{"breakpoints",QJsonArray{debugBreakpointJson(bp)}}});
+        DebugSnapshot snapshot;snapshot.state=DebugState::Paused;snapshot.routine=node.object;snapshot.schema="public";snapshot.sourceKey="101";snapshot.line=5;snapshot.source="\nDECLARE\n v_total integer;\nBEGIN\n v_total := p_value + 1;\n RETURN v_total;\nEND;";
+        DebugVariable value;value.name="v_total";value.type="integer";value.value="3";value.changed=true;snapshot.variables<<value;value.name="p_value";value.value="2";value.changed=false;value.parameter=true;snapshot.variables<<value;snapshot.frames.push_back({0,5,node.object,"public","101","p_value=2"});snapshot.frames.push_back({1,7,"run_report","public","102",{}});
+        auto* controller=pane.debugger->findChild<DebugController*>();QVERIFY(controller);controller->snapshotReady(snapshot);auto* sections=pane.findChild<QTabWidget*>("sourceSections");sections->setCurrentWidget(pane.debugger);pane.resize(1180,820);pane.show();QTest::qWait(30);
+        QCOMPARE(pane.editor->toPlainText(),definition.sql);QVERIFY(!pane.dirty());auto* code=pane.findChild<SqlEditor*>("debugSourceEditor");QVERIFY(code);bool execution=false;for(const auto& mark:code->extraSelections())execution|=mark.cursor.blockNumber()==4 && mark.format.background().color()==QColor("#fff0a8");QVERIFY(execution);
+        auto* panels=pane.findChild<QTabWidget*>("debugPanels");auto* variables=qobject_cast<QTreeView*>(panels->widget(0));QVERIFY(variables);QCOMPARE(variables->model()->rowCount(),1);QCOMPARE(variables->model()->index(0,2).data().toString(),QString("3"));
+        auto* keymap=pane.findChild<QComboBox*>("debugKeymap");auto* guide=pane.findChild<QToolButton*>("debugGuide");QVERIFY(keymap);QVERIFY(guide);QTRY_VERIFY(!keymap->geometry().intersects(guide->geometry()));
+        auto image=qEnvironmentVariable("NAVIDOG_DEBUGGER_PREVIEW");if(!image.isEmpty())QVERIFY(pane.grab().save(image));
+    }
+    void oracleDebugSourceUsesServerLineNumbersBeforeStarting(){
+        using namespace navidog;ConnectionProfile p;p.driver=DatabaseKind::Oracle;CatalogNode n;n.kind="function";n.schema="OWNER";n.object=n.name="DEMO";SourcePane pane(p,n,true);
+        SourceDefinition d;d.exists=true;d.node=n;d.sql="\n  CREATE OR REPLACE EDITIONABLE FUNCTION OWNER.DEMO RETURN NUMBER IS\nBEGIN\n RETURN 1;\nEND;";d.debugSql="FUNCTION DEMO RETURN NUMBER IS\nBEGIN\n RETURN 1;\nEND;\n";pane.acceptDefinition(d);
+        auto* code=pane.findChild<SqlEditor*>("debugSourceEditor");QVERIFY(code);QCOMPARE(code->toPlainText(),d.debugSql);QCOMPARE(pane.editor->toPlainText(),d.sql);auto state=pane.sessionState();QCOMPARE(state["debugSql"].toString(),d.debugSql);SourcePane restored(p,n,true);restored.restoreState(state);QCOMPARE(restored.findChild<SqlEditor*>("debugSourceEditor")->toPlainText(),d.debugSql);QVERIFY(!restored.debugging());
+    }
+    void debuggerDraftsRetainBreakpointsButNoInvocationOrValues() {
+        SqlEditor source;DebugPane pane(&source);QJsonArray bps{QJsonObject{{"routine","demo"},{"schema","public"},{"key","101"},{"line",4},{"condition","x > 1"},{"hitCount",2},{"enabled",false}}};
+        pane.restoreState({{"breakpoints",bps},{"watches",QJsonArray{"x","x + 1"}},{"runId","0123456789abcdef0123456789abcdef"},{"guideSeen",true}});
+        auto state=pane.sessionState();QCOMPARE(state["breakpoints"].toArray().size(),1);QCOMPARE(state["watches"].toArray().size(),2);QVERIFY(!state.contains("invocation"));QVERIFY(!state.contains("variables"));QVERIFY(!pane.active());
+    }
     void queryToolbarOverflowKeepsHiddenCommandsReachable() {
         navidog::ui::OverflowStrip strip;QList<QToolButton*> buttons;int clicks=0;
         for(int i=0;i<8;++i){auto* b=new navidog::ui::Button(QString("操作 %1").arg(i));strip.row()->addWidget(b);buttons.push_back(b);connect(b,&QToolButton::clicked,this,[&]{++clicks;});}

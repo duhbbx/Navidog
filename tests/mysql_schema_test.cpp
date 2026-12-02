@@ -27,6 +27,7 @@
 #include "navidog/sql/compiler/script_context.hpp"
 #include "navidog/metadata_cache.hpp"
 #include "navidog/source_design.hpp"
+#include "navidog/debugger.hpp"
 #include "navidog/table_design.hpp"
 #include "navidog/namespace_design.hpp"
 #include "navidog/er_model.hpp"
@@ -56,6 +57,22 @@ private slots:
         for(int i=0;i<100;++i){try{auto db=navidog::connectDatabase(p_);auto r=db->execute("CREATE DATABASE navidog_owned CHARACTER SET utf8mb4",{},navidog::cancellation());if(r.error.isEmpty()){ready=true;break;}}catch(...){}QTest::qWait(100);}
         if(!ready){QFile log(dir_.filePath("server.log"));if(log.open(QIODevice::ReadOnly))qWarning().noquote()<<log.readAll();}QVERIFY(ready);p_.database="navidog_owned";
 #endif
+    }
+    void debuggerAssistedOutputAndTrace() {
+        using namespace navidog;auto db=connectDatabase(p_);const auto token=cancellation();
+        auto exec=[&](const QString& sql){auto result=db->executeDefinition(sql,{},token);if(!result.error.isEmpty())throw std::runtime_error(result.error.toStdString());return result;};
+        try{
+            QVERIFY(!debugCapabilities(p_.driver).ready);auto caps=inspectDebugEnvironment(*db,p_,CatalogNode{},token);QCOMPARE(caps.level,DebugLevel::Assisted);
+            exec(debugLogTableSql(p_.driver,p_.database));
+            const auto output=debugOutputSql(p_.driver,{"p_value","v_total"});
+            const auto log=debugLogInsertSql(p_.driver,"owned-run-1","owned.debug_assisted",{"p_value","v_total"},p_.database);
+            exec("CREATE PROCEDURE debug_assisted(IN p_value INT) BEGIN DECLARE v_total INT; SET v_total=p_value+1; "+output+log+" END");
+            auto called=exec("CALL debug_assisted(7)");QVERIFY(!called.rows.isEmpty());
+            auto trace=exec(debugTraceSql(p_.driver,"owned-run-1",{},p_.database));QCOMPARE(trace.rows.size(),2);QCOMPARE(trace.rows[0][3].toString(),QString("p_value"));QCOMPARE(trace.rows[1][4].toString(),QString("8"));
+            auto filtered=exec(debugTraceSql(p_.driver,"owned-run-1","v_total",p_.database));QCOMPARE(filtered.rows.size(),1);
+            QCOMPARE(exec(debugTraceSql(p_.driver,"another-run",{},p_.database)).rows.size(),qsizetype(0));
+            exec("DROP PROCEDURE debug_assisted");exec("DROP TABLE navidog_debug_log");
+        }catch(const std::exception& e){QFAIL(e.what());}
     }
     void hazardousWritesPreviewOnAnIndependentConnection() {
         using namespace navidog;

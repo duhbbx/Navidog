@@ -32,6 +32,13 @@ public:
   explicit Gutter(SqlEditor *editor) : QWidget(editor), editor_(editor) {}
   QSize sizeHint() const override { return {editor_->gutterWidth(), 0}; }
   void paintEvent(QPaintEvent *event) override { editor_->paintGutter(event); }
+  void mousePressEvent(QMouseEvent *event) override {
+    if (event->button()==Qt::LeftButton) emit editor_->debugBreakpointRequested(editor_->debugLineAt(event->pos().y()),event->modifiers().testFlag(Qt::ShiftModifier));
+  }
+  bool event(QEvent* event) override {
+    if(event->type()==QEvent::ToolTip){auto* help=static_cast<QHelpEvent*>(event);const auto line=editor_->debugLineAt(help->pos().y());QToolTip::showText(help->globalPos(),property(("debugLine"+QString::number(line)).toUtf8()).toString(),this);return true;}
+    return QWidget::event(event);
+  }
 };
 navidog::sql::Dialect displayDialect(navidog::sql::compiler::Dialect dialect) {
   namespace sc = navidog::sql::compiler;
@@ -389,7 +396,7 @@ void SqlEditor::showCompletionList() {
 }
 
 int SqlEditor::gutterWidth() const {
-  return 28 + fontMetrics().horizontalAdvance('9') *
+  return (debugGutter_?46:28) + fontMetrics().horizontalAdvance('9') *
                   QString::number(gutterBlockCountHint_ ? gutterBlockCountHint_ : blockCount()).size();
 }
 void SqlEditor::updateMargins() {
@@ -432,6 +439,15 @@ void SqlEditor::paintGutter(QPaintEvent *event) {
           painter.drawEllipse(QPointF(6, center), 2.5, 2.5);
         }
       }
+      if(debugGutter_) {
+        const auto marker=debugBreakpoints_.constFind(block.blockNumber()+1);
+        if(marker!=debugBreakpoints_.cend()){
+          painter.setPen(QPen(QColor("#cc344b"),1.8));painter.setBrush(marker.value().first?QBrush(QColor("#cc344b")):QBrush(Qt::NoBrush));
+          painter.drawEllipse(QPointF(17,top+fontMetrics().height()/2.0),5,5);
+        }
+        if(block.blockNumber()+1==debugLine_){painter.setBrush(QColor("#d39200"));painter.setPen(Qt::NoPen);QPolygonF arrow;arrow<<QPointF(25,top+3)<<QPointF(31,top+fontMetrics().height()/2.0)<<QPointF(25,top+fontMetrics().height()-3);painter.drawPolygon(arrow);}
+        painter.setPen(QColor("#9aa8b6"));
+      }
       painter.drawText(0, top, gutter_->width() - 12, fontMetrics().height(),
                        Qt::AlignRight,
                        QString::number(block.blockNumber() + 1));
@@ -444,6 +460,10 @@ void SqlEditor::paintEvent(QPaintEvent *event) {
   if (largeDocument_)
     highlightVisibleSql();
   QPlainTextEdit::paintEvent(event);
+  if(debugLine_>0 && !debugError_.isEmpty()){
+    auto block=document()->findBlockByNumber(debugLine_-1);
+    if(block.isValid()){QPainter hint(viewport());const auto rect=blockBoundingGeometry(block).translated(contentOffset());hint.fillRect(QRectF(0,rect.bottom(),viewport()->width(),fontMetrics().height()+4),QColor("#fff0f2"));hint.setPen(QColor("#b33142"));hint.drawText(QPointF(8,rect.bottom()+fontMetrics().ascent()+2),debugError_.left(150));}
+  }
   if (diagnostics_.isEmpty())
     return;
   QPainter painter(viewport());
@@ -630,6 +650,8 @@ void SqlEditor::contextMenuEvent(QContextMenuEvent *event) {
       QTimer::singleShot(0,this,[this]{emit optimizationRequested();});
     });
   }
+  if(debugGutter_){menu.addSeparator();menu.addAction("添加监视…",this,&SqlEditor::debugWatchRequested);auto* breakpoint=menu.addAction("切换当前行断点");connect(breakpoint,&QAction::triggered,this,[this]{emit debugBreakpointRequested(textCursor().blockNumber()+1,false);});}
+  if(debugAssistance_){menu.addSeparator();for(int action=0;action<4;++action){auto* item=menu.addAction(QStringList{"插入调试 SELECT / 输出…","创建调试日志表…","插入日志写入…","分段执行选区…"}[action]);connect(item,&QAction::triggered,this,[this,action]{emit debugAssistRequested(action);});}}
   menu.execAt(event->globalPos(),this);
   event->accept();
 }
@@ -713,6 +735,7 @@ void SqlEditor::updateEditorSelections() {
     mark.format.setBackground(QColor(diagnostic.error || diagnostic.metadata?"#fff0f2":"#fff4d6"));
     selections << mark;
   }
+  if(debugLine_>0){auto block=document()->findBlockByNumber(debugLine_-1);if(block.isValid()){QTextEdit::ExtraSelection execution;execution.cursor=QTextCursor(block);execution.format.setProperty(QTextFormat::FullWidthSelection,true);execution.format.setBackground(QColor("#fff0a8"));selections<<execution;}}
   setExtraSelections(selections);
 }
 QString SqlEditor::diagnosticAtPosition(int position) const {
@@ -978,3 +1001,8 @@ void SqlEditor::highlightVisibleSql() {
       entry.block.layout()->clearFormats();
   highlightedBlocks_ = std::move(nowVisible);
 }
+
+void SqlEditor::setDebugGutterEnabled(bool enabled){debugGutter_=enabled;updateMargins();gutter_->update();}
+void SqlEditor::setDebugBreakpoints(const QMap<int,QPair<bool,QString>>& markers){for(auto it=debugBreakpoints_.cbegin();it!=debugBreakpoints_.cend();++it)gutter_->setProperty(("debugLine"+QString::number(it.key())).toUtf8(),{});debugBreakpoints_=markers;for(auto it=markers.cbegin();it!=markers.cend();++it)gutter_->setProperty(("debugLine"+QString::number(it.key())).toUtf8(),QString(it.value().first?"已启用断点":"已禁用断点")+(it.value().second.isEmpty()?QString{}:"\n"+it.value().second));gutter_->update();}
+void SqlEditor::setDebugExecutionLine(int line,const QString& error){debugLine_=qMax(0,line);debugError_=error;updateEditorSelections();gutter_->update();viewport()->update();}
+int SqlEditor::debugLineAt(int y)const{for(auto block=firstVisibleBlock();block.isValid();block=block.next()){const auto rect=blockBoundingGeometry(block).translated(contentOffset());if(y<rect.bottom())return block.blockNumber()+1;}return blockCount();}

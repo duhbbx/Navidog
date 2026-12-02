@@ -22,6 +22,7 @@
 #include "quick_entry_bar.hpp"
 #include "result_model.hpp"
 #include "source_pane.hpp"
+#include "debug_pane.hpp"
 #include "sql_formatting.hpp"
 #include "startup_timing.hpp"
 #include "table_design_controller.hpp"
@@ -1972,6 +1973,10 @@ void MainWindow::closeEvent(QCloseEvent *event) {
             event->ignore();
             return;
         }
+    for(int i=0;i<tabs_->count();++i)if(auto* source=qobject_cast<SourcePane*>(tabs_->widget(i));source && source->debugging()){
+        source->debugger->stop();tabs_->setCurrentWidget(source);
+        status_->setText("正在停止数据库调试并释放目标会话；完成后可退出，查询草稿会保留");event->ignore();return;
+    }
     bool activeTransaction = querySessions_->hasActiveTransaction();
     for (int i = 0; i < tabs_->count(); ++i)
         activeTransaction |= databaseConsoleHasTransaction(tabs_->widget(i));

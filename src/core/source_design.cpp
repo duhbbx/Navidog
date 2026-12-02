@@ -11,7 +11,7 @@ using K=DatabaseKind;
 [[noreturn]] void fail(QString message){throw std::runtime_error(message.toStdString());}
 bool mysql(K k){return navidog::isMySqlFamily(k);}
 sql::Dialect dialect(K k){return mysql(k)?sql::Dialect::MySQL:navidog::usesNativePostgres(k)?sql::Dialect::PostgreSQL:usesOracleSql(k)?sql::Dialect::Oracle:k==K::SQLServer?sql::Dialect::SQLServer:sql::Dialect::SQLite;}
-QString literal(QString text,K k){if(mysql(k))return text.isEmpty()?"''":"CONVERT(X'"+QString::fromLatin1(text.toUtf8().toHex())+"' USING utf8mb4)";if(navidog::usesNativePostgres(k))text.replace("\\","\\\\");text.replace("'","''");return (navidog::usesNativePostgres(k)?"E'":k==K::SQLServer?"N'":"'")+text+"'";}
+QString literal(QString text,K k){if(mysql(k))return text.isEmpty()?"''":"CONVERT(X'"+QString::fromLatin1(text.toUtf8().toHex())+"' USING utf8mb4)";if(navidog::usesPostgresCompatibleSql(k))text.replace("\\","\\\\");text.replace("'","''");return (navidog::usesPostgresCompatibleSql(k)?"E'":k==K::SQLServer?"N'":"'")+text+"'";}
 QueryResult checked(Database& db,QString sql,const Cancellation& cancel,QueryLimits limits={}){if(cancel->load())fail("操作已停止");auto result=db.executeDefinition(sql,limits,cancel);if(result.cancelled)fail("操作已停止");if(!result.error.isEmpty())fail(result.error);return result;}
 QString qualified(const ConnectionProfile& p,const CatalogNode& n){return tableQualifiedName(p,n);}
 sql::StatementSpan definitionSpan(const QByteArray& bytes,K kind){
@@ -88,6 +88,12 @@ QString sourceCallSql(const ConnectionProfile& p,const SourceDefinition& definit
 }
 QString sourceDropSql(const ConnectionProfile& p,const CatalogNode& n){auto name=qualified(p,n);if(navidog::usesNativePostgres(p.driver) && isRoutineObject(n.kind)){if(n.key.isEmpty() || !QRegularExpression("^[0-9]+$").match(n.key).hasMatch())fail("删除 PostgreSQL 例程需要精确 OID / 参数签名，请重新读取");name+="("+n.detail+")";}return "DROP "+QString(n.kind=="materializedView"?"MATERIALIZED VIEW":n.kind.toUpper())+" "+name;}
 SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& p,const CatalogNode& node,const Cancellation& cancel){
+    if((p.driver==K::OpenGauss || p.driver==K::GaussDb) && isRoutineObject(node.kind)){
+        if(!QRegularExpression("^[1-9][0-9]{0,9}$").match(node.key).hasMatch())fail("请刷新目录并选择带精确 OID 的例程");
+        auto r=checked(db,"SELECT p.prosrc FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE p.oid="+node.key+" AND n.nspname="+literal(node.schema,p.driver)+" AND p.proname="+literal(node.object,p.driver),cancel,{1,1024*1024,1024*1024});
+        if(r.rows.size()!=1)fail("目标例程不存在或身份发生变化，请刷新目录");
+        SourceDefinition d;d.exists=true;d.node=node;d.sql=r.rows[0][0].toString();return d;
+    }
     if(!supportsSourceDesign(p.driver,node.kind))fail("此对象不支持定义编辑");SourceDefinition out;out.node=node;QueryLimits limits;limits.maxRows=2;limits.maxCellBytes=1048576;limits.maxBytes=4*1024*1024;auto query=definitionSql(p,node);
     if(navidog::usesNativePostgres(p.driver) && isRoutineObject(node.kind)){if(!QRegularExpression("^[0-9]+$").match(node.key).hasMatch())fail("请从对象树重新选择对应的例程签名");}
     QueryResult result;
@@ -110,6 +116,15 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& p,co
     if(navidog::usesNativePostgres(p.driver) && node.kind=="view"){auto options=checked(db,"SELECT option FROM pg_class c JOIN pg_namespace s ON s.oid=c.relnamespace CROSS JOIN LATERAL unnest(c.reloptions) AS option WHERE s.nspname="+literal(node.schema,p.driver)+" AND c.relname="+literal(node.object,p.driver),cancel);QStringList values;for(auto row:options.rows){auto option=row[0].toString();if(!QRegularExpression("^(security_barrier|security_invoker|check_option)=(true|false|local|cascaded)$").match(option).hasMatch())fail("视图含无法完整保留的选项");values<<option;}auto columns=checked(db,"SELECT a.attname FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace s ON s.oid=c.relnamespace WHERE s.nspname="+literal(node.schema,p.driver)+" AND c.relname="+literal(node.object,p.driver)+" AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum",cancel);QStringList names;for(auto row:columns.rows)names<<quoteIdentifier(row[0].toString(),p.driver);out.sql="CREATE OR REPLACE VIEW "+qualified(p,node)+" ("+names.join(", ")+")"+(values.isEmpty()?QString{}:" WITH ("+values.join(", ")+")")+" AS\n"+out.sql;}
     if(usesNativePostgres(p.driver) && node.kind=="materializedView") {
         out.sql="CREATE MATERIALIZED VIEW "+qualified(p,node)+" AS\n"+out.sql;
+    }
+    if(isRoutineObject(node.kind) && usesNativePostgres(p.driver)){
+        auto source=checked(db,"SELECT prosrc FROM pg_proc WHERE oid="+node.key,cancel,{1,1024*1024,1024*1024});
+        if(!source.rows.isEmpty())out.debugSql=source.rows[0][0].toString();
+    }
+    if(isRoutineObject(node.kind) && p.driver==K::Oracle){
+        auto source=checked(db,"SELECT text FROM all_source WHERE owner="+literal(node.schema,p.driver)+" AND name="+literal(node.object,p.driver)+" AND type="+literal(node.kind.toUpper(),p.driver)+" ORDER BY line",cancel,{50000,4*1024*1024,65536});
+        for(const auto& row:source.rows)out.debugSql+=row[0].toString();
+        if(out.debugSql.toUtf8().size()>1024*1024)fail("调试源码超过 1 MB 上限");
     }
     if(isRoutineObject(node.kind)){auto n=node;n.kind="parameters";auto parameters=loadCatalog(db,p,n,cancel);if(!parameters.error.isEmpty())fail(parameters.error);if(parameters.truncated)fail("例程参数超过读取上限");out.parameters=parameters.nodes;}return out;
 }

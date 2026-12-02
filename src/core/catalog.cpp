@@ -196,6 +196,20 @@ CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
   if (usesExtendedCatalog(p.driver) || p.driver == DatabaseKind::MongoDb ||
       (p.driver == DatabaseKind::OpenGauss && (n.kind == "indexes" || n.kind == "constraints")))
     return loadExtendedCatalog(db,p,n,cancel);
+  if ((p.driver==DatabaseKind::OpenGauss || p.driver==DatabaseKind::GaussDb) &&
+      (n.kind=="functions" || n.kind=="procedures")) {
+    // JDBC names alone lose overloaded routine identity. Preserve the exact OID.
+    CatalogResult out;
+    auto literal=sqlLiteral(n.schema,p);
+    auto result=db.execute("SELECT p.proname,p.oid::text,oidvectortypes(p.proargtypes) "
+      "FROM pg_proc p JOIN pg_namespace s ON s.oid=p.pronamespace WHERE s.nspname="+
+      literal+" AND p.prokind="+QString(n.kind=="procedures"?"'p'":"'f'")+" ORDER BY p.proname,p.oid",{1000,4*1024*1024,32768},cancel);
+    out.error=result.error;out.cancelled=result.cancelled;out.truncated=result.truncated || result.cellTruncated;
+    for(const auto& row:result.rows){auto routine=n;routine.kind=n.kind=="procedures"?"procedure":"function";
+      routine.object=row[0].toString();routine.name=routine.object+"("+row[2].toString()+")";
+      routine.key=row[1].toString();routine.detail=row[2].toString();routine.expandable=false;out.nodes<<routine;}
+    return out;
+  }
   if (usesJdbcCatalog(p.driver))
     return loadJdbcCatalog(db, p, n, cancel);
   CatalogResult out;

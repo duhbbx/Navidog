@@ -16,12 +16,13 @@ struct JdbcConnectionSpec {
     sql::Dialect scriptDialect;
     int connectTimeout;
     int readTimeout;
+    bool isolatedProcess=false;
     JdbcTransportVerification verification = JdbcTransportVerification::None;
 };
 
 bool bundledJdbcAvailable();
 std::unique_ptr<Database> connectJdbc(const JdbcConnectionSpec&);
-std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile&);
+std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile&,bool isolatedProcess=false);
 std::unique_ptr<Database> connectDameng(const ConnectionProfile&);
 
 }

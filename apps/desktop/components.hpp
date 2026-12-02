@@ -130,10 +130,10 @@ class OverflowStrip : public QWidget {
     void fit(){
         if(buttons_.isEmpty())return;
         const auto margin=row_->contentsMargins();const int available=qMax(0,width()-margin.left()-margin.right());const int gap=qMax(0,row_->spacing());
-        int needed=0;for(auto* button:buttons_)needed+=button->sizeHint().width()+gap;
+        int needed=0;for(auto* button:buttons_)if(!button->property("overflowExcluded").toBool())needed+=button->sizeHint().width()+gap;
         int statusWidth=status_?qMin(180,status_->sizeHint().width())+gap:0;needed+=statusWidth;
         const bool overflow=needed>available;if(overflow)needed+=more_->sizeHint().width()+gap;
-        int hidden=0;for(int i=buttons_.size()-1;i>=0;--i){const bool hide=needed>available;if(hide){needed-=buttons_[i]->sizeHint().width()+gap;++hidden;}buttons_[i]->setVisible(!hide);}
+        int hidden=0;for(int i=buttons_.size()-1;i>=0;--i){if(buttons_[i]->property("overflowExcluded").toBool()){buttons_[i]->hide();continue;}const bool hide=needed>available;if(hide){needed-=buttons_[i]->sizeHint().width()+gap;++hidden;}buttons_[i]->setVisible(!hide);}
         if(status_){status_->setVisible(needed<=available);status_->setMaximumWidth(180);}
         more_->setVisible(hidden>0);
     }
@@ -146,7 +146,7 @@ public:
         more_=new Button("更多 ▾","queryToolbarMore",this);menu_=new QMenu(more_);more_->setMenu(menu_);more_->setPopupMode(QToolButton::InstantPopup);more_->hide();
         connect(menu_,&QMenu::aboutToShow,this,[this]{
             menu_->clear();
-            for(auto* button:buttons_)if(button->isHidden()){
+            for(auto* button:buttons_)if(button->isHidden() && !button->property("overflowExcluded").toBool()){
                 auto* action=button->menu()?menu_->addMenu(button->menu()):menu_->addAction(button->text());
                 action->setText(button->text());action->setIcon(button->icon());
                 action->setEnabled(button->isEnabled());action->setToolTip(button->toolTip());

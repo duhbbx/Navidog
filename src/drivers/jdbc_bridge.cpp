@@ -223,7 +223,7 @@ std::shared_ptr<Bridge> sharedBridge() {
 class JdbcDatabase final : public Database {
 public:
     explicit JdbcDatabase(const JdbcConnectionSpec& spec)
-        : bridge_(sharedBridge()), dialect_(spec.scriptDialect), readTimeout_(spec.readTimeout) {
+        : bridge_(spec.isolatedProcess?std::make_shared<Bridge>(jdbcBundle()):sharedBridge()), dialect_(spec.scriptDialect), readTimeout_(spec.readTimeout) {
         QByteArray data;
         QDataStream out(&data, QIODevice::WriteOnly);
         configure(out);

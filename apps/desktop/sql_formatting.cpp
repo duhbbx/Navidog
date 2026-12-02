@@ -1,3 +1,4 @@
+#include <QSettings>
 #include "export_paths.hpp"
 #include "navidog/operation_timing.hpp"
 #include "sql_formatting.hpp"
@@ -507,6 +508,16 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   prefix->setValue(settings.completionMinPrefix);
   editor->addRow("自动补全的最短前缀", prefix);
   editor->addRow(new QLabel("保存后应用于已打开和之后新建的 SQL 编辑器。"));
+  auto *debugKeymap = new navidog::ui::Select;
+  debugKeymap->setObjectName("settingsDebugKeymap");
+  debugKeymap->addItems({"VS Code（F5 / F10 / F11）", "传统 IDE（F9 / F8 / F7）"});
+  debugKeymap->setCurrentIndex(QSettings().value("debugger/keymap",0).toInt()==1?1:0);
+  editor->addRow("数据库调试快捷键",debugKeymap);
+  auto *replayDebugGuide = new navidog::ui::PushButton("下次打开调试时重播三步引导");
+  replayDebugGuide->setObjectName("settingsReplayDebugGuide");
+  editor->addRow(replayDebugGuide);
+  bool replayGuide=false;
+  QObject::connect(replayDebugGuide,&QPushButton::clicked,&dialog,[&]{replayGuide=true;replayDebugGuide->setText("将在下次打开调试时显示");});
   auto *query = formPage("查询与结果");
   auto *rowLimit = new navidog::ui::Select;
   rowLimit->setObjectName("settingsQueryRowLimit");
@@ -873,6 +884,8 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
       settings.editorIndentWidth = indent->value();
       settings.editorWordWrap = wrap->isChecked();
       settings.editorCompletion = completion->isChecked();
+      QSettings().setValue("debugger/keymap",debugKeymap->currentIndex());
+      if(replayGuide)QSettings().setValue("debugger/replayGuide",true);
       settings.completionMinPrefix = prefix->value();
       settings.queryRowLimit = rowLimit->currentData().toInt();
       settings.resultsBeside = resultLayout->currentIndex() == 1;

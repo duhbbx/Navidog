@@ -3,7 +3,7 @@
 namespace navidog {
 struct SourceDefinition {
     CatalogNode node;
-    QString sql,sqlMode;
+    QString sql,sqlMode,debugSql;
     QVector<CatalogNode> parameters;
     bool exists=false;
 };

@@ -1,6 +1,7 @@
 #pragma once
 #include <QPlainTextEdit>
 #include <QHash>
+#include <QMap>
 #include <QTextBlock>
 #include "navidog/sql/compiler/formatter.hpp"
 #include "editor_diagnostics.hpp"
@@ -61,6 +62,12 @@ public:
     void applyPreferences(int fontSize,int indentWidth,bool wordWrap,bool completion=true,int completionPrefix=1);
     void setSqlToolsEnabled(bool conversion,bool optimization){conversionEnabled_=conversion;optimizationEnabled_=optimization;}
     void paintGutter(QPaintEvent*);
+    void setDebugGutterEnabled(bool);
+    void setDebugBreakpoints(const QMap<int,QPair<bool,QString>>&);
+    void setDebugExecutionLine(int,const QString& error={});
+    void setDebugAssistanceEnabled(bool enabled){debugAssistance_=enabled;}
+    int debugLineAt(int y)const;
+
     int gutterWidth() const;
     void showFind(bool replace=false);
     void showCompletion(){if(!isReadOnly() && !largeDocument_){setFocus();completionController_->request(SqlCompletionController::Activation::Manual);}}
@@ -91,6 +98,9 @@ signals:
     void diagnosticStatusChanged(const QString&);
     void conversionRequested();
     void optimizationRequested();
+    void debugBreakpointRequested(int line,bool disable);
+    void debugWatchRequested();
+    void debugAssistRequested(int action);
 
 protected:
     bool eventFilter(QObject*,QEvent*) override;
@@ -102,6 +112,10 @@ protected:
     void inputMethodEvent(QInputMethodEvent*) override;
     void contextMenuEvent(QContextMenuEvent*) override;
 private:
+    bool debugGutter_=false,debugAssistance_=false;
+    int debugLine_=0;
+    QString debugError_;
+    QMap<int,QPair<bool,QString>> debugBreakpoints_;
     SqlHighlighter* highlighter_;
     void enableLargeDocument();
     void checkDocumentSize(int position);

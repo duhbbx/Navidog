@@ -9,6 +9,8 @@ class QTableView;
 class QStandardItemModel;
 class QLabel;
 class EditorSqlTools;
+class DebugPane;
+class QTabWidget;
 class SourcePane final:public WorkspacePane {
     Q_OBJECT
 public:
@@ -18,6 +20,10 @@ public:
     QString requestId;
     bool loaded=false,loading=false,saving=false,removing=false,needsReload=false;
     SqlEditor* editor;
+    DebugPane* debugger=nullptr;
+    QToolButton* debug;
+    void startDebugger(const navidog::ConnectionProfile&);
+    bool debugging()const;
     QLineEdit* name;
     QToolButton *save,*reload,*stop,*copy,*run;
     QStandardItemModel* parameters;
@@ -36,9 +42,13 @@ signals:
     void reloadRequested();
     void stopRequested();
     void callRequested();
+    void debugRequested();
+    void debugQueryRequested(const QString&);
     void draftChanged();
     void formatRequested();
 private:
     SqlEditorArea *editorArea_;
+    QTabWidget* sections_;
+    bool serviceBusy_=false;
     const EditorSqlTools *sqlTools_ = nullptr;
 };

@@ -1,4 +1,5 @@
 #include "navidog/query_parameters.hpp"
+#include "navidog/debugger.hpp"
 #include "navidog/object_management.hpp"
 #include "navidog/source_design.hpp"
 #include <algorithm>
@@ -51,6 +52,25 @@ private slots:
         }
         if(!ready)qWarning().noquote()<<redactedLog();QVERIFY2(ready,"Owned Oracle container did not become ready");
         QVERIFY2(sqlPlus("ALTER SESSION SET CONTAINER=FREEPDB1;\nCREATE TABLESPACE NAVIDOG_DATA DATAFILE '/opt/oracle/oradata/navidog-owned-data.dbf' SIZE 20M;\nCREATE USER NAVIDOG_OWNED IDENTIFIED BY \""+p_.password+"\";\nGRANT CREATE SESSION, CREATE TABLE, CREATE VIEW, CREATE MATERIALIZED VIEW, CREATE PROCEDURE, CREATE TRIGGER, CREATE SEQUENCE, CREATE USER, UNLIMITED TABLESPACE TO NAVIDOG_OWNED;\nCREATE USER NAVIDOG_NAMESPACE_ADMIN IDENTIFIED BY \""+adminPassword_+"\";\nGRANT CREATE USER, CREATE SESSION TO NAVIDOG_NAMESPACE_ADMIN WITH ADMIN OPTION;\nGRANT SELECT ON SYS.DBA_USERS TO NAVIDOG_NAMESPACE_ADMIN;\nGRANT SELECT ON SYS.DBA_TS_QUOTAS TO NAVIDOG_NAMESPACE_ADMIN;\nGRANT SELECT ON SYS.DBA_TABLESPACES TO NAVIDOG_NAMESPACE_ADMIN;"),"Owned Oracle bootstrap failed");qInfo()<<"Owned Oracle fixture ready";
+    }
+    void debuggerInteractiveRoutine() {
+        using namespace navidog;
+        QVERIFY(sqlPlus("ALTER SESSION SET CONTAINER=FREEPDB1;\nGRANT DEBUG CONNECT SESSION, DEBUG ANY PROCEDURE TO NAVIDOG_OWNED;"));
+        try{
+            auto db=connectDatabase(p_);const auto token=cancellation();
+            auto exec=[&](const QString& sql){auto result=db->executeDefinition(sql,{},token);if(!result.error.isEmpty())throw std::runtime_error(result.error.toStdString());return result;};
+            exec("CREATE OR REPLACE FUNCTION NAVIDOG_DEBUG_TEST(p_value NUMBER) RETURN NUMBER IS\n v_total NUMBER := 0;\nBEGIN\n v_total := p_value + 1;\n RETURN v_total;\nEND;");
+            exec("ALTER FUNCTION NAVIDOG_DEBUG_TEST COMPILE DEBUG");
+            CatalogNode node;node.kind="function";node.object=node.name="NAVIDOG_DEBUG_TEST";node.schema=p_.user;node.database=p_.database;
+            DebugSession session(p_);auto caps=session.inspect(node,token);for(const auto& check:caps.checks)if(check.required && !check.passed)qWarning()<<check.name<<check.guidance;QVERIFY(caps.ready);
+            const auto definition=readSourceDefinition(*db,p_,node,token);QVERIFY(definition.debugSql.startsWith("FUNCTION",Qt::CaseInsensitive));
+            DebugStart start;start.definition=definition;start.invocation=sourceCallSql(p_,definition);start.invocation.replace("NULL","2");
+            auto snap=session.start(start,{}, {"P_VALUE","V_TOTAL"},token,cancellation());qInfo()<<"Oracle initial"<<int(snap.state)<<snap.line<<snap.routine<<snap.error;QCOMPARE(snap.state,DebugState::Paused);QVERIFY(snap.source.contains("v_total",Qt::CaseInsensitive));
+            bool value=false;for(int i=0;i<12 && snap.state==DebugState::Paused;++i){for(const auto& v:snap.variables)if(v.name.compare("v_total",Qt::CaseInsensitive)==0 && v.value=="3")value=true;snap=session.advance(DebugCommand::StepOver,token);qInfo()<<"Oracle step"<<int(snap.state)<<snap.line<<snap.error;}
+            QVERIFY(value);QCOMPARE(snap.state,DebugState::Finished);
+            QVERIFY(session.inspect(node,token).ready);snap=session.start(start,{}, {},token,cancellation());QCOMPARE(snap.state,DebugState::Paused);QCOMPARE(session.stop().state,DebugState::Stopped);
+            exec("DROP FUNCTION NAVIDOG_DEBUG_TEST");
+        }catch(const std::exception& e){QFAIL(e.what());}
     }
     void packageSpecificationNamesRemainVisibleAfterBodyDrop() {
         using namespace navidog;

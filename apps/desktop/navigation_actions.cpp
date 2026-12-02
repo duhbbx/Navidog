@@ -351,27 +351,29 @@ void MainWindow::populateNavigationMenu(QMenu *contextMenu, QTreeWidgetItem *ite
       added = menu.addAction("属性…", this, [this, id, node] { showObjectProperties(id, node); });
       added->setObjectName("contextObjectProperties");
       break;
+    case A::DebugSource:
     case A::CallSource:
-      added = menu.addAction("生成调用 SQL…", this, [this, item] {
+      added = menu.addAction(action==A::DebugSource?"调试例程…":"生成调用 SQL…", this, [this, item, action] {
         openSource(item, true);
         auto *p = dynamic_cast<SourcePane *>(tabs_->currentWidget());
         if (!p)
           return;
-        if (p->loaded)
-          callSource(p);
+        if (p->loaded) {
+          if(action==A::DebugSource)emit p->debugRequested();else callSource(p);
+        }
         else {
           auto id = p->requestId;
           auto connection = std::make_shared<QMetaObject::Connection>();
           *connection = connect(
               &service_, &navidog::QueryService::sourceDesignCompleted, p,
-              [this, p, id,
+              [this, p, id, action,
                connection](const QString &done,
                            const navidog::SourceDesignResult &result) {
                 if (done != id)
                   return;
                 disconnect(*connection);
                 if (result.error.isEmpty() && !result.cancelled)
-                  QTimer::singleShot(0, p, [this, p] { callSource(p); });
+                  QTimer::singleShot(0, p, [this, p, action] { if(action==A::DebugSource)emit p->debugRequested();else callSource(p); });
               });
         }
       });

@@ -5,6 +5,7 @@
 #include "data_pane.hpp"
 #include "table_pane.hpp"
 #include "source_pane.hpp"
+#include "debug_pane.hpp"
 #include "er_pane.hpp"
 #include <QAbstractButton>
 #include <QApplication>
@@ -69,6 +70,9 @@ bool MainWindow::prepareWorkspaceClose(WorkspacePane* pane,bool transactionConfi
     } else if(auto* diagram=dynamic_cast<ErPane*>(pane)) {
         tabs_->setCurrentWidget(pane);
         return diagram->prepareClose();
+    } else if(auto* source=dynamic_cast<SourcePane*>(pane);source && source->debugging()) {
+        tabs_->setCurrentWidget(pane);source->debugger->stop();
+        QMessageBox::information(this,"正在停止调试","正在终止调试并释放目标会话。待调试状态显示已停止后可关闭标签；普通查询结果会保留。");return false;
     } else if(auto* source=dynamic_cast<SourcePane*>(pane);source && source->dirty()) {
         tabs_->setCurrentWidget(pane);
         if(!discardChanges(this,"关闭定义编辑",QString("放弃“%1”尚未保存的对象定义并关闭？").arg(title)))return false;

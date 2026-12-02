@@ -34,7 +34,7 @@ QString serverEndpoint(const ConnectionProfile& p) {
 }
 }
 
-std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p) {
+std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool isolatedProcess) {
     const VendorDriver* vendor = nullptr;
     for (const auto& candidate : vendors)
         if (candidate.kind == p.driver)
@@ -42,6 +42,7 @@ std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p) {
     if (!vendor)
         throw std::runtime_error("此数据库未配置 JDBC 驱动");
     JdbcConnectionSpec spec;
+    spec.isolatedProcess=isolatedProcess;
     spec.driverJar = QFileInfo(jdbcJarPath(p.driver,p.jdbcDriverJar)).absoluteFilePath();
     const bool gaussOpenDriver = p.driver == DatabaseKind::GaussDb &&
         QFileInfo(jdbcJarPath(p.driver,p.jdbcDriverJar)).fileName().startsWith("opengaussjdbc", Qt::CaseInsensitive);
