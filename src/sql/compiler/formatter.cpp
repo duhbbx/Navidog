@@ -1,4 +1,5 @@
 #include "navidog/sql/compiler/dialect_features.hpp"
+#include "db2_registers.hpp"
 #include "navidog/sql/compiler/formatter.hpp"
 #include "conversion_internal.hpp"
 #include "parser.hpp"
@@ -574,7 +575,8 @@ class Layout {
     const bool h2Keyword = dialect == Dialect::H2 && token.up == "MINUS";
     static const std::unordered_set<std::string> db2Keywords = {
         "OPTIMIZE", "UR", "CS", "RS", "RR", "USE", "KEEP", "LOCKS"};
-    const bool db2Keyword = dialect == Dialect::Db2 && db2Keywords.count(token.up);
+    const bool db2Keyword = dialect == Dialect::Db2 && (db2Keywords.count(token.up) ||
+        db2SpecialRegister(token.up) || db2SpecialRegister("CURRENT " + token.up));
     const bool mysqlFullTextKeyword =
         (dialect == Dialect::MySQL || dialect == Dialect::MariaDB) &&
         options.language.extension == SqlExtension::None &&

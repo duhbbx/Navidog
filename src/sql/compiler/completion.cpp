@@ -1,4 +1,5 @@
 #include "navidog/sql/compiler/dialect_features.hpp"
+#include "db2_registers.hpp"
 #include "navidog/sql/compiler/completion.hpp"
 #include "conversion_internal.hpp"
 #include "index_hints.hpp"
@@ -8401,6 +8402,9 @@ class Completer {
       words={"CASE","AND","OR","NOT","NULL","IS NULL","IS NOT NULL","IN","EXISTS","BETWEEN","LIKE","TRUE","FALSE"};
       if (dialect==Dialect::PostgreSQL) words.push_back("ILIKE");
     }
+    if (expect == Expect::Expression && dialect == Dialect::Db2 && !quotedPrefix && qualifier.empty())
+      for (const auto &reg : db2Registers)
+        add(std::string(reg.name), std::string(reg.name), "Db2 special register", CompletionKind::Keyword, 130);
     if (expect == Expect::Type) {
       words = {"INTEGER", "SMALLINT", "BIGINT", "DECIMAL",  "NUMERIC",
                "VARCHAR", "CHAR",     "DATE",   "TIMESTAMP"};

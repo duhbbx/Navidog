@@ -1089,6 +1089,8 @@ ExprId Parser::primary() {
     expect("(");
     return postgresJsonFunction({{context_.ast.intern(function.value), false, function.range}}, function.range.begin);
   }
+  if (context_.dialect == Dialect::Db2)
+    if (const auto value = readDb2Register()) return *value;
   auto token = current();
   if (isMySqlDialect(context_.dialect)) {
     if (token.kind == TokenKind::Word && !at(".", 1)) {

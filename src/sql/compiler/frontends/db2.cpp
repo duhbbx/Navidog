@@ -1,4 +1,5 @@
 #include "frontends.hpp"
+#include "../db2_registers.hpp"
 #include <charconv>
 
 namespace navidog::sql::compiler {
@@ -20,6 +21,51 @@ std::string_view db2KeepLocksName(Db2KeepLocks locks) {
   case Db2KeepLocks::Exclusive: return "EXCLUSIVE";
   }
   return {};
+}
+
+std::optional<ExprId> Parser::readDb2Register() {
+  if (current().kind != TokenKind::Word || at(".", 1)) return {};
+  const auto start = current().range.begin;
+  const Db2Register *reg = nullptr;
+  if (eat("CURRENT")) {
+    if (completionNameAhead()) {
+      auto &choices = nameCompletionProbe_->keywords;
+      choices.clear();
+      for (const auto &entry : db2Registers)
+        if (entry.name.substr(0, 8) == "CURRENT ") choices.emplace_back(entry.name.substr(8));
+      choices.insert(choices.end(), {"SQLID", "FUNCTION PATH"});
+    }
+    if (eat("FUNCTION")) {
+      expect("PATH");
+      reg = db2SpecialRegister("CURRENT PATH");
+    } else {
+      if (current().kind == TokenKind::Word)
+        reg = db2SpecialRegister("CURRENT " + asciiUpper(current().value));
+      if (!reg) fail("unknown Db2 CURRENT special register", DiagnosticCode::UnsupportedSyntax);
+      take();
+    }
+  } else {
+    reg = db2SpecialRegister(asciiUpper(current().value));
+    if (!reg) return {};
+    take();
+  }
+  std::vector<ExprId> operands;
+  if (at("(")) {
+    if (reg->type != TypeFamily::Timestamp)
+      fail("this Db2 special register does not take an argument");
+    take();
+    const auto &token = current();
+    int precision = -1;
+    const auto end = token.value.data() + token.value.size();
+    const auto parsed = std::from_chars(token.value.data(), end, precision);
+    if (token.kind != TokenKind::Number || parsed.ec != std::errc{} || parsed.ptr != end ||
+        precision < 0 || precision > 12)
+      fail("Db2 CURRENT TIMESTAMP precision must be an integer from 0 to 12", DiagnosticCode::InvalidQueryShape);
+    const auto number = take();
+    operands.push_back(node({ExprKind::Number, number.range, std::to_string(precision), {}, {}}));
+    expect(")");
+  }
+  return node({ExprKind::Db2SpecialRegister, {start, previous().range.end}, std::string(reg->name), {}, std::move(operands)});
 }
 
 Parser::DmlGrammar Db2Parser::dmlGrammar() const {

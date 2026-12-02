@@ -6767,6 +6767,47 @@ void duckDbWildcardModifiers() {
   CHECK(formatSql(dialect, formatted.sql, {}, formatting).sql == formatted.sql);
   CHECK((names(formatted.sql) == std::vector<std::string>{"A", "Area"}));
 }
+void db2SpecialRegisters() {
+  constexpr auto d = Dialect::Db2;
+  const std::string source =
+      "select current schema, current_sqlid_alias.current_schema, current sqlid, "
+      "current timestamp(12), CURRENT_TIMESTAMP, CURRENT_TIME, CURRENT DATE, "
+      "current function path, current isolation, current server, current member, SESSION_USER "
+      "from current_sqlid_alias;";
+  const auto parsed = compile(d, source);
+  success(*parsed);
+  CHECK(projection(*parsed).kind == ExprKind::Db2SpecialRegister && projection(*parsed).value == "CURRENT SCHEMA");
+  CHECK(projection(*parsed, 1).kind == ExprKind::Name);
+  CHECK(projection(*parsed, 2).value == projection(*parsed).value);
+  const auto type = [&](std::size_t index) -> const SqlType & {
+    return parsed->model.types.get(projection(*parsed, index).sqlType);
+  };
+  CHECK(type(0).family == TypeFamily::VarCharacter && type(0).length == 128 &&
+        type(0).nullability == Nullability::NotNull);
+  CHECK(type(3).family == TypeFamily::Timestamp && type(3).precision == 12 &&
+        type(3).timeZone == TimeZoneKind::Without);
+  CHECK(type(4).precision == 6 && type(5).family == TypeFamily::Time && type(5).precision == 0);
+  CHECK(type(6).family == TypeFamily::Date);
+  CHECK(type(7).length == 2048 && type(8).length == 2 && type(8).family == TypeFamily::Character);
+  CHECK(type(9).length == 18 && type(10).bits == 32 && type(11).length == 128);
+  CHECK(dumpAST(*parsed).find("\"db2SpecialRegister\"") != std::string::npos);
+  const auto output = generateSql(parsed->model, d);
+  CHECK(output.ok() && output.sql.find("CURRENT TIMESTAMP(12)") != std::string::npos &&
+        output.sql.find("CURRENT PATH") != std::string::npos);
+  success(*compile(d, output.sql));
+  const auto format = formatSql(d, source);
+  CHECK(format.ok() && format.syntaxSupported && format.sql.find("CURRENT SERVER") != std::string::npos);
+  CHECK(formatSql(d, format.sql).sql == format.sql);
+  CHECK(convertSql(d, d, source).ok());
+  CHECK(!convertSql(d, Dialect::PostgreSQL, source).ok());
+  success(*compile(d, "VALUES CURRENT SCHEMA;"));
+  success(*compile(d, "VALUES CURRENT TIMESTAMP(0), CURRENT TIMESTAMP(1);"));
+  for (const auto *sql : {"VALUES CURRENT TIMESTAMP(13);", "VALUES CURRENT TIMESTAMP(-1);",
+       "VALUES CURRENT TIMESTAMP(1.0);", "VALUES CURRENT TIMESTAMP(?);",
+       "VALUES CURRENT TIMESTAMP(1,2);", "VALUES CURRENT DATE();",
+       "VALUES CURRENT SCHEMA(1);", "VALUES CURRENT FOO;"})
+    CHECK(!compile(d, sql)->ok());
+}
 void db2Frontend() {
   const auto d = Dialect::Db2;
   CHECK(parseDialectProfile("Db2")->dialect == d);
@@ -6885,6 +6926,7 @@ int main() {
   const std::vector<std::pair<const char *, std::function<void()>>> tests = {
       {"dialects", dialects},
       {"Db2 frontend preserves native identifiers and read semantics", db2Frontend},
+      {"Db2 special registers retain session and datetime types", db2SpecialRegisters},
       {"MariaDB RETURNING binds the write target and respects version limits", mariaDbReturning},
       {"H2 EXPLAIN retains the planned statement and execution mode", h2Explain},
       {"YugabyteDB table primary key and split bound metadata", yugabyteTableLayout},

@@ -357,6 +357,7 @@ const char *kind(ExprKind k) {
     return "arrayConstructor";
   case ExprKind::Subscript:
     return "subscript";
+  case ExprKind::Db2SpecialRegister: return "db2SpecialRegister";
   case ExprKind::MergeAction:
     return "mergeAction";
   case ExprKind::Quantified:

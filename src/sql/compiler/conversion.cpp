@@ -1519,6 +1519,10 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     std::vector<ModelExpression> appended;
     std::optional<std::vector<bool>> predicateContext;
     for (auto &e : q.expressions) {
+      if (source != target && e.kind == ExprKind::Db2SpecialRegister) {
+        issue(errors, e.origin, "Db2 " + e.value + " requires an explicit target session or clock mapping");
+        continue;
+      }
       if (source != target && e.aggregateInputOrder) {
         issue(errors, e.origin, "aggregate ORDER BY requires equivalent target ordering and NULL semantics");
         continue;

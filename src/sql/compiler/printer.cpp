@@ -1,6 +1,7 @@
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "sqlserver_alter_index.hpp"
 #include "mysql_online_ddl.hpp"
+#include "db2_registers.hpp"
 #include "navidog/sql/compiler/compiler.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include "parser.hpp"
@@ -572,6 +573,24 @@ class Printer {
         continue;
       }
       switch (e.kind) {
+      case ExprKind::Db2SpecialRegister: {
+        const auto *reg = db2SpecialRegister(e.value);
+        if (!db2() || program.sourceDialect != dialect || !reg)
+          fail("Db2 special registers require the source session semantics");
+        put(reg->name);
+        if (!e.operands.empty()) {
+          const auto &precision = q.expressions.at(e.operands.front());
+          if (reg->type != TypeFamily::Timestamp || e.operands.size() != 1 ||
+              precision.kind != ExprKind::Number || precision.value.empty() || precision.value.size() > 2 ||
+              precision.value.find_first_not_of("0123456789") != std::string::npos ||
+              std::stoi(precision.value) > 12)
+            fail("invalid Db2 CURRENT TIMESTAMP precision", DiagnosticCode::InvalidQueryShape);
+          put("(");
+          put(precision.value);
+          put(")");
+        }
+        break;
+      }
       case ExprKind::MergeAction:
         if (pg() && program.sourceDialect == dialect && e.value == "MERGE_ACTION")
           put("MERGE_ACTION()");

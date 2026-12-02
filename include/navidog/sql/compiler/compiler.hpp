@@ -258,7 +258,8 @@ enum class ExprKind {
   OracleCursorAttribute,
   Collate, // one scalar operand and the name of the explicitly selected collation.
   DuckDbLambda,
-  PostgresJsonPredicate
+  PostgresJsonPredicate,
+  Db2SpecialRegister
 };
 // Subscript.value stores one kind per bracket pair. Operands start with the
 // base expression, followed by the indices and written slice bounds in order.

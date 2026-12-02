@@ -72,6 +72,11 @@ int main() {
       expect(complete(d, "SELECT * FROM orders WITH R|"), "RR", CompletionKind::Keyword);
       expect(complete(d, "SELECT * FROM orders WITH RR USE AND KEEP UP|"), "UPDATE LOCKS", CompletionKind::Keyword);
       expect(complete(d, "SELECT * FROM orders FOR RE|"), "READ ONLY", CompletionKind::Keyword);
+      expect(complete(d, "VALUES CUR|"), "CURRENT SCHEMA", CompletionKind::Keyword);
+      expect(complete(d, "VALUES CURRENT TIM|"), "TIMESTAMP", CompletionKind::Keyword);
+      expect(complete(d, "SELECT CURRENT IS| FROM orders"), "ISOLATION", CompletionKind::Keyword);
+      check(!find(complete(d, "SELECT t.CUR| FROM orders t", &catalog, "SALES"),
+                  "CURRENT SCHEMA", CompletionKind::Keyword), "qualified Db2 expression offered a session register");
       expect(complete(d, "SELECT count_b| FROM orders"), "COUNT_BIG", CompletionKind::Function);
       expect(complete(d, "SELECT CAST(amount AS decf|) FROM orders"), "DECFLOAT", CompletionKind::Type);
       const auto cs = complete(d, "SELECT * FROM orders WITH CS |");

@@ -1,4 +1,5 @@
 #include "parser.hpp"
+#include "db2_registers.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
@@ -1173,6 +1174,25 @@ class Inference {
       type.family=TypeFamily::Decimal; // Oracle NUMBER without declared precision or scale.
       type.nullability=Nullability::NotNull;
       break;
+    case ExprKind::Db2SpecialRegister: {
+      const auto *reg = db2SpecialRegister(e.value);
+      if (!reg) break;
+      type.family = reg->type;
+      if (reg->type == TypeFamily::Integer) {
+        type.bits = reg->size;
+        type.unsignedInteger = false;
+      } else if (reg->type == TypeFamily::Timestamp) {
+        type.precision = e.operands.empty() ? reg->size : std::stoi(q.expressions.at(e.operands.front()).value);
+        type.timeZone = TimeZoneKind::Without;
+      } else if (reg->type == TypeFamily::Time) {
+        type.precision = 0;
+        type.timeZone = TimeZoneKind::Without;
+      } else if (reg->size) {
+        type.length = reg->size;
+      }
+      type.nullability = Nullability::NotNull;
+      break;
+    }
     case ExprKind::MergeAction: {
       static const auto actionType=catalogTypeFromText(Dialect::SQLServer,"nvarchar(10)").value_or(SqlType{});
       type=c.dialect == Dialect::PostgreSQL ? catalogTypeFromText(Dialect::PostgreSQL,"text").value_or(SqlType{}) : actionType;
