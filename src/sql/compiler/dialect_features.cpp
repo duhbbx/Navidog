@@ -3,7 +3,7 @@
 namespace navidog::sql::compiler {
 namespace {
 
-enum class MinimumVersion { Any, MySql8, MySql8_0_13, MySql8_0_19, MariaDb10_6, TiDb3, TiDb8_5, TiDb8_5_7, Postgres12, Postgres14, Postgres19, Oracle19_28, Oracle23, Oracle26ai, SqlServer2022, SqlServerCompatibility160, SqlServer2025 };
+enum class MinimumVersion { Any, MySql8, MySql8_0_13, MySql8_0_19, MariaDb10_6, TiDb3, TiDb8_5, TiDb8_5_7, Postgres12, Postgres14, Postgres19, Oracle19_28, Oracle23, Oracle26ai, SqlServer2022, SqlServerCompatibility110, SqlServerCompatibility160, SqlServer2025 };
 
 std::optional<MinimumVersion> featureVersion(DialectProfile profile, SqlFeature feature) {
   using Version = MinimumVersion;
@@ -92,6 +92,10 @@ std::optional<MinimumVersion> featureVersion(DialectProfile profile, SqlFeature 
     if (profile.dialect == Dialect::SQLServer && profile.extension == SqlExtension::None)
       return Version::SqlServerCompatibility160;
     break;
+  case SqlFeature::SqlServerApproxPercentiles:
+    if (profile.dialect == Dialect::SQLServer && profile.extension == SqlExtension::None)
+      return Version::SqlServerCompatibility110;
+    break;
   case SqlFeature::SqlServerDistinctComparison:
     if (profile.dialect == Dialect::SQLServer && profile.extension == SqlExtension::None)
       return Version::SqlServer2022;
@@ -127,6 +131,8 @@ bool meetsMinimumVersion(const LanguageOptions &options, MinimumVersion version)
     return !options.oracleMajor || *options.oracleMajor >= 26 ||
         (*options.oracleMajor == 23 && options.oracleReleaseUpdate.value_or(26) >= 26);
   case MinimumVersion::SqlServer2022: return options.sqlServerAtLeast(16);
+  case MinimumVersion::SqlServerCompatibility110:
+    return options.sqlServerAtLeast(16) && options.sqlServerCompatibilityLevel.value_or(110) >= 110;
   case MinimumVersion::SqlServerCompatibility160:
     return options.sqlServerAtLeast(16) &&
            (!options.sqlServerCompatibilityLevel || *options.sqlServerCompatibilityLevel >= 160);
@@ -199,6 +205,9 @@ std::optional<SqlServerJsonSyntax> sqlServerJsonSyntax(std::string_view name) {
   if (name == "JSON_OBJECTAGG") return SqlServerJsonSyntax{SqlFeature::SqlServerJsonAggregate, true};
   if (name == "JSON_ARRAYAGG") return SqlServerJsonSyntax{SqlFeature::SqlServerJsonAggregate, false};
   return {};
+}
+bool sqlServerApproxPercentile(std::string_view name) {
+  return name == "APPROX_PERCENTILE_CONT" || name == "APPROX_PERCENTILE_DISC";
 }
 
 } // namespace navidog::sql::compiler

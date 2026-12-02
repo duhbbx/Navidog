@@ -59,6 +59,10 @@ const std::unordered_map<std::string,Entry> &registry() {
       add(name,agg,PG,2,2);
     for (auto name:{"MODE","PERCENTILE_DISC","PERCENTILE_CONT"})
       out.at(name).info.requiresWithinGroup=true;
+    for (auto name : {"APPROX_PERCENTILE_CONT", "APPROX_PERCENTILE_DISC"}) {
+      add(name, agg, SS, 2, 2, ValueType::Unknown, false, false, false, FunctionVolatility::Volatile);
+      out.at(name).info.requiresWithinGroup = true;
+    }
     add("UNNEST",RoutineKind::TableFunction,PG,1,1,ValueType::Unknown);
     for (const auto *name : {"SUPPRESS_REDUNDANT_UPDATES_TRIGGER", "TSVECTOR_UPDATE_TRIGGER",
                              "TSVECTOR_UPDATE_TRIGGER_COLUMN"})

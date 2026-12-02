@@ -1811,6 +1811,67 @@ void oracleGroupedWildcards() {
   success(*unqualified);
   CHECK(unqualified->model.front().groupBy.size() == 2);
 }
+void sqlServerApproximatePercentiles() {
+  constexpr auto ss = Dialect::SQLServer;
+  LanguageOptions current;
+  current.sqlServerMajor = 16;
+  current.sqlServerCompatibilityLevel = 110;
+  const std::string query =
+      "SELECT APPROX_PERCENTILE_CONT(.95) WITHIN GROUP (ORDER BY CAST(10 AS decimal(12,2)) DESC) AS c, "
+      "APPROX_PERCENTILE_DISC(5e-1) WITHIN GROUP (ORDER BY CAST(12 AS bigint) ASC) AS d;";
+  const auto parsed = compile(ss, query, current);
+  success(*parsed);
+  const auto &root = parsed->model.front();
+  const auto &continuous = root.expressions.at(root.projections.at(0).expression);
+  const auto &discrete = root.expressions.at(root.projections.at(1).expression);
+  CHECK(continuous.withinGroup && continuous.withinGroup->descending && discrete.withinGroup);
+  const auto &continuousType = parsed->model.types.get(continuous.sqlType);
+  const auto &discreteType = parsed->model.types.get(discrete.sqlType);
+  CHECK(continuousType.family == TypeFamily::Floating && continuousType.bits == 64);
+  CHECK(discreteType.family == TypeFamily::Integer && discreteType.bits == 64);
+  CHECK(discreteType.nullability == Nullability::Nullable);
+
+  auto legacy = current;
+  legacy.sqlServerMajor = 15;
+  auto compatibility = current;
+  compatibility.sqlServerCompatibilityLevel = 100;
+  CHECK(has(*compile(ss, query, legacy), DiagnosticCode::UnsupportedVersion));
+  CHECK(has(*compile(ss, query, compatibility), DiagnosticCode::UnsupportedVersion));
+  const auto native = generateSql(parsed->model, ss);
+  CHECK(native.ok() && native.sql.find("WITHIN GROUP") != std::string::npos);
+  success(*compile(ss, native.sql, current));
+  CHECK(!generateSql(parsed->model, Dialect::PostgreSQL).ok());
+  ConversionOptions conversion;
+  conversion.language = current;
+  CHECK(convertSql(ss, ss, query, conversion).ok());
+  CHECK(!convertSql(ss, Dialect::PostgreSQL, query, conversion).ok());
+  conversion.targetLanguage = legacy;
+  CHECK(!convertSql(ss, ss, query, conversion).ok());
+  FormatOptions format;
+  format.language = current;
+  const auto formatted = formatSql(ss, query, {}, format);
+  CHECK(formatted.ok() && formatted.syntaxSupported);
+  success(*compile(ss, formatted.sql, current));
+  CHECK(formatSql(ss, formatted.sql, {}, format).sql == formatted.sql);
+
+  for (const auto *fraction : {"0", "1", "0.5", "+0.5", "-0", "1.0e0", "1.0e-2"}) {
+    const auto sql = "SELECT APPROX_PERCENTILE_DISC(" + std::string(fraction) +
+                     ") WITHIN GROUP (ORDER BY CAST(7 AS money))";
+    success(*compile(ss, sql, current));
+  }
+  for (const auto *fraction : {"1.01", "-0.001", "@p", "'0.5'", "1/2", "NULL", "1, 2", "DISTINCT 0.5"})
+    CHECK(!compile(ss, "SELECT APPROX_PERCENTILE_CONT(" + std::string(fraction) +
+                    ") WITHIN GROUP (ORDER BY CAST(7 AS int))", current)->ok());
+  for (const auto *sql : {
+      "SELECT APPROX_PERCENTILE_DISC(0.5)",
+      "SELECT APPROX_PERCENTILE_DISC(0.5) OVER ()",
+      "SELECT APPROX_PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY CAST(7 AS int)) OVER ()",
+      "SELECT APPROX_PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY CAST(7 AS int), CAST(8 AS int))",
+      "SELECT APPROX_PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY CAST(7 AS int) NULLS LAST)",
+      "SELECT APPROX_PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY CAST(7 AS decimal(10,2)))",
+      "SELECT APPROX_PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY CAST('a' AS varchar(8)))"})
+    CHECK(!compile(ss, sql, current)->ok());
+}
 void tiDbHistoricalQueries() {
   constexpr auto ti = Dialect::TiDB;
   MemoryCatalog catalog;
@@ -6622,6 +6683,7 @@ int main() {
       {"Oracle 26ai grouping positions respect session state and preserve grouping constants", oracleGroupingPositions},
       {"Oracle GROUP BY ALL derives whole eligible SELECT expressions", oracleGroupingAll},
       {"Oracle grouped wildcards expand verified slots without adding invisible fields", oracleGroupedWildcards},
+      {"SQL Server approximate percentiles bind fractions, ordering and versioned return types", sqlServerApproximatePercentiles},
       {"TiDB historical transaction scope tracks script and physical reads", tiDbHistoricalTransactions},
       {"SQL Server ranked full-text row sources expose KEY and RANK", sqlServerRankedFullTextRows},
       {"MySQL and TiDB JSON membership preserves predicate precedence", mysqlJsonMembership},

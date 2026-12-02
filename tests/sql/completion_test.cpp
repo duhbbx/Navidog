@@ -4848,6 +4848,30 @@ int main() {
       expect(at("ALTER SESSION SET GROUP_BY_POSITION_ENABLED = TR|", modern), "TRUE", CompletionKind::Keyword);
     }
     {
+      constexpr auto ss = Dialect::SQLServer;
+      CompletionOptions current;
+      current.language.sqlServerMajor = 16;
+      current.language.sqlServerCompatibilityLevel = 110;
+      MemoryCatalog catalog;
+      catalog.tables.push_back({"app", "dbo", "orders", {{"amount", ValueType::Integer}}});
+      const auto at = [&](std::string sql, const CompletionOptions &language) {
+        lastCompletionInput = sql;
+        const auto cursor = sql.find('|');
+        sql.erase(cursor, 1);
+        return completeSql(ss, sql, cursor, &catalog, {"app", "dbo", ss}, language);
+      };
+      expect(at("SELECT APPROX_PERCENTILE_C|", current), "APPROX_PERCENTILE_CONT", CompletionKind::Function);
+      expect(at("SELECT APPROX_PERCENTILE_DISC(|)", current), "0.5", CompletionKind::Snippet);
+      expect(at("SELECT APPROX_PERCENTILE_DISC(0.5) W|", current), "WITHIN GROUP", CompletionKind::Keyword);
+      expect(at("SELECT APPROX_PERCENTILE_DISC(0.5) WITHIN GROUP (ORD|", current), "ORDER BY", CompletionKind::Keyword);
+      expect(at("SELECT APPROX_PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY o.am|) FROM orders o", current),
+             "amount", CompletionKind::Column);
+      auto old = current;
+      old.language.sqlServerCompatibilityLevel = 100;
+      check(!find(at("SELECT APPROX_PERCENTILE_C|", old), "APPROX_PERCENTILE_CONT", CompletionKind::Function),
+            "SQL Server suggested WITHIN GROUP below compatibility level 110");
+    }
+    {
       CompletionOptions duck;
       duck.language.extension = SqlExtension::DuckDb;
       auto catalog = fixture();

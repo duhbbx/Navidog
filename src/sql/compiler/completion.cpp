@@ -4795,11 +4795,19 @@ class Completer {
     return false;
   }
   bool orderedSetGrammar() {
-    if (dialect!=Dialect::PostgreSQL || quotedPrefix || parameterPrefix ||
+    const bool approximate = featureStatus(dialect, options.language, SqlFeature::SqlServerApproxPercentiles) == FeatureStatus::Available;
+    if ((!approximate && dialect!=Dialect::PostgreSQL) || quotedPrefix || parameterPrefix ||
         !qualifier.empty() || before.size()<3) return false;
     const auto i=before.size()-1;
+    if (approximate && isSymbol(before[i], "(") &&
+        (wordAt(before, i-1, "APPROX_PERCENTILE_CONT") || wordAt(before, i-1, "APPROX_PERCENTILE_DISC"))) {
+      expect = Expect::FixedKeywords;
+      for (const auto *value : {"0.1", "0.5", "0.9"})
+        add(value, value, "percentile fraction", CompletionKind::Snippet, 150);
+      return true;
+    }
     if (wordAt(before,i,"WITHIN") && isSymbol(before[i-1],")"))
-      keywordChoices=options.language.calciteExtensions?std::vector<std::string>{"GROUP","DISTINCT"}:
+      keywordChoices=!approximate && options.language.calciteExtensions?std::vector<std::string>{"GROUP","DISTINCT"}:
           std::vector<std::string>{"GROUP"};
     else if (i>=2 && isSymbol(before[i],"(") && wordAt(before,i-1,"GROUP") && wordAt(before,i-2,"WITHIN"))
       keywordChoices={"ORDER BY"};
@@ -4814,16 +4822,20 @@ class Completer {
         if (isSymbol(before[open],")")) ++depth;
         if (isSymbol(before[open],"(") && --depth==0) break;
       }
-      if (!open || depth ||
-          (!wordAt(before,open-1,"MODE") && !wordAt(before,open-1,"PERCENTILE_DISC") &&
-           !wordAt(before,open-1,"PERCENTILE_CONT"))) return false;
+      if (!open || depth) return false;
+      const bool supported = approximate ?
+          wordAt(before, open-1, "APPROX_PERCENTILE_DISC") || wordAt(before, open-1, "APPROX_PERCENTILE_CONT") :
+          wordAt(before,open-1,"MODE") || wordAt(before,open-1,"PERCENTILE_DISC") ||
+          wordAt(before,open-1,"PERCENTILE_CONT");
+      if (!supported) return false;
       const auto end=skipHorizontal(result.replacement.end);
       const auto next=std::find_if(tokens.begin(),tokens.end(),[&](const auto &token) {
         return token.kind!=TokenKind::Comment && token.range.begin>=end;
       });
       if (next!=tokens.end() && next->kind==TokenKind::Word && fold(next->value)=="WITHIN") return false;
       const std::string clause="WITHIN GROUP (ORDER BY ";
-      add("WITHIN GROUP",clause+")","ordered-set aggregate",CompletionKind::Keyword,150,clause.size());
+      add("WITHIN GROUP",clause+")",approximate ? "approximate percentile ordering" : "ordered-set aggregate",
+          CompletionKind::Keyword,150,clause.size());
     } else return false;
     expect=Expect::FixedKeywords;
     return true;
@@ -8051,6 +8063,9 @@ class Completer {
         const auto json = sqlServerJsonSyntax(builtin.name);
         if (json && featureStatus(dialect, options.language, json->feature) != FeatureStatus::Available)
           continue;
+        if (sqlServerApproxPercentile(builtin.name) && (quotedPrefix ||
+            featureStatus(dialect, options.language, SqlFeature::SqlServerApproxPercentiles) != FeatureStatus::Available))
+          continue;
       }
       if (dialect == Dialect::MySQL && builtin.name == "JSON_VALUE" && !options.language.mySqlAtLeast(8, 0, 21))
         continue;
@@ -8075,7 +8090,8 @@ class Completer {
         const bool mode=builtin.name=="MODE";
         const auto lead=name+(mode?"(":"(0.5")+") WITHIN GROUP (ORDER BY ";
         const bool opened=end<source.size() && source[end]=='(';
-        add(builtin.name,opened?name:lead+")","PostgreSQL ordered-set aggregate",
+        add(builtin.name,opened?name:lead+")",dialect == Dialect::SQLServer ?
+            "SQL Server approximate percentile" : "PostgreSQL ordered-set aggregate",
             CompletionKind::Function,110,opened?name.size():mode?lead.size():name.size()+1,
             !opened && !mode?3:0);
       } else if (qualifier.empty()) {

@@ -1746,6 +1746,26 @@ class Inference {
         type.nullability = e.jsonConstructor->aggregate ? Nullability::Unknown : Nullability::NotNull;
         break;
       }
+      if (c.dialect == Dialect::SQLServer && e.withinGroup && op &&
+          sqlServerApproxPercentile(op->name) && operands.size() == 2) {
+        const auto &order = operands.back();
+        const auto opaque = order.opaqueName.size() == 1 ? asciiUpper(order.opaqueName.front()) : std::string{};
+        const bool money = opaque == "MONEY" || opaque == "SMALLMONEY";
+        const bool continuous = op->name == "APPROX_PERCENTILE_CONT";
+        const bool numeric = order.family == TypeFamily::Integer || order.family == TypeFamily::Decimal ||
+                             order.family == TypeFamily::Floating || money;
+        const bool known = order.family != TypeFamily::Unknown && order.family != TypeFamily::Null;
+        if (order.arrayDimensions || (known && !numeric))
+          c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands.back()).origin,
+                   "SQL Server approximate percentiles require a numeric ORDER BY expression");
+        else if (!continuous && !money && (order.family == TypeFamily::Decimal ||
+                 (order.family == TypeFamily::Floating && order.bits == 64)))
+          c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands.back()).origin,
+                   "APPROX_PERCENTILE_DISC does not accept decimal or float(53) ordering");
+        type = continuous ? catalogTypeFromText(Dialect::SQLServer, "float(53)").value_or(SqlType{}) : order;
+        type.nullability = Nullability::Nullable;
+        break;
+      }
       if (e.withinGroup && op && op->requiresWithinGroup &&
           operands.size()==op->minArguments &&
           (!e.routineResolved || e.routineSchema=="pg_catalog")) {

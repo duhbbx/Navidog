@@ -4,6 +4,32 @@
 #include <charconv>
 
 namespace navidog::sql::compiler {
+namespace {
+bool unitFraction(std::string_view text, bool negative) {
+  if (text.empty() || text.size() > 512) return false;
+  int exponent = 0;
+  if (const auto at = text.find_first_of("eE"); at != std::string_view::npos) {
+    auto suffix = text.substr(at + 1);
+    if (!suffix.empty() && suffix.front() == '+') suffix.remove_prefix(1);
+    const auto *end = suffix.data() + suffix.size();
+    const auto parsed = std::from_chars(suffix.data(), end, exponent);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || exponent < -1000 || exponent > 1000) return false;
+    text = text.substr(0, at);
+  }
+  std::string digits(text);
+  auto point = digits.find('.');
+  if (point == std::string::npos) point = digits.size();
+  else digits.erase(point, 1);
+  if (digits.empty() || digits.find_first_not_of("0123456789") != std::string::npos) return false;
+  const auto first = digits.find_first_not_of('0');
+  if (first == std::string::npos) return true;
+  if (negative) return false;
+  const int integralDigits = int(point) + exponent - int(first);
+  return integralDigits <= 0 || (integralDigits == 1 && digits[first] == '1' &&
+                                digits.find_first_not_of('0', first + 1) == std::string::npos);
+}
+}
+
 ExprId Parser::starRocksQualify(const SelectStatement &select) {
   for (const auto &projection : select.projections) {
     const auto &item = context_.ast.expression(projection.expression);
@@ -623,19 +649,27 @@ ExprId Parser::window(ExprId base) {
       (at("OVER") || at("FILTER") || at("WITHIN")))
     fail("scalar JSON constructors and conversions do not accept aggregate/window clauses");
   const bool withinGroup=at("WITHIN") && at("GROUP",1);
+  const auto &baseExpression = context_.ast.expression(base);
+  const bool sqlServerApprox = context_.dialect == Dialect::SQLServer && baseExpression.kind == ExprKind::Call &&
+      baseExpression.name.size() == 1 && !baseExpression.name.front().quoted &&
+      sqlServerApproxPercentile(asciiUpper(context_.ast.identifier(baseExpression.name.front().identifier)));
+  if (sqlServerApprox &&
+      featureStatus(context_.dialect, context_.options, SqlFeature::SqlServerApproxPercentiles) != FeatureStatus::Available)
+    fail("approximate percentiles require SQL Server 2022 and compatibility level 110 or later",
+         DiagnosticCode::UnsupportedVersion);
   if (withinGroup) {
     auto call=context_.ast.expression(base);
     const auto isName=[&](const NamePart &part,std::string_view expected) {
       return canonicalIdentifier(context_.dialect,
           std::string(context_.ast.identifier(part.identifier)),part.quoted)==expected;
     };
-    if (context_.dialect!=Dialect::PostgreSQL || call.kind!=ExprKind::Call ||
+    if (!sqlServerApprox && (context_.dialect!=Dialect::PostgreSQL || call.kind!=ExprKind::Call ||
         call.name.empty() || call.name.size()>2 ||
-        (call.name.size()==2 && !isName(call.name.front(),"pg_catalog")))
-      fail("WITHIN GROUP requires a supported PostgreSQL aggregate",DiagnosticCode::UnsupportedSyntax);
+        (call.name.size()==2 && !isName(call.name.front(),"pg_catalog"))))
+      fail("WITHIN GROUP requires a supported native aggregate",DiagnosticCode::UnsupportedSyntax);
     const auto &name=call.name.back();
     const bool mode=isName(name,"mode");
-    if (!mode && !isName(name,"percentile_disc") && !isName(name,"percentile_cont"))
+    if (!sqlServerApprox && !mode && !isName(name,"percentile_disc") && !isName(name,"percentile_cont"))
       fail("unknown PostgreSQL ordered-set aggregate in this frontend",DiagnosticCode::UnsupportedSyntax);
     const bool star=call.operands.size()==1 &&
         context_.ast.expression(call.operands.front()).kind==ExprKind::Star &&
@@ -648,6 +682,17 @@ ExprId Parser::window(ExprId base) {
       fail("MODE takes no direct arguments before WITHIN GROUP");
     if (!mode && (call.operands.size()!=1 || star))
       fail("percentile requires one direct fraction argument");
+    if (sqlServerApprox) {
+      const auto &fraction = context_.ast.expression(call.operands.front());
+      const bool signedLiteral = fraction.kind == ExprKind::Unary && fraction.operands.size() == 1 &&
+          (fraction.value == "-" || fraction.value == "+");
+      const auto &literal = signedLiteral ? context_.ast.expression(fraction.operands.front()) : fraction;
+      if (literal.kind != ExprKind::Number || !unitFraction(literal.value, signedLiteral && fraction.value == "-")) {
+        context_.report(DiagnosticCode::InvalidQueryShape, fraction.range,
+                        "approximate percentile requires a numeric literal between 0 and 1");
+        throw ParseFailure{};
+      }
+    }
     take();
     take();
     expect("(");
@@ -659,6 +704,7 @@ ExprId Parser::window(ExprId base) {
     ordering.descending=eat("DESC");
     if (!ordering.descending) eat("ASC");
     if (eat("NULLS")) {
+      if (sqlServerApprox) fail("SQL Server WITHIN GROUP does not allow an explicit NULL ordering");
       if (eat("FIRST")) ordering.nulls="FIRST";
       else { expect("LAST"); ordering.nulls="LAST"; }
     }

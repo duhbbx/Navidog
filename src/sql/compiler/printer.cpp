@@ -1307,12 +1307,13 @@ class Printer {
           break;
         }
         if (e.withinGroup) {
-          if (!pg()) fail("target cannot preserve this ordered-set aggregate");
           const auto op=builtinOperator(dialect,e.name,e.nameQuoted,e.operands.size());
+          const bool approximate = mssql() && program.sourceDialect == dialect && op && sqlServerApproxPercentile(op->name);
+          if (!pg() && !approximate) fail("target cannot preserve this ordered-set aggregate");
           if (e.distinct || !op || !op->requiresWithinGroup || e.operands.size()!=op->minArguments)
             fail("invalid ordered-set arguments",DiagnosticCode::InvalidQueryShape);
           const auto &order=*e.withinGroup;
-          if (!order.nulls.empty() && order.nulls!="FIRST" && order.nulls!="LAST")
+          if (!order.nulls.empty() && (approximate || (order.nulls!="FIRST" && order.nulls!="LAST")))
             fail("invalid ordered-set NULL ordering",DiagnosticCode::InvalidQueryShape);
           put("(");
           std::string suffix=order.descending?" DESC":"";
