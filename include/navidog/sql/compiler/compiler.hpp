@@ -292,9 +292,11 @@ struct WindowOrdering {
   std::string nulls;
   bool explicitAscending = false;
 };
-struct PostgresAggregateOrder {
+enum class AggregateOrderPlacement { ArgumentList, WithinGroup };
+struct AggregateInputOrder {
   std::size_t arguments = 0; // Remaining operands are row ordering keys.
   std::vector<WindowOrdering> ordering;
+  AggregateOrderPlacement placement = AggregateOrderPlacement::ArgumentList;
 };
 enum class ListAggOverflow { Default, Error, Truncate };
 enum class ListAggOverflowCount { Default, WithCount, WithoutCount };
@@ -455,7 +457,7 @@ struct Expr {
   std::optional<WindowSource> windowSource = {};
   std::shared_ptr<const OracleListAgg> oracleListAgg = {};
   std::shared_ptr<const MySqlGroupConcat> mysqlGroupConcat = {};
-  std::shared_ptr<const PostgresAggregateOrder> postgresAggregateOrder = {};
+  std::shared_ptr<const AggregateInputOrder> aggregateInputOrder = {};
   std::shared_ptr<const SqlServerFullTextPredicate> sqlServerFullText = {};
   // MATCH columns followed by the AGAINST search expression.
   std::optional<MySqlFullTextMode> mySqlFullText = {};
@@ -2297,7 +2299,7 @@ struct ModelExpression {
   bool implicitCaseElse = false;
   std::shared_ptr<const OracleListAgg> oracleListAgg = {};
   std::shared_ptr<const MySqlGroupConcat> mysqlGroupConcat = {};
-  std::shared_ptr<const PostgresAggregateOrder> postgresAggregateOrder = {};
+  std::shared_ptr<const AggregateInputOrder> aggregateInputOrder = {};
   std::shared_ptr<const SqlServerFullTextPredicate> sqlServerFullText = {};
   // MATCH columns followed by the AGAINST search expression.
   std::optional<MySqlFullTextMode> mySqlFullText = {};
@@ -2314,7 +2316,7 @@ struct ModelExpression {
     if (jsonConstructor && jsonConstructor->ordering)
       return operands.size() >= jsonConstructor->ordering->size()
           ? operands.size() - jsonConstructor->ordering->size() : 0;
-    return postgresAggregateOrder ? postgresAggregateOrder->arguments : operands.size();
+    return aggregateInputOrder ? aggregateInputOrder->arguments : operands.size();
   }
 };
 struct ModelProjection {

@@ -1280,11 +1280,15 @@ class Printer {
           }
           break;
         }
-        if (e.postgresAggregateOrder) {
-          const auto &aggregate = *e.postgresAggregateOrder;
-          if (!pg() || program.sourceDialect != dialect)
-            fail("aggregate ORDER BY requires native PostgreSQL ordering semantics");
+        if (e.aggregateInputOrder) {
+          const auto &aggregate = *e.aggregateInputOrder;
+          const bool withinGroup = aggregate.placement == AggregateOrderPlacement::WithinGroup;
+          if (program.sourceDialect != dialect || (withinGroup ? !mssql() : !pg()))
+            fail("aggregate ORDER BY requires its native input ordering semantics");
           const auto count = aggregate.arguments;
+          if (withinGroup && (e.name.size() != 1 || asciiUpper(e.name.front()) != "STRING_AGG" ||
+                              count != 2 || e.distinct))
+            fail("invalid ordered SQL Server STRING_AGG shape", DiagnosticCode::InvalidQueryShape);
           if (!count || count > e.operands.size() || aggregate.ordering.empty() ||
               aggregate.ordering.size() != e.operands.size() - count || e.withinGroup)
             fail("invalid aggregate ORDER BY shape", DiagnosticCode::InvalidQueryShape);
@@ -1294,7 +1298,7 @@ class Printer {
             const auto &order = aggregate.ordering[i - 1];
             std::string direction = order.descending ? " DESC" : order.explicitAscending ? " ASC" : "";
             if (!order.nulls.empty()) {
-              if (order.nulls != "FIRST" && order.nulls != "LAST")
+              if (withinGroup || (order.nulls != "FIRST" && order.nulls != "LAST"))
                 fail("invalid aggregate NULL ordering", DiagnosticCode::InvalidQueryShape);
               direction += " NULLS " + order.nulls;
             }
@@ -1302,7 +1306,7 @@ class Printer {
             child(e.operands[count + i - 1]);
             if (i > 1) text(", ");
           }
-          text(" ORDER BY ");
+          text(withinGroup ? ") WITHIN GROUP (ORDER BY " : " ORDER BY ");
           for (std::size_t i = count; i > 0; --i) {
             child(e.operands[i - 1]);
             if (i > 1) text(", ");

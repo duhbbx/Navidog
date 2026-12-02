@@ -866,7 +866,7 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
     for (const auto &e : q.expressions) {
       if (e.oracleListAgg) context.fail(e.origin, "Oracle LISTAGG must use the database optimizer");
       if (e.mysqlGroupConcat) context.fail(e.origin, "GROUP_CONCAT must use the database optimizer");
-      if (e.postgresAggregateOrder)
+      if (e.aggregateInputOrder)
         context.fail(e.origin, "aggregate ORDER BY must use the database optimizer");
       if (e.kind == compiler::ExprKind::NamedArgument || e.kind == compiler::ExprKind::OutputArgument)
         context.fail(e.origin, "named and output routine arguments must use the database optimizer");

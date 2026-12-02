@@ -683,7 +683,7 @@ public:
       out.jsonConstructor = e.jsonConstructor;
       out.oracleListAgg = e.oracleListAgg;
       out.mysqlGroupConcat = e.mysqlGroupConcat;
-      out.postgresAggregateOrder = e.postgresAggregateOrder;
+      out.aggregateInputOrder = e.aggregateInputOrder;
       out.mySqlJsonValue = e.mySqlJsonValue;
       out.sqlServerFullText = e.sqlServerFullText;
       out.mySqlFullText = e.mySqlFullText;

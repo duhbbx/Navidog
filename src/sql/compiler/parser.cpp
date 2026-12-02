@@ -1378,6 +1378,7 @@ ExprId Parser::primary() {
         return oracleListAgg(std::move(name), token.range.begin);
       if (context_.dialect==Dialect::SQLServer && name.size()==1 && !name.front().quoted) {
         const auto function=asciiUpper(context_.ast.identifier(name.front().identifier));
+        if (function == "STRING_AGG") return sqlServerStringAgg(std::move(name), token.range.begin);
         if (function=="CONTAINS" || function=="FREETEXT")
           return sqlServerFullTextPredicate(std::move(name), token.range.begin);
         if (const auto json = sqlServerJsonSyntax(function))
@@ -1420,7 +1421,7 @@ ExprId Parser::primary() {
           }
         }
       }
-      std::shared_ptr<PostgresAggregateOrder> aggregateOrder;
+      std::shared_ptr<AggregateInputOrder> aggregateOrder;
       std::optional<WindowNullTreatmentSyntax> innerNullTreatment;
       std::vector<ExprId> orderKeys;
       if (!eat(")")) {
@@ -1443,7 +1444,7 @@ ExprId Parser::primary() {
                 return context_.ast.expression(id).kind == ExprKind::Star;
               }))
             fail("this argument list cannot have aggregate ORDER BY");
-          aggregateOrder = std::make_shared<PostgresAggregateOrder>();
+          aggregateOrder = std::make_shared<AggregateInputOrder>();
           aggregateOrder->arguments = args.size();
           do {
             if (orderKeys.size() >= context_.options.limits.columnsPerQuery)
@@ -1548,7 +1549,7 @@ ExprId Parser::primary() {
                 std::move(name),
                 std::move(args)};
       call.distinct = distinct;
-      call.postgresAggregateOrder = std::move(aggregateOrder);
+      call.aggregateInputOrder = std::move(aggregateOrder);
       call.windowNullTreatment = innerNullTreatment;
       return node(std::move(call));
     }

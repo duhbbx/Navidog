@@ -1519,7 +1519,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     std::vector<ModelExpression> appended;
     std::optional<std::vector<bool>> predicateContext;
     for (auto &e : q.expressions) {
-      if (source != target && e.postgresAggregateOrder) {
+      if (source != target && e.aggregateInputOrder) {
         issue(errors, e.origin, "aggregate ORDER BY requires equivalent target ordering and NULL semantics");
         continue;
       }

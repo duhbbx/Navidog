@@ -129,9 +129,9 @@ class Grouping {
         for (const auto &order : aggregate.ordering)
           key << order.descending << ':' << order.parenthesizedLiteral << ':';
       }
-      if (e.postgresAggregateOrder) {
-        key << "aggregate-order:" << e.argumentCount() << ':';
-        for (const auto &order : e.postgresAggregateOrder->ordering)
+      if (e.aggregateInputOrder) {
+        key << "aggregate-order:" << int(e.aggregateInputOrder->placement) << ':' << e.argumentCount() << ':';
+        for (const auto &order : e.aggregateInputOrder->ordering)
           key << order.descending << ':' << order.nulls << ':';
       }
       if (e.jsonConstructor) {
@@ -317,7 +317,7 @@ public:
     if (c.dialect == Dialect::PostgreSQL)
       for (const auto &call : q.expressions) {
         budget();
-        if (!call.postgresAggregateOrder || !call.distinct) continue;
+        if (!call.aggregateInputOrder || !call.distinct) continue;
         auto arguments = std::set<std::size_t>{};
         bool resolved = true;
         for (std::size_t i = 0; i < call.argumentCount(); ++i) {

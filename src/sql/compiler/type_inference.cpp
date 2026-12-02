@@ -1678,7 +1678,53 @@ class Inference {
         type.nullability = op->name == "JSON_EXTRACT" ? Nullability::Nullable : Nullability::NotNull;
         break;
       }
-      if (e.postgresAggregateOrder) operands.resize(e.argumentCount());
+      if (e.aggregateInputOrder) operands.resize(e.argumentCount());
+      if (c.dialect == Dialect::SQLServer && op && op->name == "STRING_AGG" &&
+          !e.routineResolved && operands.size() == 2) {
+        const auto isCharacter = [](const SqlType &value) {
+          return value.family == TypeFamily::String || value.family == TypeFamily::Character ||
+                 value.family == TypeFamily::VarCharacter;
+        };
+        const auto national = [&](std::size_t index) -> std::optional<bool> {
+          const auto &value = operands[index];
+          const auto &expr = q.expressions.at(e.operands[index]);
+          return expr.kind == ExprKind::String ? std::optional<bool>{expr.unicodeString} : value.nationalCharacter;
+        };
+        const auto &input = operands.front();
+        const auto &separator = operands.back();
+        const bool text = isCharacter(input);
+        auto unicode = text ? national(0) : std::optional<bool>{};
+        if (!text) {
+          const bool numericOrTemporal = input.family == TypeFamily::Integer || input.family == TypeFamily::Decimal ||
+              input.family == TypeFamily::Numeric || input.family == TypeFamily::Floating ||
+              input.family == TypeFamily::Date || input.family == TypeFamily::Time || input.family == TypeFamily::Timestamp;
+          const bool money = input.opaqueName.size() == 1 &&
+              (asciiUpper(input.opaqueName.front()) == "MONEY" || asciiUpper(input.opaqueName.front()) == "SMALLMONEY");
+          if (numericOrTemporal || money) unicode = true;
+        }
+        const auto location = q.expressions.at(e.operands[1]).origin;
+        if (separator.flavor == "max" || separator.flavor == "TEXT" || separator.flavor == "NTEXT")
+          c.report(DiagnosticCode::InvalidQueryShape, location, "STRING_AGG separator cannot have a large-object type");
+        else if (separator.arrayDimensions ||
+                 (!isCharacter(separator) && separator.family != TypeFamily::Unknown && separator.family != TypeFamily::Null))
+          c.report(DiagnosticCode::InvalidQueryShape, location, "STRING_AGG separator must be a character expression");
+        else if (unicode == false && national(1) == true)
+          c.report(DiagnosticCode::InvalidQueryShape, location,
+                   "STRING_AGG with varchar input requires a non-Unicode separator");
+        type = categoryType(ValueType::String, Nullability::Nullable);
+        if (unicode) {
+          type.family = TypeFamily::VarCharacter;
+          type.nationalCharacter = unicode;
+          type.lengthUnit = *unicode ? LengthUnit::Utf16CodeUnits : LengthUnit::Bytes;
+          if (input.flavor == "max") type.flavor = "max";
+          else type.length = *unicode ? 4000 : 8000;
+          if (text) {
+            type.collation = input.collation;
+            type.characterSet = input.characterSet;
+          }
+        }
+        break;
+      }
       if (c.dialect == Dialect::PostgreSQL && op &&
           (!e.routineResolved || e.routineSchema == "pg_catalog")) {
         if (op->name == "ARRAY_AGG" && operands.size() == 1) {

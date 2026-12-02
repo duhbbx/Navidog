@@ -284,6 +284,7 @@ protected:
   ExprId mySqlLiteral(std::string introducer = {});
   ExprId sqlServerJsonConstructor(QualifiedName, std::size_t begin, SqlServerJsonSyntax);
   ExprId sqlServerFullTextPredicate(QualifiedName, std::size_t begin);
+  ExprId sqlServerStringAgg(QualifiedName, std::size_t begin);
   ExprId sqlServerFullTextSearchTerm();
   ExprId sqlServerFullTextLanguageTerm();
   void sqlServerFullTextTableArguments(SqlServerTableFunctionSyntax &);

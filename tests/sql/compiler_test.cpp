@@ -1811,6 +1811,76 @@ void oracleGroupedWildcards() {
   success(*unqualified);
   CHECK(unqualified->model.front().groupBy.size() == 2);
 }
+void sqlServerOrderedStringAgg() {
+  constexpr auto dialect = Dialect::SQLServer;
+  LanguageOptions language;
+  language.sqlServerMajor = 14;
+  language.sqlServerCompatibilityLevel = 110;
+  const std::string input =
+      "select string_agg(cast(t.name as nvarchar(max)), N' | ') within group "
+      "(order by t.rank_id desc, t.name asc) as names from dbo.employees t;";
+  const auto parsed = compile(dialect, input, language);
+  success(*parsed);
+  const auto &expr = projection(*parsed);
+  CHECK(expr.aggregateInputOrder && expr.argumentCount() == 2 && expr.operands.size() == 4);
+  CHECK(expr.aggregateInputOrder->placement == AggregateOrderPlacement::WithinGroup &&
+        expr.aggregateInputOrder->ordering.front().descending && expr.aggregateInputOrder->ordering.back().explicitAscending);
+  const auto &type = parsed->model.types.get(expr.sqlType);
+  CHECK(type.family == TypeFamily::VarCharacter && type.nationalCharacter == true &&
+        type.lengthUnit == LengthUnit::Utf16CodeUnits && type.flavor == "max" && type.nullability == Nullability::Nullable);
+  CHECK(dumpAST(*parsed).find("\"withinGroupOrder\":{\"arguments\":2") != std::string::npos);
+  CHECK(dumpModel(*parsed).find("\"withinGroupOrder\":{\"arguments\":2") != std::string::npos);
+  const auto emitted = generateSql(parsed->model, dialect);
+  CHECK(emitted.ok() && emitted.sql.find("N' | '") != std::string::npos &&
+        emitted.sql.find(") WITHIN GROUP (ORDER BY ") != std::string::npos);
+  success(*compile(dialect, emitted.sql, language));
+  const auto format = formatSql(dialect, input);
+  CHECK(format.ok() && format.syntaxSupported &&
+        formatSql(dialect, format.sql).sql == format.sql);
+  success(*compile(dialect, format.sql, language));
+  ConversionOptions conversion;
+  conversion.language = language;
+  CHECK(convertSql(dialect, dialect, input, conversion).ok());
+  CHECK(!convertSql(dialect, Dialect::PostgreSQL, input, conversion).ok());
+  const auto legacy = compile(Dialect::PostgreSQL, "SELECT string_agg(name, ' ' ORDER BY id) FROM t;");
+  success(*legacy);
+  CHECK(dumpModel(*legacy).find("\"postgresAggregateOrder\":") != std::string::npos);
+  const auto pg = generateSql(legacy->model, Dialect::PostgreSQL);
+  CHECK(pg.ok() && pg.sql.find("ORDER BY") != std::string::npos && pg.sql.find("WITHIN GROUP") == std::string::npos);
+
+  for (const auto &item : std::vector<std::pair<const char *, int>>{
+      {"SELECT STRING_AGG(CAST('x' AS varchar(12)), ',')", 8000},
+      {"SELECT STRING_AGG(CAST('x' AS nchar(12)), N',')", 4000},
+      {"SELECT STRING_AGG(CAST(7 AS int), ',')", 4000},
+      {"SELECT STRING_AGG(N'a', N',')", 4000},
+      {"SELECT STRING_AGG('a', ',')", 8000},
+      {"SELECT STRING_AGG(N'a', CHAR(13))", 4000}}) {
+    const auto bounded = compile(dialect, item.first, language);
+    success(*bounded);
+    const auto &result = bounded->model.types.get(projection(*bounded).sqlType);
+    CHECK(result.length == item.second && result.nationalCharacter == (item.second == 4000));
+  }
+
+  auto old = language;
+  old.sqlServerMajor = 13;
+  CHECK(has(*compile(dialect, "SELECT STRING_AGG('a', ',')", old), DiagnosticCode::UnsupportedVersion));
+  old = language;
+  old.sqlServerCompatibilityLevel = 100;
+  success(*compile(dialect, "SELECT STRING_AGG('a', ',')", old));
+  CHECK(has(*compile(dialect, input, old), DiagnosticCode::UnsupportedVersion));
+  for (const auto *invalid : {
+      "SELECT STRING_AGG(DISTINCT n, ',') FROM t",
+      "SELECT STRING_AGG(ALL n, ',') FROM t",
+      "SELECT STRING_AGG(n, ',', '|') FROM t",
+      "SELECT STRING_AGG(n, CAST(1 AS int)) FROM t",
+      "SELECT STRING_AGG(n, CAST('x' AS varchar(max))) FROM t",
+      "SELECT STRING_AGG(n, t.delimiter) FROM t",
+      "SELECT STRING_AGG(CAST(n AS varchar(10)), N'|') FROM t",
+      "SELECT STRING_AGG(n, ',') OVER (PARTITION BY k) FROM t",
+      "SELECT STRING_AGG(n, ',') WITHIN GROUP (ORDER BY 1) FROM t",
+      "SELECT STRING_AGG(n, ',') WITHIN GROUP (ORDER BY k NULLS FIRST) FROM t"})
+    CHECK(!compile(dialect, invalid, language)->ok());
+}
 void sqlServerExactPercentiles() {
   constexpr auto ss = Dialect::SQLServer;
   LanguageOptions supported;
@@ -6853,6 +6923,7 @@ int main() {
       {"Oracle 26ai grouping positions respect session state and preserve grouping constants", oracleGroupingPositions},
       {"Oracle GROUP BY ALL derives whole eligible SELECT expressions", oracleGroupingAll},
       {"Oracle grouped wildcards expand verified slots without adding invisible fields", oracleGroupedWildcards},
+      {"SQL Server STRING_AGG keeps ordering and bounded Unicode return type", sqlServerOrderedStringAgg},
       {"SQL Server analytic percentiles bind ordered values and window partitions", sqlServerExactPercentiles},
       {"SQL Server approximate percentiles bind fractions, ordering and versioned return types", sqlServerApproximatePercentiles},
       {"TiDB historical transaction scope tracks script and physical reads", tiDbHistoricalTransactions},

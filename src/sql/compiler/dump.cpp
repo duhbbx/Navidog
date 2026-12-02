@@ -143,10 +143,12 @@ void mySqlFullTextJson(std::ostream &out, std::optional<MySqlFullTextMode> mode)
   const auto name = mySqlFullTextModeName(*mode);
   out << ",\"mySqlFullText\":{\"mode\":" << json(name.empty() ? "DEFAULT" : name) << '}';
 }
-void postgresAggregateOrderJson(std::ostream &out,
-                                const std::shared_ptr<const PostgresAggregateOrder> &aggregate) {
+void aggregateInputOrderJson(std::ostream &out,
+                                const std::shared_ptr<const AggregateInputOrder> &aggregate) {
   if (!aggregate) return;
-  out << ",\"postgresAggregateOrder\":{\"arguments\":" << aggregate->arguments
+  out << (aggregate->placement == AggregateOrderPlacement::WithinGroup
+              ? ",\"withinGroupOrder\":{\"arguments\":"
+              : ",\"postgresAggregateOrder\":{\"arguments\":") << aggregate->arguments
       << ",\"ordering\":[";
   for (std::size_t i = 0; i < aggregate->ordering.size(); ++i) {
     if (i) out << ',';
@@ -2270,7 +2272,7 @@ std::string dumpAST(const Compilation &c) {
     windowJson(out, e.window);windowNullTreatmentJson(out,e.windowNullTreatment);windowValuePositionJson(out,e.windowValuePosition);windowSourceJson(out,e.windowSource);intervalJson(out,e.interval);withinGroupJson(out,e.withinGroup);constructorJson(out,e.jsonConstructor);
     oracleListAggJson(out, e.oracleListAgg);
     groupConcatJson(out, e.mysqlGroupConcat);
-    postgresAggregateOrderJson(out, e.postgresAggregateOrder);
+    aggregateInputOrderJson(out, e.aggregateInputOrder);
     sqlServerFullTextJson(out, e.sqlServerFullText.get());
     mySqlFullTextJson(out, e.mySqlFullText);
     postgresJsonPredicateJson(out, e.postgresJsonPredicate);
@@ -2422,7 +2424,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       windowJson(out, e.window);windowNullTreatmentJson(out,e.windowNullTreatment);windowValuePositionJson(out,e.windowValuePosition);windowSourceJson(out,e.windowSource);intervalJson(out,e.interval);withinGroupJson(out,e.withinGroup);constructorJson(out,e.jsonConstructor);
       oracleListAggJson(out, e.oracleListAgg);
       groupConcatJson(out, e.mysqlGroupConcat);
-      postgresAggregateOrderJson(out, e.postgresAggregateOrder);
+      aggregateInputOrderJson(out, e.aggregateInputOrder);
       sqlServerFullTextJson(out, e.sqlServerFullText.get());
       mySqlFullTextJson(out, e.mySqlFullText);
       postgresJsonPredicateJson(out, e.postgresJsonPredicate);

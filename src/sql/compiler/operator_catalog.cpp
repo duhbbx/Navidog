@@ -321,7 +321,8 @@ std::optional<OperatorInfo> builtinOperator(Dialect dialect,
   const auto uppercaseName = asciiUpper(name[last]);
   if (dialect == Dialect::SQLServer && last < quoted.size() && quoted[last] &&
       (uppercaseName == "JSON_OBJECT" || uppercaseName == "JSON_ARRAY" ||
-       sqlServerExactPercentile(uppercaseName) || sqlServerApproxPercentile(uppercaseName))) return {};
+       uppercaseName == "STRING_AGG" || sqlServerExactPercentile(uppercaseName) ||
+       sqlServerApproxPercentile(uppercaseName))) return {};
   if(last<quoted.size() && quoted[last] && canonicalIdentifier(dialect,name[last],false)!=name[last])return {};
   const bool qualified=name.size()==2;
   const bool nativeSchema = qualified && ((dialect == Dialect::PostgreSQL && name[0] == "pg_catalog") ||
@@ -334,6 +335,8 @@ std::optional<OperatorInfo> builtinOperator(Dialect dialect,
     out.kind = RoutineKind::Window;
     out.volatility = FunctionVolatility::Volatile;
   }
+  if (dialect == Dialect::SQLServer && out.name == "STRING_AGG")
+    out.volatility = FunctionVolatility::Volatile;
   if(out.name=="CURRENT_DATE")out.maxArguments=0;
   if(out.name=="GROUPING")out.maxArguments=(dialect==Dialect::Oracle || dialect==Dialect::SQLServer)?1:dialect==Dialect::PostgreSQL?31:64;
   if (dialect == Dialect::Db2 && out.name == "COALESCE") out.minArguments = 2;
@@ -356,6 +359,8 @@ std::vector<OperatorInfo> builtinOperators(Dialect dialect) {
       info.kind = RoutineKind::Window;
       info.volatility = FunctionVolatility::Volatile;
     }
+    if (dialect == Dialect::SQLServer && info.name == "STRING_AGG")
+      info.volatility = FunctionVolatility::Volatile;
     out.push_back(std::move(info));
   }
   return out;
@@ -414,7 +419,7 @@ RoutineKind callKind(const ModelExpression& e,Dialect dialect) {
   if(e.postgresJson)return RoutineKind::Scalar;
   if(e.routineResolved)return e.routineKind;
   auto op=builtinOperator(dialect,e.name,e.nameQuoted,e.argumentCount());
-  return op ? op->kind : e.postgresAggregateOrder ? RoutineKind::Aggregate : RoutineKind::Unknown;
+  return op ? op->kind : e.aggregateInputOrder ? RoutineKind::Aggregate : RoutineKind::Unknown;
 }
 FunctionVolatility callVolatility(const ModelExpression& e,Dialect dialect) {
   if(e.routineResolved)return e.routineVolatility;

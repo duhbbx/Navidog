@@ -316,17 +316,39 @@ class Semantics {
       }
     }
   }
+  void checkExpressionBudget() {
+    if (++visits > c.options.limits.nodes * 32) {
+      c.report(DiagnosticCode::ResourceLimit, {}, "semantic expression visit limit exceeded");
+      throw CompilationAborted{};
+    }
+    if ((visits & 127u) == 0) checkStop(c);
+  }
   void arity(const ModelStatement &q, const ModelExpression &e) {
     if (e.oracleListAgg || e.mysqlGroupConcat) return;
-    if (e.postgresAggregateOrder) {
+    if (e.aggregateInputOrder) {
       const auto kind = callKind(e, c.dialect);
       if (kind != RoutineKind::Aggregate && kind != RoutineKind::Unknown)
-        report(e, "ORDER BY in an argument list requires a PostgreSQL aggregate");
+        report(e, "aggregate ordering requires a native aggregate call");
     }
     if (e.routineResolved && e.routineSchema!="pg_catalog")
       return;
     auto op=builtinOperator(c.dialect,e.name,e.nameQuoted,e.argumentCount());
     if(!op)return;
+    if (c.dialect == Dialect::SQLServer && op->name == "STRING_AGG" && e.argumentCount() == 2) {
+      std::vector<ExprId> work{e.operands[1]};
+      while (!work.empty()) {
+        checkExpressionBudget();
+        const auto id = work.back();
+        work.pop_back();
+        const auto &part = expr(q, id);
+        if ((part.kind == ExprKind::Name && !part.localSymbol) || part.query ||
+            part.kind == ExprKind::Window || aggregate(part, c.dialect)) {
+          report(part, "STRING_AGG separator cannot depend on a row, query or aggregate");
+          break;
+        }
+        work.insert(work.end(), part.operands.begin(), part.operands.end());
+      }
+    }
     if (c.dialect == Dialect::Db2 && e.argumentCount() == 1 &&
         expr(q, e.operands.front()).kind == ExprKind::Star &&
         (e.distinct || (op->name != "COUNT" && op->name != "COUNT_BIG")))
@@ -671,13 +693,7 @@ class Semantics {
       work.pop_back();
       if (!seen.insert({w.id, w.window, w.aggregate, w.covered}).second)
         continue;
-      if (++visits > c.options.limits.nodes * 32) {
-        c.report(DiagnosticCode::ResourceLimit, {},
-                 "semantic expression visit limit exceeded");
-        throw CompilationAborted{};
-      }
-      if ((visits & 127u) == 0)
-        checkStop(c);
+      checkExpressionBudget();
       const auto &e = expr(q, w.id);
       if (rowLimit && e.kind==ExprKind::Name && !e.localSymbol &&
           ((e.binding && e.binding->scope==q.id) || (!e.binding && !q.scope.parent)))
@@ -737,7 +753,7 @@ class Semantics {
           const auto &body = expr(q, e.operands.front());
           const auto &call = body.kind == ExprKind::AggregateFilter && !body.operands.empty()
                               ? expr(q, body.operands.front()) : body;
-          if (call.postgresAggregateOrder)
+          if (call.aggregateInputOrder)
             report(call, "PostgreSQL does not allow aggregate ORDER BY in a window function");
         }
         if (e.window && !e.operands.empty() && expr(q, e.operands.front()).oracleListAgg &&

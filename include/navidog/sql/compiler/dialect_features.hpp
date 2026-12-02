@@ -29,6 +29,8 @@ enum class SqlFeature {
   SqlServerNamedWindows,
   SqlServerApproxPercentiles,
   SqlServerExactPercentiles,
+  SqlServerStringAgg,
+  SqlServerStringAggOrder,
   SqlServerDistinctComparison,
   SqlServerJsonConstructor,
   SqlServerJsonAggregate,

@@ -4878,6 +4878,18 @@ int main() {
       };
       auto legacyEngine = current;
       legacyEngine.language.sqlServerMajor = 15;
+      expect(at("SELECT STRING_AG|", legacyEngine), "STRING_AGG", CompletionKind::Function);
+      expect(at("SELECT STRING_AGG(amount, ',') W| FROM orders", legacyEngine), "WITHIN GROUP", CompletionKind::Keyword);
+      expect(at("SELECT STRING_AGG(amount, ',') WITHIN GROUP (ORDER BY o.re|) FROM orders o", legacyEngine),
+             "region", CompletionKind::Column);
+      auto limitedAgg = legacyEngine;
+      limitedAgg.language.sqlServerCompatibilityLevel = 100;
+      expect(at("SELECT STRING_AG|", limitedAgg), "STRING_AGG", CompletionKind::Function);
+      check(!find(at("SELECT STRING_AGG(amount, ',') W| FROM orders", limitedAgg),
+                  "WITHIN GROUP", CompletionKind::Keyword), "SQL Server STRING_AGG offered unsupported sort syntax");
+      limitedAgg.language.sqlServerMajor = 13;
+      check(!find(at("SELECT STRING_AG|", limitedAgg), "STRING_AGG", CompletionKind::Function),
+            "SQL Server 2016 offered unsupported STRING_AGG");
       const auto exact = at("SELECT PERCENTILE_C|", legacyEngine);
       const auto *snippet = find(exact, "PERCENTILE_CONT", CompletionKind::Function);
       check(snippet && snippet->insertText.find("OVER ()") != std::string::npos,

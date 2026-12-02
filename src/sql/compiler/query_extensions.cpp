@@ -580,7 +580,7 @@ Parser::windowCallModifiers(ExprId base) {
   const auto status = featureStatus(dialect, context_.options, SqlFeature::WindowNullTreatment);
   std::optional<OperatorInfo> function;
   if (status != FeatureStatus::Unavailable && call.kind == ExprKind::Call &&
-      !call.distinct && !call.withinGroup && !call.postgresAggregateOrder) {
+      !call.distinct && !call.withinGroup && !call.aggregateInputOrder) {
     std::vector<std::string> name;
     std::vector<bool> quoted;
     for (const auto &part : call.name) {
@@ -680,7 +680,7 @@ ExprId Parser::window(ExprId base) {
     const bool star=call.operands.size()==1 &&
         context_.ast.expression(call.operands.front()).kind==ExprKind::Star &&
         context_.ast.expression(call.operands.front()).name.empty();
-    if (call.postgresAggregateOrder)
+    if (call.aggregateInputOrder)
       fail("WITHIN GROUP cannot be combined with aggregate ORDER BY");
     if (call.distinct)
       fail("ordered-set aggregates do not accept DISTINCT");

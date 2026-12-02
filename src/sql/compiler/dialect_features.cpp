@@ -3,7 +3,7 @@
 namespace navidog::sql::compiler {
 namespace {
 
-enum class MinimumVersion { Any, MySql8, MySql8_0_13, MySql8_0_19, MariaDb10_6, TiDb3, TiDb8_5, TiDb8_5_7, Postgres12, Postgres14, Postgres19, Oracle19_28, Oracle23, Oracle26ai, SqlServer2022, SqlServer2012Compatibility110, SqlServer2022Compatibility110, SqlServerCompatibility160, SqlServer2025 };
+enum class MinimumVersion { Any, MySql8, MySql8_0_13, MySql8_0_19, MariaDb10_6, TiDb3, TiDb8_5, TiDb8_5_7, Postgres12, Postgres14, Postgres19, Oracle19_28, Oracle23, Oracle26ai, SqlServer2022, SqlServer2012Compatibility110, SqlServer2017, SqlServer2017Compatibility110, SqlServer2022Compatibility110, SqlServerCompatibility160, SqlServer2025 };
 
 std::optional<MinimumVersion> featureVersion(DialectProfile profile, SqlFeature feature) {
   using Version = MinimumVersion;
@@ -98,6 +98,12 @@ std::optional<MinimumVersion> featureVersion(DialectProfile profile, SqlFeature 
       return feature == SqlFeature::SqlServerApproxPercentiles ? Version::SqlServer2022Compatibility110
                                                                : Version::SqlServer2012Compatibility110;
     break;
+  case SqlFeature::SqlServerStringAgg:
+  case SqlFeature::SqlServerStringAggOrder:
+    if (profile.dialect == Dialect::SQLServer && profile.extension == SqlExtension::None)
+      return feature == SqlFeature::SqlServerStringAgg ? Version::SqlServer2017
+                                                        : Version::SqlServer2017Compatibility110;
+    break;
   case SqlFeature::SqlServerDistinctComparison:
     if (profile.dialect == Dialect::SQLServer && profile.extension == SqlExtension::None)
       return Version::SqlServer2022;
@@ -135,6 +141,9 @@ bool meetsMinimumVersion(const LanguageOptions &options, MinimumVersion version)
   case MinimumVersion::SqlServer2022: return options.sqlServerAtLeast(16);
   case MinimumVersion::SqlServer2012Compatibility110:
     return options.sqlServerAtLeast(11) && options.sqlServerCompatibilityLevel.value_or(110) >= 110;
+  case MinimumVersion::SqlServer2017: return options.sqlServerAtLeast(14);
+  case MinimumVersion::SqlServer2017Compatibility110:
+    return options.sqlServerAtLeast(14) && options.sqlServerCompatibilityLevel.value_or(110) >= 110;
   case MinimumVersion::SqlServer2022Compatibility110:
     return options.sqlServerAtLeast(16) && options.sqlServerCompatibilityLevel.value_or(110) >= 110;
   case MinimumVersion::SqlServerCompatibility160:

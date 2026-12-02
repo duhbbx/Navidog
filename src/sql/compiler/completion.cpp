@@ -4819,8 +4819,9 @@ class Completer {
   bool orderedSetGrammar() {
     const bool exact = featureStatus(dialect, options.language, SqlFeature::SqlServerExactPercentiles) == FeatureStatus::Available;
     const bool approximate = featureStatus(dialect, options.language, SqlFeature::SqlServerApproxPercentiles) == FeatureStatus::Available;
+    const bool concat = featureStatus(dialect, options.language, SqlFeature::SqlServerStringAggOrder) == FeatureStatus::Available;
     const bool postgres = dialect == Dialect::PostgreSQL;
-    if ((!exact && !approximate && !postgres) || quotedPrefix || parameterPrefix ||
+    if ((!exact && !approximate && !concat && !postgres) || quotedPrefix || parameterPrefix ||
         !qualifier.empty() || before.size()<3) return false;
     const auto i=before.size()-1;
     const auto sqlServerPercentile = [&](std::size_t name) {
@@ -4870,12 +4871,14 @@ class Completer {
       if (!open || depth) return false;
       const bool supported = postgres ?
           wordAt(before,open-1,"MODE") || wordAt(before,open-1,"PERCENTILE_DISC") ||
-          wordAt(before,open-1,"PERCENTILE_CONT") : sqlServerPercentile(open - 1);
+          wordAt(before,open-1,"PERCENTILE_CONT") :
+          sqlServerPercentile(open - 1) || (concat && wordAt(before, open - 1, "STRING_AGG") &&
+              (open < 2 || !isSymbol(before[open - 2], ".")));
       if (!supported || existing("WITHIN")) return false;
       const std::string clause="WITHIN GROUP (ORDER BY ";
       const bool analytic = exact && sqlServerExactPercentile(fold(before[open - 1].value));
       add("WITHIN GROUP",clause + (analytic ? ") OVER ()" : ")"),
-          postgres ? "ordered-set aggregate" : "SQL Server percentile ordering",
+          postgres ? "ordered-set aggregate" : "SQL Server aggregate ordering",
           CompletionKind::Keyword,150,clause.size());
     } else return false;
     expect=Expect::FixedKeywords;
@@ -8106,6 +8109,9 @@ class Completer {
     if (procedure || site == Invocation::ExecuteScalar || (!qualifier.empty() && !nativeScope)) return;
     for (const auto &builtin:builtinOperators(dialect)) {
       if (dialect == Dialect::SQLServer) {
+        if (builtin.name == "STRING_AGG" && (quotedPrefix ||
+            featureStatus(dialect, options.language, SqlFeature::SqlServerStringAgg) != FeatureStatus::Available))
+          continue;
         const auto json = sqlServerJsonSyntax(builtin.name);
         if (json && featureStatus(dialect, options.language, json->feature) != FeatureStatus::Available)
           continue;
