@@ -47,9 +47,10 @@ class Printer {
     put(" WITH PARSER ");
     identifier(*index.parser);
   }
-  void tableIndex(const ModelStatement &q, const BasicTableIndex<std::string> &definition) {
+  void tableIndex(const ModelStatement &q, const BasicTableIndex<std::string> &definition, bool guard = false) {
     if (definition.mysqlSpecialIndex) mysqlSpecialIndexPrefix(*definition.mysqlSpecialIndex);
     put(definition.unique?"UNIQUE KEY":"KEY");
+    if (guard) put(" IF NOT EXISTS");
     if (definition.name) {
       put(" ");
       identifier(*definition.name);
@@ -5640,11 +5641,34 @@ void Printer::ddl(const ModelStatement &q) {
         column(q, *a.column);
         break;
       case AlterKind::AddIndex:
-        if (!a.index || !a.index->mysqlSpecialIndex)
+        if (!a.index)
           fail("ADD INDEX missing its index definition", DiagnosticCode::InvalidQueryShape);
+        if (program.sourceDialect != dialect || !hasFeatureGrammar(program.sourceProfile(), SqlFeature::MySqlAlterIndex))
+          fail("ADD INDEX requires a native MySQL-family target");
+        if (a.ifNotExists && !mysqlAlterIndexGuard(dialect, a.kind, a.index->unique))
+          fail("target cannot preserve ADD INDEX IF NOT EXISTS");
         put("ADD ");
-        tableIndex(q, *a.index);
+        tableIndex(q, *a.index, a.ifNotExists);
         break;
+      case AlterKind::DropIndex:
+      case AlterKind::RenameIndex: {
+        if (program.sourceDialect != dialect || !hasFeatureGrammar(program.sourceProfile(), SqlFeature::MySqlAlterIndex))
+          fail("index maintenance requires a native MySQL-family target");
+        const bool rename = a.kind == AlterKind::RenameIndex;
+        if (!a.name || (rename && !a.newName))
+          fail("index maintenance needs an index name", DiagnosticCode::InvalidQueryShape);
+        put(rename ? "RENAME INDEX " : "DROP INDEX ");
+        if (a.ifExists) {
+          if (!mysqlAlterIndexGuard(dialect, a.kind)) fail("target cannot preserve index IF EXISTS");
+          put("IF EXISTS ");
+        }
+        identifier(*a.name);
+        if (rename) {
+          put(" TO ");
+          identifier(*a.newName);
+        }
+        break;
+      }
       case AlterKind::DropColumn:
         if (!a.name)
           fail("DROP missing column");

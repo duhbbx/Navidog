@@ -199,7 +199,7 @@ void Parser::mysqlSpecialIndexOptions(BasicMySqlSpecialIndex<NamePart> &index) {
   expect("PARSER");
   index.parser = namePart();
 }
-BasicTableIndex<NamePart> Parser::tableIndex() {
+BasicTableIndex<NamePart> Parser::tableIndex(const QualifiedName *alterTarget, bool *ifNotExists) {
   syntaxNode();
   BasicTableIndex<NamePart> index;
   index.origin.begin=current().range.begin;
@@ -208,6 +208,23 @@ BasicTableIndex<NamePart> Parser::tableIndex() {
   if (!eat("KEY")) {
     if (index.mysqlSpecialIndex) eat("INDEX");
     else expect("INDEX");
+  }
+  if (ifNotExists) {
+    const auto offer = [&](const char *word) {
+      if (completionNameAhead()) nameCompletionProbe_->keywords = {word};
+    };
+    const bool guard = mysqlAlterIndexGuard(context_.dialect, AlterKind::AddIndex, index.unique);
+    if (guard) offer("IF NOT EXISTS");
+    if (at("IF")) {
+      if (!guard) fail("ADD INDEX IF NOT EXISTS is unavailable for this dialect and index kind",
+                       DiagnosticCode::UnsupportedSyntax);
+      take();
+      offer("NOT EXISTS");
+      expect("NOT");
+      offer("EXISTS");
+      expect("EXISTS");
+      *ifNotExists = true;
+    }
   }
   if (!at("USING") && nameToken()) index.name=namePart();
   const auto readMethod=[&] {
@@ -229,6 +246,10 @@ BasicTableIndex<NamePart> Parser::tableIndex() {
     if (at("("))
       fail("inline functional indexes require expression-key support",DiagnosticCode::UnsupportedSyntax);
     IndexElement key;
+    if (alterTarget && completionNameAhead()) {
+      noteTableColumn(*alterTarget);
+      nameCompletionProbe_->kind = NameCompletionKind::MySqlAlterIndexColumn;
+    }
     const auto column=namePart();
     key.expression=node({ExprKind::Name,column.range,"",{column},{}});
     if (eat("(")) {
@@ -1419,6 +1440,8 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
 void Parser::alterDdl(Statement &s, DdlSyntax &d) {
   const auto g = ddlGrammar();
   const bool maria = context_.dialect == Dialect::MariaDB;
+  const bool indexAlter = hasFeatureGrammar({context_.dialect, context_.options.extension},
+                                          SqlFeature::MySqlAlterIndex);
   const bool viewDefinitionSupported = g.sqlserver || g.oceanbase ||
       context_.dialect == Dialect::MySQL || maria;
   if (viewDefinitionSupported) mysqlViewHeader(d, true);
@@ -1486,6 +1509,38 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
       take();
       action.kind = AlterKind::AddIndex;
       action.index = tableIndex();
+    } else if (indexAlter && at("ADD") &&
+        (at("INDEX", 1) || at("KEY", 1) ||
+         (at("UNIQUE", 1) && (at("INDEX", 2) || at("KEY", 2))))) {
+      take();
+      action.kind = AlterKind::AddIndex;
+      action.index = tableIndex(&d.name, &action.ifNotExists);
+    } else if (indexAlter && (at("DROP") || at("RENAME")) &&
+               (at("INDEX", 1) || at("KEY", 1))) {
+      const bool rename = eat("RENAME");
+      if (!rename) expect("DROP");
+      take();
+      action.kind = rename ? AlterKind::RenameIndex : AlterKind::DropIndex;
+      const bool guard = mysqlAlterIndexGuard(context_.dialect, action.kind);
+      if (at("IF")) {
+        if (!guard) fail("index IF EXISTS is unavailable for this ALTER TABLE action",
+                         DiagnosticCode::UnsupportedSyntax);
+        take();
+        if (completionNameAhead()) nameCompletionProbe_->keywords = {"EXISTS"};
+        expect("EXISTS");
+        action.ifExists = true;
+      }
+      if (completionNameAhead()) {
+        noteTableColumn(d.name);
+        nameCompletionProbe_->kind = NameCompletionKind::MySqlAlterIndexName;
+        if (guard && !action.ifExists) nameCompletionProbe_->keywords = {"IF EXISTS"};
+      }
+      action.name = namePart();
+      if (rename) {
+        if (completionNameAhead()) nameCompletionProbe_->keywords = {"TO"};
+        expect("TO");
+        action.newName = namePart();
+      }
     } else if (eat("ADD")) {
       const bool columnKeyword = eat("COLUMN");
       if (eat("IF")) {

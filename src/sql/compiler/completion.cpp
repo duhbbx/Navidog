@@ -3566,6 +3566,8 @@ class Completer {
         choices.insert(choices.end(), {"ADD FULLTEXT INDEX", "ADD SPATIAL INDEX"});
       if (hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::MySqlOnlineDdl))
         choices.insert(choices.end(), {"ALGORITHM", "LOCK"});
+      if (hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::MySqlAlterIndex))
+        choices.insert(choices.end(), {"ADD INDEX", "ADD UNIQUE INDEX", "DROP INDEX", "RENAME INDEX"});
       if (pg || ms || family) choices.push_back("ALTER COLUMN");
       if (pg && options.language.extension == SqlExtension::None)
         choices.insert(choices.end(), {"ENABLE ROW LEVEL SECURITY", "DISABLE ROW LEVEL SECURITY",
@@ -3664,6 +3666,12 @@ class Completer {
     const bool drop=word(action,"DROP"), alter=word(action,"ALTER"), rename=word(action,"RENAME");
     const bool modify=word(action,"MODIFY"), change=word(action,"CHANGE");
     const bool addColumn=word(action,"ADD");
+    if ((addColumn || drop || rename) && action + 1 == before.size() && qualifier.empty() &&
+        !quotedPrefix && hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::MySqlAlterIndex)) {
+      add("INDEX", "INDEX ", "table index", CompletionKind::Keyword, 150);
+      add("KEY", "KEY ", "table index", CompletionKind::Keyword, 145);
+      if (addColumn) add("UNIQUE INDEX", "UNIQUE INDEX ", "unique table index", CompletionKind::Keyword, 145);
+    }
     if (mysqlSpecialIndexes && addColumn && qualifier.empty()) {
       const auto kind = action + 1;
       const bool fulltext = word(kind, "FULLTEXT");
@@ -6571,6 +6579,43 @@ class Completer {
           }
         }
       }
+      return;
+    }
+    if (nameSite.kind == NameCompletionKind::MySqlAlterIndexName) {
+      expect = Expect::FixedKeywords;
+      if (!parameterPrefix && qualifier.empty()) {
+        if (!quotedPrefix) keywordChoices = std::move(nameSite.keywords);
+        if (catalog && !nameSite.columnTable.empty()) {
+          const auto indexes = catalog->listTableIndexes(names, nameSite.columnTable, options.maxCatalogEntries + 1);
+          result.truncated |= indexes.size() > options.maxCatalogEntries;
+          for (std::size_t i = 0; i < std::min(indexes.size(), options.maxCatalogEntries); ++i) {
+            stop();
+            const auto &index = indexes[i];
+            if (asciiUpper(index) != "PRIMARY")
+              add(index, spelling(index, quotedPrefix), nameSite.columnTable.back(), CompletionKind::Index, 148);
+          }
+        }
+      }
+      return;
+    }
+    if (nameSite.kind == NameCompletionKind::MySqlAlterIndexColumn) {
+      expect = Expect::ColumnList;
+      const auto fill = [&](const TableDefinition &table) {
+        for (const auto &column : table.columns) {
+          stop();
+          if (listColumns.size() >= options.maxCatalogEntries) {
+            result.truncated = true;
+            break;
+          }
+          listColumns.push_back(column.name);
+        }
+      };
+      if (cursorQuery && cursorQuery->kind == StatementKind::Alter && !cursorQuery->tables.empty() &&
+          cursorQuery->tables.back().definition)
+        fill(*cursorQuery->tables.back().definition);
+      else if (catalog)
+        if (const auto table = catalog->findTable(names, nameSite.columnTable)) fill(*table);
+      if (const auto list = openColumnList()) excludeEarlierListColumns(*list);
       return;
     }
     if (nameSite.sqlServerIndexPartitionExpression) {

@@ -92,7 +92,8 @@ enum class NameCompletionKind {
   None, Relation, RowSource, RowFunction, TableQuery, Table, View, MaterializedView, Procedure,
   TableColumn, TriggerFunction, FunctionObject, ProcedureObject, RoutineObject, QualifiedRelationColumn,
   LockRelation, Package, IndexRelation, MySqlHandlerName, MySqlHandlerIndex,
-  SqlServerAlterIndexName, SqlServerAlterIndexRelation, SqlServerStatisticsName, SqlServerDropStatisticsName
+  SqlServerAlterIndexName, SqlServerAlterIndexRelation, SqlServerStatisticsName, SqlServerDropStatisticsName,
+  MySqlAlterIndexName, MySqlAlterIndexColumn
 };
 struct CallArgumentSite {
   std::vector<std::string> routine;
@@ -464,7 +465,8 @@ private:
   void referenceTail(BasicConstraint<NamePart, QualifiedName> &);
   bool constraintStart() const;
   void columnList(std::vector<NamePart> &);
-  BasicTableIndex<NamePart> tableIndex();
+  BasicTableIndex<NamePart> tableIndex(const QualifiedName *alterTarget = nullptr,
+                                      bool *ifNotExists = nullptr);
   std::optional<BasicMySqlSpecialIndex<NamePart>> mysqlSpecialIndex();
   void mysqlSpecialIndexOptions(BasicMySqlSpecialIndex<NamePart> &);
   void createDdl(Statement &, DdlSyntax &);

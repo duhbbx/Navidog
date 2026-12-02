@@ -9,6 +9,7 @@ enum class SqlFeature {
   MySqlSpecialIndex,
   MySqlFullTextSearch,
   MySqlOnlineDdl,
+  MySqlAlterIndex,
   BoundedRecursiveUnion,
   PostgresJsonOperators,
   PostgresJsonPathOperators,
@@ -33,6 +34,10 @@ bool hasFeatureGrammar(DialectProfile profile, SqlFeature feature);
 // Resolve the feature against the selected server version and compatibility mode.
 FeatureStatus featureStatus(Dialect dialect, const LanguageOptions &options, SqlFeature feature);
 bool oracleExistenceGuardObject(ObjectKind);
+bool mysqlAlterIndexGuard(Dialect, AlterKind, bool unique = false);
+constexpr bool mysqlIndexAlteration(AlterKind kind) {
+  return kind == AlterKind::AddIndex || kind == AlterKind::DropIndex || kind == AlterKind::RenameIndex;
+}
 bool windowSupportsNullTreatment(Dialect, std::string_view nativeName);
 bool windowSupportsIgnoringNulls(Dialect);
 bool windowSupportsLastPosition(Dialect);

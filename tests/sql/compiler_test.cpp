@@ -1638,6 +1638,54 @@ void oracleSessionSettings() {
   CHECK(failed->model.at(failed->model.roots.back() - 1).context.schema == "MAIN");
 }
 
+void mysqlFamilyAlterIndexes() {
+  constexpr auto mysql = Dialect::MySQL, maria = Dialect::MariaDB, tidb = Dialect::TiDB, ocean = Dialect::OceanBase;
+  const auto basic = "ALTER TABLE jobs ADD KEY ix_contact (contact(8)), ADD UNIQUE INDEX ix_number (number DESC);";
+  const auto change = "ALTER TABLE jobs RENAME KEY ix_contact TO ix_current; ALTER TABLE jobs DROP INDEX ix_current;";
+  for (const auto dialect : {mysql, maria, tidb, ocean}) {
+    MemoryCatalog catalog;
+    catalog.tables.push_back({"app", "app", "jobs", {{"contact", ValueType::String}, {"number", ValueType::Integer}}});
+    const NameResolutionContext names{"app", "app", dialect};
+    const auto parsed = compile(dialect, basic, {}, &catalog, names);
+    success(*parsed);
+    const auto &actions = parsed->model.front().ddl->actions;
+    CHECK(actions.size() == 2 && actions[0].kind == AlterKind::AddIndex && actions[1].kind == AlterKind::AddIndex);
+    CHECK(actions[0].index->keys.front().prefixLength && actions[1].index->unique);
+    CHECK(actions[1].index->keys.front().descending);
+    const auto emitted = generateSql(parsed->model, dialect);
+    CHECK(emitted.ok() && emitted.sql.find("UNIQUE KEY") != std::string::npos);
+    success(*compile(dialect, emitted.sql, {}, &catalog, names));
+    auto ddl = compile(dialect, change);
+    success(*ddl);
+    CHECK(ddl->model.front().ddl->actions.front().kind == AlterKind::RenameIndex);
+    CHECK(ddl->model.at(ddl->model.roots.back() - 1).ddl->actions.front().kind == AlterKind::DropIndex);
+    CHECK(convertSql(dialect, dialect, change).ok());
+    CHECK(!convertSql(dialect, Dialect::PostgreSQL, basic).ok());
+    const auto formatted = formatSql(dialect, change, {});
+    CHECK(formatted.ok() && formatted.syntaxSupported);
+    success(*compile(dialect, formatted.sql, {}, &catalog, names));
+    CHECK(has(*compile(dialect, "ALTER TABLE jobs ADD INDEX ix_missing (misspelled);", {}, &catalog, names),
+              DiagnosticCode::UnknownColumn));
+    const std::string sameStatement =
+        "ALTER TABLE jobs ADD INDEX ix_priority (priority), ADD COLUMN priority INT;";
+    if (dialect == tidb)
+      CHECK(has(*compile(dialect, sameStatement, {}, &catalog, names), DiagnosticCode::UnknownColumn));
+    else
+      success(*compile(dialect, sameStatement, {}, &catalog, names));
+  }
+  const std::string addGuard = "ALTER TABLE jobs ADD INDEX IF NOT EXISTS idx (number);";
+  for (auto d : {maria, tidb}) {
+    const auto parsed = compile(d, addGuard);
+    success(*parsed);
+    CHECK(parsed->model.front().ddl->actions.front().ifNotExists);
+    success(*compile(d, "ALTER TABLE jobs DROP KEY IF EXISTS idx;"));
+    CHECK(convertSql(d, d, addGuard).ok());
+  }
+  for (auto d : {mysql, ocean}) CHECK(has(*compile(d, addGuard), DiagnosticCode::UnsupportedSyntax));
+  success(*compile(maria, "ALTER TABLE jobs ADD UNIQUE INDEX IF NOT EXISTS idx (number), RENAME INDEX IF EXISTS old TO newer;"));
+  CHECK(has(*compile(tidb, "ALTER TABLE jobs ADD UNIQUE INDEX IF NOT EXISTS idx (number);"), DiagnosticCode::UnsupportedSyntax));
+  CHECK(has(*compile(tidb, "ALTER TABLE jobs RENAME INDEX IF EXISTS idx TO newer;"), DiagnosticCode::UnsupportedSyntax));
+}
 void mysqlOnlineAlterDirectives() {
   constexpr auto mysql = Dialect::MySQL, maria = Dialect::MariaDB;
   const std::string sql = "alter table jobs algorithm inplace, add column priority int, lock=none;";
@@ -5934,6 +5982,7 @@ int main() {
       {"Oracle routine existence guards preserve signatures and implicit commits", oracleRoutineExistenceGuards},
       {"MySQL index access classes preserve FULLTEXT parsers and spatial key constraints", mySqlSpecialIndexes},
       {"MySQL and MariaDB ALTER TABLE algorithms and locks retain effective native controls", mysqlOnlineAlterDirectives},
+      {"MySQL-family index changes preserve keys, guards, and each engine's input shape", mysqlFamilyAlterIndexes},
       {"MySQL and MariaDB MATCH AGAINST preserves native search modes and validates known columns", mySqlFullTextSearches},
       {"TiDB historical reads keep their own timestamp and catalog context", tiDbHistoricalQueries},
       {"TiDB EXPLAIN retains format, execution and connection semantics", tiDbExplainQueries},

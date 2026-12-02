@@ -1047,9 +1047,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
             "FULLTEXT and SPATIAL indexes need an explicit target access method and parser mapping");
     if (q.ddl && source != target)
       for (const auto &action : q.ddl->actions)
-        if (action.index && action.index->mysqlSpecialIndex)
-          issue(errors, action.index->mysqlSpecialIndex->origin,
-                "FULLTEXT and SPATIAL indexes need an explicit target access method and parser mapping");
+        if (mysqlIndexAlteration(action.kind))
+          issue(errors, action.origin, "ALTER INDEX actions require a matching access method and deployment policy");
     if (q.ddl && q.ddl->mysqlViewOptions && source != target)
       issue(errors, q.origin, "view algorithm, definer and security require an explicit target mapping");
     if (q.ddl && q.ddl->mysqlLoadableFunction && source != target)

@@ -62,6 +62,26 @@ void expect(const CompletionResult &r, const std::string &label,
 int main() {
   try {
     {
+      MemoryCatalog catalog;
+      catalog.tables.push_back({"app", "app", "jobs", {{"contact", ValueType::String}, {"number", ValueType::Integer}}});
+      catalog.objects.push_back({CatalogObjectKind::Index, "app", "app", "ix_contact", "jobs"});
+      for (const auto dialect : {Dialect::MySQL, Dialect::MariaDB, Dialect::TiDB, Dialect::OceanBase}) {
+        expect(complete(dialect, "ALTER TABLE jobs ADD IN|", &catalog, "app"), "INDEX", CompletionKind::Keyword);
+        expect(complete(dialect, "ALTER TABLE jobs ADD INDEX ix_num (num|)", &catalog, "app"),
+               "number", CompletionKind::Column);
+        expect(complete(dialect, "ALTER TABLE jobs DROP INDEX ix_c|", &catalog, "app"),
+               "ix_contact", CompletionKind::Index);
+        expect(complete(dialect, "ALTER TABLE jobs RENAME KEY ix_contact T|", &catalog, "app"),
+               "TO", CompletionKind::Keyword);
+      }
+      expect(complete(Dialect::TiDB, "ALTER TABLE jobs ADD INDEX IF N|", &catalog, "app"),
+             "NOT EXISTS", CompletionKind::Keyword);
+      expect(complete(Dialect::MariaDB, "ALTER TABLE jobs DROP INDEX I|", &catalog, "app"),
+             "IF EXISTS", CompletionKind::Keyword);
+      check(!find(complete(Dialect::OceanBase, "ALTER TABLE jobs DROP INDEX I|", &catalog, "app"),
+                  "IF EXISTS", CompletionKind::Keyword), "OceanBase inherited unsupported index guards");
+    }
+    {
       const auto suggest = [&](Dialect dialect, std::string sql, LanguageOptions language = {}) {
         lastCompletionInput = sql;
         const auto cursor = sql.find('|');

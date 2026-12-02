@@ -1277,7 +1277,9 @@ enum class AlterKind {
   DisableRowSecurity,
   ForceRowSecurity,
   NoForceRowSecurity,
-  AddIndex
+  AddIndex,
+  DropIndex,
+  RenameIndex
 };
 enum class DropBehavior { Default, Cascade, Restrict, CascadeConstraints };
 enum class RowPolicyAction { Create, Alter, Rename, Drop };

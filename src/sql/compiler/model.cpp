@@ -2833,10 +2833,12 @@ public:
       if (std::any_of(ddl.actions.begin(), ddl.actions.end(), [](const auto &action) { return bool(action.index); })) {
         Visible indexScope = visible;
         auto indexShape = ddlShape;
-        if (visible.size() == 1 &&
-            std::any_of(ddl.actions.begin(), ddl.actions.end(), [](const auto &action) { return !action.index; })) {
-          // A MySQL ALTER executes as a single schema change. Even an ADD
-          // INDEX written first sees columns added or changed later.
+        if (visible.size() == 1 && c.dialect != Dialect::TiDB &&
+            std::any_of(ddl.actions.begin(), ddl.actions.end(), [](const auto &action) {
+              return !mysqlIndexAlteration(action.kind);
+            })) {
+          // TiDB checks index columns against the input table. The other
+          // MySQL-family frontends bind them against the final change.
           auto table = m.tables.at(visible.front());
           TableDefinition result;
           if (table.definition) result = *table.definition;

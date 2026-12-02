@@ -1,6 +1,7 @@
 #include "navidog/sql/compiler/script_context.hpp"
 #include "navidog/sql/compiler/conversion.hpp"
 #include "parser.hpp"
+#include "navidog/sql/compiler/dialect_features.hpp"
 #include <algorithm>
 #include <iterator>
 #include <map>
@@ -1165,7 +1166,7 @@ std::optional<Diagnostic> applyTableAlterations(
   if (ddl.actions.empty() && !ddl.mysqlAlterDirectives.empty() && !ddl.partition && !ddl.partitionOperation)
     return {};
   if (!ddl.actions.empty() && std::all_of(ddl.actions.begin(), ddl.actions.end(),
-        [](const auto &action) { return action.kind == AlterKind::AddIndex; })) return {};
+        [](const auto &action) { return mysqlIndexAlteration(action.kind); })) return {};
   // Constraint changes/dependencies need a dedicated key model. Never
   // keep a primary-key exemption after an unmodeled ALTER.
   table.primaryKeyKnown = false;
@@ -1174,7 +1175,7 @@ std::optional<Diagnostic> applyTableAlterations(
     auto type=*column.sqlType;type.nullability=Nullability::Unknown;column.sqlType=std::make_shared<const SqlType>(std::move(type));
   }
   for (const auto &action : ddl.actions) {
-    if (action.kind == AlterKind::AddIndex) continue;
+    if (mysqlIndexAlteration(action.kind)) continue;
     const auto *name = action.name ? &*action.name : nullptr;
     if (!name && isMySqlDialect(dialect) && action.kind == AlterKind::ModifyColumn && action.column)
       name = &action.column->name;

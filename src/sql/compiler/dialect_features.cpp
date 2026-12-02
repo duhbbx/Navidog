@@ -22,6 +22,9 @@ std::optional<MinimumVersion> featureVersion(DialectProfile profile, SqlFeature 
         profile.extension == SqlExtension::None)
       return Version::Any;
     break;
+  case SqlFeature::MySqlAlterIndex:
+    if (profile.extension == SqlExtension::None && isMySqlDialect(profile.dialect)) return Version::Any;
+    break;
   case SqlFeature::BoundedRecursiveUnion:
     if (profile.extension != SqlExtension::None) break;
     if (profile.dialect == Dialect::MySQL) return Version::MySql8_0_19;
@@ -120,6 +123,11 @@ bool oracleExistenceGuardObject(ObjectKind kind) {
   default:
     return false;
   }
+}
+bool mysqlAlterIndexGuard(Dialect dialect, AlterKind kind, bool unique) {
+  if (dialect == Dialect::MariaDB) return true;
+  return dialect == Dialect::TiDB &&
+      (kind == AlterKind::DropIndex || (kind == AlterKind::AddIndex && !unique));
 }
 
 std::optional<PostgresJsonOperator> postgresJsonOperator(std::string_view spelling) {
