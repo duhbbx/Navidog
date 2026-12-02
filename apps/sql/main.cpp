@@ -114,7 +114,7 @@ int main(int argc, char **argv) {
   bool mysqlIgnoreSpace = false;
   std::optional<std::pair<int, int>> mariaDbVersion;
   std::optional<MySqlVersion> mySqlVersion;
-  std::optional<int> sqlServerMajor, postgresMajor;
+  std::optional<int> sqlServerMajor, postgresMajor, oracleMajor, oracleReleaseUpdate;
   std::optional<int> sqliteVersionNumber;
   navidog::sql::optimizer::LocalRow bindings;
   navidog::sql::optimizer::LocalExchangeSpec exchange;
@@ -127,7 +127,7 @@ int main(int argc, char **argv) {
                  "[--ast|--model|--emit source-dialect|--convert "
                  "target-dialect|--optimize|--emit-plan|--evaluate [--bind number|true|false|null]...|--format] [--style file] "
                  "[--preset Readable|Compact|Expanded] [--dump-format-config] [--calcite-extensions] [--mysql-ignore-space] "
-                  "[--mariadb-version major.minor] [--mysql-version major.minor[.patch]] [--postgres-major major] [--sqlserver-major major] [--sqlite-version major.minor[.patch]] [file|-]\n"
+                  "[--mariadb-version major.minor] [--mysql-version major.minor[.patch]] [--postgres-major major] [--oracle-version major.update] [--sqlserver-major major] [--sqlite-version major.minor[.patch]] [file|-]\n"
                  "       navidog-sql --dialect postgresql --evaluate --exchange-key column "
                  "[--exchange-key column]... [--exchange-partitions 4] [file|-]\n"
                  "       navidog-sql --dialect postgresql --rewrite-materialized-view declarations.sql "
@@ -178,6 +178,14 @@ int main(int argc, char **argv) {
         std::cerr << "--mysql-version requires major.minor or major.minor.patch\n";
         return 2;
       }
+    } else if (arg == "--oracle-version" && i + 1 < argc) {
+      const auto release = parseMySqlVersion(argv[++i]);
+      if (!release) {
+        std::cerr << "--oracle-version requires major.update\n";
+        return 2;
+      }
+      oracleMajor = release->major;
+      oracleReleaseUpdate = release->minor;
     } else if ((arg == "--sqlserver-major" || arg == "--postgres-major") && i + 1 < argc) {
       const std::string_view value = argv[++i];
       const auto end = value.data() + value.size();
@@ -324,6 +332,8 @@ int main(int argc, char **argv) {
   options.mySqlVersion = mySqlVersion;
   options.sqlServerMajor = sqlServerMajor;
   options.postgresMajor = postgresMajor;
+  options.oracleMajor = oracleMajor;
+  options.oracleReleaseUpdate = oracleReleaseUpdate;
   options.sqliteVersionNumber = sqliteVersionNumber;
   options.calciteExtensions=calciteExtensions;
   options.mysqlIgnoreSpace=mysqlIgnoreSpace;

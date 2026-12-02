@@ -96,15 +96,8 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
       sql::compiler::LanguageOptions options;
       options.extension = compilerExtensionFor(profile.driver);
       if (profile.driver == DatabaseKind::SQLite) configureSqliteCompiler(options);
-      options.postgresMajor = compilerPostgresMajor(profile.driver, profile.version, profile.detectedVersion);
-      options.mysqlLegacyLockPriority = compilerMysqlLegacyLockPriority(
-          profile.driver, profile.version, profile.detectedVersion);
-      options.oracleMajor = compilerOracleMajor(profile.driver, profile.version, profile.detectedVersion);
-      options.sqlServerMajor = compilerSqlServerMajor(profile.driver, profile.version, profile.detectedVersion);
-      options.mariaDbVersion = compilerMariaDbVersion(
-          profile.driver, profile.version, profile.detectedVersion, profile.serverVersion);
-      options.mySqlVersion = compilerMySqlVersion(
-          profile.driver, profile.version, profile.detectedVersion, profile.serverVersion);
+      options.setServerVersions(compilerServerVersions(
+          profile.driver, profile.version, profile.detectedVersion, profile.serverVersion));
       options.limits.sourceBytes = statementBytes;
       options.limits.tokens = 40000;
       options.limits.nodes = 20000;

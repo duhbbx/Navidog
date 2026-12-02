@@ -1,4 +1,5 @@
 #include "parser.hpp"
+#include "navidog/sql/compiler/dialect_features.hpp"
 #include "sqlserver_syntax.hpp"
 #include <algorithm>
 #include <charconv>
@@ -47,22 +48,41 @@ ObjectKind Parser::objectKind() {
     return ObjectKind::Sequence;
   fail("unsupported DDL object kind", DiagnosticCode::UnsupportedSyntax);
 }
+void Parser::requireOracleExistenceGuard(ObjectKind object) {
+  const auto status = featureStatus(context_.dialect, context_.options, SqlFeature::OracleExistenceGuard);
+  if (status == FeatureStatus::Unavailable || !oracleExistenceGuardObject(object))
+    fail("existence guards are unavailable for this object in this Oracle compatibility profile",
+         DiagnosticCode::UnsupportedSyntax);
+  if (status == FeatureStatus::RequiresNewerVersion)
+    fail("Oracle existence guards require Oracle 19.28 or 23 and later", DiagnosticCode::UnsupportedVersion);
+}
 void Parser::ifNotExists(DdlSyntax &d) {
-  if (!eat("IF"))
+  const bool oracleGuard = ddlGrammar().oracle && !d.orReplace && oracleExistenceGuardObject(d.object) &&
+      featureStatus(context_.dialect, context_.options, SqlFeature::OracleExistenceGuard) == FeatureStatus::Available;
+  if (oracleGuard && completionNameAhead()) nameCompletionProbe_->keywords = {"IF NOT EXISTS"};
+  if (!at("IF"))
     return;
-  if (ddlGrammar().oracle || ddlGrammar().sqlserver)
+  if (ddlGrammar().oracle) requireOracleExistenceGuard(d.object);
+  if (ddlGrammar().sqlserver)
     fail("IF NOT EXISTS is unavailable in this DDL grammar baseline",
          DiagnosticCode::UnsupportedSyntax);
+  if (d.orReplace) fail("OR REPLACE cannot be combined with IF NOT EXISTS");
+  take();
+  if (oracleGuard && completionNameAhead()) nameCompletionProbe_->keywords = {"NOT EXISTS"};
   expect("NOT");
+  if (oracleGuard && completionNameAhead()) nameCompletionProbe_->keywords = {"EXISTS"};
   expect("EXISTS");
   d.ifNotExists = true;
 }
 void Parser::ifExists(DdlSyntax &d) {
-  if (!eat("IF"))
+  const bool oracleGuard = ddlGrammar().oracle && oracleExistenceGuardObject(d.object) &&
+      featureStatus(context_.dialect, context_.options, SqlFeature::OracleExistenceGuard) == FeatureStatus::Available;
+  if (oracleGuard && completionNameAhead()) nameCompletionProbe_->keywords = {"IF EXISTS"};
+  if (!at("IF"))
     return;
-  if (ddlGrammar().oracle)
-    fail("IF EXISTS is unavailable in the Oracle 19c baseline",
-         DiagnosticCode::UnsupportedSyntax);
+  if (ddlGrammar().oracle) requireOracleExistenceGuard(d.object);
+  take();
+  if (oracleGuard && completionNameAhead()) nameCompletionProbe_->keywords = {"EXISTS"};
   expect("EXISTS");
   d.ifExists = true;
 }
@@ -1155,7 +1175,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
   if (g.sqlserver && d.object==ObjectKind::View &&
       context_.ast.identifier(d.name.back().identifier).find('#')==0)
     fail("SQL Server views cannot have temporary names");
-  if (d.ifNotExists && ((d.object == ObjectKind::View && !g.sqlite) ||
+  if (d.ifNotExists && ((d.object == ObjectKind::View && !g.sqlite && !g.oracle) ||
                         (d.object == ObjectKind::Index && g.mysql &&
                          context_.dialect != Dialect::MariaDB) ||
                         (d.object == ObjectKind::Database && g.postgres)))
@@ -1393,7 +1413,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
       (g.mysql && d.object == ObjectKind::Sequence &&
        context_.dialect != Dialect::MariaDB))
     fail("object kind is unavailable for DROP in this dialect");
-  if (d.ifExists && !g.postgres && !(maria && d.object == ObjectKind::Table))
+  if (d.ifExists && !g.postgres && !g.oracle && !(maria && d.object == ObjectKind::Table))
     fail("ALTER IF EXISTS is unavailable for this object in this dialect");
   if (g.sqlserver && d.object == ObjectKind::Index) {
     sqlServerAlterIndex(d);

@@ -26,6 +26,7 @@ inline sql::compiler::SqlExtension compilerExtensionFor(DatabaseKind kind) {
     if (kind == DatabaseKind::Doris) return E::Doris;
     if (kind == DatabaseKind::StarRocks) return E::StarRocks;
     if (kind == DatabaseKind::YugabyteDb) return E::YugabyteDb;
+    if (kind == DatabaseKind::OceanBaseOracle) return E::OceanBaseOracle;
     return E::None;
 }
 inline std::optional<int> compilerPostgresMajor(DatabaseKind kind, DatabaseVersion selected, DatabaseVersion detected) {
@@ -120,6 +121,22 @@ inline std::optional<int> compilerSqlServerMajor(DatabaseKind kind, DatabaseVers
     case V::SQLServer2025: return 17;
     default: return {};
     }
+}
+inline sql::compiler::ServerVersionOptions compilerServerVersions(
+    DatabaseKind kind, DatabaseVersion selected, DatabaseVersion detected, const QString &raw) {
+    sql::compiler::ServerVersionOptions result;
+    result.postgresMajor = compilerPostgresMajor(kind, selected, detected);
+    result.mysqlLegacyLockPriority = compilerMysqlLegacyLockPriority(kind, selected, detected);
+    result.oracleMajor = compilerOracleMajor(kind, selected, detected);
+    result.sqlServerMajor = compilerSqlServerMajor(kind, selected, detected);
+    result.mariaDbVersion = compilerMariaDbVersion(kind, selected, detected, raw);
+    result.mySqlVersion = compilerMySqlVersion(kind, selected, detected, raw);
+    if (result.oracleMajor == 19 && raw.startsWith(QStringLiteral("19."))) {
+        bool valid = false;
+        const auto update = raw.section('.', 1, 1).toInt(&valid);
+        if (valid && update >= 0) result.oracleReleaseUpdate = update;
+    }
+    return result;
 }
 inline std::optional<sql::compiler::Dialect> compilerDialectFor(DatabaseKind kind) {
     using D = sql::compiler::Dialect;

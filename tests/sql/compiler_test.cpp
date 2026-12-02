@@ -1638,6 +1638,53 @@ void oracleSessionSettings() {
   CHECK(failed->model.at(failed->model.roots.back() - 1).context.schema == "MAIN");
 }
 
+void oracleExistenceGuards() {
+  constexpr auto oracle = Dialect::Oracle;
+  LanguageOptions current;
+  current.oracleMajor = 19;
+  current.oracleReleaseUpdate = 28;
+  auto older = current;
+  older.oracleReleaseUpdate = 27;
+  FormatOptions formatting;
+  formatting.language = current;
+  for (const auto *sql : {
+         "create table if not exists sample_table (id NUMBER);",
+         "alter table if exists sample_table add (label VARCHAR2(20));",
+         "create view if not exists sample_view as select 1 id from dual;",
+         "create index if not exists sample_idx on sample_table (id);",
+         "create sequence if not exists sample_seq start with 10;",
+         "alter sequence if exists sample_seq increment by 10;",
+         "drop table if exists sample_table purge;",
+         "drop view if exists sample_view;",
+         "drop function if exists sample_fn;",
+         "drop procedure if exists sample_proc;"}) {
+    const auto compiled = compile(oracle, sql, current);
+    success(*compiled);
+    CHECK(compiled->model.front().ddl->ifNotExists || compiled->model.front().ddl->ifExists);
+    const auto prior = compile(oracle, sql, older);
+    CHECK(has(*prior, DiagnosticCode::UnsupportedVersion));
+    CHECK(prior->source.slice(prior->diagnostics.front().range) == "if");
+    const auto emitted = generateSql(compiled->model, oracle);
+    CHECK(emitted.ok());
+    success(*compile(oracle, emitted.sql, current));
+    const auto formatted = formatSql(oracle, sql, {}, formatting);
+    CHECK(formatted.ok() && formatted.syntaxSupported);
+    CHECK(formatSql(oracle, formatted.sql, {}, formatting).sql == formatted.sql);
+    success(*compile(oracle, formatted.sql, current));
+  }
+  auto compatibility = current;
+  compatibility.extension = SqlExtension::OceanBaseOracle;
+  CHECK(has(*compile(oracle, "CREATE TABLE IF NOT EXISTS small_t(id NUMBER)", compatibility),
+            DiagnosticCode::UnsupportedSyntax));
+  CHECK(!compile(oracle, "CREATE OR REPLACE VIEW IF NOT EXISTS v AS SELECT 1 id FROM dual", current)->ok());
+  ConversionOptions conversion;
+  conversion.language = current;
+  conversion.targetLanguage = older;
+  const auto rejected = convertSql(oracle, oracle, "CREATE TABLE IF NOT EXISTS sample_table (id NUMBER)", conversion);
+  CHECK(!rejected.ok() && rejected.diagnostics.front().code == DiagnosticCode::UnsupportedVersion);
+  conversion.targetLanguage = current;
+  CHECK(convertSql(oracle, oracle, "CREATE TABLE IF NOT EXISTS sample_table (id NUMBER)", conversion).ok());
+}
 void oracleFlashbackQueries() {
   constexpr auto dialect = Dialect::Oracle;
   MemoryCatalog catalog;
@@ -3499,8 +3546,10 @@ void ddlBoundariesAndEffects() {
   CHECK(
       !compile(Dialect::MySQL, "CREATE INDEX IF NOT EXISTS ix ON t(id)")->ok());
   CHECK(!compile(Dialect::MySQL, "CREATE SEQUENCE seq")->ok());
-  CHECK(
-      !compile(Dialect::Oracle, "CREATE TABLE IF NOT EXISTS t(id int)")->ok());
+  LanguageOptions oracleBeforeGuards;
+  oracleBeforeGuards.oracleMajor = 19;
+  oracleBeforeGuards.oracleReleaseUpdate = 27;
+  CHECK(!compile(Dialect::Oracle, "CREATE TABLE IF NOT EXISTS t(id int)", oracleBeforeGuards)->ok());
   CHECK(!compile(
              Dialect::Oracle,
              "ALTER TABLE t ADD id int REFERENCES other(id) ON UPDATE CASCADE")
@@ -5335,6 +5384,7 @@ int main() {
       {"Oracle UPDATE qualifiers and explicit transactions", oracleQualifiedUpdateAndTransactions},
       {"Oracle session settings and schema resolution", oracleSessionSettings},
       {"Oracle flashback snapshots and version columns are typed", oracleFlashbackQueries},
+      {"Oracle guarded DDL checks release updates and keeps guard semantics", oracleExistenceGuards},
       {"TiDB historical reads keep their own timestamp and catalog context", tiDbHistoricalQueries},
       {"TiDB EXPLAIN retains format, execution and connection semantics", tiDbExplainQueries},
       {"TiDB historical transaction scope tracks script and physical reads", tiDbHistoricalTransactions},

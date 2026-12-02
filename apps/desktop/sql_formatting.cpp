@@ -72,9 +72,7 @@ class FormatTask final : public QObject, public QRunnable {
 public:
   sc::Dialect dialect;
   sc::SqlExtension extension = sc::SqlExtension::None;
-  std::optional<std::pair<int, int>> mariaDbVersion;
-  std::optional<navidog::sql::compiler::MySqlVersion> mySqlVersion;
-  std::optional<int> sqlServerMajor;
+  sc::ServerVersionOptions versions;
   QString source, global, script;
   std::optional<sc::FormatStyle> style;
   std::shared_ptr<std::atomic_bool> cancel =
@@ -85,9 +83,7 @@ public:
     try {
       auto options = sc::FormatOptions{};
       options.language.extension = extension;
-      options.language.mariaDbVersion = mariaDbVersion;
-      options.language.mySqlVersion = mySqlVersion;
-      options.language.sqlServerMajor = sqlServerMajor;
+      options.language.setServerVersions(versions);
       const auto deadline =
           std::chrono::steady_clock::now() + std::chrono::seconds(5);
       options.shouldStop = [flag = cancel, deadline] {
@@ -354,9 +350,7 @@ void formatEditorAsync(SqlEditor *editor, sc::Dialect dialect,
   auto *task = new FormatTask;
   task->dialect = dialect;
   task->extension = editor->sqlExtension();
-  task->mariaDbVersion = editor->mariaDbVersion();
-  task->mySqlVersion = editor->mySqlVersion();
-  task->sqlServerMajor = editor->sqlServerMajor();
+  task->versions = editor->serverVersions();
   task->source = selected;
   task->global = globalConfig;
   task->script = scriptPath;

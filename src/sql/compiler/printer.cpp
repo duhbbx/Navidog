@@ -5062,6 +5062,8 @@ void Printer::ddl(const ModelStatement &q) {
     fail("DDL statement has no typed definition",
          DiagnosticCode::InvalidQueryShape);
   const auto &d = *q.ddl;
+  if (oracle() && (d.ifExists || d.ifNotExists) && !oracleExistenceGuardObject(d.object))
+    fail("Oracle has no existence guard for this object");
   if (d.sqlServerAlterIndex) {
     if (!mssql() || program.sourceDialect != Dialect::SQLServer)
       fail("SQL Server index maintenance requires an explicit target deployment policy");
@@ -5537,7 +5539,8 @@ void Printer::ddl(const ModelStatement &q) {
     object();
     put(" ");
     if (d.ifExists) {
-      if (!pg() && !(maria && d.object == ObjectKind::Table))
+      if (!pg() && !(oracle() && oracleExistenceGuardObject(d.object)) &&
+          !(maria && d.object == ObjectKind::Table))
         fail("target cannot preserve ALTER IF EXISTS for this object");
       put("IF EXISTS ");
     }

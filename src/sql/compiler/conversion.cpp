@@ -1580,6 +1580,10 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     }
     if (q.ddl) {
       auto &d = *q.ddl;
+      if (target == Dialect::Oracle && (d.ifExists || d.ifNotExists) &&
+          featureStatus(target, targetLanguage, SqlFeature::OracleExistenceGuard) != FeatureStatus::Available)
+        errors.push_back({DiagnosticCode::UnsupportedVersion, q.origin,
+                          "guarded DDL requires an Oracle 19.28 or 23+ conversion target"});
       if (source != target) {
         if ((q.kind == StatementKind::Alter && d.object == ObjectKind::View && q.source) ||
             d.sqlServerCreateOrAlter || !d.sqlServerViewAttributes.empty())

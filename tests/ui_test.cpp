@@ -2,6 +2,7 @@
 #include "debug_pane.hpp"
 #include "debug_controller.hpp"
 #include "navidog/query_parameters.hpp"
+#include "navidog/database_sql.hpp"
 #include <algorithm>
 #include <QtTest>
 #include <QTemporaryDir>
@@ -164,12 +165,25 @@ private slots:
       checked=checkEditorSql("CREATE TABLE script_owned(id INTEGER);SELECT id FROM script_owned;",DatabaseKind::PostgreSQL,{},{},token);QVERIFY(checked.diagnostics.isEmpty());
       checked=checkEditorSql("CREATE TABLE script_owned(id INTEGER);DROP TABLE script_owned;SELECT id FROM script_owned;",DatabaseKind::PostgreSQL,{},{},token);QVERIFY(!checked.diagnostics.isEmpty());QVERIFY(checked.diagnostics.back().error);
       const QString versions = "UPDATE script_owned SET id=1 RETURNING WITH (OLD AS was) was.id;";
-      checked = checkEditorSql(versions, DatabaseKind::PostgreSQL, {}, {}, token, {}, false, 17);
+      navidog::sql::compiler::ServerVersionOptions server;
+      server.postgresMajor = 17;
+      checked = checkEditorSql(versions, DatabaseKind::PostgreSQL, {}, {}, token, {}, false, server);
       QVERIFY(std::any_of(checked.diagnostics.begin(), checked.diagnostics.end(), [&](const auto &issue) {
           return issue.error && issue.message.contains("PostgreSQL 18") &&
               versions.mid(issue.begin, issue.end - issue.begin) == "WITH";
       }));
-      checked = checkEditorSql(versions, DatabaseKind::PostgreSQL, {}, {}, token, {}, false, 18);
+      server.postgresMajor = 18;
+      checked = checkEditorSql(versions, DatabaseKind::PostgreSQL, {}, {}, token, {}, false, server);
+      QVERIFY(checked.diagnostics.isEmpty());
+      const QString oracle = "CREATE TABLE IF NOT EXISTS sample_table (id NUMBER);";
+      server = compilerServerVersions(DatabaseKind::Oracle, DatabaseVersion::Auto, DatabaseVersion::Oracle19, "19.27.0");
+      checked = checkEditorSql(oracle, DatabaseKind::Oracle, {}, {}, token, {}, false, server);
+      QVERIFY(std::any_of(checked.diagnostics.begin(), checked.diagnostics.end(), [&](const auto &issue) {
+        return issue.error && issue.message.contains("19.28") &&
+            oracle.mid(issue.begin, issue.end - issue.begin) == "IF";
+      }));
+      server = compilerServerVersions(DatabaseKind::Oracle, DatabaseVersion::Auto, DatabaseVersion::Oracle19, "19.28.0");
+      checked = checkEditorSql(oracle, DatabaseKind::Oracle, {}, {}, token, {}, false, server);
       QVERIFY(checked.diagnostics.isEmpty());
     }
     void routineDiagnosticsCheckScopesAndCurrentCatalogWithoutExecuting() {

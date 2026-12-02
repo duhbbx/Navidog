@@ -30,20 +30,14 @@ SqlCheckResult checkEditorSql(const QString &, navidog::DatabaseKind,
                               const QString &database, const QString &schema,
                               const std::shared_ptr<std::atomic_bool> &cancel,
                               navidog::MetadataSnapshotPtr snapshot = {},
-                              bool calciteExtensions=false, std::optional<int> postgresMajor={}, bool mysqlLegacyLockPriority=false, std::optional<int> oracleMajor={},
-                              std::optional<std::pair<int, int>> mariaDbVersion={},
-                              std::optional<navidog::sql::compiler::MySqlVersion> mySqlVersion={},
-                              std::optional<int> sqlServerMajor={});
+                              bool calciteExtensions=false, navidog::sql::compiler::ServerVersionOptions versions = {});
 class SqlDiagnosticController final : public QObject {
   Q_OBJECT
 public:
   SqlDiagnosticController(std::function<QString()> source, QObject *parent);
   ~SqlDiagnosticController() override;
   void setContext(navidog::DatabaseKind, const QString &database,
-                  const QString &schema, bool calciteExtensions, std::optional<int> postgresMajor={}, bool mysqlLegacyLockPriority=false, std::optional<int> oracleMajor={},
-                              std::optional<std::pair<int, int>> mariaDbVersion={},
-                              std::optional<navidog::sql::compiler::MySqlVersion> mySqlVersion={},
-                              std::optional<int> sqlServerMajor={});
+                  const QString &schema, bool calciteExtensions, navidog::sql::compiler::ServerVersionOptions versions = {});
   void invalidate();
   void setSuspended(bool suspended);
   void setMetadataSnapshot(navidog::MetadataSnapshotPtr);
@@ -59,12 +53,7 @@ private:
   navidog::DatabaseKind kind_ = navidog::DatabaseKind::Unknown;
   QString database_, schema_;
   bool calciteExtensions_ = false;
-  std::optional<int> postgresMajor_;
-  std::optional<std::pair<int, int>> mariaDbVersion_;
-  std::optional<navidog::sql::compiler::MySqlVersion> mySqlVersion_;
-  bool mysqlLegacyLockPriority_ = false;
-  std::optional<int> oracleMajor_;
-  std::optional<int> sqlServerMajor_;
+  navidog::sql::compiler::ServerVersionOptions serverVersions_;
   quint64 revision_ = 0;
   bool running_ = false;
   std::shared_ptr<std::atomic_bool> cancel_;

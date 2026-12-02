@@ -85,7 +85,7 @@ struct Limits {
   std::size_t queries = 1000, columnsPerQuery = 4096, inferredColumns = 32768;
   std::size_t groupingSets=256,groupingReferences=8192,types=8192;
 };
-enum class SqlExtension { None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb };
+enum class SqlExtension { None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle };
 struct DialectProfile { Dialect dialect; SqlExtension extension = SqlExtension::None; };
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
 constexpr bool supportsQualify(SqlExtension extension) {
@@ -108,7 +108,20 @@ struct MySqlVersion {
   bool operator!=(const MySqlVersion &other) const { return !(*this == other); }
 };
 std::optional<MySqlVersion> parseMySqlVersion(std::string_view version);
-struct LanguageOptions {
+struct ServerVersionOptions {
+  bool mysqlLegacyLockPriority = false; // MySQL removed LOW_PRIORITY WRITE table locks in 8.4.
+  std::optional<int> postgresMajor, oracleMajor, oracleReleaseUpdate, sqlServerMajor;
+  std::optional<std::pair<int, int>> mariaDbVersion;
+  std::optional<MySqlVersion> mySqlVersion;
+  bool operator==(const ServerVersionOptions &other) const {
+    return postgresMajor == other.postgresMajor && oracleMajor == other.oracleMajor &&
+        oracleReleaseUpdate == other.oracleReleaseUpdate && sqlServerMajor == other.sqlServerMajor &&
+        mySqlVersion == other.mySqlVersion && mariaDbVersion == other.mariaDbVersion &&
+        mysqlLegacyLockPriority == other.mysqlLegacyLockPriority;
+  }
+  bool operator!=(const ServerVersionOptions &other) const { return !(*this == other); }
+};
+struct LanguageOptions : ServerVersionOptions {
   SqlExtension extension = SqlExtension::None;
   Limits limits;
   bool mysqlAnsiQuotes = false;
@@ -124,14 +137,7 @@ struct LanguageOptions {
   bool checkEmbeddedSql = false; // Runtime advisory on directly quoted SQL text.
   // MySQL/MariaDB/TiDB native function-token lookup skips whitespace in this mode.
   bool mysqlIgnoreSpace = false;
-  // MySQL removed LOW_PRIORITY WRITE table locks in 8.4.
-  bool mysqlLegacyLockPriority = false;
-  // Missing server facts allow the most recent covered PostgreSQL grammar.
-  std::optional<int> postgresMajor;
-  std::optional<int> oracleMajor = {};
-  std::optional<int> sqlServerMajor = {};
-  std::optional<std::pair<int, int>> mariaDbVersion = {};
-  std::optional<MySqlVersion> mySqlVersion = {};
+  void setServerVersions(const ServerVersionOptions &versions) { ServerVersionOptions::operator=(versions); }
   // SQLite's native major*1000000 + minor*1000 + patch version encoding.
   std::optional<int> sqliteVersionNumber = {};
   // Library builds can omit JSON modules, even when the release number qualifies.

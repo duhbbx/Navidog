@@ -62,6 +62,28 @@ void expect(const CompletionResult &r, const std::string &label,
 int main() {
   try {
     {
+      constexpr auto oracle = Dialect::Oracle;
+      const auto suggest = [&](std::string sql, int update = 28,
+                               SqlExtension extension = SqlExtension::None) {
+        lastCompletionInput = sql;
+        const auto cursor = sql.find('|');
+        sql.erase(cursor, 1);
+        CompletionOptions options;
+        options.language.oracleMajor = 19;
+        options.language.oracleReleaseUpdate = update;
+        options.language.extension = extension;
+        return completeSql(oracle, std::move(sql), cursor, nullptr, {}, options);
+      };
+      expect(suggest("CREATE TABLE I|"), "IF NOT EXISTS", CompletionKind::Keyword);
+      expect(suggest("CREATE TABLE IF N|"), "NOT EXISTS", CompletionKind::Keyword);
+      expect(suggest("ALTER TABLE IF E|"), "EXISTS", CompletionKind::Keyword);
+      expect(suggest("DROP VIEW I|"), "IF EXISTS", CompletionKind::Keyword);
+      check(!find(suggest("CREATE TABLE I|", 27), "IF NOT EXISTS", CompletionKind::Keyword),
+            "Oracle 19.27 offered an existence guard");
+      check(!find(suggest("CREATE TABLE I|", 28, SqlExtension::OceanBaseOracle), "IF NOT EXISTS", CompletionKind::Keyword),
+            "OceanBase Oracle mode inherited unverified Oracle release syntax");
+    }
+    {
       constexpr auto dialect = Dialect::SQLServer;
       auto catalog = fixture();
       catalog.tables.push_back({"app","dbo","docs",

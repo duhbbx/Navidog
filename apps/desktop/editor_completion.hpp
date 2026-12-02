@@ -24,11 +24,7 @@ public:
   using Read = std::function<std::pair<QString, int>()>;
   SqlCompletionController(Read, QObject *parent = nullptr);
   ~SqlCompletionController() override;
-  void setContext(navidog::DatabaseKind, const QString &, const QString &, bool calciteExtensions,
-                  std::optional<int> postgresMajor={}, bool mysqlLegacyLockPriority=false, std::optional<int> oracleMajor={},
-                              std::optional<std::pair<int, int>> mariaDbVersion={},
-                              std::optional<navidog::sql::compiler::MySqlVersion> mySqlVersion={},
-                              std::optional<int> sqlServerMajor={});
+  void setContext(navidog::DatabaseKind, const QString &, const QString &, bool calciteExtensions, navidog::sql::compiler::ServerVersionOptions versions = {});
   void setMetadataSnapshot(navidog::MetadataSnapshotPtr, QVector<navidog::MetadataSnapshotPtr> related);
   void invalidate();
   void request(Activation = Activation::Automatic);
@@ -44,12 +40,7 @@ private:
   navidog::MetadataSnapshotPtr metadata_;
   QVector<navidog::MetadataSnapshotPtr> related_;
   bool calciteExtensions_ = false;
-  std::optional<int> postgresMajor_;
-  std::optional<std::pair<int, int>> mariaDbVersion_;
-  std::optional<navidog::sql::compiler::MySqlVersion> mySqlVersion_;
-  bool mysqlLegacyLockPriority_ = false;
-  std::optional<int> oracleMajor_;
-  std::optional<int> sqlServerMajor_;
+  navidog::sql::compiler::ServerVersionOptions serverVersions_;
   std::uint64_t generation_ = 0, runningGeneration_ = 0;
   bool running_ = false, requested_ = false;
   Activation activation_ = Activation::Automatic;

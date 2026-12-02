@@ -3,7 +3,7 @@
 namespace navidog::sql::compiler {
 namespace {
 
-enum class MinimumVersion { Any, MySql8_0_19, Postgres12, Postgres14, Postgres19, SqlServer2022, SqlServer2025 };
+enum class MinimumVersion { Any, MySql8_0_19, Postgres12, Postgres14, Postgres19, Oracle19_28, SqlServer2022, SqlServer2025 };
 
 std::optional<MinimumVersion> featureVersion(DialectProfile profile, SqlFeature feature) {
   using Version = MinimumVersion;
@@ -33,6 +33,10 @@ std::optional<MinimumVersion> featureVersion(DialectProfile profile, SqlFeature 
     if (profile.dialect == Dialect::PostgreSQL && profile.extension == SqlExtension::None)
       return Version::Postgres19;
     break;
+  case SqlFeature::OracleExistenceGuard:
+    if (profile.dialect == Dialect::Oracle && profile.extension == SqlExtension::None)
+      return Version::Oracle19_28;
+    break;
   case SqlFeature::SqlServerJsonConstructor:
     if (profile.dialect == Dialect::SQLServer) return Version::SqlServer2022;
     break;
@@ -51,6 +55,8 @@ bool meetsMinimumVersion(const LanguageOptions &options, MinimumVersion version)
   case MinimumVersion::Postgres12: return options.postgresAtLeast(12);
   case MinimumVersion::Postgres14: return options.postgresAtLeast(14);
   case MinimumVersion::Postgres19: return options.postgresAtLeast(19);
+  case MinimumVersion::Oracle19_28:
+    return options.oracleMajor == 19 ? options.oracleReleaseUpdate.value_or(0) >= 28 : options.oracleAtLeast(23);
   case MinimumVersion::SqlServer2022: return options.sqlServerAtLeast(16);
   case MinimumVersion::SqlServer2025: return options.sqlServerAtLeast(17);
   }
@@ -67,6 +73,16 @@ FeatureStatus featureStatus(Dialect dialect, const LanguageOptions &options, Sql
   const auto minimum = featureVersion({dialect, options.extension}, feature);
   if (!minimum) return FeatureStatus::Unavailable;
   return meetsMinimumVersion(options, *minimum) ? FeatureStatus::Available : FeatureStatus::RequiresNewerVersion;
+}
+
+bool oracleExistenceGuardObject(ObjectKind kind) {
+  switch (kind) {
+  case ObjectKind::Table: case ObjectKind::View: case ObjectKind::MaterializedView:
+  case ObjectKind::Index: case ObjectKind::Sequence: case ObjectKind::Function: case ObjectKind::Procedure:
+    return true;
+  default:
+    return false;
+  }
 }
 
 std::optional<PostgresJsonOperator> postgresJsonOperator(std::string_view spelling) {

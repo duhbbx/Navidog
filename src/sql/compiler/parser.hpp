@@ -475,6 +475,7 @@ private:
   bool distributionOption(DdlSyntax &, bool alter = false);
   void tableGroupSharding(DdlSyntax &);
   void ifExists(DdlSyntax &);
+  void requireOracleExistenceGuard(ObjectKind);
   Statement merge();
   bool h2MergeUsingAhead() const;
   Statement h2MergeInto();
