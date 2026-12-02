@@ -450,6 +450,7 @@ private:
         (tag == "auto_rand" && word == "AUTO_RANDOM") ||
         (tag == "clustered_index" && clustering) ||
         (tag == "placement" && word == "PLACEMENT") ||
+        (tag == "ttl" && (word == "TTL" || word == "TTL_ENABLE" || word == "TTL_JOB_INTERVAL")) ||
         (tag.empty() && (word == "SHARD_ROW_ID_BITS" || word == "PRE_SPLIT_REGIONS" ||
                          word == "AUTO_RANDOM_BASE" || word == "PLACEMENT" ||
                          word == "AUTO_RANDOM" || clustering));

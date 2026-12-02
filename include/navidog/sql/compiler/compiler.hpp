@@ -1529,6 +1529,19 @@ struct DistributionOption {
   std::variant<std::monostate, std::uint64_t, std::string> value;
   SourceRange origin;
 };
+template<class Name> struct BasicTiDbTtl {
+  struct Rule {
+    Name column;
+    SourceRange columnOrigin;
+    ExprId amount = 0;
+    IntervalUnit unit = IntervalUnit::None;
+  };
+  std::optional<Rule> rule;
+  std::optional<bool> enabled;
+  ExprId jobInterval = 0;
+  bool remove = false;
+  SourceRange origin;
+};
 struct AutoRandom {
   std::optional<std::uint64_t> shardBits, rangeBits;
   SourceRange origin;
@@ -1885,6 +1898,7 @@ template <class Name, class Qualified> struct BasicDdl {
     return first == YugabyteIndexOrder::Ascending || first == YugabyteIndexOrder::Descending;
   }
   std::vector<DistributionOption> distribution;
+  std::shared_ptr<const BasicTiDbTtl<Name>> tiDbTtl = {};
   IndexScope indexScope = IndexScope::Unspecified;
   std::optional<BasicTablePartition<Name>> partition;
   std::optional<BasicPartitionOperation<Name, Qualified>> partitionOperation;
@@ -2110,6 +2124,8 @@ struct TableDefinition {
   // the field is a record whose shape is not available at compile time.
   using NestedRecords = std::map<std::string, std::shared_ptr<const TableDefinition>, std::less<>>;
   std::shared_ptr<const NestedRecords> nestedRecords = {};
+  // An empty value proves the table has no TTL rule; a disengaged value is unknown.
+  std::optional<std::string> tiDbTtlColumn = {};
 };
 struct ProceduralRecordField {
   std::shared_ptr<const TableDefinition> owner, nested;

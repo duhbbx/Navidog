@@ -12,7 +12,7 @@ add_library(navidog_sql_frontend STATIC
     duckdb_wildcard.cpp duckdb_lambda.cpp
     yugabyte_layout.cpp
     mysql_online_ddl.cpp
-    tidb_index.cpp tidb_index_advisor.cpp
+    tidb_index.cpp tidb_index_advisor.cpp tidb_ttl.cpp
     frontends/mariadb.cpp frontends/oceanbase.cpp frontends/tidb.cpp)
 target_include_directories(navidog_sql_frontend PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/../../../include")
 target_compile_features(navidog_sql_frontend PUBLIC cxx_std_17)

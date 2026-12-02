@@ -774,6 +774,27 @@ public:
       key("indexScope");
       value(std::string(d.indexScope == IndexScope::Local ? "local" : "global"));
     }
+    if (d.tiDbTtl) {
+      const auto &ttl = *d.tiDbTtl;
+      key("tiDbTtl");
+      out << "{\"remove\":";
+      value(ttl.remove);
+      key("enabled");
+      value(ttl.enabled);
+      key("jobInterval");
+      out << ttl.jobInterval;
+      if (ttl.rule) {
+        key("column");
+        value(ttl.rule->column);
+        key("amount");
+        out << ttl.rule->amount;
+        key("unit");
+        value(std::string(intervalUnitName(ttl.rule->unit)));
+      }
+      key("origin");
+      range(ttl.origin);
+      out << '}';
+    }
     if (!d.distribution.empty()) {
       key("distribution");
       out << '[';

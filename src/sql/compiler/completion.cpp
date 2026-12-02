@@ -3536,7 +3536,8 @@ class Completer {
       stop();
       if (++visited > options.maxCatalogEntries) { result.truncated = true; break; }
       if (assignedColumns.count(key(column.name)) ||
-          (generationExpressionSlot && postgresGeneratedColumn(column.postgresGenerated))) continue;
+          (generationExpressionSlot && postgresGeneratedColumn(column.postgresGenerated)) ||
+          (nameSite.tiDbTtlColumns && !possibleTiDbTtlColumn(column.type, column.sqlType.get()))) continue;
       const bool primary = expect == Expect::ReferenceColumn && definition->primaryKeyKnown &&
           std::any_of(definition->primaryKey.begin(), definition->primaryKey.end(), [&](const auto &field) {
             return key(field) == key(column.name);
@@ -4121,12 +4122,19 @@ class Completer {
         before.back().value == ")")
       return offer({"LOCAL", "GLOBAL"});
     if (word(1) != "TABLE" || before.size() < 3) return false;
+    const bool ttl = featureStatus(dialect, options.language, SqlFeature::TiDbTtl) == FeatureStatus::Available;
+    const bool jobInterval =
+        featureStatus(dialect, options.language, SqlFeature::TiDbTtlJobInterval) == FeatureStatus::Available;
+    if (alter && ttl && last == "REMOVE" && (before.size() == 4 || before.size() == 6))
+      return offer({"TTL"});
     if (last == "PLACEMENT" && tidb) return offer({"POLICY"});
     if (last == "SET" && !tidb && alter) return offer({"TABLEGROUP"});
     if (alter && (before.size() == 3 ||
         (before.size() == 5 && before[3].value == ".")) && ident(before.back())) {
       if (!tidb) return offer({"SET TABLEGROUP", "ADD", "DROP", "MODIFY", "RENAME"});
       std::vector<std::string> choices{"PLACEMENT POLICY", "SHARD_ROW_ID_BITS", "AUTO_RANDOM_BASE", "ADD", "DROP", "MODIFY", "RENAME"};
+      if (ttl) choices.insert(choices.end(), {"TTL", "TTL_ENABLE", "REMOVE TTL"});
+      if (jobInterval) choices.emplace_back("TTL_JOB_INTERVAL");
       if (featureStatus(dialect, options.language, SqlFeature::MySqlOnlineDdl) == FeatureStatus::Available)
         choices.insert(choices.end(), {"ALGORITHM", "LOCK"});
       return offer(std::move(choices));
@@ -4143,10 +4151,13 @@ class Completer {
         opens.pop_back();
       }
     }
-    if (closed && opens.empty())
-      return tidb ? offer({"PLACEMENT POLICY", "SHARD_ROW_ID_BITS", "PRE_SPLIT_REGIONS",
-                           "AUTO_RANDOM_BASE", "ENGINE", "PARTITION BY", "AS"})
-                  : offer({"TABLEGROUP", "PARTITION BY", "AS"});
+    if (closed && opens.empty()) {
+      if (!tidb) return offer({"TABLEGROUP", "PARTITION BY", "AS"});
+      std::vector<std::string> choices{"PLACEMENT POLICY", "SHARD_ROW_ID_BITS", "PRE_SPLIT_REGIONS",
+                                       "AUTO_RANDOM_BASE", "ENGINE", "PARTITION BY", "AS"};
+      if (ttl) choices.emplace_back("TTL");
+      return offer(std::move(choices));
+    }
     if (tidb && opens.size() == 1) {
       const auto key = closed ? *closed : before.size();
       if (key >= 2 && word(key - 2) == "PRIMARY" && word(key - 1) == "KEY")
@@ -6777,6 +6788,19 @@ class Completer {
               add(index, spelling(index, quotedPrefix), nameSite.columnTable.back(), CompletionKind::Index, 148);
           }
         }
+      }
+      return;
+    }
+    if (nameSite.tiDbTtlColumns) {
+      if (!qualifier.empty() || parameterPrefix) {
+        expect = Expect::FixedKeywords;
+      } else if (wordAt(before, 0, "CREATE")) {
+        expect = Expect::ColumnList;
+        listColumns = *nameSite.tiDbTtlColumns;
+        columnListDetail = "TiDB TTL date column";
+      } else {
+        expect = Expect::WriteColumn;
+        columnListTarget = nameSite.columnTable;
       }
       return;
     }

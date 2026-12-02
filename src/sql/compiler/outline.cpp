@@ -145,6 +145,7 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
     }
     for (const auto &action : ddl.actions)
       child(excerpt(shifted(action.origin, shift)), action.origin);
+    if (ddl.tiDbTtl) child(excerpt(shifted(ddl.tiDbTtl->origin, shift)), ddl.tiDbTtl->origin);
     if (ddl.names.size() > 1)
       for (const auto &name : ddl.names)
         if (!name.empty()) child(nameOf(ast, name), {name.front().range.begin, name.back().range.end});

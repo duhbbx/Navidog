@@ -62,6 +62,24 @@ void expect(const CompletionResult &r, const std::string &label,
 int main() {
   try {
     {
+      constexpr auto tidb = Dialect::TiDB;
+      const std::string definition = "CREATE TABLE logs(id integer, created_at TIMESTAMP, expires_on DATE) ";
+      expect(complete(tidb, definition + "TT|"), "TTL", CompletionKind::Keyword);
+      const auto fields = complete(tidb, definition + "TTL = |");
+      expect(fields, "created_at", CompletionKind::Column);
+      expect(fields, "expires_on", CompletionKind::Column);
+      check(!find(fields, "id", CompletionKind::Column), "TiDB TTL suggested an integer column");
+      expect(complete(tidb, definition + "TTL = created_at + |"), "INTERVAL", CompletionKind::Keyword);
+      expect(complete(tidb, definition + "TTL = created_at + INTERVAL 1 DA|"), "DAY", CompletionKind::Keyword);
+      expect(complete(tidb, definition + "TTL = created_at + INTERVAL 1 DAY TTL_EN|"),
+             "TTL_ENABLE", CompletionKind::Keyword);
+      expect(complete(tidb, "ALTER TABLE logs REMOVE |"), "TTL", CompletionKind::Keyword);
+      CompletionOptions options;
+      options.language.tiDbVersion = parseEngineVersion("6.4.0");
+      const auto legacy = completeSql(tidb, definition, definition.size(), nullptr, {}, options);
+      check(!find(legacy, "TTL", CompletionKind::Keyword), "TiDB 6.4 suggested TTL");
+    }
+    {
       constexpr auto pg = Dialect::PostgreSQL;
       const std::string prefix = "CREATE TABLE readings (reading integer, display_value integer ";
       expect(complete(pg, prefix + "GENERATED AL|"), "ALWAYS", CompletionKind::Keyword);

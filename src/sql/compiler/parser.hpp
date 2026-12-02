@@ -55,6 +55,9 @@ void validatePostgresGeneratedWrites(Compilation &, const ModelStatement &, std:
 std::optional<std::string> validateOracleCompilerSetting(const OracleSessionSetting &);
 void validateOracleFlashback(Compilation &);
 void validateTiDbSnapshots(Compilation &);
+void validateTiDbTtlAmount(Compilation &, const ModelStatement &);
+bool possibleTiDbTtlColumn(ValueType, const SqlType *);
+std::optional<Diagnostic> applyTiDbTtl(TableDefinition &, const BasicTiDbTtl<std::string> &);
 void validateTiDbTimestamp(Compilation &, const ModelStatement &, ExprId);
 std::optional<Diagnostic> observeTiDbSnapshotContext(TiDbReadContext &, const ModelProgram &, QueryId);
 std::optional<bool> duckDbColumnLambdaMatches(const ModelStatement &, ExprId lambda,
@@ -150,6 +153,7 @@ struct NameCompletionProbe {
   bool mysqlIndexExpression = false;
   std::vector<std::string> mysqlInlineIndexColumns = {};
   bool tiDbPartialIndexColumn = false;
+  std::optional<std::vector<std::string>> tiDbTtlColumns = {};
   bool sqlServerExecValue = false, sqlServerIndexPartitionExpression = false;
   bool sqlServerSchemaBoundView = false;
   SqlServerFullTextCompletion sqlServerFullText = SqlServerFullTextCompletion::None;
@@ -314,6 +318,7 @@ protected:
   ExprId typedLiteral();
   bool intervalAhead() const;
   ExprId intervalExpression();
+  IntervalUnit mySqlIntervalUnit();
   ExprId extractExpression();
   void intervalTypeTail(BasicTypeSpec<QualifiedName> &);
   bool oracleWindowValueArgument_ = false;
@@ -519,6 +524,8 @@ private:
   bool yugabyteTabletOption(DdlSyntax &);
   bool yugabyteHashIndexGroup(DdlSyntax &);
   bool distributionOption(DdlSyntax &, bool alter = false);
+  bool tiDbTtlOption(DdlSyntax &, bool alter = false);
+  void noteTiDbTtlOptions(const DdlSyntax &);
   void tableGroupSharding(DdlSyntax &);
   void ifExists(DdlSyntax &);
   void requireOracleExistenceGuard(ObjectKind);

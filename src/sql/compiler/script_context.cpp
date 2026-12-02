@@ -183,7 +183,8 @@ struct ScriptContext::Impl {
     std::size_t charge =
         sizeof(DeclaredRelation) + sizeof(Key) + key.database.size() +
         key.schema.size() + key.name.size() + relation.table.name.size() +
-        relation.table.database.size() + relation.table.schema.size();
+        relation.table.database.size() + relation.table.schema.size() +
+        (relation.table.tiDbTtlColumn ? relation.table.tiDbTtlColumn->size() : 0);
     for (const auto &col : relation.table.columns)
       charge += sizeof(col) + col.name.size();
     for (const auto &key : relation.table.primaryKey)
@@ -1348,6 +1349,11 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     table.name = ddl.name.back();
     table.kind = ddl.object;
     table.sessionTemporary = ddl.temporary;
+    if (d->dialect == Dialect::TiDB && ddl.object == ObjectKind::Table) {
+      if (ddl.likeTable.empty()) table.tiDbTtlColumn = std::string{};
+      if (ddl.tiDbTtl)
+        if (auto error = applyTiDbTtl(table, *ddl.tiDbTtl)) return error;
+    }
     table.noDescendantsKnown = d->dialect == Dialect::PostgreSQL && ddl.object == ObjectKind::Table;
     if (ddl.likeTable.empty() && !ddl.virtualTable) {
       table.primaryKeyKnown = true;
@@ -1419,6 +1425,7 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
 std::optional<Diagnostic> applyTableAlterations(
     TableDefinition &table, const ModelDdl &ddl, Dialect dialect,
     const std::function<bool(std::string_view, std::string_view)> &columnNameEquals) {
+  if (ddl.tiDbTtl) return applyTiDbTtl(table, *ddl.tiDbTtl);
   if (ddl.actions.empty() && !ddl.mysqlAlterDirectives.empty() && !ddl.partition && !ddl.partitionOperation)
     return {};
   if (!ddl.actions.empty() && std::all_of(ddl.actions.begin(), ddl.actions.end(),
@@ -1439,6 +1446,10 @@ std::optional<Diagnostic> applyTableAlterations(
         table.columns.begin(), table.columns.end(), [&](const auto &col) {
           return name && columnNameEquals(col.name, *name);
         });
+    const bool altersTtlField = dialect == Dialect::TiDB && name &&
+        table.tiDbTtlColumn && !table.tiDbTtlColumn->empty() && columnNameEquals(*table.tiDbTtlColumn, *name);
+    if (altersTtlField && action.kind == AlterKind::DropColumn)
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, action.origin, "remove TTL before dropping its column"};
     if (action.kind == AlterKind::AddColumn && action.column) {
       const auto exists = std::any_of(
           table.columns.begin(), table.columns.end(), [&](const auto &col) {
@@ -1471,6 +1482,7 @@ std::optional<Diagnostic> applyTableAlterations(
             "renamed column already exists in this script context"};
       if (column != table.columns.end())
         column->name = *action.newName;
+      if (altersTtlField) table.tiDbTtlColumn = *action.newName;
     } else if (action.kind == AlterKind::AlterType && action.type) {
       if (column != table.columns.end()) {
         column->type = action.type->arrayDimensions ? ValueType::Unknown : typeCategory(action.type->name,dialect);
@@ -1483,6 +1495,12 @@ std::optional<Diagnostic> applyTableAlterations(
                action.column) {
       if (column != table.columns.end()) {
         *column = declaredColumn(*action.column,dialect);
+        if (altersTtlField) {
+          if (!possibleTiDbTtlColumn(column->type, column->sqlType.get()))
+            return Diagnostic{DiagnosticCode::InvalidQueryShape, action.origin,
+                              "the TTL column must retain a DATE, DATETIME or TIMESTAMP type"};
+          table.tiDbTtlColumn = column->name;
+        }
       } else if (isMySqlDialect(dialect) && name) {
         if (table.complete)
           return Diagnostic{DiagnosticCode::UnknownColumn, action.origin,

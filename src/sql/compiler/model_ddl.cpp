@@ -70,6 +70,10 @@ void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
   if (d.sqlServerAlterIndex) work.push_back(d.sqlServerAlterIndex->partition);
   work.push_back(d.predicate);
   work.push_back(d.commentValue);
+  if (d.tiDbTtl) {
+    if (d.tiDbTtl->rule) work.push_back(d.tiDbTtl->rule->amount);
+    work.push_back(d.tiDbTtl->jobInterval);
+  }
 }
 ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
                   const std::unordered_map<ExprId, ExprId> &ids) {
@@ -299,6 +303,18 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
     for (auto column : source.sortColumns) layout.sortColumns.push_back(name(column));
   }
   out.distribution = in.distribution;
+  if (in.tiDbTtl) {
+    const auto &source = *in.tiDbTtl;
+    auto ttl = std::make_shared<BasicTiDbTtl<std::string>>();
+    if (source.rule)
+      ttl->rule.emplace(BasicTiDbTtl<std::string>::Rule{
+          name(source.rule->column), source.rule->columnOrigin, id(source.rule->amount), source.rule->unit});
+    ttl->enabled = source.enabled;
+    ttl->jobInterval = id(source.jobInterval);
+    ttl->remove = source.remove;
+    ttl->origin = source.origin;
+    out.tiDbTtl = std::move(ttl);
+  }
   out.indexScope = in.indexScope;
   const auto lowerPartitions = [&](const auto &input, auto &output) {
     for (const auto &in : input) {

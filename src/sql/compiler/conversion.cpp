@@ -2112,6 +2112,16 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           checkTiDbPredicate(action.index->predicate);
         }
       }
+      if (d.tiDbTtl) {
+        const auto &ttl = *d.tiDbTtl;
+        if (source != target)
+          issue(errors, ttl.origin, "TiDB TTL deletes rows in the background and requires an explicit target policy");
+        else if (featureStatus(target, targetLanguage, ttl.jobInterval ? SqlFeature::TiDbTtlJobInterval : SqlFeature::TiDbTtl)
+                 != FeatureStatus::Available)
+          errors.push_back({DiagnosticCode::UnsupportedVersion, ttl.origin,
+                            ttl.jobInterval ? "TTL_JOB_INTERVAL requires TiDB 6.6 or later"
+                                            : "table TTL requires TiDB 6.5 or later"});
+      }
       if (!d.mysqlAlterDirectives.empty()) {
         if (source != target)
           issue(errors, d.mysqlAlterDirectives.front().origin,

@@ -8064,7 +8064,13 @@ private slots:
       QVERIFY(!compile(Dialect::PostgreSQL, update, {}, &catalog, names)->ok());
       QVERIFY(compile(Dialect::PostgreSQL, "UPDATE owned_generated_metadata SET stored_value=DEFAULT;",
                       {}, &catalog, names)->ok());
-      QVERIFY(!db->execute(QString::fromStdString(update), {}, token).error.isEmpty());
+      QString serverError;
+      try {
+        serverError = db->execute(QString::fromStdString(update), {}, token).error;
+      } catch (const std::runtime_error &error) {
+        serverError = QString::fromUtf8(error.what());
+      }
+      QVERIFY2(serverError.contains("can only be updated to DEFAULT"), qPrintable(serverError));
       QVERIFY(db->execute("INSERT INTO public.owned_generated_metadata(a,stored_value) VALUES (7,DEFAULT)",
                           {}, token).error.isEmpty());
       QTemporaryDir cache;

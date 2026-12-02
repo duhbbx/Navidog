@@ -2409,6 +2409,73 @@ void tiDbOnlineAlterAssertions() {
   CHECK(rejected->source.slice(rejected->diagnostics.front().range) == "ALGORITHM=INSTANT");
   CHECK(has(*compile(tidb, "ALTER TABLE jobs ADD COLUMN q INT, ALGORITHM=NOCOPY;", current), DiagnosticCode::UnsupportedSyntax));
 }
+void tiDbTableTtl() {
+  constexpr auto tidb = Dialect::TiDB;
+  LanguageOptions native;
+  native.tiDbVersion = parseEngineVersion("8.5.7");
+  const std::string table = "CREATE TABLE events(id int, created_at TIMESTAMP, expired_on DATE)";
+  const std::string rule = " TTL = created_at + INTERVAL 3 DAY TTL_ENABLE='OFF'";
+  const std::string source = table + rule + " TTL_JOB_INTERVAL='1d1.5h30m'; "
+      "ALTER TABLE events TTL = expired_on + INTERVAL 0 DAY TTL_ENABLE = 'OFF'; "
+      "ALTER TABLE events TTL_JOB_INTERVAL = '2h'; "
+      "ALTER TABLE events RENAME COLUMN expired_on TO expires_at; "
+      "ALTER TABLE events REMOVE TTL; ALTER TABLE events DROP COLUMN expires_at;";
+  const auto parsed = compile(tidb, source, native);
+  success(*parsed);
+  const auto &first = parsed->model.at(parsed->model.roots.front() - 1);
+  const auto &ttl = *first.ddl->tiDbTtl;
+  CHECK(ttl.rule && ttl.rule->column == "created_at" && ttl.rule->unit == IntervalUnit::Day);
+  CHECK(ttl.enabled == false && first.expressions.at(ttl.jobInterval).value == "1d1.5h30m");
+  CHECK(dumpModel(*parsed).find("\"tiDbTtl\"") != std::string::npos);
+  const auto generated = generateSql(parsed->model, tidb);
+  CHECK(generated.ok() && generated.sql.find("REMOVE TTL") != std::string::npos);
+  success(*compile(tidb, generated.sql, native));
+  const auto comment = table +
+      " /*T![ttl] ttl=created_at + interval _utf8mb4'1:30' minute_second */ "
+      "/*T![ttl] ttl_enable='OFF' */ /*T![ttl] ttl_job_interval='1h' */;";
+  success(*compile(tidb, comment, native));
+  const auto inert = compile(Dialect::MySQL, comment);
+  success(*inert);
+  CHECK(!inert->model.at(inert->model.roots.front() - 1).ddl->tiDbTtl);
+  FormatOptions formatter;
+  formatter.language = native;
+  const std::string lowerCase = table + " ttl=created_at+interval 2 day ttl_enable='Off';";
+  const auto formatted = formatSql(tidb, lowerCase, {}, formatter);
+  CHECK(formatted.ok() && formatted.syntaxSupported && formatted.sql.find("TTL_ENABLE") != std::string::npos);
+  success(*compile(tidb, formatted.sql, native));
+  CHECK(formatted.sql == formatSql(tidb, formatted.sql, {}, formatter).sql);
+  for (const auto *suffix : {" TTL = id + INTERVAL 1 HOUR;", " TTL = missing + INTERVAL 1 DAY;",
+                             " TTL = created_at + INTERVAL NULL DAY;", " TTL = created_at + INTERVAL 'bad' DAY;",
+                             " TTL_ENABLE='OFF';",
+                             " TTL_JOB_INTERVAL='2h';", " TTL = created_at + INTERVAL -1 DAY;",
+                             " TTL = created_at + INTERVAL (1+2) DAY;",
+                             " TTL = events.created_at + INTERVAL 1 DAY;",
+                             " TTL = created_at + INTERVAL 1 BOGUS;",
+                             " TTL = created_at + INTERVAL 1 HOUR TTL_ENABLE='false';",
+                             " TTL = created_at + INTERVAL 1 HOUR TTL_JOB_INTERVAL='30s';"})
+    CHECK(!compile(tidb, table + suffix, native)->ok());
+  for (const auto *alter : {"ALTER TABLE events DROP COLUMN created_at;",
+                            "ALTER TABLE events MODIFY created_at int;",
+                            "ALTER TABLE events RENAME COLUMN created_at TO renamed; ALTER TABLE events DROP COLUMN renamed;",
+                            "ALTER TABLE events REMOVE TTL; ALTER TABLE events TTL_ENABLE='OFF';",
+                            "ALTER TABLE events TTL=created_at+INTERVAL 0 DAY, TTL_ENABLE='OFF';"})
+    CHECK(!compile(tidb, table + rule + "; " + alter, native)->ok());
+  CHECK(!compile(tidb, "CREATE TEMPORARY TABLE events(created_at DATE)" + rule + ";", native)->ok());
+  success(*compile(tidb, "ALTER TABLE external_table TTL_ENABLE='OFF';", native));
+  success(*compile(tidb, table + rule + ", TTL=expired_on+INTERVAL 1 DAY;", native));
+  LanguageOptions earlier;
+  earlier.tiDbVersion = parseEngineVersion("6.4");
+  CHECK(has(*compile(tidb, table + rule + ";", earlier), DiagnosticCode::UnsupportedVersion));
+  earlier.tiDbVersion = parseEngineVersion("6.5.0");
+  success(*compile(tidb, table + rule + ";", earlier));
+  CHECK(has(*compile(tidb, source, earlier), DiagnosticCode::UnsupportedVersion));
+  ConversionOptions convert;
+  convert.language = native;
+  convert.targetLanguage = earlier;
+  CHECK(!convertSql(tidb, tidb, source, convert).ok());
+  CHECK(!convertSql(tidb, Dialect::MySQL, table + rule + ";", convert).ok());
+  CHECK(convertSql(tidb, tidb, table + rule + ";", convert).ok());
+}
 void tiDbPartialIndexes() {
   constexpr auto tidb = Dialect::TiDB;
   LanguageOptions language;
@@ -7241,6 +7308,7 @@ int main() {
       {"MySQL and MariaDB ALTER TABLE algorithms and locks retain effective native controls", mysqlOnlineAlterDirectives},
       {"TiDB version policy validates online ALTER algorithms as native assertions", tiDbOnlineAlterAssertions},
       {"TiDB partial indexes retain predicates, table scope and release boundaries", tiDbPartialIndexes},
+      {"TiDB TTL preserves typed table retention and runtime effects", tiDbTableTtl},
       {"TiDB index options and native catalog output retain comments and visibility", tiDbIndexCatalogOptions},
       {"MySQL-family index changes preserve keys, guards, and each engine's input shape", mysqlFamilyAlterIndexes},
       {"MySQL-family script indexes follow scoped DDL and preserve guarded definitions", mysqlIndexScriptContext},

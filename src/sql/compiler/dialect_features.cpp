@@ -3,7 +3,7 @@
 namespace navidog::sql::compiler {
 namespace {
 
-enum class MinimumVersion { Any, MySql8, MySql8_0_13, MySql8_0_19, MariaDb10_6, TiDb3, TiDb8_5, TiDb8_5_7,
+enum class MinimumVersion { Any, MySql8, MySql8_0_13, MySql8_0_19, MariaDb10_6, TiDb3, TiDb6_5, TiDb6_6, TiDb8_5, TiDb8_5_7,
                             Postgres12, Postgres13, Postgres14, Postgres17, Postgres18, Postgres19, Oracle19_28, Oracle23, Oracle26ai,
                             SqlServer2022, SqlServer2012Compatibility110, SqlServer2017,
                             SqlServer2017Compatibility110, SqlServer2022Compatibility110,
@@ -43,6 +43,11 @@ std::optional<MinimumVersion> featureVersion(DialectProfile profile, SqlFeature 
     if (profile.dialect == Dialect::MySQL) return Version::MySql8;
     if (profile.dialect == Dialect::MariaDB) return Version::MariaDb10_6;
     if (profile.dialect == Dialect::TiDB || profile.dialect == Dialect::OceanBase) return Version::Any;
+    break;
+  case SqlFeature::TiDbTtl:
+  case SqlFeature::TiDbTtlJobInterval:
+    if (profile.dialect == Dialect::TiDB && profile.extension == SqlExtension::None)
+      return feature == SqlFeature::TiDbTtl ? Version::TiDb6_5 : Version::TiDb6_6;
     break;
   case SqlFeature::TiDbPartialIndex:
     if (profile.dialect == Dialect::TiDB && profile.extension == SqlExtension::None) return Version::TiDb8_5_7;
@@ -141,6 +146,8 @@ bool meetsMinimumVersion(const LanguageOptions &options, MinimumVersion version)
   case MinimumVersion::MySql8_0_19: return options.mySqlAtLeast(8, 0, 19);
   case MinimumVersion::MariaDb10_6: return options.mariaDbAtLeast(10, 6);
   case MinimumVersion::TiDb3: return !options.tiDbVersion || options.tiDbVersion->couldMeet(3);
+  case MinimumVersion::TiDb6_5: return !options.tiDbVersion || options.tiDbVersion->couldMeet(6, 5);
+  case MinimumVersion::TiDb6_6: return !options.tiDbVersion || options.tiDbVersion->couldMeet(6, 6);
   case MinimumVersion::TiDb8_5: return !options.tiDbVersion || options.tiDbVersion->couldMeet(8, 5);
   case MinimumVersion::TiDb8_5_7: return !options.tiDbVersion || options.tiDbVersion->couldMeet(8, 5, 7);
   case MinimumVersion::Postgres12: return options.postgresAtLeast(12);

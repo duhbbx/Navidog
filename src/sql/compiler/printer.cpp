@@ -4752,6 +4752,7 @@ public:
   void partitionDefinitions(const ModelStatement &, const std::vector<PartitionDefinition<std::string>> &,
                             PartitionMethod, std::size_t width, bool allowSubpartitions);
   void tableOptions(const ModelStatement &, const ModelDdl &);
+  void tiDbTtlOptions(const ModelStatement &, const BasicTiDbTtl<std::string> &);
 };
 void Printer::postgresIndexOptions(
     const std::vector<ConflictTarget<std::vector<std::string>>::Option> &options, bool storage) {
@@ -5205,6 +5206,30 @@ void Printer::distributionOptions(const ModelDdl &d, bool alter) {
     }
   }
 }
+void Printer::tiDbTtlOptions(const ModelStatement &q, const BasicTiDbTtl<std::string> &ttl) {
+  if (dialect != Dialect::TiDB || program.sourceDialect != Dialect::TiDB)
+    fail("table TTL requires native TiDB deletion semantics");
+  if (ttl.remove) {
+    put(" REMOVE TTL");
+    return;
+  }
+  if (ttl.rule) {
+    put(" TTL = ");
+    identifier(ttl.rule->column);
+    put(" + INTERVAL ");
+    expr(q, ttl.rule->amount);
+    put(" ");
+    put(intervalUnitName(ttl.rule->unit));
+  }
+  if (ttl.enabled) {
+    put(" TTL_ENABLE = ");
+    literal(*ttl.enabled ? "ON" : "OFF");
+  }
+  if (ttl.jobInterval) {
+    put(" TTL_JOB_INTERVAL = ");
+    expr(q, ttl.jobInterval);
+  }
+}
 void Printer::tableOptions(const ModelStatement &q, const ModelDdl &d) {
   if (!d.engine.empty()) {
     if (!mysql())
@@ -5240,6 +5265,7 @@ void Printer::tableOptions(const ModelStatement &q, const ModelDdl &d) {
     put(d.onCommit);
   }
   distributionOptions(d);
+  if (d.tiDbTtl) tiDbTtlOptions(q, *d.tiDbTtl);
   if (d.partition) tablePartition(q, *d.partition);
 }
 void Printer::tablePartition(const ModelStatement &q, const BasicTablePartition<std::string> &partition) {
@@ -5860,6 +5886,10 @@ void Printer::ddl(const ModelStatement &q) {
     name(d.name);
     if (d.object == ObjectKind::Sequence) {
       sequence(q, d);
+      return;
+    }
+    if (d.object == ObjectKind::Table && d.tiDbTtl && d.actions.empty()) {
+      tiDbTtlOptions(q, *d.tiDbTtl);
       return;
     }
     if (d.object == ObjectKind::Table && !d.distribution.empty() && d.actions.empty()) {

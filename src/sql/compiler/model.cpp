@@ -6361,6 +6361,8 @@ void lowerAndBind(Compilation &c, const CatalogSnapshot *catalog,
       c.selectArity = lower.selectArity(root);
     if (c.options.describeQueryOutput && c.statements.size() == 1 && c.diagnostics.size() == errors)
       c.queryOutput = lower.queryOutput(root);
+    if (c.dialect == Dialect::TiDB && c.diagnostics.size() == errors)
+      validateTiDbTtlAmount(c, c.model.at(root - 1));
     if (c.diagnostics.size() == errors)
       if (auto error = script.observe(c.model, root)) {
         c.report(error->code, error->range, error->message);

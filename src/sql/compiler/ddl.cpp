@@ -982,7 +982,7 @@ void Parser::tableOptions(DdlSyntax &d) {
   const auto g = ddlGrammar();
   bool afterComma = false;
   while (true) {
-    if (vendorTableOption(d) || distributionOption(d)) {
+    if (vendorTableOption(d) || distributionOption(d) || tiDbTtlOption(d)) {
       // The option was recorded with its source range.
     } else if (g.mysql && eat("ENGINE")) {
       eat("=");
@@ -1027,6 +1027,7 @@ void Parser::tableOptions(DdlSyntax &d) {
         d.onCommit = "DROP";
       }
     } else {
+      noteTiDbTtlOptions(d);
       if (afterComma) fail("expected table option after ','");
       break;
     }
@@ -1649,6 +1650,13 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
     fail("ALTER for this object is not implemented yet",
          DiagnosticCode::UnsupportedSyntax);
   if (distributionOption(d, true)) return;
+  if (tiDbTtlOption(d, true)) {
+    if (!d.tiDbTtl->remove) {
+      while (tiDbTtlOption(d, true)) {}
+      noteTiDbTtlOptions(d);
+    }
+    return;
+  }
   do {
     if (mysqlPartitionAlter(d, !d.actions.empty() || !d.mysqlAlterDirectives.empty())) return;
     syntaxNode();
