@@ -2721,6 +2721,47 @@ class HepPlanner {
     }
     return &input;
   }
+  std::optional<std::vector<RelId>> verifiedIntegerUnionLeaves(const RelNode &root) {
+    constexpr std::size_t maxArms = 8;
+    if (root.inputs.size() > maxArms) return {};
+    const auto width = root.outputs.size();
+    std::vector<RelId> pending, leaves;
+    pending.reserve(maxArms);
+    leaves.reserve(maxArms);
+    pending.insert(pending.end(), root.inputs.rbegin(), root.inputs.rend());
+    std::vector<int> widths(width);
+    c.charge((2 * maxArms * sizeof(RelId)) + (width * sizeof(int)));
+    while (!pending.empty()) {
+      c.stop();
+      const auto id = pending.back();
+      pending.pop_back();
+      const auto &arm = plan.nodes.at(id);
+      if (!arm.query || arm.outputs.size() != width || properties(id).mayHaveEffects) return {};
+      const auto &query = modelQuery(plan, arm.query);
+      if (query.setOperation) {
+        const auto *set = directSetInput(id, query.id);
+        if (!set || !isUnionAll(*set) || set->query != query.id || set->outputs.size() != width ||
+            set->inputs.size() < 2 || set->inputs.size() > maxArms - leaves.size() - pending.size() ||
+            query.setOperation->recursive ||
+            query.limit || query.offset || !query.orderBy.empty()) return {};
+        pending.insert(pending.end(), set->inputs.rbegin(), set->inputs.rend());
+        continue;
+      }
+      if (query.projections.size() != width ||
+          (arm.kind != RelKind::Scan &&
+           (arm.kind != RelKind::Project || arm.inputs.size() != 1 ||
+            plan.nodes.at(arm.inputs.front()).kind != RelKind::Scan))) return {};
+      for (std::size_t i = 0; i < width; ++i) {
+        const ExpressionRef field{query.id, query.projections[i].expression};
+        const auto bits = signedIntegerBits(plan.program.types.get(modelExpression(plan, field).sqlType));
+        if (!bits || !boundScalarColumn(plan, field) || (!leaves.empty() && widths[i] != *bits)) return {};
+        widths[i] = *bits;
+      }
+      leaves.push_back(id);
+    }
+    if (leaves.size() < 2) return {};
+    return leaves;
+  }
   RelId pullUpUnionConstants(RelId id,const RelNode &set) {
     using namespace compiler;
     if (plan.program.sourceDialect!=Dialect::PostgreSQL || !isUnionAll(set) ||
@@ -2916,11 +2957,13 @@ class HepPlanner {
     if (!query.catalogChecked || query.where || query.having || query.selectInto ||
         !relation.query || !relation.definition || !relation.definition->arityKnown) return id;
     const auto &unionQuery = modelQuery(plan, relation.query);
-    if (!unionQuery.setOperation || unionQuery.limit || unionQuery.offset ||
+    if (!unionQuery.setOperation || unionQuery.setOperation->recursive || unionQuery.limit || unionQuery.offset ||
         !unionQuery.orderBy.empty()) return id;
     const auto *operand = directSetInput(wrapper.inputs.front(), unionQuery.id);
-    if (!operand || !isUnionAll(*operand) || !verifiedIntegerSetInputs(*operand, unionQuery) ||
+    if (!operand || !isUnionAll(*operand) || operand->query != unionQuery.id || operand->inputs.size() < 2 ||
         operand->outputs.size() != wrapper.outputs.size()) return id;
+    const auto leaves = verifiedIntegerUnionLeaves(*operand);
+    if (!leaves) return id;
     auto united = *operand;
 
     const auto width = wrapper.outputs.size();
@@ -2960,25 +3003,29 @@ class HepPlanner {
       partialResults[*index] = ref;
       hasExtremum = true;
     }
-    // Each UNION field is represented by either a group key or one
-    // same-type extremum. Extra output fields and multiple aggregate states
-    // per field require independent projection/type mappings.
-    if (!hasExtremum || std::any_of(partialResults.begin(), partialResults.end(),
-        [](const auto ref) { return !ref.expression; })) return id;
-    const auto originalArms = united.inputs;
+    if (!hasExtremum) return id;
+    std::vector<ExpressionRef> partialKeys;
+    std::vector<ColumnRef> partialOutputs;
+    c.charge(width * (sizeof(ExpressionRef) + sizeof(ColumnRef)));
+    for (std::size_t i = 0; i < width; ++i) {
+      if (!partialResults[i].expression) continue;
+      partialKeys.push_back(partialResults[i]);
+      partialOutputs.push_back(wrapper.outputs[i]);
+    }
     united.inputs.clear();
-    united.outputs = wrapper.outputs;
-    for (const auto arm : originalArms) {
+    united.outputs = partialOutputs;
+    for (const auto arm : *leaves) {
       auto source = wrapper;
       source.inputs = {arm};
       auto partial = finalAggregate;
       partial.inputs = {append(std::move(source))};
       auto output = project;
       output.inputs = {append(std::move(partial))};
-      output.keys = partialResults;
-      output.outputs = wrapper.outputs;
+      output.keys = partialKeys;
+      output.outputs = partialOutputs;
       united.inputs.push_back(append(std::move(output)));
     }
+    finalAggregate.outputs = std::move(partialOutputs);
     finalAggregate.inputs = {append(std::move(united))};
     auto result = project;
     result.inputs = {append(std::move(finalAggregate))};
@@ -4329,7 +4376,7 @@ class HepPlanner {
           reason="中间左连接的匹配键唯一，后续条件和结果都未使用该输入，可以移除这一层而保持整行重数";
         if(selected==HepRule::ProjectOverSumToSum0)reason="每个窗口帧都保留当前行，且整数求和参数已验证非空。运行时可省去每帧的非空计数";
         if(selected==HepRule::AggregateMerge)reason="外层分组键是内层分组键的子集，已验证的同类型 MIN/MIN 与 MAX/MAX 可只聚合一次，保留 NULL 和全局空组";
-        if(selected==HepRule::AggregateUnionTranspose)reason="在 UNION ALL 各分支先计算同类型整数 MIN/MAX，再对同一分组键合并极值。保留 NULL、重复输入与空组语义";
+        if(selected==HepRule::AggregateUnionTranspose)reason="先在 UNION ALL 分支计算同类型整数 MIN/MAX，然后按原分组键合并极值。筛除中间的未用字段，保留 NULL 和空组语义";
         if(selected==HepRule::AggregateProjectPullUpConstants)reason="已验证的筛选让部分整数分组键保持同值。聚合仅使用变化的键，投影恢复原类型的常量，至少保留一个分组键以维护空输入语义";
         if(selected==HepRule::AggregateGroupingSetsToUnion)reason="各分组集合独立聚合后用 UNION ALL 合并。缺席的键补入同类型 NULL，按分支计算 GROUPING，保留重复集合和空输入上的总计";
         if(selected==HepRule::ValuesReduce)reason="在已知类型的字面量 VALUES 行上预先计算整数/布尔过滤，或按列位置完成直接投影。保留列名、重复行和三值逻辑";

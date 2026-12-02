@@ -262,6 +262,63 @@ void transitiveJoinPredicates() {
   check(occurrences(plan("SELECT a.payload,b.payload FROM left_input a JOIN right_input b ON a.key=b.key WHERE a.key>=7;")) == 0,
         "unverified table inheritance was accepted");
 }
+void branchUnionExtrema() {
+  constexpr auto pg = sc::Dialect::PostgreSQL;
+  const auto integer = std::make_shared<const sc::SqlType>(*sc::catalogTypeFromText(pg, "integer"));
+  const auto bigint = std::make_shared<const sc::SqlType>(*sc::catalogTypeFromText(pg, "bigint"));
+  const sc::NameResolutionContext names{"fixture", "public", pg};
+  sc::MemoryCatalog catalog;
+  for (int i = 1; i <= 10; ++i) {
+    sc::TableDefinition table;
+    table.database = names.database;
+    table.schema = names.schema;
+    table.name = "branch_" + std::to_string(i);
+    table.columns = {{"g", sc::ValueType::Integer, integer}, {"a", sc::ValueType::Integer, integer},
+                     {"b", sc::ValueType::Integer, i == 10 ? bigint : integer},
+                     {"unused", sc::ValueType::Integer, integer}};
+    table.rowSecurityDisabledKnown = table.noDescendantsKnown = true;
+    catalog.tables.push_back(std::move(table));
+  }
+  opt::PlannerOptions options;
+  options.heuristic.rules = {opt::HepRule::AggregateUnionTranspose};
+  const auto optimize = [&](const std::string &sql) {
+    auto model = sc::compile(pg, sql, {}, &catalog, names);
+    check(model->ok(), model->diagnostics.empty() ? "invalid union fixture" : model->diagnostics.front().message);
+    auto plan = opt::optimize(model->model, nullptr, options);
+    check(plan.ok() && plan.heuristicComplete, plan.diagnostics.empty() ? "union optimization incomplete" :
+                                                                    plan.diagnostics.front().message);
+    return plan;
+  };
+  const auto arm = [](int i) { return "SELECT g, a, b, unused FROM branch_" + std::to_string(i); };
+  const auto fired = [](const auto &plan) {
+    return std::count_if(plan.rules.begin(), plan.rules.end(), [](const auto &rule) {
+      return rule.rule == "HepAggregateUnionTranspose";
+    }) == 1;
+  };
+  auto compound = arm(1);
+  for (int i = 2; i <= 9; ++i) {
+    compound += " UNION ALL " + arm(i);
+    const auto plan = optimize("SELECT g, MIN(a) AS lo, MAX(b) AS hi FROM (" + compound + ") u GROUP BY g");
+    check(fired(plan) == (i <= 8), "unexpected UNION ALL branch limit or missing aggregate pushdown at " + std::to_string(i));
+    if (i > 8) continue;
+    const auto emitted = opt::generatePlanSql(plan.logical, plan.heuristicRoot);
+    check(emitted.ok(), emitted.diagnostics.empty() ? "UNION aggregate SQL missing" : emitted.diagnostics.front().message);
+    check(emitted.sql.find("\"unused\"") == std::string::npos, "unused field retained in union SQL: " + emitted.sql);
+    check(sc::compile(pg, emitted.sql, {}, &catalog, names)->ok(), "emitted partial aggregates do not reparse");
+  }
+  const auto ungrouped = optimize("SELECT MIN(a) AS lo FROM ((" + arm(1) + " UNION ALL " + arm(2) +
+                                  ") UNION ALL (" + arm(3) + " UNION ALL " + arm(4) + ")) u");
+  check(fired(ungrouped) && opt::generatePlanSql(ungrouped.logical, ungrouped.heuristicRoot).ok(),
+        "ungrouped nested UNION could not preaggregate");
+  for (const auto &invalid : {
+      arm(1) + " UNION ALL " + arm(10),
+      "(" + arm(1) + " UNION " + arm(2) + ") UNION ALL " + arm(3),
+      arm(1) + " UNION ALL (" + arm(2) + " LIMIT 2)",
+      arm(1) + " UNION ALL SELECT g,a+1,b,unused FROM branch_2"}) {
+    check(!fired(optimize("SELECT g, MIN(a) AS lo, MAX(b) AS hi FROM (" + invalid + ") u GROUP BY g")),
+          "UNION preaggregation crossed a type, DISTINCT, effect or row limit boundary");
+  }
+}
 int main() {
   try {
     materializedViewMatching();
@@ -797,6 +854,7 @@ int main() {
       check(!opt::optimize(malformed).ok(),"grouping budget ignored");
     }
     transitiveJoinPredicates();
+    branchUnionExtrema();
     auto unsupported = opt::optimize(parse("CREATE TABLE t(id INTEGER);"));
     check(!unsupported.ok(), "DDL incorrectly given query cost");
     std::cout << "PASS optimizer: relational lowering, memo, rules, costs, "
