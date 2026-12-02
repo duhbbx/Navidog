@@ -6291,8 +6291,12 @@ class Completer {
         qualifier.empty() && !quotedPrefix && !parameterPrefix)
       add("TRANSACTION", "TRANSACTION ", "configure the current transaction", CompletionKind::Keyword, 148);
     if (dialect == Dialect::Oracle && before.size() == 1 && wordAt(before, 0, "ALTER") &&
-        qualifier.empty() && !quotedPrefix && !parameterPrefix)
+        qualifier.empty() && !quotedPrefix && !parameterPrefix) {
       add("SESSION SET", "SESSION SET ", "configure the current session", CompletionKind::Keyword, 148);
+      if (options.language.extension == SqlExtension::None)
+        for (const std::string kind : {"FUNCTION", "PROCEDURE", "PACKAGE"})
+          add(kind, kind + " ", "alter a PL/SQL object", CompletionKind::Keyword, 148);
+    }
     if (nameSite.oracleSessionSchema || nameSite.oracleSessionKeywords) {
       expect = Expect::FixedKeywords;
       punctuationCompletion = true;

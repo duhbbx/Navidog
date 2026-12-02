@@ -1350,18 +1350,41 @@ void transactionJson(std::ostream &out, const std::optional<Spec> &transaction,
   if (control.tiDbExplicitSession) out << ",\"explicitSession\":true";
   out << '}';
 }
-void oracleSessionJson(std::ostream &out, const std::shared_ptr<const std::vector<OracleSessionSetting>> &settings) {
-  if (!settings) return;
-  out << ",\"oracleSession\":[";
-  for (std::size_t i = 0; i < settings->size(); ++i) {
+void oracleSettingsJson(std::ostream &out, const std::vector<OracleSessionSetting> &settings) {
+  out << '[';
+  for (std::size_t i = 0; i < settings.size(); ++i) {
     if (i) out << ',';
-    const auto &setting = (*settings)[i];
+    const auto &setting = settings[i];
     out << "{\"parameter\":" << json(setting.parameter) << ",\"value\":" << json(setting.value)
         << ",\"kind\":" << static_cast<int>(setting.kind) << ",\"range\":";
     range(out, setting.valueOrigin);
     out << '}';
   }
   out << ']';
+}
+void oracleSessionJson(std::ostream &out, const std::shared_ptr<const std::vector<OracleSessionSetting>> &settings) {
+  if (!settings) return;
+  out << ",\"oracleSession\":";
+  oracleSettingsJson(out, *settings);
+}
+template<class Qualified, class WriteName>
+void oracleRoutineAlterJson(std::ostream &out, const std::optional<BasicOracleRoutineAlter<Qualified>> &alter,
+                           WriteName writeName) {
+  if (!alter) return;
+  out << ",\"oracleRoutineAlter\":{\"object\":" << json(oracleRoutineObjectName(alter->object))
+      << ",\"name\":";
+  writeName(alter->name);
+  out << ",\"range\":";
+  range(out, alter->nameOrigin);
+  out << ",\"ifExists\":" << (alter->ifExists ? "true" : "false")
+      << ",\"compile\":" << (alter->compile ? "true" : "false")
+      << ",\"debug\":" << (alter->debug ? "true" : "false")
+      << ",\"reuseSettings\":" << (alter->reuseSettings ? "true" : "false")
+      << ",\"part\":" << json(oraclePackageCompilePartName(alter->part));
+  if (alter->editionable) out << ",\"editionable\":" << (*alter->editionable ? "true" : "false");
+  out << ",\"settings\":";
+  oracleSettingsJson(out, alter->settings);
+  out << '}';
 }
 template<class Spec, class WriteName, class WriteTarget>
 void inspectionJson(std::ostream &out, const std::optional<Spec> &inspection,
@@ -2012,6 +2035,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
                   [&](const auto &target) { names(out, c, target); });
   transactionJson(out, s.transaction, [&](const auto &n) { names(out, c, {n}); });
   oracleSessionJson(out, s.oracleSession);
+  oracleRoutineAlterJson(out, s.oracleRoutineAlter, [&](const auto &n) { names(out, c, n); });
   preparedJson(out, c, s.prepared, s.source, [&](const auto &n) { names(out, c, {n}); });
   roleJson(out, s.role);
   pragmaJson(out, s.pragma, [&](const auto &n) { names(out, c, n); });
@@ -2292,6 +2316,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
                     [&](const auto &target) { strings(out, target); });
     transactionJson(out, m.transaction, [&](const auto &n) { out << json(n); });
     oracleSessionJson(out, m.oracleSession);
+    oracleRoutineAlterJson(out, m.oracleRoutineAlter, [&](const auto &n) { strings(out, n); });
     preparedJson(out, c, m.prepared, m.source, [&](const auto &n) { out << json(n); });
     roleJson(out, m.role);
     pragmaJson(out, m.pragma, [&](const auto &n) { strings(out, n); });

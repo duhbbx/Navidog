@@ -1232,6 +1232,21 @@ enum class ObjectKind {
   Table, View, Index, Schema, Database, Sequence, MaterializedView, TableGroup,
   LoadableFunction, Column, Function, Procedure, Routine
 };
+enum class OracleRoutineObject { Function, Procedure, Package };
+enum class OraclePackageCompilePart { Default, Package, Specification, Body };
+template<class Qualified> struct BasicOracleRoutineAlter {
+  OracleRoutineObject object = OracleRoutineObject::Function;
+  Qualified name;
+  SourceRange nameOrigin;
+  bool ifExists = false, compile = false, debug = false, reuseSettings = false;
+  OraclePackageCompilePart part = OraclePackageCompilePart::Default;
+  std::optional<bool> editionable;
+  std::vector<OracleSessionSetting> settings;
+};
+using OracleRoutineAlterSyntax = BasicOracleRoutineAlter<QualifiedName>;
+using ModelOracleRoutineAlter = BasicOracleRoutineAlter<std::vector<std::string>>;
+std::string_view oracleRoutineObjectName(OracleRoutineObject);
+std::string_view oraclePackageCompilePartName(OraclePackageCompilePart);
 enum class TransactionEffect {
   PreservesTransaction,
   TransactionalDdl,
@@ -1897,6 +1912,7 @@ struct Statement {
   std::shared_ptr<const CopySyntax> copy;
   std::optional<TransactionSyntax> transaction;
   std::shared_ptr<const std::vector<OracleSessionSetting>> oracleSession;
+  std::optional<OracleRoutineAlterSyntax> oracleRoutineAlter;
   std::optional<PreparedSyntax> prepared;
   std::optional<RoleControl> role;
   QualifiedName routine;
@@ -2363,6 +2379,7 @@ struct ModelStatement {
   std::shared_ptr<const ModelCopy> copy;
   std::optional<ModelTransaction> transaction;
   std::shared_ptr<const std::vector<OracleSessionSetting>> oracleSession;
+  std::optional<ModelOracleRoutineAlter> oracleRoutineAlter;
   std::optional<ModelPrepared> prepared;
   std::optional<RoleControl> role;
   std::vector<std::string> routine;

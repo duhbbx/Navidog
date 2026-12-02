@@ -392,6 +392,12 @@ int main() {
       catalog.objects.push_back({CatalogObjectKind::Schema, "app", {}, "REPORTING", {}, {}});
       catalog.tables.push_back({"app", "REPORTING", "AUDIT_TARGET", {{"AUDIT_ID", ValueType::Integer}}});
       expect(complete(ora, "ALTER SES|", &catalog), "SESSION SET", CompletionKind::Keyword);
+      expect(complete(ora, "ALTER PAC|", &catalog), "PACKAGE", CompletionKind::Keyword);
+      expect(complete(ora, "ALTER FUNCTION F_SCORE COM|", &catalog), "COMPILE", CompletionKind::Keyword);
+      expect(complete(ora, "ALTER PACKAGE PK COMPILE BO|", &catalog), "BODY", CompletionKind::Keyword);
+      expect(complete(ora, "ALTER PACKAGE PK COMPILE BODY RE|", &catalog), "REUSE SETTINGS", CompletionKind::Keyword);
+      expect(complete(ora, "ALTER FUNCTION F_SCORE COMPILE PLSQL_CODE_TYPE=INT|", &catalog),
+             "INTERPRETED", CompletionKind::Keyword);
       expect(complete(ora, "ALTER SESSION SET CUR|", &catalog), "CURRENT_SCHEMA", CompletionKind::Keyword);
       expect(complete(ora, "ALTER SESSION SET CURRENT_SCHEMA = REP|", &catalog), "REPORTING", CompletionKind::Schema);
       expect(complete(ora, "ALTER SESSION SET TIME_ZONE = LO|", &catalog), "LOCAL", CompletionKind::Keyword);

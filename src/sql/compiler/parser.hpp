@@ -49,6 +49,7 @@ bool sqliteJsonWalkAvailable(const LanguageOptions &, SqliteJsonWalkKind);
 std::optional<SqliteJsonWalkKind> sqliteJsonWalkRelation(const std::vector<std::string> &);
 TableDefinition sqliteJsonWalkOutput(std::string name);
 std::optional<std::string> validateOracleSessionSetting(const OracleSessionSetting &);
+std::optional<std::string> validateOracleCompilerSetting(const OracleSessionSetting &);
 void validateOracleFlashback(Compilation &);
 void validateTiDbSnapshots(Compilation &);
 void validateTiDbTimestamp(Compilation &, const ModelStatement &, ExprId);
@@ -143,7 +144,7 @@ struct NameCompletionProbe {
   std::string columnAlias = {};
   bool expression = false;
   bool mysqlIndexExpression = false;
-  std::vector<std::string> mysqlInlineIndexColumns;
+  std::vector<std::string> mysqlInlineIndexColumns = {};
   bool sqlServerExecValue = false, sqlServerIndexPartitionExpression = false;
   bool sqlServerSchemaBoundView = false;
   SqlServerFullTextCompletion sqlServerFullText = SqlServerFullTextCompletion::None;
@@ -425,6 +426,7 @@ private:
   bool transactionAhead() const;
   void oracleTransactionOptions(TransactionSyntax &);
   Statement oracleSessionStatement();
+  Statement oracleRoutineAlter();
   Statement transactionStatement();
   Statement preparedStatement();
   Statement roleStatement();

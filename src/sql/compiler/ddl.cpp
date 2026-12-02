@@ -1992,6 +1992,8 @@ Statement Parser::ddl() {
   syntaxNode();
   const auto grammar=ddlGrammar();
   if(grammar.oracle) {
+    if (at("ALTER") && (at("FUNCTION", 1) || at("PROCEDURE", 1) || at("PACKAGE", 1)))
+      return oracleRoutineAlter();
     if(at("DROP") && at("PACKAGE",1))return packageStatement();
     if(at("CREATE")) {
       std::size_t next=1;

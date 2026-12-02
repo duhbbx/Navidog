@@ -848,6 +848,18 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     }
     if (q.mysqlHandler && (source != target || !options.qualifiers.empty()))
       issue(errors, q.origin, "HANDLER requires native storage access and session state");
+    if (q.oracleRoutineAlter) {
+      auto &alter = *q.oracleRoutineAlter;
+      if (source != target || model.sourceExtension != SqlExtension::None) {
+        issue(errors, q.origin, "Oracle routine compilation requires the native compiler and deployment context");
+      } else {
+        mappedName(alter.name, alter.nameOrigin);
+        if (alter.ifExists &&
+            featureStatus(target, targetLanguage, SqlFeature::OracleExistenceGuard) != FeatureStatus::Available)
+          errors.push_back({DiagnosticCode::UnsupportedVersion, q.origin,
+                            "guarded routine ALTER requires an Oracle 19.28 or 23+ target"});
+      }
+    }
     if (source != target && (q.tableLock || q.kind == StatementKind::UnlockTables))
       issue(errors, q.origin, "target cannot preserve the source dialect's table lock and transaction semantics");
     for (auto &lock : q.rowLocks) {

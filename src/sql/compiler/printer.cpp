@@ -5164,6 +5164,44 @@ void Printer::partitionDefinitions(const ModelStatement &q,
   put(")");
 }
 void Printer::ddl(const ModelStatement &q) {
+  if (q.oracleRoutineAlter) {
+    const auto &alter = *q.oracleRoutineAlter;
+    if (!oracle() || program.sourceDialect != Dialect::Oracle || program.sourceExtension != SqlExtension::None)
+      fail("Oracle routine compilation requires its native target");
+    if (q.kind != StatementKind::Alter || alter.name.empty() || alter.name.size() > 2 ||
+        alter.compile == alter.editionable.has_value() ||
+        (alter.part != OraclePackageCompilePart::Default && alter.object != OracleRoutineObject::Package) ||
+        (!alter.compile && (alter.debug || alter.reuseSettings || !alter.settings.empty())))
+      fail("invalid Oracle routine ALTER model", DiagnosticCode::InvalidQueryShape);
+    put("ALTER ");
+    put(oracleRoutineObjectName(alter.object));
+    put(alter.ifExists ? " IF EXISTS " : " ");
+    name(alter.name);
+    if (alter.editionable) {
+      put(*alter.editionable ? " EDITIONABLE" : " NONEDITIONABLE");
+      return;
+    }
+    put(alter.debug ? " COMPILE DEBUG" : " COMPILE");
+    if (const auto part = oraclePackageCompilePartName(alter.part); !part.empty()) {
+      put(" ");
+      put(part);
+    }
+    std::unordered_set<std::string> seen;
+    for (const auto &setting : alter.settings) {
+      tick();
+      if (const auto error = validateOracleCompilerSetting(setting))
+        fail(*error, DiagnosticCode::InvalidQueryShape);
+      if (!seen.insert(setting.parameter).second)
+        fail("duplicate Oracle PL/SQL compiler setting", DiagnosticCode::InvalidQueryShape);
+      put(" ");
+      put(setting.parameter);
+      put(" = ");
+      if (setting.kind == OracleSessionValueKind::String) literal(setting.value);
+      else put(setting.value);
+    }
+    if (alter.reuseSettings) put(" REUSE SETTINGS");
+    return;
+  }
   if (!q.ddl)
     fail("DDL statement has no typed definition",
          DiagnosticCode::InvalidQueryShape);

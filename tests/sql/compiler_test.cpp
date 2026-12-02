@@ -2103,6 +2103,77 @@ void oracleRoutineExistenceGuards() {
       "BEGIN RETURN b; END;\n/\nSELECT safe_value(1,2) FROM dual;", current);
   CHECK(!wrongSignature.ok());
 }
+void oracleRoutineCompilation() {
+  constexpr auto ora = Dialect::Oracle;
+  LanguageOptions version;
+  version.oracleMajor = 19;
+  version.oracleReleaseUpdate = 28;
+  FormatOptions formatting;
+  formatting.language = version;
+  const auto statement = "alter function if exists reporting.f_score compile plsql_optimize_level=3 "
+      "plsql_code_type=interpreted reuse settings;";
+  const auto compiled = compile(ora, statement, version);
+  success(*compiled);
+  const auto &feature = *compiled->model.front().oracleRoutineAlter;
+  CHECK(feature.object == OracleRoutineObject::Function && feature.compile && feature.ifExists && feature.reuseSettings);
+  CHECK(feature.settings.size() == 2 && compiled->source.slice(feature.settings[0].valueOrigin) == "3");
+  CHECK(compiled->model.front().transactionEffect == TransactionEffect::ImplicitCommit);
+  CHECK(dumpAST(*compiled).find("\"oracleRoutineAlter\"") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"parameter\":\"PLSQL_CODE_TYPE\"") != std::string::npos);
+  const auto fmt = formatSql(ora, statement, {}, formatting);
+  CHECK(fmt.ok() && fmt.syntaxSupported && fmt.sql.find("COMPILE PLSQL_OPTIMIZE_LEVEL") != std::string::npos);
+  CHECK(formatSql(ora, fmt.sql, {}, formatting).sql == fmt.sql);
+  const auto emitted = generateSql(compiled->model, ora);
+  CHECK(emitted.ok() && emitted.sql.find("REUSE SETTINGS") != std::string::npos);
+  success(*compile(ora, emitted.sql, version));
+  ConversionOptions conversion;
+  conversion.language = version;
+  CHECK(convertSql(ora, ora, statement, conversion).ok());
+  CHECK(!convertSql(ora, Dialect::PostgreSQL, statement, conversion).ok());
+  auto old = version;
+  old.oracleReleaseUpdate = 27;
+  CHECK(has(*compile(ora, statement, old), DiagnosticCode::UnsupportedVersion));
+  conversion.targetLanguage = old;
+  CHECK(!convertSql(ora, ora, statement, conversion).ok());
+  auto compatibility = version;
+  compatibility.extension = SqlExtension::OceanBaseOracle;
+  CHECK(has(*compile(ora, statement, compatibility), DiagnosticCode::UnsupportedSyntax));
+  const auto package = compile(ora, "ALTER PACKAGE reporting.pkg COMPILE DEBUG BODY REUSE SETTINGS;", version);
+  success(*package);
+  CHECK(package->model.front().oracleRoutineAlter->part == OraclePackageCompilePart::Body);
+  CHECK(package->model.front().oracleRoutineAlter->debug);
+  success(*compile(ora, "ALTER PROCEDURE p_job NONEDITIONABLE;", version));
+  for (const auto *sql : {"ALTER FUNCTION fn COMPILE PLSQL_OPTIMIZE_LEVEL=4;",
+                          "ALTER FUNCTION fn COMPILE PLSQL_CODE_TYPE='NATIVE';",
+                          "ALTER FUNCTION fn COMPILE PLSQL_DEBUG=FALSE PLSQL_DEBUG=TRUE;"})
+    CHECK(has(*compile(ora, sql, version), DiagnosticCode::InvalidQueryShape));
+  CHECK(!compile(ora, "ALTER PACKAGE PK COMPILE BODY DEBUG;", version)->syntaxValid);
+
+  MemoryCatalog catalog;
+  catalog.routines.push_back({"database", "REPORTING", "F_SCORE", 1, 1});
+  catalog.routines.push_back({"database", "REPORTING", "F_OTHER", 1, 1});
+  catalog.tables.push_back({"database", "REPORTING", "AUDIT_LOG", {{"ID", ValueType::Decimal}}});
+  const NameResolutionContext names{"database", "REPORTING", ora};
+  ScriptContext context(ora, &catalog, names);
+  const auto observe = [&](std::string sql) {
+    const auto result = compile(ora, std::move(sql), version, &context, names);
+    success(*result);
+    CHECK(!context.observe(result->model, result->model.roots.front()));
+  };
+  observe("ALTER FUNCTION F_SCORE COMPILE PLSQL_OPTIMIZE_LEVEL=3 REUSE SETTINGS;");
+  CHECK(context.findRoutines(names, {"F_SCORE"}, false).size() == 1);
+  observe("ALTER FUNCTION F_SCORE COMPILE PLSQL_CCFLAGS='NEW_API:TRUE' REUSE SETTINGS;");
+  CHECK(context.findRoutines(names, {"F_SCORE"}, false).empty());
+  CHECK(!context.routineLookupComplete(names, {"F_SCORE"}, false));
+  CHECK(context.findRoutines(names, {"F_OTHER"}, false).size() == 1);
+  CHECK(context.findTable(names, {"AUDIT_LOG"}));
+  const auto definition = compileRoutine(ora, "CREATE OR REPLACE FUNCTION F_SCORE RETURN NUMBER AS BEGIN RETURN 0; END;", version);
+  CHECK(definition.ok() && !context.observe(definition));
+  const auto replacement = context.findRoutines(names, {"F_SCORE"}, false);
+  CHECK(replacement.size() == 1 && replacement.front().minArguments == 0);
+  CHECK(checkSqlScript(ora, "INSERT INTO AUDIT_LOG VALUES(1); ALTER FUNCTION IF EXISTS F_SCORE COMPILE; "
+      "SET TRANSACTION READ ONLY; SELECT ID FROM AUDIT_LOG;", version, &catalog, names).ok());
+}
 void oracleExistenceGuards() {
   constexpr auto oracle = Dialect::Oracle;
   LanguageOptions current;
@@ -6122,6 +6193,7 @@ int main() {
       {"Oracle flashback snapshots and version columns are typed", oracleFlashbackQueries},
       {"Oracle guarded DDL checks release updates and keeps guard semantics", oracleExistenceGuards},
       {"Oracle routine existence guards preserve signatures and implicit commits", oracleRoutineExistenceGuards},
+      {"Oracle routine compilation preserves settings and invalidates affected signatures", oracleRoutineCompilation},
       {"MySQL index access classes preserve FULLTEXT parsers and spatial key constraints", mySqlSpecialIndexes},
       {"MySQL and MariaDB ALTER TABLE algorithms and locks retain effective native controls", mysqlOnlineAlterDirectives},
       {"MySQL-family index changes preserve keys, guards, and each engine's input shape", mysqlFamilyAlterIndexes},

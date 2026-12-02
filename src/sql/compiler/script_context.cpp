@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <iterator>
 #include <map>
+#include <set>
 #include <tuple>
 
 namespace navidog::sql::compiler {
@@ -47,6 +48,7 @@ struct ScriptContext::Impl {
   Relations relations;
   std::vector<RoutineDefinition> routines;
   std::map<Key, std::vector<RoutineDefinition>> packages;
+  std::set<std::pair<Key, OracleRoutineObject>> staleOracleSignatures;
   Objects objects;
   UndoLog<Relations> relationUndo;
   UndoLog<Objects> objectUndo;
@@ -129,6 +131,7 @@ struct ScriptContext::Impl {
     relations.clear();
     routines.clear();
     packages.clear();
+    staleOracleSignatures.clear();
     objects.clear();
     bytes = 0;
   }
@@ -157,6 +160,13 @@ struct ScriptContext::Impl {
   }
   Key packageKey(const std::string &database, const std::string &owner, const std::string &name) const {
     return key({database, owner, dialect}, {name});
+  }
+  bool oracleSignatureStale(const std::string &database, const std::string &schema,
+                           const std::string &package, const std::string &name, bool procedure) const {
+    if (staleOracleSignatures.empty()) return false;
+    const auto object = !package.empty() ? OracleRoutineObject::Package :
+        procedure ? OracleRoutineObject::Procedure : OracleRoutineObject::Function;
+    return staleOracleSignatures.count({packageKey(database, schema, package.empty() ? name : package), object});
   }
   ObjectKey objectKey(CatalogObjectKind kind, const NameResolutionContext &ctx,
                       const std::vector<std::string> &name, const std::string &parent) const {
@@ -592,6 +602,9 @@ ScriptContext::findRoutines(const NameResolutionContext &ctx,
                             bool procedure) const {
   auto out = d->baseCurrent() ? d->base->findRoutines(ctx, name, procedure)
                               : std::vector<RoutineDefinition>{};
+  out.erase(std::remove_if(out.begin(), out.end(), [&](const auto &item) {
+    return d->oracleSignatureStale(item.database, item.schema, item.packageName, item.name, item.procedure);
+  }), out.end());
   const auto key = d->key(ctx, name);
   for (const auto &routine : d->routines)
     if (routine.procedure == procedure &&
@@ -608,8 +621,9 @@ ScriptContext::findRoutines(const NameResolutionContext &ctx,
       out.erase(std::remove_if(out.begin(), out.end(), [&](const auto &item) {
         return oraclePackagedRoutineMatches(ctx, item, name);
       }), out.end());
-      for (const auto &item : package->second)
-        if (item.procedure == procedure && item.name == name.back()) out.push_back(item);
+      if (!d->staleOracleSignatures.count({package->first, OracleRoutineObject::Package}))
+        for (const auto &item : package->second)
+          if (item.procedure == procedure && item.name == name.back()) out.push_back(item);
     }
   }
   return out;
@@ -619,6 +633,15 @@ bool ScriptContext::routineLookupComplete(const NameResolutionContext &ctx,
                                           bool procedure) const {
   if (!findRoutines(ctx, name, procedure).empty())
     return true;
+  if (d->dialect == Dialect::Oracle && !name.empty() && name.size() <= 3) {
+    const auto schema = name.size() == 2 ? name.front() : ctx.schema;
+    if (name.size() <= 2 && d->oracleSignatureStale(ctx.database, schema, {}, name.back(), procedure))
+      return false;
+    const auto owner = name.size() == 3 ? name.front() : ctx.schema;
+    if (name.size() >= 2 &&
+        d->oracleSignatureStale(ctx.database, owner, name[name.size() - 2], name.back(), procedure))
+      return false;
+  }
   if (d->dialect == Dialect::Oracle && name.size() == 3 &&
       d->packages.count(d->packageKey(ctx.database, name[0], name[1])))
     return true;
@@ -636,6 +659,7 @@ ScriptContext::matchingRoutines(const NameResolutionContext &ctx,bool procedure,
   auto out = d->baseCurrent() ? d->base->matchingRoutines(ctx, procedure, limit,
       [&](const auto &database, const auto &schema, const auto &package, const auto &name) {
         return (package.empty() || !d->packages.count(d->packageKey(database, schema, package))) &&
+               !d->oracleSignatureStale(database, schema, package, name, procedure) &&
                (!accept || accept(database, schema, package, name));
       }) : std::vector<RoutineDefinition>{};
   const auto append = [&](const auto &routines) {
@@ -649,7 +673,8 @@ ScriptContext::matchingRoutines(const NameResolutionContext &ctx,bool procedure,
   append(d->routines);
   for (const auto &package : d->packages) {
     if (out.size() >= limit) break;
-    append(package.second);
+    if (!d->staleOracleSignatures.count({package.first, OracleRoutineObject::Package}))
+      append(package.second);
   }
   if (out.size() > limit)
     out.resize(limit);
@@ -1050,6 +1075,7 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       return Diagnostic{DiagnosticCode::ResourceLimit, q.origin, "script package declaration budget exceeded"};
     d->finish(); // Oracle package DDL implicitly commits.
     d->packages.insert_or_assign(owner, std::move(declared));
+    if (!package.bodyOnly) d->staleOracleSignatures.erase({owner, OracleRoutineObject::Package});
     d->bytes += charge;
     const Impl::ObjectKey object{CatalogObjectKind::Package, owner, {}};
     if (package.drop) d->putObject(object, {});
@@ -1088,6 +1114,34 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       return Diagnostic{DiagnosticCode::ResourceLimit, q.origin, "script statistics context exceeds byte budget"};
     for (auto &change : changes) d->putObject(std::move(change.key), std::move(change.object));
     d->bytes += charge;
+    return {};
+  }
+  if (q.oracleRoutineAlter) {
+    const auto &alter = *q.oracleRoutineAlter;
+    if (alter.compile && alter.part != OraclePackageCompilePart::Body &&
+        (!alter.reuseSettings || std::any_of(alter.settings.begin(), alter.settings.end(), [](const auto &setting) {
+          return setting.parameter == "PLSQL_CCFLAGS";
+        }))) {
+      // A new compiler environment can change conditional declarations.
+      const auto identity = std::make_pair(d->key(q.context, alter.name), alter.object);
+      if (!d->staleOracleSignatures.count(identity)) {
+        const auto &key = identity.first;
+        const auto charge = sizeof(identity) + 4 * sizeof(void *) + key.database.size() + key.schema.size() + key.name.size();
+        if (d->staleOracleSignatures.size() >= 1024 || charge > 8 * 1024 * 1024 - d->bytes)
+          return Diagnostic{DiagnosticCode::ResourceLimit, alter.nameOrigin, "script routine context exceeds its budget"};
+        d->staleOracleSignatures.insert(identity);
+        d->bytes += charge;
+      }
+      if (alter.object != OracleRoutineObject::Package) {
+        const bool procedure = alter.object == OracleRoutineObject::Procedure;
+        d->routines.erase(std::remove_if(d->routines.begin(), d->routines.end(), [&](const auto &routine) {
+          if (!routine.packageName.empty() || routine.procedure != procedure) return false;
+          const auto key = d->packageKey(routine.database, routine.schema, routine.name);
+          const auto &target = identity.first;
+          return key.database == target.database && key.schema == target.schema && key.name == target.name;
+        }), d->routines.end());
+      }
+    }
     return {};
   }
   if (!q.ddl)

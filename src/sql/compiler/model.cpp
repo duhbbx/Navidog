@@ -353,6 +353,27 @@ public:
     }
     m.fixedJoinOrder = s.fixedJoinOrder;
     m.oracleSession = s.oracleSession;
+    if (s.oracleRoutineAlter) {
+      const auto &syntax = *s.oracleRoutineAlter;
+      auto &alter = m.oracleRoutineAlter.emplace();
+      alter.object = syntax.object;
+      alter.name = qualified(c, syntax.name);
+      alter.nameOrigin = syntax.nameOrigin;
+      alter.ifExists = syntax.ifExists;
+      alter.compile = syntax.compile;
+      alter.debug = syntax.debug;
+      alter.reuseSettings = syntax.reuseSettings;
+      alter.part = syntax.part;
+      alter.editionable = syntax.editionable;
+      alter.settings = syntax.settings;
+      m.transactionEffect = TransactionEffect::ImplicitCommit;
+      if (!alter.ifExists && alter.object != OracleRoutineObject::Package && catalog && catalog->current()) {
+        const bool procedure = alter.object == OracleRoutineObject::Procedure;
+        if (catalog->routineLookupComplete(names, alter.name, procedure) &&
+            catalog->findRoutines(names, alter.name, procedure).empty())
+          c.report(DiagnosticCode::UnknownRoutine, alter.nameOrigin, "standalone Oracle routine does not exist");
+      }
+    }
     if (s.transaction) {
       const auto &syntax = *s.transaction;
       auto &control = m.transaction.emplace();
