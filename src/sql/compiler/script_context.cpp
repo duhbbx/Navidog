@@ -29,6 +29,7 @@ enum class State { Present, Absent, Unknown };
 struct DeclaredRelation {
   State state = State::Unknown;
   TableDefinition table;
+  bool retainsCatalogObjects = false;
 };
 } // namespace
 struct ScriptContext::Impl {
@@ -157,9 +158,17 @@ struct ScriptContext::Impl {
   Key packageKey(const std::string &database, const std::string &owner, const std::string &name) const {
     return key({database, owner, dialect}, {name});
   }
+  ObjectKey objectKey(CatalogObjectKind kind, const NameResolutionContext &ctx,
+                      const std::vector<std::string> &name, const std::string &parent) const {
+    auto object = key(ctx, name);
+    const bool tableOwned = kind == CatalogObjectKind::Statistic ||
+        (kind == CatalogObjectKind::Index && (mysql(dialect) || dialect == Dialect::SQLServer));
+    if (kind == CatalogObjectKind::Index && mysql(dialect)) object.name = fold(std::move(object.name));
+    return {kind, std::move(object), tableOwned ? canonical(parent) : std::string{}};
+  }
   bool baseCurrent() const { return inherited && base && base->current(); }
   std::optional<Diagnostic> put(Key key, DeclaredRelation relation,
-                                SourceRange origin) {
+                                SourceRange origin, std::size_t objectBytes = 0) {
     std::size_t charge =
         sizeof(DeclaredRelation) + sizeof(Key) + key.database.size() +
         key.schema.size() + key.name.size() + relation.table.name.size() +
@@ -169,11 +178,11 @@ struct ScriptContext::Impl {
     for (const auto &key : relation.table.primaryKey)
       charge += sizeof(key) + key.size();
     if (relations.size() >= 1024 || relation.table.columns.size() > 8192 ||
-        charge > 8 * 1024 * 1024 - bytes)
+        objectBytes > 8 * 1024 * 1024 - bytes || charge > 8 * 1024 * 1024 - bytes - objectBytes)
       return Diagnostic{
           DiagnosticCode::ResourceLimit, origin,
           "script declaration context exceeds object/column/byte budget"};
-    bytes += charge;
+    bytes += charge + objectBytes;
     if (transactionStart) remember(relations, relationUndo, key);
     relations[std::move(key)] = std::move(relation);
     return {};
@@ -181,6 +190,115 @@ struct ScriptContext::Impl {
   void putObject(ObjectKey key, std::optional<CatalogObjectDefinition> object) {
     if (transactionStart) remember(objects, objectUndo, key);
     objects.insert_or_assign(std::move(key), std::move(object));
+  }
+  struct IndexEdits {
+    Objects changes;
+    std::size_t bytes = 0;
+  };
+  std::optional<Diagnostic> stageIndexEdits(const ScriptContext &catalog, const ModelStatement &q,
+                                           const TableDefinition &table, bool keepCurrentNames,
+                                           IndexEdits &edits) {
+    constexpr auto kind = CatalogObjectKind::Index;
+    const auto &ddl = *q.ddl;
+    const NameResolutionContext relation{table.database, table.schema, dialect};
+    const auto owner = key(relation, {table.name});
+    const auto indexId = [&](const std::string &index) {
+      return objectKey(kind, relation, {index}, table.name);
+    };
+    const auto makeIndex = [&](const std::string &index, std::vector<std::string> fields) {
+      return CatalogObjectDefinition{kind, table.database, table.schema, index, table.name,
+                                     "script declaration", std::move(fields)};
+    };
+    const auto stageDefinition = [&](const BasicTableIndex<std::string> &index, bool guard) {
+      if (!index.name) return;
+      std::vector<std::string> fields;
+      if (!guard && !index.mysqlSpecialIndex) {
+        for (const auto &key : index.keys) {
+          const auto &expr = q.expressions.at(key.expression);
+          if (expr.kind != ExprKind::Name || expr.name.size() != 1) {
+            fields.clear();
+            break;
+          }
+          fields.push_back(expr.name.front());
+        }
+      }
+      edits.changes.insert_or_assign(indexId(*index.name), makeIndex(*index.name, std::move(fields)));
+    };
+    if (!keepCurrentNames) {
+      for (const auto &[object, value] : objects) {
+        const auto &[objectKind, index, parent] = object;
+        if (value && objectKind == kind && parent == owner.name &&
+            index.database == owner.database && index.schema == owner.schema)
+          edits.changes.emplace(object, std::nullopt);
+      }
+    }
+    if (q.kind == StatementKind::Create) {
+      for (const auto &index : ddl.tableIndexes) stageDefinition(index, false);
+    } else {
+      std::map<std::string, unsigned> uses;
+      for (const auto &action : ddl.actions) {
+        if (!mysqlIndexAlteration(action.kind)) continue;
+        if (action.name) ++uses[fold(*action.name)];
+        if (action.newName) ++uses[fold(*action.newName)];
+        if (action.index && action.index->name) ++uses[fold(*action.index->name)];
+      }
+      std::vector<std::string> names;
+      if (std::any_of(ddl.actions.begin(), ddl.actions.end(), [](const auto &a) {
+            return a.kind == AlterKind::RenameIndex || (a.index && a.ifNotExists);
+          }))
+        names = catalog.listTableIndexes(q.context, ddl.name, 1024);
+      const auto findIndex = [&](const std::string &name) {
+        const auto wanted = fold(name);
+        return std::find_if(names.begin(), names.end(), [&](const auto &candidate) { return fold(candidate) == wanted; });
+      };
+      const auto ambiguous = [&](const std::string &name) { return uses.at(fold(name)) > 1; };
+      for (const auto &action : ddl.actions) {
+        if (action.kind == AlterKind::AddIndex && action.index && action.index->name) {
+          const auto &name = *action.index->name;
+          if (ambiguous(name)) {
+            // Some engines validate conflicting clauses in separate phases.
+            edits.changes.insert_or_assign(indexId(name), std::nullopt);
+          } else if (!action.ifNotExists || findIndex(name) == names.end()) {
+            stageDefinition(*action.index, action.ifNotExists);
+          }
+        } else if (action.kind == AlterKind::DropIndex && action.name) {
+          edits.changes.insert_or_assign(indexId(*action.name), std::nullopt);
+        } else if (action.kind == AlterKind::RenameIndex && action.name && action.newName) {
+          const auto existing = findIndex(*action.name);
+          const bool known = existing != names.end();
+          const bool exact = !ambiguous(*action.name) && !ambiguous(*action.newName);
+          if (known || !action.ifExists)
+            edits.changes.insert_or_assign(indexId(*action.name), std::nullopt);
+          if (exact && known && keepCurrentNames)
+            edits.changes.insert_or_assign(indexId(*action.newName), makeIndex(*action.newName,
+                catalog.tableIndexKeys(q.context, ddl.name, *existing)));
+          else if (!exact)
+            edits.changes.insert_or_assign(indexId(*action.newName), std::nullopt);
+        }
+      }
+    }
+    std::size_t newEntries = 0;
+    for (const auto &[object, value] : edits.changes) {
+      newEntries += !objects.count(object);
+      const auto &[objectKind, index, parent] = object;
+      (void)objectKind;
+      edits.bytes += sizeof(Objects::value_type) + 4 * sizeof(void *) +
+                     index.database.size() + index.schema.size() + index.name.size() + parent.size();
+      if (value) {
+        edits.bytes += value->database.size() + value->schema.size() + value->name.size() +
+                       value->parent.size() + value->detail.size();
+        for (const auto &field : value->indexKeys) edits.bytes += sizeof(field) + field.size();
+      }
+    }
+    if (objects.size() + newEntries > 1024 || edits.bytes > 8 * 1024 * 1024 - bytes)
+      return Diagnostic{DiagnosticCode::ResourceLimit, q.origin, "script index context exceeds object or byte budget"};
+    return {};
+  }
+  void commitIndexEdits(IndexEdits edits) {
+    for (auto entry = edits.changes.begin(); entry != edits.changes.end();) {
+      auto object = edits.changes.extract(entry++);
+      putObject(std::move(object.key()), std::move(object.mapped()));
+    }
   }
   TableDefinition output(const ModelProgram &program, QueryId id) const {
     TableDefinition out;
@@ -371,12 +489,29 @@ bool ScriptContext::tableLookupComplete(
 std::vector<CatalogObjectDefinition>
 ScriptContext::listObjects(const NameResolutionContext &ctx,CatalogObjectKind kind,std::size_t limit) const {
   auto out=d->baseCurrent()?d->base->listObjects(ctx,kind,limit):std::vector<CatalogObjectDefinition>{};
-  out.erase(std::remove_if(out.begin(),out.end(),[&](const auto &o){return d->objects.count({kind,d->key({o.database,o.schema,d->dialect},{o.name}),
-    kind == CatalogObjectKind::Statistic ||
-        (kind == CatalogObjectKind::Index && (mysql(d->dialect) || d->dialect == Dialect::SQLServer))
-        ? d->canonical(o.parent) : std::string{}});}),out.end());
-  for(const auto &entry:d->objects)
-    if(out.size()<limit && std::get<0>(entry.first)==kind && entry.second && std::get<1>(entry.first).database==d->canonical(ctx.database))out.push_back(*entry.second);
+  const auto ownerDeclaration = [&](const CatalogObjectDefinition &object) {
+    return d->relations.find(d->key({object.database, object.schema, d->dialect}, {object.parent}));
+  };
+  const bool mysqlIndex = kind == CatalogObjectKind::Index && mysql(d->dialect);
+  out.erase(std::remove_if(out.begin(), out.end(), [&](const auto &object) {
+    if (mysqlIndex) {
+      const auto owner = ownerDeclaration(object);
+      if (owner != d->relations.end() &&
+          (owner->second.state != State::Present || !owner->second.retainsCatalogObjects))
+        return true;
+    }
+    return d->objects.count(d->objectKey(kind, {object.database, object.schema, d->dialect},
+                                         {object.name}, object.parent)) != 0;
+  }), out.end());
+  for (const auto &[key, object] : d->objects) {
+    if (out.size() >= limit) break;
+    if (std::get<0>(key) != kind || !object || std::get<1>(key).database != d->canonical(ctx.database)) continue;
+    if (mysqlIndex) {
+      const auto owner = ownerDeclaration(*object);
+      if (owner != d->relations.end() && owner->second.state != State::Present) continue;
+    }
+    out.push_back(*object);
+  }
   if(out.size()>limit)out.resize(limit);
   return out;
 }
@@ -393,7 +528,7 @@ std::vector<std::string> ScriptContext::listRelationObjects(const NameResolution
   const auto declared = d->relations.find(d->key(ctx, name));
   if (declared != d->relations.end() && declared->second.state != State::Present) return {};
   std::vector<std::string> out;
-  if (declared == d->relations.end() && d->baseCurrent())
+  if ((declared == d->relations.end() || declared->second.retainsCatalogObjects) && d->baseCurrent())
     out = type == CatalogObjectKind::Index ? d->base->listTableIndexes(ctx, name, limit)
                                           : d->base->listTableStatistics(ctx, name, limit);
   const auto table = findTable(ctx, name);
@@ -401,10 +536,8 @@ std::vector<std::string> ScriptContext::listRelationObjects(const NameResolution
   const NameResolutionContext owner{table->database, table->schema, d->dialect};
   const auto canonicalOwner = d->canonical(table->name);
   const auto ownerKey = d->key(owner, {table->name});
-  const bool tableOwned = mysql(d->dialect) || d->dialect == Dialect::SQLServer;
   const auto dropKey = [&](const std::string &object) {
-    return Impl::ObjectKey{type, d->key(owner, {object}),
-                          tableOwned || type == CatalogObjectKind::Statistic ? canonicalOwner : std::string{}};
+    return d->objectKey(type, owner, {object}, table->name);
   };
   out.erase(std::remove_if(out.begin(), out.end(), [&](const auto &index) {
     return d->objects.count(dropKey(index)) != 0;
@@ -423,11 +556,10 @@ std::vector<std::string> ScriptContext::tableIndexKeys(const NameResolutionConte
   const auto table = findTable(ctx, name);
   if (!table) return {};
   const NameResolutionContext owner{table->database, table->schema, d->dialect};
-  const bool tableOwned = mysql(d->dialect) || d->dialect == Dialect::SQLServer;
-  const auto found = d->objects.find({CatalogObjectKind::Index, d->key(owner, {std::string(index)}),
-                                    tableOwned ? d->canonical(table->name) : std::string{}});
+  const auto found = d->objects.find(d->objectKey(CatalogObjectKind::Index, owner, {std::string(index)}, table->name));
   if (found != d->objects.end()) return found->second ? found->second->indexKeys : std::vector<std::string>{};
-  if (d->relations.count(d->key(ctx, name)) || !d->baseCurrent()) return {};
+  const auto declared = d->relations.find(d->key(ctx, name));
+  if ((declared != d->relations.end() && !declared->second.retainsCatalogObjects) || !d->baseCurrent()) return {};
   return d->base->tableIndexKeys(ctx, name, index);
 }
 std::vector<TableDefinition>
@@ -1001,7 +1133,7 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       }
       auto key=d->key(objectContext,name);
       const auto parent=ddl.object==ObjectKind::Index && !ddl.indexedTable.empty()?ddl.indexedTable.back():std::string{};
-      const auto owner=ddl.object==ObjectKind::Index && (mysql(d->dialect) || d->dialect==Dialect::SQLServer)?d->canonical(parent):std::string{};
+      auto objectKey = d->objectKey(kind, objectContext, name, parent);
       std::size_t charge=sizeof(CatalogObjectDefinition)+sizeof(Key)+key.database.size()*2+key.schema.size()*2+key.name.size()*2+parent.size()*2;
       std::vector<std::string> keys;
       if (present && ddl.object == ObjectKind::Index && d->dialect == Dialect::SQLServer) {
@@ -1015,8 +1147,8 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       if(d->objects.size()>=1024 || charge>8*1024*1024-d->bytes)
         return Diagnostic{DiagnosticCode::ResourceLimit,q.origin,"script object context budget exceeded"};
       d->bytes+=charge;
-      if(present)d->putObject({kind,key,owner},CatalogObjectDefinition{kind,key.database,key.schema,name.empty()?std::string{}:name.back(),parent,"script declaration",std::move(keys)});
-      else d->putObject({kind,key,owner},std::nullopt);
+      if(present)d->putObject(std::move(objectKey),CatalogObjectDefinition{kind,key.database,key.schema,name.empty()?std::string{}:name.back(),parent,"script declaration",std::move(keys)});
+      else d->putObject(std::move(objectKey),std::nullopt);
       return {};
     };
     if(q.kind==StatementKind::Create)return put(ddl.name,true);
@@ -1030,6 +1162,22 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       ddl.object != ObjectKind::MaterializedView)
     return {};
   auto key = d->key(q.context, ddl.name);
+  const bool tracksIndexes = ddl.object == ObjectKind::Table &&
+      hasFeatureGrammar(program.sourceProfile(), SqlFeature::MySqlAlterIndex);
+  const auto putTable = [&](Key identity, TableDefinition table, bool keepIndexes) -> std::optional<Diagnostic> {
+    Impl::IndexEdits edits;
+    if (tracksIndexes && identity.name == key.name)
+      if (auto error = d->stageIndexEdits(*this, q, table, keepIndexes, edits))
+        return error;
+    const auto prior = d->relations.find(key);
+    const bool inheritIndexes = keepIndexes &&
+        (prior == d->relations.end() ? d->baseCurrent() : prior->second.retainsCatalogObjects);
+    if (auto error = d->put(std::move(identity), {State::Present, std::move(table), inheritIndexes},
+                            q.origin, edits.bytes))
+      return error;
+    d->commitIndexEdits(std::move(edits));
+    return {};
+  };
   if (q.kind == StatementKind::Drop) {
     const auto names = ddl.names.empty()
                            ? std::vector<std::vector<std::string>>{ddl.name}
@@ -1126,7 +1274,7 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
         if(!nonNull && !rowidAlias)table.primaryKey.clear();
       }
     }
-    return d->put(std::move(key), {State::Present, std::move(table)}, q.origin);
+    return putTable(key, std::move(table), false);
   }
   if (q.kind == StatementKind::Alter) {
     auto found = findTable(q.context, ddl.name);
@@ -1148,8 +1296,13 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     if (newKey.name != key.name)
       if (auto error = d->put(key, {State::Absent, {}}, q.origin))
         return error;
-    return d->put(std::move(newKey), {State::Present, std::move(table)},
-                  q.origin);
+    const bool keepIndexes = tracksIndexes && newKey.name == key.name &&
+        !ddl.partition && !ddl.partitionOperation &&
+        std::all_of(ddl.actions.begin(), ddl.actions.end(), [](const auto &action) {
+          return mysqlIndexAlteration(action.kind) || action.kind == AlterKind::AddColumn ||
+                 action.kind == AlterKind::SetDefault || action.kind == AlterKind::DropDefault;
+        });
+    return putTable(std::move(newKey), std::move(table), keepIndexes);
   }
   if (q.kind == StatementKind::Rename) {
     // A MySQL RENAME TABLE closes handlers on the source tables only.

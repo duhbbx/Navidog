@@ -80,6 +80,14 @@ int main() {
              "IF EXISTS", CompletionKind::Keyword);
       check(!find(complete(Dialect::OceanBase, "ALTER TABLE jobs DROP INDEX I|", &catalog, "app"),
                   "IF EXISTS", CompletionKind::Keyword), "OceanBase inherited unsupported index guards");
+      const auto script = std::string("CREATE TABLE scratch (id INT, INDEX ix_inline (id)); ") +
+          "ALTER TABLE scratch ADD INDEX ix_extra (id); " +
+          "ALTER TABLE scratch RENAME KEY ix_inline TO ix_current; " +
+          "ALTER TABLE scratch DROP KEY ix_extra; ALTER TABLE scratch DROP INDEX ix_|";
+      const auto scoped = complete(Dialect::MySQL, script, nullptr, "app");
+      expect(scoped, "ix_current", CompletionKind::Index);
+      check(!find(scoped, "ix_inline", CompletionKind::Index) &&
+            !find(scoped, "ix_extra", CompletionKind::Index), "index completion used the pre-DDL state");
     }
     {
       const auto suggest = [&](Dialect dialect, std::string sql, LanguageOptions language = {}) {

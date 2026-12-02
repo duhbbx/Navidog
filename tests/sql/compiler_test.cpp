@@ -1686,6 +1686,51 @@ void mysqlFamilyAlterIndexes() {
   CHECK(has(*compile(tidb, "ALTER TABLE jobs ADD UNIQUE INDEX IF NOT EXISTS idx (number);"), DiagnosticCode::UnsupportedSyntax));
   CHECK(has(*compile(tidb, "ALTER TABLE jobs RENAME INDEX IF EXISTS idx TO newer;"), DiagnosticCode::UnsupportedSyntax));
 }
+void mysqlIndexScriptContext() {
+  for (const auto dialect : {Dialect::MySQL, Dialect::MariaDB, Dialect::TiDB, Dialect::OceanBase}) {
+    MemoryCatalog catalog;
+    catalog.tables.push_back({"app", "app", "jobs", {{"number", ValueType::Integer}}});
+    catalog.tables.push_back({"app", "app", "archive", {{"number", ValueType::Integer}}});
+    catalog.objects.push_back({CatalogObjectKind::Index, "app", "app", "Ix_Original", "jobs", "", {"number"}});
+    catalog.objects.push_back({CatalogObjectKind::Index, "app", "app", "Ix_Original", "archive", "", {"number"}});
+    const NameResolutionContext names{"app", "app", dialect};
+    ScriptContext context(dialect, &catalog, names);
+    const auto observe = [&](std::string sql) {
+      const auto compiled = compile(dialect, std::move(sql), {}, &context, names);
+      success(*compiled);
+      CHECK(compiled->model.roots.size() == 1);
+      CHECK(!context.observe(compiled->model, compiled->model.roots.front()));
+    };
+    const std::vector<std::string> original{"Ix_Original"}, number{"number"}, priority{"priority"};
+    observe("ALTER TABLE jobs ADD COLUMN priority INT;");
+    CHECK(context.listTableIndexes(names, {"jobs"}, 10) == original);
+    observe("ALTER TABLE jobs RENAME INDEX ix_original TO Ix_New;");
+    CHECK(context.listTableIndexes(names, {"jobs"}, 10) == std::vector<std::string>{"Ix_New"});
+    CHECK(context.tableIndexKeys(names, {"jobs"}, "ix_new") == number);
+    CHECK(context.listTableIndexes(names, {"archive"}, 10) == original);
+    if (dialect == Dialect::MariaDB || dialect == Dialect::TiDB) {
+      observe("ALTER TABLE jobs ADD INDEX IF NOT EXISTS IX_NEW (missing_column);");
+      CHECK(context.tableIndexKeys(names, {"jobs"}, "Ix_New") == number);
+      CHECK(has(*compile(dialect, "ALTER TABLE jobs ADD INDEX IF NOT EXISTS ix_absent (missing_column);",
+                         {}, &context, names), DiagnosticCode::UnknownColumn));
+    }
+    observe("ALTER TABLE jobs ADD INDEX Ix_Extra (priority);");
+    CHECK(context.tableIndexKeys(names, {"jobs"}, "ix_extra") == priority);
+    observe("ALTER TABLE jobs DROP INDEX IX_NEW;");
+    CHECK(context.listTableIndexes(names, {"jobs"}, 10) == std::vector<std::string>{"Ix_Extra"});
+    observe("ALTER TABLE jobs DROP COLUMN priority;");
+    CHECK(context.listTableIndexes(names, {"jobs"}, 10).empty());
+    CHECK(context.tableIndexKeys(names, {"jobs"}, "ix_extra").empty());
+    observe("CREATE TABLE fresh (number INT, KEY ix_inline (number));");
+    CHECK(context.tableIndexKeys(names, {"fresh"}, "IX_INLINE") == number);
+    observe("DROP TABLE fresh;");
+    CHECK(context.listTableIndexes(names, {"fresh"}, 10).empty());
+    for (const auto &object : context.listObjects(names, CatalogObjectKind::Index, 10))
+      CHECK(object.parent != "fresh");
+    observe("CREATE TABLE fresh (other INT, KEY ix_second (other));");
+    CHECK(context.listTableIndexes(names, {"fresh"}, 10) == std::vector<std::string>{"ix_second"});
+  }
+}
 void mysqlOnlineAlterDirectives() {
   constexpr auto mysql = Dialect::MySQL, maria = Dialect::MariaDB;
   const std::string sql = "alter table jobs algorithm inplace, add column priority int, lock=none;";
@@ -5983,6 +6028,7 @@ int main() {
       {"MySQL index access classes preserve FULLTEXT parsers and spatial key constraints", mySqlSpecialIndexes},
       {"MySQL and MariaDB ALTER TABLE algorithms and locks retain effective native controls", mysqlOnlineAlterDirectives},
       {"MySQL-family index changes preserve keys, guards, and each engine's input shape", mysqlFamilyAlterIndexes},
+      {"MySQL-family script indexes follow scoped DDL and preserve guarded definitions", mysqlIndexScriptContext},
       {"MySQL and MariaDB MATCH AGAINST preserves native search modes and validates known columns", mySqlFullTextSearches},
       {"TiDB historical reads keep their own timestamp and catalog context", tiDbHistoricalQueries},
       {"TiDB EXPLAIN retains format, execution and connection semantics", tiDbExplainQueries},

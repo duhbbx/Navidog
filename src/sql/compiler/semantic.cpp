@@ -769,7 +769,7 @@ public:
       for (const auto &index : ddl.tableIndexes)
         if (index.mysqlSpecialIndex) validateMySqlSpecialIndex(q, *index.mysqlSpecialIndex, index.keys);
       for (const auto &action : ddl.actions)
-        if (action.index && action.index->mysqlSpecialIndex)
+        if (action.index && !action.indexCreationSkipped && action.index->mysqlSpecialIndex)
           validateMySqlSpecialIndex(q, *action.index->mysqlSpecialIndex, action.index->keys);
     }
   }
@@ -879,7 +879,7 @@ public:
     };
     for (const auto &index : ddl.tableIndexes) tableIndex(index);
     for (const auto &action : ddl.actions)
-      if (action.index) tableIndex(*action.index);
+      if (action.index && !action.indexCreationSkipped) tableIndex(*action.index);
     scalar(ddl.predicate, "index predicates");
     for (const auto &option : ddl.sequenceOptions)
       scalar(option.second);

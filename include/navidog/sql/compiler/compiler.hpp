@@ -1570,6 +1570,7 @@ template <class Name, class Qualified> struct BasicAlterAction {
   bool defaultParenthesized = false;
   std::optional<bool> nullable;
   bool ifExists = false, ifNotExists = false;
+  bool indexCreationSkipped = false;
   DropBehavior dropBehavior = DropBehavior::Default;
   SourceRange origin;
 };

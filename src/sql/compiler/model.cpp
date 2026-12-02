@@ -2801,9 +2801,19 @@ public:
       validateRoutine(m.routine, m.arguments.size(), true, s.range, nullptr, namedActuals(m, m.arguments));
     }
     if (m.ddl) {
-      const auto &ddl = *m.ddl;
+      auto &ddl = *m.ddl;
       if (const auto error = mysqlAlterDirectiveError(c.dialect, c.options, ddl.mysqlAlterDirectives))
         c.report(error->code, error->range, error->message);
+      if (ddl.actions.size() == 1 && catalog && catalog->current()) {
+        auto &action = ddl.actions.front();
+        if (action.ifNotExists && action.index && action.index->name) {
+          const auto wanted = asciiUpper(*action.index->name);
+          const auto indexes = catalog->listTableIndexes(names, ddl.name, 1024);
+          action.indexCreationSkipped = std::any_of(indexes.begin(), indexes.end(), [&](const auto &index) {
+            return asciiUpper(index) == wanted;
+          });
+        }
+      }
       const auto ddlShape=m.source && !ddl.tableIndexes.empty()?shapeForTables(m,visible):visibleShape;
       auto bindDdl = [&](ExprId e, bool local) {
         bind(m, e, local ? visible : Visible{}, false, ctes, outer,
@@ -2860,7 +2870,7 @@ public:
           }
         }
         for (const auto &action : ddl.actions)
-          if (action.index)
+          if (action.index && !action.indexCreationSkipped)
             for (const auto &key : action.index->keys) {
               bind(m, key.expression, indexScope, false, ctes, outer, pendingQueries, indexShape);
               bindDdl(key.prefixLength, false);
