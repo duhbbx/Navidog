@@ -87,6 +87,12 @@ class Printer {
       expr(q, value.operands.back());
     }
   }
+  void tiDbIndexComment(const std::string &comment) {
+    if (dialect != Dialect::TiDB || program.sourceDialect != Dialect::TiDB)
+      fail("TiDB index comments require an explicit target index mapping");
+    put(" COMMENT ");
+    literal(comment);
+  }
   void tableIndex(const ModelStatement &q, const BasicTableIndex<std::string> &definition, bool guard = false) {
     if (definition.mysqlSpecialIndex) mysqlSpecialIndexPrefix(*definition.mysqlSpecialIndex);
     put(definition.unique?"UNIQUE KEY":"KEY");
@@ -110,6 +116,7 @@ class Printer {
     if (definition.method!=TableIndexMethod::Default)
       put(definition.method==TableIndexMethod::Btree?" USING BTREE":" USING HASH");
     if (definition.mysqlSpecialIndex) mysqlIndexParser(*definition.mysqlSpecialIndex);
+    if (definition.comment) tiDbIndexComment(*definition.comment);
     if (definition.predicate) tiDbIndexPredicate(q, definition.predicate);
     if (definition.visibility) mysqlIndexVisibility(*definition.visibility);
   }
@@ -5630,6 +5637,12 @@ void Printer::ddl(const ModelStatement &q) {
         }
       });
       put(")");
+      if (d.mysqlIndexMethod != TableIndexMethod::Default) {
+        if (dialect != Dialect::TiDB || program.sourceDialect != Dialect::TiDB)
+          fail("TiDB index methods require an explicit target index mapping");
+        put(d.mysqlIndexMethod == TableIndexMethod::Btree ? " USING BTREE" : " USING HASH");
+      }
+      if (d.mysqlIndexComment) tiDbIndexComment(*d.mysqlIndexComment);
       if (d.mysqlSpecialIndex) mysqlIndexParser(*d.mysqlSpecialIndex);
       if (d.indexScope != IndexScope::Unspecified) {
         if (dialect != Dialect::OceanBase) fail("target cannot preserve OceanBase index scope");

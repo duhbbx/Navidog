@@ -1590,6 +1590,7 @@ template <class Name> struct BasicTableIndex {
   std::optional<BasicMySqlSpecialIndex<Name>> mysqlSpecialIndex;
   std::optional<MySqlIndexVisibility> visibility;
   ExprId predicate = 0; // TiDB partial index on CREATE TABLE or ALTER TABLE.
+  std::optional<std::string> comment;
   SourceRange origin;
 };
 template <class Name, class Qualified> struct BasicAlterAction {
@@ -1783,6 +1784,8 @@ template <class Name, class Qualified> struct BasicDdl {
   bool postgresIndexConcurrently = false, postgresIndexOnly = false, postgresIndexDescendants = false;
   std::optional<BasicMySqlSpecialIndex<Name>> mysqlSpecialIndex;
   std::optional<MySqlIndexVisibility> mysqlIndexVisibility;
+  TableIndexMethod mysqlIndexMethod = TableIndexMethod::Default;
+  std::optional<std::string> mysqlIndexComment;
   std::vector<BasicTableIndex<Name>> tableIndexes;
   std::vector<BasicTruncateTarget<Qualified>> truncateTargets;
   ExprId predicate = 0, commentValue = 0;

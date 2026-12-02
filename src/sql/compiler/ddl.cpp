@@ -273,9 +273,6 @@ std::optional<MySqlIndexVisibility> Parser::mysqlIndexVisibility(bool required, 
 }
 ExprId Parser::tiDbIndexPredicate(const DdlSyntax &owner) {
   const auto status = featureStatus(context_.dialect, context_.options, SqlFeature::TiDbPartialIndex);
-  if (status == FeatureStatus::Available && completionNameAhead())
-    nameCompletionProbe_->keywords.emplace_back("WHERE");
-  if (!at("WHERE")) return 0;
   if (status != FeatureStatus::Available)
     fail("partial indexes require TiDB 8.5.7 or later",
          status == FeatureStatus::RequiresNewerVersion ? DiagnosticCode::UnsupportedVersion
@@ -323,6 +320,43 @@ ExprId Parser::tiDbIndexPredicate(const DdlSyntax &owner) {
     fail("TiDB 8.5.7 supports a single comparison or NULL test as an index predicate", DiagnosticCode::UnsupportedSyntax);
   return predicate;
 }
+void Parser::tableIndexMethod(BasicTableIndex<NamePart> &index) {
+  if (index.mysqlSpecialIndex)
+    fail("USING is unavailable on FULLTEXT and SPATIAL indexes", DiagnosticCode::UnsupportedSyntax);
+  if (index.method != TableIndexMethod::Default && context_.dialect != Dialect::TiDB)
+    fail("duplicate index method", DiagnosticCode::InvalidQueryShape);
+  if (completionNameAhead()) nameCompletionProbe_->keywords = {"BTREE", "HASH"};
+  if (eat("BTREE")) index.method = TableIndexMethod::Btree;
+  else {
+    expect("HASH");
+    index.method = TableIndexMethod::Hash;
+  }
+}
+void Parser::tiDbIndexOptions(const DdlSyntax &owner, BasicTableIndex<NamePart> &index) {
+  while (true) {
+    if (eat("USING")) {
+      tableIndexMethod(index);
+    } else if (eat("COMMENT")) {
+      if (current().kind != TokenKind::String) fail("index COMMENT requires a string literal");
+      index.comment = take().value;
+    } else if (at("WHERE")) {
+      if (index.predicate) fail("duplicate partial index predicate", DiagnosticCode::InvalidQueryShape);
+      index.predicate = tiDbIndexPredicate(owner);
+    } else {
+      const auto visibility = mysqlIndexVisibility(false, !index.visibility);
+      if (!visibility) break;
+      index.visibility = visibility;
+    }
+  }
+  if (completionNameAhead()) {
+    auto &choices = nameCompletionProbe_->keywords;
+    if (index.method == TableIndexMethod::Default) choices.emplace_back("USING");
+    if (!index.comment) choices.emplace_back("COMMENT");
+    if (!index.predicate &&
+        featureStatus(context_.dialect, context_.options, SqlFeature::TiDbPartialIndex) == FeatureStatus::Available)
+      choices.emplace_back("WHERE");
+  }
+}
 BasicTableIndex<NamePart> Parser::tableIndex(const DdlSyntax &owner, bool *ifNotExists) {
   syntaxNode();
   BasicTableIndex<NamePart> index;
@@ -351,18 +385,7 @@ BasicTableIndex<NamePart> Parser::tableIndex(const DdlSyntax &owner, bool *ifNot
     }
   }
   if (!at("USING") && nameToken()) index.name=namePart();
-  const auto readMethod=[&] {
-    if (index.mysqlSpecialIndex)
-      fail("USING is unavailable on FULLTEXT and SPATIAL indexes", DiagnosticCode::UnsupportedSyntax);
-    if (index.method!=TableIndexMethod::Default)
-      fail("duplicate index method",DiagnosticCode::InvalidQueryShape);
-    if (eat("BTREE")) index.method=TableIndexMethod::Btree;
-    else {
-      expect("HASH");
-      index.method=TableIndexMethod::Hash;
-    }
-  };
-  if (eat("USING")) readMethod();
+  if (eat("USING")) tableIndexMethod(index);
   expect("(");
   do {
     if (index.keys.size()>=context_.options.limits.columnsPerQuery)
@@ -370,13 +393,11 @@ BasicTableIndex<NamePart> Parser::tableIndex(const DdlSyntax &owner, bool *ifNot
     index.keys.push_back(mysqlIndexKey(owner, index.mysqlSpecialIndex.has_value(), ifNotExists != nullptr));
   } while (eat(","));
   expect(")");
-  if (eat("USING")) readMethod();
-  if (index.mysqlSpecialIndex) mysqlSpecialIndexOptions(*index.mysqlSpecialIndex);
-  index.visibility = mysqlIndexVisibility(false, !index.mysqlSpecialIndex);
-  if (context_.dialect == Dialect::TiDB) {
-    index.predicate = tiDbIndexPredicate(owner);
-    if (index.predicate && !index.visibility)
-      index.visibility = mysqlIndexVisibility(false, !index.mysqlSpecialIndex);
+  if (context_.dialect == Dialect::TiDB) tiDbIndexOptions(owner, index);
+  else {
+    if (eat("USING")) tableIndexMethod(index);
+    if (index.mysqlSpecialIndex) mysqlSpecialIndexOptions(*index.mysqlSpecialIndex);
+    index.visibility = mysqlIndexVisibility(false, !index.mysqlSpecialIndex);
   }
   if (ifNotExists && context_.dialect == Dialect::OceanBase && index.visibility && !index.visibility->visible) {
     context_.report(DiagnosticCode::UnsupportedSyntax, index.visibility->origin,
@@ -1404,6 +1425,8 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
   }
   if (d.object == ObjectKind::Index) {
     const bool yugabyte = context_.options.extension == SqlExtension::YugabyteDb;
+    BasicTableIndex<NamePart> tiDbOptions;
+    if (g.tidb && eat("USING")) tableIndexMethod(tiDbOptions);
     expect("ON");
     d.postgresIndexOnly = g.postgres && eat("ONLY");
     const bool wrapped = d.postgresIndexOnly && eat("(");
@@ -1485,7 +1508,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
       d.indexScope = eat("LOCAL") ? IndexScope::Local : IndexScope::Global;
       if (d.indexScope == IndexScope::Global) expect("GLOBAL");
     }
-    if (g.mysql) d.mysqlIndexVisibility = mysqlIndexVisibility(false, !d.mysqlSpecialIndex);
+    if (g.mysql && !g.tidb) d.mysqlIndexVisibility = mysqlIndexVisibility(false, !d.mysqlSpecialIndex);
     if (g.oceanbase && !d.mysqlIndexVisibility && d.indexScope == IndexScope::Unspecified && completionNameAhead()) {
       auto &choices = nameCompletionProbe_->keywords;
       choices.insert(choices.end(), {"LOCAL", "GLOBAL"});
@@ -1518,9 +1541,11 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
     if (yugabyteTabletOption(d) && at("SPLIT"))
       fail("duplicate SPLIT clause");
     if (g.tidb) {
-      d.predicate = tiDbIndexPredicate(d);
-      if (d.predicate && !d.mysqlIndexVisibility)
-        d.mysqlIndexVisibility = mysqlIndexVisibility(false, !d.mysqlSpecialIndex);
+      tiDbIndexOptions(d, tiDbOptions);
+      d.predicate = tiDbOptions.predicate;
+      d.mysqlIndexMethod = tiDbOptions.method;
+      d.mysqlIndexVisibility = tiDbOptions.visibility;
+      d.mysqlIndexComment = std::move(tiDbOptions.comment);
     } else if (eat("WHERE")) {
       if (!g.postgres && !g.sqlserver && !g.sqlite)
         fail("partial indexes are unavailable in this dialect");

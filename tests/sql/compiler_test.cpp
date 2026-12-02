@@ -1999,6 +1999,45 @@ void tiDbPartialIndexes() {
   CHECK(!checkSqlScript(tidb, "CREATE TABLE jobs(id INT PRIMARY KEY, label VARCHAR(20)); "
       "ALTER TABLE jobs ADD COLUMN score INT, ADD INDEX ix (label) WHERE score > 0;", language).ok());
 }
+void tiDbIndexCatalogOptions() {
+  constexpr auto tidb = Dialect::TiDB;
+  LanguageOptions language;
+  language.tiDbVersion = parseEngineVersion("8.5.7");
+  const std::string predicate = "WHERE score > 5";
+  const auto standalone = "CREATE INDEX ix USING HASH ON jobs (id) COMMENT 'old' " +
+      predicate + " COMMENT 'worker''s queue' INVISIBLE";
+  const auto compiled = compile(tidb, standalone, language);
+  success(*compiled);
+  const auto &index = *compiled->model.front().ddl;
+  CHECK(index.mysqlIndexMethod == TableIndexMethod::Hash);
+  CHECK(index.mysqlIndexComment && *index.mysqlIndexComment == "worker's queue");
+  CHECK(index.mysqlIndexVisibility && !index.mysqlIndexVisibility->visible && index.predicate);
+  const auto dumped = dumpModel(*compiled);
+  CHECK(dumped.find("\"mysqlIndexMethod\":\"HASH\"") != std::string::npos);
+  CHECK(dumped.find("worker's queue") != std::string::npos);
+  const auto generated = generateSql(compiled->model, tidb);
+  CHECK(generated.ok() && generated.sql.find("COMMENT 'worker''s queue'") != std::string::npos);
+  success(*compile(tidb, generated.sql, language));
+
+  const std::string native = "CREATE TABLE `jobs` (`id` int NOT NULL, `score` int DEFAULT NULL, "
+      "PRIMARY KEY (`id`) /*T![clustered_index] CLUSTERED */, "
+      "KEY `ix` (`id`) WHERE `score` > 5 /*!80000 INVISIBLE */ COMMENT 'worker''s queue') "
+      "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;";
+  const auto table = compile(tidb, native, language);
+  success(*table);
+  const auto &inlineIndex = table->model.front().ddl->tableIndexes.front();
+  CHECK(inlineIndex.comment && *inlineIndex.comment == "worker's queue");
+  CHECK(inlineIndex.predicate && inlineIndex.visibility && !inlineIndex.visibility->visible);
+  const auto reconstructed = generateSql(table->model, tidb);
+  CHECK(reconstructed.ok() && reconstructed.sql.find("INVISIBLE") != std::string::npos);
+  success(*compile(tidb, reconstructed.sql, language));
+  FormatOptions format;
+  format.language = language;
+  const auto formatted = formatSql(tidb, native, {}, format);
+  CHECK(formatted.ok() && formatted.syntaxSupported && formatted.sql.find("/*!80000 INVISIBLE */") != std::string::npos);
+  success(*compile(tidb, formatted.sql, language));
+  CHECK(!compile(tidb, "SELECT /*!80000 1 + 2 */")->ok());
+}
 void mySqlSpecialIndexes() {
   constexpr auto mysql = Dialect::MySQL;
   MemoryCatalog catalog;
@@ -6300,6 +6339,7 @@ int main() {
       {"MySQL and MariaDB ALTER TABLE algorithms and locks retain effective native controls", mysqlOnlineAlterDirectives},
       {"TiDB version policy validates online ALTER algorithms as native assertions", tiDbOnlineAlterAssertions},
       {"TiDB partial indexes retain predicates, table scope and release boundaries", tiDbPartialIndexes},
+      {"TiDB index options and native catalog output retain comments and visibility", tiDbIndexCatalogOptions},
       {"MySQL-family index changes preserve keys, guards, and each engine's input shape", mysqlFamilyAlterIndexes},
       {"MySQL-family script indexes follow scoped DDL and preserve guarded definitions", mysqlIndexScriptContext},
       {"MySQL-family functional index keys preserve syntax, binding, and native conversion", mysqlFunctionalIndexKeys},

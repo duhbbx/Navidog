@@ -139,6 +139,8 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
   }
   out.likeTable = qualified(in.likeTable);
   out.indexMethod = qualified(in.indexMethod);
+  out.mysqlIndexMethod = in.mysqlIndexMethod;
+  out.mysqlIndexComment = in.mysqlIndexComment;
   if (in.virtualTable) {
     auto module = std::make_shared<BasicVirtualTable<std::string>>();
     module->module = name(in.virtualTable->module);
@@ -173,6 +175,7 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
     result.mysqlSpecialIndex = lowerSpecialIndex(index.mysqlSpecialIndex);
     result.visibility = index.visibility;
     result.predicate = id(index.predicate);
+    result.comment = index.comment;
     for (auto key : index.keys) {
       key.expression = id(key.expression);
       key.prefixLength = id(key.prefixLength);

@@ -476,6 +476,8 @@ private:
                                       bool *ifNotExists = nullptr);
   IndexElement mysqlIndexKey(const DdlSyntax &owner, bool special, bool alter = false);
   ExprId tiDbIndexPredicate(const DdlSyntax &owner);
+  void tableIndexMethod(BasicTableIndex<NamePart> &);
+  void tiDbIndexOptions(const DdlSyntax &, BasicTableIndex<NamePart> &);
   std::optional<MySqlIndexVisibility> mysqlIndexVisibility(bool required, bool suggest = true);
   std::optional<BasicMySqlSpecialIndex<NamePart>> mysqlSpecialIndex();
   void mysqlSpecialIndexOptions(BasicMySqlSpecialIndex<NamePart> &);

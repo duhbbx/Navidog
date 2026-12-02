@@ -84,6 +84,13 @@ public:
         tidbFeatureComment();
         continue;
       }
+      constexpr std::string_view tiDbHiddenIndex = "/*!80000 INVISIBLE */";
+      if (!opaqueComments && c.dialect == Dialect::TiDB &&
+          s.compare(i, tiDbHiddenIndex.size(), tiDbHiddenIndex) == 0) {
+        i += tiDbHiddenIndex.size();
+        emit(TokenKind::Word, start, "INVISIBLE");
+        continue;
+      }
       if (s.compare(i, 2, "/*") == 0) {
         if (!opaqueComments && i + 2 < s.size() &&
             (s[i + 2] == '!' || s[i + 2] == '+' ||

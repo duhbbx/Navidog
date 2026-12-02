@@ -1098,6 +1098,9 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     if (q.ddl && q.ddl->mysqlSpecialIndex && source != target)
       issue(errors, q.ddl->mysqlSpecialIndex->origin,
             "FULLTEXT and SPATIAL indexes need an explicit target access method and parser mapping");
+    if (q.ddl && source != target &&
+        (q.ddl->mysqlIndexMethod != TableIndexMethod::Default || q.ddl->mysqlIndexComment))
+      issue(errors, q.origin, "TiDB index methods and comments need an explicit target deployment mapping");
     if (q.ddl && source != target)
       for (const auto &action : q.ddl->actions)
         if (mysqlIndexAlteration(action.kind))

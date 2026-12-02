@@ -1041,7 +1041,7 @@ private slots:
         QCOMPARE(QString::fromStdString(legacy.indexes.front().name), QString("ordered_key"));
         QCOMPARE(db->execute("SELECT count(*) FROM orders",{},token).rows[0][0].toInt(),before);
     }
-    void tiDbPlannerExcludesPartialIndexEvidence() {
+    void tiDbPartialIndexCatalogAndDesigner() {
         using namespace navidog;
         bool configured = false;
         const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_TIDB_PARTIAL_PORT", &configured);
@@ -1059,12 +1059,13 @@ private slots:
         profile.secretsLoaded = !profile.password.isEmpty();
         profile.tls = true;
         const auto db = connectDatabase(profile);
+        profile.serverVersion = db->serverVersion();
         const auto cancel = cancellation();
         const auto tableName = "nvd_partial_" + QUuid::createUuid().toString(QUuid::Id128).left(12);
         const auto table = quoteIdentifier(tableName, profile.driver);
         const auto created = db->execute("CREATE TABLE " + table +
             " (id INT PRIMARY KEY, score INT, label VARCHAR(30), INDEX full_score(score), "
-            "UNIQUE INDEX partial_label(label) WHERE score > 1)", {}, cancel);
+            "UNIQUE INDEX partial_label(label) WHERE score > 1 COMMENT 'current scope')", {}, cancel);
         QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
         const auto cleanup = qScopeGuard([&] {
             try { db->execute("DROP TABLE " + table, {}, cancellation()); } catch (const std::exception &) {}
@@ -1083,6 +1084,48 @@ private slots:
             [](const auto &index) { return index.name == "partial_label"; }));
         QVERIFY(std::none_of(found->columns.begin(), found->columns.end(),
             [](const auto &column) { return column.name == "label"; }));
+        CatalogNode node;
+        node.kind = "table";
+        node.database = database;
+        node.object = tableName;
+        auto original = readTableDefinition(*db, profile, node, cancel);
+        const auto position = [&](const auto &table) {
+            auto it = std::find_if(table.objects.begin(), table.objects.end(),
+                                  [](const auto &object) { return object.name == "partial_label"; });
+            return static_cast<int>(it - table.objects.begin());
+        };
+        const auto match = position(original);
+        QVERIFY(match < original.objects.size());
+        const auto &index = original.objects[match];
+        QCOMPARE(index.predicate, QString("`score` > 1"));
+        QCOMPARE(index.comment, QString("current scope"));
+        QVERIFY(index.unique && index.enabled && index.protectedReason.isEmpty());
+        auto edited = original;
+        edited.objects[match].enabled = false;
+        const auto visibility = tableChangeSql(profile, original, edited);
+        QCOMPARE(visibility.size(), 1);
+        QVERIFY(visibility.front().endsWith("ALTER INDEX `partial_label` INVISIBLE"));
+        const auto disabled = db->execute(visibility.front(), {}, cancel);
+        QVERIFY2(disabled.error.isEmpty(), qPrintable(disabled.error));
+        edited = original = readTableDefinition(*db, profile, node, cancel);
+        QVERIFY(position(original) < original.objects.size());
+        QVERIFY(!original.objects[position(original)].enabled);
+        edited.objects[position(original)].predicate = "`score` > '2'";
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, tableChangeSql(profile, original, edited));
+        edited.objects[position(original)].predicate = "`score` > 2";
+        edited.objects[position(original)].comment = "worker's \\ queue";
+        const auto rebuilt = tableChangeSql(profile, original, edited);
+        QCOMPARE(rebuilt.size(), 2);
+        for (const auto &statement : rebuilt) {
+            const auto result = db->execute(statement, {}, cancel);
+            QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        }
+        const auto result = readTableDefinition(*db, profile, node, cancel);
+        QVERIFY(position(result) < result.objects.size());
+        const auto &changed = result.objects[position(result)];
+        QCOMPARE(changed.predicate, QString("`score` > 2"));
+        QCOMPARE(changed.comment, QString("worker's \\ queue"));
+        QVERIFY(changed.unique && !changed.enabled);
     }
     void metadataTypesArePreparedOnceAndRebuiltFromDisk() {
       using namespace navidog;using namespace navidog::sql::compiler;

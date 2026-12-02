@@ -47,6 +47,10 @@ public:
       key("predicate");
       out << index.predicate;
     }
+    if (index.comment) {
+      key("comment");
+      value(*index.comment);
+    }
     key("origin");
     range(index.origin);
     key("keys");
@@ -327,6 +331,14 @@ public:
     list(d.indexedTable);
     key("indexMethod");
     list(d.indexMethod);
+    if (d.mysqlIndexMethod != TableIndexMethod::Default) {
+      key("mysqlIndexMethod");
+      value(std::string(d.mysqlIndexMethod == TableIndexMethod::Btree ? "BTREE" : "HASH"));
+    }
+    if (d.mysqlIndexComment) {
+      key("mysqlIndexComment");
+      value(*d.mysqlIndexComment);
+    }
     if (!d.mysqlAlterDirectives.empty()) {
       key("mysqlAlterDirectives");
       out << '[';
