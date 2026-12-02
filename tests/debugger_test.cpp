@@ -91,8 +91,8 @@ struct NativeProbe {
     bool badAttach = false;
     bool startupRace = false;
     int attachAttempts = 0;
-    bool missingOracleEndEvent = false, oracleTargetError = false;
-    std::atomic_bool oracleFinished{false};
+    bool missingEndEvent = false, targetError = false;
+    std::atomic_bool targetFinished{false};
 };
 class NativeDebugDatabase final : public Database {
     std::shared_ptr<NativeProbe> p_;
@@ -115,15 +115,26 @@ class NativeDebugDatabase final : public Database {
             result.cancelled = cancel->load();
             return result;
         }
-        if (sql == "OWNED_ORACLE_SQL") {
+        if (sql == "OWNED_DEBUG_SQL") {
             const auto until =
                 std::chrono::steady_clock::now() + std::chrono::seconds(5);
-            while (!p_->oracleFinished.load() && !cancel->load() &&
+            while (!p_->targetFinished.load() && !cancel->load() &&
                    std::chrono::steady_clock::now() < until)
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             QueryResult result;
-            if (p_->oracleTargetError)
-                result.error = "owned Oracle runtime failure";
+            if (p_->targetError)
+                result.error = "owned runtime failure";
+            return result;
+        }
+        if (p_->missingEndEvent && (sql.contains("DBMS_DEBUG.CONTINUE") ||
+                                    sql.contains("dbe_pldebugger.continue"))) {
+            p_->targetFinished.store(true);
+            const auto until =
+                std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (!cancel->load() && std::chrono::steady_clock::now() < until)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            QueryResult result;
+            result.cancelled = cancel->load();
             return result;
         }
         if (p_->oracle) {
@@ -156,21 +167,8 @@ class NativeDebugDatabase final : public Database {
                              {"END;\n"}});
             if (sql.contains("GET_VALUE"))
                 return rows({{0, "1", 0}});
-            if (sql.contains("CONTINUE")) {
-                if (p_->missingOracleEndEvent) {
-                    p_->oracleFinished.store(true);
-                    const auto until = std::chrono::steady_clock::now() +
-                                       std::chrono::seconds(5);
-                    while (!cancel->load() &&
-                           std::chrono::steady_clock::now() < until)
-                        std::this_thread::sleep_for(
-                            std::chrono::milliseconds(1));
-                    QueryResult result;
-                    result.cancelled = cancel->load();
-                    return result;
-                }
+            if (sql.contains("CONTINUE"))
                 return rows({{0, 0, 1, 0, "OWNER", "demo", 0}});
-            }
             if (sql.contains("DELETE_BREAKPOINT"))
                 return rows({{0}});
         } else {
@@ -492,35 +490,45 @@ class DebuggerTest : public QObject {
         QVERIFY(out);
         QVERIFY(detach);
     }
-    void oracleSqlCompletionUnblocksDebugger() {
-        for (bool targetError : {false, true}) {
-            ConnectionProfile p;
-            p.driver = DatabaseKind::Oracle;
-            auto probe = std::make_shared<NativeProbe>();
-            probe->missingOracleEndEvent = true;
-            probe->oracleTargetError = targetError;
-            DebugSession session(p, [probe](const auto &) {
-                return std::make_unique<NativeDebugDatabase>(probe);
-            });
-            auto n = node();
+    void ownedSqlCompletionUnblocksDebugger_data() {
+        QTest::addColumn<bool>("oracle");
+        QTest::addColumn<bool>("targetError");
+        QTest::newRow("oracle finished") << true << false;
+        QTest::newRow("oracle error") << true << true;
+        QTest::newRow("openGauss finished") << false << false;
+        QTest::newRow("openGauss error") << false << true;
+    }
+    void ownedSqlCompletionUnblocksDebugger() {
+        QFETCH(bool, oracle);
+        QFETCH(bool, targetError);
+        ConnectionProfile p;
+        p.driver = oracle ? DatabaseKind::Oracle : DatabaseKind::OpenGauss;
+        auto probe = std::make_shared<NativeProbe>();
+        probe->oracle = oracle;
+        probe->missingEndEvent = true;
+        probe->targetError = targetError;
+        DebugSession session(p, [probe](const auto &) {
+            return std::make_unique<NativeDebugDatabase>(probe);
+        });
+        auto n = node();
+        if (oracle)
             n.schema = "OWNER";
-            QVERIFY(session.inspect(n, cancellation()).ready);
-            auto start = attached();
-            start.inContext = false;
-            start.definition.node = n;
-            start.invocation = "OWNED_ORACLE_SQL";
-            auto snap =
-                session.start(start, {}, {}, cancellation(), cancellation());
-            QCOMPARE(snap.state, DebugState::Paused);
-            QElapsedTimer elapsed;
-            elapsed.start();
-            snap = session.advance(DebugCommand::Continue, cancellation());
-            QVERIFY(elapsed.elapsed() < 2000);
-            QCOMPARE(snap.state,
-                     targetError ? DebugState::Error : DebugState::Finished);
-            if (targetError)
-                QVERIFY(snap.error.contains("owned Oracle runtime failure"));
-        }
+        QVERIFY(session.inspect(n, cancellation()).ready);
+        auto start = attached();
+        start.inContext = false;
+        start.definition.node = n;
+        start.invocation = "OWNED_DEBUG_SQL";
+        auto snap =
+            session.start(start, {}, {}, cancellation(), cancellation());
+        QCOMPARE(snap.state, DebugState::Paused);
+        QElapsedTimer elapsed;
+        elapsed.start();
+        snap = session.advance(DebugCommand::Continue, cancellation());
+        QVERIFY(elapsed.elapsed() < 2000);
+        QCOMPARE(snap.state,
+                 targetError ? DebugState::Error : DebugState::Finished);
+        if (targetError)
+            QVERIFY(snap.error.contains("owned runtime failure"));
     }
     void openGaussUsesItsOwnProtocol() {
         ConnectionProfile p;

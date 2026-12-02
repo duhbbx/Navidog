@@ -918,19 +918,13 @@ struct DebugSession::Impl {
         snapshot.state =
             snapshot.line > 0 ? DebugState::Paused : DebugState::Finished;
     }
-    QueryResult oracleAdvance(const QString &action,
-                              const Cancellation &cancel) {
-        const auto sql = oracleCursor(
-            "r DBMS_DEBUG.RUNTIME_INFO; s BINARY_INTEGER;",
-            "s := " + action + ";",
-            "SELECT s,r.line#,r.terminated,r.reason,r.program.owner,r.program."
-            "name,CASE WHEN r.reason=DBMS_DEBUG.reason_exception THEN 1 "
-            "ELSE 0 END FROM dual");
+    QueryResult waitForTargetEvent(const QString &sql,
+                                   const Cancellation &cancel) {
         if (!targetResult)
             return checked(*control, sql, cancel);
-        // A function invoked from SQL can finish without publishing the final
-        // PL/SQL event. The owned target's actual result is authoritative; do
-        // not leave CONTINUE blocked after that connection has completed.
+        // A routine invoked from SQL can finish without a final event from
+        // DBMS_DEBUG or DBE_PLDEBUGGER. We can end the wait once our target
+        // has completed, then report its actual result during cleanup.
         const auto result = targetResult;
         const auto queryCancel = cancellation();
         std::mutex mutex;
@@ -966,14 +960,21 @@ struct DebugSession::Impl {
         }
         wake.notify_one();
         monitor.join();
-        if (result->done.load() && !cancel->load()) {
-            reply = {};
-            reply.rows = {{0, 0, 1, 0, QString{}, QString{}, 0}};
-            return reply;
-        }
+        if (result->done.load() && !cancel->load())
+            return {};
         if (error)
             std::rethrow_exception(error);
         return reply;
+    }
+    QueryResult oracleAdvance(const QString &action,
+                              const Cancellation &cancel) {
+        const auto sql = oracleCursor(
+            "r DBMS_DEBUG.RUNTIME_INFO; s BINARY_INTEGER;",
+            "s := " + action + ";",
+            "SELECT s,r.line#,r.terminated,r.reason,r.program.owner,r.program."
+            "name,CASE WHEN r.reason=DBMS_DEBUG.reason_exception THEN 1 "
+            "ELSE 0 END FROM dual");
+        return waitForTargetEvent(sql, cancel);
     }
     QString source(const DebugFrame &frame, const Cancellation &cancel) {
         const auto key = capabilities.backend == DebugBackend::Oracle
@@ -1755,7 +1756,7 @@ DebugSnapshot DebugSession::start(const DebugStart &start,
                      (d.snapshot.state != DebugState::Paused ||
                       d.snapshot.routine != start.definition.node.object);
                      ++entrySteps) {
-                    if (!event.rows.isEmpty() &&
+                    if (event.rows.isEmpty() ||
                         event.rows[0].value(2).toInt() != 0)
                         break;
                     event = d.oracleAdvance(
@@ -1797,6 +1798,11 @@ DebugSnapshot DebugSession::start(const DebugStart &start,
             }
         } else
             fail("当前数据库没有内置交互调试适配器");
+        if (d.snapshot.state == DebugState::Finished) {
+            d.cleanup(false);
+            d.targetError();
+            return d.snapshot;
+        }
         d.setBreakpoints(d.breakpoints, cancel);
         d.collect(0, cancel);
         if (!d.breakpointAllowsPause(cancel))
@@ -1840,10 +1846,9 @@ DebugSnapshot DebugSession::advance(DebugCommand command,
                     : command == DebugCommand::StepInto ? "step"
                     : command == DebugCommand::StepOver ? "next"
                                                         : "finish";
-                d.location(checked(*d.control,
-                                   QString("SELECT * FROM dbe_pldebugger.") +
-                                       function + "()",
-                                   cancel));
+                d.location(d.waitForTargetEvent(
+                    QString("SELECT * FROM dbe_pldebugger.") + function + "()",
+                    cancel));
             } else {
                 const auto flag = command == DebugCommand::Continue ? "0"
                                   : command == DebugCommand::StepInto
