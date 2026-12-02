@@ -224,10 +224,11 @@ class PlanRenderer {
         if (name=="COUNT" && e.distinct && argument.kind==ExprKind::Row && argument.value=="ROW")
           break;
         const auto &type = plan.program.types.get(argument.sqlType);
-        const bool exactSum = name == "SUM" && type.family == TypeFamily::Decimal &&
-            !type.arrayDimensions && !type.sqliteAffinity && type.opaqueName.empty() && type.flavor.empty();
+        const bool nativeDecimal = (name == "SUM" || name == "MIN" || name == "MAX") &&
+            type.family == TypeFamily::Decimal && !type.arrayDimensions && !type.sqliteAffinity &&
+            type.opaqueName.empty() && type.flavor.empty();
         const bool boundedDecimal = (name == "AVG" || name == "COUNT") && boundedPostgresNumeric(type);
-        if (!signedIntegerBits(type) && !exactSum && !boundedDecimal)
+        if (!signedIntegerBits(type) && !nativeDecimal && !boundedDecimal)
           fail(argument.origin,"relational SQL aggregate argument needs a verified integer or supported exact numeric type");
         break;
       }
@@ -1015,7 +1016,7 @@ class PlanRenderer {
       write(n.setKind==SetKind::Except && arm?") = 0":") > 0");
     }
   }
-  bool exactSumState(RelId id, std::size_t ordinal) {
+  bool exactNumericUnionState(RelId id, std::size_t ordinal) {
     const auto &input = node(id);
     if ((input.kind != RelKind::Project && input.kind != RelKind::Calc) ||
         input.keys.size() != input.outputs.size() || ordinal >= input.keys.size())
@@ -1029,8 +1030,12 @@ class PlanRenderer {
     const auto native = builtinOperator(Dialect::PostgreSQL, call.name, call.nameQuoted, 1);
     const auto &value = modelExpression(plan, {ref.query, call.operands.front()});
     const auto &type = plan.program.types.get(value.sqlType);
-    return native && native->name == "SUM" && (signedIntegerBits(type) == 64 || boundedPostgresNumeric(type)) &&
-        plan.program.types.get(call.sqlType) == resolveAggregateType(Dialect::PostgreSQL, "SUM", type).type;
+    if (!native) return false;
+    const auto name = native->name;
+    const bool acceptedInput = name == "SUM" ? signedIntegerBits(type) == 64 || boundedPostgresNumeric(type).has_value()
+        : (name == "MIN" || name == "MAX") && boundedPostgresNumeric(type).has_value();
+    return acceptedInput && plan.program.types.get(call.sqlType) ==
+        resolveAggregateType(Dialect::PostgreSQL, name, type).type;
   }
   void setOperation(const RelNode &n,const ModelStatement &query,const Demand &needed,
                     bool visible,std::size_t depth) {
@@ -1049,7 +1054,7 @@ class PlanRenderer {
         fail(n.origin,"relational SQL set operation changed the column count",DiagnosticCode::InvalidQueryShape);
       for (std::size_t i=0;i<n.outputs.size();++i) {
         const auto width=integerWidth(child,i);
-        const bool exact = !width && allowExactNumeric && exactSumState(child, i);
+        const bool exact = !width && allowExactNumeric && exactNumericUnionState(child, i);
         if ((!width && !exact) || (arm && exact != exactNumeric[i]) ||
             (n.setAlgorithm != SetAlgorithm::Native && arm && width != widths[i]))
           fail(n.origin,"relational SQL set inputs require independently typed integers or exact UNION ALL states");

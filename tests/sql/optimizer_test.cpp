@@ -415,6 +415,25 @@ void branchUnionExtrema() {
   const auto freeRows = "SELECT free_amount FROM branch_1 UNION ALL SELECT free_amount FROM branch_2";
   check(!fired(optimize("SELECT AVG(free_amount) FROM (" + std::string(freeRows) + ") u")),
         "unconstrained numeric input preaggregated without an overflow proof");
+  check(!fired(optimize("SELECT MIN(free_amount) FROM (" + std::string(freeRows) + ") u")),
+        "unconstrained numeric extrema may observe different scales in a tie");
+  check(!fired(optimize("SELECT MAX(price) FROM (" + std::string(different) + ") u")),
+        "extrema merged differently declared scales");
+  const auto extrema = optimize("SELECT g, MIN(price) AS lo, MAX(price) FILTER (WHERE unused > 0) AS hi "
+                                "FROM (" + typedRows + ") u GROUP BY g ORDER BY g");
+  check(fired(extrema), "fixed numeric precision and scale did not qualify for branch extrema");
+  const auto extremaSql = opt::generatePlanSql(extrema.logical, extrema.heuristicRoot);
+  check(extremaSql.ok() && sc::compile(pg, extremaSql.sql, {}, &catalog, names)->ok(),
+        extremaSql.diagnostics.empty() ? "numeric extrema output did not reparse" : extremaSql.diagnostics.front().message);
+  for (auto &branch : catalog.tables) {
+    branch.primaryKeyKnown = true;
+    branch.primaryKey = {"g"};
+  }
+  const auto groupedExtrema = "SELECT g, MIN(a) FROM (" + unionBody + ") u GROUP BY g";
+  check(!fired(optimize(groupedExtrema)), "local aggregation cannot reduce any proven unique branch");
+  catalog.tables[1].primaryKeyKnown = false;
+  catalog.tables[1].strictUniqueKeys = {{"g"}};
+  check(fired(optimize(groupedExtrema)), "a nullable UNIQUE key cannot prove one row per NULL group");
   check(!fired(optimize("SELECT AVG(DISTINCT price) FROM (" + typedRows + ") u")),
         "bounded numeric DISTINCT was split across branch duplicates");
   check(!fired(optimize("SELECT MIN(a) AS lo FROM (" + arm(1) + " UNION ALL " + arm(2) +

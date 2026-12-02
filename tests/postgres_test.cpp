@@ -8117,13 +8117,17 @@ private slots:
         options.heuristic.rules = {opt::HepRule::AggregateUnionTranspose};
         const auto rowSignatures = [&](const std::string &sql) {
           return run("SELECT id,total::text,average::text,n,scale(total),scale(average),"
-              "pg_typeof(total)::text,pg_typeof(average)::text FROM (" + sql + ") q ORDER BY id NULLS FIRST");
+              "pg_typeof(total)::text,pg_typeof(average)::text,lowest::text,highest::text,"
+              "scale(lowest),scale(highest),pg_typeof(lowest)::text,pg_typeof(highest)::text "
+              "FROM (" + sql + ") q ORDER BY id NULLS FIRST");
         };
         for (const auto &source : {
-            "SELECT id,SUM(amount) AS total,AVG(amount) AS average,COUNT(amount) AS n" + from +
+            "SELECT id,SUM(amount) AS total,AVG(amount) AS average,COUNT(amount) AS n,"
+            "MIN(amount) AS lowest,MAX(amount) AS highest" + from +
                 " GROUP BY id ORDER BY id NULLS FIRST",
             "SELECT id,SUM(amount) FILTER(WHERE unused > 3) AS total,"
-                "AVG(amount) FILTER(WHERE unused > 3) AS average,COUNT(amount) FILTER(WHERE FALSE) AS n" + from +
+                "AVG(amount) FILTER(WHERE unused > 3) AS average,COUNT(amount) FILTER(WHERE FALSE) AS n,"
+            "MIN(amount) FILTER(WHERE unused > 3) AS lowest,MAX(amount) FILTER(WHERE unused > 3) AS highest" + from +
                 " GROUP BY id ORDER BY id NULLS FIRST",
             "SELECT MIN(id) AS id,SUM(amount) FILTER(WHERE FALSE) AS total,"
                 "AVG(amount) FILTER(WHERE unused IS NULL) AS average,COUNT(*) FILTER(WHERE unused > 100) AS n" + from}) {

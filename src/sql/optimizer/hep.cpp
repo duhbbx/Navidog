@@ -3010,6 +3010,23 @@ class HepPlanner {
       partialKeys.push_back(key);
       partialOutputs.push_back(wrapper.outputs[*index]);
     }
+    c.charge(partialKeys.size() * sizeof(ColumnRef));
+    std::vector<ColumnRef> branchGroups;
+    branchGroups.reserve(partialKeys.size());
+    const auto redundant = [&](RelId arm) {
+      c.stop();
+      const auto &facts = properties(arm);
+      if (facts.rows.maximum && *facts.rows.maximum <= 1) return true;
+      if (partialKeys.empty()) return false;
+      const auto &fields = plan.nodes.at(arm).outputs;
+      branchGroups.clear();
+      for (std::size_t i = 0; i < grouping.size(); ++i)
+        if (grouping[i]) branchGroups.push_back(fields[i]);
+      return coversNonNullUniqueKey(facts, branchGroups);
+    };
+    // One row per group in every arm means there is nothing to reduce locally.
+    if (std::all_of(leaves->begin(), leaves->end(), redundant)) return id;
+
     enum class AggregateState { Min, Max, Count, Sum };
     struct PartialState { ExpressionRef call; AggregateState operation; ExprId predicate; bool synthesized; };
     struct AggregateOutput { std::size_t value; std::optional<std::size_t> divisor; };
@@ -3086,6 +3103,11 @@ class HepPlanner {
           return id;
       } else if (operation == AggregateState::Count) {
         if (integer(ref) != 64 || (!countRows && !integer(argument) && !decimal)) return id;
+      } else if (decimal) {
+        // Equal inputs have the same declared scale in every arm, so the
+        // selected representative has the same numeric representation.
+        if (plan.program.types.get(call.sqlType) != resolveAggregateType(Dialect::PostgreSQL, name, argumentType).type)
+          return id;
       } else if (!integer(argument) || integer(ref) != integer(argument)) return id;
       AggregateOutput output{useState(*index, operation, predicate, callRef, average), std::nullopt};
       if (average) output.divisor = useState(*index, AggregateState::Count, predicate, callRef, true);
@@ -4569,7 +4591,7 @@ class HepPlanner {
           reason="中间左连接的匹配键唯一，后续条件和结果都未使用该输入，可以移除这一层而保持整行重数";
         if(selected==HepRule::ProjectOverSumToSum0)reason="每个窗口帧都保留当前行，且整数求和参数已验证非空。运行时可省去每帧的非空计数";
         if(selected==HepRule::AggregateMerge)reason="外层分组键是内层分组键的子集，已验证的同类型 MIN/MIN 与 MAX/MAX 可只聚合一次，保留 NULL 和全局空组";
-        if(selected==HepRule::AggregateUnionTranspose)reason="在 UNION ALL 分支先计算整数极值、计数及精确数值状态。FILTER 保留在各分支的聚合中；AVG 共享同条件的 SUM 和非空 COUNT，保留原结果类型与空组";
+        if(selected==HepRule::AggregateUnionTranspose)reason="在 UNION ALL 分支先计算极值、计数及精确数值状态。匹配精度和小数位的 NUMERIC 可计算极值；FILTER 保留在原聚合中，AVG 共享同条件的 SUM 和非空 COUNT";
         if(selected==HepRule::AggregateProjectPullUpConstants)reason="已验证的筛选让部分整数分组键保持同值。聚合仅使用变化的键，投影恢复原类型的常量，至少保留一个分组键以维护空输入语义";
         if(selected==HepRule::AggregateGroupingSetsToUnion)reason="各分组集合独立聚合后用 UNION ALL 合并。缺席的键补入同类型 NULL，按分支计算 GROUPING，保留重复集合和空输入上的总计";
         if(selected==HepRule::ValuesReduce)reason="在已知类型的字面量 VALUES 行上预先计算整数/布尔过滤，或按列位置完成直接投影。保留列名、重复行和三值逻辑";
