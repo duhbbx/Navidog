@@ -1,6 +1,7 @@
 #include "bounded_output.hpp"
 #include "navidog/sql/compiler/compiler.hpp"
 #include "postgres_explain.hpp"
+#include "postgres_privileges.hpp"
 #include "parser.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
@@ -1428,6 +1429,85 @@ void postgresRuntimeSettingJson(std::ostream &out, const std::shared_ptr<const P
   }
   out << "]}";
 }
+template <class Name, class Qualified, class WriteNames>
+void postgresPrivilegeJson(std::ostream &out, const Compilation &compilation,
+    const std::shared_ptr<const BasicPgPrivilegeChange<Name, Qualified>> &change, WriteNames writeNames) {
+  if (!change) return;
+  const auto principal = [&](const auto &role) {
+    out << "{\"kind\":" << int(role.kind) << ",\"range\":";
+    range(out, role.origin);
+    if (role.name) {
+      out << ",\"name\":";
+      writeNames(Qualified{*role.name});
+    }
+    out << '}';
+  };
+  out << ",\"postgresPrivilege\":{\"allInSchema\":" << (change->allInSchema ? "true" : "false");
+  if (change->objectKind) out << ",\"objectKind\":" << json(postgresPrivilegeObjectName(*change->objectKind));
+  out << ",\"roles\":";
+  writeNames(change->roles);
+  out << ",\"privileges\":[";
+  bool comma = false;
+  for (const auto &privilege : change->privileges) {
+    if (comma) out << ',';
+    comma = true;
+    out << "{\"name\":" << json(postgresPrivilegeName(privilege.kind)) << ",\"columns\":";
+    writeNames(privilege.columns);
+    out << ",\"range\":";
+    range(out, privilege.origin);
+    out << '}';
+  }
+  out << "],\"targets\":[";
+  comma = false;
+  for (const auto &object : change->objects) {
+    if (comma) out << ',';
+    comma = true;
+    out << "{\"name\":";
+    writeNames(object.name);
+    out << ",\"range\":";
+    range(out, object.origin);
+    if (object.oid) out << ",\"oid\":" << *object.oid;
+    if (object.signature) {
+      out << ",\"signature\":[";
+      bool argumentComma = false;
+      for (const auto &argument : object.signature->arguments) {
+        if (argumentComma) out << ',';
+        argumentComma = true;
+        out << "{\"mode\":" << int(argument.mode);
+        if (argument.name) {
+          out << ",\"name\":";
+          writeNames(Qualified{*argument.name});
+        }
+        out << ",\"type\":";
+        dumpTypeSpec(out, compilation, argument.type);
+        out << '}';
+      }
+      out << ']';
+    }
+    out << '}';
+  }
+  out << "],\"grantees\":[";
+  comma = false;
+  for (const auto &role : change->grantees) {
+    if (comma) out << ',';
+    comma = true;
+    principal(role);
+  }
+  out << "],\"options\":[";
+  comma = false;
+  for (const auto &[option, enabled] : change->options) {
+    if (comma) out << ',';
+    comma = true;
+    out << "{\"kind\":" << json(postgresPrivilegeOptionName(option)) << ",\"enabled\":" << (enabled ? "true" : "false") << '}';
+  }
+  out << "],\"behavior\":" << int(change->behavior);
+  if (change->revokeOption) out << ",\"revokeOption\":" << json(postgresPrivilegeOptionName(*change->revokeOption));
+  if (change->grantor) {
+    out << ",\"grantor\":";
+    principal(*change->grantor);
+  }
+  out << '}';
+}
 void mysqlSetVariablesJson(std::ostream &out, const std::shared_ptr<const std::vector<MySqlSetTarget>> &targets,
                            const std::vector<ExprId> &values) {
   if (!targets) return;
@@ -2169,6 +2249,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   db2SchemaJson(out, s.db2Schema);
   postgresSearchPathJson(out, s.postgresSearchPath);
   postgresRuntimeSettingJson(out, s.postgresRuntimeSetting);
+  postgresPrivilegeJson(out, c, s.postgresPrivilege, [&](const auto &n) { names(out, c, n); });
   mysqlSetVariablesJson(out, s.mysqlSetTargets, s.arguments);
   db2PathJson(out, s.db2SetPath);
   oracleRoutineAlterJson(out, s.oracleRoutineAlter, [&](const auto &n) { names(out, c, n); });
@@ -2464,6 +2545,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     db2SchemaJson(out, m.db2Schema);
     postgresSearchPathJson(out, m.postgresSearchPath);
     postgresRuntimeSettingJson(out, m.postgresRuntimeSetting);
+    postgresPrivilegeJson(out, c, m.postgresPrivilege, [&](const auto &n) { strings(out, n); });
     mysqlSetVariablesJson(out, m.mysqlSetTargets, m.arguments);
     db2PathJson(out, m.db2SetPath);
     oracleRoutineAlterJson(out, m.oracleRoutineAlter, [&](const auto &n) { strings(out, n); });

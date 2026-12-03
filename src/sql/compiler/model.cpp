@@ -6,6 +6,7 @@
 #include "mysql_online_ddl.hpp"
 #include "oracle_grouping.hpp"
 #include "postgres_explain.hpp"
+#include "postgres_privileges.hpp"
 #include <algorithm>
 #include <limits>
 #include <set>
@@ -468,6 +469,11 @@ public:
       m.context.environment = SemanticEnvironment::Sql;
     m.distinct = s.distinct;
     m.catalogChecked = catalog && catalog->current() && !tiDbHistoricalRead(m.context.tiDbReadContext);
+    if (s.postgresPrivilege) {
+      m.postgresPrivilege = lowerPostgresPrivilege(c, *s.postgresPrivilege);
+      m.transactionEffect = TransactionEffect::TransactionalDdl;
+      validatePostgresPrivilege(c, m, catalog);
+    }
     if (s.tiDbRecovery) {
       using Action = TiDbRecoveryAction;
       const auto &syntax = *s.tiDbRecovery;

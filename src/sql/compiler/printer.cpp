@@ -8,6 +8,7 @@
 #include "parser.hpp"
 #include "sqlserver_syntax.hpp"
 #include "postgres_explain.hpp"
+#include "postgres_privileges.hpp"
 #include "tidb_index.hpp"
 #include <algorithm>
 #include <stdexcept>
@@ -3637,6 +3638,8 @@ class Printer {
     if (mssql() || pg()) returning(q);
   }
   void ddl(const ModelStatement &);
+  void postgresPrivilege(const ModelStatement &);
+  void postgresRoutineIdentity(const BasicRoutineIdentity<std::string, std::vector<std::string>> &);
   void oracleDomainIndex(const ModelStatement &,
                          const BasicOracleDomainIndex<std::string, std::vector<std::string>> &);
   void writeIsolation(const ModelStatement &q) {
@@ -4102,6 +4105,10 @@ public:
       }
       break;
     }
+    case StatementKind::Grant:
+    case StatementKind::Revoke:
+      postgresPrivilege(q);
+      break;
     case StatementKind::PostgresRuntimeSetting: {
       if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !q.postgresRuntimeSetting)
         fail("the run-time setting requires native PostgreSQL session semantics");
@@ -5641,6 +5648,88 @@ void Printer::partitionDefinitions(const ModelStatement &q,
   });
   put(")");
 }
+void Printer::postgresRoutineIdentity(const BasicRoutineIdentity<std::string, std::vector<std::string>> &signature) {
+  if (!pg()) fail("target cannot express PostgreSQL routine signatures");
+  put("(");
+  separated(signature.arguments, [&](const auto &argument) {
+    switch (argument.mode) {
+    case RoutineIdentityMode::Implicit: break;
+    case RoutineIdentityMode::In: put("IN "); break;
+    case RoutineIdentityMode::Out: put("OUT "); break;
+    case RoutineIdentityMode::InOut: put("INOUT "); break;
+    case RoutineIdentityMode::Variadic: put("VARIADIC "); break;
+    }
+    if (argument.name) {
+      identifier(*argument.name);
+      put(" ");
+    }
+    if (argument.type.anchor == TypeAnchor::Type) {
+      name(argument.type.name);
+      put("%TYPE");
+    } else {
+      type(argument.type);
+    }
+  });
+  put(")");
+}
+void Printer::postgresPrivilege(const ModelStatement &q) {
+  if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !q.postgresPrivilege)
+    fail("PostgreSQL privileges require native roles, ownership and grant semantics");
+  const auto &change = *q.postgresPrivilege;
+  const bool revoke = q.kind == StatementKind::Revoke;
+  const auto principal = [&](const auto &role) {
+    if (role.kind == PgRoleReferenceKind::Named && role.name) identifier(*role.name);
+    else if (const auto keyword = postgresRoleReferenceName(role.kind); !keyword.empty()) put(keyword);
+    else fail("missing PostgreSQL role name", DiagnosticCode::InvalidQueryShape);
+  };
+  put(revoke ? "REVOKE " : "GRANT ");
+  if (change.revokeOption) {
+    if (!revoke) fail("only REVOKE accepts OPTION FOR", DiagnosticCode::InvalidQueryShape);
+    put(postgresPrivilegeOptionName(*change.revokeOption));
+    put(" OPTION FOR ");
+  }
+  if (change.objectKind) {
+    if (change.privileges.empty() || change.objects.empty()) fail("missing PostgreSQL privilege or target", DiagnosticCode::InvalidQueryShape);
+    separated(change.privileges, [&](const auto &privilege) {
+      put(postgresPrivilegeName(privilege.kind));
+      if (privilege.kind == PgPrivilege::All) put(" PRIVILEGES");
+      if (!privilege.columns.empty()) {
+        put(" (");
+        separated(privilege.columns, [&](const auto &column) { identifier(column); });
+        put(")");
+      }
+    });
+    put(change.allInSchema ? " ON ALL " : " ON ");
+    const auto targetKind = postgresPrivilegeObjectName(*change.objectKind, change.allInSchema);
+    if (targetKind.empty()) fail("invalid PostgreSQL privilege object", DiagnosticCode::InvalidQueryShape);
+    put(targetKind);
+    put(change.allInSchema ? " IN SCHEMA " : " ");
+    separated(change.objects, [&](const auto &target) {
+      if (target.oid) put(std::to_string(*target.oid));
+      else name(target.name);
+      if (target.signature) postgresRoutineIdentity(*target.signature);
+    });
+  } else {
+    if (change.roles.empty()) fail("missing membership role", DiagnosticCode::InvalidQueryShape);
+    separated(change.roles, [&](const auto &role) { identifier(role); });
+  }
+  put(revoke ? " FROM " : " TO ");
+  if (change.grantees.empty()) fail("missing PostgreSQL grantee", DiagnosticCode::InvalidQueryShape);
+  separated(change.grantees, principal);
+  if (!change.options.empty()) {
+    put(" WITH ");
+    separated(change.options, [&](const auto &option) {
+      put(postgresPrivilegeOptionName(option.first));
+      put(option.second ? " OPTION" : " FALSE");
+    });
+  }
+  if (change.grantor) {
+    put(" GRANTED BY ");
+    principal(*change.grantor);
+  }
+  if (change.behavior == DropBehavior::Cascade) put(" CASCADE");
+  else if (change.behavior == DropBehavior::Restrict) put(" RESTRICT");
+}
 void Printer::oracleDomainIndex(const ModelStatement &q,
                                 const BasicOracleDomainIndex<std::string, std::vector<std::string>> &index) {
   if (!oracle() || program.sourceDialect != Dialect::Oracle || program.sourceExtension != SqlExtension::None)
@@ -5806,30 +5895,7 @@ void Printer::ddl(const ModelStatement &q) {
     if (!routine) return;
     if (index >= d.routineIdentities.size())
       fail("missing routine target identity", DiagnosticCode::InvalidQueryShape);
-    const auto &signature = d.routineIdentities[index];
-    if (!signature) return;
-    if (!pg()) fail("target cannot express PostgreSQL routine signatures");
-    put("(");
-    separated(signature->arguments, [&](const auto &argument) {
-      switch (argument.mode) {
-      case RoutineIdentityMode::Implicit: break;
-      case RoutineIdentityMode::In: put("IN "); break;
-      case RoutineIdentityMode::Out: put("OUT "); break;
-      case RoutineIdentityMode::InOut: put("INOUT "); break;
-      case RoutineIdentityMode::Variadic: put("VARIADIC "); break;
-      }
-      if (argument.name) {
-        identifier(*argument.name);
-        put(" ");
-      }
-      if (argument.type.anchor == TypeAnchor::Type) {
-        name(argument.type.name);
-        put("%TYPE");
-      } else {
-        type(argument.type);
-      }
-    });
-    put(")");
+    if (const auto &signature = d.routineIdentities[index]) postgresRoutineIdentity(*signature);
   };
   if (mssql() && d.object==ObjectKind::Sequence) {
     if (d.name.size()>2) fail("SQL Server sequence names permit only a schema qualifier");

@@ -1779,6 +1779,10 @@ int main() {
       constexpr auto pg = Dialect::PostgreSQL;
       auto catalog = fixture();
       catalog.objects.push_back({CatalogObjectKind::Schema, "app", {}, "archive", {}, {}});
+      expect(complete(pg, "GRANT SEL|"), "SELECT", CompletionKind::Keyword);
+      expect(complete(pg, "GRANT SELECT ON ord| TO reader", &catalog), "orders", CompletionKind::Table);
+      expect(complete(pg, "GRANT USAGE ON SCHEMA arch| TO reader", &catalog), "archive", CompletionKind::Schema);
+      expect(complete(pg, "GRANT UPDATE (am|) ON orders TO reader", &catalog), "amount", CompletionKind::Column);
       expect(complete(pg, "SET LOCAL sear|"), "search_path", CompletionKind::Keyword);
       expect(complete(pg, "SET LOCAL statem|"), "statement_timeout", CompletionKind::Keyword);
       expect(complete(pg, "SET jit TO OF|"), "OFF", CompletionKind::Keyword);

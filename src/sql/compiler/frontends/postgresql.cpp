@@ -124,6 +124,16 @@ Statement PostgreSQLParser::sessionStatement() {
       setting->values.push_back(runtimeSettingValue(zone));
     } while (!zone && eat(","));
   }
+  if (context_.options.postgresMajor && context_.options.postgresAtLeast(19) &&
+      setting->parameter.size() == 1 && setting->parameter.front() == "standard_conforming_strings" &&
+      setting->values.size() == 1) {
+    const auto &value = setting->values.front();
+    const auto text = asciiUpper(value.value);
+    if ((text == "OFF" || text == "FALSE" || text == "NO" || text == "0") &&
+        analysisDiagnostics_.size() < std::max<std::size_t>(1, context_.options.limits.diagnostics))
+      analysisDiagnostics_.push_back({DiagnosticCode::UnsupportedVersion, value.origin,
+          "PostgreSQL 19 and later require standard_conforming_strings to remain enabled"});
+  }
   return statement;
 }
 

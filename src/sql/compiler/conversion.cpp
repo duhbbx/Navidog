@@ -490,7 +490,7 @@ struct ScriptLexicalHazards {
       }
     }
     if (const auto &setting = statement.postgresRuntimeSetting) {
-      if (setting->action == PgSettingAction::Show) return;
+      if (setting->action == PgSettingAction::Show || (options.postgresMajor && options.postgresAtLeast(19))) return;
       if (setting->form == PgSettingForm::All) {
         postgresEscapes = true;
         return;

@@ -69,6 +69,9 @@ Statement Parser::statement(bool nested) {
     if (sessionStatementAhead()) {
       if (!ctes.empty() || nested) fail("session settings require a standalone statement");
       s = sessionStatement();
+    } else if (privilegeStatementAhead()) {
+      if (!ctes.empty() || nested) fail("privilege changes require a standalone statement");
+      s = privilegeStatement();
     } else if (transactionAhead()) {
       if (!ctes.empty()) fail("WITH cannot precede a transaction statement");
       s = transactionStatement();

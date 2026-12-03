@@ -198,6 +198,7 @@ struct NameCompletionProbe {
   bool db2SchemaValue = false, db2PathValue = false;
   bool postgresSearchPathSchema = false;
   bool oracleDomainIndexType = false;
+  std::optional<CatalogObjectKind> privilegeCatalogObject = {};
   bool mySqlExplainDatabase = false;
   bool oracleTransactionOptions = false;
   bool oracleTransactionName = false;
@@ -424,6 +425,7 @@ protected:
   virtual Statement triggerStatement();
   virtual Statement packageStatement();
   BasicTypeSpec<QualifiedName> typeSpec(bool literalName=false);
+  std::optional<BasicRoutineIdentity<NamePart, QualifiedName>> routineIdentity(const QualifiedName &, ObjectKind);
   virtual void validateColumnType(const BasicTypeSpec<QualifiedName> &) {}
   Statement statement(bool nested = false);
   void ifNotExists(DdlSyntax &);
@@ -458,6 +460,8 @@ private:
   Statement postgresStatisticsStatement();
   bool transactionAhead() const;
   virtual bool sessionStatementAhead() const { return false; }
+  virtual bool privilegeStatementAhead() const { return false; }
+  virtual Statement privilegeStatement();
   virtual Statement sessionStatement();
   virtual void writeStatementTail(Statement &) {}
   void oracleTransactionOptions(TransactionSyntax &);
@@ -523,7 +527,6 @@ private:
   void sqlServerAlterIndex(DdlSyntax &);
   void dropDdl(DdlSyntax &);
   std::optional<ObjectKind> routineDdlObject();
-  std::optional<BasicRoutineIdentity<NamePart, QualifiedName>> routineIdentity(const QualifiedName &, ObjectKind);
   void truncateDdl(DdlSyntax &);
   void renameDdl(DdlSyntax &);
   void sequenceOptions(DdlSyntax &, bool alter = false);

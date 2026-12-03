@@ -6650,6 +6650,11 @@ class Completer {
       }
       return;
     }
+    if (nameSite.privilegeCatalogObject) {
+      expect = Expect::CatalogObject;
+      objectKind = *nameSite.privilegeCatalogObject;
+      return;
+    }
     if (nameSite.oracleTransactionOptions || nameSite.oracleTransactionName) {
       expect = Expect::FixedKeywords;
       punctuationCompletion = true;
@@ -7032,6 +7037,11 @@ class Completer {
       }
       return;
     }
+    if (privilegeGrammar()) {
+      if (!quotedPrefix && !parameterPrefix && qualifier.empty())
+        keywordChoices.insert(keywordChoices.end(), nameSite.keywords.begin(), nameSite.keywords.end());
+      return;
+    }
     if (!nameSite.keywords.empty()) {
       if (nameSite.kind == NameCompletionKind::LockRelation) {
         if (!quotedPrefix && !parameterPrefix && qualifier.empty())
@@ -7243,7 +7253,7 @@ class Completer {
     }
     if (routineHeader && (expressionSlot || nameSite.expression)) return;
     if (duckDbColumnSelectorGrammar() || duckDbWildcardGrammar() || wildcardExclusionGrammar() || dorisWildcardContinuation() || starRocksQualifyGrammar() ||
-        privilegeGrammar() || objectGrammar()) return;
+        objectGrammar()) return;
     if(rowOrdinalityGrammar() || selectContinuationGrammar())return;
     const auto boundary = [](const Token &token) {
       if (token.kind == TokenKind::Symbol) return token.value == ";";

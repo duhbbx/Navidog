@@ -748,6 +748,32 @@ int main() {
           R"(SET standard_conforming_strings = off; SELECT E'a\\b', $$a\b$$;)");
       require(explicitLiteral.ok() && explicitLiteral.sql.find(R"(E'a\\b')") != std::string::npos,
               "PostgreSQL conversion failed to preserve unambiguous backslashes");
+      ConversionOptions newer;
+      newer.targetLanguage = LanguageOptions{};
+      newer.targetLanguage->postgresMajor = 19;
+      const auto unsupportedOff = convertSql(pg, pg, "SET standard_conforming_strings TO false;", newer);
+      require(!unsupportedOff.ok() && !unsupportedOff.diagnostics.empty() &&
+                  unsupportedOff.diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
+              "PostgreSQL 19 conversion accepted a removed legacy string mode");
+      newer.language.postgresMajor = 19;
+      require(convertSql(pg, pg, R"(RESET ALL; SELECT 'a\b';)", newer).ok(),
+              "known PostgreSQL 19 mode rejected a standard string after RESET ALL");
+      const std::string grants =
+          "GRANT SELECT (id), UPDATE (note) ON TABLE public.tasks TO \"ReadTeam\" WITH GRANT OPTION; "
+          "GRANT activity TO analyst WITH INHERIT FALSE, SET TRUE GRANTED BY CURRENT_USER; "
+          "GRANT EXECUTE ON FUNCTION public.lookup_task(arg integer) TO analyst; "
+          "REVOKE GRANT OPTION FOR SELECT (id) ON public.tasks FROM \"ReadTeam\" CASCADE; "
+          "REVOKE SET OPTION FOR activity FROM analyst RESTRICT;";
+      const auto nativeGrants = convertSql(pg, pg, grants);
+      require(nativeGrants.ok() && nativeGrants.sql.find("INHERIT FALSE") != std::string::npos &&
+                  nativeGrants.sql.find("GRANTED BY CURRENT_USER") != std::string::npos &&
+                  nativeGrants.sql.find("\"ReadTeam\"") != std::string::npos && compile(pg, nativeGrants.sql)->ok(),
+              "PostgreSQL privileges lost an authorization scope or delegation option");
+      require(!convertSql(pg, Dialect::Oracle, grants).ok(), "cross-dialect conversion guessed privilege mappings");
+      ConversionOptions pg15;
+      pg15.targetLanguage = LanguageOptions{};
+      pg15.targetLanguage->postgresMajor = 15;
+      require(!convertSql(pg, pg, grants, pg15).ok(), "PostgreSQL 15 accepted version 16 role options");
       const auto commaLateral = convertSql(pg, pg,
           "SELECT x.next_id FROM (SELECT 4 AS id) AS items, LATERAL (SELECT items.id + 1 AS next_id) AS x;");
       require(commaLateral.ok() && commaLateral.sql.find(", LATERAL (") != std::string::npos &&

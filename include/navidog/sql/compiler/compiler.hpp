@@ -868,7 +868,9 @@ enum class StatementKind {
   Db2SetPath,
   PostgresSearchPath,
   MySqlSetVariables,
-  PostgresRuntimeSetting
+  PostgresRuntimeSetting,
+  Grant,
+  Revoke
 };
 enum class MySqlSetTargetKind { UserVariable, SystemVariable, DoubleAtSystemVariable };
 enum class MySqlSetScope { Implicit, Session, Global, Persist, PersistOnly };
@@ -1874,6 +1876,42 @@ template <class Name, class Qualified> struct BasicRoutineIdentity {
   };
   std::vector<Argument> arguments;
 };
+enum class PgPrivilege { All, Select, Insert, Update, Delete, Truncate, References, Trigger, Maintain,
+                         Usage, Create, Connect, Temporary, Execute, Set, AlterSystem };
+enum class PgPrivilegeObject { Table, Sequence, Database, Domain, ForeignDataWrapper, ForeignServer,
+                               Function, Procedure, Routine, Language, LargeObject, Parameter, Schema,
+                               Tablespace, Type };
+enum class PgPrivilegeOption { Grant, Admin, Inherit, Set };
+enum class PgRoleReferenceKind { Named, Public, CurrentRole, CurrentUser, SessionUser };
+template <class Name, class Qualified> struct BasicPgPrivilegeChange {
+  struct Privilege {
+    PgPrivilege kind = PgPrivilege::All;
+    std::vector<Name> columns;
+    SourceRange origin;
+    std::vector<SourceRange> columnOrigins;
+  };
+  struct Object {
+    Qualified name;
+    std::optional<std::uint32_t> oid = {};
+    std::optional<BasicRoutineIdentity<Name, Qualified>> signature = {};
+    SourceRange origin;
+  };
+  struct Principal {
+    PgRoleReferenceKind kind = PgRoleReferenceKind::Named;
+    std::optional<Name> name = {};
+    SourceRange origin;
+  };
+  std::optional<PgPrivilegeObject> objectKind = {};
+  bool allInSchema = false;
+  std::vector<Privilege> privileges;
+  std::vector<Name> roles;
+  std::vector<Object> objects;
+  std::vector<Principal> grantees;
+  std::optional<Principal> grantor = {};
+  std::vector<std::pair<PgPrivilegeOption, bool>> options;
+  std::optional<PgPrivilegeOption> revokeOption = {};
+  DropBehavior behavior = DropBehavior::Default;
+};
 enum class SqlServerIndexAction { Rebuild, Reorganize, Disable, Set, Resume, Pause, Abort };
 enum class SqlServerIndexOptionKind {
   PadIndex, FillFactor, SortInTempdb, IgnoreDupKey, StatisticsNoRecompute, StatisticsIncremental,
@@ -2095,6 +2133,7 @@ struct Statement {
   std::shared_ptr<const Db2SchemaSetting> db2Schema;
   std::shared_ptr<const PgSearchPath> postgresSearchPath = {};
   std::shared_ptr<const PgRuntimeSetting> postgresRuntimeSetting = {};
+  std::shared_ptr<const BasicPgPrivilegeChange<NamePart, QualifiedName>> postgresPrivilege = {};
   std::shared_ptr<const std::vector<MySqlSetTarget>> mysqlSetTargets = {}; // Values are in arguments. Zero means DEFAULT.
   std::shared_ptr<const Db2PathSetting> db2SetPath = {};
   std::optional<OracleRoutineAlterSyntax> oracleRoutineAlter;
@@ -2588,6 +2627,7 @@ struct ModelStatement {
   std::shared_ptr<const Db2SchemaSetting> db2Schema;
   std::shared_ptr<const PgSearchPath> postgresSearchPath = {};
   std::shared_ptr<const PgRuntimeSetting> postgresRuntimeSetting = {};
+  std::shared_ptr<const BasicPgPrivilegeChange<std::string, std::vector<std::string>>> postgresPrivilege = {};
   std::shared_ptr<const std::vector<MySqlSetTarget>> mysqlSetTargets = {};
   std::shared_ptr<const Db2PathSetting> db2SetPath = {};
   std::optional<ModelOracleRoutineAlter> oracleRoutineAlter;

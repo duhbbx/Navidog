@@ -28,6 +28,8 @@ private:
   Statement sessionStatement() override;
   Statement searchPathStatement();
   PgSettingValue runtimeSettingValue(bool timeZone);
+  bool privilegeStatementAhead() const override;
+  Statement privilegeStatement() override;
   Statement vacuumStatement() override;
   Statement copyStatement() override;
   Statement triggerStatement() override;

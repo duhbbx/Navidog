@@ -230,6 +230,10 @@ const char *statementKindName(StatementKind k) {
     return "POSTGRES SEARCH_PATH";
   case StatementKind::PostgresRuntimeSetting:
     return "POSTGRES SETTING";
+  case StatementKind::Grant:
+    return "GRANT";
+  case StatementKind::Revoke:
+    return "REVOKE";
   case StatementKind::MySqlSetVariables:
     return "SET";
   case StatementKind::TiDbRecovery:
