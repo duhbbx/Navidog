@@ -974,6 +974,7 @@ public:
       if (e.castType) out.castType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(lowerTypeSpec(c,*e.castType));
       out.origin = e.range;
       out.value = e.value;
+      out.openGaussIncomingValue = e.openGaussIncomingValue;
       out.mySqlLiteralIntroducer = e.mySqlLiteralIntroducer;
       if (e.oracleSequenceDatabaseLink)
         out.oracleSequenceDatabaseLink = std::make_shared<const std::vector<std::string>>(qualified(c, *e.oracleSequenceDatabaseLink));
@@ -3199,7 +3200,10 @@ public:
       bind(m, arm.targetWhere, targetVisible, false, ctes, outer, pendingQueries, targetShape);
       Visible conflictVisible = targetVisible;
       auto conflictShape = targetShape;
-      if ((arm.action == ConflictClause::Action::Update || arm.action == ConflictClause::Action::Select) && m.target) {
+      const bool openGaussExcluded = c.options.extension == SqlExtension::OpenGauss &&
+          arm.action == ConflictClause::Action::DuplicateKey && c.options.openGaussMode != OpenGaussMode::MySql;
+      if ((arm.action == ConflictClause::Action::Update || arm.action == ConflictClause::Action::Select ||
+           openGaussExcluded) && m.target) {
         // SQLite gives a target explicitly named or aliased excluded priority
         // over the proposed row of the same name.
         const auto &targetName = m.target->alias.empty() ? m.target->name.back() : m.target->alias;
@@ -7206,7 +7210,8 @@ private:
                  duckDbLambdaFunction(e.name)) {
         e.routineKind = RoutineKind::Scalar;
         e.routineResolved = true;
-      } else if (e.kind == ExprKind::Call && e.value != "KEYWORD" && !e.oracleListAgg && !e.mysqlGroupConcat && !e.duckDbColumns) {
+      } else if (e.kind == ExprKind::Call && e.value != "KEYWORD" && !e.openGaussIncomingValue &&
+                 !e.oracleListAgg && !e.mysqlGroupConcat && !e.duckDbColumns) {
         e.type = validateRoutine(e.name, e.argumentCount(), false, e.origin, &e, namedActuals(m, e.operands),
                                  false, &m, rowSourceCall && id == root);
       }

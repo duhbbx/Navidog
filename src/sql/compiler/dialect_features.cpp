@@ -196,7 +196,8 @@ constexpr auto featureTable = [] {
   registerFeatures({D::PostgreSQL, E::YugabyteDb}, {{F::RoutineSqlBody}});
   registerFeatures({D::PostgreSQL, E::OpenGauss}, {
     {F::StandardTrim}, {F::RoutineSqlBody}, {F::PostgresJsonOperators}, {F::PostgresStoredGenerated},
-    {F::OpenGaussDatabaseExistenceGuard, openGaussVersion<7>}
+    {F::OpenGaussDatabaseExistenceGuard, openGaussVersion<7>},
+    {F::OpenGaussDuplicateKey}, {F::OpenGaussOnConflict, openGaussVersion<7>}
   });
   registerFeatures({D::H2}, {{F::Qualify}});
   registerFeatures({D::PostgreSQL, E::DuckDb}, {{F::Qualify}, {F::DuckDbMacros}, {F::StandardTrim}, {F::PostgresTrimList}});

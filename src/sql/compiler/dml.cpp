@@ -287,6 +287,13 @@ Statement Parser::statement(bool nested) {
   if (!ctes.empty() && s.kind == StatementKind::Insert && dmlGrammar().mysql)
     fail("MySQL INSERT places WITH before its source SELECT",
          DiagnosticCode::UnsupportedSyntax);
+  if (!ctes.empty() && dmlGrammar().openGaussDuplicateKey &&
+      std::any_of(s.conflicts.begin(), s.conflicts.end(),
+                  [](const auto &arm) { return isDuplicateKeyAction(arm.action); })) {
+    context_.report(DiagnosticCode::InvalidQueryShape, s.conflicts.front().origin,
+                    "openGauss ON DUPLICATE KEY UPDATE cannot be combined with WITH");
+    throw ParseFailure{};
+  }
   if (s.kind == StatementKind::Insert || s.kind == StatementKind::Update ||
       s.kind == StatementKind::Delete)
     writeStatementTail(s);
@@ -802,7 +809,9 @@ void Parser::conflict(Statement &s) {
         fail("ambiguous SQLite INSERT SELECT before ON CONFLICT; add a WHERE clause to the SELECT");
     }
   }
-  if (dmlGrammar().mysql) {
+  const auto grammar = dmlGrammar();
+  const bool openGauss = grammar.openGaussDuplicateKey && at("DUPLICATE", 1);
+  if (grammar.mysql || openGauss) {
     if (s.conflicts.empty()) s.conflicts.emplace_back();
     auto &arm = s.conflicts.back();
     arm.origin.begin = take().range.begin;
@@ -814,11 +823,44 @@ void Parser::conflict(Statement &s) {
     expect("UPDATE");
     arm.actionRange.begin = previous().range.begin;
     arm.action = ConflictClause::Action::DuplicateKey;
-    assignments(arm.assignments, true);
+    if (openGauss && eat("NOTHING")) {
+      arm.action = ConflictClause::Action::DuplicateKeyNothing;
+    } else {
+      OpenGaussConflictScope incoming{*s.target, {}};
+      struct RestoreConflictScope {
+        OpenGaussConflictScope *&active;
+        OpenGaussConflictScope *previous;
+        ~RestoreConflictScope() { active = previous; }
+      } scope{openGaussConflict_, openGaussConflict_};
+      if (openGauss) openGaussConflict_ = &incoming;
+      assignments(arm.assignments, true);
+      if (openGauss && eat("WHERE")) {
+        arm.where = expression();
+        requireScalar(arm.where);
+      }
+      const auto mode = context_.options.openGaussMode;
+      if (!incoming.values.empty() && mode && mode != OpenGaussMode::MySql) {
+        std::unordered_set<ExprId> assigned;
+        for (const auto &assignment : arm.assignments) assigned.insert(assignment.value);
+        for (const auto id : incoming.values) {
+          checkStop(context_);
+          if (assigned.count(id)) continue;
+          const auto &value = context_.ast.expression(id);
+          context_.report(DiagnosticCode::InvalidQueryShape, value.range,
+                          "VALUES(column) must stand alone in this openGauss compatibility mode");
+          throw ParseFailure{};
+        }
+      }
+    }
+    if (openGauss && at("RETURNING"))
+      fail("openGauss ON DUPLICATE KEY UPDATE does not accept RETURNING");
     arm.actionRange.end = arm.origin.end = previous().range.end;
     return;
   }
-  if (!dmlGrammar().conflict)
+  if (grammar.openGaussDuplicateKey && at("CONFLICT", 1) && !grammar.conflict)
+    fail("ON CONFLICT requires openGauss 7 or later; this release supports ON DUPLICATE KEY UPDATE",
+         DiagnosticCode::UnsupportedVersion);
+  if (!grammar.conflict)
     fail("ON CONFLICT is not available in this dialect",
          DiagnosticCode::UnsupportedSyntax);
   do {
@@ -985,7 +1027,7 @@ Statement Parser::insert(bool replaceExisting) {
     target.name = referencedName(NameCompletionKind::Relation);
   oracleDatabaseLinkReference(target);
   mysqlPartitionSelection(target);
-  if ((g.conflict || context_.dialect == Dialect::Oracle) && at("AS")) {
+  if ((g.insertTargetAlias || context_.dialect == Dialect::Oracle) && at("AS")) {
     if (!tableAliasWithAS())
       fail("AS is not allowed for Oracle table aliases");
     take();

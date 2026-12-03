@@ -2301,9 +2301,12 @@ class Completer {
     return true;
   }
   bool conflictAssignmentGrammar() {
-    const bool duplicateKey=mysql(dialect);
-    if ((!duplicateKey && dialect!=Dialect::PostgreSQL && dialect!=Dialect::SQLite) ||
-        before.size()<7 || parameterPrefix || (duplicateKey?qualifier.size()>1:!qualifier.empty())) return false;
+    const bool mysqlFamily=mysql(dialect);
+    const bool openGauss=featureStatus(dialect, options.language, SqlFeature::OpenGaussDuplicateKey)==FeatureStatus::Available;
+    const bool standardConflict=(dialect==Dialect::PostgreSQL && !openGauss) || dialect==Dialect::SQLite ||
+        featureStatus(dialect, options.language, SqlFeature::OpenGaussOnConflict)==FeatureStatus::Available;
+    if ((!mysqlFamily && !openGauss && !standardConflict) ||
+        before.size()<7 || parameterPrefix || qualifier.size()>1) return false;
     const auto word=[&](std::size_t i,std::string_view value) {
       return i<before.size() && before[i].kind==TokenKind::Word && fold(before[i].value)==value;
     };
@@ -2311,22 +2314,24 @@ class Completer {
       return i<before.size() && before[i].kind==TokenKind::Symbol && before[i].value==value;
     };
     if (!word(0,"INSERT") && !word(0,"WITH") &&
-        !((duplicateKey || dialect==Dialect::SQLite) && word(0,"REPLACE"))) return false;
+        !((mysqlFamily || dialect==Dialect::SQLite) && word(0,"REPLACE"))) return false;
     if (!symbol(before.size()-1,",") && !symbol(before.size()-1,".") &&
-        !word(before.size()-1,duplicateKey?"UPDATE":"SET")) return false;
+        !word(before.size()-1,"UPDATE") && !word(before.size()-1,"SET")) return false;
     std::size_t depth=0;
-    bool sawConflict=false;
+    bool sawConflict=false, duplicateKey=false;
     std::optional<std::size_t> start;
     for (std::size_t i=1;i<before.size();++i) {
       if ((i&63u)==0) stop();
       if (symbol(i,"(")) { ++depth; continue; }
       if (symbol(i,")") && depth) { --depth; continue; }
       if (depth) continue;
-      if (duplicateKey && word(i,"ON") && word(i+1,"DUPLICATE") && word(i+2,"KEY") && word(i+3,"UPDATE")) {
+      if ((mysqlFamily || openGauss) && word(i,"ON") && word(i+1,"DUPLICATE") &&
+          word(i+2,"KEY") && word(i+3,"UPDATE")) {
+        duplicateKey=true;
         start=i+4;
         break;
       }
-      if (!duplicateKey) {
+      if (standardConflict) {
         if (word(i,"ON") && word(i+1,"CONFLICT")) {
           sawConflict=true;
           start.reset();
@@ -2336,7 +2341,7 @@ class Completer {
         }
       }
     }
-    if (!start) return false;
+    if (!start || (!duplicateKey && !qualifier.empty())) return false;
     auto assignment=*start;
     std::set<std::string> assigned;
     for (std::size_t i=*start;i<before.size();++i) {
@@ -2372,6 +2377,14 @@ class Completer {
       });
       if (arm==statement.conflicts.end()) return false;
       columnListTarget=target.name;
+      if (openGauss && duplicateKey && target.definition && options.language.openGaussMode &&
+          options.language.openGaussMode != OpenGaussMode::MySql) {
+        const auto &table=*target.definition;
+        if (table.primaryKeyKnown)
+          for (const auto &column : table.primaryKey) assigned.insert(key(column));
+        for (const auto &columns : table.strictUniqueKeys)
+          for (const auto &column : columns) assigned.insert(key(column));
+      }
       for (const auto &update:arm->assignments)
         for (const auto id:update.targets) {
           const auto &field=statement.expressions.at(id);
@@ -2388,12 +2401,41 @@ class Completer {
     }
     assignedColumns=std::move(assigned);
     expect=Expect::WriteColumn;
+    if (openGauss && duplicateKey && *start==before.size())
+      add("NOTHING", "NOTHING", "keep the existing conflicting row", CompletionKind::Keyword, 143);
     return true;
+  }
+  bool openGaussDuplicateGrammar() {
+    if (featureStatus(dialect, options.language, SqlFeature::OpenGaussDuplicateKey)!=FeatureStatus::Available ||
+        before.empty() || quotedPrefix || parameterPrefix || !qualifier.empty() || !wordAt(before, 0, "INSERT"))
+      return false;
+    std::size_t depth=0;
+    const auto word=[&](std::size_t i, std::string_view spelling) {
+      return i<before.size() && wordAt(before, i, spelling);
+    };
+    for (std::size_t i=1; i<before.size(); ++i) {
+      if ((i&63u)==0) stop();
+      if (isSymbol(before[i],"(")) { ++depth; continue; }
+      if (isSymbol(before[i],")") && depth) { --depth; continue; }
+      if (depth || !word(i,"ON") || !word(i+1,"DUPLICATE")) continue;
+      const auto completed=before.size()-i;
+      if (completed==2) keywordChoices={"KEY UPDATE"};
+      else if (completed==3 && word(i+2,"KEY")) keywordChoices={"UPDATE"};
+      else if (completed==4 && word(i+2,"KEY") && word(i+3,"UPDATE")) keywordChoices={"NOTHING"};
+      else if (completed>4 && word(i+2,"KEY") && word(i+3,"UPDATE") && isSymbol(before.back(),"=")) {
+        add("VALUES", "VALUES()", "column of the proposed insert row", CompletionKind::Snippet, 156, 7);
+        return false;
+      } else return false;
+      expect=Expect::FixedKeywords;
+      return true;
+    }
+    return false;
   }
   bool conflictActionGrammar() {
     const bool sqlite = dialect == Dialect::SQLite;
+    const bool openGauss = featureStatus(dialect, options.language, SqlFeature::OpenGaussOnConflict)==FeatureStatus::Available;
     const auto select = featureStatus(dialect, options.language, SqlFeature::PostgresConflictSelect);
-    if ((!sqlite && select == FeatureStatus::Unavailable) || before.empty() ||
+    if ((!sqlite && !openGauss && select == FeatureStatus::Unavailable) || before.empty() ||
         !qualifier.empty() || quotedPrefix || parameterPrefix)
       return false;
     const auto word = [&](std::size_t i, std::string_view spelling) {
@@ -7794,7 +7836,7 @@ class Completer {
     }
     if (sqliteMaintenanceGrammar() || tableIndexHintGrammar() || postgresCteTraversalGrammar()) return;
     if (triggerRowGrammar() || constraintColumnGrammar() || indexColumnGrammar() ||
-        conflictColumnGrammar() || conflictAssignmentGrammar() || conflictActionGrammar() ||
+        conflictColumnGrammar() || conflictAssignmentGrammar() || openGaussDuplicateGrammar() || conflictActionGrammar() ||
         postgresReturningGrammar() || postgresIdentityOverrideGrammar() ||
         outputIntoGrammar() || writeColumnGrammar() || referenceColumnGrammar()) return;
     aliasClause = aliasClauseAtCursor();

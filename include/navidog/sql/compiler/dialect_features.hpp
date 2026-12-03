@@ -65,6 +65,8 @@ enum class SqlFeature {
   OracleTableMacro,
   OracleExplicitMacroKind,
   OpenGaussDatabaseExistenceGuard,
+  OpenGaussDuplicateKey,
+  OpenGaussOnConflict,
   Count
 };
 

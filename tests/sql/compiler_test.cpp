@@ -117,6 +117,55 @@ void openGaussDatabaseProperties() {
   const auto downgraded = convertSql(dialect, dialect, "CREATE DATABASE IF NOT EXISTS app DBCOMPATIBILITY 'PG';", conversion);
   CHECK(!downgraded.ok() && downgraded.diagnostics.front().code == DiagnosticCode::UnsupportedVersion);
 }
+void openGaussUpsert() {
+  constexpr auto dialect = Dialect::PostgreSQL;
+  const DialectProfile profile{dialect, SqlExtension::OpenGauss};
+  LanguageOptions language;
+  language.extension = profile.extension;
+  language.openGaussVersion = parseEngineVersion("5.0.3");
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"app", "public", "stats", {{"id", ValueType::Integer}, {"qty", ValueType::Integer}}});
+  catalog.tables.front().primaryKeyKnown = true;
+  catalog.tables.front().primaryKey = {"id"};
+  const NameResolutionContext names{"app", "public", dialect};
+  const std::string insert = "INSERT INTO stats AS s (id, qty) VALUES(1, 2) ON DUPLICATE KEY UPDATE ";
+  const auto checked = [&](const std::string &suffix) { return compile(dialect, insert + suffix, language, &catalog, names); };
+  for (const auto mode : {OpenGaussMode::Oracle, OpenGaussMode::MySql, OpenGaussMode::Teradata,
+                          OpenGaussMode::PostgreSql}) {
+    language.openGaussMode = mode;
+    const auto source = insert + "qty=VALUES(qty) WHERE qty < 9;";
+    const auto parsed = compile(dialect, source, language, &catalog, names);
+    success(*parsed);
+    const auto &root = parsed->model.front();
+    const auto &arm = root.conflicts.front();
+    const auto &incoming = root.expressions.at(arm.assignments.front().value);
+    CHECK(arm.action == ConflictClause::Action::DuplicateKey && arm.where);
+    CHECK(incoming.openGaussIncomingValue && parsed->model.types.get(incoming.sqlType).family == TypeFamily::Integer);
+    CHECK(dumpAST(*parsed).find("\"openGaussIncomingValue\":true") != std::string::npos);
+    CHECK(dumpModel(*parsed).find("\"openGaussIncomingValue\":true") != std::string::npos);
+    const auto emitted = generateSql(parsed->model, profile);
+    CHECK(emitted.ok() && emitted.sql.find("VALUES(") != std::string::npos);
+    success(*compile(dialect, emitted.sql, language, &catalog, names));
+    const auto nothing = checked("NOTHING;");
+    success(*nothing);
+    CHECK(nothing->model.front().conflicts.front().action == ConflictClause::Action::DuplicateKeyNothing);
+    CHECK(!checked("NOTHING RETURNING id;")->syntaxValid);
+    CHECK(!compile(dialect, "WITH w AS (SELECT 1) " + source, language)->syntaxValid);
+    CHECK(has(*checked("qty=VALUES(unavailable);"), DiagnosticCode::UnknownColumn));
+    CHECK(checked("qty=VALUES(qty)+1;")->ok() == (mode == OpenGaussMode::MySql));
+    CHECK(checked("id=3;")->ok() == (mode == OpenGaussMode::MySql));
+    CHECK(checked("qty=EXCLUDED.qty+1;")->ok() == (mode != OpenGaussMode::MySql));
+  }
+  const std::string conflict = "INSERT INTO stats VALUES(1, 2) ON CONFLICT (id) DO UPDATE SET qty=EXCLUDED.qty;";
+  CHECK(has(*compile(dialect, conflict, language), DiagnosticCode::UnsupportedVersion));
+  ConversionOptions conversion;
+  conversion.targetLanguage = language;
+  language.openGaussVersion = parseEngineVersion("7.0");
+  conversion.language = language;
+  success(*compile(dialect, conflict, language, &catalog, names));
+  const auto invalid = convertSql(dialect, dialect, conflict, conversion);
+  CHECK(!invalid.ok() && invalid.diagnostics.front().code == DiagnosticCode::UnsupportedVersion);
+}
 void mariaDbReturning() {
   constexpr auto maria = Dialect::MariaDB;
   MemoryCatalog catalog;
@@ -7792,6 +7841,7 @@ int main() {
       {"SQL Server 2025 JSON grouping aggregates", sqlServerJsonAggregates},
       {"Dialect feature policies and owning model profile", dialectFeatureProfiles},
       {"openGauss mode preserves native arithmetic and empty-string semantics", openGaussProfileAndCompatibility},
+      {"openGauss upsert binds incoming values and guards mode and version", openGaussUpsert},
       {"openGauss database creation carries a typed compatibility option", openGaussDatabaseProperties},
       {"SQL Server structured JSON constructors and result types",sqlServerJsonConstructors},
       {"SQL Server structured CONVERT/TRY conversions and type binding",sqlServerConversions},

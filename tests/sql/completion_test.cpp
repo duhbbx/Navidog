@@ -73,6 +73,29 @@ int main() {
             "openGauss compatibility mode values missing");
       const auto postgres = completeSql(Dialect::PostgreSQL, query, query.size());
       check(!find(postgres, "DBCOMPATIBILITY", CompletionKind::Keyword), "PostgreSQL inherited an openGauss database option");
+      constexpr auto pg = Dialect::PostgreSQL;
+      const auto catalog = fixture();
+      options.language.openGaussVersion = parseEngineVersion("5.0.3");
+      options.language.openGaussMode = OpenGaussMode::PostgreSql;
+      const std::string insert = "INSERT INTO orders VALUES(1, 2, 3) ON ";
+      const auto complete = [&](const std::string &suffix) {
+        lastCompletionInput = insert + suffix;
+        auto source = lastCompletionInput;
+        auto end = source.find('|');
+        if (end == std::string::npos) end = source.size();
+        else source.erase(end, 1);
+        return completeSql(pg, source, end, &catalog, {"app", "public", pg}, options);
+      };
+      expect(complete("DUPLICATE K"), "KEY UPDATE", CompletionKind::Keyword);
+      expect(complete("DUPLICATE KEY UPDATE "), "NOTHING", CompletionKind::Keyword);
+      expect(complete("DUPLICATE KEY UPDATE am"), "amount", CompletionKind::Column);
+      expect(complete("DUPLICATE KEY UPDATE amount = excluded.am"), "amount", CompletionKind::Column);
+      expect(complete("DUPLICATE KEY UPDATE amount = VAL"), "VALUES", CompletionKind::Snippet);
+      expect(complete("DUPLICATE KEY UPDATE amount = VALUES(am|)"), "amount", CompletionKind::Column);
+      check(!find(complete("CONFLICT (id) DO "), "NOTHING", CompletionKind::Keyword),
+            "openGauss 5 suggested ON CONFLICT DO NOTHING");
+      options.language.openGaussVersion = parseEngineVersion("7.0");
+      expect(complete("CONFLICT (id) DO "), "UPDATE SET", CompletionKind::Keyword);
     }
     {
       constexpr auto oracle = Dialect::Oracle;

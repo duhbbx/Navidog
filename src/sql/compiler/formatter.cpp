@@ -485,7 +485,8 @@ class Layout {
             next(i, "KEY") || next(i, "READ"));
   }
   bool conflictStart(std::size_t i) const {
-    return is(i, "ON") && (next(i, "CONFLICT") || (mysql(dialect) && next(i, "DUPLICATE")));
+    return is(i, "ON") && (next(i, "CONFLICT") ||
+        ((mysql(dialect) || options.language.extension == SqlExtension::OpenGauss) && next(i, "DUPLICATE")));
   }
   bool loopJumpCondition(std::size_t i) const {
     auto previous = previousCodeToken(i);

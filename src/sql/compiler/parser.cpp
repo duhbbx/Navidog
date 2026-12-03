@@ -1289,18 +1289,23 @@ ExprId Parser::primary() {
     return node(
         {ExprKind::Boolean, token.range, asciiUpper(token.value), {}, {}});
   }
-  if (dmlGrammar().mysql && (at("VALUES") || at("DEFAULT")) && at("(", 1)) {
+  const bool openGaussValues = openGaussConflict_ && at("VALUES");
+  if ((openGaussValues || (dmlGrammar().mysql && (at("VALUES") || at("DEFAULT")))) && at("(", 1)) {
     auto part = take();
     expect("(");
+    if (openGaussValues) noteTableColumn(openGaussConflict_->target.name);
     auto arg = namePart();
     expect(")");
     auto id = node({ExprKind::Name, arg.range, "", {arg}, {}});
-    return node(
-        {ExprKind::Call,
+    Expr call{ExprKind::Call,
          {part.range.begin, previous().range.end},
          "",
          {{context_.ast.intern(asciiUpper(part.value)), false, part.range}},
-         {id}});
+         {id}};
+    call.openGaussIncomingValue = openGaussValues;
+    const auto result = node(std::move(call));
+    if (openGaussValues) openGaussConflict_->values.push_back(result);
+    return result;
   }
   if (current().kind == TokenKind::Word && !at("(", 1)) {
     const auto word = asciiUpper(current().value);

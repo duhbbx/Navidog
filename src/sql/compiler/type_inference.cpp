@@ -1963,6 +1963,10 @@ class Inference {
       type = child(0);
       break;
     case ExprKind::Call: {
+      if (e.openGaussIncomingValue) {
+        type = child(0);
+        break;
+      }
       if (e.mySqlFullText) {
         type.family = TypeFamily::Floating;
         type.bits = 64;

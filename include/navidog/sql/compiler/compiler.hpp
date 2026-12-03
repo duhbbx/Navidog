@@ -489,6 +489,7 @@ struct Expr {
   std::optional<PostgresJsonPredicate> postgresJsonPredicate;
   std::string mySqlLiteralIntroducer = {};
   std::shared_ptr<const QualifiedName> oracleSequenceDatabaseLink = {};
+  bool openGaussIncomingValue = false;
 };
 template<class Name> struct WildcardReplacement {
   ExprId expression = 0;
@@ -1645,7 +1646,7 @@ template<class Name> struct ConflictTarget {
   std::vector<Option> operatorClassOptions;
 };
 struct ConflictClause {
-  enum class Action { None, Nothing, Update, DuplicateKey, Select };
+  enum class Action { None, Nothing, Update, DuplicateKey, Select, DuplicateKeyNothing };
   Action action = Action::None;
   std::vector<ConflictTarget<QualifiedName>> targets;
   std::optional<NamePart> constraint;
@@ -1656,6 +1657,9 @@ struct ConflictClause {
   std::optional<RowLockStrength> selectLock;
   SourceRange origin, actionRange;
 };
+constexpr bool isDuplicateKeyAction(ConflictClause::Action action) {
+  return action == ConflictClause::Action::DuplicateKey || action == ConflictClause::Action::DuplicateKeyNothing;
+}
 // Explicit binary relation tree; table indices refer to the statement's leaf
 // pool.
 struct Relation {
@@ -3429,6 +3433,7 @@ struct ModelExpression {
   std::string mySqlLiteralIntroducer = {};
   bool oracleVersionColumn = false;
   std::shared_ptr<const std::vector<std::string>> oracleSequenceDatabaseLink = {};
+  bool openGaussIncomingValue = false;
   std::size_t argumentCount() const {
     if (mySqlJsonValue || postgresJson) return 2;
     if (jsonConstructor && jsonConstructor->ordering)

@@ -1956,13 +1956,18 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       issue(errors, q.origin,
             "upsert conflict targets and unique-key behavior have no automatic "
             "equivalent");
-    for (const auto &arm : q.conflicts)
+    for (const auto &arm : q.conflicts) {
+      if (targetLanguage.extension == SqlExtension::OpenGauss &&
+          arm.action != ConflictClause::Action::None && !isDuplicateKeyAction(arm.action) &&
+          featureStatus(target, targetLanguage, SqlFeature::OpenGaussOnConflict) == FeatureStatus::RequiresNewerVersion)
+        errors.push_back({DiagnosticCode::UnsupportedVersion, arm.origin, "ON CONFLICT requires openGauss 7 or later"});
       if (arm.action == ConflictClause::Action::Select &&
           featureStatus(target, targetLanguage, SqlFeature::PostgresConflictSelect) != FeatureStatus::Available) {
         errors.push_back({target == Dialect::PostgreSQL ? DiagnosticCode::UnsupportedVersion :
                                                          DiagnosticCode::UnsupportedSyntax,
                           arm.actionRange, "atomic INSERT or SELECT requires a compatible PostgreSQL 19 target"});
       }
+    }
     if (q.mySqlDelayed && source == target && options.language.mySqlVersion && targetLanguage.mySqlVersion &&
         options.language.mySqlAtLeast(5, 7) != targetLanguage.mySqlAtLeast(5, 7))
       issue(errors, *q.mySqlDelayed, "the target MySQL version changes whether DELAYED actually queues rows");

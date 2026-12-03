@@ -27,6 +27,7 @@ public:
 
 protected:
   std::pair<std::string, int> binaryOperator() const override;
+  DmlGrammar dmlGrammar() const override;
 
 private:
   bool sessionStatementAhead() const override;
@@ -64,7 +65,6 @@ private:
   bool typeNameToken() const override;
   bool bareProjectionAliasToken() const override;
   ExprId postfix(ExprId) override;
-  DmlGrammar dmlGrammar() const override;
   DdlGrammar ddlGrammar() const override;
   void selectPrefix(SelectStatement &) override;
   void pagination(SelectStatement &) override;
@@ -79,6 +79,13 @@ public:
 
 private:
   std::pair<std::string, int> binaryOperator() const override;
+};
+class OpenGaussParser final : public PostgreSQLParser {
+public:
+  using PostgreSQLParser::PostgreSQLParser;
+
+private:
+  DmlGrammar dmlGrammar() const override;
 };
 class H2Parser final : public Parser {
 public:

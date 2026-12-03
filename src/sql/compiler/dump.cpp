@@ -3385,6 +3385,7 @@ std::string dumpAST(const Compilation &c) {
       names(out, c, *e.oracleSequenceDatabaseLink);
     }
     if (!e.mySqlLiteralIntroducer.empty()) out << ",\"mySqlLiteralIntroducer\":" << json(e.mySqlLiteralIntroducer);
+    if (e.openGaussIncomingValue) out << ",\"openGaussIncomingValue\":true";
     out << ",\"operands\":";
     numbers(out, e.operands);
     if(e.castType){out<<(e.kind==ExprKind::TypedLiteral ? ",\"literalType\":" : (e.mySqlJsonValue || e.postgresJson) ? ",\"returnType\":" : ",\"castType\":");dumpTypeSpec(out,c,*e.castType);}
@@ -3567,6 +3568,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
         strings(out, *e.oracleSequenceDatabaseLink);
       }
       if (!e.mySqlLiteralIntroducer.empty()) out << ",\"mySqlLiteralIntroducer\":" << json(e.mySqlLiteralIntroducer);
+      if (e.openGaussIncomingValue) out << ",\"openGaussIncomingValue\":true";
       if (e.unresolvedBooleanName) out << ",\"unresolvedBooleanName\":true";
       out << ",\"localSymbol\":" << e.localSymbol;
       if (e.sqlServerScalar) out << ",\"sqlServerScalar\":" << *e.sqlServerScalar;

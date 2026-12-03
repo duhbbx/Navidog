@@ -409,6 +409,7 @@ protected:
     bool output = false, defaultValues = true, multiValues = true;
     bool leadingWith = true, qualifiedAssignment = false;
     bool naturalUsing = true, defaultExpression = true;
+    bool insertTargetAlias = false, openGaussDuplicateKey = false;
   };
   virtual DmlGrammar dmlGrammar() const = 0;
   struct DdlGrammar {
@@ -669,6 +670,11 @@ private:
   ExprId assignmentValue();
   void returning(Statement &);
   void conflict(Statement &);
+  struct OpenGaussConflictScope {
+    const TableSource &target;
+    std::vector<ExprId> values;
+  };
+  OpenGaussConflictScope *openGaussConflict_ = nullptr;
   void conflictArm(ConflictClause &);
   IdentityOverride identityOverrideClause();
   void dmlTop(Statement &);

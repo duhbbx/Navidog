@@ -441,9 +441,12 @@ public:
     const auto &q = query(id);
     if (q.groupQuantifier && !q.groupingSetMultiplicityResolved)
       context.fail(q.groupQuantifier->origin, "GROUP BY DISTINCT needs server-resolved grouping expression identities");
-    for (const auto &arm : q.conflicts)
+    for (const auto &arm : q.conflicts) {
+      if (plan.program.sourceExtension == SqlExtension::OpenGauss && arm.action != ConflictClause::Action::None)
+        context.fail(arm.origin, "openGauss UPSERT requires the native planner for conflict and assignment semantics");
       if (arm.action == ConflictClause::Action::Select)
         context.fail(arm.origin, "ON CONFLICT DO SELECT needs native conflict detection and row visibility");
+    }
     if (std::any_of(q.tables.begin(), q.tables.end(), [](const auto &table) {
           return bool(table.h2RowFunction);
         }))

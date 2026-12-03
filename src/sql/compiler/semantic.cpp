@@ -613,6 +613,21 @@ class Semantics {
     for (const auto &arm : q.conflicts) {
       condition(q, arm.where);
       condition(q, arm.targetWhere);
+      if (arm.action == ConflictClause::Action::DuplicateKey &&
+          c.options.extension == SqlExtension::OpenGauss && c.options.openGaussMode &&
+          c.options.openGaussMode != OpenGaussMode::MySql && q.target && q.target->definition) {
+        const auto &table = *q.target->definition;
+        std::set<std::string_view> keyColumns;
+        if (table.primaryKeyKnown) keyColumns.insert(table.primaryKey.begin(), table.primaryKey.end());
+        for (const auto &key : table.strictUniqueKeys) keyColumns.insert(key.begin(), key.end());
+        for (const auto &assignment : arm.assignments) {
+          for (const auto target : assignment.targets) {
+            const auto &column = expr(q, target);
+            if (!column.name.empty() && keyColumns.count(column.name.back()))
+              report(column, "openGauss forbids assigning this key column in ON DUPLICATE KEY UPDATE in the current mode");
+          }
+        }
+      }
       if (arm.action == ConflictClause::Action::Select) {
         if (arm.targets.empty() && arm.constraint.empty())
           c.report(DiagnosticCode::InvalidQueryShape, arm.actionRange,

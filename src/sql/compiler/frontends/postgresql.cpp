@@ -800,6 +800,7 @@ Parser::DmlGrammar PostgreSQLParser::dmlGrammar() const {
   g.updateFrom = true;
   g.deleteUsing = true;
   g.conflict = true;
+  g.insertTargetAlias = true;
   g.returning = true;
   return g;
 }

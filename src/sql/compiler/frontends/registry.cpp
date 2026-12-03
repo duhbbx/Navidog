@@ -45,7 +45,7 @@ constexpr NamedProfile compatibleProfiles[] = {
     {"yugabytedb", {Dialect::PostgreSQL, SqlExtension::YugabyteDb}},
     {"oceanbase-mysql", {Dialect::OceanBase}},
     {"oceanbase-oracle", {Dialect::Oracle, SqlExtension::OceanBaseOracle}},
-    {"opengauss", {Dialect::PostgreSQL, SqlExtension::OpenGauss}},
+    {"opengauss", {Dialect::PostgreSQL, SqlExtension::OpenGauss}, makeParser<OpenGaussParser>},
     {"gaussdb", {Dialect::PostgreSQL}},
     {"kingbase", {Dialect::PostgreSQL}},
     {"uxdb", {Dialect::PostgreSQL}},

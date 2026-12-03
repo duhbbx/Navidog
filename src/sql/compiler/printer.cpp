@@ -1060,6 +1060,16 @@ class Printer {
       case ExprKind::Call: {
         if (e.name.empty())
           fail("call has no name", DiagnosticCode::InvalidQueryShape);
+        if (e.openGaussIncomingValue) {
+          if (targetExtension != SqlExtension::OpenGauss || program.sourceExtension != targetExtension ||
+              e.operands.size() != 1 || expression(q, e.operands.front()).kind != ExprKind::Name)
+            fail("invalid openGauss incoming VALUES column", DiagnosticCode::InvalidQueryShape);
+          put("VALUES(");
+          text(")");
+          // Native VALUES takes an unqualified name even when binding resolved its target relation.
+          identifier(expression(q, e.operands.front()).name.back());
+          break;
+        }
         if (!pg() && program.sourceDialect == Dialect::PostgreSQL &&
             program.sourceExtension == SqlExtension::None && (!e.routineResolved || e.routineSchema == "pg_catalog")) {
           const auto op = builtinOperator(program.sourceDialect, e.name, e.nameQuoted, e.argumentCount());
@@ -3995,10 +4005,19 @@ class Printer {
         put(")");
       }
     }
-    if (conflict.action == ConflictClause::Action::DuplicateKey) {
-      if (!mysql()) fail("ON DUPLICATE KEY UPDATE requires a MySQL-family target");
+    if (isDuplicateKeyAction(conflict.action)) {
+      const bool openGauss = targetExtension == SqlExtension::OpenGauss && program.sourceExtension == targetExtension;
+      if (!mysql() && !openGauss) fail("ON DUPLICATE KEY UPDATE requires a compatible native target");
       put(" ON DUPLICATE KEY UPDATE ");
-      assignments(q, conflict.assignments);
+      if (conflict.action == ConflictClause::Action::DuplicateKeyNothing) {
+        if (!openGauss) fail("ON DUPLICATE KEY UPDATE NOTHING requires openGauss");
+        put("NOTHING");
+      } else assignments(q, conflict.assignments);
+      if (conflict.where) {
+        if (!openGauss) fail("ON DUPLICATE KEY UPDATE WHERE requires openGauss");
+        put(" WHERE ");
+        expr(q, conflict.where);
+      }
     } else if (conflict.action != ConflictClause::Action::None) {
       if ((!pg() && !sqlite()) || program.sourceDialect != dialect)
         fail("ON CONFLICT requires the same dialect's uniqueness behavior");
@@ -4355,12 +4374,13 @@ public:
           (q.kind == StatementKind::Create || q.kind == StatementKind::Alter || q.kind == StatementKind::Drop);
       const bool macro = q.ddl && q.ddl->duckDbMacro && hasFeatureGrammar(target, SqlFeature::DuckDbMacros) &&
           (q.kind == StatementKind::Create || q.kind == StatementKind::Drop);
-      const bool openGaussRead = targetExtension == SqlExtension::OpenGauss && q.kind == StatementKind::Select;
+      const bool openGaussQuery = targetExtension == SqlExtension::OpenGauss &&
+          (q.kind == StatementKind::Select || q.kind == StatementKind::Insert);
       const bool openGaussDatabase = targetExtension == SqlExtension::OpenGauss &&
           q.ddl && q.ddl->object == ObjectKind::Database &&
           (q.kind == StatementKind::Create || q.kind == StatementKind::Alter || q.kind == StatementKind::Drop);
       if (program.sourceDialect != dialect || program.sourceExtension != targetExtension ||
-          (!tableGroup && !macro && !openGaussRead && !openGaussDatabase))
+          (!tableGroup && !macro && !openGaussQuery && !openGaussDatabase))
         fail("the target compatibility profile has no verified emitter for this statement");
     }
     if (q.prewhere || (q.qualify && (!h2() || program.sourceDialect != dialect)) ||
