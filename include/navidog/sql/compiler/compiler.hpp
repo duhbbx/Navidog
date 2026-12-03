@@ -2481,6 +2481,37 @@ struct MySqlAlterDirective {
   SourceRange origin;
 };
 enum class OracleIndexParallelism { Unspecified, Serial, DefaultDegree, ExplicitDegree };
+enum class OracleIndexOperation { Create, Rebuild, Rename, Attributes, Unusable, Coalesce, Monitor, Unmonitor, Enable, Disable, Drop };
+enum class OracleIndexOptionKind {
+  Tablespace, Reverse, Sort, Parallel, Compression, Logging, Visibility, FullIndexing, Local, Online,
+  Unusable, PctFree, IniTrans, ComputeStatistics, Force
+};
+enum class OracleIndexCompressionMode { Disabled, Prefix, AdvancedDefault, AdvancedLow, AdvancedHigh };
+struct OracleIndexCompression {
+  OracleIndexCompressionMode mode;
+  std::optional<unsigned> prefix;
+};
+struct OracleIndexParallel {
+  OracleIndexParallelism mode;
+  unsigned degree = 0;
+};
+std::string_view oracleIndexOperationName(OracleIndexOperation);
+std::string_view oracleIndexOptionName(OracleIndexOptionKind);
+std::string_view oracleIndexCompressionName(OracleIndexCompressionMode);
+template<class Name> struct BasicOracleIndex {
+  struct Option {
+    OracleIndexOptionKind kind;
+    std::variant<std::monostate, bool, unsigned, Name, OracleIndexParallel, OracleIndexCompression> value;
+    SourceRange origin;
+  };
+  OracleIndexOperation operation = OracleIndexOperation::Create;
+  bool bitmap = false, subpartition = false;
+  std::optional<Name> partition, rename;
+  std::vector<Option> options;
+  SourceRange origin;
+};
+using OracleIndexSyntax = BasicOracleIndex<NamePart>;
+using ModelOracleIndex = BasicOracleIndex<std::string>;
 template <class Name, class Qualified> struct BasicOracleDomainIndex {
   struct Partition {
     Name name;
@@ -2618,6 +2649,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::vector<StandaloneIndexElement<Qualified>> keys;
   std::vector<typename ConflictTarget<Qualified>::Option> postgresIndexStorage;
   std::optional<bool> postgresIndexNullsDistinct;
+  std::shared_ptr<const BasicOracleIndex<Name>> oracleIndex = {};
   std::shared_ptr<const BasicOracleDomainIndex<Name, Qualified>> oracleDomainIndex = {};
   bool postgresIndexConcurrently = false, postgresIndexOnly = false, postgresIndexDescendants = false;
   std::optional<BasicMySqlSpecialIndex<Name>> mysqlSpecialIndex;

@@ -765,6 +765,40 @@ int main() {
     }
 
     {
+      constexpr auto oracle = Dialect::Oracle;
+      ConversionOptions options;
+      options.language.oracleMajor = 23;
+      options.language.oracleReleaseUpdate = 26;
+      const std::string indexes =
+          "CREATE BITMAP INDEX app.category_idx ON app.events(category) LOCAL NOLOGGING; "
+          "CREATE INDEX app.event_idx ON app.events(id, category) COMPRESS 1 PARALLEL 4 INVISIBLE; "
+          "ALTER INDEX app.event_idx REBUILD COMPRESS ADVANCED LOW TABLESPACE users; "
+          "ALTER INDEX app.event_idx RENAME TO renamed; DROP INDEX IF EXISTS app.renamed ONLINE;";
+      const auto converted = convertSql(oracle, oracle, indexes, options);
+      require(converted.ok() && converted.sql.find("CREATE BITMAP INDEX") != std::string::npos &&
+                  converted.sql.find("REBUILD COMPRESS ADVANCED LOW") != std::string::npos &&
+                  converted.sql.find("RENAME TO \"RENAMED\"") != std::string::npos &&
+                  checkSqlScript(oracle, converted.sql, options.language).ok(),
+              "Oracle index conversion lost its physical or maintenance options");
+      const auto formatted = formatSql(oracle, indexes, {});
+      require(formatted.ok() && checkSqlScript(oracle, formatted.sql, options.language).ok(),
+              "formatted Oracle index DDL could not be reparsed");
+      for (const auto *invalid : {"ALTER INDEX IF EXISTS app.event_idx REBUILD;",
+                                 "ALTER INDEX event_idx REBUILD PARTITION p1 REVERSE;",
+                                 "CREATE INDEX event_idx ON events(id) PARALLEL 0;",
+                                 "DROP INDEX event_idx FORCE ONLINE;"})
+        require(!checkSqlScript(oracle, invalid, options.language).ok(), "invalid Oracle index command passed");
+      bad(oracle, Dialect::PostgreSQL, "CREATE BITMAP INDEX category_idx ON events(category);");
+      bad(oracle, Dialect::PostgreSQL, "ALTER INDEX event_idx REBUILD;");
+      options.allowDdlTransactionChange = true;
+      require(convertSql(oracle, Dialect::PostgreSQL, "CREATE INDEX event_idx ON events(id);", options).ok(),
+              "ordinary Oracle index conversion was blocked");
+      require(!checkSqlScript(oracle, "CREATE TABLE documents (body CLOB); "
+                                      "CREATE INDEX body_idx ON documents (body);").ok(),
+              "bound Oracle LOB key was accepted as a B-tree key");
+    }
+
+    {
       constexpr auto mssql = Dialect::SQLServer;
       const std::string declaration = "DECLARE @start INT = 2, @amount DECIMAL(8,2), @word NVARCHAR(20) = N'起点'; ";
       const auto script = declaration + "DECLARE @next AS INT = @start + 1; "

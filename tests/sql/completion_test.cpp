@@ -1361,6 +1361,12 @@ int main() {
       catalog.tables.push_back({"app", "APP", "ORDERS", {{"ID", ValueType::Integer}}});
       catalog.objects.push_back({CatalogObjectKind::Synonym, "app", "APP", "REPORT_ALIAS", {}, {}});
       catalog.objects.push_back({CatalogObjectKind::Synonym, "app", "PUBLIC", "REPORT_SHARED", {}, {}});
+      catalog.objects.push_back({CatalogObjectKind::Index, "app", "APP", "ORDER_IDX", "ORDERS", {}});
+      expect(complete(oracle, "CREATE BITMAP IND|;", &catalog, "APP"), "INDEX", CompletionKind::Keyword);
+      expect(complete(oracle, "ALTER INDEX APP.ORDER_|;", &catalog, "APP"), "ORDER_IDX", CompletionKind::Index);
+      expect(complete(oracle, "ALTER INDEX order_idx REB|;", &catalog, "APP"), "REBUILD", CompletionKind::Keyword);
+      expect(complete(oracle, "ALTER INDEX order_idx REBUILD COMPRESS ADVANCED L|;", &catalog, "APP"),
+             "LOW", CompletionKind::Keyword);
       expect(complete(oracle, "CREATE PUBLIC SYN|;", &catalog, "APP"), "SYNONYM", CompletionKind::Keyword);
       expect(complete(oracle, "CREATE SYNONYM reporting FOR ORD|;", &catalog, "APP"), "ORDERS", CompletionKind::Table);
       expect(complete(oracle, "CREATE TABL|"), "TABLESPACE", CompletionKind::Keyword);

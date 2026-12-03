@@ -4183,6 +4183,7 @@ class Printer {
                                 const BasicOraclePartitionOperation<std::string, std::vector<std::string>> &);
   void postgresWalWait(const ModelStatement &);
   void postgresRoutineIdentity(const BasicRoutineIdentity<std::string, std::vector<std::string>> &);
+  void oracleIndexOptions(const ModelOracleIndex &);
   void oracleDomainIndex(const ModelStatement &,
                          const BasicOracleDomainIndex<std::string, std::vector<std::string>> &);
   void writeIsolation(const ModelStatement &q) {
@@ -7279,6 +7280,44 @@ void Printer::postgresPrivilege(const ModelStatement &q) {
   if (change.behavior == DropBehavior::Cascade) put(" CASCADE");
   else if (change.behavior == DropBehavior::Restrict) put(" RESTRICT");
 }
+void Printer::oracleIndexOptions(const ModelOracleIndex &index) {
+  using Kind = OracleIndexOptionKind;
+  for (const auto &option : index.options) {
+    poll();
+    put(" ");
+    switch (option.kind) {
+    case Kind::Tablespace:
+      put("TABLESPACE ");
+      identifier(std::get<std::string>(option.value));
+      break;
+    case Kind::Reverse: put(std::get<bool>(option.value) ? "REVERSE" : "NOREVERSE"); break;
+    case Kind::Sort: put(std::get<bool>(option.value) ? "SORT" : "NOSORT"); break;
+    case Kind::Logging: put(std::get<bool>(option.value) ? "LOGGING" : "NOLOGGING"); break;
+    case Kind::Visibility: put(std::get<bool>(option.value) ? "VISIBLE" : "INVISIBLE"); break;
+    case Kind::FullIndexing: put(std::get<bool>(option.value) ? "INDEXING FULL" : "INDEXING PARTIAL"); break;
+    case Kind::Parallel: {
+      const auto &parallel = std::get<OracleIndexParallel>(option.value);
+      put(parallel.mode == OracleIndexParallelism::Serial ? "NOPARALLEL" : "PARALLEL");
+      if (parallel.mode == OracleIndexParallelism::ExplicitDegree) put(" " + std::to_string(parallel.degree));
+      break;
+    }
+    case Kind::Compression: {
+      const auto &compression = std::get<OracleIndexCompression>(option.value);
+      put(oracleIndexCompressionName(compression.mode));
+      if (compression.prefix) put(" " + std::to_string(*compression.prefix));
+      break;
+    }
+    case Kind::PctFree:
+    case Kind::IniTrans:
+      put(oracleIndexOptionName(option.kind));
+      put(" " + std::to_string(std::get<unsigned>(option.value)));
+      break;
+    default:
+      put(oracleIndexOptionName(option.kind));
+      break;
+    }
+  }
+}
 void Printer::oracleDomainIndex(const ModelStatement &q,
                                 const BasicOracleDomainIndex<std::string, std::vector<std::string>> &index) {
   if (!oracle() || program.sourceDialect != Dialect::Oracle || program.sourceExtension != SqlExtension::None)
@@ -7373,6 +7412,29 @@ void Printer::ddl(const ModelStatement &q) {
   const auto &d = *q.ddl;
   if (oracle() && (d.ifExists || d.ifNotExists) && !oracleExistenceGuardObject(d.object))
     fail("Oracle has no existence guard for this object");
+  if (d.oracleIndex) {
+    if (!oracle() || program.sourceDialect != Dialect::Oracle || program.sourceExtension != SqlExtension::None)
+      fail("Oracle physical index clauses require their native target");
+    if (q.kind == StatementKind::Alter) {
+      const auto &index = *d.oracleIndex;
+      put(d.ifExists ? "ALTER INDEX IF EXISTS " : "ALTER INDEX ");
+      name(d.name);
+      if (index.operation != OracleIndexOperation::Attributes) {
+        put(" ");
+        put(oracleIndexOperationName(index.operation));
+      }
+      if (index.partition) {
+        put(index.subpartition ? " SUBPARTITION " : " PARTITION ");
+        identifier(*index.partition);
+      }
+      if (index.rename) {
+        put(" ");
+        identifier(*index.rename);
+      }
+      oracleIndexOptions(index);
+      return;
+    }
+  }
   if (d.sqlServerAlterIndex) {
     if (!mssql() || program.sourceDialect != Dialect::SQLServer)
       fail("SQL Server index maintenance requires an explicit target deployment policy");
@@ -7567,6 +7629,7 @@ void Printer::ddl(const ModelStatement &q) {
       put("UNLOGGED ");
     if (d.unique)
       put("UNIQUE ");
+    if (d.oracleIndex && d.oracleIndex->bitmap) put("BITMAP ");
     if (d.mysqlSpecialIndex) mysqlSpecialIndexPrefix(*d.mysqlSpecialIndex);
     object();
     if (d.postgresIndexConcurrently) {
@@ -7796,6 +7859,7 @@ void Printer::ddl(const ModelStatement &q) {
         oracleDomainIndex(q, *d.oracleDomainIndex);
         break;
       }
+      if (d.oracleIndex) oracleIndexOptions(*d.oracleIndex);
       if (d.mysqlIndexMethod != TableIndexMethod::Default) {
         if (dialect != Dialect::TiDB || program.sourceDialect != Dialect::TiDB)
           fail("TiDB index methods require an explicit target index mapping");
@@ -8213,6 +8277,7 @@ void Printer::ddl(const ModelStatement &q) {
       name(d.indexedTable);
     }
     behavior(d.dropBehavior);
+    if (d.oracleIndex) oracleIndexOptions(*d.oracleIndex);
     if (d.purge)
       put(" PURGE");
   } else if (q.kind == StatementKind::Truncate) {

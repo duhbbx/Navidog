@@ -6882,6 +6882,19 @@ class Completer {
     if (nameSite.postgresPeriodAvailable && !quotedPrefix)
       add("PERIOD", "PERIOD ", "PostgreSQL temporal foreign-key column", CompletionKind::Keyword, 150);
     if (dialect == Dialect::Oracle && options.language.extension == SqlExtension::None) {
+      if (nameSite.kind == NameCompletionKind::OracleIndexName) {
+        objects(CatalogObjectKind::Index);
+        if (!quotedPrefix && qualifier.empty()) keywordChoices = std::move(nameSite.keywords);
+        expect = Expect::FixedKeywords;
+        punctuationCompletion = true;
+        return;
+      }
+      if (!quotedPrefix && qualifier.empty() && wordAt(before, 0, "CREATE")) {
+        if (before.size() == 1)
+          add("BITMAP INDEX", "BITMAP INDEX ", "Oracle bitmap index", CompletionKind::Keyword, 145);
+        else if (before.size() == 2 && wordAt(before, 1, "BITMAP"))
+          add("INDEX", "INDEX ", "Oracle bitmap index", CompletionKind::Keyword, 145);
+      }
       if (nameSite.kind == NameCompletionKind::OracleSynonym || nameSite.kind == NameCompletionKind::OracleSynonymTarget) {
         if (nameSite.kind == NameCompletionKind::OracleSynonym) {
           objects(CatalogObjectKind::Synonym);
@@ -7708,6 +7721,7 @@ class Completer {
     case NameCompletionKind::MySqlHandlerIndex:
     case NameCompletionKind::OracleSynonym:
     case NameCompletionKind::OracleSynonymTarget:
+    case NameCompletionKind::OracleIndexName:
     case NameCompletionKind::MySqlAccount:
     case NameCompletionKind::None:
       break;

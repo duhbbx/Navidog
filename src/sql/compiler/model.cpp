@@ -7,6 +7,7 @@
 #include "mysql_signal.hpp"
 #include "mysql_privileges.hpp"
 #include "oracle_grouping.hpp"
+#include "oracle_index.hpp"
 #include "oracle_partition.hpp"
 #include "oracle_privileges.hpp"
 #include "postgres_explain.hpp"
@@ -3407,6 +3408,8 @@ public:
     if (c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None)
       validateOracleSequenceUse(m, loweringDepth == 1 || oracleSequenceProjection);
     inferModelTypes(m, c.dialect);
+    if (m.ddl && m.ddl->object == ObjectKind::Index && c.dialect == Dialect::Oracle)
+      validateOracleIndex(c, m);
     if (c.options.extension == SqlExtension::DuckDb)
       prepareDuckDbColumns(m);
     if (m.valuesQuery) finishValuesOutput(m);

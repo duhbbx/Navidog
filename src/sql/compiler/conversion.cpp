@@ -1703,6 +1703,9 @@ bool lowerTarget(ModelProgram &model, Dialect target,
                             "Oracle target version cannot represent this partition layout"});
       }
     }
+    if (q.ddl && q.ddl->oracleIndex && source != target)
+      issue(errors, q.ddl->oracleIndex->origin,
+            "Oracle bitmap, physical index options and maintenance require an explicit target mapping");
     if (q.ddl && q.ddl->oracleDomainIndex && source != target)
       issue(errors, q.ddl->oracleDomainIndex->origin,
             "Oracle domain indexes require an explicit mapping of the target access method and cartridge parameters");

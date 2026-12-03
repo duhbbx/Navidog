@@ -112,7 +112,7 @@ enum class NameCompletionKind {
   LockRelation, Package, IndexRelation, MySqlHandlerName, MySqlHandlerIndex,
   SqlServerAlterIndexName, SqlServerAlterIndexRelation, SqlServerStatisticsName, SqlServerDropStatisticsName,
   MySqlAlterIndexName, MySqlIndexColumn, PostgresTableIndexName, PostgresTableTriggerName,
-  OracleSynonym, OracleSynonymTarget, MySqlAccount
+  OracleSynonym, OracleSynonymTarget, MySqlAccount, OracleIndexName
 };
 struct CallArgumentSite {
   std::vector<std::string> routine;
@@ -559,6 +559,8 @@ private:
   void columnList(std::vector<NamePart> &);
   void postgresKeyColumns(std::vector<NamePart> &, std::optional<SourceRange> &temporal, bool foreign);
   void oracleDomainIndex(DdlSyntax &);
+  void oracleIndexDdl(DdlSyntax &, OracleIndexOperation);
+  std::optional<OracleIndexSyntax::Option> oracleIndexOption(OracleIndexOperation, bool subpartition);
   void oraclePartitionSpec(DdlSyntax &);
   bool oraclePartitionAlter(DdlSyntax &);
   OraclePartitionBound oraclePartitionDatum(bool maximumAllowed);

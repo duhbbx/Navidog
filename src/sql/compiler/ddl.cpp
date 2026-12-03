@@ -1459,8 +1459,18 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
     d.unlogged = true;
   }
   d.unique = eat("UNIQUE");
+  const bool bitmap = g.oracle && context_.options.extension == SqlExtension::None && eat("BITMAP");
+  const auto bitmapOrigin = bitmap ? previous().range : SourceRange{};
   if (g.mysql && !d.unique) d.mysqlSpecialIndex = mysqlSpecialIndex();
   d.object = objectKind();
+  if (bitmap) {
+    if (d.unique || d.object != ObjectKind::Index)
+      fail("BITMAP requires a non-UNIQUE Oracle index", DiagnosticCode::InvalidQueryShape);
+    auto index = std::make_shared<OracleIndexSyntax>();
+    index->bitmap = true;
+    index->origin = bitmapOrigin;
+    d.oracleIndex = std::move(index);
+  }
   if (d.mysqlSpecialIndex && d.object != ObjectKind::Index)
     fail("FULLTEXT or SPATIAL must precede INDEX", DiagnosticCode::InvalidQueryShape);
   if (d.sqlServerCreateOrAlter && d.object != ObjectKind::View)
@@ -1632,7 +1642,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
           key.yugabyteOrder = ascending ? YugabyteIndexOrder::Ascending : YugabyteIndexOrder::Descending;
       }
       if (eat("NULLS")) {
-        if (!nullOrdering())
+        if (!nullOrdering() || (g.oracle && context_.options.extension == SqlExtension::None))
           fail("NULLS ordering is unavailable for this index dialect");
         if (eat("FIRST"))
           key.nulls = "FIRST";
@@ -1647,9 +1657,12 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
     if (g.oracle && context_.options.extension == SqlExtension::None) {
       if (completionNameAhead()) nameCompletionProbe_->keywords = {"INDEXTYPE IS"};
       if (at("INDEXTYPE")) {
+        if (bitmap) fail("a bitmap index cannot be a domain index", DiagnosticCode::InvalidQueryShape);
         oracleDomainIndex(d);
         return;
       }
+      oracleIndexDdl(d, OracleIndexOperation::Create);
+      return;
     }
     if (d.mysqlSpecialIndex) mysqlSpecialIndexOptions(*d.mysqlSpecialIndex);
     if (g.oceanbase && (at("LOCAL") || at("GLOBAL"))) {
@@ -1759,7 +1772,13 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
                            context_.options.extension == SqlExtension::None;
   const bool only = scopedAlter && eat("ONLY");
   const bool wrapped = only && eat("(");
-  d.name = referencedName(ddlNameCompletionKind(d.object));
+  const bool nativeOracleIndex = g.oracle && d.object == ObjectKind::Index &&
+      context_.options.extension == SqlExtension::None;
+  d.name = referencedName(nativeOracleIndex ? NameCompletionKind::OracleIndexName : ddlNameCompletionKind(d.object));
+  if (nativeOracleIndex) {
+    oracleIndexDdl(d, OracleIndexOperation::Attributes);
+    return;
+  }
   if (wrapped) expect(")");
   if (only) d.postgresAlterScope = PgAlterTableScope::Only;
   else if (scopedAlter && eat("*")) d.postgresAlterScope = PgAlterTableScope::Descendants;
@@ -2159,6 +2178,12 @@ void Parser::dropDdl(DdlSyntax &d) {
     d.name = qualifiedName();
     if (d.name.size() != 1) fail("TABLEGROUP names are unqualified");
     d.names = {d.name};
+    return;
+  }
+  if (g.oracle && d.object == ObjectKind::Index && context_.options.extension == SqlExtension::None) {
+    d.name = referencedName(NameCompletionKind::OracleIndexName);
+    d.names = {d.name};
+    oracleIndexDdl(d, OracleIndexOperation::Drop);
     return;
   }
   do {

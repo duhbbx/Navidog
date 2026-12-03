@@ -369,6 +369,26 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
   }
   out.postgresIndexOnly = in.postgresIndexOnly;
   out.postgresIndexDescendants = in.postgresIndexDescendants;
+  if (in.oracleIndex) {
+    const auto &source = *in.oracleIndex;
+    auto index = std::make_shared<ModelOracleIndex>();
+    index->operation = source.operation;
+    index->bitmap = source.bitmap;
+    index->subpartition = source.subpartition;
+    index->origin = source.origin;
+    if (source.partition) index->partition = name(*source.partition);
+    if (source.rename) index->rename = name(*source.rename);
+    for (const auto &option : source.options) {
+      ModelOracleIndex::Option lowered{option.kind, {}, option.origin};
+      std::visit([&](const auto &value) {
+        using Value = std::decay_t<decltype(value)>;
+        if constexpr (std::is_same_v<Value, NamePart>) lowered.value = name(value);
+        else lowered.value = value;
+      }, option.value);
+      index->options.push_back(std::move(lowered));
+    }
+    out.oracleIndex = std::move(index);
+  }
   if (in.oracleDomainIndex) {
     const auto &source = *in.oracleDomainIndex;
     auto index = std::make_shared<BasicOracleDomainIndex<std::string, std::vector<std::string>>>();

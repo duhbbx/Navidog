@@ -806,6 +806,43 @@ public:
       key("indexStorage");
       indexOptions(d.postgresIndexStorage);
     }
+    if (d.oracleIndex) {
+      const auto &index = *d.oracleIndex;
+      key("oracleIndex");
+      out << "{\"operation\":"; value(std::string(oracleIndexOperationName(index.operation)));
+      key("range"); range(index.origin);
+      key("bitmap"); value(index.bitmap);
+      if (index.partition) {
+        key("partition"); value(*index.partition);
+        key("subpartition"); value(index.subpartition);
+      }
+      if (index.rename) { key("rename"); value(*index.rename); }
+      key("options"); out << '[';
+      bool comma = false;
+      for (const auto &option : index.options) {
+        if (comma) out << ',';
+        comma = true;
+        out << "{\"kind\":"; value(std::string(oracleIndexOptionName(option.kind)));
+        key("value");
+        std::visit([&](const auto &setting) {
+          using Value = std::decay_t<decltype(setting)>;
+          if constexpr (std::is_same_v<Value, std::monostate>) value(true);
+          else if constexpr (std::is_same_v<Value, unsigned>) out << setting;
+          else if constexpr (std::is_same_v<Value, OracleIndexParallel>) {
+            out << "{\"mode\":" << int(setting.mode);
+            if (setting.degree) { key("degree"); out << setting.degree; }
+            out << '}';
+          } else if constexpr (std::is_same_v<Value, OracleIndexCompression>) {
+            out << "{\"mode\":"; value(std::string(oracleIndexCompressionName(setting.mode)));
+            if (setting.prefix) { key("prefix"); out << *setting.prefix; }
+            out << '}';
+          } else value(setting);
+        }, option.value);
+        key("range"); range(option.origin);
+        out << '}';
+      }
+      out << "]}";
+    }
     if (d.oracleDomainIndex) {
       const auto &index = *d.oracleDomainIndex;
       key("oracleDomainIndex");
