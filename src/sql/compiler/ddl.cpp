@@ -154,13 +154,37 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
   } else
     type.name = qualifiedName();
   auto base = asciiUpper(context_.ast.identifier(type.name.back().identifier));
+  const bool mysqlChoices = context_.dialect == Dialect::MySQL && context_.options.extension == SqlExtension::None &&
+      type.name.size() == 1 && !type.name.front().quoted && (base == "ENUM" || base == "SET");
   if (ddlGrammar().sqlserver && base=="DOUBLE") {
     expect("PRECISION");type.modifiers.push_back("PRECISION");
   } else if ((base == "DOUBLE" && eat("PRECISION")) ||
       ((base == "CHARACTER" || base == "CHAR" || base == "BIT") &&
        eat("VARYING")))
     type.modifiers.push_back(asciiUpper(previous().value));
-  if(base=="INTERVAL" && type.name.size()==1 && !type.name[0].quoted)intervalTypeTail(type);
+  if (mysqlChoices) {
+    expect("(");
+    do {
+      syntaxNode();
+      const auto &token = current();
+      if (token.kind != TokenKind::String) fail("MySQL ENUM and SET members must be string literals");
+      if (base == "SET" && token.value.find(',') != std::string::npos)
+        fail("MySQL SET members cannot contain a comma", DiagnosticCode::InvalidQueryShape);
+      if (context_.options.mySqlAtLeast(8, 0, 2)) {
+        // The server trims trailing spaces before measuring the member. The
+        // lexer has already checked UTF-8, so each leading byte is one character.
+        auto value = std::string_view(token.value);
+        while (!value.empty() && value.back() == ' ') value.remove_suffix(1);
+        const auto characters = std::count_if(value.begin(), value.end(), [](unsigned char ch) {
+          return (ch & 0xc0) != 0x80;
+        });
+        if (characters > 255 || value.size() > 1020)
+          fail("MySQL ENUM or SET member exceeds 255 characters or 1020 bytes", DiagnosticCode::InvalidQueryShape);
+      }
+      type.arguments.push_back({TokenKind::String, take().value});
+    } while (eat(","));
+    expect(")");
+  } else if(base=="INTERVAL" && type.name.size()==1 && !type.name[0].quoted)intervalTypeTail(type);
   else if (eat("(")) {
     do {
       std::string sign;
@@ -192,6 +216,8 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
       fail("time zone type modifier is unavailable in this dialect",
            DiagnosticCode::UnsupportedSyntax);
   }
+  if (mysqlChoices && (at("UNSIGNED") || at("ZEROFILL")))
+    fail("MySQL ENUM and SET do not accept numeric type modifiers");
   for (auto word : {"UNSIGNED", "ZEROFILL"})
     if (eat(word)) {
       if (!ddlGrammar().mysql)

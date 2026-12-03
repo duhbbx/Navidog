@@ -702,6 +702,36 @@ int main() {
 
     {
       constexpr auto mysql = Dialect::MySQL;
+      ConversionOptions options;
+      options.language.mySqlVersion = MySqlVersion{8, 4, 11};
+      std::string boundary;
+      for (int i = 0; i < 255; ++i) boundary += u8"\U0001f642";
+      const auto declaration = [](const std::string &type, const std::string &member) {
+        return "CREATE TABLE test_choices (choice " + type + "('" + member + "')) CHARACTER SET utf8mb4;";
+      };
+      for (const std::string type : {"ENUM", "SET"}) {
+        const auto source = declaration(type, boundary + "  ");
+        require(compile(mysql, source, options.language)->ok(), "a 255-character multibyte MySQL member failed");
+        const auto generated = good(mysql, mysql, source, options);
+        require(generated.sql.find(boundary) != std::string::npos, "MySQL regeneration corrupted a multibyte member");
+        const auto malformed = compile(mysql, declaration(type, boundary + "X"), options.language);
+        require(!malformed->ok() && malformed->diagnostics.front().code == DiagnosticCode::InvalidQueryShape,
+                "an oversized MySQL enumeration member was accepted");
+      }
+      require(compile(mysql, declaration("ENUM", "a,b"), options.language)->ok() &&
+                  !compile(mysql, declaration("SET", "a,b"), options.language)->ok(),
+              "MySQL ENUM and SET have different comma rules");
+      for (const auto *invalid : {"CREATE TABLE enum_values (choice ENUM);",
+                                  "CREATE TABLE enum_values (choice ENUM(1));",
+                                  "CREATE TABLE set_values (choice SET('a') UNSIGNED);"})
+        require(!compile(mysql, invalid, options.language)->ok(), "invalid MySQL ENUM or SET syntax was accepted");
+      options.language.mySqlVersion = MySqlVersion{5, 7, 44};
+      require(compile(mysql, declaration("ENUM", std::string(256, 'x')), options.language)->ok(),
+              "modern MySQL ENUM member limits were imposed on 5.7");
+    }
+
+    {
+      constexpr auto mysql = Dialect::MySQL;
       const std::string source = "insert delayed into jobs(id) values (1);";
       ConversionOptions options;
       options.language.mySqlVersion = MySqlVersion{8, 4, 11};
