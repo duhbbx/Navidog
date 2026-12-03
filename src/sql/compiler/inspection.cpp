@@ -1,4 +1,5 @@
 #include "frontends/frontends.hpp"
+#include "navidog/sql/compiler/dialect_features.hpp"
 #include <algorithm>
 #include <iterator>
 
@@ -45,6 +46,7 @@ const char *inspectionObjectName(InspectionObject object) {
   case InspectionObject::Trigger: return "TRIGGER";
   case InspectionObject::Event: return "EVENT";
   case InspectionObject::TableGroup: return "TABLEGROUP";
+  case InspectionObject::Sequence: return "SEQUENCE";
   }
   return "UNKNOWN";
 }
@@ -302,6 +304,11 @@ Statement MySQLParser::inspectionStatement() {
     else if (eat("PROCEDURE")) out.object = InspectionObject::Procedure;
     else if (eat("TRIGGER")) out.object = InspectionObject::Trigger;
     else if (eat("EVENT")) out.object = InspectionObject::Event;
+    else if (context_.dialect == Dialect::MariaDB && eat("SEQUENCE")) {
+      if (featureStatus(context_.dialect, context_.options, SqlFeature::MariaDbSequences) != FeatureStatus::Available)
+        fail("SHOW CREATE SEQUENCE requires MariaDB 10.3 or later", DiagnosticCode::UnsupportedVersion);
+      out.object = InspectionObject::Sequence;
+    }
     else fail("this SHOW CREATE object is not implemented", DiagnosticCode::UnsupportedSyntax);
     if (out.object == InspectionObject::Database && eat("IF")) {
       expect("NOT"); expect("EXISTS"); out.ifNotExists = true;
@@ -313,6 +320,7 @@ Statement MySQLParser::inspectionStatement() {
     const auto kind = out.object == InspectionObject::View ? NameCompletionKind::View
         : out.object == InspectionObject::Function ? NameCompletionKind::FunctionObject
         : out.object == InspectionObject::Procedure ? NameCompletionKind::ProcedureObject
+        : out.object == InspectionObject::Sequence ? NameCompletionKind::Sequence
         : out.object == InspectionObject::Table ? NameCompletionKind::Relation
         : NameCompletionKind::None;
     target(kind);
@@ -426,7 +434,11 @@ TableDefinition inspectionOutput(const ModelInspection &inspection,
     if (!options.mySqlVersion) output.complete = output.arityKnown = false;
     break;
   case InspectionKind::CreateDefinition:
-    break; // Not filterable; vendor version controls the returned definition fields.
+    if (inspection.object == InspectionObject::Sequence) {
+      add("Table");
+      add("Create Table");
+    }
+    break;
   }
   return output;
 }

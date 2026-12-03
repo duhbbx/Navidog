@@ -1447,6 +1447,10 @@ public:
       key("definitions"); partitionDefinitions(partition.definitions);
       out << '}';
     }
+    if (d.mariaDbSequenceType) {
+      key("mariaDbSequenceType");
+      type(*d.mariaDbSequenceType);
+    }
     key("sequenceOptions");
     out << '[';
     comma = false;

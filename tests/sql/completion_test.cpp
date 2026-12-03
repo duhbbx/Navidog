@@ -126,6 +126,7 @@ int main() {
       expect(complete(maria, "SELECT NEXT VALUE FOR inv|;", &catalog, ""), "invoice_seq", CompletionKind::Sequence);
       expect(complete(maria, "SELECT LASTVAL(inv|);", &catalog, ""), "invoice_seq", CompletionKind::Sequence);
       expect(complete(maria, "SELECT SETVAL(inv|, 12);", &catalog, ""), "invoice_seq", CompletionKind::Sequence);
+      expect(complete(maria, "SHOW CREATE SEQUENCE inv|;", &catalog, ""), "invoice_seq", CompletionKind::Sequence);
     }
     {
       constexpr auto pg = Dialect::PostgreSQL;

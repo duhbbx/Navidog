@@ -1589,7 +1589,8 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
                         (d.object == ObjectKind::Database && g.postgres)))
     fail("IF NOT EXISTS is unavailable for this object in this dialect");
   if (d.orReplace &&
-      (d.object != ObjectKind::View || (!g.mysql && !g.oracle && !g.postgres)))
+      (d.object != ObjectKind::View || (!g.mysql && !g.oracle && !g.postgres)) &&
+      !(context_.dialect == Dialect::MariaDB && d.object == ObjectKind::Sequence))
     fail("OR REPLACE is unsupported for this DDL object");
   if (d.unique && d.object != ObjectKind::Index)
     fail("UNIQUE prefix requires INDEX");
@@ -1868,7 +1869,8 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
       (g.mysql && d.object == ObjectKind::Sequence &&
        context_.dialect != Dialect::MariaDB))
     fail("object kind is unavailable for DROP in this dialect");
-  if (d.ifExists && !g.postgres && !g.oracle && !(maria && d.object == ObjectKind::Table))
+  if (d.ifExists && !g.postgres && !g.oracle &&
+      !(maria && (d.object == ObjectKind::Table || d.object == ObjectKind::Sequence)))
     fail("ALTER IF EXISTS is unavailable for this object in this dialect");
   if (context_.dialect == Dialect::PostgreSQL &&
       ((context_.options.extension == SqlExtension::None &&
@@ -2404,6 +2406,12 @@ void Parser::dropDdl(DdlSyntax &d) {
   if (g.sqlserver && d.object==ObjectKind::Sequence)
     for (const auto &name:d.names) if (name.size()>2)
       fail("SQL Server sequence names permit at most a schema qualifier");
+  if (context_.dialect == Dialect::MariaDB && d.object == ObjectKind::Sequence) {
+    if (featureStatus(context_.dialect, context_.options, SqlFeature::MariaDbSequences) != FeatureStatus::Available)
+      fail("sequences require MariaDB 10.3 or later", DiagnosticCode::UnsupportedVersion);
+    for (const auto &name : d.names)
+      if (name.size() > 2) fail("MariaDB sequence names accept at most one database qualifier");
+  }
   if (d.temporary && d.object != ObjectKind::Table)
     fail("DROP TEMPORARY requires TABLE");
   if (d.object == ObjectKind::Index && (g.mysql || g.sqlserver)) {

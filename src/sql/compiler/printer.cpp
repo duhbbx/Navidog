@@ -6348,7 +6348,7 @@ void Printer::type(const BasicTypeSpec<std::vector<std::string>> &t) {
       static const std::unordered_set<std::string> allowed = {
           "UNSIGNED", "ZEROFILL", "WITH TIME ZONE", "WITHOUT TIME ZONE",
           "WITH LOCAL TIME ZONE"};
-      if (!allowed.count(modifier))
+      if (!allowed.count(modifier) && !(dialect == Dialect::MariaDB && modifier == "SIGNED"))
         fail("unsupported type modifier");
       put(" ");
       put(modifier);
@@ -6603,6 +6603,14 @@ void Printer::column(
   }
 }
 void Printer::sequence(const ModelStatement &q, const ModelDdl &d) {
+  const bool maria = dialect == Dialect::MariaDB;
+  if ((maria || program.sourceDialect == Dialect::MariaDB) && dialect != program.sourceDialect)
+    fail("MariaDB sequences require native storage and allocation semantics");
+  if (d.mariaDbSequenceType) {
+    if (!maria) fail("MariaDB typed sequences require native integer bounds");
+    put(" AS ");
+    type(*d.mariaDbSequenceType);
+  }
   if (mssql() && q.kind==StatementKind::Alter)
     for (const auto &option:d.sequenceOptions)
       if (option.first==SequenceOptionKind::Start)
@@ -6630,23 +6638,28 @@ void Printer::sequence(const ModelStatement &q, const ModelDdl &d) {
       put("CYCLE");
       break;
     case SequenceOptionKind::NoMinimum:
-      put(oracle() ? "NOMINVALUE" : "NO MINVALUE");
+      put(oracle() || maria ? "NOMINVALUE" : "NO MINVALUE");
       break;
     case SequenceOptionKind::NoMaximum:
-      put(oracle() ? "NOMAXVALUE" : "NO MAXVALUE");
+      put(oracle() || maria ? "NOMAXVALUE" : "NO MAXVALUE");
       break;
     case SequenceOptionKind::NoCache:
-      if (!oracle() && !mssql())
+      if (!oracle() && !mssql() && !maria)
         fail("target cannot preserve sequence NO CACHE");
-      put(oracle()?"NOCACHE":"NO CACHE");
+      put(oracle() || maria ? "NOCACHE" : "NO CACHE");
       break;
     case SequenceOptionKind::NoCycle:
-      put(oracle() ? "NOCYCLE" : "NO CYCLE");
+      put(oracle() || maria ? "NOCYCLE" : "NO CYCLE");
+      break;
+    case SequenceOptionKind::Restart:
+      if (!maria || q.kind != StatementKind::Alter) fail("native RESTART requires MariaDB ALTER SEQUENCE");
+      put(opt.second ? "RESTART WITH " : "RESTART");
       break;
     }
     if (opt.second)
       integerLiteral(q, opt.second);
   }
+  if (maria && q.kind == StatementKind::Create) tableOptions(q, d);
 }
 void Printer::distributionOptions(const ModelDdl &d, bool alter) {
   using Option = DistributionOptionKind;
@@ -8742,7 +8755,7 @@ void Printer::ddl(const ModelStatement &q) {
     put(" ");
     if (d.ifExists) {
       if (!pg() && !(oracle() && oracleExistenceGuardObject(d.object)) &&
-          !(maria && d.object == ObjectKind::Table))
+          !(maria && (d.object == ObjectKind::Table || d.object == ObjectKind::Sequence)))
         fail("target cannot preserve ALTER IF EXISTS for this object");
       put("IF EXISTS ");
     }

@@ -439,6 +439,9 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
     out.tableIndexes.push_back(lowerTableIndex(index));
   for (const auto &opt : in.sequenceOptions)
     out.sequenceOptions.push_back({opt.first, id(opt.second)});
+  if (in.mariaDbSequenceType)
+    out.mariaDbSequenceType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(
+        lowerTypeSpec(c, *in.mariaDbSequenceType));
   out.predicate = id(in.predicate);
   out.commentValue = id(in.commentValue);
   if (in.commentColumn) out.commentColumn = name(*in.commentColumn);

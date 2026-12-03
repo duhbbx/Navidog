@@ -507,6 +507,7 @@ protected:
   virtual Statement packageStatement();
   BasicTypeSpec<QualifiedName> typeSpec(bool literalName=false);
   virtual bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) { return false; }
+  void tableOptions(DdlSyntax &);
   std::optional<BasicRoutineIdentity<NamePart, QualifiedName>> routineIdentity(const QualifiedName &, ObjectKind);
   virtual void validateColumnType(const BasicTypeSpec<QualifiedName> &) {}
   Statement statement(bool nested = false);
@@ -658,7 +659,7 @@ private:
   std::optional<ObjectKind> routineDdlObject();
   void truncateDdl(DdlSyntax &);
   void renameDdl(DdlSyntax &);
-  void sequenceOptions(DdlSyntax &, bool alter = false);
+  virtual void sequenceOptions(DdlSyntax &, bool alter = false);
   void mysqlPartition(DdlSyntax &);
   void mysqlPartitionDefinitions(std::vector<PartitionDefinition<NamePart>> &,
                                  std::optional<PartitionMethod> &, std::optional<std::size_t>,
@@ -668,7 +669,6 @@ private:
   bool tableIndexHintAhead() const;
   void tableIndexHints(TableSource &, bool deleteTarget);
   PartitionValue mysqlPartitionValue(bool allowMaximum);
-  void tableOptions(DdlSyntax &);
   bool vendorTableOption(DdlSyntax &);
   void yugabytePrimaryKey(BasicConstraint<NamePart, QualifiedName> &);
   bool yugabyteTabletOption(DdlSyntax &);

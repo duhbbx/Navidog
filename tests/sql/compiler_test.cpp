@@ -189,6 +189,33 @@ void mariaDbSequenceValues() {
   const auto downgraded = convertSql(dialect, dialect, source, conversion);
   CHECK(!downgraded.ok() && downgraded.diagnostics.front().code == DiagnosticCode::UnsupportedVersion);
 }
+void mariaDbSequenceDdl() {
+  constexpr auto dialect = Dialect::MariaDB;
+  LanguageOptions language;
+  language.mariaDbVersion = {13, 0};
+  const std::string source = "CREATE OR REPLACE SEQUENCE app.invoice_seq START=10 AS SMALLINT SIGNED "
+      "MINVALUE=1 MAXVALUE=999 INCREMENT=3 NOCACHE ENGINE=InnoDB COMMENT='invoice range'; "
+      "ALTER SEQUENCE IF EXISTS app.invoice_seq RESTART WITH 25;";
+  const auto result = compile(dialect, source, language);
+  success(*result);
+  const auto &ddl = *result->model.front().ddl;
+  CHECK(ddl.mariaDbSequenceType && ddl.mariaDbSequenceType->name == std::vector<std::string>{"SMALLINT"});
+  CHECK(ddl.mariaDbSequenceType->modifiers == std::vector<std::string>{"SIGNED"});
+  CHECK(ddl.engine == "InnoDB" && ddl.tableComment == "invoice range");
+  CHECK(result->model.at(1).ddl->sequenceOptions.front().first == SequenceOptionKind::Restart);
+  const auto generated = generateSql(result->model, dialect);
+  CHECK(generated.ok() && generated.sql.find("AS SMALLINT SIGNED") != std::string::npos);
+  CHECK(generated.sql.find("NOCACHE ENGINE=") != std::string::npos);
+  CHECK(generated.sql.find("RESTART WITH 25") != std::string::npos);
+  success(*compile(dialect, generated.sql, language));
+  ConversionOptions conversion;
+  conversion.language = language;
+  auto older = language;
+  older.mariaDbVersion = {11, 4};
+  conversion.targetLanguage = older;
+  CHECK(!convertSql(dialect, dialect, source, conversion).ok());
+  CHECK(!convertSql(dialect, Dialect::MySQL, source, conversion).ok());
+}
 void openGaussProfileAndCompatibility() {
   const auto profile = parseDialectProfile("openGauss");
   CHECK(profile && profile->dialect == Dialect::PostgreSQL && profile->extension == SqlExtension::OpenGauss);
@@ -8652,6 +8679,7 @@ int main() {
       {"SQL Server typed XML retains its collection and document facet", sqlServerTypedXml},
       {"SQL Server XML nodes exposes a context column to correlated methods", sqlServerXmlNodes},
       {"MariaDB sequence expressions retain names, result types and evaluation order", mariaDbSequenceValues},
+      {"MariaDB sequence DDL preserves typed bounds, storage and restart", mariaDbSequenceDdl},
       {"visible columns follow each dialect's ordering rules", invisibleColumnOrdinals},
       {"Db2 frontend preserves native identifiers and read semantics", db2Frontend},
       {"PostgreSQL generated columns preserve storage and expression constraints", postgresVirtualGeneratedColumns},

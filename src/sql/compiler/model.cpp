@@ -3,6 +3,7 @@
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include "aggregate_functions.hpp"
 #include "index_hints.hpp"
+#include "mariadb_sequences.hpp"
 #include "parser.hpp"
 #include "mysql_online_ddl.hpp"
 #include "mysql_signal.hpp"
@@ -3700,6 +3701,7 @@ public:
               (c.options.extension == SqlExtension::DuckDb && m.expressions.at(p.expression).kind == ExprKind::Star);
         }))
       (void)output(m, true);
+    validateMariaDbSequenceOptions(c, m);
     c.model.queries[id - 1] = std::move(m);
     bindingOrder.push_back(id);
     return id;

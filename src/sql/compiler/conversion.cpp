@@ -171,6 +171,8 @@ std::optional<std::string> convertSequence(ModelProgram &model, ModelStatement &
     case Kind::NoMinimum:
     case Kind::NoMaximum:
       return "native sequence bounds differ; specify explicit MINVALUE and MAXVALUE";
+    case Kind::Restart:
+      return "sequence RESTART depends on existing native sequence state";
     case Kind::Cache:
       if (source != Dialect::PostgreSQL || exactSignedIntegerLiteral(query, expression) != 1)
         return "sequence preallocation differs between engines; use CACHE 1 on PostgreSQL or NO CACHE/NOCACHE";
@@ -1793,6 +1795,10 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       issue(errors, q.origin, "SQLite virtual tables require matching target modules and argument semantics");
     if (q.inspection && source != target)
       issue(errors, q.origin, "administrative inspection output, privileges and version semantics require explicit target mapping");
+    if (q.inspection && q.inspection->object == InspectionObject::Sequence && source == target &&
+        featureStatus(target, targetLanguage, SqlFeature::MariaDbSequences) != FeatureStatus::Available)
+      errors.push_back({DiagnosticCode::UnsupportedVersion, q.origin,
+                        "SHOW CREATE SEQUENCE requires MariaDB 10.3 or later"});
     if (q.inspection && source == Dialect::MySQL && source == target && targetLanguage.mySqlVersion &&
         (q.inspection->kind == InspectionKind::BinaryLogStatus || q.inspection->kind == InspectionKind::BinaryLogs)) {
       auto &inspection = *q.inspection;
@@ -2859,6 +2865,16 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     }
     if (q.ddl) {
       auto &d = *q.ddl;
+      if (d.object == ObjectKind::Sequence && (source == Dialect::MariaDB || target == Dialect::MariaDB)) {
+        if (source != target)
+          issue(errors, q.origin, "MariaDB sequence DDL requires native storage and allocation semantics");
+        else if (featureStatus(target, targetLanguage, SqlFeature::MariaDbSequences) != FeatureStatus::Available ||
+                 (d.mariaDbSequenceType &&
+                  featureStatus(target, targetLanguage, SqlFeature::MariaDbTypedSequences) != FeatureStatus::Available))
+          errors.push_back({DiagnosticCode::UnsupportedVersion, q.origin,
+                            d.mariaDbSequenceType ? "typed sequences require MariaDB 11.5 or later" :
+                                                    "sequences require MariaDB 10.3 or later"});
+      }
       const auto checkColumnVisibility = [&](const std::optional<ColumnVisibility> &visibility) {
         if (!visibility) return;
         if (source != target || model.sourceExtension != targetLanguage.extension)

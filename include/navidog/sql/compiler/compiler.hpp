@@ -1487,7 +1487,7 @@ enum class InspectionKind { Databases, Tables, Columns, Indexes, TableStatus,
                             Variables, Status, ProcessList, CreateDefinition, Describe,
                             TableGroups, DdlStatus, DdlJobs, ReplicaStatus, Replicas,
                             BinaryLogStatus, BinaryLogs, Warnings, Errors };
-enum class InspectionObject { Table, View, Database, Function, Procedure, Trigger, Event, TableGroup };
+enum class InspectionObject { Table, View, Database, Function, Procedure, Trigger, Event, TableGroup, Sequence };
 enum class InspectionScope { Default, Session, Global };
 struct DiagnosticInspectionOptions {
   bool countOnly = false;
@@ -1932,7 +1932,8 @@ enum class SequenceOptionKind {
   NoMinimum,
   NoMaximum,
   NoCache,
-  NoCycle
+  NoCycle,
+  Restart
 };
 struct TypeArgument {
   TokenKind kind = TokenKind::Number;
@@ -2970,6 +2971,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::shared_ptr<const BasicVirtualTable<Name>> virtualTable;
   std::shared_ptr<const SqlServerAlterIndex> sqlServerAlterIndex;
   std::vector<std::pair<SequenceOptionKind, ExprId>> sequenceOptions;
+  std::shared_ptr<const BasicTypeSpec<Qualified>> mariaDbSequenceType = {};
 };
 using DdlSyntax = BasicDdl<NamePart, QualifiedName>;
 using ModelDdl = BasicDdl<std::string, std::vector<std::string>>;

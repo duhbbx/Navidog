@@ -4558,11 +4558,19 @@ class Completer {
       if (kind == "BINARY" && word(head + 1) == "LOG" && modernLogStatus && before.size() == head + 2) return keywords({"STATUS"});
     }
     if (kind=="CREATE") {
+      const bool sequence = featureStatus(dialect, options.language, SqlFeature::MariaDbSequences) == FeatureStatus::Available;
       if (head+1==before.size()) {
         if (dialect == Dialect::TiDB) return keywords({"TABLE","VIEW","DATABASE","SCHEMA"});
         if (hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::OceanBaseShowTableGroups))
           return keywords({"TABLE","VIEW","DATABASE","SCHEMA","FUNCTION","PROCEDURE","TRIGGER","EVENT","TABLEGROUP"});
-        return keywords({"TABLE","VIEW","DATABASE","SCHEMA","FUNCTION","PROCEDURE","TRIGGER","EVENT"});
+        std::vector<std::string> objects{"TABLE","VIEW","DATABASE","SCHEMA","FUNCTION","PROCEDURE","TRIGGER","EVENT"};
+        if (sequence) objects.emplace_back("SEQUENCE");
+        return keywords(std::move(objects));
+      }
+      if (sequence && word(head + 1) == "SEQUENCE") {
+        objectKind = CatalogObjectKind::Sequence;
+        expect = Expect::CatalogObject;
+        return true;
       }
       static const std::map<std::string,CatalogObjectKind> kinds={
         {"TABLE",CatalogObjectKind::Table},{"VIEW",CatalogObjectKind::View},{"DATABASE",CatalogObjectKind::Database},
