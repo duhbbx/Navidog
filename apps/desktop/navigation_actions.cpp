@@ -182,7 +182,7 @@ void MainWindow::populateNavigationMenu(QMenu *contextMenu, QTreeWidgetItem *ite
         break;
       default:
         handler = &MainWindow::openDatabaseSearch;
-        title = kind == "connection" ? "在连接中查找对象…" :
+        title = kind == "connection" ? "在连接中查找…" :
                 kind == "schema" ? "在 Schema 中查找…" : "在数据库中查找…";
         objectName = "contextDatabaseSearch";
         break;

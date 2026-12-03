@@ -63,6 +63,28 @@ private slots:
         if(!ready){QFile log(dir_.filePath("server.log"));if(log.open(QIODevice::ReadOnly))qWarning().noquote()<<log.readAll();}QVERIFY(ready);p_.database="navidog_owned";
 #endif
     }
+    void connectionSearchFindsOtherDatabaseCommentsAndData() {
+        using namespace navidog;
+        const auto token=cancellation();auto db=connectDatabase(p_);
+        for(const auto& sql:QStringList{"CREATE DATABASE owned_search_second", "CREATE TABLE owned_search_second.items(id INT, value TEXT COMMENT 'column_comment_marker') COMMENT='table_comment_marker'",
+            "INSERT INTO owned_search_second.items VALUES(1,'literal%_search_marker')",
+            "CREATE VIEW owned_search_second.item_view AS SELECT 'definition_search_marker' AS value"})
+            QVERIFY2(db->execute(sql,{},token).error.isEmpty(),qPrintable(sql));
+        QTemporaryDir temp;const auto cache=temp.filePath("cache.sqlite");
+        DatabaseSearchRequest request{{},"column_comment_marker",DatabaseSearchScope::Comments};
+        auto result=searchDatabaseObjects(p_,{},request,cache,true,token);
+        auto found=std::find_if(result.hits.cbegin(),result.hits.cend(),[](const auto& hit){return hit.node.database=="owned_search_second"&&hit.node.object=="items";});
+        QVERIFY2(found!=result.hits.cend(),qPrintable(result.warnings.join('\n')));
+        request.scope=DatabaseSearchScope::Data;request.text="%_search_marker";
+        result=searchDatabaseObjects(p_,"owned_search_second",request,cache,true,token);
+        QCOMPARE(result.hits.size(),1);QCOMPARE(result.hits.front().matches,1);
+        auto selected=p_;selected.database="owned_search_second";auto preview=connectDatabase(selected);
+        const auto rows=preview->execute(result.hits.front().previewSql,{},token);
+        QVERIFY2(rows.error.isEmpty(),qPrintable(rows.error));QCOMPARE(rows.rows.size(),1);
+        request.scope=DatabaseSearchScope::ObjectDefinitions;request.text="definition_search_marker";
+        result=searchDatabaseObjects(p_,"owned_search_second",request,cache,false,token);
+        QCOMPARE(result.hits.size(),1);QCOMPARE(result.hits.front().node.kind,QString("view"));
+    }
     void mysqlAccountWorkbenchLifecycle() {
         using namespace navidog;
         auto db = connectDatabase(p_);

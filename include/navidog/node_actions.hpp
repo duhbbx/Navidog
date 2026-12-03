@@ -22,7 +22,7 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
         if(driver==DatabaseKind::Oracle || driver==DatabaseKind::DuckDb || driver==DatabaseKind::OpenGauss)a<<A::NewSchema;
         a<<A::NewQuery;
         if(supportsMySqlAccountWorkbench(driver))a<<A::ServerAccounts;
-        if(driver!=DatabaseKind::Unknown && !isCommandDatabase(driver))a<<A::SearchDatabase;
+        if(driver!=DatabaseKind::Unknown)a<<A::SearchDatabase;
         return a<<A::Separator<<A::MoveConnection<<A::Separator<<A::Refresh;
     }
     if(driver==DatabaseKind::Redis) {
@@ -32,7 +32,7 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
     }
     if(driver==DatabaseKind::MongoDb) {
         if(kind=="database") return {opened?A::CloseDatabase:A::OpenDatabase,A::NewQuery,
-                                    A::MongoCreateCollection,A::Separator,A::Refresh,A::CopyName};
+                                    A::MongoCreateCollection,A::SearchDatabase,A::Separator,A::Refresh,A::CopyName};
         if(kind=="mongoCollection") return {A::Preview,A::Definition,A::NewQuery,A::Separator,
             A::MongoInsertDocument,A::MongoCreateIndex,A::MongoDropCollection,A::Separator,A::Refresh,A::CopyName};
         if(kind=="index") return {A::Definition,A::MongoDropIndex,A::Separator,A::CopyName};
@@ -55,7 +55,7 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
             if(supportsNamespace(driver,NamespaceKind::Schema)) actions << A::NewSchema;
             if(supportsNamespaceDrop(driver,kind=="database"?NamespaceKind::Database:NamespaceKind::Schema)) actions << A::DropNamespace;
             if(supportsObjectCascade(driver,kind)) actions<<A::DropCascade;
-            return actions << A::Refresh << A::CopyName;
+            return actions << A::SearchDatabase << A::Refresh << A::CopyName;
         }
         if(kind=="table" || kind=="view") {
             QVector<A> actions{A::Preview,A::Definition,A::NewQuery};
@@ -75,7 +75,7 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
     }
     if(usesJdbcCatalog(driver)) {
         if(isRoutineObject(kind) && driver==DatabaseKind::GaussDb)return {A::Definition,A::DebugSource,A::NewQuery,A::CopyName};
-        if(kind=="schema")return {opened?A::CloseDatabase:A::OpenDatabase,A::NewQuery,A::NewTable,A::Separator,A::Refresh,A::CopyName};
+        if(kind=="schema")return {opened?A::CloseDatabase:A::OpenDatabase,A::NewQuery,A::NewTable,A::SearchDatabase,A::Separator,A::Refresh,A::CopyName};
         if(kind=="table")return details({A::Preview,A::AlterTable,A::Separator,A::Refresh,A::CopyName});
         if(kind=="view")return {A::Preview,A::Separator,A::Refresh,A::CopyName};
         if(kind=="tables")return {A::NewTable,A::Separator,A::Refresh,A::CopyName};

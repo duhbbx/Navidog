@@ -1,0 +1,232 @@
+#include "database_search_internal.hpp"
+#include "table_design_internal.hpp"
+#include <QHash>
+#include <QSet>
+
+namespace navidog::search_detail {
+namespace {
+using K = DatabaseKind;
+QString lit(const QString& value, K kind) { return literal(value, kind); }
+}
+MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString& schema, const Cancellation& cancel) {
+    const auto& native = p;
+    MetadataSnapshot out;
+    if ((p.driver == K::DuckDb || isDistributedPostgres(p.driver)) && schema.isEmpty()) {
+        const auto schemas = db.execute("SELECT schema_name FROM information_schema.schemata "
+            "WHERE schema_name NOT IN('information_schema','pg_catalog','crdb_internal') " +
+            QString(p.driver == K::DuckDb ? "AND catalog_name=current_database() " : "") + "ORDER BY schema_name", {4096, 1024*1024, 4096}, cancel);
+        if (!schemas.error.isEmpty()) throw std::runtime_error(schemas.error.toStdString());
+        out.tablesComplete = out.columnsComplete = out.routinesComplete = true;
+        for (const auto& row : schemas.rows) {
+            if (cancel->load()) break;
+            auto part = collectMetadata(db, p, row.value(0).toString(), cancel, true);
+            out.tablesComplete &= part.tablesComplete;
+            out.columnsComplete &= part.columnsComplete;
+            out.objects += part.objects;
+            if (out.objects.size() > 20000) throw std::runtime_error("搜索对象超过 20000 个，请缩小 Schema 范围");
+        }
+        out.tablesComplete &= !schemas.truncated && !schemas.cellTruncated;
+    } else out = collectMetadata(db, native, schema, cancel, true);
+    out.driver = p.driver;
+    out.profileId = p.id;
+    out.identity = metadataIdentity(p);
+    out.database = p.database;
+    out.schema = schema;
+    out.key = metadataKey(p, p.database, schema);
+    out.serverVersion = db.serverVersion();
+    out.refreshedMs = QDateTime::currentMSecsSinceEpoch();
+    out.definitionsRead = out.commentsRead = true;
+    out.commentsComplete = true;
+    if (usesExtendedCatalog(p.driver)) {
+        out.definitionsComplete = true;
+        out.routinesComplete = p.driver != K::DuckDb;
+    }
+    if (isDistributedPostgres(p.driver)) {
+        const auto routines=db.execute("SELECT routine_schema,routine_name,LOWER(routine_type),routine_definition,specific_name "
+            "FROM information_schema.routines WHERE routine_schema NOT IN('pg_catalog','information_schema')",
+            {5000,2*1024*1024,65536},cancel);
+        out.routinesComplete=routines.error.isEmpty()&&!routines.truncated&&!routines.cellTruncated&&!routines.cancelled;
+        out.definitionsComplete &= out.routinesComplete;
+        for(const auto& row:routines.rows) {
+            MetadataObject object;object.database=p.database;object.schema=row.value(0).toString();
+            object.name=row.value(1).toString();object.kind=row.value(2).toString();object.definition=row.value(3).toString();
+            object.key=object.kind+":"+object.schema+":"+row.value(4).toString();out.objects<<std::move(object);
+        }
+    }
+    QHash<QPair<QString,QString>, QVector<int>> byName;
+    for (int i = 0; i < out.objects.size(); ++i) {
+        const auto& object = out.objects[i];
+        byName[{object.schema, object.name}] << i;
+    }
+    for (auto& object : out.objects) {
+        if (object.kind != "table" || !object.definition.isEmpty()) continue;
+        QStringList columns;
+        for (const auto& column : object.columns)
+            columns << "  " + quoteIdentifier(column.name,p.driver) + " " + column.type;
+        if (columns.isEmpty()) continue;
+        const auto prefix = isMySqlFamily(p.driver) || isAnalyticalMySql(p.driver) || p.driver==K::ClickHouse
+            ? object.database : object.schema;
+        object.definition = "-- 字段定义（目录信息）\nCREATE TABLE " +
+            (prefix.isEmpty()?QString{}:quoteIdentifier(prefix,p.driver)+".") + quoteIdentifier(object.name,p.driver)+
+            " (\n"+columns.join(",\n")+"\n);";
+        if (object.definition.toUtf8().size()>65536) {object.definition.clear();out.definitionsComplete=false;}
+    }
+
+    // All queries are bounded and each optional catalog can fail independently.
+    qint64 bytes = 0;
+    const auto enrich = [&](const QString& sql, bool definition, bool lines = false, const QStringList& kinds = {}) {
+        if (sql.isEmpty() || cancel->load()) return;
+        try {
+            const auto result = db.execute(sql, {50000, 8*1024*1024, 65536}, cancel);
+            bool complete = result.error.isEmpty() && !result.cancelled && !result.truncated && !result.cellTruncated;
+            if (definition) out.definitionsComplete &= complete;
+            else out.commentsComplete &= complete;
+            if (!result.error.isEmpty() || result.cancelled) return;
+            for (const auto& row : result.rows) {
+                if (cancel->load()) break;
+                const auto content = row.value(3).toString();
+                if (content.isEmpty()) continue;
+                for (const auto index : byName.value({row.value(0).toString(), row.value(1).toString()})) {
+                    auto& object = out.objects[index];
+                    if (!kinds.isEmpty() && !kinds.contains(object.kind)) continue;
+                    const auto member = row.value(2).toString();
+                    if (definition && !member.isEmpty() && member != object.kind && member != object.key) continue;
+                    auto& dest = definition ? object.definition : object.comments;
+                    const auto text = content;
+                    const auto cost = 2LL * text.size();
+                    if (dest.toUtf8().size()+text.toUtf8().size()+1 > 65536 || bytes+cost > 8*1024*1024) {
+                        if (definition) out.definitionsComplete = false;
+                        else out.commentsComplete = false;
+                        continue;
+                    }
+                    bytes += cost;
+                    if (!definition || lines) dest += (dest.isEmpty() ? QString{} : "\n") + text;
+                    else dest = text;
+                }
+            }
+        } catch (const std::exception&) {
+            if (definition) out.definitionsComplete = false;
+            else out.commentsComplete = false;
+        }
+    };
+    const auto relationComments = [&](const QString& sql) { enrich(sql,false,false,{"table","view","materializedView"}); };
+    const auto routineComments = [&](const QString& sql) { enrich(sql,false,false,{"function","procedure"}); };
+    const auto database = lit(p.database, p.driver);
+    const auto owner = schema.isEmpty() && usesOracleSql(p.driver) ? p.user.toUpper() : schema;
+    if (isMySqlFamily(p.driver) || isAnalyticalMySql(p.driver)) {
+        // MySQL metadata uses database names as the owner; normalize the lookup.
+        byName.clear();
+        for (int i=0; i<out.objects.size(); ++i) byName[{p.database,out.objects[i].name}] << i;
+        relationComments("SELECT table_schema,table_name,'',table_comment FROM information_schema.tables WHERE table_schema="+database);
+        relationComments("SELECT table_schema,table_name,column_name,column_comment FROM information_schema.columns WHERE table_schema="+database);
+        if (isMySqlFamily(p.driver))
+            routineComments("SELECT routine_schema,routine_name,'',routine_comment FROM information_schema.routines WHERE routine_schema="+database);
+        if (isMySqlFamily(p.driver)) {
+            enrich("SELECT table_schema,table_name,'',CONCAT(column_name,' DEFAULT ',COALESCE(column_default,''),"
+                "' GENERATED ',COALESCE(generation_expression,'')) FROM information_schema.columns WHERE table_schema="+database, true, true, {"table"});
+            enrich("SELECT trigger_schema,trigger_name,'trigger',action_statement FROM information_schema.triggers WHERE trigger_schema="+database, true);
+            enrich("SELECT event_schema,event_name,'event',event_definition FROM information_schema.events WHERE event_schema="+database, true);
+        }
+        if (isAnalyticalMySql(p.driver))
+            enrich("SELECT table_schema,table_name,'view',view_definition FROM information_schema.views WHERE table_schema="+database, true);
+    } else if (usesPostgresCompatibleSql(p.driver)) {
+        const auto filter = schema.isEmpty() ? QString{} : " AND n.nspname="+lit(schema,p.driver);
+        relationComments("SELECT n.nspname,c.relname,'',obj_description(c.oid,'pg_class') FROM pg_class c "
+            "JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind IN('r','p','v','m')"+filter);
+        relationComments("SELECT n.nspname,c.relname,a.attname,col_description(c.oid,a.attnum) FROM pg_class c "
+            "JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_attribute a ON a.attrelid=c.oid "
+            "WHERE a.attnum>0 AND NOT a.attisdropped"+filter);
+        routineComments("SELECT n.nspname,p.proname,'',obj_description(p.oid,'pg_proc') FROM pg_proc p "
+            "JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname NOT IN('pg_catalog','information_schema')"+filter);
+        enrich("SELECT n.nspname,c.relname,'',a.attname || ' DEFAULT ' || pg_get_expr(d.adbin,d.adrelid) "
+            "FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_attribute a ON a.attrelid=c.oid "
+            "JOIN pg_attrdef d ON d.adrelid=c.oid AND d.adnum=a.attnum WHERE c.relkind IN('r','p')"+filter, true, true, {"table"});
+        enrich("SELECT schemaname,indexname,'index',indexdef FROM pg_indexes WHERE schemaname NOT IN('pg_catalog','information_schema')",true);
+        enrich("SELECT n.nspname,t.tgname,'trigger',pg_get_triggerdef(t.oid) FROM pg_trigger t "
+            "JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE NOT t.tgisinternal"+filter,true);
+        if (usesJdbcCatalog(p.driver) || isDistributedPostgres(p.driver)) {
+            enrich("SELECT n.nspname,c.relname,'view',pg_get_viewdef(c.oid,false) FROM pg_class c "
+                "JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind IN('v','m')"+filter, true);
+            enrich("SELECT n.nspname,p.proname,'',pg_get_functiondef(p.oid) FROM pg_proc p "
+                "JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname NOT IN('pg_catalog','information_schema')"+filter, true, false, {"function","procedure"});
+        }
+    } else if (usesOracleSql(p.driver) || p.driver == K::Dameng) {
+        const auto filter = owner.isEmpty() ? QString{} : " WHERE owner="+lit(owner,p.driver);
+        relationComments("SELECT owner,table_name,'',comments FROM all_tab_comments"+filter);
+        relationComments("SELECT owner,table_name,column_name,comments FROM all_col_comments"+filter);
+        enrich("SELECT owner,name,CASE WHEN type LIKE 'PACKAGE%' THEN 'package' WHEN type LIKE 'TYPE%' THEN 'type' "
+            "ELSE LOWER(type) END,text FROM all_source WHERE type IN('TRIGGER','PACKAGE','PACKAGE BODY','TYPE','TYPE BODY')"+
+            (owner.isEmpty()?QString{}:" AND owner="+lit(owner,p.driver))+" ORDER BY owner,name,type,line",true,true);
+    } else if (p.driver == K::SQLServer) {
+        enrich("SELECT s.name,o.name,COALESCE(c.name,''),CONVERT(nvarchar(max),ep.value) "
+            "FROM sys.extended_properties ep JOIN sys.objects o ON o.object_id=ep.major_id "
+            "JOIN sys.schemas s ON s.schema_id=o.schema_id LEFT JOIN sys.columns c ON c.object_id=o.object_id "
+            "AND c.column_id=ep.minor_id WHERE ep.class=1 AND ep.name=N'MS_Description'", false);
+        enrich("SELECT s.name,o.name,'',c.name+' DEFAULT '+d.definition FROM sys.objects o "
+            "JOIN sys.schemas s ON s.schema_id=o.schema_id JOIN sys.columns c ON c.object_id=o.object_id "
+            "JOIN sys.default_constraints d ON d.object_id=c.default_object_id WHERE o.is_ms_shipped=0", true, true, {"table"});
+    } else if (p.driver == K::SQLite) {
+        // Include table/index/trigger SQL as searchable definitions, as well as views.
+        const auto result = db.execute("SELECT type,name,tbl_name,sql FROM main.sqlite_schema "
+            "WHERE name NOT GLOB 'sqlite_*' ORDER BY type,name", {20000,8*1024*1024,65536}, cancel);
+        out.definitionsComplete &= result.error.isEmpty() && !result.truncated && !result.cellTruncated;
+        for (const auto& row : result.rows) {
+            const auto name = row.value(1).toString();
+            const auto indexes = byName.value({"main",name});
+            if (!indexes.isEmpty()) { out.objects[indexes.front()].definition=row.value(3).toString(); continue; }
+            if (row.value(0).toString() != "index" && row.value(0).toString() != "trigger") continue;
+            MetadataObject object;
+            object.kind=row.value(0).toString(); object.name=name; object.schema="main";
+            object.database=p.database; object.type=row.value(2).toString();
+            object.definition=row.value(3).toString(); object.key=object.kind+":"+name;
+            out.objects << std::move(object);
+        }
+    } else if (p.driver == K::DuckDb) {
+        const auto filter = schema.isEmpty() ? QString{} : " AND schema_name="+lit(schema,p.driver);
+        enrich("SELECT schema_name,table_name,'table',sql FROM duckdb_tables() WHERE database_name=current_database()"+filter, true);
+        enrich("SELECT schema_name,view_name,'view',sql FROM duckdb_views() WHERE database_name=current_database()"+filter, true);
+        relationComments("SELECT schema_name,table_name,'',comment FROM duckdb_tables() WHERE database_name=current_database()"+filter);
+        relationComments("SELECT schema_name,view_name,'',comment FROM duckdb_views() WHERE database_name=current_database()"+filter);
+        relationComments("SELECT schema_name,table_name,column_name,comment FROM duckdb_columns() WHERE database_name=current_database()"+filter);
+    } else if (p.driver == K::ClickHouse) {
+        relationComments("SELECT '',name,'',comment FROM system.tables WHERE database="+database);
+        relationComments("SELECT '',table,name,comment FROM system.columns WHERE database="+database);
+        enrich("SELECT '',name,'',create_table_query FROM system.tables WHERE database="+database, true);
+    } else if (p.driver == K::H2) {
+        out.definitionsComplete = true;
+        relationComments("SELECT TABLE_SCHEMA,TABLE_NAME,'',REMARKS FROM INFORMATION_SCHEMA.TABLES");
+        relationComments("SELECT TABLE_SCHEMA,TABLE_NAME,COLUMN_NAME,REMARKS FROM INFORMATION_SCHEMA.COLUMNS");
+        routineComments("SELECT ROUTINE_SCHEMA,ROUTINE_NAME,'',REMARKS FROM INFORMATION_SCHEMA.ROUTINES");
+        enrich("SELECT TABLE_SCHEMA,TABLE_NAME,'view',VIEW_DEFINITION FROM INFORMATION_SCHEMA.VIEWS", true);
+        enrich("SELECT ROUTINE_SCHEMA,ROUTINE_NAME,'',ROUTINE_DEFINITION FROM INFORMATION_SCHEMA.ROUTINES", true, false, {"function","procedure"});
+    } else if (p.driver == K::Db2) {
+        out.definitionsComplete = true;
+        relationComments("SELECT TABSCHEMA,TABNAME,'',REMARKS FROM SYSCAT.TABLES");
+        relationComments("SELECT TABSCHEMA,TABNAME,COLNAME,REMARKS FROM SYSCAT.COLUMNS");
+        routineComments("SELECT ROUTINESCHEMA,ROUTINENAME,'',REMARKS FROM SYSCAT.ROUTINES");
+        enrich("SELECT VIEWSCHEMA,VIEWNAME,'view',TEXT FROM SYSCAT.VIEWS", true);
+        enrich("SELECT ROUTINESCHEMA,ROUTINENAME,'',TEXT FROM SYSCAT.ROUTINES", true, false, {"function","procedure"});
+    }
+    if (p.driver==K::DuckDb || p.driver==K::ClickHouse) {
+        const auto sql = p.driver==K::DuckDb
+            ? "SELECT schema_name,function_name,macro_definition,COALESCE(comment,description) FROM duckdb_functions() WHERE NOT internal "
+              "AND database_name=current_database()"
+            : "SELECT '',name,create_query,'' FROM system.functions WHERE origin='SQLUserDefined'";
+        try {
+            const auto result=db.execute(sql,{5000,2*1024*1024,65536},cancel);
+            if(!result.error.isEmpty())out.routinesComplete=false;
+            else {
+                out.routinesComplete=!result.truncated&&!result.cellTruncated&&!result.cancelled;
+                for(const auto& row:result.rows) {
+                    MetadataObject object;object.kind="function";object.schema=row.value(0).toString();
+                    object.database=p.database;object.name=row.value(1).toString();
+                    object.definition=row.value(2).toString();object.comments=row.value(3).toString();
+                    object.key="function:"+object.schema+":"+object.name;
+                    out.objects<<std::move(object);
+                }
+            }
+        }catch(const std::exception&){out.routinesComplete=false;}
+    }
+    return out;
+}
+}

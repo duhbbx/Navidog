@@ -29,6 +29,7 @@ struct MetadataObject {
   QString definition;
   QVector<MetadataColumn> resultColumns; // Separate from routine parameters.
   QString packageName;
+  QString comments;
 };
 struct MetadataLookupIndex;
 class MetadataLookupSlot {
@@ -63,6 +64,7 @@ struct MetadataSnapshot {
   bool tablesComplete = false, columnsComplete = false,
        routinesComplete = false;
   bool definitionsRead = false, definitionsComplete = false;
+  bool commentsRead = false, commentsComplete = false;
   bool caseSensitive = true, invalidated = false, verified = false;
   static constexpr qint64 ttlMs = 5 * 60 * 1000;
   bool usable(qint64 now = QDateTime::currentMSecsSinceEpoch()) const {

@@ -4,6 +4,7 @@
 #include "mysql_accounts_pane.hpp"
 #include "navidog/query_parameters.hpp"
 #include "navidog/database_sql.hpp"
+#include "navidog/database_tools.hpp"
 #include <algorithm>
 #include <QtTest>
 #include <QTemporaryDir>
@@ -4607,7 +4608,7 @@ a
             QTimer::singleShot(20,&window,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;QStringList labels;for(auto* a:menu->actions())labels<< (a->isSeparator()?"---":a->text());const auto* create=menu->findChild<QAction*>("contextNewSchema");const auto* drop=menu->findChild<QAction*>("contextDropNamespace");const auto screenshot=qEnvironmentVariable("NAVIDOG_MENU_SCREENSHOT");const bool captured=item!=root || screenshot.isEmpty() || menu->grab().save(screenshot);checked=true;menu->close();QCOMPARE(labels,expected);if(create)QCOMPARE(create->isEnabled(),enabled);if(drop)QCOMPARE(drop->isEnabled(),enabled);QVERIFY(captured);});
             tree->setCurrentItem(item);QTest::keyClick(tree,Qt::Key_F10,Qt::ShiftModifier);QVERIFY(checked);
         };
-        inspect(root,{"打开连接","---","编辑连接…","新建连接…","删除连接…","复制连接…","重命名…","导出连接…","---","新建数据库…","新建查询","在连接中查找对象…","---","管理组","---","刷新"},true);
+        inspect(root,{"打开连接","---","编辑连接…","新建连接…","删除连接…","复制连接…","重命名…","导出连接…","---","新建数据库…","新建查询","在连接中查找…","---","管理组","---","刷新"},true);
         // Catalog fixtures only; never connect these profiles to any server.
         navidog::ProfileStore store(directory.filePath("navidog.sqlite"));auto profiles=store.load();navidog::ConnectionProfile pg;pg.id="pg-menu-fixture";pg.name="PG fixture";pg.driver=navidog::DatabaseKind::PostgreSQL;pg.database="owned";pg.readOnly=true;profiles<<pg;store.save(profiles);
         MainWindow pgWindow(directory.path());pgWindow.show();tree=pgWindow.findChild<QTreeWidget*>("connectionTree");auto* parent=tree->topLevelItem(1);
@@ -4652,6 +4653,8 @@ a
         QVERIFY(invoke("contextDatabaseSearch"));
         QTRY_VERIFY(window.findChild<QLineEdit *>("databaseSearchTerm"));
         auto *term = window.findChild<QLineEdit *>("databaseSearchTerm");
+        auto *scope=window.findChild<QComboBox *>("databaseSearchScope");
+        QVERIFY(scope);QCOMPARE(scope->currentData().toInt(),int(navidog::DatabaseSearchScope::All));
         term->setText("paid");
         window.findChild<QToolButton *>("runDatabaseSearch")->click();
         auto *grid = window.findChild<QTableView *>("databaseSearchResults");

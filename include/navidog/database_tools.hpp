@@ -4,11 +4,11 @@
 #include <functional>
 
 namespace navidog {
-enum class DatabaseSearchScope { Data, ObjectNames, ObjectDefinitions };
+enum class DatabaseSearchScope { Data, ObjectNames, ObjectDefinitions, All, Comments };
 enum class DatabaseSearchMode { Contains, StartsWith, Exact };
 struct DatabaseSearchRequest {
     QString schema, text;
-    DatabaseSearchScope scope = DatabaseSearchScope::Data;
+    DatabaseSearchScope scope = DatabaseSearchScope::All;
     DatabaseSearchMode mode = DatabaseSearchMode::Contains;
 };
 struct DatabaseSearchHit {
@@ -16,6 +16,7 @@ struct DatabaseSearchHit {
     qint64 matches = 0;
     QString previewSql;
     QString definition;
+    QString matchedIn, excerpt;
 };
 struct DatabaseSearchResult {
     QVector<DatabaseSearchHit> hits;

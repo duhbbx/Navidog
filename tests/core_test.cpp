@@ -749,6 +749,15 @@ private slots:
             QCOMPARE(all.front().impact.status, ImpactStatus::Measured);
             QCOMPARE(all.front().impact.matched, 1);
             QCOMPARE(db->execute("GET " + quoteRedisArgument(key), {}, token).rows.front().back().toString(), "hello");
+            auto second=profile;second.database="5";auto other=connectDatabase(second);
+            QVERIFY(other->execute("SET owned_search hello",{},token).error.isEmpty());
+            DatabaseSearchRequest search{{},"hello",DatabaseSearchScope::Data};
+            const auto found=searchDatabaseObjects(profile,{},search,{},true,token);
+            QSet<QString> databases;for(const auto& hit:found.hits)databases.insert(hit.node.database);
+            QVERIFY(databases.contains("2"));QVERIFY(databases.contains("5"));
+            search.scope=DatabaseSearchScope::ObjectNames;search.text="owned_search";
+            const auto names=searchDatabaseObjects(profile,"5",search,{},true,token);
+            QCOMPARE(names.hits.size(),1);QCOMPARE(names.hits.front().node.database,QString("5"));
         } catch (const std::exception& error) {
             QFAIL(error.what());
         }
@@ -775,6 +784,7 @@ private slots:
         }
         DatabaseSearchRequest request;
         request.text = "%_";
+        request.scope = DatabaseSearchScope::Data;
         auto result = searchDatabase(profile, request, cancel);
         QCOMPARE(result.scanned, 1);
         QCOMPARE(result.hits.size(), 1);
@@ -791,6 +801,131 @@ private slots:
         QVERIFY(databaseDictionaryHtml(dictionary, cancel).contains("BLOB"));
         QVERIFY(supportsDatabaseSqlDump(DatabaseKind::SQLite, false));
         QVERIFY(supportsDatabaseSqlDump(DatabaseKind::PostgreSQL, true));
+    }
+
+    void mongoSearchCoversDatabasesNestedFieldsAndLiteralValues() {
+        using namespace navidog;
+        const auto port=qEnvironmentVariableIntValue("NAVIDOG_SEARCH_TEST_MONGODB_PORT");
+        if(!port||!availableDrivers().contains(DatabaseKind::MongoDb))QSKIP("Set NAVIDOG_SEARCH_TEST_MONGODB_PORT for a disposable MongoDB fixture");
+        ConnectionProfile profile;profile.id="owned-mongo-search";profile.driver=DatabaseKind::MongoDb;
+        profile.host="127.0.0.1";profile.port=port;profile.tls=false;profile.credentialSource=CredentialSource::Passwordless;
+        const auto token=cancellation();
+        for(const auto& database:{QString("owned_search_first"),QString("owned_search_second")}) {
+            auto target=profile;target.database=database;auto db=connectDatabase(target);
+            const auto result=db->execute("{\"insert\":\"items\",\"documents\":[{\"nested\":{\"special_field\":\"literal%_needle\"}},{\"value\":\"other\"}]}",{},token);
+            QVERIFY2(result.error.isEmpty(),qPrintable(result.error));
+        }
+        DatabaseSearchRequest request{{},"%_needle",DatabaseSearchScope::Data};
+        auto result=searchDatabaseObjects(profile,{},request,{},true,token);
+        QCOMPARE(result.hits.size(),2);for(const auto& hit:result.hits){QCOMPARE(hit.matches,1);QVERIFY(!hit.previewSql.isEmpty());}
+        request.scope=DatabaseSearchScope::ObjectNames;request.text="special_field";
+        result=searchDatabaseObjects(profile,"owned_search_second",request,{},true,token);
+        QCOMPARE(result.hits.size(),1);QCOMPARE(result.hits.front().node.database,QString("owned_search_second"));
+    }
+
+    void databaseSearchDefaultsToAllAndFindsTableDefinitionsAndTriggers() {
+        using namespace navidog;
+        QTemporaryDir temp;
+        ConnectionProfile profile; profile.id="owned-all-search"; profile.name="Owned";
+        profile.database=temp.filePath("fixture.sqlite");
+        { QFile file(profile.database); QVERIFY(file.open(QIODevice::WriteOnly)); }
+        const auto token=cancellation(); auto db=connectDatabase(profile);
+        for (const auto& sql : QStringList{
+            "CREATE TABLE items(id INTEGER, special_field TEXT, other TEXT)",
+            "INSERT INTO items VALUES(1,'100%_needle','100%_needle'),(2,'100AAneedle',NULL)",
+            "CREATE VIEW item_view AS SELECT 'view_marker' AS marker",
+            "CREATE TRIGGER item_trigger AFTER INSERT ON items BEGIN SELECT 'trigger_marker'; END"})
+            QVERIFY2(db->executeDefinition(sql,{},token).error.isEmpty(),qPrintable(sql));
+        DatabaseSearchRequest request; QCOMPARE(request.scope,DatabaseSearchScope::All);
+        request.text="%_needle";
+        auto result=searchDatabaseObjects(profile,{},request,temp.filePath("cache.sqlite"),true,token);
+        auto item=std::find_if(result.hits.cbegin(),result.hits.cend(),[](const auto& hit){return hit.node.object=="items";});
+        QVERIFY(item!=result.hits.cend()); QCOMPARE(item->matches,1); QVERIFY(item->matchedIn.contains("数据"));
+        QVERIFY2(db->execute(item->previewSql,{},token).error.isEmpty(),qPrintable(item->previewSql));
+        request.text="special_field";
+        result=searchDatabase(profile,request,token);
+        item=std::find_if(result.hits.cbegin(),result.hits.cend(),[](const auto& hit){return hit.node.object=="items";});
+        QVERIFY(item!=result.hits.cend()); QVERIFY(item->matchedIn.contains("名称")); QVERIFY(item->matchedIn.contains("定义"));
+        request.scope=DatabaseSearchScope::ObjectDefinitions; request.text="trigger_marker";
+        result=searchDatabaseObjects(profile,{},request,temp.filePath("cache.sqlite"),false,token);
+        QCOMPARE(result.hits.size(),1); QCOMPARE(result.hits.front().node.kind,QString("trigger"));
+        request.scope=DatabaseSearchScope::Data;
+        result=searchDatabase(profile,request,token); QVERIFY(result.hits.isEmpty());
+        token->store(true);
+        QVERIFY(searchDatabaseObjects(profile,{},request,{},true,token).hits.isEmpty());
+    }
+
+    void duckDbSearchCoversSchemasCommentsDefinitionsAndMacros() {
+        using namespace navidog;
+        if(!availableDrivers().contains(DatabaseKind::DuckDb)) QSKIP("DuckDB not compiled");
+        QTemporaryDir temp; const auto token=cancellation();
+        ConnectionProfile profile; profile.id="owned-duckdb-search";profile.driver=DatabaseKind::DuckDb;profile.tls=false;
+        profile.database=temp.filePath("fixture.duckdb");
+        const auto fixture=qEnvironmentVariable("NAVIDOG_SEARCH_TEST_DUCKDB_FILE");
+        if(fixture.isEmpty())QSKIP("Set NAVIDOG_SEARCH_TEST_DUCKDB_FILE to an owned empty DuckDB fixture");
+        QVERIFY(QFile::copy(fixture,profile.database));
+        {
+            auto db=connectDatabase(profile);
+            for(const auto& sql:QStringList{"CREATE SCHEMA business", "CREATE TABLE main.items(value VARCHAR)",
+                "CREATE TABLE business.items(value VARCHAR)","INSERT INTO main.items VALUES('cross_schema_marker')",
+                "INSERT INTO business.items VALUES('cross_schema_marker')", "COMMENT ON TABLE business.items IS 'table_comment_marker'",
+                "COMMENT ON COLUMN business.items.value IS 'column_comment_marker'",
+                "CREATE MACRO business.owned_macro() AS 'macro_definition_marker'"})
+                QVERIFY2(db->execute(sql,{},token).error.isEmpty(),qPrintable(sql));
+        }
+        DatabaseSearchRequest request{{},"cross_schema_marker"};
+        const auto cache=temp.filePath("cache.sqlite");
+        auto result=searchDatabaseObjects(profile,{},request,cache,true,token);
+        QCOMPARE(result.hits.size(),2);
+        request.schema="business";request.scope=DatabaseSearchScope::Comments;request.text="column_comment_marker";
+        result=searchDatabaseObjects(profile,{},request,cache,false,token);
+        QCOMPARE(result.hits.size(),1);QCOMPARE(result.hits.front().node.schema,QString("business"));
+        request.schema="main";
+        QVERIFY(searchDatabaseObjects(profile,{},request,cache,false,token).hits.isEmpty());
+        request.schema.clear();request.scope=DatabaseSearchScope::ObjectDefinitions;request.text="macro_definition_marker";
+        result=searchDatabaseObjects(profile,{},request,cache,false,token);
+        QCOMPARE(result.hits.size(),1);QCOMPARE(result.hits.front().node.kind,QString("function"));
+    }
+
+    void databaseSearchCommentsPersistAndConnectionScopeCoversCachedDatabases() {
+        using namespace navidog;
+        QTemporaryDir temp; const auto path=temp.filePath("cache.sqlite");
+        const auto token=cancellation();
+        for (const auto kind : {DatabaseKind::MySQL,DatabaseKind::PostgreSQL,DatabaseKind::SQLServer,
+            DatabaseKind::MariaDB,DatabaseKind::TiDB,DatabaseKind::PolarDbMySql,DatabaseKind::PolarDbPostgres,
+            DatabaseKind::Doris,DatabaseKind::StarRocks,DatabaseKind::ClickHouse,DatabaseKind::CockroachDb,
+            DatabaseKind::YugabyteDb}) {
+            ConnectionProfile profile; profile.id=databaseKindKey(kind); profile.driver=kind; profile.database="first";
+            MetadataStore cache(path);
+            for (const auto& database : {QString("first"),QString("second")}) {
+                MetadataSnapshot snapshot; snapshot.driver=kind; snapshot.profileId=profile.id;
+                snapshot.identity=metadataIdentity(profile); snapshot.database=database;
+                snapshot.key=metadataKey(profile,database,{})+"-search";
+                snapshot.refreshedMs=QDateTime::currentMSecsSinceEpoch();
+                snapshot.tablesComplete=snapshot.columnsComplete=snapshot.routinesComplete=true;
+                snapshot.definitionsRead=snapshot.definitionsComplete=snapshot.commentsRead=snapshot.commentsComplete=true;
+                MetadataObject object; object.key="owned"; object.kind="table"; object.name="items";
+                object.schema=isMySqlFamily(kind)||isAnalyticalMySql(kind)||kind==DatabaseKind::ClickHouse?QString{}:QString("business");
+                object.database=database; object.comments="billing_marker"; object.definition="CREATE TABLE items(id INT)";
+                snapshot.objects<<object; cache.replace(snapshot);
+                auto restored=cache.load(snapshot.key); QVERIFY(restored); QVERIFY(restored->commentsRead);
+                QCOMPARE(restored->objects.front().comments,object.comments);
+            }
+            DatabaseSearchRequest request{{},"billing_marker",DatabaseSearchScope::Comments,DatabaseSearchMode::Exact};
+            const auto all=searchDatabaseObjects(profile,{},request,path,false,token);
+            QCOMPARE(all.hits.size(),2); QCOMPARE(all.cachedScopes,2);
+            const auto filtered=searchDatabaseObjects(profile,"second",request,path,false,token);
+            QCOMPARE(filtered.hits.size(),1); QCOMPARE(filtered.hits.front().node.database,QString("second"));
+            cache.invalidate(profile.id,"second");
+            QCOMPARE(searchDatabaseObjects(profile,{},request,path,false,token).hits.size(),1);
+        }
+        for (const auto kind : {DatabaseKind::SQLite,DatabaseKind::MySQL,DatabaseKind::PostgreSQL,DatabaseKind::Oracle,
+            DatabaseKind::OceanBase,DatabaseKind::SQLServer,DatabaseKind::MariaDB,DatabaseKind::TiDB,DatabaseKind::OceanBaseOracle,
+            DatabaseKind::Dameng,DatabaseKind::H2,DatabaseKind::Kingbase,DatabaseKind::UxDb,DatabaseKind::Redis,
+            DatabaseKind::PolarDbMySql,DatabaseKind::PolarDbPostgres,DatabaseKind::GaussDb,DatabaseKind::Db2,
+            DatabaseKind::DuckDb,DatabaseKind::ClickHouse,DatabaseKind::OpenGauss,DatabaseKind::MongoDb,
+            DatabaseKind::Doris,DatabaseKind::StarRocks,DatabaseKind::CockroachDb,DatabaseKind::YugabyteDb})
+            QVERIFY2(nodeActions("connection",false,kind).contains(NodeAction::SearchDatabase),qPrintable(databaseKindKey(kind)));
     }
 
     void objectSearchReusesDefinitionsAndHonorsInvalidation() {

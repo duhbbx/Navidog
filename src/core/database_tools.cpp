@@ -3,6 +3,7 @@
 #include "navidog/metadata_cache.hpp"
 #include "navidog/operation_timing.hpp"
 #include "table_design_internal.hpp"
+#include "database_search_internal.hpp"
 
 #include <QRegularExpression>
 #include <QMap>
@@ -61,17 +62,18 @@ QVector<TableDefinition> inventory(Database& db, const ConnectionProfile& profil
 }
 
 QString qualified(const CatalogNode& node, K driver) {
-    const auto prefix = isMySqlFamily(driver) ? node.database : node.schema;
+    const auto prefix = isMySqlFamily(driver) || isAnalyticalMySql(driver) || driver == K::ClickHouse ? node.database : node.schema;
     return (prefix.isEmpty() ? QString{} : quoteIdentifier(prefix, driver) + ".") +
            quoteIdentifier(node.object, driver);
 }
 
 bool searchable(const QString& declaredType, K driver) {
     const auto type = declaredType.toUpper();
-    if (driver == K::SQLite)
-        return !type.contains("BLOB");
+    if (driver == K::SQLite) return !type.contains("BLOB");
+    if (driver == K::ClickHouse) return !type.contains("AGGREGATEFUNCTION");
+    if (driver == K::DuckDb) return !type.contains("BLOB") && !type.contains("BITSTRING");
     static const QRegularExpression scalar(
-        R"(^(?:[N]?CHAR\w*|[N]?VARCHAR\w*|TINYTEXT|MEDIUMTEXT|LONGTEXT|[N]?TEXT|CLOB|NCLOB|UUID|UNIQUEIDENTIFIER|CITEXT|ENUM|SET|UROWID|ROWID|JSONB?|DATE|TIME\w*|SMALLDATETIME|DATETIME\w*|INT\w*|BIGINT|MEDIUMINT|SMALLINT|TINYINT|DECIMAL|NUMERIC|NUMBER|FLOAT|REAL|DOUBLE\w*|BINARY_FLOAT|BINARY_DOUBLE|MONEY|SMALLMONEY|BOOL\w*|BIT)(?:\b|\())");
+        R"(^(?:[N]?CHAR\w*|[N]?VARCHAR\w*|TINYTEXT|MEDIUMTEXT|LONGTEXT|[N]?TEXT|CLOB|NCLOB|STRING|VARCHAR2|NVARCHAR2|HUGEINT|UHUGEINT|UBIGINT|UINTEGER|USMALLINT|UTINYINT|INT8|INT16|INT32|INT64|INT128|UINT8|UINT16|UINT32|UINT64|UINT128|FLOAT32|FLOAT64|DECIMAL32|DECIMAL64|DECIMAL128|INET|INTERVAL|UUID|UNIQUEIDENTIFIER|CITEXT|ENUM|SET|UROWID|ROWID|JSONB?|DATE|TIME\w*|SMALLDATETIME|DATETIME\w*|INT\w*|BIGINT|MEDIUMINT|SMALLINT|TINYINT|DECIMAL|NUMERIC|NUMBER|FLOAT|REAL|DOUBLE\w*|BINARY_FLOAT|BINARY_DOUBLE|MONEY|SMALLMONEY|BOOL\w*|BIT)(?:\b|\())");
     return scalar.match(type).hasMatch();
 }
 
@@ -79,20 +81,23 @@ QString dataPredicate(const TableColumn& column, K driver, const DatabaseSearchR
     const auto name = quoteIdentifier(column.name, driver);
     const auto type = driver == K::SQLServer ? "NVARCHAR(MAX)" :
                       isMySqlFamily(driver) ? "CHAR CHARACTER SET utf8mb4" :
-                      usesOracleSql(driver) ? "VARCHAR2(4000)" : "TEXT";
+                      isAnalyticalMySql(driver) ? "STRING" : driver == K::ClickHouse ? "String" :
+                      usesOracleSql(driver) || driver == K::Dameng ? "VARCHAR2(4000)" :
+                      driver == K::Db2 ? "VARCHAR(32672)" : driver == K::H2 ? "VARCHAR" : "TEXT";
     const bool lob = usesOracleSql(driver) &&
         (column.type.compare("CLOB", Qt::CaseInsensitive) == 0 ||
          column.type.compare("NCLOB", Qt::CaseInsensitive) == 0);
     const auto value = lob ? "LOWER(" + name + ")" : "LOWER(CAST(" + name + " AS " + type + "))";
-    const auto needle = "LOWER(" + design::lit(request.text, driver) + ")";
+    const auto needle = "LOWER(" + search_detail::literal(request.text, driver) + ")";
     QString predicate;
     if (request.mode == DatabaseSearchMode::Exact) {
         predicate = lob ? "DBMS_LOB.COMPARE(" + value + ", TO_CLOB(" + needle + ")) = 0"
                         : value + " = " + needle;
     } else {
-        const auto position = (isMySqlFamily(driver) ? "LOCATE(" + needle + "," + value
+        const auto position = (isMySqlFamily(driver) || isAnalyticalMySql(driver) ? "LOCATE(" + needle + "," + value
             : driver == K::SQLServer ? "CHARINDEX(" + needle + "," + value
-            : driver == K::PostgreSQL ? "STRPOS(" + value + "," + needle
+            : usesPostgresCompatibleSql(driver) ? "STRPOS(" + value + "," + needle
+            : driver == K::ClickHouse ? "position(" + value + "," + needle
             : "INSTR(" + value + "," + needle) + ")";
         predicate = position + (request.mode == DatabaseSearchMode::StartsWith ? " = 1" : " > 0");
     }
@@ -113,6 +118,18 @@ QString optionName(const QString& value) {
     static const QRegularExpression valid(QStringLiteral("\\A[A-Za-z0-9_]+\\z"));
     require(valid.match(value).hasMatch(), "字符集或排序规则名称无效");
     return value;
+}
+}
+
+namespace search_detail {
+QString literal(QString text, DatabaseKind kind) {
+    if (isAnalyticalMySql(kind) || kind == K::ClickHouse)
+        return "unhex('"+QString::fromLatin1(text.toUtf8().toHex())+"')";
+    if (usesPostgresCompatibleSql(kind)) {
+        text.replace("\\","\\\\"); text.replace("'","''");
+        return "E'"+text+"'";
+    }
+    return design::lit(text,kind);
 }
 }
 
@@ -193,63 +210,28 @@ void applyDatabaseProperties(const ConnectionProfile& profile, const CatalogNode
 
 DatabaseSearchResult searchDatabase(const ConnectionProfile& profile, const DatabaseSearchRequest& request,
                                     const Cancellation& cancel, const DatabaseProgress& progress) {
-    const OperationTimer timing(TimedOperation::LoadCatalog);
-    require(!request.text.isEmpty() && request.text.size() <= 512 &&
-                    !request.text.contains(QChar::Null), "请输入长度不超过 512 的查找内容");
-    require(request.scope != DatabaseSearchScope::ObjectDefinitions, "对象定义请使用元数据查找");
-    auto target = profile;
-    target.readOnly = true;
-    target.advanced.initialSql.clear();
-    auto db = connectDatabase(target);
-    const auto tables = inventory(*db, target, request.schema, request.scope == DatabaseSearchScope::ObjectNames, cancel);
-    DatabaseSearchResult out;
-    for (const auto& table : tables) {
-        if (cancel->load()) break;
-        const auto& node = table.node;
-        if (progress) progress(++out.scanned, int(tables.size()));
-        else ++out.scanned;
-        if (request.scope == DatabaseSearchScope::ObjectNames) {
-            qint64 matches = nameMatches(node.object, request) ? 1 : 0;
-            for (const auto& column : table.columns)
-                if (nameMatches(column.name, request)) ++matches;
-            if (matches) out.hits.push_back({node, matches, {}, {}});
-            continue;
-        }
-
-        QStringList predicates;
-        for (const auto& column : table.columns)
-            if (searchable(column.type, target.driver))
-                predicates << dataPredicate(column, target.driver, request);
-        if (predicates.isEmpty()) {
-            ++out.skipped;
-            continue;
-        }
-        const auto from = " FROM " + qualified(node, target.driver) + " WHERE " + predicates.join(" OR ");
-        const auto count = db->execute((target.driver == K::SQLServer
-            ? "SELECT COUNT_BIG(*)" : "SELECT COUNT(*)") + from, {}, cancel);
-        if (count.cancelled || cancel->load()) break;
-        if (!count.error.isEmpty()) {
-            ++out.skipped;
-            if (out.warnings.size() < 10)
-                out.warnings << qualified(node, target.driver) + " · " + count.error.left(500);
-            continue;
-        }
-        const auto matches = count.rows.value(0).value(0).toLongLong();
-        if (!matches) continue;
-        auto sql = (target.driver == K::SQLServer ? "SELECT TOP (100) *" : "SELECT *") + from;
-        if (usesOracleSql(target.driver)) sql = "SELECT * FROM (" + sql + ") WHERE ROWNUM <= 100";
-        else if (target.driver != K::SQLServer) sql += " LIMIT 100";
-        out.hits.push_back({node, matches, sql + ";", {}});
-    }
-    return out;
+    auto result = searchDatabaseObjects(profile, profile.database, request, {}, true, cancel);
+    if (progress) progress(result.scanned, result.scanned);
+    return result;
 }
 
 DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, const QString& database,
                                            const DatabaseSearchRequest& request, const QString& cachePath,
                                            bool canRefresh, const Cancellation& cancel) {
     const OperationTimer timing(TimedOperation::LoadCatalog);
-    require(request.scope != DatabaseSearchScope::Data && !request.text.isEmpty() && request.text.size() <= 512 &&
+    require(!request.text.isEmpty() && request.text.size() <= 512 &&
             !request.text.contains(QChar::Null), "请输入长度不超过 512 的对象查找内容");
+    if (cancel->load()) return {};
+    if (isCommandDatabase(profile.driver)) {
+        if (canRefresh) return search_detail::commands(profile, database, request, cancel);
+        DatabaseSearchResult unavailable; unavailable.skipped=1;
+        unavailable.warnings << "此数据库的搜索需要先打开连接";
+        return unavailable;
+    }
+    const bool dataSearch = request.scope == DatabaseSearchScope::Data || request.scope == DatabaseSearchScope::All;
+    const bool namesSearch = request.scope == DatabaseSearchScope::ObjectNames || request.scope == DatabaseSearchScope::All;
+    const bool definitionsSearch = request.scope == DatabaseSearchScope::ObjectDefinitions || request.scope == DatabaseSearchScope::All;
+    const bool commentsSearch = request.scope == DatabaseSearchScope::Comments || request.scope == DatabaseSearchScope::All;
     DatabaseSearchResult out;
     const auto warn = [&](const QString& message) {
         ++out.skipped;
@@ -260,12 +242,16 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
         if (!cachePath.isEmpty()) cache = std::make_unique<MetadataStore>(cachePath);
     } catch (const std::exception&) { warn("本地元数据缓存暂不可用"); }
     auto target = profile;
-    target.readOnly = true;
+    // Only request a driver-enforced read-only session where one is supported.
+    // Other adapters execute the fixed catalog/SELECT queries with the account's permissions.
+    target.readOnly = profile.readOnly || isFileDatabase(profile.driver) ||
+        isMySqlFamily(profile.driver) || usesNativePostgres(profile.driver);
     target.advanced.initialSql.clear();
     target.advanced.connectTimeout = qBound(1, target.advanced.connectTimeout, 5);
     const bool oracle = usesOracleSql(profile.driver);
-    const bool sqlite = profile.driver == K::SQLite;
-    const auto schemaFilter = isMySqlFamily(profile.driver) || sqlite ? QString{} : request.schema;
+    const bool sqlite = isFileDatabase(profile.driver);
+    const bool service = usesSchemaAtConnection(profile.driver);
+    const auto schemaFilter = isMySqlFamily(profile.driver) || isAnalyticalMySql(profile.driver) || profile.driver == K::SQLite ? QString{} : request.schema;
     using Scope = QPair<QString, QString>;
     QMap<Scope, QStringList> candidates;
     const auto addScope = [&](const QString& db, const QString& schema) {
@@ -274,18 +260,18 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     };
     if (cache) try {
         for (const auto& scope : cache->searchScopes(profile)) {
-            if ((oracle || sqlite) && scope.first != profile.database) continue;
-            if (!oracle && !sqlite && !database.isEmpty() && scope.first != database) continue;
+            if ((service || sqlite) && scope.first != profile.database) continue;
+            if (!service && !sqlite && !database.isEmpty() && scope.first != database) continue;
             if (oracle && !schemaFilter.isEmpty() && scope.second != schemaFilter) continue;
             // The default Oracle snapshot represents one implicit owner, not the whole service.
             addScope(scope.first, oracle && scope.second.isEmpty() ? profile.user.toUpper() : scope.second);
             if (oracle && scope.second.isEmpty()) candidates[{scope.first, profile.user.toUpper()}] << QString{};
         }
     } catch (const std::exception&) { warn("无法读取本地对象索引"); }
-    const bool wholeConnection = oracle ? schemaFilter.isEmpty() : !sqlite && database.isEmpty();
+    const bool wholeConnection = oracle ? schemaFilter.isEmpty() : !service && !sqlite && database.isEmpty();
     std::unique_ptr<Database> discovery;
     if (!wholeConnection) {
-        const auto db = oracle || sqlite ? profile.database : database;
+        const auto db = service || sqlite ? profile.database : database;
         auto& variants = candidates[{db, oracle ? schemaFilter : QString{}}];
         if (variants.isEmpty()) variants << (oracle ? schemaFilter : QString{});
     } else if (canRefresh && !cancel->load()) {
@@ -299,21 +285,25 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                     if (!candidates.contains({profile.database, owner})) addScope(profile.database, owner);
                 }
             } else {
-                const auto namespaces = loadCatalog(*discovery, target, {}, cancel);
+                CatalogNode root; root.kind = "connection";
+                const auto namespaces = loadCatalog(*discovery, target, root, cancel);
                 require(namespaces.error.isEmpty(), namespaces.error);
                 if (namespaces.truncated) warn("连接目录已达到读取上限");
                 for (const auto& node : namespaces.nodes) {
                     if (node.kind != "database") continue;
-                    if (profile.driver == K::PostgreSQL && node.database == "template1") continue;
+                    if (usesNativePostgres(profile.driver) && node.database.startsWith("template")) continue;
                     if (!candidates.contains({node.database, {}})) addScope(node.database, {});
                 }
             }
         } catch (const std::exception& e) { warn("无法读取连接目录：" + QString::fromUtf8(e.what())); }
     }
+    if (candidates.isEmpty() && canRefresh && !cancel->load()) addScope(profile.database, oracle ? profile.user.toUpper() : QString{});
+    discovery.reset();
     auto scopes = candidates.keys();
     const Scope preferred{profile.database, oracle ? profile.user.toUpper() : QString{}};
     if (scopes.removeAll(preferred)) scopes.prepend(preferred);
     qint64 resultBytes = 0;
+    if (dataSearch && !canRefresh) warn("数据搜索需要打开连接，当前仅搜索已缓存的对象");
     constexpr int hitLimit = 2000;
     for (const auto& scope : scopes) {
         if (cancel->load()) break;
@@ -326,7 +316,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                 for (const auto& candidate : {key, key + "-search"}) {
                     auto read = cache->load(candidate);
                     const auto now = QDateTime::currentMSecsSinceEpoch();
-                    if (!read || !read->definitionsRead || read->invalidated || read->refreshedMs > now ||
+                    if (!read || !read->definitionsRead || (commentsSearch && !read->commentsRead && canRefresh) || read->invalidated || read->refreshedMs > now ||
                         now - read->refreshedMs >= MetadataSnapshot::ttlMs) continue;
                     if (!snapshot || read->refreshedMs > snapshot->refreshedMs) snapshot = std::move(read);
                 }
@@ -336,9 +326,8 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
         else if (canRefresh) {
             try {
                 const auto generation = cache ? cache->generation(profile.id) : -1;
-                auto db = discovery && (oracle || isMySqlFamily(profile.driver))
-                    ? std::unique_ptr<Database>{} : connectDatabase(target);
-                auto fresh = collectMetadata(db ? *db : *discovery, target, scope.second, cancel, true);
+                auto db = connectDatabase(target);
+                auto fresh = search_detail::collect(*db, target, scope.second, cancel);
                 fresh.key += "-search";
                 snapshot = std::make_shared<const MetadataSnapshot>(std::move(fresh));
                 ++out.refreshedScopes;
@@ -348,43 +337,88 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
         }
         if (!snapshot) continue;
         if (!snapshot->tablesComplete || !snapshot->routinesComplete || !snapshot->columnsComplete ||
-            (request.scope == DatabaseSearchScope::ObjectDefinitions && !snapshot->definitionsComplete) ||
+            (definitionsSearch && !snapshot->definitionsComplete) || (commentsSearch && !snapshot->commentsComplete) ||
             (request.scope == DatabaseSearchScope::ObjectNames && !snapshot->objectWarning.isEmpty()))
             warn(name + " · 部分元数据超过读取限制或服务器未返回定义");
+        std::unique_ptr<Database> dataDb;
+        bool dataUnavailable = !canRefresh;
         for (const auto& object : snapshot->objects) {
             if (cancel->load()) break;
             const bool relation = object.kind == "table" || object.kind == "view" || object.kind == "materializedView";
             const bool routine = object.kind == "function" || object.kind == "procedure";
-            if (request.scope == DatabaseSearchScope::ObjectDefinitions && !relation && !routine) continue;
+            if (request.scope == DatabaseSearchScope::Data && !relation) continue;
             if (object.kind == "database" && object.name != scope.first) continue;
             const auto owner = object.kind == "schema" ? object.name : object.schema;
             if (!schemaFilter.isEmpty() && owner != schemaFilter) continue;
             if (oracle && owner != scope.second) continue;
-            if (wholeConnection && profile.driver == K::PostgreSQL &&
+            if (wholeConnection && usesPostgresCompatibleSql(profile.driver) &&
                 (object.schema == "pg_catalog" || object.schema == "information_schema")) continue;
-            if (sqlite && routine) continue; // Built-in SQLite functions have no database object identity.
+            if (profile.driver == K::SQLite && routine) continue; // Built-in SQLite functions have no database object identity.
             ++out.scanned;
-            qint64 matches = 0;
-            if (request.scope == DatabaseSearchScope::ObjectDefinitions) {
-                matches = !object.definition.isEmpty() && nameMatches(object.definition, request) ? 1 : 0;
-            } else {
-                matches = nameMatches(object.name, request) ? 1 : 0;
-                if (relation) for (const auto& column : object.columns)
-                    matches += nameMatches(column.name, request) ? 1 : 0;
-            }
-            if (!matches) continue;
-            resultBytes += 2LL * (object.definition.size() + object.name.size() + object.schema.size() + object.database.size());
-            if (out.hits.size() >= hitLimit || resultBytes > 8 * 1024 * 1024) {
-                warn("结果达到显示上限，请缩小搜索范围");
-                return out;
-            }
             CatalogNode node;
             node.kind = object.kind;
             node.name = node.object = object.name;
-            node.database = sqlite || oracle ? QString{} : object.database;
-            node.schema = isMySqlFamily(profile.driver) ? QString{} : owner;
+            node.database = sqlite || service ? QString{} : object.database;
+            node.schema = isMySqlFamily(profile.driver) || isAnalyticalMySql(profile.driver) ? QString{} : owner;
             if (!relation && !routine) node.detail = object.type;
-            out.hits.push_back({node, matches, {}, object.definition});
+            QStringList matched;
+            qint64 matches = 0;
+            if (namesSearch) {
+                qint64 names = nameMatches(object.name, request) ? 1 : 0;
+                if (relation) for (const auto& column : object.columns)
+                    names += nameMatches(column.name, request) ? 1 : 0;
+                if (names) { matches += names; matched << "名称 / 字段"; }
+            }
+            if (definitionsSearch && !object.definition.isEmpty() && nameMatches(object.definition, request)) {
+                ++matches; matched << "定义";
+            }
+            const auto commentLines = object.comments.split('\n');
+            if (commentsSearch && !object.comments.isEmpty() && (nameMatches(object.comments, request) ||
+                std::any_of(commentLines.cbegin(), commentLines.cend(),
+                    [&](const auto& text) { return nameMatches(text,request); }))) {
+                ++matches; matched << "注释";
+            }
+            QString preview;
+            if (dataSearch && relation && !dataUnavailable && !cancel->load()) {
+                try {
+                    if (!dataDb) dataDb = connectDatabase(target);
+                    QStringList predicates;
+                    for (const auto& column : object.columns)
+                        if (searchable(column.type, target.driver)) {
+                            TableColumn field; field.name = column.name; field.type = column.type;
+                            predicates << dataPredicate(field, target.driver, request);
+                        }
+                    if (!predicates.isEmpty()) {
+                        const auto from = " FROM " + qualified(node,target.driver) + " WHERE " + predicates.join(" OR ");
+                        const auto count = dataDb->execute((target.driver == K::SQLServer ? "SELECT COUNT_BIG(*)" : "SELECT COUNT(*)")+from,
+                            {1,4096,1024},cancel);
+                        if (!count.error.isEmpty()) warn(name+" / "+object.name+" · "+count.error);
+                        else if (!count.cancelled && !cancel->load()) {
+                            const auto records = count.rows.value(0).value(0).toLongLong();
+                            if (records > 0) {
+                                matches += records; matched << "数据";
+                                preview = (target.driver == K::SQLServer ? "SELECT TOP (100) *" : "SELECT *")+from;
+                                if (usesOracleSql(target.driver) || target.driver == K::Dameng)
+                                    preview = "SELECT * FROM ("+preview+") WHERE ROWNUM <= 100";
+                                else if (target.driver == K::Db2) preview += " FETCH FIRST 100 ROWS ONLY";
+                                else if (target.driver != K::SQLServer) preview += " LIMIT 100";
+                                preview += ";";
+                            }
+                        }
+                    }
+                } catch (const std::exception& e) {
+                    warn(name+" / "+object.name+" · "+QString::fromUtf8(e.what()));
+                    if (!dataDb) dataUnavailable = true;
+                }
+            }
+            if (!matches || cancel->load()) continue;
+            const auto excerpt = matched.contains("注释") ? object.comments.left(4096) : QString{};
+            const auto definition = preview.isEmpty() ? object.definition : QString{};
+            resultBytes += 2LL * (definition.size()+preview.size()+excerpt.size()+object.name.size()+object.schema.size()+object.database.size());
+            if (out.hits.size() >= hitLimit || resultBytes > 8*1024*1024) {
+                warn("结果达到显示上限，请缩小搜索范围"); return out;
+            }
+            out.hits.push_back({node,matches,preview,definition,matched.join("、"),excerpt});
         }
     }
     if (!out.cachedScopes && !out.refreshedScopes && !cancel->load() && !canRefresh)

@@ -4,6 +4,7 @@
 #include "navidog/credentials.hpp"
 #include "navidog/metadata_cache.hpp"
 #include "navidog/database.hpp"
+#include "navidog/database_tools.hpp"
 #include "navidog/query_context.hpp"
 #include "navidog/query_plan.hpp"
 #include "navidog/estimated_plan.hpp"
@@ -254,6 +255,27 @@ private slots:
             auto removed=changeCatalogObject(p,n,CatalogObjectChange::Drop,token);QVERIFY2(removed.applied,qPrintable(removed.error));
             QCOMPARE(loadCatalog(*db,p,folder,token).nodes.size(),0);
         }catch(const std::exception& e){QFAIL(e.what());}
+    }
+    void h2SearchIncludesOtherSchemasAndComments() {
+        const auto jar=qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_JAR");
+        if(jar.isEmpty())QSKIP("Set NAVIDOG_JDBC_TEST_H2_JAR for an owned H2 fixture");
+        QTemporaryDir temp;const auto token=cancellation();const auto path=temp.filePath("search");
+        const JdbcConnectionSpec setup{jar,"org.h2.Driver","jdbc:h2:file:"+path,{{"user","sa"}},sql::Dialect::PostgreSQL,5,5};
+        auto create=connectJdbc(setup);
+        for(const auto& text:QStringList{"CREATE SCHEMA OTHER", "CREATE TABLE PUBLIC.ITEMS(VALUE_TEXT VARCHAR(100))",
+            "CREATE TABLE OTHER.ITEMS(VALUE_TEXT VARCHAR(100))", "INSERT INTO PUBLIC.ITEMS VALUES('h2_search_marker')",
+            "INSERT INTO OTHER.ITEMS VALUES('h2_search_marker')", "COMMENT ON COLUMN OTHER.ITEMS.VALUE_TEXT IS 'h2_comment_marker'"})
+            QVERIFY2(create->execute(text,{},token).error.isEmpty(),qPrintable(text));
+        create.reset();
+        ConnectionProfile profile;profile.id="owned-h2-search";profile.driver=DatabaseKind::H2;profile.h2File=true;
+        profile.database=path+".mv.db";profile.user="sa";profile.jdbcDriverJar=jar;profile.tls=false;
+        DatabaseSearchRequest request{{},"h2_search_marker",DatabaseSearchScope::Data};
+        const auto cache=temp.filePath("cache.sqlite");
+        auto result=searchDatabaseObjects(profile,{},request,cache,true,token);
+        QVERIFY2(result.hits.size()==2,qPrintable(result.warnings.join('\n')+QString(" scanned=%1 scopes=%2").arg(result.scanned).arg(result.refreshedScopes)));
+        request.schema="OTHER";request.scope=DatabaseSearchScope::Comments;request.text="h2_comment_marker";
+        result=searchDatabaseObjects(profile,{},request,cache,false,token);
+        QCOMPARE(result.hits.size(),1);QCOMPARE(result.hits.front().node.schema,QString("OTHER"));
     }
     void h2ConnectionCatalogAndAlter() {
         const auto jar = qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_JAR");

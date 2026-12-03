@@ -198,6 +198,11 @@ MetadataStore::MetadataStore(const QString &path)
           "CREATE TABLE IF NOT EXISTS object_definitions(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
           "source TEXT NOT NULL CHECK(length(source)<=65536),PRIMARY KEY(scope,object_key),"
           "FOREIGN KEY(scope,object_key) REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
+          "CREATE TABLE IF NOT EXISTS search_comment_scopes(scope TEXT PRIMARY KEY REFERENCES scopes(cache_key) "
+          "ON DELETE CASCADE,complete INTEGER NOT NULL);"
+          "CREATE TABLE IF NOT EXISTS search_comments(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
+          "content TEXT NOT NULL CHECK(length(content)<=65536),PRIMARY KEY(scope,object_key),"
+          "FOREIGN KEY(scope,object_key) REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
           "CREATE TABLE IF NOT EXISTS metadata_generations(profile_id TEXT PRIMARY KEY,generation INTEGER NOT NULL);"
           "PRAGMA user_version=1;");
   for (const auto &suffix : {QString{}, QString("-wal"), QString("-shm")})
@@ -348,6 +353,25 @@ MetadataSnapshotPtr MetadataStore::load(const QString &key) {
       }
     }
   }
+  {
+    Stmt comments(d->db, "SELECT complete FROM search_comment_scopes WHERE scope=?");
+    comments.bind(1, key);
+    if (comments.row()) {
+      out->commentsRead = true;
+      out->commentsComplete = comments.number(0);
+      Stmt text(d->db, "SELECT object_key,content FROM search_comments WHERE scope=?");
+      text.bind(1, key);
+      while (text.row()) {
+        const auto index = positions.value(text.text(0), -1);
+        if (index < 0) continue;
+        auto content = text.text(1);
+        loadedBytes += 2LL * content.size();
+        if (loadedBytes > 24 * 1024 * 1024)
+          throw std::runtime_error("metadata comments exceed cache byte limit");
+        out->objects[index].comments = std::move(content);
+      }
+    }
+  }
   try {
     Stmt statScope(d->db, "SELECT refreshed_ms,complete,warning FROM "
                           "planner_stat_scopes WHERE scope=?");
@@ -492,6 +516,13 @@ void MetadataStore::replace(const MetadataSnapshot &s, qint64 expectedGeneration
       definitions.bind(2, s.definitionsComplete);
       definitions.done();
     }
+    if (s.commentsRead) {
+      Stmt comments(d->db, "INSERT INTO search_comment_scopes VALUES(?,?)");
+      comments.bind(1, s.key);
+      comments.bind(2, s.commentsComplete);
+      comments.done();
+    }
+    Stmt comment(d->db, "INSERT INTO search_comments VALUES(?,?,?)");
     Stmt object(d->db, "INSERT INTO objects VALUES(?,?,?,?,?,?,?,?,?,?)"),
         member(d->db, "INSERT INTO members VALUES(?,?,?,?,?,?,?,?,?)"),
         resultColumn(d->db, "INSERT INTO routine_result_columns VALUES(?,?,?,?,?)"),
@@ -523,6 +554,15 @@ void MetadataStore::replace(const MetadataSnapshot &s, qint64 expectedGeneration
       object.bind(9, o.maxArgs);
       object.bind(10, o.variadic);
       object.done();
+      if (s.commentsRead && !o.comments.isEmpty()) {
+        bytes += 2LL * o.comments.size();
+        if (o.comments.size() > 65536 || bytes > 16 * 1024 * 1024)
+          throw std::runtime_error("metadata comments exceed cache byte limit");
+        comment.bind(1, s.key);
+        comment.bind(2, o.key);
+        comment.bind(3, o.comments);
+        comment.done();
+      }
       if (!o.packageName.isEmpty()) {
         packageName.bind(1, s.key);
         packageName.bind(2, o.key);

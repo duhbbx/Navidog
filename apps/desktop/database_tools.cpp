@@ -43,7 +43,7 @@ QString searchObjectKind(const QString& kind) {
         {"table", "表"}, {"view", "视图"}, {"materializedView", "物化视图"}, {"function", "函数"},
         {"procedure", "存储过程"}, {"database", "数据库"}, {"schema", "Schema"}, {"index", "索引"},
         {"sequence", "序列"}, {"trigger", "触发器"}, {"event", "事件"}, {"type", "类型"},
-        {"synonym", "同义词"}, {"package", "包"}};
+        {"synonym", "同义词"}, {"package", "包"}, {"redisKey", "键"}, {"mongoCollection", "集合"}};
     return labels.value(kind, kind);
 }
 
@@ -211,11 +211,11 @@ public:
         term_->setMaxLength(512);
         scope_ = new ui::Select;
         scope_->setObjectName("databaseSearchScope");
-        scope_->addItem("表数据", int(DatabaseSearchScope::Data));
+        scope_->addItem("全部（数据、名称、字段、定义、注释）", int(DatabaseSearchScope::All));
+        scope_->addItem("表数据 / 文档 / 键值", int(DatabaseSearchScope::Data));
         scope_->addItem("对象和字段名称", int(DatabaseSearchScope::ObjectNames));
-        scope_->addItem("视图、函数和存储过程定义", int(DatabaseSearchScope::ObjectDefinitions));
-        if (node.kind == "connection" || (node.database.isEmpty() && node.schema.isEmpty()))
-            scope_->setCurrentIndex(scope_->findData(int(DatabaseSearchScope::ObjectNames)));
+        scope_->addItem("对象定义（表、视图、函数、存储过程等）", int(DatabaseSearchScope::ObjectDefinitions));
+        scope_->addItem("表、字段和对象注释", int(DatabaseSearchScope::Comments));
         mode_ = new ui::Select;
         mode_->addItem("包含", int(DatabaseSearchMode::Contains));
         mode_->addItem("开头匹配", int(DatabaseSearchMode::StartsWith));
@@ -239,6 +239,7 @@ public:
         auto *results = new QVBoxLayout;
         status_ = new QLabel("输入查找内容开始搜索");
         status_->setObjectName("databaseSearchStatus");
+        status_->setTextFormat(Qt::PlainText);
         status_->setWordWrap(true);
         results->addWidget(status_);
         grid_ = new ui::ObjectGrid;
@@ -319,7 +320,7 @@ private:
     void resetResults() {
         hits_.clear();
         model_->clear();
-        model_->setHorizontalHeaderLabels({"名称", "匹配数量", "类型", "数据库", "Schema"});
+        model_->setHorizontalHeaderLabels({"名称", "匹配数量", "类型", "数据库", "Schema", "命中范围", "摘要"});
     }
 
     void updateControls() {
@@ -329,16 +330,15 @@ private:
         term_->setEnabled(!active);
         scope_->setEnabled(!active);
         mode_->setEnabled(!active);
-        const bool hasDatabase = kind != K::SQLite && kind != K::Unknown && !usesSchemaAtConnection(kind);
-        const bool hasSchema = kind == K::PostgreSQL || kind == K::SQLServer || usesSchemaAtConnection(kind);
+        const bool hasDatabase = !isFileDatabase(kind) && kind != K::Unknown && !usesSchemaAtConnection(kind);
+        const bool hasSchema = usesNativePostgres(kind) || kind == K::SQLServer || kind == K::DuckDb || usesSchemaAtConnection(kind);
         database_->setVisible(hasDatabase);
         databaseLabel_->setVisible(hasDatabase);
         schema_->setVisible(hasSchema);
         schemaLabel_->setVisible(hasSchema);
         database_->setEnabled(!active && hasDatabase);
         schema_->setEnabled(!active && hasSchema);
-        const bool objectSearch = DatabaseSearchScope(scope_->currentData().toInt()) != DatabaseSearchScope::Data;
-        database_->lineEdit()->setPlaceholderText(objectSearch ? "留空查找所有数据库" : "留空使用连接默认数据库");
+        database_->lineEdit()->setPlaceholderText("留空查找连接下所有数据库");
         search_->setEnabled(!active && !profileId.isEmpty() && !term_->text().isEmpty());
         stop_->setEnabled(active);
     }
@@ -348,29 +348,23 @@ private:
         CatalogNode node;
         const auto type = DatabaseSearchScope(scope_->currentData().toInt());
         const auto kind = drivers_.value(profileId);
-        const bool objectSearch = type != DatabaseSearchScope::Data;
+        const bool objectSearch = type != DatabaseSearchScope::Data && type != DatabaseSearchScope::All && !isCommandDatabase(kind);
         const auto databaseName = database_->isVisible() ? database_->currentText().trimmed() : QString{};
-        if (!objectSearch) node.database = databaseName;
         auto profile = lookup_(profileId, node, !objectSearch);
         if (!profile) return;
-        if (!objectSearch && kind != K::SQLite && !usesSchemaAtConnection(kind) && profile->database.isEmpty()) {
-            status_->setText("请选择或输入要搜索的数据库名称");
-            return;
-        }
         resetResults();
         const DatabaseSearchRequest request{schema_->isEnabled() ? schema_->currentText() : QString{}, term_->text(),
             type, DatabaseSearchMode(mode_->currentData().toInt())};
         const auto cancel = cancel_ = cancellation();
-        const bool canRefresh = kind == K::SQLite || !profile->password.isEmpty() || profile->savePassword ||
+        const bool canRefresh = isFileDatabase(kind) || (kind == K::H2 && profile->h2File) || !profile->password.isEmpty() || profile->savePassword ||
             profile->credentialSource == CredentialSource::Passwordless ||
             (usesOracleSql(kind) && profile->oracle.externalAuthentication);
         updateControls();
         status_->setText("正在读取目录和搜索…");
-        runDatabaseJob(this, [profile = *profile, request, cancel, objectSearch, databaseName,
+        runDatabaseJob(this, [profile = *profile, request, cancel, databaseName,
                               canRefresh, cachePath = cachePath_] {
-            if (objectSearch) return searchDatabaseObjects(profile, databaseName, request, cachePath, canRefresh, cancel);
-            return searchDatabase(profile, request, cancel);
-        }, [this, cancel, objectSearch](std::optional<DatabaseSearchResult> result, const QString& error) {
+            return searchDatabaseObjects(profile, databaseName, request, cachePath, canRefresh, cancel);
+        }, [this, cancel](std::optional<DatabaseSearchResult> result, const QString& error) {
             cancel_.reset();
             updateControls();
             if (!result) {
@@ -381,12 +375,13 @@ private:
             for (const auto& hit : std::as_const(hits_)) {
                 model_->appendRow({new QStandardItem(relationName(hit.node)),
                                    new QStandardItem(QString::number(hit.matches)), new QStandardItem(searchObjectKind(hit.node.kind)),
-                                   new QStandardItem(hit.node.database), new QStandardItem(hit.node.schema)});
+                                   new QStandardItem(hit.node.database), new QStandardItem(hit.node.schema),
+                                   new QStandardItem(hit.matchedIn), new QStandardItem(hit.excerpt)});
             }
             auto summary = QString("%1 · 已检查 %2 个对象 · 匹配 %3 个 · 跳过 %4 个")
                 .arg(cancel->load() ? "已停止" : "搜索完成").arg(result->scanned)
                 .arg(hits_.size()).arg(result->skipped);
-            if (objectSearch) summary += QString(" · 缓存 %1 个范围 · 实时读取 %2 个范围")
+            summary += QString(" · 缓存 %1 个范围 · 实时读取 %2 个范围")
                 .arg(result->cachedScopes).arg(result->refreshedScopes);
             if (!result->warnings.isEmpty()) summary += "\n" + result->warnings.front();
             status_->setText(summary);
@@ -496,13 +491,18 @@ void MainWindow::openDatabaseSearch(const QString& id, const navidog::CatalogNod
         const auto target = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto& p) { return p.id == profile; });
         if (target == profiles_.cend()) return;
         const auto& relation = hit.node;
-        const bool relationType = relation.kind == "table" || relation.kind == "view" || relation.kind == "materializedView";
-        if (!hit.definition.isEmpty() || !relationType) {
+        const bool relationType = relation.kind == "table" || relation.kind == "view" || relation.kind == "materializedView" ||
+                                  relation.kind == "mongoCollection" || relation.kind == "redisKey";
+        if ((!hit.definition.isEmpty() || !relationType || !hit.excerpt.isEmpty()) && hit.previewSql.isEmpty()) {
             auto *dialog = new navidog::ui::Dialog(pane);
             dialog->setAttribute(Qt::WA_DeleteOnClose);
             dialog->setWindowTitle("对象定义 · " + relationName(relation));
             dialog->resize(780, 520);
             auto *layout = new QVBoxLayout(dialog);
+            if (!hit.excerpt.isEmpty()) {
+                auto *comments = new QPlainTextEdit(dialog);
+                comments->setReadOnly(true); comments->setPlainText(hit.excerpt); layout->addWidget(comments);
+            }
             if (hit.definition.isEmpty()) {
                 const auto location = QStringList{relation.database, relation.schema}.join(" / ");
                 const auto member = relation.detail.isEmpty() ? QString{} : "\n所属对象  " + relation.detail;
@@ -525,6 +525,7 @@ void MainWindow::openDatabaseSearch(const QString& id, const navidog::CatalogNod
                      navidog::WorkspaceTabKind::Query, relation.schema);
         } else {
             newQuery(hit.previewSql, profile, relation.database, navidog::WorkspaceTabKind::Query, relation.schema);
+            if (relation.kind == "redisKey") currentPane()->setProperty("redisPreviewKey",relation.key);
             runCurrent();
         }
     };

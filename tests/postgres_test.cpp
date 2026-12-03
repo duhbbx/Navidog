@@ -63,6 +63,33 @@ private slots:
         started_=true; profile_.id="owned-pg-test"; profile_.name="Owned temporary PG"; profile_.driver=navidog::DatabaseKind::PostgreSQL;
         profile_.host=dir_.path(); profile_.port=55438; profile_.database="postgres"; profile_.user="navidog_test"; profile_.tls=false;
     }
+    void connectionSearchIncludesOtherDatabasesCommentsAndData() {
+        using namespace navidog;
+        const auto token=cancellation(); auto db=connectDatabase(profile_);
+        QVERIFY(db->execute("CREATE DATABASE owned_search_second",{},token).error.isEmpty());
+        for (const auto& database : {QString("postgres"),QString("owned_search_second")}) {
+            auto profile=profile_; profile.database=database; auto fixture=connectDatabase(profile);
+            for (const auto& sql : QStringList{"CREATE SCHEMA owned_search_scope",
+                "CREATE TABLE owned_search_scope.items(id INT, value TEXT)",
+                "INSERT INTO owned_search_scope.items VALUES(1,'cross_db_marker')",
+                "COMMENT ON COLUMN owned_search_scope.items.value IS 'column_comment_marker'",
+                "CREATE VIEW owned_search_scope.summary AS SELECT 'definition_marker'::text AS value"})
+                QVERIFY2(fixture->execute(sql,{},token).error.isEmpty(),qPrintable(sql));
+        }
+        QTemporaryDir temp;
+        DatabaseSearchRequest request{"owned_search_scope","cross_db_marker"};
+        auto result=searchDatabaseObjects(profile_,{},request,temp.filePath("cache.sqlite"),true,token);
+        QCOMPARE(result.hits.size(),2);
+        QSet<QString> databases;
+        for (const auto& hit:result.hits) {databases.insert(hit.node.database); QCOMPARE(hit.matches,1);}
+        QVERIFY(databases.contains("postgres")); QVERIFY(databases.contains("owned_search_second"));
+        request.scope=DatabaseSearchScope::Comments;request.text="column_comment_marker";
+        result=searchDatabaseObjects(profile_,"owned_search_second",request,temp.filePath("cache.sqlite"),false,token);
+        QCOMPARE(result.hits.size(),1); QVERIFY(result.hits.front().excerpt.contains(request.text));
+        request.scope=DatabaseSearchScope::ObjectDefinitions;request.text="definition_marker";
+        result=searchDatabaseObjects(profile_,{},request,temp.filePath("cache.sqlite"),false,token);
+        QCOMPARE(result.hits.size(),2);
+    }
     void querySafetyRebindsPostgresParametersInsideSelectedSchema() {
         using namespace navidog;
         auto db = connectDatabase(profile_);
