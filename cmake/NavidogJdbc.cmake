@@ -32,8 +32,9 @@ add_custom_command(OUTPUT "${navidog_jdbc_jar}"
     COMMAND "${Java_JAVAC_EXECUTABLE}" --release 17 -encoding UTF-8 -d "${navidog_jdbc_classes}"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/drivers/jdbc/Bridge.java"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/drivers/jdbc/DamengTls.java"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/drivers/jdbc/Neo4jGraph.java"
     COMMAND "${Java_JAR_EXECUTABLE}" --create --file "${navidog_jdbc_jar}" -C "${navidog_jdbc_classes}" .
-    DEPENDS src/drivers/jdbc/Bridge.java src/drivers/jdbc/DamengTls.java "${Java_JAVAC_EXECUTABLE}"
+    DEPENDS src/drivers/jdbc/Bridge.java src/drivers/jdbc/DamengTls.java src/drivers/jdbc/Neo4jGraph.java "${Java_JAVAC_EXECUTABLE}"
     VERBATIM)
 add_custom_target(navidog-jdbc DEPENDS "${navidog_jdbc_jar}")
 add_dependencies(navidog navidog-jdbc)

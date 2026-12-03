@@ -4,6 +4,8 @@
 
 | 项目 | 连接路径 | 已验证范围 |
 | --- | --- | --- |
+| Neo4j 5.26.34 Community | Neo4j 官方 JDBC Full Bundle 6.9.1，经 Bolt | 自建实例验证认证、Cypher、数据库、节点标签、关系类型、路径、精确整数、有界结果和只读路由拒绝写入。表格保留原始图结构，图页显示节点和关系。TLS 与企业集群路由待验收。 [Neo4j JDBC](https://neo4j.com/docs/jdbc-manual/current/) |
+| OceanBase CE 4.3.5.5 MySQL 模式 | libmysqlclient；官方 Connector/C 单独验证租户识别 | 自建实例用 `root@test` 通过查询、表与列目录、表组和本地索引验证，Oracle 模式识别后明确拒绝 MySQL 租户。Oracle 模式实际租户认证、目录和长字段仍需要企业实例。 |
 | Apache IoTDB 2.0.11 | 官方 C++ Session SDK 2.0.11 | 自建 IoTDB 独立会话验证树模型数据库、设备、带空格的路径、测点，以及表模型初始数据库、字段类别、DDL 和 BLOB。两种模型验证时间窗、精确 INT64 和行上限。时间戳保留服务端整数刻度。RPC 仍在等待时的主动取消与直连 TLS 待验收。 [IoTDB C++ Session](https://iotdb.apache.org/UserGuide/latest-Table/API/Programming-Cpp-Native-API_apache.html) |
 | Apache Cassandra 4.1.9 | Apache Cassandra C/C++ 2.17.1 | 自建实例验证 CQL、Keyspace、表、分区键/聚簇键、绑定、DECIMAL、VARINT、BLOB、一致性级别和两页结果。独立 TLS 实例验证 CA、IP 身份、账号鉴权以及错误 CA 和密码拒绝。客户端停止等待可以取消，服务端已接收的 CQL 仍可能执行。 [Apache Cassandra C/C++](https://github.com/apache/cassandra-cpp-driver) |
 | Apache Hive 4.0.1 | 官方 HiveServer2 JDBC standalone 4.0.1 | 自建 binary 和 HTTP 服务分别验证独立会话、Schema、表、视图、字段、真实分区、参数、精确 DECIMAL、二进制及单元格上限。独立 KDC 验证 Java 17 客户端票据、服务主体、真实登录用户名和错主体拒绝。Java 25 继续用于非 Kerberos 连接。 [HiveServer2 JDBC](https://hive.apache.org/docs/latest/user/hiveserver2-clients/) |
@@ -78,3 +80,5 @@
 - `navidog-jdbc hiveKerberosOwnedFixture` 另外使用 `NAVIDOG_TEST_HIVE_KRB_PORT`、`NAVIDOG_TEST_HIVE_KRB_JAVA`、`NAVIDOG_TEST_HIVE_KRB_CONFIG` 和 `KRB5CCNAME`。客户端使用已取得的票据，服务主体、Java 与 krb5.conf 在连接的高级配置中设置。
 
 - `navidog-native-driver-tests iotDbOwnedModels` 使用 `NAVIDOG_TEST_IOTDB_PORT` 与环回测试账号，覆盖同一 2.0.11 实例中的树与表两种模型。选配 `NAVIDOG_IOTDB_ROOT` 指向官方 SDK 安装目录。
+
+- `navidog-jdbc neo4jOwnedFixture` 使用 `NAVIDOG_TEST_NEO4J_PORT`、`NAVIDOG_TEST_NEO4J_JAR` 和自建实例账号。图结果 UI 由 `navidog-ui-tests neo4jGraphResultsAppearOnlyForGraphColumns` 验证。

@@ -275,7 +275,8 @@ public:
     explicit JdbcDatabase(const JdbcConnectionSpec& spec)
         : bridge_(bridgeForConnection(spec)), dialect_(spec.scriptDialect), readTimeout_(spec.readTimeout),
           accessReadOnly_(spec.verification==JdbcTransportVerification::AccessReadOnly),
-          supportsTransactions_(spec.supportsTransactions && !accessReadOnly_), cancelGraceMs_(spec.cancelGraceMs) {
+          supportsTransactions_(spec.supportsTransactions && !accessReadOnly_),
+          cypher_(spec.driverClass=="org.neo4j.jdbc.Neo4jDriver"), cancelGraceMs_(spec.cancelGraceMs) {
         QByteArray data;
         QDataStream out(&data, QIODevice::WriteOnly);
         configure(out);
@@ -343,7 +344,7 @@ public:
         const auto bytes = query.toUtf8();
         const std::string_view source(bytes.constData(), size_t(bytes.size()));
         std::string error;
-        if (!(definitionMode_ && sql::isCompoundDefinition(source, dialect_)) &&
+        if (!cypher_ && !(definitionMode_ && sql::isCompoundDefinition(source, dialect_)) &&
             !sql::isSingleStatement(source, dialect_, error))
             fail(QString::fromStdString(error));
         if (accessReadOnly_) {
@@ -521,7 +522,7 @@ private:
     int readTimeout_;
     qint32 session_ = 0;
     QString version_;
-    const bool accessReadOnly_, supportsTransactions_;
+    const bool accessReadOnly_, supportsTransactions_, cypher_;
     const int cancelGraceMs_;
     bool autoCommit_ = true, active_ = false, broken_ = false;
 };

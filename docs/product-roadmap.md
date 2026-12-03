@@ -21,7 +21,7 @@
 | 达梦 DM8 | 厂商 JDBC，托管 JAR | 核验服务版本、TLS、schema、注释、序列和事务，覆盖 BLOB 与大结果取消 |
 | 金仓 KingbaseES | 厂商 JDBC，托管 JAR | 拆分已验证的服务版本与兼容模式，覆盖类型、元数据和主键 |
 | 优炫 UXDB | 厂商 JDBC，连接指定 JAR | 验证厂商 JAR 选择、Java 兼容性、模式目录和未安装提示 |
-| OceanBase Oracle Mode | 官方 Connector/C | 回归租户身份、Oracle 对象目录、NUMBER 与长字段，独立验证 MySQL 模式的连接配置 |
+| OceanBase Oracle Mode | 官方 Connector/C；MySQL 模式使用 libmysqlclient，已验证 CE 4.3.5.5 | MySQL 模式连接与目录、Oracle 模式拒绝 MySQL 租户已验证。Oracle 租户身份、对象目录、NUMBER 与长字段待验证 |
 | Oracle | ODPI-C / OCI | 验证服务名、SID、TNS、Instant Client 与平台架构检测。按需求评估 JDBC 连接路径 |
 | H2 | 厂商 JDBC，托管 JAR | 覆盖本地 MVStore 和 TCP。校验文件与 JAR 主版本，并在项目自建副本上测试升级 |
 | IBM Db2 | JCC Type 4 JDBC，托管 JAR | 先支持 LUW 版本矩阵，验证 schema、DECIMAL、LOB、事务与权限错误 |
@@ -78,7 +78,7 @@
 
 | 项目 | 拟验证的第一条连接路径 | 交付验收 |
 | --- | --- | --- |
-| Neo4j | 官方 Java 驱动和 Bolt | Cypher 编辑器、节点/关系/路径、表格与图视图、只读路由。[Neo4j Drivers](https://neo4j.com/docs/bolt/current/neo4j-drivers/) |
+| Neo4j | Neo4j 官方 JDBC 和 Bolt，已验证 5.26.34 | Cypher 编辑器、节点/关系/路径、表格与图视图、只读路由。[Neo4j Drivers](https://neo4j.com/docs/bolt/current/neo4j-drivers/) |
 | NebulaGraph | 评估官方 C++ 客户端和目标平台构建 | Graph Space、Tag、Edge、nGQL 和图结果映射。[Nebula C++ 客户端](https://github.com/vesoft-inc/nebula-cpp) |
 | Apache Cassandra | Apache Cassandra C/C++ 与 CQL，已验证 4.1.9 | keyspace、分区键与聚簇键、分页令牌、一致性级别、TLS 与鉴权 |
 | TDengine | 官方 WebSocket C 客户端 | 超级表、子表、时间戳精度和时间窗 |

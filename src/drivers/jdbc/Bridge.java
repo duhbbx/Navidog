@@ -201,7 +201,8 @@ public final class Bridge {
         int verification = in.readUnsignedByte();
         String expectedProduct = readText(in);
         boolean accessReadOnly = verification == 2 && driverClass.equals("net.ucanaccess.jdbc.UcanaccessDriver");
-        if (verification != 0 && verification != DamengTls.VERIFY_MODE && !accessReadOnly)
+        boolean neo4jReadOnly = verification == 3 && driverClass.equals("org.neo4j.jdbc.Neo4jDriver");
+        if (verification != 0 && verification != DamengTls.VERIFY_MODE && !accessReadOnly && !neo4jReadOnly)
             throw new IOException("未知 JDBC 传输校验模式");
         LoadedDriver loaded;
         try {
@@ -225,7 +226,7 @@ public final class Bridge {
             }
             if (connection == null) throw new SQLException("JDBC 驱动不支持连接地址");
             if (verification == DamengTls.VERIFY_MODE) DamengTls.verify(connection);
-            if (accessReadOnly) connection.setReadOnly(true);
+            if (accessReadOnly || neo4jReadOnly) connection.setReadOnly(true);
             if (!connection.getAutoCommit()) connection.setAutoCommit(true);
             DatabaseMetaData metadata = connection.getMetaData();
             if (!expectedProduct.isEmpty() && !expectedProduct.equalsIgnoreCase(metadata.getDatabaseProductName()))
@@ -302,7 +303,8 @@ public final class Bridge {
             throw new IOException("JDBC 结果限制或参数数量无效");
         try (Statement statement = parameterCount == 0 ? connection.createStatement() : connection.prepareStatement(sql)) {
             request.statement = statement;
-            boolean hiveStatement = statement.getClass().getName().startsWith("org.apache.hive.jdbc.");
+            String statementClass = statement.getClass().getName();
+            boolean singleResult = statementClass.startsWith("org.apache.hive.jdbc.") || statementClass.startsWith("org.neo4j.jdbc.");
             if (timeout > 0) statement.setQueryTimeout(timeout);
             statement.setFetchSize(128);
             boolean hasRows;
@@ -330,7 +332,7 @@ public final class Bridge {
                 }
                 remaining -= result.cachedBytes();
                 results.add(result.bytes());
-                if (hiveStatement || (!hasRows && statement.getUpdateCount() == -1)) break;
+                if (singleResult || (!hasRows && statement.getUpdateCount() == -1)) break;
                 try {
                     hasRows = statement.getMoreResults(Statement.CLOSE_CURRENT_RESULT);
                 } catch (SQLFeatureNotSupportedException unsupported) {
@@ -374,6 +376,7 @@ public final class Bridge {
         if (columns < 1 || columns > MAX_COLUMNS) throw new SQLException("JDBC 结果列数超出限制");
         String driverClass = rows.getClass().getName();
         boolean hive = driverClass.startsWith("org.apache.hive.jdbc.");
+        var neo4j = driverClass.startsWith("org.neo4j.jdbc.") ? new Neo4jGraph(rows.getClass().getClassLoader()) : null;
         boolean materializedPages = hive || driverClass.startsWith("io.trino.jdbc.") ||
             driverClass.startsWith("io.prestosql.jdbc.") || driverClass.startsWith("org.apache.ignite.internal.jdbc.thin.");
         int[] types = new int[columns];
@@ -409,7 +412,7 @@ public final class Bridge {
             int logicalSize = 64 + columns * 48;
             boolean clipped = false;
             for (int column = 1; column <= columns; ++column) {
-                Cell cell = readCell(rows, column, types[column - 1], maxCell, materializedPages, hive);
+                Cell cell = readCell(rows, column, types[column - 1], maxCell, materializedPages, hive, neo4j);
                 logicalSize += cell.size();
                 if (cached + logicalSize > maxBytes) break;
                 cell.write(row.data);
@@ -448,8 +451,19 @@ public final class Bridge {
     }
 
     private static Cell readCell(ResultSet rows, int column, int type, int limit,
-                                 boolean materializedPages, boolean hive)
+                                 boolean materializedPages, boolean hive, Neo4jGraph neo4j)
         throws SQLException, IOException {
+        if (neo4j != null) {
+            var value = rows.getObject(column);
+            if (value == null) return new Cell(null, null, false);
+            if (value instanceof byte[] bytes)
+                return bytes.length <= limit ? new Cell(null,bytes,false) : new Cell(null,Arrays.copyOf(bytes,limit),true);
+            int chars = Math.max(1, limit / 2);
+            if (value instanceof String || value instanceof Number || value instanceof Boolean)
+                return boundedText(value.toString(),chars);
+            var encoded = neo4j.encode(value,chars);
+            return new Cell(encoded.text(),null,encoded.clipped());
+        }
         if (type == Types.BLOB || type == Types.BINARY || type == Types.VARBINARY ||
             type == Types.LONGVARBINARY) {
             if (materializedPages) {

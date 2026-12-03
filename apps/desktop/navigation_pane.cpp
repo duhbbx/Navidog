@@ -1442,7 +1442,7 @@ void NavigationPane::queueRefresh(const QString &profileId) {
     const QStringList folders{
         "tables",  "views", "materializedViews", "functions", "procedures", "columns",
         "indexes", "foreignKeys", "checks", "constraints", "triggers", "parameters", "mongoCollection",
-        "rabbitVhosts", "rabbitVhost", "rabbitQueues", "rabbitExchanges", "etcdKeys", "etcdDirectory", "kafkaTopics", "kafkaTopic", "kafkaGroups", "zooNode", "tdStables", "tdChildren", "hivePartitions", "iotdbDevices", "iotdbDevice", "iotdbMeasurements"};
+        "rabbitVhosts", "rabbitVhost", "rabbitQueues", "rabbitExchanges", "etcdKeys", "etcdDirectory", "kafkaTopics", "kafkaTopic", "kafkaGroups", "zooNode", "tdStables", "tdChildren", "hivePartitions", "iotdbDevices", "iotdbDevice", "iotdbMeasurements", "neoLabels", "neoTypes"};
     for (QTreeWidgetItemIterator it(tree_); *it; ++it) {
         auto *item = *it;
         if (item->data(0, ProfileRole).toString() != profileId ||

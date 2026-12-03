@@ -13,7 +13,7 @@ namespace {
 using K=navidog::DatabaseKind;
 const QVector<K> kinds{K::MySQL,K::PostgreSQL,K::SQLServer,K::Oracle,K::SQLite,K::OceanBase,K::MariaDB,K::TiDB,K::Dameng,K::H2,K::Kingbase,K::UxDb,K::Redis,
                          K::PolarDbMySql,K::PolarDbPostgres,K::GaussDb,K::Db2,K::DuckDb,K::ClickHouse,K::MongoDb,K::OpenGauss,
-                         K::Doris,K::StarRocks,K::CockroachDb,K::YugabyteDb,K::Firebird,K::RabbitMq,K::Etcd,K::EtcdV2,K::Trino,K::PrestoSql,K::Databend,K::Kafka,K::ZooKeeper,K::CnosDb,K::Access,K::Tdengine,K::Ignite2,K::Ignite3,K::Hive,K::SparkSql,K::Cassandra,K::IoTDb};
+                         K::Doris,K::StarRocks,K::CockroachDb,K::YugabyteDb,K::Firebird,K::RabbitMq,K::Etcd,K::EtcdV2,K::Trino,K::PrestoSql,K::Databend,K::Kafka,K::ZooKeeper,K::CnosDb,K::Access,K::Tdengine,K::Ignite2,K::Ignite3,K::Hive,K::SparkSql,K::Cassandra,K::IoTDb,K::Neo4j};
 class ConnectionDiagram final : public QWidget {
 public:
     explicit ConnectionDiagram(QWidget* parent):QWidget(parent){setFixedHeight(122);}
@@ -230,6 +230,7 @@ void ConnectionDialog::chooseDriver(K kind) {
         if(kind==K::Kafka || kind==K::ZooKeeper || kind==K::Cassandra)p.tls=false;
         if(navidog::isHiveThrift(kind))p.database="default";
         if(kind==K::Ignite2 || kind==K::Ignite3){p.database="PUBLIC";p.tls=false;}
+        if(kind==K::Neo4j){p.user="neo4j";p.database="neo4j";p.tls=false;}
         if(kind==K::IoTDb){p.user="root";p.tls=false;}
         if(kind==K::Tdengine){p.user="root";p.tls=false;}
         if(kind==K::Access){p.tls=false;p.readOnly=true;p.credentialSource=navidog::CredentialSource::Passwordless;}
@@ -275,7 +276,8 @@ void ConnectionDialog::updateDriver() {
     const bool initialPath=!dbTab && !(kind_==K::OceanBaseOracle || kind_==K::Dameng || kind_==K::RabbitMq || kind_==K::Kafka);
     port_->setToolTip(kind_==K::RabbitMq ? "Management HTTP 端口，默认 15672。HTTPS 请填写管理端监听端口。" : QString{});
     path_->setVisible(initialPath);databaseLabel_->setVisible(initialPath);browse_->setVisible(local || h2File);databaseLabel_->setText((local || h2File)?"数据库文件：":kind_==K::Oracle?"服务名称：":kind_==K::Redis?"数据库编号：":(kind_==K::Ignite2 || kind_==K::Ignite3 || navidog::isHiveThrift(kind_))?"初始 Schema：":kind_==K::Cassandra?"初始 Keyspace：":kind_==K::ZooKeeper?"起始节点：":navidog::isEtcd(kind_)?"起始键前缀：":navidog::isTrinoFamily(kind_)?"初始 Catalog：":"初始数据库：");database_->setPlaceholderText(h2File?"选择现有 .mv.db 文件":kind_==K::DuckDb?"选择现有 DuckDB 文件":kind_==K::Access?"选择现有 MDB 或 ACCDB 文件":local?"选择现有 SQLite 数据库文件":kind_==K::Oracle?"例如 FREEPDB1":kind_==K::Redis?"默认 0":kind_==K::IoTDb?"可选，树模型使用完整路径":kind_==K::Cassandra?"可选，留空浏览所有 Keyspace":kind_==K::ZooKeeper?"默认 /，请输入绝对 znode 路径":navidog::isEtcd(kind_)?"留空浏览根，或输入前缀":navidog::isTrinoFamily(kind_)?"可选，例如 tpch":kind_==K::Firebird?"服务端数据库别名或文件路径":navidog::isHiveThrift(kind_)?"默认 default":navidog::usesJdbcCatalog(kind_)?"输入数据库名称":"postgres");
-    readOnly_->setEnabled(kind_!=K::IoTDb && kind_!=K::Tdengine && kind_!=K::Access && kind_!=K::CnosDb && kind_!=K::Databend && !navidog::isTrinoFamily(kind_) && !navidog::usesSchemaAtConnection(kind_) && kind_!=K::SQLServer && !navidog::isCommandDatabase(kind_) && kind_!=K::ClickHouse);if(!readOnly_->isEnabled())readOnly_->setChecked(false);
+    readOnly_->setText(kind_==K::Neo4j?"只读路由":"只读连接");
+    readOnly_->setEnabled(kind_==K::Neo4j || (kind_!=K::IoTDb && kind_!=K::Tdengine && kind_!=K::Access && kind_!=K::CnosDb && kind_!=K::Databend && !navidog::isTrinoFamily(kind_) && !navidog::usesSchemaAtConnection(kind_) && kind_!=K::SQLServer && !navidog::isCommandDatabase(kind_) && kind_!=K::ClickHouse));if(!readOnly_->isEnabled())readOnly_->setChecked(false);
     if(kind_==K::Access)readOnly_->setChecked(true);
     for(QWidget* field:{static_cast<QWidget*>(extra_->oracleAddress),static_cast<QWidget*>(extra_->oracleRole),static_cast<QWidget*>(extra_->externalAuthentication),oracleIdentity_}){field->setVisible(kind_==K::Oracle);if(auto* label=general_->labelForField(field))label->setVisible(kind_==K::Oracle);}extra_->savePassword->setVisible(kind_!=K::SQLite);
 

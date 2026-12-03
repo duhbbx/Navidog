@@ -44,7 +44,7 @@ CatalogNode child(const CatalogNode &parent, QString kind, QString name,
     node.schema = name;
     node.object.clear();
   } else if (kind == "table" || kind == "materializedView" || kind == "view" || kind == "function" ||
-             kind == "procedure" || kind == "sequence" || kind == "iotdbDevice")
+             kind == "procedure" || kind == "sequence" || kind == "iotdbDevice" || kind == "neoLabel" || kind == "neoType")
     node.object = name;
   return node;
 }
@@ -104,6 +104,38 @@ CatalogResult loadAnalyticalCatalog(Database &db, const ConnectionProfile &p, co
   for (const auto &row : result.rows)
     if (!row.value(0).toString().isEmpty())
       out.nodes << child(parent,kind,row.value(0).toString(),kind != "column",row.value(1).toString());
+  return out;
+}
+
+CatalogResult loadNeo4jCatalog(Database &db,const CatalogNode &parent,const Cancellation &cancel) {
+  CatalogResult out;
+  if (cancel->load()) { out.cancelled = true; return out; }
+  if (parent.kind == "database") {
+    if (parent.database != "system")
+      out.nodes << child(parent,"neoLabels","节点标签") << child(parent,"neoTypes","关系类型");
+    return out;
+  }
+  QString statement,kind;
+  if (parent.kind == "connection") {
+    statement = "SHOW DATABASES YIELD name, access RETURN name, access ORDER BY name";
+    kind = "database";
+  } else if (parent.kind == "neoLabels") {
+    statement = "CALL db.labels() YIELD label RETURN label ORDER BY label";
+    kind = "neoLabel";
+  } else if (parent.kind == "neoTypes") {
+    statement = "CALL db.relationshipTypes() YIELD relationshipType RETURN relationshipType ORDER BY relationshipType";
+    kind = "neoType";
+  } else {
+    return out;
+  }
+  const auto rows = db.execute(statement,{2000,4*1024*1024,8192},cancel);
+  out.error = rows.error;
+  out.cancelled = rows.cancelled;
+  out.truncated = rows.truncated || rows.cellTruncated;
+  if (out.cancelled || !out.error.isEmpty()) return out;
+  for (const auto &row : rows.rows)
+    if (!row.value(0).toString().isEmpty())
+      out.nodes << child(parent,kind,row.value(0).toString(),kind=="database",row.value(1).toString());
   return out;
 }
 
@@ -544,7 +576,7 @@ QString quoteIdentifier(QString name, navidog::DatabaseKind driver) {
     name.replace("]", "]]");
     return "[" + name + "]";
   }
-  auto q = (navidog::isMySqlFamily(driver) || isAnalyticalMySql(driver) || driver == DatabaseKind::ClickHouse || driver == DatabaseKind::Databend || driver == DatabaseKind::Tdengine || isHiveThrift(driver)) ? QString("`") : QString("\"");
+  auto q = (navidog::isMySqlFamily(driver) || isAnalyticalMySql(driver) || driver == DatabaseKind::ClickHouse || driver == DatabaseKind::Databend || driver == DatabaseKind::Tdengine || driver == DatabaseKind::Neo4j || isHiveThrift(driver)) ? QString("`") : QString("\"");
   name.replace(q, q + q);
   return q + name + q;
 }
@@ -566,6 +598,11 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   if (isEtcd(p.driver)) return etcdCommand(node);
   if (p.driver == DatabaseKind::Kafka) return kafkaCommand(node);
   if (p.driver == DatabaseKind::ZooKeeper) return zooCommand("get",node.object);
+  if (p.driver == DatabaseKind::Neo4j) {
+    const auto label = quoteIdentifier(node.object,p.driver);
+    return node.kind == "neoType" ? "MATCH p=()-[r:" + label + "]->() RETURN p LIMIT 100" :
+                                    "MATCH (n:" + label + ") RETURN n LIMIT 100";
+  }
   if (p.driver == DatabaseKind::IoTDb)
     return "SELECT * FROM " + (p.iotdbTable ? analyticalObjectName(node,p.driver) : iotdbTreePath(node.object)) + " LIMIT 100";
   if (p.driver==DatabaseKind::CnosDb) return "SELECT * FROM " + quoteIdentifier(node.object,p.driver) + " LIMIT 100";
@@ -699,6 +736,7 @@ CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
   if (p.driver == DatabaseKind::RabbitMq) return loadRabbitMqCatalog(db, n, cancel);
   if (isEtcd(p.driver)) return loadEtcdCatalog(db, p, n, cancel);
   if (p.driver == DatabaseKind::Kafka) return loadKafkaCatalog(db,n,cancel);
+  if (p.driver == DatabaseKind::Neo4j) return loadNeo4jCatalog(db,n,cancel);
   if (p.driver == DatabaseKind::IoTDb) return loadIoTDbCatalog(db,p,n,cancel);
   if (p.driver == DatabaseKind::Cassandra) return loadCassandraCatalog(db,n,cancel);
   if (isHiveThrift(p.driver)) return loadHiveCatalog(db,p,n,cancel);

@@ -49,6 +49,7 @@ constexpr std::pair<DatabaseKind, DriverPackage> jdbcPackages[] = {
     {DatabaseKind::H2, DriverPackage::H2},
     {DatabaseKind::Access, DriverPackage::Access},
     {DatabaseKind::Ignite2, DriverPackage::Ignite2},
+    {DatabaseKind::Neo4j, DriverPackage::Neo4j},
     {DatabaseKind::Hive, DriverPackage::Hive},
     {DatabaseKind::SparkSql, DriverPackage::Hive},
     {DatabaseKind::Trino, DriverPackage::Trino},
@@ -88,6 +89,7 @@ Family driverFamily(DatabaseKind kind) {
     case DatabaseKind::Etcd:
     case DatabaseKind::EtcdV2:
     case DatabaseKind::Redis:
+    case DatabaseKind::Neo4j:
     case DatabaseKind::Cassandra:
     case DatabaseKind::MongoDb:
         return Family::Document;

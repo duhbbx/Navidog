@@ -552,7 +552,7 @@ QVector<DatabaseKind> availableDrivers() {
         out << DatabaseKind::Dameng << DatabaseKind::H2 << DatabaseKind::Kingbase
             << DatabaseKind::UxDb << DatabaseKind::GaussDb << DatabaseKind::Db2 << DatabaseKind::OpenGauss
             << DatabaseKind::Trino << DatabaseKind::PrestoSql << DatabaseKind::Access << DatabaseKind::Ignite2
-            << DatabaseKind::Hive << DatabaseKind::SparkSql;
+            << DatabaseKind::Hive << DatabaseKind::SparkSql << DatabaseKind::Neo4j;
 #endif
     return out;
 }
@@ -562,6 +562,7 @@ QVector<DriverInfo> driverRegistry() {
         {DatabaseKind::ZooKeeper, "Apache ZooKeeper", "官方 C 客户端 · 只读", {}, false, 2181},
         {DatabaseKind::Kafka, "Apache Kafka", "librdkafka · 只读", {}, false, 9092},
         {DatabaseKind::Ignite3, "Apache Ignite 3", "Ignite 3 官方 C++ 客户端", {}, false, 10800},
+        {DatabaseKind::Neo4j, "Neo4j", "Neo4j 官方 JDBC · Bolt 与 Cypher", {}, false, 7687},
         {DatabaseKind::IoTDb, "Apache IoTDB", "Apache IoTDB C++ Session · 树模型 / 表模型", {}, false, 6667},
         {DatabaseKind::Cassandra, "Apache Cassandra", "Apache Cassandra C/C++ · CQL", {}, false, 9042},
         {DatabaseKind::Hive, "Apache Hive", "HiveServer2 官方 JDBC", {}, false, 10000},

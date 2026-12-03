@@ -1,6 +1,7 @@
 #include "navidog/database_sql.hpp"
 #include "navidog/metadata_cache.hpp"
 #include "query_pane.hpp"
+#include "neo4j_graph_view.hpp"
 #include "workspace_session_store.hpp"
 #include "editor_sql_tools.hpp"
 #include "navidog/operation_timing.hpp"
@@ -234,6 +235,7 @@ void QueryPane::setConnectionCapabilities(navidog::DatabaseKind driver,
 
 void QueryPane::updateEditorContext(const navidog::ConnectionProfile &profile) {
     const auto dialect = kind == navidog::WorkspaceTabKind::Query ? profile.driver : navidog::DatabaseKind::Unknown;
+    if (scriptReady()) editor->setPlaceholderText(profile.driver == navidog::DatabaseKind::Neo4j ? QString("输入 Cypher 查询") : QString{});
     editor->setDiagnosticContext(dialect, navidog::metadataDatabase(profile, database), schema, false,
         navidog::compilerServerVersions(dialect, profile.version, profile.detectedVersion, profile.serverVersion));
 }
@@ -473,6 +475,10 @@ void QueryPane::showResults(const navidog::QueryOutcome &outcome) {
             pendingResultGrids_.insert(grid, result);
             resultTabs->insertTab(resultTabs->indexOf(messages), grid, QString("结果 %1").arg(count + 1));
         }
+        if (statementDriver_ == navidog::DatabaseKind::Neo4j) {
+            if (auto *graph = neo4jGraphView(result,resultTabs))
+                resultTabs->insertTab(resultTabs->indexOf(messages),graph,"图结果");
+        }
         ++count;
     }
     if (count == 0) {
@@ -519,6 +525,12 @@ qint64 QueryPane::cachedResultBytes() const {
 
 void QueryPane::discardCachedResults() {
     model->setResult({});
+    for (int i = resultTabs->count() - 1; i >= 0; --i) {
+        auto *page = resultTabs->widget(i);
+        if (page->objectName() != "neo4jGraphResults") continue;
+        resultTabs->removeTab(i);
+        delete page;
+    }
     for (int i = 0; i < resultTabs->count(); ++i)
         if (auto *grid = qobject_cast<QTableView *>(resultTabs->widget(i)); grid && grid != table)
             if (auto *secondary = dynamic_cast<ResultModel *>(grid->model()))

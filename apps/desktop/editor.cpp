@@ -256,6 +256,20 @@ protected:
       continuedComment &= !info->first;
     }
     const auto text = prefix ? line.mid(prefix) : line;
+    if (kind == navidog::DatabaseKind::Neo4j) {
+      static const QRegularExpression parts(
+          R"re((//.*)|('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`(?:[^`]|``)*`)|(\$[\p{L}\p{N}_]+)|(\b(?:MATCH|OPTIONAL|WHERE|RETURN|UNWIND|WITH|CALL|YIELD|CREATE|MERGE|SET|REMOVE|DETACH|DELETE|ORDER\s+BY|LIMIT|SKIP|ASC|DESC|UNION|AS|DISTINCT|SHOW|ON|NOT|AND|OR|IN|IS|NULL|TRUE|FALSE)\b))re",
+          QRegularExpression::CaseInsensitiveOption);
+      auto matches = parts.globalMatch(text);
+      while (matches.hasNext()) {
+        const auto part = matches.next();
+        const auto color = part.capturedStart(1)>=0 ? "#8997a3" : part.capturedStart(2)>=0 ? "#247867" :
+                           part.capturedStart(3)>=0 ? "#9b5823" : "#315bb0";
+        setFormat(prefix+part.capturedStart(),part.capturedLength(),QColor(color));
+      }
+      setCurrentBlockState(0);
+      return;
+    }
     if (kind == navidog::DatabaseKind::MongoDb) {
       static const QRegularExpression strings(R"re("(?:[^"\\]|\\.)*")re");
       auto matches = strings.globalMatch(text);

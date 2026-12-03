@@ -29,6 +29,7 @@ QString packageKey(DriverPackage package) {
     case DriverPackage::Access: return "access";
     case DriverPackage::Ignite2: return "ignite2";
     case DriverPackage::Hive: return "hive";
+    case DriverPackage::Neo4j: return "neo4j";
     }
     return {};
 }
@@ -107,6 +108,7 @@ QString managedJdbcJar(DatabaseKind kind) {
     case DatabaseKind::PrestoSql: package = DriverPackage::PrestoSql; break;
     case DatabaseKind::Access: package = DriverPackage::Access; break;
     case DatabaseKind::Ignite2: package = DriverPackage::Ignite2; break;
+    case DatabaseKind::Neo4j: package = DriverPackage::Neo4j; break;
     case DatabaseKind::Hive:
     case DatabaseKind::SparkSql: package = DriverPackage::Hive; break;
     default: return {};
@@ -145,6 +147,9 @@ DriverDownload driverDownload(DriverPackage package) {
     case DriverPackage::Trino:
         return jar("io/trino/trino-jdbc/480/trino-jdbc-480.jar",
                    "de9db939ec42a2322e6140e4fd54f1f8475495682f7097db7397790a63569e3a");
+    case DriverPackage::Neo4j:
+        return jar("org/neo4j/neo4j-jdbc-full-bundle/6.9.1/neo4j-jdbc-full-bundle-6.9.1.jar",
+                   "ad2ea00288bd1ec40c65674cb8c44cf3e1e5c2975d997272149f10229be4c511");
     case DriverPackage::Hive: {
         auto download = jar("org/apache/hive/hive-jdbc/4.0.1/hive-jdbc-4.0.1-standalone.jar",
                             "5d74bb0130aae6a8a2fad9cf5ffa1608974a55f1013464334490f7e06311959e");

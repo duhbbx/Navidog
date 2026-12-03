@@ -76,7 +76,7 @@ public:
                     return outcome;
                 }
                 if(options.explain || options.analyzeOnly || options.transaction!=TransactionAction::None)
-                    throw std::runtime_error((databaseKindName(profile.driver) + " 查询页使用 JSON 命令").toStdString());
+                    throw std::runtime_error((databaseKindName(profile.driver) + " 查询页不支持此操作").toStdString());
                 if(cancel->load()) return cancelledBeforeExecution();
                 auto& active=session(profile,options.sessionId);
                 if(connected)connected();
@@ -90,8 +90,10 @@ public:
                 outcome.results << outcome.result;
                 outcome.executedStatements=1;
                 const auto command = mongo ? parseDocumentCommand(script).name : QString{};
-                outcome.catalogChanged=mongo && outcome.result.error.isEmpty() && !outcome.result.cancelled &&
+                const bool mongoCatalog = mongo &&
                     QStringList{"create","drop","dropDatabase","renameCollection","createIndexes","dropIndexes"}.contains(command);
+                const bool neo4jCatalog = profile.driver == DatabaseKind::Neo4j && outcome.result.affectedRows > 0;
+                outcome.catalogChanged = (mongoCatalog || neo4jCatalog) && outcome.result.error.isEmpty() && !outcome.result.cancelled;
                 if(outcome.catalogChanged && structureChanged)structureChanged();
             } catch(const std::exception& error) {
                 outcome.result.error=QString::fromUtf8(error.what());
@@ -767,6 +769,7 @@ bool QueryService::testConnection(const ConnectionProfile& profile,QString reque
                 if (usesOracleSql(profile.driver) || profile.driver == DatabaseKind::Dameng) probe = "SELECT 1 FROM dual";
                 else if (profile.driver == DatabaseKind::Db2) probe = "VALUES 1";
                 else if (profile.driver == DatabaseKind::Redis) probe = "PING";
+                else if (profile.driver == DatabaseKind::Neo4j) probe = "RETURN 1";
                 else if (profile.driver == DatabaseKind::MongoDb) probe = R"({"ping":1})";
                 else if (profile.driver == DatabaseKind::RabbitMq) probe = R"({"resource":"overview"})";
                 else if (isEtcd(profile.driver) || profile.driver == DatabaseKind::Kafka)

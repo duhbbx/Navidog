@@ -6,6 +6,7 @@
 #include "navidog/database.hpp"
 #include "navidog/database_tools.hpp"
 #include "navidog/query_context.hpp"
+#include "navidog/query_service.hpp"
 #include "navidog/query_plan.hpp"
 #include "navidog/estimated_plan.hpp"
 #include "navidog/table_design.hpp"
@@ -14,6 +15,7 @@
 #include "navidog/profile_store.hpp"
 #include "navidog/ssh_tunnel.hpp"
 #include "navidog/scheduled_jobs.hpp"
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QElapsedTimer>
 #include <QFile>
@@ -21,6 +23,7 @@
 #include <QProcess>
 #include <QRegularExpression>
 #include <QScopeGuard>
+#include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QUuid>
@@ -643,6 +646,82 @@ private slots:
         }
         QVERIFY(databaseFile.open(QIODevice::ReadOnly));
         QCOMPARE(databaseFile.readAll(),original);
+    }
+
+    void neo4jOwnedFixture() {
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_NEO4J_PORT");
+        const auto jar = qEnvironmentVariable("NAVIDOG_TEST_NEO4J_JAR");
+        const auto password = qEnvironmentVariable("NAVIDOG_TEST_NEO4J_PASSWORD");
+        if (!port || jar.isEmpty() || password.isEmpty()) QSKIP("需要项目自建 Neo4j Bolt 服务和官方 JDBC Bundle");
+        ConnectionProfile p;
+        p.driver = DatabaseKind::Neo4j;
+        p.id = "neo4j-owned-fixture";
+        p.host = "127.0.0.1";
+        p.port = port;
+        p.database = "neo4j";
+        p.user = "neo4j";
+        p.password = password;
+        p.jdbcDriverJar = jar;
+        p.tls = false;
+        const auto token = cancellation();
+        try {
+            const auto db = connectDatabase(p);
+            QCOMPARE(detectVersion(p.driver,db->serverVersion()),DatabaseVersion::Neo4j5);
+            const auto label = "NavidogOwned_" + QUuid::createUuid().toString(QUuid::Id128).left(12);
+            const auto checked = [&](const QString &cypher, QueryLimits limits={}) {
+                const auto result = db->execute(cypher,limits,token);
+                if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+                return result;
+            };
+            checked("CREATE (a:" + label + " {name:'自建节点', precise:9007199254740993})-[:NAVIDOG_LINK {score:3}]->(:" + label + ")");
+            QScopeGuard cleanup([&] {
+                try { db->execute("MATCH (n:" + label + ") DETACH DELETE n",{},cancellation()); }
+                catch (...) {}
+            });
+            auto rows = checked("MATCH p=(a:" + label + ")-[r:NAVIDOG_LINK]->(b) RETURN a, r, p, a.precise, [1, 2] AS items");
+            QCOMPARE(rows.rows.size(),1);
+            QCOMPARE(rows.columnTypes.mid(0,3),QStringList({"NODE","RELATIONSHIP","PATH"}));
+            const auto node = QJsonDocument::fromJson(rows.rows[0][0].toString().toUtf8()).object();
+            const auto relationship = QJsonDocument::fromJson(rows.rows[0][1].toString().toUtf8()).object();
+            const auto path = QJsonDocument::fromJson(rows.rows[0][2].toString().toUtf8()).object();
+            QVERIFY(!node["id"].toString().isEmpty());
+            QCOMPARE(node["properties"].toObject()["name"].toString(),QString("自建节点"));
+            QCOMPARE(relationship["source"].toString(),node["id"].toString());
+            QCOMPARE(relationship["type"].toString(),QString("NAVIDOG_LINK"));
+            QCOMPARE(path["nodes"].toArray().size(),2);
+            QCOMPARE(path["relationships"].toArray().size(),1);
+            QCOMPARE(rows.rows[0][3].toString(),QString("9007199254740993"));
+            QCOMPARE(rows.rows[0][4].toString(),QString("[1,2]"));
+            const auto capped = checked("UNWIND range(1,200) AS number RETURN number",{128,64*1024,1024});
+            QCOMPARE(capped.rows.size(),128);
+            QVERIFY(capped.truncated);
+            QVERIFY(checked("RETURN '" + QString(300,QChar(0x957f)) + "' AS value",{2,2048,32}).cellTruncated);
+            const auto catalogs = loadCatalog(*db,p,{},token);
+            QVERIFY2(catalogs.error.isEmpty(),qPrintable(catalogs.error));
+            const auto catalog = std::find_if(catalogs.nodes.cbegin(),catalogs.nodes.cend(),[](const auto &n) { return n.database=="neo4j"; });
+            QVERIFY(catalog!=catalogs.nodes.cend());
+            const auto folders = loadCatalog(*db,p,*catalog,token);
+            QCOMPARE(folders.nodes.size(),2);
+            const auto labels = loadCatalog(*db,p,folders.nodes.first(),token);
+            QVERIFY2(labels.error.isEmpty(),qPrintable(labels.error));
+            const auto object = std::find_if(labels.nodes.cbegin(),labels.nodes.cend(),[&](const auto &n) { return n.object==label; });
+            QVERIFY(object!=labels.nodes.cend());
+            QCOMPARE(checked(previewSql(p,*object)).rows.size(),2);
+            const auto types = loadCatalog(*db,p,folders.nodes.last(),token);
+            QVERIFY(std::any_of(types.nodes.cbegin(),types.nodes.cend(),[](const auto &n) { return n.object=="NAVIDOG_LINK"; }));
+            QueryService service;
+            QSignalSpy completed(&service,&QueryService::completed);
+            QVERIFY(service.run(p,"MATCH (n:" + label + ") RETURN n LIMIT 1"));
+            QTRY_COMPARE_WITH_TIMEOUT(completed.count(),1,15000);
+            const auto outcome = qvariant_cast<QueryOutcome>(completed.first().value(0));
+            QVERIFY2(outcome.result.error.isEmpty(),qPrintable(outcome.result.error));
+            QCOMPARE(outcome.result.columnTypes,QStringList({"NODE"}));
+            auto readProfile = p;
+            readProfile.readOnly = true;
+            const auto read = connectDatabase(readProfile);
+            QCOMPARE(read->execute("RETURN 7",{},token).rows.value(0).value(0).toInt(),7);
+            QVERIFY_EXCEPTION_THROWN(read->execute("CREATE (:" + label + ")",{},token),std::runtime_error);
+        } catch (const std::exception &error) { QFAIL(error.what()); }
     }
 
     void hiveKerberosOwnedFixture() {

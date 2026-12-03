@@ -14,6 +14,7 @@ struct VendorDriver {
     const char* protocol;
 };
 constexpr VendorDriver vendors[] = {
+    {DatabaseKind::Neo4j, "org.neo4j.jdbc.Neo4jDriver", "neo4j"},
     {DatabaseKind::OpenGauss, "org.opengauss.Driver", "opengauss"},
     {DatabaseKind::Hive, "org.apache.hive.jdbc.HiveDriver", "hive2"},
     {DatabaseKind::SparkSql, "org.apache.hive.jdbc.HiveDriver", "hive2"},
@@ -58,7 +59,15 @@ std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool iso
     spec.connectTimeout = p.advanced.connectTimeout;
     spec.readTimeout = p.advanced.readTimeout;
 
-    if (isHiveThrift(p.driver)) {
+    if (p.driver == DatabaseKind::Neo4j) {
+        spec.isolatedProcess = true;
+        spec.supportsTransactions = false;
+        spec.url = (p.tls ? "jdbc:neo4j+s://" : "jdbc:neo4j://") + serverEndpoint(p);
+        if (!p.database.isEmpty()) spec.url += '/' + QString::fromLatin1(QUrl::toPercentEncoding(p.database));
+        if (p.user.isEmpty()) spec.properties = {{"authScheme","none"}};
+        spec.properties.insert("enableSQLTranslation","false");
+        if (p.readOnly) spec.verification = JdbcTransportVerification::Neo4jReadOnly;
+    } else if (isHiveThrift(p.driver)) {
         spec.isolatedProcess = true;
         spec.supportsTransactions = false;
         // Hive JDBC dispatches cancellation after the active Thrift status poll returns.

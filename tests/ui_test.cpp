@@ -4081,6 +4081,27 @@ a
         QCOMPARE(QFileInfo(path).size(), qint64(navidog::editableScriptBytes) + 1);
     }
 
+    void neo4jGraphResultsAppearOnlyForGraphColumns() {
+        QueryPane pane({},navidog::WorkspaceTabKind::Query);
+        pane.setConnectionCapabilities(navidog::DatabaseKind::Neo4j,false);
+        navidog::QueryResult rows;
+        rows.columns={"path"};
+        rows.columnTypes={"PATH"};
+        rows.rows={{QString(R"({"kind":"path","nodes":[{"kind":"node","id":"a","labels":["House"]},{"kind":"node","id":"b","labels":["House"]}],"relationships":[{"kind":"relationship","id":"r","source":"a","target":"b","type":"NEXT"}]})")}};
+        navidog::QueryOutcome outcome;
+        outcome.results << rows;
+        pane.applyOutcome(outcome,{},nullptr);
+        auto *view=pane.findChild<QGraphicsView*>("neo4jGraphView");
+        QVERIFY(view && view->scene());
+        QVERIFY(view->scene()->items().size()>=6);
+        rows.columns={"number"};
+        rows.columnTypes={"INTEGER"};
+        rows.rows={{42}};
+        outcome.results={rows};
+        pane.applyOutcome(outcome,{},nullptr);
+        QVERIFY(!pane.findChild<QGraphicsView*>("neo4jGraphView"));
+    }
+
     void informationalDiagnosticsUseDistinctHighContrastMarking() {
       SqlEditor editor;editor.resize(900,400);editor.setDiagnosticContext(navidog::DatabaseKind::MySQL);editor.setPlainText("SHOW ENGINE INNODB STATUS");editor.show();
       QTRY_VERIFY_WITH_TIMEOUT(!editor.diagnostics().isEmpty(),4000);QVERIFY(!editor.diagnostics()[0].error);QVERIFY(!editor.diagnostics()[0].metadata);
