@@ -954,6 +954,19 @@ int main() {
     }
     {
       constexpr auto pg = Dialect::PostgreSQL;
+      const std::string refresh = "REFRESH MATERIALIZED VIEW CONCURRENTLY public.activity WITH DATA; "
+          "REFRESH MATERIALIZED VIEW public.activity WITH NO DATA;";
+      const auto refreshModel = compile(pg, refresh);
+      require(refreshModel->ok() && dumpAST(*refreshModel).find("postgresRefresh") != std::string::npos &&
+                  dumpModel(*refreshModel).find(R"("withData":false)") != std::string::npos,
+              "PostgreSQL materialized refresh did not preserve concurrency and population in the model");
+      const auto nativeRefresh = convertSql(pg, pg, refresh);
+      require(nativeRefresh.ok() &&
+                  nativeRefresh.sql.find("CONCURRENTLY \"public\".\"activity\" WITH DATA") != std::string::npos &&
+                  compile(pg, nativeRefresh.sql)->ok(),
+              "PostgreSQL materialized refresh did not regenerate without object lookup");
+      require(!convertSql(pg, Dialect::Oracle, refresh).ok(),
+              "materialized view refresh requires equivalent target concurrency and population semantics");
       const std::string ioSource = "EXPLAIN (ANALYZE, IO, FORMAT JSON) SELECT 1;";
       const auto explained = compile(pg, ioSource);
       require(explained->ok() && dumpModel(*explained).find(R"("name":"IO","value":true)") != std::string::npos,

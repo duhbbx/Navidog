@@ -1418,6 +1418,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     if (q.ddl && q.ddl->mysqlSpecialIndex && source != target)
       issue(errors, q.ddl->mysqlSpecialIndex->origin,
             "FULLTEXT and SPATIAL indexes need an explicit target access method and parser mapping");
+    if (q.ddl && q.ddl->postgresRefresh && (source != target || targetLanguage.extension != SqlExtension::None))
+      issue(errors, q.ddl->postgresRefresh->origin, "materialized view refresh requires matching concurrency and population semantics");
     if (q.mysqlSignal && source != target)
       issue(errors, q.mysqlSignal->origin, "SIGNAL requires an explicit target mapping for SQLSTATE severity and diagnostics");
     if (q.ddl && q.ddl->oraclePartitionOperation && source != target)

@@ -5024,6 +5024,19 @@ public:
       deleteStatement(q);
       writeIsolation(q);
       break;
+    case StatementKind::RefreshMaterializedView: {
+      if (!pg() || program.sourceDialect != Dialect::PostgreSQL || program.sourceExtension != SqlExtension::None ||
+          !q.ddl || !q.ddl->postgresRefresh || q.ddl->object != ObjectKind::MaterializedView)
+        fail("REFRESH MATERIALIZED VIEW requires native PostgreSQL materialization semantics");
+      const auto &refresh = *q.ddl->postgresRefresh;
+      if (refresh.concurrently && refresh.withData == false)
+        fail("CONCURRENTLY cannot be combined with WITH NO DATA", DiagnosticCode::InvalidQueryShape);
+      put("REFRESH MATERIALIZED VIEW ");
+      if (refresh.concurrently) put("CONCURRENTLY ");
+      name(q.ddl->name);
+      if (refresh.withData) put(*refresh.withData ? " WITH DATA" : " WITH NO DATA");
+      break;
+    }
     case StatementKind::DeclareTableVariable: {
       if (!mssql() || dialect != program.sourceDialect || !q.ddl || q.ddl->name.size() != 1 ||
           q.ddl->definitions.empty())

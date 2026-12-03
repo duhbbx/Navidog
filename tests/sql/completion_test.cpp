@@ -1814,6 +1814,19 @@ int main() {
                   "IO", CompletionKind::Keyword),
             "PostgreSQL 18 offered the PostgreSQL 19 EXPLAIN IO option");
       expect(complete(pg, "REP|"), "REPACK", CompletionKind::Keyword);
+      TableDefinition materialized;
+      materialized.database = "app";
+      materialized.schema = "public";
+      materialized.name = "order_snapshot";
+      materialized.kind = ObjectKind::MaterializedView;
+      materialized.columns = {{"id", ValueType::Integer}};
+      catalog.tables.push_back(std::move(materialized));
+      expect(complete(pg, "REF|"), "REFRESH MATERIALIZED VIEW", CompletionKind::Keyword);
+      expect(complete(pg, "REFRESH MAT|"), "MATERIALIZED VIEW", CompletionKind::Keyword);
+      expect(complete(pg, "REFRESH MATERIALIZED VIEW CONC|"), "CONCURRENTLY", CompletionKind::Keyword);
+      expect(complete(pg, "REFRESH MATERIALIZED VIEW CONCURRENTLY order_s|", &catalog),
+             "order_snapshot", CompletionKind::MaterializedView);
+      expect(complete(pg, "REFRESH MATERIALIZED VIEW order_snapshot WITH NO|"), "NO DATA", CompletionKind::Keyword);
       expect(complete(pg, "CREATE TABLE events (event_id integer) PARTITION BY HA|"), "HASH", CompletionKind::Keyword);
       expect(complete(pg, "CREATE TABLE events (event_id integer) PARTITION BY HASH (event_|)"), "event_id", CompletionKind::Column);
       expect(complete(pg, "REPACK (CONCUR|) orders"), "CONCURRENTLY", CompletionKind::Keyword);

@@ -539,6 +539,7 @@ private:
   void createDdl(Statement &, DdlSyntax &);
   void alterDdl(Statement &, DdlSyntax &);
   void postgresPartitionSpec(DdlSyntax &);
+  Statement postgresRefreshMaterializedView();
   void postgresPartitionLink(DdlSyntax &, bool creating);
   PgPartitionBounds postgresPartitionBounds();
   bool postgresTableControl(const DdlSyntax &, BasicAlterAction<NamePart, QualifiedName> &);

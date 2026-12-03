@@ -100,6 +100,37 @@ std::string_view pgRepackOptionName(PgRepackOption option) {
   return {};
 }
 
+Statement Parser::postgresRefreshMaterializedView() {
+  Statement statement;
+  statement.kind = StatementKind::RefreshMaterializedView;
+  auto &ddl = statement.ddl.emplace();
+  ddl.object = ObjectKind::MaterializedView;
+  auto &refresh = ddl.postgresRefresh.emplace();
+  refresh.origin.begin = take().range.begin;
+  const auto suggest = [&](std::initializer_list<const char *> keywords) {
+    if (completionNameAhead()) nameCompletionProbe_->keywords.assign(keywords.begin(), keywords.end());
+  };
+  suggest({"MATERIALIZED VIEW"});
+  expect("MATERIALIZED");
+  suggest({"VIEW"});
+  expect("VIEW");
+  suggest({"CONCURRENTLY"});
+  refresh.concurrently = eat("CONCURRENTLY");
+  ddl.name = referencedName(NameCompletionKind::MaterializedView);
+  if (ddl.name.size() > 3) fail("PostgreSQL materialized view name has too many qualifiers");
+  if (refresh.concurrently) suggest({"WITH DATA"});
+  else suggest({"WITH DATA", "WITH NO DATA"});
+  if (eat("WITH")) {
+    if (refresh.concurrently) suggest({"DATA"});
+    else suggest({"DATA", "NO DATA"});
+    refresh.withData = !eat("NO");
+    if (!*refresh.withData) suggest({"DATA"});
+    expect("DATA");
+  }
+  refresh.origin.end = previous().range.end;
+  return statement;
+}
+
 Statement Parser::postgresMaintenanceStatement() {
   fail("PostgreSQL maintenance requires the native PostgreSQL frontend", DiagnosticCode::UnsupportedSyntax);
 }

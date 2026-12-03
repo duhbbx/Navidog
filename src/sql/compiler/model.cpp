@@ -1679,6 +1679,23 @@ public:
         if (!target && s.kind == StatementKind::Alter && catalog->tableLookupComplete(names, ddl.name))
           c.report(DiagnosticCode::UnknownTable, origin, "view to alter not found in supplied catalog snapshot");
       }
+      if (ddl.postgresRefresh) {
+        const auto &refresh = *ddl.postgresRefresh;
+        if (refresh.concurrently && refresh.withData == false)
+          c.report(DiagnosticCode::InvalidQueryShape, refresh.origin,
+                   "PostgreSQL CONCURRENTLY cannot be combined with WITH NO DATA");
+        if (catalog && catalog->current()) {
+          const auto target = catalog->findTable(names, ddl.name);
+          const SourceRange nameRange{s.ddl->name.front().range.begin, s.ddl->name.back().range.end};
+          if (!target && catalog->tableLookupComplete(names, ddl.name))
+            c.report(DiagnosticCode::UnknownTable, nameRange, "materialized view to refresh does not exist");
+          else if (target && target->kind != ObjectKind::MaterializedView)
+            c.report(DiagnosticCode::InvalidQueryShape, nameRange, "REFRESH requires a materialized view");
+          else if (target && refresh.concurrently && target->postgresMaterializedViewPopulated == false)
+            c.report(DiagnosticCode::InvalidQueryShape, nameRange,
+                     "a concurrent refresh requires a populated PostgreSQL materialized view");
+        }
+      }
       if (ddl.partition && s.kind == StatementKind::Create)
         validateTablePartition(c, m, *s.ddl->partition);
       if (ddl.partitionOperation && catalog) {
@@ -2150,6 +2167,7 @@ public:
       if (in.column) inspection.column = identifier(c, *in.column);
       inspection.pattern = ids.at(in.pattern);
       inspection.jobCount = in.jobCount;
+      inspection.diagnosticOptions = in.diagnosticOptions;
       inspection.legacyReplicationTerminology = in.legacyReplicationTerminology;
       inspection.replicationChannel = in.replicationChannel;
       const bool relation = in.kind == InspectionKind::Columns || in.kind == InspectionKind::Describe ||
@@ -2167,7 +2185,6 @@ public:
       auto definition = inspectionOutput(inspection, names, c.options);
       chargeColumns(definition.columns.size());
       ModelTable output;
-      inspection.diagnosticOptions = in.diagnosticOptions;
       output.name = {definition.name}; output.pseudo = true;
       output.definition = std::make_shared<const TableDefinition>(std::move(definition));
       m.tables.push_back(std::move(output));

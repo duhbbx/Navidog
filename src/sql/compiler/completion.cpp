@@ -7124,6 +7124,14 @@ class Completer {
       return;
     }
     if (!nameSite.keywords.empty()) {
+      if (nameSite.kind == NameCompletionKind::MaterializedView) {
+        if (!quotedPrefix && !parameterPrefix && qualifier.empty())
+          for (const auto &word : nameSite.keywords)
+            add(word, word, "materialized view refresh option", CompletionKind::Keyword, 150);
+        objectKind = CatalogObjectKind::MaterializedView;
+        expect = Expect::CatalogObject;
+        return;
+      }
       if (nameSite.kind == NameCompletionKind::LockRelation) {
         if (!quotedPrefix && !parameterPrefix && qualifier.empty())
           for (const auto &word : nameSite.keywords)
@@ -8717,6 +8725,7 @@ class Completer {
         if (!routineHeader &&
             featureStatus(dialect, options.language, SqlFeature::PostgresWalWait) == FeatureStatus::Available)
           words.push_back("WAIT FOR LSN");
+        if (!routineHeader) words.push_back("REFRESH MATERIALIZED VIEW");
         if (!routineHeader)
           for (auto word : {"PREPARE", "EXECUTE", "DEALLOCATE", "DECLARE", "FETCH", "MOVE", "CLOSE"})
             words.push_back(word);

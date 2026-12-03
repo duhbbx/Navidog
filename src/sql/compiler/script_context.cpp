@@ -1422,6 +1422,16 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     }
     return {};
   }
+  if (ddl.postgresRefresh) {
+    const auto current = findTable(q.context, ddl.name);
+    if (!current || current->kind != ObjectKind::MaterializedView) return {};
+    auto table = *current;
+    table.postgresMaterializedViewPopulated = ddl.postgresRefresh->withData.value_or(true);
+    auto identity = d->key(q.context, {table.database, table.schema, table.name});
+    const auto prior = d->relations.find(identity);
+    const bool inheritsCatalog = prior == d->relations.end() ? d->baseCurrent() : prior->second.retainsCatalogObjects;
+    return d->put(std::move(identity), {State::Present, std::move(table), inheritsCatalog}, q.origin);
+  }
   if (ddl.object != ObjectKind::Table && ddl.object != ObjectKind::View &&
       ddl.object != ObjectKind::MaterializedView)
     return {};
@@ -1533,6 +1543,8 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     table.name = ddl.name.back();
     table.kind = ddl.object;
     table.sessionTemporary = ddl.temporary;
+    if (d->dialect == Dialect::PostgreSQL && ddl.object == ObjectKind::MaterializedView)
+      table.postgresMaterializedViewPopulated = !ddl.withNoData;
     if (d->dialect == Dialect::Oracle && ddl.object == ObjectKind::Table) {
       table.oraclePartitionMethod = OraclePartitionMethod::Unpartitioned;
       table.oracleSubpartitionMethod = OraclePartitionMethod::Unpartitioned;

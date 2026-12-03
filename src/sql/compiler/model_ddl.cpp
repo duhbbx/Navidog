@@ -251,6 +251,7 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
   out.postgresIndexNullsDistinct = in.postgresIndexNullsDistinct;
   out.postgresIndexConcurrently = in.postgresIndexConcurrently;
   out.postgresAlterScope = in.postgresAlterScope;
+  out.postgresRefresh = in.postgresRefresh;
   const auto lowerOraclePartitionDescriptor = [&](const auto &input) {
     OraclePartitionDescriptor<std::string> result;
     if (input.name) result.name = name(*input.name);

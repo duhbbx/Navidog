@@ -869,6 +869,7 @@ enum class StatementKind {
   PostgresSearchPath,
   MySqlSetVariables,
   MySqlSignal,
+  RefreshMaterializedView,
   PostgresRuntimeSetting,
   Grant,
   Revoke,
@@ -1265,11 +1266,11 @@ enum class InspectionKind { Databases, Tables, Columns, Indexes, TableStatus,
                             BinaryLogStatus, BinaryLogs, Warnings, Errors };
 enum class InspectionObject { Table, View, Database, Function, Procedure, Trigger, Event, TableGroup };
 enum class InspectionScope { Default, Session, Global };
-const char *inspectionKindName(InspectionKind);
 struct DiagnosticInspectionOptions {
   bool countOnly = false;
   std::optional<std::uint64_t> count, offset;
 };
+const char *inspectionKindName(InspectionKind);
 const char *mysqlReplicationInspectionName(InspectionKind, bool legacy);
 const char *inspectionObjectName(InspectionObject);
 template<class Name, class QName> struct BasicInspection {
@@ -1280,8 +1281,8 @@ template<class Name, class QName> struct BasicInspection {
   std::optional<Name> database, column;
   ExprId pattern = 0;
   std::optional<std::uint64_t> jobCount;
-  bool full = false, extended = false, ifNotExists = false;
   std::optional<DiagnosticInspectionOptions> diagnosticOptions = {};
+  bool full = false, extended = false, ifNotExists = false;
   bool legacyReplicationTerminology = false;
   std::optional<std::string> replicationChannel = {};
 };
@@ -2179,6 +2180,11 @@ template<class Name, class Qualified> struct BasicOraclePartitionOperation {
   bool cascade = false, online = false;
   SourceRange origin;
 };
+struct PgRefreshMaterializedViewOptions {
+  bool concurrently = false;
+  std::optional<bool> withData;
+  SourceRange origin;
+};
 enum class PgPartitionStrategy { Range, List, Hash, Unpartitioned };
 std::string_view pgPartitionStrategyName(PgPartitionStrategy);
 template <class Name, class Qualified> struct BasicPgPartitionSpec {
@@ -2280,6 +2286,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<BasicTablePartition<Name>> partition;
   std::shared_ptr<const BasicOraclePartitionSpec<Name>> oraclePartition = {};
   std::shared_ptr<const BasicOraclePartitionOperation<Name, Qualified>> oraclePartitionOperation = {};
+  std::optional<PgRefreshMaterializedViewOptions> postgresRefresh = {};
   std::shared_ptr<const BasicPgPartitionSpec<Name, Qualified>> postgresPartition = {};
   std::shared_ptr<const BasicPgPartitionLink<Qualified>> postgresPartitionLink = {};
   std::optional<BasicPartitionOperation<Name, Qualified>> partitionOperation;
@@ -2522,6 +2529,7 @@ struct TableDefinition {
   std::optional<OraclePartitionMethod> oraclePartitionMethod = {}, oracleSubpartitionMethod = {};
   std::size_t oraclePartitionArity = 0, oracleSubpartitionArity = 0;
   bool oracleRangeHasUnboundedEnd = false;
+  std::optional<bool> postgresMaterializedViewPopulated = {};
   std::optional<PgPartitionStrategy> postgresPartitionStrategy = {};
   std::size_t postgresPartitionArity = 0;
 };

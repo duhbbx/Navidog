@@ -718,6 +718,14 @@ public:
       key("yugabyteIndexNonconcurrently");
       value(true);
     }
+    if (d.postgresRefresh) {
+      key("postgresRefresh");
+      out << "{\"concurrently\":";
+      value(d.postgresRefresh->concurrently);
+      key("withData"); value(d.postgresRefresh->withData);
+      key("range"); range(d.postgresRefresh->origin);
+      out << '}';
+    }
     if (d.oraclePartition) oraclePartition(*d.oraclePartition);
     if (d.oraclePartitionOperation) oraclePartitionOperation(*d.oraclePartitionOperation);
     if (d.postgresPartition) {

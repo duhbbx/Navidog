@@ -520,7 +520,7 @@ class Layout {
         "OFFSET",    "FETCH",       "FIRST",     "NEXT",       "ROWS",
         "ROW",       "ARRAY",       "ONLY",       "WITH",      "RECURSIVE", "AS",
         "PARTITIONS", "SUBPARTITION", "SUBPARTITIONS", "LINEAR", "HASH", "ALGORITHM", "PIVOT", "UNPIVOT", "INCLUDE",
-        "CONCURRENTLY", "TABLESPACE",
+        "CONCURRENTLY", "TABLESPACE", "REFRESH",
         "UNION",     "ALL",         "DISTINCT",  "INTERSECT",  "EXCEPT",
         "JOIN",      "STRAIGHT_JOIN", "LEFT",    "RIGHT",      "FULL",       "INNER",
         "OUTER",     "CROSS",       "APPLY",     "NATURAL",    "ON",         "USING",
