@@ -810,6 +810,28 @@ int main() {
     }
     {
       constexpr auto pg = Dialect::PostgreSQL;
+      ConversionOptions options;
+      options.language.postgresMajor = 19;
+      const std::string partitions =
+          "CREATE TABLE readings (site integer, id integer) PARTITION BY RANGE (id); "
+          "CREATE TABLE readings_recent PARTITION OF readings FOR VALUES FROM (10) TO (MAXVALUE) PARTITION BY HASH (site); "
+          "CREATE TABLE readings_0 PARTITION OF readings_recent FOR VALUES WITH (REMAINDER 0, MODULUS 2); "
+          "ALTER TABLE readings DETACH PARTITION readings_recent CONCURRENTLY;";
+      const auto regenerated = convertSql(pg, pg, partitions, options);
+      require(regenerated.ok() && compile(pg, regenerated.sql, options.language)->ok() &&
+                  regenerated.sql.find("PARTITION OF \"readings\" FOR VALUES FROM (10) TO (MAXVALUE)") != std::string::npos &&
+                  regenerated.sql.find("MODULUS 2, REMAINDER 0") != std::string::npos &&
+                  regenerated.sql.find("DETACH PARTITION \"readings_recent\" CONCURRENTLY") != std::string::npos,
+              "PostgreSQL partition DDL regeneration lost a parent, endpoint or detach mode");
+      require(!convertSql(pg, Dialect::Oracle, partitions, options).ok(),
+              "conversion discarded PostgreSQL's native partition attachment semantics");
+      options.targetLanguage = options.language;
+      options.targetLanguage->postgresMajor = 13;
+      require(!convertSql(pg, pg, partitions, options).ok(),
+              "conversion emitted concurrent partition detach for PostgreSQL 13");
+    }
+    {
+      constexpr auto pg = Dialect::PostgreSQL;
       const std::string source = "SELECT 'dog' ~* ANY (ARRAY['cat', 'DOG']), "
           "('Nav' || 'idog') ~ '^Navi', 'a_b' NOT SIMILAR TO 'a!_b' ESCAPE '!';";
       const auto formatted = convertSql(pg, pg, source);

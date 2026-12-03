@@ -899,6 +899,7 @@ template<class Name, class Qualified> struct BasicPgRepack {
   bool usingIndex = false;
   std::optional<Name> index;
   SourceRange indexOrigin;
+  bool partitionedTarget = false;
 };
 using PgRepackSyntax = BasicPgRepack<NamePart, QualifiedName>;
 using ModelPgRepack = BasicPgRepack<std::string, std::vector<std::string>>;
@@ -2091,7 +2092,7 @@ template <class Name, class Qualified> struct BasicOracleDomainIndex {
   bool local = false, online = false, unusable = false;
   SourceRange origin;
 };
-enum class PgPartitionStrategy { Range, List, Hash };
+enum class PgPartitionStrategy { Range, List, Hash, Unpartitioned };
 std::string_view pgPartitionStrategyName(PgPartitionStrategy);
 template <class Name, class Qualified> struct BasicPgPartitionSpec {
   struct Key {
@@ -2103,6 +2104,26 @@ template <class Name, class Qualified> struct BasicPgPartitionSpec {
   PgPartitionStrategy strategy = PgPartitionStrategy::Range;
   std::vector<Key> keys;
   SourceRange origin;
+};
+enum class PgPartitionLinkAction { CreateChild, Attach, Detach, DetachConcurrently, FinalizeDetach };
+enum class PgPartitionBoundKind { Default, List, Range, Hash };
+enum class PgPartitionDatumKind { Expression, Minimum, Maximum };
+struct PgPartitionDatum {
+  PgPartitionDatumKind kind = PgPartitionDatumKind::Expression;
+  ExprId expression = 0;
+  SourceRange origin;
+};
+struct PgPartitionBounds {
+  PgPartitionBoundKind kind = PgPartitionBoundKind::Default;
+  std::vector<PgPartitionDatum> lower, upper;
+  std::uint32_t modulus = 0, remainder = 0;
+  SourceRange origin;
+};
+template<class Qualified> struct BasicPgPartitionLink {
+  PgPartitionLinkAction action = PgPartitionLinkAction::CreateChild;
+  Qualified relation;
+  SourceRange relationOrigin;
+  std::optional<PgPartitionBounds> bounds;
 };
 template <class Name, class Qualified> struct BasicDdl {
   ObjectKind object = ObjectKind::Table;
@@ -2171,6 +2192,7 @@ template <class Name, class Qualified> struct BasicDdl {
   IndexScope indexScope = IndexScope::Unspecified;
   std::optional<BasicTablePartition<Name>> partition;
   std::shared_ptr<const BasicPgPartitionSpec<Name, Qualified>> postgresPartition = {};
+  std::shared_ptr<const BasicPgPartitionLink<Qualified>> postgresPartitionLink = {};
   std::optional<BasicPartitionOperation<Name, Qualified>> partitionOperation;
   std::shared_ptr<const BasicVirtualTable<Name>> virtualTable;
   std::shared_ptr<const SqlServerAlterIndex> sqlServerAlterIndex;
@@ -2407,6 +2429,8 @@ struct TableDefinition {
   std::shared_ptr<const NestedRecords> nestedRecords = {};
   // An empty value proves the table has no TTL rule; a disengaged value is unknown.
   std::optional<std::string> tiDbTtlColumn = {};
+  std::optional<PgPartitionStrategy> postgresPartitionStrategy = {};
+  std::size_t postgresPartitionArity = 0;
 };
 struct ProceduralRecordField {
   std::shared_ptr<const TableDefinition> owner, nested;

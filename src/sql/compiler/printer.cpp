@@ -3657,6 +3657,7 @@ class Printer {
   void mySqlPrivilege(const ModelStatement &);
   void sqlServerPermission(const ModelStatement &);
   void postgresRepack(const ModelStatement &);
+  void postgresPartitionBounds(const ModelStatement &, const PgPartitionBounds &);
   void postgresWalWait(const ModelStatement &);
   void postgresRoutineIdentity(const BasicRoutineIdentity<std::string, std::vector<std::string>> &);
   void oracleDomainIndex(const ModelStatement &,
@@ -5741,6 +5742,40 @@ void Printer::sqlServerPermission(const ModelStatement &q) {
     identifier(*command.asPrincipal);
   }
 }
+void Printer::postgresPartitionBounds(const ModelStatement &q, const PgPartitionBounds &bounds) {
+  using Kind = PgPartitionBoundKind;
+  if (bounds.kind == Kind::Default) {
+    put(" DEFAULT");
+    return;
+  }
+  put(" FOR VALUES ");
+  if (bounds.kind == Kind::Hash) {
+    put("WITH (MODULUS ");
+    put(std::to_string(bounds.modulus));
+    put(", REMAINDER ");
+    put(std::to_string(bounds.remainder));
+    put(")");
+    return;
+  }
+  const auto values = [&](const auto &list) {
+    put("(");
+    separated(list, [&](const auto &datum) {
+      if (datum.kind == PgPartitionDatumKind::Minimum) put("MINVALUE");
+      else if (datum.kind == PgPartitionDatumKind::Maximum) put("MAXVALUE");
+      else expr(q, datum.expression, ExpressionRoot::Delimited);
+    });
+    put(")");
+  };
+  if (bounds.kind == Kind::List) {
+    put("IN ");
+    values(bounds.lower);
+    return;
+  }
+  put("FROM ");
+  values(bounds.lower);
+  put(" TO ");
+  values(bounds.upper);
+}
 void Printer::postgresRepack(const ModelStatement &q) {
   if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !q.postgresRepack)
     fail("REPACK requires PostgreSQL storage and locking semantics");
@@ -6303,9 +6338,18 @@ void Printer::ddl(const ModelStatement &q) {
         name(d.likeTable);
         break;
       }
+      const auto link = d.postgresPartitionLink;
+      if (link) {
+        if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None)
+          fail("partition ancestry requires native PostgreSQL semantics");
+        if (link->action != PgPartitionLinkAction::CreateChild || !link->bounds)
+          fail("invalid PostgreSQL partition child", DiagnosticCode::InvalidQueryShape);
+        put(" PARTITION OF ");
+        name(link->relation);
+      }
       if (pg() && q.source && (!d.definitions.empty() || !d.constraints.empty() || !d.tableIndexes.empty()))
         fail("typed CREATE TABLE AS needs a separate PostgreSQL deployment plan");
-      if (d.definitions.empty() && d.constraints.empty() && d.tableIndexes.empty() && !q.source) {
+      if (!link && d.definitions.empty() && d.constraints.empty() && d.tableIndexes.empty() && !q.source) {
         if (!pg() || program.sourceDialect!=Dialect::PostgreSQL)
           fail("zero-column tables require native PostgreSQL semantics");
         put(" ()");
@@ -6352,6 +6396,7 @@ void Printer::ddl(const ModelStatement &q) {
         }
         put(")");
       }
+      if (link) postgresPartitionBounds(q, *link->bounds);
       if (d.postgresPartition) {
         if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None)
           fail("table partition keys require the native PostgreSQL partitioning strategy");
@@ -6571,6 +6616,18 @@ void Printer::ddl(const ModelStatement &q) {
     if (d.postgresAlterScope == PgAlterTableScope::Only) put("ONLY ");
     name(d.name);
     if (d.postgresAlterScope == PgAlterTableScope::Descendants) put(" *");
+    if (const auto &link = d.postgresPartitionLink) {
+      if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None)
+        fail("attach and detach require native PostgreSQL partition semantics");
+      if (link->action == PgPartitionLinkAction::CreateChild)
+        fail("invalid PostgreSQL partition action", DiagnosticCode::InvalidQueryShape);
+      put(link->action == PgPartitionLinkAction::Attach ? " ATTACH PARTITION " : " DETACH PARTITION ");
+      name(link->relation);
+      if (link->bounds) postgresPartitionBounds(q, *link->bounds);
+      if (link->action == PgPartitionLinkAction::DetachConcurrently) put(" CONCURRENTLY");
+      else if (link->action == PgPartitionLinkAction::FinalizeDetach) put(" FINALIZE");
+      return;
+    }
     if (d.object == ObjectKind::Sequence) {
       sequence(q, d);
       return;

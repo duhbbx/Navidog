@@ -4,4 +4,5 @@
 
 namespace navidog::sql::compiler {
 void validatePgPartition(Compilation &, const ModelStatement &);
+void validatePgPartitionLink(Compilation &, const ModelStatement &, const CatalogSnapshot *);
 }

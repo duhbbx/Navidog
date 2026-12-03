@@ -3665,6 +3665,8 @@ class Completer {
         choices.insert(choices.end(), {"ENABLE ROW LEVEL SECURITY", "DISABLE ROW LEVEL SECURITY",
             "FORCE ROW LEVEL SECURITY", "NO FORCE ROW LEVEL SECURITY", "ENABLE TRIGGER", "DISABLE TRIGGER",
             "ENABLE RULE", "DISABLE RULE", "ENABLE ALWAYS", "ENABLE REPLICA", "REPLICA IDENTITY"});
+      if (nativePg && options.language.postgresAtLeast(10) && action == at)
+        choices.insert(choices.end(), {"ATTACH PARTITION", "DETACH PARTITION"});
       if (!ms) choices.push_back("RENAME COLUMN");
       if (family || ora) choices.push_back(ora?"MODIFY":"MODIFY COLUMN");
       if (family) choices.push_back("CHANGE COLUMN");

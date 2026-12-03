@@ -1438,14 +1438,17 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
     return;
   }
   if (d.object == ObjectKind::Table) {
-    bool definitionList=false;
-    if (eat("LIKE")) {
+    const bool nativePg = context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None;
+    const bool partitionChild = nativePg && at("PARTITION") && at("OF", 1);
+    if (partitionChild) postgresPartitionLink(d, true);
+    bool definitionList = false;
+    if (!partitionChild && eat("LIKE")) {
       if (!g.mysql)
         fail("CREATE TABLE LIKE is MySQL-specific in this grammar");
       d.likeTable = referencedName(NameCompletionKind::Table);
       return;
     }
-    if (eat("(")) {
+    if (!partitionChild && eat("(")) {
       definitionList=true;
       if (at(")") && !g.postgres)
         fail("CREATE TABLE requires a column or constraint");
@@ -1460,10 +1463,10 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
       } while (eat(","));
       expect(")");
     }
-    if (context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None) {
-      if (completionNameAhead()) nameCompletionProbe_->keywords = {"PARTITION BY"};
+    if (nativePg) {
+      if (completionNameAhead()) nameCompletionProbe_->keywords = {partitionChild || definitionList ? "PARTITION BY" : "PARTITION OF"};
       if (at("PARTITION")) {
-        if (!definitionList) fail("a PostgreSQL partitioned table needs a column definition list");
+        if (!definitionList && !partitionChild) fail("a PostgreSQL partitioned table needs a column definition list");
         postgresPartitionSpec(d);
       }
     }
@@ -1473,6 +1476,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
         fail("partitioned CREATE TABLE needs declared columns", DiagnosticCode::UnsupportedSyntax);
       mysqlPartition(d);
     }
+    if (partitionChild) return;
     if (g.postgres && definitionList && (at("AS") || at("SELECT") || at("WITH")))
       fail("PostgreSQL CREATE TABLE AS uses an optional name list, not typed column definitions");
     if (eat("AS") || at("SELECT") || at("WITH")) {
@@ -1701,6 +1705,10 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
   if (d.object != ObjectKind::Table)
     fail("ALTER for this object is not implemented yet",
          DiagnosticCode::UnsupportedSyntax);
+  if (scopedAlter && (at("ATTACH") || at("DETACH"))) {
+    postgresPartitionLink(d, false);
+    return;
+  }
   if (distributionOption(d, true)) return;
   if (tiDbTtlOption(d, true)) {
     if (!d.tiDbTtl->remove) {

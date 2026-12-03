@@ -1,0 +1,79 @@
+catalog inventory <<DDL
+CREATE TABLE readings (site_id integer, event_date date, reading numeric) PARTITION BY RANGE (event_date);
+CREATE TABLE readings_hash (site_id integer, reading numeric) PARTITION BY HASH (site_id);
+CREATE TABLE city_codes (code text) PARTITION BY LIST (code);
+DDL
+
+case partition-child-and-inherited-columns valid catalog=inventory <<SQL
+CREATE TABLE readings_2024 PARTITION OF readings FOR VALUES FROM ('2024-01-01') TO ('2025-01-01')
+  PARTITION BY HASH (site_id);
+CREATE TABLE readings_2024_a PARTITION OF readings_2024 FOR VALUES WITH (REMAINDER 0, MODULUS 2);
+SELECT site_id, event_date, reading FROM readings_2024_a;
+SQL
+
+case partition-default-list-and-sentinels valid catalog=inventory <<SQL
+CREATE TABLE city_codes_primary PARTITION OF city_codes (CHECK (length(code) = 2)) FOR VALUES IN ('CN', 'GB', NULL);
+CREATE TABLE city_codes_fallback PARTITION OF city_codes DEFAULT;
+CREATE TABLE readings_archived PARTITION OF readings FOR VALUES FROM (MINVALUE) TO ('2018-01-01');
+CREATE TABLE readings_current PARTITION OF readings FOR VALUES FROM ('2026-01-01') TO (MAXVALUE);
+SQL
+
+case attach-and-detach-partition valid catalog=inventory <<SQL
+CREATE TABLE readings_external (site_id integer, event_date date, reading numeric);
+ALTER TABLE readings ATTACH PARTITION readings_external FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');
+ALTER TABLE readings DETACH PARTITION readings_external;
+ALTER TABLE readings ATTACH PARTITION readings_external FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');
+ALTER TABLE readings DETACH PARTITION readings_external CONCURRENTLY;
+SQL
+
+case finalize-pending-partition-detachment valid <<SQL
+ALTER TABLE readings DETACH PARTITION readings_external FINALIZE;
+SQL
+
+case hash-partition-modulus-and-remainder-must-be-valid semantic-error InvalidQueryShape catalog=inventory <<SQL
+CREATE TABLE readings_bad PARTITION OF readings_hash FOR VALUES WITH (MODULUS 4, REMAINDER 4);
+SQL
+
+case partition-child-must-match-parent-method semantic-error InvalidQueryShape catalog=inventory <<SQL
+CREATE TABLE readings_bad PARTITION OF readings FOR VALUES IN ('2024-01-01');
+SQL
+
+case partitions-are-only-allowed-on-partitioned-tables semantic-error InvalidQueryShape <<SQL
+CREATE TABLE readings (event_date date);
+CREATE TABLE readings_bad PARTITION OF readings FOR VALUES FROM ('2024-01-01') TO ('2025-01-01');
+SQL
+
+case partition-range-bounds-must-match-key-count semantic-error InvalidQueryShape catalog=inventory <<SQL
+CREATE TABLE readings_bad PARTITION OF readings FOR VALUES FROM (1, 2) TO (3, 4);
+SQL
+
+case range-sentinel-must-continue-through-the-endpoint semantic-error InvalidQueryShape <<SQL
+CREATE TABLE readings_bad PARTITION OF readings FOR VALUES FROM (MINVALUE, 1) TO (MAXVALUE, MAXVALUE);
+SQL
+
+case hash-parent-cannot-have-default-partition semantic-error InvalidQueryShape catalog=inventory <<SQL
+CREATE TABLE readings_bad PARTITION OF readings_hash DEFAULT;
+SQL
+
+case concurrent-detach-must-run-outside-explicit-transaction semantic-error InvalidQueryShape catalog=inventory <<SQL
+CREATE TABLE readings_2024 PARTITION OF readings FOR VALUES FROM ('2024-01-01') TO ('2025-01-01');
+BEGIN;
+ALTER TABLE readings DETACH PARTITION readings_2024 CONCURRENTLY;
+ROLLBACK;
+SQL
+
+case repack-partitioned-table-must-run-outside-transaction semantic-error InvalidQueryShape catalog=inventory <<SQL
+BEGIN;
+REPACK readings;
+ROLLBACK;
+SQL
+
+
+case attach-partition-needs-the-same-columns semantic-error InvalidQueryShape catalog=inventory <<SQL
+CREATE TABLE readings_external (site_id integer, event_date date, wrong_column numeric);
+ALTER TABLE readings ATTACH PARTITION readings_external FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');
+SQL
+
+case attach-partition-does-not-accept-without-validation syntax-error ExpectedToken <<SQL
+ALTER TABLE readings ATTACH PARTITION readings_external FOR VALUES FROM ('2025-01-01') TO ('2026-01-01') WITHOUT VALIDATION;
+SQL

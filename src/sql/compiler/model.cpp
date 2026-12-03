@@ -478,7 +478,7 @@ public:
     if (s.postgresRepack) {
       m.postgresRepack = lowerPgRepack(c, *s.postgresRepack, names, catalog);
       const auto &command = *m.postgresRepack;
-      m.transactionEffect = command.table.empty() || command.settings.analyze.value_or(false) ||
+      m.transactionEffect = command.table.empty() || command.partitionedTarget || command.settings.analyze.value_or(false) ||
           command.settings.concurrently.value_or(false)
           ? TransactionEffect::ForbiddenInTransaction : TransactionEffect::TransactionalDdl;
     }
@@ -1759,19 +1759,26 @@ public:
                 ? TransactionEffect::NonTransactionalWithoutCommit
                 : TransactionEffect::ImplicitCommit;
       else if (ddl.object == ObjectKind::Database || ddl.postgresIndexConcurrently ||
+               (ddl.postgresPartitionLink && ddl.postgresPartitionLink->action == PgPartitionLinkAction::DetachConcurrently) ||
                (ddl.sqlServerAlterIndex && ddl.sqlServerAlterIndex->resumable))
         m.transactionEffect = TransactionEffect::ForbiddenInTransaction;
       else
         m.transactionEffect = TransactionEffect::TransactionalDdl;
       const bool createsTable = (s.kind == StatementKind::Create ||
           s.kind == StatementKind::DeclareTableVariable) && ddl.object == ObjectKind::Table;
-      if ((createsTable && (!ddl.definitions.empty() || !ddl.tableIndexes.empty() || ddl.postgresPartition)) ||
+      if ((createsTable && (!ddl.definitions.empty() || !ddl.tableIndexes.empty() || ddl.postgresPartition ||
+                            ddl.postgresPartitionLink)) ||
           (s.kind == StatementKind::Alter && ddl.object != ObjectKind::View) || ddl.object == ObjectKind::Index) {
         ModelTable local;
         local.name =
             ddl.object == ObjectKind::Index ? ddl.indexedTable : ddl.name;
         if (createsTable) {
           TableDefinition def;
+          if (ddl.postgresPartitionLink) {
+            const auto parent = catalog ? catalog->findTable(names, ddl.postgresPartitionLink->relation) : std::nullopt;
+            if (parent) def = *parent;
+            else def.complete = def.arityKnown = false;
+          }
           def.name = local.name.back();
           for (const auto &col : ddl.definitions)
             def.columns.push_back(
@@ -3069,6 +3076,13 @@ public:
       if (ddl.postgresPartition) {
         for (const auto &key : ddl.postgresPartition->keys) bindDdl(key.expression, true);
         validatePgPartition(c, m);
+      }
+      if (ddl.postgresPartitionLink) {
+        if (const auto &bounds = ddl.postgresPartitionLink->bounds) {
+          for (const auto &datum : bounds->lower) bindDdl(datum.expression, false);
+          for (const auto &datum : bounds->upper) bindDdl(datum.expression, false);
+        }
+        validatePgPartitionLink(c, m, catalog);
       }
       for (const auto &point : ddl.yugabyteSplitPoints)
         for (const auto &bound : point.bounds) bindDdl(bound.expression, false);

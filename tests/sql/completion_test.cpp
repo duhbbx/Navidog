@@ -1819,6 +1819,9 @@ int main() {
       expect(complete(pg, "REPACK (CONCUR|) orders"), "CONCURRENTLY", CompletionKind::Keyword);
       expect(complete(pg, "REPACK (ANALYZE) ord|", &catalog), "orders", CompletionKind::Table);
       expect(complete(pg, "REPACK (ANALYZE) orders (user_|)", &catalog), "user_id", CompletionKind::Column);
+      expect(complete(pg, "ALTER TABLE orders ATT|"), "ATTACH PARTITION", CompletionKind::Keyword);
+      expect(complete(pg, "ALTER TABLE orders DETACH PARTITION orders_old CONC|"), "CONCURRENTLY", CompletionKind::Keyword);
+      expect(complete(pg, "CREATE TABLE orders_1 PARTITION OF orders FOR VALUES FR|"), "FROM", CompletionKind::Keyword);
       expect(complete(pg, "ALTER TABLE orders ENABLE REP|"), "REPLICA", CompletionKind::Keyword);
       expect(complete(pg, "ALTER TABLE orders DISABLE TRIGGER US|"), "USER", CompletionKind::Keyword);
       expect(complete(pg, "ALTER TABLE orders REPLICA IDENTITY US|"), "USING INDEX", CompletionKind::Keyword);

@@ -198,25 +198,33 @@ struct ScriptContext::Impl {
     return {kind, std::move(object), tableOwned ? canonical(parent) : std::string{}};
   }
   bool baseCurrent() const { return inherited && !pgEffectivePrincipalUnknown && base && base->current(); }
-  std::optional<Diagnostic> put(Key key, DeclaredRelation relation,
-                                SourceRange origin, std::size_t objectBytes = 0) {
-    std::size_t charge =
-        sizeof(DeclaredRelation) + sizeof(Key) + key.database.size() +
+  using RelationChange = std::pair<Key, DeclaredRelation>;
+  static std::size_t relationCharge(const Key &key, const DeclaredRelation &relation) {
+    std::size_t charge = sizeof(DeclaredRelation) + sizeof(Key) + key.database.size() +
         key.schema.size() + key.name.size() + relation.table.name.size() +
         relation.table.database.size() + relation.table.schema.size() +
         (relation.table.tiDbTtlColumn ? relation.table.tiDbTtlColumn->size() : 0);
-    for (const auto &col : relation.table.columns)
-      charge += sizeof(col) + col.name.size();
-    for (const auto &key : relation.table.primaryKey)
-      charge += sizeof(key) + key.size();
-    if (relations.size() >= 1024 || relation.table.columns.size() > 8192 ||
+    for (const auto &column : relation.table.columns) charge += sizeof(column) + column.name.size();
+    for (const auto &name : relation.table.primaryKey) charge += sizeof(name) + name.size();
+    return charge;
+  }
+  std::optional<Diagnostic> put(Key key, DeclaredRelation relation, SourceRange origin,
+                                std::size_t objectBytes = 0, std::optional<RelationChange> related = {}) {
+    const auto charge = relationCharge(key, relation) +
+        (related ? relationCharge(related->first, related->second) : 0);
+    const auto extra = related && !relations.count(related->first) ? 1u : 0u;
+    if (relations.size() + extra >= 1024 || relation.table.columns.size() > 8192 ||
+        (related && related->second.table.columns.size() > 8192) ||
         objectBytes > 8 * 1024 * 1024 - bytes || charge > 8 * 1024 * 1024 - bytes - objectBytes)
-      return Diagnostic{
-          DiagnosticCode::ResourceLimit, origin,
-          "script declaration context exceeds object/column/byte budget"};
+      return Diagnostic{DiagnosticCode::ResourceLimit, origin,
+                        "script declaration context exceeds object/column/byte budget"};
+    const auto write = [&](Key identity, DeclaredRelation change) {
+      if (transactionStart) remember(relations, relationUndo, identity);
+      relations.insert_or_assign(std::move(identity), std::move(change));
+    };
     bytes += charge + objectBytes;
-    if (transactionStart) remember(relations, relationUndo, key);
-    relations[std::move(key)] = std::move(relation);
+    if (related) write(std::move(related->first), std::move(related->second));
+    write(std::move(key), std::move(relation));
     return {};
   }
   void putObject(ObjectKey key, std::optional<CatalogObjectDefinition> object) {
@@ -1429,7 +1437,8 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
   }
   const bool tracksIndexes = ddl.object == ObjectKind::Table &&
       hasFeatureGrammar(program.sourceProfile(), SqlFeature::MySqlAlterIndex);
-  const auto putTable = [&](Key identity, TableDefinition table, bool keepIndexes) -> std::optional<Diagnostic> {
+  const auto putTable = [&](Key identity, TableDefinition table, bool keepIndexes,
+                            std::optional<Impl::RelationChange> related = {}) -> std::optional<Diagnostic> {
     Impl::IndexEdits edits;
     if (tracksIndexes && identity.name == key.name)
       if (auto error = d->stageIndexEdits(*this, q, table, keepIndexes, edits))
@@ -1438,7 +1447,7 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     const bool inheritIndexes = keepIndexes &&
         (prior == d->relations.end() ? d->baseCurrent() : prior->second.retainsCatalogObjects);
     if (auto error = d->put(std::move(identity), {State::Present, std::move(table), inheritIndexes},
-                            q.origin, edits.bytes))
+                            q.origin, edits.bytes, std::move(related)))
       return error;
     d->commitIndexEdits(std::move(edits));
     return {};
@@ -1488,6 +1497,11 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     TableDefinition table;
     if (ddl.virtualTable) {
       table.complete = table.arityKnown = false;
+    } else if (ddl.postgresPartitionLink) {
+      const auto parent = findTable(q.context, ddl.postgresPartitionLink->relation);
+      if (parent) table = *parent;
+      else table.complete = table.arityKnown = false;
+      table.rowSecurityDisabledKnown = false;
     } else if (!ddl.likeTable.empty()) {
       auto existing = findTable(q.context, ddl.likeTable);
       if (existing)
@@ -1523,8 +1537,12 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       if (ddl.tiDbTtl)
         if (auto error = applyTiDbTtl(table, *ddl.tiDbTtl)) return error;
     }
-    table.noDescendantsKnown = d->dialect == Dialect::PostgreSQL && ddl.object == ObjectKind::Table;
-    if (ddl.likeTable.empty() && !ddl.virtualTable) {
+    table.noDescendantsKnown = d->dialect == Dialect::PostgreSQL && ddl.object == ObjectKind::Table && !ddl.postgresPartition;
+    if (d->dialect == Dialect::PostgreSQL && ddl.object == ObjectKind::Table) {
+      table.postgresPartitionStrategy = ddl.postgresPartition ? ddl.postgresPartition->strategy : PgPartitionStrategy::Unpartitioned;
+      table.postgresPartitionArity = ddl.postgresPartition ? ddl.postgresPartition->keys.size() : 0;
+    }
+    if (ddl.likeTable.empty() && !ddl.virtualTable && !ddl.postgresPartitionLink) {
       table.primaryKeyKnown = true;
       table.primaryKey.clear();
       for (const auto &col : ddl.definitions)
@@ -1552,7 +1570,19 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
         if(!nonNull && !rowidAlias)table.primaryKey.clear();
       }
     }
-    return putTable(key, std::move(table), false);
+    std::optional<Impl::RelationChange> parentEdit;
+    if (ddl.postgresPartitionLink) {
+      const auto &link = *ddl.postgresPartitionLink;
+      if (auto parent = findTable(q.context, link.relation); parent && parent->noDescendantsKnown) {
+        parent->noDescendantsKnown = false;
+        const NameResolutionContext actual{parent->database, parent->schema, d->dialect};
+        auto parentKey = d->key(actual, {parent->name});
+        const auto prior = d->relations.find(parentKey);
+        const auto keepsObjects = prior == d->relations.end() ? d->baseCurrent() : prior->second.retainsCatalogObjects;
+        parentEdit.emplace(std::move(parentKey), DeclaredRelation{State::Present, std::move(*parent), keepsObjects});
+      }
+    }
+    return putTable(key, std::move(table), false, std::move(parentEdit));
   }
   if (q.kind == StatementKind::Alter) {
     auto found = findTable(q.context, ddl.name);
@@ -1566,6 +1596,13 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       return d->put(std::move(key), {State::Unknown, {}}, q.origin);
     }
     auto table = *found;
+    if (ddl.postgresPartitionLink) {
+      if (d->transactionStart && ddl.postgresPartitionLink->action == PgPartitionLinkAction::DetachConcurrently)
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
+                          "concurrent partition detach must run outside the active script transaction"};
+      table.noDescendantsKnown = false;
+      return putTable(key, std::move(table), true);
+    }
     if (auto error = applyTableAlterations(table, ddl, d->dialect,
           [this](auto left, auto right) { return columnNameEquals(left, right); }))
       return error;

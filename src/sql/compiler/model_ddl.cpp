@@ -73,6 +73,11 @@ void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
   if (d.partitionOperation) partitionValues(d.partitionOperation->definitions);
   if (d.postgresPartition)
     for (const auto &key : d.postgresPartition->keys) work.push_back(key.expression);
+  if (d.postgresPartitionLink && d.postgresPartitionLink->bounds) {
+    const auto &bounds = *d.postgresPartitionLink->bounds;
+    for (const auto &datum : bounds.lower) work.push_back(datum.expression);
+    for (const auto &datum : bounds.upper) work.push_back(datum.expression);
+  }
   if (d.sqlServerAlterIndex) work.push_back(d.sqlServerAlterIndex->partition);
   work.push_back(d.predicate);
   work.push_back(d.commentValue);
@@ -254,6 +259,18 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
       lowered.origin = key.origin;
     }
     out.postgresPartition = std::move(partition);
+  }
+  if (in.postgresPartitionLink) {
+    auto link = std::make_shared<BasicPgPartitionLink<std::vector<std::string>>>();
+    link->action = in.postgresPartitionLink->action;
+    link->relation = qualified(in.postgresPartitionLink->relation);
+    link->relationOrigin = in.postgresPartitionLink->relationOrigin;
+    link->bounds = in.postgresPartitionLink->bounds;
+    if (link->bounds) {
+      for (auto &datum : link->bounds->lower) datum.expression = id(datum.expression);
+      for (auto &datum : link->bounds->upper) datum.expression = id(datum.expression);
+    }
+    out.postgresPartitionLink = std::move(link);
   }
   out.postgresIndexOnly = in.postgresIndexOnly;
   out.postgresIndexDescendants = in.postgresIndexDescendants;

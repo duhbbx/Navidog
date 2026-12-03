@@ -2459,6 +2459,11 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       mappedName(d.name,q.origin);
       mappedName(d.indexedTable,q.origin);
       mappedName(d.likeTable,q.origin);
+      if (d.postgresPartitionLink) {
+        auto link = std::make_shared<BasicPgPartitionLink<std::vector<std::string>>>(*d.postgresPartitionLink);
+        mappedName(link->relation, link->relationOrigin);
+        d.postgresPartitionLink = std::move(link);
+      }
       for (auto &n : d.names)
         mappedName(n,q.origin);
       for (auto &r : d.renames) {

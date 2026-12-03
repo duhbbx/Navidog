@@ -162,7 +162,7 @@ struct NameCompletionProbe {
   bool expression = false;
   bool mysqlIndexExpression = false;
   std::vector<std::string> mysqlInlineIndexColumns = {};
-  std::optional<std::vector<std::string>> postgresPartitionColumns;
+  std::optional<std::vector<std::string>> postgresPartitionColumns = {};
   bool tiDbPartialIndexColumn = false;
   std::optional<std::vector<std::string>> tiDbTtlColumns = {};
   bool sqlServerExecValue = false, sqlServerIndexPartitionExpression = false;
@@ -528,6 +528,8 @@ private:
   void createDdl(Statement &, DdlSyntax &);
   void alterDdl(Statement &, DdlSyntax &);
   void postgresPartitionSpec(DdlSyntax &);
+  void postgresPartitionLink(DdlSyntax &, bool creating);
+  PgPartitionBounds postgresPartitionBounds();
   bool postgresTableControl(const DdlSyntax &, BasicAlterAction<NamePart, QualifiedName> &);
   void mysqlViewHeader(DdlSyntax &, bool altering = false);
   void viewDefinition(Statement &, DdlSyntax &);

@@ -309,6 +309,11 @@ std::shared_ptr<const ModelPgRepack> lowerPgRepack(Compilation &compilation, con
       compilation.report(DiagnosticCode::UnknownTable, model->tableOrigin, "unknown PostgreSQL REPACK relation");
     return model;
   }
+  model->partitionedTarget = table->postgresPartitionStrategy &&
+      table->postgresPartitionStrategy != PgPartitionStrategy::Unpartitioned;
+  if (model->partitionedTarget && (concurrent || analyze))
+    compilation.report(DiagnosticCode::InvalidQueryShape, model->tableOrigin,
+                       "REPACK ANALYZE and CONCURRENTLY cannot target partitioned tables");
   if (table->kind != ObjectKind::Table && (table->kind != ObjectKind::MaterializedView || concurrent))
     compilation.report(DiagnosticCode::InvalidQueryShape, model->tableOrigin,
                        "this relation kind cannot be repacked with the selected options");

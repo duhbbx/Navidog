@@ -596,6 +596,34 @@ public:
       }
       out << "]}";
     }
+    if (d.postgresPartitionLink) {
+      const auto &link = *d.postgresPartitionLink;
+      key("postgresPartitionLink");
+      out << "{\"action\":" << int(link.action) << ",\"relation\":";
+      list(link.relation);
+      if (link.bounds) {
+        const auto &bounds = *link.bounds;
+        out << ",\"bounds\":{\"kind\":" << int(bounds.kind);
+        if (bounds.kind == PgPartitionBoundKind::Hash)
+          out << ",\"modulus\":" << bounds.modulus << ",\"remainder\":" << bounds.remainder;
+        const auto endpoint = [&](const char *label, const auto &values) {
+          if (values.empty()) return;
+          key(label);
+          out << '[';
+          bool comma = false;
+          for (const auto &datum : values) {
+            if (comma) out << ',';
+            comma = true;
+            out << "{\"kind\":" << int(datum.kind) << ",\"expression\":" << datum.expression << '}';
+          }
+          out << ']';
+        };
+        endpoint("lower", bounds.lower);
+        endpoint("upper", bounds.upper);
+        out << '}';
+      }
+      out << '}';
+    }
     if (d.postgresAlterScope != PgAlterTableScope::Implicit)
       out << ",\"postgresAlterScope\":" << int(d.postgresAlterScope);
     if (d.postgresIndexOnly) {
