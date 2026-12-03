@@ -1509,7 +1509,8 @@ class Completer {
         const auto &q = parsed->model.queries.at(root - 1);
         if (q.origin.end > localBegin)
           continue;
-        if (q.ddl || q.transaction || q.role || q.mysqlHandler || q.mysqlSetTargets || q.mysqlLoadData || q.oracleSession ||
+        if (q.ddl || q.transaction || q.role || q.mysqlHandler || q.mysqlSetTargets || q.mysqlLoadData ||
+            q.mysqlFileOutput || q.oracleSession ||
             q.sqlServerSet || q.postgresSearchPath || q.postgresRuntimeSetting || q.postgresNotification ||
             q.postgresRepack || q.postgresWalWait ||
             q.db2Schema || q.db2SetPath || q.db2SetIsolation || q.kind == StatementKind::Call) {
@@ -2052,6 +2053,8 @@ class Completer {
     }
     if (!targets) return false;
     expect = Expect::VariableTarget;
+    if (dialect == Dialect::MySQL && last == "INTO" && !quotedPrefix && !parameterPrefix)
+      keywordChoices = {"OUTFILE", "DUMPFILE"};
     return true;
   }
   bool pgDiagnosticsGrammar() {
@@ -6559,6 +6562,25 @@ class Completer {
     }
     return true;
   }
+  bool mySqlFileOutputGrammar() {
+    if (dialect != Dialect::MySQL || before.size() < 2 || !qualifier.empty() ||
+        quotedPrefix || parameterPrefix) return false;
+    const auto last = before.size() - 1;
+    if (wordAt(before, last - 1, "INTO") && (wordAt(before, last, "DUMPFILE") || wordAt(before, last, "OUTFILE"))) {
+      if (options.snippets) add("''", "''", "server output file path", CompletionKind::Snippet, 150, 1);
+    } else if (wordAt(before, last, "INTO") && !routineHeader &&
+               (wordAt(before, 0, "SELECT") || wordAt(before, 0, "TABLE"))) {
+      keywordChoices = {"OUTFILE", "DUMPFILE"};
+    } else if (last >= 2 && before[last].kind == TokenKind::String &&
+               wordAt(before, last - 1, "OUTFILE") && wordAt(before, last - 2, "INTO")) {
+      keywordChoices = {"CHARACTER SET", "FIELDS", "LINES"};
+    } else {
+      return false;
+    }
+    expect = Expect::FixedKeywords;
+    punctuationCompletion = true;
+    return true;
+  }
   bool mySqlLoadGrammar() {
     if (dialect != Dialect::MySQL || !wordAt(before, 0, "LOAD") || !qualifier.empty() ||
         quotedPrefix || parameterPrefix) return false;
@@ -6835,7 +6857,7 @@ class Completer {
           add(name, spelling(name, quotedPrefix), "DuckDB lambda parameter", CompletionKind::Variable, 185);
       return;
     }
-    if (mySqlLoadGrammar() || postgresNotificationGrammar() || sqlServerSetGrammar() || tiDbAdvisorGrammar() || tiDbExplainGrammar() || tiDbSnapshotGrammar() || oracleFlashbackGrammar() || oraclePaginationGrammar() || mySqlJsonValueGrammar() ||
+    if (mySqlLoadGrammar() || mySqlFileOutputGrammar() || postgresNotificationGrammar() || sqlServerSetGrammar() || tiDbAdvisorGrammar() || tiDbExplainGrammar() || tiDbSnapshotGrammar() || oracleFlashbackGrammar() || oraclePaginationGrammar() || mySqlJsonValueGrammar() ||
         mySqlJsonMembershipGrammar() || mySqlFullTextGrammar() || postgresJsonPredicateGrammar() ||
         postgresJsonGrammar() || sqlServerFullTextGrammar()) return;
     if (dialect == Dialect::SQLServer && before.size() == 1 &&

@@ -992,6 +992,14 @@ struct MySqlFileFormat {
   std::optional<std::string> characterSet;
   std::vector<MySqlFileDelimiter> delimiters;
 };
+enum class MySqlFileOutputPlacement { Projection, BeforeLock, Trailing };
+struct MySqlFileOutput {
+  MySqlFileOutputPlacement placement = MySqlFileOutputPlacement::Trailing;
+  bool dumpFile = false;
+  std::string filePath;
+  MySqlFileFormat format;
+  SourceRange origin;
+};
 enum class MySqlLoadPriority { Default, Low, Concurrent };
 enum class MySqlLoadDuplicates { Default, Replace, Ignore };
 struct MySqlLoadField {
@@ -2481,6 +2489,7 @@ struct Statement {
   std::shared_ptr<const MySqlSignalSpec> mysqlSignal = {}; // Values are in arguments.
   std::shared_ptr<const std::vector<MySqlSetTarget>> mysqlSetTargets = {}; // Values are in arguments. Zero means DEFAULT.
   std::shared_ptr<const MySqlLoadData> mysqlLoadData = {};
+  std::shared_ptr<const MySqlFileOutput> mysqlFileOutput = {};
   std::shared_ptr<const Db2PathSetting> db2SetPath = {};
   std::optional<OracleRoutineAlterSyntax> oracleRoutineAlter;
   std::optional<PreparedSyntax> prepared;
@@ -2992,6 +3001,7 @@ struct ModelStatement {
   std::shared_ptr<const MySqlSignalSpec> mysqlSignal = {}; // Values are in arguments.
   std::shared_ptr<const std::vector<MySqlSetTarget>> mysqlSetTargets = {};
   std::shared_ptr<const MySqlLoadData> mysqlLoadData = {};
+  std::shared_ptr<const MySqlFileOutput> mysqlFileOutput = {};
   std::shared_ptr<const Db2PathSetting> db2SetPath = {};
   std::optional<ModelOracleRoutineAlter> oracleRoutineAlter;
   std::optional<ModelPrepared> prepared;

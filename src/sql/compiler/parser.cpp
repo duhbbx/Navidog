@@ -2115,6 +2115,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand) {
          at("INTERSECT") || at("EXCEPT") || at(";") || (nested && at(")")) ||
          current().kind==TokenKind::End);
       if (!emptyPostgresTarget) projections(s.projections,true);
+      if (mysqlFileOutputAhead()) mysqlSelectFileOutput(s, MySqlFileOutputPlacement::Projection);
     }
     if (fromFirst && at("FROM")) fail("FROM-first query cannot declare a second FROM");
     if (!fromFirst && eat("FROM"))
@@ -2207,16 +2208,31 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand) {
   if (context_.dialect == Dialect::MySQL && parenthesized && !s.rowLocks.empty() &&
       (at("FOR") || at("LOCK")))
     fail("outer locking on an already locked query requires a separate query block");
-  if (context_.dialect == Dialect::MySQL && context_.options.extension == SqlExtension::None &&
-      s.setOperation) {
+  if (context_.dialect == Dialect::MySQL && context_.options.extension == SqlExtension::None) {
     pagination(s);
-    if (at("FOR") || at("LOCK")) {
-      // MySQL binds a compound query's trailing lock to its last SELECT,
-      // including when the final operand was parenthesized.
-      auto *locked = &s;
-      while (locked->setOperation)
-        locked = &context_.ast.queries_.at(locked->setOperation->right - 1);
-      lockingRead(*locked);
+    // MySQL binds a compound query's trailing lock to its last SELECT,
+    // including when the final operand was parenthesized.
+    auto *last = &s;
+    while (last->setOperation) last = &context_.ast.queries_.at(last->setOperation->right - 1);
+    if (mysqlFileOutputAhead()) {
+      mysqlSelectFileOutput(s, MySqlFileOutputPlacement::Trailing);
+      if (s.setOperation && s.mysqlFileOutput->placement == MySqlFileOutputPlacement::BeforeLock)
+        fail("file output before a compound query's lock requires a query-block placement model",
+             DiagnosticCode::UnsupportedSyntax);
+    }
+    lockingRead(*last);
+    if (mysqlFileOutputAhead()) {
+      if (!last->rowLocks.empty() && !context_.options.mySqlAtLeast(8, 0, 20))
+        fail("file output after a row lock requires MySQL 8.0.20 or later", DiagnosticCode::UnsupportedVersion);
+      mysqlSelectFileOutput(s, MySqlFileOutputPlacement::Trailing);
+    }
+    if (last != &s && s.mysqlFileOutput && last->mysqlFileOutput)
+      fail("a compound SELECT accepts only one file output clause");
+    const auto &output = s.mysqlFileOutput ? s.mysqlFileOutput : last->mysqlFileOutput;
+    if (output && (nested || embedded)) {
+      context_.report(DiagnosticCode::InvalidQueryShape, output->origin,
+                      "file output belongs to the outer SELECT result");
+      throw ParseFailure{};
     }
   } else if (context_.dialect == Dialect::Db2 && embedded) {
     pagination(s); // An INSERT source's isolation suffix belongs to the INSERT.

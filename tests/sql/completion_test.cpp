@@ -1856,6 +1856,8 @@ int main() {
       expect(complete(pg, "SELECT pg_notif|"), "PG_NOTIFY", CompletionKind::Function);
       expect(complete(Dialect::MySQL, "LOAD DATA LO|"), "LOCAL", CompletionKind::Keyword);
       expect(complete(Dialect::MySQL, "LOAD DATA LOCAL INFILE |"), "''", CompletionKind::Snippet);
+      expect(complete(Dialect::MySQL, "SELECT id FROM orders INTO OUT|"), "OUTFILE", CompletionKind::Keyword);
+      expect(complete(Dialect::MySQL, "SELECT id INTO DUMPFILE |"), "''", CompletionKind::Snippet);
       expect(complete(Dialect::MySQL, "LOAD DATA INFILE 'fixture.csv' INTO TABLE orders FIELDS ESC|"),
           "ESCAPED BY", CompletionKind::Keyword);
       expect(complete(Dialect::SQLServer, "SET QUOTED_I|"), "QUOTED_IDENTIFIER", CompletionKind::Keyword);

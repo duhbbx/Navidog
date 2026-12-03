@@ -404,6 +404,8 @@ protected:
   Statement mysqlSetVariables();
   Statement mysqlLoadStatement();
   MySqlFileFormat mysqlFileFormat();
+  bool mysqlFileOutputAhead() const;
+  void mysqlSelectFileOutput(SelectStatement &, MySqlFileOutputPlacement);
   Statement mysqlSignalStatement();
   Statement mysqlExplain();
   Statement tiDbExplain();

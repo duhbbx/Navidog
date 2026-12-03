@@ -62,6 +62,27 @@ MySqlFileFormat Parser::mysqlFileFormat() {
   }
   return format;
 }
+bool Parser::mysqlFileOutputAhead() const {
+  return context_.dialect == Dialect::MySQL && context_.options.extension == SqlExtension::None &&
+      at("INTO") && (at("OUTFILE", 1) || at("DUMPFILE", 1));
+}
+void Parser::mysqlSelectFileOutput(SelectStatement &query, MySqlFileOutputPlacement placement) {
+  if (query.mysqlFileOutput) fail("SELECT accepts only one file output clause");
+  auto output = std::make_shared<MySqlFileOutput>();
+  output->placement = placement;
+  output->origin.begin = current().range.begin;
+  expect("INTO");
+  output->dumpFile = eat("DUMPFILE");
+  if (!output->dumpFile) expect("OUTFILE");
+  if (current().kind != TokenKind::String)
+    fail("SELECT INTO file output requires a string path");
+  output->filePath = take().value;
+  if (!output->dumpFile) output->format = mysqlFileFormat();
+  if (placement == MySqlFileOutputPlacement::Trailing && (at("FOR") || at("LOCK")))
+    output->placement = MySqlFileOutputPlacement::BeforeLock;
+  output->origin.end = previous().range.end;
+  query.mysqlFileOutput = std::move(output);
+}
 Statement Parser::mysqlLoadStatement() {
   expect("LOAD");
   expect("DATA");

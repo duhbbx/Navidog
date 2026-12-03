@@ -2973,6 +2973,13 @@ class Printer {
       emittedFields |= !lines;
     }
   }
+  void mySqlFileOutput(const ModelStatement &q, MySqlFileOutputPlacement placement) {
+    if (!q.mysqlFileOutput || q.mysqlFileOutput->placement != placement) return;
+    const auto &output = *q.mysqlFileOutput;
+    put(output.dumpFile ? " INTO DUMPFILE " : " INTO OUTFILE ");
+    literal(output.filePath);
+    if (!output.dumpFile) mySqlFileFormat(output.format);
+  }
   void mySqlLoadData(const ModelStatement &q) {
     if (dialect != Dialect::MySQL || program.sourceDialect != dialect || !q.mysqlLoadData)
       fail("LOAD DATA requires native MySQL file and row handling");
@@ -3060,6 +3067,7 @@ class Printer {
            "wrapper");
     pagination(q);
     lockingRead(q);
+    mySqlFileOutput(q, MySqlFileOutputPlacement::Trailing);
     sqlServerOutput(q);
     db2ReadOptions(q);
   }
@@ -3089,6 +3097,7 @@ class Printer {
       });
       order(q);
       pagination(q);
+      mySqlFileOutput(q, MySqlFileOutputPlacement::Trailing);
       db2ReadOptions(q);
       return;
     }
@@ -3102,7 +3111,9 @@ class Printer {
       if (q.tableQuery == TableQuerySyntax::IncludeDescendants) put(" *");
       order(q);
       pagination(q);
+      mySqlFileOutput(q, MySqlFileOutputPlacement::BeforeLock);
       lockingRead(q);
+      mySqlFileOutput(q, MySqlFileOutputPlacement::Trailing);
       return;
     }
     put("SELECT ");
@@ -3123,6 +3134,7 @@ class Printer {
     top(q);
     if (!q.projections.empty() || !pg() || q.distinct)
       projections(q, q.projections);
+    mySqlFileOutput(q, MySqlFileOutputPlacement::Projection);
     if (q.selectInto) {
       const auto &assignment = *q.selectInto;
       put(pg() && assignment.mode == SelectIntoMode::ExactlyOne ? " INTO STRICT " : " INTO ");
@@ -3201,7 +3213,9 @@ class Printer {
     }
     order(q);
     pagination(q);
+    mySqlFileOutput(q, MySqlFileOutputPlacement::BeforeLock);
     lockingRead(q);
+    mySqlFileOutput(q, MySqlFileOutputPlacement::Trailing);
     sqlServerOutput(q);
     db2ReadOptions(q);
   }
@@ -3775,6 +3789,17 @@ public:
       fail("invalid DISTINCT ON query shape", DiagnosticCode::InvalidQueryShape);
     if (q.sqlServerOutput && (q.kind != StatementKind::Select || q.valuesQuery))
       fail("FOR output requires a SELECT query", DiagnosticCode::InvalidQueryShape);
+    if (q.mysqlFileOutput) {
+      const auto &output = *q.mysqlFileOutput;
+      if (dialect != Dialect::MySQL || program.sourceDialect != dialect)
+        fail("SELECT INTO file output requires native MySQL file semantics");
+      if (q.kind != StatementKind::Select || q.selectInto ||
+          (output.placement == MySqlFileOutputPlacement::Projection &&
+           (q.setOperation || q.valuesQuery || q.tableQuery != TableQuerySyntax::None)) ||
+          (output.placement == MySqlFileOutputPlacement::BeforeLock && q.rowLocks.empty()) ||
+          (output.dumpFile && (!output.format.delimiters.empty() || output.format.characterSet)))
+        fail("invalid MySQL file output shape", DiagnosticCode::InvalidQueryShape);
+    }
     if (q.hierarchy && (!oracle() || program.sourceDialect != dialect || !q.hierarchy->connectBy ||
                         q.kind != StatementKind::Select || q.setOperation || !q.from))
       fail("Oracle hierarchical clauses require a native SELECT query block", DiagnosticCode::InvalidQueryShape);

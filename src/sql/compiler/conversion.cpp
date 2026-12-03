@@ -1221,6 +1221,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       issue(errors, q.origin, "SQL Server SET options need native session semantics");
     if (q.mysqlLoadData && source != target)
       issue(errors, q.origin, "MySQL LOAD DATA requires explicit file, encoding and duplicate-row mappings");
+    if (q.mysqlFileOutput && source != target)
+      issue(errors, q.mysqlFileOutput->origin, "MySQL file output requires explicit target path, file and encoding semantics");
     if (q.postgresNotification && source != target)
       issue(errors, q.origin, "PostgreSQL notifications require a native channel and transaction delivery model");
     for (auto &lock : q.rowLocks) {

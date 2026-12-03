@@ -943,6 +943,8 @@ Statement Parser::setTail(Statement left, int minimum) {
       context_.report(code, token.range, std::move(message));
       throw ParseFailure{};
     };
+    if (left.mysqlFileOutput)
+      indicate("file output belongs to the final operand or end of a set query", DiagnosticCode::InvalidQueryShape);
     if (op == "MINUS" && dialect != Dialect::Oracle && dialect != Dialect::H2 && dialect != Dialect::OceanBase)
       indicate("MINUS set operator requires Oracle, H2 or OceanBase", DiagnosticCode::UnsupportedSyntax);
     if (op == "EXCEPT" && dialect == Dialect::Oracle && oracleModern != FeatureStatus::Available)
@@ -1001,6 +1003,8 @@ Statement Parser::setTail(Statement left, int minimum) {
         fail("expected query operand after set operator");
       right = select(false, true, true);
     }
+    if (right.mysqlFileOutput && setPrecedence())
+      fail("file output belongs to the final operand or end of a set query", DiagnosticCode::InvalidQueryShape);
     if (setPrecedence() > precedence)
       right = setTail(std::move(right), precedence + 1);
     Statement parent;

@@ -833,6 +833,10 @@ int main() {
     }
     auto tautology=opt::optimize(parse("SELECT id FROM a WHERE 1=1;"),&stats);
     check(tautology.ok() && opt::dumpOptimization(tautology).find("FilterRemoveTrue")!=std::string::npos,"tautology was not removed");
+    const auto mySqlFile = sc::compile(sc::Dialect::MySQL,
+        "SELECT id FROM a WHERE 1 = 1 INTO OUTFILE 'test.csv';");
+    check(mySqlFile->ok() && !opt::optimize(mySqlFile->model, &stats).ok(),
+          "the local optimizer treated a MySQL file write as a plain SELECT");
     {
       constexpr auto tsql = sc::Dialect::SQLServer;
       sc::ScriptContext session(tsql, nullptr);

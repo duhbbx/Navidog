@@ -977,6 +977,38 @@ int main() {
                                    {}, &importCatalog, {"fixture", "", mysql});
       require(!missing->ok() && missing->diagnostics.front().code == DiagnosticCode::UnknownColumn,
               "LOAD DATA did not validate input fields against catalog columns");
+      const std::string exports =
+          "SELECT id INTO OUTFILE 'before.csv' FIELDS TERMINATED BY ',' FROM jobs; "
+          "SELECT id FROM jobs INTO OUTFILE 'lock-before.csv' FOR UPDATE; "
+          "SELECT id FROM jobs FOR UPDATE INTO OUTFILE 'lock-after.csv'; "
+          "SELECT id FROM jobs LIMIT 1 INTO DUMPFILE 'row.bin'; "
+          "SELECT 1 UNION ALL SELECT id INTO OUTFILE 'union.csv' FROM jobs; "
+          "TABLE jobs ORDER BY id INTO OUTFILE 'table.csv';";
+      const auto output = compile(mysql, exports);
+      require(output->ok() && dumpAST(*output).find("mysqlFileOutput") != std::string::npos &&
+                  dumpModel(*output).find(R"("kind":"DUMPFILE")") != std::string::npos,
+              "MySQL SELECT INTO files were not retained in the AST and IR");
+      const auto nativeExport = convertSql(mysql, mysql, exports);
+      require(nativeExport.ok() && nativeExport.sql.find("INTO OUTFILE 'lock-before.csv' FOR UPDATE") != std::string::npos &&
+                  nativeExport.sql.find("FOR UPDATE INTO OUTFILE 'lock-after.csv'") != std::string::npos &&
+                  compile(mysql, nativeExport.sql)->ok(),
+              "MySQL file conversion changed output clause placement");
+      for (const auto *invalid : {"SELECT * FROM (SELECT 1 INTO OUTFILE 'sub.csv') s;",
+                                  "SELECT 1 INTO OUTFILE 'first.csv' UNION ALL SELECT 2;",
+                                  "SELECT 1 UNION SELECT 2 INTO OUTFILE 'second.csv' UNION SELECT 3;",
+                                  "SELECT 1 INTO DUMPFILE 'raw.bin' FIELDS TERMINATED BY ',';",
+                                  "SELECT id INTO OUTFILE 'one.csv' FROM jobs INTO OUTFILE 'two.csv';"})
+        require(!compile(mysql, invalid)->ok(), "MySQL file output accepted an invalid placement or format");
+      LanguageOptions precedingVersion;
+      precedingVersion.mySqlVersion = MySqlVersion{8, 0, 19};
+      require(!compile(mysql, "SELECT id FROM jobs FOR UPDATE INTO OUTFILE 'new.csv';", precedingVersion)->ok() &&
+                  !convertSql(mysql, Dialect::PostgreSQL, "SELECT 1 INTO OUTFILE 'one.csv';").ok(),
+              "file output used unavailable target MySQL syntax or crossed an engine boundary");
+      const auto routineExport = convertSql(mysql, mysql,
+          "CREATE FUNCTION write_sample() RETURNS INT DETERMINISTIC "
+          "BEGIN SELECT 1 INTO DUMPFILE 'one.bin'; RETURN 1; END;");
+      require(routineExport.ok() && routineExport.sql.find("INTO DUMPFILE 'one.bin'") != std::string::npos,
+              "MySQL routine file output was confused with a local variable destination");
     }
     {
       constexpr auto tsql = Dialect::SQLServer;

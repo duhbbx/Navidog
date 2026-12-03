@@ -680,6 +680,8 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
         context.fail(q.origin,"local planning requires read-only, bound CTEs");
     if (q.selectInto)
       context.fail(q.origin, "procedural SELECT INTO changes local state and requires a routine plan");
+    if (q.mysqlFileOutput)
+      context.fail(q.mysqlFileOutput->origin, "MySQL file output has external effects and requires the native server");
     if (q.limitUnit == compiler::RowLimitUnit::Percent)
       context.fail(q.origin, "Oracle percentage pagination requires the native query planner");
     if (q.limitWithTies && (q.kind != compiler::StatementKind::Select ||

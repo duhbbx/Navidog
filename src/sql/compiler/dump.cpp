@@ -1811,6 +1811,16 @@ void mySqlFileFormatJson(std::ostream &out, const MySqlFileFormat &format) {
   if (format.characterSet) out << ",\"characterSet\":" << json(*format.characterSet);
   out << '}';
 }
+void mySqlFileOutputJson(std::ostream &out, const std::shared_ptr<const MySqlFileOutput> &output) {
+  if (!output) return;
+  out << ",\"mysqlFileOutput\":{\"kind\":" << json(output->dumpFile ? "DUMPFILE" : "OUTFILE")
+      << ",\"placement\":" << int(output->placement) << ",\"file\":" << json(output->filePath)
+      << ",\"range\":";
+  range(out, output->origin);
+  out << ",\"format\":";
+  mySqlFileFormatJson(out, output->format);
+  out << '}';
+}
 void mySqlLoadDataJson(std::ostream &out, const std::shared_ptr<const MySqlLoadData> &load) {
   if (!load) return;
   out << ",\"mysqlLoadData\":{\"local\":" << (load->local ? "true" : "false")
@@ -2593,6 +2603,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   mysqlSignalJson(out, s.mysqlSignal, s.arguments);
   mysqlSetVariablesJson(out, s.mysqlSetTargets, s.arguments);
   mySqlLoadDataJson(out, s.mysqlLoadData);
+  mySqlFileOutputJson(out, s.mysqlFileOutput);
   db2PathJson(out, s.db2SetPath);
   oracleRoutineAlterJson(out, s.oracleRoutineAlter, [&](const auto &n) { names(out, c, n); });
   preparedJson(out, c, s.prepared, s.source, [&](const auto &n) { names(out, c, {n}); });
@@ -2899,6 +2910,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     mysqlSignalJson(out, m.mysqlSignal, m.arguments);
     mysqlSetVariablesJson(out, m.mysqlSetTargets, m.arguments);
     mySqlLoadDataJson(out, m.mysqlLoadData);
+    mySqlFileOutputJson(out, m.mysqlFileOutput);
     db2PathJson(out, m.db2SetPath);
     oracleRoutineAlterJson(out, m.oracleRoutineAlter, [&](const auto &n) { strings(out, n); });
     preparedJson(out, c, m.prepared, m.source, [&](const auto &n) { out << json(n); });

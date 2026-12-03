@@ -386,6 +386,8 @@ public:
     m.mysqlSetTargets = s.mysqlSetTargets;
     m.mysqlLoadData = s.mysqlLoadData;
     if (m.mysqlLoadData) m.transactionEffect = TransactionEffect::Dynamic;
+    m.mysqlFileOutput = s.mysqlFileOutput;
+    if (m.mysqlFileOutput) m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
     if (m.mysqlSetTargets) {
       m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
       for (const auto &target : *m.mysqlSetTargets)
@@ -1080,6 +1082,8 @@ public:
       }
       set.right = run(c.ast.query(set.right), ctes, outer);
       const auto &member = c.model.queries.at(set.right - 1);
+      if (c.dialect == Dialect::MySQL && member.transactionEffect == TransactionEffect::NonTransactionalWithoutCommit)
+        m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
       const auto right = output(member);
       if (recursiveCandidate && validateRecursiveMember(s, member, m.id)) {
         set.recursive = true;

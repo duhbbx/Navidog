@@ -2197,6 +2197,7 @@ class RoutineParser {
     const auto [select, into] = selectIntoTokens(begin, end);
     if (into == end) return;
     at = into + 1;
+    if (lexed.dialect == Dialect::MySQL && (is("OUTFILE") || is("DUMPFILE"))) return;
     auto &assignment = n.selectInto.emplace();
     assignment.origin.begin = tokens[into].range.begin;
     assignment.mode = mysql(lexed.dialect) ? SelectIntoMode::SingleRowOrUnchanged :
@@ -4346,7 +4347,9 @@ void lower(RoutineCompilation &out, const std::string &source,
       if (cursorQuery || cursorOpenQuery) {
         const auto &root = c->model.at(c->model.roots.front() - 1);
         const bool postgres = out.ast.dialect == Dialect::PostgreSQL;
-        const bool rows = root.kind == StatementKind::Select ? !root.target && !root.selectInto
+        const bool rows = root.kind == StatementKind::Select ? !root.target && !root.selectInto &&
+            std::none_of(c->model.queries.begin(), c->model.queries.end(),
+                         [](const auto &query) { return bool(query.mysqlFileOutput); })
                             : postgres && (root.postgresExplain || !root.returning.empty());
         if (c->statements.size() != 1 || !rows) {
           report({DiagnosticCode::InvalidQueryShape, node.expression,
