@@ -3,6 +3,7 @@
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include "aggregate_functions.hpp"
 #include "index_hints.hpp"
+#include "local_scope.hpp"
 #include "mariadb_sequences.hpp"
 #include "parser.hpp"
 #include "mysql_online_ddl.hpp"
@@ -406,7 +407,7 @@ public:
       target->fetch = syntax->fetch;
       target->offset = syntax->offset;
       const auto local = [&](std::string_view spelling) -> std::uint32_t {
-        for (const auto &symbol : c.names.locals)
+        for (const auto &symbol : c.names.localSymbols())
           if (symbol.name.size() == 1 && asciiUpper(symbol.name.front()) == asciiUpper(spelling))
             return symbol.symbol;
         return 0;
@@ -1126,7 +1127,7 @@ public:
         auto spelling = out.kind == ExprKind::Parameter
                             ? std::vector<std::string>{out.value}
                             : out.name;
-        spelling = canonicalLocalName(std::move(spelling));
+        spelling = canonicalLocalName(std::move(spelling), c.model.sourceProfile());
         if (out.kind != ExprKind::Star)
           if (const auto *local = localBinding(spelling)) {
             out.localSymbol = local->symbol;
@@ -2015,14 +2016,14 @@ public:
       positioned.origin = cursor->origin;
       positioned.nameOrigin = cursor->nameOrigin;
       if (c.dialect == Dialect::PostgreSQL || cursor->kind == CursorReferenceKind::Variable) {
-        const auto local = std::find_if(names.locals.begin(), names.locals.end(), [&](const auto &symbol) {
+        const auto local = std::find_if(names.localSymbols().begin(), names.localSymbols().end(), [&](const auto &symbol) {
           if (symbol.name.size() != 1 || symbol.name.front() != positioned.name)
             return false;
           return c.dialect != Dialect::PostgreSQL ||
               (symbol.sqlType && !symbol.sqlType->arrayDimensions &&
                !symbol.sqlType->opaqueName.empty() && symbol.sqlType->opaqueName.back() == "refcursor");
         });
-        if (local != names.locals.end()) positioned.localSymbol = local->symbol;
+        if (local != names.localSymbols().end()) positioned.localSymbol = local->symbol;
       }
     }
     if (s.rowPolicy) {
@@ -3854,19 +3855,19 @@ private:
   }
   std::shared_ptr<const ModelSqlServerScalarAssignment> lowerSqlServerAssignment(const SqlServerScalarAssignment &syntax) {
     const auto &variable = syntax.variable;
-    const auto local = std::find_if(c.names.locals.begin(), c.names.locals.end(), [&](const auto &symbol) {
+    const auto local = std::find_if(c.names.localSymbols().begin(), c.names.localSymbols().end(), [&](const auto &symbol) {
       if (symbol.name.size() != 1) return false;
       return names.sqlServerScalarCaseSensitive == true ? symbol.name.front() == variable.name
           : asciiUpper(symbol.name.front()) == asciiUpper(variable.name);
     });
-    const auto scalar = local == c.names.locals.end() ? resolveSqlServerScalar(variable.name, variable.origin) : std::nullopt;
+    const auto scalar = local == c.names.localSymbols().end() ? resolveSqlServerScalar(variable.name, variable.origin) : std::nullopt;
     if (syntax.operation == SqlServerScalarOperator::XmlModify) {
-      if (local != c.names.locals.end()) validateSqlServerXmlModify(local->sqlType.get(), local->type, variable.origin);
+      if (local != c.names.localSymbols().end()) validateSqlServerXmlModify(local->sqlType.get(), local->type, variable.origin);
       else validateSqlServerXmlModify(scalar ? names.sqlServerScalars->at(*scalar).type.get() : nullptr,
                                       ValueType::Unknown, variable.origin);
     }
     return std::make_shared<const ModelSqlServerScalarAssignment>(
-        ModelSqlServerScalarAssignment{syntax, local == c.names.locals.end() ? 0u : local->symbol});
+        ModelSqlServerScalarAssignment{syntax, local == c.names.localSymbols().end() ? 0u : local->symbol});
   }
   std::string scalarNameKey(std::string_view name) const {
     return names.sqlServerScalarCaseSensitive == false ? asciiUpper(name) : std::string(name);
@@ -3961,7 +3962,7 @@ private:
                  "package END name does not match its declaration");
     }
     statement.context.environment=SemanticEnvironment::ProceduralScalar;
-    statement.context.locals.clear();
+    statement.context.clearLocalSymbols();
     std::map<std::string,ExternalSymbol> values;
     std::set<std::string> nonRoutines,routineNames;
     std::set<std::vector<std::string>> signatures;
@@ -4604,9 +4605,9 @@ private:
         if (const auto &declared = m.context.sqlServerScalars->at(*receiver.sqlServerScalar).type) type = *declared;
       }
       if (receiver.localSymbol) {
-        const auto local = std::find_if(m.context.locals.begin(), m.context.locals.end(),
+        const auto local = std::find_if(m.context.localSymbols().begin(), m.context.localSymbols().end(),
             [&](const auto &symbol) { return symbol.symbol == receiver.localSymbol; });
-        if (local != m.context.locals.end() && local->sqlType) type = *local->sqlType;
+        if (local != m.context.localSymbols().end() && local->sqlType) type = *local->sqlType;
       }
       const auto owner = sqlServerMethodOwner(type.opaqueName);
       if (owner != SqlServerMethodOwner::Xml) type = {};
@@ -4705,7 +4706,7 @@ private:
         if (local.type) return *local.type;
       }
       if (argument.localSymbol)
-        for (const auto &local : m.context.locals)
+        for (const auto &local : m.context.localSymbols())
           if (local.symbol == argument.localSymbol && local.sqlType) return *local.sqlType;
       const auto [literal, negative] = signedLiteral(argument);
       if (literal->kind == ExprKind::Number) return sqlServerNumericLiteral(literal->value, negative);
@@ -5434,9 +5435,6 @@ private:
   std::size_t loweringDepth = 0, cteDependencyVisits = 0;
   const CatalogSnapshot *catalog;
   NameResolutionContext names;
-  struct LocalBindingIndex {
-    std::map<std::vector<std::string>, std::size_t> names, records;
-  };
   std::optional<LocalBindingIndex> localBindings;
   const bool foldCteCase;
   std::vector<QueryId> &bindingOrder;
@@ -5444,42 +5442,35 @@ private:
   std::size_t inferredColumns = 0, duckDbGeneratedNameBytes = 0;
   std::size_t duckDbColumnEvaluationBudget = 100000;
   std::unordered_map<QueryId, std::shared_ptr<const Shape>> queryShapes;
-  std::vector<std::string> canonicalLocalName(std::vector<std::string> name) const {
-    if (isMySqlDialect(c.dialect) || c.dialect == Dialect::SQLServer || c.options.extension == SqlExtension::DuckDb)
-      for (auto &part : name)
-        for (auto &ch : part)
-          if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
-    return name;
-  }
   const ExternalSymbol *localBinding(const std::vector<std::string> &name, bool record = false) {
+    if (names.localScope) return names.localScope->find(name, record);
     if (names.locals.empty()) return nullptr;
     if (!localBindings) {
       auto &index = localBindings.emplace();
       for (std::size_t i = 0; i < names.locals.size(); ++i) {
         if ((i & 255u) == 0) checkStop(c);
-        const auto &symbol = names.locals[i];
-        index.names.try_emplace(canonicalLocalName(symbol.name), i);
-        if (symbol.record) index.records.try_emplace(symbol.name, i);
+        index.add(names.locals[i], i, c.model.sourceProfile());
       }
     }
-    const auto &index = record ? localBindings->records : localBindings->names;
-    const auto found = index.find(name);
-    return found == index.end() ? nullptr : &names.locals[found->second];
+    return localBindings->find(names.locals, name, record);
   }
   QueryId lowerDuckDbMacroBody(const BasicDuckDbMacro<std::string, std::vector<std::string>> &macro,
                               const Statement &body, const Ctes &ctes, const Frames &outer) {
     struct RestoreLocalScope {
       NameResolutionContext &names;
       std::vector<ExternalSymbol> locals;
+      std::shared_ptr<const LocalBindingScope> scope;
       std::optional<LocalBindingIndex> &index;
       std::optional<LocalBindingIndex> enclosingIndex;
       LocalNamePolicy policy;
       ~RestoreLocalScope() {
         names.locals = std::move(locals);
+        names.localScope = std::move(scope);
         index = std::move(enclosingIndex);
         names.localPolicy = policy;
       }
-    } restore{names, std::move(names.locals), localBindings, std::move(localBindings), names.localPolicy};
+    } restore{names, std::move(names.locals), std::move(names.localScope),
+              localBindings, std::move(localBindings), names.localPolicy};
     localBindings.reset();
     names.localPolicy = LocalNamePolicy::PreferLocals;
     for (const auto &parameter : macro.parameters) {
@@ -7085,7 +7076,7 @@ private:
             return candidate.symbol == local && candidate.name == e.name &&
                    candidate.preserveUnresolvedSpelling;
           };
-          if (std::any_of(m.context.locals.begin(), m.context.locals.end(), exact)) {
+          if (std::any_of(m.context.localSymbols().begin(), m.context.localSymbols().end(), exact)) {
             e.localSymbol = 0;
             e.type = ValueType::Unknown;
           } else {
@@ -7938,9 +7929,9 @@ private:
                                           [&](const auto &column) { return column.name == e.name.back(); });
           if (field != e.localRecord->columns.end()) bindPostgresCompositeType(e, field->sqlType.get());
         } else if (!e.localRecordMember) {
-          const auto local = std::find_if(names.locals.begin(), names.locals.end(),
+          const auto local = std::find_if(names.localSymbols().begin(), names.localSymbols().end(),
                                           [&](const auto &symbol) { return symbol.symbol == e.localSymbol; });
-          if (local != names.locals.end() && local->sqlType) {
+          if (local != names.localSymbols().end() && local->sqlType) {
             if (local->recordDefinition && !local->sqlType->arrayDimensions)
               setPostgresComposite(e, local->recordDefinition, *local->sqlType);
             else bindPostgresCompositeType(e, local->sqlType.get());

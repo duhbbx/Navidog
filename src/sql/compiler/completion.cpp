@@ -692,7 +692,7 @@ class Completer {
     auto payloadOptions = options;
     payloadOptions.snippets = false;
     auto payloadNames = names;
-    payloadNames.locals.clear();
+    payloadNames.clearLocalSymbols();
     payloadNames.sqlServerTables.reset();
     payloadNames.sqlServerTablesComplete = false;
     payloadNames.sqlServerScalars.reset();
@@ -1654,10 +1654,10 @@ class Completer {
       const auto &context = chosen->context;
       const SqlType *type = nullptr;
       if (assignment.localSymbol) {
-        const auto local = std::find_if(context.locals.begin(), context.locals.end(), [&](const auto &binding) {
+        const auto local = std::find_if(context.localSymbols().begin(), context.localSymbols().end(), [&](const auto &binding) {
           return binding.symbol == assignment.localSymbol;
         });
-        if (local != context.locals.end()) type = local->sqlType.get();
+        if (local != context.localSymbols().end()) type = local->sqlType.get();
       } else if (const auto index = sqlServerScalarIndex(context, assignment.variable.name)) {
         type = context.sqlServerScalars->at(*index).type.get();
       }
@@ -8545,7 +8545,7 @@ class Completer {
     std::set<std::string> locals;
     if (routineQueryContext && routineQueryContext->localPolicy != LocalNamePolicy::PreferColumns &&
         qualifier.empty())
-      for (const auto &local : routineQueryContext->locals)
+      for (const auto &local : routineQueryContext->localSymbols())
         if (local.name.size() == 1) locals.insert(key(local.name.front()));
     using Site = SqlServerFullTextCompletion;
     const auto site = nameSite.sqlServerFullText;

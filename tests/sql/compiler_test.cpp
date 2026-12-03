@@ -247,6 +247,53 @@ void mySqlOrderedRoutineSet() {
   CHECK(!convertSql(Dialect::MariaDB, Dialect::MySQL, reset).ok());
   CHECK(!compileRoutine(Dialect::MariaDB, prefix + "SET @saved=DEFAULT; END;").ok());
 }
+void sharedRoutineBindings() {
+  constexpr auto dialect = Dialect::MySQL;
+  const auto scoped = compileRoutine(dialect, "CREATE PROCEDURE scope_test() BEGIN "
+      "DECLARE score SMALLINT DEFAULT 10; SELECT score; "
+      "BEGIN DECLARE score BIGINT DEFAULT score; SELECT score; BEGIN SELECT score; END; END; "
+      "SELECT score; END;");
+  CHECK(scoped.ok());
+  std::vector<const ModelStatement *> selects;
+  for (const auto &node : scoped.model.nodes)
+    if (node.syntax.kind == ProceduralKind::Sql)
+      selects.push_back(&node.code.at(node.code.roots.front() - 1));
+  CHECK(selects.size() == 4 && selects.front()->context.localScope && selects[1]->context.localScope);
+  CHECK(selects.front()->context.localScope == selects.back()->context.localScope);
+  CHECK(selects[1]->context.localScope == selects[2]->context.localScope &&
+        selects[1]->context.localScope != selects.front()->context.localScope);
+  const auto local = [](const ModelStatement &statement) {
+    return statement.expressions.at(statement.projections.front().expression).localSymbol;
+  };
+  const auto outer = local(*selects.front());
+  const auto inner = local(*selects[1]);
+  CHECK(outer && inner && outer != inner && local(*selects[2]) == inner && local(*selects.back()) == outer);
+  const auto init = std::find_if(scoped.model.nodes.begin(), scoped.model.nodes.end(), [&](const auto &node) {
+    return node.syntax.kind == ProceduralKind::Declare && node.syntax.target == inner;
+  });
+  CHECK(init != scoped.model.nodes.end());
+  const auto &initializer = init->code.at(init->code.roots.front() - 1);
+  CHECK(!initializer.context.localScope && local(initializer) == outer);
+
+  std::string source = "CREATE PROCEDURE many_locals() BEGIN ";
+  for (int i = 0; i < 512; ++i) source += "DECLARE v" + std::to_string(i) + " BIGINT; ";
+  for (int i = 0; i < 128; ++i) source += "SET v" + std::to_string(i+1) + "=v" + std::to_string(i) + "; ";
+  const auto many = compileRoutine(dialect, source + "END;");
+  CHECK(many.ok());
+  std::shared_ptr<const LocalBindingScope> scope;
+  int assignments = 0;
+  for (const auto &node : many.model.nodes) {
+    if (node.syntax.kind != ProceduralKind::Assign) continue;
+    const auto &query = node.code.at(node.code.roots.front() - 1);
+    const auto &value = query.expressions.at(query.projections.front().expression);
+    CHECK(query.context.localSymbols().size() == 512 && query.context.localScope);
+    CHECK(value.localSymbol && node.code.types.get(value.sqlType).bits == 64);
+    if (!scope) scope = query.context.localScope;
+    CHECK(scope == query.context.localScope);
+    ++assignments;
+  }
+  CHECK(assignments == 128);
+}
 void mariaDbRoutineAnchors() {
   constexpr auto dialect = Dialect::MariaDB;
   MemoryCatalog catalog;
@@ -8936,6 +8983,7 @@ int main() {
       {"MariaDB sequence DDL preserves typed bounds, storage and restart", mariaDbSequenceDdl},
       {"MariaDB anchored routine types keep native record scope and invisible fields", mariaDbRoutineAnchors},
       {"MySQL-family routine SET preserves ordered local assignments and native defaults", mySqlOrderedRoutineSet},
+      {"Routine statement binding shares immutable scopes without changing local resolution", sharedRoutineBindings},
       {"Routine scope lookup preserves shadowing, batch declarations and implicit variables", routineScopeLookupPrecedence},
       {"MariaDB explicit row definitions expose field types and round trip", mariaDbExplicitRowShapes},
       {"Embedded SQL local bindings survive temporary macro scopes", embeddedSqlLocalBindingsSurviveMacroScope},

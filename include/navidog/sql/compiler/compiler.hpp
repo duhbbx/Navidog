@@ -3302,6 +3302,7 @@ enum class TiDbReadContext { Current, InTransaction, NextSnapshot, HistoricalTra
 constexpr bool tiDbHistoricalRead(TiDbReadContext state) {
   return state == TiDbReadContext::NextSnapshot || state == TiDbReadContext::HistoricalTransaction;
 }
+class LocalBindingScope;
 struct NameResolutionContext {
   struct LocalTable {
     std::shared_ptr<const TableDefinition> definition;
@@ -3337,6 +3338,10 @@ struct NameResolutionContext {
   // whose value depends on runtime evaluation.
   std::shared_ptr<const std::string> cockroachTransactionTimestamp = {};
   std::optional<bool> sqlServerQuotedIdentifier;
+  // Immutable bindings shared by statements in the same lexical scope.
+  std::shared_ptr<const LocalBindingScope> localScope = {};
+  const std::vector<ExternalSymbol> &localSymbols() const;
+  void clearLocalSymbols();
 };
 bool oraclePackagedRoutineMatches(const NameResolutionContext &, const RoutineDefinition &,
                                   const std::vector<std::string> &);

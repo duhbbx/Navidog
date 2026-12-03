@@ -1,4 +1,5 @@
 #include "parser.hpp"
+#include "local_scope.hpp"
 #include "navidog/sql/compiler/script_context.hpp"
 #include <charconv>
 #include <algorithm>
@@ -6,6 +7,13 @@
 #include <limits>
 
 namespace navidog::sql::compiler {
+const std::vector<ExternalSymbol> &NameResolutionContext::localSymbols() const {
+  return localScope ? localScope->symbols() : locals;
+}
+void NameResolutionContext::clearLocalSymbols() {
+  locals.clear();
+  localScope.reset();
+}
 std::string_view rowLockStrengthName(RowLockStrength strength) {
   switch (strength) {
   case RowLockStrength::Update: return "UPDATE";

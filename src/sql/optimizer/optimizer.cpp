@@ -827,7 +827,7 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
         q.rows.size() > options.maxNodes)
       context.fail(q.origin,
                    "statement shape exceeds local optimizer limits");
-    if (q.context.locals.size() > 4096 || q.context.routines.size() > 4096 ||
+    if (q.context.localSymbols().size() > 4096 || q.context.routines.size() > 4096 ||
         q.namedWindows.size() > 1024)
       context.fail(q.origin, "optimizer scope payload exceeds limits");
     if (q.targetReference && !q.targetReference->sqlServerHints.empty())
@@ -924,7 +924,7 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
       references += row.size();
       context.charge(sizeof(row) + row.size() * sizeof(compiler::ExprId));
     }
-    for (const auto &local : q.context.locals) {
+    for (const auto &local : q.context.localSymbols()) {
       std::size_t bytes = sizeof(local);
       for (const auto &part : local.name)
         bytes += sizeof(part) + part.size();

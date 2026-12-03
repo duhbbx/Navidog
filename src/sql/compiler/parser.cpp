@@ -295,7 +295,7 @@ QualifiedName Parser::qualifiedName(bool allowStar, NameCompletionKind kind) {
   bool oracleRecord = false;
   while (eat(".")) {
     if (name.size() == 4 && context_.dialect == Dialect::Oracle && allowStar) {
-      oracleRecord = std::any_of(context_.names.locals.begin(), context_.names.locals.end(),
+      oracleRecord = std::any_of(context_.names.localSymbols().begin(), context_.names.localSymbols().end(),
                                 [](const auto &local) { return local.record; });
       if (oracleRecord) limit = std::max<std::size_t>(4, std::min<std::size_t>(64, context_.options.limits.nesting));
     }

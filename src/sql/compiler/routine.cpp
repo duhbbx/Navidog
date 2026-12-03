@@ -1,5 +1,6 @@
 #include "bounded_output.hpp"
 #include "conversion_internal.hpp"
+#include "local_scope.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include "parser.hpp"
@@ -4246,6 +4247,29 @@ void lower(RoutineCompilation &out, const std::string &source,
         report({DiagnosticCode::DuplicateAlias, origin,
                 "cursor SELECT requires distinct field names: " + column.name});
   };
+  struct StableScope {
+    std::size_t declarationsEnd = 0;
+    ProceduralScopeId owner = 0;
+    std::shared_ptr<const LocalBindingScope> bindings;
+  };
+  std::vector<StableScope> stableScopes;
+  if (!completionAt && std::none_of(out.ast.symbols.begin(), out.ast.symbols.end(),
+                                    [](const auto &symbol) { return symbol.record; })) {
+    if (!charge(out.ast.scopes.size() * sizeof(StableScope), out.ast.origin)) return;
+    stableScopes.resize(out.ast.scopes.size());
+    for (const auto &symbol : out.ast.symbols)
+      if (symbol.kind == SymbolKind::Variable) {
+        auto &end = stableScopes.at(symbol.scope).declarationsEnd;
+        end = std::max(end, symbol.origin.end);
+      }
+    for (ProceduralScopeId scope = 1; scope < stableScopes.size(); ++scope) {
+      const auto &block = out.ast.scopes[scope];
+      auto &stable = stableScopes[scope];
+      const auto &parent = stableScopes[block.parent];
+      stable.declarationsEnd = std::max(stable.declarationsEnd, parent.declarationsEnd);
+      stable.owner = block.symbols.empty() ? parent.owner : scope;
+    }
+  }
   for (const auto &node : out.ast.nodes) {
     const bool queryLoopSource = node.kind == ProceduralKind::QueryForSource;
     const bool arrayLoopSource = node.kind == ProceduralKind::ArrayForSource;
@@ -4417,7 +4441,7 @@ void lower(RoutineCompilation &out, const std::string &source,
             [](std::size_t position, const auto &entry) { return position < entry.first; });
         if (scope != tableScopes.begin()) context.sqlServerTables = std::prev(scope)->second;
       }
-      context.locals.clear();
+      context.clearLocalSymbols();
       context.dialect = out.ast.dialect;
       context.environment = !scalar && !node.oracleProcedureInvocation ? SemanticEnvironment::Sql
                             : (node.kind == ProceduralKind::If ||
@@ -4456,43 +4480,65 @@ void lower(RoutineCompilation &out, const std::string &source,
                               : out.ast.dialect == Dialect::PostgreSQL
                                   ? LocalNamePolicy::ErrorOnConflict
                                   : LocalNamePolicy::PreferLocals;
-      std::set<std::string> visible;
-      std::set<std::pair<std::string,std::string>> visibleQualified;
-      for (auto scope = node.scope; scope;
-           scope = out.ast.scopes[scope].parent) {
-        const auto &block = out.ast.scopes[scope];
-        for (auto id : block.symbols) {
-          if ((++scopeVisits & 127u) == 0 && opts.shouldStop &&
-              opts.shouldStop())
-            throw CompilationAborted{};
-          const auto &symbol = out.ast.symbols[id];
-          const auto &label = routineSymbolLabel(out.ast, symbol);
-          if (!sqlRoutineSymbolVisible(out.ast, symbol) ||
-              !routineSymbolVisible(symbol, node.expression.begin))
-            continue;
-          auto spelling = out.ast.dialect == Dialect::SQLServer
-                              ? "@" + symbol.name
-                              : symbol.name;
-          if (!charge(sizeof(ExternalSymbol) * 2 + sizeof(std::string) * 3 +
-                          spelling.size() + symbol.name.size() +
-                          label.size(),
-                      node.origin))
-            return;
-          const auto &typed = symbolTypes[id];
-          if (!typed) return;
-          const auto valueType = valueCategory(*typed);
-          const bool record = symbol.record;
-          const auto recordDefinition = record ? proceduralRecordType(out, node.scope, id) : nullptr;
-          if (!spelling.empty() && visible.insert(spelling).second)
-            context.locals.push_back({{spelling}, id, valueType, typed, record, recordDefinition,
-                                      cursorQuery && symbol.kind == SymbolKind::CursorParameter});
-          if (!symbol.name.empty() && !label.empty() && visibleQualified.emplace(label, symbol.name).second)
-            context.locals.push_back({{label, symbol.name}, id, valueType, typed, record, recordDefinition});
-          if (const auto position = positional.find(id); position != positional.end()) {
-            if (!charge(sizeof(ExternalSymbol) + sizeof(std::string) + position->second.size(), node.origin))
+      // Initializers use declaration-time visibility. Cursor declarations
+      // also keep their own spelling policy, while record shapes can change
+      // after cursor and query loop binding.
+      auto *stable = !cursorQuery && !stableScopes.empty() &&
+          node.expression.begin >= stableScopes[node.scope].declarationsEnd
+              ? &stableScopes[stableScopes[node.scope].owner] : nullptr;
+      if (stable && stable->bindings) {
+        context.localScope = stable->bindings;
+      } else {
+        std::set<std::string> visible;
+        std::set<std::pair<std::string,std::string>> visibleQualified;
+        for (auto scope = node.scope; scope; scope = out.ast.scopes[scope].parent) {
+          const auto &block = out.ast.scopes[scope];
+          for (auto id : block.symbols) {
+            if ((++scopeVisits & 127u) == 0 && opts.shouldStop &&
+                opts.shouldStop())
+              throw CompilationAborted{};
+            const auto &symbol = out.ast.symbols[id];
+            const auto &label = routineSymbolLabel(out.ast, symbol);
+            if (!sqlRoutineSymbolVisible(out.ast, symbol) ||
+                !routineSymbolVisible(symbol, node.expression.begin))
+              continue;
+            auto spelling = out.ast.dialect == Dialect::SQLServer
+                                ? "@" + symbol.name
+                                : symbol.name;
+            if (!charge(sizeof(ExternalSymbol) * 2 + sizeof(std::string) * 3 +
+                            spelling.size() + symbol.name.size() +
+                            label.size(),
+                        node.origin))
               return;
-            context.locals.push_back({{position->second}, id, valueType, typed, record, recordDefinition});
+            const auto &typed = symbolTypes[id];
+            if (!typed) return;
+            const auto valueType = valueCategory(*typed);
+            const bool record = symbol.record;
+            const auto recordDefinition = record ? proceduralRecordType(out, node.scope, id) : nullptr;
+            if (!spelling.empty() && visible.insert(spelling).second)
+              context.locals.push_back({{spelling}, id, valueType, typed, record, recordDefinition,
+                                        cursorQuery && symbol.kind == SymbolKind::CursorParameter});
+            if (!symbol.name.empty() && !label.empty() && visibleQualified.emplace(label, symbol.name).second)
+              context.locals.push_back({{label, symbol.name}, id, valueType, typed, record, recordDefinition});
+            if (const auto position = positional.find(id); position != positional.end()) {
+              if (!charge(sizeof(ExternalSymbol) + sizeof(std::string) + position->second.size(), node.origin))
+                return;
+              context.locals.push_back({{position->second}, id, valueType, typed, record, recordDefinition});
+            }
           }
+        }
+        if (stable) {
+          constexpr auto indexBytesPerSymbol = sizeof(ExternalSymbol) + sizeof(std::vector<std::string>) +
+              sizeof(std::uint32_t) + sizeof(const SqlType *) + 6 * sizeof(void *);
+          if (!charge(sizeof(LocalBindingScope) + context.locals.size() * indexBytesPerSymbol, node.origin)) return;
+          for (const auto &local : context.locals)
+            for (const auto &part : local.name)
+              if (!charge(sizeof(part) + part.size(), node.origin)) return;
+          stable->bindings = std::make_shared<const LocalBindingScope>(std::move(context.locals),
+              DialectProfile{out.ast.dialect, opts.extension}, [&] {
+                if (opts.shouldStop && opts.shouldStop()) throw CompilationAborted{};
+              });
+          context.localScope = stable->bindings;
         }
       }
       if (!scalar && out.ast.dialect == Dialect::SQLServer)
@@ -4801,7 +4847,7 @@ void lower(RoutineCompilation &out, const std::string &source,
             if (value.kind == ExprKind::String) {
               auto payload = names;
               payload.environment = SemanticEnvironment::Sql;
-              payload.locals.clear();
+              payload.clearLocalSymbols();
               auto payloadOptions = opts;
               payloadOptions.describeQueryOutput = true;
               auto analysis = compile(out.ast.dialect, value.value, payloadOptions, catalog, std::move(payload));

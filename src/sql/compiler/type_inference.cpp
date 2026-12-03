@@ -1,5 +1,6 @@
 #include "parser.hpp"
 #include "db2_registers.hpp"
+#include "local_scope.hpp"
 #include "mariadb_sequences.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "postgres_temporal_constraints.hpp"
@@ -489,6 +490,12 @@ class Inference {
   std::vector<std::vector<bool>> nullableTables;
   std::size_t visits=0;
   std::map<std::uint32_t,std::shared_ptr<const SqlType>> localTypes;
+  const SqlType *localType(std::uint32_t symbol) const {
+    if (!symbol) return nullptr;
+    if (c.names.localScope) return c.names.localScope->type(symbol);
+    const auto found = localTypes.find(symbol);
+    return found == localTypes.end() ? nullptr : found->second.get();
+  }
   struct LambdaTypeSource {
     QueryId query;
     ExprId list, seed;
@@ -1410,11 +1417,11 @@ class Inference {
       }
     }
     else if (c.options.extension == SqlExtension::DuckDb && e.localSymbol &&
-             e.localSymbol <= q.context.locals.size()) {
-      const auto &local = q.context.locals[e.localSymbol - 1];
+             e.localSymbol <= q.context.localSymbols().size()) {
+      const auto &local = q.context.localSymbols()[e.localSymbol - 1];
       if (local.symbol == e.localSymbol && local.sqlType) type = *local.sqlType;
     }
-    else if(e.localSymbol && localTypes.count(e.localSymbol) && localTypes.at(e.localSymbol))type=*localTypes.at(e.localSymbol);
+    else if (const auto *local = localType(e.localSymbol)) type = *local;
     else if(e.binding)type=binding(*e.binding,depth+1);
     else if(e.oracleVersionColumn)type=oracleVersionColumnType(e.name.back()).value_or(SqlType{});
     else if(e.rowBinding) {
@@ -3120,8 +3127,8 @@ class Inference {
 public:
   explicit Inference(Compilation &context):c(context),states(c.model.queries.size()),nullableTables(c.model.queries.size()){}
   void run(const std::vector<QueryId> &bindingOrder) {
-    if(c.names.locals.size()>8192)limit("SQL local type context symbol limit exceeded");
-    for(const auto &symbol:c.names.locals) {
+    if(c.names.localSymbols().size()>8192)limit("SQL local type context symbol limit exceeded");
+    if (!c.names.localScope) for(const auto &symbol:c.names.locals) {
       auto inserted=localTypes.emplace(symbol.symbol,symbol.sqlType);
       if(!inserted.second && (!symbol.sqlType || !inserted.first->second || *symbol.sqlType!=*inserted.first->second))inserted.first->second.reset();
     }
