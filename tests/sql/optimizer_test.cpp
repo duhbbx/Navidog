@@ -607,6 +607,21 @@ void operatorNamespaceRules() {
   catalog.tables.front().rowSecurityDisabledKnown = false;
   check(!rule(plan(contradiction, overloads, nullTestsOnly), "HepFilterNullability"),
         "contradiction pruning skipped an unverified PostgreSQL row policy");
+
+  catalog.tables.front().postgresForeignServer = "warehouse";
+  const auto remote = sc::compile(pg, "SELECT n FROM public.observed_values WHERE n = 4;", {}, &catalog, names);
+  check(remote->ok(), "foreign table must remain a valid SQL row source");
+  const auto rejected = opt::optimize(remote->model);
+  check(!rejected.ok() && rejected.diagnostics.front().message.find("foreign table scans") != std::string::npos,
+        "local optimizer assumed a known table shape established remote storage semantics");
+
+  const auto inherited = sc::compile(pg, "CREATE TABLE public.primary_rows (n INTEGER); "
+      "CREATE FOREIGN TABLE public.remote_rows () INHERITS (public.primary_rows) SERVER warehouse; "
+      "SELECT n FROM public.primary_rows;", {}, nullptr, names);
+  check(inherited->ok(), "foreign inheritance fixture did not compile");
+  const auto &parent = inherited->model.queries.back().tables.front();
+  check(parent.definition && !parent.definition->noDescendantsKnown,
+        "foreign child left its parent eligible for local-table-only rewrites");
 }
 int main() {
   try {
