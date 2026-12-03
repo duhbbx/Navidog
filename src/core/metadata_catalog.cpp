@@ -19,12 +19,15 @@ sql::compiler::ServerVersionOptions compilerVersionsWithMetadata(
       versions.db2Aggregates.largeAggregation = snapshot->db2Aggregates.largeAggregation;
     if (!versions.db2Aggregates.decimalMode)
       versions.db2Aggregates.decimalMode = snapshot->db2Aggregates.decimalMode;
-  } else if (kind == DatabaseKind::OpenGauss) {
-    if (!versions.openGaussMode) versions.openGaussMode = snapshot->openGaussMode;
-    const auto actual = sql::compiler::parseEngineVersion(openGaussVersionNumber(snapshot->serverVersion).toStdString());
-    if (actual && (!versions.openGaussVersion ||
-                   (versions.openGaussVersion->major == actual->major && !versions.openGaussVersion->minor)))
-      versions.openGaussVersion = actual;
+  } else if (kind == DatabaseKind::OpenGauss || kind == DatabaseKind::CockroachDb) {
+    if (kind == DatabaseKind::OpenGauss && !versions.openGaussMode)
+      versions.openGaussMode = snapshot->openGaussMode;
+    auto &selected = kind == DatabaseKind::OpenGauss ? versions.openGaussVersion : versions.nativeProductVersion;
+    if (!selected || !selected->minor) {
+      const auto actual = snapshot->compilerVersion ? snapshot->compilerVersion->release :
+          compilerProductVersion(kind, snapshot->serverVersion);
+      if (actual && (!selected || selected->major == actual->major)) selected = actual;
+    }
   }
   return versions;
 }
@@ -74,6 +77,9 @@ sql::compiler::ValueType valueType(const QString &text, DatabaseKind kind) {
 void prepareMetadataTypeFacts(MetadataSnapshot &snapshot,const Cancellation &cancel) {
   snapshot.lookup.reset();
   snapshot.typeFacts.clear();
+  snapshot.compilerVersion.reset();
+  if (snapshot.driver == DatabaseKind::OpenGauss || snapshot.driver == DatabaseKind::CockroachDb)
+    snapshot.compilerVersion = MetadataProductVersion{compilerProductVersion(snapshot.driver, snapshot.serverVersion)};
   const auto profile = compilerProfileFor(snapshot.driver);
   if (!profile) return;
   std::set<std::string> attempted;

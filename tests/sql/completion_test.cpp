@@ -87,6 +87,11 @@ int main() {
       expect(complete("SELECT pg_catalog.cluster_logical_|"), "CLUSTER_LOGICAL_TIMESTAMP", CompletionKind::Function);
       expect(complete("SELECT hlc_to_|"), "HLC_TO_TIMESTAMP", CompletionKind::Function);
       expect(complete("EXPLAIN (OP|"), "OPT", CompletionKind::Keyword);
+      options.language.nativeProductVersion = parseEngineVersion("25.2.3");
+      check(!find(complete("EXPLAIN (FIN|"), "FINGERPRINT", CompletionKind::Keyword),
+            "EXPLAIN FINGERPRINT suggested before its product release");
+      options.language.nativeProductVersion = parseEngineVersion("26.1.0");
+      expect(complete("EXPLAIN (FIN|"), "FINGERPRINT", CompletionKind::Keyword);
       expect(complete("EXPLAIN (OPT, EN|"), "ENV", CompletionKind::Keyword);
       check(!find(complete("EXPLAIN ANALYZE (OP|"), "OPT", CompletionKind::Keyword),
             "optimizer EXPLAIN mode suggested with ANALYZE");

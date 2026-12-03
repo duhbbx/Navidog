@@ -54,11 +54,16 @@ public:
     std::atomic_store(&index_,std::shared_ptr<const MetadataLookupIndex>{});
   }
 };
+struct MetadataProductVersion {
+  std::optional<sql::compiler::EngineVersion> release;
+};
 struct MetadataSnapshot {
   QString key, profileId, identity, database, schema, serverVersion;
   DatabaseKind driver = DatabaseKind::Unknown;
   std::optional<int> sqlServerCompatibilityLevel;
   std::optional<sql::compiler::OpenGaussMode> openGaussMode;
+  // Absent until metadata preparation. An empty release records an unrecognized version string.
+  std::optional<MetadataProductVersion> compilerVersion;
   sql::compiler::Db2AggregateOptions db2Aggregates; // Current server settings, only used from a live snapshot.
   QStringList searchPath;
   QVector<MetadataObject> objects;

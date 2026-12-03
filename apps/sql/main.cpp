@@ -16,7 +16,7 @@ using namespace navidog::sql::compiler;
 namespace {
 enum class VersionOption { None, MariaDb, MySql, TiDb, OceanBase, Oracle, Postgres, Sqlite, SqlServer, Compatibility,
                            SqlServerAnsiNulls, SqlServerQuotedIdentifier, Db2LargeAggregation, Db2DecimalMode,
-                           DuckDbIntegerDivision, OpenGauss, OpenGaussMode };
+                           DuckDbIntegerDivision, OpenGauss, OpenGaussMode, NativeProduct };
 VersionOption versionOption(std::string_view option) {
   if (option == "mariadb-version") return VersionOption::MariaDb;
   if (option == "mysql-version") return VersionOption::MySql;
@@ -24,6 +24,7 @@ VersionOption versionOption(std::string_view option) {
   if (option == "oceanbase-version") return VersionOption::OceanBase;
   if (option == "opengauss-version") return VersionOption::OpenGauss;
   if (option == "opengauss-mode") return VersionOption::OpenGaussMode;
+  if (option == "product-version") return VersionOption::NativeProduct;
   if (option == "oracle-version") return VersionOption::Oracle;
   if (option == "postgres-major") return VersionOption::Postgres;
   if (option == "sqlite-version") return VersionOption::Sqlite;
@@ -54,11 +55,16 @@ Dialect versionDialect(VersionOption option) {
   case VersionOption::Compatibility: return Dialect::SQLServer;
   case VersionOption::Db2LargeAggregation:
   case VersionOption::Db2DecimalMode: return Dialect::Db2;
-  case VersionOption::None: throw std::logic_error("version dialect requires a version option");
+  case VersionOption::NativeProduct:
+  case VersionOption::None: throw std::logic_error("version option does not select a dialect");
   }
   throw std::logic_error("invalid version option");
 }
 bool readVersion(VersionOption option, std::string_view value, LanguageOptions &language) {
+  if (option == VersionOption::NativeProduct) {
+    language.nativeProductVersion = parseEngineVersion(value);
+    return language.nativeProductVersion.has_value();
+  }
   if (option == VersionOption::OpenGaussMode) {
     language.openGaussMode = parseOpenGaussMode(value);
     return language.openGaussMode.has_value();
@@ -249,7 +255,8 @@ int main(int argc, char **argv) {
                  "[--sqlserver-ansi-nulls on|off] [--sqlserver-quoted-identifier on|off] "
                  "[--db2-large-aggregation yes|no] [--db2-decimal-mode default|dec15|dec31] "
                  "[--oracle-group-by-position] [--duckdb-integer-division on|off] "
-                 "[--opengauss-version major[.minor[.patch]]] [--opengauss-mode A|B|C|PG] [file|-]\n"
+                 "[--opengauss-version major[.minor[.patch]]] [--opengauss-mode A|B|C|PG] "
+                 "[--product-version major[.minor[.patch]]] [file|-]\n"
                  "       Conversion accepts independent --target-<version option>, for example --target-postgres-major 18.\n"
                  "       navidog-sql --dialect postgresql --evaluate --exchange-key column "
                  "[--exchange-key column]... [--exchange-partitions 4] [file|-]\n"
@@ -267,7 +274,7 @@ int main(int argc, char **argv) {
         std::cerr << arg << " requires a valid option value\n";
         return 2;
       }
-      if (isTargetVersion) {
+      if (isTargetVersion && setting != VersionOption::NativeProduct) {
         const auto expected = versionDialect(setting);
         if (targetVersionDialect && *targetVersionDialect != expected) {
           std::cerr << "Target version options must describe a single dialect\n";
@@ -377,6 +384,11 @@ int main(int argc, char **argv) {
     std::cerr << "Target version options require --convert with the matching dialect\n";
     return 2;
   }
+  if ((options.nativeProductVersion && extension == SqlExtension::None) ||
+      (targetLanguage.nativeProductVersion && (!convertDialect || convertDialect->extension == SqlExtension::None))) {
+    std::cerr << "Product version options require a compatibility profile on the corresponding side of conversion\n";
+    return 2;
+  }
   if ((options.duckDbIntegerDivision && extension != SqlExtension::DuckDb) ||
       (targetLanguage.duckDbIntegerDivision &&
        (!convertDialect || convertDialect->extension != SqlExtension::DuckDb))) {
@@ -473,8 +485,11 @@ int main(int argc, char **argv) {
     ConversionOptions conversion;
     conversion.language = options;
     conversion.names = names;
-    if (targetVersionDialect || convertDialect->extension != SqlExtension::None) {
-      conversion.targetLanguage = targetVersionDialect ? targetLanguage : options;
+    const bool explicitTarget = targetVersionDialect.has_value() || targetLanguage.nativeProductVersion.has_value();
+    if (explicitTarget || convertDialect->extension != SqlExtension::None) {
+      conversion.targetLanguage = explicitTarget ? targetLanguage : options;
+      if (!explicitTarget && options.extension != convertDialect->extension)
+        conversion.targetLanguage->nativeProductVersion.reset();
       conversion.targetLanguage->extension = convertDialect->extension;
     }
     conversion.allowDdlTransactionChange = ddlReview;

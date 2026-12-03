@@ -8,7 +8,8 @@ using Mode = CockroachExplainMode;
 using Flag = CockroachExplainFlag;
 constexpr std::pair<std::string_view, Mode> modes[] = {
     {"PLAN", Mode::Plan}, {"DISTSQL", Mode::DistSql}, {"OPT", Mode::Optimizer},
-    {"VEC", Mode::Vectorized}, {"DEBUG", Mode::Debug}, {"DDL", Mode::Ddl}, {"GIST", Mode::Gist}};
+    {"VEC", Mode::Vectorized}, {"DEBUG", Mode::Debug}, {"DDL", Mode::Ddl}, {"GIST", Mode::Gist},
+    {"FINGERPRINT", Mode::Fingerprint}};
 constexpr std::pair<std::string_view, Flag> flags[] = {
     {"VERBOSE", Flag::Verbose}, {"TYPES", Flag::Types}, {"ENV", Flag::Environment},
     {"CATALOG", Flag::Catalog}, {"JSON", Flag::Json}, {"MEMO", Flag::Memo}, {"SHAPE", Flag::Shape},
@@ -41,6 +42,8 @@ std::string_view cockroachExplainError(const CockroachExplain &explain) {
     return "EXPLAIN ANALYZE requires PLAN, DISTSQL or DEBUG";
   if (!explain.analyze && mode == Mode::Debug)
     return "DEBUG requires EXPLAIN ANALYZE";
+  if (mode == Mode::Fingerprint && explain.flags)
+    return "EXPLAIN (FINGERPRINT) does not accept plan flags";
   return {};
 }
 
@@ -52,6 +55,8 @@ Statement CockroachParser::dialectExplain() {
   Statement result;
   result.kind = StatementKind::Explain;
   auto &explain = result.cockroachExplain.emplace();
+  const bool fingerprint = featureStatus(context_.dialect, context_.options, SqlFeature::CockroachExplainFingerprint) ==
+                           FeatureStatus::Available;
   const auto offer = [&] {
     if (!completionNameAhead()) return;
     auto &completion = *nameCompletionProbe_;
@@ -59,7 +64,8 @@ Statement CockroachParser::dialectExplain() {
     for (const auto &[name, mode] : modes) {
       auto candidate = explain;
       candidate.mode = mode;
-      if (explain.mode == Mode::Default && cockroachExplainError(candidate).empty())
+      if (explain.mode == Mode::Default && (mode != Mode::Fingerprint || fingerprint) &&
+          cockroachExplainError(candidate).empty())
         completion.keywords.emplace_back(name);
     }
     for (const auto &[name, flag] : flags) {
@@ -94,6 +100,9 @@ Statement CockroachParser::dialectExplain() {
         if (word == name) mode = candidate;
       if (mode != Mode::Default) {
         if (explain.mode != Mode::Default) fail("EXPLAIN accepts at most one plan mode");
+        if (mode == Mode::Fingerprint && !fingerprint)
+          context_.report(DiagnosticCode::UnsupportedVersion, token.range,
+                          "EXPLAIN (FINGERPRINT) requires CockroachDB 26.1 or later");
         explain.mode = mode;
       } else {
         bool matched = false;
@@ -127,6 +136,8 @@ Statement CockroachParser::dialectExplain() {
   if (explain.mode == Mode::Ddl && !source.ddl)
     context_.report(DiagnosticCode::InvalidQueryShape, source.range,
                     "EXPLAIN (DDL) requires a declarative schema change");
+  if (explain.mode == Mode::Fingerprint)
+    explain.fingerprintSource = std::make_shared<const std::string>(context_.source.slice(source.range));
   result.source = context_.ast.addQuery(std::move(source));
   return result;
 }

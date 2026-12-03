@@ -525,6 +525,31 @@ void cockroachExplainModes() {
   const auto normal = run("EXPLAIN (PLAN) SELECT id FROM items");
   success(*normal);
   CHECK(normal->queryOutput->columns.front().name == "info");
+  const std::string fingerprint = "EXPLAIN (FINGERPRINT) SELECT id FROM items WHERE id = 3";
+  auto old = language;
+  old.nativeProductVersion = parseEngineVersion("25.4.0");
+  const auto rejected = compile(dialect, fingerprint, old);
+  CHECK(has(*rejected, DiagnosticCode::UnsupportedVersion));
+  CHECK(rejected->source.slice(rejected->diagnostics.front().range) == "FINGERPRINT");
+  auto current = language;
+  current.nativeProductVersion = parseEngineVersion("26.1.0");
+  const auto typed = compile(dialect, fingerprint, current);
+  success(*typed);
+  CHECK(typed->model.front().cockroachExplain->mode == CockroachExplainMode::Fingerprint);
+  const auto emittedFingerprint = generateSql(typed->model, profile);
+  CHECK(emittedFingerprint.ok() && emittedFingerprint.sql == fingerprint + ";");
+  const auto absent = compile(dialect, "EXPLAIN (FINGERPRINT) SELECT old_column FROM absent_table",
+                              current, &catalog, names);
+  success(*absent);
+  CHECK(!absent->model.at(absent->model.front().source - 1).catalogChecked);
+  CHECK(has(*compile(dialect, "EXPLAIN SELECT old_column FROM absent_table", current, &catalog, names),
+            DiagnosticCode::UnknownTable));
+  ConversionOptions conversion;
+  conversion.language = current;
+  conversion.targetLanguage = current;
+  CHECK(convertSql(dialect, dialect, fingerprint, conversion).ok());
+  conversion.targetLanguage = old;
+  CHECK(!convertSql(dialect, dialect, fingerprint, conversion).ok());
   for (const auto *text : {
            "EXPLAIN (FORMAT JSON) SELECT 1", "EXPLAIN (ANALYZE) SELECT 1",
            "EXPLAIN (PLAN, OPT) SELECT 1", "EXPLAIN (DEBUG) SELECT 1",

@@ -73,6 +73,7 @@ DatabaseVersion detectVersion(DatabaseKind,const QString& raw);
 std::optional<std::pair<int, int>> mariaDbVersionNumbers(const QString& raw);
 QString distributedMySqlVersionNumber(DatabaseKind kind, const QString &raw);
 QString openGaussVersionNumber(const QString &raw);
+QString cockroachVersionNumber(const QString &raw);
 QVector<VersionInfo> versionsFor(DatabaseKind);
 bool versionBelongsTo(DatabaseVersion,DatabaseKind);
 }

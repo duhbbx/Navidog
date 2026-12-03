@@ -1999,8 +1999,17 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     if (q.cockroachReturningNothing &&
         !hasFeatureGrammar({target, targetLanguage.extension}, SqlFeature::CockroachReturningNothing))
       issue(errors, *q.cockroachReturningNothing, "RETURNING NOTHING needs native CockroachDB write output");
-    if (q.cockroachExplain && !hasFeatureGrammar({target, targetLanguage.extension}, SqlFeature::CockroachExplain))
-      issue(errors, q.origin, "CockroachDB EXPLAIN requires a target with equivalent plan semantics");
+    if (q.cockroachExplain) {
+      if (!hasFeatureGrammar({target, targetLanguage.extension}, SqlFeature::CockroachExplain))
+        issue(errors, q.origin, "CockroachDB EXPLAIN requires a target with equivalent plan semantics");
+      else if (q.cockroachExplain->mode == CockroachExplainMode::Fingerprint) {
+        if (featureStatus(target, targetLanguage, SqlFeature::CockroachExplainFingerprint) == FeatureStatus::RequiresNewerVersion)
+          errors.push_back({DiagnosticCode::UnsupportedVersion, q.origin,
+                            "EXPLAIN (FINGERPRINT) requires CockroachDB 26.1 or later"});
+        if (!options.qualifiers.empty())
+          issue(errors, q.origin, "changing qualifiers would change the statement used for the fingerprint");
+      }
+    }
     if (q.systemTime && !hasFeatureGrammar({target, targetLanguage.extension}, SqlFeature::CockroachHistoricalRead))
       issue(errors, q.expressions.at(q.systemTime).origin, "AS OF SYSTEM TIME requires a target with equivalent historical reads");
     if (source == Dialect::SQLite && source != target &&

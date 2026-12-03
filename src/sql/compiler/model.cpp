@@ -2773,12 +2773,22 @@ public:
       const auto originalSchema = names.schema;
       if (oracleViewSource && m.ddl->name.size() == 2) names.schema = m.ddl->name.front();
       const auto sourceDiagnostics = c.diagnostics.size();
-      if (m.ddl && m.ddl->duckDbMacro)
+      if (m.ddl && m.ddl->duckDbMacro) {
         m.source = lowerDuckDbMacroBody(*m.ddl->duckDbMacro, c.ast.query(s.source), ctes, outer);
-      else
+      } else {
+        struct RestoreCatalog {
+          const CatalogSnapshot *&active;
+          const CatalogSnapshot *previous;
+          ~RestoreCatalog() { active = previous; }
+        } restore{catalog, catalog};
+        // A fingerprint describes the statement text. The server does not
+        // resolve its references against the deployed catalog.
+        if (s.cockroachExplain && s.cockroachExplain->mode == CockroachExplainMode::Fingerprint)
+          catalog = nullptr;
         m.source = run(c.ast.query(s.source), ctes, outer, nullptr,
-                       s.h2Explain || s.postgresExplain || s.mysqlExplain || s.tiDbExplain || s.cockroachExplain || createAs || prepared,
-                       oracleSequenceSource);
+                       s.h2Explain || s.postgresExplain || s.mysqlExplain || s.tiDbExplain ||
+                           s.cockroachExplain || createAs || prepared, oracleSequenceSource);
+      }
       if (oracleViewSource) {
         names.schema = originalSchema;
         retainOracleViewBindingDiagnostics(c, *m.ddl, sourceDiagnostics);

@@ -662,7 +662,9 @@ class Layout {
       return style.spaceAfterComma;
     if (b.wildcardModifier || a.clickHouseInterpolation) return true;
     if (b.symbol("(")) {
-      if (a.wildcardModifier) return true;
+      if (a.wildcardModifier || a.is("EXPLAIN")) return true;
+      if ((a.is("ANALYZE") || a.is("ANALYSE")) && is(previousCodeToken(i - 1), "EXPLAIN"))
+        return true;
       if (options.language.extension == SqlExtension::CockroachDb &&
           (a.is("STORING") || a.is("COVERING"))) return true;
       if (dialect == Dialect::PostgreSQL && a.is("ON") && is(previousCodeToken(i - 1), "DISTINCT"))

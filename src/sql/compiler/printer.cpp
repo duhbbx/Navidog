@@ -4631,7 +4631,13 @@ public:
           separated(options, [&](std::string_view option) { put(option); });
           put(") ");
         }
-        statement(q.source);
+        if (explain.mode == CockroachExplainMode::Fingerprint) {
+          if (!explain.fingerprintSource || explain.fingerprintSource->empty())
+            fail("EXPLAIN (FINGERPRINT) requires the original statement text", DiagnosticCode::InvalidQueryShape);
+          put(*explain.fingerprintSource);
+        } else {
+          statement(q.source);
+        }
         break;
       }
       if (q.mysqlExplain) {

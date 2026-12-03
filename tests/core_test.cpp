@@ -171,6 +171,12 @@ private slots:
         const auto custom = inspectQueryParameters(K::PostgreSQL,
             "EXPLAIN (GENERIC_PLAN OFF) SELECT $1::integer;", {}, {});
         QCOMPARE(custom.parameters.size(), 1);
+        const auto fingerprint = inspectQueryParameters(K::CockroachDb,
+            "EXPLAIN (FINGERPRINT) SELECT * FROM t WHERE id = $1;", {}, {});
+        QVERIFY(fingerprint.parameters.isEmpty());
+        const auto cockroachPlan = inspectQueryParameters(K::CockroachDb,
+            "EXPLAIN SELECT * FROM t WHERE id = $1;", {}, {});
+        QCOMPARE(cockroachPlan.parameters.size(), 1);
         for (const auto kind : {K::PostgreSQL, K::Oracle, K::SQLServer}) {
             const auto positioned = inspectQuerySafety(kind,
                 "UPDATE ledger SET amount = 3 WHERE CURRENT OF row_cursor;", policy);
@@ -504,6 +510,34 @@ private slots:
         QVERIFY(fragment.raw.contains("0:VOlapScanNode"));
         doris.cellTruncated = true;
         QVERIFY(!decodeEstimatedPlan(DatabaseKind::Doris,doris).complete);
+    }
+
+    void compilerUsesVerifiedNativeProductVersion() {
+        using namespace navidog;
+        namespace sc = navidog::sql::compiler;
+        constexpr auto kind = DatabaseKind::CockroachDb;
+        const QString raw = "CockroachDB CCL v26.1.0 (aarch64-unknown-linux-gnu)";
+        const auto configured = compilerServerVersions(kind, DatabaseVersion::Auto, DatabaseVersion::Auto, raw);
+        QVERIFY(configured.nativeProductVersion == sc::parseEngineVersion("26.1.0"));
+        QCOMPARE(detectVersion(kind, raw), DatabaseVersion::Cockroach26);
+        QVERIFY(!compilerProductVersion(kind, "13.0.0"));
+        const auto explicitFamily = compilerServerVersions(kind, DatabaseVersion::Cockroach25, DatabaseVersion::Cockroach26, raw);
+        QVERIFY(explicitFamily.nativeProductVersion == sc::parseEngineVersion("25"));
+        auto snapshot = std::make_shared<MetadataSnapshot>();
+        snapshot->driver = kind;
+        snapshot->database = "app";
+        snapshot->serverVersion = raw;
+        snapshot->verified = true;
+        snapshot->refreshedMs = QDateTime::currentMSecsSinceEpoch();
+        prepareMetadataTypeFacts(*snapshot);
+        QVERIFY(snapshot->compilerVersion && snapshot->compilerVersion->release == configured.nativeProductVersion);
+        QVERIFY(compilerVersionsWithMetadata({}, kind, "app", snapshot).nativeProductVersion ==
+                configured.nativeProductVersion);
+        QVERIFY(!compilerVersionsWithMetadata({}, kind, "another", snapshot).nativeProductVersion);
+        QVERIFY(compilerVersionsWithMetadata(explicitFamily, kind, "app", snapshot).nativeProductVersion ==
+                explicitFamily.nativeProductVersion);
+        snapshot->invalidated = true;
+        QVERIFY(!compilerVersionsWithMetadata({}, kind, "app", snapshot).nativeProductVersion);
     }
 
     void cockroachNativePlanDoesNotExecuteSql() {

@@ -170,8 +170,10 @@ sql::LanguageOptions fixtureLanguage(sql::DialectProfile profile, const std::str
     options.openGaussVersion = parsed;
     return options;
   }
-  if (profile.extension != Extension::None)
-    throw std::runtime_error("server version is not modeled for this fixture profile");
+  if (profile.extension != Extension::None) {
+    options.nativeProductVersion = parsed;
+    return options;
+  }
   switch (profile.dialect) {
   case Dialect::MySQL:
     options.mySqlVersion = sql::parseMySqlVersion(version);

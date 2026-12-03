@@ -174,6 +174,14 @@ QString openGaussVersionNumber(const QString &raw) {
     // The native wire version 9.2.4 is separate from the product release.
     return bare.match(raw.trimmed()).captured(1);
 }
+QString cockroachVersionNumber(const QString &raw) {
+    static const QRegularExpression labelled(
+        R"((?:^|[^A-Za-z])CockroachDB(?: CCL| OSS)?(?: version)?[ /-]+v?([0-9]+\.[0-9]+(?:\.[0-9]+)?)(?=$|[^.0-9]))",
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression bare(R"(^v?((?:19|[2-9][0-9])\.[0-9]+(?:\.[0-9]+)?)(?:[-+][A-Za-z0-9.-]+)?$)");
+    const auto product = labelled.match(raw);
+    return product.hasMatch() ? product.captured(1) : bare.match(raw.trimmed()).captured(1);
+}
 V detectVersion(K kind,const QString& raw) {
     auto source = raw;
     if (kind == K::MariaDB) {
@@ -183,9 +191,11 @@ V detectVersion(K kind,const QString& raw) {
     } else if (raw.contains("MariaDB", Qt::CaseInsensitive)) {
         return V::Unknown;
     }
-    if (isDistributedPostgres(kind) || isAnalyticalMySql(kind)) {
-        const QString label = kind==K::CockroachDb ? "CockroachDB(?: CCL| OSS)?" :
-                              kind==K::YugabyteDb ? "YugabyteDB|YB" :
+    if (kind == K::CockroachDb) {
+        source = cockroachVersionNumber(raw);
+        if (source.isEmpty()) return V::Unknown;
+    } else if (kind == K::YugabyteDb || isAnalyticalMySql(kind)) {
+        const QString label = kind==K::YugabyteDb ? "YugabyteDB|YB" :
                               kind==K::Doris ? "Doris" : "StarRocks";
         const auto match = QRegularExpression("(?:"+label+")(?: version)?[ /-]*v?(\\d+\\.\\d+)",
                                               QRegularExpression::CaseInsensitiveOption).match(raw);

@@ -33,6 +33,11 @@ bool openGaussVersion(const LanguageOptions &options) {
   return !options.openGaussVersion || options.openGaussVersion->couldMeet(Major);
 }
 
+template<int Major, int Minor>
+bool nativeProductVersion(const LanguageOptions &options) {
+  return !options.nativeProductVersion || options.nativeProductVersion->couldMeet(Major, Minor);
+}
+
 template<int Major>
 bool postgresVersion(const LanguageOptions &options) {
   return options.postgresAtLeast(Major);
@@ -194,8 +199,10 @@ constexpr auto featureTable = [] {
     {F::SqlServerJsonReturning, sqlServerVersion<17>},
   });
   registerFeatures({D::Oracle, E::OceanBaseOracle}, {{F::RoutineSqlBody}});
-  registerFeatures({D::PostgreSQL, E::CockroachDb},
-                   {{F::RoutineSqlBody}, {F::CockroachUpsert}, {F::CockroachReturningNothing}, {F::CockroachHistoricalRead}, {F::CockroachExplain}});
+  registerFeatures({D::PostgreSQL, E::CockroachDb}, {
+    {F::RoutineSqlBody}, {F::CockroachUpsert}, {F::CockroachReturningNothing}, {F::CockroachHistoricalRead},
+    {F::CockroachExplain}, {F::CockroachExplainFingerprint, nativeProductVersion<26, 1>},
+  });
   registerFeatures({D::PostgreSQL, E::YugabyteDb}, {{F::RoutineSqlBody}});
   registerFeatures({D::PostgreSQL, E::OpenGauss}, {
     {F::StandardTrim}, {F::RoutineSqlBody}, {F::PostgresJsonOperators}, {F::PostgresStoredGenerated},

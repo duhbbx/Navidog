@@ -147,6 +147,13 @@ inline std::optional<sql::compiler::EngineVersion> compilerDistributedMySqlVersi
     if (actual && actual->major == major) return actual;
     return sql::compiler::EngineVersion{major, {}, {}, {}};
 }
+inline std::optional<sql::compiler::EngineVersion> compilerProductVersion(DatabaseKind kind, const QString &raw) {
+    if (kind == DatabaseKind::OpenGauss)
+        return sql::compiler::parseEngineVersion(openGaussVersionNumber(raw).toStdString());
+    if (kind == DatabaseKind::CockroachDb)
+        return sql::compiler::parseEngineVersion(cockroachVersionNumber(raw).toStdString());
+    return {};
+}
 inline sql::compiler::ServerVersionOptions compilerServerVersions(
     DatabaseKind kind, DatabaseVersion selected, DatabaseVersion detected, const QString &raw) {
     sql::compiler::ServerVersionOptions result;
@@ -162,13 +169,23 @@ inline sql::compiler::ServerVersionOptions compilerServerVersions(
         result.oceanBaseVersion = compilerDistributedMySqlVersion(kind, selected, detected, raw);
     else if (kind == DatabaseKind::OpenGauss) {
         using V = DatabaseVersion;
-        const auto exact = sql::compiler::parseEngineVersion(openGaussVersionNumber(raw).toStdString());
+        const auto exact = compilerProductVersion(kind, raw);
         const bool automatic = selected == V::Auto || selected == V::Unknown;
         const auto version = automatic ? detected : selected;
         const int family = version == V::OpenGauss5 ? 5 : version == V::OpenGauss6 ? 6 :
                            version == V::OpenGauss7 ? 7 : 0;
         if (exact && (automatic || exact->major == family)) result.openGaussVersion = exact;
         else if (family) result.openGaussVersion = sql::compiler::EngineVersion{family, {}, {}, {}};
+    }
+    if (kind == DatabaseKind::CockroachDb) {
+        using V = DatabaseVersion;
+        const auto exact = compilerProductVersion(kind, raw);
+        const bool automatic = selected == V::Auto || selected == V::Unknown;
+        const auto version = automatic ? detected : selected;
+        const int family = version == V::Cockroach24 ? 24 : version == V::Cockroach25 ? 25 :
+                           version == V::Cockroach26 ? 26 : 0;
+        if (exact && (automatic || exact->major == family)) result.nativeProductVersion = exact;
+        else if (family) result.nativeProductVersion = sql::compiler::EngineVersion{family, {}, {}, {}};
     }
     if (result.oracleMajor == 19 && raw.startsWith(QStringLiteral("19."))) {
         bool valid = false;

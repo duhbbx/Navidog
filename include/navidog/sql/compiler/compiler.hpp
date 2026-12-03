@@ -142,6 +142,8 @@ struct ServerVersionOptions {
   Db2AggregateOptions db2Aggregates;
   std::optional<EngineVersion> tiDbVersion, oceanBaseVersion;
   std::optional<EngineVersion> openGaussVersion;
+  // Native product releases for compatibility profiles, independent of wire versions.
+  std::optional<EngineVersion> nativeProductVersion;
   std::optional<OpenGaussMode> openGaussMode;
   bool operator==(const ServerVersionOptions &other) const {
     return postgresMajor == other.postgresMajor && oracleMajor == other.oracleMajor &&
@@ -152,6 +154,7 @@ struct ServerVersionOptions {
         db2Aggregates == other.db2Aggregates &&
         tiDbVersion == other.tiDbVersion && oceanBaseVersion == other.oceanBaseVersion &&
         openGaussVersion == other.openGaussVersion && openGaussMode == other.openGaussMode &&
+        nativeProductVersion == other.nativeProductVersion &&
         mysqlLegacyLockPriority == other.mysqlLegacyLockPriority;
   }
   bool operator!=(const ServerVersionOptions &other) const { return !(*this == other); }
@@ -1297,13 +1300,15 @@ struct TiDbIndexAdvisor {
   ExprId queryText = 0;
   std::vector<TiDbAdvisorOption> options;
 };
-enum class CockroachExplainMode { Default, Plan, DistSql, Optimizer, Vectorized, Debug, Ddl, Gist };
+enum class CockroachExplainMode { Default, Plan, DistSql, Optimizer, Vectorized, Debug, Ddl, Gist, Fingerprint };
 enum class CockroachExplainFlag : std::uint16_t {
   Verbose = 1, Types = 2, Environment = 4, Catalog = 8, Json = 16,
   Memo = 32, Shape = 64, Visualize = 128, Redact = 256
 };
 struct CockroachExplain {
   CockroachExplainMode mode = CockroachExplainMode::Default;
+  // A fingerprint is defined by the source statement's syntax and spelling.
+  std::shared_ptr<const std::string> fingerprintSource;
   std::uint16_t flags = 0;
   bool analyze = false;
   bool has(CockroachExplainFlag flag) const {
