@@ -1,0 +1,400 @@
+#include "server_accounts_internal.hpp"
+#include <QRegularExpression>
+
+namespace navidog {
+using E = AccountEngine;
+using P = PrincipalKind;
+using S = AccountScope;
+using namespace accounts;
+
+namespace {
+
+template<class Load>
+void readSection(QString &notice, const Cancellation &cancel, const QString &label, Load load) {
+    try {
+        load();
+    } catch (const std::exception &error) {
+        if (cancel->load())
+            throw;
+        if (!notice.isEmpty())
+            notice += "\n";
+        notice += label + " · " + QString::fromUtf8(error.what()).left(300);
+    }
+}
+
+void appendPrincipals(ServerAccountCatalog &catalog, const QueryResult &result, P kind) {
+    for (const auto &row : result.rows)
+        catalog.principals << ServerPrincipal{row.value(0).toString(), {}, kind,
+                                              row.value(1).toString(), row.value(2).toBool()};
+}
+
+void appendRows(ServerAccountDetails &details, const QueryResult &result, const QString &section = {}) {
+    for (const auto &row : result.rows) {
+        QStringList parts;
+        if (!section.isEmpty())
+            parts << section;
+        for (const auto &cell : row)
+            if (!cell.toString().isEmpty())
+                parts << cell.toString();
+        details.permissions << parts.join("  ·  ");
+    }
+}
+
+void catalogPg(Database &db, const ConnectionProfile &p, const Cancellation &cancel,
+               ServerAccountCatalog &out) {
+    if (accountEngine(p.driver) == E::Cockroach) {
+        for (const auto &row : read(db, "SHOW USERS", cancel).rows) {
+            const auto name = row.value(0).toString();
+            const auto options = row.value(1).toString();
+            const auto role = options.contains("NOLOGIN", Qt::CaseInsensitive);
+            out.principals << ServerPrincipal{name, {}, role ? P::Role : P::User, options,
+                                              name == "root" || name == "admin" || name == "public"};
+        }
+        return;
+    }
+    const auto result = read(db,
+        "SELECT rolname,rolcanlogin,rolsuper,rolcreaterole,rolcreatedb,rolname=current_user "
+        "FROM pg_catalog.pg_roles ORDER BY rolname LIMIT 5001", cancel);
+    for (const auto &row : result.rows) {
+        const auto name = row.value(0).toString();
+        QStringList status;
+        const bool canLogin = row.value(1).toBool();
+        status << (canLogin ? "LOGIN" : "NOLOGIN");
+        if (row.value(2).toBool()) status << "SUPERUSER";
+        if (row.value(3).toBool()) status << "CREATEROLE";
+        if (row.value(4).toBool()) status << "CREATEDB";
+        out.principals << ServerPrincipal{name, {}, canLogin ? P::User : P::Role, status.join(" · "),
+                                          name.startsWith("pg_") || row.value(5).toBool()};
+    }
+}
+
+void catalogOracle(Database &db, const Cancellation &cancel, ServerAccountCatalog &out) {
+    readSection(out.notice, cancel, "用户目录", [&] {
+        try {
+            appendPrincipals(out, read(db, "SELECT username,account_status,CASE WHEN username IN "
+                "('SYS','SYSTEM') OR username=USER THEN 1 ELSE 0 END "
+                "FROM (SELECT username,account_status FROM dba_users ORDER BY username) WHERE ROWNUM<=5001", cancel), P::User);
+        } catch (const std::exception &) {
+            if (cancel->load()) throw;
+            appendPrincipals(out, read(db, "SELECT username,NULL,CASE WHEN username IN ('SYS','SYSTEM') OR username=USER "
+                "THEN 1 ELSE 0 END FROM (SELECT username FROM all_users ORDER BY username) WHERE ROWNUM<=5001", cancel), P::User);
+            out.notice = "连接可查看 ALL_USERS。账号状态需要 DBA_USERS 读取权限。";
+        }
+    });
+    readSection(out.notice, cancel, "角色目录", [&] {
+        try {
+            appendPrincipals(out, read(db, "SELECT role,authentication_type,0 FROM "
+                "(SELECT role,authentication_type FROM dba_roles ORDER BY role) WHERE ROWNUM<=5001", cancel), P::Role);
+        } catch (const std::exception &) {
+            if (cancel->load()) throw;
+            appendPrincipals(out, read(db, "SELECT granted_role,admin_option,0 FROM user_role_privs "
+                "WHERE ROWNUM<=5001 ORDER BY granted_role", cancel), P::Role);
+            if (!out.notice.isEmpty()) out.notice += "\n";
+            out.notice += "角色列表仅显示当前用户获得的角色。";
+        }
+    });
+}
+
+void catalogMySql(Database &db, const ConnectionProfile &p, const Cancellation &cancel, ServerAccountCatalog &out) {
+    const auto engine = accountEngine(p.driver);
+    if (engine == E::MySql) {
+        QSet<QPair<QString,QString>> memberships;
+        readSection(out.notice, cancel, "角色目录", [&] {
+            try {
+                for (const auto &row : read(db, "SELECT DISTINCT FROM_USER,FROM_HOST FROM mysql.role_edges LIMIT 5001", cancel).rows)
+                    memberships.insert({row.value(0).toString(), row.value(1).toString()});
+            } catch (const std::exception &) {
+                if (cancel->load()) throw;
+                for (const auto &row : read(db, "SELECT DISTINCT granted_role,granted_role_host FROM information_schema.applicable_roles LIMIT 5001", cancel).rows)
+                    memberships.insert({row.value(0).toString(), row.value(1).toString()});
+            }
+        });
+        for (const auto &row : read(db, "SELECT User,Host,plugin FROM mysql.user ORDER BY User,Host LIMIT 5001", cancel).rows) {
+            const auto name = row.value(0).toString();
+            const auto host = row.value(1).toString();
+            out.principals << ServerPrincipal{name, host, memberships.contains({name,host}) ? P::Role : P::User,
+                                              row.value(2).toString(), false};
+        }
+        return;
+    }
+    auto parseIdentity = [](const QString &identity) {
+        static const QRegularExpression quoted(R"re(^['`](.*)['`]@['`](.*)['`]$)re");
+        auto match = quoted.match(identity);
+        if (match.hasMatch())
+            return ServerPrincipal{match.captured(1), match.captured(2), P::User, {}, false};
+        const auto at = identity.lastIndexOf('@');
+        return ServerPrincipal{at < 0 ? identity : identity.left(at),
+                               at < 0 ? "%" : identity.mid(at + 1), P::User, {}, false};
+    };
+    readSection(out.notice, cancel, "用户目录", [&] {
+        const auto list = read(db, engine == E::Doris ? "SHOW ALL GRANTS" : "SHOW USERS", cancel);
+        for (const auto &row : list.rows)
+            out.principals << parseIdentity(row.value(0).toString());
+    });
+    readSection(out.notice, cancel, "角色目录", [&] {
+        appendPrincipals(out, read(db, "SHOW ROLES", cancel), P::Role);
+    });
+}
+
+void detailsPg(Database &db, const ConnectionProfile &p, const ServerPrincipal &principal,
+               const Cancellation &cancel, ServerAccountDetails &details) {
+    if (accountEngine(p.driver) == E::Cockroach) {
+        appendRows(details, read(db, "SHOW GRANTS FOR " + identifier(principal.name,p.driver), cancel));
+        readSection(details.notice, cancel, "角色成员", [&] {
+            appendRows(details, read(db, "SELECT role, member, CASE WHEN \"isAdmin\" THEN 'ADMIN OPTION' ELSE NULL END "
+                "FROM system.role_members WHERE member=" + literal(principal.name), cancel), "角色");
+        });
+        return;
+    }
+    const auto grantee = "=(SELECT oid FROM pg_catalog.pg_roles WHERE rolname=" + literal(principal.name) + ")";
+    readSection(details.notice, cancel, "角色成员", [&] {
+        appendRows(details, read(db, "SELECT r.rolname,CASE WHEN m.admin_option THEN 'ADMIN OPTION' END,g.rolname "
+            "FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles r ON r.oid=m.roleid "
+            "LEFT JOIN pg_catalog.pg_roles g ON g.oid=m.grantor WHERE m.member" + grantee +
+            " ORDER BY r.rolname,g.rolname LIMIT 5001", cancel), "角色");
+    });
+    readSection(details.notice, cancel, "直接权限", [&] {
+        const auto result = read(db,
+            "SELECT source, target,privilege_type,CASE WHEN is_grantable THEN 'GRANT OPTION' END, "
+            "pg_catalog.pg_get_userbyid(grantor) FROM ("
+            "SELECT '数据库' AS source, quote_ident(d.datname) AS target,a.* FROM pg_catalog.pg_database d "
+            "CROSS JOIN LATERAL pg_catalog.aclexplode(d.datacl) a WHERE d.datname=current_database() "
+            "UNION ALL SELECT '架构',quote_ident(n.nspname),a.* FROM pg_catalog.pg_namespace n "
+            "CROSS JOIN LATERAL pg_catalog.aclexplode(n.nspacl) a "
+            "UNION ALL SELECT CASE WHEN c.relkind='S' THEN '序列' ELSE '对象' END,"
+            "quote_ident(n.nspname)||'.'||quote_ident(c.relname),a.* FROM pg_catalog.pg_class c "
+            "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace CROSS JOIN LATERAL pg_catalog.aclexplode(c.relacl) a "
+            "UNION ALL SELECT '例程',p.oid::regprocedure::text,a.* FROM pg_catalog.pg_proc p "
+            "CROSS JOIN LATERAL pg_catalog.aclexplode(p.proacl) a"
+            ") grants WHERE grantee" + grantee + " ORDER BY source,target,privilege_type LIMIT 5001", cancel);
+        appendRows(details,result);
+    });
+}
+
+void detailsSqlServer(Database &db, const QString &key, const Cancellation &cancel, ServerAccountDetails &details) {
+    readSection(details.notice, cancel, "角色成员", [&] {
+        appendRows(details, read(db, "SELECT TOP 5001 r.name FROM sys.database_role_members m "
+            "JOIN sys.database_principals r ON r.principal_id=m.role_principal_id "
+            "WHERE m.member_principal_id=DATABASE_PRINCIPAL_ID(N" + key + ") ORDER BY r.name", cancel), "角色");
+    });
+    readSection(details.notice, cancel, "直接权限", [&] {
+        appendRows(details, read(db, "SELECT TOP 5001 p.state_desc,p.permission_name,"
+            "CASE WHEN p.class=0 THEN DB_NAME() WHEN p.class=3 THEN QUOTENAME(s.name) "
+            "WHEN p.class=1 THEN COALESCE(QUOTENAME(OBJECT_SCHEMA_NAME(p.major_id))+'.'+"
+            "QUOTENAME(OBJECT_NAME(p.major_id))+COALESCE('.'+QUOTENAME(COL_NAME(p.major_id,p.minor_id)),''),"
+            "CONVERT(varchar(20),p.major_id)) ELSE p.class_desc+' #'+CONVERT(varchar(20),p.major_id) END,"
+            "USER_NAME(p.grantor_principal_id) FROM sys.database_permissions p "
+            "LEFT JOIN sys.schemas s ON p.class=3 AND s.schema_id=p.major_id "
+            "WHERE p.grantee_principal_id=DATABASE_PRINCIPAL_ID(N" + key + ") ORDER BY p.class,p.major_id,p.minor_id,p.permission_name", cancel));
+    });
+}
+
+void detailsOracle(Database &db, const QString &name, const Cancellation &cancel, ServerAccountDetails &details) {
+    readSection(details.notice, cancel, "角色成员", [&] {
+        try {
+            appendRows(details, read(db, "SELECT granted_role,CASE WHEN admin_option='YES' THEN 'ADMIN OPTION' END "
+                "FROM dba_role_privs WHERE grantee=" + name + " AND ROWNUM<=5001 ORDER BY granted_role", cancel), "角色");
+        } catch (const std::exception &) {
+            if (cancel->load()) throw;
+            appendRows(details, read(db, "SELECT granted_role,CASE WHEN admin_option='YES' THEN 'ADMIN OPTION' END "
+                "FROM user_role_privs WHERE username=" + name + " AND ROWNUM<=5001 ORDER BY granted_role", cancel), "角色");
+            details.notice += "角色成员使用 USER_ROLE_PRIVS 的可见范围。";
+        }
+    });
+    readSection(details.notice, cancel, "系统权限", [&] {
+        try {
+            appendRows(details, read(db, "SELECT privilege,CASE WHEN admin_option='YES' THEN 'ADMIN OPTION' END "
+                "FROM dba_sys_privs WHERE grantee=" + name + " AND ROWNUM<=5001 ORDER BY privilege", cancel), "系统");
+        } catch (const std::exception &) {
+            if (cancel->load()) throw;
+            appendRows(details, read(db, "SELECT privilege,CASE WHEN admin_option='YES' THEN 'ADMIN OPTION' END "
+                "FROM user_sys_privs WHERE username=" + name + " AND ROWNUM<=5001 ORDER BY privilege", cancel), "系统");
+            if (!details.notice.isEmpty()) details.notice += "\n";
+            details.notice += "系统权限使用 USER_SYS_PRIVS 的可见范围。";
+        }
+    });
+    readSection(details.notice, cancel, "对象权限", [&] {
+        try {
+            appendRows(details, read(db, "SELECT owner,table_name,privilege,CASE WHEN grantable='YES' THEN 'GRANT OPTION' END,grantor "
+                "FROM dba_tab_privs WHERE grantee=" + name + " AND ROWNUM<=5001 ORDER BY owner,table_name,privilege", cancel), "对象");
+        } catch (const std::exception &) {
+            if (cancel->load()) throw;
+            appendRows(details, read(db, "SELECT table_schema,table_name,privilege,CASE WHEN grantable='YES' THEN 'GRANT OPTION' END,grantor "
+                "FROM all_tab_privs WHERE grantee=" + name + " AND ROWNUM<=5001 ORDER BY table_schema,table_name,privilege", cancel), "对象");
+            if (!details.notice.isEmpty()) details.notice += "\n";
+            details.notice += "对象权限使用 ALL_TAB_PRIVS 的可见范围。";
+        }
+    });
+}
+
+void detailsDb2(Database &db, const QString &key, const Cancellation &cancel, ServerAccountDetails &details) {
+    readSection(details.notice, cancel, "角色成员", [&] {
+        appendRows(details, read(db, "SELECT ROLENAME,CASE WHEN ADMIN='Y' THEN 'ADMIN OPTION' END,GRANTOR "
+            "FROM SYSCAT.ROLEAUTH WHERE GRANTEE=" + key + " ORDER BY ROLENAME FETCH FIRST 5001 ROWS ONLY", cancel), "角色");
+    });
+    readSection(details.notice, cancel, "数据库权限", [&] {
+        appendRows(details, read(db, "SELECT GRANTOR,CASE WHEN CONNECTAUTH<>'N' THEN 'CONNECT' END,"
+            "CASE WHEN CREATETABAUTH<>'N' THEN 'CREATETAB' END,CASE WHEN BINDADDAUTH<>'N' THEN 'BINDADD' END,"
+            "CASE WHEN IMPLSCHEMAAUTH<>'N' THEN 'IMPLICIT_SCHEMA' END, CASE WHEN DBADMAUTH<>'N' THEN 'DBADM' END "
+            "FROM SYSCAT.DBAUTH WHERE GRANTEE=" + key + " FETCH FIRST 5001 ROWS ONLY", cancel), "数据库");
+    });
+    readSection(details.notice, cancel, "架构权限", [&] {
+        appendRows(details, read(db, "SELECT SCHEMANAME,CASE WHEN CREATEINAUTH<>'N' THEN 'CREATEIN' END,"
+            "CASE WHEN ALTERINAUTH<>'N' THEN 'ALTERIN' END,CASE WHEN DROPINAUTH<>'N' THEN 'DROPIN' END,GRANTOR "
+            "FROM SYSCAT.SCHEMAAUTH WHERE GRANTEE=" + key + " ORDER BY SCHEMANAME FETCH FIRST 5001 ROWS ONLY", cancel), "架构");
+    });
+    readSection(details.notice, cancel, "对象权限", [&] {
+        appendRows(details, read(db, "SELECT TABSCHEMA,TABNAME,CASE WHEN SELECTAUTH<>'N' THEN 'SELECT' END,"
+            "CASE WHEN INSERTAUTH<>'N' THEN 'INSERT' END,CASE WHEN UPDATEAUTH<>'N' THEN 'UPDATE' END,"
+            "CASE WHEN DELETEAUTH<>'N' THEN 'DELETE' END,CASE WHEN REFAUTH<>'N' THEN 'REFERENCES' END,GRANTOR "
+            "FROM SYSCAT.TABAUTH WHERE GRANTEE=" + key + " ORDER BY TABSCHEMA,TABNAME FETCH FIRST 5001 ROWS ONLY", cancel), "对象");
+    });
+}
+} // namespace
+
+QString accounts::activeDatabase(Database &db, const ConnectionProfile &p, const Cancellation &cancel) {
+    switch (accountEngine(p.driver)) {
+    case E::Mongo: return p.database.isEmpty() ? QString("admin") : p.database;
+    case E::Redis: return {};
+    case E::Oracle: return p.database;
+    case E::SqlServer: return firstColumn(read(db, "SELECT DB_NAME()", cancel)).value(0);
+    case E::H2: return firstColumn(read(db, "SELECT CURRENT_CATALOG", cancel)).value(0);
+    case E::Db2: return firstColumn(read(db, "VALUES CURRENT SERVER", cancel)).value(0);
+    case E::ClickHouse: return firstColumn(read(db, "SELECT currentDatabase()", cancel)).value(0);
+    case E::MySql: case E::Doris: case E::StarRocks:
+        return firstColumn(read(db, "SELECT DATABASE()", cancel)).value(0);
+    default: return firstColumn(read(db, "SELECT current_database()", cancel)).value(0);
+    }
+}
+
+ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p, const Cancellation &cancel) {
+    const auto engine = accountEngine(p.driver);
+    if (engine == E::Mongo || engine == E::Redis)
+        return readCommandAccounts(db, p, cancel);
+    ServerAccountCatalog out;
+    readSection(out.notice, cancel, "当前数据库", [&] { out.database = activeDatabase(db,p,cancel); });
+    switch (engine) {
+    case E::Postgres: case E::Cockroach: catalogPg(db,p,cancel,out); break;
+    case E::Oracle: catalogOracle(db,cancel,out); break;
+    case E::MySql: case E::Doris: case E::StarRocks: catalogMySql(db,p,cancel,out); break;
+    case E::SqlServer:
+        for (const auto &row : read(db, "SELECT TOP 5001 name,type,authentication_type_desc,CASE WHEN "
+            "is_fixed_role=1 OR principal_id<=4 OR name=USER_NAME() THEN 1 ELSE 0 END,type_desc "
+            "FROM sys.database_principals WHERE type IN ('R','S','U','G','E','X','A','C','K') ORDER BY name", cancel).rows) {
+            const auto type = row.value(1).toString();
+            out.principals << ServerPrincipal{row.value(0).toString(), {}, type=="R" ? P::Role : P::User,
+                row.value(2).toString(), row.value(3).toBool() || QStringList{"A","C","K"}.contains(type)};
+        }
+        break;
+    case E::ClickHouse:
+        readSection(out.notice,cancel,"用户目录",[&] {
+            appendPrincipals(out, read(db, "SELECT name,storage,storage='users.xml' FROM system.users ORDER BY name LIMIT 5001",cancel),P::User);
+        });
+        readSection(out.notice,cancel,"角色目录",[&] {
+            appendPrincipals(out, read(db, "SELECT name,storage,storage='users.xml' FROM system.roles ORDER BY name LIMIT 5001",cancel),P::Role);
+        });
+        break;
+    case E::H2:
+        appendPrincipals(out, read(db,"SELECT USER_NAME,CASE WHEN IS_ADMIN THEN 'ADMIN' ELSE '' END,USER_NAME=CURRENT_USER "
+            "FROM INFORMATION_SCHEMA.USERS ORDER BY USER_NAME FETCH FIRST 5001 ROWS ONLY",cancel),P::User);
+        readSection(out.notice,cancel,"角色目录",[&] {
+            appendPrincipals(out,read(db,"SELECT ROLE_NAME,NULL,ROLE_NAME='PUBLIC' FROM INFORMATION_SCHEMA.ROLES "
+                "ORDER BY ROLE_NAME FETCH FIRST 5001 ROWS ONLY",cancel),P::Role);
+        });
+        break;
+    case E::Db2:
+        appendPrincipals(out,read(db,"SELECT ROLENAME FROM SYSCAT.ROLES ORDER BY ROLENAME FETCH FIRST 5001 ROWS ONLY",cancel),P::Role);
+        readSection(out.notice,cancel,"已有授权用户",[&] {
+            appendPrincipals(out,read(db,"SELECT DISTINCT GRANTEE FROM (SELECT GRANTEE FROM SYSCAT.DBAUTH WHERE GRANTEETYPE='U' "
+                "UNION SELECT GRANTEE FROM SYSCAT.ROLEAUTH WHERE GRANTEETYPE='U' "
+                "UNION SELECT GRANTEE FROM SYSCAT.SCHEMAAUTH WHERE GRANTEETYPE='U' "
+                "UNION SELECT GRANTEE FROM SYSCAT.TABAUTH WHERE GRANTEETYPE='U') A ORDER BY GRANTEE FETCH FIRST 5001 ROWS ONLY",cancel),P::User);
+        });
+        break;
+    default: break;
+    }
+    return out;
+}
+
+ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProfile &p,
+                                              const ServerPrincipal &principal, const Cancellation &cancel) {
+    const auto engine=accountEngine(p.driver);
+    if (engine==E::Mongo || engine==E::Redis)
+        return readCommandDetails(db,p,principal,cancel);
+    checkName(principal.name,128,engine==E::MySql);
+    const auto key=literal(principal.name);
+    ServerAccountDetails details;
+    switch (engine) {
+    case E::Postgres: case E::Cockroach: detailsPg(db,p,principal,cancel,details); break;
+    case E::SqlServer: detailsSqlServer(db,key,cancel,details); break;
+    case E::Oracle: detailsOracle(db,key,cancel,details); break;
+    case E::Db2: detailsDb2(db,key,cancel,details); break;
+    case E::H2:
+        appendRows(details,read(db,"SELECT GRANTEDROLE,RIGHTS,TABLE_SCHEMA,TABLE_NAME FROM INFORMATION_SCHEMA.RIGHTS "
+            "WHERE GRANTEE="+key+" ORDER BY GRANTEDROLE,TABLE_SCHEMA,TABLE_NAME FETCH FIRST 5001 ROWS ONLY",cancel));
+        break;
+    case E::MySql: case E::Doris: case E::StarRocks: case E::ClickHouse: {
+        const auto id=engine==E::ClickHouse ? identifier(principal.name,p.driver) : mysqlPrincipal(principal,engine);
+        const auto forRole=principal.kind==P::Role && (engine==E::StarRocks || engine==E::Doris) ? "ROLE " : "";
+        auto result=read(db,"SHOW GRANTS FOR "+forRole+id,cancel);
+        static const QRegularExpression redact("\\bIDENTIFIED\\s+(?:BY|WITH|VIA)\\b",QRegularExpression::CaseInsensitiveOption);
+        for (auto &row: result.rows) {
+            for (auto &cell:row) {
+                const auto original=cell.toString();
+                const auto match=redact.match(original);
+                if (match.hasMatch()) cell=original.left(match.capturedStart()).trimmed()+" /* 认证信息已隐藏 */";
+            }
+        }
+        appendRows(details,result);
+        break;
+    }
+    default: break;
+    }
+    return details;
+}
+
+QStringList serverAccountSchemas(Database &db, const ConnectionProfile &p, const Cancellation &cancel) {
+    switch (accountEngine(p.driver)) {
+    case E::Mongo: case E::Redis: return {};
+    case E::Oracle: return firstColumn(read(db,"SELECT username FROM all_users WHERE ROWNUM<=5001 ORDER BY username",cancel));
+    case E::Db2: return firstColumn(read(db,"SELECT SCHEMANAME FROM SYSCAT.SCHEMATA ORDER BY SCHEMANAME FETCH FIRST 5001 ROWS ONLY",cancel));
+    case E::MySql: case E::Doris: case E::StarRocks: case E::ClickHouse:
+        return firstColumn(read(db,"SHOW DATABASES",cancel));
+    default: return firstColumn(read(db,"SELECT schema_name FROM information_schema.schemata ORDER BY schema_name",cancel));
+    }
+}
+
+QStringList serverAccountObjects(Database &db, const ConnectionProfile &p, S scope,
+                                  const QString &schema, const Cancellation &cancel) {
+    const auto engine=accountEngine(p.driver);
+    if (engine==E::Mongo) {
+        QStringList names;
+        for (const auto &row:read(db,"{\"listCollections\":1,\"nameOnly\":true,\"authorizedCollections\":true}",cancel).rows)
+            names << QJsonDocument::fromJson(row.value(0).toString().toUtf8()).object().value("name").toString();
+        names.removeAll(QString());
+        return names;
+    }
+    if (engine==E::Redis || !accountScopeUsesObject(scope)) return {};
+    checkName(schema);
+    const auto key=literal(schema);
+    if (engine==E::Oracle) {
+        const QString types=scope==S::Relation ? "'TABLE','VIEW','MATERIALIZED VIEW'" :
+                            scope==S::Sequence ? "'SEQUENCE'" : "'PROCEDURE','FUNCTION','PACKAGE'";
+        return firstColumn(read(db,"SELECT DISTINCT object_name FROM all_objects WHERE owner="+key+
+            " AND object_type IN ("+types+") AND ROWNUM<=5001 ORDER BY object_name",cancel));
+    }
+    if (engine==E::Db2)
+        return firstColumn(read(db,"SELECT TABNAME FROM SYSCAT.TABLES WHERE TABSCHEMA="+key+
+            " AND TYPE IN ('T','V','S','N') ORDER BY TABNAME FETCH FIRST 5001 ROWS ONLY",cancel));
+    if (engine==E::ClickHouse)
+        return firstColumn(read(db,"SHOW TABLES FROM "+identifier(schema,p.driver),cancel));
+    if (engine==E::MySql || engine==E::Doris || engine==E::StarRocks)
+        return firstColumn(read(db,"SHOW FULL TABLES FROM "+identifier(schema,p.driver),cancel));
+    const auto national=engine==E::SqlServer ? "N" : "";
+    if (scope==S::Sequence)
+        return firstColumn(read(db,"SELECT sequence_name FROM information_schema.sequences WHERE sequence_schema="+key+" ORDER BY sequence_name",cancel));
+    if (scope==S::Routine)
+        return firstColumn(read(db,"SELECT DISTINCT routine_name FROM information_schema.routines WHERE routine_schema="+national+key+" ORDER BY routine_name",cancel));
+    return firstColumn(read(db,"SELECT table_name FROM information_schema.tables WHERE table_schema="+national+key+" ORDER BY table_name",cancel));
+}
+} // namespace navidog

@@ -1,0 +1,235 @@
+#include "server_accounts_internal.hpp"
+
+namespace navidog {
+using E = AccountEngine;
+using A = AccountAction;
+using S = AccountScope;
+using P = PrincipalKind;
+using namespace accounts;
+
+namespace {
+
+QString escapedLiteral(QString value, bool postgres) {
+    value.replace("\\", "\\\\");
+    return (postgres ? QString("E") : QString()) + literal(value);
+}
+
+QString passwordSql(DatabaseKind kind, QString password, bool preview) {
+    if (preview)
+        password = "[密码已隐藏]";
+    checkName(password, 1024);
+    switch (accountEngine(kind)) {
+    case E::Postgres: case E::Cockroach: return escapedLiteral(password, true);
+    case E::Oracle:
+        if (password.contains('"'))
+            fail("Oracle 密码不能包含双引号。");
+        return "\"" + password + "\"";
+    case E::SqlServer: return "N" + literal(password);
+    case E::MySql: case E::ClickHouse: return escapedLiteral(password, false);
+    case E::Doris: case E::StarRocks:
+        if (password.contains('\\') || password.contains('\''))
+            fail("当前数据库的账号表单不接受引号或反斜杠密码。");
+        return literal(password);
+    default: return literal(password);
+    }
+}
+
+bool permissionAction(A action) {
+    return action == A::Grant || action == A::Revoke || action == A::Deny;
+}
+
+QString principalSql(DatabaseKind kind, const ServerPrincipal &principal) {
+    const auto engine=accountEngine(kind);
+    if (engine==E::MySql || engine==E::Doris || engine==E::StarRocks)
+        return mysqlPrincipal(principal,engine);
+    return identifier(principal.name,kind);
+}
+
+QString roleStatement(const ConnectionProfile &p, const ServerAccountChange &change, const QString &recipient) {
+    const auto engine=accountEngine(p.driver);
+    const bool grant=change.action==A::Grant;
+    if (change.action==A::Deny)
+        fail("角色成员不支持 DENY，请使用添加或移除成员。");
+    if (change.object==change.principal.name && (change.extra.isEmpty() || change.extra==change.principal.host))
+        fail("角色不能加入自身。");
+    const auto role=principalSql(p.driver,{change.object,change.extra,P::Role,{},false});
+    if (engine==E::SqlServer)
+        return "ALTER ROLE "+role+(grant ? " ADD MEMBER " : " DROP MEMBER ")+recipient;
+    const auto roleKeyword=engine==E::Db2 || engine==E::Doris ? "ROLE " : "";
+    return QString(grant ? "GRANT " : "REVOKE ")+roleKeyword+role+(grant ? " TO " : " FROM ")+recipient+
+           (grant && change.option ? " WITH ADMIN OPTION" : "");
+}
+
+QString privilegeScope(const ConnectionProfile &p, const ServerAccountChange &change, bool mysqlLiteral) {
+    const auto engine=accountEngine(p.driver);
+    const auto scope=change.scope;
+    if (scope==S::Server)
+        return engine==E::MySql || engine==E::ClickHouse ? " ON *.*" : "";
+    if (scope==S::Database) {
+        if (engine==E::SqlServer) return {};
+        if (engine==E::Db2) return " ON DATABASE";
+        return " ON DATABASE "+identifier(p.database,p.driver);
+    }
+    const auto schema=identifier(change.schema,p.driver);
+    if (scope==S::Schema) {
+        if (engine==E::MySql) {
+            auto exact=change.schema;
+            if (exact.contains('\\'))
+                fail("此数据库名含反斜杠，请使用原生 SQL 确认精确授权范围。");
+            if (!mysqlLiteral) {
+                exact.replace("_","\\_");
+                exact.replace("%","\\%");
+            }
+            return " ON "+identifier(exact,p.driver)+".*";
+        }
+        if (engine==E::ClickHouse)
+            return " ON "+schema+".*";
+        return (engine==E::SqlServer ? " ON SCHEMA::" : " ON SCHEMA ")+schema;
+    }
+    const auto name=schema+"."+identifier(change.object,p.driver);
+    if (engine==E::SqlServer) return " ON OBJECT::"+name;
+    if (engine==E::StarRocks) return " ON TABLE "+name;
+    if (engine==E::Oracle || engine==E::MySql || engine==E::Doris || engine==E::ClickHouse ||
+        engine==E::H2 || engine==E::Db2) return " ON "+name;
+    return (scope==S::Sequence ? " ON SEQUENCE " : " ON TABLE ")+name;
+}
+
+QString sqlChange(const ConnectionProfile &p, const ServerAccountChange &change, bool preview, bool mysqlLiteral) {
+    const auto engine=accountEngine(p.driver);
+    const auto role=change.principal.kind==P::Role;
+    const auto action=change.action;
+    checkName(change.principal.name,128,engine==E::MySql && action!=A::Create && !role);
+    const auto name=principalSql(p.driver,change.principal);
+    const auto kind=role ? "ROLE " : "USER ";
+    if (permissionAction(action)) {
+        if (engine==E::Db2) {
+            const auto recipient=QString(kind)+name;
+            if (change.scope==S::Membership)
+                return roleStatement(p,change,recipient);
+        }
+        if (change.scope==S::Membership)
+            return roleStatement(p,change,name);
+        const auto target=privilegeScope(p,change,mysqlLiteral);
+        const auto recipient=engine==E::Db2 ? QString(kind)+name :
+                             engine==E::StarRocks && role ? "ROLE "+name : name;
+        const auto verb=action==A::Grant ? "GRANT " : action==A::Revoke ? "REVOKE " : "DENY ";
+        if (change.option && engine==E::Oracle && role && change.scope!=S::Server)
+            fail("Oracle 对象权限的 GRANT OPTION 只能授予用户。");
+        const auto option=engine==E::Oracle && change.scope==S::Server ? " WITH ADMIN OPTION" : " WITH GRANT OPTION";
+        return verb+change.privilege+target+(action==A::Revoke ? " FROM " : " TO ")+recipient+
+               (action==A::Grant && change.option ? option : "");
+    }
+    if (action==A::Drop)
+        return QString("DROP ")+(engine==E::Postgres || engine==E::Cockroach ? "ROLE " : kind)+name;
+    if (action==A::Rename) {
+        if (engine==E::MySql) {
+            auto renamed=change.principal;
+            renamed.name=change.extra;
+            return "RENAME USER "+name+" TO "+principalSql(p.driver,renamed);
+        }
+        const auto rename=identifier(change.extra,p.driver);
+        if (engine==E::SqlServer) return QString("ALTER ")+kind+name+" WITH NAME = "+rename;
+        const auto type=engine==E::Postgres || engine==E::Cockroach ? "ROLE " : kind;
+        return QString("ALTER ")+type+name+" RENAME TO "+rename;
+    }
+    if (action==A::Disable || action==A::Enable) {
+        const bool enable=action==A::Enable;
+        if (engine==E::Postgres)
+            return "ALTER ROLE "+name+(enable ? " LOGIN" : " NOLOGIN");
+        return "ALTER USER "+name+(enable ? " ACCOUNT UNLOCK" : " ACCOUNT LOCK");
+    }
+    if (action==A::Create && role)
+        return "CREATE ROLE "+name+(engine==E::Postgres || engine==E::Cockroach ? " NOLOGIN" : "");
+    if (action==A::Create && engine==E::SqlServer && change.password.isEmpty()) {
+        if (change.extra.isEmpty()) return "CREATE USER "+name+" WITHOUT LOGIN";
+        return "CREATE USER "+name+" FOR LOGIN "+identifier(change.extra,p.driver);
+    }
+    const auto password=passwordSql(p.driver,change.password,preview);
+    if (engine==E::Postgres || engine==E::Cockroach)
+        return (action==A::Create ? "CREATE ROLE "+name+" LOGIN" : "ALTER ROLE "+name)+" PASSWORD "+password;
+    if (engine==E::SqlServer)
+        return (action==A::Create ? "CREATE USER "+name : "ALTER USER "+name)+" WITH PASSWORD = "+password;
+    if (engine==E::H2)
+        return (action==A::Create ? "CREATE USER "+name+" PASSWORD " : "ALTER USER "+name+" SET PASSWORD ")+password;
+    if (engine==E::ClickHouse)
+        return (action==A::Create ? "CREATE USER "+name : "ALTER USER "+name)+" IDENTIFIED WITH sha256_password BY "+password;
+    return (action==A::Create ? "CREATE USER "+name : "ALTER USER "+name)+" IDENTIFIED BY "+password;
+}
+
+void validate(const ConnectionProfile &p, const ServerAccountChange &change) {
+    const auto engine=accountEngine(p.driver);
+    if (!accountActionAvailable(engine,change.action,change.principal))
+        fail("此账号或数据库类型不可执行该操作。");
+    if (!permissionAction(change.action))
+        return;
+    if (!accountScopes(engine,change.principal.kind).contains(change.scope))
+        fail("当前数据库不支持该授权范围。");
+    if (change.option && (change.action!=A::Grant || !accountDelegationAvailable(engine,change.scope)))
+        fail("当前操作不支持转授权。");
+    const auto privileges=accountPrivileges(engine,change.scope);
+    if (!privileges.isEmpty() && !privileges.contains(change.privilege))
+        fail("请从当前范围的权限列表中选择。");
+}
+
+QString build(const ConnectionProfile &p, const ServerAccountChange &change, bool preview, bool mysqlLiteral = false) {
+    validate(p,change);
+    const auto engine=accountEngine(p.driver);
+    return engine==E::Redis || engine==E::Mongo ? commandChange(p,change,preview) :
+                                                 sqlChange(p,change,preview,mysqlLiteral);
+}
+
+bool credentialChange(E engine, const ServerAccountChange &change) {
+    return change.action==A::Password || (change.action==A::Create && change.principal.kind==P::User &&
+           (engine!=E::SqlServer || !change.password.isEmpty()));
+}
+
+} // namespace
+
+QString previewServerAccountChange(const ConnectionProfile &p, const ServerAccountChange &change) {
+    return build(p,change,true);
+}
+
+void applyServerAccountChange(Database &db, const ConnectionProfile &p, const ServerAccountChange &change,
+                              const Cancellation &cancel) {
+    if (p.readOnly || p.http.enabled)
+        fail("账号变更需要可写的直连或 SSH 连接。");
+    validate(p,change);
+    const auto engine=accountEngine(p.driver);
+    const bool secret=credentialChange(engine,change);
+    bool mysqlLiteral=false;
+    if (engine==E::MySql) {
+        if (secret) {
+            auto mode=firstColumn(read(db,"SELECT @@SESSION.sql_mode",cancel)).value(0).split(',',Qt::SkipEmptyParts);
+            mode.removeAll("NO_BACKSLASH_ESCAPES");
+            const auto normalized=mode.join(',');
+            for (auto c:normalized)
+                if (!(c>='A' && c<='Z') && !(c>='0' && c<='9') && c!='_' && c!=',')
+                    fail("无法验证会话 SQL 模式。");
+            read(db,"SET SESSION sql_mode="+literal(normalized),cancel);
+        }
+        if (change.scope==S::Schema && permissionAction(change.action)) {
+            const auto settings=read(db,"SHOW VARIABLES WHERE Variable_name='partial_revokes'",cancel);
+            mysqlLiteral=settings.rows.value(0).value(1).toString().compare("ON",Qt::CaseInsensitive)==0;
+        }
+    }
+    if (change.scope==S::Database && permissionAction(change.action) &&
+        !p.database.isEmpty() && activeDatabase(db,p,cancel)!=p.database)
+        fail("连接打开的数据库与预览范围不一致。请刷新工作台。");
+    if (engine==E::Redis) {
+        const auto rows=read(db,"ACL GETUSER "+redisArg(change.principal.name),cancel);
+        const bool exists=!rows.rows.value(0).value(1).isNull();
+        if ((change.action==A::Create)==exists)
+            fail(exists ? "ACL 用户已经存在。" : "ACL 用户已不存在。请刷新列表。");
+    }
+    const auto command=build(p,change,false,mysqlLiteral);
+    try {
+        read(db,command,cancel);
+    } catch (...) {
+        if (!secret)
+            throw;
+        if (cancel->load())
+            fail("操作已取消，请刷新确认服务器状态。");
+        fail("服务器拒绝账号变更。请核对账号范围、当前权限和服务器密码策略。");
+    }
+}
+} // namespace navidog

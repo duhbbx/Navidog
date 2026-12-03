@@ -1,5 +1,6 @@
 #include "main_window.hpp"
 #include "mysql_accounts_pane.hpp"
+#include "server_accounts_pane.hpp"
 #include "query_session_controller.hpp"
 #include "export_paths.hpp"
 #include "navigation_pane.hpp"
@@ -331,13 +332,45 @@ MySqlAccountsPane *MainWindow::openMySqlAccounts(const QString &id, bool readNow
     return pane;
 }
 
+ServerAccountsPane *MainWindow::openServerAccounts(const QString &id, const QString &requested, bool readNow) {
+    const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                                      [&](const auto &p) { return p.id == id; });
+    if (profile == profiles_.cend() || navidog::accountEngine(profile->driver)==navidog::AccountEngine::None)
+        return nullptr;
+    if (navidog::supportsMySqlAccountWorkbench(profile->driver)) {
+        openMySqlAccounts(id,readNow);
+        return nullptr;
+    }
+    navidog::CatalogNode context;
+    if (!navidog::usesOracleSql(profile->driver) && !navidog::isFileDatabase(profile->driver) &&
+        profile->driver!=DatabaseKind::Redis)
+        context.database=requested;
+    const auto database=navidog::scopeDatabase(*profile,context).database;
+    for (int i=0;i<tabs_->count();++i) {
+        auto *pane=qobject_cast<ServerAccountsPane *>(tabs_->widget(i));
+        if (!pane || pane->profileId!=id || pane->database!=database) continue;
+        tabs_->setCurrentIndex(i);
+        if (readNow) pane->refresh();
+        return pane;
+    }
+    auto *pane=new ServerAccountsPane(*profile,database,[this,id,context] {
+        return databaseToolProfile(id,context);
+    });
+    const auto index=addWorkspaceTab(pane,profile->name+
+        (database.isEmpty() ? "" : " / "+database)+" · 用户与权限");
+    tabs_->setTabIcon(index,navidog::ui::objectIcon("users"));
+    tabs_->setCurrentIndex(index);
+    if (readNow) pane->refresh();
+    return pane;
+}
+
 void MainWindow::browseServerObjects(bool events) {
     QString id;
     const auto context = quickEntryContext(id);
     const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto& p) { return p.id == id; });
     if (profile == profiles_.cend()) { status_->setText("请先选择数据库连接"); return; }
-    if (!events && navidog::supportsMySqlAccountWorkbench(profile->driver)) {
-        openMySqlAccounts(id);
+    if (!events) {
+        openServerAccounts(id, context.database);
         return;
     }
     QString sql;
@@ -347,26 +380,17 @@ void MainWindow::browseServerObjects(bool events) {
         sql = "SELECT EVENT_SCHEMA, EVENT_NAME, STATUS, EVENT_TYPE, EXECUTE_AT, "
               "INTERVAL_VALUE, INTERVAL_FIELD, LAST_EXECUTED FROM information_schema.EVENTS "
               "WHERE EVENT_SCHEMA = DATABASE() ORDER BY EVENT_NAME";
-        if (events && context.database.isEmpty()) { status_->setText("请先选择要查看事件的数据库"); return; }
-        break;
-    case DatabaseKind::PostgreSQL:
-        if (!events) sql = "SELECT rolname, rolcanlogin, rolcreatedb, rolcreaterole, rolsuper "
-                           "FROM pg_catalog.pg_roles ORDER BY rolname";
+        if (context.database.isEmpty()) { status_->setText("请先选择要查看事件的数据库"); return; }
         break;
     case DatabaseKind::Oracle:
-        sql = events ? "SELECT owner, job_name, enabled, state, next_run_date FROM all_scheduler_jobs ORDER BY owner, job_name"
-                     : "SELECT username, user_id, created FROM all_users ORDER BY username";
-        break;
-    case DatabaseKind::SQLServer:
-        if (!events) sql = "SELECT name, type_desc, authentication_type_desc, create_date "
-                           "FROM sys.database_principals WHERE principal_id > 4 ORDER BY name";
+        sql = "SELECT owner, job_name, enabled, state, next_run_date FROM all_scheduler_jobs ORDER BY owner, job_name";
         break;
     default: break;
     }
-    const QString title = events ? "事件" : "用户";
+    const QString title = "事件";
     if (sql.isEmpty()) { status_->setText(navidog::databaseKindName(profile->driver) + " 暂无 " + title + " 列表入口"); return; }
     const auto kind = profile->driver;
-    const auto attachActions = [this, id, context, kind, events, sql](QueryPane* list) {
+    const auto attachActions = [this, id, context, kind, sql](QueryPane* list) {
         if (list->findChild<QWidget*>("serverObjectActions")) return;
         auto* actions = new QWidget(list);
         actions->setObjectName("serverObjectActions");
@@ -393,7 +417,7 @@ void MainWindow::browseServerObjects(bool events) {
                         QTimer::singleShot(0, guard, [this, guard, sql] { if (guard) querySessions_->run(*guard, sql); });
                 });
         };
-        if (events && (kind == DatabaseKind::MySQL || kind == DatabaseKind::MariaDB)) {
+        if (kind == DatabaseKind::MySQL || kind == DatabaseKind::MariaDB) {
             const auto selectedEvent = [this, list] {
                 const auto selection = list->table->currentIndex();
                 const auto &rows = list->model->result().rows;
@@ -480,19 +504,6 @@ void MainWindow::browseServerObjects(bool events) {
                               "ALTER EVENT " + name + " " + operation.second);
                 });
             }
-        } else if (!events && kind == DatabaseKind::Oracle) {
-            add("新建用户 / Schema…", "createOracleUserQuick", [this, id] {
-                if (auto *item = navigation_->connectionItem(id))
-                    namespaceDialog(item, navidog::NamespaceKind::Schema);
-            });
-        } else if (!events && (kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::SQLServer)) {
-            add("新建角色…", "createServerRole", [this, kind, runChange] {
-                bool accepted = false;
-                const auto name = QInputDialog::getText(this, "新建角色", "角色名称", QLineEdit::Normal, {}, &accepted).trimmed();
-                if (!accepted || name.isEmpty() || name.size() > 128 || name.contains(QChar::Null)) return;
-                const auto statement = "CREATE ROLE " + navidog::quoteIdentifier(name, kind);
-                runChange(kind == DatabaseKind::PostgreSQL ? statement + " NOLOGIN" : statement);
-            });
         }
         tools->addStretch();
         if (tools->count() > 1)

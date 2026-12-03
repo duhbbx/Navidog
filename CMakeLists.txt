@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(Navidog VERSION 0.56.14 LANGUAGES C CXX)
+project(Navidog VERSION 0.56.16 LANGUAGES C CXX)
 if(PROJECT_VERSION_PATCH GREATER_EQUAL 100)
     math(EXPR navidog_next_minor "${PROJECT_VERSION_MINOR} + ${PROJECT_VERSION_PATCH} / 100")
     math(EXPR navidog_next_patch "${PROJECT_VERSION_PATCH} % 100")
@@ -77,6 +77,7 @@ endif()
 find_package(PkgConfig QUIET)
 add_library(navidog_core
     src/core/mysql_accounts.cpp
+    src/core/server_accounts.cpp src/core/server_account_catalog.cpp src/core/server_account_changes.cpp src/core/server_account_commands.cpp
     src/core/debugger.cpp src/core/mysql_routine_debugger.cpp
     src/core/jdbc_catalog.cpp src/core/metadata_store.cpp src/core/metadata_collect.cpp src/core/metadata_catalog.cpp
     src/core/database.cpp src/core/query_plan.cpp src/core/estimated_plan.cpp src/core/planner_statistics.cpp src/core/query_context.cpp src/core/script_document.cpp src/core/statement_templates.cpp src/core/source_design.cpp src/core/mysql_event_design.cpp src/core/result_export.cpp src/core/http_tunnel.cpp resources/tunnel/tunnel.qrc src/core/connection_options.cpp src/core/secret_store.cpp src/core/local_store.cpp src/core/ssh_tunnel.cpp src/core/database_types.cpp src/core/credentials.cpp src/core/catalog.cpp src/core/profile_store.cpp src/core/query_service.cpp src/core/operation_timing.cpp src/core/database_tools.cpp
@@ -273,7 +274,7 @@ elseif(NAVIDOG_WIN7 AND MSVC)
 endif()
 set(navidog_er_sources apps/desktop/er_canvas.cpp apps/desktop/er_pane.cpp
     apps/desktop/report_export.cpp apps/desktop/dictionary_document.cpp apps/desktop/dictionary_wizard.cpp apps/desktop/er_controller.cpp)
-set(navidog_quick_entry_sources apps/desktop/mysql_accounts_pane.cpp apps/desktop/quick_entry_bar.cpp apps/desktop/quick_entries.cpp apps/desktop/mysql_event_dialog.cpp apps/desktop/quick_backup.cpp)
+set(navidog_quick_entry_sources apps/desktop/mysql_accounts_pane.cpp apps/desktop/server_accounts_pane.cpp apps/desktop/quick_entry_bar.cpp apps/desktop/quick_entries.cpp apps/desktop/mysql_event_dialog.cpp apps/desktop/quick_backup.cpp)
 target_sources(navidog PRIVATE ${navidog_er_sources} ${navidog_quick_entry_sources})
 if(NAVIDOG_HARMONYOS)
     math(EXPR navidog_hap_version_code

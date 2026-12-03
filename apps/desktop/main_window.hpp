@@ -42,6 +42,7 @@ namespace navidog::ui {
 class QuickEntryBar;
 }
 class MySqlAccountsPane;
+class ServerAccountsPane;
 class MainWindow final : public QMainWindow {
     Q_OBJECT
   public:
@@ -134,6 +135,7 @@ class MainWindow final : public QMainWindow {
                           const QString &schema = {});
     void saveQueryInLibrary(QueryPane *);
     void browseServerObjects(bool events);
+    ServerAccountsPane *openServerAccounts(const QString &id, const QString &database = {}, bool readNow = true);
     MySqlAccountsPane *openMySqlAccounts(const QString &id, bool readNow = true);
     void showQuickBi();
     void showQuickBackup();
