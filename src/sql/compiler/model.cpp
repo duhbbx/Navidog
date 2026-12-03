@@ -2026,7 +2026,7 @@ public:
           }
       if (ddl.partitionOperation && ddl.partitionOperation->partitionMethod)
         validatePartitionAlterBounds(c, m);
-      if (c.dialect == Dialect::TiDB || c.dialect == Dialect::OceanBase)
+      if (!ddl.distribution.empty() || c.dialect == Dialect::TiDB)
         validateDistribution(ddl, s.kind);
       if (ddl.object == ObjectKind::Index && c.options.extension == SqlExtension::YugabyteDb) {
         const bool gin = !ddl.indexMethod.empty() &&
@@ -4518,7 +4518,8 @@ private:
           error(option.origin, "PRE_SPLIT_REGIONS must be between 0 and 15");
       } else if (option.kind == Option::Sharding) {
         const auto &mode = std::get<std::string>(option.value);
-        if (mode != "NONE" && mode != "PARTITION" && mode != "ADAPTIVE")
+        if (std::find(oceanBaseTableGroupShardingModes.begin(), oceanBaseTableGroupShardingModes.end(), mode) ==
+            oceanBaseTableGroupShardingModes.end())
           error(option.origin, "SHARDING must be NONE, PARTITION, or ADAPTIVE");
       }
     }

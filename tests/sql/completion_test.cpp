@@ -3964,6 +3964,34 @@ int main() {
       check(!find(create,"FUNCTION",CompletionKind::Snippet) &&
             !find(create,"TRIGGER",CompletionKind::Keyword), "TiDB offered unsupported stored objects");
       expect(complete(oceanbase, "CREATE TABLE t(id INT) TAB|"), "TABLEGROUP", CompletionKind::Keyword);
+      const auto groupCompletion = [](Dialect dialect, LanguageOptions language, std::string text) {
+        CompletionOptions options;
+        options.language = std::move(language);
+        return completeSql(dialect, text, text.size(), nullptr, {}, options);
+      };
+      LanguageOptions oracleMode;
+      oracleMode.extension = SqlExtension::OceanBaseOracle;
+      oracleMode.oceanBaseVersion = parseEngineVersion("4.2.0");
+      expect(groupCompletion(Dialect::Oracle, oracleMode, "CREATE TABLEG"), "TABLEGROUP", CompletionKind::Keyword);
+      expect(groupCompletion(Dialect::Oracle, oracleMode, "ALTER TABLEGROUP order_group SH"), "SHARDING",
+             CompletionKind::Keyword);
+      auto oracleLegacy = oracleMode;
+      oracleLegacy.oceanBaseVersion = parseEngineVersion("4.1.0");
+      check(!find(groupCompletion(Dialect::Oracle, oracleLegacy, "ALTER TABLEGROUP order_group SH"),
+                  "SHARDING", CompletionKind::Keyword), "old OceanBase offered an unavailable SHARDING clause");
+      check(!find(groupCompletion(Dialect::Oracle, {}, "CREATE TABLEG"), "TABLEGROUP", CompletionKind::Keyword),
+            "Oracle inherited the OceanBase-only TABLEGROUP keyword");
+      const std::string declared = "CREATE TABLEGROUP billing_group SHARDING='NONE'; ";
+      expect(groupCompletion(oceanbase, {}, declared + "DROP TABLEGROUP billing"),
+             "billing_group", CompletionKind::TableGroup);
+      expect(groupCompletion(oceanbase, {}, declared + "SHOW CREATE TABLEGROUP billing"),
+             "billing_group", CompletionKind::TableGroup);
+      expect(groupCompletion(oceanbase, {}, declared + "CREATE TABLE bills(id INT) TABLEGROUP=billing"),
+             "billing_group", CompletionKind::TableGroup);
+      expect(groupCompletion(Dialect::Oracle, oracleMode, declared + "ALTER TABLEGROUP billing"),
+             "BILLING_GROUP", CompletionKind::TableGroup);
+      check(!find(groupCompletion(oceanbase, {}, declared + "DROP TABLEGROUP billing_group; DROP TABLEGROUP billing"),
+                  "billing_group", CompletionKind::TableGroup), "dropped group leaked into completion");
       expect(complete(oceanbase, "CREATE INDEX k ON t(id) LO|"), "LOCAL", CompletionKind::Keyword);
       expect(complete(oceanbase, "SHOW TABLEG|"), "TABLEGROUPS", CompletionKind::Keyword);
       check(!find(complete(Dialect::MySQL, "CREATE TABLE t(id INT) TAB|"),

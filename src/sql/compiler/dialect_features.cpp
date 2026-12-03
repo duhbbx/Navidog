@@ -4,7 +4,7 @@ namespace navidog::sql::compiler {
 namespace {
 
 enum class MinimumVersion { Any, MySql8, MySql8_0_13, MySql8_0_19, MySql8_0_31, MariaDb10_6, TiDb3, TiDb6_5, TiDb6_6, TiDb8_5, TiDb8_5_7,
-                            Postgres12, Postgres13, Postgres14, Postgres17, Postgres18, Postgres19, Oracle19_28, Oracle21, Oracle23, Oracle26ai,
+                            OceanBase4_2, Postgres12, Postgres13, Postgres14, Postgres17, Postgres18, Postgres19, Oracle19_28, Oracle21, Oracle23, Oracle26ai,
                             SqlServer2022, SqlServer2012, SqlServer2012Compatibility110, SqlServer2017,
                             SqlServer2017Compatibility110, SqlServer2022Compatibility110,
                             SqlServerCompatibility160, SqlServer2025 };
@@ -14,6 +14,16 @@ std::optional<MinimumVersion> featureVersion(DialectProfile profile, SqlFeature 
   switch (feature) {
   case SqlFeature::Qualify:
     if (supportsQualify(profile.dialect, profile.extension)) return Version::Any;
+    break;
+  case SqlFeature::OceanBaseTableGroup:
+  case SqlFeature::OceanBaseTableGroupSharding:
+    if ((profile.dialect == Dialect::OceanBase && profile.extension == SqlExtension::None) ||
+        (profile.dialect == Dialect::Oracle && profile.extension == SqlExtension::OceanBaseOracle))
+      return feature == SqlFeature::OceanBaseTableGroup ? Version::Any : Version::OceanBase4_2;
+    break;
+  case SqlFeature::OceanBaseShowTableGroups:
+    if (profile.dialect == Dialect::OceanBase && profile.extension == SqlExtension::None)
+      return Version::Any;
     break;
   case SqlFeature::MySqlValuesRow:
     if (profile.dialect == Dialect::MySQL && profile.extension == SqlExtension::None)
@@ -172,6 +182,8 @@ bool meetsMinimumVersion(const LanguageOptions &options, MinimumVersion version)
   case MinimumVersion::TiDb6_6: return !options.tiDbVersion || options.tiDbVersion->couldMeet(6, 6);
   case MinimumVersion::TiDb8_5: return !options.tiDbVersion || options.tiDbVersion->couldMeet(8, 5);
   case MinimumVersion::TiDb8_5_7: return !options.tiDbVersion || options.tiDbVersion->couldMeet(8, 5, 7);
+  case MinimumVersion::OceanBase4_2:
+    return !options.oceanBaseVersion || options.oceanBaseVersion->couldMeet(4, 2);
   case MinimumVersion::Postgres12: return options.postgresAtLeast(12);
   case MinimumVersion::Postgres13: return options.postgresAtLeast(13);
   case MinimumVersion::Postgres14: return options.postgresAtLeast(14);

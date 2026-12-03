@@ -35,6 +35,7 @@ struct PrintFailure {
 class Printer {
   const ModelProgram &program;
   Dialect dialect;
+  SqlExtension targetExtension;
   GenerationOptions options;
   ExpressionColumnResolver columns;
   ExpressionQueryResolver subqueries;
@@ -4292,7 +4293,11 @@ class Printer {
 public:
   Printer(const ModelProgram &p,Dialect d,GenerationOptions opts,ExpressionColumnResolver resolver={},
           ExpressionQueryResolver queries={})
-      :program(p),dialect(d),options(std::move(opts)),columns(std::move(resolver)),subqueries(std::move(queries)) {}
+      : Printer(p, DialectProfile{d}, std::move(opts), std::move(resolver), std::move(queries)) {}
+  Printer(const ModelProgram &p, DialectProfile target, GenerationOptions opts,
+          ExpressionColumnResolver resolver = {}, ExpressionQueryResolver queries = {})
+      : program(p), dialect(target.dialect), targetExtension(target.extension),
+        options(std::move(opts)), columns(std::move(resolver)), subqueries(std::move(queries)) {}
   void statement(QueryId id) {
     tick();
     if (active.size() >= options.maxNesting ||
@@ -4301,6 +4306,13 @@ public:
     const auto &q = query(id);
     const auto oldOrigin = origin;
     origin = q.origin;
+    if (targetExtension != SqlExtension::None &&
+        !(hasFeatureGrammar({dialect, targetExtension}, SqlFeature::OceanBaseTableGroup) &&
+          program.sourceDialect == dialect && program.sourceExtension == targetExtension &&
+          q.ddl && q.ddl->object == ObjectKind::TableGroup &&
+          (q.kind == StatementKind::Create || q.kind == StatementKind::Alter ||
+           q.kind == StatementKind::Drop)))
+      fail("the target compatibility profile has no verified emitter for this statement");
     if (q.prewhere || (q.qualify && (!h2() || program.sourceDialect != dialect)) ||
         q.systemTime || q.limitBy || (q.groupByAll && (!oracle() || program.sourceDialect != dialect)) ||
         q.clickHouseInterpolation ||
@@ -6391,7 +6403,9 @@ void Printer::distributionOptions(const ModelDdl &d, bool alter) {
   using Option = DistributionOptionKind;
   for (const auto &option : d.distribution) {
     const bool oceanbase = option.kind == Option::TableGroup || option.kind == Option::Sharding;
-    if (dialect != (oceanbase ? Dialect::OceanBase : Dialect::TiDB))
+    if (oceanbase ?
+          !hasFeatureGrammar({dialect, targetExtension}, SqlFeature::OceanBaseTableGroup) :
+          dialect != Dialect::TiDB)
       fail("target cannot preserve " + std::string(distributionOptionName(option.kind)));
     put(alter && option.kind == Option::TableGroup ? " SET " : " ");
     put(distributionOptionName(option.kind));
@@ -8005,7 +8019,8 @@ void Printer::ddl(const ModelStatement &q) {
     return;
   }
   auto object = [&] {
-    if (d.object == ObjectKind::TableGroup && dialect != Dialect::OceanBase)
+    if (d.object == ObjectKind::TableGroup &&
+        !hasFeatureGrammar({dialect, targetExtension}, SqlFeature::OceanBaseTableGroup))
       fail("target does not support OceanBase TABLEGROUP");
     if (d.postgresForeignTable) {
       if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None ||
@@ -8444,7 +8459,8 @@ void Printer::ddl(const ModelStatement &q) {
       tiDbTtlOptions(q, *d.tiDbTtl);
       return;
     }
-    if (d.object == ObjectKind::Table && !d.distribution.empty() && d.actions.empty()) {
+    if ((d.object == ObjectKind::Table || d.object == ObjectKind::TableGroup) &&
+        !d.distribution.empty() && d.actions.empty()) {
       distributionOptions(d, true);
       return;
     }
@@ -8821,6 +8837,10 @@ void Printer::ddl(const ModelStatement &q) {
 }
 } // namespace
 GeneratedSql generateSql(const ModelProgram &model, Dialect target,
+                         GenerationOptions options) {
+  return generateSql(model, DialectProfile{target}, std::move(options));
+}
+GeneratedSql generateSql(const ModelProgram &model, DialectProfile target,
                          GenerationOptions options) {
   return Printer(model, target, std::move(options)).run();
 }

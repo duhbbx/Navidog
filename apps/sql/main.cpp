@@ -204,7 +204,7 @@ int main(int argc, char **argv) {
   SqlExtension extension = SqlExtension::None;
   bool ast = false, format = false, dumpStyle = false, optimize = false, evaluate = false;
   std::string stylePath, preset = "Readable";
-  std::optional<Dialect> emitDialect, convertDialect;
+  std::optional<DialectProfile> emitDialect, convertDialect;
   std::string materializationPath;
   bool verifiedMaterialization = false, allowPartialMaterialization = false;
   bool ddlReview = false, emitPlan = false;
@@ -269,13 +269,13 @@ int main(int argc, char **argv) {
       dialect = profile->dialect;
       extension = profile->extension;
     } else if (arg == "--emit" && i + 1 < argc) {
-      emitDialect = parseDialect(argv[++i]);
+      emitDialect = parseDialectProfile(argv[++i]);
       if (!emitDialect) {
         usage();
         return 2;
       }
     } else if (arg == "--convert" && i + 1 < argc) {
-      convertDialect = parseDialect(argv[++i]);
+      convertDialect = parseDialectProfile(argv[++i]);
       if (!convertDialect) {
         usage();
         return 2;
@@ -350,7 +350,9 @@ int main(int argc, char **argv) {
     std::cerr << "--oracle-group-by-position requires Oracle 26ai\n";
     return 2;
   }
-  if (targetVersionDialect && convertDialect != targetVersionDialect) {
+  if (targetVersionDialect &&
+      (!convertDialect || *targetVersionDialect !=
+           (convertDialect->extension == SqlExtension::OceanBaseOracle ? Dialect::OceanBase : convertDialect->dialect))) {
     std::cerr << "Target version options require --convert with the matching dialect\n";
     return 2;
   }
@@ -438,9 +440,12 @@ int main(int argc, char **argv) {
     ConversionOptions conversion;
     conversion.language = options;
     conversion.names = names;
-    if (targetVersionDialect) conversion.targetLanguage = targetLanguage;
+    if (targetVersionDialect || convertDialect->extension != SqlExtension::None) {
+      conversion.targetLanguage = targetVersionDialect ? targetLanguage : options;
+      conversion.targetLanguage->extension = convertDialect->extension;
+    }
     conversion.allowDdlTransactionChange = ddlReview;
-    auto result = convertSql(*dialect, *convertDialect, source, conversion);
+    auto result = convertSql(*dialect, convertDialect->dialect, source, conversion);
     if (result.ok())
       std::cout << (ast ? result.modelJson : result.sql) << '\n';
     SourceBuffer original(source, path.empty() ? "<stdin>" : path);

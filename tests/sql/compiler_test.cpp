@@ -7560,6 +7560,27 @@ void formattingConfiguration() {
   }
 }
 } // namespace
+void oceanBaseTableGroupContext() {
+  for (const auto dialect : {Dialect::OceanBase, Dialect::Oracle}) {
+    LanguageOptions language;
+    if (dialect == Dialect::Oracle) language.extension = SqlExtension::OceanBaseOracle;
+    language.oceanBaseVersion = parseEngineVersion("4.3.5.5");
+    const std::string create = "CREATE TABLEGROUP billing_group SHARDING='NONE'; ";
+    const std::string drop = "DROP TABLEGROUP billing_group; ";
+    const std::string alter = "ALTER TABLEGROUP billing_group SHARDING='ADAPTIVE'; ";
+    CHECK(checkSqlScript(dialect, create + alter + drop + create, language).ok());
+    CHECK(checkSqlScript(dialect, alter, language).ok());
+    CHECK(!checkSqlScript(dialect, create + drop + alter, language).ok());
+    CHECK(!checkSqlScript(dialect, create + create, language).ok());
+    language.oceanBaseVersion = parseEngineVersion("4.1.0");
+    CHECK(has(*compile(dialect, create, language), DiagnosticCode::UnsupportedVersion));
+    success(*compile(dialect, "CREATE TABLEGROUP billing_group;", language));
+  }
+  CHECK(checkSqlScript(Dialect::OceanBase,
+      "CREATE TABLEGROUP GroupA; CREATE TABLEGROUP groupa; "
+      "DROP TABLEGROUP GroupA; ALTER TABLEGROUP groupa SHARDING='NONE';").ok());
+}
+
 int main() {
   const std::vector<std::pair<const char *, std::function<void()>>> tests = {
       {"dialects", dialects},
@@ -7630,6 +7651,7 @@ int main() {
       {"SQLite UPSERT branches preserve order, index targets and excluded row scopes", sqliteUpsertArms},
       {"SQLite join precedence, CROSS order, and USING columns follow native semantics", sqliteNativeJoinPrecedence},
       {"MariaDB, TiDB and OceanBase locking read round trips", mysqlCompatibleLockingReads},
+      {"OceanBase table groups track case, versions and script declarations", oceanBaseTableGroupContext},
       {"PostgreSQL DISTINCT ON keys, alias binding and generation", postgresDistinctOn},
       {"PostgreSQL RETURNING row aliases retain types, nullability, and whole rows", postgresReturningRows},
       {"PostgreSQL identity overrides and conflict operator classes round-trip", postgresIdentityOverridesAndInference},

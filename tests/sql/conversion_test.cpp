@@ -3151,6 +3151,29 @@ END;
     }
     {
       const auto tidb = Dialect::TiDB, ob = Dialect::OceanBase;
+      LanguageOptions oracleMode;
+      oracleMode.extension = SqlExtension::OceanBaseOracle;
+      oracleMode.oceanBaseVersion = parseEngineVersion("4.3.5.5");
+      ConversionOptions oracleGroup;
+      oracleGroup.language = oracleMode;
+      oracleGroup.targetLanguage = oracleMode;
+      const std::string groupSql = "CREATE TABLEGROUP test_group SHARDING = 'NONE'; "
+                                   "ALTER TABLEGROUP test_group SHARDING = 'ADAPTIVE'; "
+                                   "DROP TABLEGROUP test_group;";
+      const auto roundTrip = convertSql(Dialect::Oracle, Dialect::Oracle, groupSql, oracleGroup);
+      require(roundTrip.ok() && roundTrip.targetValidated &&
+                roundTrip.sql.find("ALTER TABLEGROUP") != std::string::npos,
+              "Oracle-mode tablegroup failed to round-trip through the target profile");
+      oracleGroup.targetLanguage->extension = SqlExtension::None;
+      const auto nativeOracle = convertSql(Dialect::Oracle, Dialect::Oracle, groupSql, oracleGroup);
+      require(!nativeOracle.ok() && nativeOracle.sql.empty(),
+              "native Oracle accepted an OceanBase-specific definition");
+      oracleGroup.targetLanguage = oracleMode;
+      oracleGroup.targetLanguage->oceanBaseVersion = parseEngineVersion("4.1.0");
+      const auto downlevelGroup = convertSql(Dialect::Oracle, Dialect::Oracle, groupSql, oracleGroup);
+      require(!downlevelGroup.ok() && downlevelGroup.sql.empty() &&
+                  downlevelGroup.diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
+              "target version did not reject SHARDING before OceanBase 4.2");
       const std::string random = "CREATE TABLE t(id BIGINT PRIMARY KEY CLUSTERED AUTO_RANDOM);";
       require(good(tidb,tidb,random).sql.find("AUTO_RANDOM") != std::string::npos,
               "TiDB ID allocation was discarded");

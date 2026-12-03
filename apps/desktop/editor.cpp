@@ -418,7 +418,7 @@ SqlEditor::SqlEditor(QWidget *parent)
             {"variable", "变量"}, {"parameter", "例程参数"}, {"keyword", "关键字"}, {"snippet", "模板"},
             {"type", "类型"},     {"schema", "模式"},{"database","数据库"},{"index","索引"},
             {"sequence","序列"},{"trigger","触发器"},{"materializedView","物化视图"},
-            {"synonym","同义词"},{"package","包"},{"event","事件"}};
+            {"synonym","同义词"},{"package","包"},{"event","事件"},{"tableGroup","表组"}};
         int row = 0;
         for (const auto &item : result.items) {
           auto *name = new QStandardItem(item.label);

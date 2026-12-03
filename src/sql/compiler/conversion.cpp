@@ -1204,6 +1204,12 @@ static bool lowerLegacySqlServerComparison(const ModelStatement &q, ModelExpress
   return true;
 }
 
+static LanguageOptions conversionTargetLanguage(const ConversionOptions &options) {
+  auto language = options.targetLanguage.value_or(options.language);
+  if (!options.targetLanguage) language.extension = SqlExtension::None;
+  return language;
+}
+
 bool lowerTarget(ModelProgram &model, Dialect target,
                  const ConversionOptions &options,
                  std::vector<Diagnostic> &errors, const ConversionChanges &change) {
@@ -1211,8 +1217,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
   const auto source = model.sourceDialect;
   const bool family = sameFamily(source, target);
   const bool oracleSource = source == Dialect::Oracle;
-  auto targetLanguage = options.targetLanguage.value_or(options.language);
-  targetLanguage.extension = SqlExtension::None;
+  const auto targetLanguage = conversionTargetLanguage(options);
   const bool explicitGrouping =
       featureStatus(target, targetLanguage, SqlFeature::PostgresGroupingQuantifier) == FeatureStatus::Available;
   const bool nativeOracleGroupingAll =
@@ -2825,6 +2830,16 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         if (action.column) checkColumn(*action.column);
         if (action.constraint) checkConstraint(*action.constraint);
       }
+      if (d.object == ObjectKind::TableGroup &&
+          (source != target || model.sourceExtension != targetLanguage.extension ||
+           !hasFeatureGrammar({target, targetLanguage.extension}, SqlFeature::OceanBaseTableGroup)))
+        issue(errors, q.origin, "OceanBase TABLEGROUP requires a matching target mode");
+      for (const auto &option : d.distribution)
+        if (option.kind == DistributionOptionKind::Sharding &&
+            featureStatus(target, targetLanguage, SqlFeature::OceanBaseTableGroupSharding) ==
+                FeatureStatus::RequiresNewerVersion)
+          errors.push_back({DiagnosticCode::UnsupportedVersion, option.origin,
+                            "the target needs OceanBase 4.2 or later for TABLEGROUP SHARDING"});
       if (source != target) {
         if ((q.kind == StatementKind::Alter && d.object == ObjectKind::View && q.source) ||
             d.sqlServerCreateOrAlter || !d.sqlServerViewAttributes.empty())
@@ -2833,8 +2848,6 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           issue(errors, d.oracleView->origin, "Oracle view definition or maintenance requires an explicit target deployment policy");
         if (d.postgresNamespace)
           issue(errors, d.postgresNamespace->origin, "PostgreSQL database or schema policy requires its native target");
-        if (d.object == ObjectKind::TableGroup)
-          issue(errors, q.origin, "OceanBase TABLEGROUP requires an explicit target mapping");
         for (const auto &option : d.distribution)
           issue(errors, option.origin, std::string(distributionOptionName(option.kind)) +
                                         " requires an explicit target mapping");
@@ -2978,7 +2991,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
   if (!errors.empty())
     return false;
   model.sourceDialect = target;
-  model.sourceExtension = SqlExtension::None;
+  model.sourceExtension = targetLanguage.extension;
   if (options.targetLanguage && isMySqlDialect(target)) {
     model.mysqlNoBackslashEscapes = options.targetLanguage->mysqlNoBackslashEscapes;
     model.mysqlPipesAsConcat = options.targetLanguage->mysqlPipesAsConcat;
@@ -3001,12 +3014,13 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
   ConversionResult result;
   result.source = source;
   result.target = target;
-  auto targetLanguage = options.targetLanguage.value_or(options.language);
-  if (options.targetLanguage && targetLanguage.extension != SqlExtension::None) {
+  auto targetLanguage = conversionTargetLanguage(options);
+  const DialectProfile targetProfile{target, targetLanguage.extension};
+  if (targetProfile.extension != SqlExtension::None &&
+      !hasFeatureGrammar(targetProfile, SqlFeature::OceanBaseTableGroup)) {
     issue(result.diagnostics, {}, "the conversion target has no SQL emitter for this dialect extension");
     return result;
   }
-  targetLanguage.extension = SqlExtension::None;
   if (options.targetLanguage && options.language.shouldStop) {
     const auto stopSource = options.language.shouldStop;
     const auto stopTarget = targetLanguage.shouldStop;
@@ -3072,6 +3086,11 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
         return true;
       };
       if (isRoutineStart(source, stream, cursor)) {
+        if (targetProfile.extension != SqlExtension::None) {
+          issue(result.diagnostics, stream[cursor].range,
+                "the target compatibility profile has no verified routine emitter");
+          break;
+        }
         auto routine =
             compileRoutinePrefix(source, normalized.substr(begin),
                                  options.language, &context, context.namesAtStatement(options.names));
@@ -3171,7 +3190,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
           shift(result.diagnostics, begin);
           break;
         }
-        auto emitted = generateSql(program, target, options.generation);
+        auto emitted = generateSql(program, targetProfile, options.generation);
         if (!emitted.ok()) {
           result.diagnostics = emitted.diagnostics;
           shift(result.diagnostics, begin);

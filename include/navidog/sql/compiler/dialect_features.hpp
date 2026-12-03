@@ -1,5 +1,6 @@
 #pragma once
 #include "compiler.hpp"
+#include <array>
 
 namespace navidog::sql::compiler {
 
@@ -17,6 +18,9 @@ enum class SqlFeature {
   TiDbTtl,
   TiDbTtlJobInterval,
   TiDbIndexAdvisor,
+  OceanBaseTableGroup,
+  OceanBaseTableGroupSharding,
+  OceanBaseShowTableGroups,
   BoundedRecursiveUnion,
   PostgresJsonOperators,
   PostgresJsonPathOperators,
@@ -63,6 +67,8 @@ bool hasFeatureGrammar(DialectProfile profile, SqlFeature feature);
 
 // Resolve the feature against the selected server version and compatibility mode.
 FeatureStatus featureStatus(Dialect dialect, const LanguageOptions &options, SqlFeature feature);
+inline constexpr std::array<std::string_view, 3> oceanBaseTableGroupShardingModes{
+    "NONE", "PARTITION", "ADAPTIVE"};
 bool oracleExistenceGuardObject(ObjectKind);
 bool mysqlAlterIndexGuard(Dialect, AlterKind, bool unique = false);
 constexpr bool mysqlIndexAlteration(AlterKind kind) {

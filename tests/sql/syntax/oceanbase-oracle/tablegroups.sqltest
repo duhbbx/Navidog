@@ -1,0 +1,23 @@
+case create-group valid <<SQL
+CREATE TABLEGROUP order_group SHARDING = 'NONE';
+SQL
+
+case alter-group-sharding valid <<SQL
+ALTER TABLEGROUP order_group SHARDING = 'ADAPTIVE';
+SQL
+
+case drop-group valid <<SQL
+DROP TABLEGROUP order_group;
+SQL
+
+case reject-qualified-group syntax-error ExpectedToken <<SQL
+DROP TABLEGROUP sales.order_group;
+SQL
+
+case reject-invalid-sharding semantic-error InvalidQueryShape <<SQL
+CREATE TABLEGROUP order_group SHARDING = 'RANDOM';
+SQL
+
+case reject-native-oracle-if-exists unsupported <<SQL
+DROP TABLEGROUP IF EXISTS order_group;
+SQL

@@ -3214,7 +3214,7 @@ bool oraclePackagedRoutineMatches(const NameResolutionContext &, const RoutineDe
 // negative existence proofs. Entries do not imply a live server connection.
 enum class CatalogObjectKind { Database, Schema, Table, View, MaterializedView,
   Index, Sequence, Trigger, Function, Procedure, Type, Synonym, Package, Event, Statistic, Role, MySqlAccount,
-  Publication, Subscription, DatabaseLink, ForeignDataWrapper, ForeignServer, EventTrigger };
+  Publication, Subscription, DatabaseLink, ForeignDataWrapper, ForeignServer, EventTrigger, TableGroup };
 enum class PgPublicationScope { Empty, Explicit, AllTables, AllSequences, AllTablesAndSequences };
 struct PgSubscriptionState {
   std::optional<bool> enabled, hasSlot;
@@ -3724,6 +3724,8 @@ struct GeneratedSql {
 // Generates canonical SQL solely from the owning IR. Unsupported constructs or
 // unsafe cross-dialect semantics fail atomically with no partial SQL output.
 GeneratedSql generateSql(const ModelProgram &, Dialect target,
+                         GenerationOptions options = {});
+GeneratedSql generateSql(const ModelProgram &, DialectProfile target,
                          GenerationOptions options = {});
 // The resolver gets every column name or positional output reference in
 // this expression. Returned components are always quoted as identifiers.

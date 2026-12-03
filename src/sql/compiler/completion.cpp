@@ -4225,7 +4225,10 @@ class Completer {
   }
 
   bool distributionGrammar() {
-    if ((dialect != Dialect::TiDB && dialect != Dialect::OceanBase) || before.size() < 2 ||
+    const bool tidb = dialect == Dialect::TiDB;
+    const bool tableGroups = hasFeatureGrammar({dialect, options.language.extension},
+                                                SqlFeature::OceanBaseTableGroup);
+    if ((!tidb && !tableGroups) || before.empty() ||
         quotedPrefix || parameterPrefix || !qualifier.empty()) return false;
     const auto word = [&](std::size_t i) {
       return i < before.size() && before[i].kind == TokenKind::Word ?
@@ -4236,8 +4239,10 @@ class Completer {
       expect = Expect::FixedKeywords;
       return true;
     };
-    const bool tidb = dialect == Dialect::TiDB;
     const auto first = word(0), last = word(before.size() - 1);
+    if (tableGroups && before.size() == 1 && (first == "ALTER" || first == "DROP"))
+      add("TABLEGROUP", "TABLEGROUP ", "OceanBase table group", CompletionKind::Keyword, 145);
+    if (before.size() < 2) return false;
     if (tidb && first == "ADMIN") {
       if (before.size() == 2 && last == "SHOW") return offer({"DDL"});
       if (before.size() == 3 && last == "DDL") return offer({"JOBS"});
@@ -4248,12 +4253,21 @@ class Completer {
     }
     const bool create = first == "CREATE", alter = first == "ALTER";
     if (!create && !alter) return false;
-    if (!tidb && create && word(1) == "TABLEGROUP" && before.size() > 2) {
-      if (last == "SHARDING") return offer({"= 'NONE'", "= 'PARTITION'", "= 'ADAPTIVE'"});
-      if (before.back().value == "=") return offer({"'NONE'", "'PARTITION'", "'ADAPTIVE'"});
+    if (tableGroups && word(1) == "TABLEGROUP" && before.size() > 2) {
+      const bool sharding = featureStatus(dialect, options.language,
+          SqlFeature::OceanBaseTableGroupSharding) == FeatureStatus::Available;
+      if (!sharding) return false;
+      if (last == "SHARDING" || before.back().value == "=") {
+        std::vector<std::string> modes;
+        for (const auto mode : oceanBaseTableGroupShardingModes)
+          modes.push_back((last == "SHARDING" ? "= '" : "'") + std::string(mode) + "'");
+        return offer(std::move(modes));
+      }
       if (ident(before.back())) return offer({"SHARDING"});
       return false;
     }
+    // The other productions here belong to the MySQL-compatible parser.
+    if (!tidb && dialect != Dialect::OceanBase) return false;
     if (!tidb && create && (word(1) == "INDEX" || (word(1) == "UNIQUE" && word(2) == "INDEX")) &&
         before.back().value == ")")
       return offer({"LOCAL", "GLOBAL"});
@@ -4342,7 +4356,8 @@ class Completer {
       if (word(head-1)=="FULL") return keywords({"TABLES","COLUMNS","FIELDS","PROCESSLIST"});
       if (word(head-1)=="EXTENDED") return keywords({"FULL","TABLES","COLUMNS","FIELDS","INDEX"});
       std::vector<std::string> words{"DATABASES","SCHEMAS","TABLES","COLUMNS","FIELDS","INDEX","INDEXES","KEYS","TABLE STATUS","VARIABLES","STATUS","PROCESSLIST","CREATE","FULL","EXTENDED","GLOBAL","SESSION"};
-      if (dialect == Dialect::OceanBase) words.push_back("TABLEGROUPS");
+      if (hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::OceanBaseShowTableGroups))
+        words.push_back("TABLEGROUPS");
       if (diagnostics) words.insert(words.end(), {"WARNINGS", "ERRORS", "COUNT(*)"});
       if (replication) words.push_back("BINARY LOGS");
       if (modernReplication) words.insert(words.end(), {"REPLICA STATUS", "REPLICAS"});
@@ -4378,7 +4393,8 @@ class Completer {
     if (kind=="CREATE") {
       if (head+1==before.size()) {
         if (dialect == Dialect::TiDB) return keywords({"TABLE","VIEW","DATABASE","SCHEMA"});
-        if (dialect == Dialect::OceanBase) return keywords({"TABLE","VIEW","DATABASE","SCHEMA","FUNCTION","PROCEDURE","TRIGGER","EVENT","TABLEGROUP"});
+        if (hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::OceanBaseShowTableGroups))
+          return keywords({"TABLE","VIEW","DATABASE","SCHEMA","FUNCTION","PROCEDURE","TRIGGER","EVENT","TABLEGROUP"});
         return keywords({"TABLE","VIEW","DATABASE","SCHEMA","FUNCTION","PROCEDURE","TRIGGER","EVENT"});
       }
       static const std::map<std::string,CatalogObjectKind> kinds={
@@ -6810,6 +6826,11 @@ class Completer {
       add("PUBLICATION", "PUBLICATION ", "PostgreSQL replication publication", CompletionKind::Keyword, 145);
       add("SUBSCRIPTION", "SUBSCRIPTION ", "PostgreSQL replication subscription", CompletionKind::Keyword, 145);
     }
+    if (nameSite.kind == NameCompletionKind::OceanBaseTableGroup) {
+      objects(CatalogObjectKind::TableGroup);
+      expect = Expect::FixedKeywords;
+      return;
+    }
     if (nameSite.postgresReindexTarget && !parameterPrefix) {
       using Target = PgReindexTarget;
       switch (*nameSite.postgresReindexTarget) {
@@ -7852,6 +7873,7 @@ class Completer {
     case NameCompletionKind::PostgresForeignServer:
     case NameCompletionKind::PostgresEventTrigger:
     case NameCompletionKind::PostgresEventTriggerFunction:
+    case NameCompletionKind::OceanBaseTableGroup:
     case NameCompletionKind::MySqlAccount:
     case NameCompletionKind::None:
       break;
@@ -8723,8 +8745,10 @@ class Completer {
     if(!catalog)return;
     const auto publicSynonym = kind == CatalogObjectKind::Synonym &&
         nameSite.kind == NameCompletionKind::OracleSynonym ? nameSite.oraclePublicSynonym : std::optional<bool>{};
+    const bool tenantObject = kind == CatalogObjectKind::TableGroup;
+    if (tenantObject && !qualifier.empty()) return;
     if(qualifier.empty() && kind!=CatalogObjectKind::Schema && kind!=CatalogObjectKind::Database &&
-       !publicSynonym.value_or(false)) {
+       !tenantObject && !publicSynonym.value_or(false)) {
       auto spaces=catalog->listObjects(names,mysql(dialect)?CatalogObjectKind::Database:CatalogObjectKind::Schema,options.maxCatalogEntries+1);
       result.truncated|=spaces.size()>options.maxCatalogEntries;
       for(std::size_t i=0;i<std::min(spaces.size(),options.maxCatalogEntries);++i)
@@ -8742,7 +8766,7 @@ class Completer {
       }
       if (!catalogQualifierMatches(o.database, o.schema)) return;
       const bool qualify=qualifier.empty() && kind!=CatalogObjectKind::Schema && kind!=CatalogObjectKind::Database &&
-        !o.schema.empty() && key(o.schema)!=key(names.schema) && !mysql(dialect);
+        !tenantObject && !o.schema.empty() && key(o.schema)!=key(names.schema) && !mysql(dialect);
       const auto label=(qualify?o.schema+".":std::string{})+o.name;
       auto insert=(qualify?spelling(o.schema)+".":std::string{})+spelling(o.name,quotedPrefix);
       add(label,insert,(o.parent.empty()?o.detail:o.parent+" · "+o.detail)+(catalog->current()?"":" · cached"),completion,125);
@@ -8780,6 +8804,7 @@ class Completer {
       {CatalogObjectKind::Trigger,CompletionKind::Trigger},{CatalogObjectKind::Type,CompletionKind::Type},
       {CatalogObjectKind::Synonym,CompletionKind::Synonym},{CatalogObjectKind::Package,CompletionKind::Package},
       {CatalogObjectKind::Event,CompletionKind::Event},{CatalogObjectKind::Role,CompletionKind::Keyword},
+      {CatalogObjectKind::TableGroup,CompletionKind::TableGroup},
       {CatalogObjectKind::Publication,CompletionKind::Keyword},{CatalogObjectKind::Subscription,CompletionKind::Keyword}};
     auto found=kinds.find(kind);if(found==kinds.end())return;
     auto list=catalog->listObjects(qualifiedCatalogContext(),kind,options.maxCatalogEntries+1);
@@ -9356,7 +9381,8 @@ class Completer {
       }
       if (dialect == Dialect::MySQL || dialect == Dialect::MariaDB) words.push_back("EVENT");
       if(dialect!=Dialect::SQLite) words.push_back("SCHEMA");
-      if(dialect==Dialect::OceanBase) words.push_back("TABLEGROUP");
+      if (hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::OceanBaseTableGroup))
+        words.push_back("TABLEGROUP");
       if(mysql(dialect) || dialect==Dialect::PostgreSQL || dialect==Dialect::SQLServer)words.push_back("DATABASE");
       if(dialect==Dialect::PostgreSQL || dialect==Dialect::Oracle || dialect==Dialect::SQLServer)for(auto w:{"SEQUENCE","TYPE"})words.push_back(w);
       if(dialect==Dialect::PostgreSQL || dialect==Dialect::Oracle)words.push_back("MATERIALIZED VIEW");
@@ -9496,8 +9522,12 @@ class Completer {
     if(mysql(dialect) || dialect==Dialect::PostgreSQL || dialect==Dialect::SQLServer)
       item("SCHEMA","SCHEMA object_name;");
 
-    if (dialect == Dialect::OceanBase)
-      item("TABLEGROUP", "TABLEGROUP object_name SHARDING = 'NONE';");
+    if (hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::OceanBaseTableGroup)) {
+      const bool sharding = featureStatus(dialect, options.language,
+          SqlFeature::OceanBaseTableGroupSharding) == FeatureStatus::Available;
+      item("TABLEGROUP", sharding ? "TABLEGROUP object_name SHARDING = 'NONE';"
+                                 : "TABLEGROUP object_name;");
+    }
     if (dialect == Dialect::PostgreSQL) {
       item("FUNCTION",
            "FUNCTION object_name(p_value INTEGER) RETURNS INTEGER\nLANGUAGE "
@@ -9684,6 +9714,7 @@ const char *completionKindName(CompletionKind k) {
   case CompletionKind::Synonym:return "synonym";
   case CompletionKind::Package:return "package";
   case CompletionKind::Event:return "event";
+  case CompletionKind::TableGroup:return "tableGroup";
   }
   return "unknown";
 }

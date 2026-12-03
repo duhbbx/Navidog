@@ -242,7 +242,7 @@ struct ScriptContext::Impl {
   ObjectKey objectKey(CatalogObjectKind kind, const NameResolutionContext &ctx,
                       const std::vector<std::string> &name, const std::string &parent) const {
     // PostgreSQL roles and databases are cluster-wide and quoted names retain case.
-    if (kind == CatalogObjectKind::Role ||
+    if (kind == CatalogObjectKind::Role || kind == CatalogObjectKind::TableGroup ||
         (dialect == Dialect::PostgreSQL && kind == CatalogObjectKind::Database))
       return {kind, {{}, {}, name.empty() ? std::string{} : name.back()}, {}};
     if (kind == CatalogObjectKind::MySqlAccount)
@@ -1438,8 +1438,8 @@ ScriptContext::listObjects(const NameResolutionContext &ctx,CatalogObjectKind ki
   for (const auto &[key, object] : d->objects) {
     if (out.size() >= limit) break;
     if (std::get<0>(key) != kind || !object ||
-        (kind != CatalogObjectKind::Role && !account && !postgresDatabase &&
-         std::get<1>(key).database != d->canonical(ctx.database))) continue;
+        (kind != CatalogObjectKind::Role && kind != CatalogObjectKind::TableGroup &&
+         !account && !postgresDatabase && std::get<1>(key).database != d->canonical(ctx.database))) continue;
     if (mysqlIndex) {
       const auto owner = ownerDeclaration(*object);
       if (owner != d->relations.end() && owner->second.state != State::Present) continue;
@@ -2468,6 +2468,43 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
   if (!q.ddl)
     return {};
   const auto &ddl = *q.ddl;
+  constexpr auto tableGroup = CatalogObjectKind::TableGroup;
+  if (ddl.object == ObjectKind::TableGroup && !ddl.name.empty()) {
+    const auto key = d->objectKey(tableGroup, q.context, ddl.name, {});
+    const auto entry = d->objects.find(key);
+    const auto known = entry == d->objects.end() ? std::optional<bool>{} :
+                                                   std::optional{entry->second.has_value()};
+    const bool create = q.kind == StatementKind::Create;
+    const bool drop = q.kind == StatementKind::Drop;
+    if (create && known == true) {
+      if (ddl.ifNotExists) return {};
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "table group already created in this script"};
+    }
+    if (!create && known == false) {
+      if (drop && ddl.ifExists) return {};
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "table group already dropped in this script"};
+    }
+    if (!create && !drop) return {};
+    const auto &name = ddl.name.back();
+    const auto charge = sizeof(key) + sizeof(CatalogObjectDefinition) + name.size() * 2;
+    if ((!known.has_value() && d->objects.size() >= 1024) || charge > 8 * 1024 * 1024 - d->bytes)
+      return Diagnostic{DiagnosticCode::ResourceLimit, q.origin, "script table group context exceeds its budget"};
+    d->bytes += charge;
+    if (create) {
+      d->putObject(key, CatalogObjectDefinition{tableGroup, {}, {}, name, {}, "OceanBase table group"});
+    } else {
+      d->putObject(key, std::nullopt);
+    }
+    return {};
+  }
+  for (const auto &option : ddl.distribution) {
+    if (option.kind != DistributionOptionKind::TableGroup) continue;
+    const auto *name = std::get_if<std::string>(&option.value);
+    if (!name || name->empty()) continue;
+    const auto entry = d->objects.find(d->objectKey(tableGroup, q.context, {*name}, {}));
+    if (entry != d->objects.end() && !entry->second)
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, option.origin, "table group already dropped in this script"};
+  }
   const bool tableChanged = ddl.object == ObjectKind::Table &&
       (q.kind == StatementKind::Alter || q.kind == StatementKind::Drop ||
        q.kind == StatementKind::Truncate || q.kind == StatementKind::Rename);

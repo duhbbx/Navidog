@@ -15,14 +15,15 @@ NameCompletionKind ddlNameCompletionKind(ObjectKind kind) {
   case ObjectKind::Function: return NameCompletionKind::FunctionObject;
   case ObjectKind::Procedure: return NameCompletionKind::ProcedureObject;
   case ObjectKind::Routine: return NameCompletionKind::RoutineObject;
+  case ObjectKind::TableGroup: return NameCompletionKind::OceanBaseTableGroup;
   default: return NameCompletionKind::None;
   }
 }
 
 ObjectKind Parser::objectKind() {
   if (at("TABLEGROUP") || (at("TABLE") && at("GROUP", 1))) {
-    if (!ddlGrammar().oceanbase)
-      fail("TABLEGROUP is specific to OceanBase MySQL mode", DiagnosticCode::UnsupportedSyntax);
+    if (!hasFeatureGrammar({context_.dialect, context_.options.extension}, SqlFeature::OceanBaseTableGroup))
+      fail("TABLEGROUP is specific to OceanBase", DiagnosticCode::UnsupportedSyntax);
     if (!eat("TABLEGROUP")) {
       expect("TABLE");
       expect("GROUP");
@@ -822,7 +823,9 @@ bool Parser::distributionOption(DdlSyntax &d, bool alter) {
   }();
   if (!kind) return false;
   if (d.object != ObjectKind::Table ||
-      (*kind == Option::TableGroup ? !grammar.oceanbase : !grammar.tidb))
+      (*kind == Option::TableGroup ?
+       (!hasFeatureGrammar({context_.dialect, context_.options.extension}, SqlFeature::OceanBaseTableGroup) ||
+        (alter && !grammar.oceanbase)) : !grammar.tidb))
     fail("distribution option is unavailable for this object or dialect",
          DiagnosticCode::UnsupportedSyntax);
   if (alter && *kind == Option::PreSplitRegions)
@@ -842,6 +845,7 @@ bool Parser::distributionOption(DdlSyntax &d, bool alter) {
     } else if (*kind == Option::PlacementPolicy && eat("DEFAULT")) {
       // DEFAULT refers to the effective inherited placement policy.
     } else if (*kind == Option::TableGroup || *kind == Option::PlacementPolicy) {
+      if (*kind == Option::TableGroup) noteReferencedName(NameCompletionKind::OceanBaseTableGroup);
       const auto name = namePart();
       option.value = canonicalIdentifier(context_.dialect,
           context_.ast.identifier(name.identifier), name.quoted);
@@ -856,11 +860,14 @@ bool Parser::distributionOption(DdlSyntax &d, bool alter) {
 
 void Parser::tableGroupSharding(DdlSyntax &d) {
   if (!at("SHARDING")) return;
+  if (featureStatus(context_.dialect, context_.options, SqlFeature::OceanBaseTableGroupSharding) ==
+      FeatureStatus::RequiresNewerVersion)
+    fail("TABLEGROUP SHARDING requires OceanBase 4.2 or later", DiagnosticCode::UnsupportedVersion);
   const auto begin = take().range.begin;
   expect("=");
   if (current().kind != TokenKind::String)
     fail("SHARDING requires a quoted mode");
-  const auto mode = asciiUpper(take().value);
+  const auto mode = take().value;
   d.distribution.push_back({DistributionOptionKind::Sharding, mode,
                             {begin, previous().range.end}});
 }
@@ -1835,6 +1842,13 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
     oracleIndexDdl(d, OracleIndexOperation::Attributes);
     return;
   }
+  if (d.object == ObjectKind::TableGroup) {
+    if (d.name.size() != 1) fail("TABLEGROUP names are unqualified");
+    if (!at("SHARDING"))
+      fail("the supported ALTER TABLEGROUP form requires SHARDING", DiagnosticCode::UnsupportedSyntax);
+    tableGroupSharding(d);
+    return;
+  }
   if (g.oracle && context_.options.extension == SqlExtension::None &&
       (d.object == ObjectKind::View || d.object == ObjectKind::MaterializedView)) {
     oracleAlterView(d);
@@ -2284,7 +2298,7 @@ void Parser::dropDdl(DdlSyntax &d) {
     fail("object kind is unavailable for DROP in this dialect");
   if (d.object == ObjectKind::TableGroup) {
     if (d.temporary) fail("DROP TEMPORARY requires TABLE");
-    d.name = qualifiedName();
+    d.name = referencedName(NameCompletionKind::OceanBaseTableGroup);
     if (d.name.size() != 1) fail("TABLEGROUP names are unqualified");
     d.names = {d.name};
     return;

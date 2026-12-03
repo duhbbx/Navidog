@@ -75,7 +75,7 @@ class ConversionTask final : public QObject, public QRunnable {
   Q_OBJECT
 public:
   sc::Dialect source, target;
-  sc::SqlExtension extension = sc::SqlExtension::None;
+  sc::SqlExtension extension = sc::SqlExtension::None, targetExtension = sc::SqlExtension::None;
   sc::FormatStyle style;
   sc::ServerVersionOptions sourceVersions, targetVersions;
   std::optional<bool> sourceAnsiNulls, targetAnsiNulls;
@@ -94,6 +94,7 @@ public:
       options.language.extension = extension;
       options.language.sqlServerAnsiNulls = sourceAnsiNulls;
       options.targetLanguage.emplace().setServerVersions(targetVersions);
+      options.targetLanguage->extension = targetExtension;
       options.targetLanguage->sqlServerAnsiNulls = targetAnsiNulls;
       options.names = names;
       navidog::MetadataCatalog catalog(snapshot);
@@ -264,6 +265,7 @@ class ConversionDialog final : public navidog::ui::Dialog {
         static_cast<sc::Dialect>(targetDialect->currentData().toInt());
     task->sourceVersions = currentSourceVersions();
     task->targetVersions = targetVersionOptions();
+    task->targetExtension = navidog::compilerExtensionFor(targetKind());
     if (task->source == sc::Dialect::SQLServer && sourceAnsiNulls->currentData().isValid())
       task->sourceAnsiNulls = sourceAnsiNulls->currentData().toBool();
     if (task->target == sc::Dialect::SQLServer && targetAnsiNulls->currentData().isValid())
@@ -363,18 +365,22 @@ public:
     targetDialect->setObjectName("conversionTargetDialect");
     using Kind = navidog::DatabaseKind;
     for (auto engine : {Kind::MySQL, Kind::PostgreSQL, Kind::Oracle, Kind::SQLServer,
-                        Kind::SQLite, Kind::MariaDB, Kind::OceanBase, Kind::TiDB, Kind::H2, Kind::Db2}) {
+                        Kind::SQLite, Kind::MariaDB, Kind::OceanBase, Kind::OceanBaseOracle,
+                        Kind::TiDB, Kind::H2, Kind::Db2}) {
       const auto d = navidog::compilerDialectFor(engine);
       if (!d) continue;
       const auto label = navidog::databaseKindName(engine);
       sourceDialect->addItem(label, int(*d));
+      sourceDialect->setItemData(sourceDialect->count() - 1, int(navidog::compilerExtensionFor(engine)), Qt::UserRole + 1);
       sourceDialect->setItemData(sourceDialect->count() - 1, QVariant::fromValue(engine), Qt::UserRole + 2);
       targetDialect->addItem(label, int(*d));
       targetDialect->setItemData(targetDialect->count() - 1, QVariant::fromValue(engine), Qt::UserRole + 1);
     }
     sourceDialect->setCurrentIndex(sourceDialect->findData(int(initial)));
     const auto sourceExtension = navidog::compilerExtensionFor(sourceKind);
-    if (sourceExtension != sc::SqlExtension::None) {
+    const auto sourceItem = sourceDialect->findData(QVariant::fromValue(sourceKind), Qt::UserRole + 2);
+    if (sourceItem >= 0) sourceDialect->setCurrentIndex(sourceItem);
+    else if (sourceExtension != sc::SqlExtension::None) {
       sourceDialect->addItem(navidog::databaseKindName(sourceKind), int(initial));
       const int index = sourceDialect->count() - 1;
       sourceDialect->setItemData(index, int(sourceExtension), Qt::UserRole + 1);
@@ -450,7 +456,7 @@ public:
     splitter->addWidget(left);
     auto *right = new QTabWidget;
     output = new SqlReadOnlyView;
-    output->setDialect(static_cast<sc::Dialect>(targetDialect->currentData().toInt()));
+    output->setDatabaseKind(targetKind());
     output->setObjectName("conversionOutput");
     output->setPlaceholderText(
         "全部语句转换并验证通过后，在这里显示目标 SQL。");
@@ -515,7 +521,7 @@ public:
             });
     connect(targetDialect, qOverload<int>(&QComboBox::currentIndexChanged),
             this, [this] {
-              output->setDialect(static_cast<sc::Dialect>(targetDialect->currentData().toInt()));
+              output->setDatabaseKind(targetKind());
               setTargetVersionChoices();
               setAnsiNullsVisibility();
               invalidate();

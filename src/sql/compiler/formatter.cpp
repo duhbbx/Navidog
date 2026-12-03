@@ -566,10 +566,12 @@ class Layout {
     static const std::unordered_set<std::string> tidbKeywords = {
         "AUTO_RANDOM", "AUTO_RANDOM_BASE", "SHARD_ROW_ID_BITS", "PRE_SPLIT_REGIONS",
         "CLUSTERED", "NONCLUSTERED", "PLACEMENT", "POLICY", "ADMIN", "DDL", "JOBS"};
-    static const std::unordered_set<std::string> oceanbaseKeywords = {
-        "TABLEGROUP", "TABLEGROUPS", "SHARDING"};
+    const DialectProfile profile{dialect, options.language.extension};
     const bool distributedKeyword = (dialect == Dialect::TiDB && tidbKeywords.count(token.up)) ||
-        (dialect == Dialect::OceanBase && oceanbaseKeywords.count(token.up));
+        (token.up == "TABLEGROUP" && hasFeatureGrammar(profile, SqlFeature::OceanBaseTableGroup)) ||
+        (token.up == "TABLEGROUPS" && hasFeatureGrammar(profile, SqlFeature::OceanBaseShowTableGroups)) ||
+        (token.up == "SHARDING" && featureStatus(dialect, options.language,
+            SqlFeature::OceanBaseTableGroupSharding) == FeatureStatus::Available);
     static const std::unordered_set<std::string> hierarchyKeywords = {
         "CONNECT", "NOCYCLE", "PRIOR", "CONNECT_BY_ROOT", "CONNECT_BY_ISLEAF", "CONNECT_BY_ISCYCLE", "SIBLINGS"};
     const bool hierarchyKeyword = dialect == Dialect::Oracle && hierarchyKeywords.count(token.up);

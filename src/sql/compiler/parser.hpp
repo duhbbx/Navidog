@@ -113,7 +113,7 @@ enum class NameCompletionKind {
   SqlServerAlterIndexName, SqlServerAlterIndexRelation, SqlServerStatisticsName, SqlServerDropStatisticsName,
   MySqlAlterIndexName, MySqlIndexColumn, PostgresTableIndexName, PostgresTableTriggerName,
   OracleSynonym, OracleSynonymTarget, MySqlAccount, OracleIndexName, OracleDatabaseLink, PostgresForeignWrapper, PostgresForeignServer,
-  PostgresEventTrigger, PostgresEventTriggerFunction
+  PostgresEventTrigger, PostgresEventTriggerFunction, OceanBaseTableGroup
 };
 struct CallArgumentSite {
   std::vector<std::string> routine;
