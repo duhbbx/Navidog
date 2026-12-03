@@ -61,13 +61,13 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
                    [&](const auto &p) { return p.id == pane->profileId; });
   pane->setConnectionCapabilities(
       it == profiles_.end() ? navidog::DatabaseKind::Unknown : it->driver,
-      it == profiles_.end() || (!it->http.enabled && !navidog::isCommandDatabase(it->driver) && it->driver!=navidog::DatabaseKind::ClickHouse));
+      it == profiles_.end() || (!it->http.enabled && !navidog::isCommandDatabase(it->driver) && it->driver!=navidog::DatabaseKind::ClickHouse && it->driver!=navidog::DatabaseKind::Databend));
   if (it == profiles_.end())
     return;
   pane->setProperty("configuringQueryContext", true);
   const auto &p = *it;
   if (p.http.enabled || (!navidog::usesNativePostgres(p.driver) &&
-                         !navidog::usesSchemaAtConnection(p.driver) && p.driver!=navidog::DatabaseKind::DuckDb))
+                         !navidog::usesSchemaAtConnection(p.driver) && !navidog::isTrinoFamily(p.driver) && p.driver!=navidog::DatabaseKind::DuckDb))
     pane->schema.clear();
   const auto database = pane->database.isEmpty() ? p.database : pane->database;
   pane->selectedExportContext = navidog::ui::exportContext(p, database, pane->schema);
@@ -86,10 +86,12 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
   }
   const bool query = pane->kind == navidog::WorkspaceTabKind::Query;
   const bool dbSelectable = query && !navidog::isFileDatabase(p.driver) && p.driver != navidog::DatabaseKind::Redis &&
-                            p.driver != navidog::DatabaseKind::RabbitMq && !navidog::usesSchemaAtConnection(p.driver);
+                            p.driver != navidog::DatabaseKind::RabbitMq && p.driver != navidog::DatabaseKind::Kafka &&
+                            p.driver != navidog::DatabaseKind::ZooKeeper && !navidog::isEtcd(p.driver) &&
+                            !navidog::usesSchemaAtConnection(p.driver);
   const bool schemaSelectable = query && !p.http.enabled &&
                                 (navidog::usesNativePostgres(p.driver) ||
-                                 navidog::usesSchemaAtConnection(p.driver) || p.driver==navidog::DatabaseKind::DuckDb);
+                                 navidog::usesSchemaAtConnection(p.driver) || navidog::isTrinoFamily(p.driver) || p.driver==navidog::DatabaseKind::DuckDb);
   pane->setContextEditable(dbSelectable, schemaSelectable);
   if (navidog::isFileDatabase(p.driver)) {
     QSignalBlocker block(pane->databaseContext);
@@ -99,7 +101,7 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
   } else
     fill(pane->databaseContext, database, databases, "默认数据库");
   if (navidog::usesNativePostgres(p.driver) ||
-      navidog::usesSchemaAtConnection(p.driver) || p.driver==navidog::DatabaseKind::DuckDb)
+      navidog::usesSchemaAtConnection(p.driver) || navidog::isTrinoFamily(p.driver) || p.driver==navidog::DatabaseKind::DuckDb)
     fill(pane->schemaContext, pane->schema, schemas, "默认 Schema");
   else {
     QSignalBlocker block(pane->schemaContext);

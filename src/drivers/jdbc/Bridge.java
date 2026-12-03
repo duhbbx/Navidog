@@ -365,6 +365,9 @@ public final class Bridge {
         ResultSetMetaData metadata = rows.getMetaData();
         int columns = metadata.getColumnCount();
         if (columns < 1 || columns > MAX_COLUMNS) throw new SQLException("JDBC 结果列数超出限制");
+        String driverClass = rows.getClass().getName();
+        boolean materializedPages = driverClass.startsWith("io.trino.jdbc.") ||
+            driverClass.startsWith("io.prestosql.jdbc.");
         int[] types = new int[columns];
         Bytes part = new Bytes();
         part.data.writeInt(columns);
@@ -398,7 +401,7 @@ public final class Bridge {
             int logicalSize = 64 + columns * 48;
             boolean clipped = false;
             for (int column = 1; column <= columns; ++column) {
-                Cell cell = readCell(rows, column, types[column - 1], maxCell);
+                Cell cell = readCell(rows, column, types[column - 1], maxCell, materializedPages);
                 logicalSize += cell.size();
                 if (cached + logicalSize > maxBytes) break;
                 cell.write(row.data);
@@ -436,10 +439,16 @@ public final class Bridge {
         }
     }
 
-    private static Cell readCell(ResultSet rows, int column, int type, int limit)
+    private static Cell readCell(ResultSet rows, int column, int type, int limit,
+                                 boolean materializedPages)
         throws SQLException, IOException {
         if (type == Types.BLOB || type == Types.BINARY || type == Types.VARBINARY ||
             type == Types.LONGVARBINARY) {
+            if (materializedPages) {
+                byte[] bytes = rows.getBytes(column);
+                if (bytes == null || bytes.length <= limit) return new Cell(null, bytes, false);
+                return new Cell(null, Arrays.copyOf(bytes, limit), true);
+            }
             try (InputStream input = rows.getBinaryStream(column)) {
                 if (input == null) return new Cell(null, null, false);
                 byte[] bytes = input.readNBytes(limit + 1);
@@ -448,9 +457,10 @@ public final class Bridge {
             }
         }
         int characters = Math.max(1, limit / 2);
-        if (type == Types.CLOB || type == Types.NCLOB || type == Types.LONGVARCHAR ||
+        // Trino-family JDBC exposes materialized protocol pages and omits stream getters.
+        if (!materializedPages && (type == Types.CLOB || type == Types.NCLOB || type == Types.LONGVARCHAR ||
             type == Types.LONGNVARCHAR || type == Types.SQLXML ||
-            type == Types.VARCHAR || type == Types.NVARCHAR || type == Types.CHAR || type == Types.NCHAR) {
+            type == Types.VARCHAR || type == Types.NVARCHAR || type == Types.CHAR || type == Types.NCHAR)) {
             try (Reader reader = rows.getCharacterStream(column)) {
                 if (reader == null) return new Cell(null, null, false);
                 StringBuilder text = new StringBuilder(Math.min(4096, characters));

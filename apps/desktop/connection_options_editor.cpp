@@ -39,6 +39,8 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent):QObject(parent
     check(advancedForm,"limitSessions","限制连接会话");number(advancedForm,"maxSessions","",1,16);
     input(advancedForm,"applicationName","应用名称：");
     file(advancedForm,"jdbcDriverJar","JDBC 驱动 JAR：")->setPlaceholderText("选择数据库官方 JDBC JAR");
+    input(advancedForm,"databendWarehouse","Warehouse：");
+    select(advancedForm,"kafkaSasl","SASL 机制：",{"PLAIN","SCRAM-SHA-256","SCRAM-SHA-512"},false);
     file(advancedForm,"oracleClient","Oracle 客户端：",true);file(advancedForm,"oracleConfig","TNS 配置目录：",true);
     initialSql_=new SqlEditor;initialSql_->setSqlToolsEnabled(false,false);initialSql_->setObjectName("connectionInitialSql");initialSql_->setMaximumHeight(82);initialSql_->setPlaceholderText("建立连接后执行的 SQL");advancedForm->addRow("初始查询：",initialSql_);connect(initialSql_,&QPlainTextEdit::textChanged,this,[this]{notify();});
     QFormLayout* ssl;sslPage=formPage(ssl,parent,true);tls=check(ssl,"useTls","使用 SSL");
@@ -71,6 +73,8 @@ void ConnectionOptionsEditor::setProfile(const navidog::ConnectionProfile& p){
     number_["connectTimeout"]->setValue(a.connectTimeout);number_["readTimeout"]->setValue(qMax(1,a.readTimeout));number_["writeTimeout"]->setValue(qMax(1,a.writeTimeout));number_["keepAliveSeconds"]->setValue(a.keepAliveSeconds);number_["maxSessions"]->setValue(qMax(1,a.maxSessions));
     check_["keepAlive"]->setChecked(a.keepAlive);check_["readTimeoutEnabled"]->setChecked(a.readTimeout>0);check_["writeTimeoutEnabled"]->setChecked(a.writeTimeout>0);check_["compression"]->setChecked(a.compression);check_["autoConnect"]->setChecked(a.autoConnect);check_["limitSessions"]->setChecked(a.maxSessions>0);check_["useSocket"]->setChecked(!a.socketFile.isEmpty());text_["socket"]->setText(a.socketFile);text_["applicationName"]->setText(a.applicationName);initialSql_->setPlainText(a.initialSql);
     updateKind(p.driver);select_["charset"]->setCurrentText(navidog::connectionCharset(p));
+    text_["databendWarehouse"]->setText(p.databendWarehouse);
+    select_["kafkaSasl"]->setCurrentText(p.kafkaSasl.isEmpty()?"PLAIN":p.kafkaSasl);
     tls->setChecked(p.tls);select_["sslVerification"]->setCurrentIndex(int(s.verification));text_["sslKey"]->setText(s.keyFile);text_["sslCertificate"]->setText(s.certificateFile);text_["sslCA"]->setText(s.caFile);text_["sslServerName"]->setText(s.serverName);text_["sslCiphers"]->setText(s.ciphers);text_["tlsVersions"]->setText(s.tlsVersions);text_["oracleWallet"]->setText(s.walletDirectory);text_["oracleServerDN"]->setText(s.serverDN);
     text_["damengKeystoreDirectory"]->setText(s.damengKeystoreDirectory);
     text_["damengKeystorePassword"]->setText(s.damengKeystorePassword);
@@ -82,6 +86,8 @@ void ConnectionOptionsEditor::setProfile(const navidog::ConnectionProfile& p){
 void ConnectionOptionsEditor::apply(navidog::ConnectionProfile& p)const {
     p.jdbcDriverJar=navidog::usesJdbcDriver(kind_)?text_["jdbcDriverJar"]->text().trimmed():QString{};
     auto& a=p.advanced;a.connectTimeout=number_["connectTimeout"]->value();a.readTimeout=check_["readTimeoutEnabled"]->isChecked()?number_["readTimeout"]->value():0;a.writeTimeout=check_["writeTimeoutEnabled"]->isChecked()?number_["writeTimeout"]->value():0;a.keepAlive=check_["keepAlive"]->isChecked();a.keepAliveSeconds=number_["keepAliveSeconds"]->value();a.maxSessions=check_["limitSessions"]->isChecked()?number_["maxSessions"]->value():0;a.compression=check_["compression"]->isChecked();a.autoConnect=check_["autoConnect"]->isChecked();auto charset=select_["charset"]->currentText();if(!a.charset.isEmpty() || charset!=navidog::connectionCharset(p))a.charset=charset;a.socketFile=check_["useSocket"]->isChecked()?text_["socket"]->text().trimmed():QString{};a.applicationName=text_["applicationName"]->text();a.initialSql=initialSql_->toPlainText();
+    p.kafkaSasl=kind_==K::Kafka?select_["kafkaSasl"]->currentText():QString{};
+    p.databendWarehouse=kind_==K::Databend?text_["databendWarehouse"]->text().trimmed():QString{};
     p.tls=tls->isChecked();auto& s=p.ssl;s.verification=navidog::SslVerification(select_["sslVerification"]->currentIndex());s.keyFile=text_["sslKey"]->text().trimmed();s.certificateFile=text_["sslCertificate"]->text().trimmed();s.caFile=text_["sslCA"]->text().trimmed();s.serverName=text_["sslServerName"]->text().trimmed();s.ciphers=text_["sslCiphers"]->text().trimmed();s.tlsVersions=text_["tlsVersions"]->text().trimmed();s.walletDirectory=text_["oracleWallet"]->text().trimmed();s.serverDN=text_["oracleServerDN"]->text().trimmed();
     s.damengKeystoreDirectory = kind_ == K::Dameng ? text_["damengKeystoreDirectory"]->text().trimmed() : QString{};
     s.damengKeystorePassword = kind_ == K::Dameng && p.tls ? text_["damengKeystorePassword"]->text() : QString{};
@@ -97,6 +103,8 @@ void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
     const bool mysql=navidog::isMySqlFamily(kind),pg=navidog::usesNativePostgres(kind),oracle=kind==K::Oracle,obOracle=kind==K::OceanBaseOracle,local=kind==K::SQLite;auto visible=[&](QFormLayout* form,QWidget* field,bool show){field->setVisible(show);if(auto* label=form->labelForField(field))label->setVisible(show);};
     for(auto key:{"keepAlive","readTimeoutEnabled","writeTimeoutEnabled","autoConnect","limitSessions"})visible(advancedForm,check_[key],!local && (QString(key)!="keepAlive" || pg || mysql) && (QString(key)!="writeTimeoutEnabled" || pg || mysql || obOracle));
     for(auto key:{"connectTimeout","keepAliveSeconds","readTimeout","writeTimeout","maxSessions"})visible(advancedForm,number_[key],!local && (QString(key)!="keepAliveSeconds" || pg || mysql) && (QString(key)!="writeTimeout" || pg || mysql || obOracle));
+    visible(advancedForm,text_["databendWarehouse"],kind==K::Databend);
+    visible(advancedForm,select_["kafkaSasl"],kind==K::Kafka);
     visible(advancedForm,rows_["jdbcDriverJar"],navidog::usesJdbcDriver(kind));
     visible(advancedForm,check_["compression"],mysql);visible(advancedForm,check_["useSocket"],mysql);visible(advancedForm,rows_["socket"],mysql);visible(advancedForm,rows_["oracleClient"],oracle);visible(advancedForm,rows_["oracleConfig"],oracle);visible(advancedForm,text_["applicationName"],pg || kind==K::SQLServer);visible(advancedForm,select_["charset"],mysql || pg || oracle);
     auto* charset=select_["charset"];auto previous=charset->currentText();{QSignalBlocker block(charset);charset->clear();charset->addItems(mysql?QStringList{"utf8mb4","utf8mb3","latin1","gbk","gb18030","big5","sjis","ascii"}:pg?QStringList{"UTF8","LATIN1","WIN1252","GBK","GB18030","BIG5","SJIS"}:QStringList{"UTF8"});if(charset->findText(previous)>=0)charset->setCurrentText(previous);charset->setEditable(mysql || pg);}
@@ -106,11 +114,13 @@ void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
     visible(ssl,text_["damengKeystorePassword"],dameng);
     visible(ssl,check_["saveDamengKeystorePassword"],dameng);
     visible(ssl,rows_["damengTlsHelp"],dameng);
-    const bool rabbit = kind == K::RabbitMq;
-    visible(ssl,select_["sslVerification"],!dameng && !rabbit);
-    for(auto key:{"sslKey","sslCertificate","sslCA"}){auto* row=rows_[key];visible(ssl,row,!oracle && !dameng && kind!=K::SQLServer && (!rabbit || QString(key)=="sslCA"));}
+    const bool httpVerification = kind==K::RabbitMq || kind==K::Databend || navidog::isEtcd(kind) || navidog::isTrinoFamily(kind);
+    if (auto* label=qobject_cast<QLabel*>(ssl->labelForField(rows_["sslCA"])))
+        label->setText(navidog::isTrinoFamily(kind)?"Java 信任库：":"CA 证书：");
+    visible(ssl,select_["sslVerification"],!dameng && !httpVerification && kind!=K::Kafka);
+    for(auto key:{"sslKey","sslCertificate","sslCA"}){auto* row=rows_[key];visible(ssl,row,!oracle && !dameng && kind!=K::SQLServer && (!httpVerification || QString(key)=="sslCA"));}
     for(auto key:{"oracleWallet"}){auto* row=rows_[key];row->setVisible(oracle);if(auto* form=qobject_cast<QFormLayout*>(row->parentWidget()->layout()))if(auto* label=form->labelForField(row))label->setVisible(oracle);}
-    for(auto key:{"sslCiphers","tlsVersions","sslServerName","oracleServerDN"}){auto* field=text_[key];bool show=QString(key)=="sslCiphers"?mysql || obOracle:QString(key)=="tlsVersions"?mysql || pg || obOracle:QString(key)=="oracleServerDN"?oracle:!oracle && !obOracle;visible(ssl,field,show && !dameng);}
+    for(auto key:{"sslCiphers","tlsVersions","sslServerName","oracleServerDN"}){auto* field=text_[key];bool show=QString(key)=="sslCiphers"?mysql || obOracle:QString(key)=="tlsVersions"?mysql || pg || obOracle:QString(key)=="oracleServerDN"?oracle:!oracle && !obOracle;visible(ssl,field,show && !dameng && kind!=K::Kafka && !(navidog::isTrinoFamily(kind) && QString(key)=="sslServerName"));}
     updateEnabled();
 }
 void ConnectionOptionsEditor::updateEnabled(){if(check_.isEmpty() || !check_.contains("useProxy"))return;bool ssh=check_["useSsh"]->isChecked(),http=check_["useHttp"]->isChecked();check_["useSsh"]->setEnabled(kind_!=K::SQLite && navidog::sshAvailable() && !http);check_["useHttp"]->setEnabled((navidog::isMySqlFamily(kind_) || navidog::usesNativePostgres(kind_) || kind_==K::SQLite) && !ssh);

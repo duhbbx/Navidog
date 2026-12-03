@@ -297,7 +297,7 @@ void MainWindow::populateNavigationMenu(QMenu *contextMenu, QTreeWidgetItem *ite
                      [node] { QApplication::clipboard()->setText(node.name); });
       break;
     case A::Preview:
-      added = menu.addAction(driver == navidog::DatabaseKind::RabbitMq ? "查看管理指标" : kind == "table" ? "打开表" : kind == "redisKey" ? "查看键" : kind == "mongoCollection" ? "预览集合" : "预览前 100 行", this,
+      added = menu.addAction(driver == navidog::DatabaseKind::ZooKeeper ? "查看节点数据" : driver == navidog::DatabaseKind::Kafka ? "查看 Kafka 数据" : navidog::isEtcd(driver) ? "查看键值" : driver == navidog::DatabaseKind::RabbitMq ? "查看管理指标" : kind == "table" ? "打开表" : kind == "redisKey" ? "查看键" : kind == "mongoCollection" ? "预览集合" : "预览前 100 行", this,
                              [this, item] { openObject(item, false); });
       break;
     case A::NewSourceList: {

@@ -11,13 +11,13 @@ namespace navidog {
 namespace {[[noreturn]] void fail(const QString& s){throw std::runtime_error(s.toStdString());}}
 QString connectionCharset(const ConnectionProfile& p){if(!p.advanced.charset.isEmpty())return p.advanced.charset;return (isMySqlFamily(p.driver) || isAnalyticalMySql(p.driver))?"utf8mb4":"UTF8";}
 QJsonObject connectionOptionsJson(const ConnectionProfile& p){const auto& a=p.advanced;const auto& s=p.ssl;const auto& t=p.ssh;const auto& h=p.http;const auto& o=p.oracle;
-    return {{"notes",p.notes},{"jdbcDriverJar",p.jdbcDriverJar},{"mongoAuthDatabase",p.mongoAuthDatabase},{"h2File",p.h2File},{"savePassword",p.savePassword},{"advanced",QJsonObject{{"connectTimeout",a.connectTimeout},{"readTimeout",a.readTimeout},{"writeTimeout",a.writeTimeout},{"keepAlive",a.keepAlive},{"keepAliveSeconds",a.keepAliveSeconds},{"maxSessions",a.maxSessions},{"compression",a.compression},{"autoConnect",a.autoConnect},{"charset",a.charset},{"socketFile",a.socketFile},{"initialSql",a.initialSql},{"applicationName",a.applicationName}}},
+    return {{"notes",p.notes},{"jdbcDriverJar",p.jdbcDriverJar},{"mongoAuthDatabase",p.mongoAuthDatabase},{"databendWarehouse",p.databendWarehouse},{"kafkaSasl",p.kafkaSasl},{"h2File",p.h2File},{"savePassword",p.savePassword},{"advanced",QJsonObject{{"connectTimeout",a.connectTimeout},{"readTimeout",a.readTimeout},{"writeTimeout",a.writeTimeout},{"keepAlive",a.keepAlive},{"keepAliveSeconds",a.keepAliveSeconds},{"maxSessions",a.maxSessions},{"compression",a.compression},{"autoConnect",a.autoConnect},{"charset",a.charset},{"socketFile",a.socketFile},{"initialSql",a.initialSql},{"applicationName",a.applicationName}}},
     {"ssl",QJsonObject{{"verification",int(s.verification)},{"caFile",s.caFile},{"certificateFile",s.certificateFile},{"keyFile",s.keyFile},{"ciphers",s.ciphers},{"tlsVersions",s.tlsVersions},{"serverName",s.serverName},{"walletDirectory",s.walletDirectory},{"serverDN",s.serverDN},{"damengKeystoreDirectory",s.damengKeystoreDirectory},{"saveDamengKeystorePassword",s.saveDamengKeystorePassword}}},
     {"ssh",QJsonObject{{"enabled",t.enabled},{"host",t.host},{"port",t.port},{"user",t.user},{"authentication",int(t.authentication)},{"keyFile",t.keyFile},{"knownHostsFile",t.knownHostsFile},{"hostKey",t.hostKey},{"savePassword",t.savePassword},{"savePassphrase",t.savePassphrase}}},
     {"http",QJsonObject{{"enabled",h.enabled},{"url",h.url},{"authentication",h.authentication},{"user",h.user},{"savePassword",h.savePassword},{"base64",h.base64},{"proxyEnabled",h.proxyEnabled},{"proxyHost",h.proxyHost},{"proxyPort",h.proxyPort},{"proxyUser",h.proxyUser}}},
     {"oracle",QJsonObject{{"addressKind",int(o.addressKind)},{"role",int(o.role)},{"clientDirectory",o.clientDirectory},{"configDirectory",o.configDirectory},{"externalAuthentication",o.externalAuthentication}}}};
 }
-void readConnectionOptions(ConnectionProfile& p,const QJsonObject& value){auto a=value["advanced"].toObject(),s=value["ssl"].toObject(),t=value["ssh"].toObject(),h=value["http"].toObject(),o=value["oracle"].toObject();p.notes=value["notes"].toString();p.jdbcDriverJar=value["jdbcDriverJar"].toString();p.mongoAuthDatabase=value["mongoAuthDatabase"].toString();p.h2File=value["h2File"].toBool();p.savePassword=value["savePassword"].toBool();
+void readConnectionOptions(ConnectionProfile& p,const QJsonObject& value){auto a=value["advanced"].toObject(),s=value["ssl"].toObject(),t=value["ssh"].toObject(),h=value["http"].toObject(),o=value["oracle"].toObject();p.notes=value["notes"].toString();p.jdbcDriverJar=value["jdbcDriverJar"].toString();p.mongoAuthDatabase=value["mongoAuthDatabase"].toString();p.databendWarehouse=value["databendWarehouse"].toString();p.kafkaSasl=value["kafkaSasl"].toString();p.h2File=value["h2File"].toBool();p.savePassword=value["savePassword"].toBool();
     p.advanced.connectTimeout=qBound(1,a["connectTimeout"].toInt(5),600);p.advanced.readTimeout=qBound(0,a["readTimeout"].toInt(0),86400);p.advanced.writeTimeout=qBound(0,a["writeTimeout"].toInt(30),86400);p.advanced.keepAlive=a["keepAlive"].toBool();p.advanced.keepAliveSeconds=qBound(1,a["keepAliveSeconds"].toInt(240),86400);p.advanced.maxSessions=qBound(0,a["maxSessions"].toInt(),16);p.advanced.compression=a["compression"].toBool();p.advanced.autoConnect=a["autoConnect"].toBool();p.advanced.charset=a["charset"].toString();p.advanced.socketFile=a["socketFile"].toString();p.advanced.initialSql=a["initialSql"].toString();p.advanced.applicationName=a["applicationName"].toString("Navidog");
     const int fallback=p.driver==DatabaseKind::SQLServer || p.driver==DatabaseKind::Oracle?int(SslVerification::Identity):0;p.ssl.verification=SslVerification(qBound(0,s["verification"].toInt(fallback),2));p.ssl.caFile=s["caFile"].toString();p.ssl.certificateFile=s["certificateFile"].toString();p.ssl.keyFile=s["keyFile"].toString();p.ssl.ciphers=s["ciphers"].toString();p.ssl.tlsVersions=s["tlsVersions"].toString();p.ssl.serverName=s["serverName"].toString();p.ssl.walletDirectory=s["walletDirectory"].toString();p.ssl.serverDN=s["serverDN"].toString();p.ssl.damengKeystoreDirectory=s["damengKeystoreDirectory"].toString();p.ssl.saveDamengKeystorePassword=s["saveDamengKeystorePassword"].toBool();
     p.ssh.enabled=t["enabled"].toBool();p.ssh.host=t["host"].toString();p.ssh.port=qBound(1,t["port"].toInt(22),65535);p.ssh.user=t["user"].toString();p.ssh.authentication=SshAuthentication(qBound(0,t["authentication"].toInt(),3));p.ssh.keyFile=t["keyFile"].toString();p.ssh.knownHostsFile=t["knownHostsFile"].toString();p.ssh.hostKey=t["hostKey"].toString();p.ssh.savePassword=t["savePassword"].toBool();p.ssh.savePassphrase=t["savePassphrase"].toBool();
@@ -36,6 +36,53 @@ void validateConnectionOptions(const ConnectionProfile& p){
             fail("校验证书时需要提供 CA 证书文件");
         if(p.tls && (!p.ssl.serverName.isEmpty() || (p.ssh.enabled && p.ssl.verification==SslVerification::Identity)))
             fail("OceanBase Connector/C 当前仅支持对直连主机验证证书身份");
+    }
+    if (p.driver == DatabaseKind::ZooKeeper) {
+        auto host = p.host;
+        if (host.startsWith('[') && host.endsWith(']')) host = host.mid(1,host.size()-2);
+        static const QRegularExpression hostname(R"(^[A-Za-z0-9_.-]+$)");
+        if ((!hostname.match(host).hasMatch() && QHostAddress(host).isNull()) || p.port<1 || p.port>65535)
+            fail("请填写 ZooKeeper 服务器主机和端口");
+        if (p.tls) fail("此 ZooKeeper 客户端路径使用普通 TCP 或 SSH 隧道");
+        if (p.user.contains(':') || p.user.contains(QChar(0)) || p.password.contains(QChar(0)))
+            fail("ZooKeeper Digest 凭据格式无效");
+    }
+    if (p.driver == DatabaseKind::Kafka) {
+        auto host = p.host;
+        if (host.startsWith('[') && host.endsWith(']')) host = host.mid(1,host.size()-2);
+        static const QRegularExpression hostname(R"(^[A-Za-z0-9_.-]+$)");
+        if ((!hostname.match(host).hasMatch() && QHostAddress(host).isNull()) || p.port<1 || p.port>65535)
+            fail("请填写 Kafka Broker 主机和端口");
+        if (p.ssh.enabled || p.http.enabled) fail("Kafka 客户端需能直接访问 Broker 公告的地址");
+        if (!QStringList{"","PLAIN","SCRAM-SHA-256","SCRAM-SHA-512"}.contains(p.kafkaSasl) ||
+            p.user.contains(QChar(0)) || p.password.contains(QChar(0))) fail("Kafka SASL 配置无效");
+        if (!p.user.isEmpty() && !p.tls && (p.kafkaSasl.isEmpty() || p.kafkaSasl=="PLAIN"))
+            fail("Kafka SASL/PLAIN 需要 TLS");
+        if (p.tls && (p.ssl.certificateFile.isEmpty() != p.ssl.keyFile.isEmpty() ||
+                      !p.ssl.serverName.isEmpty() || !p.ssl.ciphers.isEmpty() || !p.ssl.tlsVersions.isEmpty()))
+            fail("Kafka TLS 使用 Broker 地址校验证书，客户端证书与私钥需一起提供");
+    }
+    if (p.driver == DatabaseKind::Databend) {
+        if (p.host.isEmpty() || p.port < 1 || p.port > 65535 || p.user.isEmpty() || p.user.contains(':'))
+            fail("请填写 Databend HTTP 服务主机、端口和用户名");
+        static const QRegularExpression warehouse(R"(^[A-Za-z0-9_.-]{0,128}$)");
+        if (!warehouse.match(p.databendWarehouse).hasMatch()) fail("Databend Warehouse 名称无效");
+        if (p.readOnly) fail("请使用服务端授权的只读账号");
+        if (p.tls && (!p.ssl.certificateFile.isEmpty() || !p.ssl.keyFile.isEmpty() ||
+                      !p.ssl.ciphers.isEmpty() || !p.ssl.tlsVersions.isEmpty()))
+            fail("Databend HTTPS 使用服务器证书验证和可选 CA 文件");
+    }
+    if (isEtcd(p.driver)) {
+        if (p.host.isEmpty() || p.port < 1 || p.port > 65535) fail("请填写 etcd 服务主机和端口");
+        if (p.database.toUtf8().size() > 4096 || p.database.contains(QChar(0)) ||
+            (p.driver == DatabaseKind::EtcdV2 && !p.database.isEmpty() && !p.database.startsWith('/')))
+            fail("etcd 起始键前缀无效");
+        if (p.user.contains(QChar(0)) || p.password.contains(QChar(0)) ||
+            (p.driver == DatabaseKind::EtcdV2 && p.user.contains(':')))
+            fail("etcd 凭据格式无效");
+        if (p.tls && (!p.ssl.certificateFile.isEmpty() || !p.ssl.keyFile.isEmpty() ||
+                      !p.ssl.ciphers.isEmpty() || !p.ssl.tlsVersions.isEmpty()))
+            fail("etcd HTTPS 使用服务器证书验证和可选 CA 文件");
     }
     if (p.driver == DatabaseKind::RabbitMq) {
         if (p.host.isEmpty() || p.port < 1 || p.port > 65535) fail("请填写 RabbitMQ 管理主机和端口");
@@ -79,6 +126,14 @@ void validateConnectionOptions(const ConnectionProfile& p){
         const QFileInfo jar(jdbcJarPath(p.driver,p.jdbcDriverJar));
         if(!jar.isFile() || !jar.isReadable() || jar.suffix().compare("jar",Qt::CaseInsensitive)!=0)
             fail("请选择数据库官方 JDBC JAR 文件");
+    }
+    if (isTrinoFamily(p.driver)) {
+        if (p.host.isEmpty() || p.port < 1 || p.port > 65535 || p.user.isEmpty()) fail("请填写协调器主机、端口和用户名");
+        if (!p.tls && !p.password.isEmpty()) fail("Trino 和 PrestoSQL 的密码认证需要 HTTPS");
+        if (p.tls && (p.ssh.enabled || !p.ssl.serverName.isEmpty() || !p.ssl.certificateFile.isEmpty() ||
+                      !p.ssl.keyFile.isEmpty() || !p.ssl.ciphers.isEmpty() || !p.ssl.tlsVersions.isEmpty()))
+            fail("此 JDBC 配置的 HTTPS 使用直连主机和系统或自选信任库");
+        if (p.readOnly) fail("请使用服务端授权的只读账号");
     }
     if(usesJdbcCatalog(p.driver)) {
         if(p.tls)fail("此 JDBC 类型的图形连接配置暂未提供原生 SSL；可选择 SSH 隧道");

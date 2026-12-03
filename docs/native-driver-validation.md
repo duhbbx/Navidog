@@ -4,6 +4,13 @@
 
 | 项目 | 连接路径 | 已验证范围 |
 | --- | --- | --- |
+| Trino 480 | 官方 JDBC 480 与 Java 25 | 独立服务验证 Catalog、Schema、列、DECIMAL、数组、Map、VARBINARY、NULL、有界预览和查询取消。 [Trino JDBC](https://trino.io/docs/current/client/jdbc.html) |
+| PrestoSQL 350 | 官方旧版 JDBC 350 与 Java 25 | 独立 350 服务重复验证目录、结果类型和取消，采用该版本专用的 JDBC 类和 URL。 [迁移说明](https://trino.io/blog/2021/01/04/migrating-from-prestosql-to-trino) |
+| Databend v1.2.925-patch-15 | C++ HTTP Query API | 验证独立实例的版本、会话数据库、表和视图目录、分页、结果上限、精确数值与取消。Warehouse 和 HTTPS 配置仍待真实环境验收。 [HTTP API](https://docs.databend.com/developer/apis/http) |
+| etcd 3.6.5 | C++ HTTP(S) v3 gRPC Gateway | 独立服务验证自定义 CA、用户名密码登录及权限隔离、二进制键值、前缀、历史 revision 和 watch 取消。 [etcd Gateway](https://etcd.io/docs/v3.6/dev-guide/api_grpc_gateway/) |
+| etcd 2.3.8 | C++ HTTP v2 API | 使用旧版独立实例验证层级键、键值读取和 watch 取消。 [etcd v2 API](https://etcd.io/docs/v2.3/api/) |
+| Apache Kafka 4.1.1 | librdkafka 2.12.1 | 验证 TCP 下的 Broker、Topic、Partition、消费组、积压、有界预览，预览前后现有消费组位点一致。TLS 和 SASL 组合待另行验收。 [librdkafka](https://github.com/confluentinc/librdkafka) |
+| Apache ZooKeeper 3.9.4 | 官方 C 客户端 3.9.4 | 验证 TCP 节点树、Digest ACL、权限拒绝、二进制值、有界读取、watch 事件和取消后重读。首批支持普通 TCP 和复用 SSH 隧道。 [ZooKeeper C API](https://zookeeper.apache.org/doc/r3.9.4/zookeeperProgrammers.html) |
 | Firebird 5 | 官方 fbclient，TCP + WireCrypt | Linux 端服务与 macOS arm64 客户端。使用服务端数据库别名或路径，支持查询、UTF-8、精确数值、BLOB、事务、表、视图、字段、约束和序列。 |
 | DuckDB 1.5.4 | 官方 C API | 本地只读文件、运行时库版本、结果上限、单值上限、取消和取消后复用。扩展的自动安装与加载关闭，显式安装和加载仍可用。 |
 | H2 | 官方 JDBC | 2.3.232 本地 MVStore、TCP 模式、目录和参数。1.4.200 的自建测试库通过 SQL 导出和导入迁移到 2.3.232 的新文件。 |
@@ -32,3 +39,8 @@
 - `navidog-jdbc` 通过 `NAVIDOG_JDBC_TEST_H2_JAR` 和 `NAVIDOG_JDBC_TEST_H2_1X_JAR` 指定两个 H2 JAR。测试在临时目录内建库和迁移。
 - MongoDB 4.2 用例通过 `NAVIDOG_TEST_MONGO_LEGACY_PORT` 和 `NAVIDOG_TEST_MONGO_LEGACY_PASSWORD` 连接启用认证的自建实例，使用账号 `navidog_fixture`。
 - RabbitMQ 用例通过 `NAVIDOG_TEST_RABBITMQ_PORT`、`NAVIDOG_TEST_RABBITMQ_TLS_PORT`、`NAVIDOG_TEST_RABBITMQ_CA` 和 `NAVIDOG_TEST_RABBITMQ_PASSWORD` 使用自建实例及 `navidog_monitor` 账号。
+
+## Kafka 与 ZooKeeper
+
+- Kafka SDK 通过 `-DNAVIDOG_RDKAFKA_ROOT=/path/to/sdk` 指定。连接地址填写可访问的 Broker 公告地址。查询 `{"operation":"preview","topic":"events","partition":0,"offset":"0"}` 从指定分区和位点读取。预览使用独立会话，关闭自动提交与自动储存位点。
+- ZooKeeper SDK 通过 `-DNAVIDOG_ZOOKEEPER_ROOT=/path/to/sdk` 指定。SDK 提供 `include/zookeeper/zookeeper.h` 及多线程 `libzookeeper_mt`。上游 CMake 构建的静态 SDK 还需提供同版本 `libhashtable`。填写起始路径后，可运行 `{"operation":"get","path":"/example"}`，并使用 `children`、`stat`、`acl` 与 `watch`。

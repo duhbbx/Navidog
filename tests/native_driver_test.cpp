@@ -18,6 +18,291 @@ using namespace navidog;
 class NativeDriverTest final : public QObject {
     Q_OBJECT
 private slots:
+    void databendOwnedFixture() {
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_DATABEND_PORT");
+        if (!port) QSKIP("需要项目自建 Databend HTTP 服务");
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Databend;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.user = "root";
+        profile.database = "default";
+        profile.tls = false;
+        profile.advanced.readTimeout = 20;
+        const auto token = cancellation();
+        try {
+            const auto db = connectDatabase(profile);
+            QCOMPARE(detectVersion(profile.driver,db->serverVersion()),DatabaseVersion::Databend1);
+            const auto check = [&](const QString &sql) {
+                const auto result = db->execute(sql,{},token);
+                if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+                return result;
+            };
+            check("CREATE DATABASE IF NOT EXISTS navidog_fixture");
+            check("USE navidog_fixture");
+            QCOMPARE(check("SELECT current_database()").rows.value(0).value(0).toString(),QString("navidog_fixture"));
+            check("CREATE TABLE IF NOT EXISTS owned (id INT, amount DECIMAL(22,2))");
+            check("CREATE OR REPLACE VIEW owned_view AS SELECT * FROM owned");
+            const auto version = check("SELECT CAST(12345678901234567890.12 AS DECIMAL(22,2)), NULL, '中文'");
+            QCOMPARE(version.rows.value(0).value(0).toString(),QString("12345678901234567890.12"));
+            QVERIFY(version.rows.value(0).value(1).isNull());
+            QCOMPARE(version.rows.value(0).value(2).toString(),QString("中文"));
+            const auto page = db->execute("SELECT number FROM numbers(3500) ORDER BY number",{2200},token);
+            QVERIFY2(page.error.isEmpty(),qPrintable(page.error));
+            QVERIFY(page.truncated);
+            QCOMPARE(page.rows.size(),2200);
+            QCOMPARE(page.rows.value(1000).value(0).toInt(),1000);
+            const auto root = loadCatalog(*db,profile,{},token);
+            QVERIFY2(root.error.isEmpty(),qPrintable(root.error));
+            const auto contains = [](const auto &nodes,const QString &name) {
+                return std::find_if(nodes.cbegin(),nodes.cend(),[&](const auto &node) { return node.name == name; });
+            };
+            const auto schema = contains(root.nodes,"navidog_fixture");
+            QVERIFY(schema != root.nodes.cend());
+            const auto folders = loadCatalog(*db,profile,*schema,token);
+            QVERIFY2(folders.error.isEmpty(),qPrintable(folders.error));
+            const auto tables = loadCatalog(*db,profile,folders.nodes.value(0),token);
+            QVERIFY2(tables.error.isEmpty(),qPrintable(tables.error));
+            const auto table = contains(tables.nodes,"owned");
+            QVERIFY(table != tables.nodes.cend());
+            auto columns=*table;
+            columns.kind="columns";
+            const auto fields = loadCatalog(*db,profile,columns,token);
+            QVERIFY2(fields.error.isEmpty(),qPrintable(fields.error));
+            QVERIFY(contains(fields.nodes,"amount") != fields.nodes.cend());
+            const auto definition=check(definitionSql(profile,*table));
+            QVERIFY(definition.rows.value(0).value(1).toString().contains("CREATE TABLE",Qt::CaseInsensitive));
+            const auto stop = cancellation();
+            auto requestCancel = std::async(std::launch::async,[stop] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                stop->store(true);
+            });
+            const auto slow = db->execute("SELECT sleep(3)",{},stop);
+            requestCancel.get();
+            QVERIFY2(slow.cancelled,qPrintable(slow.error));
+            QCOMPARE(check("SELECT 42").rows.value(0).value(0).toInt(),42);
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+    }
+
+    void zooKeeperOwnedFixture() {
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_ZOOKEEPER_PORT");
+        const auto password = qEnvironmentVariable("NAVIDOG_TEST_ZOOKEEPER_PASSWORD");
+        if (!port || password.isEmpty() || !availableDrivers().contains(DatabaseKind::ZooKeeper))
+            QSKIP("需要 ZooKeeper C SDK 及独立服务和 Digest 测试凭据");
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::ZooKeeper;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.database = "/navidog";
+        profile.user = "navidog_fixture";
+        profile.password = password;
+        profile.tls = false;
+        profile.advanced.readTimeout = 3;
+        QueryService service;
+        QSignalSpy probe(&service,&QueryService::connectionTestCompleted);
+        QVERIFY(service.testConnection(profile,"owned-fixture"));
+        QVERIFY(probe.wait(10000));
+        const auto outcome = probe.first().at(1).value<QueryOutcome>();
+        QVERIFY2(outcome.result.error.isEmpty(),qPrintable(outcome.result.error));
+        const auto token = cancellation();
+        try {
+            const auto db = connectDatabase(profile);
+            const auto root = loadCatalog(*db,profile,{},token);
+            QCOMPARE(root.nodes.size(),1);
+            const auto children = loadCatalog(*db,profile,root.nodes.first(),token);
+            QVERIFY2(children.error.isEmpty(),qPrintable(children.error));
+            const auto binaryNode = std::find_if(children.nodes.cbegin(),children.nodes.cend(),
+                [](const auto &node) { return node.name == "binary"; });
+            QVERIFY(binaryNode != children.nodes.cend());
+            const auto value = db->execute(previewSql(profile,*binaryNode),{},token);
+            QVERIFY2(value.error.isEmpty(),qPrintable(value.error));
+            QCOMPARE(value.rows.value(0).value(1).toByteArray(),QByteArray::fromHex("00ff41"));
+            const auto limited = db->execute(previewSql(profile,*binaryNode),{1,4096,2},token);
+            QVERIFY(limited.cellTruncated);
+            QCOMPARE(limited.rows.value(0).value(1).toByteArray(),QByteArray::fromHex("00ff"));
+            const auto acl = db->execute(R"({"operation":"acl","path":"/navidog/binary"})",{},token);
+            QVERIFY2(acl.error.isEmpty(),qPrintable(acl.error));
+            QCOMPARE(acl.rows.value(0).value(0).toString(),QString("digest"));
+            auto denied = profile;
+            denied.password = QUuid::createUuid().toString(QUuid::Id128);
+            const auto other = connectDatabase(denied);
+            QVERIFY(!other->execute(previewSql(profile,*binaryNode),{},token).error.isEmpty());
+
+            const auto event = db->execute(R"({"operation":"watch","path":"/navidog/watched"})",{},token);
+            QVERIFY2(event.error.isEmpty(),qPrintable(event.error));
+            QCOMPARE(event.rows.value(0).value(1).toString(),QString("CHANGED"));
+            const auto stop = cancellation();
+            auto shutdown = std::async(std::launch::async,[stop] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                stop->store(true);
+            });
+            const auto stopped = db->execute(R"({"operation":"watch","path":"/navidog/binary"})",{},stop);
+            shutdown.get();
+            QVERIFY2(stopped.cancelled,qPrintable(stopped.error));
+            QCOMPARE(db->execute(previewSql(profile,*binaryNode),{},token).rows.value(0).value(1).toByteArray(),
+                     QByteArray::fromHex("00ff41"));
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+    }
+
+    void kafkaOwnedFixture() {
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_KAFKA_PORT");
+        if (!port || !availableDrivers().contains(DatabaseKind::Kafka)) QSKIP("需要 Kafka C SDK 和自建 Broker");
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Kafka;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.tls = false;
+        profile.advanced.readTimeout = 5;
+        QueryService service;
+        QSignalSpy probe(&service,&QueryService::connectionTestCompleted);
+        QVERIFY(service.testConnection(profile,"owned-fixture"));
+        QVERIFY(probe.wait(10000));
+        const auto outcome = probe.first().at(1).value<QueryOutcome>();
+        QVERIFY2(outcome.result.error.isEmpty(),qPrintable(outcome.result.error));
+        const auto token = cancellation();
+        try {
+            const auto db = connectDatabase(profile);
+            const auto root = loadCatalog(*db,profile,{},token);
+            QCOMPARE(root.nodes.size(),3);
+            const auto brokers = db->execute(previewSql(profile,root.nodes[0]),{},token);
+            QVERIFY2(brokers.error.isEmpty(),qPrintable(brokers.error));
+            QCOMPARE(brokers.rows.size(),1);
+            const auto topics = loadCatalog(*db,profile,root.nodes[1],token);
+            QVERIFY2(topics.error.isEmpty(),qPrintable(topics.error));
+            const auto topic = std::find_if(topics.nodes.cbegin(), topics.nodes.cend(),
+                [](const auto &node) { return node.name=="navidog-fixture"; });
+            QVERIFY(topic != topics.nodes.cend());
+            const auto partitions = loadCatalog(*db,profile,*topic,token);
+            QVERIFY2(partitions.error.isEmpty(),qPrintable(partitions.error));
+            QCOMPARE(partitions.nodes.size(),1);
+            QCOMPARE(partitions.nodes[0].name,QString("0"));
+            const auto groups = loadCatalog(*db,profile,root.nodes[2],token);
+            QVERIFY2(groups.error.isEmpty(),qPrintable(groups.error));
+            const auto group = std::find_if(groups.nodes.cbegin(), groups.nodes.cend(),
+                [](const auto &node) { return node.name=="navidog-fixture-group"; });
+            QVERIFY(group != groups.nodes.cend());
+            const auto lag = db->execute(previewSql(profile,*group),{},token);
+            QVERIFY2(lag.error.isEmpty(),qPrintable(lag.error));
+            QCOMPARE(lag.rows.size(),1);
+            QCOMPARE(lag.rows[0][2].toLongLong(),1);
+            QCOMPARE(lag.rows[0][3].toLongLong(),3);
+            QCOMPARE(lag.rows[0][4].toLongLong(),2);
+            const auto preview = db->execute(R"({"operation":"preview","topic":"navidog-fixture","partition":0,"offset":"0"})",{2},token);
+            QVERIFY2(preview.error.isEmpty(),qPrintable(preview.error));
+            QCOMPARE(preview.rows.size(),2);
+            QCOMPARE(preview.rows[0][1].toLongLong(),0);
+            QCOMPARE(preview.rows[0][4].toByteArray(),QByteArray("owned-first"));
+            QCOMPARE(preview.rows[1][4].toByteArray(),QByteArray("owned-second"));
+            QVERIFY(preview.truncated);
+            const auto after = db->execute(previewSql(profile,*group),{},token);
+            QVERIFY2(after.error.isEmpty(),qPrintable(after.error));
+            QCOMPARE(after.rows,lag.rows);
+            const auto updatedGroups = loadCatalog(*db,profile,root.nodes[2],token);
+            QVERIFY2(updatedGroups.error.isEmpty(),qPrintable(updatedGroups.error));
+            QCOMPARE(updatedGroups.nodes.size(),groups.nodes.size());
+            QVERIFY(!db->execute(R"({"operation":"preview","topic":"navidog-fixture","partition":0,"offset":"999999"})",{},token).error.isEmpty());
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+    }
+
+    void etcdOwnedFixtures() {
+        const auto v3Port = qEnvironmentVariableIntValue("NAVIDOG_TEST_ETCD_PORT");
+        const auto v2Port = qEnvironmentVariableIntValue("NAVIDOG_TEST_ETCD_V2_PORT");
+        if (!v3Port || !v2Port) QSKIP("需要独立 etcd 3.x 和 2.x 测试实例");
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Etcd;
+        profile.host = "127.0.0.1";
+        profile.port = v3Port;
+        profile.tls = true;
+        profile.ssl.caFile = qEnvironmentVariable("NAVIDOG_TEST_ETCD_CA");
+        profile.user = "navidog";
+        profile.password = qEnvironmentVariable("NAVIDOG_TEST_ETCD_PASSWORD");
+        profile.database = "/navidog/";
+        const auto token = cancellation();
+        const auto db = connectDatabase(profile);
+        QVERIFY(db->serverVersion().startsWith("3.6."));
+        const auto all = db->execute(R"({"operation":"prefix"})", {}, token);
+        QVERIFY2(all.error.isEmpty(), qPrintable(all.error));
+        QCOMPARE(all.rows.size(), 3);
+        const auto binary = std::find_if(all.rows.cbegin(), all.rows.cend(),
+            [](const auto &row) { return row.value(0).toByteArray().endsWith(char(255)); });
+        QVERIFY(binary != all.rows.cend());
+        QCOMPARE(binary->value(1).toByteArray(), QByteArray::fromHex("00ff41"));
+        const auto limited = db->execute(R"({"operation":"prefix"})", {1}, token);
+        QCOMPARE(limited.rows.size(), 1);
+        QVERIFY(limited.truncated);
+        const auto earlier = db->execute(R"({"operation":"get","key":"/navidog/alpha","revision":"2"})", {}, token);
+        QVERIFY2(earlier.error.isEmpty(), qPrintable(earlier.error));
+        QCOMPARE(earlier.rows.value(0).value(1).toString(), QString("before"));
+        const auto root = loadCatalog(*db, profile, {}, token);
+        QVERIFY2(root.error.isEmpty(), qPrintable(root.error));
+        const auto keys = loadCatalog(*db,profile,root.nodes.value(1),token);
+        QVERIFY2(keys.error.isEmpty(),qPrintable(keys.error));
+        QCOMPARE(keys.nodes.size(), 3);
+        const auto binaryNode = std::find_if(keys.nodes.cbegin(),keys.nodes.cend(),[](const auto &node) { return !node.key.isEmpty(); });
+        QVERIFY(binaryNode != keys.nodes.cend());
+        const auto loaded = db->execute(previewSql(profile,*binaryNode),{},token);
+        QVERIFY2(loaded.error.isEmpty(),qPrintable(loaded.error));
+        QCOMPARE(loaded.rows.value(0).value(1).toByteArray(),QByteArray::fromHex("00ff41"));
+        QVERIFY(!db->execute(R"({"operation":"prefix","prefix":"/private/"})",{},token).error.isEmpty());
+        auto untrusted = profile;
+        untrusted.ssl.caFile.clear();
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,connectDatabase(untrusted));
+        auto rejected = profile;
+        rejected.password = "wrong-" + QUuid::createUuid().toString(QUuid::Id128);
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,connectDatabase(rejected));
+
+        const auto watched = db->execute(R"({"operation":"watch","prefix":"/navidog/","revision":"2"})",{2},token);
+        QVERIFY2(watched.error.isEmpty(),qPrintable(watched.error));
+        QCOMPARE(watched.rows.size(),2);
+        QCOMPARE(watched.rows.value(0).value(0).toString(),QString("PUT"));
+        QVERIFY(watched.truncated);
+        const auto shouldStop = cancellation();
+        auto cancelWatch = std::async(std::launch::async,[shouldStop] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(150));
+            shouldStop->store(true);
+        });
+        const auto stopped = db->execute(R"({"operation":"watch","prefix":"/navidog/"})",{},shouldStop);
+        cancelWatch.get();
+        QVERIFY(stopped.cancelled);
+        QVERIFY(stopped.error.isEmpty());
+
+        profile.driver = DatabaseKind::EtcdV2;
+        profile.port = v2Port;
+        profile.database.clear();
+        profile.user.clear();
+        profile.password.clear();
+        profile.tls = false;
+        const auto old = connectDatabase(profile);
+        QVERIFY(old->serverVersion().startsWith("2.3."));
+        const auto oldRoot = loadCatalog(*old,profile,{},token);
+        const auto directories = loadCatalog(*old,profile,oldRoot.nodes.value(1),token);
+        QVERIFY2(directories.error.isEmpty(),qPrintable(directories.error));
+        const auto folder = std::find_if(directories.nodes.cbegin(),directories.nodes.cend(),[](const auto &node) {
+            return node.kind == "etcdDirectory" && node.name == "/navidog";
+        });
+        QVERIFY(folder != directories.nodes.cend());
+        const auto leaves = loadCatalog(*old,profile,*folder,token);
+        QCOMPARE(leaves.nodes.size(),1);
+        const auto row = old->execute(previewSql(profile,leaves.nodes.first()),{},token);
+        QVERIFY2(row.error.isEmpty(),qPrintable(row.error));
+        QCOMPARE(row.rows.value(0).value(1).toString(),QString("owned"));
+        const auto stopV2 = cancellation();
+        auto cancelV2 = std::async(std::launch::async,[stopV2] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(150));
+            stopV2->store(true);
+        });
+        const auto stoppedV2 = old->execute(R"({"operation":"watch","prefix":"/navidog/"})",{},stopV2);
+        cancelV2.get();
+        QVERIFY(stoppedV2.cancelled);
+        QVERIFY(stoppedV2.error.isEmpty());
+    }
+
     void rabbitMqManagementFixture() {
         const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_RABBITMQ_PORT");
         const auto tlsPort = qEnvironmentVariableIntValue("NAVIDOG_TEST_RABBITMQ_TLS_PORT");

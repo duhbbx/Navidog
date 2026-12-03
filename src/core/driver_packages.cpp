@@ -24,6 +24,8 @@ QString packageKey(DriverPackage package) {
     case DriverPackage::Kingbase: return "kingbase";
     case DriverPackage::GaussDb: return "gaussdb";
     case DriverPackage::OpenGauss: return "opengauss";
+    case DriverPackage::Trino: return "trino";
+    case DriverPackage::PrestoSql: return "prestosql";
     }
     return {};
 }
@@ -98,6 +100,8 @@ QString managedJdbcJar(DatabaseKind kind) {
     case DatabaseKind::Kingbase: package = DriverPackage::Kingbase; break;
     case DatabaseKind::GaussDb: package = DriverPackage::GaussDb; break;
     case DatabaseKind::OpenGauss: package = DriverPackage::OpenGauss; break;
+    case DatabaseKind::Trino: package = DriverPackage::Trino; break;
+    case DatabaseKind::PrestoSql: package = DriverPackage::PrestoSql; break;
     default: return {};
     }
     const auto jar = QFileInfo(QDir(driverPackageDirectory(package)).filePath(driverDownload(package).asset));
@@ -131,6 +135,12 @@ DriverDownload driverDownload(DriverPackage package) {
     case DriverPackage::OpenGauss:
         return jar("org/opengauss/opengauss-jdbc/7.0.0-og/opengauss-jdbc-7.0.0-og.jar",
                    "976a3eb98a9ca537a667be672d9bd8f6bc6415fcc6f4a782217a5bd7be30dc4f");
+    case DriverPackage::Trino:
+        return jar("io/trino/trino-jdbc/480/trino-jdbc-480.jar",
+                   "de9db939ec42a2322e6140e4fd54f1f8475495682f7097db7397790a63569e3a");
+    case DriverPackage::PrestoSql:
+        return jar("io/prestosql/presto-jdbc/350/presto-jdbc-350.jar",
+                   "664a23e517c120c1d5a9bb88b215612b117415b9f1649bc22c48298eaf3f979b");
     case DriverPackage::Java:
     case DriverPackage::Redis: {
         const auto platform = packagePlatform();

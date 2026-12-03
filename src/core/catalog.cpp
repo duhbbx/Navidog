@@ -48,6 +48,171 @@ CatalogNode child(const CatalogNode &parent, QString kind, QString name,
     node.object = name;
   return node;
 }
+QString analyticalObjectName(const CatalogNode &node, DatabaseKind kind) {
+  QStringList parts;
+  for (const auto &part : {node.database,node.schema,node.object})
+    if (!part.isEmpty()) parts << quoteIdentifier(part,kind);
+  return parts.join('.');
+}
+
+CatalogResult loadAnalyticalCatalog(Database &db, const ConnectionProfile &p, const CatalogNode &parent,
+                               const Cancellation &cancel) {
+  CatalogResult out;
+  if (cancel->load()) { out.cancelled = true; return out; }
+  const bool databend = p.driver == DatabaseKind::Databend;
+  if (parent.kind == "schema" || (databend && parent.kind == "database")) {
+    out.nodes << child(parent,"tables","表") << child(parent,"views","视图");
+    return out;
+  }
+  if (parent.kind == "table" || parent.kind == "view") {
+    out.nodes << child(parent,"columns","字段");
+    return out;
+  }
+  QString sql, kind;
+  if (parent.kind == "connection") {
+    sql = databend ? "SHOW DATABASES" : "SHOW CATALOGS";
+    kind = "database";
+  } else if (parent.kind == "database") {
+    sql = "SHOW SCHEMAS FROM " + quoteIdentifier(parent.database,p.driver);
+    kind = "schema";
+  } else if (parent.kind == "tables" || parent.kind == "views") {
+    kind = parent.kind == "tables" ? "table" : "view";
+    if (databend)
+      sql = "SELECT name, engine FROM system.tables WHERE database=" + sqlLiteral(parent.database,p) +
+            (kind == "table" ? " AND engine<>'VIEW'" : " AND engine='VIEW'") + " ORDER BY name";
+    else
+      sql = "SELECT table_name, table_type FROM " + quoteIdentifier(parent.database,p.driver) +
+            ".information_schema.tables WHERE table_schema=" + sqlLiteral(parent.schema,p) +
+            (kind == "table" ? " AND table_type IN ('BASE TABLE','TABLE')" : " AND table_type='VIEW'") +
+            " ORDER BY table_name";
+  } else if (parent.kind == "columns") {
+    kind = "column";
+    sql = "DESCRIBE " + analyticalObjectName(parent,p.driver);
+  } else {
+    return out;
+  }
+  const auto result = db.execute(sql,{2000,8*1024*1024,8192},cancel);
+  out.error = result.error;
+  out.cancelled = result.cancelled;
+  out.truncated = result.truncated || result.cellTruncated;
+  if (!out.error.isEmpty() || out.cancelled) return out;
+  for (const auto &row : result.rows)
+    if (!row.value(0).toString().isEmpty())
+      out.nodes << child(parent,kind,row.value(0).toString(),kind != "column",row.value(1).toString());
+  return out;
+}
+
+QString zooCommand(const QString &operation,const QString &path) {
+  return QString::fromUtf8(QJsonDocument(QJsonObject{{"operation",operation},{"path",path}})
+                           .toJson(QJsonDocument::Compact));
+}
+
+CatalogResult loadZooKeeperCatalog(Database &db,const ConnectionProfile &profile,const CatalogNode &parent,
+                                   const Cancellation &cancel) {
+  CatalogResult out;
+  if (cancel->load()) { out.cancelled = true; return out; }
+  if (parent.kind == "connection") {
+    const auto path = profile.database.isEmpty() ? QString("/") : profile.database;
+    auto root = child(parent,"zooNode",path);
+    root.object = path;
+    out.nodes << std::move(root);
+    return out;
+  }
+  if (parent.kind != "zooNode") return out;
+  const auto result = db.execute(zooCommand("children",parent.object),{1000,4*1024*1024,4096},cancel);
+  out.error = result.error;
+  out.cancelled = result.cancelled;
+  out.truncated = result.truncated || result.cellTruncated;
+  if (out.cancelled || !out.error.isEmpty()) return out;
+  for (const auto &row : result.rows) {
+    auto node = child(parent,"zooNode",row.value(0).toString());
+    node.object = (parent.object=="/" ? QString{} : parent.object) + '/' + node.name;
+    out.nodes << std::move(node);
+  }
+  return out;
+}
+
+QString kafkaCommand(const CatalogNode &node) {
+  QJsonObject request;
+  if (node.kind == "kafkaBrokers") request["operation"] = "status";
+  else if (node.kind == "kafkaTopic") request = {{"operation","partitions"},{"topic",node.object}};
+  else if (node.kind == "kafkaGroups") request["operation"] = "groups";
+  else if (node.kind == "kafkaGroup") request = {{"operation","lag"},{"group",node.object}};
+  else request["operation"] = "topics";
+  return QString::fromUtf8(QJsonDocument(request).toJson(QJsonDocument::Compact));
+}
+
+CatalogResult loadKafkaCatalog(Database &db, const CatalogNode &parent, const Cancellation &cancel) {
+  CatalogResult out;
+  if (cancel->load()) { out.cancelled = true; return out; }
+  if (parent.kind == "connection") {
+    out.nodes << child(parent,"kafkaBrokers","Broker",false)
+              << child(parent,"kafkaTopics","Topic")
+              << child(parent,"kafkaGroups","消费组");
+    return out;
+  }
+  const bool topics = parent.kind == "kafkaTopics";
+  const bool partitions = parent.kind == "kafkaTopic";
+  if (!topics && !partitions && parent.kind != "kafkaGroups") return out;
+  const auto result = db.execute(kafkaCommand(parent),{1000,4*1024*1024,4096},cancel);
+  out.error = result.error;
+  out.cancelled = result.cancelled;
+  out.truncated = result.truncated || result.cellTruncated;
+  if (out.cancelled || !out.error.isEmpty()) return out;
+  for (const auto &row : result.rows) {
+    auto node = child(parent,topics ? "kafkaTopic" : partitions ? "kafkaPartition" : "kafkaGroup",
+                      row.value(0).toString(),topics,row.value(1).toString());
+    if (!partitions) node.object = node.name;
+    out.nodes << std::move(node);
+  }
+  return out;
+}
+
+QString etcdCommand(const CatalogNode &node, bool keysOnly = false) {
+  QJsonObject request;
+  if (node.kind == "etcdKey") {
+    request["operation"] = "get";
+    if (node.key.isEmpty()) request["key"] = node.object;
+    else request["key_b64"] = node.key;
+  } else if (node.kind == "etcdKeys" || node.kind == "etcdDirectory") {
+    request["operation"] = keysOnly ? "keys" : "prefix";
+    request["prefix"] = node.schema;
+  } else {
+    request["operation"] = "status";
+  }
+  return QString::fromUtf8(QJsonDocument(request).toJson(QJsonDocument::Compact));
+}
+
+CatalogResult loadEtcdCatalog(Database &db, const ConnectionProfile &profile, const CatalogNode &parent,
+                              const Cancellation &cancel) {
+  CatalogResult out;
+  if (cancel->load()) { out.cancelled = true; return out; }
+  if (parent.kind == "connection") {
+    auto keys = child(parent, "etcdKeys", "键");
+    keys.schema = profile.database;
+    out.nodes << child(parent, "etcdStatus", "服务状态", false) << keys;
+    return out;
+  }
+  if (parent.kind != "etcdKeys" && parent.kind != "etcdDirectory") return out;
+  const auto result = db.execute(etcdCommand(parent, true), {1000, 4 * 1024 * 1024, 4096}, cancel);
+  out.error = result.error;
+  out.cancelled = result.cancelled;
+  out.truncated = result.truncated || result.cellTruncated;
+  if (out.cancelled || !out.error.isEmpty()) return out;
+  for (const auto &row : result.rows) {
+    const auto key = row.value(0);
+    const bool binary = key.userType() == QMetaType::QByteArray;
+    const auto display = binary ? "0x" + QString::fromLatin1(key.toByteArray().toHex()) : key.toString();
+    const bool directory = profile.driver == DatabaseKind::EtcdV2 && row.value(2).toBool();
+    auto node = child(parent, directory ? "etcdDirectory" : "etcdKey", display, directory);
+    node.object = key.toString();
+    if (binary) node.key = QString::fromLatin1(key.toByteArray().toBase64());
+    if (directory) node.schema = node.object;
+    out.nodes << std::move(node);
+  }
+  return out;
+}
+
 QString rabbitMqCommand(const CatalogNode &node) {
   QJsonObject query;
   if (node.kind == "rabbitVhosts" || node.kind == "rabbitVhost") {
@@ -104,7 +269,7 @@ QString quoteIdentifier(QString name, navidog::DatabaseKind driver) {
     name.replace("]", "]]");
     return "[" + name + "]";
   }
-  auto q = (navidog::isMySqlFamily(driver) || isAnalyticalMySql(driver) || driver == DatabaseKind::ClickHouse) ? QString("`") : QString("\"");
+  auto q = (navidog::isMySqlFamily(driver) || isAnalyticalMySql(driver) || driver == DatabaseKind::ClickHouse || driver == DatabaseKind::Databend) ? QString("`") : QString("\"");
   name.replace(q, q + q);
   return q + name + q;
 }
@@ -123,6 +288,10 @@ static QString qualified(const ConnectionProfile &p, const CatalogNode &node) {
 }
 QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   if (p.driver == DatabaseKind::RabbitMq) return rabbitMqCommand(node);
+  if (isEtcd(p.driver)) return etcdCommand(node);
+  if (p.driver == DatabaseKind::Kafka) return kafkaCommand(node);
+  if (p.driver == DatabaseKind::ZooKeeper) return zooCommand("get",node.object);
+  if (isTrinoFamily(p.driver) || p.driver==DatabaseKind::Databend) return "SELECT * FROM " + analyticalObjectName(node,p.driver) + " LIMIT 100";
   if (usesExtendedCatalog(p.driver) || p.driver == DatabaseKind::MongoDb)
     return extendedPreview(p,node);
   if (p.driver == DatabaseKind::Redis)
@@ -136,6 +305,8 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
 }
 QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
   if (p.driver == DatabaseKind::RabbitMq) return rabbitMqCommand(n);
+  if (isTrinoFamily(p.driver) || p.driver == DatabaseKind::Databend)
+    return QString(n.kind == "view" ? "SHOW CREATE VIEW " : "SHOW CREATE TABLE ") + analyticalObjectName(n,p.driver);
   if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerDefinitionSql(p,n);
   if (usesExtendedCatalog(p.driver) || p.driver == DatabaseKind::MongoDb ||
       p.driver == DatabaseKind::OpenGauss)
@@ -236,6 +407,10 @@ CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
                           const CatalogNode &n, const Cancellation &cancel) {
   if(n.kind=="triggers" && supportsCrossDatabaseTriggers(p.driver))return loadTriggerCatalog(db,p,n,cancel);
   if (p.driver == DatabaseKind::RabbitMq) return loadRabbitMqCatalog(db, n, cancel);
+  if (isEtcd(p.driver)) return loadEtcdCatalog(db, p, n, cancel);
+  if (p.driver == DatabaseKind::Kafka) return loadKafkaCatalog(db,n,cancel);
+  if (p.driver == DatabaseKind::ZooKeeper) return loadZooKeeperCatalog(db,p,n,cancel);
+  if (isTrinoFamily(p.driver) || p.driver==DatabaseKind::Databend) return loadAnalyticalCatalog(db,p,n,cancel);
   if (p.driver == DatabaseKind::Redis) {
     CatalogResult out;
     if (n.kind == "connection") out.nodes << child(n, "redisKeys", "键");

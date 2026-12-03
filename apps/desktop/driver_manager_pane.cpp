@@ -47,6 +47,8 @@ enum class State { All, Available, Setup, Unavailable };
 
 constexpr std::pair<DatabaseKind, DriverPackage> jdbcPackages[] = {
     {DatabaseKind::H2, DriverPackage::H2},
+    {DatabaseKind::Trino, DriverPackage::Trino},
+    {DatabaseKind::PrestoSql, DriverPackage::PrestoSql},
     {DatabaseKind::Dameng, DriverPackage::Dameng},
     {DatabaseKind::Db2, DriverPackage::Db2},
     {DatabaseKind::Kingbase, DriverPackage::Kingbase},
@@ -60,12 +62,19 @@ Family driverFamily(DatabaseKind kind) {
     case DatabaseKind::H2:
     case DatabaseKind::DuckDb:
         return Family::Embedded;
+    case DatabaseKind::Databend:
+    case DatabaseKind::Trino:
+    case DatabaseKind::PrestoSql:
     case DatabaseKind::ClickHouse:
     case DatabaseKind::Doris:
     case DatabaseKind::StarRocks:
         return Family::Analytics;
     case DatabaseKind::RabbitMq:
+    case DatabaseKind::Kafka:
         return Family::Messaging;
+    case DatabaseKind::ZooKeeper:
+    case DatabaseKind::Etcd:
+    case DatabaseKind::EtcdV2:
     case DatabaseKind::Redis:
     case DatabaseKind::MongoDb:
         return Family::Document;
@@ -135,6 +144,30 @@ QVector<DriverEntry> driverEntries() {
             }
         }
         switch (info.id) {
+        case DatabaseKind::ZooKeeper:
+            entry.transport = "ZooKeeper";
+            entry.vendorUrl = QUrl("https://zookeeper.apache.org/doc/current/zookeeperProgrammers.html");
+            break;
+        case DatabaseKind::Kafka:
+            entry.transport = "Kafka";
+            entry.vendorUrl = QUrl("https://kafka.apache.org/");
+            break;
+        case DatabaseKind::Databend:
+            entry.transport = "HTTP(S)";
+            entry.vendorUrl = QUrl("https://docs.databend.com/developer/apis/http");
+            break;
+        case DatabaseKind::Trino:
+            entry.vendorUrl = QUrl("https://trino.io/docs/current/client/jdbc.html");
+            break;
+        case DatabaseKind::PrestoSql:
+            entry.vendorUrl = QUrl("https://trino.io/blog/2021/01/04/migrating-from-prestosql-to-trino");
+            break;
+        case DatabaseKind::Etcd:
+        case DatabaseKind::EtcdV2:
+            entry.transport = "HTTP(S)";
+            entry.vendorUrl = QUrl(info.id == DatabaseKind::Etcd ?
+                "https://etcd.io/docs/v3.6/dev-guide/api_grpc_gateway/" : "https://etcd.io/docs/v2.3/api/");
+            break;
         case DatabaseKind::RabbitMq:
             entry.transport = "HTTP(S)";
             entry.vendorUrl = QUrl("https://www.rabbitmq.com/docs/http-api-reference");

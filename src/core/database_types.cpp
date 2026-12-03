@@ -5,6 +5,11 @@ namespace navidog {
 namespace {
 using K=DatabaseKind; using V=DatabaseVersion;
 constexpr VersionInfo versions[]{
+    {V::Databend1,K::Databend,"databend1","Databend 1.x"},
+    {V::TrinoModern,K::Trino,"trino-modern","Trino 351+"},
+    {V::PrestoSql350,K::PrestoSql,"prestosql350","PrestoSQL 350"},
+    {V::Etcd3,K::Etcd,"etcd3","etcd 3.x"},
+    {V::Etcd2,K::EtcdV2,"etcd2","etcd 2.x"},
     {V::RabbitMq4,K::RabbitMq,"rabbitmq4","RabbitMQ 4.x"},
     {V::Firebird5,K::Firebird,"firebird5","Firebird 5.x"},
     {V::DuckDb1,K::DuckDb,"duckdb1","DuckDB 1.x"},
@@ -66,10 +71,17 @@ constexpr VersionInfo versions[]{
     {V::SQLServer2014,K::SQLServer,"sqlserver2014","SQL Server 2014"},{V::SQLServer2016,K::SQLServer,"sqlserver2016","SQL Server 2016"},
     {V::SQLServer2017,K::SQLServer,"sqlserver2017","SQL Server 2017"},{V::SQLServer2019,K::SQLServer,"sqlserver2019","SQL Server 2019"},
     {V::SQLServer2022,K::SQLServer,"sqlserver2022","SQL Server 2022"},{V::SQLServer2025,K::SQLServer,"sqlserver2025","SQL Server 2025"}};
-constexpr std::array kinds{K::SQLite,K::MySQL,K::PostgreSQL,K::Oracle,K::OceanBase,K::SQLServer,K::MariaDB,K::TiDB,K::OceanBaseOracle,K::Dameng,K::H2,K::Kingbase,K::UxDb,K::Redis,K::PolarDbMySql,K::PolarDbPostgres,K::GaussDb,K::Db2,K::DuckDb,K::ClickHouse,K::OpenGauss,K::MongoDb,K::Doris,K::StarRocks,K::CockroachDb,K::YugabyteDb,K::Firebird,K::RabbitMq};
+constexpr std::array kinds{K::SQLite,K::MySQL,K::PostgreSQL,K::Oracle,K::OceanBase,K::SQLServer,K::MariaDB,K::TiDB,K::OceanBaseOracle,K::Dameng,K::H2,K::Kingbase,K::UxDb,K::Redis,K::PolarDbMySql,K::PolarDbPostgres,K::GaussDb,K::Db2,K::DuckDb,K::ClickHouse,K::OpenGauss,K::MongoDb,K::Doris,K::StarRocks,K::CockroachDb,K::YugabyteDb,K::Firebird,K::RabbitMq,K::Etcd,K::EtcdV2,K::Trino,K::PrestoSql,K::Databend,K::Kafka,K::ZooKeeper};
 }
 QString databaseKindKey(K kind) {
     switch(kind) {
+    case K::Databend:return "databend";
+    case K::Kafka:return "kafka";
+    case K::ZooKeeper:return "zookeeper";
+    case K::Trino:return "trino";
+    case K::PrestoSql:return "prestosql";
+    case K::Etcd:return "etcd";
+    case K::EtcdV2:return "etcd-v2";
     case K::RabbitMq:return "rabbitmq";
     case K::Firebird:return "firebird";
     case K::DuckDb:return "duckdb";
@@ -96,6 +108,13 @@ QString databaseKindKey(K kind) {
 }
 QString databaseKindName(K kind) {
     switch(kind) {
+    case K::Etcd:return "etcd";
+    case K::EtcdV2:return "etcd（v2 API）";
+    case K::Databend:return "Databend";
+    case K::Kafka:return "Apache Kafka";
+    case K::ZooKeeper:return "Apache ZooKeeper";
+    case K::Trino:return "Trino";
+    case K::PrestoSql:return "PrestoSQL";
     case K::RabbitMq:return "RabbitMQ";
     case K::Firebird:return "Firebird";
     case K::DuckDb:return "DuckDB";
@@ -194,9 +213,18 @@ V detectVersion(K kind,const QString& raw) {
     } else if (raw.contains("-TiDB-", Qt::CaseInsensitive) || raw.contains("OceanBase", Qt::CaseInsensitive))
         return V::Unknown;
     auto match=QRegularExpression("(?:^|[^0-9])(\\d+)\\.(\\d+)(?:\\.|$|[^0-9])").match(source);
+    if(isTrinoFamily(kind)) {
+        const auto release = QRegularExpression(R"(^\s*(\d{3,})(?:[^0-9]|$))").match(raw);
+        const auto version = release.captured(1).toInt();
+        if (kind == K::Trino) return version >= 351 ? V::TrinoModern : V::Unknown;
+        return version == 350 ? V::PrestoSql350 : V::Unknown;
+    }
     if(!match.hasMatch()) return V::Unknown;
     int major=match.captured(1).toInt(), minor=match.captured(2).toInt();
     switch(kind) {
+    case K::Databend:return major==1 ? V::Databend1 : V::Unknown;
+    case K::Etcd:return major==3 ? V::Etcd3 : V::Unknown;
+    case K::EtcdV2:return major==2 ? V::Etcd2 : V::Unknown;
     case K::RabbitMq:return major==4 ? V::RabbitMq4 : V::Unknown;
     case K::Firebird:return major==5 ? V::Firebird5 : V::Unknown;
     case K::DuckDb:return major==1 ? V::DuckDb1 : major==2 ? V::DuckDb2 : V::Unknown;

@@ -54,7 +54,7 @@
 
 | 项目 | 拟验证的第一条连接路径 | 交付验收 |
 | --- | --- | --- |
-| Databend | 官方 HTTP API 或厂商 JDBC，优先验证 HTTP | session、分页、warehouse、取消和对象目录 |
+| Databend | 官方 HTTP Query API | session、分页、warehouse、取消和对象目录 |
 | Databricks SQL | 官方 JDBC | HTTP path、catalog、schema、OAuth/PAT 和长查询取消 |
 | SAP HANA | SAP JDBC | 数据库租户、TLS、schema、列存对象和系统权限 |
 | Teradata | 官方 JDBC | 登录机制、会话模式、database 与大结果分页 |
@@ -84,15 +84,15 @@
 | TDengine | 厂商 WebSocket 客户端或 JDBC | 超级表、子表、时间戳精度和时间窗 |
 | Apache IoTDB | 官方 Session 客户端或 JDBC，按服务版本选型 | 树模型和表模型分别验收，覆盖路径、测点和有界查询 |
 | CnosDB | 官方 HTTP SQL API | tenant/database、时间列、TLS 和流式数据类型 |
-| etcd | 官方 v3 gRPC KV | 前缀、revision、只读查询和可取消 watch |
+| etcd | 官方 v3 gRPC Gateway，通过 HTTP(S) 访问 | 前缀、revision、只读查询和可取消 watch |
 | etcd 2.x (v2 API) | 旧版 HTTP v2 API，独立配置 | 旧版测试集群、层级 key 和 watch。仅在服务端开启 v2 时可用 |
-| Apache ZooKeeper | 官方客户端 | znode 树、ACL、数据字节和 watch 断开清理 |
+| Apache ZooKeeper | 官方 C 客户端 | znode 树、ACL、数据字节和 watch 断开清理 |
 
 ## P4 · 消息系统
 
 | 项目 | 拟验证的第一条连接路径 | 交付验收 |
 | --- | --- | --- |
-| Apache Kafka | 评估 librdkafka Admin/Consumer | 列出 topic、partition、group 和 lag。用独立预览会话按 offset 读取，关闭业务组 offset 自动提交 |
+| Apache Kafka | librdkafka Admin/Consumer | 列出 topic、partition、group 和 lag。用独立预览会话按 offset 读取，关闭业务组 offset 自动提交 |
 | Apache RocketMQ | 官方客户端及相应版本管理接口 | topic、队列、消费组、积压和消息查询，按 Broker/Proxy 模式验证 |
 | RabbitMQ | Management HTTP API 浏览，AMQP 用于发布和消费 | vhost、queue、exchange、binding 和速率。首批交付元数据和指标，读取消息之前单独定义 ack 与 requeue 行为。[RabbitMQ HTTP API](https://www.rabbitmq.com/docs/http-api-reference) |
 

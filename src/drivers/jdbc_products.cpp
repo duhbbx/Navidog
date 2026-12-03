@@ -19,6 +19,8 @@ constexpr VendorDriver vendors[] = {
     {DatabaseKind::Kingbase, "com.kingbase8.Driver", "kingbase8"},
     {DatabaseKind::UxDb, "com.uxsino.uxdb.Driver", "uxdb"},
     {DatabaseKind::GaussDb, "com.huawei.gaussdb.jdbc.Driver", "gaussdb"},
+    {DatabaseKind::Trino, "io.trino.jdbc.TrinoDriver", "trino"},
+    {DatabaseKind::PrestoSql, "io.prestosql.jdbc.PrestoDriver", "presto"},
     {DatabaseKind::Db2, "com.ibm.db2.jcc.DB2Driver", "db2"},
 };
 
@@ -42,7 +44,7 @@ std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool iso
     if (!vendor)
         throw std::runtime_error("此数据库未配置 JDBC 驱动");
     JdbcConnectionSpec spec;
-    spec.isolatedProcess=isolatedProcess;
+    spec.isolatedProcess=isolatedProcess || isTrinoFamily(p.driver);
     spec.driverJar = QFileInfo(jdbcJarPath(p.driver,p.jdbcDriverJar)).absoluteFilePath();
     const bool gaussOpenDriver = p.driver == DatabaseKind::GaussDb &&
         QFileInfo(jdbcJarPath(p.driver,p.jdbcDriverJar)).fileName().startsWith("opengaussjdbc", Qt::CaseInsensitive);
@@ -52,7 +54,17 @@ std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool iso
     spec.connectTimeout = p.advanced.connectTimeout;
     spec.readTimeout = p.advanced.readTimeout;
 
-    if (p.driver == DatabaseKind::H2 && p.h2File) {
+    if (isTrinoFamily(p.driver)) {
+        spec.url = QString("jdbc:%1://%2").arg(QString::fromLatin1(vendor->protocol),serverEndpoint(p));
+        if (!p.database.isEmpty()) spec.url += '/' + QString::fromLatin1(QUrl::toPercentEncoding(p.database));
+        if (p.password.isEmpty()) spec.properties.remove("password");
+        spec.properties.insert("SSL", p.tls ? "true" : "false");
+        spec.properties.insert("source", "Navidog");
+        if (p.tls) {
+            spec.properties.insert("SSLVerification", "FULL");
+            if (!p.ssl.caFile.isEmpty()) spec.properties.insert("SSLTrustStorePath", p.ssl.caFile);
+        }
+    } else if (p.driver == DatabaseKind::H2 && p.h2File) {
         const auto path = QFileInfo(p.database).absoluteFilePath();
         if (path.contains(QChar(0)) || path.contains(';') || path.contains('\\'))
             throw std::runtime_error("H2 文件路径不能包含 JDBC 选项分隔符");

@@ -681,6 +681,9 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
     auto profile = std::find_if(profiles_.begin(), profiles_.end(),
                                 [&](const auto &p) { return p.id == id; });
     const auto defaultSql =
+        profile != profiles_.end() && profile->driver==navidog::DatabaseKind::ZooKeeper ? R"({"operation":"children"})" :
+        profile != profiles_.end() && profile->driver==navidog::DatabaseKind::Kafka ? R"({"operation":"topics"})" :
+        profile != profiles_.end() && navidog::isEtcd(profile->driver) ? R"({"operation":"prefix"})" :
         profile != profiles_.end() && profile->driver==navidog::DatabaseKind::RabbitMq ? R"({"resource":"overview"})" :
         profile != profiles_.end() && profile->driver==navidog::DatabaseKind::Redis ? "PING" :
         profile != profiles_.end() && profile->driver==navidog::DatabaseKind::MongoDb ? "{\"ping\":1}" :

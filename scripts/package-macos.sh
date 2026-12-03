@@ -22,6 +22,17 @@ for plugin in platforms/libqcocoa.dylib styles/libqmacstyle.dylib iconengines/li
 done
 deploy_args=("-libpath=$qt_lib_dir")
 duckdb_library="$(sed -n 's/^NAVIDOG_DUCKDB_LIBRARY:FILEPATH=//p' "$build_dir/CMakeCache.txt")"
+zoo_library="$(sed -n 's/^NAVIDOG_ZOOKEEPER_LIBRARY:FILEPATH=//p' "$build_dir/CMakeCache.txt")"
+zoo_root="$(sed -n 's/^NAVIDOG_ZOOKEEPER_ROOT:PATH=//p' "$build_dir/CMakeCache.txt")"
+if [[ -f "$zoo_library" ]]; then
+  deploy_args+=("-libpath=$(dirname "$zoo_library")")
+fi
+kafka_root="$(sed -n 's/^NAVIDOG_RDKAFKA_ROOT:PATH=//p' "$build_dir/CMakeCache.txt")"
+if [[ -n "$kafka_root" ]]; then
+  for kafka_lib in "$kafka_root/lib" "$kafka_root/lib64"; do
+    if [[ -d "$kafka_lib" ]]; then deploy_args+=("-libpath=$kafka_lib"); fi
+  done
+fi
 mongoc_config="$(sed -n 's/^mongoc_DIR:PATH=//p' "$build_dir/CMakeCache.txt")"
 if [[ -f "$duckdb_library" ]]; then
   deploy_args+=("-libpath=$(dirname "$duckdb_library")")
@@ -69,6 +80,20 @@ fi
 mkdir -p "$stage_dir/Contents/Resources/licenses"
 ditto LICENSE "$stage_dir/Contents/Resources/licenses/Navidog-LICENSE"
 ditto NOTICE "$stage_dir/Contents/Resources/licenses/Navidog-NOTICE"
+if [[ -n "$kafka_root" ]]; then
+  for notice in "$kafka_root/share/licenses/librdkafka/"LICENSE*.txt; do
+    if [[ -f "$notice" ]]; then
+      ditto "$notice" "$stage_dir/Contents/Resources/licenses/librdkafka-$(basename "$notice")"
+    fi
+  done
+fi
+if [[ -n "$zoo_root" ]]; then
+  for notice in "$zoo_root/share/licenses/zookeeper/LICENSE" "$zoo_root/share/licenses/zookeeper/NOTICE.txt"; do
+    if [[ -f "$notice" ]]; then
+      ditto "$notice" "$stage_dir/Contents/Resources/licenses/zookeeper-$(basename "$notice")"
+    fi
+  done
+fi
 if [[ -f "$duckdb_library" && -f "$(dirname "$duckdb_library")/LICENSE" ]]; then
   ditto "$(dirname "$duckdb_library")/LICENSE" "$stage_dir/Contents/Resources/licenses/DuckDB-LICENSE"
 fi

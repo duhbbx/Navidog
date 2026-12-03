@@ -16,6 +16,9 @@ void applyQuerySchema(Database& db,const ConnectionProfile& profile,const QStrin
         auto name=schema;
         name.replace("'", "''");
         sql="SET schema = '"+name+"'";
+    }else if(isTrinoFamily(profile.driver)) {
+        if(profile.database.isEmpty())throw std::runtime_error("请先选择 Catalog，再切换 Schema");
+        sql="USE "+quoteIdentifier(profile.database,profile.driver)+'.'+quoteIdentifier(schema,profile.driver);
     }else if(usesPostgresCompatibleSql(profile.driver))sql="SET search_path TO "+quoteIdentifier(schema,profile.driver);
     else if(usesJdbcCatalog(profile.driver) || profile.driver==DatabaseKind::Dameng)sql="SET SCHEMA "+quoteIdentifier(schema,profile.driver);
     else if(usesOracleSql(profile.driver))sql="ALTER SESSION SET CURRENT_SCHEMA = "+quoteIdentifier(schema,profile.driver);

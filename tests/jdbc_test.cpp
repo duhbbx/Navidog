@@ -537,6 +537,79 @@ private slots:
         QCOMPARE(catalog.nodes.value(0).name, QString("NDG_TCP"));
     }
 
+    void trinoOwnedIntegration_data() {
+        QTest::addColumn<QString>("product");
+        QTest::newRow("trino") << QString("TRINO");
+        QTest::newRow("prestosql") << QString("PRESTOSQL");
+    }
+
+    void trinoOwnedIntegration() {
+        QFETCH(QString, product);
+        const auto prefix = QString("NAVIDOG_TEST_%1").arg(product).toLatin1();
+        const auto port = qEnvironmentVariableIntValue(prefix + "_PORT");
+        const auto jar = qEnvironmentVariable(prefix + "_JAR");
+        if (!port || jar.isEmpty()) QSKIP("需要独立分析引擎和官方 JDBC JAR");
+        const bool trino = product == "TRINO";
+        ConnectionProfile profile;
+        profile.driver = trino ? DatabaseKind::Trino : DatabaseKind::PrestoSql;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.user = "navidog";
+        profile.database = "tpch";
+        profile.jdbcDriverJar = jar;
+        profile.tls = false;
+        try {
+            const auto db = connectDatabase(profile);
+            const auto token = cancellation();
+            QCOMPARE(detectVersion(profile.driver,db->serverVersion()),
+                     trino ? DatabaseVersion::TrinoModern : DatabaseVersion::PrestoSql350);
+            const auto find = [](const CatalogResult &result,const QString &name) {
+                return std::find_if(result.nodes.cbegin(),result.nodes.cend(),[&](const auto &node) { return node.name == name; });
+            };
+            const auto catalogs = loadCatalog(*db,profile,{},token);
+            QVERIFY2(catalogs.error.isEmpty(),qPrintable(catalogs.error));
+            const auto catalog = find(catalogs,"tpch");
+            QVERIFY(catalog != catalogs.nodes.cend());
+            const auto schemas = loadCatalog(*db,profile,*catalog,token);
+            QVERIFY2(schemas.error.isEmpty(),qPrintable(schemas.error));
+            const auto tiny = find(schemas,"tiny");
+            QVERIFY(tiny != schemas.nodes.cend());
+            auto folder = *tiny;
+            folder.kind = "tables";
+            const auto tables = loadCatalog(*db,profile,folder,token);
+            QVERIFY2(tables.error.isEmpty(),qPrintable(tables.error));
+            const auto orders = find(tables,"orders");
+            QVERIFY(orders != tables.nodes.cend());
+            auto columns = *orders;
+            columns.kind = "columns";
+            const auto fields = loadCatalog(*db,profile,columns,token);
+            QVERIFY2(fields.error.isEmpty(),qPrintable(fields.error));
+            QVERIFY(find(fields,"orderkey") != fields.nodes.cend());
+            const auto preview = db->execute(previewSql(profile,*orders),{2},token);
+            QVERIFY2(preview.error.isEmpty(),qPrintable(preview.error));
+            QVERIFY(preview.truncated);
+            QCOMPARE(preview.rows.size(),2);
+            applyQuerySchema(*db,profile,"tiny",token);
+            const auto data = db->execute("SELECT CAST(12345678901234567890.12 AS DECIMAL(22,2)), ARRAY[1,2], MAP(ARRAY['n'],ARRAY[7]), X'00FF', CAST(NULL AS VARCHAR)",{},token);
+            QVERIFY2(data.error.isEmpty(),qPrintable(data.error));
+            QCOMPARE(data.rows.value(0).value(0).toString(),QString("12345678901234567890.12"));
+            QCOMPARE(data.rows.value(0).value(3).toByteArray(),QByteArray::fromHex("00ff"));
+            QVERIFY(data.rows.value(0).value(4).isNull());
+            const auto stopped = cancellation();
+            auto interrupt = std::async(std::launch::async,[stopped] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(300));
+                stopped->store(true);
+            });
+            const auto running = db->execute("SELECT COUNT(*) FROM tpch.sf100.lineitem",{},stopped);
+            interrupt.get();
+            QVERIFY2(running.cancelled,qPrintable(running.error));
+            auto again = connectDatabase(profile);
+            QCOMPARE(again->execute("SELECT 42",{},token).rows.value(0).value(0).toInt(),42);
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+    }
+
     void h2OwnedFileMigration() {
         const auto oldJar = qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_1X_JAR");
         const auto newJar = qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_JAR");

@@ -474,8 +474,23 @@ std::unique_ptr<Database> connectMongoDb(const ConnectionProfile&);
 std::unique_ptr<Database> connectFirebird(const ConnectionProfile&);
 #endif
 std::unique_ptr<Database> connectRabbitMq(const ConnectionProfile&);
+std::unique_ptr<Database> connectEtcd(const ConnectionProfile&);
+std::unique_ptr<Database> connectDatabend(const ConnectionProfile&);
+#ifdef NAVIDOG_HAS_KAFKA
+std::unique_ptr<Database> connectKafka(const ConnectionProfile&);
+QString kafkaClientVersion();
+#endif
+#ifdef NAVIDOG_HAS_ZOOKEEPER
+std::unique_ptr<Database> connectZooKeeper(const ConnectionProfile&);
+#endif
 QVector<DatabaseKind> availableDrivers() {
-    QVector<DatabaseKind> out{DatabaseKind::SQLite, DatabaseKind::RabbitMq};
+    QVector<DatabaseKind> out{DatabaseKind::SQLite, DatabaseKind::RabbitMq, DatabaseKind::Etcd, DatabaseKind::EtcdV2, DatabaseKind::Databend};
+#ifdef NAVIDOG_HAS_KAFKA
+    out << DatabaseKind::Kafka;
+#endif
+#ifdef NAVIDOG_HAS_ZOOKEEPER
+    out << DatabaseKind::ZooKeeper;
+#endif
 #ifdef NAVIDOG_HAS_FIREBIRD
     out << DatabaseKind::Firebird;
 #endif
@@ -509,13 +524,21 @@ QVector<DatabaseKind> availableDrivers() {
 #ifdef NAVIDOG_HAS_JDBC
     if (bundledJdbcAvailable())
         out << DatabaseKind::Dameng << DatabaseKind::H2 << DatabaseKind::Kingbase
-            << DatabaseKind::UxDb << DatabaseKind::GaussDb << DatabaseKind::Db2 << DatabaseKind::OpenGauss;
+            << DatabaseKind::UxDb << DatabaseKind::GaussDb << DatabaseKind::Db2 << DatabaseKind::OpenGauss
+            << DatabaseKind::Trino << DatabaseKind::PrestoSql;
 #endif
     return out;
 }
 QVector<DriverInfo> driverRegistry() {
     auto compiled = availableDrivers();
     QVector<DriverInfo> drivers{
+        {DatabaseKind::ZooKeeper, "Apache ZooKeeper", "官方 C 客户端 · 只读", {}, false, 2181},
+        {DatabaseKind::Kafka, "Apache Kafka", "librdkafka · 只读", {}, false, 9092},
+        {DatabaseKind::Databend, "Databend", "Databend HTTP Query API", {}, false, 8000},
+        {DatabaseKind::Trino, "Trino", "Trino 官方 JDBC", {}, false, 8080},
+        {DatabaseKind::PrestoSql, "PrestoSQL", "PrestoSQL 350 官方 JDBC", {}, false, 8080},
+        {DatabaseKind::Etcd, "etcd", "etcd v3 gRPC Gateway · 只读", {}, false, 2379},
+        {DatabaseKind::EtcdV2, "etcd（v2 API）", "etcd v2 HTTP API · 只读", {}, false, 2379},
         {DatabaseKind::RabbitMq, "RabbitMQ", "RabbitMQ Management HTTP API · 只读", {}, false, 15672},
         {DatabaseKind::Firebird, "Firebird", "Firebird 官方 fbclient · WireCrypt", {}, false, 3050},
         {DatabaseKind::DuckDb, "DuckDB", "DuckDB 官方 C API", {}, false, 0},
@@ -556,6 +579,9 @@ QVector<DriverInfo> driverRegistry() {
 #ifdef NAVIDOG_HAS_DUCKDB
         if (driver.id == DatabaseKind::DuckDb) driver.status = "原生库 " + duckDbClientVersion();
 #endif
+#ifdef NAVIDOG_HAS_KAFKA
+        if (driver.id == DatabaseKind::Kafka) driver.status = "librdkafka " + kafkaClientVersion();
+#endif
         if (driver.id == DatabaseKind::Oracle && driver.ready) driver.status = "需要 Oracle Instant Client（运行时检查）";
 #ifdef NAVIDOG_HAS_SQLSERVER
         if (driver.id == DatabaseKind::SQLServer && driver.ready) {
@@ -570,6 +596,14 @@ namespace {
 std::unique_ptr<Database> connectDirect(const ConnectionProfile& p,bool isolatedProcess=false) {
     if (p.driver == DatabaseKind::SQLite) return std::make_unique<SQLiteDatabase>(p);
     if (p.driver == DatabaseKind::RabbitMq) return connectRabbitMq(p);
+    if (isEtcd(p.driver)) return connectEtcd(p);
+    if (p.driver == DatabaseKind::Databend) return connectDatabend(p);
+#ifdef NAVIDOG_HAS_KAFKA
+    if (p.driver == DatabaseKind::Kafka) return connectKafka(p);
+#endif
+#ifdef NAVIDOG_HAS_ZOOKEEPER
+    if (p.driver == DatabaseKind::ZooKeeper) return connectZooKeeper(p);
+#endif
 #ifdef NAVIDOG_HAS_FIREBIRD
     if (p.driver == DatabaseKind::Firebird) return connectFirebird(p);
 #endif
@@ -709,7 +743,7 @@ static std::unique_ptr<Database> connectDatabaseSession(const ConnectionProfile&
     if(p.http.enabled){if(!p.advanced.initialSql.trimmed().isEmpty())fail("HTTP 隧道不支持跨请求保存初始会话设置");return std::make_unique<LeasedDatabase>(std::move(lease),connectHttpTunnel(p)); }
     std::unique_ptr<SshTunnel> tunnel;if(p.ssh.enabled){tunnel=openSshTunnel(p);p.transportHost="127.0.0.1";p.transportPort=tunnel->port();}
     auto database=connectDirect(p,isolatedProcess);
-    if((p.driver==DatabaseKind::MongoDb || p.driver==DatabaseKind::RabbitMq) && !p.advanced.initialSql.trimmed().isEmpty()){
+    if(isCommandDatabase(p.driver) && p.driver!=DatabaseKind::Redis && !p.advanced.initialSql.trimmed().isEmpty()){
         const auto result=database->execute(p.advanced.initialSql,{},cancellation());
         if(!result.error.isEmpty())fail(databaseKindName(p.driver) + " 初始命令失败：" + result.error);
     }else if(p.driver==DatabaseKind::Redis){

@@ -59,7 +59,7 @@ public:
             : options.explain ? TimedOperation::Explain : TimedOperation::QueryExecute);
         QElapsedTimer timer;timer.start();QueryOutcome outcome;outcome.profileId=profile.id;outcome.database=profile.database;outcome.sessionId=options.sessionId;outcome.transactionAction=options.transaction;const auto key=profile.id+QChar(0x1f)+profile.database+(options.sessionId.isEmpty()?QString{}:QChar(0x1f)+options.sessionId);
         auto cancelledBeforeExecution=[&]{outcome.result.cancelled=true;outcome.result.elapsedMs=timer.elapsed();auto existing=sessions.find(key);if(existing!=sessions.end() && existing->second.db)outcome.transactionState=existing->second.db->transactionState();return outcome;};
-        if(profile.driver==DatabaseKind::MongoDb || profile.driver==DatabaseKind::RabbitMq) {
+        if(isCommandDatabase(profile.driver) && profile.driver!=DatabaseKind::Redis) {
             const bool mongo = profile.driver == DatabaseKind::MongoDb;
             outcome.transactionState=TransactionState::Unavailable;
             try {
@@ -85,7 +85,8 @@ public:
                 outcome.attemptedStatements=1;
                 if (options.traceStatements && !cancel->load())
                     outcome.statementTrace << QueryStatementTrace{0, 0, int(script.size()), queryTraceText(script)};
-                outcome.result=active.db->execute(script,limits,cancel);
+                outcome.result=preview ? active.db->executeWithPreview(script,nullptr,limits,cancel,preview)
+                                       : active.db->execute(script,limits,cancel);
                 outcome.results << outcome.result;
                 outcome.executedStatements=1;
                 const auto command = mongo ? parseDocumentCommand(script).name : QString{};
@@ -767,6 +768,10 @@ bool QueryService::testConnection(const ConnectionProfile& profile,QString reque
                 else if (profile.driver == DatabaseKind::Redis) probe = "PING";
                 else if (profile.driver == DatabaseKind::MongoDb) probe = R"({"ping":1})";
                 else if (profile.driver == DatabaseKind::RabbitMq) probe = R"({"resource":"overview"})";
+                else if (isEtcd(profile.driver) || profile.driver == DatabaseKind::Kafka)
+                    probe = R"({"operation":"status"})";
+                else if (profile.driver == DatabaseKind::ZooKeeper)
+                    probe = R"({"operation":"stat"})";
                 outcome.result=db->execute(probe,limits,token);
             }
         }catch(const SshHostKeyError& e){outcome.result.error=QString::fromUtf8(e.what());outcome.sshHostKey=e.publicKey;outcome.sshFingerprint=e.fingerprint;outcome.sshHostKeyMismatch=e.mismatch;}catch(const std::exception& e){outcome.result.error=QString::fromUtf8(e.what());}

@@ -27,8 +27,30 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
         if(driver==DatabaseKind::Oracle || driver==DatabaseKind::DuckDb || driver==DatabaseKind::OpenGauss)a<<A::NewSchema;
         a<<A::NewQuery;
         if(accountEngine(driver)!=AccountEngine::None)a<<A::ServerAccounts;
-        if(driver!=DatabaseKind::Unknown && driver!=DatabaseKind::RabbitMq)a<<A::SearchDatabase;
+        if(driver!=DatabaseKind::Unknown && driver!=DatabaseKind::RabbitMq && driver!=DatabaseKind::Kafka && driver!=DatabaseKind::ZooKeeper && !isEtcd(driver) && !isTrinoFamily(driver) && driver != DatabaseKind::Databend)a<<A::SearchDatabase;
         return a<<A::Separator<<A::MoveConnection<<A::Separator<<A::Refresh;
+    }
+    if(isTrinoFamily(driver) || driver == DatabaseKind::Databend) {
+        if(kind=="database" || kind=="schema")
+            return {opened?A::CloseDatabase:A::OpenDatabase,A::NewQuery,A::Refresh,A::CopyName};
+        if(kind=="table" || kind=="view")return {A::Preview,A::Definition,A::NewQuery,A::Refresh,A::CopyName};
+        if(QStringList{"tables","views","columns"}.contains(kind))return {A::Refresh,A::CopyName};
+        return {A::CopyName};
+    }
+    if(driver==DatabaseKind::ZooKeeper) {
+        if(kind=="zooNode") return {A::Preview,A::NewQuery,A::Refresh,A::CopyName};
+        return {A::CopyName};
+    }
+    if(driver==DatabaseKind::Kafka) {
+        if(QStringList{"kafkaTopics","kafkaTopic","kafkaGroups"}.contains(kind))
+            return {A::Preview,A::Refresh,A::CopyName};
+        if(kind=="kafkaBrokers" || kind=="kafkaGroup") return {A::Preview,A::CopyName};
+        return {A::CopyName};
+    }
+    if(isEtcd(driver)) {
+        if(kind=="etcdDirectory" || kind=="etcdKeys")return {A::Preview,A::Refresh,A::CopyName};
+        if(kind=="etcdStatus" || kind=="etcdKey")return {A::Preview,A::CopyName};
+        return {};
     }
     if(driver==DatabaseKind::RabbitMq) {
         if(QStringList{"rabbitVhosts","rabbitVhost","rabbitQueues","rabbitExchanges"}.contains(kind))
