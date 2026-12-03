@@ -169,6 +169,20 @@ private slots:
                 QVERIFY(!details(member.principal).permissions.join("\n").contains(role));
                 member.action=A::Drop;
                 apply(member);
+                ServerAccountChange grant;
+                grant.action=A::Grant;
+                grant.scope=S::Relation;
+                grant.principal=createdRole;
+                grant.schema="public";
+                grant.object="ndg_"+unique.toLower();
+                grant.privilege="SELECT";
+                const auto table=db->execute("CREATE TABLE public."+grant.object+"(n INTEGER)",{},token);
+                QVERIFY2(table.error.isEmpty(),qPrintable(table.error));
+                apply(grant);
+                QVERIFY(details(createdRole).permissions.join("\n").contains(grant.object));
+                grant.action=A::Revoke;
+                apply(grant);
+                QVERIFY(!details(createdRole).permissions.join("\n").contains(grant.object));
             }
             if (engine==E::Cockroach || engine==E::Db2) {
                 ServerAccountChange drop=createRole;
@@ -194,7 +208,8 @@ private slots:
             privilege.action=A::Grant;
             privilege.principal=createdRole;
             privilege.scope=engine==E::Oracle ? S::Server : S::Relation;
-            privilege.privilege=engine==E::Oracle ? "CREATE SESSION" : engine==E::Mongo ? "find" : "SELECT";
+            privilege.privilege=engine==E::Oracle ? "CREATE SESSION" : engine==E::Mongo ? "find" :
+                                engine==E::Doris ? "SELECT_PRIV" : "SELECT";
             privilege.object="NDG_ACCOUNT_"+unique;
             privilege.schema=engine==E::SqlServer ? "dbo" : engine==E::Postgres ? "public" : engine==E::H2 ? "PUBLIC" : p.database;
             QString statement;
@@ -202,12 +217,21 @@ private slots:
                 statement="CREATE TABLE "+privilege.schema+".\""+privilege.object+"\"(n INTEGER)";
             else if (engine==E::ClickHouse)
                 statement="CREATE TABLE "+privilege.object+"(n Int32) ENGINE=Memory";
+            if (engine==E::MySql || engine==E::Doris || engine==E::StarRocks) {
+                const auto database="ndg_db_"+unique.toLower();
+                const auto create=db->execute("CREATE DATABASE "+database,{},token);
+                QVERIFY2(create.error.isEmpty(),qPrintable(create.error));
+                privilege.schema=database;
+                statement="CREATE TABLE "+database+"."+privilege.object+"(n INT)";
+                if (engine!=E::MySql)
+                    statement+=" ENGINE=OLAP DUPLICATE KEY(n) DISTRIBUTED BY HASH(n) BUCKETS 1 "
+                               "PROPERTIES(\"replication_num\"=\"1\")";
+            }
             if (!statement.isEmpty()) {
                 const auto result=db->executeDefinition(statement,{},token);
                 QVERIFY2(result.error.isEmpty(),qPrintable(result.error));
             }
-            if (engine==E::SqlServer || engine==E::Postgres || engine==E::H2 ||
-                engine==E::Oracle || engine==E::Mongo || engine==E::ClickHouse) {
+            if (!statement.isEmpty() || engine==E::Oracle || engine==E::Mongo) {
                 apply(privilege);
                 const auto rights=details(createdRole);
                 QVERIFY2(rights.permissions.join("\n").contains(privilege.privilege,Qt::CaseInsensitive),qPrintable(rights.notice));

@@ -1,6 +1,7 @@
 #include "server_accounts_internal.hpp"
 #include <QRegularExpression>
 #include <QJsonDocument>
+#include <QSet>
 #include <algorithm>
 
 namespace navidog {
@@ -187,20 +188,30 @@ void detailsPg(Database &db, const ConnectionProfile &p, const ServerPrincipal &
                 "WHERE m.roleid"+grantee+" ORDER BY member.rolname LIMIT 5001",cancel),"成员");
         });
     readSection(details.notice, cancel, "直接权限", [&] {
-        const auto result = read(db,
-            "SELECT source, target,privilege_type,CASE WHEN is_grantable THEN 'GRANT OPTION' END, "
-            "pg_catalog.pg_get_userbyid(grantor) FROM ("
-            "SELECT '数据库' AS source, quote_ident(d.datname) AS target,a.* FROM pg_catalog.pg_database d "
-            "CROSS JOIN LATERAL pg_catalog.aclexplode(d.datacl) a WHERE d.datname=current_database() "
-            "UNION ALL SELECT '架构',quote_ident(n.nspname),a.* FROM pg_catalog.pg_namespace n "
-            "CROSS JOIN LATERAL pg_catalog.aclexplode(n.nspacl) a "
-            "UNION ALL SELECT CASE WHEN c.relkind='S' THEN '序列' ELSE '对象' END,"
-            "quote_ident(n.nspname)||'.'||quote_ident(c.relname),a.* FROM pg_catalog.pg_class c "
-            "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace CROSS JOIN LATERAL pg_catalog.aclexplode(c.relacl) a "
-            "UNION ALL SELECT '例程',p.oid::regprocedure::text,a.* FROM pg_catalog.pg_proc p "
-            "CROSS JOIN LATERAL pg_catalog.aclexplode(p.proacl) a"
-            ") grants WHERE grantee" + grantee + " ORDER BY source,target,privilege_type LIMIT 5001", cancel);
-        appendRows(details,result);
+        try {
+            const auto result = read(db,
+                "SELECT source, target,privilege_type,CASE WHEN is_grantable THEN 'GRANT OPTION' END, "
+                "pg_catalog.pg_get_userbyid(grantor) FROM ("
+                "SELECT '数据库' AS source, quote_ident(d.datname) AS target,a.* FROM pg_catalog.pg_database d "
+                "CROSS JOIN LATERAL pg_catalog.aclexplode(d.datacl) a WHERE d.datname=current_database() "
+                "UNION ALL SELECT '架构',quote_ident(n.nspname),a.* FROM pg_catalog.pg_namespace n "
+                "CROSS JOIN LATERAL pg_catalog.aclexplode(n.nspacl) a "
+                "UNION ALL SELECT CASE WHEN c.relkind='S' THEN '序列' ELSE '对象' END,"
+                "quote_ident(n.nspname)||'.'||quote_ident(c.relname),a.* FROM pg_catalog.pg_class c "
+                "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace CROSS JOIN LATERAL pg_catalog.aclexplode(c.relacl) a "
+                "UNION ALL SELECT '例程',p.oid::regprocedure::text,a.* FROM pg_catalog.pg_proc p "
+                "CROSS JOIN LATERAL pg_catalog.aclexplode(p.proacl) a"
+                ") grants WHERE grantee" + grantee + " ORDER BY source,target,privilege_type LIMIT 5001", cancel);
+            appendRows(details,result);
+        } catch (const std::exception &) {
+            if (cancel->load()) throw;
+            const auto key=pgLiteral(principal.name);
+            appendRows(details,read(db,"SELECT table_schema,table_name,privilege_type,grantor,is_grantable "
+                "FROM information_schema.table_privileges WHERE grantee="+key+
+                " ORDER BY table_schema,table_name,privilege_type LIMIT 5001",cancel),"可见表权限");
+            if (!details.notice.isEmpty()) details.notice+="\n";
+            details.notice+="服务器未提供完整 ACL 目录，当前显示连接可见的表权限。";
+        }
     });
 }
 
