@@ -183,8 +183,9 @@ class Memo {
   };
   bool nullConstant(const ModelExpression &e) const {
     return e.kind == ExprKind::Null ||
-           (logical.program.sourceDialect == Dialect::Oracle &&
-            e.kind == ExprKind::String && e.value.empty());
+           (e.kind == ExprKind::String && e.value.empty() &&
+            (logical.program.sourceDialect == Dialect::Oracle ||
+             logical.program.types.get(e.sqlType).family == TypeFamily::Null));
   }
   std::optional<bool> standardNullEquality(QueryId id) const {
     if (logical.program.sourceDialect == Dialect::SQLServer) return query(id).context.sqlServerAnsiNulls;
@@ -213,8 +214,14 @@ class Memo {
       if (value.kind == ExprKind::Boolean)
         return std::pair<int, std::string>{
             0, uppercase(value.value) == "TRUE" ? "1" : "0"};
-      if (value.kind == ExprKind::String)
+      if (value.kind == ExprKind::String) {
+        // A product can change empty-string semantics with the selected database mode.
+        // Only a proven non-null literal can be folded through IS NULL here.
+        if (value.value.empty() &&
+            logical.program.types.get(value.sqlType).nullability != Nullability::NotNull)
+          return {};
         return std::pair<int, std::string>{2, {}};
+      }
       if (value.kind != ExprKind::Number || value.value.empty() ||
           value.value.size() > 18 ||
           value.value.find_first_not_of("0123456789") != std::string::npos)

@@ -906,6 +906,37 @@ int main() {
     }
     auto tautology=opt::optimize(parse("SELECT id FROM a WHERE 1=1;"),&stats);
     check(tautology.ok() && opt::dumpOptimization(tautology).find("FilterRemoveTrue")!=std::string::npos,"tautology was not removed");
+    {
+      sc::LanguageOptions language;
+      language.extension = sc::SqlExtension::OpenGauss;
+      const auto checkFold = [&](const char *predicate, const char *wanted, const char *forbidden) {
+        const auto parsed = sc::compile(sc::Dialect::PostgreSQL,
+            std::string("SELECT id FROM a WHERE ") + predicate, language);
+        check(parsed->ok(), "openGauss empty-string predicate did not compile");
+        const auto result = opt::optimize(parsed->model, &stats);
+        const auto hasRule = [&](std::string_view name) {
+          return std::any_of(result.rules.begin(), result.rules.end(),
+                             [&](const auto &rule) { return rule.rule == name; });
+        };
+        check(result.ok() && (!wanted || hasRule(wanted)) && !hasRule(forbidden),
+              "openGauss filter rewrite did not follow the selected empty-string mode");
+      };
+      for (const bool isNull : {true, false}) {
+        const auto *predicate = isNull ? "'' IS NULL" : "'' IS NOT NULL";
+        const auto *keep = "FilterRemoveTrue";
+        const auto *empty = "FilterToEmpty";
+        language.openGaussMode.reset();
+        checkFold(predicate, nullptr, empty);
+        checkFold(predicate, nullptr, keep);
+        language.openGaussMode = sc::OpenGaussMode::Oracle;
+        checkFold(predicate, isNull ? keep : empty, isNull ? empty : keep);
+        for (const auto mode : {sc::OpenGaussMode::MySql, sc::OpenGaussMode::Teradata,
+                                sc::OpenGaussMode::PostgreSql}) {
+          language.openGaussMode = mode;
+          checkFold(predicate, isNull ? empty : keep, isNull ? keep : empty);
+        }
+      }
+    }
     const auto mySqlFile = sc::compile(sc::Dialect::MySQL,
         "SELECT id FROM a WHERE 1 = 1 INTO OUTFILE 'test.csv';");
     check(mySqlFile->ok() && !opt::optimize(mySqlFile->model, &stats).ok(),
