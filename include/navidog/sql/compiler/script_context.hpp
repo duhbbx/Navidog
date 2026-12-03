@@ -30,6 +30,7 @@ public:
   };
   std::optional<MySqlHandlerBinding> mysqlHandler(std::string_view alias) const;
   std::vector<MySqlHandlerBinding> mysqlHandlers(std::size_t limit) const;
+  std::vector<std::string> mysqlUserVariables(std::size_t limit) const;
   std::vector<std::string> sqlServerCursorNames(bool globalOnly, std::size_t limit) const;
   void sqlServerBatchBoundary();
   NameResolutionContext namesAtStatement(NameResolutionContext) const;

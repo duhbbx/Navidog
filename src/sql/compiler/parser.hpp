@@ -394,6 +394,8 @@ protected:
   Statement rowPolicyStatement();
   Statement h2Explain();
   bool mysqlExplainAhead() const;
+  bool mysqlSetVariablesAhead() const;
+  Statement mysqlSetVariables();
   Statement mysqlExplain();
   Statement tiDbExplain();
   bool tiDbExplainAhead() const;

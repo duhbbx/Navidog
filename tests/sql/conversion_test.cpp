@@ -625,6 +625,18 @@ int main() {
     }
     {
       constexpr auto mysql = Dialect::MySQL;
+      const std::string variableSource =
+          "SET @@LOCAL.sql_mode = DEFAULT, @ref.id := (SELECT 7), @'dash-key' = 2; "
+          "SELECT @ref.id, @\"dash-key\", @`back``tick`;";
+      const auto variables = convertSql(mysql, mysql, variableSource);
+      require(variables.ok() && variables.sql.find("@@SESSION.sql_mode = DEFAULT") != std::string::npos &&
+                  variables.sql.find("@`dash-key`") != std::string::npos && compile(mysql, variables.sql)->ok(),
+              "MySQL SET and quoted user variables must round trip without changing names or scopes");
+      require(!convertSql(mysql, Dialect::PostgreSQL, variableSource).ok(),
+              "a MySQL SET batch must preserve runtime session variable semantics");
+      const auto automaticCommit = compile(mysql, "SET @@SESSION.autocommit = 1");
+      require(automaticCommit->ok() && automaticCommit->model.front().transactionEffect == TransactionEffect::Dynamic,
+              "switching MySQL autocommit can commit an active transaction");
       const std::string explain =
           "EXPLAIN INSERT INTO jobs (id, status) VALUES (1, 'pending'); "
           "EXPLAIN ANALYZE FORMAT=TREE SELECT id FROM jobs; "

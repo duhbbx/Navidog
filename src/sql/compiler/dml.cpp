@@ -105,6 +105,9 @@ Statement Parser::statement(bool nested) {
                (at("ROLE", 1) || (at("DEFAULT", 1) && at("ROLE", 2)))) {
       if (!ctes.empty()) fail("WITH cannot precede a role statement");
       s = roleStatement();
+    } else if (dmlGrammar().mysql && mysqlSetVariablesAhead()) {
+      if (!ctes.empty() || nested) fail("MySQL variable assignment requires a standalone statement");
+      s = mysqlSetVariables();
     } else if (context_.dialect == Dialect::Oracle && at("ALTER") && at("SESSION", 1)) {
       if (!ctes.empty() || nested) fail("ALTER SESSION is a standalone Oracle statement");
       s = oracleSessionStatement();

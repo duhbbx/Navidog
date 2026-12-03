@@ -4,6 +4,7 @@
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include "db2_registers.hpp"
+#include "mysql_variables.hpp"
 #include <algorithm>
 #include <iterator>
 #include <map>
@@ -89,6 +90,7 @@ struct ScriptContext::Impl {
   std::map<std::string, CursorHandle> cursors;
   std::map<std::pair<bool,std::string>, std::string> sqlServerCursors;
   std::map<std::string, MySqlHandlerBinding> mysqlHandlers;
+  std::map<std::string, std::string> mysqlUserVariables;
   std::size_t cursorGeneration = 0;
   bool cursorNamespaceComplete = false;
 
@@ -408,6 +410,7 @@ void ScriptContext::invalidate() {
   d->cursorNamespaceComplete = false;
   d->sqlServerCursors.clear();
   d->mysqlHandlers.clear();
+  d->mysqlUserVariables.clear();
   d->names.sqlServerTablesComplete = false;
   d->oracleTransaction = Impl::OracleTransaction::Current;
   d->oracleSessionSchema.reset();
@@ -421,6 +424,14 @@ void ScriptContext::invalidate() {
     d->names.db2SessionIsolation.reset();
     d->names.db2RoutinePath.reset();
   }
+}
+std::vector<std::string> ScriptContext::mysqlUserVariables(std::size_t limit) const {
+  std::vector<std::string> variables;
+  for (const auto &entry : d->mysqlUserVariables) {
+    if (variables.size() >= limit) break;
+    variables.push_back(entry.second);
+  }
+  return variables;
 }
 std::vector<std::string> ScriptContext::sqlServerCursorNames(bool globalOnly, std::size_t limit) const {
   std::vector<std::string> names;
@@ -871,6 +882,16 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
                       {},
                       "invalid script statement reference"};
   const auto &q = program.queries[id - 1];
+  if (const auto &targets = q.mysqlSetTargets) {
+    for (const auto &target : *targets) {
+      if (d->mysqlUserVariables.size() >= 2048) break;
+      if (target.kind != MySqlSetTargetKind::UserVariable || target.name.size() != 1 ||
+          target.name.front().size() > 4 * 64 + 3) continue;
+      const auto name = mySqlUserVariableName(target.name.front());
+      if (!name.empty()) d->mysqlUserVariables.try_emplace(asciiUpper(name), target.name.front());
+    }
+    return {};
+  }
   if (const auto &setting = q.postgresSearchPath) {
     const bool local = setting->action == PgSearchPathAction::SetLocal;
     if (setting->action == PgSearchPathAction::Show || (local && !d->transactionStart)) return {};

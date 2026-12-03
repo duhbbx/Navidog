@@ -62,6 +62,15 @@ void expect(const CompletionResult &r, const std::string &label,
 int main() {
   try {
     {
+      constexpr auto mysql = Dialect::MySQL;
+      expect(complete(mysql, "SET ses|"), "SESSION", CompletionKind::Keyword);
+      expect(complete(mysql, "SET SESSION sql_m|"), "sql_mode", CompletionKind::Variable);
+      expect(complete(mysql, "SET @customer.id = 1; SELECT @|"), "@customer.id", CompletionKind::Variable);
+      expect(complete(mysql, "SET @'search-key' = 1; SELECT @search|"), "@`search-key`", CompletionKind::Variable);
+      const auto absent = complete(mysql, "SELECT @search|; SET @'search-key' = 1;");
+      check(!find(absent, "@`search-key`", CompletionKind::Variable), "MySQL session variable leaked backwards in the script");
+    }
+    {
       constexpr auto pg = Dialect::PostgreSQL;
       expect(complete(pg, "SELECT RANDOM(mi|)"), "min", CompletionKind::RoutineParameter);
       expect(complete(pg, "SELECT RANDOM(10, ma|)"), "max", CompletionKind::RoutineParameter);

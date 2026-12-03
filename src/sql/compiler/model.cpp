@@ -360,6 +360,15 @@ public:
     m.oracleSession = s.oracleSession;
     m.db2Schema = s.db2Schema;
     m.postgresSearchPath = s.postgresSearchPath;
+    m.mysqlSetTargets = s.mysqlSetTargets;
+    if (m.mysqlSetTargets) {
+      m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
+      for (const auto &target : *m.mysqlSetTargets)
+        if (target.kind != MySqlSetTargetKind::UserVariable && target.name.size() == 1 &&
+            asciiUpper(target.name.front()) == "AUTOCOMMIT" &&
+            (target.scope == MySqlSetScope::Implicit || target.scope == MySqlSetScope::Session))
+          m.transactionEffect = TransactionEffect::Dynamic;
+    }
     m.db2SetPath = s.db2SetPath;
     m.db2SetIsolation = s.db2SetIsolation;
     if (m.db2Schema || m.db2SetPath || m.db2SetIsolation)

@@ -866,7 +866,16 @@ enum class StatementKind {
   Db2SetSchema,
   Db2SetIsolation,
   Db2SetPath,
-  PostgresSearchPath
+  PostgresSearchPath,
+  MySqlSetVariables
+};
+enum class MySqlSetTargetKind { UserVariable, SystemVariable, DoubleAtSystemVariable };
+enum class MySqlSetScope { Implicit, Session, Global, Persist, PersistOnly };
+struct MySqlSetTarget {
+  MySqlSetTargetKind kind = MySqlSetTargetKind::SystemVariable;
+  MySqlSetScope scope = MySqlSetScope::Implicit;
+  std::vector<std::string> name;
+  SourceRange origin;
 };
 enum class PgSearchPathAction { Set, SetLocal, Reset, Show };
 struct PgSearchPathEntry {
@@ -2044,6 +2053,7 @@ struct Statement {
   std::shared_ptr<const std::vector<OracleSessionSetting>> oracleSession;
   std::shared_ptr<const Db2SchemaSetting> db2Schema;
   std::shared_ptr<const PgSearchPath> postgresSearchPath = {};
+  std::shared_ptr<const std::vector<MySqlSetTarget>> mysqlSetTargets = {}; // Values are in arguments. Zero means DEFAULT.
   std::shared_ptr<const Db2PathSetting> db2SetPath = {};
   std::optional<OracleRoutineAlterSyntax> oracleRoutineAlter;
   std::optional<PreparedSyntax> prepared;
@@ -2535,6 +2545,7 @@ struct ModelStatement {
   std::shared_ptr<const std::vector<OracleSessionSetting>> oracleSession;
   std::shared_ptr<const Db2SchemaSetting> db2Schema;
   std::shared_ptr<const PgSearchPath> postgresSearchPath = {};
+  std::shared_ptr<const std::vector<MySqlSetTarget>> mysqlSetTargets = {};
   std::shared_ptr<const Db2PathSetting> db2SetPath = {};
   std::optional<ModelOracleRoutineAlter> oracleRoutineAlter;
   std::optional<ModelPrepared> prepared;

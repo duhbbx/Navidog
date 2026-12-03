@@ -1,4 +1,5 @@
 #include "parser.hpp"
+#include "mysql_variables.hpp"
 #include <cctype>
 
 namespace navidog::sql::compiler {
@@ -205,6 +206,17 @@ public:
         if (system)
           ++i;
         const auto nameStart = i;
+        if (!system && i < s.size() && (s[i] == '`' || s[i] == '\'' || s[i] == '"')) {
+          const auto delimiter = s[i];
+          const bool string = delimiter == '\'' || (delimiter == '"' && !c.options.mysqlAnsiQuotes);
+          quoted(start, delimiter, TokenKind::Variable, string && !c.options.mysqlNoBackslashEscapes);
+          continue;
+        }
+        if (!system) {
+          while (i < s.size() && mySqlVariableWordCharacter(s[i])) ++i;
+          emit(i == nameStart ? TokenKind::Symbol : TokenKind::Variable, start);
+          continue;
+        }
         while (i < s.size() && word(s[i]))
           ++i;
         if (system && i < s.size() && s[i] == '.') {
@@ -560,7 +572,16 @@ private:
           ++i;
           continue;
         }
-        if (kind == TokenKind::Identifier && value.empty())
+        if (kind == TokenKind::Variable) {
+          std::string canonical = "@`";
+          for (const char nameCharacter : value) {
+            if (nameCharacter == '`') canonical += '`';
+            canonical += nameCharacter;
+          }
+          canonical += '`';
+          if (!isCanonicalMySqlUserVariable(canonical)) error(start, "invalid quoted MySQL user variable name");
+          else emit(kind, start, std::move(canonical));
+        } else if (kind == TokenKind::Identifier && value.empty())
           error(start, "empty quoted identifier");
         else
           emit(kind, start, std::move(value));

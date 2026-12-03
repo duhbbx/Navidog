@@ -1631,7 +1631,7 @@ class RoutineParser {
       MySqlDiagnosticTarget target{};
       if (token().kind==TokenKind::Variable) {
         const auto session=take();
-        if (!isSimpleMySqlUserVariable(session.value))
+        if (!isCanonicalMySqlUserVariable(session.value))
           failAt(session.range,"GET DIAGNOSTICS requires a local or user variable target",
                  DiagnosticCode::InvalidQueryShape);
         target.destination=session.value;

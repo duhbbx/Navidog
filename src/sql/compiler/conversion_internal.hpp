@@ -1,5 +1,6 @@
 #pragma once
 #include "navidog/sql/compiler/conversion.hpp"
+#include "mysql_variables.hpp"
 #include <set>
 namespace navidog::sql::compiler {
 inline constexpr std::string_view postgresRaiseLevels[]{
@@ -71,10 +72,6 @@ inline const MySqlDiagnosticFieldInfo *mysqlDiagnosticInfo(MySqlDiagnosticField 
   for (const auto &field:mysqlDiagnosticFields)
     if (field.id==id) return &field;
   return nullptr;
-}
-inline bool isSimpleMySqlUserVariable(const std::string &value) {
-  return value.size()>1 && value.front()=='@' &&
-         value.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789$_",1)==std::string::npos;
 }
 enum class OracleLocalCallable { Subprogram, RecordConstructor };
 RoutineDefinition oracleLocalSignature(const RoutineAst &, const OracleLocalSubprogram &);

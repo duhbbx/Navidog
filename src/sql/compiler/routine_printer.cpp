@@ -1219,7 +1219,7 @@ class RoutineEmitter {
           destination=variable(*symbol,false);
         else {
           destination=std::get<std::string>(item.destination);
-          if (!isSimpleMySqlUserVariable(destination))
+          if (!isCanonicalMySqlUserVariable(destination))
             fail(item.origin,"invalid MySQL diagnostic user variable");
         }
         if (i) text+=", ";
@@ -1233,7 +1233,7 @@ class RoutineEmitter {
     }
     case ProceduralKind::MySqlSessionAssignment: {
       const auto &var = n.sessionVariable;
-      if (!mysql() || !isSimpleMySqlUserVariable(var))
+      if (!mysql() || !isCanonicalMySqlUserVariable(var))
         fail(n.origin, "unsupported MySQL session variable spelling");
       line("SET " + var + " = " + scalar(node) + ";");
       break;

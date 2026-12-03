@@ -228,6 +228,8 @@ const char *statementKindName(StatementKind k) {
     return "ALTER SESSION";
   case StatementKind::PostgresSearchPath:
     return "POSTGRES SEARCH_PATH";
+  case StatementKind::MySqlSetVariables:
+    return "SET";
   case StatementKind::TiDbRecovery:
     return "RECOVERY";
   case StatementKind::TiDbIndexAdvisor:

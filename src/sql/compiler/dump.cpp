@@ -1407,6 +1407,26 @@ void postgresSearchPathJson(std::ostream &out, const std::shared_ptr<const PgSea
   }
   out << "]}";
 }
+void mysqlSetVariablesJson(std::ostream &out, const std::shared_ptr<const std::vector<MySqlSetTarget>> &targets,
+                           const std::vector<ExprId> &values) {
+  if (!targets) return;
+  out << ",\"mysqlSetVariables\":[";
+  for (std::size_t i = 0; i < targets->size(); ++i) {
+    if (i) out << ',';
+    const auto &target = targets->at(i);
+    out << "{\"kind\":" << int(target.kind) << ",\"scope\":" << int(target.scope) << ",\"name\":[";
+    bool comma = false;
+    for (const auto &part : target.name) {
+      if (comma) out << ',';
+      comma = true;
+      out << json(part);
+    }
+    out << "],\"value\":" << values.at(i) << ",\"range\":";
+    range(out, target.origin);
+    out << '}';
+  }
+  out << ']';
+}
 void db2PathJson(std::ostream &out, const std::shared_ptr<const Db2PathSetting> &setting) {
   if (!setting) return;
   out << ",\"db2SetPath\":[";
@@ -2127,6 +2147,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   oracleSessionJson(out, s.oracleSession);
   db2SchemaJson(out, s.db2Schema);
     postgresSearchPathJson(out, s.postgresSearchPath);
+    mysqlSetVariablesJson(out, s.mysqlSetTargets, s.arguments);
   db2PathJson(out, s.db2SetPath);
   oracleRoutineAlterJson(out, s.oracleRoutineAlter, [&](const auto &n) { names(out, c, n); });
   preparedJson(out, c, s.prepared, s.source, [&](const auto &n) { names(out, c, {n}); });
@@ -2420,6 +2441,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     oracleSessionJson(out, m.oracleSession);
     db2SchemaJson(out, m.db2Schema);
     postgresSearchPathJson(out, m.postgresSearchPath);
+    mysqlSetVariablesJson(out, m.mysqlSetTargets, m.arguments);
     db2PathJson(out, m.db2SetPath);
     oracleRoutineAlterJson(out, m.oracleRoutineAlter, [&](const auto &n) { strings(out, n); });
     preparedJson(out, c, m.prepared, m.source, [&](const auto &n) { out << json(n); });

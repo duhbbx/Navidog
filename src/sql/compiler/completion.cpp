@@ -869,7 +869,7 @@ class Completer {
         return false;
       }
       if (ident(t) || t.kind == TokenKind::Parameter ||
-          t.kind == TokenKind::Variable) {
+          t.kind == TokenKind::Variable || (mysql(dialect) && isSymbol(t, "@"))) {
         result.replacement = t.range;
         quotedPrefix = t.kind == TokenKind::Identifier;
         parameterPrefix = t.kind == TokenKind::Parameter;
@@ -1494,7 +1494,7 @@ class Completer {
         const auto &q = parsed->model.queries.at(root - 1);
         if (q.origin.end > localBegin)
           continue;
-        if (q.ddl || q.transaction || q.role || q.mysqlHandler || q.oracleSession || q.postgresSearchPath ||
+        if (q.ddl || q.transaction || q.role || q.mysqlHandler || q.mysqlSetTargets || q.oracleSession || q.postgresSearchPath ||
             q.db2Schema || q.db2SetPath || q.db2SetIsolation || q.kind == StatementKind::Call) {
           if (auto error = context->observe(parsed->model, root)) {
             result.diagnostics.push_back(*error);
@@ -6492,6 +6492,27 @@ class Completer {
     return true;
   }
   void grammar() {
+    if (mysql(dialect) && qualifier.empty() && !quotedPrefix && wordAt(before, 0, "SET")) {
+      if (prefix.rfind("@", 0) == 0 && before.size() == 1) {
+        expect = Expect::ScalarVariable;
+        punctuationCompletion = true;
+        return;
+      }
+      const bool afterScope = before.size() == 2 &&
+          (wordAt(before, 1, "SESSION") || wordAt(before, 1, "GLOBAL") || wordAt(before, 1, "LOCAL") ||
+           wordAt(before, 1, "PERSIST") || wordAt(before, 1, "PERSIST_ONLY"));
+      if (!parameterPrefix && (before.size() == 1 || afterScope)) {
+        for (const std::string name : {"sql_mode", "autocommit", "time_zone", "transaction_isolation", "optimizer_switch"})
+          add(name, name + " = ", "MySQL system variable", CompletionKind::Variable, 145);
+        if (!afterScope) {
+          for (const std::string scope : {"SESSION", "GLOBAL", "LOCAL"})
+            add(scope, scope + " ", "MySQL setting scope", CompletionKind::Keyword, 145);
+          if (dialect == Dialect::MySQL && options.language.mySqlAtLeast(8, 0, 11))
+            for (const std::string scope : {"PERSIST", "PERSIST_ONLY"})
+              add(scope, scope + " ", "MySQL persistent setting scope", CompletionKind::Keyword, 145);
+        }
+      }
+    }
     if (nameSite.mySqlExplainDatabase) {
       expect = Expect::FixedKeywords;
       punctuationCompletion = true;
@@ -7771,6 +7792,14 @@ class Completer {
     }
   }
   void variables(bool cursorOnly = false) {
+    if (!cursorOnly && declarations && mysql(dialect) && qualifier.empty() &&
+        !prefix.empty() && prefix.front() == '@' && prefix.rfind("@@", 0) != 0) {
+      for (const auto &spelling : declarations->mysqlUserVariables(options.maxCatalogEntries)) {
+        const auto name = "@" + mySqlUserVariableName(spelling);
+        add(spelling, spelling, "MySQL session variable declared in this script", CompletionKind::Variable, 150,
+            std::string::npos, 0, result.replacement, name);
+      }
+    }
     if (!cursorOnly && qualifier.empty())
       for (const auto &parameter : embeddedSqlParameters) {
         stop();

@@ -1,6 +1,7 @@
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "sqlserver_alter_index.hpp"
 #include "mysql_online_ddl.hpp"
+#include "mysql_variables.hpp"
 #include "db2_registers.hpp"
 #include "navidog/sql/compiler/compiler.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
@@ -165,6 +166,10 @@ class Printer {
   }
   void identifier(const std::string &name) { put(quotedIdentifier(name)); }
   void parameter(std::string_view value, bool userVariable = false) {
+    if (userVariable && isCanonicalMySqlUserVariable(value)) {
+      put(value);
+      return;
+    }
     if (value.empty() || std::string_view("?@:$").find(value.front())==std::string_view::npos)
       fail("invalid parameter prefix",DiagnosticCode::InvalidQueryShape);
     for (std::size_t i=1;i<value.size();++i) {
@@ -4018,6 +4023,54 @@ public:
         case Db2PathTermKind::User: put("USER"); break;
         }
       });
+      break;
+    }
+    case StatementKind::MySqlSetVariables: {
+      if (!mysql() || program.sourceDialect != dialect || !q.mysqlSetTargets ||
+          q.mysqlSetTargets->empty() || q.mysqlSetTargets->size() != q.arguments.size())
+        fail("MySQL SET requires the native session and server variable semantics");
+      put("SET ");
+      for (std::size_t i = 0; i < q.mysqlSetTargets->size(); ++i) {
+        if (i) put(", ");
+        const auto &target = q.mysqlSetTargets->at(i);
+        const auto scope = mySqlSetScopeName(target.scope);
+        const auto value = q.arguments[i];
+        if (target.kind == MySqlSetTargetKind::UserVariable) {
+          if (target.name.size() != 1 || !scope.empty() || !isCanonicalMySqlUserVariable(target.name.front()) || !value)
+            fail("invalid user variable assignment", DiagnosticCode::InvalidQueryShape);
+          put(target.name.front());
+        } else {
+          if (target.name.empty() || target.name.size() > 2)
+            fail("invalid system variable assignment name", DiagnosticCode::InvalidQueryShape);
+          if (target.kind == MySqlSetTargetKind::DoubleAtSystemVariable) {
+            if (target.scope == MySqlSetScope::Persist || target.scope == MySqlSetScope::PersistOnly)
+              fail("invalid qualified system variable scope", DiagnosticCode::InvalidQueryShape);
+            put("@@");
+            if (!scope.empty()) {
+              put(scope);
+              put(".");
+            }
+            for (std::size_t part = 0; part < target.name.size(); ++part) {
+              const auto &spelling = target.name[part];
+              if (spelling.empty() || std::any_of(spelling.begin(), spelling.end(), [](const unsigned char ch) {
+                    return ch == '.' || !mySqlVariableWordCharacter(ch);
+                  }))
+                fail("invalid qualified system variable name", DiagnosticCode::InvalidQueryShape);
+              if (part) put(".");
+              put(spelling);
+            }
+          } else {
+            if (!scope.empty()) {
+              put(scope);
+              put(" ");
+            }
+            name(target.name);
+          }
+        }
+        put(" = ");
+        if (value) expr(q, value, ExpressionRoot::Delimited);
+        else put("DEFAULT");
+      }
       break;
     }
     case StatementKind::PostgresSearchPath: {
