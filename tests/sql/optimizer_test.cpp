@@ -264,6 +264,17 @@ void transitiveJoinPredicates() {
     const auto roundTrip = sc::compile(names.dialect, emitted.sql, {}, &catalog, names);
     check(roundTrip->ok(), roundTrip->diagnostics.empty() ? "integer-bound plan SQL did not reparse" :
           roundTrip->diagnostics.front().message + " in " + emitted.sql);
+    auto operatorNamespace = names;
+    operatorNamespace.postgresSearchPath = std::make_shared<const std::vector<sc::PgSearchPathEntry>>(
+        std::vector<sc::PgSearchPathEntry>{{"custom_operators"}, {"pg_catalog"}});
+    const auto shadowed = sc::compile(names.dialect,
+        "SELECT key FROM public.left_input WHERE key >= 0 AND key > 3",
+        {}, &catalog, operatorNamespace);
+    check(shadowed->ok(), "custom operator namespace fixture did not compile");
+    const auto unproven = opt::optimize(shadowed->model, nullptr, options);
+    check(std::none_of(unproven.rules.begin(), unproven.rules.end(), [](const auto &item) {
+      return item.rule == "HepFilterIntegerBounds";
+    }), "integer-bound rule assumed built-in operators could not be shadowed");
     options.filterPushdown = false;
     const auto disabled = opt::optimize(parsed->model, nullptr, options);
     check(std::none_of(disabled.rules.begin(), disabled.rules.end(), [](const auto &item) {

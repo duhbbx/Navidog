@@ -1780,6 +1780,11 @@ int main() {
       auto catalog = fixture();
       catalog.objects.push_back({CatalogObjectKind::Schema, "app", {}, "archive", {}, {}});
       expect(complete(pg, "SET LOCAL sear|"), "search_path", CompletionKind::Keyword);
+      expect(complete(pg, "SET LOCAL statem|"), "statement_timeout", CompletionKind::Keyword);
+      expect(complete(pg, "SET jit TO OF|"), "OFF", CompletionKind::Keyword);
+      expect(complete(pg, "SET TIME ZONE INTER|"), "INTERVAL", CompletionKind::Keyword);
+      expect(complete(pg, "SHOW serv|"), "server_version", CompletionKind::Keyword);
+      expect(complete(pg, "RESET A|"), "ALL", CompletionKind::Keyword);
       expect(complete(pg, "SET search_path TO arch|", &catalog), "archive", CompletionKind::Schema);
       expect(complete(pg, "SET search_path TO DEFA|", &catalog), "DEFAULT", CompletionKind::Keyword);
       expect(complete(pg, "SELECT 'dog' SIMILAR T|"), "TO", CompletionKind::Keyword);
@@ -4906,6 +4911,11 @@ int main() {
       indexed.columns={{"ACCOUNT_ID",ValueType::Integer},{"DISPLAY_NAME",ValueType::String}};
       MemoryCatalog oracleCatalog;
       oracleCatalog.tables.push_back(indexed);
+      const std::string domain = "CREATE INDEX idx ON index_source (display_name) ";
+      expect(complete(Dialect::Oracle, domain + "INDEXT|", &oracleCatalog), "INDEXTYPE IS", CompletionKind::Keyword);
+      expect(complete(Dialect::Oracle, domain + "INDEXTYPE IS CTXSYS.CON|", &oracleCatalog), "CONTEXT", CompletionKind::Type);
+      expect(complete(Dialect::Oracle, domain + "INDEXTYPE IS CTXSYS.CONTEXT FILTER BY ACC|", &oracleCatalog),
+             "ACCOUNT_ID", CompletionKind::Column);
       for (const auto &[dialect,prefix]:std::vector<std::pair<Dialect,std::string>>{
           {my,"CREATE INDEX idx ON index_source ("},
           {pg,"CREATE UNIQUE INDEX idx ON index_source USING btree ("},

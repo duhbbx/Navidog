@@ -1566,6 +1566,13 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
       d.keys.push_back(key);
     } while (eat(","));
     expect(")");
+    if (g.oracle && context_.options.extension == SqlExtension::None) {
+      if (completionNameAhead()) nameCompletionProbe_->keywords = {"INDEXTYPE IS"};
+      if (at("INDEXTYPE")) {
+        oracleDomainIndex(d);
+        return;
+      }
+    }
     if (d.mysqlSpecialIndex) mysqlSpecialIndexOptions(*d.mysqlSpecialIndex);
     if (g.oceanbase && (at("LOCAL") || at("GLOBAL"))) {
       d.indexScope = eat("LOCAL") ? IndexScope::Local : IndexScope::Global;

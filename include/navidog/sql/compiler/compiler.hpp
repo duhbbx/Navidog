@@ -867,7 +867,8 @@ enum class StatementKind {
   Db2SetIsolation,
   Db2SetPath,
   PostgresSearchPath,
-  MySqlSetVariables
+  MySqlSetVariables,
+  PostgresRuntimeSetting
 };
 enum class MySqlSetTargetKind { UserVariable, SystemVariable, DoubleAtSystemVariable };
 enum class MySqlSetScope { Implicit, Session, Global, Persist, PersistOnly };
@@ -886,6 +887,24 @@ struct PgSearchPath {
   PgSearchPathAction action = PgSearchPathAction::Set;
   bool useDefault = false;
   std::vector<PgSearchPathEntry> schemas;
+};
+enum class PgSettingAction { Set, SetLocal, Reset, Show };
+enum class PgSettingForm { Parameter, All, TimeZone };
+enum class PgSettingValueKind { Text, Number, Interval, Default, EmptyList };
+enum class PgSettingIntervalFields { Unspecified, Hour, HourToMinute };
+struct PgSettingValue {
+  PgSettingValueKind kind = PgSettingValueKind::Text;
+  std::string value;
+  SourceRange origin;
+  PgSettingIntervalFields intervalFields = PgSettingIntervalFields::Unspecified;
+  std::optional<int> intervalPrecision = {};
+};
+struct PgRuntimeSetting {
+  PgSettingAction action = PgSettingAction::Set;
+  PgSettingForm form = PgSettingForm::Parameter;
+  std::vector<std::string> parameter;
+  SourceRange parameterOrigin;
+  std::vector<PgSettingValue> values;
 };
 enum class Db2SchemaValueKind { Identifier, String, Authorization, HostVariable };
 struct Db2SchemaSetting {
@@ -1890,6 +1909,27 @@ struct MySqlAlterDirective {
   std::variant<MySqlAlterAlgorithm, MySqlAlterLock> value;
   SourceRange origin;
 };
+enum class OracleIndexParallelism { Unspecified, Serial, DefaultDegree, ExplicitDegree };
+template <class Name, class Qualified> struct BasicOracleDomainIndex {
+  struct Partition {
+    Name name;
+    std::optional<std::string> parameters = {};
+    SourceRange origin;
+  };
+  struct OrderColumn {
+    ExprId column = 0;
+    bool descending = false;
+  };
+  Qualified type;
+  std::optional<std::string> parameters = {};
+  std::vector<Partition> partitions;
+  std::vector<ExprId> filterColumns;
+  std::vector<OrderColumn> orderColumns;
+  OracleIndexParallelism parallelism = OracleIndexParallelism::Unspecified;
+  unsigned degree = 0;
+  bool local = false, online = false, unusable = false;
+  SourceRange origin;
+};
 template <class Name, class Qualified> struct BasicDdl {
   ObjectKind object = ObjectKind::Table;
   Qualified name, indexedTable, likeTable, indexMethod;
@@ -1903,6 +1943,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::vector<StandaloneIndexElement<Qualified>> keys;
   std::vector<typename ConflictTarget<Qualified>::Option> postgresIndexStorage;
   std::optional<bool> postgresIndexNullsDistinct;
+  std::shared_ptr<const BasicOracleDomainIndex<Name, Qualified>> oracleDomainIndex = {};
   bool postgresIndexConcurrently = false, postgresIndexOnly = false, postgresIndexDescendants = false;
   std::optional<BasicMySqlSpecialIndex<Name>> mysqlSpecialIndex;
   std::optional<MySqlIndexVisibility> mysqlIndexVisibility;
@@ -2053,6 +2094,7 @@ struct Statement {
   std::shared_ptr<const std::vector<OracleSessionSetting>> oracleSession;
   std::shared_ptr<const Db2SchemaSetting> db2Schema;
   std::shared_ptr<const PgSearchPath> postgresSearchPath = {};
+  std::shared_ptr<const PgRuntimeSetting> postgresRuntimeSetting = {};
   std::shared_ptr<const std::vector<MySqlSetTarget>> mysqlSetTargets = {}; // Values are in arguments. Zero means DEFAULT.
   std::shared_ptr<const Db2PathSetting> db2SetPath = {};
   std::optional<OracleRoutineAlterSyntax> oracleRoutineAlter;
@@ -2545,6 +2587,7 @@ struct ModelStatement {
   std::shared_ptr<const std::vector<OracleSessionSetting>> oracleSession;
   std::shared_ptr<const Db2SchemaSetting> db2Schema;
   std::shared_ptr<const PgSearchPath> postgresSearchPath = {};
+  std::shared_ptr<const PgRuntimeSetting> postgresRuntimeSetting = {};
   std::shared_ptr<const std::vector<MySqlSetTarget>> mysqlSetTargets = {};
   std::shared_ptr<const Db2PathSetting> db2SetPath = {};
   std::optional<ModelOracleRoutineAlter> oracleRoutineAlter;

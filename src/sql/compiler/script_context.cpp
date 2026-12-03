@@ -60,9 +60,11 @@ struct ScriptContext::Impl {
     bool unknown = false;
   };
   PgPathState pgSessionPath, pgEffectivePath;
+  bool pgSessionPrincipalUnknown = false, pgEffectivePrincipalUnknown = false;
   struct Checkpoint {
     std::size_t relationEdits, objectEdits, routines, bytes, cursorGeneration;
     PgPathState pgSessionPath, pgEffectivePath;
+    bool pgSessionPrincipalUnknown, pgEffectivePrincipalUnknown;
   };
   struct Savepoint {
     std::string name;
@@ -112,7 +114,7 @@ struct ScriptContext::Impl {
   }
   Checkpoint checkpoint() const {
     return {relationUndo.size(), objectUndo.size(), routines.size(), bytes, cursorGeneration,
-            pgSessionPath, pgEffectivePath};
+            pgSessionPath, pgEffectivePath, pgSessionPrincipalUnknown, pgEffectivePrincipalUnknown};
   }
   void begin(bool fromSavepoint = false) {
     if (!transactionStart) {
@@ -127,6 +129,8 @@ struct ScriptContext::Impl {
     bytes = state.bytes;
     pgSessionPath = std::move(state.pgSessionPath);
     pgEffectivePath = std::move(state.pgEffectivePath);
+    pgSessionPrincipalUnknown = state.pgSessionPrincipalUnknown;
+    pgEffectivePrincipalUnknown = state.pgEffectivePrincipalUnknown;
     for (auto &[name, cursor] : cursors) {
       (void)name;
       if (cursor.generation > state.cursorGeneration) cursor.open = false;
@@ -134,6 +138,7 @@ struct ScriptContext::Impl {
   }
   void finish() {
     pgEffectivePath = pgSessionPath;
+    pgEffectivePrincipalUnknown = pgSessionPrincipalUnknown;
     transactionStart.reset();
     savepoints.clear();
     relationUndo.clear();
@@ -192,7 +197,7 @@ struct ScriptContext::Impl {
     if (kind == CatalogObjectKind::Index && mysql(dialect)) object.name = fold(std::move(object.name));
     return {kind, std::move(object), tableOwned ? canonical(parent) : std::string{}};
   }
-  bool baseCurrent() const { return inherited && base && base->current(); }
+  bool baseCurrent() const { return inherited && !pgEffectivePrincipalUnknown && base && base->current(); }
   std::optional<Diagnostic> put(Key key, DeclaredRelation relation,
                                 SourceRange origin, std::size_t objectBytes = 0) {
     std::size_t charge =
@@ -447,7 +452,8 @@ NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext resu
   if (d->dialect == Dialect::TiDB) result.tiDbReadContext = d->names.tiDbReadContext;
   if (d->dialect == Dialect::PostgreSQL) {
     result.postgresSearchPath = d->pgEffectivePath.entries;
-    result.postgresSearchPathUnknown = d->pgEffectivePath.unknown;
+    result.postgresSearchPathUnknown = d->pgEffectivePath.unknown ||
+        (d->pgEffectivePrincipalUnknown && !result.postgresSearchPath);
     if (result.postgresSearchPath || result.postgresSearchPathUnknown) {
       result.schema.clear();
       if (result.postgresSearchPath) {
@@ -899,6 +905,20 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     d->pgEffectivePath = useDefault ? Impl::PgPathState{{}, true} :
         Impl::PgPathState{std::shared_ptr<const std::vector<PgSearchPathEntry>>(setting, &setting->schemas), false};
     if (!local) d->pgSessionPath = d->pgEffectivePath;
+    return {};
+  }
+  if (const auto &setting = q.postgresRuntimeSetting) {
+    const bool local = setting->action == PgSettingAction::SetLocal;
+    if (setting->action == PgSettingAction::Show || (local && !d->transactionStart)) return {};
+    if (setting->action == PgSettingAction::Reset && setting->form == PgSettingForm::All)
+      d->pgSessionPath = d->pgEffectivePath = Impl::PgPathState{{}, true};
+    if (setting->parameter.size() == 1) {
+      const auto parameter = asciiUpper(setting->parameter.front());
+      if (parameter == "ROLE" || parameter == "SESSION_AUTHORIZATION") {
+        d->pgEffectivePrincipalUnknown = true;
+        if (!local) d->pgSessionPrincipalUnknown = true;
+      }
+    }
     return {};
   }
   if (q.db2SetPath) return observeDb2Path(d->names, *q.db2SetPath);

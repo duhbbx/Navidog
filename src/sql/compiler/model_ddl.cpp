@@ -51,6 +51,10 @@ void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
     work.push_back(key.expression);
     work.push_back(key.prefixLength);
   }
+  if (d.oracleDomainIndex) {
+    for (const auto column : d.oracleDomainIndex->filterColumns) work.push_back(column);
+    for (const auto &order : d.oracleDomainIndex->orderColumns) work.push_back(order.column);
+  }
   for (const auto &point : d.yugabyteSplitPoints)
     for (const auto &bound : point.bounds) work.push_back(bound.expression);
   for (const auto &index:d.tableIndexes) indexKeys(index);
@@ -233,6 +237,23 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
   out.postgresIndexConcurrently = in.postgresIndexConcurrently;
   out.postgresIndexOnly = in.postgresIndexOnly;
   out.postgresIndexDescendants = in.postgresIndexDescendants;
+  if (in.oracleDomainIndex) {
+    const auto &source = *in.oracleDomainIndex;
+    auto index = std::make_shared<BasicOracleDomainIndex<std::string, std::vector<std::string>>>();
+    index->type = qualified(source.type);
+    index->parameters = source.parameters;
+    index->parallelism = source.parallelism;
+    index->degree = source.degree;
+    index->local = source.local;
+    index->online = source.online;
+    index->unusable = source.unusable;
+    index->origin = source.origin;
+    for (const auto &partition : source.partitions)
+      index->partitions.push_back({name(partition.name), partition.parameters, partition.origin});
+    for (const auto column : source.filterColumns) index->filterColumns.push_back(id(column));
+    for (const auto &order : source.orderColumns) index->orderColumns.push_back({id(order.column), order.descending});
+    out.oracleDomainIndex = std::move(index);
+  }
   out.mysqlSpecialIndex = lowerSpecialIndex(in.mysqlSpecialIndex);
   out.mysqlIndexVisibility = in.mysqlIndexVisibility;
   for (const auto &index : in.tableIndexes)

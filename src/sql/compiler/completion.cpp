@@ -1494,7 +1494,7 @@ class Completer {
         const auto &q = parsed->model.queries.at(root - 1);
         if (q.origin.end > localBegin)
           continue;
-        if (q.ddl || q.transaction || q.role || q.mysqlHandler || q.mysqlSetTargets || q.oracleSession || q.postgresSearchPath ||
+        if (q.ddl || q.transaction || q.role || q.mysqlHandler || q.mysqlSetTargets || q.oracleSession || q.postgresSearchPath || q.postgresRuntimeSetting ||
             q.db2Schema || q.db2SetPath || q.db2SetIsolation || q.kind == StatementKind::Call) {
           if (auto error = context->observe(parsed->model, root)) {
             result.diagnostics.push_back(*error);
@@ -6597,10 +6597,28 @@ class Completer {
         return;
       }
       const bool set = wordAt(before, 0, "SET");
+      const bool show = wordAt(before, 0, "SHOW");
       if (before.size() == 1 || (set && before.size() == 2 &&
           (wordAt(before, 1, "LOCAL") || wordAt(before, 1, "SESSION")))) {
-        add("search_path", set ? "search_path TO " : "search_path", "PostgreSQL schema search order",
-            CompletionKind::Keyword, 142);
+        for (const std::string parameter : {"search_path", "application_name", "client_encoding", "datestyle", "enable_seqscan",
+             "idle_in_transaction_session_timeout", "jit", "lock_timeout", "standard_conforming_strings", "statement_timeout", "work_mem"})
+          add(parameter, parameter + (set ? " TO " : ""), "PostgreSQL run-time parameter", CompletionKind::Keyword, 142);
+        add("TIME ZONE", set ? "TIME ZONE " : "TIME ZONE", "PostgreSQL session time zone", CompletionKind::Keyword, 142);
+        if (set) {
+          for (const std::string clause : {"SCHEMA", "ROLE", "NAMES", "SESSION AUTHORIZATION"})
+            add(clause, clause + " ", "PostgreSQL session setting", CompletionKind::Keyword, 142);
+          if (before.size() == 1)
+            for (const std::string scope : {"LOCAL", "SESSION"})
+              add(scope, scope + " ", "PostgreSQL parameter scope", CompletionKind::Keyword, 142);
+        } else {
+          add("ALL", "ALL", "all PostgreSQL run-time parameters", CompletionKind::Keyword, 142);
+          if (show)
+            for (const std::string parameter : {"server_encoding", "server_version"})
+              add(parameter, parameter, "PostgreSQL server information", CompletionKind::Keyword, 142);
+        }
+        expect = Expect::FixedKeywords;
+        punctuationCompletion = true;
+        return;
       }
     }
     if (nameSite.db2SchemaValue) {
@@ -6618,6 +6636,17 @@ class Completer {
       if (qualifier.empty() && !parameterPrefix) {
         if (nameSite.oracleSessionSchema) objects(CatalogObjectKind::Schema);
         else if (!quotedPrefix) keywordChoices = std::move(nameSite.keywords);
+      }
+      return;
+    }
+    if (nameSite.oracleDomainIndexType) {
+      expect = Expect::FixedKeywords;
+      punctuationCompletion = true;
+      if (!parameterPrefix && (qualifier.empty() || (qualifier.size() == 1 && asciiUpper(qualifier.front()) == "CTXSYS"))) {
+        for (const std::string type : {"CONTEXT", "CTXCAT", "CTXRULE"}) {
+          const auto candidate = qualifier.empty() ? "CTXSYS." + type : type;
+          add(candidate, candidate, "Oracle Text index type", CompletionKind::Type, 145);
+        }
       }
       return;
     }

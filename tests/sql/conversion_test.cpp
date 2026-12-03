@@ -690,6 +690,18 @@ int main() {
               "Oracle sequence references did not round trip");
       require(!convertSql(ora, Dialect::PostgreSQL, source).ok(),
               "Oracle sequence values must not silently become PostgreSQL columns");
+      const std::string index = "CREATE INDEX idx_text ON documents (content) INDEXTYPE IS CTXSYS.CONTEXT "
+          "FILTER BY category ORDER BY created_at DESC LOCAL (PARTITION p1 PARAMETERS ('SYNC (MANUAL)')) "
+          "PARALLEL 4 PARAMETERS ('SYNC (EVERY ''SYSDATE+1'')');";
+      const auto domain = compile(ora, index);
+      require(domain->ok() && dumpModel(*domain).find("oracleDomainIndex") != std::string::npos,
+              "Oracle domain index clauses did not reach the model");
+      const auto domainSql = convertSql(ora, ora, index);
+      require(domainSql.ok() && domainSql.sql.find("INDEXTYPE IS \"CTXSYS\".\"CONTEXT\"") != std::string::npos &&
+                  domainSql.sql.find("SYNC (EVERY ''SYSDATE+1'')") != std::string::npos && compile(ora, domainSql.sql)->ok(),
+              "Oracle domain index failed to preserve its type and cartridge parameters");
+      require(!convertSql(ora, Dialect::PostgreSQL, index).ok(),
+              "a domain index cannot be translated as an ordinary PostgreSQL index");
     }
     {
       constexpr auto pg = Dialect::PostgreSQL;
@@ -702,6 +714,17 @@ int main() {
       require(path.ok() && path.sql.find("'a, b', 'pg_temp', 123") != std::string::npos &&
                   compile(pg, path.sql)->ok(), "PostgreSQL search_path must preserve numeric and literal list entries");
       require(!convertSql(pg, Dialect::MySQL, pathSource).ok(), "a PostgreSQL search path cannot become MySQL USE");
+      const std::string settings =
+          "BEGIN; SET LOCAL statement_timeout = '5s'; SET datestyle TO ISO, DMY; "
+          "SET app.flag TO -1.25; SET TIME ZONE INTERVAL '-08:00' HOUR TO MINUTE; "
+          "SET TIME ZONE -7; SHOW TIME ZONE; SET NAMES 'UTF8'; RESET app.flag; "
+          "SHOW ALL; RESET ALL; SET SESSION AUTHORIZATION DEFAULT; SET ROLE NONE; COMMIT;";
+      const auto settingsSql = convertSql(pg, pg, settings);
+      require(settingsSql.ok() && settingsSql.sql.find("SET LOCAL \"statement_timeout\" TO '5s'") != std::string::npos &&
+                  settingsSql.sql.find("\"app\".\"flag\" TO -1.25") != std::string::npos &&
+                  settingsSql.sql.find("INTERVAL '-08:00' HOUR TO MINUTE") != std::string::npos &&
+                  compile(pg, settingsSql.sql)->ok(), "PostgreSQL session settings lost their native forms");
+      require(!convertSql(pg, Dialect::MySQL, settings).ok(), "PostgreSQL configuration leaked into another dialect");
       const auto commaLateral = convertSql(pg, pg,
           "SELECT x.next_id FROM (SELECT 4 AS id) AS items, LATERAL (SELECT items.id + 1 AS next_id) AS x;");
       require(commaLateral.ok() && commaLateral.sql.find(", LATERAL (") != std::string::npos &&

@@ -1,0 +1,33 @@
+catalog documents <<DDL
+CREATE TABLE documents (id NUMBER, category NUMBER, body VARCHAR2(200));
+DDL
+
+case oracle-text-composite-index valid catalog=documents <<SQL
+CREATE INDEX documents_idx ON documents (body) INDEXTYPE IS CTXSYS.CONTEXT
+  FILTER BY category ORDER BY id DESC PARAMETERS ('SYNC (ON COMMIT)');
+SQL
+
+case domain-local-partitions valid <<SQL
+CREATE INDEX documents_idx ON documents (body) INDEXTYPE IS custom.implementation
+  LOCAL (PARTITION p1 PARAMETERS (q'[label ''one'']'), PARTITION p2) PARALLEL 4;
+SQL
+
+case unknown-domain-filter-column semantic-error UnknownColumn catalog=documents <<SQL
+CREATE INDEX documents_idx ON documents (body) INDEXTYPE IS CTXSYS.CONTEXT FILTER BY missing;
+SQL
+
+case unique-domain-index semantic-error InvalidQueryShape catalog=documents <<SQL
+CREATE UNIQUE INDEX documents_idx ON documents (body) INDEXTYPE IS CTXSYS.CONTEXT;
+SQL
+
+case two-domain-keys semantic-error InvalidQueryShape catalog=documents <<SQL
+CREATE INDEX documents_idx ON documents (body, id) INDEXTYPE IS CTXSYS.CONTEXT;
+SQL
+
+case numeric-document-column semantic-error InvalidQueryShape catalog=documents <<SQL
+CREATE INDEX documents_idx ON documents (id) INDEXTYPE IS CTXSYS.CONTEXT;
+SQL
+
+case invalid-cartridge-parameter syntax-error ExpectedToken <<SQL
+CREATE INDEX documents_idx ON documents (body) INDEXTYPE IS CTXSYS.CONTEXT PARAMETERS (1);
+SQL

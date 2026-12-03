@@ -235,6 +235,10 @@ class Printer {
     }
     return i == value.size();
   }
+  bool signedNumeric(std::string_view value) const {
+    if (!value.empty() && (value.front() == '+' || value.front() == '-')) value.remove_prefix(1);
+    return numeric(value);
+  }
   void literal(const std::string &value, bool unicode = false) {
     if (unicode) {
       if (!mssql())
@@ -3632,6 +3636,8 @@ class Printer {
     if (mssql() || pg()) returning(q);
   }
   void ddl(const ModelStatement &);
+  void oracleDomainIndex(const ModelStatement &,
+                         const BasicOracleDomainIndex<std::string, std::vector<std::string>> &);
   void writeIsolation(const ModelStatement &q) {
     if (!q.db2WriteIsolation) return;
     const auto level = db2IsolationName(*q.db2WriteIsolation->level);
@@ -4089,10 +4095,65 @@ public:
         else if (setting.schemas.empty()) put("NULL");
         else separated(setting.schemas, [&](const auto &entry) {
           if (!entry.numeric) literal(entry.name);
-          else if (numeric(entry.name)) put(entry.name);
+          else if (signedNumeric(entry.name)) put(entry.name);
           else fail("invalid numeric search_path value", DiagnosticCode::InvalidQueryShape);
         });
       }
+      break;
+    }
+    case StatementKind::PostgresRuntimeSetting: {
+      if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !q.postgresRuntimeSetting)
+        fail("the run-time setting requires native PostgreSQL session semantics");
+      const auto &setting = *q.postgresRuntimeSetting;
+      const bool set = setting.action == PgSettingAction::Set || setting.action == PgSettingAction::SetLocal;
+      const bool zone = setting.form == PgSettingForm::TimeZone;
+      if (setting.action == PgSettingAction::Show) put("SHOW ");
+      else if (setting.action == PgSettingAction::Reset) put("RESET ");
+      else put(setting.action == PgSettingAction::SetLocal ? "SET LOCAL " : "SET ");
+      if (setting.form == PgSettingForm::All) {
+        if (set) fail("invalid PostgreSQL ALL assignment", DiagnosticCode::InvalidQueryShape);
+        put("ALL");
+        break;
+      }
+      if (zone) put("TIME ZONE");
+      else {
+        if (setting.parameter.empty()) fail("missing PostgreSQL parameter name", DiagnosticCode::InvalidQueryShape);
+        name(setting.parameter);
+      }
+      if (!set) break;
+      put(zone ? " " : " TO ");
+      if (setting.values.empty() || (zone && setting.values.size() != 1))
+        fail("invalid PostgreSQL parameter value count", DiagnosticCode::InvalidQueryShape);
+      separated(setting.values, [&](const PgSettingValue &value) {
+        switch (value.kind) {
+        case PgSettingValueKind::Text:
+          literal(value.value);
+          break;
+        case PgSettingValueKind::Number:
+          if (!signedNumeric(value.value)) fail("invalid PostgreSQL setting number", DiagnosticCode::InvalidQueryShape);
+          put(value.value);
+          break;
+        case PgSettingValueKind::Default:
+        case PgSettingValueKind::EmptyList:
+          if (setting.values.size() != 1 || (zone && value.kind == PgSettingValueKind::EmptyList))
+            fail("invalid PostgreSQL default or empty-list setting", DiagnosticCode::InvalidQueryShape);
+          put(value.kind == PgSettingValueKind::Default ? "DEFAULT" : "NULL");
+          break;
+        case PgSettingValueKind::Interval:
+          if (!zone) fail("interval setting requires SET TIME ZONE", DiagnosticCode::InvalidQueryShape);
+          put("INTERVAL");
+          if (value.intervalPrecision) {
+            if (*value.intervalPrecision < 0 || value.intervalFields != PgSettingIntervalFields::Unspecified)
+              fail("invalid PostgreSQL time zone interval precision", DiagnosticCode::InvalidQueryShape);
+            put("(" + std::to_string(*value.intervalPrecision) + ")");
+          }
+          put(" ");
+          literal(value.value);
+          if (value.intervalFields == PgSettingIntervalFields::Hour) put(" HOUR");
+          else if (value.intervalFields == PgSettingIntervalFields::HourToMinute) put(" HOUR TO MINUTE");
+          break;
+        }
+      });
       break;
     }
     case StatementKind::Db2SetSchema: {
@@ -5579,6 +5640,55 @@ void Printer::partitionDefinitions(const ModelStatement &q,
   });
   put(")");
 }
+void Printer::oracleDomainIndex(const ModelStatement &q,
+                                const BasicOracleDomainIndex<std::string, std::vector<std::string>> &index) {
+  if (!oracle() || program.sourceDialect != Dialect::Oracle || program.sourceExtension != SqlExtension::None)
+    fail("Oracle domain index options require native cartridge semantics");
+  if (index.type.empty() || index.type.size() > 2 || (!index.local && !index.partitions.empty()))
+    fail("invalid Oracle domain index shape", DiagnosticCode::InvalidQueryShape);
+  const auto parameters = [&](const std::string &value) {
+    put(" PARAMETERS (");
+    literal(value);
+    put(")");
+  };
+  put(" INDEXTYPE IS ");
+  name(index.type);
+  if (index.online) put(" ONLINE");
+  if (!index.filterColumns.empty()) {
+    put(" FILTER BY ");
+    separated(index.filterColumns, [&](auto column) { expr(q, column); });
+  }
+  if (!index.orderColumns.empty()) {
+    put(" ORDER BY ");
+    separated(index.orderColumns, [&](const auto &order) {
+      expr(q, order.column);
+      if (order.descending) put(" DESC");
+    });
+  }
+  if (index.local) {
+    put(" LOCAL");
+    if (!index.partitions.empty()) {
+      put(" (");
+      separated(index.partitions, [&](const auto &partition) {
+        put("PARTITION ");
+        identifier(partition.name);
+        if (partition.parameters) parameters(*partition.parameters);
+      });
+      put(")");
+    }
+  }
+  switch (index.parallelism) {
+  case OracleIndexParallelism::Unspecified: break;
+  case OracleIndexParallelism::Serial: put(" NOPARALLEL"); break;
+  case OracleIndexParallelism::DefaultDegree: put(" PARALLEL"); break;
+  case OracleIndexParallelism::ExplicitDegree:
+    if (!index.degree) fail("invalid Oracle index parallel degree", DiagnosticCode::InvalidQueryShape);
+    put(" PARALLEL " + std::to_string(index.degree));
+    break;
+  }
+  if (index.parameters) parameters(*index.parameters);
+  if (index.unusable) put(" UNUSABLE");
+}
 void Printer::ddl(const ModelStatement &q) {
   if (q.oracleRoutineAlter) {
     const auto &alter = *q.oracleRoutineAlter;
@@ -6028,6 +6138,10 @@ void Printer::ddl(const ModelStatement &q) {
         }
       });
       put(")");
+      if (d.oracleDomainIndex) {
+        oracleDomainIndex(q, *d.oracleDomainIndex);
+        break;
+      }
       if (d.mysqlIndexMethod != TableIndexMethod::Default) {
         if (dialect != Dialect::TiDB || program.sourceDialect != Dialect::TiDB)
           fail("TiDB index methods require an explicit target index mapping");

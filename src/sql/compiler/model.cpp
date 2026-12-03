@@ -360,6 +360,7 @@ public:
     m.oracleSession = s.oracleSession;
     m.db2Schema = s.db2Schema;
     m.postgresSearchPath = s.postgresSearchPath;
+    m.postgresRuntimeSetting = s.postgresRuntimeSetting;
     m.mysqlSetTargets = s.mysqlSetTargets;
     if (m.mysqlSetTargets) {
       m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
@@ -3005,6 +3006,10 @@ public:
         bindDdl(key.expression, true);
         bindDdl(key.prefixLength, false);
       }
+      if (ddl.oracleDomainIndex) {
+        for (const auto column : ddl.oracleDomainIndex->filterColumns) bindDdl(column, true);
+        for (const auto &order : ddl.oracleDomainIndex->orderColumns) bindDdl(order.column, true);
+      }
       for (const auto &index:ddl.tableIndexes) {
         bindDdl(index.predicate, true);
         for (const auto &key:index.keys) {
@@ -3095,6 +3100,25 @@ public:
     if (statement.postgresSearchPath && statement.postgresSearchPath->action == PgSearchPathAction::Show) {
       auto definition = std::make_shared<TableDefinition>();
       definition->columns.push_back({"search_path", ValueType::String});
+      return definition;
+    }
+    if (statement.postgresRuntimeSetting && statement.postgresRuntimeSetting->action == PgSettingAction::Show) {
+      const auto &setting = *statement.postgresRuntimeSetting;
+      auto definition = std::make_shared<TableDefinition>();
+      if (setting.form == PgSettingForm::All) {
+        definition->columns = {{"name", ValueType::String}, {"setting", ValueType::String}, {"description", ValueType::String}};
+      } else {
+        std::string columnName;
+        for (const auto &part : setting.parameter) {
+          if (!columnName.empty()) columnName += '.';
+          columnName += part;
+        }
+        const auto upper = asciiUpper(columnName);
+        if (upper == "TIMEZONE") columnName = "TimeZone";
+        if (upper == "DATESTYLE") columnName = "DateStyle";
+        if (upper == "INTERVALSTYLE") columnName = "IntervalStyle";
+        definition->columns.push_back({std::move(columnName), ValueType::String});
+      }
       return definition;
     }
     if (statement.mysqlHandler && statement.mysqlHandler->action == MySqlHandlerAction::Read)

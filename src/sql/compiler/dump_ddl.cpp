@@ -585,6 +585,45 @@ public:
       key("indexStorage");
       indexOptions(d.postgresIndexStorage);
     }
+    if (d.oracleDomainIndex) {
+      const auto &index = *d.oracleDomainIndex;
+      key("oracleDomainIndex");
+      out << "{\"type\":"; list(index.type);
+      key("range"); range(index.origin);
+      key("local"); value(index.local);
+      key("online"); value(index.online);
+      key("unusable"); value(index.unusable);
+      key("parallelism"); out << int(index.parallelism);
+      if (index.degree) { key("degree"); out << index.degree; }
+      if (index.parameters) { key("parameters"); value(*index.parameters); }
+      key("filterColumns"); out << '[';
+      for (std::size_t i = 0; i < index.filterColumns.size(); ++i) {
+        if (i) out << ',';
+        out << index.filterColumns[i];
+      }
+      out << ']';
+      key("orderColumns"); out << '[';
+      bool comma = false;
+      for (const auto &order : index.orderColumns) {
+        if (comma) out << ',';
+        comma = true;
+        out << "{\"column\":" << order.column;
+        key("descending"); value(order.descending);
+        out << '}';
+      }
+      out << ']';
+      key("partitions"); out << '[';
+      comma = false;
+      for (const auto &partition : index.partitions) {
+        if (comma) out << ',';
+        comma = true;
+        out << "{\"name\":"; value(partition.name);
+        key("range"); range(partition.origin);
+        if (partition.parameters) { key("parameters"); value(*partition.parameters); }
+        out << '}';
+      }
+      out << "]}";
+    }
     if (d.mysqlSpecialIndex) mysqlSpecialIndex(*d.mysqlSpecialIndex);
     if (d.mysqlIndexVisibility) mysqlIndexVisibility(*d.mysqlIndexVisibility);
     key("tableIndexes");

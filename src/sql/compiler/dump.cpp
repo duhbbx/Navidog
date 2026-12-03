@@ -1407,6 +1407,27 @@ void postgresSearchPathJson(std::ostream &out, const std::shared_ptr<const PgSea
   }
   out << "]}";
 }
+void postgresRuntimeSettingJson(std::ostream &out, const std::shared_ptr<const PgRuntimeSetting> &setting) {
+  if (!setting) return;
+  out << ",\"postgresRuntimeSetting\":{\"action\":" << int(setting->action) << ",\"form\":" << int(setting->form)
+      << ",\"parameter\":";
+  strings(out, setting->parameter);
+  out << ",\"range\":";
+  range(out, setting->parameterOrigin);
+  out << ",\"values\":[";
+  bool comma = false;
+  for (const auto &value : setting->values) {
+    if (comma) out << ',';
+    comma = true;
+    out << "{\"kind\":" << int(value.kind) << ",\"value\":" << json(value.value) << ",\"range\":";
+    range(out, value.origin);
+    if (value.kind == PgSettingValueKind::Interval)
+      out << ",\"intervalFields\":" << int(value.intervalFields);
+    if (value.intervalPrecision) out << ",\"intervalPrecision\":" << *value.intervalPrecision;
+    out << '}';
+  }
+  out << "]}";
+}
 void mysqlSetVariablesJson(std::ostream &out, const std::shared_ptr<const std::vector<MySqlSetTarget>> &targets,
                            const std::vector<ExprId> &values) {
   if (!targets) return;
@@ -2146,8 +2167,9 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   transactionJson(out, s.transaction, [&](const auto &n) { names(out, c, {n}); });
   oracleSessionJson(out, s.oracleSession);
   db2SchemaJson(out, s.db2Schema);
-    postgresSearchPathJson(out, s.postgresSearchPath);
-    mysqlSetVariablesJson(out, s.mysqlSetTargets, s.arguments);
+  postgresSearchPathJson(out, s.postgresSearchPath);
+  postgresRuntimeSettingJson(out, s.postgresRuntimeSetting);
+  mysqlSetVariablesJson(out, s.mysqlSetTargets, s.arguments);
   db2PathJson(out, s.db2SetPath);
   oracleRoutineAlterJson(out, s.oracleRoutineAlter, [&](const auto &n) { names(out, c, n); });
   preparedJson(out, c, s.prepared, s.source, [&](const auto &n) { names(out, c, {n}); });
@@ -2441,6 +2463,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     oracleSessionJson(out, m.oracleSession);
     db2SchemaJson(out, m.db2Schema);
     postgresSearchPathJson(out, m.postgresSearchPath);
+    postgresRuntimeSettingJson(out, m.postgresRuntimeSetting);
     mysqlSetVariablesJson(out, m.mysqlSetTargets, m.arguments);
     db2PathJson(out, m.db2SetPath);
     oracleRoutineAlterJson(out, m.oracleRoutineAlter, [&](const auto &n) { strings(out, n); });

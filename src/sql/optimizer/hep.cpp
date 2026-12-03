@@ -4008,6 +4008,12 @@ class HepPlanner {
   };
   std::optional<JoinComparison> transitiveComparison(ExpressionRef ref) {
     using namespace compiler;
+    const auto &names = modelQuery(plan, ref.query).context;
+    if (names.postgresSearchPathUnknown) return {};
+    if (const auto &path = names.postgresSearchPath) {
+      const auto catalog = std::find_if(path->begin(), path->end(), [](const auto &entry) { return entry.name == "pg_catalog"; });
+      if (catalog != path->end() && catalog != path->begin()) return {};
+    }
     const auto &expr = modelExpression(plan, ref);
     const auto &op = expr.value;
     if (expr.kind != ExprKind::Binary || expr.operands.size() != 2 ||

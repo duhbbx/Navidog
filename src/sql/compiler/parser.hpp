@@ -197,6 +197,7 @@ struct NameCompletionProbe {
   bool oracleSessionSchema = false;
   bool db2SchemaValue = false, db2PathValue = false;
   bool postgresSearchPathSchema = false;
+  bool oracleDomainIndexType = false;
   bool mySqlExplainDatabase = false;
   bool oracleTransactionOptions = false;
   bool oracleTransactionName = false;
@@ -505,6 +506,7 @@ private:
   void referenceTail(BasicConstraint<NamePart, QualifiedName> &);
   bool constraintStart() const;
   void columnList(std::vector<NamePart> &);
+  void oracleDomainIndex(DdlSyntax &);
   BasicTableIndex<NamePart> tableIndex(const DdlSyntax &owner,
                                       bool *ifNotExists = nullptr);
   IndexElement mysqlIndexKey(const DdlSyntax &owner, bool special, bool alter = false);

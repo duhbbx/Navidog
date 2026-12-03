@@ -908,6 +908,7 @@ public:
       scalar(key.prefixLength);
     };
     for (const auto &key : ddl.keys) indexKey(key);
+    if (ddl.oracleDomainIndex) validateOracleDomainIndex(q, ddl);
     for (const auto &point : ddl.yugabyteSplitPoints)
       for (const auto &bound : point.bounds) scalar(bound.expression, "tablet split bounds");
     std::set<std::string> indexNames;
@@ -931,6 +932,24 @@ public:
     scalar(ddl.predicate, "index predicates");
     for (const auto &option : ddl.sequenceOptions)
       scalar(option.second);
+  }
+  void validateOracleDomainIndex(const ModelSelect &q, const ModelDdl &ddl) {
+    const auto &index = *ddl.oracleDomainIndex;
+    const auto issue = [&](std::string message) {
+      c.report(DiagnosticCode::InvalidQueryShape, index.origin, std::move(message));
+    };
+    if (ddl.unique) issue("Oracle domain indexes cannot be UNIQUE");
+    if (ddl.keys.size() != 1) {
+      issue("Oracle domain indexes require one base column");
+    } else {
+      const auto &column = expr(q, ddl.keys.front().expression);
+      if (column.kind != ExprKind::Name)
+        report(column, "Oracle domain indexes require a column or object attribute");
+    }
+    std::set<std::string> partitions;
+    for (const auto &partition : index.partitions)
+      if (!partitions.insert(partition.name).second)
+        c.report(DiagnosticCode::DuplicateAlias, partition.origin, "duplicate domain index partition: " + partition.name);
   }
   template<class Key>
   void validateMySqlSpecialIndex(const ModelSelect &q, const BasicMySqlSpecialIndex<std::string> &index,
@@ -1462,6 +1481,17 @@ void validateTypedDialectSemantics(Compilation &c) {
   }
   if (c.dialect == Dialect::Oracle)
     for (const auto &query : c.model.queries) {
+      checkStop(c);
+      if (query.ddl && query.ddl->oracleDomainIndex && query.ddl->keys.size() == 1) {
+        const auto &type = query.ddl->oracleDomainIndex->type;
+        if (type.size() == 2 && type[0] == "CTXSYS" && type[1] == "CONTEXT") {
+          const auto &column = query.expressions.at(query.ddl->keys.front().expression);
+          const auto family = c.model.types.get(column.sqlType).family;
+          if (family == TypeFamily::Integer || family == TypeFamily::Numeric ||
+              family == TypeFamily::Decimal || family == TypeFamily::Floating)
+            c.report(DiagnosticCode::InvalidQueryShape, column.origin, "Oracle Text CONTEXT requires a document column");
+        }
+      }
       if (!query.transaction || !query.transaction->oracleTransactionName) continue;
       const auto &name = *query.transaction->oracleTransactionName;
       // The server character set determines the byte length of non-ASCII names.

@@ -5665,6 +5665,36 @@ void postgresSearchPathContexts() {
   LanguageOptions pg18;
   pg18.postgresMajor = 18;
   CHECK(has(*compile(pg, "SET search_path TO NULL;", pg18), DiagnosticCode::UnsupportedVersion));
+  const auto resetAll = compile(pg,
+      "SET search_path TO archive; BEGIN; RESET ALL; SELECT * FROM items; "
+      "ROLLBACK; SELECT archived_at FROM items;", {}, &catalog, names);
+  success(*resetAll);
+  CHECK(resetAll->model.queries.at(3).context.postgresSearchPathUnknown);
+  CHECK(resetAll->model.queries.back().tables.front().definition->schema == "archive");
+
+  const auto localRole = compile(pg,
+      "BEGIN; SAVEPOINT saved; SET LOCAL ROLE app_user; SELECT * FROM public.items; "
+      "ROLLBACK TO saved; SELECT current_id FROM public.items; "
+      "SET LOCAL SESSION AUTHORIZATION app_user; COMMIT; SELECT current_id FROM public.items;",
+      {}, &catalog, names);
+  success(*localRole);
+  CHECK(!localRole->model.queries.at(3).tables.front().definition);
+  CHECK(localRole->model.queries.at(5).tables.front().definition);
+  CHECK(localRole->model.queries.back().tables.front().definition);
+
+  LanguageOptions describe;
+  describe.describeQueryOutput = true;
+  const auto shown = compile(pg, "SHOW ALL;", describe);
+  success(*shown);
+  CHECK(shown->queryOutput && shown->queryOutput->columns.size() == 3);
+  CHECK(shown->queryOutput->columns.at(2).name == "description");
+  const auto zone = compile(pg, "SHOW TIME ZONE;", describe);
+  success(*zone);
+  CHECK(zone->queryOutput && zone->queryOutput->columns.front().name == "TimeZone");
+  CHECK(!compile(pg, "SET TIME ZONE INTERVAL '3' DAY;")->ok());
+  CHECK(!compile(pg, "SET statement_timeout TO 1 + 2;")->ok());
+  CHECK(!compile(pg, "SET datestyle TO ISO, DEFAULT;")->ok());
+  CHECK(has(*compile(pg, "SET temp_tablespaces TO NULL;", pg18), DiagnosticCode::UnsupportedVersion));
 }
 
 void scriptDeclarationContexts() {
