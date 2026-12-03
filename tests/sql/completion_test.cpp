@@ -1847,6 +1847,13 @@ int main() {
       expect(complete(pg, "WAIT F|"), "FOR LSN", CompletionKind::Keyword);
       expect(complete(pg, "WAIT FOR LSN '0/0' WITH (TIME|)"), "TIMEOUT", CompletionKind::Keyword);
       expect(complete(pg, "WAIT FOR LSN '0/0' WITH (MODE primary_|)"), "primary_flush", CompletionKind::Keyword);
+      expect(complete(Dialect::SQLServer, "SET QUOTED_I|"), "QUOTED_IDENTIFIER", CompletionKind::Keyword);
+      expect(complete(Dialect::SQLServer, "SET NOCOUNT, XACT_|"), "XACT_ABORT", CompletionKind::Keyword);
+      expect(complete(Dialect::SQLServer, "SET STATISTICS IO, T|"), "TIME", CompletionKind::Keyword);
+      expect(complete(Dialect::SQLServer, "SET NOCOUNT OF|"), "OFF", CompletionKind::Keyword);
+      check(complete(Dialect::SQLServer, "SET QUOTED_IDENTIFIER OFF; SELECT \"ab|c\";").suppressed &&
+            complete(Dialect::SQLServer, "SET QUOTED_IDENTIFIER OFF; SELECT \"abc|").suppressed,
+            "SQL Server offered identifiers inside a double-quoted string after a SET option");
       const std::string repackPrefix = "REP";
       check(!find(completeSql(pg, repackPrefix, repackPrefix.size(), nullptr, {}, server18),
                   "REPACK", CompletionKind::Keyword), "PostgreSQL 18 offered the PostgreSQL 19 REPACK command");

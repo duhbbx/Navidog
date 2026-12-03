@@ -1,4 +1,5 @@
 #include "parser.hpp"
+#include "navidog/sql/compiler/script_context.hpp"
 #include <charconv>
 #include <algorithm>
 #include <array>
@@ -247,6 +248,7 @@ const char *statementKindName(StatementKind k) {
   case StatementKind::MySqlSignal:
     return "SIGNAL";
   case StatementKind::MySqlSetVariables:
+  case StatementKind::SqlServerSet:
     return "SET";
   case StatementKind::TiDbRecovery:
     return "RECOVERY";
@@ -441,6 +443,9 @@ static std::unique_ptr<Compilation> compileSource(Dialect d, std::string sql,
                 "source byte limit exceeded");
     return out;
   }
+  if (d == Dialect::SQLServer)
+    if (const auto *script = dynamic_cast<const ScriptContext *>(catalog))
+      script->applyLanguageOptions(options);
   auto out = std::make_unique<Compilation>(d, std::move(sql), options,
                                            std::move(file));
   names.dialect = d;

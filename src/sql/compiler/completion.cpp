@@ -8,6 +8,7 @@
 #include "parser.hpp"
 #include "sql_literal.hpp"
 #include "sqlserver_keywords.hpp"
+#include "sqlserver_session.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
 #include <iterator>
@@ -357,8 +358,17 @@ class Completer {
     std::vector<std::size_t> separators;
     auto normalized = normalizeConversionScript(dialect, source, options.language,
                                                  errors, &separators);
-    if (!errors.empty())
-      return; // Incomplete quotes use the recovery lexer below.
+    if (!errors.empty()) {
+      // A T-SQL double quote can still be an identifier or a string. Recover
+      // the preceding settings before deciding how to complete that token.
+      if (dialect != Dialect::SQLServer || errors.size() != 1) return;
+      const auto &error = errors.front();
+      if (error.message != "unterminated quoted token" || error.range.end != source.size() ||
+          error.range.begin >= cursor || source[error.range.begin] != '"') return;
+      errors.clear();
+      normalized = normalizeConversionScript(dialect, source + '"', options.language, errors, &separators);
+      if (!errors.empty()) return;
+    }
     Compilation lexed(dialect, normalized, options.language,
                       "<completion script>");
     lex(lexed, true, true);
@@ -369,6 +379,7 @@ class Completer {
       if (t.kind != TokenKind::Comment)
         significant.push_back(t);
     auto context = std::make_unique<ScriptContext>(dialect, catalog, names);
+    auto preludeLanguage = options.language;
     std::size_t keepBegin = 0, keepEnd = normalized.size(), count = 0;
     bool inherited = false;
     const auto chargeStatement = [&] {
@@ -396,7 +407,7 @@ class Completer {
       std::size_t end = begin;
       if (isRoutine) {
         chargeStatement();
-        auto previous = parseRoutineForCompletion(dialect, normalized.substr(begin), options.language);
+        auto previous = parseRoutineForCompletion(dialect, normalized.substr(begin), preludeLanguage);
         if (previous.ast.origin.end == 0)
           break;
         end = begin + previous.ast.origin.end;
@@ -406,7 +417,7 @@ class Completer {
         }
         if (previous.ok())
           previous = compileRoutinePrefix(dialect, normalized.substr(begin),
-                                          options.language, context.get(), context->namesAtStatement(names));
+                                          preludeLanguage, context.get(), context->namesAtStatement(names));
         if (previous.ok()) {
           if (context->observe(previous))
             break;
@@ -433,15 +444,17 @@ class Completer {
         }
         chargeStatement();
         auto previous = compile(dialect, normalized.substr(begin, end - begin),
-                                options.language, context.get(), context->namesAtStatement(names));
+                                preludeLanguage, context.get(), context->namesAtStatement(names));
         if (previous->ok()) {
           for (auto root : previous->model.roots) {
-            if (dialect == Dialect::TiDB) rememberTiDbHistory(previous->model.at(root - 1));
+            const auto &statement = previous->model.at(root - 1);
+            if (dialect == Dialect::TiDB) rememberTiDbHistory(statement);
             if (context->observe(previous->model, root)) {
               context->invalidate();
               break;
             }
           }
+          context->applyLanguageOptions(preludeLanguage);
         } else {
           // An unrecognized command may change schemas/session state. Do not
           // expose stale catalog suggestions past that uncertainty.
@@ -467,8 +480,10 @@ class Completer {
     };
     mask(0, keepBegin);
     mask(keepEnd, normalized.size());
+    normalized.resize(source.size());
     clientSeparators = std::move(separators);
     source = std::move(normalized);
+    context->applyLanguageOptions(options.language);
     names = context->namesAtStatement(std::move(names));
     if (inherited) {
       declarations = std::move(context);
@@ -903,8 +918,8 @@ class Completer {
       }
       const bool identifierQuote =
           (ch == '`' && (mysql(dialect) || dialect == Dialect::SQLite)) ||
-          (ch == '"' &&
-           (!mysql(dialect) || options.language.mysqlAnsiQuotes)) ||
+          (ch == '"' && (dialect == Dialect::SQLServer ? options.language.sqlServerQuotedIdentifier
+                                                      : !mysql(dialect) || options.language.mysqlAnsiQuotes)) ||
           (ch == '[' &&
            (dialect == Dialect::SQLServer || dialect == Dialect::SQLite));
       if (identifierQuote) {
@@ -1494,7 +1509,7 @@ class Completer {
         const auto &q = parsed->model.queries.at(root - 1);
         if (q.origin.end > localBegin)
           continue;
-        if (q.ddl || q.transaction || q.role || q.mysqlHandler || q.mysqlSetTargets || q.oracleSession || q.postgresSearchPath || q.postgresRuntimeSetting ||
+        if (q.ddl || q.transaction || q.role || q.mysqlHandler || q.mysqlSetTargets || q.oracleSession || q.sqlServerSet || q.postgresSearchPath || q.postgresRuntimeSetting ||
             q.postgresRepack || q.postgresWalWait ||
             q.db2Schema || q.db2SetPath || q.db2SetIsolation || q.kind == StatementKind::Call) {
           if (auto error = context->observe(parsed->model, root)) {
@@ -6543,6 +6558,31 @@ class Completer {
     }
     return true;
   }
+  bool sqlServerSetGrammar() {
+    if (dialect != Dialect::SQLServer || !wordAt(before, 0, "SET") ||
+        !qualifier.empty() || quotedPrefix || parameterPrefix) return false;
+    const bool statistics = wordAt(before, 1, "STATISTICS");
+    const std::size_t first = statistics ? 2 : 1;
+    if (before.size() > first &&
+        (before[first].kind != TokenKind::Word ||
+         !sqlServerSetSpelling(before[first].value, statistics))) return false;
+    expect = Expect::FixedKeywords;
+    punctuationCompletion = true;
+    if (before.size() == first || isSymbol(before.back(), ",")) {
+      for (const auto &option : sqlServerSetSpellings) {
+        if (option.statistics != statistics) continue;
+        add(std::string(option.name), std::string(option.name) + " ", "SQL Server session option",
+            CompletionKind::Keyword, 145);
+      }
+      if (before.size() == 1) {
+        keywordChoices = {"TRANSACTION ISOLATION LEVEL"};
+        add("STATISTICS", "STATISTICS ", "SQL Server statistics output", CompletionKind::Keyword, 145);
+      }
+    } else if (sqlServerSetSpelling(before.back().value, statistics)) {
+      keywordChoices = {"ON", "OFF"};
+    }
+    return true;
+  }
   void grammar() {
     if (mysql(dialect) && qualifier.empty() && !quotedPrefix && wordAt(before, 0, "SET")) {
       if (prefix.rfind("@", 0) == 0 && before.size() == 1) {
@@ -6749,7 +6789,7 @@ class Completer {
           add(name, spelling(name, quotedPrefix), "DuckDB lambda parameter", CompletionKind::Variable, 185);
       return;
     }
-    if (tiDbAdvisorGrammar() || tiDbExplainGrammar() || tiDbSnapshotGrammar() || oracleFlashbackGrammar() || oraclePaginationGrammar() || mySqlJsonValueGrammar() ||
+    if (sqlServerSetGrammar() || tiDbAdvisorGrammar() || tiDbExplainGrammar() || tiDbSnapshotGrammar() || oracleFlashbackGrammar() || oraclePaginationGrammar() || mySqlJsonValueGrammar() ||
         mySqlJsonMembershipGrammar() || mySqlFullTextGrammar() || postgresJsonPredicateGrammar() ||
         postgresJsonGrammar() || sqlServerFullTextGrammar()) return;
     if (dialect == Dialect::SQLServer && before.size() == 1 &&

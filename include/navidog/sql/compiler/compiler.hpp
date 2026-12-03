@@ -162,6 +162,7 @@ struct LanguageOptions : ServerVersionOptions {
   bool checkEmbeddedSql = false; // Runtime advisory on directly quoted SQL text.
   // MySQL/MariaDB/TiDB native function-token lookup skips whitespace in this mode.
   bool mysqlIgnoreSpace = false;
+  bool sqlServerQuotedIdentifier = true;
   void setServerVersions(const ServerVersionOptions &versions) { ServerVersionOptions::operator=(versions); }
   // SQLite's native major*1000000 + minor*1000 + patch version encoding.
   std::optional<int> sqliteVersionNumber = {};
@@ -876,7 +877,19 @@ enum class StatementKind {
   Revoke,
   PostgresRepack,
   PostgresWalWait,
-  Deny
+  Deny,
+  SqlServerSet
+};
+
+enum class SqlServerSetOption {
+  AnsiDefaults, AnsiNullDfltOff, AnsiNullDfltOn, AnsiNulls, AnsiPadding, AnsiWarnings,
+  ArithAbort, ArithIgnore, ConcatNullYieldsNull, CursorCloseOnCommit, FmtOnly, ForcePlan,
+  ImplicitTransactions, NoCount, NumericRoundAbort, QuotedIdentifier, RemoteProcTransactions,
+  XactAbort, StatisticsIo, StatisticsProfile, StatisticsTime, StatisticsXml
+};
+struct SqlServerSet {
+  std::vector<SqlServerSetOption> options;
+  bool enabled = false;
 };
 
 enum class PgWalWaitMode { StandbyReplay, StandbyWrite, StandbyFlush, PrimaryFlush };
@@ -2425,6 +2438,7 @@ struct Statement {
   std::shared_ptr<const BasicOraclePrivilegeChange<NamePart, QualifiedName>> oraclePrivilege = {};
   std::shared_ptr<const BasicMySqlPrivilegeChange<NamePart, QualifiedName>> mySqlPrivilege = {};
   std::shared_ptr<const SqlServerPermissionSyntax> sqlServerPermission = {};
+  std::shared_ptr<const SqlServerSet> sqlServerSet = {};
   std::shared_ptr<const PgExtensionSyntax> postgresExtension = {};
   std::shared_ptr<const MySqlSignalSpec> mysqlSignal = {}; // Values are in arguments.
   std::shared_ptr<const std::vector<MySqlSetTarget>> mysqlSetTargets = {}; // Values are in arguments. Zero means DEFAULT.
@@ -2932,6 +2946,7 @@ struct ModelStatement {
   std::shared_ptr<const BasicOraclePrivilegeChange<std::string, std::vector<std::string>>> oraclePrivilege = {};
   std::shared_ptr<const BasicMySqlPrivilegeChange<std::string, std::vector<std::string>>> mySqlPrivilege = {};
   std::shared_ptr<const ModelSqlServerPermission> sqlServerPermission = {};
+  std::shared_ptr<const SqlServerSet> sqlServerSet = {};
   std::shared_ptr<const ModelPgExtension> postgresExtension = {};
   std::shared_ptr<const MySqlSignalSpec> mysqlSignal = {}; // Values are in arguments.
   std::shared_ptr<const std::vector<MySqlSetTarget>> mysqlSetTargets = {};

@@ -953,6 +953,49 @@ int main() {
               "diagnostic inspection was emitted without equivalent target session semantics");
     }
     {
+      constexpr auto tsql = Dialect::SQLServer;
+      const std::string script =
+          R"(SET NOCOUNT, QUOTED_IDENTIFIER OFF; SELECT "a; b" AS [label], "", "C:\data", "cit""y"; )"
+          R"(SET STATISTICS IO, TIME ON; SET ANSI_DEFAULTS ON; SELECT "n" FROM (SELECT 1 AS [n]) AS [d];)";
+      const auto parsed = compile(tsql, script);
+      require(parsed->ok() && parsed->model.roots.size() == 5, "SQL Server SET and quoted identifier mode did not parse");
+      require(checkSqlScript(tsql, script).diagnostics.empty(),
+              "SQL Server script diagnostics ignored a previous QUOTED_IDENTIFIER option");
+      const auto &strings = parsed->model.at(parsed->model.roots.at(1) - 1);
+      const auto &quotedColumn = parsed->model.at(parsed->model.roots.at(4) - 1);
+      require(strings.expressions.at(strings.projections.at(0).expression).kind == ExprKind::String &&
+                  strings.expressions.at(strings.projections.at(1).expression).value.empty() &&
+                  strings.expressions.at(strings.projections.at(2).expression).value == R"(C:\data)" &&
+                  strings.expressions.at(strings.projections.at(3).expression).value == "cit\"y" &&
+                  quotedColumn.expressions.at(quotedColumn.projections.at(0).expression).kind == ExprKind::Name,
+              "SQL Server double quotes did not follow their statement's session mode");
+      require(dumpAST(*parsed).find("QUOTED_IDENTIFIER") != std::string::npos &&
+                  dumpModel(*parsed).find("STATISTICS TIME") != std::string::npos,
+              "SQL Server SET options were lost from the AST or IR");
+      const auto native = convertSql(tsql, tsql, script);
+      require(native.ok() && native.sql.find("SET NOCOUNT, QUOTED_IDENTIFIER OFF") != std::string::npos &&
+                  native.sql.find("'a; b'") != std::string::npos &&
+                  native.sql.find("SET STATISTICS IO, TIME ON") != std::string::npos &&
+                  compile(tsql, native.sql)->ok(),
+              "SQL Server SET and double-quoted strings did not round trip");
+      const auto batches = convertSql(tsql, tsql,
+          "SET QUOTED_IDENTIFIER OFF;\nGO\nSELECT \"abc\";\nGO\n"
+          "SET QUOTED_IDENTIFIER ON;\nGO\nSELECT \"abc\" FROM (SELECT 1 AS [abc]) AS [d];");
+      require(batches.ok() && batches.sql.find("'abc'") != std::string::npos &&
+                  batches.sql.find("[abc]") != std::string::npos,
+              "SQL Server mode did not reach a subsequent GO batch");
+      require(!compile(tsql, R"(SELECT "";)")->ok() && !compile(tsql, "SET NOCOUNT, TIME ON;")->ok() &&
+                  !compile(tsql, "SET STATISTICS IO GOOD;")->ok(),
+              "SQL Server SET accepted an invalid setting or empty identifier");
+      require(!convertSql(tsql, Dialect::PostgreSQL, "SET NOCOUNT ON;").ok(),
+              "SQL Server SET was emitted without matching target session semantics");
+      ConversionOptions initialOff;
+      initialOff.language.sqlServerQuotedIdentifier = false;
+      require(convertSql(tsql, tsql,
+                         R"(SELECT "first"; SET QUOTED_IDENTIFIER ON; SELECT "second" FROM (SELECT 2 AS [second]) AS [d];)",
+                         initialOff).ok(), "SQL Server conversion ignored its initial quote mode");
+    }
+    {
       constexpr auto pg = Dialect::PostgreSQL;
       const std::string extension = "CREATE EXTENSION IF NOT EXISTS hstore WITH SCHEMA archive VERSION '1.8'; "
           "ALTER EXTENSION hstore SET SCHEMA public; "

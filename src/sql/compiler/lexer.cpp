@@ -182,10 +182,10 @@ public:
         continue;
       }
       if (s[i] == '"') {
-        bool identifier = !mysql || c.options.mysqlAnsiQuotes;
+        const bool identifier = mssql ? c.options.sqlServerQuotedIdentifier : !mysql || c.options.mysqlAnsiQuotes;
         quoted(start, '"',
                identifier ? TokenKind::Identifier : TokenKind::String,
-               !identifier && !c.options.mysqlNoBackslashEscapes);
+               mysql && !identifier && !c.options.mysqlNoBackslashEscapes);
         continue;
       }
       if (s[i] == '`' && (mysql || sqlite)) {
@@ -583,7 +583,7 @@ private:
           canonical += '`';
           if (!isCanonicalMySqlUserVariable(canonical)) error(start, "invalid quoted MySQL user variable name");
           else emit(kind, start, std::move(canonical));
-        } else if (kind == TokenKind::Identifier && value.empty())
+        } else if (kind == TokenKind::Identifier && value.empty() && !(mssql && close == '"'))
           error(start, "empty quoted identifier");
         else
           emit(kind, start, std::move(value));

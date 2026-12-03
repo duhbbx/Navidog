@@ -1,6 +1,7 @@
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "parser.hpp"
 #include "postgresql_keywords.hpp"
+#include "sqlserver_session.hpp"
 #include "sqlserver_syntax.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
@@ -275,6 +276,8 @@ NamePart Parser::namePart(bool qualified) {
   const bool qualifiedKeyword =
       qualified && current().kind == TokenKind::Word &&
       (dmlGrammar().mysql || context_.dialect == Dialect::PostgreSQL);
+  if (current().kind == TokenKind::Identifier && current().value.empty())
+    fail("empty quoted identifier");
   if (!nameToken() && !qualifiedKeyword) {
     if (qualified && context_.dialect==Dialect::SQLServer && (at("IDENTITYCOL") || at("ROWGUIDCOL")))
       fail("SQL Server implicit identity/rowguid column references require attribute binding",DiagnosticCode::UnsupportedSyntax);
@@ -2329,6 +2332,9 @@ void Parser::offsetFetch(SelectStatement &s, bool requireOrder) {
 void Parser::parse() {
   std::size_t count = 0;
   bool batchExclusive=false;
+  const bool initialQuotedIdentifier = context_.options.sqlServerQuotedIdentifier;
+  bool quotedIdentifier = initialQuotedIdentifier;
+  auto sourceToken = context_.tokens.begin();
   while (current().kind != TokenKind::End) {
     if (eat(";"))
       continue;
@@ -2338,6 +2344,20 @@ void Parser::parse() {
       break;
     }
     try {
+      // Double-quoted T-SQL tokens have identical boundaries in either mode.
+      // Reclassify the next statement before the parser reads a name or literal.
+      if (quotedIdentifier != initialQuotedIdentifier) {
+        const auto quotedKind = quotedIdentifier ? TokenKind::Identifier : TokenKind::String;
+        for (auto i = cursor_; i < tokens_.size(); ++i) {
+          auto &token = tokens_[i];
+          if (token.kind == TokenKind::End || (token.kind == TokenKind::Symbol && token.value == ";")) break;
+          if ((token.kind != TokenKind::String && token.kind != TokenKind::Identifier) ||
+              context_.source.text()[token.range.begin] != '"') continue;
+          token.kind = quotedKind;
+          while (sourceToken->range.begin < token.range.begin) ++sourceToken;
+          sourceToken->kind = quotedKind;
+        }
+      }
       if (batchExclusive && at("GO"))
         fail("SQL Server GO client batch boundaries require a separate script model",DiagnosticCode::UnsupportedSyntax);
       if (batchExclusive)
@@ -2352,6 +2372,8 @@ void Parser::parse() {
           fail("SQL Server CREATE SCHEMA elements require a nested definition model",DiagnosticCode::UnsupportedSyntax);
         batchExclusive=true;
       }
+      if (parsed.sqlServerSet)
+        quotedIdentifier = sqlServerQuotedIdentifierChange(*parsed.sqlServerSet).value_or(quotedIdentifier);
       context_.statements.push_back(std::move(parsed));
     } catch (const ParseFailure &) {
       // Recover at statement boundaries; never treat a partial statement as

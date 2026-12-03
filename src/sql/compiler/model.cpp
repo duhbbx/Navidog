@@ -367,6 +367,8 @@ public:
     }
     m.fixedJoinOrder = s.fixedJoinOrder;
     m.oracleSession = s.oracleSession;
+    m.sqlServerSet = s.sqlServerSet;
+    if (m.sqlServerSet) m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
     m.db2Schema = s.db2Schema;
     m.postgresSearchPath = s.postgresSearchPath;
     m.postgresRuntimeSetting = s.postgresRuntimeSetting;

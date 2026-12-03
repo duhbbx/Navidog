@@ -5,6 +5,7 @@
 #include "postgres_privileges.hpp"
 #include "oracle_privileges.hpp"
 #include "sqlserver_permissions.hpp"
+#include "sqlserver_session.hpp"
 #include "parser.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
@@ -1484,6 +1485,19 @@ void transactionJson(std::ostream &out, const std::optional<Spec> &transaction,
   if (control.tiDbExplicitSession) out << ",\"explicitSession\":true";
   out << '}';
 }
+void sqlServerSetJson(std::ostream &out, const std::shared_ptr<const SqlServerSet> &setting) {
+  if (!setting) return;
+  out << ",\"sqlServerSet\":{\"enabled\":" << (setting->enabled ? "true" : "false") << ",\"options\":[";
+  for (std::size_t i = 0; i < setting->options.size(); ++i) {
+    if (i) out << ',';
+    const auto *spelling = sqlServerSetSpelling(setting->options[i]);
+    if (!spelling) out << "null";
+    else if (spelling->statistics) out << json("STATISTICS " + std::string(spelling->name));
+    else out << json(spelling->name);
+  }
+  out << "]}";
+}
+
 void oracleSettingsJson(std::ostream &out, const std::vector<OracleSessionSetting> &settings) {
   out << '[';
   for (std::size_t i = 0; i < settings.size(); ++i) {
@@ -2523,6 +2537,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   postgresPrivilegeJson(out, c, s.postgresPrivilege, [&](const auto &n) { names(out, c, n); });
   mySqlPrivilegeJson(out, s.mySqlPrivilege, [&](const auto &n) { names(out, c, n); });
   sqlServerPermissionJson(out, s.sqlServerPermission, [&](const auto &n) { names(out, c, n); });
+  sqlServerSetJson(out, s.sqlServerSet);
   oraclePrivilegeJson(out, s.oraclePrivilege, [&](const auto &n) { names(out, c, n); });
   mysqlSignalJson(out, s.mysqlSignal, s.arguments);
   mysqlSetVariablesJson(out, s.mysqlSetTargets, s.arguments);
@@ -2826,6 +2841,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     postgresPrivilegeJson(out, c, m.postgresPrivilege, [&](const auto &n) { strings(out, n); });
     mySqlPrivilegeJson(out, m.mySqlPrivilege, [&](const auto &n) { strings(out, n); });
     sqlServerPermissionJson(out, m.sqlServerPermission, [&](const auto &n) { strings(out, n); });
+    sqlServerSetJson(out, m.sqlServerSet);
     oraclePrivilegeJson(out, m.oraclePrivilege, [&](const auto &n) { strings(out, n); });
     mysqlSignalJson(out, m.mysqlSignal, m.arguments);
     mysqlSetVariablesJson(out, m.mysqlSetTargets, m.arguments);

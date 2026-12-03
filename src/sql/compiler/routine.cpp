@@ -112,9 +112,9 @@ class RoutineParser {
   }
   std::string name(bool variable = true) {
     auto t = token();
-    if (t.kind != TokenKind::Word && t.kind != TokenKind::Identifier &&
-        !(lexed.dialect == Dialect::SQLServer &&
-          t.kind == TokenKind::Parameter))
+    if (t.value.empty() ||
+        (t.kind != TokenKind::Word && t.kind != TokenKind::Identifier &&
+         !(lexed.dialect == Dialect::SQLServer && t.kind == TokenKind::Parameter)))
       fail("expected routine identifier");
     take();
     auto value = t.value;
@@ -5065,6 +5065,9 @@ RoutineCompilation compileRoutinePrefix(Dialect d, std::string source,
                                         const CatalogSnapshot *catalog,
                                         NameResolutionContext names) {
   RoutineCompilation out;
+  if (d == Dialect::SQLServer)
+    if (const auto *script = dynamic_cast<const ScriptContext *>(catalog))
+      script->applyLanguageOptions(opts);
   if (source.size() > opts.limits.sourceBytes) {
     out.diagnostics.push_back(
         {DiagnosticCode::ResourceLimit, {}, "routine source limit exceeded"});

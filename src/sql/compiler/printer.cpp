@@ -9,6 +9,7 @@
 #include "parser.hpp"
 #include "sqlserver_syntax.hpp"
 #include "sqlserver_permissions.hpp"
+#include "sqlserver_session.hpp"
 #include "postgres_explain.hpp"
 #include "postgres_privileges.hpp"
 #include "oracle_privileges.hpp"
@@ -4165,6 +4166,23 @@ public:
     case StatementKind::PostgresWalWait:
       postgresWalWait(q);
       break;
+    case StatementKind::SqlServerSet: {
+      if (dialect != Dialect::SQLServer || program.sourceDialect != dialect ||
+          !q.sqlServerSet || q.sqlServerSet->options.empty())
+        fail("the SET statement requires native SQL Server session semantics");
+      const auto &setting = *q.sqlServerSet;
+      const auto *first = sqlServerSetSpelling(setting.options.front());
+      if (!first) fail("unknown SQL Server SET option", DiagnosticCode::InvalidQueryShape);
+      put(first->statistics ? "SET STATISTICS " : "SET ");
+      separated(setting.options, [&](SqlServerSetOption option) {
+        const auto *spelling = sqlServerSetSpelling(option);
+        if (!spelling || spelling->statistics != first->statistics)
+          fail("incompatible SQL Server SET options", DiagnosticCode::InvalidQueryShape);
+        put(spelling->name);
+      });
+      put(setting.enabled ? " ON" : " OFF");
+      break;
+    }
     case StatementKind::PostgresRuntimeSetting: {
       if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !q.postgresRuntimeSetting)
         fail("the run-time setting requires native PostgreSQL session semantics");

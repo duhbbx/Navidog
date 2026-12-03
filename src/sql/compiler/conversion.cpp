@@ -1177,6 +1177,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       issue(errors, q.db2WriteIsolation->origin, "target has no proven equivalent for Db2 write isolation");
     if (q.db2SetIsolation && source != target)
       issue(errors, q.db2SetIsolation->origin, "target has no proven equivalent for Db2 session isolation or RESET");
+    if (q.sqlServerSet && source != target)
+      issue(errors, q.origin, "SQL Server SET options need native session semantics");
     for (auto &lock : q.rowLocks) {
       if (target != source)
         issue(errors, lock.origin, "target has no proven equivalent for the source row locking semantics");

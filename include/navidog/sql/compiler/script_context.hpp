@@ -33,6 +33,7 @@ public:
   std::vector<std::string> mysqlUserVariables(std::size_t limit) const;
   std::vector<std::string> sqlServerCursorNames(bool globalOnly, std::size_t limit) const;
   void sqlServerBatchBoundary();
+  void applyLanguageOptions(LanguageOptions &) const;
   NameResolutionContext namesAtStatement(NameResolutionContext) const;
   bool current() const override;
   bool relationNameEquals(std::string_view, std::string_view) const override;

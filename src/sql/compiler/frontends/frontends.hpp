@@ -140,6 +140,8 @@ public:
   using Parser::Parser;
 
 private:
+  bool sessionStatementAhead() const override;
+  Statement sessionStatement() override;
   bool privilegeStatementAhead() const override;
   Statement privilegeStatement() override;
   bool nameToken() const override;

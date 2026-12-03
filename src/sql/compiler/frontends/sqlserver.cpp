@@ -1,8 +1,55 @@
 #include "frontends.hpp"
 #include "../sqlserver_keywords.hpp"
+#include "../sqlserver_session.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
+#include <algorithm>
 #include <set>
 namespace navidog::sql::compiler {
+const SqlServerSetSpelling *sqlServerSetSpelling(SqlServerSetOption option) {
+  const auto found = std::find_if(sqlServerSetSpellings.begin(), sqlServerSetSpellings.end(),
+                                  [&](const auto &entry) { return entry.option == option; });
+  return found == sqlServerSetSpellings.end() ? nullptr : &*found;
+}
+const SqlServerSetSpelling *sqlServerSetSpelling(std::string_view word, bool statistics) {
+  const auto upper = asciiUpper(word);
+  const auto found = std::find_if(sqlServerSetSpellings.begin(), sqlServerSetSpellings.end(),
+                                  [&](const auto &entry) { return entry.statistics == statistics && entry.name == upper; });
+  return found == sqlServerSetSpellings.end() ? nullptr : &*found;
+}
+std::optional<bool> sqlServerQuotedIdentifierChange(const SqlServerSet &setting) {
+  for (const auto option : setting.options)
+    if (option == SqlServerSetOption::QuotedIdentifier || option == SqlServerSetOption::AnsiDefaults)
+      return setting.enabled;
+  return {};
+}
+bool SQLServerParser::sessionStatementAhead() const {
+  if (!at("SET")) return false;
+  const auto &option = tokens_.at(cursor_ + 1);
+  return at("STATISTICS", 1) ||
+      (option.kind == TokenKind::Word && sqlServerSetSpelling(option.value, false));
+}
+Statement SQLServerParser::sessionStatement() {
+  expect("SET");
+  const bool statistics = eat("STATISTICS");
+  auto setting = std::make_shared<SqlServerSet>();
+  do {
+    if (setting->options.size() >= context_.options.limits.columnsPerQuery)
+      fail("SET option count exceeds the list limit", DiagnosticCode::ResourceLimit);
+    const auto *spelling = current().kind == TokenKind::Word
+        ? sqlServerSetSpelling(current().value, statistics) : nullptr;
+    if (!spelling)
+      fail(statistics ? "expected IO, PROFILE, TIME or XML for SET STATISTICS"
+                      : "expected a SQL Server SET option");
+    take();
+    setting->options.push_back(spelling->option);
+  } while (eat(","));
+  setting->enabled = eat("ON");
+  if (!setting->enabled) expect("OFF");
+  Statement statement;
+  statement.kind = StatementKind::SqlServerSet;
+  statement.sqlServerSet = std::move(setting);
+  return statement;
+}
 ExprId Parser::sqlServerStringAgg(QualifiedName name, std::size_t begin) {
   const auto feature = [&](SqlFeature required) {
     return featureStatus(context_.dialect, context_.options, required) == FeatureStatus::Available;

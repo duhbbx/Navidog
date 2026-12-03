@@ -7,6 +7,7 @@
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include "db2_registers.hpp"
 #include "mysql_variables.hpp"
+#include "sqlserver_session.hpp"
 #include <algorithm>
 #include <iterator>
 #include <map>
@@ -78,6 +79,7 @@ struct ScriptContext::Impl {
   OracleTransaction oracleTransaction = OracleTransaction::Current;
   std::optional<std::string> oracleSessionSchema;
   std::optional<bool> oracleGroupByPosition;
+  std::optional<bool> sqlServerQuotedIdentifier;
   bool startsWithSavepoint = false;
   struct PreparedHandle {
     bool allocated = true;
@@ -496,6 +498,9 @@ NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext resu
   }
   return result;
 }
+void ScriptContext::applyLanguageOptions(LanguageOptions &options) const {
+  if (d->sqlServerQuotedIdentifier) options.sqlServerQuotedIdentifier = *d->sqlServerQuotedIdentifier;
+}
 void ScriptContext::sqlServerBatchBoundary() {
   d->names.sqlServerTables.reset();
   d->names.sqlServerTablesComplete = true;
@@ -899,6 +904,11 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
                       {},
                       "invalid script statement reference"};
   const auto &q = program.queries[id - 1];
+  if (q.sqlServerSet) {
+    if (const auto value = sqlServerQuotedIdentifierChange(*q.sqlServerSet))
+      d->sqlServerQuotedIdentifier = value;
+    return {};
+  }
   if (const auto &targets = q.mysqlSetTargets) {
     for (const auto &target : *targets) {
       if (d->mysqlUserVariables.size() >= 2048) break;
