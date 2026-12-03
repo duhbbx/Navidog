@@ -788,7 +788,7 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
           return branch.identityOverride != compiler::IdentityOverride::None;
         }))
       context.fail(q.origin, "identity overrides must use the database optimizer");
-    if (q.prewhere || q.qualify || q.systemTime || q.limitBy || q.groupByAll ||
+    if (q.prewhere || q.qualify || q.systemTime || q.context.cockroachHistoricalRead || q.limitBy || q.groupByAll ||
         q.clickHouseInterpolation ||
         std::any_of(q.orderBy.begin(), q.orderBy.end(), [](const auto &item) {
           return bool(item.clickHouseFill);

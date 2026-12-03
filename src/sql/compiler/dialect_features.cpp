@@ -226,8 +226,12 @@ RowLockGrammar rowLockGrammar(Dialect dialect, const LanguageOptions &options) {
   if (dialect == Dialect::Oracle &&
       (options.extension == SqlExtension::None || options.extension == SqlExtension::OceanBaseOracle))
     return {Targets::Columns, Wait::Integer};
-  if (dialect == Dialect::PostgreSQL && options.extension == SqlExtension::OpenGauss)
-    return {Targets::Relations, Wait::Integer, Wait::Integer, Wait::Unavailable, true, false, true};
+  if (dialect == Dialect::PostgreSQL) {
+    if (options.extension == SqlExtension::OpenGauss)
+      return {Targets::Relations, Wait::Integer, Wait::Integer, Wait::Unavailable, true, false, true};
+    if (options.extension == SqlExtension::CockroachDb)
+      return {Targets::Relations, Wait::Immediate, Wait::Immediate, Wait::Unavailable, true, false, true};
+  }
   if (options.extension != SqlExtension::None) return {};
   switch (dialect) {
   case Dialect::MySQL:

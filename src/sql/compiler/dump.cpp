@@ -1620,6 +1620,10 @@ void transactionJson(std::ostream &out, const std::optional<Spec> &transaction,
     else out << "null";
     out << ",\"oracleNationalName\":" << (control.oracleNationalName ? "true" : "false");
   }
+  if (control.cockroachTimestamp)
+    out << ",\"cockroachTimestamp\":" << control.cockroachTimestamp;
+  if (control.cockroachPriority != TransactionPriority::Default)
+    out << ",\"cockroachPriority\":" << int(control.cockroachPriority);
   tiDbSnapshotJson(out, control.tiDbSnapshot);
   if (control.tiDbExplicitSession) out << ",\"explicitSession\":true";
   out << '}';

@@ -80,6 +80,17 @@ int main() {
       expect(complete("UPSERT INTO orders(id,amount) VALUES(1,2) RETURNING NO|"), "NOTHING", CompletionKind::Keyword);
       expect(complete("UPSERT INTO orders(id,amount) VALUES(1,2) RETURNING am|"), "amount", CompletionKind::Column);
       expect(complete("SELECT * FROM orders AS OF SYSTEM TIME fol|"), "follower_read_timestamp", CompletionKind::Function);
+      expect(complete("BEGIN AS|"), "AS OF SYSTEM TIME", CompletionKind::Keyword);
+      expect(complete("SET TRANSACTION AS OF SYS|"), "SYSTEM TIME", CompletionKind::Keyword);
+      expect(complete("BEGIN PRIORITY H|"), "HIGH", CompletionKind::Keyword);
+      expect(complete("SELECT id FROM orders FOR KEY SHARE SK|"), "SKIP LOCKED", CompletionKind::Keyword);
+      expect(complete("SELECT o.id FROM orders o FOR UPDATE OF o|"), "o", CompletionKind::Alias);
+      expect(complete("BEGIN AS OF SYSTEM TIME fol|"), "follower_read_timestamp", CompletionKind::Function);
+      check(!find(complete("BEGIN AS OF SYSTEM TIME with_|"), "with_min_timestamp", CompletionKind::Function),
+            "bounded timestamp suggested inside a CockroachDB transaction");
+      check(!find(complete("BEGIN AS OF SYSTEM TIME 100; SELECT am| FROM orders"), "amount", CompletionKind::Column),
+            "historical transaction used today's physical column metadata");
+      expect(complete("BEGIN AS OF SYSTEM TIME 100; COMMIT; SELECT am| FROM orders"), "amount", CompletionKind::Column);
       check(!find(complete("SELECT am| FROM orders AS OF SYSTEM TIME '2026-04-15'"),
                   "amount", CompletionKind::Column), "historical read used today's physical column metadata");
     }

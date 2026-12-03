@@ -7378,7 +7378,8 @@ class Completer {
       objectKind = *nameSite.privilegeCatalogObject;
       return;
     }
-    if (nameSite.oracleTransactionOptions || nameSite.oracleTransactionName) {
+    if (nameSite.oracleTransactionOptions || nameSite.oracleTransactionName ||
+        nameSite.cockroachTransactionOptions) {
       expect = Expect::FixedKeywords;
       punctuationCompletion = true;
       if (qualifier.empty() && !quotedPrefix && !parameterPrefix) {
@@ -8146,7 +8147,8 @@ class Completer {
     if (relation.table.definition)
       return *relation.table.definition;
     if (relation.table.sqlServerTableVariable || relation.table.oracleDatabaseLink) return {};
-    if (cursorQuery && cursorQuery->context.cockroachHistoricalRead) return {};
+    if (names.cockroachTransactionTimestamp || (cursorQuery && cursorQuery->context.cockroachHistoricalRead))
+      return {};
     if (catalog && !(sqlServerOutput && relation.table.pseudo)) {
       if (dialect == Dialect::Oracle && options.language.extension == SqlExtension::None)
         if (const auto *script = dynamic_cast<const ScriptContext *>(catalog))
@@ -9632,10 +9634,14 @@ class Completer {
           wordAt(before, before.size() - 1, "TIME")) {
       add("follower_read_timestamp", "follower_read_timestamp()", "exact staleness follower read",
           CompletionKind::Function, 154);
-      add("with_min_timestamp", "with_min_timestamp()", "bounded staleness starting at this timestamp",
-          CompletionKind::Function, 153, 19);
-      add("with_max_staleness", "with_max_staleness()", "bounded staleness up to this interval",
-          CompletionKind::Function, 153, 19);
+      const bool transaction = wordAt(before, 0, "BEGIN") || wordAt(before, 0, "START") ||
+                               (wordAt(before, 0, "SET") && wordAt(before, 1, "TRANSACTION"));
+      if (!transaction) {
+        add("with_min_timestamp", "with_min_timestamp()", "bounded staleness starting at this timestamp",
+            CompletionKind::Function, 153, 19);
+        add("with_max_staleness", "with_max_staleness()", "bounded staleness up to this interval",
+            CompletionKind::Function, 153, 19);
+      }
     }
     if (expect == Expect::Expression && prefix.empty() && !before.empty()) {
       if (before.back().kind == TokenKind::Symbol &&

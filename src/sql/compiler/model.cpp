@@ -590,6 +590,9 @@ public:
       control.consistentSnapshot = syntax.consistentSnapshot;
       control.tiDbSnapshot = syntax.tiDbSnapshot;
       control.tiDbExplicitSession = syntax.tiDbExplicitSession;
+      control.cockroachPriority = syntax.cockroachPriority;
+      control.cockroachTimestamp = syntax.cockroachTimestamp;
+      control.cockroachSnapshotOrigin = syntax.cockroachSnapshotOrigin;
       if (syntax.oracleRollbackSegment) control.oracleRollbackSegment = identifier(c, *syntax.oracleRollbackSegment);
       control.oracleTransactionName = syntax.oracleTransactionName;
       control.oracleNationalName = syntax.oracleNationalName;
@@ -645,6 +648,7 @@ public:
         loweringDepth == 1)
       if (const auto *script = dynamic_cast<const ScriptContext *>(catalog))
         names = script->namesAtStatement(std::move(names));
+    names.cockroachHistoricalRead |= bool(names.cockroachTransactionTimestamp);
     if (c.dialect == Dialect::SQLServer && loweringDepth == 1) {
       auto language = c.options;
       if (const auto *script = dynamic_cast<const ScriptContext *>(catalog)) {
@@ -3572,6 +3576,13 @@ public:
                    "DDL column/source query counts differ");
       }
     }
+    if (m.transaction && m.transaction->cockroachTimestamp) {
+      auto &timestamp = m.transaction->cockroachTimestamp;
+      timestamp = ids.at(timestamp);
+      bind(m, timestamp, {}, false, ctes, {}, pendingQueries, std::make_shared<const Shape>());
+      if (const auto error = validateCockroachTimestampSyntax(c, m, timestamp, true))
+        c.report(error->code, error->range, error->message);
+    }
     if (m.transaction && m.transaction->tiDbSnapshot) {
       auto &timestamp = m.transaction->tiDbSnapshot->timestamp;
       timestamp = ids.at(timestamp);
@@ -4052,8 +4063,10 @@ private:
       work.insert(work.end(), window.keys.begin(), window.keys.end());
     for (auto argument : s.arguments)
       work.push_back(argument);
-    if (s.transaction && s.transaction->tiDbSnapshot)
-      work.push_back(s.transaction->tiDbSnapshot->timestamp);
+    if (s.transaction) {
+      if (s.transaction->tiDbSnapshot) work.push_back(s.transaction->tiDbSnapshot->timestamp);
+      work.push_back(s.transaction->cockroachTimestamp);
+    }
     if (s.sqlServerExecute) {
       work.push_back(s.sqlServerExecute->returnStatus);
       work.push_back(s.sqlServerExecute->moduleVariable);
@@ -5825,7 +5838,7 @@ private:
         }
         if (postgres && name.size() != 1) {
           c.report(DiagnosticCode::InvalidQueryShape, origin,
-                   "PostgreSQL locking clauses require unqualified table names or aliases");
+                   "locking clauses require unqualified table names or aliases");
           continue;
         }
         if (c.dialect == Dialect::TiDB) {

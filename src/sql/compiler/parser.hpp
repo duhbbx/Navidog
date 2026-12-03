@@ -65,6 +65,9 @@ void validatePostgresGeneratedWrites(Compilation &, const ModelStatement &, std:
 std::optional<std::string> validateOracleCompilerSetting(const OracleSessionSetting &);
 void validateOracleFlashback(Compilation &);
 void validateTiDbSnapshots(Compilation &);
+void validateCockroachHistoricalReads(Compilation &);
+std::optional<std::string> fixedCockroachTimestamp(const ModelExpression &);
+std::optional<Diagnostic> validateCockroachTimestampSyntax(Compilation &, const ModelStatement &, ExprId, bool transaction);
 void validateTiDbTtlAmount(Compilation &, const ModelStatement &);
 bool possibleTiDbTtlColumn(ValueType, const SqlType *);
 std::optional<Diagnostic> applyTiDbTtl(TableDefinition &, const BasicTiDbTtl<std::string> &);
@@ -224,6 +227,7 @@ struct NameCompletionProbe {
   std::optional<CatalogObjectKind> privilegeCatalogObject = {};
   bool mySqlExplainDatabase = false;
   bool oracleTransactionOptions = false;
+  bool cockroachTransactionOptions = false;
   bool oracleTransactionName = false;
   bool sqliteJsonRoot = false;
   bool mySqlJsonArrowPath = false;
@@ -545,6 +549,10 @@ private:
   Statement oracleSessionStatement();
   Statement oracleRoutineAlter();
   Statement transactionStatement();
+  virtual bool setTransactionCharacteristicsAhead() const { return false; }
+  virtual bool dialectTransactionCharacteristic(TransactionSyntax &) { return false; }
+  virtual void noteTransactionOptions(const TransactionSyntax &) {}
+  void transactionCharacteristics(TransactionSyntax &, bool start);
   Statement preparedStatement();
   Statement roleStatement();
   TableSource jsonTableSource();

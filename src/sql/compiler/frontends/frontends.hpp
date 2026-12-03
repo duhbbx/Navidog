@@ -96,6 +96,10 @@ private:
   bool historicalReadAhead() const override;
   void lockingRead(SelectStatement &) override;
   void historicalReadClause(SelectStatement &) override;
+  bool setTransactionCharacteristicsAhead() const override;
+  bool dialectTransactionCharacteristic(TransactionSyntax &) override;
+  void noteTransactionOptions(const TransactionSyntax &) override;
+  ExprId historicalTimestamp();
 };
 class H2Parser final : public Parser {
 public:

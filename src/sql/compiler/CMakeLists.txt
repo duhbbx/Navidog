@@ -14,7 +14,7 @@ add_library(navidog_sql_frontend STATIC
     mysql_online_ddl.cpp mysql_file_transfer.cpp
     tidb_index.cpp tidb_index_advisor.cpp tidb_ttl.cpp
     frontends/mariadb.cpp frontends/oceanbase.cpp frontends/tidb.cpp frontends/duckdb.cpp frontends/opengauss.cpp
-    frontends/cockroach.cpp)
+    cockroach_snapshot.cpp frontends/cockroach.cpp)
 target_include_directories(navidog_sql_frontend PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/../../../include")
 target_compile_features(navidog_sql_frontend PUBLIC cxx_std_17)
 set_target_properties(navidog_sql_frontend PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)

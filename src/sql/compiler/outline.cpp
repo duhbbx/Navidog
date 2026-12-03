@@ -303,6 +303,10 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
     child("WITH " + std::string(db2IsolationName(*sql.db2WriteIsolation->level)), sql.db2WriteIsolation->origin);
   if (sql.transaction && sql.transaction->action == TransactionAction::OracleSet)
     child("SET TRANSACTION options", sql.transaction->oracleOptionsRange);
+  if (sql.transaction && sql.transaction->cockroachTimestamp)
+    child("AS OF SYSTEM TIME", sql.transaction->cockroachSnapshotOrigin);
+  if (sql.systemTime)
+    child("AS OF SYSTEM TIME", ast.expression(sql.systemTime).range);
   if (sql.transaction && sql.transaction->tiDbSnapshot)
     child("AS OF TIMESTAMP", sql.transaction->tiDbSnapshot->origin);
   if (sql.currentOf) {

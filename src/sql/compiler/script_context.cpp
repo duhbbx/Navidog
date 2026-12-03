@@ -659,6 +659,10 @@ ScriptContext::ScriptContext(Dialect dialect, const CatalogSnapshot *base,
   if (dialect == Dialect::Db2)
     if (const auto *parent = dynamic_cast<const ScriptContext *>(base))
       d->names = parent->namesAtStatement(std::move(d->names));
+  if (dialect == Dialect::PostgreSQL) {
+    if (const auto *parent = dynamic_cast<const ScriptContext *>(base))
+      d->names.cockroachTransactionTimestamp = parent->namesAtStatement({}).cockroachTransactionTimestamp;
+  }
   if (dialect == Dialect::PostgreSQL)
     d->pgSessionPath = d->pgEffectivePath = {d->names.postgresSearchPath, d->names.postgresSearchPathUnknown};
   d->names.sqlServerTablesComplete = dialect == Dialect::SQLServer;
@@ -685,6 +689,7 @@ void ScriptContext::invalidate() {
   d->oracleGroupByPosition.reset();
   d->oracleTablespaces.clear();
   d->names.tiDbReadContext = TiDbReadContext::Current;
+  d->names.cockroachTransactionTimestamp.reset();
   if (d->dialect == Dialect::PostgreSQL && (d->pgSessionPath.entries || d->pgSessionPath.unknown))
     d->pgSessionPath = d->pgEffectivePath = {{}, true};
   if (d->dialect == Dialect::Db2) {
@@ -715,6 +720,7 @@ NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext resu
   if (d->oracleGroupByPosition) result.oracleGroupByPositionEnabled = *d->oracleGroupByPosition;
   if (d->dialect == Dialect::TiDB) result.tiDbReadContext = d->names.tiDbReadContext;
   if (d->dialect == Dialect::PostgreSQL) {
+    result.cockroachTransactionTimestamp = d->names.cockroachTransactionTimestamp;
     result.postgresSearchPath = d->pgEffectivePath.entries;
     result.postgresSearchPathUnknown = d->pgEffectivePath.unknown ||
         (d->pgEffectivePrincipalUnknown && !result.postgresSearchPath);
@@ -2192,6 +2198,22 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
   }
   if (q.transaction) {
     const auto &control = *q.transaction;
+    if (program.sourceExtension == SqlExtension::CockroachDb) {
+      auto &snapshot = d->names.cockroachTransactionTimestamp;
+      if (control.access == TransactionAccess::ReadWrite && snapshot)
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
+                          "a CockroachDB historical transaction cannot switch to READ WRITE"};
+      if (control.cockroachTimestamp) {
+        // Standalone SET TRANSACTION modifies that statement's implicit
+        // transaction only. It cannot affect the next standalone query.
+        if (control.action == TransactionAction::Begin || d->transactionStart || snapshot) {
+          const auto &time = q.expressions.at(control.cockroachTimestamp);
+          snapshot = std::make_shared<const std::string>(fixedCockroachTimestamp(time).value_or(std::string{}));
+        }
+      }
+      if (control.action == TransactionAction::Commit || control.action == TransactionAction::Rollback)
+        snapshot.reset();
+    }
     const bool tracked = d->dialect == Dialect::PostgreSQL || d->dialect == Dialect::SQLite;
     if (!tracked) {
       if (control.release == TransactionEndOption::Yes)
@@ -2251,6 +2273,8 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       }
       break;
     }
+    case TransactionAction::SetCharacteristics:
+      break;
     case TransactionAction::SetSnapshot:
     case TransactionAction::OracleSet:
     case TransactionAction::NamedRollback:

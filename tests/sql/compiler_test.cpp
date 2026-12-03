@@ -423,6 +423,69 @@ void cockroachHistoricalReads() {
   CHECK(has(*run("SELECT old_qty FROM items AS OF SYSTEM TIME $1"), DiagnosticCode::InvalidQueryShape));
   CHECK(has(*run("SELECT old_qty FROM items AS OF SYSTEM TIME TRUE"), DiagnosticCode::InvalidQueryShape));
 }
+void cockroachSnapshotTransactions() {
+  constexpr auto dialect = Dialect::PostgreSQL;
+  const DialectProfile profile{dialect, SqlExtension::CockroachDb};
+  LanguageOptions language;
+  language.extension = profile.extension;
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"app", "public", "items", {{"new_qty", ValueType::Integer}}});
+  const NameResolutionContext names{"app", "public", dialect};
+  const auto run = [&](const std::string &sql) { return compile(dialect, sql, language, &catalog, names); };
+  const std::string script =
+      "BEGIN PRIORITY LOW READ ONLY AS OF SYSTEM TIME 100.000;"
+      "SELECT 1; SAVEPOINT keep; SELECT old_qty FROM items;"
+      "ROLLBACK TO keep; SELECT old_qty FROM items AS OF SYSTEM TIME 100;"
+      "RELEASE keep; COMMIT; SELECT new_qty FROM items;";
+  const auto parsed = run(script);
+  success(*parsed);
+  CHECK(parsed->model.front().transaction->cockroachTimestamp);
+  CHECK(parsed->model.front().transaction->cockroachPriority == TransactionPriority::Low);
+  const auto &inside = parsed->model.at(parsed->model.roots.at(3) - 1);
+  const auto &after = parsed->model.at(parsed->model.roots.back() - 1);
+  CHECK(inside.context.cockroachHistoricalRead && !inside.catalogChecked);
+  CHECK(*inside.context.cockroachTransactionTimestamp == "100");
+  CHECK(!after.context.cockroachHistoricalRead && after.catalogChecked);
+  const auto emitted = generateSql(parsed->model, profile);
+  CHECK(emitted.ok());
+  success(*run(emitted.sql));
+  CHECK(!generateSql(parsed->model, dialect).ok());
+  ConversionOptions conversion;
+  conversion.language = language;
+  conversion.targetLanguage = language;
+  CHECK(convertSql(dialect, dialect, script, conversion).ok());
+  conversion.targetLanguage = {};
+  CHECK(!convertSql(dialect, dialect, script, conversion).ok());
+  success(*run("BEGIN; SET TRANSACTION AS OF SYSTEM TIME 100; SELECT old_qty FROM items; ROLLBACK;"
+               "SELECT new_qty FROM items"));
+  success(*run("SET TRANSACTION AS OF SYSTEM TIME 100; SELECT new_qty FROM items"));
+  CHECK(has(*run("SET TRANSACTION AS OF SYSTEM TIME 100; SELECT old_qty FROM items"), DiagnosticCode::UnknownColumn));
+  CHECK(has(*run("BEGIN AS OF SYSTEM TIME 100; UPDATE items SET old_qty=8; ROLLBACK"),
+            DiagnosticCode::InvalidQueryShape));
+  CHECK(has(*run("BEGIN AS OF SYSTEM TIME 100; SELECT old_qty FROM items FOR UPDATE; ROLLBACK"),
+            DiagnosticCode::InvalidQueryShape));
+  CHECK(has(*run("BEGIN AS OF SYSTEM TIME 100; SELECT old_qty FROM items AS OF SYSTEM TIME 101; ROLLBACK"),
+            DiagnosticCode::InvalidQueryShape));
+  CHECK(has(*run("BEGIN AS OF SYSTEM TIME 100; SELECT * FROM (SELECT 1 FROM items AS OF SYSTEM TIME 100) s"),
+            DiagnosticCode::InvalidQueryShape));
+  CHECK(has(*run("BEGIN READ WRITE AS OF SYSTEM TIME 100"), DiagnosticCode::InvalidQueryShape));
+  CHECK(has(*run("BEGIN AS OF SYSTEM TIME 100; SET TRANSACTION READ WRITE"), DiagnosticCode::InvalidQueryShape));
+  CHECK(has(*run("BEGIN AS OF SYSTEM TIME with_max_staleness('1 second')"), DiagnosticCode::InvalidQueryShape));
+  CHECK(has(*run("BEGIN AS OF SYSTEM TIME $1"), DiagnosticCode::InvalidQueryShape));
+  CHECK(has(*run("BEGIN AS OF SYSTEM TIME FALSE"), DiagnosticCode::InvalidQueryShape));
+  CHECK(has(*run("COMMIT AND CHAIN"), DiagnosticCode::ExpectedToken));
+  CHECK(!compile(dialect, "BEGIN AS OF SYSTEM TIME 100")->ok());
+  const auto lock = run("SELECT i.new_qty FROM items i FOR KEY SHARE OF i SKIP LOCKED LIMIT 1");
+  success(*lock);
+  CHECK(lock->model.front().rowLocks.front().strength == RowLockStrength::KeyShare);
+  const auto lockSql = generateSql(lock->model, profile);
+  CHECK(lockSql.ok());
+  success(*run(lockSql.sql));
+  CHECK(!generateSql(lock->model, dialect).ok());
+  CHECK(has(*run("SELECT i.new_qty FROM items i FOR UPDATE OF public.items"), DiagnosticCode::InvalidQueryShape));
+  CHECK(has(*run("SELECT i.new_qty FROM items i FOR UPDATE OF items"), DiagnosticCode::InvalidQueryShape));
+  CHECK(!run("SELECT new_qty FROM items FOR UPDATE WAIT 1")->syntaxValid);
+}
 void mariaDbReturning() {
   constexpr auto maria = Dialect::MariaDB;
   MemoryCatalog catalog;
@@ -8107,6 +8170,7 @@ int main() {
       {"Oracle package specifications publish table and scalar SQL macros", oraclePackageSqlMacros},
       {"CockroachDB UPSERT retains primary-key and result-set semantics", cockroachNativeUpsert},
       {"CockroachDB historical reads inherit a statement-wide timestamp and defer current metadata", cockroachHistoricalReads},
+      {"CockroachDB historical transaction modes bind the script snapshot until the transaction ends", cockroachSnapshotTransactions},
       {"openGauss database creation carries a typed compatibility option", openGaussDatabaseProperties},
       {"SQL Server structured JSON constructors and result types",sqlServerJsonConstructors},
       {"SQL Server structured CONVERT/TRY conversions and type binding",sqlServerConversions},

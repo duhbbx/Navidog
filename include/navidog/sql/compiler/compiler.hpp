@@ -1302,10 +1302,13 @@ struct PostgresExplain {
   bool enabled(PgExplainOptionKind) const;
   bool analyze() const { return enabled(PgExplainOptionKind::Analyze); }
 };
-enum class TransactionAction { Begin, Commit, Rollback, Savepoint, RollbackTo, Release, NamedRollback, SetSnapshot, OracleSet };
+enum class TransactionAction {
+  Begin, Commit, Rollback, Savepoint, RollbackTo, Release, NamedRollback, SetSnapshot, OracleSet, SetCharacteristics
+};
 enum class TransactionStartMode { Default, Deferred, Immediate, Exclusive };
 enum class TransactionIsolation { Default, ReadUncommitted, ReadCommitted, RepeatableRead, Serializable };
 enum class TransactionAccess { Default, ReadOnly, ReadWrite };
+enum class TransactionPriority { Default, Low, Normal, High };
 enum class TransactionEndOption { Default, Yes, No };
 template<class Name> struct BasicTransaction {
   TransactionAction action = TransactionAction::Begin;
@@ -1318,6 +1321,9 @@ template<class Name> struct BasicTransaction {
   bool consistentSnapshot = false;
   std::optional<TiDbSnapshot> tiDbSnapshot;
   bool tiDbExplicitSession = false;
+  TransactionPriority cockroachPriority = TransactionPriority::Default;
+  ExprId cockroachTimestamp = 0;
+  SourceRange cockroachSnapshotOrigin;
   std::optional<Name> oracleRollbackSegment;
   std::optional<std::string> oracleTransactionName;
   bool oracleNationalName = false;
@@ -3261,6 +3267,9 @@ struct NameResolutionContext {
   std::optional<bool> sqlServerScalarCaseSensitive;
   bool sqlServerScalarsComplete = false;
   bool cockroachHistoricalRead = false;
+  // A null pointer denotes current data. An empty string denotes a timestamp
+  // whose value depends on runtime evaluation.
+  std::shared_ptr<const std::string> cockroachTransactionTimestamp = {};
 };
 bool oraclePackagedRoutineMatches(const NameResolutionContext &, const RoutineDefinition &,
                                   const std::vector<std::string> &);

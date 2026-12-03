@@ -1852,6 +1852,13 @@ class Printer {
       expr(q, control.tiDbSnapshot->timestamp);
       return;
     }
+    const bool nativeCockroach = targetExtension == SqlExtension::CockroachDb &&
+                                 program.sourceExtension == SqlExtension::CockroachDb;
+    if ((control.cockroachTimestamp || control.cockroachPriority != TransactionPriority::Default ||
+         control.action == TransactionAction::SetCharacteristics) && !nativeCockroach)
+      fail("CockroachDB transaction characteristics require the original product profile");
+    if (control.cockroachTimestamp && control.access == TransactionAccess::ReadWrite)
+      fail("AS OF SYSTEM TIME cannot be combined with READ WRITE", DiagnosticCode::InvalidQueryShape);
     switch (control.action) {
     case TransactionAction::OracleSet: {
       const bool access = control.access != TransactionAccess::Default;
@@ -1877,9 +1884,11 @@ class Printer {
     }
     case TransactionAction::SetSnapshot:
       fail("TiDB transaction snapshot timestamp is missing", DiagnosticCode::InvalidQueryShape);
+    case TransactionAction::SetCharacteristics:
     case TransactionAction::Begin: {
       if (oracle()) fail("Oracle does not have a standalone BEGIN transaction");
-      put(mysql() ? "START TRANSACTION" : mssql() ? "BEGIN TRANSACTION" : "BEGIN");
+      if (control.action == TransactionAction::SetCharacteristics) put("SET TRANSACTION");
+      else put(mysql() ? "START TRANSACTION" : mssql() ? "BEGIN TRANSACTION" : "BEGIN");
       switch (control.mode) {
       case TransactionStartMode::Default: break;
       case TransactionStartMode::Deferred: put(" DEFERRED"); break;
@@ -1899,9 +1908,19 @@ class Printer {
       if (control.access == TransactionAccess::ReadOnly) options.push_back("READ ONLY");
       if (control.access == TransactionAccess::ReadWrite) options.push_back("READ WRITE");
       if (control.deferrable) options.push_back(*control.deferrable ? "DEFERRABLE" : "NOT DEFERRABLE");
+      switch (control.cockroachPriority) {
+      case TransactionPriority::Default: break;
+      case TransactionPriority::Low: options.emplace_back("PRIORITY LOW"); break;
+      case TransactionPriority::Normal: options.emplace_back("PRIORITY NORMAL"); break;
+      case TransactionPriority::High: options.emplace_back("PRIORITY HIGH"); break;
+      }
       if (!options.empty()) {
         put(" ");
         separated(options, [&](const auto &value) { put(value); });
+      }
+      if (control.cockroachTimestamp) {
+        put(options.empty() ? " AS OF SYSTEM TIME " : ", AS OF SYSTEM TIME ");
+        expr(q, control.cockroachTimestamp, ExpressionRoot::Delimited);
       }
       break;
     }
@@ -4406,10 +4425,11 @@ public:
       const bool openGaussDatabase = targetExtension == SqlExtension::OpenGauss &&
           q.ddl && q.ddl->object == ObjectKind::Database &&
           (q.kind == StatementKind::Create || q.kind == StatementKind::Alter || q.kind == StatementKind::Drop);
-      const bool cockroachWrite = targetExtension == SqlExtension::CockroachDb &&
-          (q.kind == StatementKind::Select || q.cockroachUpsert || q.cockroachReturningNothing);
+      const bool cockroachStatement = targetExtension == SqlExtension::CockroachDb &&
+          (q.kind == StatementKind::Select || q.kind == StatementKind::Transaction ||
+           q.cockroachUpsert || q.cockroachReturningNothing);
       if (program.sourceDialect != dialect || program.sourceExtension != targetExtension ||
-          (!tableGroup && !macro && !openGaussQuery && !openGaussDatabase && !cockroachWrite))
+          (!tableGroup && !macro && !openGaussQuery && !openGaussDatabase && !cockroachStatement))
         fail("the target compatibility profile has no verified emitter for this statement");
     }
     if (q.prewhere || (q.qualify && (!h2() || program.sourceDialect != dialect)) ||
@@ -4432,8 +4452,8 @@ public:
                   ((q.kind == StatementKind::Update || q.kind == StatementKind::Delete) && q.sourceFrom)))
       fail("target Db2 requires an explicit rewrite of this write statement");
     if (!q.rowLocks.empty() &&
-        (dialect != program.sourceDialect || (!mysql() && !pg() && !oracle() && !h2()) ||
-         (q.setOperation && !h2() && (!mysql() || dialect == Dialect::MySQL)) ||
+        (dialect != program.sourceDialect || program.sourceExtension != targetExtension ||
+         (!mysql() && !pg() && !oracle() && !h2()) || (q.setOperation && !h2() && (!mysql() || dialect == Dialect::MySQL)) ||
          q.valuesQuery || q.kind != StatementKind::Select))
       fail("cannot generate row locking for the target dialect or statement");
     if (!q.distinctOn.empty() && (!q.distinct || q.kind != StatementKind::Select ||

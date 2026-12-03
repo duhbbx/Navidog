@@ -2006,7 +2006,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           return modifier.rfind("OR ", 0) == 0;
         }))
       issue(errors, q.origin, "SQLite conflict algorithms require a target constraint and transaction policy");
-    if (source != target && q.transaction)
+    if (q.transaction && (source != target || (model.sourceExtension == SqlExtension::CockroachDb &&
+                                               targetLanguage.extension != SqlExtension::CockroachDb)))
       issue(errors, q.origin, "transaction controls require explicit session, DDL and savepoint policy for the target");
     if (source != target && q.prepared)
       issue(errors, q.origin, "prepared statements require a target session and parameter-binding policy");
