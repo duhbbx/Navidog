@@ -15,10 +15,9 @@
 #include <QLabel>
 #include <QListWidget>
 #include <QMenu>
-#include <QMessageBox>
 #include <QRegularExpression>
 #include <QSaveFile>
-#include <QScopeGuard>
+#include <QSignalBlocker>
 #include <QTimer>
 #include <QUuid>
 #include <algorithm>
@@ -52,6 +51,7 @@ QuerySnippetController::QuerySnippetController(QString path, NavigationPane &nav
 void QuerySnippetController::reload() {
     library_ = navidog::loadQuerySnippets(path_);
     navigation_.setSnippetLibrary(library_);
+    for (auto *pane : owner_->findChildren<QuerySnippetPane *>()) pane->updateGroups(library_);
     refreshCompletions();
 }
 void QuerySnippetController::refreshCompletions() {
@@ -108,54 +108,199 @@ QString QuerySnippetController::expand(const QString &profile, const QString &da
     // Read at execution time, so every query sees the latest persisted edit.
     return expandStoredQuerySnippets(path_,profile,database,sql);
 }
+namespace {
+bool sameSnippetContent(const navidog::QuerySnippet &a, const navidog::QuerySnippet &b) {
+    return a.name == b.name && a.description == b.description && a.groupId == b.groupId && a.sql == b.sql;
+}
+}
+
+QuerySnippetPane::QuerySnippetPane(navidog::QuerySnippet baseline, const navidog::QuerySnippet &draft,
+                                   const navidog::QuerySnippetLibrary &library)
+    : baseline_(std::move(baseline)), name_(new navidog::ui::TextInput(this)),
+      description_(new navidog::ui::TextInput(this)), groups_(new navidog::ui::Select(this)),
+      editor_(new SqlEditor(this)), feedback_(new QLabel(this)) {
+    profileId = baseline_.profileId;
+    database = baseline_.database;
+    setObjectName("querySnippetPane");
+    auto *layout = new QVBoxLayout(this);
+    auto *form = new QFormLayout;
+    auto *context = new QLabel(database, this);
+    context->setTextFormat(Qt::PlainText);
+    form->addRow("数据库", context);
+    name_->setObjectName("snippetName");
+    name_->setMaxLength(140);
+    name_->setText(draft.name);
+    name_->setReadOnly(!baseline_.name.isEmpty());
+    name_->setToolTip("片段名称在工作区内唯一，保存后用于 SQL 引用");
+    description_->setObjectName("snippetDescription");
+    description_->setMaxLength(4000);
+    description_->setText(draft.description);
+    groups_->setObjectName("snippetGroup");
+    updateGroups(library);
+    if (!draft.groupId.isEmpty() && groups_->findData(draft.groupId) < 0)
+        groups_->addItem("分组已移除，请重新选择", draft.groupId);
+    groups_->setCurrentIndex(qMax(0, groups_->findData(draft.groupId)));
+    form->addRow("名称", name_);
+    form->addRow("描述（可选）", description_);
+    form->addRow("分组", groups_);
+    layout->addLayout(form);
+    auto *hint = new QLabel("可保存部分 SQL。片段引用 {{snippet: 名称}}，参数 {{param}}，查询库引用 {{query: 名称}}。", this);
+    hint->setWordWrap(true);
+    layout->addWidget(hint);
+    editor_->setObjectName("snippetSql");
+    editor_->setDiagnosticContext(navidog::DatabaseKind::MySQL, database);
+    editor_->setPlainText(draft.sql);
+    layout->addWidget(editor_, 1);
+    feedback_->setObjectName("snippetSaveError");
+    feedback_->setTextFormat(Qt::PlainText);
+    feedback_->setWordWrap(true);
+    auto *footer = new QHBoxLayout;
+    footer->addWidget(feedback_, 1);
+    auto *save = new navidog::ui::PushButton("保存片段", this);
+    save->setObjectName("saveSnippetPane");
+    footer->addWidget(save);
+    layout->addLayout(footer);
+    connect(save, &QPushButton::clicked, this, &QuerySnippetPane::saveRequested);
+    const auto update = [this] { feedback_->clear(); emit changed(); };
+    connect(name_, &QLineEdit::textChanged, this, update);
+    connect(description_, &QLineEdit::textChanged, this, update);
+    connect(groups_, qOverload<int>(&QComboBox::currentIndexChanged), this, update);
+    connect(editor_, &SqlEditor::textChanged, this, update);
+}
+
+navidog::QuerySnippet QuerySnippetPane::draft() const {
+    auto snippet = baseline_;
+    snippet.name = name_->text().trimmed();
+    snippet.description = description_->text();
+    snippet.groupId = groups_->currentData().toString();
+    snippet.sql = editor_->textSnapshot();
+    return snippet;
+}
+
+QJsonObject QuerySnippetPane::sessionState() const {
+    const auto snippet = draft();
+    QJsonObject state{{"kind", "querySnippet"}, {"profileId", profileId}, {"database", database},
+                      {"id", snippet.id}, {"groupId", snippet.groupId}};
+    if (!sameSnippetContent(baseline_, snippet)) {
+        state["name"] = snippet.name;
+        state["description"] = snippet.description;
+        state["sql"] = snippet.sql;
+    }
+    return state;
+}
+
+bool QuerySnippetPane::dirty() const { return !sameSnippetContent(baseline_, draft()); }
+
+QString QuerySnippetPane::tabTitle() const {
+    const auto title = baseline_.name.isEmpty() ? QString("新建查询片段") : baseline_.name + " · 查询片段";
+    return title + (dirty() ? " *" : "");
+}
+
+void QuerySnippetPane::updateGroups(const navidog::QuerySnippetLibrary &library) {
+    const auto selected = groups_->currentData().toString();
+    const QSignalBlocker blocker(groups_);
+    groups_->clear();
+    groups_->addItem("未分组", QString{});
+    for (const auto &group : library.groups)
+        if (group.profileId == profileId && group.database == database)
+            groups_->addItem(library.groupPath(group.id), group.id);
+    if (!selected.isEmpty() && groups_->findData(selected) < 0)
+        groups_->addItem("分组已移除，请重新选择", selected);
+    groups_->setCurrentIndex(qMax(0, groups_->findData(selected)));
+}
+
+void QuerySnippetPane::showSaveError(const QString &message) { feedback_->setText(message); }
+
+void QuerySnippetPane::markSaved(navidog::QuerySnippet snippet) {
+    baseline_ = std::move(snippet);
+    name_->setReadOnly(true);
+    feedback_->setText("片段已保存");
+    emit changed();
+}
+
+void QuerySnippetPane::focusEditor() {
+    if (name_->isReadOnly()) editor_->setFocus();
+    else name_->setFocus();
+}
+
+void QuerySnippetController::openPane(navidog::QuerySnippet baseline, const navidog::QuerySnippet &draft) {
+    for (auto *pane : owner_->findChildren<QuerySnippetPane *>())
+        if (pane->baseline().id == baseline.id && !pane->property("closingWorkspace").toBool()) {
+            emit paneRequested(pane);
+            return;
+        }
+    auto *pane = new QuerySnippetPane(std::move(baseline), draft, library_);
+    connect(pane, &QuerySnippetPane::saveRequested, this, [this, pane] { save(*pane); });
+    emit paneRequested(pane);
+}
+
+void QuerySnippetController::restorePane(const QJsonObject &state) {
+    try {
+        auto id = state["id"].toString();
+        if (id.isEmpty()) id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        navidog::QuerySnippet baseline;
+        baseline.id = id;
+        baseline.profileId = state["profileId"].toString();
+        baseline.database = state["database"].toString();
+        if (const auto *saved = library_.find(id)) baseline = *saved;
+        else baseline.groupId = state["groupId"].toString();
+        auto draft = baseline;
+        if (state.contains("sql")) {
+            if (baseline.name.isEmpty()) draft.name = state["name"].toString();
+            draft.description = state["description"].toString();
+            draft.groupId = state["groupId"].toString();
+            draft.sql = state["sql"].toString();
+        }
+        openPane(baseline, draft);
+    } catch (const std::exception &error) {
+        emit errorOccurred("恢复片段草稿失败", QString::fromUtf8(error.what()));
+    }
+}
+
 void QuerySnippetController::edit(const QString &profile, const QString &database, const QString &groupId,
                                   const QString &sql, const QString &id) {
     try {
         reload();
         if (database.isEmpty()) throw std::runtime_error("请先选择数据库，再保存查询片段");
-        navidog::QuerySnippet snippet;
         if (!id.isEmpty()) {
-            const auto *found = library_.find(id); if (!found) return; snippet = *found;
-        } else {
-            snippet.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-            snippet.profileId = profile; snippet.database = database; snippet.groupId = groupId; snippet.sql = sql;
+            if (const auto *snippet = library_.find(id)) openPane(*snippet, *snippet);
+            return;
         }
-        navigation_.setDialogOpen(true);
-        const auto unlock = qScopeGuard([&]{navigation_.setDialogOpen(false);});
-        navidog::ui::Dialog dialog(owner_);
-        dialog.setObjectName("querySnippetDialog"); dialog.setWindowTitle(id.isEmpty()?"另存为查询片段":"编辑查询片段"); dialog.resize(800,620);
-        auto *layout = new QVBoxLayout(&dialog);
-        auto *form = new QFormLayout;
-        auto *name = new navidog::ui::TextInput; name->setObjectName("snippetName"); name->setMaxLength(140); name->setText(snippet.name);
-        // Names form the public reference API. Keep them stable for saved SQL.
-        name->setReadOnly(!id.isEmpty());
-        if (!id.isEmpty()) name->setToolTip("名称用于已有查询引用，创建后保持不变");
-        auto *description = new navidog::ui::TextInput; description->setObjectName("snippetDescription"); description->setMaxLength(4000); description->setText(snippet.description);
-        auto *groups = new navidog::ui::Select; groups->setObjectName("snippetGroup"); groups->addItem("未分组",QString{});
-        for (const auto &g : library_.groups) if (g.profileId == profile && g.database == database)
-            groups->addItem(library_.groupPath(g.id),g.id);
-        groups->setCurrentIndex(qMax(0,groups->findData(snippet.groupId)));
-        form->addRow("名称（工作区唯一）",name); form->addRow("描述（可选）",description); form->addRow("分组",groups); layout->addLayout(form);
-        auto *hint = new QLabel("可保存部分 SQL。引用：{{snippet: 名称}}；参数：{{param}}；查询库：{{query: 名称}}。\n修改会影响所有引用，请先用“新建查询”测试。名称创建后保持不变。",&dialog);
-        hint->setWordWrap(true); layout->addWidget(hint);
-        auto *editor = new SqlEditor; editor->setObjectName("snippetSql"); editor->setDiagnosticContext(navidog::DatabaseKind::MySQL,database); editor->setPlainText(snippet.sql); layout->addWidget(editor,1);
-        auto *error = new QLabel; error->setObjectName("snippetSaveError"); error->setWordWrap(true); error->setTextFormat(Qt::PlainText); layout->addWidget(error);
-        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
-        buttons->button(QDialogButtonBox::Save)->setText("保存片段"); buttons->button(QDialogButtonBox::Cancel)->setText("取消"); layout->addWidget(buttons);
-        connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
-        connect(buttons,&QDialogButtonBox::accepted,&dialog,[&] {
-            snippet.name = name->text().trimmed(); snippet.description = description->text(); snippet.groupId = groups->currentData().toString(); snippet.sql = editor->textSnapshot();
-            try {
-                navidog::updateQuerySnippets(path_,[&](auto &library) {
-                    auto found = std::find_if(library.snippets.begin(),library.snippets.end(),[&](const auto &s){return s.id == snippet.id;});
-                    if (found == library.snippets.end()) library.snippets << snippet; else *found = snippet;
-                });
-                dialog.accept();
-            } catch (const std::exception &e) {error->setText(QString::fromUtf8(e.what()));}
-        });
-        if (dialog.exec() == QDialog::Accepted) reload();
-    } catch (const std::exception &e) { emit errorOccurred("查询片段操作失败",QString::fromUtf8(e.what())); }
+        navidog::QuerySnippet baseline;
+        baseline.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        baseline.profileId = profile;
+        baseline.database = database;
+        baseline.groupId = groupId;
+        auto draft = baseline;
+        draft.sql = sql;
+        openPane(baseline, draft);
+    } catch (const std::exception &error) {
+        emit errorOccurred("查询片段操作失败", QString::fromUtf8(error.what()));
+    }
 }
+
+void QuerySnippetController::save(QuerySnippetPane &pane) {
+    auto snippet = pane.draft();
+    try {
+        navidog::updateQuerySnippets(path_, [&](auto &library) {
+            auto found = std::find_if(library.snippets.begin(), library.snippets.end(),
+                                      [&](const auto &s) { return s.id == snippet.id; });
+            if (found == library.snippets.end()) {
+                library.snippets << snippet;
+            } else {
+                if (!sameSnippetContent(*found, pane.baseline()))
+                    throw std::runtime_error("片段已在其他标签修改，请重新打开片段后再保存");
+                snippet.archived = found->archived;
+                *found = snippet;
+            }
+        });
+        pane.markSaved(snippet);
+        reload();
+    } catch (const std::exception &error) {
+        pane.showSaveError(QString::fromUtf8(error.what()));
+    }
+}
+
 void QuerySnippetController::group(const QString &profile, const QString &database, const QString &parent, bool rename) {
     try {
         reload();

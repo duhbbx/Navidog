@@ -151,11 +151,16 @@ private slots:
         auto *database=new QTreeWidgetItem(connection,{db.name});
         database->setData(0,Qt::UserRole,profile.id);database->setData(0,Qt::UserRole+2,QVariant::fromValue(db));
         database->setData(0,Qt::UserRole+3,true);connection->setData(0,Qt::UserRole+3,true);
+        auto *tables = new QTreeWidgetItem(database, {"表"});
+        auto *views = new QTreeWidgetItem(database, {"视图"});
         navigation->setSnippetLibrary(loadQuerySnippets(path));
         auto find=[&](const QString &kind,const QString &key=QString{}){
             return navigation->findCatalogItem(profile.id,[&](const auto &n){return n.kind==kind && (key.isEmpty() || n.key==key);});
         };
         auto *folder=find("querySnippets");QVERIFY(folder);QCOMPARE(folder->text(0),QString("查询片段"));
+        QCOMPARE(database->child(0), tables);
+        QCOMPARE(database->child(1), views);
+        QCOMPARE(database->child(database->childCount() - 1), folder);
         QVERIFY(find("snippetGroup","g3"));QVERIFY(find("querySnippet","filter"));
         QVERIFY(!find("querySnippet","archived"));
         QVERIFY(!find("querySnippet","filter")->data(0,Qt::UserRole+2).value<CatalogNode>().expandable);
@@ -164,25 +169,50 @@ private slots:
         QCOMPARE(tabs->count(),before+1);
         pane=qobject_cast<QueryPane*>(tabs->currentWidget());QVERIFY(pane);
         QCOMPARE(pane->editor->toPlainText(),QString("WHERE active = {{active}}"));
-        pane->editor->setPlainText("JOIN teams t ON t.id = u.team_id");pane->editor->selectAll();
-        bool duplicateRejected=false,saved=false;
-        QTimer::singleShot(30,&window,[&]{
-            auto *dialog=window.findChild<QDialog*>("querySnippetDialog");if(!dialog)return;
-            auto *name=dialog->findChild<QLineEdit*>("snippetName");
-            auto *groups=dialog->findChild<QComboBox*>("snippetGroup");
-            auto *buttons=dialog->findChild<QDialogButtonBox*>();
-            if(!name || !groups || !buttons){dialog->reject();return;}
-            name->setText("active_filter");buttons->button(QDialogButtonBox::Save)->click();
-            duplicateRejected=!dialog->findChild<QLabel*>("snippetSaveError")->text().isEmpty();
-            name->setText("team_join");groups->setCurrentIndex(groups->findData("g3"));
-            buttons->button(QDialogButtonBox::Save)->click();saved=dialog->result()==QDialog::Accepted;
-        });
+        const QString selectedSql = "JOIN teams t ON t.id = u.team_id";
+        pane->editor->setPlainText("SELECT * FROM users u\n" + selectedSql);
+        auto cursor = pane->editor->textCursor();
+        cursor.movePosition(QTextCursor::End);
+        cursor.movePosition(QTextCursor::StartOfBlock, QTextCursor::KeepAnchor);
+        pane->editor->setTextCursor(cursor);
         emit pane->editor->saveSnippetRequested();
-        QVERIFY(duplicateRejected);QVERIFY(saved);
+        auto *snippet = qobject_cast<QuerySnippetPane *>(tabs->currentWidget());
+        QVERIFY(snippet);
+        QVERIFY(!QApplication::activeModalWidget());
+        QCOMPARE(snippet->draft().sql, selectedSql);
+        QCOMPARE(pane->editor->selectedSqlOrAll(), selectedSql);
+        auto *name = snippet->findChild<QLineEdit *>("snippetName");
+        auto *groups = snippet->findChild<QComboBox *>("snippetGroup");
+        auto *save = snippet->findChild<QPushButton *>("saveSnippetPane");
+        auto *feedback = snippet->findChild<QLabel *>("snippetSaveError");
+        QVERIFY(name && groups && save && feedback);
+        name->setText("active_filter");
+        save->click();
+        QVERIFY(feedback->text().contains("唯一"));
+        QCOMPARE(tabs->currentWidget(), snippet);
+        name->setText("team_join");
+        groups->setCurrentIndex(groups->findData("g3"));
+        save->click();
+        QVERIFY(!snippet->dirty());
+        QCOMPARE(tabs->tabText(tabs->indexOf(snippet)), QString("team_join · 查询片段"));
+        tabs->setCurrentWidget(pane);
         auto library=loadQuerySnippets(path);QCOMPARE(library.snippets.size(),3);
         const auto created=std::find_if(library.snippets.cbegin(),library.snippets.cend(),[](const auto &s){return s.name=="team_join";});
         QVERIFY(created!=library.snippets.cend());QCOMPARE(created->groupId,QString("g3"));
-        QCOMPARE(created->sql,QString("JOIN teams t ON t.id = u.team_id"));
+        QCOMPARE(created->sql, selectedSql);
+        CatalogNode createdNode;
+        createdNode.kind = "querySnippet";
+        createdNode.database = "demo";
+        createdNode.key = created->id;
+        QMenu editMenu;
+        controller->populate(editMenu, NodeAction::EditSnippet, profile.id, createdNode);
+        const int tabCount = tabs->count();
+        editMenu.actions().front()->trigger();
+        QCOMPARE(tabs->count(), tabCount);
+        QCOMPARE(tabs->currentWidget(), snippet);
+        QVERIFY(name->isReadOnly());
+        QVERIFY(!QApplication::activeModalWidget());
+        tabs->setCurrentWidget(pane);
         pane->editor->setFocus();pane->editor->setPlainText("{{snippet: active");pane->editor->moveCursor(QTextCursor::End);
         auto *completion=pane->editor->findChild<SqlCompletionController*>();QSignalSpy ready(completion,&SqlCompletionController::ready);
         completion->request(SqlCompletionController::Activation::Manual);
@@ -208,6 +238,29 @@ private slots:
         for(const auto &id:{"g1","g2","g3"})find("snippetGroup",id)->setExpanded(true);
         pane->editor->setPlainText("SELECT u.id, u.name\nFROM users u\n{{snippet: team_join}}\n{{snippet: active_filter}};");
         if(const auto screenshot=qEnvironmentVariable("NAVIDOG_SNIPPET_SCREENSHOT");!screenshot.isEmpty())window.grab().save(screenshot);
+
+        const auto group = find("snippetGroup", "g3")->data(0, Qt::UserRole + 2).value<CatalogNode>();
+        QMenu createMenu;
+        controller->populate(createMenu, NodeAction::NewSnippet, profile.id, group);
+        createMenu.actions().front()->trigger();
+        auto *draft = qobject_cast<QuerySnippetPane *>(tabs->currentWidget());
+        QVERIFY(draft && draft != snippet);
+        QVERIFY(!QApplication::activeModalWidget());
+        QCOMPARE(draft->draft().groupId, QString("g3"));
+        QVERIFY(draft->draft().sql.isEmpty());
+        draft->findChild<QLineEdit *>("snippetName")->setText("unfinished_filter");
+        draft->findChild<SqlEditor *>("snippetSql")->setPlainText("WHERE active = 1");
+        QVERIFY(draft->dirty());
+        if (const auto screenshot = qEnvironmentVariable("NAVIDOG_SNIPPET_PANE_SCREENSHOT"); !screenshot.isEmpty())
+            window.grab().save(screenshot);
+        QVERIFY(window.close());
+        MainWindow restored(directory.path());
+        auto *restoredTabs = restored.findChild<QTabWidget *>("queryTabs");
+        auto *restoredDraft = qobject_cast<QuerySnippetPane *>(restoredTabs->currentWidget());
+        QVERIFY(restoredDraft && restoredDraft->dirty());
+        QCOMPARE(restoredDraft->draft().name, QString("unfinished_filter"));
+        QCOMPARE(restoredDraft->draft().sql, QString("WHERE active = 1"));
+        QCOMPARE(restoredDraft->draft().groupId, QString("g3"));
     }
 
     void driverManagerFiltersAndFocusesConnectionDriver() {

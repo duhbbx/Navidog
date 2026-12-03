@@ -43,6 +43,14 @@ enum ItemRole {
     NavigationOrderRole
 };
 
+// Local snippets stay after catalog rows, including rows added by a refresh.
+int catalogInsertionRow(const QTreeWidgetItem *parent) {
+    const int count = parent->childCount();
+    if (count && parent->child(count - 1)->data(0, CatalogRole).value<navidog::CatalogNode>().kind == "querySnippets")
+        return count - 1;
+    return count;
+}
+
 QIcon locateIcon(const QColor &color) {
     QPixmap pixmap(32, 32);
     pixmap.fill(Qt::transparent);
@@ -1226,8 +1234,10 @@ NavigationPane::addCatalogItem(QTreeWidgetItem *parent, const QString &id,
     auto *item = node.kind == "connection"
                      ? (parent ? new NavigationOrderItem(parent, {node.name})
                                : new NavigationOrderItem(tree_, {node.name}))
-                     : (parent ? new QTreeWidgetItem(parent, {node.name})
+                     : (parent ? new QTreeWidgetItem({node.name})
                                : new QTreeWidgetItem(tree_, {node.name}));
+    if (parent && node.kind != "connection")
+        parent->insertChild(catalogInsertionRow(parent), item);
     if (node.kind != "connection")
         item->setFlags(item->flags() & ~Qt::ItemIsDragEnabled);
     item->setData(0, ProfileRole, id);
@@ -1364,7 +1374,7 @@ void NavigationPane::reconcileCatalogChildren(
         navidog::CatalogNode root;
         root.kind = "querySnippets"; root.name = "查询片段"; root.database = parentNode.database;
         root.expandable = true;
-        children.prepend(root);
+        children.append(root);
     }
     using Identity = decltype(childIdentity(navidog::CatalogNode{}));
     std::multimap<Identity, QTreeWidgetItem *> current;
@@ -1742,8 +1752,8 @@ void NavigationPane::applyCatalogResult(const QString &request,
             item->setData(0, LoadedRole, false);
             item->setChildIndicatorPolicy(QTreeWidgetItem::ShowIndicator);
             auto *note = new QTreeWidgetItem(
-                item, {result.cancelled ? "已停止，右键刷新重试"
-                                        : "加载失败，右键刷新重试"});
+                {result.cancelled ? "已停止，右键刷新重试" : "加载失败，右键刷新重试"});
+            item->insertChild(catalogInsertionRow(item), note);
             note->setToolTip(0, result.error);
             emit statusChanged(result.cancelled ? "对象加载已停止"
                                                 : "对象加载失败");
@@ -1769,7 +1779,8 @@ void NavigationPane::applyCatalogResult(const QString &request,
             reconcileCatalogChildren(item, result.nodes, result.truncated);
         if (result.truncated) {
             auto *more =
-                new QTreeWidgetItem(item, {"仅显示前 1000 项，请使用查询筛选"});
+                new QTreeWidgetItem({"仅显示前 1000 项，请使用查询筛选"});
+            item->insertChild(catalogInsertionRow(item), more);
             more->setFlags(Qt::ItemIsEnabled);
         }
         item->setChildIndicatorPolicy(
