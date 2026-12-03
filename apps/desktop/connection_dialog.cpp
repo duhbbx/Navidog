@@ -32,7 +32,7 @@ QWidget* centeredForm(QFormLayout*& form,QWidget* page) {
 void addCentered(QVBoxLayout* layout,QWidget* widget){auto* row=new QHBoxLayout;row->addStretch();row->addWidget(widget);row->addStretch();layout->addLayout(row);}
 }
 ConnectionDialog::ConnectionDialog(const navidog::ConnectionProfile& original,bool editing,const QVector<navidog::ConnectionGroup>& groups,navidog::QueryService& service,QWidget* parent,bool chooseTypeFirst)
-    :Dialog(parent),original_(original),service_(service),editing_(editing) {
+    :Dialog(parent),original_(original),groups_(groups),service_(service),editing_(editing) {
     setObjectName("connectionDialog");setWindowTitle(editing?"编辑连接":"新建连接");resize(900,690);setMinimumSize(900,620);
     setStyleSheet(R"(
         QDialog#connectionDialog {background:white;}
@@ -55,7 +55,19 @@ ConnectionDialog::ConnectionDialog(const navidog::ConnectionProfile& original,bo
     )");
     auto* layout=new QVBoxLayout(this);layout->setContentsMargins(0,0,0,0);layout->setSpacing(0);
     pages_=new QStackedWidget;pages_->setObjectName("connectionWizardPages");layout->addWidget(pages_);
-    auto* picker=new QWidget;auto* pickerLayout=new QVBoxLayout(picker);pickerLayout->setContentsMargins(0,0,0,0);pickerLayout->setSpacing(0);pages_->addWidget(picker);
+    if (!editing_ || original_.driver == K::Unknown)
+        buildPicker();
+    if (picker_ && ((!editing_ && chooseTypeFirst) || original_.driver == K::Unknown)) {
+        showPicker();
+        return;
+    }
+    buildSettings();
+    chooseDriver(original_.driver);
+    showSettings();
+    }
+void ConnectionDialog::buildPicker() {
+    picker_ = new QWidget(pages_);
+    auto* pickerLayout=new QVBoxLayout(picker_);pickerLayout->setContentsMargins(0,0,0,0);pickerLayout->setSpacing(0);pages_->addWidget(picker_);
     auto* body=new QWidget;auto* bodyLayout=new QHBoxLayout(body);bodyLayout->setContentsMargins(0,0,0,0);bodyLayout->setSpacing(0);pickerLayout->addWidget(body,1);
     auto* filterScroll = new QScrollArea;
     filterScroll->setWidgetResizable(true);
@@ -73,16 +85,31 @@ ConnectionDialog::ConnectionDialog(const navidog::ConnectionProfile& original,bo
     grid->setHorizontalSpacing(10);
     grid->setVerticalSpacing(18);
     cardScroll->setWidget(cardPanel);
-    contentLayout->addWidget(cardScroll,1);empty_=new QLabel("没有匹配的连接类型");empty_->setAlignment(Qt::AlignCenter);empty_->hide();contentLayout->addWidget(empty_);bodyLayout->addWidget(content,1);
+    auto* empty = new QLabel("没有匹配的连接类型", content);
+    empty->setAlignment(Qt::AlignCenter);
+    empty->hide();
+    contentLayout->addWidget(cardScroll,1);
+    contentLayout->addWidget(empty);
+    bodyLayout->addWidget(content,1);
     QVector<navidog::ui::Button*> cards;QVector<navidog::ui::CheckBox*> checks;
     for(int i=0;i<kinds.size();++i){const auto kind=kinds[i];auto* check=new navidog::ui::CheckBox(navidog::databaseKindName(kind));check->setChecked(true);filterLayout->addWidget(check);checks<<check;
-        auto* card=new navidog::ui::Button(navidog::databaseKindName(kind),"choose_"+navidog::databaseKindKey(kind));card->setProperty("connectionCard",true);card->setIcon(navidog::ui::databaseIcon(kind));card->setIconSize(QSize(48,48));card->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);card->setCheckable(true);card->setAutoExclusive(true);card->setMinimumSize(105,108);card->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);grid->addWidget(card,i/5,i%5);cards<<card;connect(card,&QToolButton::toggled,this,[this,kind](bool checked){if(checked && kind_!=kind && !(navidog::isOceanBase(kind_) && navidog::isOceanBase(kind)))chooseDriver(kind);});}
+        auto* card=new navidog::ui::Button(navidog::databaseKindName(kind),"choose_"+navidog::databaseKindKey(kind));card->setProperty("connectionCard",true);card->setIcon(navidog::ui::databaseIcon(kind));card->setIconSize(QSize(48,48));card->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);card->setCheckable(true);card->setAutoExclusive(true);card->setMinimumSize(105,108);card->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);grid->addWidget(card,i/5,i%5);cards<<card;
+        connect(card, &QToolButton::toggled, this, [this, kind](bool checked) {
+            if (checked) {
+                pendingKind_ = kind;
+                next_->setEnabled(true);
+            }
+        });
+    }
     filterLayout->addStretch();
-    auto filter=[this,search,cards,checks,grid]{int count=0;for(int i=0;i<cards.size();++i){auto* card=cards[i];grid->removeWidget(card);bool show=checks[i]->isChecked() && card->text().contains(search->text().trimmed(),Qt::CaseInsensitive);card->setVisible(show);if(show){grid->addWidget(card,count/5,count%5);++count;}}empty_->setVisible(count==0);};
+    auto filter=[search,cards,checks,grid,empty]{int count=0;for(int i=0;i<cards.size();++i){auto* card=cards[i];grid->removeWidget(card);bool show=checks[i]->isChecked() && card->text().contains(search->text().trimmed(),Qt::CaseInsensitive);card->setVisible(show);if(show){grid->addWidget(card,count/5,count%5);++count;}}empty->setVisible(count==0);};
     connect(search,&QLineEdit::textChanged,this,filter);for(auto* check:checks)connect(check,&QCheckBox::toggled,this,filter);
     auto* pickerFooter=new QHBoxLayout;pickerFooter->setContentsMargins(20,12,20,12);pickerFooter->addStretch();auto* cancel=new navidog::ui::PushButton("取消");pickerFooter->addWidget(cancel);next_=new navidog::ui::PushButton("下一步");next_->setObjectName("connectionNext");next_->setProperty("primary",true);next_->setEnabled(false);pickerFooter->addWidget(next_);pickerLayout->addLayout(pickerFooter);connect(cancel,&QPushButton::clicked,this,&ConnectionDialog::reject);connect(next_,&QPushButton::clicked,this,&ConnectionDialog::showSettings);
+}
 
-    auto* settings=new QWidget;auto* settingsLayout=new QVBoxLayout(settings);settingsLayout->setContentsMargins(20,18,20,12);settingsLayout->setSpacing(12);pages_->addWidget(settings);
+void ConnectionDialog::buildSettings() {
+    settings_ = new QWidget(pages_);
+    auto* settingsLayout=new QVBoxLayout(settings_);settingsLayout->setContentsMargins(20,18,20,12);settingsLayout->setSpacing(12);pages_->addWidget(settings_);
     title_=new QLabel;title_->setObjectName("connectionTitle");title_->setAlignment(Qt::AlignCenter);settingsLayout->addWidget(title_);
     tabs_=new QTabWidget;tabs_->setObjectName("connectionSettingsTabs");settingsLayout->addWidget(tabs_,1);
     generalPage_=new QWidget;auto* generalLayout=new QVBoxLayout(generalPage_);generalLayout->setContentsMargins(0,8,0,0);generalLayout->addWidget(new ConnectionDiagram(generalPage_));auto* fields=centeredForm(general_,generalPage_);addCentered(generalLayout,fields);generalLayout->addStretch();
@@ -119,7 +146,7 @@ ConnectionDialog::ConnectionDialog(const navidog::ConnectionProfile& original,bo
         const auto target=oceanBaseMode_->itemData(index).value<K>();
         if(target!=kind_) chooseDriver(target);
     });
-    group_=new navidog::ui::Select;group_->setObjectName("connectionGroup");group_->addItem("我的连接",QString{});for(const auto& g:groups)group_->addItem(g.name,g.id);advanced->addRow("所属分组：",group_);
+    group_=new navidog::ui::Select;group_->setObjectName("connectionGroup");group_->addItem("我的连接",QString{});for(const auto& g:groups_)group_->addItem(g.name,g.id);advanced->addRow("所属分组：",group_);
     version_=new navidog::ui::Select;version_->setObjectName("versionSelect");advanced->addRow("服务端版本：",version_);readOnly_=new navidog::ui::CheckBox("使用只读会话");readOnly_->setObjectName("connectionReadOnly");advanced->addRow(readOnly_);
     mongoAuthDatabase_ = new navidog::ui::TextInput;
     mongoAuthDatabase_->setObjectName("mongoAuthDatabase");
@@ -128,7 +155,13 @@ ConnectionDialog::ConnectionDialog(const navidog::ConnectionProfile& original,bo
     driverNote_=new QLabel;driverNote_->setObjectName("driverStatus");driverNote_->setWordWrap(true);driverNote_->setTextFormat(Qt::PlainText);advanced->addRow("官方驱动：",driverNote_);
     databasePage_=new QWidget;auto* dbLayout=new QVBoxLayout(databasePage_);dbLayout->setContentsMargins(0,40,0,0);QFormLayout* dbForm;auto* dbFields=centeredForm(dbForm,databasePage_);addCentered(dbLayout,dbFields);initialDatabase_=new navidog::ui::TextInput;initialDatabase_->setObjectName("initialDatabase");initialDatabase_->setPlaceholderText("可留空，连接后浏览数据库");dbForm->addRow("初始数据库：",initialDatabase_);dbLayout->addStretch();
     result_=new QLabel;result_->setObjectName("connectionTestResult");result_->setWordWrap(true);result_->setTextFormat(Qt::PlainText);result_->setTextInteractionFlags(Qt::TextSelectableByMouse);result_->setMaximumHeight(85);settingsLayout->addWidget(result_);
-    auto* footer=new QHBoxLayout;test_=new navidog::ui::PushButton("测试连接");test_->setObjectName("testConnection");footer->addWidget(test_);footer->addStretch();auto* settingsCancel=new navidog::ui::PushButton("取消");footer->addWidget(settingsCancel);connect(settingsCancel,&QPushButton::clicked,this,&ConnectionDialog::reject);back_=new navidog::ui::PushButton("上一步");back_->setObjectName("connectionBack");back_->setVisible(!editing);footer->addWidget(back_);buttons_=new navidog::ui::FormButtons;auto* unusedCancel=buttons_->button(QDialogButtonBox::Cancel);buttons_->removeButton(unusedCancel);delete unusedCancel;buttons_->button(QDialogButtonBox::Save)->setText("好");buttons_->setSizePolicy(QSizePolicy::Maximum,QSizePolicy::Fixed);footer->addWidget(buttons_);settingsLayout->addLayout(footer);
+    auto* footer=new QHBoxLayout;test_=new navidog::ui::PushButton("测试连接");test_->setObjectName("testConnection");footer->addWidget(test_);footer->addStretch();auto* settingsCancel=new navidog::ui::PushButton("取消");footer->addWidget(settingsCancel);connect(settingsCancel,&QPushButton::clicked,this,&ConnectionDialog::reject);
+    back_ = new navidog::ui::PushButton("上一步", settings_);
+    back_->setObjectName("connectionBack");
+    if (editing_)
+        back_->hide();
+    footer->addWidget(back_);
+    buttons_=new navidog::ui::FormButtons;auto* unusedCancel=buttons_->button(QDialogButtonBox::Cancel);buttons_->removeButton(unusedCancel);delete unusedCancel;buttons_->button(QDialogButtonBox::Save)->setText("好");buttons_->setSizePolicy(QSizePolicy::Maximum,QSizePolicy::Fixed);footer->addWidget(buttons_);settingsLayout->addLayout(footer);
     auto* drivers = new navidog::ui::PushButton("驱动与运行时…");
     drivers->setObjectName("manageConnectionDriver");
     footer->insertWidget(1, drivers);
@@ -141,7 +174,6 @@ ConnectionDialog::ConnectionDialog(const navidog::ConnectionProfile& original,bo
         }
     });
     connect(back_,&QPushButton::clicked,this,&ConnectionDialog::showPicker);connect(passwordless_,&QCheckBox::toggled,this,[this](bool checked){password_->setEnabled(!checked && kind_!=K::SQLite && !(kind_==K::Oracle && extra_->externalAuthentication->isChecked()));if(checked)extra_->savePassword->setChecked(false);extra_->savePassword->setEnabled(!checked && kind_!=K::SQLite && navidog::localSecretStoreAvailable());});
-    chooseDriver(original.driver);if(chooseTypeFirst && !editing){kind_=K::Unknown;for(auto* card:cards){card->setAutoExclusive(false);card->setChecked(false);card->setAutoExclusive(true);}next_->setEnabled(false);showPicker();}else showSettings();
     connect(browse_,&QPushButton::clicked,this,[this]{auto file=QFileDialog::getOpenFileName(this,kind_==K::H2?"选择 H2 数据库":kind_==K::DuckDb?"选择 DuckDB 数据库":"选择 SQLite 数据库",database_->text(),kind_==K::H2?"H2 (*.mv.db)":kind_==K::DuckDb?"DuckDB (*.duckdb *.db);;所有文件 (*)":"SQLite (*.db *.sqlite *.sqlite3);;所有文件 (*)");if(!file.isEmpty())database_->setText(file);});
     connect(buttons_,&QDialogButtonBox::rejected,this,&ConnectionDialog::reject);connect(buttons_,&QDialogButtonBox::accepted,this,[this]{if(validate())accept();});
     connect(test_,&QPushButton::clicked,this,[this]{if(!validate(false))return;testId_=QUuid::createUuid().toString();if(service_.testConnection(profile(),testId_)){setTesting(true);result_->setStyleSheet({});result_->setText("正在测试连接…");}else result_->setText("正在处理其他数据库操作，请稍后重试。");});
@@ -180,9 +212,12 @@ void ConnectionDialog::chooseDriver(K kind) {
         if(kind==K::DuckDb)p.tls=false;if(navidog::usesJdbcDriver(kind) || kind==K::Redis)p.tls=false;}
     kind_=kind;
     {QSignalBlocker block(h2Mode_);h2Mode_->setCurrentIndex(p.h2File?1:0);}
-    updateDriver();extra_->setProfile(p);mongoAuthDatabase_->setText(p.mongoAuthDatabase);name_->setText(p.name);host_->setText(p.host);port_->setValue(p.port);database_->setText(p.database);initialDatabase_->setText(p.database);user_->setText(p.user);password_->setText(p.password);version_->setCurrentIndex(qMax(0,version_->findData(QVariant::fromValue(p.version))));group_->setCurrentIndex(qMax(0,group_->findData(p.groupId)));tls_->setChecked(p.tls);readOnly_->setChecked(p.readOnly && readOnly_->isEnabled());passwordless_->setChecked(p.credentialSource==navidog::CredentialSource::Passwordless);password_->setEnabled(!passwordless_->isChecked());next_->setEnabled(true);
-    const auto cardKind=navidog::isOceanBase(kind)?K::OceanBase:kind;
-    for(auto* card:findChildren<QToolButton*>())if(card->property("connectionCard").toBool())card->setChecked(card->objectName()=="choose_"+navidog::databaseKindKey(cardKind));
+    updateDriver();extra_->setProfile(p);mongoAuthDatabase_->setText(p.mongoAuthDatabase);name_->setText(p.name);host_->setText(p.host);port_->setValue(p.port);database_->setText(p.database);initialDatabase_->setText(p.database);user_->setText(p.user);password_->setText(p.password);version_->setCurrentIndex(qMax(0,version_->findData(QVariant::fromValue(p.version))));group_->setCurrentIndex(qMax(0,group_->findData(p.groupId)));tls_->setChecked(p.tls);readOnly_->setChecked(p.readOnly && readOnly_->isEnabled());passwordless_->setChecked(p.credentialSource==navidog::CredentialSource::Passwordless);password_->setEnabled(!passwordless_->isChecked());
+    if (picker_) {
+        const auto cardKind = navidog::isOceanBase(kind) ? K::OceanBase : kind;
+        if (auto* card = picker_->findChild<QToolButton*>("choose_" + navidog::databaseKindKey(cardKind)))
+            card->setChecked(true);
+    }
 }
 void ConnectionDialog::updateDriver() {
     const bool h2=kind_==K::H2, h2File=h2 && h2Mode_->currentIndex()==1;
@@ -213,9 +248,37 @@ void ConnectionDialog::updateDriver() {
     for(const auto& d:navidog::driverRegistry())if(d.id==kind_){driverNote_->setText(d.provider+"\n"+d.status);test_->setEnabled(d.ready);}
     database_->setReadOnly(original_.id=="harbor-demo");browse_->setEnabled(original_.id!="harbor-demo");back_->setEnabled(original_.id!="harbor-demo");result_->clear();
 }
-void ConnectionDialog::showSettings(){if(kind_==K::Unknown)return;pages_->setCurrentIndex(1);name_->setFocus();buttons_->button(QDialogButtonBox::Save)->setDefault(true);}
-void ConnectionDialog::showPicker(){if(testing_)return;pages_->setCurrentIndex(0);buttons_->button(QDialogButtonBox::Save)->setDefault(false);next_->setDefault(true);}
+void ConnectionDialog::showSettings() {
+    if (picker_ && pages_->currentWidget() == picker_) {
+        if (pendingKind_ == K::Unknown)
+            return;
+        if (!settings_)
+            buildSettings();
+        const auto activeCard = navidog::isOceanBase(kind_) ? K::OceanBase : kind_;
+        if (pendingKind_ != activeCard)
+            chooseDriver(pendingKind_);
+        next_->setDefault(false);
+    }
+    pages_->setCurrentWidget(settings_);
+    name_->setFocus();
+    buttons_->button(QDialogButtonBox::Save)->setDefault(true);
+}
+
+void ConnectionDialog::showPicker() {
+    if (!picker_ || testing_)
+        return;
+    pages_->setCurrentWidget(picker_);
+    if (settings_)
+        buttons_->button(QDialogButtonBox::Save)->setDefault(false);
+    next_->setDefault(true);
+}
+
 navidog::ConnectionProfile ConnectionDialog::profile() const {
+    if (!settings_) {
+        auto profile = original_;
+        profile.driver = K::Unknown;
+        return profile;
+    }
     auto p=original_;extra_->apply(p);p.name=name_->text().trimmed();p.groupId=group_->currentData().toString();p.driver=kind_;p.h2File=kind_==K::H2 && h2Mode_->currentIndex()==1;p.version=version_->currentData().value<navidog::DatabaseVersion>();p.host=host_->text().trimmed();p.port=port_->value();p.database=(navidog::isMySqlFamily(kind_) || navidog::isAnalyticalMySql(kind_) || kind_==K::SQLServer?initialDatabase_:database_)->text().trimmed();p.mongoAuthDatabase=kind_==K::MongoDb?mongoAuthDatabase_->text().trimmed():QString{};p.user=user_->text().trimmed();p.password=password_->text();p.tls=tls_->isChecked();p.readOnly=readOnly_->isEnabled() && readOnly_->isChecked();p.savePassword=p.savePassword && !passwordless_->isChecked() && !(p.driver==K::Oracle && p.oracle.externalAuthentication);p.credentialSource=passwordless_->isChecked()?navidog::CredentialSource::Passwordless:(p.savePassword || p.ssh.savePassword || p.ssh.savePassphrase || p.http.savePassword || p.ssl.saveDamengKeystorePassword)?navidog::CredentialSource::LocalEncrypted:navidog::CredentialSource::Prompt;p.secretsLoaded=original_.secretsLoaded || password_->isModified() || p.password!=original_.password || p.ssh.password!=original_.ssh.password || p.ssh.passphrase!=original_.ssh.passphrase || p.http.password!=original_.http.password || p.ssl.damengKeystorePassword!=original_.ssl.damengKeystorePassword;p.credentialContainer.clear();p.credentialVariable.clear();if(p.driver==K::OceanBaseOracle || p.driver==K::Dameng)p.database.clear();if(p.driver!=original_.driver){p.detectedVersion=navidog::DatabaseVersion::Unknown;p.serverVersion.clear();}if(navidog::usesNativePostgres(p.driver) && p.database.isEmpty())p.database="postgres";if(p.h2File){p.ssh.enabled=false;if(!p.database.isEmpty())p.database=QFileInfo(p.database).absoluteFilePath();}if(navidog::usesJdbcCatalog(p.driver) || p.driver==K::Redis)p.tls=false;if(navidog::isFileDatabase(p.driver) && !p.http.enabled && !p.database.isEmpty())p.database=QFileInfo(p.database).absoluteFilePath();return p;
 }
 bool ConnectionDialog::validate(bool requireName) {

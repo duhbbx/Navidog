@@ -4862,6 +4862,7 @@ a
         oracle=dialog.profile();
         ConnectionDialog edit(oracle,true,{},service);
         edit.show();
+        QVERIFY(!edit.findChild<QPushButton*>("connectionNext"));
         auto* savedMode=edit.findChild<QComboBox*>("oceanBaseTenantMode");
         QVERIFY(savedMode && savedMode->isVisible());
         QCOMPARE(savedMode->currentIndex(),1);
@@ -4908,13 +4909,32 @@ a
     }
 
     void connectionWizardPreservesDraftsAndFiltersTypes() {
+        class BackButtonWindowProbe : public QObject {
+        public:
+            bool opened = false;
+            bool eventFilter(QObject* object, QEvent* event) override {
+                if (event->type() == QEvent::Show && object->objectName() == "connectionBack") {
+                    auto* button = qobject_cast<QPushButton*>(object);
+                    opened |= button && button->isWindow();
+                }
+                return false;
+            }
+        } backButtonProbe;
+        qApp->installEventFilter(&backButtonProbe);
         QTemporaryDir dir;navidog::ConnectionProfile p;p.database=navidog::ensureDemoDatabase(dir.path());
         navidog::QueryService service;ConnectionDialog dialog(p,false,{},service,nullptr,true);dialog.show();
+        QVERIFY(!dialog.findChild<QTabWidget*>("connectionSettingsTabs"));
         auto* next=dialog.findChild<QPushButton*>("connectionNext");QVERIFY(!next->isEnabled());QTest::keyClick(&dialog,Qt::Key_Return);QVERIFY(dialog.isVisible());QCOMPARE(dialog.result(),0);
         if(!qEnvironmentVariableIsEmpty("NAVIDOG_WIZARD_SCREENSHOT")){QApplication::processEvents();QVERIFY(dialog.grab().save(qEnvironmentVariable("NAVIDOG_WIZARD_SCREENSHOT")));}
         auto* search=dialog.findChild<QLineEdit*>("connectionTypeSearch");search->setText("postgres");
         auto* pg=dialog.findChild<QToolButton*>("choose_postgres");QVERIFY(pg->isVisible());QVERIFY(!dialog.findChild<QToolButton*>("choose_mysql")->isVisible());
-        pg->setChecked(true);QVERIFY(next->isEnabled());next->click();if(!qEnvironmentVariableIsEmpty("NAVIDOG_PG_FORM_SCREENSHOT")){QApplication::processEvents();QVERIFY(dialog.grab().save(qEnvironmentVariable("NAVIDOG_PG_FORM_SCREENSHOT")));}QCOMPARE(dialog.profile().driver,navidog::DatabaseKind::PostgreSQL);QCOMPARE(dialog.profile().port,5432);QCOMPARE(dialog.profile().database,QString("postgres"));
+        pg->setChecked(true);
+        QVERIFY(next->isEnabled());
+        QVERIFY(!dialog.findChild<QTabWidget*>("connectionSettingsTabs"));
+        QTest::keyClick(&dialog, Qt::Key_Return);
+        QVERIFY(dialog.findChild<QTabWidget*>("connectionSettingsTabs"));
+        QVERIFY(!backButtonProbe.opened);
+        if(!qEnvironmentVariableIsEmpty("NAVIDOG_PG_FORM_SCREENSHOT")){QApplication::processEvents();QVERIFY(dialog.grab().save(qEnvironmentVariable("NAVIDOG_PG_FORM_SCREENSHOT")));}QCOMPARE(dialog.profile().driver,navidog::DatabaseKind::PostgreSQL);QCOMPARE(dialog.profile().port,5432);QCOMPARE(dialog.profile().database,QString("postgres"));
         auto* host=dialog.findChild<QLineEdit*>("connectionHost");host->setText("draft-host");
         dialog.findChild<QLineEdit*>("connectionPassword")->setText("draft-only");
         dialog.findChild<QPushButton*>("connectionBack")->click();search->clear();
