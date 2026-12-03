@@ -4245,6 +4245,39 @@ public:
     case StatementKind::PostgresRole:
       postgresRole(q);
       break;
+    case StatementKind::OracleSynonym: {
+      if (!oracle() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !q.oracleSynonym)
+        fail("Oracle synonyms require the native namespace, database link and editioning semantics");
+      using Action = OracleSynonymAction;
+      const auto &synonym = *q.oracleSynonym;
+      const bool create = synonym.action == Action::Create;
+      const bool drop = synonym.action == Action::Drop;
+      put(create ? "CREATE " : drop ? "DROP " : "ALTER ");
+      if (create && synonym.replace) put("OR REPLACE ");
+      if (create && synonym.editionable) put(*synonym.editionable ? "EDITIONABLE " : "NONEDITIONABLE ");
+      if (synonym.publicSynonym) put("PUBLIC ");
+      put("SYNONYM ");
+      if (synonym.guarded) put(create ? "IF NOT EXISTS " : "IF EXISTS ");
+      name(synonym.name);
+      if (create) {
+        if (synonym.sharing != OracleSynonymSharing::Default)
+          put(synonym.sharing == OracleSynonymSharing::Metadata ? " SHARING = METADATA" : " SHARING = NONE");
+        put(" FOR ");
+        name(synonym.target);
+        if (!synonym.databaseLink.empty()) {
+          put("@");
+          name(synonym.databaseLink);
+        }
+      } else if (drop) {
+        if (synonym.force) put(" FORCE");
+      } else if (synonym.action == Action::Compile) {
+        put(" COMPILE");
+      } else {
+        if (!synonym.editionable) fail("Oracle synonym editioning mode is missing", DiagnosticCode::InvalidQueryShape);
+        put(*synonym.editionable ? " EDITIONABLE" : " NONEDITIONABLE");
+      }
+      break;
+    }
     case StatementKind::Grant:
     case StatementKind::Revoke:
     case StatementKind::Deny:

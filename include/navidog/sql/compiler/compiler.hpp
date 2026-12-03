@@ -897,7 +897,8 @@ enum class StatementKind {
   MySqlLoadData,
   SqlServerDeclareScalar,
   SqlServerAssignScalar,
-  PostgresRole
+  PostgresRole,
+  OracleSynonym
 };
 
 enum class SqlServerSetOption {
@@ -1566,6 +1567,18 @@ template<class Qualified> struct BasicOracleRoutineAlter {
 };
 using OracleRoutineAlterSyntax = BasicOracleRoutineAlter<QualifiedName>;
 using ModelOracleRoutineAlter = BasicOracleRoutineAlter<std::vector<std::string>>;
+enum class OracleSynonymAction { Create, Compile, SetEditionable, Drop };
+enum class OracleSynonymSharing { Default, Metadata, None };
+template<class Qualified> struct BasicOracleSynonym {
+  OracleSynonymAction action = OracleSynonymAction::Create;
+  Qualified name, target, databaseLink;
+  SourceRange nameOrigin, targetOrigin;
+  OracleSynonymSharing sharing = OracleSynonymSharing::Default;
+  std::optional<bool> editionable;
+  bool publicSynonym = false, replace = false, guarded = false, force = false;
+};
+using OracleSynonymSyntax = BasicOracleSynonym<QualifiedName>;
+using ModelOracleSynonym = BasicOracleSynonym<std::vector<std::string>>;
 std::string_view oracleRoutineObjectName(OracleRoutineObject);
 std::string_view oraclePackageCompilePartName(OraclePackageCompilePart);
 enum class TransactionEffect {
@@ -2547,6 +2560,7 @@ struct Statement {
   std::shared_ptr<const PgRuntimeSetting> postgresRuntimeSetting = {};
   std::shared_ptr<const BasicPgNotification<NamePart>> postgresNotification = {};
   std::shared_ptr<const PgRoleSyntax> postgresRole = {};
+  std::shared_ptr<const OracleSynonymSyntax> oracleSynonym = {};
   std::shared_ptr<const PgWalWait> postgresWalWait = {};
   std::shared_ptr<const PgRepackSyntax> postgresRepack = {};
   std::shared_ptr<const BasicPgPrivilegeChange<NamePart, QualifiedName>> postgresPrivilege = {};
@@ -3078,6 +3092,7 @@ struct ModelStatement {
   std::shared_ptr<const PgRuntimeSetting> postgresRuntimeSetting = {};
   std::shared_ptr<const BasicPgNotification<std::string>> postgresNotification = {};
   std::shared_ptr<const ModelPgRole> postgresRole = {};
+  std::shared_ptr<const ModelOracleSynonym> oracleSynonym = {};
   std::shared_ptr<const PgWalWait> postgresWalWait = {};
   std::shared_ptr<const ModelPgRepack> postgresRepack = {};
   std::shared_ptr<const BasicPgPrivilegeChange<std::string, std::vector<std::string>>> postgresPrivilege = {};

@@ -261,6 +261,8 @@ const char *statementKindName(StatementKind k) {
     return "DECLARE";
   case StatementKind::PostgresRole:
     return "ROLE";
+  case StatementKind::OracleSynonym:
+    return "SYNONYM";
   case StatementKind::MySqlLoadData:
     return "LOAD DATA";
   case StatementKind::TiDbRecovery:

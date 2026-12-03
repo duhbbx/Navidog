@@ -1659,6 +1659,31 @@ void postgresRoleJson(std::ostream &out, const std::shared_ptr<const BasicPgRole
   }
   out << "]}";
 }
+template<class Qualified, class WriteNames>
+void oracleSynonymJson(std::ostream &out, const std::shared_ptr<const BasicOracleSynonym<Qualified>> &synonym,
+                       WriteNames writeNames) {
+  if (!synonym) return;
+  out << ",\"oracleSynonym\":{\"action\":" << int(synonym->action) << ",\"name\":";
+  writeNames(synonym->name);
+  out << ",\"nameRange\":";
+  range(out, synonym->nameOrigin);
+  if (!synonym->target.empty()) {
+    out << ",\"target\":";
+    writeNames(synonym->target);
+    out << ",\"targetRange\":";
+    range(out, synonym->targetOrigin);
+  }
+  if (!synonym->databaseLink.empty()) {
+    out << ",\"databaseLink\":";
+    writeNames(synonym->databaseLink);
+  }
+  out << ",\"sharing\":" << int(synonym->sharing);
+  if (synonym->editionable) out << ",\"editionable\":" << (*synonym->editionable ? "true" : "false");
+  out << ",\"public\":" << (synonym->publicSynonym ? "true" : "false")
+      << ",\"replace\":" << (synonym->replace ? "true" : "false")
+      << ",\"guarded\":" << (synonym->guarded ? "true" : "false")
+      << ",\"force\":" << (synonym->force ? "true" : "false") << '}';
+}
 template <class Name, class Qualified, class WriteNames>
 void oraclePrivilegeJson(std::ostream &out,
     const std::shared_ptr<const BasicOraclePrivilegeChange<Name, Qualified>> &grant, WriteNames writeNames) {
@@ -2680,6 +2705,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   postgresSearchPathJson(out, s.postgresSearchPath.get());
   postgresRuntimeSettingJson(out, s.postgresRuntimeSetting.get());
   postgresRoleJson(out, s.postgresRole, [&](const auto &part) { namePartJson(out, c, part); });
+  oracleSynonymJson(out, s.oracleSynonym, [&](const auto &q) { names(out, c, q); });
   postgresNotificationJson(out, s.postgresNotification, [&](const auto &part) { namePartJson(out, c, part); });
   postgresRepackJson(out, s.postgresRepack, [&](const auto &n) { names(out, c, n); });
   postgresWalWaitJson(out, s.postgresWalWait);
@@ -2990,6 +3016,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     postgresSearchPathJson(out, m.postgresSearchPath.get());
     postgresRuntimeSettingJson(out, m.postgresRuntimeSetting.get());
     postgresRoleJson(out, m.postgresRole, [&](const auto &name) { out << json(name); });
+    oracleSynonymJson(out, m.oracleSynonym, [&](const auto &q) { strings(out, q); });
     postgresNotificationJson(out, m.postgresNotification, [&](const auto &part) { out << json(part); });
     postgresRepackJson(out, m.postgresRepack, [&](const auto &n) { strings(out, n); });
     postgresWalWaitJson(out, m.postgresWalWait);

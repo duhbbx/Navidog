@@ -388,6 +388,34 @@ public:
       m.postgresRole = std::make_shared<const ModelPgRole>(lowerPostgresRole(c, *s.postgresRole));
       m.transactionEffect = TransactionEffect::TransactionalDdl;
     }
+    if (s.oracleSynonym) {
+      const auto &syntax = *s.oracleSynonym;
+      auto synonym = std::make_shared<ModelOracleSynonym>();
+      synonym->action = syntax.action;
+      synonym->name = qualified(c, syntax.name);
+      synonym->target = qualified(c, syntax.target);
+      synonym->databaseLink = qualified(c, syntax.databaseLink);
+      for (auto &part : synonym->databaseLink) part = asciiUpper(part);
+      synonym->nameOrigin = syntax.nameOrigin;
+      synonym->targetOrigin = syntax.targetOrigin;
+      synonym->sharing = syntax.sharing;
+      synonym->editionable = syntax.editionable;
+      synonym->publicSynonym = syntax.publicSynonym;
+      synonym->replace = syntax.replace;
+      synonym->guarded = syntax.guarded;
+      synonym->force = syntax.force;
+      if (synonym->action == OracleSynonymAction::Create && !synonym->publicSynonym &&
+          synonym->databaseLink.empty() && !synonym->name.empty() && !synonym->target.empty()) {
+        const auto owner = [&](const auto &parts) -> const std::string & {
+          return parts.size() == 2 ? parts.front() : names.schema;
+        };
+        if (synonym->name.back() == synonym->target.back() && owner(synonym->name) == owner(synonym->target))
+          c.report(DiagnosticCode::InvalidQueryShape, synonym->targetOrigin,
+                   "an Oracle private synonym cannot name itself as its target");
+      }
+      m.oracleSynonym = std::move(synonym);
+      m.transactionEffect = TransactionEffect::ImplicitCommit;
+    }
     m.postgresWalWait = s.postgresWalWait;
     m.mysqlSignal = s.mysqlSignal;
     if (m.mysqlSignal) m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;

@@ -1231,6 +1231,17 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       issue(errors, q.origin, "PostgreSQL notifications require a native channel and transaction delivery model");
     if (q.postgresRole && source != target)
       issue(errors, q.origin, "PostgreSQL roles require explicit target account, membership and authentication mappings");
+    if (q.oracleSynonym) {
+      const auto &synonym = *q.oracleSynonym;
+      if (source != target)
+        issue(errors, q.origin, "Oracle synonyms require an explicit target name-resolution and deployment mapping");
+      else if (synonym.guarded && featureStatus(target, targetLanguage, SqlFeature::OracleExistenceGuard) != FeatureStatus::Available)
+        errors.push_back({DiagnosticCode::UnsupportedVersion, synonym.nameOrigin,
+                          "guarded synonym DDL requires an Oracle 19.28 or 23ai+ target"});
+      else if (synonym.sharing != OracleSynonymSharing::Default && !targetLanguage.oracleAtLeast(12))
+        errors.push_back({DiagnosticCode::UnsupportedVersion, synonym.nameOrigin,
+                          "Oracle synonym SHARING requires an Oracle Database 12c or later target"});
+    }
     for (auto &lock : q.rowLocks) {
       if (target != source)
         issue(errors, lock.origin, "target has no proven equivalent for the source row locking semantics");

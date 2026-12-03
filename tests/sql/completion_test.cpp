@@ -1325,6 +1325,19 @@ int main() {
     }
 
     {
+      constexpr auto oracle = Dialect::Oracle;
+      MemoryCatalog catalog;
+      catalog.tables.push_back({"app", "APP", "ORDERS", {{"ID", ValueType::Integer}}});
+      catalog.objects.push_back({CatalogObjectKind::Synonym, "app", "APP", "REPORT_ALIAS", {}, {}});
+      expect(complete(oracle, "CREATE PUBLIC SYN|;", &catalog, "APP"), "SYNONYM", CompletionKind::Keyword);
+      expect(complete(oracle, "CREATE SYNONYM reporting FOR ORD|;", &catalog, "APP"), "ORDERS", CompletionKind::Table);
+      expect(complete(oracle, "ALTER SYNONYM REPORT_AL| COMPILE;", &catalog, "APP"),
+             "REPORT_ALIAS", CompletionKind::Synonym);
+      expect(complete(oracle, "ALTER PUBLIC SYNONYM report_alias COM|;", &catalog, "APP"),
+             "COMPILE", CompletionKind::Keyword);
+    }
+
+    {
       auto catalog = fixture();
       constexpr auto pg = Dialect::PostgreSQL;
       expect(complete(pg, "SELECT u.na| COLLATE \"C\" FROM users u;", &catalog),

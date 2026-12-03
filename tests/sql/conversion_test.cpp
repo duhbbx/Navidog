@@ -474,6 +474,36 @@ int main() {
     }
 
     {
+      constexpr auto oracle = Dialect::Oracle;
+      ConversionOptions options;
+      options.language.oracleMajor = 23;
+      options.language.oracleReleaseUpdate = 26;
+      const std::string script = "CREATE OR REPLACE NONEDITIONABLE SYNONYM app.writer FOR core.orders@remote.example; "
+          "CREATE PUBLIC SYNONYM IF NOT EXISTS reports FOR missing_relation; "
+          "CREATE SYNONYM local_config SHARING = NONE FOR core.settings; "
+          "ALTER PUBLIC SYNONYM IF EXISTS reports COMPILE; "
+          "ALTER SYNONYM app.writer EDITIONABLE; DROP PUBLIC SYNONYM IF EXISTS reports FORCE;";
+      const auto generated = good(oracle, oracle, script, options);
+      require(generated.sql.find("CREATE OR REPLACE NONEDITIONABLE SYNONYM \"APP\".\"WRITER\"") != std::string::npos &&
+                  generated.sql.find("@\"REMOTE\".\"EXAMPLE\"") != std::string::npos &&
+                  generated.sql.find("DROP PUBLIC SYNONYM IF EXISTS \"REPORTS\" FORCE") != std::string::npos &&
+                  checkSqlScript(oracle, generated.sql, options.language).ok(),
+              "Oracle synonym qualification, database link or deployment options were lost");
+      require(checkSqlScript(oracle, "CREATE SYNONYM future_report FOR reporting.orders;").ok(),
+              "a valid Oracle synonym was rejected because its target might be absent");
+      for (const auto *invalid : {"CREATE PUBLIC SYNONYM app.a FOR t;", "CREATE SYNONYM a FOR a;",
+                                  "ALTER PUBLIC SYNONYM a EDITIONABLE;", "ALTER SYNONYM a COMPILE NONEDITIONABLE;",
+                                  "CREATE OR REPLACE SYNONYM IF NOT EXISTS a FOR t;", "CREATE SYNONYM a FOR x.y.z;"})
+        require(!checkSqlScript(oracle, invalid, options.language).ok(), "invalid Oracle synonym command passed");
+      options.targetLanguage.emplace().oracleMajor = 19;
+      options.targetLanguage->oracleReleaseUpdate = 27;
+      const auto older = convertSql(oracle, oracle, "DROP SYNONYM IF EXISTS missing_report;", options);
+      require(!older.ok() && older.diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
+              "guarded synonym DDL accepted an Oracle version without the guard");
+      bad(oracle, Dialect::PostgreSQL, "CREATE SYNONYM reporting FOR app.report;");
+    }
+
+    {
       constexpr auto mssql = Dialect::SQLServer;
       const std::string declaration = "DECLARE @start INT = 2, @amount DECIMAL(8,2), @word NVARCHAR(20) = N'起点'; ";
       const auto script = declaration + "DECLARE @next AS INT = @start + 1; "

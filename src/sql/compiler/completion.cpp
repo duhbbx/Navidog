@@ -6710,6 +6710,30 @@ class Completer {
     if (postgresRoleGrammar()) return;
     if (nameSite.postgresPeriodAvailable && !quotedPrefix)
       add("PERIOD", "PERIOD ", "PostgreSQL temporal foreign-key column", CompletionKind::Keyword, 150);
+    if (dialect == Dialect::Oracle && options.language.extension == SqlExtension::None) {
+      if (nameSite.kind == NameCompletionKind::OracleSynonym || nameSite.kind == NameCompletionKind::OracleSynonymTarget) {
+        if (nameSite.kind == NameCompletionKind::OracleSynonym) {
+          objects(CatalogObjectKind::Synonym);
+        } else {
+          for (const auto kind : {CatalogObjectKind::Table, CatalogObjectKind::View, CatalogObjectKind::MaterializedView,
+                                  CatalogObjectKind::Sequence, CatalogObjectKind::Function, CatalogObjectKind::Procedure,
+                                  CatalogObjectKind::Package, CatalogObjectKind::Type, CatalogObjectKind::Synonym})
+            objects(kind);
+        }
+        if (!quotedPrefix && qualifier.empty()) keywordChoices = std::move(nameSite.keywords);
+        expect = Expect::FixedKeywords;
+        punctuationCompletion = true;
+        return;
+      }
+      if (!quotedPrefix && qualifier.empty() &&
+          (wordAt(before, 0, "CREATE") || wordAt(before, 0, "DROP") || wordAt(before, 0, "ALTER")) &&
+          (before.size() == 1 || (before.size() == 2 && wordAt(before, 1, "PUBLIC")) ||
+           (before.size() == 3 && wordAt(before, 1, "OR") && wordAt(before, 2, "REPLACE")))) {
+        add("SYNONYM", "SYNONYM ", "Oracle synonym", CompletionKind::Keyword, 145);
+        if (!wordAt(before, before.size() - 1, "PUBLIC"))
+          add("PUBLIC SYNONYM", "PUBLIC SYNONYM ", "Oracle public synonym", CompletionKind::Keyword, 145);
+      }
+    }
     if (mysql(dialect) && qualifier.empty() && !quotedPrefix && wordAt(before, 0, "SET")) {
       if (prefix.rfind("@", 0) == 0 && before.size() == 1) {
         expect = Expect::ScalarVariable;
@@ -7508,6 +7532,8 @@ class Completer {
       return;
     case NameCompletionKind::MySqlHandlerName:
     case NameCompletionKind::MySqlHandlerIndex:
+    case NameCompletionKind::OracleSynonym:
+    case NameCompletionKind::OracleSynonymTarget:
     case NameCompletionKind::None:
       break;
     }

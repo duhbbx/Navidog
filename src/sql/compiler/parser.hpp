@@ -111,7 +111,8 @@ enum class NameCompletionKind {
   TableColumn, TriggerFunction, FunctionObject, ProcedureObject, RoutineObject, QualifiedRelationColumn,
   LockRelation, Package, IndexRelation, MySqlHandlerName, MySqlHandlerIndex,
   SqlServerAlterIndexName, SqlServerAlterIndexRelation, SqlServerStatisticsName, SqlServerDropStatisticsName,
-  MySqlAlterIndexName, MySqlIndexColumn, PostgresTableIndexName, PostgresTableTriggerName
+  MySqlAlterIndexName, MySqlIndexColumn, PostgresTableIndexName, PostgresTableTriggerName,
+  OracleSynonym, OracleSynonymTarget
 };
 struct CallArgumentSite {
   std::vector<std::string> routine;
@@ -426,6 +427,8 @@ protected:
   bool sqlServerScalarStatementAhead() const;
   bool postgresRoleAhead() const;
   Statement postgresRoleStatement();
+  bool oracleSynonymAhead() const;
+  Statement oracleSynonymStatement();
   std::optional<SqlServerScalarOperator> sqlServerScalarOperatorAhead(std::size_t offset) const;
   SqlServerScalarName sqlServerScalarName();
   std::shared_ptr<const SqlServerScalarAssignment> sqlServerScalarAssignment();
