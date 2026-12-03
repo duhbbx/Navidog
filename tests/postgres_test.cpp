@@ -110,6 +110,63 @@ private slots:
         QVERIFY(requiresQueryConfirmation(findings.front(), policy));
         QCOMPARE(db->execute("SELECT COUNT(*) FROM impact_fixture.items WHERE state = 4", {}, token).rows.front().front().toInt(), 3);
     }
+    void scheduledPgCronJobsRoundTrip_data() {
+        QTest::addColumn<bool>("yugabyte");
+        QTest::newRow("postgresql") << false;
+        QTest::newRow("yugabyte") << true;
+    }
+    void scheduledPgCronJobsRoundTrip() {
+        using namespace navidog;
+        QFETCH(bool, yugabyte);
+        const auto portVariable = yugabyte ? "NAVIDOG_TEST_YB_CRON_PORT" : "NAVIDOG_TEST_PG_CRON_PORT";
+        bool ok = false;
+        const auto port = qEnvironmentVariableIntValue(portVariable, &ok);
+        if (!ok || port <= 0 || port > 65535)
+            QSKIP("Configure a disposable local PostgreSQL or YugabyteDB pg_cron instance");
+        auto profile = profile_;
+        profile.id = "owned-pg-cron-test";
+        profile.driver = yugabyte ? DatabaseKind::YugabyteDb : DatabaseKind::PostgreSQL;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.user = profile.database = yugabyte ? "yugabyte" : "postgres";
+        profile.advanced.connectTimeout = 3;
+        try {
+            auto db = connectDatabase(profile);
+            const auto token = cancellation();
+            const auto run = [&](const ScheduledJobRequest &request) {
+                return runScheduledJobRequest(*db, profile, request, token);
+            };
+            const auto extension = db->execute("CREATE EXTENSION IF NOT EXISTS pg_cron", {}, token);
+            QVERIFY2(extension.error.isEmpty(), qPrintable(extension.error));
+            ScheduledJob job;
+            job.name = "navidog_owned_" + QUuid::createUuid().toString(QUuid::Id128).left(10);
+            job.body = "SELECT 'owned' AS marker";
+            job.schedule = "0 2 * * *";
+            job.database = profile.database;
+            run({ScheduledJobAction::Save, {}, job});
+            QVERIFY_THROWS_EXCEPTION(std::runtime_error, run({ScheduledJobAction::Save, {}, job}));
+            const auto rows = run({}).jobs;
+            const auto found = std::find_if(rows.cbegin(), rows.cend(), [&](const auto &entry) { return entry.name == job.name; });
+            QVERIFY(found != rows.cend());
+            auto saved = run({ScheduledJobAction::Read, *found, {}}).jobs.front();
+            QCOMPARE(saved.body, job.body);
+            QVERIFY(!saved.enabled);
+            auto changed = saved;
+            changed.schedule = "15 3 * * *";
+            run({ScheduledJobAction::Save, saved, changed});
+            auto current = run({ScheduledJobAction::Read, saved, {}}).jobs.front();
+            QCOMPARE(current.schedule, changed.schedule);
+            QVERIFY_THROWS_EXCEPTION(std::runtime_error, run({ScheduledJobAction::Save, saved, changed}));
+            run({ScheduledJobAction::Enable, current, {}});
+            QVERIFY(run({ScheduledJobAction::Read, current, {}}).jobs.front().enabled);
+            run({ScheduledJobAction::Disable, current, {}});
+            QVERIFY(!run({ScheduledJobAction::Read, current, {}}).jobs.front().enabled);
+            run({ScheduledJobAction::Remove, current, {}});
+            QVERIFY_THROWS_EXCEPTION(std::runtime_error, run({ScheduledJobAction::Read, current, {}}));
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+    }
     void triggerDesignerFunctionsIdentityModesAndRollback() {
         using namespace navidog;
         try{

@@ -2105,6 +2105,8 @@ void MainWindow::restoreSession() {
         } else if (kind == "mysqlAccounts") {
             if (auto *pane = openMySqlAccounts(id, false))
                 pane->restoreState(q);
+        } else if (restoreEventWorkspace(q)) {
+            continue;
         } else if (kind == "objects") {
             auto p = *std::find_if(profiles_.begin(), profiles_.end(),
                                    [&](const auto &p) { return p.id == id; });

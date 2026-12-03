@@ -742,6 +742,8 @@ bool QueryPane::needsExternalDraft() const {
 }
 
 QJsonObject QueryPane::sessionState() const {
+    if (property("mysqlEventList").toBool())
+        return {{"kind", "mysqlEventList"}, {"profileId", profileId}, {"database", database}, {"schema", schema}};
     QJsonObject state{
         {"file", QJsonObject{{"path", script.path},
                              {"fingerprint", QString::fromLatin1(script.fingerprint.toBase64())},

@@ -7,6 +7,7 @@
 #include "source_pane.hpp"
 #include "debug_pane.hpp"
 #include "er_pane.hpp"
+#include "event_workspace.hpp"
 #include <QAbstractButton>
 #include <QApplication>
 #include <QMessageBox>
@@ -33,6 +34,16 @@ bool transactionOpen(const QueryPane* pane) {
 
 bool MainWindow::prepareWorkspaceClose(WorkspacePane* pane,bool transactionConfirmed) {
     const auto title=tabs_->tabText(tabs_->indexOf(pane));
+    if (auto *editor = dynamic_cast<EventEditorPane *>(pane)) {
+        if (editor->isSaving()) {
+            status_->setText("请等待事件保存完成再关闭标签");
+            return false;
+        }
+        if (editor->hasDraftChanges()) {
+            tabs_->setCurrentWidget(pane);
+            return discardChanges(this, "关闭事件设计", QString("放弃“%1”尚未保存的事件修改？").arg(title));
+        }
+    }
     if (!transactionConfirmed && databaseConsoleHasTransaction(pane)) {
         tabs_->setCurrentWidget(pane);
         return QMessageBox::question(this, "未提交事务", "关闭命令列会回滚未提交事务。继续关闭？",

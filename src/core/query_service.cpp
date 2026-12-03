@@ -390,6 +390,7 @@ void QueryService::publishSessions(){
 QueryService::QueryService(QObject* parent) : QObject(parent), worker_(new QueryWorker), metadataWorker_(new QObject), metadataDiskWorker_(new QObject) {
     qRegisterMetaType<MetadataResult>();qRegisterMetaType<MetadataSnapshotPtr>();
     qRegisterMetaType<MysqlEventResult>();
+    qRegisterMetaType<ScheduledJobResult>();
     qRegisterMetaType<CatalogObjectDetails>();qRegisterMetaType<CatalogObjectChangeResult>();qRegisterMetaType<CatalogBatchDropResult>();
     qRegisterMetaType<SourceDesignResult>();qRegisterMetaType<TableTaskResult>();qRegisterMetaType<NamespaceOptions>();qRegisterMetaType<NamespaceResult>();qRegisterMetaType<QueryOutcome>(); qRegisterMetaType<CatalogResult>(); qRegisterMetaType<TableDesignResult>();qRegisterMetaType<DataPageResult>();qRegisterMetaType<DataCommitResult>(); worker_->moveToThread(&thread_);
     connect(&thread_, &QThread::finished, worker_, &QObject::deleteLater);
@@ -708,9 +709,10 @@ bool QueryService::submitMysqlEvent(const ConnectionProfile &profile, const QStr
     return true;
 }
 
-bool QueryService::readMysqlEvent(const ConnectionProfile &profile, const QString &name, QString requestId) {
-    return submitMysqlEvent(profile, requestId, false, [profile, name](Database &db, const Cancellation &token) {
-        return navidog::readMysqlEvent(db, profile, name, token);
+bool QueryService::readMysqlEvent(const ConnectionProfile &profile, const QString &name, QString requestId,
+                                  const QString &schema) {
+    return submitMysqlEvent(profile, requestId, false, [profile, name, schema](Database &db, const Cancellation &token) {
+        return navidog::readMysqlEvent(db, profile, name, token, schema);
     });
 }
 
@@ -720,6 +722,31 @@ bool QueryService::saveMysqlEvent(const ConnectionProfile &profile, const MysqlE
         navidog::saveMysqlEvent(db, profile, before, draft, token);
         return before;
     });
+}
+
+bool QueryService::scheduledJobs(const ConnectionProfile &profile, const ScheduledJobRequest &request,
+                                 QString requestId) {
+    if (busy())
+        return false;
+    busy_ = true;
+    const auto token = cancellation_ = cancellation();
+    QMetaObject::invokeMethod(worker_, [this, profile, request, requestId, token] {
+        ScheduledJobResult result;
+        try {
+            if (!token->load()) {
+                auto database = connectDatabase(profile);
+                result = runScheduledJobRequest(*database, profile, request, token);
+            }
+        } catch (const std::exception &error) {
+            result.error = QString::fromUtf8(error.what());
+        }
+        result.cancelled = token->load();
+        QMetaObject::invokeMethod(this, [this, requestId, result = std::move(result)] {
+            busy_ = false;
+            emit scheduledJobsCompleted(requestId, result);
+        }, Qt::QueuedConnection);
+    }, Qt::QueuedConnection);
+    return true;
 }
 
 bool QueryService::testConnection(const ConnectionProfile& profile,QString requestId) {

@@ -6,6 +6,8 @@
 #include "data_pane.hpp"
 #include "query_pane.hpp"
 #include "mysql_event_dialog.hpp"
+#include "scheduled_jobs_dialog.hpp"
+#include "navidog/database_tools.hpp"
 
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -331,6 +333,92 @@ MySqlAccountsPane *MainWindow::openMySqlAccounts(const QString &id, bool readNow
     return pane;
 }
 
+void MainWindow::attachEventEditor(EventEditorPane *pane, const QString &title, WorkspacePane *list,
+                                   std::function<void()> refresh) {
+    tabs_->setCurrentIndex(addWorkspaceTab(pane, title));
+    pane->closeRequested = [this, pane] { requestCloseWorkspaceTab(pane); };
+    pane->saved = [this, pane, list = QPointer<WorkspacePane>(list), refresh = std::move(refresh)] {
+        const bool active = tabs_->currentWidget() == pane;
+        requestCloseWorkspaceTab(pane);
+        if (active && list)
+            tabs_->setCurrentWidget(list);
+        status_->setText("事件已保存");
+        if (refresh)
+            QTimer::singleShot(0, this, refresh);
+    };
+}
+
+ScheduledJobsPane *MainWindow::openScheduledJobs(const QString &id, const navidog::CatalogNode &scope, bool readNow) {
+    const auto found = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &p) { return p.id == id; });
+    if (found == profiles_.cend() || !navidog::supportsScheduledJobs(found->driver))
+        return nullptr;
+    auto profile = navidog::scopeDatabase(*found, scope);
+    for (int i = 0; i < tabs_->count(); ++i) {
+        auto *list = dynamic_cast<ScheduledJobsPane *>(tabs_->widget(i));
+        if (list && list->profileId == id && list->database == profile.database &&
+            list->property("eventSchema").toString() == scope.schema) {
+            tabs_->setCurrentIndex(i);
+            if (readNow) list->refresh();
+            return list;
+        }
+    }
+
+    auto *list = new ScheduledJobsPane(profile, service_, [this, id, scope] { return databaseToolProfile(id, scope); });
+    list->setProperty("eventSchema", scope.schema);
+    list->editRequested = [this, id, scope, list](const auto &job) { openScheduledJobEditor(id, scope, job, list); };
+    tabs_->setCurrentIndex(addWorkspaceTab(list, navidog::scheduledJobsName(profile.driver) + " · 事件"));
+    if (readNow) list->refresh();
+    return list;
+}
+
+void MainWindow::openScheduledJobEditor(const QString &id, const navidog::CatalogNode &scope,
+                                       const navidog::ScheduledJob &job, ScheduledJobsPane *list,
+                                       const QJsonObject &state) {
+    const auto found = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &p) { return p.id == id; });
+    if (found == profiles_.cend() || !navidog::supportsScheduledJobs(found->driver)) return;
+    auto profile = navidog::scopeDatabase(*found, scope);
+    auto *pane = new ScheduledJobEditor(profile, job, service_, [this, id, scope] { return databaseToolProfile(id, scope); });
+    pane->setProperty("eventSchema", scope.schema);
+    if (!state.isEmpty()) pane->restoreDraft(state);
+    attachEventEditor(pane, job.key.isEmpty() ? QString("新建事件") : "事件 · " + job.name, list,
+        [list = QPointer<ScheduledJobsPane>(list)] { if (list) list->refresh(); });
+}
+
+void MainWindow::openMysqlEventEditor(const QString &id, const navidog::CatalogNode &scope,
+                                     const navidog::MysqlEventDefinition &definition, QueryPane *list,
+                                     const QString &listSql, const QJsonObject &state) {
+    const auto found = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &p) { return p.id == id; });
+    if (found == profiles_.cend() || !navidog::supportsMysqlEvents(found->driver)) return;
+    auto profile = *found;
+    profile.database = scope.database;
+    auto target = scope;
+    if (!definition.schema.isEmpty()) target.schema = definition.schema;
+    auto *pane = new MysqlEventPane(profile, definition, service_, [this, id, target] { return databaseToolProfile(id, target); });
+    if (!state.isEmpty()) pane->restoreDraft(state);
+    attachEventEditor(pane, definition.draft.name.isEmpty() ? QString("新建事件") : "事件 · " + definition.draft.name, list,
+        [this, list = QPointer<QueryPane>(list), listSql] { if (list) querySessions_->run(*list, listSql); });
+}
+
+bool MainWindow::restoreEventWorkspace(const QJsonObject &state) {
+    const auto kind = state["kind"].toString();
+    navidog::CatalogNode scope;
+    scope.kind = "database";
+    scope.database = state["database"].toString();
+    scope.schema = state["schema"].toString();
+    const auto id = state["profileId"].toString();
+    if (kind == "mysqlEventEditor")
+        openMysqlEventEditor(id, scope, MysqlEventPane::restoredDefinition(state), nullptr, {}, state);
+    else if (kind == "mysqlEventList")
+        openMysqlEventList(id, scope, false);
+    else if (kind == "scheduledJobs")
+        openScheduledJobs(id, scope, false);
+    else if (kind == "scheduledJobEditor")
+        openScheduledJobEditor(id, scope, ScheduledJobEditor::restoredJob(state), nullptr, state);
+    else
+        return false;
+    return true;
+}
+
 void MainWindow::browseServerObjects(bool events) {
     QString id;
     const auto context = quickEntryContext(id);
@@ -340,33 +428,32 @@ void MainWindow::browseServerObjects(bool events) {
         openMySqlAccounts(id);
         return;
     }
+    if (events) {
+        if (navidog::supportsScheduledJobs(profile->driver))
+            openScheduledJobs(id, context, true);
+        else
+            openMysqlEventList(id, context, true);
+        return;
+    }
     QString sql;
     switch (profile->driver) {
-    case DatabaseKind::MySQL:
-    case DatabaseKind::MariaDB:
-        sql = "SELECT EVENT_SCHEMA, EVENT_NAME, STATUS, EVENT_TYPE, EXECUTE_AT, "
-              "INTERVAL_VALUE, INTERVAL_FIELD, LAST_EXECUTED FROM information_schema.EVENTS "
-              "WHERE EVENT_SCHEMA = DATABASE() ORDER BY EVENT_NAME";
-        if (events && context.database.isEmpty()) { status_->setText("请先选择要查看事件的数据库"); return; }
-        break;
     case DatabaseKind::PostgreSQL:
-        if (!events) sql = "SELECT rolname, rolcanlogin, rolcreatedb, rolcreaterole, rolsuper "
+        sql = "SELECT rolname, rolcanlogin, rolcreatedb, rolcreaterole, rolsuper "
                            "FROM pg_catalog.pg_roles ORDER BY rolname";
         break;
     case DatabaseKind::Oracle:
-        sql = events ? "SELECT owner, job_name, enabled, state, next_run_date FROM all_scheduler_jobs ORDER BY owner, job_name"
-                     : "SELECT username, user_id, created FROM all_users ORDER BY username";
+        sql = "SELECT username, user_id, created FROM all_users ORDER BY username";
         break;
     case DatabaseKind::SQLServer:
-        if (!events) sql = "SELECT name, type_desc, authentication_type_desc, create_date "
+        sql = "SELECT name, type_desc, authentication_type_desc, create_date "
                            "FROM sys.database_principals WHERE principal_id > 4 ORDER BY name";
         break;
     default: break;
     }
-    const QString title = events ? "事件" : "用户";
+    const QString title = "用户";
     if (sql.isEmpty()) { status_->setText(navidog::databaseKindName(profile->driver) + " 暂无 " + title + " 列表入口"); return; }
     const auto kind = profile->driver;
-    const auto attachActions = [this, id, context, kind, events, sql](QueryPane* list) {
+    const auto attachActions = [this, id, context, kind, sql](QueryPane* list) {
         if (list->findChild<QWidget*>("serverObjectActions")) return;
         auto* actions = new QWidget(list);
         actions->setObjectName("serverObjectActions");
@@ -393,99 +480,12 @@ void MainWindow::browseServerObjects(bool events) {
                         QTimer::singleShot(0, guard, [this, guard, sql] { if (guard) querySessions_->run(*guard, sql); });
                 });
         };
-        if (events && (kind == DatabaseKind::MySQL || kind == DatabaseKind::MariaDB)) {
-            const auto selectedEvent = [this, list] {
-                const auto selection = list->table->currentIndex();
-                const auto &rows = list->model->result().rows;
-                if (!selection.isValid() || selection.row() >= rows.size()) {
-                    status_->setText("请先选中一个事件");
-                    return QString{};
-                }
-                return rows.at(selection.row()).value(1).toString();
-            };
-            const auto qualifiedEvent = [selectedEvent, context, kind] {
-                const auto name = selectedEvent();
-                return name.isEmpty() ? QString{} :
-                    navidog::quoteIdentifier(context.database, kind) + "." + navidog::quoteIdentifier(name, kind);
-            };
-            const auto openDesigner = [this, id, context, sql, guard = QPointer<QueryPane>(list)](const QString &name) {
-                auto found = std::find_if(profiles_.begin(), profiles_.end(),
-                    [&](const auto &profile) { return profile.id == id; });
-                if (found == profiles_.end())
-                    return;
-                if (found->readOnly) {
-                    status_->setText("只读连接无法新建或编辑事件");
-                    return;
-                }
-                if (!promptPassword(*found) || !guard)
-                    return;
-                auto target = *found;
-                target.database = context.database;
-                const auto request = QUuid::createUuid().toString(QUuid::WithoutBraces);
-                if (!service_.readMysqlEvent(target, name, request)) {
-                    status_->setText("有数据库操作正在运行，请稍后重试");
-                    return;
-                }
-                status_->setText("正在读取事件设置…");
-                auto completion = std::make_shared<QMetaObject::Connection>();
-                *completion = connect(&service_, &navidog::QueryService::mysqlEventCompleted, guard,
-                    [this, target, request, completion, guard, sql](const QString &reply, const navidog::MysqlEventResult &result) {
-                        if (reply != request)
-                            return;
-                        disconnect(*completion);
-                        if (result.cancelled) {
-                            status_->setText("已停止读取事件");
-                            return;
-                        }
-                        if (!result.error.isEmpty()) {
-                            showError("无法打开事件", result.error);
-                            return;
-                        }
-                        status_->clear();
-                        auto *dialog = new MysqlEventDialog(target, result.definition, service_, this);
-                        connect(dialog, &QDialog::accepted, guard, [this, guard, sql] {
-                            status_->setText("事件已保存");
-                            QTimer::singleShot(0, guard, [this, guard, sql] {
-                                if (guard)
-                                    querySessions_->run(*guard, sql);
-                            });
-                        });
-                        dialog->show();
-                    });
-            };
-            add("新建事件…", "newServerEvent", [openDesigner] { openDesigner({}); });
-            add("查看定义", "viewServerEventDefinition", [this, id, context, qualifiedEvent] {
-                const auto name = qualifiedEvent();
-                if (name.isEmpty())
-                    return;
-                const auto statement = "SHOW CREATE EVENT " + name;
-                newQuery(statement, id, context.database, navidog::WorkspaceTabKind::Definition, context.schema);
-                tabs_->setTabText(tabs_->currentIndex(), "事件定义");
-                querySessions_->run(*currentPane(), statement);
-            });
-            add("编辑事件…", "editServerEvent", [openDesigner, selectedEvent] {
-                const auto name = selectedEvent();
-                if (!name.isEmpty())
-                    openDesigner(name);
-            });
-            for (const auto& operation : {std::pair<QString, QString>{"启用", "ENABLE"}, {"停用", "DISABLE"}, {"删除", "DROP"}}) {
-                add(operation.first, "event" + operation.second, [this, qualifiedEvent, runChange, operation] {
-                    const auto name = qualifiedEvent();
-                    if (name.isEmpty()) return;
-                    const auto note = operation.second == "ENABLE" ? "。启用后将按已有计划运行。" : "？";
-                    if (QMessageBox::question(this, operation.first + "事件",
-                            operation.first + "事件 " + name + note,
-                            QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
-                    runChange(operation.second == "DROP" ? "DROP EVENT " + name :
-                              "ALTER EVENT " + name + " " + operation.second);
-                });
-            }
-        } else if (!events && kind == DatabaseKind::Oracle) {
+        if (kind == DatabaseKind::Oracle) {
             add("新建用户 / Schema…", "createOracleUserQuick", [this, id] {
                 if (auto *item = navigation_->connectionItem(id))
                     namespaceDialog(item, navidog::NamespaceKind::Schema);
             });
-        } else if (!events && (kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::SQLServer)) {
+        } else if (kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::SQLServer) {
             add("新建角色…", "createServerRole", [this, kind, runChange] {
                 bool accepted = false;
                 const auto name = QInputDialog::getText(this, "新建角色", "角色名称", QLineEdit::Normal, {}, &accepted).trimmed();
@@ -517,6 +517,180 @@ void MainWindow::browseServerObjects(bool events) {
     attachActions(query);
     tabs_->setTabText(tabs_->currentIndex(), title);
     querySessions_->run(*query, sql);
+}
+
+void MainWindow::openMysqlEventList(const QString &id, const navidog::CatalogNode &context, bool readNow) {
+    const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &p) { return p.id == id; });
+    if (profile == profiles_.cend()) return;
+    QString sql;
+    switch (profile->driver) {
+    case DatabaseKind::MySQL:
+    case DatabaseKind::MariaDB:
+    case DatabaseKind::PolarDbMySql:
+    case DatabaseKind::OceanBase:
+        sql = "SELECT EVENT_SCHEMA, EVENT_NAME, STATUS, EVENT_TYPE, EXECUTE_AT, "
+              "INTERVAL_VALUE, INTERVAL_FIELD, LAST_EXECUTED FROM information_schema.EVENTS "
+              "WHERE EVENT_SCHEMA = DATABASE() ORDER BY EVENT_NAME";
+        if (context.database.isEmpty()) { status_->setText("请先选择要查看事件的数据库"); return; }
+        break;
+    case DatabaseKind::OpenGauss:
+    case DatabaseKind::GaussDb:
+        if (context.database.isEmpty()) { status_->setText("请先选择 B 兼容模式数据库"); return; }
+        sql = context.schema.isEmpty() ? QString("SHOW EVENTS")
+            : "SHOW EVENTS IN " + navidog::quoteIdentifier(context.schema, profile->driver);
+        break;
+    default: break;
+    }
+    const QString title = "事件";
+    if (sql.isEmpty()) { status_->setText(navidog::databaseKindName(profile->driver) + " 暂无 " + title + " 列表入口"); return; }
+    const auto kind = profile->driver;
+    const auto attachActions = [this, id, context, kind, sql](QueryPane* list) {
+        if (list->findChild<QWidget*>("serverObjectActions")) return;
+        auto* actions = new QWidget(list);
+        actions->setObjectName("serverObjectActions");
+        auto* tools = new QHBoxLayout(actions);
+        tools->setContentsMargins(8, 3, 8, 3);
+        const auto add = [actions, tools](const QString& title, const QString& name,
+                                          std::function<void()> handler) {
+            auto* button = new navidog::ui::Button(title, name);
+            tools->addWidget(button);
+            QObject::connect(button, &QToolButton::clicked, actions, std::move(handler));
+        };
+        const auto runChange = [this, id, context, sql, guard = QPointer<QueryPane>(list)](const QString& statement) {
+            newQuery(statement, id, context.database, navidog::WorkspaceTabKind::Query, context.schema);
+            auto* operation = currentPane();
+            querySessions_->run(*operation, statement);
+            if (!operation->executing) return;
+            const auto session = operation->sessionId;
+            auto completion = std::make_shared<QMetaObject::Connection>();
+            *completion = connect(&service_, &navidog::QueryService::completed, operation,
+                [this, session, guard, sql, completion](const navidog::QueryOutcome& result) {
+                    if (result.sessionId != session) return;
+                    disconnect(*completion);
+                    if (guard && result.result.error.isEmpty() && !result.result.cancelled)
+                        QTimer::singleShot(0, guard, [this, guard, sql] { if (guard) querySessions_->run(*guard, sql); });
+                });
+        };
+        if (navidog::supportsMysqlEvents(kind)) {
+            const auto selectedEvent = [this, list, kind] {
+                const auto selection = list->table->currentIndex();
+                const auto &rows = list->model->result().rows;
+                if (!selection.isValid() || selection.row() >= rows.size()) {
+                    status_->setText("请先选中一个事件");
+                    return QString{};
+                }
+                return rows.at(selection.row()).value(navidog::usesGaussEvents(kind) ? 0 : 1).toString();
+            };
+            const auto selectedSchema = [list, context, kind] {
+                if (!navidog::usesGaussEvents(kind) || !context.schema.isEmpty()) return context.schema;
+                const auto row = list->table->currentIndex().row();
+                return list->model->result().rows.value(row).value(1).toString();
+            };
+            const auto qualifiedEvent = [selectedEvent, selectedSchema, context, kind] {
+                const auto name = selectedEvent();
+                if (kind == DatabaseKind::OceanBase)
+                    return name.isEmpty() ? QString{} : navidog::quoteIdentifier(name, kind);
+                const auto scope = navidog::usesGaussEvents(kind) ? selectedSchema() : context.database;
+                return name.isEmpty() || scope.isEmpty() ? QString{} :
+                    navidog::quoteIdentifier(scope, kind) + "." + navidog::quoteIdentifier(name, kind);
+            };
+            const auto openDesigner = [this, id, context, sql, guard = QPointer<QueryPane>(list)](const QString &name, const QString &schema) {
+                auto found = std::find_if(profiles_.begin(), profiles_.end(),
+                    [&](const auto &profile) { return profile.id == id; });
+                if (found == profiles_.end())
+                    return;
+                if (found->readOnly && name.isEmpty()) {
+                    status_->setText("只读连接无法新建事件");
+                    return;
+                }
+                if (!promptPassword(*found) || !guard)
+                    return;
+                auto target = *found;
+                target.database = context.database;
+                const auto request = QUuid::createUuid().toString(QUuid::WithoutBraces);
+                if (!service_.readMysqlEvent(target, name, request, schema)) {
+                    status_->setText("有数据库操作正在运行，请稍后重试");
+                    return;
+                }
+                status_->setText("正在读取事件设置…");
+                auto completion = std::make_shared<QMetaObject::Connection>();
+                *completion = connect(&service_, &navidog::QueryService::mysqlEventCompleted, guard,
+                    [this, id, context, request, completion, guard, sql](const QString &reply, const navidog::MysqlEventResult &result) {
+                        if (reply != request)
+                            return;
+                        disconnect(*completion);
+                        if (result.cancelled) {
+                            status_->setText("已停止读取事件");
+                            return;
+                        }
+                        if (!result.error.isEmpty()) {
+                            showError("无法打开事件", result.error);
+                            return;
+                        }
+                        status_->clear();
+                        openMysqlEventEditor(id, context, result.definition, guard, sql);
+                    });
+            };
+            add("新建事件…", "newServerEvent", [openDesigner, context] { openDesigner({}, context.schema); });
+            const auto usesFormForDefinition = navidog::usesGaussEvents(kind) || kind == DatabaseKind::OceanBase;
+            if (!usesFormForDefinition) add("查看定义", "viewServerEventDefinition", [this, id, context, qualifiedEvent] {
+                const auto name = qualifiedEvent();
+                if (name.isEmpty())
+                    return;
+                const auto statement = "SHOW CREATE EVENT " + name;
+                newQuery(statement, id, context.database, navidog::WorkspaceTabKind::Definition, context.schema);
+                tabs_->setTabText(tabs_->currentIndex(), "事件定义");
+                querySessions_->run(*currentPane(), statement);
+            });
+            add(usesFormForDefinition ? "查看 / 编辑事件…" : "编辑事件…", "editServerEvent",
+                [openDesigner, selectedEvent, selectedSchema] {
+                const auto name = selectedEvent();
+                if (!name.isEmpty())
+                    openDesigner(name, selectedSchema());
+            });
+            for (const auto& operation : {std::pair<QString, QString>{"启用", "ENABLE"}, {"停用", "DISABLE"}, {"删除", "DROP"}}) {
+                if ((kind == DatabaseKind::OceanBase || navidog::usesGaussEvents(kind)) && operation.second != "DROP")
+                    continue;
+                add(operation.first, "event" + operation.second, [this, qualifiedEvent, runChange, operation] {
+                    const auto name = qualifiedEvent();
+                    if (name.isEmpty()) return;
+                    const auto note = operation.second == "ENABLE" ? "。启用后将按已有计划运行。" : "？";
+                    if (QMessageBox::question(this, operation.first + "事件",
+                            operation.first + "事件 " + name + note,
+                            QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
+                    runChange(operation.second == "DROP" ? "DROP EVENT " + name :
+                              "ALTER EVENT " + name + " " + operation.second);
+                });
+            }
+        }
+        tools->addStretch();
+        if (tools->count() > 1)
+            static_cast<QVBoxLayout*>(list->layout())->insertWidget(2, actions);
+        else actions->hide();
+    };
+    for (int i = 0; i < tabs_->count(); ++i) {
+        auto* query = dynamic_cast<QueryPane*>(tabs_->widget(i));
+        if (query && query->kind == navidog::WorkspaceTabKind::Definition && query->profileId == id &&
+            query->database == context.database && query->schema == context.schema && query->editor->toPlainText() == sql) {
+            tabs_->setCurrentIndex(i);
+            query->editor->setReadOnly(true);
+            query->setProperty("mysqlEventList", true);
+            query->run->setText("刷新列表");
+            attachActions(query);
+            if (readNow) querySessions_->run(*query, sql);
+            return;
+        }
+    }
+    newQuery(sql, id, context.database, navidog::WorkspaceTabKind::Definition, context.schema);
+    auto* query = currentPane();
+    if (!query) return;
+    query->editor->setReadOnly(true);
+    query->setProperty("mysqlEventList", true);
+    query->run->setText("刷新列表");
+    query->setProperty("queryBaseTitle", title);
+    attachActions(query);
+    tabs_->setTabText(tabs_->currentIndex(), title);
+    if (readNow) querySessions_->run(*query, sql);
 }
 
 void MainWindow::showQuickBi() {

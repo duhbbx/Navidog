@@ -71,24 +71,23 @@ QWidget *eventTimeField(ui::TextInput *input, const QString &label) {
 
 } // namespace
 
-MysqlEventDialog::MysqlEventDialog(ConnectionProfile profile, MysqlEventDefinition original,
-                                   QueryService &service, QWidget *parent)
-    : ui::Dialog(parent), profile_(std::move(profile)), original_(std::move(original)), service_(service),
+MysqlEventPane::MysqlEventPane(ConnectionProfile profile, MysqlEventDefinition original,
+                                   QueryService &service, EventProfileProvider auth, QWidget *parent)
+    : EventEditorPane(parent), profile_(std::move(profile)), original_(std::move(original)), service_(service),
+      authenticate_(std::move(auth)),
       requestId_(QUuid::createUuid().toString(QUuid::WithoutBraces)) {
     const auto &initial = original_.draft;
-    setObjectName("mysqlEventDialog");
-    setWindowTitle((initial.name.isEmpty() ? QString("新建 ") : QString("编辑 ")) +
-                   databaseKindName(profile_.driver) + " 事件");
-    setWindowModality(Qt::WindowModal);
-    setAttribute(Qt::WA_DeleteOnClose);
-    resize(760, 560);
+    profileId = profile_.id;
+    database = original_.database;
+    setObjectName("mysqlEventPane");
 
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(18, 16, 18, 14);
     layout->setSpacing(12);
     auto *target = new QLabel(this);
     target->setTextFormat(Qt::PlainText);
-    target->setText(QString("数据库  %1").arg(original_.database));
+    target->setText(original_.schema.isEmpty() ? QString("数据库  %1").arg(original_.database)
+                                               : QString("数据库  %1 / %2").arg(original_.database, original_.schema));
     layout->addWidget(target);
     tabs_ = new QTabWidget(this);
     tabs_->setObjectName("mysqlEventTabs");
@@ -102,7 +101,7 @@ MysqlEventDialog::MysqlEventDialog(ConnectionProfile profile, MysqlEventDefiniti
     definitionLayout->addLayout(identity);
     body_ = new SqlEditor;
     body_->setObjectName("mysqlEventBody");
-    body_->setDiagnosticContext(profile_.driver, profile_.database, {}, false);
+    body_->setDiagnosticContext(profile_.driver, profile_.database, original_.schema, false);
     body_->setSqlToolsEnabled(false, false);
     body_->setPlainText(initial.body);
     body_->setPlaceholderText("例如 CALL refresh_daily_summary();");
@@ -136,7 +135,9 @@ MysqlEventDialog::MysqlEventDialog(ConnectionProfile profile, MysqlEventDefiniti
     };
     interval_ = textInput("mysqlEventInterval", initial.interval);
     unit_ = selection("mysqlEventUnit");
-    unit_->addItems(mysqlEventUnits());
+    unit_->addItems(mysqlEventUnits(profile_.driver));
+    if (!initial.unit.isEmpty() && unit_->findText(initial.unit) < 0)
+        unit_->addItem(initial.unit);
     unit_->setCurrentText(initial.unit);
     addField("间隔值", interval_, 0, 0);
     addField("间隔单位", unit_, 0, 1);
@@ -165,7 +166,9 @@ MysqlEventDialog::MysqlEventDialog(ConnectionProfile profile, MysqlEventDefiniti
     status_ = selection("mysqlEventStatus");
     status_->addItem("启用", int(MysqlEventStatus::Enabled));
     status_->addItem("停用", int(MysqlEventStatus::Disabled));
-    status_->addItem("在副本上停用", int(MysqlEventStatus::ReplicaDisabled));
+    if ((profile_.driver != DatabaseKind::OceanBase && !usesGaussEvents(profile_.driver)) ||
+        initial.status == MysqlEventStatus::ReplicaDisabled)
+        status_->addItem("在副本上停用", int(MysqlEventStatus::ReplicaDisabled));
     status_->setCurrentIndex(status_->findData(int(initial.status)));
     policy->addRow("状态", status_);
     auto *zone = new QLabel;
@@ -211,20 +214,27 @@ MysqlEventDialog::MysqlEventDialog(ConnectionProfile profile, MysqlEventDefiniti
     buttons_ = new ui::FormButtons(this);
     buttons_->button(QDialogButtonBox::Save)->setObjectName("saveMysqlEvent");
     layout->addWidget(buttons_);
-    connect(buttons_, &QDialogButtonBox::accepted, this, &MysqlEventDialog::save);
-    connect(buttons_, &QDialogButtonBox::rejected, this, &MysqlEventDialog::reject);
+    connect(buttons_, &QDialogButtonBox::accepted, this, &MysqlEventPane::save);
+    connect(buttons_, &QDialogButtonBox::rejected, this, [this] { if (closeRequested) closeRequested(); });
     connect(schedule_, qOverload<int>(&QComboBox::currentIndexChanged), scheduleFields_, &QStackedWidget::setCurrentIndex);
     for (auto *field : {name_, comment_, interval_, starts_, ends_, executeAt_})
-        connect(field, &QLineEdit::textChanged, this, &MysqlEventDialog::updatePreview);
+        connect(field, &QLineEdit::textChanged, this, &MysqlEventPane::updatePreview);
     for (auto *field : {schedule_, unit_, completion_, status_})
-        connect(field, qOverload<int>(&QComboBox::currentIndexChanged), this, &MysqlEventDialog::updatePreview);
-    connect(body_, &QPlainTextEdit::textChanged, this, &MysqlEventDialog::updatePreview);
+        connect(field, qOverload<int>(&QComboBox::currentIndexChanged), this, &MysqlEventPane::updatePreview);
+    connect(body_, &QPlainTextEdit::textChanged, this, &MysqlEventPane::updatePreview);
+    if (profile_.readOnly) {
+        schedulePage->setEnabled(false);
+        for (auto *field : {name_, comment_})
+            field->setReadOnly(true);
+        body_->setReadOnly(true);
+    }
     connect(&service_, &QueryService::mysqlEventCompleted, this, [this](const QString &id, const MysqlEventResult &result) {
         if (id != requestId_ || !saving_)
             return;
         saving_ = false;
         if (result.error.isEmpty() && !result.cancelled) {
-            accept();
+            saved_ = true;
+            if (saved) saved();
             return;
         }
         tabs_->setEnabled(true);
@@ -236,7 +246,7 @@ MysqlEventDialog::MysqlEventDialog(ConnectionProfile profile, MysqlEventDefiniti
     name_->setFocus();
 }
 
-MysqlEventDraft MysqlEventDialog::draft() const {
+MysqlEventDraft MysqlEventPane::draft() const {
     MysqlEventDraft edited;
     edited.name = name_->text();
     edited.body = body_->textSnapshot();
@@ -252,12 +262,17 @@ MysqlEventDraft MysqlEventDialog::draft() const {
     return edited;
 }
 
-void MysqlEventDialog::updatePreview() {
+void MysqlEventPane::updatePreview() {
     if (saving_)
         return;
     QString sql, error;
     try {
         sql = mysqlEventSql(profile_.driver, original_, draft());
+        if (sql.isEmpty() && profile_.readOnly && !original_.draft.name.isEmpty()) {
+            auto empty = original_;
+            empty.draft = {};
+            sql = mysqlEventSql(profile_.driver, empty, draft());
+        }
     } catch (const std::exception &exception) {
         error = QString::fromUtf8(exception.what());
     }
@@ -269,10 +284,13 @@ void MysqlEventDialog::updatePreview() {
     feedback_->setText(error);
 }
 
-void MysqlEventDialog::save() {
+void MysqlEventPane::save() {
     if (saving_ || !buttons_->button(QDialogButtonBox::Save)->isEnabled())
         return;
-    if (!service_.saveMysqlEvent(profile_, original_, draft(), requestId_)) {
+    const auto target = authenticate_ ? authenticate_() : std::optional<ConnectionProfile>(profile_);
+    if (!target)
+        return;
+    if (!service_.saveMysqlEvent(*target, original_, draft(), requestId_)) {
         feedback_->setText("此时有数据库操作正在运行，请稍后重试。");
         return;
     }
@@ -283,7 +301,68 @@ void MysqlEventDialog::save() {
     feedback_->setText("正在保存事件…");
 }
 
-void MysqlEventDialog::reject() {
-    if (!saving_)
-        ui::Dialog::reject();
+namespace {
+QJsonObject eventDraftJson(const MysqlEventDraft &d) {
+    return {{"name", d.name}, {"body", d.body}, {"comment", d.comment}, {"interval", d.interval},
+            {"unit", d.unit}, {"executeAt", d.executeAt}, {"starts", d.starts}, {"ends", d.ends},
+            {"once", d.schedule == MysqlEventSchedule::Once}, {"preserve", d.preserve}, {"status", int(d.status)}};
+}
+
+MysqlEventDraft readEventDraft(const QJsonObject &o) {
+    MysqlEventDraft d;
+    d.name = o["name"].toString();
+    d.body = o["body"].toString();
+    d.comment = o["comment"].toString();
+    d.interval = o["interval"].toString("1");
+    d.unit = o["unit"].toString("DAY");
+    d.executeAt = o["executeAt"].toString();
+    d.starts = o["starts"].toString();
+    d.ends = o["ends"].toString();
+    d.schedule = o["once"].toBool() ? MysqlEventSchedule::Once : MysqlEventSchedule::Recurring;
+    d.preserve = o["preserve"].toBool(true);
+    const auto status = o["status"].toInt(int(MysqlEventStatus::Disabled));
+    if (status >= int(MysqlEventStatus::Enabled) && status <= int(MysqlEventStatus::ReplicaDisabled))
+        d.status = static_cast<MysqlEventStatus>(status);
+    return d;
+}
+}
+
+QJsonObject MysqlEventPane::sessionState() const {
+    return {{"kind", "mysqlEventEditor"}, {"profileId", profileId}, {"database", database}, {"schema", original_.schema},
+            {"original", eventDraftJson(original_.draft)}, {"eventDraft", eventDraftJson(draft())},
+            {"timeZone", original_.timeZone}, {"sqlMode", original_.sqlMode}, {"definer", original_.definer},
+            {"replicaKeyword", original_.replicaKeyword}, {"selectedPage", tabs_->currentIndex()}};
+}
+
+MysqlEventDefinition MysqlEventPane::restoredDefinition(const QJsonObject &state) {
+    MysqlEventDefinition definition;
+    definition.database = state["database"].toString();
+    definition.schema = state["schema"].toString();
+    definition.draft = readEventDraft(state["original"].toObject());
+    definition.timeZone = state["timeZone"].toString();
+    definition.sqlMode = state["sqlMode"].toString();
+    definition.definer = state["definer"].toString();
+    definition.replicaKeyword = state["replicaKeyword"].toBool();
+    return definition;
+}
+
+void MysqlEventPane::restoreDraft(const QJsonObject &state) {
+    const auto d = readEventDraft(state["eventDraft"].toObject());
+    name_->setText(d.name);
+    body_->setPlainText(d.body);
+    comment_->setText(d.comment);
+    schedule_->setCurrentIndex(schedule_->findData(int(d.schedule)));
+    unit_->setCurrentText(d.unit);
+    interval_->setText(d.interval);
+    executeAt_->setText(d.executeAt);
+    starts_->setText(d.starts);
+    ends_->setText(d.ends);
+    completion_->setCurrentIndex(completion_->findData(d.preserve));
+    status_->setCurrentIndex(status_->findData(int(d.status)));
+    tabs_->setCurrentIndex(qBound(0, state["selectedPage"].toInt(), tabs_->count() - 1));
+    updatePreview();
+}
+
+bool MysqlEventPane::hasDraftChanges() const {
+    return !saved_ && eventDraftJson(draft()) != eventDraftJson(original_.draft);
 }

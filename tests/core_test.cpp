@@ -29,6 +29,7 @@
 #include "navidog/result_export.hpp"
 #include "navidog/source_design.hpp"
 #include "navidog/mysql_trigger_design.hpp"
+#include "navidog/scheduled_jobs.hpp"
 #include "navidog/trigger_design.hpp"
 #include "navidog/statement_templates.hpp"
 #include "navidog/script_document.hpp"
@@ -2428,6 +2429,172 @@ private slots:
         store.saveWorkspace(workspace); auto restored=store.loadWorkspace(); QCOMPARE(restored.groups.size(),2); QCOMPARE(restored.connections[0].groupId,QString("dev")); QVERIFY(restored.connections[0].password.isEmpty());
         store.save(restored.connections); QCOMPARE(store.loadWorkspace().groups.size(),2);
     }
+    void nativeEventSqlHonorsDatabaseCapabilities() {
+        using namespace navidog;
+        QVERIFY(supportsMysqlEvents(DatabaseKind::PolarDbMySql));
+        QVERIFY(!supportsMysqlEventServer(DatabaseKind::OceanBase, "5.7.25-OceanBase_CE-v4.3.5.0"));
+        QVERIFY(supportsMysqlEventServer(DatabaseKind::OceanBase, "4.6.3.0"));
+        QVERIFY(!mysqlEventUnits(DatabaseKind::OceanBase).contains("HOUR_MINUTE"));
+        MysqlEventDefinition before;
+        before.database = "owned_database";
+        before.schema = "owned_schema";
+        auto draft = before.draft;
+        draft.name = "before";
+        draft.body = "SELECT 1;";
+        draft.schedule = MysqlEventSchedule::Recurring;
+        draft.interval = "1:10";
+        draft.unit = "HOUR_MINUTE";
+        for (const auto kind : {DatabaseKind::OpenGauss, DatabaseKind::GaussDb}) {
+            QVERIFY(supportsMysqlEvents(kind));
+            const auto create = mysqlEventSql(kind, before, draft);
+            QVERIFY(create.startsWith("CREATE EVENT \"owned_schema\".\"before\""));
+            QVERIFY(create.contains("EVERY '1:10' HOUR TO MINUTE"));
+            auto existing = before;
+            existing.draft = draft;
+            auto renamed = draft;
+            renamed.name = "after";
+            QCOMPARE(mysqlEventSql(kind, existing, renamed),
+                     QString("ALTER EVENT \"owned_schema\".\"before\"\nRENAME TO \"after\";"));
+        }
+    }
+    void vendorScheduledJobsUseNativeOperations() {
+        using namespace navidog;
+        for (const auto kind : {DatabaseKind::Dameng, DatabaseKind::Kingbase, DatabaseKind::Db2, DatabaseKind::OceanBaseOracle})
+            QVERIFY(supportsScheduledJobs(kind));
+        QVERIFY(!supportsScheduledJobToggle(DatabaseKind::Db2));
+
+        ScheduledJobRequest request{ScheduledJobAction::Save, {}, {}};
+        auto &job = request.draft;
+        job.name = "daily_job";
+        job.body = "INSERT INTO notes VALUES ('owned');";
+        job.startAt = "2032-02-04 03:15:00";
+        job.enabled = true;
+        auto sql = scheduledJobSql(DatabaseKind::Dameng, request);
+        QVERIFY(sql.contains("CALL SP_CREATE_JOB('daily_job', 0"));
+        QVERIFY(sql.contains("CALL SP_ADD_JOB_STEP('daily_job', 'NAVIDOG_SQL', 0"));
+        QVERIFY(sql.contains("'03:15:00', NULL, '2032-02-04'"));
+        QVERIFY(sql.indexOf("SP_JOB_CONFIG_COMMIT") < sql.indexOf("SP_ENABLE_JOB"));
+        job.once = true;
+        QVERIFY(scheduledJobSql(DatabaseKind::Dameng, request).contains("NULL, NULL, '2032-02-04 03:15:00'"));
+
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Dameng;
+        TriggerMetadataFixture server;
+        QueryResult rejected;
+        rejected.error = "Invalid schedule";
+        server.responses = {{}, {}, {}, rejected, {}};
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, runScheduledJobRequest(server, profile, request, cancellation()));
+        QVERIFY(server.statements.last().startsWith("CALL SP_DROP_JOB"));
+        QVERIFY(!server.statements.join(' ').contains("SP_ENABLE_JOB"));
+
+        job.program = "registered_program";
+        job.schedule = "nightly";
+        sql = scheduledJobSql(DatabaseKind::Kingbase, request);
+        QVERIFY(sql.contains("CALL DBMS_SCHEDULER.CREATE_JOB"));
+        QVERIFY(sql.contains("E'registered_program', E'nightly'"));
+        QVERIFY(!sql.contains("CREATE_PROGRAM"));
+
+        job.schedule = "15 3 * * *";
+        job.programSchema = "REPORTING";
+        job.program = "REFRESH";
+        job.body = "VALUES('owned')";
+        sql = scheduledJobSql(DatabaseKind::Db2, request);
+        QVERIFY(sql.contains("ADMIN_TASK_ADD"));
+        QVERIFY(sql.contains("'REPORTING', 'REFRESH', 'VALUES(''owned'')'"));
+        QVERIFY(sql.contains("TIMESTAMP('2032-02-04 03:15:00')"));
+        request.selected = job;
+        request.selected.key = "12";
+        job.comment = "updated";
+        QVERIFY(scheduledJobSql(DatabaseKind::Db2, request).contains("ADMIN_TASK_UPDATE"));
+        job.program = "OTHER_PROCEDURE";
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, scheduledJobSql(DatabaseKind::Db2, request));
+
+        request.selected = {};
+        job.body = "BEGIN refresh_summary; END;";
+        job.startAt = "2032-02-04 03:15:00 +08:00";
+        job.schedule = "FREQ=DAILY";
+        sql = scheduledJobSql(DatabaseKind::OceanBaseOracle, request);
+        QVERIFY(sql.contains("DBMS_SCHEDULER.CREATE_JOB"));
+        QVERIFY(sql.contains("TO_TIMESTAMP_TZ('2032-02-04 03:15:00 +08:00'"));
+        QVERIFY(sql.endsWith("END;"));
+        request.selected = job;
+        request.selected.key = job.name;
+        request.selected.owner = "REPORTING";
+        job.schedule = "FREQ=WEEKLY";
+        sql = scheduledJobSql(DatabaseKind::OceanBaseOracle, request);
+        QVERIFY(sql.contains("DBMS_SCHEDULER.SET_ATTRIBUTE"));
+        QVERIFY(!sql.contains("SET_JOB_ATTRIBUTES"));
+    }
+    void scheduledJobSqlHonorsDialectAndSafeEdits() {
+        using namespace navidog;
+        ScheduledJobRequest request;
+        request.action = ScheduledJobAction::Save;
+        request.draft.name = "daily_refresh";
+        request.draft.database = "analytics";
+        request.draft.body = "SELECT 'owner''s \\report'";
+        request.draft.schedule = "0 2 * * *";
+        const auto pg = scheduledJobSql(DatabaseKind::PostgreSQL, request);
+        QVERIFY(pg.contains("cron.schedule_in_database"));
+        QVERIFY(pg.contains("currval('cron.jobid_seq')"));
+        QVERIFY(pg.contains("NULL, FALSE"));
+        QVERIFY(supportsPgCron(DatabaseKind::PolarDbPostgres));
+        QVERIFY(supportsPgCron(DatabaseKind::YugabyteDb));
+        QVERIFY(pg.contains("owner''''s \\\\report"));
+
+        request.draft.body = "BEGIN NULL; END;";
+        request.draft.schedule = "FREQ=DAILY;BYHOUR=2";
+        request.draft.startAt = "2030-01-02 02:00:00 +08:00";
+        const auto oracle = scheduledJobSql(DatabaseKind::Oracle, request);
+        QVERIFY(oracle.contains("DBMS_SCHEDULER.CREATE_JOB"));
+        QVERIFY(oracle.contains("TO_TIMESTAMP_TZ"));
+        QVERIFY(oracle.contains("enabled => FALSE"));
+        auto existing = request.draft;
+        existing.owner = "REPORTING";
+        existing.name = "DAILY_REFRESH";
+        existing.key = existing.name;
+        request.selected = existing;
+        request.draft = existing;
+        request.draft.comment = "team's refresh";
+        const auto change = scheduledJobSql(DatabaseKind::Oracle, request);
+        QVERIFY(change.contains("DBMS_SCHEDULER.SET_JOB_ATTRIBUTES"));
+        QVERIFY(change.contains("TRANSACTIONAL"));
+        QVERIFY(change.contains("team''s refresh"));
+        QVERIFY(!change.contains("job_action"));
+        QCOMPARE(scheduledJobSql(DatabaseKind::Oracle, {ScheduledJobAction::Save, existing, existing}), QString{});
+        QVERIFY(scheduledJobSql(DatabaseKind::Oracle, {ScheduledJobAction::Enable, existing, {}})
+                    .contains("DBMS_SCHEDULER.ENABLE"));
+        request.draft.enabled = true;
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, scheduledJobSql(DatabaseKind::Oracle, request));
+
+        request.selected = {};
+        request.draft = {};
+        request.draft.name = "daily refresh";
+        request.draft.body = "SELECT N'公司';";
+        request.draft.database = "analytics";
+        request.draft.startAt = "2030-01-02 09:15:00";
+        request.draft.intervalDays = 3;
+        const auto agent = scheduledJobSql(DatabaseKind::SQLServer, request);
+        QVERIFY(agent.startsWith("SET NOCOUNT ON;"));
+        QVERIFY(agent.contains("BEGIN TRANSACTION"));
+        QVERIFY(agent.contains("sp_add_jobserver"));
+        QVERIFY(agent.contains("@freq_type = 4, @freq_interval = 3"));
+        QVERIFY(agent.contains("@active_start_date = 20300102, @active_start_time = 091500"));
+        QVERIFY(agent.contains("N'SELECT N''公司'';'"));
+        existing = request.draft;
+        existing.key = "01234567-89ab-cdef-0123-456789abcdef";
+        existing.stepId = 1;
+        existing.scheduleId = 42;
+        request.selected = existing;
+        request.draft.once = true;
+        const auto agentChange = scheduledJobSql(DatabaseKind::SQLServer, request);
+        QVERIFY(agentChange.contains("HOLDLOCK"));
+        QVERIFY(agentChange.contains("sp_update_schedule @schedule_id = 42"));
+        QVERIFY(!agentChange.contains("sp_update_jobstep"));
+        request.selected.editable = false;
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, scheduledJobSql(DatabaseKind::SQLServer, request));
+        QVERIFY(!supportsScheduledJobs(DatabaseKind::SQLite));
+    }
+
     void nativeDriverRegistry() {
         auto drivers=navidog::driverRegistry(); QCOMPARE(drivers.size(),26); QVector<navidog::DatabaseKind> ids;
         for(const auto& d:drivers) { QVERIFY(!d.provider.isEmpty()); QVERIFY(!d.status.isEmpty()); ids<<d.id; }

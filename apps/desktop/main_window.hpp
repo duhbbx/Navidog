@@ -43,6 +43,8 @@ namespace navidog::ui {
 class QuickEntryBar;
 }
 class MySqlAccountsPane;
+class EventEditorPane;
+class ScheduledJobsPane;
 class MainWindow final : public QMainWindow {
     Q_OBJECT
   public:
@@ -136,7 +138,16 @@ class MainWindow final : public QMainWindow {
                           const QString &schema = {});
     void saveQueryInLibrary(QueryPane *);
     void browseServerObjects(bool events);
+    void openMysqlEventList(const QString &id, const navidog::CatalogNode &context, bool readNow);
     MySqlAccountsPane *openMySqlAccounts(const QString &id, bool readNow = true);
+    ScheduledJobsPane *openScheduledJobs(const QString &, const navidog::CatalogNode &, bool readNow);
+    void openScheduledJobEditor(const QString &, const navidog::CatalogNode &, const navidog::ScheduledJob &,
+                                ScheduledJobsPane *, const QJsonObject &state = {});
+    void openMysqlEventEditor(const QString &, const navidog::CatalogNode &, const navidog::MysqlEventDefinition &,
+                              QueryPane *, const QString &listSql, const QJsonObject &state = {});
+    bool restoreEventWorkspace(const QJsonObject &);
+    void attachEventEditor(EventEditorPane *, const QString &, WorkspacePane *, std::function<void()>);
+
     void showQuickBi();
     void showQuickBackup();
     void showQuickAutomation();

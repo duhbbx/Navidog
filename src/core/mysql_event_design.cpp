@@ -1,5 +1,6 @@
 #include "navidog/mysql_event_design.hpp"
 #include "navidog/sql/compiler/compiler.hpp"
+#include "navidog/sql.hpp"
 #include <QDate>
 #include <QRegularExpression>
 #include <QTime>
@@ -14,8 +15,8 @@ namespace {
 }
 
 void checkDriver(DatabaseKind kind) {
-    if (kind != DatabaseKind::MySQL && kind != DatabaseKind::MariaDB)
-        fail("事件设计器支持 MySQL 和 MariaDB。");
+    if (!supportsMysqlEvents(kind))
+        fail("当前数据库没有 MySQL 兼容事件接口。");
 }
 
 QString literal(QString value, const QString &sqlMode) {
@@ -23,6 +24,10 @@ QString literal(QString value, const QString &sqlMode) {
         value.replace("\\", "\\\\");
     value.replace("'", "''");
     return "'" + value + "'";
+}
+
+QString pgEventLiteral(const QString &value) {
+    return "E" + literal(value, {});
 }
 
 QString hexText(const QString &text) {
@@ -68,11 +73,11 @@ QString eventTime(const QString &value, const QString &label, bool required) {
     return "'" + text + "'";
 }
 
-QString scheduleSql(const MysqlEventDraft &draft) {
+QString scheduleSql(DatabaseKind kind, const MysqlEventDraft &draft) {
     if (draft.schedule == MysqlEventSchedule::Once)
         return "ON SCHEDULE AT " + eventTime(draft.executeAt, "执行时间", true);
 
-    if (!mysqlEventUnits().contains(draft.unit))
+    if (!mysqlEventUnits(kind).contains(draft.unit))
         fail("请选择有效的间隔单位。");
     const auto interval = draft.interval.trimmed();
     const bool compound = draft.unit.contains('_');
@@ -89,7 +94,10 @@ QString scheduleSql(const MysqlEventDraft &draft) {
     if (!starts.isEmpty() && !ends.isEmpty() && ends <= starts)
         fail("结束时间必须晚于开始时间。");
 
-    auto sql = "ON SCHEDULE EVERY " + (compound ? "'" + interval + "'" : interval) + ' ' + draft.unit;
+    QString unit = draft.unit;
+    if (usesGaussEvents(kind))
+        unit.replace("_", " TO ");
+    auto sql = "ON SCHEDULE EVERY " + (compound ? "'" + interval + "'" : interval) + ' ' + unit;
     if (!starts.isEmpty())
         sql += "\n  STARTS " + starts;
     if (!ends.isEmpty())
@@ -114,14 +122,98 @@ QueryResult checked(Database &db, const QString &sql, const Cancellation &cancel
     return result;
 }
 
+MysqlEventDefinition readGaussEvent(Database &db, const ConnectionProfile &profile, const QString &name,
+                                   const QString &schema, const Cancellation &cancel) {
+    const auto compatibility = checked(db, "SHOW sql_compatibility", cancel);
+    if (compatibility.rows.value(0).value(0).toString().compare("B", Qt::CaseInsensitive))
+        fail("事件需要在 B 兼容模式数据库中管理。");
+    const auto settings = checked(db, "SELECT current_schema(), current_setting('TimeZone')", cancel);
+    MysqlEventDefinition definition;
+    definition.database = profile.database;
+    definition.schema = schema.isEmpty() ? settings.rows.value(0).value(0).toString() : schema;
+    definition.timeZone = settings.rows.value(0).value(1).toString();
+    if (definition.schema.isEmpty())
+        fail("请先选择事件所在的 Schema。");
+    if (name.isEmpty())
+        return definition;
+
+    const auto list = checked(db, "SHOW EVENTS IN " + quoteIdentifier(definition.schema, profile.driver) +
+                              " WHERE job_name = " + pgEventLiteral(name), cancel);
+    if (list.rows.size() != 1)
+        fail("找不到事件，或当前账号无法查看事件。");
+    const auto &row = list.rows.front();
+    const auto field = [&](const QString &label) {
+        for (qsizetype i = 0; i < list.columns.size(); ++i)
+            if (list.columns[i].compare(label, Qt::CaseInsensitive) == 0) return row.value(i).toString();
+        return QString{};
+    };
+    const auto match = checked(db, "SELECT p.what, "
+        "(SELECT attribute_value FROM pg_catalog.gs_job_attribute WHERE job_name = j.job_name AND attribute_name = 'comments'), "
+        "(SELECT attribute_value FROM pg_catalog.gs_job_attribute WHERE job_name = j.job_name AND attribute_name = 'auto_drop') "
+        "FROM pg_catalog.pg_job j JOIN pg_catalog.pg_job_proc p ON p.job_id = j.job_id "
+        "WHERE j.dbname = current_database() AND j.nspname = " + pgEventLiteral(definition.schema) +
+        " AND j.job_name = " + pgEventLiteral(name), cancel);
+    if (match.rows.size() != 1)
+        fail("服务器未返回可编辑的事件定义。");
+
+    auto &draft = definition.draft;
+    draft.name = name;
+    draft.body = match.rows.front().value(0).toString();
+    draft.comment = match.rows.front().value(1).toString();
+    const auto autoDrop = match.rows.front().value(2).toString().toLower();
+    draft.preserve = autoDrop != "true" && autoDrop != "t";
+    definition.definer = field("priv_user");
+    if (definition.definer.isEmpty() || draft.body.trimmed().isEmpty())
+        fail("服务器未返回事件内容或执行者。");
+    const auto enabled = field("enable").toLower();
+    draft.status = enabled == "t" || enabled == "true" ? MysqlEventStatus::Enabled : MysqlEventStatus::Disabled;
+    const auto interval = field("interval").trimmed();
+    const auto start = field("start_date");
+    if (interval.isEmpty() || interval.compare("null", Qt::CaseInsensitive) == 0) {
+        draft.schedule = MysqlEventSchedule::Once;
+        draft.executeAt = start;
+    } else {
+        static const QRegularExpression syntax(R"event(^interval\s*'([^']+)'\s*([a-z]+(?:\s+to\s+[a-z]+)?)$)event",
+                                                QRegularExpression::CaseInsensitiveOption);
+        const auto values = syntax.match(interval);
+        if (!values.hasMatch())
+            fail("此事件的计划表达式无法在表单中编辑。");
+        draft.interval = values.captured(1);
+        draft.unit = values.captured(2).simplified().toUpper().replace(" TO ", "_");
+        draft.starts = start;
+        draft.ends = field("end_date");
+        if (draft.ends == "4000-01-01 00:00:00" || draft.ends == "3999-12-31 16:00:00")
+            draft.ends.clear();
+    }
+    return definition;
+}
+
 } // namespace
 
-QStringList mysqlEventUnits() {
+bool supportsMysqlEvents(DatabaseKind kind) {
+    return kind == DatabaseKind::MySQL || kind == DatabaseKind::MariaDB ||
+           kind == DatabaseKind::PolarDbMySql || kind == DatabaseKind::OceanBase || usesGaussEvents(kind);
+}
+
+bool usesGaussEvents(DatabaseKind kind) {
+    return kind == DatabaseKind::OpenGauss || kind == DatabaseKind::GaussDb;
+}
+
+bool supportsMysqlEventServer(DatabaseKind kind, const QString &serverVersion) {
+    if (kind == DatabaseKind::OceanBase)
+        return QVersionNumber::fromString(distributedMySqlVersionNumber(kind, serverVersion)) >= QVersionNumber(4, 6, 3);
+    return supportsMysqlEvents(kind);
+}
+
+QStringList mysqlEventUnits(DatabaseKind kind) {
+    if (kind == DatabaseKind::OceanBase)
+        return {"YEAR", "MONTH", "DAY", "HOUR", "MINUTE", "SECOND"};
     using sql::compiler::IntervalUnit;
     QStringList units;
     for (int i = int(IntervalUnit::Year); i <= int(IntervalUnit::MinuteSecond); ++i) {
         const auto unit = static_cast<IntervalUnit>(i);
-        if (unit != IntervalUnit::Microsecond)
+        if (unit != IntervalUnit::Microsecond &&
+            (!usesGaussEvents(kind) || (unit != IntervalUnit::Week && unit != IntervalUnit::Quarter)))
             units.push_back(QString::fromLatin1(sql::compiler::intervalUnitName(unit)));
     }
     return units;
@@ -143,45 +235,72 @@ QString mysqlEventSql(DatabaseKind kind, const MysqlEventDefinition &before, con
 
     QStringList changes;
     if (creating || scheduleFields(draft) != scheduleFields(old))
-        changes << scheduleSql(draft);
+        changes << scheduleSql(kind, draft);
     if (creating || draft.preserve != old.preserve)
         changes << (draft.preserve ? "ON COMPLETION PRESERVE" : "ON COMPLETION NOT PRESERVE");
-    if (!creating && draft.name != old.name)
-        changes << "RENAME TO " + qualified(before.database, draft.name, kind);
+    if (!creating && draft.name != old.name) {
+        const auto newName = usesGaussEvents(kind) || kind == DatabaseKind::OceanBase
+            ? quoteIdentifier(draft.name, kind) : qualified(before.database, draft.name, kind);
+        changes << "RENAME TO " + newName;
+    }
     if (creating || draft.status != old.status) {
         switch (draft.status) {
         case MysqlEventStatus::Enabled: changes << "ENABLE"; break;
         case MysqlEventStatus::Disabled: changes << "DISABLE"; break;
         case MysqlEventStatus::ReplicaDisabled:
+            if (usesGaussEvents(kind) || kind == DatabaseKind::OceanBase)
+                fail("当前数据库不支持单独在副本上停用事件。");
             changes << (before.replicaKeyword ? "DISABLE ON REPLICA" : "DISABLE ON SLAVE");
             break;
         }
     }
     if ((creating && !draft.comment.isEmpty()) || (!creating && draft.comment != old.comment))
-        changes << "COMMENT " + literal(draft.comment, before.sqlMode);
-    if (creating || body != old.body.trimmed())
+        changes << "COMMENT " + (usesGaussEvents(kind) ? pgEventLiteral(draft.comment) : literal(draft.comment, before.sqlMode));
+    if (creating || body != old.body.trimmed()) {
+        if (kind == DatabaseKind::OceanBase) {
+            const auto bytes = body.toUtf8().toStdString();
+            const auto statements = sql::splitStatements(bytes, sql::Dialect::MySQL);
+            if (statements.size() != 1 || statements.front().compound)
+                fail("OceanBase 事件内容只接受一条 SQL。");
+        }
         changes << "DO\n" + body;
+    }
     if (changes.isEmpty())
         return {};
 
-    const auto header = creating ? "CREATE EVENT " : "ALTER DEFINER = " + definerSql(before.definer, kind) + " EVENT ";
-    auto statement = header + qualified(before.database, creating ? draft.name : old.name, kind) +
-                     '\n' + changes.join('\n');
+    const auto header = creating ? QString("CREATE EVENT ") :
+        (kind == DatabaseKind::OceanBase || usesGaussEvents(kind)) ? QString("ALTER EVENT ") :
+        "ALTER DEFINER = " + definerSql(before.definer, kind) + " EVENT ";
+    const auto scope = usesGaussEvents(kind) ? before.schema : before.database;
+    if (scope.isEmpty())
+        fail("请先选择事件所在的 Schema。");
+    const auto &name = creating ? draft.name : old.name;
+    const auto target = kind == DatabaseKind::OceanBase ? quoteIdentifier(name, kind) : qualified(scope, name, kind);
+    auto statement = header + target + '\n' + changes.join('\n');
     if (!statement.endsWith(';'))
         statement += (creating || body != old.body.trimmed()) ? "\n;" : ";";
     return statement;
 }
 
 MysqlEventDefinition readMysqlEvent(Database &db, const ConnectionProfile &profile, const QString &name,
-                                    const Cancellation &cancel) {
+                                    const Cancellation &cancel, const QString &schema) {
     checkDriver(profile.driver);
+    if (usesGaussEvents(profile.driver))
+        return readGaussEvent(db, profile, name, schema, cancel);
     MysqlEventDefinition definition;
     definition.database = profile.database;
     if (definition.database.isEmpty())
         fail("请先选择事件所属的数据库。");
     // DISABLE ON SLAVE is also understood by MySQL 8.0. New MySQL versions use REPLICA.
-    const auto version = QVersionNumber::fromString(db.serverVersion());
-    definition.replicaKeyword = profile.driver == DatabaseKind::MySQL && version >= QVersionNumber(8, 2);
+    auto serverVersion = db.serverVersion();
+    if (profile.driver == DatabaseKind::OceanBase && !supportsMysqlEventServer(profile.driver, serverVersion)) {
+        serverVersion = checked(db, "SELECT OB_VERSION()", cancel).rows.value(0).value(0).toString();
+        if (!supportsMysqlEventServer(profile.driver, serverVersion))
+            fail("OceanBase MySQL 模式需要支持 EVENT 的 4.6.3 或以上版本。");
+    }
+    const auto version = QVersionNumber::fromString(serverVersion);
+    definition.replicaKeyword = (profile.driver == DatabaseKind::MySQL || profile.driver == DatabaseKind::PolarDbMySql) &&
+        version >= QVersionNumber(8, 2);
     if (name.isEmpty()) {
         const auto session = checked(db, "SELECT @@session.time_zone, @@session.sql_mode", cancel);
         if (session.rows.isEmpty())
@@ -241,9 +360,23 @@ void saveMysqlEvent(Database &db, const ConnectionProfile &profile, const MysqlE
     if (statement.isEmpty())
         return;
     if (!before.draft.name.isEmpty()) {
-        const auto latest = readMysqlEvent(db, profile, before.draft.name, cancel);
+        const auto latest = readMysqlEvent(db, profile, before.draft.name, cancel, before.schema);
         if (definitionFields(latest) != definitionFields(before))
             fail("事件已在服务器上修改，请重新打开事件后再保存。");
+        if (profile.driver == DatabaseKind::OceanBase || usesGaussEvents(profile.driver)) {
+            const auto ownerSql = usesGaussEvents(profile.driver) ? "SELECT CURRENT_USER" : "SELECT CURRENT_USER()";
+            const auto owner = checked(db, ownerSql, cancel).rows.value(0).value(0).toString();
+            if (owner != latest.definer)
+                fail("请使用事件的原定义者账号修改事件。");
+        }
+    } else if (profile.driver == DatabaseKind::OceanBase || usesGaussEvents(profile.driver)) {
+        readMysqlEvent(db, profile, {}, cancel, before.schema);
+    }
+    if (usesGaussEvents(profile.driver)) {
+        if (!before.timeZone.isEmpty())
+            checked(db, "SELECT pg_catalog.set_config('TimeZone', " + pgEventLiteral(before.timeZone) + ", false)", cancel);
+        checked(db, statement, cancel);
+        return;
     }
     // A dedicated connection preserves the event's original interpretation
     // of dates and SQL, including when the active query uses a different zone.

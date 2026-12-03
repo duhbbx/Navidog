@@ -13,6 +13,7 @@
 #include "navidog/object_management.hpp"
 #include "navidog/profile_store.hpp"
 #include "navidog/ssh_tunnel.hpp"
+#include "navidog/scheduled_jobs.hpp"
 #include <QJsonDocument>
 #include <QTemporaryDir>
 #include <QTest>
@@ -118,6 +119,60 @@ private slots:
                 QCOMPARE(tunnel->execute("SELECT 1 FROM DUAL", {}, cancellation()).rows.at(0).at(0).toInt(), 1);
             }
         } catch (const std::exception& error) {
+            QFAIL(error.what());
+        }
+    }
+
+    void damengScheduledJobRoundTrip() {
+        const auto jar = qEnvironmentVariable("NAVIDOG_DM_TEST_JAR");
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_DM_TEST_PORT");
+        if (jar.isEmpty() || port <= 0 || port > 65535 || !qEnvironmentVariableIsSet("NAVIDOG_DM_TEST_SCHEDULER"))
+            QSKIP("Use an isolated DM8 instance with the job environment initialized");
+        try {
+            using namespace navidog;
+            ConnectionProfile profile;
+            profile.driver = DatabaseKind::Dameng;
+            profile.host = "127.0.0.1";
+            profile.port = port;
+            profile.user = qEnvironmentVariable("NAVIDOG_DM_TEST_USER");
+            profile.password = qEnvironmentVariable("NAVIDOG_DM_TEST_PASSWORD");
+            profile.jdbcDriverJar = jar;
+            profile.tls = false;
+            auto db = connectDatabase(profile);
+            const auto cancel = cancellation();
+            const auto run = [&](const ScheduledJobRequest &request) {
+                return runScheduledJobRequest(*db, profile, request, cancel);
+            };
+            ScheduledJob job;
+            job.name = "NAVIDOG_" + QUuid::createUuid().toString(QUuid::Id128).left(10).toUpper();
+            job.body = "SELECT 1;";
+            job.startAt = "2032-08-02 07:20:00";
+            job.once = true;
+            run({ScheduledJobAction::Save, {}, job});
+            const auto listed = run({}).jobs;
+            const auto found = std::find_if(listed.cbegin(), listed.cend(), [&](const auto &row) { return row.name == job.name; });
+            QVERIFY(found != listed.cend());
+            const auto stored = run({ScheduledJobAction::Read, *found, {}}).jobs.front();
+            QVERIFY(stored.editable);
+            QCOMPARE(stored.startAt, job.startAt);
+            QVERIFY(stored.once);
+            QVERIFY(!stored.enabled);
+            auto draft = stored;
+            draft.body = "SELECT 2;";
+            draft.once = false;
+            draft.intervalDays = 2;
+            run({ScheduledJobAction::Save, stored, draft});
+            auto revised = run({ScheduledJobAction::Read, stored, {}}).jobs.front();
+            QCOMPARE(revised.startAt, draft.startAt);
+            QCOMPARE(revised.intervalDays, 2);
+            QVERIFY(revised.body.contains("SELECT 2"));
+            QVERIFY(!revised.once);
+            run({ScheduledJobAction::Enable, revised, {}});
+            QVERIFY(run({ScheduledJobAction::Read, revised, {}}).jobs.front().enabled);
+            run({ScheduledJobAction::Disable, revised, {}});
+            run({ScheduledJobAction::Remove, revised, {}});
+            QVERIFY_THROWS_EXCEPTION(std::runtime_error, run({ScheduledJobAction::Read, revised, {}}));
+        } catch (const std::exception &error) {
             QFAIL(error.what());
         }
     }

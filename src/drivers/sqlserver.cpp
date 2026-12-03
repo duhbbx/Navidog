@@ -182,6 +182,16 @@ public:
             if (!c.add(std::move(row))) break;
         }
         if (rc!=SQL_NO_DATA && !SQL_SUCCEEDED(rc)) native::fail(diagnostic(SQL_HANDLE_STMT,stmt));
+        if (definitionMode_) {
+            // Compound definitions can surface errors after an earlier
+            // statement's row count. Consume the batch before reporting success.
+            while (!cancel->load()) {
+                const auto more = SQLMoreResults(stmt);
+                if (more == SQL_NO_DATA)
+                    break;
+                check(more);
+            }
+        }
         if (cancel->load()) c.result.cancelled=true;
         if (c.result.cancelled) c.result.rows.clear();
         // Closing the cursor discards uncached rows. Multiple result sets are not exposed yet.

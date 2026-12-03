@@ -9,6 +9,7 @@
 #include "object_management.hpp"
 #include "metadata_cache.hpp"
 #include "mysql_event_design.hpp"
+#include "scheduled_jobs.hpp"
 #include <QHash>
 #include <QObject>
 #include <QThread>
@@ -39,8 +40,9 @@ public:
     bool dropObjects(const ConnectionProfile&, const QVector<CatalogNode>&, bool cascade, QString requestId);
     bool sourceDefinition(const ConnectionProfile&,const CatalogNode&,QString requestId);
     bool saveSource(const ConnectionProfile&,const SourceDefinition&,const CatalogNode&,const QString&,bool remove,QString requestId);
-    bool readMysqlEvent(const ConnectionProfile &, const QString &name, QString requestId);
+    bool readMysqlEvent(const ConnectionProfile &, const QString &name, QString requestId, const QString &schema = {});
     bool saveMysqlEvent(const ConnectionProfile &, const MysqlEventDefinition &, const MysqlEventDraft &, QString requestId);
+    bool scheduledJobs(const ConnectionProfile &, const ScheduledJobRequest &, QString requestId);
     bool testConnection(const ConnectionProfile&, QString requestId);
     bool tableTask(const ConnectionProfile&,const TableTask&,QString requestId);
     bool namespaceOptions(const ConnectionProfile&,NamespaceKind,QString requestId);
@@ -78,6 +80,7 @@ signals:
     void objectBatchDropCompleted(QString requestId, navidog::CatalogBatchDropResult);
     void sourceDesignCompleted(QString requestId,navidog::SourceDesignResult result);
     void mysqlEventCompleted(QString requestId, navidog::MysqlEventResult result);
+    void scheduledJobsCompleted(QString requestId, navidog::ScheduledJobResult result);
     void dataPageCompleted(QString requestId,navidog::DataPageResult result);
     void dataCommitCompleted(QString requestId,navidog::DataCommitResult result);
 private:

@@ -17,7 +17,7 @@ struct MysqlEventDraft {
 
 struct MysqlEventDefinition {
     MysqlEventDraft draft;
-    QString database, timeZone, sqlMode, definer;
+    QString database, timeZone, sqlMode, definer, schema;
     bool replicaKeyword = false;
 };
 
@@ -27,9 +27,13 @@ struct MysqlEventResult {
     bool cancelled = false;
 };
 
-QStringList mysqlEventUnits();
+bool supportsMysqlEvents(DatabaseKind);
+bool usesGaussEvents(DatabaseKind);
+bool supportsMysqlEventServer(DatabaseKind, const QString &serverVersion);
+QStringList mysqlEventUnits(DatabaseKind = DatabaseKind::MySQL);
 QString mysqlEventSql(DatabaseKind, const MysqlEventDefinition &, const MysqlEventDraft &);
-MysqlEventDefinition readMysqlEvent(Database &, const ConnectionProfile &, const QString &name, const Cancellation &);
+MysqlEventDefinition readMysqlEvent(Database &, const ConnectionProfile &, const QString &name, const Cancellation &,
+                                    const QString &schema = {});
 void saveMysqlEvent(Database &, const ConnectionProfile &, const MysqlEventDefinition &, const MysqlEventDraft &,
                     const Cancellation &);
 

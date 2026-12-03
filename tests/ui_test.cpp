@@ -57,6 +57,7 @@
 #include "sql_optimization.hpp"
 #include "application_settings.hpp"
 #include "mysql_event_dialog.hpp"
+#include "scheduled_jobs_dialog.hpp"
 #include "navidog/local_store.hpp"
 #include "navidog/secret_store.hpp"
 #include "dictionary_wizard.hpp"
@@ -2608,6 +2609,108 @@ private slots:
         QVERIFY(pane->messages->document()->lastBlock().layout()->formats().isEmpty());
     }
 
+    void pgCronTasksOpenFromTheEventsDesigner() {
+        using namespace navidog;
+        bool configured = false;
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_PG_CRON_PORT", &configured);
+        if (!configured || port <= 0 || port > 65535)
+            QSKIP("Set NAVIDOG_TEST_PG_CRON_PORT to a disposable localhost pg_cron instance");
+        ConnectionProfile profile;
+        profile.id = "owned-pg-cron-ui";
+        profile.driver = DatabaseKind::PostgreSQL;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.user = "postgres";
+        profile.database = "postgres";
+        profile.tls = false;
+        profile.advanced.connectTimeout = 3;
+        auto database = connectDatabase(profile);
+        const auto extension = database->execute("CREATE EXTENSION IF NOT EXISTS pg_cron", {}, cancellation());
+        QVERIFY2(extension.error.isEmpty(), qPrintable(extension.error));
+        QTemporaryDir directory;
+        profile.name = "Owned pg_cron";
+        profile.credentialSource = CredentialSource::Passwordless;
+        ProfileStore(localStorePath(directory.path())).save({profile});
+        const auto name = "navidog_ui_" + QUuid::createUuid().toString(QUuid::Id128).left(8);
+        const QString sql = "SELECT 'owned fixture';";
+        {
+            MainWindow window(directory.path());
+            window.resize(1300, 720);
+            window.show();
+            auto *workbench = window.findChild<QTabWidget *>("queryTabs");
+            auto *entry = window.findChild<QToolButton *>("browse_events");
+            auto *connections = window.findChild<QTreeWidget *>("connectionTree");
+            QVERIFY(workbench && entry && connections);
+            QTreeWidgetItem *target = nullptr;
+            for (int i = 0; i < connections->topLevelItemCount(); ++i) {
+                auto *item = connections->topLevelItem(i);
+                if (item->data(0, Qt::UserRole).toString() == profile.id) target = item;
+            }
+            QVERIFY(target);
+            connections->setCurrentItem(target);
+            const auto initialCount = workbench->count();
+            QTRY_VERIFY(entry->isEnabled());
+            entry->click();
+            QTRY_VERIFY(dynamic_cast<ScheduledJobsPane *>(workbench->currentWidget()));
+            auto *list = static_cast<ScheduledJobsPane *>(workbench->currentWidget());
+            auto *create = list->findChild<QToolButton *>("newScheduledJob");
+            QVERIFY(create);
+            QTRY_VERIFY(create->isEnabled());
+            create->click();
+            auto *draft = dynamic_cast<ScheduledJobEditor *>(workbench->currentWidget());
+            QVERIFY(draft);
+            QCOMPARE(workbench->count(), initialCount + 2);
+            QVERIFY(!QApplication::activeModalWidget());
+            auto *body = draft->findChild<SqlEditor *>("scheduledJobBody");
+            auto *save = draft->findChild<QPushButton *>("saveScheduledJob");
+            QVERIFY(body && save);
+            QVERIFY(!save->isEnabled());
+            QVERIFY(!draft->hasDraftChanges());
+            draft->findChild<QLineEdit *>("scheduledJobName")->setText(name);
+            body->setPlainText(sql);
+            workbench->setCurrentWidget(list);
+            workbench->setCurrentWidget(draft);
+            QVERIFY(draft->hasDraftChanges());
+            QCOMPARE(body->toPlainText(), sql);
+            QVERIFY(window.close());
+        }
+        {
+            MainWindow window(directory.path());
+            window.show();
+            auto *workbench = window.findChild<QTabWidget *>("queryTabs");
+            auto *draft = dynamic_cast<ScheduledJobEditor *>(window.findChild<QWidget *>("scheduledJobPane"));
+            auto *list = dynamic_cast<ScheduledJobsPane *>(window.findChild<QWidget *>("scheduledJobsPane"));
+            QVERIFY(workbench && draft && list);
+            const auto originalCount = workbench->count();
+            QCOMPARE(workbench->currentWidget(), draft);
+            QCOMPARE(draft->findChild<SqlEditor *>("scheduledJobBody")->toPlainText(), sql);
+            auto *editor = draft->findChild<QTabWidget *>("scheduledJobEditor");
+            auto *preview = draft->findChild<SqlReadOnlyView *>("scheduledJobSqlPreview");
+            auto *save = draft->findChild<QPushButton *>("saveScheduledJob");
+            QVERIFY(editor && preview && save);
+            editor->setCurrentWidget(preview->parentWidget());
+            auto *lineNumbers = preview->findChild<QWidget *>("sqlLineNumbers");
+            QVERIFY(lineNumbers && lineNumbers->isVisible());
+            QVERIFY(preview->toPlainText().contains("cron.schedule_in_database"));
+            QVERIFY(save->isEnabled());
+            save->click();
+            QTRY_COMPARE(workbench->count(), originalCount - 1);
+            workbench->setCurrentWidget(list);
+            list->findChild<QToolButton *>("refreshScheduledJobs")->click();
+            auto *table = list->findChild<QTableView *>("scheduledJobsTable");
+            QVERIFY(table);
+            const auto hasJob = [&] {
+                for (int row = 0; row < table->model()->rowCount(); ++row)
+                    if (table->model()->index(row, 0).data().toString() == name)
+                        return true;
+                return false;
+            };
+            QTRY_VERIFY_WITH_TIMEOUT(hasJob(), 10000);
+        }
+        const auto cleanup = database->execute("SELECT cron.unschedule('" + name + "')", {}, cancellation());
+        QVERIFY2(cleanup.error.isEmpty(), qPrintable(cleanup.error));
+    }
+
     void mysqlEventFormValidatesAndPreviewsSql() {
         using namespace navidog;
         ConnectionProfile profile;
@@ -2617,9 +2720,15 @@ private slots:
         original.database = profile.database;
         original.timeZone = "+00:00";
         QueryService service;
-        MysqlEventDialog dialog(profile, original, service);
-        dialog.setAttribute(Qt::WA_DeleteOnClose, false);
-        dialog.show();
+        QTabWidget workbench;
+        auto *eventPane = new MysqlEventPane(profile, original, service);
+        workbench.addTab(eventPane, "新建事件");
+        workbench.resize(800, 600);
+        workbench.show();
+        auto &dialog = *eventPane;
+        QCOMPARE(workbench.currentWidget(), eventPane);
+        QVERIFY(!QApplication::activeModalWidget());
+        QVERIFY(!eventPane->hasDraftChanges());
         auto *tabs = dialog.findChild<QTabWidget *>("mysqlEventTabs");
         auto *preview = dialog.findChild<SqlReadOnlyView *>("mysqlEventSqlPreview");
         auto *save = dialog.findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save);
