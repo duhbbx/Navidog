@@ -7,6 +7,8 @@ public:
   using Parser::Parser;
 
 protected:
+  bool privilegeStatementAhead() const override;
+  Statement privilegeStatement() override;
   Statement inspectionStatement() override;
   Statement triggerStatement() override;
   DmlGrammar dmlGrammar() const override;

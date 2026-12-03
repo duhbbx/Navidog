@@ -991,6 +991,8 @@ int main() {
       expect(at(pg, "GRANT EXECUTE ON ALL ROUTINES IN SCHEMA pub| TO auditor;"), "public", CompletionKind::Schema);
       check(!find(at(pg, "GRANT SELECT ON users TO ord|;"), "orders", CompletionKind::Table),
             "table suggestions must not bleed into the grantee position");
+      expect(at(my, "GRANT SEL|"), "SELECT", CompletionKind::Keyword);
+      expect(at(my, "GRANT SET_ANY_DEFI| ON *.* TO auditor;"), "SET_ANY_DEFINER", CompletionKind::Keyword);
       expect(at(my, "GRANT SELECT (user_|) ON app.orders TO auditor;"), "user_id", CompletionKind::Column);
       expect(at(my, "GRANT EXECUTE ON PROCEDURE app.process_| TO auditor;"),
              "process_order", CompletionKind::Procedure);

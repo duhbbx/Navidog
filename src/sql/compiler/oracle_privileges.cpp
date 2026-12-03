@@ -79,34 +79,12 @@ Statement OracleParser::privilegeStatement() {
   const auto choices = [&](std::initializer_list<const char *> words) {
     if (completionNameAhead()) nameCompletionProbe_->keywords.assign(words.begin(), words.end());
   };
-  const auto phrase = [&](std::string_view words) {
-    std::size_t offset = 0;
-    while (!words.empty()) {
-      const auto space = words.find(' ');
-      if (!at(words.substr(0, space), offset++)) return std::size_t{0};
-      if (space == std::string_view::npos) break;
-      words.remove_prefix(space + 1);
-    }
-    return offset;
-  };
   const auto read = [&](std::size_t count) {
     for (std::size_t i = 0; i < count; ++i) take();
   };
-  std::size_t ahead = 0, depth = 0;
   std::optional<Target> namespaceKind;
-  while (cursor_ + ahead < tokens_.size() && tokens_[cursor_ + ahead].kind != TokenKind::End) {
-    if ((ahead & 255u) == 0) checkStop(context_);
-    if (at(";", ahead) || (!depth && at(connector, ahead))) break;
-    if (!depth && at("ON", ahead)) {
-      if (!at("COMMIT", ahead + 1)) {
-        namespaceKind = at("SCHEMA", ahead + 1) && !at(".", ahead + 2) ? Target::Schema : Target::Named;
-        break;
-      }
-    }
-    if (at("(", ahead)) ++depth;
-    if (depth && at(")", ahead)) --depth;
-    ++ahead;
-  }
+  if (const auto on = privilegeOnOffset(connector, true))
+    namespaceKind = at("SCHEMA", *on + 1) && !at(".", *on + 2) ? Target::Schema : Target::Named;
   std::size_t totalColumns = 0;
   do {
     limit(grant->items.size());
@@ -116,7 +94,7 @@ Statement OracleParser::privilegeStatement() {
     std::size_t keyTokens = 0;
     const auto recognize = [&](const auto &spellings) {
       for (const auto spelling : spellings) {
-        const auto count = phrase(spelling);
+        const auto count = keywordPhraseLength(spelling);
         if (count <= keyTokens) continue;
         keyword = spelling;
         keyTokens = count;
@@ -156,7 +134,7 @@ Statement OracleParser::privilegeStatement() {
     auto target = Target::Named;
     choices({"SCHEMA", "DIRECTORY", "USER", "EDITION", "MINING MODEL", "JAVA SOURCE", "JAVA RESOURCE", "SQL TRANSLATION PROFILE"});
     for (const auto &[kind, spelling] : targetNames) {
-      const auto count = phrase(spelling);
+      const auto count = keywordPhraseLength(spelling);
       if (!count || at(".", count)) continue;
       read(count);
       target = kind;

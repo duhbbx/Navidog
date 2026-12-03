@@ -4,6 +4,7 @@
 #include "index_hints.hpp"
 #include "parser.hpp"
 #include "mysql_online_ddl.hpp"
+#include "mysql_privileges.hpp"
 #include "oracle_grouping.hpp"
 #include "oracle_privileges.hpp"
 #include "postgres_explain.hpp"
@@ -479,6 +480,11 @@ public:
       m.oraclePrivilege = lowerOraclePrivilege(c, *s.oraclePrivilege);
       m.transactionEffect = TransactionEffect::ImplicitCommit;
       validateOraclePrivilege(c, m, catalog);
+    }
+    if (s.mySqlPrivilege) {
+      m.mySqlPrivilege = lowerMySqlPrivilege(c, *s.mySqlPrivilege);
+      m.transactionEffect = TransactionEffect::ImplicitCommit;
+      validateMySqlPrivilege(c, m, catalog);
     }
     if (s.tiDbRecovery) {
       using Action = TiDbRecoveryAction;

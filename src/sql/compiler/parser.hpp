@@ -260,6 +260,8 @@ protected:
   const Token &current() const;
   const Token &previous() const;
   bool at(std::string_view spelling, std::size_t ahead = 0) const;
+  std::size_t keywordPhraseLength(std::string_view words) const;
+  std::optional<std::size_t> privilegeOnOffset(std::string_view recipient, bool allowOnCommit = false) const;
   bool eat(std::string_view spelling);
   Token take();
   void expect(std::string_view spelling);
@@ -422,6 +424,7 @@ protected:
   virtual Statement copyStatement();
   virtual void createVirtualTable(DdlSyntax &);
   TriggerDefiner storedObjectDefiner();
+  RoleAccount mySqlRoleAccount(bool allowCurrentUser = false);
   virtual Statement triggerStatement();
   virtual Statement packageStatement();
   BasicTypeSpec<QualifiedName> typeSpec(bool literalName=false);

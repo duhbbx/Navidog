@@ -111,16 +111,6 @@ Statement PostgreSQLParser::privilegeStatement() {
   const auto choices = [&](std::initializer_list<const char *> words) {
     if (completionNameAhead()) nameCompletionProbe_->keywords.assign(words.begin(), words.end());
   };
-  const auto phrase = [&](std::string_view words) {
-    std::size_t offset = 0;
-    while (!words.empty()) {
-      const auto space = words.find(' ');
-      if (!at(words.substr(0, space), offset++)) return std::size_t{0};
-      if (space == std::string_view::npos) break;
-      words.remove_prefix(space + 1);
-    }
-    return offset;
-  };
   const auto option = [&] {
     choices({"ADMIN", "INHERIT", "SET", "GRANT"});
     for (const auto &[kind, name] : optionNames) {
@@ -138,16 +128,7 @@ Statement PostgreSQLParser::privilegeStatement() {
     expect("FOR");
   }
   const auto connector = revoke ? "FROM" : "TO";
-  std::size_t lookahead = 0, depth = 0;
-  bool objectPrivileges = false;
-  while (cursor_ + lookahead < tokens_.size() && tokens_[cursor_ + lookahead].kind != TokenKind::End) {
-    if ((lookahead & 255u) == 0) checkStop(context_);
-    if (at(";", lookahead) || (!depth && at(connector, lookahead))) break;
-    if (!depth && at("ON", lookahead)) { objectPrivileges = true; break; }
-    if (at("(", lookahead)) ++depth;
-    if (depth && at(")", lookahead)) --depth;
-    ++lookahead;
-  }
+  const bool objectPrivileges = privilegeOnOffset(connector).has_value();
   const auto allowedEntries = std::min<std::size_t>(256, context_.options.limits.columnsPerQuery);
   const auto limit = [&](std::size_t count) {
     if (count >= allowedEntries) fail("PostgreSQL privilege list exceeds the local analysis limit", DiagnosticCode::ResourceLimit);
@@ -168,7 +149,7 @@ Statement PostgreSQLParser::privilegeStatement() {
       } else {
         bool found = false;
         for (const auto &[kind, name] : privilegeNames) {
-          const auto count = phrase(name);
+          const auto count = keywordPhraseLength(name);
           if (!count) continue;
           for (std::size_t i = 0; i < count; ++i) take();
           privilege.kind = kind;
@@ -203,8 +184,8 @@ Statement PostgreSQLParser::privilegeStatement() {
     const bool all = eat("ALL");
     const auto readKind = [&](const auto &names) {
       for (const auto &[kind, name] : names) {
-        const auto count = phrase(name);
-        if (!count) continue;
+        const auto count = keywordPhraseLength(name);
+        if (!count || at(".", count)) continue;
         for (std::size_t i = 0; i < count; ++i) take();
         object = kind;
         return true;

@@ -702,6 +702,27 @@ int main() {
       }
     }
     {
+      constexpr auto mysql = Dialect::MySQL;
+      const std::string grants =
+          "GRANT SELECT (id), UPDATE (note) ON app.tasks TO 'read''er'@'localhost' WITH GRANT OPTION; "
+          "GRANT 'report_role' TO 'read''er'@'localhost' WITH ADMIN OPTION; "
+          "GRANT SELECT ON *.* TO 'report_role' AS CURRENT_USER() WITH ROLE NONE; "
+          "REVOKE IF EXISTS UPDATE (note) ON app.tasks FROM 'read''er'@'localhost' IGNORE UNKNOWN USER;";
+      const auto regenerated = convertSql(mysql, mysql, grants);
+      require(regenerated.ok() && compile(mysql, regenerated.sql)->ok() &&
+                  regenerated.sql.find("ON `app`.`tasks` TO 'read''er'@'localhost'") != std::string::npos &&
+                  regenerated.sql.find("WITH ADMIN OPTION") != std::string::npos &&
+                  regenerated.sql.find("AS CURRENT_USER WITH ROLE NONE") != std::string::npos &&
+                  regenerated.sql.find("IGNORE UNKNOWN USER") != std::string::npos,
+              "MySQL privilege regeneration lost account names, scope or authorization options");
+      require(!convertSql(mysql, Dialect::PostgreSQL, grants).ok(),
+              "conversion guessed authorization semantics for MySQL privileges");
+      ConversionOptions older;
+      older.targetLanguage = LanguageOptions{};
+      older.targetLanguage->mySqlVersion = MySqlVersion{8, 0, 29};
+      require(!convertSql(mysql, mysql, grants, older).ok(), "REVOKE IF EXISTS must be rejected on MySQL 8.0.29");
+    }
+    {
       constexpr auto pg = Dialect::PostgreSQL;
       const std::string source = "SELECT 'dog' ~* ANY (ARRAY['cat', 'DOG']), "
           "('Nav' || 'idog') ~ '^Navi', 'a_b' NOT SIMILAR TO 'a!_b' ESCAPE '!';";

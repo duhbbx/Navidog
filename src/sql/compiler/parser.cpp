@@ -217,6 +217,27 @@ bool Parser::at(std::string_view value, std::size_t ahead) const {
              ? asciiUpper(t.value) == value
              : t.kind == TokenKind::Symbol && t.value == value;
 }
+std::size_t Parser::keywordPhraseLength(std::string_view words) const {
+  std::size_t offset = 0;
+  while (!words.empty()) {
+    const auto space = words.find(' ');
+    if (!at(words.substr(0, space), offset++)) return 0;
+    if (space == std::string_view::npos) break;
+    words.remove_prefix(space + 1);
+  }
+  return offset;
+}
+std::optional<std::size_t> Parser::privilegeOnOffset(std::string_view recipient, bool allowOnCommit) const {
+  std::size_t depth = 0;
+  for (std::size_t offset = 0; cursor_ + offset < tokens_.size(); ++offset) {
+    if ((offset & 255u) == 0) checkStop(context_);
+    if (tokens_[cursor_ + offset].kind == TokenKind::End || at(";", offset) || (!depth && at(recipient, offset))) break;
+    if (!depth && at("ON", offset) && (!allowOnCommit || !at("COMMIT", offset + 1))) return offset;
+    if (at("(", offset)) ++depth;
+    else if (depth && at(")", offset)) --depth;
+  }
+  return {};
+}
 bool Parser::eat(std::string_view value) {
   if (!at(value))
     return false;

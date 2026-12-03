@@ -1149,11 +1149,32 @@ struct RoleAccount {
   std::string name;
   std::optional<std::string> host;
   SourceRange range;
+  bool currentUser = false;
 };
 struct RoleControl {
   RoleScope scope = RoleScope::Session;
   RoleMode mode = RoleMode::Named;
   std::vector<RoleAccount> roles, recipients;
+};
+enum class MySqlPrivilegeScope { CurrentDatabase, Database, Global, Table, Function, Procedure };
+enum class MySqlPrivilegeForm { Objects, Roles, Proxy, RevokeAll };
+template <class Name, class Qualified> struct BasicMySqlPrivilegeChange {
+  struct Item {
+    std::string privilege;
+    std::vector<Name> columns;
+    std::vector<SourceRange> columnOrigins;
+    SourceRange origin;
+  };
+  MySqlPrivilegeForm form = MySqlPrivilegeForm::Objects;
+  MySqlPrivilegeScope scope = MySqlPrivilegeScope::Table;
+  Qualified target;
+  SourceRange targetOrigin;
+  std::vector<Item> items;
+  std::vector<RoleAccount> grantees, roles;
+  std::optional<RoleAccount> proxyTarget = {}, grantor = {};
+  std::optional<RoleMode> grantorRoleMode = {};
+  std::vector<RoleAccount> grantorRoles;
+  bool ifExists = false, ignoreUnknownUser = false, grantOption = false, adminOption = false;
 };
 // Administrative inspection is a distinct statement family, not a SELECT over
 // a guessed information_schema view. Its output/privilege semantics are vendor-specific.
@@ -2164,6 +2185,7 @@ struct Statement {
   std::shared_ptr<const PgRuntimeSetting> postgresRuntimeSetting = {};
   std::shared_ptr<const BasicPgPrivilegeChange<NamePart, QualifiedName>> postgresPrivilege = {};
   std::shared_ptr<const BasicOraclePrivilegeChange<NamePart, QualifiedName>> oraclePrivilege = {};
+  std::shared_ptr<const BasicMySqlPrivilegeChange<NamePart, QualifiedName>> mySqlPrivilege = {};
   std::shared_ptr<const std::vector<MySqlSetTarget>> mysqlSetTargets = {}; // Values are in arguments. Zero means DEFAULT.
   std::shared_ptr<const Db2PathSetting> db2SetPath = {};
   std::optional<OracleRoutineAlterSyntax> oracleRoutineAlter;
@@ -2659,6 +2681,7 @@ struct ModelStatement {
   std::shared_ptr<const PgRuntimeSetting> postgresRuntimeSetting = {};
   std::shared_ptr<const BasicPgPrivilegeChange<std::string, std::vector<std::string>>> postgresPrivilege = {};
   std::shared_ptr<const BasicOraclePrivilegeChange<std::string, std::vector<std::string>>> oraclePrivilege = {};
+  std::shared_ptr<const BasicMySqlPrivilegeChange<std::string, std::vector<std::string>>> mySqlPrivilege = {};
   std::shared_ptr<const std::vector<MySqlSetTarget>> mysqlSetTargets = {};
   std::shared_ptr<const Db2PathSetting> db2SetPath = {};
   std::optional<ModelOracleRoutineAlter> oracleRoutineAlter;

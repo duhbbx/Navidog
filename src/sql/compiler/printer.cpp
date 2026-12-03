@@ -10,6 +10,7 @@
 #include "postgres_explain.hpp"
 #include "postgres_privileges.hpp"
 #include "oracle_privileges.hpp"
+#include "mysql_privileges.hpp"
 #include "tidb_index.hpp"
 #include <algorithm>
 #include <stdexcept>
@@ -1892,30 +1893,40 @@ class Printer {
     if (!q.role || dialect != Dialect::MySQL || program.sourceDialect != dialect)
       fail("role controls require the original MySQL account semantics");
     const auto &command = *q.role;
-    const auto account = [&](const RoleAccount &value) {
-      literal(value.name);
-      if (value.host) {
-        put("@");
-        literal(*value.host);
-      }
-    };
     const bool accountDefault = command.scope == RoleScope::AccountDefault;
     put(accountDefault ? "SET DEFAULT ROLE " : "SET ROLE ");
-    switch (command.mode) {
+    mySqlRoleSelection(command.mode, command.roles);
+    if (accountDefault) {
+      put(" TO ");
+      mySqlAccounts(command.recipients);
+    }
+  }
+  void mySqlAccount(const RoleAccount &account) {
+    if (account.currentUser) {
+      put("CURRENT_USER");
+      return;
+    }
+    literal(account.name);
+    if (account.host) {
+      put("@");
+      literal(*account.host);
+    }
+  }
+  void mySqlAccounts(const std::vector<RoleAccount> &accounts) {
+    separated(accounts, [&](const RoleAccount &account) { mySqlAccount(account); });
+  }
+  void mySqlRoleSelection(RoleMode mode, const std::vector<RoleAccount> &roles) {
+    switch (mode) {
     case RoleMode::Default: put("DEFAULT"); break;
     case RoleMode::None: put("NONE"); break;
     case RoleMode::All: put("ALL"); break;
     case RoleMode::AllExcept:
       put("ALL EXCEPT ");
-      separated(command.roles, account);
+      mySqlAccounts(roles);
       break;
     case RoleMode::Named:
-      separated(command.roles, account);
+      mySqlAccounts(roles);
       break;
-    }
-    if (accountDefault) {
-      put(" TO ");
-      separated(command.recipients, account);
     }
   }
   void table(const ModelStatement &q, std::size_t index) {
@@ -3641,6 +3652,7 @@ class Printer {
   void ddl(const ModelStatement &);
   void postgresPrivilege(const ModelStatement &);
   void oraclePrivilege(const ModelStatement &);
+  void mySqlPrivilege(const ModelStatement &);
   void postgresRoutineIdentity(const BasicRoutineIdentity<std::string, std::vector<std::string>> &);
   void oracleDomainIndex(const ModelStatement &,
                          const BasicOracleDomainIndex<std::string, std::vector<std::string>> &);
@@ -4110,6 +4122,7 @@ public:
     case StatementKind::Grant:
     case StatementKind::Revoke:
       if (q.oraclePrivilege) oraclePrivilege(q);
+      else if (q.mySqlPrivilege) mySqlPrivilege(q);
       else postgresPrivilege(q);
       break;
     case StatementKind::PostgresRuntimeSetting: {
@@ -5663,6 +5676,65 @@ void Printer::partitionDefinitions(const ModelStatement &q,
     }
   });
   put(")");
+}
+void Printer::mySqlPrivilege(const ModelStatement &q) {
+  if (dialect != Dialect::MySQL || program.sourceDialect != dialect ||
+      program.sourceExtension != SqlExtension::None)
+    fail("MySQL privileges require native account, grant and authorization semantics");
+  const auto &grant = *q.mySqlPrivilege;
+  if (grant.grantees.empty()) fail("missing MySQL grantees", DiagnosticCode::InvalidQueryShape);
+  const bool revoke = q.kind == StatementKind::Revoke;
+  put(revoke ? "REVOKE " : "GRANT ");
+  if (grant.ifExists) put("IF EXISTS ");
+  switch (grant.form) {
+  case MySqlPrivilegeForm::Objects:
+    if (grant.items.empty()) fail("missing MySQL privileges", DiagnosticCode::InvalidQueryShape);
+    separated(grant.items, [&](const auto &item) {
+      if (!mySqlPrivilegeName(item.privilege)) fail("invalid MySQL privilege name", DiagnosticCode::InvalidQueryShape);
+      put(item.privilege);
+      if (item.privilege == "ALL") put(" PRIVILEGES");
+      if (!item.columns.empty()) {
+        put(" (");
+        separated(item.columns, [&](const auto &column) { identifier(column); });
+        put(")");
+      }
+    });
+    put(" ON ");
+    switch (grant.scope) {
+    case MySqlPrivilegeScope::CurrentDatabase: put("*"); break;
+    case MySqlPrivilegeScope::Global: put("*.*"); break;
+    case MySqlPrivilegeScope::Database: name(grant.target); put(".*"); break;
+    case MySqlPrivilegeScope::Table: name(grant.target); break;
+    case MySqlPrivilegeScope::Function: put("FUNCTION "); name(grant.target); break;
+    case MySqlPrivilegeScope::Procedure: put("PROCEDURE "); name(grant.target); break;
+    }
+    break;
+  case MySqlPrivilegeForm::Roles:
+    if (grant.roles.empty()) fail("missing MySQL role list", DiagnosticCode::InvalidQueryShape);
+    mySqlAccounts(grant.roles);
+    break;
+  case MySqlPrivilegeForm::Proxy:
+    if (!grant.proxyTarget) fail("missing MySQL proxy target", DiagnosticCode::InvalidQueryShape);
+    put("PROXY ON ");
+    mySqlAccount(*grant.proxyTarget);
+    break;
+  case MySqlPrivilegeForm::RevokeAll:
+    put("ALL PRIVILEGES, GRANT OPTION");
+    break;
+  }
+  put(revoke ? " FROM " : " TO ");
+  mySqlAccounts(grant.grantees);
+  if (grant.grantOption) put(" WITH GRANT OPTION");
+  if (grant.adminOption) put(" WITH ADMIN OPTION");
+  if (grant.grantor) {
+    put(" AS ");
+    mySqlAccount(*grant.grantor);
+    if (grant.grantorRoleMode) {
+      put(" WITH ROLE ");
+      mySqlRoleSelection(*grant.grantorRoleMode, grant.grantorRoles);
+    }
+  }
+  if (grant.ignoreUnknownUser) put(" IGNORE UNKNOWN USER");
 }
 void Printer::oraclePrivilege(const ModelStatement &q) {
   if (!oracle() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !q.oraclePrivilege)

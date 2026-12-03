@@ -245,6 +245,26 @@ Statement Parser::statement(bool nested) {
 Statement Parser::sessionStatement() {
   fail("this dialect does not support the requested session setting", DiagnosticCode::UnsupportedSyntax);
 }
+RoleAccount Parser::mySqlRoleAccount(bool allowCurrentUser) {
+  RoleAccount account;
+  account.range.begin = current().range.begin;
+  const auto part = [&] {
+    if (at("CURRENT_USER") || (!nameToken() && current().kind != TokenKind::String))
+      fail("expected a MySQL account name or a quoted account part");
+    auto token = take();
+    if (token.kind != TokenKind::String) context_.identifierRanges.push_back(token.range);
+    return token.value;
+  };
+  if (allowCurrentUser && eat("CURRENT_USER")) {
+    account.currentUser = true;
+    if (eat("(")) expect(")");
+  } else {
+    account.name = part();
+    if (eat("@")) account.host = part();
+  }
+  account.range.end = previous().range.end;
+  return account;
+}
 Statement Parser::roleStatement() {
   Statement result;
   result.kind = StatementKind::Role;
@@ -253,23 +273,8 @@ Statement Parser::roleStatement() {
   const bool accountDefault = eat("DEFAULT");
   if (accountDefault) command.scope = RoleScope::AccountDefault;
   expect("ROLE");
-  auto accountPart = [&]() {
-    if (at("CURRENT_USER") || (!nameToken() && current().kind != TokenKind::String))
-      fail("expected a MySQL account name or a quoted account part");
-    auto token = take();
-    if (token.kind != TokenKind::String)
-      context_.identifierRanges.push_back(token.range);
-    return token.value;
-  };
-  auto accounts = [&](std::vector<RoleAccount> &list) {
-    do {
-      RoleAccount account;
-      account.range.begin = current().range.begin;
-      account.name = accountPart();
-      if (eat("@")) account.host = accountPart();
-      account.range.end = previous().range.end;
-      list.push_back(std::move(account));
-    } while (eat(","));
+  const auto accounts = [&](std::vector<RoleAccount> &list) {
+    do list.push_back(mySqlRoleAccount()); while (eat(","));
   };
   if (!accountDefault && eat("DEFAULT")) {
     command.mode = RoleMode::Default;

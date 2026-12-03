@@ -1321,28 +1321,79 @@ void copyJson(std::ostream &out, const std::shared_ptr<const Spec> &copy, WriteN
   out << ",\"forceNull\":"; writer(copy->forceNull);
   out << '}';
 }
+void mySqlAccountJson(std::ostream &out, const RoleAccount &account) {
+  out << "{\"name\":" << json(account.name) << ",\"host\":";
+  if (account.host) out << json(*account.host);
+  else out << "null";
+  if (account.currentUser) out << ",\"currentUser\":true";
+  out << ",\"range\":";
+  range(out, account.range);
+  out << '}';
+}
+void mySqlAccountsJson(std::ostream &out, const std::vector<RoleAccount> &accounts) {
+  out << '[';
+  bool comma = false;
+  for (const auto &account : accounts) {
+    if (comma) out << ',';
+    comma = true;
+    mySqlAccountJson(out, account);
+  }
+  out << ']';
+}
 void roleJson(std::ostream &out, const std::optional<RoleControl> &role) {
   out << ",\"role\":";
   if (!role) {
     out << "null";
     return;
   }
-  auto accounts = [&](const auto &list) {
-    out << '[';
-    for (std::size_t i = 0; i < list.size(); ++i) {
-      if (i) out << ',';
-      const auto &account = list[i];
-      out << "{\"name\":" << json(account.name) << ",\"host\":";
-      if (account.host) out << json(*account.host);
-      else out << "null";
-      out << ",\"range\":[" << account.range.begin << ',' << account.range.end << "]}";
+  out << "{\"scope\":" << int(role->scope) << ",\"mode\":" << int(role->mode) << ",\"roles\":";
+  mySqlAccountsJson(out, role->roles);
+  out << ",\"recipients\":";
+  mySqlAccountsJson(out, role->recipients);
+  out << '}';
+}
+template <class Spec, class WriteNames>
+void mySqlPrivilegeJson(std::ostream &out, const std::shared_ptr<const Spec> &grant, WriteNames writeNames) {
+  if (!grant) return;
+  out << ",\"mySqlPrivilege\":{\"form\":" << int(grant->form);
+  if (grant->form == MySqlPrivilegeForm::Objects) {
+    out << ",\"scope\":" << int(grant->scope) << ",\"target\":";
+    writeNames(grant->target);
+    out << ",\"targetRange\":";
+    range(out, grant->targetOrigin);
+    out << ",\"items\":[";
+    bool comma = false;
+    for (const auto &item : grant->items) {
+      if (comma) out << ',';
+      comma = true;
+      out << "{\"privilege\":" << json(item.privilege) << ",\"range\":";
+      range(out, item.origin);
+      out << ",\"columns\":";
+      writeNames(item.columns);
+      out << '}';
     }
     out << ']';
-  };
-  out << "{\"scope\":" << int(role->scope) << ",\"mode\":" << int(role->mode) << ",\"roles\":";
-  accounts(role->roles);
-  out << ",\"recipients\":";
-  accounts(role->recipients);
+  } else if (grant->form == MySqlPrivilegeForm::Roles) {
+    out << ",\"roles\":";
+    mySqlAccountsJson(out, grant->roles);
+  } else if (grant->proxyTarget) {
+    out << ",\"proxyTarget\":";
+    mySqlAccountJson(out, *grant->proxyTarget);
+  }
+  out << ",\"grantees\":";
+  mySqlAccountsJson(out, grant->grantees);
+  if (grant->grantor) {
+    out << ",\"grantor\":";
+    mySqlAccountJson(out, *grant->grantor);
+  }
+  if (grant->grantorRoleMode) {
+    out << ",\"grantorRoleMode\":" << int(*grant->grantorRoleMode) << ",\"grantorRoles\":";
+    mySqlAccountsJson(out, grant->grantorRoles);
+  }
+  if (grant->grantOption) out << ",\"grantOption\":true";
+  if (grant->adminOption) out << ",\"adminOption\":true";
+  if (grant->ifExists) out << ",\"ifExists\":true";
+  if (grant->ignoreUnknownUser) out << ",\"ignoreUnknownUser\":true";
   out << '}';
 }
 template<class Spec, class WriteName>
@@ -2297,6 +2348,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   postgresSearchPathJson(out, s.postgresSearchPath);
   postgresRuntimeSettingJson(out, s.postgresRuntimeSetting);
   postgresPrivilegeJson(out, c, s.postgresPrivilege, [&](const auto &n) { names(out, c, n); });
+  mySqlPrivilegeJson(out, s.mySqlPrivilege, [&](const auto &n) { names(out, c, n); });
   oraclePrivilegeJson(out, s.oraclePrivilege, [&](const auto &n) { names(out, c, n); });
   mysqlSetVariablesJson(out, s.mysqlSetTargets, s.arguments);
   db2PathJson(out, s.db2SetPath);
@@ -2594,6 +2646,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     postgresSearchPathJson(out, m.postgresSearchPath);
     postgresRuntimeSettingJson(out, m.postgresRuntimeSetting);
     postgresPrivilegeJson(out, c, m.postgresPrivilege, [&](const auto &n) { strings(out, n); });
+    mySqlPrivilegeJson(out, m.mySqlPrivilege, [&](const auto &n) { strings(out, n); });
     oraclePrivilegeJson(out, m.oraclePrivilege, [&](const auto &n) { strings(out, n); });
     mysqlSetVariablesJson(out, m.mysqlSetTargets, m.arguments);
     db2PathJson(out, m.db2SetPath);

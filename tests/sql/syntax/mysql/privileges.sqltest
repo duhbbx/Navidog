@@ -1,0 +1,47 @@
+catalog docs <<DDL
+CREATE TABLE documents (id INT, note VARCHAR(100));
+DDL
+
+case mysql-object-and-column-privileges valid catalog=docs <<SQL
+GRANT SELECT (id), UPDATE (note) ON TABLE documents TO 'read''er'@'localhost' WITH GRANT OPTION;
+REVOKE IF EXISTS UPDATE (note) ON documents FROM 'read''er'@'localhost' IGNORE UNKNOWN USER;
+GRANT SELECT ON sandbox.* TO report_reader;
+GRANT EXECUTE ON PROCEDURE sandbox.daily_report TO report_reader;
+SQL
+
+case mysql-global-and-role-privileges valid <<SQL
+GRANT SET_ANY_DEFINER ON *.* TO 'migration_role';
+GRANT SELECT ON *.* TO 'report_reader' AS CURRENT_USER() WITH ROLE NONE;
+GRANT 'report_reader'@'%' TO 'analyst'@'localhost' WITH ADMIN OPTION;
+REVOKE IF EXISTS 'report_reader'@'%' FROM 'analyst'@'localhost' IGNORE UNKNOWN USER;
+REVOKE ALL PRIVILEGES, GRANT OPTION FROM 'report_reader';
+SQL
+
+case mysql-proxy-authorization valid <<SQL
+GRANT PROXY ON 'nd_service'@'localhost' TO 'nd_client'@'localhost' WITH GRANT OPTION;
+REVOKE IF EXISTS PROXY ON 'nd_service'@'localhost' FROM 'nd_client'@'localhost' IGNORE UNKNOWN USER;
+SQL
+
+case mysql-column-privilege-requires-table semantic-error InvalidQueryShape <<SQL
+GRANT SELECT (id) ON *.* TO 'analyst';
+SQL
+
+case mysql-column-privilege-unknown-column semantic-error UnknownColumn catalog=docs <<SQL
+GRANT UPDATE (missing) ON documents TO 'analyst';
+SQL
+
+case mysql-dynamic-privilege-requires-global semantic-error InvalidQueryShape <<SQL
+GRANT BACKUP_ADMIN ON sandbox.* TO 'analyst';
+SQL
+
+case mysql-privilege-global-only semantic-error InvalidQueryShape <<SQL
+GRANT FILE ON sandbox.* TO 'analyst';
+SQL
+
+case mysql-grant-as-requires-global semantic-error InvalidQueryShape <<SQL
+GRANT SELECT ON sandbox.* TO 'analyst' AS CURRENT_USER;
+SQL
+
+case mysql-role-grant-option syntax-error ExpectedToken <<SQL
+GRANT 'analyst' TO 'guest' WITH GRANT OPTION;
+SQL

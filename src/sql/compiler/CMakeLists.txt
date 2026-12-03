@@ -7,7 +7,7 @@ add_library(navidog_sql_frontend STATIC
     frontends/oracle.cpp frontends/sqlite.cpp frontends/sqlserver.cpp frontends/h2.cpp frontends/db2.cpp
     sqlserver_statistics.cpp sqlserver_fulltext.cpp frontends/sqlserver_json.cpp
     postgres_statistics.cpp postgres_privileges.cpp
-    oracle_grouping.cpp oracle_domain_index.cpp oracle_privileges.cpp
+    oracle_grouping.cpp oracle_domain_index.cpp oracle_privileges.cpp mysql_privileges.cpp
     clickhouse_fill.cpp
     duckdb_wildcard.cpp duckdb_lambda.cpp
     yugabyte_layout.cpp
