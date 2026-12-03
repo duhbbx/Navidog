@@ -416,14 +416,14 @@ void typedUnionProjection() {
   constexpr auto pg = sc::Dialect::PostgreSQL;
   const sc::NameResolutionContext names{"fixture", "public", pg};
   sc::MemoryCatalog catalog;
-  for (int i = 1; i <= 9; ++i) {
+  for (int i = 1; i <= 10; ++i) {
     sc::TableDefinition table;
     table.database = names.database;
     table.schema = names.schema;
     table.name = "arm_" + std::to_string(i);
     table.noDescendantsKnown = table.rowSecurityDisabledKnown = true;
     for (const auto &[name, declaration] : std::vector<std::pair<const char *, const char *>>{
-        {"label", "text"}, {"amount", "numeric(12,3)"}, {"enabled", "boolean"},
+        {"label", "text"}, {"amount", i == 10 ? "numeric(12,4)" : "numeric(12,3)"}, {"enabled", "boolean"},
         {"recorded", "timestamp(2) with time zone"}, {"day", "date"},
         {"unused", "varchar(17)"}, {"different", i == 9 ? "bigint" : "integer"}}) {
       auto type = sc::catalogTypeFromText(pg, declaration);
@@ -474,8 +474,21 @@ void typedUnionProjection() {
                                    arm(3) + " UNION ALL " + arm(4) + ")"));
   check(fired(nested) != nested.rules.end() && opt::generatePlanSql(nested.logical, nested.heuristicRoot).ok(),
         "nested direct UNION ALL was not narrowed");
+  const auto widening = optimize("SELECT different AS a,label,different AS b FROM (" + arm(1) +
+      " UNION ALL " + arm(9) + ") u ORDER BY 1,2,3");
+  const auto widened = fired(widening);
+  check(widened != widening.rules.end(), "lossless signed integer projection was not pushed");
+  const auto &rename = widening.logical.nodes.at(widened->after);
+  const auto &united = widening.logical.nodes.at(rename.inputs.front());
+  const auto &cast = widening.logical.nodes.at(united.inputs.front());
+  check(cast.kind == opt::RelKind::Coerce && cast.integerWidenings.size() == 2 &&
+        cast.integerWidenings.front().ordinal == 0 && cast.integerWidenings.back().ordinal == 2,
+        "projection did not remap repeated integer casts to the narrowed output positions");
+  const auto generated = opt::generatePlanSql(widening.logical, widening.heuristicRoot);
+  check(generated.ok() && sc::compile(pg, generated.sql, {}, &catalog, names)->ok(),
+        "narrowed integer widening did not produce valid SQL");
   for (const auto &sql : {wrap(body + " UNION ALL " + arm(1)),  // Arm budget.
-       wrap(arm(1) + " UNION ALL " + arm(9)),                // Implicit integer widening.
+       wrap(arm(1) + " UNION ALL " + arm(10)),               // Incompatible scalar precision.
        wrap(arm(1) + " UNION " + arm(2)),
        wrap(arm(1) + " UNION ALL (" + arm(2) + " LIMIT 1)"),
        wrap(arm(1) + " UNION ALL " + arm(2), " ORDER BY unused"),

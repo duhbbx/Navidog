@@ -2920,22 +2920,6 @@ class HepPlanner {
     const auto &query = modelQuery(plan, plan.nodes.at(leaf).query);
     return query.expressions.at(query.projections[ordinal].expression).sqlType;
   }
-  const compiler::SqlType &unionLeafType(RelId leaf, std::size_t ordinal) {
-    return plan.program.types.get(unionLeafTypeId(leaf, ordinal));
-  }
-  std::optional<std::vector<RelId>> matchingScalarUnionLeaves(const RelNode &root) {
-    if (!isUnionAll(root) || root.outputs.empty() || root.outputs.size() > 64) return {};
-    const auto leaves = collectDirectUnionLeaves(root);
-    if (!leaves) return {};
-    for (std::size_t ordinal = 0; ordinal < root.outputs.size(); ++ordinal) {
-      const auto &expected = unionLeafType(leaves->front(), ordinal);
-      for (const auto arm : *leaves) {
-        c.stop();
-        if (!identicalPostgresUnionTypes(expected, unionLeafType(arm, ordinal))) return {};
-      }
-    }
-    return leaves;
-  }
   std::optional<std::vector<RelId>> verifiedAggregateUnionLeaves(const RelNode &root) {
     const auto leaves = collectDirectUnionLeaves(root);
     if (!leaves) return {};
@@ -3088,8 +3072,8 @@ class HepPlanner {
       if (!field || !containsOutput(project,*field)) return id;
     }
 
-    const auto leaves=matchingScalarUnionLeaves(*input);
-    if (!leaves) return id;
+    const auto arms=verifyUnionArms(*input,owner,UnionColumnTypes::NativeScalars);
+    if (!arms) return id;
     std::vector<std::size_t> positions;
     c.charge(project.keys.size()*sizeof(std::size_t));
     for (auto ref:project.keys) {
@@ -3098,30 +3082,39 @@ class HepPlanner {
       const auto &model=modelExpression(plan,ref);
       if (ref.query!=q.id || !column || column->table!=wrapper.table) return id;
       const auto ordinal=model.binding->column;
-      if (ordinal>=wrapper.outputs.size() || !same(*column,wrapper.outputs[ordinal]) ||
-          !identicalPostgresUnionTypes(unionLeafType(leaves->front(),ordinal),plan.program.types.get(model.sqlType)))
+      if (ordinal>=wrapper.outputs.size() || !same(*column,wrapper.outputs[ordinal])) return id;
+      const auto type=owner.expressions.at(owner.projections[ordinal].expression).sqlType;
+      if (!identicalPostgresUnionTypes(plan.program.types.get(type),plan.program.types.get(model.sqlType)))
         return id;
       positions.push_back(ordinal);
     }
     if (positions.size()>=input->outputs.size()) return id; // The rule reduces row width.
     auto result=*input;
-    result.inputs=*leaves;
+    result.inputs.clear();
     result.outputs.clear();
     for (auto ordinal:positions) result.outputs.push_back(input->outputs[ordinal]);
-    for (auto &arm:result.inputs) {
+    for (const auto &arm:*arms) {
       c.stop();
-      const auto &branch=plan.nodes.at(arm);
+      const auto &branch=plan.nodes.at(arm.input);
       const auto &block=modelQuery(plan,branch.query);
       RelNode narrowed;
       narrowed.kind=RelKind::Project;
       narrowed.query=branch.query;
       narrowed.origin=branch.origin;
-      narrowed.inputs=branch.kind==RelKind::Project?branch.inputs:std::vector<RelId>{arm};
-      for (auto ordinal:positions) {
+      narrowed.inputs=branch.kind==RelKind::Project?branch.inputs:std::vector<RelId>{arm.input};
+      std::vector<IntegerWidening> conversions;
+      for (std::size_t output=0;output<positions.size();++output) {
+        const auto ordinal=positions[output];
         narrowed.outputs.push_back(branch.outputs[ordinal]);
         narrowed.keys.push_back({block.id,block.projections[ordinal].expression});
+        const auto cast=std::lower_bound(arm.widenings.begin(),arm.widenings.end(),ordinal,
+            [](const auto &conversion, auto column) { return conversion.ordinal<column; });
+        if (cast!=arm.widenings.end() && cast->ordinal==ordinal) {
+          c.charge(sizeof(IntegerWidening));
+          conversions.push_back({output,cast->source,cast->target});
+        }
       }
-      arm=append(std::move(narrowed));
+      result.inputs.push_back(applyUnionWidenings({append(std::move(narrowed)),std::move(conversions)}));
     }
     RelNode rename;
     rename.kind=RelKind::Rename;
@@ -5052,7 +5045,7 @@ class HepPlanner {
         if(selected==HepRule::SortUnionTranspose)reason="UNION ALL 各分支最多保留 LIMIT + OFFSET 行。分支排序涵盖全部输出列，保留全局排序与分页";
         if(selected==HepRule::AggregateReduceFunctions)reason="PostgreSQL 的 bigint 平均值分解为精确 SUM 和非空 COUNT，以原生 numeric 除法保留精度、NULL 与重复行语义；复用已存在的同组状态";
         if(selected==HepRule::UnionPullUpConstants)reason="UNION ALL 两侧同值同类型的常量从分支投影提到集合上方，保留原列位置、输出类型和重复行";
-        if(selected==HepRule::ProjectSetOpTranspose)reason="UNION ALL 各分支按同一位置列表保留已验证同类型的列，减少中间行宽，保留重复行、NULL 和输出列名";
+        if(selected==HepRule::ProjectSetOpTranspose)reason="UNION ALL 各分支按相同位置保留列，保留集合类型、重复行、NULL 和输出列名";
         if(selected==HepRule::ProjectJoinTranspose)reason="连接输入只携带投影、连接键及已暴露排序所需的列，减少连接中的行宽，保留原输出名与顺序";
         if(selected==HepRule::ProjectFilterTranspose)reason="扫描先取投影和过滤共同需要的列，保留原过滤、结果列名和列顺序";
         if(selected==HepRule::ProjectWindowTranspose)reason="窗口输入只携带输出、分区、排序和帧表达式所需的列，保留原窗口计算与结果列";

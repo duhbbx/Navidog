@@ -4762,14 +4762,17 @@ private slots:
         run("INSERT INTO public.project_set_left_owned VALUES (1,2,4,7,99),(1,2,5,7,99),(2,NULL,6,8,98)");
         run("INSERT INTO public.project_set_right_owned VALUES (1,2,6,7,97),(2,NULL,8,12,96),(NULL,7,4,1,95)");
         for (const auto *table : {"left", "middle", "right"}) {
+            const std::string name = table;
+            const auto markerType = name == "left" ? "smallint" : name == "right" ? "bigint" : "integer";
             run("CREATE TABLE public.project_set_typed_" + std::string(table) + "_owned "
                 "(caption text, price numeric(12,3), valid boolean, event_at timestamptz(2), "
-                "day date, unused varchar(17), marker integer)");
+                "day date, unused varchar(17), marker " + markerType + ")");
             run("INSERT INTO public.project_set_typed_" + std::string(table) + "_owned VALUES "
                 "('Z',-1.023,false,'2026-12-03 13:00:00.123+09','2026-12-03','ignored',1),"
                 "('甲',0.456,true,'2026-12-03 02:10:00.010-03','2026-12-02','ignored',2),"
                 "(NULL,NULL,NULL,NULL,NULL,NULL,3)");
         }
+        run("INSERT INTO public.project_set_typed_right_owned (caption, marker) VALUES ('large',2147483648)");
         const auto snapshot=std::make_shared<const MetadataSnapshot>(collectMetadata(*db,profile_,"public",token));
         const MetadataCatalog catalog(snapshot);
         const NameResolutionContext names{profile_.database.toStdString(),"public",Dialect::PostgreSQL};
@@ -4836,6 +4839,19 @@ private slots:
             const auto emitted = opt::generatePlanSql(plan.logical, plan.heuristicRoot);
             QVERIFY2(emitted.ok(), emitted.diagnostics.empty() ? "no SQL" : emitted.diagnostics.front().message.c_str());
             const auto expected = run(typed), actual = run(emitted.sql);
+            QCOMPARE(actual.rows, expected.rows);
+            QCOMPARE(actual.columns, expected.columns);
+            QCOMPARE(actual.columnTypes, expected.columnTypes);
+        }
+        for (const auto &arms : {first + " UNION ALL " + second + " UNION ALL " + third,
+             "(" + third + " UNION ALL " + first + ") UNION ALL (" + second + " UNION ALL " + first + ")"}) {
+            const auto sql = "SELECT marker AS seq,caption,marker AS repeated,price FROM (" + arms +
+                ") s ORDER BY 1 NULLS FIRST,2,3,4";
+            const auto plan = model(sql, options);
+            QVERIFY(rule(plan) != plan.rules.end());
+            const auto emitted = opt::generatePlanSql(plan.logical,plan.heuristicRoot);
+            QVERIFY2(emitted.ok(), emitted.diagnostics.empty() ? "no SQL" : emitted.diagnostics.front().message.c_str());
+            const auto expected = run(sql), actual = run(emitted.sql);
             QCOMPARE(actual.rows, expected.rows);
             QCOMPARE(actual.columns, expected.columns);
             QCOMPARE(actual.columnTypes, expected.columnTypes);
