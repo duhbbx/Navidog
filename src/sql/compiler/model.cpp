@@ -284,7 +284,19 @@ struct CteBinding {
   CteMaterialization materialization = CteMaterialization::Default;
   bool hasRows = true;
 };
-using Ctes = std::unordered_map<std::string, CteBinding>;
+struct Ctes {
+  const Ctes *parent = nullptr;
+  std::unordered_map<std::string, CteBinding> local;
+
+  const Ctes *visibleScope() const { return local.empty() ? parent : this; }
+  const CteBinding *find(const std::string &key) const {
+    for (auto *scope = visibleScope(); scope; scope = scope->parent) {
+      const auto found = scope->local.find(key);
+      if (found != scope->local.end()) return &found->second;
+    }
+    return nullptr;
+  }
+};
 struct ShapeColumn {
   std::string name;
   ValueType type;
@@ -308,8 +320,10 @@ class Lowering {
 public:
   Lowering(Compilation &c, const CatalogSnapshot *catalog,
            const NameResolutionContext &names)
-      : c(c), catalog(catalog), names(names) {}
-  QueryId run(const SelectStatement &s, Ctes ctes = {}, Frames outer = {},
+      : c(c), catalog(catalog), names(names),
+        foldCteCase(c.dialect == Dialect::SQLite || c.options.extension == SqlExtension::DuckDb ||
+                    (catalog && catalog->relationNameEquals("A", "a"))) {}
+  QueryId run(const SelectStatement &s, const Ctes &parentCtes = {}, Frames outer = {},
               const CommonTableExpression *recursiveCte = nullptr, bool commandBody = false,
               bool oracleSequenceProjection = false) {
     checkStop(c);
@@ -319,6 +333,9 @@ public:
       std::size_t &depth;
       ~LeaveDepth() { --depth; }
     } leaveDepth{loweringDepth};
+    // Recursive calls see their ancestors, while declarations in child
+    // queries remain local. Sibling queries share the same ancestor bindings.
+    Ctes ctes{parentCtes.visibleScope(), {}};
     if (c.model.queries.size() >= c.options.limits.queries)
       limit("query count limit exceeded");
     ModelSelect m;
@@ -1216,17 +1233,19 @@ public:
       }
       m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
     }
-    std::unordered_map<std::string, bool> localCtes;
+    std::unordered_set<std::string> localCtes;
+    if (!s.ctes.empty()) ctes.local.reserve(s.ctes.size());
     if (s.recursiveWith)
       for (const auto &syntax : s.ctes)
-        ctes[identifier(c, syntax.name)] = {};
+        ctes.local[cteKey(identifier(c, syntax.name))] = {};
     m.ctes.resize(s.ctes.size());
     for (const auto index : cteDependencyOrder(s)) {
       const auto &syntax = s.ctes[index];
       ModelSelect::CTE out;
       out.name = identifier(c, syntax.name);
       out.materialization = syntax.materialization;
-      if (!localCtes.emplace(out.name, true).second)
+      const auto key = cteKey(out.name);
+      if (!localCtes.insert(key).second)
         c.report(DiagnosticCode::DuplicateAlias, syntax.range,
                  "duplicate CTE name: " + out.name);
       const auto &body=c.ast.query(syntax.query);
@@ -1256,7 +1275,7 @@ public:
       applySqliteBooleanOutputNames(definition);
       if (syntax.search || syntax.cycle) bindCteTraversal(syntax, m, out, definition, ids);
       out.definition = std::make_shared<const TableDefinition>(std::move(definition));
-      ctes[out.name] = {out.query, out.definition, 0, 0, out.materialization, returns};
+      ctes.local[key] = {out.query, out.definition, 0, 0, out.materialization, returns};
       m.ctes[index] = std::move(out);
     }
     if (s.setOperation) {
@@ -1289,7 +1308,7 @@ public:
         }
         applySqliteBooleanOutputNames(working);
         const auto member = static_cast<QueryId>(c.model.queries.size() + 1);
-        ctes[name] = {set.left, std::make_shared<const TableDefinition>(std::move(working)), m.id, member};
+        ctes.local[cteKey(name)] = {set.left, std::make_shared<const TableDefinition>(std::move(working)), m.id, member};
       }
       set.right = run(c.ast.query(set.right), ctes, outer);
       const auto &member = c.model.queries.at(set.right - 1);
@@ -1517,15 +1536,10 @@ public:
                                    !t.postgresJsonTable && !t.oracleRowSource;
       out.join = explicitLateral && t.join == JoinKind::Inner ? JoinKind::Cross : t.join;
       out.condition = explicitLateral ? 0 : ids[t.condition];
-      const auto cteIt =
-          out.name.size() == 1 && !out.oracleDatabaseLink
-              ? std::find_if(ctes.begin(), ctes.end(),
-                             [&](const auto &item) {
-                               return relationEquals(item.first, out.name[0]);
-                             })
-              : ctes.end();
+      const auto *cte = out.name.size() == 1 && !out.oracleDatabaseLink
+          ? ctes.find(cteKey(out.name.front())) : nullptr;
       if (t.sqliteJsonWalk) {
-        if (cteIt != ctes.end() ||
+        if (cte ||
             (catalog && catalog->tableLookupComplete(names, out.name) && catalog->findTable(names, out.name)))
           c.report(DiagnosticCode::InvalidQueryShape, t.range,
                    "a deployed table or CTE shadows this SQLite JSON row source");
@@ -1752,8 +1766,7 @@ public:
           c.report(DiagnosticCode::UnknownTable, out.sourceNameOrigin,
                    "table variable is not declared in this batch: " + out.name.front());
         }
-      } else if (cteIt != ctes.end()) {
-        const auto &cte = cteIt->second;
+      } else if (cte) {
         if (out.tiDbSnapshot)
           c.report(DiagnosticCode::InvalidQueryShape, out.tiDbSnapshot->origin,
                    "TiDB ignores AS OF TIMESTAMP on CTE references; apply it inside the CTE");
@@ -1763,17 +1776,17 @@ public:
         if (!out.partitionSelection.empty())
           c.report(DiagnosticCode::InvalidQueryShape, t.partitionSelectionRange,
                    "partition selection requires a physical table");
-        out.query = cte.query;
-        out.definition = cte.table;
-        out.workingTableOf = cte.recursiveOwner;
-        out.cteMaterialization = cte.materialization;
-        if (!cte.query)
+        out.query = cte->query;
+        out.definition = cte->table;
+        out.workingTableOf = cte->recursiveOwner;
+        out.cteMaterialization = cte->materialization;
+        if (!cte->query)
           c.report(DiagnosticCode::UnsupportedSyntax, t.range,
                    "CTE reference precedes its definition; recursive self reference requires a UNION step");
-        else if (!cte.hasRows)
+        else if (!cte->hasRows)
           c.report(DiagnosticCode::InvalidQueryShape,t.range,
                    "a data-modifying CTE needs RETURNING to be used as a row source");
-        else if (cte.recursiveOwner && cte.recursiveMember != m.id)
+        else if (cte->recursiveOwner && cte->recursiveMember != m.id)
           c.report(DiagnosticCode::UnsupportedSyntax, t.range,
                    "recursive working table must be a direct input of the recursive SELECT");
       } else if (out.oracleDatabaseLink) {
@@ -3849,6 +3862,7 @@ private:
     }
     statement.package=std::move(package);
   }
+  std::string cteKey(const std::string &name) const { return foldCteCase ? asciiUpper(name) : name; }
   std::vector<std::size_t> cteDependencyOrder(const SelectStatement &owner) {
     std::vector<std::size_t> order;
     order.reserve(owner.ctes.size());
@@ -3861,7 +3875,7 @@ private:
     for (std::size_t i = 0; i < owner.ctes.size(); ++i) {
       const auto &cte = owner.ctes[i];
       const auto name = identifier(c, cte.name);
-      if (!siblings.emplace(name, i).second) {
+      if (!siblings.emplace(cteKey(name), i).second) {
         c.report(DiagnosticCode::DuplicateAlias, cte.range, "duplicate CTE name: " + name);
         throw CompilationAborted{};
       }
@@ -3880,16 +3894,16 @@ private:
         checkVisit();
         if (depth >= c.options.limits.nesting) limit("CTE dependency nesting exceeded");
         if (query.recursiveWith)
-          for (const auto &nested : query.ctes) ++shadowed[identifier(c, nested.name)];
+          for (const auto &nested : query.ctes) ++shadowed[cteKey(identifier(c, nested.name))];
         for (const auto &nested : query.ctes) {
           self(self, c.ast.query(nested.query), depth + 1);
-          if (!query.recursiveWith) ++shadowed[identifier(c, nested.name)];
+          if (!query.recursiveWith) ++shadowed[cteKey(identifier(c, nested.name))];
         }
         for (const auto &table : query.tables) {
           checkVisit();
           if (table.query) self(self, c.ast.query(table.query), depth + 1);
           else if (table.name.size() == 1) {
-            const auto name = identifier(c, table.name.front());
+            const auto name = cteKey(identifier(c, table.name.front()));
             const auto candidate = siblings.find(name);
             if (candidate != siblings.end() && candidate->second != index && !shadowed.count(name))
               dependencies.insert(candidate->second);
@@ -3912,7 +3926,7 @@ private:
           work.insert(work.end(), expression.operands.begin(), expression.operands.end());
         }
         for (const auto &nested : query.ctes) {
-          const auto name = identifier(c, nested.name);
+          const auto name = cteKey(identifier(c, nested.name));
           if (--shadowed.at(name) == 0) shadowed.erase(name);
         }
       };
@@ -5159,6 +5173,7 @@ private:
   std::size_t loweringDepth = 0, cteDependencyVisits = 0;
   const CatalogSnapshot *catalog;
   NameResolutionContext names;
+  const bool foldCteCase;
   std::unordered_set<std::string> scalarDeclarationNames;
   std::size_t inferredColumns = 0, duckDbGeneratedNameBytes = 0;
   std::size_t duckDbColumnEvaluationBudget = 100000;
@@ -7115,9 +7130,8 @@ private:
   }
   std::shared_ptr<const TableDefinition> bindOracleMacroRelation(const ModelExpression &operand, const Ctes &ctes) {
     if (operand.name.size() == 1) {
-      const auto cte = ctes.find(operand.name.front());
-      if (cte != ctes.end()) {
-        if (cte->second.query && cte->second.hasRows) return cte->second.table;
+      if (const auto *cte = ctes.find(cteKey(operand.name.front()))) {
+        if (cte->query && cte->hasRows) return cte->table;
         c.report(DiagnosticCode::InvalidQueryShape, operand.origin,
                  "SQL macro table descriptor requires a visible CTE that returns rows");
         return {};

@@ -202,6 +202,29 @@ void oracleSqlMacroDescriptors() {
   CHECK(has(*run("SELECT id FROM select_rows(METRICS,COLUMNS())"), DiagnosticCode::InvalidQueryShape));
   CHECK(has(*run("SELECT id FROM select_rows(METRICS,1)"), DiagnosticCode::InvalidQueryShape));
 }
+void cteLexicalScopes() {
+  const std::string sql = "WITH visible_data(id) AS (SELECT 1), "
+      "inner_data(id) AS (WITH \"VISIBLE_DATA\"(id) AS (SELECT 2) SELECT id FROM visible_data), "
+      "sibling_data(id) AS (SELECT id FROM visible_data) "
+      "SELECT inner_data.id, sibling_data.id FROM inner_data CROSS JOIN sibling_data;";
+  for (const auto profile : {DialectProfile{Dialect::PostgreSQL}, DialectProfile{Dialect::SQLite},
+                             DialectProfile{Dialect::PostgreSQL, SqlExtension::DuckDb}}) {
+    LanguageOptions language;
+    language.extension = profile.extension;
+    const bool caseSensitive = profile.dialect == Dialect::PostgreSQL && profile.extension == SqlExtension::None;
+    const auto parsed = compile(profile.dialect, sql, language);
+    success(*parsed);
+    const auto &root = parsed->model.front();
+    const auto outer = root.ctes.front().query;
+    const auto &inner = parsed->model.at(root.ctes[1].query-1);
+    const auto &sibling = parsed->model.at(root.ctes[2].query-1);
+    CHECK(inner.tables.front().query == (caseSensitive ? outer : inner.ctes.front().query));
+    CHECK(sibling.tables.front().query == outer);
+    const auto duplicate = compile(profile.dialect, "WITH a AS (SELECT 1), \"A\" AS (SELECT 2) SELECT * FROM a;", language);
+    CHECK(duplicate->ok() == caseSensitive);
+    if (!caseSensitive) CHECK(has(*duplicate, DiagnosticCode::DuplicateAlias));
+  }
+}
 void mariaDbReturning() {
   constexpr auto maria = Dialect::MariaDB;
   MemoryCatalog catalog;
@@ -7879,6 +7902,7 @@ int main() {
       {"openGauss mode preserves native arithmetic and empty-string semantics", openGaussProfileAndCompatibility},
       {"openGauss upsert binds incoming values and guards mode and version", openGaussUpsert},
       {"Oracle SQL macros bind table and column-name descriptors", oracleSqlMacroDescriptors},
+      {"CTE lexical scopes resolve shadowing within each dialect", cteLexicalScopes},
       {"openGauss database creation carries a typed compatibility option", openGaussDatabaseProperties},
       {"SQL Server structured JSON constructors and result types",sqlServerJsonConstructors},
       {"SQL Server structured CONVERT/TRY conversions and type binding",sqlServerConversions},
