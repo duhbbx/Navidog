@@ -766,7 +766,9 @@ bool QueryService::testConnection(const ConnectionProfile& profile,QString reque
                 outcome.serverVersion=db->serverVersion();outcome.detectedVersion=detectVersion(profile.driver,outcome.serverVersion);
                 QueryLimits limits;limits.maxRows=1;limits.maxBytes=1024;
                 QString probe = "SELECT 1";
-                if (usesOracleSql(profile.driver) || profile.driver == DatabaseKind::Dameng) probe = "SELECT 1 FROM dual";
+                if (profile.driver == DatabaseKind::QuestDb) probe = "SELECT build()";
+                else if (profile.driver == DatabaseKind::ManticoreSearch) probe = "SHOW STATUS LIKE 'version'";
+                else if (usesOracleSql(profile.driver) || profile.driver == DatabaseKind::Dameng) probe = "SELECT 1 FROM dual";
                 else if (profile.driver == DatabaseKind::Db2) probe = "VALUES 1";
                 else if (profile.driver == DatabaseKind::Redis) probe = "PING";
                 else if (isHttpMetadataService(profile.driver)) probe = R"({"operation":"info"})";
@@ -780,6 +782,8 @@ bool QueryService::testConnection(const ConnectionProfile& profile,QString reque
                 else if (profile.driver == DatabaseKind::ZooKeeper)
                     probe = R"({"operation":"stat"})";
                 if (!isManualJdbc(profile.driver)) outcome.result=db->execute(probe,limits,token);
+                if (profile.driver == DatabaseKind::QuestDb && outcome.result.error.isEmpty() && !outcome.result.rows.isEmpty())
+                    outcome.serverVersion=outcome.result.rows.first().value(0).toString();
             }
         }catch(const SshHostKeyError& e){outcome.result.error=QString::fromUtf8(e.what());outcome.sshHostKey=e.publicKey;outcome.sshFingerprint=e.fingerprint;outcome.sshHostKeyMismatch=e.mismatch;}catch(const std::exception& e){outcome.result.error=QString::fromUtf8(e.what());}
         outcome.result.cancelled=outcome.result.cancelled || token->load();outcome.result.elapsedMs=timer.elapsed();

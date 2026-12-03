@@ -1,6 +1,7 @@
 #include "navidog/database_types.hpp"
 #include "navidog/http_services.hpp"
 #include "navidog/manual_jdbc_profiles.hpp"
+#include "navidog/native_wire_profiles.hpp"
 #include <QRegularExpression>
 #include <array>
 namespace navidog {
@@ -91,6 +92,7 @@ constexpr VersionInfo versions[]{
 constexpr std::array kinds{K::SQLite,K::MySQL,K::PostgreSQL,K::Oracle,K::OceanBase,K::SQLServer,K::MariaDB,K::TiDB,K::OceanBaseOracle,K::Dameng,K::H2,K::Kingbase,K::UxDb,K::Redis,K::PolarDbMySql,K::PolarDbPostgres,K::GaussDb,K::Db2,K::DuckDb,K::ClickHouse,K::OpenGauss,K::MongoDb,K::Doris,K::StarRocks,K::CockroachDb,K::YugabyteDb,K::Firebird,K::RabbitMq,K::Etcd,K::EtcdV2,K::Trino,K::PrestoSql,K::Databend,K::Kafka,K::ZooKeeper,K::CnosDb,K::Access,K::Tdengine,K::Ignite2,K::Ignite3,K::Hive,K::SparkSql,K::Cassandra,K::IoTDb,K::Neo4j,K::Iris,K::Cache,K::RocketMq,K::Spanner,K::SpannerPostgres,K::BigQuery,K::NebulaGraph,K::Rqlite,K::Qdrant,K::Weaviate,K::ChromaDb,K::CouchDb,K::Meilisearch};
 }
 QString databaseKindKey(K kind) {
+    if (const auto preset=nativeWireProfile(kind)) return QString::fromLatin1(preset->key);
     if (const auto preset=manualJdbcProfile(kind)) return QString::fromLatin1(preset->key);
     switch(kind) {
     case K::Rqlite: case K::Qdrant: case K::Weaviate: case K::ChromaDb: case K::CouchDb: case K::Meilisearch:
@@ -145,6 +147,7 @@ QString databaseKindKey(K kind) {
     return "unknown";
 }
 QString databaseKindName(K kind) {
+    if (const auto preset=nativeWireProfile(kind)) return QString::fromUtf8(preset->name);
     if (const auto preset=manualJdbcProfile(kind)) return QString::fromUtf8(preset->name);
     switch(kind) {
     case K::Etcd:return "etcd";
@@ -199,6 +202,7 @@ QString databaseKindName(K kind) {
     return "未知数据库";
 }
 K databaseKindFromKey(const QString& key) { for(auto k:kinds) if(databaseKindKey(k)==key) return k;
+    for(const auto &preset:nativeWireProfiles()) if(key==QString::fromLatin1(preset.key)) return preset.kind;
     for(const auto &preset:manualJdbcProfiles()) if(key==QString::fromLatin1(preset.key)) return preset.kind;
     return K::Unknown; }
 QString versionKey(V version) { for(const auto& v:versions) if(v.version==version) return v.key; return version==V::Auto ? "auto" : "unknown"; }

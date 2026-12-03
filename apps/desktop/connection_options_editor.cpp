@@ -2,6 +2,7 @@
 #include "editor.hpp"
 #include "connection_options_editor.hpp"
 #include "navidog/manual_jdbc_profiles.hpp"
+#include "navidog/native_wire_profiles.hpp"
 #include "navidog/ssh_tunnel.hpp"
 #include "navidog/secret_store.hpp"
 #include "navidog/credentials.hpp"
@@ -146,7 +147,8 @@ void ConnectionOptionsEditor::apply(navidog::ConnectionProfile& p)const {
 }
 void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
     initialSql_->setHighlightDialect(navidog::compilerDialectFor(kind).value_or(navidog::sql::compiler::Dialect::PostgreSQL));
-    const bool mysql=navidog::isMySqlFamily(kind),pg=navidog::usesNativePostgres(kind),oracle=kind==K::Oracle,obOracle=kind==K::OceanBaseOracle,local=kind==K::SQLite;auto visible=[&](QFormLayout* form,QWidget* field,bool show){field->setVisible(show);if(auto* label=form->labelForField(field))label->setVisible(show);};
+    const auto wire=navidog::nativeWireProfile(kind);
+    const bool mysql=navidog::isMySqlFamily(kind) || (wire && wire->protocol==K::MySQL),pg=navidog::usesNativePostgres(kind) || (wire && wire->protocol==K::PostgreSQL),oracle=kind==K::Oracle,obOracle=kind==K::OceanBaseOracle,local=kind==K::SQLite;auto visible=[&](QFormLayout* form,QWidget* field,bool show){field->setVisible(show);if(auto* label=form->labelForField(field))label->setVisible(show);};
     for(auto key:{"keepAlive","readTimeoutEnabled","writeTimeoutEnabled","autoConnect","limitSessions"})visible(advancedForm,check_[key],!local && (QString(key)!="keepAlive" || pg || mysql) && (QString(key)!="writeTimeoutEnabled" || pg || mysql || obOracle));
     for(auto key:{"connectTimeout","keepAliveSeconds","readTimeout","writeTimeout","maxSessions"})visible(advancedForm,number_[key],!local && (QString(key)!="keepAliveSeconds" || pg || mysql) && (QString(key)!="writeTimeout" || pg || mysql || obOracle));
     visible(advancedForm,text_["databendWarehouse"],kind==K::Databend);

@@ -43,6 +43,7 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
         if(QStringList{"tables","views","columns"}.contains(kind))return {A::Refresh,A::CopyName};
         return {A::CopyName};
     }
+    if (kind == "nativeWireInfo") return {A::Preview,A::CopyName};
     if (isManualJdbc(driver)) {
         if (kind == "database" || kind == "schema") return {A::NewQuery,A::Refresh,A::CopyName};
         if (kind == "table" || kind == "view") return {A::Preview,A::Refresh,A::CopyName};

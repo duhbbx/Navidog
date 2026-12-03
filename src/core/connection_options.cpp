@@ -3,6 +3,7 @@
 #include "navidog/connection_options.hpp"
 #include "navidog/http_services.hpp"
 #include "navidog/manual_jdbc_profiles.hpp"
+#include "navidog/native_wire_profiles.hpp"
 #include "navidog/types.hpp"
 #include <QFileInfo>
 #include <QDir>
@@ -208,6 +209,11 @@ void validateConnectionOptions(const ConnectionProfile& p){
         if(p.tls)fail("当前 Redis 驱动使用直连 TCP 或 SSH 隧道");
         if(p.readOnly)fail("请使用 Redis ACL 授予只读权限");
         if(!p.advanced.socketFile.isEmpty())fail("当前 Redis 驱动使用 TCP 主机与端口");
+    }
+    if (nativeWireProfile(p.driver)) {
+        if (p.host.isEmpty() || p.port < 1 || p.port > 65535 || p.user.isEmpty())
+            fail("请填写服务主机、端口和账号");
+        if (p.readOnly) fail("请使用服务端授权的只读账号");
     }
     if(isManualJdbc(p.driver)) validateManualJdbc(p);
     if(usesJdbcDriver(p.driver)) {

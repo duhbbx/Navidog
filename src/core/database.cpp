@@ -3,6 +3,7 @@
 #include "navidog/database.hpp"
 #include "navidog/http_services.hpp"
 #include "navidog/manual_jdbc_profiles.hpp"
+#include "navidog/native_wire_profiles.hpp"
 #include "navidog/catalog.hpp"
 #include "navidog/credentials.hpp"
 #include "navidog/ssh_tunnel.hpp"
@@ -571,6 +572,7 @@ QVector<DatabaseKind> availableDrivers() {
             << DatabaseKind::Iris << DatabaseKind::Cache << DatabaseKind::Spanner << DatabaseKind::SpannerPostgres;
     }
 #endif
+    for (const auto &profile:nativeWireProfiles()) if (out.contains(profile.protocol)) out << profile.kind;
     return out;
 }
 QVector<DriverInfo> driverRegistry() {
@@ -630,6 +632,10 @@ QVector<DriverInfo> driverRegistry() {
         {DatabaseKind::PolarDbPostgres, "PolarDB PostgreSQL", "PostgreSQL 官方 libpq", {}, false, 5432}};
     for (const auto &service : httpServiceInfos())
         drivers << DriverInfo{service.kind,QString::fromLatin1(service.name),"原生 HTTP(S) · 服务信息",{},false,service.port};
+    for (const auto &preset:nativeWireProfiles()) {
+        const auto provider = preset.protocol == DatabaseKind::MySQL ? "libmysqlclient · MySQL 协议" : "libpq · PostgreSQL 协议";
+        drivers << DriverInfo{preset.kind,QString::fromUtf8(preset.name),provider,{},false,preset.port};
+    }
     for (const auto &preset:manualJdbcProfiles())
         drivers << DriverInfo{preset.kind,QString::fromUtf8(preset.name),"JDBC · 自选厂商驱动",{},false,preset.port};
     for (auto& driver : drivers) {
@@ -709,9 +715,13 @@ std::unique_ptr<Database> connectDirect(const ConnectionProfile& p,bool isolated
 #endif
 #ifdef NAVIDOG_HAS_POSTGRES
     if (usesNativePostgres(p.driver)) return std::make_unique<PostgresDatabase>(p);
+    if (const auto alias=nativeWireProfile(p.driver); alias && alias->protocol==DatabaseKind::PostgreSQL)
+        return std::make_unique<PostgresDatabase>(p);
 #endif
 #ifdef NAVIDOG_HAS_MYSQL
     if (navidog::isMySqlFamily(p.driver) || isAnalyticalMySql(p.driver)) return std::make_unique<MySqlDatabase>(p);
+    if (const auto alias=nativeWireProfile(p.driver); alias && alias->protocol==DatabaseKind::MySQL)
+        return std::make_unique<MySqlDatabase>(p);
 #endif
 #ifdef NAVIDOG_HAS_SQLSERVER
     if (p.driver == navidog::DatabaseKind::SQLServer) return connectSqlServer(p);

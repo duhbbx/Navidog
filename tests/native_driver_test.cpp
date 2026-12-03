@@ -821,6 +821,55 @@ private slots:
         }
     }
 
+    void ownedNativeWireProfiles_data() {
+        QTest::addColumn<DatabaseKind>("driver");
+        QTest::addColumn<QByteArray>("fixture");
+        QTest::newRow("mysql") << DatabaseKind::CustomMySql << QByteArray("MYSQL");
+        QTest::newRow("postgres") << DatabaseKind::CustomPostgres << QByteArray("POSTGRES");
+        QTest::newRow("questdb") << DatabaseKind::QuestDb << QByteArray("QUESTDB");
+        QTest::newRow("dolt") << DatabaseKind::Dolt << QByteArray("DOLT");
+        QTest::newRow("manticore") << DatabaseKind::ManticoreSearch << QByteArray("MANTICORE");
+    }
+
+    void ownedNativeWireProfiles() {
+        QFETCH(DatabaseKind,driver);
+        QFETCH(QByteArray,fixture);
+        const auto key = QByteArray("NAVIDOG_TEST_WIRE_") + fixture;
+        const int port = qEnvironmentVariableIntValue(key+"_PORT");
+        if (!port || !availableDrivers().contains(driver)) QSKIP("需要对应客户端库及自建实例");
+        ConnectionProfile profile;
+        profile.driver = driver;
+        profile.id = "owned-wire-" + databaseKindKey(driver);
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.user = qEnvironmentVariable(key+"_USER");
+        profile.password = qEnvironmentVariable(key+"_PASSWORD");
+        profile.database = qEnvironmentVariable(key+"_DATABASE");
+        profile.ssl.caFile = qEnvironmentVariable(key+"_CA");
+        profile.tls = !profile.ssl.caFile.isEmpty();
+        if (profile.tls) profile.ssl.verification = SslVerification::CertificateAuthority;
+        const auto cancel = cancellation();
+        try {
+            const auto db = connectDatabase(profile);
+            const auto catalog = loadCatalog(*db,profile,{},cancel);
+            QCOMPARE(catalog.nodes.size(),1);
+            const auto result = db->execute(previewSql(profile,catalog.nodes.front()),{},cancel);
+            QVERIFY2(result.error.isEmpty(),qPrintable(result.error));
+            QVERIFY(!result.rows.isEmpty());
+            if (driver==DatabaseKind::QuestDb)
+                QVERIFY2(result.rows[0][0].toString().contains("QuestDB 9.1.0"),qPrintable(result.rows[0][0].toString()));
+            QCOMPARE(databaseKindFromKey(databaseKindKey(driver)),driver);
+            QueryService service;
+            QSignalSpy finished(&service,&QueryService::connectionTestCompleted);
+            QVERIFY(service.testConnection(profile,"owned-native-wire"));
+            QTRY_COMPARE_WITH_TIMEOUT(finished.size(),1,10000);
+            const auto outcome = finished.front().at(1).value<QueryOutcome>();
+            QVERIFY2(outcome.result.error.isEmpty(),qPrintable(outcome.result.error));
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+    }
+
     void ownedHttpServiceConnections_data() {
         QTest::addColumn<DatabaseKind>("driver");
         QTest::addColumn<QString>("fixture");

@@ -1,5 +1,6 @@
 #include "navidog/trigger_design.hpp"
 #include "navidog/catalog.hpp"
+#include "navidog/native_wire_profiles.hpp"
 #include "jdbc_catalog.hpp"
 #include "extended_catalog.hpp"
 #include "navidog/redis_commands.hpp"
@@ -643,6 +644,10 @@ static QString qualified(const ConnectionProfile &p, const CatalogNode &node) {
   return quoted.join('.');
 }
 QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
+  if (nativeWireProfile(p.driver)) {
+    if (p.driver==DatabaseKind::ManticoreSearch) return "SHOW STATUS LIKE 'version'";
+    return p.driver==DatabaseKind::QuestDb ? "SELECT build()" : "SELECT version()";
+  }
   if (isHttpMetadataService(p.driver)) return R"({"operation":"info"})";
   if (p.driver == DatabaseKind::RabbitMq) return rabbitMqCommand(node);
   if (isEtcd(p.driver)) return etcdCommand(node);
@@ -800,6 +805,13 @@ CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
   if (p.driver == DatabaseKind::RabbitMq) return loadRabbitMqCatalog(db, n, cancel);
   if (isEtcd(p.driver)) return loadEtcdCatalog(db, p, n, cancel);
   if (p.driver == DatabaseKind::RocketMq) return loadRocketMqCatalog(db,n,cancel);
+  if (nativeWireProfile(p.driver)) {
+    CatalogResult result;
+    result.cancelled = cancel->load();
+    if (!result.cancelled && n.kind == "connection")
+      result.nodes << child(n,"nativeWireInfo","服务信息",false,db.serverVersion());
+    return result;
+  }
   if (p.driver == DatabaseKind::BigQuery || p.driver == DatabaseKind::NebulaGraph || isHttpMetadataService(p.driver)) return db.nativeCatalog(n,cancel);
   if (p.driver == DatabaseKind::Kafka) return loadKafkaCatalog(db,n,cancel);
   if (p.driver == DatabaseKind::Neo4j) return loadNeo4jCatalog(db,n,cancel);
