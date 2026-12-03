@@ -970,6 +970,15 @@ ScriptContext::postgresPathRelation(const NameResolutionContext &ctx, const std:
     if (consider(entry.name)) break;
   return {std::move(table), complete};
 }
+std::optional<SqlType> ScriptContext::findMariaDbSequenceType(const NameResolutionContext &ctx,
+    const std::vector<std::string> &name) const {
+  if (d->dialect != Dialect::MariaDB || name.empty() || name.size() > 2) return {};
+  const auto key = d->objectKey(CatalogObjectKind::Sequence, ctx, name, {});
+  if (const auto found = d->objects.find(key); found != d->objects.end())
+    return found->second && !found->second->detail.empty() ?
+        catalogTypeFromText(Dialect::MariaDB, found->second->detail) : std::nullopt;
+  return d->baseCurrent() ? d->base->findMariaDbSequenceType(ctx, name) : std::nullopt;
+}
 std::optional<CatalogObjectDefinition> ScriptContext::findPostgresType(
     const NameResolutionContext &ctx, const std::vector<std::string> &name) const {
   if (name.empty() || name.size() > 3 || ctx.dialect != Dialect::PostgreSQL) return {};
@@ -2959,6 +2968,27 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
   if(ddl.object==ObjectKind::Index || ddl.object==ObjectKind::Sequence) {
     const auto kind = ddl.object==ObjectKind::Index ?
         CatalogObjectKind::Index : CatalogObjectKind::Sequence;
+    const bool mariaSequence = d->dialect == Dialect::MariaDB && ddl.object == ObjectKind::Sequence;
+    std::string detail = "script declaration";
+    if (mariaSequence && (q.kind == StatementKind::Create || ddl.mariaDbSequenceType)) {
+      const auto key = d->objectKey(kind, q.context, ddl.name, {});
+      const auto prior = d->objects.find(key);
+      const bool dropped = prior != d->objects.end() && !prior->second;
+      if (q.kind == StatementKind::Create && ddl.ifNotExists && !dropped) {
+        if (prior != d->objects.end() || findMariaDbSequenceType(q.context, ddl.name)) return {};
+        detail.clear();
+      } else {
+        if (q.kind == StatementKind::Alter && ddl.ifExists &&
+            (prior == d->objects.end() || !prior->second) && !findMariaDbSequenceType(q.context, ddl.name)) return {};
+        detail = "bigint";
+        if (ddl.mariaDbSequenceType) {
+          const auto &type = *ddl.mariaDbSequenceType;
+          detail = type.name.front();
+          if (std::find(type.modifiers.begin(), type.modifiers.end(), "UNSIGNED") != type.modifiers.end())
+            detail += " UNSIGNED";
+        }
+      }
+    }
     auto put=[&](const std::vector<std::string> &name,bool present)->std::optional<Diagnostic>{
       auto objectContext=q.context;
       if(ddl.object==ObjectKind::Index && name.size()==1 && !ddl.indexedTable.empty()) {
@@ -2968,7 +2998,7 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       auto key=d->key(objectContext,name);
       const auto parent=ddl.object==ObjectKind::Index && !ddl.indexedTable.empty()?ddl.indexedTable.back():std::string{};
       auto objectKey = d->objectKey(kind, objectContext, name, parent);
-      std::size_t charge=sizeof(CatalogObjectDefinition)+sizeof(Key)+key.database.size()*2+key.schema.size()*2+key.name.size()*2+parent.size()*2;
+      std::size_t charge=sizeof(CatalogObjectDefinition)+sizeof(Key)+key.database.size()*2+key.schema.size()*2+key.name.size()*2+parent.size()*2+detail.size();
       std::vector<std::string> keys;
       if (present && ddl.object == ObjectKind::Index && d->dialect == Dialect::SQLServer) {
         for (const auto &entry : ddl.keys) {
@@ -2981,11 +3011,13 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       if(d->objects.size()>=1024 || charge>8*1024*1024-d->bytes)
         return Diagnostic{DiagnosticCode::ResourceLimit,q.origin,"script object context budget exceeded"};
       d->bytes+=charge;
-      if(present)d->putObject(std::move(objectKey),CatalogObjectDefinition{kind,key.database,key.schema,name.empty()?std::string{}:name.back(),parent,"script declaration",std::move(keys)});
+      if(present)d->putObject(std::move(objectKey),CatalogObjectDefinition{kind,key.database,key.schema,name.empty()?std::string{}:name.back(),parent,detail,std::move(keys)});
       else d->putObject(std::move(objectKey),std::nullopt);
       return {};
     };
     if(q.kind==StatementKind::Create)return put(ddl.name,true);
+    if (mariaSequence && q.kind == StatementKind::Alter && ddl.mariaDbSequenceType)
+      return put(ddl.name, true);
     if(q.kind==StatementKind::Drop) {
       if(ddl.names.empty())return put(ddl.name,false);
       for(const auto &name:ddl.names)if(auto error=put(name,false))return error;

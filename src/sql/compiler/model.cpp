@@ -79,6 +79,16 @@ MemoryCatalog::listObjects(const NameResolutionContext &ctx,CatalogObjectKind ki
   }
   return out;
 }
+std::optional<SqlType> MemoryCatalog::findMariaDbSequenceType(const NameResolutionContext &ctx,
+    const std::vector<std::string> &name) const {
+  if (ctx.dialect != Dialect::MariaDB || name.empty() || name.size() > 2) return {};
+  const auto &database = name.size() == 2 ? name.front() : ctx.database;
+  for (const auto &object : objects)
+    if (object.kind == CatalogObjectKind::Sequence && relationNameEquals(object.database, database) &&
+        relationNameEquals(object.name, name.back()) && !object.detail.empty())
+      return catalogTypeFromText(Dialect::MariaDB, object.detail);
+  return {};
+}
 std::optional<CatalogObjectDefinition> MemoryCatalog::findOracleSynonym(
     const NameResolutionContext &ctx, const std::vector<std::string> &name) const {
   if (name.empty() || name.size() > 2) return {};
@@ -1002,6 +1012,7 @@ public:
     }
     ordered = std::move(topological);
     PendingExpressions pendingQueries;
+    std::map<std::vector<std::string>, std::optional<bool>> mariaDbSequenceTypes;
     m.expressions.emplace_back();
     for (auto id : ordered) {
       if ((id & 255u) == 0)
@@ -1036,6 +1047,24 @@ public:
       if (e.duckDbLambdaBodyName)
         for (const auto &part : e.name) out.name.push_back(c.ast.identifier(part.identifier));
       else out.name = qualified(c, e.name);
+      if (out.kind == ExprKind::SequenceValue && catalog && c.options.mariaDbAtLeast(11, 5)) {
+        std::optional<bool> storageUnsigned;
+        if (const auto found = mariaDbSequenceTypes.find(out.name); found != mariaDbSequenceTypes.end()) {
+          storageUnsigned = found->second;
+        } else {
+          if (const auto storage = catalog->findMariaDbSequenceType(m.context, out.name);
+              storage && storage->family == TypeFamily::Integer)
+            storageUnsigned = storage->unsignedInteger;
+          if (mariaDbSequenceTypes.size() < 128) mariaDbSequenceTypes.emplace(out.name, storageUnsigned);
+        }
+        if (storageUnsigned)
+          try {
+            out.sqlType = c.model.types.intern(mariaDbSequenceResultType(c.options, storageUnsigned),
+                                               c.options.limits.types);
+          } catch (const std::length_error &error) {
+            limit(error.what());
+          }
+      }
       for (const auto &part : e.name)
         out.nameQuoted.push_back(part.quoted);
       if (c.dialect == Dialect::SQLServer && e.kind == ExprKind::String) {

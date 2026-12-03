@@ -1754,6 +1754,49 @@ private slots:
       QCOMPARE(MetadataCatalog(store.load(snapshot.key)).listObjects(context, CatalogObjectKind::Synonym, 10).size(),
                std::size_t(3));
     }
+    void mariaDbTypedSequenceMetadataUsesVerifiedDatabaseScope() {
+      using namespace navidog;
+      using namespace navidog::sql::compiler;
+      QTemporaryDir storage;
+      QVERIFY(storage.isValid());
+      MetadataSnapshot snapshot;
+      snapshot.key = "maria-sequence-catalog";
+      snapshot.profileId = "fixture";
+      snapshot.identity = "fixture-server";
+      snapshot.database = snapshot.schema = "app";
+      snapshot.driver = DatabaseKind::MariaDB;
+      snapshot.caseSensitive = true;
+      snapshot.verified = true;
+      snapshot.refreshedMs = QDateTime::currentMSecsSinceEpoch();
+      snapshot.objects = {{"invoice-seq", "sequence", "app", "app", "InvoiceSequence", "smallint unsigned"}};
+      MetadataStore store(storage.filePath("metadata.sqlite"));
+      store.replace(snapshot);
+      const auto cached = store.load(snapshot.key);
+      QVERIFY(cached);
+      const NameResolutionContext context{"app", "app", Dialect::MariaDB};
+      const MetadataCatalog offline(cached);
+      QVERIFY(!offline.findMariaDbSequenceType(context, {"InvoiceSequence"}));
+      QCOMPARE(offline.listObjects(context, CatalogObjectKind::Sequence, 10).size(), std::size_t(1));
+      auto refreshed = std::make_shared<MetadataSnapshot>(*cached);
+      refreshed->verified = true;
+      const MetadataCatalog catalog(refreshed);
+      const auto storageType = catalog.findMariaDbSequenceType(context, {"InvoiceSequence"});
+      QVERIFY(storageType && storageType->unsignedInteger == true && storageType->bits == 16);
+      QVERIFY(!catalog.findMariaDbSequenceType(context, {"invoicesequence"}));
+      QVERIFY(!catalog.findMariaDbSequenceType(context, {"other", "InvoiceSequence"}));
+      LanguageOptions language;
+      language.mariaDbVersion = {13, 0};
+      const auto checked = compile(Dialect::MariaDB, "SELECT NEXTVAL(app.InvoiceSequence);",
+                                   language, &catalog, context);
+      QVERIFY(checked->ok());
+      const auto &query = checked->model.front();
+      const auto &value = query.expressions.at(query.projections.front().expression);
+      const auto &type = checked->model.types.get(value.sqlType);
+      QVERIFY(type.unsignedInteger == true && type.bits == 64);
+      store.invalidate(snapshot.profileId, snapshot.database);
+      const MetadataCatalog invalidated(store.load(snapshot.key));
+      QVERIFY(!invalidated.findMariaDbSequenceType(context, {"InvoiceSequence"}));
+    }
     void oracleSqlMacroMetadataRoundTripsAndBindsByCallSite() {
       using namespace navidog;
       using namespace navidog::sql::compiler;

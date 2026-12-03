@@ -216,6 +216,33 @@ void mariaDbSequenceDdl() {
   CHECK(!convertSql(dialect, dialect, source, conversion).ok());
   CHECK(!convertSql(dialect, Dialect::MySQL, source, conversion).ok());
 }
+void mariaDbSequenceContextTypes() {
+  constexpr auto dialect = Dialect::MariaDB;
+  LanguageOptions language;
+  language.mariaDbVersion = {13, 0};
+  const NameResolutionContext names{"app", "app", dialect};
+  MemoryCatalog catalog;
+  catalog.objects.push_back({CatalogObjectKind::Sequence, "app", "app", "cached_seq", {}, "smallint unsigned"});
+  const auto result = compile(dialect,
+      "SELECT NEXTVAL(cached_seq); CREATE SEQUENCE IF NOT EXISTS cached_seq AS INT; "
+      "SELECT LASTVAL(cached_seq); "
+      "CREATE SEQUENCE local_seq AS TINYINT UNSIGNED; SELECT NEXT VALUE FOR local_seq; "
+      "ALTER SEQUENCE local_seq AS INTEGER SIGNED; SELECT PREVIOUS VALUE FOR local_seq; "
+      "DROP SEQUENCE local_seq; SELECT NEXTVAL(local_seq); "
+      "CREATE SEQUENCE IF NOT EXISTS conditional_seq AS TINYINT UNSIGNED; SELECT NEXTVAL(conditional_seq); ",
+      language, &catalog, names);
+  success(*result);
+  const auto type = [&](std::size_t statement) -> const SqlType & {
+    const auto &query = result->model.queries.at(result->model.roots.at(statement) - 1);
+    return result->model.types.get(query.expressions.at(query.projections.front().expression).sqlType);
+  };
+  for (const auto index : {0u, 2u, 4u, 6u, 8u, 10u})
+    CHECK(type(index).family == TypeFamily::Integer && type(index).bits == 64);
+  CHECK(type(0).unsignedInteger == true && type(2).unsignedInteger == true);
+  CHECK(type(4).unsignedInteger == true);
+  CHECK(type(6).unsignedInteger == false);
+  CHECK(!type(8).unsignedInteger && !type(10).unsignedInteger);
+}
 void openGaussProfileAndCompatibility() {
   const auto profile = parseDialectProfile("openGauss");
   CHECK(profile && profile->dialect == Dialect::PostgreSQL && profile->extension == SqlExtension::OpenGauss);
@@ -8680,6 +8707,7 @@ int main() {
       {"SQL Server XML nodes exposes a context column to correlated methods", sqlServerXmlNodes},
       {"MariaDB sequence expressions retain names, result types and evaluation order", mariaDbSequenceValues},
       {"MariaDB sequence DDL preserves typed bounds, storage and restart", mariaDbSequenceDdl},
+      {"MariaDB sequence storage facts follow declaration scope and conditional DDL", mariaDbSequenceContextTypes},
       {"visible columns follow each dialect's ordering rules", invisibleColumnOrdinals},
       {"Db2 frontend preserves native identifiers and read semantics", db2Frontend},
       {"PostgreSQL generated columns preserve storage and expression constraints", postgresVirtualGeneratedColumns},

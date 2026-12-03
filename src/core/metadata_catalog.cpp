@@ -145,7 +145,7 @@ MetadataCatalog::MetadataCatalog(MetadataSnapshotPtr snapshot, QVector<MetadataS
     const auto &o = snapshot_->objects[i];
     const auto kind = o.kind == "view" || o.kind=="materializedView" ? "table" : o.kind.toStdString();
     const auto schema = normalized(o.schema.toStdString());
-    const auto name = kind != "table" && isMySqlFamily(snapshot_->driver)
+    const auto name = kind != "table" && kind != "sequence" && isMySqlFamily(snapshot_->driver)
         ? folded(o.name.toStdString()) : normalized(o.name.toStdString());
     const auto key = o.packageName.isEmpty() ? indexKey(kind, schema, name)
         : packagedRoutineKey(kind, schema, normalized(o.packageName.toStdString()), name);
@@ -292,10 +292,26 @@ MetadataCatalog::listObjects(const sql::compiler::NameResolutionContext &ctx,
     const bool composite = kind == K::Type && o.type == metadata_detail::postgresComposite;
     const bool enumeration = kind == K::Type && o.type == metadata_detail::postgresEnum;
     out.push_back({kind,o.database.toStdString(),o.schema.toStdString(),o.name.toStdString(),
-                   composite || enumeration ? std::string{} : o.type.toStdString(),
-                   composite ? "composite type" : enumeration ? "enumeration" : ""});
+                   composite || enumeration || kind == K::Sequence ? std::string{} : o.type.toStdString(),
+                   composite ? "composite type" : enumeration ? "enumeration" :
+                   kind == K::Sequence ? o.type.toStdString() : ""});
   }
   return out;
+}
+std::optional<sql::compiler::SqlType> MetadataCatalog::findMariaDbSequenceType(
+    const sql::compiler::NameResolutionContext &ctx, const std::vector<std::string> &name) const {
+  using namespace sql::compiler;
+  if (ctx.dialect != Dialect::MariaDB || name.empty() || name.size() > 2) return {};
+  const auto &database = name.size() == 2 ? name.front() : ctx.database;
+  if (auto alternate = relatedSnapshot(database))
+    return MetadataCatalog(std::move(alternate)).findMariaDbSequenceType(ctx, name);
+  if (!lookup_ || !current() || snapshot_->driver != DatabaseKind::MariaDB ||
+      normalized(database) != normalized(snapshot_->database.toStdString())) return {};
+  const auto found = lookup_->names.find(indexKey("sequence", normalized(database), normalized(name.back())));
+  if (found == lookup_->names.end()) return {};
+  const auto &object = snapshot_->objects[int(found->second.front())];
+  if (object.type.isEmpty()) return {};
+  return catalogTypeFromText(Dialect::MariaDB, object.type.toStdString());
 }
 std::optional<sql::compiler::CatalogObjectDefinition> MetadataCatalog::findOracleSynonym(
     const sql::compiler::NameResolutionContext &ctx, const std::vector<std::string> &name) const {

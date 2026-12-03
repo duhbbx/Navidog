@@ -1,5 +1,6 @@
 #include "parser.hpp"
 #include "db2_registers.hpp"
+#include "mariadb_sequences.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "postgres_temporal_constraints.hpp"
 #include "sqlserver_syntax.hpp"
@@ -1434,11 +1435,7 @@ class Inference {
       type.nullability=Nullability::NotNull;
       break;
     case ExprKind::SequenceValue:
-      type.family = TypeFamily::Integer;
-      type.bits = 64;
-      if (!c.options.mariaDbAtLeast(11, 5))
-        type.unsignedInteger = false;
-      type.nullability = Nullability::Nullable;
+      type = mariaDbSequenceResultType(c.options, c.model.types.get(e.sqlType).unsignedInteger);
       e.type = ValueType::Integer;
       e.routineVolatility = FunctionVolatility::Volatile;
       break;

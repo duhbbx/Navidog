@@ -3396,6 +3396,8 @@ public:
       const std::vector<std::string> &) const { return {}; }
   virtual std::optional<CatalogObjectDefinition> findPostgresType(const NameResolutionContext &,
       const std::vector<std::string> &) const { return {}; }
+  virtual std::optional<SqlType> findMariaDbSequenceType(const NameResolutionContext &,
+      const std::vector<std::string> &) const { return {}; }
   // Positive index names for the resolved table, including schema ownership.
   // A missing entry has no meaning when metadata is partial or stale.
   virtual std::vector<std::string> listTableIndexes(const NameResolutionContext &,
@@ -3438,6 +3440,8 @@ public:
   std::vector<CatalogObjectDefinition> objects;
   std::vector<CatalogObjectDefinition> listObjects(const NameResolutionContext&,CatalogObjectKind,std::size_t) const override;
   std::optional<CatalogObjectDefinition> findOracleSynonym(const NameResolutionContext &,
+      const std::vector<std::string> &) const override;
+  std::optional<SqlType> findMariaDbSequenceType(const NameResolutionContext &,
       const std::vector<std::string> &) const override;
   std::vector<std::string> listTableIndexes(const NameResolutionContext &,
       const std::vector<std::string> &, std::size_t) const override;

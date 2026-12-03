@@ -690,6 +690,26 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
       }
     } catch(const std::exception &) {out.objectWarning="其他对象目录未完成；已读取的表、字段和例程仍可使用";}
   } else if(!extraObjects.isEmpty())out.objectWarning="本轮其他对象候选读取已延后";
+  if (p.driver == DatabaseKind::MariaDB && elapsed.elapsed() < 12000 && !cancel->load() &&
+      std::any_of(out.objects.begin(), out.objects.end(), [](const auto &object) { return object.kind == "sequence"; })) {
+    const auto version = compilerServerVersions(p.driver, p.version, p.detectedVersion, out.serverVersion);
+    if (version.mariaDbVersion && *version.mariaDbVersion >= std::pair<int, int>{11, 5}) {
+      try {
+        const auto rows = query("SELECT sequence_name,data_type FROM information_schema.SEQUENCES "
+                                "WHERE sequence_schema=" + database + " ORDER BY sequence_name", 4096);
+        if (!rows.cellTruncated) {
+          QHash<QString, QString> types;
+          for (const auto &row : rows.rows)
+            if (row.size() == 2) types.insert(row[0].toString(), row[1].toString());
+          for (auto &object : out.objects)
+            if (object.kind == "sequence")
+              object.type = types.value(object.name);
+        }
+      } catch (const std::exception &) {
+        // The sequence names remain usable if typed descriptors are hidden.
+      }
+    }
+  }
   if (p.driver == DatabaseKind::Oracle && elapsed.elapsed() < 12000 && out.objects.size() < 20000 && !cancel->load()) {
     const auto previousBytes = total;
     try {

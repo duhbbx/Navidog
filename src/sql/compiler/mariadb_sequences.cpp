@@ -34,6 +34,15 @@ std::optional<SequenceInteger> value(const ModelStatement &query, ExprId id) {
 }
 }
 
+SqlType mariaDbSequenceResultType(const LanguageOptions &options, std::optional<bool> storageUnsigned) {
+  SqlType type;
+  type.family = TypeFamily::Integer;
+  type.bits = 64;
+  type.unsignedInteger = options.mariaDbAtLeast(11, 5) ? storageUnsigned : std::optional<bool>{false};
+  type.nullability = Nullability::Nullable;
+  return type;
+}
+
 void validateMariaDbSequenceOptions(Compilation &compilation, const ModelStatement &query) {
   if (compilation.dialect != Dialect::MariaDB || !query.ddl || query.ddl->object != ObjectKind::Sequence ||
       (query.kind != StatementKind::Create && query.kind != StatementKind::Alter)) return;
