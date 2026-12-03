@@ -2935,6 +2935,14 @@ int main() {
       const auto catalog = fixture();
       expect(complete(sqlServer, "SELECT * FROM users u CROSS APPLY STRING_S|", &catalog),
              "STRING_SPLIT", CompletionKind::Function);
+      expect(complete(sqlServer, "SELECT * FROM GENERATE_SER|"), "GENERATE_SERIES", CompletionKind::Function);
+      expect(complete(sqlServer, "SELECT s.va| FROM GENERATE_SERIES(1,3) s;"), "value", CompletionKind::Column);
+      CompletionOptions compatibility;
+      compatibility.language.sqlServerMajor = 16;
+      compatibility.language.sqlServerCompatibilityLevel = 150;
+      const std::string seriesPrefix = "SELECT * FROM GENERATE_SER";
+      check(!find(completeSql(sqlServer, seriesPrefix, seriesPrefix.size(), nullptr, {}, compatibility),
+                  "GENERATE_SERIES", CompletionKind::Function), "completion offered an unavailable SQL Server built-in");
       expect(complete(sqlServer, "SELECT * FROM users u CROSS APPLY STRING_SPLIT(u.na|", &catalog),
              "name", CompletionKind::Column);
       expect(complete(sqlServer, "SELECT s.or| FROM STRING_SPLIT('a,b', ',', 1) s;", &catalog),

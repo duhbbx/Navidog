@@ -18,6 +18,7 @@
 #include "postgres_partition.hpp"
 #include "sqlserver_local_scalar.hpp"
 #include "sqlserver_permissions.hpp"
+#include "sqlserver_syntax.hpp"
 #include <algorithm>
 #include <limits>
 #include <set>
@@ -4228,17 +4229,19 @@ private:
         return resolveDeclaredType(*argument.castType, c.dialect, TypeUse::Cast).type;
       if (argument.binding && argument.binding->scope == m.id) {
         const auto &binding = *argument.binding;
-        const auto &column = m.tables.at(binding.table).definition->columns.at(binding.column);
-        if (column.sqlType) return *column.sqlType;
+        const auto &definition = m.tables.at(binding.table).definition;
+        if (definition && definition->columns.at(binding.column).sqlType)
+          return *definition->columns.at(binding.column).sqlType;
       }
+      if (argument.sqlServerScalar && m.context.sqlServerScalars) {
+        const auto &local = m.context.sqlServerScalars->at(*argument.sqlServerScalar);
+        if (local.type) return *local.type;
+      }
+      if (argument.localSymbol)
+        for (const auto &local : m.context.locals)
+          if (local.symbol == argument.localSymbol && local.sqlType) return *local.sqlType;
       const auto [literal, negative] = signedLiteral(argument);
-      if (literal->kind == ExprKind::Number && literal->value.find_first_not_of("0123456789") == std::string::npos) {
-        const std::string_view spelling(literal->value);
-        const auto nonzero = spelling.find_first_not_of('0');
-        const auto digits = nonzero == std::string_view::npos ? std::string_view{} : spelling.substr(nonzero);
-        if (digits.size() < 10 || (digits.size() == 10 && digits <= (negative ? "2147483648" : "2147483647")))
-          return integer(32);
-      }
+      if (literal->kind == ExprKind::Number) return sqlServerNumericLiteral(literal->value, negative);
       auto type = categoryType(argument.type);
       if (argument.kind == ExprKind::String) type.nationalCharacter = argument.unicodeString;
       return type;
@@ -4301,7 +4304,57 @@ private:
         }
       }
     } else {
-      add("value", argumentType(0));
+      SqlType outputType;
+      int decimalWhole = 0, decimalScale = 0;
+      bool decimalShapeKnown = true, allNull = count != 0;
+      std::string decimalSpelling;
+      for (std::size_t index = 0; index < count; ++index) {
+        checkStop(c);
+        const auto &argument = m.expressions.at(function.arguments[index]);
+        const auto type = argumentType(index);
+        allNull &= type.family == TypeFamily::Null;
+        if (!type.opaqueName.empty() || type.family == TypeFamily::Unknown || type.family == TypeFamily::Numeric ||
+            type.family == TypeFamily::Null) continue;
+        const auto error = [&](const char *message) { c.report(DiagnosticCode::InvalidQueryShape, argument.origin, message); };
+        if (type.arrayDimensions || (type.family != TypeFamily::Integer && type.family != TypeFamily::Decimal) ||
+            type.bits == 1) {
+          error("GENERATE_SERIES expects tinyint, smallint, int, bigint, decimal or numeric arguments");
+          continue;
+        }
+        if (outputType.family == TypeFamily::Unknown ||
+            (outputType.family == TypeFamily::Integer && !outputType.bits && type.family == TypeFamily::Integer))
+          outputType = type;
+        if (outputType.family != type.family || (type.family == TypeFamily::Integer && outputType.bits &&
+            type.bits && outputType.bits != type.bits)) {
+          error("GENERATE_SERIES arguments must use the same SQL Server numeric type");
+          continue;
+        }
+        if (type.family != TypeFamily::Decimal) continue;
+        const auto written = argument.castType && argument.castType->name.size() == 1
+            ? asciiUpper(argument.castType->name.front()) : std::string{};
+        const auto literal = signedLiteral(argument).first->kind == ExprKind::Number;
+        const auto spelling = written == "DECIMAL" || written == "DEC" ? "DECIMAL" :
+            written == "NUMERIC" || literal ? "NUMERIC" : "";
+        if (*spelling) {
+          if (!decimalSpelling.empty() && decimalSpelling != spelling)
+            error("GENERATE_SERIES requires matching DECIMAL or NUMERIC argument types");
+          decimalSpelling = spelling;
+        }
+        if (!type.precision || !type.scale) decimalShapeKnown = false;
+        else {
+          decimalWhole = std::max(decimalWhole, *type.precision - *type.scale);
+          decimalScale = std::max(decimalScale, *type.scale);
+        }
+      }
+      if (allNull) outputType = integer(32);
+      if (outputType.family == TypeFamily::Decimal) {
+        if (decimalWhole + decimalScale > 38)
+          c.report(DiagnosticCode::InvalidQueryShape, origin, "GENERATE_SERIES combined decimal precision exceeds 38 digits");
+        outputType.precision = decimalShapeKnown ? std::optional<int>{std::max(1, decimalWhole + decimalScale)} : std::nullopt;
+        outputType.scale = decimalShapeKnown ? std::optional<int>{decimalScale} : std::nullopt;
+      }
+      outputType.nullability = Nullability::Unknown;
+      add("value", std::move(outputType));
       if (count == 3) {
         const auto &step = m.expressions.at(function.arguments[2]);
         const auto *literal = signedLiteral(step).first;

@@ -124,6 +124,7 @@ std::optional<MinimumVersion> featureVersion(DialectProfile profile, SqlFeature 
       return Version::Oracle26ai;
     break;
   case SqlFeature::SqlServerNamedWindows:
+  case SqlFeature::SqlServerGenerateSeries:
     if (profile.dialect == Dialect::SQLServer && profile.extension == SqlExtension::None)
       return Version::SqlServerCompatibility160;
     break;

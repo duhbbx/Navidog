@@ -8811,6 +8811,9 @@ class Completer {
         for (const auto kind : {SqlServerRowFunction::OpenJson, SqlServerRowFunction::StringSplit,
                                 SqlServerRowFunction::GenerateSeries, SqlServerRowFunction::ContainsTable,
                                 SqlServerRowFunction::FreeTextTable}) {
+          if (kind == SqlServerRowFunction::GenerateSeries &&
+              featureStatus(dialect, options.language, SqlFeature::SqlServerGenerateSeries) != FeatureStatus::Available)
+            continue;
           const std::string name(sqlServerRowFunctionName(kind));
           call(name, name, "SQL Server table-valued function", CompletionKind::Function, 115);
         }

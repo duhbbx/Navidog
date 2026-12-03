@@ -389,6 +389,12 @@ TableSource Parser::sqlServerTableFunctionSource() {
     for (const auto kind : {SqlServerRowFunction::OpenJson, SqlServerRowFunction::StringSplit, SqlServerRowFunction::GenerateSeries})
       if (spelling == sqlServerRowFunctionName(kind)) function->kind = kind;
   }
+  if (function->kind == SqlServerRowFunction::GenerateSeries &&
+      featureStatus(context_.dialect, context_.options, SqlFeature::SqlServerGenerateSeries) != FeatureStatus::Available) {
+    context_.report(DiagnosticCode::UnsupportedVersion, source.name.front().range,
+                    "GENERATE_SERIES requires SQL Server 2022 and database compatibility level 160");
+    throw ParseFailure{};
+  }
   expect("(");
   if (sqlServerRankedFullText(function->kind)) {
     sqlServerFullTextTableArguments(*function);

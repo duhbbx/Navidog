@@ -2,6 +2,7 @@
 #include "db2_registers.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "postgres_temporal_constraints.hpp"
+#include "sqlserver_syntax.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
 #include <charconv>
@@ -108,39 +109,6 @@ SqlType pgNumericLiteral(std::string_view spelling, bool negative = false) {
     type.family = TypeFamily::Integer;
     type.bits = magnitude <= max32 + negative ? 32 : 64;
     type.unsignedInteger = false;
-  }
-  return type;
-}
-SqlType tsqlNumericLiteral(std::string_view spelling) {
-  if (!spelling.empty() && spelling.front() == '-') spelling.remove_prefix(1);
-  SqlType type;
-  type.nullability = Nullability::NotNull;
-  if (spelling.find_first_of("eE") != std::string_view::npos) {
-    type.family = TypeFamily::Floating;
-    type.bits = 64;
-    return type;
-  }
-  const auto dot = spelling.find('.');
-  if (dot == std::string_view::npos) {
-    std::int32_t value = 0;
-    const auto *end = spelling.data() + spelling.size();
-    const auto parsed = std::from_chars(spelling.data(), end, value);
-    if (parsed.ec == std::errc{} && parsed.ptr == end) {
-      type.family = TypeFamily::Integer;
-      type.bits = 32;
-      type.unsignedInteger = false;
-      return type;
-    }
-  }
-  type.family = TypeFamily::Decimal;
-  type.unsignedInteger = false;
-  const auto whole = spelling.substr(0, dot);
-  const auto first = whole.find_first_not_of('0');
-  const auto scale = dot == std::string_view::npos ? 0 : spelling.size() - dot - 1;
-  const auto precision = scale + (first == std::string_view::npos ? 0 : whole.size() - first);
-  if (precision <= 38) {
-    type.precision = std::max(1, static_cast<int>(precision));
-    type.scale = static_cast<int>(scale);
   }
   return type;
 }
@@ -1495,7 +1463,7 @@ class Inference {
         type = pgNumericLiteral(e.value);
         if (type.family == TypeFamily::Decimal) e.type = ValueType::Decimal;
       } else if (c.dialect == Dialect::SQLServer) {
-        type = tsqlNumericLiteral(e.value);
+        type = sqlServerNumericLiteral(e.value);
         e.type = valueCategory(type);
       } else if (c.dialect == Dialect::MySQL) {
         type = mysqlNumericLiteral(e.value);
@@ -1621,9 +1589,14 @@ class Inference {
           type.unsignedInteger = false;
         }
       }
-      if (c.dialect == Dialect::SQLServer && e.value == "-" && tsqlNumericRank(type) == 1) {
-        type.bits = 16;
-        type.unsignedInteger = false;
+      if (c.dialect == Dialect::SQLServer && e.value == "-" && e.operands.size() == 1) {
+        const auto &inner = q.expressions.at(e.operands.front());
+        if (inner.kind == ExprKind::Number) {
+          type = sqlServerNumericLiteral(inner.value, true);
+        } else if (tsqlNumericRank(type) == 1) {
+          type.bits = 16;
+          type.unsignedInteger = false;
+        }
       }
       break;
     case ExprKind::LikeEscape: {

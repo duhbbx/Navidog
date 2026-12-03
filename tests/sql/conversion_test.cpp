@@ -2466,6 +2466,41 @@ END;
       require(!compile(pg,"SELECT n FROM generate_series(1) s(n)")->ok(),"series accepted one argument");
       bad(pg,my,series);
     }
+    {
+      constexpr auto mssql = Dialect::SQLServer;
+      const auto output = [&](const std::string &source) {
+        const auto compilation = compile(mssql, source);
+        require(compilation->ok(), ("valid SQL Server series failed: " + source).c_str());
+        const auto &query = compilation->model.at(compilation->model.roots.back() - 1);
+        return *query.tables.front().definition->columns.front().sqlType;
+      };
+      require(output("SELECT value FROM GENERATE_SERIES(-2147483648,-2147483647,1);").bits == 32 &&
+                  output("SELECT value FROM GENERATE_SERIES(NULL,CAST(3 AS BIGINT),NULL);").bits == 64 &&
+                  output("DECLARE @first BIGINT = 1; SELECT value FROM GENERATE_SERIES(@first,CAST(3 AS BIGINT));").bits == 64,
+              "SQL Server series lost the integer argument type or batch variable type");
+      const auto decimal = output("SELECT value FROM GENERATE_SERIES(CAST(1.1 AS DECIMAL(4,1)),"
+                                  "CAST(1.3 AS DECIMAL(4,2)),CAST(0.1 AS DECIMAL(4,1)));");
+      require(decimal.precision == 5 && decimal.scale == 2, "SQL Server series lost its combined decimal precision");
+      for (const auto *arguments : {"CAST(1 AS BIGINT),2", "1,2,CAST(1 AS SMALLINT)", "1e0,3e0,1e0",
+                                    "CAST(1 AS BIT),CAST(1 AS BIT)", "'1','3'", "1,3,0",
+                                    "1.1,3.0,CAST(0.1 AS DECIMAL(2,1))",
+                                    "CAST(1 AS DECIMAL(38,20)),CAST(3 AS DECIMAL(38,2))"})
+        require(!compile(mssql, std::string("SELECT * FROM GENERATE_SERIES(") + arguments + ");")->ok(),
+                (std::string("invalid SQL Server series argument was accepted: ") + arguments).c_str());
+      LanguageOptions older;
+      older.sqlServerMajor = 15;
+      const std::string series = "SELECT value FROM GENERATE_SERIES(1,3);";
+      require(!compile(mssql, series, older)->ok(), "SQL Server 2019 accepted GENERATE_SERIES");
+      older.sqlServerMajor = 16;
+      older.sqlServerCompatibilityLevel = 150;
+      require(!compile(mssql, series, older)->ok(), "compatibility level 150 accepted GENERATE_SERIES");
+      ConversionOptions conversion;
+      conversion.targetLanguage = older;
+      const auto converted = convertSql(mssql, mssql, series, conversion);
+      require(!converted.ok(), "SQL Server target accepted a series unavailable in its compatibility level");
+      older.sqlServerCompatibilityLevel = 160;
+      require(compile(mssql, series, older)->ok(), "SQL Server 2022 failed to bind GENERATE_SERIES");
+    }
     for (const auto dialect : {my,Dialect::MariaDB}) {
       const std::string definition="create aggregate function if not exists `sum_udf` returns int soname 'demo''lib.so';";
       const auto parsed=compile(dialect,definition);

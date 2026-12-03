@@ -1,5 +1,7 @@
 #include "parser.hpp"
+#include "sqlserver_syntax.hpp"
 #include <algorithm>
+#include <charconv>
 #include <limits>
 #include <set>
 #include <stdexcept>
@@ -24,6 +26,39 @@ std::optional<int> integer(std::string text) {
   try { const auto value=std::stoll(text);if(value < std::numeric_limits<int>::min() || value > std::numeric_limits<int>::max())return {};return int(value); }
   catch(const std::exception &){return {};}
 }
+}
+SqlType sqlServerNumericLiteral(std::string_view spelling, bool negative) {
+  SqlType type;
+  type.nullability = Nullability::NotNull;
+  if (spelling.find_first_of("eE") != std::string_view::npos) {
+    type.family = TypeFamily::Floating;
+    type.bits = 64;
+    return type;
+  }
+  const auto dot = spelling.find('.');
+  if (dot == std::string_view::npos) {
+    std::uint64_t magnitude = 0;
+    const auto *end = spelling.data() + spelling.size();
+    const auto parsed = std::from_chars(spelling.data(), end, magnitude);
+    const auto max = static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max());
+    if (parsed.ec == std::errc{} && parsed.ptr == end && magnitude <= max + negative) {
+      type.family = TypeFamily::Integer;
+      type.bits = 32;
+      type.unsignedInteger = false;
+      return type;
+    }
+  }
+  type.family = TypeFamily::Decimal;
+  type.unsignedInteger = false;
+  const auto whole = spelling.substr(0, dot);
+  const auto first = whole.find_first_not_of('0');
+  const auto scale = dot == std::string_view::npos ? 0 : spelling.size() - dot - 1;
+  const auto precision = scale + (first == std::string_view::npos ? 0 : whole.size() - first);
+  if (precision <= 38) {
+    type.precision = std::max(1, static_cast<int>(precision));
+    type.scale = static_cast<int>(scale);
+  }
+  return type;
 }
 const std::vector<std::string> &mysqlCastTypeNames() {
   static const std::vector<std::string> names={"BINARY","CHAR","NCHAR","DATE","DATETIME","DECIMAL","DOUBLE","FLOAT","JSON","REAL","SIGNED","TIME","UNSIGNED","YEAR","POINT","LINESTRING","POLYGON","MULTIPOINT","MULTILINESTRING","MULTIPOLYGON","GEOMETRYCOLLECTION"};

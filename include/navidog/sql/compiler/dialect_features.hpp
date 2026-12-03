@@ -35,6 +35,7 @@ enum class SqlFeature {
   OracleDirectDelete,
   OracleExtendedRowLockWait,
   SqlServerNamedWindows,
+  SqlServerGenerateSeries,
   SqlServerApproxPercentiles,
   SqlServerExactPercentiles,
   SqlServerStringAgg,
