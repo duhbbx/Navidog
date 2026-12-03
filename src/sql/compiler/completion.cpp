@@ -6708,6 +6708,20 @@ class Completer {
   }
   void grammar() {
     if (postgresRoleGrammar()) return;
+    if (dialect == Dialect::MySQL && options.language.extension == SqlExtension::None && qualifier.empty() && !parameterPrefix) {
+      if (nameSite.mySqlAccountManagement) {
+        if (!quotedPrefix) keywordChoices = std::move(nameSite.keywords);
+        expect = Expect::FixedKeywords;
+        punctuationCompletion = true;
+        return;
+      }
+      if (before.size() == 1 && !quotedPrefix && (wordAt(before, 0, "CREATE") || wordAt(before, 0, "ALTER") ||
+          wordAt(before, 0, "DROP") || wordAt(before, 0, "RENAME"))) {
+        add("USER", "USER ", "MySQL account", CompletionKind::Keyword, 145);
+        if (options.language.mySqlAtLeast(8, 0, 11) && (wordAt(before, 0, "CREATE") || wordAt(before, 0, "DROP")))
+          add("ROLE", "ROLE ", "MySQL role", CompletionKind::Keyword, 145);
+      }
+    }
     if (nameSite.postgresPeriodAvailable && !quotedPrefix)
       add("PERIOD", "PERIOD ", "PostgreSQL temporal foreign-key column", CompletionKind::Keyword, 150);
     if (dialect == Dialect::Oracle && options.language.extension == SqlExtension::None) {

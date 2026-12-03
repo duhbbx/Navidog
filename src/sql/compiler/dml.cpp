@@ -106,6 +106,9 @@ Statement Parser::statement(bool nested) {
     } else if (oracleSynonymAhead()) {
       if (!ctes.empty() || nested) fail("Oracle synonym changes require a standalone statement");
       s = oracleSynonymStatement();
+    } else if (mySqlAccountAhead()) {
+      if (!ctes.empty() || nested) fail("MySQL account changes require a standalone statement");
+      s = mySqlAccountStatement();
     } else if (context_.dialect == Dialect::SQLServer && at("UPDATE") && at("STATISTICS", 1)) {
       if (!ctes.empty()) fail("WITH cannot precede UPDATE STATISTICS");
       s = sqlServerUpdateStatistics();

@@ -422,7 +422,7 @@ private:
   const std::string &s;
   bool mysql, pg, oracle, mssql, sqlite, opaqueComments, recoverSymbols;
   enum class RolePrefix {
-    Start, Set, SetDefault, Accounts, Create, CreateOr, Definition, DefinitionAlgorithm,
+    Start, Set, SetDefault, Accounts, AccountAction, Create, CreateOr, Definition, DefinitionAlgorithm,
     DefinitionAlgorithmValue, Definer, Other
   };
   RolePrefix rolePrefix = RolePrefix::Start;
@@ -542,6 +542,12 @@ private:
           rolePrefix = RolePrefix::Create;
         else if (rolePrefix == RolePrefix::Start && keyword == "ALTER")
           rolePrefix = RolePrefix::Definition;
+        else if (c.dialect == Dialect::MySQL && rolePrefix == RolePrefix::Start && (keyword == "DROP" || keyword == "RENAME"))
+          rolePrefix = RolePrefix::AccountAction;
+        else if (c.dialect == Dialect::MySQL &&
+                 (rolePrefix == RolePrefix::Create || rolePrefix == RolePrefix::Definition || rolePrefix == RolePrefix::AccountAction) &&
+                 (keyword == "USER" || keyword == "ROLE"))
+          rolePrefix = RolePrefix::Accounts;
         else if ((rolePrefix == RolePrefix::Create || rolePrefix == RolePrefix::Definition) &&
                  keyword == "ALGORITHM")
           rolePrefix = RolePrefix::DefinitionAlgorithm;

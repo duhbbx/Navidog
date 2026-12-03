@@ -564,6 +564,64 @@ int main() {
     }
 
     {
+      constexpr auto mysql = Dialect::MySQL;
+      const std::string source = "CREATE ROLE IF NOT EXISTS 'reader'@'%'; "
+          "create user if not exists 'writer'@'localhost' identified with caching_sha2_password by 'sample_one', "
+          "'reviewer'@'localhost' identified by 'sample_two' DEFAULT ROLE 'reader'@'%' "
+          "REQUIRE ISSUER '/CN=Issuer' SUBJECT '/CN=Subject' WITH MAX_USER_CONNECTIONS 3 MAX_USER_CONNECTIONS 4 "
+          "PASSWORD EXPIRE INTERVAL 90 DAY PASSWORD HISTORY 5 PASSWORD HISTORY 6 PASSWORD REQUIRE CURRENT OPTIONAL "
+          "FAILED_LOGIN_ATTEMPTS 2 PASSWORD_LOCK_TIME UNBOUNDED ACCOUNT LOCK ATTRIBUTE '{\"team\":\"sql\"}'; "
+          "ALTER USER 'writer'@'localhost' IDENTIFIED BY 'sample_new' REPLACE 'sample_previous' RETAIN CURRENT PASSWORD; "
+          "ALTER USER 'writer'@'localhost' DISCARD OLD PASSWORD; "
+          "ALTER USER 'reviewer'@'localhost' DEFAULT ROLE NONE; "
+          "RENAME USER 'writer'@'localhost' TO 'writer_new'@'localhost'; "
+          "DROP USER IF EXISTS 'writer_new'@'localhost','reviewer'@'localhost'; DROP ROLE IF EXISTS reader;";
+      const auto typed = compile(mysql, source);
+      require(typed->ok() && typed->model.queries.at(1).mySqlAccount &&
+                  typed->model.queries.at(1).transactionEffect == TransactionEffect::ImplicitCommit,
+              "MySQL accounts were not represented as typed administrative DDL");
+      for (const auto &dump : {dumpAST(*typed), dumpModel(*typed)})
+        require(dump.find("mySqlAccount") != std::string::npos && dump.find("[redacted]") != std::string::npos &&
+                    dump.find("sample_") == std::string::npos, "account SQL dump exposed an authentication secret");
+      const auto rebuilt = good(mysql, mysql, source);
+      require(rebuilt.sql.find("'writer'@'localhost'") != std::string::npos &&
+                  rebuilt.sql.find("REQUIRE ISSUER '/CN=Issuer' AND SUBJECT '/CN=Subject'") != std::string::npos &&
+                  rebuilt.sql.find("MAX_USER_CONNECTIONS 3 MAX_USER_CONNECTIONS 4") != std::string::npos &&
+                  rebuilt.sql.find("PASSWORD HISTORY 5 PASSWORD HISTORY 6") != std::string::npos &&
+                  rebuilt.sql.find("REPLACE 'sample_previous' RETAIN CURRENT PASSWORD") != std::string::npos &&
+                  rebuilt.modelJson.find("sample_") == std::string::npos && checkSqlScript(mysql, rebuilt.sql).ok(),
+              "native account regeneration changed ordering, escaping or authentication semantics");
+      const auto formatted = formatSql(mysql, source);
+      require(formatted.ok() && formatted.syntaxSupported && formatted.sql.find("'writer'@'localhost'") != std::string::npos &&
+                  checkSqlScript(mysql, formatted.sql).ok(), "formatter changed the MySQL account token boundaries");
+      bad(mysql, Dialect::PostgreSQL, "CREATE USER writer IDENTIFIED BY 'sample_one';");
+      bad(mysql, Dialect::MariaDB, "ALTER USER writer PASSWORD REQUIRE CURRENT;");
+      require(checkSqlScript(mysql, "CREATE USER u IDENTIFIED WITH custom_plugin AS X'4142'; "
+                                    "ALTER USER USER() IDENTIFIED BY RANDOM PASSWORD; "
+                                    "CREATE USER IF NOT EXISTS CURRENT_USER();").ok(), "native authentication variant was rejected");
+      const auto factors = good(mysql, mysql, "CREATE USER u IDENTIFIED BY 'sample_1' AND IDENTIFIED WITH second_plugin "
+                                             "AS X'4142' AND IDENTIFIED BY RANDOM PASSWORD;");
+      require(factors.sql.find("AND IDENTIFIED WITH 'second_plugin' AS X'4142'") != std::string::npos &&
+                  factors.modelJson.find("4142") == std::string::npos, "multifactor plugin credential did not round-trip privately");
+      for (const auto *invalid : {"CREATE USER u REQUIRE SSL AND X509;", "CREATE USER u ATTRIBUTE '[1]';",
+                                  "CREATE USER u PASSWORD EXPIRE INTERVAL 0 DAY;", "CREATE USER u FAILED_LOGIN_ATTEMPTS 32768;",
+                                  "CREATE USER u PASSWORD_LOCK_TIME 32768;", "DROP ROLE CURRENT_USER;",
+                                  "ALTER USER a,b DEFAULT ROLE NONE;", "CREATE ROLE a IDENTIFIED BY 'sample_one';"})
+        require(!checkSqlScript(mysql, invalid).ok(), "malformed account statement passed");
+      LanguageOptions v57;
+      v57.mySqlVersion = MySqlVersion{5, 7, 44};
+      require(checkSqlScript(mysql, "CREATE USER u IDENTIFIED BY PASSWORD '*LEGACY';", v57).ok() &&
+                  !checkSqlScript(mysql, "CREATE ROLE reader;", v57).ok(), "MySQL 5.7 account grammar was misclassified");
+      ConversionOptions version;
+      version.targetLanguage.emplace().mySqlVersion = MySqlVersion{8, 0, 17};
+      require(!convertSql(mysql, mysql, "CREATE USER u IDENTIFIED BY RANDOM PASSWORD;", version).ok(),
+              "the target version guard accepted random password generation on MySQL 8.0.17");
+      version.targetLanguage->mySqlVersion = MySqlVersion{9, 0, 0};
+      require(!convertSql(mysql, mysql, "CREATE USER u IDENTIFIED WITH mysql_native_password BY 'sample_one';", version).ok(),
+              "a removed authentication plugin was emitted to MySQL 9.0");
+    }
+
+    {
       constexpr auto mssql = Dialect::SQLServer;
       const std::string declaration = "DECLARE @start INT = 2, @amount DECIMAL(8,2), @word NVARCHAR(20) = N'起点'; ";
       const auto script = declaration + "DECLARE @next AS INT = @start + 1; "

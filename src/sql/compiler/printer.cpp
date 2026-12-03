@@ -1951,6 +1951,123 @@ class Printer {
       break;
     }
   }
+  void mySqlAccountAuthentication(const MySqlAuthentication &auth) {
+    using Method = MySqlAuthenticationMethod;
+    if (auth.method == Method::DiscardOldPassword) {
+      put(" DISCARD OLD PASSWORD");
+      return;
+    }
+    put(" IDENTIFIED");
+    if (auth.plugin) {
+      put(" WITH ");
+      literal(*auth.plugin);
+    }
+    if (auth.method == Method::RandomPassword) {
+      put(" BY RANDOM PASSWORD");
+    } else if (auth.method != Method::Plugin) {
+      if (!auth.credential) fail("missing MySQL authentication value", DiagnosticCode::InvalidQueryShape);
+      put(auth.method == Method::PluginCredential ? " AS " : auth.method == Method::LegacyHash ? " BY PASSWORD " : " BY ");
+      if (auth.binaryCredential) {
+        if (!mySqlBinaryLiteral(*auth.credential)) fail("invalid binary MySQL authentication value");
+        put(*auth.credential);
+      } else literal(*auth.credential);
+    }
+    if (auth.priorPassword) {
+      put(" REPLACE ");
+      literal(*auth.priorPassword);
+    }
+    if (auth.retainPassword) put(" RETAIN CURRENT PASSWORD");
+  }
+  void mySqlAccountManagement(const ModelStatement &q) {
+    if (dialect != Dialect::MySQL || program.sourceDialect != dialect || !q.mySqlAccount)
+      fail("account changes require MySQL's native authentication and authorization semantics");
+    using Action = MySqlAccountAction;
+    using Tls = MySqlTlsRequirement;
+    using Resource = MySqlAccountResource;
+    using Policy = MySqlPasswordPolicy;
+    using Value = MySqlPolicyValue;
+    const auto &command = *q.mySqlAccount;
+    switch (command.action) {
+    case Action::CreateUser: put("CREATE USER "); break;
+    case Action::AlterUser: put("ALTER USER "); break;
+    case Action::DropUser: put("DROP USER "); break;
+    case Action::RenameUser: put("RENAME USER "); break;
+    case Action::CreateRole: put("CREATE ROLE "); break;
+    case Action::DropRole: put("DROP ROLE "); break;
+    }
+    if (command.guarded)
+      put(command.action == Action::CreateUser || command.action == Action::CreateRole ? "IF NOT EXISTS " : "IF EXISTS ");
+    separated(command.targets, [&](const MySqlAccountManagement::Target &target) {
+      if (target.currentSessionFunction) put("USER()");
+      else mySqlAccount(target.account);
+      if (target.renameTo) {
+        put(" TO ");
+        mySqlAccount(*target.renameTo);
+      }
+      for (std::size_t i = 0; i < target.authentication.size(); ++i) {
+        if (i) put(" AND");
+        mySqlAccountAuthentication(target.authentication[i]);
+      }
+      if (target.initialAuthentication) {
+        put(" INITIAL AUTHENTICATION");
+        mySqlAccountAuthentication(*target.initialAuthentication);
+      }
+    });
+    if (command.defaultRoleMode) {
+      put(" DEFAULT ROLE ");
+      mySqlRoleSelection(*command.defaultRoleMode, command.defaultRoles);
+    }
+    if (!command.tls.empty()) put(" REQUIRE ");
+    for (std::size_t i = 0; i < command.tls.size(); ++i) {
+      if (i) put(" AND ");
+      const auto &rule = command.tls[i];
+      switch (rule.kind) {
+      case Tls::None: put("NONE"); break;
+      case Tls::Ssl: put("SSL"); break;
+      case Tls::X509: put("X509"); break;
+      case Tls::Cipher: put("CIPHER "); literal(rule.value); break;
+      case Tls::Issuer: put("ISSUER "); literal(rule.value); break;
+      case Tls::Subject: put("SUBJECT "); literal(rule.value); break;
+      }
+    }
+    if (!command.resources.empty()) put(" WITH");
+    for (const auto &rule : command.resources) {
+      switch (rule.kind) {
+      case Resource::QueriesPerHour: put(" MAX_QUERIES_PER_HOUR "); break;
+      case Resource::UpdatesPerHour: put(" MAX_UPDATES_PER_HOUR "); break;
+      case Resource::ConnectionsPerHour: put(" MAX_CONNECTIONS_PER_HOUR "); break;
+      case Resource::UserConnections: put(" MAX_USER_CONNECTIONS "); break;
+      }
+      put(std::to_string(rule.count));
+    }
+    for (const auto &rule : command.passwordPolicy) {
+      switch (rule.kind) {
+      case Policy::Expire: put(" PASSWORD EXPIRE"); break;
+      case Policy::History: put(" PASSWORD HISTORY"); break;
+      case Policy::ReuseInterval: put(" PASSWORD REUSE INTERVAL"); break;
+      case Policy::RequireCurrent: put(" PASSWORD REQUIRE CURRENT"); break;
+      case Policy::FailedLoginAttempts: put(" FAILED_LOGIN_ATTEMPTS"); break;
+      case Policy::LockTime: put(" PASSWORD_LOCK_TIME"); break;
+      case Policy::AccountLock: put(" ACCOUNT"); break;
+      }
+      switch (rule.value) {
+      case Value::Unspecified: break;
+      case Value::Default: put(" DEFAULT"); break;
+      case Value::Never: put(" NEVER"); break;
+      case Value::Optional: put(" OPTIONAL"); break;
+      case Value::Unbounded: put(" UNBOUNDED"); break;
+      case Value::Lock: put(" LOCK"); break;
+      case Value::Unlock: put(" UNLOCK"); break;
+      case Value::Count:
+        put(rule.kind == Policy::Expire ? " INTERVAL " : " ");
+        put(std::to_string(rule.count));
+        if (rule.kind == Policy::Expire || rule.kind == Policy::ReuseInterval) put(" DAY");
+        break;
+      }
+    }
+    if (command.comment) { put(" COMMENT "); literal(*command.comment); }
+    if (command.attribute) { put(" ATTRIBUTE "); literal(*command.attribute); }
+  }
   void table(const ModelStatement &q, std::size_t index) {
     if (index >= q.tables.size())
       fail("invalid table reference", DiagnosticCode::InvalidQueryShape);
@@ -4244,6 +4361,9 @@ public:
     }
     case StatementKind::PostgresRole:
       postgresRole(q);
+      break;
+    case StatementKind::MySqlAccount:
+      mySqlAccountManagement(q);
       break;
     case StatementKind::OracleSynonym: {
       if (!oracle() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !q.oracleSynonym)

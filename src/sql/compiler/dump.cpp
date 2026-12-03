@@ -1346,6 +1346,72 @@ void mySqlAccountsJson(std::ostream &out, const std::vector<RoleAccount> &accoun
   }
   out << ']';
 }
+void mySqlAccountManagementJson(std::ostream &out, const std::shared_ptr<const MySqlAccountManagement> &command) {
+  if (!command) return;
+  const auto authentication = [&](const MySqlAuthentication &value) {
+    out << "{\"method\":" << int(value.method);
+    if (value.plugin) out << ",\"plugin\":" << json(*value.plugin);
+    if (value.credential) out << ",\"credential\":\"[redacted]\"";
+    if (value.priorPassword) out << ",\"priorPassword\":\"[redacted]\"";
+    if (value.retainPassword) out << ",\"retainPassword\":true";
+    out << ",\"range\":";
+    range(out, value.origin);
+    out << '}';
+  };
+  out << ",\"mySqlAccount\":{\"action\":" << int(command->action)
+      << ",\"guarded\":" << (command->guarded ? "true" : "false") << ",\"targets\":[";
+  for (std::size_t i = 0; i < command->targets.size(); ++i) {
+    if (i) out << ',';
+    const auto &target = command->targets[i];
+    out << "{\"account\":";
+    mySqlAccountJson(out, target.account);
+    if (target.currentSessionFunction) out << ",\"currentSessionFunction\":true";
+    if (target.renameTo) {
+      out << ",\"renameTo\":";
+      mySqlAccountJson(out, *target.renameTo);
+    }
+    out << ",\"authentication\":[";
+    for (std::size_t factor = 0; factor < target.authentication.size(); ++factor) {
+      if (factor) out << ',';
+      authentication(target.authentication[factor]);
+    }
+    out << ']';
+    if (target.initialAuthentication) {
+      out << ",\"initialAuthentication\":";
+      authentication(*target.initialAuthentication);
+    }
+    out << '}';
+  }
+  out << ']';
+  if (command->defaultRoleMode) {
+    out << ",\"defaultRoleMode\":" << int(*command->defaultRoleMode) << ",\"defaultRoles\":";
+    mySqlAccountsJson(out, command->defaultRoles);
+  }
+  out << ",\"tls\":[";
+  for (std::size_t i = 0; i < command->tls.size(); ++i) {
+    if (i) out << ',';
+    const auto &rule = command->tls[i];
+    out << "{\"kind\":" << int(rule.kind) << ",\"value\":" << json(rule.value) << '}';
+  }
+  out << "],\"resources\":[";
+  for (std::size_t i = 0; i < command->resources.size(); ++i) {
+    if (i) out << ',';
+    const auto &rule = command->resources[i];
+    out << "{\"kind\":" << int(rule.kind) << ",\"count\":" << rule.count << '}';
+  }
+  out << "],\"passwordPolicy\":[";
+  for (std::size_t i = 0; i < command->passwordPolicy.size(); ++i) {
+    if (i) out << ',';
+    const auto &rule = command->passwordPolicy[i];
+    out << "{\"kind\":" << int(rule.kind) << ",\"value\":" << int(rule.value);
+    if (rule.value == MySqlPolicyValue::Count) out << ",\"count\":" << rule.count;
+    out << '}';
+  }
+  out << ']';
+  if (command->comment) out << ",\"hasComment\":true";
+  if (command->attribute) out << ",\"hasAttribute\":true";
+  out << '}';
+}
 void roleJson(std::ostream &out, const std::optional<RoleControl> &role) {
   out << ",\"role\":";
   if (!role) {
@@ -2712,6 +2778,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   postgresExtensionJson(out, c, s.postgresExtension, [&](const auto &n) { names(out, c, n); });
   postgresPrivilegeJson(out, c, s.postgresPrivilege, [&](const auto &n) { names(out, c, n); });
   mySqlPrivilegeJson(out, s.mySqlPrivilege, [&](const auto &n) { names(out, c, n); });
+  mySqlAccountManagementJson(out, s.mySqlAccount);
   sqlServerPermissionJson(out, s.sqlServerPermission, [&](const auto &n) { names(out, c, n); });
   sqlServerSetJson(out, s.sqlServerSet);
   oraclePrivilegeJson(out, s.oraclePrivilege, [&](const auto &n) { names(out, c, n); });
@@ -3023,6 +3090,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     postgresExtensionJson(out, c, m.postgresExtension, [&](const auto &n) { strings(out, n); });
     postgresPrivilegeJson(out, c, m.postgresPrivilege, [&](const auto &n) { strings(out, n); });
     mySqlPrivilegeJson(out, m.mySqlPrivilege, [&](const auto &n) { strings(out, n); });
+    mySqlAccountManagementJson(out, m.mySqlAccount);
     sqlServerPermissionJson(out, m.sqlServerPermission, [&](const auto &n) { strings(out, n); });
     sqlServerSetJson(out, m.sqlServerSet);
     oraclePrivilegeJson(out, m.oraclePrivilege, [&](const auto &n) { strings(out, n); });

@@ -641,6 +641,10 @@ public:
       m.transactionEffect = TransactionEffect::ImplicitCommit;
       validateMySqlPrivilege(c, m, catalog);
     }
+    if (s.mySqlAccount) {
+      m.mySqlAccount = s.mySqlAccount;
+      m.transactionEffect = TransactionEffect::ImplicitCommit;
+    }
     if (s.tiDbRecovery) {
       using Action = TiDbRecoveryAction;
       const auto &syntax = *s.tiDbRecovery;

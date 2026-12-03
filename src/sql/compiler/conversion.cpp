@@ -1246,6 +1246,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         errors.push_back({DiagnosticCode::UnsupportedVersion, synonym.nameOrigin,
                           "Oracle synonym SHARING requires an Oracle Database 12c or later target"});
     }
+    if (q.mySqlAccount && target != Dialect::MySQL)
+      issue(errors, q.origin, "MySQL accounts require an explicit target authentication and authorization policy");
     for (auto &lock : q.rowLocks) {
       if (target != source)
         issue(errors, lock.origin, "target has no proven equivalent for the source row locking semantics");

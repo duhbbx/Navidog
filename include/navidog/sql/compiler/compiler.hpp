@@ -898,7 +898,7 @@ enum class StatementKind {
   SqlServerDeclareScalar,
   SqlServerAssignScalar,
   PostgresRole,
-  OracleSynonym
+  OracleSynonym, MySqlAccount
 };
 
 enum class SqlServerSetOption {
@@ -1310,6 +1310,49 @@ struct RoleControl {
   RoleScope scope = RoleScope::Session;
   RoleMode mode = RoleMode::Named;
   std::vector<RoleAccount> roles, recipients;
+};
+enum class MySqlAccountAction { CreateUser, AlterUser, DropUser, RenameUser, CreateRole, DropRole };
+enum class MySqlAuthenticationMethod { Plugin, Password, RandomPassword, PluginCredential, LegacyHash, DiscardOldPassword };
+struct MySqlAuthentication {
+  MySqlAuthenticationMethod method = MySqlAuthenticationMethod::Plugin;
+  std::optional<std::string> plugin, credential, priorPassword;
+  SourceRange origin, pluginOrigin;
+  bool binaryCredential = false, retainPassword = false;
+};
+enum class MySqlTlsRequirement { None, Ssl, X509, Cipher, Issuer, Subject };
+enum class MySqlAccountResource { QueriesPerHour, UpdatesPerHour, ConnectionsPerHour, UserConnections };
+enum class MySqlPasswordPolicy { Expire, History, ReuseInterval, RequireCurrent, FailedLoginAttempts, LockTime, AccountLock };
+enum class MySqlPolicyValue { Unspecified, Count, Default, Never, Optional, Unbounded, Lock, Unlock };
+struct MySqlAccountManagement {
+  struct Target {
+    RoleAccount account;
+    std::optional<RoleAccount> renameTo;
+    std::vector<MySqlAuthentication> authentication;
+    std::optional<MySqlAuthentication> initialAuthentication;
+    bool currentSessionFunction = false;
+  };
+  struct TlsRule {
+    MySqlTlsRequirement kind;
+    std::string value;
+  };
+  struct ResourceRule {
+    MySqlAccountResource kind;
+    std::uint64_t count;
+  };
+  struct PolicyRule {
+    MySqlPasswordPolicy kind;
+    MySqlPolicyValue value = MySqlPolicyValue::Unspecified;
+    std::uint64_t count = 0;
+  };
+  MySqlAccountAction action = MySqlAccountAction::CreateUser;
+  bool guarded = false;
+  std::vector<Target> targets;
+  std::optional<RoleMode> defaultRoleMode;
+  std::vector<RoleAccount> defaultRoles;
+  std::vector<TlsRule> tls;
+  std::vector<ResourceRule> resources;
+  std::vector<PolicyRule> passwordPolicy;
+  std::optional<std::string> comment, attribute;
 };
 enum class MySqlPrivilegeScope { CurrentDatabase, Database, Global, Table, Function, Procedure };
 enum class MySqlPrivilegeForm { Objects, Roles, Proxy, RevokeAll };
@@ -2566,6 +2609,7 @@ struct Statement {
   std::shared_ptr<const BasicPgPrivilegeChange<NamePart, QualifiedName>> postgresPrivilege = {};
   std::shared_ptr<const BasicOraclePrivilegeChange<NamePart, QualifiedName>> oraclePrivilege = {};
   std::shared_ptr<const BasicMySqlPrivilegeChange<NamePart, QualifiedName>> mySqlPrivilege = {};
+  std::shared_ptr<const MySqlAccountManagement> mySqlAccount = {};
   std::shared_ptr<const SqlServerPermissionSyntax> sqlServerPermission = {};
   std::shared_ptr<const SqlServerSet> sqlServerSet = {};
   std::shared_ptr<const std::vector<SqlServerScalarDeclaration>> sqlServerScalarDeclarations = {};
@@ -3110,6 +3154,7 @@ struct ModelStatement {
   std::shared_ptr<const BasicPgPrivilegeChange<std::string, std::vector<std::string>>> postgresPrivilege = {};
   std::shared_ptr<const BasicOraclePrivilegeChange<std::string, std::vector<std::string>>> oraclePrivilege = {};
   std::shared_ptr<const BasicMySqlPrivilegeChange<std::string, std::vector<std::string>>> mySqlPrivilege = {};
+  std::shared_ptr<const MySqlAccountManagement> mySqlAccount = {};
   std::shared_ptr<const ModelSqlServerPermission> sqlServerPermission = {};
   std::shared_ptr<const SqlServerSet> sqlServerSet = {};
   std::shared_ptr<const std::vector<ModelSqlServerScalarDeclaration>> sqlServerScalarDeclarations = {};

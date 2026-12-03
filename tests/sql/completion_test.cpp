@@ -69,6 +69,20 @@ int main() {
       expect(complete(mysql, "SET @'search-key' = 1; SELECT @search|"), "@`search-key`", CompletionKind::Variable);
       const auto absent = complete(mysql, "SELECT @search|; SET @'search-key' = 1;");
       check(!find(absent, "@`search-key`", CompletionKind::Variable), "MySQL session variable leaked backwards in the script");
+      expect(complete(mysql, "CREATE US|"), "USER", CompletionKind::Keyword);
+      expect(complete(mysql, "CREATE RO|"), "ROLE", CompletionKind::Keyword);
+      expect(complete(mysql, "CREATE USER reader IDENTIFIED W|"), "WITH", CompletionKind::Keyword);
+      expect(complete(mysql, "CREATE USER reader IDENTIFIED WITH cach|"), "caching_sha2_password", CompletionKind::Keyword);
+      expect(complete(mysql, "CREATE USER reader IDENTIFIED BY RA|"), "RANDOM PASSWORD", CompletionKind::Keyword);
+      expect(complete(mysql, "ALTER USER reader REQU|"), "REQUIRE", CompletionKind::Keyword);
+      expect(complete(mysql, "ALTER USER reader REQUIRE XI|"), "X509", CompletionKind::Keyword);
+      expect(complete(mysql, "ALTER USER reader WITH MAX_U|"), "MAX_USER_CONNECTIONS", CompletionKind::Keyword);
+      expect(complete(mysql, "ALTER USER reader PASSWORD HIS|"), "HISTORY", CompletionKind::Keyword);
+      CompletionOptions older;
+      older.language.mySqlVersion = MySqlVersion{8, 0, 17};
+      const std::string incomplete = "CREATE USER reader IDENTIFIED BY RA";
+      check(!find(completeSql(mysql, incomplete, incomplete.size(), nullptr, {}, older), "RANDOM PASSWORD", CompletionKind::Keyword),
+            "MySQL 8.0.17 offered newer random-password syntax");
     }
     {
       constexpr auto pg = Dialect::PostgreSQL;
