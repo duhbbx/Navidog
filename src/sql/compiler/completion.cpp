@@ -6979,9 +6979,9 @@ class Completer {
       }
       return;
     }
-    if (nameSite.postgresPartitionColumns) {
+    if (nameSite.partitionKeyColumns) {
       expect = Expect::ColumnList;
-      listColumns = *nameSite.postgresPartitionColumns;
+      listColumns = *nameSite.partitionKeyColumns;
       columnListDetail = "partition key column declared in this table";
       return;
     }

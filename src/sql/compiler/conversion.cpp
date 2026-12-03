@@ -2,6 +2,7 @@
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "mysql_online_ddl.hpp"
 #include "oracle_grouping.hpp"
+#include "oracle_partition.hpp"
 #include "navidog/sql/compiler/script_context.hpp"
 #include "parser.hpp"
 #include "sql_literal.hpp"
@@ -1417,6 +1418,23 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     if (q.ddl && q.ddl->mysqlSpecialIndex && source != target)
       issue(errors, q.ddl->mysqlSpecialIndex->origin,
             "FULLTEXT and SPATIAL indexes need an explicit target access method and parser mapping");
+    if (q.ddl && q.ddl->oraclePartition) {
+      const auto &partition = *q.ddl->oraclePartition;
+      if (source != target)
+        issue(errors, partition.origin, "Oracle partition layout requires a target policy for boundaries, storage and row movement");
+      else {
+        const auto multiColumnList = [](const auto &key) {
+          return key.method == OraclePartitionMethod::List && key.columns.size() > 1;
+        };
+        if ((!targetLanguage.oracleAtLeast(11) &&
+             (partition.key.method == OraclePartitionMethod::System || partition.interval)) ||
+            (!supportsOracleMultiColumnList(targetLanguage) &&
+             (partition.automaticList || multiColumnList(partition.key) ||
+              (partition.subpartitionKey && multiColumnList(*partition.subpartitionKey)))))
+          errors.push_back({DiagnosticCode::UnsupportedVersion, partition.origin,
+                            "Oracle target version cannot represent this partition layout"});
+      }
+    }
     if (q.ddl && q.ddl->oracleDomainIndex && source != target)
       issue(errors, q.ddl->oracleDomainIndex->origin,
             "Oracle domain indexes require an explicit mapping of the target access method and cartridge parameters");

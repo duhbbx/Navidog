@@ -2092,6 +2092,44 @@ template <class Name, class Qualified> struct BasicOracleDomainIndex {
   bool local = false, online = false, unusable = false;
   SourceRange origin;
 };
+enum class OraclePartitionMethod { Range, List, Hash, System };
+std::string_view oraclePartitionMethodName(OraclePartitionMethod);
+struct OraclePartitionBound {
+  ExprId expression = 0;
+  bool maximum = false;
+  SourceRange origin;
+};
+template<class Name> struct OraclePartitionQuantity {
+  std::uint32_t count = 0;
+  std::vector<Name> tablespaces;
+};
+template<class Name> struct OraclePartitionDescriptor {
+  std::optional<Name> name, tablespace;
+  std::vector<std::vector<OraclePartitionBound>> bounds;
+  bool defaultPartition = false;
+  SourceRange origin;
+};
+template<class Name> struct OracleTablePartitionDescriptor : OraclePartitionDescriptor<Name> {
+  std::optional<OraclePartitionQuantity<Name>> subpartitionQuantity;
+  std::vector<OraclePartitionDescriptor<Name>> subpartitions;
+};
+template<class Name> struct OraclePartitionKey {
+  OraclePartitionMethod method = OraclePartitionMethod::Range;
+  std::vector<Name> columns;
+  SourceRange origin;
+};
+template<class Name> struct BasicOraclePartitionSpec {
+  OraclePartitionKey<Name> key;
+  std::optional<OraclePartitionKey<Name>> subpartitionKey;
+  ExprId interval = 0;
+  bool automaticList = false, subpartitionQuantityIsTemplate = false;
+  std::vector<Name> tablespaces;
+  std::optional<OraclePartitionQuantity<Name>> quantity, subpartitionQuantity;
+  std::vector<OraclePartitionDescriptor<Name>> subpartitionTemplate;
+  std::vector<OracleTablePartitionDescriptor<Name>> partitions;
+  std::optional<bool> rowMovement;
+  SourceRange origin;
+};
 enum class PgPartitionStrategy { Range, List, Hash, Unpartitioned };
 std::string_view pgPartitionStrategyName(PgPartitionStrategy);
 template <class Name, class Qualified> struct BasicPgPartitionSpec {
@@ -2191,6 +2229,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::shared_ptr<const BasicTiDbTtl<Name>> tiDbTtl = {};
   IndexScope indexScope = IndexScope::Unspecified;
   std::optional<BasicTablePartition<Name>> partition;
+  std::shared_ptr<const BasicOraclePartitionSpec<Name>> oraclePartition = {};
   std::shared_ptr<const BasicPgPartitionSpec<Name, Qualified>> postgresPartition = {};
   std::shared_ptr<const BasicPgPartitionLink<Qualified>> postgresPartitionLink = {};
   std::optional<BasicPartitionOperation<Name, Qualified>> partitionOperation;

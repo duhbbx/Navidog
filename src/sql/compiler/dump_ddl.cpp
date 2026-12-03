@@ -111,6 +111,93 @@ public:
     out << ':';
   }
   template<class Name>
+  void oraclePartitionQuantity(const OraclePartitionQuantity<Name> &quantity) {
+    out << "{\"count\":" << quantity.count;
+    key("tablespaces");
+    list(quantity.tablespaces);
+    out << '}';
+  }
+  template<class Name>
+  void oraclePartitionDescriptor(const OraclePartitionDescriptor<Name> &part) {
+    out << "{\"name\":";
+    value(part.name);
+    key("tablespace"); value(part.tablespace);
+    key("default"); value(part.defaultPartition);
+    key("range"); range(part.origin);
+    key("bounds");
+    out << '[';
+    for (std::size_t i = 0; i < part.bounds.size(); ++i) {
+      if (i) out << ',';
+      out << '[';
+      const auto &tuple = part.bounds[i];
+      for (std::size_t j = 0; j < tuple.size(); ++j) {
+        if (j) out << ',';
+        const auto &bound = tuple[j];
+        out << "{\"expression\":" << bound.expression;
+        key("maximum"); value(bound.maximum);
+        key("range"); range(bound.origin);
+        out << '}';
+      }
+      out << ']';
+    }
+    out << ']';
+  }
+  template<class Name>
+  void oraclePartition(const BasicOraclePartitionSpec<Name> &partition) {
+    const auto partitionKey = [&](const auto &layout) {
+      out << "{\"method\":";
+      value(std::string(oraclePartitionMethodName(layout.method)));
+      key("columns"); list(layout.columns);
+      key("range"); range(layout.origin);
+      out << '}';
+    };
+    const auto children = [&](const auto &descriptors) {
+      out << '[';
+      for (std::size_t i = 0; i < descriptors.size(); ++i) {
+        if (i) out << ',';
+        oraclePartitionDescriptor(descriptors[i]);
+        out << '}';
+      }
+      out << ']';
+    };
+    key("oraclePartition");
+    out << "{\"key\":";
+    partitionKey(partition.key);
+    key("range"); range(partition.origin);
+    key("interval"); out << partition.interval;
+    key("automaticList"); value(partition.automaticList);
+    key("tablespaces"); list(partition.tablespaces);
+    key("rowMovement"); value(partition.rowMovement);
+    if (partition.quantity) {
+      key("quantity"); oraclePartitionQuantity(*partition.quantity);
+    }
+    if (partition.subpartitionKey) {
+      key("subpartitionKey"); partitionKey(*partition.subpartitionKey);
+      if (partition.subpartitionQuantity) {
+        key("subpartitionQuantity"); oraclePartitionQuantity(*partition.subpartitionQuantity);
+        key("subpartitionQuantityIsTemplate"); value(partition.subpartitionQuantityIsTemplate);
+      }
+      if (!partition.subpartitionTemplate.empty()) {
+        key("subpartitionTemplate"); children(partition.subpartitionTemplate);
+      }
+    }
+    key("partitions");
+    out << '[';
+    for (std::size_t i = 0; i < partition.partitions.size(); ++i) {
+      if (i) out << ',';
+      const auto &part = partition.partitions[i];
+      oraclePartitionDescriptor(part);
+      if (part.subpartitionQuantity) {
+        key("subpartitionQuantity"); oraclePartitionQuantity(*part.subpartitionQuantity);
+      }
+      if (!part.subpartitions.empty()) {
+        key("subpartitions"); children(part.subpartitions);
+      }
+      out << '}';
+    }
+    out << "]}";
+  }
+  template<class Name>
   void partitionDefinitions(const std::vector<PartitionDefinition<Name>> &definitions) {
     out << '[';
     for (std::size_t i = 0; i < definitions.size(); ++i) {
@@ -576,6 +663,7 @@ public:
       key("yugabyteIndexNonconcurrently");
       value(true);
     }
+    if (d.oraclePartition) oraclePartition(*d.oraclePartition);
     if (d.postgresPartition) {
       key("postgresPartition");
       const auto &partition = *d.postgresPartition;

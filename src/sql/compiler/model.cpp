@@ -6,6 +6,7 @@
 #include "mysql_online_ddl.hpp"
 #include "mysql_privileges.hpp"
 #include "oracle_grouping.hpp"
+#include "oracle_partition.hpp"
 #include "oracle_privileges.hpp"
 #include "postgres_explain.hpp"
 #include "postgres_maintenance.hpp"
@@ -3073,6 +3074,10 @@ public:
         bindPartitionValues(ddl.partition->definitions);
       }
       if (ddl.partitionOperation) bindPartitionValues(ddl.partitionOperation->definitions);
+      if (ddl.oraclePartition) {
+        visitOraclePartitionExpressions(*ddl.oraclePartition, [&](ExprId expression) { bindDdl(expression, false); });
+        validateOraclePartition(c, m);
+      }
       if (ddl.postgresPartition) {
         for (const auto &key : ddl.postgresPartition->keys) bindDdl(key.expression, true);
         validatePgPartition(c, m);

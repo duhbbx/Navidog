@@ -162,7 +162,7 @@ struct NameCompletionProbe {
   bool expression = false;
   bool mysqlIndexExpression = false;
   std::vector<std::string> mysqlInlineIndexColumns = {};
-  std::optional<std::vector<std::string>> postgresPartitionColumns = {};
+  std::optional<std::vector<std::string>> partitionKeyColumns = {};
   bool tiDbPartialIndexColumn = false;
   std::optional<std::vector<std::string>> tiDbTtlColumns = {};
   bool sqlServerExecValue = false, sqlServerIndexPartitionExpression = false;
@@ -516,6 +516,12 @@ private:
   bool constraintStart() const;
   void columnList(std::vector<NamePart> &);
   void oracleDomainIndex(DdlSyntax &);
+  void oraclePartitionSpec(DdlSyntax &);
+  OraclePartitionKey<NamePart> oraclePartitionKey(const DdlSyntax &, bool subpartition);
+  OraclePartitionDescriptor<NamePart> oraclePartitionDescriptor(const OraclePartitionKey<NamePart> &,
+                                                                 bool subpartition, bool named);
+  OraclePartitionQuantity<NamePart> oraclePartitionQuantity();
+  std::vector<NamePart> oraclePartitionTablespaces();
   BasicTableIndex<NamePart> tableIndex(const DdlSyntax &owner,
                                       bool *ifNotExists = nullptr);
   IndexElement mysqlIndexKey(const DdlSyntax &owner, bool special, bool alter = false);

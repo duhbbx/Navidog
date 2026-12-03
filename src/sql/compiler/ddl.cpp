@@ -1471,6 +1471,10 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
       }
     }
     tableOptions(d);
+    if (context_.dialect == Dialect::Oracle && definitionList) {
+      if (completionNameAhead()) nameCompletionProbe_->keywords = {"PARTITION BY"};
+      if (at("PARTITION")) oraclePartitionSpec(d);
+    }
     if ((context_.dialect == Dialect::MySQL || g.tidb || g.oceanbase) && at("PARTITION")) {
       if (d.definitions.empty())
         fail("partitioned CREATE TABLE needs declared columns", DiagnosticCode::UnsupportedSyntax);

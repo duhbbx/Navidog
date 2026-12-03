@@ -1,4 +1,5 @@
 #include "parser.hpp"
+#include "oracle_partition.hpp"
 namespace navidog::sql::compiler {
 std::size_t typeSyntaxBytes(const BasicTypeSpec<std::vector<std::string>> &syntax) {
   std::size_t bytes=sizeof(syntax)+syntax.nameQuoted.size();
@@ -71,6 +72,8 @@ void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
     partitionValues(d.partition->definitions);
   }
   if (d.partitionOperation) partitionValues(d.partitionOperation->definitions);
+  if (d.oraclePartition)
+    visitOraclePartitionExpressions(*d.oraclePartition, [&](ExprId expression) { work.push_back(expression); });
   if (d.postgresPartition)
     for (const auto &key : d.postgresPartition->keys) work.push_back(key.expression);
   if (d.postgresPartitionLink && d.postgresPartitionLink->bounds) {
@@ -246,6 +249,50 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
   out.postgresIndexNullsDistinct = in.postgresIndexNullsDistinct;
   out.postgresIndexConcurrently = in.postgresIndexConcurrently;
   out.postgresAlterScope = in.postgresAlterScope;
+  if (in.oraclePartition) {
+    const auto &source = *in.oraclePartition;
+    auto partition = std::make_shared<BasicOraclePartitionSpec<std::string>>();
+    const auto names = [&](const auto &input) {
+      std::vector<std::string> output;
+      for (const auto &part : input) output.push_back(name(part));
+      return output;
+    };
+    const auto key = [&](const auto &input) {
+      return OraclePartitionKey<std::string>{input.method, names(input.columns), input.origin};
+    };
+    const auto quantity = [&](const auto &input) -> std::optional<OraclePartitionQuantity<std::string>> {
+      if (!input) return {};
+      return OraclePartitionQuantity<std::string>{input->count, names(input->tablespaces)};
+    };
+    const auto descriptor = [&](const auto &input) {
+      OraclePartitionDescriptor<std::string> result;
+      if (input.name) result.name = name(*input.name);
+      if (input.tablespace) result.tablespace = name(*input.tablespace);
+      result.bounds = input.bounds;
+      result.defaultPartition = input.defaultPartition;
+      result.origin = input.origin;
+      return result;
+    };
+    partition->key = key(source.key);
+    if (source.subpartitionKey) partition->subpartitionKey = key(*source.subpartitionKey);
+    partition->interval = source.interval;
+    partition->automaticList = source.automaticList;
+    partition->subpartitionQuantityIsTemplate = source.subpartitionQuantityIsTemplate;
+    partition->tablespaces = names(source.tablespaces);
+    partition->quantity = quantity(source.quantity);
+    partition->subpartitionQuantity = quantity(source.subpartitionQuantity);
+    partition->rowMovement = source.rowMovement;
+    partition->origin = source.origin;
+    for (const auto &part : source.subpartitionTemplate) partition->subpartitionTemplate.push_back(descriptor(part));
+    for (const auto &input : source.partitions) {
+      auto &part = partition->partitions.emplace_back();
+      static_cast<OraclePartitionDescriptor<std::string> &>(part) = descriptor(input);
+      part.subpartitionQuantity = quantity(input.subpartitionQuantity);
+      for (const auto &subpart : input.subpartitions) part.subpartitions.push_back(descriptor(subpart));
+    }
+    visitOraclePartitionExpressions(*partition, [&](ExprId &expression) { expression = id(expression); });
+    out.oraclePartition = std::move(partition);
+  }
   if (in.postgresPartition) {
     auto partition = std::make_shared<BasicPgPartitionSpec<std::string, std::vector<std::string>>>();
     partition->strategy = in.postgresPartition->strategy;

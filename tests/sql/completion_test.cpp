@@ -4943,6 +4943,13 @@ int main() {
       indexed.columns={{"ACCOUNT_ID",ValueType::Integer},{"DISPLAY_NAME",ValueType::String}};
       MemoryCatalog oracleCatalog;
       oracleCatalog.tables.push_back(indexed);
+      const std::string create = "CREATE TABLE activity (account_id NUMBER, observed_on DATE) ";
+      expect(complete(Dialect::Oracle, create + "PARTI|"), "PARTITION BY", CompletionKind::Keyword);
+      expect(complete(Dialect::Oracle, create + "PARTITION BY RA|"), "RANGE", CompletionKind::Keyword);
+      expect(complete(Dialect::Oracle, create + "PARTITION BY RANGE (observ|)"), "OBSERVED_ON", CompletionKind::Column);
+      expect(complete(Dialect::Oracle, create + "PARTITION BY RANGE (observed_on) INTE|"), "INTERVAL", CompletionKind::Keyword);
+      expect(complete(Dialect::Oracle, create + "PARTITION BY RANGE (observed_on) SUBPARTITION BY HASH (acc|)"),
+             "ACCOUNT_ID", CompletionKind::Column);
       const std::string domain = "CREATE INDEX idx ON index_source (display_name) ";
       expect(complete(Dialect::Oracle, domain + "INDEXT|", &oracleCatalog), "INDEXTYPE IS", CompletionKind::Keyword);
       expect(complete(Dialect::Oracle, domain + "INDEXTYPE IS CTXSYS.CON|", &oracleCatalog), "CONTEXT", CompletionKind::Type);

@@ -854,6 +854,33 @@ int main() {
               "Oracle sequence references did not round trip");
       require(!convertSql(ora, Dialect::PostgreSQL, source).ok(),
               "Oracle sequence values must not silently become PostgreSQL columns");
+      const std::string partitions = "CREATE TABLE events (bucket NUMBER, category VARCHAR2(20)) "
+          "PARTITION BY RANGE (bucket) INTERVAL (5) STORE IN (users) "
+          "SUBPARTITION BY LIST (category) SUBPARTITION TEMPLATE "
+          "(SUBPARTITION subtype VALUES ('A'), SUBPARTITION fallback VALUES (DEFAULT)) "
+          "(PARTITION initial VALUES LESS THAN (10)) ENABLE ROW MOVEMENT;";
+      const auto originalPartitions = compile(ora, partitions);
+      require(originalPartitions->ok() && dumpAST(*originalPartitions).find("oraclePartition") != std::string::npos &&
+                  dumpModel(*originalPartitions).find("subpartitionTemplate") != std::string::npos,
+              "Oracle partition information did not reach the AST and model");
+      const auto nativePartitions = convertSql(ora, ora, partitions);
+      require(nativePartitions.ok() && nativePartitions.sql.find("SUBPARTITION TEMPLATE") != std::string::npos &&
+                  nativePartitions.sql.find("VALUES (DEFAULT)") != std::string::npos &&
+                  nativePartitions.sql.find("ENABLE ROW MOVEMENT") != std::string::npos && compile(ora, nativePartitions.sql)->ok(),
+              "Oracle partition conversion lost routing, storage or row movement options");
+      require(!convertSql(ora, Dialect::PostgreSQL, partitions).ok(),
+              "Oracle partition conversion dropped a native routing or storage policy");
+      const std::string automaticList = "CREATE TABLE events (bucket NUMBER) "
+          "PARTITION BY LIST (bucket) AUTOMATIC (PARTITION initial VALUES (10));";
+      ConversionOptions oracle12;
+      oracle12.targetLanguage = LanguageOptions{};
+      oracle12.targetLanguage->oracleMajor = 12;
+      oracle12.targetLanguage->oracleReleaseUpdate = 1;
+      require(!convertSql(ora, ora, automaticList, oracle12).ok(),
+              "Oracle 12.1 accepted a generated automatic list partition");
+      oracle12.targetLanguage->oracleReleaseUpdate = 2;
+      require(convertSql(ora, ora, automaticList, oracle12).ok(),
+              "Oracle 12.2 rejected a generated automatic list partition");
       const std::string index = "CREATE INDEX idx_text ON documents (content) INDEXTYPE IS CTXSYS.CONTEXT "
           "FILTER BY category ORDER BY created_at DESC LOCAL (PARTITION p1 PARAMETERS ('SYNC (MANUAL)')) "
           "PARALLEL 4 PARAMETERS ('SYNC (EVERY ''SYSDATE+1'')');";

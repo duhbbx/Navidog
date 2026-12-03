@@ -3658,6 +3658,7 @@ class Printer {
   void sqlServerPermission(const ModelStatement &);
   void postgresRepack(const ModelStatement &);
   void postgresPartitionBounds(const ModelStatement &, const PgPartitionBounds &);
+  void oraclePartition(const ModelStatement &, const BasicOraclePartitionSpec<std::string> &);
   void postgresWalWait(const ModelStatement &);
   void postgresRoutineIdentity(const BasicRoutineIdentity<std::string, std::vector<std::string>> &);
   void oracleDomainIndex(const ModelStatement &,
@@ -5590,6 +5591,100 @@ void Printer::tableOptions(const ModelStatement &q, const ModelDdl &d) {
   distributionOptions(d);
   if (d.tiDbTtl) tiDbTtlOptions(q, *d.tiDbTtl);
   if (d.partition) tablePartition(q, *d.partition);
+  if (d.oraclePartition) oraclePartition(q, *d.oraclePartition);
+}
+void Printer::oraclePartition(const ModelStatement &q, const BasicOraclePartitionSpec<std::string> &partition) {
+  if (!oracle() || program.sourceDialect != Dialect::Oracle)
+    fail("Oracle partition layout requires an explicit target deployment policy");
+  const auto key = [&](const auto &value) {
+    put(oraclePartitionMethodName(value.method));
+    if (!value.columns.empty()) {
+      put(" (");
+      separated(value.columns, [&](const auto &column) { identifier(column); });
+      put(")");
+    }
+  };
+  const auto tablespaces = [&](const auto &names) {
+    if (names.empty()) return;
+    put(" STORE IN (");
+    separated(names, [&](const auto &space) { identifier(space); });
+    put(")");
+  };
+  const auto quantity = [&](const auto &value) {
+    put(std::to_string(value.count));
+    tablespaces(value.tablespaces);
+  };
+  const auto descriptor = [&](const auto &value, const auto &layout, bool subpartition) {
+    put(subpartition ? "SUBPARTITION" : "PARTITION");
+    if (value.name) {
+      put(" ");
+      identifier(*value.name);
+    }
+    if (!value.bounds.empty() || value.defaultPartition) {
+      const bool range = layout.method == OraclePartitionMethod::Range;
+      const bool rowValues = layout.method == OraclePartitionMethod::List && layout.columns.size() > 1;
+      put(range ? " VALUES LESS THAN (" : " VALUES (");
+      if (value.defaultPartition) put("DEFAULT");
+      else separated(value.bounds, [&](const auto &tuple) {
+        if (rowValues) put("(");
+        separated(tuple, [&](const auto &datum) {
+          if (datum.maximum) put("MAXVALUE");
+          else expr(q, datum.expression, ExpressionRoot::Delimited);
+        });
+        if (rowValues) put(")");
+      });
+      put(")");
+    }
+    if (value.tablespace) {
+      put(" TABLESPACE ");
+      identifier(*value.tablespace);
+    }
+  };
+  const auto children = [&](const auto &definitions) {
+    put("(");
+    separated(definitions, [&](const auto &child) { descriptor(child, *partition.subpartitionKey, true); });
+    put(")");
+  };
+  put(" PARTITION BY ");
+  key(partition.key);
+  if (partition.interval) {
+    put(" INTERVAL (");
+    expr(q, partition.interval, ExpressionRoot::Delimited);
+    put(")");
+  }
+  if (partition.automaticList) put(" AUTOMATIC");
+  tablespaces(partition.tablespaces);
+  if (partition.subpartitionKey) {
+    put(" SUBPARTITION BY ");
+    key(*partition.subpartitionKey);
+    if (partition.subpartitionQuantity) {
+      put(partition.subpartitionQuantityIsTemplate ? " SUBPARTITION TEMPLATE " : " SUBPARTITIONS ");
+      quantity(*partition.subpartitionQuantity);
+    }
+    if (!partition.subpartitionTemplate.empty()) {
+      put(" SUBPARTITION TEMPLATE ");
+      children(partition.subpartitionTemplate);
+    }
+  }
+  if (partition.quantity) {
+    put(" PARTITIONS ");
+    quantity(*partition.quantity);
+  } else if (!partition.partitions.empty()) {
+    put(" (");
+    separated(partition.partitions, [&](const auto &part) {
+      descriptor(part, partition.key, false);
+      if (part.subpartitionQuantity) {
+        put(" SUBPARTITIONS ");
+        quantity(*part.subpartitionQuantity);
+      }
+      if (!part.subpartitions.empty()) {
+        put(" ");
+        children(part.subpartitions);
+      }
+    });
+    put(")");
+  }
+  if (partition.rowMovement) put(*partition.rowMovement ? " ENABLE ROW MOVEMENT" : " DISABLE ROW MOVEMENT");
 }
 void Printer::tablePartition(const ModelStatement &q, const BasicTablePartition<std::string> &partition) {
   if (!mysql() || program.sourceDialect != dialect)
