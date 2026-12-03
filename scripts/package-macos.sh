@@ -95,6 +95,8 @@ fi
 mkdir -p "$stage_dir/Contents/Resources/licenses"
 ditto LICENSE "$stage_dir/Contents/Resources/licenses/Navidog-LICENSE"
 ditto NOTICE "$stage_dir/Contents/Resources/licenses/Navidog-NOTICE"
+ditto resources/database-icons/LICENSE "$stage_dir/Contents/Resources/licenses/DBX-database-icons-LICENSE"
+ditto resources/database-icons/NOTICE "$stage_dir/Contents/Resources/licenses/DBX-database-icons-NOTICE"
 if [[ -n "$kafka_root" ]]; then
   for notice in "$kafka_root/share/licenses/librdkafka/"LICENSE*.txt; do
     if [[ -f "$notice" ]]; then

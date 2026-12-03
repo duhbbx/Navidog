@@ -547,7 +547,7 @@ class DriverManagerPane final : public WorkspacePane {
                 cell->setToolTip(entry.info.provider + "\n" + entry.info.status);
                 cells.append(cell);
             }
-            cells.front()->setIcon(objectIcon("database"));
+            cells.front()->setIcon(databaseIcon(entry.info.id));
             cells.front()->setData(static_cast<int>(entry.info.id), Qt::UserRole);
             if (entry.state == State::Available) cells[2]->setForeground(QColor("#24624f"));
             if (entry.state == State::Setup) cells[2]->setForeground(QColor("#875918"));

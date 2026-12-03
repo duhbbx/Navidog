@@ -1,4 +1,5 @@
 #include "task_center.hpp"
+#include "components.hpp"
 #include "debug_pane.hpp"
 #include "debug_controller.hpp"
 #include "mysql_accounts_pane.hpp"
@@ -122,6 +123,24 @@ class UiTest : public QObject {
     }
 
 private slots:
+    void packagedDatabaseArtwork() {
+        using K = navidog::DatabaseKind;
+        QCOMPARE(QDir(":/database-icons").entryList({"*.png"}, QDir::Files).size(),99);
+        QVERIFY(QFile::exists(":/database-icons/LICENSE"));
+        QVERIFY(QFile::exists(":/database-icons/NOTICE"));
+        const auto verify = [](K kind,const QString &resource) {
+            const auto expected = QIcon(resource).pixmap(48,48).toImage();
+            QVERIFY(!expected.isNull());
+            QCOMPARE(navidog::ui::databaseIcon(kind).pixmap(48,48).toImage(),expected);
+        };
+        verify(K::MySQL,":/database-icons/mysql.png");
+        verify(K::GBase8c,":/database-icons/gbase.png");
+        verify(K::NebulaGraph,":/database-icons/nebula.png");
+        verify(K::DynamoDb,":/database-icons/dynamodb.png");
+        verify(K::Mqtt,":/database-icons/mqtt.png");
+        QVERIFY(!navidog::ui::databaseIcon(K::YugabyteDb).pixmap(24,24).isNull());
+    }
+
     void querySnippetsSaveGroupOpenArchiveAndRestoreWithoutConnecting() {
         using namespace navidog;
         QTemporaryDir directory;

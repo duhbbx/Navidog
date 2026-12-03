@@ -1,0 +1,13 @@
+Database icons and static images from DBX
+https://github.com/t8y2/dbx
+
+The source revision is b465329dbad4a8b39a695902fca12b881db7cd04.
+The original database artwork is taken from apps/desktop/public/icons/database.
+DBX distributes its work under the Apache License, Version 2.0. See LICENSE.
+
+Navidog converted selected original artwork to transparent PNG for use in Qt.
+The artwork includes the names and marks of their respective database vendors
+and projects. Their use identifies the relevant connection type.
+
+The Redis sidebar mark is attributed upstream to Simple Icons under CC0-1.0.
+https://github.com/simple-icons/simple-icons/blob/develop/LICENSE.md

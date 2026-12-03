@@ -1,5 +1,6 @@
 #pragma once
 #include <QToolButton>
+#include <QFile>
 #include <QFrame>
 #include <QLabel>
 #include <QScreen>
@@ -85,7 +86,41 @@ public:
     }
 };
 inline QIcon databaseIcon(navidog::DatabaseKind kind){
-    using K=navidog::DatabaseKind;QColor color;QString label;
+    using K=navidog::DatabaseKind;
+    auto artwork = navidog::databaseKindKey(kind);
+    switch (kind) {
+    case K::CustomJdbc: artwork = "jdbcx"; break;
+    case K::CustomMySql: artwork = "mysql"; break;
+    case K::CustomPostgres: artwork = "postgres"; break;
+    case K::H2Legacy: artwork = "h2"; break;
+    case K::DatabricksSql: artwork = "databricks"; break;
+    case K::SapHana: artwork = "saphana"; break;
+    case K::Kylin: artwork = "apache-kylin"; break;
+    case K::GBase8a:
+    case K::GBase8s:
+    case K::GBase8c: artwork = "gbase"; break;
+    case K::XuguDb: artwork = "xugu"; break;
+    case K::Inceptor: artwork = "transwarp-inceptor"; break;
+    case K::ArgoDb: artwork = "hive"; break;
+    case K::InfluxDb3: artwork = "influxdb"; break;
+    case K::Cache: artwork = "iris"; break;
+    case K::SparkSql: artwork = "spark-logo"; break;
+    case K::Ignite2:
+    case K::Ignite3: artwork = "apache-ignite"; break;
+    case K::NebulaGraph: artwork = "nebula"; break;
+    case K::SpannerPostgres: artwork = "spanner"; break;
+    case K::PrestoSql: artwork = "presto"; break;
+    case K::EtcdV2: artwork = "etcd"; break;
+    case K::PolarDbMySql:
+    case K::PolarDbPostgres: artwork = "polardb"; break;
+    case K::OceanBaseOracle: artwork = "oceanbase"; break;
+    case K::Dameng: artwork = "dm"; break;
+    default: break;
+    }
+    const auto resource = ":/database-icons/" + artwork + ".png";
+    if (QFile::exists(resource)) return QIcon(resource);
+
+    QColor color;QString label;
     switch(kind){case K::MySQL:color=QColor("#388db3");label="M";break;case K::MariaDB:color=QColor("#86634b");label="m";break;case K::PostgreSQL:color=QColor("#426c97");label="P";break;case K::Oracle:color=QColor("#cf5553");label="O";break;case K::SQLServer:color=QColor("#9c5b63");label="T";break;case K::SQLite:color=QColor("#459bb9");label="S";break;case K::Dameng:color=QColor("#287e81");label="DM";break;case K::TiDB:color=QColor("#986346");label="Ti";break;case K::OceanBaseOracle:case K::OceanBase:color=QColor("#7469ad");label="B";break;default:color=QColor("#748491");label="?";break;}
     QPixmap pixmap(64,64);pixmap.fill(Qt::transparent);QPainter p(&pixmap);p.setRenderHint(QPainter::Antialiasing);p.scale(2,2);p.setPen(QPen(color.darker(120),1));p.setBrush(color.lighter(155));p.drawRect(QRectF(5,8,22,17));p.drawEllipse(QRectF(5,20,22,9));p.setBrush(color);p.drawEllipse(QRectF(5,4,22,10));p.setPen(color.darker(170));p.setFont(QFont("Arial",11,QFont::Bold));p.drawText(QRectF(5,11,22,17),Qt::AlignCenter,label);
     return QIcon(pixmap);
