@@ -81,6 +81,7 @@ enum class SqlFeature {
   PostgresUserTypes,
   PostgresAlterTypeAttributes,
   PostgresDropTypeAttribute,
+  NativeRoutineEmission,
   Count
 };
 

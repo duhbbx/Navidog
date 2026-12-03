@@ -7608,6 +7608,20 @@ private:
               ? table->columns[binding.column].sqlType.get() : nullptr;
           bindPostgresCompositeType(e, type);
         }
+      } else if (postgresTypes && e.localSymbol) {
+        if (e.localRecordMember && e.localRecord && e.kind != ExprKind::Star) {
+          const auto field = std::find_if(e.localRecord->columns.begin(), e.localRecord->columns.end(),
+                                          [&](const auto &column) { return column.name == e.name.back(); });
+          if (field != e.localRecord->columns.end()) bindPostgresCompositeType(e, field->sqlType.get());
+        } else if (!e.localRecordMember) {
+          const auto local = std::find_if(names.locals.begin(), names.locals.end(),
+                                          [&](const auto &symbol) { return symbol.symbol == e.localSymbol; });
+          if (local != names.locals.end() && local->sqlType) {
+            if (local->recordDefinition && !local->sqlType->arrayDimensions)
+              setPostgresComposite(e, local->recordDefinition, *local->sqlType);
+            else bindPostgresCompositeType(e, local->sqlType.get());
+          }
+        }
       }
     }
     for (auto it = compositeWork.rbegin(); it != compositeWork.rend(); ++it) {

@@ -24,6 +24,9 @@ class RoutineEmitter {
   std::set<std::uint32_t> labeledLoops, repeatLoops;
   std::map<ProceduralScopeId, std::uint32_t> numericLoopScopes;
   const RoutineAst &ast() const { return model.syntax; }
+  DialectProfile targetProfile() const {
+    return {target, options.targetLanguage ? options.targetLanguage->extension : SqlExtension::None};
+  }
   bool mysql() const {
     return isMySqlDialect(target);
   }
@@ -154,13 +157,13 @@ class RoutineEmitter {
           fail(e.origin, "Oracle PL/SQL scalar subqueries require explicit "
                          "SELECT INTO/cardinality handling");
     auto expression = generateExpression(
-        node.code, q.id, q.projections.front().expression, target, names);
+        node.code, q.id, q.projections.front().expression, targetProfile(), names);
     if (!expression.ok())
       throw EmitFailure{expression.diagnostics.front()};
     return expression.sql;
   }
   std::string postgresSelectTail(const ProceduralModelNode &node) {
-    auto generated = generateSql(node.code, target, names);
+    auto generated = generateSql(node.code, targetProfile(), names);
     if (!generated.ok()) throw EmitFailure{generated.diagnostics.front()};
     const auto end = generated.sql.find_last_not_of(" \t\r\n");
     if (generated.sql.rfind("SELECT ", 0) != 0 || end == std::string::npos || generated.sql[end] != ';')
@@ -755,7 +758,7 @@ class RoutineEmitter {
         separator = ", ";
       }
       if (!definition.parameters.empty()) heading += ')';
-      const auto generated = generateSql(node.code, target, names);
+      const auto generated = generateSql(node.code, targetProfile(), names);
       if (!generated.ok()) throw EmitFailure{generated.diagnostics.front()};
       line(heading + " FOR " + generated.sql);
       return;
@@ -769,7 +772,7 @@ class RoutineEmitter {
         if (n.dynamicSqlArguments) {
           line(head + postgresDynamicCommand(node) + ";");
         } else {
-          const auto generated = generateSql(node.code, target, names);
+          const auto generated = generateSql(node.code, targetProfile(), names);
           if (!generated.ok()) throw EmitFailure{generated.diagnostics.front()};
           line(head + generated.sql);
         }
@@ -993,7 +996,7 @@ class RoutineEmitter {
       }
       if (n.oracleProcedureInvocation && !oracle())
         fail(n.origin, "direct PL/SQL procedure calls require Oracle name and parameter semantics");
-      auto sql = generateSql(node.code, target, names);
+      auto sql = generateSql(node.code, targetProfile(), names);
       if (!sql.ok())
         throw EmitFailure{sql.diagnostics.front()};
       if (n.oracleProcedureInvocation) {
@@ -1110,7 +1113,7 @@ class RoutineEmitter {
           if (n.oracleDynamicSql) {
             line(oracleDynamicCommand(node, "OPEN " + cursor + " FOR ") + ";");
           } else {
-            auto sql = generateSql(node.code, target, names);
+            auto sql = generateSql(node.code, targetProfile(), names);
             if (!sql.ok()) throw EmitFailure{sql.diagnostics.front()};
             line("OPEN " + cursor + " FOR " + sql.sql);
           }
@@ -1135,7 +1138,7 @@ class RoutineEmitter {
         fail(n.origin, "invalid cursor reference in the routine model");
       const auto cursor = quote(ast().cursors[n.cursor->cursor].name);
       if (n.kind == ProceduralKind::CursorDeclare) {
-        auto query = generateSql(node.code, target, names);
+        auto query = generateSql(node.code, targetProfile(), names);
         if (!query.ok()) throw EmitFailure{query.diagnostics.front()};
         if (mysql()) {
           line("DECLARE " + cursor + " CURSOR FOR " + query.sql);
@@ -1374,7 +1377,7 @@ class RoutineEmitter {
       } else if (source.syntax.cursor) {
         query = cursorCall(*source.syntax.cursor);
       } else {
-        auto generated = generateSql(source.code, target, names);
+        auto generated = generateSql(source.code, targetProfile(), names);
         if (!generated.ok()) throw EmitFailure{generated.diagnostics.front()};
         const auto end = generated.sql.find_last_not_of(" \t\r\n");
         if (end == std::string::npos || generated.sql[end] != ';')

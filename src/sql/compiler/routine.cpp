@@ -12,6 +12,8 @@
 #include <set>
 #include <sstream>
 #include <tuple>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace navidog::sql::compiler {
@@ -1569,6 +1571,10 @@ class RoutineParser {
         token().kind == TokenKind::Parameter && !token().value.empty() && token().value.front() == '$';
     auto spelling = positionalParameter ? take().value : name();
     const auto direct = positionalParameter ? 0 : find(spelling);
+    const bool pg = lexed.dialect == Dialect::PostgreSQL;
+    const bool postgresMember = assignment && pg && direct && is(".") &&
+        !qualifiedLocal(spelling, canonicalIdentifier(lexed.dialect, token(1).value,
+                                                     token(1).kind == TokenKind::Identifier));
     if (positionalParameter) {
       std::size_t ordinal = 0;
       const auto end = spelling.data() + spelling.size();
@@ -1577,21 +1583,21 @@ class RoutineParser {
         forEachPostgresParameter(out.ast, [&](std::size_t position, ProceduralSymbolId symbol) {
           if (position == ordinal) id = symbol;
         });
-    } else if (assignment && direct && out.ast.symbols[direct].record) {
+    } else if (assignment && direct && (out.ast.symbols[direct].record || postgresMember)) {
       id = direct;
     } else if ((lexed.dialect == Dialect::PostgreSQL || lexed.dialect == Dialect::Oracle) && eat(".")) {
       const auto label = std::move(spelling);
       spelling = name();
       id = qualifiedLocal(label, spelling);
     } else id = direct;
-    if (assignment && id && out.ast.symbols[id].record && eat(".")) {
+    if (assignment && id && (out.ast.symbols[id].record || pg) && eat(".")) {
       const auto field = token().range;
       assignment->targetField = name(false);
       assignment->targetFieldOrigin = field;
-      if (lexed.dialect == Dialect::Oracle) {
+      if (lexed.dialect == Dialect::Oracle || pg) {
         while (eat(".")) {
           if (assignment->targetFieldPath.size() >= std::min<std::size_t>(62, lexed.options.limits.nesting))
-            fail("PL/SQL record target exceeds the identifier depth limit", DiagnosticCode::ResourceLimit);
+            fail("procedural record target exceeds the identifier depth limit", DiagnosticCode::ResourceLimit);
           assignment->targetFieldPath.push_back(name(false));
           assignment->targetFieldOrigin.end = tokens[at - 1].range.end;
         }
@@ -3835,7 +3841,45 @@ void lower(RoutineCompilation &out, const std::string &source,
     existing = std::make_shared<const TableDefinition>(std::move(shape));
     return existing;
   };
-  const auto bindType = [&](const ProceduralSymbol &symbol) {
+  const bool postgresTypes = catalog &&
+      hasFeatureGrammar({out.ast.dialect, opts.extension}, SqlFeature::PostgresUserTypes);
+  const auto postgresRecord = [&](const SqlType &type) -> std::shared_ptr<const TableDefinition> {
+    if (!postgresTypes || type.arrayDimensions || type.opaqueName.empty()) return {};
+    const auto declaration = catalog->findPostgresType(names, type.opaqueName);
+    return declaration && declaration->postgresType ? declaration->postgresType->composite : nullptr;
+  };
+  std::unordered_map<std::shared_ptr<const TableDefinition>, std::shared_ptr<const TableDefinition>> boundPgRecords;
+  std::unordered_set<const TableDefinition *> bindingPgRecords;
+  const auto bindPgRecords = [&](auto &&self, std::shared_ptr<const TableDefinition> record,
+                                 SourceRange origin, std::size_t depth) -> std::shared_ptr<const TableDefinition> {
+    if (!record || record->nestedRecords) return record;
+    if (const auto existing = boundPgRecords.find(record); existing != boundPgRecords.end())
+      return existing->second;
+    if (depth >= std::min<std::size_t>(64, opts.limits.nesting) ||
+        !bindingPgRecords.insert(record.get()).second) return {};
+    TableDefinition::NestedRecords nested;
+    std::size_t bytes = sizeof(TableDefinition) + record->columns.size() * sizeof(ColumnDefinition);
+    for (const auto &field : record->columns) {
+      if (opts.shouldStop && opts.shouldStop()) throw CompilationAborted{};
+      bytes += field.name.size();
+      if (!field.sqlType) continue;
+      if (auto child = postgresRecord(*field.sqlType)) {
+        bytes += sizeof(TableDefinition::NestedRecords::value_type) + field.name.size();
+        nested.emplace(field.name, self(self, std::move(child), origin, depth + 1));
+      }
+    }
+    bindingPgRecords.erase(record.get());
+    auto shape = record;
+    if (!nested.empty()) {
+      if (!charge(bytes, origin)) throw CompilationAborted{};
+      auto expanded = std::make_shared<TableDefinition>(*record);
+      expanded->nestedRecords = std::make_shared<const TableDefinition::NestedRecords>(std::move(nested));
+      shape = std::move(expanded);
+    }
+    boundPgRecords.emplace(std::move(record), shape);
+    return shape;
+  };
+  const auto bindType = [&](ProceduralSymbol &symbol) {
     const auto &syntax = symbol.type;
     std::shared_ptr<const TableDefinition> record;
     SqlType type;
@@ -3857,6 +3901,13 @@ void lower(RoutineCompilation &out, const std::string &source,
       }
       type = resolved.type;
       if (isPostgresTriggerRow(out.ast, symbol)) record = triggerRows;
+    }
+    if (postgresTypes && !type.arrayDimensions) {
+      if (!record) record = postgresRecord(type);
+      if (record) {
+        symbol.record = true;
+        record = bindPgRecords(bindPgRecords, std::move(record), symbol.origin, 0);
+      }
     }
     symbolTypes[symbol.id] = std::make_shared<const SqlType>(std::move(type));
     if (symbol.record) out.records.emplace(symbol.id, std::move(record));
@@ -4041,7 +4092,12 @@ void lower(RoutineCompilation &out, const std::string &source,
       const auto checkField = [&](ProceduralSymbolId id, const std::string &name,
                                   const std::vector<std::string> &tail, SourceRange origin) {
         const auto record = proceduralRecordType(out, node.scope, id);
-        if (!record) return;
+        if (!record) {
+          if (out.ast.dialect == Dialect::PostgreSQL && id && !out.ast.symbols[id].record && symbolTypes[id] &&
+              (symbolTypes[id]->family != TypeFamily::Unknown || symbolTypes[id]->arrayDimensions))
+            report({DiagnosticCode::InvalidQueryShape, origin, "field assignment requires a composite variable"});
+          return;
+        }
         std::vector<std::string> path;
         path.reserve(1 + tail.size());
         path.push_back(name);
@@ -4056,6 +4112,18 @@ void lower(RoutineCompilation &out, const std::string &source,
       if (node.targetField) checkField(node.target, *node.targetField, node.targetFieldPath, node.targetFieldOrigin);
       if (node.selectInto) {
         const auto &assignment = *node.selectInto;
+        if (out.ast.dialect == Dialect::PostgreSQL) {
+          std::size_t field = 0;
+          for (std::size_t i = 0; i < assignment.targets.size(); ++i) {
+            const auto id = assignment.targets[i];
+            if (field < assignment.fields.size() && assignment.fields[field].target == i) ++field;
+            else if (id && out.ast.symbols[id].record) {
+              if (assignment.targets.size() == 1) selectIntoRecord = true;
+              else report({DiagnosticCode::InvalidQueryShape, assignment.origin,
+                           "a record must be the sole SELECT INTO target"});
+            }
+          }
+        }
         if (selectIntoRecord)
           selectIntoRecordShape = proceduralRecordType(out, node.scope, assignment.targets.front());
         for (const auto &field : assignment.fields) {

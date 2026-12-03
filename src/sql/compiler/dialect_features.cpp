@@ -215,7 +215,7 @@ constexpr auto featureTable = [] {
     {F::RoutineSqlBody}, {F::YugabyteExplain}, {F::YugabyteExplainPlanIds, nativeProductVersion<2025, 2, 3>},
     {F::PostgresRowLocks},
     {F::PostgresCompositeFields},
-    {F::PostgresUserTypes}, {F::PostgresDropTypeAttribute, yugabyteDropTypeAttribute},
+    {F::PostgresUserTypes}, {F::PostgresDropTypeAttribute, yugabyteDropTypeAttribute}, {F::NativeRoutineEmission},
   });
   registerFeatures({D::PostgreSQL, E::OpenGauss}, {
     {F::StandardTrim}, {F::RoutineSqlBody}, {F::PostgresJsonOperators}, {F::PostgresStoredGenerated},

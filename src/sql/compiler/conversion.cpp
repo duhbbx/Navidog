@@ -3261,7 +3261,9 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
         return true;
       };
       if (isRoutineStart({source, options.language.extension}, stream, cursor)) {
-        if (targetProfile.extension != SqlExtension::None) {
+        const bool sameProduct = source == target && options.language.extension == targetProfile.extension;
+        if (targetProfile.extension != SqlExtension::None &&
+            (!sameProduct || !hasFeatureGrammar(targetProfile, SqlFeature::NativeRoutineEmission))) {
           issue(result.diagnostics, stream[cursor].range,
                 "the target compatibility profile has no verified routine emitter");
           break;
@@ -3291,7 +3293,9 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
         }
         sql = emitted.sql;
         const bool sqlBody = routine.ast.postgresBody != PostgresRoutineBody::PlPgSql;
-        const auto *targetCatalog = (sqlBody || routine.ast.oraclePackageBody) &&
+        const auto samePostgresTypes = sameProduct &&
+            hasFeatureGrammar({source, options.language.extension}, SqlFeature::PostgresUserTypes);
+        const auto *targetCatalog = (sqlBody || routine.ast.oraclePackageBody || samePostgresTypes) &&
             source == target && options.qualifiers.empty() ? &context : nullptr;
         auto validated = compileRoutine(target, sql, targetLanguage, targetCatalog, options.names);
         if (!validated.ok()) {

@@ -7442,6 +7442,42 @@ void postgresDeclaredTypeContext() {
   auto downgrade = convertSql(pg, pg, "ALTER TYPE address DROP ATTRIBUTE city", yugabyte);
   CHECK(!downgrade.ok() && !downgrade.diagnostics.empty() &&
         downgrade.diagnostics.front().code == DiagnosticCode::UnsupportedVersion);
+
+  advance("CREATE TYPE public.postal_info AS (\"Zip Code\" bigint)");
+  advance("CREATE TYPE public.shipping_point AS (destination postal_info, history postal_info[])");
+  const std::string definition =
+      "CREATE FUNCTION shipped(p shipping_point) RETURNS bigint LANGUAGE plpgsql AS $$ "
+      "DECLARE parcel shipping_point := p; old_value bigint; BEGIN "
+      "old_value := $1.destination.\"Zip Code\"; "
+      "parcel.destination.\"Zip Code\" := old_value + 1; "
+      "RETURN (parcel.destination).\"Zip Code\" + parcel.history[1].\"Zip Code\"; END $$";
+  const auto routine = compileRoutine(pg, definition, language, &script, names);
+  CHECK(routine.ok());
+  CHECK(routine.records.size() >= 2);
+  ConversionOptions namedTypes;
+  namedTypes.names = names;
+  const auto generated = convertSql(pg, pg,
+      "CREATE TYPE public.postal_info AS (\"Zip Code\" bigint); "
+      "CREATE TYPE public.shipping_point AS (destination postal_info, history postal_info[]); " +
+      definition + ";", namedTypes);
+  CHECK(generated.ok() && generated.sql.find("\"Zip Code\"") != std::string::npos);
+  namedTypes.language.extension = SqlExtension::YugabyteDb;
+  namedTypes.targetLanguage = namedTypes.language;
+  const auto generatedYugabyte = convertSql(pg, pg,
+      "CREATE TYPE public.postal_info AS (\"Zip Code\" bigint); "
+      "CREATE TYPE public.shipping_point AS (destination postal_info, history postal_info[]); " +
+      definition + ";", namedTypes);
+  CHECK(generatedYugabyte.ok() && generatedYugabyte.sql.find("\"Zip Code\"") != std::string::npos);
+  const auto invalidAssignment = compileRoutine(pg,
+      "DO $$ DECLARE parcel shipping_point; BEGIN parcel.destination.missing := 1; END $$",
+      language, &script, names);
+  CHECK(std::any_of(invalidAssignment.diagnostics.begin(), invalidAssignment.diagnostics.end(),
+      [](const auto &diagnostic) { return diagnostic.code == DiagnosticCode::UnknownColumn; }));
+  const auto invalidAccess = compileRoutine(pg,
+      "CREATE FUNCTION absent_field(p shipping_point) RETURNS bigint LANGUAGE plpgsql AS "
+      "$$ BEGIN RETURN (p.destination).missing; END $$", language, &script, names);
+  CHECK(std::any_of(invalidAccess.diagnostics.begin(), invalidAccess.diagnostics.end(),
+      [](const auto &diagnostic) { return diagnostic.code == DiagnosticCode::UnknownColumn; }));
 }
 void yugabyteTableLayout() {
   using Order = YugabyteIndexOrder;

@@ -8668,8 +8668,10 @@ class Completer {
     }
   }
   void routineRecordFields(ProceduralScopeId scope) {
+    const bool postgresTarget = hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::PostgresUserTypes) &&
+        (routineSite.variableTarget || expect == Expect::VariableTarget || expect == Expect::Statement);
     if ((routine.records.empty() && routine.queryLoopRecords.empty()) ||
-        qualifier.empty() || (dialect != Dialect::Oracle && qualifier.size() > 2))
+        qualifier.empty() || (dialect != Dialect::Oracle && !postgresTarget && qualifier.size() > 2))
       return;
     if (qualifier.size() == 1 && expect == Expect::Expression &&
         std::any_of(visible.begin(), visible.end(), [&](const auto &relation) {
@@ -8684,7 +8686,7 @@ class Completer {
         const bool labeled = qualifier.size() >= 2 && symbol.name == qualifier[1] &&
             routineSymbolLabel(routine.ast, symbol) == qualifier.front();
         const std::size_t base = labeled ? 2 : symbol.name == qualifier.front() ? 1 : 0;
-        if (!base || (base < qualifier.size() && dialect != Dialect::Oracle)) continue;
+        if (!base || (base < qualifier.size() && dialect != Dialect::Oracle && !postgresTarget)) continue;
         if ((expect == Expect::VariableTarget || expect == Expect::Statement) &&
             !routineSymbolWritable(dialect, symbol)) return;
         auto record = proceduralRecordType(routine, scope, symbolId);

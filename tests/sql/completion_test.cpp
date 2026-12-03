@@ -83,6 +83,13 @@ int main() {
              "Zip Code", CompletionKind::Column);
       check(!find(complete(pg, declared + "SELECT (ARRAY[ROW(8,9)::address])[1:1].|"),
                   "Zip Code", CompletionKind::Column), "composite field suggested for an array slice");
+      const auto function = nested + "CREATE FUNCTION deliver(p parcel) RETURNS bigint LANGUAGE plpgsql AS $$ "
+                                     "DECLARE loc parcel := p; BEGIN ";
+      expect(complete(pg, function + "RETURN p.des|; END $$"), "destination", CompletionKind::Column);
+      expect(complete(pg, function + "RETURN (p.destination).|; END $$"), "Zip Code", CompletionKind::Column);
+      expect(complete(pg, function + "loc.destination.\"Zi|\" := 7; RETURN 7; END $$"),
+             "Zip Code", CompletionKind::Column);
+      expect(complete(pg, function + "RETURN p.previous[1].|; END $$"), "Zip Code", CompletionKind::Column);
     }
     {
       CompletionOptions options;

@@ -9185,6 +9185,12 @@ GeneratedSql generateSql(const ModelProgram &model, DialectProfile target,
 GeneratedSql generateExpression(const ModelProgram &model,QueryId query,ExprId expression,Dialect target,
                                 GenerationOptions options,ExpressionColumnResolver columns,
                                 ExpressionQueryResolver subqueries) {
+  return generateExpression(model, query, expression, DialectProfile{target}, std::move(options),
+                            std::move(columns), std::move(subqueries));
+}
+GeneratedSql generateExpression(const ModelProgram &model,QueryId query,ExprId expression,DialectProfile target,
+                                GenerationOptions options,ExpressionColumnResolver columns,
+                                ExpressionQueryResolver subqueries) {
   return Printer(model,target,std::move(options),std::move(columns),std::move(subqueries))
       .runExpression(query,expression);
 }

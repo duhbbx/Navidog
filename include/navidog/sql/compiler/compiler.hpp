@@ -3881,6 +3881,10 @@ GeneratedSql generateExpression(const ModelProgram &, QueryId, ExprId, Dialect,
                                 GenerationOptions options = {},
                                 ExpressionColumnResolver columns = {},
                                 ExpressionQueryResolver subqueries = {});
+GeneratedSql generateExpression(const ModelProgram &, QueryId, ExprId, DialectProfile,
+                                GenerationOptions options = {},
+                                ExpressionColumnResolver columns = {},
+                                ExpressionQueryResolver subqueries = {});
 GeneratedSql generateTypeSql(const BasicTypeSpec<std::vector<std::string>>&,Dialect);
 std::string dumpAST(const Compilation &compilation);
 std::string dumpModel(const Compilation &compilation,
