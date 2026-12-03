@@ -47,8 +47,8 @@
 | Firebird | 官方 fbclient，远程 TCP 与 WireCrypt | 服务端别名或路径、UTF-8、生成器、事务、参数、BLOB 与取消 |
 | Microsoft Access | UCanAccess 只读；后续评估 Windows ACE ODBC | MDB/ACCDB 文件、只读浏览、日期/货币字段和锁。写入在副本上单独验收 |
 | IBM Informix | 厂商 JDBC | 实例名、DB_LOCALE、系统目录、SERIAL 与事务 |
-| InterSystems IRIS | 厂商 JDBC | namespace、SQL schema、行类型和元数据权限 |
-| InterSystems Caché | 对应服务器版本的厂商 JDBC | 单独验证旧 JAR、Java 版本、namespace 和编码 |
+| InterSystems IRIS | 官方 JDBC 3.11.0，已验证 Community 2026.3.0.212 | Namespace、Schema、精确数值、二进制、Unicode、主键和权限已验证 |
+| InterSystems Caché | 独立配置选择匹配服务器的 `cachejdbc.jar`，可选 Java 17 | 旧服务器、JAR、Namespace 与编码待实例验证 |
 
 ## P2 · 数仓与分析
 

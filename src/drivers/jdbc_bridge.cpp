@@ -234,12 +234,12 @@ std::shared_ptr<Bridge> bridgeForConnection(const JdbcConnectionSpec& spec) {
         const auto java = QFileInfo(spec.javaExecutable).canonicalFilePath();
         QFile release(QDir(QFileInfo(java).absolutePath()).absoluteFilePath("../release"));
         if (java.isEmpty() || !release.open(QIODevice::ReadOnly) || release.size() > 65536)
-            fail("Hive Kerberos 需要选择完整的 Java 17 运行时");
+            fail("自选 JDBC 运行时需要完整的 Java 17 JRE");
         const auto properties = release.readAll().split('\n');
         const auto java17 = std::any_of(properties.cbegin(),properties.cend(),[](const QByteArray &property) {
             return property.startsWith("JAVA_VERSION=\"17.") || property == "JAVA_VERSION=\"17\"";
         });
-        if (!java17) fail("Hive Kerberos 需要 Java 17");
+        if (!java17) fail("自选 JDBC 运行时需要 Java 17");
         bundle.vmOptions = spec.vmOptions;
         return std::make_shared<Bridge>(std::move(bundle));
     }

@@ -4,6 +4,8 @@
 
 | 项目 | 连接路径 | 已验证范围 |
 | --- | --- | --- |
+| InterSystems IRIS 2026.3.0.212 Community | 官方 JDBC 3.11.0 和 Java 25 | 自建实例验证 Namespace、Schema、表、字段与主键、限定名称预览、19 位有效数字、二进制、Unicode、绑定、回滚和只读账号。最小权限账号可读取获授权对象，删除被服务器拒绝。直连 TLS 待验收。 [InterSystems JDBC](https://docs.intersystems.com/components/csp/docbook/DocBook.UI.Page.cls?KEY=GDRIVE_iris) |
+| InterSystems Caché | 独立连接配置，匹配服务器的 `cachejdbc.jar` 与可选 Java 17 | 已验证 IRIS JAR 不可用于该配置。真实 Caché 的旧驱动、协议、Namespace 与编码仍需对应服务器验证。 [Caché JDBC](https://docs.intersystems.com/latest/csp/docbook/DocBook.UI.Page.cls?KEY=BGJD_connecting) |
 | Neo4j 5.26.34 Community | Neo4j 官方 JDBC Full Bundle 6.9.1，经 Bolt | 自建实例验证认证、Cypher、数据库、节点标签、关系类型、路径、精确整数、有界结果和只读路由拒绝写入。表格保留原始图结构，图页显示节点和关系。TLS 与企业集群路由待验收。 [Neo4j JDBC](https://neo4j.com/docs/jdbc-manual/current/) |
 | OceanBase CE 4.3.5.5 MySQL 模式 | libmysqlclient；官方 Connector/C 单独验证租户识别 | 自建实例用 `root@test` 通过查询、表与列目录、表组和本地索引验证，Oracle 模式识别后明确拒绝 MySQL 租户。Oracle 模式实际租户认证、目录和长字段仍需要企业实例。 |
 | Apache IoTDB 2.0.11 | 官方 C++ Session SDK 2.0.11 | 自建 IoTDB 独立会话验证树模型数据库、设备、带空格的路径、测点，以及表模型初始数据库、字段类别、DDL 和 BLOB。两种模型验证时间窗、精确 INT64 和行上限。时间戳保留服务端整数刻度。RPC 仍在等待时的主动取消与直连 TLS 待验收。 [IoTDB C++ Session](https://iotdb.apache.org/UserGuide/latest-Table/API/Programming-Cpp-Native-API_apache.html) |

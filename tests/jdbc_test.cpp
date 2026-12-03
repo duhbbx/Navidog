@@ -648,6 +648,101 @@ private slots:
         QCOMPARE(databaseFile.readAll(),original);
     }
 
+    void irisOwnedNamespace() {
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_IRIS_PORT");
+        const auto jar = qEnvironmentVariable("NAVIDOG_TEST_IRIS_JAR");
+        QFile secret(qEnvironmentVariable("NAVIDOG_TEST_IRIS_PASSWORD_FILE"));
+        if (!port || jar.isEmpty() || !secret.open(QIODevice::ReadOnly))
+            QSKIP("需要自建 IRIS 服务、官方 JDBC JAR 和临时凭据文件");
+        ConnectionProfile p;
+        p.driver = DatabaseKind::Iris;
+        p.id = "iris-owned";
+        p.host = "127.0.0.1";
+        p.port = port;
+        p.database = "USER";
+        p.user = "_SYSTEM";
+        p.password = QString::fromUtf8(secret.readAll()).trimmed();
+        p.jdbcDriverJar = jar;
+        p.tls = false;
+        const auto token = cancellation();
+        try {
+            const auto db = connectDatabase(p);
+            QCOMPARE(detectVersion(p.driver,db->serverVersion()),DatabaseVersion::Iris2026);
+            const auto checked = [&](const QString &sql, const QVector<QVariant>& args = {}) {
+                const auto result = args.isEmpty() ? db->execute(sql,{},token) : db->executeBound(sql,args,{},token);
+                if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+                return result;
+            };
+            QCOMPARE(checked("SELECT $NAMESPACE").rows.value(0).value(0).toString(),p.database);
+            const auto suffix = QUuid::createUuid().toString(QUuid::Id128).left(10);
+            const auto tableName = "NavOwnedRows" + suffix;
+            const auto table = "SQLUser." + tableName;
+            const auto restricted = "NavRead" + suffix;
+            const auto readerPassword = "Nv0" + QUuid::createUuid().toString(QUuid::Id128).left(22);
+            QScopeGuard cleanup([&] {
+                try { db->execute("DROP USER " + restricted,{},cancellation()); } catch (...) {}
+                try { db->execute("DROP TABLE " + table,{},cancellation()); } catch (...) {}
+            });
+            checked("CREATE TABLE " + table +
+                    " (itemId INTEGER PRIMARY KEY, amount DECIMAL(20,4), rawBits LONGVARBINARY, note VARCHAR(100))");
+            const auto insert = "INSERT INTO " + table + " (itemId,amount,rawBits,note) VALUES (?,CAST(? AS DECIMAL(20,4)),?,?)";
+            const auto bytes = QByteArray::fromHex("0000ff8011");
+            checked(insert,{1,"123456789012345.1234",bytes,"Navidog 中文"});
+            const CatalogNode ns{"connection","IRIS",p.database};
+            const auto list = loadCatalog(*db,p,ns,token);
+            const auto schema = std::find_if(list.nodes.cbegin(),list.nodes.cend(),[](const auto &n) {
+                return n.schema.compare("SQLUser",Qt::CaseInsensitive)==0;
+            });
+            QVERIFY(schema!=list.nodes.cend());
+            auto folder = *schema;
+            folder.kind = "tables";
+            const auto objects = loadCatalog(*db,p,folder,token);
+            const auto match = std::find_if(objects.nodes.cbegin(),objects.nodes.cend(),[&](const auto &n) {
+                return n.object.compare(tableName,Qt::CaseInsensitive)==0;
+            });
+            QVERIFY(match!=objects.nodes.cend());
+            auto preview = checked(previewSql(p,*match));
+            QCOMPARE(preview.rows.size(),1);
+            QCOMPARE(preview.rows[0][1].toString(),QString("123456789012345.1234"));
+            QCOMPARE(preview.rows[0][2].toByteArray(),bytes);
+            QCOMPARE(preview.rows[0][3].toString(),QString("Navidog 中文"));
+            const auto fields = readTableDefinition(*db,p,*match,token);
+            QVERIFY(fields.detailsLoaded);
+            QCOMPARE(fields.columns.size(),4);
+            QCOMPARE(fields.columns.first().primaryKey,1);
+            const auto metadata = collectMetadata(*db,p,{},token);
+            QVERIFY(metadata.searchPath.contains("SQLUSER",Qt::CaseInsensitive));
+            QVERIFY(db->transaction(TransactionAction::Begin,token).error.isEmpty());
+            checked(insert,{2,"1.1250",bytes,"rollback"});
+            QVERIFY(db->transaction(TransactionAction::Rollback,token).error.isEmpty());
+            QCOMPARE(checked("SELECT COUNT(*) FROM " + table).rows[0][0].toInt(),1);
+            checked("CREATE USER " + restricted + " IDENTIFIED BY '" + readerPassword + "'");
+            checked("GRANT SELECT ON " + table + " TO " + restricted);
+            auto reader = p;
+            reader.user = restricted;
+            reader.password = readerPassword;
+            auto ro = connectDatabase(reader);
+            QCOMPARE(ro->execute(previewSql(p,*match),{},token).rows.size(),1);
+            const auto permitted = loadCatalog(*ro,reader,folder,token);
+            QVERIFY(std::any_of(permitted.nodes.cbegin(),permitted.nodes.cend(),[&](const auto &n) {
+                return n.object.compare(tableName,Qt::CaseInsensitive)==0;
+            }));
+            QString denied;
+            try {
+                denied = ro->execute("DELETE FROM " + table,{},token).error;
+            } catch (const std::runtime_error &error) {
+                denied = QString::fromUtf8(error.what());
+            }
+            QVERIFY2(denied.contains("Privilege violation",Qt::CaseInsensitive),qPrintable(denied));
+            reader.database = "NAV_OWNED_NONEXISTENT";
+            QVERIFY_EXCEPTION_THROWN(connectDatabase(reader),std::runtime_error);
+            p.driver = DatabaseKind::Cache;
+            QVERIFY_EXCEPTION_THROWN(connectDatabase(p),std::runtime_error);
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+    }
+
     void neo4jOwnedFixture() {
         const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_NEO4J_PORT");
         const auto jar = qEnvironmentVariable("NAVIDOG_TEST_NEO4J_JAR");

@@ -50,6 +50,7 @@ constexpr std::pair<DatabaseKind, DriverPackage> jdbcPackages[] = {
     {DatabaseKind::Access, DriverPackage::Access},
     {DatabaseKind::Ignite2, DriverPackage::Ignite2},
     {DatabaseKind::Neo4j, DriverPackage::Neo4j},
+    {DatabaseKind::Iris, DriverPackage::Iris},
     {DatabaseKind::Hive, DriverPackage::Hive},
     {DatabaseKind::SparkSql, DriverPackage::Hive},
     {DatabaseKind::Trino, DriverPackage::Trino},
@@ -212,6 +213,13 @@ QVector<DriverEntry> driverEntries() {
             entry.transport = "ODBC";
             entry.vendorUrl = QUrl("https://learn.microsoft.com/sql/connect/odbc/download-odbc-driver-for-sql-server");
             if (!info.ready && info.status.startsWith("未安装")) entry.state = State::Setup;
+            break;
+        case DatabaseKind::Iris:
+            entry.vendorUrl = QUrl("https://docs.intersystems.com/components/csp/docbook/DocBook.UI.Page.cls?KEY=GDRIVE_iris");
+            break;
+        case DatabaseKind::Cache:
+            entry.vendorUrl = QUrl("https://docs.intersystems.com/latest/csp/docbook/DocBook.UI.Page.cls?KEY=BGJD_connecting");
+            if (info.ready) entry.info.status = "请在连接的高级设置中选择与服务版本匹配的 cachejdbc.jar";
             break;
         case DatabaseKind::UxDb:
             entry.vendorUrl = QUrl("https://license.uxsino.com/download");

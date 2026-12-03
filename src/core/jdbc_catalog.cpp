@@ -78,7 +78,9 @@ QString columnType(const Rows& rows, const QVector<QVariant>& row) {
     return type;
 }
 QString activeSchema(Database& db, DatabaseKind kind, const Cancellation& cancel) {
-    auto result = db.execute(kind == DatabaseKind::Db2 ? "VALUES CURRENT SCHEMA" : "SELECT CURRENT_SCHEMA", {}, cancel);
+    auto result = isInterSystems(kind)
+        ? db.jdbcMetadata(JdbcMetadata::CurrentSchema,{}, {},{1,2048,256},cancel)
+        : db.execute(kind == DatabaseKind::Db2 ? "VALUES CURRENT SCHEMA" : "SELECT CURRENT_SCHEMA", {}, cancel);
     if (result.cancelled)
         return {};
     if (!result.error.isEmpty())
@@ -239,7 +241,9 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
         MetadataObject object;
         object.database = p.database;
         object.schema = tables.get(row, "TABLE_SCHEM").toString();
-        if (allSchemas && systemSchema(object.schema.toUpper()) && object.schema != current)
+        const auto upperSchema = object.schema.toUpper();
+        if (allSchemas && (systemSchema(upperSchema) || (isInterSystems(p.driver) && upperSchema.startsWith('%'))) &&
+            upperSchema != current.toUpper())
             continue;
         object.name = tables.get(row, "TABLE_NAME").toString();
         object.kind = tableType(tables.get(row, "TABLE_TYPE").toString());

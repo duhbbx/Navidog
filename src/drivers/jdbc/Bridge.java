@@ -229,8 +229,11 @@ public final class Bridge {
             if (accessReadOnly || neo4jReadOnly) connection.setReadOnly(true);
             if (!connection.getAutoCommit()) connection.setAutoCommit(true);
             DatabaseMetaData metadata = connection.getMetaData();
-            if (!expectedProduct.isEmpty() && !expectedProduct.equalsIgnoreCase(metadata.getDatabaseProductName()))
-                throw new SQLException("目标服务是 " + cap(metadata.getDatabaseProductName(), 128) + "，请核对连接类型");
+            String product = metadata.getDatabaseProductName();
+            boolean cache = expectedProduct.equals("Caché") &&
+                ("InterSystems Caché".equalsIgnoreCase(product) || "Cache".equalsIgnoreCase(product));
+            if (!expectedProduct.isEmpty() && !expectedProduct.equalsIgnoreCase(product) && !cache)
+                throw new SQLException("目标服务是 " + cap(product, 128) + "，请核对连接类型");
             String version = metadata.getDatabaseProductVersion();
             int id = nextSession.getAndIncrement();
             response.data.writeInt(id);
@@ -261,6 +264,19 @@ public final class Bridge {
         if (maxRows < 1 || maxRows > 100000 || maxBytes < 128 || maxBytes > 48 * 1024 * 1024 ||
             maxCell < 1 || maxCell > 1048576)
             throw new IOException("JDBC 元数据结果限制无效");
+        if (kind == 6) {
+            request.checkCancelled();
+            String current = connection.getSchema();
+            String name = cap(current, Math.min(maxCell / 2, Math.max(0, (maxBytes - 210) / 2)));
+            response.data.writeInt(1);
+            response.data.writeInt(1);
+            writeText(response.data, "TABLE_SCHEM");
+            writeText(response.data, "VARCHAR");
+            response.data.writeInt(name.isEmpty() ? 0 : 1);
+            if (!name.isEmpty()) new Cell(name, null, false).write(response.data);
+            finish(response, 0, 196 + name.length() * 2, false, current != null && name.length() < current.length());
+            return;
+        }
         var metadata = connection.getMetaData();
         var schemaPattern = exactPattern(metadata, schema);
         var objectPattern = exactPattern(metadata, object);
@@ -376,6 +392,7 @@ public final class Bridge {
         if (columns < 1 || columns > MAX_COLUMNS) throw new SQLException("JDBC 结果列数超出限制");
         String driverClass = rows.getClass().getName();
         boolean hive = driverClass.startsWith("org.apache.hive.jdbc.");
+        boolean interSystems = driverClass.startsWith("com.intersystems.") || driverClass.startsWith("com.intersys.");
         var neo4j = driverClass.startsWith("org.neo4j.jdbc.") ? new Neo4jGraph(rows.getClass().getClassLoader()) : null;
         boolean materializedPages = hive || driverClass.startsWith("io.trino.jdbc.") ||
             driverClass.startsWith("io.prestosql.jdbc.") || driverClass.startsWith("org.apache.ignite.internal.jdbc.thin.");
@@ -412,7 +429,7 @@ public final class Bridge {
             int logicalSize = 64 + columns * 48;
             boolean clipped = false;
             for (int column = 1; column <= columns; ++column) {
-                Cell cell = readCell(rows, column, types[column - 1], maxCell, materializedPages, hive, neo4j);
+                Cell cell = readCell(rows, column, types[column - 1], maxCell, materializedPages, hive, interSystems, neo4j);
                 logicalSize += cell.size();
                 if (cached + logicalSize > maxBytes) break;
                 cell.write(row.data);
@@ -451,7 +468,7 @@ public final class Bridge {
     }
 
     private static Cell readCell(ResultSet rows, int column, int type, int limit,
-                                 boolean materializedPages, boolean hive, Neo4jGraph neo4j)
+                                 boolean materializedPages, boolean hive, boolean interSystems, Neo4jGraph neo4j)
         throws SQLException, IOException {
         if (neo4j != null) {
             var value = rows.getObject(column);
@@ -479,6 +496,9 @@ public final class Bridge {
             }
         }
         int characters = Math.max(1, limit / 2);
+        // InterSystems character-stream getters throw on SQL NULL for scalar text.
+        if (interSystems && (type == Types.VARCHAR || type == Types.NVARCHAR || type == Types.CHAR || type == Types.NCHAR))
+            return boundedText(rows.getString(column), characters);
         // These JDBC drivers expose protocol pages and omit the ResultSet stream getters.
         if (!materializedPages && (type == Types.CLOB || type == Types.NCLOB || type == Types.LONGVARCHAR ||
             type == Types.LONGNVARCHAR || type == Types.SQLXML ||

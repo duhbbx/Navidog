@@ -40,6 +40,7 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent):QObject(parent
     check(advancedForm,"limitSessions","限制连接会话");number(advancedForm,"maxSessions","",1,16);
     input(advancedForm,"applicationName","应用名称：");
     file(advancedForm,"jdbcDriverJar","JDBC 驱动 JAR：")->setPlaceholderText("选择数据库官方 JDBC JAR");
+    file(advancedForm,"cacheJava","Caché 运行时：")->setPlaceholderText("可选，选择 Java 17 的 bin/java");
     input(advancedForm,"hiveHttpPath","Thrift HTTP 路径：")->setPlaceholderText("留空使用 binary，HTTP 默认路径为 cliservice");
     input(advancedForm,"hivePrincipal","Kerberos 服务主体：")->setPlaceholderText("可选，例如 hive/server.example.com@EXAMPLE.COM");
     file(advancedForm,"hiveJava","Kerberos 使用的 Java 17：")->setPlaceholderText("选择 Java 17 的 bin/java");
@@ -78,6 +79,7 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent):QObject(parent
 void ConnectionOptionsEditor::resetHostKey(){hostKey.clear();notify();}
 void ConnectionOptionsEditor::setProfile(const navidog::ConnectionProfile& p){
     text_["jdbcDriverJar"]->setText(p.jdbcDriverJar);
+    text_["cacheJava"]->setText(p.cacheJava);
     text_["hiveHttpPath"]->setText(p.hiveHttpPath);
     text_["hivePrincipal"]->setText(p.hivePrincipal);
     text_["hiveJava"]->setText(p.hiveJava);
@@ -102,6 +104,7 @@ void ConnectionOptionsEditor::setProfile(const navidog::ConnectionProfile& p){
 }
 void ConnectionOptionsEditor::apply(navidog::ConnectionProfile& p)const {
     p.jdbcDriverJar=navidog::usesJdbcDriver(kind_)?text_["jdbcDriverJar"]->text().trimmed():QString{};
+    p.cacheJava=kind_==navidog::DatabaseKind::Cache?text_["cacheJava"]->text().trimmed():QString{};
     p.hiveHttpPath=navidog::isHiveThrift(kind_)?text_["hiveHttpPath"]->text().trimmed():QString{};
     p.hivePrincipal=navidog::isHiveThrift(kind_)?text_["hivePrincipal"]->text().trimmed():QString{};
     p.hiveJava=navidog::isHiveThrift(kind_)?text_["hiveJava"]->text().trimmed():QString{};
@@ -134,6 +137,7 @@ void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
     visible(advancedForm,initialSql_,kind!=K::CnosDb);
     visible(advancedForm,select_["kafkaSasl"],kind==K::Kafka);
     visible(advancedForm,rows_["jdbcDriverJar"],navidog::usesJdbcDriver(kind));
+    visible(advancedForm,rows_["cacheJava"],kind==K::Cache);
     visible(advancedForm,text_["hiveHttpPath"],navidog::isHiveThrift(kind));
     visible(advancedForm,text_["hivePrincipal"],navidog::isHiveThrift(kind));
     visible(advancedForm,rows_["hiveJava"],navidog::isHiveThrift(kind));

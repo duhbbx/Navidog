@@ -30,6 +30,7 @@ QString packageKey(DriverPackage package) {
     case DriverPackage::Ignite2: return "ignite2";
     case DriverPackage::Hive: return "hive";
     case DriverPackage::Neo4j: return "neo4j";
+    case DriverPackage::Iris: return "iris";
     }
     return {};
 }
@@ -108,6 +109,7 @@ QString managedJdbcJar(DatabaseKind kind) {
     case DatabaseKind::PrestoSql: package = DriverPackage::PrestoSql; break;
     case DatabaseKind::Access: package = DriverPackage::Access; break;
     case DatabaseKind::Ignite2: package = DriverPackage::Ignite2; break;
+    case DatabaseKind::Iris: package = DriverPackage::Iris; break;
     case DatabaseKind::Neo4j: package = DriverPackage::Neo4j; break;
     case DatabaseKind::Hive:
     case DatabaseKind::SparkSql: package = DriverPackage::Hive; break;
@@ -147,6 +149,9 @@ DriverDownload driverDownload(DriverPackage package) {
     case DriverPackage::Trino:
         return jar("io/trino/trino-jdbc/480/trino-jdbc-480.jar",
                    "de9db939ec42a2322e6140e4fd54f1f8475495682f7097db7397790a63569e3a");
+    case DriverPackage::Iris:
+        return jar("com/intersystems/intersystems-jdbc/3.11.0/intersystems-jdbc-3.11.0.jar",
+                   "08469804eadbfe62f8139b42cd81af814180300f006d5132dd1ab11c8f9d80ce");
     case DriverPackage::Neo4j:
         return jar("org/neo4j/neo4j-jdbc-full-bundle/6.9.1/neo4j-jdbc-full-bundle-6.9.1.jar",
                    "ad2ea00288bd1ec40c65674cb8c44cf3e1e5c2975d997272149f10229be4c511");

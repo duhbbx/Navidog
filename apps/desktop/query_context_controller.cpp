@@ -66,7 +66,7 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
     return;
   pane->setProperty("configuringQueryContext", true);
   const auto &p = *it;
-  if (p.http.enabled || (!navidog::usesNativePostgres(p.driver) &&
+  if (p.http.enabled || navidog::isInterSystems(p.driver) || (!navidog::usesNativePostgres(p.driver) &&
                          !navidog::usesSchemaAtConnection(p.driver) && !navidog::isTrinoFamily(p.driver) && p.driver!=navidog::DatabaseKind::DuckDb))
     pane->schema.clear();
   const auto database = pane->database.isEmpty() ? p.database : pane->database;
@@ -89,7 +89,7 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
                             p.driver != navidog::DatabaseKind::RabbitMq && p.driver != navidog::DatabaseKind::Kafka &&
                             p.driver != navidog::DatabaseKind::ZooKeeper && !navidog::isEtcd(p.driver) &&
                             !navidog::usesSchemaAtConnection(p.driver);
-  const bool schemaSelectable = query && !p.http.enabled &&
+  const bool schemaSelectable = query && !p.http.enabled && !navidog::isInterSystems(p.driver) &&
                                 (navidog::usesNativePostgres(p.driver) ||
                                  navidog::usesSchemaAtConnection(p.driver) || navidog::isTrinoFamily(p.driver) || p.driver==navidog::DatabaseKind::DuckDb);
   pane->setContextEditable(dbSelectable, schemaSelectable);
@@ -114,7 +114,8 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
         QString{});
   }
   setContextHelp(pane->databaseContext,
-      p.driver == navidog::DatabaseKind::Dameng ? "达梦在连接内按 Schema 组织对象"
+      navidog::isInterSystems(p.driver) ? "Namespace 由连接决定，请切换连接来改变 Namespace"
+      : p.driver == navidog::DatabaseKind::Dameng ? "达梦在连接内按 Schema 组织对象"
       : navidog::usesOracleSql(p.driver)
           ? "Oracle 服务 / SID / TNS 由连接决定，请切换连接来改变服务"
       : p.driver == navidog::DatabaseKind::SQLite

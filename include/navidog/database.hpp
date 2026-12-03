@@ -4,7 +4,7 @@
 #include <stdexcept>
 
 namespace navidog {
-enum class JdbcMetadata : quint8 { Schemas, Tables, Columns, PrimaryKeys, Functions, Procedures };
+enum class JdbcMetadata : quint8 { Schemas, Tables, Columns, PrimaryKeys, Functions, Procedures, CurrentSchema };
 
 class Database {
 protected:

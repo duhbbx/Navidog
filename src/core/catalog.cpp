@@ -614,7 +614,7 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   auto name = qualified(p, node);
   if (p.driver == DatabaseKind::Ignite2 || p.driver == DatabaseKind::Cassandra || isHiveThrift(p.driver))
     return "SELECT * FROM " + name + " LIMIT 100";
-  if (p.driver == DatabaseKind::Access)
+  if (p.driver == DatabaseKind::Access || isInterSystems(p.driver))
     return "SELECT TOP 100 * FROM " + name;
   if (p.driver == navidog::DatabaseKind::SQLServer)
     return "SELECT TOP (100) * FROM " + name + ";";

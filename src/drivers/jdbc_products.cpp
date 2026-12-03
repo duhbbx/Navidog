@@ -14,6 +14,8 @@ struct VendorDriver {
     const char* protocol;
 };
 constexpr VendorDriver vendors[] = {
+    {DatabaseKind::Iris, "com.intersystems.jdbc.IRISDriver", "IRIS"},
+    {DatabaseKind::Cache, "com.intersys.jdbc.CacheDriver", "Cache"},
     {DatabaseKind::Neo4j, "org.neo4j.jdbc.Neo4jDriver", "neo4j"},
     {DatabaseKind::OpenGauss, "org.opengauss.Driver", "opengauss"},
     {DatabaseKind::Hive, "org.apache.hive.jdbc.HiveDriver", "hive2"},
@@ -59,7 +61,12 @@ std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool iso
     spec.connectTimeout = p.advanced.connectTimeout;
     spec.readTimeout = p.advanced.readTimeout;
 
-    if (p.driver == DatabaseKind::Neo4j) {
+    if (isInterSystems(p.driver)) {
+        spec.isolatedProcess = true;
+        spec.url = QString("jdbc:%1://%2/%3").arg(QString::fromLatin1(vendor->protocol),serverEndpoint(p),p.database);
+        spec.expectedProduct = p.driver == DatabaseKind::Iris ? "InterSystems IRIS" : "Caché";
+        spec.javaExecutable = p.driver == DatabaseKind::Cache ? p.cacheJava : QString{};
+    } else if (p.driver == DatabaseKind::Neo4j) {
         spec.isolatedProcess = true;
         spec.supportsTransactions = false;
         spec.url = (p.tls ? "jdbc:neo4j+s://" : "jdbc:neo4j://") + serverEndpoint(p);

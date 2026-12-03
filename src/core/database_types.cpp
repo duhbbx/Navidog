@@ -5,6 +5,8 @@ namespace navidog {
 namespace {
 using K=DatabaseKind; using V=DatabaseVersion;
 constexpr VersionInfo versions[]{
+    {V::Iris2026,K::Iris,"iris2026","InterSystems IRIS 2026"},
+    {V::Cache2018,K::Cache,"cache2018","InterSystems Caché 2018.1"},
     {V::Neo4j5,K::Neo4j,"neo4j5","Neo4j 5.x"},
     {V::IoTDb2,K::IoTDb,"iotdb2","Apache IoTDB 2.x"},
     {V::Cassandra4,K::Cassandra,"cassandra4","Apache Cassandra 4.x"},
@@ -82,7 +84,7 @@ constexpr VersionInfo versions[]{
     {V::SQLServer2014,K::SQLServer,"sqlserver2014","SQL Server 2014"},{V::SQLServer2016,K::SQLServer,"sqlserver2016","SQL Server 2016"},
     {V::SQLServer2017,K::SQLServer,"sqlserver2017","SQL Server 2017"},{V::SQLServer2019,K::SQLServer,"sqlserver2019","SQL Server 2019"},
     {V::SQLServer2022,K::SQLServer,"sqlserver2022","SQL Server 2022"},{V::SQLServer2025,K::SQLServer,"sqlserver2025","SQL Server 2025"}};
-constexpr std::array kinds{K::SQLite,K::MySQL,K::PostgreSQL,K::Oracle,K::OceanBase,K::SQLServer,K::MariaDB,K::TiDB,K::OceanBaseOracle,K::Dameng,K::H2,K::Kingbase,K::UxDb,K::Redis,K::PolarDbMySql,K::PolarDbPostgres,K::GaussDb,K::Db2,K::DuckDb,K::ClickHouse,K::OpenGauss,K::MongoDb,K::Doris,K::StarRocks,K::CockroachDb,K::YugabyteDb,K::Firebird,K::RabbitMq,K::Etcd,K::EtcdV2,K::Trino,K::PrestoSql,K::Databend,K::Kafka,K::ZooKeeper,K::CnosDb,K::Access,K::Tdengine,K::Ignite2,K::Ignite3,K::Hive,K::SparkSql,K::Cassandra,K::IoTDb,K::Neo4j};
+constexpr std::array kinds{K::SQLite,K::MySQL,K::PostgreSQL,K::Oracle,K::OceanBase,K::SQLServer,K::MariaDB,K::TiDB,K::OceanBaseOracle,K::Dameng,K::H2,K::Kingbase,K::UxDb,K::Redis,K::PolarDbMySql,K::PolarDbPostgres,K::GaussDb,K::Db2,K::DuckDb,K::ClickHouse,K::OpenGauss,K::MongoDb,K::Doris,K::StarRocks,K::CockroachDb,K::YugabyteDb,K::Firebird,K::RabbitMq,K::Etcd,K::EtcdV2,K::Trino,K::PrestoSql,K::Databend,K::Kafka,K::ZooKeeper,K::CnosDb,K::Access,K::Tdengine,K::Ignite2,K::Ignite3,K::Hive,K::SparkSql,K::Cassandra,K::IoTDb,K::Neo4j,K::Iris,K::Cache};
 }
 QString databaseKindKey(K kind) {
     switch(kind) {
@@ -90,6 +92,8 @@ QString databaseKindKey(K kind) {
     case K::CnosDb:return "cnosdb";
     case K::Access:return "access";
     case K::Tdengine:return "tdengine";
+    case K::Iris:return "iris";
+    case K::Cache:return "intersystems-cache";
     case K::Neo4j:return "neo4j";
     case K::IoTDb:return "iotdb";
     case K::Cassandra:return "cassandra";
@@ -135,6 +139,8 @@ QString databaseKindName(K kind) {
     case K::CnosDb:return "CnosDB";
     case K::Access:return "Microsoft Access";
     case K::Tdengine:return "TDengine";
+    case K::Iris:return "InterSystems IRIS";
+    case K::Cache:return "InterSystems Caché";
     case K::Neo4j:return "Neo4j";
     case K::IoTDb:return "Apache IoTDB";
     case K::Cassandra:return "Apache Cassandra";
@@ -260,6 +266,8 @@ V detectVersion(K kind,const QString& raw) {
     int major=match.captured(1).toInt(), minor=match.captured(2).toInt();
     switch(kind) {
     case K::Ignite3:return major==3 && minor==1 ? V::Ignite3_1 : V::Unknown;
+    case K::Iris:return major==2026 ? V::Iris2026 : V::Unknown;
+    case K::Cache:return major==2018 && minor==1 ? V::Cache2018 : V::Unknown;
     case K::Neo4j:return major==5 ? V::Neo4j5 : V::Unknown;
     case K::IoTDb:return major==2 ? V::IoTDb2 : V::Unknown;
     case K::Cassandra:return major==4 ? V::Cassandra4 : V::Unknown;
