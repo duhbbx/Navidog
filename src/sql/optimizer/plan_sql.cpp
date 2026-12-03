@@ -1624,8 +1624,8 @@ class PlanRenderer {
 public:
   PlanRenderer(const LogicalPlan &p,const GenerationOptions &limits):plan(p),options(limits) {}
   std::string run(RelId root) {
-    if (plan.program.sourceDialect!=Dialect::PostgreSQL)
-      fail({},"relational SQL backend currently requires PostgreSQL");
+    if (!nativePostgres(plan.program.sourceProfile()))
+      fail({}, "relational SQL generation requires native PostgreSQL semantics");
     // An unused data-modifying CTE is still executed by PostgreSQL. A
     // read-only emitter must reject one even when it is outside the root DAG.
     for (const auto &query:plan.program.queries) {

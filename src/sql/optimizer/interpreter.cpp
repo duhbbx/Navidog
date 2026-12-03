@@ -3819,7 +3819,7 @@ public:
 
 std::optional<int> evaluateConstantTruth(PlannerContext &context, ExpressionRef ref) {
   const auto &plan = context.result.logical;
-  if (plan.program.sourceDialect != Dialect::PostgreSQL && plan.program.sourceDialect != Dialect::SQLite)
+  if (!supportsLocalEvaluation(plan.program.sourceProfile()))
     return std::nullopt;
   InterpreterLimits limits;
   limits.maxSteps = 512;
@@ -3835,6 +3835,7 @@ std::optional<int> evaluateConstantTruth(PlannerContext &context, ExpressionRef 
 
 std::optional<std::vector<std::size_t>> evaluateLiteralFilter(
     PlannerContext &context, const RelNode &filter, const RelNode &input, const RelNode &values) {
+  if (!supportsLocalEvaluation(context.result.logical.program.sourceProfile())) return std::nullopt;
   InterpreterLimits limits;
   limits.maxRows = 256;
   limits.maxSteps = 16384;
@@ -3944,9 +3945,9 @@ std::vector<LocalParameter> collectLocalParameters(PlannerContext &context) {
 Interpretation runInterpretation(const ModelProgram &model, InterpreterLimits limits,
                                  RelationProvider *relations,const LocalExchangeSpec *exchange=nullptr) {
   return guardedLocal([&] {
-    if (model.sourceDialect!=Dialect::PostgreSQL && model.sourceDialect!=Dialect::SQLite)
+    if (!supportsLocalEvaluation(model.sourceProfile()))
       throw RuntimeFailure{{DiagnosticCode::UnsupportedSyntax, {},
-                            "local interpreter currently supports PostgreSQL and SQLite semantics"}};
+                            "local interpretation requires native PostgreSQL or SQLite semantics"}};
     normalizeLimits(limits);
     const auto deadline=Clock::now()+std::chrono::milliseconds(limits.maxTimeMs);
     const auto options=localPlannerOptions(limits);
@@ -3997,8 +3998,8 @@ Interpretation runPrepared(const PreparedLocalQuery &query, const LocalRow &bind
 
 LocalPreparation prepareLocalQuery(const ModelProgram &model, InterpreterLimits limits) {
   return guardedLocal([&] {
-    if (model.sourceDialect!=Dialect::PostgreSQL)
-      throw RuntimeFailure{{DiagnosticCode::UnsupportedSyntax,{},"local prepare currently requires PostgreSQL"}};
+    if (!nativePostgres(model.sourceProfile()))
+      throw RuntimeFailure{{DiagnosticCode::UnsupportedSyntax,{},"local prepare requires native PostgreSQL semantics"}};
     normalizeLimits(limits);
     const auto deadline=Clock::now()+std::chrono::milliseconds(limits.maxTimeMs);
     const auto options=localPlannerOptions(limits);

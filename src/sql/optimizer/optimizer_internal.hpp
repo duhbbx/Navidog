@@ -3,6 +3,13 @@
 #include <map>
 #include <set>
 namespace navidog::sql::optimizer {
+constexpr bool nativePostgres(compiler::DialectProfile profile) {
+  return profile.dialect == compiler::Dialect::PostgreSQL && profile.extension == compiler::SqlExtension::None;
+}
+constexpr bool supportsLocalEvaluation(compiler::DialectProfile profile) {
+  return profile.extension == compiler::SqlExtension::None &&
+      (profile.dialect == compiler::Dialect::PostgreSQL || profile.dialect == compiler::Dialect::SQLite);
+}
 struct PlannerStopped {};
 struct PlannerBudget {};
 struct PlannerFailure {

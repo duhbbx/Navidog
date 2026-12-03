@@ -666,6 +666,18 @@ int main() {
     localExchangeDropsOnlyProvedConstantKeys();
     constexpr auto pg = Dialect::PostgreSQL, sqlite = Dialect::SQLite;
     {
+      LanguageOptions duckdb;
+      duckdb.extension = SqlExtension::DuckDb;
+      const auto parsed = compile(pg, "SELECT 5 / 2 AS division", duckdb);
+      check(parsed->ok(), "DuckDB division fixture failed to parse");
+      const auto result = interpret(parsed->model);
+      check(!result.ok() && result.rows.empty() &&
+                result.diagnostics.front().code == DiagnosticCode::UnsupportedSyntax,
+            "local interpreter used PostgreSQL integer division for DuckDB");
+      check(!prepareLocalQuery(parsed->model).ok(),
+            "local prepared execution accepted a DuckDB plan");
+    }
+    {
       NameResolutionContext names{"", "public", pg};
       names.postgresSearchPath = std::make_shared<const std::vector<PgSearchPathEntry>>(
           std::vector<PgSearchPathEntry>{{"app_operators"}, {"pg_catalog"}});

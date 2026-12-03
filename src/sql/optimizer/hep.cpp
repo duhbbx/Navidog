@@ -31,6 +31,7 @@ unsigned combineTruth(unsigned left, unsigned right, bool conjunction) {
 class HepPlanner {
   PlannerContext &c;
   LogicalPlan &plan;
+  const bool postgresSemantics;
   RelMetadataQuery metadata;
   std::size_t charged=0;
   std::map<RelId,RelId> memo;
@@ -95,7 +96,7 @@ class HepPlanner {
     return outputType(n.inputs.front(),ordinal,depth+1);
   }
   void preserveValuesTypes(RelId original,RelNode &values) {
-    if (plan.program.sourceDialect!=compiler::Dialect::PostgreSQL ||
+    if (!postgresSemantics ||
         values.outputs.size()>256 || values.outputs.size()!=plan.nodes.at(original).outputs.size())
       return;
     std::vector<compiler::TypeId> types;
@@ -128,7 +129,7 @@ class HepPlanner {
   }
   RelId removeDependentGroupKeys(RelId id, const RelNode &aggregate, const RelNode &input) {
     using namespace compiler;
-    if (plan.program.sourceDialect != Dialect::PostgreSQL || aggregate.kind != RelKind::Aggregate ||
+    if (!postgresSemantics || aggregate.kind != RelKind::Aggregate ||
         aggregate.distinct || !aggregate.groupingSets.empty() || aggregate.keys.size() < 2 ||
         aggregate.keys.size() > 64 || input.query != aggregate.query) return id;
     const auto &q = modelQuery(plan, aggregate.query);
@@ -196,7 +197,7 @@ class HepPlanner {
   }
   RelId removeSingletonAggregate(RelId id, RelNode project) {
     using namespace compiler;
-    if (plan.program.sourceDialect != Dialect::PostgreSQL || project.kind != RelKind::Project ||
+    if (!postgresSemantics || project.kind != RelKind::Project ||
         project.inputs.size() != 1 || project.keys.empty() || project.keys.size() > 64) return id;
     const auto &aggregate = plan.nodes.at(project.inputs.front());
     if (aggregate.kind != RelKind::Aggregate || aggregate.query != project.query || aggregate.distinct ||
@@ -336,7 +337,7 @@ class HepPlanner {
   }
   RelId filterCaseAggregates(RelId id, RelNode project) {
     using namespace compiler;
-    if (plan.program.sourceDialect != Dialect::PostgreSQL || project.kind != RelKind::Project ||
+    if (!postgresSemantics || project.kind != RelKind::Project ||
         project.inputs.size() != 1 || project.keys.empty() || project.keys.size()>64)
       return id;
     const auto &aggregate=plan.nodes.at(project.inputs.front());
@@ -438,7 +439,7 @@ class HepPlanner {
   }
   RelId reduceGroupKeyExtrema(RelId id,RelNode project) {
     using namespace compiler;
-    if (plan.program.sourceDialect!=Dialect::PostgreSQL || project.kind!=RelKind::Project ||
+    if (!postgresSemantics || project.kind!=RelKind::Project ||
         project.inputs.size()!=1 || project.keys.empty() || project.keys.size()>64 ||
         project.keys.size()!=project.outputs.size())
       return id;
@@ -473,7 +474,7 @@ class HepPlanner {
   }
   RelId moveGlobalAggregateFilter(RelId id,RelNode project) {
     using namespace compiler;
-    if (plan.program.sourceDialect!=Dialect::PostgreSQL || project.kind!=RelKind::Project ||
+    if (!postgresSemantics || project.kind!=RelKind::Project ||
         project.inputs.size()!=1 || project.keys.empty() || project.keys.size()>32 ||
         project.keys.size()!=project.outputs.size())
       return id;
@@ -560,7 +561,7 @@ class HepPlanner {
   }
   RelId mergeAggregateProject(RelId id,RelNode project) {
     using namespace compiler;
-    if (plan.program.sourceDialect!=Dialect::PostgreSQL || project.kind!=RelKind::Project ||
+    if (!postgresSemantics || project.kind!=RelKind::Project ||
         project.inputs.size()!=1 || project.keys.empty() || project.keys.size()>64 ||
         project.keys.size()!=project.outputs.size())
       return id;
@@ -675,7 +676,7 @@ class HepPlanner {
   }
   RelId expandDistinctAggregates(RelId id,RelNode project) {
     using namespace compiler;
-    if (plan.program.sourceDialect!=Dialect::PostgreSQL || project.kind!=RelKind::Project ||
+    if (!postgresSemantics || project.kind!=RelKind::Project ||
         project.inputs.size()!=1 || project.keys.empty() || project.keys.size()>64 ||
         project.keys.size()!=project.outputs.size())
       return id;
@@ -791,7 +792,7 @@ class HepPlanner {
   }
   RelId pruneAggregateOutputs(RelId id,RelNode project) {
     using namespace compiler;
-    if (plan.program.sourceDialect!=Dialect::PostgreSQL || project.kind!=RelKind::Project ||
+    if (!postgresSemantics || project.kind!=RelKind::Project ||
         project.inputs.size()!=1 || project.keys.empty() || project.keys.size()>64 ||
         project.keys.size()!=project.outputs.size())
       return id;
@@ -856,7 +857,7 @@ class HepPlanner {
   }
   RelId preaggregateJoinInput(RelId id,RelNode project) {
     using namespace compiler;
-    if (plan.program.sourceDialect!=Dialect::PostgreSQL || project.kind!=RelKind::Project ||
+    if (!postgresSemantics || project.kind!=RelKind::Project ||
         project.inputs.size()!=1 || project.keys.empty() || project.keys.size()>64 ||
         project.keys.size()!=project.outputs.size())
       return id;
@@ -966,7 +967,7 @@ class HepPlanner {
   }
   RelId mergeExtremumAggregates(RelId id, const RelNode &project) {
     using namespace compiler;
-    if(plan.program.sourceDialect!=Dialect::PostgreSQL || project.kind!=RelKind::Project ||
+    if(!postgresSemantics || project.kind!=RelKind::Project ||
        project.inputs.size()!=1 || project.keys.empty() || project.keys.size()>64 ||
        project.keys.size()!=project.outputs.size())return id;
     const auto &top=plan.nodes.at(project.inputs.front());
@@ -1068,7 +1069,7 @@ class HepPlanner {
   }
   RelId reduceBigintAverage(RelId id,const RelNode &project) {
     using namespace compiler;
-    if (plan.program.sourceDialect!=Dialect::PostgreSQL || project.kind!=RelKind::Project ||
+    if (!postgresSemantics || project.kind!=RelKind::Project ||
         project.inputs.size()!=1 || project.keys.empty() || project.keys.size()>64 ||
         project.keys.size()!=project.outputs.size()) return id;
     const auto &group=plan.nodes.at(project.inputs.front());
@@ -1158,7 +1159,7 @@ class HepPlanner {
   }
   RelId splitGroupingSets(RelId id, const RelNode &project) {
     using namespace compiler;
-    if (plan.program.sourceDialect != Dialect::PostgreSQL || project.kind != RelKind::Project ||
+    if (!postgresSemantics || project.kind != RelKind::Project ||
         project.inputs.size() != 1 || project.keys.empty() || project.keys.size() > 32 ||
         project.keys.size() != project.outputs.size()) return id;
     auto aggregateId = project.inputs.front();
@@ -1442,7 +1443,7 @@ class HepPlanner {
   }
   RelId mergeDirectProjections(RelId id, const RelNode &outer) {
     using namespace compiler;
-    if (plan.program.sourceDialect != Dialect::PostgreSQL ||
+    if (!postgresSemantics ||
         outer.kind != RelKind::Project || outer.inputs.size() != 1 ||
         outer.keys.empty() || outer.keys.size() > 64 || outer.keys.size() != outer.outputs.size())
       return id;
@@ -1524,7 +1525,7 @@ class HepPlanner {
   }
   RelId reduceValues(RelId id, const RelNode &operation) {
     using namespace compiler;
-    if (plan.program.sourceDialect != Dialect::PostgreSQL ||
+    if (!postgresSemantics ||
         (operation.kind != RelKind::Filter && operation.kind != RelKind::Project) ||
         operation.inputs.size() != 1) return id;
     const auto &input = plan.nodes.at(operation.inputs.front());
@@ -1681,7 +1682,7 @@ class HepPlanner {
   }
   RelId pullUpConstantGroupKeys(RelId id,const RelNode &project) {
     using namespace compiler;
-    if (plan.program.sourceDialect!=Dialect::PostgreSQL || project.kind!=RelKind::Project ||
+    if (!postgresSemantics || project.kind!=RelKind::Project ||
         project.inputs.size()!=1 || project.keys.empty() || project.keys.size()>64 ||
         project.keys.size()!=project.outputs.size()) return id;
     auto group=plan.nodes.at(project.inputs.front());
@@ -1792,7 +1793,7 @@ class HepPlanner {
     return append(std::move(projection));
   }
   RelId removeConstantSortKeys(RelId id, const RelNode &sort) {
-    if (plan.program.sourceDialect != compiler::Dialect::PostgreSQL || sort.kind != RelKind::Sort ||
+    if (!postgresSemantics || sort.kind != RelKind::Sort ||
         sort.keys.empty() || sort.descending.size() != sort.keys.size() ||
         sort.nullOrdering.size() != sort.keys.size()) return id;
     const auto known = columnsFixedByFilter(sort.inputs.front(), sort.query);
@@ -1947,7 +1948,7 @@ class HepPlanner {
     // The builder split the top-level conjunction. Each side needs one term
     // which cannot be TRUE on its null-extended rows. Keep the original terms.
     bool rejectsNullLeft = false, rejectsNullRight = false;
-    const bool postgres = plan.program.sourceDialect == compiler::Dialect::PostgreSQL;
+    const bool postgres = postgresSemantics;
     std::size_t visited = 0;
     for (auto ref : filter.predicates) {
       c.stop();
@@ -2073,7 +2074,7 @@ class HepPlanner {
   }
   RelId rewriteInSubquery(RelId id, const RelNode &where,bool marked=false) {
     using namespace compiler;
-    if (marked && plan.program.sourceDialect!=Dialect::PostgreSQL) return id;
+    if (marked && !postgresSemantics) return id;
     if (where.kind != RelKind::Filter || where.inputs.size() != 2 ||
         where.predicates.empty() || where.predicates.size()>64)
       return id;
@@ -2109,7 +2110,7 @@ class HepPlanner {
         dependency.inputs.size() != 1)
       return id;
     const auto &inner = modelQuery(plan, predicate.query);
-    const bool postgres = plan.program.sourceDialect == Dialect::PostgreSQL;
+    const bool postgres = postgresSemantics;
     if (inner.kind != compiler::StatementKind::Select || (!postgres && inner.where) || inner.having ||
         inner.distinct || inner.limit || inner.offset || inner.setOperation ||
         !inner.groupBy.empty() || !inner.groupingSets.empty() || !inner.orderBy.empty() ||
@@ -2133,7 +2134,7 @@ class HepPlanner {
         {outer.id, predicate.operands.front()}, {inner.id, inner.projections.front().expression}};
     const auto keys = membershipColumns(plan, membership);
     if (!keys) return id;
-    if (anti && !marked && plan.program.sourceDialect != Dialect::PostgreSQL) {
+    if (anti && !marked && !postgresSemantics) {
       const auto isNonNull = [&](RelId input, const ColumnRef &key) {
         const auto &fields = properties(input).nonNullColumns;
         return std::any_of(fields.begin(), fields.end(), [&](const auto &field) { return same(field, key); });
@@ -2219,7 +2220,7 @@ class HepPlanner {
         keep.query != owner || drop.query != owner || !keep.table || !drop.table ||
         keep.table == drop.table)
       return {};
-    if (plan.program.sourceDialect==compiler::Dialect::PostgreSQL) {
+    if (postgresSemantics) {
       const auto &query=modelQuery(plan,owner);
       const auto &source=query.tables.at(*drop.table);
       const bool only=source.inheritance==compiler::TableInheritance::Only ||
@@ -2283,7 +2284,7 @@ class HepPlanner {
   }
   RelId removeAggregateJoin(RelId id,const RelNode &top) {
     using namespace compiler;
-    if (plan.program.sourceDialect!=Dialect::PostgreSQL || top.inputs.size()!=1 ||
+    if (!postgresSemantics || top.inputs.size()!=1 ||
         (top.kind!=RelKind::Project && !(top.kind==RelKind::Aggregate && top.distinct)))
       return id;
     const auto &q=modelQuery(plan,top.query);
@@ -2340,7 +2341,7 @@ class HepPlanner {
   }
   RelId removeChainedOuterInput(RelId id,RelNode project,bool aggregated) {
     using namespace compiler;
-    if (plan.program.sourceDialect!=Dialect::PostgreSQL || project.kind!=RelKind::Project ||
+    if (!postgresSemantics || project.kind!=RelKind::Project ||
         project.inputs.size()!=1 || project.keys.empty() || project.keys.size()>64 ||
         project.keys.size()!=project.outputs.size())
       return id;
@@ -2429,7 +2430,7 @@ class HepPlanner {
   }
   RelId trimJoinInputs(RelId id,const RelNode &project) {
     using namespace compiler;
-    if (plan.program.sourceDialect!=Dialect::PostgreSQL || project.kind!=RelKind::Project ||
+    if (!postgresSemantics || project.kind!=RelKind::Project ||
         project.inputs.size()!=1 || project.keys.empty() || project.keys.size()>128 ||
         project.keys.size()!=project.outputs.size()) return id;
     auto join=plan.nodes.at(project.inputs.front());
@@ -2520,7 +2521,7 @@ class HepPlanner {
   }
   RelId trimUnaryInput(RelId id,const RelNode &project,RelKind operation) {
     using namespace compiler;
-    if (plan.program.sourceDialect!=Dialect::PostgreSQL || project.kind!=RelKind::Project ||
+    if (!postgresSemantics || project.kind!=RelKind::Project ||
         project.inputs.size()!=1 || project.keys.empty() || project.keys.size()>128 ||
         project.keys.size()!=project.outputs.size())
       return id;
@@ -2590,7 +2591,7 @@ class HepPlanner {
   }
   RelId trimCorrelateInputs(RelId id,const RelNode &project) {
     using namespace compiler;
-    if (plan.program.sourceDialect!=Dialect::PostgreSQL || project.kind!=RelKind::Project ||
+    if (!postgresSemantics || project.kind!=RelKind::Project ||
         project.inputs.size()!=1 || project.keys.empty() || project.keys.size()>128 ||
         project.keys.size()!=project.outputs.size())
       return id;
@@ -2684,7 +2685,7 @@ class HepPlanner {
   }
   RelId pushAggregateFilter(RelId id, const RelNode &filter, RelNode aggregate) {
     using namespace compiler;
-    if (!c.options.filterPushdown || plan.program.sourceDialect != Dialect::PostgreSQL ||
+    if (!c.options.filterPushdown || !postgresSemantics ||
         filter.kind != RelKind::Filter || filter.predicates.empty() ||
         aggregate.kind != RelKind::Aggregate || aggregate.query != filter.query || aggregate.distinct ||
         aggregate.keys.empty() || !aggregate.groupingSets.empty() || aggregate.inputs.size() != 1)
@@ -2748,7 +2749,7 @@ class HepPlanner {
   }
   RelId pushUnpivotFilter(RelId id,const RelNode &filter,RelNode unpivot) {
     using namespace compiler;
-    if (!c.options.filterPushdown || plan.program.sourceDialect!=Dialect::PostgreSQL ||
+    if (!c.options.filterPushdown || !postgresSemantics ||
         filter.kind!=RelKind::Filter || filter.predicates.empty() ||
         unpivot.kind!=RelKind::Unpivot || unpivot.query!=filter.query ||
         unpivot.inputs.size()!=1 || !unpivot.table) return id;
@@ -2799,7 +2800,7 @@ class HepPlanner {
   }
   RelId pushCorrelateFilter(RelId id,const RelNode &filter,RelNode correlate) {
     using namespace compiler;
-    if (plan.program.sourceDialect!=Dialect::PostgreSQL || filter.kind!=RelKind::Filter ||
+    if (!postgresSemantics || filter.kind!=RelKind::Filter ||
         filter.predicates.empty() || filter.predicates.size()>64 ||
         correlate.kind!=RelKind::Correlate || correlate.query!=filter.query || !correlate.correlated ||
         correlate.inputs.size()!=2 || correlate.distinct || !correlate.predicates.empty() ||
@@ -2927,7 +2928,7 @@ class HepPlanner {
   }
   RelId pullUpUnionConstants(RelId id,const RelNode &set) {
     using namespace compiler;
-    if (plan.program.sourceDialect!=Dialect::PostgreSQL || !isUnionAll(set) ||
+    if (!postgresSemantics || !isUnionAll(set) ||
         set.inputs.size()!=2 || set.outputs.size()<2 || set.outputs.size()>64)
       return id;
     auto &q=plan.program.queries.at(set.query-1);
@@ -3025,7 +3026,7 @@ class HepPlanner {
   }
   RelId pushProjectionIntoUnion(RelId id,const RelNode &project) {
     using namespace compiler;
-    if (plan.program.sourceDialect!=Dialect::PostgreSQL || project.kind!=RelKind::Project ||
+    if (!postgresSemantics || project.kind!=RelKind::Project ||
         project.inputs.size()!=1 || project.keys.empty() || project.keys.size()>64 ||
         project.keys.size()!=project.outputs.size()) return id;
     const auto &wrapper=plan.nodes.at(project.inputs.front());
@@ -3102,7 +3103,7 @@ class HepPlanner {
   }
   RelId pushAggregateIntoUnion(RelId id, const RelNode &project) {
     using namespace compiler;
-    if (plan.program.sourceDialect != Dialect::PostgreSQL || project.kind != RelKind::Project ||
+    if (!postgresSemantics || project.kind != RelKind::Project ||
         project.inputs.size() != 1 || project.keys.empty() || project.keys.size() > 64 ||
         project.keys.size() != project.outputs.size()) return id;
     auto finalAggregate = plan.nodes.at(project.inputs.front());
@@ -3399,7 +3400,7 @@ class HepPlanner {
   }
   RelId pushSetFilter(RelId id, const RelNode &filter, const RelNode &wrapper) {
     using namespace compiler;
-    if (!c.options.filterPushdown || plan.program.sourceDialect != Dialect::PostgreSQL ||
+    if (!c.options.filterPushdown || !postgresSemantics ||
         filter.kind != RelKind::Filter || filter.predicates.empty() ||
         wrapper.kind != RelKind::Subquery || wrapper.correlated || wrapper.scalar || wrapper.materialized ||
         wrapper.inputs.size() != 1 || !wrapper.table || wrapper.query != filter.query)
@@ -3511,7 +3512,7 @@ class HepPlanner {
   }
   RelId mergeSetFilters(RelId id,const RelNode &set) {
     using namespace compiler;
-    if (plan.program.sourceDialect!=Dialect::PostgreSQL || set.kind!=RelKind::SetOperation ||
+    if (!postgresSemantics || set.kind!=RelKind::SetOperation ||
         set.setAlgorithm!=SetAlgorithm::Native || set.inputs.size()!=2 || set.outputs.empty() ||
         set.outputs.size()>64 || (set.setKind==SetKind::Union && !set.distinct))
       return id;
@@ -3698,7 +3699,7 @@ class HepPlanner {
   }
   RelId markNonNullWindowSums(RelId id,RelNode window) {
     using namespace compiler;
-    if (plan.program.sourceDialect!=Dialect::PostgreSQL || window.kind!=RelKind::Window ||
+    if (!postgresSemantics || window.kind!=RelKind::Window ||
         window.inputs.size()!=1 || !window.nonNullWindowSums.empty() || window.windowGroups.empty() ||
         !modelQuery(plan,window.query).catalogChecked)
       return id;
@@ -3742,7 +3743,7 @@ class HepPlanner {
   RelId pushProjectionFilter(RelId id, const RelNode &filter, RelNode wrapper,
                              ProjectionFilterPath path = ProjectionFilterPath::Direct) {
     using namespace compiler;
-    if (!c.options.filterPushdown || plan.program.sourceDialect != Dialect::PostgreSQL ||
+    if (!c.options.filterPushdown || !postgresSemantics ||
         filter.kind != RelKind::Filter || filter.predicates.empty() ||
         wrapper.kind != RelKind::Subquery || wrapper.scalar || wrapper.correlated || wrapper.materialized ||
         wrapper.inputs.size() != 1 || wrapper.query != filter.query || !wrapper.table)
@@ -3882,7 +3883,7 @@ class HepPlanner {
   }
   RelId pushUnionTopN(RelId id, const RelNode &limit, RelNode sort) {
     using namespace compiler;
-    if (plan.program.sourceDialect != Dialect::PostgreSQL || limit.kind != RelKind::Limit ||
+    if (!postgresSemantics || limit.kind != RelKind::Limit ||
         !literalLimit(limit) || !limit.rowLimit || *limit.rowLimit <= 0 ||
         *limit.rowLimit > 9007199254740991. - *limit.rowOffset ||
         sort.kind != RelKind::Sort || sort.query != limit.query || sort.inputs.size() != 1 ||
@@ -3930,7 +3931,7 @@ class HepPlanner {
   }
   RelId pushOuterJoinTopN(RelId id, const RelNode &limit, RelNode sort) {
     using namespace compiler;
-    if (plan.program.sourceDialect != Dialect::PostgreSQL || limit.kind != RelKind::Limit ||
+    if (!postgresSemantics || limit.kind != RelKind::Limit ||
         !literalLimit(limit) || !limit.rowLimit || *limit.rowLimit <= 0 ||
         *limit.rowLimit > 9007199254740991. - *limit.rowOffset ||
         sort.kind != RelKind::Sort || sort.query != limit.query || sort.inputs.size() != 1 ||
@@ -4025,7 +4026,7 @@ class HepPlanner {
   }
   RelId pruneSetInput(RelId id, const RelNode &set) {
     using compiler::SetKind;
-    if (plan.program.sourceDialect != compiler::Dialect::PostgreSQL ||
+    if (!postgresSemantics ||
         set.kind != RelKind::SetOperation || set.setAlgorithm!=SetAlgorithm::Native ||
         set.inputs.size()!=2 ||
         set.setKind == SetKind::Intersect || set.outputs.empty())
@@ -4075,7 +4076,7 @@ class HepPlanner {
   }
   RelId deriveJoinNullFilters(RelId id, RelNode join) {
     using namespace compiler;
-    if (plan.program.sourceDialect != Dialect::PostgreSQL || join.kind != RelKind::Join ||
+    if (!postgresSemantics || join.kind != RelKind::Join ||
         join.inputs.size() != 2 || join.fixedOrder || join.distinct || join.correlated ||
         join.predicates.empty() || join.predicates.size() > 64 ||
         (join.join != JoinKind::Inner && join.join != JoinKind::Left && join.join != JoinKind::Right)) return id;
@@ -4169,7 +4170,7 @@ class HepPlanner {
   }
   RelId removeDuplicatePredicates(RelId id, const RelNode &filter) {
     using namespace compiler;
-    if (!c.options.filterPushdown || plan.program.sourceDialect != Dialect::PostgreSQL ||
+    if (!c.options.filterPushdown || !postgresSemantics ||
         plan.program.sourceExtension != SqlExtension::None || filter.kind != RelKind::Filter ||
         filter.predicates.size() < 2 || filter.predicates.size() > 4096) return id;
     using PredicateKey = std::tuple<QueryId, std::size_t, std::string, std::string, std::int64_t>;
@@ -4201,7 +4202,7 @@ class HepPlanner {
   }
   RelId removeWeakerIntegerBounds(RelId id, const RelNode &filter) {
     using namespace compiler;
-    if (!c.options.filterPushdown || plan.program.sourceDialect != Dialect::PostgreSQL ||
+    if (!c.options.filterPushdown || !postgresSemantics ||
         plan.program.sourceExtension != SqlExtension::None || filter.kind != RelKind::Filter ||
         filter.predicates.size() < 2 || filter.predicates.size() > 4096) return id;
     using BindingAndDirection = std::tuple<QueryId, std::size_t, std::size_t, bool>;
@@ -4270,7 +4271,7 @@ class HepPlanner {
     return scan.table;
   }
   bool canSkipEmptyFilteredScan(const RelNode &filter) {
-    if (plan.program.sourceDialect != compiler::Dialect::PostgreSQL ||
+    if (!postgresSemantics ||
         plan.program.sourceExtension != compiler::SqlExtension::None ||
         filter.kind != RelKind::Filter || filter.inputs.size() != 1 ||
         filter.predicates.empty() || filter.predicates.size() > 32) return false;
@@ -4451,7 +4452,7 @@ class HepPlanner {
   }
   RelId pushTransitiveJoinPredicates(RelId id, const RelNode &owner) {
     using namespace compiler;
-    if (!c.options.filterPushdown || plan.program.sourceDialect != Dialect::PostgreSQL ||
+    if (!c.options.filterPushdown || !postgresSemantics ||
         plan.program.sourceExtension != SqlExtension::None) return id;
     const bool external = owner.kind == RelKind::Filter && owner.inputs.size() == 1;
     const auto &candidate = external ? plan.nodes.at(owner.inputs.front()) : owner;
@@ -4924,6 +4925,7 @@ class HepPlanner {
   }
 public:
   explicit HepPlanner(PlannerContext &context):c(context),plan(context.result.logical),
+      postgresSemantics(nativePostgres(plan.program.sourceProfile())),
       metadata(plan,{context.options.maxNodes,context.options.maxDepth,
         std::min<std::size_t>(4*1024*1024,context.options.maxBytes),[&context]{context.stop();return false;}}){}
   RelId run() {

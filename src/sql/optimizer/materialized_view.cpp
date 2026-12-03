@@ -1,5 +1,6 @@
 #include "navidog/sql/optimizer/materialized_view.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
+#include "optimizer_internal.hpp"
 #include <algorithm>
 #include <charconv>
 #include <limits>
@@ -608,7 +609,7 @@ GeneratedSql match(const ModelProgram &input,const ModelProgram &definition,cons
   stop(options);
   if (snapshot != MaterializationSnapshot::Equivalent)
     decline({}, "materialized view snapshot and row visibility have not been verified");
-  if (input.sourceDialect != Dialect::PostgreSQL || definition.sourceDialect != Dialect::PostgreSQL ||
+  if (!nativePostgres(input.sourceProfile()) || !nativePostgres(definition.sourceProfile()) ||
       input.roots.size()!=1 || input.queries.empty() || input.queries.size()>2 || definition.roots.size()!=1 ||
       definition.queries.size() != 2)
     decline({}, "materialized view matching requires one PostgreSQL query and one view definition");

@@ -625,6 +625,23 @@ void operatorNamespaceRules() {
 }
 int main() {
   try {
+    {
+      sc::LanguageOptions duckdb;
+      duckdb.extension = sc::SqlExtension::DuckDb;
+      const auto parsed = sc::compile(sc::Dialect::PostgreSQL,
+          "SELECT 1 AS result WHERE 5 / 2 = 2", duckdb);
+      check(parsed->ok(), "DuckDB constant predicate did not parse");
+      const auto plan = opt::optimize(parsed->model);
+      check(plan.ok() && plan.best.root, "DuckDB no longer has a local cost plan");
+      const auto sql = opt::generatePlanSql(plan);
+      check(!sql.ok() && sql.sql.empty(), "DuckDB plan reached the PostgreSQL generator");
+      const auto reverse = sc::compile(sc::Dialect::PostgreSQL,
+          "SELECT 1 AS result WHERE 5 / 2 = 2.5", duckdb);
+      const auto reversePlan = opt::optimize(reverse->model);
+      check(reverse->ok() && reversePlan.ok() &&
+            reversePlan.best.nodes.at(reversePlan.best.root).rows > 0,
+            "cost estimator treated DuckDB division as PostgreSQL integer division");
+    }
     materializedViewMatching();
     operatorNamespaceRules();
     {
