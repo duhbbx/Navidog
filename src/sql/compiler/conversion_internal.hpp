@@ -222,6 +222,7 @@ struct RoutineCompletionSite {
   bool anchorLocalAllowed = false;
   bool anchorCursorAllowed = false;
   bool mariaDbAnchorType = false;
+  std::optional<bool> mysqlAssignmentDefault; // Present at a SET value start, true for MariaDB local targets.
   TypeAnchor mariaDbAnchorReference = TypeAnchor::None;
   std::vector<std::string> keywords, conditionNames, preparedNames;
   std::vector<std::pair<std::string,bool>> labels; // Name and whether it names a loop.

@@ -5080,6 +5080,20 @@ int main() {
     r = complete(my, "CREATE PROCEDURE p(IN p_value INT) BEGIN "
                     "DECLARE local_value INT DEFAULT p_value; SELECT loc|");
     expect(r, "local_value", CompletionKind::Variable);
+    for (const auto dialect : {my, Dialect::MariaDB}) {
+      const std::string head = "CREATE PROCEDURE p(IN seed INT) BEGIN DECLARE local_value INT; "
+                               "DECLARE other_value INT; SET local_value=seed, ";
+      for (const auto *target : {"oth|=local_value; END;", "|", "oth|"}) {
+        const auto write = complete(dialect, head + target, &c);
+        expect(write, "other_value", CompletionKind::Variable);
+        check(find(write, "other_value", CompletionKind::Variable)->insertText == "other_value",
+              "later SET target completion inserted a new statement");
+      }
+      expect(complete(dialect, head + "other_value=loc|; END;", &c), "local_value", CompletionKind::Variable);
+      const auto defaults = complete(dialect, head + "other_value=DEF|; END;", &c);
+      check(bool(find(defaults, "DEFAULT", CompletionKind::Keyword)) == (dialect == Dialect::MariaDB),
+            "local SET DEFAULT completion failed to respect the dialect");
+    }
     {
       const std::string prefix =
           "DELIMITER //\nCREATE PROCEDURE p() BEGIN DECLARE item_id INT; "

@@ -168,6 +168,23 @@ class RoutineEmitter {
       throw EmitFailure{expression.diagnostics.front()};
     return expression.sql;
   }
+  std::string assignmentDestination(const ProceduralAstNode &node) {
+    if (node.kind == ProceduralKind::MySqlSessionAssignment) {
+      if (!mysql() || !isCanonicalMySqlUserVariable(node.sessionVariable))
+        fail(node.origin, "unsupported MySQL session variable spelling");
+      return node.sessionVariable;
+    }
+    auto destination = variable(node.target, node.targetField.has_value());
+    if (node.targetField) destination += "." + quote(*node.targetField);
+    for (const auto &field : node.targetFieldPath) destination += "." + quote(field);
+    return destination;
+  }
+  std::string assignmentValue(const ProceduralModelNode &node) {
+    if (!node.syntax.mariaDbAssignmentDefault) return scalar(node);
+    if (target != Dialect::MariaDB || ast().dialect != target)
+      fail(*node.syntax.mariaDbAssignmentDefault, "routine DEFAULT requires MariaDB runtime initialization semantics");
+    return "DEFAULT";
+  }
   std::string postgresSelectTail(const ProceduralModelNode &node) {
     auto generated = generateSql(node.code, targetProfile(), names);
     if (!generated.ok()) throw EmitFailure{generated.diagnostics.front()};
@@ -977,10 +994,28 @@ class RoutineEmitter {
         operation = sqlServerScalarOperatorName(n.sqlServerOperation);
         if (operation.empty()) fail(n.origin, "unrecognized SQL Server assignment operator");
       }
-      auto destination = variable(n.target, n.targetField.has_value());
-      if (n.targetField) destination += "." + quote(*n.targetField);
-      for (const auto &field : n.targetFieldPath) destination += "." + quote(field);
-      line((mysql() || mssql() ? "SET " : "") + destination + " " + std::string(operation) + " " + scalar(node) + ";");
+      line((mysql() || mssql() ? "SET " : "") + assignmentDestination(n) + " " +
+           std::string(operation) + " " + assignmentValue(node) + ";");
+      break;
+    }
+    case ProceduralKind::MySqlSetAssignments: {
+      if (!mysql() || target != ast().dialect)
+        fail(n.origin, "multiple SET assignments require the source dialect's execution and error order");
+      append(std::string(std::size_t(indent) * 2, ' '));
+      const char *separator = "SET ";
+      for (const auto assignment : n.children) {
+        if (++emissionVisits > options.generation.maxVisits)
+          fail(n.origin, "routine SET generation exceeds the visit limit", DiagnosticCode::ResourceLimit);
+        const auto &item = model.nodes.at(assignment);
+        if (item.syntax.kind != ProceduralKind::Assign && item.syntax.kind != ProceduralKind::MySqlSessionAssignment)
+          fail(item.syntax.origin, "invalid assignment inside routine SET");
+        append(separator);
+        append(assignmentDestination(item.syntax));
+        append(" = ");
+        append(assignmentValue(item));
+        separator = ", ";
+      }
+      append(";\n");
       break;
     }
     case ProceduralKind::Return:
@@ -1277,10 +1312,7 @@ class RoutineEmitter {
       break;
     }
     case ProceduralKind::MySqlSessionAssignment: {
-      const auto &var = n.sessionVariable;
-      if (!mysql() || !isCanonicalMySqlUserVariable(var))
-        fail(n.origin, "unsupported MySQL session variable spelling");
-      line("SET " + var + " = " + scalar(node) + ";");
+      line("SET " + assignmentDestination(n) + " = " + scalar(node) + ";");
       break;
     }
     case ProceduralKind::PostgresRaise: {

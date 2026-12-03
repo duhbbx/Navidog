@@ -267,6 +267,13 @@ class Instrumentation {
         case Kind::MySqlSignal:
             point(node);
             break;
+        case Kind::MySqlSetAssignments:
+            if (std::any_of(node.children.begin(), node.children.end(), [&](auto child) {
+                    return ast_.nodes.at(child).kind != Kind::Assign;
+                }))
+                reject(node.origin.begin, "调试器暂不支持写入会话变量");
+            point(node);
+            return;
         case Kind::Sql: {
             static const QRegularExpression allowed(
                 "^\\s*(SELECT|INSERT|UPDATE|DELETE|WITH|REPLACE)\\b",

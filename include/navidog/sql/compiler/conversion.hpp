@@ -66,7 +66,8 @@ enum class ProceduralKind {
   OracleRecordDeclaration,
   OracleRecordFieldDefault,
   OracleLocalSubprogram,
-  OracleParameterDefault
+  OracleParameterDefault,
+  MySqlSetAssignments // One SET statement with ordered local or user assignments.
 };
 struct ProceduralScope {
   ProceduralScopeId id = 0, parent = 0;
@@ -280,6 +281,7 @@ struct ProceduralAstNode {
   std::optional<OracleProcedureInvocation> oracleProcedureInvocation;
   bool discardRows = false; // PL/pgSQL PERFORM executes a query without returning its rows.
   std::optional<std::string> targetField; // Assignment to a procedural record member.
+  std::optional<SourceRange> mariaDbAssignmentDefault; // Re-evaluate the declared local default at runtime.
   SqlServerScalarOperator sqlServerOperation = SqlServerScalarOperator::Assign;
   SourceRange targetFieldOrigin;
   std::vector<std::string> targetFieldPath;

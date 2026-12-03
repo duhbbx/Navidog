@@ -1,0 +1,23 @@
+case row-and-field-assignments routine-valid <<SQL
+CREATE PROCEDURE set_record()
+BEGIN
+  DECLARE rec ROW(id INT, title VARCHAR(32));
+  SET rec=ROW(4,'a,b'),rec.id=rec.id+1,rec.title=CONCAT(rec.title,'!');
+  SELECT rec.id,rec.title;
+END;
+SQL
+
+case reset-local-and-record-fields routine-valid <<SQL
+CREATE PROCEDURE reset_values()
+BEGIN
+  DECLARE seed INT DEFAULT 3;
+  DECLARE amount INT DEFAULT seed+1;
+  DECLARE rec ROW(id INT, title VARCHAR(32));
+  SET seed=9,amount=DEFAULT,rec.id=amount,rec.title=DEFAULT;
+  SET rec=DEFAULT;
+END;
+SQL
+
+case user-variable-default-in-assignment-list routine-error <<SQL
+CREATE PROCEDURE set_pair() BEGIN DECLARE a INT; SET a=1,@session_value=DEFAULT; END;
+SQL

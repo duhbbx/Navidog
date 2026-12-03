@@ -2421,6 +2421,52 @@ class RoutineParser {
     if (!completionRecovery || token().kind != TokenKind::End) need(";");
     return true;
   }
+  std::uint32_t mysqlSetAssignments(ProceduralAstNode n, bool eventBody) {
+    static const std::set<std::string> assignmentEnd{",", ";"};
+    n.kind = ProceduralKind::MySqlSetAssignments;
+    ProceduralAstNode item;
+    do {
+      if (n.children.size() >= lexed.options.limits.columnsPerQuery)
+        fail("SET assignment count exceeds the list limit", DiagnosticCode::ResourceLimit);
+      item = {};
+      item.scope = scope;
+      item.origin.begin = token().range.begin;
+      if (token().kind == TokenKind::Variable) {
+        const auto variable = take();
+        if (!isCanonicalMySqlUserVariable(variable.value))
+          failAt(variable.range, "setting a MySQL system variable requires an explicit session policy",
+                 DiagnosticCode::UnsupportedSyntax);
+        item.kind = ProceduralKind::MySqlSessionAssignment;
+        item.sessionVariable = variable.value;
+      } else {
+        if (completionSite && token().range.begin == completionSite->offset)
+          completionSite->variableTarget = true;
+        item.kind = ProceduralKind::Assign;
+        item.target = scalarTarget("assignment", &item);
+      }
+      if (!eat(":=") && !eat("=")) fail("expected assignment operator");
+      const bool localDefault = lexed.dialect == Dialect::MariaDB && item.kind == ProceduralKind::Assign;
+      if (atCompletionSite()) completionSite->mysqlAssignmentDefault = localDefault;
+      if (is("DEFAULT") && (is(",", 1) || is(";", 1) || token(1).kind == TokenKind::End)) {
+        if (!localDefault)
+          fail("DEFAULT is unavailable for this MySQL-family variable assignment");
+        item.mariaDbAssignmentDefault = take().range;
+      } else {
+        item.expression = expressionUntil(assignmentEnd);
+      }
+      item.origin.end = tokens[at - 1].range.end;
+      if (!is(",") && n.children.empty()) {
+        // Keep the established single-assignment node and its full span.
+        if (!eventBody || token().kind != TokenKind::End) statementEnd();
+        item.origin = {n.origin.begin, tokens[at - 1].range.end};
+        return node(std::move(item));
+      }
+      n.children.push_back(node(std::move(item)));
+    } while (eat(","));
+    if (!eventBody || token().kind != TokenKind::End) statementEnd();
+    n.origin.end = tokens[at - 1].range.end;
+    return node(std::move(n));
+  }
   std::uint32_t statement(bool eventBody = false) {
     if (++depth > lexed.options.limits.nesting)
       fail("procedural statement nesting exceeded",
@@ -2712,17 +2758,8 @@ class RoutineParser {
       if (!eventBody || token().kind != TokenKind::End) statementEnd();
     } else if (oracleProcedureInvocation(n)) {
       // Its arguments are bound with the enclosing procedural scope.
-    } else if (my && is("SET") && token(1).kind == TokenKind::Variable) {
-      take();
-      const auto variable = take();
-      if (variable.value.size() < 2 || variable.value[1] == '@')
-        failAt(variable.range, "setting a MySQL system variable requires an explicit session policy",
-               DiagnosticCode::UnsupportedSyntax);
-      n.kind = ProceduralKind::MySqlSessionAssignment;
-      n.sessionVariable = variable.value;
-      if (!eat(":=")) need("=");
-      n.expression = statementExpression();
-      if (!eventBody || token().kind != TokenKind::End) statementEnd();
+    } else if (my && eat("SET")) {
+      return mysqlSetAssignments(std::move(n), eventBody);
     } else {
       const bool set = eat("SET");
       const bool tsql = lexed.dialect == Dialect::SQLServer;
@@ -2739,8 +2776,6 @@ class RoutineParser {
       } else if (!eat(":=") && !eat("=")) {
         fail("expected assignment operator");
       }
-      if (mysql(lexed.dialect) && is("DEFAULT") && is(";", 1))
-        fail("DEFAULT is unavailable for MySQL local variable assignments");
       n.kind = ProceduralKind::Assign;
       n.expression = statementExpression(true);
       statementEnd(true);
@@ -6006,6 +6041,10 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     if (n.syntax.sqlServerOperation != SqlServerScalarOperator::Assign) {
       out << ",\"sqlServerOperation\":";
       quoted(std::string(sqlServerScalarOperatorName(n.syntax.sqlServerOperation)));
+    }
+    if (n.syntax.mariaDbAssignmentDefault) {
+      const auto range = *n.syntax.mariaDbAssignmentDefault;
+      out << ",\"mariaDbAssignmentDefault\":[" << range.begin << ',' << range.end << ']';
     }
     if (!n.syntax.handlers.empty()) {
       out << ",\"handlers\":[";

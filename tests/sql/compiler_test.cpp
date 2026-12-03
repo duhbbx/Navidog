@@ -205,6 +205,48 @@ void sqlServerXmlMutations() {
     return diagnostic.code == DiagnosticCode::UnknownColumn;
   }));
 }
+void mySqlOrderedRoutineSet() {
+  const std::string prefix = "CREATE PROCEDURE set_pair(IN seed INT) BEGIN "
+      "DECLARE first_value INT DEFAULT seed; DECLARE second_value INT; ";
+  const std::string body = "SET first_value = seed+1, @saved = first_value, "
+      "second_value := IF(first_value>0,first_value,seed); SELECT second_value; END;";
+  for (const auto dialect : {Dialect::MySQL, Dialect::MariaDB}) {
+    const auto routine = compileRoutine(dialect, prefix + body);
+    CHECK(routine.ok());
+    const auto group = std::find_if(routine.ast.nodes.begin(), routine.ast.nodes.end(), [](const auto &node) {
+      return node.kind == ProceduralKind::MySqlSetAssignments;
+    });
+    CHECK(group != routine.ast.nodes.end() && group->children.size() == 3);
+    const auto first = routine.ast.nodes.at(group->children.front()).target;
+    CHECK(first && routine.ast.symbols[first].name == "first_value");
+    for (std::size_t i = 1; i < group->children.size(); ++i) {
+      const auto &item = routine.model.nodes.at(group->children[i]);
+      CHECK(!item.code.empty() && item.syntax.origin.begin > group->origin.begin);
+      const auto &query = item.code.at(item.code.roots.front() - 1);
+      CHECK(std::any_of(query.expressions.begin(), query.expressions.end(), [&](const auto &expression) {
+        return expression.localSymbol == first;
+      }));
+    }
+    const auto generated = convertSql(dialect, dialect, prefix + body);
+    CHECK(generated.ok() && checkSqlScript(dialect, generated.sql).ok());
+    CHECK(generated.sql.find(", @saved = ") != std::string::npos);
+    const auto formatted = formatSql(dialect, prefix + body);
+    CHECK(formatted.ok() && formatted.syntaxSupported && checkSqlScript(dialect, formatted.sql).ok());
+    const auto missing = compileRoutine(dialect, prefix + "SET first_value=1, absent=first_value; END;");
+    CHECK(std::any_of(missing.diagnostics.begin(), missing.diagnostics.end(), [](const auto &diagnostic) {
+      return diagnostic.code == DiagnosticCode::UnknownColumn;
+    }));
+  }
+  const auto reset = prefix + "SET seed=9, first_value=DEFAULT, second_value=first_value; END;";
+  const auto maria = compileRoutine(Dialect::MariaDB, reset);
+  CHECK(maria.ok() && dumpRoutineModel(maria).find("\"mariaDbAssignmentDefault\"") != std::string::npos);
+  const auto emitted = convertSql(Dialect::MariaDB, Dialect::MariaDB, reset);
+  CHECK(emitted.ok() && emitted.sql.find(" = DEFAULT,") != std::string::npos &&
+        checkSqlScript(Dialect::MariaDB, emitted.sql).ok());
+  CHECK(!compileRoutine(Dialect::MySQL, reset).ok());
+  CHECK(!convertSql(Dialect::MariaDB, Dialect::MySQL, reset).ok());
+  CHECK(!compileRoutine(Dialect::MariaDB, prefix + "SET @saved=DEFAULT; END;").ok());
+}
 void mariaDbRoutineAnchors() {
   constexpr auto dialect = Dialect::MariaDB;
   MemoryCatalog catalog;
@@ -8893,6 +8935,7 @@ int main() {
       {"MariaDB sequence expressions retain names, result types and evaluation order", mariaDbSequenceValues},
       {"MariaDB sequence DDL preserves typed bounds, storage and restart", mariaDbSequenceDdl},
       {"MariaDB anchored routine types keep native record scope and invisible fields", mariaDbRoutineAnchors},
+      {"MySQL-family routine SET preserves ordered local assignments and native defaults", mySqlOrderedRoutineSet},
       {"Routine scope lookup preserves shadowing, batch declarations and implicit variables", routineScopeLookupPrecedence},
       {"MariaDB explicit row definitions expose field types and round trip", mariaDbExplicitRowShapes},
       {"Embedded SQL local bindings survive temporary macro scopes", embeddedSqlLocalBindingsSurviveMacroScope},

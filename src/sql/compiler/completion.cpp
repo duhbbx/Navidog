@@ -7991,6 +7991,8 @@ class Completer {
       expect=Expect::FixedKeywords;
       return;
     }
+    if (routineSite.mysqlAssignmentDefault.value_or(false) && qualifier.empty() && !quotedPrefix && !parameterPrefix)
+      add("DEFAULT", "DEFAULT", "re-evaluate the declared variable default", CompletionKind::Keyword, 135);
     if (routineSite.variableTarget) {
       if (!quotedPrefix && !parameterPrefix && qualifier.empty())
         keywordChoices=std::move(routineSite.keywords);
@@ -9553,6 +9555,8 @@ class Completer {
         "REFERENCES",  "CHECK",      "UNIQUE",     "NOT NULL",    "DEFAULT",
         "BEGIN",       "RETURN",     "DECLARE",    "IF",          "WHILE",
         "COMMIT",      "ROLLBACK"};
+    if (routineSite.mysqlAssignmentDefault == false)
+      words.erase(std::remove(words.begin(), words.end(), "DEFAULT"), words.end());
     if (cursorQuery && cursorQuery->kind == StatementKind::Select && !prefix.empty()) {
       const auto oracleModern = featureStatus(dialect, options.language, SqlFeature::OracleModernSetOperators);
       const bool mysqlSupportsSet =
