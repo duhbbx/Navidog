@@ -1,6 +1,7 @@
 #include "task_center.hpp"
 #include "debug_pane.hpp"
 #include "debug_controller.hpp"
+#include "mysql_accounts_pane.hpp"
 #include "navidog/query_parameters.hpp"
 #include "navidog/database_sql.hpp"
 #include <algorithm>
@@ -111,6 +112,58 @@ class UiTest : public QObject {
     }
 
 private slots:
+    void mysqlAccountWorkspaceDoesNotAutoConnectAndShowsGrants() {
+        using namespace navidog;
+        ConnectionProfile profile;
+        profile.id = "owned-mysql-account-preview";
+        profile.name = "测试工作区";
+        profile.driver = DatabaseKind::MySQL;
+        profile.user = "root";
+        profile.credentialSource = CredentialSource::Passwordless;
+        profile.advanced.socketFile = qEnvironmentVariable("NAVIDOG_ACCOUNTS_PREVIEW_SOCKET");
+        profile.tls = false;
+        int connections = 0;
+        MySqlAccountsPane pane(profile, [&]() -> std::optional<ConnectionProfile> {
+            ++connections;
+            if (profile.advanced.socketFile.isEmpty()) return {};
+            return profile;
+        });
+        pane.restoreState({{"filter","demo"}, {"statusFilter", 0}});
+        QCOMPARE(connections, 0);
+        QCOMPARE(pane.sessionState()["kind"].toString(), QString("mysqlAccounts"));
+        auto *list = pane.findChild<QTreeView *>("mysqlAccountList");
+        auto *grants = pane.findChild<QPlainTextEdit *>("mysqlAccountGrantStatements");
+        auto *grant = pane.findChild<QToolButton *>("mysqlPrivilegeGrant");
+        QVERIFY(list && grants && grant);
+        QVERIFY(!grant->isEnabled());
+        if (profile.advanced.socketFile.isEmpty()) return;
+
+        pane.resize(1180, 760);
+        pane.show();
+        pane.findChild<QToolButton *>("mysqlAccountsRefresh")->click();
+        QTRY_COMPARE(list->model()->rowCount(), 3);
+        QTRY_VERIFY(grants->toPlainText().contains("GRANT"));
+        auto *scope = pane.findChild<QComboBox *>("mysqlPrivilegeDatabase");
+        QVERIFY(scope);
+        scope->setCurrentText("preview_sales");
+        auto *rights = pane.findChild<QTreeView *>("mysqlPrivilegeChecklist");
+        QVERIFY(rights);
+        QVERIFY(rights->model()->setData(rights->model()->index(0, 0), Qt::Checked, Qt::CheckStateRole));
+        QTRY_VERIFY(grant->isEnabled());
+        const auto screenshot = qEnvironmentVariable("NAVIDOG_ACCOUNTS_PREVIEW_PATH");
+        if (!screenshot.isEmpty()) QVERIFY(pane.grab().save(screenshot));
+        QString generated;
+        QTimer::singleShot(0, &pane, [&] {
+            auto *dialog = pane.findChild<QDialog *>("mysqlAccountChangePreview");
+            if (!dialog) return;
+            generated = dialog->findChild<QPlainTextEdit *>("mysqlAccountChangeSql")->toPlainText();
+            dialog->reject();
+        });
+        grant->click();
+        QVERIFY(generated.startsWith("GRANT SELECT ON "));
+        QVERIFY(generated.contains("demo_"));
+        QCOMPARE(connections, 2);
+    }
     void debugGutterAndExecutionDoNotChangeSql() {
         SqlEditor editor;editor.setPlainText("BEGIN\n v_total := 2;\nEND;");editor.setReadOnly(true);editor.setDebugGutterEnabled(true);editor.resize(600,240);editor.show();
         editor.setDebugBreakpoints({{2,{true,"v_total > 1"}},{3,{false,{}}}});

@@ -1,4 +1,5 @@
 #include "main_window.hpp"
+#include "mysql_accounts_pane.hpp"
 #include "query_session_controller.hpp"
 #include "export_paths.hpp"
 #include "navigation_pane.hpp"
@@ -309,19 +310,47 @@ void MainWindow::saveQueryInLibrary(QueryPane* query) {
     } catch (const std::exception& e) { showError("保存到查询库失败", QString::fromUtf8(e.what())); }
 }
 
+MySqlAccountsPane *MainWindow::openMySqlAccounts(const QString &id, bool readNow) {
+    const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                                      [&](const auto &p) { return p.id == id; });
+    if (profile == profiles_.cend() || !navidog::supportsMySqlAccountWorkbench(profile->driver))
+        return nullptr;
+    for (int i = 0; i < tabs_->count(); ++i) {
+        auto *pane = qobject_cast<MySqlAccountsPane *>(tabs_->widget(i));
+        if (pane && pane->profileId == id) {
+            tabs_->setCurrentIndex(i);
+            if (readNow)
+                pane->refresh();
+            return pane;
+        }
+    }
+    auto *pane = new MySqlAccountsPane(*profile, [this, id] {
+        return databaseToolProfile(id, navidog::CatalogNode{});
+    });
+    const auto index = addWorkspaceTab(pane, profile->name + " · 用户与权限");
+    tabs_->setTabIcon(index, navidog::ui::objectIcon("users"));
+    tabs_->setCurrentIndex(index);
+    if (readNow)
+        pane->refresh();
+    return pane;
+}
+
 void MainWindow::browseServerObjects(bool events) {
     QString id;
     const auto context = quickEntryContext(id);
     const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto& p) { return p.id == id; });
     if (profile == profiles_.cend()) { status_->setText("请先选择数据库连接"); return; }
+    if (!events && navidog::supportsMySqlAccountWorkbench(profile->driver)) {
+        openMySqlAccounts(id);
+        return;
+    }
     QString sql;
     switch (profile->driver) {
     case DatabaseKind::MySQL:
     case DatabaseKind::MariaDB:
-        sql = events ? "SELECT EVENT_SCHEMA, EVENT_NAME, STATUS, EVENT_TYPE, EXECUTE_AT, "
-                       "INTERVAL_VALUE, INTERVAL_FIELD, LAST_EXECUTED FROM information_schema.EVENTS "
-                       "WHERE EVENT_SCHEMA = DATABASE() ORDER BY EVENT_NAME"
-                     : "SELECT User AS user_name, Host AS account_host FROM mysql.user ORDER BY User, Host";
+        sql = "SELECT EVENT_SCHEMA, EVENT_NAME, STATUS, EVENT_TYPE, EXECUTE_AT, "
+              "INTERVAL_VALUE, INTERVAL_FIELD, LAST_EXECUTED FROM information_schema.EVENTS "
+              "WHERE EVENT_SCHEMA = DATABASE() ORDER BY EVENT_NAME";
         if (events && context.database.isEmpty()) { status_->setText("请先选择要查看事件的数据库"); return; }
         break;
     case DatabaseKind::PostgreSQL:
@@ -436,8 +465,7 @@ void MainWindow::browseServerObjects(bool events) {
                 if (auto *item = navigation_->connectionItem(id))
                     namespaceDialog(item, navidog::NamespaceKind::Schema);
             });
-        } else if (!events && (kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::MySQL ||
-                                kind == DatabaseKind::MariaDB || kind == DatabaseKind::SQLServer)) {
+        } else if (!events && (kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::SQLServer)) {
             add("新建角色…", "createServerRole", [this, kind, runChange] {
                 bool accepted = false;
                 const auto name = QInputDialog::getText(this, "新建角色", "角色名称", QLineEdit::Normal, {}, &accepted).trimmed();

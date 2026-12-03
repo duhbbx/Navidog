@@ -30,6 +30,7 @@
 #include "navidog/metadata_cache.hpp"
 #include "navidog/source_design.hpp"
 #include "navidog/debugger.hpp"
+#include "navidog/mysql_accounts.hpp"
 #include "navidog/table_design.hpp"
 #include "navidog/namespace_design.hpp"
 #include "navidog/er_model.hpp"
@@ -59,6 +60,121 @@ private slots:
         for(int i=0;i<100;++i){try{auto db=navidog::connectDatabase(p_);auto r=db->execute("CREATE DATABASE navidog_owned CHARACTER SET utf8mb4",{},navidog::cancellation());if(r.error.isEmpty()){ready=true;break;}}catch(...){}QTest::qWait(100);}
         if(!ready){QFile log(dir_.filePath("server.log"));if(log.open(QIODevice::ReadOnly))qWarning().noquote()<<log.readAll();}QVERIFY(ready);p_.database="navidog_owned";
 #endif
+    }
+    void mysqlAccountWorkbenchLifecycle() {
+        using namespace navidog;
+        auto db = connectDatabase(p_);
+        auto cancel = cancellation();
+        auto statement = [&](const QString &sql) {
+            const auto result = db->executeDefinition(sql, {}, cancel);
+            if (!result.error.isEmpty())
+                throw std::runtime_error(result.error.toStdString());
+        };
+        auto change = [&](const MySqlAccountChange &operation) {
+            applyMySqlAccountChange(*db, p_, operation, cancel);
+        };
+        auto list = [&] { return readMySqlAccountCatalog(*db, p_.driver, cancel); };
+        const auto secret = [] { return "NavID9!_" + QUuid::createUuid().toString(QUuid::Id128) + "'\\"; };
+        const auto user = QStringLiteral("navidog'account");
+        try {
+            statement("CREATE TABLE account_test_table(n INT)");
+            statement("CREATE TABLE account_other_table(n INT)");
+            statement("CREATE DATABASE navidogXowned");
+            statement("CREATE TABLE navidogXowned.account_test_table(n INT)");
+            MySqlAccountChange operation;
+            operation.key = {user, "localhost"};
+            operation.action = MySqlAccountAction::Create;
+            operation.password = secret();
+            QVERIFY(!previewMySqlAccountChange(p_.driver, operation, false).contains(operation.password));
+            change(operation);
+            const auto afterCreate = list();
+            const auto created = std::find_if(afterCreate.accounts.cbegin(), afterCreate.accounts.cend(),
+                [&](const auto &entry) { return entry.key == operation.key; });
+            QVERIFY2(created != afterCreate.accounts.cend(), qPrintable(afterCreate.notice));
+            QCOMPARE(created->locked, MySqlAccountState::No);
+            QVERIFY(!created->plugin.isEmpty());
+            QVERIFY(afterCreate.databases.contains(p_.database));
+
+            operation.password.clear();
+            operation.action = MySqlAccountAction::RenameHost;
+            operation.newHost = "%";
+            change(operation);
+            operation.key.host = "%";
+            const auto find = [&](const auto &catalog) {
+                return std::find_if(catalog.accounts.cbegin(), catalog.accounts.cend(),
+                    [&](const auto &entry) { return entry.key == operation.key; });
+            };
+            operation.action = MySqlAccountAction::Lock;
+            change(operation);
+            const auto locked = list();
+            QVERIFY2(find(locked) != locked.accounts.cend(), qPrintable(locked.notice));
+            QCOMPARE(find(locked)->locked, MySqlAccountState::Yes);
+            operation.action = MySqlAccountAction::Unlock;
+            change(operation);
+            const auto unlocked = list();
+            QVERIFY(find(unlocked) != unlocked.accounts.cend());
+            QCOMPARE(find(unlocked)->locked, MySqlAccountState::No);
+
+            operation.action = MySqlAccountAction::SetPassword;
+            operation.password = secret();
+            change(operation);
+            auto grantee = p_;
+            grantee.database.clear();
+            grantee.user = user;
+            grantee.password = operation.password;
+            grantee.secretsLoaded = true;
+            grantee.credentialSource = CredentialSource::Prompt;
+            {
+                auto newLogin = connectDatabase(grantee);
+                QVERIFY(newLogin->execute("SELECT 1", {}, cancel).error.isEmpty());
+            }
+            operation.password.clear();
+            operation.action = MySqlAccountAction::Grant;
+            operation.privilegesOn = {MySqlPrivilegeScope::Database,p_.database,{}};
+            operation.privileges = {"SELECT"};
+            change(operation);
+            const auto names = readMySqlPrivilegeTables(*db, p_.database, cancel);
+            QVERIFY(names.contains("account_test_table"));
+            {
+                auto reader = connectDatabase(grantee);
+                QVERIFY(reader->execute("SELECT * FROM navidog_owned.account_test_table", {}, cancel).error.isEmpty());
+                bool denied = false;
+                try {
+                    denied = !reader->execute("SELECT * FROM navidogXowned.account_test_table", {}, cancel).error.isEmpty();
+                } catch (const std::exception &) { denied = true; }
+                QVERIFY(denied);
+            }
+            operation.action = MySqlAccountAction::Revoke;
+            change(operation);
+            operation.action = MySqlAccountAction::Grant;
+            operation.privilegesOn = {MySqlPrivilegeScope::Table,p_.database,"account_test_table"};
+            operation.privileges = {"SELECT","INSERT"};
+            operation.grantOption = true;
+            change(operation);
+            const auto grants = readMySqlAccountGrants(*db, operation.key, cancel).join("\n");
+            QVERIFY(grants.contains("account_test_table") && grants.contains("WITH GRANT OPTION", Qt::CaseInsensitive));
+            QVERIFY(!grants.contains("IDENTIFIED", Qt::CaseInsensitive));
+            {
+                auto writer = connectDatabase(grantee);
+                QVERIFY(writer->execute("INSERT INTO navidog_owned.account_test_table VALUES(7)", {}, cancel).error.isEmpty());
+                bool denied = false;
+                try {
+                    denied = !writer->execute("SELECT * FROM navidog_owned.account_other_table", {}, cancel).error.isEmpty();
+                } catch (const std::exception &) { denied = true; }
+                QVERIFY(denied);
+            }
+            operation.action = MySqlAccountAction::Revoke;
+            change(operation);
+            QVERIFY(!readMySqlAccountGrants(*db, operation.key, cancel).join("\n").contains("INSERT"));
+            operation.action = MySqlAccountAction::Drop;
+            change(operation);
+            const auto finalCatalog = list();
+            QCOMPARE(find(finalCatalog), finalCatalog.accounts.cend());
+            statement("DROP DATABASE navidogXowned");
+            statement("DROP TABLE account_test_table,account_other_table");
+        } catch (const std::exception &e) {
+            QFAIL(e.what());
+        }
     }
     void debuggerAssistedOutputAndTrace() {
         using namespace navidog;auto db=connectDatabase(p_);const auto token=cancellation();
