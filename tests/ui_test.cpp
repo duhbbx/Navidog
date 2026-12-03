@@ -2868,7 +2868,64 @@ private slots:
     void unifiedSettingsCategoriesTabsAndAtomicSave() {
         QTemporaryDir dir;const auto path=dir.filePath("settings.json");QFile legacy(dir.filePath("sql-format.yaml"));QVERIFY(legacy.open(QIODevice::WriteOnly));legacy.write("IndentWidth: 3\n");legacy.close();QCOMPARE(loadApplicationSettings(path).formatting.indentWidth,3u);
         bool saw=false;
-        QTimer::singleShot(0,[&]{auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());if(!dialog)return;auto* categories=dialog->findChild<QListWidget*>("settingsCategories");auto* pages=dialog->findChild<QStackedWidget*>("settingsPages");auto* tabs=dialog->findChild<QTabWidget*>("formatCategoryTabs");auto* spin=dialog->findChild<QSpinBox*>("formatIndentWidth");if(categories && pages && tabs && spin){saw=dialog->windowTitle()=="设置" && categories->count()==7 && pages->count()==7 && tabs->count()==4 && categories->currentRow()==3;categories->setCurrentRow(1);saw=saw && pages->currentIndex()==1;dialog->findChild<QSpinBox*>("settingsEditorFontSize")->setValue(16);dialog->findChild<QSpinBox*>("settingsEditorIndentWidth")->setValue(2);dialog->findChild<QCheckBox*>("settingsEditorWordWrap")->setChecked(true);spin->setValue(4);dialog->findChild<QCheckBox*>("settingsEditorCompletion")->setChecked(false);dialog->findChild<QSpinBox*>("settingsCompletionMinPrefix")->setValue(3);dialog->findChild<QSpinBox*>("settingsOptimizerAssumedRows")->setValue(33333);dialog->findChild<QSpinBox*>("settingsOptimizerTimeMs")->setValue(1500);dialog->findChild<QCheckBox*>("settingsOptimizerHep")->setChecked(false);}dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Save)->click();});
+        QTimer::singleShot(0, [&] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            auto* categories = dialog->findChild<QListWidget*>("settingsCategories");
+            auto* pages = dialog->findChild<QStackedWidget*>("settingsPages");
+            auto* tabs = dialog->findChild<QTabWidget*>("formatCategoryTabs");
+            auto* spin = dialog->findChild<QSpinBox*>("formatIndentWidth");
+            auto* search = dialog->findChild<QLineEdit*>("settingsSearch");
+            auto* searchResults = dialog->findChild<QListWidget*>("settingsSearchResults");
+            auto* split = dialog->findChild<QSplitter*>("preferencePreviewSplit");
+            if (categories && pages && tabs && spin && search && searchResults && split) {
+                saw = true;
+                const auto check = [&](bool passed, const char* detail) {
+                    if (!passed) qWarning("Settings check failed: %s", detail);
+                    saw &= passed;
+                };
+                check(dialog->windowTitle() == "设置" && categories->count() == 7 && pages->count() == 7 &&
+                      tabs->count() == 4 && categories->currentRow() == 3 &&
+                      !categories->item(3)->icon().pixmap(16, 16).isNull(), "initial format page and category icons");
+                dialog->resize(1120, 700);
+                QCoreApplication::processEvents();
+                check(split->orientation() == Qt::Horizontal, "wide preview alignment");
+                const auto screenshot = qEnvironmentVariable("NAVIDOG_SETTINGS_SCREENSHOT");
+                if (!screenshot.isEmpty()) {
+                    QTest::qWait(350);
+                    check(dialog->grab().save(screenshot), "save preview screenshot");
+                }
+                dialog->resize(800, 650);
+                QCoreApplication::processEvents();
+                check(split->orientation() == Qt::Vertical, "narrow preview alignment");
+                search->setFocus();
+                search->setText("函数 / 过程参数");
+                check(searchResults->isVisible() && searchResults->count() == 1, "find format parameter setting");
+                QTest::keyClick(search, Qt::Key_Return);
+                check(pages->currentIndex() == 3 && tabs->currentIndex() == 3, "jump to format subcategory");
+                QCoreApplication::processEvents();
+                search->setFocus();
+                search->setText("自动补全的最短前缀");
+                check(searchResults->count() == 1, "find editor field from formatting");
+                check(searchResults->currentItem() &&
+                      searchResults->currentItem()->text().startsWith("自动补全的最短前缀"),
+                      "select the matching editor field");
+                QTest::keyClick(search, Qt::Key_Return);
+                check(pages->currentIndex() == 1 && search->text().isEmpty(), "jump from formatting to editor field");
+                dialog->findChild<QSpinBox*>("settingsEditorFontSize")->setValue(16);
+                dialog->findChild<QSpinBox*>("settingsEditorIndentWidth")->setValue(2);
+                auto* wrap = dialog->findChild<QCheckBox*>("settingsEditorWordWrap");
+                QTest::mouseClick(wrap, Qt::LeftButton);
+                check(wrap->isChecked(), "toggle changes the setting");
+                spin->setValue(4);
+                dialog->findChild<QCheckBox*>("settingsEditorCompletion")->setChecked(false);
+                dialog->findChild<QSpinBox*>("settingsCompletionMinPrefix")->setValue(3);
+                dialog->findChild<QSpinBox*>("settingsOptimizerAssumedRows")->setValue(33333);
+                dialog->findChild<QSpinBox*>("settingsOptimizerTimeMs")->setValue(1500);
+                dialog->findChild<QCheckBox*>("settingsOptimizerHep")->setChecked(false);
+            }
+            dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Save)->click();
+        });
         QVERIFY(editApplicationSettings(nullptr,path,navidog::sql::compiler::Dialect::PostgreSQL,"select a,b from t;",3));QVERIFY(saw);auto saved=loadApplicationSettings(path);QCOMPARE(saved.formatting.indentWidth,4u);QCOMPARE(saved.editorFontSize,16);QCOMPARE(saved.editorIndentWidth,2);QVERIFY(saved.editorWordWrap);QVERIFY(!saved.editorCompletion);QCOMPARE(saved.completionMinPrefix,3);QCOMPARE(saved.optimizerAssumedRows,33333);QVERIFY(!saved.optimizerHep);QVERIFY(!optimizationOptions(saved).heuristic.enabled);QCOMPARE(optimizationOptions(saved).maxTimeMs,std::size_t(1500));
         QFile file(path);QVERIFY(file.open(QIODevice::ReadOnly));const auto bytes=file.readAll();file.close();
         QTimer::singleShot(0,[&]{auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());if(!dialog)return;dialog->findChild<QSpinBox*>("formatIndentWidth")->setValue(7);dialog->reject();});
