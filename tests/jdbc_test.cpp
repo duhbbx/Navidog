@@ -645,6 +645,37 @@ private slots:
         QCOMPARE(databaseFile.readAll(),original);
     }
 
+    void hiveKerberosOwnedFixture() {
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_HIVE_KRB_PORT");
+        const auto java = qEnvironmentVariable("NAVIDOG_TEST_HIVE_KRB_JAVA");
+        const auto config = qEnvironmentVariable("NAVIDOG_TEST_HIVE_KRB_CONFIG");
+        const auto jar = qEnvironmentVariable("NAVIDOG_TEST_HIVE_JAR");
+        if (!port || java.isEmpty() || config.isEmpty() || jar.isEmpty() || !qEnvironmentVariableIsSet("KRB5CCNAME"))
+            QSKIP("需要项目自建 Hive Kerberos 服务、Java 17 和临时票据缓存");
+        ConnectionProfile p;
+        p.driver = DatabaseKind::Hive;
+        p.host = "localhost";
+        p.port = port;
+        p.database = "default";
+        p.tls = false;
+        p.jdbcDriverJar = jar;
+        p.hivePrincipal = "hive/localhost@NAVIDOG.TEST";
+        p.hiveJava = java;
+        p.hiveKrb5Config = config;
+        try {
+            const auto db = connectDatabase(p);
+            const auto result = db->execute("SELECT logged_in_user()",{},cancellation());
+            QVERIFY2(result.error.isEmpty(),qPrintable(result.error));
+            QCOMPARE(result.rows.value(0).value(0).toString(),QString("navidog_fixture"));
+            auto noJava = p;
+            noJava.hiveJava.clear();
+            QVERIFY_EXCEPTION_THROWN(connectDatabase(noJava),std::runtime_error);
+            auto wrongPrincipal = p;
+            wrongPrincipal.hivePrincipal = "hive/wrong.example@NAVIDOG.TEST";
+            QVERIFY_EXCEPTION_THROWN(connectDatabase(wrongPrincipal),std::runtime_error);
+        } catch (const std::exception &error) { QFAIL(error.what()); }
+    }
+
     void hiveThriftOwnedFixture_data() {
         QTest::addColumn<QByteArray>("portVariable");
         QTest::addColumn<bool>("spark");

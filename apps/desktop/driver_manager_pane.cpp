@@ -87,6 +87,7 @@ Family driverFamily(DatabaseKind kind) {
     case DatabaseKind::Etcd:
     case DatabaseKind::EtcdV2:
     case DatabaseKind::Redis:
+    case DatabaseKind::Cassandra:
     case DatabaseKind::MongoDb:
         return Family::Document;
     case DatabaseKind::Dameng:

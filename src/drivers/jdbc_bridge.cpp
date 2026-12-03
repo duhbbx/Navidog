@@ -4,6 +4,7 @@
 #include <QDataStream>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QFileInfo>
 #include <QProcess>
 #include <QThread>
@@ -28,7 +29,7 @@ struct Bundle {
     QString java, bridge, compilerJar;
     QStringList vmOptions;
 };
-Bundle jdbcBundle() {
+Bundle jdbcBundle(const QString &customJava = {}) {
     const auto base = QCoreApplication::applicationDirPath();
 #if defined(Q_OS_MACOS)
     const auto installed = base + "/../Resources/jdbc";
@@ -48,7 +49,7 @@ Bundle jdbcBundle() {
 #endif
         const auto bridge = root.filePath("navidog-jdbc-bridge.jar");
         if (!QFileInfo(bridge).isFile()) continue;
-        for (const auto& java : {managedJava, externalJava, bundledJava})
+        for (const auto& java : {customJava, managedJava, externalJava, bundledJava})
             if (QFileInfo(java).isAbsolute() && QFileInfo(java).isFile() && QFileInfo(java).isExecutable())
                 return {QFileInfo(java).absoluteFilePath(), QFileInfo(bridge).absoluteFilePath()};
     }
@@ -227,6 +228,21 @@ std::shared_ptr<Bridge> sharedBridge() {
 // Keep each H2 version in its own helper JVM, with that jar on both the Java
 // compiler and runtime classpaths; other vendors retain their isolated loaders.
 std::shared_ptr<Bridge> bridgeForConnection(const JdbcConnectionSpec& spec) {
+    if (!spec.javaExecutable.isEmpty()) {
+        auto bundle = jdbcBundle(spec.javaExecutable);
+        if (bundle.bridge.isEmpty()) fail("此构建未包含 JDBC 连接组件");
+        const auto java = QFileInfo(spec.javaExecutable).canonicalFilePath();
+        QFile release(QDir(QFileInfo(java).absolutePath()).absoluteFilePath("../release"));
+        if (java.isEmpty() || !release.open(QIODevice::ReadOnly) || release.size() > 65536)
+            fail("Hive Kerberos 需要选择完整的 Java 17 运行时");
+        const auto properties = release.readAll().split('\n');
+        const auto java17 = std::any_of(properties.cbegin(),properties.cend(),[](const QByteArray &property) {
+            return property.startsWith("JAVA_VERSION=\"17.") || property == "JAVA_VERSION=\"17\"";
+        });
+        if (!java17) fail("Hive Kerberos 需要 Java 17");
+        bundle.vmOptions = spec.vmOptions;
+        return std::make_shared<Bridge>(std::move(bundle));
+    }
     if (spec.driverClass == "org.apache.ignite.IgniteJdbcThinDriver") {
         auto bundle=jdbcBundle();
         bundle.vmOptions={"--add-opens=java.base/java.nio=ALL-UNNAMED"};

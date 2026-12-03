@@ -1,6 +1,7 @@
 option(NAVIDOG_WITH_CLICKHOUSE "Build the official ClickHouse C++ adapter" OFF)
 set(NAVIDOG_FIREBIRD_ROOT "" CACHE PATH "Firebird 5 client SDK folder")
 set(NAVIDOG_DUCKDB_ROOT "" CACHE PATH "DuckDB official C SDK folder")
+set(NAVIDOG_CASSANDRA_ROOT "" CACHE PATH "Apache Cassandra C/C++ SDK prefix")
 set(NAVIDOG_IGNITE3_ROOT "" CACHE PATH "Installed Ignite 3 C++ SDK prefix")
 set(NAVIDOG_IGNITE3_HEADERS "" CACHE PATH "Ignite 3 modules/platforms/cpp source header directory")
 set(NAVIDOG_TDENGINE_ROOT "" CACHE PATH "TDengine WebSocket SDK header prefix")
@@ -50,6 +51,17 @@ if(TARGET mongoc::shared)
     target_sources(navidog_core PRIVATE src/drivers/mongodb.cpp)
     target_link_libraries(navidog_core PRIVATE mongoc::shared)
     target_compile_definitions(navidog_core PRIVATE NAVIDOG_HAS_MONGODB=1)
+endif()
+
+if(NAVIDOG_CASSANDRA_ROOT)
+    find_path(NAVIDOG_CASSANDRA_INCLUDE cassandra.h HINTS "${NAVIDOG_CASSANDRA_ROOT}"
+              PATH_SUFFIXES include NO_DEFAULT_PATH REQUIRED)
+    find_library(NAVIDOG_CASSANDRA_LIBRARY NAMES cassandra HINTS "${NAVIDOG_CASSANDRA_ROOT}"
+                 PATH_SUFFIXES lib lib64 NO_DEFAULT_PATH REQUIRED)
+    target_sources(navidog_core PRIVATE src/drivers/cassandra.cpp)
+    target_include_directories(navidog_core SYSTEM PRIVATE "${NAVIDOG_CASSANDRA_INCLUDE}")
+    target_link_libraries(navidog_core PRIVATE "${NAVIDOG_CASSANDRA_LIBRARY}")
+    target_compile_definitions(navidog_core PRIVATE NAVIDOG_HAS_CASSANDRA=1)
 endif()
 
 if(NAVIDOG_IGNITE3_ROOT)

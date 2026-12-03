@@ -29,7 +29,7 @@ set(navidog_jdbc_classes "${CMAKE_CURRENT_BINARY_DIR}/jdbc-classes")
 
 add_custom_command(OUTPUT "${navidog_jdbc_jar}"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${navidog_jdbc_dir}" "${navidog_jdbc_classes}"
-    COMMAND "${Java_JAVAC_EXECUTABLE}" -encoding UTF-8 -d "${navidog_jdbc_classes}"
+    COMMAND "${Java_JAVAC_EXECUTABLE}" --release 17 -encoding UTF-8 -d "${navidog_jdbc_classes}"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/drivers/jdbc/Bridge.java"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/drivers/jdbc/DamengTls.java"
     COMMAND "${Java_JAR_EXECUTABLE}" --create --file "${navidog_jdbc_jar}" -C "${navidog_jdbc_classes}" .

@@ -4,7 +4,8 @@
 
 | 项目 | 连接路径 | 已验证范围 |
 | --- | --- | --- |
-| Apache Hive 4.0.1 | 官方 HiveServer2 JDBC standalone 4.0.1 | 自建 binary 和 HTTP 服务分别验证独立会话、Schema、表、视图、字段、真实分区、参数、精确 DECIMAL、二进制及单元格上限。Kerberos 主体可配置，真实 KDC 认证待验证。 [HiveServer2 JDBC](https://hive.apache.org/docs/latest/user/hiveserver2-clients/) |
+| Apache Cassandra 4.1.9 | Apache Cassandra C/C++ 2.17.1 | 自建实例验证 CQL、Keyspace、表、分区键/聚簇键、绑定、DECIMAL、VARINT、BLOB、一致性级别和两页结果。独立 TLS 实例验证 CA、IP 身份、账号鉴权以及错误 CA 和密码拒绝。客户端停止等待可以取消，服务端已接收的 CQL 仍可能执行。 [Apache Cassandra C/C++](https://github.com/apache/cassandra-cpp-driver) |
+| Apache Hive 4.0.1 | 官方 HiveServer2 JDBC standalone 4.0.1 | 自建 binary 和 HTTP 服务分别验证独立会话、Schema、表、视图、字段、真实分区、参数、精确 DECIMAL、二进制及单元格上限。独立 KDC 验证 Java 17 客户端票据、服务主体、真实登录用户名和错主体拒绝。Java 25 继续用于非 Kerberos 连接。 [HiveServer2 JDBC](https://hive.apache.org/docs/latest/user/hiveserver2-clients/) |
 | Apache Spark 3.5.5 | Spark Thrift Server，复用 Hive JDBC 4.0.1 | 独立 Spark 实例验证 `spark_catalog`、Schema、表和分区、临时视图会话隔离、精确 DECIMAL、二进制及取消后复用。导航读取当前 Catalog 的 Schema。插件 Catalog 和 HTTP 服务模式待验证。 [Spark Thrift Server](https://spark.apache.org/docs/3.5.6/sql-distributed-sql-engine.html) |
 | Apache Ignite 2.17.0 | 官方 JDBC Thin 2.17.0 与独立 Java 25 会话 | 自建实例验证 schema、表、主键、DECIMAL、二进制及 Unicode 参数。TLS 和其他 2.x 版本待验收。 [Ignite 2 JDBC](https://ignite.apache.org/docs/ignite2/latest/SQL/JDBC/jdbc-driver) |
 | Apache Ignite 3.1.0 | 官方 C++ SDK 3.1.0 | 独立集群验证 schema、表、字段和主键、参数、分页、精确小数、二进制、时间字段、事务回滚与查询取消。直连 TLS 待验收。 [Ignite 3 安装与客户端](https://ignite.apache.org/docs/ignite3/latest/quick-start/getting-started-guide) |
@@ -71,3 +72,6 @@
 - 构建 Ignite 3 适配器时设置 `-DNAVIDOG_IGNITE3_ROOT=/path/to/sdk`。若 SDK 安装没有完整的头文件，可用 `-DNAVIDOG_IGNITE3_HEADERS=/path/to/ignite-3/modules/platforms/cpp` 指向匹配版本源码。SDK 路径下的 `share/licenses/ignite3` 可放入上游 LICENSE 和 NOTICE 供打包。
 
 - `navidog-jdbc hiveThriftOwnedFixture` 读取 `NAVIDOG_TEST_HIVE_JAR`、`NAVIDOG_TEST_HIVE_PORT`、`NAVIDOG_TEST_HIVE_HTTP_PORT` 和 `NAVIDOG_TEST_SPARK_THRIFT_PORT`。HTTP 测试配置路径为 `navidog/hive`，每次运行在环回测试服务中创建独立 Schema。
+
+- `navidog-native-driver-tests cassandraOwnedFixture cassandraOwnedTlsAndAuthentication` 使用环回 Cassandra。选配 SDK 前缀 `NAVIDOG_CASSANDRA_ROOT`。本机 ARM 构建使用 Apache C/C++ 2.17.1，构建其 SDK 时适配了 AppleClang 识别和新 OpenSSL 头文件的 const 类型。
+- `navidog-jdbc hiveKerberosOwnedFixture` 另外使用 `NAVIDOG_TEST_HIVE_KRB_PORT`、`NAVIDOG_TEST_HIVE_KRB_JAVA`、`NAVIDOG_TEST_HIVE_KRB_CONFIG` 和 `KRB5CCNAME`。客户端使用已取得的票据，服务主体、Java 与 krb5.conf 在连接的高级配置中设置。

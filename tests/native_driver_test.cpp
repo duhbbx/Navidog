@@ -1,3 +1,6 @@
+#include <QUuid>
+#include <QScopeGuard>
+#include "navidog/query_context.hpp"
 #include "navidog/catalog.hpp"
 #include "navidog/database.hpp"
 #include "navidog/query_parameters.hpp"
@@ -96,6 +99,110 @@ private slots:
         } catch (const std::exception &error) {
             QFAIL(error.what());
         }
+    }
+
+    void cassandraOwnedTlsAndAuthentication() {
+        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_CASSANDRA_TLS_PORT");
+        const auto ca = qEnvironmentVariable("NAVIDOG_TEST_CASSANDRA_CA");
+        const auto untrusted = qEnvironmentVariable("NAVIDOG_TEST_CASSANDRA_UNTRUSTED_CA");
+        const auto password = qEnvironmentVariable("NAVIDOG_TEST_CASSANDRA_PASSWORD");
+        if (!port || ca.isEmpty() || untrusted.isEmpty() || password.isEmpty())
+            QSKIP("需要 Cassandra TLS 夹具的 CA 和临时账号");
+        ConnectionProfile p;
+        p.driver = DatabaseKind::Cassandra;
+        p.host = "127.0.0.1";
+        p.port = port;
+        p.ssl.caFile = ca;
+        p.user = "cassandra";
+        p.password = password;
+        p.tls = true;
+        try {
+            const auto db = connectDatabase(p);
+            QCOMPARE(detectVersion(p.driver,db->serverVersion()),DatabaseVersion::Cassandra4);
+            auto wrongPassword = p;
+            wrongPassword.password += "-unrecognized";
+            QVERIFY_EXCEPTION_THROWN(connectDatabase(wrongPassword),std::runtime_error);
+            auto wrongCa = p;
+            wrongCa.ssl.caFile = untrusted;
+            QVERIFY_EXCEPTION_THROWN(connectDatabase(wrongCa),std::runtime_error);
+        } catch (const std::exception &error) { QFAIL(error.what()); }
+    }
+
+    void cassandraOwnedFixture() {
+        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_CASSANDRA_PORT");
+        if (!port) QSKIP("需要 C/C++ SDK 和环回 Cassandra 自建实例");
+        ConnectionProfile p;
+        p.driver = DatabaseKind::Cassandra;
+        p.host = "127.0.0.1";
+        p.port = port;
+        p.tls = false;
+        p.cassandraConsistency = "QUORUM";
+        const auto token = cancellation();
+        try {
+            const auto db = connectDatabase(p);
+            QCOMPARE(detectVersion(p.driver,db->serverVersion()),DatabaseVersion::Cassandra4);
+            QCOMPARE(db->transactionState(),TransactionState::Unavailable);
+            const auto schema = "navidog_owned_" + QUuid::createUuid().toString(QUuid::Id128).left(12);
+            const auto checked = [&](const QString &cql, const QVector<QVariant> &params = {}, QueryLimits limits={}) {
+                try {
+                    const auto result = db->executeBound(cql,params,limits,token);
+                    if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+                    return result;
+                } catch (const std::exception &error) {
+                    throw std::runtime_error((cql+": "+error.what()).toStdString());
+                }
+            };
+            checked("CREATE KEYSPACE " + schema + " WITH replication = {'class':'SimpleStrategy','replication_factor':1}");
+            QScopeGuard cleanup([&] {
+                try { db->execute("DROP KEYSPACE IF EXISTS " + schema,{},cancellation()); }
+                catch (...) {}
+            });
+            applyQuerySchema(*db,p,schema,token);
+            checked("CREATE TABLE device_history (device text, seq int, event_time timestamp, payload blob, "
+                "amount decimal, big varint, tags list<text>, PRIMARY KEY (device, seq)) WITH CLUSTERING ORDER BY (seq DESC)");
+            checked("INSERT INTO device_history (device,seq,event_time,payload,amount,big,tags) VALUES "
+                "(?, ?, '2026-01-01T00:00:00.123Z', ?, -12345678901234567890.123456, 12345678901234567890123456789, ['tag','历史'])",
+                {QString("fixture"),qlonglong(0),QByteArray::fromHex("00ff")});
+            for (int i=1; i<151; ++i)
+                checked(QString("INSERT INTO device_history (device,seq) VALUES ('fixture',%1)").arg(i));
+            const auto data = checked("SELECT * FROM device_history WHERE device=? AND seq=?",{QString("fixture"),qlonglong(0)});
+            QCOMPARE(data.rows.size(),1);
+            QCOMPARE(data.rows[0][data.columns.indexOf("event_time")].toString(),QString("2026-01-01T00:00:00.123Z"));
+            QCOMPARE(data.rows[0][data.columns.indexOf("payload")].toByteArray(),QByteArray::fromHex("00ff"));
+            QCOMPARE(data.rows[0][data.columns.indexOf("amount")].toString(),QString("-12345678901234567890.123456"));
+            QCOMPARE(data.rows[0][data.columns.indexOf("big")].toString(),QString("12345678901234567890123456789"));
+            QVERIFY(data.rows[0][data.columns.indexOf("tags")].toString().contains("历史"));
+            const auto pages = checked("SELECT seq FROM device_history WHERE device=?",{QString("fixture")},{140,1024*1024,1024});
+            QCOMPARE(pages.rows.size(),140);
+            QCOMPARE(pages.rows.first().first().toInt(),150);
+            QCOMPARE(pages.rows.last().first().toInt(),11);
+            QVERIFY(pages.truncated);
+            const auto root = loadCatalog(*db,p,{},token);
+            QVERIFY2(root.error.isEmpty(),qPrintable(root.error));
+            const auto keyspace = std::find_if(root.nodes.cbegin(),root.nodes.cend(),[&](const auto &n) { return n.schema==schema; });
+            QVERIFY(keyspace!=root.nodes.cend());
+            auto folder = *keyspace;
+            folder.kind = "tables";
+            const auto tables = loadCatalog(*db,p,folder,token);
+            QVERIFY2(tables.error.isEmpty(),qPrintable(tables.error));
+            QCOMPARE(tables.nodes.size(),1);
+            const auto table = tables.nodes.first();
+            QCOMPARE(table.object,QString("device_history"));
+            QVERIFY(checked(previewSql(p,table)).rows.size()<=100);
+            const auto columns = loadCatalog(*db,p,loadCatalog(*db,p,table,token).nodes.first(),token);
+            QVERIFY2(columns.error.isEmpty(),qPrintable(columns.error));
+            QCOMPARE(columns.nodes.size(),7);
+            QVERIFY(std::any_of(columns.nodes.cbegin(),columns.nodes.cend(),[](const auto &n) { return n.name=="device" && n.detail.contains("分区键 1"); }));
+            QVERIFY(std::any_of(columns.nodes.cbegin(),columns.nodes.cend(),[](const auto &n) { return n.name=="seq" && n.detail.contains("聚簇键 1 DESC"); }));
+            QCOMPARE(checked(definitionSql(p,table)).rows.size(),7);
+            const auto stop = cancellation();
+            stop->store(true);
+            QVERIFY(db->execute("SELECT release_version FROM system.local",{},stop).cancelled);
+            QVERIFY(!checked("SELECT release_version FROM system.local").rows.isEmpty());
+            auto unsupported = p;
+            unsupported.cassandraConsistency = "IGNORE";
+            QVERIFY_EXCEPTION_THROWN(connectDatabase(unsupported),std::runtime_error);
+        } catch (const std::exception &error) { QFAIL(error.what()); }
     }
 
     void ignite3OwnedFixture() {

@@ -19,7 +19,8 @@ struct JdbcConnectionSpec {
     bool isolatedProcess=false;
     bool supportsTransactions=true;
     JdbcTransportVerification verification = JdbcTransportVerification::None;
-    QString expectedProduct;
+    QString expectedProduct, javaExecutable;
+    QStringList vmOptions;
     int cancelGraceMs=3000;
 };
 

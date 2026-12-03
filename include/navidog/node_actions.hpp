@@ -27,10 +27,10 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
         if(driver==DatabaseKind::Oracle || driver==DatabaseKind::DuckDb || driver==DatabaseKind::OpenGauss)a<<A::NewSchema;
         a<<A::NewQuery;
         if(accountEngine(driver)!=AccountEngine::None)a<<A::ServerAccounts;
-        if(driver!=DatabaseKind::Unknown && driver!=DatabaseKind::RabbitMq && driver!=DatabaseKind::Kafka && driver!=DatabaseKind::ZooKeeper && !isEtcd(driver) && !isTrinoFamily(driver) && !isHiveThrift(driver) && driver != DatabaseKind::Databend && driver!=DatabaseKind::CnosDb && driver!=DatabaseKind::Access && driver!=DatabaseKind::Tdengine && driver!=DatabaseKind::Ignite2 && driver!=DatabaseKind::Ignite3)a<<A::SearchDatabase;
+        if(driver!=DatabaseKind::Unknown && driver!=DatabaseKind::RabbitMq && driver!=DatabaseKind::Kafka && driver!=DatabaseKind::ZooKeeper && !isEtcd(driver) && !isTrinoFamily(driver) && !isHiveThrift(driver) && driver != DatabaseKind::Cassandra && driver != DatabaseKind::Databend && driver!=DatabaseKind::CnosDb && driver!=DatabaseKind::Access && driver!=DatabaseKind::Tdengine && driver!=DatabaseKind::Ignite2 && driver!=DatabaseKind::Ignite3)a<<A::SearchDatabase;
         return a<<A::Separator<<A::MoveConnection<<A::Separator<<A::Refresh;
     }
-    if(isTrinoFamily(driver) || isHiveThrift(driver) || driver == DatabaseKind::Databend || driver==DatabaseKind::CnosDb || driver==DatabaseKind::Tdengine) {
+    if(isTrinoFamily(driver) || isHiveThrift(driver) || driver == DatabaseKind::Cassandra || driver == DatabaseKind::Databend || driver==DatabaseKind::CnosDb || driver==DatabaseKind::Tdengine) {
         if(kind=="database" || kind=="schema")
             return {opened?A::CloseDatabase:A::OpenDatabase,A::NewQuery,A::Refresh,A::CopyName};
         if(kind=="table" || kind=="view")return {A::Preview,A::Definition,A::NewQuery,A::Refresh,A::CopyName};

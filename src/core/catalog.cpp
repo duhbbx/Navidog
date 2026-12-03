@@ -107,6 +107,57 @@ CatalogResult loadAnalyticalCatalog(Database &db, const ConnectionProfile &p, co
   return out;
 }
 
+CatalogResult loadCassandraCatalog(Database &db,const CatalogNode &parent,const Cancellation &cancel) {
+  CatalogResult out;
+  if (cancel->load()) { out.cancelled = true; return out; }
+  if (parent.kind == "schema") {
+    out.nodes << child(parent,"tables","表") << child(parent,"views","物化视图");
+    return out;
+  }
+  if (parent.kind == "table" || parent.kind == "view") {
+    out.nodes << child(parent,"columns","字段与主键");
+    return out;
+  }
+  QString query,kind;
+  QVector<QVariant> params;
+  if (parent.kind == "connection") {
+    query = "SELECT keyspace_name FROM system_schema.keyspaces";
+    kind = "schema";
+  } else if (parent.kind == "tables") {
+    query = "SELECT table_name FROM system_schema.tables WHERE keyspace_name=?";
+    params = {parent.schema};
+    kind = "table";
+  } else if (parent.kind == "views") {
+    query = "SELECT view_name,base_table_name FROM system_schema.views WHERE keyspace_name=?";
+    params = {parent.schema};
+    kind = "view";
+  } else if (parent.kind == "columns") {
+    query = "SELECT column_name,type,kind,position,clustering_order FROM system_schema.columns "
+            "WHERE keyspace_name=? AND table_name=?";
+    params = {parent.schema,parent.object};
+    kind = "column";
+  } else {
+    return out;
+  }
+  const auto rows = db.executeBound(query,params,{3000,8*1024*1024,8192},cancel);
+  out.error = rows.error;
+  out.cancelled = rows.cancelled;
+  out.truncated = rows.truncated || rows.cellTruncated;
+  if (out.cancelled || !out.error.isEmpty()) return out;
+  for (const auto &row : rows.rows) {
+    auto detail = row.value(1).toString();
+    const auto role = row.value(2).toString();
+    const auto position = row.value(3).toInt()+1;
+    if (kind == "column" && role == "partition_key")
+      detail += QString(" · 分区键 %1").arg(position);
+    if (kind == "column" && role == "clustering")
+      detail += QString(" · 聚簇键 %1 %2").arg(position).arg(row.value(4).toString().toUpper());
+    out.nodes << child(parent,kind,row.value(0).toString(),kind != "column",detail);
+  }
+  std::sort(out.nodes.begin(),out.nodes.end(),[](const auto &a,const auto &b) { return a.name < b.name; });
+  return out;
+}
+
 CatalogResult loadHiveCatalog(Database &db,const ConnectionProfile &p,const CatalogNode &parent,
                               const Cancellation &cancel) {
   CatalogResult out;
@@ -463,7 +514,7 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   if (p.driver == DatabaseKind::Redis)
     return "TYPE " + quoteRedisArgument(QByteArray::fromBase64(node.key.toLatin1()));
   auto name = qualified(p, node);
-  if (p.driver == DatabaseKind::Ignite2 || isHiveThrift(p.driver))
+  if (p.driver == DatabaseKind::Ignite2 || p.driver == DatabaseKind::Cassandra || isHiveThrift(p.driver))
     return "SELECT * FROM " + name + " LIMIT 100";
   if (p.driver == DatabaseKind::Access)
     return "SELECT TOP 100 * FROM " + name;
@@ -477,6 +528,9 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
   if (p.driver == DatabaseKind::RabbitMq) return rabbitMqCommand(n);
   if (p.driver==DatabaseKind::CnosDb) return "DESCRIBE TABLE " + quoteIdentifier(n.object,p.driver);
   if (p.driver==DatabaseKind::Tdengine) return "SHOW CREATE TABLE "+analyticalObjectName(n,p.driver);
+  if (p.driver == DatabaseKind::Cassandra)
+    return "SELECT column_name, type, kind, position, clustering_order FROM system_schema.columns WHERE keyspace_name=" +
+           sqlLiteral(n.schema,p) + " AND table_name=" + sqlLiteral(n.object,p);
   if (isHiveThrift(p.driver)) return "SHOW CREATE TABLE " + analyticalObjectName(n,p.driver);
   if (isTrinoFamily(p.driver) || p.driver == DatabaseKind::Databend)
     return QString(n.kind == "view" ? "SHOW CREATE VIEW " : "SHOW CREATE TABLE ") + analyticalObjectName(n,p.driver);
@@ -582,6 +636,7 @@ CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
   if (p.driver == DatabaseKind::RabbitMq) return loadRabbitMqCatalog(db, n, cancel);
   if (isEtcd(p.driver)) return loadEtcdCatalog(db, p, n, cancel);
   if (p.driver == DatabaseKind::Kafka) return loadKafkaCatalog(db,n,cancel);
+  if (p.driver == DatabaseKind::Cassandra) return loadCassandraCatalog(db,n,cancel);
   if (isHiveThrift(p.driver)) return loadHiveCatalog(db,p,n,cancel);
   if (p.driver == DatabaseKind::Ignite3) return loadIgniteCatalog(db,n,cancel);
   if (p.driver == DatabaseKind::Tdengine) return loadTdengineCatalog(db,p,n,cancel);

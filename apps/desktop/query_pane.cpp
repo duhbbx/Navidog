@@ -266,13 +266,14 @@ void QueryPane::updateSqlActions() {
     run->setEnabled(interactive && sourceAvailable);
     runStatement->setEnabled(interactive && !editor->largeDocument());
     const bool command = navidog::isCommandDatabase(statementDriver_);
-    const bool hasCompiler = !command && statementDriver_ != navidog::DatabaseKind::Dameng;
+    const bool cql = statementDriver_ == navidog::DatabaseKind::Cassandra;
+    const bool hasCompiler = !command && !cql && statementDriver_ != navidog::DatabaseKind::Dameng;
     parseAst->setEnabled(interactive && sourceAvailable && hasCompiler);
     explain->setEnabled(interactive && sourceAvailable &&
-                        (!command || statementDriver_ == navidog::DatabaseKind::MongoDb));
+                        (!command || statementDriver_ == navidog::DatabaseKind::MongoDb) && !cql);
     format->setEnabled(sourceAvailable && hasCompiler);
     conversion->setEnabled(sourceAvailable && hasCompiler);
-    optimize->setEnabled(sourceAvailable && !command);
+    optimize->setEnabled(sourceAvailable && !command && !cql);
     if (auto *save = findChild<QToolButton *>("saveSqlFile"))
         save->setEnabled(scriptReady());
     if (auto *library = findChild<QToolButton *>("saveSqlToLibrary"))

@@ -62,7 +62,7 @@
 | Exasol | 官方 JDBC | schema 目录、证书校验、并发与取消 |
 | Snowflake | 官方 JDBC | account、role、warehouse、OAuth/密钥对和结果分页 |
 | Trino | 官方 JDBC，后续评估 HTTP Client Protocol | catalog/schema、身份认证、取消、大结果与复杂类型。[Trino JDBC](https://trino.io/docs/current/client/jdbc.html) |
-| Apache Hive | 官方 HiveServer2 JDBC，已验证 4.0.1 binary 与 HTTP | schema、表、视图、分区和有界结果已验证，Kerberos 待验收 |
+| Apache Hive | 官方 HiveServer2 JDBC，已验证 4.0.1 binary 与 HTTP | schema、表、视图、分区、有界结果和独立 KDC 的 Kerberos 已验证 |
 | Apache Spark | Spark Thrift Server JDBC，已验证 3.5.5 binary | 复用 HiveServer2 传输，独立验证 Spark SQL、spark_catalog、临时视图和取消后复用 |
 | Google BigQuery | 官方 JDBC，评估 Jobs API 作为补充 | 项目、数据集、区域、OAuth、查询取消和扫描预算。[BigQuery JDBC](https://docs.cloud.google.com/bigquery/docs/jdbc-for-bigquery) |
 | Google Cloud Spanner | 官方 JDBC | 实例与数据库、模拟器、GoogleSQL 和 PostgreSQL 方言、事务与权限 |
@@ -80,7 +80,7 @@
 | --- | --- | --- |
 | Neo4j | 官方 Java 驱动和 Bolt | Cypher 编辑器、节点/关系/路径、表格与图视图、只读路由。[Neo4j Drivers](https://neo4j.com/docs/bolt/current/neo4j-drivers/) |
 | NebulaGraph | 评估官方 C++ 客户端和目标平台构建 | Graph Space、Tag、Edge、nGQL 和图结果映射。[Nebula C++ 客户端](https://github.com/vesoft-inc/nebula-cpp) |
-| Apache Cassandra | Apache Java 驱动及 CQL | keyspace、分区键/聚簇键、分页令牌和一致性级别 |
+| Apache Cassandra | Apache Cassandra C/C++ 与 CQL，已验证 4.1.9 | keyspace、分区键与聚簇键、分页令牌、一致性级别、TLS 与鉴权 |
 | TDengine | 官方 WebSocket C 客户端 | 超级表、子表、时间戳精度和时间窗 |
 | Apache IoTDB | 官方 Session 客户端或 JDBC，按服务版本选型 | 树模型和表模型分别验收，覆盖路径、测点和有界查询 |
 | CnosDB | 官方 HTTP SQL API | tenant/database、时间列、TLS 和流式数据类型 |

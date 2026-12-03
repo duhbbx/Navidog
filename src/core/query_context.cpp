@@ -16,7 +16,7 @@ void applyQuerySchema(Database& db,const ConnectionProfile& profile,const QStrin
         auto name=schema;
         name.replace("'", "''");
         sql="SET schema = '"+name+"'";
-    }else if(profile.driver==DatabaseKind::Ignite3) {
+    }else if(profile.driver==DatabaseKind::Ignite3 || profile.driver==DatabaseKind::Cassandra) {
         db.setQuerySchema(schema,token);
         return;
     }else if(isTrinoFamily(profile.driver)) {
