@@ -156,7 +156,7 @@ public:
             return;
         }
         const auto text = style->subElementRect(QStyle::SE_ItemViewItemText, &item, item.widget);
-        const auto artwork = item.icon;
+        const auto artwork = artworkForPainting(item, index);
         static const QIcon emptyIcon = [] {
             QPixmap pixmap(64, 64);
             pixmap.fill(Qt::transparent);
@@ -179,6 +179,11 @@ public:
         painter->setClipRect(clip, Qt::IntersectClip);
         artwork.paint(painter, decoration.adjusted(-2, -2, 2, 2), Qt::AlignCenter, mode, state);
         painter->restore();
+    }
+
+protected:
+    virtual QIcon artworkForPainting(const QStyleOptionViewItem& item, const QModelIndex&) const {
+        return item.icon;
     }
 };
 #ifdef Q_OS_MACOS

@@ -1502,11 +1502,12 @@ private slots:
         const auto openConnection = paintIcon(connection);
         QVERIFY(contrast(closedConnection) > 0);
         QVERIFY(contrast(closedConnection) < contrast(openConnection));
-        QStyledItemDelegate standardDelegate;
+        navidog::ui::EnlargedItemIconDelegate standardDelegate;
         const auto standard = paintRow(connection, &standardDelegate);
         const auto enlarged = paintRow(connection, tree->itemDelegate());
         QCOMPARE(enlarged.copy(24, 0, 176, 28), standard.copy(24, 0, 176, 28));
-        QVERIFY(contrast(openConnection) > contrast(standard.copy(0, 0, 24, 28)));
+        const auto previousContrast = contrast(standard.copy(0, 0, 24, 28));
+        QVERIFY(contrast(openConnection) > 1.3 * previousContrast);
         QStyleOptionViewItem geometry;
         geometry.widget = tree;
         geometry.decorationSize = QSize(16, 16);

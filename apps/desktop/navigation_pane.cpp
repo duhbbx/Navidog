@@ -40,7 +40,8 @@ enum ItemRole {
     ConnectedRole,
     PreFilterExpansionRole,
     MutedIconRole,
-    NavigationOrderRole
+    NavigationOrderRole,
+    DatabaseArtworkRole
 };
 
 // Local snippets stay after catalog rows, including rows added by a refresh.
@@ -344,6 +345,34 @@ class NavigationIconDelegate final : public navidog::ui::EnlargedItemIconDelegat
     using EnlargedItemIconDelegate::EnlargedItemIconDelegate;
 
   protected:
+    QIcon artworkForPainting(const QStyleOptionViewItem &option,
+                             const QModelIndex &index) const override {
+        if (!index.data(DatabaseArtworkRole).toBool())
+            return option.icon;
+
+        const auto key = option.icon.cacheKey();
+        if (const auto *cropped = databaseArtwork_.object(key))
+            return *cropped;
+
+        // Logos may have transparent margins in both the original and the
+        // bundled canvas. Trim them only when painting a database node.
+        const auto source = option.icon.pixmap(QSize(128, 128));
+        const auto pixels = source.toImage().convertToFormat(QImage::Format_ARGB32);
+        QRect bounds;
+        for (int y = 0; y < pixels.height(); ++y) {
+            const auto *row = reinterpret_cast<const QRgb *>(pixels.constScanLine(y));
+            for (int x = 0; x < pixels.width(); ++x)
+                if (qAlpha(row[x]) > 8)
+                    bounds |= QRect(x, y, 1, 1);
+        }
+        if (bounds.isEmpty())
+            return option.icon;
+        const auto crop = bounds.adjusted(-1, -1, 1, 1).intersected(pixels.rect());
+        const QIcon cropped(source.copy(crop));
+        databaseArtwork_.insert(key, new QIcon(cropped));
+        return cropped;
+    }
+
     void initStyleOption(QStyleOptionViewItem *option,
                          const QModelIndex &index) const override {
         QStyledItemDelegate::initStyleOption(option, index);
@@ -376,6 +405,7 @@ class NavigationIconDelegate final : public navidog::ui::EnlargedItemIconDelegat
 
   private:
     mutable QCache<qint64, QIcon> mutedIcons_;
+    mutable QCache<qint64, QIcon> databaseArtwork_;
 };
 
 template <class Entry>
@@ -453,7 +483,7 @@ NavigationPane::NavigationPane(navidog::QueryService &service,
     cachedTree_->setHeaderHidden(true);
     cachedTree_->setUniformRowHeights(true);
     cachedTree_->setIndentation(17);
-    cachedTree_->setItemDelegate(new navidog::ui::EnlargedItemIconDelegate(cachedTree_));
+    cachedTree_->setItemDelegate(new NavigationIconDelegate(cachedTree_));
     cachedTree_->setExpandsOnDoubleClick(false);
     cachedLayout->addWidget(cachedTree_, 1);
     layout->addWidget(cachedResults_, 1);
@@ -1162,6 +1192,7 @@ void NavigationPane::rebuild() {
         } else
             item = addCatalogItem(parent, profile.id, node);
         item->setIcon(0, navidog::ui::databaseIcon(profile.driver));
+        item->setData(0, DatabaseArtworkRole, true);
     }
     qDeleteAll(items);
     if (!selectedId.isEmpty() &&
@@ -1264,6 +1295,7 @@ NavigationPane::addCatalogItem(QTreeWidgetItem *parent, const QString &id,
             connection = connection->parent();
         if (connection) {
             item->setIcon(0, connection->icon(0));
+            item->setData(0, DatabaseArtworkRole, true);
             return item;
         }
     }
@@ -1975,6 +2007,7 @@ void NavigationPane::searchCachedObjects() {
             const auto node = connection->data(0, CatalogRole).value<navidog::CatalogNode>();
             auto *group = new QTreeWidgetItem(cachedTree_, {connection->text(0)});
             group->setIcon(0, connection->icon(0));
+            group->setData(0, DatabaseArtworkRole, true);
             for (const auto &match : entry.second) {
                 if (count == displayLimit)
                     break;
@@ -1989,9 +2022,10 @@ void NavigationPane::searchCachedObjects() {
                     context << match.parent;
                 auto *item = new QTreeWidgetItem(group, {context.isEmpty() ? match.name :
                     match.name + "  ·  " + context.join('.')});
-                if (match.kind == "database")
+                if (match.kind == "database") {
                     item->setIcon(0, connection->icon(0));
-                else if (match.kind != "column")
+                    item->setData(0, DatabaseArtworkRole, true);
+                } else if (match.kind != "column")
                     item->setIcon(0, navidog::ui::objectIcon(match.kind));
                 item->setData(0, ProfileRole, entry.first);
                 item->setToolTip(0, (context << match.name).join('.') +
