@@ -29,6 +29,11 @@ bool oceanBaseVersion(const LanguageOptions &options) {
 }
 
 template<int Major>
+bool openGaussVersion(const LanguageOptions &options) {
+  return !options.openGaussVersion || options.openGaussVersion->couldMeet(Major);
+}
+
+template<int Major>
 bool postgresVersion(const LanguageOptions &options) {
   return options.postgresAtLeast(Major);
 }
@@ -190,7 +195,8 @@ constexpr auto featureTable = [] {
   registerFeatures({D::PostgreSQL, E::CockroachDb}, {{F::RoutineSqlBody}});
   registerFeatures({D::PostgreSQL, E::YugabyteDb}, {{F::RoutineSqlBody}});
   registerFeatures({D::PostgreSQL, E::OpenGauss}, {
-    {F::StandardTrim}, {F::RoutineSqlBody}, {F::PostgresJsonOperators}, {F::PostgresStoredGenerated}
+    {F::StandardTrim}, {F::RoutineSqlBody}, {F::PostgresJsonOperators}, {F::PostgresStoredGenerated},
+    {F::OpenGaussDatabaseExistenceGuard, openGaussVersion<7>}
   });
   registerFeatures({D::H2}, {{F::Qualify}});
   registerFeatures({D::PostgreSQL, E::DuckDb}, {{F::Qualify}, {F::DuckDbMacros}, {F::StandardTrim}, {F::PostgresTrimList}});

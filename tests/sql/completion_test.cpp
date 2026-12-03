@@ -62,6 +62,19 @@ void expect(const CompletionResult &r, const std::string &label,
 int main() {
   try {
     {
+      CompletionOptions options;
+      options.language.extension = SqlExtension::OpenGauss;
+      const std::string query = "CREATE DATABASE workspace dbco";
+      const auto completion = completeSql(Dialect::PostgreSQL, query, query.size(), nullptr, {}, options);
+      check(find(completion, "DBCOMPATIBILITY", CompletionKind::Keyword), "openGauss database mode keyword missing");
+      const std::string prefix = "CREATE DATABASE workspace DBCOMPATIBILITY = ";
+      const auto modes = completeSql(Dialect::PostgreSQL, prefix, prefix.size(), nullptr, {}, options);
+      check(find(modes, "'PG'", CompletionKind::Keyword) && find(modes, "'B'", CompletionKind::Keyword),
+            "openGauss compatibility mode values missing");
+      const auto postgres = completeSql(Dialect::PostgreSQL, query, query.size());
+      check(!find(postgres, "DBCOMPATIBILITY", CompletionKind::Keyword), "PostgreSQL inherited an openGauss database option");
+    }
+    {
       constexpr auto oracle = Dialect::Oracle;
       const std::string signature = "CREATE FUNCTION tally(p_count NUMBER) RETURN VARCHAR2 ";
       expect(complete(oracle, signature + "sql_m|"), "SQL_MACRO", CompletionKind::Keyword);

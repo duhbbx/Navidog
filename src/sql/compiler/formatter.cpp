@@ -532,7 +532,7 @@ class Layout {
         "OUTPUT",    "CONFLICT",    "DO",        "NOTHING",    "DUPLICATE",
         "KEY",       "IGNORE",      "CREATE",    "OR",         "REPLACE",
         "ALTER",     "DROP",        "TRUNCATE",  "RENAME",     "TO",
-        "TABLE",     "VIEW",        "INDEX",     "SCHEMA",     "DATABASE",
+        "TABLE",     "VIEW",        "INDEX",     "SCHEMA",     "DATABASE", "DBCOMPATIBILITY",
         "SEQUENCE",  "TEMP",        "TEMPORARY", "UNIQUE",     "PRIMARY",
         "FOREIGN",   "REFERENCES",  "CHECK",     "CONSTRAINT", "GENERATED",
         "ALWAYS",    "IDENTITY",    "STORED",    "VIRTUAL",    "ADD",

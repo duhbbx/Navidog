@@ -1160,7 +1160,7 @@ std::optional<Diagnostic> ScriptContext::Impl::observePostgresNamespace(const Mo
     return Diagnostic{DiagnosticCode::InvalidQueryShape, statement.origin, std::move(message)};
   };
   if (transactionStart && statement.transactionEffect == TransactionEffect::ForbiddenInTransaction)
-    return error("this PostgreSQL database operation cannot run inside a transaction block");
+    return error("this database operation cannot run inside a transaction block");
   const auto &ns = ddl.postgresNamespace;
   const bool rename = ns && ns->action == Action::Rename;
   const bool create = statement.kind == StatementKind::Create;
@@ -2661,8 +2661,10 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       ddl.actions.size() > 8192)
     return Diagnostic{DiagnosticCode::ResourceLimit, q.origin,
                       "script declaration column/action budget exceeded"};
-  if (d->dialect == Dialect::PostgreSQL && program.sourceExtension == SqlExtension::None &&
-      (ddl.object == ObjectKind::Database || ddl.object == ObjectKind::Schema) &&
+  if (d->dialect == Dialect::PostgreSQL &&
+      ((program.sourceExtension == SqlExtension::None &&
+        (ddl.object == ObjectKind::Database || ddl.object == ObjectKind::Schema)) ||
+       (program.sourceExtension == SqlExtension::OpenGauss && ddl.object == ObjectKind::Database)) &&
       (q.kind == StatementKind::Create || q.kind == StatementKind::Alter || q.kind == StatementKind::Drop)) {
     if (!ddl.postgresNamespace || ddl.postgresNamespace->elements.empty() || ddl.name.empty())
       return d->observePostgresNamespace(q);

@@ -1078,6 +1078,7 @@ public:
           else if constexpr (std::is_same_v<Value, PgDatabaseNameValue<NamePart>> ||
                              std::is_same_v<Value, PgDatabaseNameValue<std::string>>) value(setting.name);
           else if constexpr (std::is_same_v<Value, std::int64_t>) out << setting;
+          else if constexpr (std::is_same_v<Value, OpenGaussMode>) value(std::string(openGaussModeName(setting)));
           else value(setting);
         }, option.value);
         key("origin"); range(option.origin);

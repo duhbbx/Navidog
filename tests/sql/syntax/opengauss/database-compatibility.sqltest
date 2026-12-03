@@ -1,0 +1,35 @@
+case database-compatibility-and-shared-options valid version=5.0.3 <<SQL
+CREATE DATABASE app_b WITH ENCODING = 'UTF8' DBCOMPATIBILITY = 'B' CONNECTION LIMIT 15;
+SQL
+
+case database-compatibility-lowercase-string valid version=5.0.3 <<SQL
+CREATE DATABASE app_pg DBCOMPATIBILITY 'pg';
+SQL
+
+case database-compatibility-requires-a-string syntax-error ExpectedToken version=5.0.3 <<SQL
+CREATE DATABASE app_pg DBCOMPATIBILITY PG;
+SQL
+
+case database-compatibility-requires-a-supported-mode syntax-error InvalidQueryShape version=5.0.3 <<SQL
+CREATE DATABASE app DBCOMPATIBILITY 'T';
+SQL
+
+case database-compatibility-cannot-repeat syntax-error ExpectedToken version=5.0.3 <<SQL
+CREATE DATABASE app DBCOMPATIBILITY 'A' DBCOMPATIBILITY 'B';
+SQL
+
+case database-compatibility-is-not-an-alter-option syntax-error version=5.0.3 <<SQL
+ALTER DATABASE app DBCOMPATIBILITY 'A';
+SQL
+
+case database-option-filter-keeps-postgresql-version-options-out syntax-error ExpectedToken version=5.0.3 <<SQL
+CREATE DATABASE app LOCALE_PROVIDER = ICU;
+SQL
+
+case database-existence-guard-before-documented-release syntax-error UnsupportedVersion version=5.0.3 <<SQL
+CREATE DATABASE IF NOT EXISTS app DBCOMPATIBILITY 'PG';
+SQL
+
+case database-existence-guard-in-documented-release valid version=7.0 <<SQL
+CREATE DATABASE IF NOT EXISTS app DBCOMPATIBILITY 'PG';
+SQL

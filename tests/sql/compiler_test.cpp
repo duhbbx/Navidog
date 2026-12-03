@@ -83,6 +83,40 @@ void openGaussProfileAndCompatibility() {
   CHECK(emitted.ok() && emitted.sql.find("WAIT 0") != std::string::npos);
   CHECK(!compile(Dialect::PostgreSQL, "SELECT * FROM sales FOR UPDATE WAIT 0;")->ok());
 }
+void openGaussDatabaseProperties() {
+  constexpr auto dialect = Dialect::PostgreSQL;
+  const DialectProfile profile{dialect, SqlExtension::OpenGauss};
+  LanguageOptions language;
+  language.extension = profile.extension;
+  language.openGaussVersion = parseEngineVersion("5.0.3");
+  language.openGaussMode = OpenGaussMode::PostgreSql;
+  const std::string source = "create database app_b with encoding 'UTF8' dbcompatibility='b' connection limit 15;";
+  const auto parsed = compile(dialect, source, language);
+  success(*parsed);
+  const auto &root = parsed->model.front();
+  CHECK(root.transactionEffect == TransactionEffect::ForbiddenInTransaction);
+  CHECK(root.ddl && root.ddl->postgresNamespace);
+  const auto &option = root.ddl->postgresNamespace->options.at(1);
+  CHECK(option.kind == PgDatabaseOptionKind::OpenGaussCompatibility);
+  CHECK(std::get<OpenGaussMode>(option.value) == OpenGaussMode::MySql);
+  CHECK(parsed->source.slice(option.origin) == "dbcompatibility='b'");
+  CHECK(!checkSqlScript(dialect, "BEGIN; " + source + " ROLLBACK;", language).ok());
+  const auto emitted = generateSql(parsed->model, profile);
+  CHECK(emitted.ok() && emitted.sql.find("DBCOMPATIBILITY 'B'") != std::string::npos);
+  success(*compile(dialect, emitted.sql, language));
+  FormatOptions formatting;
+  formatting.language = language;
+  const auto formatted = formatSql(dialect, source, {}, formatting);
+  CHECK(formatted.ok() && formatted.syntaxSupported && formatted.sql.find("DBCOMPATIBILITY") != std::string::npos);
+  CHECK(formatSql(dialect, formatted.sql, {}, formatting).sql == formatted.sql);
+  CHECK(!compile(dialect, source)->ok());
+  ConversionOptions conversion;
+  conversion.language = language;
+  conversion.targetLanguage = language;
+  conversion.language.openGaussVersion = parseEngineVersion("7.0");
+  const auto downgraded = convertSql(dialect, dialect, "CREATE DATABASE IF NOT EXISTS app DBCOMPATIBILITY 'PG';", conversion);
+  CHECK(!downgraded.ok() && downgraded.diagnostics.front().code == DiagnosticCode::UnsupportedVersion);
+}
 void mariaDbReturning() {
   constexpr auto maria = Dialect::MariaDB;
   MemoryCatalog catalog;
@@ -7758,6 +7792,7 @@ int main() {
       {"SQL Server 2025 JSON grouping aggregates", sqlServerJsonAggregates},
       {"Dialect feature policies and owning model profile", dialectFeatureProfiles},
       {"openGauss mode preserves native arithmetic and empty-string semantics", openGaussProfileAndCompatibility},
+      {"openGauss database creation carries a typed compatibility option", openGaussDatabaseProperties},
       {"SQL Server structured JSON constructors and result types",sqlServerJsonConstructors},
       {"SQL Server structured CONVERT/TRY conversions and type binding",sqlServerConversions},
       {"PostgreSQL bare projection keywords and named-type literals",postgresProjectionKeywords},

@@ -1559,8 +1559,10 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
       d.yugabyteIndexNonconcurrently = eat("NONCONCURRENTLY");
   }
   ifNotExists(d);
-  if (context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None &&
-      (d.object == ObjectKind::Database || d.object == ObjectKind::Schema)) {
+  if (context_.dialect == Dialect::PostgreSQL &&
+      ((context_.options.extension == SqlExtension::None &&
+        (d.object == ObjectKind::Database || d.object == ObjectKind::Schema)) ||
+       (context_.options.extension == SqlExtension::OpenGauss && d.object == ObjectKind::Database))) {
     postgresCreateNamespace(d);
     return;
   }
@@ -1857,8 +1859,10 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
     fail("object kind is unavailable for DROP in this dialect");
   if (d.ifExists && !g.postgres && !g.oracle && !(maria && d.object == ObjectKind::Table))
     fail("ALTER IF EXISTS is unavailable for this object in this dialect");
-  if (context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None &&
-      (d.object == ObjectKind::Database || d.object == ObjectKind::Schema)) {
+  if (context_.dialect == Dialect::PostgreSQL &&
+      ((context_.options.extension == SqlExtension::None &&
+        (d.object == ObjectKind::Database || d.object == ObjectKind::Schema)) ||
+       (context_.options.extension == SqlExtension::OpenGauss && d.object == ObjectKind::Database))) {
     postgresAlterNamespace(d);
     return;
   }
@@ -2332,8 +2336,8 @@ void Parser::dropDdl(DdlSyntax &d) {
   }
   d.object = objectKind();
   ifExists(d);
-  if (context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None &&
-      d.object == ObjectKind::Database) {
+  if (context_.dialect == Dialect::PostgreSQL && d.object == ObjectKind::Database &&
+      (context_.options.extension == SqlExtension::None || context_.options.extension == SqlExtension::OpenGauss)) {
     postgresDropDatabase(d);
     return;
   }

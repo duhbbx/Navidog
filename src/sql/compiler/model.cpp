@@ -2093,7 +2093,8 @@ public:
                 ? TransactionEffect::NonTransactionalWithoutCommit
                 : TransactionEffect::ImplicitCommit;
       else if ((ddl.object == ObjectKind::Database &&
-                (c.dialect != Dialect::PostgreSQL || c.options.extension != SqlExtension::None ||
+                (c.dialect != Dialect::PostgreSQL ||
+                 (c.options.extension != SqlExtension::None && c.options.extension != SqlExtension::OpenGauss) ||
                  s.kind != StatementKind::Alter ||
                  (ddl.postgresNamespace && ddl.postgresNamespace->action == PgNamespaceAction::Tablespace))) ||
                ddl.postgresIndexConcurrently ||

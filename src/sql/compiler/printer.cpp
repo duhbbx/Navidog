@@ -4356,8 +4356,11 @@ public:
       const bool macro = q.ddl && q.ddl->duckDbMacro && hasFeatureGrammar(target, SqlFeature::DuckDbMacros) &&
           (q.kind == StatementKind::Create || q.kind == StatementKind::Drop);
       const bool openGaussRead = targetExtension == SqlExtension::OpenGauss && q.kind == StatementKind::Select;
+      const bool openGaussDatabase = targetExtension == SqlExtension::OpenGauss &&
+          q.ddl && q.ddl->object == ObjectKind::Database &&
+          (q.kind == StatementKind::Create || q.kind == StatementKind::Alter || q.kind == StatementKind::Drop);
       if (program.sourceDialect != dialect || program.sourceExtension != targetExtension ||
-          (!tableGroup && !macro && !openGaussRead))
+          (!tableGroup && !macro && !openGaussRead && !openGaussDatabase))
         fail("the target compatibility profile has no verified emitter for this statement");
     }
     if (q.prewhere || (q.qualify && (!h2() || program.sourceDialect != dialect)) ||
@@ -7670,7 +7673,9 @@ void Printer::postgresPersistedSetting(const PgRoleSetting &setting) {
 
 void Printer::postgresNamespace(const ModelStatement &statement, const ModelDdl &ddl) {
   const auto &ns = *ddl.postgresNamespace;
-  if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None)
+  const bool openGauss = targetExtension == SqlExtension::OpenGauss && ddl.object == ObjectKind::Database;
+  if (!pg() || program.sourceDialect != dialect || program.sourceExtension != targetExtension ||
+      (targetExtension != SqlExtension::None && !openGauss))
     fail("PostgreSQL database and schema options require their native target");
   const auto object = ddl.object == ObjectKind::Schema ? "SCHEMA" : "DATABASE";
   const auto role = [&](const BasicPgRoleReference<std::string> &owner) {
@@ -7688,6 +7693,7 @@ void Printer::postgresNamespace(const ModelStatement &statement, const ModelDdl 
         else if constexpr (std::is_same_v<Value, PgDatabaseNameValue<std::string>>) identifier(value.name);
         else if constexpr (std::is_same_v<Value, std::string>) literal(value);
         else if constexpr (std::is_same_v<Value, bool>) put(value ? "TRUE" : "FALSE");
+        else if constexpr (std::is_same_v<Value, OpenGaussMode>) literal(std::string(openGaussModeName(value)));
         else put(std::to_string(value));
       }, option.value);
     }

@@ -2489,13 +2489,13 @@ enum class PgNamespaceAction { Define, Options, Rename, Owner, Tablespace, Refre
 enum class PgDatabaseOptionKind {
   Owner, Template, Encoding, Strategy, Locale, LcCollate, LcCtype, BuiltinLocale,
   IcuLocale, IcuRules, LocaleProvider, CollationVersion, Tablespace, AllowConnections,
-  ConnectionLimit, IsTemplate, Oid
+  ConnectionLimit, IsTemplate, Oid, OpenGaussCompatibility
 };
 template<class Name> struct PgDatabaseNameValue { Name name; };
 template<class Name> struct BasicPgNamespace {
   struct Option {
     PgDatabaseOptionKind kind;
-    std::variant<std::monostate, PgDatabaseNameValue<Name>, std::string, std::int64_t, bool> value;
+    std::variant<std::monostate, PgDatabaseNameValue<Name>, std::string, std::int64_t, bool, OpenGaussMode> value;
     SourceRange origin;
   };
   PgNamespaceAction action = PgNamespaceAction::Define;

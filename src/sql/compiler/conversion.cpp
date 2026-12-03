@@ -2944,6 +2944,11 @@ bool lowerTarget(ModelProgram &model, Dialect target,
                               std::string(info.name) + " requires PostgreSQL " + std::to_string(major) + " or later"});
         }
       }
+      if (targetLanguage.extension == SqlExtension::OpenGauss && d.object == ObjectKind::Database &&
+          q.kind == StatementKind::Create && d.ifNotExists &&
+          featureStatus(target, targetLanguage, SqlFeature::OpenGaussDatabaseExistenceGuard) != FeatureStatus::Available)
+        errors.push_back({DiagnosticCode::UnsupportedVersion, q.origin,
+                          "CREATE DATABASE IF NOT EXISTS requires openGauss 7 or later"});
       if (d.sqlServerAlterIndex && source != target)
         issue(errors, d.sqlServerAlterIndex->origin,
               "SQL Server index maintenance requires an explicit target deployment policy");

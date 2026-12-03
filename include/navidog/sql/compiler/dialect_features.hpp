@@ -64,6 +64,7 @@ enum class SqlFeature {
   InvisibleColumns,
   OracleTableMacro,
   OracleExplicitMacroKind,
+  OpenGaussDatabaseExistenceGuard,
   Count
 };
 

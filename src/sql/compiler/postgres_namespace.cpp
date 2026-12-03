@@ -1,5 +1,6 @@
 #include "postgres_namespace.hpp"
 #include "parser.hpp"
+#include "navidog/sql/compiler/dialect_features.hpp"
 
 #include <algorithm>
 #include <array>
@@ -11,23 +12,24 @@ namespace {
 using Kind = PgDatabaseOptionKind;
 using Action = PgNamespaceAction;
 constexpr std::array databaseOptions{
-  PgDatabaseOptionInfo{Kind::Owner, "OWNER", 0, false},
-  PgDatabaseOptionInfo{Kind::Template, "TEMPLATE", 0, false},
-  PgDatabaseOptionInfo{Kind::Encoding, "ENCODING", 0, false},
+  PgDatabaseOptionInfo{Kind::Owner, "OWNER", 0, false, true},
+  PgDatabaseOptionInfo{Kind::Template, "TEMPLATE", 0, false, true},
+  PgDatabaseOptionInfo{Kind::Encoding, "ENCODING", 0, false, true},
   PgDatabaseOptionInfo{Kind::Strategy, "STRATEGY", 15, false},
   PgDatabaseOptionInfo{Kind::Locale, "LOCALE", 13, false},
-  PgDatabaseOptionInfo{Kind::LcCollate, "LC_COLLATE", 0, false},
-  PgDatabaseOptionInfo{Kind::LcCtype, "LC_CTYPE", 0, false},
+  PgDatabaseOptionInfo{Kind::LcCollate, "LC_COLLATE", 0, false, true},
+  PgDatabaseOptionInfo{Kind::LcCtype, "LC_CTYPE", 0, false, true},
   PgDatabaseOptionInfo{Kind::BuiltinLocale, "BUILTIN_LOCALE", 17, false},
   PgDatabaseOptionInfo{Kind::IcuLocale, "ICU_LOCALE", 15, false},
   PgDatabaseOptionInfo{Kind::IcuRules, "ICU_RULES", 16, false},
   PgDatabaseOptionInfo{Kind::LocaleProvider, "LOCALE_PROVIDER", 15, false},
   PgDatabaseOptionInfo{Kind::CollationVersion, "COLLATION_VERSION", 15, false},
-  PgDatabaseOptionInfo{Kind::Tablespace, "TABLESPACE", 0, false},
+  PgDatabaseOptionInfo{Kind::Tablespace, "TABLESPACE", 0, false, true},
   PgDatabaseOptionInfo{Kind::AllowConnections, "ALLOW_CONNECTIONS", 0, true},
-  PgDatabaseOptionInfo{Kind::ConnectionLimit, "CONNECTION LIMIT", 0, true},
+  PgDatabaseOptionInfo{Kind::ConnectionLimit, "CONNECTION LIMIT", 0, true, true},
   PgDatabaseOptionInfo{Kind::IsTemplate, "IS_TEMPLATE", 0, true},
   PgDatabaseOptionInfo{Kind::Oid, "OID", 15, false},
+  PgDatabaseOptionInfo{Kind::OpenGaussCompatibility, "DBCOMPATIBILITY", 0, false, true},
 };
 }
 
@@ -101,7 +103,12 @@ BasicPgRoleReference<NamePart> Parser::postgresNamespaceOwner() {
 void Parser::postgresDatabaseOptions(PgNamespaceSyntax &ns, bool altering) {
   eat("WITH");
   std::array<bool, databaseOptions.size()> seen{};
-  const auto major = context_.options.postgresMajor;
+  const bool openGauss = context_.options.extension == SqlExtension::OpenGauss;
+  const auto major = openGauss ? std::optional<int>{} : context_.options.postgresMajor;
+  const auto allowed = [&](const PgDatabaseOptionInfo &option) {
+    return (!altering || option.alterable) &&
+        (openGauss ? option.openGauss : option.kind != Kind::OpenGaussCompatibility);
+  };
   const auto integer = [&] {
     const auto start = current().range.begin;
     auto sign = eat("-") ? std::string("-") : std::string{};
@@ -131,17 +138,18 @@ void Parser::postgresDatabaseOptions(PgNamespaceSyntax &ns, bool altering) {
     checkStop(context_);
     if (completionNameAhead()) {
       for (const auto &candidate : databaseOptions)
-        if ((!altering || candidate.alterable) && (!major || major >= candidate.major) &&
+        if (allowed(candidate) && (!major || major >= candidate.major) &&
             !seen[static_cast<std::size_t>(candidate.kind)])
           nameCompletionProbe_->keywords.emplace_back(candidate.name);
       nameCompletionProbe_->keywordPunctuation = true;
     }
     if (current().kind == TokenKind::End || at(";")) break;
     const auto info = std::find_if(databaseOptions.begin(), databaseOptions.end(), [&](const auto &candidate) {
-      return (!altering || candidate.alterable) &&
+      return allowed(candidate) &&
           (candidate.kind == Kind::ConnectionLimit ? at("CONNECTION") : at(candidate.name));
     });
-    if (info == databaseOptions.end()) fail("expected a PostgreSQL database option");
+    if (info == databaseOptions.end())
+      fail(openGauss ? "expected an openGauss database option" : "expected a PostgreSQL database option");
     if (major && major < info->major)
       fail(std::string(info->name) + " requires PostgreSQL " + std::to_string(info->major) + " or later",
            DiagnosticCode::UnsupportedVersion);
@@ -153,6 +161,19 @@ void Parser::postgresDatabaseOptions(PgNamespaceSyntax &ns, bool altering) {
     eat("=");
     PgNamespaceSyntax::Option option{info->kind, {}, {}};
     switch (info->kind) {
+    case Kind::OpenGaussCompatibility: {
+      choices({"'A'", "'B'", "'C'", "'PG'"});
+      if (current().kind != TokenKind::String)
+        fail("DBCOMPATIBILITY requires a quoted compatibility mode");
+      const auto token = take();
+      const auto mode = parseOpenGaussMode(token.value);
+      if (!mode) {
+        context_.report(DiagnosticCode::InvalidQueryShape, token.range, "DBCOMPATIBILITY accepts A, B, C or PG");
+        throw ParseFailure{};
+      }
+      option.value = *mode;
+      break;
+    }
     case Kind::Owner:
     case Kind::Template:
     case Kind::Tablespace:
@@ -242,7 +263,12 @@ void Parser::postgresCreateNamespace(DdlSyntax &ddl) {
   if (ddl.orReplace || ddl.unique || ddl.temporary || ddl.unlogged)
     fail("invalid PostgreSQL database or schema modifier");
   const bool schema = ddl.object == ObjectKind::Schema;
-  if (ddl.ifNotExists && !schema) fail("PostgreSQL CREATE DATABASE has no IF NOT EXISTS");
+  if (ddl.ifNotExists && !schema) {
+    const auto feature = featureStatus(context_.dialect, context_.options, SqlFeature::OpenGaussDatabaseExistenceGuard);
+    if (feature == FeatureStatus::RequiresNewerVersion)
+      fail("CREATE DATABASE IF NOT EXISTS requires openGauss 7 or later", DiagnosticCode::UnsupportedVersion);
+    if (feature == FeatureStatus::Unavailable) fail("PostgreSQL CREATE DATABASE has no IF NOT EXISTS");
+  }
   auto ns = std::make_shared<PgNamespaceSyntax>();
   ns->origin.begin = current().range.begin;
   if (schema && completionNameAhead()) nameCompletionProbe_->keywords.emplace_back("AUTHORIZATION");
@@ -314,6 +340,7 @@ void Parser::postgresSchemaElements(PgNamespaceSyntax &ns, const DdlSyntax &ddl)
 void Parser::postgresAlterNamespace(DdlSyntax &ddl) {
   if (ddl.ifExists) fail("PostgreSQL ALTER DATABASE and ALTER SCHEMA do not accept IF EXISTS");
   const bool schema = ddl.object == ObjectKind::Schema;
+  const bool openGauss = context_.options.extension == SqlExtension::OpenGauss;
   if (completionNameAhead() && !schema) nameCompletionProbe_->postgresRoleDatabase = true;
   ddl.name = referencedName(schema ? NameCompletionKind::Schema : NameCompletionKind::None);
   if (ddl.name.size() != 1) fail("PostgreSQL database and schema names are unqualified");
@@ -324,7 +351,8 @@ void Parser::postgresAlterNamespace(DdlSyntax &ddl) {
     if (!schema) {
       auto &keys = nameCompletionProbe_->keywords;
       keys.insert(keys.end(), {"SET", "SET TABLESPACE", "RESET"});
-      if (context_.options.postgresAtLeast(15)) keys.emplace_back("REFRESH COLLATION VERSION");
+      if (!openGauss && context_.options.postgresAtLeast(15)) keys.emplace_back("REFRESH COLLATION VERSION");
+      if (openGauss) keys.emplace_back("CONNECTION LIMIT");
     }
   }
   if (eat("RENAME")) {
@@ -348,6 +376,8 @@ void Parser::postgresAlterNamespace(DdlSyntax &ddl) {
     ns->action = Action::Tablespace;
     ns->tablespace = namePart();
   } else if (eat("REFRESH")) {
+    if (openGauss) fail("REFRESH COLLATION VERSION is unavailable in the openGauss database grammar",
+                        DiagnosticCode::UnsupportedSyntax);
     if (!context_.options.postgresAtLeast(15))
       fail("REFRESH COLLATION VERSION requires PostgreSQL 15 or later", DiagnosticCode::UnsupportedVersion);
     expect("COLLATION");
@@ -356,9 +386,15 @@ void Parser::postgresAlterNamespace(DdlSyntax &ddl) {
   } else if (at("SET") || at("RESET")) {
     ns->action = Action::Configure;
     ns->setting = postgresStoredSetting();
+    if (openGauss) {
+      const auto *setting = std::get_if<PgRuntimeSetting>(&*ns->setting);
+      if (setting && setting->parameter.size() == 1 && setting->parameter.front() == "sql_compatibility")
+        fail("openGauss compatibility mode is fixed when the database is created", DiagnosticCode::InvalidQueryShape);
+    }
   } else {
     ns->action = Action::Options;
     postgresDatabaseOptions(*ns, true);
+    if (ns->options.empty()) fail("expected a database option");
   }
   ns->origin.end = previous().range.end;
   ddl.postgresNamespace = std::move(ns);
@@ -372,6 +408,7 @@ void Parser::postgresDropDatabase(DdlSyntax &ddl) {
   ddl.name.push_back(namePart());
   ddl.names = {ddl.name};
   const auto begin = current().range.begin;
+  if (context_.options.extension == SqlExtension::OpenGauss) return;
   if (completionNameAhead() && context_.options.postgresAtLeast(13)) nameCompletionProbe_->keywords = {"WITH (FORCE)"};
   if (!at("WITH") && !at("(")) return;
   if (!context_.options.postgresAtLeast(13))
