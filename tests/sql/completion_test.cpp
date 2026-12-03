@@ -998,6 +998,11 @@ int main() {
              "process_order", CompletionKind::Procedure);
       expect(at(Dialect::MariaDB, "REVOKE UPDATE (am|) ON app.orders FROM auditor;"),
              "amount", CompletionKind::Column);
+      expect(at(ms, "GRANT VIEW DEF|"), "DEFINITION", CompletionKind::Keyword);
+      expect(at(ms, "GRANT SELECT ON OBJECT::[public].orders TO PUB|"), "PUBLIC", CompletionKind::Keyword);
+      expect(at(ms, "REVOKE GRANT OPT|"), "OPTION", CompletionKind::Keyword);
+      expect(at(ms, "REVOKE SELECT ON OBJECT::[public].orders TO auditor CA|"), "CASCADE", CompletionKind::Keyword);
+      expect(at(ms, "GRANT UNMASK (am|) ON OBJECT::public.orders TO auditor;"), "amount", CompletionKind::Column);
       expect(at(ms, "GRANT SELECT (user_|) ON OBJECT::public.orders TO auditor;"),
              "user_id", CompletionKind::Column);
       expect(at(ms, "DENY UPDATE ON OBJECT::public.orders (user_|) TO auditor;"),

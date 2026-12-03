@@ -3,6 +3,7 @@
 #include "postgres_explain.hpp"
 #include "postgres_privileges.hpp"
 #include "oracle_privileges.hpp"
+#include "sqlserver_permissions.hpp"
 #include "parser.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
@@ -1396,6 +1397,57 @@ void mySqlPrivilegeJson(std::ostream &out, const std::shared_ptr<const Spec> &gr
   if (grant->ignoreUnknownUser) out << ",\"ignoreUnknownUser\":true";
   out << '}';
 }
+template<class Spec, class WriteNames>
+void sqlServerPermissionJson(std::ostream &out, const std::shared_ptr<const Spec> &command,
+    WriteNames writeNames) {
+  if (!command) return;
+  using Names = std::decay_t<decltype(command->targetColumns)>;
+  out << ",\"sqlServerPermission\":{\"securable\":" << json(sqlServerSecurableName(command->securable))
+      << ",\"explicitSecurable\":" << (command->explicitSecurable ? "true" : "false") << ",\"target\":";
+  writeNames(command->target);
+  if (!command->target.empty()) {
+    out << ",\"targetRange\":";
+    range(out, command->targetOrigin);
+  }
+  if (!command->targetColumns.empty()) {
+    out << ",\"targetColumns\":";
+    writeNames(command->targetColumns);
+  }
+  out << ",\"permissions\":[";
+  bool comma = false;
+  for (const auto &permission : command->permissions) {
+    if (comma) out << ',';
+    comma = true;
+    out << "{\"name\":" << json(permission.name) << ",\"range\":";
+    range(out, permission.origin);
+    out << ",\"columns\":";
+    writeNames(permission.columns);
+    out << '}';
+  }
+  out << "],\"principals\":[";
+  comma = false;
+  for (const auto &principal : command->principals) {
+    if (comma) out << ',';
+    comma = true;
+    out << "{\"kind\":" << int(principal.kind) << ",\"range\":";
+    range(out, principal.origin);
+    if (principal.name) {
+      out << ",\"name\":";
+      writeNames(Names{*principal.name});
+    }
+    out << '}';
+  }
+  out << ']';
+  if (command->asPrincipal) {
+    out << ",\"asPrincipal\":";
+    writeNames(Names{*command->asPrincipal});
+  }
+  if (command->grantOption) out << ",\"grantOption\":true";
+  if (command->grantOptionFor) out << ",\"grantOptionFor\":true";
+  if (command->cascade) out << ",\"cascade\":true";
+  if (command->revokeTo) out << ",\"revokeTo\":true";
+  out << '}';
+}
 template<class Spec, class WriteName>
 void transactionJson(std::ostream &out, const std::optional<Spec> &transaction,
                      WriteName writeName) {
@@ -2386,6 +2438,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   postgresWalWaitJson(out, s.postgresWalWait);
   postgresPrivilegeJson(out, c, s.postgresPrivilege, [&](const auto &n) { names(out, c, n); });
   mySqlPrivilegeJson(out, s.mySqlPrivilege, [&](const auto &n) { names(out, c, n); });
+  sqlServerPermissionJson(out, s.sqlServerPermission, [&](const auto &n) { names(out, c, n); });
   oraclePrivilegeJson(out, s.oraclePrivilege, [&](const auto &n) { names(out, c, n); });
   mysqlSetVariablesJson(out, s.mysqlSetTargets, s.arguments);
   db2PathJson(out, s.db2SetPath);
@@ -2686,6 +2739,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     postgresWalWaitJson(out, m.postgresWalWait);
     postgresPrivilegeJson(out, c, m.postgresPrivilege, [&](const auto &n) { strings(out, n); });
     mySqlPrivilegeJson(out, m.mySqlPrivilege, [&](const auto &n) { strings(out, n); });
+    sqlServerPermissionJson(out, m.sqlServerPermission, [&](const auto &n) { strings(out, n); });
     oraclePrivilegeJson(out, m.oraclePrivilege, [&](const auto &n) { strings(out, n); });
     mysqlSetVariablesJson(out, m.mysqlSetTargets, m.arguments);
     db2PathJson(out, m.db2SetPath);

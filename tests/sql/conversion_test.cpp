@@ -751,6 +751,30 @@ int main() {
               "WAIT FOR LSN did not describe its result row");
     }
     {
+      constexpr auto tsql = Dialect::SQLServer;
+      ConversionOptions options;
+      options.language.sqlServerMajor = 16;
+      const std::string source =
+          "GRANT SELECT (doc_id), UPDATE (remarks) ON OBJECT::ledger.documents TO [report reader] "
+          "WITH GRANT OPTION AS dbo; "
+          "DENY UPDATE ON OBJECT::ledger.documents (remarks) TO PUBLIC CASCADE; "
+          "REVOKE GRANT OPTION FOR SELECT ON SCHEMA::ledger TO [report reader] CASCADE AS dbo; "
+          "GRANT UNMASK ON ledger.documents (remarks) TO report_reader;";
+      const auto converted = convertSql(tsql, tsql, source, options);
+      require(converted.ok() && compile(tsql, converted.sql, options.language)->ok() &&
+                  converted.sql.find("ON OBJECT::[ledger].[documents]") != std::string::npos &&
+                  converted.sql.find("TO PUBLIC CASCADE") != std::string::npos &&
+                  converted.sql.find("REVOKE GRANT OPTION FOR SELECT ON SCHEMA::[ledger] TO") != std::string::npos &&
+                  converted.sql.find("WITH GRANT OPTION AS [dbo]") != std::string::npos,
+              "SQL Server authorization regeneration changed a class, principal or delegation option");
+      require(!convertSql(tsql, Dialect::PostgreSQL, source, options).ok(),
+              "conversion guessed SQL Server authorization semantics for another engine");
+      options.targetLanguage = options.language;
+      options.targetLanguage->sqlServerMajor = 15;
+      require(!convertSql(tsql, tsql, source, options).ok(),
+              "conversion emitted granular UNMASK for SQL Server 2019");
+    }
+    {
       constexpr auto pg = Dialect::PostgreSQL;
       const std::string source = "SELECT 'dog' ~* ANY (ARRAY['cat', 'DOG']), "
           "('Nav' || 'idog') ~ '^Navi', 'a_b' NOT SIMILAR TO 'a!_b' ESCAPE '!';";

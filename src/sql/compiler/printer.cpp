@@ -7,6 +7,7 @@
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include "parser.hpp"
 #include "sqlserver_syntax.hpp"
+#include "sqlserver_permissions.hpp"
 #include "postgres_explain.hpp"
 #include "postgres_privileges.hpp"
 #include "oracle_privileges.hpp"
@@ -3654,6 +3655,7 @@ class Printer {
   void postgresPrivilege(const ModelStatement &);
   void oraclePrivilege(const ModelStatement &);
   void mySqlPrivilege(const ModelStatement &);
+  void sqlServerPermission(const ModelStatement &);
   void postgresRepack(const ModelStatement &);
   void postgresWalWait(const ModelStatement &);
   void postgresRoutineIdentity(const BasicRoutineIdentity<std::string, std::vector<std::string>> &);
@@ -4124,7 +4126,9 @@ public:
     }
     case StatementKind::Grant:
     case StatementKind::Revoke:
-      if (q.oraclePrivilege) oraclePrivilege(q);
+    case StatementKind::Deny:
+      if (q.sqlServerPermission) sqlServerPermission(q);
+      else if (q.oraclePrivilege) oraclePrivilege(q);
       else if (q.mySqlPrivilege) mySqlPrivilege(q);
       else postgresPrivilege(q);
       break;
@@ -5685,6 +5689,57 @@ void Printer::partitionDefinitions(const ModelStatement &q,
     }
   });
   put(")");
+}
+void Printer::sqlServerPermission(const ModelStatement &q) {
+  if (!mssql() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None)
+    fail("SQL Server permission changes require the native authorization hierarchy");
+  const auto &command = *q.sqlServerPermission;
+  if (command.permissions.empty() || command.principals.empty())
+    fail("missing SQL Server permissions or principals", DiagnosticCode::InvalidQueryShape);
+  const bool revoke = q.kind == StatementKind::Revoke;
+  if (revoke) put(command.grantOptionFor ? "REVOKE GRANT OPTION FOR " : "REVOKE ");
+  else put(q.kind == StatementKind::Grant ? "GRANT " : "DENY ");
+  const auto writeColumns = [&](const auto &columns) {
+    if (columns.empty()) return;
+    put(" (");
+    separated(columns, [&](const auto &column) { identifier(column); });
+    put(")");
+  };
+  separated(command.permissions, [&](const auto &permission) {
+    if (!sqlServerPermissionPhrase(permission.name))
+      fail("invalid SQL Server permission name", DiagnosticCode::InvalidQueryShape);
+    put(permission.name);
+    if (permission.privilegesSpelling) put(" PRIVILEGES");
+    writeColumns(permission.columns);
+  });
+  if (!command.target.empty()) {
+    put(" ON ");
+    if (command.explicitSecurable) {
+      const auto scope = sqlServerSecurableName(command.securable);
+      if (scope.empty()) fail("invalid SQL Server securable kind", DiagnosticCode::InvalidQueryShape);
+      put(scope);
+      put("::");
+    }
+    name(command.target);
+    writeColumns(command.targetColumns);
+  }
+  put(revoke && !command.revokeTo ? " FROM " : " TO ");
+  separated(command.principals, [&](const auto &principal) {
+    switch (principal.kind) {
+    case SqlServerPrincipalKind::Named:
+      if (!principal.name) fail("missing SQL Server principal name", DiagnosticCode::InvalidQueryShape);
+      identifier(*principal.name);
+      break;
+    case SqlServerPrincipalKind::Public: put("PUBLIC"); break;
+    case SqlServerPrincipalKind::Null: put("NULL"); break;
+    }
+  });
+  if (command.grantOption) put(" WITH GRANT OPTION");
+  if (command.cascade) put(" CASCADE");
+  if (command.asPrincipal) {
+    put(" AS ");
+    identifier(*command.asPrincipal);
+  }
 }
 void Printer::postgresRepack(const ModelStatement &q) {
   if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !q.postgresRepack)

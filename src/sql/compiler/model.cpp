@@ -10,6 +10,7 @@
 #include "postgres_explain.hpp"
 #include "postgres_maintenance.hpp"
 #include "postgres_privileges.hpp"
+#include "sqlserver_permissions.hpp"
 #include <algorithm>
 #include <limits>
 #include <set>
@@ -489,6 +490,11 @@ public:
       m.oraclePrivilege = lowerOraclePrivilege(c, *s.oraclePrivilege);
       m.transactionEffect = TransactionEffect::ImplicitCommit;
       validateOraclePrivilege(c, m, catalog);
+    }
+    if (s.sqlServerPermission) {
+      m.sqlServerPermission = lowerSqlServerPermissions(c, *s.sqlServerPermission);
+      m.transactionEffect = TransactionEffect::TransactionalDdl;
+      validateSqlServerPermissions(c, m, catalog);
     }
     if (s.mySqlPrivilege) {
       m.mySqlPrivilege = lowerMySqlPrivilege(c, *s.mySqlPrivilege);

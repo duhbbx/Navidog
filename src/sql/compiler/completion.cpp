@@ -4442,7 +4442,7 @@ class Completer {
       if ((command.size() & 63u) == 0) stop();
       const auto word = token.kind == TokenKind::Word ? fold(token.value) : std::string{};
       if (!depth && !principals) {
-        if (on && word == recipient) principals = command.size();
+        if (on && (word == recipient || (ms && word == "TO"))) principals = command.size();
         else if (!on && word == "ON") on = command.size();
         else if (!on && token.range.end <= end) {
           executeOnly |= word == "EXECUTE" || (ms && word == "EXEC");
@@ -4481,6 +4481,7 @@ class Completer {
     } else if (ms && isMark(target + 1, "::")) {
       if (isWord(target, "SCHEMA")) kinds = {CatalogObjectKind::Schema};
       else if (isWord(target, "TYPE")) kinds = {CatalogObjectKind::Type};
+      else if (isWord(target, "DATABASE")) kinds = {CatalogObjectKind::Database};
       else if (!isWord(target, "OBJECT")) return false;
       target += 2;
     } else if ((pg || my) && isWord(target, "FUNCTION")) setKind(CatalogObjectKind::Function);
@@ -4548,6 +4549,7 @@ class Completer {
         const bool allowed = wordAt(before, privilege, "UPDATE") || wordAt(before, privilege, "REFERENCES") ||
             ((!ms) && wordAt(before, privilege, "INSERT")) ||
             ((!oracle) && wordAt(before, privilege, "SELECT")) ||
+            (ms && options.language.sqlServerAtLeast(16) && wordAt(before, privilege, "UNMASK")) ||
             ((pg || oracle) && wordAt(before, privilege, "ALL"));
         if (!allowed) return false;
       }

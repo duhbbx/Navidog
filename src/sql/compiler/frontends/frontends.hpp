@@ -140,6 +140,8 @@ public:
   using Parser::Parser;
 
 private:
+  bool privilegeStatementAhead() const override;
+  Statement privilegeStatement() override;
   bool nameToken() const override;
   bool functionNameToken() const override;
   bool contextualIdentifier(std::string_view) const override;

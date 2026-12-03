@@ -234,6 +234,8 @@ const char *statementKindName(StatementKind k) {
     return "REPACK";
   case StatementKind::PostgresWalWait:
     return "WAIT FOR LSN";
+  case StatementKind::Deny:
+    return "DENY";
   case StatementKind::Grant:
     return "GRANT";
   case StatementKind::Revoke:

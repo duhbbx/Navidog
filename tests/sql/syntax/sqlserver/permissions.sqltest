@@ -1,0 +1,64 @@
+catalog ledger <<DDL
+CREATE TABLE ledger.documents (doc_id int NOT NULL, remarks nvarchar(100), owner_id int);
+DDL
+
+case grant-object-permissions valid catalog=ledger <<SQL
+GRANT SELECT (doc_id), UPDATE (remarks) ON OBJECT::ledger.documents TO [report reader] WITH GRANT OPTION AS dbo;
+GRANT REFERENCES ON ledger.documents (doc_id) TO report_writer;
+GRANT SELECT ON ledger.documents TO PUBLIC;
+SQL
+
+case deny-and-revoke-preserve-permission-semantics valid catalog=ledger <<SQL
+DENY UPDATE ON OBJECT::ledger.documents (remarks) TO [report reader] CASCADE AS dbo;
+REVOKE GRANT OPTION FOR SELECT (doc_id) ON OBJECT::ledger.documents FROM [report reader] CASCADE AS dbo;
+REVOKE REFERENCES ON ledger.documents (doc_id) TO report_writer;
+SQL
+
+case grant-schema-and-database-permissions valid <<SQL
+GRANT SELECT, EXECUTE ON SCHEMA::ledger TO report_reader;
+DENY SELECT ON SCHEMA::ledger TO restricted_reader;
+REVOKE SELECT ON SCHEMA::ledger FROM report_reader;
+GRANT CREATE TABLE, VIEW DEFINITION TO schema_editor;
+REVOKE GRANT OPTION FOR CONNECT FROM audit_reader CASCADE;
+SQL
+
+case grant-other-securable-classes valid <<SQL
+GRANT IMPERSONATE ON USER::report_reader TO report_owner;
+GRANT REFERENCES ON TYPE::ledger.identifier_list TO report_reader;
+GRANT REFERENCES ON XML SCHEMA COLLECTION::ledger.report_xsd TO report_owner;
+GRANT VIEW DEFINITION ON DATABASE SCOPED CREDENTIAL::archive_identity TO report_reader;
+SQL
+
+case granular-unmask-permissions valid catalog=ledger <<SQL
+GRANT UNMASK ON ledger.documents (remarks) TO report_reader;
+GRANT UNMASK ON SCHEMA::ledger TO report_manager;
+REVOKE UNMASK ON ledger.documents FROM report_reader;
+SQL
+
+case permission-column-unknown semantic-error UnknownColumn catalog=ledger <<SQL
+GRANT SELECT (missing) ON OBJECT::ledger.documents TO report_reader;
+SQL
+
+case permission-target-column-unknown semantic-error UnknownColumn catalog=ledger <<SQL
+REVOKE UPDATE ON OBJECT::ledger.documents (missing) FROM report_reader;
+SQL
+
+case noncolumn-permission semantic-error InvalidQueryShape catalog=ledger <<SQL
+GRANT DELETE (doc_id) ON ledger.documents TO report_writer;
+SQL
+
+case nonschema-column-permission semantic-error InvalidQueryShape <<SQL
+GRANT SELECT (doc_id) ON SCHEMA::ledger TO report_reader;
+SQL
+
+case grant-missing-principal syntax-error ExpectedToken <<SQL
+GRANT SELECT ON OBJECT::ledger.documents TO ;
+SQL
+
+case database-permission-is-not-table-level semantic-error InvalidQueryShape <<SQL
+GRANT BACKUP DATABASE ON OBJECT::ledger.documents TO report_reader;
+SQL
+
+case unknown-object-permission semantic-error InvalidQueryShape <<SQL
+GRANT UNKNOWN_PERMISSION ON OBJECT::ledger.documents TO report_reader;
+SQL

@@ -872,7 +872,8 @@ enum class StatementKind {
   Grant,
   Revoke,
   PostgresRepack,
-  PostgresWalWait
+  PostgresWalWait,
+  Deny
 };
 
 enum class PgWalWaitMode { StandbyReplay, StandbyWrite, StandbyFlush, PrimaryFlush };
@@ -901,6 +902,39 @@ template<class Name, class Qualified> struct BasicPgRepack {
 };
 using PgRepackSyntax = BasicPgRepack<NamePart, QualifiedName>;
 using ModelPgRepack = BasicPgRepack<std::string, std::vector<std::string>>;
+
+enum class SqlServerSecurable {
+  Implicit, Object, Schema, Database, Type, User, Role, ApplicationRole, Login, ServerRole, Assembly, Endpoint,
+  Certificate, AsymmetricKey, SymmetricKey, FullTextCatalog, FullTextStoplist, SearchPropertyList,
+  DatabaseScopedCredential, XmlSchemaCollection, MessageType, Contract, Service, RemoteServiceBinding, Route
+};
+enum class SqlServerPrincipalKind { Named, Public, Null };
+template<class Name, class Qualified> struct BasicSqlServerPermissionChange {
+  struct Permission {
+    std::string name;
+    std::vector<Name> columns;
+    std::vector<SourceRange> columnOrigins;
+    SourceRange origin;
+    bool privilegesSpelling = false;
+  };
+  struct Principal {
+    SqlServerPrincipalKind kind = SqlServerPrincipalKind::Named;
+    std::optional<Name> name;
+    SourceRange origin;
+  };
+  std::vector<Permission> permissions;
+  SqlServerSecurable securable = SqlServerSecurable::Implicit;
+  bool explicitSecurable = false;
+  Qualified target;
+  SourceRange targetOrigin;
+  std::vector<Name> targetColumns;
+  std::vector<SourceRange> targetColumnOrigins;
+  std::vector<Principal> principals;
+  std::optional<Name> asPrincipal;
+  bool grantOption = false, grantOptionFor = false, cascade = false, revokeTo = false;
+};
+using SqlServerPermissionSyntax = BasicSqlServerPermissionChange<NamePart, QualifiedName>;
+using ModelSqlServerPermission = BasicSqlServerPermissionChange<std::string, std::vector<std::string>>;
 enum class MySqlSetTargetKind { UserVariable, SystemVariable, DoubleAtSystemVariable };
 enum class MySqlSetScope { Implicit, Session, Global, Persist, PersistOnly };
 struct MySqlSetTarget {
@@ -2217,6 +2251,7 @@ struct Statement {
   std::shared_ptr<const BasicPgPrivilegeChange<NamePart, QualifiedName>> postgresPrivilege = {};
   std::shared_ptr<const BasicOraclePrivilegeChange<NamePart, QualifiedName>> oraclePrivilege = {};
   std::shared_ptr<const BasicMySqlPrivilegeChange<NamePart, QualifiedName>> mySqlPrivilege = {};
+  std::shared_ptr<const SqlServerPermissionSyntax> sqlServerPermission = {};
   std::shared_ptr<const std::vector<MySqlSetTarget>> mysqlSetTargets = {}; // Values are in arguments. Zero means DEFAULT.
   std::shared_ptr<const Db2PathSetting> db2SetPath = {};
   std::optional<OracleRoutineAlterSyntax> oracleRoutineAlter;
@@ -2715,6 +2750,7 @@ struct ModelStatement {
   std::shared_ptr<const BasicPgPrivilegeChange<std::string, std::vector<std::string>>> postgresPrivilege = {};
   std::shared_ptr<const BasicOraclePrivilegeChange<std::string, std::vector<std::string>>> oraclePrivilege = {};
   std::shared_ptr<const BasicMySqlPrivilegeChange<std::string, std::vector<std::string>>> mySqlPrivilege = {};
+  std::shared_ptr<const ModelSqlServerPermission> sqlServerPermission = {};
   std::shared_ptr<const std::vector<MySqlSetTarget>> mysqlSetTargets = {};
   std::shared_ptr<const Db2PathSetting> db2SetPath = {};
   std::optional<ModelOracleRoutineAlter> oracleRoutineAlter;
