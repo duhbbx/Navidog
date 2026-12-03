@@ -25,7 +25,10 @@ void readConnectionOptions(ConnectionProfile& p,const QJsonObject& value){auto a
     p.oracle.addressKind=OracleAddressKind(qBound(0,o["addressKind"].toInt(),2));p.oracle.role=OracleRole(qBound(0,o["role"].toInt(),2));p.oracle.clientDirectory=o["clientDirectory"].toString();p.oracle.configDirectory=o["configDirectory"].toString();p.oracle.externalAuthentication=o["externalAuthentication"].toBool();
 }
 void validateConnectionOptions(const ConnectionProfile& p){
-    if(p.ssh.enabled && p.http.enabled)fail("SSH 和 HTTP 隧道不能同时启用");if(p.driver==DatabaseKind::SQLite && p.ssh.enabled)fail("SQLite 文件不使用 SSH 隧道");
+    if(p.ssh.enabled && p.http.enabled)fail("SSH 和 HTTP 隧道不能同时启用");
+    if (p.driver==DatabaseKind::SQLite && p.ssh.enabled &&
+        (!p.database.startsWith('/') || p.database.contains(QChar(0))))
+        fail("请填写远端 SQLite 文件的绝对路径");
     if(p.driver==DatabaseKind::OceanBaseOracle) {
         static const QRegularExpression login(R"(^[^@#\s\x00]+@[^@#\s\x00]+(?:#[^@#\s\x00]+)?$)");
         if(!login.match(p.user).hasMatch())fail("请填写用户@租户，使用代理集群时可填写用户@租户#集群");

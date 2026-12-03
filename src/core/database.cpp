@@ -476,6 +476,7 @@ std::unique_ptr<Database> connectFirebird(const ConnectionProfile&);
 std::unique_ptr<Database> connectRabbitMq(const ConnectionProfile&);
 std::unique_ptr<Database> connectEtcd(const ConnectionProfile&);
 std::unique_ptr<Database> connectDatabend(const ConnectionProfile&);
+std::unique_ptr<Database> connectSqliteSsh(const ConnectionProfile&);
 std::unique_ptr<Database> connectCnosDb(const ConnectionProfile&);
 #ifdef NAVIDOG_HAS_KAFKA
 std::unique_ptr<Database> connectKafka(const ConnectionProfile&);
@@ -597,7 +598,10 @@ QVector<DriverInfo> driverRegistry() {
 }
 namespace {
 std::unique_ptr<Database> connectDirect(const ConnectionProfile& p,bool isolatedProcess=false) {
-    if (p.driver == DatabaseKind::SQLite) return std::make_unique<SQLiteDatabase>(p);
+    if (p.driver == DatabaseKind::SQLite) {
+        if (p.ssh.enabled) return connectSqliteSsh(p);
+        return std::make_unique<SQLiteDatabase>(p);
+    }
     if (p.driver == DatabaseKind::RabbitMq) return connectRabbitMq(p);
     if (isEtcd(p.driver)) return connectEtcd(p);
     if (p.driver == DatabaseKind::Databend) return connectDatabend(p);
@@ -745,7 +749,7 @@ static std::unique_ptr<Database> connectDatabaseSession(const ConnectionProfile&
     if(!versionBelongsTo(original.version,original.driver))fail("数据库版本与类型不匹配");auto p=resolveCredentials(original);validateConnectionOptions(p);
     auto lease=std::make_unique<SessionLease>(p);
     if(p.http.enabled){if(!p.advanced.initialSql.trimmed().isEmpty())fail("HTTP 隧道不支持跨请求保存初始会话设置");return std::make_unique<LeasedDatabase>(std::move(lease),connectHttpTunnel(p)); }
-    std::unique_ptr<SshTunnel> tunnel;if(p.ssh.enabled){tunnel=openSshTunnel(p);p.transportHost="127.0.0.1";p.transportPort=tunnel->port();}
+    std::unique_ptr<SshTunnel> tunnel;if(p.ssh.enabled && p.driver!=DatabaseKind::SQLite){tunnel=openSshTunnel(p);p.transportHost="127.0.0.1";p.transportPort=tunnel->port();}
     auto database=connectDirect(p,isolatedProcess);
     if(isCommandDatabase(p.driver) && p.driver!=DatabaseKind::Redis && !p.advanced.initialSql.trimmed().isEmpty()){
         const auto result=database->execute(p.advanced.initialSql,{},cancellation());

@@ -3,6 +3,7 @@
 #include "navidog/query_parameters.hpp"
 #include "navidog/query_service.hpp"
 #include "navidog/node_actions.hpp"
+#include "navidog/ssh_tunnel.hpp"
 #include <QtTest>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -19,6 +20,84 @@ using namespace navidog;
 class NativeDriverTest final : public QObject {
     Q_OBJECT
 private slots:
+    void sqliteSshOwnedWorker() {
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_SQLITE_SSH_PORT");
+        if (!port || !sshAvailable()) QSKIP("需要临时 SSH 服务器及 SQLite Worker");
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::SQLite;
+        profile.database=qEnvironmentVariable("NAVIDOG_TEST_SQLITE_SSH_PATH");
+        profile.ssh.enabled=true;
+        profile.ssh.host="127.0.0.1";
+        profile.ssh.port=port;
+        profile.ssh.user="owned";
+        profile.ssh.password=qEnvironmentVariable("NAVIDOG_TEST_SQLITE_SSH_PASSWORD");
+        profile.ssh.knownHostsFile=profile.database+".known_hosts";
+        profile.tls=false;
+        const auto token=cancellation();
+        QVERIFY_THROWS_EXCEPTION(SshHostKeyError,connectDatabase(profile));
+        profile.ssh.hostKey=qEnvironmentVariable("NAVIDOG_TEST_SQLITE_SSH_HOST_KEY");
+        try {
+            const auto db=connectDatabase(profile);
+            QVERIFY(!db->serverVersion().isEmpty());
+            const auto check=[&](Database &handle,const QString &sql) {
+                const auto result=handle.execute(sql,{},token);
+                if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+                return result;
+            };
+            QCOMPARE(db->tables(),QStringList{"owned"});
+            const auto updated=db->executeBound("INSERT INTO owned VALUES(?,?)",
+                {2,QByteArray::fromHex("00ff")},{},token);
+            QVERIFY2(updated.error.isEmpty(),qPrintable(updated.error));
+            QCOMPARE(updated.affectedRows,1);
+            const auto data=check(*db,"SELECT id,payload FROM owned ORDER BY id");
+            QCOMPARE(data.rows.size(),2);
+            QCOMPARE(data.rows.last().value(1).toByteArray(),QByteArray::fromHex("00ff"));
+            check(*db,"BEGIN IMMEDIATE");
+            QCOMPARE(db->transactionState(),TransactionState::Active);
+            check(*db,"INSERT INTO owned VALUES(3,X'aa')");
+            const auto second=connectDatabase(profile);
+            const auto locked=second->execute("INSERT INTO owned VALUES(4,X'bb')",{},token);
+            QVERIFY2(locked.error.contains("locked",Qt::CaseInsensitive),qPrintable(locked.error));
+            check(*db,"ROLLBACK");
+            QCOMPARE(db->transactionState(),TransactionState::Idle);
+            QCOMPARE(check(*second,"SELECT count(*) FROM owned").rows.value(0).value(0).toInt(),2);
+            auto readOnly=profile;
+            readOnly.readOnly=true;
+            const auto viewer=connectDatabase(readOnly);
+            const auto readOnlyError=viewer->execute("DELETE FROM owned",{},token);
+            QVERIFY2(readOnlyError.error.contains("readonly",Qt::CaseInsensitive),qPrintable(readOnlyError.error));
+            QVERIFY(!viewer->execute("ATTACH DATABASE ':memory:' AS extra",{},token).error.isEmpty());
+            auto outside=profile;
+            outside.database=qEnvironmentVariable("NAVIDOG_TEST_SQLITE_SSH_OUTSIDE");
+            QVERIFY_THROWS_EXCEPTION(std::runtime_error,connectDatabase(outside));
+            auto unavailable=profile;
+            unavailable.database+=".missing";
+            QVERIFY_THROWS_EXCEPTION(std::runtime_error,connectDatabase(unavailable));
+
+            const auto stop=cancellation();
+            auto interrupt=std::async(std::launch::async,[stop] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(150));
+                stop->store(true);
+            });
+            const auto cancelled=db->execute("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL "
+                "SELECT i+1 FROM n WHERE i<1000000000) SELECT sum(i) FROM n",{},stop);
+            interrupt.get();
+            QVERIFY2(cancelled.cancelled,qPrintable(cancelled.error));
+            QVERIFY(db->healthy());
+            QCOMPARE(check(*db,"SELECT 42").rows.value(0).value(0).toInt(),42);
+
+            check(*db,"BEGIN IMMEDIATE");
+            check(*db,"INSERT INTO owned VALUES(5,X'cc')");
+            QVERIFY_THROWS_EXCEPTION(std::runtime_error,db->execute("SELECT 42 /* disconnect owned SSH fixture */",{},token));
+            QVERIFY(!db->healthy());
+            auto recovered=connectDatabase(profile);
+            const auto rolledBack=check(*recovered,"SELECT count(*) FROM owned WHERE id=5");
+            QCOMPARE(rolledBack.rows.value(0).value(0).toInt(),0);
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+    }
+
     void cnosDbStreamProtocol() {
         QTcpServer server;
         QVERIFY(server.listen(QHostAddress::LocalHost,0));
@@ -90,7 +169,8 @@ private slots:
         profile.port = port;
         profile.user = "root";
         profile.database = "public";
-        profile.tls = false;
+        profile.ssl.caFile = qEnvironmentVariable("NAVIDOG_TEST_CNOSDB_CA");
+        profile.tls = !profile.ssl.caFile.isEmpty();
         const auto token = cancellation();
         try {
             const auto check = [&](Database &db,const QString &sql) {
@@ -100,6 +180,11 @@ private slots:
             };
             const auto root = connectDatabase(profile);
             QCOMPARE(detectVersion(profile.driver,root->serverVersion()),DatabaseVersion::CnosDb2);
+            if (profile.tls) {
+                auto mismatched=profile;
+                mismatched.ssl.serverName="wrong.invalid";
+                QVERIFY_THROWS_EXCEPTION(std::runtime_error,connectDatabase(mismatched));
+            }
             check(*root,"CREATE DATABASE IF NOT EXISTS navidog_fixture");
             const auto databases=loadCatalog(*root,profile,{},token);
             QVERIFY2(databases.error.isEmpty(),qPrintable(databases.error));

@@ -4,7 +4,8 @@
 
 | 项目 | 连接路径 | 已验证范围 |
 | --- | --- | --- |
-| CnosDB 2.4.3.4、2.5.0 | C++ HTTP SQL API | 两个独立实例验证数据库和列目录、时序表、纳秒时间戳、精确 BIGINT 和错误响应。流式分段、引号和结果上限使用本地协议夹具覆盖。HTTPS 和服务端取消仍待完整验收。 [CnosDB REST API](https://docs.cnosdb.com/en/docs/reference/rest_api/) |
+| SQLite SSH Worker | C++ Worker、libssh2 与 SQLite C API | macOS arm64 Worker 与临时 SSH 服务验证主机密钥、远端路径和目录限制、参数与 BLOB、只读、写锁竞争、取消、会话继续使用和断线事务回滚。 |
+| CnosDB 2.4.3.4、2.5.0 | C++ HTTP SQL API | 两个独立实例验证数据库和列目录、时序表、纳秒时间戳、精确 BIGINT 和错误响应。流式分段、引号和结果上限使用本地协议夹具覆盖。经本机 HTTPS 反向代理验证自定义 CA 和主机名拒绝。服务端取消待验收。 [CnosDB REST API](https://docs.cnosdb.com/en/docs/reference/rest_api/) |
 | Microsoft Access | UCanAccess 5.2.0 与 Java 25 | 在自建 Access 2000 MDB 和 Access 2010 ACCDB 上验证表和字段、货币、日期、参数和只读约束。回归校验执行后文件字节一致。Windows ACE ODBC、Access 锁竞争和副本写入仍待验收。 [UCanAccess](https://github.com/spannm/ucanaccess) |
 | Trino 480 | 官方 JDBC 480 与 Java 25 | 独立服务验证 Catalog、Schema、列、DECIMAL、数组、Map、VARBINARY、NULL、有界预览和查询取消。 [Trino JDBC](https://trino.io/docs/current/client/jdbc.html) |
 | PrestoSQL 350 | 官方旧版 JDBC 350 与 Java 25 | 独立 350 服务重复验证目录、结果类型和取消，采用该版本专用的 JDBC 类和 URL。 [迁移说明](https://trino.io/blog/2021/01/04/migrating-from-prestosql-to-trino) |
@@ -46,3 +47,10 @@
 
 - Kafka SDK 通过 `-DNAVIDOG_RDKAFKA_ROOT=/path/to/sdk` 指定。连接地址填写可访问的 Broker 公告地址。查询 `{"operation":"preview","topic":"events","partition":0,"offset":"0"}` 从指定分区和位点读取。预览使用独立会话，关闭自动提交与自动储存位点。
 - ZooKeeper SDK 通过 `-DNAVIDOG_ZOOKEEPER_ROOT=/path/to/sdk` 指定。SDK 提供 `include/zookeeper/zookeeper.h` 及多线程 `libzookeeper_mt`。上游 CMake 构建的静态 SDK 还需提供同版本 `libhashtable`。填写起始路径后，可运行 `{"operation":"get","path":"/example"}`，并使用 `children`、`stat`、`acl` 与 `watch`。
+
+## SQLite SSH Worker
+
+- 在远端使用 Qt 6 Core、SQLite 3.37 或更高版本及 C++20 构建工具。只构建 Worker 时使用 `cmake -S . -B build-worker -DNAVIDOG_SQLITE_WORKER_ONLY=ON`，随后运行 `cmake --build build-worker` 和 `cmake --install build-worker --prefix <安装目录>`。
+- 确保 SSH 非交互会话可从 PATH 找到 `navidog-sqlite-worker`，或将该程序作为专用 SSH 密钥的固定命令，并附加 `--stdio-v1`。可在服务器配置 `NAVIDOG_SQLITE_ROOT` 限制文件访问目录。
+- 在 Navidog 新建 SQLite 连接并启用 SSH，填写远端数据库文件的绝对路径。Worker 直接执行读写，保留 SQLite 的文件锁和事务。勾选只读后，Worker 以 SQLite 的只读标志打开文件。
+- Worker 通过标准输入输出交换查询与结果。结果行、单元格和单次缓存均有上限，查询取消会发送给远端进程。SSH 断开时会话关闭，未提交的事务由 SQLite 回滚。

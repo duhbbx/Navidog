@@ -28,7 +28,7 @@
 | DuckDB | 官方 C API | 核验应用构建包含的库版本、只读文件、扩展依赖、结果上限和查询取消 |
 | MongoDB (Legacy) | 当前使用 libmongoc | 先验证现有库可覆盖的服务器、线协议和鉴权版本，再确定是否需要独立的旧版组件 |
 | SQL Server legacy compatibility component | Microsoft ODBC 18 / 17 | 核对旧服务器、OS、驱动、TLS 和加密默认值的组合。兼容配置显式选择并标注验证范围 |
-| SQLite SSH Worker | 本地 SQLite 和 HTTP 隧道 | 设计远端文件 worker，通过 SSH 启动受控的 worker 并走标准输入输出。验证主机密钥、路径、只读、锁竞争、断线和取消，避免用文件下载模拟在线编辑 |
+| SQLite SSH Worker | C++ Worker、libssh2 与 SQLite C API | 设计远端文件 worker，通过 SSH 启动受控的 worker 并走标准输入输出。验证主机密钥、路径、只读、锁竞争、断线和取消，避免用文件下载模拟在线编辑 |
 
 ## P1 · 关系型与国产数据库
 

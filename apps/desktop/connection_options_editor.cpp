@@ -19,6 +19,7 @@ namespace {
 using K=navidog::DatabaseKind;
 QWidget* formPage(QFormLayout*& form,QWidget* parent,bool scroll=false){auto* page=new QWidget(parent);auto* outer=new QVBoxLayout(page);outer->setContentsMargins(24,20,24,10);auto* content=new QWidget;auto* column=new QVBoxLayout(content);column->setContentsMargins(0,0,0,0);auto* fields=new QWidget;fields->setMaximumWidth(690);fields->setMinimumWidth(520);form=new QFormLayout(fields);form->setLabelAlignment(Qt::AlignRight|Qt::AlignVCenter);form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);form->setSpacing(10);auto* center=new QHBoxLayout;center->addStretch();center->addWidget(fields,1);center->addStretch();column->addLayout(center);column->addStretch();if(scroll){auto* area=new QScrollArea;area->setWidgetResizable(true);area->setFrameShape(QFrame::NoFrame);area->setWidget(content);outer->addWidget(area);}else outer->addWidget(content);return page;}
 }
+bool ConnectionOptionsEditor::sshEnabled() const { return check_.value("useSsh")->isChecked(); }
 void ConnectionOptionsEditor::notify(){if(changed)changed();}
 void ConnectionOptionsEditor::setJdbcDriverJar(const QString& path) { text_["jdbcDriverJar"]->setText(path); }
 void ConnectionOptionsEditor::watch(QWidget* widget){if(auto* e=qobject_cast<QLineEdit*>(widget))connect(e,&QLineEdit::textChanged,this,[this]{notify();});else if(auto* c=qobject_cast<QComboBox*>(widget))connect(c,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[this]{updateEnabled();notify();});else if(auto* s=qobject_cast<QSpinBox*>(widget))connect(s,QOverload<int>::of(&QSpinBox::valueChanged),this,[this]{notify();});else if(auto* b=qobject_cast<QCheckBox*>(widget))connect(b,&QCheckBox::toggled,this,[this]{updateEnabled();notify();});}
@@ -128,7 +129,13 @@ void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
     for(auto key:{"sslCiphers","tlsVersions","sslServerName","oracleServerDN"}){auto* field=text_[key];bool show=QString(key)=="sslCiphers"?mysql || obOracle:QString(key)=="tlsVersions"?mysql || pg || obOracle:QString(key)=="oracleServerDN"?oracle:!oracle && !obOracle;visible(ssl,field,show && !dameng && kind!=K::Kafka && !(navidog::isTrinoFamily(kind) && QString(key)=="sslServerName"));}
     updateEnabled();
 }
-void ConnectionOptionsEditor::updateEnabled(){if(check_.isEmpty() || !check_.contains("useProxy"))return;bool ssh=check_["useSsh"]->isChecked(),http=check_["useHttp"]->isChecked();check_["useSsh"]->setEnabled(kind_!=K::SQLite && navidog::sshAvailable() && !http);check_["useHttp"]->setEnabled((navidog::isMySqlFamily(kind_) || navidog::usesNativePostgres(kind_) || kind_==K::SQLite) && !ssh);
+void ConnectionOptionsEditor::updateEnabled(){if(check_.isEmpty() || !check_.contains("useProxy"))return;bool ssh=check_["useSsh"]->isChecked(),http=check_["useHttp"]->isChecked();check_["useSsh"]->setEnabled(kind_!=K::Access && navidog::sshAvailable() && !http);check_["useHttp"]->setEnabled((navidog::isMySqlFamily(kind_) || navidog::usesNativePostgres(kind_) || kind_==K::SQLite) && !ssh);
+    if (kind_==K::SQLite) {
+        for (auto* field : QVector<QWidget*>{check_["readTimeoutEnabled"],number_["readTimeout"],number_["connectTimeout"]}) {
+            field->setVisible(ssh);
+            if (auto *label=advancedForm->labelForField(field)) label->setVisible(ssh);
+        }
+    }
     number_["readTimeout"]->setEnabled(check_["readTimeoutEnabled"]->isChecked());number_["writeTimeout"]->setEnabled(check_["writeTimeoutEnabled"]->isChecked());number_["keepAliveSeconds"]->setEnabled(check_["keepAlive"]->isChecked());number_["maxSessions"]->setEnabled(check_["limitSessions"]->isChecked());rows_["socket"]->setEnabled(check_["useSocket"]->isChecked() && !ssh && !http);check_["useSocket"]->setEnabled(!ssh && !http);
     for(auto key:{"sslKey","sslCertificate","sslCA","oracleWallet"})rows_[key]->setEnabled(tls->isChecked() && !http);for(auto key:{"sslServerName","sslCiphers","tlsVersions","oracleServerDN"})text_[key]->setEnabled(tls->isChecked() && !http);select_["sslVerification"]->setEnabled(tls->isChecked() && !http);tls->setEnabled(!http);
     rows_["damengKeystoreDirectory"]->setEnabled(tls->isChecked());

@@ -1,4 +1,7 @@
 #include "navidog/ssh_tunnel.hpp"
+#include "../drivers/sqlite_ssh_protocol.hpp"
+#include <QDeadlineTimer>
+#include <utility>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
@@ -68,19 +71,184 @@ Socket connectSocket(const QString& name,int port,int seconds){QList<QHostAddres
 }
 QString keyType(int type){switch(type){case LIBSSH2_HOSTKEY_TYPE_RSA:return "ssh-rsa";case LIBSSH2_HOSTKEY_TYPE_DSS:return "ssh-dss";case LIBSSH2_HOSTKEY_TYPE_ECDSA_256:return "ecdsa-sha2-nistp256";case LIBSSH2_HOSTKEY_TYPE_ECDSA_384:return "ecdsa-sha2-nistp384";case LIBSSH2_HOSTKEY_TYPE_ECDSA_521:return "ecdsa-sha2-nistp521";case LIBSSH2_HOSTKEY_TYPE_ED25519:return "ssh-ed25519";default:fail("不支持该 SSH 主机密钥类型");}}
 int knownKeyType(int type){switch(type){case LIBSSH2_HOSTKEY_TYPE_RSA:return LIBSSH2_KNOWNHOST_KEY_SSHRSA;case LIBSSH2_HOSTKEY_TYPE_DSS:return LIBSSH2_KNOWNHOST_KEY_SSHDSS;case LIBSSH2_HOSTKEY_TYPE_ECDSA_256:return LIBSSH2_KNOWNHOST_KEY_ECDSA_256;case LIBSSH2_HOSTKEY_TYPE_ECDSA_384:return LIBSSH2_KNOWNHOST_KEY_ECDSA_384;case LIBSSH2_HOSTKEY_TYPE_ECDSA_521:return LIBSSH2_KNOWNHOST_KEY_ECDSA_521;default:return LIBSSH2_KNOWNHOST_KEY_ED25519;}}
+void verifyHostKey(LIBSSH2_SESSION *session,const ConnectionProfile &p) {
+    size_t length=0;
+    int type=0;
+    const auto *key=libssh2_session_hostkey(session,&length,&type);
+    if (!key || !length) fail("SSH 服务器没有提供主机密钥");
+    const QByteArray raw(key,length);
+    const auto publicKey=keyType(type)+" "+QString::fromLatin1(raw.toBase64());
+    const auto fingerprint="SHA256:"+QString::fromLatin1(
+        QCryptographicHash::hash(raw,QCryptographicHash::Sha256).toBase64(QByteArray::OmitTrailingEquals));
+    if (!p.ssh.hostKey.isEmpty()) {
+        if (p.ssh.hostKey!=publicKey) throw SshHostKeyError(publicKey,fingerprint,true);
+        return;
+    }
+    std::unique_ptr<LIBSSH2_KNOWNHOSTS,decltype(&libssh2_knownhost_free)>
+        hosts(libssh2_knownhost_init(session),&libssh2_knownhost_free);
+    if (!hosts) fail("无法创建 SSH 主机密钥校验器");
+    const auto file=p.ssh.knownHostsFile.isEmpty() ? QDir::home().filePath(".ssh/known_hosts") : p.ssh.knownHostsFile;
+    if (QFileInfo::exists(file))
+        libssh2_knownhost_readfile(hosts.get(),QFile::encodeName(file).constData(),LIBSSH2_KNOWNHOST_FILE_OPENSSH);
+    libssh2_knownhost *match=nullptr;
+    const auto name=p.ssh.host.toUtf8();
+    const int flags=LIBSSH2_KNOWNHOST_TYPE_PLAIN|LIBSSH2_KNOWNHOST_KEYENC_RAW|knownKeyType(type);
+    const int status=libssh2_knownhost_checkp(hosts.get(),name.constData(),p.ssh.port,key,length,flags,&match);
+    if (status!=LIBSSH2_KNOWNHOST_CHECK_MATCH)
+        throw SshHostKeyError(publicKey,fingerprint,status==LIBSSH2_KNOWNHOST_CHECK_MISMATCH);
+}
+
+void authenticate(LIBSSH2_SESSION *session,const ConnectionProfile &p) {
+    const auto user=p.ssh.user.toUtf8();
+    const auto mode=p.ssh.authentication;
+    if (mode==SshAuthentication::PublicKey || mode==SshAuthentication::PasswordAndKey) {
+        const auto file=QFile::encodeName(p.ssh.keyFile);
+        auto phrase=p.ssh.passphrase.toUtf8();
+        const int rc=libssh2_userauth_publickey_fromfile_ex(session,user.constData(),user.size(),nullptr,
+                file.constData(),phrase.isEmpty()?nullptr:phrase.constData());
+        phrase.fill('\0');
+        if (rc && (mode!=SshAuthentication::PasswordAndKey || libssh2_userauth_authenticated(session)))
+            fail("SSH 公钥验证失败："+lastError(session));
+    }
+    if ((mode==SshAuthentication::Password || mode==SshAuthentication::PasswordAndKey) &&
+        !libssh2_userauth_authenticated(session)) {
+        auto password=p.ssh.password.toUtf8();
+        const int rc=libssh2_userauth_password_ex(session,user.constData(),user.size(),password.constData(),
+                                                 password.size(),nullptr);
+        password.fill('\0');
+        if (rc) fail("SSH 密码验证失败："+lastError(session));
+    }
+    if (mode==SshAuthentication::Agent) {
+        struct Release {
+            void operator()(LIBSSH2_AGENT *agent) const {
+                libssh2_agent_disconnect(agent);
+                libssh2_agent_free(agent);
+            }
+        };
+        std::unique_ptr<LIBSSH2_AGENT,Release> agent(libssh2_agent_init(session));
+        if (!agent) fail("无法打开 SSH Agent");
+        if (libssh2_agent_connect(agent.get()) || libssh2_agent_list_identities(agent.get()))
+            fail("无法读取 SSH Agent 密钥");
+        libssh2_agent_publickey *previous=nullptr,*key=nullptr;
+        while (libssh2_agent_get_identity(agent.get(),&key,previous)==0) {
+            if (libssh2_agent_userauth(agent.get(),user.constData(),key)==0) break;
+            previous=key;
+        }
+    }
+    if (!libssh2_userauth_authenticated(session)) fail("SSH 身份验证没有完成");
+}
+
+void startSsh(const ConnectionProfile &p,Socket &socket,LIBSSH2_SESSION *&session) {
+    static std::once_flag init;
+    std::call_once(init,[] {
+#ifdef Q_OS_WIN
+        WSADATA data;
+        if (WSAStartup(MAKEWORD(2,2),&data)) fail("无法初始化 Windows 网络");
+#endif
+        if (libssh2_init(0)) fail("无法初始化 libssh2");
+    });
+    socket=connectSocket(p.ssh.host,p.ssh.port,p.advanced.connectTimeout);
+    session=libssh2_session_init();
+    if (!session) fail("无法创建 SSH 会话");
+    libssh2_session_set_timeout(session,p.advanced.connectTimeout*1000L);
+    libssh2_session_set_blocking(session,1);
+    if (libssh2_session_handshake(session,socket)) fail("SSH 握手失败："+lastError(session));
+    verifyHostKey(session,p);
+    authenticate(session,p);
+}
+
+class WorkerChannel final : public SshWorkerChannel {
+    OwnedSocket socket_;
+    LIBSSH2_SESSION *session_ = nullptr;
+    LIBSSH2_CHANNEL *channel_ = nullptr;
+    QByteArray pending_;
+
+    void release() {
+        shutdownSocket(socket_.value);
+        if (session_) libssh2_session_set_blocking(session_,1);
+        if (channel_) libssh2_channel_free(std::exchange(channel_,nullptr));
+        if (session_) libssh2_session_free(std::exchange(session_,nullptr));
+    }
+
+    void poll(int milliseconds) {
+        fd_set readable,writable;
+        FD_ZERO(&readable);
+        FD_ZERO(&writable);
+        const auto directions=libssh2_session_block_directions(session_);
+        FD_SET(socket_.value,&readable);
+        if (directions & LIBSSH2_SESSION_BLOCK_OUTBOUND) FD_SET(socket_.value,&writable);
+        timeval duration{milliseconds/1000,(milliseconds%1000)*1000};
+        select(int(socket_.value)+1,&readable,&writable,nullptr,&duration);
+    }
+
+    void write(const QByteArray &data,QDeadlineTimer &deadline) {
+        qsizetype size=0;
+        while (size<data.size()) {
+            if (deadline.hasExpired()) fail("SQLite SSH Worker 写入超时");
+            const auto written=libssh2_channel_write(channel_,data.constData()+size,data.size()-size);
+            if (written>0) size+=written;
+            else if (written==LIBSSH2_ERROR_EAGAIN) poll(25);
+            else fail("SQLite SSH Worker 连接已断开");
+        }
+    }
+
+public:
+    explicit WorkerChannel(const ConnectionProfile &p) {
+        try {
+            startSsh(p,socket_.value,session_);
+            channel_=libssh2_channel_open_session(session_);
+            if (!channel_ || libssh2_channel_exec(channel_,sqlite_worker::command))
+                fail("无法在远端启动 navidog-sqlite-worker");
+            libssh2_channel_handle_extended_data2(channel_,LIBSSH2_CHANNEL_EXTENDED_DATA_IGNORE);
+            libssh2_session_set_blocking(session_,0);
+        } catch (...) {
+            release();
+            throw;
+        }
+    }
+
+    ~WorkerChannel() override { release(); }
+
+    QByteArray exchange(const QByteArray &request,const QByteArray &stop,
+                        const Cancellation &cancel,int timeoutMs) override {
+        QDeadlineTimer deadline(timeoutMs);
+        bool stopping=false;
+        QByteArray chunk(64*1024,Qt::Uninitialized);
+        try {
+            write(request,deadline);
+            for (;;) {
+                if (cancel && cancel->load() && !stopping && !stop.isEmpty()) {
+                    stopping=true;
+                    deadline=QDeadlineTimer(3000);
+                    write(stop,deadline);
+                }
+                if (const auto end=pending_.indexOf('\n'); end>=0) {
+                    const auto reply=pending_.left(end);
+                    pending_.remove(0,end+1);
+                    return reply;
+                }
+                if (deadline.hasExpired()) fail("SQLite SSH Worker 响应超时");
+                const auto count=libssh2_channel_read(channel_,chunk.data(),chunk.size());
+                if (count>0) {
+                    pending_.append(chunk.constData(),count);
+                    if (pending_.size()>sqlite_worker::maxReplyBytes)
+                        fail("SQLite SSH Worker 响应超过上限");
+                    continue;
+                }
+                if ((count<0 && count!=LIBSSH2_ERROR_EAGAIN) || libssh2_channel_eof(channel_))
+                    fail("SQLite SSH Worker 连接已断开，请检查远端程序");
+                poll(25);
+            }
+        } catch (...) {
+            release();
+            throw;
+        }
+    }
+};
+
 class Tunnel final:public SshTunnel {
     Socket socket_=invalid,listener_=invalid;LIBSSH2_SESSION* session_=nullptr;std::thread io_;std::atomic_bool stop_{false};int port_=0;QByteArray remote_;int remotePort_;
     struct Stream {Socket socket=invalid;LIBSSH2_CHANNEL* channel=nullptr;QByteArray incoming,outgoing,writing;int written=0;bool clientEOF=false,remoteEOF=false,eofSent=false;};
-    void verify(const ConnectionProfile& p){size_t length=0;int type=0;auto* key=libssh2_session_hostkey(session_,&length,&type);if(!key || !length)fail("SSH 服务器没有提供主机密钥");QByteArray raw(key,length);auto encoded=raw.toBase64();auto publicKey=keyType(type)+" "+QString::fromLatin1(encoded);auto fingerprint="SHA256:"+QString::fromLatin1(QCryptographicHash::hash(raw,QCryptographicHash::Sha256).toBase64(QByteArray::OmitTrailingEquals));
-        if(!p.ssh.hostKey.isEmpty()){if(p.ssh.hostKey!=publicKey)throw SshHostKeyError(publicKey,fingerprint,true);return;}
-        auto* hosts=libssh2_knownhost_init(session_);if(!hosts)fail("无法创建 SSH 主机密钥校验器");struct Release{LIBSSH2_KNOWNHOSTS* hosts;~Release(){libssh2_knownhost_free(hosts);}}release{hosts};auto file=p.ssh.knownHostsFile.isEmpty()?QDir::home().filePath(".ssh/known_hosts"):p.ssh.knownHostsFile;if(QFileInfo::exists(file))libssh2_knownhost_readfile(hosts,QFile::encodeName(file).constData(),LIBSSH2_KNOWNHOST_FILE_OPENSSH);libssh2_knownhost* match=nullptr;auto name=p.ssh.host.toUtf8();int status=libssh2_knownhost_checkp(hosts,name.constData(),p.ssh.port,key,length,LIBSSH2_KNOWNHOST_TYPE_PLAIN|LIBSSH2_KNOWNHOST_KEYENC_RAW|knownKeyType(type),&match);if(status==LIBSSH2_KNOWNHOST_CHECK_MATCH)return;throw SshHostKeyError(publicKey,fingerprint,status==LIBSSH2_KNOWNHOST_CHECK_MISMATCH);
-    }
-    void authenticate(const ConnectionProfile& p){auto user=p.ssh.user.toUtf8();auto pass=p.ssh.password.toUtf8(),phrase=p.ssh.passphrase.toUtf8();auto mode=p.ssh.authentication;
-        if(mode==SshAuthentication::PublicKey || mode==SshAuthentication::PasswordAndKey){auto file=QFile::encodeName(p.ssh.keyFile);int rc=libssh2_userauth_publickey_fromfile_ex(session_,user.constData(),user.size(),nullptr,file.constData(),phrase.isEmpty()?nullptr:phrase.constData());if(rc && (mode!=SshAuthentication::PasswordAndKey || libssh2_userauth_authenticated(session_)))fail("SSH 公钥验证失败："+lastError(session_));}
-        if(mode==SshAuthentication::Password || mode==SshAuthentication::PasswordAndKey){if(!libssh2_userauth_authenticated(session_)){int rc=libssh2_userauth_password_ex(session_,user.constData(),user.size(),pass.constData(),pass.size(),nullptr);pass.fill('\0');if(rc)fail("SSH 密码验证失败："+lastError(session_));}}
-        if(mode==SshAuthentication::Agent){auto* agent=libssh2_agent_init(session_);if(!agent)fail("无法打开 SSH Agent");struct Release{LIBSSH2_AGENT* value;~Release(){libssh2_agent_disconnect(value);libssh2_agent_free(value);}}release{agent};if(libssh2_agent_connect(agent) || libssh2_agent_list_identities(agent))fail("无法读取 SSH Agent 密钥");libssh2_agent_publickey* previous=nullptr;libssh2_agent_publickey* key=nullptr;while(libssh2_agent_get_identity(agent,&key,previous)==0){if(libssh2_agent_userauth(agent,user.constData(),key)==0)break;previous=key;}}
-        phrase.fill('\0');pass.fill('\0');if(!libssh2_userauth_authenticated(session_))fail("SSH 身份验证没有完成");
-    }
     void loop(){std::vector<Stream> streams;std::vector<LIBSSH2_CHANNEL*> closing;QElapsedTimer keepTimer;keepTimer.start();QByteArray scratch(64*1024,Qt::Uninitialized);
         while(!stop_){if(keepTimer.elapsed()>1000){int next=0;libssh2_keepalive_send(session_,&next);keepTimer.restart();}for(auto it=closing.begin();it!=closing.end();){if(libssh2_channel_free(*it)!=LIBSSH2_ERROR_EAGAIN)it=closing.erase(it);else ++it;}fd_set readable,writable;FD_ZERO(&readable);FD_ZERO(&writable);FD_SET(listener_,&readable);FD_SET(socket_,&readable);int maxfd=int(qMax(listener_,socket_));bool pending=false;
             for(const auto& s:streams){if(!s.clientEOF && s.incoming.size()+s.writing.size()<1024*1024)FD_SET(s.socket,&readable);if(!s.outgoing.isEmpty())FD_SET(s.socket,&writable);maxfd=qMax(maxfd,int(s.socket));pending|=!s.incoming.isEmpty() || !s.writing.isEmpty() || !s.channel;}
@@ -104,12 +272,11 @@ class Tunnel final:public SshTunnel {
         for(auto& s:streams){if(s.channel)libssh2_channel_free(s.channel);shutdownSocket(s.socket);closeSocket(s.socket);}
     }
 public:
-    explicit Tunnel(const ConnectionProfile& p):remote_(p.host.toUtf8()),remotePort_(p.port){static std::once_flag init;std::call_once(init,[]{
-#ifdef Q_OS_WIN
-            WSADATA data;if(WSAStartup(MAKEWORD(2,2),&data))fail("无法初始化 Windows 网络");
-#endif
-            if(libssh2_init(0))fail("无法初始化 libssh2");});
-        try{socket_=connectSocket(p.ssh.host,p.ssh.port,p.advanced.connectTimeout);session_=libssh2_session_init();if(!session_)fail("无法创建 SSH 会话");libssh2_session_set_timeout(session_,p.advanced.connectTimeout*1000L);libssh2_session_set_blocking(session_,1);if(libssh2_session_handshake(session_,socket_))fail("SSH 握手失败："+lastError(session_));verify(p);authenticate(p);libssh2_keepalive_config(session_,1,p.advanced.keepAlive?p.advanced.keepAliveSeconds:30);libssh2_session_set_blocking(session_,0);
+    explicit Tunnel(const ConnectionProfile& p):remote_(p.host.toUtf8()),remotePort_(p.port) {
+        try {
+            startSsh(p,socket_,session_);
+            libssh2_keepalive_config(session_,1,p.advanced.keepAlive?p.advanced.keepAliveSeconds:30);
+            libssh2_session_set_blocking(session_,0);
             listener_=::socket(AF_INET,SOCK_STREAM,0);if(!selectable(listener_))fail("无法创建本地隧道监听");sockaddr_in address{};address.sin_family=AF_INET;address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);address.sin_port=0;if(::bind(listener_,reinterpret_cast<sockaddr*>(&address),sizeof(address)) || ::listen(listener_,4))fail("无法打开本地隧道端口");
 #ifdef Q_OS_WIN
             int length=sizeof(address);
@@ -138,4 +305,13 @@ std::unique_ptr<SshTunnel> openSshTunnel(const ConnectionProfile& p){
     Q_UNUSED(p);fail("此构建未包含 libssh2 隧道支持");
 #endif
 }
+std::unique_ptr<SshWorkerChannel> openSshSqliteWorker(const ConnectionProfile &p) {
+#ifdef NAVIDOG_HAS_SSH
+    return std::make_unique<WorkerChannel>(p);
+#else
+    Q_UNUSED(p);
+    fail("此构建未包含 SQLite SSH Worker 支持");
+#endif
+}
+
 }
