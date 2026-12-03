@@ -19,6 +19,14 @@ case table-properties-unknown-named-argument semantic-error RoutineArgumentName 
 SELECT * FROM yb_table_properties(relation => 'items'::regclass);
 SQL
 
+case table-properties-returns-a-composite-value valid <<SQL
+SELECT (yb_table_properties('items'::regclass)).num_tablets;
+SQL
+
+case scalar-server-attribute-has-no-fields semantic-error InvalidQueryShape <<SQL
+SELECT (yb_server_region()).region;
+SQL
+
 case table-properties-does-not-implicitly-cast-text-to-oid semantic-error InvalidQueryShape <<SQL
 SELECT * FROM yb_table_properties(table_oid => 'items'::text);
 SQL

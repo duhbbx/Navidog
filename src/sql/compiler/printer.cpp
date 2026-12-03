@@ -1659,6 +1659,15 @@ class Printer {
         text(")");
         operands(e);
         break;
+      case ExprKind::PostgresCompositeField:
+        if (!hasFeatureGrammar({dialect, targetExtension}, SqlFeature::PostgresCompositeFields) ||
+            program.sourceDialect != dialect || program.sourceExtension != targetExtension ||
+            e.name.size() != 1 || e.operands.size() != 1)
+          fail("composite field selection requires a source-compatible target");
+        put("(");
+        text(")." + quotedIdentifier(e.name.front()));
+        child(e.operands.front());
+        break;
       case ExprKind::ArrayConstructor:
         if (!pg() && (dialect != Dialect::H2 || program.sourceDialect != dialect))
           fail("array constructors require a target array-type mapping");

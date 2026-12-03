@@ -1,0 +1,23 @@
+case explicit-row-ordinal-field valid <<SQL
+SELECT (ROW(42, 'ok'::TEXT)).f1, (ROW(42, 'ok'::TEXT)).f2;
+SQL
+
+case field-precedence-with-cast-and-array-subscript valid <<SQL
+SELECT (ROW(1, ARRAY[1, 5])).f2[2]::bigint;
+SQL
+
+case named-whole-row-field valid <<SQL
+SELECT (t).x FROM (SELECT 5 AS x) AS t;
+SQL
+
+case nearest-column-shadows-whole-row-name semantic-error InvalidQueryShape <<SQL
+SELECT (t).x FROM (SELECT 5 AS t, 4 AS x) AS t;
+SQL
+
+case known-record-has-no-such-field semantic-error UnknownColumn <<SQL
+SELECT (ROW(1, 2)).f3;
+SQL
+
+case scalar-cannot-have-a-field semantic-error InvalidQueryShape <<SQL
+SELECT (1).abc;
+SQL

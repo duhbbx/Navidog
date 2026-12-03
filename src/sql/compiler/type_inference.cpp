@@ -1892,6 +1892,44 @@ class Inference {
         type.nullability=Nullability::NotNull;
       } else type=arrayType(query,id,e,std::move(operands));
       break;
+    case ExprKind::PostgresCompositeField: {
+      const auto &input = q.expressions.at(e.operands.front());
+      const auto &name = e.name.front();
+      if (input.kind == ExprKind::Row) {
+        std::size_t position = 0;
+        if (name.size() > 1 && name.front() == 'f' && name[1] != '0') {
+          const auto end = name.data() + name.size();
+          const auto parsed = std::from_chars(name.data() + 1, end, position);
+          if (parsed.ec != std::errc{} || parsed.ptr != end) position = 0;
+        }
+        if (position && position <= input.operands.size()) {
+          type = expression(q.id, input.operands[position - 1], depth + 1);
+        } else {
+          c.report(DiagnosticCode::UnknownColumn, e.origin, "field not found in anonymous record: " + name);
+        }
+        break;
+      }
+      if (const auto *shape = postgresCompositeDefinition(c.model, input, c.options)) {
+        const auto field = std::find_if(shape->columns.begin(), shape->columns.end(),
+                                        [&](const auto &column) { return column.name == name; });
+        if (field == shape->columns.end()) {
+          if (shape->complete)
+            c.report(DiagnosticCode::UnknownColumn, e.origin, "field not found in composite value: " + name);
+        } else if (input.rowBinding) {
+          const auto &row = *input.rowBinding;
+          type = binding({row.table, std::size_t(field - shape->columns.begin()), row.scope}, depth + 1);
+        } else {
+          type = field->sqlType ? *field->sqlType : categoryType(field->type);
+        }
+        break;
+      }
+      const auto record = child(0);
+      if (pgKnownNonJson(record) || pgJsonType(record) ||
+          postgresNativeType(record, "oid") || postgresNativeType(record, "uuid"))
+        c.report(DiagnosticCode::InvalidQueryShape, e.origin,
+                 "field selection requires a composite value");
+      break;
+    }
     case ExprKind::Subscript: {
       type=child(0);
       type.nullability=Nullability::Nullable;

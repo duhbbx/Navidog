@@ -280,7 +280,8 @@ enum class ExprKind {
   DuckDbLambda,
   PostgresJsonPredicate,
   Db2SpecialRegister,
-  SqlTrim // source, optional trim character/set. Value is BOTH, LEADING or TRAILING.
+  SqlTrim, // source, optional trim character/set. Value is BOTH, LEADING or TRAILING.
+  PostgresCompositeField // one composite operand and an unqualified field name
 };
 // Subscript.value stores one kind per bracket pair. Operands start with the
 // base expression, followed by the indices and written slice bounds in order.

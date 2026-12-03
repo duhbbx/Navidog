@@ -812,9 +812,22 @@ ExprId PostgreSQLParser::postfix(ExprId base) {
       base=castType(base,begin);
       continue;
     }
+    if (at(".") && previous().range.end >= input.range.end &&
+        (input.kind == ExprKind::PostgresCompositeField || input.kind == ExprKind::Subquery ||
+         (previous().kind == TokenKind::Symbol && previous().value == ")" &&
+          previous().range.end > input.range.end)) &&
+        hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::PostgresCompositeFields)) {
+      take();
+      if (at("*"))
+        fail("composite wildcard expansion needs a known projection shape", DiagnosticCode::UnsupportedSyntax);
+      auto field = namePart(true);
+      base = node({ExprKind::PostgresCompositeField, {begin, field.range.end}, {}, {field}, {base}});
+      continue;
+    }
     if (!at("[")) return base;
     if (context_.options.extension != SqlExtension::DuckDb && input.kind!=ExprKind::Name &&
-        input.kind!=ExprKind::Parameter && input.kind!=ExprKind::Subquery && previous().range.end<=input.range.end)
+        input.kind!=ExprKind::Parameter && input.kind!=ExprKind::Subquery &&
+        input.kind!=ExprKind::PostgresCompositeField && previous().range.end<=input.range.end)
       fail("a PostgreSQL subscript on this expression requires parentheses");
     Expr access{ExprKind::Subscript,{begin,begin},{},{},{base}};
     while (eat("[")) {

@@ -459,6 +459,19 @@ bool postgresCatalogOperatorsFirst(const NameResolutionContext &names) {
   // Unlisted pg_catalog is implicitly searched before the configured schemas.
   return catalog == path.end() || catalog == path.begin();
 }
+const TableDefinition *postgresCompositeDefinition(const ModelProgram &program,
+    const ModelExpression &expression, const LanguageOptions &options) {
+  if (expression.rowBinding) {
+    const auto &binding = *expression.rowBinding;
+    return program.queries.at(binding.scope - 1).tables.at(binding.table).definition.get();
+  }
+  if (expression.kind == ExprKind::Call && expression.routineResolved && expression.routineSchema == "pg_catalog") {
+    const auto builtin = builtinOperator(program.sourceProfile(), expression.name,
+                                         expression.nameQuoted, expression.argumentCount());
+    if (builtin && builtin->nativeTableResult) return builtin->nativeTableResult(options);
+  }
+  return nullptr;
+}
 bool postgresOverlapOrRangeOperator(std::string_view op) {
   return op == "&&" || op == "&<" || op == "&>" || op == "-|-";
 }

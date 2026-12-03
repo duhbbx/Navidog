@@ -137,6 +137,9 @@ int main() {
       expect(explain("SELECT s.uni| FROM yb_servers() AS s"), "universe_uuid", CompletionKind::Column);
       expect(explain("SELECT * FROM yb_table_properties(table_o|)"), "table_oid", CompletionKind::RoutineParameter);
       expect(explain("SELECT yb_is_database_colocated(check_l|)"), "check_legacy", CompletionKind::RoutineParameter);
+      expect(explain("SELECT (yb_table_properties('items'::regclass)).num_t|"), "num_tablets", CompletionKind::Column);
+      expect(explain("SELECT (ROW(42, 'name')).f|"), "f2", CompletionKind::Column);
+      expect(explain("SELECT (t).x| FROM (SELECT 5 AS x) AS t"), "x", CompletionKind::Column);
       options.language.nativeProductVersion = parseEngineVersion("2.20.0.0");
       check(!find(explain("SELECT s.uni| FROM yb_servers() AS s"), "universe_uuid", CompletionKind::Column),
             "YugabyteDB system-function completion used the wrong native release");

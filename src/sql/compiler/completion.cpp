@@ -163,6 +163,7 @@ class Completer {
   std::vector<const TableDefinition *> oracleMacroInputTables;
   bool postgresMergeReturning = false, privilegeRelation = false;
   bool expressionSlot = false;
+  bool postgresCompositeFieldSite = false;
   std::size_t unpivotInputClosings = 0;
   enum class PivotSite { None, Aggregate, Argument, For, Axis, In };
   PivotSite pivotSite=PivotSite::None;
@@ -1581,6 +1582,7 @@ class Completer {
       programs.push_back(ordinary);
     const ModelProgram *program = nullptr;
     const ModelStatement *chosen = nullptr;
+    const ModelExpression *compositeInput = nullptr;
     const auto identifierMarker = canonicalIdentifier(dialect, marker, false);
     if (usingSlot) {
       std::size_t matches = 0;
@@ -1608,12 +1610,14 @@ class Completer {
     for (const auto *p : programs)
       for (const auto &q : p->queries)
         for (const auto &e : q.expressions)
-          if ((e.kind == ExprKind::Name &&
+          if (((e.kind == ExprKind::Name || e.kind == ExprKind::PostgresCompositeField) &&
                std::find(e.name.begin(), e.name.end(), identifierMarker) !=
                    e.name.end()) ||
               (e.kind == ExprKind::Parameter && e.value == replacementMarker)) {
             program = p;
             chosen = &q;
+            compositeInput = e.kind == ExprKind::PostgresCompositeField
+                ? &q.expressions.at(e.operands.front()) : nullptr;
             expressionSlot = true;
             break;
           }
@@ -1635,6 +1639,23 @@ class Completer {
     if (chosen && nameSite.sqlServerCursorUpdateColumns && chosen->sqlServerCursor && chosen->source)
       chosen = &program->at(chosen->source - 1);
     cursorQuery = chosen;
+    if (compositeInput) {
+      postgresCompositeFieldSite = punctuationCompletion = true;
+      const auto field = [&](const std::string &name) {
+        stop();
+        add(name, spelling(name, quotedPrefix), "composite field", CompletionKind::Column, 152);
+      };
+      if (compositeInput->kind == ExprKind::Row) {
+        const auto count = compositeInput->operands.size();
+        result.truncated |= count > options.maxCatalogEntries;
+        for (std::size_t i = 0; i < std::min(count, options.maxCatalogEntries); ++i)
+          field("f" + std::to_string(i + 1));
+      } else if (const auto *shape = postgresCompositeDefinition(*program, *compositeInput, options.language)) {
+        result.truncated |= shape->columns.size() > options.maxCatalogEntries;
+        for (std::size_t i = 0; i < std::min(shape->columns.size(), options.maxCatalogEntries); ++i)
+          if (!shape->columns[i].hidden) field(shape->columns[i].name);
+      }
+    }
     if (chosen && program == ordinary && ordinary && dialect == Dialect::MySQL &&
         std::any_of(ordinary->roots.begin(), ordinary->roots.end(), [&](auto id) {
           const auto &root = ordinary->at(id - 1);
@@ -6917,6 +6938,10 @@ class Completer {
     return true;
   }
   void grammar() {
+    if (postgresCompositeFieldSite) {
+      expect = Expect::FixedKeywords;
+      return;
+    }
     if (nameSite.columnVisibility && !quotedPrefix && !parameterPrefix && qualifier.empty()) {
       add("VISIBLE", "VISIBLE", "include the column in wildcard projections", CompletionKind::Keyword, 150);
       add("INVISIBLE", "INVISIBLE", "require an explicit reference to the column", CompletionKind::Keyword, 150);

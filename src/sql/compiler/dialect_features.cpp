@@ -149,6 +149,7 @@ constexpr auto featureTable = [] {
     {F::StandardTrim},
     {F::PostgresTrimList},
     {F::PostgresRowLocks},
+    {F::PostgresCompositeFields},
     {F::RoutineSqlBody},
     {F::PostgresJsonOperators},
     {F::PostgresJsonPathOperators, postgresVersion<12>},
@@ -207,6 +208,7 @@ constexpr auto featureTable = [] {
   registerFeatures({D::PostgreSQL, E::YugabyteDb}, {
     {F::RoutineSqlBody}, {F::YugabyteExplain}, {F::YugabyteExplainPlanIds, nativeProductVersion<2025, 2, 3>},
     {F::PostgresRowLocks},
+    {F::PostgresCompositeFields},
   });
   registerFeatures({D::PostgreSQL, E::OpenGauss}, {
     {F::StandardTrim}, {F::RoutineSqlBody}, {F::PostgresJsonOperators}, {F::PostgresStoredGenerated},

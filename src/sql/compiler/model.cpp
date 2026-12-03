@@ -6696,7 +6696,7 @@ private:
           limit("derived output column count limit exceeded");
         chargeColumns(1);
         std::string name = p.alias;
-        if (name.empty() && e.kind == ExprKind::Name) {
+        if (name.empty() && (e.kind == ExprKind::Name || e.kind == ExprKind::PostgresCompositeField)) {
           name = e.name.back();
           if (c.dialect == Dialect::SQLite && e.binding && e.binding->scope == m.id) {
             const auto &table = m.tables.at(e.binding->table);
@@ -6805,10 +6805,14 @@ private:
         continue;
       const auto bindRow = [&] {
         const bool triggerRow = it->query->trigger && it->query->trigger->postgres;
-        if (!it->query->postgresReturning && !triggerRow) return false;
+        const bool wholeRow = !star && !qualified &&
+            hasFeatureGrammar(c.model.sourceProfile(), SqlFeature::PostgresCompositeFields);
+        if (!it->query->postgresReturning && !triggerRow && !wholeRow) return false;
         for (const auto index : it->visible) {
           const auto &table = it->query->tables.at(index);
-          if ((table.rowVersion || (triggerRow && table.pseudo)) && e.name.front() == table.alias) {
+          const auto alias = table.alias.empty() && !table.name.empty() ? table.name.back() : table.alias;
+          if ((table.rowVersion || (triggerRow && table.pseudo) || (wholeRow && !table.pseudo)) &&
+              !alias.empty() && relationEquals(alias, e.name.front())) {
             e.rowBinding = RowBinding{index, it->query->id};
             return true;
           }

@@ -7332,6 +7332,33 @@ void yugabyteBuiltinRowTypes() {
   success(*unknown);
   CHECK(!unknown->model.front().tables.front().definition->arityKnown);
 }
+void postgresCompositeFields() {
+  constexpr auto pg = Dialect::PostgreSQL;
+  LanguageOptions options;
+  options.describeQueryOutput = true;
+  const std::string sql =
+      "SELECT (ROW(1, ARRAY[1, 5])).f2[2]::bigint AS n, (p).price "
+      "FROM (SELECT 5::bigint AS price) AS p";
+  const auto parsed = compile(pg, sql, options);
+  success(*parsed);
+  CHECK(parsed->queryOutput && parsed->queryOutput->columns.size() == 2);
+  CHECK(parsed->queryOutput->columns[0].sqlType && parsed->queryOutput->columns[0].sqlType->bits == 64);
+  CHECK(parsed->queryOutput->columns[1].name == "price");
+  CHECK(parsed->queryOutput->columns[1].sqlType && parsed->queryOutput->columns[1].sqlType->bits == 64);
+  CHECK(dumpModel(*parsed).find("composite-field") != std::string::npos);
+  const auto emitted = generateSql(parsed->model, pg);
+  CHECK(emitted.ok());
+  success(*compile(pg, emitted.sql, options));
+  CHECK(!convertSql(pg, Dialect::MySQL, sql).ok());
+
+  options.extension = SqlExtension::YugabyteDb;
+  const auto tableProperties = compile(pg, "SELECT (yb_table_properties($1)).num_tablets", options);
+  success(*tableProperties);
+  const auto &field = tableProperties->queryOutput->columns.front();
+  CHECK(field.name == "num_tablets" && field.sqlType && field.sqlType->bits == 64);
+  CHECK(has(*compile(pg, "SELECT (yb_table_properties($1)).undocumented_column", options),
+            DiagnosticCode::UnknownColumn));
+}
 void yugabyteTableLayout() {
   using Order = YugabyteIndexOrder;
   constexpr auto dialect = Dialect::PostgreSQL;
@@ -8364,6 +8391,7 @@ int main() {
       {"YugabyteDB EXPLAIN preserves distributed options and native plan identifiers", yugabyteExplainProfiles},
       {"YugabyteDB row locks retain alias and conflict policies", yugabyteRowLockProfiles},
       {"YugabyteDB builtin output descriptors follow the selected server release", yugabyteBuiltinRowTypes},
+      {"PostgreSQL composite field selection preserves column and record scope", postgresCompositeFields},
       {"H2 range and unnest row sources retain native column types and scope", h2RowFunctions},
       {"H2 typed tables expose declared column types", h2TypedTableSources},
       {"Doris wildcard replacements retain new output types and names", dorisWildcardReplacement},

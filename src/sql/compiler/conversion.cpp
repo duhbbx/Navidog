@@ -2400,6 +2400,11 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         issue(errors, e.origin, "binary literal requires a verified target type and encoding");
         continue;
       }
+      if (e.kind == ExprKind::PostgresCompositeField &&
+          (source != target || model.sourceExtension != targetLanguage.extension)) {
+        issue(errors, e.origin, "composite field selection requires equivalent target record semantics");
+        continue;
+      }
       if (source != target && e.kind == ExprKind::NamedArgument) {
         issue(errors, e.origin, "named argument requires a verified mapping to the target routine signature");
         continue;
