@@ -1,6 +1,7 @@
 #include "main_window.hpp"
 #include "mysql_accounts_pane.hpp"
 #include "server_accounts_pane.hpp"
+#include "navidog/database_tools.hpp"
 #include "query_session_controller.hpp"
 #include "export_paths.hpp"
 #include "navigation_pane.hpp"

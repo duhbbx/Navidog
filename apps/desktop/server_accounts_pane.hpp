@@ -59,6 +59,7 @@ private:
     navidog::Cancellation cancel_;
     bool busy_ = false, loaded_ = false, writable_ = false;
     bool updating_ = false;
+    QString displayedKey_, objectDirectory_;
     QLineEdit *filter_{};
     QComboBox *type_{}, *scope_{}, *role_{}, *privilege_{}, *schema_{}, *object_{};
     QLineEdit *qualifier_{};

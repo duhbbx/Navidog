@@ -14,6 +14,7 @@
 #include <QSplitter>
 #include <QStandardItemModel>
 #include <QThreadPool>
+#include <QTimer>
 #include <QTreeView>
 
 using namespace navidog;
@@ -24,6 +25,19 @@ using S = AccountScope;
 using P = PrincipalKind;
 
 namespace {
+QString principalKey(const ServerPrincipal &principal) {
+    return QString::number(int(principal.kind))+QChar(0)+principal.name+QChar(0)+principal.host;
+}
+QThreadPool *accountPool() {
+    static auto *pool=[] {
+        auto *app=QCoreApplication::instance();
+        auto *worker=new QThreadPool(app);
+        worker->setMaxThreadCount(4);
+        QObject::connect(app,&QCoreApplication::aboutToQuit,worker,[worker] { worker->waitForDone(); });
+        return worker;
+    }();
+    return pool;
+}
 QLabel *label(const QString &text, const char *name = nullptr) {
     auto *value=new QLabel(text);
     value->setTextFormat(Qt::PlainText);
@@ -207,7 +221,11 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
     layout->addWidget(status_);
 
     connect(refresh_,&QToolButton::clicked,this,&ServerAccountsPane::refresh);
-    connect(filter_,&QLineEdit::textChanged,this,[this]{ rebuild(); });
+    auto *search=new QTimer(this);
+    search->setSingleShot(true);
+    search->setInterval(160);
+    connect(filter_,&QLineEdit::textChanged,search,qOverload<>(&QTimer::start));
+    connect(search,&QTimer::timeout,this,[this]{ rebuild(); });
     connect(type_,qOverload<int>(&QComboBox::currentIndexChanged),this,[this]{ rebuild(); });
     connect(view_->selectionModel(),&QItemSelectionModel::currentChanged,this,[this] {
         if (!updating_) selectPrincipal();
@@ -243,7 +261,7 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
             catalog_.principals << Principal{key,{},P::User,"外部用户",false};
         filter_->clear();
         type_->setCurrentIndex(0);
-        rebuild(key);
+        rebuild(principalKey(Principal{key,{},P::User,{},false}));
     });
     for (auto pair:{std::pair{rename_,A::Rename}, {password_,A::Password}, {enable_,A::Enable},
                    {disable_,A::Disable}, {drop_,A::Drop}})
@@ -276,6 +294,10 @@ void ServerAccountsPane::dispatch(Read read, Done done) {
         return;
     }
     auto target=*profile;
+    if (target.driver!=previewProfile_.driver) {
+        status_->setText("连接类型已变更，请重新打开用户与权限工作台。");
+        return;
+    }
     target.advanced.initialSql.clear();
     target.advanced.connectTimeout=qBound(1,target.advanced.connectTimeout,12);
     target.advanced.readTimeout=qBound(1,target.advanced.readTimeout ? target.advanced.readTimeout : 15,25);
@@ -284,7 +306,7 @@ void ServerAccountsPane::dispatch(Read read, Done done) {
     busy_=true;
     status_->setText("正在与服务器通信…");
     updateActions();
-    QThreadPool::globalInstance()->start(QRunnable::create(
+    accountPool()->start(QRunnable::create(
         [guard=QPointer<ServerAccountsPane>(this), app=QCoreApplication::instance(),
          token=cancel_, read=std::move(read), done=std::move(done), target=std::move(target)] {
             Result result;
@@ -306,7 +328,7 @@ void ServerAccountsPane::dispatch(Read read, Done done) {
 
 void ServerAccountsPane::refresh() {
     if (!refresh_) return;
-    const auto preferred=selected() ? principalLabel(*selected()) : QString();
+    const auto preferred=selected() ? principalKey(*selected()) : QString();
     dispatch([](auto &db,const auto &p,const auto &cancel) {
         Result out;
         out.catalog=readServerAccounts(db,p,cancel);
@@ -314,6 +336,7 @@ void ServerAccountsPane::refresh() {
     },[this,preferred](const Result &out){ installCatalog(*out.catalog,preferred); });
 }
 void ServerAccountsPane::installCatalog(const Catalog &catalog, const QString &preferred) {
+    displayedKey_.clear();
     catalog_=catalog;
     if (!catalog.database.isEmpty()) previewProfile_.database=catalog.database;
     loaded_=true;
@@ -332,7 +355,7 @@ const ServerAccountsPane::Principal *ServerAccountsPane::selected() const {
 }
 
 void ServerAccountsPane::rebuild(const QString &preferred) {
-    const auto current=preferred.isEmpty() && selected() ? principalLabel(*selected()) : preferred;
+    const auto current=preferred.isEmpty() && selected() ? principalKey(*selected()) : preferred;
     updating_=true;
     model_->removeRows(0,model_->rowCount());
     int select=-1;
@@ -344,7 +367,7 @@ void ServerAccountsPane::rebuild(const QString &preferred) {
         auto *item=new QStandardItem(name);
         item->setData(i,Qt::UserRole);
         model_->appendRow({item,new QStandardItem(p.kind==P::Role ? "角色" : "用户")});
-        if (name==current) select=model_->rowCount()-1;
+        if (principalKey(p)==current) select=model_->rowCount()-1;
     }
     if (model_->rowCount()) view_->setCurrentIndex(model_->index(qMax(0,select),0));
     updating_=false;
@@ -353,6 +376,9 @@ void ServerAccountsPane::rebuild(const QString &preferred) {
 
 void ServerAccountsPane::selectPrincipal(bool read) {
     const auto *p=selected();
+    const auto key=p ? principalKey(*p) : QString();
+    if (key==displayedKey_ && !key.isEmpty()) return;
+    displayedKey_.clear();
     permissions_->clear();
     detailStatus_->clear();
     summary_->setText(p ? principalLabel(*p)+(p->status.isEmpty() ? "" : "  ·  "+p->status) : "选择一个用户或角色");
@@ -382,7 +408,8 @@ void ServerAccountsPane::selectPrincipal(bool read) {
         Result out;
         out.details=readServerAccountDetails(db,profile,principal,cancel);
         return out;
-    },[this](const Result &out) {
+    },[this,key](const Result &out) {
+        displayedKey_=key;
         const auto &details=*out.details;
         permissions_->setPlainText(details.permissions.join("\n"));
         detailStatus_->setText(details.permissions.isEmpty() && details.notice.isEmpty() ?
@@ -467,15 +494,21 @@ void ServerAccountsPane::loadObjects() {
     const auto schema=schema_->currentText();
     if (!accountScopeUsesObject(choice) || (schema.isEmpty() && engine_!=E::Mongo))
         return;
+    const auto directory=QString::number(int(choice))+QChar(0)+schema;
+    if (objectDirectory_==directory) return;
+    const auto draft=object_->currentText();
+    const auto reusable=objectDirectory_.isEmpty() ? draft : QString();
     dispatch([choice,schema](auto &db,const auto &p,const auto &cancel) {
         Result out;
         out.choices=serverAccountObjects(db,p,choice,schema,cancel);
         return out;
-    },[this](const Result &out) {
+    },[this,directory,reusable](const Result &out) {
+        objectDirectory_=directory;
         QSignalBlocker blocker(object_);
         object_->clear();
         object_->addItems(out.choices);
         object_->setCurrentIndex(-1);
+        object_->setEditText(reusable);
     });
 }
 
@@ -588,7 +621,7 @@ void ServerAccountsPane::confirm(Change change) {
     if (dialog.exec()!=QDialog::Accepted) return;
     auto principal=change.principal;
     if (change.action==A::Rename) principal.name=change.extra;
-    const auto preferred=principalLabel(principal);
+    const auto preferred=principalKey(principal);
     const auto database=previewProfile_.database;
     dispatch([change=std::move(change),database](auto &db,const auto &p,const auto &cancel) mutable {
         auto scoped=p;
