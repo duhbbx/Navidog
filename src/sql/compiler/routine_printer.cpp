@@ -592,7 +592,21 @@ class RoutineEmitter {
     }
   }
   std::vector<Diagnostic> errors;
+  std::string mariaDbRowType(const MariaDbRowType &row) {
+    if (target != Dialect::MariaDB || ast().dialect != target)
+      fail(row.origin, "MariaDB ROW types require a native record mapping");
+    std::string sql = "ROW (";
+    const char *separator = "";
+    for (const auto &field : row.fields) {
+      sql += separator + quote(field.name) + " " + type(field.type);
+      if (!field.characterSet.empty()) sql += " CHARACTER SET " + quote(field.characterSet);
+      if (!field.collation.empty()) sql += " COLLATE " + quote(field.collation);
+      separator = ", ";
+    }
+    return sql + ")";
+  }
   std::string declarationType(const ProceduralSymbol &symbol) {
+    if (symbol.mariaDbRowType) return mariaDbRowType(*symbol.mariaDbRowType);
     if (symbol.type.anchor == TypeAnchor::None) {
       if (symbol.oracleRefCursorType)
         return scopedOracleType(ast().oracleRefCursorTypes.at(symbol.oracleRefCursorType), symbol.type.name.size() > 1);
@@ -1700,7 +1714,7 @@ public:
                                                     : " IN OUT ");
         else if (named)
           header += ' ';
-        header += type(p.type, p.typeSource);
+        header += p.mariaDbRowType ? mariaDbRowType(*p.mariaDbRowType) : type(p.type, p.typeSource);
         if (mssql() && p.mode != ParameterMode::In)
           header += " OUTPUT";
       }
@@ -1719,7 +1733,8 @@ public:
           header += ')';
         } else {
           if (ast().postgresSetReturning) header += "SETOF ";
-          header += type(ast().result, ast().resultTypeSource);
+          header += ast().mariaDbRowResult ? mariaDbRowType(*ast().mariaDbRowResult) :
+                                           type(ast().result, ast().resultTypeSource);
         }
       }
       line(header);

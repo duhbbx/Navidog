@@ -143,6 +143,15 @@ struct CursorUse {
   PgCursorScroll openScroll = PgCursorScroll::Default;
   std::optional<ProceduralCursorMovement> movement = {};
 };
+struct MariaDbRowField {
+  std::string name;
+  BasicTypeSpec<std::vector<std::string>> type;
+  std::string characterSet, collation;
+};
+struct MariaDbRowType {
+  std::vector<MariaDbRowField> fields;
+  SourceRange origin;
+};
 struct ProceduralSymbol {
   ProceduralSymbolId id = 0;
   ProceduralScopeId scope = 0;
@@ -161,6 +170,7 @@ struct ProceduralSymbol {
   bool nocopy = false;
   OracleRecordTypeId oracleRecordType = 0;
   std::vector<std::string> typeSourceFields;
+  std::shared_ptr<const MariaDbRowType> mariaDbRowType;
 };
 enum class ExceptionConditionKind { Named, SqlState, Others, MySqlErrorCode, SqlWarning, NotFound, SqlException };
 enum class MySqlHandlerMode { Continue, Exit };
@@ -344,6 +354,7 @@ struct RoutineAst {
   BasicTypeSpec<std::vector<std::string>> result;
   ProceduralSymbolId resultTypeSource = 0;
   bool postgresSetReturning = false;
+  std::shared_ptr<const MariaDbRowType> mariaDbRowResult;
   std::vector<RoutineOutputColumn> postgresOutputColumns;
   std::optional<OraclePackageBody> oraclePackageBody;
   std::optional<OracleSqlMacro> oracleSqlMacro;

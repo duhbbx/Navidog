@@ -308,7 +308,7 @@ class RoutineParser {
                                                         ProceduralCursorId *rowCursor, bool routineResult) {
     BasicTypeSpec<std::vector<std::string>> result;
     result.origin.begin = token().range.begin;
-    const auto feature = routineResult ? SqlFeature::MariaDbAnchoredResult : SqlFeature::MariaDbAnchoredTypes;
+    const auto feature = routineResult ? SqlFeature::MariaDbRowAndAnchoredResults : SqlFeature::MariaDbRowAndAnchoredTypes;
     if (featureStatus(lexed.dialect, lexed.options, feature) != FeatureStatus::Available)
       fail(routineResult ? "anchored function return types require MariaDB 11.7 or later" :
                           "anchored declarations require MariaDB 10.3 or later", DiagnosticCode::UnsupportedVersion);
@@ -340,13 +340,59 @@ class RoutineParser {
     }
     return result;
   }
+  BasicTypeSpec<std::vector<std::string>> mariaDbRow(std::shared_ptr<const MariaDbRowType> &output,
+                                                   bool routineResult) {
+    const auto feature = routineResult ? SqlFeature::MariaDbRowAndAnchoredResults : SqlFeature::MariaDbRowAndAnchoredTypes;
+    if (featureStatus(lexed.dialect, lexed.options, feature) != FeatureStatus::Available)
+      fail(routineResult ? "ROW function results require MariaDB 11.7 or later" :
+                          "ROW declarations require MariaDB 10.3 or later", DiagnosticCode::UnsupportedVersion);
+    auto row = std::make_shared<MariaDbRowType>();
+    row->origin.begin = token().range.begin;
+    need("ROW");
+    need("(");
+    std::set<std::string> columnNames;
+    do {
+      if (row->fields.size() >= lexed.options.limits.columnsPerQuery)
+        fail("ROW declaration exceeds the column limit", DiagnosticCode::ResourceLimit);
+      const auto nameOrigin = token().range;
+      MariaDbRowField field;
+      field.name = name(false);
+      if (!columnNames.insert(asciiUpper(field.name)).second)
+        failAt(nameOrigin, "duplicate field in a ROW declaration: " + field.name, DiagnosticCode::DuplicateAlias);
+      if ((is("TYPE") && is("OF", 1)) || (is("ROW") && is("TYPE", 1) && is("OF", 2)))
+        fail("a ROW field requires a declared scalar type");
+      const bool completingType = atCompletionSite();
+      ProceduralSymbolId unused = 0;
+      field.type = type(unused);
+      if (completingType) {
+        completionSite->mariaDbAnchorType = false;
+        completionSite->declarationType = true;
+      }
+      if (eat("CHARACTER")) {
+        need("SET");
+        field.characterSet = name(false);
+      } else if (eat("CHARSET")) {
+        field.characterSet = name(false);
+      }
+      if (eat("COLLATE")) field.collation = name(false);
+      row->fields.push_back(std::move(field));
+    } while (eat(","));
+    need(")");
+    row->origin.end = tokens[at - 1].range.end;
+    BasicTypeSpec<std::vector<std::string>> syntax;
+    syntax.name = {"ROW"};
+    syntax.origin = row->origin;
+    output = std::move(row);
+    return syntax;
+  }
   BasicTypeSpec<std::vector<std::string>> type(ProceduralSymbolId &typeSource,
                                                TypeUse use = TypeUse::Declaration,
                                                ProceduralCursorId *rowCursor = nullptr,
                                                std::vector<std::string> *sourceFields = nullptr,
-                                               bool routineResult = false) {
+                                               bool routineResult = false,
+                                               std::shared_ptr<const MariaDbRowType> *rowType = nullptr) {
     if (lexed.dialect == Dialect::MariaDB) {
-      const auto feature = routineResult ? SqlFeature::MariaDbAnchoredResult : SqlFeature::MariaDbAnchoredTypes;
+      const auto feature = routineResult ? SqlFeature::MariaDbRowAndAnchoredResults : SqlFeature::MariaDbRowAndAnchoredTypes;
       if (completionSite && featureStatus(lexed.dialect, lexed.options, feature) == FeatureStatus::Available) {
         if (atCompletionSite()) completionSite->mariaDbAnchorType = true;
         else if ((is("TYPE") && token(1).range.begin == completionSite->offset) ||
@@ -357,6 +403,10 @@ class RoutineParser {
       }
       if ((is("TYPE") && is("OF", 1)) || (is("ROW") && is("TYPE", 1) && is("OF", 2)))
         return mariaDbAnchor(typeSource, rowCursor, routineResult);
+      if (is("ROW") && is("(", 1)) {
+        if (!rowType) fail("a nested ROW declaration requires a scalar field type");
+        return mariaDbRow(*rowType, routineResult);
+      }
     }
     if (lexed.dialect == Dialect::SQLServer && use == TypeUse::Declaration && is("CURSOR")) {
       BasicTypeSpec<std::vector<std::string>> result;
@@ -530,8 +580,8 @@ class RoutineParser {
     v.kind = SymbolKind::Variable;
     v.origin = {begin, token().range.begin};
     v.constant = lexed.dialect == Dialect::Oracle && eat("CONSTANT");
-    v.type = type(v.typeSource, TypeUse::Declaration, &v.typeCursor, &v.typeSourceFields);
-    v.record = v.typeSourceFields.empty() && recordType(v.type, v.typeSource);
+    v.type = type(v.typeSource, TypeUse::Declaration, &v.typeCursor, &v.typeSourceFields, false, &v.mariaDbRowType);
+    v.record = v.mariaDbRowType || (v.typeSourceFields.empty() && recordType(v.type, v.typeSource));
     resolveOracleVariableType(v);
     if (v.typeSource && v.record) v.typeCursor = out.ast.symbols[v.typeSource].typeCursor;
     if (eat("DEFAULT") || eat(":=") || eat("="))
@@ -2784,10 +2834,10 @@ class RoutineParser {
             p.mode = ParameterMode::Out;
         }
         if ((out.ast.oraclePackageBody || oracleLocal) && p.mode != ParameterMode::In) p.nocopy = eat("NOCOPY");
-        p.type = type(p.typeSource, TypeUse::Signature, nullptr, &p.typeSourceFields);
+        p.type = type(p.typeSource, TypeUse::Signature, nullptr, &p.typeSourceFields, false, &p.mariaDbRowType);
         if (eat("OUTPUT") || eat("OUT")) p.mode = ParameterMode::InOut;
       }
-      p.record = p.typeSourceFields.empty() && recordType(p.type, p.typeSource);
+      p.record = p.mariaDbRowType || (p.typeSourceFields.empty() && recordType(p.type, p.typeSource));
       resolveOracleVariableType(p);
       if (eat("DEFAULT") || eat(":=") || eat("="))
         p.initializer = expressionUntil({",", ")"});
@@ -3598,7 +3648,7 @@ public:
       if (out.ast.function) {
         need(lexed.dialect == Dialect::Oracle ? "RETURN" : "RETURNS");
         if (lexed.dialect == Dialect::PostgreSQL) postgresResult();
-        else out.ast.result = type(out.ast.resultTypeSource, TypeUse::Signature, nullptr, nullptr, true);
+        else out.ast.result = type(out.ast.resultTypeSource, TypeUse::Signature, nullptr, nullptr, true, &out.ast.mariaDbRowResult);
         const auto &result = out.ast.result;
         const bool triggerType = lexed.dialect == Dialect::PostgreSQL && !out.ast.postgresSetReturning &&
             !result.arrayDimensions && result.anchor == TypeAnchor::None &&
@@ -3947,11 +3997,35 @@ void lower(RoutineCompilation &out, const std::string &source,
     boundPgRecords.emplace(std::move(record), shape);
     return shape;
   };
+  std::map<const MariaDbRowType *, std::shared_ptr<const TableDefinition>> mariaDbRowShapes;
+  const auto mariaDbRowShape = [&](const MariaDbRowType &row) {
+    auto [entry, inserted] = mariaDbRowShapes.try_emplace(&row);
+    if (!inserted) return entry->second;
+    std::size_t bytes = sizeof(TableDefinition) + row.fields.size() * (sizeof(ColumnDefinition) + sizeof(SqlType));
+    for (const auto &field : row.fields) bytes += field.name.size() + field.characterSet.size() + field.collation.size();
+    if (!charge(bytes, row.origin)) throw CompilationAborted{};
+    auto shape = std::make_shared<TableDefinition>();
+    shape->columns.reserve(row.fields.size());
+    for (const auto &field : row.fields) {
+      if (opts.shouldStop && opts.shouldStop()) throw CompilationAborted{};
+      auto type = resolveDeclaredType(field.type, Dialect::MariaDB, TypeUse::Declaration).type;
+      if (!field.characterSet.empty()) type.characterSet = {field.characterSet};
+      if (!field.collation.empty()) type.collation = {field.collation};
+      type.nullability = Nullability::Nullable;
+      shape->columns.push_back({field.name, valueCategory(type), std::make_shared<const SqlType>(std::move(type))});
+    }
+    entry->second = std::move(shape);
+    return entry->second;
+  };
+  std::vector<bool> mariaDbAnchoredRows(mariaDb ? out.ast.symbols.size() : 0);
   const auto bindType = [&](ProceduralSymbol &symbol) {
     const auto &syntax = symbol.type;
     std::shared_ptr<const TableDefinition> record;
     SqlType type;
-    if (symbol.typeCursor || symbol.oracleCursorRowType) {
+    if (symbol.mariaDbRowType) {
+      type.opaqueName = syntax.name;
+      record = mariaDbRowShape(*symbol.mariaDbRowType);
+    } else if (symbol.typeCursor || symbol.oracleCursorRowType) {
       type.opaqueName = syntax.name;
     } else if (symbol.oracleRecordType) {
       type.opaqueName = syntax.name;
@@ -3977,6 +4051,9 @@ void lower(RoutineCompilation &out, const std::string &source,
         record = bindPgRecords(bindPgRecords, std::move(record), symbol.origin, 0);
       }
     }
+    if (mariaDb && symbol.record)
+      mariaDbAnchoredRows[symbol.id] = syntax.anchor == TypeAnchor::RowType ||
+          (symbol.typeSource && mariaDbAnchoredRows[symbol.typeSource]);
     symbolTypes[symbol.id] = std::make_shared<const SqlType>(std::move(type));
     if (symbol.record) out.records.emplace(symbol.id, std::move(record));
   };
@@ -4197,8 +4274,7 @@ void lower(RoutineCompilation &out, const std::string &source,
           selectIntoRecordShape = proceduralRecordType(out, node.scope, assignment.targets.front());
         for (const auto &field : assignment.fields) {
           const auto id = assignment.targets[field.target];
-          if (mariaDb && id && mariaDbVersion == std::pair{11, 4} &&
-              out.ast.symbols[id].record && out.ast.symbols[id].type.anchor != TypeAnchor::None)
+          if (mariaDb && id && mariaDbVersion == std::pair{11, 4} && mariaDbAnchoredRows[id])
             report({DiagnosticCode::InvalidQueryShape, field.origin,
                     "MariaDB 11.4 cannot use an anchored row field as a SELECT INTO destination"});
           const auto record = proceduralRecordType(out, node.scope, id);
@@ -4716,15 +4792,20 @@ void lower(RoutineCompilation &out, const std::string &source,
           }
         }
       }
-      if (mariaDb && !completionAt && node.kind == ProceduralKind::Assign && !node.targetField && node.target &&
-          out.ast.symbols.at(node.target).record && c->model.roots.size() == 1) {
-        const auto shape = proceduralRecordType(out, node.scope, node.target);
+      if (mariaDb && !completionAt && c->model.roots.size() == 1) {
+        std::shared_ptr<const TableDefinition> shape;
+        if ((node.kind == ProceduralKind::Assign || node.kind == ProceduralKind::Declare) &&
+            !node.targetField && node.target && out.ast.symbols.at(node.target).record)
+          shape = proceduralRecordType(out, node.scope, node.target);
+        else if (node.kind == ProceduralKind::Return && out.ast.mariaDbRowResult)
+          shape = mariaDbRowShape(*out.ast.mariaDbRowResult);
         const auto &root = c->model.at(c->model.roots.front() - 1);
         if (shape && shape->complete && root.projections.size() == 1) {
           const auto &value = root.expressions.at(root.projections.front().expression);
           if (value.kind == ExprKind::Row && value.operands.size() != shape->columns.size())
             anchorDiagnostic({DiagnosticCode::InvalidQueryShape, node.expression,
-                              "ROW value width does not match the destination record"});
+                              node.kind == ProceduralKind::Return ? "ROW value width does not match the function result" :
+                                                                    "ROW value width does not match the destination record"});
         }
       }
       lowered.code = std::move(c->model);

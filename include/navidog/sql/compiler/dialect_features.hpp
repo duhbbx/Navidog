@@ -84,8 +84,8 @@ enum class SqlFeature {
   NativeRoutineEmission,
   MariaDbSequences,
   MariaDbTypedSequences,
-  MariaDbAnchoredTypes,
-  MariaDbAnchoredResult,
+  MariaDbRowAndAnchoredTypes,
+  MariaDbRowAndAnchoredResults,
   Count
 };
 

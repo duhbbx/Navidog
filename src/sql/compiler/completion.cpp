@@ -6403,9 +6403,11 @@ class Completer {
   bool anchoredDeclarationGrammar() {
     if (routineSite.mariaDbAnchorType) {
       expect = Expect::Type;
-      if (qualifier.empty() && !quotedPrefix && !parameterPrefix)
+      if (qualifier.empty() && !quotedPrefix && !parameterPrefix) {
         for (const auto *syntax : {"TYPE OF", "ROW TYPE OF"})
           add(syntax, syntax, "anchored declaration", CompletionKind::Keyword, 148);
+        add("ROW", "ROW (field_name INT)", "declare record fields", CompletionKind::Snippet, 147, 5);
+      }
       return true;
     }
     if (routineSite.mariaDbAnchorReference != TypeAnchor::None) {

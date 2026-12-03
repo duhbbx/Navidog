@@ -279,6 +279,35 @@ void routineScopeLookupPrecedence() {
   CHECK(saved.name == "saved" && saved.typeSource &&
         implicit.ast.symbols.at(saved.typeSource).kind == SymbolKind::Implicit);
 }
+void mariaDbExplicitRowShapes() {
+  constexpr auto dialect = Dialect::MariaDB;
+  const std::string source = "CREATE PROCEDURE shape_fixture(input_row ROW (units SMALLINT UNSIGNED)) "
+      "BEGIN DECLARE item ROW (Caption VARCHAR(12) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, Price DECIMAL(9,3)); "
+      "DECLARE copied TYPE OF item; SET copied = ROW('example', 1.2346); "
+      "SELECT input_row.UNITS, copied.caption, copied.PRICE; END;";
+  const auto parsed = compileRoutine(dialect, source);
+  CHECK(parsed.ok() && parsed.runtimeDiagnostics.empty());
+  CHECK(parsed.records.size() == 3 && parsed.records.at(2) == parsed.records.at(3));
+  const auto shape = parsed.records.at(2);
+  CHECK(shape && shape->columns.size() == 2 && shape->columns.front().name == "Caption");
+  CHECK(shape->columns.front().sqlType->characterSet == std::vector<std::string>{"utf8mb4"});
+  CHECK(shape->columns.front().sqlType->collation == std::vector<std::string>{"utf8mb4_bin"});
+  CHECK(shape->columns.back().sqlType->precision == 9 && shape->columns.back().sqlType->scale == 3);
+  const auto roundTrip = convertSql(dialect, dialect, source);
+  CHECK(roundTrip.ok() && checkSqlScript(dialect, roundTrip.sql).ok());
+  const auto formatted = formatSql(dialect, source);
+  CHECK(formatted.ok() && formatted.syntaxSupported && checkSqlScript(dialect, formatted.sql).ok());
+  CHECK(!convertSql(dialect, Dialect::MySQL, source).ok());
+  const std::string result = "CREATE FUNCTION row_fixture() RETURNS ROW (n INT, amount DECIMAL(9,3)) "
+      "DETERMINISTIC RETURN ROW(7,1.2346);";
+  ConversionOptions versions;
+  versions.language.mariaDbVersion = {12, 3};
+  versions.targetLanguage = versions.language;
+  CHECK(compileRoutine(dialect, result, versions.language).ast.mariaDbRowResult);
+  CHECK(convertSql(dialect, dialect, result, versions).ok());
+  versions.targetLanguage->mariaDbVersion = {11, 4};
+  CHECK(!convertSql(dialect, dialect, result, versions).ok());
+}
 void embeddedSqlLocalBindingsSurviveMacroScope() {
   constexpr auto dialect = Dialect::PostgreSQL;
   LanguageOptions language;
@@ -8853,6 +8882,7 @@ int main() {
       {"MariaDB sequence DDL preserves typed bounds, storage and restart", mariaDbSequenceDdl},
       {"MariaDB anchored routine types keep native record scope and invisible fields", mariaDbRoutineAnchors},
       {"Routine scope lookup preserves shadowing, batch declarations and implicit variables", routineScopeLookupPrecedence},
+      {"MariaDB explicit row definitions expose field types and round trip", mariaDbExplicitRowShapes},
       {"Embedded SQL local bindings survive temporary macro scopes", embeddedSqlLocalBindingsSurviveMacroScope},
       {"MariaDB sequence storage facts follow declaration scope and conditional DDL", mariaDbSequenceContextTypes},
       {"visible columns follow each dialect's ordering rules", invisibleColumnOrdinals},

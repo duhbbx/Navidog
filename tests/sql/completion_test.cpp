@@ -143,6 +143,12 @@ int main() {
              "TYPE OF", CompletionKind::Keyword);
       expect(complete(maria, "CREATE PROCEDURE p() BEGIN DECLARE r RO|; END;"),
              "ROW TYPE OF", CompletionKind::Keyword);
+      expect(complete(maria, "CREATE PROCEDURE p() BEGIN DECLARE r RO|; END;"),
+             "ROW", CompletionKind::Snippet);
+      expect(complete(maria, "CREATE PROCEDURE p() BEGIN DECLARE r ROW (Price DECIMAL(9,3), Caption VARCHAR(20)); SELECT r.ca|; END;"),
+             "Caption", CompletionKind::Column);
+      expect(complete(maria, "CREATE PROCEDURE p(p ROW (Price DECIMAL(9,3))) BEGIN SELECT p.pr|; END;"),
+             "Price", CompletionKind::Column);
       expect(complete(maria, "CREATE PROCEDURE p() BEGIN DECLARE r ROW TYPE OF anc|; END;", &catalog, ""),
              "anchor_items", CompletionKind::Table);
       expect(complete(maria, "CREATE PROCEDURE p() BEGIN DECLARE v TYPE OF anchor_items.am|; END;", &catalog, ""),
