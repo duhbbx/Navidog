@@ -1455,6 +1455,8 @@ public:
         }
         if (e.kind == ExprKind::Call && callKind(e, c.dialect) == RoutineKind::TriggerFunction)
           report(e, "PostgreSQL trigger functions must be attached with CREATE TRIGGER");
+        if (e.kind == ExprKind::Call && callKind(e, c.dialect) == RoutineKind::EventTriggerFunction)
+          report(e, "PostgreSQL event trigger functions must be attached with CREATE EVENT TRIGGER");
         if (e.kind == ExprKind::Call && e.distinct && e.operands.size() == 1 &&
             expr(q, e.operands[0]).kind == ExprKind::Star)
           report(e, "DISTINCT cannot be applied to the * wildcard");

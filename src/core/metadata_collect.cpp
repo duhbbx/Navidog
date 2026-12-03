@@ -397,6 +397,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         row[10].toBool()?RK::TableFunction:kind=="f"?RK::Scalar:RK::Unknown;
       o.volatility=volatility=="i"?FV::Immutable:volatility=="s"?FV::Stable:volatility=="v"?FV::Volatile:FV::Unknown;
       if (o.routineKind==RK::Scalar && o.type=="trigger") o.routineKind=RK::TriggerFunction;
+      if (o.routineKind==RK::Scalar && o.type=="event_trigger") o.routineKind=RK::EventTriggerFunction;
     }
     if(p.driver==DatabaseKind::SQLite && row.size()>=10) {
       const auto kind=row[8].toString();
@@ -566,7 +567,9 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
       " UNION ALL SELECT '',fdwname,'foreignDataWrapper','PostgreSQL foreign-data wrapper',oid::text"
       " FROM pg_catalog.pg_foreign_data_wrapper WHERE pg_catalog.has_foreign_data_wrapper_privilege(oid,'USAGE')"
       " UNION ALL SELECT '',srvname,'foreignServer','PostgreSQL foreign server',oid::text"
-      " FROM pg_catalog.pg_foreign_server WHERE pg_catalog.has_server_privilege(oid,'USAGE')";
+      " FROM pg_catalog.pg_foreign_server WHERE pg_catalog.has_server_privilege(oid,'USAGE')"
+      " UNION ALL SELECT '',evtname,'eventTrigger','PostgreSQL event trigger',oid::text"
+      " FROM pg_catalog.pg_event_trigger";
   }
   if(!extraObjects.isEmpty() && elapsed.elapsed()<12000 && out.objects.size()<20000 && !cancel->load()) {
     try {

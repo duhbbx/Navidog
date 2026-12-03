@@ -112,7 +112,8 @@ enum class NameCompletionKind {
   LockRelation, Package, IndexRelation, MySqlHandlerName, MySqlHandlerIndex,
   SqlServerAlterIndexName, SqlServerAlterIndexRelation, SqlServerStatisticsName, SqlServerDropStatisticsName,
   MySqlAlterIndexName, MySqlIndexColumn, PostgresTableIndexName, PostgresTableTriggerName,
-  OracleSynonym, OracleSynonymTarget, MySqlAccount, OracleIndexName, OracleDatabaseLink, PostgresForeignWrapper, PostgresForeignServer
+  OracleSynonym, OracleSynonymTarget, MySqlAccount, OracleIndexName, OracleDatabaseLink, PostgresForeignWrapper, PostgresForeignServer,
+  PostgresEventTrigger, PostgresEventTriggerFunction
 };
 struct CallArgumentSite {
   std::vector<std::string> routine;
@@ -161,7 +162,7 @@ struct NameCompletionProbe {
   NameCompletionKind kind = NameCompletionKind::None;
   std::optional<bool> oraclePublicSynonym = {};
   std::optional<bool> oraclePublicDatabaseLink = {};
-  bool oracleDatabaseLinkDdl = false, postgresForeignData = false;
+  bool oracleDatabaseLinkDdl = false, postgresForeignData = false, postgresEventTrigger = false;
   bool mySqlAccountManagement = false;
   bool mySqlReplication = false;
   std::vector<std::string> columnTable = {};
@@ -441,6 +442,7 @@ protected:
   bool oracleSynonymAhead() const;
   bool oracleDatabaseLinkAhead() const;
   bool postgresForeignDataAhead() const;
+  bool postgresEventTriggerAhead() const;
   bool oracleStorageAhead() const;
   Statement oracleStorageStatement();
   OracleStorageSize oracleStorageSize(bool allowZero = false);
@@ -452,6 +454,7 @@ protected:
   Statement oracleSynonymStatement();
   Statement oracleDatabaseLinkStatement();
   Statement postgresForeignDataStatement();
+  Statement postgresEventTriggerStatement();
   void postgresCreateForeignTable(DdlSyntax &);
   std::vector<PgForeignOption> postgresForeignOptions(bool edit);
   std::string oracleDatabaseLinkName();

@@ -115,6 +115,9 @@ Statement Parser::statement(bool nested) {
     } else if (sqlServerScalarStatementAhead()) {
       if (!ctes.empty() || nested) fail("local scalar variables require a standalone SQL Server statement");
       s = sqlServerScalarStatement();
+    } else if (postgresEventTriggerAhead()) {
+      if (!ctes.empty() || nested) fail("PostgreSQL event trigger commands require a standalone statement");
+      s = postgresEventTriggerStatement();
     } else if (postgresForeignDataAhead()) {
       if (!ctes.empty() || nested) fail("PostgreSQL foreign-data commands require a standalone statement");
       s = postgresForeignDataStatement();

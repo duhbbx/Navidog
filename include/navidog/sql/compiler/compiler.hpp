@@ -904,7 +904,7 @@ enum class StatementKind {
   SqlServerAssignScalar,
   PostgresRole,
   OracleSynonym, MySqlAccount, MySqlReplication, OracleStorage, PostgresReindex, PostgresPublication, PostgresSubscription,
-  OracleDatabaseLink, PostgresForeignData
+  OracleDatabaseLink, PostgresForeignData, PostgresEventTrigger
 };
 
 enum class SqlServerSetOption {
@@ -2328,6 +2328,27 @@ template<class Name> struct BasicPgRoleReference {
   std::optional<Name> name;
   SourceRange origin;
 };
+enum class PgEventTriggerEvent { DdlStart, DdlEnd, SqlDrop, TableRewrite, Login };
+enum class PgEventTriggerAction { Create, Drop, FireMode, Rename, Owner, Comment };
+struct PgEventTriggerOptions {
+  PgEventTriggerAction action = PgEventTriggerAction::Create;
+  PgEventTriggerEvent event = PgEventTriggerEvent::DdlStart;
+  PgTableFireMode fireMode = PgTableFireMode::Origin;
+  DropBehavior dropBehavior = DropBehavior::Default;
+  bool guarded = false, executeProcedure = false;
+  std::vector<std::string> tags;
+  std::optional<std::string> comment;
+  SourceRange functionOrigin;
+};
+template<class Name, class Qualified> struct BasicPgEventTrigger : PgEventTriggerOptions {
+  Name name;
+  Qualified function;
+  std::optional<Name> rename;
+  std::optional<BasicPgRoleReference<Name>> owner;
+};
+using PgEventTriggerSyntax = BasicPgEventTrigger<NamePart, QualifiedName>;
+using ModelPgEventTrigger = BasicPgEventTrigger<std::string, std::vector<std::string>>;
+std::string_view postgresEventTriggerEventName(PgEventTriggerEvent);
 enum class PgForeignDataAction { Create, Alter, Drop, Import };
 enum class PgForeignDataObject { Wrapper, Server, UserMapping, Schema };
 enum class PgForeignTableFilter { All, Limit, Exclude };
@@ -2938,6 +2959,7 @@ struct Statement {
   std::shared_ptr<const OracleSynonymSyntax> oracleSynonym = {};
   std::shared_ptr<const OracleDatabaseLinkSyntax> oracleDatabaseLink = {};
   std::shared_ptr<const PgForeignDataSyntax> postgresForeignData = {};
+  std::shared_ptr<const PgEventTriggerSyntax> postgresEventTrigger = {};
   std::shared_ptr<const OracleStorageSyntax> oracleStorage = {};
   std::shared_ptr<const PgWalWait> postgresWalWait = {};
   std::shared_ptr<const PgRepackSyntax> postgresRepack = {};
@@ -3122,7 +3144,7 @@ struct ExternalSymbol {
   std::shared_ptr<const TableDefinition> recordDefinition = {};
   bool preserveUnresolvedSpelling = false;
 };
-enum class RoutineKind { Unknown, Scalar, Aggregate, Window, Procedure, TableFunction, TriggerFunction };
+enum class RoutineKind { Unknown, Scalar, Aggregate, Window, Procedure, TableFunction, TriggerFunction, EventTriggerFunction };
 enum class FunctionVolatility { Unknown, Immutable, Stable, Volatile };
 struct RoutineFormalParameter {
   std::string name;
@@ -3192,7 +3214,7 @@ bool oraclePackagedRoutineMatches(const NameResolutionContext &, const RoutineDe
 // negative existence proofs. Entries do not imply a live server connection.
 enum class CatalogObjectKind { Database, Schema, Table, View, MaterializedView,
   Index, Sequence, Trigger, Function, Procedure, Type, Synonym, Package, Event, Statistic, Role, MySqlAccount,
-  Publication, Subscription, DatabaseLink, ForeignDataWrapper, ForeignServer };
+  Publication, Subscription, DatabaseLink, ForeignDataWrapper, ForeignServer, EventTrigger };
 enum class PgPublicationScope { Empty, Explicit, AllTables, AllSequences, AllTablesAndSequences };
 struct PgSubscriptionState {
   std::optional<bool> enabled, hasSlot;
@@ -3520,6 +3542,7 @@ struct ModelStatement {
   std::shared_ptr<const ModelOracleSynonym> oracleSynonym = {};
   std::shared_ptr<const ModelOracleDatabaseLink> oracleDatabaseLink = {};
   std::shared_ptr<const ModelPgForeignData> postgresForeignData = {};
+  std::shared_ptr<const ModelPgEventTrigger> postgresEventTrigger = {};
   std::shared_ptr<const ModelOracleStorage> oracleStorage = {};
   std::shared_ptr<const PgWalWait> postgresWalWait = {};
   std::shared_ptr<const ModelPgRepack> postgresRepack = {};

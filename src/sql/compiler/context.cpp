@@ -273,6 +273,8 @@ const char *statementKindName(StatementKind k) {
     return "DATABASE LINK";
   case StatementKind::PostgresForeignData:
     return "FOREIGN DATA";
+  case StatementKind::PostgresEventTrigger:
+    return "EVENT TRIGGER";
   case StatementKind::OracleStorage:
     return "TABLESPACE";
   case StatementKind::MySqlAccount:

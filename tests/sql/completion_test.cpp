@@ -105,6 +105,22 @@ int main() {
     }
     {
       constexpr auto pg = Dialect::PostgreSQL;
+      const std::string callback = "CREATE FUNCTION monitor_event() RETURNS event_trigger "
+          "LANGUAGE plpgsql AS $$ BEGIN RETURN; END; $$; ";
+      expect(complete(pg, "CREATE EVENT TR|"), "TRIGGER", CompletionKind::Keyword);
+      expect(complete(pg, "CREATE EVENT TRIGGER inspect_ddl ON ddl_command_e|"),
+             "ddl_command_end", CompletionKind::Keyword);
+      expect(complete(pg, callback + "CREATE EVENT TRIGGER inspect_ddl ON ddl_command_end EXECUTE FUNCTION monitor_|();"),
+             "monitor_event", CompletionKind::Function);
+      const auto created = callback + "CREATE EVENT TRIGGER inspect_ddl ON ddl_command_end EXECUTE FUNCTION monitor_event(); ";
+      expect(complete(pg, created + "ALTER EVENT TRIGGER inspect_|"), "inspect_ddl", CompletionKind::Trigger);
+      expect(complete(pg, "CREATE FUNCTION monitor_event() RETURNS event_trigger LANGUAGE plpgsql "
+                          "AS $$ BEGIN IF tg_t| = 'CREATE TABLE' THEN RETURN; END IF; END; $$;"),
+             "tg_tag", CompletionKind::Variable);
+    }
+
+    {
+      constexpr auto pg = Dialect::PostgreSQL;
       expect(complete(pg, "CREATE FOREIGN D|"), "DATA WRAPPER", CompletionKind::Keyword);
       const std::string setup = "CREATE FOREIGN DATA WRAPPER remote_wrapper; "
           "CREATE SERVER lookup_srv FOREIGN DATA WRAPPER remote_wrapper; "

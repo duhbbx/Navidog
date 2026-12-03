@@ -1399,6 +1399,22 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         errors.push_back({DiagnosticCode::UnsupportedVersion, q.origin,
                           "guarded tablespace DDL requires an Oracle 19.28 or 23ai target"});
     }
+    if (q.postgresEventTrigger) {
+      const auto &trigger = *q.postgresEventTrigger;
+      if (source != target)
+        issue(errors, q.origin, "PostgreSQL event triggers require an explicit target event and callback mapping");
+      else if (trigger.action == PgEventTriggerAction::Create) {
+        if (trigger.event == PgEventTriggerEvent::Login && !targetLanguage.postgresAtLeast(17))
+          errors.push_back({DiagnosticCode::UnsupportedVersion, q.origin,
+                            "LOGIN event triggers require a PostgreSQL 17 target"});
+        else if (!trigger.executeProcedure && !targetLanguage.postgresAtLeast(11)) {
+          auto downgraded = std::make_shared<ModelPgEventTrigger>(trigger);
+          downgraded->executeProcedure = true;
+          change(Change::TriggerCallbackSyntax, q.origin, "EXECUTE FUNCTION", "EXECUTE PROCEDURE");
+          q.postgresEventTrigger = std::move(downgraded);
+        }
+      }
+    }
     if (q.postgresForeignData) {
       if (source != target)
         issue(errors, q.origin, "PostgreSQL foreign-data commands need explicit remote server, credential and wrapper mappings");

@@ -262,6 +262,8 @@ class RoutineEmitter {
         fail(ast().origin, "PostgreSQL routine result sets require an explicit target mapping");
       if (ast().postgresTrigger)
         fail(ast().origin, "PostgreSQL trigger functions require an explicit target row and trigger mapping");
+      if (ast().postgresEventTrigger)
+        fail(ast().origin, "PostgreSQL event trigger functions require an explicit target event mapping");
       if (ast().cursors.size() > 1)
         fail(ast().cursors[1].origin,
              "cursor lifetime, FETCH and NOT FOUND require a target dialect mapping");

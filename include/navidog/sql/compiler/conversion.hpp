@@ -329,7 +329,7 @@ struct RoutineAst {
   Dialect dialect = Dialect::PostgreSQL;
   bool function = false;
   bool anonymousBlock = false;
-  bool postgresTrigger = false;
+  bool postgresTrigger = false, postgresEventTrigger = false;
   PostgresRoutineBody postgresBody = PostgresRoutineBody::PlPgSql;
   RoutineDefinitionAction action = RoutineDefinitionAction::Create;
   RoutineDataAccess dataAccess = RoutineDataAccess::Unspecified;
@@ -416,7 +416,7 @@ enum class ConversionChangeKind {
   UpdateTarget, DdlCommit, RoutineBody, AggregateFilter, GroupingQuantifier,
   WindowNullTreatment, WindowValuePosition, WindowDeclaration, CopyOption,
   NullSafeComparison, GroupingAlias, GroupingPosition, GroupingAll, SequenceCache, DeleteTarget,
-  InspectionSyntax, ReplicationTerminology, IntegerSeries, DistinctSelection, LegacyInsertDelayed
+  InspectionSyntax, ReplicationTerminology, IntegerSeries, DistinctSelection, LegacyInsertDelayed, TriggerCallbackSyntax
 };
 struct ConversionChange {
   ConversionChangeKind kind;

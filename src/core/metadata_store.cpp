@@ -268,9 +268,11 @@ MetadataSnapshotPtr MetadataStore::load(const QString &key, bool pendingInvalida
     o.packageName = objects.text(14);
     loadedBytes += 2LL * o.packageName.size();
     const auto kind=objects.number(9),volatility=objects.number(10);
-    if(kind>=0 && kind<=static_cast<int>(sql::compiler::RoutineKind::TriggerFunction))o.routineKind=static_cast<sql::compiler::RoutineKind>(kind);
+    if(kind>=0 && kind<=static_cast<int>(sql::compiler::RoutineKind::EventTriggerFunction))o.routineKind=static_cast<sql::compiler::RoutineKind>(kind);
     if (usesNativePostgres(out->driver) && o.kind == "function" && o.type == "trigger")
       o.routineKind = sql::compiler::RoutineKind::TriggerFunction;
+    if (usesNativePostgres(out->driver) && o.kind == "function" && o.type == "event_trigger")
+      o.routineKind = sql::compiler::RoutineKind::EventTriggerFunction;
     if(volatility>=0 && volatility<=static_cast<int>(sql::compiler::FunctionVolatility::Volatile))o.volatility=static_cast<sql::compiler::FunctionVolatility>(volatility);
     if (o.kind == "table") {
       o.noDescendantsKnown = objects.number(11) == 1;

@@ -478,6 +478,38 @@ int main() {
       constexpr auto pg = Dialect::PostgreSQL;
       ConversionOptions options;
       options.language.postgresMajor = 19;
+      const std::string routine = "CREATE FUNCTION audit_ddl() RETURNS event_trigger AS $$ "
+          "BEGIN IF tg_event = 'ddl_command_end' AND tg_tag = 'CREATE TABLE' THEN RETURN; END IF; END; "
+          "$$ LANGUAGE plpgsql; ";
+      const std::string trigger = "CREATE EVENT TRIGGER audit_ddl_trigger ON ddl_command_end "
+          "WHEN TAG IN ('create table') EXECUTE FUNCTION audit_ddl();";
+      const auto body = compileRoutine(pg, routine, options.language);
+      require(body.ok() && body.ast.postgresEventTrigger && routineSignature(body.ast).kind == RoutineKind::EventTriggerFunction,
+              "PL/pgSQL did not bind its event trigger callback context");
+      const auto native = good(pg, pg, routine + trigger, options);
+      require(native.sql.find("WHEN TAG IN ('CREATE TABLE')") != std::string::npos &&
+                  checkSqlScript(pg, native.sql, options.language).ok(),
+              "event trigger filter or callback was not preserved");
+      bad(pg, Dialect::MySQL, trigger, options);
+      options.targetLanguage.emplace().postgresMajor = 10;
+      const auto old = good(pg, pg, trigger, options);
+      require(old.sql.find("EXECUTE PROCEDURE") != std::string::npos && old.changes.size() == 1 &&
+                  old.changes.front().kind == ConversionChangeKind::TriggerCallbackSyntax,
+              "older PostgreSQL callback syntax was not recorded");
+      options.targetLanguage->postgresMajor = 16;
+      const auto login = convertSql(pg, pg, "CREATE EVENT TRIGGER login_notice ON login EXECUTE FUNCTION callback();", options);
+      require(!login.ok() && login.diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
+              "a PostgreSQL 16 target accepted a LOGIN event trigger");
+      const auto badSignature = checkSqlScript(pg,
+          "CREATE FUNCTION audit_ddl() RETURNS integer LANGUAGE SQL AS $$ SELECT 1 $$; " + trigger, options.language);
+      require(!badSignature.ok() && badSignature.diagnostics.front().code == DiagnosticCode::InvalidQueryShape,
+              "an ordinary function was accepted as an event trigger callback");
+    }
+
+    {
+      constexpr auto pg = Dialect::PostgreSQL;
+      ConversionOptions options;
+      options.language.postgresMajor = 19;
       const std::string script = "CREATE FOREIGN DATA WRAPPER adapter NO HANDLER NO CONNECTION; "
           "CREATE SERVER reports FOREIGN DATA WRAPPER adapter OPTIONS (host 'FixtureHost'); "
           "CREATE USER MAPPING FOR CURRENT_USER SERVER reports OPTIONS (password 'FixturePassword'); "

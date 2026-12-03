@@ -6887,6 +6887,27 @@ class Completer {
           CompletionKind::Keyword, 95);
     }
     if (dialect == Dialect::PostgreSQL && options.language.extension == SqlExtension::None) {
+      if (nameSite.kind == NameCompletionKind::PostgresEventTriggerFunction) {
+        functions(Invocation::EventTriggerFunction);
+        expect = Expect::FixedKeywords;
+        punctuationCompletion = true;
+        return;
+      }
+      if (nameSite.postgresEventTrigger || nameSite.kind == NameCompletionKind::PostgresEventTrigger) {
+        if (nameSite.kind == NameCompletionKind::PostgresEventTrigger && qualifier.empty() && catalog) {
+          const auto entries = catalog->listObjects(names, CatalogObjectKind::EventTrigger, options.maxCatalogEntries + 1);
+          result.truncated |= entries.size() > options.maxCatalogEntries;
+          for (std::size_t i = 0; i < std::min(entries.size(), options.maxCatalogEntries); ++i) {
+            stop();
+            const auto &entry = entries[i];
+            add(entry.name, spelling(entry.name, quotedPrefix), entry.detail, CompletionKind::Trigger, 148);
+          }
+        }
+        if (!quotedPrefix && qualifier.empty()) keywordChoices = std::move(nameSite.keywords);
+        expect = Expect::FixedKeywords;
+        punctuationCompletion = true;
+        return;
+      }
       const bool wrapper = nameSite.kind == NameCompletionKind::PostgresForeignWrapper;
       const bool server = nameSite.kind == NameCompletionKind::PostgresForeignServer;
       if (wrapper || server || nameSite.postgresForeignData) {
@@ -6917,6 +6938,12 @@ class Completer {
             wordAt(before, 0, "ALTER") || wordAt(before, 0, "DROP");
         if (administration && before.size() == 1) {
           for (const auto *entry : {"FOREIGN DATA WRAPPER", "SERVER", "USER MAPPING", "FOREIGN TABLE"}) offer(entry);
+          add("EVENT TRIGGER", "EVENT TRIGGER ", "PostgreSQL event trigger", CompletionKind::Keyword, 146);
+        } else if ((administration && before.size() == 2 && wordAt(before, 1, "EVENT")) ||
+                   (before.size() == 3 && wordAt(before, 0, "COMMENT") && wordAt(before, 1, "ON") && wordAt(before, 2, "EVENT"))) {
+          add("TRIGGER", "TRIGGER ", "PostgreSQL event trigger", CompletionKind::Keyword, 146);
+        } else if (before.size() == 2 && wordAt(before, 0, "COMMENT") && wordAt(before, 1, "ON")) {
+          add("EVENT TRIGGER", "EVENT TRIGGER ", "PostgreSQL event trigger", CompletionKind::Keyword, 146);
         } else if (administration && before.size() == 2 && wordAt(before, 1, "FOREIGN")) {
           offer("DATA WRAPPER");
           offer("TABLE");
@@ -7818,6 +7845,8 @@ class Completer {
     case NameCompletionKind::OracleDatabaseLink:
     case NameCompletionKind::PostgresForeignWrapper:
     case NameCompletionKind::PostgresForeignServer:
+    case NameCompletionKind::PostgresEventTrigger:
+    case NameCompletionKind::PostgresEventTriggerFunction:
     case NameCompletionKind::MySqlAccount:
     case NameCompletionKind::None:
       break;
@@ -8795,11 +8824,12 @@ class Completer {
       }
     }
   }
-  enum class Invocation { Expression, Procedure, RowSource, ExecuteScalar, TriggerFunction };
+  enum class Invocation { Expression, Procedure, RowSource, ExecuteScalar, TriggerFunction, EventTriggerFunction };
   void functions(Invocation site = Invocation::Expression) {
     const bool procedure = site == Invocation::Procedure;
     const bool tableValued = site == Invocation::RowSource;
     const bool trigger = site == Invocation::TriggerFunction;
+    const bool eventTrigger = site == Invocation::EventTriggerFunction;
     const bool bareCall = (procedure && dialect == Dialect::SQLServer) || site == Invocation::ExecuteScalar;
     if (postgresMergeReturning && !procedure && !tableValued && qualifier.empty() && !quotedPrefix) {
       const auto end = skipHorizontal(result.replacement.end);
@@ -8893,7 +8923,8 @@ class Completer {
          cursorQuery->ddl && cursorQuery->ddl->object == ObjectKind::Index &&
          dialect == Dialect::PostgreSQL);
     const auto emit = [&](const RoutineDefinition &r, std::string_view category) {
-      if (r.procedure != procedure || trigger != (r.kind == RoutineKind::TriggerFunction)) return;
+      if (r.procedure != procedure || trigger != (r.kind == RoutineKind::TriggerFunction) ||
+          eventTrigger != (r.kind == RoutineKind::EventTriggerFunction)) return;
       if (r.proceduralScope) {
         const bool scoped = qualifier.size() == 1 && r.proceduralLabel == qualifier.front();
         if (r.oracleRecordType && !options.language.oracleAtLeast(18)) return;
@@ -9042,7 +9073,8 @@ class Completer {
         continue;
       }
       if (handlerRead && builtin.kind != RoutineKind::Scalar) continue;
-      if (trigger != (builtin.kind == RoutineKind::TriggerFunction)) continue;
+      if (trigger != (builtin.kind == RoutineKind::TriggerFunction) ||
+          eventTrigger != (builtin.kind == RoutineKind::EventTriggerFunction)) continue;
       if (indexExpression &&
           (builtin.kind != RoutineKind::Scalar || builtin.volatility == FunctionVolatility::Stable ||
            builtin.volatility == FunctionVolatility::Volatile)) continue;

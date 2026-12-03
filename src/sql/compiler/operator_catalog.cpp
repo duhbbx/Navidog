@@ -465,6 +465,7 @@ const char* routineKindName(RoutineKind kind) {
   case RoutineKind::Procedure:return "procedure";
   case RoutineKind::TableFunction:return "table-function";
   case RoutineKind::TriggerFunction:return "trigger-function";
+  case RoutineKind::EventTriggerFunction:return "event-trigger-function";
   default:return "unknown";
   }
 }

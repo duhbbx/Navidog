@@ -4259,6 +4259,7 @@ class Printer {
   void postgresNamespace(const ModelStatement &, const ModelDdl &);
   void postgresRole(const ModelStatement &);
   void postgresForeignData(const ModelStatement &);
+  void postgresEventTrigger(const ModelStatement &);
   void postgresForeignOptions(const std::vector<PgForeignOption> &, bool leadingSpace = true);
   void oraclePrivilege(const ModelStatement &);
   void mySqlPrivilege(const ModelStatement &);
@@ -4773,6 +4774,9 @@ public:
     case StatementKind::OracleStorage:
       oracleStorageCommand(q);
       break;
+    case StatementKind::PostgresEventTrigger:
+      postgresEventTrigger(q);
+      return;
     case StatementKind::PostgresForeignData:
       postgresForeignData(q);
       return;
@@ -7281,6 +7285,63 @@ void Printer::postgresParameterSetting(const PgRuntimeSetting &setting) {
       break;
     }
   });
+}
+
+void Printer::postgresEventTrigger(const ModelStatement &query) {
+  if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None ||
+      !query.postgresEventTrigger)
+    fail("event triggers require PostgreSQL event and function semantics");
+  using Action = PgEventTriggerAction;
+  const auto &trigger = *query.postgresEventTrigger;
+  const auto action = trigger.action;
+  put(action == Action::Create ? "CREATE " : action == Action::Drop ? "DROP " :
+      action == Action::Comment ? "COMMENT ON " : "ALTER ");
+  put("EVENT TRIGGER ");
+  if (trigger.guarded) put("IF EXISTS ");
+  identifier(trigger.name);
+  switch (action) {
+  case Action::Create:
+    put(" ON ");
+    put(postgresEventTriggerEventName(trigger.event));
+    if (!trigger.tags.empty()) {
+      put(" WHEN TAG IN (");
+      separated(trigger.tags, [&](const auto &tag) { literal(tag); });
+      put(")");
+    }
+    put(trigger.executeProcedure ? " EXECUTE PROCEDURE " : " EXECUTE FUNCTION ");
+    name(trigger.function);
+    put("()");
+    break;
+  case Action::FireMode:
+    switch (trigger.fireMode) {
+    case PgTableFireMode::Origin: put(" ENABLE"); break;
+    case PgTableFireMode::Disabled: put(" DISABLE"); break;
+    case PgTableFireMode::Replica: put(" ENABLE REPLICA"); break;
+    case PgTableFireMode::Always: put(" ENABLE ALWAYS"); break;
+    }
+    break;
+  case Action::Rename:
+    if (!trigger.rename) fail("missing event trigger rename destination", DiagnosticCode::InvalidQueryShape);
+    put(" RENAME TO ");
+    identifier(*trigger.rename);
+    break;
+  case Action::Owner:
+    if (!trigger.owner) fail("missing event trigger owner", DiagnosticCode::InvalidQueryShape);
+    put(" OWNER TO ");
+    if (trigger.owner->name) identifier(*trigger.owner->name);
+    else if (const auto role = postgresRoleReferenceName(trigger.owner->kind); !role.empty()) put(role);
+    else fail("unknown event trigger owner", DiagnosticCode::InvalidQueryShape);
+    break;
+  case Action::Comment:
+    put(" IS ");
+    if (trigger.comment) literal(*trigger.comment);
+    else put("NULL");
+    break;
+  case Action::Drop:
+    if (trigger.dropBehavior == DropBehavior::Cascade) put(" CASCADE");
+    else if (trigger.dropBehavior == DropBehavior::Restrict) put(" RESTRICT");
+    break;
+  }
 }
 
 void Printer::postgresForeignOptions(const std::vector<PgForeignOption> &options, bool leadingSpace) {

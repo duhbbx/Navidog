@@ -413,6 +413,33 @@ public:
       m.oracleStorage = std::move(storage);
       m.transactionEffect = TransactionEffect::ImplicitCommit;
     }
+    if (s.postgresEventTrigger) {
+      const auto &source = *s.postgresEventTrigger;
+      auto trigger = std::make_shared<ModelPgEventTrigger>();
+      static_cast<PgEventTriggerOptions &>(*trigger) = source;
+      trigger->name = identifier(c, source.name);
+      trigger->function = qualified(c, source.function);
+      if (source.rename) trigger->rename = identifier(c, *source.rename);
+      if (source.owner) {
+        const auto &role = *source.owner;
+        trigger->owner = BasicPgRoleReference<std::string>{role.kind, {}, role.origin};
+        if (role.name) trigger->owner->name = identifier(c, *role.name);
+      }
+      if (!trigger->function.empty() && catalog) {
+        const auto routines = catalog->findRoutines(names, trigger->function, false);
+        if (!routines.empty() && std::none_of(routines.begin(), routines.end(), [](const auto &routine) {
+              return routine.maxArguments == 0 &&
+                  (routine.kind == RoutineKind::EventTriggerFunction || routine.kind == RoutineKind::Unknown);
+            }))
+          c.report(DiagnosticCode::InvalidQueryShape, trigger->functionOrigin,
+                   "event trigger callback must take no arguments and return event_trigger");
+        if (routines.empty() && catalog->routineLookupComplete(names, trigger->function, false))
+          c.report(DiagnosticCode::UnknownRoutine, trigger->functionOrigin,
+                   "event trigger callback not found in the supplied catalog");
+      }
+      m.postgresEventTrigger = std::move(trigger);
+      m.transactionEffect = TransactionEffect::TransactionalDdl;
+    }
     if (s.postgresForeignData) {
       const auto &source = *s.postgresForeignData;
       auto data = std::make_shared<ModelPgForeignData>();

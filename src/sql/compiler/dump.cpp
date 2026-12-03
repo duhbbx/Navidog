@@ -1896,6 +1896,35 @@ void postgresRoleJson(std::ostream &out, const std::shared_ptr<const BasicPgRole
   }
   out << "]}";
 }
+template<class Trigger, class WriteName, class WriteNames>
+void postgresEventTriggerJson(std::ostream &out, const std::shared_ptr<const Trigger> &trigger,
+                               WriteName writeName, WriteNames writeNames) {
+  if (!trigger) return;
+  out << ",\"postgresEventTrigger\":{\"action\":" << int(trigger->action) << ",\"name\":";
+  writeName(trigger->name);
+  if (trigger->action == PgEventTriggerAction::Create) {
+    out << ",\"event\":" << json(std::string(postgresEventTriggerEventName(trigger->event))) << ",\"function\":";
+    writeNames(trigger->function);
+    out << ",\"tags\":";
+    strings(out, trigger->tags);
+    out << ",\"executeProcedure\":" << (trigger->executeProcedure ? "true" : "false");
+  }
+  if (trigger->rename) {
+    out << ",\"rename\":";
+    writeName(*trigger->rename);
+  }
+  if (trigger->owner) {
+    out << ",\"ownerKind\":" << int(trigger->owner->kind);
+    if (trigger->owner->name) {
+      out << ",\"owner\":";
+      writeName(*trigger->owner->name);
+    }
+  }
+  if (trigger->action == PgEventTriggerAction::Comment)
+    out << ",\"comment\":" << (trigger->comment ? json(*trigger->comment) : "null");
+  out << ",\"fireMode\":" << int(trigger->fireMode) << ",\"dropBehavior\":" << int(trigger->dropBehavior)
+      << ",\"guarded\":" << (trigger->guarded ? "true" : "false") << '}';
+}
 template<class Command, class WriteName, class WriteNames>
 void postgresForeignDataJson(std::ostream &out, const std::shared_ptr<const Command> &command,
                              WriteName writeName, WriteNames writeNames) {
@@ -3103,6 +3132,9 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   postgresSearchPathJson(out, s.postgresSearchPath.get());
   postgresRuntimeSettingJson(out, s.postgresRuntimeSetting.get());
   postgresRoleJson(out, s.postgresRole, [&](const auto &part) { namePartJson(out, c, part); });
+  postgresEventTriggerJson(out, s.postgresEventTrigger,
+                            [&](const auto &n) { out << json(c.ast.identifier(n.identifier)); },
+                            [&](const auto &n) { names(out, c, n); });
   postgresForeignDataJson(out, s.postgresForeignData,
                           [&](const auto &n) { out << json(c.ast.identifier(n.identifier)); },
                           [&](const auto &n) { names(out, c, n); });
@@ -3429,6 +3461,8 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     postgresSearchPathJson(out, m.postgresSearchPath.get());
     postgresRuntimeSettingJson(out, m.postgresRuntimeSetting.get());
     postgresRoleJson(out, m.postgresRole, [&](const auto &name) { out << json(name); });
+    postgresEventTriggerJson(out, m.postgresEventTrigger, [&](const auto &n) { out << json(n); },
+                              [&](const auto &n) { strings(out, n); });
     postgresForeignDataJson(out, m.postgresForeignData, [&](const auto &n) { out << json(n); },
                             [&](const auto &n) { strings(out, n); });
     oracleSynonymJson(out, m.oracleSynonym, [&](const auto &q) { strings(out, q); });

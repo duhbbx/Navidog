@@ -237,7 +237,7 @@ MetadataCatalog::listObjects(const sql::compiler::NameResolutionContext &ctx,
   static const std::map<K,QString> kinds={{K::Database,"database"},{K::Schema,"schema"},{K::Index,"index"},
     {K::Sequence,"sequence"},{K::Trigger,"trigger"},{K::Type,"type"},{K::Synonym,"synonym"},
     {K::Package,"package"},{K::Event,"event"},{K::Statistic,"statistic"},{K::DatabaseLink,"databaseLink"},
-    {K::ForeignDataWrapper,"foreignDataWrapper"},{K::ForeignServer,"foreignServer"}};
+    {K::ForeignDataWrapper,"foreignDataWrapper"},{K::ForeignServer,"foreignServer"},{K::EventTrigger,"eventTrigger"}};
   std::vector<sql::compiler::CatalogObjectDefinition> out;
   if(!snapshot_ || snapshot_->invalidated || ctx.database!=snapshot_->database.toStdString())return out;
   auto found=kinds.find(kind);if(found==kinds.end())return out;

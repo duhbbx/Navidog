@@ -2937,8 +2937,8 @@ class RoutineParser {
         out.ast.body = sqlRoutineBlock(true);
         out.ast.nodes[out.ast.body].origin.begin = start;
       }
-      if (out.ast.postgresTrigger)
-        fail("SQL-language functions cannot return trigger", DiagnosticCode::InvalidQueryShape);
+      if (out.ast.postgresTrigger || out.ast.postgresEventTrigger)
+        fail("SQL-language functions cannot return trigger or event_trigger", DiagnosticCode::InvalidQueryShape);
       return;
     }
     auto body = take();
@@ -2953,8 +2953,8 @@ class RoutineParser {
     }
     if (!sqlLanguage && !completionRecovery) fail("quoted routines require LANGUAGE");
     if (sqlLanguage.value_or(false)) {
-      if (out.ast.postgresTrigger)
-        failAt(body.range, "SQL-language functions cannot return trigger", DiagnosticCode::InvalidQueryShape);
+      if (out.ast.postgresTrigger || out.ast.postgresEventTrigger)
+        failAt(body.range, "SQL-language functions cannot return trigger or event_trigger", DiagnosticCode::InvalidQueryShape);
       out.ast.postgresBody = PostgresRoutineBody::SqlString;
     } else {
       for (auto &column : out.ast.postgresOutputColumns) {
@@ -2969,6 +2969,10 @@ class RoutineParser {
       }
       declareImplicit("found", "boolean");
       if (out.ast.postgresTrigger) declareTriggerVariables();
+      if (out.ast.postgresEventTrigger) {
+        declareImplicit("tg_event", "text");
+        declareImplicit("tg_tag", "text");
+      }
     }
     postgresQuotedBody(body);
   }
@@ -3452,10 +3456,14 @@ public:
         if (lexed.dialect == Dialect::PostgreSQL) postgresResult();
         else out.ast.result = type(out.ast.resultTypeSource, TypeUse::Signature);
         const auto &result = out.ast.result;
-        out.ast.postgresTrigger = lexed.dialect == Dialect::PostgreSQL && !out.ast.postgresSetReturning &&
+        const bool triggerType = lexed.dialect == Dialect::PostgreSQL && !out.ast.postgresSetReturning &&
             !result.arrayDimensions && result.anchor == TypeAnchor::None &&
-            !result.name.empty() && result.name.back() == "trigger" &&
             (result.name.size() == 1 || (result.name.size() == 2 && result.name.front() == "pg_catalog"));
+        out.ast.postgresTrigger = triggerType && result.name.back() == "trigger";
+        out.ast.postgresEventTrigger = triggerType && result.name.back() == "event_trigger";
+        if (out.ast.postgresEventTrigger && !out.ast.parameters.empty())
+          recordDiagnostic(out, lexed.options.limits.diagnostics,
+              {DiagnosticCode::InvalidQueryShape, result.origin, "a PostgreSQL event trigger function takes no arguments"});
         if (out.ast.postgresTrigger) {
           if (!out.ast.parameters.empty())
             recordDiagnostic(out, lexed.options.limits.diagnostics,
@@ -5065,6 +5073,8 @@ RoutineDefinition routineSignature(const RoutineAst &ast) {
   result.kind = ast.function ? RoutineKind::Scalar : RoutineKind::Procedure;
   if (ast.postgresTrigger)
     result.kind = RoutineKind::TriggerFunction;
+  else if (ast.postgresEventTrigger)
+    result.kind = RoutineKind::EventTriggerFunction;
   if (ast.postgresSetReturning)
     result.kind = RoutineKind::TableFunction;
   result.minArguments = result.maxArguments = 0;
@@ -5206,6 +5216,7 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
         : c.ast.postgresBody == PostgresRoutineBody::SqlReturn ? "sqlReturn" : "sqlString");
   }
   if (c.ast.postgresSetReturning) out << ",\"setReturning\":true";
+  if (c.ast.postgresEventTrigger) out << ",\"eventTriggerFunction\":true";
   if (!c.ast.postgresOutputColumns.empty()) {
     out << ",\"resultColumns\":[";
     for (std::size_t i = 0; i < c.ast.postgresOutputColumns.size(); ++i) {

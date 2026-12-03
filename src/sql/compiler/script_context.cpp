@@ -249,7 +249,7 @@ struct ScriptContext::Impl {
     auto object = key(ctx, name);
     if (kind == CatalogObjectKind::Schema || kind == CatalogObjectKind::Publication ||
         kind == CatalogObjectKind::Subscription || kind == CatalogObjectKind::ForeignDataWrapper ||
-        kind == CatalogObjectKind::ForeignServer) object.schema.clear();
+        kind == CatalogObjectKind::ForeignServer || kind == CatalogObjectKind::EventTrigger) object.schema.clear();
     const bool tableOwned = kind == CatalogObjectKind::Statistic ||
         (kind == CatalogObjectKind::Index && (mysql(dialect) || dialect == Dialect::SQLServer));
     if (kind == CatalogObjectKind::Index && mysql(dialect)) object.name = fold(std::move(object.name));
@@ -2194,6 +2194,50 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       return error("this Oracle storage command requires a permanent tablespace");
     if (action == Action::Retention && state.kind != Space::Undo)
       return error("RETENTION requires an undo tablespace");
+    return {};
+  }
+  if (q.postgresEventTrigger) {
+    using Action = PgEventTriggerAction;
+    constexpr auto kind = CatalogObjectKind::EventTrigger;
+    const auto &trigger = *q.postgresEventTrigger;
+    const auto identity = [&](const auto &name) { return d->objectKey(kind, q.context, {name}, {}); };
+    const auto state = [&](const auto &key) -> std::optional<bool> {
+      const auto found = d->objects.find(key);
+      return found == d->objects.end() ? std::nullopt : std::optional{found->second.has_value()};
+    };
+    const auto origin = q.origin;
+    const auto error = [&](std::string message) -> std::optional<Diagnostic> {
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, origin, std::move(message)};
+    };
+    const auto primary = identity(trigger.name);
+    const auto present = state(primary);
+    if (trigger.action == Action::Create && present == true)
+      return error("event trigger is already declared in this script");
+    if (trigger.action != Action::Create && present == false) {
+      if (trigger.guarded) return {};
+      return error("event trigger was dropped or renamed earlier in this script");
+    }
+    const bool create = trigger.action == Action::Create;
+    const bool drop = trigger.action == Action::Drop;
+    if (!create && !drop && !trigger.rename) return {};
+    std::optional<Impl::ObjectKey> renamed;
+    if (trigger.rename) {
+      renamed = identity(*trigger.rename);
+      if (state(*renamed) == true || *trigger.rename == trigger.name)
+        return error("event trigger rename destination already exists");
+    }
+    const auto charge = sizeof(primary) + sizeof(CatalogObjectDefinition) +
+        2 * (q.context.database.size() + trigger.name.size() + (trigger.rename ? trigger.rename->size() : 0));
+    if (d->objects.size() + !present.has_value() + (renamed && !state(*renamed).has_value()) > 4096 ||
+        charge > 8 * 1024 * 1024 - d->bytes)
+      return Diagnostic{DiagnosticCode::ResourceLimit, origin, "script event triggers exceed the object/byte budget"};
+    d->bytes += charge;
+    if (!create) d->putObject(primary, std::nullopt);
+    if (!drop) {
+      const auto &name = trigger.rename ? *trigger.rename : trigger.name;
+      d->putObject(renamed ? *renamed : primary,
+                   CatalogObjectDefinition{kind, q.context.database, {}, name, {}, "PostgreSQL event trigger"});
+    }
     return {};
   }
   if (q.postgresForeignData) return d->observePostgresForeignData(q);

@@ -145,7 +145,7 @@ inline bool postgresRoutineHasOutputParameters(const RoutineAst &ast) {
   return false;
 }
 inline bool postgresFunctionAllowsBareReturn(const RoutineAst &ast) {
-  return ast.postgresSetReturning || postgresRoutineHasOutputParameters(ast) ||
+  return ast.postgresEventTrigger || ast.postgresSetReturning || postgresRoutineHasOutputParameters(ast) ||
          (ast.result.anchor == TypeAnchor::None && !ast.result.name.empty() &&
           ast.result.name.back() == "void" &&
           (ast.result.name.size() == 1 || (ast.result.name.size() == 2 && ast.result.name.front() == "pg_catalog")));

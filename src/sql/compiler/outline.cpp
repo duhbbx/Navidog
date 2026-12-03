@@ -368,6 +368,8 @@ std::unique_ptr<Compilation> syntaxOnly(Dialect dialect, std::string input,
 
 std::string statementName(const Compilation &parsed, const Statement &stmt,
                           const std::string &verb) {
+  if (stmt.postgresEventTrigger)
+    return withName(verb + " EVENT TRIGGER", parsed.ast.identifier(stmt.postgresEventTrigger->name.identifier));
   if (stmt.postgresForeignData) {
     using Object = PgForeignDataObject;
     const auto &command = *stmt.postgresForeignData;
