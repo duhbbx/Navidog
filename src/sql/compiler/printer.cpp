@@ -4258,6 +4258,8 @@ class Printer {
   void postgresPersistedSetting(const PgRoleSetting &);
   void postgresNamespace(const ModelStatement &, const ModelDdl &);
   void postgresRole(const ModelStatement &);
+  void postgresForeignData(const ModelStatement &);
+  void postgresForeignOptions(const std::vector<PgForeignOption> &, bool leadingSpace = true);
   void oraclePrivilege(const ModelStatement &);
   void mySqlPrivilege(const ModelStatement &);
   void sqlServerPermission(const ModelStatement &);
@@ -4771,6 +4773,9 @@ public:
     case StatementKind::OracleStorage:
       oracleStorageCommand(q);
       break;
+    case StatementKind::PostgresForeignData:
+      postgresForeignData(q);
+      return;
     case StatementKind::OracleDatabaseLink: {
       if (!oracle() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None ||
           !q.oracleDatabaseLink) fail("database links require Oracle remote connection semantics");
@@ -6221,6 +6226,7 @@ void Printer::column(
     type(col.type);
   } else if (!sqlite() && !allowMissingType)
     fail("missing column type", DiagnosticCode::InvalidQueryShape);
+  postgresForeignOptions(col.postgresForeignOptions);
   if (!col.characterSet.empty()) {
     if (!mysql())
       fail("column charset is MySQL-specific");
@@ -7277,6 +7283,121 @@ void Printer::postgresParameterSetting(const PgRuntimeSetting &setting) {
   });
 }
 
+void Printer::postgresForeignOptions(const std::vector<PgForeignOption> &options, bool leadingSpace) {
+  if (options.empty()) return;
+  if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None)
+    fail("foreign-data options require the native wrapper validator");
+  put(leadingSpace ? " OPTIONS (" : "OPTIONS (");
+  separated(options, [&](const auto &option) {
+    using Action = PgForeignOptionAction;
+    switch (option.action) {
+    case Action::Implicit: break;
+    case Action::Add: put("ADD "); break;
+    case Action::Set: put("SET "); break;
+    case Action::Drop: put("DROP "); break;
+    }
+    identifier(option.name);
+    if (option.value) {
+      put(" ");
+      literal(*option.value);
+    }
+  });
+  put(")");
+}
+
+void Printer::postgresForeignData(const ModelStatement &q) {
+  if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !q.postgresForeignData)
+    fail("foreign-data commands require PostgreSQL wrapper and connection semantics");
+  using Action = PgForeignDataAction;
+  using Object = PgForeignDataObject;
+  using Filter = PgForeignTableFilter;
+  const auto &command = *q.postgresForeignData;
+  const auto id = [&](const auto &value) {
+    if (!value) fail("missing PostgreSQL foreign-data identifier", DiagnosticCode::InvalidQueryShape);
+    identifier(*value);
+  };
+  const auto principal = [&](const auto &role) {
+    if (!role) fail("missing foreign-data role", DiagnosticCode::InvalidQueryShape);
+    if (role->kind == PgRoleReferenceKind::Named) id(role->name);
+    else if (const auto spelling = postgresRoleReferenceName(role->kind); !spelling.empty()) put(spelling);
+    else fail("unknown foreign-data role", DiagnosticCode::InvalidQueryShape);
+  };
+  if (command.action == Action::Import) {
+    put("IMPORT FOREIGN SCHEMA ");
+    id(command.name);
+    if (command.filter != Filter::All) {
+      put(command.filter == Filter::Limit ? " LIMIT TO (" : " EXCEPT (");
+      separated(command.tables, [&](const auto &entry) { identifier(entry); });
+      put(")");
+    }
+    put(" FROM SERVER ");
+    id(command.server);
+    put(" INTO ");
+    id(command.namespaceTarget);
+    postgresForeignOptions(command.options);
+    return;
+  }
+  const bool creating = command.action == Action::Create;
+  const bool dropping = command.action == Action::Drop;
+  put(creating ? "CREATE " : dropping ? "DROP " : "ALTER ");
+  switch (command.object) {
+  case Object::Wrapper: put("FOREIGN DATA WRAPPER "); break;
+  case Object::Server: put("SERVER "); break;
+  case Object::UserMapping: put("USER MAPPING "); break;
+  case Object::Schema: fail("invalid foreign-data command", DiagnosticCode::InvalidQueryShape);
+  }
+  if (command.guarded) put(creating ? "IF NOT EXISTS " : "IF EXISTS ");
+  if (command.object == Object::UserMapping) {
+    put("FOR ");
+    principal(command.principal);
+    put(" SERVER ");
+    id(command.server);
+  } else {
+    id(command.name);
+  }
+  if (dropping) {
+    if (command.dropBehavior == DropBehavior::Cascade) put(" CASCADE");
+    else if (command.dropBehavior == DropBehavior::Restrict) put(" RESTRICT");
+    return;
+  }
+  if (command.owner) {
+    put(" OWNER TO ");
+    principal(command.owner);
+    return;
+  }
+  if (command.rename) {
+    put(" RENAME TO ");
+    id(command.rename);
+    return;
+  }
+  if (command.serverType) {
+    put(" TYPE ");
+    literal(*command.serverType);
+  }
+  if (command.setVersion) {
+    put(" VERSION ");
+    if (command.serverVersion) literal(*command.serverVersion);
+    else put("NULL");
+  }
+  if (command.wrapper) {
+    put(" FOREIGN DATA WRAPPER ");
+    id(command.wrapper);
+  }
+  const auto callback = [&](std::string_view kind, const auto &function) {
+    if (!function) return;
+    put(function->empty() ? " NO " : " ");
+    put(kind);
+    if (!function->empty()) {
+      put(" ");
+      name(*function);
+    }
+  };
+  callback("HANDLER", command.handler);
+  callback("VALIDATOR", command.validator);
+  callback("CONNECTION", command.connection);
+  postgresForeignOptions(command.options);
+}
+
 void Printer::postgresRole(const ModelStatement &q) {
   if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !q.postgresRole)
     fail("role administration requires PostgreSQL cluster role and authentication semantics");
@@ -7825,6 +7946,12 @@ void Printer::ddl(const ModelStatement &q) {
   auto object = [&] {
     if (d.object == ObjectKind::TableGroup && dialect != Dialect::OceanBase)
       fail("target does not support OceanBase TABLEGROUP");
+    if (d.postgresForeignTable) {
+      if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None ||
+          d.object != ObjectKind::Table)
+        fail("foreign tables require PostgreSQL remote table and constraint semantics");
+      put("FOREIGN ");
+    }
     put(objectKindName(d.object));
   };
   auto behavior = [&](DropBehavior b) {
@@ -7978,6 +8105,19 @@ void Printer::ddl(const ModelStatement &q) {
         put(")");
       }
       if (link) postgresPartitionBounds(q, *link->bounds);
+      if (d.postgresForeignTable) {
+        const auto &foreign = *d.postgresForeignTable;
+        if (!foreign.server || q.source || d.postgresPartition)
+          fail("invalid foreign table model", DiagnosticCode::InvalidQueryShape);
+        if (!foreign.parents.empty()) {
+          put(" INHERITS (");
+          separated(foreign.parents, [&](const auto &parent) { name(parent); });
+          put(")");
+        }
+        put(" SERVER ");
+        identifier(*foreign.server);
+        postgresForeignOptions(foreign.options);
+      }
       if (d.postgresPartition) {
         if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None)
           fail("table partition keys require the native PostgreSQL partitioning strategy");
@@ -8253,6 +8393,15 @@ void Printer::ddl(const ModelStatement &q) {
     if (!d.actions.empty()) put(" ");
     separated(d.actions, [&](const auto &a) {
       switch (a.kind) {
+      case AlterKind::PostgresForeignOptions:
+        if (!d.postgresForeignTable || a.postgresForeignOptions.empty())
+          fail("OPTIONS requires a foreign table", DiagnosticCode::InvalidQueryShape);
+        if (a.name) {
+          put("ALTER COLUMN ");
+          identifier(*a.name);
+        }
+        postgresForeignOptions(a.postgresForeignOptions, a.name.has_value());
+        break;
       case AlterKind::PostgresTriggerMode:
       case AlterKind::PostgresRuleMode:
         if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None)

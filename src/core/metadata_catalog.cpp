@@ -236,7 +236,8 @@ MetadataCatalog::listObjects(const sql::compiler::NameResolutionContext &ctx,
   using K=sql::compiler::CatalogObjectKind;
   static const std::map<K,QString> kinds={{K::Database,"database"},{K::Schema,"schema"},{K::Index,"index"},
     {K::Sequence,"sequence"},{K::Trigger,"trigger"},{K::Type,"type"},{K::Synonym,"synonym"},
-    {K::Package,"package"},{K::Event,"event"},{K::Statistic,"statistic"},{K::DatabaseLink,"databaseLink"}};
+    {K::Package,"package"},{K::Event,"event"},{K::Statistic,"statistic"},{K::DatabaseLink,"databaseLink"},
+    {K::ForeignDataWrapper,"foreignDataWrapper"},{K::ForeignServer,"foreignServer"}};
   std::vector<sql::compiler::CatalogObjectDefinition> out;
   if(!snapshot_ || snapshot_->invalidated || ctx.database!=snapshot_->database.toStdString())return out;
   auto found=kinds.find(kind);if(found==kinds.end())return out;
@@ -293,6 +294,8 @@ MetadataCatalog::matchingRelations(const sql::compiler::NameResolutionContext &c
     if (accept && !accept(t.database,t.schema,t.name,t.kind)) continue;
     t.complete = snapshot_->columnsComplete;
     t.arityKnown = t.complete;
+    if (usesNativePostgres(snapshot_->driver) && o.kind == "table" && o.type == "foreign table")
+      t.postgresForeignServer = std::string{};
     out.push_back(std::move(t));
   }
   return out;
@@ -394,6 +397,8 @@ MetadataCatalog::findTable(const sql::compiler::NameResolutionContext &ctx,
                      : sql::compiler::ObjectKind::Table;
     table.complete = snapshot_->columnsComplete;
     table.arityKnown = snapshot_->columnsComplete;
+    if (usesNativePostgres(snapshot_->driver) && object.kind == "table" && object.type == "foreign table")
+      table.postgresForeignServer = std::string{};
     table.noDescendantsKnown = object.noDescendantsKnown && object.kind == "table";
     table.rowSecurityDisabledKnown = object.rowSecurityDisabledKnown && object.kind == "table";
     for (const auto &column : object.columns) {

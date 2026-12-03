@@ -152,6 +152,7 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
     out.collation = qualified(col.collation);
     out.characterSet = qualified(col.characterSet);
     out.comment = col.comment;
+    out.postgresForeignOptions = col.postgresForeignOptions;
     for (const auto &k : col.constraints)
       out.constraints.push_back(constraint(k));
     out.origin = col.origin;
@@ -161,6 +162,14 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
   out.object = in.object;
   out.mysqlAlterDirectives = in.mysqlAlterDirectives;
   out.name = qualified(in.name);
+  if (in.postgresForeignTable) {
+    auto table = std::make_shared<BasicPgForeignTable<std::string, std::vector<std::string>>>();
+    if (in.postgresForeignTable->server) table->server = name(*in.postgresForeignTable->server);
+    for (const auto &parent : in.postgresForeignTable->parents)
+      table->parents.push_back(qualified(parent));
+    table->options = in.postgresForeignTable->options;
+    out.postgresForeignTable = std::move(table);
+  }
   out.indexedTable = qualified(in.indexedTable);
   if (in.sqlServerAlterIndex) {
     auto alteration = std::make_shared<SqlServerAlterIndex>(*in.sqlServerAlterIndex);
@@ -232,6 +241,7 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
     action.fireMode = a.fireMode;
     action.triggerSelector = a.triggerSelector;
     action.replicaIdentity = a.replicaIdentity;
+    action.postgresForeignOptions = a.postgresForeignOptions;
     action.value = id(a.value);
     action.defaultParenthesized = a.defaultParenthesized;
     action.nullable = a.nullable;

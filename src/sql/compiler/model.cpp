@@ -413,6 +413,34 @@ public:
       m.oracleStorage = std::move(storage);
       m.transactionEffect = TransactionEffect::ImplicitCommit;
     }
+    if (s.postgresForeignData) {
+      const auto &source = *s.postgresForeignData;
+      auto data = std::make_shared<ModelPgForeignData>();
+      static_cast<PgForeignDataOptions &>(*data) = source;
+      const auto name = [&](const auto &value) -> std::optional<std::string> {
+        return value ? std::optional<std::string>{identifier(c, *value)} : std::nullopt;
+      };
+      const auto role = [&](const auto &value) -> std::optional<BasicPgRoleReference<std::string>> {
+        return value ? std::optional{BasicPgRoleReference<std::string>{value->kind, name(value->name), value->origin}}
+                     : std::nullopt;
+      };
+      const auto callback = [&](const auto &value) -> std::optional<std::vector<std::string>> {
+        return value ? std::optional{qualified(c, *value)} : std::nullopt;
+      };
+      data->name = name(source.name);
+      data->server = name(source.server);
+      data->wrapper = name(source.wrapper);
+      data->namespaceTarget = name(source.namespaceTarget);
+      data->rename = name(source.rename);
+      data->principal = role(source.principal);
+      data->owner = role(source.owner);
+      data->handler = callback(source.handler);
+      data->validator = callback(source.validator);
+      data->connection = callback(source.connection);
+      for (const auto &table : source.tables) data->tables.push_back(identifier(c, table));
+      m.postgresForeignData = std::move(data);
+      m.transactionEffect = TransactionEffect::TransactionalDdl;
+    }
     if (s.oracleDatabaseLink) {
       const auto &syntax = *s.oracleDatabaseLink;
       auto link = std::make_shared<ModelOracleDatabaseLink>();

@@ -131,7 +131,8 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
              "JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid AND a.attnum=k.attnum "
              "WHERE pk.conrelid=c.oid AND pk.contype='p' AND pk.convalidated AND NOT pk.condeferrable "
              "AND i.indisvalid AND i.indisready AND i.indimmediate),"
-             "CASE WHEN c.relkind='r' AND NOT c.relrowsecurity THEN 1 ELSE 0 END "
+             "CASE WHEN c.relkind='r' AND NOT c.relrowsecurity THEN 1 ELSE 0 END,"
+             "CASE WHEN c.relkind='f' THEN 1 ELSE 0 END "
              "FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind "
              "IN('r','p','v','m','f') AND " +
              filter +
@@ -352,6 +353,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
       o.noDescendantsKnown = row[4].toInt() == 1;
       o.primaryKey = metadata_detail::decodePrimaryKey(row[5].toString());
       o.rowSecurityDisabledKnown = row.size() >= 7 && row[6].toInt() == 1;
+      if (row.size() >= 8 && row[7].toInt() == 1) o.type = "foreign table";
     }
     relations.insert({o.schema, o.name}, out.objects.size());
     out.objects << o;
@@ -558,6 +560,13 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
       "SELECT s.name COLLATE DATABASE_DEFAULT,i.name COLLATE DATABASE_DEFAULT,'index',o.name COLLATE DATABASE_DEFAULT,CONCAT(o.object_id,':',i.index_id) FROM sys.indexes i JOIN sys.objects o ON o.object_id=i.object_id JOIN sys.schemas s ON s.schema_id=o.schema_id WHERE i.name IS NOT NULL AND o.is_ms_shipped=0 AND i.is_disabled=0 AND i.is_hypothetical=0 UNION ALL "
       "SELECT s.name COLLATE DATABASE_DEFAULT,o.name COLLATE DATABASE_DEFAULT,CASE o.type WHEN 'SO' THEN 'sequence' WHEN 'SN' THEN 'synonym' ELSE 'trigger' END,'',CONVERT(nvarchar(20),o.object_id) FROM sys.objects o JOIN sys.schemas s ON s.schema_id=o.schema_id WHERE o.type IN('SO','SN','TR','TA') AND o.is_ms_shipped=0 UNION ALL "
       "SELECT s.name COLLATE DATABASE_DEFAULT,t.name COLLATE DATABASE_DEFAULT,'type','',CONVERT(nvarchar(20),t.user_type_id) FROM sys.types t JOIN sys.schemas s ON s.schema_id=t.schema_id WHERE t.is_user_defined=1";
+  }
+  if (p.driver == DatabaseKind::PostgreSQL) {
+    extraObjects +=
+      " UNION ALL SELECT '',fdwname,'foreignDataWrapper','PostgreSQL foreign-data wrapper',oid::text"
+      " FROM pg_catalog.pg_foreign_data_wrapper WHERE pg_catalog.has_foreign_data_wrapper_privilege(oid,'USAGE')"
+      " UNION ALL SELECT '',srvname,'foreignServer','PostgreSQL foreign server',oid::text"
+      " FROM pg_catalog.pg_foreign_server WHERE pg_catalog.has_server_privilege(oid,'USAGE')";
   }
   if(!extraObjects.isEmpty() && elapsed.elapsed()<12000 && out.objects.size()<20000 && !cancel->load()) {
     try {

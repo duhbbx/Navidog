@@ -475,6 +475,52 @@ int main() {
     }
 
     {
+      constexpr auto pg = Dialect::PostgreSQL;
+      ConversionOptions options;
+      options.language.postgresMajor = 19;
+      const std::string script = "CREATE FOREIGN DATA WRAPPER adapter NO HANDLER NO CONNECTION; "
+          "CREATE SERVER reports FOREIGN DATA WRAPPER adapter OPTIONS (host 'FixtureHost'); "
+          "CREATE USER MAPPING FOR CURRENT_USER SERVER reports OPTIONS (password 'FixturePassword'); "
+          "CREATE FOREIGN TABLE remote_orders (id int OPTIONS (column_name 'FixtureColumn')) "
+          "SERVER reports OPTIONS (table_name 'FixtureName'); "
+          "ALTER FOREIGN TABLE remote_orders OPTIONS (SET table_name 'FixtureRenamed'); "
+          "SELECT id FROM remote_orders;";
+      const auto parsed = compile(pg, script, options.language);
+      require(parsed->ok(), "foreign-data script failed to compile");
+      const auto &table = parsed->model.queries.back().tables.front();
+      require(table.definition && table.definition->postgresForeignServer == "reports",
+              "foreign table lost its server identity during local name resolution");
+      for (const auto &dump : {dumpAST(*parsed), dumpModel(*parsed)}) {
+        require(dump.find("postgresForeignData") != std::string::npos &&
+                    dump.find("postgresForeignTable") != std::string::npos &&
+                    dump.find("FixtureHost") == std::string::npos && dump.find("FixturePassword") == std::string::npos &&
+                    dump.find("FixtureColumn") == std::string::npos && dump.find("FixtureName") == std::string::npos &&
+                    dump.find("FixtureRenamed") == std::string::npos,
+                "foreign-data AST or model dump exposed private option values");
+      }
+      const auto generated = good(pg, pg, script, options);
+      require(generated.sql.find("ALTER FOREIGN TABLE \"remote_orders\" OPTIONS (SET") != std::string::npos &&
+                  generated.sql.find("FixturePassword") != std::string::npos &&
+                  checkSqlScript(pg, generated.sql, options.language).ok(),
+              "foreign-data SQL generation changed its table options or deployment");
+      bad(pg, Dialect::MySQL, script, options);
+      MemoryCatalog catalog;
+      TableDefinition remote{"app", "public", "remote_orders", {{"id", ValueType::Integer}}};
+      remote.postgresForeignServer = "reports";
+      catalog.tables.push_back(std::move(remote));
+      options.catalog = &catalog;
+      options.names = {"app", "public", pg};
+      bad(pg, Dialect::MySQL, "SELECT id FROM remote_orders;", options);
+      const auto malformed = outlineSql(pg, "CREATE USER MAPPING FOR CURRENT_USER SERVER reports OPTIONS (password 'secret',);");
+      require(malformed.roots.size() == 1 && malformed.roots.front().label.find("secret") == std::string::npos,
+              "outline of an invalid foreign-data command exposed credentials");
+      options.targetLanguage.emplace().postgresMajor = 18;
+      const auto older = convertSql(pg, pg, "CREATE FOREIGN DATA WRAPPER adapter NO CONNECTION;", options);
+      require(!older.ok() && older.diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
+              "CONNECTION callback was emitted for an older PostgreSQL server");
+    }
+
+    {
       constexpr auto oracle = Dialect::Oracle;
       ConversionOptions options;
       options.language.oracleMajor = 23;

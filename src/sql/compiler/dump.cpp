@@ -1896,6 +1896,57 @@ void postgresRoleJson(std::ostream &out, const std::shared_ptr<const BasicPgRole
   }
   out << "]}";
 }
+template<class Command, class WriteName, class WriteNames>
+void postgresForeignDataJson(std::ostream &out, const std::shared_ptr<const Command> &command,
+                             WriteName writeName, WriteNames writeNames) {
+  if (!command) return;
+  out << ",\"postgresForeignData\":{\"action\":" << int(command->action)
+      << ",\"object\":" << int(command->object)
+      << ",\"guarded\":" << (command->guarded ? "true" : "false")
+      << ",\"dropBehavior\":" << int(command->dropBehavior) << ",\"filter\":" << int(command->filter)
+      << ",\"setVersion\":" << (command->setVersion ? "true" : "false");
+  const auto field = [&](const char *key, const auto &value, auto write) {
+    if (!value) return;
+    out << ',' << json(key) << ':';
+    write(*value);
+  };
+  for (const auto item : {std::pair{"name", &command->name}, {"server", &command->server},
+                          {"wrapper", &command->wrapper}, {"rename", &command->rename},
+                          {"namespaceTarget", &command->namespaceTarget}})
+    field(item.first, *item.second, writeName);
+  for (const auto item : {std::pair{"handler", &command->handler}, {"validator", &command->validator},
+                          {"connection", &command->connection}})
+    field(item.first, *item.second, writeNames);
+  const auto role = [&](const auto &reference) {
+    out << "{\"kind\":" << int(reference.kind);
+    field("name", reference.name, writeName);
+    out << '}';
+  };
+  field("principal", command->principal, role);
+  field("owner", command->owner, role);
+  if (!command->tables.empty()) {
+    out << ",\"tables\":[";
+    for (std::size_t i = 0; i < command->tables.size(); ++i) {
+      if (i) out << ',';
+      writeName(command->tables[i]);
+    }
+    out << ']';
+  }
+  field("serverType", command->serverType, [&](const auto &value) { out << json(value); });
+  field("serverVersion", command->serverVersion, [&](const auto &value) { out << json(value); });
+  if (!command->options.empty()) {
+    out << ",\"options\":[";
+    for (std::size_t i = 0; i < command->options.size(); ++i) {
+      if (i) out << ',';
+      const auto &option = command->options[i];
+      out << "{\"action\":" << int(option.action) << ",\"name\":" << json(option.name);
+      if (option.value) out << ",\"value\":\"[redacted]\"";
+      out << '}';
+    }
+    out << ']';
+  }
+  out << '}';
+}
 template<class Qualified, class WriteNames>
 void oracleSynonymJson(std::ostream &out, const std::shared_ptr<const BasicOracleSynonym<Qualified>> &synonym,
                        WriteNames writeNames) {
@@ -3052,6 +3103,9 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   postgresSearchPathJson(out, s.postgresSearchPath.get());
   postgresRuntimeSettingJson(out, s.postgresRuntimeSetting.get());
   postgresRoleJson(out, s.postgresRole, [&](const auto &part) { namePartJson(out, c, part); });
+  postgresForeignDataJson(out, s.postgresForeignData,
+                          [&](const auto &n) { out << json(c.ast.identifier(n.identifier)); },
+                          [&](const auto &n) { names(out, c, n); });
   oracleSynonymJson(out, s.oracleSynonym, [&](const auto &q) { names(out, c, q); });
   oracleDatabaseLinkJson(out, s.oracleDatabaseLink,
                          [&](const auto &n) { out << json(c.ast.identifier(n.identifier)); },
@@ -3375,6 +3429,8 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     postgresSearchPathJson(out, m.postgresSearchPath.get());
     postgresRuntimeSettingJson(out, m.postgresRuntimeSetting.get());
     postgresRoleJson(out, m.postgresRole, [&](const auto &name) { out << json(name); });
+    postgresForeignDataJson(out, m.postgresForeignData, [&](const auto &n) { out << json(n); },
+                            [&](const auto &n) { strings(out, n); });
     oracleSynonymJson(out, m.oracleSynonym, [&](const auto &q) { strings(out, q); });
     oracleDatabaseLinkJson(out, m.oracleDatabaseLink, [&](const auto &n) { out << json(n); },
                            [&](const auto &n) { strings(out, n); });

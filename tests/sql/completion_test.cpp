@@ -105,6 +105,23 @@ int main() {
     }
     {
       constexpr auto pg = Dialect::PostgreSQL;
+      expect(complete(pg, "CREATE FOREIGN D|"), "DATA WRAPPER", CompletionKind::Keyword);
+      const std::string setup = "CREATE FOREIGN DATA WRAPPER remote_wrapper; "
+          "CREATE SERVER lookup_srv FOREIGN DATA WRAPPER remote_wrapper; "
+          "CREATE FOREIGN TABLE external_orders (item_id bigint) SERVER lookup_srv; ";
+      expect(complete(pg, setup + "CREATE SERVER other FOREIGN DATA WRAPPER remote_wr|;"),
+             "remote_wrapper", CompletionKind::Keyword);
+      expect(complete(pg, setup + "IMPORT FOREIGN SCHEMA upstream FROM SERVER lookup_| INTO public;"),
+             "lookup_srv", CompletionKind::Keyword);
+      expect(complete(pg, setup + "CREATE FOREIGN TABLE other(id int) SERVER lookup_|;"),
+             "lookup_srv", CompletionKind::Keyword);
+      expect(complete(pg, setup + "SELECT i| FROM external_orders;"), "item_id", CompletionKind::Column);
+      check(!find(complete(pg, setup + "DROP SERVER lookup_srv CASCADE; ALTER SERVER lookup_|"),
+                  "lookup_srv", CompletionKind::Keyword), "dropped foreign server was offered for completion");
+    }
+
+    {
+      constexpr auto pg = Dialect::PostgreSQL;
       expect(complete(pg, "SELECT RANDOM(mi|)"), "min", CompletionKind::RoutineParameter);
       expect(complete(pg, "SELECT RANDOM(10, ma|)"), "max", CompletionKind::RoutineParameter);
       expect(complete(pg, "SELECT RANDOM_NORMAL(std|)"), "stddev", CompletionKind::RoutineParameter);

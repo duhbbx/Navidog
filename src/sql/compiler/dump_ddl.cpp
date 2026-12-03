@@ -412,11 +412,27 @@ public:
     range(k.origin);
     out << '}';
   }
+  void postgresForeignOptions(const std::vector<PgForeignOption> &options) {
+    if (options.empty()) return;
+    key("options");
+    out << '[';
+    for (std::size_t i = 0; i < options.size(); ++i) {
+      if (i) out << ',';
+      const auto &option = options[i];
+      out << "{\"action\":" << int(option.action);
+      key("name");
+      value(option.name);
+      if (option.value) out << ",\"value\":\"[redacted]\"";
+      out << '}';
+    }
+    out << ']';
+  }
   template <class N, class Q> void column(const BasicColumnSpec<N, Q> &col) {
     out << "{\"name\":";
     value(col.name);
     key("type");
     type(col.type);
+    postgresForeignOptions(col.postgresForeignOptions);
     key("nullable");
     value(col.nullable);
     key("default");
@@ -640,6 +656,7 @@ public:
         if (a.kind == AlterKind::PostgresTriggerMode)
           out << ",\"triggerSelector\":" << int(a.triggerSelector);
       }
+      postgresForeignOptions(a.postgresForeignOptions);
       if (a.kind == AlterKind::PostgresReplicaIdentity)
         out << ",\"replicaIdentity\":" << int(a.replicaIdentity);
       key("name");
@@ -979,6 +996,21 @@ public:
     value(d.onCommit);
     key("viewCheck");
     value(d.viewCheck);
+    if (d.postgresForeignTable) {
+      const auto &table = *d.postgresForeignTable;
+      key("postgresForeignTable");
+      out << "{\"server\":";
+      value(table.server);
+      key("parents");
+      out << '[';
+      for (std::size_t i = 0; i < table.parents.size(); ++i) {
+        if (i) out << ',';
+        list(table.parents[i]);
+      }
+      out << ']';
+      postgresForeignOptions(table.options);
+      out << '}';
+    }
     if (d.postgresNamespace) {
       const auto &ns = *d.postgresNamespace;
       key("postgresNamespace");

@@ -904,7 +904,7 @@ enum class StatementKind {
   SqlServerAssignScalar,
   PostgresRole,
   OracleSynonym, MySqlAccount, MySqlReplication, OracleStorage, PostgresReindex, PostgresPublication, PostgresSubscription,
-  OracleDatabaseLink
+  OracleDatabaseLink, PostgresForeignData
 };
 
 enum class SqlServerSetOption {
@@ -1816,7 +1816,7 @@ enum class AlterKind {
   DropGenerationExpression,
   PostgresTriggerMode,
   PostgresRuleMode,
-  PostgresReplicaIdentity
+  PostgresReplicaIdentity, PostgresForeignOptions
 };
 enum class PgTableFireMode { Origin, Disabled, Replica, Always };
 enum class PgTriggerSelector { Named, All, User };
@@ -2092,6 +2092,13 @@ template<class Name, class Qualified> struct BasicPostgresJsonTable {
   std::vector<std::size_t> argumentTables;
   PostgresJsonBehavior onError;
 };
+enum class PgForeignOptionAction { Implicit, Add, Set, Drop };
+struct PgForeignOption {
+  PgForeignOptionAction action = PgForeignOptionAction::Implicit;
+  std::string name;
+  std::optional<std::string> value;
+  SourceRange origin;
+};
 template <class Name, class Qualified> struct BasicColumnSpec {
   Name name;
   BasicTypeSpec<Qualified> type;
@@ -2102,6 +2109,7 @@ template <class Name, class Qualified> struct BasicColumnSpec {
   std::optional<AutoRandom> autoRandom;
   bool stored = false, defaultParenthesized = false;
   Qualified collation, characterSet;
+  std::vector<PgForeignOption> postgresForeignOptions;
   std::optional<std::string> comment;
   std::vector<BasicConstraint<Name, Qualified>> constraints;
   SourceRange origin;
@@ -2145,6 +2153,7 @@ template <class Name, class Qualified> struct BasicAlterAction {
   PgTableFireMode fireMode = PgTableFireMode::Origin;
   PgTriggerSelector triggerSelector = PgTriggerSelector::Named;
   PgReplicaIdentity replicaIdentity = PgReplicaIdentity::Default;
+  std::vector<PgForeignOption> postgresForeignOptions;
   std::optional<BasicTypeSpec<Qualified>> type;
   ExprId value = 0;
   bool defaultParenthesized = false;
@@ -2318,6 +2327,31 @@ template<class Name> struct BasicPgRoleReference {
   PgRoleReferenceKind kind = PgRoleReferenceKind::Named;
   std::optional<Name> name;
   SourceRange origin;
+};
+enum class PgForeignDataAction { Create, Alter, Drop, Import };
+enum class PgForeignDataObject { Wrapper, Server, UserMapping, Schema };
+enum class PgForeignTableFilter { All, Limit, Exclude };
+struct PgForeignDataOptions {
+  PgForeignDataAction action = PgForeignDataAction::Create;
+  PgForeignDataObject object = PgForeignDataObject::Wrapper;
+  bool guarded = false, setVersion = false;
+  DropBehavior dropBehavior = DropBehavior::Default;
+  PgForeignTableFilter filter = PgForeignTableFilter::All;
+  std::optional<std::string> serverType, serverVersion;
+  std::vector<PgForeignOption> options;
+};
+template<class Name, class Qualified> struct BasicPgForeignData : PgForeignDataOptions {
+  std::optional<Name> name, server, wrapper, namespaceTarget, rename;
+  std::optional<BasicPgRoleReference<Name>> principal, owner;
+  std::vector<Name> tables;
+  std::optional<Qualified> handler, validator, connection;
+};
+using PgForeignDataSyntax = BasicPgForeignData<NamePart, QualifiedName>;
+using ModelPgForeignData = BasicPgForeignData<std::string, std::vector<std::string>>;
+template<class Name, class Qualified> struct BasicPgForeignTable {
+  std::optional<Name> server; // DROP FOREIGN TABLE has no server clause.
+  std::vector<Qualified> parents;
+  std::vector<PgForeignOption> options;
 };
 enum class PgPublicationAction { Create, Add, SetMembers, Remove, SetOptions, Owner, Rename, Drop };
 enum class PgPublicationMemberKind { Table, Schema, CurrentSchema };
@@ -2762,6 +2796,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<MySqlViewOptions> mysqlViewOptions;
   std::shared_ptr<const BasicOracleView<Name>> oracleView;
   std::shared_ptr<const BasicPgNamespace<Name>> postgresNamespace;
+  std::shared_ptr<const BasicPgForeignTable<Name, Qualified>> postgresForeignTable;
   std::vector<SqlServerViewAttribute> sqlServerViewAttributes;
   bool sqlServerCreateOrAlter = false;
   std::optional<MySqlLoadableFunction> mysqlLoadableFunction;
@@ -2902,6 +2937,7 @@ struct Statement {
   std::shared_ptr<const PgRoleSyntax> postgresRole = {};
   std::shared_ptr<const OracleSynonymSyntax> oracleSynonym = {};
   std::shared_ptr<const OracleDatabaseLinkSyntax> oracleDatabaseLink = {};
+  std::shared_ptr<const PgForeignDataSyntax> postgresForeignData = {};
   std::shared_ptr<const OracleStorageSyntax> oracleStorage = {};
   std::shared_ptr<const PgWalWait> postgresWalWait = {};
   std::shared_ptr<const PgRepackSyntax> postgresRepack = {};
@@ -3066,6 +3102,8 @@ struct TableDefinition {
   std::shared_ptr<const std::vector<PostgresTemporalKeyDefinition>> postgresTemporalKeys = {};
   bool postgresTemporalKeysComplete = false;
   std::optional<bool> postgresUnlogged, postgresPartitionChild;
+  // An empty value identifies a foreign table whose server name is unknown.
+  std::optional<std::string> postgresForeignServer;
 };
 struct ProceduralRecordField {
   std::shared_ptr<const TableDefinition> owner, nested;
@@ -3154,7 +3192,7 @@ bool oraclePackagedRoutineMatches(const NameResolutionContext &, const RoutineDe
 // negative existence proofs. Entries do not imply a live server connection.
 enum class CatalogObjectKind { Database, Schema, Table, View, MaterializedView,
   Index, Sequence, Trigger, Function, Procedure, Type, Synonym, Package, Event, Statistic, Role, MySqlAccount,
-  Publication, Subscription, DatabaseLink };
+  Publication, Subscription, DatabaseLink, ForeignDataWrapper, ForeignServer };
 enum class PgPublicationScope { Empty, Explicit, AllTables, AllSequences, AllTablesAndSequences };
 struct PgSubscriptionState {
   std::optional<bool> enabled, hasSlot;
@@ -3481,6 +3519,7 @@ struct ModelStatement {
   std::shared_ptr<const ModelPgRole> postgresRole = {};
   std::shared_ptr<const ModelOracleSynonym> oracleSynonym = {};
   std::shared_ptr<const ModelOracleDatabaseLink> oracleDatabaseLink = {};
+  std::shared_ptr<const ModelPgForeignData> postgresForeignData = {};
   std::shared_ptr<const ModelOracleStorage> oracleStorage = {};
   std::shared_ptr<const PgWalWait> postgresWalWait = {};
   std::shared_ptr<const ModelPgRepack> postgresRepack = {};

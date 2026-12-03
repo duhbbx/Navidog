@@ -1581,7 +1581,8 @@ FormatResult runFormat(Dialect dialect, std::string source,
           const auto token = tokenAt(statement.mySqlDelayed->begin);
           if (token != tokens.end() && token->is("DELAYED")) token->contextualKeyword = true;
         }
-        if (statement.oracleStorage || statement.oracleDatabaseLink || statement.mySqlAccount ||
+        if (statement.oracleStorage || statement.oracleDatabaseLink || statement.postgresForeignData ||
+            (statement.ddl && statement.ddl->postgresForeignTable) || statement.mySqlAccount ||
             (statement.mySqlReplication && statement.arguments.empty()))
           for (auto token = tokenAt(statement.range.begin);
                token != tokens.end() && token->range.begin < statement.range.end; ++token)

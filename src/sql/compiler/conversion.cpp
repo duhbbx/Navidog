@@ -1399,6 +1399,15 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         errors.push_back({DiagnosticCode::UnsupportedVersion, q.origin,
                           "guarded tablespace DDL requires an Oracle 19.28 or 23ai target"});
     }
+    if (q.postgresForeignData) {
+      if (source != target)
+        issue(errors, q.origin, "PostgreSQL foreign-data commands need explicit remote server, credential and wrapper mappings");
+      else if (q.postgresForeignData->connection && !targetLanguage.postgresAtLeast(19))
+        errors.push_back({DiagnosticCode::UnsupportedVersion, q.origin,
+                          "foreign-data CONNECTION functions require a PostgreSQL 19 target"});
+    }
+    if (q.ddl && q.ddl->postgresForeignTable && source != target)
+      issue(errors, q.origin, "PostgreSQL foreign tables require explicit remote connection and table mappings");
     if (q.oracleDatabaseLink) {
       if (source != target)
         issue(errors, q.origin, "Oracle database links require explicit remote connection and credential mappings");
@@ -2066,6 +2075,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       issue(errors, q.targetReference->sqlServerHints.front().origin,
             "SQL Server target hints require native locking and access-path semantics");
     for (auto &t : q.tables) {
+      if (source != target && t.definition && t.definition->postgresForeignServer)
+        issue(errors, t.sourceNameOrigin, "PostgreSQL foreign table references require an explicit target mapping");
       if (source != target && t.oracleDatabaseLink)
         issue(errors, t.oracleDatabaseLink->origin, "Oracle remote relations require a target database link mapping");
       if (source != target && t.oracleSynonym != OracleSynonymResolution::None)

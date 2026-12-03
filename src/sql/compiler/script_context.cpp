@@ -54,6 +54,7 @@ struct ScriptContext::Impl {
   using Objects = std::map<ObjectKey, std::optional<CatalogObjectDefinition>>;
   using PgSchemaOrigins = std::map<Key, std::optional<std::string>>;
   using PgRoutineSchemas = std::map<std::size_t, std::optional<std::string>>;
+  using PgForeignImports = std::map<Key, bool>;
   template<class Map>
   using UndoLog = std::vector<std::pair<typename Map::key_type,
                                        std::optional<typename Map::mapped_type>>>;
@@ -64,11 +65,13 @@ struct ScriptContext::Impl {
   Objects objects;
   PgSchemaOrigins pgSchemaOrigins;
   PgRoutineSchemas pgRoutineSchemas;
+  PgForeignImports pgForeignImports;
   bool inheritedMySqlAccounts = true;
   UndoLog<Relations> relationUndo;
   UndoLog<Objects> objectUndo;
   UndoLog<PgSchemaOrigins> pgSchemaUndo;
   UndoLog<PgRoutineSchemas> pgRoutineSchemaUndo;
+  UndoLog<PgForeignImports> pgForeignImportUndo;
   struct PgPathState {
     std::shared_ptr<const std::vector<PgSearchPathEntry>> entries;
     bool unknown = false;
@@ -76,7 +79,8 @@ struct ScriptContext::Impl {
   PgPathState pgSessionPath, pgEffectivePath;
   bool pgSessionPrincipalUnknown = false, pgEffectivePrincipalUnknown = false;
   struct Checkpoint {
-    std::size_t relationEdits, objectEdits, pgSchemaEdits, pgRoutineSchemaEdits, routines, bytes, cursorGeneration;
+    std::size_t relationEdits, objectEdits, pgSchemaEdits, pgRoutineSchemaEdits, pgForeignImportEdits;
+    std::size_t routines, bytes, cursorGeneration;
     PgPathState pgSessionPath, pgEffectivePath;
     bool pgSessionPrincipalUnknown, pgEffectivePrincipalUnknown, inherited;
   };
@@ -135,6 +139,7 @@ struct ScriptContext::Impl {
   }
   Checkpoint checkpoint() const {
     return {relationUndo.size(), objectUndo.size(), pgSchemaUndo.size(), pgRoutineSchemaUndo.size(),
+            pgForeignImportUndo.size(),
             routines.size(), bytes, cursorGeneration,
             pgSessionPath, pgEffectivePath, pgSessionPrincipalUnknown, pgEffectivePrincipalUnknown, inherited};
   }
@@ -149,6 +154,7 @@ struct ScriptContext::Impl {
     rewind(objects, objectUndo, state.objectEdits);
     rewind(pgSchemaOrigins, pgSchemaUndo, state.pgSchemaEdits);
     rewind(pgRoutineSchemas, pgRoutineSchemaUndo, state.pgRoutineSchemaEdits);
+    rewind(pgForeignImports, pgForeignImportUndo, state.pgForeignImportEdits);
     routines.resize(state.routines);
     bytes = state.bytes;
     pgSessionPath = std::move(state.pgSessionPath);
@@ -170,6 +176,7 @@ struct ScriptContext::Impl {
     objectUndo.clear();
     pgSchemaUndo.clear();
     pgRoutineSchemaUndo.clear();
+    pgForeignImportUndo.clear();
     startsWithSavepoint = false;
   }
   void clearDeclarations(bool keepMySqlAccounts = false) {
@@ -181,6 +188,7 @@ struct ScriptContext::Impl {
     staleOracleSignatures.clear();
     pgSchemaOrigins.clear();
     pgRoutineSchemas.clear();
+    pgForeignImports.clear();
     if (keepMySqlAccounts) {
       bytes = 0;
       for (auto it = objects.begin(); it != objects.end();) {
@@ -240,7 +248,8 @@ struct ScriptContext::Impl {
       return {kind, {{}, fold(ctx.schema), name.empty() ? std::string{} : name.back()}, {}};
     auto object = key(ctx, name);
     if (kind == CatalogObjectKind::Schema || kind == CatalogObjectKind::Publication ||
-        kind == CatalogObjectKind::Subscription) object.schema.clear();
+        kind == CatalogObjectKind::Subscription || kind == CatalogObjectKind::ForeignDataWrapper ||
+        kind == CatalogObjectKind::ForeignServer) object.schema.clear();
     const bool tableOwned = kind == CatalogObjectKind::Statistic ||
         (kind == CatalogObjectKind::Index && (mysql(dialect) || dialect == Dialect::SQLServer));
     if (kind == CatalogObjectKind::Index && mysql(dialect)) object.name = fold(std::move(object.name));
@@ -262,7 +271,8 @@ struct ScriptContext::Impl {
     std::size_t charge = sizeof(DeclaredRelation) + sizeof(Key) + key.database.size() +
         key.schema.size() + key.name.size() + relation.table.name.size() +
         relation.table.database.size() + relation.table.schema.size() +
-        (relation.table.tiDbTtlColumn ? relation.table.tiDbTtlColumn->size() : 0);
+        (relation.table.tiDbTtlColumn ? relation.table.tiDbTtlColumn->size() : 0) +
+        (relation.table.postgresForeignServer ? relation.table.postgresForeignServer->size() : 0);
     for (const auto &column : relation.table.columns) charge += sizeof(column) + column.name.size();
     for (const auto &name : relation.table.primaryKey) charge += sizeof(name) + name.size();
     if (relation.table.postgresTemporalKeys)
@@ -296,6 +306,11 @@ struct ScriptContext::Impl {
     objects.insert_or_assign(std::move(key), std::move(object));
   }
   std::optional<Diagnostic> observePostgresNamespace(const ModelStatement &);
+  std::optional<Diagnostic> observePostgresForeignData(const ModelStatement &);
+  bool droppedPostgresForeignServer(const NameResolutionContext &context, const std::string &name) const {
+    const auto entry = objects.find(objectKey(CatalogObjectKind::ForeignServer, context, {name}, {}));
+    return entry != objects.end() && !entry->second;
+  }
   // A missing physical schema denotes a schema created or removed by the script.
   std::optional<std::string> postgresPhysicalSchema(const Key &key) const {
     if (pgSchemaOrigins.empty()) return key.schema;
@@ -887,6 +902,7 @@ bool ScriptContext::tableLookupComplete(
   const auto key = d->key(ctx, name);
   if (auto it = d->relations.find(key); it != d->relations.end())
     return it->second.state != State::Unknown;
+  if (d->pgForeignImports.count({key.database, {}, key.schema})) return false;
   if (!d->pgSchemaOrigins.empty()) {
     const auto physical = d->postgresPhysicalName(key, name);
     return !physical || (d->baseCurrent() && d->base->tableLookupComplete(ctx, *physical));
@@ -1155,6 +1171,7 @@ std::optional<Diagnostic> ScriptContext::Impl::observePostgresNamespace(const Mo
   PgSchemaOrigins schemaChanges;
   Relations relationChanges;
   PgRoutineSchemas routineChanges;
+  PgForeignImports foreignImportChanges;
   const auto declare = [&](const std::string &name) {
     objectChanges.insert_or_assign(identity(name),
         CatalogObjectDefinition{kind, schema ? context.database : std::string{}, {}, name, {}, "script declaration"});
@@ -1170,6 +1187,10 @@ std::optional<Diagnostic> ScriptContext::Impl::observePostgresNamespace(const Mo
       if (replacement)
         schemaChanges[{context.database, {}, *replacement}] =
             postgresPhysicalSchema({context.database, name, {}});
+      if (pgForeignImports.count(schemaIdentity)) {
+        foreignImportChanges.emplace(schemaIdentity, false);
+        if (replacement) foreignImportChanges.emplace(Key{context.database, {}, *replacement}, true);
+      }
       schemaChanges[std::move(schemaIdentity)] = std::nullopt;
       for (const auto &[key, relation] : relations) {
         if (key.database != context.database || key.schema != name || relation.state == State::Absent) continue;
@@ -1223,8 +1244,11 @@ std::optional<Diagnostic> ScriptContext::Impl::observePostgresNamespace(const Mo
     charge += sizeof(key) + sizeof(value) + key.database.size() + key.name.size() + (value ? value->size() : 0);
   for (const auto &[index, value] : routineChanges)
     charge += sizeof(index) + sizeof(value) + (value ? value->size() : 0);
+  for (const auto &[key, value] : foreignImportChanges)
+    charge += sizeof(key) + sizeof(value) + key.database.size() + key.name.size();
   if (objects.size() + adds(objectChanges, objects) > 4096 ||
-      relations.size() + adds(relationChanges, relations) > 1024 || charge > 8 * 1024 * 1024 - bytes)
+      relations.size() + adds(relationChanges, relations) > 1024 ||
+      pgForeignImports.size() + adds(foreignImportChanges, pgForeignImports) > 1024 || charge > 8 * 1024 * 1024 - bytes)
     return Diagnostic{DiagnosticCode::ResourceLimit, statement.origin, "PostgreSQL namespace changes exceed the script context budget"};
   for (auto &[key, value] : relationChanges) {
     if (transactionStart) remember(relations, relationUndo, key);
@@ -1239,7 +1263,147 @@ std::optional<Diagnostic> ScriptContext::Impl::observePostgresNamespace(const Mo
     if (transactionStart) remember(pgRoutineSchemas, pgRoutineSchemaUndo, index);
     pgRoutineSchemas.insert_or_assign(index, std::move(value));
   }
+  for (const auto &[key, value] : foreignImportChanges) {
+    if (transactionStart) remember(pgForeignImports, pgForeignImportUndo, key);
+    if (value) pgForeignImports.insert_or_assign(key, true);
+    else pgForeignImports.erase(key);
+  }
   bytes += charge;
+  return {};
+}
+
+std::optional<Diagnostic> ScriptContext::Impl::observePostgresForeignData(const ModelStatement &query) {
+  using Action = PgForeignDataAction;
+  using Object = PgForeignDataObject;
+  constexpr auto wrapperKind = CatalogObjectKind::ForeignDataWrapper;
+  constexpr auto serverKind = CatalogObjectKind::ForeignServer;
+  const auto &command = *query.postgresForeignData;
+  const auto &context = query.context;
+  const auto key = [&](auto kind, const std::string &name) {
+    return objectKey(kind, context, {name}, {});
+  };
+  const auto issue = [&](std::string message) -> std::optional<Diagnostic> {
+    return Diagnostic{DiagnosticCode::InvalidQueryShape, query.origin, std::move(message)};
+  };
+  if (command.server && droppedPostgresForeignServer(context, *command.server) &&
+      !(command.action == Action::Drop && command.guarded))
+    return issue("foreign-data command references a server dropped or renamed earlier in this script");
+  if (command.action == Action::Import) {
+    if (!command.namespaceTarget) return issue("IMPORT FOREIGN SCHEMA requires a local schema");
+    const Key schema{context.database, {}, *command.namespaceTarget};
+    const auto charge = sizeof(schema) + schema.database.size() + schema.name.size();
+    if (!pgForeignImports.count(schema)) {
+      if (pgForeignImports.size() >= 1024 || charge > 8 * 1024 * 1024 - bytes)
+        return Diagnostic{DiagnosticCode::ResourceLimit, query.origin, "foreign schema imports exceed script context limits"};
+      if (transactionStart) remember(pgForeignImports, pgForeignImportUndo, schema);
+      pgForeignImports.emplace(schema, true);
+      bytes += charge;
+    }
+    // Keep positive declarations and unmodified schema metadata. A wrapper can
+    // import a name dropped earlier in this schema, so old tombstones expire.
+    for (auto it = relations.begin(); it != relations.end();) {
+      const auto &name = it->first;
+      if (name.database != schema.database || name.schema != schema.name || it->second.state == State::Present) {
+        ++it;
+        continue;
+      }
+      if (transactionStart) remember(relations, relationUndo, name);
+      it = relations.erase(it);
+    }
+    return {};
+  }
+  if (command.object == Object::UserMapping) return {};
+  if (!command.name) return issue("missing foreign-data object name");
+  const bool wrapper = command.object == Object::Wrapper;
+  const auto kind = wrapper ? wrapperKind : serverKind;
+  const auto identity = key(kind, *command.name);
+  const auto found = objects.find(identity);
+  const bool known = found != objects.end();
+  const bool present = known && found->second.has_value();
+  if (command.action == Action::Create) {
+    if (present) {
+      if (command.guarded) return {};
+      return issue("foreign-data object is already declared in this script");
+    }
+    if (command.wrapper) {
+      const auto dependency = objects.find(key(wrapperKind, *command.wrapper));
+      if (dependency != objects.end() && !dependency->second)
+        return issue("server references a wrapper dropped or renamed earlier in this script");
+    }
+  } else if (known && !present) {
+    if (command.guarded) return {};
+    return issue("foreign-data object was dropped or renamed earlier in this script");
+  }
+  if (command.rename && *command.name == *command.rename) return {};
+  if (command.action == Action::Alter && !command.rename) return {};
+
+  Objects edits;
+  std::map<Key, DeclaredRelation> remoteTables;
+  auto object = present ? *found->second : CatalogObjectDefinition{
+      kind, context.database, {}, *command.name, {}, wrapper ? "PostgreSQL foreign-data wrapper" : "PostgreSQL foreign server"};
+  if (command.action == Action::Create) {
+    if (command.wrapper && (!command.guarded || known)) object.parent = *command.wrapper;
+    edits.emplace(identity, std::move(object));
+  } else {
+    edits.emplace(identity, std::nullopt);
+    std::set<std::string> affectedServers;
+    if (!wrapper) affectedServers.insert(*command.name);
+    if (command.rename) {
+      const auto target = key(kind, *command.rename);
+      if (const auto existing = objects.find(target); existing != objects.end() && existing->second)
+        return issue("a foreign-data object already has the target name");
+      object.name = *command.rename;
+      edits.emplace(target, std::move(object));
+    }
+    if (wrapper) {
+      for (const auto &[id, server] : objects) {
+        if (std::get<0>(id) != serverKind || std::get<1>(id).database != context.database ||
+            !server || server->parent != *command.name) continue;
+        if (command.rename) {
+          auto renamed = *server;
+          renamed.parent = *command.rename;
+          edits.emplace(id, std::move(renamed));
+        } else {
+          affectedServers.insert(server->name);
+          if (command.dropBehavior != DropBehavior::Cascade)
+            return issue("dropping this wrapper also requires dropping its declared servers");
+          edits.emplace(id, std::nullopt);
+        }
+      }
+    }
+    for (const auto &[id, relation] : relations) {
+      if (id.database != context.database || relation.state != State::Present || !relation.table.postgresForeignServer ||
+          !affectedServers.count(*relation.table.postgresForeignServer)) continue;
+      if (command.rename) {
+        auto renamed = relation;
+        renamed.table.postgresForeignServer = *command.rename;
+        remoteTables.emplace(id, std::move(renamed));
+      } else if (command.dropBehavior == DropBehavior::Cascade) {
+        remoteTables.emplace(id, DeclaredRelation{State::Absent, {}});
+      } else {
+        return issue("dropping this server also requires dropping its declared foreign tables");
+      }
+    }
+  }
+
+  std::size_t charge = 0, extra = 0;
+  for (const auto &[id, value] : edits) {
+    const auto &object = std::get<1>(id);
+    charge += sizeof(id) + object.database.size() + object.name.size();
+    if (value) charge += sizeof(*value) + value->database.size() + value->name.size() +
+        value->parent.size() + value->detail.size();
+    extra += !objects.count(id);
+  }
+  for (const auto &[id, value] : remoteTables) charge += relationCharge(id, value);
+  if (objects.size() + extra > 4096 || charge > 8 * 1024 * 1024 - bytes)
+    return Diagnostic{DiagnosticCode::ResourceLimit, query.origin, "foreign-data declarations exceed script context limits"};
+  bytes += charge;
+  if (command.action == Action::Drop && command.dropBehavior == DropBehavior::Cascade) inherited = false;
+  for (auto &[id, value] : edits) putObject(id, std::move(value));
+  for (auto &[id, value] : remoteTables) {
+    if (transactionStart) remember(relations, relationUndo, id);
+    relations.insert_or_assign(id, std::move(value));
+  }
   return {};
 }
 
@@ -2032,6 +2196,7 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       return error("RETENTION requires an undo tablespace");
     return {};
   }
+  if (q.postgresForeignData) return d->observePostgresForeignData(q);
   if (q.oracleDatabaseLink) {
     const auto &link = *q.oracleDatabaseLink;
     using Action = OracleDatabaseLinkAction;
@@ -2431,6 +2596,13 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     const auto names = ddl.names.empty()
                            ? std::vector<std::vector<std::string>>{ddl.name}
                            : ddl.names;
+    if (d->dialect == Dialect::PostgreSQL && ddl.object == ObjectKind::Table) {
+      for (const auto &name : names)
+        if (const auto current = findTable(q.context, name); current &&
+            (ddl.postgresForeignTable ? !current->postgresForeignServer : current->postgresForeignServer.has_value()))
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
+                            "DROP TABLE and DROP FOREIGN TABLE address different relation kinds"};
+    }
     for (const auto &name : names) {
       auto target = d->key(q.context, name);
       if (explicitPostgresPath && name.size() == 1) {
@@ -2564,7 +2736,59 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       if (ddl.tiDbTtl)
         if (auto error = applyTiDbTtl(table, *ddl.tiDbTtl)) return error;
     }
-    table.noDescendantsKnown = d->dialect == Dialect::PostgreSQL && ddl.object == ObjectKind::Table && !ddl.postgresPartition;
+    if (ddl.postgresForeignTable) {
+      const auto &foreign = *ddl.postgresForeignTable;
+      if (!foreign.server || d->droppedPostgresForeignServer(q.context, *foreign.server))
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
+                          "foreign table requires a server that has not been dropped or renamed"};
+      table.postgresForeignServer = foreign.server;
+      table.rowSecurityDisabledKnown = false;
+      if (!foreign.parents.empty()) {
+        TableDefinition inheritedColumns;
+        std::unordered_map<std::string, std::size_t> positions;
+        for (const auto &parent : foreign.parents) {
+          const auto declaration = findTable(q.context, parent);
+          if (!declaration) {
+            inheritedColumns.complete = inheritedColumns.arityKnown = false;
+            continue;
+          }
+          inheritedColumns.complete &= declaration->complete;
+          inheritedColumns.arityKnown &= declaration->arityKnown;
+          for (const auto &column : declaration->columns) {
+            const auto [position, added] = positions.emplace(column.name, inheritedColumns.columns.size());
+            if (added) {
+              if (inheritedColumns.columns.size() >= 8192)
+                return Diagnostic{DiagnosticCode::ResourceLimit, q.origin, "foreign table inheritance exceeds the column budget"};
+              inheritedColumns.columns.push_back(column);
+            } else {
+              auto &existing = inheritedColumns.columns[position->second];
+              existing.nonNullKnown |= column.nonNullKnown;
+              if (existing.type != column.type) {
+                existing.type = ValueType::Unknown;
+                existing.sqlType.reset();
+              }
+            }
+          }
+        }
+        for (auto &column : table.columns) {
+          const auto [position, added] = positions.emplace(column.name, inheritedColumns.columns.size());
+          if (added) {
+            if (inheritedColumns.columns.size() >= 8192)
+              return Diagnostic{DiagnosticCode::ResourceLimit, q.origin, "foreign table inheritance exceeds the column budget"};
+            inheritedColumns.columns.push_back(std::move(column));
+          } else {
+            auto &existing = inheritedColumns.columns[position->second];
+            column.nonNullKnown |= existing.nonNullKnown;
+            existing = std::move(column);
+          }
+        }
+        table.columns = std::move(inheritedColumns.columns);
+        table.complete = inheritedColumns.complete;
+        table.arityKnown = inheritedColumns.arityKnown;
+      }
+    }
+    table.noDescendantsKnown = d->dialect == Dialect::PostgreSQL && ddl.object == ObjectKind::Table &&
+        !ddl.postgresPartition && !ddl.postgresForeignTable;
     if (d->dialect == Dialect::PostgreSQL && ddl.object == ObjectKind::Table) {
       table.postgresPartitionStrategy = ddl.postgresPartition ? ddl.postgresPartition->strategy : PgPartitionStrategy::Unpartitioned;
       table.postgresPartitionArity = ddl.postgresPartition ? ddl.postgresPartition->keys.size() : 0;
@@ -2615,6 +2839,33 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
         parentEdit.emplace(std::move(parentKey), DeclaredRelation{State::Present, std::move(*parent), keepsObjects});
       }
     }
+    if (ddl.postgresForeignTable && !ddl.postgresForeignTable->parents.empty()) {
+      std::map<Key, DeclaredRelation> ancestors;
+      for (const auto &name : ddl.postgresForeignTable->parents) {
+        if (auto parent = findTable(q.context, name); parent && parent->noDescendantsKnown) {
+          parent->noDescendantsKnown = false;
+          auto parentKey = d->key({parent->database, parent->schema, d->dialect}, {parent->name});
+          const auto prior = d->relations.find(parentKey);
+          const auto keepObjects = prior == d->relations.end() ? d->baseCurrent() : prior->second.retainsCatalogObjects;
+          ancestors.insert_or_assign(std::move(parentKey), DeclaredRelation{State::Present, std::move(*parent), keepObjects});
+        }
+      }
+      std::size_t charge = 0, count = 1;
+      for (const auto &[identity, relation] : ancestors) {
+        charge += Impl::relationCharge(identity, relation);
+        count += !d->relations.count(identity);
+      }
+      if (d->relations.size() + count > 1024 || charge > 8 * 1024 * 1024 - d->bytes ||
+          Impl::relationCharge(key, {State::Present, table, false}) > 8 * 1024 * 1024 - d->bytes - charge)
+        return Diagnostic{DiagnosticCode::ResourceLimit, q.origin, "foreign table inheritance exceeds script context limits"};
+      if (auto error = putTable(key, std::move(table), false, std::move(parentEdit))) return error;
+      for (auto &[identity, relation] : ancestors) {
+        if (d->transactionStart) d->remember(d->relations, d->relationUndo, identity);
+        d->relations.insert_or_assign(identity, std::move(relation));
+      }
+      d->bytes += charge;
+      return {};
+    }
     return putTable(key, std::move(table), false, std::move(parentEdit));
   }
   if (q.kind == StatementKind::Alter) {
@@ -2629,6 +2880,8 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       return d->put(std::move(key), {State::Unknown, {}}, q.origin);
     }
     auto table = *found;
+    if (ddl.postgresForeignTable && !table.postgresForeignServer)
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "ALTER FOREIGN TABLE targets a local relation"};
     if (const auto &partition = ddl.oraclePartitionOperation; partition && !partition->subpartition) {
       if (partition->kind == OraclePartitionOperationKind::Drop)
         table.oracleRangeHasUnboundedEnd = false; // The selector can include the high partition.
@@ -2726,6 +2979,11 @@ std::optional<Diagnostic> applyTableAlterations(
         table.tiDbTtlColumn && !table.tiDbTtlColumn->empty() && columnNameEquals(*table.tiDbTtlColumn, *name);
     if (altersTtlField && action.kind == AlterKind::DropColumn)
       return Diagnostic{DiagnosticCode::InvalidQueryShape, action.origin, "remove TTL before dropping its column"};
+    if (action.kind == AlterKind::PostgresForeignOptions) {
+      if (action.name && column == table.columns.end() && table.complete)
+        return Diagnostic{DiagnosticCode::UnknownColumn, action.origin, "foreign table column not found in this script context"};
+      continue;
+    }
     if (action.kind == AlterKind::AddColumn && action.column) {
       const auto exists = std::any_of(
           table.columns.begin(), table.columns.end(), [&](const auto &col) {

@@ -809,6 +809,8 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
     if (q.targetReference && !q.targetReference->sqlServerHints.empty())
       context.fail(q.targetReference->sqlServerHints.front().origin, "SQL Server target hints must use the database optimizer");
     for (const auto &table : q.tables) {
+      if (table.definition && table.definition->postgresForeignServer)
+        context.fail(table.sourceNameOrigin, "foreign table scans require the database optimizer and wrapper capabilities");
       if (table.oracleDatabaseLink)
         context.fail(table.oracleDatabaseLink->origin, "remote relations must use the database optimizer");
       if (table.oracleSynonym != compiler::OracleSynonymResolution::None)

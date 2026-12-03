@@ -587,7 +587,7 @@ Parser::constraintSpec(std::optional<NamePart> column) {
   return constraint;
 }
 BasicColumnSpec<NamePart, QualifiedName>
-Parser::columnSpec(bool allowMissingType) {
+Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
   syntaxNode();
   if (ddlGrammar().sqlserver && at("INDEX"))
     fail("SQL Server inline INDEX definitions require a dedicated index model",DiagnosticCode::UnsupportedSyntax);
@@ -603,6 +603,7 @@ Parser::columnSpec(bool allowMissingType) {
   if ((!ddlGrammar().sqlite && !allowMissingType) || nameToken())
     col.type = typeSpec();
   validateColumnType(col.type);
+  if (postgresForeign) col.postgresForeignOptions = postgresForeignOptions(false);
   if (context_.dialect==Dialect::MySQL && col.type.name.size()==1 &&
       !col.type.name.front().quoted && col.type.arguments.empty() &&
       asciiUpper(context_.ast.identifier(col.type.name.front().identifier))=="VARCHAR") {
@@ -1467,6 +1468,9 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
   const bool bitmap = g.oracle && context_.options.extension == SqlExtension::None && eat("BITMAP");
   const auto bitmapOrigin = bitmap ? previous().range : SourceRange{};
   if (g.mysql && !d.unique) d.mysqlSpecialIndex = mysqlSpecialIndex();
+  const bool nativePostgres = context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None;
+  const bool foreignTable = nativePostgres && at("FOREIGN") && at("TABLE", 1);
+  if (foreignTable) take();
   d.object = objectKind();
   if (bitmap) {
     if (d.unique || d.object != ObjectKind::Index)
@@ -1518,6 +1522,10 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
   if (d.object == ObjectKind::TableGroup) {
     if (d.name.size() != 1) fail("TABLEGROUP names are unqualified");
     tableGroupSharding(d);
+    return;
+  }
+  if (foreignTable) {
+    postgresCreateForeignTable(d);
     return;
   }
   if (d.object == ObjectKind::Table) {
@@ -1763,6 +1771,12 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
       fail("DROP TEMPORARY is MySQL-specific");
     d.temporary = true;
   }
+  const bool foreignTable = context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None &&
+      at("FOREIGN") && at("TABLE", 1);
+  if (foreignTable) {
+    take();
+    d.postgresForeignTable = std::make_shared<BasicPgForeignTable<NamePart, QualifiedName>>();
+  }
   d.object = objectKind();
   ifExists(d);
   if ((g.sqlite &&
@@ -1790,6 +1804,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
   const bool nativeOracleIndex = g.oracle && d.object == ObjectKind::Index &&
       context_.options.extension == SqlExtension::None;
   d.name = referencedName(nativeOracleIndex ? NameCompletionKind::OracleIndexName : ddlNameCompletionKind(d.object));
+  if (foreignTable && d.name.size() > 2) fail("a foreign table allows at most one schema qualifier");
   if (nativeOracleIndex) {
     oracleIndexDdl(d, OracleIndexOperation::Attributes);
     return;
@@ -1811,7 +1826,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
   if (d.object != ObjectKind::Table)
     fail("ALTER for this object is not implemented yet",
          DiagnosticCode::UnsupportedSyntax);
-  if (scopedAlter && (at("ATTACH") || at("DETACH"))) {
+  if (scopedAlter && !foreignTable && (at("ATTACH") || at("DETACH"))) {
     postgresPartitionLink(d, false);
     return;
   }
@@ -1833,7 +1848,10 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
     const bool rowSecurity = g.postgres && context_.options.extension == SqlExtension::None &&
         (((at("ENABLE") || at("DISABLE") || at("FORCE")) && at("ROW", 1)) ||
          (at("NO") && at("FORCE", 1) && at("ROW", 2)));
-    if (rowSecurity) {
+    if (foreignTable && at("OPTIONS")) {
+      action.kind = AlterKind::PostgresForeignOptions;
+      action.postgresForeignOptions = postgresForeignOptions(true);
+    } else if (rowSecurity) {
       if (eat("ENABLE")) action.kind = AlterKind::EnableRowSecurity;
       else if (eat("DISABLE")) action.kind = AlterKind::DisableRowSecurity;
       else if (eat("FORCE")) action.kind = AlterKind::ForceRowSecurity;
@@ -1925,7 +1943,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
         action.constraint = constraintSpec();
       } else {
         action.kind = AlterKind::AddColumn;
-        action.column = columnSpec();
+        action.column = columnSpec(false, foreignTable);
       }
     } else if (eat("DROP")) {
       if (eat("CONSTRAINT")) {
@@ -1994,8 +2012,13 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
       action.column = columnSpec();
     } else if (eat("ALTER")) {
       eat("COLUMN");
+      if (foreignTable) noteTableColumn(d.name);
       action.name = namePart();
-      if (g.sqlserver) {
+      if (foreignTable && completionNameAhead()) nameCompletionProbe_->keywords = {"OPTIONS", "TYPE", "SET", "DROP"};
+      if (foreignTable && at("OPTIONS")) {
+        action.kind = AlterKind::PostgresForeignOptions;
+        action.postgresForeignOptions = postgresForeignOptions(true);
+      } else if (g.sqlserver) {
         action.kind = AlterKind::AlterType;
         action.type = typeSpec();
         if (eat("NOT")) {
@@ -2072,6 +2095,36 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
         fail("expected ALTER COLUMN action");
     } else
       fail("unsupported ALTER TABLE action", DiagnosticCode::UnsupportedSyntax);
+    if (foreignTable) {
+      switch (action.kind) {
+      case AlterKind::AddColumn:
+        if (action.column->identity != IdentityKind::None ||
+            std::any_of(action.column->constraints.begin(), action.column->constraints.end(),
+                        [](const auto &constraint) { return constraint.kind != ConstraintKind::Check; }))
+          fail("this column constraint cannot be added to a PostgreSQL foreign table", DiagnosticCode::InvalidQueryShape);
+        break;
+      case AlterKind::AddConstraint:
+        if (action.constraint->kind != ConstraintKind::Check)
+          fail("only CHECK is modeled for adding a foreign table constraint", DiagnosticCode::UnsupportedSyntax);
+        break;
+      case AlterKind::AlterType:
+        if (action.value) fail("ALTER FOREIGN TABLE type changes do not accept USING");
+        break;
+      case AlterKind::RenameColumn:
+      case AlterKind::RenameTable:
+        if (!d.actions.empty() || at(",")) fail("foreign table rename must be a separate statement");
+        break;
+      case AlterKind::DropColumn:
+      case AlterKind::SetDefault:
+      case AlterKind::DropDefault:
+      case AlterKind::SetNotNull:
+      case AlterKind::DropNotNull:
+      case AlterKind::DropConstraint:
+      case AlterKind::PostgresTriggerMode:
+      case AlterKind::PostgresForeignOptions: break;
+      default: fail("ALTER action is not supported for PostgreSQL foreign tables", DiagnosticCode::UnsupportedSyntax);
+      }
+    }
     if (eat("CASCADE")) {
       if (!g.postgres || (action.kind != AlterKind::DropColumn &&
                           action.kind != AlterKind::DropConstraint))
@@ -2184,6 +2237,11 @@ void Parser::dropDdl(DdlSyntax &d) {
     }
     return;
   }
+  if (context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None &&
+      at("FOREIGN") && at("TABLE", 1)) {
+    take();
+    d.postgresForeignTable = std::make_shared<BasicPgForeignTable<NamePart, QualifiedName>>();
+  }
   d.object = objectKind();
   ifExists(d);
   if (context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None &&
@@ -2217,6 +2275,8 @@ void Parser::dropDdl(DdlSyntax &d) {
         context_.options.extension == SqlExtension::None && d.object == ObjectKind::Schema;
     d.names.push_back(referencedName(postgresSchema ? NameCompletionKind::Schema : ddlNameCompletionKind(d.object)));
     if (postgresSchema && d.names.back().size() != 1) fail("PostgreSQL schema names are unqualified");
+    if (d.postgresForeignTable && d.names.back().size() > 2)
+      fail("a foreign table allows at most one schema qualifier");
     if ((g.oracle || g.sqlite) && at(","))
       fail("multiple DROP targets are unavailable in this dialect");
   } while (eat(","));

@@ -271,6 +271,8 @@ const char *statementKindName(StatementKind k) {
     return "SYNONYM";
   case StatementKind::OracleDatabaseLink:
     return "DATABASE LINK";
+  case StatementKind::PostgresForeignData:
+    return "FOREIGN DATA";
   case StatementKind::OracleStorage:
     return "TABLESPACE";
   case StatementKind::MySqlAccount:

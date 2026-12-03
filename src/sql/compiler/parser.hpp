@@ -112,7 +112,7 @@ enum class NameCompletionKind {
   LockRelation, Package, IndexRelation, MySqlHandlerName, MySqlHandlerIndex,
   SqlServerAlterIndexName, SqlServerAlterIndexRelation, SqlServerStatisticsName, SqlServerDropStatisticsName,
   MySqlAlterIndexName, MySqlIndexColumn, PostgresTableIndexName, PostgresTableTriggerName,
-  OracleSynonym, OracleSynonymTarget, MySqlAccount, OracleIndexName, OracleDatabaseLink
+  OracleSynonym, OracleSynonymTarget, MySqlAccount, OracleIndexName, OracleDatabaseLink, PostgresForeignWrapper, PostgresForeignServer
 };
 struct CallArgumentSite {
   std::vector<std::string> routine;
@@ -161,7 +161,7 @@ struct NameCompletionProbe {
   NameCompletionKind kind = NameCompletionKind::None;
   std::optional<bool> oraclePublicSynonym = {};
   std::optional<bool> oraclePublicDatabaseLink = {};
-  bool oracleDatabaseLinkDdl = false;
+  bool oracleDatabaseLinkDdl = false, postgresForeignData = false;
   bool mySqlAccountManagement = false;
   bool mySqlReplication = false;
   std::vector<std::string> columnTable = {};
@@ -440,6 +440,7 @@ protected:
   Statement postgresRoleStatement();
   bool oracleSynonymAhead() const;
   bool oracleDatabaseLinkAhead() const;
+  bool postgresForeignDataAhead() const;
   bool oracleStorageAhead() const;
   Statement oracleStorageStatement();
   OracleStorageSize oracleStorageSize(bool allowZero = false);
@@ -450,6 +451,9 @@ protected:
   void oracleAlterStorage(OracleStorageSyntax &);
   Statement oracleSynonymStatement();
   Statement oracleDatabaseLinkStatement();
+  Statement postgresForeignDataStatement();
+  void postgresCreateForeignTable(DdlSyntax &);
+  std::vector<PgForeignOption> postgresForeignOptions(bool edit);
   std::string oracleDatabaseLinkName();
   void oracleDatabaseLinkReference(TableSource &);
   OracleDatabaseLinkSyntax::Identity oracleLinkIdentity(bool credential);
@@ -558,7 +562,7 @@ private:
   Statement ddl();
   ObjectKind objectKind();
   BasicColumnSpec<NamePart, QualifiedName>
-  columnSpec(bool allowMissingType = false);
+  columnSpec(bool allowMissingType = false, bool postgresForeign = false);
   BasicConstraint<NamePart, QualifiedName>
   constraintSpec(std::optional<NamePart> column = {});
   void referenceTail(BasicConstraint<NamePart, QualifiedName> &);

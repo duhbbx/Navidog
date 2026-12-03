@@ -368,8 +368,17 @@ std::unique_ptr<Compilation> syntaxOnly(Dialect dialect, std::string input,
 
 std::string statementName(const Compilation &parsed, const Statement &stmt,
                           const std::string &verb) {
+  if (stmt.postgresForeignData) {
+    using Object = PgForeignDataObject;
+    const auto &command = *stmt.postgresForeignData;
+    const auto type = command.object == Object::Schema ? "FOREIGN SCHEMA" :
+        command.object == Object::Server ? "SERVER" :
+        command.object == Object::UserMapping ? "USER MAPPING" : "FOREIGN DATA WRAPPER";
+    const auto &object = command.name ? command.name : command.server;
+    return withName(verb + " " + type, object ? parsed.ast.identifier(object->identifier) : std::string{});
+  }
   if (stmt.ddl)
-    return withName(verb + " " + asciiUpper(objectKindName(stmt.ddl->object)),
+    return withName(verb + (stmt.ddl->postgresForeignTable ? " FOREIGN " : " ") + asciiUpper(objectKindName(stmt.ddl->object)),
                     nameOf(parsed.ast, stmt.ddl->name));
   if (stmt.oracleDatabaseLink) return withName(verb + " DATABASE LINK", stmt.oracleDatabaseLink->name);
   if (stmt.trigger) return withName(verb + " TRIGGER", nameOf(parsed.ast, stmt.trigger->name));
@@ -1028,8 +1037,13 @@ SqlOutline outlineSql(Dialect dialect, std::string source, LanguageOptions optio
         if (keyword(tokens, linkType, "PUBLIC")) ++linkType;
         const bool oracleLink = dialect == Dialect::Oracle && keyword(tokens, linkType, "DATABASE") &&
             keyword(tokens, linkType + 1, "LINK");
-        builder.add(builder.result.roots, oracleLink ? verb + " DATABASE LINK" : builder.excerpt(nodeRange),
-                    nodeRange, 0, true);
+        const bool foreignData = dialect == Dialect::PostgreSQL &&
+            ((keyword(tokens, type, "USER") && keyword(tokens, type + 1, "MAPPING")) ||
+             keyword(tokens, type, "SERVER") || keyword(tokens, type, "FOREIGN") ||
+             (verb == "IMPORT" && keyword(tokens, start + 1, "FOREIGN")));
+        auto label = oracleLink ? verb + " DATABASE LINK" :
+            foreignData ? verb + " FOREIGN DATA" : builder.excerpt(nodeRange);
+        builder.add(builder.result.roots, std::move(label), nodeRange, 0, true);
         i = last + 1;
       }
     }

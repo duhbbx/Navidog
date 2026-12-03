@@ -6886,6 +6886,50 @@ class Completer {
       add("DELAYED", "DELAYED ", ignored ? "deprecated; ignored by current MySQL" : "legacy queued insert",
           CompletionKind::Keyword, 95);
     }
+    if (dialect == Dialect::PostgreSQL && options.language.extension == SqlExtension::None) {
+      const bool wrapper = nameSite.kind == NameCompletionKind::PostgresForeignWrapper;
+      const bool server = nameSite.kind == NameCompletionKind::PostgresForeignServer;
+      if (wrapper || server || nameSite.postgresForeignData) {
+        if ((wrapper || server) && qualifier.empty() && catalog) {
+          const auto kind = wrapper ? CatalogObjectKind::ForeignDataWrapper : CatalogObjectKind::ForeignServer;
+          const auto entries = catalog->listObjects(names, kind, options.maxCatalogEntries + 1);
+          result.truncated |= entries.size() > options.maxCatalogEntries;
+          for (std::size_t i = 0; i < std::min(entries.size(), options.maxCatalogEntries); ++i) {
+            stop();
+            const auto &entry = entries[i];
+            add(entry.name, spelling(entry.name, quotedPrefix), entry.detail, CompletionKind::Keyword, 148);
+          }
+        } else if (nameSite.kind == NameCompletionKind::Schema) {
+          objects(CatalogObjectKind::Schema);
+        } else if (nameSite.kind == NameCompletionKind::FunctionObject) {
+          functions();
+        }
+        if (!quotedPrefix && qualifier.empty()) keywordChoices = std::move(nameSite.keywords);
+        expect = Expect::FixedKeywords;
+        punctuationCompletion = true;
+        return;
+      }
+      if (!quotedPrefix && qualifier.empty()) {
+        const auto offer = [&](const char *entry) {
+          add(entry, std::string(entry) + " ", "PostgreSQL foreign data", CompletionKind::Keyword, 145);
+        };
+        const bool administration = wordAt(before, 0, "CREATE") ||
+            wordAt(before, 0, "ALTER") || wordAt(before, 0, "DROP");
+        if (administration && before.size() == 1) {
+          for (const auto *entry : {"FOREIGN DATA WRAPPER", "SERVER", "USER MAPPING", "FOREIGN TABLE"}) offer(entry);
+        } else if (administration && before.size() == 2 && wordAt(before, 1, "FOREIGN")) {
+          offer("DATA WRAPPER");
+          offer("TABLE");
+        } else if (administration && before.size() == 3 && wordAt(before, 1, "FOREIGN") && wordAt(before, 2, "DATA")) {
+          offer("WRAPPER");
+        } else if (administration && before.size() == 2 && wordAt(before, 1, "USER")) {
+          offer("MAPPING");
+        } else if (wordAt(before, 0, "IMPORT")) {
+          if (before.size() == 1) offer("FOREIGN SCHEMA");
+          else if (before.size() == 2 && wordAt(before, 1, "FOREIGN")) offer("SCHEMA");
+        }
+      }
+    }
     if (nameSite.postgresPeriodAvailable && !quotedPrefix)
       add("PERIOD", "PERIOD ", "PostgreSQL temporal foreign-key column", CompletionKind::Keyword, 150);
     if (dialect == Dialect::Oracle && options.language.extension == SqlExtension::None) {
@@ -7772,6 +7816,8 @@ class Completer {
     case NameCompletionKind::OracleSynonymTarget:
     case NameCompletionKind::OracleIndexName:
     case NameCompletionKind::OracleDatabaseLink:
+    case NameCompletionKind::PostgresForeignWrapper:
+    case NameCompletionKind::PostgresForeignServer:
     case NameCompletionKind::MySqlAccount:
     case NameCompletionKind::None:
       break;
