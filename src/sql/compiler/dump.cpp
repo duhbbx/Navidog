@@ -1460,6 +1460,41 @@ void postgresSearchPathJson(std::ostream &out, const std::shared_ptr<const PgSea
   }
   out << "]}";
 }
+template<class Spec, class WriteNames>
+void postgresRepackJson(std::ostream &out, const std::shared_ptr<const Spec> &repack, WriteNames writeNames) {
+  if (!repack) return;
+  out << ",\"postgresRepack\":{\"table\":";
+  writeNames(repack->table);
+  out << ",\"tableRange\":";
+  range(out, repack->tableOrigin);
+  out << ",\"columns\":";
+  writeNames(repack->columns);
+  if (repack->usingIndex) out << ",\"usingIndex\":true";
+  if (repack->index) {
+    out << ",\"index\":";
+    using Names = std::decay_t<decltype(repack->columns)>;
+    writeNames(Names{*repack->index});
+    out << ",\"indexRange\":";
+    range(out, repack->indexOrigin);
+  }
+  const auto option = [&](std::string_view key, const std::optional<bool> &value) {
+    if (value) out << ',' << json(key) << ':' << (*value ? "true" : "false");
+  };
+  option("verbose", repack->settings.verbose);
+  option("analyze", repack->settings.analyze);
+  option("concurrently", repack->settings.concurrently);
+  out << '}';
+}
+void postgresWalWaitJson(std::ostream &out, const std::shared_ptr<const PgWalWait> &wait) {
+  if (!wait) return;
+  out << ",\"postgresWalWait\":{\"lsn\":" << json(std::to_string(wait->lsn))
+      << ",\"lsnRange\":";
+  range(out, wait->lsnOrigin);
+  if (wait->mode) out << ",\"mode\":" << json(pgWalWaitModeName(*wait->mode));
+  if (wait->timeoutMilliseconds) out << ",\"timeoutMilliseconds\":" << *wait->timeoutMilliseconds;
+  if (wait->noThrow) out << ",\"noThrow\":" << (*wait->noThrow ? "true" : "false");
+  out << '}';
+}
 void postgresRuntimeSettingJson(std::ostream &out, const std::shared_ptr<const PgRuntimeSetting> &setting) {
   if (!setting) return;
   out << ",\"postgresRuntimeSetting\":{\"action\":" << int(setting->action) << ",\"form\":" << int(setting->form)
@@ -2347,6 +2382,8 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   db2SchemaJson(out, s.db2Schema);
   postgresSearchPathJson(out, s.postgresSearchPath);
   postgresRuntimeSettingJson(out, s.postgresRuntimeSetting);
+  postgresRepackJson(out, s.postgresRepack, [&](const auto &n) { names(out, c, n); });
+  postgresWalWaitJson(out, s.postgresWalWait);
   postgresPrivilegeJson(out, c, s.postgresPrivilege, [&](const auto &n) { names(out, c, n); });
   mySqlPrivilegeJson(out, s.mySqlPrivilege, [&](const auto &n) { names(out, c, n); });
   oraclePrivilegeJson(out, s.oraclePrivilege, [&](const auto &n) { names(out, c, n); });
@@ -2645,6 +2682,8 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     db2SchemaJson(out, m.db2Schema);
     postgresSearchPathJson(out, m.postgresSearchPath);
     postgresRuntimeSettingJson(out, m.postgresRuntimeSetting);
+    postgresRepackJson(out, m.postgresRepack, [&](const auto &n) { strings(out, n); });
+    postgresWalWaitJson(out, m.postgresWalWait);
     postgresPrivilegeJson(out, c, m.postgresPrivilege, [&](const auto &n) { strings(out, n); });
     mySqlPrivilegeJson(out, m.mySqlPrivilege, [&](const auto &n) { strings(out, n); });
     oraclePrivilegeJson(out, m.oraclePrivilege, [&](const auto &n) { strings(out, n); });

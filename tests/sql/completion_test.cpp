@@ -1808,6 +1808,16 @@ int main() {
       check(!find(completeSql(pg, ioPrefix, ioPrefix.size(), nullptr, {}, server18),
                   "IO", CompletionKind::Keyword),
             "PostgreSQL 18 offered the PostgreSQL 19 EXPLAIN IO option");
+      expect(complete(pg, "REP|"), "REPACK", CompletionKind::Keyword);
+      expect(complete(pg, "REPACK (CONCUR|) orders"), "CONCURRENTLY", CompletionKind::Keyword);
+      expect(complete(pg, "REPACK (ANALYZE) ord|", &catalog), "orders", CompletionKind::Table);
+      expect(complete(pg, "REPACK (ANALYZE) orders (user_|)", &catalog), "user_id", CompletionKind::Column);
+      expect(complete(pg, "WAIT F|"), "FOR LSN", CompletionKind::Keyword);
+      expect(complete(pg, "WAIT FOR LSN '0/0' WITH (TIME|)"), "TIMEOUT", CompletionKind::Keyword);
+      expect(complete(pg, "WAIT FOR LSN '0/0' WITH (MODE primary_|)"), "primary_flush", CompletionKind::Keyword);
+      const std::string repackPrefix = "REP";
+      check(!find(completeSql(pg, repackPrefix, repackPrefix.size(), nullptr, {}, server18),
+                  "REPACK", CompletionKind::Keyword), "PostgreSQL 18 offered the PostgreSQL 19 REPACK command");
       expect(complete(pg, "EXPLAIN (ANALYZE OFF) SEL|"), "SELECT", CompletionKind::Keyword);
       expect(complete(pg, "EXPLAIN (FORMAT JSON) SELECT * FROM ord|", &catalog),
           "orders", CompletionKind::Table);

@@ -230,6 +230,10 @@ const char *statementKindName(StatementKind k) {
     return "POSTGRES SEARCH_PATH";
   case StatementKind::PostgresRuntimeSetting:
     return "POSTGRES SETTING";
+  case StatementKind::PostgresRepack:
+    return "REPACK";
+  case StatementKind::PostgresWalWait:
+    return "WAIT FOR LSN";
   case StatementKind::Grant:
     return "GRANT";
   case StatementKind::Revoke:

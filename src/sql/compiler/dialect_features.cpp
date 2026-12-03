@@ -85,6 +85,8 @@ std::optional<MinimumVersion> featureVersion(DialectProfile profile, SqlFeature 
     break;
   case SqlFeature::PostgresConflictSelect:
   case SqlFeature::PostgresCopyJson:
+  case SqlFeature::PostgresRepack:
+  case SqlFeature::PostgresWalWait:
     if (profile.dialect == Dialect::PostgreSQL && profile.extension == SqlExtension::None)
       return Version::Postgres19;
     break;

@@ -13,6 +13,7 @@
 #include "mysql_privileges.hpp"
 #include "tidb_index.hpp"
 #include <algorithm>
+#include <charconv>
 #include <stdexcept>
 #include <unordered_set>
 
@@ -3653,6 +3654,8 @@ class Printer {
   void postgresPrivilege(const ModelStatement &);
   void oraclePrivilege(const ModelStatement &);
   void mySqlPrivilege(const ModelStatement &);
+  void postgresRepack(const ModelStatement &);
+  void postgresWalWait(const ModelStatement &);
   void postgresRoutineIdentity(const BasicRoutineIdentity<std::string, std::vector<std::string>> &);
   void oracleDomainIndex(const ModelStatement &,
                          const BasicOracleDomainIndex<std::string, std::vector<std::string>> &);
@@ -4124,6 +4127,12 @@ public:
       if (q.oraclePrivilege) oraclePrivilege(q);
       else if (q.mySqlPrivilege) mySqlPrivilege(q);
       else postgresPrivilege(q);
+      break;
+    case StatementKind::PostgresRepack:
+      postgresRepack(q);
+      break;
+    case StatementKind::PostgresWalWait:
+      postgresWalWait(q);
       break;
     case StatementKind::PostgresRuntimeSetting: {
       if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !q.postgresRuntimeSetting)
@@ -5676,6 +5685,71 @@ void Printer::partitionDefinitions(const ModelStatement &q,
     }
   });
   put(")");
+}
+void Printer::postgresRepack(const ModelStatement &q) {
+  if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !q.postgresRepack)
+    fail("REPACK requires PostgreSQL storage and locking semantics");
+  const auto &command = *q.postgresRepack;
+  put("REPACK");
+  bool opened = false;
+  const auto option = [&](PgRepackOption kind, const std::optional<bool> &enabled) {
+    if (!enabled) return;
+    put(opened ? ", " : " (");
+    opened = true;
+    put(pgRepackOptionName(kind));
+    if (!*enabled) put(" OFF");
+  };
+  option(PgRepackOption::Verbose, command.settings.verbose);
+  option(PgRepackOption::Analyze, command.settings.analyze);
+  option(PgRepackOption::Concurrently, command.settings.concurrently);
+  if (opened) put(")");
+  if (!command.table.empty()) {
+    put(" ");
+    name(command.table);
+    if (!command.columns.empty()) {
+      put(" (");
+      separated(command.columns, [&](const auto &column) { identifier(column); });
+      put(")");
+    }
+  }
+  if (command.usingIndex) {
+    put(" USING INDEX");
+    if (command.index) {
+      put(" ");
+      identifier(*command.index);
+    }
+  }
+}
+void Printer::postgresWalWait(const ModelStatement &q) {
+  if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !q.postgresWalWait)
+    fail("WAIT FOR LSN requires the native PostgreSQL WAL protocol");
+  const auto &command = *q.postgresWalWait;
+  const auto hex = [](std::uint32_t value) {
+    char buffer[8];
+    const auto printed = std::to_chars(buffer, buffer + sizeof buffer, value, 16);
+    return asciiUpper(std::string_view(buffer, printed.ptr - buffer));
+  };
+  put("WAIT FOR LSN ");
+  literal(hex(command.lsn >> 32) + "/" + hex(static_cast<std::uint32_t>(command.lsn)));
+  bool opened = false;
+  const auto option = [&](std::string_view keyword) {
+    put(opened ? ", " : " WITH (");
+    opened = true;
+    put(keyword);
+  };
+  if (command.mode) {
+    option("MODE ");
+    literal(std::string(pgWalWaitModeName(*command.mode)));
+  }
+  if (command.timeoutMilliseconds) {
+    option("TIMEOUT ");
+    literal(std::to_string(*command.timeoutMilliseconds));
+  }
+  if (command.noThrow) {
+    option("NO_THROW");
+    if (!*command.noThrow) put(" OFF");
+  }
+  if (opened) put(")");
 }
 void Printer::mySqlPrivilege(const ModelStatement &q) {
   if (dialect != Dialect::MySQL || program.sourceDialect != dialect ||

@@ -1097,6 +1097,9 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     }
     return {};
   }
+  if (d->transactionStart && q.postgresRepack && q.transactionEffect == TransactionEffect::ForbiddenInTransaction)
+    return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
+                      "this PostgreSQL REPACK form must run outside the active script transaction"};
   if (d->transactionStart && q.sqliteMaintenance && q.sqliteMaintenance->action == SqliteMaintenanceAction::Vacuum)
     return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
                       "SQLite VACUUM must run outside the active script transaction"};

@@ -1,0 +1,75 @@
+catalog orders <<DDL
+CREATE TABLE orders (id integer PRIMARY KEY, note text);
+DDL
+
+case repack-table-variants valid catalog=orders <<SQL
+REPACK orders;
+REPACK (VERBOSE FALSE) orders USING INDEX;
+REPACK (ANALYZE true, CONCURRENTLY OFF) orders (id, note) USING INDEX orders_pkey;
+REPACK (CONCURRENTLY 0) orders;
+REPACK (ANALYZE, ANALYSE off) orders;
+REPACK USING INDEX;
+SQL
+
+case repack-analyze-needs-explicit-table semantic-error InvalidQueryShape <<SQL
+REPACK (ANALYZE);
+SQL
+
+case repack-concurrent-needs-table semantic-error InvalidQueryShape <<SQL
+REPACK (CONCURRENTLY);
+SQL
+
+case repack-needs-analyze-for-columns semantic-error InvalidQueryShape catalog=orders <<SQL
+REPACK (ANALYZE OFF) orders (id);
+SQL
+
+case repack-unknown-column semantic-error UnknownColumn catalog=orders <<SQL
+REPACK (ANALYZE) orders (missing);
+SQL
+
+case repack-does-not-accept-table-prefix syntax-error ExpectedToken <<SQL
+REPACK (CONCURRENTLY) TABLE public.orders;
+SQL
+
+case wal-wait-forms valid <<SQL
+WAIT FOR LSN '0/306EE20';
+WAIT FOR LSN 'f/00000001' WITH (MODE 'STANDBY_WRITE', TIMEOUT '0.1 s', NO_THROW TRUE);
+WAIT FOR LSN '0/0' WITH (MODE primary_flush, TIMEOUT 010, NO_THROW FALSE);
+WAIT FOR LSN 'FFFFFFFF/FFFFFFFF' WITH (MODE primary_flush, TIMEOUT '500us', NO_THROW);
+SQL
+
+case wal-wait-invalid-position semantic-error InvalidQueryShape <<SQL
+WAIT FOR LSN '100000000/0';
+SQL
+
+case wal-wait-unrecognized-mode semantic-error InvalidQueryShape <<SQL
+WAIT FOR LSN '0/1' WITH (MODE 'primary_write');
+SQL
+
+case wal-wait-duplicate-timeout semantic-error InvalidQueryShape <<SQL
+WAIT FOR LSN '0/1' WITH (TIMEOUT '0', TIMEOUT '20ms');
+SQL
+
+case wal-wait-invalid-timeout semantic-error InvalidQueryShape <<SQL
+WAIT FOR LSN '0/1' WITH (TIMEOUT '-1s');
+SQL
+
+case wal-wait-timeout-overflow semantic-error InvalidQueryShape <<SQL
+WAIT FOR LSN '0/1' WITH (TIMEOUT '2147483648ms');
+SQL
+
+case repack-single-target-is-transactional valid catalog=orders <<SQL
+BEGIN;
+REPACK orders;
+ROLLBACK;
+SQL
+
+case repack-analyze-rejects-explicit-transaction semantic-error InvalidQueryShape catalog=orders <<SQL
+BEGIN;
+REPACK (ANALYZE) orders;
+ROLLBACK;
+SQL
+
+case wal-wait-do-block-is-not-top-level routine-error InvalidQueryShape <<SQL
+DO $$ BEGIN WAIT FOR LSN '0/1' WITH (NO_THROW); END; $$;
+SQL

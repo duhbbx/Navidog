@@ -110,7 +110,7 @@ enum class NameCompletionKind {
   TableColumn, TriggerFunction, FunctionObject, ProcedureObject, RoutineObject, QualifiedRelationColumn,
   LockRelation, Package, IndexRelation, MySqlHandlerName, MySqlHandlerIndex,
   SqlServerAlterIndexName, SqlServerAlterIndexRelation, SqlServerStatisticsName, SqlServerDropStatisticsName,
-  MySqlAlterIndexName, MySqlIndexColumn
+  MySqlAlterIndexName, MySqlIndexColumn, PostgresMaintenanceIndex
 };
 struct CallArgumentSite {
   std::vector<std::string> routine;
@@ -421,6 +421,7 @@ protected:
   virtual Statement pragmaStatement();
   Statement sqliteMaintenanceStatement();
   virtual Statement vacuumStatement();
+  virtual Statement postgresMaintenanceStatement();
   virtual Statement copyStatement();
   virtual void createVirtualTable(DdlSyntax &);
   TriggerDefiner storedObjectDefiner();

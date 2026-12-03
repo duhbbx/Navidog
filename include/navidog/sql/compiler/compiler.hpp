@@ -870,8 +870,37 @@ enum class StatementKind {
   MySqlSetVariables,
   PostgresRuntimeSetting,
   Grant,
-  Revoke
+  Revoke,
+  PostgresRepack,
+  PostgresWalWait
 };
+
+enum class PgWalWaitMode { StandbyReplay, StandbyWrite, StandbyFlush, PrimaryFlush };
+std::string_view pgWalWaitModeName(PgWalWaitMode);
+struct PgWalWait {
+  std::uint64_t lsn = 0;
+  SourceRange lsnOrigin;
+  std::optional<PgWalWaitMode> mode;
+  std::optional<int> timeoutMilliseconds;
+  std::optional<bool> noThrow;
+};
+enum class PgRepackOption { Verbose, Analyze, Concurrently };
+std::string_view pgRepackOptionName(PgRepackOption);
+struct PgRepackSettings {
+  std::optional<bool> verbose, analyze, concurrently;
+};
+template<class Name, class Qualified> struct BasicPgRepack {
+  PgRepackSettings settings;
+  Qualified table;
+  SourceRange tableOrigin;
+  std::vector<Name> columns;
+  std::vector<SourceRange> columnOrigins;
+  bool usingIndex = false;
+  std::optional<Name> index;
+  SourceRange indexOrigin;
+};
+using PgRepackSyntax = BasicPgRepack<NamePart, QualifiedName>;
+using ModelPgRepack = BasicPgRepack<std::string, std::vector<std::string>>;
 enum class MySqlSetTargetKind { UserVariable, SystemVariable, DoubleAtSystemVariable };
 enum class MySqlSetScope { Implicit, Session, Global, Persist, PersistOnly };
 struct MySqlSetTarget {
@@ -2183,6 +2212,8 @@ struct Statement {
   std::shared_ptr<const Db2SchemaSetting> db2Schema;
   std::shared_ptr<const PgSearchPath> postgresSearchPath = {};
   std::shared_ptr<const PgRuntimeSetting> postgresRuntimeSetting = {};
+  std::shared_ptr<const PgWalWait> postgresWalWait = {};
+  std::shared_ptr<const PgRepackSyntax> postgresRepack = {};
   std::shared_ptr<const BasicPgPrivilegeChange<NamePart, QualifiedName>> postgresPrivilege = {};
   std::shared_ptr<const BasicOraclePrivilegeChange<NamePart, QualifiedName>> oraclePrivilege = {};
   std::shared_ptr<const BasicMySqlPrivilegeChange<NamePart, QualifiedName>> mySqlPrivilege = {};
@@ -2679,6 +2710,8 @@ struct ModelStatement {
   std::shared_ptr<const Db2SchemaSetting> db2Schema;
   std::shared_ptr<const PgSearchPath> postgresSearchPath = {};
   std::shared_ptr<const PgRuntimeSetting> postgresRuntimeSetting = {};
+  std::shared_ptr<const PgWalWait> postgresWalWait = {};
+  std::shared_ptr<const ModelPgRepack> postgresRepack = {};
   std::shared_ptr<const BasicPgPrivilegeChange<std::string, std::vector<std::string>>> postgresPrivilege = {};
   std::shared_ptr<const BasicOraclePrivilegeChange<std::string, std::vector<std::string>>> oraclePrivilege = {};
   std::shared_ptr<const BasicMySqlPrivilegeChange<std::string, std::vector<std::string>>> mySqlPrivilege = {};

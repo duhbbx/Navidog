@@ -8,6 +8,7 @@
 #include "oracle_grouping.hpp"
 #include "oracle_privileges.hpp"
 #include "postgres_explain.hpp"
+#include "postgres_maintenance.hpp"
 #include "postgres_privileges.hpp"
 #include <algorithm>
 #include <limits>
@@ -364,6 +365,7 @@ public:
     m.db2Schema = s.db2Schema;
     m.postgresSearchPath = s.postgresSearchPath;
     m.postgresRuntimeSetting = s.postgresRuntimeSetting;
+    m.postgresWalWait = s.postgresWalWait;
     m.mysqlSetTargets = s.mysqlSetTargets;
     if (m.mysqlSetTargets) {
       m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
@@ -471,6 +473,13 @@ public:
       m.context.environment = SemanticEnvironment::Sql;
     m.distinct = s.distinct;
     m.catalogChecked = catalog && catalog->current() && !tiDbHistoricalRead(m.context.tiDbReadContext);
+    if (s.postgresRepack) {
+      m.postgresRepack = lowerPgRepack(c, *s.postgresRepack, names, catalog);
+      const auto &command = *m.postgresRepack;
+      m.transactionEffect = command.table.empty() || command.settings.analyze.value_or(false) ||
+          command.settings.concurrently.value_or(false)
+          ? TransactionEffect::ForbiddenInTransaction : TransactionEffect::TransactionalDdl;
+    }
     if (s.postgresPrivilege) {
       m.postgresPrivilege = lowerPostgresPrivilege(c, *s.postgresPrivilege);
       m.transactionEffect = TransactionEffect::TransactionalDdl;
@@ -3120,6 +3129,11 @@ public:
     if (statement.postgresSearchPath && statement.postgresSearchPath->action == PgSearchPathAction::Show) {
       auto definition = std::make_shared<TableDefinition>();
       definition->columns.push_back({"search_path", ValueType::String});
+      return definition;
+    }
+    if (statement.postgresWalWait) {
+      auto definition = std::make_shared<TableDefinition>();
+      definition->columns.push_back({"status", ValueType::String});
       return definition;
     }
     if (statement.postgresRuntimeSetting && statement.postgresRuntimeSetting->action == PgSettingAction::Show) {

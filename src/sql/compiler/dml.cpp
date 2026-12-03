@@ -120,6 +120,10 @@ Statement Parser::statement(bool nested) {
     } else if (context_.dialect == Dialect::SQLite && (at("VACUUM") || at("ANALYZE") || at("REINDEX"))) {
       if (!ctes.empty()) fail("WITH cannot precede a SQLite maintenance statement");
       s = sqliteMaintenanceStatement();
+    } else if (context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None &&
+               (at("REPACK") || at("WAIT"))) {
+      if (!ctes.empty() || nested) fail("PostgreSQL maintenance commands require a standalone statement");
+      s = postgresMaintenanceStatement();
     } else if (at("VACUUM")) {
       if (!ctes.empty()) fail("WITH cannot precede a VACUUM statement");
       s = vacuumStatement();

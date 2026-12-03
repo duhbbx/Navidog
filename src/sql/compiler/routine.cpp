@@ -2561,6 +2561,9 @@ class RoutineParser {
                (mysql(lexed.dialect) && is("REPLACE")) ||
                (out.ast.mysqlEvent && is("TRUNCATE")) ||
                is("WITH") || is("CALL") || is("MERGE") ||
+               (lexed.dialect == Dialect::PostgreSQL &&
+                ((is("WAIT") && is("FOR", 1)) ||
+                 (is("REPACK") && !is(":=", 1) && !is("=", 1) && !is(".", 1)))) ||
                ((lexed.dialect == Dialect::Oracle || lexed.dialect == Dialect::PostgreSQL) &&
                 is("LOCK") && (is("TABLE", 1) || (lexed.dialect == Dialect::PostgreSQL &&
                      !is(":=", 1) && !is("=", 1) && !is(".", 1)))) ||
@@ -4142,6 +4145,17 @@ void lower(RoutineCompilation &out, const std::string &source,
         }
       } else {
         c = compile(out.ast.dialect, prefix + text + suffix, queryOptions, queryCatalog, context);
+      }
+      if (out.ast.dialect == Dialect::PostgreSQL && c->ok()) {
+        for (const auto id : c->model.roots) {
+          const auto &statement = c->model.queries.at(id - 1);
+          if (statement.postgresWalWait)
+            report({DiagnosticCode::InvalidQueryShape, node.expression,
+                    "WAIT FOR LSN must run as a top-level PostgreSQL command"});
+          if (statement.postgresRepack && statement.transactionEffect == TransactionEffect::ForbiddenInTransaction)
+            report({DiagnosticCode::InvalidQueryShape, node.expression,
+                    "this REPACK form cannot run inside a PostgreSQL routine"});
+        }
       }
       if (!c->ok() && (!completionAt || !c->syntaxValid || c->model.empty())) {
         for (auto d : c->diagnostics) {

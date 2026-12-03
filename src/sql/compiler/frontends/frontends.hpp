@@ -33,6 +33,13 @@ private:
   bool privilegeStatementAhead() const override;
   Statement privilegeStatement() override;
   Statement vacuumStatement() override;
+  Statement postgresMaintenanceStatement() override;
+  Statement repackStatement();
+  Statement walWaitStatement();
+  bool maintenanceBoolean();
+  std::string maintenanceOptionName();
+  Token maintenanceValue();
+  void maintenanceError(SourceRange, std::string);
   Statement copyStatement() override;
   Statement triggerStatement() override;
   int optionInteger(int max);

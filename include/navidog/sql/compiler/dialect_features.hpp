@@ -23,6 +23,8 @@ enum class SqlFeature {
   PostgresGroupingQuantifier,
   PostgresConflictSelect,
   PostgresCopyJson,
+  PostgresRepack,
+  PostgresWalWait,
   WindowNullTreatment,
   WindowValuePosition,
   OracleExistenceGuard,

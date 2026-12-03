@@ -724,6 +724,34 @@ int main() {
     }
     {
       constexpr auto pg = Dialect::PostgreSQL;
+      ConversionOptions options;
+      options.language.postgresMajor = 19;
+      const std::string source =
+          "REPACK (ANALYZE, VERBOSE OFF) public.tasks (id) USING INDEX task_pk; "
+          "WAIT FOR LSN 'a/00000001' WITH (MODE primary_flush, TIMEOUT '.1s', NO_THROW false); "
+          "WAIT FOR LSN '0/0' WITH (TIMEOUT 010);";
+      const auto converted = convertSql(pg, pg, source, options);
+      require(converted.ok() && converted.sql.find("REPACK (VERBOSE OFF, ANALYZE)") != std::string::npos &&
+                  converted.sql.find("WAIT FOR LSN 'A/1'") != std::string::npos &&
+                  converted.sql.find("TIMEOUT '100', NO_THROW OFF") != std::string::npos &&
+                  converted.sql.find("TIMEOUT '10'") != std::string::npos,
+              "PostgreSQL maintenance emission lost a scope, numeric unit or status option");
+      require(!convertSql(pg, Dialect::Oracle, source, options).ok(),
+              "conversion guessed Oracle storage or WAL behavior");
+      options.targetLanguage = options.language;
+      options.targetLanguage->postgresMajor = 18;
+      require(!convertSql(pg, pg, source, options).ok(),
+              "conversion emitted PostgreSQL 19 maintenance syntax for version 18");
+      auto postgres19 = options.language;
+      postgres19.describeQueryOutput = true;
+      const auto wait = compile(pg, "WAIT FOR LSN '0/0' WITH (NO_THROW);", postgres19);
+      require(wait->ok() && wait->queryOutput && wait->queryOutput->columns.size() == 1 &&
+                  wait->queryOutput->columns[0].name == "status" &&
+                  wait->queryOutput->columns[0].type == ValueType::String,
+              "WAIT FOR LSN did not describe its result row");
+    }
+    {
+      constexpr auto pg = Dialect::PostgreSQL;
       const std::string source = "SELECT 'dog' ~* ANY (ARRAY['cat', 'DOG']), "
           "('Nav' || 'idog') ~ '^Navi', 'a_b' NOT SIMILAR TO 'a!_b' ESCAPE '!';";
       const auto formatted = convertSql(pg, pg, source);

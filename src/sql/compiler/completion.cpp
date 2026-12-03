@@ -1495,6 +1495,7 @@ class Completer {
         if (q.origin.end > localBegin)
           continue;
         if (q.ddl || q.transaction || q.role || q.mysqlHandler || q.mysqlSetTargets || q.oracleSession || q.postgresSearchPath || q.postgresRuntimeSetting ||
+            q.postgresRepack || q.postgresWalWait ||
             q.db2Schema || q.db2SetPath || q.db2SetIsolation || q.kind == StatementKind::Call) {
           if (auto error = context->observe(parsed->model, root)) {
             result.diagnostics.push_back(*error);
@@ -6961,6 +6962,11 @@ class Completer {
       }
       return;
     }
+    if (nameSite.kind == NameCompletionKind::PostgresMaintenanceIndex) {
+      expect = Expect::FixedKeywords;
+      if (qualifier.empty() && !parameterPrefix) addTableIndexCompletions(nameSite.columnTable, {});
+      return;
+    }
     if (nameSite.kind == NameCompletionKind::MySqlAlterIndexName) {
       expect = Expect::FixedKeywords;
       if (!parameterPrefix && qualifier.empty()) {
@@ -8649,6 +8655,12 @@ class Completer {
       if (mysql(dialect)) for(auto word:{"DELIMITER","SHOW","DESCRIBE","EXPLAIN"}) words.push_back(word);
       if (dialect == Dialect::PostgreSQL && options.language.extension == SqlExtension::None) {
         words.push_back("EXPLAIN");
+        if (!routineHeader &&
+            featureStatus(dialect, options.language, SqlFeature::PostgresRepack) == FeatureStatus::Available)
+          words.push_back("REPACK");
+        if (!routineHeader &&
+            featureStatus(dialect, options.language, SqlFeature::PostgresWalWait) == FeatureStatus::Available)
+          words.push_back("WAIT FOR LSN");
         if (!routineHeader)
           for (auto word : {"PREPARE", "EXECUTE", "DEALLOCATE", "DECLARE", "FETCH", "MOVE", "CLOSE"})
             words.push_back(word);
