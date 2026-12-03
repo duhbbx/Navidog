@@ -4,6 +4,7 @@
 #include <QFileInfo>
 #include <QGridLayout>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QUuid>
 #include <QMessageBox>
 #include "navidog/secret_store.hpp"
@@ -48,6 +49,8 @@ ConnectionDialog::ConnectionDialog(const navidog::ConnectionProfile& original,bo
         QDialog#connectionDialog QTabBar::tab {background:white;border:0;padding:9px 22px;min-width:35px;color:#646b73;}
         QDialog#connectionDialog QTabBar::tab:selected {color:#1c72bf;border-bottom:2px solid #2684d7;padding-top:9px;}
         QDialog#connectionDialog QWidget#connectionFilters {background:#f0f0f0;}
+        QDialog#connectionDialog QScrollArea#connectionCardScroll QScrollBar:vertical:disabled {background:transparent;}
+        QDialog#connectionDialog QScrollArea#connectionCardScroll QScrollBar::handle:vertical:disabled {background:transparent;}
         QDialog#connectionDialog QToolButton[connectionCard="true"] {border:1px solid transparent;border-radius:6px;padding:12px 4px;background:white;}
         QDialog#connectionDialog QToolButton[connectionCard="true"]:hover {background:#f2f7fc;}
         QDialog#connectionDialog QToolButton[connectionCard="true"]:checked {background:#e5f0fc;border-color:#72a8d7;}
@@ -64,7 +67,8 @@ ConnectionDialog::ConnectionDialog(const navidog::ConnectionProfile& original,bo
     buildSettings();
     chooseDriver(original_.driver);
     showSettings();
-    }
+}
+
 void ConnectionDialog::buildPicker() {
     picker_ = new QWidget(pages_);
     auto* pickerLayout=new QVBoxLayout(picker_);pickerLayout->setContentsMargins(0,0,0,0);pickerLayout->setSpacing(0);pages_->addWidget(picker_);
@@ -76,15 +80,23 @@ void ConnectionDialog::buildPicker() {
     auto* filters=new QWidget;filters->setObjectName("connectionFilters");auto* filterLayout=new QVBoxLayout(filters);filterLayout->setContentsMargins(22,28,16,20);filterLayout->setSpacing(15);filterLayout->addWidget(new QLabel("连接筛选"));filterScroll->setWidget(filters);bodyLayout->addWidget(filterScroll);
     auto* content=new QWidget;auto* contentLayout=new QVBoxLayout(content);contentLayout->setContentsMargins(24,22,24,20);auto* pickerTitle=new QLabel("新建连接");pickerTitle->setObjectName("connectionTitle");pickerTitle->setAlignment(Qt::AlignCenter);contentLayout->addWidget(pickerTitle);
     auto* heading=new QHBoxLayout;heading->setContentsMargins(0,24,0,8);heading->addWidget(new QLabel("选择一个连接类型："));heading->addStretch();auto* search=new navidog::ui::TextInput;search->setObjectName("connectionTypeSearch");search->setPlaceholderText("搜索连接类型");search->setClearButtonEnabled(true);search->setMaximumWidth(180);heading->addWidget(search);contentLayout->addLayout(heading);
-    auto* cardScroll = new QScrollArea;
+    auto* cardScroll = new QScrollArea(content);
+    cardScroll->setObjectName("connectionCardScroll");
     cardScroll->setWidgetResizable(true);
     cardScroll->setFrameShape(QFrame::NoFrame);
+    cardScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    // Reserve the scrollbar width before the first layout and while filtering.
+    cardScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
+    auto* scrollbar = cardScroll->verticalScrollBar();
+    scrollbar->setEnabled(false);
+    connect(scrollbar, &QScrollBar::rangeChanged, scrollbar, [scrollbar](int minimum, int maximum) {
+        scrollbar->setEnabled(maximum > minimum);
+    });
     auto* cardPanel = new QWidget;
     auto* grid=new QGridLayout(cardPanel);
     grid->setAlignment(Qt::AlignTop);
     grid->setHorizontalSpacing(10);
     grid->setVerticalSpacing(18);
-    cardScroll->setWidget(cardPanel);
     auto* empty = new QLabel("没有匹配的连接类型", content);
     empty->setAlignment(Qt::AlignCenter);
     empty->hide();
@@ -101,6 +113,7 @@ void ConnectionDialog::buildPicker() {
             }
         });
     }
+    cardScroll->setWidget(cardPanel);
     filterLayout->addStretch();
     auto filter=[search,cards,checks,grid,empty]{int count=0;for(int i=0;i<cards.size();++i){auto* card=cards[i];grid->removeWidget(card);bool show=checks[i]->isChecked() && card->text().contains(search->text().trimmed(),Qt::CaseInsensitive);card->setVisible(show);if(show){grid->addWidget(card,count/5,count%5);++count;}}empty->setVisible(count==0);};
     connect(search,&QLineEdit::textChanged,this,filter);for(auto* check:checks)connect(check,&QCheckBox::toggled,this,filter);

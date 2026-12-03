@@ -4,6 +4,7 @@
 #include "navigation_pane.hpp"
 #include "data_pane.hpp"
 #include "query_pane.hpp"
+#include "mysql_event_dialog.hpp"
 
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -26,11 +27,6 @@ QDir queryDirectory(const QString& workspace, const QString& id, const QString& 
     const auto scope = QJsonDocument(QJsonArray{id, database, schema}).toJson(QJsonDocument::Compact);
     const auto key = QCryptographicHash::hash(scope, QCryptographicHash::Sha256).toHex();
     return QDir(QDir(workspace).filePath("queries/" + QString::fromLatin1(key)));
-}
-
-QString mysqlEventScript(const QString& statement) {
-    const auto delimiter = "$ND" + QUuid::createUuid().toString(QUuid::Id128).left(8) + "$";
-    return "DELIMITER " + delimiter + "\n" + statement + "\n" + delimiter + "\nDELIMITER ;\n";
 }
 
 QString askQueryName(QWidget* parent, const QString& initial = {}) {
@@ -369,59 +365,83 @@ void MainWindow::browseServerObjects(bool events) {
                 });
         };
         if (events && (kind == DatabaseKind::MySQL || kind == DatabaseKind::MariaDB)) {
-            const auto selectedEvent = [this, list, kind] {
+            const auto selectedEvent = [this, list] {
                 const auto selection = list->table->currentIndex();
-                const auto result = list->model->result();
-                if (!selection.isValid() || selection.row() >= result.rows.size()) {
-                    status_->setText("请先选中一个事件"); return QString{};
+                const auto &rows = list->model->result().rows;
+                if (!selection.isValid() || selection.row() >= rows.size()) {
+                    status_->setText("请先选中一个事件");
+                    return QString{};
                 }
-                const auto row = result.rows.at(selection.row());
-                if (row.size() < 2 || row[0].toString().isEmpty() || row[1].toString().isEmpty()) return QString{};
-                return navidog::quoteIdentifier(row[0].toString(), kind) + "." +
-                       navidog::quoteIdentifier(row[1].toString(), kind);
+                return rows.at(selection.row()).value(1).toString();
             };
-            add("新建事件", "newServerEvent", [this, id, context, kind] {
-                bool accepted = false;
-                const auto name = QInputDialog::getText(this, "新建事件", "事件名称", QLineEdit::Normal, {}, &accepted).trimmed();
-                if (!accepted || name.isEmpty() || name.size() > 64 || name.contains(QChar::Null)) return;
-                const auto qualified = navidog::quoteIdentifier(context.database, kind) + "." + navidog::quoteIdentifier(name, kind);
-                newQuery(mysqlEventScript("CREATE EVENT " + qualified + "\nON SCHEDULE EVERY 1 DAY\nDISABLE\nDO SELECT 1"),
-                         id, context.database, navidog::WorkspaceTabKind::Query, context.schema);
-                status_->setText("编辑计划和事件体，运行 SQL 创建停用状态的事件");
-            });
-            const auto loadDefinition = [this, id, context, selectedEvent](bool edit) {
+            const auto qualifiedEvent = [selectedEvent, context, kind] {
                 const auto name = selectedEvent();
-                if (name.isEmpty()) return;
-                const auto definition = "SHOW CREATE EVENT " + name;
-                newQuery(definition, id, context.database, navidog::WorkspaceTabKind::Definition, context.schema);
-                tabs_->setTabText(tabs_->currentIndex(), "事件定义");
-                auto* viewer = currentPane();
-                querySessions_->run(*viewer, definition);
-                if (!edit || !viewer->executing) return;
-                const auto session = viewer->sessionId;
+                return name.isEmpty() ? QString{} :
+                    navidog::quoteIdentifier(context.database, kind) + "." + navidog::quoteIdentifier(name, kind);
+            };
+            const auto openDesigner = [this, id, context, sql, guard = QPointer<QueryPane>(list)](const QString &name) {
+                auto found = std::find_if(profiles_.begin(), profiles_.end(),
+                    [&](const auto &profile) { return profile.id == id; });
+                if (found == profiles_.end())
+                    return;
+                if (found->readOnly) {
+                    status_->setText("只读连接无法新建或编辑事件");
+                    return;
+                }
+                if (!promptPassword(*found) || !guard)
+                    return;
+                auto target = *found;
+                target.database = context.database;
+                const auto request = QUuid::createUuid().toString(QUuid::WithoutBraces);
+                if (!service_.readMysqlEvent(target, name, request)) {
+                    status_->setText("有数据库操作正在运行，请稍后重试");
+                    return;
+                }
+                status_->setText("正在读取事件设置…");
                 auto completion = std::make_shared<QMetaObject::Connection>();
-                *completion = connect(&service_, &navidog::QueryService::completed, viewer,
-                    [this, id, context, session, completion](const navidog::QueryOutcome& result) {
-                        if (result.sessionId != session) return;
+                *completion = connect(&service_, &navidog::QueryService::mysqlEventCompleted, guard,
+                    [this, target, request, completion, guard, sql](const QString &reply, const navidog::MysqlEventResult &result) {
+                        if (reply != request)
+                            return;
                         disconnect(*completion);
-                        if (!result.result.error.isEmpty() || result.result.cancelled) return;
-                        const auto page = result.results.isEmpty() ? result.result : result.results.front();
-                        const auto col = page.columns.indexOf("Create Event");
-                        auto statement = col < 0 ? QString{} : page.rows.value(0).value(col).toString().trimmed();
-                        if (!statement.startsWith("CREATE ", Qt::CaseInsensitive)) {
-                            showError("无法编辑事件", "服务器未返回可编辑的事件定义。");
+                        if (result.cancelled) {
+                            status_->setText("已停止读取事件");
                             return;
                         }
-                        statement.replace(0, 6, "ALTER");
-                        newQuery(mysqlEventScript(statement), id, context.database, navidog::WorkspaceTabKind::Query, context.schema);
-                        status_->setText("修改事件定义后运行 ALTER EVENT，保持修改前请先核对计划");
+                        if (!result.error.isEmpty()) {
+                            showError("无法打开事件", result.error);
+                            return;
+                        }
+                        status_->clear();
+                        auto *dialog = new MysqlEventDialog(target, result.definition, service_, this);
+                        connect(dialog, &QDialog::accepted, guard, [this, guard, sql] {
+                            status_->setText("事件已保存");
+                            QTimer::singleShot(0, guard, [this, guard, sql] {
+                                if (guard)
+                                    querySessions_->run(*guard, sql);
+                            });
+                        });
+                        dialog->show();
                     });
             };
-            add("查看定义", "viewServerEventDefinition", [loadDefinition] { loadDefinition(false); });
-            add("编辑事件…", "editServerEvent", [loadDefinition] { loadDefinition(true); });
+            add("新建事件…", "newServerEvent", [openDesigner] { openDesigner({}); });
+            add("查看定义", "viewServerEventDefinition", [this, id, context, qualifiedEvent] {
+                const auto name = qualifiedEvent();
+                if (name.isEmpty())
+                    return;
+                const auto statement = "SHOW CREATE EVENT " + name;
+                newQuery(statement, id, context.database, navidog::WorkspaceTabKind::Definition, context.schema);
+                tabs_->setTabText(tabs_->currentIndex(), "事件定义");
+                querySessions_->run(*currentPane(), statement);
+            });
+            add("编辑事件…", "editServerEvent", [openDesigner, selectedEvent] {
+                const auto name = selectedEvent();
+                if (!name.isEmpty())
+                    openDesigner(name);
+            });
             for (const auto& operation : {std::pair<QString, QString>{"启用", "ENABLE"}, {"停用", "DISABLE"}, {"删除", "DROP"}}) {
-                add(operation.first, "event" + operation.second, [this, selectedEvent, runChange, operation] {
-                    const auto name = selectedEvent();
+                add(operation.first, "event" + operation.second, [this, qualifiedEvent, runChange, operation] {
+                    const auto name = qualifiedEvent();
                     if (name.isEmpty()) return;
                     const auto note = operation.second == "ENABLE" ? "。启用后将按已有计划运行。" : "？";
                     if (QMessageBox::question(this, operation.first + "事件",

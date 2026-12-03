@@ -1,3 +1,5 @@
+#include "navidog/database_sql.hpp"
+#include "editor.hpp"
 #include "connection_options_editor.hpp"
 #include "navidog/ssh_tunnel.hpp"
 #include "navidog/secret_store.hpp"
@@ -37,7 +39,7 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent):QObject(parent
     input(advancedForm,"applicationName","应用名称：");
     file(advancedForm,"jdbcDriverJar","JDBC 驱动 JAR：")->setPlaceholderText("选择数据库官方 JDBC JAR");
     file(advancedForm,"oracleClient","Oracle 客户端：",true);file(advancedForm,"oracleConfig","TNS 配置目录：",true);
-    initialSql_=new navidog::ui::MultiLineInput;initialSql_->setObjectName("connectionInitialSql");initialSql_->setMaximumHeight(82);initialSql_->setPlaceholderText("建立连接后执行的 SQL");advancedForm->addRow("初始查询：",initialSql_);connect(initialSql_,&QPlainTextEdit::textChanged,this,[this]{notify();});
+    initialSql_=new SqlEditor;initialSql_->setSqlToolsEnabled(false,false);initialSql_->setObjectName("connectionInitialSql");initialSql_->setMaximumHeight(82);initialSql_->setPlaceholderText("建立连接后执行的 SQL");advancedForm->addRow("初始查询：",initialSql_);connect(initialSql_,&QPlainTextEdit::textChanged,this,[this]{notify();});
     QFormLayout* ssl;sslPage=formPage(ssl,parent,true);tls=check(ssl,"useTls","使用 SSL");
     file(ssl,"sslKey","客户端密钥：");file(ssl,"sslCertificate","客户端证书：");file(ssl,"sslCA","CA 证书：");select(ssl,"sslVerification","服务器验证：",{"加密连接","验证 CA 证书","验证 CA 和服务器主机名"});
     input(ssl,"sslServerName","服务器主机名：")->setPlaceholderText("默认使用数据库主机名");input(ssl,"sslCiphers","指定密码（Cipher）：")->setToolTip("TLS 密码套件列表，例如 ECDHE-RSA-AES256-GCM-SHA384");input(ssl,"tlsVersions","TLS 版本：")->setPlaceholderText("例如 TLSv1.2,TLSv1.3");file(ssl,"oracleWallet","Oracle 钱包目录：",true);input(ssl,"oracleServerDN","服务器证书 DN：");
@@ -89,7 +91,9 @@ void ConnectionOptionsEditor::apply(navidog::ConnectionProfile& p)const {
     auto& h=p.http;h.enabled=check_["useHttp"]->isChecked();h.url=text_["httpUrl"]->text().trimmed();h.authentication=check_["httpAuthentication"]->isChecked();h.user=text_["httpUser"]->text();h.password=text_["httpPassword"]->text();h.savePassword=check_["saveHttpPassword"]->isChecked();h.base64=check_["httpBase64"]->isChecked();h.proxyEnabled=check_["useProxy"]->isChecked();h.proxyHost=text_["proxyHost"]->text().trimmed();h.proxyPort=number_["proxyPort"]->value();h.proxyUser=text_["proxyUser"]->text();h.proxyPassword=text_["proxyPassword"]->text();
     p.oracle.addressKind=oracleAddress->currentIndex()==1?navidog::OracleAddressKind::TNS:sid->isChecked()?navidog::OracleAddressKind::SID:navidog::OracleAddressKind::ServiceName;p.oracle.role=navidog::OracleRole(oracleRole->currentIndex());p.oracle.externalAuthentication=externalAuthentication->isChecked();p.oracle.clientDirectory=text_["oracleClient"]->text().trimmed();p.oracle.configDirectory=text_["oracleConfig"]->text().trimmed();p.savePassword=savePassword->isChecked();p.notes=notes_->toPlainText();
 }
-void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;const bool mysql=navidog::isMySqlFamily(kind),pg=navidog::usesNativePostgres(kind),oracle=kind==K::Oracle,obOracle=kind==K::OceanBaseOracle,local=kind==K::SQLite;auto visible=[&](QFormLayout* form,QWidget* field,bool show){field->setVisible(show);if(auto* label=form->labelForField(field))label->setVisible(show);};
+void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
+    initialSql_->setHighlightDialect(navidog::compilerDialectFor(kind).value_or(navidog::sql::compiler::Dialect::PostgreSQL));
+    const bool mysql=navidog::isMySqlFamily(kind),pg=navidog::usesNativePostgres(kind),oracle=kind==K::Oracle,obOracle=kind==K::OceanBaseOracle,local=kind==K::SQLite;auto visible=[&](QFormLayout* form,QWidget* field,bool show){field->setVisible(show);if(auto* label=form->labelForField(field))label->setVisible(show);};
     for(auto key:{"keepAlive","readTimeoutEnabled","writeTimeoutEnabled","autoConnect","limitSessions"})visible(advancedForm,check_[key],!local && (QString(key)!="keepAlive" || pg || mysql) && (QString(key)!="writeTimeoutEnabled" || pg || mysql || obOracle));
     for(auto key:{"connectTimeout","keepAliveSeconds","readTimeout","writeTimeout","maxSessions"})visible(advancedForm,number_[key],!local && (QString(key)!="keepAliveSeconds" || pg || mysql) && (QString(key)!="writeTimeout" || pg || mysql || obOracle));
     visible(advancedForm,rows_["jdbcDriverJar"],navidog::usesJdbcDriver(kind));

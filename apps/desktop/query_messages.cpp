@@ -3,7 +3,6 @@
 
 #include <QContextMenuEvent>
 #include <QDateTime>
-#include <QFontDatabase>
 #include <QKeyEvent>
 #include <QMenu>
 #include <QMouseEvent>
@@ -22,7 +21,7 @@ QueryMessages::QueryMessages(SqlEditor& editor) : editor_(editor) {
     setObjectName("queryMessages");
     setReadOnly(true);
     setMaximumBlockCount(2500);
-    setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    installSqlTextAppearance(*this);
     setPlaceholderText("执行与预查语句、耗时和错误会显示在这里。");
     setAccessibleDescription("点击带有「定位 SQL」的标题，或将光标移到标题后按回车，定位到编辑器中的原语句。");
 }
@@ -50,7 +49,7 @@ void QueryMessages::appendSql(const QString& heading, const QString& displaySql,
         appearance.setFontUnderline(true);
         cursor.mergeCharFormat(appearance);
     }
-    appendPlainText(displaySql);
+    appendSqlToLog(*this, displaySql, kind_);
 }
 
 bool QueryMessages::locate(const QTextBlock& block) {

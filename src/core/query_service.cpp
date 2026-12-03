@@ -389,6 +389,7 @@ void QueryService::publishSessions(){
 }
 QueryService::QueryService(QObject* parent) : QObject(parent), worker_(new QueryWorker), metadataWorker_(new QObject), metadataDiskWorker_(new QObject) {
     qRegisterMetaType<MetadataResult>();qRegisterMetaType<MetadataSnapshotPtr>();
+    qRegisterMetaType<MysqlEventResult>();
     qRegisterMetaType<CatalogObjectDetails>();qRegisterMetaType<CatalogObjectChangeResult>();qRegisterMetaType<CatalogBatchDropResult>();
     qRegisterMetaType<SourceDesignResult>();qRegisterMetaType<TableTaskResult>();qRegisterMetaType<NamespaceOptions>();qRegisterMetaType<NamespaceResult>();qRegisterMetaType<QueryOutcome>(); qRegisterMetaType<CatalogResult>(); qRegisterMetaType<TableDesignResult>();qRegisterMetaType<DataPageResult>();qRegisterMetaType<DataCommitResult>(); worker_->moveToThread(&thread_);
     connect(&thread_, &QThread::finished, worker_, &QObject::deleteLater);
@@ -679,6 +680,48 @@ bool QueryService::saveSource(const ConnectionProfile& p,const SourceDefinition&
         const OperationTimer timing(TimedOperation::SaveSourceDefinition);
         auto result=applySourceChanges(p,before,node,sql,remove,token);QMetaObject::invokeMethod(this,[this,id,result]{busy_=false;emit sourceDesignCompleted(id,result);},Qt::QueuedConnection);},Qt::QueuedConnection);return true;
 }
+bool QueryService::submitMysqlEvent(const ConnectionProfile &profile, const QString &requestId, bool writing,
+                                    std::function<MysqlEventDefinition(Database &, const Cancellation &)> operation) {
+    if (busy())
+        return false;
+    busy_ = true;
+    const auto token = cancellation_ = cancellation();
+    QMetaObject::invokeMethod(worker_, [this, profile, requestId, writing, token, operation = std::move(operation)] {
+        const OperationTimer timing(writing ? TimedOperation::SaveSourceDefinition : TimedOperation::ReadSourceDefinition);
+        MysqlEventResult result;
+        try {
+            if (!token->load()) {
+                auto database = connectDatabase(profile);
+                result.definition = operation(*database, token);
+            }
+        } catch (const std::exception &error) {
+            result.error = QString::fromUtf8(error.what());
+        }
+        result.cancelled = token->load();
+        QMetaObject::invokeMethod(this, [this, profile, requestId, writing, result = std::move(result)] {
+            busy_ = false;
+            if (writing && result.error.isEmpty() && !result.cancelled)
+                invalidateMetadata(profile.id, profile.database);
+            emit mysqlEventCompleted(requestId, result);
+        }, Qt::QueuedConnection);
+    }, Qt::QueuedConnection);
+    return true;
+}
+
+bool QueryService::readMysqlEvent(const ConnectionProfile &profile, const QString &name, QString requestId) {
+    return submitMysqlEvent(profile, requestId, false, [profile, name](Database &db, const Cancellation &token) {
+        return navidog::readMysqlEvent(db, profile, name, token);
+    });
+}
+
+bool QueryService::saveMysqlEvent(const ConnectionProfile &profile, const MysqlEventDefinition &before,
+                                 const MysqlEventDraft &draft, QString requestId) {
+    return submitMysqlEvent(profile, requestId, true, [profile, before, draft](Database &db, const Cancellation &token) {
+        navidog::saveMysqlEvent(db, profile, before, draft, token);
+        return before;
+    });
+}
+
 bool QueryService::testConnection(const ConnectionProfile& profile,QString requestId) {
     if(busy())return false;
     busy_=true;cancellation_=cancellation();auto token=cancellation_;

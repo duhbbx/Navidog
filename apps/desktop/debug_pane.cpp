@@ -3,6 +3,7 @@
 #include "debug_controller.hpp"
 #include "editor.hpp"
 #include "navidog/catalog.hpp"
+#include "navidog/database_sql.hpp"
 #include <QDateTime>
 #include <QFormLayout>
 #include <QHeaderView>
@@ -305,6 +306,7 @@ DebugPane::DebugPane(SqlEditor *source, QWidget *parent)
     panels_->addTab(table(checks_, {"检查项", "结果", "修复指引"}, panels_),
                     "环境检查");
     output_ = new QPlainTextEdit;
+    installSqlTextAppearance(*output_);
     output_->setObjectName("debugOutput");
     output_->setReadOnly(true);
     output_->setMaximumBlockCount(1000);
@@ -680,7 +682,10 @@ void DebugPane::start() {
             params->appendRow({cell(p.name), cell(p.detail), value});
         }
     layout->addWidget(paramView);
-    auto *invocation = new QPlainTextEdit;
+    auto *invocation = new SqlEditor;
+    invocation->setSqlToolsEnabled(false, false);
+    invocation->setHighlightDialect(navidog::compilerDialectFor(profile_.driver)
+        .value_or(navidog::sql::compiler::Dialect::PostgreSQL));
     invocation->setObjectName("debugInvocation");
     QString templateSql;
     try {
@@ -1130,8 +1135,9 @@ void DebugPane::executePreview(const QString &sql, const QString &title) {
     dialog.setWindowTitle(title);
     dialog.resize(720, 420);
     auto *layout = new QVBoxLayout(&dialog);
-    auto *preview = new QPlainTextEdit(sql);
-    preview->setReadOnly(true);
+    auto *preview = new SqlReadOnlyView;
+    preview->setDatabaseKind(profile_.driver);
+    preview->setSourceSql(sql);
     layout->addWidget(preview);
     auto *help = new QLabel("将在独立连接执行以上 SQL。DDL "
                             "和已提交更改不会因停止而撤销。不会自动保存例程。");

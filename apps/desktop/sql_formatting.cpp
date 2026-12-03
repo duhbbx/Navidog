@@ -13,6 +13,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QFontDatabase>
 #include <QLabel>
 #include <QListWidget>
 #include <QMessageBox>
@@ -249,6 +250,7 @@ void SqlReadOnlyView::copySql() {
 
 void SqlReadOnlyView::contextMenuEvent(QContextMenuEvent *event) {
   std::unique_ptr<QMenu> menu(createStandardContextMenu());
+  addFoldActions(*menu, *event);
   menu->addSeparator();
   auto *format = menu->addAction("格式化 SQL", this, &SqlReadOnlyView::formatSql);
   auto *copy = menu->addAction("复制全部 SQL", this, &SqlReadOnlyView::copySql);
@@ -486,11 +488,29 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   });
   QObject::connect(resetDirectory, &QPushButton::clicked, exportDirectory, &QLineEdit::clear);
   auto *editor = formPage("SQL 编辑器");
+  auto *family = new navidog::ui::Select;
+  family->setObjectName("settingsEditorFontFamily");
+  family->setAccessibleName("SQL 字体");
+  family->addItem("使用默认等宽字体", QString{});
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+  const auto fontFamilies = QFontDatabase::families();
+#else
+  const auto fontFamilies = QFontDatabase().families();
+#endif
+  for (const auto &name : fontFamilies)
+    family->addItem(name, name);
+  auto selectedFamily = family->findData(settings.editorFontFamily);
+  if (selectedFamily < 0) {
+    family->addItem(settings.editorFontFamily + "（当前系统未安装）", settings.editorFontFamily);
+    selectedFamily = family->count() - 1;
+  }
+  family->setCurrentIndex(selectedFamily);
+  editor->addRow("SQL 字体", family);
   auto *font = new navidog::ui::NumberInput;
   font->setObjectName("settingsEditorFontSize");
   font->setRange(8, 24);
   font->setValue(settings.editorFontSize);
-  editor->addRow("字体大小", font);
+  editor->addRow("SQL 字号（pt）", font);
   auto *indent = new navidog::ui::NumberInput;
   indent->setObjectName("settingsEditorIndentWidth");
   indent->setRange(1, 8);
@@ -510,7 +530,22 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   prefix->setRange(1, 4);
   prefix->setValue(settings.completionMinPrefix);
   editor->addRow("自动补全的最短前缀", prefix);
-  editor->addRow(new QLabel("保存后应用于已打开和之后新建的 SQL 编辑器。"));
+  auto *appearancePreview = new SqlReadOnlyView;
+  appearancePreview->setObjectName("settingsSqlAppearancePreview");
+  appearancePreview->setFormattingEnabled(false);
+  appearancePreview->setFixedHeight(108);
+  appearancePreview->setSourceSql("-- SQL 字体预览\nSELECT '数据库' AS name, 42 AS value;");
+  editor->addRow("预览", appearancePreview);
+  const auto refreshAppearance = [=, &dialog] {
+    setSqlTextAppearance(dialog, family->currentData().toString(), font->value(), indent->value());
+  };
+  QObject::connect(family, QOverload<int>::of(&QComboBox::currentIndexChanged), &dialog, refreshAppearance);
+  QObject::connect(font, QOverload<int>::of(&QSpinBox::valueChanged), &dialog, refreshAppearance);
+  QObject::connect(indent, QOverload<int>::of(&QSpinBox::valueChanged), &dialog, refreshAppearance);
+  refreshAppearance();
+  auto *appearanceNote = new QLabel("字体和字号应用于查询、编辑器、SQL 预览与执行消息。");
+  appearanceNote->setWordWrap(true);
+  editor->addRow(appearanceNote);
   auto *debugKeymap = new navidog::ui::Select;
   debugKeymap->setObjectName("settingsDebugKeymap");
   debugKeymap->addItems({"VS Code（F5 / F10 / F11）", "传统 IDE（F9 / F8 / F7）"});
@@ -883,6 +918,7 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
       settings.exportDirectory = directory;
       settings.restoreWorkspace = restore->isChecked();
       settings.automaticUpdateCheck = updates->isChecked();
+      settings.editorFontFamily = family->currentData().toString();
       settings.editorFontSize = font->value();
       settings.editorIndentWidth = indent->value();
       settings.editorWordWrap = wrap->isChecked();

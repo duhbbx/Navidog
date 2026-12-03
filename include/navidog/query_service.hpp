@@ -8,6 +8,7 @@
 #include "source_design.hpp"
 #include "object_management.hpp"
 #include "metadata_cache.hpp"
+#include "mysql_event_design.hpp"
 #include <QHash>
 #include <QObject>
 #include <QThread>
@@ -38,6 +39,8 @@ public:
     bool dropObjects(const ConnectionProfile&, const QVector<CatalogNode>&, bool cascade, QString requestId);
     bool sourceDefinition(const ConnectionProfile&,const CatalogNode&,QString requestId);
     bool saveSource(const ConnectionProfile&,const SourceDefinition&,const CatalogNode&,const QString&,bool remove,QString requestId);
+    bool readMysqlEvent(const ConnectionProfile &, const QString &name, QString requestId);
+    bool saveMysqlEvent(const ConnectionProfile &, const MysqlEventDefinition &, const MysqlEventDraft &, QString requestId);
     bool testConnection(const ConnectionProfile&, QString requestId);
     bool tableTask(const ConnectionProfile&,const TableTask&,QString requestId);
     bool namespaceOptions(const ConnectionProfile&,NamespaceKind,QString requestId);
@@ -74,6 +77,7 @@ signals:
     void objectChangeCompleted(QString requestId, navidog::CatalogObjectChangeResult);
     void objectBatchDropCompleted(QString requestId, navidog::CatalogBatchDropResult);
     void sourceDesignCompleted(QString requestId,navidog::SourceDesignResult result);
+    void mysqlEventCompleted(QString requestId, navidog::MysqlEventResult result);
     void dataPageCompleted(QString requestId,navidog::DataPageResult result);
     void dataCommitCompleted(QString requestId,navidog::DataCommitResult result);
 private:
@@ -106,6 +110,8 @@ private:
     QStringList metadataProfiles_;
     std::map<QString,std::unique_ptr<QueryLane>> queryLanes_;
     bool runQuery(const ConnectionProfile&,const QString&,QueryLimits,QueryExecutionOptions);
+    bool submitMysqlEvent(const ConnectionProfile &, const QString &requestId, bool writing,
+                          std::function<MysqlEventDefinition(Database &, const Cancellation &)>);
     void closeQueryLanes(const QString& profileId,const QString* database=nullptr,const QString* sessionId=nullptr);
     void publishSessions();
     void updateSessions(int count, const QStringList& ids);

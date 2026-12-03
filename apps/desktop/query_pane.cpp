@@ -228,6 +228,7 @@ void QueryPane::toggleAutoCommit(bool enabled) {
 void QueryPane::setConnectionCapabilities(navidog::DatabaseKind driver,
                                           bool transactionsSupported) {
     statementDriver_ = driver;
+    messages->setDatabaseKind(driver);
     transactionsSupported_ = transactionsSupported;
 }
 

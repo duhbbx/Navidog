@@ -10,6 +10,11 @@
 #include <cmath>
 #include <stdexcept>
 namespace {
+bool validFontFamily(const QString &family) {
+    return family.size() <= 256 && std::none_of(family.cbegin(), family.cend(),
+        [](QChar ch) { return ch.category() == QChar::Other_Control; });
+}
+
 QByteArray read(const QString &path) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly) || file.size() > 65536)
@@ -83,6 +88,10 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     if (number("completionBehaviorVersion", 1, 1, 2) < 2 &&
         s.completionMinPrefix == 2)
         s.completionMinPrefix = 1;
+    const auto fontFamily = root.value("editorFontFamily");
+    if (!fontFamily.isUndefined() && (!fontFamily.isString() || !validFontFamily(fontFamily.toString())))
+        throw std::runtime_error("SQL 字体设置无效");
+    s.editorFontFamily = fontFamily.toString().trimmed();
     s.editorFontSize = number("editorFontSize", 12, 8, 24);
     s.editorIndentWidth = number("editorIndentWidth", 4, 1, 8);
     s.queryRowLimit = number("queryRowLimit", 1000, 1000, 10000);
@@ -137,6 +146,8 @@ void saveApplicationSettings(const QString &path,
                              const ApplicationSettings &s) {
     auto format = navidog::sql::compiler::dumpFormatStyle(s.formatting);
     navidog::sql::compiler::parseFormatStyle(format);
+    if (!validFontFamily(s.editorFontFamily))
+        throw std::runtime_error("SQL 字体设置无效");
     if (s.completionMinPrefix < 1 || s.completionMinPrefix > 4 ||
         s.editorFontSize < 8 || s.editorFontSize > 24 ||
         s.editorIndentWidth < 1 || s.editorIndentWidth > 8 ||
@@ -183,6 +194,7 @@ void saveApplicationSettings(const QString &path,
                      {"editorCompletion", s.editorCompletion},
                      {"completionMinPrefix", s.completionMinPrefix},
                      {"completionBehaviorVersion", 2},
+                     {"editorFontFamily", s.editorFontFamily.trimmed()},
                      {"editorFontSize", s.editorFontSize},
                      {"editorIndentWidth", s.editorIndentWidth},
                      {"queryRowLimit", s.queryRowLimit},

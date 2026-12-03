@@ -14,6 +14,7 @@
 #include <QTabBar>
 #include <QAbstractButton>
 #include <QTreeWidget>
+#include <QScrollArea>
 #include <QScrollBar>
 #include <QSplitter>
 #include <QDropEvent>
@@ -50,6 +51,7 @@
 #include "sql_conversion.hpp"
 #include "sql_optimization.hpp"
 #include "application_settings.hpp"
+#include "mysql_event_dialog.hpp"
 #include "navidog/local_store.hpp"
 #include "navidog/secret_store.hpp"
 #include "dictionary_wizard.hpp"
@@ -2296,6 +2298,232 @@ private slots:
         MainWindow window(dir.path());auto* pane=dynamic_cast<QueryPane*>(window.findChild<QTabWidget*>("queryTabs")->currentWidget());QVERIFY(pane);QCOMPARE(pane->editor->font().pointSize(),16);QCOMPARE(pane->editor->lineWrapMode(),QPlainTextEdit::WidgetWidth);pane->editor->setPlainText("select 1");pane->editor->indentLines();QVERIFY(pane->editor->toPlainText().startsWith("  select"));
         QVERIFY(window.findChild<QAction*>("applicationSettingsAction"));QVERIFY(!window.findChild<QAction*>("sqlFormatSettingsAction"));
     }
+    void sqlFontSettingUpdatesOpenAndNewSqlViews() {
+        QTemporaryDir dir;
+        MainWindow window(dir.path());
+        window.show();
+        auto *tabs = window.findChild<QTabWidget *>("queryTabs");
+        auto *pane = qobject_cast<QueryPane *>(tabs->currentWidget());
+        auto *settings = window.findChild<QAction *>("applicationSettingsAction");
+        QVERIFY(pane);
+        QVERIFY(settings);
+        const auto oldFont = pane->editor->font();
+        const auto oldText = pane->editor->toPlainText();
+        QString chosen;
+        bool previewMatches = false;
+        QTimer::singleShot(0, &window, [&] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!dialog)
+                return;
+            auto *families = dialog->findChild<QComboBox *>("settingsEditorFontFamily");
+            auto *preview = dialog->findChild<SqlReadOnlyView *>("settingsSqlAppearancePreview");
+            if (!families || !preview) {
+                dialog->reject();
+                return;
+            }
+            for (int i = 1; i < families->count(); ++i)
+                if (families->itemData(i).toString().compare(oldFont.family(), Qt::CaseInsensitive)) {
+                    families->setCurrentIndex(i);
+                    chosen = families->currentData().toString();
+                    break;
+                }
+            dialog->findChild<QSpinBox *>("settingsEditorFontSize")->setValue(19);
+            previewMatches = preview->font().pointSize() == 19 &&
+                preview->font().family().compare(chosen, Qt::CaseInsensitive) == 0 &&
+                pane->editor->font() == oldFont;
+            dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save)->click();
+        });
+        settings->trigger();
+        QVERIFY(!chosen.isEmpty());
+        QVERIFY(previewMatches);
+        QCOMPARE(loadApplicationSettings(navidog::localStorePath(dir.path())).editorFontFamily, chosen);
+        QCOMPARE(pane->editor->font().pointSize(), 19);
+        QCOMPARE(pane->editor->font().family().compare(chosen, Qt::CaseInsensitive), 0);
+        QCOMPARE(pane->editor->toPlainText(), oldText);
+        QCOMPARE(pane->generatedSql->document()->defaultFont().pointSize(), 19);
+        QCOMPARE(pane->messages->font().family(), pane->editor->font().family());
+
+        QDialog lateDialog(&window);
+        auto *latePreview = new SqlReadOnlyView(&lateDialog);
+        QCOMPARE(latePreview->font().pointSize(), 19);
+        latePreview->setSourceSql("SELECT 42;");
+        pane->messages->appendSql("SQL trace", "SELECT 42;");
+        pane->messages->appendPlainText("SELECT here is ordinary status text");
+        const auto trace = pane->messages->document()->lastBlock().previous();
+        QVERIFY(!trace.layout()->formats().isEmpty());
+        QTRY_VERIFY(!latePreview->document()->firstBlock().layout()->formats().isEmpty());
+        QCOMPARE(trace.layout()->formats().front().format.foreground().color(),
+            latePreview->document()->firstBlock().layout()->formats().front().format.foreground().color());
+        QVERIFY(pane->messages->document()->lastBlock().layout()->formats().isEmpty());
+    }
+
+    void mysqlEventFormValidatesAndPreviewsSql() {
+        using namespace navidog;
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::MySQL;
+        profile.database = "owned_schema";
+        MysqlEventDefinition original;
+        original.database = profile.database;
+        original.timeZone = "+00:00";
+        QueryService service;
+        MysqlEventDialog dialog(profile, original, service);
+        dialog.setAttribute(Qt::WA_DeleteOnClose, false);
+        dialog.show();
+        auto *tabs = dialog.findChild<QTabWidget *>("mysqlEventTabs");
+        auto *preview = dialog.findChild<SqlReadOnlyView *>("mysqlEventSqlPreview");
+        auto *save = dialog.findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save);
+        QVERIFY(tabs && preview && save);
+        QStringList names;
+        for (int i = 0; i < tabs->count(); ++i)
+            names << tabs->tabText(i);
+        QCOMPARE(names, QStringList({"定义", "计划", "注释", "SQL 预览"}));
+        QVERIFY(!save->isEnabled());
+        dialog.findChild<QLineEdit *>("mysqlEventName")->setText("event_with_`_quote");
+        dialog.findChild<SqlEditor *>("mysqlEventBody")->setPlainText("BEGIN\n  SET @owned = 1;\nEND;");
+        QVERIFY(save->isEnabled());
+        QVERIFY(preview->toPlainText().contains("CREATE EVENT `owned_schema`.`event_with_``_quote`"));
+        QVERIFY(preview->toPlainText().contains("EVERY 1 DAY"));
+        QVERIFY(preview->toPlainText().contains("\nDISABLE\n"));
+        tabs->setCurrentIndex(1);
+        auto *schedule = dialog.findChild<QComboBox *>("mysqlEventSchedule");
+        schedule->setCurrentIndex(schedule->findData(int(MysqlEventSchedule::Once)));
+        auto *executeAt = dialog.findChild<QLineEdit *>("mysqlEventExecuteAt");
+        QVERIFY(executeAt->isVisible());
+        QVERIFY(!dialog.findChild<QLineEdit *>("mysqlEventInterval")->isVisible());
+        executeAt->setText("2032-02-30 09:00:00");
+        QVERIFY(!save->isEnabled());
+        executeAt->setText("2032-02-29 09:00:00");
+        QVERIFY(save->isEnabled());
+        dialog.findChild<QLineEdit *>("mysqlEventComment")->setText("owner's note");
+        tabs->setCurrentIndex(3);
+        QVERIFY(preview->findChild<QWidget *>("sqlLineNumbers")->isVisible());
+        QVERIFY(preview->toPlainText().contains("ON SCHEDULE AT '2032-02-29 09:00:00'"));
+        QVERIFY(preview->toPlainText().contains("COMMENT 'owner''s note'"));
+        dialog.findChild<QToolButton *>("copyMysqlEventSql")->click();
+        QCOMPARE(QApplication::clipboard()->text(), preview->toPlainText());
+    }
+
+    void queryEditorFoldsSqlWithoutChangingTheDocument() {
+        SqlEditor editor;
+        const QString sql = "SELECT *\nFROM (\n  SELECT\n    42 AS answer\n) AS item;\nSELECT 7;";
+        editor.setPlainText(sql);
+        editor.resize(600, 280);
+        editor.show();
+        auto *gutter = editor.findChild<QWidget *>("sqlLineNumbers");
+        QVERIFY(gutter && gutter->isVisible());
+        auto *document = editor.document();
+        document->setModified(false);
+        const auto revision = document->revision();
+        QSignalSpy changed(&editor, &QPlainTextEdit::textChanged);
+        const auto clickFold = [&](int line) {
+            const QTextCursor cursor(document->findBlockByNumber(line));
+            const auto y = editor.cursorRect(cursor).center().y();
+            QTest::mouseClick(gutter, Qt::LeftButton, Qt::NoModifier, {gutter->width() - 7, y});
+        };
+        const auto visible = [document](int line) { return document->findBlockByNumber(line).isVisible(); };
+        const auto collapse = [&](int header, int body) {
+            if (visible(body))
+                clickFold(header);
+            return !visible(body);
+        };
+        QTRY_VERIFY(collapse(1, 3));
+        QVERIFY(!visible(2));
+        QTRY_VERIFY(collapse(0, 1));
+        QVERIFY(visible(5));
+        QCOMPARE(document->findBlockByNumber(5).blockNumber(), 5);
+        clickFold(0);
+        QVERIFY(visible(1));
+        QVERIFY(!visible(3));
+        editor.setTextCursor(QTextCursor(document->findBlockByNumber(3)));
+        QVERIFY(visible(3));
+        QCOMPARE(editor.textCursor().blockNumber(), 3);
+        QCOMPARE(editor.selectedSqlOrAll(), sql);
+        QVERIFY(!document->isModified());
+        QCOMPARE(document->revision(), revision);
+        QCOMPARE(changed.size(), 0);
+        QVERIFY(!document->isUndoAvailable());
+
+        const auto start = document->findBlockByNumber(2).position();
+        const auto end = document->findBlockByNumber(4).position();
+        QTextCursor selection(document);
+        selection.setPosition(start);
+        selection.setPosition(end, QTextCursor::KeepAnchor);
+        editor.setTextCursor(selection);
+        QTRY_VERIFY(collapse(0, 3));
+        QCOMPARE(editor.textCursor().selectionStart(), start);
+        QCOMPARE(editor.textCursor().selectionEnd(), end);
+        QCOMPARE(editor.selectedSqlOrAll(), sql.mid(start, end - start));
+        QTextCursor tail(document->lastBlock());
+        tail.movePosition(QTextCursor::EndOfBlock);
+        tail.insertText(" -- independent edit");
+        QTest::qWait(250);
+        QVERIFY(!visible(3));
+        editor.setPlainText("SELECT 21;\nSELECT 22;");
+        QVERIFY(visible(1));
+    }
+
+    void sqlPreviewsShowLineNumbersAndFoldWithoutLosingSql() {
+        SqlReadOnlyView preview;
+        const QString sql = "/* 注释\n   detail\n*/\nSELECT\n  42;\nSELECT 9;";
+        preview.setSourceSql(sql);
+        preview.resize(600, 240);
+        preview.show();
+        QVERIFY(preview.isReadOnly());
+        auto *gutter = preview.findChild<QWidget *>("sqlLineNumbers");
+        QVERIFY(gutter && gutter->isVisible());
+        QVERIFY(gutter->geometry().right() < preview.viewport()->geometry().left());
+        const auto commentBody = preview.document()->findBlockByNumber(1);
+        const auto last = preview.document()->lastBlock();
+        const auto unfoldedY = preview.cursorRect(QTextCursor(last)).top();
+        const auto toggleComment = [&] {
+            QTest::mouseClick(gutter, Qt::LeftButton, Qt::NoModifier,
+                              {gutter->width() - 7, preview.cursorRect(QTextCursor(preview.document()->firstBlock())).center().y()});
+        };
+        const auto collapseComment = [&] {
+            if (commentBody.isVisible())
+                toggleComment();
+            return !commentBody.isVisible();
+        };
+        QTRY_VERIFY(collapseComment());
+        QVERIFY(last.isVisible());
+        QCOMPARE(last.blockNumber(), 5);
+        QTRY_VERIFY(preview.cursorRect(QTextCursor(last)).top() < unfoldedY);
+        preview.copySql();
+        QCOMPARE(QApplication::clipboard()->text(), sql);
+        toggleComment();
+        QVERIFY(commentBody.isVisible());
+        QTRY_COMPARE(preview.cursorRect(QTextCursor(last)).top(), unfoldedY);
+
+        const auto menuAction = [&](const QString &label) {
+            bool triggered = false;
+            QTimer choose;
+            connect(&choose, &QTimer::timeout, &preview, [&] {
+                auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+                if (!menu)
+                    return;
+                for (auto *action : menu->actions()) {
+                    if (action->text() == label && action->isEnabled()) {
+                        action->trigger();
+                        triggered = true;
+                        break;
+                    }
+                }
+                menu->close();
+            });
+            choose.start(10);
+            const QPoint position(10, 10);
+            QContextMenuEvent event(QContextMenuEvent::Keyboard, position, preview.viewport()->mapToGlobal(position));
+            QCoreApplication::sendEvent(preview.viewport(), &event);
+            return triggered;
+        };
+        QVERIFY(menuAction("折叠全部代码块"));
+        QVERIFY(!commentBody.isVisible());
+        QVERIFY(!preview.document()->findBlockByNumber(4).isVisible());
+        QVERIFY(menuAction("展开全部代码块"));
+        QVERIFY(commentBody.isVisible());
+        QVERIFY(preview.document()->findBlockByNumber(4).isVisible());
+    }
+
     void exportPreferencesApplyToOpenQueryAndFileFormat() {
         using namespace navidog::ui;
         const QDateTime time(QDate(2026, 11, 27), QTime(21, 2, 3));
@@ -4924,9 +5152,25 @@ a
         QTemporaryDir dir;navidog::ConnectionProfile p;p.database=navidog::ensureDemoDatabase(dir.path());
         navidog::QueryService service;ConnectionDialog dialog(p,false,{},service,nullptr,true);dialog.show();
         QVERIFY(!dialog.findChild<QTabWidget*>("connectionSettingsTabs"));
+        auto* cardScroll = dialog.findChild<QScrollArea*>("connectionCardScroll");
+        QVERIFY(cardScroll);
+        auto* scrollbar = cardScroll->verticalScrollBar();
+        QVERIFY(scrollbar->isVisible());
+        QVERIFY(scrollbar->isEnabled());
+        QVERIFY(scrollbar->maximum() > 0);
+        const auto viewportSize = cardScroll->viewport()->size();
+        QVERIFY(cardScroll->widget()->minimumSizeHint().width() <= viewportSize.width());
+        QVERIFY(!cardScroll->horizontalScrollBar()->isVisible());
+        scrollbar->setValue(scrollbar->maximum());
+        QCOMPARE(scrollbar->value(), scrollbar->maximum());
+        scrollbar->setValue(scrollbar->minimum());
         auto* next=dialog.findChild<QPushButton*>("connectionNext");QVERIFY(!next->isEnabled());QTest::keyClick(&dialog,Qt::Key_Return);QVERIFY(dialog.isVisible());QCOMPARE(dialog.result(),0);
         if(!qEnvironmentVariableIsEmpty("NAVIDOG_WIZARD_SCREENSHOT")){QApplication::processEvents();QVERIFY(dialog.grab().save(qEnvironmentVariable("NAVIDOG_WIZARD_SCREENSHOT")));}
         auto* search=dialog.findChild<QLineEdit*>("connectionTypeSearch");search->setText("postgres");
+        QTRY_COMPARE(scrollbar->maximum(), 0);
+        QVERIFY(!scrollbar->isEnabled());
+        QVERIFY(scrollbar->isVisible());
+        QCOMPARE(cardScroll->viewport()->size(), viewportSize);
         auto* pg=dialog.findChild<QToolButton*>("choose_postgres");QVERIFY(pg->isVisible());QVERIFY(!dialog.findChild<QToolButton*>("choose_mysql")->isVisible());
         pg->setChecked(true);
         QVERIFY(next->isEnabled());
@@ -4938,6 +5182,8 @@ a
         auto* host=dialog.findChild<QLineEdit*>("connectionHost");host->setText("draft-host");
         dialog.findChild<QLineEdit*>("connectionPassword")->setText("draft-only");
         dialog.findChild<QPushButton*>("connectionBack")->click();search->clear();
+        QTRY_VERIFY(scrollbar->isEnabled() && scrollbar->maximum() > 0);
+        QCOMPARE(cardScroll->viewport()->size(), viewportSize);
         dialog.findChild<QToolButton*>("choose_mysql")->click();next->click();QCOMPARE(dialog.profile().port,3306);QVERIFY(dialog.profile().password.isEmpty());QCOMPARE(dialog.profile().user,QString("root"));
         dialog.findChild<QPushButton*>("connectionBack")->click();
         search->setText("TiDB");

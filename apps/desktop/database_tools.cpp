@@ -69,7 +69,7 @@ public:
     std::function<void(const QString&)> execute;
     std::function<void()> stop;
 
-    DatabaseConsole(const ConnectionProfile& profile, const CatalogNode& node) {
+    DatabaseConsole(const ConnectionProfile& profile, const CatalogNode& node) : driver_(profile.driver) {
         profileId = profile.id;
         database = node.database;
         if (node.kind == "schema") schema = node.schema;
@@ -86,6 +86,7 @@ public:
         layout->addLayout(tools);
         output_ = new QPlainTextEdit;
         output_->setObjectName("databaseConsoleOutput");
+        installSqlTextAppearance(*output_);
         output_->setReadOnly(true);
         output_->setLineWrapMode(QPlainTextEdit::NoWrap);
         output_->setMaximumBlockCount(500);
@@ -96,6 +97,7 @@ public:
         inputRow->addWidget(new QLabel(prompt_));
         input_ = new ConsoleInput;
         input_->setObjectName("databaseConsoleInput");
+        installSqlTextAppearance(*input_);
         input_->setPlaceholderText("输入 SQL，按回车执行");
         input_->setMaxLength(1024 * 1024);
         inputRow->addWidget(input_, 1);
@@ -116,7 +118,7 @@ public:
     }
 
     void submitted(const QString& sql) {
-        output_->appendPlainText(prompt_ + queryTraceText(sql));
+        appendSqlToLog(*output_, queryTraceText(sql), driver_, prompt_);
         if (history_.size() == 100) history_.removeFirst();
         if (sql.size() <= 65536) history_.push_back(sql);
         historyIndex_ = history_.size();
@@ -124,7 +126,7 @@ public:
     }
     void previewSubmitted(ImpactQueryKind kind, const QString& command) {
         output_->appendPlainText(kind == ImpactQueryKind::MatchingRows ? "执行前预查 · 匹配行数" : "执行前预查 · 目标总行数");
-        output_->appendPlainText(command);
+        appendSqlToLog(*output_, command, driver_);
     }
 
     void ready() {
@@ -162,6 +164,7 @@ public:
     }
 
 private:
+    DatabaseKind driver_;
     QString prompt_;
     QStringList history_;
     int historyIndex_ = 0;

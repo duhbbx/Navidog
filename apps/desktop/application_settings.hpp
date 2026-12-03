@@ -5,6 +5,7 @@
 #include <QString>
 class QWidget;
 struct ApplicationSettings {
+  QString editorFontFamily; // Empty uses the default SQL font.
   QString exportDirectory; // Empty follows the operating system download directory.
 
 

@@ -34,6 +34,7 @@
 #include "navidog/namespace_design.hpp"
 #include "navidog/er_model.hpp"
 #include "navidog/database_tools.hpp"
+#include "navidog/mysql_event_design.hpp"
 class MySqlSchemaTest:public QObject {
     Q_OBJECT
     QTemporaryDir dir_;
@@ -76,6 +77,78 @@ private slots:
             exec("DROP PROCEDURE debug_assisted");exec("DROP TABLE navidog_debug_log");
         }catch(const std::exception& e){QFAIL(e.what());}
     }
+    void mysqlEventDesignerRoundTripsScheduleAndDefinition() {
+        using namespace navidog;
+        auto db = connectDatabase(p_);
+        const auto cancel = cancellation();
+        for (const QString &sql : {QString("SET SESSION time_zone = '+05:30'"),
+                                   QString("SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'")}) {
+            const auto result = db->execute(sql, {}, cancel);
+            QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        }
+        const auto initial = readMysqlEvent(*db, p_, {}, cancel);
+        QCOMPARE(initial.timeZone, QString("+05:30"));
+        QCOMPARE(initial.sqlMode, QString("NO_BACKSLASH_ESCAPES"));
+        auto draft = initial.draft;
+        draft.name = "owned_event_form";
+        draft.interval = "1 02:03:04";
+        draft.unit = "DAY_SECOND";
+        draft.starts = "2030-01-02 08:30:00";
+        draft.ends = "2031-01-02 08:30:00";
+        draft.comment = QStringLiteral("所有者 O'Reilly \\ logs");
+        draft.body = "BEGIN\n  SET @owned_event_counter = 1;\n  SET @owned_event_counter = @owned_event_counter + 1;\nEND";
+        QueryService service;
+        QSignalSpy completed(&service, &QueryService::mysqlEventCompleted);
+        QVERIFY(service.saveMysqlEvent(p_, initial, draft, "owned-event-create"));
+        QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 1, 10000);
+        QCOMPARE(completed.front().value(0).toString(), QString("owned-event-create"));
+        const auto outcome = qvariant_cast<MysqlEventResult>(completed.front().value(1));
+        QVERIFY2(outcome.error.isEmpty(), qPrintable(outcome.error));
+        QVERIFY(!outcome.cancelled);
+
+        const auto saved = readMysqlEvent(*db, p_, draft.name, cancel);
+        QCOMPARE(saved.draft.schedule, MysqlEventSchedule::Recurring);
+        QCOMPARE(saved.draft.unit, draft.unit);
+        QCOMPARE(saved.draft.starts, draft.starts);
+        QCOMPARE(saved.draft.ends, draft.ends);
+        QCOMPARE(saved.draft.comment, draft.comment);
+        QCOMPARE(saved.draft.body.trimmed(), draft.body);
+        QCOMPARE(saved.draft.status, MysqlEventStatus::Disabled);
+        QCOMPARE(saved.timeZone, initial.timeZone);
+        QCOMPARE(saved.sqlMode, initial.sqlMode);
+        QVERIFY(!saved.definer.isEmpty());
+
+        auto edited = saved.draft;
+        edited.name = "owned_event_form_renamed";
+        edited.comment.clear();
+        const auto alteration = mysqlEventSql(p_.driver, saved, edited);
+        QVERIFY(alteration.contains("RENAME TO"));
+        QVERIFY(alteration.contains("COMMENT ''"));
+        QVERIFY(!alteration.contains("ON SCHEDULE"));
+        QVERIFY(!alteration.contains("\nDO\n"));
+        saveMysqlEvent(*db, p_, saved, edited, cancel);
+        const auto renamed = readMysqlEvent(*db, p_, edited.name, cancel);
+        QCOMPARE(renamed.definer, saved.definer);
+        QCOMPARE(renamed.timeZone, saved.timeZone);
+        QCOMPARE(renamed.draft.starts, saved.draft.starts);
+        QCOMPARE(renamed.draft.body, saved.draft.body);
+        QVERIFY(renamed.draft.comment.isEmpty());
+
+        auto once = renamed.draft;
+        once.schedule = MysqlEventSchedule::Once;
+        once.executeAt = "2032-05-01 15:00:00";
+        saveMysqlEvent(*db, p_, renamed, once, cancel);
+        auto outdated = renamed.draft;
+        outdated.comment = "stale";
+        QVERIFY_EXCEPTION_THROWN(saveMysqlEvent(*db, p_, renamed, outdated, cancel), std::runtime_error);
+        const auto final = readMysqlEvent(*db, p_, once.name, cancel);
+        QCOMPARE(final.draft.schedule, MysqlEventSchedule::Once);
+        QCOMPARE(final.draft.executeAt, once.executeAt);
+        QCOMPARE(final.draft.status, MysqlEventStatus::Disabled);
+        const auto dropped = db->execute("DROP EVENT owned_event_form_renamed", {}, cancel);
+        QVERIFY2(dropped.error.isEmpty(), qPrintable(dropped.error));
+    }
+
     void mysqlProcedureTestCopyDebugging() {
         using namespace navidog;
         if (p_.driver != DatabaseKind::MySQL)

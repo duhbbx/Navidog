@@ -107,6 +107,8 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     }
 
     navidog::ui::setExportDirectory(*this, preferences_.exportDirectory);
+    setSqlTextAppearance(*this, preferences_.editorFontFamily,
+        preferences_.editorFontSize, preferences_.editorIndentWidth);
     setSqlPreviewFormattingPath(*this, navidog::localStorePath(dataDirectory_));
     mark("application_settings");
 
@@ -600,6 +602,7 @@ int MainWindow::addWorkspaceTab(WorkspacePane *pane, const QString &title) {
             preferences_.completionMinPrefix);
     }
     const auto index = tabs_->addTab(pane, title);
+    refreshSqlTextAppearances(*pane);
     if (auto *close = tabs_->tabBar()->tabButton(index, QTabBar::RightSide)) {
         close->setObjectName("closeWorkspaceTab");
         close->setAccessibleName("关闭标签页");
@@ -1453,6 +1456,8 @@ void MainWindow::formatCurrent() {
         });
 }
 void MainWindow::applyEditorSettings() {
+    setSqlTextAppearance(*this, preferences_.editorFontFamily,
+        preferences_.editorFontSize, preferences_.editorIndentWidth);
     for (auto *editor : findChildren<SqlEditor *>()) {
         editor->setQuerySafetyPolicy(preferences_.querySafety);
         editor->applyPreferences(

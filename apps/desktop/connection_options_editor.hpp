@@ -7,6 +7,7 @@
 #include <QRadioButton>
 #include <QMap>
 #include <functional>
+class SqlEditor;
 class ConnectionOptionsEditor final:public QObject {
 public:
     explicit ConnectionOptionsEditor(QWidget* parent);
@@ -29,7 +30,8 @@ private:
     QMap<QString,navidog::ui::NumberInput*> number_;
     QMap<QString,navidog::ui::CheckBox*> check_;
     QMap<QString,QWidget*> rows_;
-    QPlainTextEdit *notes_,*initialSql_;
+    QPlainTextEdit *notes_;
+    SqlEditor *initialSql_;
     navidog::ui::TextInput* input(QFormLayout*,QString key,QString label,bool password=false);
     navidog::ui::TextInput* file(QFormLayout*,QString key,QString label,bool directory=false);
     navidog::ui::CheckBox* check(QFormLayout*,QString key,QString label);

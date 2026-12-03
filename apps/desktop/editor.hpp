@@ -1,5 +1,5 @@
 #pragma once
-#include <QPlainTextEdit>
+#include "sql_text_view.hpp"
 #include <QHash>
 #include <QMap>
 #include <QTextBlock>
@@ -7,6 +7,13 @@
 #include "editor_diagnostics.hpp"
 #include "editor_completion.hpp"
 #include <optional>
+// Appearance follows the nearest settings scope, including windows and dialogs.
+QFont sqlTextFont(const QString &family = {}, int size = 12);
+void setSqlTextAppearance(QWidget &, const QString &family, int size, int indent);
+void installSqlTextAppearance(QWidget &);
+void refreshSqlTextAppearances(QWidget &);
+void appendSqlToLog(QPlainTextEdit &, const QString &, navidog::DatabaseKind, const QString &prefix = {});
+
 class QContextMenuEvent;
 class QDialog;
 class QLineEdit;
@@ -17,7 +24,7 @@ class QTreeView;
 namespace navidog::ui { class DiagnosticCard; }
 
 class SqlHighlighter;
-class SqlReadOnlyView final : public QPlainTextEdit {
+class SqlReadOnlyView final : public SqlTextView {
     Q_OBJECT
 public:
     explicit SqlReadOnlyView(QWidget* parent=nullptr);
@@ -45,7 +52,7 @@ private:
     bool formattingEnabled_ = true, formatting_ = false;
 };
 
-class SqlEditor final : public QPlainTextEdit {
+class SqlEditor final : public SqlTextView {
     mutable QString snapshotText_;
     mutable int snapshotRevision_ = -1;
     mutable const QTextDocument *snapshotDocument_ = nullptr;
@@ -65,14 +72,12 @@ public:
 
     void applyPreferences(int fontSize,int indentWidth,bool wordWrap,bool completion=true,int completionPrefix=1);
     void setSqlToolsEnabled(bool conversion,bool optimization){conversionEnabled_=conversion;optimizationEnabled_=optimization;}
-    void paintGutter(QPaintEvent*);
     void setDebugGutterEnabled(bool);
     void setDebugBreakpoints(const QMap<int,QPair<bool,QString>>&);
     void setDebugExecutionLine(int,const QString& error={});
     void setDebugAssistanceEnabled(bool enabled){debugAssistance_=enabled;}
     int debugLineAt(int y)const;
 
-    int gutterWidth() const;
     void showFind(bool replace=false);
     void showCompletion(){if(!isReadOnly() && !largeDocument_){setFocus();completionController_->request(SqlCompletionController::Activation::Manual);}}
     bool findNext(bool backward=false);
@@ -115,6 +120,10 @@ protected:
     void hideEvent(QHideEvent*) override;
     void keyPressEvent(QKeyEvent*) override;
     void inputMethodEvent(QInputMethodEvent*) override;
+    int markerWidth() const override { return debugGutter_ ? 20 : 4; }
+    QColor paintLineMarker(QPainter &, const QTextBlock &, int) override;
+    void markerClicked(const QTextBlock &, Qt::KeyboardModifiers) override;
+    QString markerTooltip(const QTextBlock &) const override;
     void contextMenuEvent(QContextMenuEvent*) override;
 private:
     bool debugGutter_=false,debugAssistance_=false;
@@ -134,7 +143,6 @@ private:
     QHash<int, HighlightedBlock> highlightedBlocks_;
     bool largeDocument_ = false;
     bool highlightInvalidated_ = true;
-    int gutterBlockCountHint_ = 0;
     navidog::sql::compiler::Dialect highlightDialect_ = navidog::sql::compiler::Dialect::PostgreSQL;
     int indentWidth_=4;
     bool completionEnabled_=true;
@@ -154,7 +162,6 @@ private:
     void requestCompletionForText(const QString&);
     bool selectionUpdatePending_=false;
     navidog::ui::DiagnosticCard* diagnosticCard_;
-    QWidget* gutter_;
     QTreeView* completionList_;
     SqlCompletionController* completionController_;
     int completionRevision_=0;
@@ -166,6 +173,5 @@ private:
     QCheckBox *findCase_=nullptr,*findWord_=nullptr;
     QLabel* findStatus_=nullptr;
     QWidget* replaceRow_=nullptr;
-    void updateMargins();
     void transformLines(int operation);
 };

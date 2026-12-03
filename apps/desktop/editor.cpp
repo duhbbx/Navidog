@@ -25,21 +25,6 @@
 #include <utility>
 
 namespace {
-class Gutter final : public QWidget {
-  SqlEditor *editor_;
-
-public:
-  explicit Gutter(SqlEditor *editor) : QWidget(editor), editor_(editor) {}
-  QSize sizeHint() const override { return {editor_->gutterWidth(), 0}; }
-  void paintEvent(QPaintEvent *event) override { editor_->paintGutter(event); }
-  void mousePressEvent(QMouseEvent *event) override {
-    if (event->button()==Qt::LeftButton) emit editor_->debugBreakpointRequested(editor_->debugLineAt(event->pos().y()),event->modifiers().testFlag(Qt::ShiftModifier));
-  }
-  bool event(QEvent* event) override {
-    if(event->type()==QEvent::ToolTip){auto* help=static_cast<QHelpEvent*>(event);const auto line=editor_->debugLineAt(help->pos().y());QToolTip::showText(help->globalPos(),property(("debugLine"+QString::number(line)).toUtf8()).toString(),this);return true;}
-    return QWidget::event(event);
-  }
-};
 navidog::sql::Dialect displayDialect(navidog::sql::compiler::Dialect dialect) {
   namespace sc = navidog::sql::compiler;
   using View = navidog::sql::Dialect;
@@ -60,17 +45,99 @@ navidog::sql::Dialect displayDialect(navidog::sql::compiler::Dialect dialect) {
 navidog::sql::compiler::Dialect displayDialect(navidog::DatabaseKind kind) {
   return navidog::compilerDialectFor(kind).value_or(navidog::sql::compiler::Dialect::PostgreSQL);
 }
-void setSqlTextStyle(QPlainTextEdit* view) {
-  view->setProperty("sqlTextViewport", true);
-  view->document()->setDocumentMargin(0);
-  QFont font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
-  font.setStyleHint(QFont::Monospace);
-  font.setPointSize(12);
-  view->setFont(font);
-  view->setTabStopDistance(view->fontMetrics().horizontalAdvance(' ') * 4);
+constexpr auto sqlScopeFont = "navidogSqlScopeFont";
+constexpr auto sqlScopeIndent = "navidogSqlScopeIndent";
+constexpr auto sqlLocalFont = "navidogSqlLocalFont";
+constexpr auto sqlLocalIndent = "navidogSqlLocalIndent";
+constexpr auto sqlAppearanceWatch = "navidogSqlAppearanceWatch";
+
+void refreshSqlTextAppearance(QWidget &widget) {
+  QFont font = widget.property(sqlLocalFont).value<QFont>();
+  int indent = qMax(1, widget.property(sqlLocalIndent).toInt());
+  for (auto *owner = &widget; owner; owner = owner->parentWidget()) {
+    const auto scopedFont = owner->property(sqlScopeFont);
+    if (!scopedFont.isValid())
+      continue;
+    font = scopedFont.value<QFont>();
+    indent = owner->property(sqlScopeIndent).toInt();
+    break;
+  }
+  // Set an explicit local rule so the application's general UI font cannot
+  // override a SQL font. Quote the family as a stylesheet string.
+  auto name = font.family();
+  name.replace('\\', "\\\\").replace('"', "\\\"");
+  const auto rule = QString("%1 { font-family: \"%2\"; font-size: %3pt; }")
+      .arg(qobject_cast<QPlainTextEdit *>(&widget) ? "QPlainTextEdit" : "QLineEdit",
+           name, QString::number(font.pointSize()));
+  if (widget.styleSheet() != rule) {
+    widget.setFont(font);
+    widget.setStyleSheet(rule);
+  }
+  if (auto *edit = qobject_cast<QPlainTextEdit *>(&widget))
+    edit->setTabStopDistance(edit->fontMetrics().horizontalAdvance(' ') * indent);
+}
+
+class SqlAppearanceWatcher final : public QObject {
+public:
+  explicit SqlAppearanceWatcher(QWidget &widget) : QObject(&widget) { widget.installEventFilter(this); }
+private:
+  bool eventFilter(QObject *object, QEvent *event) override {
+    if (event->type() == QEvent::Show || event->type() == QEvent::ParentChange)
+      refreshSqlTextAppearance(*static_cast<QWidget *>(object));
+    return false;
+  }
+};
+
+void setSqlTextStyle(QPlainTextEdit *view) {
+  installSqlTextAppearance(*view);
   view->setLineWrapMode(QPlainTextEdit::NoWrap);
 }
 } // namespace
+
+QFont sqlTextFont(const QString &family, int size) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+  const auto families = QFontDatabase::families();
+#else
+  const auto families = QFontDatabase().families();
+#endif
+  auto font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+  for (const auto &candidate : {family, QString("Menlo"), QString("Consolas")})
+    if (!candidate.isEmpty() && families.contains(candidate, Qt::CaseInsensitive)) {
+      font.setFamily(candidate);
+      break;
+    }
+  font.setStyleHint(QFont::Monospace);
+  font.setPointSize(qBound(8, size, 24));
+  return font;
+}
+
+void installSqlTextAppearance(QWidget &widget) {
+  if (widget.property(sqlAppearanceWatch).toBool())
+    return;
+  widget.setProperty(sqlAppearanceWatch, true);
+  widget.setProperty("sqlTextViewport", true);
+  static const auto defaultFont = sqlTextFont();
+  widget.setProperty(sqlLocalFont, defaultFont);
+  widget.setProperty(sqlLocalIndent, 4);
+  if (auto *edit = qobject_cast<QPlainTextEdit *>(&widget))
+    edit->document()->setDocumentMargin(0);
+  new SqlAppearanceWatcher(widget);
+  refreshSqlTextAppearance(widget);
+}
+
+void setSqlTextAppearance(QWidget &owner, const QString &family, int size, int indent) {
+  owner.setProperty(sqlScopeFont, sqlTextFont(family, size));
+  owner.setProperty(sqlScopeIndent, qBound(1, indent, 8));
+  refreshSqlTextAppearances(owner);
+}
+
+void refreshSqlTextAppearances(QWidget &owner) {
+  if (owner.property(sqlAppearanceWatch).toBool())
+    refreshSqlTextAppearance(owner);
+  for (auto *widget : owner.findChildren<QWidget *>())
+    if (widget->property(sqlAppearanceWatch).toBool())
+      refreshSqlTextAppearance(*widget);
+}
 
 namespace {
 template <typename Apply>
@@ -141,10 +208,21 @@ bool highlightSqlBlock(const QString &text, navidog::sql::Dialect dialect,
 }
 }
 
+namespace {
+struct SqlLogBlock final : QTextBlockUserData {
+  SqlLogBlock(navidog::DatabaseKind kind, int prefixLength, bool first)
+      : kind(kind), prefixLength(prefixLength), first(first) {}
+  navidog::DatabaseKind kind;
+  int prefixLength;
+  bool first;
+};
+}
+
 class SqlHighlighter final : public QSyntaxHighlighter {
 public:
-  explicit SqlHighlighter(QTextDocument *document)
-      : QSyntaxHighlighter(document) {}
+  explicit SqlHighlighter(QTextDocument *document, bool log = false)
+      : QSyntaxHighlighter(document), log_(log) {}
+  bool isLog() const { return log_; }
   void setDialect(navidog::sql::compiler::Dialect dialect) {
     const auto next = displayDialect(dialect);
     if (next == dialect_)
@@ -161,44 +239,85 @@ public:
   }
 
 protected:
-  void highlightBlock(const QString &text) override {
-    if (commandKind_ == navidog::DatabaseKind::MongoDb) {
+  void highlightBlock(const QString &line) override {
+    auto kind = commandKind_;
+    auto dialect = dialect_;
+    int prefix = 0;
+    bool continuedComment = previousBlockState() == 1;
+    if (log_) {
+      const auto *info = dynamic_cast<const SqlLogBlock *>(currentBlockUserData());
+      if (!info) {
+        setCurrentBlockState(0);
+        return;
+      }
+      kind = info->kind;
+      dialect = displayDialect(displayDialect(kind));
+      prefix = info->prefixLength;
+      continuedComment &= !info->first;
+    }
+    const auto text = prefix ? line.mid(prefix) : line;
+    if (kind == navidog::DatabaseKind::MongoDb) {
       static const QRegularExpression strings(R"re("(?:[^"\\]|\\.)*")re");
       auto matches = strings.globalMatch(text);
       while (matches.hasNext()) {
         const auto match = matches.next();
         const bool key = text.mid(match.capturedEnd()).trimmed().startsWith(':');
-        setFormat(match.capturedStart(), match.capturedLength(), QColor(key ? "#315bb0" : "#247867"));
+        setFormat(prefix + match.capturedStart(), match.capturedLength(), QColor(key ? "#315bb0" : "#247867"));
       }
       setCurrentBlockState(0);
       return;
     }
-    if (commandKind_ == navidog::DatabaseKind::Redis) {
+    if (kind == navidog::DatabaseKind::Redis) {
       int first = 0;
       while (first < text.size() && text.at(first).isSpace()) ++first;
       int end = first;
       while (end < text.size() && !text.at(end).isSpace()) ++end;
       if (first < end) {
-        if (text.at(first) == '#') setFormat(first, text.size() - first, QColor("#8997a3"));
-        else setFormat(first, end - first, QColor("#315bb0"));
+        if (text.at(first) == '#') setFormat(prefix + first, text.size() - first, QColor("#8997a3"));
+        else setFormat(prefix + first, end - first, QColor("#315bb0"));
       }
       setCurrentBlockState(0);
       return;
     }
-    setCurrentBlockState(highlightSqlBlock(text, dialect_, previousBlockState() == 1,
-        [this](int start, int length, const QColor &color) { setFormat(start, length, color); }));
+    setCurrentBlockState(highlightSqlBlock(text, dialect, continuedComment,
+        [this, prefix](int start, int length, const QColor &color) { setFormat(prefix + start, length, color); }));
   }
 
 private:
+  bool log_;
   navidog::sql::Dialect dialect_ = navidog::sql::Dialect::PostgreSQL;
   navidog::DatabaseKind commandKind_ = navidog::DatabaseKind::Unknown;
 };
+void appendSqlToLog(QPlainTextEdit &view, const QString &sql,
+                    navidog::DatabaseKind kind, const QString &prefix) {
+  auto *document = view.document();
+  SqlHighlighter *highlighter = nullptr;
+  for (auto *child : document->children())
+    if (auto *sqlHighlighter = dynamic_cast<SqlHighlighter *>(child);
+        sqlHighlighter && sqlHighlighter->isLog()) {
+      highlighter = sqlHighlighter;
+      break;
+    }
+  if (!highlighter)
+    highlighter = new SqlHighlighter(document, true);
+  const auto text = prefix + sql;
+  view.appendPlainText(text);
+  const auto lines = int(text.count('\n') + 1);
+  auto block = document->findBlockByNumber(qMax(0, document->blockCount() - lines));
+  for (; block.isValid(); block = block.next()) {
+    const bool first = block.blockNumber() == document->blockCount() - lines;
+    block.setUserData(new SqlLogBlock(kind, first ? int(prefix.size()) : 0, first));
+    highlighter->rehighlightBlock(block);
+  }
+}
+
 SqlReadOnlyView::SqlReadOnlyView(QWidget* parent)
-    : QPlainTextEdit(parent), highlighter_(new SqlHighlighter(document())) {
+    : SqlTextView(parent), highlighter_(new SqlHighlighter(document())) {
   setSqlTextStyle(this);
   setReadOnly(true);
 }
 void SqlReadOnlyView::setDialect(navidog::sql::compiler::Dialect dialect) {
+  setFoldDialect(dialect, displayDialect(dialect), navidog::sql::compiler::SqlExtension::None);
   if (dialect_ == dialect && extension_ == navidog::sql::compiler::SqlExtension::None)
     return;
   extension_ = navidog::sql::compiler::SqlExtension::None;
@@ -208,9 +327,12 @@ void SqlReadOnlyView::setDialect(navidog::sql::compiler::Dialect dialect) {
 }
 void SqlReadOnlyView::setDatabaseKind(navidog::DatabaseKind kind) {
   const auto extension = navidog::compilerExtensionFor(kind);
+  setFoldDialect(displayDialect(kind), displayDialect(displayDialect(kind)), extension,
+                 !navidog::isCommandDatabase(kind));
   if (dialect_ == displayDialect(kind) && extension_ == extension) return;
-  setDialect(displayDialect(kind));
+  dialect_ = displayDialect(kind);
   extension_ = extension;
+  highlighter_->setDialect(dialect_);
   ++formatContext_;
 }
 void SqlReadOnlyView::setSourceSql(const QString &sql) {
@@ -220,22 +342,11 @@ void SqlReadOnlyView::setSourceSql(const QString &sql) {
   setPlainText(sourceSql_);
 }
 SqlEditor::SqlEditor(QWidget *parent)
-    : QPlainTextEdit(parent), highlighter_(new SqlHighlighter(document())),
-      gutter_(new Gutter(this)),
+    : SqlTextView(parent), highlighter_(new SqlHighlighter(document())),
       completionList_(new QTreeView(this)) {
   highlighter_->setParent(this);
   setObjectName("sqlEditor");
-  gutter_->setObjectName("sqlLineNumbers");
   setSqlTextStyle(this);
-  connect(this, &QPlainTextEdit::updateRequest, this,
-          [this](QRect rect, int dy) {
-            if (dy)
-              gutter_->scroll(0, dy);
-            else
-              gutter_->update(0, rect.y(), gutter_->width(), rect.height());
-            if (rect.contains(viewport()->rect()))
-              updateMargins();
-          });
   connect(this, &QPlainTextEdit::cursorPositionChanged, this,
           &SqlEditor::updateEditorSelections);
   diagnosticCard_ = new navidog::ui::DiagnosticCard(this);
@@ -397,67 +508,63 @@ void SqlEditor::showCompletionList() {
   completionList_->raise();
 }
 
-int SqlEditor::gutterWidth() const {
-  return (debugGutter_?46:28) + fontMetrics().horizontalAdvance('9') *
-                  QString::number(gutterBlockCountHint_ ? gutterBlockCountHint_ : blockCount()).size();
-}
-void SqlEditor::updateMargins() {
-  const int width = gutterWidth();
-  if (viewportMargins().left() != width)
-    setViewportMargins(width, 0, 0, 0);
-  const auto area = viewport()->geometry();
-  gutter_->setGeometry(area.left() - width, area.top(), width, area.height());
-}
 void SqlEditor::resizeEvent(QResizeEvent *event) {
-  QPlainTextEdit::resizeEvent(event);
-  updateMargins();
+  SqlTextView::resizeEvent(event);
   if (completionList_->isVisible()) showCompletionList();
 }
-void SqlEditor::paintGutter(QPaintEvent *event) {
-  QPainter painter(gutter_);
-  painter.fillRect(event->rect(), QColor("#f8fafc"));
-  painter.setPen(QColor("#9aa8b6"));
-  painter.setFont(font());
-  auto block = firstVisibleBlock();
-  int top =
-      qRound(blockBoundingGeometry(block).translated(contentOffset()).top());
-  while (block.isValid() && top <= event->rect().bottom()) {
-    const int height = qRound(blockBoundingRect(block).height());
-    if (block.isVisible() && top + height >= event->rect().top()) {
-      bool problem = false,note=false,safety=false;
-      for (const auto &mark : diagnostics_)
-        if (mark.end > block.position() && mark.begin < block.position()+block.length()) {
-          problem |= mark.error || mark.metadata;note |= !mark.error && !mark.metadata;
-          safety |= mark.safety;
-        }
-      painter.setPen(QColor(problem ? "#d00020" : note?"#a56309":"#9aa8b6"));
-      if (problem || note) {
-        painter.setBrush(QColor(problem?"#d00020":"#b57516"));
-        const auto center = top + fontMetrics().height() / 2.0;
-        if (safety && !problem) {
-          const QPointF triangle[] = {{6, center - 4}, {2, center + 3}, {10, center + 3}};
-          painter.drawConvexPolygon(triangle, 3);
-        } else {
-          painter.drawEllipse(QPointF(6, center), 2.5, 2.5);
-        }
-      }
-      if(debugGutter_) {
-        const auto marker=debugBreakpoints_.constFind(block.blockNumber()+1);
-        if(marker!=debugBreakpoints_.cend()){
-          painter.setPen(QPen(QColor("#cc344b"),1.8));painter.setBrush(marker.value().first?QBrush(QColor("#cc344b")):QBrush(Qt::NoBrush));
-          painter.drawEllipse(QPointF(17,top+fontMetrics().height()/2.0),5,5);
-        }
-        if(block.blockNumber()+1==debugLine_){painter.setBrush(QColor("#d39200"));painter.setPen(Qt::NoPen);QPolygonF arrow;arrow<<QPointF(25,top+3)<<QPointF(31,top+fontMetrics().height()/2.0)<<QPointF(25,top+fontMetrics().height()-3);painter.drawPolygon(arrow);}
-        painter.setPen(QColor("#9aa8b6"));
-      }
-      painter.drawText(0, top, gutter_->width() - 12, fontMetrics().height(),
-                       Qt::AlignRight,
-                       QString::number(block.blockNumber() + 1));
+
+QColor SqlEditor::paintLineMarker(QPainter &painter, const QTextBlock &block, int top) {
+  bool problem = false, note = false, safety = false;
+  for (const auto &mark : diagnostics_)
+    if (mark.end > block.position() && mark.begin < block.position() + block.length()) {
+      problem |= mark.error || mark.metadata;
+      note |= !mark.error && !mark.metadata;
+      safety |= mark.safety;
     }
-    top += height;
-    block = block.next();
+  const auto center = top + fontMetrics().height() / 2.0;
+  if (problem || note) {
+    const QColor color(problem ? "#d00020" : "#b57516");
+    painter.setPen(color);
+    painter.setBrush(color);
+    if (safety && !problem) {
+      const QPointF triangle[] = {{6, center - 4}, {2, center + 3}, {10, center + 3}};
+      painter.drawConvexPolygon(triangle, 3);
+    } else {
+      painter.drawEllipse(QPointF(6, center), 2.5, 2.5);
+    }
   }
+  if (debugGutter_) {
+    const auto marker = debugBreakpoints_.constFind(block.blockNumber() + 1);
+    if (marker != debugBreakpoints_.cend()) {
+      painter.setPen(QPen(QColor("#cc344b"), 1.8));
+      painter.setBrush(marker.value().first ? QBrush(QColor("#cc344b")) : QBrush(Qt::NoBrush));
+      painter.drawEllipse(QPointF(17, center), 5, 5);
+    }
+    if (block.blockNumber() + 1 == debugLine_) {
+      painter.setBrush(QColor("#d39200"));
+      painter.setPen(Qt::NoPen);
+      const QPolygonF arrow{{25, double(top + 3)}, {31, center},
+                           {25, double(top + fontMetrics().height() - 3)}};
+      painter.drawPolygon(arrow);
+    }
+    return QColor("#9aa8b6");
+  }
+  return QColor(problem ? "#d00020" : note ? "#a56309" : "#9aa8b6");
 }
+
+void SqlEditor::markerClicked(const QTextBlock &block, Qt::KeyboardModifiers modifiers) {
+  if (debugGutter_)
+    emit debugBreakpointRequested(block.blockNumber() + 1, modifiers.testFlag(Qt::ShiftModifier));
+}
+
+QString SqlEditor::markerTooltip(const QTextBlock &block) const {
+  const auto marker = debugBreakpoints_.constFind(block.blockNumber() + 1);
+  if (marker == debugBreakpoints_.cend())
+    return {};
+  return QString(marker.value().first ? "已启用断点" : "已禁用断点") +
+      (marker.value().second.isEmpty() ? QString{} : "\n" + marker.value().second);
+}
+
 void SqlEditor::paintEvent(QPaintEvent *event) {
   if (largeDocument_)
     highlightVisibleSql();
@@ -474,7 +581,7 @@ void SqlEditor::paintEvent(QPaintEvent *event) {
   painter.setPen(
       QPen(QColor("#d00020"), 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
   for (auto block = firstVisibleBlock(); block.isValid();
-       block = block.next()) {
+       block = nextVisibleBlock(block)) {
     const auto geometry =
         blockBoundingGeometry(block).translated(contentOffset());
     if (geometry.top() > viewport()->height())
@@ -637,6 +744,7 @@ void SqlEditor::contextMenuEvent(QContextMenuEvent *event) {
   menu.setObjectName("sqlEditorContextMenu");
   std::unique_ptr<QMenu> standard(createStandardContextMenu());
   menu.addActions(standard->actions());
+  addFoldActions(menu, *event);
   if (conversionEnabled_ || optimizationEnabled_) menu.addSeparator();
   if (conversionEnabled_) {
     auto *action=menu.addAction("SQL 转换…");
@@ -667,6 +775,9 @@ void SqlEditor::contextMenuEvent(QContextMenuEvent *event) {
 }
 
 void SqlEditor::setHighlightDialect(navidog::sql::compiler::Dialect dialect) {
+  if (!largeDocument_)
+    setFoldDialect(dialect, displayDialect(dialect), extension_,
+                   !navidog::isCommandDatabase(diagnosticKind_));
   if (highlightDialect_ == dialect)
     return;
   highlightDialect_ = dialect;
@@ -680,11 +791,12 @@ void SqlEditor::setDiagnosticContext(navidog::DatabaseKind kind,
                                      const QString &database,
                                      const QString &schema,
                                      bool calciteExtensions, navidog::sql::compiler::ServerVersionOptions versions) {
+  const auto contextChanged = diagnosticKind_ != kind || diagnosticDatabase_ != database;
+  diagnosticKind_ = kind;
   extension_ = navidog::compilerExtensionFor(kind);
   setHighlightDialect(displayDialect(kind));
   highlighter_->setCommandMode(navidog::isCommandDatabase(kind) ? kind : navidog::DatabaseKind::Unknown);
-  if (diagnosticKind_ != kind || diagnosticDatabase_ != database) compilerMetadata_.reset();
-  diagnosticKind_ = kind;
+  if (contextChanged) compilerMetadata_.reset();
   diagnosticDatabase_ = database;
   serverVersions_ = versions;
   diagnosticController_->setContext(kind, database, schema, calciteExtensions, versions);
@@ -713,7 +825,7 @@ void SqlEditor::refreshDiagnostics() {
   QToolTip::hideText();
   diagnosticCard_->hide();
   scheduleEditorSelections();
-  gutter_->update();
+  sqlGutter()->update();
   setAccessibleDescription("SQL 本地检查：" + status);
   emit diagnosticsChanged();
   emit diagnosticStatusChanged(status);
@@ -812,14 +924,12 @@ void SqlEditor::applyPreferences(int size, int indent, bool wrap,
   completionEnabled_ = completion;
   completionPrefix_ = qBound(1, prefix, 4);
   completionController_->invalidate();
-  auto f = font();
-  f.setPointSize(qBound(8, size, 24));
-  setFont(f);
-  setStyleSheet(QString("QPlainTextEdit { font-family: Menlo, Consolas, "
-                        "monospace; font-size: %1pt; }")
-                    .arg(qBound(8, size, 24)));
   indentWidth_ = qBound(1, indent, 8);
-  setTabStopDistance(fontMetrics().horizontalAdvance(' ') * indentWidth_);
+  auto fallback = property(sqlLocalFont).value<QFont>();
+  fallback.setPointSize(qBound(8, size, 24));
+  setProperty(sqlLocalFont, fallback);
+  setProperty(sqlLocalIndent, indentWidth_);
+  refreshSqlTextAppearance(*this);
   setLineWrapMode(wrap && !largeDocument_ ? QPlainTextEdit::WidgetWidth : QPlainTextEdit::NoWrap);
   updateMargins();
   viewport()->update();
@@ -860,6 +970,7 @@ void SqlEditor::enableLargeDocument() {
   if (largeDocument_)
     return;
   largeDocument_ = true;
+  disableFolding();
   snapshotDocument_ = nullptr;
   snapshotText_.clear();
   diagnosticController_->setSuspended(true);
@@ -910,11 +1021,11 @@ void SqlEditor::setPlainText(const QString &text) {
     enableLargeDocument();
     highlighter_->setDocument(nullptr);
   }
-  QPlainTextEdit::setPlainText(text);
+  SqlTextView::setPlainText(text);
 }
 
 void SqlEditor::observeDocument() {
-  connect(document(), &QTextDocument::blockCountChanged, this, &SqlEditor::updateMargins);
+  observeSqlDocument();
   connect(document(), &QTextDocument::contentsChange, this,
           [this](int position, int removed, int added) {
             if (!removed && !added)
@@ -948,16 +1059,19 @@ void SqlEditor::installLargeDocument(QTextDocument *source) {
   highlightedBlocks_.clear();
   highlightInvalidated_ = true;
   source->setParent(this);
+  if (source->defaultFont() != font())
+    source->setDefaultFont(font());
   // Qt invalidates cursors from the old document during setDocument().
   setExtraSelections({});
   {
     const QSignalBlocker blockEditorSignals(this);
-    const QScopedValueRollback<int> gutterHint(gutterBlockCountHint_, source->blockCount());
+    setGutterBlockCountHint(source->blockCount());
     // Reserve horizontal space before attaching to avoid relayout when the
     // new line numbers and vertical scrollbar first become visible.
     setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
     updateMargins();
     QPlainTextEdit::setDocument(source);
+    setGutterBlockCountHint(0);
   }
   observeDocument();
   setUndoRedoEnabled(true);
@@ -1034,7 +1148,10 @@ void SqlEditor::highlightVisibleSql() {
   highlightedBlocks_ = std::move(nowVisible);
 }
 
-void SqlEditor::setDebugGutterEnabled(bool enabled){debugGutter_=enabled;updateMargins();gutter_->update();}
-void SqlEditor::setDebugBreakpoints(const QMap<int,QPair<bool,QString>>& markers){for(auto it=debugBreakpoints_.cbegin();it!=debugBreakpoints_.cend();++it)gutter_->setProperty(("debugLine"+QString::number(it.key())).toUtf8(),{});debugBreakpoints_=markers;for(auto it=markers.cbegin();it!=markers.cend();++it)gutter_->setProperty(("debugLine"+QString::number(it.key())).toUtf8(),QString(it.value().first?"已启用断点":"已禁用断点")+(it.value().second.isEmpty()?QString{}:"\n"+it.value().second));gutter_->update();}
-void SqlEditor::setDebugExecutionLine(int line,const QString& error){debugLine_=qMax(0,line);debugError_=error;updateEditorSelections();gutter_->update();viewport()->update();}
-int SqlEditor::debugLineAt(int y)const{for(auto block=firstVisibleBlock();block.isValid();block=block.next()){const auto rect=blockBoundingGeometry(block).translated(contentOffset());if(y<rect.bottom())return block.blockNumber()+1;}return blockCount();}
+void SqlEditor::setDebugGutterEnabled(bool enabled){debugGutter_=enabled;updateMargins();sqlGutter()->update();}
+void SqlEditor::setDebugBreakpoints(const QMap<int, QPair<bool, QString>> &markers) {
+  debugBreakpoints_ = markers;
+  sqlGutter()->update();
+}
+void SqlEditor::setDebugExecutionLine(int line,const QString& error){debugLine_=qMax(0,line);if(debugLine_)revealSqlLine(document()->findBlockByNumber(debugLine_-1));debugError_=error;updateEditorSelections();sqlGutter()->update();viewport()->update();}
+int SqlEditor::debugLineAt(int y) const { return lineAtViewportY(y); }
