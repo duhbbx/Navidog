@@ -207,6 +207,17 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     snippets_ = new QuerySnippetController(navidog::localStorePath(dataDirectory_),*navigation_,this);
     connect(snippets_,&QuerySnippetController::queryRequested,this,[this](const QString &sql,const QString &profile,const QString &db){newQuery(sql,profile,db);});
     connect(snippets_,&QuerySnippetController::errorOccurred,this,&MainWindow::showError);
+    connect(snippets_, &QuerySnippetController::paneRequested, this, [this](QuerySnippetPane *pane) {
+        if (tabs_->indexOf(pane) < 0) {
+            addWorkspaceTab(pane, pane->tabTitle());
+            connect(pane, &QuerySnippetPane::changed, this, [this, pane] {
+                const auto index = tabs_->indexOf(pane);
+                if (index >= 0) tabs_->setTabText(index, pane->tabTitle());
+            });
+        }
+        tabs_->setCurrentWidget(pane);
+        pane->focusEditor();
+    });
     querySessions_ = new QuerySessionController(
         service_, *connectionController_, profiles_, *tabs_,
         {[this] { return workspaceCloseFlow_; },
@@ -1640,7 +1651,7 @@ void MainWindow::updateWorkspaceActions() {
         action->setEnabled(editableQuery);
     if (auto *action = findChild<QAction *>("menuSaveDocument"))
         action->setEnabled(
-            editableQuery || dynamic_cast<ErPane *>(active) ||
+            editableQuery || dynamic_cast<ErPane *>(active) || qobject_cast<QuerySnippetPane *>(active) ||
             (!service_.busy() && (dynamic_cast<TablePane *>(active) || source)));
     const bool snippets = editableQuery && navidog::isMySqlFamily(query->editor->databaseKind()) && !query->database.isEmpty();
     if (auto *action = findChild<QAction *>("menuSaveQuerySnippet"))
@@ -2091,6 +2102,9 @@ void MainWindow::restoreSession() {
             continue;
         if (kind == "erModel") {
             createErPane()->restore(q);
+        } else if (kind == "querySnippet") {
+            snippets_->restorePane(q);
+            continue;
         } else if (kind == "queryLibrary") {
             openQueryLibrary(id, q["database"].toString(),
                              q["schema"].toString());
@@ -2209,6 +2223,10 @@ void MainWindow::saveCurrentDocument(bool saveAs) {
         return;
     if (auto *pane = dynamic_cast<ErPane *>(tabs_->currentWidget())) {
         pane->saveFile(saveAs);
+        return;
+    }
+    if (auto *pane = qobject_cast<QuerySnippetPane *>(tabs_->currentWidget())) {
+        if (!saveAs) emit pane->saveRequested();
         return;
     }
     if (auto *pane = currentPane()) {

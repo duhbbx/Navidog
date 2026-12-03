@@ -1,5 +1,6 @@
 #include "main_window.hpp"
 #include "query_session_controller.hpp"
+#include "query_snippet_controller.hpp"
 #include "connection_controller.hpp"
 #include "query_pane.hpp"
 #include "data_pane.hpp"
@@ -66,6 +67,9 @@ bool MainWindow::prepareWorkspaceClose(WorkspacePane* pane,bool transactionConfi
             box.button(QMessageBox::Yes)->setText("回滚并关闭");box.setDefaultButton(QMessageBox::Cancel);
             if(box.exec()!=QMessageBox::Yes)return false;
         }
+    } else if (auto *snippet = qobject_cast<QuerySnippetPane *>(pane); snippet && snippet->dirty()) {
+        tabs_->setCurrentWidget(pane);
+        return discardChanges(this, "关闭查询片段", QString("放弃“%1”尚未保存的片段修改并关闭？").arg(title));
     } else if(auto* data=dynamic_cast<DataPane*>(pane)) {
         data->finishCellEditing();
         if(data->dirty()) {
