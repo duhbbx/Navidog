@@ -11,6 +11,9 @@
 // A draft wizard: testing creates an isolated connection; saving never connects.
 class ConnectionDialog final : public navidog::ui::Dialog {
 public:
+    enum { ManageDrivers = 2 };
+    navidog::DatabaseKind driverKind() const { return kind_; }
+    void resumeAfterDriverManagement(const QString& jar);
     ConnectionDialog(const navidog::ConnectionProfile&,bool editing,const QVector<navidog::ConnectionGroup>&,navidog::QueryService&,QWidget* parent=nullptr,bool chooseTypeFirst=false);
     navidog::ConnectionProfile profile() const;
     void reject() override;

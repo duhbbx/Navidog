@@ -5,6 +5,8 @@
 #include "navidog/secret_store.hpp"
 #include <QInputDialog>
 #include <QMessageBox>
+#include <QScopeGuard>
+#include <QTimer>
 #include <QUuid>
 #include <algorithm>
 #include <utility>
@@ -56,6 +58,11 @@ void ConnectionController::prepareDuplicate(navidog::ConnectionProfile &profile)
 }
 
 void ConnectionController::open(Mode mode, const QString &id, const QString &groupId) {
+    if (dialog_) {
+        if (dialog_->isVisible()) dialog_->raise();
+        else emit statusChanged("请在驱动与运行时标签中返回当前连接设置");
+        return;
+    }
     if (service_.operationBusy() || service_.catalogBusy()) {
         QMessageBox::information(owner_, "编辑连接",
             "当前正在读取或保存数据库对象，请等待完成或停止该操作后再编辑连接。");
@@ -90,10 +97,38 @@ void ConnectionController::open(Mode mode, const QString &id, const QString &gro
         }
     }
 
-    ConnectionDialog dialog(original, editing, workspace_.groups(), service_,
-                            owner_, mode == Mode::Create);
-    while (dialog.exec() == QDialog::Accepted) {
-        auto profile = dialog.profile();
+    dialog_ = new ConnectionDialog(original, editing, workspace_.groups(), service_,
+                                   owner_, mode == Mode::Create);
+    runDialog(original, editing, id);
+}
+
+void ConnectionController::runDialog(const navidog::ConnectionProfile &original, bool editing,
+                                     const QString &id) {
+    auto* dialog = dialog_.data();
+    bool suspended = false;
+    const auto cleanup = qScopeGuard([this, &suspended] {
+        if (!suspended && dialog_) {
+            dialog_->deleteLater();
+            dialog_.clear();
+        }
+    });
+    for (;;) {
+        const int result = dialog->exec();
+        if (result == ConnectionDialog::ManageDrivers && workspace_.openDrivers) {
+            suspended = true;
+            const QPointer<ConnectionDialog> draft = dialog;
+            workspace_.openDrivers(dialog->driverKind(), [this, draft, original, editing, id](QString jar) {
+                if (!draft) return;
+                QTimer::singleShot(0, this, [this, draft, original, editing, id, jar = std::move(jar)] {
+                    if (!draft || draft != dialog_) return;
+                    draft->resumeAfterDriverManagement(jar);
+                    runDialog(original, editing, id);
+                });
+            });
+            return;
+        }
+        if (result != QDialog::Accepted) return;
+        auto profile = dialog->profile();
         profile.id = editing ? id : QUuid::createUuid().toString(QUuid::Id128);
         profile.credentialStorePath = storePath_;
         if (editing && (profile.driver != original.driver || profile.host != original.host ||
@@ -107,7 +142,7 @@ void ConnectionController::open(Mode mode, const QString &id, const QString &gro
                 return other.id != profile.id && other.name.compare(profile.name, Qt::CaseInsensitive) == 0;
             });
         if (nameTaken) {
-            QMessageBox::information(&dialog, "连接名称重复", "已有同名连接，请使用其他名称。");
+            QMessageBox::information(dialog, "连接名称重复", "已有同名连接，请使用其他名称。");
             continue;
         }
 
@@ -124,7 +159,7 @@ void ConnectionController::open(Mode mode, const QString &id, const QString &gro
         try {
             store_.saveWorkspace(updated);
         } catch (const std::exception &error) {
-            QMessageBox::warning(&dialog, "无法保存", QString::fromUtf8(error.what()));
+            QMessageBox::warning(dialog, "无法保存", QString::fromUtf8(error.what()));
             continue;
         }
         profiles_ = std::move(updated.connections);

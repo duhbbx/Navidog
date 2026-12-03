@@ -100,7 +100,9 @@ void MainWindow::disposeWorkspacePane(WorkspacePane* pane) {
         sourcePane_.clear();
         service_.cancel();
     }
-    tabs_->removeTab(index);pane->deleteLater();
+    tabs_->removeTab(index);
+    pane->deleteLater();
+    returnFromDriverManager(pane);
 }
 
 void MainWindow::requestCloseWorkspaceTab(WorkspacePane* pane) {

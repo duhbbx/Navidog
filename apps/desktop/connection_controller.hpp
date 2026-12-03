@@ -2,10 +2,12 @@
 
 #include "navidog/types.hpp"
 #include <QObject>
+#include <QPointer>
 #include <functional>
 #include <optional>
 
 class QWidget;
+class ConnectionDialog;
 
 namespace navidog {
 class ProfileStore;
@@ -20,6 +22,7 @@ public:
         std::function<QVector<navidog::ConnectionGroup>()> groups;
         std::function<bool()> closingTabs;
         std::function<bool(const QString &)> prepareEdit;
+        std::function<void(navidog::DatabaseKind, std::function<void(QString)>)> openDrivers;
     };
 
     ConnectionController(navidog::QueryService &, const navidog::ProfileStore &,
@@ -42,6 +45,7 @@ signals:
 private:
     enum class Mode { Create, Edit, Duplicate };
     void open(Mode, const QString &id, const QString &groupId = {});
+    void runDialog(const navidog::ConnectionProfile &original, bool editing, const QString &id);
     void prepareDuplicate(navidog::ConnectionProfile &) const;
 
     navidog::QueryService &service_;
@@ -50,4 +54,5 @@ private:
     const QString storePath_;
     WorkspaceAccess workspace_;
     QWidget *owner_;
+    QPointer<ConnectionDialog> dialog_;
 };

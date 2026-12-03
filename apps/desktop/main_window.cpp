@@ -1,4 +1,3 @@
-#include "driver_manager_dialog.hpp"
 #include "navidog/database_sql.hpp"
 #include "main_window.hpp"
 #include "query_snippet_controller.hpp"
@@ -184,7 +183,10 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
              return workspaceCloseFlow_ || !pendingCloseTabs_.isEmpty() ||
                     !pendingEditAfterClose_.isEmpty();
          },
-         [this](const QString &id) { return confirmConnectionTabClosure(id); }},
+         [this](const QString &id) { return confirmConnectionTabClosure(id); },
+         [this](navidog::DatabaseKind driver, std::function<void(QString)> resume) {
+             openDriverManager(driver, std::move(resume));
+         }},
         this);
     connect(connectionController_, &ConnectionController::connectionSaved, this,
             &MainWindow::handleConnectionSaved);
@@ -1942,7 +1944,7 @@ void MainWindow::setupMenus() {
     settings->setMenuRole(QAction::PreferencesRole);
     settings->setShortcut(QKeySequence("Ctrl+,"));
     tools->addSeparator();
-    tools->addAction("驱动与运行时…", this, [this] { showDriverManager(this); })
+    tools->addAction("驱动与运行时", this, [this] { openDriverManager(); })
         ->setObjectName("menuDriverStatus");
     updateNodeActions();
     auto *modeling = menuBar()->addMenu("建模");
@@ -1978,6 +1980,13 @@ void MainWindow::scheduleUpdateCheck() {
 }
 
 void MainWindow::closeEvent(QCloseEvent *event) {
+    for (int i = 0; i < tabs_->count(); ++i) {
+        if (returnFromDriverManager(dynamic_cast<WorkspacePane*>(tabs_->widget(i)))) {
+            status_->setText("请先保存或取消当前连接设置");
+            event->ignore();
+            return;
+        }
+    }
     if (tasks_->activeCount()) {
         status_->setText("请等待后台任务完成，或在任务列表中取消后再退出");
         taskCenter_->show();
@@ -2085,12 +2094,14 @@ void MainWindow::restoreSession() {
         auto q = item.toObject();
         auto id = q["profileId"].toString();
         auto kind = q["kind"].toString("query");
-        if (kind != "erModel" && kind != "queryLibrary" &&
+        if (kind != "erModel" && kind != "queryLibrary" && kind != "driverManager" &&
             std::none_of(profiles_.begin(), profiles_.end(),
                          [&](auto &p) { return p.id == id; }))
             continue;
         if (kind == "erModel") {
             createErPane()->restore(q);
+        } else if (kind == "driverManager") {
+            openDriverManager(navidog::DatabaseKind::Unknown, {}, q["section"].toInt(-1));
         } else if (kind == "queryLibrary") {
             openQueryLibrary(id, q["database"].toString(),
                              q["schema"].toString());

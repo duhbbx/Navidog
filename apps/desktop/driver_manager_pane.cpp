@@ -1,4 +1,5 @@
-#include "driver_manager_dialog.hpp"
+#include "main_window.hpp"
+#include "workspace_pane.hpp"
 #include "components.hpp"
 #include "navidog/database.hpp"
 #include "navidog/driver_packages.hpp"
@@ -16,16 +17,21 @@
 #include <QProcess>
 #include <QProgressBar>
 #include <QSaveFile>
+#include <QSignalBlocker>
 #include <QStackedWidget>
 #include <QStandardItemModel>
 #include <QStandardPaths>
+#include <QStyledItemDelegate>
+#include <QStyleOptionViewItem>
 #include <QTemporaryDir>
+#include <QTabWidget>
 #include <QThreadPool>
 #include <QVBoxLayout>
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <optional>
+#include <utility>
 
 namespace {
 using navidog::DriverDownload;
@@ -167,7 +173,21 @@ QVector<DriverEntry> driverEntries() {
     return entries;
 }
 
-class DriverManager final : public navidog::ui::Dialog {
+class CurrentDriverRowDelegate final : public QStyledItemDelegate {
+public:
+    explicit CurrentDriverRowDelegate(QTableView& view) : QStyledItemDelegate(&view), view_(view) {}
+
+protected:
+    void initStyleOption(QStyleOptionViewItem* option, const QModelIndex& index) const override {
+        QStyledItemDelegate::initStyleOption(option, index);
+        if (index.row() == view_.currentIndex().row()) option->state |= QStyle::State_Selected;
+    }
+
+private:
+    const QTableView& view_;
+};
+
+class DriverManagerPane final : public WorkspacePane {
     QNetworkAccessManager network_;
     QNetworkReply* reply_ = nullptr;
     QProcess extract_;
@@ -197,6 +217,7 @@ class DriverManager final : public navidog::ui::Dialog {
     PushButton* action_ = nullptr;
     PushButton* localJar_ = nullptr;
     PushButton* refresh_ = nullptr;
+    PushButton* returnToConnection_ = nullptr;
     QLabel* status_ = nullptr;
     QProgressBar* progress_ = nullptr;
     std::array<QLabel*, 4> usage_{};
@@ -205,9 +226,9 @@ class DriverManager final : public navidog::ui::Dialog {
     bool scanning_ = false;
     bool installing_ = false;
     QVector<DriverEntry> entries_;
-    QString chosenJar_;
+    std::function<void(QString)> resumeConnection_;
     qint64 downloaded_ = 0;
-    const DatabaseKind selected_;
+    DatabaseKind selected_ = DatabaseKind::Unknown;
 
     QString assetPath() const { return stage_->filePath("download.tar.gz"); }
 
@@ -216,6 +237,7 @@ class DriverManager final : public navidog::ui::Dialog {
         downloadFile_.reset();
         progress_->hide();
         installing_ = false;
+        returnToConnection_->setEnabled(true);
         status_->setText(message);
         refreshCatalog();
         if (navigation_->currentRow() == int(Page::Storage)) scanStorage();
@@ -323,6 +345,7 @@ class DriverManager final : public navidog::ui::Dialog {
         download_ = navidog::driverDownload(package);
         if (download_.asset.isEmpty()) return;
         installing_ = true;
+        returnToConnection_->setEnabled(false);
         updateDetails();
         updateJava();
         status_->setText("正在读取组件信息…");
@@ -406,7 +429,7 @@ class DriverManager final : public navidog::ui::Dialog {
         const int visible = model_->rowCount();
         matchCount_->setText(QString("%1 项驱动").arg(visible));
         results_->setCurrentIndex(visible == 0 ? 1 : 0);
-        if (visible) grid_->selectRow(selectedRow == -1 ? 0 : selectedRow);
+        if (visible) grid_->setCurrentIndex(model_->index(selectedRow == -1 ? 0 : selectedRow, 0));
         updateDetails();
     }
 
@@ -535,8 +558,10 @@ class DriverManager final : public navidog::ui::Dialog {
         model_->setHorizontalHeaderLabels({"驱动", "接口", "状态", "组件版本"});
         grid_->setModel(model_);
         grid_->setEditTriggers(QAbstractItemView::NoEditTriggers);
-        grid_->setSelectionMode(QAbstractItemView::SingleSelection);
-        grid_->setSelectionBehavior(QAbstractItemView::SelectRows);
+        // The current row controls the details. Avoid Qt Cocoa's synthetic
+        // selected table cells, which can be invalidated by accessibility scans.
+        grid_->setSelectionMode(QAbstractItemView::NoSelection);
+        grid_->setItemDelegate(new CurrentDriverRowDelegate(*grid_));
         grid_->setAlternatingRowColors(true);
         grid_->setShowGrid(false);
         grid_->setIconSize(QSize(24, 24));
@@ -569,6 +594,7 @@ class DriverManager final : public navidog::ui::Dialog {
         detailCopy->addWidget(detailText_);
         detail->addLayout(detailCopy, 1);
         localJar_ = new PushButton("为此连接选择 JAR…", details_);
+        localJar_->setObjectName("chooseConnectionDriverJar");
         localJar_->setAutoDefault(false);
         action_ = new PushButton(details_);
         action_->setAutoDefault(false);
@@ -580,7 +606,10 @@ class DriverManager final : public navidog::ui::Dialog {
         pages_->addWidget(catalog_);
 
         connect(grid_->selectionModel(), &QItemSelectionModel::currentRowChanged, this,
-                [this] { updateDetails(); });
+                [this] {
+                    grid_->viewport()->update();
+                    updateDetails();
+                });
         const auto refilter = [this] { filterCatalog(currentKind()); };
         connect(search_, &QLineEdit::textChanged, this, refilter);
         connect(family_, qOverload<int>(&QComboBox::currentIndexChanged), this, refilter);
@@ -599,8 +628,7 @@ class DriverManager final : public navidog::ui::Dialog {
                 status_->setText("请选择可读取的 .jar 文件。");
                 return;
             }
-            chosenJar_ = jar.absoluteFilePath();
-            accept();
+            returnToConnection(jar.absoluteFilePath());
         });
     }
 
@@ -649,11 +677,9 @@ class DriverManager final : public navidog::ui::Dialog {
     }
 
 public:
-    explicit DriverManager(QWidget* parent, DatabaseKind selected) : Dialog(parent), selected_(selected) {
-        setObjectName("driverManager");
-        setWindowTitle("驱动与运行时");
-        setMinimumSize(710, 520);
-        resize(920, 650);
+    explicit DriverManagerPane(QWidget* parent) : WorkspacePane(parent) {
+        kind = navidog::WorkspaceTabKind::DriverManager;
+        setObjectName("driverManagerPane");
         auto* shell = new QVBoxLayout(this);
         shell->setContentsMargins(16, 16, 16, 12);
         shell->setSpacing(12);
@@ -692,11 +718,12 @@ public:
         progress_->setFixedWidth(128);
         progress_->hide();
         footer->addWidget(progress_);
-        auto* close = new PushButton("关闭", this);
-        close->setAutoDefault(false);
-        footer->addWidget(close);
+        returnToConnection_ = new PushButton("返回连接设置", this);
+        returnToConnection_->setObjectName("returnToDriverConnection");
+        returnToConnection_->hide();
+        footer->addWidget(returnToConnection_);
         shell->addLayout(footer);
-        connect(close, &QPushButton::clicked, this, &QDialog::reject);
+        connect(returnToConnection_, &QPushButton::clicked, this, [this] { returnToConnection(); });
         connect(navigation_, &QListWidget::currentRowChanged, this, [this] { changePage(); });
         connect(refresh_, &QPushButton::clicked, this, [this] {
             if (page() == Page::Storage) scanStorage();
@@ -738,13 +765,41 @@ public:
             if (!QDir().rename(root.absolutePath(), target)) { reset("无法安装组件，请检查目录权限。"); return; }
             reset(java ? "Java 运行时已安装。" : "Redis 原生驱动已安装。");
         });
-        navigation_->setCurrentRow(navidog::usesJdbcDriver(selected_) ? int(Page::Jdbc) : int(Page::Catalog));
+        navigation_->setCurrentRow(int(Page::Catalog));
         refreshCatalog();
     }
 
-    QString chosenJar() const { return chosenJar_; }
+    void openForConnection(DatabaseKind driver, std::function<void(QString)> resume) {
+        selected_ = driver;
+        resumeConnection_ = std::move(resume);
+        returnToConnection_->show();
+        const QSignalBlocker searchBlock(search_), familyBlock(family_), filterBlock(filter_);
+        search_->clear();
+        family_->setCurrentIndex(0);
+        filter_->setCurrentIndex(0);
+        navigation_->setCurrentRow(navidog::usesJdbcDriver(driver) ? int(Page::Jdbc) : int(Page::Catalog));
+        filterCatalog(driver);
+    }
 
-    ~DriverManager() override {
+    bool returnToConnection(QString jar = {}) {
+        if (!resumeConnection_) return false;
+        auto resume = std::exchange(resumeConnection_, {});
+        selected_ = DatabaseKind::Unknown;
+        returnToConnection_->hide();
+        updateDetails();
+        resume(std::move(jar));
+        return true;
+    }
+
+    QJsonObject sessionState() const override {
+        return {{"kind", "driverManager"}, {"section", navigation_->currentRow()}};
+    }
+
+    void restoreSection(int section) {
+        if (section >= 0 && section < navigation_->count()) navigation_->setCurrentRow(section);
+    }
+
+    ~DriverManagerPane() override {
         closing_ = true;
         storageScan_.waitForDone();
         if (reply_) { reply_->disconnect(this); reply_->abort(); }
@@ -757,8 +812,21 @@ public:
 };
 }
 
-QString showDriverManager(QWidget* parent, DatabaseKind selected) {
-    DriverManager dialog(parent, selected);
-    dialog.exec();
-    return dialog.chosenJar();
+void MainWindow::openDriverManager(navidog::DatabaseKind selected, std::function<void(QString)> resume,
+                                   int savedSection) {
+    DriverManagerPane* pane = nullptr;
+    for (int i = 0; i < tabs_->count() && !pane; ++i)
+        pane = dynamic_cast<DriverManagerPane*>(tabs_->widget(i));
+    if (!pane) {
+        pane = new DriverManagerPane(tabs_);
+        addWorkspaceTab(pane, "驱动与运行时");
+    }
+    if (resume) pane->openForConnection(selected, std::move(resume));
+    else if (savedSection >= 0) pane->restoreSection(savedSection);
+    tabs_->setCurrentWidget(pane);
+}
+
+bool MainWindow::returnFromDriverManager(WorkspacePane* workspace) {
+    auto* pane = dynamic_cast<DriverManagerPane*>(workspace);
+    return pane && pane->returnToConnection();
 }

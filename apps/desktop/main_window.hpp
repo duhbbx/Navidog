@@ -97,6 +97,9 @@ class MainWindow final : public QMainWindow {
     void chooseMySqlDebugCopy(SourcePane *);
     void openDatabaseConsole(const QString &, const navidog::CatalogNode &);
     bool databaseConsoleHasTransaction(QWidget *) const;
+    void openDriverManager(navidog::DatabaseKind selected = navidog::DatabaseKind::Unknown,
+                           std::function<void(QString)> resume = {}, int savedSection = -1);
+    bool returnFromDriverManager(WorkspacePane*);
     void openDatabaseSearch(const QString &, const navidog::CatalogNode &);
     void runDatabaseSqlFile(const QString &, const navidog::CatalogNode &);
     void dumpDatabaseSql(const QString &, const navidog::CatalogNode &,

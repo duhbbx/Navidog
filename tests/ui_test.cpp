@@ -12,7 +12,6 @@
 #include <algorithm>
 #include <QtTest>
 #include <QTemporaryDir>
-#include <QScopeGuard>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QToolButton>
@@ -75,7 +74,6 @@
 #include "er_pane.hpp"
 #include "result_grid.hpp"
 #include "connection_dialog.hpp"
-#include "driver_manager_dialog.hpp"
 #include "navidog/driver_packages.hpp"
 #include "connection_controller.hpp"
 #include "namespace_dialog.hpp"
@@ -213,42 +211,108 @@ private slots:
     }
 
     void driverManagerFiltersAndFocusesConnectionDriver() {
-        QWidget owner;
-        bool checked = false;
-        QTimer::singleShot(0, &owner, [&] {
-            auto* dialog = owner.findChild<QDialog*>("driverManager");
-            if (!dialog) {
-                if (auto* modal = qobject_cast<QDialog*>(QApplication::activeModalWidget())) modal->reject();
-                return;
-            }
-            const auto close = qScopeGuard([dialog] { dialog->reject(); });
-            auto* navigation = dialog->findChild<QListWidget*>("driverSections");
-            auto* grid = dialog->findChild<QTableView*>("driverTable");
-            auto* search = dialog->findChild<QLineEdit*>("driverSearch");
-            auto* family = dialog->findChild<QComboBox*>("driverFamily");
-            auto* path = dialog->findChild<QLineEdit*>("driverStoragePath");
-            QVERIFY(navigation && grid && search && family && path);
-            QCOMPARE(navigation->currentRow(), 1);
-            QCOMPARE(grid->model()->index(grid->currentIndex().row(), 0).data(Qt::UserRole).toInt(),
-                     int(navidog::DatabaseKind::H2));
-            for (int row = 0; row < grid->model()->rowCount(); ++row)
-                QCOMPARE(grid->model()->index(row, 1).data().toString(), QString("JDBC"));
+        using namespace navidog;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        MainWindow window(directory.path());
+        window.show();
+        auto* tabs = window.findChild<QTabWidget*>("queryTabs");
+        auto* openDrivers = window.findChild<QAction*>("menuDriverStatus");
+        auto* newConnection = window.findChild<QAction*>("menuNewConnection");
+        QVERIFY(tabs && openDrivers && newConnection);
+        auto* query = tabs->currentWidget();
+        const int previousTabs = tabs->count();
+        openDrivers->trigger();
+        auto* pane = tabs->currentWidget();
+        QCOMPARE(pane->objectName(), QString("driverManagerPane"));
+        QCOMPARE(tabs->count(), previousTabs + 1);
+        QVERIFY(!QApplication::activeModalWidget());
+        auto* navigation = pane->findChild<QListWidget*>("driverSections");
+        auto* grid = pane->findChild<QTableView*>("driverTable");
+        auto* search = pane->findChild<QLineEdit*>("driverSearch");
+        auto* family = pane->findChild<QComboBox*>("driverFamily");
+        auto* path = pane->findChild<QLineEdit*>("driverStoragePath");
+        auto* back = pane->findChild<QPushButton*>("returnToDriverConnection");
+        QVERIFY(navigation && grid && search && family && path && back);
+        family->setCurrentText("嵌入式数据库");
+        search->setText("SQLite");
+        QCOMPARE(grid->model()->rowCount(), 1);
+        search->setText("Oracle");
+        QCOMPARE(grid->model()->rowCount(), 0);
+        tabs->setCurrentWidget(query);
+        openDrivers->trigger();
+        QCOMPARE(tabs->currentWidget(), pane);
+        QCOMPARE(tabs->count(), previousTabs + 1);
+        QCOMPARE(search->text(), QString("Oracle"));
 
-            navigation->setCurrentRow(0);
-            family->setCurrentText("嵌入式数据库");
-            search->setText("SQLite");
-            QCOMPARE(grid->model()->rowCount(), 1);
-            search->setText("Oracle");
-            QCOMPARE(grid->model()->rowCount(), 0);
-            search->clear();
-            QCOMPARE(grid->model()->rowCount(), 3);
-            navigation->setCurrentRow(2);
-            QVERIFY(path->isVisible());
-            QCOMPARE(QDir::fromNativeSeparators(path->text()), navidog::driverPackagesDirectory());
-            checked = true;
+        bool suspended = false;
+        QTimer::singleShot(0, &window, [&] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            auto* h2 = dialog->findChild<QToolButton*>("choose_h2");
+            auto* next = dialog->findChild<QPushButton*>("connectionNext");
+            if (!h2 || !next) { dialog->reject(); return; }
+            h2->click();
+            next->click();
+            auto* name = dialog->findChild<QLineEdit*>("connectionName");
+            auto* manage = dialog->findChild<QPushButton*>("manageConnectionDriver");
+            if (!name || !manage) { dialog->reject(); return; }
+            name->setText("Unsaved H2 connection draft");
+            suspended = true;
+            manage->click();
         });
-        QVERIFY(showDriverManager(&owner, navidog::DatabaseKind::H2).isEmpty());
-        QVERIFY(checked);
+        newConnection->trigger();
+        QVERIFY(suspended);
+        QCOMPARE(tabs->currentWidget(), pane);
+        QVERIFY(!QApplication::activeModalWidget());
+        QVERIFY(back->isVisible());
+        QCOMPARE(navigation->currentRow(), 1);
+        QCOMPARE(grid->model()->index(grid->currentIndex().row(), 0).data(Qt::UserRole).toInt(),
+                 int(DatabaseKind::H2));
+        for (int row = 0; row < grid->model()->rowCount(); ++row)
+            QCOMPARE(grid->model()->index(row, 1).data().toString(), QString("JDBC"));
+
+        QString restoredName, restoredJar;
+        const auto captureDraft = [&] {
+            if (auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget())) {
+                if (auto* name = dialog->findChild<QLineEdit*>("connectionName")) restoredName = name->text();
+                if (auto* jar = dialog->findChild<QLineEdit*>("connection_jdbcDriverJar")) restoredJar = jar->text();
+                dialog->reject();
+            }
+        };
+        if (jdbcBridgeSupported()) {
+            auto* chooseJar = pane->findChild<QPushButton*>("chooseConnectionDriverJar");
+            QVERIFY(chooseJar && chooseJar->isVisible());
+            QFile jar(directory.filePath("fixture.jar"));
+            QVERIFY(jar.open(QIODevice::WriteOnly));
+            jar.close();
+            QTimer::singleShot(0, &window, [&] {
+                if (auto* picker = qobject_cast<QFileDialog*>(QApplication::activeModalWidget())) {
+                    picker->selectFile(jar.fileName());
+                    QMetaObject::invokeMethod(picker, "accept", Qt::DirectConnection);
+                }
+            });
+            chooseJar->click();
+            QTimer::singleShot(20, &window, captureDraft);
+            QTRY_COMPARE(restoredJar, jar.fileName());
+        } else {
+            QTimer::singleShot(20, &window, captureDraft);
+            back->click();
+        }
+        QTRY_COMPARE(restoredName, QString("Unsaved H2 connection draft"));
+        QVERIFY(!back->isVisible());
+        navigation->setCurrentRow(2);
+        QVERIFY(path->isVisible());
+        QCOMPARE(QDir::fromNativeSeparators(path->text()), driverPackagesDirectory());
+        QCOMPARE(window.findChild<QueryService*>()->sessionCount(), 0);
+        QVERIFY(window.close());
+
+        MainWindow restored(directory.path());
+        auto* restoredTabs = restored.findChild<QTabWidget*>("queryTabs");
+        QCOMPARE(restoredTabs->currentWidget()->objectName(), QString("driverManagerPane"));
+        QCOMPARE(restoredTabs->currentWidget()->findChild<QListWidget*>("driverSections")->currentRow(), 2);
+        emit restoredTabs->tabCloseRequested(restoredTabs->currentIndex());
+        QTRY_COMPARE(restoredTabs->count(), previousTabs);
     }
 
     void serverAccountsWorkspaceScopeAndRestore() {

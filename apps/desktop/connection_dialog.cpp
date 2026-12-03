@@ -1,4 +1,3 @@
-#include "driver_manager_dialog.hpp"
 #include "connection_dialog.hpp"
 #include <QFileDialog>
 #include <QFileInfo>
@@ -175,17 +174,11 @@ void ConnectionDialog::buildSettings() {
         back_->hide();
     footer->addWidget(back_);
     buttons_=new navidog::ui::FormButtons;auto* unusedCancel=buttons_->button(QDialogButtonBox::Cancel);buttons_->removeButton(unusedCancel);delete unusedCancel;buttons_->button(QDialogButtonBox::Save)->setText("好");buttons_->setSizePolicy(QSizePolicy::Maximum,QSizePolicy::Fixed);footer->addWidget(buttons_);settingsLayout->addLayout(footer);
-    auto* drivers = new navidog::ui::PushButton("驱动与运行时…");
+    auto* drivers = new navidog::ui::PushButton("驱动与运行时");
     drivers->setObjectName("manageConnectionDriver");
     footer->insertWidget(1, drivers);
     connect(drivers, &QPushButton::clicked, this, [this] {
-        if (testing_) return;
-        const auto jar = showDriverManager(this, kind_);
-        if (!jar.isEmpty()) extra_->setJdbcDriverJar(jar);
-        for (const auto& entry : navidog::driverRegistry()) if (entry.id == kind_) {
-            driverNote_->setText(entry.provider + "\n" + entry.status);
-            test_->setEnabled(entry.ready);
-        }
+        if (!testing_) done(ManageDrivers);
     });
     connect(back_,&QPushButton::clicked,this,&ConnectionDialog::showPicker);connect(passwordless_,&QCheckBox::toggled,this,[this](bool checked){password_->setEnabled(!checked && kind_!=K::SQLite && !(kind_==K::Oracle && extra_->externalAuthentication->isChecked()));if(checked)extra_->savePassword->setChecked(false);extra_->savePassword->setEnabled(!checked && kind_!=K::SQLite && navidog::localSecretStoreAvailable());});
     connect(browse_,&QPushButton::clicked,this,[this]{auto file=QFileDialog::getOpenFileName(this,kind_==K::H2?"选择 H2 数据库":kind_==K::DuckDb?"选择 DuckDB 数据库":"选择 SQLite 数据库",database_->text(),kind_==K::H2?"H2 (*.mv.db)":kind_==K::DuckDb?"DuckDB (*.duckdb *.db);;所有文件 (*)":"SQLite (*.db *.sqlite *.sqlite3);;所有文件 (*)");if(!file.isEmpty())database_->setText(file);});
@@ -196,6 +189,15 @@ void ConnectionDialog::buildSettings() {
     extra_->changed();
     auto invalidate=[this]{if(!testing_)result_->clear();};for(auto* edit:{host_,database_,initialDatabase_,user_,password_})connect(edit,&QLineEdit::textChanged,this,invalidate);connect(port_,QOverload<int>::of(&QSpinBox::valueChanged),this,invalidate);connect(tls_,&QCheckBox::toggled,this,invalidate);connect(readOnly_,&QCheckBox::toggled,this,invalidate);connect(passwordless_,&QCheckBox::toggled,this,invalidate);
 }
+void ConnectionDialog::resumeAfterDriverManagement(const QString& jar) {
+    if (!jar.isEmpty()) extra_->setJdbcDriverJar(jar);
+    for (const auto& entry : navidog::driverRegistry()) if (entry.id == kind_) {
+        driverNote_->setText(entry.provider + "\n" + entry.status);
+        test_->setEnabled(entry.ready);
+        break;
+    }
+}
+
 void ConnectionDialog::chooseDriver(K kind) {
     if(kind==K::Unknown)return;
     if(kind_!=K::Unknown)drafts_[int(kind_)]=profile();
