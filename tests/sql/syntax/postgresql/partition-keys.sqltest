@@ -1,0 +1,44 @@
+case postgres-native-partition-strategies valid <<SQL
+CREATE TABLE readings (station_id integer, recorded_on date NOT NULL, payload numeric)
+  PARTITION BY RANGE (station_id, recorded_on);
+CREATE TABLE countries (code text, title text) PARTITION BY LIST (code COLLATE "C" pg_catalog.text_ops);
+CREATE TABLE accounts (tenant_id integer NOT NULL, id bigint NOT NULL, PRIMARY KEY(tenant_id, id))
+  PARTITION BY HASH (tenant_id);
+SQL
+
+case postgres-expression-partition-keys valid <<SQL
+CREATE TABLE readings (recorded_on date, value integer)
+  PARTITION BY RANGE (EXTRACT(YEAR FROM recorded_on), (value % 100));
+CREATE TABLE countries (code text) PARTITION BY LIST (left(lower(code), 2));
+CREATE TABLE random_columns (random int) PARTITION BY RANGE ((random));
+SQL
+
+case multiple-list-keys semantic-error InvalidQueryShape <<SQL
+CREATE TABLE readings (station_id integer, recorded_on date) PARTITION BY LIST (station_id, recorded_on);
+SQL
+
+case partition-key-missing-column semantic-error UnknownColumn <<SQL
+CREATE TABLE readings (station_id integer) PARTITION BY RANGE (missing_column);
+SQL
+
+case volatile-partition-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE readings (station_id integer) PARTITION BY RANGE ((random() + station_id));
+SQL
+
+case aggregate-partition-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE readings (station_id integer) PARTITION BY RANGE (sum(station_id));
+SQL
+
+case constant-partition-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE readings (station_id integer) PARTITION BY RANGE ((2));
+SQL
+
+case unique-must-include-partition-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE readings (station_id integer PRIMARY KEY, recorded_on date)
+  PARTITION BY RANGE (recorded_on);
+SQL
+
+case unique-cannot-use-expression-partition-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE readings (station_id integer, name text UNIQUE)
+  PARTITION BY LIST (lower(name));
+SQL

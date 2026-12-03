@@ -791,6 +791,25 @@ int main() {
     }
     {
       constexpr auto pg = Dialect::PostgreSQL;
+      const auto partitioned = convertSql(pg, pg,
+          "CREATE TABLE ledger (city text COLLATE \"C\" PRIMARY KEY) PARTITION BY LIST (city COLLATE \"C\" pg_catalog.text_ops); "
+          "CREATE TABLE fragment (id integer, d date) PARTITION BY RANGE (EXTRACT(YEAR FROM d), (id % 8));");
+      require(partitioned.ok() && compile(pg, partitioned.sql)->ok() &&
+                  partitioned.sql.find("PARTITION BY LIST") != std::string::npos &&
+                  partitioned.sql.find("COLLATE \"C\" \"pg_catalog\".\"text_ops\"") != std::string::npos &&
+                  partitioned.sql.find("EXTRACT(YEAR FROM") != std::string::npos,
+              "PostgreSQL partition conversion lost a strategy, collation, operator class or expression");
+      require(!convertSql(pg, Dialect::MySQL, "CREATE TABLE t (id integer) PARTITION BY HASH (id);").ok(),
+              "PostgreSQL hash partitioning was treated as equivalent to MySQL");
+      ConversionOptions oldest;
+      oldest.language.postgresMajor = 19;
+      oldest.targetLanguage = oldest.language;
+      oldest.targetLanguage->postgresMajor = 10;
+      require(!convertSql(pg, pg, "CREATE TABLE t (id integer) PARTITION BY HASH (id);", oldest).ok(),
+              "conversion emitted PostgreSQL hash partitioning for version 10");
+    }
+    {
+      constexpr auto pg = Dialect::PostgreSQL;
       const std::string source = "SELECT 'dog' ~* ANY (ARRAY['cat', 'DOG']), "
           "('Nav' || 'idog') ~ '^Navi', 'a_b' NOT SIMILAR TO 'a!_b' ESCAPE '!';";
       const auto formatted = convertSql(pg, pg, source);

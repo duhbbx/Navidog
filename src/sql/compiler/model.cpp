@@ -10,6 +10,7 @@
 #include "postgres_explain.hpp"
 #include "postgres_maintenance.hpp"
 #include "postgres_privileges.hpp"
+#include "postgres_partition.hpp"
 #include "sqlserver_permissions.hpp"
 #include <algorithm>
 #include <limits>
@@ -1764,7 +1765,7 @@ public:
         m.transactionEffect = TransactionEffect::TransactionalDdl;
       const bool createsTable = (s.kind == StatementKind::Create ||
           s.kind == StatementKind::DeclareTableVariable) && ddl.object == ObjectKind::Table;
-      if ((createsTable && (!ddl.definitions.empty() || !ddl.tableIndexes.empty())) ||
+      if ((createsTable && (!ddl.definitions.empty() || !ddl.tableIndexes.empty() || ddl.postgresPartition)) ||
           (s.kind == StatementKind::Alter && ddl.object != ObjectKind::View) || ddl.object == ObjectKind::Index) {
         ModelTable local;
         local.name =
@@ -3065,6 +3066,10 @@ public:
         bindPartitionValues(ddl.partition->definitions);
       }
       if (ddl.partitionOperation) bindPartitionValues(ddl.partitionOperation->definitions);
+      if (ddl.postgresPartition) {
+        for (const auto &key : ddl.postgresPartition->keys) bindDdl(key.expression, true);
+        validatePgPartition(c, m);
+      }
       for (const auto &point : ddl.yugabyteSplitPoints)
         for (const auto &bound : point.bounds) bindDdl(bound.expression, false);
       if (ddl.sqlServerAlterIndex) bindDdl(ddl.sqlServerAlterIndex->partition, false);

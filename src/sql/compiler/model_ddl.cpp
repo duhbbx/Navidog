@@ -71,6 +71,8 @@ void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
     partitionValues(d.partition->definitions);
   }
   if (d.partitionOperation) partitionValues(d.partitionOperation->definitions);
+  if (d.postgresPartition)
+    for (const auto &key : d.postgresPartition->keys) work.push_back(key.expression);
   if (d.sqlServerAlterIndex) work.push_back(d.sqlServerAlterIndex->partition);
   work.push_back(d.predicate);
   work.push_back(d.commentValue);
@@ -239,6 +241,20 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
   out.postgresIndexNullsDistinct = in.postgresIndexNullsDistinct;
   out.postgresIndexConcurrently = in.postgresIndexConcurrently;
   out.postgresAlterScope = in.postgresAlterScope;
+  if (in.postgresPartition) {
+    auto partition = std::make_shared<BasicPgPartitionSpec<std::string, std::vector<std::string>>>();
+    partition->strategy = in.postgresPartition->strategy;
+    partition->origin = in.postgresPartition->origin;
+    for (const auto &key : in.postgresPartition->keys) {
+      auto &lowered = partition->keys.emplace_back();
+      if (key.column) lowered.column = name(*key.column);
+      lowered.expression = id(key.expression);
+      lowered.collation = qualified(key.collation);
+      lowered.operatorClass = qualified(key.operatorClass);
+      lowered.origin = key.origin;
+    }
+    out.postgresPartition = std::move(partition);
+  }
   out.postgresIndexOnly = in.postgresIndexOnly;
   out.postgresIndexDescendants = in.postgresIndexDescendants;
   if (in.oracleDomainIndex) {

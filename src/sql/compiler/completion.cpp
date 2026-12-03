@@ -6977,6 +6977,12 @@ class Completer {
       }
       return;
     }
+    if (nameSite.postgresPartitionColumns) {
+      expect = Expect::ColumnList;
+      listColumns = *nameSite.postgresPartitionColumns;
+      columnListDetail = "partition key column declared in this table";
+      return;
+    }
     if (nameSite.kind == NameCompletionKind::PostgresTableIndexName) {
       expect = Expect::FixedKeywords;
       if (qualifier.empty() && !parameterPrefix) addTableIndexCompletions(nameSite.columnTable, {});

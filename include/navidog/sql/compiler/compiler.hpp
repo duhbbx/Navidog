@@ -2091,6 +2091,19 @@ template <class Name, class Qualified> struct BasicOracleDomainIndex {
   bool local = false, online = false, unusable = false;
   SourceRange origin;
 };
+enum class PgPartitionStrategy { Range, List, Hash };
+std::string_view pgPartitionStrategyName(PgPartitionStrategy);
+template <class Name, class Qualified> struct BasicPgPartitionSpec {
+  struct Key {
+    std::optional<Name> column;
+    ExprId expression = 0;
+    Qualified collation, operatorClass;
+    SourceRange origin;
+  };
+  PgPartitionStrategy strategy = PgPartitionStrategy::Range;
+  std::vector<Key> keys;
+  SourceRange origin;
+};
 template <class Name, class Qualified> struct BasicDdl {
   ObjectKind object = ObjectKind::Table;
   Qualified name, indexedTable, likeTable, indexMethod;
@@ -2157,6 +2170,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::shared_ptr<const BasicTiDbTtl<Name>> tiDbTtl = {};
   IndexScope indexScope = IndexScope::Unspecified;
   std::optional<BasicTablePartition<Name>> partition;
+  std::shared_ptr<const BasicPgPartitionSpec<Name, Qualified>> postgresPartition = {};
   std::optional<BasicPartitionOperation<Name, Qualified>> partitionOperation;
   std::shared_ptr<const BasicVirtualTable<Name>> virtualTable;
   std::shared_ptr<const SqlServerAlterIndex> sqlServerAlterIndex;

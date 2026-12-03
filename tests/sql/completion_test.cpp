@@ -1814,6 +1814,8 @@ int main() {
                   "IO", CompletionKind::Keyword),
             "PostgreSQL 18 offered the PostgreSQL 19 EXPLAIN IO option");
       expect(complete(pg, "REP|"), "REPACK", CompletionKind::Keyword);
+      expect(complete(pg, "CREATE TABLE events (event_id integer) PARTITION BY HA|"), "HASH", CompletionKind::Keyword);
+      expect(complete(pg, "CREATE TABLE events (event_id integer) PARTITION BY HASH (event_|)"), "event_id", CompletionKind::Column);
       expect(complete(pg, "REPACK (CONCUR|) orders"), "CONCURRENTLY", CompletionKind::Keyword);
       expect(complete(pg, "REPACK (ANALYZE) ord|", &catalog), "orders", CompletionKind::Table);
       expect(complete(pg, "REPACK (ANALYZE) orders (user_|)", &catalog), "user_id", CompletionKind::Column);

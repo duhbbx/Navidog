@@ -1460,6 +1460,13 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
       } while (eat(","));
       expect(")");
     }
+    if (context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None) {
+      if (completionNameAhead()) nameCompletionProbe_->keywords = {"PARTITION BY"};
+      if (at("PARTITION")) {
+        if (!definitionList) fail("a PostgreSQL partitioned table needs a column definition list");
+        postgresPartitionSpec(d);
+      }
+    }
     tableOptions(d);
     if ((context_.dialect == Dialect::MySQL || g.tidb || g.oceanbase) && at("PARTITION")) {
       if (d.definitions.empty())

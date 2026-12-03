@@ -6352,6 +6352,34 @@ void Printer::ddl(const ModelStatement &q) {
         }
         put(")");
       }
+      if (d.postgresPartition) {
+        if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None)
+          fail("table partition keys require the native PostgreSQL partitioning strategy");
+        const auto &partition = *d.postgresPartition;
+        if (partition.keys.empty()) fail("missing PostgreSQL partition keys", DiagnosticCode::InvalidQueryShape);
+        put(" PARTITION BY ");
+        put(pgPartitionStrategyName(partition.strategy));
+        put(" (");
+        separated(partition.keys, [&](const auto &key) {
+          if (key.column) identifier(*key.column);
+          else {
+            const auto kind = expression(q, key.expression).kind;
+            const bool parenthesized = kind != ExprKind::Call && kind != ExprKind::Extract && kind != ExprKind::Cast;
+            if (parenthesized) put("(");
+            expr(q, key.expression, ExpressionRoot::Delimited);
+            if (parenthesized) put(")");
+          }
+          if (!key.collation.empty()) {
+            put(" COLLATE ");
+            name(key.collation);
+          }
+          if (!key.operatorClass.empty()) {
+            put(" ");
+            name(key.operatorClass);
+          }
+        });
+        put(")");
+      }
       tableOptions(q, d);
       if (q.source) {
         put(" AS ");

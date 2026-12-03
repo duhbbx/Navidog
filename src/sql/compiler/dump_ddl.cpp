@@ -576,6 +576,26 @@ public:
       key("yugabyteIndexNonconcurrently");
       value(true);
     }
+    if (d.postgresPartition) {
+      key("postgresPartition");
+      const auto &partition = *d.postgresPartition;
+      out << "{\"strategy\":";
+      value(std::string(pgPartitionStrategyName(partition.strategy)));
+      out << ",\"keys\":[";
+      bool keyComma = false;
+      for (const auto &part : partition.keys) {
+        if (keyComma) out << ',';
+        keyComma = true;
+        out << "{\"column\":";
+        value(part.column);
+        out << ",\"expression\":" << part.expression << ",\"collation\":";
+        list(part.collation);
+        out << ",\"operatorClass\":";
+        list(part.operatorClass);
+        out << '}';
+      }
+      out << "]}";
+    }
     if (d.postgresAlterScope != PgAlterTableScope::Implicit)
       out << ",\"postgresAlterScope\":" << int(d.postgresAlterScope);
     if (d.postgresIndexOnly) {
