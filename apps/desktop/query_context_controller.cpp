@@ -61,7 +61,7 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
                    [&](const auto &p) { return p.id == pane->profileId; });
   pane->setConnectionCapabilities(
       it == profiles_.end() ? navidog::DatabaseKind::Unknown : it->driver,
-      it == profiles_.end() || (!it->http.enabled && !navidog::isCommandDatabase(it->driver) && it->driver!=navidog::DatabaseKind::ClickHouse && it->driver!=navidog::DatabaseKind::Databend && it->driver!=navidog::DatabaseKind::CnosDb && it->driver!=navidog::DatabaseKind::Access && it->driver!=navidog::DatabaseKind::Tdengine && it->driver!=navidog::DatabaseKind::Ignite2 && it->driver!=navidog::DatabaseKind::Ignite3 && !navidog::isHiveThrift(it->driver) && it->driver!=navidog::DatabaseKind::Cassandra));
+      it == profiles_.end() || (!it->http.enabled && !navidog::isCommandDatabase(it->driver) && it->driver!=navidog::DatabaseKind::ClickHouse && it->driver!=navidog::DatabaseKind::Databend && it->driver!=navidog::DatabaseKind::CnosDb && it->driver!=navidog::DatabaseKind::Access && it->driver!=navidog::DatabaseKind::Tdengine && it->driver!=navidog::DatabaseKind::Ignite2 && it->driver!=navidog::DatabaseKind::Ignite3 && !navidog::isHiveThrift(it->driver) && it->driver!=navidog::DatabaseKind::Cassandra && it->driver!=navidog::DatabaseKind::IoTDb));
   if (it == profiles_.end())
     return;
   pane->setProperty("configuringQueryContext", true);

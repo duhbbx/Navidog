@@ -101,6 +101,84 @@ private slots:
         }
     }
 
+    void iotDbOwnedModels_data() {
+        QTest::addColumn<bool>("tableModel");
+        QTest::newRow("tree") << false;
+        QTest::newRow("table") << true;
+    }
+
+    void iotDbOwnedModels() {
+        QFETCH(bool, tableModel);
+        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_IOTDB_PORT");
+        const auto password = qEnvironmentVariable("NAVIDOG_TEST_IOTDB_PASSWORD");
+        if (!port || password.isEmpty()) QSKIP("需要 IoTDB 2 自建环回 RPC 服务");
+        ConnectionProfile p;
+        p.driver = DatabaseKind::IoTDb;
+        p.host = "127.0.0.1";
+        p.port = port;
+        p.user = "root";
+        p.password = password;
+        p.tls = false;
+        p.iotdbTable = tableModel;
+        const auto token = cancellation();
+        try {
+            const auto db = connectDatabase(p);
+            QCOMPARE(detectVersion(p.driver,db->serverVersion()),DatabaseVersion::IoTDb2);
+            QCOMPARE(db->transactionState(),TransactionState::Unavailable);
+            const auto database = QString(tableModel ? "" : "root.") + "navidog_owned_" + QUuid::createUuid().toString(QUuid::Id128).left(12);
+            const auto checked = [&](const QString &sql, QueryLimits limits={}) {
+                const auto result = db->execute(sql,limits,token);
+                if (!result.error.isEmpty()) throw std::runtime_error((sql + ": " + result.error).toStdString());
+                return result;
+            };
+            checked("CREATE DATABASE " + database);
+            QScopeGuard cleanup([&] { db->execute((tableModel ? "DROP DATABASE " : "DELETE DATABASE ") + database,{},cancellation()); });
+            const auto object = tableModel ? "sensors" : database + ".`north lane`";
+            const auto qualified = tableModel ? database + '.' + object : object;
+            if (tableModel) {
+                checked("USE " + database);
+                checked("CREATE TABLE sensors (station STRING TAG, reading INT64 FIELD, raw BLOB FIELD)");
+                checked("INSERT INTO sensors (time,station,reading,raw) VALUES (123,'测点',9007199254740993,X'00FF'),(233,'测点',8,X'AA')");
+                auto preset = p;
+                preset.database = database;
+                const auto second = connectDatabase(preset);
+                const auto active = second->execute("SHOW TABLES",{},token);
+                QVERIFY2(active.error.isEmpty(),qPrintable(active.error));
+                QCOMPARE(active.rows.value(0).value(0).toString(),QString("sensors"));
+            } else {
+                checked("CREATE TIMESERIES " + object + ".reading WITH DATATYPE=INT64, ENCODING=RLE");
+                checked("INSERT INTO " + object + " (timestamp,reading) VALUES (123,9007199254740993),(233,8)");
+            }
+            const auto root = loadCatalog(*db,p,{},token);
+            QVERIFY2(root.error.isEmpty(),qPrintable(root.error));
+            const auto found = std::find_if(root.nodes.cbegin(),root.nodes.cend(),[&](const auto &node) { return node.database == database; });
+            QVERIFY(found != root.nodes.cend());
+            const auto folder = loadCatalog(*db,p,*found,token).nodes.first();
+            const auto objects = loadCatalog(*db,p,folder,token);
+            QVERIFY2(objects.error.isEmpty(),qPrintable(objects.error));
+            QCOMPARE(objects.nodes.size(),1);
+            const auto node = objects.nodes.first();
+            QCOMPARE(node.object,object);
+            const auto details = loadCatalog(*db,p,loadCatalog(*db,p,node,token).nodes.first(),token);
+            QVERIFY2(details.error.isEmpty(),qPrintable(details.error));
+            const auto reading = std::find_if(details.nodes.cbegin(),details.nodes.cend(),[](const auto &entry) { return entry.name.endsWith("reading"); });
+            QVERIFY(reading!=details.nodes.cend());
+            QVERIFY(reading->detail.contains("INT64"));
+            QVERIFY(!checked(definitionSql(p,node)).rows.isEmpty());
+            QCOMPARE(checked(previewSql(p,node)).rows.size(),2);
+            const auto result = checked("SELECT * FROM " + qualified + " WHERE time >= 100 AND time < 150");
+            QCOMPARE(result.rows.size(),1);
+            QCOMPARE(result.rows.first().first().toLongLong(),123);
+            const auto index = tableModel ? result.columns.indexOf("reading") : result.columns.indexOf(object + ".reading");
+            QCOMPARE(result.rows.first().value(index).toLongLong(),9007199254740993LL);
+            if (tableModel)
+                QCOMPARE(result.rows.first().value(result.columns.indexOf("raw")).toByteArray(),QByteArray::fromHex("00ff"));
+            const auto limited = checked("SELECT * FROM " + qualified,{1,8192,128});
+            QCOMPARE(limited.rows.size(),1);
+            QVERIFY(limited.truncated);
+        } catch (const std::exception &error) { QFAIL(error.what()); }
+    }
+
     void cassandraOwnedTlsAndAuthentication() {
         const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_CASSANDRA_TLS_PORT");
         const auto ca = qEnvironmentVariable("NAVIDOG_TEST_CASSANDRA_CA");

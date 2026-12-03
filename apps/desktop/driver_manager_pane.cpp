@@ -69,6 +69,7 @@ Family driverFamily(DatabaseKind kind) {
         return Family::Embedded;
     case DatabaseKind::Databend:
     case DatabaseKind::CnosDb:
+    case DatabaseKind::IoTDb:
     case DatabaseKind::Tdengine:
     case DatabaseKind::Hive:
     case DatabaseKind::SparkSql:

@@ -82,7 +82,7 @@
 | NebulaGraph | 评估官方 C++ 客户端和目标平台构建 | Graph Space、Tag、Edge、nGQL 和图结果映射。[Nebula C++ 客户端](https://github.com/vesoft-inc/nebula-cpp) |
 | Apache Cassandra | Apache Cassandra C/C++ 与 CQL，已验证 4.1.9 | keyspace、分区键与聚簇键、分页令牌、一致性级别、TLS 与鉴权 |
 | TDengine | 官方 WebSocket C 客户端 | 超级表、子表、时间戳精度和时间窗 |
-| Apache IoTDB | 官方 Session 客户端或 JDBC，按服务版本选型 | 树模型和表模型分别验收，覆盖路径、测点和有界查询 |
+| Apache IoTDB | 官方 C++ Session，已验证 2.0.11 | 树模型路径与测点、表模型目录与类型、时间窗和有界查询已验证 |
 | CnosDB | 官方 HTTP SQL API | tenant/database、时间列、TLS 和流式数据类型 |
 | etcd | 官方 v3 gRPC Gateway，通过 HTTP(S) 访问 | 前缀、revision、只读查询和可取消 watch |
 | etcd 2.x (v2 API) | 旧版 HTTP v2 API，独立配置 | 旧版测试集群、层级 key 和 watch。仅在服务端开启 v2 时可用 |

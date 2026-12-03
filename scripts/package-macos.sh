@@ -22,6 +22,11 @@ for plugin in platforms/libqcocoa.dylib styles/libqmacstyle.dylib iconengines/li
 done
 deploy_args=("-libpath=$qt_lib_dir")
 duckdb_library="$(sed -n 's/^NAVIDOG_DUCKDB_LIBRARY:FILEPATH=//p' "$build_dir/CMakeCache.txt")"
+iotdb_library="$(sed -n 's/^NAVIDOG_IOTDB_LIBRARY:FILEPATH=//p' "$build_dir/CMakeCache.txt")"
+iotdb_root="$(sed -n 's/^NAVIDOG_IOTDB_ROOT:PATH=//p' "$build_dir/CMakeCache.txt")"
+if [[ -f "$iotdb_library" ]]; then
+  deploy_args+=("-libpath=$(dirname "$iotdb_library")")
+fi
 cassandra_library="$(sed -n 's/^NAVIDOG_CASSANDRA_LIBRARY:FILEPATH=//p' "$build_dir/CMakeCache.txt")"
 cassandra_root="$(sed -n 's/^NAVIDOG_CASSANDRA_ROOT:PATH=//p' "$build_dir/CMakeCache.txt")"
 if [[ -f "$cassandra_library" ]]; then
@@ -94,6 +99,13 @@ if [[ -n "$kafka_root" ]]; then
   for notice in "$kafka_root/share/licenses/librdkafka/"LICENSE*.txt; do
     if [[ -f "$notice" ]]; then
       ditto "$notice" "$stage_dir/Contents/Resources/licenses/librdkafka-$(basename "$notice")"
+    fi
+  done
+fi
+if [[ -n "$iotdb_root" ]]; then
+  for notice in "$iotdb_root/share/licenses/iotdb/LICENSE" "$iotdb_root/share/licenses/iotdb/NOTICE"; do
+    if [[ -f "$notice" ]]; then
+      ditto "$notice" "$stage_dir/Contents/Resources/licenses/IoTDB-$(basename "$notice")"
     fi
   done
 fi

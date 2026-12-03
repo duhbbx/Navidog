@@ -478,6 +478,9 @@ std::unique_ptr<Database> connectEtcd(const ConnectionProfile&);
 std::unique_ptr<Database> connectDatabend(const ConnectionProfile&);
 std::unique_ptr<Database> connectSqliteSsh(const ConnectionProfile&);
 std::unique_ptr<Database> connectCnosDb(const ConnectionProfile&);
+#ifdef NAVIDOG_HAS_IOTDB
+std::unique_ptr<Database> connectIoTDb(const ConnectionProfile&);
+#endif
 #ifdef NAVIDOG_HAS_CASSANDRA
 std::unique_ptr<Database> connectCassandra(const ConnectionProfile&);
 #endif
@@ -501,6 +504,9 @@ QVector<DatabaseKind> availableDrivers() {
 #endif
 #ifdef NAVIDOG_HAS_ZOOKEEPER
     out << DatabaseKind::ZooKeeper;
+#endif
+#ifdef NAVIDOG_HAS_IOTDB
+    out << DatabaseKind::IoTDb;
 #endif
 #ifdef NAVIDOG_HAS_CASSANDRA
     out << DatabaseKind::Cassandra;
@@ -556,6 +562,7 @@ QVector<DriverInfo> driverRegistry() {
         {DatabaseKind::ZooKeeper, "Apache ZooKeeper", "官方 C 客户端 · 只读", {}, false, 2181},
         {DatabaseKind::Kafka, "Apache Kafka", "librdkafka · 只读", {}, false, 9092},
         {DatabaseKind::Ignite3, "Apache Ignite 3", "Ignite 3 官方 C++ 客户端", {}, false, 10800},
+        {DatabaseKind::IoTDb, "Apache IoTDB", "Apache IoTDB C++ Session · 树模型 / 表模型", {}, false, 6667},
         {DatabaseKind::Cassandra, "Apache Cassandra", "Apache Cassandra C/C++ · CQL", {}, false, 9042},
         {DatabaseKind::Hive, "Apache Hive", "HiveServer2 官方 JDBC", {}, false, 10000},
         {DatabaseKind::SparkSql, "Apache Spark SQL", "Spark Thrift Server · HiveServer2 JDBC", {}, false, 10000},
@@ -632,6 +639,9 @@ std::unique_ptr<Database> connectDirect(const ConnectionProfile& p,bool isolated
     if (isEtcd(p.driver)) return connectEtcd(p);
     if (p.driver == DatabaseKind::Databend) return connectDatabend(p);
     if (p.driver == DatabaseKind::CnosDb) return connectCnosDb(p);
+#ifdef NAVIDOG_HAS_IOTDB
+    if (p.driver == DatabaseKind::IoTDb) return connectIoTDb(p);
+#endif
 #ifdef NAVIDOG_HAS_CASSANDRA
     if (p.driver == DatabaseKind::Cassandra) return connectCassandra(p);
 #endif
