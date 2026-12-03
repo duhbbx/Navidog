@@ -275,6 +275,10 @@ void tighten(std::optional<Count> &bound, std::optional<Count> candidate) {
   if (candidate && (!bound || *candidate < *bound)) bound = candidate;
 }
 }
+bool totalPostgresIntegerSearch(const LogicalPlan &plan, ExpressionRef predicate) {
+  return plan.program.sourceDialect == compiler::Dialect::PostgreSQL &&
+      plan.program.sourceExtension == compiler::SqlExtension::None && integerPredicate(plan, predicate).has_value();
+}
 bool coversNonNullUniqueKey(const RelProperties &input, const std::vector<ColumnRef> &columns) {
   return std::any_of(input.uniqueKeys.begin(), input.uniqueKeys.end(), [&](const auto &fields) {
     return !fields.empty() && std::all_of(fields.begin(), fields.end(), [&](const auto &field) {

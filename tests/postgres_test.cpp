@@ -6609,6 +6609,53 @@ private slots:
             QVERIFY2(rule(plan)==plan.rules.end(),sql.c_str());
         }
     }catch(const std::exception &e){QFAIL(e.what());}}
+    void emptyIntegerSearchPlansMatchOwnedPostgres() {try {
+      using namespace navidog;
+      using namespace navidog::sql::compiler;
+      namespace opt=navidog::sql::optimizer;
+      auto db=connectDatabase(profile_);
+      const auto token=cancellation();
+      const auto run=[&](const QString &sql) {
+        auto result=db->execute(sql,{},token);
+        if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+        return result;
+      };
+      run("CREATE TABLE public.empty_integer_search_owned (s SMALLINT, k BIGINT)");
+      run("INSERT INTO public.empty_integer_search_owned VALUES "
+          "(NULL,1),(-32768,-9223372036854775808),(32767,9223372036854775807),"
+          "(1,NULL),(3,10),(3,10),(10,11),(11,12)");
+      const MetadataCatalog catalog(std::make_shared<const MetadataSnapshot>(
+          collectMetadata(*db,profile_,"public",token)));
+      const NameResolutionContext context{profile_.database.toStdString(),"public",Dialect::PostgreSQL};
+      const auto inspect=[&](const QString &predicate, bool allowPruning) {
+        const QString sql="SELECT s AS first_key,k AS second_key FROM public.empty_integer_search_owned WHERE "+predicate;
+        const auto compiled=compile(context.dialect,sql.toStdString(),{},&catalog,context);
+        QVERIFY2(compiled->ok(),compiled->diagnostics.empty()?qPrintable(sql):compiled->diagnostics.front().message.c_str());
+        opt::PlannerOptions options;
+        options.heuristic.rules={opt::HepRule::PruneEmpty};
+        const auto planned=opt::optimize(compiled->model,nullptr,options);
+        QVERIFY2(planned.ok(),planned.diagnostics.empty()?qPrintable(sql):planned.diagnostics.front().message.c_str());
+        const bool pruned=std::any_of(planned.rules.begin(),planned.rules.end(),[&](const auto &rule) {
+          return rule.rule=="HepPruneEmpty" && planned.logical.nodes.at(rule.before).kind==opt::RelKind::Filter;
+        });
+        QCOMPARE(pruned,allowPruning);
+        if (!allowPruning) return;
+        const auto generated=opt::generatePlanSql(planned.logical,planned.heuristicRoot);
+        QVERIFY2(generated.ok(),generated.diagnostics.empty()?qPrintable(sql):generated.diagnostics.front().message.c_str());
+        const auto original=run(sql), updated=run(QString::fromStdString(generated.sql));
+        QCOMPARE(original.columns,updated.columns);
+        QCOMPARE(original.columnTypes,updated.columnTypes);
+        QCOMPARE(original.rows,updated.rows);
+      };
+      inspect("s > 32767",true);
+      inspect("k BETWEEN -9223372036854775808 AND -2 AND k >= -1",true);
+      inspect("s = ANY(ARRAY[10,11,NULL]) AND s NOT BETWEEN 10 AND 11",true);
+      inspect("s BETWEEN 3 AND 5 AND (s < 2 OR s > 8)",true);
+      inspect("s NOT IN (1,NULL)",true);
+      inspect("s <> ALL(ARRAY[]::int[]) AND s IS NULL",false);
+      inspect("s > 32767 AND random() >= 0",false);
+      run("DROP TABLE public.empty_integer_search_owned");
+    }catch(const std::exception &e){QFAIL(e.what());}}
     void dependentGroupKeysMatchOwnedPostgres() {try {
       using namespace navidog;
       using namespace navidog::sql::compiler;

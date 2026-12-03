@@ -549,11 +549,20 @@ std::optional<std::vector<ColumnRef>> totalPredicateColumns(const LogicalPlan &p
   if (plan.program.sourceDialect == Dialect::PostgreSQL && !postgresOperatorsUnshadowed(plan, ref.query)) return {};
   const ExpressionRef left{ref.query, condition.operands[0]}, right{ref.query, condition.operands[1]};
   auto a = boundScalarColumn(plan, left), b = boundScalarColumn(plan, right);
-  if (a && b && sameIntegerType(plan, left, right))
-    return std::vector<ColumnRef>{std::move(*a), std::move(*b)};
+  const bool nativePostgres = plan.program.sourceDialect == Dialect::PostgreSQL &&
+      plan.program.sourceExtension == compiler::SqlExtension::None;
+  if (a && b) {
+    if (sameIntegerType(plan, left, right) || (nativePostgres &&
+        signedIntegerBits(plan.program.types.get(modelExpression(plan, left).sqlType)) &&
+        signedIntegerBits(plan.program.types.get(modelExpression(plan, right).sqlType))))
+      return std::vector<ColumnRef>{std::move(*a), std::move(*b)};
+    return {};
+  }
   if (bool(a) == bool(b)) return {};
   const auto &value = modelExpression(plan, a ? right : left);
   const auto &type = plan.program.types.get(modelExpression(plan, a ? left : right).sqlType);
+  if (nativePostgres && signedIntegerBits(type) && exactIntegerLiteral(plan, a ? right : left))
+    return std::vector<ColumnRef>{a ? std::move(*a) : std::move(*b)};
   // The literal fits a signed 32-bit value. Comparing it to a native integer
   // of at least that width does not need a narrowing or textual conversion.
   if (type.family != TypeFamily::Integer || !type.bits || *type.bits < 32 ||

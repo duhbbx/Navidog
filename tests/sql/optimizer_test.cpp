@@ -282,6 +282,47 @@ void transitiveJoinPredicates() {
       return item.rule == "HepFilterIntegerBounds";
     }), "integer-bound rule ran with filtering disabled");
   }
+  {
+    auto small = table("bounded_input");
+    small.columns.front().sqlType = std::make_shared<const sc::SqlType>(
+        *sc::catalogTypeFromText(sc::Dialect::PostgreSQL, "smallint"));
+    catalog.tables.push_back(std::move(small));
+    opt::PlannerOptions options;
+    options.heuristic.rules = {opt::HepRule::PruneEmpty};
+    const auto checkPruning = [&](const std::string &predicate, bool prune,
+                                  const sc::NameResolutionContext &context = {"fixture", "public", sc::Dialect::PostgreSQL}) {
+      const auto parsed = sc::compile(context.dialect,
+          "SELECT key AS first_key, payload FROM public.bounded_input WHERE " + predicate, {}, &catalog, context);
+      check(parsed->ok(), parsed->diagnostics.empty() ? "invalid empty-filter fixture" : parsed->diagnostics.front().message);
+      const auto result = opt::optimize(parsed->model, nullptr, options);
+      check(result.ok(), result.diagnostics.empty() ? "empty-filter optimization failed" : result.diagnostics.front().message);
+      const auto pruned = std::any_of(result.rules.begin(), result.rules.end(), [&](const auto &step) {
+        return step.rule == "HepPruneEmpty" && result.logical.nodes.at(step.before).kind == opt::RelKind::Filter;
+      });
+      check(pruned == prune, "unexpected filter pruning: " + predicate);
+      if (prune) {
+        const auto emitted = opt::generatePlanSql(result.logical, result.heuristicRoot);
+        check(emitted.ok() && emitted.sql.find("bounded_input") == std::string::npos &&
+              emitted.sql.find("smallint") != std::string::npos &&
+              sc::compile(context.dialect, emitted.sql, {}, &catalog, context)->ok(),
+              emitted.diagnostics.empty() ? "empty filter lost its typed output" : emitted.diagnostics.front().message);
+      }
+    };
+    checkPruning("key > 32767", true);
+    checkPruning("key = ANY(ARRAY[10,11,NULL]) AND key NOT BETWEEN 10 AND 11", true);
+    checkPruning("key BETWEEN 3 AND 5 AND (key < 2 OR key > 8)", true);
+    checkPruning("key NOT IN (1,NULL)", true);
+    checkPruning("key <> ALL(ARRAY[]::int[]) AND key IS NULL", false);
+    checkPruning("key > 32767 AND random() >= 0", false);
+    checkPruning("key > 32767 AND payload / 0 > 1", false);
+    auto shadowed = names;
+    shadowed.postgresSearchPath = std::make_shared<const std::vector<sc::PgSearchPathEntry>>(
+        std::vector<sc::PgSearchPathEntry>{{"custom_operators"}, {"pg_catalog"}});
+    checkPruning("key > 32767", false, shadowed);
+    catalog.tables.back().rowSecurityDisabledKnown = false;
+    checkPruning("key NOT IN (1,NULL)", false);
+    catalog.tables.pop_back();
+  }
   for (const auto *query : {
         "SELECT a.payload,b.payload FROM left_input a JOIN right_input b ON a.key=b.key WHERE -3<a.key;",
         "SELECT a.payload,b.payload FROM left_input a LEFT JOIN right_input b ON a.key=b.key WHERE a.key>=7;",

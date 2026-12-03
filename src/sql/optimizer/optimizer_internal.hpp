@@ -70,6 +70,7 @@ bool nullAwareAntiJoin(const LogicalPlan &, const RelNode &);
 std::optional<std::pair<ColumnRef, ColumnRef>> correlationColumns(const LogicalPlan &, const RelNode &);
 std::vector<ColumnRef> referencedColumns(PlannerContext &, ExpressionRef);
 std::optional<std::vector<ColumnRef>> totalPredicateColumns(const LogicalPlan &, ExpressionRef);
+bool totalPostgresIntegerSearch(const LogicalPlan &, ExpressionRef);
 bool movableExpression(PlannerContext &, ExpressionRef);
 // Exact SQL truth for a bounded, relation-independent scalar. -1 is UNKNOWN.
 std::optional<int> evaluateConstantTruth(PlannerContext &, ExpressionRef);

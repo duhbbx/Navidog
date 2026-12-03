@@ -4272,13 +4272,28 @@ class HepPlanner {
   bool canSkipEmptyFilteredScan(const RelNode &filter) {
     if (plan.program.sourceDialect != compiler::Dialect::PostgreSQL ||
         plan.program.sourceExtension != compiler::SqlExtension::None ||
-        filter.kind != RelKind::Filter || filter.inputs.size() != 1 || filter.predicates.empty()) return false;
+        filter.kind != RelKind::Filter || filter.inputs.size() != 1 ||
+        filter.predicates.empty() || filter.predicates.size() > 32) return false;
     const auto &q = modelQuery(plan, filter.query);
     if (!transitiveBaseTable(filter.inputs.front(), q)) return false;
-    return std::all_of(filter.predicates.begin(), filter.predicates.end(), [&](const auto ref) {
+    auto pending = filter.predicates;
+    std::size_t visits = 0;
+    while (!pending.empty()) {
       c.stop();
-      return ref.query == filter.query && totalPredicateColumns(plan, ref).has_value();
-    });
+      if (++visits > 128) return false;
+      const auto ref = pending.back();
+      pending.pop_back();
+      if (ref.query != filter.query) return false;
+      if (totalPredicateColumns(plan, ref) || totalPostgresIntegerSearch(plan, ref)) continue;
+      const auto &expression = modelExpression(plan, ref);
+      const bool logical = expression.kind == compiler::ExprKind::Binary && expression.operands.size() == 2 &&
+          (expression.value == "AND" || expression.value == "OR");
+      const bool negated = expression.kind == compiler::ExprKind::Unary && expression.operands.size() == 1 &&
+          expression.value == "NOT";
+      if (!logical && !negated) return false;
+      for (const auto term : expression.operands) pending.push_back({ref.query, term});
+    }
+    return true;
   }
   RelId filterInferredJoinInput(RelId input, compiler::ModelStatement &q, compiler::SourceRange origin,
                                const std::vector<JoinInference> &inferred) {
