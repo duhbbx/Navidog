@@ -121,6 +121,9 @@ Statement Parser::statement(bool nested) {
     } else if (oracleSynonymAhead()) {
       if (!ctes.empty() || nested) fail("Oracle synonym changes require a standalone statement");
       s = oracleSynonymStatement();
+    } else if (oracleDatabaseLinkAhead()) {
+      if (!ctes.empty() || nested) fail("Oracle database links require a standalone statement");
+      s = oracleDatabaseLinkStatement();
     } else if (oracleStorageAhead()) {
       if (!ctes.empty() || nested) fail("Oracle storage changes require a standalone statement");
       s = oracleStorageStatement();
@@ -971,6 +974,7 @@ Statement Parser::insert(bool replaceExisting) {
   target.range.begin = current().range.begin;
   if (!sqlServerTableVariableName(target, NameCompletionKind::Relation))
     target.name = referencedName(NameCompletionKind::Relation);
+  oracleDatabaseLinkReference(target);
   mysqlPartitionSelection(target);
   if ((g.conflict || context_.dialect == Dialect::Oracle) && at("AS")) {
     if (!tableAliasWithAS())

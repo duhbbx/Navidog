@@ -1,0 +1,63 @@
+# https://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/CREATE-DATABASE-LINK.html
+case native-private-and-public-links valid <<SQL
+CREATE DATABASE LINK reports.example;
+CREATE DATABASE LINK session_reports CONNECT TO CURRENT_USER USING 'REPORTS_ALIAS';
+CREATE DATABASE LINK "legacy.mixed@branch"
+  CONNECT TO "read_user" IDENTIFIED BY "sample-pw2" USING 'REPORTS''ALIAS';
+CREATE PUBLIC DATABASE LINK reports.example USING 'REPORTS_ALIAS';
+ALTER DATABASE LINK "legacy.mixed@branch" CONNECT TO "read_user" IDENTIFIED BY SamplePwd3;
+DROP DATABASE LINK reports.example;
+DROP PUBLIC DATABASE LINK reports.example;
+SQL
+
+case shared-database-link-identities valid <<SQL
+CREATE SHARED DATABASE LINK reporting
+  CONNECT TO reader IDENTIFIED BY SamplePwd3
+  AUTHENTICATED BY transport_user IDENTIFIED BY "sample transport pwd" USING 'REPORTS_ALIAS';
+ALTER SHARED DATABASE LINK reporting AUTHENTICATED BY transport_user IDENTIFIED BY OtherSamplePwd3;
+DROP DATABASE LINK reporting;
+SQL
+
+case credential-handles valid <<SQL
+CREATE DATABASE LINK reporting CONNECT WITH app.remote_credential USING 'REPORTS_ALIAS';
+CREATE SHARED PUBLIC DATABASE LINK service_link AUTHENTICATED WITH app.service_credential;
+ALTER DATABASE LINK reporting CONNECT WITH rotated_credential;
+ALTER SHARED PUBLIC DATABASE LINK service_link AUTHENTICATED WITH service_credential;
+SQL
+
+case forbid-single-quoted-password syntax-error ExpectedToken <<SQL
+CREATE DATABASE LINK reporting CONNECT TO reader IDENTIFIED BY 'sample-password';
+SQL
+
+case require-shared-authentication syntax-error ExpectedToken <<SQL
+CREATE SHARED DATABASE LINK reporting CONNECT TO CURRENT_USER USING 'ALIAS';
+SQL
+
+case refuse-authentication-on-nonshared-link syntax-error ExpectedToken <<SQL
+CREATE DATABASE LINK reporting AUTHENTICATED BY reader IDENTIFIED BY SamplePwd3;
+SQL
+
+case forbid-replacing-the-service syntax-error ExpectedToken <<SQL
+ALTER DATABASE LINK reporting USING 'OTHER_ALIAS';
+SQL
+
+case forbid-changing-the-fixed-user semantic-error InvalidQueryShape <<SQL
+CREATE DATABASE LINK reporting CONNECT TO reader IDENTIFIED BY SamplePwd3;
+ALTER DATABASE LINK reporting CONNECT TO other_reader IDENTIFIED BY SamplePwd4;
+SQL
+
+case forbid-local-alter-after-drop semantic-error InvalidQueryShape <<SQL
+CREATE DATABASE LINK reporting;
+DROP DATABASE LINK reporting;
+ALTER DATABASE LINK reporting CONNECT TO reader IDENTIFIED BY SamplePwd3;
+SQL
+
+case remote-objects-use-their-own-catalog valid <<SQL
+CREATE TABLE sales (local_col NUMBER);
+SELECT r.remote_col FROM sales@"reporting.example" r WHERE r.remote_id > 1;
+WITH sales AS (SELECT 1 AS local_col FROM dual)
+SELECT r.remote_col FROM sales@reporting.example r;
+INSERT INTO sales@reporting.example (remote_col) VALUES (1);
+UPDATE sales@reporting.example r SET r.remote_col = 2 WHERE r.remote_col = 1;
+DELETE FROM sales@reporting.example WHERE remote_col = 2;
+SQL

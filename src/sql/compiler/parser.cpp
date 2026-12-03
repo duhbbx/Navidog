@@ -1924,6 +1924,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
   const auto nameRole = rowSource ? NameCompletionKind::RowSource : NameCompletionKind::Relation;
   if (!sqlServerTableVariableName(source, nameRole))
     source.name = qualifiedName(allowDeleteWildcard, nameRole);
+  oracleDatabaseLinkReference(source);
   const bool deletePartitionAfterAlias = allowDeleteWildcard && context_.dialect == Dialect::MySQL &&
       context_.options.extension == SqlExtension::None;
   if (!deletePartitionAfterAlias) mysqlPartitionSelection(source);

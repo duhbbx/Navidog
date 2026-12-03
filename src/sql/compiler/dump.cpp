@@ -1921,6 +1921,40 @@ void oracleSynonymJson(std::ostream &out, const std::shared_ptr<const BasicOracl
       << ",\"guarded\":" << (synonym->guarded ? "true" : "false")
       << ",\"force\":" << (synonym->force ? "true" : "false") << '}';
 }
+template<class Link, class WriteName, class WriteNames>
+void oracleDatabaseLinkJson(std::ostream &out, const std::shared_ptr<const Link> &link,
+                            WriteName writeName, WriteNames writeNames) {
+  if (!link) return;
+  out << ",\"oracleDatabaseLink\":{\"action\":" << int(link->action)
+      << ",\"name\":" << json(link->name) << ",\"mode\":" << int(link->mode)
+      << ",\"shared\":" << (link->shared ? "true" : "false")
+      << ",\"public\":" << (link->publicLink ? "true" : "false")
+      << ",\"guarded\":" << (link->guarded ? "true" : "false") << ",\"nameRange\":";
+  range(out, link->nameOrigin);
+  const auto identity = [&](const char *key, const auto &value) {
+    if (!value) return;
+    out << ',' << json(key) << ":{";
+    if (value->password) {
+      out << "\"user\":";
+      writeName(value->user);
+      out << ",\"password\":\"[redacted]\"";
+    } else {
+      out << "\"credential\":";
+      writeNames(value->credential);
+    }
+    out << '}';
+  };
+  identity("connection", link->connection);
+  identity("authentication", link->authentication);
+  if (link->service) out << ",\"service\":\"[redacted]\"";
+  out << '}';
+}
+void oracleDatabaseLinkReferenceJson(std::ostream &out, const std::optional<OracleDatabaseLinkReference> &link) {
+  if (!link) return;
+  out << ",\"oracleDatabaseLink\":{\"name\":" << json(link->name) << ",\"range\":";
+  range(out, link->origin);
+  out << '}';
+}
 template<class Name, class WriteName>
 void oracleStorageJson(std::ostream &out, const std::shared_ptr<const BasicOracleStorage<Name>> &storage,
                        WriteName writeName) {
@@ -2563,6 +2597,7 @@ void syntaxDml(std::ostream &out, const Compilation &c, const Statement &s) {
   if (s.target) {
     out << "{\"name\":";
     names(out, c, s.target->name);
+    oracleDatabaseLinkReferenceJson(out, s.target->oracleDatabaseLink);
     out << ",\"alias\":";
     alias(out, c, s.target->alias);
     out << ",\"inheritance\":" << int(s.target->inheritance);
@@ -2682,6 +2717,7 @@ void modelDml(std::ostream &out, const ModelStatement &m) {
   if (m.targetReference) {
     out << "{\"name\":";
     strings(out, m.targetReference->name);
+    oracleDatabaseLinkReferenceJson(out, m.targetReference->oracleDatabaseLink);
     out << ",\"alias\":" << json(m.targetReference->alias)
         << ",\"inheritance\":" << int(m.targetReference->inheritance);
     indexHintsJson(out, m.targetReference->indexHints, [&](const auto &entries) { strings(out, entries); });
@@ -3015,6 +3051,9 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   postgresRuntimeSettingJson(out, s.postgresRuntimeSetting.get());
   postgresRoleJson(out, s.postgresRole, [&](const auto &part) { namePartJson(out, c, part); });
   oracleSynonymJson(out, s.oracleSynonym, [&](const auto &q) { names(out, c, q); });
+  oracleDatabaseLinkJson(out, s.oracleDatabaseLink,
+                         [&](const auto &n) { out << json(c.ast.identifier(n.identifier)); },
+                         [&](const auto &n) { names(out, c, n); });
   oracleStorageJson(out, s.oracleStorage, [&](const auto &n) { out << json(c.ast.identifier(n.identifier)); });
   postgresNotificationJson(out, s.postgresNotification, [&](const auto &part) { namePartJson(out, c, part); });
   postgresReindexJson(out, s.postgresReindex, [&](const auto &n) { names(out, c, n); });
@@ -3142,6 +3181,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
     comma = true;
     out << "{\"name\":";
     names(out, c, t.name);
+    oracleDatabaseLinkReferenceJson(out, t.oracleDatabaseLink);
     out << ",\"alias\":";
     alias(out, c, t.alias);
     out << ",\"columnAliases\":";
@@ -3334,6 +3374,8 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     postgresRuntimeSettingJson(out, m.postgresRuntimeSetting.get());
     postgresRoleJson(out, m.postgresRole, [&](const auto &name) { out << json(name); });
     oracleSynonymJson(out, m.oracleSynonym, [&](const auto &q) { strings(out, q); });
+    oracleDatabaseLinkJson(out, m.oracleDatabaseLink, [&](const auto &n) { out << json(n); },
+                           [&](const auto &n) { strings(out, n); });
     oracleStorageJson(out, m.oracleStorage, [&](const auto &n) { out << json(n); });
     postgresNotificationJson(out, m.postgresNotification, [&](const auto &part) { out << json(part); });
     postgresReindexJson(out, m.postgresReindex, [&](const auto &n) { strings(out, n); });
@@ -3562,6 +3604,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
           << ",\"workingTableOf\":" << t.workingTableOf
           << ",\"inheritance\":" << int(t.inheritance)
           << ",\"pseudo\":" << (t.pseudo ? "true" : "false");
+      oracleDatabaseLinkReferenceJson(out, t.oracleDatabaseLink);
       if (t.mysqlDual) out << ",\"mysqlDual\":true";
       if (t.sqlServerTableVariable) out << ",\"tableVariable\":true";
       if (t.oracleSynonym != OracleSynonymResolution::None)

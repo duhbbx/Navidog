@@ -6882,6 +6882,48 @@ class Completer {
     if (nameSite.postgresPeriodAvailable && !quotedPrefix)
       add("PERIOD", "PERIOD ", "PostgreSQL temporal foreign-key column", CompletionKind::Keyword, 150);
     if (dialect == Dialect::Oracle && options.language.extension == SqlExtension::None) {
+      if (nameSite.oracleDatabaseLinkDdl || nameSite.kind == NameCompletionKind::OracleDatabaseLink) {
+        if (catalog && nameSite.kind == NameCompletionKind::OracleDatabaseLink) {
+          const auto links = catalog->listObjects(names, CatalogObjectKind::DatabaseLink, options.maxCatalogEntries + 1);
+          result.truncated |= links.size() > options.maxCatalogEntries;
+          for (std::size_t i = 0; i < std::min(links.size(), options.maxCatalogEntries); ++i) {
+            stop();
+            const auto &link = links[i];
+            const bool publicLink = link.schema == "PUBLIC";
+            if (nameSite.oraclePublicDatabaseLink && publicLink != *nameSite.oraclePublicDatabaseLink) continue;
+            if (!nameSite.oracleDatabaseLinkDdl && !publicLink && link.schema != names.schema) continue;
+            auto label = link.name;
+            if (!qualifier.empty()) {
+              std::string domain;
+              for (const auto &part : qualifier) domain += asciiUpper(part) + ".";
+              if (label.rfind(domain, 0) != 0) continue;
+              label.erase(0, domain.size());
+            }
+            add(label, quotedPrefix ? spelling(label, true) : label, link.detail,
+                CompletionKind::Keyword, 148);
+          }
+        }
+        if (!quotedPrefix && qualifier.empty()) keywordChoices = std::move(nameSite.keywords);
+        expect = Expect::FixedKeywords;
+        punctuationCompletion = true;
+        return;
+      }
+      if (!quotedPrefix && qualifier.empty() &&
+          (wordAt(before, 0, "CREATE") || wordAt(before, 0, "ALTER") || wordAt(before, 0, "DROP"))) {
+        std::size_t linkType = 1;
+        if (!wordAt(before, 0, "DROP") && wordAt(before, linkType, "SHARED")) ++linkType;
+        if (wordAt(before, linkType, "PUBLIC")) ++linkType;
+        if (before.size() == linkType) {
+          const auto offer = [&](const char *entry) {
+            add(entry, std::string(entry) + " ", "Oracle database link", CompletionKind::Keyword, 146);
+          };
+          offer("DATABASE LINK");
+          if (before.size() == 1 || wordAt(before, before.size() - 1, "SHARED")) offer("PUBLIC DATABASE LINK");
+          if (before.size() == 1 && !wordAt(before, 0, "DROP")) offer("SHARED DATABASE LINK");
+        } else if (before.size() == linkType + 1 && wordAt(before, linkType, "DATABASE")) {
+          add("LINK", "LINK ", "Oracle database link", CompletionKind::Keyword, 146);
+        }
+      }
       if (nameSite.kind == NameCompletionKind::OracleIndexName) {
         objects(CatalogObjectKind::Index);
         if (!quotedPrefix && qualifier.empty()) keywordChoices = std::move(nameSite.keywords);
@@ -7722,6 +7764,7 @@ class Completer {
     case NameCompletionKind::OracleSynonym:
     case NameCompletionKind::OracleSynonymTarget:
     case NameCompletionKind::OracleIndexName:
+    case NameCompletionKind::OracleDatabaseLink:
     case NameCompletionKind::MySqlAccount:
     case NameCompletionKind::None:
       break;

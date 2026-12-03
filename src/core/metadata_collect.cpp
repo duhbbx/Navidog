@@ -602,6 +602,36 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
       if (out.objectWarning.isEmpty()) out.objectWarning = "Oracle 同义词目录未完成";
     }
   }
+  if (p.driver == DatabaseKind::Oracle && elapsed.elapsed() < 12000 && out.objects.size() < 20000 && !cancel->load()) {
+    const auto previousBytes = total;
+    try {
+      // A link name is sufficient for completion. Do not select remote user
+      // names, service descriptors or credential metadata.
+      const auto rows = query("SELECT owner,db_link FROM all_db_links WHERE owner IN "
+                              "('PUBLIC',SYS_CONTEXT('USERENV','SESSION_USER')) "
+                              "ORDER BY CASE WHEN owner='PUBLIC' THEN 1 ELSE 0 END,db_link",
+                              std::min(4096, 20000 - int(out.objects.size())));
+      QVector<MetadataObject> links;
+      links.reserve(rows.rows.size());
+      for (const auto &row : rows.rows) {
+        if (row.size() != 2) throw std::runtime_error("invalid Oracle database link metadata shape");
+        MetadataObject link;
+        link.kind = "databaseLink";
+        link.database = p.database;
+        link.schema = row[0].toString();
+        link.name = row[1].toString();
+        link.type = "Oracle database link";
+        link.key = stableKey(link.kind, link.schema, link.name);
+        links.push_back(std::move(link));
+      }
+      out.objects += links;
+      if ((rows.truncated || rows.cellTruncated) && out.objectWarning.isEmpty())
+        out.objectWarning = "Oracle 数据库链接已达到读取上限";
+    } catch (const std::exception &) {
+      total = previousBytes;
+      if (out.objectWarning.isEmpty()) out.objectWarning = "Oracle 数据库链接目录未完成";
+    }
+  }
   if (out.objects.size() > 20000)
     throw std::runtime_error("metadata object limit exceeded");
   if (searchOnly) {

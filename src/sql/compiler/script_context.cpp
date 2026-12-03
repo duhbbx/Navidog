@@ -2032,6 +2032,67 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       return error("RETENTION requires an undo tablespace");
     return {};
   }
+  if (q.oracleDatabaseLink) {
+    const auto &link = *q.oracleDatabaseLink;
+    using Action = OracleDatabaseLinkAction;
+    using Mode = OracleDatabaseLinkMode;
+    constexpr auto kind = CatalogObjectKind::DatabaseLink;
+    // A private link belongs to the connected user even after CURRENT_SCHEMA changes.
+    auto owner = q.context;
+    if (d->oracleSessionSchema) owner.schema = d->names.schema;
+    if (link.publicLink) owner.schema = "PUBLIC";
+    const auto key = d->objectKey(kind, owner, {link.name}, {});
+    const auto found = d->objects.find(key);
+    const bool known = found != d->objects.end();
+    const bool present = known && found->second.has_value();
+    const auto issue = [&](std::string message, SourceRange origin) -> std::optional<Diagnostic> {
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, origin, std::move(message)};
+    };
+    if (link.action == Action::Create && present) {
+      if (link.guarded) return {};
+      return issue("this Oracle database link already exists in the script", link.nameOrigin);
+    }
+    if (link.action != Action::Create && known && !present) {
+      if (link.guarded) return {};
+      return issue("this Oracle database link was dropped earlier in the script", link.nameOrigin);
+    }
+    if (link.action == Action::Alter) {
+      if (!present || !found->second->oracleDatabaseLinkState) return {};
+      const auto &state = *found->second->oracleDatabaseLinkState;
+      if (link.shared != state.shared)
+        return issue("ALTER DATABASE LINK must preserve the link's SHARED mode", link.nameOrigin);
+      if (!link.shared && link.mode == Mode::FixedUser) {
+        if (state.mode == Mode::ConnectedUser || state.mode == Mode::CurrentUser)
+          return issue("a connected-user or current-user database link has no stored password to change", link.nameOrigin);
+        if (state.mode == Mode::FixedUser && link.connection->user != state.fixedUser)
+          return issue("ALTER DATABASE LINK cannot change the fixed username", link.connection->origin);
+      }
+      if (link.authentication && link.authentication->password && !state.authenticationUser.empty() &&
+          link.authentication->user != state.authenticationUser)
+        return issue("ALTER SHARED DATABASE LINK cannot change the authentication username", link.authentication->origin);
+      return {};
+    }
+    const auto &identity = std::get<1>(key);
+    const auto charge = sizeof(key) + sizeof(CatalogObjectDefinition) + sizeof(OracleDatabaseLinkState) +
+        2 * (identity.database.size() + identity.schema.size() + identity.name.size()) +
+        (link.connection ? link.connection->user.size() : 0) +
+        (link.authentication ? link.authentication->user.size() : 0);
+    if ((!known && d->objects.size() >= 4096) || charge > 8 * 1024 * 1024 - d->bytes)
+      return Diagnostic{DiagnosticCode::ResourceLimit, q.origin, "script Oracle database links exceed the object/byte budget"};
+    d->finish();
+    d->bytes += charge;
+    if (link.action == Action::Drop) {
+      d->putObject(key, std::nullopt);
+    } else {
+      CatalogObjectDefinition object{kind, identity.database, identity.schema, link.name, {}, "Oracle database link"};
+      if (!link.guarded || known)
+        object.oracleDatabaseLinkState = std::make_shared<OracleDatabaseLinkState>(OracleDatabaseLinkState{
+            link.mode, link.shared, link.connection ? link.connection->user : std::string{},
+            link.authentication ? link.authentication->user : std::string{}});
+      d->putObject(key, std::move(object));
+    }
+    return {};
+  }
   if (q.oracleSynonym) {
     const auto &synonym = *q.oracleSynonym;
     using Action = OracleSynonymAction;

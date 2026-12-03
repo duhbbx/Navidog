@@ -269,6 +269,8 @@ const char *statementKindName(StatementKind k) {
     return "ROLE";
   case StatementKind::OracleSynonym:
     return "SYNONYM";
+  case StatementKind::OracleDatabaseLink:
+    return "DATABASE LINK";
   case StatementKind::OracleStorage:
     return "TABLESPACE";
   case StatementKind::MySqlAccount:

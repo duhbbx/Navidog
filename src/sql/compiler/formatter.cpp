@@ -641,7 +641,7 @@ class Layout {
     // A standalone MySQL @ joins the user and host of an account name.
     if (mysql(dialect) && (a.symbol("@") || b.symbol("@")))
       return false;
-    if (dialect == Dialect::Oracle && (a.symbol("%") || b.symbol("%")))
+    if (dialect == Dialect::Oracle && (a.symbol("%") || b.symbol("%") || a.symbol("@") || b.symbol("@")))
       return false;
     const bool gap = b.range.begin > a.range.end;
     if (nonStructuralSymbol(a) && nonStructuralSymbol(b))
@@ -1577,7 +1577,8 @@ FormatResult runFormat(Dialect dialect, std::string source,
             [](const auto &entry, auto position) { return entry.range.begin < position; });
       };
       const auto markContext = [&](const Statement &statement) {
-        if (statement.oracleStorage || statement.mySqlAccount || (statement.mySqlReplication && statement.arguments.empty()))
+        if (statement.oracleStorage || statement.oracleDatabaseLink || statement.mySqlAccount ||
+            (statement.mySqlReplication && statement.arguments.empty()))
           for (auto token = tokenAt(statement.range.begin);
                token != tokens.end() && token->range.begin < statement.range.end; ++token)
             token->contextualKeyword |= token->kind == TokenKind::Word && !token->identifier;

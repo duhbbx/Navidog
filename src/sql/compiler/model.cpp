@@ -413,6 +413,21 @@ public:
       m.oracleStorage = std::move(storage);
       m.transactionEffect = TransactionEffect::ImplicitCommit;
     }
+    if (s.oracleDatabaseLink) {
+      const auto &syntax = *s.oracleDatabaseLink;
+      auto link = std::make_shared<ModelOracleDatabaseLink>();
+      static_cast<OracleDatabaseLinkOptions &>(*link) = syntax;
+      const auto lower = [&](const auto &identity) -> std::optional<ModelOracleDatabaseLink::Identity> {
+        if (!identity) return {};
+        return ModelOracleDatabaseLink::Identity{
+            identity->password ? identifier(c, identity->user) : std::string{},
+            identity->password, qualified(c, identity->credential), identity->origin};
+      };
+      link->connection = lower(syntax.connection);
+      link->authentication = lower(syntax.authentication);
+      m.oracleDatabaseLink = std::move(link);
+      m.transactionEffect = TransactionEffect::ImplicitCommit;
+    }
     if (s.oracleSynonym) {
       const auto &syntax = *s.oracleSynonym;
       auto synonym = std::make_shared<ModelOracleSynonym>();
@@ -1390,6 +1405,7 @@ public:
     for (const auto &t : tables) {
       ModelTable out;
       out.name = qualified(c, t.name);
+      out.oracleDatabaseLink = t.oracleDatabaseLink;
       out.sqlServerTableVariable = t.sqlServerTableVariable;
       if (!t.name.empty())
         out.sourceNameOrigin={t.name.front().range.begin,t.name.back().range.end};
@@ -1444,7 +1460,7 @@ public:
       out.join = explicitLateral && t.join == JoinKind::Inner ? JoinKind::Cross : t.join;
       out.condition = explicitLateral ? 0 : ids[t.condition];
       const auto cteIt =
-          out.name.size() == 1
+          out.name.size() == 1 && !out.oracleDatabaseLink
               ? std::find_if(ctes.begin(), ctes.end(),
                              [&](const auto &item) {
                                return relationEquals(item.first, out.name[0]);
@@ -1686,6 +1702,10 @@ public:
         else if (cte.recursiveOwner && cte.recursiveMember != m.id)
           c.report(DiagnosticCode::UnsupportedSyntax, t.range,
                    "recursive working table must be a direct input of the recursive SELECT");
+      } else if (out.oracleDatabaseLink) {
+        // The local catalog, including its negative lookups, has no authority
+        // over a remote relation's columns or existence.
+        m.catalogChecked = false;
       } else if (!out.tiDbSnapshot && !tiDbHistoricalRead(m.context.tiDbReadContext)) {
         // Historical rows can have a different schema from today's catalog.
         std::optional<TableDefinition> definition;
@@ -2421,6 +2441,7 @@ public:
     if (s.target) {
       ModelTable reference;
       reference.name = qualified(c, s.target->name);
+      reference.oracleDatabaseLink = s.target->oracleDatabaseLink;
       reference.sqlServerTableVariable = s.target->sqlServerTableVariable;
       reference.alias = s.target->alias ? identifier(c, *s.target->alias) : "";
       reference.inheritance = s.target->inheritance;

@@ -204,6 +204,10 @@ void planRelationalProbe(QuerySafetyFinding& finding, std::string_view source,
         stmt.limit.withTies || stmt.outputInto ||
         (stmt.targetInTables ? stmt.tables.size() != 1 : !stmt.tables.empty())) return;
     const auto& target = *stmt.target;
+    if (target.oracleDatabaseLink) {
+        finding.impact.detail = "目标通过 Oracle 数据库链接访问，无法在当前数据库预查";
+        return;
+    }
     if (!target.sqlServerHints.empty() || target.sampling || target.clickHouseSampling || target.jsonTable ||
         target.tiDbSnapshot || target.pivot || target.unpivot || target.rowMatch ||
         target.postgresFunction != sc::PostgresRowFunction::None) return;
@@ -505,8 +509,10 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
                     if (stmt.kind == sc::StatementKind::Update || stmt.kind == sc::StatementKind::Delete) {
                         if (stmt.target && !stmt.target->name.empty()) {
                             const auto& name = stmt.target->name;
-                            const auto end = stmt.target->partitionSelection.empty() ? name.back().range.end
-                                : stmt.target->partitionSelectionRange.end;
+                            const auto end = stmt.target->oracleDatabaseLink
+                                ? stmt.target->oracleDatabaseLink->origin.end
+                                : stmt.target->partitionSelection.empty() ? name.back().range.end
+                                    : stmt.target->partitionSelectionRange.end;
                             item.target = fromSql(original.substr(name.front().range.begin,
                                 end - name.front().range.begin)).left(240);
                             if (const auto& explain = parsed->statements.front().mysqlExplain;
@@ -549,6 +555,9 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
                                 QString::number(qulonglong(std::get<std::uint64_t>(*operation.reference)));
                             item.target = (item.target + " · " + description).left(240);
                         }
+                    } else if (stmt.oracleDatabaseLink && stmt.oracleDatabaseLink->action == sc::OracleDatabaseLinkAction::Drop) {
+                        item.target = QString::fromStdString(stmt.oracleDatabaseLink->name);
+                        item.impact.detail = "此操作删除 Oracle 数据库链接，无法按行数预查";
                     } else if (stmt.ddl && (stmt.kind == sc::StatementKind::Truncate ||
                                stmt.kind == sc::StatementKind::Drop ||
                                (partitionOperation && (stmt.ddl->partitionOperation || stmt.ddl->oraclePartitionOperation)))) {

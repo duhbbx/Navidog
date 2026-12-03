@@ -1718,6 +1718,12 @@ class Printer {
     } else {
       name(table.name);
     }
+    if (table.oracleDatabaseLink) {
+      if (!oracle() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None)
+        fail("remote table references require Oracle database link semantics");
+      put("@");
+      identifier(table.oracleDatabaseLink->name);
+    }
     if (table.inheritance == TableInheritance::IncludeDescendants)
       put(" *");
     if (!partitionAfterAlias) partitionSelection(table);
@@ -4760,6 +4766,49 @@ public:
     case StatementKind::OracleStorage:
       oracleStorageCommand(q);
       break;
+    case StatementKind::OracleDatabaseLink: {
+      if (!oracle() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None ||
+          !q.oracleDatabaseLink) fail("database links require Oracle remote connection semantics");
+      using Action = OracleDatabaseLinkAction;
+      using Mode = OracleDatabaseLinkMode;
+      const auto &link = *q.oracleDatabaseLink;
+      const bool create = link.action == Action::Create;
+      put(create ? "CREATE " : link.action == Action::Alter ? "ALTER " : "DROP ");
+      if (link.shared) put("SHARED ");
+      if (link.publicLink) put("PUBLIC ");
+      put("DATABASE LINK ");
+      if (link.guarded) put(create ? "IF NOT EXISTS " : "IF EXISTS ");
+      identifier(link.name);
+      const auto identity = [&](const auto &value, const char *keyword, const char *fixedKeyword) {
+        put(keyword);
+        if (!value.credential.empty()) {
+          put(" WITH ");
+          name(value.credential);
+        } else if (value.password) {
+          put(fixedKeyword);
+          identifier(value.user);
+          put(" IDENTIFIED BY ");
+          const auto &password = *value.password;
+          if (password.quoted) identifier(password.value);
+          else {
+            if (password.value.empty() ||
+                password.value.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$#") != std::string::npos)
+              fail("invalid unquoted database link password", DiagnosticCode::InvalidQueryShape);
+            put(password.value);
+          }
+        } else {
+          fail("database link identity requires a credential or password", DiagnosticCode::InvalidQueryShape);
+        }
+      };
+      if (link.mode == Mode::CurrentUser) put(" CONNECT TO CURRENT_USER");
+      if (link.connection) identity(*link.connection, " CONNECT", " TO ");
+      if (link.authentication) identity(*link.authentication, " AUTHENTICATED", " BY ");
+      if (link.service) {
+        put(" USING ");
+        literal(*link.service);
+      }
+      return;
+    }
     case StatementKind::OracleSynonym: {
       if (!oracle() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !q.oracleSynonym)
         fail("Oracle synonyms require the native namespace, database link and editioning semantics");

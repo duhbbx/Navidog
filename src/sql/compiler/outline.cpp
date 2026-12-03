@@ -371,6 +371,7 @@ std::string statementName(const Compilation &parsed, const Statement &stmt,
   if (stmt.ddl)
     return withName(verb + " " + asciiUpper(objectKindName(stmt.ddl->object)),
                     nameOf(parsed.ast, stmt.ddl->name));
+  if (stmt.oracleDatabaseLink) return withName(verb + " DATABASE LINK", stmt.oracleDatabaseLink->name);
   if (stmt.trigger) return withName(verb + " TRIGGER", nameOf(parsed.ast, stmt.trigger->name));
   if (stmt.package) return withName(verb + " PACKAGE", nameOf(parsed.ast, stmt.package->name));
   if (stmt.sqliteMaintenance)
@@ -1022,7 +1023,13 @@ SqlOutline outlineSql(Dialect dialect, std::string source, LanguageOptions optio
         i = parser.definition(start, verb, kind);
       }
       if (i <= start) {
-        builder.add(builder.result.roots, builder.excerpt(nodeRange), nodeRange, 0, true);
+        auto linkType = type;
+        if (keyword(tokens, linkType, "SHARED")) ++linkType;
+        if (keyword(tokens, linkType, "PUBLIC")) ++linkType;
+        const bool oracleLink = dialect == Dialect::Oracle && keyword(tokens, linkType, "DATABASE") &&
+            keyword(tokens, linkType + 1, "LINK");
+        builder.add(builder.result.roots, oracleLink ? verb + " DATABASE LINK" : builder.excerpt(nodeRange),
+                    nodeRange, 0, true);
         i = last + 1;
       }
     }

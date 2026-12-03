@@ -112,7 +112,7 @@ enum class NameCompletionKind {
   LockRelation, Package, IndexRelation, MySqlHandlerName, MySqlHandlerIndex,
   SqlServerAlterIndexName, SqlServerAlterIndexRelation, SqlServerStatisticsName, SqlServerDropStatisticsName,
   MySqlAlterIndexName, MySqlIndexColumn, PostgresTableIndexName, PostgresTableTriggerName,
-  OracleSynonym, OracleSynonymTarget, MySqlAccount, OracleIndexName
+  OracleSynonym, OracleSynonymTarget, MySqlAccount, OracleIndexName, OracleDatabaseLink
 };
 struct CallArgumentSite {
   std::vector<std::string> routine;
@@ -160,6 +160,8 @@ struct NameCompletionProbe {
   std::size_t offset;
   NameCompletionKind kind = NameCompletionKind::None;
   std::optional<bool> oraclePublicSynonym = {};
+  std::optional<bool> oraclePublicDatabaseLink = {};
+  bool oracleDatabaseLinkDdl = false;
   bool mySqlAccountManagement = false;
   bool mySqlReplication = false;
   std::vector<std::string> columnTable = {};
@@ -437,6 +439,7 @@ protected:
   bool postgresRoleAhead() const;
   Statement postgresRoleStatement();
   bool oracleSynonymAhead() const;
+  bool oracleDatabaseLinkAhead() const;
   bool oracleStorageAhead() const;
   Statement oracleStorageStatement();
   OracleStorageSize oracleStorageSize(bool allowZero = false);
@@ -446,6 +449,10 @@ protected:
   void oracleCreateStorage(OracleStorageSyntax &);
   void oracleAlterStorage(OracleStorageSyntax &);
   Statement oracleSynonymStatement();
+  Statement oracleDatabaseLinkStatement();
+  std::string oracleDatabaseLinkName();
+  void oracleDatabaseLinkReference(TableSource &);
+  OracleDatabaseLinkSyntax::Identity oracleLinkIdentity(bool credential);
   bool mySqlAccountAhead() const;
   Statement mySqlAccountStatement();
   bool mySqlReplicationAhead() const;

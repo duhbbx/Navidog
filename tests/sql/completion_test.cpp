@@ -1387,6 +1387,18 @@ int main() {
       expect(complete(oracle, "ALTER MATERIALIZED VIEW report REFRESH COMPLETE ON DE|"),
              "DEMAND", CompletionKind::Keyword);
       expect(complete(oracle, "DROP MATERIALIZED VIEW report PRES|"), "PRESERVE TABLE", CompletionKind::Keyword);
+      const std::string links = "CREATE DATABASE LINK private_reports.example; "
+          "CREATE PUBLIC DATABASE LINK public_reports.example; ";
+      expect(complete(oracle, "CREATE SHARED PUBLIC DATA|", &catalog, "APP"),
+             "DATABASE LINK", CompletionKind::Keyword);
+      expect(complete(oracle, "CREATE DATABASE LINK reporting CONN|", &catalog, "APP"),
+             "CONNECT TO", CompletionKind::Keyword);
+      const auto publicLinks = complete(oracle, links + "DROP PUBLIC DATABASE LINK P|", &catalog, "APP");
+      expect(publicLinks, "PUBLIC_REPORTS.EXAMPLE", CompletionKind::Keyword);
+      check(!find(publicLinks, "PRIVATE_REPORTS.EXAMPLE", CompletionKind::Keyword),
+            "private link suggested for a public database link command");
+      expect(complete(oracle, links + "SELECT * FROM orders@PRIV|;", &catalog, "APP"),
+             "PRIVATE_REPORTS.EXAMPLE", CompletionKind::Keyword);
       expect(complete(oracle, "CREATE PUBLIC SYN|;", &catalog, "APP"), "SYNONYM", CompletionKind::Keyword);
       expect(complete(oracle, "CREATE SYNONYM reporting FOR ORD|;", &catalog, "APP"), "ORDERS", CompletionKind::Table);
       expect(complete(oracle, "CREATE TABL|"), "TABLESPACE", CompletionKind::Keyword);

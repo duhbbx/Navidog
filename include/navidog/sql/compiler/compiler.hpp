@@ -673,6 +673,10 @@ struct SqliteJsonWalk {
   bool explicitCall = true;
   SourceRange origin;
 };
+struct OracleDatabaseLinkReference {
+  std::string name;
+  SourceRange origin;
+};
 struct TableSource {
   QualifiedName name;
   bool sqlServerTableVariable = false;
@@ -708,6 +712,7 @@ struct TableSource {
   SourceRange partitionSelectionRange;
   std::vector<BasicIndexHint<NamePart>> indexHints;
   std::vector<BasicSqlServerTableHint<NamePart>> sqlServerHints;
+  std::optional<OracleDatabaseLinkReference> oracleDatabaseLink = {};
 };
 struct ClickHouseOrderFill {
   ExprId from = 0, to = 0, step = 0, staleness = 0;
@@ -898,7 +903,8 @@ enum class StatementKind {
   SqlServerDeclareScalar,
   SqlServerAssignScalar,
   PostgresRole,
-  OracleSynonym, MySqlAccount, MySqlReplication, OracleStorage, PostgresReindex, PostgresPublication, PostgresSubscription
+  OracleSynonym, MySqlAccount, MySqlReplication, OracleStorage, PostgresReindex, PostgresPublication, PostgresSubscription,
+  OracleDatabaseLink
 };
 
 enum class SqlServerSetOption {
@@ -1676,6 +1682,34 @@ template<class Qualified> struct BasicOracleSynonym {
 };
 using OracleSynonymSyntax = BasicOracleSynonym<QualifiedName>;
 using ModelOracleSynonym = BasicOracleSynonym<std::vector<std::string>>;
+
+enum class OracleDatabaseLinkAction { Create, Alter, Drop };
+enum class OracleDatabaseLinkMode { ConnectedUser, CurrentUser, FixedUser, Credential };
+struct OracleDatabaseLinkPassword {
+  std::string value;
+  bool quoted = false;
+  SourceRange origin;
+};
+template<class Name, class Qualified> struct BasicOracleDatabaseLinkIdentity {
+  Name user;
+  std::optional<OracleDatabaseLinkPassword> password;
+  Qualified credential;
+  SourceRange origin;
+};
+struct OracleDatabaseLinkOptions {
+  OracleDatabaseLinkAction action = OracleDatabaseLinkAction::Create;
+  OracleDatabaseLinkMode mode = OracleDatabaseLinkMode::ConnectedUser;
+  std::string name;
+  SourceRange nameOrigin;
+  bool shared = false, publicLink = false, guarded = false;
+  std::optional<std::string> service;
+};
+template<class Name, class Qualified> struct BasicOracleDatabaseLink : OracleDatabaseLinkOptions {
+  using Identity = BasicOracleDatabaseLinkIdentity<Name, Qualified>;
+  std::optional<Identity> connection, authentication;
+};
+using OracleDatabaseLinkSyntax = BasicOracleDatabaseLink<NamePart, QualifiedName>;
+using ModelOracleDatabaseLink = BasicOracleDatabaseLink<std::string, std::vector<std::string>>;
 enum class OracleStorageAction { Create, Drop, AddFile, DropFile, Rename, Resize, Autoextend, Shrink, Coalesce,
                                  Group, Retention, Logging, Status, DatabaseFileResize, DatabaseFileAutoextend,
                                  DefaultPermanent, DefaultTemporary };
@@ -2867,6 +2901,7 @@ struct Statement {
   std::shared_ptr<const BasicPgNotification<NamePart>> postgresNotification = {};
   std::shared_ptr<const PgRoleSyntax> postgresRole = {};
   std::shared_ptr<const OracleSynonymSyntax> oracleSynonym = {};
+  std::shared_ptr<const OracleDatabaseLinkSyntax> oracleDatabaseLink = {};
   std::shared_ptr<const OracleStorageSyntax> oracleStorage = {};
   std::shared_ptr<const PgWalWait> postgresWalWait = {};
   std::shared_ptr<const PgRepackSyntax> postgresRepack = {};
@@ -3118,7 +3153,7 @@ bool oraclePackagedRoutineMatches(const NameResolutionContext &, const RoutineDe
 // negative existence proofs. Entries do not imply a live server connection.
 enum class CatalogObjectKind { Database, Schema, Table, View, MaterializedView,
   Index, Sequence, Trigger, Function, Procedure, Type, Synonym, Package, Event, Statistic, Role, MySqlAccount,
-  Publication, Subscription };
+  Publication, Subscription, DatabaseLink };
 enum class PgPublicationScope { Empty, Explicit, AllTables, AllSequences, AllTablesAndSequences };
 struct PgSubscriptionState {
   std::optional<bool> enabled, hasSlot;
@@ -3128,6 +3163,11 @@ struct OracleSynonymReference {
   std::vector<std::string> target;
   bool remote = false;
 };
+struct OracleDatabaseLinkState {
+  OracleDatabaseLinkMode mode = OracleDatabaseLinkMode::ConnectedUser;
+  bool shared = false;
+  std::string fixedUser, authenticationUser;
+};
 struct CatalogObjectDefinition {
   CatalogObjectKind kind=CatalogObjectKind::Table;
   std::string database,schema,name,parent,detail;
@@ -3135,6 +3175,7 @@ struct CatalogObjectDefinition {
   std::shared_ptr<const OracleSynonymReference> oracleSynonym = {};
   std::optional<PgPublicationScope> postgresPublicationScope = {};
   std::shared_ptr<const PgSubscriptionState> postgresSubscriptionState = {};
+  std::shared_ptr<const OracleDatabaseLinkState> oracleDatabaseLinkState = {};
 };
 // Providers receive dialect-normalized names. Database-specific catalogue
 // matching (e.g. MySQL lower_case_table_names) belongs to the snapshot
@@ -3365,6 +3406,7 @@ struct ModelTable {
   std::vector<BasicIndexHint<std::string>> indexHints;
   std::vector<BasicSqlServerTableHint<std::string>> sqlServerHints;
   OracleSynonymResolution oracleSynonym = OracleSynonymResolution::None;
+  std::optional<OracleDatabaseLinkReference> oracleDatabaseLink = {};
 };
 struct ScopeSymbol {
   std::string name;
@@ -3437,6 +3479,7 @@ struct ModelStatement {
   std::shared_ptr<const BasicPgNotification<std::string>> postgresNotification = {};
   std::shared_ptr<const ModelPgRole> postgresRole = {};
   std::shared_ptr<const ModelOracleSynonym> oracleSynonym = {};
+  std::shared_ptr<const ModelOracleDatabaseLink> oracleDatabaseLink = {};
   std::shared_ptr<const ModelOracleStorage> oracleStorage = {};
   std::shared_ptr<const PgWalWait> postgresWalWait = {};
   std::shared_ptr<const ModelPgRepack> postgresRepack = {};

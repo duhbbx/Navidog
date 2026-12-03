@@ -1399,6 +1399,14 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         errors.push_back({DiagnosticCode::UnsupportedVersion, q.origin,
                           "guarded tablespace DDL requires an Oracle 19.28 or 23ai target"});
     }
+    if (q.oracleDatabaseLink) {
+      if (source != target)
+        issue(errors, q.origin, "Oracle database links require explicit remote connection and credential mappings");
+      else if (q.oracleDatabaseLink->guarded &&
+               featureStatus(target, targetLanguage, SqlFeature::OracleExistenceGuard) != FeatureStatus::Available)
+        errors.push_back({DiagnosticCode::UnsupportedVersion, q.oracleDatabaseLink->nameOrigin,
+                          "guarded database link DDL requires an Oracle 19.28 or 23ai+ target"});
+    }
     if (q.oracleSynonym) {
       const auto &synonym = *q.oracleSynonym;
       if (source != target)
@@ -2035,12 +2043,18 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     }
     if (q.target)
       mappedName(q.target->name, q.origin);
-    if (q.targetReference)
+    if (q.targetReference) {
       mappedName(q.targetReference->name, q.origin);
+      if (source != target && q.targetReference->oracleDatabaseLink)
+        issue(errors, q.targetReference->oracleDatabaseLink->origin,
+              "Oracle remote DML targets require a target database link mapping");
+    }
     if (source != target && q.targetReference && !q.targetReference->sqlServerHints.empty())
       issue(errors, q.targetReference->sqlServerHints.front().origin,
             "SQL Server target hints require native locking and access-path semantics");
     for (auto &t : q.tables) {
+      if (source != target && t.oracleDatabaseLink)
+        issue(errors, t.oracleDatabaseLink->origin, "Oracle remote relations require a target database link mapping");
       if (source != target && t.oracleSynonym != OracleSynonymResolution::None)
         issue(errors, t.sourceNameOrigin, "Oracle synonym references require a native target or a resolved relation name");
       if (source != target && !t.partitionSelection.empty())

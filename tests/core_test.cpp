@@ -157,6 +157,14 @@ private slots:
             QCOMPARE(finding.risk, QueryRisk::Destructive);
             QCOMPARE(finding.impact.status, ImpactStatus::Unavailable);
         }
+        findings = inspectQuerySafety(K::Oracle,
+            "UPDATE orders@reports.example SET amount = 0; DROP DATABASE LINK reports.example;", policy);
+        QCOMPARE(findings.size(), 2);
+        QCOMPARE(findings[0].target, QString("orders@reports.example"));
+        QCOMPARE(findings[0].risk, QueryRisk::NoFilter);
+        QCOMPARE(findings[0].impact.status, ImpactStatus::Unavailable);
+        QCOMPARE(findings[1].target, QString("REPORTS.EXAMPLE"));
+        QCOMPARE(findings[1].risk, QueryRisk::Destructive);
         const auto generic = inspectQueryParameters(K::PostgreSQL,
             "EXPLAIN (GENERIC_PLAN) SELECT $1::integer;", {}, {});
         QVERIFY(generic.parameters.isEmpty());
@@ -1415,7 +1423,8 @@ private slots:
           {"private", "synonym", "FREEPDB1", "APP", "REPORT"},
           {"public", "synonym", "FREEPDB1", "PUBLIC", "REPORT_SHARED"},
           {"remote", "synonym", "FREEPDB1", "APP", "REPORT_REMOTE"},
-          {"legacy", "synonym", "FREEPDB1", "APP", "LEGACY"}};
+          {"legacy", "synonym", "FREEPDB1", "APP", "LEGACY"},
+          {"linked", "databaseLink", "FREEPDB1", "APP", "WAREHOUSE.EXAMPLE"}};
       snapshot.objects[1].oracleSynonym = MetadataOracleSynonym{"APP", "Orders"};
       snapshot.objects[2].oracleSynonym = MetadataOracleSynonym{"APP", "REPORT"};
       snapshot.objects[3].oracleSynonym = MetadataOracleSynonym{"APP", "Orders", true};
@@ -1427,6 +1436,9 @@ private slots:
       const MetadataCatalog offline(cached);
       QVERIFY(!offline.findOracleSynonym(context, {"APP", "REPORT"}));
       QCOMPARE(offline.listObjects(context, CatalogObjectKind::Synonym, 10).size(), std::size_t(4));
+      const auto links = offline.listObjects(context, CatalogObjectKind::DatabaseLink, 10);
+      QCOMPARE(links.size(), std::size_t(1));
+      QCOMPARE(links.front().name, std::string("WAREHOUSE.EXAMPLE"));
       auto refreshed = std::make_shared<MetadataSnapshot>(*cached);
       refreshed->verified = true;
       const MetadataCatalog catalog(refreshed);

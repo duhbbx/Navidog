@@ -1,5 +1,6 @@
 #include "navidog/sql/compiler/conversion.hpp"
 #include "navidog/sql/compiler/formatter.hpp"
+#include "navidog/sql/compiler/outline.hpp"
 #include "navidog/sql/compiler/script_context.hpp"
 #include <algorithm>
 #include <future>
@@ -501,6 +502,64 @@ int main() {
       require(!older.ok() && older.diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
               "guarded synonym DDL accepted an Oracle version without the guard");
       bad(oracle, Dialect::PostgreSQL, "CREATE SYNONYM reporting FOR app.report;");
+    }
+
+    {
+      constexpr auto oracle = Dialect::Oracle;
+      ConversionOptions options;
+      options.language.oracleMajor = 23;
+      options.language.oracleReleaseUpdate = 26;
+      const std::string script = "create shared database link sales.example@branch connect to reader identified by "
+          "SampleReaderPwd authenticated by proxy identified by \"sample ProxyPwd\" using 'HiddenTestDescriptor'; "
+          "alter shared database link if exists sales.example@branch authenticated by proxy identified by OtherSamplePwd;";
+      const auto parsed = compile(oracle, script, options.language);
+      require(parsed->ok() && parsed->model.roots.size() == 2, "Oracle database link DDL failed");
+      for (const auto &dump : {dumpAST(*parsed), dumpModel(*parsed)}) {
+        require(dump.find("oracleDatabaseLink") != std::string::npos &&
+                    dump.find("SALES.EXAMPLE@BRANCH") != std::string::npos &&
+                    dump.find("SampleReaderPwd") == std::string::npos && dump.find("sample ProxyPwd") == std::string::npos &&
+                    dump.find("HiddenTestDescriptor") == std::string::npos &&
+                    dump.find("OtherSamplePwd") == std::string::npos,
+                "Oracle database link dump dropped its identity or exposed credentials");
+      }
+      const auto invalidOutline = outlineSql(oracle,
+          "CREATE DATABASE LINK reporting CONNECT TO reader IDENTIFIED BY 'SampleReaderPwd';");
+      require(invalidOutline.roots.size() == 1 &&
+                  invalidOutline.roots.front().label == "CREATE DATABASE LINK",
+              "Oracle database link outline exposed malformed credential text");
+      const auto native = good(oracle, oracle, script, options);
+      require(native.sql.find("SALES.EXAMPLE@BRANCH") != std::string::npos &&
+                  native.sql.find(" IDENTIFIED BY SampleReaderPwd") != std::string::npos &&
+                  native.sql.find(" IDENTIFIED BY \"sample ProxyPwd\"") != std::string::npos &&
+                  checkSqlScript(oracle, native.sql, options.language).ok(),
+              "Oracle database link regeneration changed its credentials or syntax");
+      FormatOptions styling;
+      styling.language = options.language;
+      const auto formatted = formatSql(oracle, script, {}, styling);
+      require(formatted.ok() && formatted.sql.find("SampleReaderPwd") != std::string::npos &&
+                  checkSqlScript(oracle, formatted.sql, options.language).ok(),
+              "Oracle database link formatting changed password spelling or syntax");
+      bad(oracle, Dialect::PostgreSQL, script, options);
+      options.targetLanguage.emplace().oracleMajor = 19;
+      options.targetLanguage->oracleReleaseUpdate = 27;
+      const auto downgrade = convertSql(oracle, oracle, "DROP DATABASE LINK IF EXISTS sales.example;", options);
+      require(!downgrade.ok() && downgrade.diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
+              "guarded database link DDL accepted an Oracle version without the guard");
+      options.targetLanguage.reset();
+      MemoryCatalog catalog;
+      catalog.tables.push_back({"test", "APP", "SALES", {{"LOCAL_CODE", ValueType::Integer}}});
+      options.catalog = &catalog;
+      options.names = {"test", "APP", oracle};
+      for (const auto *query : {"SELECT r.only_remote FROM sales@slow.example r;",
+                                "INSERT INTO sales@slow.example (only_remote) VALUES (1);",
+                                "UPDATE sales@slow.example r SET r.only_remote = 2 WHERE r.only_remote = 1;",
+                                "DELETE FROM sales@slow.example WHERE only_remote = 2;"}) {
+        const auto reemitted = good(oracle, oracle, query, options);
+        require(reemitted.sql.find("@\"SLOW.EXAMPLE\"") != std::string::npos &&
+                    checkSqlScript(oracle, reemitted.sql, options.language, &catalog, options.names).ok(),
+                "Oracle remote relation round trip lost its link or bound to a local object");
+        bad(oracle, Dialect::PostgreSQL, query, options);
+      }
     }
 
     {
