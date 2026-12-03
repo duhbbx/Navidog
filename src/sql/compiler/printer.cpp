@@ -1061,6 +1061,12 @@ class Printer {
       case ExprKind::Call: {
         if (e.name.empty())
           fail("call has no name", DiagnosticCode::InvalidQueryShape);
+        if (program.sourceExtension != SqlExtension::None && program.sourceExtension != targetExtension &&
+            (!e.routineResolved || e.routineSchema == "pg_catalog")) {
+          const auto builtin = builtinOperator(program.sourceProfile(), e.name, e.nameQuoted, e.argumentCount());
+          if (builtin && builtin->nativeProfile != SqlExtension::None)
+            fail(builtin->name + " requires the source product or an explicit function mapping");
+        }
         if (e.oracleMacroOperand && e.oracleMacroOperand->kind == OracleMacroOperandKind::ColumnNames) {
           if (!oracle() || program.sourceDialect != Dialect::Oracle || program.sourceExtension != targetExtension ||
               e.operands.empty())

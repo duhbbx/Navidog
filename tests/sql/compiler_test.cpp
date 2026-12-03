@@ -532,6 +532,80 @@ void cockroachExplainModes() {
            "EXPLAIN (OPT, REDACT, ENV) SELECT 1", "EXPLAIN (DDL) SELECT 1"})
     CHECK(!run(text)->ok());
 }
+void cockroachNativeBuiltinProfiles() {
+  constexpr auto pg = Dialect::PostgreSQL;
+  const DialectProfile profile{pg, SqlExtension::CockroachDb};
+  LanguageOptions language;
+  language.extension = profile.extension;
+  struct CompleteEmptyCatalog : CatalogSnapshot {
+    std::optional<TableDefinition> findTable(const NameResolutionContext &,
+                                              const std::vector<std::string> &) const override {
+      return {};
+    }
+    bool routineLookupComplete(const NameResolutionContext &, const std::vector<std::string> &, bool) const override {
+      return true;
+    }
+  } catalog;
+  const auto native = builtinOperator(profile, {"pg_catalog", "unique_rowid"}, {}, 0);
+  CHECK(native && native->nativeProfile == SqlExtension::CockroachDb &&
+        native->volatility == FunctionVolatility::Volatile);
+  CHECK(!builtinOperator(pg, {"unique_rowid"}, {}, 0));
+  CHECK(!builtinOperator(profile, {"app", "unique_rowid"}, {}, 0));
+  CHECK(!builtinOperator(profile, {"UNIQUE_ROWID"}, {true}, 0));
+  CHECK(builtinOperator(pg, {"json_object_agg"}, {}, 2)->kind == RoutineKind::Aggregate);
+  CHECK(builtinOperator(Dialect::MySQL, {"json_object_agg"}, {}, 2)->kind == RoutineKind::Aggregate);
+  const auto compiled = compile(pg,
+      "SELECT pg_catalog.follower_read_timestamp(), cluster_logical_timestamp(), unique_rowid()",
+      language, &catalog);
+  success(*compiled);
+  const auto type = [&](std::size_t i) -> const SqlType & {
+    return compiled->model.types.get(projection(*compiled, i).sqlType);
+  };
+  CHECK(type(0).family == TypeFamily::Timestamp && type(0).timeZone == TimeZoneKind::With);
+  CHECK(type(1).family == TypeFamily::Decimal);
+  CHECK(type(2).family == TypeFamily::Integer && type(2).bits == 64);
+  CHECK(projection(*compiled, 2).routineResolved &&
+        projection(*compiled, 2).routineVolatility == FunctionVolatility::Volatile);
+  const auto aggregate = compile(pg, "SELECT json_object_agg('key',1)", language);
+  success(*aggregate);
+  CHECK(aggregate->model.types.get(projection(*aggregate).sqlType).opaqueName ==
+        std::vector<std::string>{"jsonb"});
+  CHECK(has(*compile(pg, "SELECT pg_catalog.unique_rowid(1)", language, &catalog),
+            DiagnosticCode::RoutineArgumentCount));
+  CHECK(has(*compile(pg, "SELECT with_max_staleness(TRUE)", language, &catalog),
+            DiagnosticCode::InvalidQueryShape));
+  CHECK(has(*compile(pg, "SELECT unique_rowid()", {}, &catalog), DiagnosticCode::UnknownRoutine));
+  CHECK(generateSql(compiled->model, profile).ok());
+  CHECK(!generateSql(compiled->model, pg).ok());
+  ConversionOptions conversion;
+  conversion.language = language;
+  conversion.targetLanguage = language;
+  CHECK(convertSql(pg, pg, "SELECT unique_rowid()", conversion).ok());
+  conversion.targetLanguage = LanguageOptions{};
+  CHECK(!convertSql(pg, pg, "SELECT unique_rowid()", conversion).ok());
+  MemoryCatalog routines;
+  routines.routines.push_back({"app", "lab", "unique_rowid", 1, 1, false, false,
+                               ValueType::String, RoutineKind::Scalar});
+  const auto user = compile(pg, "SELECT lab.unique_rowid('user')", language, &routines, {"app", "lab", pg});
+  success(*user);
+  CHECK(projection(*user).routineSchema == "lab");
+  CHECK(user->model.types.get(projection(*user).sqlType).family == TypeFamily::String);
+
+  language.extension = SqlExtension::OpenGauss;
+  for (const auto mode : {OpenGaussMode::Oracle, OpenGaussMode::MySql, OpenGaussMode::Teradata,
+                          OpenGaussMode::PostgreSql}) {
+    language.openGaussMode = mode;
+    const auto product = compile(pg, "SELECT pg_get_tabledef('t'), working_version_num(), instr('aba','a',2,1)",
+                                 language, &catalog);
+    success(*product);
+    CHECK(product->model.types.get(projection(*product, 0).sqlType).family == TypeFamily::String);
+    CHECK(product->model.types.get(projection(*product, 1).sqlType).bits == 32);
+    CHECK(product->model.types.get(projection(*product, 2).sqlType).bits == 32);
+    CHECK(!generateSql(product->model, pg).ok());
+    success(*compile(pg, "SELECT instr(123,23), instr('abc','c',TRUE)", language, &catalog));
+    CHECK(has(*compile(pg, "SELECT instr(TRUE,'t')", language, &catalog), DiagnosticCode::InvalidQueryShape));
+  }
+}
 void mariaDbReturning() {
   constexpr auto maria = Dialect::MariaDB;
   MemoryCatalog catalog;
@@ -8218,6 +8292,7 @@ int main() {
       {"CockroachDB historical reads inherit a statement-wide timestamp and defer current metadata", cockroachHistoricalReads},
       {"CockroachDB historical transaction modes bind the script snapshot until the transaction ends", cockroachSnapshotTransactions},
       {"CockroachDB EXPLAIN modes carry an exact executable plan description", cockroachExplainModes},
+      {"native builtin variants follow the product, catalog schema and operand types", cockroachNativeBuiltinProfiles},
       {"openGauss database creation carries a typed compatibility option", openGaussDatabaseProperties},
       {"SQL Server structured JSON constructors and result types",sqlServerJsonConstructors},
       {"SQL Server structured CONVERT/TRY conversions and type binding",sqlServerConversions},

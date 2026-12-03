@@ -7096,14 +7096,29 @@ private:
                              : "no declared routine overload accepts this argument count");
       return ValueType::Unknown;
     }
-    if (!catalog)
-      return ValueType::Unknown;
+    const auto nativeFallback = [&]() -> std::optional<ValueType> {
+      if (procedure || !call || c.options.extension == SqlExtension::None) return {};
+      const auto builtin = builtinOperator(c.model.sourceProfile(), name, call->nameQuoted, arguments);
+      if (!builtin || builtin->nativeProfile == SqlExtension::None) return {};
+      if ((name.size() == 2 || postgresCatalogOperatorsFirst(names)) && named.empty() &&
+          arguments >= builtin->minArguments && arguments <= builtin->maxArguments) {
+        call->routineSchema = "pg_catalog";
+        call->routineType = builtin->nativeResult;
+        call->routineKind = builtin->kind;
+        call->routineVolatility = builtin->volatility;
+        call->routineResolved = true;
+      }
+      return builtin->fixedResult;
+    };
+    if (!catalog || names.cockroachHistoricalRead)
+      return nativeFallback().value_or(ValueType::Unknown);
     auto candidates = catalog->findRoutines(names, name, procedure);
     if (executedModule) {
       for (auto &routine : catalog->findRoutines(names, name, false))
         if (scalarModule(routine)) candidates.push_back(std::move(routine));
     }
     if (candidates.empty()) {
+      if (const auto builtin = nativeFallback()) return *builtin;
       // Synonyms, system modules and remote targets may be absent from the local SQL Server catalog.
       if (!executedModule && catalog->routineLookupComplete(names, name, procedure))
         c.report(DiagnosticCode::UnknownRoutine, origin,

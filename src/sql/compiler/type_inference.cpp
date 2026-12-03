@@ -2029,7 +2029,32 @@ class Inference {
         type.nullability = Nullability::Nullable;
         break;
       }
-      const auto op=builtinOperator(c.dialect,e.name,e.nameQuoted,e.argumentCount());
+      const auto op=builtinOperator(c.model.sourceProfile(),e.name,e.nameQuoted,e.argumentCount());
+      if (op && op->nativeResult && (!e.routineResolved || e.routineSchema == "pg_catalog") &&
+          (e.name.size() == 2 || postgresCatalogOperatorsFirst(q.context))) {
+        if (op->nativeParameters) {
+          const auto &parameters = *op->nativeParameters;
+          for (std::size_t arg = 0; arg < std::min(parameters.size(), operands.size()); ++arg) {
+            const auto &value = operands[arg];
+            const auto actual = knownPgCategory(value);
+            const auto expected = knownPgCategory(parameters[arg]);
+            const bool gaussInstrCast = op->nativeProfile == SqlExtension::OpenGauss && op->name == "INSTR" &&
+                ((actual == PgTypeCategory::Numeric && expected == PgTypeCategory::Text) ||
+                 (actual == PgTypeCategory::Boolean && expected == PgTypeCategory::Numeric));
+            // Leave unknown, user-defined and string literal coercions to the server.
+            if (value.arrayDimensions || (actual && expected && actual != expected && !gaussInstrCast &&
+                q.expressions.at(e.operands[arg]).kind != ExprKind::String))
+              c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands[arg]).origin,
+                       "argument type is incompatible with the native " + op->name + " signature");
+          }
+        }
+        type = *op->nativeResult;
+        if (op->strict && std::any_of(operands.begin(), operands.end(), [](const auto &argument) {
+              return argument.family == TypeFamily::Null || argument.nullability == Nullability::Nullable;
+            }))
+          type.nullability = Nullability::Nullable;
+        break;
+      }
       if (e.mySqlJsonValue) {
         const auto &document = q.expressions.at(e.operands.front());
         const auto &path = q.expressions.at(e.operands.at(1));
@@ -2313,7 +2338,7 @@ class Inference {
         if (!nativeAggregate || e.routineKind != RoutineKind::Aggregate || !op || op->kind != RoutineKind::Aggregate)
           break;
       }
-      if(!op)break;
+      if (!op) break;
       const auto name=asciiUpper(e.name.back());
       const bool pg=c.dialect==Dialect::PostgreSQL,ora=c.dialect==Dialect::Oracle,
         my=isMySqlDialect(c.dialect);
@@ -2690,7 +2715,16 @@ class Inference {
             }
             here(args.back(), expected);
           } else if (e.kind==ExprKind::Call && !args.empty()) {
-            const auto op = builtinOperator(c.dialect, e.name, e.nameQuoted, args.size());
+            const auto op = builtinOperator(c.model.sourceProfile(), e.name, e.nameQuoted, args.size());
+            if (op && op->nativeParameters &&
+                (!e.routineResolved || e.routineSchema == "pg_catalog") &&
+                (e.name.size() == 2 || postgresCatalogOperatorsFirst(q.context))) {
+              const auto &parameters = *op->nativeParameters;
+              for (std::size_t i = 0; i < std::min(args.size(), parameters.size()); ++i) {
+                const auto &value = q.expressions.at(args[i]);
+                here(value.kind == ExprKind::NamedArgument ? value.operands.front() : args[i], parameters[i]);
+              }
+            }
             if (c.options.extension == SqlExtension::None && op &&
                 (op->name == "RANDOM" || op->name == "RANDOM_NORMAL") &&
                 (!e.routineResolved || e.routineSchema == "pg_catalog")) {

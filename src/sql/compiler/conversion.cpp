@@ -2469,6 +2469,15 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           continue;
         }
       }
+      if (e.kind == ExprKind::Call && model.sourceExtension != SqlExtension::None &&
+          model.sourceExtension != targetLanguage.extension &&
+          (!e.routineResolved || e.routineSchema == "pg_catalog")) {
+        const auto builtin = builtinOperator(model.sourceProfile(), e.name, e.nameQuoted, e.argumentCount());
+        if (builtin && builtin->nativeProfile != SqlExtension::None) {
+          issue(errors, e.origin, builtin->name + " requires an explicit mapping for the target product");
+          continue;
+        }
+      }
       if (family) {
         if (source != target && e.kind == ExprKind::Call && !e.routineResolved) {
           const auto builtin = builtinOperator(source, e.name, e.nameQuoted, e.operands.size());

@@ -184,7 +184,7 @@ void CompletionTask::run() {
       case K::ClickHouse: additions = QStringList{"PREWHERE","QUALIFY","arrayJoin","uniqExact","toStartOfDay","countIf"}; break;
       case K::Doris: case K::StarRocks: additions = QStringList{"BITMAP_UNION","DATE_TRUNC","APPROX_COUNT_DISTINCT"}; break;
       case K::OpenGauss: additions = QStringList{"LISTAGG","GROUPING","NVL"}; break;
-      case K::CockroachDb: additions = QStringList{"unique_rowid","crdb_internal"}; break;
+      case K::CockroachDb: additions = QStringList{"crdb_internal"}; break;
       case K::YugabyteDb: additions = QStringList{"yb_servers","yb_table_properties"}; break;
       default: break;
       }

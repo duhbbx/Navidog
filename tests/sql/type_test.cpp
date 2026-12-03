@@ -349,6 +349,16 @@ void postgresParameterTypes() {
   checkParameter(*source,"$4",TypeFamily::Integer,32,1);
   checkParameter(*source,"$5",TypeFamily::Integer,64,1);
 
+  LanguageOptions cockroach;
+  cockroach.extension = SqlExtension::CockroachDb;
+  const auto native = compile(pg, "SELECT with_max_staleness($1, $2), with_min_timestamp($3), hlc_to_timestamp($4);",
+                              cockroach);
+  check(native->ok(), "CockroachDB native function call did not bind");
+  checkParameter(*native, "$1", TypeFamily::Interval, {}, 1);
+  checkParameter(*native, "$2", TypeFamily::Boolean, {}, 1);
+  checkParameter(*native, "$3", TypeFamily::Timestamp, {}, 1);
+  checkParameter(*native, "$4", TypeFamily::Decimal, {}, 1);
+
   const auto set=parse(pg,"VALUES ($1),(2) UNION ALL SELECT $2;");
   checkParameter(*set,"$1",TypeFamily::Integer,32,1);
   checkParameter(*set,"$2",TypeFamily::Integer,32,1);

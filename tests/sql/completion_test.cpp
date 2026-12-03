@@ -83,6 +83,9 @@ int main() {
       expect(complete("BEGIN AS|"), "AS OF SYSTEM TIME", CompletionKind::Keyword);
       expect(complete("SET TRANSACTION AS OF SYS|"), "SYSTEM TIME", CompletionKind::Keyword);
       expect(complete("BEGIN PRIORITY H|"), "HIGH", CompletionKind::Keyword);
+      expect(complete("SELECT unique_|"), "UNIQUE_ROWID", CompletionKind::Function);
+      expect(complete("SELECT pg_catalog.cluster_logical_|"), "CLUSTER_LOGICAL_TIMESTAMP", CompletionKind::Function);
+      expect(complete("SELECT hlc_to_|"), "HLC_TO_TIMESTAMP", CompletionKind::Function);
       expect(complete("EXPLAIN (OP|"), "OPT", CompletionKind::Keyword);
       expect(complete("EXPLAIN (OPT, EN|"), "ENV", CompletionKind::Keyword);
       check(!find(complete("EXPLAIN ANALYZE (OP|"), "OPT", CompletionKind::Keyword),
@@ -90,7 +93,9 @@ int main() {
       expect(complete("SELECT id FROM orders FOR KEY SHARE SK|"), "SKIP LOCKED", CompletionKind::Keyword);
       expect(complete("SELECT o.id FROM orders o FOR UPDATE OF o|"), "o", CompletionKind::Alias);
       expect(complete("BEGIN AS OF SYSTEM TIME fol|"), "follower_read_timestamp", CompletionKind::Function);
-      check(!find(complete("BEGIN AS OF SYSTEM TIME with_|"), "with_min_timestamp", CompletionKind::Function),
+      const auto exactTime = complete("BEGIN AS OF SYSTEM TIME with_|");
+      check(!find(exactTime, "with_min_timestamp", CompletionKind::Function) &&
+            !find(exactTime, "WITH_MIN_TIMESTAMP", CompletionKind::Function),
             "bounded timestamp suggested inside a CockroachDB transaction");
       check(!find(complete("BEGIN AS OF SYSTEM TIME 100; SELECT am| FROM orders"), "amount", CompletionKind::Column),
             "historical transaction used today's physical column metadata");

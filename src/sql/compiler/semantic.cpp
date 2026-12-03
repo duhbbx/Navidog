@@ -339,8 +339,9 @@ class Semantics {
     }
     if (e.routineResolved && e.routineSchema!="pg_catalog")
       return;
-    auto op=builtinOperator(c.dialect,e.name,e.nameQuoted,e.argumentCount());
-    if(!op)return;
+    auto op=builtinOperator(c.model.sourceProfile(),e.name,e.nameQuoted,e.argumentCount());
+    if (!op || (op->nativeProfile != SqlExtension::None && e.name.size() == 1 &&
+                !postgresCatalogOperatorsFirst(q.context))) return;
     if (c.dialect == Dialect::SQLServer && op->name == "STRING_AGG" && e.argumentCount() == 2) {
       std::vector<ExprId> work{e.operands[1]};
       while (!work.empty()) {

@@ -6932,7 +6932,7 @@ class Completer {
         if (qualifier.empty()) keywordChoices = {"TRUE", "FALSE", "NULL", "NOT", "CASE", "CAST"};
         const auto following = skipHorizontal(result.replacement.end);
         const bool needsParentheses = following == source.size() || source[following] != '(';
-        for (const auto &builtin : builtinOperators(dialect)) {
+        for (const auto &builtin : builtinOperators({dialect, options.language.extension})) {
           stop();
           if (builtin.kind != RoutineKind::Scalar || builtin.volatility != FunctionVolatility::Immutable) continue;
           const auto name = canonicalIdentifier(dialect, builtin.name, false);
@@ -9262,7 +9262,10 @@ class Completer {
     }
     const bool nativeScope=dialect==Dialect::PostgreSQL && qualifier.size()==1 && qualifier.front()=="pg_catalog";
     if (procedure || site == Invocation::ExecuteScalar || (!qualifier.empty() && !nativeScope)) return;
-    for (const auto &builtin:builtinOperators(dialect)) {
+    const bool historicalTransaction = cockroachTransactionTimestampSite();
+    for (const auto &builtin:builtinOperators({dialect, options.language.extension})) {
+      if (historicalTransaction && (builtin.name == "WITH_MIN_TIMESTAMP" || builtin.name == "WITH_MAX_STALENESS"))
+        continue;
       if (dialect == Dialect::PostgreSQL && builtin.name == "RANDOM_NORMAL" &&
           (options.language.extension != SqlExtension::None || !options.language.postgresAtLeast(16))) continue;
       if (dialect == Dialect::SQLServer) {
@@ -9308,7 +9311,7 @@ class Completer {
             dialect == Dialect::SQLServer ? "SQL Server approximate percentile" : "PostgreSQL ordered-set aggregate",
             CompletionKind::Function,110,opened?name.size():mode?lead.size():name.size()+1,
             !opened && !mode?3:0);
-      } else if (qualifier.empty()) {
+      } else if (qualifier.empty() || builtin.nativeProfile != SqlExtension::None) {
         static const std::set<std::string> valueKeywords{
             "CURRENT_DATE","CURRENT_TIME","CURRENT_TIMESTAMP","CURRENT_USER","SESSION_USER","SYSTEM_USER",
             "CURRENT_CATALOG","CURRENT_ROLE","CURRENT_SCHEMA","USER","LOCALTIME","LOCALTIMESTAMP","SYSDATE","SYSTIMESTAMP",
@@ -9317,9 +9320,12 @@ class Completer {
             (!mysql(dialect) || builtin.name!="SYSDATE");
         if (bare)
           add(builtin.name,builtin.name,"SQL value keyword",CompletionKind::Function,60);
-        else
-          call(builtin.name,builtin.name,"built-in · "+std::string(dialectName(dialect))+" · "+routineKindName(builtin.kind),
-               CompletionKind::Function,60);
+        else {
+          const auto profile = builtin.nativeProfile == SqlExtension::None ? dialectName(dialect) :
+              dialectProfileName({dialect, builtin.nativeProfile});
+          call(builtin.name, builtin.name, "built-in · " + std::string(profile) + " · " + routineKindName(builtin.kind),
+               CompletionKind::Function, 60);
+        }
       }
     }
   }
@@ -9623,6 +9629,11 @@ class Completer {
           expect == Expect::Statement || expect == Expect::QueryStart
             ? (w=="SELECT"?180:w=="CREATE" || w=="RETURN"?140:120) : 20);
   }
+  bool cockroachTransactionTimestampSite() const {
+    return options.language.extension == SqlExtension::CockroachDb &&
+        (wordAt(before, 0, "BEGIN") || wordAt(before, 0, "START") ||
+         (wordAt(before, 0, "SET") && wordAt(before, 1, "TRANSACTION")));
+  }
   void snippets() {
     if (!options.snippets || quotedPrefix || parameterPrefix ||
         !qualifier.empty())
@@ -9634,9 +9645,7 @@ class Completer {
           wordAt(before, before.size() - 1, "TIME")) {
       add("follower_read_timestamp", "follower_read_timestamp()", "exact staleness follower read",
           CompletionKind::Function, 154);
-      const bool transaction = wordAt(before, 0, "BEGIN") || wordAt(before, 0, "START") ||
-                               (wordAt(before, 0, "SET") && wordAt(before, 1, "TRANSACTION"));
-      if (!transaction) {
+      if (!cockroachTransactionTimestampSite()) {
         add("with_min_timestamp", "with_min_timestamp()", "bounded staleness starting at this timestamp",
             CompletionKind::Function, 153, 19);
         add("with_max_staleness", "with_max_staleness()", "bounded staleness up to this interval",

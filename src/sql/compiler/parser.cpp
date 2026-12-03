@@ -1594,7 +1594,7 @@ ExprId Parser::primary() {
           spelling.push_back(canonicalIdentifier(context_.dialect,context_.ast.identifier(part.identifier),part.quoted));
           quoted.push_back(part.quoted);
         }
-        const auto op=builtinOperator(context_.dialect,spelling,quoted,args.size());
+        const auto op=builtinOperator(context_.model.sourceProfile(),spelling,quoted,args.size());
         if (dmlGrammar().mysql && context_.dialect!=Dialect::TiDB && op && op->name=="GROUP_CONCAT")
           fail("GROUP_CONCAT has no ALL quantifier production in this dialect");
         if (context_.dialect==Dialect::MariaDB && op &&
