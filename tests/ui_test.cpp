@@ -5810,6 +5810,21 @@ a
         QVERIFY(!dialog.findChild<QTabWidget*>("connectionSettingsTabs"));
         auto* cardScroll = dialog.findChild<QScrollArea*>("connectionCardScroll");
         QVERIFY(cardScroll);
+        const auto drivers = navidog::driverRegistry();
+        const auto cards = cardScroll->widget()->findChildren<QToolButton *>();
+        // OceanBase's two driver modes share one card.
+        QCOMPARE(cards.size(), drivers.size() - 1);
+        for (const auto &driver : drivers) {
+            if (driver.id == navidog::DatabaseKind::OceanBaseOracle)
+                continue;
+            const auto cardId = "choose_" + navidog::databaseKindKey(driver.id);
+            QVERIFY2(cardScroll->widget()->findChild<QToolButton *>(cardId),
+                     qPrintable(cardId));
+        }
+        auto* typeCount = dialog.findChild<QLabel *>("connectionTypeCount");
+        QVERIFY(typeCount);
+        const auto totalLabel = QString("%1 个连接类型").arg(cards.size());
+        QCOMPARE(typeCount->text(), totalLabel);
         auto* scrollbar = cardScroll->verticalScrollBar();
         QVERIFY(scrollbar->isVisible());
         QVERIFY(scrollbar->isEnabled());
@@ -5822,7 +5837,19 @@ a
         scrollbar->setValue(scrollbar->minimum());
         auto* next=dialog.findChild<QPushButton*>("connectionNext");QVERIFY(!next->isEnabled());QTest::keyClick(&dialog,Qt::Key_Return);QVERIFY(dialog.isVisible());QCOMPARE(dialog.result(),0);
         if(!qEnvironmentVariableIsEmpty("NAVIDOG_WIZARD_SCREENSHOT")){QApplication::processEvents();QVERIFY(dialog.grab().save(qEnvironmentVariable("NAVIDOG_WIZARD_SCREENSHOT")));}
-        auto* search=dialog.findChild<QLineEdit*>("connectionTypeSearch");search->setText("postgres");
+        auto* search=dialog.findChild<QLineEdit*>("connectionTypeSearch");
+        search->setText("Snowflake");
+        QVERIFY(dialog.findChild<QToolButton *>("choose_snowflake")->isVisible());
+        QCOMPARE(typeCount->text(), QString("显示 1 / %1 个连接类型").arg(cards.size()));
+        const auto longName = navidog::databaseKindName(navidog::DatabaseKind::SpannerPostgres);
+        search->setText(longName);
+        auto* spanner = dialog.findChild<QToolButton *>("choose_spanner-postgresql");
+        QVERIFY(spanner->isVisible());
+        QCOMPARE(spanner->text(), longName);
+        QCOMPARE(spanner->toolTip(), longName);
+        search->clear();
+        QCOMPARE(typeCount->text(), totalLabel);
+        search->setText("postgres");
         QTRY_COMPARE(scrollbar->maximum(), 0);
         QVERIFY(!scrollbar->isEnabled());
         QVERIFY(scrollbar->isVisible());
