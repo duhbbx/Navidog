@@ -81,3 +81,39 @@ case invalid-precision-in-xml-value-result semantic-error InvalidQueryShape <<SQ
 DECLARE @doc xml;
 SELECT @doc.value('(/r/a/text())[1]', 'decimal(700,1)');
 SQL
+
+case typed-xml-declaration valid <<SQL
+DECLARE @doc sys.xml(DOCUMENT [dbo].[Order Schema]) = N'<r>42</r>';
+SELECT @doc.value('(/r)[1]', 'int');
+SQL
+
+case typed-xml-default-content valid <<SQL
+DECLARE @doc xml(dbo.NumberElements) = N'<r>42</r><r>17</r>';
+SELECT @doc.value('(/r)[2]', 'int');
+SQL
+
+case typed-xml-explicit-content valid <<SQL
+CREATE TABLE #docs (body xml(CONTENT dbo.NumberElements));
+SELECT d.body.query('/r') FROM #docs AS d;
+SQL
+
+case typed-xml-cast-and-convert valid <<SQL
+SELECT CAST('<r>42</r>' AS xml(DOCUMENT dbo.NumberElements)).exist('/r'),
+       CONVERT(XML(DOCUMENT dbo.NumberElements), '<r>42</r>').value('(/r)[1]', 'int');
+SQL
+
+case typed-xml-quoted-collection valid <<SQL
+DECLARE @doc xml([document]);
+SQL
+
+case typed-xml-missing-schema-collection syntax-error ExpectedToken <<SQL
+DECLARE @doc xml(DOCUMENT);
+SQL
+
+case typed-xml-empty-collection syntax-error ExpectedToken <<SQL
+DECLARE @doc xml();
+SQL
+
+case typed-xml-schema-collection-excess-qualifiers syntax-error ExpectedToken <<SQL
+DECLARE @doc xml(CONTENT db.dbo.NumberElements);
+SQL

@@ -153,12 +153,28 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
   TypeResolution result;auto &type=result.type;
   type.arrayDimensions=dialect==Dialect::PostgreSQL && syntax.arrayDimensions>0?1:syntax.arrayDimensions;
   if(syntax.name.empty())return result;
+  if (syntax.sqlServerXml && (dialect != Dialect::SQLServer ||
+      sqlServerMethodOwner(syntax.name) != SqlServerMethodOwner::Xml)) {
+    result.error = "XML schema collection facets require the SQL Server XML type";
+    return result;
+  }
   if (dialect == Dialect::SQLServer)
     if (const auto owner = sqlServerMethodOwner(syntax.name)) {
       const auto name = sqlServerMethodOwnerName(*owner);
       if (!syntax.arguments.empty() || !syntax.modifiers.empty() || syntax.arrayDimensions)
         result.error = std::string(name) + " does not accept these type modifiers";
-      else type.opaqueName = {std::string(name)};
+      else {
+        type.opaqueName = {std::string(name)};
+        if (syntax.sqlServerXml) {
+          const auto &xml = *syntax.sqlServerXml;
+          if (xml.collection.empty() || xml.collection.size() > 2)
+            result.error = "typed XML requires a valid schema collection name";
+          else {
+            type.opaqueModifiers = {xml.mode == SqlServerXmlMode::Document ? "DOCUMENT" : "CONTENT"};
+            type.opaqueArguments = xml.collection;
+          }
+        }
+      }
       return result;
     }
   if (dialect == Dialect::SQLServer && syntax.name.size() == 2 && upper(syntax.name.front()) == "SYS") {

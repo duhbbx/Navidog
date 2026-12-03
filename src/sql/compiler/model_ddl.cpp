@@ -8,6 +8,10 @@ std::size_t typeSyntaxBytes(const BasicTypeSpec<std::vector<std::string>> &synta
   for(const auto &modifier:syntax.modifiers)bytes+=sizeof(modifier)+modifier.size();
   if(syntax.lengthSemantics)bytes+=syntax.lengthSemantics->size();
   if(syntax.intervalType)bytes+=sizeof(IntervalSpec);
+  if (syntax.sqlServerXml) {
+    bytes += sizeof(*syntax.sqlServerXml);
+    for (const auto &part : syntax.sqlServerXml->collection) bytes += sizeof(part) + part.size();
+  }
   return bytes;
 }
 BasicTypeSpec<std::vector<std::string>> lowerTypeSpec(const Compilation &c,const BasicTypeSpec<QualifiedName> &t) {
@@ -17,7 +21,15 @@ BasicTypeSpec<std::vector<std::string>> lowerTypeSpec(const Compilation &c,const
     out.nameQuoted.push_back(part.quoted);
   }
   out.arguments=t.arguments;out.modifiers=t.modifiers;out.lengthSemantics=t.lengthSemantics;
-  out.intervalType=t.intervalType;out.arrayDimensions=t.arrayDimensions;out.h2ArrayCardinalities=t.h2ArrayCardinalities;out.origin=t.origin;out.anchor=t.anchor;return out;
+  out.intervalType=t.intervalType;out.arrayDimensions=t.arrayDimensions;out.h2ArrayCardinalities=t.h2ArrayCardinalities;out.origin=t.origin;out.anchor=t.anchor;
+  if (t.sqlServerXml) {
+    auto xml = std::make_shared<BasicSqlServerXmlType<std::vector<std::string>>>();
+    xml->mode = t.sqlServerXml->mode;
+    for (const auto &part : t.sqlServerXml->collection)
+      xml->collection.push_back(canonicalIdentifier(c.dialect, c.ast.identifier(part.identifier), part.quoted));
+    out.sqlServerXml = std::move(xml);
+  }
+  return out;
 }
 void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
   auto constraint = [&](const auto &k) { work.push_back(k.check); };

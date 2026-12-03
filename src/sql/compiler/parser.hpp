@@ -505,6 +505,7 @@ protected:
   virtual Statement triggerStatement();
   virtual Statement packageStatement();
   BasicTypeSpec<QualifiedName> typeSpec(bool literalName=false);
+  virtual bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) { return false; }
   std::optional<BasicRoutineIdentity<NamePart, QualifiedName>> routineIdentity(const QualifiedName &, ObjectKind);
   virtual void validateColumnType(const BasicTypeSpec<QualifiedName> &) {}
   Statement statement(bool nested = false);

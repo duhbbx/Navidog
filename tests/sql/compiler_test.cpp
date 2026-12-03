@@ -113,6 +113,30 @@ void sqlServerXmlScalars() {
   CHECK(formatted.ok() && formatted.syntaxSupported && formatted.sql.find(".value(") != std::string::npos);
   success(*compile(dialect, formatted.sql));
 }
+void sqlServerTypedXml() {
+  constexpr auto dialect = Dialect::SQLServer;
+  const auto document = catalogTypeFromText(dialect, "sys.xml(DOCUMENT [dbo].[Order Schema])");
+  CHECK(document && document->opaqueName == std::vector<std::string>{"xml"});
+  CHECK(document->opaqueArguments == (std::vector<std::string>{"dbo", "Order Schema"}));
+  CHECK(document->opaqueModifiers == std::vector<std::string>{"DOCUMENT"});
+  const auto implicit = catalogTypeFromText(dialect, "xml([dbo].[Order Schema])");
+  const auto content = catalogTypeFromText(dialect, "xml(CONTENT [dbo].[Order Schema])");
+  CHECK(implicit && content && *implicit == *content && *implicit != *document);
+  const std::string source = "SELECT CAST('<r>42</r>' AS XML(DOCUMENT [dbo].[Order Schema])), "
+      "CAST('<r>42</r>' AS XML(DOCUMENT [dbo].[Order Schema])).query('/r');";
+  const auto result = compile(dialect, source);
+  success(*result);
+  CHECK(result->model.types.get(projection(*result).sqlType).opaqueArguments == document->opaqueArguments);
+  CHECK(result->model.types.get(projection(*result, 1).sqlType).opaqueArguments.empty());
+  CHECK(dumpAST(*result).find("\"sqlServerXml\":{\"mode\":\"DOCUMENT\"") != std::string::npos);
+  const auto generated = generateSql(result->model, dialect);
+  CHECK(generated.ok() && generated.sql.find("XML(DOCUMENT [dbo].[Order Schema])") != std::string::npos);
+  success(*compile(dialect, generated.sql));
+  CHECK(!generateSql(result->model, Dialect::PostgreSQL).ok());
+  const std::string create = "CREATE TABLE dbo.docs (body xml(CONTENT [dbo].[Order Schema]));";
+  CHECK(convertSql(dialect, dialect, create).ok());
+  CHECK(!convertSql(dialect, Dialect::PostgreSQL, create).ok());
+}
 void openGaussProfileAndCompatibility() {
   const auto profile = parseDialectProfile("openGauss");
   CHECK(profile && profile->dialect == Dialect::PostgreSQL && profile->extension == SqlExtension::OpenGauss);
@@ -8573,6 +8597,7 @@ int main() {
       {"dialects", dialects},
       {"SQL Server hierarchyid methods parse, retain exact types and emit natively", sqlServerHierarchyId},
       {"SQL Server XML scalar methods retain XQuery literals and precise result types", sqlServerXmlScalars},
+      {"SQL Server typed XML retains its collection and document facet", sqlServerTypedXml},
       {"visible columns follow each dialect's ordering rules", invisibleColumnOrdinals},
       {"Db2 frontend preserves native identifiers and read semantics", db2Frontend},
       {"PostgreSQL generated columns preserve storage and expression constraints", postgresVirtualGeneratedColumns},

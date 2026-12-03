@@ -106,6 +106,9 @@ int main() {
              "query", CompletionKind::Function);
       expect(complete(tsql, "SELECT CAST('<r/>' AS xml).ex|;"),
              "exist", CompletionKind::Function);
+      expect(complete(tsql, "DECLARE @doc xml(DOCUMENT dbo.order_schema); SELECT @doc.ex|;"),
+             "exist", CompletionKind::Function);
+      expect(complete(tsql, "DECLARE @doc xml(DOC|);"), "DOCUMENT", CompletionKind::Keyword);
     }
     {
       constexpr auto pg = Dialect::PostgreSQL;

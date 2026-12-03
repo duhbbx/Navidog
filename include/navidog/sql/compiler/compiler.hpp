@@ -1938,6 +1938,11 @@ struct TypeArgument {
   std::string value;
 };
 enum class TypeAnchor { None, Type, RowType };
+enum class SqlServerXmlMode { DefaultContent, Content, Document };
+template <class Qualified> struct BasicSqlServerXmlType {
+  SqlServerXmlMode mode = SqlServerXmlMode::DefaultContent;
+  Qualified collection;
+};
 template <class Qualified> struct BasicTypeSpec {
   Qualified name;
   std::vector<bool> nameQuoted;
@@ -1949,6 +1954,7 @@ template <class Qualified> struct BasicTypeSpec {
   std::vector<std::optional<std::uint64_t>> h2ArrayCardinalities = {};
   SourceRange origin;
   TypeAnchor anchor = TypeAnchor::None;
+  std::shared_ptr<const BasicSqlServerXmlType<Qualified>> sqlServerXml = {};
 };
 struct SqlServerLocalScalar {
   SqlServerScalarName variable;

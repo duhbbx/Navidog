@@ -410,9 +410,14 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
              "JOIN sys.schemas s ON s.schema_id=o.schema_id WHERE o.type "
              "IN('U','V') AND o.is_ms_shipped=0 ORDER BY s.name,o.name";
     columns =
-        "SELECT s.name,o.name,c.column_id,c.name,TYPE_NAME(c.user_type_id),CASE WHEN c.is_nullable=0 AND c.is_computed=0 THEN 1 ELSE 0 END "
+        "SELECT s.name,o.name,c.column_id,c.name,CASE WHEN x.name IS NOT NULL AND xs.name IS NOT NULL "
+        "THEN N'xml('+CASE WHEN c.is_xml_document=1 THEN N'DOCUMENT ' ELSE N'CONTENT ' END"
+        "+QUOTENAME(xs.name)+N'.'+QUOTENAME(x.name)+N')' ELSE TYPE_NAME(c.user_type_id) END,"
+        "CASE WHEN c.is_nullable=0 AND c.is_computed=0 THEN 1 ELSE 0 END "
         "FROM sys.columns c JOIN sys.objects o ON o.object_id=c.object_id JOIN "
-        "sys.schemas s ON s.schema_id=o.schema_id WHERE o.type IN('U','V') AND "
+        "sys.schemas s ON s.schema_id=o.schema_id LEFT JOIN sys.xml_schema_collections x "
+        "ON x.xml_collection_id=c.xml_collection_id LEFT JOIN sys.schemas xs ON xs.schema_id=x.schema_id "
+        "WHERE o.type IN('U','V') AND "
         "o.is_ms_shipped=0 ORDER BY s.name,o.name,c.column_id";
     routines =
         "SELECT s.name,o.name,CASE WHEN o.type IN('P','PC') THEN 'procedure' "

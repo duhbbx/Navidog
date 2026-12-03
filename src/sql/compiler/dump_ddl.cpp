@@ -336,6 +336,13 @@ public:
       key("typeAnchor");
       value(std::string(t.anchor == TypeAnchor::Type ? "%TYPE" : "%ROWTYPE"));
     }
+    if (t.sqlServerXml) {
+      const auto &xml = *t.sqlServerXml;
+      key("sqlServerXml"); out << "{\"mode\":";
+      value(std::string(xml.mode == SqlServerXmlMode::Document ? "DOCUMENT" :
+                        xml.mode == SqlServerXmlMode::Content ? "CONTENT" : "DEFAULT"));
+      key("collection"); list(xml.collection); out << '}';
+    }
     if(t.intervalType) {
       const auto &s=*t.intervalType;key("intervalType");out<<"{\"leading\":";value(std::string(intervalFieldName(s.leading)));
       key("trailing");value(std::string(intervalFieldName(s.trailing)));

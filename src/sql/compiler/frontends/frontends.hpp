@@ -193,6 +193,7 @@ public:
 
 private:
   ExprId postfix(ExprId base) override;
+  bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
   bool sessionStatementAhead() const override;
   Statement sessionStatement() override;
   bool privilegeStatementAhead() const override;

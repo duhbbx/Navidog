@@ -191,7 +191,8 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
     } while (eat(","));
     expect(")");
   } else if(base=="INTERVAL" && type.name.size()==1 && !type.name[0].quoted)intervalTypeTail(type);
-  else if (eat("(")) {
+  else if (at("(") && !specializedTypeArguments(type)) {
+    expect("(");
     do {
       std::string sign;
       if(eat("-")) sign="-"; else if(eat("+")) sign="+";

@@ -459,6 +459,23 @@ bool SQLServerParser::nameToken() const {
   if (current().kind==TokenKind::Word && sqlServerReservedWord(asciiUpper(current().value))) return false;
   return Parser::nameToken();
 }
+bool SQLServerParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
+  if (type.name.empty() || asciiUpper(context_.ast.identifier(type.name.back().identifier)) != "XML" ||
+      (type.name.size() > 1 && (type.name.size() != 2 ||
+          asciiUpper(context_.ast.identifier(type.name.front().identifier)) != "SYS"))) return false;
+  expect("(");
+  auto syntax = std::make_shared<BasicSqlServerXmlType<QualifiedName>>();
+  if (completionNameAhead() && !at("DOCUMENT") && !at("CONTENT"))
+    nameCompletionProbe_->keywords = {"CONTENT", "DOCUMENT"};
+  if (eat("DOCUMENT")) syntax->mode = SqlServerXmlMode::Document;
+  else if (eat("CONTENT")) syntax->mode = SqlServerXmlMode::Content;
+  syntax->collection = qualifiedName();
+  if (syntax->collection.size() > 2)
+    fail("an XML schema collection accepts at most one schema qualifier");
+  expect(")");
+  type.sqlServerXml = std::move(syntax);
+  return true;
+}
 ExprId SQLServerParser::postfix(ExprId base) {
   const auto &initial = context_.ast.expression(base);
   if (nameCompletionProbe_ && (initial.kind == ExprKind::Name || initial.kind == ExprKind::Call) &&

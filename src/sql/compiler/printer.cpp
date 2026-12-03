@@ -6256,6 +6256,16 @@ void Printer::type(const BasicTypeSpec<std::vector<std::string>> &t) {
     for(std::size_t i=0;i<resolved.size();++i)resolved[i]=canonicalIdentifier(dialect,resolved[i],i<t.nameQuoted.size() && t.nameQuoted[i]);
     name(resolved);
   }
+  if (t.sqlServerXml) {
+    const auto &xml = *t.sqlServerXml;
+    if (!mssql() || program.sourceDialect != dialect)
+      fail("typed XML schema collections require native SQL Server emission");
+    put("(");
+    if (xml.mode == SqlServerXmlMode::Document) put("DOCUMENT ");
+    else if (xml.mode == SqlServerXmlMode::Content) put("CONTENT ");
+    name(xml.collection);
+    put(")");
+  }
   if(t.intervalType) {
     const auto &s=*t.intervalType;
     if(upper(t.name.back())!="INTERVAL" || t.name.size()!=1 || (!t.nameQuoted.empty() && t.nameQuoted[0]) || !t.arguments.empty())fail("invalid structured interval type");
