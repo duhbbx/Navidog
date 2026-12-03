@@ -33,3 +33,19 @@ SQL
 case postgres-similar-escape-width semantic-error InvalidQueryShape <<SQL
 SELECT 'abc' SIMILAR TO 'a%' ESCAPE 'ab';
 SQL
+
+case postgres-keyword-substring valid <<SQL
+SELECT SUBSTRING('hello' FROM 2 FOR 3), SUBSTRING('hello' FOR 3 FROM 2);
+SELECT SUBSTRING('hello' FOR 2), SUBSTRING('hello' FROM 'e.*o');
+SELECT SUBSTRING('hello' SIMILAR '%#"e_l#"%' ESCAPE '#');
+SELECT SUBSTRING('hello' FROM '%#"e_l#"%' FOR '#');
+SELECT SUBSTRING(decode('001122', 'hex') FROM 2 FOR 1);
+SQL
+
+case postgres-keyword-substring-int-width semantic-error InvalidQueryShape <<SQL
+SELECT SUBSTRING('hello' FROM 2::bigint FOR 3);
+SQL
+
+case postgres-keyword-substring-requires-escape syntax-error ExpectedToken <<SQL
+SELECT SUBSTRING('hello' SIMILAR 'h%');
+SQL

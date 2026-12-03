@@ -767,7 +767,8 @@ std::pair<std::string, int> PostgreSQLParser::binaryOperator() const {
   if (context_.options.extension == SqlExtension::None) {
     if (current().kind == TokenKind::Symbol && postgresRegexMatchOperator(current().value))
       return {current().value, 70};
-    if (at("SIMILAR")) return {"SIMILAR TO", 60};
+    if (at("SIMILAR") && (depth_ != postgresSubstringInputDepth_ || at("TO", 1)))
+      return {"SIMILAR TO", 60};
   }
   if (current().kind == TokenKind::Symbol &&
       hasFeatureGrammar({context_.dialect, context_.options.extension}, SqlFeature::PostgresJsonOperators)) {

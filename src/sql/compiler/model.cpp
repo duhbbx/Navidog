@@ -3679,12 +3679,41 @@ private:
     return inputs;
   }
   TableDefinition postgresFunctionOutput(const ModelSelect &query, const ModelTable &table,
-                                         const ModelPostgresTableFunction &function) {
+                                         ModelPostgresTableFunction &function) {
     TableDefinition result;
     result.name = table.alias;
     for (const auto &member : function.members) {
       checkStop(c);
       const auto &call = query.expressions.at(member.call);
+      if (call.kind == ExprKind::PostgresMultiUnnest) {
+        for (const auto argument : call.operands) {
+          const auto &array = query.expressions.at(argument);
+          const auto simpleArray = [&] {
+            if (array.castType) {
+              const auto type = resolveDeclaredType(*array.castType, c.dialect).type;
+              return type.arrayDimensions && type.opaqueName.empty() && type.family != TypeFamily::Unknown;
+            }
+            if (array.binding && array.binding->scope == query.id) {
+              const auto &bound = query.tables.at(array.binding->table).definition;
+              const auto type = bound ? bound->columns.at(array.binding->column).sqlType : nullptr;
+              return type && type->arrayDimensions && type->opaqueName.empty() && type->family != TypeFamily::Unknown;
+            }
+            return array.kind == ExprKind::ArrayConstructor && !array.query &&
+                std::all_of(array.operands.begin(), array.operands.end(), [&](ExprId item) {
+                  const auto kind = query.expressions.at(item).kind;
+                  return kind == ExprKind::Number || kind == ExprKind::String || kind == ExprKind::Boolean || kind == ExprKind::Null;
+                });
+          };
+          // Composite arrays can expose more than one output field. Leave
+          // arity unverified when the element domain is unavailable.
+          if (!simpleArray()) result.complete = result.arityKnown = false;
+          if (result.columns.size() >= c.options.limits.columnsPerQuery)
+            limit("multiple-array UNNEST output column limit exceeded");
+          function.arrayOutputArguments.emplace_back(result.columns.size(), argument);
+          result.columns.push_back({"unnest", ValueType::Unknown});
+        }
+        continue;
+      }
       const auto kind = callKind(call, c.dialect);
       if (kind == RoutineKind::Aggregate || kind == RoutineKind::Window ||
           kind == RoutineKind::Procedure)
@@ -5873,6 +5902,7 @@ private:
           }
         }
         if (name.empty() && e.kind == ExprKind::OracleSequenceValue) name = e.value;
+        if (name.empty() && e.kind == ExprKind::PostgresSubstring) name = "substring";
         if (name.empty() && e.kind == ExprKind::MergeAction && m.postgresReturning)
           name = "merge_action";
         if (name.empty())

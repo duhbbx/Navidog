@@ -892,7 +892,22 @@ class Inference {
     if (const auto &function = table.h2RowFunction;
         function && function->kind == H2RowFunctionKind::Unnest && binding.column < function->arguments.size())
       return h2UnnestElement(q.id, function->arguments[binding.column], depth);
-    if(q.valuesQuery && binding.table==0) {
+    if (const auto &function = table.postgresTableFunction;
+        function && !function->arrayOutputArguments.empty()) {
+      const auto field = std::lower_bound(function->arrayOutputArguments.begin(), function->arrayOutputArguments.end(),
+          binding.column, [](const auto &item, auto ordinal) { return item.first < ordinal; });
+      if (field != function->arrayOutputArguments.end() && field->first == binding.column) {
+        type = expression(q.id, field->second, depth + 1);
+        if (type.arrayDimensions) type.arrayDimensions = 0;
+        else type = {};
+        type.nullability = Nullability::Nullable;
+      }
+    }
+    if (const auto &function = table.postgresTableFunction;
+        function && function->withOrdinality && table.definition && !table.definition->columns.empty() &&
+        binding.column == table.definition->columns.size() - 1 && table.definition->columns.back().sqlType) {
+      type = *table.definition->columns.back().sqlType;
+    } else if(q.valuesQuery && binding.table==0) {
       const auto key=std::make_pair(binding.scope,binding.column);
       if(auto known=valuesTypes.find(key);known!=valuesTypes.end())type=known->second;
       else {
@@ -1193,6 +1208,39 @@ class Inference {
       type.family=TypeFamily::Decimal; // Oracle NUMBER without declared precision or scale.
       type.nullability=Nullability::NotNull;
       break;
+    case ExprKind::PostgresMultiUnnest:
+      for (std::size_t index = 0; index < operands.size(); ++index)
+        if (!operands[index].arrayDimensions && operands[index].opaqueName.empty() &&
+            operands[index].family != TypeFamily::Unknown)
+          c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands[index]).origin,
+                   "multiple-array UNNEST requires each argument to be an array of known type");
+      break;
+    case ExprKind::PostgresSubstring: {
+      const auto source = child(0);
+      const auto category = knownPgCategory(source);
+      const bool bytes = category == PgTypeCategory::Bytes;
+      const bool text = category == PgTypeCategory::Text;
+      if ((category && !text && !bytes) || source.arrayDimensions)
+        c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands.front()).origin,
+                 "PostgreSQL SUBSTRING requires a string or byte string input");
+      const auto canBePosition = [](const SqlType &arg) {
+        return !arg.arrayDimensions && (pgUntyped(arg) || pgTypeIsUnresolved(arg) ||
+            !arg.opaqueName.empty() || (arg.family == TypeFamily::Integer && (!arg.bits || *arg.bits <= 32)));
+      };
+      const auto begin = std::next(operands.begin());
+      const bool positional = e.value != "SIMILAR" && std::all_of(begin, operands.end(), canBePosition);
+      const bool pattern = e.value != "FOR" && !bytes && std::none_of(begin, operands.end(), pgKnownNonText);
+      if (!positional && !pattern)
+        c.report(DiagnosticCode::InvalidQueryShape, e.origin,
+                 "PostgreSQL SUBSTRING requires 32-bit positions or a text pattern and escape");
+      if (bytes) type = source;
+      else if (text || pattern || pgUntyped(source)) {
+        type = catalogTypeFromText(Dialect::PostgreSQL, "text").value_or(SqlType{});
+        type.collation = source.collation;
+      }
+      type.nullability = pattern ? Nullability::Nullable : combined(operands);
+      break;
+    }
     case ExprKind::Db2SpecialRegister: {
       const auto *reg = db2SpecialRegister(e.value);
       if (!reg) break;

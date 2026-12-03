@@ -257,6 +257,8 @@ enum class ExprKind {
   HierarchyValue, // Oracle LEVEL, CONNECT_BY_ISLEAF, and CONNECT_BY_ISCYCLE.
   OracleCursorAttribute,
   OracleSequenceValue, // Bound only after checking whether a column or PL/SQL symbol shadows it.
+  PostgresMultiUnnest, // A FROM invocation with an output member for each array.
+  PostgresSubstring,
   Collate, // one scalar operand and the name of the explicitly selected collation.
   DuckDbLambda,
   PostgresJsonPredicate,
@@ -1496,6 +1498,7 @@ template<class Name, class Qualified> struct BasicPostgresTableFunction {
 struct PostgresTableFunctionSyntax : BasicPostgresTableFunction<NamePart, QualifiedName> {};
 struct ModelPostgresTableFunction : BasicPostgresTableFunction<std::string, std::vector<std::string>> {
   std::vector<std::size_t> argumentTables;
+  std::vector<std::pair<std::size_t, ExprId>> arrayOutputArguments;
 };
 template<class Name, class Qualified> struct BasicSqlServerFullTextTable {
   struct Column {

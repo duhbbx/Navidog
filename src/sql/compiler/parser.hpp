@@ -254,6 +254,7 @@ protected:
   OracleFlashbackCompletion oracleFlashbackExpression_ = OracleFlashbackCompletion::None;
   std::vector<Diagnostic> analysisDiagnostics_;
   std::size_t projectionExpressionDepth_ = 0;
+  std::size_t postgresSubstringInputDepth_ = 0;
   const Token &current() const;
   const Token &previous() const;
   bool at(std::string_view spelling, std::size_t ahead = 0) const;
@@ -590,6 +591,9 @@ private:
   PostgresRowFunction postgresRowFunctionAhead() const;
   bool postgresTableFunctionAhead() const;
   TableSource postgresTableFunctionSource();
+  bool postgresMultiUnnest(ExprId);
+  TableSource finishPostgresTableFunction(TableSource, std::shared_ptr<PostgresTableFunctionSyntax>, std::size_t);
+  void postgresFunctionColumns(std::vector<PostgresTableFunctionSyntax::Column> &, NamePart);
   TableSource postgresFunctionSource(PostgresRowFunction);
   ClickHouseSampleRatio clickHouseSampleRatio();
   std::optional<NamePart> alias(bool table);

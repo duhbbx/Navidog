@@ -1457,7 +1457,49 @@ ExprId Parser::primary() {
         } windowArgument{oracleWindowValueArgument_, oracleWindowValueArgument_};
         oracleWindowValueArgument_ |= oracleInnerWindow;
         std::unordered_set<std::string> namedArguments;
-        args.push_back(callArgument(name, args.size(), namedArguments, false));
+        const bool postgresSubstring = postgresSpecial && context_.options.extension == SqlExtension::None &&
+                                       nativeName == "SUBSTRING" && !distinct && !all;
+        {
+          struct RestoreSubstringDepth {
+            std::size_t &depth;
+            std::size_t original;
+            ~RestoreSubstringDepth() { depth = original; }
+          } restore{postgresSubstringInputDepth_, postgresSubstringInputDepth_};
+          if (postgresSubstring) postgresSubstringInputDepth_ = depth_ + 1;
+          args.push_back(callArgument(name, args.size(), namedArguments, false));
+        }
+        if (postgresSubstring && namedArguments.empty()) {
+          if (completionNameAhead()) nameCompletionProbe_->keywords = {"FROM", "FOR", "SIMILAR"};
+          if (at("FROM") || at("FOR") || at("SIMILAR")) {
+            std::string form;
+            if (eat("SIMILAR")) {
+              form = "SIMILAR";
+              args.push_back(expression());
+              if (completionNameAhead()) nameCompletionProbe_->keywords = {"ESCAPE"};
+              expect("ESCAPE");
+              args.push_back(expression());
+            } else {
+              ExprId start = 0, count = 0;
+              if (eat("FROM")) {
+                start = expression();
+                if (completionNameAhead()) nameCompletionProbe_->keywords = {"FOR"};
+                if (eat("FOR")) count = expression();
+              } else {
+                expect("FOR");
+                count = expression();
+                if (completionNameAhead()) nameCompletionProbe_->keywords = {"FROM"};
+                if (eat("FROM")) start = expression();
+              }
+              form = start && count ? "FROM FOR" : start ? "FROM" : "FOR";
+              if (start) args.push_back(start);
+              if (count) args.push_back(count);
+            }
+            for (const auto argument : args) requireScalar(argument);
+            expect(")");
+            return node({ExprKind::PostgresSubstring, {token.range.begin, previous().range.end},
+                         std::move(form), std::move(name), std::move(args)});
+          }
+        }
         while (eat(","))
           args.push_back(callArgument(name, args.size(), namedArguments, false));
         if (context_.dialect == Dialect::PostgreSQL && eat("ORDER")) {

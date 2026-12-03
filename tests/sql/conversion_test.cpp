@@ -695,6 +695,15 @@ int main() {
       require(commaLateral.ok() && commaLateral.sql.find(", LATERAL (") != std::string::npos &&
                   compile(pg, commaLateral.sql)->ok(),
               "PostgreSQL comma LATERAL must keep the correlation and source keyword");
+      const auto zippedUnnest = convertSql(pg, pg,
+          "SELECT u.i, u.code, u.n FROM UNNEST(ARRAY[1, 2], ARRAY['x']) WITH ORDINALITY AS u(i, code, n);");
+      require(zippedUnnest.ok() && zippedUnnest.sql.find("UNNEST(ARRAY") != std::string::npos &&
+                  compile(pg, zippedUnnest.sql)->ok(), "zip expansion must retain native NULL padding and ordinality syntax");
+      const auto keywordSubstring = convertSql(pg, pg,
+          "SELECT SUBSTRING('hello' FOR 2 FROM 2), SUBSTRING('hello' SIMILAR '%#\"ell#\"%' ESCAPE '#');");
+      require(keywordSubstring.ok() && keywordSubstring.sql.find("FROM 2 FOR 2") != std::string::npos &&
+                  keywordSubstring.sql.find(" ESCAPE ") != std::string::npos && compile(pg, keywordSubstring.sql)->ok(),
+              "PostgreSQL keyword substring must round trip both positional and SQL pattern forms");
       const auto ioRoundTrip = convertSql(pg, pg, ioSource);
       require(ioRoundTrip.ok() && ioRoundTrip.sql.find("IO ON") != std::string::npos &&
                   compile(pg, ioRoundTrip.sql)->ok(),

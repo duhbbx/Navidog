@@ -311,6 +311,10 @@ const char *kind(ExprKind k) {
     return "oracleCursorAttribute";
   case ExprKind::OracleSequenceValue:
     return "oracleSequenceValue";
+  case ExprKind::PostgresMultiUnnest:
+    return "postgresMultiUnnest";
+  case ExprKind::PostgresSubstring:
+    return "postgresSubstring";
   case ExprKind::Binary:
     return "binary";
   case ExprKind::LikeEscape:

@@ -342,6 +342,15 @@ void postgresParameterTypes() {
   const auto &match = patternQuery.expressions.at(patternQuery.projections.front().expression);
   check(patterns->model.types.get(patternQuery.expressions.at(match.operands.back()).sqlType).arrayDimensions == 1,
         "quantified PostgreSQL regex lost its text array parameter");
+  const auto zipped = parse(pg, "SELECT u.item_id, u.code, u.position FROM "
+      "UNNEST(ARRAY[1, 2], ARRAY['x']) WITH ORDINALITY AS u(item_id, code, position)");
+  check(projected(*zipped, 0).family == TypeFamily::Integer && projected(*zipped, 0).bits == 32 &&
+        projected(*zipped, 0).nullability == Nullability::Nullable,
+        "multi-array UNNEST must preserve the integer element type and pad NULLs");
+  check(valueCategory(projected(*zipped, 1)) == ValueType::String && projected(*zipped, 1).nullability == Nullability::Nullable,
+        "multi-array UNNEST must preserve the string element type and pad NULLs");
+  check(projected(*zipped, 2).bits == 64 && projected(*zipped, 2).nullability == Nullability::NotNull,
+        "multi-array UNNEST must expose non-null bigint ordinality");
 }
 void castDialectContracts() {
   for(const auto &target:{"INTEGER","INT","BIGINT","SMALLINT","VARCHAR(30)","BOOLEAN","TIMESTAMP","SIGNED(3)","DATE(3)","DOUBLE(3)","CHAR VARYING(20)"})

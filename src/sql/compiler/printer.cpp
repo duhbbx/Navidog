@@ -626,6 +626,30 @@ class Printer {
         put(": ");
         child(e.operands.front());
         break;
+      case ExprKind::PostgresMultiUnnest:
+        if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None ||
+            e.operands.size() < 2 || e.operands.size() > 64)
+          fail("multiple-array UNNEST requires PostgreSQL row zip semantics");
+        put("UNNEST(");
+        text(")");
+        operands(e);
+        break;
+      case ExprKind::PostgresSubstring: {
+        const bool range = e.value == "FROM FOR" || e.value == "SIMILAR";
+        if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None ||
+            (!range && e.value != "FROM" && e.value != "FOR") || e.operands.size() != (range ? 3 : 2))
+          fail("keyword SUBSTRING requires PostgreSQL substring overloads");
+        put("SUBSTRING(");
+        text(")");
+        if (range) {
+          child(e.operands[2]);
+          text(e.value == "SIMILAR" ? " ESCAPE " : " FOR ");
+        }
+        child(e.operands[1]);
+        text(e.value == "FOR" ? " FOR " : e.value == "SIMILAR" ? " SIMILAR " : " FROM ");
+        child(e.operands[0]);
+        break;
+      }
       case ExprKind::Star:
         if (!e.name.empty()) {
           if (e.name.back() != "*")

@@ -79,3 +79,16 @@ SQL
 case lateral-using-function-output valid <<SQL
 SELECT * FROM (SELECT 17 AS id) t LEFT JOIN app.expand_rows(t.id) r USING (id);
 SQL
+case multi-array-unnest-null-padding valid <<SQL
+SELECT u.item_id, u.code, u.position FROM UNNEST(ARRAY[1, 2], ARRAY['x'])
+ WITH ORDINALITY AS u(item_id, code, position);
+SELECT * FROM ROWS FROM(UNNEST(ARRAY[1], ARRAY[2]), GENERATE_SERIES(1, 2));
+SQL
+
+case multi-array-unnest-rejects-known-scalar semantic-error InvalidQueryShape <<SQL
+SELECT * FROM UNNEST(ARRAY[1], 2);
+SQL
+
+case multi-array-unnest-names-are-ambiguous semantic-error AmbiguousColumn <<SQL
+SELECT u.unnest FROM UNNEST(ARRAY[1], ARRAY[2]) AS u;
+SQL

@@ -486,6 +486,7 @@ public:
     if (plan.program.sourceProfile().dialect == Dialect::PostgreSQL &&
         plan.program.sourceProfile().extension == SqlExtension::None) {
       const auto pattern = std::find_if(q.expressions.begin(), q.expressions.end(), [](const auto &expression) {
+        if (expression.kind == ExprKind::PostgresSubstring) return true;
         if (expression.kind == ExprKind::Binary || expression.kind == ExprKind::LikeEscape)
           return postgresRegexMatchOperator(expression.value) || postgresSimilarMatchOperator(expression.value);
         if (expression.kind == ExprKind::Quantified)
@@ -493,7 +494,7 @@ public:
         return false;
       });
       if (pattern != q.expressions.end())
-        context.fail(pattern->origin, "PostgreSQL pattern matching requires native regex and collation semantics");
+        context.fail(pattern->origin, "PostgreSQL string and pattern operators require native type and collation semantics");
     }
     if (std::any_of(q.tables.begin(), q.tables.end(), [](const auto &table) {
           return bool(table.oracleFlashback);

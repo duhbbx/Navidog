@@ -61,6 +61,13 @@ TableSource Parser::postgresFunctionSource(PostgresRowFunction kind) {
   const auto location=expression.range;
   const bool unnest=kind==PostgresRowFunction::Unnest;
   const auto count=expression.operands.size();
+  if (unnest && postgresMultiUnnest(call)) {
+    TableSource source;
+    source.name = expression.name;
+    auto function = std::make_shared<PostgresTableFunctionSyntax>();
+    function->members.push_back({call, {}});
+    return finishPostgresTableFunction(std::move(source), std::move(function), start);
+  }
   if (expression.kind!=ExprKind::Call || expression.distinct || count<(unnest?1u:2u) ||
       count>(unnest?1u:4u) || std::any_of(expression.operands.begin(),expression.operands.end(),[&](auto operand) {
         return context_.ast.expression(operand).kind==ExprKind::Star;
@@ -103,6 +110,36 @@ bool Parser::postgresTableFunctionAhead() const {
   while (name < 6 && at(".", name + 1)) name += 2;
   return at("(", name + 1);
 }
+bool Parser::postgresMultiUnnest(ExprId call) {
+  auto &expression = context_.ast.mutableExpression(call);
+  if (context_.options.extension != SqlExtension::None || expression.kind != ExprKind::Call ||
+      expression.name.size() != 1 || expression.operands.size() < 2 || expression.distinct ||
+      expression.aggregateInputOrder || expression.withinGroup || expression.window) return false;
+  const auto &part = expression.name.front();
+  if (canonicalIdentifier(context_.dialect, context_.ast.identifier(part.identifier), part.quoted) != "unnest")
+    return false;
+  if (expression.operands.size() > std::min<std::size_t>(64, context_.options.limits.columnsPerQuery))
+    fail("UNNEST array count exceeds the local limit", DiagnosticCode::ResourceLimit);
+  for (const auto id : expression.operands) {
+    const auto &argument = context_.ast.expression(id);
+    if (argument.kind == ExprKind::Star || argument.kind == ExprKind::NamedArgument)
+      fail("multiple-array UNNEST requires positional array expressions");
+  }
+  expression.kind = ExprKind::PostgresMultiUnnest;
+  return true;
+}
+void Parser::postgresFunctionColumns(std::vector<PostgresTableFunctionSyntax::Column> &columns, NamePart name) {
+  for (;;) {
+    if (columns.size() >= context_.options.limits.columnsPerQuery)
+      fail("function output column limit exceeded", DiagnosticCode::ResourceLimit);
+    auto type = typeSpec();
+    const SourceRange origin{name.range.begin, type.origin.end};
+    columns.push_back({std::move(name), std::move(type), origin});
+    if (!eat(",")) break;
+    name = namePart();
+  }
+  expect(")");
+}
 TableSource Parser::postgresTableFunctionSource() {
   const auto start = current().range.begin;
   auto function = std::make_shared<PostgresTableFunctionSyntax>();
@@ -112,19 +149,6 @@ TableSource Parser::postgresTableFunctionSource() {
     take();
     expect("(");
   }
-  const auto columnDefinitions = [&](auto &columns, NamePart first) {
-    auto name = std::move(first);
-    for (;;) {
-      if (columns.size() >= context_.options.limits.columnsPerQuery)
-        fail("function output column limit exceeded", DiagnosticCode::ResourceLimit);
-      auto type = typeSpec();
-      const SourceRange origin{name.range.begin, type.origin.end};
-      columns.push_back({std::move(name), std::move(type), origin});
-      if (!eat(",")) break;
-      name = namePart();
-    }
-    expect(")");
-  };
   TableSource source;
   do {
     if (function->members.size() >=
@@ -140,14 +164,21 @@ TableSource Parser::postgresTableFunctionSource() {
         }))
       fail("expected an ordinary function call at this PostgreSQL row source");
     if (source.name.empty()) source.name = expression.name;
+    const bool multiUnnest = postgresMultiUnnest(call);
     auto &member = function->members.emplace_back();
     member.call = call;
     if (function->rowsFrom && eat("AS")) {
+      if (multiUnnest) fail("multiple-array UNNEST takes output aliases, not typed record columns");
       expect("(");
-      columnDefinitions(member.columns, namePart());
+      postgresFunctionColumns(member.columns, namePart());
     }
   } while (function->rowsFrom && eat(","));
   if (function->rowsFrom) expect(")");
+  return finishPostgresTableFunction(std::move(source), std::move(function), start);
+}
+TableSource Parser::finishPostgresTableFunction(TableSource source,
+    std::shared_ptr<PostgresTableFunctionSyntax> function, std::size_t start) {
+  const bool multiUnnest = context_.ast.expression(function->members.front().call).kind == ExprKind::PostgresMultiUnnest;
   if (at("WITH") && at("ORDINALITY", 1)) {
     take();
     take();
@@ -156,19 +187,19 @@ TableSource Parser::postgresTableFunctionSource() {
   if (at("AS") && at("(", 1)) {
     take();
     take();
-    if (function->members.size() != 1 || function->withOrdinality ||
+    if (multiUnnest || function->members.size() != 1 || function->withOrdinality ||
         !function->members.front().columns.empty())
       fail("put typed column definitions on the individual ROWS FROM member");
-    columnDefinitions(function->members.front().columns, namePart());
+    postgresFunctionColumns(function->members.front().columns, namePart());
   } else {
     source.alias = alias(true);
     if (source.alias && eat("(")) {
       auto first = namePart();
       if (!at(",") && !at(")")) {
-        if (function->members.size() != 1 || function->withOrdinality ||
+        if (multiUnnest || function->members.size() != 1 || function->withOrdinality ||
             !function->members.front().columns.empty())
           fail("put typed column definitions on the individual ROWS FROM member");
-        columnDefinitions(function->members.front().columns, std::move(first));
+        postgresFunctionColumns(function->members.front().columns, std::move(first));
       } else {
         source.columnAliases.push_back(std::move(first));
         while (eat(",")) {
