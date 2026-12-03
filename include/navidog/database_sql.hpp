@@ -8,7 +8,7 @@ namespace navidog {
 void configureSqliteCompiler(sql::compiler::LanguageOptions &);
 
 inline sql::Dialect scriptDialect(DatabaseKind kind) {
-    if (isMySqlFamily(kind) || isAnalyticalMySql(kind) || kind == DatabaseKind::ClickHouse || kind == DatabaseKind::Databend || kind == DatabaseKind::Tdengine || kind == DatabaseKind::IoTDb || kind == DatabaseKind::Neo4j || kind == DatabaseKind::Spanner || isHiveThrift(kind))
+    if (isMySqlFamily(kind) || isAnalyticalMySql(kind) || kind == DatabaseKind::ClickHouse || kind == DatabaseKind::Databend || kind == DatabaseKind::Tdengine || kind == DatabaseKind::IoTDb || kind == DatabaseKind::Neo4j || kind == DatabaseKind::Spanner || kind == DatabaseKind::BigQuery || isHiveThrift(kind))
         return sql::Dialect::MySQL;
     if (usesPostgresCompatibleSql(kind) || kind == DatabaseKind::SpannerPostgres || isTrinoFamily(kind) || kind == DatabaseKind::Cassandra || kind == DatabaseKind::CnosDb || kind == DatabaseKind::Ignite2 || kind == DatabaseKind::Ignite3 || kind == DatabaseKind::H2 || kind == DatabaseKind::DuckDb)
         return sql::Dialect::PostgreSQL;

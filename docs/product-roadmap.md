@@ -27,7 +27,7 @@
 | IBM Db2 | JCC Type 4 JDBC，托管 JAR | 先支持 LUW 版本矩阵，验证 schema、DECIMAL、LOB、事务与权限错误 |
 | DuckDB | 官方 C API | 核验应用构建包含的库版本、只读文件、扩展依赖、结果上限和查询取消 |
 | MongoDB (Legacy) | 当前 libmongoc，已验证 4.2.25 | 线协议 8、SCRAM、读写和错误密码拒绝通过。低于 4.2 的服务器待单独验证 |
-| SQL Server legacy compatibility component | Microsoft ODBC 18 / 17 | 核对旧服务器、OS、驱动、TLS 和加密默认值的组合。兼容配置显式选择并标注验证范围 |
+| SQL Server legacy compatibility component | 可显式选择 Microsoft ODBC 18 / 17 | 两条路径在 macOS arm64 与 SQL Server 2022 上完成 TLS 回归。旧服务器、OS、驱动与 TLS 组合待验收 |
 | SQLite SSH Worker | C++ Worker、libssh2 与 SQLite C API | 设计远端文件 worker，通过 SSH 启动受控的 worker 并走标准输入输出。验证主机密钥、路径、只读、锁竞争、断线和取消，避免用文件下载模拟在线编辑 |
 
 ## P1 · 关系型与国产数据库
@@ -64,7 +64,7 @@
 | Trino | 官方 JDBC，后续评估 HTTP Client Protocol | catalog/schema、身份认证、取消、大结果与复杂类型。[Trino JDBC](https://trino.io/docs/current/client/jdbc.html) |
 | Apache Hive | 官方 HiveServer2 JDBC，已验证 4.0.1 binary 与 HTTP | schema、表、视图、分区、有界结果和独立 KDC 的 Kerberos 已验证 |
 | Apache Spark | Spark Thrift Server JDBC，已验证 3.5.5 binary | 复用 HiveServer2 传输，独立验证 Spark SQL、spark_catalog、临时视图和取消后复用 |
-| Google BigQuery | 官方 JDBC，评估 Jobs API 作为补充 | 项目、数据集、区域、OAuth、查询取消和扫描预算。[BigQuery JDBC](https://docs.cloud.google.com/bigquery/docs/jdbc-for-bigquery) |
+| Google BigQuery | C++ Jobs REST API | 项目、数据集、区域、分页、作业取消及预算已通过协议测试。真实云端 OAuth 与计费限制待验收。[BigQuery Jobs API](https://cloud.google.com/bigquery/docs/reference/rest/v2/jobs) |
 | Google Cloud Spanner | 官方 JDBC 2.50.0，已验证 Emulator 1.5.59 | 两种方言的数据库资源、目录、类型与事务已验证。真实云端 IAM 待验收 |
 | Apache Kylin | 官方 JDBC / API，按服务版本验证 | project、模型、对象目录与分析查询 |
 | Apache Ignite | Ignite 2.17 官方 JDBC Thin | cache 与 SQL schema、节点发现与类型 |

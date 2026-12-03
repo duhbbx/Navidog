@@ -7,11 +7,13 @@ enum class SslVerification { Encryption, CertificateAuthority, Identity };
 enum class SshAuthentication { Password, PublicKey, PasswordAndKey, Agent };
 enum class OracleAddressKind { ServiceName, SID, TNS };
 enum class OracleRole { Normal, SysDBA, SysOPER };
+enum class SqlServerOdbcDriver { Automatic, Driver18, Driver17 };
 struct AdvancedConnectionOptions {
     int connectTimeout=5,readTimeout=0,writeTimeout=30,keepAliveSeconds=240,maxSessions=0;
     bool keepAlive=false,compression=false,autoConnect=false;
     QString charset,socketFile,initialSql,applicationName="Navidog";
-    bool operator==(const AdvancedConnectionOptions& p)const{return std::tie(connectTimeout,readTimeout,writeTimeout,keepAliveSeconds,maxSessions,keepAlive,compression,autoConnect,charset,socketFile,initialSql,applicationName)==std::tie(p.connectTimeout,p.readTimeout,p.writeTimeout,p.keepAliveSeconds,p.maxSessions,p.keepAlive,p.compression,p.autoConnect,p.charset,p.socketFile,p.initialSql,p.applicationName);}
+    SqlServerOdbcDriver sqlServerOdbcDriver=SqlServerOdbcDriver::Automatic;
+    bool operator==(const AdvancedConnectionOptions& p)const{return std::tie(connectTimeout,readTimeout,writeTimeout,keepAliveSeconds,maxSessions,keepAlive,compression,autoConnect,charset,socketFile,initialSql,applicationName,sqlServerOdbcDriver)==std::tie(p.connectTimeout,p.readTimeout,p.writeTimeout,p.keepAliveSeconds,p.maxSessions,p.keepAlive,p.compression,p.autoConnect,p.charset,p.socketFile,p.initialSql,p.applicationName,p.sqlServerOdbcDriver);}
 };
 struct SslConnectionOptions {
     SslVerification verification=SslVerification::Encryption;

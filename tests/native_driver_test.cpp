@@ -670,6 +670,157 @@ private slots:
         }
     }
 
+    void sqlServerOwnedOdbcSelections_data() {
+        QTest::addColumn<bool>("driver17");
+        QTest::newRow("ODBC17") << true;
+        QTest::newRow("ODBC18") << false;
+    }
+
+    void sqlServerOwnedOdbcSelections() {
+        QFETCH(bool,driver17);
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_SQLSERVER_ODBC_PORT");
+        const auto password = qEnvironmentVariable("NAVIDOG_TEST_SQLSERVER_ODBC_PASSWORD");
+        if (!port || password.isEmpty() || !availableDrivers().contains(DatabaseKind::SQLServer))
+            QSKIP("需要自建 SQL Server 服务和本机两个 Microsoft ODBC 驱动");
+        ConnectionProfile p;
+        p.driver = DatabaseKind::SQLServer;
+        p.id = "sqlserver-odbc-owned";
+        p.host = "127.0.0.1";
+        p.port = port;
+        p.database = "master";
+        p.user = "sa";
+        p.password = password;
+        p.tls = true;
+        p.advanced.connectTimeout = 10;
+        p.advanced.sqlServerOdbcDriver = driver17 ? SqlServerOdbcDriver::Driver17 : SqlServerOdbcDriver::Driver18;
+        p.ssl.verification = SslVerification::Identity;
+        QVERIFY_EXCEPTION_THROWN(connectDatabase(p),std::runtime_error);
+        p.ssl.verification = SslVerification::Encryption;
+        try {
+            const auto db = connectDatabase(p);
+            QCOMPARE(detectVersion(p.driver,db->serverVersion()),DatabaseVersion::SQLServer2022);
+            const auto encrypted = db->execute("SELECT encrypt_option FROM sys.dm_exec_connections WHERE session_id=@@SPID",{},cancellation());
+            QVERIFY2(encrypted.error.isEmpty(),qPrintable(encrypted.error));
+            QCOMPARE(encrypted.rows.value(0).value(0).toString().trimmed(),QString("TRUE"));
+            auto roundTrip = p;
+            roundTrip.advanced.sqlServerOdbcDriver = SqlServerOdbcDriver::Automatic;
+            readConnectionOptions(roundTrip,connectionOptionsJson(p));
+            QCOMPARE(roundTrip.advanced.sqlServerOdbcDriver,p.advanced.sqlServerOdbcDriver);
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+    }
+
+    void bigQueryRestProtocol() {
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_BIGQUERY_PROTOCOL_PORT");
+        if (!port) QSKIP("需要自建 BigQuery Jobs REST 协议夹具");
+        ConnectionProfile p;
+        p.driver = DatabaseKind::BigQuery;
+        p.id = "bigquery-owned";
+        p.host = "127.0.0.1";
+        p.port = port;
+        p.database = "navidog-owned.owned";
+        p.bigQueryLocation = "US";
+        p.bigQueryMaxBilled = "549755813888";
+        p.credentialSource = CredentialSource::Passwordless;
+        p.tls = false;
+        p.advanced.connectTimeout = 3;
+        p.advanced.readTimeout = 5;
+        const auto token = cancellation();
+        try {
+            const auto db = connectDatabase(p);
+            const auto datasets = loadCatalog(*db,p,{},token);
+            QVERIFY2(datasets.error.isEmpty(),qPrintable(datasets.error));
+            QCOMPARE(datasets.nodes.size(),1);
+            QCOMPARE(datasets.nodes[0].schema,QString("owned"));
+            const auto folders = loadCatalog(*db,p,datasets.nodes[0],token);
+            QCOMPARE(folders.nodes.size(),2);
+            const auto tables = loadCatalog(*db,p,folders.nodes[0],token);
+            const auto views = loadCatalog(*db,p,folders.nodes[1],token);
+            QCOMPARE(tables.nodes.size(),1);
+            QCOMPARE(views.nodes.size(),1);
+            QCOMPARE(tables.nodes[0].object,QString("events"));
+            QCOMPARE(views.nodes[0].object,QString("event_view"));
+            const auto branches = loadCatalog(*db,p,tables.nodes[0],token);
+            const auto columns = loadCatalog(*db,p,branches.nodes.value(0),token);
+            QCOMPARE(columns.nodes.size(),4);
+            QCOMPARE(columns.nodes[1].detail,QString("NUMERIC"));
+            const auto reply = db->execute(previewSql(p,tables.nodes[0]),{10,4096,256},token);
+            QVERIFY2(reply.error.isEmpty(),qPrintable(reply.error));
+            QCOMPARE(reply.rows.size(),2);
+            QCOMPARE(reply.rows[0][0].toString(),QString("9007199254740993"));
+            QCOMPARE(reply.rows[1][0].toString(),QString("9007199254740994"));
+            QCOMPARE(reply.rows[0][1].toString(),QString("123456789012345.123456789"));
+            QCOMPARE(reply.rows[0][2].toByteArray(),QByteArray::fromHex("00ff80"));
+            const auto limited = db->executeBound("SELECT ?",{7},{1,4096,8},token);
+            QVERIFY2(limited.error.isEmpty(),qPrintable(limited.error));
+            QCOMPARE(limited.rows.size(),1);
+            QVERIFY(limited.truncated);
+            QVERIFY(limited.cellTruncated);
+
+            const auto stop = cancellation();
+            auto interrupt = std::async(std::launch::async,[stop] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                stop->store(true);
+            });
+            const auto interrupted = db->execute("SELECT 1 AS NavidogSlowQuery",{},stop);
+            interrupt.get();
+            QVERIFY(interrupted.cancelled);
+            QVERIFY(db->execute("SELECT 1",{},token).error.isEmpty());
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+    }
+
+    void bigQueryOwnedEmulator() {
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_BIGQUERY_EMULATOR_PORT");
+        if (!port) QSKIP("需要自建 BigQuery 模拟器和 batches 测试表");
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::BigQuery;
+        profile.id = "bigquery-owned-emulator";
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.database = "navidog-owned.owned";
+        profile.bigQueryLocation = "US";
+        profile.credentialSource = CredentialSource::Passwordless;
+        profile.tls = false;
+        profile.advanced.readTimeout = 10;
+        const auto token = cancellation();
+        try {
+            const auto db = connectDatabase(profile);
+            const auto datasets = loadCatalog(*db,profile,{},token);
+            QVERIFY2(datasets.error.isEmpty(),qPrintable(datasets.error));
+            const auto found = std::find_if(datasets.nodes.cbegin(),datasets.nodes.cend(),[](const auto &node) {
+                return node.schema == "owned";
+            });
+            QVERIFY(found != datasets.nodes.cend());
+            const auto folders = loadCatalog(*db,profile,*found,token);
+            const auto tables = loadCatalog(*db,profile,folders.nodes.value(0),token);
+            QVERIFY2(tables.error.isEmpty(),qPrintable(tables.error));
+            const auto batches = std::find_if(tables.nodes.cbegin(),tables.nodes.cend(),[](const auto &node) {
+                return node.object == "batches";
+            });
+            QVERIFY(batches != tables.nodes.cend());
+            const auto branches = loadCatalog(*db,profile,*batches,token);
+            const auto columns = loadCatalog(*db,profile,branches.nodes.value(0),token);
+            QVERIFY2(columns.error.isEmpty(),qPrintable(columns.error));
+            QCOMPARE(columns.nodes.size(),4);
+            QCOMPARE(columns.nodes[1].detail,QString("NUMERIC"));
+            const auto result = db->execute("SELECT * FROM `navidog-owned.owned.batches` ORDER BY id",{3,4096,128},token);
+            QVERIFY2(result.error.isEmpty(),qPrintable(result.error));
+            QCOMPARE(result.rows.size(),2);
+            QCOMPARE(result.rows[0][1].toString(),QString("123.456"));
+            QCOMPARE(result.rows[0][2].toByteArray(),QByteArray("abc"));
+            QCOMPARE(result.rows[1][3].toString(),QString("夹具"));
+            const auto capped = db->execute(previewSql(profile,*batches),{1,4096,128},token);
+            QVERIFY2(capped.error.isEmpty(),qPrintable(capped.error));
+            QCOMPARE(capped.rows.size(),1);
+            QVERIFY(capped.truncated);
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+    }
+
     void rocketMqOwnedRemoting() {
         const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_ROCKETMQ_PORT");
         if (!port || !availableDrivers().contains(DatabaseKind::RocketMq))

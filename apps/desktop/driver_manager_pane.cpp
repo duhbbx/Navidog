@@ -71,6 +71,7 @@ Family driverFamily(DatabaseKind kind) {
     case DatabaseKind::Access:
     case DatabaseKind::DuckDb:
         return Family::Embedded;
+    case DatabaseKind::BigQuery:
     case DatabaseKind::Spanner:
     case DatabaseKind::SpannerPostgres:
     case DatabaseKind::Databend:
@@ -222,6 +223,10 @@ QVector<DriverEntry> driverEntries() {
             entry.transport = "ODBC";
             entry.vendorUrl = QUrl("https://learn.microsoft.com/sql/connect/odbc/download-odbc-driver-for-sql-server");
             if (!info.ready && info.status.startsWith("未安装")) entry.state = State::Setup;
+            break;
+        case DatabaseKind::BigQuery:
+            entry.transport = "HTTP(S)";
+            entry.vendorUrl = QUrl("https://cloud.google.com/bigquery/docs/reference/rest/v2/jobs");
             break;
         case DatabaseKind::Spanner:
         case DatabaseKind::SpannerPostgres:

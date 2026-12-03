@@ -1,6 +1,7 @@
 #include "navidog/driver_packages.hpp"
 #include "navidog/database_sql.hpp"
 #include "navidog/database.hpp"
+#include "navidog/catalog.hpp"
 #include "navidog/credentials.hpp"
 #include "navidog/ssh_tunnel.hpp"
 #include "navidog/http_tunnel.hpp"
@@ -62,7 +63,7 @@ void configureSqliteCompiler(sql::compiler::LanguageOptions &options) {
 
 #ifdef NAVIDOG_HAS_SQLSERVER
 std::unique_ptr<Database> connectSqlServer(const ConnectionProfile&);
-QString microsoftOdbcDriver();
+QString microsoftOdbcDriver(SqlServerOdbcDriver);
 #endif
 #ifdef NAVIDOG_HAS_ORACLE
 std::unique_ptr<Database> connectOracle(const ConnectionProfile&);
@@ -478,6 +479,7 @@ std::unique_ptr<Database> connectEtcd(const ConnectionProfile&);
 std::unique_ptr<Database> connectDatabend(const ConnectionProfile&);
 std::unique_ptr<Database> connectSqliteSsh(const ConnectionProfile&);
 std::unique_ptr<Database> connectCnosDb(const ConnectionProfile&);
+std::unique_ptr<Database> connectBigQuery(const ConnectionProfile&);
 #ifdef NAVIDOG_HAS_IOTDB
 std::unique_ptr<Database> connectIoTDb(const ConnectionProfile&);
 #endif
@@ -501,7 +503,7 @@ QString kafkaClientVersion();
 std::unique_ptr<Database> connectZooKeeper(const ConnectionProfile&);
 #endif
 QVector<DatabaseKind> availableDrivers() {
-    QVector<DatabaseKind> out{DatabaseKind::SQLite, DatabaseKind::RabbitMq, DatabaseKind::Etcd, DatabaseKind::EtcdV2, DatabaseKind::Databend, DatabaseKind::CnosDb};
+    QVector<DatabaseKind> out{DatabaseKind::SQLite, DatabaseKind::RabbitMq, DatabaseKind::Etcd, DatabaseKind::EtcdV2, DatabaseKind::Databend, DatabaseKind::CnosDb, DatabaseKind::BigQuery};
 #ifdef NAVIDOG_HAS_ROCKETMQ
     out << DatabaseKind::RocketMq;
 #endif
@@ -570,6 +572,7 @@ QVector<DriverInfo> driverRegistry() {
         {DatabaseKind::RocketMq, "Apache RocketMQ", "NameServer / Broker Remoting · 只读", {}, false, 9876},
         {DatabaseKind::Kafka, "Apache Kafka", "librdkafka · 只读", {}, false, 9092},
         {DatabaseKind::Ignite3, "Apache Ignite 3", "Ignite 3 官方 C++ 客户端", {}, false, 10800},
+        {DatabaseKind::BigQuery, "Google BigQuery", "Google BigQuery Jobs REST API · OAuth", {}, false, 443},
         {DatabaseKind::Spanner, "Google Cloud Spanner（GoogleSQL）", "Google Cloud Spanner JDBC · 应用默认凭据", {}, false, 443},
         {DatabaseKind::SpannerPostgres, "Google Cloud Spanner（PostgreSQL）", "Google Cloud Spanner JDBC · 应用默认凭据", {}, false, 443},
         {DatabaseKind::Iris, "InterSystems IRIS", "InterSystems IRIS Type 4 JDBC", {}, false, 1972},
@@ -635,7 +638,7 @@ QVector<DriverInfo> driverRegistry() {
         if (driver.id == DatabaseKind::Oracle && driver.ready) driver.status = "需要 Oracle Instant Client（运行时检查）";
 #ifdef NAVIDOG_HAS_SQLSERVER
         if (driver.id == DatabaseKind::SQLServer && driver.ready) {
-            auto installed = microsoftOdbcDriver(); driver.ready = !installed.isEmpty();
+            auto installed = microsoftOdbcDriver(SqlServerOdbcDriver::Automatic); driver.ready = !installed.isEmpty();
             driver.status = driver.ready ? installed : "未安装 Microsoft ODBC Driver 18 / 17";
         }
 #endif
@@ -652,6 +655,7 @@ std::unique_ptr<Database> connectDirect(const ConnectionProfile& p,bool isolated
     if (isEtcd(p.driver)) return connectEtcd(p);
     if (p.driver == DatabaseKind::Databend) return connectDatabend(p);
     if (p.driver == DatabaseKind::CnosDb) return connectCnosDb(p);
+    if (p.driver == DatabaseKind::BigQuery) return connectBigQuery(p);
 #ifdef NAVIDOG_HAS_IOTDB
     if (p.driver == DatabaseKind::IoTDb) return connectIoTDb(p);
 #endif
@@ -758,6 +762,9 @@ public:
     void setAutoCommit(bool value)override{database_->setAutoCommit(value);}
     void setQuerySchema(const QString& schema,const Cancellation& token)override{database_->setQuerySchema(schema,token);}
     QueryResult transaction(TransactionAction action,const Cancellation& cancel)override{return database_->transaction(action,cancel);}
+    CatalogResult nativeCatalog(const CatalogNode &node,const Cancellation &cancel) override {
+        return database_->nativeCatalog(node,cancel);
+    }
     QueryResult jdbcMetadata(JdbcMetadata kind,const QString& schema,const QString& object,QueryLimits limits,const Cancellation& cancel)override{
         return database_->jdbcMetadata(kind,schema,object,limits,cancel);
     }
@@ -795,6 +802,9 @@ public:
     void setAutoCommit(bool value)override{database_->setAutoCommit(value);}
     void setQuerySchema(const QString& schema,const Cancellation& token)override{database_->setQuerySchema(schema,token);}
     QueryResult transaction(TransactionAction action,const Cancellation& cancel)override{return database_->transaction(action,cancel);}
+    CatalogResult nativeCatalog(const CatalogNode &node,const Cancellation &cancel) override {
+        return database_->nativeCatalog(node,cancel);
+    }
     QueryResult jdbcMetadata(JdbcMetadata kind,const QString& schema,const QString& object,QueryLimits limits,const Cancellation& cancel)override{
         return database_->jdbcMetadata(kind,schema,object,limits,cancel);
     }

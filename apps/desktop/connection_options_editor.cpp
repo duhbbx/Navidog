@@ -39,6 +39,8 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent):QObject(parent
     check(advancedForm,"useSocket","使用 Socket 文件");file(advancedForm,"socket","Socket 文件：");
     check(advancedForm,"limitSessions","限制连接会话");number(advancedForm,"maxSessions","",1,16);
     input(advancedForm,"applicationName","应用名称：");
+    select(advancedForm,"sqlServerOdbcDriver","SQL Server ODBC 驱动：",{"自动（优先 18）","Microsoft ODBC 18","Microsoft ODBC 17"})
+        ->setToolTip("选择本机安装的驱动。旧服务器的 TLS 能力取决于系统和服务器补丁。");
     file(advancedForm,"jdbcDriverJar","JDBC 驱动 JAR：")->setPlaceholderText("选择数据库官方 JDBC JAR");
     file(advancedForm,"cacheJava","Caché 运行时：")->setPlaceholderText("可选，选择 Java 17 的 bin/java");
     input(advancedForm,"hiveHttpPath","Thrift HTTP 路径：")->setPlaceholderText("留空使用 binary，HTTP 默认路径为 cliservice");
@@ -46,6 +48,8 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent):QObject(parent
     file(advancedForm,"hiveJava","Kerberos 使用的 Java 17：")->setPlaceholderText("选择 Java 17 的 bin/java");
     file(advancedForm,"hiveKrb5Config","Kerberos 配置：")->setPlaceholderText("留空使用系统 krb5.conf");
     input(advancedForm,"databendWarehouse","Warehouse：");
+    input(advancedForm,"bigQueryLocation","作业区域：")->setPlaceholderText("例如 US 或 europe-west1");
+    input(advancedForm,"bigQueryMaxBilled","扫描预算（字节）：")->setPlaceholderText("留空使用项目默认限制");
     input(advancedForm,"cnosTenant","CnosDB 租户：")->setPlaceholderText("cnosdb");
     file(advancedForm,"tdWsLibrary","TDengine WebSocket 库：")->setPlaceholderText("选择 libtaosws 或 taosws.dll");
     select(advancedForm,"iotdbModel","IoTDB 数据模型：",{"树模型","表模型"},false);
@@ -86,11 +90,14 @@ void ConnectionOptionsEditor::setProfile(const navidog::ConnectionProfile& p){
     text_["hiveKrb5Config"]->setText(p.hiveKrb5Config);
     select_["iotdbModel"]->setCurrentIndex(p.iotdbTable?1:0);
     select_["cassandraConsistency"]->setCurrentText(p.cassandraConsistency.isEmpty()?"LOCAL_ONE":p.cassandraConsistency);
+    select_["sqlServerOdbcDriver"]->setCurrentIndex(int(p.advanced.sqlServerOdbcDriver));
     kind_=p.driver;const auto& a=p.advanced;const auto& s=p.ssl;const auto& t=p.ssh;const auto& h=p.http;
     number_["connectTimeout"]->setValue(a.connectTimeout);number_["readTimeout"]->setValue(qMax(1,a.readTimeout));number_["writeTimeout"]->setValue(qMax(1,a.writeTimeout));number_["keepAliveSeconds"]->setValue(a.keepAliveSeconds);number_["maxSessions"]->setValue(qMax(1,a.maxSessions));
     check_["keepAlive"]->setChecked(a.keepAlive);check_["readTimeoutEnabled"]->setChecked(a.readTimeout>0);check_["writeTimeoutEnabled"]->setChecked(a.writeTimeout>0);check_["compression"]->setChecked(a.compression);check_["autoConnect"]->setChecked(a.autoConnect);check_["limitSessions"]->setChecked(a.maxSessions>0);check_["useSocket"]->setChecked(!a.socketFile.isEmpty());text_["socket"]->setText(a.socketFile);text_["applicationName"]->setText(a.applicationName);initialSql_->setPlainText(a.initialSql);
     updateKind(p.driver);select_["charset"]->setCurrentText(navidog::connectionCharset(p));
     text_["databendWarehouse"]->setText(p.databendWarehouse);
+    text_["bigQueryLocation"]->setText(p.bigQueryLocation);
+    text_["bigQueryMaxBilled"]->setText(p.bigQueryMaxBilled);
     text_["cnosTenant"]->setText(p.cnosTenant);
     text_["tdWsLibrary"]->setText(p.tdWsLibrary);
     select_["kafkaSasl"]->setCurrentText(p.kafkaSasl.isEmpty()?"PLAIN":p.kafkaSasl);
@@ -105,13 +112,17 @@ void ConnectionOptionsEditor::setProfile(const navidog::ConnectionProfile& p){
 void ConnectionOptionsEditor::apply(navidog::ConnectionProfile& p)const {
     p.jdbcDriverJar=navidog::usesJdbcDriver(kind_)?text_["jdbcDriverJar"]->text().trimmed():QString{};
     p.cacheJava=kind_==navidog::DatabaseKind::Cache?text_["cacheJava"]->text().trimmed():QString{};
+    p.bigQueryLocation=kind_==K::BigQuery?text_["bigQueryLocation"]->text().trimmed():QString{};
+    p.bigQueryMaxBilled=kind_==K::BigQuery?text_["bigQueryMaxBilled"]->text().trimmed():QString{};
     p.hiveHttpPath=navidog::isHiveThrift(kind_)?text_["hiveHttpPath"]->text().trimmed():QString{};
     p.hivePrincipal=navidog::isHiveThrift(kind_)?text_["hivePrincipal"]->text().trimmed():QString{};
     p.hiveJava=navidog::isHiveThrift(kind_)?text_["hiveJava"]->text().trimmed():QString{};
     p.hiveKrb5Config=navidog::isHiveThrift(kind_)?text_["hiveKrb5Config"]->text().trimmed():QString{};
     p.iotdbTable=kind_==K::IoTDb && select_["iotdbModel"]->currentIndex()==1;
     p.cassandraConsistency=kind_==K::Cassandra?select_["cassandraConsistency"]->currentText():QString{};
-    auto& a=p.advanced;a.connectTimeout=number_["connectTimeout"]->value();a.readTimeout=check_["readTimeoutEnabled"]->isChecked()?number_["readTimeout"]->value():0;a.writeTimeout=check_["writeTimeoutEnabled"]->isChecked()?number_["writeTimeout"]->value():0;a.keepAlive=check_["keepAlive"]->isChecked();a.keepAliveSeconds=number_["keepAliveSeconds"]->value();a.maxSessions=check_["limitSessions"]->isChecked()?number_["maxSessions"]->value():0;a.compression=check_["compression"]->isChecked();a.autoConnect=check_["autoConnect"]->isChecked();auto charset=select_["charset"]->currentText();if(!a.charset.isEmpty() || charset!=navidog::connectionCharset(p))a.charset=charset;a.socketFile=check_["useSocket"]->isChecked()?text_["socket"]->text().trimmed():QString{};a.applicationName=text_["applicationName"]->text();a.initialSql=initialSql_->toPlainText();
+    auto& a=p.advanced;
+    a.sqlServerOdbcDriver=kind_==K::SQLServer?navidog::SqlServerOdbcDriver(select_["sqlServerOdbcDriver"]->currentIndex()):navidog::SqlServerOdbcDriver::Automatic;
+    a.connectTimeout=number_["connectTimeout"]->value();a.readTimeout=check_["readTimeoutEnabled"]->isChecked()?number_["readTimeout"]->value():0;a.writeTimeout=check_["writeTimeoutEnabled"]->isChecked()?number_["writeTimeout"]->value():0;a.keepAlive=check_["keepAlive"]->isChecked();a.keepAliveSeconds=number_["keepAliveSeconds"]->value();a.maxSessions=check_["limitSessions"]->isChecked()?number_["maxSessions"]->value():0;a.compression=check_["compression"]->isChecked();a.autoConnect=check_["autoConnect"]->isChecked();auto charset=select_["charset"]->currentText();if(!a.charset.isEmpty() || charset!=navidog::connectionCharset(p))a.charset=charset;a.socketFile=check_["useSocket"]->isChecked()?text_["socket"]->text().trimmed():QString{};a.applicationName=text_["applicationName"]->text();a.initialSql=initialSql_->toPlainText();
     p.tdWsLibrary=kind_==K::Tdengine?text_["tdWsLibrary"]->text().trimmed():QString{};
     p.cnosTenant=kind_==K::CnosDb?text_["cnosTenant"]->text().trimmed():QString{};
     p.kafkaSasl=kind_==K::Kafka?select_["kafkaSasl"]->currentText():QString{};
@@ -138,6 +149,9 @@ void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
     visible(advancedForm,select_["kafkaSasl"],kind==K::Kafka);
     visible(advancedForm,rows_["jdbcDriverJar"],navidog::usesJdbcDriver(kind));
     visible(advancedForm,rows_["cacheJava"],kind==K::Cache);
+    visible(advancedForm,text_["bigQueryLocation"],kind==K::BigQuery);
+    visible(advancedForm,text_["bigQueryMaxBilled"],kind==K::BigQuery);
+    visible(advancedForm,select_["sqlServerOdbcDriver"],kind==K::SQLServer);
     visible(advancedForm,text_["hiveHttpPath"],navidog::isHiveThrift(kind));
     visible(advancedForm,text_["hivePrincipal"],navidog::isHiveThrift(kind));
     visible(advancedForm,rows_["hiveJava"],navidog::isHiveThrift(kind));
@@ -154,7 +168,7 @@ void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
     visible(ssl,text_["damengKeystorePassword"],dameng);
     visible(ssl,check_["saveDamengKeystorePassword"],dameng);
     visible(ssl,rows_["damengTlsHelp"],dameng);
-    const bool httpVerification = kind==K::Neo4j || kind==K::Cassandra || kind==K::RabbitMq || kind==K::Databend || kind==K::CnosDb || navidog::isEtcd(kind) || navidog::isTrinoFamily(kind);
+    const bool httpVerification = kind==K::BigQuery || kind==K::Neo4j || kind==K::Cassandra || kind==K::RabbitMq || kind==K::Databend || kind==K::CnosDb || navidog::isEtcd(kind) || navidog::isTrinoFamily(kind);
     if (auto* label=qobject_cast<QLabel*>(ssl->labelForField(rows_["sslCA"])))
         label->setText(navidog::isTrinoFamily(kind)?"Java 信任库：":"CA 证书：");
     visible(ssl,select_["sslVerification"],!dameng && !spanner && !httpVerification && kind!=K::Kafka && kind!=K::Tdengine && kind!=K::Cassandra);

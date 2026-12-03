@@ -12,6 +12,11 @@
 #include <algorithm>
 #include <stdexcept>
 namespace navidog {
+CatalogResult Database::nativeCatalog(const CatalogNode&,const Cancellation&) {
+  CatalogResult out;
+  out.error = "此驱动没有原生对象目录";
+  return out;
+}
 namespace {
 QString sqlLiteral(QString s, const ConnectionProfile &p) {
   if (navidog::isMySqlFamily(p.driver))
@@ -620,7 +625,7 @@ QString quoteIdentifier(QString name, navidog::DatabaseKind driver) {
     name.replace("]", "]]");
     return "[" + name + "]";
   }
-  auto q = (navidog::isMySqlFamily(driver) || isAnalyticalMySql(driver) || driver == DatabaseKind::ClickHouse || driver == DatabaseKind::Databend || driver == DatabaseKind::Tdengine || driver == DatabaseKind::Neo4j || driver == DatabaseKind::Spanner || isHiveThrift(driver)) ? QString("`") : QString("\"");
+  auto q = (navidog::isMySqlFamily(driver) || isAnalyticalMySql(driver) || driver == DatabaseKind::ClickHouse || driver == DatabaseKind::Databend || driver == DatabaseKind::Tdengine || driver == DatabaseKind::Neo4j || driver == DatabaseKind::Spanner || driver == DatabaseKind::BigQuery || isHiveThrift(driver)) ? QString("`") : QString("\"");
   name.replace(q, q + q);
   return q + name + q;
 }
@@ -640,6 +645,10 @@ static QString qualified(const ConnectionProfile &p, const CatalogNode &node) {
 QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   if (p.driver == DatabaseKind::RabbitMq) return rabbitMqCommand(node);
   if (isEtcd(p.driver)) return etcdCommand(node);
+  if (p.driver == DatabaseKind::BigQuery) {
+    const auto qualified = p.database.section('.',0,0)+'.'+node.schema+'.'+node.object;
+    return "SELECT * FROM " + quoteIdentifier(qualified,p.driver) + " LIMIT 100";
+  }
   if (p.driver == DatabaseKind::RocketMq) return rocketMqCommand(node);
   if (p.driver == DatabaseKind::Kafka) return kafkaCommand(node);
   if (p.driver == DatabaseKind::ZooKeeper) return zooCommand("get",node.object);
@@ -782,6 +791,7 @@ CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
   if (p.driver == DatabaseKind::RabbitMq) return loadRabbitMqCatalog(db, n, cancel);
   if (isEtcd(p.driver)) return loadEtcdCatalog(db, p, n, cancel);
   if (p.driver == DatabaseKind::RocketMq) return loadRocketMqCatalog(db,n,cancel);
+  if (p.driver == DatabaseKind::BigQuery) return db.nativeCatalog(n,cancel);
   if (p.driver == DatabaseKind::Kafka) return loadKafkaCatalog(db,n,cancel);
   if (p.driver == DatabaseKind::Neo4j) return loadNeo4jCatalog(db,n,cancel);
   if (p.driver == DatabaseKind::IoTDb) return loadIoTDbCatalog(db,p,n,cancel);

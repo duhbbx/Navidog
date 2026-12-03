@@ -4,6 +4,8 @@
 #include <stdexcept>
 
 namespace navidog {
+struct CatalogNode;
+struct CatalogResult;
 enum class JdbcMetadata : quint8 { Schemas, Tables, Columns, PrimaryKeys, Functions, Procedures, CurrentSchema };
 
 class Database {
@@ -29,6 +31,7 @@ public:
         throw std::runtime_error("此驱动不支持客户端 Schema 切换");
     }
     virtual QueryResult transaction(TransactionAction,const Cancellation&);
+    virtual CatalogResult nativeCatalog(const CatalogNode&,const Cancellation&);
     virtual QueryResult jdbcMetadata(JdbcMetadata, const QString&, const QString&, QueryLimits, const Cancellation&) {
         throw std::runtime_error("此驱动未提供 JDBC 元数据");
     }
