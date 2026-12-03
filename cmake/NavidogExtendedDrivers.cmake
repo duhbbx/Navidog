@@ -1,8 +1,30 @@
 option(NAVIDOG_WITH_CLICKHOUSE "Build the official ClickHouse C++ adapter" OFF)
+set(NAVIDOG_FIREBIRD_ROOT "" CACHE PATH "Firebird 5 client SDK folder")
 set(NAVIDOG_DUCKDB_ROOT "" CACHE PATH "DuckDB official C SDK folder")
 set(NAVIDOG_MONGOC_ROOT "" CACHE PATH "MongoDB official C SDK CMake prefix")
 if(NAVIDOG_WIN7 OR NAVIDOG_HARMONYOS)
     return()
+endif()
+
+if(NAVIDOG_FIREBIRD_ROOT)
+    find_path(NAVIDOG_FIREBIRD_INCLUDE ibase.h HINTS "${NAVIDOG_FIREBIRD_ROOT}"
+              PATH_SUFFIXES include include/firebird Headers NO_DEFAULT_PATH REQUIRED)
+    find_library(NAVIDOG_FIREBIRD_LIBRARY NAMES fbclient Firebird HINTS "${NAVIDOG_FIREBIRD_ROOT}"
+                 PATH_SUFFIXES lib Libraries NO_DEFAULT_PATH REQUIRED)
+    set(navidog_firebird_link_library "${NAVIDOG_FIREBIRD_LIBRARY}")
+    if(APPLE AND EXISTS "${NAVIDOG_FIREBIRD_ROOT}/Resources/plugins/libSrp.dylib")
+        execute_process(COMMAND bash "${CMAKE_SOURCE_DIR}/scripts/stage-firebird-macos.sh"
+                        "${NAVIDOG_FIREBIRD_ROOT}/Resources" "${CMAKE_BINARY_DIR}/firebird"
+                        COMMAND_ERROR_IS_FATAL ANY OUTPUT_QUIET)
+        set(navidog_firebird_link_library "${CMAKE_BINARY_DIR}/firebird/lib/libfbclient.dylib")
+        target_link_options(navidog_core INTERFACE
+            "LINKER:-rpath,@executable_path/../Frameworks"
+            "LINKER:-rpath,${CMAKE_BINARY_DIR}")
+    endif()
+    target_sources(navidog_core PRIVATE src/drivers/firebird.cpp)
+    target_include_directories(navidog_core PRIVATE "${NAVIDOG_FIREBIRD_INCLUDE}")
+    target_link_libraries(navidog_core PRIVATE "${navidog_firebird_link_library}")
+    target_compile_definitions(navidog_core PRIVATE NAVIDOG_HAS_FIREBIRD=1)
 endif()
 
 if(NAVIDOG_DUCKDB_ROOT)

@@ -72,9 +72,9 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
             return {A::NewTable,A::Separator,A::Refresh,A::CopyName};
         if(isRoutineObject(kind) && driver==DatabaseKind::OpenGauss)
             return {A::Definition,A::DebugSource,A::NewQuery,A::CopyName};
-        if(QStringList{"index","constraint","function","procedure"}.contains(kind))
+        if(QStringList{"index","constraint","function","procedure","sequence"}.contains(kind))
             return {A::Definition,A::NewQuery,A::CopyName};
-        if(QStringList{"tables","views","columns","indexes","constraints","functions","procedures"}.contains(kind))
+        if(QStringList{"tables","views","columns","indexes","constraints","functions","procedures","sequences"}.contains(kind))
             return {A::Refresh,A::CopyName};
         return {A::CopyName};
     }

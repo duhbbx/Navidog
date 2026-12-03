@@ -5,6 +5,7 @@ namespace navidog {
 namespace {
 using K=DatabaseKind; using V=DatabaseVersion;
 constexpr VersionInfo versions[]{
+    {V::Firebird5,K::Firebird,"firebird5","Firebird 5.x"},
     {V::DuckDb1,K::DuckDb,"duckdb1","DuckDB 1.x"},
     {V::DuckDb2,K::DuckDb,"duckdb2","DuckDB 2.x"},
     {V::ClickHouse25,K::ClickHouse,"clickhouse25","ClickHouse 25.x"},
@@ -64,10 +65,11 @@ constexpr VersionInfo versions[]{
     {V::SQLServer2014,K::SQLServer,"sqlserver2014","SQL Server 2014"},{V::SQLServer2016,K::SQLServer,"sqlserver2016","SQL Server 2016"},
     {V::SQLServer2017,K::SQLServer,"sqlserver2017","SQL Server 2017"},{V::SQLServer2019,K::SQLServer,"sqlserver2019","SQL Server 2019"},
     {V::SQLServer2022,K::SQLServer,"sqlserver2022","SQL Server 2022"},{V::SQLServer2025,K::SQLServer,"sqlserver2025","SQL Server 2025"}};
-constexpr std::array kinds{K::SQLite,K::MySQL,K::PostgreSQL,K::Oracle,K::OceanBase,K::SQLServer,K::MariaDB,K::TiDB,K::OceanBaseOracle,K::Dameng,K::H2,K::Kingbase,K::UxDb,K::Redis,K::PolarDbMySql,K::PolarDbPostgres,K::GaussDb,K::Db2,K::DuckDb,K::ClickHouse,K::OpenGauss,K::MongoDb,K::Doris,K::StarRocks,K::CockroachDb,K::YugabyteDb};
+constexpr std::array kinds{K::SQLite,K::MySQL,K::PostgreSQL,K::Oracle,K::OceanBase,K::SQLServer,K::MariaDB,K::TiDB,K::OceanBaseOracle,K::Dameng,K::H2,K::Kingbase,K::UxDb,K::Redis,K::PolarDbMySql,K::PolarDbPostgres,K::GaussDb,K::Db2,K::DuckDb,K::ClickHouse,K::OpenGauss,K::MongoDb,K::Doris,K::StarRocks,K::CockroachDb,K::YugabyteDb,K::Firebird};
 }
 QString databaseKindKey(K kind) {
     switch(kind) {
+    case K::Firebird:return "firebird";
     case K::DuckDb:return "duckdb";
     case K::ClickHouse:return "clickhouse";
     case K::OpenGauss:return "opengauss";
@@ -92,6 +94,7 @@ QString databaseKindKey(K kind) {
 }
 QString databaseKindName(K kind) {
     switch(kind) {
+    case K::Firebird:return "Firebird";
     case K::DuckDb:return "DuckDB";
     case K::ClickHouse:return "ClickHouse";
     case K::OpenGauss:return "openGauss";
@@ -191,6 +194,7 @@ V detectVersion(K kind,const QString& raw) {
     if(!match.hasMatch()) return V::Unknown;
     int major=match.captured(1).toInt(), minor=match.captured(2).toInt();
     switch(kind) {
+    case K::Firebird:return major==5 ? V::Firebird5 : V::Unknown;
     case K::DuckDb:return major==1 ? V::DuckDb1 : major==2 ? V::DuckDb2 : V::Unknown;
     case K::ClickHouse:return major==25 ? V::ClickHouse25 : major==26 ? V::ClickHouse26 : V::Unknown;
     case K::OpenGauss:return major==5 ? V::OpenGauss5 : major==6 ? V::OpenGauss6 : major==7 ? V::OpenGauss7 : V::Unknown;

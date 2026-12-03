@@ -133,6 +133,9 @@ QVector<DriverEntry> driverEntries() {
             }
         }
         switch (info.id) {
+        case DatabaseKind::Firebird:
+            entry.vendorUrl = QUrl("https://www.firebirdsql.org/en/server-packages/");
+            break;
         case DatabaseKind::Oracle:
             entry.transport = "OCI";
             entry.vendorUrl = QUrl("https://www.oracle.com/database/technologies/instant-client/downloads.html");

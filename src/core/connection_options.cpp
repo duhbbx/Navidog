@@ -1,3 +1,4 @@
+#include <QHostAddress>
 #include "navidog/driver_packages.hpp"
 #include "navidog/connection_options.hpp"
 #include "navidog/types.hpp"
@@ -35,6 +36,16 @@ void validateConnectionOptions(const ConnectionProfile& p){
             fail("校验证书时需要提供 CA 证书文件");
         if(p.tls && (!p.ssl.serverName.isEmpty() || (p.ssh.enabled && p.ssl.verification==SslVerification::Identity)))
             fail("OceanBase Connector/C 当前仅支持对直连主机验证证书身份");
+    }
+    if (p.driver == DatabaseKind::Firebird) {
+        static const QRegularExpression hostName(R"(^[A-Za-z0-9._-]+$)");
+        if ((!hostName.match(p.host).hasMatch() && QHostAddress(p.host).isNull()) || p.port < 1 || p.port > 65535)
+            fail("Firebird 主机或端口无效");
+        if (p.database.isEmpty() || p.database.contains(QRegularExpression("[\\x00-\\x1f?#]")))
+            fail("请填写 Firebird 服务端数据库别名或文件路径");
+        if (p.user.isEmpty()) fail("请填写 Firebird 用户名");
+        if (p.tls) fail("Firebird 使用原生 WireCrypt 加密");
+        if (!p.advanced.socketFile.isEmpty()) fail("Firebird 使用远程 TCP 连接");
     }
     if (p.driver==DatabaseKind::DuckDb) {
         if (!QFileInfo(p.database).isFile()) fail("请选择已存在的 DuckDB 文件");

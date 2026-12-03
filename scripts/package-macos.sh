@@ -34,6 +34,17 @@ if [[ -d /opt/homebrew/opt/qtsvg/lib ]]; then
   deploy_args+=("-libpath=/opt/homebrew/opt/qtsvg/lib")
 fi
 other_binaries=()
+navidog_binary="$stage_dir/Contents/MacOS/navidog"
+if [[ -f "$build_dir/firebird/lib/libfbclient.dylib" ]] &&
+   otool -L "$navidog_binary" | grep -Fq '@rpath/firebird/lib/libfbclient.dylib'; then
+  ditto "$build_dir/firebird" "$stage_dir/Contents/Frameworks/firebird"
+  build_rpath="$(cd "$build_dir" && pwd -P)"
+  for rpath in "$build_rpath" "$build_rpath/firebird/lib"; do
+    if otool -l "$navidog_binary" | grep -F "path $rpath " >/dev/null; then
+      install_name_tool -delete_rpath "$rpath" "$navidog_binary"
+    fi
+  done
+fi
 obclient="$stage_dir/Contents/Frameworks/libnavidog-obclient.dylib"
 if [[ -f "$obclient" ]]; then
   install_name_tool -id "@loader_path/libnavidog-obclient.dylib" "$obclient"

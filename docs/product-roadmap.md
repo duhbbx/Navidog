@@ -44,7 +44,7 @@
 | 神通 OSCAR | 厂商 JDBC | URL、标识符大小写、LOB 和对象定义 |
 | 崖山 YashanDB | 厂商 JDBC | 服务、schema、NUMBER、LOB 和 Oracle 兼容 SQL |
 | 虚谷 XuguDB | 厂商 JDBC | URL、分页、对象目录和驱动授权 |
-| Firebird | Jaybird（JDBC），后续评估官方客户端库 | 服务端/文件路径、字符集、生成器和事务 |
+| Firebird | 官方 fbclient，远程 TCP 与 WireCrypt | 服务端别名或路径、UTF-8、生成器、事务、参数、BLOB 与取消 |
 | Microsoft Access | 评估 UCanAccess 和 Windows ACE ODBC | MDB/ACCDB 文件、只读浏览、日期/货币字段和锁。写入在副本上单独验收 |
 | IBM Informix | 厂商 JDBC | 实例名、DB_LOCALE、系统目录、SERIAL 与事务 |
 | InterSystems IRIS | 厂商 JDBC | namespace、SQL schema、行类型和元数据权限 |

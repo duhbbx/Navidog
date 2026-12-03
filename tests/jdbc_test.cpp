@@ -15,6 +15,12 @@
 #include "navidog/ssh_tunnel.hpp"
 #include "navidog/scheduled_jobs.hpp"
 #include <QJsonDocument>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QFileInfo>
+#include <QProcess>
+#include <QRegularExpression>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QUuid>
@@ -428,6 +434,98 @@ private slots:
         } catch (const std::exception& error) {
             QFAIL(error.what());
         }
+    }
+
+    void h2TcpConnection() {
+        const auto jar = qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_JAR");
+        if (jar.isEmpty()) QSKIP("Set NAVIDOG_JDBC_TEST_H2_JAR for an owned H2 fixture");
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto password = QUuid::createUuid().toString(QUuid::Id128);
+        const auto token = cancellation();
+        const JdbcConnectionSpec setup{jar, "org.h2.Driver", "jdbc:h2:file:" + directory.filePath("owned"),
+            {{"user", "sa"}, {"password", password}}, sql::Dialect::SQLite, 5, 5};
+        const auto initialized = connectJdbc(setup)->execute("CREATE TABLE NDG_TCP (ID BIGINT PRIMARY KEY)", {}, token);
+        QVERIFY2(initialized.error.isEmpty(), qPrintable(initialized.error));
+
+        QProcess server;
+        server.setProcessChannelMode(QProcess::MergedChannels);
+        server.start(qEnvironmentVariable("NAVIDOG_JAVA", "java"),
+            {"-Dh2.bindAddress=127.0.0.1", "-cp", jar, "org.h2.tools.Server",
+             "-tcp", "-tcpPort", "0", "-ifExists", "-baseDir", directory.path()});
+        QVERIFY2(server.waitForStarted(5000), qPrintable(server.errorString()));
+        const auto stop = qScopeGuard([&] {
+            server.terminate();
+            if (!server.waitForFinished(3000)) {
+                server.kill();
+                server.waitForFinished();
+            }
+        });
+        const QRegularExpression address(R"(tcp://(?:localhost|127[.]0[.]0[.]1):([0-9]+))");
+        QByteArray startup;
+        QRegularExpressionMatch listening;
+        QElapsedTimer deadline;
+        deadline.start();
+        while (deadline.elapsed() < 5000 && server.state() != QProcess::NotRunning) {
+            server.waitForReadyRead(250);
+            startup += server.readAll();
+            listening = address.match(QString::fromUtf8(startup));
+            if (listening.hasMatch()) break;
+        }
+        QVERIFY2(listening.hasMatch(), startup.constData());
+
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::H2;
+        profile.host = "127.0.0.1";
+        profile.port = listening.captured(1).toInt();
+        profile.database = "./owned";
+        profile.jdbcDriverJar = jar;
+        profile.tls = false;
+        profile.user = "sa";
+        profile.password = password;
+        auto db = connectDatabase(profile);
+        const auto inserted = db->execute("INSERT INTO PUBLIC.NDG_TCP VALUES (42)", {}, token);
+        QVERIFY2(inserted.error.isEmpty(), qPrintable(inserted.error));
+        const auto read = db->execute("SELECT ID FROM PUBLIC.NDG_TCP", {}, token);
+        QVERIFY2(read.error.isEmpty(), qPrintable(read.error));
+        QCOMPARE(read.rows.value(0).value(0).toInt(), 42);
+        const auto catalog = loadCatalog(*db, profile, {"tables", "表", profile.database, "PUBLIC"}, token);
+        QCOMPARE(catalog.nodes.value(0).name, QString("NDG_TCP"));
+    }
+
+    void h2OwnedFileMigration() {
+        const auto oldJar = qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_1X_JAR");
+        const auto newJar = qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_JAR");
+        if (oldJar.isEmpty() || newJar.isEmpty()) QSKIP("Set both H2 JARs for the owned 1.x to 2.x migration fixture");
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto token = cancellation();
+        const auto sourcePath = directory.filePath("old");
+        const auto copiedPath = directory.filePath("copy");
+        const auto script = QFileInfo(directory.filePath("export.sql")).absoluteFilePath().replace("'", "''");
+        const auto spec = [](const QString &jar, const QString &path) {
+            return JdbcConnectionSpec{jar, "org.h2.Driver", "jdbc:h2:file:" + path,
+                {{"user", "sa"}}, sql::Dialect::SQLite, 5, 5};
+        };
+        {
+            auto db = connectJdbc(spec(oldJar, sourcePath));
+            auto run = [&](const QString &sql) {
+                const auto result = db->execute(sql, {}, token);
+                if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+            };
+            run("CREATE TABLE SAMPLE (ID INTEGER PRIMARY KEY, AMOUNT DECIMAL(20,4))");
+            run("INSERT INTO SAMPLE VALUES (1, 9007199254740991.4321)");
+        }
+        QVERIFY(QFile::copy(sourcePath + ".mv.db", copiedPath + ".mv.db"));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, connectJdbc(spec(newJar, copiedPath)));
+        const auto exported = connectJdbc(spec(oldJar, copiedPath))->execute("SCRIPT TO '" + script + "'", {}, token);
+        QVERIFY2(exported.error.isEmpty(), qPrintable(exported.error));
+        auto migrated = connectJdbc(spec(newJar, directory.filePath("migrated")));
+        const auto imported = migrated->execute("RUNSCRIPT FROM '" + script + "' FROM_1X", {}, token);
+        QVERIFY2(imported.error.isEmpty(), qPrintable(imported.error));
+        const auto read = migrated->execute("SELECT CAST(AMOUNT AS VARCHAR) FROM SAMPLE WHERE ID = 1", {}, token);
+        QVERIFY2(read.error.isEmpty(), qPrintable(read.error));
+        QCOMPARE(read.rows.value(0).value(0).toString(), QString("9007199254740991.4321"));
     }
 
     void genericH2Integration() {

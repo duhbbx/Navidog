@@ -461,6 +461,7 @@ std::unique_ptr<Database> connectRedis(const ConnectionProfile&);
 bool redisDriverAvailable();
 #endif
 #ifdef NAVIDOG_HAS_DUCKDB
+QString duckDbClientVersion();
 std::unique_ptr<Database> connectDuckDb(const ConnectionProfile&);
 #endif
 #ifdef NAVIDOG_HAS_CLICKHOUSE
@@ -469,8 +470,14 @@ std::unique_ptr<Database> connectClickHouse(const ConnectionProfile&);
 #ifdef NAVIDOG_HAS_MONGODB
 std::unique_ptr<Database> connectMongoDb(const ConnectionProfile&);
 #endif
+#ifdef NAVIDOG_HAS_FIREBIRD
+std::unique_ptr<Database> connectFirebird(const ConnectionProfile&);
+#endif
 QVector<DatabaseKind> availableDrivers() {
     QVector<DatabaseKind> out{DatabaseKind::SQLite};
+#ifdef NAVIDOG_HAS_FIREBIRD
+    out << DatabaseKind::Firebird;
+#endif
 #ifdef NAVIDOG_HAS_DUCKDB
     out << DatabaseKind::DuckDb;
 #endif
@@ -508,6 +515,7 @@ QVector<DatabaseKind> availableDrivers() {
 QVector<DriverInfo> driverRegistry() {
     auto compiled = availableDrivers();
     QVector<DriverInfo> drivers{
+        {DatabaseKind::Firebird, "Firebird", "Firebird 官方 fbclient · WireCrypt", {}, false, 3050},
         {DatabaseKind::DuckDb, "DuckDB", "DuckDB 官方 C API", {}, false, 0},
         {DatabaseKind::ClickHouse, "ClickHouse", "ClickHouse 官方 C++", {}, false, 9000},
         {DatabaseKind::OpenGauss, "openGauss", "openGauss 官方 JDBC", {}, false, 5432},
@@ -543,6 +551,9 @@ QVector<DriverInfo> driverRegistry() {
                 : (jdbcBridgeSupported() ? "请在驱动与运行时安装 Java 25" : "此构建未包含 JDBC 连接组件");
         if (driver.id == DatabaseKind::Redis && managedRedisSupported())
             driver.status = driver.ready ? "原生驱动已就绪" : "通过驱动与运行时下载安装";
+#ifdef NAVIDOG_HAS_DUCKDB
+        if (driver.id == DatabaseKind::DuckDb) driver.status = "原生库 " + duckDbClientVersion();
+#endif
         if (driver.id == DatabaseKind::Oracle && driver.ready) driver.status = "需要 Oracle Instant Client（运行时检查）";
 #ifdef NAVIDOG_HAS_SQLSERVER
         if (driver.id == DatabaseKind::SQLServer && driver.ready) {
@@ -556,6 +567,9 @@ QVector<DriverInfo> driverRegistry() {
 namespace {
 std::unique_ptr<Database> connectDirect(const ConnectionProfile& p,bool isolatedProcess=false) {
     if (p.driver == DatabaseKind::SQLite) return std::make_unique<SQLiteDatabase>(p);
+#ifdef NAVIDOG_HAS_FIREBIRD
+    if (p.driver == DatabaseKind::Firebird) return connectFirebird(p);
+#endif
 #ifdef NAVIDOG_HAS_DUCKDB
     if (p.driver == DatabaseKind::DuckDb) return connectDuckDb(p);
 #endif
