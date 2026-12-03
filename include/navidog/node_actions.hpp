@@ -4,8 +4,9 @@
 #include "database_tools.hpp"
 #include "source_design.hpp"
 #include "object_management.hpp"
+#include "mysql_accounts.hpp"
 namespace navidog {
-enum class NodeAction { GenerateSql, Separator, NewConnection, DuplicateConnection, NewGroup, Connect, Disconnect, EditConnection, RenameConnection, MoveConnection, DeleteConnection, RenameGroup, DeleteGroup, OpenDatabase, CloseDatabase, NewDatabase, NewSchema, DropNamespace, NamespaceProperties, EditDatabase, DatabaseConsole, RunDatabaseSqlFile, DumpDatabaseSql, DatabaseDictionary, SearchDatabase, NewQuery, NewTable, AlterTable, Refresh, CopyName, Preview, Definition, FastOpen, RenameTable, DropTable, DeleteRows, TruncateTable, CopyTable, ImportTable, ExportTable, DumpTable, Dictionary, MaintainTable, CopyTableReference, PasteTable, TablePermissions, GenerateTableData, TableModel, TableBI, ShareTable, ManageTableGroup, TableViews, RenameTableGroup, DeleteTableGroup, NewTableChild, EditTableChild, DeleteTableChild, EnableTableChild, DisableTableChild, NewSource, NewSourceList, EditSource, DropSource, DropCascade, CompileObject, RenameObject, ObjectProperties, DebugSource, CallSource, MongoCreateCollection, MongoInsertDocument, MongoCreateIndex, MongoDropIndex, MongoDropCollection, ImportConnections, ExportConnection };
+enum class NodeAction { GenerateSql, Separator, NewConnection, DuplicateConnection, NewGroup, ServerAccounts, Connect, Disconnect, EditConnection, RenameConnection, MoveConnection, DeleteConnection, RenameGroup, DeleteGroup, OpenDatabase, CloseDatabase, NewDatabase, NewSchema, DropNamespace, NamespaceProperties, EditDatabase, DatabaseConsole, RunDatabaseSqlFile, DumpDatabaseSql, DatabaseDictionary, SearchDatabase, NewQuery, NewTable, AlterTable, Refresh, CopyName, Preview, Definition, FastOpen, RenameTable, DropTable, DeleteRows, TruncateTable, CopyTable, ImportTable, ExportTable, DumpTable, Dictionary, MaintainTable, CopyTableReference, PasteTable, TablePermissions, GenerateTableData, TableModel, TableBI, ShareTable, ManageTableGroup, TableViews, RenameTableGroup, DeleteTableGroup, NewTableChild, EditTableChild, DeleteTableChild, EnableTableChild, DisableTableChild, NewSource, NewSourceList, EditSource, DropSource, DropCascade, CompileObject, RenameObject, ObjectProperties, DebugSource, CallSource, MongoCreateCollection, MongoInsertDocument, MongoCreateIndex, MongoDropIndex, MongoDropCollection, ImportConnections, ExportConnection };
 inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,DatabaseKind driver=DatabaseKind::Unknown) {
     using A=NodeAction;
     const auto details = [&](QVector<A> actions) {
@@ -19,6 +20,7 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
         if(supportsNamespace(driver,NamespaceKind::Database))a<<A::NewDatabase;
         if(driver==DatabaseKind::Oracle || driver==DatabaseKind::DuckDb || driver==DatabaseKind::OpenGauss)a<<A::NewSchema;
         a<<A::NewQuery;
+        if(supportsMySqlAccountWorkbench(driver))a<<A::ServerAccounts;
         if(driver!=DatabaseKind::Unknown && !isCommandDatabase(driver))a<<A::SearchDatabase;
         return a<<A::Separator<<A::MoveConnection<<A::Separator<<A::Refresh;
     }

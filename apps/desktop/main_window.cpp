@@ -1,6 +1,7 @@
 #include "driver_manager_dialog.hpp"
 #include "navidog/database_sql.hpp"
 #include "main_window.hpp"
+#include "mysql_accounts_pane.hpp"
 #include "export_paths.hpp"
 #include "application_help.hpp"
 #include "components.hpp"
@@ -2081,6 +2082,9 @@ void MainWindow::restoreSession() {
                 openDatabaseSearch(id, scope);
             else
                 openDatabaseConsole(id, scope);
+        } else if (kind == "mysqlAccounts") {
+            if (auto *pane = openMySqlAccounts(id, false))
+                pane->restoreState(q);
         } else if (kind == "objects") {
             auto p = *std::find_if(profiles_.begin(), profiles_.end(),
                                    [&](const auto &p) { return p.id == id; });
