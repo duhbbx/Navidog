@@ -643,6 +643,7 @@ static QString qualified(const ConnectionProfile &p, const CatalogNode &node) {
   return quoted.join('.');
 }
 QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
+  if (isHttpMetadataService(p.driver)) return R"({"operation":"info"})";
   if (p.driver == DatabaseKind::RabbitMq) return rabbitMqCommand(node);
   if (isEtcd(p.driver)) return etcdCommand(node);
   if (p.driver == DatabaseKind::BigQuery) {
@@ -799,7 +800,7 @@ CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
   if (p.driver == DatabaseKind::RabbitMq) return loadRabbitMqCatalog(db, n, cancel);
   if (isEtcd(p.driver)) return loadEtcdCatalog(db, p, n, cancel);
   if (p.driver == DatabaseKind::RocketMq) return loadRocketMqCatalog(db,n,cancel);
-  if (p.driver == DatabaseKind::BigQuery || p.driver == DatabaseKind::NebulaGraph) return db.nativeCatalog(n,cancel);
+  if (p.driver == DatabaseKind::BigQuery || p.driver == DatabaseKind::NebulaGraph || isHttpMetadataService(p.driver)) return db.nativeCatalog(n,cancel);
   if (p.driver == DatabaseKind::Kafka) return loadKafkaCatalog(db,n,cancel);
   if (p.driver == DatabaseKind::Neo4j) return loadNeo4jCatalog(db,n,cancel);
   if (p.driver == DatabaseKind::IoTDb) return loadIoTDbCatalog(db,p,n,cancel);

@@ -1,6 +1,7 @@
 #include "navidog/driver_packages.hpp"
 #include "navidog/database_sql.hpp"
 #include "navidog/database.hpp"
+#include "navidog/http_services.hpp"
 #include "navidog/catalog.hpp"
 #include "navidog/credentials.hpp"
 #include "navidog/ssh_tunnel.hpp"
@@ -507,6 +508,7 @@ std::unique_ptr<Database> connectZooKeeper(const ConnectionProfile&);
 QVector<DatabaseKind> availableDrivers() {
     QVector<DatabaseKind> out{DatabaseKind::SQLite, DatabaseKind::RabbitMq, DatabaseKind::Etcd, DatabaseKind::EtcdV2, DatabaseKind::Databend, DatabaseKind::CnosDb, DatabaseKind::BigQuery};
     if (nebulaWorkerAvailable()) out << DatabaseKind::NebulaGraph;
+    for (const auto &service : httpServiceInfos()) out << service.kind;
 #ifdef NAVIDOG_HAS_ROCKETMQ
     out << DatabaseKind::RocketMq;
 #endif
@@ -623,6 +625,8 @@ QVector<DriverInfo> driverRegistry() {
         {DatabaseKind::Db2, "IBM Db2", "IBM JCC Type 4 JDBC", {}, false, 50000},
         {DatabaseKind::PolarDbMySql, "PolarDB MySQL", "Oracle MySQL 官方 libmysqlclient", {}, false, 3306},
         {DatabaseKind::PolarDbPostgres, "PolarDB PostgreSQL", "PostgreSQL 官方 libpq", {}, false, 5432}};
+    for (const auto &service : httpServiceInfos())
+        drivers << DriverInfo{service.kind,QString::fromLatin1(service.name),"原生 HTTP(S) · 服务信息",{},false,service.port};
     for (auto& driver : drivers) {
         driver.ready = compiled.contains(driver.id);
         driver.status = driver.ready ? "适配器已编译" : "此构建未包含适配器";
@@ -663,6 +667,7 @@ std::unique_ptr<Database> connectDirect(const ConnectionProfile& p,bool isolated
     if (p.driver == DatabaseKind::CnosDb) return connectCnosDb(p);
     if (p.driver == DatabaseKind::BigQuery) return connectBigQuery(p);
     if (p.driver == DatabaseKind::NebulaGraph) return connectNebula(p);
+    if (isHttpMetadataService(p.driver)) return connectHttpService(p);
 #ifdef NAVIDOG_HAS_IOTDB
     if (p.driver == DatabaseKind::IoTDb) return connectIoTDb(p);
 #endif

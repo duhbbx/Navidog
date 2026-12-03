@@ -238,7 +238,8 @@ void QueryPane::updateEditorContext(const navidog::ConnectionProfile &profile) {
     if (scriptReady()) {
         const auto kind = profile.driver;
         editor->setPlaceholderText(kind == navidog::DatabaseKind::Neo4j ? QString("输入 Cypher 查询") :
-            kind == navidog::DatabaseKind::NebulaGraph ? QString("输入 nGQL 查询") : QString{});
+            kind == navidog::DatabaseKind::NebulaGraph ? QString("输入 nGQL 查询") :
+            navidog::isHttpMetadataService(kind) ? QString(R"({"operation":"info"})") : QString{});
     }
     editor->setDiagnosticContext(dialect, navidog::metadataDatabase(profile, database), schema, false,
         navidog::compilerServerVersions(dialect, profile.version, profile.detectedVersion, profile.serverVersion));

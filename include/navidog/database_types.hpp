@@ -5,7 +5,7 @@
 #include <optional>
 #include <utility>
 namespace navidog {
-enum class DatabaseKind { Unknown, SQLite, MySQL, PostgreSQL, Oracle, OceanBase, SQLServer, MariaDB, TiDB, OceanBaseOracle, Dameng, H2, Kingbase, UxDb, Redis, PolarDbMySql, PolarDbPostgres, GaussDb, Db2, DuckDb, ClickHouse, OpenGauss, MongoDb, Doris, StarRocks, CockroachDb, YugabyteDb, Firebird, RabbitMq, Etcd, EtcdV2, Trino, PrestoSql, Databend, Kafka, ZooKeeper, CnosDb, Access, Tdengine, Ignite2, Ignite3, Hive, SparkSql, Cassandra, IoTDb, Neo4j, Iris, Cache, RocketMq, Spanner, SpannerPostgres, BigQuery, NebulaGraph };
+enum class DatabaseKind { Unknown, SQLite, MySQL, PostgreSQL, Oracle, OceanBase, SQLServer, MariaDB, TiDB, OceanBaseOracle, Dameng, H2, Kingbase, UxDb, Redis, PolarDbMySql, PolarDbPostgres, GaussDb, Db2, DuckDb, ClickHouse, OpenGauss, MongoDb, Doris, StarRocks, CockroachDb, YugabyteDb, Firebird, RabbitMq, Etcd, EtcdV2, Trino, PrestoSql, Databend, Kafka, ZooKeeper, CnosDb, Access, Tdengine, Ignite2, Ignite3, Hive, SparkSql, Cassandra, IoTDb, Neo4j, Iris, Cache, RocketMq, Spanner, SpannerPostgres, BigQuery, NebulaGraph, Rqlite, Qdrant, Weaviate, ChromaDb, CouchDb, Meilisearch };
 constexpr bool isMySqlFamily(DatabaseKind kind){return kind==DatabaseKind::MySQL || kind==DatabaseKind::OceanBase || kind==DatabaseKind::MariaDB || kind==DatabaseKind::TiDB || kind==DatabaseKind::PolarDbMySql;}
 constexpr bool isAnalyticalMySql(DatabaseKind kind) {
     return kind == DatabaseKind::Doris || kind == DatabaseKind::StarRocks;
@@ -22,9 +22,13 @@ constexpr bool isEtcd(DatabaseKind kind) {
 constexpr bool isGraphDatabase(DatabaseKind kind) {
     return kind == DatabaseKind::Neo4j || kind == DatabaseKind::NebulaGraph;
 }
+constexpr bool isHttpMetadataService(DatabaseKind kind) {
+    return kind == DatabaseKind::Rqlite || kind == DatabaseKind::Qdrant || kind == DatabaseKind::Weaviate ||
+        kind == DatabaseKind::ChromaDb || kind == DatabaseKind::CouchDb || kind == DatabaseKind::Meilisearch;
+}
 constexpr bool isCommandDatabase(DatabaseKind kind) {
     return kind == DatabaseKind::Redis || kind == DatabaseKind::MongoDb || kind == DatabaseKind::RabbitMq || kind == DatabaseKind::Kafka ||
-        kind == DatabaseKind::ZooKeeper || kind == DatabaseKind::RocketMq || isGraphDatabase(kind) || isEtcd(kind);
+        kind == DatabaseKind::ZooKeeper || kind == DatabaseKind::RocketMq || isGraphDatabase(kind) || isEtcd(kind) || isHttpMetadataService(kind);
 }
 constexpr bool usesExtendedCatalog(DatabaseKind kind) {
     return isAnalyticalMySql(kind) || isDistributedPostgres(kind) ||

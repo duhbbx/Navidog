@@ -1,0 +1,18 @@
+#pragma once
+#include "navidog/database.hpp"
+
+namespace navidog {
+enum class HttpServiceAuth { Basic, ApiKey, Bearer, ChromaToken };
+struct HttpServiceInfo {
+    DatabaseKind kind;
+    const char *key;
+    const char *name;
+    int port;
+    HttpServiceAuth auth;
+    const char *documentation;
+};
+const HttpServiceInfo *httpServiceInfo(DatabaseKind kind);
+const QVector<HttpServiceInfo> &httpServiceInfos();
+void validateHttpService(const ConnectionProfile &profile);
+std::unique_ptr<Database> connectHttpService(const ConnectionProfile &profile);
+}

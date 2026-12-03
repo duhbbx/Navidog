@@ -168,7 +168,7 @@ void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
     visible(ssl,text_["damengKeystorePassword"],dameng);
     visible(ssl,check_["saveDamengKeystorePassword"],dameng);
     visible(ssl,rows_["damengTlsHelp"],dameng);
-    const bool httpVerification = kind==K::NebulaGraph || kind==K::BigQuery || kind==K::Neo4j || kind==K::Cassandra || kind==K::RabbitMq || kind==K::Databend || kind==K::CnosDb || navidog::isEtcd(kind) || navidog::isTrinoFamily(kind);
+    const bool httpVerification = navidog::isHttpMetadataService(kind) || kind==K::NebulaGraph || kind==K::BigQuery || kind==K::Neo4j || kind==K::Cassandra || kind==K::RabbitMq || kind==K::Databend || kind==K::CnosDb || navidog::isEtcd(kind) || navidog::isTrinoFamily(kind);
     if (auto* label=qobject_cast<QLabel*>(ssl->labelForField(rows_["sslCA"])))
         label->setText(navidog::isTrinoFamily(kind)?"Java 信任库：":"CA 证书：");
     visible(ssl,select_["sslVerification"],!dameng && !spanner && !httpVerification && kind!=K::Kafka && kind!=K::Tdengine && kind!=K::Cassandra);

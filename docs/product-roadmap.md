@@ -4,20 +4,22 @@
 
 ## DBX 截图中的连接入口
 
-以下基线为 Navidog 0.56.41。**现有路径**表示有连接配置与适配器，验收范围见[数据库驱动验收](native-driver-validation.md)。**待接入**统计截图里尚无独立路径的入口，包含三种通用连接配置。多模式产品按截图卡片统计，GBase 的 8a、8s、8c 等分支继续按 P0–P4 单独验收。
+以下基线为 Navidog 0.56.42。**现有路径**表示有连接配置与适配器，验收范围见[数据库驱动验收](native-driver-validation.md)。**待接入**统计截图里尚无独立路径的入口，包含三种通用连接配置。多模式产品按截图卡片统计，GBase 的 8a、8s、8c 等分支继续按 P0–P4 单独验收。
+
+DBX 官方仓库的 [配置目录](https://github.com/t8y2/dbx/blob/b465329dbad4a8b39a695902fca12b881db7cd04/plugins/connection-types/profiles/catalog.yaml) 有 111 条配置。0.56.42 对应其中 56 条连接路径，另有 55 条待接入。该目录独立列出 MongoDB Legacy、GBase 变体、H2 2.1 Legacy、Ignite 3、etcd v2、InfluxDB 3.x 等配置。截图底部的 Apache 卡片由仓库素材确认为 Apache Phoenix，继续保留在 P2 验收范围内。
 
 | 截图分类 | 可见入口 | 现有路径 | 待接入 | 待接入入口 |
 | --- | ---: | ---: | ---: | --- |
 | 关系型 | 16 | 11 | 5 | Informix、Dolt、自定义 JDBC（JDBCX）、自定义 MySQL、自定义 PostgreSQL |
-| 数仓分析 | 25 | 10 | 15 | Apache Cloudberry、Databricks SQL、SAP HANA、Teradata、Vertica、Exasol、SelectDB、Redshift、Snowflake、Apache Kyuubi、Apache Impala、Dremio、Apache Kylin、Salesforce、Apache Flink |
+| 数仓分析 | 25 | 10 | 15 | Apache Cloudberry、Databricks SQL、SAP HANA、Teradata、Vertica、Exasol、SelectDB、Redshift、Snowflake、Apache Kyuubi、Apache Impala、Dremio、Apache Kylin、Salesforce、Apache Phoenix |
 | 国产数据库 | 22 | 8 | 14 | OpenTenBase、GoldenDB、TDSQL、GreatSQL、GBase、KWDB、HighGo、YashanDB、Vastbase、Inceptor、ArgoDB、SUNDB、OSCAR、XuguDB |
-| 轻量数据库 | 7 | 4 | 3 | rqlite、Turso、Cloudflare D1 |
-| 文档、缓存与搜索 | 11 | 3 | 8 | Amazon DynamoDB、Elasticsearch、Easysearch、Apache Solr、Apache CouchDB、Meilisearch、Apache HBase、Manticore Search |
-| 图谱与向量 | 6 | 2 | 4 | Qdrant、Milvus、Weaviate、ChromaDB |
+| 轻量数据库 | 7 | 5 | 2 | Turso、Cloudflare D1 |
+| 文档、缓存与搜索 | 11 | 5 | 6 | Amazon DynamoDB、Elasticsearch、Easysearch、Apache Solr、Apache HBase、Manticore Search |
+| 图谱与向量 | 6 | 5 | 1 | Milvus |
 | 时序数据库 | 6 | 3 | 3 | QuestDB、InfluxDB、VictoriaMetrics |
 | 消息队列 | 5 | 3 | 2 | Apache Pulsar、MQTT |
 | 注册与配置 | 4 | 2 | 2 | Nacos、Consul |
-| 合计 | 102 | 46 | 56 | 53 个产品或协议入口，3 个通用配置入口 |
+| 合计 | 102 | 52 | 50 | 47 个产品或协议入口，3 个通用配置入口 |
 
 第一轮交付各连接的必填配置、凭据处理和连通性测试。目录、执行和编辑能力按产品逐项补齐。底部被裁切的名称按截图可识别的文字与图标记录。
 

@@ -4,6 +4,7 @@
 
 | 项目 | 连接路径 | 已验证范围 |
 | --- | --- | --- |
+| rqlite、Qdrant、Weaviate、ChromaDB、Apache CouchDB、Meilisearch | C++ HTTP(S) | 自建实例全部通过连接、服务版本与服务信息预览。测试服务为 rqlite 10.8.1、Qdrant 1.15.4、Weaviate 1.33.0、ChromaDB API 返回 1.0.0（镜像 1.3.5）、CouchDB 3.5.0、Meilisearch 1.18.0。CouchDB Basic 与 Meilisearch Bearer 分别验证了错误凭据拒绝。各自的数据目录、搜索、写入及云端认证方式待验收。 |
 | NebulaGraph 3.8.0 | 官方 Go SDK 3.8.0 生成的 GraphService 客户端 | 自建三服务集群验证认证、图空间、标签、边类型、属性、Unicode、精确 INT64、节点、边、路径及结果上限。自建 TLS Graph Service 验证 CA、错误主机名拒绝。延迟响应测试中停止会关闭客户端连接，服务端查询终止待验收。官方 C++ SDK 的 3.8.0 构建目前面向 Linux。 [NebulaGraph SDK](https://github.com/vesoft-inc/nebula-go/tree/v3.8.0) |
 | Google BigQuery | C++ Jobs REST API | 自建协议服务验证数据集、表与视图、参数、精确数值、字节、分页、结果限制、作业区域、扫描预算传递和取消请求。项目自建 BigQuery Emulator 0.8.1 另行验证表与列目录、SQL 作业、NUMERIC、BYTES、Unicode 和结果上限。真实云端 OAuth、计费限制与 JDBC 路径待验收。 [BigQuery Jobs API](https://cloud.google.com/bigquery/docs/reference/rest/v2/jobs) [BigQuery Emulator](https://github.com/goccy/bigquery-emulator/tree/v0.8.1) |
 | SQL Server ODBC 17 / 18 显式选择 | Microsoft ODBC 17.12.1.1 与 18.7.2.1，macOS arm64 | 同一个自建 SQL Server 2022 实例分别验证两条驱动路径、未被信任的证书拒绝、测试用加密会话和选项往返保存。SQL Server 2008 至 2016、Windows 旧版本及旧 TLS 矩阵待验收。 [Microsoft ODBC 版本差异](https://learn.microsoft.com/sql/connect/odbc/major-version-differences) |

@@ -769,6 +769,7 @@ bool QueryService::testConnection(const ConnectionProfile& profile,QString reque
                 if (usesOracleSql(profile.driver) || profile.driver == DatabaseKind::Dameng) probe = "SELECT 1 FROM dual";
                 else if (profile.driver == DatabaseKind::Db2) probe = "VALUES 1";
                 else if (profile.driver == DatabaseKind::Redis) probe = "PING";
+                else if (isHttpMetadataService(profile.driver)) probe = R"({"operation":"info"})";
                 else if (profile.driver == DatabaseKind::Neo4j) probe = "RETURN 1";
                 else if (profile.driver == DatabaseKind::NebulaGraph) probe = "YIELD 1";
                 else if (profile.driver == DatabaseKind::MongoDb) probe = R"({"ping":1})";

@@ -821,6 +821,59 @@ private slots:
         }
     }
 
+    void ownedHttpServiceConnections_data() {
+        QTest::addColumn<DatabaseKind>("driver");
+        QTest::addColumn<QString>("fixture");
+        QTest::newRow("rqlite") << DatabaseKind::Rqlite << QString("RQLITE");
+        QTest::newRow("qdrant") << DatabaseKind::Qdrant << QString("QDRANT");
+        QTest::newRow("weaviate") << DatabaseKind::Weaviate << QString("WEAVIATE");
+        QTest::newRow("chroma") << DatabaseKind::ChromaDb << QString("CHROMA");
+        QTest::newRow("couchdb") << DatabaseKind::CouchDb << QString("COUCHDB");
+        QTest::newRow("meilisearch") << DatabaseKind::Meilisearch << QString("MEILI");
+    }
+
+    void ownedHttpServiceConnections() {
+        QFETCH(DatabaseKind,driver);
+        QFETCH(QString,fixture);
+        const auto key = "NAVIDOG_TEST_HTTP_" + fixture.toLatin1();
+        const auto port = qEnvironmentVariableIntValue(key+"_PORT");
+        if (!port) QSKIP("需要本项目自建的 HTTP 服务");
+        ConnectionProfile profile;
+        profile.driver = driver;
+        profile.id = "owned-http-" + databaseKindKey(driver);
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.user = qEnvironmentVariable(key+"_USER");
+        profile.password = qEnvironmentVariable(key+"_PASSWORD");
+        profile.tls = false;
+        const auto token = cancellation();
+        try {
+            auto db = connectDatabase(profile);
+            QVERIFY(!db->serverVersion().isEmpty());
+            const auto catalog = loadCatalog(*db,profile,{},token);
+            QCOMPARE(catalog.nodes.size(),1);
+            const auto command = previewSql(profile,catalog.nodes[0]);
+            const auto info = db->execute(command,{},token);
+            QVERIFY2(info.error.isEmpty(),qPrintable(info.error));
+            QCOMPARE(info.rows.value(0).value(0).toString(),databaseKindName(driver));
+            QCOMPARE(info.rows.value(0).value(1).toString(),db->serverVersion());
+            QCOMPARE(databaseKindFromKey(databaseKindKey(driver)),driver);
+            if (!profile.password.isEmpty()) {
+                auto rejected = profile;
+                rejected.password = QUuid::createUuid().toString(QUuid::Id128);
+                QVERIFY_EXCEPTION_THROWN(connectDatabase(rejected),std::runtime_error);
+            }
+            QueryService service;
+            QSignalSpy finished(&service,&QueryService::connectionTestCompleted);
+            QVERIFY(service.testConnection(profile,"owned-http"));
+            QTRY_COMPARE_WITH_TIMEOUT(finished.size(),1,10000);
+            const auto outcome = finished.front().at(1).value<QueryOutcome>();
+            QVERIFY2(outcome.result.error.isEmpty(),qPrintable(outcome.result.error));
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+    }
+
     void nebulaOwnedGraph() {
         const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_NEBULA_PORT");
         const auto password = qEnvironmentVariable("NAVIDOG_TEST_NEBULA_PASSWORD");

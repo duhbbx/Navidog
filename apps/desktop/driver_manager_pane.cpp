@@ -2,6 +2,7 @@
 #include "workspace_pane.hpp"
 #include "components.hpp"
 #include "navidog/database.hpp"
+#include "navidog/http_services.hpp"
 #include "navidog/driver_packages.hpp"
 #include <QCryptographicHash>
 #include <QDesktopServices>
@@ -66,6 +67,7 @@ constexpr std::pair<DatabaseKind, DriverPackage> jdbcPackages[] = {
 
 Family driverFamily(DatabaseKind kind) {
     switch (kind) {
+    case DatabaseKind::Rqlite:
     case DatabaseKind::SQLite:
     case DatabaseKind::H2:
     case DatabaseKind::Access:
@@ -96,6 +98,11 @@ Family driverFamily(DatabaseKind kind) {
     case DatabaseKind::Etcd:
     case DatabaseKind::EtcdV2:
     case DatabaseKind::Redis:
+    case DatabaseKind::Qdrant:
+    case DatabaseKind::Weaviate:
+    case DatabaseKind::ChromaDb:
+    case DatabaseKind::CouchDb:
+    case DatabaseKind::Meilisearch:
     case DatabaseKind::Neo4j:
     case DatabaseKind::NebulaGraph:
     case DatabaseKind::Cassandra:
@@ -224,6 +231,15 @@ QVector<DriverEntry> driverEntries() {
             entry.transport = "ODBC";
             entry.vendorUrl = QUrl("https://learn.microsoft.com/sql/connect/odbc/download-odbc-driver-for-sql-server");
             if (!info.ready && info.status.startsWith("未安装")) entry.state = State::Setup;
+            break;
+        case DatabaseKind::Rqlite:
+        case DatabaseKind::Qdrant:
+        case DatabaseKind::Weaviate:
+        case DatabaseKind::ChromaDb:
+        case DatabaseKind::CouchDb:
+        case DatabaseKind::Meilisearch:
+            entry.transport = "HTTP(S)";
+            entry.vendorUrl = QUrl(QString::fromLatin1(navidog::httpServiceInfo(info.id)->documentation));
             break;
         case DatabaseKind::NebulaGraph:
             entry.transport = "nGQL";

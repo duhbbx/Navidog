@@ -1,6 +1,7 @@
 #include <QHostAddress>
 #include "navidog/driver_packages.hpp"
 #include "navidog/connection_options.hpp"
+#include "navidog/http_services.hpp"
 #include "navidog/types.hpp"
 #include <QFileInfo>
 #include <QDir>
@@ -220,6 +221,7 @@ void validateConnectionOptions(const ConnectionProfile& p){
             fail("此 JDBC 配置的 HTTPS 使用直连主机和系统或自选信任库");
         if (p.readOnly) fail("请使用服务端授权的只读账号");
     }
+    if (isHttpMetadataService(p.driver)) validateHttpService(p);
     if (p.driver == DatabaseKind::NebulaGraph) {
         if (p.host.isEmpty() || p.port < 1 || p.port > 65535 || p.user.isEmpty())
             fail("请填写 NebulaGraph Graph Service 主机、端口和账号");
