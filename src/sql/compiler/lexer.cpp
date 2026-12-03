@@ -1,5 +1,6 @@
 #include "parser.hpp"
 #include "mysql_variables.hpp"
+#include "sql_literal.hpp"
 #include <cctype>
 
 namespace navidog::sql::compiler {
@@ -64,7 +65,7 @@ public:
   void run() {
     while (i < s.size() && c.diagnostics.empty()) {
       checkStop(c);
-      if (space(s[i])) {
+      if (space(s[i]) || (pg && s[i] == '\v')) {
         ++i;
         continue;
       }
@@ -565,6 +566,8 @@ private:
   }
   void quoted(std::size_t start, char close, TokenKind kind, bool escapes) {
     ++i;
+    const bool postgresString = pg && c.options.extension == SqlExtension::None && close == '\'' &&
+        kind == TokenKind::String;
     std::string value;
     while (i < s.size()) {
       char ch = s[i++];
@@ -573,6 +576,22 @@ private:
           value += close;
           ++i;
           continue;
+        }
+        if (postgresString) {
+          if (const auto next = postgresStringContinuation(s, i)) {
+            i = *next + 1;
+            continue;
+          }
+          if (escapes) {
+            for (std::string_view decoded = value; !decoded.empty();) {
+              const auto bytes = utf8CharacterBytes(decoded, false);
+              if (!bytes) {
+                error(start, "PostgreSQL string escapes produce invalid UTF-8");
+                return;
+              }
+              decoded.remove_prefix(bytes);
+            }
+          }
         }
         if (kind == TokenKind::Variable) {
           std::string canonical = "@`";
@@ -592,6 +611,16 @@ private:
       if (ch == '\\' && escapes) {
         if (i == s.size())
           break;
+        if (postgresString) {
+          const auto escape = decodePostgresStringEscape(std::string_view(s).substr(i - 1));
+          if (!escape) {
+            error(start, "invalid Unicode or zero-byte escape in PostgreSQL string");
+            return;
+          }
+          value.append(escape->bytes.data(), escape->decodedWidth);
+          i += escape->encodedWidth - 1;
+          continue;
+        }
         ch = s[i++];
         switch (ch) {
         case 'n':

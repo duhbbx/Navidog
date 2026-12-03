@@ -1019,6 +1019,9 @@ int main() {
           "CREATE PROCEDURE announce() LANGUAGE plpgsql AS $$ BEGIN NOTIFY announce, 'done'; END; $$;");
       require(notifyProcedure.ok() && notifyProcedure.sql.find(R"(NOTIFY "announce", 'done')") != std::string::npos,
               "PostgreSQL notification inside a routine did not survive conversion");
+      const auto continuedNotification = convertSql(pg, pg, "NOTIFY announce, E'\\u4E2D'\n '\\x41';");
+      require(continuedNotification.ok() && continuedNotification.sql.find("'中A'") != std::string::npos,
+              "PostgreSQL notification lost escape decoding across a continued string");
       const std::string extension = "CREATE EXTENSION IF NOT EXISTS hstore WITH SCHEMA archive VERSION '1.8'; "
           "ALTER EXTENSION hstore SET SCHEMA public; "
           "ALTER EXTENSION hstore ADD FUNCTION public.echo_id(IN value integer); "

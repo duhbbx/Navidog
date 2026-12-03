@@ -3925,7 +3925,21 @@ void postgres() {
       *compile(Dialect::PostgreSQL, "SELECT 1 /* outer /* nested */ done */"));
   CHECK(!compile(Dialect::PostgreSQL, "SELECT `x`")->ok());
   CHECK(!compile(Dialect::PostgreSQL, "SELECT $0")->ok());
-  CHECK(!compile(Dialect::PostgreSQL, "SELECT E'\\u1234'")->ok());
+  const auto escaped = compile(Dialect::PostgreSQL,
+      R"(SELECT E'\141\x62\u4E2D\U0001F642\uD83D\uDE00', E'\xC3\xA9', E'\x\8';)");
+  success(*escaped);
+  CHECK(projection(*escaped).value == "ab中🙂😀");
+  CHECK(projection(*escaped, 1).value == "é");
+  CHECK(projection(*escaped, 2).value == "x8");
+  const auto continued = compile(Dialect::PostgreSQL,
+      "SELECT E'a' -- continuation\n '\\n'\r 'b', 'x'\n '\\n';");
+  success(*continued);
+  CHECK(projection(*continued).value == "a\nb");
+  CHECK(projection(*continued, 1).value == "x\\n");
+  for (const auto *bad : {
+         R"(SELECT E'\uD83D';)", R"(SELECT E'\U00110000';)", R"(SELECT E'\xFF';)",
+         R"(SELECT E'\0';)", R"(SELECT 'one' 'two';)", "SELECT 'one' /* split */\n 'two';"})
+    CHECK(!compile(Dialect::PostgreSQL, bad)->ok());
   auto concat = compile(Dialect::PostgreSQL, "SELECT a||b+c FROM t");
   success(*concat);
   CHECK(projection(*concat).value == "CONCAT");

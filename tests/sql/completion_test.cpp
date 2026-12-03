@@ -4800,6 +4800,14 @@ int main() {
              "orders", CompletionKind::Table);
       expect(complete(pg, block + "EXECUTE E'SELECT o.am| FROM public.orders o' INTO result_value;" + end, &catalog),
              "amount", CompletionKind::Column);
+      const auto continuedSql = block + "EXECUTE E'S\\x45LECT o.' -- retain this comment\n"
+          "'am| FROM public.orders o' INTO result_value;" + end;
+      const auto continued = complete(pg, continuedSql, &catalog);
+      expect(continued, "amount", CompletionKind::Column);
+      const auto *continuedColumn = find(continued, "amount", CompletionKind::Column);
+      check(continuedColumn && continuedColumn->replacement.begin == continuedSql.find("'am|") + 1 &&
+                continuedColumn->replacement.end == continuedSql.find('|'),
+            "PostgreSQL completion did not preserve the continuation and its comment");
       expect(complete(pg, block + "EXECUTE $cmd$SELECT cal| FROM public.orders$cmd$;" + end, &catalog),
              "calculate", CompletionKind::Function);
       expect(complete(pg, block + "RETURN QUERY EXECUTE $cmd$SELECT o.am| FROM orders o$cmd$;" + end, &catalog),

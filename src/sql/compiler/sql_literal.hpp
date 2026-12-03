@@ -1,8 +1,19 @@
 #pragma once
 
 #include "navidog/sql/compiler/compiler.hpp"
+#include <array>
 
 namespace navidog::sql::compiler {
+
+// PostgreSQL continues an ordinary or escape string at a plain opening quote
+// after whitespace containing a newline. The source may include line comments.
+std::optional<std::size_t> postgresStringContinuation(std::string_view source,
+                                                      std::size_t afterClosingQuote);
+struct PostgresStringEscape {
+  std::size_t encodedWidth = 0, decodedWidth = 0;
+  std::array<char, 4> bytes{};
+};
+std::optional<PostgresStringEscape> decodePostgresStringEscape(std::string_view);
 
 class SqlLiteralMap {
 public:
@@ -18,7 +29,7 @@ public:
 
 private:
   struct Escape {
-    std::size_t source, decoded, decodedWidth;
+    std::size_t source, decoded, encodedWidth, decodedWidth;
   };
   SourceRange payload;
   std::string_view delimiter;
@@ -27,7 +38,7 @@ private:
   char quote = 0;
   bool backslash = false;
 
-  std::optional<std::size_t> sourceOffset(std::size_t decodedOffset) const;
+  std::optional<std::size_t> sourceOffset(std::size_t decodedOffset, bool afterGap) const;
 };
 
 void checkSqlLiteral(Dialect, const LanguageOptions &, std::string_view source,
