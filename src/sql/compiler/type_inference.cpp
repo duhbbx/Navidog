@@ -2691,7 +2691,12 @@ class Inference {
               };
               for (const auto &assignment : assignments) {
                 tick(0);
-                if (!assignment.value || assignment.targets.empty()) continue;
+                if (!assignment.value) continue;
+                if (assignment.targets.empty()) {
+                  if (assignment.sqlServerVariable && assignment.sqlServerOperation == SqlServerScalarOperator::Assign)
+                    here(assignment.value, typeOf(assignment.sqlServerVariable));
+                  continue;
+                }
                 if (assignment.targets.size() == 1) {
                   observeAssignment(assignment.targets.front(), assignment.value);
                   continue;

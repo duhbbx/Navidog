@@ -1252,6 +1252,16 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       issue(errors, q.origin, "SQL Server scalar variables require a target batch or procedural scope");
     if (q.sqlServerAssignsFromSelect() && source != target)
       issue(errors, q.origin, "SQL Server SELECT assignments require the native variable and row-processing semantics");
+    if (source == Dialect::SQLServer && source != target) {
+      const auto requireNative = [&](const auto &assignments) {
+        for (const auto &assignment : assignments)
+          if (assignment.sqlServerVariable || assignment.sqlServerOperation != SqlServerScalarOperator::Assign)
+            issue(errors, q.expressions.at(assignment.sqlServerVariable ? assignment.sqlServerVariable : assignment.value).origin,
+                  "SQL Server compound and variable updates require exact target assignment and coercion semantics");
+      };
+      requireNative(q.assignments);
+      for (const auto &branch : q.mergeClauses) requireNative(branch.assignments);
+    }
     if (q.mysqlLoadData && source != target)
       issue(errors, q.origin, "MySQL LOAD DATA requires explicit file, encoding and duplicate-row mappings");
     if (q.mysqlFileOutput && source != target)
@@ -2909,6 +2919,8 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
         if (!checkLexicalMode(false)) break;
         auto sourceNames = context.namesAtStatement(options.names);
         sourceNames.sqlServerTablesComplete = false;
+        auto targetNames = source == Dialect::SQLServer && source == target
+            ? sourceNames : NameResolutionContext{};
         auto c = compile(source, normalized.substr(begin, end - begin),
                          options.language, &context, std::move(sourceNames));
         if (!c->ok()) {
@@ -2946,7 +2958,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
           shift(result.diagnostics, begin);
           break;
         }
-        auto verified = compile(target, emitted.sql, targetLanguage);
+        auto verified = compile(target, emitted.sql, targetLanguage, nullptr, std::move(targetNames));
         if (!verified->ok()) {
           result.diagnostics = verified->diagnostics;
           for (auto &d : result.diagnostics) {

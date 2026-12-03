@@ -191,6 +191,7 @@ struct NameCompletionProbe {
   std::string mysqlHandlerAlias = {};
   bool sqlServerGlobalCursor = false, sqlServerCursorUpdateColumns = false;
   bool sqlServerCursorDestination = false, sqlServerTableVariable = false;
+  bool sqlServerWriteVariable = false;
   bool sqlServerOutputIntoColumn = false, sqlServerOutputIntoLocal = false;
   bool clickHouseInterpolationTarget = false;
   OracleFlashbackCompletion oracleFlashback = OracleFlashbackCompletion::None;
@@ -606,7 +607,8 @@ private:
   Statement insert(bool replaceExisting = false);
   Statement update();
   Statement deleteStatement();
-  void assignments(std::vector<Assignment> &out, bool qualified, const TableSource *target = nullptr);
+  void assignments(std::vector<Assignment> &out, bool qualified, const TableSource *target = nullptr,
+                   bool allowSqlServerCapture = false);
   ExprId assignmentValue();
   void returning(Statement &);
   void conflict(Statement &);

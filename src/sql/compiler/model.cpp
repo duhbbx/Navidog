@@ -2478,6 +2478,8 @@ public:
         for (auto e : a.targets)
           b.targets.push_back(ids[e]);
         b.value = ids[a.value];
+        b.sqlServerVariable = ids[a.sqlServerVariable];
+        b.sqlServerOperation = a.sqlServerOperation;
         out.push_back(std::move(b));
       }
     };
@@ -2917,6 +2919,14 @@ public:
                                          c.dialect == Dialect::Oracle ||
                                          c.dialect == Dialect::SQLServer;
           for (const auto &a : assignments) {
+            if (a.sqlServerVariable) {
+              const auto &variable = m.expressions.at(a.sqlServerVariable);
+              // A read can be an external parameter. A DML destination must
+              // name a writable scalar in the current batch or procedure.
+              if (!variable.localSymbol && !variable.sqlServerScalar && !names.sqlServerScalarsComplete)
+                resolveSqlServerScalar(variable.value, variable.origin, true);
+              bind(m, a.sqlServerVariable, {}, false, ctes, outer, pendingQueries, {});
+            }
             for (std::size_t i=0;i<a.targets.size();++i) {
               const auto e=a.targets[i];
               const auto &destination=m.expressions[e];
@@ -2956,7 +2966,7 @@ public:
               }
             }
             bind(m, a.value, rhsScope, false, ctes, outer, pendingQueries,
-                 rhsShape, a.targets.size());
+                 rhsShape, std::max<std::size_t>(1, a.targets.size()));
           }
         };
     if (m.kind == StatementKind::Merge) {
@@ -3447,14 +3457,15 @@ private:
   std::string scalarNameKey(std::string_view name) const {
     return names.sqlServerScalarCaseSensitive == false ? asciiUpper(name) : std::string(name);
   }
-  std::optional<std::size_t> resolveSqlServerScalar(std::string_view name, SourceRange origin) {
+  std::optional<std::size_t> resolveSqlServerScalar(std::string_view name, SourceRange origin,
+                                                    bool requireKnown = false) {
     if (scalarDeclarationNames.count(scalarNameKey(name))) {
       c.report(DiagnosticCode::InvalidQueryShape, origin,
                "SQL Server variables cannot be referenced in their own DECLARE statement: " + std::string(name));
       return {};
     }
     const auto scalar = sqlServerScalarIndex(names, name);
-    if (scalar || !names.sqlServerScalarsComplete) return scalar;
+    if (scalar || (!requireKnown && !names.sqlServerScalarsComplete)) return scalar;
     // The server's identifier collation may permit a differently cased name.
     if (!names.sqlServerScalarCaseSensitive.has_value() && names.sqlServerScalars) {
       auto folded = names;
@@ -3916,6 +3927,7 @@ private:
     auto assignmentWork = [&](const std::vector<Assignment> &assignments) {
       for (const auto &a : assignments) {
         work.push_back(a.value);
+        work.push_back(a.sqlServerVariable);
         for (auto t : a.targets)
           work.push_back(t);
       }

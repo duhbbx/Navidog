@@ -469,9 +469,28 @@ ExprId Parser::assignmentValue() {
   requireScalar(value);
   return value;
 }
-void Parser::assignments(std::vector<Assignment> &out, bool qualified, const TableSource *target) {
+void Parser::assignments(std::vector<Assignment> &out, bool qualified, const TableSource *target,
+                         bool allowSqlServerCapture) {
   do {
     Assignment assignment;
+    if (sqlServerLocalVariableAhead()) {
+      if (nameCompletionProbe_ && current().range.begin == nameCompletionProbe_->offset)
+        nameCompletionProbe_->sqlServerWriteVariable = true;
+      const auto output = sqlServerScalarAssignment();
+      assignment.sqlServerVariable = node({ExprKind::Parameter, output->variable.origin, output->variable.name, {}, {}});
+      assignment.sqlServerOperation = output->operation;
+      auto offset = std::size_t{1};
+      while (at(".", offset) && offset < 7) offset += 2;
+      const bool capture = nameToken() && sqlServerScalarOperatorAhead(offset).has_value();
+      if (!capture) {
+        assignment.value = expression();
+        requireScalar(assignment.value);
+        out.push_back(std::move(assignment));
+        continue;
+      }
+      if (!allowSqlServerCapture || output->operation != SqlServerScalarOperator::Assign)
+        fail("assigning a column value to a variable requires UPDATE SET @variable = column operator expression");
+    }
     const bool tuple = eat("(");
     do {
       const auto begin = current().range.begin;
@@ -491,7 +510,15 @@ void Parser::assignments(std::vector<Assignment> &out, bool qualified, const Tab
     } while (tuple && eat(","));
     if (tuple)
       expect(")");
-    expect("=");
+    const auto operation = context_.dialect == Dialect::SQLServer ? sqlServerScalarOperatorAhead(0) : std::nullopt;
+    if (operation) {
+      assignment.sqlServerOperation = *operation;
+      take();
+      if (*operation != SqlServerScalarOperator::Assign && at("DEFAULT"))
+        fail("DEFAULT is unavailable for a compound SQL Server assignment");
+    } else {
+      expect("=");
+    }
     if (tuple && at("(") && !at("SELECT", 1) && !at("WITH", 1)) {
       const auto begin = take().range.begin;
       std::vector<ExprId> values;
@@ -1081,7 +1108,7 @@ Statement Parser::update() {
       at("FOR") && at("PORTION", 1)) fail("FOR PORTION OF is unavailable in PostgreSQL UPDATE");
   expect("SET");
   const bool oracle = context_.dialect == Dialect::Oracle;
-  assignments(s.assignments, g.qualifiedAssignment, oracle ? &*s.target : nullptr);
+  assignments(s.assignments, g.qualifiedAssignment, oracle ? &*s.target : nullptr, g.output);
   if (g.output)
     returning(s);
   if (g.updateFrom && at("FROM")) {

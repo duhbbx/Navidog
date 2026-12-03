@@ -2200,7 +2200,11 @@ void assignments(std::ostream &out, const std::vector<Assignment> &values) {
     comma = true;
     out << "{\"targets\":";
     numbers(out, a.targets);
-    out << ",\"value\":" << a.value << '}';
+    out << ",\"value\":" << a.value;
+    if (a.sqlServerVariable) out << ",\"sqlServerVariable\":" << a.sqlServerVariable;
+    if (a.sqlServerOperation != SqlServerScalarOperator::Assign)
+      out << ",\"sqlServerOperation\":" << json(sqlServerScalarOperatorName(a.sqlServerOperation));
+    out << '}';
   }
   out << ']';
 }

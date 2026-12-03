@@ -2072,6 +2072,8 @@ int main() {
       expect(complete(ms, "DECLARE @subtotal INT = 7 SELECT @sub|"), "@subtotal", CompletionKind::Variable);
       expect(complete(ms, "SELECT 1; DECLARE @subtotal INT = 7\nSET @subtotal += 1\nSELECT @sub|;"),
              "@subtotal", CompletionKind::Variable);
+      expect(complete(ms, "DECLARE @subtotal INT; UPDATE items SET @sub| = amount += 2;"),
+             "@subtotal", CompletionKind::Variable);
       check(!find(complete(ms, "DECLARE @subtotal INT = 7\nGO\nSELECT @sub|"), "@subtotal", CompletionKind::Variable),
             "a scalar variable leaked into completion in a later SQL Server batch");
       check(!find(complete(ms, "SELECT @sub| DECLARE @subtotal INT = 7"), "@subtotal", CompletionKind::Variable),

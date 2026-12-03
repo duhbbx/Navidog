@@ -829,6 +829,35 @@ int main() {
 
     {
       constexpr auto mssql = Dialect::SQLServer;
+      const std::string declarations = "DECLARE @x INT = -1; CREATE TABLE #assignment (id INT, amount INT, phrase NVARCHAR(30)); ";
+      const auto source = declarations +
+          "UPDATE #assignment SET @x = amount += 4, phrase += N'!' WHERE id=1; "
+          "UPDATE t SET @x += t.amount, t.amount ^= 2 FROM #assignment AS t WHERE t.id=1; "
+          "MERGE #assignment AS t USING (SELECT 1 AS id) AS s ON t.id=s.id "
+          "WHEN MATCHED THEN UPDATE SET t.amount += 2, @x = t.amount; SELECT @x;";
+      const auto generated = good(mssql, mssql, source);
+      require(generated.sql.find("@x = [amount] += 4") != std::string::npos &&
+                  generated.sql.find("@x += [t].[amount]") != std::string::npos &&
+                  generated.sql.find("[t].[amount] ^= 2") != std::string::npos &&
+                  generated.modelJson.find("\"sqlServerOperation\":\"+=\"") != std::string::npos &&
+                  checkSqlScript(mssql, generated.sql).ok(), "DML assignment lost a column, operator or variable result");
+      require(checkSqlScript(mssql, formatSql(mssql, source).sql).ok(), "formatting changed compound SQL Server assignments");
+      for (const auto *invalid : {"UPDATE #assignment SET @missing = amount;", "UPDATE #assignment SET amount += DEFAULT;",
+                                 "UPDATE #assignment SET @x += amount = 7;", "UPDATE #assignment SET amount += 1, amount *= 2;",
+                                 "MERGE #assignment AS t USING (SELECT 1 AS id) s ON t.id=s.id "
+                                 "WHEN MATCHED THEN UPDATE SET @x = t.amount = 3;"})
+        require(!checkSqlScript(mssql, declarations + invalid).ok(), "invalid SQL Server SET clause passed checking");
+      bad(mssql, Dialect::PostgreSQL, "UPDATE items SET amount += 4;");
+      require(!compile(Dialect::PostgreSQL, "UPDATE items SET amount += 4;")->ok(), "compound UPDATE leaked into PostgreSQL");
+      const auto routine = "CREATE PROCEDURE dbo.change_amount @x INT OUTPUT AS BEGIN "
+                           "UPDATE dbo.items SET @x = amount += 1 WHERE id = 1; END;";
+      const auto procedure = good(mssql, mssql, routine);
+      require(procedure.sql.find("@x = [amount] += 1") != std::string::npos &&
+                  checkSqlScript(mssql, procedure.sql).ok(), "a captured UPDATE value lost the procedure parameter");
+    }
+
+    {
+      constexpr auto mssql = Dialect::SQLServer;
       const std::string declaration =
           "DECLARE @input TABLE (id int PRIMARY KEY, amount decimal(10,2)); ";
       const auto script = declaration + "INSERT @input (id, amount) VALUES (1, 10.2); "

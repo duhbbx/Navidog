@@ -692,6 +692,11 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
       context.fail(q.origin, "invalid WITH TIES limit in optimizer input");
     if (q.scope.parentTables)
       context.charge(q.scope.parentTables->size() * sizeof(std::size_t));
+    const auto nativeAssignment = [](const auto &assignment) {
+      return assignment.sqlServerVariable || assignment.sqlServerOperation != compiler::SqlServerScalarOperator::Assign;
+    };
+    if (std::any_of(q.assignments.begin(), q.assignments.end(), nativeAssignment))
+      context.fail(q.origin, "SQL Server variable or compound updates require the native query planner");
     if (q.groupingSets.size()>256) context.fail(q.origin,"optimizer grouping set limit exceeded");
     std::size_t groupingReferences=0;
     for (const auto &set:q.groupingSets) {
@@ -723,6 +728,8 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
         context.charge(sizeof(branch)+branch.values.size()*sizeof(ExprId));
         for (const auto &name:branch.columns) context.charge(sizeof(name)+name.size());
         for (const auto &assignment:branch.assignments) {
+          if (nativeAssignment(assignment))
+            context.fail(branch.origin, "SQL Server variable or compound updates require the native query planner");
           if (!valid(assignment.value) || assignment.targets.empty() || assignment.targets.size()>4096 ||
               !std::all_of(assignment.targets.begin(),assignment.targets.end(),valid))
             context.fail(branch.origin,"invalid MERGE assignment in optimizer input");

@@ -3004,14 +3004,23 @@ class Printer {
     if (assignments.empty())
       fail("empty SET assignments", DiagnosticCode::InvalidQueryShape);
     separated(assignments, [&](const auto &a) {
-      if (a.targets.empty())
+      if (a.targets.empty() && !a.sqlServerVariable)
         fail("assignment has no target", DiagnosticCode::InvalidQueryShape);
+      if ((a.sqlServerVariable || a.sqlServerOperation != SqlServerScalarOperator::Assign) &&
+          (!mssql() || dialect != program.sourceDialect))
+        fail("compound or variable column assignments require native SQL Server semantics");
+      if (a.sqlServerVariable) {
+        expr(q, a.sqlServerVariable);
+        if (!a.targets.empty()) put(" = ");
+      }
       if (a.targets.size() > 1)
         put("(");
       separated(a.targets, [&](auto id) { expr(q, id); });
       if (a.targets.size() > 1)
         put(")");
-      put(" = ");
+      const auto operation = sqlServerScalarOperatorName(a.sqlServerOperation);
+      if (operation.empty()) fail("unrecognized assignment operator");
+      put(" " + std::string(operation) + " ");
       expr(q, a.value, ExpressionRoot::Delimited);
     });
   }

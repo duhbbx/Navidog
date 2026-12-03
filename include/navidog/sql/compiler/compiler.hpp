@@ -1572,6 +1572,10 @@ using ModelCopy = BasicCopy<std::string>;
 struct Assignment {
   std::vector<ExprId> targets;
   ExprId value = 0;
+  // With a column target, this variable receives the assigned column value.
+  // With no column target, the operation assigns the variable itself.
+  ExprId sqlServerVariable = 0;
+  SqlServerScalarOperator sqlServerOperation = SqlServerScalarOperator::Assign;
 };
 enum class MergeMatch { Matched, NotMatchedTarget, NotMatchedSource };
 enum class MergeAction { Update, Delete, Insert, Nothing };

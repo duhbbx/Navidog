@@ -7161,7 +7161,7 @@ class Completer {
       expect = Expect::Relation;
       return;
     }
-    if (nameSite.sqlServerCursorDestination) {
+    if (nameSite.sqlServerCursorDestination || nameSite.sqlServerWriteVariable) {
       expect = Expect::VariableTarget;
       return;
     }
