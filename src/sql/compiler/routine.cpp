@@ -60,6 +60,8 @@ class RoutineParser {
   std::unique_ptr<Parser> typeParser;
   std::size_t at = 0, depth = 0;
   std::size_t handlerDepth = 0;
+  // Keep declaration order in the AST and a name index for parser lookups.
+  std::vector<std::map<std::string, ProceduralSymbolId>> symbolsByScope{1};
   std::map<std::pair<ProceduralScopeId, std::string>, ExceptionCondition> mysqlConditions;
   std::map<std::pair<ProceduralScopeId, std::string>, ProceduralCursorId> cursors;
   enum class OracleTypeKind { RefCursor, Record };
@@ -171,6 +173,7 @@ class RoutineParser {
     auto id = ProceduralScopeId(out.ast.scopes.size());
     out.ast.scopes.push_back(
         {id, scope, {token().range.begin, token().range.begin}, {}, {}, {}, {}, {}, {}});
+    symbolsByScope.emplace_back();
     scope = id;
     return id;
   }
@@ -179,31 +182,32 @@ class RoutineParser {
     scope = out.ast.scopes[scope].parent;
     --depth;
   }
+  ProceduralSymbolId findInScope(ProceduralScopeId owner, const std::string &name) const {
+    const auto &names = symbolsByScope[owner];
+    const auto found = names.find(name);
+    return found == names.end() ? 0 : found->second;
+  }
   ProceduralSymbolId find(const std::string &n) const {
     for (auto s = scope; s; s = out.ast.scopes[s].parent)
-      for (auto id : out.ast.scopes[s].symbols)
-        if (out.ast.symbols[id].name == n)
-          return id;
+      if (const auto id = findInScope(s, n)) return id;
     return 0;
   }
   ProceduralSymbolId declare(ProceduralSymbol v) {
-    for (auto id : out.ast.scopes[scope].symbols)
-      if (!v.name.empty() && out.ast.symbols[id].name == v.name)
-        fail("duplicate symbol in the same scope: " + v.name,
-             DiagnosticCode::DuplicateAlias);
+    if (!v.name.empty() && findInScope(scope, v.name))
+      fail("duplicate symbol in the same scope: " + v.name, DiagnosticCode::DuplicateAlias);
     if (lexed.dialect == Dialect::Oracle &&
         (cursors.count({scope, v.name}) || oracleTypes.count({scope, v.name})))
       failAt(v.origin, "a PL/SQL variable cannot share a name with a cursor or local type",
              DiagnosticCode::DuplicateAlias);
     v.id = std::uint32_t(out.ast.symbols.size());
     v.scope = lexed.dialect == Dialect::SQLServer ? 1 : scope;
-    for (auto id : out.ast.scopes[v.scope].symbols)
-      if (!v.name.empty() && out.ast.symbols[id].name == v.name)
-        fail("duplicate routine variable: " + v.name,
-             DiagnosticCode::DuplicateAlias);
-    out.ast.symbols.push_back(v);
-    out.ast.scopes[v.scope].symbols.push_back(v.id);
-    return v.id;
+    if (v.scope != scope && !v.name.empty() && findInScope(v.scope, v.name))
+      fail("duplicate routine variable: " + v.name, DiagnosticCode::DuplicateAlias);
+    const auto id = v.id;
+    if (!v.name.empty()) symbolsByScope[v.scope].emplace(v.name, id);
+    out.ast.scopes[v.scope].symbols.push_back(id);
+    out.ast.symbols.push_back(std::move(v));
+    return id;
   }
   void declareImplicit(std::string name, std::string type, unsigned dimensions = 0) {
     ProceduralSymbol symbol;
@@ -220,6 +224,7 @@ class RoutineParser {
     // precedence even when a parameter has the same name.
     auto &symbols = out.ast.scopes[scope].symbols;
     symbols.insert(symbols.begin(), out.ast.symbols.back().id);
+    symbolsByScope[scope].insert_or_assign(out.ast.symbols.back().name, out.ast.symbols.back().id);
   }
   void declareTriggerVariables() {
     declareImplicit("new", "record");
@@ -262,17 +267,14 @@ class RoutineParser {
   ProceduralSymbolId qualifiedLocal(const std::string &label, const std::string &spelling) const {
     for (auto visible = scope; visible; visible = out.ast.scopes[visible].parent) {
       const auto &block = out.ast.scopes[visible];
-      for (auto id : block.symbols) {
+      const auto id = findInScope(visible, spelling);
+      if (id) {
         const auto &status = out.ast.symbols[id];
-        if (status.kind == SymbolKind::ExceptionStatus && status.name == spelling &&
+        if (status.kind == SymbolKind::ExceptionStatus &&
             routineSymbolLabel(out.ast, status) == label)
           return id;
       }
-      if (block.label != label) continue;
-      for (auto id : block.symbols)
-        if (out.ast.symbols[id].name == spelling)
-          return id;
-      return 0;
+      if (block.label == label) return id;
     }
     return 0;
   }
@@ -284,10 +286,7 @@ class RoutineParser {
       const auto key = std::make_pair(visible, name.back());
       const auto found = oracleTypes.find(key);
       if (found != oracleTypes.end()) return found->second;
-      if (name.size() == 2 || cursors.count(key) ||
-          std::any_of(block.symbols.begin(), block.symbols.end(), [&](auto id) {
-            return out.ast.symbols[id].name == name.back();
-          })) return {};
+      if (name.size() == 2 || cursors.count(key) || findInScope(visible, name.back())) return {};
     }
     return {};
   }

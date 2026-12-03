@@ -257,6 +257,28 @@ void mariaDbRoutineAnchors() {
   versioned.targetLanguage = versions;
   CHECK(convertSql(dialect, dialect, twoFields, versioned).ok());
 }
+void routineScopeLookupPrecedence() {
+  const auto shadowed = compileRoutine(Dialect::MariaDB,
+      "CREATE PROCEDURE scope_fixture() BEGIN DECLARE seed INT; "
+      "BEGIN DECLARE seed BIGINT; DECLARE inner_copy TYPE OF seed; END; "
+      "BEGIN DECLARE outer_copy TYPE OF SEED; END; END;");
+  CHECK(shadowed.ok());
+  const auto &symbols = shadowed.ast.symbols;
+  CHECK(symbols.size() == 5 && symbols.at(3).name == "inner_copy" && symbols.at(3).typeSource == 2);
+  CHECK(symbols.at(4).name == "outer_copy" && symbols.at(4).typeSource == 1);
+  const auto duplicate = compileRoutine(Dialect::SQLServer,
+      "CREATE PROCEDURE dbo.scope_fixture AS BEGIN DECLARE @seed int; BEGIN DECLARE @seed bigint; END; END;");
+  CHECK(!duplicate.ok() && std::any_of(duplicate.diagnostics.begin(), duplicate.diagnostics.end(), [](const auto &error) {
+    return error.code == DiagnosticCode::DuplicateAlias;
+  }));
+  const auto implicit = compileRoutine(Dialect::PostgreSQL,
+      "CREATE FUNCTION scope_fixture(found integer) RETURNS boolean LANGUAGE plpgsql "
+      "AS $$ DECLARE saved found%TYPE; BEGIN RETURN saved; END $$;");
+  CHECK(implicit.ok());
+  const auto &saved = implicit.ast.symbols.back();
+  CHECK(saved.name == "saved" && saved.typeSource &&
+        implicit.ast.symbols.at(saved.typeSource).kind == SymbolKind::Implicit);
+}
 void mariaDbSequenceValues() {
   constexpr auto dialect = Dialect::MariaDB;
   const std::string source = "SELECT NEXT VALUE FOR app.invoice_seq, PREVIOUS VALUE FOR app.invoice_seq, "
@@ -8807,6 +8829,7 @@ int main() {
       {"MariaDB sequence expressions retain names, result types and evaluation order", mariaDbSequenceValues},
       {"MariaDB sequence DDL preserves typed bounds, storage and restart", mariaDbSequenceDdl},
       {"MariaDB anchored routine types keep native record scope and invisible fields", mariaDbRoutineAnchors},
+      {"Routine scope lookup preserves shadowing, batch declarations and implicit variables", routineScopeLookupPrecedence},
       {"MariaDB sequence storage facts follow declaration scope and conditional DDL", mariaDbSequenceContextTypes},
       {"visible columns follow each dialect's ordering rules", invisibleColumnOrdinals},
       {"Db2 frontend preserves native identifiers and read semantics", db2Frontend},
