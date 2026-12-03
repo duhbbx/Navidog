@@ -25,6 +25,7 @@ QString kindTitle(const QString &kind) {
     return "视图";
   if (kind == "function")
     return "函数";
+  if (kind == "trigger") return "触发器";
   if (kind == "procedure")
     return "存储过程";
   if (kind == "tableGroup")
@@ -177,7 +178,7 @@ void ObjectsPane::setContext(const navidog::ConnectionProfile &p,
   database = node.database;
   folder = node;
   definitionOnly_ = p.driver == navidog::DatabaseKind::Dameng || navidog::usesExtendedCatalog(p.driver);
-  writable_ = !p.readOnly && !definitionOnly_ && !navidog::usesExtendedCatalog(p.driver) && !navidog::isCommandDatabase(p.driver);
+  writable_ = !p.readOnly && !p.http.enabled && !definitionOnly_ && !navidog::usesExtendedCatalog(p.driver) && !navidog::isCommandDatabase(p.driver);
   design_->setText(definitionOnly_ ? "定义" : "设计");
   if (changed)
     findChild<QLineEdit *>("objectListFilter")->clear();
@@ -191,6 +192,7 @@ void ObjectsPane::setContext(const navidog::ConnectionProfile &p,
                    : node.kind == "views"     ? "新建视图"
                    : node.kind == "materializedViews" ? "新建物化视图"
                    : node.kind == "functions" ? "新建函数"
+                   : node.kind == "triggers" ? "新建触发器"
                                               : "新建存储过程");
   updateSelection();
 }
@@ -235,7 +237,7 @@ void ObjectsPane::setBusy(bool value) {
 void ObjectsPane::updateSelection() {
   const auto node = selectedNode();
   const bool selected =
-      QStringList{"table", "view", "materializedView", "function", "procedure", "mongoCollection", "redisKey"}.contains(node.kind);
+      QStringList{"table", "view", "materializedView", "function", "procedure", "trigger", "mongoCollection", "redisKey"}.contains(node.kind);
   open_->setEnabled(!busy_ && selected);
   design_->setText(node.kind == "materializedView" ? "属性" : definitionOnly_ ? "定义" : "设计");
   design_->setEnabled(!busy_ && selected && (writable_ || definitionOnly_ || node.kind == "materializedView"));

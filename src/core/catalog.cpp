@@ -126,6 +126,7 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
            QString(n.kind == "view"        ? "VIEW "
                    : n.kind == "function"  ? "FUNCTION "
                    : n.kind == "procedure" ? "PROCEDURE "
+                   : n.kind == "trigger"   ? "TRIGGER "
                                            : "TABLE ") +
            qualified(p, n) + ";";
   if (p.driver == navidog::DatabaseKind::SQLServer) {
@@ -259,8 +260,10 @@ CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
       folder("tables", "表");
       folder("views", "视图");
       folder("functions", "函数");
-      if (mysql(p))
+      if (mysql(p)) {
         folder("procedures", "存储过程");
+        if (supportsSourceDesign(p.driver,"trigger")) folder("triggers", "触发器");
+      }
     } else if (usesNativePostgres(p.driver))
       query("SELECT schema_name FROM information_schema.schemata ORDER BY "
             "schema_name",
@@ -281,6 +284,17 @@ CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
       folder("triggers", "触发器");
       folder("checks", "检查");
     }
+  } else if (n.kind=="triggers" && supportsSourceDesign(p.driver,"trigger")) {
+    const auto result=db.execute("SELECT TRIGGER_NAME,EVENT_OBJECT_TABLE,ACTION_TIMING,EVENT_MANIPULATION "
+        "FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA="+database+
+        (n.object.isEmpty()?QString{}:" AND EVENT_OBJECT_TABLE="+obj)+
+        " ORDER BY EVENT_OBJECT_TABLE,ACTION_TIMING,EVENT_MANIPULATION,ACTION_ORDER",
+        {1000,4*1024*1024,32768},cancel);
+    if(!result.error.isEmpty())throw std::runtime_error(result.error.toStdString());
+    out.truncated=result.truncated || result.cellTruncated;out.cancelled=result.cancelled;
+    for(const auto& row:result.rows){auto trigger=child(n,"trigger",row[0].toString(),false,
+        row[1].toString()+" · "+row[2].toString()+" "+row[3].toString());
+        trigger.object=trigger.name;trigger.key=row[1].toString();out.nodes<<trigger;}
   } else if (QStringList{"indexes", "foreignKeys", "checks", "triggers"}
                  .contains(n.kind)) {
     auto definition = readTableDefinition(db, p, n, cancel);

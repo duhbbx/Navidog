@@ -114,6 +114,10 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
                <<A::CopyTableReference<<A::PasteTable<<A::ShareTable<<A::RenameTable<<A::Refresh<<A::Definition<<A::CopyName;
         return details(actions);
     }
+    if(supportsSourceDesign(driver,"trigger")) {
+        if(kind=="triggers")return {A::NewSource,A::Separator,A::Refresh,A::CopyName};
+        if(kind=="trigger")return {A::EditSource,A::NewSource,A::DropSource,A::Separator,A::Definition,A::ObjectProperties,A::Refresh,A::CopyName};
+    }
     if(QStringList{"columns","indexes","foreignKeys","checks","triggers"}.contains(kind))return {A::NewTableChild,A::Separator,A::Refresh,A::CopyName};
     if(kind=="primaryKey")return details({A::EditTableChild,A::DeleteTableChild,A::Separator,A::Refresh,A::CopyName});
     if(QStringList{"column","index","foreignKey","check","trigger"}.contains(kind)){

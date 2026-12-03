@@ -545,6 +545,8 @@ void NavigationPane::activate(QTreeWidgetItem *item) {
     const auto node = data.value<navidog::CatalogNode>();
     if (node.kind == "table" || navidog::isSourceRelation(node.kind) || node.kind == "redisKey" || node.kind == "mongoCollection")
         emit previewRequested(item);
+    else if (node.kind=="trigger" && std::any_of(profiles_.cbegin(),profiles_.cend(),[&](const auto& p){return p.id==item->data(0,ProfileRole).toString() && navidog::supportsSourceDesign(p.driver,"trigger");}))
+        emit sourceRequested(item);
     else if (QStringList{"column", "index", "constraint", "foreignKey", "check", "trigger",
                          "primaryKey"}
                  .contains(node.kind))
@@ -1074,6 +1076,21 @@ void NavigationPane::invalidateTable(const QString &id,
 void NavigationPane::refreshFolder(const QString &id,
                                    const navidog::CatalogNode &context,
                                    const QString &kind, bool onlyExpanded) {
+    if(kind=="triggers" && context.kind=="trigger") {
+        // A trigger is visible in both its database folder and its table folder.
+        // Queue both views through the existing catalog worker.
+        for(QTreeWidgetItemIterator it(tree_);*it;++it){
+            auto* item=*it;const auto node=item->data(0,CatalogRole).value<navidog::CatalogNode>();
+            if(item->data(0,ProfileRole).toString()!=id || node.kind!=kind ||
+               node.database!=context.database || node.schema!=context.schema ||
+               (!item->data(0,LoadedRole).toBool() && !item->isExpanded()) ||
+               (onlyExpanded && !item->isExpanded()))continue;
+            const QPersistentModelIndex index(tree_->indexFromItem(item));
+            if(!refreshItems_.contains(index))refreshItems_<<index;
+        }
+        scheduleRefresh();
+        return;
+    }
     auto *item = findCatalogItem(id, [&](const auto &node) {
         return node.kind == kind && node.database == context.database &&
                node.schema == context.schema;
