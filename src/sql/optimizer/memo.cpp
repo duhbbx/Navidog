@@ -1886,7 +1886,7 @@ class Memo {
     equivalent(group,std::move(combined),"FullToLeftAndRightJoin",id,
                "左连接保留全部匹配和左侧未匹配的行，再合并右连接中左键补 NULL 的行，保留重复和列顺序");
   }
-  std::optional<TypeId> integerOutputType(const RelNode &relation, std::size_t ordinal) const {
+  std::optional<TypeId> outputType(const RelNode &relation, std::size_t ordinal) const {
     const auto &source = query(relation.query);
     if (source.kind != StatementKind::Select || relation.outputs.size() != source.projections.size() ||
         ordinal >= relation.outputs.size() || relation.outputs[ordinal].name == "*")
@@ -1900,8 +1900,12 @@ class Memo {
       if (found != relation.integerWidenings.end() && found->ordinal == ordinal)
         typeId = found->target;
     }
-    if (!signedIntegerBits(logical.program.types.get(typeId))) return {};
+    if (!typeId) return {};
     return typeId;
+  }
+  std::optional<TypeId> integerOutputType(const RelNode &relation, std::size_t ordinal) const {
+    const auto type = outputType(relation, ordinal);
+    return type && signedIntegerBits(logical.program.types.get(*type)) ? type : std::nullopt;
   }
   bool sameIntegerOutputs(const RelNode &left, const RelNode &right) {
     const auto width = left.outputs.size();
@@ -1915,8 +1919,9 @@ class Memo {
     return true;
   }
   void coerceSetInputs(GroupId group, RelId id, const RelNode &set) {
-    if (logical.program.sourceDialect != Dialect::PostgreSQL ||
-        set.kind != RelKind::SetOperation || set.inputs.size() != 2 || set.outputs.empty())
+    if (!nativePostgres(logical.program.sourceProfile()) || set.kind != RelKind::SetOperation ||
+        set.setAlgorithm != SetAlgorithm::Native || set.inputs.size() != 2 ||
+        set.outputs.empty() || set.outputs.size() > 64)
       return;
     const auto &source = query(set.query);
     if (!source.setOperation || source.setOperation->recursive ||
@@ -1926,6 +1931,7 @@ class Memo {
     const auto *proof = properties(id);
     if (!proof || proof->mayHaveEffects) return;
     std::vector<RelNode> casts;
+    std::vector<bool> exactInput(set.outputs.size());
     for (const auto arm : set.inputs) {
       const auto &branch = node(arm);
       if (branch.outputs.size() != set.outputs.size()) return;
@@ -1937,15 +1943,22 @@ class Memo {
       coerce.outputs = branch.outputs;
       for (std::size_t i = 0; i < set.outputs.size(); ++i) {
         c.stop();
-        const auto input = integerOutputType(branch, i), output = integerOutputType(set, i);
+        const auto input = outputType(branch, i), output = outputType(set, i);
         if (!input || !output) return;
-        const auto from = *logical.program.types.get(*input).bits;
-        const auto to = *logical.program.types.get(*output).bits;
-        if (from > to) return;
-        if (from < to) coerce.integerWidenings.push_back({i, *input, *output});
+        const auto &actual = logical.program.types.get(*input);
+        const auto &expected = logical.program.types.get(*output);
+        if (identicalPostgresUnionTypes(expected, actual)) {
+          exactInput[i] = true;
+          continue;
+        }
+        const auto from = signedIntegerBits(actual);
+        const auto to = signedIntegerBits(expected);
+        if (!from || !to || *from >= *to) return;
+        coerce.integerWidenings.push_back({i, *input, *output});
       }
       casts.push_back(std::move(coerce));
     }
+    if (std::find(exactInput.begin(), exactInput.end(), false) != exactInput.end()) return;
     auto replacement = set;
     bool changed = false;
     for (std::size_t i = 0; i < casts.size(); ++i) {

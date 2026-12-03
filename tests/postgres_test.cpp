@@ -2281,6 +2281,32 @@ private slots:
             }
         }
         for (const auto *operation : {"UNION", "INTERSECT", "INTERSECT ALL", "EXCEPT", "EXCEPT ALL"}) {
+            const auto setSql = bigArm + " " + operation + " " + smallArm;
+            const auto compiled = compile(Dialect::PostgreSQL, setSql, {}, &catalog, context);
+            QVERIFY2(compiled->ok(), compiled->diagnostics.empty() ? "invalid SQL" : compiled->diagnostics.front().message.c_str());
+            const auto memo = opt::optimize(compiled->model);
+            QVERIFY(memo.ok());
+            const auto widened = std::find_if(memo.rules.begin(), memo.rules.end(), [](const auto &rule) {
+                return rule.rule == "CoerceInputs";
+            });
+            QVERIFY(widened != memo.rules.end());
+            const auto &originalSet = memo.logical.nodes.at(widened->before);
+            const auto &coercedSet = memo.logical.nodes.at(widened->after);
+            QCOMPARE(coercedSet.inputs.front(), originalSet.inputs.front());
+            const auto &explicitCast = memo.logical.nodes.at(coercedSet.inputs.back());
+            QCOMPARE(explicitCast.integerWidenings.size(), std::size_t(1));
+            QCOMPARE(explicitCast.integerWidenings.front().ordinal, std::size_t(0));
+            const auto regenerated = opt::generatePlanSql(memo.logical, widened->after);
+            QVERIFY2(regenerated.ok(), regenerated.diagnostics.empty() ? "no SQL" : regenerated.diagnostics.front().message.c_str());
+            const auto ordered = [](std::string sql) {
+                if (sql.back() == ';') sql.pop_back();
+                return QString::fromStdString("SELECT * FROM (" + sql + ") s ORDER BY 1 NULLS FIRST,2,3,4,5");
+            };
+            const auto native = run(ordered(setSql));
+            const auto rewritten = run(ordered(regenerated.sql));
+            QCOMPARE(rewritten.rows, native.rows);
+            QCOMPARE(rewritten.columns, native.columns);
+            QCOMPARE(rewritten.columnTypes, native.columnTypes);
             for (const auto *predicate : {"s.k>=7", "s.tag IS NULL", "s.k<=-8"}) {
                 const auto sql = "SELECT s.k FROM (" + bigArm + " " + operation + " " + smallArm +
                     ") s(k,tag,price,active,logged_at) WHERE " + predicate + " ORDER BY 1 NULLS FIRST";
