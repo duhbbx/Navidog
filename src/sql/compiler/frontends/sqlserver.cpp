@@ -460,6 +460,16 @@ bool SQLServerParser::nameToken() const {
   return Parser::nameToken();
 }
 ExprId SQLServerParser::postfix(ExprId base) {
+  const auto &initial = context_.ast.expression(base);
+  if (nameCompletionProbe_ && (initial.kind == ExprKind::Name || initial.kind == ExprKind::Call) &&
+      initial.name.size() > 1 && initial.name.back().range.begin == nameCompletionProbe_->offset) {
+    auto candidate = initial;
+    const auto &column = candidate.name[candidate.name.size() - 2];
+    nameCompletionProbe_->sqlServerMethodReceiver = SourceRange{initial.range.begin, column.range.end};
+    candidate.kind = ExprKind::Call;
+    candidate.name.back().identifier = context_.ast.intern("GetLevel");
+    return node(std::move(candidate));
+  }
   for (;;) {
     const auto &input = context_.ast.expression(base);
     const auto begin = input.range.begin;

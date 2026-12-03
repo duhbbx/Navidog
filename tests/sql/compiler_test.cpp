@@ -59,6 +59,33 @@ void sqlServerHierarchyId() {
   const auto formatted = formatSql(dialect, source);
   CHECK(formatted.ok() && formatted.syntaxSupported);
   success(*compile(dialect, formatted.sql));
+
+  MemoryCatalog catalog;
+  const auto hierarchyId = std::make_shared<const SqlType>(*catalogTypeFromText(dialect, "hierarchyid"));
+  catalog.tables.push_back({"app", "dbo", "paths", {{"trees", ValueType::Unknown, hierarchyId}}, true, true});
+  catalog.routines.push_back({"app", "trees", "GetLevel", 1, 1, false, false, ValueType::Integer});
+  const NameResolutionContext names{"app", "dbo", dialect};
+  const auto compileWithCatalog = [&](const std::string &query) {
+    return compile(dialect, query, {}, &catalog, names);
+  };
+  const auto dotted = compileWithCatalog("SELECT p.trees.GetLevel() FROM dbo.paths AS p;");
+  success(*dotted);
+  const auto &method = projection(*dotted);
+  CHECK(method.kind == ExprKind::SqlServerTypeMethod);
+  const auto &receiver = dotted->model.front().expressions.at(method.operands.front());
+  CHECK(receiver.binding && receiver.binding->column == 0);
+  CHECK(dotted->source.slice(receiver.origin) == "p.trees");
+  const auto dottedSql = generateSql(dotted->model, dialect);
+  CHECK(dottedSql.ok() && dottedSql.sql.find("[p].[trees].[GetLevel]()") != std::string::npos);
+  success(*compileWithCatalog(dottedSql.sql));
+  const auto ambiguous = compileWithCatalog("SELECT trees.GetLevel() FROM dbo.paths;");
+  CHECK(has(*ambiguous, DiagnosticCode::InvalidQueryShape));
+  const auto udf = compileWithCatalog("SELECT trees.GetLevel(1) FROM dbo.paths;");
+  success(*udf);
+  CHECK(projection(*udf).kind == ExprKind::Call && projection(*udf).routineResolved);
+  const auto explicitReceiver = compileWithCatalog("SELECT (trees).GetLevel() FROM dbo.paths;");
+  success(*explicitReceiver);
+  CHECK(projection(*explicitReceiver).kind == ExprKind::SqlServerTypeMethod);
 }
 void openGaussProfileAndCompatibility() {
   const auto profile = parseDialectProfile("openGauss");

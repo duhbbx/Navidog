@@ -22,6 +22,7 @@
 #include "postgres_temporal_constraints.hpp"
 #include "postgres_partition.hpp"
 #include "sqlserver_local_scalar.hpp"
+#include "sqlserver_hierarchyid.hpp"
 #include "sqlserver_permissions.hpp"
 #include "sqlserver_syntax.hpp"
 #include <algorithm>
@@ -315,6 +316,12 @@ struct Frame {
   std::shared_ptr<const Shape> shape;
 };
 using Frames = std::vector<Frame>;
+struct PendingExpressions {
+  std::unordered_map<ExprId, QueryId> queries;
+  // A dotted T-SQL invocation can name a column method or a scalar function.
+  // Keep the receiver's token span until the visible FROM inputs are bound.
+  std::unordered_map<ExprId, SourceRange> sqlServerReceivers;
+};
 
 class Lowering {
 public:
@@ -992,7 +999,7 @@ public:
       }
     }
     ordered = std::move(topological);
-    std::unordered_map<ExprId, QueryId> pendingQueries;
+    PendingExpressions pendingQueries;
     m.expressions.emplace_back();
     for (auto id : ordered) {
       if ((id & 255u) == 0)
@@ -1161,7 +1168,13 @@ public:
       }
       ids[id] = static_cast<ExprId>(m.expressions.size());
       if (e.query)
-        pendingQueries[ids[id]] = e.query;
+        pendingQueries.queries[ids[id]] = e.query;
+      if (c.dialect == Dialect::SQLServer) {
+        if (out.kind == ExprKind::Call && (e.name.size() == 2 || e.name.size() == 3))
+          pendingQueries.sqlServerReceivers.emplace(ids[id],
+              SourceRange{e.range.begin, e.name[e.name.size() - 2].range.end});
+        prepareSqlServerHierarchyType(m, out);
+      }
       m.expressions.push_back(std::move(out));
     }
     const auto lowerOrder = [&](OrderItem order) {
@@ -2391,7 +2404,7 @@ public:
       checkColumns(copy->forceQuote, syntax.forceQuote, true);
       checkColumns(copy->forceNotNull, syntax.forceNotNull, true);
       checkColumns(copy->forceNull, syntax.forceNull, true);
-      if (s.where && !pendingQueries.empty())
+      if (s.where && !pendingQueries.queries.empty())
         c.report(DiagnosticCode::InvalidQueryShape, m.expressions.at(ids.at(s.where)).origin,
                  "COPY WHERE does not accept a subquery");
       m.copy = std::move(copy);
@@ -7496,9 +7509,103 @@ private:
     }
   }
 
+  void prepareSqlServerHierarchyType(const ModelSelect &query, ModelExpression &expression) {
+    SqlType type;
+    if (expression.castType && sqlServerHierarchyIdName(expression.castType->name)) {
+      const auto declared = resolveDeclaredType(*expression.castType, c.model.sourceProfile(), TypeUse::Cast);
+      if (!declared.error.empty()) return;
+      type = declared.type;
+    } else if (expression.kind == ExprKind::SqlServerTypeMethod) {
+      const bool scoped = expression.value == "::";
+      if (!scoped && !sqlServerHierarchyIdName(c.model.types.get(
+              query.expressions.at(expression.operands.front()).sqlType).opaqueName)) return;
+      const auto *method = sqlServerHierarchyMethod(expression.name.back(), scoped);
+      if (!method || expression.operands.size() != method->arity + (scoped ? 0u : 1u)) return;
+      type = sqlServerHierarchyResult(*method);
+    } else {
+      return;
+    }
+    try {
+      expression.type = valueCategory(type);
+      expression.sqlType = c.model.types.intern(std::move(type), c.options.limits.types);
+    } catch (const std::length_error &error) {
+      limit(error.what());
+    }
+  }
+
+  bool bindSqlServerColumnMethod(ModelSelect &query, ExprId id, SourceRange origin, const Visible &visible,
+                                 const Frames &outer, const std::shared_ptr<const Shape> &shape) {
+    auto &call = query.expressions[id];
+    if (call.kind != ExprKind::Call) return false;
+    ModelExpression receiver;
+    receiver.kind = ExprKind::Name;
+    receiver.origin = origin;
+    receiver.name.assign(call.name.begin(), std::prev(call.name.end()));
+    receiver.nameQuoted.assign(call.nameQuoted.begin(), std::prev(call.nameQuoted.end()));
+    const bool qualified = receiver.name.size() > 1;
+    const auto *method = sqlServerHierarchyMethod(call.name.back(), false);
+    const ColumnDefinition *column = nullptr;
+    bool ambiguous = false;
+    const auto inspect = [&](const Frame &frame) {
+      const auto found = lookup(frame, receiver);
+      if (qualified && !found.qualifier) return false;
+      if (!found.complete) return true;
+      for (const auto &binding : found.bindings) {
+        const auto &candidate = frame.query->tables.at(binding.table).definition->columns.at(binding.column);
+        const auto hierarchy = candidate.sqlType && sqlServerHierarchyIdName(candidate.sqlType->opaqueName);
+        if (hierarchy || (qualified && found.bindings.size() == 1 && method &&
+                           candidate.type != ValueType::Unknown)) {
+          column = &candidate;
+          receiver.binding = binding;
+        }
+      }
+      ambiguous = column && found.bindings.size() > 1;
+      return found.qualifier || !found.bindings.empty();
+    };
+    if (!inspect({&query, visible, shape}))
+      for (auto it = outer.rbegin(); it != outer.rend(); ++it)
+        if (inspect(*it)) break;
+    if (!column) return false;
+    if (ambiguous) {
+      c.report(DiagnosticCode::AmbiguousColumn, origin, "ambiguous SQL Server method receiver column");
+      return true;
+    }
+    const auto routines = catalog ? catalog->findRoutines(names, call.name, false) : std::vector<RoutineDefinition>{};
+    if (!routines.empty()) {
+      if (!column->sqlType || !sqlServerHierarchyIdName(column->sqlType->opaqueName) ||
+          !method || method->arity != call.argumentCount()) return false;
+      c.report(DiagnosticCode::InvalidQueryShape, call.origin,
+               "ambiguous SQL Server invocation matches both a column method and a user-defined function");
+      return true;
+    }
+    if (call.distinct || call.window || call.withinGroup || call.aggregateInputOrder) {
+      c.report(DiagnosticCode::InvalidQueryShape, call.origin,
+               "SQL Server column methods do not accept aggregate or window clauses");
+      return true;
+    }
+    if (query.expressions.size() >= c.options.limits.nodes)
+      limit("SQL Server column method expression limit exceeded");
+    receiver.type = column->type;
+    if (column->sqlType)
+      try {
+        receiver.sqlType = c.model.types.intern(*column->sqlType, c.options.limits.types);
+      } catch (const std::length_error &error) {
+        limit(error.what());
+      }
+    const auto receiverId = static_cast<ExprId>(query.expressions.size());
+    call.kind = ExprKind::SqlServerTypeMethod;
+    call.value = "column";
+    call.name.erase(call.name.begin(), std::prev(call.name.end()));
+    call.nameQuoted.erase(call.nameQuoted.begin(), std::prev(call.nameQuoted.end()));
+    call.operands.insert(call.operands.begin(), receiverId);
+    query.expressions.push_back(std::move(receiver));
+    prepareSqlServerHierarchyType(query, query.expressions.at(id));
+    return true;
+  }
+
   void bind(ModelSelect &m, ExprId root, const Visible &visible,
             bool outputAlias, const Ctes &ctes, const Frames &outer,
-            std::unordered_map<ExprId, QueryId> &pending,
+            PendingExpressions &pending,
             std::shared_ptr<const Shape> shape, std::size_t expectedColumns = 1,
             bool inputFirst = false, bool nestedAliases = false,
             bool groupInputOnly = false, bool postgresGeneration = false,
@@ -7518,13 +7625,16 @@ private:
         checkStop(c);
       auto id = work.back();
       work.pop_back();
-      auto &e = m.expressions[id];
-      if (e.oracleMacroOperand) continue;
+      if (m.expressions[id].oracleMacroOperand) continue;
       if (outputAlias && nestedAliases &&
-          bindAlias(m, e, visible, shape, inputFirst, groupInputOnly))
+          bindAlias(m, m.expressions[id], visible, shape, inputFirst, groupInputOnly))
         continue;
-      for (auto child : e.operands)
-        work.push_back(child);
+      const auto receiver = pending.sqlServerReceivers.find(id);
+      const bool columnMethod = receiver != pending.sqlServerReceivers.end() &&
+          (!rowSourceCall || id != root) && bindSqlServerColumnMethod(m, id, receiver->second, visible, outer, shape);
+      auto &e = m.expressions[id];
+      const auto boundReceiver = e.kind == ExprKind::SqlServerTypeMethod && e.value == "column" ? 1 : 0;
+      work.insert(work.end(), e.operands.begin() + boundReceiver, e.operands.end());
       if (postgresTypes && (e.kind == ExprKind::PostgresCompositeField || e.kind == ExprKind::Subscript ||
                             e.kind == ExprKind::ArrayConstructor))
         compositeWork.push_back(id);
@@ -7536,10 +7646,10 @@ private:
         if (qualifies({&m, visible, shape}) || std::any_of(outer.begin(), outer.end(), qualifies))
           e.duckDbLambdaSymbol = 0;
       }
-      const auto nested = pending.find(id);
-      if (nested != pending.end()) {
+      const auto nested = pending.queries.find(id);
+      if (nested != pending.queries.end()) {
         const auto astId = nested->second;
-        pending.erase(nested);
+        pending.queries.erase(nested);
         auto frames = outer;
         frames.push_back({&m, visible, shape});
         e.query = run(c.ast.query(astId), ctes, std::move(frames));
@@ -7577,7 +7687,7 @@ private:
                  duckDbLambdaFunction(e.name)) {
         e.routineKind = RoutineKind::Scalar;
         e.routineResolved = true;
-      } else if (e.kind == ExprKind::Call && e.value != "KEYWORD" && !e.openGaussIncomingValue &&
+      } else if (e.kind == ExprKind::Call && !columnMethod && e.value != "KEYWORD" && !e.openGaussIncomingValue &&
                  !e.oracleListAgg && !e.mysqlGroupConcat && !e.duckDbColumns) {
         std::shared_ptr<const std::vector<RoutineFormalParameter>> macroFormals;
         e.type = validateRoutine(e.name, e.argumentCount(), false, e.origin, &e, namedActuals(m, e.operands),

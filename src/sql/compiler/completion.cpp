@@ -6519,10 +6519,11 @@ class Completer {
     const bool existingCall = next != std::string::npos && source[next] == '(';
     for (const auto &method : sqlServerHierarchyMethods) {
       if (method.staticMethod != nameSite.sqlServerHierarchyStatic) continue;
-      const std::string spelling(method.name);
-      const std::string insertion = existingCall ? spelling : spelling + "()";
-      add(spelling, insertion, "hierarchyid · " + std::string(method.result), CompletionKind::Function, 156,
-          existingCall || !method.arity ? insertion.size() : spelling.size() + 1);
+      const std::string label(method.name);
+      const auto member = spelling(label, quotedPrefix);
+      const auto insertion = existingCall ? member : member + "()";
+      add(label, insertion, "hierarchyid · " + std::string(method.result), CompletionKind::Function, 156,
+          existingCall || !method.arity ? insertion.size() : member.size() + 1);
     }
     return true;
   }
@@ -9725,7 +9726,7 @@ class Completer {
                  "PLS_INTEGER", "BOOLEAN"};
       if (dialect == Dialect::SQLServer)
         for (auto w : {"NVARCHAR", "NCHAR", "BIT", "DATETIME2",
-                       "UNIQUEIDENTIFIER", "VARBINARY", "MONEY"})
+                       "UNIQUEIDENTIFIER", "VARBINARY", "MONEY", "HIERARCHYID"})
           words.push_back(w);
     }
     if(expect==Expect::Type && castTypeSlot && dialect==Dialect::MySQL)words=mysqlCastTypeNames();

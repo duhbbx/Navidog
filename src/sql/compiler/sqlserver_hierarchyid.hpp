@@ -29,4 +29,9 @@ inline const SqlServerHierarchyMethod *sqlServerHierarchyMethod(std::string_view
     if (method.staticMethod == staticMethod && method.name == name) return &method;
   return nullptr;
 }
+inline SqlType sqlServerHierarchyResult(const SqlServerHierarchyMethod &method) {
+  auto type = catalogTypeFromText(Dialect::SQLServer, std::string(method.result)).value_or(SqlType{});
+  type.nullability = method.name == "GetRoot" ? Nullability::NotNull : Nullability::Nullable;
+  return type;
+}
 } // namespace navidog::sql::compiler

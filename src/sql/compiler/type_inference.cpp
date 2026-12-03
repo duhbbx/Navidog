@@ -1699,8 +1699,8 @@ class Inference {
         if (const auto depth = exactSignedIntegerLiteral(q, e.operands[1]); depth && *depth < 0)
           c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands[1]).origin,
                    "GetAncestor does not accept a negative level count");
-      type = catalogTypeFromText(Dialect::SQLServer, std::string(method->result)).value_or(SqlType{});
-      type.nullability = method->name == "GetRoot" ? Nullability::NotNull : Nullability::Nullable;
+      type = sqlServerHierarchyResult(*method);
+      e.type = valueCategory(type);
       break;
     }
     case ExprKind::Exists:type=categoryType(ValueType::Boolean,Nullability::NotNull);break;

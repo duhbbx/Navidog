@@ -81,6 +81,16 @@ int main() {
       check(!find(complete(tsql, "DECLARE @p int; SELECT @p.Ge|;"),
                   "GetLevel", CompletionKind::Function),
             "hierarchyid methods suggested for an integer");
+      const std::string paths = "CREATE TABLE #paths (path hierarchyid); ";
+      expect(complete(tsql, paths + "SELECT path.Ge| FROM #paths;"), "GetLevel", CompletionKind::Function);
+      expect(complete(tsql, paths + "SELECT p.path.Ge| FROM #paths AS p;"),
+             "GetLevel", CompletionKind::Function);
+      expect(complete(tsql, "WITH h AS (SELECT hierarchyid::GetRoot() AS path) SELECT h.path.To| FROM h;"),
+             "ToString", CompletionKind::Function);
+      const auto quoted = complete(tsql, "SELECT hierarchyid::[Ge|]();");
+      expect(quoted, "GetRoot", CompletionKind::Function);
+      check(find(quoted, "GetRoot", CompletionKind::Function)->insertText == "[GetRoot]",
+            "hierarchyid completion lost method identifier quoting");
     }
     {
       constexpr auto pg = Dialect::PostgreSQL;

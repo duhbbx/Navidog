@@ -1072,6 +1072,9 @@ class Printer {
         if (scoped) {
           name(std::vector<std::string>(e.name.begin(), std::prev(e.name.end())));
           put("::" + quotedIdentifier(e.name.back()) + "(");
+        } else if (e.value == "column") {
+          text("." + quotedIdentifier(e.name.back()) + "(");
+          child(e.operands.front());
         } else {
           put("(");
           text(")." + quotedIdentifier(e.name.back()) + "(");

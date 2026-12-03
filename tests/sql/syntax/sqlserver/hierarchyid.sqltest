@@ -45,3 +45,37 @@ SQL
 case invalid-receiver semantic-error InvalidQueryShape <<SQL
 SELECT (CAST(7 AS int)).GetLevel();
 SQL
+
+case column-receivers valid <<SQL
+CREATE TABLE #paths (path hierarchyid NOT NULL);
+SELECT path.GetLevel(), p.path.GetAncestor(1).ToString() FROM #paths AS p;
+SQL
+
+case cte-receiver valid <<SQL
+WITH h AS (SELECT hierarchyid::GetRoot() AS path)
+SELECT h.path.GetLevel() FROM h;
+SQL
+
+case derived-cast-receiver valid <<SQL
+SELECT h.path.GetLevel() FROM (SELECT CAST('/1/' AS hierarchyid) AS path) AS h;
+SQL
+
+case column-name-case semantic-error UnknownRoutine <<SQL
+CREATE TABLE #paths (path hierarchyid NOT NULL);
+SELECT p.path.getlevel() FROM #paths AS p;
+SQL
+
+case column-method-arity semantic-error RoutineArgumentCount <<SQL
+CREATE TABLE #paths (path hierarchyid NOT NULL);
+SELECT p.path.GetAncestor() FROM #paths AS p;
+SQL
+
+case column-receiver-ambiguity semantic-error AmbiguousColumn <<SQL
+CREATE TABLE #paths (path hierarchyid NOT NULL);
+SELECT path.GetLevel() FROM #paths AS a CROSS JOIN #paths AS b;
+SQL
+
+case qualified-invalid-receiver semantic-error InvalidQueryShape <<SQL
+CREATE TABLE #paths (path int);
+SELECT p.path.GetLevel() FROM #paths AS p;
+SQL
