@@ -1786,10 +1786,7 @@ class Interpreter {
     const auto leftOrdinal=slot(join.inputs.front(),fields->first);
     const auto rightOrdinal=slot(join.inputs.back(),fields->second);
     const bool anti=join.kind==RelKind::AntiJoin;
-    const auto &predicate=modelExpression(plan,join.predicates.front());
-    // A planned NOT IN can encounter NULLs if the source metadata changed.
-    const bool nullAware=anti && (predicate.kind==ExprKind::In ||
-                                  predicate.kind==ExprKind::Quantified);
+    const bool nullAware = nullAwareAntiJoin(plan, join);
     auto outer=execute(join.inputs[0],depth+1);
     if (outer.empty()) return outer;
     const RelationKeySet *lookup=nullptr;

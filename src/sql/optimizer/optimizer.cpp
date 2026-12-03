@@ -599,6 +599,13 @@ std::optional<std::pair<ColumnRef,ColumnRef>>
 membershipColumns(const LogicalPlan &plan,const RelNode &join) {
   return join.membershipKeys?boundJoinKeys(plan,join,*join.membershipKeys):std::nullopt;
 }
+bool nullAwareAntiJoin(const LogicalPlan &plan, const RelNode &join) {
+  using compiler::ExprKind;
+  if (join.kind != RelKind::AntiJoin || join.predicates.size() != 1) return false;
+  const auto &test = modelExpression(plan, join.predicates.front());
+  return (test.kind == ExprKind::In && test.value == "NOT IN") ||
+         (test.kind == ExprKind::Quantified && (test.value == "<> ALL" || test.value == "!= ALL"));
+}
 std::optional<std::pair<ColumnRef,ColumnRef>>
 correlationColumns(const LogicalPlan &plan,const RelNode &join) {
   return join.correlationKeys?boundJoinKeys(plan,join,*join.correlationKeys):std::nullopt;

@@ -1598,7 +1598,8 @@ struct RelMetadataQuery::Impl {
       break;
     }
     case RelKind::SemiJoin:case RelKind::AntiJoin: {
-      if(inputs.size()!=2 || !membershipColumns(plan,n))
+      const auto keys=membershipColumns(plan,n);
+      if(inputs.size()!=2 || !keys)
         return fail(MetadataStatus::InvalidGraph,"membership join metadata requires a verified equality key");
       const auto &left=plan.nodes[n.inputs[0]];
       if(n.outputs.size()!=left.outputs.size() ||
@@ -1609,6 +1610,8 @@ struct RelMetadataQuery::Impl {
       p.rows.minimum=0;
       if(right.maximum && !*right.maximum)
         p.rows=n.kind==RelKind::AntiJoin?inputs[0]->rows:RowBounds{0,Count{0}};
+      else if (right.minimum && nullAwareAntiJoin(plan, n) && !contains(p.nonNullColumns, keys->first))
+        p.nonNullColumns.push_back(keys->first);
       break;
     }
     case RelKind::Correlate:

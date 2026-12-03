@@ -2131,13 +2131,13 @@ class HepPlanner {
         {outer.id, predicate.operands.front()}, {inner.id, inner.projections.front().expression}};
     const auto keys = membershipColumns(plan, membership);
     if (!keys) return id;
-    if (anti && !marked) {
+    if (anti && !marked && plan.program.sourceDialect != Dialect::PostgreSQL) {
       const auto isNonNull = [&](RelId input, const ColumnRef &key) {
         const auto &fields = properties(input).nonNullColumns;
         return std::any_of(fields.begin(), fields.end(), [&](const auto &field) { return same(field, key); });
       };
-      // A nullable NOT IN key may turn "no equal row" into UNKNOWN. Plain
-      // anti joins are valid only when both sides have a hard non-NULL proof.
+      // Other dialects still require hard nullability proofs. PostgreSQL's
+      // interpreter and SQL emitter both implement the null-aware operation.
       if (!isNonNull(where.inputs[0], keys->first) || !isNonNull(rightId, keys->second))
         return id;
     }
@@ -4827,9 +4827,9 @@ class HepPlanner {
         if(selected==HepRule::ProjectMerge)reason="按位置合并派生表的直接列投影。保留结果列名、顺序、类型与底层过滤，避免重复读取和投影无用字段";
         if(selected==HepRule::JoinDeriveNotNull)reason="已验证的整数等值键在 NULL 时无法匹配。仅过滤两侧内连接输入或外连接的可补 NULL 输入";
         if(selected==HepRule::JoinPushTransitivePredicates)reason="整数等值键匹配时值相同。在对应输入提前应用已验证的范围条件，同时保留原条件、重复行和外连接补 NULL 语义";
-        if(selected==HepRule::SimplifyOuterJoin)reason="WHERE 的标量 IS NOT NULL 拒绝对应一侧的补 NULL 行；保留原过滤条件、列身份与基线，统计估计不作证明";
+        if(selected==HepRule::SimplifyOuterJoin)reason="按 SQL 三值逻辑验证，某侧补 NULL 后 WHERE 不可能为 TRUE，可收紧连接类型并保留原过滤条件";
         if(selected==HepRule::DecorrelateExists)reason="EXISTS / NOT EXISTS 只依赖是否有同类型整数等值匹配；保留左侧重复行，右侧重复不放大结果，NULL 不构成匹配";
-        if(selected==HepRule::RewriteInSubquery)reason="WHERE IN 只保留找到等值匹配的行；NOT IN 必须证明两个键都非空，才能使用普通反连接";
+        if(selected==HepRule::RewriteInSubquery)reason="WHERE IN 保留找到等值匹配的行；NOT IN 保留空集与 NULL 的三值逻辑";
         if(selected==HepRule::MarkToSemiOrAntiJoin)reason="IS TRUE 仅接受存在等值匹配的行。IS NOT TRUE 同时接受 FALSE 与 UNKNOWN，因此可用普通反连接";
         if(selected==HepRule::RemoveUnusedOuterJoin)reason="投影只引用保留侧，另一侧的完整唯一键证明每行至多匹配一次；外连接仍保留未匹配行，基线保持原连接";
         if(selected==HepRule::FilterAggregateTranspose)reason="HAVING 只检查有明确绑定的分组列，先过滤输入可减少聚合行。全局聚合与分组集合保留原计划";

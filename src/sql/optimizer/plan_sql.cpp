@@ -1115,20 +1115,15 @@ class PlanRenderer {
     inputColumns(n,outer,needed,visible);
     write(" FROM ");
     from(n.inputs[0],outer,depth);
-    if (n.kind==RelKind::AntiJoin && !n.predicates.empty()) {
-      const auto &original=modelExpression(plan,n.predicates.front());
-      if (original.kind==ExprKind::In || original.kind==ExprKind::Quantified) {
-        // Retain UNKNOWN and empty-set semantics if a database's
-        // non-null proofs have changed since the plan was built.
-        write(" WHERE ");
-        column(outer,outerKey);
-        write(" NOT IN (SELECT ");
-        column(inner,innerKey);
-        write(" FROM ");
-        from(n.inputs[1],inner,depth);
-        write(")");
-        return;
-      }
+    if (nullAwareAntiJoin(plan, n)) {
+      write(" WHERE ");
+      column(outer,outerKey);
+      write(" NOT IN (SELECT ");
+      column(inner,innerKey);
+      write(" FROM ");
+      from(n.inputs[1],inner,depth);
+      write(")");
+      return;
     }
     write(n.kind==RelKind::AntiJoin?" WHERE NOT EXISTS (SELECT 1 FROM ":" WHERE EXISTS (SELECT 1 FROM ");
     from(n.inputs[1],inner,depth);

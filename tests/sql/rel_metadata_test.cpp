@@ -1038,7 +1038,10 @@ int main(){try{
            std::pair<const char *,o::RelKind>{"a.n IN (SELECT b.n FROM owned_other b)",o::RelKind::SemiJoin},
            {"a.n = ANY (SELECT b.n FROM owned_other b)",o::RelKind::SemiJoin},
            {"a.id NOT IN (SELECT b.id FROM owned_other b)",o::RelKind::AntiJoin},
-           {"a.id <> ALL (SELECT b.id FROM owned_other b)",o::RelKind::AntiJoin}}) {
+           {"a.id <> ALL (SELECT b.id FROM owned_other b)",o::RelKind::AntiJoin},
+           {"a.n NOT IN (SELECT b.id FROM owned_other b)",o::RelKind::AntiJoin},
+           {"a.id NOT IN (SELECT b.n FROM owned_other b)",o::RelKind::AntiJoin},
+           {"a.n <> ALL (SELECT b.n FROM owned_other b)",o::RelKind::AntiJoin}}) {
       auto rewrite=plan(std::string("SELECT a.n FROM owned_key a WHERE ")+entry.first+";",{});
       const auto event=std::find_if(rewrite.rules.begin(),rewrite.rules.end(),
           [](const auto &rule) { return rule.rule=="HepRewriteInSubquery"; });
@@ -1048,12 +1051,16 @@ int main(){try{
             node.membershipKeys->left.query==node.query &&
             node.membershipKeys->right.query!=node.query,
             "IN rewrite did not preserve independently scoped key expressions");
+      if (entry.second == o::RelKind::AntiJoin)
+        check(std::any_of(rewrite.best.nodes.begin(), rewrite.best.nodes.end(), [](const auto &physical) {
+          return physical.kind == o::PhysicalKind::HashAntiJoin &&
+                 physical.description.find("track right-side NULLs and empty input") != std::string::npos;
+        }), "physical anti join did not track nullable membership semantics");
     }
     for (const auto &predicate : {
-           "a.n NOT IN (SELECT b.id FROM owned_other b)",
-           "a.id NOT IN (SELECT b.n FROM owned_other b)",
            "a.id = ALL (SELECT b.id FROM owned_other b)",
            "a.id IN (SELECT b.id FROM owned_other b WHERE b.n=a.n)",
+           "a.n NOT IN (SELECT b.n FROM owned_other b WHERE b.id=a.id)",
            "a.n IN (SELECT b.n FROM owned_other b LIMIT 1)",
            "a.id IN (SELECT ABS(b.id) FROM owned_other b)",
            "a.id IN (SELECT b.id FROM owned_other b) OR a.n IS NULL"}) {

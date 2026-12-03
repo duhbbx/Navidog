@@ -635,14 +635,27 @@ class Memo {
         c.fail(n.origin, "membership join requires two inputs and an equality key");
       const auto keys = membershipColumns(logical, n);
       if (!keys) c.fail(n.origin, "membership join has an invalid equality key");
+      const auto inputNullFraction = [&](std::size_t side, const ColumnRef &key) {
+        const auto *facts = properties(n.inputs[side]);
+        if (facts && std::any_of(facts->nonNullColumns.begin(), facts->nonNullColumns.end(),
+                                 [&](const auto &column) { return sameColumn(column, key); })) return 0.0;
+        return nullFraction(key);
+      };
       const auto leftDistinct = ndv(keys->first).first;
-      const auto rightNonNull = in[1].rows * (1.0 - nullFraction(keys->second));
+      const auto leftNonNull = in[0].rows * (1.0 - inputNullFraction(0, keys->first));
+      const auto rightNullFraction = inputNullFraction(1, keys->second);
+      const auto rightNonNull = in[1].rows * (1.0 - rightNullFraction);
       const auto rightDistinct = std::min(ndv(keys->second).first, rightNonNull);
       // Marginal NDVs do not determine the overlap of the two key domains.
       // This rough coverage estimate is always marked as assumed.
-      const auto matching = in[0].rows * (1.0 - nullFraction(keys->first)) *
-                            std::min(1.0, rightDistinct / leftDistinct);
-      out.rows = n.kind == RelKind::SemiJoin ? matching : in[0].rows - matching;
+      const auto matching = leftNonNull * std::min(1.0, rightDistinct / leftDistinct);
+      if (n.kind == RelKind::SemiJoin) out.rows = matching;
+      else if (in[1].rows > 0 && nullAwareAntiJoin(logical, n)) {
+        // Assume independent right-key nulls for the estimate. At execution,
+        // a single NULL rejects every unmatched left key and an empty right
+        // input keeps all left rows, including those with NULL keys.
+        out.rows = (leftNonNull - matching) * std::pow(1.0 - rightNullFraction, in[1].rows);
+      } else out.rows = in[0].rows - matching;
       out.assumed = true;
       break;
     }
@@ -3808,12 +3821,14 @@ class Memo {
       const auto left = physical->nodes[children[0]],
                  right = physical->nodes[children[1]];
       const bool membership = n.kind != RelKind::Join;
+      const bool nullAware = nullAwareAntiJoin(logical, n);
       if (membership) {
         base.rows = std::min(base.rows, left.rows);
         if (!right.rows)
           base.rows = n.kind == RelKind::AntiJoin ? left.rows : 0;
         base.kind = n.kind == RelKind::SemiJoin ? PhysicalKind::NestedLoopSemiJoin : PhysicalKind::NestedLoopAntiJoin;
-        base.description = "test right-side existence; preserve left duplicates and ignore NULL equality";
+        base.description = nullAware ? "null-aware anti join; empty right input preserves every left row"
+                                     : "test right-side existence; preserve left duplicates and ignore NULL equality";
       } else if(n.join==JoinKind::Inner || n.join==JoinKind::Cross) {if(left.rows==0 || right.rows==0)base.rows=0;}
       else if(n.join==JoinKind::Left) {if(left.rows==0)base.rows=0;else if(right.rows==0)base.rows=left.rows;}
       else if(n.join==JoinKind::Right) {if(right.rows==0)base.rows=0;else if(left.rows==0)base.rows=right.rows;}
@@ -3857,6 +3872,7 @@ class Memo {
           } else
             hash.description =
                 buildLeft ? "hash build left" : "hash build right";
+          if (nullAware) hash.description += "; track right-side NULLs and empty input";
           best = choose(best, addPlan(hash));
         }
       }

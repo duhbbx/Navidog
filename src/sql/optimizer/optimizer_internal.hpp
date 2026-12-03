@@ -66,6 +66,7 @@ integerNullSafeEqualityColumns(const LogicalPlan &,ExpressionRef);
 std::optional<JoinKeyPair> correlatedIntegerEqualityKey(const LogicalPlan &, ExpressionRef,
                                                         compiler::QueryId outer);
 std::optional<std::pair<ColumnRef, ColumnRef>> membershipColumns(const LogicalPlan &, const RelNode &);
+bool nullAwareAntiJoin(const LogicalPlan &, const RelNode &);
 std::optional<std::pair<ColumnRef, ColumnRef>> correlationColumns(const LogicalPlan &, const RelNode &);
 std::vector<ColumnRef> referencedColumns(PlannerContext &, ExpressionRef);
 std::optional<std::vector<ColumnRef>> totalPredicateColumns(const LogicalPlan &, ExpressionRef);

@@ -3827,6 +3827,25 @@ private slots:
             QCOMPARE(actual.columns,expected.columns);
             QCOMPARE(actual.columnTypes,expected.columnTypes);
         }
+        for (const std::string predicate:{"NOT IN", "<> ALL"}) {
+            const auto sql=source+"l.ref "+predicate+" (SELECT r.id FROM public.emit_members_right_owned r)"+order;
+            const auto plan=planFor(sql);
+            QVERIFY(std::any_of(plan.rules.begin(),plan.rules.end(),[](const auto &rule) {
+                return rule.rule=="HepRewriteInSubquery";
+            }));
+            const auto emitted=opt::generatePlanSql(plan.logical,plan.heuristicRoot);
+            QVERIFY2(emitted.ok(),emitted.diagnostics.empty()?sql.c_str():emitted.diagnostics.front().message.c_str());
+            QVERIFY(emitted.sql.find(" NOT IN ")!=std::string::npos);
+            for (const auto &scenario:{std::pair<const char *,int>{"(2),(2),(NULL)",0}, {"(2),(2)",1}, {"",4}}) {
+                run("TRUNCATE public.emit_members_right_owned");
+                if (*scenario.first) run(std::string("INSERT INTO public.emit_members_right_owned VALUES ")+scenario.first);
+                const auto expected=run(sql), actual=run(emitted.sql);
+                QCOMPARE(expected.rows.size(),scenario.second);
+                QCOMPARE(actual.rows,expected.rows);
+                QCOMPARE(actual.columns,expected.columns);
+                QCOMPARE(actual.columnTypes,expected.columnTypes);
+            }
+        }
     }catch(const std::exception &e){QFAIL(e.what());}}
     void correlatedScalarQueriesUseCurrentRowsAndSqlTruth() {try {
         using namespace navidog;
@@ -6278,7 +6297,7 @@ private slots:
                 QCOMPARE(result.rows.size(),expectedRows);
             };
             membership("IN (SELECT id FROM public.key_nullable_owned)",true,1);
-            membership("NOT IN (SELECT id FROM public.key_nullable_owned)",false,0);
+            membership("NOT IN (SELECT id FROM public.key_nullable_owned)",true,0);
             membership("NOT IN (SELECT id FROM ONLY public.key_parent_owned)",true,1);
         };
         confirm(MetadataCatalog(std::make_shared<const MetadataSnapshot>(snapshot)));
