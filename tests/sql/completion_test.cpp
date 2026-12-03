@@ -79,6 +79,9 @@ int main() {
       expect(complete("UPSERT INTO orders(id,am|) VALUES(1,2)"), "amount", CompletionKind::Column);
       expect(complete("UPSERT INTO orders(id,amount) VALUES(1,2) RETURNING NO|"), "NOTHING", CompletionKind::Keyword);
       expect(complete("UPSERT INTO orders(id,amount) VALUES(1,2) RETURNING am|"), "amount", CompletionKind::Column);
+      expect(complete("SELECT * FROM orders AS OF SYSTEM TIME fol|"), "follower_read_timestamp", CompletionKind::Function);
+      check(!find(complete("SELECT am| FROM orders AS OF SYSTEM TIME '2026-04-15'"),
+                  "amount", CompletionKind::Column), "historical read used today's physical column metadata");
     }
     {
       CompletionOptions options;

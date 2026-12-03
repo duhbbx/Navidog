@@ -1825,8 +1825,7 @@ std::optional<NamePart> Parser::alias(bool isTable) {
   const auto extension = context_.options.extension;
   if ((extension == SqlExtension::ClickHouse && (at("PREWHERE") || (isTable && (at("FINAL") || at("SAMPLE"))))) ||
       (at("QUALIFY") && hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::Qualify)) ||
-      (isTable && extension == SqlExtension::CockroachDb && at("AS") && at("OF", 1) &&
-       at("SYSTEM", 2))) return {};
+      (isTable && historicalReadAhead())) return {};
   if (isTable && (pivotAhead() || unpivotAhead())) return {};
   auto aliasName=[&]() {
     if(!isTable && (dmlGrammar().mysql || context_.dialect==Dialect::SQLServer) && current().kind==TokenKind::String) {
@@ -2134,15 +2133,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand) {
     if (fromFirst && at("FROM")) fail("FROM-first query cannot declare a second FROM");
     if (!fromFirst && eat("FROM"))
       fromClause(s);
-    if (extension == SqlExtension::CockroachDb && !s.tables.empty() && at("AS") && at("OF", 1) &&
-        at("SYSTEM", 2)) {
-      take();
-      take();
-      expect("SYSTEM");
-      expect("TIME");
-      s.systemTime = expression();
-      requireScalar(s.systemTime);
-    }
+    historicalReadClause(s);
     if (s.tables.empty() && !requiredFromMessage().empty())
       fail(std::string(requiredFromMessage()));
     if (context_.options.extension == SqlExtension::ClickHouse && eat("PREWHERE")) {

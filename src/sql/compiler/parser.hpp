@@ -503,6 +503,8 @@ protected:
   std::uint64_t ddlUnsignedInteger();
   virtual ExprId postfix(ExprId base);
   virtual void selectPrefix(SelectStatement &statement);
+  virtual bool historicalReadAhead() const { return false; }
+  virtual void historicalReadClause(SelectStatement &) {}
   void distinctOnClause(SelectStatement &);
   virtual void hierarchyClause(SelectStatement &) {}
   virtual void pagination(SelectStatement &statement);

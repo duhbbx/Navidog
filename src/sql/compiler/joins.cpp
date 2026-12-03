@@ -233,7 +233,7 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding) {
     take();
     const auto root = joinedTable(s, preceding);
     expect(")");
-    if (at("AS") || nameToken())
+    if (!historicalReadAhead() && (at("AS") || nameToken()))
       fail("aliases on joined table groups require a separate namespace",
            DiagnosticCode::UnsupportedSyntax);
     return root;

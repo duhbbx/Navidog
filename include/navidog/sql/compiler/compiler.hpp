@@ -3260,6 +3260,7 @@ struct NameResolutionContext {
   // Variables follow the instance collation, which can differ from the current database's.
   std::optional<bool> sqlServerScalarCaseSensitive;
   bool sqlServerScalarsComplete = false;
+  bool cockroachHistoricalRead = false;
 };
 bool oraclePackagedRoutineMatches(const NameResolutionContext &, const RoutineDefinition &,
                                   const std::vector<std::string> &);

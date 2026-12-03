@@ -334,6 +334,12 @@ public:
       std::size_t &depth;
       ~LeaveDepth() { --depth; }
     } leaveDepth{loweringDepth};
+    struct RestoreHistoricalRead {
+      bool &active;
+      bool enclosing;
+      ~RestoreHistoricalRead() { active = enclosing; }
+    } restoreHistoricalRead{names.cockroachHistoricalRead, names.cockroachHistoricalRead};
+    names.cockroachHistoricalRead |= s.systemTime != 0;
     // Recursive calls see their ancestors, while declarations in child
     // queries remain local. Sibling queries share the same ancestor bindings.
     Ctes ctes{parentCtes.visibleScope(), {}};
@@ -683,7 +689,8 @@ public:
     if (loweringDepth > 1)
       m.context.environment = SemanticEnvironment::Sql;
     m.distinct = s.distinct;
-    m.catalogChecked = catalog && catalog->current() && !tiDbHistoricalRead(m.context.tiDbReadContext);
+    m.catalogChecked = catalog && catalog->current() && !tiDbHistoricalRead(m.context.tiDbReadContext) &&
+        !m.context.cockroachHistoricalRead;
     if (s.postgresPublication) {
       m.postgresPublication = lowerPgPublication(c, *s.postgresPublication, names, catalog,
           [&](const auto &predicateScope) { return run(predicateScope); });
@@ -1795,7 +1802,7 @@ public:
         // The local catalog, including its negative lookups, has no authority
         // over a remote relation's columns or existence.
         m.catalogChecked = false;
-      } else if (!out.tiDbSnapshot && !tiDbHistoricalRead(m.context.tiDbReadContext)) {
+      } else if (!out.tiDbSnapshot && !tiDbHistoricalRead(m.context.tiDbReadContext) && !m.context.cockroachHistoricalRead) {
         // Historical rows can have a different schema from today's catalog.
         std::optional<TableDefinition> definition;
         if (c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None) {

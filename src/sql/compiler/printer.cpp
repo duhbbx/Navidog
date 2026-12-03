@@ -3754,6 +3754,13 @@ class Printer {
       put(" FROM ");
       relation(q, q.from);
     }
+    if (q.systemTime) {
+      if (!q.from || !hasFeatureGrammar({dialect, targetExtension}, SqlFeature::CockroachHistoricalRead) ||
+          program.sourceExtension != targetExtension || !q.rowLocks.empty())
+        fail("AS OF SYSTEM TIME requires a native CockroachDB read");
+      put(" AS OF SYSTEM TIME ");
+      expr(q, q.systemTime, ExpressionRoot::Delimited);
+    }
     where(q);
     if (q.hierarchy) {
       const auto &tree = *q.hierarchy;
@@ -4406,7 +4413,7 @@ public:
         fail("the target compatibility profile has no verified emitter for this statement");
     }
     if (q.prewhere || (q.qualify && (!h2() || program.sourceDialect != dialect)) ||
-        q.systemTime || q.limitBy || (q.groupByAll && (!oracle() || program.sourceDialect != dialect)) ||
+        q.limitBy || (q.groupByAll && (!oracle() || program.sourceDialect != dialect)) ||
         q.clickHouseInterpolation ||
         std::any_of(q.orderBy.begin(), q.orderBy.end(), [](const auto &item) {
           return bool(item.clickHouseFill);

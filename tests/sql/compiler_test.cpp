@@ -383,6 +383,46 @@ void cockroachNativeUpsert() {
   conversion.targetLanguage = LanguageOptions{};
   CHECK(!convertSql(dialect, dialect, upsert, conversion).ok());
 }
+void cockroachHistoricalReads() {
+  constexpr auto dialect = Dialect::PostgreSQL;
+  const DialectProfile profile{dialect, SqlExtension::CockroachDb};
+  LanguageOptions language;
+  language.extension = profile.extension;
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"app", "public", "items", {{"new_qty", ValueType::Integer}}});
+  const NameResolutionContext names{"app", "public", dialect};
+  const auto run = [&](const std::string &sql) { return compile(dialect, sql, language, &catalog, names); };
+  CHECK(has(*run("SELECT old_qty FROM items"), DiagnosticCode::UnknownColumn));
+  const std::string read = "WITH s AS (SELECT old_qty FROM previous_items) "
+      "SELECT old_qty FROM s AS OF SYSTEM TIME 1710000000000000000.000";
+  const auto parsed = run(read);
+  success(*parsed);
+  CHECK(parsed->model.front().context.cockroachHistoricalRead && parsed->model.front().systemTime);
+  const auto &cte = parsed->model.at(parsed->model.front().ctes.front().query - 1);
+  CHECK(cte.context.cockroachHistoricalRead && !cte.tables.front().definition && !cte.catalogChecked);
+  const auto emitted = generateSql(parsed->model, profile);
+  CHECK(emitted.ok() && emitted.sql.find("AS OF SYSTEM TIME") != std::string::npos);
+  success(*run(emitted.sql));
+  CHECK(!generateSql(parsed->model, dialect).ok());
+  ConversionOptions conversion;
+  conversion.language = language;
+  conversion.targetLanguage = language;
+  CHECK(convertSql(dialect, dialect, read, conversion).ok());
+  const auto joined = convertSql(dialect, dialect, "SELECT i.old_qty FROM items AS i JOIN other o "
+      "ON o.id = i.id AS OF SYSTEM TIME 100", conversion);
+  CHECK(joined.ok());
+  success(*run(joined.sql));
+  success(*run("SELECT * FROM (SELECT old_qty FROM items AS OF SYSTEM TIME 100.0) s AS OF SYSTEM TIME 100"));
+  CHECK(has(*run("SELECT * FROM (SELECT old_qty FROM items AS OF SYSTEM TIME 100) s"), DiagnosticCode::InvalidQueryShape));
+  CHECK(has(*run("SELECT * FROM (SELECT old_qty FROM items AS OF SYSTEM TIME 100) s AS OF SYSTEM TIME 101"),
+            DiagnosticCode::InvalidQueryShape));
+  CHECK(has(*run("SELECT * FROM items AS OF SYSTEM TIME 100 UNION ALL SELECT 1"), DiagnosticCode::InvalidQueryShape));
+  CHECK(has(*run("SELECT old_qty FROM items AS OF SYSTEM TIME 100 FOR UPDATE"), DiagnosticCode::InvalidQueryShape));
+  CHECK(has(*run("SELECT old_qty FROM items AS OF SYSTEM TIME 100 LIMIT 1 FOR UPDATE"),
+            DiagnosticCode::InvalidQueryShape));
+  CHECK(has(*run("SELECT old_qty FROM items AS OF SYSTEM TIME $1"), DiagnosticCode::InvalidQueryShape));
+  CHECK(has(*run("SELECT old_qty FROM items AS OF SYSTEM TIME TRUE"), DiagnosticCode::InvalidQueryShape));
+}
 void mariaDbReturning() {
   constexpr auto maria = Dialect::MariaDB;
   MemoryCatalog catalog;
@@ -8066,6 +8106,7 @@ int main() {
       {"openGauss JSON operators preserve the available native overloads", openGaussJsonOperatorCapabilities},
       {"Oracle package specifications publish table and scalar SQL macros", oraclePackageSqlMacros},
       {"CockroachDB UPSERT retains primary-key and result-set semantics", cockroachNativeUpsert},
+      {"CockroachDB historical reads inherit a statement-wide timestamp and defer current metadata", cockroachHistoricalReads},
       {"openGauss database creation carries a typed compatibility option", openGaussDatabaseProperties},
       {"SQL Server structured JSON constructors and result types",sqlServerJsonConstructors},
       {"SQL Server structured CONVERT/TRY conversions and type binding",sqlServerConversions},

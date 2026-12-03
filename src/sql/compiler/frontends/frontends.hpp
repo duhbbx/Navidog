@@ -28,6 +28,7 @@ public:
 protected:
   std::pair<std::string, int> binaryOperator() const override;
   DmlGrammar dmlGrammar() const override;
+  void lockingRead(SelectStatement &) override;
 
 private:
   bool sessionStatementAhead() const override;
@@ -68,7 +69,6 @@ private:
   DdlGrammar ddlGrammar() const override;
   void selectPrefix(SelectStatement &) override;
   void pagination(SelectStatement &) override;
-  void lockingRead(SelectStatement &) override;
   void queryTail(SelectStatement &) override;
   bool nullOrdering() const override { return true; }
   int precedence(std::string_view op) const override;
@@ -93,6 +93,9 @@ public:
 
 private:
   DmlGrammar dmlGrammar() const override;
+  bool historicalReadAhead() const override;
+  void lockingRead(SelectStatement &) override;
+  void historicalReadClause(SelectStatement &) override;
 };
 class H2Parser final : public Parser {
 public:

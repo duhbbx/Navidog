@@ -71,6 +71,7 @@ enum class SqlFeature {
   OpenGaussOnConflict,
   CockroachUpsert,
   CockroachReturningNothing,
+  CockroachHistoricalRead,
   Count
 };
 

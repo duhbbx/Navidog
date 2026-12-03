@@ -8146,6 +8146,7 @@ class Completer {
     if (relation.table.definition)
       return *relation.table.definition;
     if (relation.table.sqlServerTableVariable || relation.table.oracleDatabaseLink) return {};
+    if (cursorQuery && cursorQuery->context.cockroachHistoricalRead) return {};
     if (catalog && !(sqlServerOutput && relation.table.pseudo)) {
       if (dialect == Dialect::Oracle && options.language.extension == SqlExtension::None)
         if (const auto *script = dynamic_cast<const ScriptContext *>(catalog))
@@ -9624,6 +9625,18 @@ class Completer {
     if (!options.snippets || quotedPrefix || parameterPrefix ||
         !qualifier.empty())
       return;
+    if (expect == Expect::Expression &&
+        hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::CockroachHistoricalRead) &&
+          before.size() >= 4 && wordAt(before, before.size() - 4, "AS") &&
+          wordAt(before, before.size() - 3, "OF") && wordAt(before, before.size() - 2, "SYSTEM") &&
+          wordAt(before, before.size() - 1, "TIME")) {
+      add("follower_read_timestamp", "follower_read_timestamp()", "exact staleness follower read",
+          CompletionKind::Function, 154);
+      add("with_min_timestamp", "with_min_timestamp()", "bounded staleness starting at this timestamp",
+          CompletionKind::Function, 153, 19);
+      add("with_max_staleness", "with_max_staleness()", "bounded staleness up to this interval",
+          CompletionKind::Function, 153, 19);
+    }
     if (expect == Expect::Expression && prefix.empty() && !before.empty()) {
       if (before.back().kind == TokenKind::Symbol &&
           hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::PostgresJsonOperators)) {
