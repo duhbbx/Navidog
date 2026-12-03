@@ -98,7 +98,7 @@ public:
   explicit MetadataStore(const QString &path);
   ~MetadataStore();
   MetadataStore(const MetadataStore &) = delete;
-  MetadataSnapshotPtr load(const QString &key);
+  MetadataSnapshotPtr load(const QString &key, bool pendingInvalidation = false);
   QVector<QPair<QString, QString>> searchScopes(const ConnectionProfile&);
   QVector<CachedObjectName> searchObjectNames(const QString &profileId,
                                               const QString &identity,

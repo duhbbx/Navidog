@@ -1053,11 +1053,20 @@ private slots:
     }
     void slowBackgroundMetadataDoesNotQueueCatalogNavigation(){
         using namespace navidog;QTemporaryDir owned;auto lockedProfile=profile_;lockedProfile.id="owned-locked-metadata";lockedProfile.database=owned.filePath("locked.sqlite");{QFile file(lockedProfile.database);QVERIFY(file.open(QIODevice::WriteOnly));}auto lock=connectDatabase(lockedProfile);auto token=cancellation();QVERIFY(lock->execute("CREATE TABLE owned_lock(id INTEGER)",{},token).error.isEmpty());QVERIFY(lock->execute("BEGIN EXCLUSIVE",{},token).error.isEmpty());
-        QueryService service;service.setMetadataCachePath(localStorePath(owned.path()));QSignalSpy synced(&service,&QueryService::metadataCompleted),catalog(&service,&QueryService::catalogCompleted);QVERIFY(service.metadata(lockedProfile,lockedProfile.database,{},"owned-blocked-refresh",true));QTest::qWait(80);QCOMPARE(synced.count(),0);
+        const auto cachePath = localStorePath(owned.path());
+        auto fixture = connectDatabase(profile_);
+        const auto cached = collectMetadata(*fixture, profile_, {}, token);
+        MetadataStore(cachePath).replace(cached);
+        QueryService service;service.setMetadataCachePath(cachePath);QSignalSpy synced(&service,&QueryService::metadataCompleted),catalog(&service,&QueryService::catalogCompleted);QVERIFY(service.metadata(lockedProfile,lockedProfile.database,{},"owned-blocked-refresh",true));QTest::qWait(80);QCOMPARE(synced.count(),0);
+        service.invalidateMetadata(profile_.id, profile_.database);
+        const auto onDisk = MetadataStore(cachePath).load(cached.key);
+        QVERIFY(onDisk && !onDisk->invalidated);
         QVERIFY(service.metadata(profile_,profile_.database,{},"owned-independent-disk",false));
         QTRY_COMPARE_WITH_TIMEOUT(synced.count(),1,600);
         QCOMPARE(synced[0][0].toString(),QString("owned-independent-disk"));
-        QVERIFY(qvariant_cast<MetadataResult>(synced.takeFirst()[1]).error.isEmpty());
+        const auto disk = qvariant_cast<MetadataResult>(synced.takeFirst()[1]);
+        QVERIFY(disk.error.isEmpty());
+        QVERIFY(disk.snapshot && disk.snapshot->invalidated);
         CatalogNode root;root.kind="connection";QVERIFY(service.catalog(profile_,root,"owned-independent-navigation"));QTRY_COMPARE_WITH_TIMEOUT(catalog.count(),1,600);QCOMPARE(synced.count(),0);auto result=qvariant_cast<CatalogResult>(catalog[0][1]);QVERIFY2(result.error.isEmpty(),qPrintable(result.error));QVERIFY(!result.nodes.isEmpty());QVERIFY(lock->execute("ROLLBACK",{},cancellation()).error.isEmpty());QTRY_COMPARE_WITH_TIMEOUT(synced.count(),1,3000);auto metadata=qvariant_cast<MetadataResult>(synced[0][1]);QVERIFY2(metadata.error.isEmpty(),qPrintable(metadata.error));QVERIFY(metadata.snapshot);
     }
     void plannerCatalogStatisticsRoundTripWithoutScanningBusinessTables() {

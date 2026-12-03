@@ -25,7 +25,7 @@ public:
     explicit QueryService(QObject* parent = nullptr);
     ~QueryService() override;
     bool run(const ConnectionProfile&, const QString&, QueryLimits = {},QueryExecutionOptions = {});
-    void setMetadataCachePath(QString path){metadataPath_=std::move(path);}
+    void setMetadataCachePath(QString path);
     bool metadata(const ConnectionProfile&,const QString& database,const QString& schema,QString requestId,bool refresh);
     void invalidateMetadata(const QString& profileId,const QString& database={}, bool dataChanged=true);
     void removeMetadata(const QString& profileId);
@@ -83,6 +83,7 @@ signals:
 private:
     QString metadataPath_;
     QHash<QString,quint64> metadataEpochs_;
+    QHash<QString, QHash<QString, quint64>> pendingMetadataInvalidations_;
     int metadataLoads_=0;
     QThread thread_;
     QueryWorker* worker_;

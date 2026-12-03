@@ -205,7 +205,7 @@ MetadataStore::MetadataStore(const QString &path)
                           QFileDevice::ReadOwner | QFileDevice::WriteOwner);
 }
 MetadataStore::~MetadataStore() = default;
-MetadataSnapshotPtr MetadataStore::load(const QString &key) {
+MetadataSnapshotPtr MetadataStore::load(const QString &key, bool pendingInvalidation) {
   auto out = std::make_shared<MetadataSnapshot>();
   Stmt scope(
       d->db,
@@ -224,7 +224,7 @@ MetadataSnapshotPtr MetadataStore::load(const QString &key) {
   out->driver = databaseKindFromKey(scope.text(4));
   out->serverVersion = scope.text(5);
   out->refreshedMs = scope.number(6);
-  out->invalidated = scope.number(7);
+  out->invalidated = pendingInvalidation || scope.number(7);
   out->tablesComplete = scope.number(8);
   out->columnsComplete = scope.number(9);
   out->routinesComplete = scope.number(10);

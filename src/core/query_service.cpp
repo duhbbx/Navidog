@@ -431,6 +431,11 @@ bool QueryService::run(const ConnectionProfile& profile,const QString& sql,Query
     }, Qt::QueuedConnection);
     return true;
 }
+void QueryService::setMetadataCachePath(QString path) {
+    if (metadataPath_ == path) return;
+    metadataPath_ = std::move(path);
+    pendingMetadataInvalidations_.clear();
+}
 bool QueryService::metadata(const ConnectionProfile& original,const QString& database,const QString& schema,QString requestId,bool refresh) {
     if(metadataPath_.isEmpty() || metadataLoads_>=8 || (refresh && (busy() || metadataRefreshing_)))return false;
     if(refresh){metadataRefreshing_=true;metadataCancellation_=cancellation();}
@@ -438,17 +443,22 @@ bool QueryService::metadata(const ConnectionProfile& original,const QString& dat
     profile.database=metadataDatabase(profile,database);
     if(refresh){metadataProfileId_=profile.id;metadataDatabase_=profile.database;}
     if(refresh)invalidateMetadata(profile.id,profile.database,false);
-    const auto epoch=metadataEpochs_.value(profile.id);const auto path=metadataPath_;++metadataLoads_;
+    const auto epoch = metadataEpochs_.value(profile.id);
+    const auto path = metadataPath_;
+    const auto pending = pendingMetadataInvalidations_.constFind(profile.id);
+    const bool invalidationPending = !refresh && pending != pendingMetadataInvalidations_.cend() &&
+        (pending->contains(QString{}) || pending->contains(profile.database));
+    ++metadataLoads_;
     // Catalog navigation must never queue behind a slow automatic metadata scan.
     // Each refresh owns a short-lived driver connection on this dedicated thread.
-    QMetaObject::invokeMethod(refresh ? metadataWorker_ : metadataDiskWorker_,[this,profile,schema,requestId,refresh,token,epoch,path]{
+    QMetaObject::invokeMethod(refresh ? metadataWorker_ : metadataDiskWorker_,[this,profile,schema,requestId,refresh,token,epoch,path,invalidationPending]{
         const OperationTimer timing(refresh ? TimedOperation::RefreshMetadata : TimedOperation::LoadMetadataCache);
         MetadataResult result;result.fromDisk=!refresh;
-        try {MetadataStore store(path);if(refresh){if(token->load())throw std::runtime_error("metadata refresh cancelled");auto db=connectDatabase(profile);auto collected=collectMetadata(*db,profile,schema,token);if(token->load())throw std::runtime_error("metadata refresh cancelled");store.replace(collected);result.snapshot=std::make_shared<const MetadataSnapshot>(std::move(collected));}else result.snapshot=store.load(metadataKey(profile,profile.database,schema));}
+        try {MetadataStore store(path);if(refresh){if(token->load())throw std::runtime_error("metadata refresh cancelled");auto db=connectDatabase(profile);auto collected=collectMetadata(*db,profile,schema,token);if(token->load())throw std::runtime_error("metadata refresh cancelled");store.replace(collected);result.snapshot=std::make_shared<const MetadataSnapshot>(std::move(collected));}else result.snapshot=store.load(metadataKey(profile,profile.database,schema), invalidationPending);}
         catch(const std::exception& e){result.error=QString::fromUtf8(e.what());}result.cancelled=token->load();if(result.cancelled){result.snapshot.reset();if(refresh)try{MetadataStore(path).invalidate(profile.id,profile.database);}catch(...){}}
         QMetaObject::invokeMethod(this,[this,profile,requestId,refresh,epoch,path,result]()mutable{
             --metadataLoads_;if(refresh){metadataRefreshing_=false;metadataProfileId_.clear();metadataDatabase_.clear();}
-            if (metadataEpochs_.value(profile.id) != epoch) {
+            if (metadataPath_ != path || metadataEpochs_.value(profile.id) != epoch) {
                 result.snapshot.reset();
                 result.superseded = !result.cancelled;
                 result.error = "元数据刷新期间已失效，等待后台重试";
@@ -465,8 +475,33 @@ bool QueryService::metadata(const ConnectionProfile& original,const QString& dat
 void QueryService::invalidateMetadata(const QString& id,const QString& database,bool dataChanged) {
     if (dataChanged)
         invalidateDataReaders(id, database, false);
-    ++metadataEpochs_[id];emit metadataInvalidated(id,database);if(metadataPath_.isEmpty())return;const auto path=metadataPath_;
-    QMetaObject::invokeMethod(metadataWorker_,[path,id,database]{try{MetadataStore(path).invalidate(id,database);}catch(...){}},Qt::QueuedConnection);
+    const auto epoch = ++metadataEpochs_[id];
+    const auto path = metadataPath_;
+    if (!path.isEmpty()) {
+        // Disk reads run on a separate lane and may finish before this write.
+        pendingMetadataInvalidations_[id][database] = epoch;
+        QMetaObject::invokeMethod(metadataWorker_, [this, path, id, database, epoch] {
+            try {
+                MetadataStore(path).invalidate(id, database);
+            } catch (const std::exception&) {
+                return;
+            }
+            QMetaObject::invokeMethod(this, [this, path, id, database, epoch] {
+                if (metadataPath_ != path) return;
+                const auto scope = pendingMetadataInvalidations_.find(id);
+                if (scope == pendingMetadataInvalidations_.end() || scope->value(database) != epoch) return;
+                if (!database.isEmpty()) scope->remove(database);
+                else {
+                    for (auto entry = scope->begin(); entry != scope->end();) {
+                        if (entry.value() <= epoch) entry = scope->erase(entry);
+                        else ++entry;
+                    }
+                }
+                if (scope->isEmpty()) pendingMetadataInvalidations_.erase(scope);
+            }, Qt::QueuedConnection);
+        }, Qt::QueuedConnection);
+    }
+    emit metadataInvalidated(id, database);
 }
 void QueryService::removeMetadata(const QString& id) {
     invalidateMetadata(id);if(metadataPath_.isEmpty())return;const auto path=metadataPath_;
