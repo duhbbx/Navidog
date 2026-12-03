@@ -240,18 +240,19 @@ class Printer {
     return numeric(value);
   }
   void literal(const std::string &value, bool unicode = false) {
+    const bool postgresEscapeString = pg() && value.find('\\') != std::string::npos;
     if (unicode) {
       if (!mssql())
         fail("Unicode literal prefix is SQL Server-specific");
       put("N");
-    }
+    } else if (postgresEscapeString) put("E");
     put("'");
     for (char ch : value) {
       if (ch == '\0') {
         if (!mysql() || program.mysqlNoBackslashEscapes)
           fail("NUL literal needs a dialect-specific encoder");
         put("\\0");
-      } else if (ch == '\\' && mysql() && !program.mysqlNoBackslashEscapes)
+      } else if (ch == '\\' && (postgresEscapeString || (mysql() && !program.mysqlNoBackslashEscapes)))
         put("\\\\");
       else {
         if (ch == '\'')

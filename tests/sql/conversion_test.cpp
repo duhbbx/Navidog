@@ -637,6 +637,20 @@ int main() {
       const auto automaticCommit = compile(mysql, "SET @@SESSION.autocommit = 1");
       require(automaticCommit->ok() && automaticCommit->model.front().transactionEffect == TransactionEffect::Dynamic,
               "switching MySQL autocommit can commit an active transaction");
+      for (const auto *script : {
+            R"(SET sql_mode = 'ANSI_QUOTES'; SELECT "id" FROM jobs;)",
+            R"(SET @@LOCAL.sql_mode = 'PIPES_AS_CONCAT'; SELECT 'a' || 'b';)",
+            R"(SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'; SELECT 'a\b';)",
+            R"(SET sql_mode = @@GLOBAL.sql_mode; SELECT "id" FROM jobs;)"}) {
+        const auto guarded = convertSql(mysql, mysql, script);
+        require(!guarded.ok() && guarded.sql.empty() && !guarded.diagnostics.empty() &&
+                    guarded.diagnostics.front().message.find("SQL_MODE") != std::string::npos &&
+                    guarded.diagnostics.front().range.begin > std::string_view(script).find(';'),
+                "MySQL conversion interpreted a token under a stale session mode");
+      }
+      const auto unchanged = convertSql(mysql, mysql,
+          R"(SET GLOBAL sql_mode = 'ANSI_QUOTES'; SET @flag = 'PIPES_AS_CONCAT'; SELECT "abc", 'a' || 'b';)");
+      require(unchanged.ok(), "global settings and user variables must not affect session SQL modes");
       const std::string explain =
           "EXPLAIN INSERT INTO jobs (id, status) VALUES (1, 'pending'); "
           "EXPLAIN ANALYZE FORMAT=TREE SELECT id FROM jobs; "
@@ -725,6 +739,15 @@ int main() {
                   settingsSql.sql.find("INTERVAL '-08:00' HOUR TO MINUTE") != std::string::npos &&
                   compile(pg, settingsSql.sql)->ok(), "PostgreSQL session settings lost their native forms");
       require(!convertSql(pg, Dialect::MySQL, settings).ok(), "PostgreSQL configuration leaked into another dialect");
+      const auto affectedLiteral = convertSql(pg, pg,
+          R"(SET standard_conforming_strings = off; SELECT 'a\b';)");
+      require(!affectedLiteral.ok() && affectedLiteral.sql.empty() && !affectedLiteral.diagnostics.empty() &&
+                  affectedLiteral.diagnostics.front().message.find("reads this string literal") != std::string::npos,
+              "PostgreSQL conversion interpreted a regular string under a stale escape mode");
+      const auto explicitLiteral = convertSql(pg, pg,
+          R"(SET standard_conforming_strings = off; SELECT E'a\\b', $$a\b$$;)");
+      require(explicitLiteral.ok() && explicitLiteral.sql.find(R"(E'a\\b')") != std::string::npos,
+              "PostgreSQL conversion failed to preserve unambiguous backslashes");
       const auto commaLateral = convertSql(pg, pg,
           "SELECT x.next_id FROM (SELECT 4 AS id) AS items, LATERAL (SELECT items.id + 1 AS next_id) AS x;");
       require(commaLateral.ok() && commaLateral.sql.find(", LATERAL (") != std::string::npos &&

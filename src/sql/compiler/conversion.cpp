@@ -436,6 +436,93 @@ void shift(std::vector<Diagnostic> &diagnostics, std::size_t offset) {
     d.range.end += offset;
   }
 }
+enum MySqlModeHazard : unsigned {
+  MySqlQuotedIdentifier = 1u << 0,
+  MySqlStringEscape = 1u << 1,
+  MySqlConcatOperator = 1u << 2,
+  MySqlFunctionSpace = 1u << 3,
+  MySqlNotPrecedence = 1u << 4,
+  MySqlLexicalHazards = (1u << 5) - 1
+};
+unsigned mySqlLexicalModes(const LanguageOptions &options) {
+  return (options.mysqlAnsiQuotes ? MySqlQuotedIdentifier : 0u) |
+      (options.mysqlNoBackslashEscapes ? MySqlStringEscape : 0u) |
+      (options.mysqlPipesAsConcat ? MySqlConcatOperator : 0u) |
+      (options.mysqlIgnoreSpace ? MySqlFunctionSpace : 0u);
+}
+unsigned mySqlLexicalModes(std::string_view text) {
+  unsigned flags = 0;
+  do {
+    constexpr std::string_view spacing = " \t\r\n";
+    const auto separator = text.find(',');
+    const auto field = text.substr(0, separator);
+    const auto start = field.find_first_not_of(spacing);
+    const auto mode = start == std::string_view::npos ? std::string{} :
+        asciiUpper(std::string(field.substr(start, field.find_last_not_of(spacing) - start + 1)));
+    if (mode == "ANSI_QUOTES") flags |= MySqlQuotedIdentifier;
+    else if (mode == "PIPES_AS_CONCAT") flags |= MySqlConcatOperator;
+    else if (mode == "NO_BACKSLASH_ESCAPES") flags |= MySqlStringEscape;
+    else if (mode == "IGNORE_SPACE") flags |= MySqlFunctionSpace;
+    else if (mode == "HIGH_NOT_PRECEDENCE") flags |= MySqlNotPrecedence;
+    else if (mode == "ANSI" || mode == "DB2" || mode == "MAXDB" || mode == "MSSQL" ||
+             mode == "ORACLE" || mode == "POSTGRESQL")
+      flags |= MySqlQuotedIdentifier | MySqlConcatOperator | MySqlFunctionSpace;
+    if (separator == std::string_view::npos) break;
+    text.remove_prefix(separator + 1);
+  } while (!text.empty());
+  return flags;
+}
+struct ScriptLexicalHazards {
+  unsigned mySql = 0;
+  bool postgresEscapes = false;
+
+  void observe(const ModelStatement &statement, const LanguageOptions &options) {
+    if (const auto &targets = statement.mysqlSetTargets) {
+      for (std::size_t i = 0; i < targets->size(); ++i) {
+        const auto &target = targets->at(i);
+        if (target.kind == MySqlSetTargetKind::UserVariable || target.name.size() != 1 ||
+            asciiUpper(target.name.front()) != "SQL_MODE" ||
+            (target.scope != MySqlSetScope::Implicit && target.scope != MySqlSetScope::Session)) continue;
+        const auto value = statement.arguments.at(i);
+        const auto *expression = value ? &statement.expressions.at(value) : nullptr;
+        mySql |= expression && expression->kind == ExprKind::String
+            ? mySqlLexicalModes(expression->value) ^ mySqlLexicalModes(options) : MySqlLexicalHazards;
+      }
+    }
+    if (const auto &setting = statement.postgresRuntimeSetting) {
+      if (setting->action == PgSettingAction::Show) return;
+      if (setting->form == PgSettingForm::All) {
+        postgresEscapes = true;
+        return;
+      }
+      if (setting->parameter.size() != 1 || setting->parameter.front() != "standard_conforming_strings") return;
+      const auto enabled = setting->values.size() == 1 ? asciiUpper(setting->values.front().value) : std::string{};
+      postgresEscapes |= enabled != "ON" && enabled != "TRUE" && enabled != "YES" && enabled != "1";
+    }
+  }
+
+  std::optional<SourceRange> firstSensitiveToken(const std::vector<Token> &tokens, std::size_t start,
+                                                std::size_t end, std::string_view sql, bool routine) const {
+    if (!mySql && !postgresEscapes) return {};
+    for (std::size_t i = start; i < tokens.size() && tokens[i].range.begin < end; ++i) {
+      const auto &token = tokens[i];
+      const auto raw = sql.substr(token.range.begin, token.range.end - token.range.begin);
+      if (raw.empty()) continue;
+      if (postgresEscapes && token.kind == TokenKind::String && (raw.front() == '\'' || routine) &&
+          raw.find('\\') != std::string_view::npos) return token.range;
+      if ((mySql & MySqlQuotedIdentifier) && (token.kind == TokenKind::Identifier || token.kind == TokenKind::String) &&
+          raw.front() == '"') return token.range;
+      if ((mySql & MySqlStringEscape) && token.kind == TokenKind::String && raw.find('\\') != std::string_view::npos)
+        return token.range;
+      if ((mySql & MySqlConcatOperator) && token.kind == TokenKind::Symbol && raw == "||") return token.range;
+      if ((mySql & MySqlNotPrecedence) && token.kind == TokenKind::Word && asciiUpper(token.value) == "NOT") return token.range;
+      if ((mySql & MySqlFunctionSpace) && token.kind == TokenKind::Word && i + 1 < tokens.size() &&
+          tokens[i + 1].kind == TokenKind::Symbol && tokens[i + 1].value == "(" && token.range.end < tokens[i + 1].range.begin)
+        return token.range;
+    }
+    return {};
+  }
+};
 std::string mysqlClientDefinition(std::string sql) {
   while(!sql.empty() && (sql.back()=='\n' || sql.back()==' '))sql.pop_back();
   if(!sql.empty() && sql.back()==';')sql.pop_back();
@@ -2507,6 +2594,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
         stream.push_back(t);
     ConversionCatalog catalog(options.catalog);
     ScriptContext context(source, &catalog, options.names);
+    ScriptLexicalHazards lexicalHazards;
     std::size_t cursor = 0, count = 0;
     std::ostringstream report;
     report << "{\"source\":\"" << dialectName(source) << "\",\"target\":\""
@@ -2536,6 +2624,15 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
       std::size_t end = begin;
       std::string sql, model;
       bool needsSqlServerBatch=false,closesSqlServerBatch=false;
+      const auto checkLexicalMode = [&](bool routine) {
+        if (const auto range = lexicalHazards.firstSensitiveToken(stream, cursor, end, normalized, routine)) {
+          issue(result.diagnostics, *range, source == Dialect::PostgreSQL ?
+              "earlier settings may change how PostgreSQL reads this string literal" :
+              "earlier SQL_MODE changes may change how MySQL reads this token; use the matching session mode for this statement");
+          return false;
+        }
+        return true;
+      };
       if (isRoutineStart(source, stream, cursor)) {
         auto routine =
             compileRoutinePrefix(source, normalized.substr(begin),
@@ -2546,6 +2643,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
           break;
         }
         end = begin + routine.ast.origin.end;
+        if (!checkLexicalMode(true)) break;
         if (auto error = context.observe(routine)) {
           result.diagnostics.push_back(*error);
           shift(result.diagnostics, begin);
@@ -2599,6 +2697,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
       } else {
         const auto next = statementEndIndex(source, stream, cursor);
         end = next < stream.size() ? stream[next].range.end : normalized.size();
+        if (!checkLexicalMode(false)) break;
         auto sourceNames = context.namesAtStatement(options.names);
         sourceNames.sqlServerTablesComplete = false;
         auto c = compile(source, normalized.substr(begin, end - begin),
@@ -2608,9 +2707,11 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
           shift(result.diagnostics, begin);
           break;
         }
-        for (auto root : c->model.roots)
+        for (auto root : c->model.roots) {
+          lexicalHazards.observe(c->model.queries.at(root - 1), options.language);
           if (auto error = context.observe(c->model, root))
             result.diagnostics.push_back(*error);
+        }
         if (!result.diagnostics.empty()) {
           shift(result.diagnostics, begin);
           break;
