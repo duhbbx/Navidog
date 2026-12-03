@@ -87,7 +87,9 @@ const std::unordered_map<Icon, Glyph> glyphs{
     {Icon::Outdent, {"indent-decrease", Tone::Slate}},
     {Icon::Sidebar, {"panel-left", Tone::Blue}},
     {Icon::SaveAs, {"file-pen-line", Tone::Blue}},
-    {Icon::Help, {"circle-help", Tone::Slate}}
+    {Icon::Help, {"circle-help", Tone::Slate}},
+    {Icon::Tasks, {"list-checks", Tone::Blue}},
+    {Icon::Pause, {"pause", Tone::Slate}}
 };
 
 struct Palette {

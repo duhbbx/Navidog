@@ -209,18 +209,19 @@ bool SqlReadOnlyView::canFormat() const {
 }
 
 QWidget *SqlReadOnlyView::withActions(bool showCopy) {
+  using Icon = navidog::ui::QuickActionIcon;
   auto *panel = new QWidget(parentWidget());
   auto *layout = new QVBoxLayout(panel);
   layout->setContentsMargins(0, 0, 0, 0);
   layout->setSpacing(0);
   auto *toolbar = new QHBoxLayout;
   toolbar->setContentsMargins(4, 2, 4, 2);
-  auto *format = new navidog::ui::Button("格式化 SQL", "formatSqlPreview");
+  auto *format = new navidog::ui::Button("格式化 SQL", "formatSqlPreview", Icon::Format);
   format->setToolTip("按当前方言和格式设置重新排版预览");
   toolbar->addWidget(format);
   connect(format, &QToolButton::clicked, this, &SqlReadOnlyView::formatSql);
   if (showCopy) {
-    auto *copy = new navidog::ui::Button("复制 SQL", "copySqlPreview");
+    auto *copy = new navidog::ui::Button("复制 SQL", "copySqlPreview", Icon::Copy);
     toolbar->addWidget(copy);
     connect(copy, &QToolButton::clicked, this, &SqlReadOnlyView::copySql);
     connect(this, &QPlainTextEdit::textChanged, copy,
@@ -804,10 +805,7 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   preview->setObjectName("formatPreview");
   preview->setDialect(dialect);
   preview->setMinimumHeight(82);
-  auto *previewActions = preview->withActions();
-  navidog::ui::setButtonIcon(previewActions->findChild<QToolButton*>("formatSqlPreview"), Icon::Format);
-  navidog::ui::setButtonIcon(previewActions->findChild<QToolButton*>("copySqlPreview"), Icon::Copy);
-  previewLayout->addWidget(previewActions, 1);
+  previewLayout->addWidget(preview->withActions(), 1);
   auto *status = new QLabel;
   status->setObjectName("preferenceHelp");
   status->setWordWrap(true);

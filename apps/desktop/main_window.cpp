@@ -171,8 +171,17 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     setCentralWidget(root);
     status_ = new QLabel("就绪");
     statusBar()->addWidget(status_, 1);
+    auto* connectionsStatus = new QWidget;
+    auto* connectionsLayout = new QHBoxLayout(connectionsStatus);
+    connectionsLayout->setContentsMargins(0, 0, 0, 0);
+    connectionsLayout->setSpacing(5);
+    auto* connectionsIcon = new QLabel;
+    connectionsIcon->setPixmap(navidog::ui::quickActionIcon(navidog::ui::QuickActionIcon::Plug, false)
+                                   .pixmap(QSize(15, 15)));
+    connectionsLayout->addWidget(connectionsIcon);
     connectionCount_ = new QLabel;
-    statusBar()->addPermanentWidget(connectionCount_);
+    connectionsLayout->addWidget(connectionCount_);
+    statusBar()->addPermanentWidget(connectionsStatus);
     tasks_ = new navidog::BackgroundTasks(this);
     taskCenter_ = new navidog::ui::TaskCenter(*tasks_, *statusBar(), *this);
     statusBar()->setSizeGripEnabled(false);

@@ -26,6 +26,7 @@
 
 namespace {
 using navidog::DatabaseKind;
+using Icon = navidog::ui::QuickActionIcon;
 
 QDir queryDirectory(const QString& workspace, const QString& id, const QString& database, const QString& schema) {
     const auto scope = QJsonDocument(QJsonArray{id, database, schema}).toJson(QJsonDocument::Compact);
@@ -186,15 +187,16 @@ void MainWindow::openQueryLibrary(const QString& requestedId, const QString& req
     auto* pane = new QueryLibrary(id, db, schema, queryDirectory(dataDirectory_, id, db, schema));
     auto* layout = new QVBoxLayout(pane);
     auto* tools = new QHBoxLayout;
-    auto* open = new navidog::ui::Button("打开", "openSavedQuery");
-    auto* import = new navidog::ui::Button("导入 SQL…", "importSavedQuery");
-    auto* rename = new navidog::ui::Button("重命名…", "renameSavedQuery");
-    auto* remove = new navidog::ui::Button("移到废纸篓", "removeSavedQuery");
-    auto* create = new navidog::ui::Button("新建查询", "newLibraryQuery");
+    auto* open = new navidog::ui::Button("打开", "openSavedQuery", Icon::Open);
+    auto* import = new navidog::ui::Button("导入 SQL…", "importSavedQuery", Icon::Import);
+    auto* rename = new navidog::ui::Button("重命名…", "renameSavedQuery", Icon::Edit);
+    auto* remove = new navidog::ui::Button("移到废纸篓", "removeSavedQuery", Icon::Remove);
+    auto* create = new navidog::ui::Button("新建查询", "newLibraryQuery", Icon::NewQuery);
     for (auto* button : {open, create, import, rename, remove}) tools->addWidget(button);
     tools->addStretch();
     pane->filter = new navidog::ui::TextInput;
     pane->filter->setPlaceholderText("搜索查询名称");
+    pane->filter->addAction(navidog::ui::quickActionIcon(Icon::Search, false), QLineEdit::LeadingPosition);
     tools->addWidget(pane->filter);
     layout->addLayout(tools);
     pane->grid = new navidog::ui::ObjectGrid;
@@ -494,13 +496,15 @@ void MainWindow::openMysqlEventList(const QString &id, const navidog::CatalogNod
     const auto kind = profile->driver;
     const auto attachActions = [this, id, context, kind, sql](QueryPane* list) {
         if (list->findChild<QWidget*>("serverObjectActions")) return;
+        list->run->setText("刷新列表");
+        navidog::ui::setButtonIcon(list->run, Icon::Refresh, Qt::white);
         auto* actions = new QWidget(list);
         actions->setObjectName("serverObjectActions");
         auto* tools = new QHBoxLayout(actions);
         tools->setContentsMargins(8, 3, 8, 3);
-        const auto add = [actions, tools](const QString& title, const QString& name,
+        const auto add = [actions, tools](const QString& title, const QString& name, Icon icon,
                                           std::function<void()> handler) {
-            auto* button = new navidog::ui::Button(title, name);
+            auto* button = new navidog::ui::Button(title, name, icon);
             tools->addWidget(button);
             QObject::connect(button, &QToolButton::clicked, actions, std::move(handler));
         };
@@ -579,9 +583,9 @@ void MainWindow::openMysqlEventList(const QString &id, const navidog::CatalogNod
                         openMysqlEventEditor(id, context, result.definition, guard, sql);
                     });
             };
-            add("新建事件…", "newServerEvent", [openDesigner, context] { openDesigner({}, context.schema); });
+            add("新建事件…", "newServerEvent", Icon::Add, [openDesigner, context] { openDesigner({}, context.schema); });
             const auto usesFormForDefinition = navidog::usesGaussEvents(kind) || kind == DatabaseKind::OceanBase;
-            if (!usesFormForDefinition) add("查看定义", "viewServerEventDefinition", [this, id, context, qualifiedEvent] {
+            if (!usesFormForDefinition) add("查看定义", "viewServerEventDefinition", Icon::Document, [this, id, context, qualifiedEvent] {
                 const auto name = qualifiedEvent();
                 if (name.isEmpty())
                     return;
@@ -590,24 +594,33 @@ void MainWindow::openMysqlEventList(const QString &id, const navidog::CatalogNod
                 tabs_->setTabText(tabs_->currentIndex(), "事件定义");
                 querySessions_->run(*currentPane(), statement);
             });
-            add(usesFormForDefinition ? "查看 / 编辑事件…" : "编辑事件…", "editServerEvent",
+            add(usesFormForDefinition ? "查看 / 编辑事件…" : "编辑事件…", "editServerEvent", Icon::Edit,
                 [openDesigner, selectedEvent, selectedSchema] {
                 const auto name = selectedEvent();
                 if (!name.isEmpty())
                     openDesigner(name, selectedSchema());
             });
-            for (const auto& operation : {std::pair<QString, QString>{"启用", "ENABLE"}, {"停用", "DISABLE"}, {"删除", "DROP"}}) {
-                if ((kind == DatabaseKind::OceanBase || navidog::usesGaussEvents(kind)) && operation.second != "DROP")
+            const struct {
+                QString title;
+                QString command;
+                Icon icon;
+            } operations[] = {
+                {"启用", "ENABLE", Icon::Check},
+                {"停用", "DISABLE", Icon::Pause},
+                {"删除", "DROP", Icon::Remove},
+            };
+            for (const auto& operation : operations) {
+                if ((kind == DatabaseKind::OceanBase || navidog::usesGaussEvents(kind)) && operation.command != "DROP")
                     continue;
-                add(operation.first, "event" + operation.second, [this, qualifiedEvent, runChange, operation] {
+                add(operation.title, "event" + operation.command, operation.icon, [this, qualifiedEvent, runChange, operation] {
                     const auto name = qualifiedEvent();
                     if (name.isEmpty()) return;
-                    const auto note = operation.second == "ENABLE" ? "。启用后将按已有计划运行。" : "？";
-                    if (QMessageBox::question(this, operation.first + "事件",
-                            operation.first + "事件 " + name + note,
+                    const auto note = operation.command == "ENABLE" ? "。启用后将按已有计划运行。" : "？";
+                    if (QMessageBox::question(this, operation.title + "事件",
+                            operation.title + "事件 " + name + note,
                             QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
-                    runChange(operation.second == "DROP" ? "DROP EVENT " + name :
-                              "ALTER EVENT " + name + " " + operation.second);
+                    runChange(operation.command == "DROP" ? "DROP EVENT " + name :
+                              "ALTER EVENT " + name + " " + operation.command);
                 });
             }
         }
@@ -623,7 +636,6 @@ void MainWindow::openMysqlEventList(const QString &id, const navidog::CatalogNod
             tabs_->setCurrentIndex(i);
             query->editor->setReadOnly(true);
             query->setProperty("mysqlEventList", true);
-            query->run->setText("刷新列表");
             attachActions(query);
             if (readNow) querySessions_->run(*query, sql);
             return;
@@ -634,7 +646,6 @@ void MainWindow::openMysqlEventList(const QString &id, const navidog::CatalogNod
     if (!query) return;
     query->editor->setReadOnly(true);
     query->setProperty("mysqlEventList", true);
-    query->run->setText("刷新列表");
     query->setProperty("queryBaseTitle", title);
     attachActions(query);
     tabs_->setTabText(tabs_->currentIndex(), title);

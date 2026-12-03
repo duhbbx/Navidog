@@ -2816,6 +2816,7 @@ private slots:
         auto *format = panel->findChild<QToolButton *>("formatSqlPreview");
         auto *copy = panel->findChild<QToolButton *>("copySqlPreview");
         QVERIFY(format && copy);
+        QVERIFY(!format->icon().isNull() && !copy->icon().isNull());
         QVERIFY(preview->isReadOnly());
         QCOMPARE(preview->fontMetrics().horizontalAdvance('i'),
                  preview->fontMetrics().horizontalAdvance('W'));
@@ -3094,6 +3095,35 @@ private slots:
         QVERIFY2(cleanup.error.isEmpty(), qPrintable(cleanup.error));
     }
 
+    void restoredMysqlEventListShowsCommandIconsWithoutConnecting() {
+        using namespace navidog;
+        QTemporaryDir directory;
+        const auto path = localStorePath(directory.path());
+        ConnectionProfile profile;
+        profile.id = "owned-event-toolbar";
+        profile.name = "Owned event toolbar";
+        profile.driver = DatabaseKind::MySQL;
+        profile.host = "127.0.0.1";
+        profile.port = 9;
+        profile.database = "owned";
+        ProfileStore(path).save({profile});
+        const QJsonObject tab{{"kind", "mysqlEventList"}, {"profileId", profile.id}, {"database", profile.database}};
+        LocalStore(path).putDocument("workspace-session",
+            QJsonDocument(QJsonObject{{"queries", QJsonArray{tab}}, {"active", 0}}).toJson());
+
+        MainWindow window(directory.path());
+        const auto* tabs = window.findChild<QTabWidget*>("queryTabs");
+        auto* pane = qobject_cast<QueryPane*>(tabs->currentWidget());
+        QVERIFY(pane && pane->property("mysqlEventList").toBool());
+        QCOMPARE(pane->run->icon().cacheKey(),
+                 navidog::ui::quickActionIcon(navidog::ui::QuickActionIcon::Refresh, false, Qt::white).cacheKey());
+        for (const auto* name : {"newServerEvent", "viewServerEventDefinition", "editServerEvent",
+                                  "eventENABLE", "eventDISABLE", "eventDROP"}) {
+            const auto* button = pane->findChild<QToolButton*>(name);
+            QVERIFY2(button && !button->icon().isNull(), name);
+        }
+        QCOMPARE(window.findChild<QueryService*>()->sessionCount(), 0);
+    }
     void mysqlEventFormValidatesAndPreviewsSql() {
         using namespace navidog;
         ConnectionProfile profile;
@@ -3575,7 +3605,10 @@ a
         pane->parseAst->click();QVERIFY(pane->executing);QTRY_COMPARE_WITH_TIMEOUT(done.count(),2,3000);QCOMPARE(pane->model->index(0,0).data().toInt(),17);QCOMPARE(pane->resultTabs->currentWidget(),pane->astView);QVERIFY(pane->generatedSql->isReadOnly());pane->resultTabs->setCurrentWidget(pane->generatedSql->parentWidget());QVERIFY(pane->generatedSql->toPlainText().contains("INSERT INTO"));
         auto* tree=pane->findChild<QTreeView*>("queryAstTree");QVERIFY(tree);QCOMPARE(tree->model()->rowCount(),3);QVERIFY(tree->model()->index(0,0).data().toString().contains("INSERT"));
         QCOMPARE(pane->transactionState,TransactionState::Idle);pane->resultTabs->setCurrentWidget(pane->analysis);QVERIFY(pane->analysis->toPlainText().contains("仅解析 · 未执行"));
-        pane->findChild<QToolButton*>("copyUnifiedAst")->click();auto json=QJsonDocument::fromJson(QApplication::clipboard()->text().toUtf8()).array();QCOMPARE(json.size(),3);QVERIFY(!json[0].toObject()["unifiedAst"].toObject()["queries"].toArray().isEmpty());
+        auto* copy = pane->findChild<QToolButton*>("copyUnifiedAst");
+        const auto* collapse = pane->findChild<QToolButton*>("collapseUnifiedAst");
+        QVERIFY(copy && collapse && !copy->icon().isNull() && !collapse->icon().isNull());
+        copy->click();auto json=QJsonDocument::fromJson(QApplication::clipboard()->text().toUtf8()).array();QCOMPARE(json.size(),3);QVERIFY(!json[0].toObject()["unifiedAst"].toObject()["queries"].toArray().isEmpty());
         pane->editor->setPlainText("SELECT FROM");pane->parseAst->click();QTRY_COMPARE_WITH_TIMEOUT(done.count(),3,3000);QCOMPARE(tree->model()->rowCount(),1);QCOMPARE(pane->model->index(0,0).data().toInt(),17);pane->resultTabs->setCurrentWidget(pane->analysis);QVERIFY(pane->analysis->toPlainText().contains("本地未能解析"));
     }
     void astSelectionCanResetAndCloseWithAccessibilityActive(){
@@ -3800,6 +3833,11 @@ a
         window.findChild<QToolButton*>("browse_queries")->click();
         auto* library = tabs->currentWidget();
         QCOMPARE(library->objectName(), QString("queryLibrary"));
+        for (const auto* name : {"openSavedQuery", "newLibraryQuery", "importSavedQuery",
+                                  "renameSavedQuery", "removeSavedQuery"}) {
+            const auto* button = library->findChild<QToolButton*>(name);
+            QVERIFY2(button && !button->icon().isNull(), name);
+        }
         auto* grid = library->findChild<QTableView*>("savedQueriesGrid");
         QCOMPARE(grid->model()->rowCount(), 1);
         grid->setCurrentIndex(grid->model()->index(0, 0));
@@ -4323,6 +4361,12 @@ a
       auto plan=navidog::decodeEstimatedPlan(navidog::DatabaseKind::PostgreSQL,raw);QVERIFY(plan.complete);
       plan.request.issued=plan.request.received=true;plan.request.connectionName="owned server";plan.request.database="owned";plan.request.serverVersion="PostgreSQL 15";plan.request.commands={"EXPLAIN (FORMAT JSON, ANALYZE FALSE) SELECT * FROM a"};
       EstimatedPlanView view;view.resize(1200,600);view.setPlan(plan);view.show();
+      for (const auto* name : {"copyEstimatedPlan", "exportEstimatedPlan", "exportRawEstimatedPlan",
+                                "planTreeMode", "planTableMode", "planRawMode", "planRequestMode",
+                                "expandEstimatedPlan", "collapseEstimatedPlan", "estimatedPlanToggleDetails"}) {
+        const auto* button = view.findChild<QToolButton*>(name);
+        QVERIFY2(button && !button->icon().isNull(), name);
+      }
       auto *source=view.findChild<QLabel*>("estimatedPlanSource");QVERIFY(source->text().contains("已收到响应"));QVERIFY(source->text().contains("owned server"));QCOMPARE(source->textFormat(),Qt::PlainText);
       view.findChild<QToolButton*>("planTableMode")->click();auto *table=view.findChild<QTableView*>("estimatedPlanTable");QVERIFY(table && table->isVisible());QCOMPARE(table->model()->rowCount(),3);const auto image=qEnvironmentVariable("NAVIDOG_TEST_PLAN_SCREENSHOT");if(!image.isEmpty())QVERIFY(view.grab().save(image));
       QCOMPARE(table->model()->headerData(0,Qt::Horizontal).toString(),QString("算子"));
@@ -5078,7 +5122,9 @@ a
         generation.close();
         QVERIFY(!generation.isVisible());
         QCOMPARE(tasks.info(generationId)->state, TaskState::Queued);
-        window.findChild<QPushButton*>("taskCenterButton")->click();
+        auto* taskCenter = window.findChild<QPushButton*>("taskCenterButton");
+        QVERIFY(taskCenter && !taskCenter->icon().isNull());
+        taskCenter->click();
         auto* list = window.findChild<QTableView*>("backgroundTaskList");
         QVERIFY(list->isVisible());
         list->selectRow(0);

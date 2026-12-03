@@ -30,10 +30,12 @@
         <file alias="indent-decrease.png">png/indent-decrease.png</file>
         <file alias="indent-increase.png">png/indent-increase.png</file>
         <file alias="info.png">png/info.png</file>
+        <file alias="list-checks.png">png/list-checks.png</file>
         <file alias="message-square.png">png/message-square.png</file>
         <file alias="panel-bottom.png">png/panel-bottom.png</file>
         <file alias="panel-left.png">png/panel-left.png</file>
         <file alias="panel-right.png">png/panel-right.png</file>
+        <file alias="pause.png">png/pause.png</file>
         <file alias="pencil.png">png/pencil.png</file>
         <file alias="play.png">png/play.png</file>
         <file alias="plug-zap.png">png/plug-zap.png</file>
