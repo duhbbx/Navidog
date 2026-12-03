@@ -667,6 +667,54 @@ ScriptContext::findTable(const NameResolutionContext &ctx,
   return d->baseCurrent() ? d->base->findTable(ctx, name)
                           : std::optional<TableDefinition>{};
 }
+std::optional<CatalogObjectDefinition> ScriptContext::findOracleSynonym(
+    const NameResolutionContext &ctx, const std::vector<std::string> &name) const {
+  if (name.empty() || name.size() > 2) return {};
+  const auto key = d->objectKey(CatalogObjectKind::Synonym, ctx, name, {});
+  if (const auto found = d->objects.find(key); found != d->objects.end()) return found->second;
+  return d->baseCurrent() ? d->base->findOracleSynonym(ctx, name) : std::optional<CatalogObjectDefinition>{};
+}
+ScriptContext::OracleRelation ScriptContext::resolveOracleRelation(
+    const NameResolutionContext &ctx, const std::vector<std::string> &name) const {
+  using Status = OracleSynonymResolution;
+  if (name.empty() || name.size() > 2) return {findTable(ctx, name), Status::None};
+  std::vector<std::pair<std::string, std::string>> visited;
+  std::shared_ptr<const OracleSynonymReference> reference;
+  const auto *target = &name;
+  bool allowPublic = name.size() == 1;
+  bool provisional = false;
+  while (visited.size() < 64) {
+    if (auto table = findTable(ctx, *target)) {
+      if (provisional) {
+        table->complete = false;
+        table->arityKnown = false;
+      }
+      return {std::move(table), visited.empty() ? Status::None : provisional ? Status::Provisional : Status::Resolved};
+    }
+    const auto &owner = target->size() == 2 ? target->front() : ctx.schema;
+    auto alias = owner == "PUBLIC" ? std::optional<CatalogObjectDefinition>{} : findOracleSynonym(ctx, *target);
+    if (!alias && allowPublic) {
+      alias = findOracleSynonym(ctx, {"PUBLIC", target->back()});
+      // Incomplete schema metadata cannot rule out a real object shadowing a public synonym.
+      if (alias && !tableLookupComplete(ctx, *target)) provisional = true;
+    }
+    if (!alias) {
+      if (visited.empty()) return {};
+      return {{}, !provisional && tableLookupComplete(ctx, *target) ? Status::Broken : Status::Unresolved};
+    }
+    const auto identity = std::make_pair(alias->schema, alias->name);
+    if (std::find(visited.begin(), visited.end(), identity) != visited.end())
+      return {{}, provisional ? Status::Unresolved : Status::Cycle};
+    if (!alias->oracleSynonym || alias->oracleSynonym->target.empty()) return {{}, Status::Unresolved};
+    if (alias->oracleSynonym->remote) return {{}, Status::Remote};
+    visited.push_back(identity);
+    reference = std::move(alias->oracleSynonym);
+    target = &reference->target;
+    // Oracle permits public fallback inside a synonym chain, even when the synonym's target was qualified.
+    allowPublic = true;
+  }
+  return {{}, Status::DepthLimit};
+}
 bool ScriptContext::tableLookupComplete(
     const NameResolutionContext &ctx,
     const std::vector<std::string> &name) const {
@@ -1371,6 +1419,53 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     return {};
   }
   if (q.postgresRole) return d->observePostgresRole(*q.postgresRole);
+  if (q.oracleSynonym) {
+    const auto &synonym = *q.oracleSynonym;
+    using Action = OracleSynonymAction;
+    if (synonym.name.empty() || (synonym.action == Action::Create && synonym.target.empty()))
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "missing Oracle synonym name or target"};
+    const auto name = synonym.publicSynonym ? std::vector<std::string>{"PUBLIC", synonym.name.back()} : synonym.name;
+    constexpr auto kind = CatalogObjectKind::Synonym;
+    const auto key = d->objectKey(kind, q.context, name, {});
+    const auto found = d->objects.find(key);
+    const bool known = found != d->objects.end();
+    const bool present = known && found->second.has_value();
+    if (synonym.action == Action::Create) {
+      if (present && synonym.guarded) return {};
+      if ((present && !synonym.replace) || (!synonym.publicSynonym && findTable(q.context, name)))
+        return Diagnostic{DiagnosticCode::DuplicateAlias, synonym.nameOrigin,
+                          "an object with this Oracle synonym name already exists"};
+    } else if (known && !present && !synonym.guarded) {
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, synonym.nameOrigin,
+                        "the Oracle synonym was dropped earlier in this script"};
+    }
+    if (synonym.action != Action::Create && synonym.action != Action::Drop) return {};
+    const auto &identity = std::get<1>(key);
+    auto charge = sizeof(key) + sizeof(CatalogObjectDefinition) +
+        2 * (identity.database.size() + identity.schema.size() + identity.name.size());
+    if (synonym.action == Action::Create) {
+      charge += sizeof(OracleSynonymReference) + q.context.schema.size();
+      for (const auto &part : synonym.target) charge += sizeof(part) + part.size();
+    }
+    if ((!known && d->objects.size() >= 4096) || charge > 8 * 1024 * 1024 - d->bytes)
+      return Diagnostic{DiagnosticCode::ResourceLimit, q.origin, "script Oracle synonyms exceed the object/byte budget"};
+    d->finish(); // Oracle synonym DDL commits separately from the current transaction.
+    d->bytes += charge;
+    if (synonym.action == Action::Drop) {
+      d->putObject(key, std::nullopt);
+      return {};
+    }
+    CatalogObjectDefinition object{kind, identity.database, identity.schema, synonym.name.back(), {}, "Oracle synonym"};
+    if (!synonym.guarded || known) {
+      auto reference = std::make_shared<OracleSynonymReference>();
+      reference->target = synonym.target;
+      if (reference->target.size() == 1) reference->target.insert(reference->target.begin(), q.context.schema);
+      reference->remote = !synonym.databaseLink.empty();
+      object.oracleSynonym = std::move(reference);
+    }
+    d->putObject(key, std::move(object));
+    return {};
+  }
   if (q.postgresExtension) {
     if (!postgresExtensionMembershipOnly(q.postgresExtension->action)) d->inherited = false;
     return {};

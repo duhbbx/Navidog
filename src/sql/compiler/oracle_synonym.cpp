@@ -60,6 +60,7 @@ Statement Parser::oracleSynonymStatement() {
     synonym->guarded = true;
   }
   synonym->nameOrigin.begin = current().range.begin;
+  if (nameCompletionProbe_) nameCompletionProbe_->oraclePublicSynonym = synonym->publicSynonym;
   synonym->name = referencedName(create && !synonym->replace ? NameCompletionKind::None : NameCompletionKind::OracleSynonym);
   synonym->nameOrigin.end = previous().range.end;
   if (synonym->name.size() > (synonym->publicSynonym ? 1u : 2u))

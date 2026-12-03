@@ -1329,12 +1329,22 @@ int main() {
       MemoryCatalog catalog;
       catalog.tables.push_back({"app", "APP", "ORDERS", {{"ID", ValueType::Integer}}});
       catalog.objects.push_back({CatalogObjectKind::Synonym, "app", "APP", "REPORT_ALIAS", {}, {}});
+      catalog.objects.push_back({CatalogObjectKind::Synonym, "app", "PUBLIC", "REPORT_SHARED", {}, {}});
       expect(complete(oracle, "CREATE PUBLIC SYN|;", &catalog, "APP"), "SYNONYM", CompletionKind::Keyword);
       expect(complete(oracle, "CREATE SYNONYM reporting FOR ORD|;", &catalog, "APP"), "ORDERS", CompletionKind::Table);
       expect(complete(oracle, "ALTER SYNONYM REPORT_AL| COMPILE;", &catalog, "APP"),
              "REPORT_ALIAS", CompletionKind::Synonym);
       expect(complete(oracle, "ALTER PUBLIC SYNONYM report_alias COM|;", &catalog, "APP"),
              "COMPILE", CompletionKind::Keyword);
+      const auto publicName = complete(oracle, "DROP PUBLIC SYNONYM REPORT_|;", &catalog, "APP");
+      expect(publicName, "REPORT_SHARED", CompletionKind::Synonym);
+      check(!find(publicName, "REPORT_ALIAS", CompletionKind::Synonym), "private alias suggested for a public synonym command");
+      const auto relation = complete(oracle, "SELECT * FROM REPORT_|;", &catalog, "APP");
+      expect(relation, "REPORT_SHARED", CompletionKind::Synonym);
+      expect(relation, "REPORT_ALIAS", CompletionKind::Synonym);
+      const std::string deployment = "CREATE SYNONYM alias_orders FOR orders; ";
+      expect(complete(oracle, deployment + "SELECT * FROM ALIAS_|;", &catalog, "APP"), "ALIAS_ORDERS", CompletionKind::Synonym);
+      expect(complete(oracle, deployment + "SELECT a.I| FROM alias_orders a;", &catalog, "APP"), "ID", CompletionKind::Column);
     }
 
     {

@@ -7641,8 +7641,12 @@ class Completer {
     if (relation.table.definition)
       return *relation.table.definition;
     if (relation.table.sqlServerTableVariable) return {};
-    if (catalog && !(sqlServerOutput && relation.table.pseudo))
+    if (catalog && !(sqlServerOutput && relation.table.pseudo)) {
+      if (dialect == Dialect::Oracle && options.language.extension == SqlExtension::None)
+        if (const auto *script = dynamic_cast<const ScriptContext *>(catalog))
+          return script->resolveOracleRelation(names, relation.table.name).table;
       return catalog->findTable(names, relation.table.name);
+    }
     return {};
   }
   void joinColumns() {
@@ -8353,6 +8357,8 @@ class Completer {
     }
     if (!catalog || onlyFunctions)
       return;
+    if (dialect == Dialect::Oracle && options.language.extension == SqlExtension::None && !physicalRelation)
+      objects(CatalogObjectKind::Synonym);
     std::set<std::string> schemas;
     const auto listing = matchingRelations({}, schemas);
     for (const auto &table : listing) {
@@ -8394,7 +8400,10 @@ class Completer {
   }
   void objects(CatalogObjectKind kind, std::optional<bool> tableValued = {}) {
     if(!catalog)return;
-    if(qualifier.empty() && kind!=CatalogObjectKind::Schema && kind!=CatalogObjectKind::Database) {
+    const auto publicSynonym = kind == CatalogObjectKind::Synonym &&
+        nameSite.kind == NameCompletionKind::OracleSynonym ? nameSite.oraclePublicSynonym : std::optional<bool>{};
+    if(qualifier.empty() && kind!=CatalogObjectKind::Schema && kind!=CatalogObjectKind::Database &&
+       !publicSynonym.value_or(false)) {
       auto spaces=catalog->listObjects(names,mysql(dialect)?CatalogObjectKind::Database:CatalogObjectKind::Schema,options.maxCatalogEntries+1);
       result.truncated|=spaces.size()>options.maxCatalogEntries;
       for(std::size_t i=0;i<std::min(spaces.size(),options.maxCatalogEntries);++i)
@@ -8402,6 +8411,14 @@ class Completer {
     }
     auto emit=[&](CatalogObjectDefinition o,CompletionKind completion){
       stop();
+      if (kind == CatalogObjectKind::Synonym && dialect == Dialect::Oracle) {
+        const bool isPublic = o.schema == "PUBLIC";
+        if (publicSynonym && *publicSynonym != isPublic) return;
+        if (isPublic) {
+          if (!qualifier.empty()) return;
+          o.schema.clear();
+        }
+      }
       if (!catalogQualifierMatches(o.database, o.schema)) return;
       const bool qualify=qualifier.empty() && kind!=CatalogObjectKind::Schema && kind!=CatalogObjectKind::Database &&
         !o.schema.empty() && key(o.schema)!=key(names.schema) && !mysql(dialect);

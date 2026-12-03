@@ -44,6 +44,13 @@ public:
             const std::vector<std::string> &) const override;
   bool tableLookupComplete(const NameResolutionContext &,
                            const std::vector<std::string> &) const override;
+  struct OracleRelation {
+    std::optional<TableDefinition> table;
+    OracleSynonymResolution synonym = OracleSynonymResolution::None;
+  };
+  OracleRelation resolveOracleRelation(const NameResolutionContext &, const std::vector<std::string> &) const;
+  std::optional<CatalogObjectDefinition> findOracleSynonym(const NameResolutionContext &,
+      const std::vector<std::string> &) const override;
   std::vector<RoutineDefinition> findRoutines(const NameResolutionContext &,
                                               const std::vector<std::string> &,
                                               bool) const override;

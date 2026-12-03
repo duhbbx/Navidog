@@ -32,6 +32,10 @@ public:
       const std::vector<std::string> &name) const override {
     return current() ? base->findTable(names,name) : std::optional<TableDefinition>{};
   }
+  std::optional<CatalogObjectDefinition> findOracleSynonym(const NameResolutionContext &names,
+      const std::vector<std::string> &name) const override {
+    return current() ? base->findOracleSynonym(names, name) : std::optional<CatalogObjectDefinition>{};
+  }
   bool tableLookupComplete(const NameResolutionContext &,
       const std::vector<std::string> &) const override { return false; }
   std::vector<RoutineDefinition> findRoutines(const NameResolutionContext &names,
@@ -1839,6 +1843,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       issue(errors, q.targetReference->sqlServerHints.front().origin,
             "SQL Server target hints require native locking and access-path semantics");
     for (auto &t : q.tables) {
+      if (source != target && t.oracleSynonym != OracleSynonymResolution::None)
+        issue(errors, t.sourceNameOrigin, "Oracle synonym references require a native target or a resolved relation name");
       if (source != target && !t.partitionSelection.empty())
         issue(errors, t.partitionSelectionRange, "partition selection requires an explicit target mapping");
       if (source != target && !t.indexHints.empty())

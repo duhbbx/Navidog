@@ -3238,6 +3238,8 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
           << ",\"pseudo\":" << (t.pseudo ? "true" : "false");
       if (t.mysqlDual) out << ",\"mysqlDual\":true";
       if (t.sqlServerTableVariable) out << ",\"tableVariable\":true";
+      if (t.oracleSynonym != OracleSynonymResolution::None)
+        out << ",\"oracleSynonymResolution\":" << int(t.oracleSynonym);
       if (t.rowVersion) out << ",\"rowVersion\":" << json(*t.rowVersion == DmlRowVersion::Old ? "old" : "new");
       samplingJson(out,t.sampling);
       if (!t.partitionSelection.empty()) {

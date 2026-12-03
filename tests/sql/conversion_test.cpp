@@ -504,6 +504,66 @@ int main() {
     }
 
     {
+      constexpr auto oracle = Dialect::Oracle;
+      using Status = OracleSynonymResolution;
+      const NameResolutionContext names{"test", "APP", oracle};
+      const auto bind = [&](std::string sql, const CatalogSnapshot *catalog = nullptr) {
+        return compile(oracle, std::move(sql), {}, catalog, names);
+      };
+      const std::string setup = "CREATE TABLE core.orders (id INT, amount INT); "
+                                "CREATE SYNONYM direct_orders FOR core.orders; "
+                                "CREATE SYNONYM orders_alias FOR direct_orders; ";
+      const auto goodChain = bind(setup + "SELECT o.amount FROM orders_alias o;");
+      require(goodChain->ok() && goodChain->model.queries.back().tables.front().oracleSynonym == Status::Resolved &&
+                  goodChain->model.queries.back().tables.front().definition->schema == "CORE",
+              "Oracle synonym chain did not bind to the target's columns");
+      const auto hasDiagnostic = [](const auto &result, DiagnosticCode code, std::string_view message) {
+        return std::any_of(result->diagnostics.begin(), result->diagnostics.end(), [&](const auto &diagnostic) {
+          return diagnostic.code == code && diagnostic.message.find(message) != std::string::npos;
+        });
+      };
+      require(hasDiagnostic(bind(setup + "SELECT o.missing FROM orders_alias o;"), DiagnosticCode::UnknownColumn, "column"),
+              "known Oracle synonym accepted an invalid column");
+      require(hasDiagnostic(bind(setup + "DROP TABLE core.orders; SELECT * FROM orders_alias;"),
+                            DiagnosticCode::UnknownTable, "synonym target"), "dropped Oracle target remained resolvable");
+      require(hasDiagnostic(bind("CREATE SYNONYM a FOR b; CREATE SYNONYM b FOR a; SELECT * FROM a;"),
+                            DiagnosticCode::InvalidQueryShape, "circular Oracle synonym"), "synonym cycle was not diagnosed");
+      const auto remote = bind(setup + "CREATE SYNONYM remote_orders FOR core.orders@remote; SELECT x.col FROM remote_orders x;");
+      require(remote->ok() && remote->model.queries.back().tables.front().oracleSynonym == Status::Remote &&
+                  !remote->model.queries.back().tables.front().definition, "remote Oracle alias bound to a local table");
+      const std::string publicSetup = "CREATE TABLE core.orders (id INT); CREATE PUBLIC SYNONYM orders_alias FOR core.orders; ";
+      const auto provisional = bind(publicSetup + "SELECT o.unknown_column FROM orders_alias o;");
+      require(provisional->ok() && provisional->model.queries.back().tables.front().oracleSynonym == Status::Provisional,
+              "open schema produced a definitive error from a public synonym's provisional target");
+      MemoryCatalog completeSchema;
+      const auto wrongScope = bind(publicSetup + "SELECT * FROM app.orders_alias;", &completeSchema);
+      require(hasDiagnostic(wrongScope, DiagnosticCode::UnknownTable, "snapshot"),
+              "explicit outer schema incorrectly fell back to a public synonym");
+      const auto qualifiedTarget = bind(publicSetup + "CREATE SYNONYM report FOR core.orders_alias; SELECT id FROM report;",
+                                       &completeSchema);
+      require(qualifiedTarget->ok() && qualifiedTarget->model.queries.back().tables.front().oracleSynonym == Status::Resolved,
+              "a qualified synonym target did not try a public alias within the chain");
+      const auto shadow = bind(publicSetup + "CREATE TABLE app.orders_alias (local_code INT); "
+                                           "SELECT local_code FROM orders_alias;");
+      require(shadow->ok() && shadow->model.queries.back().tables.front().oracleSynonym == Status::None,
+              "a public synonym shadowed the local relation");
+
+      ScriptContext context(oracle, nullptr, names);
+      const auto script = bind(setup);
+      require(script->ok(), "Oracle synonym deployment invalid");
+      for (const auto root : script->model.roots)
+        require(!context.observe(script->model, root), "could not retain Oracle synonym deployment");
+      ConversionOptions options;
+      options.names = names;
+      options.catalog = &context;
+      const auto translated = convertSql(oracle, Dialect::PostgreSQL, "SELECT amount FROM orders_alias;", options);
+      require(!translated.ok() && translated.sql.empty() && translated.diagnostics.front().message.find("synonym") != std::string::npos,
+              "Oracle synonym reference crossed engines without a target mapping");
+      const auto regenerated = good(oracle, oracle, "SELECT amount FROM orders_alias;", options);
+      require(regenerated.sql.find("\"ORDERS_ALIAS\"") != std::string::npos, "native regeneration replaced the synonym spelling");
+    }
+
+    {
       constexpr auto mssql = Dialect::SQLServer;
       const std::string declaration = "DECLARE @start INT = 2, @amount DECIMAL(8,2), @word NVARCHAR(20) = N'起点'; ";
       const auto script = declaration + "DECLARE @next AS INT = @start + 1; "

@@ -2804,10 +2804,15 @@ bool oraclePackagedRoutineMatches(const NameResolutionContext &, const RoutineDe
 // negative existence proofs. Entries do not imply a live server connection.
 enum class CatalogObjectKind { Database, Schema, Table, View, MaterializedView,
   Index, Sequence, Trigger, Function, Procedure, Type, Synonym, Package, Event, Statistic, Role };
+struct OracleSynonymReference {
+  std::vector<std::string> target;
+  bool remote = false;
+};
 struct CatalogObjectDefinition {
   CatalogObjectKind kind=CatalogObjectKind::Table;
   std::string database,schema,name,parent,detail;
   std::vector<std::string> indexKeys = {};
+  std::shared_ptr<const OracleSynonymReference> oracleSynonym = {};
 };
 // Providers receive dialect-normalized names. Database-specific catalogue
 // matching (e.g. MySQL lower_case_table_names) belongs to the snapshot
@@ -2828,6 +2833,9 @@ public:
   virtual std::vector<RoutineDefinition> matchingRoutines(const NameResolutionContext&,bool,std::size_t,
                                                           const RoutineNameFilter &) const;
   virtual std::vector<CatalogObjectDefinition> listObjects(const NameResolutionContext&,CatalogObjectKind,std::size_t) const {return {};}
+  // Exact schema-qualified synonym lookup. The entry may omit an unknown target.
+  virtual std::optional<CatalogObjectDefinition> findOracleSynonym(const NameResolutionContext &,
+      const std::vector<std::string> &) const { return {}; }
   // Positive index names for the resolved table, including schema ownership.
   // A missing entry has no meaning when metadata is partial or stale.
   virtual std::vector<std::string> listTableIndexes(const NameResolutionContext &,
@@ -2869,6 +2877,8 @@ class MemoryCatalog final : public CatalogSnapshot {
 public:
   std::vector<CatalogObjectDefinition> objects;
   std::vector<CatalogObjectDefinition> listObjects(const NameResolutionContext&,CatalogObjectKind,std::size_t) const override;
+  std::optional<CatalogObjectDefinition> findOracleSynonym(const NameResolutionContext &,
+      const std::vector<std::string> &) const override;
   std::vector<std::string> listTableIndexes(const NameResolutionContext &,
       const std::vector<std::string> &, std::size_t) const override;
   std::vector<std::string> listTableStatistics(const NameResolutionContext &,
@@ -2980,6 +2990,7 @@ struct ModelProjection {
   std::shared_ptr<const TableDefinition> duckDbExpanded = {};
   std::shared_ptr<const ModelSqlServerScalarAssignment> sqlServerAssignment = {};
 };
+enum class OracleSynonymResolution { None, Resolved, Provisional, Unresolved, Remote, Broken, Cycle, DepthLimit };
 struct ModelTable {
   std::vector<std::string> name;
   std::string alias;
@@ -3021,6 +3032,7 @@ struct ModelTable {
   SourceRange partitionSelectionRange;
   std::vector<BasicIndexHint<std::string>> indexHints;
   std::vector<BasicSqlServerTableHint<std::string>> sqlServerHints;
+  OracleSynonymResolution oracleSynonym = OracleSynonymResolution::None;
 };
 struct ScopeSymbol {
   std::string name;

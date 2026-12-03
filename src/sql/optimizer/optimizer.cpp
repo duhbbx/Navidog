@@ -775,6 +775,8 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
     if (q.targetReference && !q.targetReference->sqlServerHints.empty())
       context.fail(q.targetReference->sqlServerHints.front().origin, "SQL Server target hints must use the database optimizer");
     for (const auto &table : q.tables) {
+      if (table.oracleSynonym != compiler::OracleSynonymResolution::None)
+        context.fail(table.sourceNameOrigin, "Oracle synonym access paths must use the database optimizer");
       if (!table.indexHints.empty())
         context.fail(table.indexHints.front().origin, "table index hints must use the database optimizer");
       if (!table.sqlServerHints.empty())

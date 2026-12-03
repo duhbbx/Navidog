@@ -159,6 +159,7 @@ enum class PostgresJsonCompletion { None, AfterDocument, Path, Clauses, PassingN
 struct NameCompletionProbe {
   std::size_t offset;
   NameCompletionKind kind = NameCompletionKind::None;
+  std::optional<bool> oraclePublicSynonym = {};
   std::vector<std::string> columnTable = {};
   std::string columnAlias = {};
   bool expression = false;

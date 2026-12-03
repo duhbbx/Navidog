@@ -70,6 +70,15 @@ MemoryCatalog::listObjects(const NameResolutionContext &ctx,CatalogObjectKind ki
   }
   return out;
 }
+std::optional<CatalogObjectDefinition> MemoryCatalog::findOracleSynonym(
+    const NameResolutionContext &ctx, const std::vector<std::string> &name) const {
+  if (name.empty() || name.size() > 2) return {};
+  const auto &owner = name.size() == 2 ? name.front() : ctx.schema;
+  for (const auto &object : objects)
+    if (object.kind == CatalogObjectKind::Synonym && object.database == ctx.database &&
+        object.schema == owner && object.name == name.back()) return object;
+  return {};
+}
 std::vector<TableDefinition>
 CatalogSnapshot::matchingRelations(const NameResolutionContext &context,std::size_t limit,
                                    const RelationNameFilter &accept) const {
@@ -1637,7 +1646,18 @@ public:
                    "recursive working table must be a direct input of the recursive SELECT");
       } else if (!out.tiDbSnapshot && !tiDbHistoricalRead(m.context.tiDbReadContext)) {
         // Historical rows can have a different schema from today's catalog.
-        auto definition = catalog ? catalog->findTable(names, out.name) : std::optional<TableDefinition>{};
+        std::optional<TableDefinition> definition;
+        if (c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None) {
+          if (const auto *script = dynamic_cast<const ScriptContext *>(catalog)) {
+            auto resolved = script->resolveOracleRelation(names, out.name);
+            definition = std::move(resolved.table);
+            out.oracleSynonym = resolved.synonym;
+          } else if (catalog) {
+            definition = catalog->findTable(names, out.name);
+          }
+        } else if (catalog) {
+          definition = catalog->findTable(names, out.name);
+        }
         if (!definition && c.dialect == Dialect::SQLite) {
           const auto kind = sqliteJsonWalkRelation(out.name);
           if (kind && sqliteJsonWalkAvailable(c.options, *kind)) {
@@ -1650,8 +1670,18 @@ public:
           out.definition =
               std::make_shared<const TableDefinition>(std::move(*definition));
         }
-        if (catalog && !out.definition && !(s.rowPolicy && s.rowPolicy->ifExists) &&
-            catalog->tableLookupComplete(names, out.name))
+        using Synonym = OracleSynonymResolution;
+        if (out.oracleSynonym == Synonym::Broken)
+          c.report(DiagnosticCode::UnknownTable, out.sourceNameOrigin,
+                   "Oracle synonym target is no longer available");
+        else if (out.oracleSynonym == Synonym::Cycle)
+          c.report(DiagnosticCode::InvalidQueryShape, out.sourceNameOrigin,
+                   "circular Oracle synonym resolution");
+        else if (out.oracleSynonym == Synonym::DepthLimit)
+          c.report(DiagnosticCode::ResourceLimit, out.sourceNameOrigin,
+                   "Oracle synonym chain exceeds the local resolution limit");
+        else if (out.oracleSynonym == Synonym::None && catalog && !out.definition &&
+                 !(s.rowPolicy && s.rowPolicy->ifExists) && catalog->tableLookupComplete(names, out.name))
           c.report(DiagnosticCode::UnknownTable,
                    t.name.empty() ? t.range
                                   : SourceRange{t.name.front().range.begin,
