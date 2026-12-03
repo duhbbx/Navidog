@@ -247,6 +247,23 @@ MetadataCatalog::listObjects(const sql::compiler::NameResolutionContext &ctx,
   }
   return out;
 }
+std::optional<sql::compiler::CatalogObjectDefinition> MetadataCatalog::findOracleSynonym(
+    const sql::compiler::NameResolutionContext &ctx, const std::vector<std::string> &name) const {
+  using namespace sql::compiler;
+  if (!lookup_ || !current() || snapshot_->driver != DatabaseKind::Oracle ||
+      ctx.database != snapshot_->database.toStdString() || name.empty() || name.size() > 2) return {};
+  const auto &owner = name.size() == 2 ? name.front() : ctx.schema;
+  const auto found = lookup_->names.find(indexKey("synonym", owner, name.back()));
+  if (found == lookup_->names.end()) return {};
+  const auto &object = snapshot_->objects[int(found->second.front())];
+  CatalogObjectDefinition result{CatalogObjectKind::Synonym, ctx.database, owner, name.back(), {}, "Oracle synonym"};
+  if (object.oracleSynonym) {
+    const auto &target = *object.oracleSynonym;
+    result.oracleSynonym = std::make_shared<OracleSynonymReference>(OracleSynonymReference{
+        {target.schema.toStdString(), target.name.toStdString()}, target.remote});
+  }
+  return result;
+}
 std::vector<sql::compiler::TableDefinition>
 MetadataCatalog::listRelations(const sql::compiler::NameResolutionContext &ctx,
                                std::size_t limit) const {
@@ -345,6 +362,7 @@ std::vector<std::string> MetadataCatalog::resolvedSchemas(
     if (ctx.db2SchemaUnknown) return {};
     if (!ctx.schema.empty()) return {ctx.schema};
   }
+  if (ctx.dialect == sql::compiler::Dialect::Oracle && !ctx.schema.empty()) return {ctx.schema};
   std::vector<std::string> result;
   for (const auto &p : snapshot_->searchPath)
     result.push_back(p.toStdString());

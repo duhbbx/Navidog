@@ -548,7 +548,10 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     extraObjects="SELECT 'main',name,type,tbl_name,name FROM main.sqlite_schema WHERE type IN('index','trigger') AND sql IS NOT NULL AND name NOT LIKE 'sqlite_%' UNION ALL SELECT '', 'main','schema','','main'";
   } else if(usesSchemaAtConnection(p.driver)) {
     extraObjects="SELECT owner,object_name,LOWER(object_type),'',TO_CHAR(object_id) FROM all_objects WHERE owner="+sch+
-      " AND object_type IN('INDEX','SEQUENCE','TRIGGER','TYPE','SYNONYM','PACKAGE') UNION ALL SELECT '',username,'schema','',username FROM all_users";
+      (p.driver == DatabaseKind::Oracle
+          ? " AND object_type IN('INDEX','SEQUENCE','TRIGGER','TYPE','PACKAGE')"
+          : " AND object_type IN('INDEX','SEQUENCE','TRIGGER','TYPE','SYNONYM','PACKAGE')") +
+      " UNION ALL SELECT '',username,'schema','',username FROM all_users";
   } else if(p.driver==DatabaseKind::SQLServer) {
     extraObjects="SELECT '' COLLATE DATABASE_DEFAULT,name COLLATE DATABASE_DEFAULT,'database','',CONVERT(nvarchar(20),database_id) FROM sys.databases WHERE HAS_DBACCESS(name)=1 UNION ALL "
       "SELECT '',name COLLATE DATABASE_DEFAULT,'schema','',CONVERT(nvarchar(20),schema_id) FROM sys.schemas UNION ALL "
@@ -568,6 +571,37 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
       }
     } catch(const std::exception &) {out.objectWarning="其他对象目录未完成；已读取的表、字段和例程仍可使用";}
   } else if(!extraObjects.isEmpty())out.objectWarning="本轮其他对象候选读取已延后";
+  if (p.driver == DatabaseKind::Oracle && elapsed.elapsed() < 12000 && out.objects.size() < 20000 && !cancel->load()) {
+    const auto previousBytes = total;
+    try {
+      const auto rows = query("SELECT owner,synonym_name,table_owner,table_name,"
+                              "CASE WHEN db_link IS NULL THEN 0 ELSE 1 END FROM all_synonyms WHERE owner=" + sch +
+                              " OR (owner='PUBLIC' AND table_owner=" + sch + ") ORDER BY "
+                              "CASE WHEN owner='PUBLIC' THEN 1 ELSE 0 END,owner,synonym_name",
+                              std::min(4096, 20000 - int(out.objects.size())));
+      QVector<MetadataObject> synonyms;
+      synonyms.reserve(rows.rows.size());
+      for (const auto &row : rows.rows) {
+        if (row.size() != 5) throw std::runtime_error("invalid Oracle synonym metadata shape");
+        MetadataObject object;
+        object.kind = "synonym";
+        object.database = p.database;
+        object.schema = row[0].toString();
+        object.name = row[1].toString();
+        object.key = stableKey(object.kind, object.schema, object.name);
+        MetadataOracleSynonym target{row[2].toString(), row[3].toString(), row[4].toInt() == 1};
+        if (!rows.cellTruncated && !target.name.isEmpty() && (!target.schema.isEmpty() || target.remote))
+          object.oracleSynonym = std::move(target);
+        synonyms.push_back(std::move(object));
+      }
+      out.objects += synonyms;
+      if ((rows.truncated || rows.cellTruncated) && out.objectWarning.isEmpty())
+        out.objectWarning = "Oracle 同义词已达到读取上限";
+    } catch (const std::exception &) {
+      total = previousBytes;
+      if (out.objectWarning.isEmpty()) out.objectWarning = "Oracle 同义词目录未完成";
+    }
+  }
   if (out.objects.size() > 20000)
     throw std::runtime_error("metadata object limit exceeded");
   if (searchOnly) {

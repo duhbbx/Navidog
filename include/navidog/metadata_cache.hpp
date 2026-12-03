@@ -15,6 +15,10 @@ struct MetadataColumn {
   bool nonNullKnown=false; // Verified immediate constraint on an ordinary table column.
   sql::compiler::PostgresGeneratedStorage postgresGenerated = sql::compiler::PostgresGeneratedStorage::Unknown;
 };
+struct MetadataOracleSynonym {
+  QString schema, name;
+  bool remote = false;
+};
 struct MetadataObject {
   QString key, kind, database, schema, name, type;
   QVector<MetadataColumn> columns;
@@ -29,6 +33,7 @@ struct MetadataObject {
   QString definition;
   QVector<MetadataColumn> resultColumns; // Separate from routine parameters.
   QString packageName;
+  std::optional<MetadataOracleSynonym> oracleSynonym;
 };
 struct MetadataLookupIndex;
 class MetadataLookupSlot {
@@ -122,6 +127,8 @@ public:
   std::vector<sql::compiler::RoutineDefinition> matchingRoutines(const sql::compiler::NameResolutionContext&,
       bool,std::size_t,const sql::compiler::RoutineNameFilter &) const override;
   std::vector<sql::compiler::CatalogObjectDefinition> listObjects(const sql::compiler::NameResolutionContext&,sql::compiler::CatalogObjectKind,std::size_t) const override;
+  std::optional<sql::compiler::CatalogObjectDefinition> findOracleSynonym(
+      const sql::compiler::NameResolutionContext &, const std::vector<std::string> &) const override;
   std::vector<std::string> listTableIndexes(const sql::compiler::NameResolutionContext &,
       const std::vector<std::string> &, std::size_t) const override;
   std::vector<std::string> listTableStatistics(const sql::compiler::NameResolutionContext &,

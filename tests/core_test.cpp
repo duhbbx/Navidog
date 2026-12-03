@@ -1370,6 +1370,64 @@ private slots:
       auto check=compile(Dialect::SQLite,"SELECT n FROM owned_objects",{},&catalog,context);QVERIFY(check->ok());
       QCOMPARE(db->execute("SELECT COUNT(*) FROM owned_objects",{},token).rows[0][0].toInt(),0);
     }
+    void oracleSynonymMetadataRoundTripsAndInvalidates() {
+      using namespace navidog;
+      using namespace navidog::sql::compiler;
+      QTemporaryDir storage;
+      QVERIFY(storage.isValid());
+      MetadataSnapshot snapshot;
+      snapshot.key = "oracle-synonym-catalog";
+      snapshot.profileId = "fixture";
+      snapshot.identity = "fixture-server";
+      snapshot.database = "FREEPDB1";
+      snapshot.schema = "APP";
+      snapshot.driver = DatabaseKind::Oracle;
+      snapshot.verified = snapshot.columnsComplete = true;
+      snapshot.refreshedMs = QDateTime::currentMSecsSinceEpoch();
+      snapshot.objects = {
+          {"base", "table", "FREEPDB1", "APP", "Orders", {}, {{"ID", "NUMBER"}}},
+          {"private", "synonym", "FREEPDB1", "APP", "REPORT"},
+          {"public", "synonym", "FREEPDB1", "PUBLIC", "REPORT_SHARED"},
+          {"remote", "synonym", "FREEPDB1", "APP", "REPORT_REMOTE"},
+          {"legacy", "synonym", "FREEPDB1", "APP", "LEGACY"}};
+      snapshot.objects[1].oracleSynonym = MetadataOracleSynonym{"APP", "Orders"};
+      snapshot.objects[2].oracleSynonym = MetadataOracleSynonym{"APP", "REPORT"};
+      snapshot.objects[3].oracleSynonym = MetadataOracleSynonym{"APP", "Orders", true};
+      const NameResolutionContext context{"FREEPDB1", "APP", Dialect::Oracle};
+      MetadataStore store(storage.filePath("metadata.sqlite"));
+      store.replace(snapshot);
+      const auto cached = store.load(snapshot.key);
+      QVERIFY(cached && !cached->usable());
+      const MetadataCatalog offline(cached);
+      QVERIFY(!offline.findOracleSynonym(context, {"APP", "REPORT"}));
+      QCOMPARE(offline.listObjects(context, CatalogObjectKind::Synonym, 10).size(), std::size_t(4));
+      auto refreshed = std::make_shared<MetadataSnapshot>(*cached);
+      refreshed->verified = true;
+      const MetadataCatalog catalog(refreshed);
+      const auto alias = catalog.findOracleSynonym(context, {"APP", "REPORT"});
+      QVERIFY(alias && alias->oracleSynonym);
+      QCOMPARE(alias->oracleSynonym->target, (std::vector<std::string>{"APP", "Orders"}));
+      QVERIFY(!catalog.findOracleSynonym(context, {"APP", "Report"}));
+      QVERIFY(!catalog.findOracleSynonym({"OTHER", "APP", Dialect::Oracle}, {"APP", "REPORT"}));
+      const auto checked = compile(Dialect::Oracle, "SELECT id FROM report;", {}, &catalog, context);
+      QVERIFY(checked->ok());
+      const auto &table = checked->model.queries.back().tables.front();
+      QCOMPARE(table.oracleSynonym, OracleSynonymResolution::Resolved);
+      QVERIFY(table.definition);
+      const auto wrongColumn = compile(Dialect::Oracle, "SELECT missing FROM report;", {}, &catalog, context);
+      QVERIFY(!wrongColumn->ok());
+      QCOMPARE(wrongColumn->diagnostics.front().code, DiagnosticCode::UnknownColumn);
+      const auto remote = compile(Dialect::Oracle, "SELECT anything FROM report_remote;", {}, &catalog, context);
+      QVERIFY(remote->ok());
+      QCOMPARE(remote->model.queries.back().tables.front().oracleSynonym, OracleSynonymResolution::Remote);
+      store.invalidate(snapshot.profileId, snapshot.database);
+      const MetadataCatalog invalidated(store.load(snapshot.key));
+      QVERIFY(!invalidated.findOracleSynonym(context, {"APP", "REPORT"}));
+      snapshot.objects.removeAt(1);
+      store.replace(snapshot);
+      QCOMPARE(MetadataCatalog(store.load(snapshot.key)).listObjects(context, CatalogObjectKind::Synonym, 10).size(),
+               std::size_t(3));
+    }
     void sqlServerScopeMetadataKeepsCompatibilityAndCollation() {
       using namespace navidog;
       using namespace navidog::sql::compiler;

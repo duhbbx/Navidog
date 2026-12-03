@@ -174,6 +174,11 @@ MetadataStore::MetadataStore(const QString &path)
           "CREATE TABLE IF NOT EXISTS routine_package_names(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
           "package_name TEXT NOT NULL,PRIMARY KEY(scope,object_key),"
           "FOREIGN KEY(scope,object_key) REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
+          "CREATE TABLE IF NOT EXISTS oracle_synonym_targets(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
+          "target_schema TEXT NOT NULL CHECK(length(target_schema)<=128),"
+          "target_name TEXT NOT NULL CHECK(length(target_name) BETWEEN 1 AND 128),"
+          "remote INTEGER NOT NULL CHECK(remote IN(0,1)),PRIMARY KEY(scope,object_key),"
+          "FOREIGN KEY(scope,object_key) REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
           "CREATE TABLE IF NOT EXISTS routine_result_columns(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
           "ordinal INTEGER NOT NULL,name TEXT NOT NULL,type TEXT NOT NULL,PRIMARY KEY(scope,object_key,ordinal),"
           "FOREIGN KEY(scope,object_key) REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
@@ -282,6 +287,19 @@ MetadataSnapshotPtr MetadataStore::load(const QString &key, bool pendingInvalida
     if (loadedBytes > 16 * 1024 * 1024)
       throw std::runtime_error("metadata cache snapshot byte limit exceeded");
     out->objects << o;
+  }
+  if (out->driver == DatabaseKind::Oracle) {
+    Stmt synonyms(d->db, "SELECT object_key,target_schema,target_name,remote FROM oracle_synonym_targets WHERE scope=?");
+    synonyms.bind(1, key);
+    while (synonyms.row()) {
+      const auto index = positions.value(synonyms.text(0), -1);
+      if (index < 0 || out->objects[index].kind != "synonym") continue;
+      MetadataOracleSynonym target{synonyms.text(1), synonyms.text(2), synonyms.number(3) == 1};
+      loadedBytes += 2LL * (target.schema.size() + target.name.size());
+      if (loadedBytes > 16 * 1024 * 1024)
+        throw std::runtime_error("metadata cache snapshot byte limit exceeded");
+      out->objects[index].oracleSynonym = std::move(target);
+    }
   }
   Stmt members(
       d->db,
@@ -496,6 +514,7 @@ void MetadataStore::replace(const MetadataSnapshot &s, qint64 expectedGeneration
         member(d->db, "INSERT INTO members VALUES(?,?,?,?,?,?,?,?,?)"),
         resultColumn(d->db, "INSERT INTO routine_result_columns VALUES(?,?,?,?,?)"),
         packageName(d->db, "INSERT INTO routine_package_names VALUES(?,?,?)"),
+        synonym(d->db, "INSERT INTO oracle_synonym_targets VALUES(?,?,?,?,?)"),
         property(d->db,"INSERT INTO routine_properties VALUES(?,?,?,?)"),
         constraint(d->db,"INSERT INTO member_constraints VALUES(?,?,?,1)"),
         generation(d->db, "INSERT INTO member_generation VALUES(?,?,?,?)"),
@@ -528,6 +547,18 @@ void MetadataStore::replace(const MetadataSnapshot &s, qint64 expectedGeneration
         packageName.bind(2, o.key);
         packageName.bind(3, o.packageName);
         packageName.done();
+      }
+      if (s.driver == DatabaseKind::Oracle && o.kind == "synonym" && o.oracleSynonym) {
+        const auto &target = *o.oracleSynonym;
+        bytes += 2LL * (target.schema.size() + target.name.size());
+        if (bytes > 16 * 1024 * 1024)
+          throw std::runtime_error("metadata cache snapshot byte limit exceeded");
+        synonym.bind(1, s.key);
+        synonym.bind(2, o.key);
+        synonym.bind(3, target.schema);
+        synonym.bind(4, target.name);
+        synonym.bind(5, target.remote);
+        synonym.done();
       }
       if (!o.definition.isEmpty() && s.definitionsRead) {
         source.bind(1, s.key);
