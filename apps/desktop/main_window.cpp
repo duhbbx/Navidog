@@ -512,7 +512,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                 if (result.rolledBack)
                     message += "\n本次修改已回滚。";
                 if (result.restored)
-                    message += "\n原例程及授权已恢复。";
+                    message += pane->node.kind=="trigger"?"\n原触发器定义及执行顺序已恢复。":"\n原例程及授权已恢复。";
                 if (result.partial)
                     message += "\n对象可能已改变，请重新读取核对后再操作。";
                 if (!result.warning.isEmpty())

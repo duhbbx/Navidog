@@ -1,7 +1,9 @@
+#include "navidog/trigger_design.hpp"
 #include "navidog/object_management.hpp"
 #include "navidog/source_design.hpp"
 #include "navidog/table_design.hpp"
 #include <QHash>
+#include <QMap>
 #include <QIODevice>
 #include <QSet>
 #include <algorithm>
@@ -103,7 +105,8 @@ QString renameSql(const ConnectionProfile& profile, const CatalogNode& node, con
         fail(QString("请输入不同的有效名称，长度上限为 %1").arg(maximum));
     const auto quote = [&](const QString& value) {return quoteIdentifier(value, driver);};
     const auto replacement = quote(newName);
-    const auto table = tableQualifiedName(profile, node);
+    auto tableNode=node;if(node.kind=="trigger" && supportsCrossDatabaseTriggers(driver))tableNode.object=node.key;
+    const auto table = tableQualifiedName(profile, tableNode);
     auto childTarget = node;
     childTarget.object = oldName;
     const auto qualified = tableQualifiedName(profile, childTarget);
@@ -239,6 +242,7 @@ bool supportsObjectCascade(K driver, const QString& kind) {
         (kind == "materializedView" && supportsSourceDesign(driver, kind)) || kind == "schema");
 }
 bool supportsObjectCompile(K driver, const QString& kind) {
+    if(kind=="trigger" && usesOracleTriggers(driver))return true;
     return driver == K::Oracle && (routine(kind) || kind == "view" || kind == "materializedView" || kind == "trigger");
 }
 bool supportsObjectRename(K driver, const QString& kind) {
@@ -274,6 +278,7 @@ QString catalogObjectChangeSql(const ConnectionProfile& profile, const CatalogNo
         (isMySqlFamily(kind) && QStringList{"mysql","sys","information_schema","performance_schema","oceanbase"}.contains(db)) ||
         (kind == K::SQLServer && (schema == "sys" || schema == "information_schema")))
         fail("此菜单只操作用户对象");
+    if(change==Change::EnableTrigger || change==Change::DisableTrigger){SourceDefinition d;d.node=node;d.creationContext={{"tableSchema",node.schema}};return triggerStateSql(profile,d,change==Change::EnableTrigger);}
     if (change == Change::Rename) return renameSql(profile,node,newName);
     if (change == Change::Compile) {
         if (!supportsObjectCompile(kind, node.kind) || node.schema.isEmpty()) fail("此对象不支持独立编译");
@@ -304,14 +309,26 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
     add(props, "连接", profile.name);
     add(props, "数据库", database.isEmpty() ? "—" : database);
     add(props, "Schema", schema.isEmpty() ? "—" : schema);
-    if (tableChild(node.kind)) add(props, "所属表", node.object);
+    if (tableChild(node.kind)) add(props, "所属表", node.kind=="trigger" && supportsSourceDesign(profile.driver,"trigger")?node.key:node.object);
     if (routine(node.kind) && usesNativePostgres(profile.driver)) add(props, "参数签名", "(" + node.detail + ")");
     try {
+        if(node.kind=="trigger" && supportsCrossDatabaseTriggers(profile.driver)){
+            const auto d=readTriggerDefinition(db,profile,node,cancel);details.sql=d.sql;
+            const QMap<QString,QString> labels{{"table","所属表"},{"tableSchema","表 Schema"},{"state","激活模式"},{"timing","触发时机"},{"event","触发事件"},{"functionName","触发函数"},{"functionSchema","函数 Schema"}};
+            for(auto it=labels.cbegin();it!=labels.cend();++it)add(props,it.value(),d.creationContext[it.key()].toString());
+            if(supportsTriggerState(profile.driver))add(props,"启用",d.creationContext["enabled"].toBool()?"是":"否");
+            if(usesOracleTriggers(profile.driver))details.warning=compileMessages(db,profile,node,cancel);
+            return details;
+        }
         if (supportsObjectCompile(profile.driver, node.kind)) {
             addRow(details, read(db, "SELECT status AS \"状态\", created AS \"创建时间\", "
                 "last_ddl_time AS \"最近 DDL\" FROM all_objects WHERE" +
                 oraclePredicate(profile, node, "object_name", "object_type") + " AND subobject_name IS NULL", cancel, 2));
             details.warning = compileMessages(db, profile, node, cancel);
+        }
+        if(node.kind=="trigger" && supportsSourceDesign(profile.driver,"trigger")){
+            addRow(details,read(db,"SELECT EVENT_OBJECT_TABLE,ACTION_TIMING,EVENT_MANIPULATION,ACTION_ORDER,DEFINER,SQL_MODE,COLLATION_CONNECTION,CREATED FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA="+literal(database,profile.driver)+" AND TRIGGER_NAME="+literal(node.object,profile.driver),cancel,2));
+            const auto definition=readSourceDefinition(db,profile,node,cancel);details.sql=definition.sql;return details;
         }
         if (tableMetadataSupported(profile.driver) && (node.kind == "table" || tableChild(node.kind))) {
             describeTable(db, profile, node, cancel, details);
@@ -386,7 +403,10 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             if (scope.rows.size()!=1 || scope.rows[0][0].toString()!=node.schema || scope.rows[0][1].toString()!=node.schema)
                 fail("请用视图所属 Schema 的账号连接，在该 Schema 下重命名");
         }
-        read(*db, sql, cancel);
+        if(change==Change::EnableTrigger || change==Change::DisableTrigger){
+            const auto d=readTriggerDefinition(*db,profile,node,cancel);
+            read(*db,triggerStateSql(profile,d,change==Change::EnableTrigger),cancel);
+        }else read(*db, sql, cancel);
         result.applied = true;
         if (change == Change::Compile) {
             result.diagnostics = compileMessages(*db, profile, node, cancel);
@@ -406,7 +426,7 @@ QStringList catalogBatchDropSql(const ConnectionProfile& profile, const QVector<
     const auto kind = nodes.front().kind;
     if (!supportsObjectBatchDrop(profile.driver,kind)) fail("此对象暂不支持批量删除");
     const auto change = cascade ? Change::DropCascade : Change::Drop;
-    if (usesNativePostgres(profile.driver)) {
+    if (usesNativePostgres(profile.driver) && kind!="trigger") {
         const auto prefix = "DROP " + keyword(kind) + " ";
         const auto suffix = cascade ? QString(" CASCADE") : QString{};
         QStringList names;

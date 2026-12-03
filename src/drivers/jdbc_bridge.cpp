@@ -25,7 +25,7 @@ enum class Operation : quint8 { Cancel, Open, Close, Query, AutoCommit, Commit, 
     throw std::runtime_error(message.toStdString());
 }
 struct Bundle {
-    QString java, bridge;
+    QString java, bridge, compilerJar;
 };
 Bundle jdbcBundle() {
     const auto base = QCoreApplication::applicationDirPath();
@@ -131,7 +131,9 @@ private:
     void run() override {
         QProcess process;
         process.setProgram(bundle_.java);
-        process.setArguments({"-Xmx384m", "-Djava.awt.headless=true", "-cp", bundle_.bridge, "app.navidog.jdbc.Bridge"});
+        process.setArguments({"-Xmx384m", "-Djava.awt.headless=true", "-cp",
+            bundle_.compilerJar.isEmpty()?bundle_.bridge:bundle_.bridge+QDir::listSeparator()+bundle_.compilerJar,
+            "app.navidog.jdbc.Bridge"});
         process.setProcessChannelMode(QProcess::SeparateChannels);
         process.start();
         if (!process.waitForStarted(4000)) {
@@ -220,10 +222,36 @@ std::shared_ptr<Bridge> sharedBridge() {
     return active;
 }
 
+// H2's source compiler loads org.h2.api.Trigger through the system loader.
+// Keep each H2 version in its own helper JVM, with that jar on both the Java
+// compiler and runtime classpaths; other vendors retain their isolated loaders.
+std::shared_ptr<Bridge> bridgeForConnection(const JdbcConnectionSpec& spec) {
+    if (spec.driverClass != "org.h2.Driver")
+        return spec.isolatedProcess ? std::make_shared<Bridge>(jdbcBundle()) : sharedBridge();
+    auto bundle = jdbcBundle();
+    if (bundle.java.isEmpty()) fail("请安装 Java 25 运行时");
+    bundle.compilerJar = QFileInfo(spec.driverJar).canonicalFilePath();
+    if (bundle.compilerJar.isEmpty() || bundle.compilerJar.contains(QDir::listSeparator()))
+        fail("H2 驱动路径无效或含 Java 类路径分隔符");
+    if (spec.isolatedProcess) return std::make_shared<Bridge>(std::move(bundle));
+    static std::mutex mutex;
+    static std::map<QString,std::weak_ptr<Bridge>> helpers;
+    std::lock_guard lock(mutex);
+    for (auto it=helpers.begin();it!=helpers.end();)
+        if(it->second.expired())it=helpers.erase(it);else ++it;
+    auto& cached=helpers[bundle.compilerJar];
+    auto active=cached.lock();
+    if(!active || !active->healthy()){
+        if(helpers.size()>16)fail("已达到 H2 驱动版本数量上限");
+        active=std::make_shared<Bridge>(std::move(bundle));cached=active;
+    }
+    return active;
+}
+
 class JdbcDatabase final : public Database {
 public:
     explicit JdbcDatabase(const JdbcConnectionSpec& spec)
-        : bridge_(spec.isolatedProcess?std::make_shared<Bridge>(jdbcBundle()):sharedBridge()), dialect_(spec.scriptDialect), readTimeout_(spec.readTimeout) {
+        : bridge_(bridgeForConnection(spec)), dialect_(spec.scriptDialect), readTimeout_(spec.readTimeout) {
         QByteArray data;
         QDataStream out(&data, QIODevice::WriteOnly);
         configure(out);

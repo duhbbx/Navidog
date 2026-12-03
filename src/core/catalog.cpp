@@ -1,3 +1,4 @@
+#include "navidog/trigger_design.hpp"
 #include "navidog/catalog.hpp"
 #include "jdbc_catalog.hpp"
 #include "extended_catalog.hpp"
@@ -81,6 +82,7 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   return "SELECT * FROM " + name + " LIMIT 100;";
 }
 QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
+  if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerDefinitionSql(p,n);
   if (usesExtendedCatalog(p.driver) || p.driver == DatabaseKind::MongoDb ||
       p.driver == DatabaseKind::OpenGauss)
     return extendedDefinition(p,n);
@@ -126,6 +128,7 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
            QString(n.kind == "view"        ? "VIEW "
                    : n.kind == "function"  ? "FUNCTION "
                    : n.kind == "procedure" ? "PROCEDURE "
+                   : n.kind == "trigger"   ? "TRIGGER "
                                            : "TABLE ") +
            qualified(p, n) + ";";
   if (p.driver == navidog::DatabaseKind::SQLServer) {
@@ -171,6 +174,7 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
 }
 CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
                           const CatalogNode &n, const Cancellation &cancel) {
+  if(n.kind=="triggers" && supportsCrossDatabaseTriggers(p.driver))return loadTriggerCatalog(db,p,n,cancel);
   if (p.driver == DatabaseKind::Redis) {
     CatalogResult out;
     if (n.kind == "connection") out.nodes << child(n, "redisKeys", "键");
@@ -259,8 +263,11 @@ CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
       folder("tables", "表");
       folder("views", "视图");
       folder("functions", "函数");
-      if (mysql(p))
+      if(p.driver==DatabaseKind::SQLite)folder("triggers","触发器");
+      if (mysql(p)) {
         folder("procedures", "存储过程");
+        if (supportsSourceDesign(p.driver,"trigger")) folder("triggers", "触发器");
+      }
     } else if (usesNativePostgres(p.driver))
       query("SELECT schema_name FROM information_schema.schemata ORDER BY "
             "schema_name",
@@ -272,15 +279,28 @@ CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
     folder("views", "视图");
     folder("functions", "函数");
     folder("procedures", "存储过程");
+    if(supportsCrossDatabaseTriggers(p.driver))folder("triggers","触发器");
     if (supportsSourceDesign(p.driver, "materializedView")) folder("materializedViews", "物化视图");
   } else if (n.kind == "table" || isSourceRelation(n.kind)) {
     folder("columns", "字段");
+    if(n.kind=="view" && supportsCrossDatabaseTriggers(p.driver))folder("triggers","触发器");
     if (n.kind == "table" && p.driver != DatabaseKind::Dameng) {
       folder("indexes", "索引");
       folder("foreignKeys", "外键");
       folder("triggers", "触发器");
       folder("checks", "检查");
-    }
+    }else if(n.kind=="table" && p.driver==DatabaseKind::Dameng)folder("triggers","触发器");
+  } else if (n.kind=="triggers" && supportsSourceDesign(p.driver,"trigger")) {
+    const auto result=db.execute("SELECT TRIGGER_NAME,EVENT_OBJECT_TABLE,ACTION_TIMING,EVENT_MANIPULATION "
+        "FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA="+database+
+        (n.object.isEmpty()?QString{}:" AND EVENT_OBJECT_TABLE="+obj)+
+        " ORDER BY EVENT_OBJECT_TABLE,ACTION_TIMING,EVENT_MANIPULATION,TRIGGER_NAME",
+        {1000,4*1024*1024,32768},cancel);
+    if(!result.error.isEmpty())throw std::runtime_error(result.error.toStdString());
+    out.truncated=result.truncated || result.cellTruncated;out.cancelled=result.cancelled;
+    for(const auto& row:result.rows){auto trigger=child(n,"trigger",row[0].toString(),false,
+        row[1].toString()+" · "+row[2].toString()+" "+row[3].toString());
+        trigger.object=trigger.name;trigger.key=row[1].toString();out.nodes<<trigger;}
   } else if (QStringList{"indexes", "foreignKeys", "checks", "triggers"}
                  .contains(n.kind)) {
     auto definition = readTableDefinition(db, p, n, cancel);

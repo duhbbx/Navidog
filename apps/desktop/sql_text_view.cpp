@@ -490,12 +490,11 @@ void SqlTextView::paintGutter(QPaintEvent *event) {
             if (collapsedEnds_.contains(line) || folds_.contains(line)) {
                 const qreal x = trim + foldColumnWidth / 2.0;
                 const qreal y = top + fontMetrics().height() / 2.0;
-                const auto vertices = collapsedEnds_.contains(line)
-                    ? QPolygonF{{x - 2, y - 4}, {x - 2, y + 4}, {x + 3, y}}
-                    : QPolygonF{{x - 4, y - 2}, {x + 4, y - 2}, {x, y + 3}};
+                const QPointF collapsed[]{{x - 2, y - 4}, {x - 2, y + 4}, {x + 3, y}};
+                const QPointF expanded[]{{x - 4, y - 2}, {x + 4, y - 2}, {x, y + 3}};
                 painter.setPen(Qt::NoPen);
                 painter.setBrush(QColor("#49647d"));
-                painter.drawPolygon(vertices);
+                painter.drawPolygon(collapsedEnds_.contains(line) ? collapsed : expanded, 3);
             }
         }
         top += height;

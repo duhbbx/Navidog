@@ -83,31 +83,34 @@ void withinGroupJson(std::ostream &out,const std::shared_ptr<const WindowOrderin
   out << ",\"withinGroup\":{\"descending\":" << (order->descending?"true":"false")
       << ",\"nulls\":" << json(order->nulls) << '}';
 }
+// Keep these tables outside the templated emitters for MinGW GCC 8.
+constexpr std::array<const char *, 3> postgresJsonFunctions{{"JSON_EXISTS", "JSON_VALUE", "JSON_QUERY"}};
+constexpr std::array<const char *, 3> postgresJsonFormats{{"default", "JSON", "JSON ENCODING UTF8"}};
+constexpr std::array<const char *, 4> postgresJsonWrappers{{"default", "without", "conditional", "unconditional"}};
+constexpr std::array<const char *, 3> postgresJsonQuotes{{"default", "keep", "omit"}};
+constexpr std::array<const char *, 9> postgresJsonResponses{{
+    "unspecified", "NULL", "ERROR", "DEFAULT", "TRUE", "FALSE", "UNKNOWN", "EMPTY ARRAY", "EMPTY OBJECT"}};
+constexpr std::array<const char *, 4> postgresJsonColumnKinds{{"path", "exists", "ordinality", "nested"}};
+
 template<class Name, class Spelling>
 void postgresJsonCall(std::ostream &out,
                       const std::shared_ptr<const BasicPostgresJsonCall<Name>> &syntax,
                       Spelling spelling) {
   if (!syntax) return;
-  constexpr auto functions = std::array{"JSON_EXISTS", "JSON_VALUE", "JSON_QUERY"};
-  constexpr auto formats = std::array{"default", "JSON", "JSON ENCODING UTF8"};
-  constexpr auto wrappers = std::array{"default", "without", "conditional", "unconditional"};
-  constexpr auto quotes = std::array{"default", "keep", "omit"};
-  constexpr auto responses = std::array{"unspecified", "NULL", "ERROR", "DEFAULT", "TRUE", "FALSE",
-                                        "UNKNOWN", "EMPTY ARRAY", "EMPTY OBJECT"};
-  out << ",\"postgresJson\":{\"function\":" << json(functions.at(std::size_t(syntax->function)))
-      << ",\"inputFormat\":" << json(formats.at(std::size_t(syntax->inputFormat)))
-      << ",\"returnFormat\":" << json(formats.at(std::size_t(syntax->outputFormat)))
-      << ",\"wrapper\":" << json(wrappers.at(std::size_t(syntax->wrapper)))
-      << ",\"quotes\":" << json(quotes.at(std::size_t(syntax->quotes)))
-      << ",\"onEmpty\":" << json(responses.at(std::size_t(syntax->onEmpty)))
-      << ",\"onError\":" << json(responses.at(std::size_t(syntax->onError)))
+  out << ",\"postgresJson\":{\"function\":" << json(postgresJsonFunctions.at(std::size_t(syntax->function)))
+      << ",\"inputFormat\":" << json(postgresJsonFormats.at(std::size_t(syntax->inputFormat)))
+      << ",\"returnFormat\":" << json(postgresJsonFormats.at(std::size_t(syntax->outputFormat)))
+      << ",\"wrapper\":" << json(postgresJsonWrappers.at(std::size_t(syntax->wrapper)))
+      << ",\"quotes\":" << json(postgresJsonQuotes.at(std::size_t(syntax->quotes)))
+      << ",\"onEmpty\":" << json(postgresJsonResponses.at(std::size_t(syntax->onEmpty)))
+      << ",\"onError\":" << json(postgresJsonResponses.at(std::size_t(syntax->onError)))
       << ",\"passing\":[";
   bool first = true;
   for (const auto &argument : syntax->passing) {
     if (!first) out << ',';
     first = false;
     out << "{\"name\":" << json(spelling(argument.name))
-        << ",\"format\":" << json(formats.at(std::size_t(argument.format))) << '}';
+        << ",\"format\":" << json(postgresJsonFormats.at(std::size_t(argument.format))) << '}';
   }
   out << "]}";
 }
@@ -726,14 +729,11 @@ void postgresJsonTableJson(std::ostream &out, const Compilation &c,
   if (!table) return;
   const auto behavior = [&](const char *name, const PostgresJsonBehavior &setting) {
     if (setting.response == PostgresJsonResponse::Unspecified) return;
-    constexpr auto responses = std::array{"unspecified", "NULL", "ERROR", "DEFAULT", "TRUE", "FALSE",
-                                          "UNKNOWN", "EMPTY ARRAY", "EMPTY OBJECT"};
-    out << ",\"" << name << "\":{\"response\":" << json(responses.at(std::size_t(setting.response)))
+    out << ",\"" << name << "\":{\"response\":" << json(postgresJsonResponses.at(std::size_t(setting.response)))
         << ",\"fallback\":" << setting.fallback << '}';
   };
-  constexpr auto formats = std::array{"default", "JSON", "JSON ENCODING UTF8"};
   out << ",\"postgresJsonTable\":{\"document\":" << table->document
-      << ",\"path\":" << json(table->path) << ",\"format\":" << json(formats.at(std::size_t(table->format)));
+      << ",\"path\":" << json(table->path) << ",\"format\":" << json(postgresJsonFormats.at(std::size_t(table->format)));
   if (table->pathName) out << ",\"pathName\":" << json(spelling(*table->pathName));
   behavior("onError", table->onError);
   out << ",\"argumentTables\":";
@@ -744,21 +744,18 @@ void postgresJsonTableJson(std::ostream &out, const Compilation &c,
     if (comma) out << ',';
     comma = true;
     out << "{\"name\":" << json(spelling(argument.declaration.name)) << ",\"format\":"
-        << json(formats.at(std::size_t(argument.declaration.format))) << ",\"value\":" << argument.value << '}';
+        << json(postgresJsonFormats.at(std::size_t(argument.declaration.format))) << ",\"value\":" << argument.value << '}';
   }
   out << "],\"columns\":";
   const auto columns = [&](const auto &walk, const auto &items, std::size_t depth) -> void {
     using Kind = JsonTableColumnKind;
     if (depth >= 128) throw std::length_error("PostgreSQL JSON_TABLE dump depth exceeded");
-    constexpr auto kinds = std::array{"path", "exists", "ordinality", "nested"};
-    constexpr auto wrappers = std::array{"default", "without", "conditional", "unconditional"};
-    constexpr auto quotes = std::array{"default", "keep", "omit"};
     out << '[';
     bool comma = false;
     for (const auto &column : items) {
       if (comma) out << ',';
       comma = true;
-      out << "{\"kind\":" << json(kinds.at(std::size_t(column.kind))) << ",\"origin\":";
+      out << "{\"kind\":" << json(postgresJsonColumnKinds.at(std::size_t(column.kind))) << ",\"origin\":";
       range(out, column.origin);
       if (column.name) out << ",\"name\":" << json(spelling(*column.name));
       if (column.pathName) out << ",\"pathName\":" << json(spelling(*column.pathName));
@@ -766,9 +763,9 @@ void postgresJsonTableJson(std::ostream &out, const Compilation &c,
       if (column.kind == Kind::Path || column.kind == Kind::Exists) {
         out << ",\"type\":";
         dumpTypeSpec(out, c, column.type);
-        out << ",\"format\":" << json(formats.at(std::size_t(column.format)))
-            << ",\"wrapper\":" << json(wrappers.at(std::size_t(column.wrapper)))
-            << ",\"quotes\":" << json(quotes.at(std::size_t(column.quotes)));
+        out << ",\"format\":" << json(postgresJsonFormats.at(std::size_t(column.format)))
+            << ",\"wrapper\":" << json(postgresJsonWrappers.at(std::size_t(column.wrapper)))
+            << ",\"quotes\":" << json(postgresJsonQuotes.at(std::size_t(column.quotes)));
         behavior("onEmpty", column.onEmpty);
         behavior("onError", column.onError);
       }

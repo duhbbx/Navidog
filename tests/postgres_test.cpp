@@ -34,6 +34,7 @@
 #include "navidog/sql/optimizer/rel_metadata.hpp"
 #include "navidog/sql/optimizer/materialized_view.hpp"
 #include "navidog/source_design.hpp"
+#include "navidog/trigger_design.hpp"
 #include "navidog/er_model.hpp"
 
 // Own temporary cluster, Unix socket only, no access to existing servers or credentials.
@@ -81,6 +82,51 @@ private slots:
         QCOMPARE(findings.front().impact.total, 3);
         QVERIFY(requiresQueryConfirmation(findings.front(), policy));
         QCOMPARE(db->execute("SELECT COUNT(*) FROM impact_fixture.items WHERE state = 4", {}, token).rows.front().front().toInt(), 3);
+    }
+    void triggerDesignerFunctionsIdentityModesAndRollback() {
+        using namespace navidog;
+        try{
+            auto db=connectDatabase(profile_);auto token=cancellation();
+            auto run=[&](const QString& sql){auto r=db->executeDefinition(sql,{},token);if(!r.error.isEmpty())throw std::runtime_error(r.error.toStdString());return r;};
+            run("CREATE SCHEMA trigger_design_owned");
+            run("CREATE TABLE trigger_design_owned.first_table(n INT)");
+            run("CREATE TABLE trigger_design_owned.second_table(n INT)");
+            CatalogNode n;n.kind="trigger";n.schema="trigger_design_owned";n.database="postgres";
+            n.name=n.object="same_name";n.key="first_table";
+            auto sql=sourceTemplate(profile_,n);sql.replace("RETURN NEW;","NEW.n := NEW.n+1; RETURN NEW;");
+            auto saved=applySourceChanges(profile_,{},n,sql,false,token);
+            QVERIFY2(saved.applied,qPrintable(saved.error));QVERIFY2(saved.refreshError.isEmpty(),qPrintable(saved.refreshError));
+            auto first=saved.definition;
+            auto secondNode=n;secondNode.key="second_table";
+            saved=applySourceChanges(profile_,{},secondNode,sourceTemplate(profile_,secondNode),false,token);
+            QVERIFY2(saved.applied,qPrintable(saved.error));
+            QVERIFY(first.creationContext["functionOid"]!=saved.definition.creationContext["functionOid"]);
+            CatalogNode folder=n;folder.kind="triggers";folder.object.clear();
+            auto list=loadCatalog(*db,profile_,folder,token);QCOMPARE(list.nodes.size(),2);
+            QCOMPARE(list.nodes[0].name,list.nodes[1].name);QVERIFY(list.nodes[0].key!=list.nodes[1].key);
+            run("INSERT INTO trigger_design_owned.first_table VALUES(1)");
+            QCOMPARE(run("SELECT n FROM trigger_design_owned.first_table").rows[0][0].toInt(),2);
+            run("ALTER TABLE trigger_design_owned.first_table ENABLE REPLICA TRIGGER same_name");
+            run("COMMENT ON TRIGGER same_name ON trigger_design_owned.first_table IS 'owned comment'");
+            first=readSourceDefinition(*db,profile_,n,token);
+            auto edited=first.sql;edited.replace("BEFORE INSERT","BEFORE INSERT OR UPDATE");
+            saved=applySourceChanges(profile_,first,n,edited,false,token);QVERIFY2(saved.applied,qPrintable(saved.error));
+            QCOMPARE(saved.definition.creationContext["state"].toString(),QString("R"));
+            QCOMPARE(saved.definition.creationContext["comment"].toString(),QString("owned comment"));
+            first=saved.definition;
+            auto broken=first.sql;broken.replace(first.creationContext["functionName"].toString(),"missing_trigger_function");
+            saved=applySourceChanges(profile_,first,n,broken,false,token);QVERIFY(!saved.applied);QVERIFY(saved.rolledBack);
+            QCOMPARE(readSourceDefinition(*db,profile_,n,token).sql,first.sql);
+            for(auto state:{CatalogObjectChange::DisableTrigger,CatalogObjectChange::EnableTrigger}){
+                auto changed=changeCatalogObject(profile_,n,state,token);QVERIFY2(changed.applied,qPrintable(changed.error));
+                QCOMPARE(readSourceDefinition(*db,profile_,n,token).creationContext["enabled"].toBool(),state==CatalogObjectChange::EnableTrigger);
+            }
+            const auto functionOid=first.creationContext["functionOid"].toString();
+            auto removed=changeCatalogObject(profile_,n,CatalogObjectChange::Drop,token);QVERIFY2(removed.applied,qPrintable(removed.error));
+            QCOMPARE(run("SELECT count(*) FROM pg_proc WHERE oid="+functionOid).rows[0][0].toInt(),1);
+            QCOMPARE(loadCatalog(*db,profile_,folder,token).nodes.size(),1);
+            run("DROP SCHEMA trigger_design_owned CASCADE");
+        }catch(const std::exception& e){QFAIL(e.what());}
     }
     void navigationObjectActionsUseExactRoutineSignatureAndCascade() {
         using namespace navidog;
@@ -8613,7 +8659,7 @@ private slots:
         auto next=db->execute("SELECT 'after cap' AS status",{},token); QCOMPARE(next.rows[0][0].toString(),QString("after cap"));
         navidog::CatalogNode root; auto databases=navidog::loadCatalog(*db,profile_,root,token); QVERIFY(!databases.nodes.isEmpty());
         navidog::CatalogNode n; n.kind="schema"; n.schema=schema; n.database="postgres";
-        auto folders=navidog::loadCatalog(*db,profile_,n,token); QCOMPARE(folders.nodes.size(),5); QCOMPARE(folders.nodes[4].kind,QString("materializedViews"));
+        auto folders=navidog::loadCatalog(*db,profile_,n,token); QCOMPARE(folders.nodes.size(),6); QCOMPARE(folders.nodes[4].kind,QString("triggers")); QCOMPARE(folders.nodes[5].kind,QString("materializedViews"));
         auto tables=navidog::loadCatalog(*db,profile_,folders.nodes[0],token); QCOMPARE(tables.nodes.size(),1); QCOMPARE(tables.nodes[0].name,QString("odd.table"));
         auto children=navidog::loadCatalog(*db,profile_,tables.nodes[0],token);
         auto columns=navidog::loadCatalog(*db,profile_,children.nodes[0],token); QCOMPARE(columns.nodes.size(),2);

@@ -8,6 +8,8 @@
 #include "navidog/query_plan.hpp"
 #include "navidog/estimated_plan.hpp"
 #include "navidog/table_design.hpp"
+#include "navidog/trigger_design.hpp"
+#include "navidog/object_management.hpp"
 #include "navidog/profile_store.hpp"
 #include "navidog/ssh_tunnel.hpp"
 #include <QJsonDocument>
@@ -222,6 +224,37 @@ private slots:
         }
     }
 
+    void h2TriggerDesignerJavaSourceAndRecovery() {
+        const auto jar=qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_JAR");
+        if(jar.isEmpty())QSKIP("Set NAVIDOG_JDBC_TEST_H2_JAR for an owned H2 fixture");
+        QTemporaryDir directory;const auto path=directory.filePath("trigger_fixture");auto token=cancellation();
+        try{
+            JdbcConnectionSpec setup{jar,"org.h2.Driver","jdbc:h2:file:"+path,{{"user","sa"}},sql::Dialect::PostgreSQL,5,5};
+            auto first=connectJdbc(setup);auto table=first->execute("CREATE TABLE TARGET_OWNED(N INT)",{},token);
+            QVERIFY2(table.error.isEmpty(),qPrintable(table.error));first.reset();
+            ConnectionProfile p;p.id="h2-owned-trigger";p.driver=DatabaseKind::H2;p.tls=false;p.h2File=true;
+            p.database=path+".mv.db";p.jdbcDriverJar=jar;p.user="sa";p.credentialSource=CredentialSource::Passwordless;
+            auto db=connectDatabase(p);
+            CatalogNode n;n.kind="trigger";n.schema="PUBLIC";n.key="TARGET_OWNED";n.object=n.name="TRIGGER_OWNED";
+            auto sql=sourceTemplate(p,n);
+            sql.replace("throws java.sql.SQLException {","throws java.sql.SQLException { newRow[0]=((Number)newRow[0]).intValue()+1;");
+            auto result=applySourceChanges(p,{},n,sql,false,token);QVERIFY2(result.applied,qPrintable(result.error));
+            QVERIFY2(result.refreshError.isEmpty(),qPrintable(result.refreshError));
+            auto insert=db->execute("INSERT INTO TARGET_OWNED VALUES(5)",{},token);QVERIFY2(insert.error.isEmpty(),qPrintable(insert.error));
+            QCOMPARE(db->execute("SELECT N FROM TARGET_OWNED",{},token).rows[0][0].toInt(),6);
+            auto before=result.definition;QVERIFY(before.sql.contains("newRow"));
+            CatalogNode folder;folder.kind="triggers";folder.schema="PUBLIC";
+            auto list=loadCatalog(*db,p,folder,token);QCOMPARE(list.nodes.size(),1);QCOMPARE(list.nodes[0].key,n.key);
+            auto changed=before.sql;changed.replace("intValue()+1","intValue()+2");
+            result=applySourceChanges(p,before,n,changed,false,token);QVERIFY2(result.applied,qPrintable(result.error));
+            before=result.definition;
+            auto broken=before.sql;broken.replace("intValue()+2","notAnExistingMethod()");
+            result=applySourceChanges(p,before,n,broken,false,token);QVERIFY(!result.applied);QVERIFY2(result.restored,qPrintable(result.error+result.warning));
+            QCOMPARE(readSourceDefinition(*db,p,n,token).sql,before.sql);
+            auto removed=changeCatalogObject(p,n,CatalogObjectChange::Drop,token);QVERIFY2(removed.applied,qPrintable(removed.error));
+            QCOMPARE(loadCatalog(*db,p,folder,token).nodes.size(),0);
+        }catch(const std::exception& e){QFAIL(e.what());}
+    }
     void h2ConnectionCatalogAndAlter() {
         const auto jar = qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_JAR");
         if (jar.isEmpty()) QSKIP("Set NAVIDOG_JDBC_TEST_H2_JAR");
