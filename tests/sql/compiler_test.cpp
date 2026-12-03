@@ -192,6 +192,18 @@ void sqlServerXmlMutations() {
   CHECK(formattedRoutine.ok() && formattedRoutine.syntaxSupported &&
         formattedRoutine.sql.find("@doc.modify(") != std::string::npos &&
         checkSqlScript(dialect, formattedRoutine.sql).ok());
+
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"app", "dbo", "docs", {{"id", ValueType::Integer}}, true, true});
+  const NameResolutionContext names{"app", "dbo", dialect};
+  const std::string procedurePrefix = "CREATE PROCEDURE dbo.trim_xml @doc xml OUTPUT AS BEGIN "
+      "SET @doc.modify('delete /r/n[1]'); SELECT ";
+  const auto known = compileRoutine(dialect, procedurePrefix + "id FROM dbo.docs; END;", {}, &catalog, names);
+  CHECK(known.ok());
+  const auto missing = compileRoutine(dialect, procedurePrefix + "absent FROM dbo.docs; END;", {}, &catalog, names);
+  CHECK(std::any_of(missing.diagnostics.begin(), missing.diagnostics.end(), [](const auto &diagnostic) {
+    return diagnostic.code == DiagnosticCode::UnknownColumn;
+  }));
 }
 void mariaDbRoutineAnchors() {
   constexpr auto dialect = Dialect::MariaDB;

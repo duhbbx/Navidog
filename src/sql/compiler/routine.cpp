@@ -2479,6 +2479,8 @@ class RoutineParser {
     if (transaction && out.ast.function)
       fail("transaction control is unavailable in stored functions",DiagnosticCode::InvalidQueryShape);
     const bool tsqlExec = lexed.dialect == Dialect::SQLServer && (is("EXEC") || is("EXECUTE"));
+    const bool tsqlXmlWrite = lexed.dialect == Dialect::SQLServer && is("SET") &&
+                              token(1).kind == TokenKind::Parameter && is(".", 2);
     const bool pgCursor = lexed.dialect == Dialect::PostgreSQL &&
         (is("OPEN") || is("FETCH") || is("CLOSE") || is("MOVE")) &&
         !is(":=", 1) && !is("=", 1) && !is(".", 1);
@@ -2697,10 +2699,9 @@ class RoutineParser {
                ((lexed.dialect == Dialect::Oracle || lexed.dialect == Dialect::PostgreSQL) &&
                 is("LOCK") && (is("TABLE", 1) || (lexed.dialect == Dialect::PostgreSQL &&
                      !is(":=", 1) && !is("=", 1) && !is(".", 1)))) ||
-               transaction || prepared || tsqlExec || tsqlCursor || pgNotification ||
-               (lexed.dialect == Dialect::SQLServer && is("SET") &&
-                token(1).kind == TokenKind::Parameter && is(".", 2))) {
+               transaction || prepared || tsqlExec || tsqlCursor || pgNotification || tsqlXmlWrite) {
       n.kind = ProceduralKind::Sql;
+      if (tsqlXmlWrite) n.sqlServerOperation = SqlServerScalarOperator::XmlModify;
       const auto first = at;
       n.expression = statementExpression();
       const auto end = at;
@@ -3822,6 +3823,7 @@ void lower(RoutineCompilation &out, const std::string &source,
   bool stableCatalog = true;
   for (const auto &node : out.ast.nodes)
     if (node.kind == ProceduralKind::Sql &&
+        node.sqlServerOperation != SqlServerScalarOperator::XmlModify &&
         node.expression.end > node.expression.begin) {
       const auto text = asciiUpper(
           source.substr(node.expression.begin,
