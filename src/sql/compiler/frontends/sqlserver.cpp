@@ -358,32 +358,67 @@ std::string_view sqlServerRowFunctionName(SqlServerRowFunction kind) {
   case SqlServerRowFunction::GenerateSeries: return "GENERATE_SERIES";
   case SqlServerRowFunction::ContainsTable: return "CONTAINSTABLE";
   case SqlServerRowFunction::FreeTextTable: return "FREETEXTTABLE";
+  case SqlServerRowFunction::XmlNodes: return "nodes";
   case SqlServerRowFunction::UserDefined: return {};
   }
   return {};
 }
 bool Parser::sqlServerTableFunctionAhead() const {
   if (context_.dialect != Dialect::SQLServer) return false;
+  if (current().kind == TokenKind::Parameter && at(".", 1) &&
+      (at("(", 3) || (nameCompletionProbe_ && cursor_ + 2 < tokens_.size() &&
+       tokens_[cursor_ + 2].range.begin == nameCompletionProbe_->offset))) return true;
   if ((at("CONTAINSTABLE") || at("FREETEXTTABLE")) && at("(", 1)) return true;
   if (!nameToken()) return false;
   auto end = std::size_t{1};
   while (at(".", end) && end < 9) end += 2;
   const bool legacyLock = sqlServerLegacyHintAhead(end) && at(")", end + 2);
-  return at("(", end) && !legacyLock;
+  const bool methodProbe = end > 1 && nameCompletionProbe_ && cursor_ + end - 1 < tokens_.size() &&
+      previous().kind == TokenKind::Word && asciiUpper(previous().value) == "APPLY" &&
+      tokens_[cursor_ + end - 1].range.begin == nameCompletionProbe_->offset;
+  return (at("(", end) && !legacyLock) || methodProbe;
 }
 TableSource Parser::sqlServerTableFunctionSource() {
   const auto start = current().range.begin;
   TableSource source;
   auto function = std::make_shared<SqlServerTableFunctionSyntax>();
-  if (at("CONTAINSTABLE") || at("FREETEXTTABLE")) {
+  bool recoveringXmlMethod = false;
+  if (current().kind == TokenKind::Parameter) {
+    const auto variable = take();
+    const auto spelling = context_.source.slice(variable.range);
+    if (spelling.empty() || spelling.front() != '@')
+      fail("an XML table method requires a SQL Server variable");
+    expect(".");
+    auto method = namePart(true);
+    if (nameCompletionProbe_ && method.range.begin == nameCompletionProbe_->offset) {
+      nameCompletionProbe_->sqlServerXmlRowMethod = true;
+      nameCompletionProbe_->sqlServerMethodReceiver = variable.range;
+      method.identifier = context_.ast.intern("nodes");
+      recoveringXmlMethod = !at("(");
+    } else if (context_.ast.identifier(method.identifier) != "nodes") {
+      fail("expected case-sensitive XML table method nodes");
+    }
+    source.name = {method};
+    function->kind = SqlServerRowFunction::XmlNodes;
+    function->xmlReceiver = node({ExprKind::Parameter, variable.range, variable.value, {}, {}});
+  } else if (at("CONTAINSTABLE") || at("FREETEXTTABLE")) {
     const auto token = take();
     source.name = {{context_.ast.intern(token.value), false, token.range}};
     function->kind = asciiUpper(token.value) == "CONTAINSTABLE" ? SqlServerRowFunction::ContainsTable
                                                                 : SqlServerRowFunction::FreeTextTable;
   } else {
+    const bool apply = previous().kind == TokenKind::Word && asciiUpper(previous().value) == "APPLY";
     source.name = referencedName(NameCompletionKind::RowFunction);
     if (source.name.size() > 3)
       fail("remote table-valued functions are unavailable in SQL Server", DiagnosticCode::UnsupportedSyntax);
+    if (apply && nameCompletionProbe_ && source.name.size() > 1 &&
+        source.name.back().range.begin == nameCompletionProbe_->offset) {
+      nameCompletionProbe_->sqlServerXmlRowMethod = true;
+      nameCompletionProbe_->sqlServerMethodReceiver =
+          SourceRange{start, source.name[source.name.size() - 2].range.end};
+      source.name.back().identifier = context_.ast.intern("nodes");
+      recoveringXmlMethod = !at("(");
+    }
   }
   if (source.name.size() == 1 && !source.name.front().quoted) {
     const auto spelling = asciiUpper(std::string(context_.ast.identifier(source.name.front().identifier)));
@@ -396,8 +431,13 @@ TableSource Parser::sqlServerTableFunctionSource() {
                     "GENERATE_SERIES requires SQL Server 2022 and database compatibility level 160");
     throw ParseFailure{};
   }
-  expect("(");
-  if (sqlServerRankedFullText(function->kind)) {
+  if (!recoveringXmlMethod) expect("(");
+  if (recoveringXmlMethod) {
+    // The completion copy has a synthetic XQuery literal in place of an
+    // unwritten argument list. The original document remains untouched.
+    const auto end = previous().range.end;
+    function->arguments.push_back(node({ExprKind::String, {end, end}, "/", {}, {}}));
+  } else if (sqlServerRankedFullText(function->kind)) {
     sqlServerFullTextTableArguments(*function);
     expect(")");
   } else if (!eat(")")) {
@@ -438,7 +478,7 @@ TableSource Parser::sqlServerTableFunctionSource() {
   }
   source.alias = alias(true);
   if (source.alias && at("(")) {
-    if (function->kind != SqlServerRowFunction::UserDefined)
+    if (function->kind != SqlServerRowFunction::UserDefined && function->kind != SqlServerRowFunction::XmlNodes)
       fail("built-in SQL Server table functions do not accept output column alias lists");
     take();
     do {

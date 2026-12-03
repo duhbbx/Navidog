@@ -137,6 +137,28 @@ void sqlServerTypedXml() {
   CHECK(convertSql(dialect, dialect, create).ok());
   CHECK(!convertSql(dialect, Dialect::PostgreSQL, create).ok());
 }
+void sqlServerXmlNodes() {
+  constexpr auto dialect = Dialect::SQLServer;
+  const std::string source = "CREATE TABLE #docs (body xml); "
+      "SELECT n.item.value('(@id)[1]', 'int') FROM #docs AS d "
+      "OUTER APPLY d.body.nodes('/r/a') AS n(item);";
+  const auto result = compile(dialect, source);
+  success(*result);
+  const auto &query = result->model.queries.at(result->model.roots.back() - 1);
+  const auto &table = query.tables.at(1);
+  CHECK(table.sqlServerFunction && table.sqlServerFunction->kind == SqlServerRowFunction::XmlNodes);
+  CHECK(table.sqlServerFunction->xmlReceiver && table.sqlServerFunction->argumentTables == std::vector<std::size_t>{0});
+  CHECK(table.definition->columns.size() == 1 && table.definition->columns.front().name == "item");
+  CHECK(table.definition->columns.front().sqlType->opaqueName == std::vector<std::string>{"xml"});
+  const auto &value = query.expressions.at(query.projections.front().expression);
+  CHECK(value.kind == ExprKind::SqlServerTypeMethod);
+  CHECK(result->model.types.get(value.sqlType).bits == 32);
+  CHECK(result->model.types.get(query.expressions.at(value.operands.front()).sqlType).nullability == Nullability::Nullable);
+  const auto generated = generateSql(result->model, dialect);
+  CHECK(generated.ok() && generated.sql.find("[d].[body].nodes(") != std::string::npos);
+  success(*compile(dialect, generated.sql));
+  CHECK(!generateSql(result->model, Dialect::PostgreSQL).ok());
+}
 void openGaussProfileAndCompatibility() {
   const auto profile = parseDialectProfile("openGauss");
   CHECK(profile && profile->dialect == Dialect::PostgreSQL && profile->extension == SqlExtension::OpenGauss);
@@ -8598,6 +8620,7 @@ int main() {
       {"SQL Server hierarchyid methods parse, retain exact types and emit natively", sqlServerHierarchyId},
       {"SQL Server XML scalar methods retain XQuery literals and precise result types", sqlServerXmlScalars},
       {"SQL Server typed XML retains its collection and document facet", sqlServerTypedXml},
+      {"SQL Server XML nodes exposes a context column to correlated methods", sqlServerXmlNodes},
       {"visible columns follow each dialect's ordering rules", invisibleColumnOrdinals},
       {"Db2 frontend preserves native identifiers and read semantics", db2Frontend},
       {"PostgreSQL generated columns preserve storage and expression constraints", postgresVirtualGeneratedColumns},

@@ -6513,11 +6513,18 @@ class Completer {
   }
   bool sqlServerMethodGrammar() {
     const auto owner = nameSite.sqlServerStaticMethod ? nameSite.sqlServerStaticMethod : sqlServerInstanceMethod;
-    if (!owner) return false;
+    if (!owner || (nameSite.sqlServerXmlRowMethod && *owner != SqlServerMethodOwner::Xml)) return false;
     expect = Expect::FixedKeywords;
     punctuationCompletion = true;
     const auto next = source.find_first_not_of(" \t\r\n", result.replacement.end);
     const bool existingCall = next != std::string::npos && source[next] == '(';
+    if (nameSite.sqlServerXmlRowMethod) {
+      const auto member = spelling("nodes", quotedPrefix);
+      const auto insertion = existingCall ? member : member + "('')";
+      add("nodes", insertion, "xml · row source, requires table and column aliases", CompletionKind::Function, 156,
+          existingCall ? insertion.size() : member.size() + 2);
+      return true;
+    }
     for (const auto &method : sqlServerTypeMethods) {
       if (method.owner != *owner || method.staticMethod != bool(nameSite.sqlServerStaticMethod)) continue;
       const std::string label(method.name);

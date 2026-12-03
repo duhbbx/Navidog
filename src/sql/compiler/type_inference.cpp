@@ -3054,6 +3054,63 @@ class Inference {
     }
     return changed;
   }
+  void validateSqlServerXmlContextNodes(const ModelSelect &query) {
+    const auto contextNode = [&](ExprId id) {
+      const auto &expression = query.expressions.at(id);
+      return expression.kind == ExprKind::Name &&
+          c.model.types.get(expression.sqlType).flavor == sqlServerXmlContextNode;
+    };
+    if (std::none_of(query.tables.begin(), query.tables.end(), [](const auto &table) {
+          return table.sqlServerFunction && table.sqlServerFunction->kind == SqlServerRowFunction::XmlNodes;
+        }) && std::none_of(query.expressions.begin(), query.expressions.end(), [&](const auto &expression) {
+          return c.model.types.get(expression.sqlType).flavor == sqlServerXmlContextNode;
+        })) return;
+    std::vector<bool> permitted(query.expressions.size()), materialized(query.expressions.size());
+    for (const auto &table : query.tables)
+      if (table.sqlServerFunction && table.sqlServerFunction->xmlReceiver) {
+        const auto id = table.sqlServerFunction->xmlReceiver;
+        permitted[id] = true;
+        const auto &receiver = query.expressions.at(id);
+        const auto &type = c.model.types.get(receiver.sqlType);
+        if (sqlServerMethodOwner(type.opaqueName) != SqlServerMethodOwner::Xml &&
+            (type.family != TypeFamily::Unknown || !type.opaqueName.empty()))
+          c.report(DiagnosticCode::InvalidQueryShape, receiver.origin, "the nodes method requires an XML receiver");
+      }
+    for (const auto &parent : query.expressions) {
+      tick(0);
+      for (std::size_t i = 0; i < parent.operands.size(); ++i) {
+        const auto id = parent.operands[i];
+        if (!contextNode(id)) continue;
+        if (parent.kind == ExprKind::IsNull ||
+            (parent.kind == ExprKind::SqlServerTypeMethod && i == 0 && parent.value != "::"))
+          permitted[id] = true;
+        else
+          materialized[id] = true;
+      }
+    }
+    const auto projection = [&](ExprId id) {
+      materialized[id] = true;
+      const auto &expression = query.expressions[id];
+      if (expression.kind != ExprKind::Star) return;
+      for (const auto &table : query.tables) {
+        if (!table.sqlServerFunction || table.sqlServerFunction->kind != SqlServerRowFunction::XmlNodes) continue;
+        if (expression.name.empty() || expression.name.size() == 1 ||
+            asciiUpper(expression.name.front()) == asciiUpper(table.alias)) {
+          c.report(DiagnosticCode::InvalidQueryShape, expression.origin,
+                   "XML nodes context columns cannot appear in a wildcard projection");
+          break;
+        }
+      }
+    };
+    for (const auto &item : query.projections) projection(item.expression);
+    for (const auto &item : query.returning) projection(item.expression);
+    for (auto id : query.groupBy) materialized[id] = true;
+    for (const auto &item : query.orderBy) materialized[item.expression] = true;
+    for (ExprId id = 1; id < query.expressions.size(); ++id)
+      if (contextNode(id) && (materialized[id] || !permitted[id]))
+        c.report(DiagnosticCode::InvalidQueryShape, query.expressions[id].origin,
+                 "an XML nodes context column can only be used by XML methods or a null test");
+  }
 public:
   explicit Inference(Compilation &context):c(context),states(c.model.queries.size()),nullableTables(c.model.queries.size()){}
   void run(const std::vector<QueryId> &bindingOrder) {
@@ -3117,6 +3174,13 @@ public:
       }
     };
     inferExpressions();
+    if (c.dialect == Dialect::SQLServer &&
+        std::any_of(c.model.queries.begin(), c.model.queries.end(), [](const auto &query) {
+          return std::any_of(query.tables.begin(), query.tables.end(), [](const auto &table) {
+            return table.sqlServerFunction && table.sqlServerFunction->kind == SqlServerRowFunction::XmlNodes;
+          });
+        }))
+      for (const auto &query : c.model.queries) validateSqlServerXmlContextNodes(query);
     for (auto &q:c.model.queries)
       for (std::size_t i=0;i<q.tables.size();++i)
         if (const auto &unpivot=q.tables[i].unpivot) {

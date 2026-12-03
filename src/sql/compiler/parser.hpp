@@ -187,6 +187,7 @@ struct NameCompletionProbe {
   bool sqlServerSchemaBoundView = false;
   std::optional<SqlServerMethodOwner> sqlServerStaticMethod = {};
   std::optional<SourceRange> sqlServerMethodReceiver = {};
+  bool sqlServerXmlRowMethod = false;
   SqlServerFullTextCompletion sqlServerFullText = SqlServerFullTextCompletion::None;
   std::vector<std::string> sqlServerFullTextTable;
   std::vector<std::string> sqlServerFullTextFirstColumn = {};

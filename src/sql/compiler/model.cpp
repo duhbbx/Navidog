@@ -1758,6 +1758,13 @@ public:
         if (t.lateralLeft)
           function->argumentTables = lateralInputs(s, t.lateralLeft, m.tables.size());
         const auto argumentShape = shapeForTables(m, function->argumentTables);
+        if (t.sqlServerFunction->xmlReceiver) {
+          function->xmlReceiver = ids.at(t.sqlServerFunction->xmlReceiver);
+          bind(m, function->xmlReceiver, function->argumentTables, false, ctes, outer, pendingQueries, argumentShape);
+        } else if (function->kind == SqlServerRowFunction::UserDefined && t.name.size() >= 2 &&
+                   asciiUpper(identifier(c, t.name.back())) == "NODES") {
+          bindSqlServerXmlRowReceiver(m, out, *function, t, argumentShape, outer);
+        }
         for (const auto argument : t.sqlServerFunction->arguments) {
           const auto id = ids.at(argument);
           function->arguments.push_back(id);
@@ -1771,6 +1778,9 @@ public:
           for (const auto &name : t.columnAliases) out.columnAliases.push_back(identifier(c, name));
           applyDerivedColumnAliases(definition, out.columnAliases, t.range);
         }
+        if (function->kind == SqlServerRowFunction::XmlNodes && (out.alias.empty() || out.columnAliases.size() != 1))
+          c.report(DiagnosticCode::InvalidQueryShape, t.range,
+                   "the XML nodes method requires a table alias and one output column alias");
         chargeColumns(definition.columns.size());
         out.definition = std::make_shared<const TableDefinition>(std::move(definition));
         out.sqlServerFunction = std::move(function);
@@ -4227,6 +4237,7 @@ private:
         for (const auto &member : t.postgresTableFunction->members)
           work.push_back(member.call);
       if (t.sqlServerFunction) {
+        work.push_back(t.sqlServerFunction->xmlReceiver);
         work.insert(work.end(), t.sqlServerFunction->arguments.begin(), t.sqlServerFunction->arguments.end());
         for (const auto &column : t.sqlServerFunction->columns) work.push_back(column.path);
       }
@@ -4502,6 +4513,36 @@ private:
     output.name = table.alias.empty() ? table.name.back() : table.alias;
     using Kind = SqlServerRowFunction;
     const auto count = function.arguments.size();
+    if (function.kind == Kind::XmlNodes) {
+      if (count != 1)
+        c.report(DiagnosticCode::RoutineArgumentCount, origin, "the XML nodes method requires one XQuery argument");
+      else {
+        const auto &argument = m.expressions.at(function.arguments.front());
+        if (argument.kind != ExprKind::String)
+          c.report(DiagnosticCode::InvalidQueryShape, argument.origin,
+                   "the XML nodes method's XQuery argument must be a string literal");
+      }
+      if (!m.context.sqlServerQuotedIdentifier.value_or(c.options.sqlServerQuotedIdentifier))
+        c.report(DiagnosticCode::InvalidQueryShape, origin, "the XML nodes method requires SET QUOTED_IDENTIFIER ON");
+      const auto &receiver = m.expressions.at(function.xmlReceiver);
+      auto type = c.model.types.get(receiver.sqlType);
+      if (receiver.sqlServerScalar && m.context.sqlServerScalars &&
+          *receiver.sqlServerScalar < m.context.sqlServerScalars->size()) {
+        if (const auto &declared = m.context.sqlServerScalars->at(*receiver.sqlServerScalar).type) type = *declared;
+      }
+      if (receiver.localSymbol) {
+        const auto local = std::find_if(m.context.locals.begin(), m.context.locals.end(),
+            [&](const auto &symbol) { return symbol.symbol == receiver.localSymbol; });
+        if (local != m.context.locals.end() && local->sqlType) type = *local->sqlType;
+      }
+      const auto owner = sqlServerMethodOwner(type.opaqueName);
+      if (owner != SqlServerMethodOwner::Xml) type = {};
+      type.opaqueName = {"xml"};
+      type.flavor = sqlServerXmlContextNode;
+      type.nullability = Nullability::NotNull;
+      output.columns.push_back({"node", ValueType::Unknown, std::make_shared<const SqlType>(std::move(type)), true});
+      return output;
+    }
     if (function.kind == Kind::UserDefined) {
       ModelExpression resolved;
       validateRoutine(table.name, count, false, origin, &resolved);
@@ -7536,6 +7577,89 @@ private:
     }
   }
 
+  struct SqlServerReceiverColumn {
+    const ColumnDefinition *definition = nullptr;
+    ColumnBinding binding;
+    std::optional<SqlServerMethodOwner> owner;
+    bool ambiguous = false;
+  };
+
+  SqlServerReceiverColumn sqlServerReceiverColumn(const Frame &frame, const ModelExpression &receiver,
+                                                   const Frames &outer) const {
+    SqlServerReceiverColumn result;
+    const auto inspect = [&](const Frame &scope) {
+      const auto found = lookup(scope, receiver);
+      if (receiver.name.size() > 1 && !found.qualifier) return false;
+      if (!found.complete) return true;
+      for (const auto &binding : found.bindings) {
+        const auto &column = scope.query->tables.at(binding.table).definition->columns.at(binding.column);
+        const auto owner = column.sqlType ? sqlServerMethodOwner(column.sqlType->opaqueName) : std::nullopt;
+        if (owner || found.bindings.size() == 1) {
+          result = {&column, binding, owner, found.bindings.size() > 1};
+        }
+      }
+      return found.qualifier || !found.bindings.empty();
+    };
+    if (!inspect(frame))
+      for (auto it = outer.rbegin(); it != outer.rend(); ++it)
+        if (inspect(*it)) break;
+    return result;
+  }
+
+  void bindSqlServerXmlRowReceiver(ModelSelect &query, const ModelTable &table,
+                                  ModelSqlServerTableFunction &function, const TableSource &syntax,
+                                  const std::shared_ptr<const Shape> &shape, const Frames &outer) {
+    ModelExpression receiver;
+    receiver.kind = ExprKind::Name;
+    receiver.origin = {syntax.range.begin, syntax.name[syntax.name.size() - 2].range.end};
+    receiver.name.assign(table.name.begin(), std::prev(table.name.end()));
+    for (auto it = syntax.name.begin(); it != std::prev(syntax.name.end()); ++it)
+      receiver.nameQuoted.push_back(it->quoted);
+    const auto column = sqlServerReceiverColumn({&query, function.argumentTables, shape}, receiver, outer);
+    if (column.ambiguous && column.owner == SqlServerMethodOwner::Xml) {
+      c.report(DiagnosticCode::AmbiguousColumn, receiver.origin, "ambiguous XML nodes method receiver column");
+      return;
+    }
+    const bool routine = catalog && !catalog->findRoutines(names, table.name, false).empty();
+    if (column.owner != SqlServerMethodOwner::Xml) {
+      if (routine) return;
+      if (column.definition && receiver.name.size() > 1 && column.definition->type != ValueType::Unknown)
+        c.report(DiagnosticCode::InvalidQueryShape, receiver.origin, "the nodes method requires an XML receiver");
+      else if (!query.tables.empty()) {
+        Visible preceding;
+        for (std::size_t i = 0; i < query.tables.size(); ++i) preceding.push_back(i);
+        const auto available = sqlServerReceiverColumn({&query, preceding, shapeForTables(query, preceding)}, receiver, {});
+        if (available.owner == SqlServerMethodOwner::Xml)
+          c.report(DiagnosticCode::InvalidQueryShape, receiver.origin,
+                   "the XML nodes receiver column must be visible in the APPLY input");
+      }
+      return;
+    }
+    if (identifier(c, syntax.name.back()) != "nodes") {
+      if (!routine)
+        c.report(DiagnosticCode::UnknownRoutine, syntax.name.back().range,
+                 "XML table method nodes is case-sensitive");
+      return;
+    }
+    if (routine) {
+      c.report(DiagnosticCode::InvalidQueryShape, syntax.range,
+               "ambiguous SQL Server row source matches both an XML nodes method and a user-defined function");
+      return;
+    }
+    if (query.expressions.size() >= c.options.limits.nodes)
+      limit("SQL Server XML row source expression limit exceeded");
+    receiver.binding = column.binding;
+    receiver.type = column.definition->type;
+    try {
+      receiver.sqlType = c.model.types.intern(*column.definition->sqlType, c.options.limits.types);
+    } catch (const std::length_error &error) {
+      limit(error.what());
+    }
+    function.kind = SqlServerRowFunction::XmlNodes;
+    function.xmlReceiver = static_cast<ExprId>(query.expressions.size());
+    query.expressions.push_back(std::move(receiver));
+  }
+
   bool bindSqlServerColumnMethod(ModelSelect &query, ExprId id, SourceRange origin, const Visible &visible,
                                  const Frames &outer, const std::shared_ptr<const Shape> &shape) {
     auto &call = query.expressions[id];
@@ -7546,39 +7670,20 @@ private:
     receiver.name.assign(call.name.begin(), std::prev(call.name.end()));
     receiver.nameQuoted.assign(call.nameQuoted.begin(), std::prev(call.nameQuoted.end()));
     const bool qualified = receiver.name.size() > 1;
-    const ColumnDefinition *column = nullptr;
-    std::optional<SqlServerMethodOwner> owner;
-    bool ambiguous = false;
-    const auto inspect = [&](const Frame &frame) {
-      const auto found = lookup(frame, receiver);
-      if (qualified && !found.qualifier) return false;
-      if (!found.complete) return true;
-      for (const auto &binding : found.bindings) {
-        const auto &candidate = frame.query->tables.at(binding.table).definition->columns.at(binding.column);
-        const auto type = candidate.sqlType ? sqlServerMethodOwner(candidate.sqlType->opaqueName) : std::nullopt;
-        if (type || (qualified && found.bindings.size() == 1 && candidate.type != ValueType::Unknown &&
-                     std::any_of(sqlServerTypeMethods.begin(), sqlServerTypeMethods.end(), [&](const auto &method) {
-                       return !method.staticMethod && method.name == call.name.back();
-                     }))) {
-          column = &candidate;
-          receiver.binding = binding;
-          owner = type;
-        }
-      }
-      ambiguous = column && found.bindings.size() > 1;
-      return found.qualifier || !found.bindings.empty();
-    };
-    if (!inspect({&query, visible, shape}))
-      for (auto it = outer.rbegin(); it != outer.rend(); ++it)
-        if (inspect(*it)) break;
-    if (!column) return false;
-    if (ambiguous) {
+    const auto column = sqlServerReceiverColumn({&query, visible, shape}, receiver, outer);
+    if (!column.definition) return false;
+    if (!column.owner && (!qualified || column.definition->type == ValueType::Unknown ||
+        std::none_of(sqlServerTypeMethods.begin(), sqlServerTypeMethods.end(), [&](const auto &method) {
+          return !method.staticMethod && method.name == call.name.back();
+        }))) return false;
+    receiver.binding = column.binding;
+    if (column.ambiguous) {
       c.report(DiagnosticCode::AmbiguousColumn, origin, "ambiguous SQL Server method receiver column");
       return true;
     }
     const auto routines = catalog ? catalog->findRoutines(names, call.name, false) : std::vector<RoutineDefinition>{};
     if (!routines.empty()) {
-      const auto *method = owner ? sqlServerTypeMethod(*owner, call.name.back(), false) : nullptr;
+      const auto *method = column.owner ? sqlServerTypeMethod(*column.owner, call.name.back(), false) : nullptr;
       if (!method || method->arity != call.argumentCount()) return false;
       c.report(DiagnosticCode::InvalidQueryShape, call.origin,
                "ambiguous SQL Server invocation matches both a column method and a user-defined function");
@@ -7591,10 +7696,10 @@ private:
     }
     if (query.expressions.size() >= c.options.limits.nodes)
       limit("SQL Server column method expression limit exceeded");
-    receiver.type = column->type;
-    if (column->sqlType)
+    receiver.type = column.definition->type;
+    if (column.definition->sqlType)
       try {
-        receiver.sqlType = c.model.types.intern(*column->sqlType, c.options.limits.types);
+        receiver.sqlType = c.model.types.intern(*column.definition->sqlType, c.options.limits.types);
       } catch (const std::length_error &error) {
         limit(error.what());
       }

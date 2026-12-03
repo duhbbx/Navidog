@@ -109,6 +109,12 @@ int main() {
       expect(complete(tsql, "DECLARE @doc xml(DOCUMENT dbo.order_schema); SELECT @doc.ex|;"),
              "exist", CompletionKind::Function);
       expect(complete(tsql, "DECLARE @doc xml(DOC|);"), "DOCUMENT", CompletionKind::Keyword);
+      expect(complete(tsql, "DECLARE @doc xml; SELECT n.item.va| FROM @doc.nodes('/r') AS n(item);"),
+             "value", CompletionKind::Function);
+      expect(complete(tsql, "DECLARE @doc xml; SELECT 1 FROM @doc.no|;"),
+             "nodes", CompletionKind::Function);
+      expect(complete(tsql, "CREATE TABLE #docs (body xml); SELECT 1 FROM #docs d CROSS APPLY d.body.no|;"),
+             "nodes", CompletionKind::Function);
     }
     {
       constexpr auto pg = Dialect::PostgreSQL;

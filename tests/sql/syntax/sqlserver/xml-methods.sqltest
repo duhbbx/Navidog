@@ -117,3 +117,70 @@ SQL
 case typed-xml-schema-collection-excess-qualifiers syntax-error ExpectedToken <<SQL
 DECLARE @doc xml(CONTENT db.dbo.NumberElements);
 SQL
+
+case xml-nodes-variable valid <<SQL
+DECLARE @doc xml = '<r><a id="7"/></r>';
+SELECT n.item.value('(@id)[1]', 'int') FROM @doc.nodes('/r/a') AS n(item);
+SQL
+
+case xml-nodes-apply valid <<SQL
+CREATE TABLE #docs (body xml);
+SELECT n.item.query('.') FROM #docs AS d CROSS APPLY d.body.nodes('/r/a') AS n(item);
+SQL
+
+case xml-nodes-implicit-column valid <<SQL
+CREATE TABLE #docs (body xml);
+SELECT n.item.query('.') FROM #docs AS d CROSS APPLY body.nodes('/r/a') AS n(item);
+SQL
+
+case xml-nodes-outer-apply-null-test valid <<SQL
+CREATE TABLE #docs (body xml);
+SELECT COUNT(*) FROM #docs AS d OUTER APPLY d.body.nodes('/r/a') AS n(item) WHERE n.item IS NULL;
+SQL
+
+case xml-nodes-nested-apply valid <<SQL
+DECLARE @doc xml = '<r><a id="7"/></r>';
+SELECT a.item.value('(@id)[1]', 'int')
+FROM @doc.nodes('/r') AS n(parent)
+CROSS APPLY n.parent.nodes('a') AS a(item);
+SQL
+
+case xml-nodes-alias-required semantic-error InvalidQueryShape <<SQL
+DECLARE @doc xml;
+SELECT 1 FROM @doc.nodes('/r');
+SQL
+
+case xml-nodes-column-alias-required semantic-error InvalidQueryShape <<SQL
+DECLARE @doc xml;
+SELECT 1 FROM @doc.nodes('/r') AS n;
+SQL
+
+case xml-nodes-requires-literal semantic-error InvalidQueryShape <<SQL
+DECLARE @doc xml, @path nvarchar(100);
+SELECT 1 FROM @doc.nodes(@path) AS n(item);
+SQL
+
+case xml-nodes-requires-xml semantic-error InvalidQueryShape <<SQL
+DECLARE @doc int;
+SELECT 1 FROM @doc.nodes('/r') AS n(item);
+SQL
+
+case xml-nodes-cross-join-invalid-scope semantic-error InvalidQueryShape <<SQL
+CREATE TABLE #docs (body xml);
+SELECT n.item.query('.') FROM #docs AS d CROSS JOIN d.body.nodes('/r/a') AS n(item);
+SQL
+
+case xml-nodes-context-column-not-materializable semantic-error InvalidQueryShape <<SQL
+DECLARE @doc xml;
+SELECT n.item FROM @doc.nodes('/r') AS n(item);
+SQL
+
+case xml-nodes-context-column-not-countable semantic-error InvalidQueryShape <<SQL
+DECLARE @doc xml;
+SELECT COUNT(n.item) FROM @doc.nodes('/r') AS n(item);
+SQL
+
+case xml-nodes-context-column-not-wildcard semantic-error InvalidQueryShape <<SQL
+DECLARE @doc xml;
+SELECT n.* FROM @doc.nodes('/r') AS n(item);
+SQL

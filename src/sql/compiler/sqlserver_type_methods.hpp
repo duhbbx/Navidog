@@ -4,6 +4,7 @@
 #include <array>
 
 namespace navidog::sql::compiler {
+inline constexpr std::string_view sqlServerXmlContextNode = "sqlserver-xml-context-node";
 enum class SqlServerMethodOwner { HierarchyId, Xml };
 enum class SqlServerMethodResult { HierarchyId, SmallInt, Bit, NVarChar4000, Xml, LiteralType };
 struct SqlServerTypeMethod {

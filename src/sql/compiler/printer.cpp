@@ -2624,9 +2624,15 @@ class Printer {
         fail("SQL Server table-valued functions require native row-source semantics");
       const auto &function = *t.sqlServerFunction;
       const auto builtin = sqlServerRowFunctionName(function.kind);
-      if (!builtin.empty() && !t.columnAliases.empty())
+      if (function.kind != SqlServerRowFunction::XmlNodes && !builtin.empty() && !t.columnAliases.empty())
         fail("built-in SQL Server table functions do not accept output column alias lists");
-      if (builtin.empty()) name(t.name);
+      if (function.kind == SqlServerRowFunction::XmlNodes) {
+        if (!function.xmlReceiver || t.alias.empty() || t.columnAliases.size() != 1 ||
+            function.arguments.size() != 1 || q.expressions.at(function.arguments.front()).kind != ExprKind::String)
+          fail("invalid SQL Server XML nodes row source", DiagnosticCode::InvalidQueryShape);
+        expr(q, function.xmlReceiver);
+        put(".nodes");
+      } else if (builtin.empty()) name(t.name);
       else put(builtin);
       put("(");
       if (const auto &fts = function.fullText) {

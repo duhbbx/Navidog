@@ -839,6 +839,7 @@ void sqlServerTableFunctionJson(std::ostream &out, const Compilation &c,
   out << ",\"tableFunction\":{\"kind\":" << json(builtin.empty() ? "user-defined" : std::string(builtin))
       << ",\"arguments\":";
   numbers(out, function->arguments);
+  if (function->xmlReceiver) out << ",\"xmlReceiver\":" << function->xmlReceiver;
   out << ",\"columns\":[";
   bool comma = false;
   for (const auto &column : function->columns) {

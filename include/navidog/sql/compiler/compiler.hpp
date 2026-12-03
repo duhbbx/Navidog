@@ -613,7 +613,7 @@ struct BasicRowMatch {
 using RowMatchSyntax=BasicRowMatch<NamePart>;
 using ModelRowMatch=BasicRowMatch<std::string>;
 enum class PostgresRowFunction { None, Unnest, GenerateSeries };
-enum class SqlServerRowFunction { UserDefined, OpenJson, StringSplit, GenerateSeries, ContainsTable, FreeTextTable };
+enum class SqlServerRowFunction { UserDefined, OpenJson, StringSplit, GenerateSeries, ContainsTable, FreeTextTable, XmlNodes };
 std::string_view sqlServerRowFunctionName(SqlServerRowFunction);
 constexpr bool sqlServerRankedFullText(SqlServerRowFunction kind) {
   return kind == SqlServerRowFunction::ContainsTable || kind == SqlServerRowFunction::FreeTextTable;
@@ -2012,6 +2012,7 @@ template<class Name, class Qualified> struct BasicSqlServerTableFunction {
   std::vector<ExprId> arguments;
   std::vector<Column> columns;
   std::optional<BasicSqlServerFullTextTable<Name, Qualified>> fullText;
+  ExprId xmlReceiver = 0;
 };
 struct SqlServerTableFunctionSyntax : BasicSqlServerTableFunction<NamePart, QualifiedName> {};
 struct ModelSqlServerTableFunction : BasicSqlServerTableFunction<std::string, std::vector<std::string>> {
