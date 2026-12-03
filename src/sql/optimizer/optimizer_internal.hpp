@@ -38,6 +38,7 @@ std::optional<ColumnRef> boundScalarColumn(const LogicalPlan &, ExpressionRef);
 bool sameIntegerType(const LogicalPlan &, ExpressionRef, ExpressionRef);
 std::optional<int> signedIntegerBits(const compiler::SqlType &);
 std::optional<std::pair<int, int>> boundedPostgresNumeric(const compiler::SqlType &);
+bool identicalPostgresUnionTypes(const compiler::SqlType &, const compiler::SqlType &);
 std::optional<std::int64_t> exactIntegerLiteral(const LogicalPlan &,ExpressionRef);
 enum class IntegerArrayStatus { Ready, Unsupported, ResourceLimit };
 struct IntegerArrayLiteral {

@@ -204,6 +204,28 @@ std::optional<std::pair<int, int>> boundedPostgresNumeric(const compiler::SqlTyp
     return std::pair{*type.precision, *type.scale};
   return {};
 }
+bool identicalPostgresUnionTypes(const compiler::SqlType &left, const compiler::SqlType &right) {
+  using compiler::TypeFamily;
+  if (left.arrayDimensions || left.sqliteAffinity || !left.opaqueName.empty() ||
+      !left.opaqueArguments.empty() || !left.opaqueModifiers.empty()) return false;
+  const auto supported = [&] {
+    switch (left.family) {
+    case TypeFamily::Integer: return signedIntegerBits(left).has_value();
+    case TypeFamily::Decimal: return boundedPostgresNumeric(left).has_value();
+    case TypeFamily::Boolean: case TypeFamily::Date: case TypeFamily::Timestamp:
+      return left.flavor.empty();
+    case TypeFamily::String: return left.flavor == "TEXT";
+    case TypeFamily::Character: return left.flavor.empty();
+    case TypeFamily::VarCharacter: return left.flavor.empty() || left.flavor == "TEXT";
+    default: return false;
+    }
+  };
+  if (!supported()) return false;
+  if (left.nullability == right.nullability) return left == right;
+  auto normalized = left;
+  normalized.nullability = right.nullability;
+  return normalized == right;
+}
 namespace {
 constexpr std::string_view arrayWhitespace=" \t\n\r\f\v";
 void skipArrayWhitespace(std::string_view &text) {

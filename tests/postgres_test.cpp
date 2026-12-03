@@ -4690,6 +4690,15 @@ private slots:
         run("CREATE TABLE public.project_set_right_owned(k int,v bigint,c int,d smallint,x int)");
         run("INSERT INTO public.project_set_left_owned VALUES (1,2,4,7,99),(1,2,5,7,99),(2,NULL,6,8,98)");
         run("INSERT INTO public.project_set_right_owned VALUES (1,2,6,7,97),(2,NULL,8,12,96),(NULL,7,4,1,95)");
+        for (const auto *table : {"left", "middle", "right"}) {
+            run("CREATE TABLE public.project_set_typed_" + std::string(table) + "_owned "
+                "(caption text, price numeric(12,3), valid boolean, event_at timestamptz(2), "
+                "day date, unused varchar(17), marker integer)");
+            run("INSERT INTO public.project_set_typed_" + std::string(table) + "_owned VALUES "
+                "('Z',-1.023,false,'2026-12-03 13:00:00.123+09','2026-12-03','ignored',1),"
+                "('甲',0.456,true,'2026-12-03 02:10:00.010-03','2026-12-02','ignored',2),"
+                "(NULL,NULL,NULL,NULL,NULL,NULL,3)");
+        }
         const auto snapshot=std::make_shared<const MetadataSnapshot>(collectMetadata(*db,profile_,"public",token));
         const MetadataCatalog catalog(snapshot);
         const NameResolutionContext names{profile_.database.toStdString(),"public",Dialect::PostgreSQL};
@@ -4738,6 +4747,27 @@ private slots:
                 prefix+left+"UNION ALL SELECT k,v,random()::int,d,x FROM public.project_set_right_owned"+tail}) {
             const auto plan=model(text,options);
             QVERIFY2(rule(plan)==plan.rules.end(),text.c_str());
+        }
+        const std::string first = "SELECT caption,price,valid,event_at,day,unused,marker "
+                                  "FROM public.project_set_typed_left_owned";
+        const std::string second = "SELECT caption,price,valid,event_at,day,unused,marker "
+                                   "FROM public.project_set_typed_middle_owned";
+        const std::string third = "SELECT caption,price,valid,event_at,day,unused,marker "
+                                  "FROM public.project_set_typed_right_owned";
+        const auto typedQuery = [](const std::string &set) {
+            return "SELECT caption AS label,price,valid,event_at,day,caption AS repeated FROM (" + set +
+                ") s ORDER BY price NULLS FIRST,label,valid,event_at,day,repeated;";
+        };
+        for (const auto &typed : {typedQuery(first + " UNION ALL " + second + " UNION ALL " + third),
+             typedQuery("(" + first + " UNION ALL " + second + ") UNION ALL (" + third + " UNION ALL " + first + ")")}) {
+            const auto plan = model(typed, options);
+            QVERIFY2(rule(plan) != plan.rules.end(), opt::dumpOptimization(plan).c_str());
+            const auto emitted = opt::generatePlanSql(plan.logical, plan.heuristicRoot);
+            QVERIFY2(emitted.ok(), emitted.diagnostics.empty() ? "no SQL" : emitted.diagnostics.front().message.c_str());
+            const auto expected = run(typed), actual = run(emitted.sql);
+            QCOMPARE(actual.rows, expected.rows);
+            QCOMPARE(actual.columns, expected.columns);
+            QCOMPARE(actual.columnTypes, expected.columnTypes);
         }
     }catch(const std::exception &e){QFAIL(e.what());}}
     void unionTopNPreservesOrderedPage() {try {

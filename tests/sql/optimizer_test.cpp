@@ -412,6 +412,78 @@ void transitiveJoinPredicates() {
   check(occurrences(plan("SELECT a.payload,b.payload FROM left_input a JOIN right_input b ON a.key=b.key WHERE a.key>=7;")) == 0,
         "unverified table inheritance was accepted");
 }
+void typedUnionProjection() {
+  constexpr auto pg = sc::Dialect::PostgreSQL;
+  const sc::NameResolutionContext names{"fixture", "public", pg};
+  sc::MemoryCatalog catalog;
+  for (int i = 1; i <= 9; ++i) {
+    sc::TableDefinition table;
+    table.database = names.database;
+    table.schema = names.schema;
+    table.name = "arm_" + std::to_string(i);
+    table.noDescendantsKnown = table.rowSecurityDisabledKnown = true;
+    for (const auto &[name, declaration] : std::vector<std::pair<const char *, const char *>>{
+        {"label", "text"}, {"amount", "numeric(12,3)"}, {"enabled", "boolean"},
+        {"recorded", "timestamp(2) with time zone"}, {"day", "date"},
+        {"unused", "varchar(17)"}, {"different", i == 9 ? "bigint" : "integer"}}) {
+      auto type = sc::catalogTypeFromText(pg, declaration);
+      check(type.has_value(), "fixture PostgreSQL type is invalid");
+      type->nullability = i == 1 ? sc::Nullability::NotNull : sc::Nullability::Nullable;
+      table.columns.push_back({name, sc::valueCategory(*type), std::make_shared<const sc::SqlType>(*type)});
+    }
+    catalog.tables.push_back(std::move(table));
+  }
+  opt::PlannerOptions options;
+  options.heuristic.rules = {opt::HepRule::ProjectSetOpTranspose};
+  const auto optimize = [&](const std::string &sql) {
+    const auto parsed = sc::compile(pg, sql, {}, &catalog, names);
+    check(parsed->ok(), parsed->diagnostics.empty() ? "invalid projection input" : parsed->diagnostics.front().message);
+    auto plan = opt::optimize(parsed->model, nullptr, options);
+    check(plan.ok() && plan.heuristicComplete, plan.diagnostics.empty() ? "projection optimization incomplete" :
+                                                                    plan.diagnostics.front().message);
+    return plan;
+  };
+  const auto arm = [](int i) {
+    return "SELECT label,amount,enabled,recorded,day,unused,different FROM arm_" + std::to_string(i);
+  };
+  const auto wrap = [](const std::string &body, const std::string &order = " ORDER BY 2 NULLS FIRST,1") {
+    return "SELECT label AS caption,amount,enabled,recorded,day,label AS repeated FROM (" + body + ") u" + order;
+  };
+  const auto fired = [](const auto &plan) {
+    return std::find_if(plan.rules.begin(), plan.rules.end(),
+        [](const auto &rule) { return rule.rule == "HepProjectSetOpTranspose"; });
+  };
+  auto body = arm(1);
+  for (int i = 2; i <= 8; ++i) {
+    body += " UNION ALL " + arm(i);
+    const auto plan = optimize(wrap(body));
+    const auto event = fired(plan);
+    check(event != plan.rules.end(), "matching scalar projection did not move into " + std::to_string(i) + " arms");
+    const auto &rename = plan.logical.nodes.at(event->after);
+    const auto &united = plan.logical.nodes.at(rename.inputs.front());
+    check(united.kind == opt::RelKind::SetOperation && united.inputs.size() == static_cast<std::size_t>(i) &&
+          united.outputs.size() == 6 && rename.outputs.front().name == "caption" &&
+          rename.outputs.back().name == "repeated", "rewritten projection lost order, aliases or arm count");
+    const auto emitted = opt::generatePlanSql(plan.logical, plan.heuristicRoot);
+    check(emitted.ok(), emitted.diagnostics.empty() ? "projection SQL missing" : emitted.diagnostics.front().message);
+    check(emitted.sql.find("\"unused\"") == std::string::npos &&
+          emitted.sql.find("\"different\"") == std::string::npos &&
+          sc::compile(pg, emitted.sql, {}, &catalog, names)->ok(), "narrowed UNION ALL SQL did not reparse");
+  }
+  const auto nested = optimize(wrap("(" + arm(1) + " UNION ALL " + arm(2) + ") UNION ALL (" +
+                                   arm(3) + " UNION ALL " + arm(4) + ")"));
+  check(fired(nested) != nested.rules.end() && opt::generatePlanSql(nested.logical, nested.heuristicRoot).ok(),
+        "nested direct UNION ALL was not narrowed");
+  for (const auto &sql : {wrap(body + " UNION ALL " + arm(1)),  // Arm budget.
+       wrap(arm(1) + " UNION ALL " + arm(9)),                // Implicit integer widening.
+       wrap(arm(1) + " UNION " + arm(2)),
+       wrap(arm(1) + " UNION ALL (" + arm(2) + " LIMIT 1)"),
+       wrap(arm(1) + " UNION ALL " + arm(2), " ORDER BY unused"),
+       wrap(arm(1) + " UNION ALL SELECT label,amount,enabled,recorded,day,unused,1/different FROM arm_2")}) {
+    const auto plan = optimize(sql);
+    check(fired(plan) == plan.rules.end(), "projection crossed a UNION ALL barrier: " + sql);
+  }
+}
 void branchUnionExtrema() {
   constexpr auto pg = sc::Dialect::PostgreSQL;
   const auto integer = std::make_shared<const sc::SqlType>(*sc::catalogTypeFromText(pg, "integer"));
@@ -1310,6 +1382,7 @@ int main() {
       check(!opt::optimize(malformed).ok(),"grouping budget ignored");
     }
     transitiveJoinPredicates();
+    typedUnionProjection();
     branchUnionExtrema();
     auto unsupported = opt::optimize(parse("CREATE TABLE t(id INTEGER);"));
     check(!unsupported.ok(), "DDL incorrectly given query cost");
