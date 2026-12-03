@@ -291,7 +291,7 @@ QStringList firstColumn(const QueryResult &result) {
 }
 
 QJsonObject mongoResponse(Database &db, const QString &command, const Cancellation &cancel) {
-    const auto result = read(db, command, cancel, {1, 4 * 1024 * 1024, 4 * 1024 * 1024});
+    const auto result = read(db, command, cancel, {1, 4 * 1024 * 1024, 1024 * 1024});
     const auto document = QJsonDocument::fromJson(result.rows.value(0).value(0).toString().toUtf8());
     if (!document.isObject())
         fail("MongoDB 返回的信息超出读取上限或格式无效。");

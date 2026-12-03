@@ -107,7 +107,7 @@ private slots:
         try {
             auto db=connectDatabase(p);
             const auto initial=readServerAccounts(*db,p,token);
-            QVERIFY2(!initial.principals.isEmpty() || engine==E::Mongo,qPrintable(initial.notice));
+            QVERIFY2(!initial.principals.isEmpty(),qPrintable(initial.notice));
             if (!initial.database.isEmpty()) p.database=initial.database;
             auto apply=[&](const ServerAccountChange &change){ applyServerAccountChange(*db,p,change,token); };
             auto find=[&](const QString &name, P kind) {
