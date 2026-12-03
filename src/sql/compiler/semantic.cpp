@@ -362,6 +362,11 @@ class Semantics {
     }
     if (e.routineResolved) return;
     const auto count=e.argumentCount();
+    if (c.dialect == Dialect::PostgreSQL && op->name == "RANDOM" && count &&
+        (count != 2 || c.options.extension != SqlExtension::None)) {
+      report(e, "invalid argument count for RANDOM", DiagnosticCode::RoutineArgumentCount);
+      return;
+    }
     if (isMySqlDialect(c.dialect) && op->name == "JSON_OBJECT" && count % 2)
       report(e, "JSON_OBJECT requires key/value argument pairs", DiagnosticCode::RoutineArgumentCount);
     const bool multi=(isMySqlDialect(c.dialect)) && op->name=="COUNT" && e.distinct && count>1;

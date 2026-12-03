@@ -704,6 +704,10 @@ int main() {
       require(keywordSubstring.ok() && keywordSubstring.sql.find("FROM 2 FOR 2") != std::string::npos &&
                   keywordSubstring.sql.find(" ESCAPE ") != std::string::npos && compile(pg, keywordSubstring.sql)->ok(),
               "PostgreSQL keyword substring must round trip both positional and SQL pattern forms");
+      const std::string boundedRandom = "SELECT pg_catalog.random(min => 1, max => 2::bigint);";
+      const auto random = convertSql(pg, pg, boundedRandom);
+      require(random.ok() && compile(pg, random.sql)->ok() && !convertSql(pg, Dialect::SQLite, boundedRandom).ok(),
+              "bounded RANDOM must preserve PostgreSQL semantics during conversion");
       const auto ioRoundTrip = convertSql(pg, pg, ioSource);
       require(ioRoundTrip.ok() && ioRoundTrip.sql.find("IO ON") != std::string::npos &&
                   compile(pg, ioRoundTrip.sql)->ok(),

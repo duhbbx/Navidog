@@ -351,6 +351,30 @@ void postgresParameterTypes() {
         "multi-array UNNEST must preserve the string element type and pad NULLs");
   check(projected(*zipped, 2).bits == 64 && projected(*zipped, 2).nullability == Nullability::NotNull,
         "multi-array UNNEST must expose non-null bigint ordinality");
+
+  const auto random = parse(pg, "SELECT RANDOM(), RANDOM(1, 2::bigint), RANDOM(1, 2.5), "
+      "RANDOM(DATE '2024-01-01', DATE '2024-02-01'), "
+      "RANDOM(TIMESTAMP '2024-01-01', TIMESTAMPTZ '2024-02-01 00:00:00+00'), "
+      "RANDOM_NORMAL(stddev => 2)");
+  check(projected(*random, 0).family == TypeFamily::Floating && projected(*random, 0).bits == 64 &&
+        projected(*random, 1).bits == 64 && projected(*random, 2).family == TypeFamily::Decimal,
+        "PostgreSQL RANDOM resolves numeric overloads using implicit widening");
+  check(projected(*random, 3).family == TypeFamily::Date &&
+        projected(*random, 4).family == TypeFamily::Timestamp &&
+        projected(*random, 4).timeZone == TimeZoneKind::With && projected(*random, 5).bits == 64,
+        "PostgreSQL RANDOM preserves date, timestamp and normal-distribution result types");
+  const auto randomParameters = parse(pg, "SELECT RANDOM(1::bigint, max => $1), RANDOM_NORMAL($2)");
+  checkParameter(*randomParameters, "$1", TypeFamily::Integer, 64, 1);
+  checkParameter(*randomParameters, "$2", TypeFamily::Floating, 64, 1);
+  for (const auto &[version, sql] : std::vector<std::pair<int, const char *>>{
+      {15, "SELECT RANDOM_NORMAL()"}, {16, "SELECT RANDOM(1, 2)"},
+      {18, "SELECT RANDOM(DATE '2024-01-01', DATE '2024-02-01')"}}) {
+    LanguageOptions old;
+    old.postgresMajor = version;
+    const auto result = compile(pg, sql, old);
+    check(!result->ok() && result->diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
+          "PostgreSQL random overload was exposed on an older server version");
+  }
 }
 void castDialectContracts() {
   for(const auto &target:{"INTEGER","INT","BIGINT","SMALLINT","VARCHAR(30)","BOOLEAN","TIMESTAMP","SIGNED(3)","DATE(3)","DOUBLE(3)","CHAR VARYING(20)"})

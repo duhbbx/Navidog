@@ -155,6 +155,7 @@ const std::unordered_map<std::string,Entry> &registry() {
     add("INTERVAL",scalar,MY,2,many,ValueType::Integer);
     for(auto name:{"GETDATE","SYSDATETIME"})add(name,scalar,SS,0,0,ValueType::Unknown,false,false,true,FunctionVolatility::Stable);
     add("RANDOM",scalar,PG|SQ,0,0,ValueType::Unknown,false,false,true,FunctionVolatility::Volatile);
+    add("RANDOM_NORMAL",scalar,PG,0,2,ValueType::Unknown,false,false,true,FunctionVolatility::Volatile);
     add("RANDOMBLOB",scalar,SQ,1,1,ValueType::Binary,false,false,true,FunctionVolatility::Volatile);
     add("RAND",scalar,MY|SS,0,1,ValueType::Decimal,false,false,true,FunctionVolatility::Volatile);
     add("UUID",scalar,MY,0,0,ValueType::String,false,false,true,FunctionVolatility::Volatile);
@@ -354,6 +355,7 @@ std::optional<OperatorInfo> builtinOperator(Dialect dialect,
   if(dialect==Dialect::Oracle && out.name=="REPLACE")out.minArguments=2;
   if(out.name=="ROUND") {out.maxArguments=dialect==Dialect::SQLServer?3:2;if(dialect==Dialect::SQLServer)out.minArguments=2;}
   if(dialect==Dialect::PostgreSQL && out.name=="NOW")out.maxArguments=0;
+  if(dialect==Dialect::PostgreSQL && out.name=="RANDOM")out.maxArguments=2;
   if(dialect==Dialect::SQLServer && out.name=="AVG") {out.fixedResult=ValueType::Unknown;out.resultFromFirst=true;}
   if(dialect==Dialect::SQLite && (out.name=="MIN" || out.name=="MAX") && arguments>1) {
     out.kind=RoutineKind::Scalar;out.minArguments=2;out.maxArguments=many;

@@ -1,0 +1,26 @@
+case random-overloads valid <<SQL
+SELECT RANDOM(), RANDOM(1, 2), RANDOM(1, 2::BIGINT), RANDOM(1, 2.5),
+       RANDOM(DATE '2024-01-01', DATE '2024-02-01'),
+       RANDOM(TIMESTAMP '2024-01-01', TIMESTAMPTZ '2024-02-01 00:00:00+00'),
+       RANDOM(max => 2, min => 1), RANDOM_NORMAL(stddev => 2);
+SQL
+
+case random-one-bound semantic-error RoutineArgumentCount <<SQL
+SELECT RANDOM(1);
+SQL
+
+case random-float-bounds semantic-error InvalidQueryShape <<SQL
+SELECT RANDOM(1::REAL, 2::REAL);
+SQL
+
+case random-unknown-bounds semantic-error InvalidQueryShape <<SQL
+SELECT RANDOM('1', '2');
+SQL
+
+case random-ambiguous-smallint-bounds semantic-error InvalidQueryShape <<SQL
+SELECT RANDOM(1::SMALLINT, 2::SMALLINT);
+SQL
+
+case random-wrong-parameter semantic-error RoutineArgumentName <<SQL
+SELECT RANDOM(1, minimum => 2);
+SQL

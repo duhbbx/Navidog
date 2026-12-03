@@ -6001,6 +6001,23 @@ class Completer {
             offer(routine);
       }
     }
+    if (!offered && dialect == Dialect::PostgreSQL && options.language.extension == SqlExtension::None &&
+        !site.procedure && (site.routine.size() == 1 ||
+            (site.routine.size() == 2 && site.routine.front() == "pg_catalog"))) {
+      const auto &routine = site.routine.back();
+      const bool normal = routine == "random_normal" && options.language.postgresAtLeast(16);
+      if (normal || (routine == "random" && options.language.postgresAtLeast(17))) {
+        const std::string_view parameters[] = {normal ? "mean" : "min", normal ? "stddev" : "max"};
+        for (std::size_t i = positional; i < 2; ++i) {
+          const std::string parameter(parameters[i]);
+          if (site.precedingNames.count(parameter)) continue;
+          add(parameter, spelling(parameter, quotedPrefix) + (site.associationPresent ? "" : " => "),
+              normal ? "optional distribution parameter" : "inclusive range bound",
+              CompletionKind::RoutineParameter, 145);
+          offered = true;
+        }
+      }
+    }
     punctuationCompletion |= offered;
     if (site.associationPresent || !site.precedingNames.empty()) {
       expect = Expect::FixedKeywords;
@@ -8326,6 +8343,8 @@ class Completer {
     const bool nativeScope=dialect==Dialect::PostgreSQL && qualifier.size()==1 && qualifier.front()=="pg_catalog";
     if (procedure || site == Invocation::ExecuteScalar || (!qualifier.empty() && !nativeScope)) return;
     for (const auto &builtin:builtinOperators(dialect)) {
+      if (dialect == Dialect::PostgreSQL && builtin.name == "RANDOM_NORMAL" &&
+          (options.language.extension != SqlExtension::None || !options.language.postgresAtLeast(16))) continue;
       if (dialect == Dialect::SQLServer) {
         if (builtin.name == "STRING_AGG" && (quotedPrefix ||
             featureStatus(dialect, options.language, SqlFeature::SqlServerStringAgg) != FeatureStatus::Available))

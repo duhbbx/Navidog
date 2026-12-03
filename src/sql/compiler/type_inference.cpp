@@ -1057,6 +1057,123 @@ class Inference {
     if (charset == "utf8mb3" && c.dialect == Dialect::TiDB) charset = "utf8";
     return charset;
   }
+  SqlType postgresRandom(const ModelStatement &query, const ModelExpression &call,
+                        std::string_view name, const std::vector<SqlType> &inputs) {
+    const bool normal = name == "RANDOM_NORMAL";
+    if (normal && !c.options.postgresAtLeast(16)) {
+      c.report(DiagnosticCode::UnsupportedVersion, call.origin, "RANDOM_NORMAL requires PostgreSQL 16 or later");
+      return {};
+    }
+    const auto count = call.argumentCount();
+    if (count > 2 || (!normal && count == 1)) return {};
+    const std::vector<SqlType> arguments(inputs.begin(), inputs.begin() + count);
+    const auto first = normal ? "mean" : "min";
+    const auto second = normal ? "stddev" : "max";
+    for (std::size_t i = 0; i < count; ++i) {
+      const auto &argument = query.expressions.at(call.operands[i]);
+      if (argument.kind != ExprKind::NamedArgument) continue;
+      const auto &parameter = argument.name.front();
+      if ((parameter != first && parameter != second) ||
+          (i == 1 && parameter == first && query.expressions.at(call.operands.front()).kind != ExprKind::NamedArgument)) {
+        c.report(DiagnosticCode::RoutineArgumentName, argument.origin, "unknown or already assigned random-function parameter");
+        return {};
+      }
+    }
+    if (normal || !count) {
+      for (std::size_t i = 0; i < count; ++i) {
+        const auto category = knownPgCategory(arguments[i]);
+        if (arguments[i].arrayDimensions || (category && *category != PgTypeCategory::Numeric))
+          c.report(DiagnosticCode::InvalidQueryShape, query.expressions.at(call.operands[i]).origin,
+                   "RANDOM_NORMAL expects double precision parameters");
+      }
+      auto result = catalogTypeFromText(Dialect::PostgreSQL, "double precision").value_or(SqlType{});
+      result.nullability = combined(arguments);
+      return result;
+    }
+    if (!c.options.postgresAtLeast(17)) {
+      c.report(DiagnosticCode::UnsupportedVersion, call.origin, "bounded RANDOM requires PostgreSQL 17 or later");
+      return {};
+    }
+    // PostgreSQL's six range overloads take two inputs of the same type.
+    // Prefer the signature with the most exact matches after implicit casts.
+    struct RangeOverload {
+      const char *type;
+      TypeFamily family;
+      int bits = 0;
+      TimeZoneKind zone = TimeZoneKind::Unknown;
+    };
+    static constexpr RangeOverload overloads[] = {
+        {"integer", TypeFamily::Integer, 32}, {"bigint", TypeFamily::Integer, 64},
+        {"numeric", TypeFamily::Decimal}, {"date", TypeFamily::Date},
+        {"timestamp", TypeFamily::Timestamp, 0, TimeZoneKind::Without},
+        {"timestamptz", TypeFamily::Timestamp, 0, TimeZoneKind::With}};
+    const auto score = [](const SqlType &arg, const RangeOverload &candidate) {
+      if (arg.arrayDimensions) return -1;
+      if (pgUntyped(arg)) return 0;
+      switch (candidate.family) {
+      case TypeFamily::Integer:
+        if (arg.family == TypeFamily::Integer && arg.bits && *arg.bits <= candidate.bits)
+          return *arg.bits == candidate.bits ? 1 : 0;
+        break;
+      case TypeFamily::Decimal:
+        if (arg.family == TypeFamily::Decimal || arg.family == TypeFamily::Numeric) return 1;
+        if (arg.family == TypeFamily::Integer) return 0;
+        break;
+      case TypeFamily::Date:
+        if (arg.family == TypeFamily::Date) return 1;
+        break;
+      case TypeFamily::Timestamp:
+        if (arg.family == TypeFamily::Date) return 0;
+        if (arg.family == TypeFamily::Timestamp &&
+            (arg.timeZone == candidate.zone || candidate.zone == TimeZoneKind::With))
+          return arg.timeZone == candidate.zone ? 1 : 0;
+        break;
+      default: break;
+      }
+      return -1;
+    };
+    if (std::any_of(arguments.begin(), arguments.end(), [](const SqlType &arg) {
+          return (pgTypeIsUnresolved(arg) && !pgUntyped(arg)) || !arg.opaqueName.empty() ||
+                 (arg.family == TypeFamily::Integer && !arg.bits) ||
+                 (arg.family == TypeFamily::Timestamp && arg.timeZone == TimeZoneKind::Unknown);
+        })) return {};
+    const RangeOverload *best = nullptr;
+    int bestScore = -1;
+    bool ambiguous = false, later = false;
+    for (const auto &candidate : overloads) {
+      const auto lower = score(arguments[0], candidate), upper = score(arguments[1], candidate);
+      if (lower < 0 || upper < 0) continue;
+      const bool temporal = candidate.family == TypeFamily::Date || candidate.family == TypeFamily::Timestamp;
+      if (temporal && !c.options.postgresAtLeast(19)) {
+        later = true;
+        continue;
+      }
+      const auto matches = lower + upper;
+      if (matches > bestScore) {
+        best = &candidate;
+        bestScore = matches;
+        ambiguous = false;
+      } else if (matches == bestScore) {
+        ambiguous = true;
+      }
+    }
+    if (!best && later) {
+      c.report(DiagnosticCode::UnsupportedVersion, call.origin, "date and timestamp RANDOM bounds require PostgreSQL 19 or later");
+      return {};
+    }
+    if (ambiguous && std::any_of(arguments.begin(), arguments.end(), [](const SqlType &arg) {
+          return arg.flavor == "postgres-bind-parameter";
+        })) return {};
+    if (!best || ambiguous) {
+      c.report(DiagnosticCode::InvalidQueryShape, call.origin, ambiguous
+          ? "RANDOM bounds are ambiguous; cast them to an explicit supported type"
+          : "RANDOM bounds have no common integer, numeric, date or timestamp overload");
+      return {};
+    }
+    auto result = catalogTypeFromText(Dialect::PostgreSQL, best->type).value_or(SqlType{});
+    result.nullability = combined(arguments);
+    return result;
+  }
   SqlType postgresJsonBinary(const ModelStatement &query, const ModelExpression &e,
                              PostgresJsonOperator op, const std::vector<SqlType> &inputs) {
     using Operand = PostgresOperatorOperand;
@@ -1840,6 +1957,10 @@ class Inference {
       }
       if (c.dialect == Dialect::PostgreSQL && op &&
           (!e.routineResolved || e.routineSchema == "pg_catalog")) {
+        if (c.options.extension == SqlExtension::None && (op->name == "RANDOM" || op->name == "RANDOM_NORMAL")) {
+          type = postgresRandom(q, e, op->name, operands);
+          break;
+        }
         if (op->name == "ARRAY_AGG" && operands.size() == 1) {
           type = commonResult({child(0)});
           if (type.family != TypeFamily::Unknown || !type.opaqueName.empty()) type.arrayDimensions = 1;
@@ -2395,6 +2516,15 @@ class Inference {
             here(args.back(), expected);
           } else if (e.kind==ExprKind::Call && !args.empty()) {
             const auto op = builtinOperator(c.dialect, e.name, e.nameQuoted, args.size());
+            if (c.options.extension == SqlExtension::None && op &&
+                (op->name == "RANDOM" || op->name == "RANDOM_NORMAL") &&
+                (!e.routineResolved || e.routineSchema == "pg_catalog")) {
+              const auto &expected = c.model.types.get(e.sqlType);
+              for (auto argument : args) {
+                const auto &value = q.expressions.at(argument);
+                here(value.kind == ExprKind::NamedArgument ? value.operands.front() : argument, expected);
+              }
+            }
             if (op && op->kind==RoutineKind::Window &&
                 (!e.routineResolved || (e.routineSchema=="pg_catalog" && e.routineKind==RoutineKind::Window))) {
               if (op->name=="NTILE") here(args.front(),integer);

@@ -991,6 +991,12 @@ class Printer {
       case ExprKind::Call: {
         if (e.name.empty())
           fail("call has no name", DiagnosticCode::InvalidQueryShape);
+        if (!pg() && program.sourceDialect == Dialect::PostgreSQL &&
+            program.sourceExtension == SqlExtension::None && (!e.routineResolved || e.routineSchema == "pg_catalog")) {
+          const auto op = builtinOperator(program.sourceDialect, e.name, e.nameQuoted, e.argumentCount());
+          if (op && (op->name == "RANDOM_NORMAL" || (op->name == "RANDOM" && e.argumentCount() == 2)))
+            fail("target cannot preserve PostgreSQL RANDOM distribution and bound types");
+        }
         if (e.mySqlFullText) {
           if (program.sourceDialect != dialect || !hasFeatureGrammar(program.sourceProfile(), SqlFeature::MySqlFullTextSearch))
             fail("MATCH AGAINST requires native full-text index and parser semantics");

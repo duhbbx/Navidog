@@ -63,6 +63,17 @@ int main() {
   try {
     {
       constexpr auto pg = Dialect::PostgreSQL;
+      expect(complete(pg, "SELECT RANDOM(mi|)"), "min", CompletionKind::RoutineParameter);
+      expect(complete(pg, "SELECT RANDOM(10, ma|)"), "max", CompletionKind::RoutineParameter);
+      expect(complete(pg, "SELECT RANDOM_NORMAL(std|)"), "stddev", CompletionKind::RoutineParameter);
+      CompletionOptions pg16;
+      pg16.language.postgresMajor = 16;
+      const std::string input = "SELECT RANDOM(mi";
+      const auto old = completeSql(pg, input, input.size(), nullptr, {}, pg16);
+      check(!find(old, "min", CompletionKind::RoutineParameter), "PostgreSQL 16 offered bounded RANDOM parameters");
+    }
+    {
+      constexpr auto pg = Dialect::PostgreSQL;
       std::string prelude = "CREATE TEMP TABLE local_sample (sample_value integer);\n";
       for (int i = 0; i < 512; ++i)
         prelude += "SELECT sample_value FROM local_sample WHERE sample_value > 0;\n";
