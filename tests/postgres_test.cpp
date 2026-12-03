@@ -2198,6 +2198,7 @@ private slots:
         createTypedArm("set_int_owned", "INT");
         createTypedArm("set_big_owned", "BIGINT");
         run("INSERT INTO public.set_big_owned VALUES (2147483648,'b',2000.123,true,'2026-12-04 06:00Z')");
+        run("INSERT INTO public.set_big_owned VALUES (7,'other',1.250,true,'2026-12-03 06:00Z')");
         run("INSERT INTO public.set_left_owned VALUES(NULL),(NULL),(1),(1),(2),(3),(3)");
         run("INSERT INTO public.set_right_owned VALUES(NULL),(1),(2),(2),(4)");
         const auto snapshot=collectMetadata(*db,profile_,"public",token);
@@ -2277,6 +2278,36 @@ private slots:
                 QCOMPARE(rewritten.rows, original.rows);
                 QCOMPARE(rewritten.columns, original.columns);
                 QCOMPARE(rewritten.columnTypes, original.columnTypes);
+            }
+        }
+        for (const auto *operation : {"UNION", "INTERSECT", "INTERSECT ALL", "EXCEPT", "EXCEPT ALL"}) {
+            for (const auto *predicate : {"s.k>=7", "s.tag IS NULL", "s.k<=-8"}) {
+                const auto sql = "SELECT s.k FROM (" + bigArm + " " + operation + " " + smallArm +
+                    ") s(k,tag,price,active,logged_at) WHERE " + predicate + " ORDER BY 1 NULLS FIRST";
+                const auto parsed = compile(Dialect::PostgreSQL, sql, {}, &catalog, context);
+                QVERIFY2(parsed->ok(), parsed->diagnostics.empty() ? "invalid SQL" : parsed->diagnostics.front().message.c_str());
+                opt::PlannerOptions options;
+                options.heuristic.rules = {opt::HepRule::FilterSetOpTranspose};
+                const auto plan = opt::optimize(parsed->model, nullptr, options);
+                QVERIFY(plan.ok());
+                const auto selected = std::find_if(plan.rules.begin(), plan.rules.end(), [](const auto &event) {
+                    return event.rule == "HepFilterSetOpTranspose";
+                });
+                QVERIFY(selected != plan.rules.end());
+                const auto &set = plan.logical.nodes.at(selected->after);
+                QCOMPARE(set.inputs.size(), std::size_t(2));
+                const auto &filter = plan.logical.nodes.at(set.inputs.back());
+                const auto &alias = plan.logical.nodes.at(filter.inputs.front());
+                const auto &cast = plan.logical.nodes.at(alias.inputs.front());
+                QCOMPARE(cast.kind, opt::RelKind::Coerce);
+                QCOMPARE(cast.integerWidenings.size(), std::size_t(1));
+                const auto emitted = opt::generatePlanSql(plan.logical, plan.heuristicRoot);
+                QVERIFY2(emitted.ok(), emitted.diagnostics.empty() ? "no SQL" : emitted.diagnostics.front().message.c_str());
+                const auto expected = run(QString::fromStdString(sql));
+                const auto actual = run(QString::fromStdString(emitted.sql));
+                QCOMPARE(actual.rows, expected.rows);
+                QCOMPARE(actual.columns, expected.columns);
+                QCOMPARE(actual.columnTypes, expected.columnTypes);
             }
         }
         run("DROP TABLE public.set_small_owned,public.set_int_owned,public.set_big_owned");

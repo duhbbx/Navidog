@@ -1083,6 +1083,7 @@ class PlanRenderer {
     std::vector<bool> exactNumeric(n.outputs.size());
     std::vector<const SqlType *> exactScalars(n.outputs.size());
     const bool allowExactNumeric = n.setKind == SetKind::Union && !n.distinct && n.setAlgorithm == SetAlgorithm::Native;
+    const bool allowNativeScalars = n.setAlgorithm == SetAlgorithm::Native && nativePostgres(plan.program.sourceProfile());
     for (std::size_t arm=0;arm<n.inputs.size();++arm) {
       const auto child=n.inputs[arm];
       if (n.outputs.size()!=node(child).outputs.size())
@@ -1090,13 +1091,12 @@ class PlanRenderer {
       for (std::size_t i=0;i<n.outputs.size();++i) {
         const auto width=integerWidth(child,i);
         const bool exact = !width && allowExactNumeric && exactNumericUnionState(child, i);
-        const auto *scalar = !width && !exact && allowExactNumeric &&
-            nativePostgres(plan.program.sourceProfile()) ? directUnionFieldType(child, i) : nullptr;
+        const auto *scalar = !width && !exact && allowNativeScalars ? directUnionFieldType(child, i) : nullptr;
         const auto *expectedScalar = arm ? exactScalars[i] : scalar;
         if ((!width && !exact && !scalar) || (arm && exact != exactNumeric[i]) ||
             ((scalar || expectedScalar) && (!scalar || !expectedScalar || !identicalPostgresUnionTypes(*scalar, *expectedScalar))) ||
             (n.setAlgorithm != SetAlgorithm::Native && arm && width != widths[i]))
-          fail(n.origin,"relational SQL set inputs require verified integer types, matching UNION ALL columns or exact aggregate states");
+          fail(n.origin,"relational SQL set inputs require verified integer types, matching native columns or exact aggregate states");
         if (!arm) {
           widths[i] = width.value_or(0);
           exactNumeric[i] = exact;
