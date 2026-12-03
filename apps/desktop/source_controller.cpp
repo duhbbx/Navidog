@@ -35,7 +35,8 @@ void MainWindow::chooseMySqlDebugCopy(SourcePane *pane) {
     profile->addItem("请选择测试连接");
     for (const auto &p : profiles_)
         if (p.driver == navidog::DatabaseKind::MySQL && !p.readOnly && !p.http.enabled)
-            profile->addItem(p.name + " · " + p.host + ":" + QString::number(p.port), p.id);
+            profile->addItem(navidog::ui::databaseIcon(p.driver),
+                             p.name + " · " + p.host + ":" + QString::number(p.port), p.id);
     form->addRow("测试连接", profile);
     database->setMaxLength(64);
     database->setPlaceholderText("已有的测试数据库名称");

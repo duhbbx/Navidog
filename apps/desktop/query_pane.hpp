@@ -141,7 +141,12 @@ public:
         views->addStretch();auto* below=button("结果在下方","resultsBelow");auto* beside=button("结果在右侧","resultsBeside");focusEditor=button("专注编辑","focusQueryEditor");views->addWidget(below);views->addWidget(beside);views->addWidget(focusEditor);viewToolbar->setVisible(kind==navidog::WorkspaceTabKind::Query);layout->addWidget(viewToolbar);
         connect(below,&QToolButton::clicked,this,[this]{setResultsLayout(false);});connect(beside,&QToolButton::clicked,this,[this]{setResultsLayout(true);});connect(focusEditor,&QToolButton::clicked,this,[this]{setEditorFocus(!editorFocus);});
         auto* toolbar=new QWidget;toolbar->setObjectName("queryToolbar");toolbar->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Fixed);auto* tools=new QHBoxLayout(toolbar);tools->setContentsMargins(8,3,8,3);tools->setSpacing(7);
-        connection=new navidog::ui::Select;connection->setObjectName("activeConnection");connection->setMinimumWidth(180);for(const auto& p:profiles)connection->addItem(p.name,p.id);tools->addWidget(connection);
+        connection = new navidog::ui::Select;
+        connection->setObjectName("activeConnection");
+        connection->setMinimumWidth(180);
+        for (const auto &profile : profiles)
+            connection->addItem(navidog::ui::databaseIcon(profile.driver), profile.name, profile.id);
+        tools->addWidget(connection);
         databaseContext=new navidog::ui::ContextSelect;databaseContext->setObjectName("queryDatabase");databaseContext->setAccessibleName("数据库");databaseContext->setEditable(true);databaseContext->setMinimumWidth(130);databaseContext->setMaximumWidth(300);tools->addWidget(databaseContext);
         schemaContext=new navidog::ui::ContextSelect;schemaContext->setObjectName("querySchema");schemaContext->setAccessibleName("Schema");schemaContext->setEditable(true);schemaContext->setMinimumWidth(120);schemaContext->setMaximumWidth(260);tools->addWidget(schemaContext);
         run=button(kind==navidog::WorkspaceTabKind::Preview?"刷新数据":kind==navidog::WorkspaceTabKind::Definition?"读取定义":"▶ 运行","runQuery");tools->addWidget(run);

@@ -1257,6 +1257,15 @@ NavigationPane::addCatalogItem(QTreeWidgetItem *parent, const QString &id,
         item->setData(0, MutedIconRole, true);
     if (node.kind == "column")
         return item;
+    if (node.kind == "database") {
+        auto *connection = parent;
+        while (connection && !isConnectionRow(connection))
+            connection = connection->parent();
+        if (connection) {
+            item->setIcon(0, connection->icon(0));
+            return item;
+        }
+    }
     if (QStringList{"connection", "database",  "schema",     "table",
                     "tables",     "view",      "views", "materializedView", "materializedViews", "redisKeys", "redisKey", "mongoCollection",
                     "index",      "indexes",   "foreignKey", "foreignKeys",
@@ -1979,7 +1988,9 @@ void NavigationPane::searchCachedObjects() {
                     context << match.parent;
                 auto *item = new QTreeWidgetItem(group, {context.isEmpty() ? match.name :
                     match.name + "  ·  " + context.join('.')});
-                if (match.kind != "column")
+                if (match.kind == "database")
+                    item->setIcon(0, connection->icon(0));
+                else if (match.kind != "column")
                     item->setIcon(0, navidog::ui::objectIcon(match.kind));
                 item->setData(0, ProfileRole, entry.first);
                 item->setToolTip(0, (context << match.name).join('.') +

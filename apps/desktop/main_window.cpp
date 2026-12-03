@@ -854,8 +854,9 @@ void MainWindow::syncConnections() {
         if (auto *pane = dynamic_cast<QueryPane *>(tabs_->widget(i))) {
             QSignalBlocker blocker(pane->connection);
             pane->connection->clear();
-            for (auto p : profiles_)
-                pane->connection->addItem(p.name, p.id);
+            for (const auto &profile : profiles_)
+                pane->connection->addItem(navidog::ui::databaseIcon(profile.driver),
+                                          profile.name, profile.id);
             pane->connection->setCurrentIndex(
                 pane->connection->findData(pane->profileId));
         }

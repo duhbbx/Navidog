@@ -1464,6 +1464,8 @@ private slots:
             return darkness;
         };
 
+        const auto sqliteIcon = QIcon(":/database-icons/sqlite.png").pixmap(16, 16).toImage();
+        QCOMPARE(connection->icon(0).pixmap(16, 16).toImage(), sqliteIcon);
         const auto connectionIcon = connection->icon(0).cacheKey();
         const auto closedConnection = paintIcon(connection);
         navigation->openConnection(connection);
@@ -1475,6 +1477,7 @@ private slots:
         QVERIFY(contrast(closedConnection) < contrast(openConnection));
 
         auto *database = connection->child(0);
+        QCOMPARE(database->icon(0).pixmap(16, 16).toImage(), sqliteIcon);
         const auto databaseIcon = database->icon(0).cacheKey();
         const auto closedDatabase = paintIcon(database);
         navigation->openDatabase(database);
@@ -3592,6 +3595,14 @@ a
         auto* newPane=dynamic_cast<QueryPane*>(tabs->currentWidget());
         QVERIFY(newPane);QCOMPARE(newPane->profileId,pg.id);QCOMPARE(newPane->database,QString("owned_db"));
         QCOMPARE(newPane->schema,QString("Odd Schema"));QVERIFY(newPane->schemaContext->isEnabled());
+        auto *connections = newPane->connection;
+        QCOMPARE(connections->currentData().toString(), pg.id);
+        QCOMPARE(connections->itemIcon(connections->currentIndex()).pixmap(16, 16).toImage(),
+                 QIcon(":/database-icons/postgres.png").pixmap(16, 16).toImage());
+        const auto demoIndex = connections->findData("harbor-demo");
+        QVERIFY(demoIndex >= 0);
+        QCOMPARE(connections->itemIcon(demoIndex).pixmap(16, 16).toImage(),
+                 QIcon(":/database-icons/sqlite.png").pixmap(16, 16).toImage());
         QTest::mouseClick(window.findChild<QToolButton*>("browse_queries"),Qt::LeftButton);
         QCOMPARE(tabs->count(),initialCount+2);
         auto* library=dynamic_cast<WorkspacePane*>(tabs->currentWidget());QVERIFY(library);
