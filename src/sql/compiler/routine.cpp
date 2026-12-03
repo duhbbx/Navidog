@@ -5202,7 +5202,14 @@ RoutineDefinition routineSignature(const RoutineAst &ast) {
     const bool hasDefault = parameter.initializer.end > parameter.initializer.begin;
     if (!hasDefault) ++result.minArguments;
     ++result.maxArguments;
-    parameters->push_back({parameter.name, hasDefault, false});
+    auto &formal = parameters->emplace_back(RoutineFormalParameter{parameter.name, hasDefault, false});
+    const auto &type = parameter.type.name;
+    if (ast.oracleSqlMacro && parameter.type.anchor == TypeAnchor::None &&
+        (type.size() == 2 || (type.size() == 3 && type.front() == "SYS")) &&
+        type[type.size()-2] == "DBMS_TF") {
+      if (type.back() == "TABLE_T") formal.oracleMacroOperand = OracleMacroOperandKind::Relation;
+      if (type.back() == "COLUMNS_T") formal.oracleMacroOperand = OracleMacroOperandKind::ColumnNames;
+    }
   }
   result.parameters = std::move(parameters);
   return result;

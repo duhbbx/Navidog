@@ -266,10 +266,14 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         "IN('FUNCTION','PROCEDURE') GROUP BY "
         "p.owner,p.object_name,o.object_type,p.object_id,p.subprogram_id ORDER "
         "BY p.object_name";
+    const QString oracleParameterType = p.driver == DatabaseKind::Oracle ?
+        "CASE WHEN a.type_owner IN('SYS','PUBLIC') AND a.type_name='DBMS_TF' AND "
+        "a.type_subname IN('TABLE_T','COLUMNS_T') THEN 'DBMS_TF.'||a.type_subname ELSE a.data_type END" :
+        "a.data_type";
     parameters =
         "SELECT "
         "p.owner,p.object_name,LOWER(o.object_type),TO_CHAR(p.object_id)||':'||"
-        "p.subprogram_id,a.position,a.argument_name,a.data_type,a.in_out,CASE "
+        "p.subprogram_id,a.position,a.argument_name," + oracleParameterType + ",a.in_out,CASE "
         "WHEN a.in_out IN('IN','IN/OUT') THEN 1 ELSE 0 END,CASE WHEN "
         "a.defaulted='Y' THEN 1 ELSE 0 END,0 FROM all_procedures p JOIN "
         "all_objects o ON o.object_id=p.object_id JOIN "
@@ -296,7 +300,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         "ORDER BY p.object_name,p.procedure_name,p.subprogram_id";
     oraclePackageParameters =
         "SELECT p.owner,TO_CHAR(p.object_id)||':'||p.subprogram_id,"
-        "a.position,a.argument_name,a.data_type,a.in_out,"
+        "a.position,a.argument_name," + oracleParameterType + ",a.in_out,"
         "CASE WHEN a.in_out IN('IN','IN/OUT') THEN 1 ELSE 0 END,"
         "CASE WHEN a.defaulted='Y' THEN 1 ELSE 0 END "
         "FROM all_procedures p JOIN all_arguments a ON a.owner=p.owner "

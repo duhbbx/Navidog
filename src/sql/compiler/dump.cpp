@@ -3602,6 +3602,10 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       if (e.oracleMacroExpansion)
         out << ",\"oracleMacroExpansion\":"
             << json(*e.oracleMacroExpansion == OracleSqlMacroKind::Table ? "table" : "scalar");
+      if (e.oracleMacroOperand) {
+        out << ",\"oracleMacroOperand\":"
+            << json(e.oracleMacroOperand->kind == OracleMacroOperandKind::Relation ? "relation" : "columnNames");
+      }
       out << ",\"type\":" << int(e.type) << ",\"sqlType\":" << e.sqlType << ",\"origin\":";
       range(out, e.origin);
       out << ",\"query\":" << e.query

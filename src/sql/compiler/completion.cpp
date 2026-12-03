@@ -158,6 +158,9 @@ class Completer {
   NameCompletionProbe nameSite{0};
   bool quotedPrefix = false, parameterPrefix = false, routineHeader = false,castTypeSlot=false;
   bool rowSourceArgument = false, sqlServerOutput = false, sqlServerSerializationList = false;
+  OracleMacroOperandKind oracleMacroOperand = OracleMacroOperandKind::Scalar;
+  bool oracleMacroColumnList = false;
+  std::vector<const TableDefinition *> oracleMacroInputTables;
   bool postgresMergeReturning = false, privilegeRelation = false;
   bool expressionSlot = false;
   std::size_t unpivotInputClosings = 0;
@@ -1485,7 +1488,7 @@ class Completer {
       replacementToken = "'" + marker + "'" + replacementToken.substr(marker.size());
     }
     replacementToken += duckDbWildcardRecovery();
-    if (rowFunctionArgumentNeedsClose()) replacementToken += ")";
+    replacementToken.append(rowFunctionArgumentClosings(), ')');
     auto patched = source;
     patched.replace(result.replacement.begin,
                     result.replacement.end - result.replacement.begin, replacementToken);
@@ -1647,6 +1650,7 @@ class Completer {
     if (chosen && program != ordinary)
       routineQueryContext = &chosen->context;
     const auto at = program == ordinary ? localBegin : result.replacement.begin;
+    if (dialect==Dialect::Oracle && chosen) findOracleMacroOperand(*chosen, at);
     if (dialect==Dialect::SQLServer && chosen) {
       const auto covers=[&](const auto &projection) {
         const auto &range=chosen->expressions.at(projection.expression).origin;
@@ -1793,12 +1797,13 @@ class Completer {
     if (visible.empty() && !rowSourceArgument && !joinScope)
       partialScope();
   }
-  bool rowFunctionArgumentNeedsClose() {
-    if ((dialect != Dialect::SQLServer && dialect != Dialect::PostgreSQL && dialect != Dialect::SQLite) ||
-        before.size() < 3) return false;
+  std::size_t rowFunctionArgumentClosings() {
+    if ((dialect != Dialect::SQLServer && dialect != Dialect::PostgreSQL && dialect != Dialect::SQLite &&
+         dialect != Dialect::Oracle) ||
+        before.size() < 3) return 0;
     const auto next = nextCompletionToken();
-    if (next != tokens.end() && next->kind != TokenKind::End && !isSymbol(*next, ";")) return false;
-    std::size_t closed = 0;
+    if (next != tokens.end() && next->kind != TokenKind::End && !isSymbol(*next, ";")) return 0;
+    std::size_t closed = 0, arguments = 1;
     for (auto index = before.size(); index > 2; --index) {
       stop();
       const auto &token = before[index - 1];
@@ -1810,18 +1815,92 @@ class Completer {
         }
         auto name = index - 2;
         if (!ident(before[name]) || (dialect == Dialect::SQLite && !sqliteJsonWalkKind(before[name].value)))
-          return false;
+          return 0;
+        if (dialect == Dialect::Oracle && wordAt(before, name, "COLUMNS")) {
+          ++arguments;
+          continue;
+        }
         while (name >= 2 && isSymbol(before[name - 1], ".") && ident(before[name - 2]))
           name -= 2;
-        if (!name) return false;
-        if (dialect == Dialect::SQLite && isSymbol(before[name - 1], ",")) return true;
-        if (before[name - 1].kind != TokenKind::Word) return false;
+        if (!name) return 0;
+        if ((dialect == Dialect::SQLite || dialect == Dialect::Oracle) && isSymbol(before[name - 1], ","))
+          return arguments;
+        if (before[name - 1].kind != TokenKind::Word) return 0;
         const auto lead = fold(before[name - 1].value);
-        return lead == "FROM" || lead == "JOIN" ||
-            (dialect == Dialect::SQLServer ? lead == "APPLY" : lead == "LATERAL" || lead == "USING");
+        if (lead == "FROM" || lead == "JOIN" ||
+            ((dialect == Dialect::SQLServer || dialect == Dialect::Oracle) && lead=="APPLY") ||
+            (dialect != Dialect::SQLServer && (lead == "LATERAL" || lead == "USING")))
+          return arguments;
+        return 0;
       } else if (isSymbol(token, ";")) break;
     }
-    return false;
+    return 0;
+  }
+  const ModelExpression &oracleMacroActual(const ModelStatement &query, ExprId id) const {
+    const auto &argument=query.expressions.at(id);
+    return argument.kind==ExprKind::NamedArgument ? query.expressions.at(argument.operands.front()) : argument;
+  }
+  void findOracleMacroOperand(const ModelStatement &query, std::size_t at) {
+    for (const auto &call : query.expressions) {
+      stop();
+      if (!call.oracleMacroExpansion || call.origin.begin>at || at>=call.origin.end) continue;
+      for (const auto id : call.operands) {
+        const auto &operand=oracleMacroActual(query,id);
+        if (!operand.oracleMacroOperand || operand.origin.begin>at || at>=operand.origin.end) continue;
+        oracleMacroOperand=operand.oracleMacroOperand->kind;
+        if (oracleMacroOperand==OracleMacroOperandKind::ColumnNames && operand.kind==ExprKind::Call) {
+          oracleMacroColumnList=std::any_of(operand.operands.begin(),operand.operands.end(), [&](auto column) {
+            const auto range=query.expressions.at(column).origin;
+            return range.begin<=at && at<range.end;
+          });
+          for (const auto arg : call.operands) {
+            const auto &descriptor=oracleMacroActual(query,arg).oracleMacroOperand;
+            if (descriptor && descriptor->relation) oracleMacroInputTables.push_back(descriptor->relation.get());
+          }
+        }
+        return;
+      }
+    }
+  }
+  bool oracleMacroOperandGrammar() {
+    if (dialect==Dialect::Oracle && oracleMacroOperand==OracleMacroOperandKind::Scalar && catalog &&
+        nameSite.callArgument && !nameSite.callArgument->procedure &&
+        !nameSite.callArgument->associationPresent && nameSite.callArgument->precedingNames.empty()) {
+      const auto &site=*nameSite.callArgument;
+      const auto &context=routineQueryContext ? *routineQueryContext : names;
+      if (context.environment==SemanticEnvironment::Sql) {
+        const auto candidates=catalog->findRoutines(context,site.routine,false);
+        if (candidates.size()==1 && candidates.front().oracleSqlMacro && candidates.front().parameters &&
+            site.index<candidates.front().parameters->size() &&
+            featureStatus(dialect,options.language,oracleMacroFeature(*candidates.front().oracleSqlMacro))==FeatureStatus::Available)
+          oracleMacroOperand=candidates.front().parameters->at(site.index).oracleMacroOperand;
+      }
+    }
+    if (oracleMacroOperand==OracleMacroOperandKind::Scalar) return false;
+    if (oracleMacroOperand==OracleMacroOperandKind::Relation) {
+      namedCallArgumentGrammar();
+      expect=Expect::Relation;
+      return true;
+    }
+    expect=Expect::FixedKeywords;
+    if (oracleMacroColumnList) {
+      if (!qualifier.empty()) return true;
+      std::size_t count=0;
+      for (const auto *table : oracleMacroInputTables)
+        for (const auto &column : table->columns) {
+          stop();
+          if (++count>options.maxCatalogEntries) {
+            result.truncated=true;
+            return true;
+          }
+          add(column.name, spelling(column.name, quotedPrefix), "macro table column", CompletionKind::Column, 150);
+        }
+    } else if (qualifier.empty() && !quotedPrefix && !parameterPrefix) {
+      const auto next=nextCompletionToken();
+      const bool opened=next!=tokens.end() && isSymbol(*next,"(");
+      add("COLUMNS", opened ? "COLUMNS" : "COLUMNS()", "SQL macro column names", CompletionKind::Snippet, 155, opened ? 7 : 8);
+    }
+    return true;
   }
   void partialScope() {
     std::vector<std::size_t> levels(tokens.size());
@@ -7826,6 +7905,7 @@ class Completer {
         return;
       }
     }
+    if (oracleMacroOperandGrammar()) return;
     if (rowSourceArgument) {
       namedCallArgumentGrammar();
       return;

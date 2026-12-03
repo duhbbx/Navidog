@@ -6922,7 +6922,8 @@ private:
                             SourceRange origin, ModelExpression *call = nullptr,
                             const std::vector<std::string_view> &named = {},
                             bool executedModule = false, ModelSelect *owner = nullptr,
-                            bool rowSource = false) {
+                            bool rowSource = false,
+                            std::shared_ptr<const std::vector<RoutineFormalParameter>> *macroFormals = nullptr) {
     const auto scalarModule = [&](const RoutineDefinition &routine) {
       return executedModule && !routine.procedure &&
           (routine.kind == RoutineKind::Scalar || routine.kind == RoutineKind::Unknown);
@@ -6952,6 +6953,8 @@ private:
       }
       if(call) {
         if (macro) call->oracleMacroExpansion = macro;
+        if (macroFormals)
+          *macroFormals = macro && !matched ? routine.parameters : nullptr;
         const auto kind = macro == OracleSqlMacroKind::Table ? RoutineKind::TableFunction :
             routine.procedure ? RoutineKind::Procedure : routine.kind;
         if(!matched) {
@@ -7110,6 +7113,87 @@ private:
                "ambiguous output alias");
     return matches > 0;
   }
+  std::shared_ptr<const TableDefinition> bindOracleMacroRelation(const ModelExpression &operand, const Ctes &ctes) {
+    if (operand.name.size() == 1) {
+      const auto cte = ctes.find(operand.name.front());
+      if (cte != ctes.end()) {
+        if (cte->second.query && cte->second.hasRows) return cte->second.table;
+        c.report(DiagnosticCode::InvalidQueryShape, operand.origin,
+                 "SQL macro table descriptor requires a visible CTE that returns rows");
+        return {};
+      }
+    }
+    if (!catalog) return {};
+    if (const auto *script = dynamic_cast<const ScriptContext *>(catalog)) {
+      auto resolved = script->resolveOracleRelation(names, operand.name);
+      if (resolved.table) {
+        chargeColumns(resolved.table->columns.size());
+        return std::make_shared<const TableDefinition>(std::move(*resolved.table));
+      }
+      using Resolution = OracleSynonymResolution;
+      if (resolved.synonym == Resolution::Resolved || resolved.synonym == Resolution::Provisional ||
+          resolved.synonym == Resolution::Unresolved || resolved.synonym == Resolution::Remote) return {};
+      if (resolved.synonym == Resolution::Broken || resolved.synonym == Resolution::Cycle ||
+          resolved.synonym == Resolution::DepthLimit) {
+        c.report(DiagnosticCode::UnknownTable, operand.origin, "cannot resolve synonym used as a SQL macro table descriptor");
+        return {};
+      }
+    } else if (auto definition = catalog->findTable(names, operand.name)) {
+      chargeColumns(definition->columns.size());
+      return std::make_shared<const TableDefinition>(std::move(*definition));
+    }
+    if (catalog->tableLookupComplete(names, operand.name))
+      c.report(DiagnosticCode::UnknownTable, operand.origin, "table not found for SQL macro table descriptor");
+    return {};
+  }
+  void bindOracleMacroOperands(ModelSelect &query, const ModelExpression &call,
+                               const std::vector<RoutineFormalParameter> &formals, const Ctes &ctes) {
+    using Kind = OracleMacroOperandKind;
+    if (std::none_of(formals.begin(), formals.end(), [](const auto &formal) {
+          return formal.oracleMacroOperand != Kind::Scalar;
+        })) return;
+    std::unordered_map<std::string_view, std::size_t> byName;
+    for (std::size_t i = 0; i < call.operands.size(); ++i) {
+      checkStop(c);
+      const auto &argument = query.expressions.at(call.operands[i]);
+      const bool named = argument.kind == ExprKind::NamedArgument;
+      auto position = i;
+      if (named) {
+        if (byName.empty())
+          for (std::size_t index = 0; index < formals.size(); ++index)
+            byName.emplace(formals[index].name, index);
+        const auto found = byName.find(argument.name.front());
+        if (found == byName.end()) continue;
+        position = found->second;
+      }
+      if (position >= formals.size()) continue;
+      auto &operand = named ? query.expressions.at(argument.operands.front()) : query.expressions.at(call.operands[i]);
+      const auto kind = formals[position].oracleMacroOperand;
+      if (kind == Kind::Relation) {
+        if (operand.kind != ExprKind::Name || operand.name.empty() || operand.name.size() > 2) {
+          c.report(DiagnosticCode::InvalidQueryShape, operand.origin,
+                   "DBMS_TF.TABLE_T requires a table, view, synonym or CTE name");
+          continue;
+        }
+        operand.oracleMacroOperand = std::make_shared<const OracleMacroOperand>(
+            OracleMacroOperand{kind, bindOracleMacroRelation(operand, ctes)});
+      } else if (kind == Kind::ColumnNames) {
+        // The macro decides how to use these names. The native database allows
+        // descriptors to contain names absent from a particular input table.
+        operand.oracleMacroOperand = std::make_shared<const OracleMacroOperand>(OracleMacroOperand{kind, {}});
+        const bool valid = operand.kind == ExprKind::Call && operand.name.size() == 1 &&
+            operand.name.front() == "COLUMNS" && (operand.nameQuoted.empty() || !operand.nameQuoted.front()) &&
+            !operand.operands.empty() && !operand.distinct && !operand.withinGroup &&
+            std::all_of(operand.operands.begin(), operand.operands.end(), [&](auto id) {
+              const auto &name = query.expressions.at(id);
+              return name.kind == ExprKind::Name && name.name.size() == 1;
+            });
+        if (!valid)
+          c.report(DiagnosticCode::InvalidQueryShape, operand.origin,
+                   "DBMS_TF.COLUMNS_T requires COLUMNS with one or more unqualified identifiers");
+      }
+    }
+  }
   bool bindSqliteBooleanName(ModelSelect &m, ModelExpression &e, const Visible &visible,
                              const Frames &outer, const std::shared_ptr<const Shape> &shape) {
     if (c.dialect != Dialect::SQLite || e.kind != ExprKind::Boolean)
@@ -7159,6 +7243,7 @@ private:
       auto id = work.back();
       work.pop_back();
       auto &e = m.expressions[id];
+      if (e.oracleMacroOperand) continue;
       if (outputAlias && nestedAliases &&
           bindAlias(m, e, visible, shape, inputFirst, groupInputOnly))
         continue;
@@ -7212,8 +7297,11 @@ private:
         e.routineResolved = true;
       } else if (e.kind == ExprKind::Call && e.value != "KEYWORD" && !e.openGaussIncomingValue &&
                  !e.oracleListAgg && !e.mysqlGroupConcat && !e.duckDbColumns) {
+        std::shared_ptr<const std::vector<RoutineFormalParameter>> macroFormals;
         e.type = validateRoutine(e.name, e.argumentCount(), false, e.origin, &e, namedActuals(m, e.operands),
-                                 false, &m, rowSourceCall && id == root);
+                                 false, &m, rowSourceCall && id == root,
+                                 c.dialect == Dialect::Oracle ? &macroFormals : nullptr);
+        if (macroFormals) bindOracleMacroOperands(m, e, *macroFormals, ctes);
       }
       // VACUUM's own expression scope has no source tables. Preserve SQLite's
       // optional double-quoted string fallback without changing its spelling.

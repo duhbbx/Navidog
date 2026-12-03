@@ -166,6 +166,42 @@ void openGaussUpsert() {
   const auto invalid = convertSql(dialect, dialect, conflict, conversion);
   CHECK(!invalid.ok() && invalid.diagnostics.front().code == DiagnosticCode::UnsupportedVersion);
 }
+void oracleSqlMacroDescriptors() {
+  constexpr auto dialect = Dialect::Oracle;
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"app", "APP", "METRICS", {{"ID", ValueType::Integer}}});
+  const NameResolutionContext names{"app", "APP", dialect};
+  ScriptContext script(dialect, &catalog, names);
+  const auto macro = compileRoutine(dialect,
+      "CREATE FUNCTION select_rows(p_rows DBMS_TF.TABLE_T, p_attrs DBMS_TF.COLUMNS_T) "
+      "RETURN VARCHAR2 SQL_MACRO(TABLE) AS BEGIN RETURN 'SELECT * FROM p_rows'; END;");
+  CHECK(macro.ok());
+  CHECK(!script.observe(macro));
+  const auto run = [&](const std::string &sql) { return compile(dialect, sql, {}, &script, names); };
+  const auto cte = run("WITH s AS (SELECT 7 id FROM sys.dual) "
+      "SELECT id FROM select_rows(p_attrs=>COLUMNS(id,unused), p_rows=>s)");
+  success(*cte);
+  const auto &root = cte->model.at(cte->model.roots.front()-1);
+  const auto &call = root.expressions.at(root.tables.front().oracleRowSource->syntax.value);
+  const auto &columns = root.expressions.at(root.expressions.at(call.operands.at(0)).operands.front());
+  const auto &relation = root.expressions.at(root.expressions.at(call.operands.at(1)).operands.front());
+  CHECK(columns.oracleMacroOperand && columns.oracleMacroOperand->kind == OracleMacroOperandKind::ColumnNames);
+  CHECK(relation.oracleMacroOperand && relation.oracleMacroOperand->relation &&
+        relation.oracleMacroOperand->relation->columns.front().name == "ID");
+  const auto generated = generateSql(cte->model, dialect);
+  CHECK(generated.ok() && generated.sql.find("COLUMNS(") != std::string::npos);
+  success(*run(generated.sql));
+  const auto converted = convertSql(dialect, dialect,
+      "CREATE FUNCTION select_rows(p_rows DBMS_TF.TABLE_T, p_attrs DBMS_TF.COLUMNS_T) "
+      "RETURN VARCHAR2 SQL_MACRO(TABLE) AS BEGIN RETURN 'SELECT * FROM p_rows'; END;\n/\n"
+      "WITH s AS (SELECT 7 id FROM dual) SELECT id FROM select_rows(s,COLUMNS(id,unused));");
+  CHECK(converted.ok());
+  success(*run("SELECT id FROM select_rows(APP.METRICS,COLUMNS(id))"));
+  CHECK(has(*run("SELECT id FROM select_rows('APP.METRICS',COLUMNS(id))"), DiagnosticCode::InvalidQueryShape));
+  CHECK(has(*run("SELECT id FROM select_rows(METRICS,COLUMNS(METRICS.id))"), DiagnosticCode::InvalidQueryShape));
+  CHECK(has(*run("SELECT id FROM select_rows(METRICS,COLUMNS())"), DiagnosticCode::InvalidQueryShape));
+  CHECK(has(*run("SELECT id FROM select_rows(METRICS,1)"), DiagnosticCode::InvalidQueryShape));
+}
 void mariaDbReturning() {
   constexpr auto maria = Dialect::MariaDB;
   MemoryCatalog catalog;
@@ -7842,6 +7878,7 @@ int main() {
       {"Dialect feature policies and owning model profile", dialectFeatureProfiles},
       {"openGauss mode preserves native arithmetic and empty-string semantics", openGaussProfileAndCompatibility},
       {"openGauss upsert binds incoming values and guards mode and version", openGaussUpsert},
+      {"Oracle SQL macros bind table and column-name descriptors", oracleSqlMacroDescriptors},
       {"openGauss database creation carries a typed compatibility option", openGaussDatabaseProperties},
       {"SQL Server structured JSON constructors and result types",sqlServerJsonConstructors},
       {"SQL Server structured CONVERT/TRY conversions and type binding",sqlServerConversions},

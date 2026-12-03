@@ -3187,6 +3187,7 @@ struct ExternalSymbol {
 };
 enum class RoutineKind { Unknown, Scalar, Aggregate, Window, Procedure, TableFunction, TriggerFunction, EventTriggerFunction };
 enum class OracleSqlMacroKind { Table, Scalar };
+enum class OracleMacroOperandKind { Scalar, Relation, ColumnNames };
 enum class FunctionVolatility { Unknown, Immutable, Stable, Volatile };
 struct RoutineFormalParameter {
   std::string name;
@@ -3195,6 +3196,7 @@ struct RoutineFormalParameter {
   std::string typeName = {};
   bool outputOnly = false;
   bool notNull = false;
+  OracleMacroOperandKind oracleMacroOperand = OracleMacroOperandKind::Scalar;
 };
 struct RoutineDefinition {
   std::string database, schema, name;
@@ -3376,6 +3378,11 @@ struct RowBinding {
   QueryId scope = 0;
 };
 // Owning, dialect-neutral model: no references into parser/AST/source storage.
+struct OracleMacroOperand {
+  OracleMacroOperandKind kind;
+  // A descriptor names a catalog relation or CTE independently of SQL column scope.
+  std::shared_ptr<const TableDefinition> relation;
+};
 struct ModelExpression {
   ExprKind kind = ExprKind::Null;
   SourceRange origin;
@@ -3410,6 +3417,7 @@ struct ModelExpression {
   // Resolved source routine facts. Unknown is not synonymous with scalar.
   bool routineResolved = false;
   std::optional<OracleSqlMacroKind> oracleMacroExpansion;
+  std::shared_ptr<const OracleMacroOperand> oracleMacroOperand;
   std::shared_ptr<const SqlType> routineType = {};
   RoutineKind routineKind = RoutineKind::Unknown;
   FunctionVolatility routineVolatility = FunctionVolatility::Unknown;

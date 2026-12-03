@@ -1963,6 +1963,7 @@ class Inference {
       type = child(0);
       break;
     case ExprKind::Call: {
+      if (e.oracleMacroOperand) break;
       if (e.openGaussIncomingValue) {
         type = child(0);
         break;

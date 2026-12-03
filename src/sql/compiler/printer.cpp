@@ -1060,6 +1060,15 @@ class Printer {
       case ExprKind::Call: {
         if (e.name.empty())
           fail("call has no name", DiagnosticCode::InvalidQueryShape);
+        if (e.oracleMacroOperand && e.oracleMacroOperand->kind == OracleMacroOperandKind::ColumnNames) {
+          if (!oracle() || program.sourceDialect != Dialect::Oracle || program.sourceExtension != targetExtension ||
+              e.operands.empty())
+            fail("COLUMNS requires native Oracle SQL macro operand semantics");
+          put("COLUMNS(");
+          text(")");
+          operands(e);
+          break;
+        }
         if (e.openGaussIncomingValue) {
           if (targetExtension != SqlExtension::OpenGauss || program.sourceExtension != targetExtension ||
               e.operands.size() != 1 || expression(q, e.operands.front()).kind != ExprKind::Name)

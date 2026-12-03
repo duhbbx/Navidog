@@ -3286,7 +3286,16 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
           shift(result.diagnostics, begin);
           break;
         }
-        auto verified = compile(target, emitted.sql, targetLanguage, nullptr, std::move(targetNames));
+        const bool verifyOracleMacros = source == Dialect::Oracle && source == target &&
+            options.language.extension == SqlExtension::None && targetLanguage.extension == SqlExtension::None &&
+            options.qualifiers.empty() && std::any_of(program.queries.begin(), program.queries.end(), [](const auto &query) {
+              return std::any_of(query.expressions.begin(), query.expressions.end(), [](const auto &expression) {
+                return expression.oracleMacroExpansion.has_value();
+              });
+            });
+        if (verifyOracleMacros) targetNames = context.namesAtStatement(options.names);
+        auto verified = compile(target, emitted.sql, targetLanguage, verifyOracleMacros ? &context : nullptr,
+                                std::move(targetNames));
         if (!verified->ok()) {
           result.diagnostics = verified->diagnostics;
           for (auto &d : result.diagnostics) {

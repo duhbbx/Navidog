@@ -525,9 +525,13 @@ MetadataCatalog::findRoutines(const sql::compiler::NameResolutionContext &ctx,
           auto name = column->name.toStdString();
           if (driver == DatabaseKind::SQLServer && !name.empty() && name.front() == '@')
             name.erase(0, 1);
-          formals->push_back({std::move(name), hasDefault, column->variadic,
+          auto &formal = formals->emplace_back(RoutineFormalParameter{std::move(name), hasDefault, column->variadic,
                               driver != DatabaseKind::SQLServer || hasDefault,
                               column->type.toStdString(), !column->input});
+          if (routine.oracleSqlMacro) {
+            if (formal.typeName == "DBMS_TF.TABLE_T") formal.oracleMacroOperand = OracleMacroOperandKind::Relation;
+            if (formal.typeName == "DBMS_TF.COLUMNS_T") formal.oracleMacroOperand = OracleMacroOperandKind::ColumnNames;
+          }
         }
         if (formals->size() == routine.maxArguments && (!usesNativePostgres(driver) || defaults == 0)) {
           std::reverse(formals->begin(), formals->end());

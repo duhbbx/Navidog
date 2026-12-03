@@ -119,6 +119,30 @@ int main() {
                   "REPORTS_FOR", CompletionKind::Function), "Oracle table macro was offered as a scalar expression");
       expect(complete(oracle, "SELECT * FROM (SELECT 1 AS region FROM dual) d, reports_for(d.re|) r"),
              "REGION", CompletionKind::Column);
+      MemoryCatalog descriptors;
+      descriptors.tables.push_back({"app", "APP", "SALES", {{"NET_TOTAL", ValueType::Integer}}});
+      descriptors.routines.push_back({"app", "APP", "PROJECT_INPUT", 2, 2, false, false});
+      auto &project = descriptors.routines.back();
+      project.oracleSqlMacro = OracleSqlMacroKind::Table;
+      const auto formals = std::make_shared<std::vector<RoutineFormalParameter>>();
+      formals->push_back({"INPUT_ROWS"});
+      formals->push_back({"ATTRS"});
+      formals->at(0).oracleMacroOperand = OracleMacroOperandKind::Relation;
+      formals->at(1).oracleMacroOperand = OracleMacroOperandKind::ColumnNames;
+      project.parameters = formals;
+      expect(complete(oracle, "SELECT * FROM project_input(sa|,COLUMNS(net_total))", &descriptors, "APP"),
+             "SALES", CompletionKind::Table);
+      expect(complete(oracle, "SELECT * FROM project_input(sa|", &descriptors, "APP"),
+             "SALES", CompletionKind::Table);
+      expect(complete(oracle, "SELECT * FROM project_input(SALES,col|)", &descriptors, "APP"),
+             "COLUMNS", CompletionKind::Snippet);
+      expect(complete(oracle, "SELECT * FROM project_input(SALES,COLUMNS(net|))", &descriptors, "APP"),
+             "NET_TOTAL", CompletionKind::Column);
+      expect(complete(oracle, "SELECT * FROM project_input(SALES,COLUMNS(net|", &descriptors, "APP"),
+             "NET_TOTAL", CompletionKind::Column);
+      expect(complete(oracle, "WITH dataset AS (SELECT 42 AS sample_score FROM dual) "
+             "SELECT * FROM project_input(attrs=>COLUMNS(sample_|),input_rows=>dataset)", &descriptors, "APP"),
+             "SAMPLE_SCORE", CompletionKind::Column);
     }
     {
       constexpr auto mysql = Dialect::MySQL;

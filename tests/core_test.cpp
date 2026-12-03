@@ -1481,7 +1481,8 @@ private slots:
       snapshot.verified = snapshot.routinesComplete = true;
       snapshot.refreshedMs = QDateTime::currentMSecsSinceEpoch();
       snapshot.objects = {
-          {"standalone", "function", "FREEPDB1", "APP", "REGION_IDS", "VARCHAR2"},
+          {"standalone", "function", "FREEPDB1", "APP", "REGION_IDS", "VARCHAR2",
+            {{"R", "DBMS_TF.TABLE_T", "IN", 1}, {"C", "DBMS_TF.COLUMNS_T", "IN", 2}}, 2, 2},
           {"member", "package_function", "FREEPDB1", "APP", "SCORE", "VARCHAR2",
             {{"P", "NUMBER", "IN", 1}}, 1, 1}};
       snapshot.objects[0].oracleSqlMacro = OracleSqlMacroKind::Table;
@@ -1498,13 +1499,15 @@ private slots:
       const MetadataCatalog catalog(verified);
       const auto table = catalog.findRoutines(names, {"REGION_IDS"}, false);
       QVERIFY(table.size() == 1 && table.front().oracleSqlMacro == OracleSqlMacroKind::Table);
+      QVERIFY(table.front().parameters && table.front().parameters->at(0).oracleMacroOperand == OracleMacroOperandKind::Relation);
+      QCOMPARE(table.front().parameters->at(1).oracleMacroOperand, OracleMacroOperandKind::ColumnNames);
       const auto scalar = catalog.findRoutines(names, {"REPORTING", "SCORE"}, false);
       QVERIFY(scalar.size() == 1 && scalar.front().oracleSqlMacro == OracleSqlMacroKind::Scalar);
-      const auto query = compile(Dialect::Oracle, "SELECT id FROM region_ids()", {}, &catalog, names);
+      const auto query = compile(Dialect::Oracle, "SELECT dummy FROM region_ids(sys.dual,COLUMNS(dummy))", {}, &catalog, names);
       QVERIFY(query->ok());
       const auto &row = query->model.queries.back().tables.front();
       QVERIFY(row.oracleRowSource && !row.definition->arityKnown);
-      QVERIFY(!compile(Dialect::Oracle, "SELECT region_ids() FROM dual", {}, &catalog, names)->ok());
+      QVERIFY(!compile(Dialect::Oracle, "SELECT region_ids(sys.dual,COLUMNS(dummy)) FROM dual", {}, &catalog, names)->ok());
       QVERIFY(compile(Dialect::Oracle, "SELECT reporting.score(p => 2) FROM dual", {}, &catalog, names)->ok());
       QVERIFY(!compile(Dialect::Oracle, "SELECT * FROM reporting.score(2)", {}, &catalog, names)->ok());
       snapshot.objects[0].oracleSqlMacro.reset();
