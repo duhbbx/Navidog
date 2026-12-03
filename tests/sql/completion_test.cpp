@@ -62,6 +62,20 @@ void expect(const CompletionResult &r, const std::string &label,
 int main() {
   try {
     {
+      constexpr auto pg = Dialect::PostgreSQL;
+      const std::string declared = "CREATE TYPE public.address AS (code integer, \"Zip Code\" integer); ";
+      expect(complete(pg, "ALTER TY|"), "TYPE", CompletionKind::Keyword);
+      expect(complete(pg, declared + "ALTER TYPE addr|"), "address", CompletionKind::Type);
+      expect(complete(pg, declared + "ALTER TYPE address REN|"), "RENAME ATTRIBUTE", CompletionKind::Keyword);
+      expect(complete(pg, declared + "ALTER TYPE address DROP ATTRIBUTE co|"), "code", CompletionKind::Column);
+      auto quoted = complete(pg, declared + "ALTER TYPE address RENAME ATTRIBUTE \"Zi|\"");
+      expect(quoted, "Zip Code", CompletionKind::Column);
+      const auto changed = complete(pg, declared + "ALTER TYPE address DROP ATTRIBUTE code; "
+                                                   "SELECT (ROW(9)::address).|");
+      expect(changed, "Zip Code", CompletionKind::Column);
+      check(!find(changed, "code", CompletionKind::Column), "deleted composite field remains suggested");
+    }
+    {
       CompletionOptions options;
       options.language.extension = SqlExtension::CockroachDb;
       constexpr auto pg = Dialect::PostgreSQL;

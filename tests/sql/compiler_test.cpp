@@ -7408,6 +7408,40 @@ void postgresDeclaredTypeContext() {
   CHECK(conversion.ok());
   CHECK(conversion.sql.find("'can''t'") != std::string::npos);
   CHECK(!convertSql(pg, Dialect::MySQL, "CREATE TYPE address AS (code bigint)").ok());
+
+  advance("ALTER TYPE public.address ALTER ATTRIBUTE code TYPE smallint, ADD ATTRIBUTE apt integer");
+  advance("ALTER TYPE public.address RENAME ATTRIBUTE apt TO unit");
+  const auto modified = compile(pg, "SELECT (ROW(7, 'Shanghai', 1)::address).code",
+                                language, &script, names);
+  success(*modified);
+  CHECK(modified->queryOutput->columns.front().sqlType->bits == 16);
+  const auto record = script.findPostgresType(names, {"address"});
+  CHECK(record->postgresType->composite->columns.back().name == "unit");
+
+  advance("ALTER TYPE public.state ADD VALUE 'first' BEFORE 'New'");
+  advance("ALTER TYPE public.state ADD VALUE IF NOT EXISTS 'New' AFTER 'missing'");
+  advance("ALTER TYPE public.state RENAME VALUE 'Done' TO 'ready'");
+  const auto labels = script.findPostgresType(names, {"state"});
+  CHECK(labels->postgresType->enumeration->front().value == "first");
+  CHECK(labels->postgresType->enumValues.count("ready"));
+  CHECK(!labels->postgresType->enumValues.count("Done"));
+  const auto emitted = convertSql(pg, pg, "ALTER TYPE address ALTER ATTRIBUTE code SET DATA TYPE smallint, "
+                                    "DROP ATTRIBUTE IF EXISTS city CASCADE; ALTER TYPE state ADD VALUE 'A' AFTER ''");
+  CHECK(emitted.ok() && emitted.sql.find("DROP ATTRIBUTE IF EXISTS") != std::string::npos);
+
+  ConversionOptions yugabyte;
+  yugabyte.language.extension = SqlExtension::YugabyteDb;
+  yugabyte.language.nativeProductVersion = parseEngineVersion("2026.1.3.0");
+  yugabyte.targetLanguage = yugabyte.language;
+  auto transaction = convertSql(pg, pg, "CREATE TYPE state AS ENUM ('a'); BEGIN; "
+      "ALTER TYPE state RENAME VALUE 'a' TO 'b'; ROLLBACK; SELECT 'b'::state;", yugabyte);
+  CHECK(transaction.ok() && transaction.sql.find("ROLLBACK") != std::string::npos);
+  auto legacy = yugabyte.language;
+  legacy.nativeProductVersion = parseEngineVersion("2025.2.4.0");
+  yugabyte.targetLanguage = legacy;
+  auto downgrade = convertSql(pg, pg, "ALTER TYPE address DROP ATTRIBUTE city", yugabyte);
+  CHECK(!downgrade.ok() && !downgrade.diagnostics.empty() &&
+        downgrade.diagnostics.front().code == DiagnosticCode::UnsupportedVersion);
 }
 void yugabyteTableLayout() {
   using Order = YugabyteIndexOrder;

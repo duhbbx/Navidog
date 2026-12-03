@@ -465,6 +465,41 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
   out.onCommit = in.onCommit;
   out.viewCheck = in.viewCheck;
   out.postgresEnumLabels = in.postgresEnumLabels;
+  if (in.postgresTypeAlter) {
+    using Names = std::vector<std::string>;
+    using Alter = BasicPgTypeAlter<std::string, Names>;
+    auto mapped = std::visit([&](const auto &change) -> Alter {
+      using Change = std::decay_t<decltype(change)>;
+      if constexpr (std::is_same_v<Change, PgTypeRename<NamePart>>) {
+        return PgTypeRename<std::string>{name(change.newName)};
+      } else if constexpr (std::is_same_v<Change, PgTypeSetSchema<NamePart>>) {
+        return PgTypeSetSchema<std::string>{name(change.schema)};
+      } else if constexpr (std::is_same_v<Change, BasicPgRoleReference<NamePart>>) {
+        BasicPgRoleReference<std::string> owner{change.kind, {}, change.origin};
+        if (change.name) owner.name = name(*change.name);
+        return owner;
+      } else if constexpr (std::is_same_v<Change, PgEnumAlter>) {
+        return change;
+      } else {
+        std::vector<BasicPgTypeAttributeAlter<std::string, Names>> attributes;
+        attributes.reserve(change.size());
+        for (const auto &attribute : change) {
+          auto &mapped = attributes.emplace_back();
+          mapped.action = attribute.action;
+          mapped.attribute = name(attribute.attribute);
+          if (attribute.newName) mapped.newName = name(*attribute.newName);
+          if (attribute.type) mapped.type = lowerTypeSpec(c, *attribute.type);
+          mapped.collation = qualified(attribute.collation);
+          mapped.behavior = attribute.behavior;
+          mapped.ifExists = attribute.ifExists;
+          mapped.origin = attribute.origin;
+          mapped.attributeOrigin = attribute.attributeOrigin;
+        }
+        return attributes;
+      }
+    }, *in.postgresTypeAlter);
+    out.postgresTypeAlter = std::make_shared<Alter>(std::move(mapped));
+  }
   if (const auto &source = in.postgresNamespace) {
     auto ns = std::make_shared<ModelPgNamespace>();
     ns->action = source->action;

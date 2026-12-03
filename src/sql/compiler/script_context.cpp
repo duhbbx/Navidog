@@ -154,7 +154,12 @@ struct ScriptContext::Impl {
       startsWithSavepoint = fromSavepoint;
     }
   }
-  void rewind(Checkpoint state) {
+  void rewind(Checkpoint state, bool typeDdlRollbackUnknown = false) {
+    std::set<ObjectKey> uncertainTypes;
+    if (typeDdlRollbackUnknown)
+      for (std::size_t i = state.objectEdits; i < objectUndo.size(); ++i)
+        if (std::get<0>(objectUndo[i].first) == CatalogObjectKind::Type)
+          uncertainTypes.insert(objectUndo[i].first);
     rewind(relations, relationUndo, state.relationEdits);
     rewind(objects, objectUndo, state.objectEdits);
     rewind(pgSchemaOrigins, pgSchemaUndo, state.pgSchemaEdits);
@@ -168,6 +173,14 @@ struct ScriptContext::Impl {
     pgSessionPrincipalUnknown = state.pgSessionPrincipalUnknown;
     pgEffectivePrincipalUnknown = state.pgEffectivePrincipalUnknown;
     inherited = state.inherited;
+    // YugabyteDB can run DDL in a separate transaction or roll it back with
+    // the outer transaction, depending on server settings and isolation.
+    // Suppress stale shapes for precisely the affected type identities.
+    for (const auto &identity : uncertainTypes) {
+      const auto &key = std::get<1>(identity);
+      bytes += sizeof(Objects::value_type) + 2 * (key.database.size() + key.schema.size() + key.name.size());
+      putObject(identity, CatalogObjectDefinition{CatalogObjectKind::Type, key.database, key.schema, key.name});
+    }
     for (auto &[name, cursor] : cursors) {
       (void)name;
       if (cursor.generation > state.cursorGeneration) cursor.open = false;
@@ -318,7 +331,7 @@ struct ScriptContext::Impl {
     objects.insert_or_assign(std::move(key), std::move(object));
   }
   std::optional<Diagnostic> observePostgresNamespace(const ModelStatement &);
-  std::optional<Diagnostic> observePostgresType(const ModelStatement &);
+  std::optional<Diagnostic> observePostgresType(const ModelStatement &, const ScriptContext &);
   std::optional<Diagnostic> observePostgresForeignData(const ModelStatement &);
   bool droppedPostgresForeignServer(const NameResolutionContext &context, const std::string &name) const {
     const auto entry = objects.find(objectKey(CatalogObjectKind::ForeignServer, context, {name}, {}));
@@ -980,17 +993,27 @@ std::optional<CatalogObjectDefinition> ScriptContext::findPostgresType(
   }
   return {};
 }
-std::optional<Diagnostic> ScriptContext::Impl::observePostgresType(const ModelStatement &query) {
+std::optional<Diagnostic> ScriptContext::Impl::observePostgresType(
+    const ModelStatement &query, const ScriptContext &context) {
   const auto &ddl = *query.ddl;
   const bool create = query.kind == StatementKind::Create;
-  if (!create && query.kind != StatementKind::Drop) return {};
+  const bool alter = query.kind == StatementKind::Alter;
+  if (!create && !alter && query.kind != StatementKind::Drop) return {};
   constexpr auto kind = CatalogObjectKind::Type;
   Objects changes;
+  bool affectsDependents = !create && ddl.dropBehavior == DropBehavior::Cascade;
+  const auto identityOf = [&](const CatalogObjectDefinition &object) {
+    return ObjectKey{kind, {object.database, object.schema, object.name}, {}};
+  };
   const auto edit = [&](const std::vector<std::string> &name) -> std::optional<Diagnostic> {
     if (name.empty()) return {};
-    const auto identity = objectKey(kind, query.context, name, {});
+    auto identity = objectKey(kind, query.context, name, {});
+    if (!create)
+      if (const auto known = context.findPostgresType(query.context, name)) identity = identityOf(*known);
     const auto found = objects.find(identity);
-    if (found != objects.end() && bool(found->second) == create) {
+    const bool knownDuplicate = found != objects.end() && found->second && found->second->postgresType;
+    const bool knownAbsent = found != objects.end() && !found->second;
+    if (create ? knownDuplicate : knownAbsent) {
       if (!create && ddl.ifExists) return {};
       return Diagnostic{DiagnosticCode::InvalidQueryShape, query.origin,
           create ? "type already declared in this script" : "type already dropped in this script"};
@@ -1020,7 +1043,122 @@ std::optional<Diagnostic> ScriptContext::Impl::observePostgresType(const ModelSt
     changes.insert_or_assign(identity, std::move(object));
     return {};
   };
-  if (create || ddl.names.empty()) {
+  if (alter) {
+    if (!ddl.postgresTypeAlter) return {};
+    auto known = context.findPostgresType(query.context, ddl.name);
+    if (!known) return {};
+    const auto original = identityOf(*known);
+    const auto error = std::visit([&](const auto &change) -> std::optional<Diagnostic> {
+      using Change = std::decay_t<decltype(change)>;
+      if constexpr (std::is_same_v<Change, PgTypeRename<std::string>> ||
+                    std::is_same_v<Change, PgTypeSetSchema<std::string>>) {
+        if constexpr (std::is_same_v<Change, PgTypeRename<std::string>>) known->name = change.newName;
+        else known->schema = change.schema;
+        const auto &former = std::get<1>(original);
+        if (known->name != former.name || known->schema != former.schema) {
+          changes.emplace(original, std::nullopt);
+          if (known->postgresType && known->postgresType->composite) {
+            auto type = std::make_shared<PostgresTypeDefinition>(*known->postgresType);
+            auto record = std::make_shared<TableDefinition>(*type->composite);
+            record->schema = known->schema;
+            record->name = known->name;
+            type->composite = std::move(record);
+            known->postgresType = std::move(type);
+          }
+        }
+      } else if constexpr (std::is_same_v<Change, BasicPgRoleReference<std::string>>) {
+        return {}; // Ownership does not change the type's value shape.
+      } else if constexpr (std::is_same_v<Change, PgEnumAlter>) {
+        if (!known->postgresType) return {};
+        if (!known->postgresType->enumeration)
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, query.origin, "the type is not an enum"};
+        const auto &old = *known->postgresType;
+        if (old.enumValues.count(change.label.value)) {
+          if (change.ifNotExists) return {};
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, change.label.origin, "enum label already exists"};
+        }
+        if (change.existing && !old.enumValues.count(change.existing->value))
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, change.existing->origin, "referenced enum label does not exist"};
+        auto labels = std::make_shared<std::vector<PostgresEnumLabel>>(*old.enumeration);
+        auto position = labels->end();
+        if (change.existing)
+          position = std::find_if(labels->begin(), labels->end(), [&](const auto &label) {
+            return label.value == change.existing->value;
+          });
+        if (change.action == PgEnumValueAction::Rename) *position = change.label;
+        else {
+          if (change.action == PgEnumValueAction::InsertAfter) ++position;
+          labels->insert(position, change.label);
+        }
+        auto type = std::make_shared<PostgresTypeDefinition>();
+        type->enumeration = std::move(labels);
+        type->enumValues.reserve(type->enumeration->size());
+        for (const auto &label : *type->enumeration) type->enumValues.insert(label.value);
+        known->postgresType = std::move(type);
+      } else {
+        if (!known->postgresType) return {};
+        if (!known->postgresType->composite)
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, query.origin, "the type is not composite"};
+        using Action = PgTypeAttributeAction;
+        affectsDependents = std::any_of(change.begin(), change.end(), [](const auto &attribute) {
+          return attribute.behavior == DropBehavior::Cascade;
+        });
+        std::set<std::string> touched;
+        for (const auto &attribute : change) {
+          // The engine applies grouped alterations in internal passes.
+          // Repeated edits to the same attribute need that ordering to
+          // establish a complete shape.
+          if (!touched.insert(attribute.attribute).second) {
+            known->postgresType.reset();
+            changes.emplace(original, std::move(known));
+            return {};
+          }
+        }
+        const auto &previous = *known->postgresType->composite;
+        auto record = std::make_shared<TableDefinition>(previous);
+        std::unordered_map<std::string_view, std::size_t> fields;
+        fields.reserve(previous.columns.size());
+        for (std::size_t i = 0; i < previous.columns.size(); ++i) fields.emplace(previous.columns[i].name, i);
+        std::vector<bool> dropped(previous.columns.size() + change.size(), false);
+        for (const auto &attribute : change) {
+          const auto field = fields.find(attribute.attribute);
+          const bool present = field != fields.end();
+          if (attribute.action == Action::Add && present)
+            return Diagnostic{DiagnosticCode::DuplicateAlias, attribute.attributeOrigin, "composite attribute already exists"};
+          if (attribute.action != Action::Add && !present) {
+            if (attribute.ifExists) continue;
+            return Diagnostic{DiagnosticCode::UnknownColumn, attribute.attributeOrigin, "composite attribute does not exist"};
+          }
+          if (attribute.action == Action::Drop) dropped[field->second] = true;
+          else if (attribute.action == Action::Rename) {
+            if (attribute.attribute != *attribute.newName && fields.count(*attribute.newName))
+              return Diagnostic{DiagnosticCode::DuplicateAlias, attribute.origin, "new composite attribute name already exists"};
+            record->columns[field->second].name = *attribute.newName;
+          } else {
+            BasicColumnSpec<std::string, std::vector<std::string>> column;
+            column.name = attribute.attribute;
+            column.type = *attribute.type;
+            column.collation = attribute.collation;
+            auto definition = declaredColumn(column, dialect);
+            if (attribute.action == Action::Add) record->columns.push_back(std::move(definition));
+            else record->columns[field->second] = std::move(definition);
+          }
+        }
+        std::size_t ordinal = 0;
+        record->columns.erase(std::remove_if(record->columns.begin(), record->columns.end(),
+            [&](const auto &) { return dropped[ordinal++]; }), record->columns.end());
+        auto type = std::make_shared<PostgresTypeDefinition>();
+        type->composite = std::move(record);
+        known->postgresType = std::move(type);
+      }
+      if (known) {
+        const auto identity = identityOf(*known);
+        changes.insert_or_assign(identity, std::move(known));
+      }
+      return {};
+    }, *ddl.postgresTypeAlter);
+    if (error) return error;
+  } else if (create || ddl.names.empty()) {
     if (auto diagnostic = edit(ddl.name)) return diagnostic;
   } else {
     for (const auto &name : ddl.names)
@@ -1030,16 +1168,20 @@ std::optional<Diagnostic> ScriptContext::Impl::observePostgresType(const ModelSt
   for (const auto &[identity, object] : changes) {
     newEntries += !objects.count(identity);
     charge += sizeof(Objects::value_type);
-    if (object && object->postgresType->composite)
-      charge += object->postgresType->composite->columns.size() * (sizeof(ColumnDefinition) + sizeof(SqlType));
-    else if (object && object->postgresType->enumeration)
-      charge += object->postgresType->enumValues.size() * (sizeof(PostgresEnumLabel) + sizeof(std::string) + 4 * sizeof(void *));
+    const auto &key = std::get<1>(identity);
+    charge += 2 * (key.database.size() + key.schema.size() + key.name.size());
+    if (object && object->postgresType && object->postgresType->composite)
+      for (const auto &column : object->postgresType->composite->columns)
+        charge += sizeof(ColumnDefinition) + sizeof(SqlType) + column.name.size();
+    else if (object && object->postgresType && object->postgresType->enumeration)
+      for (const auto &label : *object->postgresType->enumeration)
+        charge += sizeof(PostgresEnumLabel) + sizeof(std::string) + 4 * sizeof(void *) + 2 * label.value.size();
   }
   if (objects.size() + newEntries > 4096 || charge > 8 * 1024 * 1024 - bytes)
     return Diagnostic{DiagnosticCode::ResourceLimit, query.origin, "script type context exceeds its budget"};
   bytes += charge;
   for (auto &entry : changes) putObject(entry.first, std::move(entry.second));
-  if (!create && ddl.dropBehavior == DropBehavior::Cascade) inherited = false;
+  if (affectsDependents) inherited = false;
   return {};
 }
 State ScriptContext::Impl::mySqlAccountState(const ObjectKey &key) const {
@@ -2328,7 +2470,7 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       break;
     case TransactionAction::Rollback:
       if (d->transactionStart) {
-        d->rewind(*d->transactionStart);
+        d->rewind(*d->transactionStart, program.sourceExtension == SqlExtension::YugabyteDb);
         d->finish();
       } else {
         invalidate();
@@ -2355,7 +2497,7 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
         break;
       }
       if (control.action == TransactionAction::RollbackTo) {
-        d->rewind(found->checkpoint);
+        d->rewind(found->checkpoint, program.sourceExtension == SqlExtension::YugabyteDb);
         d->savepoints.erase(found.base(), d->savepoints.end());
       } else {
         d->savepoints.erase(std::prev(found.base()), d->savepoints.end());
@@ -2714,7 +2856,7 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
   if (!q.ddl)
     return {};
   const auto &ddl = *q.ddl;
-  if (ddl.object == ObjectKind::Type) return d->observePostgresType(q);
+  if (ddl.object == ObjectKind::Type) return d->observePostgresType(q, *this);
   if (ddl.duckDbMacro) return d->observeDuckDbMacro(program, q);
   constexpr auto tableGroup = CatalogObjectKind::TableGroup;
   if (ddl.object == ObjectKind::TableGroup && !ddl.name.empty()) {

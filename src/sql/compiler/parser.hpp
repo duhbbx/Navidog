@@ -219,6 +219,7 @@ struct NameCompletionProbe {
   bool postgresRoleName = false, postgresRoleDatabase = false, postgresRoleParameter = false;
   std::optional<PgReindexTarget> postgresReindexTarget = {};
   std::optional<CatalogObjectKind> postgresReplicationObject = {};
+  std::vector<std::string> postgresTypeAttributeTarget = {};
   std::optional<std::string> postgresSubscribedPublications = {};
   bool postgresPublicationFilter = false;
   bool postgresPeriodAvailable = false, postgresPeriodColumn = false;
@@ -639,6 +640,8 @@ private:
   void postgresCreateNamespace(DdlSyntax &);
   void postgresSchemaElements(PgNamespaceSyntax &, const DdlSyntax &);
   void postgresAlterNamespace(DdlSyntax &);
+  void postgresAlterType(DdlSyntax &);
+  PostgresEnumLabel postgresEnumLabel();
   void postgresDropDatabase(DdlSyntax &);
   void postgresDatabaseOptions(PgNamespaceSyntax &, bool altering);
   BasicPgRoleReference<NamePart> postgresNamespaceOwner();

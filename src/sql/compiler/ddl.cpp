@@ -55,43 +55,6 @@ ObjectKind Parser::objectKind() {
     return ObjectKind::Sequence;
   fail("unsupported DDL object kind", DiagnosticCode::UnsupportedSyntax);
 }
-void Parser::postgresCreateType(DdlSyntax &type) {
-  if (!eat("AS"))
-    fail("CREATE TYPE supports composite attributes and ENUM labels in this grammar",
-         DiagnosticCode::UnsupportedSyntax);
-  if (completionNameAhead()) nameCompletionProbe_->keywords = {"ENUM"};
-  const bool enumeration = eat("ENUM");
-  if (!at("(") && !enumeration)
-    fail("expected composite attributes or ENUM after CREATE TYPE AS", DiagnosticCode::UnsupportedSyntax);
-  expect("(");
-  if (enumeration) {
-    auto labels = std::make_shared<std::vector<PostgresEnumLabel>>();
-    if (!eat(")")) {
-      do {
-        syntaxNode();
-        if (current().kind != TokenKind::String) fail("an ENUM label must be a quoted string");
-        auto token = take();
-        labels->push_back({std::move(token.value), token.range});
-      } while (eat(","));
-      expect(")");
-    }
-    type.postgresEnumLabels = std::move(labels);
-    return;
-  }
-  if (eat(")")) return;
-  do {
-    if (type.definitions.size() >= context_.options.limits.columnsPerQuery)
-      fail("composite type attribute limit exceeded", DiagnosticCode::ResourceLimit);
-    syntaxNode();
-    BasicColumnSpec<NamePart, QualifiedName> attribute;
-    attribute.name = namePart();
-    attribute.type = typeSpec();
-    if (eat("COLLATE")) attribute.collation = collationName();
-    attribute.origin = {attribute.name.range.begin, previous().range.end};
-    type.definitions.push_back(std::move(attribute));
-  } while (eat(","));
-  expect(")");
-}
 void Parser::requireOracleExistenceGuard(ObjectKind object) {
   const auto status = featureStatus(context_.dialect, context_.options, SqlFeature::OracleExistenceGuard);
   if (status == FeatureStatus::Unavailable || !oracleExistenceGuardObject(object))
@@ -1924,6 +1887,10 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
   const bool nativeOracleIndex = g.oracle && d.object == ObjectKind::Index &&
       context_.options.extension == SqlExtension::None;
   d.name = referencedName(nativeOracleIndex ? NameCompletionKind::OracleIndexName : ddlNameCompletionKind(d.object));
+  if (d.object == ObjectKind::Type) {
+    postgresAlterType(d);
+    return;
+  }
   if (foreignTable && d.name.size() > 2) fail("a foreign table allows at most one schema qualifier");
   if (nativeOracleIndex) {
     oracleIndexDdl(d, OracleIndexOperation::Attributes);

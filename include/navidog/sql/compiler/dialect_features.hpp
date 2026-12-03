@@ -79,6 +79,8 @@ enum class SqlFeature {
   PostgresRowLocks,
   PostgresCompositeFields,
   PostgresUserTypes,
+  PostgresAlterTypeAttributes,
+  PostgresDropTypeAttribute,
   Count
 };
 

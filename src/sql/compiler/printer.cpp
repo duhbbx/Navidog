@@ -4448,7 +4448,7 @@ public:
           (q.kind == StatementKind::Select || q.kind == StatementKind::Transaction ||
            q.cockroachUpsert || q.cockroachReturningNothing || q.cockroachExplain);
       const bool yugabyteStatement = targetExtension == SqlExtension::YugabyteDb &&
-          (q.postgresExplain || q.kind == StatementKind::Select ||
+          (q.postgresExplain || q.kind == StatementKind::Select || q.kind == StatementKind::Transaction ||
            (q.ddl && q.ddl->object == ObjectKind::Type));
       if (program.sourceDialect != dialect || program.sourceExtension != targetExtension ||
           (!tableGroup && !macro && !openGaussQuery && !openGaussDatabase && !cockroachStatement && !yugabyteStatement))
@@ -8681,6 +8681,63 @@ void Printer::ddl(const ModelStatement &q) {
       fail("ALTER TABLE inheritance scope requires native PostgreSQL");
     if (d.postgresAlterScope == PgAlterTableScope::Only) put("ONLY ");
     name(d.name);
+    if (d.postgresTypeAlter) {
+      put(" ");
+      std::visit([&](const auto &change) {
+        using Change = std::decay_t<decltype(change)>;
+        if constexpr (std::is_same_v<Change, PgTypeRename<std::string>>) {
+          put("RENAME TO ");
+          identifier(change.newName);
+        } else if constexpr (std::is_same_v<Change, PgTypeSetSchema<std::string>>) {
+          put("SET SCHEMA ");
+          identifier(change.schema);
+        } else if constexpr (std::is_same_v<Change, BasicPgRoleReference<std::string>>) {
+          put("OWNER TO ");
+          if (change.name) identifier(*change.name);
+          else put(postgresRoleReferenceName(change.kind));
+        } else if constexpr (std::is_same_v<Change, PgEnumAlter>) {
+          if (change.action == PgEnumValueAction::Rename) {
+            if (!change.existing) fail("missing original enum label", DiagnosticCode::InvalidQueryShape);
+            put("RENAME VALUE ");
+            literal(change.existing->value);
+            put(" TO ");
+            literal(change.label.value);
+          } else {
+            put(change.ifNotExists ? "ADD VALUE IF NOT EXISTS " : "ADD VALUE ");
+            literal(change.label.value);
+            if (change.existing) {
+              put(change.action == PgEnumValueAction::InsertBefore ? " BEFORE " : " AFTER ");
+              literal(change.existing->value);
+            }
+          }
+        } else {
+          separated(change, [&](const auto &attribute) {
+            using Action = PgTypeAttributeAction;
+            switch (attribute.action) {
+            case Action::Add: put("ADD ATTRIBUTE "); break;
+            case Action::Drop: put(attribute.ifExists ? "DROP ATTRIBUTE IF EXISTS " : "DROP ATTRIBUTE "); break;
+            case Action::Rename: put("RENAME ATTRIBUTE "); break;
+            case Action::Retype: put("ALTER ATTRIBUTE "); break;
+            }
+            identifier(attribute.attribute);
+            if (attribute.newName) {
+              put(" TO ");
+              identifier(*attribute.newName);
+            }
+            if (attribute.type) {
+              put(attribute.action == Action::Retype ? " TYPE " : " ");
+              type(*attribute.type);
+              if (!attribute.collation.empty()) {
+                put(" COLLATE ");
+                name(attribute.collation);
+              }
+            }
+            behavior(attribute.behavior);
+          });
+        }
+      }, *d.postgresTypeAlter);
+      return;
+    }
     if (d.oracleView) {
       const auto &view = *d.oracleView;
       if (view.action == OracleViewAction::ModifyMaterialized) oracleMaterializedOptions(view);

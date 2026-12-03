@@ -2856,6 +2856,29 @@ struct PostgresEnumLabel {
   std::string value;
   SourceRange origin;
 };
+enum class PgTypeAttributeAction { Add, Drop, Retype, Rename };
+template<class Name, class Qualified> struct BasicPgTypeAttributeAlter {
+  PgTypeAttributeAction action;
+  Name attribute;
+  std::optional<Name> newName;
+  std::optional<BasicTypeSpec<Qualified>> type;
+  Qualified collation;
+  DropBehavior behavior = DropBehavior::Default;
+  bool ifExists = false;
+  SourceRange origin, attributeOrigin;
+};
+enum class PgEnumValueAction { Append, InsertBefore, InsertAfter, Rename };
+struct PgEnumAlter {
+  PgEnumValueAction action;
+  PostgresEnumLabel label; // New label.
+  std::optional<PostgresEnumLabel> existing;
+  bool ifNotExists = false;
+};
+template<class Name> struct PgTypeRename { Name newName; };
+template<class Name> struct PgTypeSetSchema { Name schema; };
+template<class Name, class Qualified>
+using BasicPgTypeAlter = std::variant<PgTypeRename<Name>, PgTypeSetSchema<Name>,
+    BasicPgRoleReference<Name>, std::vector<BasicPgTypeAttributeAlter<Name, Qualified>>, PgEnumAlter>;
 template <class Name, class Qualified> struct BasicDdl {
   ObjectKind object = ObjectKind::Table;
   Qualified name, indexedTable, likeTable, indexMethod;
@@ -2895,6 +2918,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::shared_ptr<const BasicOracleView<Name>> oracleView;
   std::shared_ptr<const BasicPgNamespace<Name>> postgresNamespace;
   std::shared_ptr<const std::vector<PostgresEnumLabel>> postgresEnumLabels;
+  std::shared_ptr<const BasicPgTypeAlter<Name, Qualified>> postgresTypeAlter;
   std::shared_ptr<const BasicPgForeignTable<Name, Qualified>> postgresForeignTable;
   std::vector<SqlServerViewAttribute> sqlServerViewAttributes;
   bool sqlServerCreateOrAlter = false;

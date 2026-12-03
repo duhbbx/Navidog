@@ -37,6 +37,11 @@ template<int Major, int Minor, int Patch = 0>
 bool nativeProductVersion(const LanguageOptions &options) {
   return !options.nativeProductVersion || options.nativeProductVersion->couldMeet(Major, Minor, Patch);
 }
+bool yugabyteDropTypeAttribute(const LanguageOptions &options) {
+  const auto &release = options.nativeProductVersion;
+  return !release || (release->major == 2025 ? release->couldMeet(2025, 2, 5)
+                                             : release->couldMeet(2026, 1, 1));
+}
 
 template<int Major>
 bool postgresVersion(const LanguageOptions &options) {
@@ -150,7 +155,7 @@ constexpr auto featureTable = [] {
     {F::PostgresTrimList},
     {F::PostgresRowLocks},
     {F::PostgresCompositeFields},
-    {F::PostgresUserTypes},
+    {F::PostgresUserTypes}, {F::PostgresAlterTypeAttributes}, {F::PostgresDropTypeAttribute},
     {F::RoutineSqlBody},
     {F::PostgresJsonOperators},
     {F::PostgresJsonPathOperators, postgresVersion<12>},
@@ -210,7 +215,7 @@ constexpr auto featureTable = [] {
     {F::RoutineSqlBody}, {F::YugabyteExplain}, {F::YugabyteExplainPlanIds, nativeProductVersion<2025, 2, 3>},
     {F::PostgresRowLocks},
     {F::PostgresCompositeFields},
-    {F::PostgresUserTypes},
+    {F::PostgresUserTypes}, {F::PostgresDropTypeAttribute, yugabyteDropTypeAttribute},
   });
   registerFeatures({D::PostgreSQL, E::OpenGauss}, {
     {F::StandardTrim}, {F::RoutineSqlBody}, {F::PostgresJsonOperators}, {F::PostgresStoredGenerated},

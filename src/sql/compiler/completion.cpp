@@ -4950,7 +4950,7 @@ class Completer {
       break;
     }
     if (at >= before.size()) {
-      if ((create || first == "DROP") && qualifier.empty() && !quotedPrefix &&
+      if ((create || first == "DROP" || first == "ALTER") && qualifier.empty() && !quotedPrefix &&
           hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::PostgresUserTypes))
         add("TYPE", "TYPE ", "user-defined type", CompletionKind::Keyword, 135);
       return false;
@@ -7711,6 +7711,16 @@ class Completer {
       expect = Expect::ColumnList;
       listColumns = *nameSite.partitionKeyColumns;
       columnListDetail = "partition key column declared in this table";
+      return;
+    }
+    if (!nameSite.postgresTypeAttributeTarget.empty()) {
+      expect = Expect::ColumnList;
+      columnListDetail = "composite type attribute";
+      if (catalog && qualifier.empty())
+        if (const auto type = catalog->findPostgresType(names, nameSite.postgresTypeAttributeTarget);
+            type && type->postgresType && type->postgresType->composite)
+          for (const auto &column : type->postgresType->composite->columns)
+            listColumns.push_back(column.name);
       return;
     }
     if (nameSite.kind == NameCompletionKind::PostgresTableIndexName) {

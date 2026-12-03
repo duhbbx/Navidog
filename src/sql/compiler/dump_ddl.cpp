@@ -517,6 +517,63 @@ public:
       }
       out << ']';
     }
+    if (d.postgresTypeAlter) {
+      key("postgresTypeAlter");
+      out << "{\"action\":";
+      std::visit([&](const auto &change) {
+        using Change = std::decay_t<decltype(change)>;
+        if constexpr (std::is_same_v<Change, PgTypeRename<N>>) {
+          value(std::string("rename"));
+          key("newName"); value(change.newName);
+        } else if constexpr (std::is_same_v<Change, PgTypeSetSchema<N>>) {
+          value(std::string("set-schema"));
+          key("schema"); value(change.schema);
+        } else if constexpr (std::is_same_v<Change, BasicPgRoleReference<N>>) {
+          value(std::string("owner"));
+          key("ownerKind"); out << int(change.kind);
+          if (change.name) { key("owner"); value(*change.name); }
+        } else if constexpr (std::is_same_v<Change, PgEnumAlter>) {
+          value(std::string(change.action == PgEnumValueAction::Rename ? "rename-value" : "add-value"));
+          key("label"); value(change.label.value);
+          key("labelOrigin"); range(change.label.origin);
+          if (change.existing) {
+            key("existing"); value(change.existing->value);
+            key("existingOrigin"); range(change.existing->origin);
+            if (change.action != PgEnumValueAction::Rename) {
+              key("placement");
+              value(std::string(change.action == PgEnumValueAction::InsertBefore ? "before" : "after"));
+            }
+          }
+          key("ifNotExists"); value(change.ifNotExists);
+        } else {
+          value(std::string("attributes"));
+          key("attributes");
+          out << '[';
+          bool first = true;
+          for (const auto &attribute : change) {
+            if (!first) out << ',';
+            first = false;
+            out << "{\"action\":";
+            switch (attribute.action) {
+            case PgTypeAttributeAction::Add: value(std::string("add")); break;
+            case PgTypeAttributeAction::Drop: value(std::string("drop")); break;
+            case PgTypeAttributeAction::Retype: value(std::string("retype")); break;
+            case PgTypeAttributeAction::Rename: value(std::string("rename")); break;
+            }
+            key("attribute"); value(attribute.attribute);
+            if (attribute.newName) { key("newName"); value(*attribute.newName); }
+            if (attribute.type) { key("type"); type(*attribute.type); }
+            if (!attribute.collation.empty()) { key("collation"); list(attribute.collation); }
+            key("ifExists"); value(attribute.ifExists);
+            key("behavior"); out << int(attribute.behavior);
+            key("origin"); range(attribute.origin);
+            out << '}';
+          }
+          out << ']';
+        }
+      }, *d.postgresTypeAlter);
+      out << '}';
+    }
     if (d.duckDbMacro) {
       key("duckDbMacro");
       out << "{\"table\":" << (d.duckDbMacro->table ? "true" : "false")

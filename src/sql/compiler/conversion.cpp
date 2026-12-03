@@ -2980,6 +2980,18 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       if (d.object == ObjectKind::Type &&
           (source != target || model.sourceExtension != targetLanguage.extension))
         issue(errors, q.origin, "user-defined types require an explicit mapping for the target product");
+      if (d.postgresTypeAlter && source == target && model.sourceExtension == targetLanguage.extension) {
+        if (!options.qualifiers.empty())
+          issue(errors, q.origin, "ALTER TYPE qualifier changes require mapping referenced types, collations and destination schemas");
+        using Attribute = BasicPgTypeAttributeAlter<std::string, std::vector<std::string>>;
+        if (const auto *attributes = std::get_if<std::vector<Attribute>>(d.postgresTypeAlter.get()))
+          for (const auto &attribute : *attributes)
+            if (attribute.action == PgTypeAttributeAction::Drop &&
+                featureStatus(target, targetLanguage, SqlFeature::PostgresDropTypeAttribute) ==
+                    FeatureStatus::RequiresNewerVersion)
+              errors.push_back({DiagnosticCode::UnsupportedVersion, attribute.origin,
+                                "DROP ATTRIBUTE requires YugabyteDB 2025.2.5 or 2026.1.1 and later"});
+      }
       for (const auto &option : d.distribution)
         if (option.kind == DistributionOptionKind::Sharding &&
             featureStatus(target, targetLanguage, SqlFeature::OceanBaseTableGroupSharding) ==

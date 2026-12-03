@@ -1629,6 +1629,14 @@ FormatResult runFormat(Dialect dialect, std::string source,
               if (token->is("ENUM")) token->contextualKeyword = true;
               if (token->symbol("(")) break;
             }
+          if (statement.ddl->postgresTypeAlter && !name.empty())
+            for (auto token = tokenAt(name.back().range.end);
+                 token != tokens.end() && token->range.begin < statement.range.end; ++token)
+              if (token->kind == TokenKind::Word && !token->identifier &&
+                  (token->is("ATTRIBUTE") || token->is("OWNER") || token->is("VALUE") ||
+                   token->is("BEFORE") || token->is("AFTER") || token->is("TYPE") ||
+                   token->is("RESTRICT") || token->is("CASCADE")))
+                token->contextualKeyword = true;
         }
         if (statement.ddl && hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::InvisibleColumns)) {
           const auto markVisibility = [&](const std::optional<ColumnVisibility> &visibility) {
