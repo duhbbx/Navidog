@@ -42,7 +42,7 @@ QString accountEngineDescription(E engine) {
     case E::SqlServer:
         return "管理当前数据库的用户和角色。关联现有登录时，请填写实例登录名。";
     case E::SqlServerInstance:
-        return "管理 SQL Server 实例的登录、服务器角色和实例级权限。";
+        return "管理 SQL Server 实例的登录、服务器角色和实例级权限。新建登录使用 SQL Server 身份验证。";
     case E::Oracle:
         return "管理当前服务或容器中的用户和角色。新用户连接数据库需要 CREATE SESSION。";
     case E::Db2:

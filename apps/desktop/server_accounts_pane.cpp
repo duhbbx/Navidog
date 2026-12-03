@@ -152,6 +152,7 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
     view_->setAlternatingRowColors(true);
     view_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     view_->setSelectionMode(QAbstractItemView::SingleSelection);
+    view_->header()->setStretchLastSection(false);
     view_->header()->setSectionResizeMode(0,QHeaderView::Stretch);
     view_->header()->setSectionResizeMode(1,QHeaderView::ResizeToContents);
     leftLayout->addWidget(view_,1);
