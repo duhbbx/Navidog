@@ -4253,8 +4253,14 @@ void lower(RoutineCompilation &out, const std::string &source,
     std::shared_ptr<const LocalBindingScope> bindings;
   };
   std::vector<StableScope> stableScopes;
-  if (!completionAt && std::none_of(out.ast.symbols.begin(), out.ast.symbols.end(),
-                                    [](const auto &symbol) { return symbol.record; })) {
+  const auto definesLoopRecord = [](const ProceduralAstNode &node) {
+    return node.target && node.loopBodyScope && (node.kind == ProceduralKind::QueryForSource ||
+                                                 node.kind == ProceduralKind::ArrayForSource);
+  };
+  // Cursor-derived and loop-derived shapes become available while lowering
+  // statements. Declared records already have their final field definitions.
+  if (!completionAt && cursorRecords.empty() &&
+      std::none_of(out.ast.nodes.begin(), out.ast.nodes.end(), definesLoopRecord)) {
     if (!charge(out.ast.scopes.size() * sizeof(StableScope), out.ast.origin)) return;
     stableScopes.resize(out.ast.scopes.size());
     for (const auto &symbol : out.ast.symbols)
@@ -4481,8 +4487,7 @@ void lower(RoutineCompilation &out, const std::string &source,
                                   ? LocalNamePolicy::ErrorOnConflict
                                   : LocalNamePolicy::PreferLocals;
       // Initializers use declaration-time visibility. Cursor declarations
-      // also keep their own spelling policy, while record shapes can change
-      // after cursor and query loop binding.
+      // also keep their own spelling policy.
       auto *stable = !cursorQuery && !stableScopes.empty() &&
           node.expression.begin >= stableScopes[node.scope].declarationsEnd
               ? &stableScopes[stableScopes[node.scope].owner] : nullptr;
@@ -4531,9 +4536,13 @@ void lower(RoutineCompilation &out, const std::string &source,
           constexpr auto indexBytesPerSymbol = sizeof(ExternalSymbol) + sizeof(std::vector<std::string>) +
               sizeof(std::uint32_t) + sizeof(const SqlType *) + 6 * sizeof(void *);
           if (!charge(sizeof(LocalBindingScope) + context.locals.size() * indexBytesPerSymbol, node.origin)) return;
-          for (const auto &local : context.locals)
+          for (const auto &local : context.locals) {
+            const auto copies = local.record ? 2u : 1u;
+            if (local.record && !charge(sizeof(std::vector<std::string>) + sizeof(std::size_t) +
+                                           3 * sizeof(void *), node.origin)) return;
             for (const auto &part : local.name)
-              if (!charge(sizeof(part) + part.size(), node.origin)) return;
+              if (!charge(copies * (sizeof(part) + part.size()), node.origin)) return;
+          }
           stable->bindings = std::make_shared<const LocalBindingScope>(std::move(context.locals),
               DialectProfile{out.ast.dialect, opts.extension}, [&] {
                 if (opts.shouldStop && opts.shouldStop()) throw CompilationAborted{};

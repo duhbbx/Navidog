@@ -439,6 +439,29 @@ void sharedRoutineBindings() {
     ++assignments;
   }
   CHECK(assignments == 128);
+
+  constexpr auto mariaDb = Dialect::MariaDB;
+  std::string rows = "CREATE PROCEDURE many_locals_with_record() BEGIN "
+      "DECLARE rec ROW (counter BIGINT, title VARCHAR(20)); ";
+  for (int i = 0; i < 512; ++i) rows += "DECLARE v" + std::to_string(i) + " BIGINT; ";
+  for (int i = 0; i < 128; ++i) rows += "SELECT REC.counter, rec.title; ";
+  const auto mixed = compileRoutine(mariaDb, rows + "END;");
+  CHECK(mixed.ok() && mixed.runtimeDiagnostics.empty());
+  scope.reset();
+  int reads = 0;
+  for (const auto &node : mixed.model.nodes) {
+    if (node.syntax.kind != ProceduralKind::Sql) continue;
+    const auto &query = node.code.at(node.code.roots.front() - 1);
+    CHECK(query.context.localSymbols().size() == 513 && query.context.localScope);
+    const auto &count = query.expressions.at(query.projections.front().expression);
+    const auto &title = query.expressions.at(query.projections.back().expression);
+    CHECK(count.localSymbol == 1 && title.localSymbol == 1 && count.type == ValueType::Integer);
+    CHECK(node.code.types.get(title.sqlType).length == 20);
+    if (!scope) scope = query.context.localScope;
+    CHECK(scope == query.context.localScope);
+    ++reads;
+  }
+  CHECK(reads == 128);
 }
 void mariaDbRoutineAnchors() {
   constexpr auto dialect = Dialect::MariaDB;
