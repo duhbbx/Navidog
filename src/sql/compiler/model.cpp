@@ -3608,6 +3608,16 @@ public:
     if (c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None)
       validateOracleViewWrite(c, m);
     inferModelTypes(m, {c.dialect, c.options.extension});
+    if (!m.rowLocks.empty() && hasFeatureGrammar(c.model.sourceProfile(), SqlFeature::PostgresRowLocks)) {
+      const auto features = inspectQueryFeatures(m, c.dialect, c.options.limits.nodes, c.options.shouldStop);
+      const auto restriction = m.distinct ? "DISTINCT" :
+          (!m.groupBy.empty() || !m.groupingSets.empty() || m.having) ? "GROUP BY or HAVING" :
+          features && features->aggregate ? "aggregate functions" :
+          features && features->window ? "window functions" : nullptr;
+      if (restriction)
+        c.report(DiagnosticCode::InvalidQueryShape, m.rowLocks.front().origin,
+                 std::string("row locking cannot be applied in a query with ") + restriction);
+    }
     if (m.ddl && m.ddl->object == ObjectKind::Index && c.dialect == Dialect::Oracle)
       validateOracleIndex(c, m);
     if (c.options.extension == SqlExtension::DuckDb)

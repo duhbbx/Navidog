@@ -950,7 +950,10 @@ void PostgreSQLParser::lockingRead(SelectStatement &s) {
     else if (eat("SKIP")) {
       expect("LOCKED");
       lock.wait = RowLockWait::SkipLocked;
-    } else if (grammar.update == RowLockWaitGrammar::Integer && eat("WAIT")) {
+    } else if (at("WAIT")) {
+      if (grammar.update != RowLockWaitGrammar::Integer)
+        fail("row locking supports NOWAIT or SKIP LOCKED in this dialect");
+      take();
       lock.waitSeconds = std::to_string(ddlUnsignedInteger());
     }
     lock.origin.end = previous().range.end;

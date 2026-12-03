@@ -148,6 +148,7 @@ constexpr auto featureTable = [] {
   registerFeatures({D::PostgreSQL}, {
     {F::StandardTrim},
     {F::PostgresTrimList},
+    {F::PostgresRowLocks},
     {F::RoutineSqlBody},
     {F::PostgresJsonOperators},
     {F::PostgresJsonPathOperators, postgresVersion<12>},
@@ -201,10 +202,11 @@ constexpr auto featureTable = [] {
   registerFeatures({D::Oracle, E::OceanBaseOracle}, {{F::RoutineSqlBody}});
   registerFeatures({D::PostgreSQL, E::CockroachDb}, {
     {F::RoutineSqlBody}, {F::CockroachUpsert}, {F::CockroachReturningNothing}, {F::CockroachHistoricalRead},
-    {F::CockroachExplain}, {F::CockroachExplainFingerprint, nativeProductVersion<26, 1>},
+    {F::CockroachExplain}, {F::CockroachExplainFingerprint, nativeProductVersion<26, 1>}, {F::PostgresRowLocks},
   });
   registerFeatures({D::PostgreSQL, E::YugabyteDb}, {
     {F::RoutineSqlBody}, {F::YugabyteExplain}, {F::YugabyteExplainPlanIds, nativeProductVersion<2025, 2, 3>},
+    {F::PostgresRowLocks},
   });
   registerFeatures({D::PostgreSQL, E::OpenGauss}, {
     {F::StandardTrim}, {F::RoutineSqlBody}, {F::PostgresJsonOperators}, {F::PostgresStoredGenerated},
@@ -238,7 +240,7 @@ RowLockGrammar rowLockGrammar(Dialect dialect, const LanguageOptions &options) {
   if (dialect == Dialect::PostgreSQL) {
     if (options.extension == SqlExtension::OpenGauss)
       return {Targets::Relations, Wait::Integer, Wait::Integer, Wait::Unavailable, true, false, true};
-    if (options.extension == SqlExtension::CockroachDb)
+    if (hasFeatureGrammar({dialect, options.extension}, SqlFeature::PostgresRowLocks))
       return {Targets::Relations, Wait::Immediate, Wait::Immediate, Wait::Unavailable, true, false, true};
   }
   if (options.extension != SqlExtension::None) return {};
@@ -253,8 +255,6 @@ RowLockGrammar rowLockGrammar(Dialect dialect, const LanguageOptions &options) {
     return {Targets::None, Wait::Numeric, Wait::Unavailable, Wait::Plain, false, true};
   case Dialect::TiDB:
     return {Targets::Relations, Wait::Integer, Wait::Immediate, Wait::Plain};
-  case Dialect::PostgreSQL:
-    return {Targets::Relations, Wait::Immediate, Wait::Immediate, Wait::Unavailable, true, false, true};
   case Dialect::H2:
     return {Targets::None, Wait::Numeric};
   default:

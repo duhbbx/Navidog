@@ -76,6 +76,7 @@ enum class SqlFeature {
   CockroachExplainFingerprint,
   YugabyteExplain,
   YugabyteExplainPlanIds,
+  PostgresRowLocks,
   Count
 };
 

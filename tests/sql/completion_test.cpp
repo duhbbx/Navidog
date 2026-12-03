@@ -127,6 +127,10 @@ int main() {
             "YugabyteDB PLANID suggested before its product release");
       options.language.nativeProductVersion = parseEngineVersion("2025.2.3.0");
       expect(explain("EXPLAIN (PLAN|) SELECT 1"), "PLANID", CompletionKind::Keyword);
+      expect(explain("SELECT id FROM items FOR KEY SHARE SK|"), "SKIP LOCKED", CompletionKind::Keyword);
+      expect(explain("SELECT i.id FROM items AS i FOR UPDATE OF i|"), "i", CompletionKind::Alias);
+      check(!find(explain("SELECT id FROM items FOR UPDATE W|"), "WAIT", CompletionKind::Keyword),
+            "YugabyteDB inherited an unsupported numeric row-lock wait");
     }
     {
       CompletionOptions options;

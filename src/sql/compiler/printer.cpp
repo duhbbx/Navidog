@@ -4435,9 +4435,10 @@ public:
       const bool cockroachStatement = targetExtension == SqlExtension::CockroachDb &&
           (q.kind == StatementKind::Select || q.kind == StatementKind::Transaction ||
            q.cockroachUpsert || q.cockroachReturningNothing || q.cockroachExplain);
-      const bool yugabyteExplain = q.postgresExplain && hasFeatureGrammar(target, SqlFeature::YugabyteExplain);
+      const bool yugabyteStatement = targetExtension == SqlExtension::YugabyteDb &&
+          (q.postgresExplain || (q.kind == StatementKind::Select && !q.rowLocks.empty()));
       if (program.sourceDialect != dialect || program.sourceExtension != targetExtension ||
-          (!tableGroup && !macro && !openGaussQuery && !openGaussDatabase && !cockroachStatement && !yugabyteExplain))
+          (!tableGroup && !macro && !openGaussQuery && !openGaussDatabase && !cockroachStatement && !yugabyteStatement))
         fail("the target compatibility profile has no verified emitter for this statement");
     }
     if (q.prewhere || (q.qualify && (!h2() || program.sourceDialect != dialect)) ||

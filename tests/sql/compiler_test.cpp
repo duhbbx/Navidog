@@ -7246,6 +7246,39 @@ void yugabyteExplainProfiles() {
   conversion.targetLanguage = older;
   CHECK(!convertSql(pg, pg, identified, conversion).ok());
 }
+void yugabyteRowLockProfiles() {
+  constexpr auto pg = Dialect::PostgreSQL;
+  const DialectProfile profile{pg, SqlExtension::YugabyteDb};
+  LanguageOptions language;
+  language.extension = profile.extension;
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"app", "public", "items", {{"id", ValueType::Integer}}});
+  catalog.tables.push_back({"app", "public", "groups", {{"id", ValueType::Integer}}});
+  const auto run = [&](const std::string &sql) {
+    return compile(pg, sql, language, &catalog, {"app", "public", pg});
+  };
+  const auto sql = "SELECT i.id FROM items i JOIN groups g ON i.id = g.id "
+                   "FOR KEY SHARE OF g FOR UPDATE OF i SKIP LOCKED";
+  const auto parsed = run(sql);
+  success(*parsed);
+  const auto &locks = parsed->model.front().rowLocks;
+  CHECK(locks.size() == 2 && locks.front().strength == RowLockStrength::KeyShare);
+  CHECK(locks.front().targets.front().front() == "g");
+  CHECK(locks.back().wait == RowLockWait::SkipLocked);
+  const auto emitted = generateSql(parsed->model, profile);
+  CHECK(emitted.ok());
+  success(*run(emitted.sql));
+  CHECK(!generateSql(parsed->model, pg).ok());
+  ConversionOptions conversion;
+  conversion.language = language;
+  conversion.targetLanguage = language;
+  CHECK(convertSql(pg, pg, sql, conversion).ok());
+  conversion.targetLanguage = LanguageOptions{};
+  CHECK(!convertSql(pg, pg, sql, conversion).ok());
+  const auto outerJoin = "SELECT i.id FROM items i LEFT JOIN groups g ON i.id = g.id FOR UPDATE OF ";
+  success(*run(std::string(outerJoin) + "i"));
+  CHECK(has(*run(std::string(outerJoin) + "g"), DiagnosticCode::InvalidQueryShape));
+}
 void yugabyteTableLayout() {
   using Order = YugabyteIndexOrder;
   constexpr auto dialect = Dialect::PostgreSQL;
@@ -8276,6 +8309,7 @@ int main() {
       {"H2 EXPLAIN retains the planned statement and execution mode", h2Explain},
       {"YugabyteDB table primary key and split bound metadata", yugabyteTableLayout},
       {"YugabyteDB EXPLAIN preserves distributed options and native plan identifiers", yugabyteExplainProfiles},
+      {"YugabyteDB row locks retain alias and conflict policies", yugabyteRowLockProfiles},
       {"H2 range and unnest row sources retain native column types and scope", h2RowFunctions},
       {"H2 typed tables expose declared column types", h2TypedTableSources},
       {"Doris wildcard replacements retain new output types and names", dorisWildcardReplacement},
