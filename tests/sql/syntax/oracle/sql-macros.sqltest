@@ -1,0 +1,73 @@
+case table-macro-19c-release-update routine-valid version=19.7 <<SQL
+CREATE FUNCTION region_ids(p_region IN NUMBER) RETURN VARCHAR2 SQL_MACRO AS
+BEGIN
+  RETURN q'[SELECT id FROM regions WHERE region = region_ids.p_region]';
+END;
+/
+SQL
+
+case table-macro-before-19c-release-update routine-error UnsupportedVersion version=19.6 <<SQL
+CREATE FUNCTION region_ids RETURN VARCHAR2 SQL_MACRO AS
+BEGIN
+  RETURN 'SELECT 1 AS id FROM dual';
+END;
+/
+SQL
+
+case explicit-table-kind-19c routine-error UnsupportedVersion version=19.28 <<SQL
+CREATE FUNCTION region_ids RETURN VARCHAR2 SQL_MACRO(TABLE) AS
+BEGIN
+  RETURN 'SELECT 1 AS id FROM dual';
+END;
+/
+SQL
+
+case scalar-macro-kind-association routine-valid version=21 <<SQL
+CREATE FUNCTION double_value(p NUMBER) RETURN VARCHAR2 SQL_MACRO(TYPE => SCALAR) IS
+  fragment VARCHAR2(40);
+BEGIN
+  fragment := 'double_value.p * 2';
+  RETURN fragment;
+END;
+/
+SQL
+
+case table-macro-national-text routine-valid version=23.26 <<SQL
+CREATE FUNCTION fixed_id RETURN NVARCHAR2 SQL_MACRO(TABLE) IS
+BEGIN
+  RETURN 'SELECT 1 AS id FROM dual';
+END;
+/
+SQL
+
+case sql-macro-requires-character-type routine-error InvalidQueryShape <<SQL
+CREATE FUNCTION wrong_return RETURN NUMBER SQL_MACRO(SCALAR) AS
+BEGIN
+  RETURN 1;
+END;
+/
+SQL
+
+case sql-macro-disallows-explicit-authid routine-error InvalidQueryShape <<SQL
+CREATE FUNCTION wrong_auth RETURN VARCHAR2 AUTHID DEFINER SQL_MACRO(SCALAR) AS
+BEGIN
+  RETURN '1';
+END;
+/
+SQL
+
+case sql-macro-disallows-deterministic routine-error InvalidQueryShape <<SQL
+CREATE FUNCTION wrong_attribute RETURN VARCHAR2 SQL_MACRO(SCALAR) DETERMINISTIC AS
+BEGIN
+  RETURN '1';
+END;
+/
+SQL
+
+case scalar-macro-disallows-table-argument routine-error InvalidQueryShape <<SQL
+CREATE FUNCTION wrong_arg(t DBMS_TF.TABLE_T) RETURN VARCHAR2 SQL_MACRO(SCALAR) AS
+BEGIN
+  RETURN '1';
+END;
+/
+SQL

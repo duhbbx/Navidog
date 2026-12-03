@@ -1437,6 +1437,12 @@ FormatResult runFormat(Dialect dialect, std::string source,
     if (routineHeader) {
       const auto script = checkSqlScript(dialect, source, language);
       result.syntaxSupported = script.routines != 0 && script.ok();
+      for (const auto range : script.oracleSqlMacroAttributes) {
+        auto token = std::lower_bound(tokens.begin(), tokens.end(), range.begin,
+            [](const auto &item, std::size_t offset) { return item.range.begin < offset; });
+        for (; token != tokens.end() && token->range.begin < range.end; ++token)
+          token->contextualKeyword = token->kind == TokenKind::Word;
+      }
     }
     for (const auto &error : ast->diagnostics)
       if (error.code == DiagnosticCode::ResourceLimit ||

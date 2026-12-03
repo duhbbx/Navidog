@@ -43,6 +43,11 @@ bool oracleExistenceGuardVersion(const LanguageOptions &options) {
                                    : options.oracleAtLeast(23);
 }
 
+bool oracleTableMacroVersion(const LanguageOptions &options) {
+  return options.oracleMajor == 19 ? options.oracleReleaseUpdate.value_or(0) >= 7
+                                   : options.oracleAtLeast(20);
+}
+
 bool oracle26ai(const LanguageOptions &options) {
   return !options.oracleMajor || *options.oracleMajor >= 26 ||
          (*options.oracleMajor == 23 && options.oracleReleaseUpdate.value_or(26) >= 26);
@@ -150,6 +155,8 @@ constexpr auto featureTable = [] {
   });
   registerFeatures({D::Oracle}, {
     {F::StandardTrim},
+    {F::OracleTableMacro, oracleTableMacroVersion},
+    {F::OracleExplicitMacroKind, oracleVersion<21>},
     {F::InvisibleColumns, oracleVersion<12>},
     {F::RoutineSqlBody},
     {F::WindowNullTreatment},

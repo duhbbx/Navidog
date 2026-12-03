@@ -3166,6 +3166,7 @@ struct ExternalSymbol {
   bool preserveUnresolvedSpelling = false;
 };
 enum class RoutineKind { Unknown, Scalar, Aggregate, Window, Procedure, TableFunction, TriggerFunction, EventTriggerFunction };
+enum class OracleSqlMacroKind { Table, Scalar };
 enum class FunctionVolatility { Unknown, Immutable, Stable, Volatile };
 struct RoutineFormalParameter {
   std::string name;
@@ -3190,6 +3191,7 @@ struct RoutineDefinition {
   std::uint32_t oracleRecordType = 0;
   std::string proceduralLabel = {};
   bool proceduralUnqualified = true;
+  std::optional<OracleSqlMacroKind> oracleSqlMacro;
 };
 bool oracleLocalRoutineMatches(const RoutineDefinition &, const std::vector<std::string> &);
 enum class LocalNamePolicy { PreferLocals, PreferColumns, ErrorOnConflict };
@@ -3387,6 +3389,7 @@ struct ModelExpression {
   std::optional<WindowValuePositionSyntax> windowValuePosition = {};
   // Resolved source routine facts. Unknown is not synonymous with scalar.
   bool routineResolved = false;
+  std::optional<OracleSqlMacroKind> oracleMacroExpansion;
   std::shared_ptr<const SqlType> routineType = {};
   RoutineKind routineKind = RoutineKind::Unknown;
   FunctionVolatility routineVolatility = FunctionVolatility::Unknown;

@@ -245,6 +245,16 @@ class RoutineEmitter {
       fail(ast().origin, "an anonymous block requires the source dialect's procedural semantics");
     if (ast().oraclePackageBody && (!oracle() || !options.qualifiers.empty()))
       fail(ast().origin, "Oracle package bodies require the original package and schema scope");
+    if (const auto &macro = ast().oracleSqlMacro) {
+      const auto language = options.targetLanguage.value_or(options.language);
+      if (!oracle() || target != ast().dialect || !options.qualifiers.empty() ||
+          featureStatus(target, language, SqlFeature::OracleTableMacro) == FeatureStatus::Unavailable)
+        fail(macro->origin, "Oracle SQL macros require the original dialect and schema resolution of their returned SQL");
+      if (featureStatus(target, language, SqlFeature::OracleTableMacro) == FeatureStatus::RequiresNewerVersion ||
+          (macro->explicitKind && featureStatus(target, language, SqlFeature::OracleExplicitMacroKind) != FeatureStatus::Available))
+        fail(macro->origin, "target Oracle version does not support this SQL_MACRO declaration",
+             DiagnosticCode::UnsupportedVersion);
+    }
     if (ast().name.empty() && !ast().anonymousBlock)
       fail(ast().origin, "routine name is missing");
     const auto guardOrigin = ast().ifNotExistsOrigin.value_or(ast().origin);
@@ -1721,7 +1731,12 @@ public:
           postgresQuotedBody("AS", body == PostgresRoutineBody::SqlString);
         }
       } else if (oracle()) {
-        line(ast().securityDefiner ? "AUTHID DEFINER" : "AUTHID CURRENT_USER");
+        if (const auto &macro = ast().oracleSqlMacro) {
+          if (!macro->explicitKind) line("SQL_MACRO");
+          else line(macro->kind == OracleSqlMacroKind::Table ? "SQL_MACRO(TABLE)" : "SQL_MACRO(SCALAR)");
+        } else {
+          line(ast().securityDefiner ? "AUTHID DEFINER" : "AUTHID CURRENT_USER");
+        }
         line("AS");
         line("BEGIN");
         ++indent;

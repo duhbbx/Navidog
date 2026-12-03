@@ -6899,7 +6899,7 @@ private:
                             SourceRange origin, ModelExpression *call = nullptr,
                             const std::vector<std::string_view> &named = {},
                             bool executedModule = false, ModelSelect *owner = nullptr,
-                            bool duckDbRowSource = false) {
+                            bool rowSource = false) {
     const auto scalarModule = [&](const RoutineDefinition &routine) {
       return executedModule && !routine.procedure &&
           (routine.kind == RoutineKind::Scalar || routine.kind == RoutineKind::Unknown);
@@ -6913,14 +6913,22 @@ private:
     };
     ValueType result = ValueType::Unknown;
     auto merge = [&](const RoutineDefinition &routine) {
-      const auto type=routine.resultType;
+      const auto macro = names.environment == SemanticEnvironment::Sql ? routine.oracleSqlMacro : std::nullopt;
+      const auto type = macro ? ValueType::Unknown : routine.resultType;
+      const auto sqlType = macro ? nullptr : routine.sqlType;
+      if (macro && (*macro == OracleSqlMacroKind::Table) != rowSource)
+        c.report(DiagnosticCode::InvalidQueryShape, origin, *macro == OracleSqlMacroKind::Table
+            ? "a table SQL macro is only allowed in FROM"
+            : "a scalar SQL macro cannot be used as a FROM row source");
       if(call) {
-        const auto kind=routine.procedure?RoutineKind::Procedure:routine.kind;
+        if (macro) call->oracleMacroExpansion = macro;
+        const auto kind = macro == OracleSqlMacroKind::Table ? RoutineKind::TableFunction :
+            routine.procedure ? RoutineKind::Procedure : routine.kind;
         if(!matched) {
           call->routineKind=kind;call->routineVolatility=routine.volatility;
-          call->routineSchema=routine.schema;call->routineType=routine.sqlType;
+          call->routineSchema=routine.schema;call->routineType=sqlType;
         } else {
-          if(!call->routineType || !routine.sqlType || *call->routineType!=*routine.sqlType)call->routineType.reset();
+          if(!call->routineType || !sqlType || *call->routineType!=*sqlType)call->routineType.reset();
           if(call->routineKind!=kind)call->routineKind=RoutineKind::Unknown;
           if(call->routineVolatility==FunctionVolatility::Unknown || routine.volatility==FunctionVolatility::Unknown)
             call->routineVolatility=FunctionVolatility::Unknown;
@@ -6937,7 +6945,7 @@ private:
     };
     if (!procedure && c.options.extension == SqlExtension::DuckDb)
       if (const auto *script = dynamic_cast<const ScriptContext *>(catalog))
-        if (const auto macro = script->duckDbMacro(names, name, duckDbRowSource)) {
+        if (const auto macro = script->duckDbMacro(names, name, rowSource)) {
           if (accepts(*macro)) merge(*macro);
           else c.report(matchingArity ? DiagnosticCode::RoutineArgumentName : DiagnosticCode::RoutineArgumentCount,
                         origin, matchingArity ? "named arguments do not match the DuckDB macro signature"

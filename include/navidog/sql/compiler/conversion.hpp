@@ -325,6 +325,11 @@ struct MySqlEvent {
   std::vector<std::string> renameTo;
   bool compoundBody = false, currentRole = false;
 };
+struct OracleSqlMacro {
+  OracleSqlMacroKind kind = OracleSqlMacroKind::Table;
+  bool explicitKind = false;
+  SourceRange origin;
+};
 struct RoutineAst {
   Dialect dialect = Dialect::PostgreSQL;
   bool function = false;
@@ -345,6 +350,7 @@ struct RoutineAst {
   bool postgresSetReturning = false;
   std::vector<RoutineOutputColumn> postgresOutputColumns;
   std::optional<OraclePackageBody> oraclePackageBody;
+  std::optional<OracleSqlMacro> oracleSqlMacro;
   std::optional<MySqlEvent> mysqlEvent;
   std::vector<ProceduralScope> scopes; // ID 0 reserved.
   std::vector<ProceduralSymbol> symbols;
@@ -389,6 +395,7 @@ RoutineCompilation compileRoutine(Dialect, std::string, LanguageOptions = {},
 struct ScriptCheckResult {
   std::vector<Diagnostic> diagnostics;
   std::vector<Diagnostic> runtimeDiagnostics;
+  std::vector<SourceRange> oracleSqlMacroAttributes;
   std::size_t statements = 0, routines = 0;
   bool complete = true, metadataUsed = false;
   bool ok() const {return complete && diagnostics.empty();}

@@ -62,6 +62,21 @@ void expect(const CompletionResult &r, const std::string &label,
 int main() {
   try {
     {
+      constexpr auto oracle = Dialect::Oracle;
+      const std::string signature = "CREATE FUNCTION tally(p_count NUMBER) RETURN VARCHAR2 ";
+      expect(complete(oracle, signature + "sql_m|"), "SQL_MACRO", CompletionKind::Keyword);
+      expect(complete(oracle, signature + "SQL_MACRO(sca|"), "SCALAR", CompletionKind::Keyword);
+      expect(complete(oracle, signature + "SQL_MACRO(TYPE => tab|"), "TABLE", CompletionKind::Keyword);
+      expect(complete(oracle, signature + "SQL_MACRO(SCALAR) AS BEGIN RETURN p_co|"), "P_COUNT",
+             CompletionKind::Variable);
+      CompletionOptions legacy;
+      legacy.language.oracleMajor = 19;
+      legacy.language.oracleReleaseUpdate = 6;
+      const auto partial = signature + "sql_m";
+      check(!find(completeSql(oracle, partial, partial.size(), nullptr, {}, legacy), "SQL_MACRO",
+                  CompletionKind::Keyword), "Oracle 19.6 suggested SQL_MACRO");
+    }
+    {
       constexpr auto mysql = Dialect::MySQL;
       expect(complete(mysql, "INSERT DEL|"), "DELAYED", CompletionKind::Keyword);
       expect(complete(mysql, "REPLACE DEL|"), "DELAYED", CompletionKind::Keyword);

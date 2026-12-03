@@ -716,6 +716,8 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
       ++result.routines;
       auto routine = compileRoutinePrefix(dialect, normalized.substr(begin),
                                           options, activeCatalog, context.namesAtStatement(names));
+      if (const auto &macro = routine.ast.oracleSqlMacro)
+        result.oracleSqlMacroAttributes.push_back({macro->origin.begin + begin, macro->origin.end + begin});
       errors = routine.diagnostics;
       shift(routine.runtimeDiagnostics, begin);
       for (auto &warning : routine.runtimeDiagnostics)
@@ -2161,6 +2163,9 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         ((source == Dialect::SQLServer && q.context.sqlServerAnsiNulls != true) ||
          (target == Dialect::SQLServer && targetLanguage.sqlServerAnsiNulls != true));
     for (auto &e : q.expressions) {
+      if (e.oracleMacroExpansion && (source != target || model.sourceExtension != targetLanguage.extension ||
+                                     !options.qualifiers.empty()))
+        issue(errors, e.origin, "Oracle SQL macro expansion requires the original dialect and schema resolution");
       if (e.kind == ExprKind::SqlTrim &&
           (source != target || model.sourceExtension != targetLanguage.extension)) {
         const auto asciiString = [&](ExprId id) {

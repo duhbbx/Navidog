@@ -62,6 +62,8 @@ enum class SqlFeature {
   PostgresTrimList,
   SqlServerTrimDirection,
   InvisibleColumns,
+  OracleTableMacro,
+  OracleExplicitMacroKind,
   Count
 };
 

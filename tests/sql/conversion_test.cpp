@@ -631,6 +631,41 @@ int main() {
 
     {
       constexpr auto oracle = Dialect::Oracle;
+      const std::string header = "create function score_twice(p number) return varchar2 ";
+      const std::string scalar = header + "sql_macro(type => scalar) as begin return 'score_twice.p * 2'; end;\n/\n";
+      const std::string table = "create function region_ids return varchar2 sql_macro "
+          "as begin return 'SELECT 1 AS id FROM dual'; end;\n/\n";
+      const auto script = scalar + "SELECT score_twice(7) AS score FROM dual;";
+      const auto generated = good(oracle, oracle, script);
+      require(generated.sql.find("SQL_MACRO(SCALAR)") != std::string::npos &&
+                  generated.sql.find("AUTHID") == std::string::npos &&
+                  generated.modelJson.find("\"oracleSqlMacro\":{\"kind\":\"scalar\"") != std::string::npos &&
+                  checkSqlScript(oracle, generated.sql).ok(),
+              "Oracle SQL macro generation lost the attribute or its native invocation semantics");
+      const auto formatted = formatSql(oracle, script);
+      require(formatted.ok() && formatted.syntaxSupported && formatted.sql.find("SQL_MACRO") != std::string::npos &&
+                  formatted.sql.find("'score_twice.p * 2'") != std::string::npos &&
+                  formatSql(oracle, formatted.sql).sql == formatted.sql,
+              "Oracle SQL macro formatting changed returned SQL or failed to reach a stable format");
+      require(!checkSqlScript(oracle, scalar + "SELECT score_twice() FROM dual;").ok(),
+              "Oracle SQL macro parameters were not retained by script binding");
+      require(!checkSqlScript(oracle, table + "SELECT region_ids() FROM dual;").ok() &&
+                  checkSqlScript(oracle, table + "BEGIN DBMS_OUTPUT.PUT_LINE(region_ids()); END;\n/").ok(),
+              "Oracle SQL and PL/SQL disagree on whether a table macro returns its definition text");
+      bad(oracle, Dialect::PostgreSQL, scalar);
+      ConversionOptions downgrade;
+      downgrade.targetLanguage.emplace().oracleMajor = 19;
+      downgrade.targetLanguage->oracleReleaseUpdate = 28;
+      const auto older = convertSql(oracle, oracle, scalar, downgrade);
+      require(!older.ok() && older.diagnostics.front().code == DiagnosticCode::UnsupportedVersion &&
+                  good(oracle, oracle, table, downgrade).sql.find("SQL_MACRO\n") != std::string::npos,
+              "Oracle 19c target accepted a scalar macro or lost its implicit table macro syntax");
+      downgrade.targetLanguage->extension = SqlExtension::OceanBaseOracle;
+      bad(oracle, oracle, table, downgrade);
+    }
+
+    {
+      constexpr auto oracle = Dialect::Oracle;
       ConversionOptions options;
       options.language.oracleMajor = 23;
       options.language.oracleReleaseUpdate = 26;
