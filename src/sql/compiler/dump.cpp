@@ -1,3 +1,4 @@
+#include "cockroach_explain.hpp"
 #include "bounded_output.hpp"
 #include "conversion_internal.hpp"
 #include "navidog/sql/compiler/compiler.hpp"
@@ -3006,6 +3007,19 @@ void postgresCursorJson(std::ostream &out, const std::shared_ptr<const BasicPgCu
       << ",\"binary\":" << (cursor->binary ? "true" : "false")
       << ",\"all\":" << (cursor->all ? "true" : "false") << '}';
 }
+void cockroachExplainJson(std::ostream &out, const std::optional<CockroachExplain> &explain, QueryId query) {
+  if (!explain) return;
+  const auto mode = cockroachExplainModeName(explain->mode);
+  out << ",\"explain\":{\"query\":" << query << ",\"analyze\":" << (explain->analyze ? "true" : "false")
+      << ",\"mode\":" << json(mode.empty() ? "PLAN" : mode) << ",\"flags\":[";
+  bool comma = false;
+  for (const auto flag : cockroachExplainFlagNames(*explain)) {
+    if (comma) out << ',';
+    comma = true;
+    out << json(flag);
+  }
+  out << "]}";
+}
 void tiDbExplainJson(std::ostream &out, const std::optional<TiDbExplain> &explain, QueryId query) {
   if (!explain) return;
   out << ",\"explain\":{\"query\":" << query << ",\"analyze\":" << (explain->analyze ? "true" : "false");
@@ -3154,6 +3168,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   h2ExplainJson(out, s.h2Explain, s.source);
   mySqlExplainJson(out, s.mysqlExplain, s.source);
   tiDbExplainJson(out, s.tiDbExplain, s.source);
+  cockroachExplainJson(out, s.cockroachExplain, s.source);
   tiDbAdvisorJson(out, s.tiDbIndexAdvisor);
   if (s.h2TableCall) out << ",\"h2TableCall\":true";
   explainJson(out, s.postgresExplain, s.source);
@@ -3483,6 +3498,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     h2ExplainJson(out, m.h2Explain, m.source);
     mySqlExplainJson(out, m.mysqlExplain, m.source);
     tiDbExplainJson(out, m.tiDbExplain, m.source);
+    cockroachExplainJson(out, m.cockroachExplain, m.source);
     tiDbAdvisorJson(out, m.tiDbIndexAdvisor);
     if (m.h2TableCall) out << ",\"h2TableCall\":true";
     explainJson(out, m.postgresExplain, m.source);

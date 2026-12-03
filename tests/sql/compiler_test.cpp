@@ -486,6 +486,52 @@ void cockroachSnapshotTransactions() {
   CHECK(has(*run("SELECT i.new_qty FROM items i FOR UPDATE OF items"), DiagnosticCode::InvalidQueryShape));
   CHECK(!run("SELECT new_qty FROM items FOR UPDATE WAIT 1")->syntaxValid);
 }
+void cockroachExplainModes() {
+  constexpr auto dialect = Dialect::PostgreSQL;
+  const DialectProfile profile{dialect, SqlExtension::CockroachDb};
+  LanguageOptions language;
+  language.extension = profile.extension;
+  language.describeQueryOutput = true;
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"app", "public", "items", {{"id", ValueType::Integer}}});
+  const NameResolutionContext names{"app", "public", dialect};
+  const auto run = [&](const std::string &sql) { return compile(dialect, sql, language, &catalog, names); };
+  for (const auto *sql : {
+           "EXPLAIN (SELECT 1)",
+           "EXPLAIN (OPT, MEMO, VERBOSE) SELECT id FROM items",
+           "EXPLAIN (VEC, TYPES) SELECT id FROM items",
+           "EXPLAIN (DISTSQL, JSON) SELECT id FROM items",
+           "EXPLAIN (PLAN, REDACT) UPSERT INTO items(id) VALUES(1)",
+           "EXPLAIN (DDL) CREATE INDEX i ON items(id)",
+           "EXPLAIN ANALYSE (PLAN, TYPES) UPDATE items SET id = 2 WHERE id = 1",
+           "EXPLAIN (\"analyze\", \"PLAN\") DELETE FROM items",
+           "EXPLAIN SELECT old_id FROM dropped_table AS OF SYSTEM TIME 100",
+       }) {
+    const auto parsed = run(sql);
+    success(*parsed);
+    CHECK(parsed->model.front().source && parsed->model.front().cockroachExplain);
+    const auto emitted = generateSql(parsed->model, profile);
+    CHECK(emitted.ok());
+    success(*run(emitted.sql));
+    CHECK(!generateSql(parsed->model, dialect).ok());
+  }
+  const auto executed = run("EXPLAIN (\"analyze\") DELETE FROM items");
+  success(*executed);
+  CHECK(executed->statements.front().cockroachExplain->analyze);
+  CHECK(executed->model.front().cockroachExplain->analyze);
+  const auto distributed = run("EXPLAIN (DISTSQL) SELECT id FROM items");
+  success(*distributed);
+  CHECK(distributed->queryOutput && !distributed->queryOutput->arityKnown);
+  const auto normal = run("EXPLAIN (PLAN) SELECT id FROM items");
+  success(*normal);
+  CHECK(normal->queryOutput->columns.front().name == "info");
+  for (const auto *text : {
+           "EXPLAIN (FORMAT JSON) SELECT 1", "EXPLAIN (ANALYZE) SELECT 1",
+           "EXPLAIN (PLAN, OPT) SELECT 1", "EXPLAIN (DEBUG) SELECT 1",
+           "EXPLAIN (JSON) SELECT 1", "EXPLAIN ANALYZE (DISTSQL, JSON) SELECT 1",
+           "EXPLAIN (OPT, REDACT, ENV) SELECT 1", "EXPLAIN (DDL) SELECT 1"})
+    CHECK(!run(text)->ok());
+}
 void mariaDbReturning() {
   constexpr auto maria = Dialect::MariaDB;
   MemoryCatalog catalog;
@@ -8171,6 +8217,7 @@ int main() {
       {"CockroachDB UPSERT retains primary-key and result-set semantics", cockroachNativeUpsert},
       {"CockroachDB historical reads inherit a statement-wide timestamp and defer current metadata", cockroachHistoricalReads},
       {"CockroachDB historical transaction modes bind the script snapshot until the transaction ends", cockroachSnapshotTransactions},
+      {"CockroachDB EXPLAIN modes carry an exact executable plan description", cockroachExplainModes},
       {"openGauss database creation carries a typed compatibility option", openGaussDatabaseProperties},
       {"SQL Server structured JSON constructors and result types",sqlServerJsonConstructors},
       {"SQL Server structured CONVERT/TRY conversions and type binding",sqlServerConversions},

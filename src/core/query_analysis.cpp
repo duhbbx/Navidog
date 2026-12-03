@@ -233,7 +233,8 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
       if (result->ok()) {
         item.state = SqlAnalysisState::Parsed;
         const auto &statement = result->model[result->model.roots.front() - 1];
-        if (statement.postgresExplain && statement.postgresExplain->analyze() && statement.source) {
+        if (statement.source && ((statement.postgresExplain && statement.postgresExplain->analyze()) ||
+                                 (statement.cockroachExplain && statement.cockroachExplain->analyze))) {
           const auto &planned = result->model.at(statement.source - 1);
           item.explainCreatesObject = planned.kind == sql::compiler::StatementKind::Create && bool(planned.ddl);
           item.explainCreatesTemporaryObject = item.explainCreatesObject && planned.ddl->temporary;

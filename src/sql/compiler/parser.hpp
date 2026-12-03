@@ -444,6 +444,8 @@ protected:
   TableSource h2RowFunctionSource(JoinKind, H2RowFunctionKind);
   Statement h2CallTable();
   Statement postgresExplain();
+  virtual bool dialectExplainAhead() const { return false; }
+  virtual Statement dialectExplain();
   Statement tiDbRecovery();
   Statement postgresPrepared();
   Statement postgresCursor();

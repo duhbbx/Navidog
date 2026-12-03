@@ -2006,6 +2006,10 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     restored.complete = restored.arityKnown = false;
     return d->put(key, {State::Present, std::move(restored)}, q.origin);
   }
+  if (q.cockroachExplain) {
+    if (q.cockroachExplain->analyze && q.source) return observe(program, q.source);
+    return {};
+  }
   if (q.postgresExplain) {
     if (q.source && q.source <= program.queries.size()) {
       const auto &statement = program.queries[q.source - 1];

@@ -353,6 +353,7 @@ public:
     m.h2Explain = s.h2Explain;
     m.mysqlExplain = s.mysqlExplain;
     m.tiDbExplain = s.tiDbExplain;
+    m.cockroachExplain = s.cockroachExplain;
     m.h2TableCall = s.h2TableCall;
     m.postgresExplain = s.postgresExplain;
     if (s.postgresCursor) {
@@ -2776,7 +2777,7 @@ public:
         m.source = lowerDuckDbMacroBody(*m.ddl->duckDbMacro, c.ast.query(s.source), ctes, outer);
       else
         m.source = run(c.ast.query(s.source), ctes, outer, nullptr,
-                       s.h2Explain || s.postgresExplain || s.mysqlExplain || s.tiDbExplain || createAs || prepared,
+                       s.h2Explain || s.postgresExplain || s.mysqlExplain || s.tiDbExplain || s.cockroachExplain || createAs || prepared,
                        oracleSequenceSource);
       if (oracleViewSource) {
         names.schema = originalSchema;
@@ -3646,7 +3647,7 @@ public:
     }
     if (statement.mysqlHandler && statement.mysqlHandler->action == MySqlHandlerAction::Read)
       return statement.tables.empty() ? nullptr : statement.tables.front().definition;
-    if (!statement.h2Explain && !statement.postgresExplain &&
+    if (!statement.h2Explain && !statement.postgresExplain && !statement.cockroachExplain &&
         (statement.kind == StatementKind::Select ? bool(statement.target) : statement.returning.empty()))
       return {};
     return std::make_shared<const TableDefinition>(output(statement));
@@ -6480,6 +6481,18 @@ private:
       chargeColumns(1);
       auto type = catalogTypeFromText(Dialect::H2, "CHARACTER VARYING").value_or(SqlType{});
       result.columns.push_back({"PLAN", ValueType::String, std::make_shared<const SqlType>(std::move(type))});
+      return result;
+    }
+    if (m.cockroachExplain) {
+      const auto &explain = *m.cockroachExplain;
+      if (explain.mode == CockroachExplainMode::DistSql && !explain.analyze && !explain.has(CockroachExplainFlag::Json)) {
+        // Versions and session settings can select either a text plan or
+        // the legacy two-column distributed diagram result.
+        result.arityKnown = result.complete = false;
+        return result;
+      }
+      chargeColumns(1);
+      result.columns.push_back({"info", ValueType::String});
       return result;
     }
     if (m.postgresExplain) {

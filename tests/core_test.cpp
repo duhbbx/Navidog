@@ -211,6 +211,12 @@ private slots:
         QCOMPARE(findings.size(), 1);
         QCOMPARE(findings.front().risk, QueryRisk::None);
         QCOMPARE(findings.front().impact.status, ImpactStatus::Pending);
+        QVERIFY(inspectQuerySafety(K::CockroachDb, "EXPLAIN (PLAN, VERBOSE) DELETE FROM t", policy).isEmpty());
+        findings = inspectQuerySafety(K::CockroachDb, "EXPLAIN (\"analyze\", PLAN) DELETE FROM t", policy);
+        QCOMPARE(findings.size(), 1);
+        QCOMPARE(findings.front().operation, QString("DELETE"));
+        QCOMPARE(findings.front().risk, QueryRisk::NoFilter);
+        QCOMPARE(findings.front().target, QString("t"));
         QVERIFY(inspectQuerySafety(K::TiDB, "EXPLAIN FORMAT='brief' DELETE FROM t", policy).isEmpty());
         findings = inspectQuerySafety(K::TiDB, "DESC ANALYZE FORMAT='tidb_json' DELETE FROM t", policy);
         QCOMPARE(findings.size(), 1);
@@ -469,14 +475,26 @@ private slots:
         using namespace navidog;
         QueryResult cockroach;
         cockroach.columns = QStringList{"info"};
-        cockroach.rows = {{"• limit"}, {"│ count: 1"}, {"└── • hash join"},
-                          {"    ├── • scan"}, {"    └── • scan"}};
+        cockroach.rows = {{"distribution: local"}, {"vectorized: true"}, {"• limit"}, {"│ count: 1"},
+                          {"└── • hash join"}, {"    ├── • scan"}, {"    │     table: ledger@ledger_pkey"},
+                          {"    │     estimated row count: 1,250 (missing stats)"},
+                          {"    │     filter: note = 'a•│b'"},
+                          {"    └── • scan"}, {"          table: history@"}, {"          actual row count: 6"},
+                          {"index recommendations: 1"}};
         const auto tree = decodeEstimatedPlan(DatabaseKind::CockroachDb,cockroach);
         QVERIFY2(tree.complete,qPrintable(tree.warning));
         QCOMPARE(tree.roots.size(),1);
         QCOMPARE(tree.nodes[0].children.size(),1);
         QCOMPARE(tree.nodes[1].children.size(),2);
         QCOMPARE(tree.nodes[0].properties.value("count"),"1");
+        QCOMPARE(tree.nodes[0].properties.value("distribution"),"local");
+        QCOMPARE(tree.nodes[0].properties.value("index recommendations"),"1");
+        QCOMPARE(tree.nodes[2].object, QString("ledger"));
+        QCOMPARE(tree.nodes[2].index, QString("ledger_pkey"));
+        QCOMPARE(tree.nodes[2].rows.value_or(-1), 1250.);
+        QCOMPARE(tree.nodes[2].properties.value("filter"), QString("note = 'a•│b'"));
+        QVERIFY(!tree.nodes[3].rows);
+        QCOMPARE(tree.nodes[3].properties.value("actual row count"), QString("6"));
         QueryResult doris;
         doris.columns = QStringList{"Explain String"};
         doris.rows = {{"PLAN FRAGMENT 0\n  1:VAGGREGATE\n  0:VOlapScanNode"}};
@@ -486,6 +504,54 @@ private slots:
         QVERIFY(fragment.raw.contains("0:VOlapScanNode"));
         doris.cellTruncated = true;
         QVERIFY(!decodeEstimatedPlan(DatabaseKind::Doris,doris).complete);
+    }
+
+    void cockroachNativePlanDoesNotExecuteSql() {
+        using namespace navidog;
+        const auto endpoint = qEnvironmentVariableIntValue("NAVIDOG_TEST_COCKROACH_PORT");
+        if (!endpoint) QSKIP("Set the isolated CockroachDB fixture port to run this integration test");
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::CockroachDb;
+        profile.host = "127.0.0.1";
+        profile.port = endpoint;
+        profile.user = "root";
+        profile.database = "defaultdb";
+        profile.credentialSource = CredentialSource::Passwordless;
+        profile.tls = false;
+        auto database = connectDatabase(profile);
+        const auto cancel = cancellation();
+        const auto table = "navidog_plan_" + QUuid::createUuid().toString(QUuid::Id128).left(12);
+        struct DropFixture {
+            Database &database;
+            QString table;
+            ~DropFixture() {
+                try { database.execute("DROP TABLE IF EXISTS " + table, {}, cancellation()); } catch (...) {}
+            }
+        } drop{*database, table};
+        const auto exec = [&](const QString &sql) { return database->execute(sql, {}, cancel); };
+        auto result = exec("CREATE TABLE " + table + " (id INTEGER PRIMARY KEY, old_value INTEGER)");
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        result = exec("INSERT INTO " + table + " VALUES (1, 9)");
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        const auto stamp = exec("SELECT cluster_logical_timestamp()::STRING");
+        QVERIFY2(stamp.error.isEmpty() && stamp.rows.size() == 1, qPrintable(stamp.error));
+        result = exec("ALTER TABLE " + table + " RENAME COLUMN old_value TO new_value");
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        PlanRequestTrace trace;
+        const auto plan = [&](const QString &sql) {
+            const auto response = readQueryPlan(profile, sql, {}, cancel, {}, "public", &trace);
+            return decodeEstimatedPlan(profile.driver, response);
+        };
+        const auto historical = plan("SELECT old_value FROM " + table + " AS OF SYSTEM TIME " +
+                                     stamp.rows.front().front().toString());
+        QVERIFY2(historical.complete, qPrintable(historical.warning));
+        QVERIFY(trace.received && trace.commands.front().startsWith("EXPLAIN (PLAN, VERBOSE) SELECT"));
+        const auto upsert = plan("UPSERT INTO " + table + " VALUES (1, 100) RETURNING NOTHING");
+        QVERIFY2(upsert.complete, qPrintable(upsert.warning));
+        QVERIFY(trace.received && trace.commands.front().startsWith("EXPLAIN (PLAN, VERBOSE) UPSERT"));
+        const auto unchanged = exec("SELECT new_value FROM " + table + " WHERE id = 1");
+        QVERIFY2(unchanged.error.isEmpty() && unchanged.rows.size() == 1, qPrintable(unchanged.error));
+        QCOMPARE(unchanged.rows.front().front().toInt(), 9);
     }
 
     void extendedDriverFixture_data() {

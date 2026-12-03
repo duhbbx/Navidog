@@ -168,32 +168,75 @@ struct Decoder {
       }
     }
   }
-  void textPlan(const QueryResult &result, bool cockroach) {
+  void cockroach(const QueryResult &result) {
+    QVector<int> path;
+    QMap<QString, QString> summary;
+    const QChar bullet(0x2022);
+    const QChar vertical(0x2502);
+    const QChar branch(0x251c);
+    const QChar corner(0x2514);
+    const QChar horizontal(0x2500);
+    for (const auto &row : result.rows) {
+      for (const auto &line : row.value(0).toString().split('\n')) {
+        qsizetype cursor = 0;
+        while (cursor < line.size() && (line[cursor] == u' ' || line[cursor] == vertical ||
+               line[cursor] == branch || line[cursor] == corner || line[cursor] == horizontal))
+          ++cursor;
+        if (cursor == line.size()) continue;
+        const auto text = line.mid(cursor).trimmed();
+        if (line[cursor] == bullet) {
+          const int depth = int(cursor / 4);
+          if (cursor % 4 != 0 || depth > path.size() || text.size() < 2)
+            throw std::runtime_error("CockroachDB 计划含未知层级");
+          path.resize(depth);
+          EstimatedPlanNode node;
+          node.operation = text.mid(1).trimmed().left(2048);
+          path << add(std::move(node), path.isEmpty() ? -1 : path.back(), depth);
+          continue;
+        }
+        const auto split = text.indexOf(u':');
+        if (split <= 0) continue;
+        const auto key = text.left(split).left(128);
+        const auto value = text.mid(split + 1).trimmed().left(2048);
+        if (!cursor || path.isEmpty()) {
+          if ((plan.nodes.isEmpty() || key == "index recommendations") && summary.size() < 64)
+            summary.insert(key, value);
+          continue;
+        }
+        auto &node = plan.nodes[path.back()];
+        node.properties.insert(key, value);
+        if (key == "table") {
+          const auto separator = value.indexOf(u'@');
+          if (separator > 0 && separator + 1 < value.size() && separator == value.lastIndexOf(u'@')) {
+            node.object = value.left(separator);
+            node.index = value.mid(separator + 1);
+          } else {
+            node.object = value;
+          }
+        } else if (key == "estimated row count") {
+          auto count = value.section(u' ', 0, 0);
+          count.remove(u',');
+          node.rows = number(count);
+        } else if (key == "cost") {
+          node.totalCost = number(value);
+        }
+      }
+    }
+    if (!plan.roots.isEmpty()) {
+      auto &details = plan.nodes[plan.roots.front()].properties;
+      for (auto item = summary.cbegin(); item != summary.cend(); ++item)
+        details.insert(item.key(), item.value());
+    }
+  }
+  void analyticalFragments(const QueryResult &result) {
     static const QRegularExpression fragment(QStringLiteral("^PLAN FRAGMENT\\b.*"), QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression operation(QStringLiteral("^\\s*[+| -]*(\\d+:\\s*\\S.*)$"));
-    QVector<int> path;
-    int group = -1, previous = -1;
+    int group = -1;
     for (const auto &row : result.rows) for (const auto &line : row.value(0).toString().split('\n')) {
       const auto text = line.trimmed();
       if (text.isEmpty()) continue;
       EstimatedPlanNode node;
-      if (cockroach) {
-        const int bullet = line.indexOf(QChar(0x2022));
-        if (bullet < 0) {
-          const auto detail = text.section(QChar(0x2502), -1).trimmed();
-          int split = detail.indexOf(':');
-          if (previous >= 0 && split > 0)
-            plan.nodes[previous].properties.insert(detail.left(split).left(128), detail.mid(split + 1).trimmed().left(2048));
-          continue;
-        }
-        const int depth = bullet / 4;
-        if (bullet % 4 != 0 || depth > path.size())
-          throw std::runtime_error("CockroachDB 计划含未知层级");
-        path.resize(depth);
-        node.operation = line.mid(bullet + 1).trimmed().left(2048);
-        previous = add(std::move(node), path.isEmpty() ? -1 : path.back(), depth);
-        path << previous;
-      } else if (fragment.match(text).hasMatch()) {
+      if (fragment.match(text).hasMatch()) {
         node.operation = text.left(2048);
         group = add(std::move(node), -1, 0);
       } else {
@@ -600,8 +643,10 @@ EstimatedPlan decodeEstimatedPlan(DatabaseKind kind, const QueryResult &result,
       return plan;
     }
     Decoder decoder{plan, limits, {}};
-    if (textPlan) {
-      decoder.textPlan(result, kind == DatabaseKind::CockroachDb);
+    if (kind == DatabaseKind::CockroachDb) {
+      decoder.cockroach(result);
+    } else if (isAnalyticalMySql(kind)) {
+      decoder.analyticalFragments(result);
     } else if (kind == DatabaseKind::DuckDb || kind == DatabaseKind::MongoDb) {
       QJsonParseError error;
       const auto document = QJsonDocument::fromJson(plan.raw, &error);

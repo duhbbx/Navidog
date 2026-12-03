@@ -1,3 +1,4 @@
+#include "cockroach_explain.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "sqlserver_alter_index.hpp"
 #include "sqlserver_local_scalar.hpp"
@@ -4427,7 +4428,7 @@ public:
           (q.kind == StatementKind::Create || q.kind == StatementKind::Alter || q.kind == StatementKind::Drop);
       const bool cockroachStatement = targetExtension == SqlExtension::CockroachDb &&
           (q.kind == StatementKind::Select || q.kind == StatementKind::Transaction ||
-           q.cockroachUpsert || q.cockroachReturningNothing);
+           q.cockroachUpsert || q.cockroachReturningNothing || q.cockroachExplain);
       if (program.sourceDialect != dialect || program.sourceExtension != targetExtension ||
           (!tableGroup && !macro && !openGaussQuery && !openGaussDatabase && !cockroachStatement))
         fail("the target compatibility profile has no verified emitter for this statement");
@@ -4608,6 +4609,25 @@ public:
       break;
     }
     case StatementKind::Explain: {
+      if (q.cockroachExplain) {
+        if (!hasFeatureGrammar({dialect, targetExtension}, SqlFeature::CockroachExplain) ||
+            program.sourceExtension != targetExtension || !q.source)
+          fail("CockroachDB EXPLAIN requires the original product profile and a source statement");
+        const auto &explain = *q.cockroachExplain;
+        if (const auto error = cockroachExplainError(explain); !error.empty())
+          fail(std::string(error), DiagnosticCode::InvalidQueryShape);
+        put(explain.analyze ? "EXPLAIN ANALYZE " : "EXPLAIN ");
+        auto options = cockroachExplainFlagNames(explain);
+        if (const auto mode = cockroachExplainModeName(explain.mode); !mode.empty())
+          options.insert(options.begin(), mode);
+        if (!options.empty()) {
+          put("(");
+          separated(options, [&](std::string_view option) { put(option); });
+          put(") ");
+        }
+        statement(q.source);
+        break;
+      }
       if (q.mysqlExplain) {
         if (dialect != Dialect::MySQL || program.sourceDialect != dialect ||
             program.sourceExtension != SqlExtension::None)

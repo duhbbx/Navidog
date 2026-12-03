@@ -83,6 +83,10 @@ int main() {
       expect(complete("BEGIN AS|"), "AS OF SYSTEM TIME", CompletionKind::Keyword);
       expect(complete("SET TRANSACTION AS OF SYS|"), "SYSTEM TIME", CompletionKind::Keyword);
       expect(complete("BEGIN PRIORITY H|"), "HIGH", CompletionKind::Keyword);
+      expect(complete("EXPLAIN (OP|"), "OPT", CompletionKind::Keyword);
+      expect(complete("EXPLAIN (OPT, EN|"), "ENV", CompletionKind::Keyword);
+      check(!find(complete("EXPLAIN ANALYZE (OP|"), "OPT", CompletionKind::Keyword),
+            "optimizer EXPLAIN mode suggested with ANALYZE");
       expect(complete("SELECT id FROM orders FOR KEY SHARE SK|"), "SKIP LOCKED", CompletionKind::Keyword);
       expect(complete("SELECT o.id FROM orders o FOR UPDATE OF o|"), "o", CompletionKind::Alias);
       expect(complete("BEGIN AS OF SYSTEM TIME fol|"), "follower_read_timestamp", CompletionKind::Function);

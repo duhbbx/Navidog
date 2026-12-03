@@ -66,18 +66,19 @@ QueryResult readQueryPlan(const ConnectionProfile &profile, const QString &text,
   const auto original = sql::statementSource(
       std::string_view(bytes.constData(), bytes.size()), span, dialect);
   auto statement = QString::fromUtf8(original.data(), int(original.size()));
-  auto tokens = sql::lex(statement.toStdString(), dialect);
+  auto tokens = sql::lex(original, dialect);
   QString first;
-  for (auto token : tokens.tokens)
-    if (token.kind != sql::TokenKind::Comment &&
-        statement.toUtf8().mid(token.begin, token.end - token.begin) != "(") {
-      first = QString::fromUtf8(
-                  statement.toUtf8().mid(token.begin, token.end - token.begin))
-                  .toUpper();
+  for (const auto &token : tokens.tokens) {
+    const auto word = original.substr(token.begin, token.end - token.begin);
+    if (token.kind != sql::TokenKind::Comment && word != "(") {
+      first = QString::fromUtf8(word.data(), qsizetype(word.size())).toUpper();
       break;
     }
-  const bool h2Query = k == DatabaseKind::H2 && (first == "TABLE" || first == "VALUES");
-  if (!h2Query && !QStringList{"SELECT", "WITH", "INSERT", "UPDATE", "DELETE", "MERGE", "REPLACE"}.contains(first))
+  }
+  const bool valuesOrTable = first == "TABLE" || first == "VALUES";
+  const bool extendedStatement = (k == DatabaseKind::H2 && valuesOrTable) ||
+      (k == DatabaseKind::CockroachDb && (valuesOrTable || first == "UPSERT"));
+  if (!extendedStatement && !QStringList{"SELECT", "WITH", "INSERT", "UPDATE", "DELETE", "MERGE", "REPLACE"}.contains(first))
     fail("执行计划仅支持 SELECT / WITH / INSERT / UPDATE / DELETE / MERGE "
          "等数据语句");
   if (binding) {
@@ -95,6 +96,9 @@ QueryResult readQueryPlan(const ConnectionProfile &profile, const QString &text,
   if (connected)
     connected();
   applyQuerySchema(*db, profile, schema, cancel);
+  // Historical CockroachDB queries require an implicit statement transaction.
+  if (k == DatabaseKind::CockroachDb)
+    return document(checked(*db, "EXPLAIN (PLAN, VERBOSE) " + statement, limits, cancel, trace, binding));
   db->setAutoCommit(false);
   if (k == DatabaseKind::Dameng)
     return document(checked(*db, "EXPLAIN FOR " + statement, limits, cancel, trace, binding));
@@ -139,7 +143,7 @@ QueryResult readQueryPlan(const ConnectionProfile &profile, const QString &text,
       fail("ClickHouse 的执行计划视图支持查询语句");
     return document(checked(*db, "EXPLAIN PLAN json=1 " + statement, limits, cancel, trace));
   }
-  if (k == DatabaseKind::CockroachDb || isAnalyticalMySql(k))
+  if (isAnalyticalMySql(k))
     return document(checked(*db, "EXPLAIN " + statement, limits, cancel, trace,binding));
   if (usesNativePostgres(k) || k == DatabaseKind::OpenGauss)
     return document(checked(*db,

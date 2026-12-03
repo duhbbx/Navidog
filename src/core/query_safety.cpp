@@ -452,18 +452,20 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
         std::unique_ptr<sc::Compilation> parsedExplain;
         const sc::Statement* explainedWrite = nullptr;
         if (explainStart && (kind == DatabaseKind::MySQL || kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::H2 ||
-                             kind == DatabaseKind::TiDB) &&
+                             kind == DatabaseKind::TiDB || kind == DatabaseKind::CockroachDb) &&
             original.size() <= 1024 * 1024 && Clock::now() < deadline) {
             try {
                 parsedExplain = parse(original);
                 if (parsedExplain->syntaxValid && parsedExplain->statements.size() == 1) {
                     const auto& explain = parsedExplain->statements.front();
-                    if ((explain.postgresExplain || explain.h2Explain || explain.mysqlExplain || explain.tiDbExplain) &&
+                    if ((explain.postgresExplain || explain.h2Explain || explain.mysqlExplain ||
+                         explain.tiDbExplain || explain.cockroachExplain) &&
                         explain.source) {
                         const bool analyze = (explain.postgresExplain && explain.postgresExplain->analyze()) ||
                             explain.h2Explain == sc::H2ExplainMode::Analyze ||
                             (explain.mysqlExplain && explain.mysqlExplain->analyze) ||
-                            (explain.tiDbExplain && explain.tiDbExplain->analyze);
+                            (explain.tiDbExplain && explain.tiDbExplain->analyze) ||
+                            (explain.cockroachExplain && explain.cockroachExplain->analyze);
                         if (!analyze) continue;
                         explainedWrite = &parsedExplain->ast.query(explain.source);
                         const auto start = explainedWrite->range.begin;

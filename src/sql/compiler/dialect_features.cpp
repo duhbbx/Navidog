@@ -195,7 +195,7 @@ constexpr auto featureTable = [] {
   });
   registerFeatures({D::Oracle, E::OceanBaseOracle}, {{F::RoutineSqlBody}});
   registerFeatures({D::PostgreSQL, E::CockroachDb},
-                   {{F::RoutineSqlBody}, {F::CockroachUpsert}, {F::CockroachReturningNothing}, {F::CockroachHistoricalRead}});
+                   {{F::RoutineSqlBody}, {F::CockroachUpsert}, {F::CockroachReturningNothing}, {F::CockroachHistoricalRead}, {F::CockroachExplain}});
   registerFeatures({D::PostgreSQL, E::YugabyteDb}, {{F::RoutineSqlBody}});
   registerFeatures({D::PostgreSQL, E::OpenGauss}, {
     {F::StandardTrim}, {F::RoutineSqlBody}, {F::PostgresJsonOperators}, {F::PostgresStoredGenerated},

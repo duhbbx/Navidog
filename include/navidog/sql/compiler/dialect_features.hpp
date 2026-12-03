@@ -72,6 +72,7 @@ enum class SqlFeature {
   CockroachUpsert,
   CockroachReturningNothing,
   CockroachHistoricalRead,
+  CockroachExplain,
   Count
 };
 

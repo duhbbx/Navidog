@@ -100,6 +100,8 @@ private:
   bool dialectTransactionCharacteristic(TransactionSyntax &) override;
   void noteTransactionOptions(const TransactionSyntax &) override;
   ExprId historicalTimestamp();
+  bool dialectExplainAhead() const override;
+  Statement dialectExplain() override;
 };
 class H2Parser final : public Parser {
 public:

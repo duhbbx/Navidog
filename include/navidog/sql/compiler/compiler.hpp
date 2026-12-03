@@ -1297,6 +1297,19 @@ struct TiDbIndexAdvisor {
   ExprId queryText = 0;
   std::vector<TiDbAdvisorOption> options;
 };
+enum class CockroachExplainMode { Default, Plan, DistSql, Optimizer, Vectorized, Debug, Ddl, Gist };
+enum class CockroachExplainFlag : std::uint16_t {
+  Verbose = 1, Types = 2, Environment = 4, Catalog = 8, Json = 16,
+  Memo = 32, Shape = 64, Visualize = 128, Redact = 256
+};
+struct CockroachExplain {
+  CockroachExplainMode mode = CockroachExplainMode::Default;
+  std::uint16_t flags = 0;
+  bool analyze = false;
+  bool has(CockroachExplainFlag flag) const {
+    return (flags & static_cast<std::uint16_t>(flag)) != 0;
+  }
+};
 struct PostgresExplain {
   std::vector<PgExplainOption> options;
   bool enabled(PgExplainOptionKind) const;
@@ -2993,6 +3006,7 @@ struct Statement {
   std::optional<H2ExplainMode> h2Explain = {};
   std::optional<MySqlExplain> mysqlExplain = {};
   std::optional<TiDbExplain> tiDbExplain;
+  std::optional<CockroachExplain> cockroachExplain;
   std::shared_ptr<const TiDbIndexAdvisor> tiDbIndexAdvisor;
   bool h2TableCall = false;
   std::shared_ptr<const PostgresExplain> postgresExplain; // source owns the statement being planned.
@@ -3598,6 +3612,7 @@ struct ModelStatement {
   std::optional<H2ExplainMode> h2Explain = {};
   std::optional<MySqlExplain> mysqlExplain = {};
   std::optional<TiDbExplain> tiDbExplain;
+  std::optional<CockroachExplain> cockroachExplain;
   std::shared_ptr<const TiDbIndexAdvisor> tiDbIndexAdvisor;
   bool h2TableCall = false;
   std::shared_ptr<const PostgresExplain> postgresExplain;

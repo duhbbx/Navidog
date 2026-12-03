@@ -1999,6 +1999,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     if (q.cockroachReturningNothing &&
         !hasFeatureGrammar({target, targetLanguage.extension}, SqlFeature::CockroachReturningNothing))
       issue(errors, *q.cockroachReturningNothing, "RETURNING NOTHING needs native CockroachDB write output");
+    if (q.cockroachExplain && !hasFeatureGrammar({target, targetLanguage.extension}, SqlFeature::CockroachExplain))
+      issue(errors, q.origin, "CockroachDB EXPLAIN requires a target with equivalent plan semantics");
     if (q.systemTime && !hasFeatureGrammar({target, targetLanguage.extension}, SqlFeature::CockroachHistoricalRead))
       issue(errors, q.expressions.at(q.systemTime).origin, "AS OF SYSTEM TIME requires a target with equivalent historical reads");
     if (source == Dialect::SQLite && source != target &&

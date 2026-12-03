@@ -63,6 +63,9 @@ std::vector<CommonTableExpression> Parser::withClause(bool &recursive) {
   } while (eat(","));
   return result;
 }
+Statement Parser::dialectExplain() {
+  fail("EXPLAIN is unavailable in this dialect", DiagnosticCode::UnsupportedSyntax);
+}
 Statement Parser::statement(bool nested) {
   const auto begin = current().range.begin;
   bool recursive = false;
@@ -201,6 +204,9 @@ Statement Parser::statement(bool nested) {
     } else if (at("COPY")) {
       if (!ctes.empty()) fail("WITH cannot precede a COPY statement");
       s = copyStatement();
+    } else if (dialectExplainAhead()) {
+      if (!ctes.empty() || nested) fail("EXPLAIN requires a standalone statement");
+      s = dialectExplain();
     } else if (context_.dialect == Dialect::H2 && at("EXPLAIN")) {
       if (!ctes.empty() || nested) fail("EXPLAIN is a standalone H2 statement");
       s = h2Explain();
