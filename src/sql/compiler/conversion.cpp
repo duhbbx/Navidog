@@ -2102,6 +2102,9 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       issue(errors, q.targetReference->sqlServerHints.front().origin,
             "SQL Server target hints require native locking and access-path semantics");
     for (auto &t : q.tables) {
+      if (t.oracleRowSource && (source != target || model.sourceExtension != targetLanguage.extension ||
+                                !options.qualifiers.empty()))
+        issue(errors, t.oracleRowSource->syntax.origin, "Oracle table functions and collections require native row-source semantics");
       if (source != target && t.definition && t.definition->postgresForeignServer)
         issue(errors, t.sourceNameOrigin, "PostgreSQL foreign table references require an explicit target mapping");
       if (source != target && t.oracleDatabaseLink)
@@ -2166,6 +2169,9 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       if (e.oracleMacroExpansion && (source != target || model.sourceExtension != targetLanguage.extension ||
                                      !options.qualifiers.empty()))
         issue(errors, e.origin, "Oracle SQL macro expansion requires the original dialect and schema resolution");
+      else if (e.oracleMacroExpansion &&
+               featureStatus(target, targetLanguage, oracleMacroFeature(*e.oracleMacroExpansion)) != FeatureStatus::Available)
+        errors.push_back({DiagnosticCode::UnsupportedVersion, e.origin, "target Oracle version does not support this SQL macro invocation"});
       if (e.kind == ExprKind::SqlTrim &&
           (source != target || model.sourceExtension != targetLanguage.extension)) {
         const auto asciiString = [&](ExprId id) {

@@ -75,6 +75,14 @@ int main() {
       const auto partial = signature + "sql_m";
       check(!find(completeSql(oracle, partial, partial.size(), nullptr, {}, legacy), "SQL_MACRO",
                   CompletionKind::Keyword), "Oracle 19.6 suggested SQL_MACRO");
+      const auto rows = "CREATE FUNCTION reports_for(p NUMBER) RETURN VARCHAR2 SQL_MACRO AS "
+          "BEGIN RETURN 'SELECT 1 AS id FROM dual'; END;\n/\n";
+      expect(complete(oracle, std::string(rows) + "SELECT * FROM repor|"),
+             "REPORTS_FOR", CompletionKind::Function);
+      check(!find(complete(oracle, std::string(rows) + "SELECT repor| FROM dual"),
+                  "REPORTS_FOR", CompletionKind::Function), "Oracle table macro was offered as a scalar expression");
+      expect(complete(oracle, "SELECT * FROM (SELECT 1 AS region FROM dual) d, reports_for(d.re|) r"),
+             "REGION", CompletionKind::Column);
     }
     {
       constexpr auto mysql = Dialect::MySQL;

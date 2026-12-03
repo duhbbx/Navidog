@@ -1543,6 +1543,17 @@ void validateTypedDialectSemantics(Compilation &c) {
   if (c.dialect != Dialect::Oracle) return;
   validateOracleFlashback(c);
   for (const auto &q : c.model.queries)
+    for (const auto &table : q.tables) {
+      if (!table.oracleRowSource) continue;
+      checkStop(c);
+      const auto &input = q.expressions.at(table.oracleRowSource->syntax.value);
+      const auto &type = c.model.types.get(input.sqlType);
+      if (!input.oracleMacroExpansion && !type.arrayDimensions &&
+          valueCategory(type) != ValueType::Unknown && valueCategory(type) != ValueType::Null)
+        c.report(DiagnosticCode::InvalidQueryShape, input.origin,
+                 "Oracle FROM requires a collection or a table function with rows");
+    }
+  for (const auto &q : c.model.queries)
     for (const auto id : {q.limit, q.offset}) {
       if (!id) continue;
       checkStop(c);

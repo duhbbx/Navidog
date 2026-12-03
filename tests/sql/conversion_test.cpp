@@ -652,6 +652,20 @@ int main() {
       require(!checkSqlScript(oracle, table + "SELECT region_ids() FROM dual;").ok() &&
                   checkSqlScript(oracle, table + "BEGIN DBMS_OUTPUT.PUT_LINE(region_ids()); END;\n/").ok(),
               "Oracle SQL and PL/SQL disagree on whether a table macro returns its definition text");
+      const auto rows = table + "SELECT r.id FROM TABLE(region_ids()) r;";
+      const auto emittedRows = good(oracle, oracle, rows);
+      require(emittedRows.sql.find("TABLE(") != std::string::npos &&
+                  emittedRows.modelJson.find("\"oracleMacroExpansion\":\"table\"") != std::string::npos &&
+                  emittedRows.modelJson.find("\"oracleRowSource\":{\"form\":\"collection\"") != std::string::npos &&
+                  checkSqlScript(oracle, emittedRows.sql).ok(),
+              "Oracle table macro wrapper or macro binding was lost during generation");
+      require(!checkSqlScript(oracle, scalar + "SELECT * FROM score_twice(7);").ok(),
+              "a known Oracle scalar macro was accepted as a row source");
+      const auto collections = "SELECT n.column_value FROM (SELECT SYS.ODCINUMBERLIST(1,2) AS nums FROM dual) d, "
+          "TABLE(d.nums) n; SELECT n.column_value FROM TABLE(SELECT SYS.ODCINUMBERLIST(1,2) FROM dual) n;";
+      require(checkSqlScript(oracle, good(oracle, oracle, collections).sql).ok(),
+              "Oracle collection row sources lost their subquery or left scope");
+      bad(oracle, Dialect::PostgreSQL, "SELECT * FROM TABLE(SYS.ODCINUMBERLIST(1,2));");
       bad(oracle, Dialect::PostgreSQL, scalar);
       ConversionOptions downgrade;
       downgrade.targetLanguage.emplace().oracleMajor = 19;

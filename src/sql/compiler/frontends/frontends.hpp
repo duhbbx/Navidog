@@ -125,6 +125,8 @@ private:
   bool privilegeStatementAhead() const override;
   Statement privilegeStatement() override;
   bool nameToken() const override;
+  bool dialectRowSourceAhead() const override;
+  TableSource dialectRowSource() override;
   void hierarchyClause(SelectStatement &) override;
   Statement packageStatement() override;
   DmlGrammar dmlGrammar() const override;

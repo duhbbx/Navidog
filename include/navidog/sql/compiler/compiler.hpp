@@ -680,6 +680,12 @@ struct OracleDatabaseLinkReference {
   std::string name;
   SourceRange origin;
 };
+struct OracleRowSource {
+  enum class Form { Function, Collection };
+  Form form = Form::Function;
+  ExprId value = 0;
+  SourceRange origin;
+};
 struct TableSource {
   QualifiedName name;
   bool sqlServerTableVariable = false;
@@ -716,6 +722,7 @@ struct TableSource {
   std::vector<BasicIndexHint<NamePart>> indexHints;
   std::vector<BasicSqlServerTableHint<NamePart>> sqlServerHints;
   std::optional<OracleDatabaseLinkReference> oracleDatabaseLink = {};
+  std::optional<OracleRowSource> oracleRowSource = {};
 };
 struct ClickHouseOrderFill {
   ExprId from = 0, to = 0, step = 0, staleness = 0;
@@ -3448,6 +3455,10 @@ struct ModelIntegerSeries {
   std::optional<std::int64_t> start, stop, step;
   int bits = 0;
 };
+struct ModelOracleRowSource {
+  OracleRowSource syntax;
+  std::vector<std::size_t> argumentTables;
+};
 struct ModelTable {
   std::vector<std::string> name;
   std::string alias;
@@ -3492,6 +3503,7 @@ struct ModelTable {
   std::vector<BasicSqlServerTableHint<std::string>> sqlServerHints;
   OracleSynonymResolution oracleSynonym = OracleSynonymResolution::None;
   std::optional<OracleDatabaseLinkReference> oracleDatabaseLink = {};
+  std::shared_ptr<const ModelOracleRowSource> oracleRowSource = {};
 };
 struct ScopeSymbol {
   std::string name;

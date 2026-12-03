@@ -1512,7 +1512,8 @@ public:
         out.sourceFunctionColumnAliases=t.functionColumnAliases;
       if (t.ordinalityColumn)
         out.ordinalityColumn=identifier(c,*t.ordinalityColumn);
-      const bool explicitLateral = t.lateralLeft && !t.jsonTable && !t.postgresTableFunction && !t.postgresJsonTable;
+      const bool explicitLateral = t.lateralLeft && !t.jsonTable && !t.postgresTableFunction &&
+                                   !t.postgresJsonTable && !t.oracleRowSource;
       out.join = explicitLateral && t.join == JoinKind::Inner ? JoinKind::Cross : t.join;
       out.condition = explicitLateral ? 0 : ids[t.condition];
       const auto cteIt =
@@ -1644,6 +1645,21 @@ public:
         out.jsonTable = std::move(structure);
         const auto &visible = out.jsonTable->documentTables;
         bind(m, out.jsonTable->document, visible, false, ctes, outer, pendingQueries, shapeForTables(m, visible));
+      } else if (t.oracleRowSource) {
+        auto row = std::make_shared<ModelOracleRowSource>();
+        row->syntax = *t.oracleRowSource;
+        row->syntax.value = ids.at(row->syntax.value);
+        row->argumentTables = lateralTableInputs(s, t, m.tables.size() - tableOffset);
+        for (auto &index : row->argumentTables) index += tableOffset;
+        const auto shape = shapeForTables(m, row->argumentTables);
+        bind(m, row->syntax.value, row->argumentTables, false, ctes, outer, pendingQueries, shape,
+             1, false, false, false, false, true);
+        TableDefinition definition;
+        definition.name = out.alias;
+        definition.complete = definition.arityKnown = false;
+        out.definition = std::make_shared<const TableDefinition>(std::move(definition));
+        m.catalogChecked = false;
+        out.oracleRowSource = std::move(row);
       } else if (t.postgresTableFunction) {
         auto function = std::make_shared<ModelPostgresTableFunction>();
         function->rowsFrom = t.postgresTableFunction->rowsFrom;
@@ -4016,7 +4032,8 @@ private:
       for (const auto &replacement : p.replacements) work.push_back(replacement.expression);
     }
     for (const auto &t : s.tables) {
-      if (!t.lateralLeft || t.jsonTable || t.postgresTableFunction || t.postgresJsonTable) work.push_back(t.condition);
+      if (!t.lateralLeft || t.jsonTable || t.postgresTableFunction || t.postgresJsonTable || t.oracleRowSource)
+        work.push_back(t.condition);
       if (t.jsonTable) work.push_back(t.jsonTable->document);
       if (t.postgresJsonTable) {
         work.push_back(t.postgresJsonTable->document);
@@ -4043,6 +4060,7 @@ private:
       }
       if (t.h2RowFunction)
         for (const auto argument : t.h2RowFunction->arguments) work.push_back(argument);
+      if (t.oracleRowSource) work.push_back(t.oracleRowSource->value);
       if (t.postgresTableFunction)
         for (const auto &member : t.postgresTableFunction->members)
           work.push_back(member.call);
@@ -6916,10 +6934,17 @@ private:
       const auto macro = names.environment == SemanticEnvironment::Sql ? routine.oracleSqlMacro : std::nullopt;
       const auto type = macro ? ValueType::Unknown : routine.resultType;
       const auto sqlType = macro ? nullptr : routine.sqlType;
-      if (macro && (*macro == OracleSqlMacroKind::Table) != rowSource)
-        c.report(DiagnosticCode::InvalidQueryShape, origin, *macro == OracleSqlMacroKind::Table
-            ? "a table SQL macro is only allowed in FROM"
-            : "a scalar SQL macro cannot be used as a FROM row source");
+      if (macro) {
+        const auto status = featureStatus(c.dialect, c.options, oracleMacroFeature(*macro));
+        if (status != FeatureStatus::Available)
+          c.report(status == FeatureStatus::RequiresNewerVersion ? DiagnosticCode::UnsupportedVersion :
+                                                                   DiagnosticCode::UnsupportedSyntax,
+                   origin, "this SQL macro invocation requires a compatible Oracle version");
+        else if ((*macro == OracleSqlMacroKind::Table) != rowSource)
+          c.report(DiagnosticCode::InvalidQueryShape, origin, *macro == OracleSqlMacroKind::Table
+              ? "a table SQL macro is only allowed in FROM"
+              : "a scalar SQL macro cannot be used as a FROM row source");
+      }
       if(call) {
         if (macro) call->oracleMacroExpansion = macro;
         const auto kind = macro == OracleSqlMacroKind::Table ? RoutineKind::TableFunction :

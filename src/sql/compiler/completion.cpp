@@ -1699,6 +1699,18 @@ class Completer {
             rowSourceArgument = true;
             break;
           }
+          if (table.oracleRowSource) {
+            const auto &row = *table.oracleRowSource;
+            const auto &input = q->expressions.at(row.syntax.value);
+            const bool inside = input.kind == ExprKind::Call
+                ? std::any_of(input.operands.begin(), input.operands.end(), coversArgument)
+                : coversArgument(row.syntax.value);
+            if (inside) {
+              visibleHere = &row.argumentTables;
+              rowSourceArgument = true;
+              break;
+            }
+          }
           if (table.postgresTableFunction &&
               std::any_of(table.postgresTableFunction->members.begin(),
                           table.postgresTableFunction->members.end(), [&](const auto &member) {
@@ -8680,7 +8692,8 @@ class Completer {
       for (const auto &cte : nameSite.ctes)
         add(cte, spelling(cte, quotedPrefix), "CTE", CompletionKind::Table, 130);
     }
-    if (dialect == Dialect::PostgreSQL && (kind == NameCompletionKind::RowSource || onlyFunctions))
+    if ((dialect == Dialect::PostgreSQL || dialect == Dialect::Oracle) &&
+        (kind == NameCompletionKind::RowSource || onlyFunctions))
       functions(Invocation::RowSource);
     if (dialect==Dialect::PostgreSQL && kind != NameCompletionKind::Relation && !physicalRelation &&
         kind != NameCompletionKind::TableQuery && (qualifier.empty() ||
@@ -8998,6 +9011,18 @@ class Completer {
            r.volatility == FunctionVolatility::Volatile)) return;
       if (dialect == Dialect::SQLServer && !procedure &&
           (r.kind == RoutineKind::TableFunction) != tableValued) return;
+      if (dialect == Dialect::Oracle && !procedure) {
+        if (r.oracleSqlMacro) {
+          if (featureStatus(dialect, options.language, oracleMacroFeature(*r.oracleSqlMacro)) != FeatureStatus::Available)
+            return;
+          const bool procedural = routineQueryContext &&
+              routineQueryContext->environment != SemanticEnvironment::Sql;
+          if (!procedural && (*r.oracleSqlMacro == OracleSqlMacroKind::Table) != tableValued)
+            return;
+        } else if (tableValued && r.kind != RoutineKind::TableFunction) {
+          return;
+        }
+      }
       if (site == Invocation::ExecuteScalar && r.kind != RoutineKind::Scalar &&
           r.kind != RoutineKind::Unknown) return;
       if (tableValued && dialect == Dialect::PostgreSQL &&
@@ -9085,6 +9110,8 @@ class Completer {
       for (const auto &r : listing) emit(r, catalog->current() ? "" : " · cached");
     }
     if (tableValued) {
+      if (dialect == Dialect::Oracle && qualifier.empty() && !quotedPrefix)
+        call("TABLE", "TABLE", "Oracle collection row source", CompletionKind::Function, 120);
       if (dialect == Dialect::PostgreSQL && options.language.extension == SqlExtension::None &&
           options.language.postgresAtLeast(17) && qualifier.empty() && !quotedPrefix)
         call("JSON_TABLE", "JSON_TABLE", "PostgreSQL SQL/JSON row source", CompletionKind::Function, 120);

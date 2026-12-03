@@ -71,3 +71,27 @@ BEGIN
 END;
 /
 SQL
+
+case direct-table-function-in-from valid version=19.7 <<SQL
+SELECT r.score FROM reports_for(10) r;
+SQL
+
+case collection-left-correlation valid <<SQL
+SELECT n.column_value
+FROM (SELECT sys.odcinumberlist(1, 2) AS numbers FROM dual) d,
+     TABLE(d.numbers) n;
+SQL
+
+case collection-query-argument valid <<SQL
+SELECT n.column_value FROM TABLE(SELECT sys.odcinumberlist(1, 2) FROM dual) n;
+SQL
+
+case table-function-cross-apply valid <<SQL
+SELECT r.score
+FROM (SELECT 10 AS region FROM dual) d
+CROSS APPLY reports_for(d.region) r;
+SQL
+
+case scalar-is-not-a-row-source semantic-error InvalidQueryShape <<SQL
+SELECT * FROM TABLE(42);
+SQL

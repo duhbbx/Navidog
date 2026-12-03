@@ -69,6 +69,10 @@ enum class SqlFeature {
 
 enum class FeatureStatus { Unavailable, RequiresNewerVersion, Available };
 
+constexpr SqlFeature oracleMacroFeature(OracleSqlMacroKind kind) {
+  return kind == OracleSqlMacroKind::Table ? SqlFeature::OracleTableMacro : SqlFeature::OracleExplicitMacroKind;
+}
+
 enum class RowLockTargets { None, Relations, Columns };
 enum class RowLockWaitGrammar { Unavailable, Plain, Immediate, Integer, Numeric, NumericWithPlus };
 struct RowLockGrammar {

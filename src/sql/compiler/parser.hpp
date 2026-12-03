@@ -508,6 +508,10 @@ protected:
   RowLockStrength postgresRowLockStrength();
   virtual void queryTail(SelectStatement &s) { pagination(s); lockingRead(s); }
   virtual bool tableAliasWithAS() const { return true; }
+  virtual bool dialectRowSourceAhead() const { return false; }
+  virtual TableSource dialectRowSource();
+  bool queryAhead(std::size_t ahead = 0) const;
+  std::optional<NamePart> alias(bool table);
   virtual bool fullJoin() const { return true; }
   virtual bool nullOrdering() const { return false; }
   virtual std::string_view requiredFromMessage() const { return {}; }
@@ -563,7 +567,6 @@ private:
   QueryId nestedCteBody();
   Statement select(bool nested = false, bool embedded = false,
                    bool setOperand = false);
-  bool queryAhead(std::size_t ahead = 0) const;
   bool derivedTableAhead();
   bool tableQueryAhead(std::size_t ahead = 0) const;
   bool valuesQueryAhead(std::size_t ahead = 0) const;
@@ -707,7 +710,6 @@ private:
   void postgresFunctionColumns(std::vector<PostgresTableFunctionSyntax::Column> &, NamePart);
   TableSource postgresFunctionSource(PostgresRowFunction);
   ClickHouseSampleRatio clickHouseSampleRatio();
-  std::optional<NamePart> alias(bool table);
 };
 std::unique_ptr<Parser> createParser(Compilation &compilation);
 bool mysqlLoadableFunctionAhead(const std::vector<Token> &,std::size_t at);

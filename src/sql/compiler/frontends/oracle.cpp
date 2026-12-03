@@ -158,6 +158,47 @@ Parser::DmlGrammar OracleParser::dmlGrammar() const {
 bool OracleParser::nameToken() const {
   return at("VALUE") || at("KEY") || (!at("LEVEL") && !at("PRIOR") && Parser::nameToken());
 }
+bool OracleParser::dialectRowSourceAhead() const {
+  if (at("TABLE") && at("(", 1)) return true;
+  if (!nameToken()) return false;
+  std::size_t last = 0;
+  while (last < 4 && at(".", last + 1)) last += 2;
+  return at("(", last + 1);
+}
+TableSource OracleParser::dialectRowSource() {
+  const auto begin = current().range.begin;
+  TableSource source;
+  auto &row = source.oracleRowSource.emplace();
+  if (eat("TABLE")) {
+    row.form = OracleRowSource::Form::Collection;
+    expect("(");
+    if (queryAhead()) {
+      const auto queryStart = current().range.begin;
+      const auto query = nestedQuery();
+      Expr subquery{ExprKind::Subquery, {queryStart, previous().range.end}, {}, {}, {}};
+      subquery.query = query;
+      row.value = node(std::move(subquery));
+    } else {
+      row.value = expression();
+      requireScalar(row.value);
+    }
+    expect(")");
+  } else {
+    noteReferencedName(NameCompletionKind::RowFunction);
+    row.value = primary();
+    const auto &call = context_.ast.expression(row.value);
+    if (call.kind != ExprKind::Call || call.name.empty() || call.distinct || call.withinGroup ||
+        call.window || call.oracleListAgg ||
+        std::any_of(call.operands.begin(), call.operands.end(), [&](const auto id) {
+          return context_.ast.expression(id).kind == ExprKind::Star;
+        }))
+      fail("expected a table function call in Oracle FROM");
+  }
+  row.origin = {begin, previous().range.end};
+  source.alias = alias(true);
+  source.range = {begin, previous().range.end};
+  return source;
+}
 void OracleParser::hierarchyClause(SelectStatement &s) {
   if (!at("START") && !at("CONNECT")) return;
   auto &hierarchy = s.hierarchy.emplace();

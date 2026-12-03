@@ -503,6 +503,12 @@ public:
           return bool(table.oracleFlashback);
         }))
       context.fail(q.origin, "Oracle flashback must be evaluated by the database at the requested snapshot");
+    for (const auto &table : q.tables)
+      if (table.oracleRowSource)
+        context.fail(table.oracleRowSource->syntax.origin, "Oracle table functions and collections require native evaluation");
+    for (const auto &expression : q.expressions)
+      if (expression.oracleMacroExpansion)
+        context.fail(expression.origin, "Oracle SQL macro expansion requires native parsing and privilege resolution");
     if (std::any_of(q.expressions.begin(), q.expressions.end(), [](const auto &expression) {
           return expression.kind == ExprKind::OracleSequenceValue;
         }))

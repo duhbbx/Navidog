@@ -621,6 +621,8 @@ class Printer {
         }
         continue;
       }
+      if (e.oracleMacroExpansion && (!oracle() || program.sourceExtension != targetExtension))
+        fail("Oracle SQL macro expansion requires its native dialect");
       switch (e.kind) {
       case ExprKind::Db2SpecialRegister: {
         const auto *reg = db2SpecialRegister(e.value);
@@ -2450,6 +2452,22 @@ class Printer {
           separated(t.columnAliases, [&](const auto &column) { identifier(column); });
           put(")");
         }
+      }
+      return;
+    }
+    if (t.oracleRowSource) {
+      const auto &row = t.oracleRowSource->syntax;
+      if (!oracle() || program.sourceDialect != Dialect::Oracle || program.sourceExtension != targetExtension)
+        fail("Oracle row sources need native table function and collection semantics");
+      const bool wrapper = row.form == OracleRowSource::Form::Collection;
+      if (wrapper) put("TABLE(");
+      const auto &input = q.expressions.at(row.value);
+      if (wrapper && input.kind == ExprKind::Subquery) expressionQuery(input.query);
+      else expr(q, row.value);
+      if (wrapper) put(")");
+      if (!t.alias.empty()) {
+        put(" ");
+        identifier(t.alias);
       }
       return;
     }

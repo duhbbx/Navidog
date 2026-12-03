@@ -2,6 +2,10 @@
 #include <algorithm>
 
 namespace navidog::sql::compiler {
+TableSource Parser::dialectRowSource() {
+  fail("unsupported dialect row source", DiagnosticCode::UnsupportedSyntax);
+}
+
 RelationId Parser::relation(Statement &s, Relation r) {
   if (syntaxNodes_ + context_.ast.size() + context_.ast.queryCount() >=
       context_.options.limits.nodes)
@@ -253,10 +257,11 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding) {
       : postgresFunction ? postgresTableFunctionSource()
       : sqlServerTableFunctionAhead() ? sqlServerTableFunctionSource()
       : sqliteJsonWalkAhead() ? sqliteJsonWalkSource()
+      : dialectRowSourceAhead() ? dialectRowSource()
       : table(JoinKind::First, false, false, SqlServerHintSite::From, true);
   source.sourceLateralKeyword = lateralKeyword;
   if (lateralDerived) source.range.begin = lateralBegin;
-  if (postgresFunction || pgJson || lateralDerived) source.lateralOuter = preceding;
+  if (postgresFunction || pgJson || lateralDerived || source.oracleRowSource) source.lateralOuter = preceding;
   Relation r;
   r.table = s.tables.size();
   r.range = source.range;
@@ -336,7 +341,7 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding) {
         (s.kind != StatementKind::Select || postgresRowFunctionAhead() == PostgresRowFunction::None));
     if (lateral && !genericPostgresAhead && (s.kind != StatementKind::Select || natural ||
         (!(at("(") && derivedTableAhead()) && !postgresTableFunctionAhead() &&
-         !sqlServerTableFunctionAhead()) ||
+         !sqlServerTableFunctionAhead() && !dialectRowSourceAhead()) ||
         (kind != JoinKind::Cross && kind != JoinKind::Inner && kind != JoinKind::Left)))
       fail("lateral joins require a supported table function or derived query and a CROSS, INNER or LEFT join",
            DiagnosticCode::UnsupportedSyntax);
@@ -395,7 +400,8 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding) {
     r.range = {begin, previous().range.end};
     if (s.relations[r.right - 1].left == 0) {
       auto &leaf = s.tables[s.relations[r.right - 1].table];
-      if (r.lateral) leaf.lateralLeft = left;
+      if (r.lateral || (leaf.oracleRowSource && kind != JoinKind::Right && kind != JoinKind::Full))
+        leaf.lateralLeft = left;
       leaf.join = r.join;
       leaf.condition = r.condition;
     }

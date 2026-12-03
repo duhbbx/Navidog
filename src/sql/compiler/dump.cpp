@@ -673,6 +673,14 @@ void jsonTableJson(std::ostream &out, const Compilation &c,
   jsonTableColumnsJson(out, c, table->columns, writeName, 0);
   out << '}';
 }
+void oracleRowSourceJson(std::ostream &out, const OracleRowSource &row) {
+  out << ",\"oracleRowSource\":{\"form\":"
+      << json(row.form == OracleRowSource::Form::Function ? "function" : "collection")
+      << ",\"value\":" << row.value << ",\"origin\":";
+  range(out, row.origin);
+  out << '}';
+}
+
 void sqliteJsonWalkJson(std::ostream &out, const std::optional<SqliteJsonWalk> &walk) {
   if (!walk) return;
   out << ",\"sqliteJsonWalk\":{\"function\":" << json(sqliteJsonWalkName(walk->kind))
@@ -3302,6 +3310,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
                           [&](const NamePart &n) { return c.ast.identifier(n.identifier); });
     h2RowFunctionJson(out, c, t.h2RowFunction, [&](const NamePart &name) { return c.ast.identifier(name.identifier); });
     sqliteJsonWalkJson(out, t.sqliteJsonWalk);
+    if (t.oracleRowSource) oracleRowSourceJson(out, *t.oracleRowSource);
     oracleFlashbackJson(out, t.oracleFlashback);
     tiDbSnapshotJson(out, t.tiDbSnapshot);
     postgresTableFunctionJson(out, c, t.postgresTableFunction, [&](const auto &n) { names(out, c, {n}); });
@@ -3586,6 +3595,9 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
           <<",\"volatility\":"<<json(volatilityName(callVolatility(e,c.dialect)))
           <<",\"routineResolved\":"<<(e.routineResolved?"true":"false")
           <<",\"routineSchema\":"<<json(e.routineSchema);
+      if (e.oracleMacroExpansion)
+        out << ",\"oracleMacroExpansion\":"
+            << json(*e.oracleMacroExpansion == OracleSqlMacroKind::Table ? "table" : "scalar");
       out << ",\"type\":" << int(e.type) << ",\"sqlType\":" << e.sqlType << ",\"origin\":";
       range(out, e.origin);
       out << ",\"query\":" << e.query
@@ -3725,6 +3737,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       postgresJsonTableJson(out, c, t.postgresJsonTable, [](const std::string &n) { return n; });
       h2RowFunctionJson(out, c, t.h2RowFunction, [](const std::string &name) { return name; });
       sqliteJsonWalkJson(out, t.sqliteJsonWalk);
+      if (t.oracleRowSource) oracleRowSourceJson(out, t.oracleRowSource->syntax);
       oracleFlashbackJson(out, t.oracleFlashback);
       tiDbSnapshotJson(out, t.tiDbSnapshot);
       postgresTableFunctionJson(out, c, t.postgresTableFunction, [&](const auto &n) { out << json(n); });
