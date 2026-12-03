@@ -259,6 +259,41 @@ void mySqlExpandedSelectNesting() {
   CHECK(!converted.ok() && converted.sql.empty());
   CHECK(converted.diagnostics.front().message.find("63 nested SELECT") != std::string::npos);
 }
+void openGaussJsonOperatorCapabilities() {
+  constexpr auto dialect = Dialect::PostgreSQL;
+  const DialectProfile profile{dialect, SqlExtension::OpenGauss};
+  LanguageOptions language;
+  language.extension = profile.extension;
+  language.openGaussVersion = parseEngineVersion("5.0.3");
+  const std::string read = R"sql(SELECT '{"a": 2}'::jsonb -> 'a' AS doc,
+     '{"a":{"b":2}}'::json #>> ARRAY['a','b'] AS value,
+     'hello:1'::tsvector @@ 'hello'::tsquery AS matched,
+     '[1,2,3]'::jsonb -> -1 AS trailing)sql";
+  for (const auto mode : {OpenGaussMode::Oracle, OpenGaussMode::MySql, OpenGaussMode::Teradata,
+                          OpenGaussMode::PostgreSql}) {
+    language.openGaussMode = mode;
+    const auto parsed = compile(dialect, read, language);
+    success(*parsed);
+    CHECK(postgresNativeType(parsed->model.types.get(projection(*parsed).sqlType), "jsonb"));
+    CHECK(valueCategory(parsed->model.types.get(projection(*parsed, 1).sqlType)) == ValueType::String);
+    CHECK(parsed->model.types.get(projection(*parsed, 2).sqlType).family == TypeFamily::Boolean);
+    CHECK(parsed->model.types.get(projection(*parsed, 3).sqlType).nullability == Nullability::Nullable);
+    const auto emitted = generateSql(parsed->model, profile);
+    CHECK(emitted.ok());
+    success(*compile(dialect, emitted.sql, language));
+    for (const auto *statement : {
+           "SELECT '{}'::jsonb @? '$.a';", "SELECT '{}'::jsonb @@ '$.a == 1';",
+           "SELECT '{}'::jsonb || '{}'::jsonb;", "SELECT '{}'::jsonb - 'key';",
+           "SELECT '{}'::jsonb #- ARRAY['a'];", "SELECT ('{}'::jsonb)['a'];"}) {
+      const auto invalid = compile(dialect, statement, language);
+      CHECK(invalid->syntaxValid && has(*invalid, DiagnosticCode::UnsupportedSyntax));
+      success(*compile(dialect, statement));
+    }
+  }
+  LanguageOptions old;
+  old.postgresMajor = 13;
+  CHECK(has(*compile(dialect, "SELECT ('{}'::jsonb)['a'];", old), DiagnosticCode::UnsupportedVersion));
+}
 void mariaDbReturning() {
   constexpr auto maria = Dialect::MariaDB;
   MemoryCatalog catalog;
@@ -7939,6 +7974,7 @@ int main() {
       {"CTE lexical scopes resolve shadowing within each dialect", cteLexicalScopes},
       {"long CTE chains reuse types bound by earlier queries", longCteTypeDependencies},
       {"MySQL expanded SELECT depth only counts referenced query blocks", mySqlExpandedSelectNesting},
+      {"openGauss JSON operators preserve the available native overloads", openGaussJsonOperatorCapabilities},
       {"openGauss database creation carries a typed compatibility option", openGaussDatabaseProperties},
       {"SQL Server structured JSON constructors and result types",sqlServerJsonConstructors},
       {"SQL Server structured CONVERT/TRY conversions and type binding",sqlServerConversions},

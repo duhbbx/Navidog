@@ -1214,6 +1214,17 @@ class Inference {
         return boolean();
     return {}; // Extension types and unresolved overloads are left to the server.
   }
+  bool requireJsonFeature(SqlFeature feature, SourceRange origin, const char *featureName, const char *version) {
+    const auto status = featureStatus(c.dialect, c.options, feature);
+    if (status == FeatureStatus::Available) return true;
+    const auto message = status == FeatureStatus::RequiresNewerVersion ?
+        std::string(featureName) + " requires PostgreSQL " + version + " or later" :
+        std::string(featureName) + " is unavailable in the " +
+            std::string(dialectProfileName(c.model.sourceProfile())) + " dialect profile";
+    c.report(status == FeatureStatus::RequiresNewerVersion ? DiagnosticCode::UnsupportedVersion :
+                 DiagnosticCode::UnsupportedSyntax, origin, message);
+    return false;
+  }
   SqlType postgresJsonBinary(const ModelStatement &query, const ModelExpression &e,
                              PostgresJsonOperator op, const std::vector<SqlType> &inputs) {
     using Operand = PostgresOperatorOperand;
@@ -1231,6 +1242,10 @@ class Inference {
     };
     const auto boolean = [&] { return categoryType(ValueType::Boolean, combined(inputs)); };
 
+    if (e.value == "@@" &&
+        ((postgresNativeType(left, "tsvector") && postgresNativeType(right, "tsquery")) ||
+         (postgresNativeType(left, "tsquery") && postgresNativeType(right, "tsvector"))))
+      return boolean();
     if (!json && !jsonb && op.overloaded && !(containment && rightJsonb)) {
       // Arrays, ranges, geometric types, full text and extensions can use
       // the same spelling. Leave unresolved overloads for the server.
@@ -1243,12 +1258,12 @@ class Inference {
       return {};
     }
     if (!json && !jsonb && !leftUntyped && !rightJsonb) return {};
-    if (op.right == Operand::JsonPath &&
-        featureStatus(c.dialect, c.options, SqlFeature::PostgresJsonPathOperators) == FeatureStatus::RequiresNewerVersion) {
-      c.report(DiagnosticCode::UnsupportedVersion, e.origin,
-               "PostgreSQL JSON path operators require PostgreSQL 12 or later");
+    if (op.right == Operand::JsonPath && (json || jsonb) &&
+        !requireJsonFeature(SqlFeature::PostgresJsonPathOperators, e.origin, "JSON path operator", "12"))
       return {};
-    }
+    if (op.result == Result::Jsonb && jsonb &&
+        !requireJsonFeature(SqlFeature::PostgresJsonMutationOperators, e.origin, "JSONB deletion operator", "9.5"))
+      return {};
 
     auto element = right;
     element.arrayDimensions = 0;
@@ -1774,6 +1789,12 @@ class Inference {
           break;
         }
         if (jsonbConcat) {
+          if (!hasFeatureGrammar(c.model.sourceProfile(), SqlFeature::PostgresJsonMutationOperators)) {
+            if (jsonb && postgresNativeType(b, "jsonb"))
+              requireJsonFeature(SqlFeature::PostgresJsonMutationOperators, e.origin, "JSONB concatenation operator", "9.5");
+            type = {};
+            break;
+          }
           type = jsonb ? a : b;
           type.nullability = combined(operands);
           break;
@@ -1906,6 +1927,10 @@ class Inference {
                      "PostgreSQL array bounds must be coercible to integer");
         }
       } else if (nativeJson("jsonb")) {
+        if (!requireJsonFeature(SqlFeature::PostgresJsonbSubscripts, e.origin, "JSONB subscripting", "14")) {
+          type = {};
+          break;
+        }
         if (slice) c.report(DiagnosticCode::InvalidQueryShape,e.origin,"PostgreSQL JSONB subscripts do not support slices");
         for (std::size_t i=1;!slice && i<operands.size();++i) {
           const auto &index=operands[i];

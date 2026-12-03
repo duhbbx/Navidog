@@ -24,6 +24,8 @@ enum class SqlFeature {
   BoundedRecursiveUnion,
   PostgresJsonOperators,
   PostgresJsonPathOperators,
+  PostgresJsonMutationOperators,
+  PostgresJsonbSubscripts,
   PostgresGroupingQuantifier,
   PostgresConflictSelect,
   PostgresCopyJson,

@@ -96,6 +96,13 @@ int main() {
             "openGauss 5 suggested ON CONFLICT DO NOTHING");
       options.language.openGaussVersion = parseEngineVersion("7.0");
       expect(complete("CONFLICT (id) DO "), "UPDATE SET", CompletionKind::Keyword);
+      const auto json = [&](const std::string &sql) {
+        return completeSql(pg, sql, sql.size(), nullptr, {}, options);
+      };
+      check(find(json("SELECT '{}'::jsonb #> "), "ARRAY of keys", CompletionKind::Snippet),
+            "openGauss JSON extraction lost the path array completion");
+      check(!find(json("SELECT '{}'::jsonb #- "), "ARRAY of keys", CompletionKind::Snippet),
+            "openGauss suggested a PostgreSQL-only JSONB mutation");
     }
     {
       constexpr auto oracle = Dialect::Oracle;

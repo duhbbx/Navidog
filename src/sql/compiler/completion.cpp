@@ -9627,7 +9627,9 @@ class Completer {
             add("JSON key", "''", "choose a JSON object key", CompletionKind::Snippet, 150, 1);
             break;
           case PostgresOperatorOperand::Keys:
-            add("ARRAY of keys", "ARRAY['']", "supply JSON keys or path elements", CompletionKind::Snippet, 150, 7);
+            if (spelling != "#-" || hasFeatureGrammar({dialect, options.language.extension},
+                                                       SqlFeature::PostgresJsonMutationOperators))
+              add("ARRAY of keys", "ARRAY['']", "supply JSON keys or path elements", CompletionKind::Snippet, 150, 7);
             break;
           case PostgresOperatorOperand::JsonPath:
             if (featureStatus(dialect, options.language, SqlFeature::PostgresJsonPathOperators) == FeatureStatus::Available &&

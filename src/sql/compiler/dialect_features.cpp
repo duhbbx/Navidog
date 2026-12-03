@@ -146,6 +146,8 @@ constexpr auto featureTable = [] {
     {F::RoutineSqlBody},
     {F::PostgresJsonOperators},
     {F::PostgresJsonPathOperators, postgresVersion<12>},
+    {F::PostgresJsonMutationOperators},
+    {F::PostgresJsonbSubscripts, postgresVersion<14>},
     {F::PostgresGroupingQuantifier, postgresVersion<14>},
     {F::PostgresConflictSelect, postgresVersion<19>},
     {F::PostgresCopyJson, postgresVersion<19>},
