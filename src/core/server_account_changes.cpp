@@ -37,7 +37,7 @@ QString principalSql(DatabaseKind kind, const ServerPrincipal &principal) {
     const auto engine=accountEngine(kind);
     if (engine==E::MySql || engine==E::Doris || engine==E::StarRocks)
         return mysqlPrincipal(principal,engine);
-    return identifier(principal.name,kind);
+    return identifier(engine==E::Cockroach ? principal.name.toLower() : principal.name,kind);
 }
 
 QString roleStatement(const ConnectionProfile &p, const ServerAccountChange &change, const QString &recipient) {
@@ -45,7 +45,8 @@ QString roleStatement(const ConnectionProfile &p, const ServerAccountChange &cha
     const bool grant=change.action==A::Grant;
     if (change.action==A::Deny)
         fail("角色成员不支持 DENY，请使用添加或移除成员。");
-    if (change.object==change.principal.name && (change.extra.isEmpty() || change.extra==change.principal.host))
+    if (change.object.compare(change.principal.name,engine==E::Cockroach ? Qt::CaseInsensitive : Qt::CaseSensitive)==0 &&
+        (change.extra.isEmpty() || change.extra==change.principal.host))
         fail("角色不能加入自身。");
     const auto role=principalSql(p.driver,{change.object,change.extra,P::Role,{},false});
     if (engine==E::SqlServer)
@@ -127,7 +128,7 @@ QString sqlChange(const ConnectionProfile &p, const ServerAccountChange &change,
     }
     if (action==A::Disable || action==A::Enable) {
         const bool enable=action==A::Enable;
-        if (engine==E::Postgres)
+        if (engine==E::Postgres || engine==E::Cockroach)
             return "ALTER ROLE "+name+(enable ? " LOGIN" : " NOLOGIN");
         return "ALTER USER "+name+(enable ? " ACCOUNT UNLOCK" : " ACCOUNT LOCK");
     }

@@ -93,7 +93,7 @@ private slots:
         const auto engine=accountEngine(p.driver);
         const auto unique=QUuid::createUuid().toString(QUuid::Id128).left(10).toUpper();
         const auto user=QString("NDG_U_")+unique;
-        const auto role=QString("NDG_R_")+unique;
+        const auto role=engine==E::Cockroach ? QString("ndg_r_")+unique.toLower() : QString("NDG_R_")+unique;
         const auto password=QString("Nad8!_")+QUuid::createUuid().toString(QUuid::Id128);
         const auto token=cancellation();
         try {
@@ -146,6 +146,22 @@ private slots:
             createRole.principal={role,{},P::Role,{},false};
             apply(createRole);
             auto createdRole=find(role,P::Role);
+            if (engine==E::Cockroach) {
+                ServerAccountChange member;
+                member.principal={"ndg_member_"+unique.toLower(),{},P::Role,{},false};
+                apply(member);
+                member.action=A::Grant;
+                member.scope=S::Membership;
+                member.object=role;
+                apply(member);
+                QVERIFY(details(member.principal).permissions.join("\n").contains(role));
+                QVERIFY(details(createdRole).permissions.join("\n").contains(member.principal.name));
+                member.action=A::Revoke;
+                apply(member);
+                QVERIFY(!details(member.principal).permissions.join("\n").contains(role));
+                member.action=A::Drop;
+                apply(member);
+            }
             if (engine==E::Cockroach || engine==E::Db2) {
                 ServerAccountChange drop=createRole;
                 drop.action=A::Drop;

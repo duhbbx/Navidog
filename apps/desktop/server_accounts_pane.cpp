@@ -629,6 +629,7 @@ void ServerAccountsPane::confirm(Change change) {
     if (dialog.exec()!=QDialog::Accepted) return;
     auto principal=change.principal;
     if (change.action==A::Rename) principal.name=change.extra;
+    if (engine_==E::Cockroach) principal.name=principal.name.toLower();
     const auto preferred=principalKey(principal);
     const auto database=previewProfile_.database;
     dispatch([change=std::move(change),database](auto &db,const auto &p,const auto &cancel) mutable {

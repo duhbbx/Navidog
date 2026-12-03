@@ -35,7 +35,9 @@ AccountEngine accountEngine(DatabaseKind kind) {
 
 QString accountEngineDescription(E engine) {
     switch (engine) {
-    case E::Postgres: case E::Cockroach:
+    case E::Cockroach:
+        return "用户和角色在实例级定义。CockroachDB 将账号名转换为小写。对象权限使用当前数据库。";
+    case E::Postgres:
         return "登录用户和组角色在实例级定义。对象权限显示当前数据库中的直接授权。";
     case E::SqlServer:
         return "管理当前数据库的用户和角色。关联现有登录时，请填写实例登录名。";
@@ -95,7 +97,7 @@ bool accountActionAvailable(E engine, A action, const ServerPrincipal &principal
         return user && engine != E::Db2 &&
                (engine != E::SqlServer || principal.status == "DATABASE");
     case A::Enable: case A::Disable:
-        return (engine == E::Postgres) ||
+        return (engine == E::Postgres || engine == E::Cockroach) ||
                (user && (engine == E::Oracle || engine == E::Redis));
     default: return false;
     }

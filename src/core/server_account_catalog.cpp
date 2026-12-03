@@ -153,11 +153,24 @@ void catalogMySql(Database &db, const ConnectionProfile &p, const Cancellation &
 void detailsPg(Database &db, const ConnectionProfile &p, const ServerPrincipal &principal,
                const Cancellation &cancel, ServerAccountDetails &details) {
     if (accountEngine(p.driver) == E::Cockroach) {
-        appendRows(details, read(db, "SHOW GRANTS FOR " + identifier(principal.name,p.driver), cancel));
-        readSection(details.notice, cancel, "角色成员", [&] {
-            appendRows(details, read(db, "SELECT role, member, CASE WHEN \"isAdmin\" THEN 'ADMIN OPTION' ELSE NULL END "
-                "FROM system.role_members WHERE member=" + pgLiteral(principal.name), cancel), "角色");
+        auto grants=read(db,"SHOW GRANTS FOR "+identifier(principal.name,p.driver),cancel);
+        const int grantee=grants.columns.indexOf("grantee");
+        if (grantee>=0) {
+            auto &rows=grants.rows;
+            rows.erase(std::remove_if(rows.begin(),rows.end(),[&](const auto &row) {
+                return row.value(grantee).toString()!=principal.name;
+            }),rows.end());
+        }
+        appendRows(details,grants);
+        readSection(details.notice,cancel,"所属角色",[&] {
+            appendRows(details,read(db,"SELECT role,CASE WHEN \"isAdmin\" THEN 'ADMIN OPTION' ELSE NULL END "
+                "FROM system.role_members WHERE member="+pgLiteral(principal.name)+" ORDER BY role LIMIT 5001",cancel),"角色");
         });
+        if (principal.kind==P::Role)
+            readSection(details.notice,cancel,"角色成员列表",[&] {
+                appendRows(details,read(db,"SELECT member,CASE WHEN \"isAdmin\" THEN 'ADMIN OPTION' ELSE NULL END "
+                    "FROM system.role_members WHERE role="+pgLiteral(principal.name)+" ORDER BY member LIMIT 5001",cancel),"成员");
+            });
         return;
     }
     const auto grantee = "=(SELECT oid FROM pg_catalog.pg_roles WHERE rolname=" + pgLiteral(principal.name) + ")";
