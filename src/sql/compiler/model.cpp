@@ -1654,7 +1654,8 @@ public:
         for (const auto &member : t.postgresTableFunction->members) {
           auto &item = function->members.emplace_back();
           item.call = ids.at(member.call);
-          bind(m, item.call, function->argumentTables, false, ctes, outer, pendingQueries, scope);
+          bind(m, item.call, function->argumentTables, false, ctes, outer, pendingQueries, scope,
+               1, false, false, false, false, true);
           for (const auto &column : member.columns)
             item.columns.push_back({identifier(c, column.name), lowerTypeSpec(c, column.type), column.origin});
         }
@@ -3469,12 +3470,17 @@ public:
             work.pop_back();
             if (!id || !visited.insert(id).second) continue;
             const auto &expression = m.expressions.at(id);
-            if ((expression.kind == ExprKind::Name && !expression.duckDbLambdaSymbol) ||
+            const bool volatileCall = expression.kind == ExprKind::Call &&
+                (callVolatility(expression, c.dialect) == FunctionVolatility::Volatile ||
+                 (expression.name.size() == 1 &&
+                  (asciiUpper(expression.name.front()) == "UUID" ||
+                   asciiUpper(expression.name.front()) == "GEN_RANDOM_UUID")));
+            if (expression.kind == ExprKind::Name || volatileCall ||
                 expression.kind == ExprKind::Parameter || expression.query ||
                 expression.kind == ExprKind::Window || expression.window ||
                 builtinAggregate(expression, c.dialect)) {
               c.report(DiagnosticCode::InvalidQueryShape, expression.origin,
-                       "DuckDB macro defaults cannot use columns, bind parameters, subqueries, windows or aggregates");
+                       "DuckDB macro defaults require constant expressions");
               break;
             }
             work.insert(work.end(), expression.operands.begin(), expression.operands.end());
@@ -4245,6 +4251,9 @@ private:
       const auto count = call.operands.size();
       const auto named = namedActuals(query, call.operands);
       std::vector<RoutineDefinition> candidates;
+      const auto *script = c.options.extension == SqlExtension::DuckDb
+          ? dynamic_cast<const ScriptContext *>(catalog) : nullptr;
+      const auto macro = script ? script->duckDbMacro(names, call.name, true) : nullptr;
       if (catalog)
         for (auto &candidate : catalog->findRoutines(names, call.name, false)) {
           checkStop(c);
@@ -4252,7 +4261,8 @@ private:
               namedActualsMatch(candidate, named))
             candidates.push_back(std::move(candidate));
         }
-      const auto *shape = candidates.size() == 1 ? candidates.front().tableResult.get() : nullptr;
+      const auto *shape = macro ? macro->tableResult.get() :
+          candidates.size() == 1 ? candidates.front().tableResult.get() : nullptr;
       const auto builtin = call.routineResolved ? std::optional<OperatorInfo>{}
           : builtinOperator(c.dialect, call.name, call.nameQuoted, count);
       const bool knownScalar = !shape && ((builtin && builtin->kind == RoutineKind::Scalar) ||
@@ -6793,7 +6803,8 @@ private:
       std::size_t position = i;
       if (!named[i].empty()) {
         const auto parameter = std::find_if(formals.begin(), formals.end(), [&](const auto &formal) {
-          return formal.name == named[i] || (c.dialect == Dialect::SQLServer && catalog &&
+          return formal.name == named[i] || (c.options.extension == SqlExtension::DuckDb &&
+                 asciiUpper(formal.name) == asciiUpper(named[i])) || (c.dialect == Dialect::SQLServer && catalog &&
                                              catalog->columnNameEquals(formal.name, named[i]));
         });
         if (parameter == formals.end() || (parameter->variadic && c.dialect == Dialect::PostgreSQL))
@@ -6879,7 +6890,8 @@ private:
                             std::size_t arguments, bool procedure,
                             SourceRange origin, ModelExpression *call = nullptr,
                             const std::vector<std::string_view> &named = {},
-                            bool executedModule = false, ModelSelect *owner = nullptr) {
+                            bool executedModule = false, ModelSelect *owner = nullptr,
+                            bool duckDbRowSource = false) {
     const auto scalarModule = [&](const RoutineDefinition &routine) {
       return executedModule && !routine.procedure &&
           (routine.kind == RoutineKind::Scalar || routine.kind == RoutineKind::Unknown);
@@ -6915,6 +6927,15 @@ private:
       } else if (result != type)
         result = ValueType::Unknown;
     };
+    if (!procedure && c.options.extension == SqlExtension::DuckDb)
+      if (const auto *script = dynamic_cast<const ScriptContext *>(catalog))
+        if (const auto macro = script->duckDbMacro(names, name, duckDbRowSource)) {
+          if (accepts(*macro)) merge(*macro);
+          else c.report(matchingArity ? DiagnosticCode::RoutineArgumentName : DiagnosticCode::RoutineArgumentCount,
+                        origin, matchingArity ? "named arguments do not match the DuckDB macro signature"
+                                              : "argument count does not match the DuckDB macro signature");
+          return result;
+        }
     if (c.dialect == Dialect::Oracle) {
       for (const auto &routine : names.routines) {
         if (!oracleLocalRoutineMatches(routine, name)) continue;
@@ -7076,7 +7097,8 @@ private:
             std::unordered_map<ExprId, QueryId> &pending,
             std::shared_ptr<const Shape> shape, std::size_t expectedColumns = 1,
             bool inputFirst = false, bool nestedAliases = false,
-            bool groupInputOnly = false, bool postgresGeneration = false) {
+            bool groupInputOnly = false, bool postgresGeneration = false,
+            bool rowSourceCall = false) {
     if (!root)
       return;
     checkStop(c);
@@ -7143,7 +7165,8 @@ private:
         e.routineKind = RoutineKind::Scalar;
         e.routineResolved = true;
       } else if (e.kind == ExprKind::Call && e.value != "KEYWORD" && !e.oracleListAgg && !e.mysqlGroupConcat && !e.duckDbColumns) {
-        e.type = validateRoutine(e.name, e.argumentCount(), false, e.origin, &e, namedActuals(m, e.operands), false, &m);
+        e.type = validateRoutine(e.name, e.argumentCount(), false, e.origin, &e, namedActuals(m, e.operands),
+                                 false, &m, rowSourceCall && id == root);
       }
       // VACUUM's own expression scope has no source tables. Preserve SQLite's
       // optional double-quoted string fallback without changing its spelling.

@@ -9627,7 +9627,10 @@ public:
         if (indexExpressionList && !nameSite.tiDbPartialIndexColumn) functions();
       }
       else if (expect == Expect::OutputColumn) outputAliases();
-      else if(expect==Expect::CatalogObject)objects(objectKind);
+      else if (expect == Expect::CatalogObject) {
+        if (nameSite.duckDbDropTableMacro) objects(objectKind, true);
+        else objects(objectKind);
+      }
       else if (expect == Expect::RoutineObject) {
         objects(CatalogObjectKind::Function);
         objects(CatalogObjectKind::Procedure);

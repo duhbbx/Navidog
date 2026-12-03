@@ -44,3 +44,64 @@ SQL
 case unbound-scalar-name semantic-error UnknownColumn <<SQL
 CREATE MACRO unknown_parameter(x INT) AS x + missing;
 SQL
+
+case rejects-temporary-in-persistent-catalog syntax-error <<SQL
+CREATE TEMP MACRO memory.main.f(x) AS x;
+SQL
+
+case rejects-volatile-default semantic-error InvalidQueryShape <<SQL
+CREATE MACRO unstable(x := RANDOM()) AS x;
+SQL
+
+case script-signature-and-named-argument valid <<SQL
+CREATE MACRO scale(x INTEGER, "OffsetValue" INTEGER := 2) AS x + OffsetValue;
+SELECT main.Scale(4, OFFSETVALUE := 3);
+SQL
+
+case script-signature-bad-argument semantic-error RoutineArgumentName <<SQL
+CREATE MACRO modifier(x, step := 2) AS x + step;
+SELECT modifier(4, stride := 3);
+SQL
+
+case script-signature-bad-arity semantic-error RoutineArgumentCount <<SQL
+CREATE MACRO scale(x) AS x;
+SELECT Scale();
+SQL
+
+case script-scalar-and-table-namespaces valid <<SQL
+CREATE MACRO picker(x) AS x;
+CREATE MACRO Picker(a, b) AS TABLE SELECT a AS FirstValue, b AS SecondValue;
+SELECT picker(1) FROM picker(1, 2) WHERE FirstValue < SecondValue;
+SQL
+
+case script-table-signature-bad-arity semantic-error RoutineArgumentCount <<SQL
+CREATE MACRO picker(a, b) AS TABLE SELECT a AS FirstValue, b AS SecondValue;
+SELECT * FROM picker(1);
+SQL
+
+case script-table-signature-unknown-field semantic-error UnknownColumn <<SQL
+CREATE MACRO picker(a, b) AS TABLE SELECT a AS FirstValue, b AS SecondValue;
+SELECT Missing FROM picker(1, 2);
+SQL
+
+case script-duplicate-macro semantic-error InvalidQueryShape <<SQL
+CREATE MACRO f(x) AS x;
+CREATE MACRO F(x, y) AS x + y;
+SQL
+
+case script-replacement-and-rollback valid <<SQL
+CREATE MACRO f(a, b) AS a + b;
+BEGIN;
+CREATE OR REPLACE MACRO f(a) AS a;
+SELECT f(3);
+ROLLBACK;
+SELECT f(3, 4);
+SQL
+
+case temporary-and-persistent-lookup valid <<SQL
+CREATE MACRO f(a, b) AS a + b;
+CREATE TEMP MACRO f(a) AS a;
+SELECT main.f(7), memory.main.f(7, 8);
+DROP MACRO f;
+SELECT f(7, 8);
+SQL

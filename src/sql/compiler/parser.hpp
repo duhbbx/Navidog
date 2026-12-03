@@ -168,7 +168,8 @@ struct NameCompletionProbe {
   std::vector<std::string> columnTable = {};
   std::string columnAlias = {};
   bool expression = false;
-  std::vector<std::string> duckDbMacroParameters;
+  std::vector<std::string> duckDbMacroParameters = {};
+  bool duckDbDropTableMacro = false;
   bool mysqlIndexExpression = false;
   std::vector<std::string> mysqlInlineIndexColumns = {};
   std::optional<std::vector<std::string>> partitionKeyColumns = {};

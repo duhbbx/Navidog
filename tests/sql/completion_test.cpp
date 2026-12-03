@@ -5598,6 +5598,16 @@ int main() {
              "p_value", CompletionKind::RoutineParameter);
       check(!find(at("CREATE MACRO selector(p_value) AS p_value; SELECT p_v|"), "p_value",
                   CompletionKind::RoutineParameter), "DuckDB macro parameter escaped its body");
+      expect(at("CREATE MACRO sqr_factor(val) AS val * val; SELECT sqr_f|"),
+             "sqr_factor", CompletionKind::Function);
+      expect(at("CREATE MACRO macro_rows(val) AS TABLE SELECT val AS OutItem;\n"
+                "SELECT OutI| FROM macro_rows(2)"),
+             "OutItem", CompletionKind::Column);
+      const auto dropTableMacro = at("CREATE MACRO macro_list(n) AS TABLE SELECT n AS item;\n"
+                                     "CREATE MACRO macro_len(n) AS n; DROP MACRO TABLE macr|");
+      expect(dropTableMacro, "macro_list", CompletionKind::Function);
+      check(!find(dropTableMacro, "macro_len", CompletionKind::Function),
+            "DROP MACRO TABLE suggested a scalar macro");
       expect(at("SELECT list_transform([1], lam|)"), "LAMBDA", CompletionKind::Snippet);
       expect(at("SELECT list_transform([1], lambda item, position: it| + position)"), "item", CompletionKind::Variable);
       expect(at("SELECT list_transform([1], lambda item: item + id|) FROM users"), "id", CompletionKind::Column);

@@ -13,6 +13,9 @@ void Parser::duckDbCreateMacro(Statement &statement, DdlSyntax &ddl) {
   ifNotExists(ddl);
   ddl.name = qualifiedName();
   if (ddl.name.size() > 3) fail("a DuckDB macro accepts at most two name qualifiers");
+  if (ddl.temporary && ddl.name.size() == 3 &&
+      asciiUpper(context_.ast.identifier(ddl.name.front().identifier)) != "TEMP")
+    fail("a temporary DuckDB macro can only use the temp catalog");
   expect("(");
   bool optionalParameter = false;
   std::unordered_set<std::string> declared;
@@ -74,6 +77,7 @@ void Parser::duckDbDropMacro(DdlSyntax &ddl) {
     macro->table = eat("TABLE");
   }
   ifExists(ddl);
+  if (macro->table && completionNameAhead()) nameCompletionProbe_->duckDbDropTableMacro = true;
   ddl.name = referencedName(NameCompletionKind::FunctionObject);
   if (ddl.name.size() > 3) fail("a DuckDB macro accepts at most two name qualifiers");
   ddl.names = {ddl.name};

@@ -29,6 +29,8 @@ public:
     bool open = false;
   };
   std::optional<MySqlHandlerBinding> mysqlHandler(std::string_view alias) const;
+  std::shared_ptr<const RoutineDefinition> duckDbMacro(const NameResolutionContext &,
+      const std::vector<std::string> &, bool table) const;
   std::vector<MySqlHandlerBinding> mysqlHandlers(std::size_t limit) const;
   std::vector<std::string> mysqlUserVariables(std::size_t limit) const;
   std::vector<std::string> postgresNotificationChannels(std::size_t limit) const;

@@ -56,6 +56,8 @@ struct ScriptContext::Impl {
   using PgSchemaOrigins = std::map<Key, std::optional<std::string>>;
   using PgRoutineSchemas = std::map<std::size_t, std::optional<std::string>>;
   using PgForeignImports = std::map<Key, bool>;
+  using DuckDbMacroKey = std::pair<Key, bool>; // Scalar and table macros occupy distinct namespaces.
+  using DuckDbMacros = std::map<DuckDbMacroKey, std::shared_ptr<const RoutineDefinition>>;
   template<class Map>
   using UndoLog = std::vector<std::pair<typename Map::key_type,
                                        std::optional<typename Map::mapped_type>>>;
@@ -67,12 +69,14 @@ struct ScriptContext::Impl {
   PgSchemaOrigins pgSchemaOrigins;
   PgRoutineSchemas pgRoutineSchemas;
   PgForeignImports pgForeignImports;
+  DuckDbMacros duckDbMacros;
   bool inheritedMySqlAccounts = true;
   UndoLog<Relations> relationUndo;
   UndoLog<Objects> objectUndo;
   UndoLog<PgSchemaOrigins> pgSchemaUndo;
   UndoLog<PgRoutineSchemas> pgRoutineSchemaUndo;
   UndoLog<PgForeignImports> pgForeignImportUndo;
+  UndoLog<DuckDbMacros> duckDbMacroUndo;
   struct PgPathState {
     std::shared_ptr<const std::vector<PgSearchPathEntry>> entries;
     bool unknown = false;
@@ -80,7 +84,7 @@ struct ScriptContext::Impl {
   PgPathState pgSessionPath, pgEffectivePath;
   bool pgSessionPrincipalUnknown = false, pgEffectivePrincipalUnknown = false;
   struct Checkpoint {
-    std::size_t relationEdits, objectEdits, pgSchemaEdits, pgRoutineSchemaEdits, pgForeignImportEdits;
+    std::size_t relationEdits, objectEdits, pgSchemaEdits, pgRoutineSchemaEdits, pgForeignImportEdits, duckDbMacroEdits;
     std::size_t routines, bytes, cursorGeneration;
     PgPathState pgSessionPath, pgEffectivePath;
     bool pgSessionPrincipalUnknown, pgEffectivePrincipalUnknown, inherited;
@@ -140,7 +144,7 @@ struct ScriptContext::Impl {
   }
   Checkpoint checkpoint() const {
     return {relationUndo.size(), objectUndo.size(), pgSchemaUndo.size(), pgRoutineSchemaUndo.size(),
-            pgForeignImportUndo.size(),
+            pgForeignImportUndo.size(), duckDbMacroUndo.size(),
             routines.size(), bytes, cursorGeneration,
             pgSessionPath, pgEffectivePath, pgSessionPrincipalUnknown, pgEffectivePrincipalUnknown, inherited};
   }
@@ -156,6 +160,7 @@ struct ScriptContext::Impl {
     rewind(pgSchemaOrigins, pgSchemaUndo, state.pgSchemaEdits);
     rewind(pgRoutineSchemas, pgRoutineSchemaUndo, state.pgRoutineSchemaEdits);
     rewind(pgForeignImports, pgForeignImportUndo, state.pgForeignImportEdits);
+    rewind(duckDbMacros, duckDbMacroUndo, state.duckDbMacroEdits);
     routines.resize(state.routines);
     bytes = state.bytes;
     pgSessionPath = std::move(state.pgSessionPath);
@@ -178,6 +183,7 @@ struct ScriptContext::Impl {
     pgSchemaUndo.clear();
     pgRoutineSchemaUndo.clear();
     pgForeignImportUndo.clear();
+    duckDbMacroUndo.clear();
     startsWithSavepoint = false;
   }
   void clearDeclarations(bool keepMySqlAccounts = false) {
@@ -190,6 +196,7 @@ struct ScriptContext::Impl {
     pgSchemaOrigins.clear();
     pgRoutineSchemas.clear();
     pgForeignImports.clear();
+    duckDbMacros.clear();
     if (keepMySqlAccounts) {
       bytes = 0;
       for (auto it = objects.begin(); it != objects.end();) {
@@ -232,6 +239,10 @@ struct ScriptContext::Impl {
   Key packageKey(const std::string &database, const std::string &owner, const std::string &name) const {
     return key({database, owner, dialect}, {name});
   }
+  static Key duckDbMacroKey(const NameResolutionContext &, const std::vector<std::string> &, bool temporary = false);
+  static std::vector<Key> duckDbMacroKeys(const NameResolutionContext &, const std::vector<std::string> &);
+  std::shared_ptr<const RoutineDefinition> exactDuckDbMacro(const DuckDbMacroKey &) const;
+  std::optional<Diagnostic> observeDuckDbMacro(const ModelProgram &, const ModelStatement &);
   bool oracleSignatureStale(const std::string &database, const std::string &schema,
                            const std::string &package, const std::string &name, bool procedure) const {
     if (staleOracleSignatures.empty()) return false;
@@ -1535,6 +1546,113 @@ ScriptContext::matchingRelations(const NameResolutionContext &ctx,std::size_t li
     out.resize(limit);
   return out;
 }
+Key ScriptContext::Impl::duckDbMacroKey(const NameResolutionContext &context,
+                                        const std::vector<std::string> &name, bool temporary) {
+  const auto &database = name.size() == 3 ? name.front() : context.database;
+  const auto &schema = name.size() >= 2 ? name[name.size() - 2] : context.schema;
+  return {temporary ? "temp" : fold(database.empty() ? "memory" : database),
+          fold(temporary && name.size() == 1 ? "main" : (schema.empty() ? "main" : schema)),
+          fold(name.back())};
+}
+std::vector<Key> ScriptContext::Impl::duckDbMacroKeys(const NameResolutionContext &context,
+                                                       const std::vector<std::string> &name) {
+  if (name.empty() || name.size() > 3) return {};
+  std::vector<Key> keys;
+  if (name.size() == 1 || (name.size() == 2 && fold(name.front()) == "main"))
+    keys.push_back(duckDbMacroKey(context, name, true));
+  keys.push_back(duckDbMacroKey(context, name));
+  return keys;
+}
+std::shared_ptr<const RoutineDefinition>
+ScriptContext::Impl::exactDuckDbMacro(const DuckDbMacroKey &key) const {
+  for (const auto *scope = this; scope;) {
+    const auto found = scope->duckDbMacros.find(key);
+    if (found != scope->duckDbMacros.end()) return found->second;
+    const auto *parent = scope->inherited ? dynamic_cast<const ScriptContext *>(scope->base) : nullptr;
+    scope = parent ? parent->d.get() : nullptr;
+  }
+  return {};
+}
+std::shared_ptr<const RoutineDefinition>
+ScriptContext::duckDbMacro(const NameResolutionContext &context,
+                          const std::vector<std::string> &name, bool table) const {
+  for (const auto &key : Impl::duckDbMacroKeys(context, name))
+    if (auto definition = d->exactDuckDbMacro({key, table})) return definition;
+  return {};
+}
+std::optional<Diagnostic>
+ScriptContext::Impl::observeDuckDbMacro(const ModelProgram &program, const ModelStatement &query) {
+  const auto &ddl = *query.ddl;
+  const auto &macro = *ddl.duckDbMacro;
+  if (ddl.name.empty() || ddl.name.size() > 3) return {};
+  const auto budget = [&] {
+    return Diagnostic{DiagnosticCode::ResourceLimit, query.origin, "script macro context exceeds its budget"};
+  };
+  const auto publish = [&](DuckDbMacroKey key, std::shared_ptr<const RoutineDefinition> definition, std::size_t charge) {
+    if (transactionStart) remember(duckDbMacros, duckDbMacroUndo, key);
+    bytes += charge;
+    duckDbMacros.insert_or_assign(std::move(key), std::move(definition));
+  };
+  if (query.kind == StatementKind::Drop) {
+    const auto keys = duckDbMacroKeys(query.context, ddl.name);
+    // Without TABLE, DuckDB attempts the scalar namespace before the table namespace.
+    for (bool table : {false, true}) {
+      if (macro.table && !table) continue;
+      for (const auto &key : keys) {
+        if (!exactDuckDbMacro({key, table})) continue;
+        const auto charge = sizeof(DuckDbMacroKey) + key.database.size() + key.schema.size() + key.name.size();
+        if (charge > 8 * 1024 * 1024 - bytes) return budget();
+        publish({key, table}, {}, charge);
+        return {};
+      }
+    }
+    return {};
+  }
+  if (query.kind != StatementKind::Create || ddl.ifNotExists) return {};
+  const auto key = duckDbMacroKey(query.context, ddl.name, ddl.temporary);
+  const DuckDbMacroKey identity{key, macro.table};
+  if (!ddl.orReplace && exactDuckDbMacro(identity))
+    return Diagnostic{DiagnosticCode::InvalidQueryShape, query.origin, "macro already created in this script"};
+  auto definition = std::make_shared<RoutineDefinition>();
+  definition->database = key.database;
+  definition->schema = key.schema;
+  definition->name = ddl.name.back();
+  definition->kind = macro.table ? RoutineKind::TableFunction : RoutineKind::Scalar;
+  auto parameters = std::make_shared<std::vector<RoutineFormalParameter>>();
+  std::size_t charge = sizeof(*definition) + sizeof(identity) +
+      2 * (key.database.size() + key.schema.size() + key.name.size());
+  for (const auto &parameter : macro.parameters) {
+    auto &formal = parameters->emplace_back();
+    formal.name = parameter.name;
+    if (parameter.type && !parameter.type->name.empty()) formal.typeName = parameter.type->name.back();
+    formal.hasDefault = parameter.defaultValue != 0;
+    definition->minArguments += !formal.hasDefault;
+    charge += sizeof(formal) + formal.name.size() + formal.typeName.size();
+  }
+  definition->maxArguments = parameters->size();
+  definition->parameters = std::move(parameters);
+  if (macro.table && query.source && query.source <= program.queries.size()) {
+    const auto &body = program.queries[query.source - 1];
+    auto shape = std::make_shared<TableDefinition>();
+    std::set<std::string> aliases;
+    if (!body.setOperation && !body.valuesQuery)
+      for (const auto &projection : body.projections) {
+        const auto &expression = body.expressions.at(projection.expression);
+        if (projection.alias.empty() || projection.implicitAlias ||
+            projection.duckDbExpanded || expression.kind == ExprKind::Star ||
+            !aliases.insert(fold(projection.alias)).second) break;
+        shape->columns.push_back({projection.alias, ValueType::Unknown});
+      }
+    if (!shape->columns.empty() && shape->columns.size() == body.projections.size()) {
+      for (const auto &column : shape->columns) charge += sizeof(column) + column.name.size();
+      definition->tableResult = std::move(shape);
+    }
+  }
+  if ((!duckDbMacros.count(identity) && duckDbMacros.size() >= 1024) || charge > 8 * 1024 * 1024 - bytes)
+    return budget();
+  publish(identity, std::move(definition), charge);
+  return {};
+}
 std::vector<RoutineDefinition>
 ScriptContext::findRoutines(const NameResolutionContext &ctx,
                             const std::vector<std::string> &name,
@@ -1647,6 +1765,17 @@ ScriptContext::matchingRoutines(const NameResolutionContext &ctx,bool procedure,
   if (!moves.empty())
     for (auto &routine : out)
       if (const auto moved = moves.find(routine.schema); moved != moves.end()) routine.schema = moved->second;
+  if (!procedure) {
+    const auto database = fold(ctx.database.empty() ? "memory" : ctx.database);
+    for (const auto &[identity, macro] : d->duckDbMacros) {
+      if (out.size() >= limit) break;
+      const auto &key = identity.first;
+      if (!macro || (key.database != database && key.database != "temp") ||
+          (accept && !accept(database, macro->schema, {}, macro->name))) continue;
+      out.push_back(*macro);
+      out.back().database = ctx.database;
+    }
+  }
   const auto append = [&](const auto &routines) {
     for (const auto &routine : routines) {
       if (out.size() >= limit) break;
@@ -2468,6 +2597,7 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
   if (!q.ddl)
     return {};
   const auto &ddl = *q.ddl;
+  if (ddl.duckDbMacro) return d->observeDuckDbMacro(program, q);
   constexpr auto tableGroup = CatalogObjectKind::TableGroup;
   if (ddl.object == ObjectKind::TableGroup && !ddl.name.empty()) {
     const auto key = d->objectKey(tableGroup, q.context, ddl.name, {});
