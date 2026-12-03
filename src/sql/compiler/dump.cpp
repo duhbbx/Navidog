@@ -3130,6 +3130,8 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     db2IsolationJson(out, "db2WriteIsolation", m.db2WriteIsolation);
     if (m.context.db2SessionIsolation)
       out << ",\"db2SessionIsolation\":" << json(db2IsolationName(*m.context.db2SessionIsolation));
+    if (m.context.sqlServerAnsiNulls)
+      out << ",\"sqlServerAnsiNulls\":" << (*m.context.sqlServerAnsiNulls ? "true" : "false");
     if (m.context.db2RoutinePath) {
       out << ",\"db2RoutinePath\":";
       strings(out, *m.context.db2RoutinePath);

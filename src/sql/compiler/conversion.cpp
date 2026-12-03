@@ -1829,7 +1829,21 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     std::optional<std::vector<bool>> predicateContext;
     const bool postgresComparisonMayBeShadowed = source == Dialect::PostgreSQL && source != target &&
         !postgresCatalogOperatorsFirst(q.context);
+    const bool needsStandardSqlServerNulls = source != target &&
+        ((source == Dialect::SQLServer && q.context.sqlServerAnsiNulls != true) ||
+         (target == Dialect::SQLServer && targetLanguage.sqlServerAnsiNulls != true));
     for (auto &e : q.expressions) {
+      if (needsStandardSqlServerNulls &&
+          ((e.kind == ExprKind::Binary && (e.value == "=" || e.value == "<>" || e.value == "!=")) ||
+           e.kind == ExprKind::In ||
+           (e.kind == ExprKind::Quantified && (e.value.rfind("= ", 0) == 0 || e.value.rfind("<> ", 0) == 0))) &&
+          std::any_of(e.operands.begin(), e.operands.end(), [&](ExprId id) {
+            const auto kind = q.expressions.at(id).kind;
+            return kind == ExprKind::Null || kind == ExprKind::Parameter || kind == ExprKind::Variable;
+          })) {
+        issue(errors, e.origin, "NULL-sensitive equality conversion requires an explicit SQL Server ANSI_NULLS ON setting");
+        continue;
+      }
       if (postgresComparisonMayBeShadowed &&
           (e.kind == ExprKind::Between || e.kind == ExprKind::In || e.kind == ExprKind::Quantified ||
            (e.kind == ExprKind::Binary && (e.value == "=" || e.value == "<>" || e.value == "!=" ||

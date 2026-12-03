@@ -34,5 +34,5 @@ inline constexpr std::array sqlServerSetSpellings{
 };
 const SqlServerSetSpelling *sqlServerSetSpelling(SqlServerSetOption);
 const SqlServerSetSpelling *sqlServerSetSpelling(std::string_view word, bool statistics);
-std::optional<bool> sqlServerQuotedIdentifierChange(const SqlServerSet &);
+std::optional<bool> sqlServerSessionChange(const SqlServerSet &, SqlServerSetOption);
 } // namespace navidog::sql::compiler

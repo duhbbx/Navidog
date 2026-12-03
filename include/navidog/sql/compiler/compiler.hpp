@@ -163,6 +163,8 @@ struct LanguageOptions : ServerVersionOptions {
   // MySQL/MariaDB/TiDB native function-token lookup skips whitespace in this mode.
   bool mysqlIgnoreSpace = false;
   bool sqlServerQuotedIdentifier = true;
+  // An explicit session setting. OFF may still be overridden by the server.
+  std::optional<bool> sqlServerAnsiNulls;
   void setServerVersions(const ServerVersionOptions &versions) { ServerVersionOptions::operator=(versions); }
   // SQLite's native major*1000000 + minor*1000 + patch version encoding.
   std::optional<int> sqliteVersionNumber = {};
@@ -2661,6 +2663,7 @@ struct NameResolutionContext {
   // The written names, excluding PostgreSQL's implicit temporary and system schemas.
   std::shared_ptr<const std::vector<PgSearchPathEntry>> postgresSearchPath = {};
   bool postgresSearchPathUnknown = false;
+  std::optional<bool> sqlServerAnsiNulls;
 };
 bool oraclePackagedRoutineMatches(const NameResolutionContext &, const RoutineDefinition &,
                                   const std::vector<std::string> &);

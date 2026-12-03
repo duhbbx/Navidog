@@ -994,6 +994,22 @@ int main() {
       require(convertSql(tsql, tsql,
                          R"(SELECT "first"; SET QUOTED_IDENTIFIER ON; SELECT "second" FROM (SELECT 2 AS [second]) AS [d];)",
                          initialOff).ok(), "SQL Server conversion ignored its initial quote mode");
+      constexpr auto pg = Dialect::PostgreSQL;
+      const auto nullEquality = "SELECT 1 WHERE NULL = NULL;";
+      require(!convertSql(tsql, pg, nullEquality).ok() && !convertSql(pg, tsql, nullEquality).ok() &&
+                  convertSql(tsql, pg, "SELECT 1 WHERE NULL IS NULL;").ok(),
+              "cross-dialect conversion assumed a SQL Server NULL equality mode");
+      ConversionOptions standard;
+      standard.language.sqlServerAnsiNulls = true;
+      standard.targetLanguage = standard.language;
+      require(convertSql(tsql, pg, nullEquality, standard).ok() &&
+                  convertSql(pg, tsql, nullEquality, standard).ok(),
+              "an explicit SQL Server ANSI_NULLS ON session did not permit conversion");
+      const auto ansiState = compile(tsql,
+          "SET ANSI_NULLS OFF; SELECT 1 WHERE NULL = NULL; SET ANSI_NULLS ON; SELECT 2 WHERE NULL = NULL;");
+      require(ansiState->ok() && ansiState->model.at(1).context.sqlServerAnsiNulls == false &&
+                  ansiState->model.at(3).context.sqlServerAnsiNulls == true,
+              "SQL Server IR lost a session setting between statements");
     }
     {
       constexpr auto pg = Dialect::PostgreSQL;

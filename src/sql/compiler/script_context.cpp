@@ -79,7 +79,7 @@ struct ScriptContext::Impl {
   OracleTransaction oracleTransaction = OracleTransaction::Current;
   std::optional<std::string> oracleSessionSchema;
   std::optional<bool> oracleGroupByPosition;
-  std::optional<bool> sqlServerQuotedIdentifier;
+  std::optional<bool> sqlServerQuotedIdentifier, sqlServerAnsiNulls;
   bool startsWithSavepoint = false;
   struct PreparedHandle {
     bool allocated = true;
@@ -501,6 +501,7 @@ NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext resu
 }
 void ScriptContext::applyLanguageOptions(LanguageOptions &options) const {
   if (d->sqlServerQuotedIdentifier) options.sqlServerQuotedIdentifier = *d->sqlServerQuotedIdentifier;
+  if (d->sqlServerAnsiNulls) options.sqlServerAnsiNulls = d->sqlServerAnsiNulls;
 }
 void ScriptContext::sqlServerBatchBoundary() {
   d->names.sqlServerTables.reset();
@@ -914,8 +915,10 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
                       "invalid script statement reference"};
   const auto &q = program.queries[id - 1];
   if (q.sqlServerSet) {
-    if (const auto value = sqlServerQuotedIdentifierChange(*q.sqlServerSet))
+    if (const auto value = sqlServerSessionChange(*q.sqlServerSet, SqlServerSetOption::QuotedIdentifier))
       d->sqlServerQuotedIdentifier = value;
+    if (const auto value = sqlServerSessionChange(*q.sqlServerSet, SqlServerSetOption::AnsiNulls))
+      d->sqlServerAnsiNulls = value;
     return {};
   }
   if (q.postgresNotification) {

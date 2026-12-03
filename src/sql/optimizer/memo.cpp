@@ -186,6 +186,9 @@ class Memo {
            (logical.program.sourceDialect == Dialect::Oracle &&
             e.kind == ExprKind::String && e.value.empty());
   }
+  bool sqlServerNullEqualityUncertain(QueryId id) const {
+    return logical.program.sourceDialect == Dialect::SQLServer && query(id).context.sqlServerAnsiNulls != true;
+  }
   // Exact, deliberately small constant domain. Never calls a function, folds
   // a subquery/cast, compares collation-sensitive strings or approximates a
   // decimal through floating point. -1 denotes SQL UNKNOWN.
@@ -270,6 +273,8 @@ class Memo {
       return (e.value == "IS DISTINCT FROM" ? !equal : equal) ? 1 : 0;
     }
     if (a->first < 0 || b->first < 0) {
+      if ((e.value == "=" || e.value == "<>" || e.value == "!=") && sqlServerNullEqualityUncertain(ref.query))
+        return {};
       if (!nullSafe)
         return -1;
       const bool equal = a->first == b->first;
@@ -342,6 +347,7 @@ class Memo {
         else if (!nullConstant(value))
           known = false;
       }
+      if (null && sqlServerNullEqualityUncertain(ref.query)) return {};
       if (known)
         if (auto col = resolveColumn(logical, {ref.query, e.operands[0]})) {
           const auto nonNull = 1 - nullFraction(*col);
@@ -378,6 +384,8 @@ class Memo {
         return polarity({estimate, 1 - estimate, true});
       }
       if (nullConstant(left) || nullConstant(right)) {
+        if ((e.value == "=" || e.value == "<>" || e.value == "!=") && sqlServerNullEqualityUncertain(ref.query))
+          return {};
         if (!nullSafe)
           return {0, 0, false};
         if (nullConstant(left) && nullConstant(right))

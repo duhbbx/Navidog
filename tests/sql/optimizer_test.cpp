@@ -1,6 +1,7 @@
 #include "navidog/sql/optimizer/optimizer.hpp"
 #include "navidog/sql/optimizer/materialized_view.hpp"
 #include "navidog/sql/optimizer/plan_sql.hpp"
+#include "navidog/sql/compiler/script_context.hpp"
 #include <algorithm>
 #include <cmath>
 #include <iostream>
@@ -832,6 +833,30 @@ int main() {
     }
     auto tautology=opt::optimize(parse("SELECT id FROM a WHERE 1=1;"),&stats);
     check(tautology.ok() && opt::dumpOptimization(tautology).find("FilterRemoveTrue")!=std::string::npos,"tautology was not removed");
+    {
+      constexpr auto tsql = sc::Dialect::SQLServer;
+      sc::ScriptContext session(tsql, nullptr);
+      const auto filtered = [&] {
+        const auto statement = sc::compile(tsql, "SELECT id FROM a WHERE NULL = NULL;",
+                                           {}, &session);
+        check(statement->ok(), "SQL Server NULL equality did not compile");
+        const auto analysis = opt::optimize(statement->model, &stats);
+        check(analysis.ok(), "SQL Server NULL equality did not produce a cost estimate");
+        return opt::dumpOptimization(analysis).find("FilterToEmpty") != std::string::npos;
+      };
+      check(!filtered(), "SQL Server NULL equality was folded before its mode was established");
+      const auto set = [&](const std::string &sql) {
+        const auto statement = sc::compile(tsql, sql);
+        check(statement->ok() && !session.observe(statement->model, statement->model.roots.front()),
+              "SQL Server session setting was not tracked");
+      };
+      set("SET NOCOUNT, ANSI_NULLS ON;");
+      check(filtered(), "explicit ANSI_NULLS ON did not permit standard constant folding");
+      session.sqlServerBatchBoundary();
+      check(filtered(), "GO dropped the SQL Server null equality setting");
+      set("SET ANSI_DEFAULTS OFF;");
+      check(!filtered(), "SQL Server NULL equality was changed under ANSI_DEFAULTS OFF");
+    }
     for (const auto dialect : {sc::Dialect::MySQL, sc::Dialect::PostgreSQL, sc::Dialect::Oracle,
                                sc::Dialect::SQLServer, sc::Dialect::SQLite}) {
       for (const auto *predicate : {"1 = 1 AND 1 = 1", "id > 4 AND 1 = 1 AND 1 = 1"}) {

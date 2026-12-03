@@ -2373,7 +2373,8 @@ void Parser::parse() {
         batchExclusive=true;
       }
       if (parsed.sqlServerSet)
-        quotedIdentifier = sqlServerQuotedIdentifierChange(*parsed.sqlServerSet).value_or(quotedIdentifier);
+        quotedIdentifier = sqlServerSessionChange(*parsed.sqlServerSet, SqlServerSetOption::QuotedIdentifier)
+                               .value_or(quotedIdentifier);
       context_.statements.push_back(std::move(parsed));
     } catch (const ParseFailure &) {
       // Recover at statement boundaries; never treat a partial statement as

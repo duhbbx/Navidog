@@ -16,9 +16,10 @@ const SqlServerSetSpelling *sqlServerSetSpelling(std::string_view word, bool sta
                                   [&](const auto &entry) { return entry.statistics == statistics && entry.name == upper; });
   return found == sqlServerSetSpellings.end() ? nullptr : &*found;
 }
-std::optional<bool> sqlServerQuotedIdentifierChange(const SqlServerSet &setting) {
+std::optional<bool> sqlServerSessionChange(const SqlServerSet &setting, SqlServerSetOption requested) {
+  const bool bundled = requested == SqlServerSetOption::QuotedIdentifier || requested == SqlServerSetOption::AnsiNulls;
   for (const auto option : setting.options)
-    if (option == SqlServerSetOption::QuotedIdentifier || option == SqlServerSetOption::AnsiDefaults)
+    if (option == requested || (bundled && option == SqlServerSetOption::AnsiDefaults))
       return setting.enabled;
   return {};
 }

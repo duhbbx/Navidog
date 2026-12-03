@@ -485,6 +485,12 @@ public:
         loweringDepth == 1)
       if (const auto *script = dynamic_cast<const ScriptContext *>(catalog))
         names = script->namesAtStatement(std::move(names));
+    if (c.dialect == Dialect::SQLServer && loweringDepth == 1) {
+      auto language = c.options;
+      if (const auto *script = dynamic_cast<const ScriptContext *>(catalog))
+        script->applyLanguageOptions(language);
+      names.sqlServerAnsiNulls = language.sqlServerAnsiNulls;
+    }
     m.context = names;
     if (loweringDepth > 1)
       m.context.environment = SemanticEnvironment::Sql;
