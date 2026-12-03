@@ -2916,6 +2916,25 @@ class HepPlanner {
     }
     return leaves;
   }
+  enum class UnionColumnTypes { SignedIntegers, NativeScalars };
+  const compiler::SqlType &unionLeafType(RelId leaf, std::size_t ordinal) {
+    const auto &query = modelQuery(plan, plan.nodes.at(leaf).query);
+    return plan.program.types.get(query.expressions.at(query.projections[ordinal].expression).sqlType);
+  }
+  std::optional<std::vector<RelId>> verifiedUnionLeaves(const RelNode &root, UnionColumnTypes allowed) {
+    if (!isUnionAll(root) || root.outputs.empty() || root.outputs.size() > 64) return {};
+    const auto leaves = collectDirectUnionLeaves(root);
+    if (!leaves) return {};
+    for (std::size_t ordinal = 0; ordinal < root.outputs.size(); ++ordinal) {
+      const auto &expected = unionLeafType(leaves->front(), ordinal);
+      if (allowed == UnionColumnTypes::SignedIntegers && !signedIntegerBits(expected)) return {};
+      for (const auto arm : *leaves) {
+        c.stop();
+        if (!identicalPostgresUnionTypes(expected, unionLeafType(arm, ordinal))) return {};
+      }
+    }
+    return leaves;
+  }
   std::optional<std::vector<RelId>> verifiedAggregateUnionLeaves(const RelNode &root) {
     const auto leaves = collectDirectUnionLeaves(root);
     if (!leaves) return {};
@@ -3068,19 +3087,8 @@ class HepPlanner {
       if (!field || !containsOutput(project,*field)) return id;
     }
 
-    const auto leaves=collectDirectUnionLeaves(*input);
+    const auto leaves=verifiedUnionLeaves(*input,UnionColumnTypes::NativeScalars);
     if (!leaves) return id;
-    const auto &first=modelQuery(plan,plan.nodes.at(leaves->front()).query);
-    const auto type=[&](const ModelStatement &query,std::size_t ordinal) -> const SqlType & {
-      return plan.program.types.get(query.expressions.at(query.projections[ordinal].expression).sqlType);
-    };
-    for (const auto arm:*leaves) {
-      const auto &branch=modelQuery(plan,plan.nodes.at(arm).query);
-      for (std::size_t ordinal=0;ordinal<input->outputs.size();++ordinal) {
-        c.stop();
-        if (!identicalPostgresUnionTypes(type(first,ordinal),type(branch,ordinal))) return id;
-      }
-    }
     std::vector<std::size_t> positions;
     c.charge(project.keys.size()*sizeof(std::size_t));
     for (auto ref:project.keys) {
@@ -3090,7 +3098,7 @@ class HepPlanner {
       if (ref.query!=q.id || !column || column->table!=wrapper.table) return id;
       const auto ordinal=model.binding->column;
       if (ordinal>=wrapper.outputs.size() || !same(*column,wrapper.outputs[ordinal]) ||
-          !identicalPostgresUnionTypes(type(first,ordinal),plan.program.types.get(model.sqlType)))
+          !identicalPostgresUnionTypes(unionLeafType(leaves->front(),ordinal),plan.program.types.get(model.sqlType)))
         return id;
       positions.push_back(ordinal);
     }
@@ -3435,9 +3443,11 @@ class HepPlanner {
     if (!setQuery.setOperation || setQuery.setOperation->recursive || setQuery.limit || setQuery.offset ||
         !setQuery.orderBy.empty()) return id;
     const auto *set = directSetInput(wrapper.inputs.front(), setQuery.id);
-    if (!set || set->outputs.size() != wrapper.outputs.size() ||
-        !verifiedIntegerSetInputs(*set, setQuery)) return id;
-    const auto left = set->inputs[0], right = set->inputs[1];
+    if (!set || set->outputs.size() != wrapper.outputs.size()) return id;
+    std::optional<std::vector<RelId>> arms;
+    if (isUnionAll(*set)) arms = verifiedUnionLeaves(*set, UnionColumnTypes::SignedIntegers);
+    else if (verifiedIntegerSetInputs(*set, setQuery)) arms = set->inputs;
+    if (!arms) return id;
     for (auto predicate : filter.predicates) {
       c.stop();
       if (predicate.query != query.id) return id;
@@ -3451,13 +3461,18 @@ class HepPlanner {
     auto moved = *set;
     moved.outputs = filter.outputs;
     auto wrappedFilter = [&](RelId arm) {
-      auto alias = wrapper;
+      RelNode alias;
+      alias.kind = RelKind::Rename;
+      alias.query = wrapper.query;
+      alias.origin = wrapper.origin;
+      alias.outputs = wrapper.outputs;
       alias.inputs = {arm};
       auto selection = filter;
       selection.inputs = {append(std::move(alias))};
       return append(std::move(selection));
     };
-    moved.inputs = {wrappedFilter(left), wrappedFilter(right)};
+    moved.inputs.clear();
+    for (const auto arm : *arms) moved.inputs.push_back(wrappedFilter(arm));
     return append(std::move(moved));
   }
   struct SetFilterArm {
@@ -3913,9 +3928,11 @@ class HepPlanner {
       return id;
     auto set = plan.nodes.at(sort.inputs.front());
     const auto &query = modelQuery(plan, sort.query);
-    if (set.setKind != SetKind::Union || set.distinct || !columns(set.outputs, sort.outputs) ||
-        !verifiedIntegerSetInputs(set, query) || query.tables.size() != 1 || !query.tables[0].pseudo)
+    if (set.query != query.id || !query.setOperation || query.setOperation->recursive ||
+        !columns(set.outputs, sort.outputs) || query.tables.size() != 1 || !query.tables[0].pseudo)
       return id;
+    const auto arms = verifiedUnionLeaves(set, UnionColumnTypes::SignedIntegers);
+    if (!arms) return id;
     // Two rows that tie on every output position are interchangeable even
     // around OFFSET. An ORDER BY prefix can select different visible rows.
     c.charge(set.outputs.size() * sizeof(char));
@@ -3928,13 +3945,13 @@ class HepPlanner {
       compared[*key.outputColumn] = true;
     }
     if (std::find(compared.begin(), compared.end(), false) != compared.end()) return id;
-    for (auto &arm : set.inputs) {
+    set.inputs.clear();
+    for (const auto arm : *arms) {
       RelNode alias;
-      alias.kind = RelKind::Subquery;
+      alias.kind = RelKind::Rename;
       alias.query = query.id;
       alias.origin = set.origin;
       alias.inputs = {arm};
-      alias.table = 0;
       alias.outputs = set.outputs;
       auto localSort = sort;
       localSort.inputs = {append(std::move(alias))};
@@ -3943,7 +3960,7 @@ class HepPlanner {
       localLimit.rowLimit = *limit.rowLimit + *limit.rowOffset;
       localLimit.rowOffset = 0;
       localLimit.keys.clear();
-      arm = append(std::move(localLimit));
+      set.inputs.push_back(append(std::move(localLimit)));
     }
     sort.inputs = {append(std::move(set))};
     auto result = limit;
@@ -4973,9 +4990,9 @@ class HepPlanner {
         if(selected==HepRule::FilterProjectTranspose)reason="按位置将派生表过滤中的别名绑定回基表列，在直接列投影前过滤";
         if(selected==HepRule::FilterSortTranspose)reason="将可安全求值的派生表过滤移动到排序和直接列投影之前。保留原排序方向、NULL 排序和输出别名，分页仍是边界";
         if(selected==HepRule::FilterWindowTranspose)reason="按所有窗口共有的整数分区键整组过滤，保留参与排序和计算名次的每个分区。窗口结果条件仍在计算后检查";
-        if(selected==HepRule::FilterSetOpTranspose)reason="集合两侧各用原输出别名和同类型整数列应用相同过滤，保留重复和 NULL 的集合语义";
+        if(selected==HepRule::FilterSetOpTranspose)reason="集合各分支按原输出列的位置和类型应用过滤，保留重复行和 NULL 的集合语义";
         if(selected==HepRule::SetOpToFilter)reason="两个分支对同一张普通表选择相同列。合并扫描并使用 OR、AND 或 IS NOT TRUE，保留集合输出、重复行和 NULL 的语义";
-        if(selected==HepRule::SortUnionTranspose)reason="UNION ALL 两侧最多各保留 LIMIT + OFFSET 行。排序涵盖全部输出列，保留全局排序与分页";
+        if(selected==HepRule::SortUnionTranspose)reason="UNION ALL 各分支最多保留 LIMIT + OFFSET 行。分支排序涵盖全部输出列，保留全局排序与分页";
         if(selected==HepRule::AggregateReduceFunctions)reason="PostgreSQL 的 bigint 平均值分解为精确 SUM 和非空 COUNT，以原生 numeric 除法保留精度、NULL 与重复行语义；复用已存在的同组状态";
         if(selected==HepRule::UnionPullUpConstants)reason="UNION ALL 两侧同值同类型的常量从分支投影提到集合上方，保留原列位置、输出类型和重复行";
         if(selected==HepRule::ProjectSetOpTranspose)reason="UNION ALL 各分支按同一位置列表保留已验证同类型的列，减少中间行宽，保留重复行、NULL 和输出列名";

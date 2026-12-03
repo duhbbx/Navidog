@@ -2209,6 +2209,30 @@ private slots:
             QCOMPARE(original.rows,pushed.rows);
             QCOMPARE(pushed.rows.size(),rows);
         }
+        const std::string leftArm = "SELECT n FROM public.set_left_owned";
+        const std::string rightArm = "SELECT n FROM public.set_right_owned";
+        for (const auto &input : {leftArm + " UNION ALL " + rightArm + " UNION ALL " + leftArm,
+             "(" + leftArm + " UNION ALL " + rightArm + ") UNION ALL (" + rightArm + " UNION ALL " + leftArm + ")"}) {
+            for (const auto *predicate : {"s.k>=2 AND s.k<=3", "s.k IS NULL"}) {
+                const auto sql = "SELECT s.k FROM (" + input + ") s(k) WHERE " + predicate + " ORDER BY 1 NULLS FIRST";
+                const auto parsed = compile(Dialect::PostgreSQL, sql, {}, &catalog, context);
+                QVERIFY2(parsed->ok(), parsed->diagnostics.empty() ? "invalid SQL" : parsed->diagnostics.front().message.c_str());
+                const auto plan = opt::optimize(parsed->model);
+                QVERIFY(plan.ok());
+                const auto event = std::find_if(plan.rules.begin(), plan.rules.end(), [](const auto &rule) {
+                    return rule.rule == "HepFilterSetOpTranspose";
+                });
+                QVERIFY(event != plan.rules.end());
+                QVERIFY(plan.logical.nodes.at(event->after).inputs.size() > 2);
+                const auto emitted = opt::generatePlanSql(plan.logical, plan.heuristicRoot);
+                QVERIFY2(emitted.ok(), emitted.diagnostics.empty() ? "no SQL" : emitted.diagnostics.front().message.c_str());
+                const auto original = run(QString::fromStdString(sql));
+                const auto rewritten = run(QString::fromStdString(emitted.sql));
+                QCOMPARE(rewritten.rows, original.rows);
+                QCOMPARE(rewritten.columns, original.columns);
+                QCOMPARE(rewritten.columnTypes, original.columnTypes);
+            }
+        }
         opt::MemoryStatistics stats;
         opt::TableStatistics leftStats;
         leftStats.database=profile_.database.toStdString();
@@ -4817,6 +4841,32 @@ private slots:
         }
         const auto rewritten="("+left+order+" LIMIT 6) UNION ALL ("+right+order+" LIMIT 6)"+order+" LIMIT 4 OFFSET 2";
         QCOMPARE(run(QString::fromStdString(source)).rows,run(QString::fromStdString(rewritten)).rows);
+        for (const auto &branches : {left + " UNION ALL " + right + " UNION ALL " + left,
+             "(" + left + " UNION ALL " + right + ") UNION ALL (" + right + " UNION ALL " + left + ")"}) {
+            for (const auto *page : {" LIMIT 4 OFFSET 2", " LIMIT 2 OFFSET 10", " LIMIT 5 OFFSET 50"}) {
+                const auto sql = branches + order + page;
+                const auto optimized = planned(sql);
+                const auto distributed = std::find_if(optimized.rules.begin(), optimized.rules.end(),
+                    [](const auto &rule) { return rule.rule == "HepSortUnionTranspose"; });
+                QVERIFY(distributed != optimized.rules.end());
+                const auto &globalPage = optimized.logical.nodes.at(distributed->after);
+                const auto &globalOrder = optimized.logical.nodes.at(globalPage.inputs.front());
+                const auto &all = optimized.logical.nodes.at(globalOrder.inputs.front());
+                QVERIFY(all.inputs.size() > 2);
+                for (const auto arm : all.inputs) {
+                    const auto &local = optimized.logical.nodes.at(arm);
+                    QVERIFY(local.kind == opt::RelKind::Limit && local.rowOffset == 0 && local.rowLimit &&
+                            *local.rowLimit == *globalPage.rowLimit + *globalPage.rowOffset);
+                }
+                const auto emitted = opt::generatePlanSql(optimized.logical, optimized.heuristicRoot);
+                QVERIFY2(emitted.ok(), emitted.diagnostics.empty() ? "no SQL" : emitted.diagnostics.front().message.c_str());
+                const auto original = run(QString::fromStdString(sql));
+                const auto generated = run(QString::fromStdString(emitted.sql));
+                QCOMPARE(generated.rows, original.rows);
+                QCOMPARE(generated.columns, original.columns);
+                QCOMPARE(generated.columnTypes, original.columnTypes);
+            }
+        }
         opt::MemoryStatistics estimates;
         for (const auto &[name, columns] : std::vector<std::pair<std::string,std::vector<std::string>>>{
                  {"page_left_owned",{"n","id"}},{"page_right_owned",{"v","seq"}}}) {

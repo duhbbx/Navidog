@@ -857,6 +857,27 @@ int main(){try{
     check(!fired(plan(setFilter("UNION ALL"), disabledRule), "HepFilterSetOpTranspose") &&
           !fired(o::optimize(parse(setFilter("UNION ALL"))), "HepFilterSetOpTranspose"),
           "set distribution ignored configuration or unverified catalog");
+    const std::string setArm = "SELECT n AS score,id FROM owned_key";
+    const std::string otherArm = "SELECT n,id FROM owned_other";
+    const auto filterBranches = [](const std::string &body) {
+      return "SELECT s.k,s.pk FROM (" + body + ") s(k,pk) WHERE s.k>=7 ORDER BY 1,2";
+    };
+    auto unionArms = setArm;
+    for (std::size_t armCount = 2; armCount <= 9; ++armCount) {
+      unionArms += " UNION ALL " + otherArm;
+      const bool withinBudget = armCount <= 8;
+      check(fired(plan(filterBranches(unionArms), {}), "HepFilterSetOpTranspose") == withinBudget,
+            "filter pushdown ignored the branch budget");
+      check(fired(plan(unionArms + " ORDER BY 1 DESC NULLS FIRST,2 LIMIT 4 OFFSET 2", {}),
+                  "HepSortUnionTranspose") == withinBudget, "top-N pushdown ignored the branch budget");
+    }
+    for (const auto &branchBoundary : {"(" + otherArm + " ORDER BY 1)", "(" + otherArm + " LIMIT 4)",
+         "(" + otherArm + " UNION " + otherArm + ")"}) {
+      const auto body = setArm + " UNION ALL " + branchBoundary + " UNION ALL " + otherArm;
+      check(!fired(plan(filterBranches(body), {}), "HepFilterSetOpTranspose") &&
+            !fired(plan(body + " ORDER BY 1,2 LIMIT 4", {}), "HepSortUnionTranspose"),
+            "set pushdown crossed a branch sort, page or duplicate boundary");
+    }
 
     const std::string projectedFilter =
         "SELECT s.shown FROM (SELECT n AS original,id FROM owned_key) s(shown,filter_id) "
