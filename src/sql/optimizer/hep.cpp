@@ -4555,7 +4555,10 @@ class HepPlanner {
       if(n.predicates.size()>4096)throw HepLimit{};
       c.charge(n.predicates.size()*sizeof(ExpressionRef));
       const auto &props=properties(input);
-      bool impossible=false,pureNullTests=true;auto reduced=n;reduced.predicates.clear();
+      bool impossible = false, contradictory = false, pureNullTests = true;
+      std::map<Binding, bool> tests;
+      auto reduced = n;
+      reduced.predicates.clear();
       for(auto ref:n.predicates) {
         c.stop();const auto &e=modelExpression(plan,ref);
         if(e.kind!=compiler::ExprKind::IsNull || e.operands.size()!=1 ||
@@ -4563,12 +4566,20 @@ class HepPlanner {
         const ExpressionRef value{ref.query,e.operands[0]};
         const auto identity=columnIdentity(value);const auto col=resolveColumn(plan,value);
         if(!identity || !col || (plan.program.sourceDialect!=compiler::Dialect::SQLite && !scalarType(value))) {pureNullTests=false;reduced.predicates.push_back(ref);continue;}
+        const bool testsNull = e.value == "IS NULL";
+        if (ref.query == n.query && std::get<0>(*identity) == n.query && scalarType(value)) {
+          const auto [known, inserted] = tests.try_emplace(*identity, testsNull);
+          if (inserted) c.charge(sizeof(Binding) + 64);
+          else if (known->second != testsNull) contradictory = true;
+        }
         const bool nonNull=std::any_of(props.nonNullColumns.begin(),props.nonNullColumns.end(),[&](const auto &known){return same(known,*col);});
-        if(nonNull && e.value=="IS NOT NULL")continue;
+        if(nonNull && !testsNull)continue;
         if(nonNull)impossible=true;
         reduced.predicates.push_back(ref);
       }
-      if(impossible && pureNullTests && !props.mayHaveEffects && (child.kind==RelKind::Scan || child.kind==RelKind::Values)) {
+      const bool provenContradiction = contradictory && pureNullTests && canSkipEmptyFilteredScan(n);
+      if((impossible || provenContradiction) && pureNullTests && !props.mayHaveEffects &&
+         (child.kind==RelKind::Scan || child.kind==RelKind::Values)) {
         RelNode empty;empty.kind=RelKind::Values;empty.query=n.query;empty.origin=n.origin;empty.outputs=n.outputs;empty.valueCount=0;
         preserveValuesTypes(id,empty);
         return append(std::move(empty));
@@ -4680,7 +4691,8 @@ class HepPlanner {
               ? "集合分支硬行数上界为零，删除该分支，按位置保留输出列和原集合的重复行语义"
               : "硬行数上界为零且完整关系没有已知求值影响，保留原输出身份。空输入上的全局聚合仍可能返回行";
         }
-        if(selected==HepRule::FilterNullability)reason="已验证的非空约束、主键或输入谓词与列绑定证明该列非空。证明沿保留列身份的关系节点传播";
+        if(selected==HepRule::FilterNullability)
+          reason="使用同一标量列绑定上的互斥 NULL 测试，或已验证的非空约束、主键和输入谓词。保留其他求值条件";
         if(selected==HepRule::FilterDuplicatePredicates)reason="同一列绑定上的整数比较或标量 NULL 测试重复出现。保留首次求值、三值逻辑和其他条件";
         if(selected==HepRule::FilterIntegerBounds)reason="同一整数列的同向范围条件只需保留最严格的边界。保留 NULL 语义和其他谓词";
         if(selected==HepRule::SortLimitRemove)reason="硬行数上界证明排序 / 正整数 LIMIT 冗余；输入和排序键没有已知求值影响，非零 OFFSET 保留；统计估计不作证明";

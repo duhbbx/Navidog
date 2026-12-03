@@ -591,6 +591,22 @@ int main() {
     preparedBindings();
     localExchangeDropsOnlyProvedConstantKeys();
     constexpr auto pg = Dialect::PostgreSQL, sqlite = Dialect::SQLite;
+    {
+      NameResolutionContext names{"", "public", pg};
+      names.postgresSearchPath = std::make_shared<const std::vector<PgSearchPathEntry>>(
+          std::vector<PgSearchPathEntry>{{"app_operators"}, {"pg_catalog"}});
+      const auto comparison = compile(pg, "SELECT 1 BETWEEN 1 AND 2", {}, nullptr, names);
+      check(comparison->ok(), "shadowed PostgreSQL operator interpreter fixture did not compile");
+      const auto rejected = interpret(comparison->model);
+      check(!rejected.ok() && !rejected.diagnostics.empty() &&
+                rejected.diagnostics.front().message.find("search_path") != std::string::npos,
+            "local evaluation used a built-in operator despite unresolved PostgreSQL search_path");
+      const auto nullTest = compile(pg, "SELECT NULL IS NULL", {}, nullptr, names);
+      check(nullTest->ok(), "non-overloadable NULL test fixture did not compile");
+      const auto evaluated = interpret(nullTest->model);
+      check(evaluated.ok() && evaluated.rows == std::vector<LocalRow>{{true}},
+            "shadowed PostgreSQL namespace blocked non-overloadable NULL syntax");
+    }
     const std::monostate null;
     const auto number = [](std::int64_t n) { return LocalValue{n}; };
     equal(sqlite, "SELECT 17 IN (), NULL IN (), NULL NOT IN (), 17 NOT IN ();",

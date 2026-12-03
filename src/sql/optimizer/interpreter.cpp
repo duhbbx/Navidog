@@ -267,6 +267,12 @@ class Interpreter {
     }
     if (e.localSymbol || e.window)
       fail(e.origin, "expression has a procedure, subquery or unsupported window dependency");
+    const bool usesOperator = (e.kind == ExprKind::Binary && e.value != "AND" && e.value != "OR") ||
+        (e.kind == ExprKind::Unary && e.value != "NOT") ||
+        e.kind == ExprKind::Between || e.kind == ExprKind::In || e.kind == ExprKind::Quantified ||
+        (e.kind == ExprKind::Case && e.value == "simple");
+    if (usesOperator && !sqlite && !postgresOperatorsUnshadowed(plan, ref.query))
+      fail(e.origin, "PostgreSQL search_path may resolve this operator to a user definition");
     if (e.query) {
       const auto dependency = subqueries.find({ref.query, e.query});
       if (dependency == subqueries.end())

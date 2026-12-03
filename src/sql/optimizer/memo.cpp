@@ -231,7 +231,8 @@ class Memo {
       return value ? std::optional<int>{*value < 0 ? -1 : 1 - *value}
                    : std::nullopt;
     }
-    if (e.kind == ExprKind::IsNull && e.operands.size() == 1) {
+    if (e.kind == ExprKind::IsNull && e.operands.size() == 1 &&
+        (e.value == "IS NULL" || e.value == "IS NOT NULL")) {
       auto value = scalar(modelExpression(logical, {ref.query, e.operands[0]}));
       if (!value)
         return {};
@@ -251,6 +252,8 @@ class Memo {
         return *a == 0 || *b == 0 ? 0 : *a < 0 || *b < 0 ? -1 : 1;
       return *a == 1 || *b == 1 ? 1 : *a < 0 || *b < 0 ? -1 : 0;
     }
+    if (dialect == Dialect::PostgreSQL && !postgresOperatorsUnshadowed(logical, ref.query))
+      return {};
     const bool nullSafe = e.value == "NULL_SAFE_EQUAL" ||
                           e.value == "IS DISTINCT FROM" ||
                           e.value == "IS NOT DISTINCT FROM";

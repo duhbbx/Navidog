@@ -514,9 +514,62 @@ void branchUnionExtrema() {
           "UNION preaggregation crossed a type, DISTINCT, effect or row limit boundary");
   }
 }
+void operatorNamespaceRules() {
+  constexpr auto pg = sc::Dialect::PostgreSQL;
+  sc::MemoryCatalog catalog;
+  sc::TableDefinition table;
+  table.name = "observed_values";
+  table.schema = "public";
+  table.columns = {{"n", sc::ValueType::Integer}};
+  table.columns.front().sqlType = std::make_shared<const sc::SqlType>(
+      sc::resolveDeclaredType({{"integer"}}, pg).type);
+  table.noDescendantsKnown = table.rowSecurityDisabledKnown = true;
+  catalog.tables.push_back(table);
+  sc::NameResolutionContext names{"", "public", pg};
+  const auto plan = [&](const std::string &sql, const std::vector<sc::PgSearchPathEntry> &path,
+                        opt::PlannerOptions options = {}) {
+    names.postgresSearchPath = std::make_shared<const std::vector<sc::PgSearchPathEntry>>(path);
+    const auto parsed = sc::compile(pg, sql, {}, &catalog, names);
+    check(parsed->ok(), parsed->diagnostics.empty() ? "operator fixture did not bind" : parsed->diagnostics.front().message);
+    auto result = opt::optimize(parsed->model, nullptr, options);
+    check(result.ok(), "operator fixture did not get a plan");
+    return result;
+  };
+  const auto rule = [](const opt::OptimizationResult &result, const std::string &name) {
+    return std::any_of(result.rules.begin(), result.rules.end(), [&](const auto &entry) { return entry.rule == name; });
+  };
+  const std::vector<sc::PgSearchPathEntry> builtins{{"pg_catalog"}, {"app_operators"}};
+  const std::vector<sc::PgSearchPathEntry> overloads{{"app_operators"}, {"pg_catalog"}};
+  const auto decimal = "SELECT n FROM public.observed_values WHERE CAST(n AS NUMERIC(12,0)) = 5.0";
+  check(rule(plan(decimal, builtins), "ReduceDecimals"), "built-in decimal comparison was not available for reduction");
+  check(!rule(plan(decimal, overloads), "ReduceDecimals"), "decimal reduction changed an overloadable PostgreSQL comparison");
+  for (const auto *predicate : {"1 = 1", "5.0 = 5.0", "2 BETWEEN 1 AND 3", "2 IN (1,2,3)"}) {
+    const auto sql = std::string("SELECT n FROM public.observed_values WHERE ") + predicate;
+    check(rule(plan(sql, builtins), "FilterRemoveTrue"), "built-in constant predicate did not fold");
+    const auto unresolved = plan(sql, overloads);
+    check(!rule(unresolved, "FilterRemoveTrue") && !rule(unresolved, "FilterToEmpty"),
+          "constant folding assumed the built-in PostgreSQL comparison");
+  }
+  check(rule(plan("SELECT 1 WHERE NULL IS NULL", overloads), "FilterRemoveTrue"),
+        "non-overloadable NULL syntax was disabled by PostgreSQL search_path");
+
+  const std::string contradiction = "SELECT n AS kept FROM public.observed_values WHERE n IS NULL AND n IS NOT NULL";
+  opt::PlannerOptions nullTestsOnly;
+  nullTestsOnly.heuristic.rules = {opt::HepRule::FilterNullability};
+  const auto pruned = plan(contradiction, overloads, nullTestsOnly);
+  const auto &output = pruned.logical.nodes.at(pruned.heuristicRoot);
+  check(rule(pruned, "HepFilterNullability") && output.outputs.front().name == "kept",
+        "mutually exclusive scalar NULL tests did not preserve output identity");
+  const auto risky = plan(contradiction + " AND CAST('bad' AS INTEGER) = 10", overloads, nullTestsOnly);
+  check(!rule(risky, "HepFilterNullability"), "contradiction skipped a potentially failing conjunct");
+  catalog.tables.front().rowSecurityDisabledKnown = false;
+  check(!rule(plan(contradiction, overloads, nullTestsOnly), "HepFilterNullability"),
+        "contradiction pruning skipped an unverified PostgreSQL row policy");
+}
 int main() {
   try {
     materializedViewMatching();
+    operatorNamespaceRules();
     {
       constexpr auto pg = sc::Dialect::PostgreSQL;
       sc::MemoryCatalog catalog;
@@ -779,14 +832,17 @@ int main() {
     }
     auto tautology=opt::optimize(parse("SELECT id FROM a WHERE 1=1;"),&stats);
     check(tautology.ok() && opt::dumpOptimization(tautology).find("FilterRemoveTrue")!=std::string::npos,"tautology was not removed");
-    for (const auto *predicate : {"1 = 1 AND 1 = 1", "id > 4 AND 1 = 1 AND 1 = 1"}) {
-      const auto sql = std::string("SELECT id FROM a WHERE ") + predicate + ";";
-      const auto parsed = sc::compile(sc::Dialect::MySQL, sql);
-      check(parsed->ok(), "MySQL duplicate true conditions did not compile");
-      const auto result = opt::optimize(parsed->model, &stats);
-      check(result.ok() && std::any_of(result.advice.begin(), result.advice.end(),
-          [](const auto &a) { return a.kind == opt::AdviceKind::ConstantPredicate; }),
-          "Advice missing for MySQL duplicate true conditions: " + sql);
+    for (const auto dialect : {sc::Dialect::MySQL, sc::Dialect::PostgreSQL, sc::Dialect::Oracle,
+                               sc::Dialect::SQLServer, sc::Dialect::SQLite}) {
+      for (const auto *predicate : {"1 = 1 AND 1 = 1", "id > 4 AND 1 = 1 AND 1 = 1"}) {
+        const auto sql = std::string("SELECT id FROM a WHERE ") + predicate + ";";
+        const auto parsed = sc::compile(dialect, sql);
+        check(parsed->ok(), std::string(sc::dialectName(dialect)) + " duplicate true conditions did not compile");
+        const auto result = opt::optimize(parsed->model, &stats);
+        check(result.ok() && std::any_of(result.advice.begin(), result.advice.end(),
+            [](const auto &a) { return a.kind == opt::AdviceKind::ConstantPredicate; }),
+            std::string(sc::dialectName(dialect)) + " advice missing for duplicate true conditions: " + sql);
+      }
     }
     {
       auto exact = opt::optimize(parse("SELECT 1 WHERE 2 NOT IN(3,NULL);"));
