@@ -37,6 +37,14 @@ void validateConnectionOptions(const ConnectionProfile& p){
         if(p.tls && (!p.ssl.serverName.isEmpty() || (p.ssh.enabled && p.ssl.verification==SslVerification::Identity)))
             fail("OceanBase Connector/C 当前仅支持对直连主机验证证书身份");
     }
+    if (p.driver == DatabaseKind::RabbitMq) {
+        if (p.host.isEmpty() || p.port < 1 || p.port > 65535) fail("请填写 RabbitMQ 管理主机和端口");
+        if (p.user.isEmpty() || p.user.contains(':') || p.user.contains(QChar(0)) || p.password.contains(QChar(0)))
+            fail("请填写有效的 RabbitMQ 管理账号");
+        if (p.tls && (!p.ssl.certificateFile.isEmpty() || !p.ssl.keyFile.isEmpty() ||
+                      !p.ssl.ciphers.isEmpty() || !p.ssl.tlsVersions.isEmpty()))
+            fail("RabbitMQ HTTPS 使用服务器证书验证和可选 CA 文件");
+    }
     if (p.driver == DatabaseKind::Firebird) {
         static const QRegularExpression hostName(R"(^[A-Za-z0-9._-]+$)");
         if ((!hostName.match(p.host).hasMatch() && QHostAddress(p.host).isNull()) || p.port < 1 || p.port > 65535)

@@ -553,7 +553,8 @@ void NavigationPane::activate(QTreeWidgetItem *item) {
     const auto node = data.value<navidog::CatalogNode>();
     if (node.kind == "querySnippet") { emit snippetRequested(node.key); return; }
     if (node.kind == "querySnippets" || node.kind == "snippetGroup") { item->setExpanded(!item->isExpanded()); return; }
-    if (node.kind == "table" || navidog::isSourceRelation(node.kind) || node.kind == "redisKey" || node.kind == "mongoCollection")
+    if (node.kind == "table" || navidog::isSourceRelation(node.kind) || node.kind == "redisKey" || node.kind == "mongoCollection" ||
+        QStringList{"rabbitOverview", "rabbitQueue", "rabbitExchange", "rabbitBindings"}.contains(node.kind))
         emit previewRequested(item);
     else if (node.kind=="trigger" && std::any_of(profiles_.cbegin(),profiles_.cend(),[&](const auto& p){return p.id==item->data(0,ProfileRole).toString() && navidog::supportsSourceDesign(p.driver,"trigger");}))
         emit sourceRequested(item);
@@ -1440,7 +1441,8 @@ void NavigationPane::queueRefresh(const QString &profileId) {
         profile->driver == navidog::DatabaseKind::MongoDb;
     const QStringList folders{
         "tables",  "views", "materializedViews", "functions", "procedures", "columns",
-        "indexes", "foreignKeys", "checks", "constraints", "triggers", "parameters", "mongoCollection"};
+        "indexes", "foreignKeys", "checks", "constraints", "triggers", "parameters", "mongoCollection",
+        "rabbitVhosts", "rabbitVhost", "rabbitQueues", "rabbitExchanges"};
     for (QTreeWidgetItemIterator it(tree_); *it; ++it) {
         auto *item = *it;
         if (item->data(0, ProfileRole).toString() != profileId ||

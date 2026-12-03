@@ -473,8 +473,9 @@ std::unique_ptr<Database> connectMongoDb(const ConnectionProfile&);
 #ifdef NAVIDOG_HAS_FIREBIRD
 std::unique_ptr<Database> connectFirebird(const ConnectionProfile&);
 #endif
+std::unique_ptr<Database> connectRabbitMq(const ConnectionProfile&);
 QVector<DatabaseKind> availableDrivers() {
-    QVector<DatabaseKind> out{DatabaseKind::SQLite};
+    QVector<DatabaseKind> out{DatabaseKind::SQLite, DatabaseKind::RabbitMq};
 #ifdef NAVIDOG_HAS_FIREBIRD
     out << DatabaseKind::Firebird;
 #endif
@@ -515,6 +516,7 @@ QVector<DatabaseKind> availableDrivers() {
 QVector<DriverInfo> driverRegistry() {
     auto compiled = availableDrivers();
     QVector<DriverInfo> drivers{
+        {DatabaseKind::RabbitMq, "RabbitMQ", "RabbitMQ Management HTTP API · 只读", {}, false, 15672},
         {DatabaseKind::Firebird, "Firebird", "Firebird 官方 fbclient · WireCrypt", {}, false, 3050},
         {DatabaseKind::DuckDb, "DuckDB", "DuckDB 官方 C API", {}, false, 0},
         {DatabaseKind::ClickHouse, "ClickHouse", "ClickHouse 官方 C++", {}, false, 9000},
@@ -567,6 +569,7 @@ QVector<DriverInfo> driverRegistry() {
 namespace {
 std::unique_ptr<Database> connectDirect(const ConnectionProfile& p,bool isolatedProcess=false) {
     if (p.driver == DatabaseKind::SQLite) return std::make_unique<SQLiteDatabase>(p);
+    if (p.driver == DatabaseKind::RabbitMq) return connectRabbitMq(p);
 #ifdef NAVIDOG_HAS_FIREBIRD
     if (p.driver == DatabaseKind::Firebird) return connectFirebird(p);
 #endif
@@ -706,9 +709,9 @@ static std::unique_ptr<Database> connectDatabaseSession(const ConnectionProfile&
     if(p.http.enabled){if(!p.advanced.initialSql.trimmed().isEmpty())fail("HTTP 隧道不支持跨请求保存初始会话设置");return std::make_unique<LeasedDatabase>(std::move(lease),connectHttpTunnel(p)); }
     std::unique_ptr<SshTunnel> tunnel;if(p.ssh.enabled){tunnel=openSshTunnel(p);p.transportHost="127.0.0.1";p.transportPort=tunnel->port();}
     auto database=connectDirect(p,isolatedProcess);
-    if(p.driver==DatabaseKind::MongoDb && !p.advanced.initialSql.trimmed().isEmpty()){
+    if((p.driver==DatabaseKind::MongoDb || p.driver==DatabaseKind::RabbitMq) && !p.advanced.initialSql.trimmed().isEmpty()){
         const auto result=database->execute(p.advanced.initialSql,{},cancellation());
-        if(!result.error.isEmpty())fail("MongoDB 初始命令失败："+result.error);
+        if(!result.error.isEmpty())fail(databaseKindName(p.driver) + " 初始命令失败：" + result.error);
     }else if(p.driver==DatabaseKind::Redis){
         for(const auto& line:p.advanced.initialSql.split('\n')){
             const auto result=database->execute(line,{},cancellation());

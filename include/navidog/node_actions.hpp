@@ -27,8 +27,15 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
         if(driver==DatabaseKind::Oracle || driver==DatabaseKind::DuckDb || driver==DatabaseKind::OpenGauss)a<<A::NewSchema;
         a<<A::NewQuery;
         if(accountEngine(driver)!=AccountEngine::None)a<<A::ServerAccounts;
-        if(driver!=DatabaseKind::Unknown)a<<A::SearchDatabase;
+        if(driver!=DatabaseKind::Unknown && driver!=DatabaseKind::RabbitMq)a<<A::SearchDatabase;
         return a<<A::Separator<<A::MoveConnection<<A::Separator<<A::Refresh;
+    }
+    if(driver==DatabaseKind::RabbitMq) {
+        if(QStringList{"rabbitVhosts","rabbitVhost","rabbitQueues","rabbitExchanges"}.contains(kind))
+            return {A::Preview,A::Refresh,A::CopyName};
+        if(QStringList{"rabbitOverview","rabbitQueue","rabbitExchange","rabbitBindings"}.contains(kind))
+            return {A::Preview,A::CopyName};
+        return {};
     }
     if(driver==DatabaseKind::Redis) {
         if(kind=="redisKeys")return {A::NewQuery,A::Refresh};
@@ -94,9 +101,10 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
                     A::SearchDatabase,A::Separator,A::Refresh,A::CopyName};
         if(kind=="table" || kind=="view")
             return {A::Preview,A::Definition,A::Separator,A::Refresh,A::CopyName};
+        if(kind=="sequence") return {A::Definition,A::CopyName};
         if(kind=="function" || kind=="procedure")
             return {A::Definition,A::Separator,A::Refresh,A::CopyName};
-        if(QStringList{"tables","views","columns","functions","procedures"}.contains(kind))
+        if(QStringList{"tables","views","columns","functions","procedures","sequences"}.contains(kind))
             return {A::Refresh,A::CopyName};
         return {A::CopyName};
     }

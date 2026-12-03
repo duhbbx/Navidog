@@ -15,9 +15,10 @@ class ServerAccountsTest final : public QObject {
 private slots:
     void everyDriverHasExplicitPolicy() {
         for (const auto &driver : driverRegistry())
-            if (driver.id != K::Firebird)
+            if (driver.id != K::Firebird && driver.id != K::RabbitMq)
                 QVERIFY2(accountEngine(driver.id)!=E::None,qPrintable(driver.name));
         QCOMPARE(accountEngine(K::Firebird), E::None);
+        QCOMPARE(accountEngine(K::RabbitMq), E::None);
         QCOMPARE(accountEngine(K::SQLite),E::File);
         QCOMPARE(accountEngine(K::DuckDb),E::File);
         QVERIFY(!accountActionAvailable(E::Redis,A::Create,{"sample",{},P::Role,{},false}));

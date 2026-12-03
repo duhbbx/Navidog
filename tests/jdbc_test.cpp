@@ -84,6 +84,7 @@ private slots:
             profile.password = qEnvironmentVariable("NAVIDOG_DM_TEST_PASSWORD");
             profile.jdbcDriverJar = qEnvironmentVariable("NAVIDOG_DM_TEST_JAR");
             profile.ssl.damengKeystoreDirectory = directory;
+            profile.ssl.damengKeystorePassword = qEnvironmentVariable("NAVIDOG_DM_TEST_TLS_STORE_PASSWORD");
             QVERIFY(profile.port > 0);
             auto tls = connectDatabase(profile);
             QCOMPARE(tls->execute("SELECT 1 FROM DUAL", {}, cancellation()).rows.at(0).at(0).toInt(), 1);
@@ -204,10 +205,12 @@ private slots:
 
             auto db = connectDatabase(profile);
             QCOMPARE(detectVersion(profile.driver, db->serverVersion()), DatabaseVersion::Dameng8);
+            qInfo().noquote() << "DM8 service version" << db->serverVersion();
             auto cancel = cancellation();
             const auto name = "ND_JDBC_" + QUuid::createUuid().toString(QUuid::Id128).left(12).toUpper();
-            db->execute("CREATE TABLE " + name +
+            const auto created = db->execute("CREATE TABLE " + name +
                         " (ID INT PRIMARY KEY, NAME VARCHAR(100), VALUE DECIMAL(18,4), EXTRA BLOB)", {}, cancel);
+            QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
             struct Drop {
                 Database& db;
                 QString name;
@@ -264,6 +267,34 @@ private slots:
             QVERIFY(find(tables, name) != tables.nodes.end());
             node = *find(tables, name);
             QCOMPARE(db->execute(previewSql(profile, node), {}, cancel).rows.size(), 1);
+            const auto tableComment = db->execute("COMMENT ON TABLE " + name + " IS '项目自建表'", {}, cancel);
+            QVERIFY2(tableComment.error.isEmpty(), qPrintable(tableComment.error));
+            const auto fieldComment = db->execute("COMMENT ON COLUMN " + name + ".NAME IS '备注字段'", {}, cancel);
+            QVERIFY2(fieldComment.error.isEmpty(), qPrintable(fieldComment.error));
+            const auto definition = db->execute(definitionSql(profile, node), {}, cancel);
+            QVERIFY2(definition.error.isEmpty(), qPrintable(definition.error));
+            QVERIFY(std::any_of(definition.rows.cbegin(), definition.rows.cend(), [](const auto &row) {
+                return row.value(0).toString() == "NAME" && row.value(4).toString() == "备注字段" &&
+                    row.value(5).toString() == "项目自建表";
+            }));
+            const auto sequence = name + "_SEQ";
+            const auto createSequence = db->execute("CREATE SEQUENCE " + sequence + " START WITH 7 INCREMENT BY 3", {}, cancel);
+            QVERIFY2(createSequence.error.isEmpty(), qPrintable(createSequence.error));
+            const auto dropSequence = qScopeGuard([&] {
+                try { db->execute("DROP SEQUENCE " + sequence, {}, cancellation()); } catch (...) {}
+            });
+            CatalogNode sequenceFolder;
+            sequenceFolder.kind = "sequences";
+            sequenceFolder.schema = schema;
+            const auto sequences = loadCatalog(*db, profile, sequenceFolder, cancel);
+            const auto sequenceNode = find(sequences, sequence);
+            QVERIFY(sequenceNode != sequences.nodes.end());
+            const auto properties = db->execute(definitionSql(profile, *sequenceNode), {}, cancel);
+            QVERIFY2(properties.error.isEmpty(), qPrintable(properties.error));
+            QCOMPARE(properties.rows.value(0).value(3).toInt(), 3);
+            const auto next = db->execute("SELECT " + sequence + ".NEXTVAL FROM dual", {}, cancel);
+            QVERIFY2(next.error.isEmpty(), qPrintable(next.error));
+            QCOMPARE(next.rows.value(0).value(0).toInt(), 7);
             node.kind = "columns";
             const auto columns = loadCatalog(*db, profile, node, cancel);
             QVERIFY(find(columns, "VALUE") != columns.nodes.end());
@@ -277,10 +308,23 @@ private slots:
             QVERIFY2(tree.complete, qPrintable(tree.warning));
             QVERIFY(!tree.roots.isEmpty());
 
+            auto independent = connectDatabase(profile);
             auto stopped = cancellation();
-            stopped->store(true);
-            QVERIFY(db->execute("SELECT 1 FROM DUAL", {}, stopped).cancelled);
-            QCOMPARE(db->execute("SELECT 1 FROM DUAL", {}, cancel).rows.size(), 1);
+            auto interrupt = std::async(std::launch::async, [stopped] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(180));
+                stopped->store(true);
+            });
+            const auto longQuery = db->execute(
+                "WITH sample AS (SELECT LEVEL n FROM DUAL CONNECT BY LEVEL <= 800) "
+                "SELECT SUM(SIN(a.n+b.n+c.n)) FROM sample a CROSS JOIN sample b CROSS JOIN sample c", {}, stopped);
+            interrupt.get();
+            QVERIFY2(longQuery.cancelled, qPrintable(longQuery.error));
+            QVERIFY(independent->healthy());
+            QCOMPARE(independent->execute("SELECT 1 FROM DUAL", {}, cancel).rows.size(), 1);
+            if (!db->healthy()) {
+                auto reconnected = connectDatabase(profile);
+                QCOMPARE(reconnected->execute("SELECT 1 FROM DUAL", {}, cancel).rows.size(), 1);
+            }
         } catch (const std::exception& error) {
             QFAIL(error.what());
         }

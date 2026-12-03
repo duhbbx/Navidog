@@ -309,7 +309,7 @@ void QueryPane::updateScriptPolicy(const QString &progress) {
 
 QString QueryPane::statementAtCursor(int *documentStart) const {
     if (documentStart) *documentStart = 0;
-    if (statementDriver_ == navidog::DatabaseKind::MongoDb) {
+    if (statementDriver_ == navidog::DatabaseKind::MongoDb || statementDriver_ == navidog::DatabaseKind::RabbitMq) {
         if (documentStart) *documentStart = editor->textCursor().selectionStart();
         return editor->selectedSqlOrAll();
     }

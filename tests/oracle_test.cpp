@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <QtTest>
 #include <QProcess>
+#include <QFile>
 #include <QTemporaryDir>
 #include <QTcpServer>
 #include <QUuid>
@@ -31,6 +32,7 @@ class OracleTest final:public QObject {
     QProcess server_;
     QString container_,image_,adminPassword_,bootLog_;
     navidog::ConnectionProfile p_;
+    QTemporaryDir networkConfig_;
     bool sqlPlus(const QString& script,int timeout=8000,bool requireReady=false){
         QProcess process;process.start("docker",{"exec","-i",container_,"/bin/bash","-c","exec \"$ORACLE_HOME/bin/sqlplus\" -s / as sysdba"});if(!process.waitForStarted(3000))return false;
         auto bytes=("WHENEVER OSERROR EXIT FAILURE\nWHENEVER SQLERROR EXIT SQL.SQLCODE\nSET ECHO OFF FEEDBACK OFF VERIFY OFF\n"+script+"\nEXIT;\n").toUtf8();process.write(bytes);bytes.fill('\0');process.closeWriteChannel();if(!process.waitForFinished(timeout)){process.kill();process.waitForFinished(1000);return false;}auto output=QString::fromUtf8(process.readAllStandardOutput()+process.readAllStandardError());const bool ok=process.exitStatus()==QProcess::NormalExit && process.exitCode()==0 && (!requireReady || output.contains("NAVIDOG_FIXTURE_READY"));if(!ok && !requireReady){output.replace(adminPassword_,"[redacted]").replace(p_.password,"[redacted]");output.replace(QRegularExpression("(?im)^.*(?:PASSWORD|IDENTIFIED BY).*$"),"[credential output omitted]");if(output.contains("ORA-"))qInfo().noquote()<<output.right(1800);}return ok;
@@ -41,6 +43,13 @@ private slots:
         using namespace navidog;image_=qEnvironmentVariable("NAVIDOG_TEST_ORACLE_IMAGE");if(image_.isEmpty() || !availableDrivers().contains(DatabaseKind::Oracle))QSKIP("Set NAVIDOG_TEST_ORACLE_IMAGE for a disposable official Oracle image");
         auto id=QUuid::createUuid().toString(QUuid::Id128);container_="navidog-owned-oracle-"+id.left(12);adminPassword_="NavidogA9_"+id.left(16);p_.password="NavidogU9_"+QUuid::createUuid().toString(QUuid::Id128).left(16);p_.id=container_;p_.driver=DatabaseKind::Oracle;p_.host="127.0.0.1";p_.user="NAVIDOG_OWNED";p_.database="FREEPDB1";p_.tls=false;p_.oracle.clientDirectory=qEnvironmentVariable("NAVIDOG_TEST_ORACLE_CLIENT_DIR");p_.advanced.connectTimeout=3;p_.advanced.readTimeout=15;
         QTcpServer reserve;QVERIFY(reserve.listen(QHostAddress::LocalHost,0));p_.port=reserve.serverPort();reserve.close();
+        QVERIFY(networkConfig_.isValid());
+        p_.oracle.configDirectory = networkConfig_.path();
+        QFile names(networkConfig_.filePath("tnsnames.ora"));
+        QVERIFY(names.open(QIODevice::WriteOnly));
+        const auto alias = "NAVIDOG_OWNED_ALIAS=" + navidog::oracleConnectDescriptor(p_).toUtf8() + "\n";
+        QCOMPARE(names.write(alias), alias.size());
+        names.close();
         server_.start("docker",{"run","--rm","-i","--name",container_,"--label","app.navidog.test=true","--memory=4g","--cpus=2","--shm-size=1g","-p","127.0.0.1:"+QString::number(p_.port)+":1521",image_,"/bin/bash","-c","IFS= read -r ORACLE_PWD; export ORACLE_PWD; exec \"$ORACLE_BASE/$RUN_FILE\""});QVERIFY(server_.waitForStarted(5000));server_.write(adminPassword_.toUtf8()+"\n");server_.closeWriteChannel();
         QElapsedTimer elapsed;elapsed.start();bool ready=false,entrypointReady=false;int announced=0;
         while(elapsed.elapsed()<240000 && server_.state()!=QProcess::NotRunning){
@@ -52,6 +61,32 @@ private slots:
         }
         if(!ready)qWarning().noquote()<<redactedLog();QVERIFY2(ready,"Owned Oracle container did not become ready");
         QVERIFY2(sqlPlus("ALTER SESSION SET CONTAINER=FREEPDB1;\nCREATE TABLESPACE NAVIDOG_DATA DATAFILE '/opt/oracle/oradata/navidog-owned-data.dbf' SIZE 20M;\nCREATE USER NAVIDOG_OWNED IDENTIFIED BY \""+p_.password+"\";\nGRANT CREATE SESSION, CREATE TABLE, CREATE VIEW, CREATE MATERIALIZED VIEW, CREATE PROCEDURE, CREATE TRIGGER, CREATE SEQUENCE, CREATE USER, UNLIMITED TABLESPACE TO NAVIDOG_OWNED;\nCREATE USER NAVIDOG_NAMESPACE_ADMIN IDENTIFIED BY \""+adminPassword_+"\";\nGRANT CREATE USER, CREATE SESSION TO NAVIDOG_NAMESPACE_ADMIN WITH ADMIN OPTION;\nGRANT SELECT ON SYS.DBA_USERS TO NAVIDOG_NAMESPACE_ADMIN;\nGRANT SELECT ON SYS.DBA_TS_QUOTAS TO NAVIDOG_NAMESPACE_ADMIN;\nGRANT SELECT ON SYS.DBA_TABLESPACES TO NAVIDOG_NAMESPACE_ADMIN;"),"Owned Oracle bootstrap failed");qInfo()<<"Owned Oracle fixture ready";
+    }
+    void nativeAddressModes() {
+        using namespace navidog;
+        const auto current = [](Database &db, const QString &field) {
+            const auto result = db.execute("SELECT SYS_CONTEXT('USERENV','" + field + "') FROM dual", {}, cancellation());
+            if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+            return result.rows.value(0).value(0).toString();
+        };
+        const auto service = connectDatabase(p_);
+        QCOMPARE(current(*service, "CON_NAME"), QString("FREEPDB1"));
+        qInfo().noquote() << "Oracle service version" << service->serverVersion();
+        auto tns = p_;
+        tns.oracle.addressKind = OracleAddressKind::TNS;
+        tns.database = "NAVIDOG_OWNED_ALIAS";
+        const auto alias = connectDatabase(tns);
+        QCOMPARE(current(*alias, "CON_NAME"), QString("FREEPDB1"));
+        auto sid = p_;
+        sid.oracle.addressKind = OracleAddressKind::SID;
+        sid.database = "FREE";
+        sid.user = "C##NAVIDOG_SID";
+        sid.password = "NavidogS9_" + QUuid::createUuid().toString(QUuid::Id128).left(16);
+        QVERIFY(sqlPlus("CREATE USER C##NAVIDOG_SID IDENTIFIED BY \"" + sid.password +
+                        "\" CONTAINER=ALL;\nGRANT CREATE SESSION TO C##NAVIDOG_SID CONTAINER=ALL;"));
+        const auto instance = connectDatabase(sid);
+        QCOMPARE(current(*instance, "INSTANCE_NAME"), QString("FREE"));
+        QCOMPARE(current(*instance, "CON_NAME"), QString("CDB$ROOT"));
     }
     void debuggerInteractiveRoutine() {
         using namespace navidog;

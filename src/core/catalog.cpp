@@ -5,6 +5,8 @@
 #include "navidog/redis_commands.hpp"
 #include "navidog/table_design.hpp"
 #include "navidog/source_design.hpp"
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QRegularExpression>
 #include <algorithm>
 #include <stdexcept>
@@ -42,9 +44,59 @@ CatalogNode child(const CatalogNode &parent, QString kind, QString name,
     node.schema = name;
     node.object.clear();
   } else if (kind == "table" || kind == "materializedView" || kind == "view" || kind == "function" ||
-             kind == "procedure")
+             kind == "procedure" || kind == "sequence")
     node.object = name;
   return node;
+}
+QString rabbitMqCommand(const CatalogNode &node) {
+  QJsonObject query;
+  if (node.kind == "rabbitVhosts" || node.kind == "rabbitVhost") {
+    query["resource"] = "vhosts";
+    if (node.kind == "rabbitVhost") query["name"] = node.schema;
+  } else if (node.kind == "rabbitQueues" || node.kind == "rabbitQueue" ||
+             node.kind == "rabbitExchanges" || node.kind == "rabbitExchange" ||
+             node.kind == "rabbitBindings") {
+    query["resource"] = node.kind == "rabbitQueue" || node.kind == "rabbitQueues" ? "queues" :
+                        node.kind == "rabbitBindings" ? "bindings" : "exchanges";
+    query["vhost"] = node.schema;
+    if (node.kind == "rabbitQueue" || node.kind == "rabbitExchange") query["name"] = node.object;
+  } else {
+    query["resource"] = "overview";
+  }
+  return QString::fromUtf8(QJsonDocument(query).toJson(QJsonDocument::Compact));
+}
+
+CatalogResult loadRabbitMqCatalog(Database &db, const CatalogNode &parent, const Cancellation &cancel) {
+  CatalogResult out;
+  if (cancel->load()) { out.cancelled = true; return out; }
+  if (parent.kind == "connection") {
+    out.nodes << child(parent, "rabbitOverview", "集群概览", false)
+              << child(parent, "rabbitVhosts", "虚拟主机");
+    return out;
+  }
+  if (parent.kind == "rabbitVhost") {
+    out.nodes << child(parent, "rabbitQueues", "队列")
+              << child(parent, "rabbitExchanges", "交换机")
+              << child(parent, "rabbitBindings", "绑定", false);
+    return out;
+  }
+  const bool vhosts = parent.kind == "rabbitVhosts", queues = parent.kind == "rabbitQueues";
+  if (!vhosts && !queues && parent.kind != "rabbitExchanges") return out;
+  const auto result = db.execute(rabbitMqCommand(parent), {5000, 8 * 1024 * 1024, 4096}, cancel);
+  out.error = result.error;
+  out.cancelled = result.cancelled;
+  out.truncated = result.truncated || result.cellTruncated;
+  if (!out.error.isEmpty() || out.cancelled) return out;
+  for (const auto &row : result.rows) {
+    const auto name = row.value(0).toString();
+    if ((vhosts || queues) && name.isEmpty()) continue;
+    auto node = child(parent, vhosts ? "rabbitVhost" : queues ? "rabbitQueue" : "rabbitExchange",
+                      name.isEmpty() ? QString("默认交换机") : name, vhosts, row.value(1).toString());
+    if (vhosts) node.schema = name;
+    else node.object = name;
+    out.nodes << std::move(node);
+  }
+  return out;
 }
 } // namespace
 QString quoteIdentifier(QString name, navidog::DatabaseKind driver) {
@@ -70,6 +122,7 @@ static QString qualified(const ConnectionProfile &p, const CatalogNode &node) {
   return quoted.join('.');
 }
 QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
+  if (p.driver == DatabaseKind::RabbitMq) return rabbitMqCommand(node);
   if (usesExtendedCatalog(p.driver) || p.driver == DatabaseKind::MongoDb)
     return extendedPreview(p,node);
   if (p.driver == DatabaseKind::Redis)
@@ -82,6 +135,7 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   return "SELECT * FROM " + name + " LIMIT 100;";
 }
 QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
+  if (p.driver == DatabaseKind::RabbitMq) return rabbitMqCommand(n);
   if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerDefinitionSql(p,n);
   if (usesExtendedCatalog(p.driver) || p.driver == DatabaseKind::MongoDb ||
       p.driver == DatabaseKind::OpenGauss)
@@ -149,8 +203,14 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
     if (n.kind == "function" || n.kind == "procedure")
       return "SELECT text FROM all_source WHERE owner=" + owner + " AND name=" + name +
              " AND type=" + literal(n.kind.toUpper()) + " ORDER BY line";
-    return "SELECT column_name, data_type, nullable, data_default FROM all_tab_columns WHERE owner=" +
-           owner + " AND table_name=" + name + " ORDER BY column_id";
+    if (n.kind == "sequence")
+      return "SELECT sequence_name, min_value, max_value, increment_by, cycle_flag, cache_size, last_number "
+             "FROM all_sequences WHERE sequence_owner=" + owner + " AND sequence_name=" + name;
+    return "SELECT t.column_name, t.data_type, t.nullable, t.data_default, c.comments AS column_comment, "
+           "a.comments AS table_comment FROM all_tab_columns t "
+           "LEFT JOIN all_col_comments c ON c.owner=t.owner AND c.table_name=t.table_name AND c.column_name=t.column_name "
+           "LEFT JOIN all_tab_comments a ON a.owner=t.owner AND a.table_name=t.table_name WHERE t.owner=" +
+           owner + " AND t.table_name=" + name + " ORDER BY t.column_id";
   }
   if (navidog::usesOracleSql(p.driver))
     return "SELECT DBMS_METADATA.GET_DDL(" + literal(n.kind == "materializedView" ? "MATERIALIZED_VIEW" : n.kind.toUpper()) + ", " +
@@ -175,6 +235,7 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
 CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
                           const CatalogNode &n, const Cancellation &cancel) {
   if(n.kind=="triggers" && supportsCrossDatabaseTriggers(p.driver))return loadTriggerCatalog(db,p,n,cancel);
+  if (p.driver == DatabaseKind::RabbitMq) return loadRabbitMqCatalog(db, n, cancel);
   if (p.driver == DatabaseKind::Redis) {
     CatalogResult out;
     if (n.kind == "connection") out.nodes << child(n, "redisKeys", "键");
@@ -280,6 +341,7 @@ CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
     folder("functions", "函数");
     folder("procedures", "存储过程");
     if(supportsCrossDatabaseTriggers(p.driver))folder("triggers","触发器");
+    if (p.driver == DatabaseKind::Dameng) folder("sequences", "序列");
     if (supportsSourceDesign(p.driver, "materializedView")) folder("materializedViews", "物化视图");
   } else if (n.kind == "table" || isSourceRelation(n.kind)) {
     folder("columns", "字段");
@@ -455,7 +517,10 @@ CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
                 ") AND parameter_id>0 ORDER BY parameter_id",
             "parameter", false);
   } else if (navidog::usesSchemaAtConnection(p.driver)) {
-    if (n.kind == "materializedViews")
+    if (p.driver == DatabaseKind::Dameng && n.kind == "sequences")
+      query("SELECT sequence_name FROM all_sequences WHERE sequence_owner=" + sch + " ORDER BY sequence_name",
+            "sequence", false);
+    else if (n.kind == "materializedViews")
       query("SELECT mview_name, staleness FROM all_mviews WHERE owner=" + sch +
             " ORDER BY mview_name", "materializedView");
     else if (n.kind == "tables" || n.kind == "views")

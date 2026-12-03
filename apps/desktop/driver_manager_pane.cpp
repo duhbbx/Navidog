@@ -42,7 +42,7 @@ using navidog::DatabaseKind;
 using namespace navidog::ui;
 
 enum class Page { Catalog, Jdbc, Storage };
-enum class Family { All, Relational, Domestic, Embedded, Analytics, Document };
+enum class Family { All, Relational, Domestic, Embedded, Analytics, Document, Messaging };
 enum class State { All, Available, Setup, Unavailable };
 
 constexpr std::pair<DatabaseKind, DriverPackage> jdbcPackages[] = {
@@ -64,6 +64,8 @@ Family driverFamily(DatabaseKind kind) {
     case DatabaseKind::Doris:
     case DatabaseKind::StarRocks:
         return Family::Analytics;
+    case DatabaseKind::RabbitMq:
+        return Family::Messaging;
     case DatabaseKind::Redis:
     case DatabaseKind::MongoDb:
         return Family::Document;
@@ -133,6 +135,10 @@ QVector<DriverEntry> driverEntries() {
             }
         }
         switch (info.id) {
+        case DatabaseKind::RabbitMq:
+            entry.transport = "HTTP(S)";
+            entry.vendorUrl = QUrl("https://www.rabbitmq.com/docs/http-api-reference");
+            break;
         case DatabaseKind::Firebird:
             entry.vendorUrl = QUrl("https://www.firebirdsql.org/en/server-packages/");
             break;
@@ -543,6 +549,7 @@ class DriverManagerPane final : public WorkspacePane {
         family_->addItem("嵌入式数据库", int(Family::Embedded));
         family_->addItem("数仓与分析", int(Family::Analytics));
         family_->addItem("文档与缓存", int(Family::Document));
+        family_->addItem("消息系统", int(Family::Messaging));
         controls->addWidget(family_);
         filter_ = new Select(catalog_);
         filter_->setObjectName("driverState");

@@ -1,10 +1,14 @@
 #include "navidog/catalog.hpp"
 #include "navidog/database.hpp"
 #include "navidog/query_parameters.hpp"
+#include "navidog/query_service.hpp"
+#include "navidog/node_actions.hpp"
 #include <QtTest>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QTemporaryDir>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <future>
 #ifdef NAVIDOG_TEST_HAS_DUCKDB
 #include <duckdb.h>
@@ -14,6 +18,134 @@ using namespace navidog;
 class NativeDriverTest final : public QObject {
     Q_OBJECT
 private slots:
+    void rabbitMqManagementFixture() {
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_RABBITMQ_PORT");
+        const auto tlsPort = qEnvironmentVariableIntValue("NAVIDOG_TEST_RABBITMQ_TLS_PORT");
+        if (!port || !tlsPort) QSKIP("需要独立 RabbitMQ Management HTTP/HTTPS 测试实例");
+        ConnectionProfile profile;
+        profile.id = "owned-rabbitmq";
+        profile.driver = DatabaseKind::RabbitMq;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.user = "navidog_monitor";
+        profile.password = qEnvironmentVariable("NAVIDOG_TEST_RABBITMQ_PASSWORD");
+        QVERIFY(!profile.password.isEmpty());
+        profile.tls = false;
+        profile.advanced.connectTimeout = 5;
+        auto db = connectDatabase(profile);
+        QVERIFY(db->serverVersion().startsWith("4.2."));
+        QCOMPARE(detectVersion(profile.driver, db->serverVersion()), DatabaseVersion::RabbitMq4);
+        const auto token = cancellation();
+        QCOMPARE(db->transactionState(), TransactionState::Unavailable);
+        const auto root = loadCatalog(*db, profile, {}, token);
+        QCOMPARE(root.nodes.size(), 2);
+        const auto overview = db->execute(previewSql(profile, root.nodes.at(0)), {}, token);
+        QVERIFY2(overview.error.isEmpty(), qPrintable(overview.error));
+        QCOMPARE(overview.rows.value(0).value(0).toString(), db->serverVersion());
+        const auto vhosts = loadCatalog(*db, profile, root.nodes.at(1), token);
+        QVERIFY2(vhosts.error.isEmpty(), qPrintable(vhosts.error));
+        const auto vhost = std::find_if(vhosts.nodes.cbegin(), vhosts.nodes.cend(), [](const auto &node) {
+            return node.name == "team/数据";
+        });
+        QVERIFY(vhost != vhosts.nodes.cend());
+        const auto folders = loadCatalog(*db, profile, *vhost, token);
+        QCOMPARE(folders.nodes.size(), 3);
+        QVERIFY(nodeActions(vhost->kind, true, profile.driver).contains(NodeAction::Preview));
+        QVERIFY(!nodeActions(vhost->kind, true, profile.driver).contains(NodeAction::ServerAccounts));
+        const auto firstPage = db->execute(previewSql(profile, folders.nodes.at(0)), {2}, token);
+        QVERIFY2(firstPage.error.isEmpty(), qPrintable(firstPage.error));
+        QCOMPARE(firstPage.rows.size(), 2);
+        QVERIFY(firstPage.truncated);
+
+        const auto queues = loadCatalog(*db, profile, folders.nodes.at(0), token);
+        QVERIFY2(queues.error.isEmpty(), qPrintable(queues.error));
+        QCOMPARE(queues.nodes.size(), 106);
+        const auto queue = std::find_if(queues.nodes.cbegin(), queues.nodes.cend(), [](const auto &node) {
+            return node.name == "消息/a%2F";
+        });
+        QVERIFY(queue != queues.nodes.cend());
+        const auto detail = db->execute(previewSql(profile, *queue), {}, token);
+        QVERIFY2(detail.error.isEmpty(), qPrintable(detail.error));
+        QCOMPARE(detail.rows.value(0).value(0).toString(), queue->name);
+        QCOMPARE(detail.rows.value(0).value(3).toInt(), 1);
+
+        const auto exchanges = loadCatalog(*db, profile, folders.nodes.at(1), token);
+        QVERIFY2(exchanges.error.isEmpty(), qPrintable(exchanges.error));
+        const auto exchange = std::find_if(exchanges.nodes.cbegin(), exchanges.nodes.cend(),
+            [](const auto &node) { return node.name == "navidog.events"; });
+        QVERIFY(exchange != exchanges.nodes.cend());
+        const auto bindings = db->execute(previewSql(profile, folders.nodes.at(2)), {}, token);
+        QVERIFY2(bindings.error.isEmpty(), qPrintable(bindings.error));
+        QVERIFY(std::any_of(bindings.rows.cbegin(), bindings.rows.cend(), [](const auto &row) {
+            return row.value(0).toString() == "navidog.events" && row.value(1).toString() == "消息/a%2F";
+        }));
+        QVERIFY(!db->execute(R"({"resource":"queues","vhost":"/","method":"POST"})", {}, token).error.isEmpty());
+        QVERIFY(!db->execute(R"({"resource":"rebalance"})", {}, token).error.isEmpty());
+
+        auto invalid = profile;
+        invalid.password = QUuid::createUuid().toString(QUuid::Id128);
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, connectDatabase(invalid));
+        auto secure = profile;
+        secure.port = tlsPort;
+        secure.tls = true;
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, connectDatabase(secure));
+        secure.ssl.caFile = qEnvironmentVariable("NAVIDOG_TEST_RABBITMQ_CA");
+        QVERIFY(!secure.ssl.caFile.isEmpty());
+        auto secured = connectDatabase(secure);
+        QCOMPARE(secured->serverVersion(), db->serverVersion());
+        secure.ssl.serverName = "unexpected.example";
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, connectDatabase(secure));
+
+        QueryService service;
+        QSignalSpy connected(&service, &QueryService::connectionTestCompleted);
+        QVERIFY(service.testConnection(profile, "rabbit-probe"));
+        QTRY_COMPARE_WITH_TIMEOUT(connected.size(), 1, 6000);
+        const auto tested = qvariant_cast<QueryOutcome>(connected.first().last());
+        QVERIFY2(tested.result.error.isEmpty(), qPrintable(tested.result.error));
+        QSignalSpy completed(&service, &QueryService::completed);
+        QVERIFY(service.run(profile, previewSql(profile, *queue)));
+        QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 1, 6000);
+        const auto queried = qvariant_cast<QueryOutcome>(completed.first().first());
+        QVERIFY2(queried.result.error.isEmpty(), qPrintable(queried.result.error));
+        QCOMPARE(queried.result.rows.value(0).value(3).toInt(), 1);
+    }
+
+    void rabbitMqCancelsSlowRequests() {
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        connect(&server, &QTcpServer::newConnection, &server, [&] {
+            auto *client = server.nextPendingConnection();
+            connect(client, &QTcpSocket::readyRead, client, [client] {
+                if (!client->canReadLine()) return;
+                const auto line = client->readLine();
+                if (!line.startsWith("GET /api/overview ")) return;
+                const QByteArray body = R"({"rabbitmq_version":"4.2.0"})";
+                client->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: " +
+                              QByteArray::number(body.size()) + "\r\n\r\n" + body);
+                client->disconnectFromHost();
+            });
+            connect(client, &QTcpSocket::disconnected, client, &QObject::deleteLater);
+        });
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::RabbitMq;
+        profile.host = "127.0.0.1";
+        profile.port = server.serverPort();
+        profile.user = "fixture";
+        profile.tls = false;
+        auto db = connectDatabase(profile);
+        const auto stop = cancellation();
+        auto interrupt = std::async(std::launch::async, [stop] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(110));
+            stop->store(true);
+        });
+        const auto stopped = db->execute(R"({"resource":"queues","vhost":"/"})", {}, stop);
+        interrupt.get();
+        QVERIFY(stopped.cancelled);
+        QVERIFY(stopped.error.isEmpty());
+        const auto again = db->execute(R"({"resource":"overview"})", {}, cancellation());
+        QVERIFY2(again.error.isEmpty(), qPrintable(again.error));
+    }
+
     void duckDbFileLimitsAndCancellation() {
 #ifndef NAVIDOG_TEST_HAS_DUCKDB
         QSKIP("需要 DuckDB SDK");

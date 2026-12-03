@@ -86,7 +86,7 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
   }
   const bool query = pane->kind == navidog::WorkspaceTabKind::Query;
   const bool dbSelectable = query && !navidog::isFileDatabase(p.driver) && p.driver != navidog::DatabaseKind::Redis &&
-                            !navidog::usesSchemaAtConnection(p.driver);
+                            p.driver != navidog::DatabaseKind::RabbitMq && !navidog::usesSchemaAtConnection(p.driver);
   const bool schemaSelectable = query && !p.http.enabled &&
                                 (navidog::usesNativePostgres(p.driver) ||
                                  navidog::usesSchemaAtConnection(p.driver) || p.driver==navidog::DatabaseKind::DuckDb);

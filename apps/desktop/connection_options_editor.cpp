@@ -106,8 +106,9 @@ void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
     visible(ssl,text_["damengKeystorePassword"],dameng);
     visible(ssl,check_["saveDamengKeystorePassword"],dameng);
     visible(ssl,rows_["damengTlsHelp"],dameng);
-    visible(ssl,select_["sslVerification"],!dameng);
-    for(auto key:{"sslKey","sslCertificate","sslCA"}){auto* row=rows_[key];row->setVisible(!oracle && !dameng && kind!=K::SQLServer);if(auto* form=qobject_cast<QFormLayout*>(row->parentWidget()->layout()))if(auto* label=form->labelForField(row))label->setVisible(!oracle && !dameng && kind!=K::SQLServer);}
+    const bool rabbit = kind == K::RabbitMq;
+    visible(ssl,select_["sslVerification"],!dameng && !rabbit);
+    for(auto key:{"sslKey","sslCertificate","sslCA"}){auto* row=rows_[key];visible(ssl,row,!oracle && !dameng && kind!=K::SQLServer && (!rabbit || QString(key)=="sslCA"));}
     for(auto key:{"oracleWallet"}){auto* row=rows_[key];row->setVisible(oracle);if(auto* form=qobject_cast<QFormLayout*>(row->parentWidget()->layout()))if(auto* label=form->labelForField(row))label->setVisible(oracle);}
     for(auto key:{"sslCiphers","tlsVersions","sslServerName","oracleServerDN"}){auto* field=text_[key];bool show=QString(key)=="sslCiphers"?mysql || obOracle:QString(key)=="tlsVersions"?mysql || pg || obOracle:QString(key)=="oracleServerDN"?oracle:!oracle && !obOracle;visible(ssl,field,show && !dameng);}
     updateEnabled();

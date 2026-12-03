@@ -681,6 +681,7 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
     auto profile = std::find_if(profiles_.begin(), profiles_.end(),
                                 [&](const auto &p) { return p.id == id; });
     const auto defaultSql =
+        profile != profiles_.end() && profile->driver==navidog::DatabaseKind::RabbitMq ? R"({"resource":"overview"})" :
         profile != profiles_.end() && profile->driver==navidog::DatabaseKind::Redis ? "PING" :
         profile != profiles_.end() && profile->driver==navidog::DatabaseKind::MongoDb ? "{\"ping\":1}" :
         profile != profiles_.end() && (navidog::usesOracleSql(profile->driver) || profile->driver==navidog::DatabaseKind::Dameng)
@@ -802,7 +803,7 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
             if (p.driver == navidog::DatabaseKind::Redis)
                 currentPane()->setProperty("redisPreviewKey", node.key);
             tabs_->setTabText(tabs_->currentIndex(),
-                              node.name + (definition ? " · 定义" : " · 数据"));
+                              node.name + (p.driver == navidog::DatabaseKind::RabbitMq ? " · 管理指标" : definition ? " · 定义" : " · 数据"));
             tabs_->setTabToolTip(tabs_->currentIndex(),
                                  p.name + " · " + node.database + " · " +
                                      node.schema);

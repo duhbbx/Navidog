@@ -13,7 +13,7 @@ namespace {
 using K=navidog::DatabaseKind;
 const QVector<K> kinds{K::MySQL,K::PostgreSQL,K::SQLServer,K::Oracle,K::SQLite,K::OceanBase,K::MariaDB,K::TiDB,K::Dameng,K::H2,K::Kingbase,K::UxDb,K::Redis,
                          K::PolarDbMySql,K::PolarDbPostgres,K::GaussDb,K::Db2,K::DuckDb,K::ClickHouse,K::MongoDb,K::OpenGauss,
-                         K::Doris,K::StarRocks,K::CockroachDb,K::YugabyteDb,K::Firebird};
+                         K::Doris,K::StarRocks,K::CockroachDb,K::YugabyteDb,K::Firebird,K::RabbitMq};
 class ConnectionDiagram final : public QWidget {
 public:
     explicit ConnectionDiagram(QWidget* parent):QWidget(parent){setFixedHeight(122);}
@@ -220,7 +220,7 @@ void ConnectionDialog::chooseDriver(K kind) {
         p.credentialSource=navidog::CredentialSource::Prompt;
     } else if(!drafts_.contains(int(kind)) && kind!=original_.driver){p.driver=kind;p.database.clear();p.password.clear();p.advanced={};p.ssl={};p.ssh={};p.http={};p.oracle={};p.jdbcDriverJar.clear();p.h2File=false;p.mongoAuthDatabase.clear();p.savePassword=false;if(kind==K::SQLServer || kind==K::Oracle)p.ssl.verification=navidog::SslVerification::Identity;p.version=navidog::DatabaseVersion::Auto;p.user=(kind==K::MySQL || kind==K::MariaDB || kind==K::TiDB)?"root":navidog::usesNativePostgres(kind)?"postgres":kind==K::H2?"sa":"";p.credentialSource=navidog::CredentialSource::Prompt;for(const auto& d:navidog::driverRegistry())if(d.id==kind)p.port=d.defaultPort?d.defaultPort:5432;if(navidog::usesNativePostgres(kind))p.database="postgres";if(kind==K::Oracle)p.database="ORCL";
         if(kind==K::ClickHouse){p.user="default";p.database="default";p.tls=false;}
-        if(kind==K::MongoDb)p.tls=false;
+        if(kind==K::MongoDb || kind==K::RabbitMq)p.tls=false;
         if(kind==K::Firebird){p.user="SYSDBA";p.tls=false;}
         if(kind==K::CockroachDb){p.user="root";p.database="defaultdb";}
         if(kind==K::YugabyteDb){p.user="yugabyte";p.database="yugabyte";}
@@ -257,7 +257,8 @@ void ConnectionDialog::updateDriver() {
     for(QWidget* field:{static_cast<QWidget*>(host_),static_cast<QWidget*>(port_),static_cast<QWidget*>(user_),static_cast<QWidget*>(password_),static_cast<QWidget*>(passwordless_)}){const bool visible=!local && !(h2File && (field==host_ || field==port_));
         field->setVisible(visible);
         if(auto* label=general_->labelForField(field))label->setVisible(visible);}
-    const bool initialPath=!dbTab && !(kind_==K::OceanBaseOracle || kind_==K::Dameng);
+    const bool initialPath=!dbTab && !(kind_==K::OceanBaseOracle || kind_==K::Dameng || kind_==K::RabbitMq);
+    port_->setToolTip(kind_==K::RabbitMq ? "Management HTTP 端口，默认 15672。HTTPS 请填写管理端监听端口。" : QString{});
     path_->setVisible(initialPath);databaseLabel_->setVisible(initialPath);browse_->setVisible(local || h2File);databaseLabel_->setText((local || h2File)?"数据库文件：":kind_==K::Oracle?"服务名称：":kind_==K::Redis?"数据库编号：":"初始数据库：");database_->setPlaceholderText(h2File?"选择现有 .mv.db 文件":kind_==K::DuckDb?"选择现有 DuckDB 文件":local?"选择现有 SQLite 数据库文件":kind_==K::Oracle?"例如 FREEPDB1":kind_==K::Redis?"默认 0":kind_==K::Firebird?"服务端数据库别名或文件路径":navidog::usesJdbcCatalog(kind_)?"输入数据库名称":"postgres");
     readOnly_->setEnabled(!navidog::usesSchemaAtConnection(kind_) && kind_!=K::SQLServer && !navidog::isCommandDatabase(kind_) && kind_!=K::ClickHouse);if(!readOnly_->isEnabled())readOnly_->setChecked(false);
     for(QWidget* field:{static_cast<QWidget*>(extra_->oracleAddress),static_cast<QWidget*>(extra_->oracleRole),static_cast<QWidget*>(extra_->externalAuthentication),oracleIdentity_}){field->setVisible(kind_==K::Oracle);if(auto* label=general_->labelForField(field))label->setVisible(kind_==K::Oracle);}extra_->savePassword->setVisible(kind_!=K::SQLite);
