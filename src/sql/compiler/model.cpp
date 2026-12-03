@@ -1002,18 +1002,18 @@ public:
       out.kind = e.kind;
       out.interval=e.interval;
       if (e.castType) out.castType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(lowerTypeSpec(c,*e.castType));
-      if (catalog && out.kind == ExprKind::Cast && out.castType && !out.castType->arrayDimensions &&
+      if (catalog && out.kind == ExprKind::Cast && out.castType &&
           hasFeatureGrammar(c.model.sourceProfile(), SqlFeature::PostgresUserTypes)) {
         const auto resolved = resolveDeclaredType(*out.castType, c.model.sourceProfile(), TypeUse::Cast);
         if (!resolved.type.opaqueName.empty())
           if (const auto object = catalog->findPostgresType(names, resolved.type.opaqueName);
               object && object->postgresType) {
-              out.postgresCompositeResult = object->postgresType->composite;
+              setPostgresComposite(out, object->postgresType->composite, resolved.type);
               const auto &input = c.ast.expression(e.operands.front());
-              if (object->postgresType->enumeration && input.kind == ExprKind::String &&
+              if (!out.castType->arrayDimensions && object->postgresType->enumeration && input.kind == ExprKind::String &&
                   !object->postgresType->enumValues.count(input.value))
                 c.report(DiagnosticCode::InvalidQueryShape, input.range, "value is not a label of " + object->name);
-              if (out.postgresCompositeResult && input.kind == ExprKind::Row &&
+              if (out.postgresCompositeResult && !out.postgresCompositeArray && input.kind == ExprKind::Row &&
                   input.operands.size() != out.postgresCompositeResult->columns.size())
                 c.report(DiagnosticCode::InvalidQueryShape, input.range, "row width does not match composite type " + object->name);
           }
@@ -7437,6 +7437,65 @@ private:
       if (inspect(*it)) return true;
     return false;
   }
+  void setPostgresComposite(ModelExpression &expression, std::shared_ptr<const TableDefinition> shape,
+                            SqlType type) {
+    if (!shape) return;
+    type.nullability = Nullability::Unknown; // The inference pass still owns expression nullability.
+    try {
+      const bool array = type.arrayDimensions != 0;
+      expression.sqlType = c.model.types.intern(std::move(type), c.options.limits.types);
+      expression.postgresCompositeResult = std::move(shape);
+      expression.postgresCompositeArray = array;
+    } catch (const std::length_error &error) {
+      limit(error.what());
+    } catch (const std::invalid_argument &) {
+      // Optional catalog facts outside the compiler's type domain stay unknown.
+    }
+  }
+
+  void bindPostgresCompositeType(ModelExpression &expression, const SqlType *type,
+                                 bool constructArray = false) {
+    if (!type || type->opaqueName.empty()) return;
+    const auto object = catalog->findPostgresType(names, type->opaqueName);
+    if (!object || !object->postgresType || !object->postgresType->composite) return;
+    auto bound = *type;
+    if (constructArray) bound.arrayDimensions = 1; // PostgreSQL does not enforce a type's rank.
+    setPostgresComposite(expression, object->postgresType->composite, std::move(bound));
+  }
+
+  void bindPostgresCompositeExpression(ModelSelect &query, ModelExpression &expression) {
+    if (expression.operands.empty()) return;
+    const auto &input = query.expressions.at(expression.operands.front());
+    if (expression.kind == ExprKind::PostgresCompositeField) {
+      if (const auto *shape = postgresCompositeDefinition(c.model, input, c.options, &query)) {
+        const auto field = std::find_if(shape->columns.begin(), shape->columns.end(),
+                                        [&](const auto &column) { return column.name == expression.name.front(); });
+        if (field != shape->columns.end()) bindPostgresCompositeType(expression, field->sqlType.get());
+      }
+    } else if (expression.kind == ExprKind::Subscript) {
+      if (!input.postgresCompositeArray || !input.sqlType) return;
+      auto type = c.model.types.get(input.sqlType);
+      if (std::all_of(expression.value.begin(), expression.value.end(),
+                      [](char axis) { return axis == char(SubscriptKind::Index); }))
+        type.arrayDimensions = 0;
+      setPostgresComposite(expression, input.postgresCompositeResult, std::move(type));
+    } else {
+      const ModelExpression *element = nullptr;
+      for (const auto id : expression.operands) {
+        const auto &value = query.expressions.at(id);
+        if (value.kind == ExprKind::Null) continue;
+        if (!value.postgresCompositeResult || !value.sqlType ||
+            (element && element->postgresCompositeResult != value.postgresCompositeResult)) return;
+        element = &value;
+      }
+      if (element) {
+        auto type = c.model.types.get(element->sqlType);
+        type.arrayDimensions = 1;
+        setPostgresComposite(expression, element->postgresCompositeResult, std::move(type));
+      }
+    }
+  }
+
   void bind(ModelSelect &m, ExprId root, const Visible &visible,
             bool outputAlias, const Ctes &ctes, const Frames &outer,
             std::unordered_map<ExprId, QueryId> &pending,
@@ -7451,6 +7510,8 @@ private:
                                  inputFirst, groupInputOnly))
       return;
     std::vector<ExprId> work{root};
+    std::vector<ExprId> compositeWork;
+    const bool postgresTypes = catalog && hasFeatureGrammar(c.model.sourceProfile(), SqlFeature::PostgresUserTypes);
     std::size_t visits = 0;
     while (!work.empty()) {
       if ((visits++ & 255u) == 0)
@@ -7464,6 +7525,9 @@ private:
         continue;
       for (auto child : e.operands)
         work.push_back(child);
+      if (postgresTypes && (e.kind == ExprKind::PostgresCompositeField || e.kind == ExprKind::Subscript ||
+                            e.kind == ExprKind::ArrayConstructor))
+        compositeWork.push_back(id);
       if (e.duckDbLambdaSymbol && e.name.size() > 1) {
         const auto qualifies = [&](const Frame &frame) {
           const auto match = lookup(frame, e);
@@ -7493,8 +7557,11 @@ private:
         if (e.kind!=ExprKind::Exists && result.arityKnown && result.columns.size()!=arity)
           c.report(DiagnosticCode::InvalidQueryShape,e.origin,e.kind==ExprKind::ArrayConstructor?
                    "ARRAY subquery must return one column":"scalar/IN subquery must return one column");
-        if (e.kind == ExprKind::Subquery && result.columns.size() == 1)
-          e.type = result.columns[0].type;
+        if (result.columns.size() == 1) {
+          if (e.kind == ExprKind::Subquery) e.type = result.columns[0].type;
+          if (postgresTypes && (e.kind == ExprKind::Subquery || e.kind == ExprKind::ArrayConstructor))
+            bindPostgresCompositeType(e, result.columns[0].sqlType.get(), e.kind == ExprKind::ArrayConstructor);
+        }
       }
       if (e.postgresJson) {
         if (e.castType) e.type = typeCategory(e.castType->name, c.dialect);
@@ -7526,7 +7593,7 @@ private:
           !(postgresGeneration && m.ddl && !postgresGenerationSystemColumn(*m.ddl, e).empty()) &&
           (e.kind == ExprKind::Name || e.kind == ExprKind::Star))
         bindName(m, e, visible, outer, shape);
-      if (catalog && e.binding && hasFeatureGrammar(c.model.sourceProfile(), SqlFeature::PostgresUserTypes)) {
+      if (postgresTypes && e.binding) {
         const auto &binding = *e.binding;
         const ModelSelect *owner = &m;
         if (binding.scope != m.id) {
@@ -7539,11 +7606,13 @@ private:
           const auto &table = owner->tables.at(binding.table).definition;
           const auto *type = table && binding.column < table->columns.size()
               ? table->columns[binding.column].sqlType.get() : nullptr;
-          if (type && !type->arrayDimensions && !type->opaqueName.empty())
-            if (const auto object = catalog->findPostgresType(names, type->opaqueName); object && object->postgresType)
-              e.postgresCompositeResult = object->postgresType->composite;
+          bindPostgresCompositeType(e, type);
         }
       }
+    }
+    for (auto it = compositeWork.rbegin(); it != compositeWork.rend(); ++it) {
+      if ((visits++ & 255u) == 0) checkStop(c);
+      bindPostgresCompositeExpression(m, m.expressions.at(*it));
     }
   }
 };

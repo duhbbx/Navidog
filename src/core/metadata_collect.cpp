@@ -60,9 +60,8 @@ void metadata_detail::appendPostgresTypeMetadata(
       ") SELECT v.nspname,v.typname,v.oid::text,v.typtype::text,COALESCE(a.attnum,0)::bigint,"
       "a.attname::text," + metadata_detail::postgresAttributeTypeSql +
       " FROM visible v LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid=v.typrelid "
-      "AND a.attnum>0 AND NOT a.attisdropped "
-      "LEFT JOIN pg_catalog.pg_type t ON t.oid=a.atttypid "
-      "LEFT JOIN pg_catalog.pg_namespace tn ON tn.oid=t.typnamespace WHERE v.typtype='c' "
+      "AND a.attnum>0 AND NOT a.attisdropped " + metadata_detail::postgresAttributeTypeJoins +
+      "WHERE v.typtype='c' "
       "UNION ALL SELECT nspname,typname,v.oid::text,typtype::text,"
       "CASE WHEN e.oid IS NULL THEN 0 ELSE row_number() OVER (PARTITION BY v.oid ORDER BY e.enumsortorder) END,"
       "e.enumlabel::text,NULL FROM visible v LEFT JOIN pg_catalog.pg_enum e ON e.enumtypid=v.oid "
@@ -226,8 +225,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         ",CASE WHEN a.attnotnull AND a.attgenerated='' THEN 1 ELSE 0 END,"
         "CASE a.attgenerated WHEN 's' THEN 'stored' WHEN 'v' THEN 'virtual' WHEN '' THEN 'ordinary' END "
         "FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid "
-        "JOIN pg_namespace n ON n.oid=c.relnamespace "
-        "JOIN pg_catalog.pg_type t ON t.oid=a.atttypid JOIN pg_catalog.pg_namespace tn ON tn.oid=t.typnamespace "
+        "JOIN pg_namespace n ON n.oid=c.relnamespace " + metadata_detail::postgresAttributeTypeJoins +
         "WHERE a.attnum>0 AND NOT "
         "a.attisdropped AND c.relkind IN('r','p','v','m','f') AND " +
         filter +

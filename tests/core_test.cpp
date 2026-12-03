@@ -1626,6 +1626,8 @@ private slots:
         definitions << "CREATE TYPE %1.address AS (obsolete text, \"Zip Code\" numeric(5,0))"
                     << "ALTER TYPE %1.address DROP ATTRIBUTE obsolete";
       definitions << "CREATE TABLE %1.addresses (address %1.address, mood %1.mood)";
+      definitions << "CREATE TYPE %1.parcel AS (destination %1.address, history %1.address[])"
+                  << "CREATE TABLE %1.parcels (parcel %1.parcel, parcels %1.address[])";
       for (const auto &statement : definitions) {
         const auto result = exec(statement.arg(schema));
         QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
@@ -1658,6 +1660,14 @@ private slots:
       QVERIFY2(native.error.isEmpty(), qPrintable(native.error));
       QVERIFY(!compile(Dialect::PostgreSQL, QString("SELECT (address).typo FROM %1.addresses").arg(schema).toStdString(),
                        language, &catalog, scope)->ok());
+      const auto proposed = QString("SELECT (parcel).destination.\"Zip Code\", (parcel).history[1].\"Zip Code\", "
+                                    "parcels[1].\"Zip Code\" FROM %1.parcels").arg(schema);
+      const auto bound = compile(Dialect::PostgreSQL, proposed.toStdString(), language, &catalog, scope);
+      QVERIFY2(bound->ok(), bound->diagnostics.empty() ? "no model" : bound->diagnostics.front().message.c_str());
+      const auto actual = exec(proposed);
+      QVERIFY2(actual.error.isEmpty(), qPrintable(actual.error));
+      const auto badField = QString("SELECT (parcel).history[1].typo FROM %1.parcels").arg(schema);
+      QVERIFY(!compile(Dialect::PostgreSQL, badField.toStdString(), language, &catalog, scope)->ok());
     }
     void otherObjectMetadataRoundTripsWithoutDataReads() {
       using namespace navidog;using namespace navidog::sql::compiler;

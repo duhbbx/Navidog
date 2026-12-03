@@ -3471,6 +3471,7 @@ struct ModelExpression {
   bool unicodeString = false;
   bool unresolvedBooleanName = false; // SQLite TRUE/FALSE may name a column.
   bool expandsComposite = false; // Native wildcard is used as a projection.
+  bool postgresCompositeArray = false; // The descriptor represents an array element.
   std::uint32_t localSymbol = 0;
   std::optional<std::size_t> sqlServerScalar; // Index into the statement's batch scope.
   bool localRecordMember = false;

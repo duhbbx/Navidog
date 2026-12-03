@@ -74,6 +74,15 @@ int main() {
                                                    "SELECT (ROW(9)::address).|");
       expect(changed, "Zip Code", CompletionKind::Column);
       check(!find(changed, "code", CompletionKind::Column), "deleted composite field remains suggested");
+      const auto nested = declared + "CREATE TYPE public.parcel AS (destination address, previous address[]); ";
+      expect(complete(pg, nested + "SELECT (NULL::parcel).destination.\"Zi|\""),
+             "Zip Code", CompletionKind::Column);
+      expect(complete(pg, nested + "SELECT (NULL::parcel).previous[1].|"),
+             "Zip Code", CompletionKind::Column);
+      expect(complete(pg, declared + "SELECT (ARRAY[ROW(8,9)::address])[1].|"),
+             "Zip Code", CompletionKind::Column);
+      check(!find(complete(pg, declared + "SELECT (ARRAY[ROW(8,9)::address])[1:1].|"),
+                  "Zip Code", CompletionKind::Column), "composite field suggested for an array slice");
     }
     {
       CompletionOptions options;

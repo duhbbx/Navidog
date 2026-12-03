@@ -461,7 +461,8 @@ bool postgresCatalogOperatorsFirst(const NameResolutionContext &names) {
 }
 const TableDefinition *postgresCompositeDefinition(const ModelProgram &program,
     const ModelExpression &expression, const LanguageOptions &options, const ModelStatement *current) {
-  if (expression.postgresCompositeResult) return expression.postgresCompositeResult.get();
+  if (expression.postgresCompositeResult)
+    return expression.postgresCompositeArray ? nullptr : expression.postgresCompositeResult.get();
   if (expression.rowBinding) {
     const auto &binding = *expression.rowBinding;
     const auto &owner = current && current->id == binding.scope

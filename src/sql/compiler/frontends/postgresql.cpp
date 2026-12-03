@@ -814,6 +814,7 @@ ExprId PostgreSQLParser::postfix(ExprId base) {
     }
     if (at(".") && previous().range.end >= input.range.end &&
         (input.kind == ExprKind::PostgresCompositeField || input.kind == ExprKind::Subquery ||
+         input.kind == ExprKind::Subscript ||
          (previous().kind == TokenKind::Symbol && previous().value == ")" &&
           previous().range.end > input.range.end)) &&
         hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::PostgresCompositeFields)) {

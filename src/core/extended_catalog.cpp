@@ -236,8 +236,7 @@ MetadataSnapshot collectExtendedMetadata(Database& db, const ConnectionProfile& 
     const auto columns = checked(db, kind == DatabaseKind::YugabyteDb ?
         QStringLiteral("SELECT c.relname,a.attname,") + metadata_detail::postgresAttributeTypeSql + ",a.attnum "
         "FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid=a.attrelid "
-        "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
-        "JOIN pg_catalog.pg_type t ON t.oid=a.atttypid JOIN pg_catalog.pg_namespace tn ON tn.oid=t.typnamespace "
+        "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace " + metadata_detail::postgresAttributeTypeJoins +
         "WHERE a.attnum>0 AND NOT a.attisdropped AND c.relkind IN('r','p','v','m','f') "
         "AND pg_catalog.has_column_privilege(c.oid,a.attnum,'SELECT,INSERT,UPDATE,REFERENCES') "
         "AND n.nspname=" + literal(scope,kind) + " ORDER BY c.relname,a.attnum" :
