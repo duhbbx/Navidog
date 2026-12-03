@@ -99,6 +99,7 @@ constexpr auto featureTable = [] {
   };
 
   registerFeatures({D::MySQL}, {
+    {F::MySqlUtcCast, mysqlVersion<8, 0, 22>},
     {F::StandardTrim},
     {F::InvisibleColumns, mysqlVersion<8, 0, 23>},
     {F::RoutineSqlBody},
@@ -216,10 +217,12 @@ constexpr auto featureTable = [] {
   });
   registerFeatures({D::Oracle, E::OceanBaseOracle}, {{F::RoutineSqlBody}});
   registerFeatures({D::PostgreSQL, E::CockroachDb}, {
+    {F::AtTimeZone},
     {F::RoutineSqlBody}, {F::CockroachUpsert}, {F::CockroachReturningNothing}, {F::CockroachHistoricalRead},
     {F::CockroachExplain}, {F::CockroachExplainFingerprint, nativeProductVersion<26, 1>}, {F::PostgresRowLocks},
   });
   registerFeatures({D::PostgreSQL, E::YugabyteDb}, {
+    {F::AtTimeZone},
     {F::RoutineSqlBody}, {F::YugabyteExplain}, {F::YugabyteExplainPlanIds, nativeProductVersion<2025, 2, 3>},
     {F::PostgresRowLocks},
     {F::PostgresCompositeFields},
@@ -231,7 +234,9 @@ constexpr auto featureTable = [] {
     {F::OpenGaussDuplicateKey}, {F::OpenGaussOnConflict, openGaussVersion<7>}
   });
   registerFeatures({D::H2}, {{F::Qualify}});
-  registerFeatures({D::PostgreSQL, E::DuckDb}, {{F::Qualify}, {F::DuckDbMacros}, {F::StandardTrim}, {F::PostgresTrimList}});
+  registerFeatures({D::PostgreSQL, E::DuckDb}, {
+    {F::AtTimeZone}, {F::Qualify}, {F::DuckDbMacros}, {F::StandardTrim}, {F::PostgresTrimList},
+  });
   registerFeatures({D::MySQL, E::ClickHouse}, {{F::Qualify}});
   registerFeatures({D::MySQL, E::StarRocks}, {{F::Qualify}});
   return table;

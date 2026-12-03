@@ -1,0 +1,25 @@
+case named-zone-and-date-promotion valid <<SQL
+SELECT DATE '2026-12-04' AT TIME ZONE 'Asia/Shanghai',
+       TIMESTAMPTZ '2026-12-04 08:00:00+08' AT TIME ZONE 'UTC',
+       TIMETZ '08:00+08' AT TIME ZONE 'UTC';
+SQL
+
+case explicit-types-required-for-string-input semantic-error InvalidQueryShape <<SQL
+SELECT '2026-12-04 08:00:00' AT TIME ZONE 'UTC';
+SQL
+
+case interval-is-not-a-duckdb-zone semantic-error InvalidQueryShape <<SQL
+SELECT TIMESTAMP '2026-12-04 08:00:00' AT TIME ZONE INTERVAL '1 hour';
+SQL
+
+case named-zone-required semantic-error InvalidQueryShape <<SQL
+SELECT TIMESTAMP '2026-12-04 08:00:00' AT TIME ZONE '0200';
+SQL
+
+case time-without-zone-is-not-supported semantic-error InvalidQueryShape <<SQL
+SELECT TIME '08:00:00' AT TIME ZONE 'UTC';
+SQL
+
+case no-duckdb-at-local unsupported <<SQL
+SELECT CURRENT_TIMESTAMP AT LOCAL;
+SQL

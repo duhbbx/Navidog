@@ -1,0 +1,44 @@
+catalog events <<SQL
+CREATE TABLE events (received TIMESTAMP(6), scheduled DATETIME(6));
+SQL
+
+case utc-timestamp-to-datetime valid catalog=events version=8.0.22 <<SQL
+SELECT CAST(received AT TIME ZONE 'UTC' AS DATETIME),
+       CAST(received AT TIME ZONE INTERVAL '+00:00' AS DATETIME(4)) FROM events;
+SQL
+
+case utc-cast-timestamp-literal valid <<SQL
+SELECT CAST(TIMESTAMP '2026-12-04 08:00:00' AT TIME ZONE '+00:00' AS DATETIME(3));
+SQL
+
+case utc-cast-before-8-0-22 syntax-error UnsupportedVersion version=8.0.21 <<SQL
+SELECT CAST(received AT TIME ZONE '+00:00' AS DATETIME) FROM events;
+SQL
+
+case datetime-input-rejected semantic-error InvalidQueryShape catalog=events <<SQL
+SELECT CAST(scheduled AT TIME ZONE '+00:00' AS DATETIME) FROM events;
+SQL
+
+case string-input-rejected semantic-error InvalidQueryShape <<SQL
+SELECT CAST('2026-12-04 08:00:00' AT TIME ZONE '+00:00' AS DATETIME);
+SQL
+
+case lower-case-zone-is-not-utc syntax-error <<SQL
+SELECT CAST(received AT TIME ZONE 'utc' AS DATETIME) FROM events;
+SQL
+
+case utc-name-cannot-use-interval syntax-error <<SQL
+SELECT CAST(received AT TIME ZONE INTERVAL 'UTC' AS DATETIME) FROM events;
+SQL
+
+case datetime-cast-target-only syntax-error <<SQL
+SELECT CAST(received AT TIME ZONE '+00:00' AS CHAR(32)) FROM events;
+SQL
+
+case fractional-precision-limit semantic-error InvalidQueryShape <<SQL
+SELECT CAST(received AT TIME ZONE '+00:00' AS DATETIME(7)) FROM events;
+SQL
+
+case utc-operator-is-local-to-cast unsupported <<SQL
+SELECT received AT TIME ZONE '+00:00' FROM events;
+SQL

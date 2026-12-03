@@ -613,7 +613,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
       if (!repeated && input.kind != ExprKind::Star && input.kind != ExprKind::Row)
         nameCompletionProbe_->collationSuffix = true;
     }
-    if (!postgresqlRestricted && at("AT")) {
+    if (!postgresqlRestricted && at("AT") && !dmlGrammar().mysql) {
       if (const auto zoned = timeZoneSuffix(left, begin, minimum)) {
         left = *zoned;
         continue;
@@ -1278,6 +1278,11 @@ ExprId Parser::primary() {
   if (eat("CAST")) {
     expect("(");
     auto base = expression();
+    if (dmlGrammar().mysql) {
+      if (at("AT")) return mySqlUtcCast(base, token.range.begin);
+      if (completionNameAhead() && featureStatus(context_.dialect, context_.options, SqlFeature::MySqlUtcCast) == FeatureStatus::Available)
+        nameCompletionProbe_->keywords = {"AS", "AT TIME ZONE"};
+    }
     expect("AS");
     return castType(base, token.range.begin, true);
   }

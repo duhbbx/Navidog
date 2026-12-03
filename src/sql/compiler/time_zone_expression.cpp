@@ -46,4 +46,37 @@ std::optional<ExprId> Parser::timeZoneSuffix(ExprId input, std::size_t begin, in
   const auto zone = expression(binding + 1);
   return node({ExprKind::AtTimeZone, {begin, previous().range.end}, "AT TIME ZONE", {}, {input, zone}});
 }
+ExprId Parser::mySqlUtcCast(ExprId input, std::size_t begin) {
+  const auto status = featureStatus(context_.dialect, context_.options, SqlFeature::MySqlUtcCast);
+  if (status == FeatureStatus::Unavailable)
+    fail("CAST with AT TIME ZONE is unavailable in this MySQL-family dialect profile", DiagnosticCode::UnsupportedSyntax);
+  if (status == FeatureStatus::RequiresNewerVersion)
+    fail("CAST with AT TIME ZONE requires MySQL 8.0.22 or later", DiagnosticCode::UnsupportedVersion);
+  expect("AT");
+  if (completionNameAhead()) nameCompletionProbe_->keywords = {"TIME ZONE"};
+  if (at("LOCAL")) fail("MySQL CAST does not implement AT LOCAL", DiagnosticCode::UnsupportedSyntax);
+  expect("TIME");
+  if (completionNameAhead()) nameCompletionProbe_->keywords = {"ZONE"};
+  expect("ZONE");
+  const bool interval = eat("INTERVAL");
+  if (completionNameAhead())
+    nameCompletionProbe_->keywords = interval ? std::vector<std::string>{"'+00:00'"} :
+                                              std::vector<std::string>{"'+00:00'", "'UTC'", "INTERVAL"};
+  const auto &zoneToken = current();
+  if (zoneToken.kind != TokenKind::String || (zoneToken.value != "+00:00" && (interval || zoneToken.value != "UTC")))
+    fail("MySQL UTC CAST expects '+00:00', INTERVAL '+00:00' or 'UTC'");
+  auto token = take();
+  const auto zone = node({ExprKind::String, token.range, std::move(token.value), {}, {}});
+  expect("AS");
+  if (completionNameAhead()) nameCompletionProbe_->keywords = {"DATETIME"};
+  if (!at("DATETIME")) fail("MySQL UTC CAST requires DATETIME[(precision)]");
+  auto type = typeSpec();
+  if (type.name.size() != 1 || type.arrayDimensions || !type.modifiers.empty())
+    fail("MySQL UTC CAST requires unmodified DATETIME[(precision)]");
+  expect(")");
+  Expr result{ExprKind::AtTimeZone, {begin, previous().range.end},
+              interval ? "AT TIME ZONE INTERVAL" : "AT TIME ZONE", {}, {input, zone}};
+  result.castType = std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(type));
+  return node(std::move(result));
+}
 } // namespace navidog::sql::compiler

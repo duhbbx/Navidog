@@ -1276,7 +1276,7 @@ public:
         }
         const auto &base=m.expressions.at(field);
         if (collated && base.kind == ExprKind::Call && !base.name.empty()) alias = base.name.back();
-        else if (base.kind == ExprKind::AtTimeZone) alias = "timezone";
+        else if (base.kind == ExprKind::AtTimeZone && c.options.extension != SqlExtension::DuckDb) alias = "timezone";
         else if (base.kind==ExprKind::ArrayConstructor) alias="array";
         else if (field!=expression && base.kind==ExprKind::Name && !base.name.empty()) alias=base.name.back();
         else if (field==expression && base.kind==ExprKind::Call &&
@@ -2751,7 +2751,7 @@ public:
     }
     for (const auto &p : s.returning) {
       const auto expression = ids.at(p.expression);
-      const bool implicitZone = !p.alias && c.dialect == Dialect::PostgreSQL &&
+      const bool implicitZone = !p.alias && c.dialect == Dialect::PostgreSQL && c.options.extension != SqlExtension::DuckDb &&
                                 m.expressions.at(expression).kind == ExprKind::AtTimeZone;
       ModelProjection projection{expression, p.alias ? identifier(c, *p.alias) : implicitZone ? "timezone" : ""};
       projection.implicitAlias = implicitZone;

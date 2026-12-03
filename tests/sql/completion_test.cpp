@@ -4981,6 +4981,10 @@ int main() {
     }
     expect(complete(pg, "SELECT s.timez| FROM (SELECT CURRENT_TIMESTAMP AT LOCAL) AS s"),
            "timezone", CompletionKind::Column);
+    expect(complete(my, "SELECT CAST(received AT T|"), "TIME ZONE", CompletionKind::Keyword);
+    expect(complete(my, "SELECT CAST(received AT TIME ZONE '+00:00' AS DATE|"), "DATETIME", CompletionKind::Keyword);
+    const auto tidbZone = complete(Dialect::TiDB, "SELECT CAST(received AT T|");
+    check(!find(tidbZone, "TIME ZONE", CompletionKind::Keyword), "TiDB completion offered the MySQL UTC CAST clause");
     r = complete(pg, "CALL pro|", &c);
     expect(r, "process_order", CompletionKind::Procedure);
     r = complete(pg, "CREATE TA|");

@@ -277,6 +277,80 @@ void timeZoneOperators() {
   CHECK(!convertSql(ms,pg,"SELECT GETDATE() AT TIME ZONE 'UTC'").ok());
   success(*compile(pg,"SELECT s.timezone FROM (SELECT NOW() AT TIME ZONE 'UTC') AS s"));
 }
+void mySqlUtcCast() {
+  constexpr auto dialect = Dialect::MySQL;
+  MemoryCatalog catalog;
+  auto column = [&](const char *name, const char *type) {
+    const auto known = std::make_shared<const SqlType>(*catalogTypeFromText(dialect, type));
+    return ColumnDefinition{name, valueCategory(*known), known};
+  };
+  catalog.tables.push_back({"app", "", "events", {column("received", "timestamp(6)"), column("scheduled", "datetime(6)")}});
+  const NameResolutionContext names{"app", "", dialect};
+  const std::string sql = "SELECT CAST(t.received at time zone interval '+00:00' AS DATETIME(4)) AS utc "
+                          "FROM events t;";
+  const auto parsed = compile(dialect, sql, {}, &catalog, names);
+  success(*parsed);
+  const auto &cast = projection(*parsed);
+  CHECK(cast.kind == ExprKind::AtTimeZone && cast.castType && cast.operands.size() == 2);
+  CHECK(cast.value == "AT TIME ZONE INTERVAL" && parsed->model.types.get(cast.sqlType).precision == 4);
+  const auto &input = parsed->model.front().expressions.at(cast.operands.front());
+  CHECK(input.binding.has_value());
+  const auto formatted = formatSql(dialect, sql);
+  CHECK(formatted.ok() && formatted.syntaxSupported && formatted.sql.find("AT TIME ZONE INTERVAL") != std::string::npos);
+  const auto generated = generateSql(parsed->model, dialect);
+  CHECK(generated.ok() && generated.sql.find(" AT TIME ZONE INTERVAL '+00:00' AS DATETIME(4)") != std::string::npos);
+  success(*compile(dialect, generated.sql, {}, &catalog, names));
+  success(*compile(dialect, "SELECT CAST(TIMESTAMP '2026-12-04 08:00:00' AT TIME ZONE 'UTC' AS DATETIME)"));
+  success(*compile(dialect, "SELECT CAST(NULL AT TIME ZONE '+00:00' AS DATETIME)"));
+  CHECK(has(*compile(dialect, "SELECT CAST(scheduled AT TIME ZONE '+00:00' AS DATETIME) FROM events",
+                     {}, &catalog, names), DiagnosticCode::InvalidQueryShape));
+  LanguageOptions old;
+  old.mySqlVersion = parseMySqlVersion("8.0.21");
+  CHECK(has(*compile(dialect, sql, old, &catalog, names), DiagnosticCode::UnsupportedVersion));
+  CHECK(has(*compile(Dialect::TiDB, sql), DiagnosticCode::UnsupportedSyntax));
+  CHECK(!compile(dialect, "SELECT received AT TIME ZONE '+00:00' FROM events")->ok());
+  CHECK(!convertSql(dialect, Dialect::PostgreSQL, sql).ok());
+}
+void compatibleTimeZones() {
+  constexpr auto dialect = Dialect::PostgreSQL;
+  for (const auto extension : {SqlExtension::YugabyteDb, SqlExtension::DuckDb}) {
+    const bool duckDb = extension == SqlExtension::DuckDb;
+    LanguageOptions language;
+    language.extension = extension;
+    const std::string sql = "SELECT DATE '2026-12-04' AT TIME ZONE 'UTC'";
+    const auto compiled = compile(dialect, sql, language);
+    success(*compiled);
+    const auto &type = compiled->model.types.get(projection(*compiled).sqlType);
+    CHECK(type.family == TypeFamily::Timestamp && type.timeZone == (duckDb ? TimeZoneKind::With : TimeZoneKind::Without));
+    CHECK(compiled->model.front().projections.front().alias == (duckDb ? "" : "timezone"));
+    const auto generated = generateSql(compiled->model, DialectProfile{dialect, extension});
+    if (!generated.ok()) throw std::runtime_error(generated.diagnostics.front().message);
+    success(*compile(dialect, generated.sql, language));
+    CHECK(!generateSql(compiled->model, dialect).ok());
+    CHECK(has(*compile(dialect,"SELECT CURRENT_TIMESTAMP AT LOCAL",language), DiagnosticCode::UnsupportedSyntax));
+    const auto nullZone = compile(dialect,"SELECT NULL AT TIME ZONE 'UTC'",language);
+    success(*nullZone);
+    CHECK(nullZone->model.types.get(projection(*nullZone).sqlType).family ==
+          (duckDb ? TypeFamily::Time : TypeFamily::Timestamp));
+    for (const auto *example : {"SELECT TIME '08:00' AT TIME ZONE 'UTC'",
+             "SELECT TIMESTAMP '2026-12-04 08:00:00' AT TIME ZONE INTERVAL '1 hour'",
+             "SELECT '2026-12-04 08:00:00' AT TIME ZONE 'UTC'"})
+      CHECK(has(*compile(dialect,example,language), DiagnosticCode::InvalidQueryShape) == duckDb);
+    if (duckDb)
+      CHECK(has(*compile(dialect,"SELECT TIMESTAMP '2026-12-04' AT TIME ZONE '+05:00'",language),
+                DiagnosticCode::InvalidQueryShape));
+  }
+  LanguageOptions cockroach;
+  cockroach.extension = SqlExtension::CockroachDb;
+  const auto text = compile(dialect,"SELECT CAST('2026-12-04' AS varchar) AT TIME ZONE 'UTC'",cockroach);
+  success(*text);
+  CHECK(text->model.types.get(projection(*text).sqlType).timeZone == TimeZoneKind::Without);
+  const auto nullZone = compile(dialect,"SELECT CURRENT_TIMESTAMP AT TIME ZONE NULL",cockroach);
+  success(*nullZone);
+  CHECK(nullZone->model.types.get(projection(*nullZone).sqlType).family == TypeFamily::Null);
+  CHECK(has(*compile(dialect,"SELECT DATE '2026-12-04' AT TIME ZONE 'UTC'",cockroach), DiagnosticCode::InvalidQueryShape));
+  CHECK(has(*compile(dialect,"SELECT CURRENT_TIMESTAMP AT TIME ZONE INTERVAL '1 hour'",cockroach), DiagnosticCode::InvalidQueryShape));
+}
 void mySqlOrderedRoutineSet() {
   const std::string prefix = "CREATE PROCEDURE set_pair(IN seed INT) BEGIN "
       "DECLARE first_value INT DEFAULT seed; DECLARE second_value INT; ";
@@ -9056,6 +9130,8 @@ int main() {
       {"MariaDB anchored routine types keep native record scope and invisible fields", mariaDbRoutineAnchors},
       {"MySQL-family routine SET preserves ordered local assignments and native defaults", mySqlOrderedRoutineSet},
       {"Datetime zone operators preserve dialect precedence, result type and generation", timeZoneOperators},
+      {"MySQL UTC casts preserve literal offsets, precision and TIMESTAMP operands", mySqlUtcCast},
+      {"DuckDB and YugabyteDB time zone expressions keep native overload differences", compatibleTimeZones},
       {"Routine statement binding shares immutable scopes without changing local resolution", sharedRoutineBindings},
       {"Routine scope lookup preserves shadowing, batch declarations and implicit variables", routineScopeLookupPrecedence},
       {"MariaDB explicit row definitions expose field types and round trip", mariaDbExplicitRowShapes},

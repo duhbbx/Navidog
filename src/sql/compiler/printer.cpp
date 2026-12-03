@@ -1582,10 +1582,29 @@ class Printer {
       }
       case ExprKind::AtTimeZone: {
         const bool local = e.value == "AT LOCAL";
-        const auto feature = local ? SqlFeature::AtLocalTimeZone : SqlFeature::AtTimeZone;
+        const auto feature = e.castType ? SqlFeature::MySqlUtcCast : local ? SqlFeature::AtLocalTimeZone : SqlFeature::AtTimeZone;
         if (program.sourceDialect != dialect || program.sourceExtension != targetExtension ||
             !hasFeatureGrammar({dialect, targetExtension}, feature))
           fail("time zone conversion requires the source dialect and session semantics");
+        if (e.castType) {
+          const bool interval = e.value == "AT TIME ZONE INTERVAL";
+          if (e.operands.size() != 2 || (!interval && e.value != "AT TIME ZONE") ||
+              e.castType->name.size() != 1 || asciiUpper(e.castType->name.front()) != "DATETIME" ||
+              (!e.castType->nameQuoted.empty() && e.castType->nameQuoted.front()) ||
+              e.castType->arrayDimensions || !e.castType->modifiers.empty())
+            fail("invalid MySQL UTC CAST shape", DiagnosticCode::InvalidQueryShape);
+          const auto &zone = expression(q, e.operands.back());
+          if (zone.kind != ExprKind::String || (zone.value != "+00:00" && (interval || zone.value != "UTC")))
+            fail("invalid MySQL UTC CAST zone", DiagnosticCode::InvalidQueryShape);
+          put("CAST(");
+          text(")");
+          work.push_back({0, {}, 0, action.id});
+          text(" AS ");
+          child(e.operands.back());
+          text(interval ? " AT TIME ZONE INTERVAL " : " AT TIME ZONE ");
+          child(e.operands.front());
+          break;
+        }
         if (e.operands.size() != (local ? 1u : 2u) || (!local && e.value != "AT TIME ZONE"))
           fail("invalid time zone conversion shape", DiagnosticCode::InvalidQueryShape);
         put("(");
@@ -4528,6 +4547,12 @@ public:
           (q.kind == StatementKind::Create || q.kind == StatementKind::Alter || q.kind == StatementKind::Drop);
       const bool macro = q.ddl && q.ddl->duckDbMacro && hasFeatureGrammar(target, SqlFeature::DuckDbMacros) &&
           (q.kind == StatementKind::Create || q.kind == StatementKind::Drop);
+      const bool duckDbTimeZoneSelect = targetExtension == SqlExtension::DuckDb && q.kind == StatementKind::Select &&
+          q.tables.empty() && q.ctes.empty() && !q.selectInto && !q.where && !q.having && !q.qualify &&
+          !q.setOperation && !q.valuesQuery && !q.projections.empty() &&
+          std::all_of(q.projections.begin(), q.projections.end(), [&](const auto &field) {
+            return expression(q, field.expression).kind == ExprKind::AtTimeZone;
+          }) && std::none_of(q.expressions.begin(), q.expressions.end(), [](const auto &value) { return value.query; });
       const bool openGaussQuery = targetExtension == SqlExtension::OpenGauss &&
           (q.kind == StatementKind::Select || q.kind == StatementKind::Insert);
       const bool openGaussDatabase = targetExtension == SqlExtension::OpenGauss &&
@@ -4540,7 +4565,8 @@ public:
           (q.postgresExplain || q.kind == StatementKind::Select || q.kind == StatementKind::Transaction ||
            (q.ddl && q.ddl->object == ObjectKind::Type));
       if (program.sourceDialect != dialect || program.sourceExtension != targetExtension ||
-          (!tableGroup && !macro && !openGaussQuery && !openGaussDatabase && !cockroachStatement && !yugabyteStatement))
+          (!tableGroup && !macro && !duckDbTimeZoneSelect && !openGaussQuery && !openGaussDatabase &&
+           !cockroachStatement && !yugabyteStatement))
         fail("the target compatibility profile has no verified emitter for this statement");
     }
     if (q.prewhere || (q.qualify && (!h2() || program.sourceDialect != dialect)) ||

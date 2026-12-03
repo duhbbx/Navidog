@@ -88,6 +88,7 @@ enum class SqlFeature {
   MariaDbRowAndAnchoredResults,
   AtTimeZone,
   AtLocalTimeZone,
+  MySqlUtcCast,
   Count
 };
 

@@ -1095,6 +1095,8 @@ class Inference {
   SqlType timeZoneType(const ModelStatement &query, const ModelExpression &call,
                        const std::vector<SqlType> &operands) {
     const bool postgres = c.dialect == Dialect::PostgreSQL;
+    const bool duckDb = c.options.extension == SqlExtension::DuckDb;
+    const bool cockroach = c.options.extension == SqlExtension::CockroachDb;
     const bool sqlServer = c.dialect == Dialect::SQLServer;
     const auto &input = operands.front();
     const auto known = [](const SqlType &type) {
@@ -1103,24 +1105,44 @@ class Inference {
     const auto report = [&](std::size_t operand, const char *message) {
       c.report(DiagnosticCode::InvalidQueryShape, query.expressions.at(call.operands[operand]).origin, message);
     };
+    const bool intervalZone = postgres && !duckDb && !cockroach;
     if (operands.size() == 2) {
       const auto &zone = operands.back();
       const bool character = zone.family == TypeFamily::String || zone.family == TypeFamily::Character ||
                              zone.family == TypeFamily::VarCharacter;
       const bool valid = (character && !(sqlServer && (zone.flavor == "TEXT" || zone.flavor == "NTEXT"))) ||
-                         (postgres && zone.family == TypeFamily::Interval);
+                         (intervalZone && zone.family == TypeFamily::Interval);
       if (zone.arrayDimensions || (known(zone) && !valid)) {
-        report(1, postgres ? "AT TIME ZONE requires a character zone or an interval offset" :
-                              "AT TIME ZONE requires a character zone expression");
+        report(1, intervalZone ? "AT TIME ZONE requires a character zone or an interval offset" :
+                                 "AT TIME ZONE requires a character zone expression");
+        return {};
+      }
+      const auto &zoneExpression = query.expressions.at(call.operands.back());
+      if (duckDb && zoneExpression.kind == ExprKind::String &&
+          zoneExpression.value.find_first_of("0123456789") != std::string::npos &&
+          zoneExpression.value.find_first_not_of("0123456789:+- \t") == std::string::npos) {
+        report(1, "DuckDB AT TIME ZONE requires a named zone rather than a numeric UTC offset");
         return {};
       }
     }
-    const bool postgresPreferred = postgres && (input.family == TypeFamily::Date || input.family == TypeFamily::Null ||
-                                                input.flavor == "untyped-string-literal");
+    if (cockroach && std::any_of(operands.begin(), operands.end(), [](const auto &operand) {
+          return operand.family == TypeFamily::Null;
+        })) return categoryType(ValueType::Null);
+    const bool cockroachString = cockroach && (input.family == TypeFamily::String || input.family == TypeFamily::Character ||
+                                               input.family == TypeFamily::VarCharacter);
+    const bool postgresPreferred = postgres && !duckDb && (input.flavor == "untyped-string-literal" || cockroachString ||
+        (!cockroach && (input.family == TypeFamily::Date || input.family == TypeFamily::Null)));
+    if (duckDb && input.flavor == "untyped-string-literal") {
+      report(0, "DuckDB AT TIME ZONE requires an explicit timestamp or time-with-time-zone type for this literal");
+      return {};
+    }
     const bool validInput = (input.family == TypeFamily::Timestamp && input.flavor != "oracle-date") ||
-                            (postgres && input.family == TypeFamily::Time) || postgresPreferred;
+                            (postgres && input.family == TypeFamily::Time && (!duckDb || input.timeZone != TimeZoneKind::Without)) ||
+                            postgresPreferred || (duckDb && (input.family == TypeFamily::Date || input.family == TypeFamily::Null));
     if (input.arrayDimensions || (known(input) && !validInput)) {
-      report(0, postgres ? "time zone conversion requires a PostgreSQL date, time or timestamp" :
+      report(0, duckDb ? "DuckDB time zone conversion requires a date, timestamp or time with time zone" :
+                cockroach ? "CockroachDB time zone conversion requires a timestamp, time or timestamp string" :
+                postgres ? "time zone conversion requires a PostgreSQL-compatible date, time or timestamp" :
                 sqlServer ? "AT TIME ZONE requires smalldatetime, datetime, datetime2 or datetimeoffset" :
                             "Oracle time zone conversion requires a TIMESTAMP value");
       return {};
@@ -1128,10 +1150,12 @@ class Inference {
     SqlType result;
     if (postgres) {
       if (!validInput) return {};
-      result.family = input.family == TypeFamily::Time ? TypeFamily::Time : TypeFamily::Timestamp;
-      result.timeZone = result.family == TypeFamily::Time ? TimeZoneKind::With :
-          postgresPreferred || input.timeZone == TimeZoneKind::With ? TimeZoneKind::Without :
-          input.timeZone == TimeZoneKind::Without ? TimeZoneKind::With : TimeZoneKind::Unknown;
+      result.family = input.family == TypeFamily::Time || (duckDb && input.family == TypeFamily::Null)
+                          ? TypeFamily::Time : TypeFamily::Timestamp;
+      if (result.family == TypeFamily::Time) result.timeZone = TimeZoneKind::With;
+      else if (postgresPreferred || input.timeZone == TimeZoneKind::With) result.timeZone = TimeZoneKind::Without;
+      else if (input.timeZone == TimeZoneKind::Without || (duckDb && input.family == TypeFamily::Date))
+        result.timeZone = TimeZoneKind::With;
     } else {
       result.family = TypeFamily::Timestamp;
       result.timeZone = TimeZoneKind::With;
@@ -1143,6 +1167,24 @@ class Inference {
     }
     result.nullability = sqlServer ? Nullability::Nullable : combined(operands);
     return result;
+  }
+  SqlType mySqlUtcCastType(const ModelStatement &query, const ModelExpression &call, const SqlType &input) {
+    const auto &value = query.expressions.at(call.operands.front());
+    const bool timestampLiteral = value.kind == ExprKind::TypedLiteral && value.castType &&
+        value.castType->name.size() == 1 && asciiUpper(value.castType->name.front()) == "TIMESTAMP";
+    const auto knownNonTimestamp = input.family != TypeFamily::Unknown && input.family != TypeFamily::Null &&
+        input.opaqueName.empty() && (input.family != TypeFamily::Timestamp || !input.flavor.empty());
+    if (input.arrayDimensions || (knownNonTimestamp && !timestampLiteral))
+      c.report(DiagnosticCode::InvalidQueryShape, value.origin, "MySQL UTC CAST requires a TIMESTAMP value");
+    const auto resolved = resolveDeclaredType(*call.castType, c.model.sourceProfile(), TypeUse::Cast);
+    if (!resolved.error.empty()) {
+      c.report(DiagnosticCode::InvalidQueryShape, call.castType->origin, resolved.error);
+      return {};
+    }
+    auto type = resolved.type;
+    type.precision = type.precision.value_or(0);
+    type.nullability = input.nullability;
+    return type;
   }
   std::string mySqlLiteralCharset(const ModelExpression &e) const {
     auto charset = mySqlLiteralCharacterSet(e.mySqlLiteralIntroducer);
@@ -1731,7 +1773,7 @@ class Inference {
       break;
     }
     case ExprKind::AtTimeZone:
-      type = timeZoneType(q, e, operands);
+      type = e.castType ? mySqlUtcCastType(q, e, operands.front()) : timeZoneType(q, e, operands);
       e.routineVolatility = FunctionVolatility::Stable;
       break;
     case ExprKind::Cast:case ExprKind::Convert:

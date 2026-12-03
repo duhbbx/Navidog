@@ -2307,7 +2307,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       }
       if (e.kind == ExprKind::AtTimeZone) {
         const bool local = e.value == "AT LOCAL";
-        const auto feature = local ? SqlFeature::AtLocalTimeZone : SqlFeature::AtTimeZone;
+        const auto feature = e.castType ? SqlFeature::MySqlUtcCast : local ? SqlFeature::AtLocalTimeZone : SqlFeature::AtTimeZone;
         if (source != target || model.sourceExtension != targetLanguage.extension) {
           issue(errors, e.origin, "time zone conversion requires an explicit target zone and result type mapping");
           continue;
