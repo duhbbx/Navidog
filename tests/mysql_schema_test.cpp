@@ -124,6 +124,11 @@ private slots:
             grantee.password = operation.password;
             grantee.secretsLoaded = true;
             grantee.credentialSource = CredentialSource::Prompt;
+            if (p_.driver == DatabaseKind::MySQL) {
+                // The fixture's password plugin requires a secure transport
+                // before the server caches its first successful login.
+                grantee.advanced.socketFile = dir_.filePath("mysql.sock");
+            }
             {
                 auto newLogin = connectDatabase(grantee);
                 QVERIFY(newLogin->execute("SELECT 1", {}, cancel).error.isEmpty());

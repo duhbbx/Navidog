@@ -80,7 +80,9 @@ bool partialRevokes(Database &db, DatabaseKind kind,
     if (kind != DatabaseKind::MySQL)
         return false;
     const auto rows =
-        checked(db, "SHOW VARIABLES LIKE 'partial_revokes'", cancel).rows;
+        checked(db, "SHOW VARIABLES WHERE Variable_name = 'partial_revokes'",
+                cancel)
+            .rows;
     return !rows.isEmpty() && rows.front().value(1).toString().compare(
                                   "ON", Qt::CaseInsensitive) == 0;
 }
@@ -195,7 +197,7 @@ MySqlAccountCatalog readMySqlAccountCatalog(Database &db, DatabaseKind kind,
         result =
             checked(db, sql, cancel, {maxAccounts + 1, 4 * 1024 * 1024, 4096});
         catalog.accountLocking = true;
-    } catch (...) {
+    } catch (const std::exception &detailsError) {
         details = false;
         if (cancel->load())
             throw;
@@ -208,8 +210,9 @@ MySqlAccountCatalog readMySqlAccountCatalog(Database &db, DatabaseKind kind,
                       "User,Host LIMIT 5001";
             result = checked(db, basic, cancel,
                              {maxAccounts + 1, 4 * 1024 * 1024, 4096});
-            catalog.notice = "服务器未提供完整账号状态。";
-        } catch (...) {
+            catalog.notice = "服务器未提供完整账号状态。 " +
+                             QString::fromUtf8(detailsError.what()).left(512);
+        } catch (const std::exception &listError) {
             if (cancel->load())
                 throw;
             auto row =
@@ -219,7 +222,8 @@ MySqlAccountCatalog readMySqlAccountCatalog(Database &db, DatabaseKind kind,
             if (split < 0)
                 fail("无法读取账号目录或当前账号。");
             result.rows = {{current.left(split), current.mid(split + 1)}};
-            catalog.notice = "当前连接无法读取账号目录，仅显示当前账号。";
+            catalog.notice = "账号目录读取失败，仅显示当前账号。 " +
+                             QString::fromUtf8(listError.what()).left(512);
         }
     }
     for (int i = 0; i < result.rows.size() && i < maxAccounts; ++i) {
