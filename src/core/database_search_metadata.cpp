@@ -53,6 +53,48 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
             object.key=object.kind+":"+object.schema+":"+row.value(4).toString();out.objects<<std::move(object);
         }
     }
+    const auto extraObjects = [&](const QString& sql) {
+        if(cancel->load())return;
+        try {
+            const auto rows=db.execute(sql,{4096,2*1024*1024,65536},cancel);
+            if(!rows.error.isEmpty()||rows.truncated||rows.cellTruncated)
+                out.objectWarning="部分其他对象目录未完整返回";
+            if(!rows.error.isEmpty())return;
+            QSet<QString> keys;for(const auto& object:out.objects)keys.insert(object.key);
+            for(const auto& row:rows.rows) {
+                if(out.objects.size()>=20000){out.objectWarning="对象数量达到读取上限";break;}
+                MetadataObject object;object.database=p.database;object.schema=row.value(0).toString();
+                object.name=row.value(1).toString();object.kind=row.value(2).toString();
+                object.definition=row.value(3).toString();object.comments=row.value(4).toString();object.type=row.value(5).toString();
+                object.key="search:"+object.kind+":"+object.schema+":"+object.type+":"+object.name;
+                if(object.name.isEmpty()||keys.contains(object.key))continue;
+                keys.insert(object.key);out.objects<<std::move(object);
+            }
+        }catch(const std::exception&){out.objectWarning="部分其他对象目录未完整返回";}
+    };
+    if(p.driver==K::DuckDb) {
+        extraObjects("SELECT schema_name,index_name,'index',sql,comment,table_name FROM duckdb_indexes() WHERE database_name=current_database()");
+        extraObjects("SELECT schema_name,constraint_name,'constraint',constraint_text,'',table_name FROM duckdb_constraints() WHERE database_name=current_database()");
+    } else if(p.driver==K::ClickHouse) {
+        extraObjects("SELECT '',name,'index',expr,'',table FROM system.data_skipping_indices WHERE database="+lit(p.database,p.driver));
+    } else if(isAnalyticalMySql(p.driver)) {
+        extraObjects("SELECT table_schema,index_name,'index',GROUP_CONCAT(column_name),'',table_name FROM information_schema.statistics WHERE table_schema="+
+            lit(p.database,p.driver)+" GROUP BY table_schema,table_name,index_name");
+    } else if(usesPostgresCompatibleSql(p.driver)&&(usesJdbcCatalog(p.driver)||isDistributedPostgres(p.driver))) {
+        extraObjects("SELECT schemaname,indexname,'index',indexdef,'',tablename FROM pg_indexes WHERE schemaname NOT IN('pg_catalog','information_schema')");
+        extraObjects("SELECT sequence_schema,sequence_name,'sequence','','','' FROM information_schema.sequences");
+        extraObjects("SELECT trigger_schema,trigger_name,'trigger',action_statement,'',event_object_table FROM information_schema.triggers");
+    } else if(p.driver==K::H2) {
+        extraObjects("SELECT INDEX_SCHEMA,INDEX_NAME,'index','','',TABLE_NAME FROM INFORMATION_SCHEMA.INDEXES");
+        extraObjects("SELECT SEQUENCE_SCHEMA,SEQUENCE_NAME,'sequence','','','' FROM INFORMATION_SCHEMA.SEQUENCES");
+        extraObjects("SELECT TRIGGER_SCHEMA,TRIGGER_NAME,'trigger',JAVA_CLASS,REMARKS,EVENT_OBJECT_TABLE FROM INFORMATION_SCHEMA.TRIGGERS");
+    } else if(p.driver==K::Db2) {
+        extraObjects("SELECT INDSCHEMA,INDNAME,'index',COLNAMES,REMARKS,TABNAME FROM SYSCAT.INDEXES");
+        extraObjects("SELECT SEQSCHEMA,SEQNAME,'sequence','',REMARKS,'' FROM SYSCAT.SEQUENCES");
+        extraObjects("SELECT TRIGSCHEMA,TRIGNAME,'trigger',TEXT,REMARKS,TABNAME FROM SYSCAT.TRIGGERS");
+    } else if(p.driver==K::Dameng) {
+        extraObjects("SELECT owner,object_name,LOWER(object_type),'','','' FROM all_objects WHERE object_type IN('INDEX','SEQUENCE','TRIGGER','TYPE','SYNONYM','PACKAGE')");
+    }
     QHash<QPair<QString,QString>, QVector<int>> byName;
     for (int i = 0; i < out.objects.size(); ++i) {
         const auto& object = out.objects[i];
@@ -124,6 +166,8 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
         if (isMySqlFamily(p.driver)) {
             enrich("SELECT table_schema,table_name,'',CONCAT(column_name,' DEFAULT ',COALESCE(column_default,''),"
                 "' GENERATED ',COALESCE(generation_expression,'')) FROM information_schema.columns WHERE table_schema="+database, true, true, {"table"});
+            enrich("SELECT table_schema,index_name,'',index_comment FROM information_schema.statistics WHERE table_schema="+database,false,false,{"index"});
+            enrich("SELECT event_schema,event_name,'',event_comment FROM information_schema.events WHERE event_schema="+database,false,false,{"event"});
             enrich("SELECT trigger_schema,trigger_name,'trigger',action_statement FROM information_schema.triggers WHERE trigger_schema="+database, true);
             enrich("SELECT event_schema,event_name,'event',event_definition FROM information_schema.events WHERE event_schema="+database, true);
         }
@@ -141,6 +185,8 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
         enrich("SELECT n.nspname,c.relname,'',a.attname || ' DEFAULT ' || pg_get_expr(d.adbin,d.adrelid) "
             "FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_attribute a ON a.attrelid=c.oid "
             "JOIN pg_attrdef d ON d.adrelid=c.oid AND d.adnum=a.attnum WHERE c.relkind IN('r','p')"+filter, true, true, {"table"});
+        enrich("SELECT n.nspname,c.relname,'',obj_description(c.oid,'pg_class') FROM pg_class c "
+            "JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind IN('i','I','S')"+filter,false,false,{"index","sequence"});
         enrich("SELECT schemaname,indexname,'index',indexdef FROM pg_indexes WHERE schemaname NOT IN('pg_catalog','information_schema')",true);
         enrich("SELECT n.nspname,t.tgname,'trigger',pg_get_triggerdef(t.oid) FROM pg_trigger t "
             "JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE NOT t.tgisinternal"+filter,true);
@@ -227,6 +273,8 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
             }
         }catch(const std::exception&){out.routinesComplete=false;}
     }
+    if(cancel->load())throw std::runtime_error("搜索已停止");
+    out.tablesComplete &= out.objectWarning.isEmpty();
     return out;
 }
 }

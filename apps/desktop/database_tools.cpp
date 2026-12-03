@@ -42,7 +42,7 @@ QString searchObjectKind(const QString& kind) {
     static const QHash<QString, QString> labels{
         {"table", "表"}, {"view", "视图"}, {"materializedView", "物化视图"}, {"function", "函数"},
         {"procedure", "存储过程"}, {"database", "数据库"}, {"schema", "Schema"}, {"index", "索引"},
-        {"sequence", "序列"}, {"trigger", "触发器"}, {"event", "事件"}, {"type", "类型"},
+        {"constraint", "约束"}, {"sequence", "序列"}, {"trigger", "触发器"}, {"event", "事件"}, {"type", "类型"},
         {"synonym", "同义词"}, {"package", "包"}, {"redisKey", "键"}, {"mongoCollection", "集合"}};
     return labels.value(kind, kind);
 }

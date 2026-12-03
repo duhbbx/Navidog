@@ -338,7 +338,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
         if (!snapshot) continue;
         if (!snapshot->tablesComplete || !snapshot->routinesComplete || !snapshot->columnsComplete ||
             (definitionsSearch && !snapshot->definitionsComplete) || (commentsSearch && !snapshot->commentsComplete) ||
-            (request.scope == DatabaseSearchScope::ObjectNames && !snapshot->objectWarning.isEmpty()))
+            (namesSearch && !snapshot->objectWarning.isEmpty()))
             warn(name + " · 部分元数据超过读取限制或服务器未返回定义");
         std::unique_ptr<Database> dataDb;
         bool dataUnavailable = !canRefresh;

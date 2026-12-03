@@ -4660,6 +4660,10 @@ a
         auto *grid = window.findChild<QTableView *>("databaseSearchResults");
         QTRY_VERIFY_WITH_TIMEOUT(grid->model()->rowCount() > 0, 10000);
         QVERIFY(grid->model()->index(0, 1).data().toLongLong() > 0);
+        QCOMPARE(grid->model()->columnCount(),7);
+        QVERIFY(grid->model()->index(0,5).data().toString().contains("数据"));
+        const auto searchScreenshot=qEnvironmentVariable("NAVIDOG_SEARCH_SCREENSHOT");
+        if(!searchScreenshot.isEmpty())QVERIFY(window.grab().save(searchScreenshot));
 
         QVERIFY(invoke("contextDatabaseDictionary"));
         QTRY_VERIFY(window.findChild<QDialog *>("databaseDictionary"));
