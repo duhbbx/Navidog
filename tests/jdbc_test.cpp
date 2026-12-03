@@ -1153,6 +1153,65 @@ private slots:
         QCOMPARE(read.rows.value(0).value(0).toString(), QString("9007199254740991.4321"));
     }
 
+    void manualJdbcConnections_data() {
+        QTest::addColumn<DatabaseKind>("kind");
+        QTest::addColumn<QByteArray>("jarEnv");
+        QTest::newRow("custom") << DatabaseKind::CustomJdbc << QByteArray("NAVIDOG_JDBC_TEST_H2_JAR");
+        QTest::newRow("jdbcx") << DatabaseKind::JdbcX << QByteArray("NAVIDOG_JDBC_TEST_H2_JAR");
+        QTest::newRow("legacy-2-1") << DatabaseKind::H2Legacy << QByteArray("NAVIDOG_JDBC_TEST_H2_21_JAR");
+    }
+
+    void manualJdbcConnections() {
+        QFETCH(DatabaseKind,kind);
+        QFETCH(QByteArray,jarEnv);
+        const auto jar = qEnvironmentVariable(jarEnv);
+        if (jar.isEmpty()) QSKIP("需要官方 H2 JAR 验证自选驱动");
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        ConnectionProfile profile;
+        profile.id = "manual-jdbc-owned";
+        profile.driver = kind;
+        profile.jdbcDriverJar = jar;
+        profile.jdbcDriverClass = "org.h2.Driver";
+        profile.jdbcConnectionUrl = "jdbc:h2:file:" + directory.path() + "/owned";
+        profile.user = "sa";
+        profile.password = QUuid::createUuid().toString(QUuid::Id128);
+        profile.tls = false;
+        const auto token = cancellation();
+        try {
+            auto db = connectDatabase(profile);
+            QVERIFY(!db->serverVersion().isEmpty());
+            if (kind == DatabaseKind::H2Legacy) QVERIFY(db->serverVersion().startsWith("2.1."));
+            const auto result = db->execute("SELECT 7 AS sample",{},token);
+            QVERIFY2(result.error.isEmpty(),qPrintable(result.error));
+            QCOMPARE(result.rows.value(0).value(0).toInt(),7);
+            db.reset();
+
+            auto restored = profile;
+            restored.jdbcConnectionUrl.clear();
+            restored.jdbcDriverClass.clear();
+            readConnectionOptions(restored,connectionOptionsJson(profile));
+            QCOMPARE(restored.jdbcConnectionUrl,profile.jdbcConnectionUrl);
+            QCOMPARE(restored.jdbcDriverClass,profile.jdbcDriverClass);
+            QVERIFY(!QJsonDocument(connectionOptionsJson(profile)).toJson().contains(profile.password.toUtf8()));
+            auto unsafe = profile;
+            unsafe.jdbcConnectionUrl += ";%50WD=ignored";
+            QVERIFY_EXCEPTION_THROWN(connectDatabase(unsafe),std::runtime_error);
+            auto wrong = profile;
+            wrong.password = QUuid::createUuid().toString(QUuid::Id128);
+            QVERIFY_EXCEPTION_THROWN(connectDatabase(wrong),std::runtime_error);
+
+            QueryService service;
+            QSignalSpy finished(&service,&QueryService::connectionTestCompleted);
+            QVERIFY(service.testConnection(profile,"manual-jdbc-owned"));
+            QTRY_COMPARE_WITH_TIMEOUT(finished.size(),1,10000);
+            const auto outcome = finished.front().at(1).value<QueryOutcome>();
+            QVERIFY2(outcome.result.error.isEmpty(),qPrintable(outcome.result.error));
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+    }
+
     void genericH2Integration() {
         try {
             const auto jar = qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_JAR");

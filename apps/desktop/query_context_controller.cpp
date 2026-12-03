@@ -61,7 +61,7 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
                    [&](const auto &p) { return p.id == pane->profileId; });
   pane->setConnectionCapabilities(
       it == profiles_.end() ? navidog::DatabaseKind::Unknown : it->driver,
-      it == profiles_.end() || (!it->http.enabled && !navidog::isCommandDatabase(it->driver) && it->driver!=navidog::DatabaseKind::ClickHouse && it->driver!=navidog::DatabaseKind::Databend && it->driver!=navidog::DatabaseKind::CnosDb && it->driver!=navidog::DatabaseKind::Access && it->driver!=navidog::DatabaseKind::Tdengine && it->driver!=navidog::DatabaseKind::Ignite2 && it->driver!=navidog::DatabaseKind::Ignite3 && !navidog::isHiveThrift(it->driver) && it->driver!=navidog::DatabaseKind::BigQuery && it->driver!=navidog::DatabaseKind::Cassandra && it->driver!=navidog::DatabaseKind::IoTDb));
+      it == profiles_.end() || (!it->http.enabled && !navidog::isManualJdbc(it->driver) && !navidog::isCommandDatabase(it->driver) && it->driver!=navidog::DatabaseKind::ClickHouse && it->driver!=navidog::DatabaseKind::Databend && it->driver!=navidog::DatabaseKind::CnosDb && it->driver!=navidog::DatabaseKind::Access && it->driver!=navidog::DatabaseKind::Tdengine && it->driver!=navidog::DatabaseKind::Ignite2 && it->driver!=navidog::DatabaseKind::Ignite3 && !navidog::isHiveThrift(it->driver) && it->driver!=navidog::DatabaseKind::BigQuery && it->driver!=navidog::DatabaseKind::Cassandra && it->driver!=navidog::DatabaseKind::IoTDb));
   if (it == profiles_.end())
     return;
   pane->setProperty("configuringQueryContext", true);
@@ -85,7 +85,7 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
       schemas << n.schema;
   }
   const bool query = pane->kind == navidog::WorkspaceTabKind::Query;
-  const bool dbSelectable = query && !navidog::isFileDatabase(p.driver) && p.driver != navidog::DatabaseKind::Redis &&
+  const bool dbSelectable = query && !navidog::isManualJdbc(p.driver) && !navidog::isFileDatabase(p.driver) && p.driver != navidog::DatabaseKind::Redis &&
                             p.driver != navidog::DatabaseKind::RabbitMq && p.driver != navidog::DatabaseKind::Kafka && p.driver != navidog::DatabaseKind::RocketMq &&
                             p.driver != navidog::DatabaseKind::ZooKeeper && !navidog::isEtcd(p.driver) &&
                             !navidog::usesSchemaAtConnection(p.driver);

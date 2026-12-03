@@ -1,6 +1,7 @@
 #include "navidog/database_sql.hpp"
 #include "editor.hpp"
 #include "connection_options_editor.hpp"
+#include "navidog/manual_jdbc_profiles.hpp"
 #include "navidog/ssh_tunnel.hpp"
 #include "navidog/secret_store.hpp"
 #include "navidog/credentials.hpp"
@@ -43,6 +44,8 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent):QObject(parent
         ->setToolTip("选择本机安装的驱动。旧服务器的 TLS 能力取决于系统和服务器补丁。");
     file(advancedForm,"jdbcDriverJar","JDBC 驱动 JAR：")->setPlaceholderText("选择数据库官方 JDBC JAR");
     file(advancedForm,"cacheJava","Caché 运行时：")->setPlaceholderText("可选，选择 Java 17 的 bin/java");
+    input(advancedForm,"jdbcDriverClass","JDBC 驱动类：");
+    input(advancedForm,"jdbcConnectionUrl","JDBC URL：")->setToolTip("按厂商说明配置地址和 TLS。账号、密码和令牌请填写在凭据栏。");
     input(advancedForm,"hiveHttpPath","Thrift HTTP 路径：")->setPlaceholderText("留空使用 binary，HTTP 默认路径为 cliservice");
     input(advancedForm,"hivePrincipal","Kerberos 服务主体：")->setPlaceholderText("可选，例如 hive/server.example.com@EXAMPLE.COM");
     file(advancedForm,"hiveJava","Kerberos 使用的 Java 17：")->setPlaceholderText("选择 Java 17 的 bin/java");
@@ -83,6 +86,8 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent):QObject(parent
 void ConnectionOptionsEditor::resetHostKey(){hostKey.clear();notify();}
 void ConnectionOptionsEditor::setProfile(const navidog::ConnectionProfile& p){
     text_["jdbcDriverJar"]->setText(p.jdbcDriverJar);
+    text_["jdbcDriverClass"]->setText(p.jdbcDriverClass);
+    text_["jdbcConnectionUrl"]->setText(p.jdbcConnectionUrl);
     text_["cacheJava"]->setText(p.cacheJava);
     text_["hiveHttpPath"]->setText(p.hiveHttpPath);
     text_["hivePrincipal"]->setText(p.hivePrincipal);
@@ -111,6 +116,8 @@ void ConnectionOptionsEditor::setProfile(const navidog::ConnectionProfile& p){
 }
 void ConnectionOptionsEditor::apply(navidog::ConnectionProfile& p)const {
     p.jdbcDriverJar=navidog::usesJdbcDriver(kind_)?text_["jdbcDriverJar"]->text().trimmed():QString{};
+    p.jdbcDriverClass=navidog::isManualJdbc(kind_)?text_["jdbcDriverClass"]->text().trimmed():QString{};
+    p.jdbcConnectionUrl=navidog::isManualJdbc(kind_)?text_["jdbcConnectionUrl"]->text().trimmed():QString{};
     p.cacheJava=kind_==navidog::DatabaseKind::Cache?text_["cacheJava"]->text().trimmed():QString{};
     p.bigQueryLocation=kind_==K::BigQuery?text_["bigQueryLocation"]->text().trimmed():QString{};
     p.bigQueryMaxBilled=kind_==K::BigQuery?text_["bigQueryMaxBilled"]->text().trimmed():QString{};
@@ -148,6 +155,15 @@ void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
     visible(advancedForm,initialSql_,kind!=K::CnosDb);
     visible(advancedForm,select_["kafkaSasl"],kind==K::Kafka);
     visible(advancedForm,rows_["jdbcDriverJar"],navidog::usesJdbcDriver(kind));
+    const auto manual=navidog::manualJdbcProfile(kind);
+    visible(advancedForm,text_["jdbcDriverClass"],manual);
+    visible(advancedForm,text_["jdbcConnectionUrl"],manual);
+    if (manual) {
+        text_["jdbcConnectionUrl"]->setPlaceholderText(QString::fromLatin1(manual->exampleUrl));
+        if (text_["jdbcDriverClass"]->text().isEmpty())
+            text_["jdbcDriverClass"]->setText(QString::fromLatin1(manual->driverClass));
+    }
+
     visible(advancedForm,rows_["cacheJava"],kind==K::Cache);
     visible(advancedForm,text_["bigQueryLocation"],kind==K::BigQuery);
     visible(advancedForm,text_["bigQueryMaxBilled"],kind==K::BigQuery);

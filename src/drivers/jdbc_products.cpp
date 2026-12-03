@@ -1,5 +1,6 @@
 #include "navidog/driver_packages.hpp"
 #include "navidog/database_sql.hpp"
+#include "navidog/manual_jdbc_profiles.hpp"
 #include "jdbc_bridge.hpp"
 #include <QFileInfo>
 #include <QHostAddress>
@@ -46,6 +47,23 @@ QString serverEndpoint(const ConnectionProfile& p) {
 }
 
 std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool isolatedProcess) {
+    if (isManualJdbc(p.driver)) {
+        JdbcConnectionSpec spec;
+        spec.isolatedProcess = true;
+        spec.driverJar = QFileInfo(p.jdbcDriverJar).absoluteFilePath();
+        spec.driverClass = p.jdbcDriverClass;
+        spec.url = p.jdbcConnectionUrl.trimmed();
+        spec.properties = {{"user",p.user},{"password",p.password}};
+        if (p.driver == DatabaseKind::DatabricksSql && !p.password.isEmpty()) {
+            spec.properties["UID"] = p.user.isEmpty() ? QString("token") : p.user;
+            spec.properties["PWD"] = p.password;
+        }
+        spec.scriptDialect = scriptDialect(p.driver);
+        spec.connectTimeout = p.advanced.connectTimeout;
+        spec.readTimeout = p.advanced.readTimeout;
+        spec.supportsTransactions = false;
+        return connectJdbc(spec);
+    }
     const VendorDriver* vendor = nullptr;
     for (const auto& candidate : vendors)
         if (candidate.kind == p.driver)

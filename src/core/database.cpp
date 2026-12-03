@@ -2,6 +2,7 @@
 #include "navidog/database_sql.hpp"
 #include "navidog/database.hpp"
 #include "navidog/http_services.hpp"
+#include "navidog/manual_jdbc_profiles.hpp"
 #include "navidog/catalog.hpp"
 #include "navidog/credentials.hpp"
 #include "navidog/ssh_tunnel.hpp"
@@ -561,12 +562,14 @@ QVector<DatabaseKind> availableDrivers() {
     if (oceanBaseOracleClientAvailable()) out << DatabaseKind::OceanBaseOracle;
 #endif
 #ifdef NAVIDOG_HAS_JDBC
-    if (bundledJdbcAvailable())
+    if (bundledJdbcAvailable()) {
+        for (const auto &profile:manualJdbcProfiles()) out << profile.kind;
         out << DatabaseKind::Dameng << DatabaseKind::H2 << DatabaseKind::Kingbase
             << DatabaseKind::UxDb << DatabaseKind::GaussDb << DatabaseKind::Db2 << DatabaseKind::OpenGauss
             << DatabaseKind::Trino << DatabaseKind::PrestoSql << DatabaseKind::Access << DatabaseKind::Ignite2
             << DatabaseKind::Hive << DatabaseKind::SparkSql << DatabaseKind::Neo4j
             << DatabaseKind::Iris << DatabaseKind::Cache << DatabaseKind::Spanner << DatabaseKind::SpannerPostgres;
+    }
 #endif
     return out;
 }
@@ -627,6 +630,8 @@ QVector<DriverInfo> driverRegistry() {
         {DatabaseKind::PolarDbPostgres, "PolarDB PostgreSQL", "PostgreSQL 官方 libpq", {}, false, 5432}};
     for (const auto &service : httpServiceInfos())
         drivers << DriverInfo{service.kind,QString::fromLatin1(service.name),"原生 HTTP(S) · 服务信息",{},false,service.port};
+    for (const auto &preset:manualJdbcProfiles())
+        drivers << DriverInfo{preset.kind,QString::fromUtf8(preset.name),"JDBC · 自选厂商驱动",{},false,preset.port};
     for (auto& driver : drivers) {
         driver.ready = compiled.contains(driver.id);
         driver.status = driver.ready ? "适配器已编译" : "此构建未包含适配器";
@@ -637,6 +642,7 @@ QVector<DriverInfo> driverRegistry() {
             driver.status = driver.ready
                 ? (managedJdbcJar(driver.id).isEmpty() ? "可下载安装或选择官方 JDBC JAR" : "托管 JDBC 已安装，可自选覆盖")
                 : (jdbcBridgeSupported() ? "请在驱动与运行时安装 Java 25" : "此构建未包含 JDBC 连接组件");
+        if (isManualJdbc(driver.id) && driver.ready) driver.status = "请选择官方 JDBC JAR 并填写 JDBC URL";
         if (driver.id == DatabaseKind::Redis && managedRedisSupported())
             driver.status = driver.ready ? "原生驱动已就绪" : "通过驱动与运行时下载安装";
 #ifdef NAVIDOG_HAS_DUCKDB

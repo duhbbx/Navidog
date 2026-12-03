@@ -779,7 +779,7 @@ bool QueryService::testConnection(const ConnectionProfile& profile,QString reque
                 else if (profile.driver == DatabaseKind::RocketMq) probe = R"({"op":"status"})";
                 else if (profile.driver == DatabaseKind::ZooKeeper)
                     probe = R"({"operation":"stat"})";
-                outcome.result=db->execute(probe,limits,token);
+                if (!isManualJdbc(profile.driver)) outcome.result=db->execute(probe,limits,token);
             }
         }catch(const SshHostKeyError& e){outcome.result.error=QString::fromUtf8(e.what());outcome.sshHostKey=e.publicKey;outcome.sshFingerprint=e.fingerprint;outcome.sshHostKeyMismatch=e.mismatch;}catch(const std::exception& e){outcome.result.error=QString::fromUtf8(e.what());}
         outcome.result.cancelled=outcome.result.cancelled || token->load();outcome.result.elapsedMs=timer.elapsed();

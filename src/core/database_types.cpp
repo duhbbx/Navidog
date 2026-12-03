@@ -1,5 +1,6 @@
 #include "navidog/database_types.hpp"
 #include "navidog/http_services.hpp"
+#include "navidog/manual_jdbc_profiles.hpp"
 #include <QRegularExpression>
 #include <array>
 namespace navidog {
@@ -90,6 +91,7 @@ constexpr VersionInfo versions[]{
 constexpr std::array kinds{K::SQLite,K::MySQL,K::PostgreSQL,K::Oracle,K::OceanBase,K::SQLServer,K::MariaDB,K::TiDB,K::OceanBaseOracle,K::Dameng,K::H2,K::Kingbase,K::UxDb,K::Redis,K::PolarDbMySql,K::PolarDbPostgres,K::GaussDb,K::Db2,K::DuckDb,K::ClickHouse,K::OpenGauss,K::MongoDb,K::Doris,K::StarRocks,K::CockroachDb,K::YugabyteDb,K::Firebird,K::RabbitMq,K::Etcd,K::EtcdV2,K::Trino,K::PrestoSql,K::Databend,K::Kafka,K::ZooKeeper,K::CnosDb,K::Access,K::Tdengine,K::Ignite2,K::Ignite3,K::Hive,K::SparkSql,K::Cassandra,K::IoTDb,K::Neo4j,K::Iris,K::Cache,K::RocketMq,K::Spanner,K::SpannerPostgres,K::BigQuery,K::NebulaGraph,K::Rqlite,K::Qdrant,K::Weaviate,K::ChromaDb,K::CouchDb,K::Meilisearch};
 }
 QString databaseKindKey(K kind) {
+    if (const auto preset=manualJdbcProfile(kind)) return QString::fromLatin1(preset->key);
     switch(kind) {
     case K::Rqlite: case K::Qdrant: case K::Weaviate: case K::ChromaDb: case K::CouchDb: case K::Meilisearch:
         return QString::fromLatin1(httpServiceInfo(kind)->key);
@@ -138,10 +140,12 @@ QString databaseKindKey(K kind) {
     case K::SQLite:return "sqlite"; case K::MySQL:return "mysql"; case K::PostgreSQL:return "postgres";
     case K::Oracle:return "oracle"; case K::OceanBase:return "oceanbase"; case K::OceanBaseOracle:return "oceanbase-oracle"; case K::SQLServer:return "sqlserver";
     case K::Dameng:return "dameng"; case K::MariaDB:return "mariadb";case K::TiDB:return "tidb";case K::Unknown:return "unknown";
+    default: break;
     }
     return "unknown";
 }
 QString databaseKindName(K kind) {
+    if (const auto preset=manualJdbcProfile(kind)) return QString::fromUtf8(preset->name);
     switch(kind) {
     case K::Etcd:return "etcd";
     case K::EtcdV2:return "etcd（v2 API）";
@@ -190,10 +194,13 @@ QString databaseKindName(K kind) {
     case K::SQLite:return "SQLite"; case K::MySQL:return "MySQL"; case K::PostgreSQL:return "PostgreSQL";
     case K::Oracle:return "Oracle"; case K::OceanBase:return "OceanBase"; case K::OceanBaseOracle:return "OceanBase（Oracle 模式）"; case K::SQLServer:return "SQL Server";
     case K::Dameng:return "达梦 DM8"; case K::MariaDB:return "MariaDB";case K::TiDB:return "TiDB";case K::Unknown:return "未知数据库";
+    default: break;
     }
     return "未知数据库";
 }
-K databaseKindFromKey(const QString& key) { for(auto k:kinds) if(databaseKindKey(k)==key) return k; return K::Unknown; }
+K databaseKindFromKey(const QString& key) { for(auto k:kinds) if(databaseKindKey(k)==key) return k;
+    for(const auto &preset:manualJdbcProfiles()) if(key==QString::fromLatin1(preset.key)) return preset.kind;
+    return K::Unknown; }
 QString versionKey(V version) { for(const auto& v:versions) if(v.version==version) return v.key; return version==V::Auto ? "auto" : "unknown"; }
 QString versionName(V version) { for(const auto& v:versions) if(v.version==version) return v.name; return version==V::Auto ? "自动检测" : "未知版本"; }
 V versionFromKey(const QString& key) { for(const auto& v:versions) if(key==v.key) return v.version; return key=="auto" || key.isEmpty() ? V::Auto : V::Unknown; }

@@ -5,7 +5,9 @@
 #include <optional>
 #include <utility>
 namespace navidog {
-enum class DatabaseKind { Unknown, SQLite, MySQL, PostgreSQL, Oracle, OceanBase, SQLServer, MariaDB, TiDB, OceanBaseOracle, Dameng, H2, Kingbase, UxDb, Redis, PolarDbMySql, PolarDbPostgres, GaussDb, Db2, DuckDb, ClickHouse, OpenGauss, MongoDb, Doris, StarRocks, CockroachDb, YugabyteDb, Firebird, RabbitMq, Etcd, EtcdV2, Trino, PrestoSql, Databend, Kafka, ZooKeeper, CnosDb, Access, Tdengine, Ignite2, Ignite3, Hive, SparkSql, Cassandra, IoTDb, Neo4j, Iris, Cache, RocketMq, Spanner, SpannerPostgres, BigQuery, NebulaGraph, Rqlite, Qdrant, Weaviate, ChromaDb, CouchDb, Meilisearch };
+enum class DatabaseKind { Unknown, SQLite, MySQL, PostgreSQL, Oracle, OceanBase, SQLServer, MariaDB, TiDB, OceanBaseOracle, Dameng, H2, Kingbase, UxDb, Redis, PolarDbMySql, PolarDbPostgres, GaussDb, Db2, DuckDb, ClickHouse, OpenGauss, MongoDb, Doris, StarRocks, CockroachDb, YugabyteDb, Firebird, RabbitMq, Etcd, EtcdV2, Trino, PrestoSql, Databend, Kafka, ZooKeeper, CnosDb, Access, Tdengine, Ignite2, Ignite3, Hive, SparkSql, Cassandra, IoTDb, Neo4j, Iris, Cache, RocketMq, Spanner, SpannerPostgres, BigQuery, NebulaGraph, Rqlite, Qdrant, Weaviate, ChromaDb, CouchDb, Meilisearch,
+    CustomJdbc, JdbcX, H2Legacy, Informix, DatabricksSql, SapHana, Teradata, Vertica, Exasol, Snowflake, Redshift,
+    Kylin, Kyuubi, Impala, Dremio, Phoenix, GBase8a, GBase8s, YashanDb, SunDb, Oscar, XuguDb, Inceptor, ArgoDb };
 constexpr bool isMySqlFamily(DatabaseKind kind){return kind==DatabaseKind::MySQL || kind==DatabaseKind::OceanBase || kind==DatabaseKind::MariaDB || kind==DatabaseKind::TiDB || kind==DatabaseKind::PolarDbMySql;}
 constexpr bool isAnalyticalMySql(DatabaseKind kind) {
     return kind == DatabaseKind::Doris || kind == DatabaseKind::StarRocks;
@@ -64,8 +66,39 @@ constexpr bool isTrinoFamily(DatabaseKind kind) {
 constexpr bool isHiveThrift(DatabaseKind kind) {
     return kind == DatabaseKind::Hive || kind == DatabaseKind::SparkSql;
 }
+constexpr bool isManualJdbc(DatabaseKind kind) {
+    switch (kind) {
+    case DatabaseKind::CustomJdbc:
+    case DatabaseKind::JdbcX:
+    case DatabaseKind::H2Legacy:
+    case DatabaseKind::Informix:
+    case DatabaseKind::DatabricksSql:
+    case DatabaseKind::SapHana:
+    case DatabaseKind::Teradata:
+    case DatabaseKind::Vertica:
+    case DatabaseKind::Exasol:
+    case DatabaseKind::Snowflake:
+    case DatabaseKind::Redshift:
+    case DatabaseKind::Kylin:
+    case DatabaseKind::Kyuubi:
+    case DatabaseKind::Impala:
+    case DatabaseKind::Dremio:
+    case DatabaseKind::Phoenix:
+    case DatabaseKind::GBase8a:
+    case DatabaseKind::GBase8s:
+    case DatabaseKind::YashanDb:
+    case DatabaseKind::SunDb:
+    case DatabaseKind::Oscar:
+    case DatabaseKind::XuguDb:
+    case DatabaseKind::Inceptor:
+    case DatabaseKind::ArgoDb:
+        return true;
+    default:
+        return false;
+    }
+}
 constexpr bool usesJdbcDriver(DatabaseKind kind) {
-    return usesJdbcCatalog(kind) || kind == DatabaseKind::Dameng || isTrinoFamily(kind) || isHiveThrift(kind) || kind == DatabaseKind::Access || kind == DatabaseKind::Neo4j;
+    return isManualJdbc(kind) || usesJdbcCatalog(kind) || kind == DatabaseKind::Dameng || isTrinoFamily(kind) || isHiveThrift(kind) || kind == DatabaseKind::Access || kind == DatabaseKind::Neo4j;
 }
 constexpr bool usesSchemaAtConnection(DatabaseKind kind) {
     return usesOracleSql(kind) || kind == DatabaseKind::Dameng || usesJdbcCatalog(kind) || kind == DatabaseKind::Ignite3 || isHiveThrift(kind) || kind == DatabaseKind::Cassandra || kind == DatabaseKind::BigQuery;

@@ -849,7 +849,7 @@ CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
       routine.key=row[1].toString();routine.detail=row[2].toString();routine.expandable=false;out.nodes<<routine;}
     return out;
   }
-  if (usesJdbcCatalog(p.driver) || p.driver==DatabaseKind::Access)
+  if (usesJdbcCatalog(p.driver) || isManualJdbc(p.driver) || p.driver==DatabaseKind::Access)
     return loadJdbcCatalog(db, p, n, cancel);
   CatalogResult out;
   auto literal = [&p](QString s) { return sqlLiteral(s, p); };
