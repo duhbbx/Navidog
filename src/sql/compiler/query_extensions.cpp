@@ -2,6 +2,7 @@
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include <charconv>
+#include <utility>
 
 namespace navidog::sql::compiler {
 namespace {
