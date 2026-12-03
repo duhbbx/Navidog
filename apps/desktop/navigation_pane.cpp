@@ -107,6 +107,19 @@ class NavigationTree final : public navidog::ui::ObjectTree {
     }
 
   protected:
+    void drawBranches(QPainter* painter, const QRect& rect, const QModelIndex& index) const override {
+        ObjectTree::drawBranches(painter, rect, index);
+        if (index.data(CatalogRole).value<navidog::CatalogNode>().kind != "column") return;
+        const int side = qMin(indentation() - 2, rect.height() - 2);
+        if (side <= 0) return;
+        // Column rows already have an unused branch slot. Keep the label aligned.
+        const int inset = (indentation() - side) / 2;
+        const int x = layoutDirection() == Qt::RightToLeft ? rect.left() + inset
+                                                          : rect.right() + 1 - inset - side;
+        static const QIcon icon = navidog::ui::objectIcon("column");
+        icon.paint(painter, QRect(x, rect.y() + (rect.height() - side) / 2, side, side));
+    }
+
     void selectionChanged(const QItemSelection& selected, const QItemSelection& deselected) override {
         ObjectTree::selectionChanged(selected,deselected);
         if (adjustingSelection_ || !selectionModel()) return;
@@ -1299,18 +1312,7 @@ NavigationPane::addCatalogItem(QTreeWidgetItem *parent, const QString &id,
             return item;
         }
     }
-    if (QStringList{"connection", "database",  "schema",     "table",
-                    "tables",     "view",      "views", "materializedView", "materializedViews", "redisKeys", "redisKey", "mongoCollection",
-                    "index",      "indexes",   "foreignKey", "foreignKeys",
-                    "check",      "checks",    "trigger",    "triggers",
-                    "primaryKey", "functions", "function",   "procedures",
-                    "procedure"}
-            .contains(node.kind))
-        item->setIcon(0, navidog::ui::objectIcon(node.kind));
-    else
-        item->setIcon(0, style()->standardIcon(node.expandable
-                                                   ? QStyle::SP_DirIcon
-                                                   : QStyle::SP_FileIcon));
+    item->setIcon(0, navidog::ui::objectIcon(node.kind, node.expandable));
     if (node.kind == "querySnippets" || node.kind == "snippetGroup") {
         item->setData(0,LoadedRole,true);
         renderSnippetChildren(item,node.kind == "snippetGroup" ? node.key : QString{});

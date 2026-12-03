@@ -12,8 +12,7 @@ MainWindow::createObjectsPane(const navidog::ConnectionProfile &profile,
                               const navidog::CatalogNode &folder) {
   auto *pane = new ObjectsPane;
   pane->setContext(profile, folder);
-  const int index = addWorkspaceTab(pane, "对象");
-  tabs_->setTabIcon(index, navidog::ui::objectIcon(folder.kind));
+  const int index = addWorkspaceTab(pane, "对象", navidog::ui::objectIcon(folder.kind, true));
   tabs_->setTabToolTip(index, profile.name + " · " + folder.name);
   connect(pane, &ObjectsPane::contextRequested, this,
           [this, pane](const navidog::CatalogNode &node, const QPoint &global) {

@@ -529,7 +529,8 @@ void MainWindow::openDatabaseSearch(const QString& id, const navidog::CatalogNod
             runCurrent();
         }
     };
-    addWorkspaceTab(pane, "在数据库或 Schema 中查找");
+    addWorkspaceTab(pane, "在数据库或 Schema 中查找",
+                    navidog::ui::quickActionIcon(navidog::ui::QuickActionIcon::Search, false));
     tabs_->setCurrentWidget(pane);
 }
 

@@ -47,16 +47,16 @@ ObjectsPane::ObjectsPane(QWidget *parent) : WorkspacePane(parent) {
   auto *tools = new QHBoxLayout(toolbar);
   tools->setContentsMargins(6, 3, 6, 3);
   tools->setSpacing(2);
-  auto control = [&](QString label, QString name) {
-    auto *value = new navidog::ui::Button(label, name);
+  auto control = [&](QString label, QString name, navidog::ui::QuickActionIcon icon) {
+    auto *value = new navidog::ui::Button(label, name, icon);
     tools->addWidget(value);
     return value;
   };
-  open_ = control("打开", "openBrowserObject");
-  design_ = control("设计", "designBrowserObject");
-  create_ = control("新建对象", "newBrowserObject");
-  remove_ = control("删除", "deleteBrowserObject");
-  refresh_ = control("刷新", "refreshBrowserObjects");
+  open_ = control("打开", "openBrowserObject", navidog::ui::QuickActionIcon::Open);
+  design_ = control("设计", "designBrowserObject", navidog::ui::QuickActionIcon::EditTable);
+  create_ = control("新建对象", "newBrowserObject", navidog::ui::QuickActionIcon::Add);
+  remove_ = control("删除", "deleteBrowserObject", navidog::ui::QuickActionIcon::Remove);
+  refresh_ = control("刷新", "refreshBrowserObjects", navidog::ui::QuickActionIcon::Refresh);
   tools->addStretch();
   auto *filter = new navidog::ui::TextInput;
   filter->setObjectName("objectListFilter");

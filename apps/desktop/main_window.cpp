@@ -211,7 +211,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     connect(snippets_,&QuerySnippetController::errorOccurred,this,&MainWindow::showError);
     connect(snippets_, &QuerySnippetController::paneRequested, this, [this](QuerySnippetPane *pane) {
         if (tabs_->indexOf(pane) < 0) {
-            addWorkspaceTab(pane, pane->tabTitle());
+            addWorkspaceTab(pane, pane->tabTitle(), navidog::ui::objectIcon("querySnippet"));
             connect(pane, &QuerySnippetPane::changed, this, [this, pane] {
                 const auto index = tabs_->indexOf(pane);
                 if (index >= 0) tabs_->setTabText(index, pane->tabTitle());
@@ -615,7 +615,7 @@ void MainWindow::paintEvent(QPaintEvent *event) {
 QueryPane *MainWindow::currentPane() const {
     return dynamic_cast<QueryPane *>(tabs_->currentWidget());
 }
-int MainWindow::addWorkspaceTab(WorkspacePane *pane, const QString &title) {
+int MainWindow::addWorkspaceTab(WorkspacePane *pane, const QString &title, const QIcon &icon) {
     for (auto *editor : pane->findChildren<SqlEditor *>()) {
         editor->setQuerySafetyPolicy(preferences_.querySafety);
         editor->applyPreferences(
@@ -623,7 +623,23 @@ int MainWindow::addWorkspaceTab(WorkspacePane *pane, const QString &title) {
             preferences_.editorWordWrap, preferences_.editorCompletion,
             preferences_.completionMinPrefix);
     }
-    const auto index = tabs_->addTab(pane, title);
+    using Icon = navidog::ui::QuickActionIcon;
+    using Kind = navidog::WorkspaceTabKind;
+    const auto defaultIcon = [pane] {
+        switch (pane->kind) {
+        case Kind::Preview:
+        case Kind::TableData: return Icon::Tables;
+        case Kind::Definition: return Icon::Document;
+        case Kind::CreateTable: return Icon::NewTable;
+        case Kind::AlterTable: return Icon::EditTable;
+        case Kind::ErModel: return Icon::Model;
+        case Kind::DriverManager: return Icon::Plug;
+        case Kind::Query: return Icon::Query;
+        }
+        return Icon::Document;
+    };
+    const auto index = tabs_->addTab(pane, icon.isNull() ? navidog::ui::quickActionIcon(defaultIcon(), false) : icon,
+                                     title);
     refreshSqlTextAppearances(*pane);
     if (auto *close = tabs_->tabBar()->tabButton(index, QTabBar::RightSide)) {
         close->setObjectName("closeWorkspaceTab");

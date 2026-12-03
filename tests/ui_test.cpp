@@ -3289,6 +3289,14 @@ private slots:
             pane->connection->setCurrentIndex(pane->connection->findData(mysql.id));
             QVERIFY(pane->databaseContext->isEditable());
         }
+        auto* picker = pane->connection->findChild<QLineEdit*>("contextPickerSearch");
+        QVERIFY(picker);
+        QTest::mouseClick(pane->connection, Qt::LeftButton, {},
+                          QPoint(pane->connection->width() - 10, pane->connection->height() / 2));
+        QTRY_VERIFY(picker->isVisible());
+        QTest::keyClick(picker, Qt::Key_Escape);
+        QVERIFY(!picker->isVisible());
+        QCOMPARE(pane->profileId, mysql.id);
         navidog::ui::Select select;navidog::ui::applyTheme(&select);select.addItems({"First","Second"});select.resize(180,32);select.show();QTest::mouseClick(&select,Qt::LeftButton,{},QPoint(select.width()-10,select.height()/2));QTRY_VERIFY(select.view()->isVisible());select.hidePopup();
     }
     void namespaceDropDialogRequiresTheExactName() {
@@ -3548,6 +3556,7 @@ a
         navidog::ui::applyTheme(&window);
         auto *combo = new navidog::ui::ContextSelect(&window);
         combo->setEditable(true);
+        combo->setNamesCopyable(true);
         combo->setMinimumWidth(130);
         combo->setMaximumWidth(300);
         layout->addWidget(combo);
@@ -3561,14 +3570,17 @@ a
         int requests = 0;
         combo->opening = [&requests] { ++requests; };
         combo->showPopup();
-        auto *list = combo->view();
+        auto *list = combo->findChild<QListView*>("contextPickerList");
+        auto *search = combo->findChild<QLineEdit*>("contextPickerSearch");
+        QVERIFY(list && search);
         QTRY_VERIFY(list->isVisible());
+        QVERIFY(search->hasFocus());
         const int cachedHeight = list->viewport()->height();
         const QString longName = "customer_billing_archive_for_reporting_2026";
         {
             const QSignalBlocker block(combo);
             for (int i = 0; i < 30; ++i)
-                combo->addItem(longName + QString::number(i));
+                combo->addItem(longName + QString::number(i), longName + QString::number(i));
         }
         combo->refreshDisplay();
         QTRY_VERIFY(list->viewport()->height() > cachedHeight);
@@ -3581,7 +3593,31 @@ a
         combo->showPopup();
         QTRY_COMPARE(list->viewport()->height(), loadedHeight);
         QCOMPARE(requests, 2);
-        combo->hidePopup();
+        QSignalSpy activated(combo, QOverload<int>::of(&QComboBox::activated));
+        QTest::keyClicks(search, longName.toUpper() + "23");
+        QCOMPARE(list->model()->rowCount(), 1);
+        QCOMPARE(combo->currentText(), QString("information_schema"));
+        const auto copyRow = list->visualRect(list->model()->index(0, 0));
+        QTest::mouseClick(list->viewport(), Qt::LeftButton, Qt::NoModifier,
+                          QPoint(copyRow.right() - 12, copyRow.center().y()));
+        QCOMPARE(QApplication::clipboard()->text(), longName + "23");
+        QCOMPARE(activated.count(), 0);
+        QVERIFY(list->isVisible());
+        QTest::keyClick(search, Qt::Key_Return);
+        QVERIFY(!list->isVisible());
+        QCOMPARE(combo->currentText(), longName + "23");
+        QCOMPARE(activated.count(), 1);
+
+        combo->showPopup();
+        QCOMPARE(search->text(), QString());
+        search->setText("no_matching_database");
+        QCOMPARE(list->model()->rowCount(), 0);
+        QTest::keyClick(search, Qt::Key_Return);
+        QVERIFY(search->isVisible());
+        QTest::keyClick(search, Qt::Key_Escape);
+        QVERIFY(!search->isVisible());
+        QCOMPARE(combo->currentText(), longName + "23");
+        QCOMPARE(activated.count(), 1);
     }
     void typedContextAndItemsWithoutDataKeepTheirDatabaseNames(){
         using namespace navidog;QTemporaryDir dir;ConnectionProfile pg;pg.id="owned-typed-context";pg.name="Owned context";pg.driver=DatabaseKind::PostgreSQL;pg.database="initial";pg.credentialSource=CredentialSource::Passwordless;ProfileStore(QDir(dir.path()).filePath("navidog.sqlite")).save({pg});
@@ -5526,7 +5562,9 @@ a
     void queryTabsRestoreWithoutExecutingSql() {
         QTemporaryDir directory;
         {MainWindow window(directory.path());window.show();auto* editor=window.findChild<SqlEditor*>();editor->setPlainText("SELECT 'saved work';");QVERIFY(window.close());}
-        MainWindow restored(directory.path());QVERIFY(restored.restoredSession());auto* editor=restored.findChild<QTabWidget*>("queryTabs")->currentWidget()->findChild<SqlEditor*>();QCOMPARE(editor->toPlainText(),QString("SELECT 'saved work';"));
+        MainWindow restored(directory.path());QVERIFY(restored.restoredSession());auto* tabs=restored.findChild<QTabWidget*>("queryTabs");auto* editor=tabs->currentWidget()->findChild<SqlEditor*>();QCOMPARE(editor->toPlainText(),QString("SELECT 'saved work';"));
+        QVERIFY(!tabs->tabIcon(tabs->currentIndex()).isNull());
+        QVERIFY(!tabs->currentWidget()->findChild<QToolButton*>("runQuery")->icon().isNull());
         auto* table=restored.findChild<QTableView*>("resultTable");QCOMPARE(table->model()->rowCount(),0);
     }
     void tableDesignerCreatesChangesAndRestoresDrafts() {

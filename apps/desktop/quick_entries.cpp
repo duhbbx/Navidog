@@ -281,7 +281,8 @@ void MainWindow::openQueryLibrary(const QString& requestedId, const QString& req
     QStringList scope{connection_->itemText(connection_->findData(id))};
     if (!db.isEmpty()) scope << db;
     if (!schema.isEmpty() && schema != db) scope << schema;
-    tabs_->setCurrentIndex(addWorkspaceTab(pane, "查询库 · " + scope.join(" / ")));
+    tabs_->setCurrentIndex(addWorkspaceTab(pane, "查询库 · " + scope.join(" / "),
+                                          navidog::ui::objectIcon("querySnippets")));
 }
 
 void MainWindow::saveQueryInLibrary(QueryPane* query) {
@@ -326,8 +327,8 @@ MySqlAccountsPane *MainWindow::openMySqlAccounts(const QString &id, bool readNow
     auto *pane = new MySqlAccountsPane(*profile, [this, id] {
         return databaseToolProfile(id, navidog::CatalogNode{});
     });
-    const auto index = addWorkspaceTab(pane, profile->name + " · 用户与权限");
-    tabs_->setTabIcon(index, navidog::ui::objectIcon("users"));
+    const auto index = addWorkspaceTab(pane, profile->name + " · 用户与权限",
+                                       navidog::ui::objectIcon("users"));
     tabs_->setCurrentIndex(index);
     if (readNow)
         pane->refresh();
@@ -336,7 +337,7 @@ MySqlAccountsPane *MainWindow::openMySqlAccounts(const QString &id, bool readNow
 
 void MainWindow::attachEventEditor(EventEditorPane *pane, const QString &title, WorkspacePane *list,
                                    std::function<void()> refresh) {
-    tabs_->setCurrentIndex(addWorkspaceTab(pane, title));
+    tabs_->setCurrentIndex(addWorkspaceTab(pane, title, navidog::ui::objectIcon("events")));
     pane->closeRequested = [this, pane] { requestCloseWorkspaceTab(pane); };
     pane->saved = [this, pane, list = QPointer<WorkspacePane>(list), refresh = std::move(refresh)] {
         const bool active = tabs_->currentWidget() == pane;
@@ -367,7 +368,8 @@ ScheduledJobsPane *MainWindow::openScheduledJobs(const QString &id, const navido
     auto *list = new ScheduledJobsPane(profile, service_, [this, id, scope] { return databaseToolProfile(id, scope); });
     list->setProperty("eventSchema", scope.schema);
     list->editRequested = [this, id, scope, list](const auto &job) { openScheduledJobEditor(id, scope, job, list); };
-    tabs_->setCurrentIndex(addWorkspaceTab(list, navidog::scheduledJobsName(profile.driver) + " · 事件"));
+    tabs_->setCurrentIndex(addWorkspaceTab(list, navidog::scheduledJobsName(profile.driver) + " · 事件",
+                                          navidog::ui::objectIcon("events")));
     if (readNow) list->refresh();
     return list;
 }
@@ -445,8 +447,7 @@ ServerAccountsPane *MainWindow::openServerAccounts(const QString &id, const QStr
         return databaseToolProfile(id,context);
     });
     const auto index=addWorkspaceTab(pane,profile->name+
-        (database.isEmpty() ? "" : " / "+database)+" · 用户与权限");
-    tabs_->setTabIcon(index,navidog::ui::objectIcon("users"));
+        (database.isEmpty() ? "" : " / "+database)+" · 用户与权限", navidog::ui::objectIcon("users"));
     tabs_->setCurrentIndex(index);
     if (readNow) pane->refresh();
     return pane;

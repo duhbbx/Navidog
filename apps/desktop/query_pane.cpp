@@ -198,12 +198,17 @@ void QueryPane::setContextEditable(bool databaseEditable, bool schemaEditable) {
     schemaContext->setEditable(schemaEditable);
     schemaContext->setInsertPolicy(QComboBox::NoInsert);
     // setEditable can replace the line edit when a connection changes dialect.
-    if (auto *edit = databaseContext->lineEdit())
-        connect(edit, &QLineEdit::editingFinished, this,
-                &QueryPane::requestDatabaseChange, Qt::UniqueConnection);
-    if (auto *edit = schemaContext->lineEdit())
-        connect(edit, &QLineEdit::editingFinished, this,
-                &QueryPane::requestSchemaChange, Qt::UniqueConnection);
+    const auto configureEditor = [this](QComboBox* combo, const QString& kind, auto requestChange) {
+        if (auto* edit = combo->lineEdit()) {
+            if (!edit->findChild<QAction*>("queryContextIcon")) {
+                auto* icon = edit->addAction(navidog::ui::objectIcon(kind), QLineEdit::LeadingPosition);
+                icon->setObjectName("queryContextIcon");
+            }
+            connect(edit, &QLineEdit::editingFinished, this, requestChange, Qt::UniqueConnection);
+        }
+    };
+    configureEditor(databaseContext, "database", &QueryPane::requestDatabaseChange);
+    configureEditor(schemaContext, "schema", &QueryPane::requestSchemaChange);
 }
 
 void QueryPane::toggleAutoCommit(bool enabled) {
