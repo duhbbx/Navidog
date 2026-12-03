@@ -1881,6 +1881,9 @@ class Completer {
       }
       if (j < tokens.size() && isSymbol(tokens[j], "(") && fromList)
         continue; // An unfinished row function requires its result schema from the parser.
+      if (dialect == Dialect::Oracle && options.language.extension == SqlExtension::None &&
+          j < tokens.size() && isSymbol(tokens[j], "@"))
+        continue; // A local table of the same name cannot describe a remote relation.
       if (wordAt(tokens, j, "AS")) ++j;
       if (canName(j)) table.alias = canonical(tokens[j]);
       auto alias = table.alias.empty() ? table.name.back() : table.alias;
@@ -6971,13 +6974,16 @@ class Completer {
             if (nameSite.oraclePublicDatabaseLink && publicLink != *nameSite.oraclePublicDatabaseLink) continue;
             if (!nameSite.oracleDatabaseLinkDdl && !publicLink && link.schema != names.schema) continue;
             auto label = link.name;
+            auto replacement = result.replacement;
             if (!qualifier.empty()) {
               std::string domain;
               for (const auto &part : qualifier) domain += asciiUpper(part) + ".";
-              if (label.rfind(domain, 0) != 0) continue;
+              if (label.rfind(domain, 0) != 0 || 2 * qualifier.size() > before.size()) continue;
               label.erase(0, domain.size());
+              replacement.begin = before[before.size() - 2 * qualifier.size()].range.begin;
             }
-            add(label, spelling(label, true), link.detail, CompletionKind::Keyword, 148);
+            add(label, spelling(link.name, true), link.detail, CompletionKind::Keyword, 148,
+                std::string::npos, 0, replacement);
           }
         }
         if (!quotedPrefix && qualifier.empty()) keywordChoices = std::move(nameSite.keywords);
@@ -7953,7 +7959,7 @@ class Completer {
   std::optional<TableDefinition> definition(const VisibleRelation &relation) {
     if (relation.table.definition)
       return *relation.table.definition;
-    if (relation.table.sqlServerTableVariable) return {};
+    if (relation.table.sqlServerTableVariable || relation.table.oracleDatabaseLink) return {};
     if (catalog && !(sqlServerOutput && relation.table.pseudo)) {
       if (dialect == Dialect::Oracle && options.language.extension == SqlExtension::None)
         if (const auto *script = dynamic_cast<const ScriptContext *>(catalog))

@@ -1,6 +1,7 @@
 #include "parser.hpp"
 
 #include <algorithm>
+#include <iterator>
 
 namespace navidog::sql::compiler {
 namespace {

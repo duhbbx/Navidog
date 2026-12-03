@@ -510,7 +510,7 @@ void Parser::assignments(std::vector<Assignment> &out, bool qualified, const Tab
     const bool tuple = eat("(");
     do {
       const auto begin = current().range.begin;
-      if (target) noteTableColumn(target->name, target->alias);
+      if (target && !target->oracleDatabaseLink) noteTableColumn(target->name, target->alias);
       auto name = qualifiedName();
       if (!qualified && name.size() != 1)
         fail("assignment target must be an unqualified column");

@@ -1434,6 +1434,21 @@ int main() {
             "private link suggested for a public database link command");
       expect(complete(oracle, links + "SELECT * FROM orders@PRIV|;", &catalog, "APP"),
              "PRIVATE_REPORTS.EXAMPLE", CompletionKind::Keyword);
+      const auto domainSuffix = complete(oracle, links + "SELECT * FROM orders@private_reports.ex|;", &catalog, "APP");
+      const auto *quotedLink = find(domainSuffix, "EXAMPLE", CompletionKind::Keyword);
+      check(quotedLink && quotedLink->insertText == "\"PRIVATE_REPORTS.EXAMPLE\"" &&
+                quotedLink->replacement.begin == links.size() + std::string("SELECT * FROM orders@").size(),
+            "qualified link completion did not replace the suffix with a complete quoted link name");
+      expect(complete(oracle, "SELECT o.I| FROM orders o;", &catalog, "APP"), "ID", CompletionKind::Column);
+      for (const auto *remote : {"SELECT o.I| FROM orders@private_reports o;",
+                                 "SELECT I| FROM orders@private_reports;",
+                                 "UPDATE orders@private_reports SET I| = 1;",
+                                 "INSERT INTO orders@private_reports(I|) VALUES (1);",
+                                 "SELECT I| FROM orders@private_reports WHERE ("}) {
+        const auto remoteFields = complete(oracle, remote, &catalog, "APP");
+        check(!find(remoteFields, "ID", CompletionKind::Column),
+              std::string("completion borrowed a local field for a remote table: ") + remote);
+      }
       expect(complete(oracle, "CREATE PUBLIC SYN|;", &catalog, "APP"), "SYNONYM", CompletionKind::Keyword);
       expect(complete(oracle, "CREATE SYNONYM reporting FOR ORD|;", &catalog, "APP"), "ORDERS", CompletionKind::Table);
       expect(complete(oracle, "CREATE TABL|"), "TABLESPACE", CompletionKind::Keyword);
