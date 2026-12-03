@@ -202,6 +202,7 @@ ValueType literalType(const ModelExpression &e) {
   case ExprKind::Exists:
     return ValueType::Boolean;
   case ExprKind::HierarchyValue:
+  case ExprKind::OracleSequenceValue:
     return ValueType::Decimal;
   case ExprKind::OracleCursorAttribute:
     return e.value == "ROWCOUNT" ? ValueType::Integer : ValueType::Boolean;
@@ -677,6 +678,8 @@ public:
       out.origin = e.range;
       out.value = e.value;
       out.mySqlLiteralIntroducer = e.mySqlLiteralIntroducer;
+      if (e.oracleSequenceDatabaseLink)
+        out.oracleSequenceDatabaseLink = std::make_shared<const std::vector<std::string>>(qualified(c, *e.oracleSequenceDatabaseLink));
       if (e.duckDbLambdaBodyName)
         for (const auto &part : e.name) out.name.push_back(c.ast.identifier(part.identifier));
       else out.name = qualified(c, e.name);
@@ -2335,9 +2338,15 @@ public:
           ((s.kind == StatementKind::Insert && !s.oracleMultiInsert) ||
            (s.kind == StatementKind::Create && s.ddl &&
             (s.ddl->object == ObjectKind::Table || s.ddl->object == ObjectKind::MaterializedView)));
+      if (m.mysqlExplain && m.mysqlExplain->schema)
+        names.database = names.schema = *m.mysqlExplain->schema;
       m.source = run(c.ast.query(s.source), ctes, outer, nullptr,
                      s.h2Explain || s.postgresExplain || s.mysqlExplain || s.tiDbExplain || createAs || prepared,
                      oracleSequenceSource);
+      if (m.mysqlExplain && m.mysqlExplain->schema) {
+        names.database = m.context.database;
+        names.schema = m.context.schema;
+      }
       names.postgresPreparedParameters = outerParameters;
     }
     if (s.oracleMultiInsert) {
@@ -3109,10 +3118,15 @@ private:
     const auto assignments = [&](const auto &items) {
       for (const auto &assignment : items) roots.push_back(assignment.value);
     };
-    if (query.kind == StatementKind::Select && allowProjection && !query.distinct &&
+    const bool selectProjection = query.kind == StatementKind::Select && allowProjection && !query.distinct &&
         !query.setOperation && !query.groupByAll && query.groupBy.empty() && query.groupingSets.empty() &&
-        !query.having && query.orderBy.empty() && query.limitSyntax == LimitSyntax::None)
-      for (const auto &projection : query.projections) roots.push_back(projection.expression);
+        !query.having && query.orderBy.empty() && query.limitSyntax == LimitSyntax::None;
+    if (selectProjection) {
+      const auto features = inspectQueryFeatures(query, c.dialect, c.options.limits.nodes, c.options.shouldStop);
+      checkStop(c);
+      if (features && !features->aggregate)
+        for (const auto &projection : query.projections) roots.push_back(projection.expression);
+    }
     if (query.kind == StatementKind::Insert)
       for (const auto &row : query.rows) roots.insert(roots.end(), row.begin(), row.end());
     if (query.oracleMultiInsert)
@@ -4794,7 +4808,9 @@ private:
   bool matchesTable(const ModelSelect &m, std::size_t i,
                     const std::vector<std::string> &prefix) const {
     const auto &t = m.tables[i];
-    return (t.pseudo && (c.dialect == Dialect::SQLServer || m.trigger) && prefix.size() == 1 &&
+    return (c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None &&
+            oracleSchemaQualifiedRelation(t, prefix)) ||
+           (t.pseudo && (c.dialect == Dialect::SQLServer || m.trigger) && prefix.size() == 1 &&
             asciiUpper(prefix[0]) == asciiUpper(t.alias)) ||
            (prefix.size() == 1 &&
             relationEquals(prefix[0], m.scope.tables[i].name)) ||
@@ -5934,7 +5950,7 @@ private:
       e.kind = ExprKind::OracleSequenceValue;
       e.value = std::move(e.name.back());
       e.name.pop_back();
-      e.nameQuoted.pop_back();
+      if (!e.nameQuoted.empty()) e.nameQuoted.pop_back();
       e.type = ValueType::Decimal;
       return true;
     };

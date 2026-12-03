@@ -48,3 +48,12 @@ SQL
 case anonymous-missing-close syntax-error ExpectedToken <<SQL
 SELECT item_id FROM (SELECT 17 AS item_id FROM dual;
 SQL
+case oracle-schema-qualified-table-alias valid <<SQL
+CREATE TABLE app.local_items (id NUMBER);
+SELECT app.items.id FROM app.local_items items;
+SQL
+
+case oracle-table-name-hidden-by-alias semantic-error UnknownColumn <<SQL
+CREATE TABLE app.local_items (id NUMBER);
+SELECT app.local_items.id FROM app.local_items items;
+SQL

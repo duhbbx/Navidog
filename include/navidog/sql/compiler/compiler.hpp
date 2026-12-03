@@ -471,6 +471,7 @@ struct Expr {
   std::shared_ptr<const BasicPostgresJsonCall<NamePart>> postgresJson = {};
   std::optional<PostgresJsonPredicate> postgresJsonPredicate;
   std::string mySqlLiteralIntroducer = {};
+  std::shared_ptr<const QualifiedName> oracleSequenceDatabaseLink = {};
 };
 template<class Name> struct WildcardReplacement {
   ExprId expression = 0;
@@ -1043,6 +1044,7 @@ struct MySqlExplain {
   bool analyze = false;
   std::optional<MySqlExplainFormat> format;
   std::optional<std::uint64_t> connection;
+  std::optional<std::string> intoVariable, schema;
   SourceRange origin;
 };
 enum class TiDbExplainFormat { Row, Brief, Traditional, Verbose, CostTrace, Dot, Hint, Binary, TiDbJson };
@@ -2399,6 +2401,7 @@ struct ModelExpression {
   std::optional<PostgresJsonPredicate> postgresJsonPredicate;
   std::string mySqlLiteralIntroducer = {};
   bool oracleVersionColumn = false;
+  std::shared_ptr<const std::vector<std::string>> oracleSequenceDatabaseLink = {};
   std::size_t argumentCount() const {
     if (mySqlJsonValue || postgresJson) return 2;
     if (jsonConstructor && jsonConstructor->ordering)

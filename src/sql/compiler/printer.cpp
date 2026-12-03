@@ -604,6 +604,17 @@ class Printer {
       case ExprKind::Name:
         if (e.duckDbLambdaSymbol && (!pg() || program.sourceDialect != dialect))
           fail("DuckDB lambda bindings require the native lexical scope");
+        if (!oracle() && program.sourceDialect == Dialect::Oracle && e.name.size() == 3) {
+          const std::vector<std::string> qualifier{e.name[0], e.name[1]};
+          const auto &scope = e.binding ? query(e.binding->scope) : q;
+          const auto target = std::find_if(scope.tables.begin(), scope.tables.end(), [&](const auto &table) {
+            return !table.alias.empty() && oracleSchemaQualifiedRelation(table, qualifier);
+          });
+          if (target != scope.tables.end()) {
+            name({target->alias, e.name.back()});
+            break;
+          }
+        }
         name(e.name);
         break;
       case ExprKind::DuckDbLambda:
@@ -745,6 +756,10 @@ class Printer {
           fail("Oracle sequence values require the native sequence and session semantics");
         name(e.name);
         put("." + e.value);
+        if (e.oracleSequenceDatabaseLink) {
+          put("@");
+          name(*e.oracleSequenceDatabaseLink);
+        }
         break;
       case ExprKind::Unary:
         if (e.operands.size() != 1 ||
@@ -3769,10 +3784,12 @@ public:
           fail("MySQL EXPLAIN requires the source MySQL plan semantics");
         const auto &explain = *q.mysqlExplain;
         const auto kind = q.source ? query(q.source).kind : StatementKind::Explain;
-        if ((explain.connection && (q.source || explain.analyze)) ||
+        if ((explain.connection && (q.source || explain.analyze || explain.schema || explain.intoVariable)) ||
             (!explain.connection && kind != StatementKind::Select && kind != StatementKind::Insert &&
              kind != StatementKind::Update && kind != StatementKind::Delete) ||
-            (explain.analyze && (kind == StatementKind::Insert || explain.format == MySqlExplainFormat::Traditional)))
+            (explain.analyze && explain.format == MySqlExplainFormat::Traditional) ||
+            (explain.intoVariable && (explain.analyze || explain.format != MySqlExplainFormat::Json ||
+             explain.intoVariable->size() < 2 || explain.intoVariable->front() != '@' || (*explain.intoVariable)[1] == '@')))
           fail("invalid MySQL EXPLAIN statement", DiagnosticCode::InvalidQueryShape);
         put(explain.analyze ? "EXPLAIN ANALYZE " : "EXPLAIN ");
         if (explain.format) {
@@ -3780,6 +3797,16 @@ public:
           if (format.empty()) fail("invalid MySQL EXPLAIN format", DiagnosticCode::InvalidQueryShape);
           put("FORMAT = ");
           put(format);
+          put(" ");
+        }
+        if (explain.intoVariable) {
+          put("INTO ");
+          parameter(*explain.intoVariable, true);
+          put(" ");
+        }
+        if (explain.schema) {
+          put("FOR SCHEMA ");
+          identifier(*explain.schema);
           put(" ");
         }
         if (explain.connection)

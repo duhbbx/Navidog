@@ -1568,6 +1568,15 @@ class Completer {
     if (chosen && nameSite.sqlServerCursorUpdateColumns && chosen->sqlServerCursor && chosen->source)
       chosen = &program->at(chosen->source - 1);
     cursorQuery = chosen;
+    if (chosen && program == ordinary && ordinary && dialect == Dialect::MySQL &&
+        std::any_of(ordinary->roots.begin(), ordinary->roots.end(), [&](auto id) {
+          const auto &root = ordinary->at(id - 1);
+          return root.mysqlExplain && root.mysqlExplain->schema && root.origin.begin < chosen->origin.begin &&
+                 chosen->origin.end <= root.origin.end;
+        })) {
+      names.database = chosen->context.database;
+      names.schema = chosen->context.schema;
+    }
     std::set<std::string> shadowed;
     std::size_t ancestors = 0;
     const std::vector<std::size_t> *visibleParent = nullptr;
@@ -6466,6 +6475,12 @@ class Completer {
     return true;
   }
   void grammar() {
+    if (nameSite.mySqlExplainDatabase) {
+      expect = Expect::FixedKeywords;
+      punctuationCompletion = true;
+      objects(CatalogObjectKind::Database);
+      return;
+    }
     if (nameSite.h2TypedTableName) {
       expect = Expect::FixedKeywords;
       if (prefix.empty() && qualifier.empty() && !quotedPrefix && !parameterPrefix)
@@ -7498,9 +7513,11 @@ class Completer {
       const auto equal = [&](const std::string &a, const std::string &b) {
         return key(a) == key(b) || (catalog && catalog->relationNameEquals(a, b));
       };
-      return count == 1 ? equal(parts.front(), relation.alias) :
-          relation.table.alias.empty() && count == relation.table.name.size() &&
-          std::equal(parts.begin(), parts.begin() + count, relation.table.name.begin(), equal);
+      if (count == 1) return equal(parts.front(), relation.alias);
+      if (dialect == Dialect::Oracle && options.language.extension == SqlExtension::None && count == 2 &&
+          oracleSchemaQualifiedRelation(relation.table, {parts[0], parts[1]})) return true;
+      return relation.table.alias.empty() && count == relation.table.name.size() &&
+             std::equal(parts.begin(), parts.begin() + count, relation.table.name.begin(), equal);
     };
     const auto &first = mySqlFullText ? nameSite.mySqlFullTextFirstColumn : nameSite.sqlServerFullTextFirstColumn;
     const VisibleRelation *preferred = nullptr;

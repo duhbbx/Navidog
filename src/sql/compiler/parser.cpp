@@ -1346,6 +1346,21 @@ ExprId Parser::primary() {
     else if(mysqlKeywordCall) {const auto part=take();name.push_back({context_.ast.intern(asciiUpper(part.value)),false,part.range});}
     else if (postgresFunction && !nameToken()) name.push_back(namePart(true));
     else name=qualifiedName(true);
+    if (context_.dialect == Dialect::Oracle && context_.options.extension == SqlExtension::None && eat("@")) {
+      const auto &member = name.back();
+      const auto value = canonicalIdentifier(context_.dialect, context_.ast.identifier(member.identifier), member.quoted);
+      if (name.size() < 2 || name.size() > 3 || !isOracleSequenceMember(value))
+        fail("database links on this expression require an Oracle sequence reference", DiagnosticCode::UnsupportedSyntax);
+      name.pop_back();
+      auto link = std::make_shared<QualifiedName>();
+      do {
+        if (link->size() >= 32) fail("database link name exceeds the local name limit", DiagnosticCode::ResourceLimit);
+        link->push_back(namePart(true));
+      } while (eat("."));
+      Expr sequence{ExprKind::OracleSequenceValue, {token.range.begin, previous().range.end}, value, std::move(name), {}};
+      sequence.oracleSequenceDatabaseLink = std::move(link);
+      return node(std::move(sequence));
+    }
     if (context_.dialect == Dialect::Oracle && at("%") &&
         context_.names.environment != SemanticEnvironment::Sql) {
       if (name.size() != 1)

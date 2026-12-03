@@ -463,6 +463,9 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
                                 : stmt.target->partitionSelectionRange.end;
                             item.target = fromSql(original.substr(name.front().range.begin,
                                 end - name.front().range.begin)).left(240);
+                            if (const auto& explain = parsed->statements.front().mysqlExplain;
+                                explain && explain->schema && name.size() == 1)
+                                item.target = QString::fromStdString(*explain->schema) + "." + item.target;
                         }
                         if (stmt.currentOf) {
                             item.risk = QueryRisk::None;
@@ -471,7 +474,11 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
                         } else {
                             item.risk = !stmt.where ? QueryRisk::NoFilter :
                                 constantTruth(parsed->ast, stmt.where, kind) == true ? QueryRisk::AlwaysTrue : QueryRisk::None;
-                            planRelationalProbe(item, original, *parsed, stmt);
+                            const auto& explain = parsed->statements.front().mysqlExplain;
+                            if (explain && explain->schema)
+                                item.impact.detail = "FOR SCHEMA 指定了其他库，本次不在当前库预查";
+                            else
+                                planRelationalProbe(item, original, *parsed, stmt);
                         }
                     } else if (stmt.ddl && (stmt.kind == sc::StatementKind::Truncate ||
                                stmt.kind == sc::StatementKind::Drop ||

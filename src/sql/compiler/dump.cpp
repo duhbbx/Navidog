@@ -2002,6 +2002,8 @@ void mySqlExplainJson(std::ostream &out, const std::optional<MySqlExplain> &mode
       << ",\"analyze\":" << (mode->analyze ? "true" : "false");
   if (mode->format) out << ",\"format\":" << json(mySqlExplainFormatName(*mode->format));
   if (mode->connection) out << ",\"connection\":" << *mode->connection;
+  if (mode->schema) out << ",\"schema\":" << json(*mode->schema);
+  if (mode->intoVariable) out << ",\"intoVariable\":" << json(*mode->intoVariable);
   out << '}';
 }
 void explainJson(std::ostream &out, const std::shared_ptr<const PostgresExplain> &explain, QueryId query) {
@@ -2325,6 +2327,10 @@ std::string dumpAST(const Compilation &c) {
     range(out, e.range);
     out << ",\"value\":" << json(e.value) << ",\"name\":";
     names(out, c, e.name);
+    if (e.oracleSequenceDatabaseLink) {
+      out << ",\"databaseLink\":";
+      names(out, c, *e.oracleSequenceDatabaseLink);
+    }
     if (!e.mySqlLiteralIntroducer.empty()) out << ",\"mySqlLiteralIntroducer\":" << json(e.mySqlLiteralIntroducer);
     out << ",\"operands\":";
     numbers(out, e.operands);
@@ -2471,6 +2477,10 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
         out << (quoted ? "true" : "false");
       }
       out << "],\"unicodeString\":" << (e.unicodeString ? "true" : "false");
+      if (e.oracleSequenceDatabaseLink) {
+        out << ",\"databaseLink\":";
+        strings(out, *e.oracleSequenceDatabaseLink);
+      }
       if (!e.mySqlLiteralIntroducer.empty()) out << ",\"mySqlLiteralIntroducer\":" << json(e.mySqlLiteralIntroducer);
       if (e.unresolvedBooleanName) out << ",\"unresolvedBooleanName\":true";
       out << ",\"localSymbol\":" << e.localSymbol;

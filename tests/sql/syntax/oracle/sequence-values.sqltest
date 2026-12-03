@@ -4,6 +4,8 @@ CREATE SEQUENCE entries_seq START WITH 1;
 SELECT entries_seq.NEXTVAL, entries_seq.CURRVAL FROM dual;
 SELECT COALESCE(entries_seq.NEXTVAL, 0) FROM dual;
 SELECT app.entries_seq.CURRVAL FROM dual;
+SELECT app.entries_seq.NEXTVAL@remote_example.region FROM dual;
+SELECT entries_seq.CURRVAL @ remote_example FROM dual;
 SQL
 
 case oracle-sequence-dml valid <<SQL
@@ -60,6 +62,14 @@ SQL
 
 case oracle-sequence-aggregate semantic-error InvalidQueryShape <<SQL
 SELECT SUM(entries_seq.NEXTVAL) FROM dual;
+SQL
+
+case oracle-sequence-mixed-aggregate semantic-error InvalidQueryShape <<SQL
+SELECT entries_seq.NEXTVAL, COUNT(*) FROM dual;
+SQL
+
+case oracle-sequence-separate-analytic-expression valid <<SQL
+SELECT entries_seq.NEXTVAL, ROW_NUMBER() OVER (ORDER BY dummy) FROM dual;
 SQL
 
 case oracle-sequence-union semantic-error InvalidQueryShape <<SQL

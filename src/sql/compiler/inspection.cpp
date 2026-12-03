@@ -52,7 +52,7 @@ bool Parser::mysqlExplainAhead() const {
   if (context_.dialect != Dialect::MySQL || context_.options.extension != SqlExtension::None ||
       (!at("EXPLAIN") && !at("DESC") && !at("DESCRIBE")))
     return false;
-  return at("ANALYZE", 1) || at("FORMAT", 1) || at("FOR", 1) || at("WITH", 1) ||
+  return at("ANALYZE", 1) || at("FORMAT", 1) || at("INTO", 1) || at("FOR", 1) || at("WITH", 1) ||
          at("INSERT", 1) || at("REPLACE", 1) || at("UPDATE", 1) || at("DELETE", 1) ||
          queryAhead(1);
 }
@@ -98,20 +98,47 @@ Statement Parser::mysqlExplain() {
     command.format = *format;
     take();
   }
-  if (at("FOR")) {
-    if (command.analyze)
-      fail("MySQL EXPLAIN ANALYZE cannot be used with FOR CONNECTION", DiagnosticCode::InvalidQueryShape);
+  if (at("INTO")) {
+    if (command.analyze) fail("EXPLAIN ANALYZE does not accept INTO");
+    if (!context_.options.mySqlAtLeast(8, 1))
+      fail("MySQL EXPLAIN INTO requires MySQL 8.1 or later", DiagnosticCode::UnsupportedVersion);
+    if (command.format != Format::Json)
+      fail("EXPLAIN INTO requires an explicit FORMAT=JSON", DiagnosticCode::InvalidQueryShape);
     take();
-    offer({"CONNECTION"});
-    expect("CONNECTION");
-    command.connection = ddlUnsignedInteger();
-  } else {
-    if (command.analyze && !command.format)
-      offer({"FORMAT", "SELECT", "TABLE", "VALUES", "WITH", "INSERT", "REPLACE", "UPDATE", "DELETE"});
-    else if (command.analyze)
-      offer({"SELECT", "TABLE", "VALUES", "WITH", "INSERT", "REPLACE", "UPDATE", "DELETE"});
-    else
-      offer({"SELECT", "TABLE", "VALUES", "WITH", "INSERT", "REPLACE", "UPDATE", "DELETE", "FOR CONNECTION"});
+    if (current().kind != TokenKind::Variable || current().value.rfind("@@", 0) == 0)
+      fail("EXPLAIN INTO requires a MySQL user variable");
+    command.intoVariable = take().value;
+  }
+  if (at("FOR")) {
+    take();
+    if (at("SCHEMA") || at("DATABASE")) {
+      if (!context_.options.mySqlAtLeast(8, 2))
+        fail("MySQL EXPLAIN FOR SCHEMA requires MySQL 8.2 or later", DiagnosticCode::UnsupportedVersion);
+      take();
+      if (completionNameAhead()) nameCompletionProbe_->mySqlExplainDatabase = true;
+      const auto schema = namePart();
+      command.schema = context_.ast.identifier(schema.identifier);
+    } else if (context_.options.mySqlAtLeast(8, 2)) {
+      if (command.analyze || command.intoVariable) offer({"SCHEMA", "DATABASE"});
+      else offer({"SCHEMA", "DATABASE", "CONNECTION"});
+    } else if (!command.analyze && !command.intoVariable) offer({"CONNECTION"});
+    if (!command.schema) {
+      if (command.analyze || command.intoVariable)
+        fail("FOR CONNECTION cannot be combined with EXPLAIN ANALYZE or INTO", DiagnosticCode::InvalidQueryShape);
+      expect("CONNECTION");
+      command.connection = ddlUnsignedInteger();
+    }
+  }
+  if (!command.connection) {
+    offer({"SELECT", "TABLE", "VALUES", "WITH", "INSERT", "REPLACE", "UPDATE", "DELETE"});
+    if (completionNameAhead() && !command.schema) {
+      auto &words = nameCompletionProbe_->keywords;
+      if (command.analyze && !command.format) words.emplace_back("FORMAT");
+      if (!command.analyze && !command.intoVariable) words.emplace_back("FOR CONNECTION");
+      if (context_.options.mySqlAtLeast(8, 2)) words.emplace_back("FOR SCHEMA");
+      if (!command.analyze && command.format == Format::Json && !command.intoVariable && context_.options.mySqlAtLeast(8, 1))
+        words.emplace_back("INTO");
+    }
     if (!queryAhead() && !at("WITH") && !at("INSERT") && !at("REPLACE") && !at("UPDATE") && !at("DELETE"))
       fail("expected a query or a supported write statement after MySQL EXPLAIN");
     auto explained = statement();

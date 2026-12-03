@@ -1736,13 +1736,24 @@ int main() {
     }
     {
       constexpr auto mysql = Dialect::MySQL;
-      const auto catalog = fixture();
+      auto catalog = fixture();
+      catalog.objects.push_back({CatalogObjectKind::Database, "", "", "archive", "", ""});
+      TableDefinition archived;
+      archived.database = archived.schema = "archive";
+      archived.name = "orders";
+      archived.columns = {{"archived_amount", ValueType::Integer}};
+      catalog.tables.push_back(std::move(archived));
       expect(complete(mysql, "EXPLAIN AN|"), "ANALYZE", CompletionKind::Keyword);
       expect(complete(mysql, "EXPLAIN FORMAT = J| SELECT 1"), "JSON", CompletionKind::Keyword);
       expect(complete(mysql, "EXPLAIN ANALYZE SELECT * FROM ord|", &catalog),
              "orders", CompletionKind::Table);
       expect(complete(mysql, "EXPLAIN UPDATE orders SET am| = 1", &catalog),
              "amount", CompletionKind::Column);
+      expect(complete(mysql, "EXPLAIN FORMAT=JSON IN| SELECT 1"), "INTO", CompletionKind::Keyword);
+      expect(complete(mysql, "EXPLAIN FOR SCH| SELECT 1"), "SCHEMA", CompletionKind::Keyword);
+      expect(complete(mysql, "EXPLAIN FOR SCHEMA arch| SELECT 1", &catalog), "archive", CompletionKind::Database);
+      expect(complete(mysql, "EXPLAIN FOR SCHEMA archive SELECT archived_| FROM orders", &catalog),
+             "archived_amount", CompletionKind::Column);
     }
     {
       constexpr auto pg = Dialect::PostgreSQL;

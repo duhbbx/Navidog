@@ -138,6 +138,11 @@ private slots:
         QCOMPARE(findings.size(), 1);
         QCOMPARE(findings.front().risk, QueryRisk::NoFilter);
         QCOMPARE(findings.front().target, QString("t"));
+        findings = inspectQuerySafety(K::MySQL, "EXPLAIN ANALYZE FOR SCHEMA archive DELETE FROM t", policy);
+        QCOMPARE(findings.size(), 1);
+        QCOMPARE(findings.front().risk, QueryRisk::NoFilter);
+        QCOMPARE(findings.front().target, QString("archive.t"));
+        QCOMPARE(findings.front().impact.status, ImpactStatus::Unavailable);
         QVERIFY(inspectQuerySafety(K::H2, "EXPLAIN PLAN FOR DELETE FROM t", policy).isEmpty());
         findings = inspectQuerySafety(K::H2, "EXPLAIN ANALYZE /* execute */ DELETE FROM t", policy);
         QCOMPARE(findings.size(), 1);

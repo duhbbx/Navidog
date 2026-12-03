@@ -23,6 +23,13 @@ bool isOracleCursorAttribute(std::string_view);
 inline bool isOracleSequenceMember(std::string_view name) {
   return name == "NEXTVAL" || name == "CURRVAL";
 }
+inline bool oracleSchemaQualifiedRelation(const ModelTable &table, const std::vector<std::string> &qualifier) {
+  if (qualifier.size() != 2 || table.name.empty() || table.query || table.pseudo) return false;
+  const auto &relation = table.alias.empty() ? table.name.back() : table.alias;
+  if (qualifier.back() != relation) return false;
+  if (table.name.size() >= 2) return qualifier.front() == table.name[table.name.size() - 2];
+  return table.definition && !table.definition->schema.empty() && qualifier.front() == table.definition->schema;
+}
 std::vector<std::string> sqlServerFullTextCatalogName(std::vector<std::string>,
                                                      const NameResolutionContext &);
 std::optional<Diagnostic> validateVirtualTableArgument(std::string_view, std::function<bool()> shouldStop);
@@ -190,6 +197,7 @@ struct NameCompletionProbe {
   bool oracleSessionSchema = false;
   bool db2SchemaValue = false, db2PathValue = false;
   bool postgresSearchPathSchema = false;
+  bool mySqlExplainDatabase = false;
   bool oracleTransactionOptions = false;
   bool oracleTransactionName = false;
   bool sqliteJsonRoot = false;

@@ -382,7 +382,7 @@ public:
       }
       if (combined)
         continue;
-      if (((pg || c.dialect == Dialect::H2) && (s[i] == '[' || s[i] == ']')) ||
+      if ((oracle && s[i] == '@') || ((pg || c.dialect == Dialect::H2) && (s[i] == '[' || s[i] == ']')) ||
           std::string_view("+-*/%=<>!(),.;:").find(s[i]) !=
               std::string_view::npos) {
         ++i;

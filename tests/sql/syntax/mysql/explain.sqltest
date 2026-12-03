@@ -28,6 +28,23 @@ EXPLAIN ANALYZE INSERT INTO jobs (id) VALUES (1);
 EXPLAIN ANALYZE REPLACE INTO jobs (id) VALUES (1);
 SQL
 
+case explain-into-selected-schema valid <<SQL
+EXPLAIN FORMAT=JSON INTO @plan FOR SCHEMA archive SELECT id FROM jobs;
+EXPLAIN FORMAT=TREE FOR DATABASE archive SELECT id FROM jobs;
+SQL
+
+case explain-into-requires-explicit-json syntax-error InvalidQueryShape <<SQL
+EXPLAIN INTO @plan SELECT 1;
+SQL
+
+case explain-into-does-not-use-connection-plan syntax-error InvalidQueryShape <<SQL
+EXPLAIN FORMAT=JSON INTO @plan FOR CONNECTION 1;
+SQL
+
+case explain-analyze-does-not-write-variable syntax-error ExpectedToken <<SQL
+EXPLAIN ANALYZE FORMAT=JSON INTO @plan SELECT 1;
+SQL
+
 case explain-format-invalid syntax-error ExpectedToken <<SQL
 EXPLAIN FORMAT=CSV SELECT 1;
 SQL

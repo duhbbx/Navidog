@@ -628,11 +628,14 @@ int main() {
       const std::string explain =
           "EXPLAIN INSERT INTO jobs (id, status) VALUES (1, 'pending'); "
           "EXPLAIN ANALYZE FORMAT=TREE SELECT id FROM jobs; "
-          "EXPLAIN FORMAT=JSON FOR CONNECTION 42;";
+          "EXPLAIN ANALYZE INSERT INTO jobs (id) VALUES (2); "
+          "EXPLAIN FORMAT=JSON FOR CONNECTION 42; "
+          "EXPLAIN FORMAT=JSON INTO @plan FOR DATABASE archive SELECT id FROM jobs;";
       const auto converted = convertSql(mysql, mysql, explain);
       require(converted.ok() && converted.sql.find("EXPLAIN INSERT") != std::string::npos &&
                   converted.sql.find("EXPLAIN ANALYZE FORMAT = TREE") != std::string::npos &&
                   converted.sql.find("FOR CONNECTION 42") != std::string::npos &&
+                  converted.sql.find("INTO @plan FOR SCHEMA `archive`") != std::string::npos &&
                   compile(mysql, converted.sql)->ok(),
               "MySQL EXPLAIN must round trip its pending statement and output options");
       require(!convertSql(mysql, Dialect::PostgreSQL, explain).ok(),
@@ -642,6 +645,14 @@ int main() {
       const auto older = compile(mysql, "EXPLAIN ANALYZE SELECT 1", mysql57);
       require(!older->ok() && older->diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
               "MySQL 5.7 must reject EXPLAIN ANALYZE as a version mismatch");
+      LanguageOptions mysql80;
+      mysql80.mySqlVersion = MySqlVersion{8, 0, 36};
+      for (const auto *sql : {"EXPLAIN FOR SCHEMA archive SELECT 1",
+                              "EXPLAIN FORMAT=JSON INTO @plan SELECT 1"}) {
+        const auto result = compile(mysql, sql, mysql80);
+        require(!result->ok() && result->diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
+                "MySQL 8.0 must reject the newer EXPLAIN controls");
+      }
     }
     {
       constexpr auto pg = Dialect::PostgreSQL;
@@ -657,12 +668,13 @@ int main() {
     }
     {
       constexpr auto ora = Dialect::Oracle;
-      const std::string source = "SELECT app.entry_seq.nextval, app.entry_seq.currval FROM dual;";
+      const std::string source = "SELECT app.entry_seq.nextval, app.entry_seq.currval@remote_link.example FROM dual;";
       const auto parsed = compile(ora, source);
       require(parsed->ok() && dumpModel(*parsed).find("oracleSequenceValue") != std::string::npos,
               "Oracle sequence references must preserve their typed meaning in the model");
       const auto generated = convertSql(ora, ora, source);
-      require(generated.ok() && generated.sql.find(".NEXTVAL") != std::string::npos && compile(ora, generated.sql)->ok(),
+      require(generated.ok() && generated.sql.find(".NEXTVAL") != std::string::npos &&
+                  generated.sql.find(".CURRVAL@\"REMOTE_LINK\".\"EXAMPLE\"") != std::string::npos && compile(ora, generated.sql)->ok(),
               "Oracle sequence references did not round trip");
       require(!convertSql(ora, Dialect::PostgreSQL, source).ok(),
               "Oracle sequence values must not silently become PostgreSQL columns");
