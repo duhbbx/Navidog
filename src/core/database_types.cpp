@@ -164,6 +164,16 @@ QString distributedMySqlVersionNumber(K kind, const QString &raw) {
         bare == "5.0" || bare.startsWith("5.0.")) return bare;
     return {};
 }
+QString openGaussVersionNumber(const QString &raw) {
+    static const QRegularExpression labelled(
+        R"((?:^|[^A-Za-z])openGauss(?:-lite)?[ /-]+v?([0-9]+\.[0-9]+(?:\.[0-9]+)?)(?=$|[^.0-9]))",
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression bare(R"(^v?([5-7]\.[0-9]+(?:\.[0-9]+)?)(?:[-+][A-Za-z0-9.-]+)?$)");
+    const auto product = labelled.match(raw);
+    if (product.hasMatch()) return product.captured(1);
+    // The native wire version 9.2.4 is separate from the product release.
+    return bare.match(raw.trimmed()).captured(1);
+}
 V detectVersion(K kind,const QString& raw) {
     auto source = raw;
     if (kind == K::MariaDB) {
@@ -187,6 +197,7 @@ V detectVersion(K kind,const QString& raw) {
         if (source.isEmpty()) return V::Unknown;
     } else if (raw.contains("-TiDB-", Qt::CaseInsensitive) || raw.contains("OceanBase", Qt::CaseInsensitive))
         return V::Unknown;
+    if (kind == K::OpenGauss) source = openGaussVersionNumber(raw);
     auto match=QRegularExpression("(?:^|[^0-9])(\\d+)\\.(\\d+)(?:\\.|$|[^0-9])").match(source);
     if(!match.hasMatch()) return V::Unknown;
     int major=match.captured(1).toInt(), minor=match.captured(2).toInt();

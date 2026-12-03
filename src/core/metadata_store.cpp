@@ -204,6 +204,8 @@ MetadataStore::MetadataStore(const QString &path)
           "REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
           "CREATE TABLE IF NOT EXISTS sqlserver_scope_properties(scope TEXT PRIMARY KEY REFERENCES scopes(cache_key) "
           "ON DELETE CASCADE,compatibility_level INTEGER NOT NULL CHECK(compatibility_level BETWEEN 1 AND 255));"
+          "CREATE TABLE IF NOT EXISTS opengauss_scope_properties(scope TEXT PRIMARY KEY REFERENCES scopes(cache_key) "
+          "ON DELETE CASCADE,mode TEXT NOT NULL CHECK(mode IN('A','B','C','PG')));"
           "CREATE TABLE IF NOT EXISTS definition_scopes(scope TEXT PRIMARY KEY REFERENCES scopes(cache_key) "
           "ON DELETE CASCADE,complete INTEGER NOT NULL);"
           "CREATE TABLE IF NOT EXISTS object_definitions(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
@@ -244,6 +246,11 @@ MetadataSnapshotPtr MetadataStore::load(const QString &key, bool pendingInvalida
     Stmt properties(d->db, "SELECT compatibility_level FROM sqlserver_scope_properties WHERE scope=?");
     properties.bind(1, key);
     if (properties.row()) out->sqlServerCompatibilityLevel = int(properties.number(0));
+  } else if (out->driver == DatabaseKind::OpenGauss) {
+    Stmt properties(d->db, "SELECT mode FROM opengauss_scope_properties WHERE scope=?");
+    properties.bind(1, key);
+    if (properties.row())
+      out->openGaussMode = sql::compiler::parseOpenGaussMode(properties.text(0).toStdString());
   }
   for (const auto &value :
        QJsonDocument::fromJson(scope.text(12).toUtf8()).array())
@@ -524,6 +531,13 @@ void MetadataStore::replace(const MetadataSnapshot &s, qint64 expectedGeneration
       Stmt properties(d->db, "INSERT INTO sqlserver_scope_properties VALUES(?,?)");
       properties.bind(1, s.key);
       properties.bind(2, *s.sqlServerCompatibilityLevel);
+      properties.done();
+    }
+    if (s.driver == DatabaseKind::OpenGauss && s.openGaussMode) {
+      const auto mode = sql::compiler::openGaussModeName(*s.openGaussMode);
+      Stmt properties(d->db, "INSERT INTO opengauss_scope_properties VALUES(?,?)");
+      properties.bind(1, s.key);
+      properties.bind(2, QString::fromLatin1(mode.data(), qsizetype(mode.size())));
       properties.done();
     }
     if (s.definitionsRead) {

@@ -19,6 +19,12 @@ sql::compiler::ServerVersionOptions compilerVersionsWithMetadata(
       versions.db2Aggregates.largeAggregation = snapshot->db2Aggregates.largeAggregation;
     if (!versions.db2Aggregates.decimalMode)
       versions.db2Aggregates.decimalMode = snapshot->db2Aggregates.decimalMode;
+  } else if (kind == DatabaseKind::OpenGauss) {
+    if (!versions.openGaussMode) versions.openGaussMode = snapshot->openGaussMode;
+    const auto actual = sql::compiler::parseEngineVersion(openGaussVersionNumber(snapshot->serverVersion).toStdString());
+    if (actual && (!versions.openGaussVersion ||
+                   (versions.openGaussVersion->major == actual->major && !versions.openGaussVersion->minor)))
+      versions.openGaussVersion = actual;
   }
   return versions;
 }

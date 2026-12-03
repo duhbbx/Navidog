@@ -2781,6 +2781,62 @@ private slots:
         QVERIFY(!compilerProfileFor(Kind::MongoDb));
         QVERIFY(!compilerProfileFor(Kind::Unknown));
     }
+    void openGaussCompilerReadsCompatibilityFromTheSelectedDatabase() {
+        using namespace navidog;
+        using namespace sql::compiler;
+        class Fixture final : public Database {
+        public:
+            QueryResult execute(const QString &sql, QueryLimits, const Cancellation &) override {
+                statement = sql;
+                QueryResult result;
+                result.rows = {{"(openGauss-lite 5.0.3 build 89d144c2) compiled at 2024-07-31", "B"}};
+                result.truncated = truncated;
+                return result;
+            }
+            QueryResult jdbcMetadata(JdbcMetadata, const QString &, const QString &, QueryLimits,
+                                     const Cancellation &) override { return {}; }
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return "9.2.4"; }
+            QString statement;
+            bool truncated = false;
+        } database;
+        const auto driver = DatabaseKind::OpenGauss;
+        using Version = DatabaseVersion;
+        const auto raw = QStringLiteral("PostgreSQL 9.2.4 (openGauss-lite 5.0.3 build 89d144c2)");
+        QCOMPARE(detectVersion(driver, raw), Version::OpenGauss5);
+        QCOMPARE(detectVersion(driver, "9.2.4"), Version::Unknown);
+        const auto selected = compilerServerVersions(driver, Version::OpenGauss6, Version::OpenGauss5, raw);
+        QVERIFY(selected.openGaussVersion && selected.openGaussVersion->major == 6);
+        QVERIFY(!selected.openGaussVersion->minor);
+        const auto detected = compilerServerVersions(driver, Version::Auto, Version::Unknown, raw);
+        QVERIFY(detected.openGaussVersion && detected.openGaussVersion->patch == 3 && !detected.postgresMajor);
+        ConnectionProfile profile;
+        profile.driver = driver;
+        profile.id = "opengauss-fixture";
+        profile.database = "app_b";
+        const auto snapshot = collectMetadata(database, profile, "public", cancellation());
+        QCOMPARE(database.statement, QString("SELECT version(), current_setting('sql_compatibility')"));
+        QVERIFY(snapshot.usable() && snapshot.openGaussMode == OpenGaussMode::MySql);
+        const auto verified = std::make_shared<const MetadataSnapshot>(snapshot);
+        const auto version = compilerVersionsWithMetadata({}, driver, "app_b", verified);
+        QVERIFY(version.openGaussVersion && version.openGaussVersion->patch == 3 &&
+                version.openGaussMode == OpenGaussMode::MySql);
+        QVERIFY(!compilerVersionsWithMetadata({}, driver, "app_a", verified).openGaussMode);
+        QVERIFY(compilerVersionsWithMetadata(selected, driver, "app_b", verified).openGaussVersion->major == 6);
+        QTemporaryDir storage;
+        QVERIFY(storage.isValid());
+        MetadataStore store(storage.filePath("metadata.sqlite"));
+        store.replace(snapshot);
+        const auto loaded = store.load(snapshot.key);
+        QVERIFY(loaded && loaded->openGaussMode == OpenGaussMode::MySql);
+        QVERIFY(!compilerVersionsWithMetadata({}, driver, "app_b", loaded).openGaussMode);
+        database.truncated = true;
+        const auto partial = collectMetadata(database, profile, "public", cancellation());
+        QVERIFY(partial.usable() && !partial.openGaussMode);
+        store.replace(partial);
+        const auto replaced = store.load(snapshot.key);
+        QVERIFY(replaced && !replaced->openGaussMode);
+    }
     void metadataCatalogOffersOceanBaseTableGroups() {
         using namespace navidog;
         using namespace sql::compiler;

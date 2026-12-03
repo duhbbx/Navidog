@@ -160,6 +160,16 @@ inline sql::compiler::ServerVersionOptions compilerServerVersions(
         result.tiDbVersion = compilerDistributedMySqlVersion(kind, selected, detected, raw);
     else if (isOceanBase(kind))
         result.oceanBaseVersion = compilerDistributedMySqlVersion(kind, selected, detected, raw);
+    else if (kind == DatabaseKind::OpenGauss) {
+        using V = DatabaseVersion;
+        const auto exact = sql::compiler::parseEngineVersion(openGaussVersionNumber(raw).toStdString());
+        const bool automatic = selected == V::Auto || selected == V::Unknown;
+        const auto version = automatic ? detected : selected;
+        const int family = version == V::OpenGauss5 ? 5 : version == V::OpenGauss6 ? 6 :
+                           version == V::OpenGauss7 ? 7 : 0;
+        if (exact && (automatic || exact->major == family)) result.openGaussVersion = exact;
+        else if (family) result.openGaussVersion = sql::compiler::EngineVersion{family, {}, {}, {}};
+    }
     if (result.oracleMajor == 19 && raw.startsWith(QStringLiteral("19."))) {
         bool valid = false;
         const auto update = raw.section('.', 1, 1).toInt(&valid);

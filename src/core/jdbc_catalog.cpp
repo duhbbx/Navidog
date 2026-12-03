@@ -204,6 +204,21 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
         return out;
     out.searchPath = QStringList{current};
     out.caseSensitive = p.driver == DatabaseKind::Db2;
+    if (p.driver == DatabaseKind::OpenGauss) {
+        try {
+            const auto settings = db.execute("SELECT version(), current_setting('sql_compatibility')",
+                                             {1, 8192, 4096}, cancel);
+            if (settings.error.isEmpty() && !settings.cancelled && !settings.truncated && !settings.cellTruncated &&
+                settings.rows.size() == 1 && settings.rows.front().size() == 2) {
+                const auto version = settings.rows.front()[0].toString();
+                if (!openGaussVersionNumber(version).isEmpty()) out.serverVersion = version;
+                out.openGaussMode = sql::compiler::parseOpenGaussMode(
+                    settings.rows.front()[1].toString().trimmed().toStdString());
+            }
+        } catch (const std::exception&) {
+            if (cancel->load()) throw;
+        }
+    }
     if (p.driver == DatabaseKind::Db2) {
         const auto addSchema = [&](const QString& name) {
             MetadataObject object;
