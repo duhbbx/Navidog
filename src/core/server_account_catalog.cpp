@@ -1,5 +1,6 @@
 #include "server_accounts_internal.hpp"
 #include <QRegularExpression>
+#include <QJsonDocument>
 
 namespace navidog {
 using E = AccountEngine;
@@ -53,7 +54,8 @@ void catalogPg(Database &db, const ConnectionProfile &p, const Cancellation &can
         return;
     }
     const auto result = read(db,
-        "SELECT rolname,rolcanlogin,rolsuper,rolcreaterole,rolcreatedb,rolname=current_user "
+        "SELECT rolname,CASE WHEN rolcanlogin THEN 1 ELSE 0 END,CASE WHEN rolsuper THEN 1 ELSE 0 END,"
+        "CASE WHEN rolcreaterole THEN 1 ELSE 0 END,CASE WHEN rolcreatedb THEN 1 ELSE 0 END,CASE WHEN rolname=current_user THEN 1 ELSE 0 END "
         "FROM pg_catalog.pg_roles ORDER BY rolname LIMIT 5001", cancel);
     for (const auto &row : result.rows) {
         const auto name = row.value(0).toString();
@@ -142,11 +144,11 @@ void detailsPg(Database &db, const ConnectionProfile &p, const ServerPrincipal &
         appendRows(details, read(db, "SHOW GRANTS FOR " + identifier(principal.name,p.driver), cancel));
         readSection(details.notice, cancel, "角色成员", [&] {
             appendRows(details, read(db, "SELECT role, member, CASE WHEN \"isAdmin\" THEN 'ADMIN OPTION' ELSE NULL END "
-                "FROM system.role_members WHERE member=" + literal(principal.name), cancel), "角色");
+                "FROM system.role_members WHERE member=" + pgLiteral(principal.name), cancel), "角色");
         });
         return;
     }
-    const auto grantee = "=(SELECT oid FROM pg_catalog.pg_roles WHERE rolname=" + literal(principal.name) + ")";
+    const auto grantee = "=(SELECT oid FROM pg_catalog.pg_roles WHERE rolname=" + pgLiteral(principal.name) + ")";
     readSection(details.notice, cancel, "角色成员", [&] {
         appendRows(details, read(db, "SELECT r.rolname,CASE WHEN m.admin_option THEN 'ADMIN OPTION' END,g.rolname "
             "FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles r ON r.oid=m.roleid "
@@ -335,7 +337,7 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
         break;
     case E::MySql: case E::Doris: case E::StarRocks: case E::ClickHouse: {
         const auto id=engine==E::ClickHouse ? identifier(principal.name,p.driver) : mysqlPrincipal(principal,engine);
-        const auto forRole=principal.kind==P::Role && (engine==E::StarRocks || engine==E::Doris) ? "ROLE " : "";
+        const QString forRole=principal.kind==P::Role && (engine==E::StarRocks || engine==E::Doris) ? "ROLE " : "";
         auto result=read(db,"SHOW GRANTS FOR "+forRole+id,cancel);
         static const QRegularExpression redact("\\bIDENTIFIED\\s+(?:BY|WITH|VIA)\\b",QRegularExpression::CaseInsensitiveOption);
         for (auto &row: result.rows) {
@@ -376,7 +378,7 @@ QStringList serverAccountObjects(Database &db, const ConnectionProfile &p, S sco
     }
     if (engine==E::Redis || !accountScopeUsesObject(scope)) return {};
     checkName(schema);
-    const auto key=literal(schema);
+    const auto key=engine==E::Postgres || engine==E::Cockroach ? pgLiteral(schema) : literal(schema);
     if (engine==E::Oracle) {
         const QString types=scope==S::Relation ? "'TABLE','VIEW','MATERIALIZED VIEW'" :
                             scope==S::Sequence ? "'SEQUENCE'" : "'PROCEDURE','FUNCTION','PACKAGE'";
@@ -390,7 +392,7 @@ QStringList serverAccountObjects(Database &db, const ConnectionProfile &p, S sco
         return firstColumn(read(db,"SHOW TABLES FROM "+identifier(schema,p.driver),cancel));
     if (engine==E::MySql || engine==E::Doris || engine==E::StarRocks)
         return firstColumn(read(db,"SHOW FULL TABLES FROM "+identifier(schema,p.driver),cancel));
-    const auto national=engine==E::SqlServer ? "N" : "";
+    const QString national=engine==E::SqlServer ? "N" : "";
     if (scope==S::Sequence)
         return firstColumn(read(db,"SELECT sequence_name FROM information_schema.sequences WHERE sequence_schema="+key+" ORDER BY sequence_name",cancel));
     if (scope==S::Routine)

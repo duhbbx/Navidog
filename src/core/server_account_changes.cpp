@@ -9,9 +9,9 @@ using namespace accounts;
 
 namespace {
 
-QString escapedLiteral(QString value, bool postgres) {
+QString escapedLiteral(QString value) {
     value.replace("\\", "\\\\");
-    return (postgres ? QString("E") : QString()) + literal(value);
+    return literal(value);
 }
 
 QString passwordSql(DatabaseKind kind, QString password, bool preview) {
@@ -19,13 +19,13 @@ QString passwordSql(DatabaseKind kind, QString password, bool preview) {
         password = "[密码已隐藏]";
     checkName(password, 1024);
     switch (accountEngine(kind)) {
-    case E::Postgres: case E::Cockroach: return escapedLiteral(password, true);
+    case E::Postgres: case E::Cockroach: return pgLiteral(password);
     case E::Oracle:
         if (password.contains('"'))
             fail("Oracle 密码不能包含双引号。");
         return "\"" + password + "\"";
     case E::SqlServer: return "N" + literal(password);
-    case E::MySql: case E::ClickHouse: return escapedLiteral(password, false);
+    case E::MySql: case E::ClickHouse: return escapedLiteral(password);
     case E::Doris: case E::StarRocks:
         if (password.contains('\\') || password.contains('\''))
             fail("当前数据库的账号表单不接受引号或反斜杠密码。");

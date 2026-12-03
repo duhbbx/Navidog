@@ -47,6 +47,8 @@ QString accountEngineDescription(E engine) {
         return "当前数据库定义用户和角色。用户通过所属角色获得权限，自定义角色可直接授权。";
     case E::Redis:
         return "Redis 使用服务器级 ACL。规则在当前实例生效，重启后的持久化由服务器配置决定。";
+    case E::None:
+        return "当前连接没有可用的用户和权限适配器。";
     case E::File:
         return "此文件数据库没有服务端用户、角色或 GRANT。请通过文件和目录的访问权限控制读写。";
     default:
@@ -133,7 +135,6 @@ QStringList accountPrivileges(E engine, S scope) {
         return {"EXECUTE"};
     if (scope == S::Sequence)
         return engine == E::Oracle ? QStringList{"SELECT", "ALTER"} :
-               engine == E::Cockroach ? QStringList{"USAGE", "SELECT", "UPDATE"} :
                QStringList{"USAGE", "SELECT", "UPDATE"};
     if (scope == S::Database) {
         if (engine == E::SqlServer)
@@ -216,6 +217,11 @@ QString identifier(const QString &value, DatabaseKind kind) {
 QString literal(QString value) {
     value.replace("'", "''");
     return "'" + value + "'";
+}
+
+QString pgLiteral(QString value) {
+    value.replace("\\", "\\\\");
+    return "E" + literal(value);
 }
 
 QString redisArg(const QString &value) { return quoteRedisArgument(value.toUtf8()); }
