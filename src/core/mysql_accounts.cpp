@@ -179,14 +179,13 @@ MySqlAccountCatalog readMySqlAccountCatalog(Database &db, DatabaseKind kind,
     MySqlAccountCatalog catalog;
     const auto sql =
         kind == DatabaseKind::MariaDB
-            ? "SELECT "
-              "u.User,u.Host,u.plugin,JSON_UNQUOTE(JSON_EXTRACT(p.Priv,'$."
-              "account_locked')),"
-              "u.password_expired,FROM_UNIXTIME(NULLIF(JSON_UNQUOTE(JSON_"
-              "EXTRACT(p.Priv,'$.password_last_changed')),0)) "
-              "FROM mysql.user u LEFT JOIN mysql.global_priv p ON "
-              "u.User=p.User AND u.Host=p.Host "
-              "WHERE u.is_role='N' ORDER BY u.User,u.Host LIMIT 5001"
+            ? "SELECT User,Host,JSON_VALUE(Priv,'$.plugin'),"
+              "JSON_VALUE(Priv,'$.account_locked'),"
+              "COALESCE(JSON_VALUE(Priv,'$.password_last_changed'),1)=0,"
+              "FROM_UNIXTIME(NULLIF(JSON_VALUE(Priv,'$.password_last_changed'),0)) "
+              "FROM mysql.global_priv "
+              "WHERE COALESCE(JSON_VALUE(Priv,'$.is_role'),0)=0 "
+              "ORDER BY User,Host LIMIT 5001"
             : "SELECT "
               "User,Host,plugin,account_locked,password_expired,password_last_"
               "changed "
@@ -205,7 +204,7 @@ MySqlAccountCatalog readMySqlAccountCatalog(Database &db, DatabaseKind kind,
             const auto basic =
                 kind == DatabaseKind::MariaDB
                     ? "SELECT User,Host,plugin FROM mysql.user WHERE "
-                      "is_role='N' ORDER BY User,Host LIMIT 5001"
+                      "BINARY is_role=X'4E' ORDER BY User,Host LIMIT 5001"
                     : "SELECT User,Host,plugin FROM mysql.user ORDER BY "
                       "User,Host LIMIT 5001";
             result = checked(db, basic, cancel,
