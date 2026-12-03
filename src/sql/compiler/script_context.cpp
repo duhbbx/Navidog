@@ -222,7 +222,7 @@ struct ScriptContext::Impl {
     if (kind == CatalogObjectKind::MySqlAccount)
       return {kind, {{}, fold(ctx.schema), name.empty() ? std::string{} : name.back()}, {}};
     auto object = key(ctx, name);
-    if (kind == CatalogObjectKind::Schema) object.schema.clear();
+    if (kind == CatalogObjectKind::Schema || kind == CatalogObjectKind::Publication) object.schema.clear();
     const bool tableOwned = kind == CatalogObjectKind::Statistic ||
         (kind == CatalogObjectKind::Index && (mysql(dialect) || dialect == Dialect::SQLServer));
     if (kind == CatalogObjectKind::Index && mysql(dialect)) object.name = fold(std::move(object.name));
@@ -277,6 +277,7 @@ struct ScriptContext::Impl {
     if (transactionStart) remember(objects, objectUndo, key);
     objects.insert_or_assign(std::move(key), std::move(object));
   }
+  std::optional<Diagnostic> observePostgresPublication(const ModelPgPublication &, const NameResolutionContext &);
   std::optional<Diagnostic> observePostgresRole(const ModelPgRole &role) {
     using Action = PgRoleAction;
     constexpr auto kind = CatalogObjectKind::Role;
@@ -495,6 +496,75 @@ struct ScriptContext::Impl {
     return out;
   }
 };
+
+std::optional<Diagnostic> ScriptContext::Impl::observePostgresPublication(
+    const ModelPgPublication &command, const NameResolutionContext &context) {
+  using Action = PgPublicationAction;
+  using Scope = PgPublicationScope;
+  constexpr auto kind = CatalogObjectKind::Publication;
+  if (command.names.empty() || (command.action == Action::Rename && !command.rename))
+    return Diagnostic{DiagnosticCode::InvalidQueryShape, command.origin, "missing PostgreSQL publication name"};
+  const auto identity = [&](const std::string &name) { return objectKey(kind, context, {name}, {}); };
+  const auto declared = [&](const auto &name) { return objects.find(identity(name)); };
+  const auto &name = command.names.front();
+  const auto known = declared(name);
+  const auto present = known != objects.end() && known->second.has_value();
+  const auto previous = present ? known->second->postgresPublicationScope : std::nullopt;
+  if (command.action == Action::Create && present)
+    return Diagnostic{DiagnosticCode::DuplicateAlias, command.nameOrigins.front(),
+                      "PostgreSQL publication already exists in this script: " + name};
+  if (command.action != Action::Create && !command.ifExists) {
+    for (std::size_t i = 0; i < command.names.size(); ++i) {
+      const auto target = declared(command.names[i]);
+      if (target != objects.end() && !target->second)
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, command.nameOrigins[i],
+                          "PostgreSQL publication has been dropped or renamed: " + command.names[i]};
+    }
+  }
+  const auto requested = command.allTables && command.allSequences ? Scope::AllTablesAndSequences :
+      command.allTables ? Scope::AllTables : command.allSequences ? Scope::AllSequences :
+      command.members.empty() ? Scope::Empty : Scope::Explicit;
+  const bool previousAll = previous == Scope::AllTables || previous == Scope::AllSequences ||
+      previous == Scope::AllTablesAndSequences;
+  if (previousAll && (command.action == Action::Add || command.action == Action::Remove ||
+       (command.action == Action::SetMembers && requested == Scope::Explicit)))
+    return Diagnostic{DiagnosticCode::InvalidQueryShape, command.origin,
+                      "an ALL TABLES or ALL SEQUENCES publication cannot use explicit member edits"};
+  Objects changes;
+  const auto declare = [&](const std::string &newName, std::optional<Scope> scope) {
+    CatalogObjectDefinition entry{kind, context.database, {}, newName, {}, "PostgreSQL publication"};
+    entry.postgresPublicationScope = scope;
+    changes.insert_or_assign(identity(newName), std::move(entry));
+  };
+  if (command.action == Action::Create || command.action == Action::SetMembers) {
+    declare(name, requested);
+  } else if (command.action == Action::Add) {
+    declare(name, Scope::Explicit);
+  } else if (command.action == Action::Remove) {
+    declare(name, std::nullopt);
+  } else if (command.action == Action::Drop) {
+    for (const auto &target : command.names) changes.insert_or_assign(identity(target), std::nullopt);
+  } else if (command.action == Action::Rename) {
+    const auto replacement = declared(*command.rename);
+    if (replacement != objects.end() && replacement->second)
+      return Diagnostic{DiagnosticCode::DuplicateAlias, command.origin,
+                        "PostgreSQL publication already exists in this script: " + *command.rename};
+    changes.insert_or_assign(identity(name), std::nullopt);
+    declare(*command.rename, previous);
+  }
+  std::size_t added = 0, charge = 0;
+  for (const auto &[key, value] : changes) {
+    if (!objects.count(key)) ++added;
+    const auto &object = std::get<1>(key);
+    charge += sizeof(key) + sizeof(value) + object.name.size() + object.database.size();
+    if (value) charge += value->name.size() + value->database.size() + value->detail.size();
+  }
+  if (objects.size() + added > 4096 || charge > 8 * 1024 * 1024 - bytes)
+    return Diagnostic{DiagnosticCode::ResourceLimit, command.origin, "script publication declarations exceed the object/byte budget"};
+  bytes += charge;
+  for (auto &[key, value] : changes) putObject(key, std::move(value));
+  return {};
+}
 ScriptContext::ScriptContext(Dialect dialect, const CatalogSnapshot *base,
                              NameResolutionContext names)
     : d(std::make_unique<Impl>()) {
@@ -1416,6 +1486,7 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
   if (d->transactionStart && q.postgresReindex && q.transactionEffect == TransactionEffect::ForbiddenInTransaction)
     return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
                       "this PostgreSQL REINDEX form must run outside the active script transaction"};
+  if (q.postgresPublication) return d->observePostgresPublication(*q.postgresPublication, q.context);
   if (d->transactionStart && q.postgresRepack && q.transactionEffect == TransactionEffect::ForbiddenInTransaction)
     return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
                       "this PostgreSQL REPACK form must run outside the active script transaction"};
@@ -1997,6 +2068,8 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     if (d->dialect == Dialect::PostgreSQL && ddl.object == ObjectKind::Table) {
       table.postgresPartitionStrategy = ddl.postgresPartition ? ddl.postgresPartition->strategy : PgPartitionStrategy::Unpartitioned;
       table.postgresPartitionArity = ddl.postgresPartition ? ddl.postgresPartition->keys.size() : 0;
+      table.postgresUnlogged = ddl.unlogged;
+      table.postgresPartitionChild = ddl.postgresPartitionLink && ddl.postgresPartitionLink->action == PgPartitionLinkAction::CreateChild;
     }
     if (ddl.likeTable.empty() && !ddl.virtualTable && !ddl.postgresPartitionLink) {
       if (d->dialect == Dialect::PostgreSQL && ddl.object == ObjectKind::Table) {
@@ -2069,7 +2142,18 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
         return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
                           "concurrent partition detach must run outside the active script transaction"};
       table.noDescendantsKnown = false;
-      return putTable(key, std::move(table), true);
+      std::optional<Impl::RelationChange> related;
+      if (auto child = findTable(q.context, ddl.postgresPartitionLink->relation)) {
+        auto childKey = d->key({child->database, child->schema, d->dialect}, {child->name});
+        if (!(key < childKey) && !(childKey < key))
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, ddl.postgresPartitionLink->relationOrigin,
+                            "a PostgreSQL partition cannot be its own parent"};
+        child->postgresPartitionChild = ddl.postgresPartitionLink->action == PgPartitionLinkAction::Attach;
+        const auto prior = d->relations.find(childKey);
+        const bool inheritsObjects = prior == d->relations.end() ? d->baseCurrent() : prior->second.retainsCatalogObjects;
+        related = Impl::RelationChange{std::move(childKey), {State::Present, std::move(*child), inheritsObjects}};
+      }
+      return putTable(key, std::move(table), true, std::move(related));
     }
     if (auto error = applyTableAlterations(table, ddl, d->dialect,
           [this](auto left, auto right) { return columnNameEquals(left, right); }))

@@ -135,6 +135,10 @@ Statement Parser::statement(bool nested) {
       if (!ctes.empty()) fail("WITH cannot precede statistics DDL");
       s = at("CREATE") ? sqlServerCreateStatistics() : sqlServerDropStatistics();
     } else if (context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None &&
+               (at("CREATE") || at("ALTER") || at("DROP")) && at("PUBLICATION", 1)) {
+      if (!ctes.empty() || nested) fail("PostgreSQL publication commands require a standalone statement");
+      s = postgresPublicationStatement();
+    } else if (context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None &&
                (at("CREATE") || at("ALTER") || at("DROP")) && at("STATISTICS", 1)) {
       if (!ctes.empty()) fail("WITH cannot precede PostgreSQL statistics commands");
       s = postgresStatisticsStatement();

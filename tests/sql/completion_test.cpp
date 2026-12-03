@@ -1947,6 +1947,23 @@ int main() {
       expect(complete(pg, "REINDEX DATABASE ap|", &catalog), "app", CompletionKind::Database);
       expect(complete(pg, "DO $$ BEGIN REINDEX INDEX public.order_s|; END; $$", &catalog),
           "order_snapshot_pk", CompletionKind::Index);
+      expect(complete(pg, "CREATE PUB|"), "PUBLICATION", CompletionKind::Keyword);
+      expect(complete(pg, "CREATE PUBLICATION changes F|"), "FOR", CompletionKind::Keyword);
+      expect(complete(pg, "CREATE PUBLICATION changes FOR ALL TABLES EX|"), "EXCEPT", CompletionKind::Keyword);
+      expect(complete(pg, "CREATE PUBLICATION changes FOR TABLE ord|", &catalog), "orders", CompletionKind::Table);
+      expect(complete(pg, "CREATE PUBLICATION changes FOR TABLE orders (user_|)", &catalog),
+          "user_id", CompletionKind::Column);
+      expect(complete(pg, "CREATE PUBLICATION changes FOR TABLE orders WHERE (amount > 0 AND user_| > 0)", &catalog),
+          "user_id", CompletionKind::Column);
+      expect(complete(pg, "CREATE PUBLICATION changes FOR TABLES IN SCHEMA arch|", &catalog),
+          "archive", CompletionKind::Schema);
+      expect(complete(pg, "CREATE PUBLICATION changes WITH (publish_gen|)"), "PUBLISH_GENERATED_COLUMNS", CompletionKind::Keyword);
+      expect(complete(pg, "CREATE PUBLICATION app_changes; ALTER PUBLICATION app_|", &catalog),
+          "app_changes", CompletionKind::Keyword);
+      expect(complete(pg, "CREATE PUBLICATION changes FOR TABLE orders WHERE (ab|(amount) > 0)", &catalog),
+          "abs", CompletionKind::Function);
+      check(!find(complete(pg, "CREATE PUBLICATION changes FOR TABLE orders WHERE (ran|)", &catalog),
+            "random", CompletionKind::Function), "publication row filters offered a volatile built-in");
       expect(complete(pg, "CREATE EXTE|"), "EXTENSION", CompletionKind::Keyword);
       expect(complete(pg, "CREATE EXTENSION IF|"), "IF NOT EXISTS", CompletionKind::Keyword);
       expect(complete(pg, "CREATE EXTENSION hstore WITH SCHEMA arch|", &catalog), "archive", CompletionKind::Schema);

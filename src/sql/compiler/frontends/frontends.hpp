@@ -35,6 +35,10 @@ private:
   Statement privilegeStatement() override;
   Statement vacuumStatement() override;
   Statement postgresMaintenanceStatement() override;
+  Statement postgresPublicationStatement() override;
+  void publicationMembers(PgPublicationSyntax &, bool allowAll);
+  void publicationTableList(std::vector<PgPublicationSyntax::Member> &, bool excluded, bool removing);
+  PgPublicationOptions publicationOptions();
   Statement repackStatement();
   Statement reindexStatement();
   Statement walWaitStatement();

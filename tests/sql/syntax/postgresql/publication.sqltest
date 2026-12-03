@@ -1,0 +1,108 @@
+catalog replication <<DDL
+CREATE TABLE orders (id integer PRIMARY KEY, reference text);
+CREATE TABLE accounts (account_key integer PRIMARY KEY, active boolean);
+CREATE TABLE orders_history (id integer PRIMARY KEY) PARTITION BY RANGE (id);
+CREATE UNLOGGED TABLE pending_orders (id integer PRIMARY KEY);
+CREATE TABLE generated_orders (id integer PRIMARY KEY, encoded integer GENERATED ALWAYS AS (id + 1) VIRTUAL);
+DDL
+
+case publication-members-and-settings valid catalog=replication <<SQL
+CREATE PUBLICATION app_changes FOR TABLE ONLY (orders) (id, reference) WHERE (pg_catalog.abs(id) > 10),
+  accounts WHERE (active AND account_key > 0)
+  WITH (publish = 'INSERT, update', publish_via_partition_root, publish_generated_columns = 'stored');
+ALTER PUBLICATION app_changes SET (publish = 'insert');
+ALTER PUBLICATION app_changes ADD TABLE orders_history (id) WHERE (id > 1);
+ALTER PUBLICATION app_changes DROP TABLE accounts;
+ALTER PUBLICATION app_changes RENAME TO app_publication;
+ALTER PUBLICATION app_publication OWNER TO CURRENT_ROLE;
+DROP PUBLICATION IF EXISTS app_publication, another_publication RESTRICT;
+SQL
+
+case publication-all-scopes valid catalog=replication <<SQL
+CREATE PUBLICATION all_data FOR ALL TABLES EXCEPT (TABLE ONLY orders, accounts, TABLE orders_history), ALL SEQUENCES;
+ALTER PUBLICATION all_data SET ALL TABLES EXCEPT (TABLE accounts);
+ALTER PUBLICATION all_data SET ALL SEQUENCES;
+CREATE PUBLICATION scopes FOR TABLES IN SCHEMA CURRENT_SCHEMA, TABLE orders;
+ALTER PUBLICATION scopes SET TABLES IN SCHEMA public, archive;
+SQL
+
+case publication-filter-boolean-literal valid catalog=replication <<SQL
+CREATE PUBLICATION app_changes FOR TABLE orders WHERE ('off');
+SQL
+
+case publication-except-parentheses syntax-error ExpectedToken <<SQL
+CREATE PUBLICATION all_data FOR ALL TABLES EXCEPT TABLE orders;
+SQL
+
+case publication-missing-table semantic-error UnknownTable catalog=replication <<SQL
+CREATE PUBLICATION app_changes FOR TABLE absent;
+SQL
+
+case publication-wrong-table-scope semantic-error UnknownColumn catalog=replication <<SQL
+CREATE PUBLICATION app_changes FOR TABLE orders WHERE (id > 0), accounts WHERE (id > 0);
+SQL
+
+case publication-unknown-column semantic-error UnknownColumn catalog=replication <<SQL
+CREATE PUBLICATION app_changes FOR TABLE accounts (id);
+SQL
+
+case publication-mutable-condition semantic-error InvalidQueryShape catalog=replication <<SQL
+CREATE PUBLICATION app_changes FOR TABLE orders WHERE (random() < 0.1);
+SQL
+
+case publication-user-routine-condition semantic-error InvalidQueryShape <<SQL
+CREATE PUBLICATION app_changes FOR TABLE orders WHERE (custom.allowed(id));
+SQL
+
+case publication-invalid-boolean-text semantic-error InvalidQueryShape catalog=replication <<SQL
+CREATE PUBLICATION app_changes FOR TABLE orders WHERE ('unknown Boolean');
+SQL
+
+case publication-subquery-condition semantic-error InvalidQueryShape catalog=replication <<SQL
+CREATE PUBLICATION app_changes FOR TABLE orders WHERE (id > (SELECT 1));
+SQL
+
+case publication-system-column semantic-error InvalidQueryShape <<SQL
+CREATE PUBLICATION app_changes FOR TABLE orders WHERE (ctid IS NOT NULL);
+SQL
+
+case publication-schema-with-column-list semantic-error InvalidQueryShape catalog=replication <<SQL
+CREATE PUBLICATION app_changes FOR TABLE orders (id), TABLES IN SCHEMA CURRENT_SCHEMA;
+SQL
+
+case publication-unlogged-table semantic-error InvalidQueryShape catalog=replication <<SQL
+CREATE PUBLICATION app_changes FOR TABLE pending_orders;
+SQL
+
+case publication-virtual-generated-column semantic-error InvalidQueryShape catalog=replication <<SQL
+CREATE PUBLICATION app_changes FOR TABLE generated_orders (encoded);
+SQL
+
+case publication-root-filter-requires-via-root semantic-error InvalidQueryShape catalog=replication <<SQL
+CREATE PUBLICATION app_changes FOR TABLE orders_history WHERE (id > 1);
+SQL
+
+case publication-cannot-exclude-partition semantic-error InvalidQueryShape catalog=replication <<SQL
+CREATE TABLE orders_history_child PARTITION OF orders_history FOR VALUES FROM (0) TO (10);
+CREATE PUBLICATION all_data FOR ALL TABLES EXCEPT (TABLE orders_history_child);
+SQL
+
+case publication-rollback-restores-identity valid <<SQL
+CREATE PUBLICATION app_changes;
+BEGIN;
+ALTER PUBLICATION app_changes RENAME TO archived_changes;
+ROLLBACK;
+ALTER PUBLICATION app_changes SET (publish = '');
+DROP PUBLICATION app_changes;
+SQL
+
+case publication-stale-name semantic-error InvalidQueryShape <<SQL
+CREATE PUBLICATION app_changes;
+ALTER PUBLICATION app_changes RENAME TO archived_changes;
+ALTER PUBLICATION app_changes OWNER TO SESSION_USER;
+SQL
+
+case publication-all-scope-incompatible-with-add semantic-error InvalidQueryShape <<SQL
+CREATE PUBLICATION all_data FOR ALL SEQUENCES;
+ALTER PUBLICATION all_data ADD TABLE orders;
+SQL

@@ -13,6 +13,7 @@
 #include "postgres_extension.hpp"
 #include "postgres_maintenance.hpp"
 #include "postgres_privileges.hpp"
+#include "postgres_publication.hpp"
 #include "postgres_role.hpp"
 #include "postgres_temporal_constraints.hpp"
 #include "postgres_partition.hpp"
@@ -590,6 +591,11 @@ public:
       m.context.environment = SemanticEnvironment::Sql;
     m.distinct = s.distinct;
     m.catalogChecked = catalog && catalog->current() && !tiDbHistoricalRead(m.context.tiDbReadContext);
+    if (s.postgresPublication) {
+      m.postgresPublication = lowerPgPublication(c, *s.postgresPublication, names, catalog,
+          [&](const auto &predicateScope) { return run(predicateScope); });
+      m.transactionEffect = TransactionEffect::TransactionalDdl;
+    }
     if (s.postgresReindex) {
       m.postgresReindex = lowerPgReindex(c, *s.postgresReindex, names, catalog);
       const auto &command = *m.postgresReindex;

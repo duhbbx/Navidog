@@ -206,6 +206,8 @@ struct NameCompletionProbe {
   bool postgresSearchPathSchema = false;
   bool postgresRoleName = false, postgresRoleDatabase = false, postgresRoleParameter = false;
   std::optional<PgReindexTarget> postgresReindexTarget = {};
+  std::optional<CatalogObjectKind> postgresPublicationObject = {};
+  bool postgresPublicationFilter = false;
   bool postgresPeriodAvailable = false, postgresPeriodColumn = false;
   bool oracleDomainIndexType = false;
   std::optional<CatalogObjectKind> privilegeCatalogObject = {};
@@ -459,6 +461,8 @@ protected:
   Statement sqliteMaintenanceStatement();
   virtual Statement vacuumStatement();
   virtual Statement postgresMaintenanceStatement();
+  virtual Statement postgresPublicationStatement();
+  const QualifiedName *postgresPublicationFilterTable_ = nullptr;
   virtual Statement copyStatement();
   virtual void createVirtualTable(DdlSyntax &);
   TriggerDefiner storedObjectDefiner();

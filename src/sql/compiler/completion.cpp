@@ -1557,7 +1557,7 @@ class Completer {
         if (q.ddl || q.transaction || q.role || q.mysqlHandler || q.mysqlSetTargets || q.mysqlLoadData ||
             q.mysqlFileOutput || q.oracleSession ||
             q.sqlServerSet || q.postgresSearchPath || q.postgresRuntimeSetting || q.postgresNotification ||
-            q.postgresRepack || q.postgresReindex || q.postgresWalWait ||
+            q.postgresRepack || q.postgresReindex || q.postgresPublication || q.postgresWalWait ||
             q.db2Schema || q.db2SetPath || q.db2SetIsolation || q.kind == StatementKind::Call) {
           if (auto error = context->observe(parsed->model, root)) {
             result.diagnostics.push_back(*error);
@@ -6749,6 +6749,40 @@ class Completer {
     return true;
   }
   void grammar() {
+    if (nameSite.postgresPublicationFilter && !parameterPrefix) {
+      expect = Expect::FixedKeywords;
+      punctuationCompletion = true;
+      if (qualifier.empty() ||
+          (qualifier.size() == 1 && key(qualifier.front()) == key(nameSite.columnAlias))) {
+        columnListTarget = std::move(nameSite.columnTable);
+        targetColumns();
+      }
+      if (!quotedPrefix && (qualifier.empty() ||
+          (qualifier.size() == 1 && key(qualifier.front()) == "pg_catalog"))) {
+        if (qualifier.empty()) keywordChoices = {"TRUE", "FALSE", "NULL", "NOT", "CASE", "CAST"};
+        const auto following = skipHorizontal(result.replacement.end);
+        const bool needsParentheses = following == source.size() || source[following] != '(';
+        for (const auto &builtin : builtinOperators(dialect)) {
+          stop();
+          if (builtin.kind != RoutineKind::Scalar || builtin.volatility != FunctionVolatility::Immutable) continue;
+          const auto name = canonicalIdentifier(dialect, builtin.name, false);
+          add(name, needsParentheses ? name + "()" : name, "immutable PostgreSQL built-in",
+              CompletionKind::Function, 120, name.size() + std::size_t(needsParentheses));
+        }
+      }
+      return;
+    }
+    if (nameSite.postgresPublicationObject && !parameterPrefix) {
+      objects(*nameSite.postgresPublicationObject);
+      if (!quotedPrefix && qualifier.empty()) keywordChoices = std::move(nameSite.keywords);
+      expect = Expect::FixedKeywords;
+      punctuationCompletion = true;
+      return;
+    }
+    if (dialect == Dialect::PostgreSQL && options.language.extension == SqlExtension::None &&
+        options.language.postgresAtLeast(10) && before.size() == 1 && qualifier.empty() && !quotedPrefix &&
+        (wordAt(before, 0, "CREATE") || wordAt(before, 0, "ALTER") || wordAt(before, 0, "DROP")))
+      add("PUBLICATION", "PUBLICATION ", "PostgreSQL replication publication", CompletionKind::Keyword, 145);
     if (nameSite.postgresReindexTarget && !parameterPrefix) {
       using Target = PgReindexTarget;
       switch (*nameSite.postgresReindexTarget) {
@@ -8577,7 +8611,8 @@ class Completer {
       {CatalogObjectKind::Index,CompletionKind::Index},{CatalogObjectKind::Sequence,CompletionKind::Sequence},
       {CatalogObjectKind::Trigger,CompletionKind::Trigger},{CatalogObjectKind::Type,CompletionKind::Type},
       {CatalogObjectKind::Synonym,CompletionKind::Synonym},{CatalogObjectKind::Package,CompletionKind::Package},
-      {CatalogObjectKind::Event,CompletionKind::Event},{CatalogObjectKind::Role,CompletionKind::Keyword}};
+      {CatalogObjectKind::Event,CompletionKind::Event},{CatalogObjectKind::Role,CompletionKind::Keyword},
+      {CatalogObjectKind::Publication,CompletionKind::Keyword}};
     auto found=kinds.find(kind);if(found==kinds.end())return;
     auto list=catalog->listObjects(qualifiedCatalogContext(),kind,options.maxCatalogEntries+1);
     result.truncated|=list.size()>options.maxCatalogEntries;

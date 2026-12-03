@@ -1318,6 +1318,42 @@ int main() {
               "REINDEX accepted a different explicit database despite a known connection context");
     }
     {
+      constexpr auto pg = Dialect::PostgreSQL;
+      ConversionOptions options;
+      options.language.postgresMajor = 19;
+      const std::string source =
+          "CREATE PUBLICATION changes FOR TABLE ONLY public.orders (id) WHERE (id > 0), "
+          "public.accounts WHERE (account_key > 2) "
+          "WITH (publish = 'insert, update', publish_generated_columns = stored); "
+          "CREATE PUBLICATION global_changes FOR ALL TABLES EXCEPT (TABLE public.orders), ALL SEQUENCES; "
+          "ALTER PUBLICATION changes RENAME TO recent_changes; ALTER PUBLICATION recent_changes OWNER TO CURRENT_USER;";
+      const auto converted = good(pg, pg, source, options);
+      require(converted.sql.find("FOR TABLE ONLY \"public\".\"orders\" (\"id\") WHERE") != std::string::npos &&
+                  converted.sql.find("ALL TABLES EXCEPT (TABLE \"public\".\"orders\"), ALL SEQUENCES") != std::string::npos &&
+                  converted.sql.find("OWNER TO CURRENT_USER") != std::string::npos,
+              "logical replication SQL regeneration lost qualifiers, scopes or ownership");
+      const auto parsed = compile(pg, converted.sql, options.language);
+      require(parsed->ok() && parsed->model.roots.size() == 4, "regenerated publication SQL failed to compile");
+      const auto &first = *parsed->model.at(parsed->model.roots.front() - 1).postgresPublication;
+      require(first.members.size() == 2 && first.members[0].filter && first.members[1].filter &&
+                  first.members[0].filter->scope != first.members[1].filter->scope,
+              "publication row filters share one model scope");
+      const auto &firstScope = parsed->model.at(first.members[0].filter->scope - 1);
+      const auto &secondScope = parsed->model.at(first.members[1].filter->scope - 1);
+      require(firstScope.tables.size() == 1 && firstScope.tables.front().name.back() == "orders" &&
+                  secondScope.tables.size() == 1 && secondScope.tables.front().name.back() == "accounts",
+              "publication row filters were bound against the wrong relations");
+      bad(pg, Dialect::MySQL, source, options);
+      options.targetLanguage = options.language;
+      options.targetLanguage->postgresMajor = 18;
+      bad(pg, pg, source, options);
+      auto old = options.language;
+      old.postgresMajor = 14;
+      require(compile(pg, "CREATE PUBLICATION changes FOR TABLE orders;", old)->ok() &&
+                  !compile(pg, "CREATE PUBLICATION changes FOR TABLE orders WHERE (id = 1);", old)->ok(),
+              "PostgreSQL publication row filters were accepted before version 15");
+    }
+    {
       constexpr auto tsql = Dialect::SQLServer;
       ConversionOptions options;
       options.language.sqlServerMajor = 16;

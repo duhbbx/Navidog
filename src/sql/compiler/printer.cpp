@@ -4172,6 +4172,7 @@ class Printer {
   void sqlServerPermission(const ModelStatement &);
   void postgresRepack(const ModelStatement &);
   void postgresReindex(const ModelStatement &);
+  void postgresPublication(const ModelStatement &);
   void postgresPartitionBounds(const ModelStatement &, const PgPartitionBounds &);
   void oraclePartition(const ModelStatement &, const BasicOraclePartitionSpec<std::string> &);
   void oraclePartitionValues(const ModelStatement &, const std::vector<std::vector<OraclePartitionBound>> &, bool grouped);
@@ -4719,6 +4720,9 @@ public:
       break;
     case StatementKind::PostgresReindex:
       postgresReindex(q);
+      break;
+    case StatementKind::PostgresPublication:
+      postgresPublication(q);
       break;
     case StatementKind::PostgresRepack:
       postgresRepack(q);
@@ -6726,6 +6730,97 @@ void Printer::postgresReindex(const ModelStatement &q) {
   if (!command.name.empty()) {
     put(" ");
     name(command.name);
+  }
+}
+void Printer::postgresPublication(const ModelStatement &q) {
+  using Action = PgPublicationAction;
+  using Kind = PgPublicationMemberKind;
+  if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !q.postgresPublication)
+    fail("publication SQL requires native PostgreSQL logical replication");
+  const auto &command = *q.postgresPublication;
+  if (command.names.empty()) fail("publication statement has no name");
+  const auto action = command.action;
+  const bool create = action == Action::Create, drop = action == Action::Drop;
+  put(create ? "CREATE PUBLICATION " : drop ? "DROP PUBLICATION " : "ALTER PUBLICATION ");
+  if (command.ifExists) put("IF EXISTS ");
+  separated(command.names, [&](const auto &value) { identifier(value); });
+  if (drop) {
+    if (command.dropBehavior == DropBehavior::Cascade) put(" CASCADE");
+    else if (command.dropBehavior == DropBehavior::Restrict) put(" RESTRICT");
+    return;
+  }
+  const auto members = [&](const auto &list) {
+    std::optional<bool> tables;
+    for (const auto &member : list) {
+      const bool isTable = member.kind == Kind::Table;
+      if (tables) put(", ");
+      if (!tables || *tables != isTable) put(isTable ? "TABLE " : "TABLES IN SCHEMA ");
+      tables = isTable;
+      if (member.kind == Kind::CurrentSchema) put("CURRENT_SCHEMA");
+      else {
+        if (member.inheritance == TableInheritance::Only) put("ONLY ");
+        name(member.name);
+        if (member.inheritance == TableInheritance::IncludeDescendants) put("*");
+        if (!member.columns.empty()) {
+          put(" (");
+          separated(member.columns, [&](const auto &column) { identifier(column); });
+          put(")");
+        }
+        if (member.filter) {
+          put(" WHERE (");
+          expr(program.at(member.filter->scope - 1), member.filter->expression, ExpressionRoot::Delimited);
+          put(")");
+        }
+      }
+    }
+  };
+  if (action == Action::Owner) {
+    put(" OWNER TO ");
+    if (!command.owner) fail("publication owner is missing");
+    if (command.owner->name) identifier(*command.owner->name);
+    else put(postgresRoleReferenceName(command.owner->kind));
+  } else if (action == Action::Rename) {
+    if (!command.rename) fail("publication replacement name is missing");
+    put(" RENAME TO ");
+    identifier(*command.rename);
+  } else if (!command.members.empty() || command.allTables || command.allSequences) {
+    put(" ");
+    put(create ? "FOR" : pgPublicationActionName(action));
+    put(" ");
+    if (command.allTables) {
+      put("ALL TABLES");
+      if (!command.exclusions.empty()) {
+        put(" EXCEPT (");
+        members(command.exclusions);
+        put(")");
+      }
+    }
+    if (command.allSequences) put(command.allTables ? ", ALL SEQUENCES" : "ALL SEQUENCES");
+    if (!command.members.empty()) members(command.members);
+  }
+  if (command.options) {
+    put(create ? " WITH (" : " SET (");
+    const auto &options = *command.options;
+    bool hasOption = false;
+    const auto option = [&](std::string_view name) {
+      if (hasOption) put(", ");
+      put(name);
+      put(" = ");
+      hasOption = true;
+    };
+    if (options.publish) {
+      option("publish");
+      literal(pgPublicationOperationsText(*options.publish));
+    }
+    if (options.viaPartitionRoot) {
+      option("publish_via_partition_root");
+      put(*options.viaPartitionRoot ? "TRUE" : "FALSE");
+    }
+    if (options.generatedColumns) {
+      option("publish_generated_columns");
+      literal(*options.generatedColumns == PgPublicationGeneratedColumns::Stored ? "stored" : "none");
+    }
+    put(")");
   }
 }
 void Printer::postgresRepack(const ModelStatement &q) {

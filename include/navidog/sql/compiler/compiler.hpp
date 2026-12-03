@@ -898,7 +898,7 @@ enum class StatementKind {
   SqlServerDeclareScalar,
   SqlServerAssignScalar,
   PostgresRole,
-  OracleSynonym, MySqlAccount, MySqlReplication, OracleStorage, PostgresReindex
+  OracleSynonym, MySqlAccount, MySqlReplication, OracleStorage, PostgresReindex, PostgresPublication
 };
 
 enum class SqlServerSetOption {
@@ -2285,6 +2285,47 @@ template<class Name> struct BasicPgRoleReference {
   std::optional<Name> name;
   SourceRange origin;
 };
+enum class PgPublicationAction { Create, Add, SetMembers, Remove, SetOptions, Owner, Rename, Drop };
+enum class PgPublicationMemberKind { Table, Schema, CurrentSchema };
+enum class PgPublicationGeneratedColumns { None, Stored };
+struct PgPublicationOperations {
+  bool insert = false, update = false, remove = false, truncate = false;
+};
+struct PgPublicationOptions {
+  std::optional<PgPublicationOperations> publish;
+  std::optional<bool> viaPartitionRoot;
+  std::optional<PgPublicationGeneratedColumns> generatedColumns;
+};
+std::string_view pgPublicationActionName(PgPublicationAction);
+std::string pgPublicationOperationsText(const PgPublicationOperations &);
+struct ModelPgPublicationPredicate {
+  QueryId scope = 0;
+  ExprId expression = 0;
+};
+template<class Name, class Qualified, class Predicate> struct BasicPgPublication {
+  struct Member {
+    PgPublicationMemberKind kind = PgPublicationMemberKind::Table;
+    Qualified name;
+    std::vector<Name> columns;
+    SourceRange origin, nameOrigin;
+    std::vector<SourceRange> columnOrigins;
+    std::optional<Predicate> filter;
+    TableInheritance inheritance = TableInheritance::Default;
+  };
+  PgPublicationAction action = PgPublicationAction::Create;
+  std::vector<Name> names;
+  std::vector<SourceRange> nameOrigins;
+  std::vector<Member> members, exclusions;
+  bool allTables = false, allSequences = false;
+  std::optional<PgPublicationOptions> options;
+  std::optional<BasicPgRoleReference<Name>> owner;
+  std::optional<Name> rename;
+  bool ifExists = false;
+  DropBehavior dropBehavior = DropBehavior::Default;
+  SourceRange origin;
+};
+using PgPublicationSyntax = BasicPgPublication<NamePart, QualifiedName, ExprId>;
+using ModelPgPublication = BasicPgPublication<std::string, std::vector<std::string>, ModelPgPublicationPredicate>;
 enum class PgRoleAction { Create, Alter, Rename, Drop, Configure, AddMembers, DropMembers };
 enum class PgRoleSpelling { Role, User, Group };
 enum class PgRoleAttribute { Superuser, CreateDb, CreateRole, Inherit, Login, Replication, BypassRls };
@@ -2705,6 +2746,7 @@ struct Statement {
   std::shared_ptr<const PgWalWait> postgresWalWait = {};
   std::shared_ptr<const PgRepackSyntax> postgresRepack = {};
   std::shared_ptr<const PgReindexSyntax> postgresReindex = {};
+  std::shared_ptr<const PgPublicationSyntax> postgresPublication = {};
   std::shared_ptr<const BasicPgPrivilegeChange<NamePart, QualifiedName>> postgresPrivilege = {};
   std::shared_ptr<const BasicOraclePrivilegeChange<NamePart, QualifiedName>> oraclePrivilege = {};
   std::shared_ptr<const BasicMySqlPrivilegeChange<NamePart, QualifiedName>> mySqlPrivilege = {};
@@ -2860,6 +2902,7 @@ struct TableDefinition {
   std::size_t postgresPartitionArity = 0;
   std::shared_ptr<const std::vector<PostgresTemporalKeyDefinition>> postgresTemporalKeys = {};
   bool postgresTemporalKeysComplete = false;
+  std::optional<bool> postgresUnlogged, postgresPartitionChild;
 };
 struct ProceduralRecordField {
   std::shared_ptr<const TableDefinition> owner, nested;
@@ -2947,7 +2990,9 @@ bool oraclePackagedRoutineMatches(const NameResolutionContext &, const RoutineDe
 // Positive, bounded symbol enumeration; separate from DDL grammar kinds and
 // negative existence proofs. Entries do not imply a live server connection.
 enum class CatalogObjectKind { Database, Schema, Table, View, MaterializedView,
-  Index, Sequence, Trigger, Function, Procedure, Type, Synonym, Package, Event, Statistic, Role, MySqlAccount };
+  Index, Sequence, Trigger, Function, Procedure, Type, Synonym, Package, Event, Statistic, Role, MySqlAccount,
+  Publication };
+enum class PgPublicationScope { Empty, Explicit, AllTables, AllSequences, AllTablesAndSequences };
 struct OracleSynonymReference {
   std::vector<std::string> target;
   bool remote = false;
@@ -2957,6 +3002,7 @@ struct CatalogObjectDefinition {
   std::string database,schema,name,parent,detail;
   std::vector<std::string> indexKeys = {};
   std::shared_ptr<const OracleSynonymReference> oracleSynonym = {};
+  std::optional<PgPublicationScope> postgresPublicationScope = {};
 };
 // Providers receive dialect-normalized names. Database-specific catalogue
 // matching (e.g. MySQL lower_case_table_names) belongs to the snapshot
@@ -3259,6 +3305,7 @@ struct ModelStatement {
   std::shared_ptr<const PgWalWait> postgresWalWait = {};
   std::shared_ptr<const ModelPgRepack> postgresRepack = {};
   std::shared_ptr<const ModelPgReindex> postgresReindex = {};
+  std::shared_ptr<const ModelPgPublication> postgresPublication = {};
   std::shared_ptr<const BasicPgPrivilegeChange<std::string, std::vector<std::string>>> postgresPrivilege = {};
   std::shared_ptr<const BasicOraclePrivilegeChange<std::string, std::vector<std::string>>> oraclePrivilege = {};
   std::shared_ptr<const BasicMySqlPrivilegeChange<std::string, std::vector<std::string>>> mySqlPrivilege = {};

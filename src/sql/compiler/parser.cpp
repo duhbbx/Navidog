@@ -1073,6 +1073,10 @@ ExprId Parser::mySqlLiteral(std::string introducer) {
   return node(std::move(value));
 }
 ExprId Parser::primary() {
+  if (postgresPublicationFilterTable_ && completionNameAhead()) {
+    noteTableColumn(*postgresPublicationFilterTable_);
+    nameCompletionProbe_->postgresPublicationFilter = true;
+  }
   if (const auto *index = mysqlExpressionIndex_ ? mysqlExpressionIndex_ : tiDbPartialIndex_;
       index && completionNameAhead()) {
     const auto &owner = *index;

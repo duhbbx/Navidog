@@ -1651,6 +1651,58 @@ void postgresSearchPathJson(std::ostream &out, const PgSearchPath *setting) {
   }
   out << "]}";
 }
+template<class Spec, class WriteNames, class WriteFilter>
+void postgresPublicationJson(std::ostream &out, const std::shared_ptr<const Spec> &command,
+                             WriteNames writeNames, WriteFilter writeFilter) {
+  if (!command) return;
+  using Names = std::decay_t<decltype(command->names)>;
+  out << ",\"postgresPublication\":{\"action\":" << json(pgPublicationActionName(command->action)) << ",\"names\":";
+  writeNames(command->names);
+  out << ",\"allTables\":" << (command->allTables ? "true" : "false")
+      << ",\"allSequences\":" << (command->allSequences ? "true" : "false")
+      << ",\"ifExists\":" << (command->ifExists ? "true" : "false");
+  if (command->rename) {
+    out << ",\"rename\":";
+    writeNames(Names{*command->rename});
+  }
+  if (command->owner) {
+    out << ",\"owner\":";
+    if (command->owner->name) writeNames(Names{*command->owner->name});
+    else out << json(postgresRoleReferenceName(command->owner->kind));
+  }
+  if (command->options) {
+    const auto &options = *command->options;
+    if (options.publish) out << ",\"publish\":" << json(pgPublicationOperationsText(*options.publish));
+    if (options.viaPartitionRoot)
+      out << ",\"viaPartitionRoot\":" << (*options.viaPartitionRoot ? "true" : "false");
+    if (options.generatedColumns)
+      out << ",\"generatedColumns\":" << json(*options.generatedColumns == PgPublicationGeneratedColumns::Stored ? "stored" : "none");
+  }
+  const auto members = [&](std::string_view key, const auto &list) {
+    out << ',' << json(key) << ":[";
+    bool comma = false;
+    for (const auto &member : list) {
+      if (comma) out << ',';
+      comma = true;
+      const auto kind = member.kind == PgPublicationMemberKind::Table ? "table" :
+          member.kind == PgPublicationMemberKind::Schema ? "schema" : "current schema";
+      out << "{\"kind\":" << json(kind) << ",\"name\":";
+      writeNames(member.name);
+      out << ",\"range\":";
+      range(out, member.origin);
+      out << ",\"columns\":";
+      writeNames(member.columns);
+      if (member.inheritance != TableInheritance::Default)
+        out << ",\"inheritance\":" << json(member.inheritance == TableInheritance::Only ? "only" : "descendants");
+      if (member.filter) writeFilter(*member.filter);
+      out << '}';
+    }
+    out << ']';
+  };
+  members("members", command->members);
+  members("exclusions", command->exclusions);
+  out << '}';
+}
 template<class Spec, class WriteNames>
 void postgresReindexJson(std::ostream &out, const std::shared_ptr<const Spec> &index, WriteNames writeNames) {
   if (!index) return;
@@ -2921,6 +2973,9 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   oracleStorageJson(out, s.oracleStorage, [&](const auto &n) { out << json(c.ast.identifier(n.identifier)); });
   postgresNotificationJson(out, s.postgresNotification, [&](const auto &part) { namePartJson(out, c, part); });
   postgresReindexJson(out, s.postgresReindex, [&](const auto &n) { names(out, c, n); });
+  postgresPublicationJson(out, s.postgresPublication,
+      [&](const auto &n) { names(out, c, n); },
+      [&](ExprId filter) { out << ",\"filterExpression\":" << filter; });
   postgresRepackJson(out, s.postgresRepack, [&](const auto &n) { names(out, c, n); });
   postgresWalWaitJson(out, s.postgresWalWait);
   postgresExtensionJson(out, c, s.postgresExtension, [&](const auto &n) { names(out, c, n); });
@@ -3236,6 +3291,10 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     oracleStorageJson(out, m.oracleStorage, [&](const auto &n) { out << json(n); });
     postgresNotificationJson(out, m.postgresNotification, [&](const auto &part) { out << json(part); });
     postgresReindexJson(out, m.postgresReindex, [&](const auto &n) { strings(out, n); });
+    postgresPublicationJson(out, m.postgresPublication, [&](const auto &n) { strings(out, n); },
+        [&](const ModelPgPublicationPredicate &filter) {
+          out << ",\"filterScope\":" << filter.scope << ",\"filterExpression\":" << filter.expression;
+        });
     postgresRepackJson(out, m.postgresRepack, [&](const auto &n) { strings(out, n); });
     postgresWalWaitJson(out, m.postgresWalWait);
     postgresExtensionJson(out, c, m.postgresExtension, [&](const auto &n) { strings(out, n); });
