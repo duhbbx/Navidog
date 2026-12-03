@@ -29,6 +29,7 @@
 #include "navidog/sql/compiler/script_context.hpp"
 #include "navidog/metadata_cache.hpp"
 #include "navidog/source_design.hpp"
+#include "navidog/object_management.hpp"
 #include "navidog/debugger.hpp"
 #include "navidog/mysql_accounts.hpp"
 #include "navidog/table_design.hpp"
@@ -2177,6 +2178,77 @@ private slots:
         c=compile(Dialect::MySQL,"CALL metadata_proc(1,@out)",{},&catalog,context);QVERIFY2(c->ok(),c->diagnostics.empty()?"missing diagnostic":c->diagnostics[0].message.c_str());c=compile(Dialect::MySQL,"CALL metadata_proc(1)",{},&catalog,context);QVERIFY(!c->ok());
         run("DROP PROCEDURE metadata_proc");run("DROP FUNCTION metadata_calc");run("DROP TABLE metadata_mysql_owned");
     }catch(const std::exception& e){QFAIL(e.what());}}
+    void triggerDesignerRoundtripKeepsOrderAndRestoresOnFailure() {
+        using namespace navidog;
+        try {
+            auto db=connectDatabase(p_);auto token=cancellation();
+            const auto run=[&](const QString& sql){auto r=db->executeDefinition(sql,{},token);if(!r.error.isEmpty())throw std::runtime_error(r.error.toStdString());return r;};
+            run("CREATE TABLE trigger_designer_owned(id INT PRIMARY KEY, qty INT)");
+            CatalogNode database;database.kind="database";database.database=database.name=p_.database;
+            const auto folders=loadCatalog(*db,p_,database,token);
+            QVERIFY(std::any_of(folders.nodes.begin(),folders.nodes.end(),[](const auto& n){return n.kind=="triggers" && n.object.isEmpty();}));
+            CatalogNode trigger;trigger.kind="trigger";trigger.name=trigger.object="designer_first_owned";
+            trigger.database=p_.database;trigger.key="trigger_designer_owned";
+            const auto sql="CREATE TRIGGER `"+trigger.object+"` BEFORE INSERT ON trigger_designer_owned FOR EACH ROW SET NEW.qty=NEW.qty*10+1";
+            auto saved=applySourceChanges(p_,{},trigger,sql,false,token);
+            QVERIFY2(saved.applied,qPrintable(saved.error));QVERIFY2(saved.refreshError.isEmpty(),qPrintable(saved.refreshError));
+            run("CREATE TRIGGER designer_second_owned BEFORE INSERT ON trigger_designer_owned FOR EACH ROW SET NEW.qty=NEW.qty*10+2");
+            auto baseline=readSourceDefinition(*db,p_,trigger,token);
+            QCOMPARE(baseline.creationContext["next"].toString(),QString("designer_second_owned"));
+            const auto originalOrder=baseline.creationContext["order"];
+            auto modified=baseline.sql;modified.replace("*10+1","*10+3");
+            QVERIFY(modified!=baseline.sql);
+            saved=applySourceChanges(p_,baseline,trigger,modified,false,token);
+            QVERIFY2(saved.applied,qPrintable(saved.error));QVERIFY2(saved.refreshError.isEmpty(),qPrintable(saved.refreshError));
+            QCOMPARE(saved.definition.creationContext["order"],originalOrder);
+            QCOMPARE(saved.definition.sqlMode,baseline.sqlMode);
+            run("INSERT INTO trigger_designer_owned VALUES(1,0)");
+            QCOMPARE(run("SELECT qty FROM trigger_designer_owned WHERE id=1").rows[0][0].toInt(),32);
+            baseline=saved.definition;
+            auto broken=baseline.sql;broken.replace("NEW.qty*10+3","NEW.missing_column*10+9");
+            saved=applySourceChanges(p_,baseline,trigger,broken,false,token);
+            QVERIFY(!saved.applied);QVERIFY2(saved.restored,qPrintable(saved.error+saved.warning));QVERIFY(!saved.partial);
+            const auto restored=readSourceDefinition(*db,p_,trigger,token);
+            QCOMPARE(restored.sql,baseline.sql);QCOMPARE(restored.creationContext,baseline.creationContext);
+            run("INSERT INTO trigger_designer_owned VALUES(2,0)");
+            QCOMPARE(run("SELECT qty FROM trigger_designer_owned WHERE id=2").rows[0][0].toInt(),32);
+            // Both navigation locations carry the trigger name and owning table.
+            CatalogNode folder=database;folder.kind="triggers";
+            auto listed=loadCatalog(*db,p_,folder,token);
+            auto entry=std::find_if(listed.nodes.begin(),listed.nodes.end(),[&](const auto& n){return n.name==trigger.name;});
+            QVERIFY(entry!=listed.nodes.end());QCOMPARE(entry->object,trigger.object);QCOMPARE(entry->key,trigger.key);
+            folder.object=trigger.key;listed=loadCatalog(*db,p_,folder,token);QCOMPARE(listed.nodes.size(),2);
+            const auto details=readCatalogObjectDetails(*db,p_,trigger,token);
+            QVERIFY2(details.error.isEmpty(),qPrintable(details.error));QCOMPARE(details.sql,baseline.sql);
+            run("CREATE TRIGGER designer_third_owned BEFORE INSERT ON trigger_designer_owned FOR EACH ROW SET NEW.qty=NEW.qty*10+4");
+            saved=applySourceChanges(p_,baseline,trigger,modified,false,token);
+            QVERIFY(!saved.applied);QVERIFY(!saved.restored);QVERIFY(saved.error.contains("其他会话"));
+            auto dropped=changeCatalogObject(p_,trigger,CatalogObjectChange::Drop,token);
+            QVERIFY2(dropped.applied,qPrintable(dropped.error));
+            QCOMPARE(run("SELECT count(*) FROM information_schema.triggers WHERE trigger_schema='navidog_owned' AND event_object_table='trigger_designer_owned'").rows[0][0].toInt(),2);
+            run("DROP TABLE trigger_designer_owned");
+            // Editing through a UTF-8 profile must preserve an existing trigger's
+            // original client encoding and SQL mode, including literal semantics.
+            run("CREATE TABLE trigger_encoding_owned(id INT PRIMARY KEY, qty INT)");
+            auto latin=p_;latin.advanced.charset="latin1";auto latinDb=connectDatabase(latin);
+            auto mode=latinDb->executeDefinition("SET SESSION sql_mode='PIPES_AS_CONCAT,NO_BACKSLASH_ESCAPES'",{},token);
+            QVERIFY2(mode.error.isEmpty(),qPrintable(mode.error));
+            auto created=latinDb->executeDefinition("CREATE TRIGGER designer_latin_owned BEFORE INSERT ON trigger_encoding_owned FOR EACH ROW SET NEW.qty=LENGTH('é' || 'a')",{},token);
+            QVERIFY2(created.error.isEmpty(),qPrintable(created.error));latinDb.reset();
+            trigger.name=trigger.object="designer_latin_owned";trigger.key="trigger_encoding_owned";
+            baseline=readSourceDefinition(*db,p_,trigger,token);
+            QCOMPARE(baseline.creationContext["charset"].toString(),QString("latin1"));
+            modified=baseline.sql;modified.replace("LENGTH('é' || 'a')","LENGTH('é' || 'a')+1");
+            QVERIFY(modified!=baseline.sql);
+            saved=applySourceChanges(p_,baseline,trigger,modified,false,token);
+            QVERIFY2(saved.applied,qPrintable(saved.error));QVERIFY2(saved.refreshError.isEmpty(),qPrintable(saved.refreshError));
+            QCOMPARE(saved.definition.sqlMode,baseline.sqlMode);
+            QCOMPARE(saved.definition.creationContext,baseline.creationContext);
+            run("INSERT INTO trigger_encoding_owned VALUES(1,0)");
+            QCOMPARE(run("SELECT qty FROM trigger_encoding_owned").rows[0][0].toInt(),3);
+            run("DROP TABLE trigger_encoding_owned");
+        }catch(const std::exception& e){QFAIL(e.what());}
+    }
     void triggerDefinitionsAndRowScopesMatchOwnedMysql(){try{
         using namespace navidog;
         using namespace navidog::sql::compiler;

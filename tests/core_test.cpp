@@ -28,6 +28,7 @@
 #include "navidog/data_edit.hpp"
 #include "navidog/result_export.hpp"
 #include "navidog/source_design.hpp"
+#include "navidog/mysql_trigger_design.hpp"
 #include "navidog/statement_templates.hpp"
 #include "navidog/script_document.hpp"
 #include "navidog/query_plan.hpp"
@@ -2798,6 +2799,53 @@ private slots:
         result=createNamespace(p,d,cancellation());QVERIFY(!result.error.isEmpty());QVERIFY(!result.applied);QVERIFY(file.open(QIODevice::ReadOnly));QCOMPARE(file.readAll(),before);file.close();
         d.filePath=dir.filePath("cancelled.sqlite");auto cancel=cancellation();cancel->store(true);result=createNamespace(p,d,cancel);QVERIFY(result.cancelled);QVERIFY(!QFile::exists(d.filePath));
         p.readOnly=true;result=createNamespace(p,d,cancellation());QVERIFY(!result.error.isEmpty());QVERIFY(!QFile::exists(d.filePath));
+    }
+    void mysqlAndMariaDbTriggersHaveSourceMenusAndKeepOrdering() {
+        using namespace navidog;
+        for (auto kind : {DatabaseKind::MySQL, DatabaseKind::MariaDB}) {
+            ConnectionProfile profile; profile.driver=kind; profile.database="owned.db";
+            CatalogNode trigger; trigger.kind="trigger"; trigger.database=profile.database;
+            trigger.name=trigger.object="audit`insert"; trigger.key="owned.table";
+            QVERIFY(supportsSourceDesign(kind,"trigger"));
+            QCOMPARE(definitionSql(profile,trigger),QString("SHOW CREATE TRIGGER `owned.db`.`audit``insert`;"));
+            QCOMPARE(sourceDropSql(profile,trigger),QString("DROP TRIGGER `owned.db`.`audit``insert`"));
+            const auto actions=nodeActions("trigger",true,kind);
+            for(auto action:{NodeAction::EditSource,NodeAction::NewSource,NodeAction::DropSource,
+                             NodeAction::Definition,NodeAction::ObjectProperties,NodeAction::Refresh})
+                QVERIFY(actions.contains(action));
+            for(auto action:{NodeAction::CallSource,NodeAction::DebugSource,NodeAction::EnableTableChild,
+                             NodeAction::DisableTableChild,NodeAction::EditConnection})
+                QVERIFY(!actions.contains(action));
+            QVERIFY(nodeActions("triggers",true,kind).contains(NodeAction::NewSource));
+            const auto draft=sourceTemplate(profile,trigger);
+            QVERIFY(draft.contains("BEFORE INSERT ON `owned.db`.`owned.table`"));
+            auto renamed=trigger;renamed.object="new_name";
+            const auto rewritten=rewriteSourceTarget(draft,profile,renamed);
+            QVERIFY(rewritten.contains("TRIGGER `owned.db`.`new_name`"));
+            QVERIFY(rewritten.contains("ON `owned.db`.`owned.table`"));
+            const QJsonObject context{{"table","owned.table"},{"timing","BEFORE"},{"event","INSERT"},
+                                      {"next","next`trigger"},{"previous","previous_trigger"}};
+            auto ordered=mysqlTriggerRecreateSql(draft,profile,context);
+            QVERIFY(ordered.contains("FOR EACH ROW PRECEDES `next``trigger`"));
+            auto explicitOrder=draft;explicitOrder.replace("FOR EACH ROW","FOR EACH ROW FOLLOWS `previous_trigger`");
+            QCOMPARE(mysqlTriggerRecreateSql(explicitOrder,profile,context),explicitOrder);
+            auto otherEvent=draft;otherEvent.replace("BEFORE INSERT","AFTER UPDATE");
+            QCOMPARE(mysqlTriggerRecreateSql(otherEvent,profile,context),otherEvent);
+            auto otherTable=draft;otherTable.replace("`owned.table`","`other.table`");
+            QCOMPARE(mysqlTriggerRecreateSql(otherTable,profile,context),otherTable);
+            auto mixedCase=draft;mixedCase.replace("`owned.table`","`OWNED.TABLE`");
+            auto insensitive=context;insensitive["caseInsensitive"]=true;
+            QVERIFY(mysqlTriggerRecreateSql(mixedCase,profile,insensitive).contains("PRECEDES `next``trigger`"));
+            QCOMPARE(mysqlTriggerRecreateSql(mixedCase,profile,context),mixedCase);
+            auto last=context;last["next"]=QString{};
+            QVERIFY(mysqlTriggerRecreateSql(draft,profile,last).contains("FOLLOWS `previous_trigger`"));
+            auto readOnly=profile;readOnly.readOnly=true;
+            QVERIFY(!applySourceChanges(readOnly,{},trigger,draft,false,cancellation()).error.isEmpty());
+            SourceDefinition definition;definition.node=trigger;
+            QVERIFY_EXCEPTION_THROWN(sourceCallSql(profile,definition),std::runtime_error);
+        }
+        QVERIFY(!supportsSourceDesign(DatabaseKind::TiDB,"trigger"));
+        QVERIFY(nodeActions("trigger",true,DatabaseKind::SQLite).contains(NodeAction::EditTableChild));
     }
     void contextActionsRespectNodeMeaning() {
         using A=navidog::NodeAction;

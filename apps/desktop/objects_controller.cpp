@@ -69,7 +69,7 @@ void MainWindow::openObjects(QTreeWidgetItem *item, bool activate) {
   if (!item)
     return;
   auto node = item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>();
-  if (!QStringList{"tables", "tableGroup", "views", "materializedViews", "functions", "procedures"}
+  if (!QStringList{"tables", "tableGroup", "views", "materializedViews", "functions", "procedures", "triggers"}
            .contains(node.kind))
     return;
   const auto id = item->data(0, Qt::UserRole).toString();

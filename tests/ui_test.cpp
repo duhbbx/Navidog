@@ -2006,6 +2006,87 @@ private slots:
             QVERIFY2(target==widget || widget->isAncestorOf(target),qPrintable(QString("%1 hit %2 (%3)").arg(widget->objectName(),target?target->objectName():"null",target?target->metaObject()->className():"null")));
         }
     }
+    void mysqlAndMariaDbTriggerNavigationMenusCreateDrafts() {
+        using namespace navidog;
+        for(auto driver:{DatabaseKind::MySQL,DatabaseKind::MariaDB}) {
+            QTemporaryDir own;
+            ConnectionProfile profile;profile.id="owned-trigger-menu";profile.name="Owned trigger menu";
+            profile.driver=driver;profile.database="owned";profile.host="127.0.0.1";
+            ProfileStore store(localStorePath(own.path()));store.save({profile});
+            MainWindow window(own.path());window.resize(1200,800);window.show();
+            auto* tree=window.findChild<QTreeWidget*>("connectionTree");QVERIFY(tree);
+            auto* root=tree->topLevelItem(0);QVERIFY(root);
+            // Synthetic catalog nodes exercise menu routing without a live server.
+            CatalogNode folder;folder.kind="triggers";folder.name="触发器";folder.database="owned";
+            folder.object="owned_table";folder.expandable=false;
+            auto* item=new QTreeWidgetItem(root,{folder.name});item->setData(0,Qt::UserRole,profile.id);
+            item->setData(0,Qt::UserRole+2,QVariant::fromValue(folder));
+            {QSignalBlocker block(tree);root->setExpanded(true);}
+            tree->setCurrentItem(item);
+            bool created=false;
+            QTimer::singleShot(20,&window,[&]{
+                auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;
+                for(auto* action:menu->actions())if(action->text()=="新建触发器…"){
+                    QVERIFY(action->isEnabled());created=true;action->trigger();break;
+                }
+                menu->close();
+            });
+            QMetaObject::invokeMethod(tree,"customContextMenuRequested",Qt::DirectConnection,
+                                      Q_ARG(QPoint,tree->visualItemRect(item).center()));
+            QVERIFY(created);
+            auto* pane=window.findChild<SourcePane*>("sourceDesigner");QVERIFY(pane);
+            QVERIFY(pane->editor->toPlainText().contains("ON `owned`.`owned_table`"));
+            QVERIFY(pane->run->isHidden());QVERIFY(!pane->debugger);
+            CatalogNode trigger;trigger.kind="trigger";trigger.name=trigger.object="audit_owned";
+            trigger.database="owned";trigger.key="owned_table";trigger.expandable=false;
+            item->setData(0,Qt::UserRole+2,QVariant::fromValue(trigger));
+            QSet<QString> labels;
+            QTimer::singleShot(20,&window,[&]{
+                if(auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget())){
+                    for(auto* action:menu->actions())labels.insert(action->text());menu->close();
+                }
+            });
+            QMetaObject::invokeMethod(tree,"customContextMenuRequested",Qt::DirectConnection,
+                                      Q_ARG(QPoint,tree->visualItemRect(item).center()));
+            for(const auto& expected:{"设计 / 编辑定义…","删除触发器…","复制名称","刷新"})
+                QVERIFY2(labels.contains(expected),expected);
+            QVERIFY(!labels.contains("启用触发器…"));QVERIFY(!labels.contains("生成调用 SQL"));
+            window.close();
+        }
+    }
+    void mysqlAndMariaDbTriggerEditorAndObjectBrowser() {
+        using namespace navidog;
+        for(auto driver:{DatabaseKind::MySQL,DatabaseKind::MariaDB}) {
+            ConnectionProfile profile;profile.id="owned-trigger-ui";profile.name="Owned trigger UI";
+            profile.driver=driver;profile.database="owned";
+            CatalogNode trigger;trigger.kind="trigger";trigger.name=trigger.object="new_trigger";
+            trigger.database="owned";trigger.key="owned_table";
+            SourcePane draft(profile,trigger,false);draft.resize(1100,700);draft.show();
+            QVERIFY(draft.editor->toPlainText().contains("ON `owned`.`owned_table`"));
+            QVERIFY(draft.run->isHidden());QVERIFY(draft.debug->isHidden());
+            QVERIFY(draft.save->isEnabled());
+            draft.name->setText("audit_insert");
+            QVERIFY(draft.editor->toPlainText().contains("TRIGGER `owned`.`audit_insert`"));
+            QVERIFY(draft.editor->toPlainText().contains("ON `owned`.`owned_table`"));
+            auto definition=draft.baseline;definition.node=draft.desiredNode();definition.exists=true;
+            definition.sql=draft.editor->toPlainText();
+            definition.creationContext={{"table","owned_table"},{"next","another_trigger"},{"charset","utf8mb4"}};
+            draft.acceptDefinition(definition);QVERIFY(!draft.dirty());
+            draft.editor->appendPlainText("-- local draft");
+            SourcePane restored(profile,trigger,true);restored.restoreState(draft.sessionState());
+            QCOMPARE(restored.baseline.creationContext,definition.creationContext);QVERIFY(restored.dirty());
+            auto readonly=profile;readonly.readOnly=true;
+            SourcePane readOnlyPane(readonly,trigger,true);readOnlyPane.acceptDefinition(definition);
+            readOnlyPane.editor->appendPlainText("-- unsaved");QVERIFY(!readOnlyPane.save->isEnabled());
+            CatalogNode folder;folder.kind="triggers";folder.name="触发器";folder.database="owned";
+            ObjectsPane browser;browser.setContext(profile,folder);browser.setNodes({definition.node},true);
+            auto* list=browser.findChild<QTableView*>("objectList");
+            QVERIFY(list);list->setCurrentIndex(list->model()->index(0,0));
+            QCOMPARE(browser.findChild<QToolButton*>("newBrowserObject")->text(),QString("新建触发器"));
+            QVERIFY(browser.findChild<QToolButton*>("designBrowserObject")->isEnabled());
+            QVERIFY(browser.findChild<QToolButton*>("deleteBrowserObject")->isEnabled());
+        }
+    }
     void sourceDesignerOffersLocalFormatting() {
         navidog::ConnectionProfile profile;profile.driver=navidog::DatabaseKind::PostgreSQL;profile.id="format-test";
         navidog::CatalogNode node;node.kind="function";node.object="f";

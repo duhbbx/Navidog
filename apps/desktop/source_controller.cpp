@@ -82,7 +82,7 @@ void MainWindow::openSource(QTreeWidgetItem* item, bool existing) {
     if (!item) return;
     auto node = item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>();
     if (!existing && (node.kind == "views" || node.kind == "materializedViews" ||
-                      node.kind == "functions" || node.kind == "procedures"))
+                      node.kind == "functions" || node.kind == "procedures" || node.kind == "triggers"))
         node.kind.chop(1);
     openSource(item->data(0, Qt::UserRole).toString(), std::move(node), existing);
 }
@@ -108,11 +108,12 @@ void MainWindow::openSource(const QString& id, navidog::CatalogNode node, bool e
             }
     } else {
         if (profile->readOnly || profile->http.enabled) return;
-        node.object = node.kind == "view" ? "new_view" : node.kind == "materializedView" ? "new_materialized_view" :
+        if(node.kind=="trigger" && node.object!=node.name)node.key=node.object;
+        node.object = node.kind=="trigger" ? "new_trigger" : node.kind == "view" ? "new_view" : node.kind == "materializedView" ? "new_materialized_view" :
                       node.kind == "function" ? "new_function" : "new_procedure";
         if (navidog::usesOracleSql(profile->driver)) node.object = node.object.toUpper();
         node.name = node.object;
-        node.key.clear();
+        if(node.kind!="trigger")node.key.clear();
         node.detail.clear();
         if (node.schema.isEmpty() && navidog::usesNativePostgres(profile->driver)) node.schema = "public";
         if (node.schema.isEmpty() && profile->driver == navidog::DatabaseKind::SQLServer) node.schema = "dbo";
@@ -143,8 +144,9 @@ void MainWindow::saveSource(SourcePane* pane) {
         return;
     }
     const QPointer<SourcePane> guarded(pane);
-    if (pane->baseline.exists && navidog::isMySqlFamily(pane->profile.driver) && navidog::isRoutineObject(node.kind) &&
-        QMessageBox::question(this, "重建 MySQL 例程",
+    if (pane->baseline.exists && navidog::isMySqlFamily(pane->profile.driver) && (navidog::isRoutineObject(node.kind) || node.kind=="trigger") &&
+        QMessageBox::question(this, node.kind=="trigger"?"重建触发器":"重建 MySQL 例程",
+            node.kind=="trigger"?"保存会先核对原定义和执行顺序，再删除并重建触发器。重建期间触发器会短暂不可用；失败时会尝试恢复原定义和顺序。继续保存？":
             "保存会先核对原定义和授权，再删除并重建例程。失败时会尝试恢复，重建期间例程会短暂不可用。继续保存？",
             QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
         return;

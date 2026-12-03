@@ -1,10 +1,12 @@
 #pragma once
 #include "catalog.hpp"
+#include <QJsonObject>
 namespace navidog {
 struct SourceDefinition {
     CatalogNode node;
     QString sql,sqlMode,debugSql;
     QVector<CatalogNode> parameters;
+    QJsonObject creationContext;
     bool exists=false;
 };
 struct SourceDesignResult {

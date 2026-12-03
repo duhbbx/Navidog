@@ -304,7 +304,7 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
     add(props, "连接", profile.name);
     add(props, "数据库", database.isEmpty() ? "—" : database);
     add(props, "Schema", schema.isEmpty() ? "—" : schema);
-    if (tableChild(node.kind)) add(props, "所属表", node.object);
+    if (tableChild(node.kind)) add(props, "所属表", node.kind=="trigger" && supportsSourceDesign(profile.driver,"trigger")?node.key:node.object);
     if (routine(node.kind) && usesNativePostgres(profile.driver)) add(props, "参数签名", "(" + node.detail + ")");
     try {
         if (supportsObjectCompile(profile.driver, node.kind)) {
@@ -312,6 +312,10 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
                 "last_ddl_time AS \"最近 DDL\" FROM all_objects WHERE" +
                 oraclePredicate(profile, node, "object_name", "object_type") + " AND subobject_name IS NULL", cancel, 2));
             details.warning = compileMessages(db, profile, node, cancel);
+        }
+        if(node.kind=="trigger" && supportsSourceDesign(profile.driver,"trigger")){
+            addRow(details,read(db,"SELECT EVENT_OBJECT_TABLE,ACTION_TIMING,EVENT_MANIPULATION,ACTION_ORDER,DEFINER,SQL_MODE,COLLATION_CONNECTION,CREATED FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA="+literal(database,profile.driver)+" AND TRIGGER_NAME="+literal(node.object,profile.driver),cancel,2));
+            const auto definition=readSourceDefinition(db,profile,node,cancel);details.sql=definition.sql;return details;
         }
         if (tableMetadataSupported(profile.driver) && (node.kind == "table" || tableChild(node.kind))) {
             describeTable(db, profile, node, cancel, details);

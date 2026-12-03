@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(Navidog VERSION 0.56.14 LANGUAGES C CXX)
+project(Navidog VERSION 0.56.15 LANGUAGES C CXX)
 if(PROJECT_VERSION_PATCH GREATER_EQUAL 100)
     math(EXPR navidog_next_minor "${PROJECT_VERSION_MINOR} + ${PROJECT_VERSION_PATCH} / 100")
     math(EXPR navidog_next_patch "${PROJECT_VERSION_PATCH} % 100")
@@ -79,7 +79,7 @@ add_library(navidog_core
     src/core/mysql_accounts.cpp
     src/core/debugger.cpp src/core/mysql_routine_debugger.cpp
     src/core/jdbc_catalog.cpp src/core/metadata_store.cpp src/core/metadata_collect.cpp src/core/metadata_catalog.cpp
-    src/core/database.cpp src/core/query_plan.cpp src/core/estimated_plan.cpp src/core/planner_statistics.cpp src/core/query_context.cpp src/core/script_document.cpp src/core/statement_templates.cpp src/core/source_design.cpp src/core/mysql_event_design.cpp src/core/result_export.cpp src/core/http_tunnel.cpp resources/tunnel/tunnel.qrc src/core/connection_options.cpp src/core/secret_store.cpp src/core/local_store.cpp src/core/ssh_tunnel.cpp src/core/database_types.cpp src/core/credentials.cpp src/core/catalog.cpp src/core/profile_store.cpp src/core/query_service.cpp src/core/operation_timing.cpp src/core/database_tools.cpp
+    src/core/database.cpp src/core/query_plan.cpp src/core/estimated_plan.cpp src/core/planner_statistics.cpp src/core/query_context.cpp src/core/script_document.cpp src/core/statement_templates.cpp src/core/source_design.cpp src/core/mysql_trigger_design.cpp src/core/mysql_event_design.cpp src/core/result_export.cpp src/core/http_tunnel.cpp resources/tunnel/tunnel.qrc src/core/connection_options.cpp src/core/secret_store.cpp src/core/local_store.cpp src/core/ssh_tunnel.cpp src/core/database_types.cpp src/core/credentials.cpp src/core/catalog.cpp src/core/profile_store.cpp src/core/query_service.cpp src/core/operation_timing.cpp src/core/database_tools.cpp
     include/navidog/background_tasks.hpp src/core/background_tasks.cpp
     src/core/table_actions.cpp src/core/data_generation.cpp src/core/generation_rules.cpp src/core/generation_regex.cpp src/core/namespace_design.cpp src/core/demo.cpp src/core/table_design.cpp src/core/table_objects.cpp src/core/table_metadata.cpp src/core/sqlite_table_rebuild.cpp src/core/data_edit.cpp src/sql/lexer.cpp src/sql/script.cpp
     include/navidog/query_service.hpp)
