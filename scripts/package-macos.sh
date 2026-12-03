@@ -22,6 +22,11 @@ for plugin in platforms/libqcocoa.dylib styles/libqmacstyle.dylib iconengines/li
 done
 deploy_args=("-libpath=$qt_lib_dir")
 duckdb_library="$(sed -n 's/^NAVIDOG_DUCKDB_LIBRARY:FILEPATH=//p' "$build_dir/CMakeCache.txt")"
+ignite_library="$(sed -n 's/^NAVIDOG_IGNITE3_LIBRARY:FILEPATH=//p' "$build_dir/CMakeCache.txt")"
+ignite_root="$(sed -n 's/^NAVIDOG_IGNITE3_ROOT:PATH=//p' "$build_dir/CMakeCache.txt")"
+if [[ -f "$ignite_library" ]]; then
+  deploy_args+=("-libpath=$(dirname "$ignite_library")")
+fi
 zoo_library="$(sed -n 's/^NAVIDOG_ZOOKEEPER_LIBRARY:FILEPATH=//p' "$build_dir/CMakeCache.txt")"
 zoo_root="$(sed -n 's/^NAVIDOG_ZOOKEEPER_ROOT:PATH=//p' "$build_dir/CMakeCache.txt")"
 if [[ -f "$zoo_library" ]]; then
@@ -84,6 +89,13 @@ if [[ -n "$kafka_root" ]]; then
   for notice in "$kafka_root/share/licenses/librdkafka/"LICENSE*.txt; do
     if [[ -f "$notice" ]]; then
       ditto "$notice" "$stage_dir/Contents/Resources/licenses/librdkafka-$(basename "$notice")"
+    fi
+  done
+fi
+if [[ -n "$ignite_root" ]]; then
+  for notice in "$ignite_root/share/licenses/ignite3/LICENSE" "$ignite_root/share/licenses/ignite3/NOTICE"; do
+    if [[ -f "$notice" ]]; then
+      ditto "$notice" "$stage_dir/Contents/Resources/licenses/ignite3-$(basename "$notice")"
     fi
   done
 fi

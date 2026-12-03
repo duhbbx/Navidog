@@ -16,6 +16,9 @@ void applyQuerySchema(Database& db,const ConnectionProfile& profile,const QStrin
         auto name=schema;
         name.replace("'", "''");
         sql="SET schema = '"+name+"'";
+    }else if(profile.driver==DatabaseKind::Ignite3) {
+        db.setQuerySchema(schema,token);
+        return;
     }else if(isTrinoFamily(profile.driver)) {
         if(profile.database.isEmpty())throw std::runtime_error("请先选择 Catalog，再切换 Schema");
         sql="USE "+quoteIdentifier(profile.database,profile.driver)+'.'+quoteIdentifier(schema,profile.driver);

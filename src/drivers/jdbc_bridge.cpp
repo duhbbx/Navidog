@@ -26,6 +26,7 @@ enum class Operation : quint8 { Cancel, Open, Close, Query, AutoCommit, Commit, 
 }
 struct Bundle {
     QString java, bridge, compilerJar;
+    QStringList vmOptions;
 };
 Bundle jdbcBundle() {
     const auto base = QCoreApplication::applicationDirPath();
@@ -131,7 +132,7 @@ private:
     void run() override {
         QProcess process;
         process.setProgram(bundle_.java);
-        process.setArguments({"-Xmx384m", "-Djava.awt.headless=true", "-cp",
+        process.setArguments(QStringList{"-Xmx384m", "-Djava.awt.headless=true"} + bundle_.vmOptions + QStringList{"-cp",
             bundle_.compilerJar.isEmpty()?bundle_.bridge:bundle_.bridge+QDir::listSeparator()+bundle_.compilerJar,
             "app.navidog.jdbc.Bridge"});
         process.setProcessChannelMode(QProcess::SeparateChannels);
@@ -226,6 +227,11 @@ std::shared_ptr<Bridge> sharedBridge() {
 // Keep each H2 version in its own helper JVM, with that jar on both the Java
 // compiler and runtime classpaths; other vendors retain their isolated loaders.
 std::shared_ptr<Bridge> bridgeForConnection(const JdbcConnectionSpec& spec) {
+    if (spec.driverClass == "org.apache.ignite.IgniteJdbcThinDriver") {
+        auto bundle=jdbcBundle();
+        bundle.vmOptions={"--add-opens=java.base/java.nio=ALL-UNNAMED"};
+        return std::make_shared<Bridge>(std::move(bundle));
+    }
     if (spec.driverClass != "org.h2.Driver")
         return spec.isolatedProcess ? std::make_shared<Bridge>(jdbcBundle()) : sharedBridge();
     auto bundle = jdbcBundle();

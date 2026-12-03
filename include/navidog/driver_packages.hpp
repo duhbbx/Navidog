@@ -5,7 +5,7 @@
 #include <QUrl>
 
 namespace navidog {
-enum class DriverPackage { Java, Redis, H2, Dameng, Db2, Kingbase, GaussDb, OpenGauss, Trino, PrestoSql, Access };
+enum class DriverPackage { Java, Redis, H2, Dameng, Db2, Kingbase, GaussDb, OpenGauss, Trino, PrestoSql, Access, Ignite2 };
 struct DriverDownload {
     QString asset;
     QUrl url;

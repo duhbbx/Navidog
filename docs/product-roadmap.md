@@ -67,8 +67,8 @@
 | Google BigQuery | 官方 JDBC，评估 Jobs API 作为补充 | 项目、数据集、区域、OAuth、查询取消和扫描预算。[BigQuery JDBC](https://docs.cloud.google.com/bigquery/docs/jdbc-for-bigquery) |
 | Google Cloud Spanner | 官方 JDBC | 实例与数据库、模拟器、GoogleSQL 和 PostgreSQL 方言、事务与权限 |
 | Apache Kylin | 官方 JDBC / API，按服务版本验证 | project、模型、对象目录与分析查询 |
-| Apache Ignite | 官方 thin JDBC，验证 Ignite 2 | cache 与 SQL schema、节点发现与类型 |
-| Apache Ignite 3 | 官方 Ignite 3 客户端或 JDBC | 独立的驱动与服务器版本，通过表、tuple、事务和 SQL 验收 |
+| Apache Ignite | Ignite 2.17 官方 JDBC Thin | cache 与 SQL schema、节点发现与类型 |
+| Apache Ignite 3 | 官方 C++ 客户端 | 独立的驱动与服务器版本，通过表、tuple、事务和 SQL 验收 |
 | 星环 Argo | 先确认版本、官方驱动和传输协议 | 获取测试实例，完成连接、对象目录和基本查询后确定语法范围 |
 | 星环 Inceptor | 厂商 JDBC，验证实际 SQL 服务协议 | 认证、catalog、分页和方言差异 |
 | PrestoSQL | 为 350 系列验证 PrestoSQL JDBC | 覆盖旧驱动类、URL、认证和分页。Trino 从 351 起更名，将两个范围分别纳入兼容矩阵。[迁移说明](https://trino.io/blog/2021/01/04/migrating-from-prestosql-to-trino) |

@@ -48,6 +48,7 @@ enum class State { All, Available, Setup, Unavailable };
 constexpr std::pair<DatabaseKind, DriverPackage> jdbcPackages[] = {
     {DatabaseKind::H2, DriverPackage::H2},
     {DatabaseKind::Access, DriverPackage::Access},
+    {DatabaseKind::Ignite2, DriverPackage::Ignite2},
     {DatabaseKind::Trino, DriverPackage::Trino},
     {DatabaseKind::PrestoSql, DriverPackage::PrestoSql},
     {DatabaseKind::Dameng, DriverPackage::Dameng},
@@ -67,6 +68,7 @@ Family driverFamily(DatabaseKind kind) {
     case DatabaseKind::Databend:
     case DatabaseKind::CnosDb:
     case DatabaseKind::Tdengine:
+    case DatabaseKind::Ignite2:
     case DatabaseKind::Trino:
     case DatabaseKind::PrestoSql:
     case DatabaseKind::ClickHouse:
@@ -155,6 +157,10 @@ QVector<DriverEntry> driverEntries() {
         case DatabaseKind::Kafka:
             entry.transport = "Kafka";
             entry.vendorUrl = QUrl("https://kafka.apache.org/");
+            break;
+        case DatabaseKind::Ignite3:
+            entry.transport = "Ignite Thin";
+            entry.vendorUrl = QUrl("https://ignite.apache.org/download/");
             break;
         case DatabaseKind::Tdengine:
             entry.transport = "WebSocket";

@@ -537,6 +537,57 @@ private slots:
         QCOMPARE(catalog.nodes.value(0).name, QString("NDG_TCP"));
     }
 
+    void ignite2OwnedFixture() {
+        const auto jar=qEnvironmentVariable("NAVIDOG_TEST_IGNITE2_JAR");
+        const auto port=qEnvironmentVariableIntValue("NAVIDOG_TEST_IGNITE2_PORT");
+        if (!port || jar.isEmpty()) QSKIP("需要独立 Ignite 2 服务和 JDBC Thin");
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Ignite2;
+        profile.host="127.0.0.1";
+        profile.port=port;
+        profile.database="PUBLIC";
+        profile.jdbcDriverJar=jar;
+        profile.tls=false;
+        const auto token=cancellation();
+        try {
+            const auto db=connectDatabase(profile);
+            QCOMPARE(detectVersion(profile.driver,db->serverVersion()),DatabaseVersion::Ignite2_17);
+            const auto check=[&](const QString &sql) {
+                const auto result=db->execute(sql,{},token);
+                if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+                return result;
+            };
+            check("CREATE TABLE IF NOT EXISTS NAVIDOG_OWNED (ID INT PRIMARY KEY, PAYLOAD BINARY, AMOUNT DECIMAL(20,2), DESCRIPTION VARCHAR)");
+            const auto inserted=db->executeBound("MERGE INTO NAVIDOG_OWNED (ID, PAYLOAD, AMOUNT, DESCRIPTION) VALUES (?,?,12.34,?)",
+                {42,QByteArray::fromHex("00ff"),QString("自建数据")},{},token);
+            QVERIFY2(inserted.error.isEmpty(),qPrintable(inserted.error));
+            const auto catalog=loadCatalog(*db,profile,{},token);
+            const auto publicSchema=std::find_if(catalog.nodes.cbegin(),catalog.nodes.cend(),
+                [](const auto &node){return node.name=="PUBLIC";});
+            QVERIFY(publicSchema!=catalog.nodes.cend());
+            auto folder=*publicSchema;
+            folder.kind="tables";
+            const auto tables=loadCatalog(*db,profile,folder,token);
+            const auto table=std::find_if(tables.nodes.cbegin(),tables.nodes.cend(),
+                [](const auto &node){return node.name=="NAVIDOG_OWNED";});
+            QVERIFY(table!=tables.nodes.cend());
+            const auto data=check(previewSql(profile,*table));
+            QCOMPARE(data.rows.value(0).value(0).toInt(),42);
+            QCOMPARE(data.rows.value(0).value(1).toByteArray(),QByteArray::fromHex("00ff"));
+            QCOMPARE(data.rows.value(0).value(2).toString(),QString("12.34"));
+            QCOMPARE(data.rows.value(0).value(3).toString(),QString("自建数据"));
+            auto columns=*table;
+            columns.kind="columns";
+            const auto fields=loadCatalog(*db,profile,columns,token);
+            QCOMPARE(fields.nodes.size(),4);
+            const auto keys=db->jdbcMetadata(JdbcMetadata::PrimaryKeys,"PUBLIC","NAVIDOG_OWNED",{},token);
+            QVERIFY2(keys.error.isEmpty(),qPrintable(keys.error));
+            QCOMPARE(keys.rows.value(0).value(keys.columns.indexOf("COLUMN_NAME")).toString(),QString("ID"));
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+    }
+
     void accessOwnedFiles_data() {
         QTest::addColumn<QString>("format");
         QTest::newRow("MDB") << QString("MDB");

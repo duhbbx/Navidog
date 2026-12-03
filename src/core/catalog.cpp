@@ -107,6 +107,47 @@ CatalogResult loadAnalyticalCatalog(Database &db, const ConnectionProfile &p, co
   return out;
 }
 
+CatalogResult loadIgniteCatalog(Database &db,const CatalogNode &parent,const Cancellation &cancel) {
+  CatalogResult out;
+  if (cancel->load()) { out.cancelled=true; return out; }
+  if (parent.kind=="schema") {
+    out.nodes << child(parent,"tables","表");
+    return out;
+  }
+  if (parent.kind=="table") {
+    out.nodes << child(parent,"columns","字段");
+    return out;
+  }
+  QString statement,kind;
+  QVector<QVariant> parameters;
+  if (parent.kind=="connection") {
+    statement="SELECT SCHEMA_NAME FROM SYSTEM.SCHEMAS ORDER BY SCHEMA_NAME";
+    kind="schema";
+  } else if (parent.kind=="tables") {
+    statement="SELECT TABLE_NAME, ZONE_NAME FROM SYSTEM.TABLES WHERE SCHEMA_NAME=? ORDER BY TABLE_NAME";
+    parameters={parent.schema};
+    kind="table";
+  } else if (parent.kind=="columns") {
+    statement="SELECT COLUMN_NAME, COLUMN_TYPE, PK_COLUMN_ORDINAL FROM SYSTEM.TABLE_COLUMNS "
+              "WHERE SCHEMA_NAME=? AND TABLE_NAME=? ORDER BY COLUMN_ORDINAL";
+    parameters={parent.schema,parent.object};
+    kind="column";
+  } else {
+    return out;
+  }
+  const auto result=db.executeBound(statement,parameters,{2000,8*1024*1024,8192},cancel);
+  out.error=result.error;
+  out.cancelled=result.cancelled;
+  out.truncated=result.truncated||result.cellTruncated;
+  if (!out.error.isEmpty() || out.cancelled) return out;
+  for (const auto &row:result.rows) {
+    auto detail=row.value(1).toString();
+    if (kind=="column" && row.value(2).isValid() && row.value(2).toInt()>=0) detail+=" · PK";
+    out.nodes << child(parent,kind,row.value(0).toString(),kind!="column",detail);
+  }
+  return out;
+}
+
 CatalogResult loadTdengineCatalog(Database &db,const ConnectionProfile &p,const CatalogNode &parent,
                                   const Cancellation &cancel) {
   CatalogResult out;
@@ -350,6 +391,8 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   if (p.driver == DatabaseKind::Redis)
     return "TYPE " + quoteRedisArgument(QByteArray::fromBase64(node.key.toLatin1()));
   auto name = qualified(p, node);
+  if (p.driver == DatabaseKind::Ignite2)
+    return "SELECT * FROM " + name + " LIMIT 100";
   if (p.driver == DatabaseKind::Access)
     return "SELECT TOP 100 * FROM " + name;
   if (p.driver == navidog::DatabaseKind::SQLServer)
@@ -466,6 +509,7 @@ CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
   if (p.driver == DatabaseKind::RabbitMq) return loadRabbitMqCatalog(db, n, cancel);
   if (isEtcd(p.driver)) return loadEtcdCatalog(db, p, n, cancel);
   if (p.driver == DatabaseKind::Kafka) return loadKafkaCatalog(db,n,cancel);
+  if (p.driver == DatabaseKind::Ignite3) return loadIgniteCatalog(db,n,cancel);
   if (p.driver == DatabaseKind::Tdengine) return loadTdengineCatalog(db,p,n,cancel);
   if (p.driver == DatabaseKind::ZooKeeper) return loadZooKeeperCatalog(db,p,n,cancel);
   if (isTrinoFamily(p.driver) || p.driver==DatabaseKind::Databend || p.driver==DatabaseKind::CnosDb) return loadAnalyticalCatalog(db,p,n,cancel);

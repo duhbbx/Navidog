@@ -15,6 +15,7 @@ struct VendorDriver {
 };
 constexpr VendorDriver vendors[] = {
     {DatabaseKind::OpenGauss, "org.opengauss.Driver", "opengauss"},
+    {DatabaseKind::Ignite2, "org.apache.ignite.IgniteJdbcThinDriver", "ignite:thin"},
     {DatabaseKind::Access, "net.ucanaccess.jdbc.UcanaccessDriver", "ucanaccess"},
     {DatabaseKind::H2, "org.h2.Driver", "h2:tcp"},
     {DatabaseKind::Kingbase, "com.kingbase8.Driver", "kingbase8"},
@@ -55,7 +56,14 @@ std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool iso
     spec.connectTimeout = p.advanced.connectTimeout;
     spec.readTimeout = p.advanced.readTimeout;
 
-    if (p.driver == DatabaseKind::Access) {
+    if (p.driver == DatabaseKind::Ignite2) {
+        spec.isolatedProcess = true;
+        spec.url = "jdbc:ignite:thin://" + serverEndpoint(p);
+        if (!p.database.isEmpty()) spec.url += '/' + QString::fromLatin1(QUrl::toPercentEncoding(p.database));
+        if (p.user.isEmpty()) spec.properties.remove("user");
+        if (p.password.isEmpty()) spec.properties.remove("password");
+        spec.properties.insert("connectionTimeout",QString::number(1000*p.advanced.connectTimeout));
+    } else if (p.driver == DatabaseKind::Access) {
         spec.url = "jdbc:ucanaccess://" + QFileInfo(p.database).absoluteFilePath();
         spec.isolatedProcess = true;
         spec.verification = JdbcTransportVerification::AccessReadOnly;

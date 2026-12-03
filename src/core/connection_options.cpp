@@ -65,6 +65,15 @@ void validateConnectionOptions(const ConnectionProfile& p){
                       !p.ssl.serverName.isEmpty() || !p.ssl.ciphers.isEmpty() || !p.ssl.tlsVersions.isEmpty()))
             fail("Kafka TLS 使用 Broker 地址校验证书，客户端证书与私钥需一起提供");
     }
+    if (p.driver == DatabaseKind::Ignite3) {
+        auto host=p.host;
+        if (host.startsWith('[') && host.endsWith(']')) host=host.mid(1,host.size()-2);
+        static const QRegularExpression hostname(R"(^[A-Za-z0-9_.-]+$)");
+        if ((!hostname.match(host).hasMatch() && QHostAddress(host).isNull()) || p.port<1 || p.port>65535)
+            fail("请填写有效的 Ignite 3 客户端地址");
+        if (p.database.size()>128 || p.database.contains(QChar(0))) fail("Ignite 3 Schema 名称无效");
+        if (p.tls || p.readOnly) fail("此 Ignite 3 路径使用 TCP 或 SSH 隧道及服务端权限");
+    }
     if (p.driver == DatabaseKind::Tdengine) {
         const QFileInfo sdk(p.tdWsLibrary);
         if (!sdk.isAbsolute() || !sdk.isFile() || !sdk.isReadable()) fail("请选择官方 libtaosws WebSocket 客户端库");

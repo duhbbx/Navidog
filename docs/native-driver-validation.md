@@ -4,6 +4,8 @@
 
 | 项目 | 连接路径 | 已验证范围 |
 | --- | --- | --- |
+| Apache Ignite 2.17.0 | 官方 JDBC Thin 2.17.0 与独立 Java 25 会话 | 自建实例验证 schema、表、主键、DECIMAL、二进制及 Unicode 参数。TLS 和其他 2.x 版本待验收。 [Ignite 2 JDBC](https://ignite.apache.org/docs/ignite2/latest/SQL/JDBC/jdbc-driver) |
+| Apache Ignite 3.1.0 | 官方 C++ SDK 3.1.0 | 独立集群验证 schema、表、字段和主键、参数、分页、精确小数、二进制、时间字段、事务回滚与查询取消。直连 TLS 待验收。 [Ignite 3 安装与客户端](https://ignite.apache.org/docs/ignite3/latest/quick-start/getting-started-guide) |
 | TDengine 3.3.6.13 | 3.3.7.5 客户端包中的官方 libtaosws 0.2.1 | 验证 macOS arm64 正常连接、超级表、子表、普通表、标签、纳秒时间、无符号 BIGINT、NCHAR 和时间窗口。WSS 与等待首个响应期间的取消待验收。 [TDengine C/C++ 客户端](https://docs.tdengine.com/developer-guide/connectors-reference/cpp/) |
 | SQLite SSH Worker | C++ Worker、libssh2 与 SQLite C API | macOS arm64 Worker 与临时 SSH 服务验证主机密钥、远端路径和目录限制、参数与 BLOB、只读、写锁竞争、取消、会话继续使用和断线事务回滚。 |
 | CnosDB 2.4.3.4、2.5.0 | C++ HTTP SQL API | 两个独立实例验证数据库和列目录、时序表、纳秒时间戳、精确 BIGINT 和错误响应。流式分段、引号和结果上限使用本地协议夹具覆盖。经本机 HTTPS 反向代理验证自定义 CA 和主机名拒绝。服务端取消待验收。 [CnosDB REST API](https://docs.cnosdb.com/en/docs/reference/rest_api/) |
@@ -60,3 +62,8 @@
 
 - 构建时使用 `-DNAVIDOG_TDENGINE_ROOT=/path/to/sdk`，SDK 目录需包含 `include/taosws.h`。应用在运行时使用连接配置指定的厂家 `libtaosws` 动态库。
 - 常规设置填写 taosAdapter 主机和 WebSocket 端口，默认 6041。高级设置选择客户端动态库。展开数据库后可分别浏览超级表、子表和普通表。
+
+## Apache Ignite
+
+- Ignite 2 使用 2.17.0 官方 JDBC Thin。安装托管 JAR 后，填写客户端监听主机、端口和初始 Schema。Java 模块兼容选项限于这个驱动的独立桥接进程。
+- 构建 Ignite 3 适配器时设置 `-DNAVIDOG_IGNITE3_ROOT=/path/to/sdk`。若 SDK 安装没有完整的头文件，可用 `-DNAVIDOG_IGNITE3_HEADERS=/path/to/ignite-3/modules/platforms/cpp` 指向匹配版本源码。SDK 路径下的 `share/licenses/ignite3` 可放入上游 LICENSE 和 NOTICE 供打包。

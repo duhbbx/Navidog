@@ -10,7 +10,7 @@ void configureSqliteCompiler(sql::compiler::LanguageOptions &);
 inline sql::Dialect scriptDialect(DatabaseKind kind) {
     if (isMySqlFamily(kind) || isAnalyticalMySql(kind) || kind == DatabaseKind::ClickHouse || kind == DatabaseKind::Databend || kind == DatabaseKind::Tdengine)
         return sql::Dialect::MySQL;
-    if (usesPostgresCompatibleSql(kind) || isTrinoFamily(kind) || kind == DatabaseKind::CnosDb || kind == DatabaseKind::H2 || kind == DatabaseKind::DuckDb)
+    if (usesPostgresCompatibleSql(kind) || isTrinoFamily(kind) || kind == DatabaseKind::CnosDb || kind == DatabaseKind::Ignite2 || kind == DatabaseKind::Ignite3 || kind == DatabaseKind::H2 || kind == DatabaseKind::DuckDb)
         return sql::Dialect::PostgreSQL;
     if (usesOracleSql(kind) || kind == DatabaseKind::Dameng || kind == DatabaseKind::Db2)
         return sql::Dialect::Oracle;

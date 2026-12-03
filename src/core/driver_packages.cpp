@@ -27,6 +27,7 @@ QString packageKey(DriverPackage package) {
     case DriverPackage::Trino: return "trino";
     case DriverPackage::PrestoSql: return "prestosql";
     case DriverPackage::Access: return "access";
+    case DriverPackage::Ignite2: return "ignite2";
     }
     return {};
 }
@@ -104,6 +105,7 @@ QString managedJdbcJar(DatabaseKind kind) {
     case DatabaseKind::Trino: package = DriverPackage::Trino; break;
     case DatabaseKind::PrestoSql: package = DriverPackage::PrestoSql; break;
     case DatabaseKind::Access: package = DriverPackage::Access; break;
+    case DatabaseKind::Ignite2: package = DriverPackage::Ignite2; break;
     default: return {};
     }
     const auto jar = QFileInfo(QDir(driverPackageDirectory(package)).filePath(driverDownload(package).asset));
@@ -140,6 +142,9 @@ DriverDownload driverDownload(DriverPackage package) {
     case DriverPackage::Trino:
         return jar("io/trino/trino-jdbc/480/trino-jdbc-480.jar",
                    "de9db939ec42a2322e6140e4fd54f1f8475495682f7097db7397790a63569e3a");
+    case DriverPackage::Ignite2:
+        return jar("org/apache/ignite/ignite-core/2.17.0/ignite-core-2.17.0.jar",
+                   "99eb9daa15208b6aaf39adb11403b5f6a6380ace134a5100b9be349bc81901da");
     case DriverPackage::Access:
         return jar("io/github/spannm/ucanaccess/5.2.0/ucanaccess-5.2.0-uber.jar",
                    "3512cd32fa8b5cd96a37f2bedf1e240a79be26104422476b0f1b915a5dfc8b02");

@@ -369,7 +369,7 @@ public final class Bridge {
         if (columns < 1 || columns > MAX_COLUMNS) throw new SQLException("JDBC 结果列数超出限制");
         String driverClass = rows.getClass().getName();
         boolean materializedPages = driverClass.startsWith("io.trino.jdbc.") ||
-            driverClass.startsWith("io.prestosql.jdbc.");
+            driverClass.startsWith("io.prestosql.jdbc.") || driverClass.startsWith("org.apache.ignite.internal.jdbc.thin.");
         int[] types = new int[columns];
         Bytes part = new Bytes();
         part.data.writeInt(columns);
@@ -459,7 +459,7 @@ public final class Bridge {
             }
         }
         int characters = Math.max(1, limit / 2);
-        // Trino-family JDBC exposes materialized protocol pages and omits stream getters.
+        // These JDBC drivers expose protocol pages and omit the ResultSet stream getters.
         if (!materializedPages && (type == Types.CLOB || type == Types.NCLOB || type == Types.LONGVARCHAR ||
             type == Types.LONGNVARCHAR || type == Types.SQLXML ||
             type == Types.VARCHAR || type == Types.NVARCHAR || type == Types.CHAR || type == Types.NCHAR)) {

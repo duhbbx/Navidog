@@ -98,6 +98,79 @@ private slots:
         }
     }
 
+    void ignite3OwnedFixture() {
+        const auto port=qEnvironmentVariableIntValue("NAVIDOG_TEST_IGNITE3_PORT");
+        if (!port || !availableDrivers().contains(DatabaseKind::Ignite3))
+            QSKIP("需要 Ignite 3 C++ SDK 和独立集群");
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Ignite3;
+        profile.host="127.0.0.1";
+        profile.port=port;
+        profile.database="PUBLIC";
+        profile.tls=false;
+        profile.advanced.readTimeout=15;
+        const auto token=cancellation();
+        try {
+            const auto db=connectDatabase(profile);
+            const auto check=[&](const QString &sql) {
+                const auto result=db->execute(sql,{},token);
+                if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+                return result;
+            };
+            check("CREATE TABLE IF NOT EXISTS NAVIDOG_NATIVE (ID INTEGER PRIMARY KEY, COST DECIMAL(28,2), RAW VARBINARY, MOMENT TIMESTAMP(9))");
+            check("DELETE FROM NAVIDOG_NATIVE");
+            const auto inserted=db->executeBound(
+                "INSERT INTO NAVIDOG_NATIVE VALUES (?,12345678901234567890.12,?,TIMESTAMP '2026-01-01 00:00:00.123')",
+                {7,QByteArray::fromHex("00ff")},{},token);
+            QVERIFY2(inserted.error.isEmpty(),qPrintable(inserted.error));
+            QCOMPARE(inserted.affectedRows,1);
+            QCOMPARE(db->transactionState(),TransactionState::Idle);
+            QVERIFY(db->transaction(TransactionAction::Begin,token).error.isEmpty());
+            check("INSERT INTO NAVIDOG_NATIVE (ID) VALUES (9)");
+            QCOMPARE(check("SELECT COUNT(*) FROM NAVIDOG_NATIVE").rows.value(0).value(0).toInt(),2);
+            QVERIFY(db->transaction(TransactionAction::Rollback,token).error.isEmpty());
+            const auto schemas=loadCatalog(*db,profile,{},token);
+            QVERIFY2(schemas.error.isEmpty(),qPrintable(schemas.error));
+            const auto schema=std::find_if(schemas.nodes.cbegin(),schemas.nodes.cend(),
+                [](const auto &node){return node.name=="PUBLIC";});
+            QVERIFY(schema!=schemas.nodes.cend());
+            db->setQuerySchema("PUBLIC",token);
+            auto folder=*schema;
+            folder.kind="tables";
+            const auto tables=loadCatalog(*db,profile,folder,token);
+            QVERIFY2(tables.error.isEmpty(),qPrintable(tables.error));
+            const auto table=std::find_if(tables.nodes.cbegin(),tables.nodes.cend(),
+                [](const auto &node){return node.name=="NAVIDOG_NATIVE";});
+            QVERIFY(table!=tables.nodes.cend());
+            const auto preview=check(previewSql(profile,*table));
+            QCOMPARE(preview.rows.size(),1);
+            QCOMPARE(preview.rows.first().value(1).toString(),QString("12345678901234567890.12"));
+            QCOMPARE(preview.rows.first().value(2).toByteArray(),QByteArray::fromHex("00ff"));
+            QCOMPARE(preview.rows.first().value(3).toString(),QString("2026-01-01T00:00:00.123000000"));
+            auto columns=*table;
+            columns.kind="columns";
+            const auto fields=loadCatalog(*db,profile,columns,token);
+            QCOMPARE(fields.nodes.size(),4);
+            QVERIFY(fields.nodes.value(0).detail.contains("PK"));
+            const auto range=db->execute("SELECT X FROM TABLE(SYSTEM_RANGE(1,1000))",{750},token);
+            QVERIFY2(range.error.isEmpty(),qPrintable(range.error));
+            QCOMPARE(range.rows.size(),750);
+            QVERIFY(range.truncated);
+            const auto stop=cancellation();
+            auto cancelQuery=std::async(std::launch::async,[stop] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                stop->store(true);
+            });
+            const auto cancelled=db->execute("SELECT SUM(X) FROM TABLE(SYSTEM_RANGE(1,1000000000)) WHERE MOD(X,7)=0",
+                                              {},stop);
+            cancelQuery.get();
+            QVERIFY2(cancelled.cancelled,qPrintable(cancelled.error));
+            QCOMPARE(check("SELECT 42").rows.value(0).value(0).toInt(),42);
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+    }
+
     void tdengineOwnedFixture() {
         const auto port=qEnvironmentVariableIntValue("NAVIDOG_TEST_TDENGINE_PORT");
         const auto library=qEnvironmentVariable("NAVIDOG_TEST_TDENGINE_LIB");

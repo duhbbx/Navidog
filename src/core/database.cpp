@@ -478,6 +478,9 @@ std::unique_ptr<Database> connectEtcd(const ConnectionProfile&);
 std::unique_ptr<Database> connectDatabend(const ConnectionProfile&);
 std::unique_ptr<Database> connectSqliteSsh(const ConnectionProfile&);
 std::unique_ptr<Database> connectCnosDb(const ConnectionProfile&);
+#ifdef NAVIDOG_HAS_IGNITE3
+std::unique_ptr<Database> connectIgnite3(const ConnectionProfile&);
+#endif
 #ifdef NAVIDOG_HAS_TDENGINE
 std::unique_ptr<Database> connectTdengine(const ConnectionProfile&);
 #endif
@@ -495,6 +498,9 @@ QVector<DatabaseKind> availableDrivers() {
 #endif
 #ifdef NAVIDOG_HAS_ZOOKEEPER
     out << DatabaseKind::ZooKeeper;
+#endif
+#ifdef NAVIDOG_HAS_IGNITE3
+    out << DatabaseKind::Ignite3;
 #endif
 #ifdef NAVIDOG_HAS_TDENGINE
     out << DatabaseKind::Tdengine;
@@ -533,7 +539,7 @@ QVector<DatabaseKind> availableDrivers() {
     if (bundledJdbcAvailable())
         out << DatabaseKind::Dameng << DatabaseKind::H2 << DatabaseKind::Kingbase
             << DatabaseKind::UxDb << DatabaseKind::GaussDb << DatabaseKind::Db2 << DatabaseKind::OpenGauss
-            << DatabaseKind::Trino << DatabaseKind::PrestoSql << DatabaseKind::Access;
+            << DatabaseKind::Trino << DatabaseKind::PrestoSql << DatabaseKind::Access << DatabaseKind::Ignite2;
 #endif
     return out;
 }
@@ -542,6 +548,8 @@ QVector<DriverInfo> driverRegistry() {
     QVector<DriverInfo> drivers{
         {DatabaseKind::ZooKeeper, "Apache ZooKeeper", "官方 C 客户端 · 只读", {}, false, 2181},
         {DatabaseKind::Kafka, "Apache Kafka", "librdkafka · 只读", {}, false, 9092},
+        {DatabaseKind::Ignite3, "Apache Ignite 3", "Ignite 3 官方 C++ 客户端", {}, false, 10800},
+        {DatabaseKind::Ignite2, "Apache Ignite 2", "Ignite 2 JDBC Thin", {}, false, 10800},
         {DatabaseKind::Tdengine, "TDengine", "官方 WebSocket C 客户端", {}, false, 6041},
         {DatabaseKind::Access, "Microsoft Access", "UCanAccess JDBC · 只读", {}, false, 0},
         {DatabaseKind::CnosDb, "CnosDB", "CnosDB HTTP SQL API", {}, false, 8902},
@@ -614,6 +622,9 @@ std::unique_ptr<Database> connectDirect(const ConnectionProfile& p,bool isolated
     if (isEtcd(p.driver)) return connectEtcd(p);
     if (p.driver == DatabaseKind::Databend) return connectDatabend(p);
     if (p.driver == DatabaseKind::CnosDb) return connectCnosDb(p);
+#ifdef NAVIDOG_HAS_IGNITE3
+    if (p.driver == DatabaseKind::Ignite3) return connectIgnite3(p);
+#endif
 #ifdef NAVIDOG_HAS_TDENGINE
     if (p.driver == DatabaseKind::Tdengine) return connectTdengine(p);
 #endif
@@ -706,6 +717,7 @@ public:
     TransactionState transactionState()const override{return database_->transactionState();}
     bool healthy()const override{return database_->healthy();}
     void setAutoCommit(bool value)override{database_->setAutoCommit(value);}
+    void setQuerySchema(const QString& schema,const Cancellation& token)override{database_->setQuerySchema(schema,token);}
     QueryResult transaction(TransactionAction action,const Cancellation& cancel)override{return database_->transaction(action,cancel);}
     QueryResult jdbcMetadata(JdbcMetadata kind,const QString& schema,const QString& object,QueryLimits limits,const Cancellation& cancel)override{
         return database_->jdbcMetadata(kind,schema,object,limits,cancel);
@@ -742,6 +754,7 @@ public:
     TransactionState transactionState()const override{return database_->transactionState();}
     bool healthy()const override{return database_->healthy();}
     void setAutoCommit(bool value)override{database_->setAutoCommit(value);}
+    void setQuerySchema(const QString& schema,const Cancellation& token)override{database_->setQuerySchema(schema,token);}
     QueryResult transaction(TransactionAction action,const Cancellation& cancel)override{return database_->transaction(action,cancel);}
     QueryResult jdbcMetadata(JdbcMetadata kind,const QString& schema,const QString& object,QueryLimits limits,const Cancellation& cancel)override{
         return database_->jdbcMetadata(kind,schema,object,limits,cancel);
