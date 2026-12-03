@@ -648,6 +648,82 @@ private slots:
         QCOMPARE(databaseFile.readAll(),original);
     }
 
+    void spannerOwnedDialects_data() {
+        QTest::addColumn<bool>("postgres");
+        QTest::newRow("GoogleSQL") << false;
+        QTest::newRow("PostgreSQL") << true;
+    }
+
+    void spannerOwnedDialects() {
+        QFETCH(bool,postgres);
+        const auto port = qEnvironmentVariableIntValue(postgres ? "NAVIDOG_TEST_SPANNER_PG_PORT" : "NAVIDOG_TEST_SPANNER_PORT");
+        const auto jar = qEnvironmentVariable("NAVIDOG_TEST_SPANNER_JAR");
+        if (!port || jar.isEmpty()) QSKIP("需要对应方言的自建 Spanner 模拟器和官方 JDBC JAR");
+        ConnectionProfile p;
+        p.id = postgres ? "spanner-pg-owned" : "spanner-google-owned";
+        p.driver = postgres ? DatabaseKind::SpannerPostgres : DatabaseKind::Spanner;
+        p.host = "127.0.0.1";
+        p.port = port;
+        p.database = QString("projects/navidog-owned/instances/owned-instance/databases/owned-%1").arg(postgres ? "postgres" : "google");
+        p.tls = false;
+        p.jdbcDriverJar = jar;
+        p.credentialSource = CredentialSource::Passwordless;
+        p.advanced.connectTimeout = 12;
+        const auto token = cancellation();
+        try {
+            auto db = connectDatabase(p);
+            QCOMPARE(db->serverVersion(),postgres ? QString("Cloud Spanner PostgreSQL") : QString("Cloud Spanner GoogleSQL"));
+            const auto run = [&](const QString &sql, const QVector<QVariant> &args = {}, QueryLimits limits = {}) {
+                const auto result = args.isEmpty() ? db->execute(sql,limits,token) : db->executeBound(sql,args,limits,token);
+                if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+                return result;
+            };
+            const auto name = "navowned" + QUuid::createUuid().toString(QUuid::Id128).left(12);
+            const QString spec = postgres
+                ? " (id bigint PRIMARY KEY, amount numeric, payload bytea, note varchar(80))"
+                : " (id INT64 NOT NULL, amount NUMERIC, payload BYTES(MAX), note STRING(80)) PRIMARY KEY(id)";
+            run("CREATE TABLE " + name + spec);
+            QScopeGuard cleanup([&] { try { db->execute("DROP TABLE " + name,{},cancellation()); } catch (...) {} });
+            const auto insert = "INSERT INTO " + name + " (id,amount,payload,note) VALUES (?,CAST(? AS NUMERIC),?,?)";
+            const auto payload = QByteArray::fromHex("0080ff1142");
+            run(insert,{1,"12345678901234567890.123456789",payload,"自建测试"});
+            const auto namespaces = loadCatalog(*db,p,{"connection","Spanner",p.database},token);
+            const auto current = std::find_if(namespaces.nodes.cbegin(),namespaces.nodes.cend(),[&](const auto &node) {
+                return node.schema == (postgres ? QString("public") : QString{});
+            });
+            QVERIFY(current!=namespaces.nodes.cend());
+            auto folder = *current;
+            folder.kind = "tables";
+            const auto tables = loadCatalog(*db,p,folder,token);
+            const auto table = std::find_if(tables.nodes.cbegin(),tables.nodes.cend(),[&](const auto &node) {
+                return node.object == name;
+            });
+            QVERIFY(table!=tables.nodes.cend());
+            const auto result = run(previewSql(p,*table));
+            QCOMPARE(result.rows.size(),1);
+            QCOMPARE(result.rows[0][1].toString(),QString("12345678901234567890.123456789"));
+            QCOMPARE(result.rows[0][2].toByteArray(),payload);
+            QCOMPARE(result.rows[0][3].toString(),QString("自建测试"));
+            const auto columns = readTableDefinition(*db,p,*table,token);
+            QCOMPARE(columns.columns.size(),4);
+            QCOMPARE(columns.columns[0].primaryKey,1);
+            QVERIFY(db->transaction(TransactionAction::Begin,token).error.isEmpty());
+            run(insert,{2,"2.456",payload,"rollback"});
+            QVERIFY(db->transaction(TransactionAction::Rollback,token).error.isEmpty());
+            QCOMPARE(run("SELECT count(*) FROM " + name).rows[0][0].toInt(),1);
+            const auto clipped = run("SELECT note FROM " + name,{}, {1,4096,2});
+            QVERIFY(clipped.cellTruncated);
+            auto wrong = p;
+            wrong.driver = postgres ? DatabaseKind::Spanner : DatabaseKind::SpannerPostgres;
+            QString mismatch;
+            try { connectDatabase(wrong); }
+            catch (const std::runtime_error &error) { mismatch = QString::fromUtf8(error.what()); }
+            QVERIFY2(mismatch.contains("数据库方言"),qPrintable(mismatch));
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+    }
+
     void irisOwnedNamespace() {
         const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_IRIS_PORT");
         const auto jar = qEnvironmentVariable("NAVIDOG_TEST_IRIS_JAR");

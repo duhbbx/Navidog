@@ -4,6 +4,7 @@
 
 | 项目 | 连接路径 | 已验证范围 |
 | --- | --- | --- |
+| Google Cloud Spanner | 官方 JDBC 2.50.0，GoogleSQL 和 PostgreSQL 两种连接配置 | 官方 Emulator 1.5.59 上分别验证方言识别、互选时拒绝、Schema、表、主键、参数、NUMERIC、二进制、Unicode、结果限制和事务回滚。1.5.6 的 GoogleSQL 可查询，现代 JDBC 所需的 `IS_IDENTITY` 字段不可用。真实云端 TLS 和 IAM 待验收。 [Spanner JDBC](https://docs.cloud.google.com/spanner/docs/use-oss-jdbc) |
 | Apache RocketMQ 5.3.2 | C++ NameServer / Broker Remoting | 自建实例验证 Broker、Topic、队列、消费组、积压、按 Key 查询、UTF-8 消息体、结果上限及查询前后消费位点一致。查询返回压缩消息体时保留原始字节并标注编码。独立探测 Proxy Remoting 8080，服务明确拒绝 NameServer 的 Topic 列表请求。Proxy SDK 路径、ACL 和 TLS 待验收。 [RocketMQ 管理操作](https://rocketmq.apache.org/docs/cli-admin-tool/) |
 | InterSystems IRIS 2026.3.0.212 Community | 官方 JDBC 3.11.0 和 Java 25 | 自建实例验证 Namespace、Schema、表、字段与主键、限定名称预览、19 位有效数字、二进制、Unicode、绑定、回滚和只读账号。最小权限账号可读取获授权对象，删除被服务器拒绝。直连 TLS 待验收。 [InterSystems JDBC](https://docs.intersystems.com/components/csp/docbook/DocBook.UI.Page.cls?KEY=GDRIVE_iris) |
 | InterSystems Caché | 独立连接配置，匹配服务器的 `cachejdbc.jar` 与可选 Java 17 | 已验证 IRIS JAR 不可用于该配置。真实 Caché 的旧驱动、协议、Namespace 与编码仍需对应服务器验证。 [Caché JDBC](https://docs.intersystems.com/latest/csp/docbook/DocBook.UI.Page.cls?KEY=BGJD_connecting) |

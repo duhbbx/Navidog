@@ -559,7 +559,7 @@ QVector<DatabaseKind> availableDrivers() {
             << DatabaseKind::UxDb << DatabaseKind::GaussDb << DatabaseKind::Db2 << DatabaseKind::OpenGauss
             << DatabaseKind::Trino << DatabaseKind::PrestoSql << DatabaseKind::Access << DatabaseKind::Ignite2
             << DatabaseKind::Hive << DatabaseKind::SparkSql << DatabaseKind::Neo4j
-            << DatabaseKind::Iris << DatabaseKind::Cache;
+            << DatabaseKind::Iris << DatabaseKind::Cache << DatabaseKind::Spanner << DatabaseKind::SpannerPostgres;
 #endif
     return out;
 }
@@ -570,6 +570,8 @@ QVector<DriverInfo> driverRegistry() {
         {DatabaseKind::RocketMq, "Apache RocketMQ", "NameServer / Broker Remoting · 只读", {}, false, 9876},
         {DatabaseKind::Kafka, "Apache Kafka", "librdkafka · 只读", {}, false, 9092},
         {DatabaseKind::Ignite3, "Apache Ignite 3", "Ignite 3 官方 C++ 客户端", {}, false, 10800},
+        {DatabaseKind::Spanner, "Google Cloud Spanner（GoogleSQL）", "Google Cloud Spanner JDBC · 应用默认凭据", {}, false, 443},
+        {DatabaseKind::SpannerPostgres, "Google Cloud Spanner（PostgreSQL）", "Google Cloud Spanner JDBC · 应用默认凭据", {}, false, 443},
         {DatabaseKind::Iris, "InterSystems IRIS", "InterSystems IRIS Type 4 JDBC", {}, false, 1972},
         {DatabaseKind::Cache, "InterSystems Caché", "InterSystems Caché JDBC · 自选版本", {}, false, 1972},
         {DatabaseKind::Neo4j, "Neo4j", "Neo4j 官方 JDBC · Bolt 与 Cypher", {}, false, 7687},

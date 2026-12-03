@@ -5,7 +5,7 @@
 #include <optional>
 #include <utility>
 namespace navidog {
-enum class DatabaseKind { Unknown, SQLite, MySQL, PostgreSQL, Oracle, OceanBase, SQLServer, MariaDB, TiDB, OceanBaseOracle, Dameng, H2, Kingbase, UxDb, Redis, PolarDbMySql, PolarDbPostgres, GaussDb, Db2, DuckDb, ClickHouse, OpenGauss, MongoDb, Doris, StarRocks, CockroachDb, YugabyteDb, Firebird, RabbitMq, Etcd, EtcdV2, Trino, PrestoSql, Databend, Kafka, ZooKeeper, CnosDb, Access, Tdengine, Ignite2, Ignite3, Hive, SparkSql, Cassandra, IoTDb, Neo4j, Iris, Cache, RocketMq };
+enum class DatabaseKind { Unknown, SQLite, MySQL, PostgreSQL, Oracle, OceanBase, SQLServer, MariaDB, TiDB, OceanBaseOracle, Dameng, H2, Kingbase, UxDb, Redis, PolarDbMySql, PolarDbPostgres, GaussDb, Db2, DuckDb, ClickHouse, OpenGauss, MongoDb, Doris, StarRocks, CockroachDb, YugabyteDb, Firebird, RabbitMq, Etcd, EtcdV2, Trino, PrestoSql, Databend, Kafka, ZooKeeper, CnosDb, Access, Tdengine, Ignite2, Ignite3, Hive, SparkSql, Cassandra, IoTDb, Neo4j, Iris, Cache, RocketMq, Spanner, SpannerPostgres };
 constexpr bool isMySqlFamily(DatabaseKind kind){return kind==DatabaseKind::MySQL || kind==DatabaseKind::OceanBase || kind==DatabaseKind::MariaDB || kind==DatabaseKind::TiDB || kind==DatabaseKind::PolarDbMySql;}
 constexpr bool isAnalyticalMySql(DatabaseKind kind) {
     return kind == DatabaseKind::Doris || kind == DatabaseKind::StarRocks;
@@ -44,9 +44,12 @@ constexpr bool usesPostgresCompatibleSql(DatabaseKind kind) {
 constexpr bool isInterSystems(DatabaseKind kind) {
     return kind == DatabaseKind::Iris || kind == DatabaseKind::Cache;
 }
+constexpr bool isSpanner(DatabaseKind kind) {
+    return kind == DatabaseKind::Spanner || kind == DatabaseKind::SpannerPostgres;
+}
 constexpr bool usesJdbcCatalog(DatabaseKind kind) {
     return kind == DatabaseKind::H2 || kind == DatabaseKind::Kingbase ||
-           kind == DatabaseKind::UxDb || kind == DatabaseKind::GaussDb || kind == DatabaseKind::Db2 || kind == DatabaseKind::OpenGauss || kind == DatabaseKind::Ignite2 || isInterSystems(kind);
+           kind == DatabaseKind::UxDb || kind == DatabaseKind::GaussDb || kind == DatabaseKind::Db2 || kind == DatabaseKind::OpenGauss || kind == DatabaseKind::Ignite2 || isInterSystems(kind) || isSpanner(kind);
 }
 constexpr bool isTrinoFamily(DatabaseKind kind) {
     return kind == DatabaseKind::Trino || kind == DatabaseKind::PrestoSql;

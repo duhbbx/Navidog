@@ -3,7 +3,7 @@
 namespace navidog {
 void applyQuerySchema(Database& db,const ConnectionProfile& profile,const QString& schema,const Cancellation& token){
     if(schema.isEmpty())return;
-    if (isInterSystems(profile.driver))
+    if (isInterSystems(profile.driver) || isSpanner(profile.driver))
         throw std::runtime_error("请在 SQL 中使用 Schema 限定名称");
     if(schema.size()>512 || schema.contains(QChar(0)))throw std::runtime_error("Schema 名称无效");
     if(profile.http.enabled)throw std::runtime_error("HTTP 隧道不保留会话，不能切换默认 Schema；请使用 Schema 限定名称");

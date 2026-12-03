@@ -126,7 +126,7 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
             return {A::Refresh,A::CopyName};
         return {A::CopyName};
     }
-    if (isInterSystems(driver)) {
+    if (isInterSystems(driver) || isSpanner(driver)) {
         if (kind == "schema") return {A::NewQuery,A::Separator,A::Refresh,A::CopyName};
         if (kind == "table" || kind == "view") return {A::Preview,A::NewQuery,A::Separator,A::Refresh,A::CopyName};
         if (QStringList{"tables","views","columns","functions","procedures"}.contains(kind))

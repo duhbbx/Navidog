@@ -28,6 +28,9 @@ public final class Bridge {
     private record DriverKey(Path jar, String name) {}
     private record LoadedDriver(Driver driver, URLClassLoader loader) {}
     private record Session(Connection connection, ClassLoader loader) {}
+    private static final class ConnectionIdentityException extends SQLException {
+        ConnectionIdentityException(String message) { super(message); }
+    }
     private static final Map<DriverKey, LoadedDriver> drivers = new HashMap<>();
 
     private static synchronized LoadedDriver loadDriver(DriverKey key) throws Exception {
@@ -169,7 +172,7 @@ public final class Bridge {
                 status = disconnected ? DISCONNECTED : ERROR;
                 try {
                     // Connection errors can quote driver properties. Keep credentials out of diagnostics.
-                    response = errorText(operation == OPEN && !(error instanceof DamengTls.VerificationException)
+                    response = errorText(operation == OPEN && !(error instanceof DamengTls.VerificationException) && !(error instanceof ConnectionIdentityException)
                         ? "无法打开 JDBC 连接（" + error.getClass().getSimpleName() + sqlCode(error) + "）"
                         : error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage());
                 } catch (IOException impossible) {
@@ -202,7 +205,8 @@ public final class Bridge {
         String expectedProduct = readText(in);
         boolean accessReadOnly = verification == 2 && driverClass.equals("net.ucanaccess.jdbc.UcanaccessDriver");
         boolean neo4jReadOnly = verification == 3 && driverClass.equals("org.neo4j.jdbc.Neo4jDriver");
-        if (verification != 0 && verification != DamengTls.VERIFY_MODE && !accessReadOnly && !neo4jReadOnly)
+        boolean spanner = (verification == 4 || verification == 5) && driverClass.equals("com.google.cloud.spanner.jdbc.JdbcDriver");
+        if (verification != 0 && verification != DamengTls.VERIFY_MODE && !accessReadOnly && !neo4jReadOnly && !spanner)
             throw new IOException("未知 JDBC 传输校验模式");
         LoadedDriver loaded;
         try {
@@ -235,6 +239,13 @@ public final class Bridge {
             if (!expectedProduct.isEmpty() && !expectedProduct.equalsIgnoreCase(product) && !cache)
                 throw new SQLException("目标服务是 " + cap(product, 128) + "，请核对连接类型");
             String version = metadata.getDatabaseProductVersion();
+            if (spanner) {
+                Class<?> api = Class.forName("com.google.cloud.spanner.jdbc.CloudSpannerJdbcConnection",true,loaded.loader());
+                String dialect = api.getMethod("getDialect").invoke(connection.unwrap(api)).toString();
+                if (!(verification == 4 ? dialect.equals("GOOGLE_STANDARD_SQL") : dialect.equals("POSTGRESQL")))
+                    throw new ConnectionIdentityException("目标 Spanner 数据库方言与连接配置不符，请检查 GoogleSQL 或 PostgreSQL 连接类型");
+                version = verification == 4 ? "Cloud Spanner GoogleSQL" : "Cloud Spanner PostgreSQL";
+            }
             int id = nextSession.getAndIncrement();
             response.data.writeInt(id);
             writeText(response.data, version);

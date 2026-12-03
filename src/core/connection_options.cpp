@@ -235,6 +235,20 @@ void validateConnectionOptions(const ConnectionProfile& p){
         if (p.tls) fail("当前 Thrift 直连配置支持 binary 或 HTTP。加密传输请选择 SSH 隧道");
         if (p.readOnly) fail("请使用服务端授权的只读账号");
     }
+    if (isSpanner(p.driver)) {
+        static const QRegularExpression resource(
+            R"(^projects/[A-Za-z0-9-]{1,63}/instances/[a-z0-9-]{1,63}/databases/[a-z0-9_-]{1,63}$)");
+        if (!resource.match(p.database).hasMatch())
+            fail("请输入 projects/项目/instances/实例/databases/数据库 格式的资源名称");
+        const auto address = QHostAddress(p.host);
+        if (!p.tls && p.host.compare("localhost",Qt::CaseInsensitive) != 0 && !address.isLoopback())
+            fail("Spanner 明文连接仅用于本机模拟器，请使用回环地址");
+        if (p.ssh.enabled || !p.user.isEmpty() || !p.password.isEmpty() ||
+            (p.tls && (!p.ssl.caFile.isEmpty() || !p.ssl.serverName.isEmpty() ||
+                       !p.ssl.certificateFile.isEmpty() || !p.ssl.keyFile.isEmpty() ||
+                       !p.ssl.tlsVersions.isEmpty() || !p.ssl.ciphers.isEmpty())))
+            fail("Spanner 云端连接使用系统证书和 Google 应用默认凭据");
+    }
     if (isInterSystems(p.driver)) {
         static const QRegularExpression namespaceName("^[%A-Za-z0-9][A-Za-z0-9_-]{0,127}$");
         if (!namespaceName.match(p.database).hasMatch())
@@ -248,7 +262,7 @@ void validateConnectionOptions(const ConnectionProfile& p){
         }
     }
     if(usesJdbcCatalog(p.driver)) {
-        if(p.tls)fail("此 JDBC 类型的图形连接配置暂未提供原生 SSL；可选择 SSH 隧道");
+        if(p.tls && !isSpanner(p.driver))fail("此 JDBC 类型的图形连接配置暂未提供原生 SSL；可选择 SSH 隧道");
         if(p.driver==DatabaseKind::H2 && p.h2File) {
             if(p.ssh.enabled)fail("H2 本地数据库文件不使用 SSH 隧道");
             const QFileInfo file(p.database);

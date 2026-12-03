@@ -51,6 +51,8 @@ constexpr std::pair<DatabaseKind, DriverPackage> jdbcPackages[] = {
     {DatabaseKind::Ignite2, DriverPackage::Ignite2},
     {DatabaseKind::Neo4j, DriverPackage::Neo4j},
     {DatabaseKind::Iris, DriverPackage::Iris},
+    {DatabaseKind::Spanner, DriverPackage::Spanner},
+    {DatabaseKind::SpannerPostgres, DriverPackage::Spanner},
     {DatabaseKind::Hive, DriverPackage::Hive},
     {DatabaseKind::SparkSql, DriverPackage::Hive},
     {DatabaseKind::Trino, DriverPackage::Trino},
@@ -69,6 +71,8 @@ Family driverFamily(DatabaseKind kind) {
     case DatabaseKind::Access:
     case DatabaseKind::DuckDb:
         return Family::Embedded;
+    case DatabaseKind::Spanner:
+    case DatabaseKind::SpannerPostgres:
     case DatabaseKind::Databend:
     case DatabaseKind::CnosDb:
     case DatabaseKind::IoTDb:
@@ -218,6 +222,10 @@ QVector<DriverEntry> driverEntries() {
             entry.transport = "ODBC";
             entry.vendorUrl = QUrl("https://learn.microsoft.com/sql/connect/odbc/download-odbc-driver-for-sql-server");
             if (!info.ready && info.status.startsWith("未安装")) entry.state = State::Setup;
+            break;
+        case DatabaseKind::Spanner:
+        case DatabaseKind::SpannerPostgres:
+            entry.vendorUrl = QUrl("https://docs.cloud.google.com/spanner/docs/use-oss-jdbc");
             break;
         case DatabaseKind::Iris:
             entry.vendorUrl = QUrl("https://docs.intersystems.com/components/csp/docbook/DocBook.UI.Page.cls?KEY=GDRIVE_iris");

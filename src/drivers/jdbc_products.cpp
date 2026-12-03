@@ -14,6 +14,8 @@ struct VendorDriver {
     const char* protocol;
 };
 constexpr VendorDriver vendors[] = {
+    {DatabaseKind::Spanner, "com.google.cloud.spanner.jdbc.JdbcDriver", "cloudspanner"},
+    {DatabaseKind::SpannerPostgres, "com.google.cloud.spanner.jdbc.JdbcDriver", "cloudspanner"},
     {DatabaseKind::Iris, "com.intersystems.jdbc.IRISDriver", "IRIS"},
     {DatabaseKind::Cache, "com.intersys.jdbc.CacheDriver", "Cache"},
     {DatabaseKind::Neo4j, "org.neo4j.jdbc.Neo4jDriver", "neo4j"},
@@ -61,7 +63,13 @@ std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool iso
     spec.connectTimeout = p.advanced.connectTimeout;
     spec.readTimeout = p.advanced.readTimeout;
 
-    if (isInterSystems(p.driver)) {
+    if (isSpanner(p.driver)) {
+        spec.isolatedProcess = true;
+        spec.url = "jdbc:cloudspanner://" + serverEndpoint(p) + '/' + p.database;
+        spec.properties = {{"usePlainText",p.tls ? "false" : "true"},{"autoConfigEmulator","false"}};
+        spec.verification = p.driver == DatabaseKind::SpannerPostgres
+            ? JdbcTransportVerification::SpannerPostgres : JdbcTransportVerification::SpannerGoogleSql;
+    } else if (isInterSystems(p.driver)) {
         spec.isolatedProcess = true;
         spec.url = QString("jdbc:%1://%2/%3").arg(QString::fromLatin1(vendor->protocol),serverEndpoint(p),p.database);
         spec.expectedProduct = p.driver == DatabaseKind::Iris ? "InterSystems IRIS" : "Caché";

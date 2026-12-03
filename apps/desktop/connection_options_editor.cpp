@@ -148,6 +148,8 @@ void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
     auto* charset=select_["charset"];auto previous=charset->currentText();{QSignalBlocker block(charset);charset->clear();charset->addItems(mysql?QStringList{"utf8mb4","utf8mb3","latin1","gbk","gb18030","big5","sjis","ascii"}:pg?QStringList{"UTF8","LATIN1","WIN1252","GBK","GB18030","BIG5","SJIS"}:QStringList{"UTF8"});if(charset->findText(previous)>=0)charset->setCurrentText(previous);charset->setEditable(mysql || pg);}
     auto* ssl=qobject_cast<QFormLayout*>(text_["sslCiphers"]->parentWidget()->layout());
     const bool dameng = kind == K::Dameng;
+    const bool spanner = navidog::isSpanner(kind);
+    tls->setText(spanner ? "使用云端 TLS（本机模拟器关闭）" : "使用 SSL");
     visible(ssl,rows_["damengKeystoreDirectory"],dameng);
     visible(ssl,text_["damengKeystorePassword"],dameng);
     visible(ssl,check_["saveDamengKeystorePassword"],dameng);
@@ -155,10 +157,10 @@ void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
     const bool httpVerification = kind==K::Neo4j || kind==K::Cassandra || kind==K::RabbitMq || kind==K::Databend || kind==K::CnosDb || navidog::isEtcd(kind) || navidog::isTrinoFamily(kind);
     if (auto* label=qobject_cast<QLabel*>(ssl->labelForField(rows_["sslCA"])))
         label->setText(navidog::isTrinoFamily(kind)?"Java 信任库：":"CA 证书：");
-    visible(ssl,select_["sslVerification"],!dameng && !httpVerification && kind!=K::Kafka && kind!=K::Tdengine && kind!=K::Cassandra);
-    for(auto key:{"sslKey","sslCertificate","sslCA"}){auto* row=rows_[key];visible(ssl,row,!oracle && !dameng && kind!=K::SQLServer && kind!=K::Tdengine && kind!=K::Neo4j && ((!httpVerification && kind!=K::Cassandra) || QString(key)=="sslCA"));}
+    visible(ssl,select_["sslVerification"],!dameng && !spanner && !httpVerification && kind!=K::Kafka && kind!=K::Tdengine && kind!=K::Cassandra);
+    for(auto key:{"sslKey","sslCertificate","sslCA"}){auto* row=rows_[key];visible(ssl,row,!oracle && !dameng && !spanner && kind!=K::SQLServer && kind!=K::Tdengine && kind!=K::Neo4j && ((!httpVerification && kind!=K::Cassandra) || QString(key)=="sslCA"));}
     for(auto key:{"oracleWallet"}){auto* row=rows_[key];row->setVisible(oracle);if(auto* form=qobject_cast<QFormLayout*>(row->parentWidget()->layout()))if(auto* label=form->labelForField(row))label->setVisible(oracle);}
-    for(auto key:{"sslCiphers","tlsVersions","sslServerName","oracleServerDN"}){auto* field=text_[key];bool show=QString(key)=="sslCiphers"?mysql || obOracle:QString(key)=="tlsVersions"?mysql || pg || obOracle:QString(key)=="oracleServerDN"?oracle:!oracle && !obOracle;visible(ssl,field,show && !dameng && kind!=K::Neo4j && kind!=K::Kafka && kind!=K::Tdengine && kind!=K::Cassandra && !((navidog::isTrinoFamily(kind) || kind==K::Cassandra) && QString(key)=="sslServerName"));}
+    for(auto key:{"sslCiphers","tlsVersions","sslServerName","oracleServerDN"}){auto* field=text_[key];bool show=QString(key)=="sslCiphers"?mysql || obOracle:QString(key)=="tlsVersions"?mysql || pg || obOracle:QString(key)=="oracleServerDN"?oracle:!oracle && !obOracle;visible(ssl,field,show && !dameng && !spanner && kind!=K::Neo4j && kind!=K::Kafka && kind!=K::Tdengine && kind!=K::Cassandra && !((navidog::isTrinoFamily(kind) || kind==K::Cassandra) && QString(key)=="sslServerName"));}
     updateEnabled();
 }
 void ConnectionOptionsEditor::updateEnabled(){if(check_.isEmpty() || !check_.contains("useProxy"))return;bool ssh=check_["useSsh"]->isChecked(),http=check_["useHttp"]->isChecked();check_["useSsh"]->setEnabled(kind_!=K::Access && navidog::sshAvailable() && !http);check_["useHttp"]->setEnabled((navidog::isMySqlFamily(kind_) || navidog::usesNativePostgres(kind_) || kind_==K::SQLite) && !ssh);

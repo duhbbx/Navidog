@@ -28,6 +28,7 @@ enum class Operation : quint8 { Cancel, Open, Close, Query, AutoCommit, Commit, 
 struct Bundle {
     QString java, bridge, compilerJar;
     QStringList vmOptions;
+    bool ignoreSpannerEmulator = false;
 };
 Bundle jdbcBundle(const QString &customJava = {}) {
     const auto base = QCoreApplication::applicationDirPath();
@@ -136,6 +137,11 @@ private:
         process.setArguments(QStringList{"-Xmx384m", "-Djava.awt.headless=true"} + bundle_.vmOptions + QStringList{"-cp",
             bundle_.compilerJar.isEmpty()?bundle_.bridge:bundle_.bridge+QDir::listSeparator()+bundle_.compilerJar,
             "app.navidog.jdbc.Bridge"});
+        if (bundle_.ignoreSpannerEmulator) {
+            auto environment = QProcessEnvironment::systemEnvironment();
+            environment.remove("SPANNER_EMULATOR_HOST");
+            process.setProcessEnvironment(environment);
+        }
         process.setProcessChannelMode(QProcess::SeparateChannels);
         process.start();
         if (!process.waitForStarted(4000)) {
@@ -246,6 +252,11 @@ std::shared_ptr<Bridge> bridgeForConnection(const JdbcConnectionSpec& spec) {
     if (spec.driverClass == "org.apache.ignite.IgniteJdbcThinDriver") {
         auto bundle=jdbcBundle();
         bundle.vmOptions={"--add-opens=java.base/java.nio=ALL-UNNAMED"};
+        return std::make_shared<Bridge>(std::move(bundle));
+    }
+    if (spec.driverClass == "com.google.cloud.spanner.jdbc.JdbcDriver") {
+        auto bundle = jdbcBundle();
+        bundle.ignoreSpannerEmulator = true;
         return std::make_shared<Bridge>(std::move(bundle));
     }
     if (spec.driverClass != "org.h2.Driver")

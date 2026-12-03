@@ -31,6 +31,7 @@ QString packageKey(DriverPackage package) {
     case DriverPackage::Hive: return "hive";
     case DriverPackage::Neo4j: return "neo4j";
     case DriverPackage::Iris: return "iris";
+    case DriverPackage::Spanner: return "spanner";
     }
     return {};
 }
@@ -109,6 +110,8 @@ QString managedJdbcJar(DatabaseKind kind) {
     case DatabaseKind::PrestoSql: package = DriverPackage::PrestoSql; break;
     case DatabaseKind::Access: package = DriverPackage::Access; break;
     case DatabaseKind::Ignite2: package = DriverPackage::Ignite2; break;
+    case DatabaseKind::Spanner:
+    case DatabaseKind::SpannerPostgres: package = DriverPackage::Spanner; break;
     case DatabaseKind::Iris: package = DriverPackage::Iris; break;
     case DatabaseKind::Neo4j: package = DriverPackage::Neo4j; break;
     case DatabaseKind::Hive:
@@ -149,6 +152,12 @@ DriverDownload driverDownload(DriverPackage package) {
     case DriverPackage::Trino:
         return jar("io/trino/trino-jdbc/480/trino-jdbc-480.jar",
                    "de9db939ec42a2322e6140e4fd54f1f8475495682f7097db7397790a63569e3a");
+    case DriverPackage::Spanner: {
+        auto download = jar("com/google/cloud/google-cloud-spanner-jdbc/2.50.0/google-cloud-spanner-jdbc-2.50.0-single-jar-with-dependencies.jar",
+                            "2ac13fcfac356f480c8b6b48131446693926c3c4fee20912f28b21654422a245");
+        download.maxBytes = 96 * mib;
+        return download;
+    }
     case DriverPackage::Iris:
         return jar("com/intersystems/intersystems-jdbc/3.11.0/intersystems-jdbc-3.11.0.jar",
                    "08469804eadbfe62f8139b42cd81af814180300f006d5132dd1ab11c8f9d80ce");

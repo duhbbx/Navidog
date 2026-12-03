@@ -620,7 +620,7 @@ QString quoteIdentifier(QString name, navidog::DatabaseKind driver) {
     name.replace("]", "]]");
     return "[" + name + "]";
   }
-  auto q = (navidog::isMySqlFamily(driver) || isAnalyticalMySql(driver) || driver == DatabaseKind::ClickHouse || driver == DatabaseKind::Databend || driver == DatabaseKind::Tdengine || driver == DatabaseKind::Neo4j || isHiveThrift(driver)) ? QString("`") : QString("\"");
+  auto q = (navidog::isMySqlFamily(driver) || isAnalyticalMySql(driver) || driver == DatabaseKind::ClickHouse || driver == DatabaseKind::Databend || driver == DatabaseKind::Tdengine || driver == DatabaseKind::Neo4j || driver == DatabaseKind::Spanner || isHiveThrift(driver)) ? QString("`") : QString("\"");
   name.replace(q, q + q);
   return q + name + q;
 }
@@ -659,6 +659,7 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   auto name = qualified(p, node);
   if (p.driver == DatabaseKind::Ignite2 || p.driver == DatabaseKind::Cassandra || isHiveThrift(p.driver))
     return "SELECT * FROM " + name + " LIMIT 100";
+  if (isSpanner(p.driver)) return "SELECT * FROM " + name + " LIMIT 100";
   if (p.driver == DatabaseKind::Access || isInterSystems(p.driver))
     return "SELECT TOP 100 * FROM " + name;
   if (p.driver == navidog::DatabaseKind::SQLServer)

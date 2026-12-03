@@ -65,7 +65,7 @@
 | Apache Hive | 官方 HiveServer2 JDBC，已验证 4.0.1 binary 与 HTTP | schema、表、视图、分区、有界结果和独立 KDC 的 Kerberos 已验证 |
 | Apache Spark | Spark Thrift Server JDBC，已验证 3.5.5 binary | 复用 HiveServer2 传输，独立验证 Spark SQL、spark_catalog、临时视图和取消后复用 |
 | Google BigQuery | 官方 JDBC，评估 Jobs API 作为补充 | 项目、数据集、区域、OAuth、查询取消和扫描预算。[BigQuery JDBC](https://docs.cloud.google.com/bigquery/docs/jdbc-for-bigquery) |
-| Google Cloud Spanner | 官方 JDBC | 实例与数据库、模拟器、GoogleSQL 和 PostgreSQL 方言、事务与权限 |
+| Google Cloud Spanner | 官方 JDBC 2.50.0，已验证 Emulator 1.5.59 | 两种方言的数据库资源、目录、类型与事务已验证。真实云端 IAM 待验收 |
 | Apache Kylin | 官方 JDBC / API，按服务版本验证 | project、模型、对象目录与分析查询 |
 | Apache Ignite | Ignite 2.17 官方 JDBC Thin | cache 与 SQL schema、节点发现与类型 |
 | Apache Ignite 3 | 官方 C++ 客户端 | 独立的驱动与服务器版本，通过表、tuple、事务和 SQL 验收 |
