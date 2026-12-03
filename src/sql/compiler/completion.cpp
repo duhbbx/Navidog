@@ -6735,7 +6735,7 @@ class Completer {
       postgresParameters(set);
       if (!set) keywordChoices = {"ALL"};
     } else if (alter && nameSite.postgresSearchPathSchema &&
-               (wordAt(before, 1, "ROLE") || wordAt(before, 1, "USER"))) {
+               (wordAt(before, 1, "ROLE") || wordAt(before, 1, "USER") || wordAt(before, 1, "DATABASE"))) {
       objects(CatalogObjectKind::Schema);
       if (!quotedPrefix) {
         keywordChoices = {"DEFAULT"};

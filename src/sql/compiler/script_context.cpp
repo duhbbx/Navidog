@@ -52,6 +52,8 @@ struct ScriptContext::Impl {
   using Relations = std::map<Key, DeclaredRelation>;
   using ObjectKey = std::tuple<CatalogObjectKind, Key, std::string>;
   using Objects = std::map<ObjectKey, std::optional<CatalogObjectDefinition>>;
+  using PgSchemaOrigins = std::map<Key, std::optional<std::string>>;
+  using PgRoutineSchemas = std::map<std::size_t, std::optional<std::string>>;
   template<class Map>
   using UndoLog = std::vector<std::pair<typename Map::key_type,
                                        std::optional<typename Map::mapped_type>>>;
@@ -60,9 +62,13 @@ struct ScriptContext::Impl {
   std::map<Key, std::vector<RoutineDefinition>> packages;
   std::set<std::pair<Key, OracleRoutineObject>> staleOracleSignatures;
   Objects objects;
+  PgSchemaOrigins pgSchemaOrigins;
+  PgRoutineSchemas pgRoutineSchemas;
   bool inheritedMySqlAccounts = true;
   UndoLog<Relations> relationUndo;
   UndoLog<Objects> objectUndo;
+  UndoLog<PgSchemaOrigins> pgSchemaUndo;
+  UndoLog<PgRoutineSchemas> pgRoutineSchemaUndo;
   struct PgPathState {
     std::shared_ptr<const std::vector<PgSearchPathEntry>> entries;
     bool unknown = false;
@@ -70,7 +76,7 @@ struct ScriptContext::Impl {
   PgPathState pgSessionPath, pgEffectivePath;
   bool pgSessionPrincipalUnknown = false, pgEffectivePrincipalUnknown = false;
   struct Checkpoint {
-    std::size_t relationEdits, objectEdits, routines, bytes, cursorGeneration;
+    std::size_t relationEdits, objectEdits, pgSchemaEdits, pgRoutineSchemaEdits, routines, bytes, cursorGeneration;
     PgPathState pgSessionPath, pgEffectivePath;
     bool pgSessionPrincipalUnknown, pgEffectivePrincipalUnknown, inherited;
   };
@@ -128,7 +134,8 @@ struct ScriptContext::Impl {
     }
   }
   Checkpoint checkpoint() const {
-    return {relationUndo.size(), objectUndo.size(), routines.size(), bytes, cursorGeneration,
+    return {relationUndo.size(), objectUndo.size(), pgSchemaUndo.size(), pgRoutineSchemaUndo.size(),
+            routines.size(), bytes, cursorGeneration,
             pgSessionPath, pgEffectivePath, pgSessionPrincipalUnknown, pgEffectivePrincipalUnknown, inherited};
   }
   void begin(bool fromSavepoint = false) {
@@ -140,6 +147,8 @@ struct ScriptContext::Impl {
   void rewind(Checkpoint state) {
     rewind(relations, relationUndo, state.relationEdits);
     rewind(objects, objectUndo, state.objectEdits);
+    rewind(pgSchemaOrigins, pgSchemaUndo, state.pgSchemaEdits);
+    rewind(pgRoutineSchemas, pgRoutineSchemaUndo, state.pgRoutineSchemaEdits);
     routines.resize(state.routines);
     bytes = state.bytes;
     pgSessionPath = std::move(state.pgSessionPath);
@@ -159,6 +168,8 @@ struct ScriptContext::Impl {
     savepoints.clear();
     relationUndo.clear();
     objectUndo.clear();
+    pgSchemaUndo.clear();
+    pgRoutineSchemaUndo.clear();
     startsWithSavepoint = false;
   }
   void clearDeclarations(bool keepMySqlAccounts = false) {
@@ -168,6 +179,8 @@ struct ScriptContext::Impl {
     routines.clear();
     packages.clear();
     staleOracleSignatures.clear();
+    pgSchemaOrigins.clear();
+    pgRoutineSchemas.clear();
     if (keepMySqlAccounts) {
       bytes = 0;
       for (auto it = objects.begin(); it != objects.end();) {
@@ -219,8 +232,10 @@ struct ScriptContext::Impl {
   }
   ObjectKey objectKey(CatalogObjectKind kind, const NameResolutionContext &ctx,
                       const std::vector<std::string> &name, const std::string &parent) const {
-    // PostgreSQL roles are cluster-wide and quoted names retain case.
-    if (kind == CatalogObjectKind::Role) return {kind, {{}, {}, name.empty() ? std::string{} : name.back()}, {}};
+    // PostgreSQL roles and databases are cluster-wide and quoted names retain case.
+    if (kind == CatalogObjectKind::Role ||
+        (dialect == Dialect::PostgreSQL && kind == CatalogObjectKind::Database))
+      return {kind, {{}, {}, name.empty() ? std::string{} : name.back()}, {}};
     if (kind == CatalogObjectKind::MySqlAccount)
       return {kind, {{}, fold(ctx.schema), name.empty() ? std::string{} : name.back()}, {}};
     auto object = key(ctx, name);
@@ -279,6 +294,41 @@ struct ScriptContext::Impl {
   void putObject(ObjectKey key, std::optional<CatalogObjectDefinition> object) {
     if (transactionStart) remember(objects, objectUndo, key);
     objects.insert_or_assign(std::move(key), std::move(object));
+  }
+  std::optional<Diagnostic> observePostgresNamespace(const ModelStatement &);
+  // A missing physical schema denotes a schema created or removed by the script.
+  std::optional<std::string> postgresPhysicalSchema(const Key &key) const {
+    if (pgSchemaOrigins.empty()) return key.schema;
+    const auto found = pgSchemaOrigins.find({key.database, {}, key.schema});
+    return found == pgSchemaOrigins.end() ? std::optional<std::string>{key.schema} : found->second;
+  }
+  std::map<std::string, std::string> postgresSchemaMoves(const std::string &database) const {
+    std::map<std::string, std::string> result;
+    for (const auto &[key, original] : pgSchemaOrigins)
+      if (key.database == database && original && *original != key.name) result.emplace(*original, key.name);
+    return result;
+  }
+  const std::string *postgresVisibleSchema(const std::map<std::string, std::string> &moves,
+      const std::string &database, const std::string &schema) const {
+    if (const auto moved = moves.find(schema); moved != moves.end()) return &moved->second;
+    if (const auto modified = pgSchemaOrigins.find({database, {}, schema});
+        modified != pgSchemaOrigins.end() && modified->second != schema) return nullptr;
+    return &schema;
+  }
+  std::optional<std::vector<std::string>> postgresPhysicalName(const Key &key, const std::vector<std::string> &name) const {
+    const auto physical = postgresPhysicalSchema(key);
+    if (!physical) return {};
+    if (*physical == key.schema || name.empty()) return name;
+    auto result = name;
+    if (result.size() == 1) result.insert(result.begin(), *physical);
+    else result[result.size() - 2] = *physical;
+    return result;
+  }
+  std::optional<std::string_view> postgresRoutineSchema(std::size_t index) const {
+    const auto moved = pgRoutineSchemas.find(index);
+    if (moved == pgRoutineSchemas.end()) return routines[index].schema;
+    if (moved->second) return *moved->second;
+    return {};
   }
   std::optional<Diagnostic> observePostgresPublication(const ModelPgPublication &, const NameResolutionContext &);
   std::optional<Diagnostic> observePostgresSubscription(const ModelPgSubscription &, const NameResolutionContext &);
@@ -766,12 +816,17 @@ ScriptContext::findTable(const NameResolutionContext &ctx,
     table.columns = {{"DUMMY", ValueType::String}};
     return table;
   }
-  if (auto it = d->relations.find(d->key(ctx, name)); it != d->relations.end())
+  const auto key = d->key(ctx, name);
+  if (auto it = d->relations.find(key); it != d->relations.end())
     return it->second.state == State::Present
                ? std::optional<TableDefinition>{it->second.table}
                : std::optional<TableDefinition>{};
-  return d->baseCurrent() ? d->base->findTable(ctx, name)
-                          : std::optional<TableDefinition>{};
+  if (!d->baseCurrent()) return {};
+  if (d->pgSchemaOrigins.empty()) return d->base->findTable(ctx, name);
+  const auto physical = d->postgresPhysicalName(key, name);
+  auto table = physical ? d->base->findTable(ctx, *physical) : std::nullopt;
+  if (table && *physical != name) table->schema = key.schema;
+  return table;
 }
 std::optional<CatalogObjectDefinition> ScriptContext::findOracleSynonym(
     const NameResolutionContext &ctx, const std::vector<std::string> &name) const {
@@ -829,8 +884,13 @@ bool ScriptContext::tableLookupComplete(
   if (ctx.db2SchemaUnknown && name.size() == 1) return false;
   if (d->dialect == Dialect::PostgreSQL && name.size() == 1 && (ctx.postgresSearchPath || ctx.postgresSearchPathUnknown))
     return postgresPathRelation(ctx, name.front()).second;
-  if (auto it = d->relations.find(d->key(ctx, name)); it != d->relations.end())
+  const auto key = d->key(ctx, name);
+  if (auto it = d->relations.find(key); it != d->relations.end())
     return it->second.state != State::Unknown;
+  if (!d->pgSchemaOrigins.empty()) {
+    const auto physical = d->postgresPhysicalName(key, name);
+    return !physical || (d->baseCurrent() && d->base->tableLookupComplete(ctx, *physical));
+  }
   return d->baseCurrent() && d->base->tableLookupComplete(ctx, name);
 }
 std::pair<std::optional<TableDefinition>, bool>
@@ -1049,16 +1109,158 @@ std::optional<Diagnostic> ScriptContext::Impl::observePostgresSubscription(
   return {};
 }
 
+std::optional<Diagnostic> ScriptContext::Impl::observePostgresNamespace(const ModelStatement &statement) {
+  using Action = PgNamespaceAction;
+  const auto &ddl = *statement.ddl;
+  if (ddl.name.empty()) return {}; // AUTHORIZATION of an implicit session principal has no written schema name.
+  const bool schema = ddl.object == ObjectKind::Schema;
+  const auto kind = schema ? CatalogObjectKind::Schema : CatalogObjectKind::Database;
+  const auto &context = statement.context;
+  const auto &target = ddl.name.front();
+  const auto identity = [&](const std::string &name) { return objectKey(kind, context, {name}, {}); };
+  const auto state = [&](const std::string &name) -> std::optional<bool> {
+    const auto declaration = objects.find(identity(name));
+    if (declaration != objects.end()) return declaration->second.has_value();
+    if (baseCurrent()) {
+      const auto existing = base->listObjects(context, kind, 512);
+      if (std::any_of(existing.begin(), existing.end(), [&](const auto &entry) { return entry.name == name; }))
+        return true;
+    }
+    return {};
+  };
+  const auto error = [&](std::string message) -> std::optional<Diagnostic> {
+    return Diagnostic{DiagnosticCode::InvalidQueryShape, statement.origin, std::move(message)};
+  };
+  if (transactionStart && statement.transactionEffect == TransactionEffect::ForbiddenInTransaction)
+    return error("this PostgreSQL database operation cannot run inside a transaction block");
+  const auto &ns = ddl.postgresNamespace;
+  const bool rename = ns && ns->action == Action::Rename;
+  const bool create = statement.kind == StatementKind::Create;
+  const bool drop = statement.kind == StatementKind::Drop;
+  const auto previous = state(target);
+  if (create && previous == true) {
+    if (ddl.ifNotExists) return {};
+    return error("PostgreSQL database or schema already exists: " + target);
+  }
+  if (!create && !drop && previous == false)
+    return error("PostgreSQL database or schema was removed earlier in the script: " + target);
+  if (!schema && !context.database.empty() && target == context.database && (drop || rename))
+    return error("cannot drop or rename the currently connected PostgreSQL database");
+  if (!schema && create && !context.database.empty() && target == context.database)
+    return error("the currently connected PostgreSQL database already exists");
+  if (rename && (!ns->newName || *ns->newName == target || state(*ns->newName) == true))
+    return error("PostgreSQL database or schema rename destination already exists");
+  if (!create && !drop && !rename) return {};
+  Objects objectChanges;
+  PgSchemaOrigins schemaChanges;
+  Relations relationChanges;
+  PgRoutineSchemas routineChanges;
+  const auto declare = [&](const std::string &name) {
+    objectChanges.insert_or_assign(identity(name),
+        CatalogObjectDefinition{kind, schema ? context.database : std::string{}, {}, name, {}, "script declaration"});
+  };
+  if (create) {
+    declare(target);
+    if (schema && (!ddl.ifNotExists || previous == false)) schemaChanges[{context.database, {}, target}] = std::nullopt;
+  } else {
+    const auto names = ddl.names.empty() ? std::vector<std::vector<std::string>>{ddl.name} : ddl.names;
+    const auto changeSchema = [&](const std::string &name, const std::optional<std::string> &replacement) -> bool {
+      if (!schema) return true;
+      Key schemaIdentity{context.database, {}, name};
+      if (replacement)
+        schemaChanges[{context.database, {}, *replacement}] =
+            postgresPhysicalSchema({context.database, name, {}});
+      schemaChanges[std::move(schemaIdentity)] = std::nullopt;
+      for (const auto &[key, relation] : relations) {
+        if (key.database != context.database || key.schema != name || relation.state == State::Absent) continue;
+        if (!replacement && ddl.dropBehavior != DropBehavior::Cascade && relation.state == State::Present) return false;
+        if (replacement) {
+          auto moved = relation;
+          moved.table.schema = *replacement;
+          relationChanges.insert_or_assign({key.database, *replacement, key.name}, std::move(moved));
+        }
+        relationChanges.insert_or_assign(key, DeclaredRelation{State::Absent, {}});
+      }
+      for (std::size_t index = 0; index < routines.size(); ++index) {
+        if (routines[index].database != context.database || postgresRoutineSchema(index) != name) continue;
+        if (!replacement && ddl.dropBehavior != DropBehavior::Cascade) return false;
+        routineChanges[index] = replacement;
+      }
+      for (const auto &[key, object] : objects) {
+        const auto &objectId = std::get<1>(key);
+        if (objectId.database != context.database || objectId.schema != name) continue;
+        if (replacement) {
+          auto move = object;
+          if (move) move->schema = *replacement;
+          objectChanges[{std::get<0>(key), {context.database, *replacement, objectId.name}, std::get<2>(key)}] = std::move(move);
+        }
+        objectChanges[key] = std::nullopt;
+      }
+      return true;
+    };
+    for (const auto &name : names) {
+      const auto old = state(name.front());
+      if (drop && old == false) {
+        if (ddl.ifExists) continue;
+        return error("PostgreSQL database or schema was already removed: " + name.front());
+      }
+      if (!changeSchema(name.front(), rename ? ns->newName : std::nullopt))
+        return error("a PostgreSQL schema with dependent objects requires DROP SCHEMA CASCADE");
+      objectChanges[identity(name.front())] = std::nullopt;
+    }
+    if (rename) declare(*ns->newName);
+  }
+  const auto adds = [](const auto &changes, const auto &state) {
+    return std::count_if(changes.begin(), changes.end(), [&](const auto &entry) { return !state.count(entry.first); });
+  };
+  std::size_t charge = 0;
+  for (const auto &[key, relation] : relationChanges) charge += relationCharge(key, relation);
+  for (const auto &[key, value] : objectChanges) {
+    const auto &entry = std::get<1>(key);
+    charge += sizeof(key) + sizeof(value) + 2 * (entry.database.size() + entry.schema.size() + entry.name.size());
+  }
+  for (const auto &[key, value] : schemaChanges)
+    charge += sizeof(key) + sizeof(value) + key.database.size() + key.name.size() + (value ? value->size() : 0);
+  for (const auto &[index, value] : routineChanges)
+    charge += sizeof(index) + sizeof(value) + (value ? value->size() : 0);
+  if (objects.size() + adds(objectChanges, objects) > 4096 ||
+      relations.size() + adds(relationChanges, relations) > 1024 || charge > 8 * 1024 * 1024 - bytes)
+    return Diagnostic{DiagnosticCode::ResourceLimit, statement.origin, "PostgreSQL namespace changes exceed the script context budget"};
+  for (auto &[key, value] : relationChanges) {
+    if (transactionStart) remember(relations, relationUndo, key);
+    relations.insert_or_assign(key, std::move(value));
+  }
+  for (auto &[key, value] : objectChanges) putObject(key, std::move(value));
+  for (auto &[key, value] : schemaChanges) {
+    if (transactionStart) remember(pgSchemaOrigins, pgSchemaUndo, key);
+    pgSchemaOrigins.insert_or_assign(key, std::move(value));
+  }
+  for (auto &[index, value] : routineChanges) {
+    if (transactionStart) remember(pgRoutineSchemas, pgRoutineSchemaUndo, index);
+    pgRoutineSchemas.insert_or_assign(index, std::move(value));
+  }
+  bytes += charge;
+  return {};
+}
+
 std::vector<CatalogObjectDefinition>
 ScriptContext::listObjects(const NameResolutionContext &ctx,CatalogObjectKind kind,std::size_t limit) const {
   const bool account = kind == CatalogObjectKind::MySqlAccount;
+  const bool postgresDatabase = d->dialect == Dialect::PostgreSQL && kind == CatalogObjectKind::Database;
   auto out = (account ? d->baseMySqlAccountsCurrent() : d->baseCurrent())
       ? d->base->listObjects(ctx, kind, limit) : std::vector<CatalogObjectDefinition>{};
   const auto ownerDeclaration = [&](const CatalogObjectDefinition &object) {
     return d->relations.find(d->key({object.database, object.schema, d->dialect}, {object.parent}));
   };
   const bool mysqlIndex = kind == CatalogObjectKind::Index && mysql(d->dialect);
-  out.erase(std::remove_if(out.begin(), out.end(), [&](const auto &object) {
+  const auto moves = d->postgresSchemaMoves(ctx.database);
+  out.erase(std::remove_if(out.begin(), out.end(), [&](auto &object) {
+    if (!d->pgSchemaOrigins.empty() && !object.schema.empty() &&
+        kind != CatalogObjectKind::Schema && !postgresDatabase) {
+      const auto visible = d->postgresVisibleSchema(moves, object.database, object.schema);
+      if (!visible) return true;
+      object.schema = *visible;
+    }
     if (mysqlIndex) {
       const auto owner = ownerDeclaration(object);
       if (owner != d->relations.end() &&
@@ -1071,7 +1273,8 @@ ScriptContext::listObjects(const NameResolutionContext &ctx,CatalogObjectKind ki
   for (const auto &[key, object] : d->objects) {
     if (out.size() >= limit) break;
     if (std::get<0>(key) != kind || !object ||
-        (kind != CatalogObjectKind::Role && !account && std::get<1>(key).database != d->canonical(ctx.database))) continue;
+        (kind != CatalogObjectKind::Role && !account && !postgresDatabase &&
+         std::get<1>(key).database != d->canonical(ctx.database))) continue;
     if (mysqlIndex) {
       const auto owner = ownerDeclaration(*object);
       if (owner != d->relations.end() && owner->second.state != State::Present) continue;
@@ -1092,12 +1295,17 @@ std::vector<std::string> ScriptContext::listTableStatistics(const NameResolution
 std::vector<std::string> ScriptContext::listRelationObjects(const NameResolutionContext &ctx,
     const std::vector<std::string> &name, std::size_t limit, CatalogObjectKind type) const {
   if (ctx.db2SchemaUnknown && name.size() == 1) return {};
-  const auto declared = d->relations.find(d->key(ctx, name));
+  const auto key = d->key(ctx, name);
+  const auto declared = d->relations.find(key);
   if (declared != d->relations.end() && declared->second.state != State::Present) return {};
   std::vector<std::string> out;
-  if ((declared == d->relations.end() || declared->second.retainsCatalogObjects) && d->baseCurrent())
-    out = type == CatalogObjectKind::Index ? d->base->listTableIndexes(ctx, name, limit)
-                                          : d->base->listTableStatistics(ctx, name, limit);
+  if ((declared == d->relations.end() || declared->second.retainsCatalogObjects) && d->baseCurrent()) {
+    const auto from = d->pgSchemaOrigins.empty() ? std::optional<std::vector<std::string>>{name}
+                                                : d->postgresPhysicalName(key, name);
+    if (from)
+      out = type == CatalogObjectKind::Index ? d->base->listTableIndexes(ctx, *from, limit)
+                                            : d->base->listTableStatistics(ctx, *from, limit);
+  }
   const auto table = findTable(ctx, name);
   if (!table || (table->kind != ObjectKind::Table && d->dialect != Dialect::SQLServer)) return out;
   const NameResolutionContext owner{table->database, table->schema, d->dialect};
@@ -1125,9 +1333,12 @@ std::vector<std::string> ScriptContext::tableIndexKeys(const NameResolutionConte
   const NameResolutionContext owner{table->database, table->schema, d->dialect};
   const auto found = d->objects.find(d->objectKey(CatalogObjectKind::Index, owner, {std::string(index)}, table->name));
   if (found != d->objects.end()) return found->second ? found->second->indexKeys : std::vector<std::string>{};
-  const auto declared = d->relations.find(d->key(ctx, name));
+  const auto key = d->key(ctx, name);
+  const auto declared = d->relations.find(key);
   if ((declared != d->relations.end() && !declared->second.retainsCatalogObjects) || !d->baseCurrent()) return {};
-  return d->base->tableIndexKeys(ctx, name, index);
+  if (d->pgSchemaOrigins.empty()) return d->base->tableIndexKeys(ctx, name, index);
+  if (const auto from = d->postgresPhysicalName(key, name)) return d->base->tableIndexKeys(ctx, *from, index);
+  return {};
 }
 std::vector<TableDefinition>
 ScriptContext::listRelations(const NameResolutionContext &ctx,
@@ -1137,13 +1348,19 @@ ScriptContext::listRelations(const NameResolutionContext &ctx,
 std::vector<TableDefinition>
 ScriptContext::matchingRelations(const NameResolutionContext &ctx,std::size_t limit,
                                  const RelationNameFilter &accept) const {
+  const auto moves = d->postgresSchemaMoves(ctx.database);
   const auto visible=[&](const std::string &database,const std::string &schema,
                          const std::string &name, ObjectKind kind) {
-    return (!accept || accept(database,schema,name,kind)) &&
-        !d->relations.count(d->key({database,schema,d->dialect},{name}));
+    const auto exposed = d->pgSchemaOrigins.empty() ? &schema
+        : d->postgresVisibleSchema(moves, database, schema);
+    return exposed && (!accept || accept(database,*exposed,name,kind)) &&
+        !d->relations.count(d->key({database,*exposed,d->dialect},{name}));
   };
   auto out = d->baseCurrent() ? d->base->matchingRelations(ctx,limit,visible)
                               : std::vector<TableDefinition>{};
+  if (!moves.empty())
+    for (auto &relation : out)
+      if (const auto moved = moves.find(relation.schema); moved != moves.end()) relation.schema = moved->second;
   for (const auto &entry : d->relations)
     if (out.size() < limit && entry.second.state == State::Present &&
         entry.first.database == d->canonical(ctx.database) &&
@@ -1170,20 +1387,32 @@ ScriptContext::findRoutines(const NameResolutionContext &ctx,
     for (const auto &schema : path) append(schema);
     return routines;
   }
-  auto out = d->baseCurrent() ? d->base->findRoutines(ctx, name, procedure)
-                              : std::vector<RoutineDefinition>{};
+  const auto key = d->key(ctx, name);
+  auto out = std::vector<RoutineDefinition>{};
+  if (d->baseCurrent()) {
+    if (d->pgSchemaOrigins.empty()) out = d->base->findRoutines(ctx, name, procedure);
+    else if (const auto physical = d->postgresPhysicalName(key, name)) {
+      out = d->base->findRoutines(ctx, *physical, procedure);
+      if (*physical != name)
+        for (auto &routine : out) routine.schema = key.schema;
+    }
+  }
   out.erase(std::remove_if(out.begin(), out.end(), [&](const auto &item) {
     return d->oracleSignatureStale(item.database, item.schema, item.packageName, item.name, item.procedure);
   }), out.end());
-  const auto key = d->key(ctx, name);
-  for (const auto &routine : d->routines)
+  for (std::size_t index = 0; index < d->routines.size(); ++index) {
+    const auto &routine = d->routines[index];
+    const auto schema = d->postgresRoutineSchema(index);
+    if (!schema) continue;
     if (routine.procedure == procedure &&
         (routine.packageName.empty()
-          ? d->key({routine.database, routine.schema, d->dialect}, {routine.name}).database == key.database &&
-            d->key({routine.database, routine.schema, d->dialect}, {routine.name}).schema == key.schema &&
+          ? d->canonical(routine.database) == key.database && d->canonical(std::string(*schema)) == key.schema &&
             (mysql(d->dialect) ? fold(routine.name) == fold(key.name) : relationNameEquals(routine.name, key.name))
-          : oraclePackagedRoutineMatches(ctx, routine, name)))
+          : oraclePackagedRoutineMatches(ctx, routine, name))) {
       out.push_back(routine);
+      if (out.back().schema != *schema) out.back().schema = *schema;
+    }
+  }
   if (d->dialect == Dialect::Oracle && name.size() >= 2 && name.size() <= 3) {
     const auto &owner = name.size() == 3 ? name.front() : ctx.schema;
     const auto package = d->packages.find(d->packageKey(ctx.database, owner, name[name.size() - 2]));
@@ -1226,6 +1455,10 @@ bool ScriptContext::routineLookupComplete(const NameResolutionContext &ctx,
   if (d->dialect == Dialect::Oracle && name.size() == 3 &&
       d->packages.count(d->packageKey(ctx.database, name[0], name[1])))
     return true;
+  if (!d->pgSchemaOrigins.empty() && !name.empty()) {
+    const auto physical = d->postgresPhysicalName(d->key(ctx, name), name);
+    return !physical || (d->baseCurrent() && d->base->routineLookupComplete(ctx, *physical, procedure));
+  }
   return d->baseCurrent() &&
          d->base->routineLookupComplete(ctx, name, procedure);
 }
@@ -1237,12 +1470,18 @@ ScriptContext::listRoutines(const NameResolutionContext &ctx, bool procedure,
 std::vector<RoutineDefinition>
 ScriptContext::matchingRoutines(const NameResolutionContext &ctx,bool procedure,std::size_t limit,
                                 const RoutineNameFilter &accept) const {
+  const auto moves = d->postgresSchemaMoves(ctx.database);
   auto out = d->baseCurrent() ? d->base->matchingRoutines(ctx, procedure, limit,
       [&](const auto &database, const auto &schema, const auto &package, const auto &name) {
-        return (package.empty() || !d->packages.count(d->packageKey(database, schema, package))) &&
+        const auto exposed = d->pgSchemaOrigins.empty() ? &schema
+            : d->postgresVisibleSchema(moves, database, schema);
+        return exposed && (package.empty() || !d->packages.count(d->packageKey(database, *exposed, package))) &&
                !d->oracleSignatureStale(database, schema, package, name, procedure) &&
-               (!accept || accept(database, schema, package, name));
+               (!accept || accept(database, *exposed, package, name));
       }) : std::vector<RoutineDefinition>{};
+  if (!moves.empty())
+    for (auto &routine : out)
+      if (const auto moved = moves.find(routine.schema); moved != moves.end()) routine.schema = moved->second;
   const auto append = [&](const auto &routines) {
     for (const auto &routine : routines) {
       if (out.size() >= limit) break;
@@ -1251,7 +1490,15 @@ ScriptContext::matchingRoutines(const NameResolutionContext &ctx,bool procedure,
         out.push_back(routine);
     }
   };
-  append(d->routines);
+  for (std::size_t index = 0; index < d->routines.size() && out.size() < limit; ++index) {
+    const auto &routine = d->routines[index];
+    const auto schema = d->postgresRoutineSchema(index);
+    if (schema && routine.procedure == procedure && relationNameEquals(routine.database, ctx.database) &&
+        (!accept || accept(routine.database, std::string(*schema), routine.packageName, routine.name))) {
+      out.push_back(routine);
+      if (out.back().schema != *schema) out.back().schema = *schema;
+    }
+  }
   for (const auto &package : d->packages) {
     if (out.size() >= limit) break;
     if (!d->staleOracleSignatures.count({package.first, OracleRoutineObject::Package}))
@@ -1976,9 +2223,11 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       ddl.actions.size() > 8192)
     return Diagnostic{DiagnosticCode::ResourceLimit, q.origin,
                       "script declaration column/action budget exceeded"};
-  const bool postgresSchema = d->dialect == Dialect::PostgreSQL && program.sourceExtension == SqlExtension::None &&
-                              ddl.object == ObjectKind::Schema && q.kind == StatementKind::Create;
-  if (ddl.object == ObjectKind::Database || (ddl.object == ObjectKind::Schema && !postgresSchema)) {
+  if (d->dialect == Dialect::PostgreSQL && program.sourceExtension == SqlExtension::None &&
+      (ddl.object == ObjectKind::Database || ddl.object == ObjectKind::Schema) &&
+      (q.kind == StatementKind::Create || q.kind == StatementKind::Alter || q.kind == StatementKind::Drop))
+    return d->observePostgresNamespace(q);
+  if (ddl.object == ObjectKind::Database || ddl.object == ObjectKind::Schema) {
     if (d->dialect == Dialect::Db2) d->clearDeclarations();
     else invalidate();
     return {};
@@ -1994,8 +2243,8 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       return {};
     }
   }
-  if(ddl.object==ObjectKind::Index || ddl.object==ObjectKind::Sequence || postgresSchema) {
-    const auto kind = postgresSchema ? CatalogObjectKind::Schema : ddl.object==ObjectKind::Index ?
+  if(ddl.object==ObjectKind::Index || ddl.object==ObjectKind::Sequence) {
+    const auto kind = ddl.object==ObjectKind::Index ?
         CatalogObjectKind::Index : CatalogObjectKind::Sequence;
     auto put=[&](const std::vector<std::string> &name,bool present)->std::optional<Diagnostic>{
       auto objectContext=q.context;

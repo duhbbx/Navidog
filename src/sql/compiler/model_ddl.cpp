@@ -449,6 +449,32 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
   out.tablespace = in.tablespace;
   out.onCommit = in.onCommit;
   out.viewCheck = in.viewCheck;
+  if (const auto &source = in.postgresNamespace) {
+    auto ns = std::make_shared<ModelPgNamespace>();
+    ns->action = source->action;
+    ns->inferredSchemaName = source->inferredSchemaName;
+    if (source->owner) {
+      ns->owner.emplace();
+      ns->owner->kind = source->owner->kind;
+      if (source->owner->name) ns->owner->name = name(*source->owner->name);
+      ns->owner->origin = source->owner->origin;
+    }
+    if (source->newName) ns->newName = name(*source->newName);
+    if (source->tablespace) ns->tablespace = name(*source->tablespace);
+    ns->setting = source->setting;
+    for (const auto &option : source->options) {
+      ModelPgNamespace::Option mapped{option.kind, {}, option.origin};
+      std::visit([&](const auto &value) {
+        using Value = std::decay_t<decltype(value)>;
+        if constexpr (std::is_same_v<Value, PgDatabaseNameValue<NamePart>>)
+          mapped.value = PgDatabaseNameValue<std::string>{name(value.name)};
+        else mapped.value = value;
+      }, option.value);
+      ns->options.push_back(std::move(mapped));
+    }
+    ns->origin = source->origin;
+    out.postgresNamespace = std::move(ns);
+  }
   if (const auto &source = in.oracleView) {
     auto view = std::make_shared<ModelOracleView>();
     view->action = source->action;

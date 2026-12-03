@@ -1,5 +1,6 @@
 #include "sqlserver_alter_index.hpp"
 #include "mysql_online_ddl.hpp"
+#include "postgres_namespace.hpp"
 #include "navidog/sql/compiler/compiler.hpp"
 #include <iomanip>
 #include <ostream>
@@ -978,6 +979,81 @@ public:
     value(d.onCommit);
     key("viewCheck");
     value(d.viewCheck);
+    if (d.postgresNamespace) {
+      const auto &ns = *d.postgresNamespace;
+      key("postgresNamespace");
+      out << "{\"action\":";
+      value(std::string(postgresNamespaceActionName(ns.action)));
+      key("inferredSchemaName"); value(ns.inferredSchemaName);
+      key("newName"); value(ns.newName);
+      key("tablespace"); value(ns.tablespace);
+      if (ns.owner) {
+        key("owner");
+        out << "{\"kind\":" << int(ns.owner->kind);
+        key("name"); value(ns.owner->name);
+        key("origin"); range(ns.owner->origin);
+        out << '}';
+      }
+      key("options");
+      out << '[';
+      for (std::size_t index = 0; index < ns.options.size(); ++index) {
+        if (index) out << ',';
+        const auto &option = ns.options[index];
+        out << "{\"name\":";
+        value(std::string(postgresDatabaseOption(option.kind).name));
+        key("value");
+        std::visit([&](const auto &setting) {
+          using Value = std::decay_t<decltype(setting)>;
+          if constexpr (std::is_same_v<Value, std::monostate>) out << "null";
+          else if constexpr (std::is_same_v<Value, PgDatabaseNameValue<NamePart>> ||
+                             std::is_same_v<Value, PgDatabaseNameValue<std::string>>) value(setting.name);
+          else if constexpr (std::is_same_v<Value, std::int64_t>) out << setting;
+          else value(setting);
+        }, option.value);
+        key("origin"); range(option.origin);
+        out << '}';
+      }
+      out << ']';
+      if (ns.setting) {
+        key("setting");
+        if (const auto *setting = std::get_if<PgRuntimeSetting>(&*ns.setting)) {
+          out << "{\"action\":" << int(setting->action) << ",\"form\":" << int(setting->form);
+          key("parameter"); list(setting->parameter);
+          key("values");
+          out << '[';
+          for (std::size_t index = 0; index < setting->values.size(); ++index) {
+            if (index) out << ',';
+            const auto &argument = setting->values[index];
+            out << "{\"kind\":" << int(argument.kind);
+            key("value"); value(argument.value);
+            key("intervalFields"); out << int(argument.intervalFields);
+            key("intervalPrecision"); if (argument.intervalPrecision) out << *argument.intervalPrecision; else out << "null";
+            key("origin"); range(argument.origin);
+            out << '}';
+          }
+          out << "]}";
+        } else if (const auto *path = std::get_if<PgSearchPath>(&*ns.setting)) {
+          out << "{\"searchPathAction\":" << int(path->action);
+          key("default"); value(path->useDefault);
+          key("schemas");
+          out << '[';
+          for (std::size_t index = 0; index < path->schemas.size(); ++index) {
+            if (index) out << ',';
+            out << "{\"name\":";
+            value(path->schemas[index].name);
+            key("numeric"); value(path->schemas[index].numeric);
+            out << '}';
+          }
+          out << "]}";
+        } else {
+          out << "{\"fromCurrent\":";
+          list(std::get<PgRoleSettingFromCurrent>(*ns.setting).parameter);
+          out << '}';
+        }
+      }
+      key("origin"); range(ns.origin);
+      out << '}';
+    }
     if (d.oracleView) {
       const auto &view = *d.oracleView;
       key("oracleView");

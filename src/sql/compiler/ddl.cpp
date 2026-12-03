@@ -1486,6 +1486,11 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
       d.yugabyteIndexNonconcurrently = eat("NONCONCURRENTLY");
   }
   ifNotExists(d);
+  if (context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None &&
+      (d.object == ObjectKind::Database || d.object == ObjectKind::Schema)) {
+    postgresCreateNamespace(d);
+    return;
+  }
   if (g.postgres && d.object==ObjectKind::Index) {
     // IF NOT EXISTS requires a name; ordinary PostgreSQL indexes may let the
     // server choose it. CREATE INDEX names themselves are never qualified.
@@ -1769,6 +1774,11 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
     fail("object kind is unavailable for DROP in this dialect");
   if (d.ifExists && !g.postgres && !g.oracle && !(maria && d.object == ObjectKind::Table))
     fail("ALTER IF EXISTS is unavailable for this object in this dialect");
+  if (context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None &&
+      (d.object == ObjectKind::Database || d.object == ObjectKind::Schema)) {
+    postgresAlterNamespace(d);
+    return;
+  }
   if (g.sqlserver && d.object == ObjectKind::Index) {
     sqlServerAlterIndex(d);
     return;
@@ -2176,6 +2186,11 @@ void Parser::dropDdl(DdlSyntax &d) {
   }
   d.object = objectKind();
   ifExists(d);
+  if (context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None &&
+      d.object == ObjectKind::Database) {
+    postgresDropDatabase(d);
+    return;
+  }
   if ((g.sqlite &&
        (d.object == ObjectKind::Schema || d.object == ObjectKind::Database ||
         d.object == ObjectKind::Sequence)) ||
@@ -2198,7 +2213,10 @@ void Parser::dropDdl(DdlSyntax &d) {
   }
   do {
     syntaxNode();
-    d.names.push_back(referencedName(ddlNameCompletionKind(d.object)));
+    const bool postgresSchema = context_.dialect == Dialect::PostgreSQL &&
+        context_.options.extension == SqlExtension::None && d.object == ObjectKind::Schema;
+    d.names.push_back(referencedName(postgresSchema ? NameCompletionKind::Schema : ddlNameCompletionKind(d.object)));
+    if (postgresSchema && d.names.back().size() != 1) fail("PostgreSQL schema names are unqualified");
     if ((g.oracle || g.sqlite) && at(","))
       fail("multiple DROP targets are unavailable in this dialect");
   } while (eat(","));

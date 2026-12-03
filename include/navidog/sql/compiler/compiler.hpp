@@ -2374,6 +2374,30 @@ struct PgRoleSettingFromCurrent {
   std::vector<std::string> parameter;
 };
 using PgRoleSetting = std::variant<PgRuntimeSetting, PgSearchPath, PgRoleSettingFromCurrent>;
+enum class PgNamespaceAction { Define, Options, Rename, Owner, Tablespace, RefreshCollation, Configure, ForceDrop };
+enum class PgDatabaseOptionKind {
+  Owner, Template, Encoding, Strategy, Locale, LcCollate, LcCtype, BuiltinLocale,
+  IcuLocale, IcuRules, LocaleProvider, CollationVersion, Tablespace, AllowConnections,
+  ConnectionLimit, IsTemplate, Oid
+};
+template<class Name> struct PgDatabaseNameValue { Name name; };
+template<class Name> struct BasicPgNamespace {
+  struct Option {
+    PgDatabaseOptionKind kind;
+    std::variant<std::monostate, PgDatabaseNameValue<Name>, std::string, std::int64_t, bool> value;
+    SourceRange origin;
+  };
+  PgNamespaceAction action = PgNamespaceAction::Define;
+  std::vector<Option> options;
+  std::optional<BasicPgRoleReference<Name>> owner;
+  bool inferredSchemaName = false;
+  std::optional<Name> newName, tablespace;
+  std::optional<PgRoleSetting> setting;
+  SourceRange origin;
+};
+using PgNamespaceSyntax = BasicPgNamespace<NamePart>;
+using ModelPgNamespace = BasicPgNamespace<std::string>;
+
 template<class Name> struct BasicPgRole {
   using Reference = BasicPgRoleReference<Name>;
   struct Membership {
@@ -2702,6 +2726,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::string engine, characterSet, collation, tablespace, onCommit, viewCheck;
   std::optional<MySqlViewOptions> mysqlViewOptions;
   std::shared_ptr<const BasicOracleView<Name>> oracleView;
+  std::shared_ptr<const BasicPgNamespace<Name>> postgresNamespace;
   std::vector<SqlServerViewAttribute> sqlServerViewAttributes;
   bool sqlServerCreateOrAlter = false;
   std::optional<MySqlLoadableFunction> mysqlLoadableFunction;

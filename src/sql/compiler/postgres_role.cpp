@@ -78,36 +78,6 @@ Statement Parser::postgresRoleStatement() {
       fail(std::string(clause) + " requires a PostgreSQL string literal");
     return take().value;
   };
-  const auto roleSetting = [&]() -> PgRoleSetting {
-    if (nameCompletionProbe_ && cursor_ + 1 < tokens_.size() &&
-        tokens_[cursor_ + 1].range.begin == nameCompletionProbe_->offset)
-      nameCompletionProbe_->postgresRoleParameter = true;
-    if (at("SET")) {
-      if (at("LOCAL", 1) || (at("SESSION", 1) && !at("AUTHORIZATION", 2)))
-        fail("ALTER ROLE stores defaults and does not accept SET LOCAL or SET SESSION");
-      std::size_t offset = 1;
-      while (offset < 15 && at(".", offset + 1)) offset += 2;
-      if (at("FROM", offset + 1)) {
-        expect("SET");
-        PgRoleSettingFromCurrent setting;
-        do {
-          if (setting.parameter.size() >= 8)
-            fail("PostgreSQL parameter name exceeds the identifier depth limit", DiagnosticCode::ResourceLimit);
-          const auto part = namePart();
-          setting.parameter.push_back(canonicalIdentifier(context_.dialect,
-              context_.ast.identifier(part.identifier), false));
-        } while (eat("."));
-        expect("FROM");
-        expect("CURRENT");
-        return setting;
-      }
-    }
-    if (!at("SET") && !at("RESET")) fail("expected SET or RESET for a PostgreSQL role default");
-    auto setting = sessionStatement();
-    if (setting.postgresSearchPath) return *setting.postgresSearchPath;
-    return *setting.postgresRuntimeSetting;
-  };
-
   if (role->action == Action::Drop) {
     choices({"IF EXISTS"});
     role->ifExists = eat("IF");
@@ -137,7 +107,7 @@ Statement Parser::postgresRoleStatement() {
         if (completionNameAhead()) nameCompletionProbe_->postgresRoleDatabase = true;
         role->database = namePart();
       }
-      role->setting = roleSetting();
+      role->setting = postgresStoredSetting();
     } else {
       eat("WITH");
       while (!at(";") && current().kind != TokenKind::End) {

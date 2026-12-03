@@ -1996,7 +1996,11 @@ public:
                               s.kind == StatementKind::Drop)
                 ? TransactionEffect::NonTransactionalWithoutCommit
                 : TransactionEffect::ImplicitCommit;
-      else if (ddl.object == ObjectKind::Database || ddl.postgresIndexConcurrently ||
+      else if ((ddl.object == ObjectKind::Database &&
+                (c.dialect != Dialect::PostgreSQL || c.options.extension != SqlExtension::None ||
+                 s.kind != StatementKind::Alter ||
+                 (ddl.postgresNamespace && ddl.postgresNamespace->action == PgNamespaceAction::Tablespace))) ||
+               ddl.postgresIndexConcurrently ||
                (ddl.postgresPartitionLink && ddl.postgresPartitionLink->action == PgPartitionLinkAction::DetachConcurrently) ||
                (ddl.sqlServerAlterIndex && ddl.sqlServerAlterIndex->resumable))
         m.transactionEffect = TransactionEffect::ForbiddenInTransaction;

@@ -16,6 +16,7 @@
 #include "postgres_maintenance.hpp"
 #include "postgres_privileges.hpp"
 #include "postgres_role.hpp"
+#include "postgres_namespace.hpp"
 #include "oracle_privileges.hpp"
 #include "mysql_privileges.hpp"
 #include "mysql_replication.hpp"
@@ -4166,6 +4167,8 @@ class Printer {
   void postgresPrivilege(const ModelStatement &);
   void postgresSearchPathSetting(const PgSearchPath &);
   void postgresParameterSetting(const PgRuntimeSetting &);
+  void postgresPersistedSetting(const PgRoleSetting &);
+  void postgresNamespace(const ModelStatement &, const ModelDdl &);
   void postgresRole(const ModelStatement &);
   void oraclePrivilege(const ModelStatement &);
   void mySqlPrivilege(const ModelStatement &);
@@ -7183,13 +7186,7 @@ void Printer::postgresRole(const ModelStatement &q) {
       identifier(*role.database);
     }
     put(" ");
-    if (const auto *parameter = std::get_if<PgRuntimeSetting>(&*role.setting)) postgresParameterSetting(*parameter);
-    else if (const auto *path = std::get_if<PgSearchPath>(&*role.setting)) postgresSearchPathSetting(*path);
-    else {
-      put("SET ");
-      name(std::get<PgRoleSettingFromCurrent>(*role.setting).parameter);
-      put(" FROM CURRENT");
-    }
+    postgresPersistedSetting(*role.setting);
     return;
   case Action::Create:
   case Action::Alter:
@@ -7281,6 +7278,95 @@ void Printer::postgresPrivilege(const ModelStatement &q) {
   if (change.behavior == DropBehavior::Cascade) put(" CASCADE");
   else if (change.behavior == DropBehavior::Restrict) put(" RESTRICT");
 }
+void Printer::postgresPersistedSetting(const PgRoleSetting &setting) {
+  if (const auto *parameter = std::get_if<PgRuntimeSetting>(&setting)) postgresParameterSetting(*parameter);
+  else if (const auto *path = std::get_if<PgSearchPath>(&setting)) postgresSearchPathSetting(*path);
+  else {
+    put("SET ");
+    name(std::get<PgRoleSettingFromCurrent>(setting).parameter);
+    put(" FROM CURRENT");
+  }
+}
+
+void Printer::postgresNamespace(const ModelStatement &statement, const ModelDdl &ddl) {
+  const auto &ns = *ddl.postgresNamespace;
+  if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None)
+    fail("PostgreSQL database and schema options require their native target");
+  const auto object = ddl.object == ObjectKind::Schema ? "SCHEMA" : "DATABASE";
+  const auto role = [&](const BasicPgRoleReference<std::string> &owner) {
+    if (owner.name) identifier(*owner.name);
+    else put(postgresRoleReferenceName(owner.kind));
+  };
+  const auto emitOptions = [&] {
+    for (const auto &option : ns.options) {
+      put(" ");
+      put(postgresDatabaseOption(option.kind).name);
+      put(" ");
+      std::visit([&](const auto &value) {
+        using Value = std::decay_t<decltype(value)>;
+        if constexpr (std::is_same_v<Value, std::monostate>) put("DEFAULT");
+        else if constexpr (std::is_same_v<Value, PgDatabaseNameValue<std::string>>) identifier(value.name);
+        else if constexpr (std::is_same_v<Value, std::string>) literal(value);
+        else if constexpr (std::is_same_v<Value, bool>) put(value ? "TRUE" : "FALSE");
+        else put(std::to_string(value));
+      }, option.value);
+    }
+  };
+  if (statement.kind == StatementKind::Create) {
+    put("CREATE ");
+    put(object);
+    if (ddl.ifNotExists) put(" IF NOT EXISTS");
+    if (!ns.inferredSchemaName) {
+      put(" ");
+      name(ddl.name);
+    }
+    if (ns.owner) {
+      put(" AUTHORIZATION ");
+      role(*ns.owner);
+    }
+    emitOptions();
+    return;
+  }
+  if (statement.kind == StatementKind::Drop) {
+    put(ddl.ifExists ? "DROP DATABASE IF EXISTS " : "DROP DATABASE ");
+    name(ddl.name);
+    put(" WITH (FORCE)");
+    return;
+  }
+  put("ALTER ");
+  put(object);
+  put(" ");
+  name(ddl.name);
+  using Action = PgNamespaceAction;
+  switch (ns.action) {
+  case Action::Options: emitOptions(); break;
+  case Action::Rename:
+    if (!ns.newName) fail("missing PostgreSQL rename destination", DiagnosticCode::InvalidQueryShape);
+    put(" RENAME TO ");
+    identifier(*ns.newName);
+    break;
+  case Action::Owner:
+    if (!ns.owner) fail("missing PostgreSQL object owner", DiagnosticCode::InvalidQueryShape);
+    put(" OWNER TO ");
+    role(*ns.owner);
+    break;
+  case Action::Tablespace:
+    if (!ns.tablespace) fail("missing PostgreSQL tablespace", DiagnosticCode::InvalidQueryShape);
+    put(" SET TABLESPACE ");
+    identifier(*ns.tablespace);
+    break;
+  case Action::RefreshCollation: put(" REFRESH COLLATION VERSION"); break;
+  case Action::Configure:
+    if (!ns.setting) fail("missing PostgreSQL persisted setting", DiagnosticCode::InvalidQueryShape);
+    put(" ");
+    postgresPersistedSetting(*ns.setting);
+    break;
+  case Action::Define:
+  case Action::ForceDrop:
+    fail("invalid PostgreSQL namespace action", DiagnosticCode::InvalidQueryShape);
+  }
+}
+
 void Printer::oracleMaterializedOptions(const ModelOracleView &view) {
   if (view.tablespace) {
     put(" TABLESPACE ");
@@ -7442,6 +7528,10 @@ void Printer::ddl(const ModelStatement &q) {
     fail("DDL statement has no typed definition",
          DiagnosticCode::InvalidQueryShape);
   const auto &d = *q.ddl;
+  if (d.postgresNamespace) {
+    postgresNamespace(q, d);
+    return;
+  }
   if (oracle() && (d.ifExists || d.ifNotExists) && !oracleExistenceGuardObject(d.object))
     fail("Oracle has no existence guard for this object");
   if (d.oracleView && (!oracle() || program.sourceDialect != Dialect::Oracle ||

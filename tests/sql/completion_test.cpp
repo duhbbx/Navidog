@@ -1333,6 +1333,17 @@ int main() {
       expect(complete(pg, "DROP ROLE IF EXISTS service_r|;", &catalog), "service_reader", CompletionKind::Keyword);
       const auto gone = complete(pg, role + "DROP ROLE \"Case Worker\"; ALTER ROLE Ca| LOGIN;");
       check(!find(gone, "Case Worker", CompletionKind::Keyword), "a dropped role leaked into completion");
+      catalog.objects.push_back({CatalogObjectKind::Database, {}, {}, "warehouse", {}, {}});
+      expect(complete(pg, "ALTER DATABASE ware| RENAME TO analytics;", &catalog), "warehouse", CompletionKind::Database);
+      expect(complete(pg, "CREATE DATABASE analytics TEMPLATE ware|;", &catalog), "warehouse", CompletionKind::Database);
+      expect(complete(pg, "CREATE DATABASE analytics WITH LOCALE_P|"), "LOCALE_PROVIDER", CompletionKind::Keyword);
+      expect(complete(pg, "ALTER DATABASE analytics SET search_p|;", &catalog), "search_path", CompletionKind::Keyword);
+      expect(complete(pg, "ALTER DATABASE analytics SET search_path TO pu|;", &catalog), "public", CompletionKind::Schema);
+      expect(complete(pg, "ALTER SCHEMA public OWNER TO service_r|;", &catalog), "service_reader", CompletionKind::Keyword);
+      expect(complete(pg, "CREATE SCHEMA reporting; ALTER SCHEMA reporting RENAME TO reports; DROP SCHEMA rep|;"),
+             "reports", CompletionKind::Schema);
+      const auto hidden = complete(pg, "CREATE SCHEMA reporting; ALTER SCHEMA reporting RENAME TO reports; DROP SCHEMA rep|;");
+      check(!find(hidden, "reporting", CompletionKind::Schema), "an old PostgreSQL schema leaked into completion after a rename");
     }
 
     {

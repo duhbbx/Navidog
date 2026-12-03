@@ -594,6 +594,12 @@ private:
   void oracleAlterView(DdlSyntax &);
   void oracleMaterializedOptions(OracleViewSyntax &, bool altering);
   void offerOracleViewKeywords(std::initializer_list<std::string_view>);
+  void postgresCreateNamespace(DdlSyntax &);
+  void postgresAlterNamespace(DdlSyntax &);
+  void postgresDropDatabase(DdlSyntax &);
+  void postgresDatabaseOptions(PgNamespaceSyntax &, bool altering);
+  BasicPgRoleReference<NamePart> postgresNamespaceOwner();
+  PgRoleSetting postgresStoredSetting();
   void viewDefinition(Statement &, DdlSyntax &);
   void sqlServerAlterIndex(DdlSyntax &);
   void dropDdl(DdlSyntax &);

@@ -842,6 +842,65 @@ int main() {
     }
 
     {
+      constexpr auto pg = Dialect::PostgreSQL;
+      ConversionOptions options;
+      options.language.postgresMajor = 19;
+      const std::string deployment =
+          "CREATE DATABASE reports TEMPLATE template0 OWNER reports_user ENCODING 'UTF8' "
+          "LOCALE_PROVIDER builtin BUILTIN_LOCALE 'C' STRATEGY WAL_LOG CONNECTION LIMIT 7; "
+          "ALTER DATABASE reports SET search_path = reporting, public; "
+          "ALTER DATABASE reports SET work_mem FROM CURRENT; "
+          "ALTER DATABASE reports RENAME TO \"Case Reports\"; "
+          "ALTER DATABASE \"Case Reports\" OWNER TO CURRENT_USER; "
+          "DROP DATABASE IF EXISTS \"Case Reports\" (FORCE);";
+      const auto converted = convertSql(pg, pg, deployment, options);
+      require(converted.ok() && converted.sql.find("BUILTIN_LOCALE 'C'") != std::string::npos &&
+                  converted.sql.find("FROM CURRENT") != std::string::npos &&
+                  converted.sql.find("WITH (FORCE)") != std::string::npos &&
+                  converted.modelJson.find("postgresNamespace") != std::string::npos,
+              "PostgreSQL namespace conversion lost deployment details");
+      require(checkSqlScript(pg, converted.sql, options.language).ok(),
+              "PostgreSQL configuration regeneration did not reparse");
+      LanguageOptions old;
+      old.postgresMajor = 12;
+      options.targetLanguage = old;
+      require(!convertSql(pg, pg, deployment, options).ok(), "PG12 accepted future database options");
+      bad(pg, Dialect::MySQL, "CREATE DATABASE reports TEMPLATE template0;");
+      require(checkSqlScript(pg, "BEGIN; ALTER DATABASE test OWNER TO CURRENT_USER; "
+                                "ALTER DATABASE test SET search_path TO public; ROLLBACK;").ok(),
+              "transactional ALTER DATABASE actions were incorrectly blocked inside a transaction");
+      require(!checkSqlScript(pg, "BEGIN; ALTER DATABASE test SET TABLESPACE pg_default; ROLLBACK;").ok(),
+              "physical database tablespace move is forbidden inside a transaction");
+      require(!checkSqlScript(pg, "BEGIN; DROP DATABASE IF EXISTS test WITH (FORCE); ROLLBACK;").ok(),
+              "DROP DATABASE FORCE was accepted inside a transaction");
+      require(!checkSqlScript(pg, "DROP DATABASE app;", {}, nullptr, {"app", "public", pg}).ok(),
+              "a PostgreSQL script accepted deleting its connected database");
+
+      MemoryCatalog catalog;
+      catalog.tables.push_back({"app", "reporting", "orders", {{"total", ValueType::Integer}}});
+      catalog.routines.push_back({"app", "reporting", "total_count", 0, 0, false, false, ValueType::Integer});
+      catalog.objects.push_back({CatalogObjectKind::Schema, "app", {}, "reporting", {}, {}});
+      const NameResolutionContext names{"app", "public", pg};
+      const auto moved = compile(pg, "BEGIN; SAVEPOINT preserve_scope; ALTER SCHEMA reporting RENAME TO archive; "
+                                    "SELECT total, archive.total_count() FROM archive.orders; "
+                                    "ROLLBACK TO preserve_scope; SELECT total, reporting.total_count() FROM reporting.orders; COMMIT;",
+                                 {}, &catalog, names);
+      require(moved->ok(), "schema rename did not resolve the cached table and routine before rollback");
+      for (const auto &entry : moved->model.queries) {
+        if (entry.kind != StatementKind::Select) continue;
+        require(entry.tables.size() == 1 && entry.tables.front().definition && entry.projections.size() == 2 &&
+                    entry.expressions.at(entry.projections[1].expression).routineResolved,
+                "schema rename lost a cached relation or routine binding");
+      }
+      require(!compile(pg, "ALTER SCHEMA reporting RENAME TO archive; SELECT total FROM reporting.orders;",
+                       {}, &catalog, names)->ok(), "the old schema still resolved a moved cached table");
+      require(compile(pg, "CREATE SCHEMA temp_reports; CREATE TABLE temp_reports.actual (id INTEGER); "
+                         "BEGIN; ALTER SCHEMA temp_reports RENAME TO archive; "
+                         "SELECT id FROM archive.actual; ROLLBACK; SELECT id FROM temp_reports.actual;",
+                      {}, &catalog, names)->ok(), "local table declarations did not follow and roll back a schema rename");
+    }
+
+    {
       constexpr auto mssql = Dialect::SQLServer;
       const std::string declaration = "DECLARE @start INT = 2, @amount DECIMAL(8,2), @word NVARCHAR(20) = N'起点'; ";
       const auto script = declaration + "DECLARE @next AS INT = @start + 1; "

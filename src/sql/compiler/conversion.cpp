@@ -4,6 +4,7 @@
 #include "mysql_replication.hpp"
 #include "oracle_grouping.hpp"
 #include "oracle_partition.hpp"
+#include "postgres_namespace.hpp"
 #include "navidog/sql/compiler/script_context.hpp"
 #include "parser.hpp"
 #include "sql_literal.hpp"
@@ -2766,6 +2767,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           issue(errors, q.origin, "view replacement and attributes require an explicit target deployment policy");
         if (d.oracleView)
           issue(errors, d.oracleView->origin, "Oracle view definition or maintenance requires an explicit target deployment policy");
+        if (d.postgresNamespace)
+          issue(errors, d.postgresNamespace->origin, "PostgreSQL database or schema policy requires its native target");
         if (d.object == ObjectKind::TableGroup)
           issue(errors, q.origin, "OceanBase TABLEGROUP requires an explicit target mapping");
         for (const auto &option : d.distribution)
@@ -2773,6 +2776,25 @@ bool lowerTarget(ModelProgram &model, Dialect target,
                                         " requires an explicit target mapping");
         if (d.indexScope != IndexScope::Unspecified)
           issue(errors, q.origin, "OceanBase index scope requires an explicit target mapping");
+      }
+      if (source == target && target == Dialect::PostgreSQL && d.postgresNamespace) {
+        const auto &ns = *d.postgresNamespace;
+        const int required = ns.action == PgNamespaceAction::ForceDrop ? 13 :
+            ns.action == PgNamespaceAction::RefreshCollation ? 15 : 0;
+        if (required && !targetLanguage.postgresAtLeast(required))
+          errors.push_back({DiagnosticCode::UnsupportedVersion, ns.origin,
+                            "this database operation requires PostgreSQL " + std::to_string(required) + " or later"});
+        for (const auto &option : ns.options) {
+          const auto &info = postgresDatabaseOption(option.kind);
+          int major = info.major;
+          if (option.kind == PgDatabaseOptionKind::LocaleProvider) {
+            const auto *value = std::get_if<std::string>(&option.value);
+            if (value && asciiUpper(*value) == "BUILTIN") major = 17;
+          }
+          if (major && !targetLanguage.postgresAtLeast(major))
+            errors.push_back({DiagnosticCode::UnsupportedVersion, option.origin,
+                              std::string(info.name) + " requires PostgreSQL " + std::to_string(major) + " or later"});
+        }
       }
       if (d.sqlServerAlterIndex && source != target)
         issue(errors, d.sqlServerAlterIndex->origin,
