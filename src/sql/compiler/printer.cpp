@@ -323,6 +323,7 @@ class Printer {
         "+", "-",  "*",  "/",   "%",  "=",    "<>",   "<",
         ">", "<=", ">=", "AND", "OR", "LIKE", "ILIKE"};
     if (op == "DIV") return mysql();
+    if (op == "//") return targetExtension == SqlExtension::DuckDb && program.sourceExtension == targetExtension;
     if (op == "XOR") return mysql();
     if (op == "REGEXP" || op == "NOT REGEXP")
       return mysql() && program.sourceDialect==dialect;
@@ -341,7 +342,7 @@ class Printer {
     if (op == "=" || op == "<>" || op == "<" || op == ">" ||
         op == "<=" || op == ">=") return 3;
     if (op == "+" || op == "-") return 4;
-    if (op == "*" || op == "/" || op == "%" || op == "DIV") return 5;
+    if (op == "*" || op == "/" || op == "//" || op == "%" || op == "DIV") return 5;
     return 0;
   }
   void expressionQuery(QueryId id) {

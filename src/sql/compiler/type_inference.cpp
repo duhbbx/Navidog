@@ -508,7 +508,7 @@ class Inference {
     catch(const std::invalid_argument &){return 0;} // Invalid optional external facts remain unknown.
   }
   void validate(const BasicTypeSpec<std::vector<std::string>> &syntax,TypeUse use) {
-    const auto type=resolveDeclaredType(syntax,c.dialect,use);
+    const auto type = resolveDeclaredType(syntax, c.model.sourceProfile(), use);
     if(!type.error.empty())c.report(DiagnosticCode::InvalidQueryShape,syntax.origin,type.error);
     intern(type.error.empty()?type.type:SqlType{});
   }
@@ -1344,6 +1344,11 @@ class Inference {
         }
       }
     }
+    else if (c.options.extension == SqlExtension::DuckDb && e.localSymbol &&
+             e.localSymbol <= q.context.locals.size()) {
+      const auto &local = q.context.locals[e.localSymbol - 1];
+      if (local.symbol == e.localSymbol && local.sqlType) type = *local.sqlType;
+    }
     else if(e.localSymbol && localTypes.count(e.localSymbol) && localTypes.at(e.localSymbol))type=*localTypes.at(e.localSymbol);
     else if(e.binding)type=binding(*e.binding,depth+1);
     else if(e.oracleVersionColumn)type=oracleVersionColumnType(e.name.back()).value_or(SqlType{});
@@ -1538,7 +1543,8 @@ class Inference {
     }
     case ExprKind::Cast:case ExprKind::Convert:
       if(e.castType) {
-        validate(*e.castType,TypeUse::Cast);const auto resolved=resolveDeclaredType(*e.castType,c.dialect,TypeUse::Cast);
+        validate(*e.castType, TypeUse::Cast);
+        const auto resolved = resolveDeclaredType(*e.castType, c.model.sourceProfile(), TypeUse::Cast);
         type=resolved.error.empty()?resolved.type:SqlType{};
         type.nullability=child(0).nullability==Nullability::Nullable?Nullability::Nullable:Nullability::Unknown;
         if (e.kind==ExprKind::Convert && (e.value!="CONVERT" ||
@@ -1631,6 +1637,12 @@ class Inference {
     }
     case ExprKind::Binary: {
       const auto a=child(0),b=child(1);
+      if (c.options.extension == SqlExtension::DuckDb && (e.value == "/" || e.value == "//")) {
+        type = inferDuckDbDivision(q, e, a, b, c.options.duckDbIntegerDivision);
+        type.nullability = Nullability::Nullable;
+        e.type = valueCategory(type);
+        break;
+      }
       if (e.value == "MEMBER OF") {
         const auto &right = q.expressions.at(e.operands.at(1));
         if (right.kind == ExprKind::Row || nonJsonMySqlType(b.family) ||

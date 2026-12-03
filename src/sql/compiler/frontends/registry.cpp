@@ -33,10 +33,11 @@ constexpr FrontendRegistration frontends[] = {
 struct NamedProfile {
   std::string_view name;
   DialectProfile profile;
+  std::unique_ptr<Parser> (*create)(Compilation &) = nullptr;
 };
 
 constexpr NamedProfile compatibleProfiles[] = {
-    {"duckdb", {Dialect::PostgreSQL, SqlExtension::DuckDb}},
+    {"duckdb", {Dialect::PostgreSQL, SqlExtension::DuckDb}, makeParser<DuckDbParser>},
     {"clickhouse", {Dialect::MySQL, SqlExtension::ClickHouse}},
     {"cockroachdb", {Dialect::PostgreSQL, SqlExtension::CockroachDb}},
     {"doris", {Dialect::MySQL, SqlExtension::Doris}},
@@ -67,8 +68,21 @@ bool matchesKey(std::string_view input, std::string_view key) {
 } // namespace
 
 std::unique_ptr<Parser> createParser(Compilation &compilation) {
+  if (compilation.options.extension != SqlExtension::None)
+    for (const auto &entry : compatibleProfiles)
+      if (entry.create && entry.profile.dialect == compilation.dialect &&
+          entry.profile.extension == compilation.options.extension)
+        return entry.create(compilation);
   if (const auto *frontend = findFrontend(compilation.dialect)) return frontend->create(compilation);
   throw std::invalid_argument("unregistered SQL dialect");
+}
+
+std::string_view dialectProfileName(DialectProfile profile) {
+  if (profile.extension != SqlExtension::None)
+    for (const auto &entry : compatibleProfiles)
+      if (entry.profile.dialect == profile.dialect && entry.profile.extension == profile.extension)
+        return entry.name;
+  return dialectName(profile.dialect);
 }
 
 const char *dialectName(Dialect dialect) {

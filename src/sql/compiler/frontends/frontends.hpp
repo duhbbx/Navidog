@@ -21,9 +21,12 @@ protected:
   int precedence(std::string_view op) const override;
   bool contextualIdentifier(std::string_view word) const override { return word=="QUICK"; }
 };
-class PostgreSQLParser final : public Parser {
+class PostgreSQLParser : public Parser {
 public:
   using Parser::Parser;
+
+protected:
+  std::pair<std::string, int> binaryOperator() const override;
 
 private:
   bool sessionStatementAhead() const override;
@@ -68,8 +71,14 @@ private:
   void lockingRead(SelectStatement &) override;
   void queryTail(SelectStatement &) override;
   bool nullOrdering() const override { return true; }
-  std::pair<std::string, int> binaryOperator() const override;
   int precedence(std::string_view op) const override;
+};
+class DuckDbParser final : public PostgreSQLParser {
+public:
+  using PostgreSQLParser::PostgreSQLParser;
+
+private:
+  std::pair<std::string, int> binaryOperator() const override;
 };
 class H2Parser final : public Parser {
 public:

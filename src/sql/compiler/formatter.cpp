@@ -1579,6 +1579,21 @@ FormatResult runFormat(Dialect dialect, std::string source,
             [](const auto &entry, auto position) { return entry.range.begin < position; });
       };
       const auto markContext = [&](const Statement &statement) {
+        if (statement.ddl && statement.ddl->duckDbMacro && !statement.ddl->name.empty()) {
+          const auto &macro = *statement.ddl->duckDbMacro;
+          if (!macro.functionKeyword)
+            for (auto token = tokenAt(statement.range.begin);
+                 token != tokens.end() && token->range.begin < statement.ddl->name.front().range.begin; ++token)
+              if (token->is("MACRO")) token->contextualKeyword = true;
+          for (const auto &parameter : macro.parameters)
+            if (parameter.type && resolveDuckDbNumericType(lowerTypeSpec(*ast, *parameter.type))) {
+              const auto token = tokenAt(parameter.type->origin.begin);
+              if (token != tokens.end() && token->kind == TokenKind::Word) {
+                token->identifier = false;
+                token->contextualKeyword = true;
+              }
+            }
+        }
         if (statement.mySqlDelayed) {
           const auto token = tokenAt(statement.mySqlDelayed->begin);
           if (token != tokens.end() && token->is("DELAYED")) token->contextualKeyword = true;

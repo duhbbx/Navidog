@@ -89,6 +89,7 @@ struct Limits {
 enum class SqlExtension { None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle };
 struct DialectProfile { Dialect dialect; SqlExtension extension = SqlExtension::None; };
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
+std::string_view dialectProfileName(DialectProfile profile);
 constexpr bool supportsQualify(SqlExtension extension) {
   return extension == SqlExtension::DuckDb || extension == SqlExtension::ClickHouse ||
          extension == SqlExtension::StarRocks;
@@ -157,6 +158,7 @@ struct LanguageOptions : ServerVersionOptions {
   // server defaults, since either option can be overridden on a connection.
   std::optional<int> mysqlDivisionPrecisionIncrement;
   std::optional<bool> mysqlNoUnsignedSubtraction;
+  std::optional<bool> duckDbIntegerDivision; // Effective integer_division setting, when known.
   bool calciteExtensions = false;
   bool describeSelectArity = false, describeQueryOutput = false;
   bool checkEmbeddedSql = false; // Runtime advisory on directly quoted SQL text.
@@ -2878,7 +2880,10 @@ const std::vector<std::string> &mysqlCastTypeNames();
 struct TypeResolution { SqlType type; std::string error; };
 TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>> &, Dialect,
                                    TypeUse = TypeUse::Declaration);
+TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>> &, DialectProfile,
+                                   TypeUse = TypeUse::Declaration);
 std::optional<SqlType> catalogTypeFromText(Dialect,std::string);
+std::optional<SqlType> catalogTypeFromText(DialectProfile, std::string);
 
 template<class Qualified,class Column,class OutputProjection> struct BasicOutputInto {
   Qualified table;

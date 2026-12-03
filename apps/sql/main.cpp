@@ -15,7 +15,8 @@
 using namespace navidog::sql::compiler;
 namespace {
 enum class VersionOption { None, MariaDb, MySql, TiDb, OceanBase, Oracle, Postgres, Sqlite, SqlServer, Compatibility,
-                           SqlServerAnsiNulls, SqlServerQuotedIdentifier, Db2LargeAggregation, Db2DecimalMode };
+                           SqlServerAnsiNulls, SqlServerQuotedIdentifier, Db2LargeAggregation, Db2DecimalMode,
+                           DuckDbIntegerDivision };
 VersionOption versionOption(std::string_view option) {
   if (option == "mariadb-version") return VersionOption::MariaDb;
   if (option == "mysql-version") return VersionOption::MySql;
@@ -30,6 +31,7 @@ VersionOption versionOption(std::string_view option) {
   if (option == "sqlserver-quoted-identifier") return VersionOption::SqlServerQuotedIdentifier;
   if (option == "db2-large-aggregation") return VersionOption::Db2LargeAggregation;
   if (option == "db2-decimal-mode") return VersionOption::Db2DecimalMode;
+  if (option == "duckdb-integer-division") return VersionOption::DuckDbIntegerDivision;
   return VersionOption::None;
 }
 Dialect versionDialect(VersionOption option) {
@@ -39,7 +41,8 @@ Dialect versionDialect(VersionOption option) {
   case VersionOption::TiDb: return Dialect::TiDB;
   case VersionOption::OceanBase: return Dialect::OceanBase;
   case VersionOption::Oracle: return Dialect::Oracle;
-  case VersionOption::Postgres: return Dialect::PostgreSQL;
+  case VersionOption::Postgres:
+  case VersionOption::DuckDbIntegerDivision: return Dialect::PostgreSQL;
   case VersionOption::Sqlite: return Dialect::SQLite;
   case VersionOption::SqlServer:
   case VersionOption::SqlServerAnsiNulls:
@@ -52,6 +55,11 @@ Dialect versionDialect(VersionOption option) {
   throw std::logic_error("invalid version option");
 }
 bool readVersion(VersionOption option, std::string_view value, LanguageOptions &language) {
+  if (option == VersionOption::DuckDbIntegerDivision) {
+    if (value != "on" && value != "off") return false;
+    language.duckDbIntegerDivision = value == "on";
+    return true;
+  }
   if (option == VersionOption::SqlServerAnsiNulls || option == VersionOption::SqlServerQuotedIdentifier) {
     if (value != "on" && value != "off") return false;
     if (option == VersionOption::SqlServerAnsiNulls) language.sqlServerAnsiNulls = value == "on";
@@ -228,7 +236,7 @@ int main(int argc, char **argv) {
                  "                 [--tidb-version major[.minor[.patch]]] [--oceanbase-version major[.minor[.patch[.revision]]]] "
                  "[--sqlserver-ansi-nulls on|off] [--sqlserver-quoted-identifier on|off] "
                  "[--db2-large-aggregation yes|no] [--db2-decimal-mode default|dec15|dec31] "
-                 "[--oracle-group-by-position] [file|-]\n"
+                 "[--oracle-group-by-position] [--duckdb-integer-division on|off] [file|-]\n"
                  "       Conversion accepts independent --target-<version option>, for example --target-postgres-major 18.\n"
                  "       navidog-sql --dialect postgresql --evaluate --exchange-key column "
                  "[--exchange-key column]... [--exchange-partitions 4] [file|-]\n"
@@ -354,6 +362,12 @@ int main(int argc, char **argv) {
       (!convertDialect || *targetVersionDialect !=
            (convertDialect->extension == SqlExtension::OceanBaseOracle ? Dialect::OceanBase : convertDialect->dialect))) {
     std::cerr << "Target version options require --convert with the matching dialect\n";
+    return 2;
+  }
+  if ((options.duckDbIntegerDivision && extension != SqlExtension::DuckDb) ||
+      (targetLanguage.duckDbIntegerDivision &&
+       (!convertDialect || convertDialect->extension != SqlExtension::DuckDb))) {
+    std::cerr << "The integer division option requires the DuckDB profile\n";
     return 2;
   }
   if ((!materializationPath.empty() && (!verifiedMaterialization || *dialect != Dialect::PostgreSQL ||

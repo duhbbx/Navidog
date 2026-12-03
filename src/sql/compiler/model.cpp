@@ -1385,7 +1385,7 @@ public:
       bind(m, m.offset, {}, false, ctes, {}, pendingQueries,
            std::make_shared<const Shape>());
       const auto id = m.id;
-      inferModelTypes(m, c.dialect);
+      inferModelTypes(m, {c.dialect, c.options.extension});
       c.model.queries[id - 1] = std::move(m);
       return id;
     }
@@ -3536,7 +3536,7 @@ public:
       validateOracleSequenceUse(m, loweringDepth == 1 || oracleSequenceProjection);
     if (c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None)
       validateOracleViewWrite(c, m);
-    inferModelTypes(m, c.dialect);
+    inferModelTypes(m, {c.dialect, c.options.extension});
     if (m.ddl && m.ddl->object == ObjectKind::Index && c.dialect == Dialect::Oracle)
       validateOracleIndex(c, m);
     if (c.options.extension == SqlExtension::DuckDb)
@@ -5153,7 +5153,7 @@ private:
       symbol.name = {parameter.name};
       symbol.symbol = static_cast<std::uint32_t>(names.locals.size() + 1);
       if (parameter.type) {
-        const auto type = resolveDeclaredType(*parameter.type, c.dialect, TypeUse::Signature);
+        const auto type = resolveDeclaredType(*parameter.type, c.model.sourceProfile(), TypeUse::Signature);
         if (!type.error.empty())
           c.report(DiagnosticCode::InvalidQueryShape, parameter.type->origin, type.error);
         symbol.type = valueCategory(type.type);

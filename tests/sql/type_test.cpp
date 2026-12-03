@@ -19,6 +19,36 @@ SqlType declared(Dialect d,const std::string &text) {
 const SqlType &projected(const Compilation &c,std::size_t column=0) {
   const auto &q=c.model.front();return c.model.types.get(q.expressions.at(q.projections.at(column).expression).sqlType);
 }
+void duckDbNumericDomains() {
+  constexpr auto pg = Dialect::PostgreSQL;
+  const DialectProfile duck{pg, SqlExtension::DuckDb};
+  const auto decimal = catalogTypeFromText(duck, "DECIMAL");
+  check(decimal && decimal->precision == 18 && decimal->scale == 3, "DuckDB decimal default was lost");
+  const auto wide = catalogTypeFromText(duck, "UINT128");
+  check(wide && wide->bits == 128 && wide->unsignedInteger == true, "DuckDB unsigned integer width was lost");
+  check(!catalogTypeFromText(duck, "DECIMAL(39,1)"), "DuckDB accepted an oversized DECIMAL");
+  LanguageOptions options;
+  options.extension = duck.extension;
+  const std::string source = "SELECT 5 / 2, -5 // 2, CAST(5 AS SMALLINT) // 2, CAST(5 AS FLOAT) / 2, 5 // 2.0";
+  const auto unknown = compile(pg, source, options);
+  check(unknown->ok() && projected(*unknown).family == TypeFamily::Unknown,
+        "unknown DuckDB integer division setting produced a definite type");
+  options.duckDbIntegerDivision = false;
+  const auto floating = compile(pg, source, options);
+  check(floating->ok() && projected(*floating).family == TypeFamily::Floating && projected(*floating).bits == 64,
+        "DuckDB default integer operand division must return DOUBLE");
+  check(projected(*floating, 1).family == TypeFamily::Integer && projected(*floating, 1).bits == 32 &&
+        projected(*floating, 2).bits == 16, "DuckDB // did not preserve the signed integer width");
+  check(projected(*floating, 3).family == TypeFamily::Floating && projected(*floating, 3).bits == 32 &&
+        projected(*floating, 4).bits == 64, "DuckDB floating and decimal division result types differ");
+  options.duckDbIntegerDivision = true;
+  const auto integer = compile(pg, source, options);
+  check(integer->ok() && projected(*integer).family == TypeFamily::Integer,
+        "DuckDB integer_division setting did not affect /");
+  check(!compile(pg, source)->ok(), "DuckDB integer division was accepted by the native PostgreSQL frontend");
+  check(dumpModel(*integer).find("\"dialectProfile\":\"duckdb\"") != std::string::npos,
+        "DuckDB model did not expose its actual dialect profile");
+}
 void canonicalArena() {
   TypeContext arena;check(arena.size()==1,"unknown type sentinel missing");
   SqlType integer;integer.family=TypeFamily::Integer;integer.bits=32;
@@ -724,6 +754,7 @@ void mysqlNumericArithmetic() {
 
 }
 int main(){try{
+  duckDbNumericDomains();
   canonicalArena();declaredDomains();catalogTypeParsing();typedCastsAndOwnership();qualifiedNativeTypes();aggregateResultDomains();db2AggregateDomains();postgresNumericResolution();postgresParameterTypes();sqlServerNumericArithmetic();mysqlNumericArithmetic();castDialectContracts();typedLiterals();intervalAndExtractContexts();intervalDeclarationContexts();storedNullabilityConstraints();nullableScopes();routineTypeContexts();scriptTypesAndLimits();
   std::cout<<"PASS canonical type contexts, declarations, casts, scopes, script updates and budgets\n";return 0;
 }catch(const std::exception &e){std::cerr<<"FAIL SQL types: "<<e.what()<<'\n';return 1;}}

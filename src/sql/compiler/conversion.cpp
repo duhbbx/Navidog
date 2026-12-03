@@ -2161,6 +2161,13 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         ((source == Dialect::SQLServer && q.context.sqlServerAnsiNulls != true) ||
          (target == Dialect::SQLServer && targetLanguage.sqlServerAnsiNulls != true));
     for (auto &e : q.expressions) {
+      if (model.sourceExtension == SqlExtension::DuckDb && e.kind == ExprKind::Binary &&
+          (e.value == "/" || e.value == "//") &&
+          (targetLanguage.extension != SqlExtension::DuckDb ||
+           (e.value == "/" && options.language.duckDbIntegerDivision != targetLanguage.duckDbIntegerDivision))) {
+        issue(errors, e.origin, "DuckDB division requires matching target arithmetic and session semantics");
+        continue;
+      }
       if (source == Dialect::SQLServer && source != target && !e.localSymbol &&
           (e.kind == ExprKind::Parameter || e.kind == ExprKind::Variable) &&
           !e.value.empty() && e.value.front() == '@')

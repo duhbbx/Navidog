@@ -403,11 +403,21 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
   }
   return result;
 }
-std::optional<SqlType> catalogTypeFromText(Dialect dialect,std::string text) {
+TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>> &syntax,
+                                   DialectProfile profile, TypeUse use) {
+  if (profile.dialect == Dialect::PostgreSQL && profile.extension == SqlExtension::DuckDb)
+    if (auto native = resolveDuckDbNumericType(syntax)) return *native;
+  return resolveDeclaredType(syntax, profile.dialect, use);
+}
+std::optional<SqlType> catalogTypeFromText(Dialect dialect, std::string text) {
+  return catalogTypeFromText(DialectProfile{dialect}, std::move(text));
+}
+std::optional<SqlType> catalogTypeFromText(DialectProfile profile, std::string text) {
   if(text.empty() || text.size()>4096)return {};
   LanguageOptions options;options.limits.sourceBytes=4096;options.limits.tokens=256;
   options.limits.nodes=256;options.limits.nesting=16;options.limits.types=32;
-  Compilation parsed(dialect,std::move(text),options,"<catalog type>");
+  options.extension = profile.extension;
+  Compilation parsed(profile.dialect,std::move(text),options,"<catalog type>");
   try {
     lex(parsed);
     if(!parsed.diagnostics.empty())return {};
@@ -415,7 +425,7 @@ std::optional<SqlType> catalogTypeFromText(Dialect dialect,std::string text) {
     const auto syntax=parser->parseTypeAt(0);
     for(const auto &token:parsed.tokens)
       if(token.range.begin>=syntax.origin.end && token.kind!=TokenKind::End && token.kind!=TokenKind::Comment)return {};
-    const auto resolved=resolveDeclaredType(lowerTypeSpec(parsed,syntax),dialect,TypeUse::Catalog);
+    const auto resolved=resolveDeclaredType(lowerTypeSpec(parsed,syntax),profile,TypeUse::Catalog);
     if(!resolved.error.empty())return {};
     return resolved.type;
   }catch(const ParseFailure &){return {};}catch(const CompilationAborted &){return {};}

@@ -46,7 +46,8 @@ ValueType typeCategory(const std::vector<std::string> &name, Dialect dialect) {
       return ValueType::Binary;
   return ValueType::Unknown;
 }
-void inferModelTypes(ModelSelect &query, Dialect dialect) {
+void inferModelTypes(ModelSelect &query, DialectProfile profile) {
+  const auto dialect = profile.dialect;
   auto common = [](ValueType a, ValueType b) {
     if (a == ValueType::Null)
       return b;
@@ -82,7 +83,7 @@ void inferModelTypes(ModelSelect &query, Dialect dialect) {
       continue;
     }
     if (e.kind == ExprKind::Cast || e.kind == ExprKind::Convert) {
-      e.type = e.castType ? valueCategory(resolveDeclaredType(*e.castType,dialect,TypeUse::Cast).type) : typeCategory(e.name, dialect);
+      e.type = e.castType ? valueCategory(resolveDeclaredType(*e.castType, profile, TypeUse::Cast).type) : typeCategory(e.name, dialect);
       continue;
     }
     if (e.kind == ExprKind::Unary) {
@@ -102,6 +103,8 @@ void inferModelTypes(ModelSelect &query, Dialect dialect) {
     if (e.kind == ExprKind::Binary) {
       if (e.value == "DIV") {
         e.type = ValueType::Integer;
+      } else if (profile.extension == SqlExtension::DuckDb && (e.value == "/" || e.value == "//")) {
+        e.type = ValueType::Unknown;
       } else if (e.value == "+" || e.value == "-" || e.value == "*" ||
           e.value == "/" || e.value == "%") {
         const auto a = child(0), b = child(1);

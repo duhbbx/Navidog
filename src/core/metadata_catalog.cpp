@@ -68,8 +68,8 @@ sql::compiler::ValueType valueType(const QString &text, DatabaseKind kind) {
 void prepareMetadataTypeFacts(MetadataSnapshot &snapshot,const Cancellation &cancel) {
   snapshot.lookup.reset();
   snapshot.typeFacts.clear();
-  const auto dialect=compilerDialect(snapshot.driver);
-  if(!dialect)return;
+  const auto profile = compilerProfileFor(snapshot.driver);
+  if (!profile) return;
   std::set<std::string> attempted;
   std::size_t bytes = 0;
   const auto prepare = [&](const QString &nativeType) {
@@ -79,7 +79,7 @@ void prepareMetadataTypeFacts(MetadataSnapshot &snapshot,const Cancellation &can
     if (attempted.size() >= 512) return false;
     attempted.insert(name);
     try {
-      if (auto type = sql::compiler::catalogTypeFromText(*dialect, name)) {
+      if (auto type = sql::compiler::catalogTypeFromText(*profile, name)) {
         sql::compiler::TypeContext measure;
         measure.intern(*type);
         bytes += 2 * name.size() + measure.accountedBytes();

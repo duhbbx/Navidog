@@ -55,6 +55,11 @@ void duckDbMacroEmission() {
   options.language = language;
   options.targetLanguage = language;
   good(pg, pg, input, options);
+  good(pg, pg, "CREATE MACRO half(x INT) AS x // 2;", options);
+  options.language.duckDbIntegerDivision = true;
+  options.targetLanguage->duckDbIntegerDivision = false;
+  bad(pg, pg, "CREATE MACRO half(x INT) AS x / 2;", options);
+  good(pg, pg, "CREATE MACRO half(x INT) AS x // 2;", options);
   options.targetLanguage.reset();
   bad(pg, pg, input, options);
   bad(pg, Dialect::MySQL, input, options);

@@ -94,7 +94,10 @@ bool possibleJsonLiteral(std::string_view, bool allowBom = false);
 void inferSqlTypes(Compilation &);
 BasicTypeSpec<std::vector<std::string>> lowerTypeSpec(const Compilation &,const BasicTypeSpec<QualifiedName> &);
 void validateGroupingSemantics(Compilation &);
-void inferModelTypes(ModelSelect &,Dialect);
+void inferModelTypes(ModelSelect &, DialectProfile);
+std::optional<TypeResolution> resolveDuckDbNumericType(const BasicTypeSpec<std::vector<std::string>> &);
+SqlType inferDuckDbDivision(const ModelStatement &, const ModelExpression &, SqlType, SqlType,
+                            std::optional<bool> integerDivision);
 void validateYugabyteTableLayout(Compilation &, const ModelStatement &);
 SqlType postgresCycleMarkType(Compilation &, const ModelExpression &, const ModelExpression &);
 SqlType sqlServerSerializedType(const SqlServerOutput &);
