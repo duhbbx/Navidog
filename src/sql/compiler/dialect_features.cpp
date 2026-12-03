@@ -229,7 +229,7 @@ constexpr auto featureTable = [] {
     {F::PostgresUserTypes}, {F::PostgresDropTypeAttribute, yugabyteDropTypeAttribute}, {F::NativeRoutineEmission},
   });
   registerFeatures({D::PostgreSQL, E::OpenGauss}, {
-    {F::StandardTrim}, {F::RoutineSqlBody}, {F::PostgresJsonOperators}, {F::PostgresStoredGenerated},
+    {F::AtTimeZone}, {F::StandardTrim}, {F::RoutineSqlBody}, {F::PostgresJsonOperators}, {F::PostgresStoredGenerated},
     {F::OpenGaussDatabaseExistenceGuard, openGaussVersion<7>},
     {F::OpenGaussDuplicateKey}, {F::OpenGaussOnConflict, openGaussVersion<7>}
   });

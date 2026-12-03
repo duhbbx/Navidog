@@ -351,6 +351,50 @@ void compatibleTimeZones() {
   CHECK(has(*compile(dialect,"SELECT DATE '2026-12-04' AT TIME ZONE 'UTC'",cockroach), DiagnosticCode::InvalidQueryShape));
   CHECK(has(*compile(dialect,"SELECT CURRENT_TIMESTAMP AT TIME ZONE INTERVAL '1 hour'",cockroach), DiagnosticCode::InvalidQueryShape));
 }
+void openGaussTimeZones() {
+  constexpr auto pg = Dialect::PostgreSQL;
+  const DialectProfile profile{pg, SqlExtension::OpenGauss};
+  LanguageOptions language;
+  language.extension = profile.extension;
+  language.openGaussVersion = parseEngineVersion("5.0.3");
+  const std::string source = "SELECT DATE '2026-12-04' AT TIME ZONE 'UTC', "
+      "CAST('2026-12-04' AS text) AT TIME ZONE 'UTC', "
+      "TIMESTAMP '2026-12-04' AT TIME ZONE 3, "
+      "TIMESTAMPTZ '2026-12-04 08:00:00+08' AT TIME ZONE INTERVAL '1 hour', "
+      "TIME '08:00:00' AT TIME ZONE 'UTC'";
+  const auto unknown = compile(pg, source, language);
+  success(*unknown);
+  CHECK(unknown->model.types.get(projection(*unknown).sqlType).timeZone == TimeZoneKind::Unknown);
+  for (const auto mode : {OpenGaussMode::Oracle, OpenGaussMode::MySql, OpenGaussMode::Teradata,
+                          OpenGaussMode::PostgreSql}) {
+    language.openGaussMode = mode;
+    const auto compiled = compile(pg, source, language);
+    success(*compiled);
+    const auto type = [&](std::size_t index) -> const SqlType & {
+      return compiled->model.types.get(projection(*compiled, index).sqlType);
+    };
+    CHECK(type(0).timeZone == (mode == OpenGaussMode::Oracle ? TimeZoneKind::With : TimeZoneKind::Without));
+    CHECK(type(1).timeZone == TimeZoneKind::With && type(2).timeZone == TimeZoneKind::With);
+    CHECK(type(3).timeZone == TimeZoneKind::Without);
+    CHECK(type(4).family == TypeFamily::Time && type(4).timeZone == TimeZoneKind::With);
+    CHECK(compiled->model.front().projections.front().alias == "timezone");
+    const auto emitted = generateSql(compiled->model, profile);
+    CHECK(emitted.ok());
+    success(*compile(pg, emitted.sql, language));
+    CHECK(!generateSql(compiled->model, pg).ok());
+    FormatOptions format;
+    format.language = language;
+    const auto formatted = formatSql(pg, source, {}, format);
+    CHECK(formatted.ok() && formatted.syntaxSupported && formatted.sql.find("AT TIME ZONE") != std::string::npos);
+    success(*compile(pg, formatted.sql, language));
+    const auto numericOperand = compile(pg, "SELECT 20261204 AT TIME ZONE 'UTC'", language);
+    CHECK(numericOperand->ok() == (mode == OpenGaussMode::MySql));
+    CHECK(has(*compile(pg, "SELECT CAST(20261204 AS DOUBLE PRECISION) AT TIME ZONE 'UTC'", language),
+              DiagnosticCode::InvalidQueryShape));
+    CHECK(has(*compile(pg, "SELECT CURRENT_TIMESTAMP AT TIME ZONE TRUE", language), DiagnosticCode::InvalidQueryShape));
+    CHECK(has(*compile(pg, "SELECT CURRENT_TIMESTAMP AT LOCAL", language), DiagnosticCode::UnsupportedSyntax));
+  }
+}
 void mySqlOrderedRoutineSet() {
   const std::string prefix = "CREATE PROCEDURE set_pair(IN seed INT) BEGIN "
       "DECLARE first_value INT DEFAULT seed; DECLARE second_value INT; ";
@@ -9153,6 +9197,7 @@ int main() {
       {"MariaDB anchored routine types keep native record scope and invisible fields", mariaDbRoutineAnchors},
       {"MySQL-family routine SET preserves ordered local assignments and native defaults", mySqlOrderedRoutineSet},
       {"Datetime zone operators preserve dialect precedence, result type and generation", timeZoneOperators},
+      {"openGauss time-zone operators follow native compatibility mode and coercions", openGaussTimeZones},
       {"MySQL UTC casts preserve literal offsets, precision and TIMESTAMP operands", mySqlUtcCast},
       {"DuckDB and YugabyteDB time zone expressions keep native overload differences", compatibleTimeZones},
       {"Routine statement binding shares immutable scopes without changing local resolution", sharedRoutineBindings},

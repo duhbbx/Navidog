@@ -1097,8 +1097,16 @@ class Inference {
     const bool postgres = c.dialect == Dialect::PostgreSQL;
     const bool duckDb = c.options.extension == SqlExtension::DuckDb;
     const bool cockroach = c.options.extension == SqlExtension::CockroachDb;
+    const bool openGauss = c.options.extension == SqlExtension::OpenGauss;
     const bool sqlServer = c.dialect == Dialect::SQLServer;
     const auto &input = operands.front();
+    const auto character = [](TypeFamily family) {
+      return family == TypeFamily::String || family == TypeFamily::Character || family == TypeFamily::VarCharacter;
+    };
+    const auto numeric = [](TypeFamily family) {
+      return family == TypeFamily::Integer || family == TypeFamily::Decimal || family == TypeFamily::Numeric ||
+             family == TypeFamily::Floating;
+    };
     const auto known = [](const SqlType &type) {
       return type.family != TypeFamily::Unknown && type.family != TypeFamily::Null && type.opaqueName.empty();
     };
@@ -1108,12 +1116,11 @@ class Inference {
     const bool intervalZone = postgres && !duckDb && !cockroach;
     if (operands.size() == 2) {
       const auto &zone = operands.back();
-      const bool character = zone.family == TypeFamily::String || zone.family == TypeFamily::Character ||
-                             zone.family == TypeFamily::VarCharacter;
-      const bool valid = (character && !(sqlServer && (zone.flavor == "TEXT" || zone.flavor == "NTEXT"))) ||
-                         (intervalZone && zone.family == TypeFamily::Interval);
+      const bool valid = (character(zone.family) && !(sqlServer && (zone.flavor == "TEXT" || zone.flavor == "NTEXT"))) ||
+                         (intervalZone && zone.family == TypeFamily::Interval) || (openGauss && numeric(zone.family));
       if (zone.arrayDimensions || (known(zone) && !valid)) {
-        report(1, intervalZone ? "AT TIME ZONE requires a character zone or an interval offset" :
+        report(1, openGauss ? "openGauss AT TIME ZONE requires a character or numeric zone, or an interval offset" :
+                  intervalZone ? "AT TIME ZONE requires a character zone or an interval offset" :
                                  "AT TIME ZONE requires a character zone expression");
         return {};
       }
@@ -1128,20 +1135,25 @@ class Inference {
     if (cockroach && std::any_of(operands.begin(), operands.end(), [](const auto &operand) {
           return operand.family == TypeFamily::Null;
         })) return categoryType(ValueType::Null);
-    const bool cockroachString = cockroach && (input.family == TypeFamily::String || input.family == TypeFamily::Character ||
-                                               input.family == TypeFamily::VarCharacter);
+    const bool cockroachString = cockroach && character(input.family);
+    const bool openGaussDate = openGauss && input.family == TypeFamily::Date;
+    const bool openGaussString = openGauss && character(input.family);
+    const bool openGaussNumeric = openGauss && input.family != TypeFamily::Floating && numeric(input.family) &&
+        (!c.options.openGaussMode || c.options.openGaussMode == OpenGaussMode::MySql);
     const bool postgresPreferred = postgres && !duckDb && (input.flavor == "untyped-string-literal" || cockroachString ||
-        (!cockroach && (input.family == TypeFamily::Date || input.family == TypeFamily::Null)));
+        (!cockroach && ((!openGauss && input.family == TypeFamily::Date) || input.family == TypeFamily::Null)));
     if (duckDb && input.flavor == "untyped-string-literal") {
       report(0, "DuckDB AT TIME ZONE requires an explicit timestamp or time-with-time-zone type for this literal");
       return {};
     }
     const bool validInput = (input.family == TypeFamily::Timestamp && input.flavor != "oracle-date") ||
                             (postgres && input.family == TypeFamily::Time && (!duckDb || input.timeZone != TimeZoneKind::Without)) ||
-                            postgresPreferred || (duckDb && (input.family == TypeFamily::Date || input.family == TypeFamily::Null));
+                            postgresPreferred || openGaussDate || openGaussString || openGaussNumeric ||
+                            (duckDb && (input.family == TypeFamily::Date || input.family == TypeFamily::Null));
     if (input.arrayDimensions || (known(input) && !validInput)) {
       report(0, duckDb ? "DuckDB time zone conversion requires a date, timestamp or time with time zone" :
                 cockroach ? "CockroachDB time zone conversion requires a timestamp, time or timestamp string" :
+                openGauss ? "time zone conversion has no matching operand type in this openGauss compatibility mode" :
                 postgres ? "time zone conversion requires a PostgreSQL-compatible date, time or timestamp" :
                 sqlServer ? "AT TIME ZONE requires smalldatetime, datetime, datetime2 or datetimeoffset" :
                             "Oracle time zone conversion requires a TIMESTAMP value");
@@ -1153,8 +1165,14 @@ class Inference {
       result.family = input.family == TypeFamily::Time || (duckDb && input.family == TypeFamily::Null)
                           ? TypeFamily::Time : TypeFamily::Timestamp;
       if (result.family == TypeFamily::Time) result.timeZone = TimeZoneKind::With;
-      else if (postgresPreferred || input.timeZone == TimeZoneKind::With) result.timeZone = TimeZoneKind::Without;
-      else if (input.timeZone == TimeZoneKind::Without || (duckDb && input.family == TypeFamily::Date))
+      else if (openGaussDate) {
+        // Mode A defines DATE as timestamp without time zone. Unset mode
+        // leaves the result's zone unspecified until the server is known.
+        if (c.options.openGaussMode)
+          result.timeZone = c.options.openGaussMode == OpenGaussMode::Oracle ? TimeZoneKind::With : TimeZoneKind::Without;
+      } else if (postgresPreferred || input.timeZone == TimeZoneKind::With || openGaussNumeric)
+        result.timeZone = TimeZoneKind::Without;
+      else if (input.timeZone == TimeZoneKind::Without || openGaussString || (duckDb && input.family == TypeFamily::Date))
         result.timeZone = TimeZoneKind::With;
     } else {
       result.family = TypeFamily::Timestamp;

@@ -330,6 +330,9 @@ int main() {
       const auto json = [&](const std::string &sql) {
         return completeSql(pg, sql, sql.size(), nullptr, {}, options);
       };
+      expect(json("SELECT CURRENT_TIMESTAMP AT T"), "TIME ZONE", CompletionKind::Keyword);
+      check(!find(json("SELECT CURRENT_TIMESTAMP AT LO"), "LOCAL", CompletionKind::Keyword),
+            "openGauss completion offered unavailable AT LOCAL");
       check(find(json("SELECT '{}'::jsonb #> "), "ARRAY of keys", CompletionKind::Snippet),
             "openGauss JSON extraction lost the path array completion");
       check(!find(json("SELECT '{}'::jsonb #- "), "ARRAY of keys", CompletionKind::Snippet),
