@@ -45,7 +45,7 @@ constexpr NamedProfile compatibleProfiles[] = {
     {"yugabytedb", {Dialect::PostgreSQL, SqlExtension::YugabyteDb}},
     {"oceanbase-mysql", {Dialect::OceanBase}},
     {"oceanbase-oracle", {Dialect::Oracle, SqlExtension::OceanBaseOracle}},
-    {"opengauss", {Dialect::PostgreSQL}},
+    {"opengauss", {Dialect::PostgreSQL, SqlExtension::OpenGauss}},
     {"gaussdb", {Dialect::PostgreSQL}},
     {"kingbase", {Dialect::PostgreSQL}},
     {"uxdb", {Dialect::PostgreSQL}},
@@ -102,6 +102,28 @@ std::optional<DialectProfile> parseDialectProfile(std::string_view name) {
   for (const auto &entry : compatibleProfiles)
     if (matchesKey(name, entry.name)) return entry.profile;
   if (const auto dialect = parseDialect(name)) return DialectProfile{*dialect};
+  return {};
+}
+
+std::string_view openGaussModeName(OpenGaussMode mode) {
+  switch (mode) {
+  case OpenGaussMode::Oracle: return "A";
+  case OpenGaussMode::MySql: return "B";
+  case OpenGaussMode::Teradata: return "C";
+  case OpenGaussMode::PostgreSql: return "PG";
+  }
+  return {};
+}
+
+std::optional<OpenGaussMode> parseOpenGaussMode(std::string_view name) {
+  for (const auto mode : {OpenGaussMode::Oracle, OpenGaussMode::MySql,
+                          OpenGaussMode::Teradata, OpenGaussMode::PostgreSql}) {
+    const auto canonical = openGaussModeName(mode);
+    if (std::equal(name.begin(), name.end(), canonical.begin(), canonical.end(),
+                   [](char input, char expected) {
+                     return (input >= 'a' && input <= 'z' ? input - ('a' - 'A') : input) == expected;
+                   })) return mode;
+  }
   return {};
 }
 

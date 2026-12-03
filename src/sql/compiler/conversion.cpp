@@ -1209,6 +1209,10 @@ static bool lowerLegacySqlServerComparison(const ModelStatement &q, ModelExpress
 static LanguageOptions conversionTargetLanguage(const ConversionOptions &options) {
   auto language = options.targetLanguage.value_or(options.language);
   if (!options.targetLanguage) language.extension = SqlExtension::None;
+  if (options.language.extension == SqlExtension::OpenGauss && language.extension == SqlExtension::OpenGauss) {
+    if (!language.openGaussMode) language.openGaussMode = options.language.openGaussMode;
+    if (!language.openGaussVersion) language.openGaussVersion = options.language.openGaussVersion;
+  }
   return language;
 }
 
@@ -3083,7 +3087,15 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
   result.target = target;
   auto targetLanguage = conversionTargetLanguage(options);
   const DialectProfile targetProfile{target, targetLanguage.extension};
+  const bool openGaussSource = options.language.extension == SqlExtension::OpenGauss;
+  const bool openGaussTarget = targetProfile.extension == SqlExtension::OpenGauss;
+  if ((openGaussSource || openGaussTarget) &&
+      (openGaussSource != openGaussTarget || options.language.openGaussMode != targetLanguage.openGaussMode)) {
+    issue(result.diagnostics, {}, "openGauss conversion across database products or compatibility modes requires explicit semantic mappings");
+    return result;
+  }
   if (targetProfile.extension != SqlExtension::None &&
+      !openGaussTarget &&
       !hasFeatureGrammar(targetProfile, SqlFeature::OceanBaseTableGroup) &&
       !hasFeatureGrammar(targetProfile, SqlFeature::DuckDbMacros)) {
     issue(result.diagnostics, {}, "the conversion target has no SQL emitter for this dialect extension");

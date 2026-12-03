@@ -4355,7 +4355,9 @@ public:
           (q.kind == StatementKind::Create || q.kind == StatementKind::Alter || q.kind == StatementKind::Drop);
       const bool macro = q.ddl && q.ddl->duckDbMacro && hasFeatureGrammar(target, SqlFeature::DuckDbMacros) &&
           (q.kind == StatementKind::Create || q.kind == StatementKind::Drop);
-      if (program.sourceDialect != dialect || program.sourceExtension != targetExtension || (!tableGroup && !macro))
+      const bool openGaussRead = targetExtension == SqlExtension::OpenGauss && q.kind == StatementKind::Select;
+      if (program.sourceDialect != dialect || program.sourceExtension != targetExtension ||
+          (!tableGroup && !macro && !openGaussRead))
         fail("the target compatibility profile has no verified emitter for this statement");
     }
     if (q.prewhere || (q.qualify && (!h2() || program.sourceDialect != dialect)) ||
@@ -8962,6 +8964,14 @@ GeneratedSql generateSql(const ModelProgram &model, Dialect target,
 }
 GeneratedSql generateSql(const ModelProgram &model, DialectProfile target,
                          GenerationOptions options) {
+  const bool openGaussSource = model.sourceExtension == SqlExtension::OpenGauss;
+  const bool openGaussTarget = target.extension == SqlExtension::OpenGauss;
+  if (openGaussSource != openGaussTarget) {
+    GeneratedSql result;
+    result.diagnostics.push_back({DiagnosticCode::UnsupportedSyntax, {},
+                                  "openGauss SQL emission requires the native database profile"});
+    return result;
+  }
   return Printer(model, target, std::move(options)).run();
 }
 GeneratedSql generateExpression(const ModelProgram &model,QueryId query,ExprId expression,Dialect target,

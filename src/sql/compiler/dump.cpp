@@ -2449,8 +2449,10 @@ void inspectionJson(std::ostream &out, const std::optional<Spec> &inspection,
 }
 void header(std::ostream &out, const Compilation &c) {
   out << "{\"dialect\":" << json(dialectName(c.dialect))
-      << ",\"dialectProfile\":" << json(dialectProfileName({c.dialect, c.options.extension}))
-      << ",\"syntaxValid\":" << (c.syntaxValid ? "true" : "false")
+      << ",\"dialectProfile\":" << json(dialectProfileName({c.dialect, c.options.extension}));
+  if (c.options.extension == SqlExtension::OpenGauss && c.options.openGaussMode)
+    out << ",\"openGaussMode\":" << json(openGaussModeName(*c.options.openGaussMode));
+  out << ",\"syntaxValid\":" << (c.syntaxValid ? "true" : "false")
       << ",\"ok\":" << (c.ok() ? "true" : "false") << ",\"diagnostics\":[";
   bool comma = false;
   for (const auto &d : c.diagnostics) {

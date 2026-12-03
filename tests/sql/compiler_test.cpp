@@ -36,6 +36,53 @@ const ModelExpression &projection(const Compilation &c, std::size_t index = 0) {
   return c.model.at(0).expressions.at(
       c.model.at(0).projections.at(index).expression);
 }
+void openGaussProfileAndCompatibility() {
+  const auto profile = parseDialectProfile("openGauss");
+  CHECK(profile && profile->dialect == Dialect::PostgreSQL && profile->extension == SqlExtension::OpenGauss);
+  CHECK(dialectProfileName(*profile) == "opengauss");
+  CHECK(parseOpenGaussMode("pg") == OpenGaussMode::PostgreSql);
+  CHECK(!parseOpenGaussMode("postgres"));
+  const std::string text = "SELECT 5 / 2 AS ratio, '' AS empty, TRIM(BOTH 'a' FROM 'aaa') AS trimmed;";
+  LanguageOptions language;
+  language.extension = profile->extension;
+  language.openGaussVersion = parseEngineVersion("5.0.3");
+  auto unknown = compile(profile->dialect, text, language);
+  success(*unknown);
+  CHECK(unknown->model.types.get(projection(*unknown, 1).sqlType).nullability == Nullability::Unknown);
+  for (const auto mode : {OpenGaussMode::Oracle, OpenGaussMode::MySql, OpenGaussMode::Teradata,
+                          OpenGaussMode::PostgreSql}) {
+    language.openGaussMode = mode;
+    auto checked = compile(profile->dialect, text, language);
+    success(*checked);
+    const auto type = [&](std::size_t index) -> const SqlType & {
+      return checked->model.types.get(projection(*checked, index).sqlType);
+    };
+    CHECK(type(0).family == TypeFamily::Floating && type(0).bits == 64);
+    CHECK((type(1).family == TypeFamily::Null) == (mode == OpenGaussMode::Oracle));
+    CHECK((type(2).nullability == Nullability::Nullable) == (mode == OpenGaussMode::Oracle));
+    CHECK(dumpModel(*checked).find("\"dialectProfile\":\"opengauss\"") != std::string::npos);
+    CHECK(generateSql(checked->model, *profile).ok());
+    CHECK(!generateSql(checked->model, Dialect::PostgreSQL).ok());
+    ConversionOptions conversion;
+    conversion.language = language;
+    conversion.targetLanguage = language;
+    CHECK(convertSql(profile->dialect, profile->dialect, text, conversion).ok());
+    conversion.targetLanguage->openGaussMode = mode == OpenGaussMode::Oracle
+        ? OpenGaussMode::PostgreSql : OpenGaussMode::Oracle;
+    CHECK(!convertSql(profile->dialect, profile->dialect, text, conversion).ok());
+    conversion.targetLanguage->extension = SqlExtension::None;
+    CHECK(!convertSql(profile->dialect, profile->dialect, text, conversion).ok());
+  }
+  const auto postgres = compile(Dialect::PostgreSQL, text);
+  success(*postgres);
+  CHECK(postgres->model.types.get(projection(*postgres).sqlType).family == TypeFamily::Integer);
+  const auto locked = compile(profile->dialect, "SELECT * FROM sales FOR UPDATE OF sales WAIT 0;", language);
+  success(*locked);
+  CHECK(locked->model.front().rowLocks.front().waitSeconds == "0");
+  const auto emitted = generateSql(locked->model, *profile);
+  CHECK(emitted.ok() && emitted.sql.find("WAIT 0") != std::string::npos);
+  CHECK(!compile(Dialect::PostgreSQL, "SELECT * FROM sales FOR UPDATE WAIT 0;")->ok());
+}
 void mariaDbReturning() {
   constexpr auto maria = Dialect::MariaDB;
   MemoryCatalog catalog;
@@ -7710,6 +7757,7 @@ int main() {
       {"SQL Server filtered-index shapes and DISTINCT predicate",sqlServerFilteredIndexes},
       {"SQL Server 2025 JSON grouping aggregates", sqlServerJsonAggregates},
       {"Dialect feature policies and owning model profile", dialectFeatureProfiles},
+      {"openGauss mode preserves native arithmetic and empty-string semantics", openGaussProfileAndCompatibility},
       {"SQL Server structured JSON constructors and result types",sqlServerJsonConstructors},
       {"SQL Server structured CONVERT/TRY conversions and type binding",sqlServerConversions},
       {"PostgreSQL bare projection keywords and named-type literals",postgresProjectionKeywords},

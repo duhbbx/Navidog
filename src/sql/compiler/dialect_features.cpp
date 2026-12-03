@@ -72,7 +72,7 @@ constexpr auto featureTable = [] {
   using D = Dialect;
   using E = SqlExtension;
   using FeatureSet = std::array<VersionRequirement, index(F::Count)>;
-  using CompatibilityModes = std::array<FeatureSet, index(E::OceanBaseOracle) + 1>;
+  using CompatibilityModes = std::array<FeatureSet, index(E::Count)>;
   std::array<CompatibilityModes, index(D::Db2) + 1> table{};
   const auto registerFeatures = [&](DialectProfile profile, std::initializer_list<FeatureRequirement> features) {
     auto &profileFeatures = table[index(profile.dialect)][index(profile.extension)];
@@ -189,6 +189,9 @@ constexpr auto featureTable = [] {
   registerFeatures({D::Oracle, E::OceanBaseOracle}, {{F::RoutineSqlBody}});
   registerFeatures({D::PostgreSQL, E::CockroachDb}, {{F::RoutineSqlBody}});
   registerFeatures({D::PostgreSQL, E::YugabyteDb}, {{F::RoutineSqlBody}});
+  registerFeatures({D::PostgreSQL, E::OpenGauss}, {
+    {F::StandardTrim}, {F::RoutineSqlBody}, {F::PostgresJsonOperators}, {F::PostgresStoredGenerated}
+  });
   registerFeatures({D::H2}, {{F::Qualify}});
   registerFeatures({D::PostgreSQL, E::DuckDb}, {{F::Qualify}, {F::DuckDbMacros}, {F::StandardTrim}, {F::PostgresTrimList}});
   registerFeatures({D::MySQL, E::ClickHouse}, {{F::Qualify}});
@@ -213,6 +216,8 @@ RowLockGrammar rowLockGrammar(Dialect dialect, const LanguageOptions &options) {
   if (dialect == Dialect::Oracle &&
       (options.extension == SqlExtension::None || options.extension == SqlExtension::OceanBaseOracle))
     return {Targets::Columns, Wait::Integer};
+  if (dialect == Dialect::PostgreSQL && options.extension == SqlExtension::OpenGauss)
+    return {Targets::Relations, Wait::Integer, Wait::Integer, Wait::Unavailable, true, false, true};
   if (options.extension != SqlExtension::None) return {};
   switch (dialect) {
   case Dialect::MySQL:

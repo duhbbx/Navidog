@@ -1406,11 +1406,14 @@ class Inference {
     case ExprKind::SqlTrim: {
       const auto &source = operands.front();
       const bool duck = c.options.extension == SqlExtension::DuckDb;
+      const bool openGauss = c.options.extension == SqlExtension::OpenGauss;
+      const bool postgresOperands = c.dialect == Dialect::PostgreSQL &&
+          (!openGauss || c.options.openGaussMode == OpenGaussMode::PostgreSql);
       const auto byteDomain = std::find_if(operands.begin(), operands.end(), [](const auto &operand) {
         return knownPgCategory(operand) == PgTypeCategory::Bytes;
       });
-      const bool bytes = c.dialect == Dialect::PostgreSQL && !duck && byteDomain != operands.end();
-      if (c.dialect == Dialect::PostgreSQL || c.dialect == Dialect::SQLServer)
+      const bool bytes = postgresOperands && !duck && byteDomain != operands.end();
+      if (postgresOperands || c.dialect == Dialect::SQLServer)
         for (std::size_t index = 0; index < operands.size(); ++index) {
           const auto &operand = operands[index];
           const auto category = knownPgCategory(operand);
@@ -1446,7 +1449,9 @@ class Inference {
       } else {
         type = categoryType(ValueType::String);
       }
-      type.nullability = c.dialect == Dialect::Oracle ? Nullability::Nullable : combined(operands);
+      const bool nullableEmpty = c.dialect == Dialect::Oracle ||
+          (openGauss && (!c.options.openGaussMode || c.options.openGaussMode == OpenGaussMode::Oracle));
+      type.nullability = nullableEmpty ? Nullability::Nullable : combined(operands);
       break;
     }
     case ExprKind::Db2SpecialRegister: {
@@ -1475,6 +1480,11 @@ class Inference {
       break;
     }
     case ExprKind::String:
+      if (c.options.extension == SqlExtension::OpenGauss && e.value.empty() &&
+          c.options.openGaussMode == OpenGaussMode::Oracle) {
+        type = categoryType(ValueType::Null, Nullability::Nullable);
+        break;
+      }
       type=categoryType(c.dialect==Dialect::Oracle && e.value.empty()?ValueType::Null:ValueType::String,Nullability::NotNull);
       type.flavor=c.dialect==Dialect::PostgreSQL?"untyped-string-literal":"connection-string-literal";
       if (const auto charset = mySqlLiteralCharset(e); !charset.empty()) {
@@ -1485,7 +1495,11 @@ class Inference {
           type.length = e.value.size();
           type.lengthUnit = LengthUnit::Bytes;
         }
-      } else if(c.dialect==Dialect::PostgreSQL)type.family=TypeFamily::Unknown;
+      } else if (c.dialect == Dialect::PostgreSQL) {
+        type.family = TypeFamily::Unknown;
+        if (c.options.extension == SqlExtension::OpenGauss && e.value.empty() && !c.options.openGaussMode)
+          type.nullability = Nullability::Unknown;
+      }
       else if (c.dialect == Dialect::H2) {
         type.family = TypeFamily::VarCharacter;
         type.lengthUnit = LengthUnit::Characters;
@@ -1688,6 +1702,14 @@ class Inference {
         type = inferDuckDbDivision(q, e, a, b, c.options.duckDbIntegerDivision);
         type.nullability = Nullability::Nullable;
         e.type = valueCategory(type);
+        break;
+      }
+      if (c.options.extension == SqlExtension::OpenGauss && e.value == "/" &&
+          a.family == TypeFamily::Integer && b.family == TypeFamily::Integer &&
+          a.opaqueName.empty() && b.opaqueName.empty() && !a.arrayDimensions && !b.arrayDimensions) {
+        type.family = TypeFamily::Floating;
+        type.bits = 64;
+        type.nullability = Nullability::Nullable;
         break;
       }
       if (e.value == "MEMBER OF") {

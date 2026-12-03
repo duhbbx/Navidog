@@ -86,10 +86,16 @@ struct Limits {
   std::size_t queries = 1000, columnsPerQuery = 4096, inferredColumns = 32768;
   std::size_t groupingSets=256,groupingReferences=8192,types=8192;
 };
-enum class SqlExtension { None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle };
+enum class SqlExtension {
+  None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle,
+  OpenGauss, Count
+};
 struct DialectProfile { Dialect dialect; SqlExtension extension = SqlExtension::None; };
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
 std::string_view dialectProfileName(DialectProfile profile);
+enum class OpenGaussMode { Oracle, MySql, Teradata, PostgreSql };
+std::optional<OpenGaussMode> parseOpenGaussMode(std::string_view name);
+std::string_view openGaussModeName(OpenGaussMode mode);
 constexpr bool supportsQualify(SqlExtension extension) {
   return extension == SqlExtension::DuckDb || extension == SqlExtension::ClickHouse ||
          extension == SqlExtension::StarRocks;
@@ -135,6 +141,8 @@ struct ServerVersionOptions {
   std::optional<MySqlVersion> mySqlVersion;
   Db2AggregateOptions db2Aggregates;
   std::optional<EngineVersion> tiDbVersion, oceanBaseVersion;
+  std::optional<EngineVersion> openGaussVersion;
+  std::optional<OpenGaussMode> openGaussMode;
   bool operator==(const ServerVersionOptions &other) const {
     return postgresMajor == other.postgresMajor && oracleMajor == other.oracleMajor &&
         oracleReleaseUpdate == other.oracleReleaseUpdate && sqlServerMajor == other.sqlServerMajor &&
@@ -143,6 +151,7 @@ struct ServerVersionOptions {
         mySqlVersion == other.mySqlVersion && mariaDbVersion == other.mariaDbVersion &&
         db2Aggregates == other.db2Aggregates &&
         tiDbVersion == other.tiDbVersion && oceanBaseVersion == other.oceanBaseVersion &&
+        openGaussVersion == other.openGaussVersion && openGaussMode == other.openGaussMode &&
         mysqlLegacyLockPriority == other.mysqlLegacyLockPriority;
   }
   bool operator!=(const ServerVersionOptions &other) const { return !(*this == other); }

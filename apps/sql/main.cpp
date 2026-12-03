@@ -16,12 +16,14 @@ using namespace navidog::sql::compiler;
 namespace {
 enum class VersionOption { None, MariaDb, MySql, TiDb, OceanBase, Oracle, Postgres, Sqlite, SqlServer, Compatibility,
                            SqlServerAnsiNulls, SqlServerQuotedIdentifier, Db2LargeAggregation, Db2DecimalMode,
-                           DuckDbIntegerDivision };
+                           DuckDbIntegerDivision, OpenGauss, OpenGaussMode };
 VersionOption versionOption(std::string_view option) {
   if (option == "mariadb-version") return VersionOption::MariaDb;
   if (option == "mysql-version") return VersionOption::MySql;
   if (option == "tidb-version") return VersionOption::TiDb;
   if (option == "oceanbase-version") return VersionOption::OceanBase;
+  if (option == "opengauss-version") return VersionOption::OpenGauss;
+  if (option == "opengauss-mode") return VersionOption::OpenGaussMode;
   if (option == "oracle-version") return VersionOption::Oracle;
   if (option == "postgres-major") return VersionOption::Postgres;
   if (option == "sqlite-version") return VersionOption::Sqlite;
@@ -42,6 +44,8 @@ Dialect versionDialect(VersionOption option) {
   case VersionOption::OceanBase: return Dialect::OceanBase;
   case VersionOption::Oracle: return Dialect::Oracle;
   case VersionOption::Postgres:
+  case VersionOption::OpenGauss:
+  case VersionOption::OpenGaussMode:
   case VersionOption::DuckDbIntegerDivision: return Dialect::PostgreSQL;
   case VersionOption::Sqlite: return Dialect::SQLite;
   case VersionOption::SqlServer:
@@ -55,6 +59,14 @@ Dialect versionDialect(VersionOption option) {
   throw std::logic_error("invalid version option");
 }
 bool readVersion(VersionOption option, std::string_view value, LanguageOptions &language) {
+  if (option == VersionOption::OpenGaussMode) {
+    language.openGaussMode = parseOpenGaussMode(value);
+    return language.openGaussMode.has_value();
+  }
+  if (option == VersionOption::OpenGauss) {
+    language.openGaussVersion = parseEngineVersion(value);
+    return language.openGaussVersion.has_value();
+  }
   if (option == VersionOption::DuckDbIntegerDivision) {
     if (value != "on" && value != "off") return false;
     language.duckDbIntegerDivision = value == "on";
@@ -236,7 +248,8 @@ int main(int argc, char **argv) {
                  "                 [--tidb-version major[.minor[.patch]]] [--oceanbase-version major[.minor[.patch[.revision]]]] "
                  "[--sqlserver-ansi-nulls on|off] [--sqlserver-quoted-identifier on|off] "
                  "[--db2-large-aggregation yes|no] [--db2-decimal-mode default|dec15|dec31] "
-                 "[--oracle-group-by-position] [--duckdb-integer-division on|off] [file|-]\n"
+                 "[--oracle-group-by-position] [--duckdb-integer-division on|off] "
+                 "[--opengauss-version major[.minor[.patch]]] [--opengauss-mode A|B|C|PG] [file|-]\n"
                  "       Conversion accepts independent --target-<version option>, for example --target-postgres-major 18.\n"
                  "       navidog-sql --dialect postgresql --evaluate --exchange-key column "
                  "[--exchange-key column]... [--exchange-partitions 4] [file|-]\n"
@@ -368,6 +381,12 @@ int main(int argc, char **argv) {
       (targetLanguage.duckDbIntegerDivision &&
        (!convertDialect || convertDialect->extension != SqlExtension::DuckDb))) {
     std::cerr << "The integer division option requires the DuckDB profile\n";
+    return 2;
+  }
+  if (((options.openGaussVersion || options.openGaussMode) && extension != SqlExtension::OpenGauss) ||
+      ((targetLanguage.openGaussVersion || targetLanguage.openGaussMode) &&
+       (!convertDialect || convertDialect->extension != SqlExtension::OpenGauss))) {
+    std::cerr << "The openGauss version and mode options require the openGauss profile\n";
     return 2;
   }
   if ((!materializationPath.empty() && (!verifiedMaterialization || *dialect != Dialect::PostgreSQL ||

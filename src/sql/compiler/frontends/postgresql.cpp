@@ -916,7 +916,7 @@ void PostgreSQLParser::pagination(SelectStatement &s) {
   }
 }
 void PostgreSQLParser::queryTail(SelectStatement &s) {
-  if (at("FOR") && context_.options.extension == SqlExtension::None) {
+  if (at("FOR") && rowLockGrammar(context_.dialect, context_.options).keyStrengths) {
     lockingRead(s);
     pagination(s);
     if (at("FOR")) fail("locking clauses must appear together on one side of pagination");
@@ -925,7 +925,8 @@ void PostgreSQLParser::queryTail(SelectStatement &s) {
   }
 }
 void PostgreSQLParser::lockingRead(SelectStatement &s) {
-  if (context_.options.extension != SqlExtension::None) return;
+  const auto grammar = rowLockGrammar(context_.dialect, context_.options);
+  if (!grammar.keyStrengths) return;
   if (at("FOR") && at("READ", 1)) {
     take();
     take();
@@ -948,6 +949,8 @@ void PostgreSQLParser::lockingRead(SelectStatement &s) {
     else if (eat("SKIP")) {
       expect("LOCKED");
       lock.wait = RowLockWait::SkipLocked;
+    } else if (grammar.update == RowLockWaitGrammar::Integer && eat("WAIT")) {
+      lock.waitSeconds = std::to_string(ddlUnsignedInteger());
     }
     lock.origin.end = previous().range.end;
     s.rowLocks.push_back(std::move(lock));
