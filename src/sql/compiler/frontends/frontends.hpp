@@ -103,6 +103,14 @@ private:
   bool dialectExplainAhead() const override;
   Statement dialectExplain() override;
 };
+class YugabyteParser final : public PostgreSQLParser {
+public:
+  using PostgreSQLParser::PostgreSQLParser;
+
+private:
+  bool dialectExplainAhead() const override;
+  Statement dialectExplain() override;
+};
 class H2Parser final : public Parser {
 public:
   using Parser::Parser;

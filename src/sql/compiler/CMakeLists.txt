@@ -10,7 +10,7 @@ add_library(navidog_sql_frontend STATIC
     oracle_grouping.cpp oracle_partition.cpp oracle_partition_alter.cpp oracle_domain_index.cpp oracle_index.cpp oracle_view.cpp oracle_privileges.cpp oracle_storage.cpp postgres_namespace.cpp postgres_foreign_data.cpp postgres_event_trigger.cpp postgres_distinct_on.cpp mysql_privileges.cpp mysql_account.cpp mysql_replication.cpp mysql_signal.cpp
     clickhouse_fill.cpp
     duckdb_wildcard.cpp duckdb_lambda.cpp duckdb_macro.cpp
-    yugabyte_layout.cpp
+    yugabyte_layout.cpp frontends/yugabyte.cpp
     mysql_online_ddl.cpp mysql_file_transfer.cpp
     tidb_index.cpp tidb_index_advisor.cpp tidb_ttl.cpp
     frontends/mariadb.cpp frontends/oceanbase.cpp frontends/tidb.cpp frontends/duckdb.cpp frontends/opengauss.cpp

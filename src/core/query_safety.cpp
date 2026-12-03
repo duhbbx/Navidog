@@ -452,7 +452,8 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
         std::unique_ptr<sc::Compilation> parsedExplain;
         const sc::Statement* explainedWrite = nullptr;
         if (explainStart && (kind == DatabaseKind::MySQL || kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::H2 ||
-                             kind == DatabaseKind::TiDB || kind == DatabaseKind::CockroachDb) &&
+                             kind == DatabaseKind::TiDB || kind == DatabaseKind::CockroachDb ||
+                             kind == DatabaseKind::YugabyteDb) &&
             original.size() <= 1024 * 1024 && Clock::now() < deadline) {
             try {
                 parsedExplain = parse(original);

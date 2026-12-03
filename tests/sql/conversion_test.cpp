@@ -2381,12 +2381,22 @@ int main() {
       const auto old = compile(pg, "EXPLAIN (MEMORY) SELECT 42;", options);
       require(!old->ok() && old->diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
               "MEMORY needs PostgreSQL 17 or newer");
-      options.postgresMajor = 17;
+      options.postgresMajor = 12;
       const auto noAnalyze = compile(pg, "EXPLAIN (BUFFERS TRUE) SELECT 42;", options);
       require(!noAnalyze->ok() && noAnalyze->diagnostics.front().code == DiagnosticCode::InvalidQueryShape,
-              "BUFFERS without ANALYZE needs PostgreSQL 18 or newer");
-      options.postgresMajor = 18;
-      require(compile(pg, "EXPLAIN (BUFFERS TRUE) SELECT 42;", options)->ok(), "EXPLAIN BUFFERS on 18");
+              "BUFFERS without ANALYZE needs PostgreSQL 13 or newer");
+      options.postgresMajor = 13;
+      require(compile(pg, "EXPLAIN (BUFFERS TRUE) SELECT 42;", options)->ok(), "EXPLAIN BUFFERS on 13");
+
+      FormatOptions ybFormat;
+      ybFormat.language.extension = SqlExtension::YugabyteDb;
+      const auto formattedYb = formatSql(pg, "explain (analyze, dist, debug, format json) select debug from items;",
+                                         {}, ybFormat);
+      require(formattedYb.ok() && formattedYb.syntaxSupported, "format distributed EXPLAIN");
+      require(formattedYb.sql.find("EXPLAIN (ANALYZE, DIST, DEBUG, FORMAT JSON)") != std::string::npos,
+              "format YugabyteDB option keywords");
+      require(formattedYb.sql.find("debug") != std::string::npos,
+              "keep an identifier even if its spelling matches a plan option");
     }
     {
       const auto ora = Dialect::Oracle;

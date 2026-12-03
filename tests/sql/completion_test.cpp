@@ -109,6 +109,26 @@ int main() {
                   "amount", CompletionKind::Column), "historical read used today's physical column metadata");
     }
     {
+      constexpr auto pg = Dialect::PostgreSQL;
+      CompletionOptions options;
+      options.language.extension = SqlExtension::YugabyteDb;
+      const auto explain = [&](std::string sql) {
+        lastCompletionInput = sql;
+        const auto at = sql.find('|');
+        sql.erase(at, 1);
+        return completeSql(pg, sql, at, nullptr, {}, options);
+      };
+      expect(explain("EXPLAIN (ANALYZE, DI|) SELECT 1"), "DIST", CompletionKind::Keyword);
+      expect(explain("EXPLAIN (ANALYZE, DIST, DE|) SELECT 1"), "DEBUG", CompletionKind::Keyword);
+      check(!find(explain("EXPLAIN (ME|) SELECT 1"), "MEMORY", CompletionKind::Keyword),
+            "PostgreSQL-only EXPLAIN option suggested for YugabyteDB");
+      options.language.nativeProductVersion = parseEngineVersion("2025.2.2.0");
+      check(!find(explain("EXPLAIN (PLAN|) SELECT 1"), "PLANID", CompletionKind::Keyword),
+            "YugabyteDB PLANID suggested before its product release");
+      options.language.nativeProductVersion = parseEngineVersion("2025.2.3.0");
+      expect(explain("EXPLAIN (PLAN|) SELECT 1"), "PLANID", CompletionKind::Keyword);
+    }
+    {
       CompletionOptions options;
       options.language.extension = SqlExtension::OpenGauss;
       const std::string query = "CREATE DATABASE workspace dbco";

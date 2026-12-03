@@ -33,9 +33,9 @@ bool openGaussVersion(const LanguageOptions &options) {
   return !options.openGaussVersion || options.openGaussVersion->couldMeet(Major);
 }
 
-template<int Major, int Minor>
+template<int Major, int Minor, int Patch = 0>
 bool nativeProductVersion(const LanguageOptions &options) {
-  return !options.nativeProductVersion || options.nativeProductVersion->couldMeet(Major, Minor);
+  return !options.nativeProductVersion || options.nativeProductVersion->couldMeet(Major, Minor, Patch);
 }
 
 template<int Major>
@@ -203,7 +203,9 @@ constexpr auto featureTable = [] {
     {F::RoutineSqlBody}, {F::CockroachUpsert}, {F::CockroachReturningNothing}, {F::CockroachHistoricalRead},
     {F::CockroachExplain}, {F::CockroachExplainFingerprint, nativeProductVersion<26, 1>},
   });
-  registerFeatures({D::PostgreSQL, E::YugabyteDb}, {{F::RoutineSqlBody}});
+  registerFeatures({D::PostgreSQL, E::YugabyteDb}, {
+    {F::RoutineSqlBody}, {F::YugabyteExplain}, {F::YugabyteExplainPlanIds, nativeProductVersion<2025, 2, 3>},
+  });
   registerFeatures({D::PostgreSQL, E::OpenGauss}, {
     {F::StandardTrim}, {F::RoutineSqlBody}, {F::PostgresJsonOperators}, {F::PostgresStoredGenerated},
     {F::OpenGaussDatabaseExistenceGuard, openGaussVersion<7>},

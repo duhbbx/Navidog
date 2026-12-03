@@ -1999,6 +1999,20 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     if (q.cockroachReturningNothing &&
         !hasFeatureGrammar({target, targetLanguage.extension}, SqlFeature::CockroachReturningNothing))
       issue(errors, *q.cockroachReturningNothing, "RETURNING NOTHING needs native CockroachDB write output");
+    if (q.postgresExplain && (model.sourceExtension != SqlExtension::None ||
+                             targetLanguage.extension != SqlExtension::None)) {
+      if (source != target || model.sourceExtension != targetLanguage.extension)
+        issue(errors, q.origin, "EXPLAIN requires the original product's plan semantics");
+      else if (model.sourceExtension == SqlExtension::YugabyteDb &&
+               featureStatus(target, targetLanguage, SqlFeature::YugabyteExplainPlanIds) == FeatureStatus::RequiresNewerVersion &&
+               std::any_of(q.postgresExplain->options.begin(), q.postgresExplain->options.end(), [](const auto &option) {
+                 return option.kind == PgExplainOptionKind::QueryIdentifier || option.kind == PgExplainOptionKind::PlanIdentifier;
+               }))
+        errors.push_back({DiagnosticCode::UnsupportedVersion, q.origin,
+                          "EXPLAIN QUERYID and PLANID require YugabyteDB 2025.2.3 or later"});
+      if (q.postgresExplain->sourceForIdentifiers && !options.qualifiers.empty())
+        issue(errors, q.origin, "changing qualifiers would change the query and plan identifiers");
+    }
     if (q.cockroachExplain) {
       if (!hasFeatureGrammar({target, targetLanguage.extension}, SqlFeature::CockroachExplain))
         issue(errors, q.origin, "CockroachDB EXPLAIN requires a target with equivalent plan semantics");
@@ -3146,6 +3160,8 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
   if (targetProfile.extension != SqlExtension::None &&
       !openGaussTarget &&
       !(targetProfile.extension == SqlExtension::CockroachDb && options.language.extension == targetProfile.extension) &&
+      !(hasFeatureGrammar(targetProfile, SqlFeature::YugabyteExplain) &&
+        options.language.extension == targetProfile.extension) &&
       !hasFeatureGrammar(targetProfile, SqlFeature::OceanBaseTableGroup) &&
       !hasFeatureGrammar(targetProfile, SqlFeature::DuckDbMacros)) {
     issue(result.diagnostics, {}, "the conversion target has no SQL emitter for this dialect extension");

@@ -4435,8 +4435,9 @@ public:
       const bool cockroachStatement = targetExtension == SqlExtension::CockroachDb &&
           (q.kind == StatementKind::Select || q.kind == StatementKind::Transaction ||
            q.cockroachUpsert || q.cockroachReturningNothing || q.cockroachExplain);
+      const bool yugabyteExplain = q.postgresExplain && hasFeatureGrammar(target, SqlFeature::YugabyteExplain);
       if (program.sourceDialect != dialect || program.sourceExtension != targetExtension ||
-          (!tableGroup && !macro && !openGaussQuery && !openGaussDatabase && !cockroachStatement))
+          (!tableGroup && !macro && !openGaussQuery && !openGaussDatabase && !cockroachStatement && !yugabyteExplain))
         fail("the target compatibility profile has no verified emitter for this statement");
     }
     if (q.prewhere || (q.qualify && (!h2() || program.sourceDialect != dialect)) ||
@@ -4713,9 +4714,9 @@ public:
         statement(q.source);
         break;
       }
-      if (!pg() || program.sourceDialect != dialect || !q.postgresExplain || !q.source ||
-          query(q.source).kind == StatementKind::Explain)
-        fail("EXPLAIN requires the source PostgreSQL query and option semantics");
+      if (!pg() || program.sourceDialect != dialect || program.sourceExtension != targetExtension ||
+          !q.postgresExplain || !q.source || query(q.source).kind == StatementKind::Explain)
+        fail("EXPLAIN requires the source product's query and option semantics");
       put("EXPLAIN ");
       if (!q.postgresExplain->options.empty()) {
         put("(");
@@ -4740,7 +4741,10 @@ public:
         });
         put(") ");
       }
-      statement(q.source);
+      if (q.postgresExplain->sourceForIdentifiers)
+        put(*q.postgresExplain->sourceForIdentifiers);
+      else
+        statement(q.source);
       break;
     }
     case StatementKind::Cursor: {

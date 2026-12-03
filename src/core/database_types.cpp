@@ -23,7 +23,7 @@ constexpr VersionInfo versions[]{
     {V::Cockroach25,K::CockroachDb,"cockroachdb25","CockroachDB 25.x"},
     {V::Cockroach26,K::CockroachDb,"cockroachdb26","CockroachDB 26.x"},
     {V::Yugabyte2,K::YugabyteDb,"yugabytedb2","YugabyteDB YSQL 2.x"},
-    {V::YugabyteCalendar,K::YugabyteDb,"yugabytedb2025","YugabyteDB 2025+"},
+    {V::YugabyteCalendar,K::YugabyteDb,"yugabytedb2025","YugabyteDB 2024+"},
     {V::H2_2,K::H2,"h2_2","H2 2.x"},
     {V::Kingbase8,K::Kingbase,"kingbase8","KingbaseES V8"},
     {V::Kingbase9,K::Kingbase,"kingbase9","KingbaseES V9"},
@@ -182,6 +182,15 @@ QString cockroachVersionNumber(const QString &raw) {
     const auto product = labelled.match(raw);
     return product.hasMatch() ? product.captured(1) : bare.match(raw.trimmed()).captured(1);
 }
+QString yugabyteVersionNumber(const QString &raw) {
+    static const QRegularExpression labelled(
+        R"((?:-YB-|(?:^|[^A-Za-z])(?:YugabyteDB|YB)(?: version)?[ /-]+v?)([0-9]+\.[0-9]+(?:\.[0-9]+){0,2})(?=$|[^.0-9]))",
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression bare(
+        R"(^v?((?:2|20[2-9][0-9])\.[0-9]+(?:\.[0-9]+){0,2})(?:[-+][A-Za-z0-9.-]+)?$)");
+    const auto product = labelled.match(raw);
+    return product.hasMatch() ? product.captured(1) : bare.match(raw.trimmed()).captured(1);
+}
 V detectVersion(K kind,const QString& raw) {
     auto source = raw;
     if (kind == K::MariaDB) {
@@ -194,9 +203,11 @@ V detectVersion(K kind,const QString& raw) {
     if (kind == K::CockroachDb) {
         source = cockroachVersionNumber(raw);
         if (source.isEmpty()) return V::Unknown;
-    } else if (kind == K::YugabyteDb || isAnalyticalMySql(kind)) {
-        const QString label = kind==K::YugabyteDb ? "YugabyteDB|YB" :
-                              kind==K::Doris ? "Doris" : "StarRocks";
+    } else if (kind == K::YugabyteDb) {
+        source = yugabyteVersionNumber(raw);
+        if (source.isEmpty()) return V::Unknown;
+    } else if (isAnalyticalMySql(kind)) {
+        const QString label = kind==K::Doris ? "Doris" : "StarRocks";
         const auto match = QRegularExpression("(?:"+label+")(?: version)?[ /-]*v?(\\d+\\.\\d+)",
                                               QRegularExpression::CaseInsensitiveOption).match(raw);
         if (match.hasMatch()) source=match.captured(1);
@@ -219,7 +230,7 @@ V detectVersion(K kind,const QString& raw) {
     case K::Doris:return major==2 ? V::Doris2 : major==3 ? V::Doris3 : major==4 ? V::Doris4 : V::Unknown;
     case K::StarRocks:return major==3 ? V::StarRocks3 : major==4 ? V::StarRocks4 : V::Unknown;
     case K::CockroachDb:return major==24 ? V::Cockroach24 : major==25 ? V::Cockroach25 : major==26 ? V::Cockroach26 : V::Unknown;
-    case K::YugabyteDb:return major==2 ? V::Yugabyte2 : major>=2025 ? V::YugabyteCalendar : V::Unknown;
+    case K::YugabyteDb:return major==2 ? V::Yugabyte2 : major>=2024 ? V::YugabyteCalendar : V::Unknown;
     case K::H2:return major==2 ? V::H2_2 : V::Unknown;
     case K::Kingbase:return major==8 ? V::Kingbase8 : major==9 ? V::Kingbase9 : V::Unknown;
     case K::UxDb:return major==2 ? V::UxDb2 : V::Unknown;

@@ -42,7 +42,7 @@ constexpr NamedProfile compatibleProfiles[] = {
     {"cockroachdb", {Dialect::PostgreSQL, SqlExtension::CockroachDb}, makeParser<CockroachParser>},
     {"doris", {Dialect::MySQL, SqlExtension::Doris}},
     {"starrocks", {Dialect::MySQL, SqlExtension::StarRocks}},
-    {"yugabytedb", {Dialect::PostgreSQL, SqlExtension::YugabyteDb}},
+    {"yugabytedb", {Dialect::PostgreSQL, SqlExtension::YugabyteDb}, makeParser<YugabyteParser>},
     {"oceanbase-mysql", {Dialect::OceanBase}},
     {"oceanbase-oracle", {Dialect::Oracle, SqlExtension::OceanBaseOracle}},
     {"opengauss", {Dialect::PostgreSQL, SqlExtension::OpenGauss}, makeParser<OpenGaussParser>},

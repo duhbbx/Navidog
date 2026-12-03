@@ -7199,6 +7199,53 @@ void sqlServerFullTextPredicates() {
     CHECK(has(*parse(sql), DiagnosticCode::UnknownColumn));
 }
 
+void yugabyteExplainProfiles() {
+  constexpr auto pg = Dialect::PostgreSQL;
+  const DialectProfile profile{pg, SqlExtension::YugabyteDb};
+  LanguageOptions language;
+  language.extension = profile.extension;
+  language.nativeProductVersion = parseEngineVersion("2026.1.3.0");
+  language.describeQueryOutput = true;
+  const auto run = [&](const std::string &sql) { return compile(pg, sql, language); };
+  const auto distributed = run("EXPLAIN (ANALYZE, DIST, DEBUG, FORMAT JSON) SELECT 1");
+  success(*distributed);
+  const auto &plan = *distributed->model.front().postgresExplain;
+  CHECK(plan.analyze());
+  CHECK(plan.enabled(PgExplainOptionKind::Dist));
+  CHECK(plan.enabled(PgExplainOptionKind::Debug));
+  CHECK(std::get<PgExplainFormat>(plan.options.back().value) == PgExplainFormat::Json);
+  const auto emitted = generateSql(distributed->model, profile);
+  CHECK(emitted.ok());
+  success(*run(emitted.sql));
+  CHECK(!generateSql(distributed->model, pg).ok());
+  const auto disabled = run("EXPLAIN (ANALYZE OFF, DIST OFF) DELETE FROM items");
+  success(*disabled);
+  CHECK(!disabled->model.front().postgresExplain->analyze());
+  CHECK(!disabled->model.front().postgresExplain->enabled(PgExplainOptionKind::Dist));
+  CHECK(has(*run("EXPLAIN (DIST) SELECT 1"), DiagnosticCode::InvalidQueryShape));
+  success(*run("EXPLAIN (BUFFERS) SELECT 1"));
+  CHECK(!run("EXPLAIN (MEMORY) SELECT 1")->syntaxValid);
+  CHECK(!run("EXPLAIN (GENERIC_PLAN) SELECT 1")->syntaxValid);
+  CHECK(!compile(pg, "EXPLAIN (ANALYZE, DIST) SELECT 1")->syntaxValid);
+
+  const std::string identified = "EXPLAIN (QUERYID, PLANID, FORMAT JSON) SELECT id+1 FROM public.items";
+  const auto identifiers = run(identified);
+  success(*identifiers);
+  CHECK(identifiers->model.front().postgresExplain->enabled(PgExplainOptionKind::QueryIdentifier));
+  const auto emittedIds = generateSql(identifiers->model, profile);
+  CHECK(emittedIds.ok() && emittedIds.sql.find("SELECT id+1 FROM public.items;") != std::string::npos);
+  auto older = language;
+  older.nativeProductVersion = parseEngineVersion("2025.2.2.0");
+  const auto rejected = compile(pg, identified, older);
+  CHECK(has(*rejected, DiagnosticCode::UnsupportedVersion));
+  CHECK(rejected->source.slice(rejected->diagnostics.front().range) == "QUERYID");
+  ConversionOptions conversion;
+  conversion.language = language;
+  conversion.targetLanguage = language;
+  CHECK(convertSql(pg, pg, identified, conversion).ok());
+  conversion.targetLanguage = older;
+  CHECK(!convertSql(pg, pg, identified, conversion).ok());
+}
 void yugabyteTableLayout() {
   using Order = YugabyteIndexOrder;
   constexpr auto dialect = Dialect::PostgreSQL;
@@ -8228,6 +8275,7 @@ int main() {
       {"MariaDB RETURNING binds the write target and respects version limits", mariaDbReturning},
       {"H2 EXPLAIN retains the planned statement and execution mode", h2Explain},
       {"YugabyteDB table primary key and split bound metadata", yugabyteTableLayout},
+      {"YugabyteDB EXPLAIN preserves distributed options and native plan identifiers", yugabyteExplainProfiles},
       {"H2 range and unnest row sources retain native column types and scope", h2RowFunctions},
       {"H2 typed tables expose declared column types", h2TypedTableSources},
       {"Doris wildcard replacements retain new output types and names", dorisWildcardReplacement},

@@ -74,6 +74,8 @@ enum class SqlFeature {
   CockroachHistoricalRead,
   CockroachExplain,
   CockroachExplainFingerprint,
+  YugabyteExplain,
+  YugabyteExplainPlanIds,
   Count
 };
 

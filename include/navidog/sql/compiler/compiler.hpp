@@ -1184,7 +1184,8 @@ template<class Name, class QualifiedNameT> struct BasicMySqlHandler {
 using MySqlHandlerSyntax = BasicMySqlHandler<NamePart, QualifiedName>;
 using ModelMySqlHandler = BasicMySqlHandler<std::string, std::vector<std::string>>;
 enum class PgExplainOptionKind { Analyze, Verbose, Costs, Settings, GenericPlan, Buffers,
-                                 Serialize, Wal, Timing, Summary, Memory, Format, Io };
+                                 Serialize, Wal, Timing, Summary, Memory, Format, Io,
+                                 Dist, Debug, QueryIdentifier, PlanIdentifier };
 enum class PgExplainFormat { Text, Xml, Json, Yaml };
 enum class PgExplainSerialize { None, Text, Binary };
 struct PgExplainOption {
@@ -1317,6 +1318,7 @@ struct CockroachExplain {
 };
 struct PostgresExplain {
   std::vector<PgExplainOption> options;
+  std::shared_ptr<const std::string> sourceForIdentifiers;
   bool enabled(PgExplainOptionKind) const;
   bool analyze() const { return enabled(PgExplainOptionKind::Analyze); }
 };

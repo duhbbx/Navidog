@@ -1608,6 +1608,15 @@ FormatResult runFormat(Dialect dialect, std::string source,
         }
       }
       const auto markContext = [&](const Statement &statement) {
+        if (statement.postgresExplain || statement.cockroachExplain) {
+          const auto keyword = tokenAt(statement.range.begin);
+          if (keyword != tokens.end() && keyword->is("EXPLAIN")) keyword->contextualKeyword = true;
+        }
+        if (statement.postgresExplain)
+          for (const auto &option : statement.postgresExplain->options)
+            for (auto token = tokenAt(option.origin.begin);
+                 token != tokens.end() && token->range.begin < option.origin.end; ++token)
+              token->contextualKeyword |= token->kind == TokenKind::Word && !token->identifier;
         if (statement.ddl && hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::InvisibleColumns)) {
           const auto markVisibility = [&](const std::optional<ColumnVisibility> &visibility) {
             if (!visibility) return;

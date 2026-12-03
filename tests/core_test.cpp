@@ -177,6 +177,13 @@ private slots:
         const auto cockroachPlan = inspectQueryParameters(K::CockroachDb,
             "EXPLAIN SELECT * FROM t WHERE id = $1;", {}, {});
         QCOMPARE(cockroachPlan.parameters.size(), 1);
+        QVERIFY(inspectQuerySafety(K::YugabyteDb,
+            "EXPLAIN (DIST OFF, FORMAT JSON) DELETE FROM t", policy).isEmpty());
+        findings = inspectQuerySafety(K::YugabyteDb,
+            "EXPLAIN (ANALYZE, DIST, DEBUG) DELETE FROM t", policy);
+        QCOMPARE(findings.size(), 1);
+        QCOMPARE(findings.front().risk, QueryRisk::NoFilter);
+        QCOMPARE(findings.front().target, QString("t"));
         for (const auto kind : {K::PostgreSQL, K::Oracle, K::SQLServer}) {
             const auto positioned = inspectQuerySafety(kind,
                 "UPDATE ledger SET amount = 3 WHERE CURRENT OF row_cursor;", policy);
@@ -521,6 +528,17 @@ private slots:
         QVERIFY(configured.nativeProductVersion == sc::parseEngineVersion("26.1.0"));
         QCOMPARE(detectVersion(kind, raw), DatabaseVersion::Cockroach26);
         QVERIFY(!compilerProductVersion(kind, "13.0.0"));
+        constexpr auto yb = DatabaseKind::YugabyteDb;
+        const QString ybRaw = "PostgreSQL 15.12-YB-2026.1.3.0-b0 on aarch64-unknown-linux-gnu";
+        const auto ybConfig = compilerServerVersions(yb, DatabaseVersion::Auto, DatabaseVersion::Auto, ybRaw);
+        QVERIFY(ybConfig.nativeProductVersion == sc::parseEngineVersion("2026.1.3.0"));
+        QCOMPARE(detectVersion(yb, ybRaw), DatabaseVersion::YugabyteCalendar);
+        QCOMPARE(detectVersion(yb, "2024.2.1.0"), DatabaseVersion::YugabyteCalendar);
+        QCOMPARE(detectVersion(yb, "YB 2.20.1"), DatabaseVersion::Yugabyte2);
+        QVERIFY(!compilerProductVersion(yb, "15.12"));
+        QVERIFY(!compilerProductVersion(yb, "YB 2x20.1"));
+        const auto ybLegacy = compilerServerVersions(yb, DatabaseVersion::Yugabyte2, DatabaseVersion::Auto, ybRaw);
+        QVERIFY(ybLegacy.nativeProductVersion == sc::parseEngineVersion("2"));
         const auto explicitFamily = compilerServerVersions(kind, DatabaseVersion::Cockroach25, DatabaseVersion::Cockroach26, raw);
         QVERIFY(explicitFamily.nativeProductVersion == sc::parseEngineVersion("25"));
         auto snapshot = std::make_shared<MetadataSnapshot>();
@@ -696,6 +714,22 @@ private slots:
                 if (analytical) create += R"( DUPLICATE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 1 PROPERTIES ("replication_num"="1"))";
                 const auto created = db->execute(create, {}, token);
                 QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
+                if (profile.driver == DatabaseKind::YugabyteDb) {
+                    const auto seeded = db->execute("INSERT INTO " + tableName +
+                        " VALUES (7) ON CONFLICT DO NOTHING", {}, token);
+                    QVERIFY2(seeded.error.isEmpty(), qPrintable(seeded.error));
+                    PlanRequestTrace trace;
+                    const auto planRows = readQueryPlan(profile,
+                        "DELETE FROM " + tableName + " WHERE id = 7", {}, token, {}, "public", &trace);
+                    const auto plan = decodeEstimatedPlan(profile.driver, planRows);
+                    QVERIFY2(plan.complete, qPrintable(plan.warning));
+                    QCOMPARE(plan.nodes.front().operation, QString("ModifyTable"));
+                    QVERIFY(trace.received && trace.commands.front().contains("ANALYZE FALSE"));
+                    const auto unchanged = db->execute("SELECT id FROM " + tableName + " WHERE id = 7", {}, token);
+                    QVERIFY2(unchanged.error.isEmpty() && unchanged.rows.size() == 1, qPrintable(unchanged.error));
+                    QCOMPARE(unchanged.rows.front().front().toInt(), 7);
+                    QVERIFY(compilerProductVersion(profile.driver, test.serverVersion));
+                }
                 CatalogNode scope;
                 scope.database = profile.database;
                 scope.schema = profile.driver == DatabaseKind::DuckDb ? "main" : "public";

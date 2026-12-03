@@ -1,5 +1,6 @@
 #include "parser.hpp"
 #include "postgres_explain.hpp"
+#include "navidog/sql/compiler/dialect_features.hpp"
 #include <algorithm>
 
 namespace navidog::sql::compiler {
@@ -52,6 +53,29 @@ Statement Parser::postgresExplain() {
     for (auto spelling : words) nameCompletionProbe_->keywords.emplace_back(spelling);
   };
   using Option = PgExplainOptionKind;
+  using Profile = PgExplainOptionProfile;
+  const bool yugabyte = hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::YugabyteExplain);
+  auto wireMajor = context_.options.postgresMajor;
+  if (yugabyte && !wireMajor) {
+    if (const auto &release = context_.options.nativeProductVersion) {
+      const auto minor = release->minor.value_or(0);
+      wireMajor = release->major == 2 ? (minor >= 25 ? 15 : 11) :
+                  ((release->major > 2025 || (release->major == 2025 && minor >= 1)) ? 15 : 11);
+    }
+  }
+  const auto wireAtLeast = [&](unsigned required) {
+    return !wireMajor || *wireMajor >= static_cast<int>(required);
+  };
+  const auto availability = [&](const PgExplainOptionSpec &option) {
+    if (yugabyte) {
+      if (option.profile == Profile::PostgreSql) return FeatureStatus::Unavailable;
+      if (option.profile == Profile::YugabytePlanIds)
+        return featureStatus(context_.dialect, context_.options, SqlFeature::YugabyteExplainPlanIds);
+    }
+    if (option.profile == Profile::Yugabyte || option.profile == Profile::YugabytePlanIds)
+      return yugabyte ? FeatureStatus::Available : FeatureStatus::Unavailable;
+    return wireAtLeast(option.since) ? FeatureStatus::Available : FeatureStatus::RequiresNewerVersion;
+  };
   if (eat("(")) {
     do {
       checkStop(context_);
@@ -60,7 +84,7 @@ Statement Parser::postgresExplain() {
       if (nameCompletionProbe_ && current().range.begin == nameCompletionProbe_->offset) {
         nameCompletionProbe_->keywordPunctuation = true;
         for (const auto &option : pgExplainOptions)
-          if (!option.since || context_.options.postgresAtLeast(option.since))
+          if (availability(option) == FeatureStatus::Available)
             nameCompletionProbe_->keywords.emplace_back(option.spelling);
       }
       const auto key = current();
@@ -74,10 +98,12 @@ Statement Parser::postgresExplain() {
                 (key.kind == TokenKind::Word ||
                  key.value == canonicalIdentifier(Dialect::PostgreSQL, std::string(option.spelling), false));
           });
-      if (spec == std::end(pgExplainOptions))
-        fail("unrecognized PostgreSQL EXPLAIN option: " + key.value);
-      if (spec->since && !context_.options.postgresAtLeast(spec->since))
-        fail("EXPLAIN " + spelling + " requires PostgreSQL " + std::to_string(spec->since) + " or later",
+      if (spec == std::end(pgExplainOptions) || availability(*spec) == FeatureStatus::Unavailable)
+        fail(std::string("unrecognized ") + (yugabyte ? "YugabyteDB" : "PostgreSQL") + " EXPLAIN option: " + key.value);
+      if (availability(*spec) == FeatureStatus::RequiresNewerVersion)
+        fail("EXPLAIN " + spelling +
+             (spec->profile == Profile::YugabytePlanIds ? " requires YugabyteDB 2025.2.3 or later" :
+              " requires PostgreSQL " + std::to_string(spec->since) + " or later compatibility"),
              DiagnosticCode::UnsupportedVersion);
       take();
       PgExplainOption option;
@@ -155,7 +181,7 @@ Statement Parser::postgresExplain() {
       query.kind != StatementKind::Delete && query.kind != StatementKind::Merge &&
       !(query.prepared && query.prepared->action == PreparedAction::Execute) &&
       !(query.postgresCursor && query.postgresCursor->action == PgCursorAction::Declare))
-    fail("cannot explain this PostgreSQL statement", DiagnosticCode::InvalidQueryShape);
+    fail("cannot explain this statement", DiagnosticCode::InvalidQueryShape);
   const auto effective = [&](Option kind) -> const PgExplainOption * {
     for (auto option = explain.options.rbegin(); option != explain.options.rend(); ++option)
       if (option->kind == kind) return &*option;
@@ -176,7 +202,10 @@ Statement Parser::postgresExplain() {
   check(Option::Io, true);
   check(Option::Timing, true);
   check(Option::Serialize, true);
-  if (!context_.options.postgresAtLeast(18)) check(Option::Buffers, true);
+  if (yugabyte) check(Option::Dist, true);
+  if (!wireAtLeast(13)) check(Option::Buffers, true);
+  if (yugabyte && (explain.enabled(Option::QueryIdentifier) || explain.enabled(Option::PlanIdentifier)))
+    explain.sourceForIdentifiers = std::make_shared<const std::string>(context_.source.slice(query.range));
   result.source = context_.ast.addQuery(std::move(query));
   result.postgresExplain = std::make_shared<const PostgresExplain>(std::move(explain));
   return result;

@@ -152,6 +152,8 @@ inline std::optional<sql::compiler::EngineVersion> compilerProductVersion(Databa
         return sql::compiler::parseEngineVersion(openGaussVersionNumber(raw).toStdString());
     if (kind == DatabaseKind::CockroachDb)
         return sql::compiler::parseEngineVersion(cockroachVersionNumber(raw).toStdString());
+    if (kind == DatabaseKind::YugabyteDb)
+        return sql::compiler::parseEngineVersion(yugabyteVersionNumber(raw).toStdString());
     return {};
 }
 inline sql::compiler::ServerVersionOptions compilerServerVersions(
@@ -186,6 +188,17 @@ inline sql::compiler::ServerVersionOptions compilerServerVersions(
                            version == V::Cockroach26 ? 26 : 0;
         if (exact && (automatic || exact->major == family)) result.nativeProductVersion = exact;
         else if (family) result.nativeProductVersion = sql::compiler::EngineVersion{family, {}, {}, {}};
+    }
+    if (kind == DatabaseKind::YugabyteDb) {
+        using V = DatabaseVersion;
+        const auto exact = compilerProductVersion(kind, raw);
+        if (selected == V::Auto || selected == V::Unknown ||
+            (selected == V::YugabyteCalendar && exact && exact->major >= 2024)) {
+            result.nativeProductVersion = exact;
+        } else if (selected == V::Yugabyte2) {
+            if (exact && exact->major == 2) result.nativeProductVersion = exact;
+            else result.nativeProductVersion = sql::compiler::EngineVersion{2, {}, {}, {}};
+        }
     }
     if (result.oracleMajor == 19 && raw.startsWith(QStringLiteral("19."))) {
         bool valid = false;
