@@ -121,6 +121,16 @@ private slots:
         QCOMPARE(findings[0].table, QByteArray("samples PARTITION (p1) AS selected"));
         QCOMPARE(findings[0].impact.status, ImpactStatus::Pending);
         QVERIFY(!inspectQuerySafety(K::MySQL, "/*! DELETE FROM t */ WHERE id=1", policy).isEmpty());
+        findings = inspectQuerySafety(K::Oracle,
+            "ALTER TABLE ledger DROP PARTITIONS north_area, south_area; "
+            "ALTER TABLE ledger TRUNCATE SUBPARTITION FOR (2025, 1) REUSE STORAGE;", policy);
+        QCOMPARE(findings.size(), 2);
+        QCOMPARE(findings[0].operation, QString("DROP PARTITIONS"));
+        QCOMPARE(findings[0].target, QString("ledger (north_area, south_area)"));
+        QCOMPARE(findings[0].risk, QueryRisk::Destructive);
+        QCOMPARE(findings[1].operation, QString("TRUNCATE SUBPARTITION"));
+        QCOMPARE(findings[1].target, QString("ledger (FOR (2025, 1))"));
+        QCOMPARE(findings[1].risk, QueryRisk::Destructive);
         const auto generic = inspectQueryParameters(K::PostgreSQL,
             "EXPLAIN (GENERIC_PLAN) SELECT $1::integer;", {}, {});
         QVERIFY(generic.parameters.isEmpty());

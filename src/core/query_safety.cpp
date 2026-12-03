@@ -137,13 +137,16 @@ Head mutationHead(std::string_view source, sql::Dialect dialect, bool* explainSt
         }
         if (explain && (word == "ANALYZE" || word == "ANALYSE")) analyze = true;
         if (explain && analyze && depth == 0 && word == "WITH") with = true;
-        if (alter && depth == 0 && dialect == sql::Dialect::MySQL &&
-            (word == "DROP" || word == "TRUNCATE" || word == "DISCARD")) {
+        if (alter && depth == 0 && (dialect == sql::Dialect::MySQL || dialect == sql::Dialect::Oracle) &&
+            (word == "DROP" || word == "TRUNCATE" || (word == "DISCARD" && dialect == sql::Dialect::MySQL))) {
             const auto next = std::find_if(std::next(current), tokens.end(),
                 [](const auto& token) { return token.kind != sql::TokenKind::Comment; });
-            if (next != tokens.end() && next->kind == sql::TokenKind::Word &&
-                fromSql(source.substr(next->begin, next->end - next->begin)).compare("PARTITION", Qt::CaseInsensitive) == 0)
-                return {word + " PARTITION", t.begin, next->end, false};
+            if (next != tokens.end() && next->kind == sql::TokenKind::Word) {
+                const auto selector = fromSql(source.substr(next->begin, next->end - next->begin)).toUpper();
+                if (selector == "PARTITION" || (dialect == sql::Dialect::Oracle &&
+                    (selector == "PARTITIONS" || selector == "SUBPARTITION" || selector == "SUBPARTITIONS")))
+                    return {word + " " + selector, t.begin, next->end, false};
+            }
         }
         if (depth == 0 && (word == "DELETE" || word == "UPDATE" || word == "TRUNCATE") &&
             (!explain || analyze)) {
@@ -441,7 +444,7 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
         advance(span.begin + head.end);
         item.end = position;
         item.operation = head.operation;
-        const bool partitionOperation = head.operation.endsWith(" PARTITION");
+        const bool partitionOperation = head.operation.endsWith("PARTITION") || head.operation.endsWith("PARTITIONS");
         item.risk = (head.operation == "TRUNCATE" || head.operation == "DROP" || partitionOperation) ?
             QueryRisk::Destructive : QueryRisk::Unverified;
         item.impact = {ImpactStatus::Unavailable, 0, -1, false, "此写入形式没有可安全生成的预查"};
@@ -482,7 +485,7 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
                         }
                     } else if (stmt.ddl && (stmt.kind == sc::StatementKind::Truncate ||
                                stmt.kind == sc::StatementKind::Drop ||
-                               (partitionOperation && stmt.ddl->partitionOperation))) {
+                               (partitionOperation && (stmt.ddl->partitionOperation || stmt.ddl->oraclePartitionOperation)))) {
                         const auto& ddl = *stmt.ddl;
                         if (!ddl.name.empty()) {
                             const auto range = sc::SourceRange{ddl.name.front().range.begin, ddl.name.back().range.end};
@@ -505,6 +508,12 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
                                     if (!partitionList.isEmpty()) item.table += " PARTITION (" + partitionList + ")";
                                     item.impact.status = ImpactStatus::Pending;
                                 }
+                            }
+                            if (const auto& operation = ddl.oraclePartitionOperation;
+                                operation && !operation->targets.empty()) {
+                                const auto start = operation->targets.front().origin.begin;
+                                const auto end = operation->targets.back().origin.end;
+                                item.target += " (" + fromSql(original.substr(start, end - start)).left(240) + ")";
                             }
                             if (stmt.kind == sc::StatementKind::Truncate && ddl.truncateTargets.size() == 1 &&
                                 ddl.dropBehavior != sc::DropBehavior::Cascade) {
