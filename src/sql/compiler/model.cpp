@@ -14,6 +14,7 @@
 #include "postgres_maintenance.hpp"
 #include "postgres_privileges.hpp"
 #include "postgres_role.hpp"
+#include "postgres_temporal_constraints.hpp"
 #include "postgres_partition.hpp"
 #include "sqlserver_local_scalar.hpp"
 #include "sqlserver_permissions.hpp"
@@ -3252,6 +3253,7 @@ public:
       bindDdl(ddl.commentValue, false);
       for (const auto &opt : ddl.sequenceOptions)
         bindDdl(opt.second, false);
+      validatePostgresConstraints(c, m, catalog);
       if ((s.kind == StatementKind::Create || s.kind == StatementKind::DeclareTableVariable) &&
           ddl.object == ObjectKind::Table && !ddl.definitions.empty()) {
         std::unordered_map<std::string, bool> columnsSeen, constraintsSeen;

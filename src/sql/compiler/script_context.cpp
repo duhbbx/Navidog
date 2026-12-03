@@ -3,6 +3,7 @@
 #include "parser.hpp"
 #include "oracle_partition.hpp"
 #include "postgres_extension.hpp"
+#include "postgres_temporal_constraints.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include "db2_registers.hpp"
@@ -215,6 +216,11 @@ struct ScriptContext::Impl {
         (relation.table.tiDbTtlColumn ? relation.table.tiDbTtlColumn->size() : 0);
     for (const auto &column : relation.table.columns) charge += sizeof(column) + column.name.size();
     for (const auto &name : relation.table.primaryKey) charge += sizeof(name) + name.size();
+    if (relation.table.postgresTemporalKeys)
+      for (const auto &key : *relation.table.postgresTemporalKeys) {
+        charge += sizeof(key);
+        for (const auto &name : key.columns) charge += sizeof(name) + name.size();
+      }
     return charge;
   }
   std::optional<Diagnostic> put(Key key, DeclaredRelation relation, SourceRange origin,
@@ -1712,6 +1718,10 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       table.postgresPartitionArity = ddl.postgresPartition ? ddl.postgresPartition->keys.size() : 0;
     }
     if (ddl.likeTable.empty() && !ddl.virtualTable && !ddl.postgresPartitionLink) {
+      if (d->dialect == Dialect::PostgreSQL && ddl.object == ObjectKind::Table) {
+        table.postgresTemporalKeys = declaredPostgresTemporalKeys(ddl);
+        table.postgresTemporalKeysComplete = true;
+      }
       table.primaryKeyKnown = true;
       table.primaryKey.clear();
       for (const auto &col : ddl.definitions)
@@ -1721,7 +1731,7 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
             table.primaryKey.push_back(col.name);
       for (const auto &constraint : ddl.constraints)
         if (constraint.kind == ConstraintKind::PrimaryKey &&
-            constraint.deferrable != true)
+            constraint.deferrable != true && !postgresWithoutOverlaps(constraint))
           table.primaryKey = constraint.columns;
       if(d->dialect==Dialect::SQLite && !table.primaryKey.empty()) {
         bool nonNull=true;
@@ -1820,6 +1830,21 @@ std::optional<Diagnostic> applyTableAlterations(
   // keep a primary-key exemption after an unmodeled ALTER.
   table.primaryKeyKnown = false;
   table.primaryKey.clear();
+  if (dialect == Dialect::PostgreSQL) {
+    const bool onlyAddedConstraints = !ddl.actions.empty() && std::all_of(ddl.actions.begin(), ddl.actions.end(),
+        [](const auto &action) { return action.kind == AlterKind::AddConstraint; });
+    if (onlyAddedConstraints) {
+      if (const auto added = declaredPostgresTemporalKeys(ddl)) {
+        auto keys = std::make_shared<std::vector<PostgresTemporalKeyDefinition>>();
+        if (table.postgresTemporalKeys) *keys = *table.postgresTemporalKeys;
+        keys->insert(keys->end(), added->begin(), added->end());
+        table.postgresTemporalKeys = std::move(keys);
+      }
+    } else {
+      table.postgresTemporalKeys.reset();
+      table.postgresTemporalKeysComplete = false;
+    }
+  }
   for(auto &column:table.columns)if(!column.nonNullKnown && column.sqlType && column.sqlType->nullability==Nullability::NotNull) {
     auto type=*column.sqlType;type.nullability=Nullability::Unknown;column.sqlType=std::make_shared<const SqlType>(std::move(type));
   }

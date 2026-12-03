@@ -1305,6 +1305,26 @@ int main() {
     }
 
     {
+      constexpr auto pg = Dialect::PostgreSQL;
+      expect(complete(pg, "CREATE TABLE events (id INT, during daterange, PRIMARY KEY (id, during WIT|));"),
+             "WITHOUT OVERLAPS", CompletionKind::Keyword);
+      expect(complete(pg, "CREATE TABLE events (id INT, during daterange, PRIMARY KEY (id, during WITHOUT OVE|));"),
+             "OVERLAPS", CompletionKind::Keyword);
+      expect(complete(pg, "CREATE TABLE holds (id INT, during daterange, FOREIGN KEY (id, PER|) REFERENCES events);"),
+             "PERIOD", CompletionKind::Keyword);
+      const auto local = complete(pg, "CREATE TABLE holds (id INT, due_count INT, during daterange, "
+                                      "FOREIGN KEY (id, PERIOD du|) REFERENCES events);");
+      expect(local, "during", CompletionKind::Column);
+      check(!find(local, "due_count", CompletionKind::Column), "scalar column suggested for a PostgreSQL PERIOD");
+      const std::string parent = "CREATE TABLE events (id INT, during daterange, debug_code INT, "
+                                 "PRIMARY KEY (id, during WITHOUT OVERLAPS)); ";
+      expect(complete(pg, parent + "CREATE TABLE holds (id INT, during daterange, FOREIGN KEY (id, PERIOD during) "
+                                   "REFERENCES events (id, PERIOD du|));"), "during", CompletionKind::Column);
+      expect(complete(pg, parent + "ALTER TABLE events ADD FOREIGN KEY (id, PERIOD du|) REFERENCES events;"),
+             "during", CompletionKind::Column);
+    }
+
+    {
       auto catalog = fixture();
       constexpr auto pg = Dialect::PostgreSQL;
       expect(complete(pg, "SELECT u.na| COLLATE \"C\" FROM users u;", &catalog),

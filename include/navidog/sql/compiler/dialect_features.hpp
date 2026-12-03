@@ -47,7 +47,8 @@ enum class SqlFeature {
   PostgresStoredGenerated,
   PostgresVirtualGenerated,
   PostgresSetGenerationExpression,
-  PostgresDropGenerationExpression
+  PostgresDropGenerationExpression,
+  PostgresTemporalConstraints
 };
 
 enum class FeatureStatus { Unavailable, RequiresNewerVersion, Available };

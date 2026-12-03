@@ -1056,6 +1056,8 @@ Statement Parser::update() {
     s.targetInTables = true;
   } else
     s.target = table(JoinKind::First,true,false,SqlServerHintSite::Update);
+  if (context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None &&
+      at("FOR") && at("PORTION", 1)) fail("FOR PORTION OF is unavailable in PostgreSQL UPDATE");
   expect("SET");
   const bool oracle = context_.dialect == Dialect::Oracle;
   assignments(s.assignments, g.qualifiedAssignment, oracle ? &*s.target : nullptr);
@@ -1122,6 +1124,8 @@ Statement Parser::deleteStatement() {
       eat("FROM");
     if (g.mysql && at("(")) fail("DELETE requires a named target table");
     s.target = table(JoinKind::First,false,g.mysql,SqlServerHintSite::Delete);
+    if (context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None &&
+        at("FOR") && at("PORTION", 1)) fail("FOR PORTION OF is unavailable in PostgreSQL DELETE");
     const auto oracleDirect = featureStatus(context_.dialect, context_.options, SqlFeature::OracleDirectDelete);
     if (oracleDirect == FeatureStatus::Available && nameCompletionProbe_ &&
         (completionNameAhead() || (s.target->alias && s.target->alias->range.begin == nameCompletionProbe_->offset))) {

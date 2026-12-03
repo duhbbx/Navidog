@@ -366,6 +366,18 @@ public:
     value(k.deferrable);
     key("initiallyDeferred");
     value(k.initiallyDeferred);
+    if (k.postgres) {
+      const auto &options = *k.postgres;
+      if (options.withoutOverlaps) { key("withoutOverlaps"); range(*options.withoutOverlaps); }
+      if (options.period) { key("period"); range(*options.period); }
+      if (options.referencedPeriod) { key("referencedPeriod"); range(*options.referencedPeriod); }
+      if (options.nullsNotDistinct) { key("nullsNotDistinct"); value(options.nullsNotDistinct); }
+      if (!options.includedColumns.empty()) { key("includedColumns"); list(options.includedColumns); }
+      if (options.match != PgForeignKeyMatch::Default) {
+        key("match");
+        value(std::string(options.match == PgForeignKeyMatch::Full ? "FULL" : "SIMPLE"));
+      }
+    }
     if (k.clustering != PrimaryKeyClustering::Unspecified) {
       key("clustering");
       value(std::string(k.clustering == PrimaryKeyClustering::Clustered ? "clustered" : "nonclustered"));

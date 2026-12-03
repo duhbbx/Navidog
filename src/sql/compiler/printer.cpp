@@ -5498,6 +5498,20 @@ void Printer::constraint(
     bool inlineColumn) {
   if (!k.yugabyteKeyOrder.empty())
     fail("target has no proven mapping for YugabyteDB primary key sharding");
+  const auto &postgres = k.postgres;
+  if (postgres && (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None))
+    fail("constraint options require native PostgreSQL semantics");
+  const auto keyColumns = [&](const auto &columns, bool withoutOverlaps, bool period) {
+    put(" (");
+    for (std::size_t i = 0; i < columns.size(); ++i) {
+      if (i) put(", ");
+      const bool last = i + 1 == columns.size();
+      if (last && period) put("PERIOD ");
+      identifier(columns[i]);
+      if (last && withoutOverlaps) put(" WITHOUT OVERLAPS");
+    }
+    put(")");
+  };
   if (k.name) {
     put("CONSTRAINT ");
     identifier(*k.name);
@@ -5509,6 +5523,8 @@ void Printer::constraint(
     break;
   case ConstraintKind::Unique:
     put("UNIQUE");
+    if (postgres && postgres->nullsNotDistinct)
+      put(*postgres->nullsNotDistinct ? " NULLS NOT DISTINCT" : " NULLS DISTINCT");
     break;
   case ConstraintKind::ForeignKey:
     if (!inlineColumn)
@@ -5523,9 +5539,7 @@ void Printer::constraint(
   if (k.kind != ConstraintKind::Check && !inlineColumn) {
     if (k.columns.empty())
       fail("constraint has no columns", DiagnosticCode::InvalidQueryShape);
-    put(" (");
-    separated(k.columns, [&](const auto &n) { identifier(n); });
-    put(")");
+    keyColumns(k.columns, postgres && postgres->withoutOverlaps, postgres && postgres->period);
   }
   if (k.clustering != PrimaryKeyClustering::Unspecified) {
     if (dialect != Dialect::TiDB || k.kind != ConstraintKind::PrimaryKey)
@@ -5537,11 +5551,9 @@ void Printer::constraint(
       put(" ");
     put("REFERENCES ");
     name(k.referencedTable);
-    if (!k.referencedColumns.empty()) {
-      put(" (");
-      separated(k.referencedColumns, [&](const auto &n) { identifier(n); });
-      put(")");
-    }
+    if (!k.referencedColumns.empty()) keyColumns(k.referencedColumns, false, postgres && postgres->referencedPeriod);
+    if (postgres && postgres->match != PgForeignKeyMatch::Default)
+      put(postgres->match == PgForeignKeyMatch::Full ? " MATCH FULL" : " MATCH SIMPLE");
     auto action = [&](ReferenceAction a, const char *event) {
       if (a == ReferenceAction::None)
         return;
@@ -5570,6 +5582,10 @@ void Printer::constraint(
     };
     action(k.onDelete, "DELETE");
     action(k.onUpdate, "UPDATE");
+  }
+  if (postgres && !postgres->includedColumns.empty()) {
+    put(" INCLUDE");
+    keyColumns(postgres->includedColumns, false, false);
   }
   if (k.deferrable) {
     put(*k.deferrable ? " DEFERRABLE" : " NOT DEFERRABLE");

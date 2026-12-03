@@ -1580,6 +1580,14 @@ enum class TransactionEffect {
 const char *transactionEffectName(TransactionEffect);
 const char *objectKindName(ObjectKind);
 enum class ConstraintKind { PrimaryKey, Unique, ForeignKey, Check };
+enum class PgForeignKeyMatch { Default, Simple, Full };
+template<class Name> struct BasicPgConstraintDetails {
+  std::optional<SourceRange> withoutOverlaps, period, referencedPeriod;
+  std::vector<Name> includedColumns;
+  std::optional<bool> nullsNotDistinct;
+  PgForeignKeyMatch match = PgForeignKeyMatch::Default;
+  bool temporal() const { return withoutOverlaps || period || referencedPeriod; }
+};
 enum class ReferenceAction {
   None,
   NoAction,
@@ -1842,6 +1850,7 @@ template <class Name, class Qualified> struct BasicConstraint {
   PrimaryKeyClustering clustering = PrimaryKeyClustering::Unspecified;
   SourceRange origin;
   std::vector<YugabytePrimaryKeyPart> yugabyteKeyOrder = {};
+  std::shared_ptr<const BasicPgConstraintDetails<Name>> postgres = {};
 };
 enum class JsonTableColumnKind { Path, Exists, Ordinality, Nested };
 enum class JsonTableResponseKind { Unspecified, Null, Error, Default };
@@ -2660,6 +2669,10 @@ struct ColumnDefinition {
   PostgresGeneratedStorage postgresGenerated = PostgresGeneratedStorage::Unknown;
 };
 ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<std::string>> &,Dialect);
+struct PostgresTemporalKeyDefinition {
+  std::vector<std::string> columns;
+  bool primary = false, deferrable = false;
+};
 struct TableDefinition {
   std::string database, schema, name;
   std::vector<ColumnDefinition> columns;
@@ -2687,6 +2700,8 @@ struct TableDefinition {
   std::optional<bool> postgresMaterializedViewPopulated = {};
   std::optional<PgPartitionStrategy> postgresPartitionStrategy = {};
   std::size_t postgresPartitionArity = 0;
+  std::shared_ptr<const std::vector<PostgresTemporalKeyDefinition>> postgresTemporalKeys = {};
+  bool postgresTemporalKeysComplete = false;
 };
 struct ProceduralRecordField {
   std::shared_ptr<const TableDefinition> owner, nested;

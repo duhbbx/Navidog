@@ -95,6 +95,39 @@ void Parser::columnList(std::vector<NamePart> &columns) {
   } while (eat(","));
   expect(")");
 }
+void Parser::postgresKeyColumns(std::vector<NamePart> &columns,
+                               std::optional<SourceRange> &temporal, bool foreign) {
+  const auto status = [&] {
+    return featureStatus(context_.dialect, context_.options, SqlFeature::PostgresTemporalConstraints);
+  };
+  const auto requireTemporalVersion = [&] {
+    if (status() != FeatureStatus::Available)
+      fail("PostgreSQL temporal constraints require PostgreSQL 18 or later", DiagnosticCode::UnsupportedVersion);
+  };
+  expect("(");
+  do {
+    syntaxNode();
+    if (foreign && !columns.empty() && completionNameAhead() && status() == FeatureStatus::Available)
+      nameCompletionProbe_->postgresPeriodAvailable = true;
+    if (foreign && at("PERIOD") && !at(",", 1) && !at(")", 1)) {
+      requireTemporalVersion();
+      temporal = take().range;
+      if (completionNameAhead()) nameCompletionProbe_->postgresPeriodColumn = true;
+    }
+    columns.push_back(namePart());
+    if (!foreign && columns.size() >= 2 && completionNameAhead() && status() == FeatureStatus::Available)
+      nameCompletionProbe_->keywords = {"WITHOUT OVERLAPS"};
+    if (!foreign && at("WITHOUT")) {
+      requireTemporalVersion();
+      const auto begin = take().range.begin;
+      if (completionNameAhead()) nameCompletionProbe_->keywords = {"OVERLAPS"};
+      expect("OVERLAPS");
+      temporal = SourceRange{begin, previous().range.end};
+    }
+    if (temporal) break;
+  } while (eat(","));
+  expect(")");
+}
 BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
   syntaxNode();
   BasicTypeSpec<QualifiedName> type;
@@ -447,6 +480,8 @@ BasicConstraint<NamePart, QualifiedName>
 Parser::constraintSpec(std::optional<NamePart> column) {
   syntaxNode();
   BasicConstraint<NamePart, QualifiedName> constraint;
+  BasicPgConstraintDetails<NamePart> postgres;
+  const bool nativePostgres = ddlGrammar().postgres && context_.options.extension == SqlExtension::None;
   constraint.origin.begin = current().range.begin;
   if (eat("CONSTRAINT")) {
     if (!(ddlGrammar().tidb && (at("PRIMARY") || at("UNIQUE") || at("FOREIGN") || at("CHECK"))))
@@ -461,6 +496,12 @@ Parser::constraintSpec(std::optional<NamePart> column) {
     constraint.kind = ConstraintKind::Unique;
     if (ddlGrammar().mysql)
       eat("KEY");
+    if (nativePostgres && eat("NULLS")) {
+      if (!context_.options.postgresAtLeast(15))
+        fail("UNIQUE NULLS DISTINCT options require PostgreSQL 15 or later", DiagnosticCode::UnsupportedVersion);
+      postgres.nullsNotDistinct = eat("NOT");
+      expect("DISTINCT");
+    }
   } else if (eat("CHECK")) {
     constraint.kind = ConstraintKind::Check;
     expect("(");
@@ -480,7 +521,10 @@ Parser::constraintSpec(std::optional<NamePart> column) {
     else if (constraint.kind == ConstraintKind::PrimaryKey &&
              context_.options.extension == SqlExtension::YugabyteDb)
       yugabytePrimaryKey(constraint);
-    else
+    else if (nativePostgres) {
+      const bool foreign = constraint.kind == ConstraintKind::ForeignKey;
+      postgresKeyColumns(constraint.columns, foreign ? postgres.period : postgres.withoutOverlaps, foreign);
+    } else
       columnList(constraint.columns);
   }
   if (at("CLUSTERED") || at("NONCLUSTERED")) {
@@ -494,12 +538,28 @@ Parser::constraintSpec(std::optional<NamePart> column) {
   if (constraint.kind == ConstraintKind::ForeignKey) {
     expect("REFERENCES");
     constraint.referencedTable = referencedName(NameCompletionKind::Table);
-    if (at("("))
-      columnList(constraint.referencedColumns);
+    if (at("(")) {
+      if (nativePostgres && !column) postgresKeyColumns(constraint.referencedColumns, postgres.referencedPeriod, true);
+      else columnList(constraint.referencedColumns);
+    }
     if (!constraint.referencedColumns.empty() &&
         constraint.columns.size() != constraint.referencedColumns.size())
       fail("foreign key local/referenced column counts differ");
+    if (nativePostgres && eat("MATCH")) {
+      if (eat("FULL")) postgres.match = PgForeignKeyMatch::Full;
+      else if (at("PARTIAL")) fail("PostgreSQL does not implement MATCH PARTIAL", DiagnosticCode::UnsupportedSyntax);
+      else {
+        expect("SIMPLE");
+        postgres.match = PgForeignKeyMatch::Simple;
+      }
+    }
     referenceTail(constraint);
+  }
+  if (nativePostgres && !column && (constraint.kind == ConstraintKind::PrimaryKey || constraint.kind == ConstraintKind::Unique) &&
+      eat("INCLUDE")) {
+    if (!context_.options.postgresAtLeast(11))
+      fail("constraint INCLUDE requires PostgreSQL 11 or later", DiagnosticCode::UnsupportedVersion);
+    columnList(postgres.includedColumns);
   }
   if (at("DEFERRABLE") || (at("NOT") && at("DEFERRABLE", 1))) {
     if (!ddlGrammar().postgres && !ddlGrammar().oracle && !ddlGrammar().sqlite)
@@ -520,6 +580,9 @@ Parser::constraintSpec(std::optional<NamePart> column) {
     if (constraint.deferrable == false && *constraint.initiallyDeferred)
       fail("NOT DEFERRABLE cannot be INITIALLY DEFERRED");
   }
+  if (postgres.temporal() || postgres.nullsNotDistinct || !postgres.includedColumns.empty() ||
+      postgres.match != PgForeignKeyMatch::Default)
+    constraint.postgres = std::make_shared<const BasicPgConstraintDetails<NamePart>>(std::move(postgres));
   constraint.origin.end = previous().range.end;
   return constraint;
 }

@@ -6,7 +6,7 @@ add_library(navidog_sql_frontend STATIC
     frontends/registry.cpp frontends/mysql.cpp frontends/postgresql.cpp
     frontends/oracle.cpp frontends/sqlite.cpp frontends/sqlserver.cpp frontends/h2.cpp frontends/db2.cpp
     sqlserver_statistics.cpp sqlserver_fulltext.cpp sqlserver_local_scalar.cpp frontends/sqlserver_json.cpp
-    postgres_statistics.cpp postgres_privileges.cpp postgres_role.cpp postgres_maintenance.cpp postgres_extension.cpp postgres_partition.cpp postgres_table_controls.cpp sqlserver_permissions.cpp
+    postgres_statistics.cpp postgres_privileges.cpp postgres_role.cpp postgres_maintenance.cpp postgres_extension.cpp postgres_partition.cpp postgres_table_controls.cpp postgres_temporal_constraints.cpp sqlserver_permissions.cpp
     oracle_grouping.cpp oracle_partition.cpp oracle_partition_alter.cpp oracle_domain_index.cpp oracle_privileges.cpp mysql_privileges.cpp mysql_signal.cpp
     clickhouse_fill.cpp
     duckdb_wildcard.cpp duckdb_lambda.cpp

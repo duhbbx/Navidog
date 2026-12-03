@@ -200,6 +200,7 @@ struct NameCompletionProbe {
   bool db2SchemaValue = false, db2PathValue = false;
   bool postgresSearchPathSchema = false;
   bool postgresRoleName = false, postgresRoleDatabase = false, postgresRoleParameter = false;
+  bool postgresPeriodAvailable = false, postgresPeriodColumn = false;
   bool oracleDomainIndexType = false;
   std::optional<CatalogObjectKind> privilegeCatalogObject = {};
   bool mySqlExplainDatabase = false;
@@ -529,6 +530,7 @@ private:
   void referenceTail(BasicConstraint<NamePart, QualifiedName> &);
   bool constraintStart() const;
   void columnList(std::vector<NamePart> &);
+  void postgresKeyColumns(std::vector<NamePart> &, std::optional<SourceRange> &temporal, bool foreign);
   void oracleDomainIndex(DdlSyntax &);
   void oraclePartitionSpec(DdlSyntax &);
   bool oraclePartitionAlter(DdlSyntax &);

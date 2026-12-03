@@ -1615,6 +1615,17 @@ FormatResult runFormat(Dialect dialect, std::string source,
         if (statement.db2SetPath) markTraversal(statement.range);
         if (statement.postgresRole && statement.postgresRole->action != PgRoleAction::Configure)
           markTraversal(statement.postgresRole->origin);
+        const auto markTemporalKey = [&](const auto &constraint) {
+          if (!constraint.postgres) return;
+          for (const auto &range : {constraint.postgres->withoutOverlaps, constraint.postgres->period,
+                                    constraint.postgres->referencedPeriod})
+            if (range) markTraversal(*range);
+        };
+        if (statement.ddl) {
+          for (const auto &constraint : statement.ddl->constraints) markTemporalKey(constraint);
+          for (const auto &action : statement.ddl->actions)
+            if (action.constraint) markTemporalKey(*action.constraint);
+        }
         if (statement.ddl && statement.ddl->tiDbTtl) markTraversal(statement.ddl->tiDbTtl->origin);
         if (statement.setOperation) markTraversal(statement.setOperation->origin);
         if (statement.ddl && statement.ddl->object == ObjectKind::Sequence &&

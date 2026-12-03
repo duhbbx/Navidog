@@ -435,6 +435,45 @@ int main() {
     }
 
     {
+      constexpr auto pg = Dialect::PostgreSQL;
+      const std::string parent = "CREATE TABLE valid_prices (id INT, during daterange, note TEXT, "
+          "PRIMARY KEY (id, during WITHOUT OVERLAPS) INCLUDE (note)); ";
+      const std::string child = "CREATE TABLE valid_orders (price_id INT, during daterange, "
+          "FOREIGN KEY (price_id, PERIOD during) REFERENCES valid_prices (id, PERIOD during) "
+          "MATCH FULL ON DELETE NO ACTION);";
+      const auto generated = good(pg, pg, parent + child);
+      require(generated.sql.find("\"during\" WITHOUT OVERLAPS) INCLUDE (\"note\")") != std::string::npos &&
+                  generated.sql.find("(\"price_id\", PERIOD \"during\")") != std::string::npos &&
+                  generated.sql.find("MATCH FULL ON DELETE NO ACTION") != std::string::npos &&
+                  checkSqlScript(pg, generated.sql).ok(), "temporal constraints lost their key or coverage semantics");
+      ConversionOptions older;
+      older.targetLanguage.emplace().postgresMajor = 17;
+      const auto downgrade = convertSql(pg, pg, parent, older);
+      require(!downgrade.ok() && downgrade.diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
+              "PG17 conversion accepted a PG18 temporal constraint");
+      bad(pg, Dialect::MySQL, parent);
+      for (const auto *invalid : {"CREATE TABLE bad_key (during daterange, UNIQUE (during WITHOUT OVERLAPS));",
+                                  "CREATE TABLE bad_key (id INT, n INT, PRIMARY KEY (id, n WITHOUT OVERLAPS));",
+                                  "CREATE TABLE bad_fk (id INT, during daterange, FOREIGN KEY (id, PERIOD during) "
+                                                    "REFERENCES valid_prices (id, during));",
+                                  "CREATE TABLE bad_fk (id INT, during int4range, FOREIGN KEY (id, PERIOD during) "
+                                                    "REFERENCES valid_prices);",
+                                  "CREATE TABLE bad_fk (id INT, during daterange, FOREIGN KEY (id, PERIOD during) "
+                                                    "REFERENCES valid_prices ON UPDATE CASCADE);",
+                                  "CREATE TABLE bad_fk (id INT, during daterange, FOREIGN KEY (id, during) "
+                                                    "REFERENCES valid_prices);"})
+        require(!checkSqlScript(pg, parent + invalid).ok(), "invalid PostgreSQL temporal constraint passed");
+      const auto alter = "CREATE TABLE valid_prices (id INT, during daterange); "
+                         "ALTER TABLE valid_prices ADD PRIMARY KEY (id, during WITHOUT OVERLAPS); ";
+      require(checkSqlScript(pg, alter + child).ok(), "an ALTER temporal key was invisible to a later foreign key");
+      const auto ordinary = "CREATE TABLE valid_prices (id INT, during daterange, PRIMARY KEY (id, during)); ";
+      require(!checkSqlScript(pg, ordinary + child).ok(), "an ordinary primary key satisfied PERIOD coverage");
+      for (const auto *dml : {"UPDATE t FOR PORTION OF during FROM 1 TO 5 SET id=11;",
+                              "DELETE FROM t FOR PORTION OF during FROM 1 TO 5;"})
+        require(!checkSqlScript(pg, dml).ok(), "unreleased PostgreSQL FOR PORTION syntax was accepted");
+    }
+
+    {
       constexpr auto mssql = Dialect::SQLServer;
       const std::string declaration = "DECLARE @start INT = 2, @amount DECIMAL(8,2), @word NVARCHAR(20) = N'起点'; ";
       const auto script = declaration + "DECLARE @next AS INT = @start + 1; "

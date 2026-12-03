@@ -9,6 +9,7 @@
 #include "sql_literal.hpp"
 #include "sqlserver_keywords.hpp"
 #include "sqlserver_session.hpp"
+#include "postgres_temporal_constraints.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
 #include <iterator>
@@ -3293,7 +3294,7 @@ class Completer {
   }
   bool constraintColumnGrammar() {
     if (before.size() < 6 || parameterPrefix || !qualifier.empty()) return false;
-    const bool columnSlot = isSymbol(before.back(), "(") || isSymbol(before.back(), ",");
+    const bool columnSlot = isSymbol(before.back(), "(") || isSymbol(before.back(), ",") || nameSite.postgresPeriodColumn;
     const bool yugabyte = options.language.extension == SqlExtension::YugabyteDb;
     if (!columnSlot && !yugabyte) return false;
     const auto word=[&](std::size_t i,std::string_view spelling) {
@@ -3356,7 +3357,9 @@ class Completer {
     const auto readColumns=[&](const ModelStatement &statement) {
       if (!statement.ddl || statement.kind!=StatementKind::Create || statement.ddl->object!=ObjectKind::Table)
         return;
-      for (const auto &column:statement.ddl->definitions) listColumns.push_back(column.name);
+      for (const auto &column:statement.ddl->definitions)
+        if (!nameSite.postgresPeriodColumn || possiblePostgresPeriodType(resolveDeclaredType(column.type, dialect).type))
+          listColumns.push_back(column.name);
     };
     if (cursorQuery) readColumns(*cursorQuery);
     if (listColumns.empty() && item>at+1) {
@@ -3581,7 +3584,8 @@ class Completer {
     if (target.empty() || !at || !word(at - 1,"REFERENCES")) return false;
     std::reverse(target.begin(), target.end());
     columnListTarget = std::move(target);
-    for (auto i = *open + 1; i < before.size(); i += 2)
+    const auto end = before.size() - std::size_t(nameSite.postgresPeriodColumn);
+    for (auto i = *open + 1; i < end; i += 2)
       assignedColumns.insert(key(canonical(before[i])));
     expect = Expect::ReferenceColumn;
     return true;
@@ -3602,6 +3606,8 @@ class Completer {
       if (++visited > options.maxCatalogEntries) { result.truncated = true; break; }
       if (assignedColumns.count(key(column.name)) ||
           (generationExpressionSlot && postgresGeneratedColumn(column.postgresGenerated)) ||
+          (nameSite.postgresPeriodColumn && !possiblePostgresPeriodType(
+              column.sqlType ? *column.sqlType : categoryType(column.type))) ||
           (nameSite.tiDbTtlColumns && !possibleTiDbTtlColumn(column.type, column.sqlType.get()))) continue;
       const bool primary = expect == Expect::ReferenceColumn && definition->primaryKeyKnown &&
           std::any_of(definition->primaryKey.begin(), definition->primaryKey.end(), [&](const auto &field) {
@@ -3663,6 +3669,11 @@ class Completer {
       ++at;
     }
     if (nativePg && !only && symbol(at, "*")) ++at;
+    if (nameSite.postgresPeriodColumn) {
+      columnListTarget = std::move(target);
+      expect = Expect::WriteColumn;
+      return true;
+    }
     auto action=at;
     std::size_t depth=0;
     const bool partitionAction = dialect == Dialect::MySQL && word(at + 1, "PARTITION");
@@ -6697,6 +6708,8 @@ class Completer {
   }
   void grammar() {
     if (postgresRoleGrammar()) return;
+    if (nameSite.postgresPeriodAvailable && !quotedPrefix)
+      add("PERIOD", "PERIOD ", "PostgreSQL temporal foreign-key column", CompletionKind::Keyword, 150);
     if (mysql(dialect) && qualifier.empty() && !quotedPrefix && wordAt(before, 0, "SET")) {
       if (prefix.rfind("@", 0) == 0 && before.size() == 1) {
         expect = Expect::ScalarVariable;

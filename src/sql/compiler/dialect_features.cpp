@@ -83,6 +83,10 @@ std::optional<MinimumVersion> featureVersion(DialectProfile profile, SqlFeature 
     if (profile.dialect == Dialect::PostgreSQL && profile.extension == SqlExtension::None)
       return feature == SqlFeature::PostgresSetGenerationExpression ? Version::Postgres17 : Version::Postgres13;
     break;
+  case SqlFeature::PostgresTemporalConstraints:
+    if (profile.dialect == Dialect::PostgreSQL && profile.extension == SqlExtension::None)
+      return Version::Postgres18;
+    break;
   case SqlFeature::PostgresConflictSelect:
   case SqlFeature::PostgresCopyJson:
   case SqlFeature::PostgresRepack:

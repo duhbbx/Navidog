@@ -1,6 +1,7 @@
 #include "parser.hpp"
 #include "db2_registers.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
+#include "postgres_temporal_constraints.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
 #include <charconv>
@@ -427,21 +428,6 @@ bool pgDifferentArrayElements(SqlType left, SqlType right) {
         (left.timeZone != TimeZoneKind::Unknown && right.timeZone != TimeZoneKind::Unknown && left.timeZone != right.timeZone);
   }
   return false;
-}
-struct PgRangeType {
-  std::size_t subtype;
-  bool multirange;
-};
-std::optional<PgRangeType> pgKnownRange(const SqlType &type) {
-  static constexpr std::string_view ranges[][2] = {
-      {"int4range", "int4multirange"}, {"int8range", "int8multirange"},
-      {"numrange", "nummultirange"}, {"daterange", "datemultirange"},
-      {"tsrange", "tsmultirange"}, {"tstzrange", "tstzmultirange"}};
-  for (std::size_t i = 0; i < std::size(ranges); ++i) {
-    if (postgresNativeType(type, ranges[i][0])) return PgRangeType{i, false};
-    if (postgresNativeType(type, ranges[i][1])) return PgRangeType{i, true};
-  }
-  return {};
 }
 SqlType pgCommon(const std::vector<SqlType> &types) {
   if (types.empty()) return {};
@@ -1239,7 +1225,7 @@ class Inference {
       type.nullability = combined(inputs);
       return type;
     }
-    const auto a = pgKnownRange(left), b = pgKnownRange(right);
+      const auto a = postgresBuiltinRange(left), b = postgresBuiltinRange(right);
     if (a || b) {
       if (((a && a->multirange) || (b && b->multirange)) && !c.options.postgresAtLeast(14)) {
         c.report(DiagnosticCode::UnsupportedVersion, e.origin, "multirange operators require PostgreSQL 14 or later");

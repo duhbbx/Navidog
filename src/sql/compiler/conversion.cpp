@@ -2526,6 +2526,36 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         for (const auto &action : d.actions)
           if (action.column) checkGeneration(*action.column);
       }
+      const auto checkConstraint = [&](const auto &constraint) {
+        if (source != target && constraint.clustering != PrimaryKeyClustering::Unspecified)
+          issue(errors, constraint.origin, "TiDB primary key clustering requires an explicit target mapping");
+        const auto &postgres = constraint.postgres;
+        if (!postgres) return;
+        if (source != target) {
+          issue(errors, constraint.origin, "PostgreSQL constraint options require explicit target key and referential semantics");
+        } else if (postgres->temporal() &&
+                   featureStatus(target, targetLanguage, SqlFeature::PostgresTemporalConstraints) != FeatureStatus::Available) {
+          errors.push_back({DiagnosticCode::UnsupportedVersion, constraint.origin,
+                            "temporal constraints require a PostgreSQL 18 or later conversion target"});
+        } else if (postgres->nullsNotDistinct && !targetLanguage.postgresAtLeast(15)) {
+          errors.push_back({DiagnosticCode::UnsupportedVersion, constraint.origin,
+                            "UNIQUE NULLS DISTINCT options require PostgreSQL 15 or later"});
+        } else if (!postgres->includedColumns.empty() && !targetLanguage.postgresAtLeast(11)) {
+          errors.push_back({DiagnosticCode::UnsupportedVersion, constraint.origin,
+                            "constraint INCLUDE requires PostgreSQL 11 or later"});
+        }
+      };
+      const auto checkColumn = [&](const auto &column) {
+        if (source != target && column.autoRandom)
+          issue(errors, column.autoRandom->origin, "TiDB AUTO_RANDOM requires an explicit target mapping");
+        for (const auto &constraint : column.constraints) checkConstraint(constraint);
+      };
+      for (const auto &column : d.definitions) checkColumn(column);
+      for (const auto &constraint : d.constraints) checkConstraint(constraint);
+      for (const auto &action : d.actions) {
+        if (action.column) checkColumn(*action.column);
+        if (action.constraint) checkConstraint(*action.constraint);
+      }
       if (source != target) {
         if ((q.kind == StatementKind::Alter && d.object == ObjectKind::View && q.source) ||
             d.sqlServerCreateOrAlter || !d.sqlServerViewAttributes.empty())
@@ -2537,21 +2567,6 @@ bool lowerTarget(ModelProgram &model, Dialect target,
                                         " requires an explicit target mapping");
         if (d.indexScope != IndexScope::Unspecified)
           issue(errors, q.origin, "OceanBase index scope requires an explicit target mapping");
-        const auto checkConstraint = [&](const auto &constraint) {
-          if (constraint.clustering != PrimaryKeyClustering::Unspecified)
-            issue(errors, constraint.origin, "TiDB primary key clustering requires an explicit target mapping");
-        };
-        const auto checkColumn = [&](const auto &column) {
-          if (column.autoRandom)
-            issue(errors, column.autoRandom->origin, "TiDB AUTO_RANDOM requires an explicit target mapping");
-          for (const auto &constraint : column.constraints) checkConstraint(constraint);
-        };
-        for (const auto &column : d.definitions) checkColumn(column);
-        for (const auto &constraint : d.constraints) checkConstraint(constraint);
-        for (const auto &action : d.actions) {
-          if (action.column) checkColumn(*action.column);
-          if (action.constraint) checkConstraint(*action.constraint);
-        }
       }
       if (d.sqlServerAlterIndex && source != target)
         issue(errors, d.sqlServerAlterIndex->origin,

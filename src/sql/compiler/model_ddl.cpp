@@ -122,6 +122,16 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
     out.initiallyDeferred = k.initiallyDeferred;
     out.clustering = k.clustering;
     out.yugabyteKeyOrder = k.yugabyteKeyOrder;
+    if (const auto &syntax = k.postgres) {
+      auto details = std::make_shared<BasicPgConstraintDetails<std::string>>();
+      details->withoutOverlaps = syntax->withoutOverlaps;
+      details->period = syntax->period;
+      details->referencedPeriod = syntax->referencedPeriod;
+      details->nullsNotDistinct = syntax->nullsNotDistinct;
+      details->match = syntax->match;
+      for (const auto &column : syntax->includedColumns) details->includedColumns.push_back(name(column));
+      out.postgres = std::move(details);
+    }
     out.origin = k.origin;
     return out;
   };
