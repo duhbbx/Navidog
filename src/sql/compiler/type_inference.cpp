@@ -1488,6 +1488,14 @@ class Inference {
     case ExprKind::Parameter:
       if (c.dialect == Dialect::SQLite && q.sqliteMaintenance && q.sqliteMaintenance->filename == id)
         type = categoryType(ValueType::String);
+      if (e.sqlServerScalar && q.context.sqlServerScalars &&
+          *e.sqlServerScalar < q.context.sqlServerScalars->size()) {
+        const auto &binding = (*q.context.sqlServerScalars)[*e.sqlServerScalar];
+        if (binding.type) {
+          type = *binding.type;
+          e.type = valueCategory(type);
+        }
+      }
       if (!e.localSymbol && c.dialect == Dialect::PostgreSQL && !e.value.empty() && e.value.front() == '$') {
         const auto &resolved = c.model.types.get(e.sqlType);
         if (const auto *declared = preparedParameterType(q, e)) type = *declared;

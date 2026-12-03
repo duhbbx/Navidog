@@ -3845,6 +3845,8 @@ void lower(RoutineCompilation &out, const std::string &source,
   if (out.ast.dialect == Dialect::SQLServer) {
     names.sqlServerTables.reset();
     names.sqlServerTablesComplete = true;
+    names.sqlServerScalars.reset();
+    names.sqlServerScalarsComplete = false; // The routine's own binder handles undeclared variables.
     std::vector<const ProceduralAstNode *> declarations;
     for (const auto &node : out.ast.nodes)
       if (node.kind == ProceduralKind::SqlServerTableDeclaration &&
@@ -4618,8 +4620,7 @@ void lower(RoutineCompilation &out, const std::string &source,
           if (e.kind != ExprKind::Name && e.kind != ExprKind::Parameter)
             continue;
           const bool tsqlLocal = out.ast.dialect == Dialect::SQLServer &&
-              e.kind == ExprKind::Parameter && e.value.size() > 1 &&
-              e.value.front() == '@' && e.value[1] != '@';
+              e.kind == ExprKind::Parameter && !e.value.empty() && e.value.front() == '@';
           const bool pgPositional = out.ast.dialect == Dialect::PostgreSQL &&
               e.kind == ExprKind::Parameter && !e.value.empty() && e.value.front() == '$';
           if (out.ast.dialect == Dialect::SQLServer && !tsqlLocal)

@@ -255,7 +255,10 @@ const char *statementKindName(StatementKind k) {
     return "SIGNAL";
   case StatementKind::MySqlSetVariables:
   case StatementKind::SqlServerSet:
+  case StatementKind::SqlServerAssignScalar:
     return "SET";
+  case StatementKind::SqlServerDeclareScalar:
+    return "DECLARE";
   case StatementKind::MySqlLoadData:
     return "LOAD DATA";
   case StatementKind::TiDbRecovery:

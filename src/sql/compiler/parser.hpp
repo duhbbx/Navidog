@@ -420,7 +420,9 @@ protected:
   Statement postgresCursor();
   bool sqlServerCursorAhead() const;
   Statement sqlServerCursor();
-  bool sqlServerTableVariableAhead(std::size_t offset = 0) const;
+  bool sqlServerLocalVariableAhead(std::size_t offset = 0) const;
+  bool sqlServerScalarStatementAhead() const;
+  Statement sqlServerScalarStatement();
   bool sqlServerTableDeclarationAhead() const;
   bool sqlServerTableVariableName(TableSource &, NameCompletionKind);
   Statement sqlServerTableDeclaration();

@@ -884,7 +884,9 @@ enum class StatementKind {
   PostgresListen,
   PostgresNotify,
   PostgresUnlisten,
-  MySqlLoadData
+  MySqlLoadData,
+  SqlServerDeclareScalar,
+  SqlServerAssignScalar
 };
 
 enum class SqlServerSetOption {
@@ -1689,6 +1691,27 @@ template <class Qualified> struct BasicTypeSpec {
   SourceRange origin;
   TypeAnchor anchor = TypeAnchor::None;
 };
+struct SqlServerScalarName {
+  std::string name;
+  SourceRange origin;
+};
+struct SqlServerLocalScalar {
+  SqlServerScalarName variable;
+  std::shared_ptr<const SqlType> type;
+};
+struct SqlServerScalarDeclaration {
+  SqlServerScalarName variable;
+  BasicTypeSpec<QualifiedName> type;
+};
+struct ModelSqlServerScalarDeclaration {
+  SqlServerLocalScalar binding;
+  BasicTypeSpec<std::vector<std::string>> type;
+};
+enum class SqlServerScalarOperator { Assign, Add, Subtract, Multiply, Divide, Modulo, BitAnd, BitXor, BitOr };
+struct SqlServerScalarAssignment {
+  SqlServerScalarName variable;
+  SqlServerScalarOperator operation = SqlServerScalarOperator::Assign;
+};
 template<class Name, class Qualified> struct BasicPostgresTableFunction {
   struct Column {
     Name name;
@@ -2485,6 +2508,8 @@ struct Statement {
   std::shared_ptr<const BasicMySqlPrivilegeChange<NamePart, QualifiedName>> mySqlPrivilege = {};
   std::shared_ptr<const SqlServerPermissionSyntax> sqlServerPermission = {};
   std::shared_ptr<const SqlServerSet> sqlServerSet = {};
+  std::shared_ptr<const std::vector<SqlServerScalarDeclaration>> sqlServerScalarDeclarations = {};
+  std::shared_ptr<const SqlServerScalarAssignment> sqlServerScalarAssignment = {};
   std::shared_ptr<const PgExtensionSyntax> postgresExtension = {};
   std::shared_ptr<const MySqlSignalSpec> mysqlSignal = {}; // Values are in arguments.
   std::shared_ptr<const std::vector<MySqlSetTarget>> mysqlSetTargets = {}; // Values are in arguments. Zero means DEFAULT.
@@ -2701,6 +2726,11 @@ struct NameResolutionContext {
   std::shared_ptr<const std::vector<PgSearchPathEntry>> postgresSearchPath = {};
   bool postgresSearchPathUnknown = false;
   std::optional<bool> sqlServerAnsiNulls;
+  // Explicit batch scope. Routine and dynamic SQL entry points have separate scopes.
+  std::shared_ptr<const std::vector<SqlServerLocalScalar>> sqlServerScalars = {};
+  // Variables follow the instance collation, which can differ from the current database's.
+  std::optional<bool> sqlServerScalarCaseSensitive;
+  bool sqlServerScalarsComplete = false;
 };
 bool oraclePackagedRoutineMatches(const NameResolutionContext &, const RoutineDefinition &,
                                   const std::vector<std::string> &);
@@ -2812,6 +2842,7 @@ struct ModelExpression {
   bool unicodeString = false;
   bool unresolvedBooleanName = false; // SQLite TRUE/FALSE may name a column.
   std::uint32_t localSymbol = 0;
+  std::optional<std::size_t> sqlServerScalar; // Index into the statement's batch scope.
   bool localRecordMember = false;
   std::uint32_t oracleRecordConstructor = 0;
   bool oracleRecordOthers = false;
@@ -2997,6 +3028,8 @@ struct ModelStatement {
   std::shared_ptr<const BasicMySqlPrivilegeChange<std::string, std::vector<std::string>>> mySqlPrivilege = {};
   std::shared_ptr<const ModelSqlServerPermission> sqlServerPermission = {};
   std::shared_ptr<const SqlServerSet> sqlServerSet = {};
+  std::shared_ptr<const std::vector<ModelSqlServerScalarDeclaration>> sqlServerScalarDeclarations = {};
+  std::shared_ptr<const SqlServerScalarAssignment> sqlServerScalarAssignment = {};
   std::shared_ptr<const ModelPgExtension> postgresExtension = {};
   std::shared_ptr<const MySqlSignalSpec> mysqlSignal = {}; // Values are in arguments.
   std::shared_ptr<const std::vector<MySqlSetTarget>> mysqlSetTargets = {};

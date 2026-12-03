@@ -399,6 +399,52 @@ int main() {
 
     {
       constexpr auto mssql = Dialect::SQLServer;
+      const std::string declaration = "DECLARE @start INT = 2, @amount DECIMAL(8,2), @word NVARCHAR(20) = N'起点'; ";
+      const auto script = declaration + "DECLARE @next AS INT = @start + 1; "
+          "SET @next += 7; SET @next ^= 3; SET @word += N'结束'; SELECT @next, @amount, @word;";
+      const auto generated = good(mssql, mssql, script);
+      require(generated.sql.find("@next += 7") != std::string::npos &&
+                  generated.sql.find("@next ^= 3") != std::string::npos &&
+                  generated.sql.find("@amount DECIMAL(8, 2)") != std::string::npos &&
+                  checkSqlScript(mssql, generated.sql).ok(), "typed scalar statements did not round-trip");
+      bad(mssql, Dialect::PostgreSQL, script);
+      bad(mssql, Dialect::PostgreSQL, "SELECT @@ROWCOUNT;");
+      bad(mssql, Dialect::PostgreSQL, "SELECT @external_value;");
+      const auto spelling = good(mssql, mssql,
+          "DECLARE @ INT = 1, @a#x INT = 2, @b@x INT = 3, @@custom INT = 4; "
+          "SELECT @, @a#x, @b@x, @@custom, @@ROWCOUNT;");
+      require(spelling.sql.find("SELECT @, @a#x, @b@x, @@custom, @@ROWCOUNT") != std::string::npos,
+              "SQL Server local identifiers and system registers were not preserved");
+      require(!compile(mssql, "DECLARE @@ROWCOUNT INT = 1;")->ok(),
+              "a reserved system register was accepted as a local declaration");
+      for (const auto &invalid : std::vector<std::string>{"DECLARE @v INT = @v;",
+                                 "DECLARE @a INT = 3, @b INT = (SELECT @a);", "DECLARE @v NTEXT;",
+                                 declaration + "DECLARE @start TABLE (id INT);",
+                                 declaration + "DECLARE @start INT;",
+                                 declaration + "\nGO\nSET @start = 6;",
+                                 declaration + "\nGO\nSELECT @start;"})
+        require(!checkSqlScript(mssql, invalid).ok(), "invalid batch scalar passed semantic checking");
+      const auto bound = compile(mssql, declaration + "SELECT @amount;");
+      const auto &q = bound->model.at(bound->model.roots.back() - 1);
+      const auto &reference = q.expressions.at(q.projections.front().expression);
+      const auto &type = bound->model.types.get(reference.sqlType);
+      require(bound->ok() && reference.sqlServerScalar && type.precision == 8 && type.scale == 2,
+              "batch scalar reference lost its declared type");
+      NameResolutionContext names;
+      names.sqlServerScalarsComplete = true;
+      auto lookup = "DECLARE @CaseProbe INT = 3; SELECT @caseprobe;";
+      names.sqlServerScalarCaseSensitive = false;
+      LanguageOptions syntax;
+      syntax.sqlServerCaseSensitiveIdentifiers = true;
+      require(compile(mssql, lookup, syntax, nullptr, names)->ok(),
+              "database identifier rules overrode the instance's scalar variable collation");
+      names.sqlServerScalarCaseSensitive = true;
+      require(!compile(mssql, lookup, {}, nullptr, names)->ok(),
+              "case-sensitive variable scope falsely accepted a differently spelled variable");
+    }
+
+    {
+      constexpr auto mssql = Dialect::SQLServer;
       const std::string declaration =
           "DECLARE @input TABLE (id int PRIMARY KEY, amount decimal(10,2)); ";
       const auto script = declaration + "INSERT @input (id, amount) VALUES (1, 10.2); "

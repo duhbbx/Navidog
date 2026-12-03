@@ -14,6 +14,7 @@
 #include "postgres_maintenance.hpp"
 #include "postgres_privileges.hpp"
 #include "postgres_partition.hpp"
+#include "sqlserver_local_scalar.hpp"
 #include "sqlserver_permissions.hpp"
 #include <algorithm>
 #include <limits>
@@ -491,11 +492,50 @@ public:
         names = script->namesAtStatement(std::move(names));
     if (c.dialect == Dialect::SQLServer && loweringDepth == 1) {
       auto language = c.options;
-      if (const auto *script = dynamic_cast<const ScriptContext *>(catalog))
+      if (const auto *script = dynamic_cast<const ScriptContext *>(catalog)) {
         script->applyLanguageOptions(language);
+        const auto batch = script->namesAtStatement({});
+        names.sqlServerScalars = batch.sqlServerScalars;
+        names.sqlServerScalarsComplete = batch.sqlServerScalarsComplete;
+      }
       names.sqlServerAnsiNulls = language.sqlServerAnsiNulls;
+      scalarDeclarationNames.clear();
+      if (s.sqlServerScalarDeclarations)
+        for (const auto &declaration : *s.sqlServerScalarDeclarations) {
+          const auto &variable = declaration.variable;
+          if (!scalarDeclarationNames.insert(scalarNameKey(variable.name)).second)
+            c.report(DiagnosticCode::DuplicateAlias, variable.origin,
+                     "SQL Server variable is already declared in this statement: " + variable.name);
+        }
     }
     m.context = names;
+    if (s.sqlServerScalarDeclarations) {
+      auto declarations = std::make_shared<std::vector<ModelSqlServerScalarDeclaration>>();
+      for (const auto &syntax : *s.sqlServerScalarDeclarations) {
+        auto type = lowerTypeSpec(c, syntax.type);
+        auto resolved = resolveDeclaredType(type, c.dialect, TypeUse::Declaration);
+        const auto base = type.name.size() == 1 ? asciiUpper(type.name.front()) : std::string{};
+        if (!resolved.error.empty())
+          c.report(DiagnosticCode::InvalidQueryShape, type.origin, resolved.error);
+        else if (base == "TEXT" || base == "NTEXT" || base == "IMAGE")
+          c.report(DiagnosticCode::InvalidQueryShape, type.origin,
+                   "SQL Server scalar variables cannot use TEXT, NTEXT or IMAGE");
+        resolved.type.nullability = Nullability::Nullable;
+        declarations->push_back({{syntax.variable, std::make_shared<const SqlType>(std::move(resolved.type))},
+                                 std::move(type)});
+      }
+      m.sqlServerScalarDeclarations = std::move(declarations);
+      m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
+    }
+    if (s.sqlServerScalarAssignment) {
+      m.sqlServerScalarAssignment = s.sqlServerScalarAssignment;
+      const auto &variable = s.sqlServerScalarAssignment->variable;
+      const bool local = std::any_of(c.names.locals.begin(), c.names.locals.end(), [&](const auto &symbol) {
+        return symbol.name.size() == 1 && sqlServerScalarNameEquals(names, symbol.name.front(), variable.name);
+      });
+      if (!local) resolveSqlServerScalar(variable.name, variable.origin);
+      m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
+    }
     if (loweringDepth > 1)
       m.context.environment = SemanticEnvironment::Sql;
     m.distinct = s.distinct;
@@ -902,6 +942,9 @@ public:
           }
         }
       }
+      if (c.dialect == Dialect::SQLServer && out.kind == ExprKind::Parameter && !out.localSymbol &&
+          !out.value.empty() && out.value.front() == '@')
+        out.sqlServerScalar = resolveSqlServerScalar(out.value, out.origin);
       if (c.dialect == Dialect::Oracle && out.kind == ExprKind::Name && !out.localSymbol &&
           c.names.environment != SemanticEnvironment::Sql &&
           std::any_of(c.names.routines.begin(), c.names.routines.end(), [&](const auto &candidate) {
@@ -3304,6 +3347,26 @@ public:
   }
 
 private:
+  std::string scalarNameKey(std::string_view name) const {
+    return names.sqlServerScalarCaseSensitive == false ? asciiUpper(name) : std::string(name);
+  }
+  std::optional<std::size_t> resolveSqlServerScalar(std::string_view name, SourceRange origin) {
+    if (scalarDeclarationNames.count(scalarNameKey(name))) {
+      c.report(DiagnosticCode::InvalidQueryShape, origin,
+               "SQL Server variables cannot be referenced in their own DECLARE statement: " + std::string(name));
+      return {};
+    }
+    const auto scalar = sqlServerScalarIndex(names, name);
+    if (scalar || !names.sqlServerScalarsComplete) return scalar;
+    // The server's identifier collation may permit a differently cased name.
+    if (!names.sqlServerScalarCaseSensitive.has_value() && names.sqlServerScalars) {
+      auto folded = names;
+      folded.sqlServerScalarCaseSensitive = false;
+      if (sqlServerScalarIndex(folded, name)) return {};
+    }
+    c.report(DiagnosticCode::InvalidQueryShape, origin, "undeclared SQL Server scalar variable: " + std::string(name));
+    return {};
+  }
   void validateOracleSequenceUse(const ModelStatement &query, bool allowProjection) {
     if (std::none_of(query.expressions.begin(), query.expressions.end(), [](const auto &expression) {
           return expression.kind == ExprKind::OracleSequenceValue;
@@ -4741,6 +4804,7 @@ private:
   std::size_t loweringDepth = 0, cteDependencyVisits = 0;
   const CatalogSnapshot *catalog;
   NameResolutionContext names;
+  std::unordered_set<std::string> scalarDeclarationNames;
   std::size_t inferredColumns = 0, duckDbGeneratedNameBytes = 0;
   std::size_t duckDbColumnEvaluationBudget = 100000;
   std::unordered_map<QueryId, std::shared_ptr<const Shape>> queryShapes;

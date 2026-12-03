@@ -1,5 +1,6 @@
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "sqlserver_alter_index.hpp"
+#include "sqlserver_local_scalar.hpp"
 #include "conversion_internal.hpp"
 #include "mysql_online_ddl.hpp"
 #include "mysql_file_transfer.hpp"
@@ -184,6 +185,7 @@ class Printer {
       const auto ch=static_cast<unsigned char>(value[i]);
       if (!((ch>='a' && ch<='z') || (ch>='A' && ch<='Z') ||
             (ch>='0' && ch<='9') || ch=='_' || ch=='$' || ch>=128 ||
+            (mssql() && value.front() == '@' && (ch == '#' || ch == '@')) ||
             (userVariable && ((i==1 && ch=='@') || (value[1]=='@' && ch=='.')))))
         fail("invalid parameter spelling",DiagnosticCode::InvalidQueryShape);
     }
@@ -5231,6 +5233,37 @@ public:
       if (refresh.concurrently) put("CONCURRENTLY ");
       name(q.ddl->name);
       if (refresh.withData) put(*refresh.withData ? " WITH DATA" : " WITH NO DATA");
+      break;
+    }
+    case StatementKind::SqlServerDeclareScalar: {
+      if (!mssql() || dialect != program.sourceDialect || !q.sqlServerScalarDeclarations ||
+          q.sqlServerScalarDeclarations->size() != q.arguments.size() || q.arguments.empty())
+        fail("scalar declarations require Transact-SQL batch semantics");
+      put("DECLARE ");
+      for (std::size_t i = 0; i < q.arguments.size(); ++i) {
+        if (i) put(", ");
+        const auto &declaration = (*q.sqlServerScalarDeclarations)[i];
+        parameter(declaration.binding.variable.name);
+        put(" ");
+        type(declaration.type);
+        if (q.arguments[i]) {
+          put(" = ");
+          expr(q, q.arguments[i]);
+        }
+      }
+      break;
+    }
+    case StatementKind::SqlServerAssignScalar: {
+      if (!mssql() || dialect != program.sourceDialect || !q.sqlServerScalarAssignment ||
+          q.arguments.size() != 1 || !q.arguments.front())
+        fail("scalar assignments require Transact-SQL batch semantics");
+      const auto &assignment = *q.sqlServerScalarAssignment;
+      const auto operation = sqlServerScalarOperatorName(assignment.operation);
+      if (operation.empty()) fail("unrecognized Transact-SQL assignment operator");
+      put("SET ");
+      parameter(assignment.variable.name);
+      put(" " + std::string(operation) + " ");
+      expr(q, q.arguments.front());
       break;
     }
     case StatementKind::DeclareTableVariable: {

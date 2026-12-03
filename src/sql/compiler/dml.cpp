@@ -97,6 +97,9 @@ Statement Parser::statement(bool nested) {
     } else if (sqlServerCursorAhead()) {
       if (!ctes.empty()) fail("WITH cannot precede a cursor statement");
       s = sqlServerCursor();
+    } else if (sqlServerScalarStatementAhead()) {
+      if (!ctes.empty() || nested) fail("local scalar variables require a standalone SQL Server statement");
+      s = sqlServerScalarStatement();
     } else if (context_.dialect == Dialect::SQLServer && at("UPDATE") && at("STATISTICS", 1)) {
       if (!ctes.empty()) fail("WITH cannot precede UPDATE STATISTICS");
       s = sqlServerUpdateStatistics();
@@ -580,7 +583,7 @@ void Parser::returning(Statement &s) {
       sink.origin.begin=start;
       sink.projections.swap(s.returning);
       sink.tableOrigin.begin=current().range.begin;
-      if (sqlServerTableVariableAhead()) {
+      if (sqlServerLocalVariableAhead()) {
         if (nameCompletionProbe_ && current().range.begin == nameCompletionProbe_->offset) {
           nameCompletionProbe_->sqlServerTableVariable = true;
           nameCompletionProbe_->kind = NameCompletionKind::Relation;

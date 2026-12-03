@@ -8,6 +8,7 @@
 #include "db2_registers.hpp"
 #include "mysql_variables.hpp"
 #include "sqlserver_session.hpp"
+#include "sqlserver_local_scalar.hpp"
 #include <algorithm>
 #include <iterator>
 #include <map>
@@ -431,6 +432,8 @@ void ScriptContext::invalidate() {
   d->mysqlHandlers.clear();
   d->mysqlUserVariables.clear();
   d->names.sqlServerTablesComplete = false;
+  d->names.sqlServerScalars.reset();
+  d->names.sqlServerScalarsComplete = false;
   d->oracleTransaction = Impl::OracleTransaction::Current;
   d->oracleSessionSchema.reset();
   d->oracleGroupByPosition.reset();
@@ -496,6 +499,8 @@ NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext resu
   if (d->dialect == Dialect::SQLServer) {
     result.sqlServerTables = d->names.sqlServerTables;
     result.sqlServerTablesComplete = d->names.sqlServerTablesComplete;
+    result.sqlServerScalars = d->names.sqlServerScalars;
+    result.sqlServerScalarsComplete = d->names.sqlServerScalarsComplete;
   }
   return result;
 }
@@ -511,6 +516,8 @@ void ScriptContext::applyLanguageOptions(LanguageOptions &options) const {
 void ScriptContext::sqlServerBatchBoundary() {
   d->names.sqlServerTables.reset();
   d->names.sqlServerTablesComplete = true;
+  d->names.sqlServerScalars.reset();
+  d->names.sqlServerScalarsComplete = true;
   for (auto it = d->sqlServerCursors.begin(); it != d->sqlServerCursors.end();)
     if (!it->first.first) it = d->sqlServerCursors.erase(it);
     else ++it;
@@ -1068,8 +1075,31 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       return Diagnostic{DiagnosticCode::InvalidQueryShape, reference.nameOrigin,
                         "cursor is closed or undeclared: " + reference.name};
   }
-  if (q.kind == StatementKind::DeclareTableVariable)
+  if (q.sqlServerScalarDeclarations) {
+    auto active = d->names;
+    active.sqlServerScalarCaseSensitive = q.context.sqlServerScalarCaseSensitive;
+    auto variables = active.sqlServerScalars ? std::make_shared<std::vector<SqlServerLocalScalar>>(*active.sqlServerScalars)
+                                             : std::make_shared<std::vector<SqlServerLocalScalar>>();
+    active.sqlServerScalars = variables;
+    for (const auto &declaration : *q.sqlServerScalarDeclarations) {
+      const auto &name = declaration.binding.variable;
+      if (variables->size() >= 1024)
+        return Diagnostic{DiagnosticCode::ResourceLimit, name.origin, "SQL Server scalar variable count exceeded"};
+      if (sqlServerScalarIndex(active, name.name) || sqlServerLocalTable(active, name.name) ||
+          d->sqlServerCursors.count({false, fold(name.name)}))
+        return Diagnostic{DiagnosticCode::DuplicateAlias, name.origin,
+                          "SQL Server variable is already declared in this batch: " + name.name};
+      variables->push_back(declaration.binding);
+    }
+    d->names.sqlServerScalars = std::move(variables);
+    return {};
+  }
+  if (q.kind == StatementKind::DeclareTableVariable) {
+    if (q.ddl && !q.ddl->name.empty() && sqlServerScalarIndex(q.context, q.ddl->name.front()))
+      return Diagnostic{DiagnosticCode::DuplicateAlias, q.origin,
+                        "SQL Server variable is already declared in this batch: " + q.ddl->name.front()};
     return declareSqlServerLocalTable(d->names, q);
+  }
   if (q.sqlServerCursor) {
     const auto &cursor = *q.sqlServerCursor;
     using Action = SqlServerCursorAction;
@@ -1077,6 +1107,9 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     if (cursor.action == Action::Declare || cursor.action == Action::DeclareVariable ||
         cursor.action == Action::Assign) {
       const bool variable = cursor.reference == CursorReferenceKind::Variable;
+      if (cursor.action == Action::DeclareVariable && sqlServerScalarIndex(q.context, cursor.name))
+        return Diagnostic{DiagnosticCode::DuplicateAlias, cursor.nameOrigin,
+                          "SQL Server variable is already declared in this batch: " + cursor.name};
       const bool global = !variable && cursor.scope == SqlServerCursorScope::Global;
       if (d->sqlServerCursors.size() < 1024 || d->sqlServerCursors.count({global, spelling}))
         d->sqlServerCursors[{global, spelling}] = cursor.name;

@@ -1320,6 +1320,23 @@ int main() {
 
     {
       constexpr auto mssql = Dialect::SQLServer;
+      const std::string prior = "DECLARE @batch_count INT = 12; ";
+      for (const auto *use : {"SELECT @bat|;", "SET @bat| = 9;", "SET @batch_count += @bat|;",
+                              "DECLARE @other INT = @bat|;"}) {
+        const auto result = complete(mssql, prior + use);
+        expect(result, "@batch_count", CompletionKind::Variable);
+        check(find(result, "@batch_count", CompletionKind::Variable)->insertText == "@batch_count",
+              "batch scalar replacement changed its spelling");
+      }
+      for (const auto &site : std::vector<std::string>{prior + "\nGO\nSELECT @bat|;",
+               prior + "EXEC(N'SELECT @bat|');", "DECLARE @batch_count INT = 12, @other INT = @bat|;"})
+        check(!find(complete(mssql, site), "@batch_count", CompletionKind::Variable),
+              "batch scalar escaped its declaration scope in " + site);
+      expect(complete(mssql, "DECLARE @@custom INT = 6; SELECT @@cus|;"), "@@custom", CompletionKind::Variable);
+    }
+
+    {
+      constexpr auto mssql = Dialect::SQLServer;
       const std::string header = "DECLARE @inventory TABLE (item_id int PRIMARY KEY, remaining_qty int); ";
       expect(complete(mssql, header + "SELECT * FROM @in|;"), "@inventory", CompletionKind::Table);
       expect(complete(mssql, header + "SELECT * FROM |;"), "@inventory", CompletionKind::Table);

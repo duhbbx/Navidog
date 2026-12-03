@@ -34,8 +34,7 @@ Statement Parser::sqlServerCursor() {
     if (completion()) nameCompletionProbe_->keywords.assign(options.begin(), options.end());
   };
   const auto variable = [&] {
-    if (current().kind != TokenKind::Parameter || current().value.size() < 2 ||
-        current().value.front() != '@' || current().value[1] == '@')
+    if (!sqlServerLocalVariableAhead())
       fail("expected a local Transact-SQL variable");
     const auto token = take();
     return NamePart{context_.ast.intern(token.value), false, token.range};

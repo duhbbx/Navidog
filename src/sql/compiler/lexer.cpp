@@ -1,6 +1,7 @@
 #include "parser.hpp"
 #include "mysql_variables.hpp"
 #include "sql_literal.hpp"
+#include "sqlserver_local_scalar.hpp"
 #include <cctype>
 
 namespace navidog::sql::compiler {
@@ -233,17 +234,16 @@ public:
           emit(TokenKind::Variable, start);
         continue;
       }
-      if (mssql && s.compare(i, 2, "@@") == 0) {
-        i += 2;
-        const auto name = i;
-        while (i < s.size() && word(s[i])) ++i;
-        if (i == name) error(start, "expected SQL Server system variable name");
-        else emit(TokenKind::Variable, start);
+      if (mssql && s[i] == '@') {
+        ++i;
+        while (i < s.size() && (word(s[i]) || s[i] == '#' || s[i] == '@')) ++i;
+        const auto name = std::string_view(s).substr(start, i - start);
+        emit(sqlServerSystemRegister(name) ? TokenKind::Variable : TokenKind::Parameter, start);
         continue;
       }
       if ((s[i] == ':' && (oracle || sqlite || c.dialect == Dialect::Db2) && i + 1 < s.size() &&
            s[i + 1] != ':' && s[i + 1] != '=') ||
-          (s[i] == '@' && (mssql || sqlite)) || (s[i] == '$' && sqlite)) {
+          (s[i] == '@' && sqlite) || (s[i] == '$' && sqlite)) {
         ++i;
         while (i < s.size() && word(s[i]))
           ++i;
@@ -381,6 +381,12 @@ public:
         continue;
       }
       if (sqlite && s.compare(i, 2, "==") == 0) {
+        i += 2;
+        emit(TokenKind::Symbol, start);
+        continue;
+      }
+      if (mssql && i + 1 < s.size() && s[i + 1] == '=' &&
+          std::string_view("+-*/%&^|").find(s[i]) != std::string_view::npos) {
         i += 2;
         emit(TokenKind::Symbol, start);
         continue;

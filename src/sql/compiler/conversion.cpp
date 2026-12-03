@@ -1219,6 +1219,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       issue(errors, q.db2SetIsolation->origin, "target has no proven equivalent for Db2 session isolation or RESET");
     if (q.sqlServerSet && source != target)
       issue(errors, q.origin, "SQL Server SET options need native session semantics");
+    if ((q.sqlServerScalarDeclarations || q.sqlServerScalarAssignment) && source != target)
+      issue(errors, q.origin, "SQL Server scalar variables require a target batch or procedural scope");
     if (q.mysqlLoadData && source != target)
       issue(errors, q.origin, "MySQL LOAD DATA requires explicit file, encoding and duplicate-row mappings");
     if (q.mysqlFileOutput && source != target)
@@ -1877,6 +1879,10 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         ((source == Dialect::SQLServer && q.context.sqlServerAnsiNulls != true) ||
          (target == Dialect::SQLServer && targetLanguage.sqlServerAnsiNulls != true));
     for (auto &e : q.expressions) {
+      if (source == Dialect::SQLServer && source != target && !e.localSymbol &&
+          (e.kind == ExprKind::Parameter || e.kind == ExprKind::Variable) &&
+          !e.value.empty() && e.value.front() == '@')
+        issue(errors, e.origin, "SQL Server batch variables and system registers require a target binding or session mapping");
       if (needsStandardSqlServerNulls && sqlServerNullSensitive(q, e, source)) {
         const auto original = e.value;
         if (source == Dialect::SQLServer && q.context.sqlServerAnsiNulls == false &&

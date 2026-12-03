@@ -5,6 +5,7 @@
 #include "postgres_privileges.hpp"
 #include "oracle_privileges.hpp"
 #include "sqlserver_permissions.hpp"
+#include "sqlserver_local_scalar.hpp"
 #include "sqlserver_session.hpp"
 #include "mysql_file_transfer.hpp"
 #include "parser.hpp"
@@ -2375,6 +2376,30 @@ void modelDml(std::ostream &out, const ModelStatement &m) {
   }
   out << ']';
 }
+template<class Statement, class Name>
+void sqlServerScalarsJson(std::ostream &out, const Compilation &c, const Statement &statement, Name name) {
+  if (statement.sqlServerScalarDeclarations) {
+    out << ",\"sqlServerScalarDeclarations\":[";
+    for (std::size_t i = 0; i < statement.sqlServerScalarDeclarations->size(); ++i) {
+      if (i) out << ',';
+      const auto &declaration = (*statement.sqlServerScalarDeclarations)[i];
+      const auto &variable = name(declaration);
+      out << "{\"name\":" << json(variable.name) << ",\"range\":";
+      range(out, variable.origin);
+      out << ",\"type\":";
+      dumpTypeSpec(out, c, declaration.type);
+      out << ",\"initializer\":" << statement.arguments[i] << '}';
+    }
+    out << ']';
+  }
+  if (statement.sqlServerScalarAssignment) {
+    const auto &assignment = *statement.sqlServerScalarAssignment;
+    out << ",\"sqlServerScalarAssignment\":{\"name\":" << json(assignment.variable.name)
+        << ",\"operator\":" << json(sqlServerScalarOperatorName(assignment.operation)) << ",\"range\":";
+    range(out, assignment.variable.origin);
+    out << ",\"value\":" << statement.arguments.front() << '}';
+  }
+}
 template<class Name, class QName, class WriteName, class WriteQualified>
 void sqlServerCursorJson(std::ostream &out, const BasicSqlServerCursor<Name, QName> &cursor,
                          QueryId source, WriteName writeName, WriteQualified writeQualified) {
@@ -2584,6 +2609,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   if (s.sqlServerCursor)
     sqlServerCursorJson(out, *s.sqlServerCursor, s.source, [&](const auto &n) { names(out, c, {n}); },
                         [&](const auto &q) { names(out, c, q); });
+  sqlServerScalarsJson(out, c, s, [](const auto &item) -> const auto & { return item.variable; });
   inspectionJson(out, s.inspection, [&](const auto &n) { names(out, c, {n}); },
                   [&](const auto &target) { names(out, c, target); });
   transactionJson(out, s.transaction, [&](const auto &n) { names(out, c, {n}); });
@@ -2891,6 +2917,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
                               std::vector<std::string>>&>(*m.sqlServerCursor),
                           m.source, [&](const auto &n) { out << json(n); },
                           [&](const auto &q) { strings(out, q); });
+    sqlServerScalarsJson(out, c, m, [](const auto &item) -> const auto & { return item.binding.variable; });
     inspectionJson(out, m.inspection, [&](const auto &n) { out << json(n); },
                     [&](const auto &target) { strings(out, target); });
     transactionJson(out, m.transaction, [&](const auto &n) { out << json(n); });
@@ -2976,6 +3003,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       if (!e.mySqlLiteralIntroducer.empty()) out << ",\"mySqlLiteralIntroducer\":" << json(e.mySqlLiteralIntroducer);
       if (e.unresolvedBooleanName) out << ",\"unresolvedBooleanName\":true";
       out << ",\"localSymbol\":" << e.localSymbol;
+      if (e.sqlServerScalar) out << ",\"sqlServerScalar\":" << *e.sqlServerScalar;
       if (e.oracleRecordConstructor) out << ",\"oracleRecordConstructor\":" << e.oracleRecordConstructor;
       if (e.oracleRecordOthers) out << ",\"oracleRecordOthers\":true";
       if (e.localRecordMember)

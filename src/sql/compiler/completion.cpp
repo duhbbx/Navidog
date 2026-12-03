@@ -645,6 +645,8 @@ class Completer {
     payloadNames.locals.clear();
     payloadNames.sqlServerTables.reset();
     payloadNames.sqlServerTablesComplete = false;
+    payloadNames.sqlServerScalars.reset();
+    payloadNames.sqlServerScalarsComplete = false;
     payloadNames.environment = SemanticEnvironment::Sql;
     if (embeddedScope && embeddedScope->sqlServerDynamicDatabase &&
         key(payloadNames.database) != key(*embeddedScope->sqlServerDynamicDatabase)) {
@@ -6628,7 +6630,13 @@ class Completer {
   }
   bool sqlServerSetGrammar() {
     if (dialect != Dialect::SQLServer || !wordAt(before, 0, "SET") ||
-        !qualifier.empty() || quotedPrefix || parameterPrefix) return false;
+        !qualifier.empty() || quotedPrefix) return false;
+    if (parameterPrefix && before.size() == 1) {
+      expect = Expect::ScalarVariable;
+      punctuationCompletion = true;
+      return true;
+    }
+    if (parameterPrefix) return false;
     const bool statistics = wordAt(before, 1, "STATISTICS");
     const std::size_t first = statistics ? 2 : 1;
     if (before.size() > first &&
@@ -8036,6 +8044,14 @@ class Completer {
     }
   }
   void variables(bool cursorOnly = false) {
+    if (!cursorOnly && dialect == Dialect::SQLServer && !routineHeader && qualifier.empty() &&
+        !quotedPrefix && names.sqlServerScalars) {
+      for (const auto &entry : *names.sqlServerScalars) {
+        stop();
+        const auto &name = entry.variable.name;
+        add(name, name, "scalar variable declared in this batch", CompletionKind::Variable, 150);
+      }
+    }
     if (!cursorOnly && declarations && mysql(dialect) && qualifier.empty() &&
         !prefix.empty() && prefix.front() == '@' && prefix.rfind("@@", 0) != 0) {
       for (const auto &spelling : declarations->mysqlUserVariables(options.maxCatalogEntries)) {
