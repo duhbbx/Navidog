@@ -20,6 +20,7 @@ struct PlannerContext {
 };
 std::string uppercase(std::string);
 const compiler::ModelSelect &modelQuery(const LogicalPlan &, compiler::QueryId);
+bool postgresOperatorsUnshadowed(const LogicalPlan &, compiler::QueryId);
 const std::shared_ptr<const compiler::TableDefinition> &sourceDefinition(const compiler::ModelTable &);
 const compiler::ModelExpression &modelExpression(const LogicalPlan &,
                                                  ExpressionRef);

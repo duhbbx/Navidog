@@ -484,8 +484,18 @@ std::optional<ExtremumLookup> matchExtremumLookup(const LogicalPlan &plan, const
 bool isUnionAll(const RelNode &rel) {
   return rel.kind == RelKind::SetOperation && rel.setKind == compiler::SetKind::Union && !rel.distinct;
 }
+bool postgresOperatorsUnshadowed(const LogicalPlan &plan, compiler::QueryId query) {
+  const auto &names = modelQuery(plan, query).context;
+  if (names.postgresSearchPathUnknown) return false;
+  const auto &path = names.postgresSearchPath;
+  if (!path) return true;
+  const auto catalog = std::find_if(path->begin(), path->end(), [](const auto &entry) { return entry.name == "pg_catalog"; });
+  // PostgreSQL implicitly searches pg_catalog first unless the path explicitly places it elsewhere.
+  return catalog == path->end() || catalog == path->begin();
+}
 static std::optional<JoinKeyPair> integerEqualityOperands(
     const LogicalPlan &plan, ExpressionRef ref, IntegerEquality comparison = IntegerEquality::SameType) {
+  if (plan.program.sourceDialect == compiler::Dialect::PostgreSQL && !postgresOperatorsUnshadowed(plan, ref.query)) return {};
   const auto &condition = modelExpression(plan, ref);
   if (condition.kind != compiler::ExprKind::Binary || condition.value != "=" ||
       condition.operands.size() != 2)
@@ -510,7 +520,7 @@ integerEqualityColumns(const LogicalPlan &plan, ExpressionRef ref, IntegerEquali
 }
 std::optional<std::pair<ColumnRef,ColumnRef>>
 integerNullSafeEqualityColumns(const LogicalPlan &plan,ExpressionRef ref) {
-  if (plan.program.sourceDialect!=compiler::Dialect::PostgreSQL) return {};
+  if (plan.program.sourceDialect != compiler::Dialect::PostgreSQL || !postgresOperatorsUnshadowed(plan, ref.query)) return {};
   const auto &condition=modelExpression(plan,ref);
   if (condition.kind!=compiler::ExprKind::Binary || condition.value!="IS NOT DISTINCT FROM" ||
       condition.operands.size()!=2) return {};
@@ -541,6 +551,7 @@ std::optional<std::vector<ColumnRef>> totalPredicateColumns(const LogicalPlan &p
       (condition.value != "=" && condition.value != "<>" && condition.value != "!=" &&
        condition.value != "<" && condition.value != ">" && condition.value != "<=" && condition.value != ">="))
     return {};
+  if (plan.program.sourceDialect == Dialect::PostgreSQL && !postgresOperatorsUnshadowed(plan, ref.query)) return {};
   const ExpressionRef left{ref.query, condition.operands[0]}, right{ref.query, condition.operands[1]};
   auto a = boundScalarColumn(plan, left), b = boundScalarColumn(plan, right);
   if (a && b && sameIntegerType(plan, left, right))

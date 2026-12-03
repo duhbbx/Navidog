@@ -1115,6 +1115,41 @@ int main(){try{
     c::MemoryCatalog schema;
     c::SqlType integer;
     integer.family=c::TypeFamily::Integer;integer.bits=32;integer.unsignedInteger=false;
+    c::TableDefinition proven;
+    proven.name = "proof_range";
+    proven.schema = "public";
+    proven.columns = {{"n", c::ValueType::Integer, std::make_shared<const c::SqlType>(integer)}};
+    proven.noDescendantsKnown = proven.rowSecurityDisabledKnown = true;
+    schema.tables.push_back(proven);
+    const auto run = [&](const std::string &query, c::NameResolutionContext names = {}) {
+      auto parsed = c::compile(c::Dialect::PostgreSQL, query, {}, &schema, std::move(names));
+      check(parsed->ok(), "integer empty filter fixture failed to compile");
+      o::PlannerOptions options;
+      options.heuristic.rules = {o::HepRule::PruneEmpty};
+      return o::optimize(parsed->model, nullptr, options);
+    };
+    const std::string impossible = "SELECT n AS kept_column FROM public.proof_range WHERE n >= 10 AND n < 0";
+    const auto pruned = run(impossible);
+    check(pruned.ok() && fired(pruned,"HepPruneEmpty") &&
+          pruned.logical.nodes.at(pruned.heuristicRoot).outputs.front().name == "kept_column",
+          "proven empty integer filter kept its scan or lost output identity");
+    c::NameResolutionContext shadowed;
+    shadowed.postgresSearchPath = std::make_shared<const std::vector<c::PgSearchPathEntry>>(
+        std::vector<c::PgSearchPathEntry>{{"shadow_operators"}, {"pg_catalog"}});
+    const auto custom = run(impossible, shadowed);
+    o::RelMetadataQuery metadata(custom.logical);
+    const auto *facts = metadata.properties(custom.logical.root);
+    check(custom.ok() && facts && facts->rows.maximum != 0 && !fired(custom,"HepPruneEmpty"),
+          "shadowed PostgreSQL comparisons were used as a proof of emptiness");
+    check(!fired(run(impossible + " AND random() >= 0"), "HepPruneEmpty"),
+          "empty filter discarded a volatile predicate");
+    schema.tables.front().rowSecurityDisabledKnown = false;
+    check(!fired(run(impossible), "HepPruneEmpty"), "empty filter discarded an unverified row security policy");
+  }
+  {
+    c::MemoryCatalog schema;
+    c::SqlType integer;
+    integer.family=c::TypeFamily::Integer;integer.bits=32;integer.unsignedInteger=false;
     c::TableDefinition lhs;
     lhs.name="prune_lhs";lhs.columns={{"n",c::ValueType::Integer}};
     lhs.columns.front().sqlType=std::make_shared<const c::SqlType>(integer);

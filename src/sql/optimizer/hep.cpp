@@ -4008,12 +4008,7 @@ class HepPlanner {
   };
   std::optional<JoinComparison> transitiveComparison(ExpressionRef ref) {
     using namespace compiler;
-    const auto &names = modelQuery(plan, ref.query).context;
-    if (names.postgresSearchPathUnknown) return {};
-    if (const auto &path = names.postgresSearchPath) {
-      const auto catalog = std::find_if(path->begin(), path->end(), [](const auto &entry) { return entry.name == "pg_catalog"; });
-      if (catalog != path->end() && catalog != path->begin()) return {};
-    }
+    if (!postgresOperatorsUnshadowed(plan, ref.query)) return {};
     const auto &expr = modelExpression(plan, ref);
     const auto &op = expr.value;
     if (expr.kind != ExprKind::Binary || expr.operands.size() != 2 ||
@@ -4131,6 +4126,17 @@ class HepPlanner {
         !table->rowSecurityDisabledKnown || !table->noDescendantsKnown)
       return {};
     return scan.table;
+  }
+  bool canSkipEmptyFilteredScan(const RelNode &filter) {
+    if (plan.program.sourceDialect != compiler::Dialect::PostgreSQL ||
+        plan.program.sourceExtension != compiler::SqlExtension::None ||
+        filter.kind != RelKind::Filter || filter.inputs.size() != 1 || filter.predicates.empty()) return false;
+    const auto &q = modelQuery(plan, filter.query);
+    if (!transitiveBaseTable(filter.inputs.front(), q)) return false;
+    return std::all_of(filter.predicates.begin(), filter.predicates.end(), [&](const auto ref) {
+      c.stop();
+      return ref.query == filter.query && totalPredicateColumns(plan, ref).has_value();
+    });
   }
   RelId filterInferredJoinInput(RelId input, compiler::ModelStatement &q, compiler::SourceRange origin,
                                const std::vector<JoinInference> &inferred) {
@@ -4493,7 +4499,7 @@ class HepPlanner {
       const auto expected=(n.kind==RelKind::Join || n.kind==RelKind::SetOperation)?2u:1u;
       if(n.inputs.size()!=expected)return id; // dependent subqueries remain barriers
       const auto &props=properties(id);
-      if(props.mayHaveEffects)return id;
+      if(props.mayHaveEffects && (props.rows.maximum != 0 || !canSkipEmptyFilteredScan(n))) return id;
       if(props.rows.maximum != 0) return pruneSetInput(id, n);
       RelNode empty;empty.kind=RelKind::Values;empty.query=n.query;empty.origin=n.origin;
       empty.outputs=n.outputs;empty.valueCount=0;

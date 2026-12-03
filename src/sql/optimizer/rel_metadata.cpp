@@ -197,6 +197,7 @@ std::optional<IntegerRanges> quantifiedRanges(const LogicalPlan &plan,Expression
 }
 std::optional<IntegerPredicate> integerPredicate(const LogicalPlan &plan,ExpressionRef ref) {
   using compiler::ExprKind;
+  if (!postgresOperatorsUnshadowed(plan, ref.query)) return {};
   const auto &expression=modelExpression(plan,ref);
   const bool between=expression.kind==ExprKind::Between && expression.value=="BETWEEN" &&
       expression.operands.size()==3;
