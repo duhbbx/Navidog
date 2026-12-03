@@ -62,8 +62,8 @@
 | Exasol | 官方 JDBC | schema 目录、证书校验、并发与取消 |
 | Snowflake | 官方 JDBC | account、role、warehouse、OAuth/密钥对和结果分页 |
 | Trino | 官方 JDBC，后续评估 HTTP Client Protocol | catalog/schema、身份认证、取消、大结果与复杂类型。[Trino JDBC](https://trino.io/docs/current/client/jdbc.html) |
-| Apache Hive | HiveServer2 JDBC | HTTP/binary 模式、Kerberos、schema 和分区 |
-| Apache Spark | Spark Thrift Server JDBC | 与 HiveServer2 共用传输适配，独立验证 Spark SQL、catalog 与临时视图 |
+| Apache Hive | 官方 HiveServer2 JDBC，已验证 4.0.1 binary 与 HTTP | schema、表、视图、分区和有界结果已验证，Kerberos 待验收 |
+| Apache Spark | Spark Thrift Server JDBC，已验证 3.5.5 binary | 复用 HiveServer2 传输，独立验证 Spark SQL、spark_catalog、临时视图和取消后复用 |
 | Google BigQuery | 官方 JDBC，评估 Jobs API 作为补充 | 项目、数据集、区域、OAuth、查询取消和扫描预算。[BigQuery JDBC](https://docs.cloud.google.com/bigquery/docs/jdbc-for-bigquery) |
 | Google Cloud Spanner | 官方 JDBC | 实例与数据库、模拟器、GoogleSQL 和 PostgreSQL 方言、事务与权限 |
 | Apache Kylin | 官方 JDBC / API，按服务版本验证 | project、模型、对象目录与分析查询 |

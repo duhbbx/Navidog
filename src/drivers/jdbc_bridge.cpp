@@ -78,7 +78,7 @@ public:
     bool healthy() const { return !stopping_ && !failed_; }
 
     JdbcReply request(Operation operation, qint32 session, const QByteArray& data,
-                      int timeout, const Cancellation& token = {}) {
+                      int timeout, const Cancellation& token, int cancelGraceMs) {
         std::unique_lock lock(mutex_);
         if (!healthy())
             fail(error_.isEmpty() ? QString("JDBC 辅助进程已断开") : error_);
@@ -99,7 +99,7 @@ public:
                 cancelledAt = now;
                 enqueue(id, Operation::Cancel, session, {});
             }
-            if ((cancelledAt >= 0 && now - cancelledAt > 3000) ||
+            if ((cancelledAt >= 0 && now - cancelledAt > cancelGraceMs) ||
                 (cancelledAt < 0 && timeout > 0 && now > timeout)) {
                 disconnectLocked(cancelledAt >= 0 ? "JDBC 查询取消超时，辅助进程已断开"
                                                     : "JDBC 操作超时，辅助进程已断开");
@@ -258,14 +258,15 @@ class JdbcDatabase final : public Database {
 public:
     explicit JdbcDatabase(const JdbcConnectionSpec& spec)
         : bridge_(bridgeForConnection(spec)), dialect_(spec.scriptDialect), readTimeout_(spec.readTimeout),
-          accessReadOnly_(spec.verification==JdbcTransportVerification::AccessReadOnly) {
+          accessReadOnly_(spec.verification==JdbcTransportVerification::AccessReadOnly),
+          supportsTransactions_(spec.supportsTransactions && !accessReadOnly_), cancelGraceMs_(spec.cancelGraceMs) {
         QByteArray data;
         QDataStream out(&data, QIODevice::WriteOnly);
         configure(out);
         out << spec.driverJar << spec.driverClass << spec.url << quint32(spec.properties.size());
         for (auto it = spec.properties.cbegin(); it != spec.properties.cend(); ++it)
             out << it.key() << it.value();
-        out << quint8(spec.verification);
+        out << quint8(spec.verification) << spec.expectedProduct;
         exchange(Operation::Open, data, (spec.connectTimeout + 5) * 1000, {}, [&](QDataStream& in) {
             in >> session_ >> version_;
             if (session_ <= 0 || version_.isEmpty())
@@ -281,13 +282,13 @@ public:
     bool healthy() const override { return !broken_ && bridge_->healthy(); }
     QString serverVersion() override { return version_; }
     TransactionState transactionState() const override {
-        if (accessReadOnly_) return TransactionState::Unavailable;
+        if (!supportsTransactions_) return TransactionState::Unavailable;
         if (!healthy())
             return TransactionState::Unknown;
         return active_ ? TransactionState::Active : TransactionState::Idle;
     }
     void setAutoCommit(bool enabled) override {
-        if (accessReadOnly_ || enabled == autoCommit_ || (enabled && active_))
+        if (!supportsTransactions_ || enabled == autoCommit_ || (enabled && active_))
             return;
         setDriverAutoCommit(enabled);
     }
@@ -297,8 +298,8 @@ public:
             result.cancelled = true;
             return result;
         }
-        if (accessReadOnly_) {
-            result.error = "Access 连接使用只读浏览";
+        if (!supportsTransactions_) {
+            result.error = accessReadOnly_ ? "Access 连接使用只读浏览" : "此 JDBC 连接不支持交互式事务";
             return result;
         }
         if (action == TransactionAction::Begin) {
@@ -423,7 +424,7 @@ private:
     bool exchange(Operation operation, const QByteArray& data, int timeout, const Cancellation& token, Decode decode) {
         if (!healthy())
             fail("JDBC 会话已断开");
-        auto reply = bridge_->request(operation, session_, data, timeout, token);
+        auto reply = bridge_->request(operation, session_, data, timeout, token, cancelGraceMs_);
         if (reply.cancelled)
             return false;
         QDataStream in(reply.payload);
@@ -504,7 +505,8 @@ private:
     int readTimeout_;
     qint32 session_ = 0;
     QString version_;
-    const bool accessReadOnly_;
+    const bool accessReadOnly_, supportsTransactions_;
+    const int cancelGraceMs_;
     bool autoCommit_ = true, active_ = false, broken_ = false;
 };
 }

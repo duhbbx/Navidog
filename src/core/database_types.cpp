@@ -5,6 +5,8 @@ namespace navidog {
 namespace {
 using K=DatabaseKind; using V=DatabaseVersion;
 constexpr VersionInfo versions[]{
+    {V::Hive4,K::Hive,"hive4","Apache Hive 4.x"},
+    {V::Spark3_5,K::SparkSql,"spark3-5","Apache Spark SQL 3.5"},
     {V::Ignite3_1,K::Ignite3,"ignite3-1","Apache Ignite 3.1"},
     {V::Ignite2_17,K::Ignite2,"ignite2-17","Apache Ignite 2.17"},
     {V::Tdengine3,K::Tdengine,"tdengine3","TDengine 3.x"},
@@ -77,7 +79,7 @@ constexpr VersionInfo versions[]{
     {V::SQLServer2014,K::SQLServer,"sqlserver2014","SQL Server 2014"},{V::SQLServer2016,K::SQLServer,"sqlserver2016","SQL Server 2016"},
     {V::SQLServer2017,K::SQLServer,"sqlserver2017","SQL Server 2017"},{V::SQLServer2019,K::SQLServer,"sqlserver2019","SQL Server 2019"},
     {V::SQLServer2022,K::SQLServer,"sqlserver2022","SQL Server 2022"},{V::SQLServer2025,K::SQLServer,"sqlserver2025","SQL Server 2025"}};
-constexpr std::array kinds{K::SQLite,K::MySQL,K::PostgreSQL,K::Oracle,K::OceanBase,K::SQLServer,K::MariaDB,K::TiDB,K::OceanBaseOracle,K::Dameng,K::H2,K::Kingbase,K::UxDb,K::Redis,K::PolarDbMySql,K::PolarDbPostgres,K::GaussDb,K::Db2,K::DuckDb,K::ClickHouse,K::OpenGauss,K::MongoDb,K::Doris,K::StarRocks,K::CockroachDb,K::YugabyteDb,K::Firebird,K::RabbitMq,K::Etcd,K::EtcdV2,K::Trino,K::PrestoSql,K::Databend,K::Kafka,K::ZooKeeper,K::CnosDb,K::Access,K::Tdengine,K::Ignite2,K::Ignite3};
+constexpr std::array kinds{K::SQLite,K::MySQL,K::PostgreSQL,K::Oracle,K::OceanBase,K::SQLServer,K::MariaDB,K::TiDB,K::OceanBaseOracle,K::Dameng,K::H2,K::Kingbase,K::UxDb,K::Redis,K::PolarDbMySql,K::PolarDbPostgres,K::GaussDb,K::Db2,K::DuckDb,K::ClickHouse,K::OpenGauss,K::MongoDb,K::Doris,K::StarRocks,K::CockroachDb,K::YugabyteDb,K::Firebird,K::RabbitMq,K::Etcd,K::EtcdV2,K::Trino,K::PrestoSql,K::Databend,K::Kafka,K::ZooKeeper,K::CnosDb,K::Access,K::Tdengine,K::Ignite2,K::Ignite3,K::Hive,K::SparkSql};
 }
 QString databaseKindKey(K kind) {
     switch(kind) {
@@ -85,6 +87,8 @@ QString databaseKindKey(K kind) {
     case K::CnosDb:return "cnosdb";
     case K::Access:return "access";
     case K::Tdengine:return "tdengine";
+    case K::Hive:return "hive";
+    case K::SparkSql:return "sparksql";
     case K::Ignite2:return "ignite2";
     case K::Ignite3:return "ignite3";
     case K::Kafka:return "kafka";
@@ -125,6 +129,8 @@ QString databaseKindName(K kind) {
     case K::CnosDb:return "CnosDB";
     case K::Access:return "Microsoft Access";
     case K::Tdengine:return "TDengine";
+    case K::Hive:return "Apache Hive";
+    case K::SparkSql:return "Apache Spark SQL";
     case K::Ignite2:return "Apache Ignite 2";
     case K::Ignite3:return "Apache Ignite 3";
     case K::Kafka:return "Apache Kafka";
@@ -245,6 +251,8 @@ V detectVersion(K kind,const QString& raw) {
     int major=match.captured(1).toInt(), minor=match.captured(2).toInt();
     switch(kind) {
     case K::Ignite3:return major==3 && minor==1 ? V::Ignite3_1 : V::Unknown;
+    case K::Hive:return major==4 ? V::Hive4 : V::Unknown;
+    case K::SparkSql:return major==3 && minor==5 ? V::Spark3_5 : V::Unknown;
     case K::Ignite2:return major==2 && minor==17 ? V::Ignite2_17 : V::Unknown;
     case K::Tdengine:return major==3 ? V::Tdengine3 : V::Unknown;
     case K::CnosDb:return major==2 ? V::CnosDb2 : V::Unknown;

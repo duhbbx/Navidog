@@ -15,6 +15,8 @@ struct VendorDriver {
 };
 constexpr VendorDriver vendors[] = {
     {DatabaseKind::OpenGauss, "org.opengauss.Driver", "opengauss"},
+    {DatabaseKind::Hive, "org.apache.hive.jdbc.HiveDriver", "hive2"},
+    {DatabaseKind::SparkSql, "org.apache.hive.jdbc.HiveDriver", "hive2"},
     {DatabaseKind::Ignite2, "org.apache.ignite.IgniteJdbcThinDriver", "ignite:thin"},
     {DatabaseKind::Access, "net.ucanaccess.jdbc.UcanaccessDriver", "ucanaccess"},
     {DatabaseKind::H2, "org.h2.Driver", "h2:tcp"},
@@ -56,7 +58,16 @@ std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool iso
     spec.connectTimeout = p.advanced.connectTimeout;
     spec.readTimeout = p.advanced.readTimeout;
 
-    if (p.driver == DatabaseKind::Ignite2) {
+    if (isHiveThrift(p.driver)) {
+        spec.isolatedProcess = true;
+        spec.supportsTransactions = false;
+        // Hive JDBC dispatches cancellation after the active Thrift status poll returns.
+        spec.cancelGraceMs = 8000;
+        spec.expectedProduct = p.driver == DatabaseKind::Hive ? "Apache Hive" : "Spark SQL";
+        spec.url = "jdbc:hive2://" + serverEndpoint(p) + '/' + (p.database.isEmpty() ? QString("default") : p.database);
+        if (!p.hiveHttpPath.isEmpty()) spec.url += ";transportMode=http;httpPath=" + p.hiveHttpPath;
+        if (!p.hivePrincipal.isEmpty()) spec.url += ";principal=" + p.hivePrincipal;
+    } else if (p.driver == DatabaseKind::Ignite2) {
         spec.isolatedProcess = true;
         spec.url = "jdbc:ignite:thin://" + serverEndpoint(p);
         if (!p.database.isEmpty()) spec.url += '/' + QString::fromLatin1(QUrl::toPercentEncoding(p.database));

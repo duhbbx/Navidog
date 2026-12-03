@@ -539,7 +539,8 @@ QVector<DatabaseKind> availableDrivers() {
     if (bundledJdbcAvailable())
         out << DatabaseKind::Dameng << DatabaseKind::H2 << DatabaseKind::Kingbase
             << DatabaseKind::UxDb << DatabaseKind::GaussDb << DatabaseKind::Db2 << DatabaseKind::OpenGauss
-            << DatabaseKind::Trino << DatabaseKind::PrestoSql << DatabaseKind::Access << DatabaseKind::Ignite2;
+            << DatabaseKind::Trino << DatabaseKind::PrestoSql << DatabaseKind::Access << DatabaseKind::Ignite2
+            << DatabaseKind::Hive << DatabaseKind::SparkSql;
 #endif
     return out;
 }
@@ -549,6 +550,8 @@ QVector<DriverInfo> driverRegistry() {
         {DatabaseKind::ZooKeeper, "Apache ZooKeeper", "官方 C 客户端 · 只读", {}, false, 2181},
         {DatabaseKind::Kafka, "Apache Kafka", "librdkafka · 只读", {}, false, 9092},
         {DatabaseKind::Ignite3, "Apache Ignite 3", "Ignite 3 官方 C++ 客户端", {}, false, 10800},
+        {DatabaseKind::Hive, "Apache Hive", "HiveServer2 官方 JDBC", {}, false, 10000},
+        {DatabaseKind::SparkSql, "Apache Spark SQL", "Spark Thrift Server · HiveServer2 JDBC", {}, false, 10000},
         {DatabaseKind::Ignite2, "Apache Ignite 2", "Ignite 2 JDBC Thin", {}, false, 10800},
         {DatabaseKind::Tdengine, "TDengine", "官方 WebSocket C 客户端", {}, false, 6041},
         {DatabaseKind::Access, "Microsoft Access", "UCanAccess JDBC · 只读", {}, false, 0},

@@ -28,6 +28,7 @@ QString packageKey(DriverPackage package) {
     case DriverPackage::PrestoSql: return "prestosql";
     case DriverPackage::Access: return "access";
     case DriverPackage::Ignite2: return "ignite2";
+    case DriverPackage::Hive: return "hive";
     }
     return {};
 }
@@ -106,6 +107,8 @@ QString managedJdbcJar(DatabaseKind kind) {
     case DatabaseKind::PrestoSql: package = DriverPackage::PrestoSql; break;
     case DatabaseKind::Access: package = DriverPackage::Access; break;
     case DatabaseKind::Ignite2: package = DriverPackage::Ignite2; break;
+    case DatabaseKind::Hive:
+    case DatabaseKind::SparkSql: package = DriverPackage::Hive; break;
     default: return {};
     }
     const auto jar = QFileInfo(QDir(driverPackageDirectory(package)).filePath(driverDownload(package).asset));
@@ -142,6 +145,12 @@ DriverDownload driverDownload(DriverPackage package) {
     case DriverPackage::Trino:
         return jar("io/trino/trino-jdbc/480/trino-jdbc-480.jar",
                    "de9db939ec42a2322e6140e4fd54f1f8475495682f7097db7397790a63569e3a");
+    case DriverPackage::Hive: {
+        auto download = jar("org/apache/hive/hive-jdbc/4.0.1/hive-jdbc-4.0.1-standalone.jar",
+                            "5d74bb0130aae6a8a2fad9cf5ffa1608974a55f1013464334490f7e06311959e");
+        download.maxBytes = 64 * mib;
+        return download;
+    }
     case DriverPackage::Ignite2:
         return jar("org/apache/ignite/ignite-core/2.17.0/ignite-core-2.17.0.jar",
                    "99eb9daa15208b6aaf39adb11403b5f6a6380ace134a5100b9be349bc81901da");

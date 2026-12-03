@@ -192,7 +192,8 @@ public:
             if(cancel->load())return cancelledBeforeExecution();
             auto& active=session(profile,options.sessionId);
             if(active.schema!=options.schema){
-                if(active.db->transactionState()!=TransactionState::Idle)throw std::runtime_error("请先提交或回滚当前事务，再切换 Schema");
+                const auto transactionState=active.db->transactionState();
+                if(transactionState!=TransactionState::Idle && transactionState!=TransactionState::Unavailable)throw std::runtime_error("请先提交或回滚当前事务，再切换 Schema");
                 if(options.schema.isEmpty()){active.db.reset();active.db=connectDatabase(profile);active.schema.clear();}
                 else{try{applyQuerySchema(*active.db,profile,options.schema,cancel);active.schema=options.schema;}catch(...){active.db.reset();throw;}}
             }

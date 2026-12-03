@@ -199,6 +199,7 @@ public final class Bridge {
         if (count < 0 || count > 256) throw new IOException("JDBC 连接属性数量无效");
         for (int i = 0; i < count; ++i) properties.setProperty(readText(in), readText(in));
         int verification = in.readUnsignedByte();
+        String expectedProduct = readText(in);
         boolean accessReadOnly = verification == 2 && driverClass.equals("net.ucanaccess.jdbc.UcanaccessDriver");
         if (verification != 0 && verification != DamengTls.VERIFY_MODE && !accessReadOnly)
             throw new IOException("未知 JDBC 传输校验模式");
@@ -226,7 +227,10 @@ public final class Bridge {
             if (verification == DamengTls.VERIFY_MODE) DamengTls.verify(connection);
             if (accessReadOnly) connection.setReadOnly(true);
             if (!connection.getAutoCommit()) connection.setAutoCommit(true);
-            String version = connection.getMetaData().getDatabaseProductVersion();
+            DatabaseMetaData metadata = connection.getMetaData();
+            if (!expectedProduct.isEmpty() && !expectedProduct.equalsIgnoreCase(metadata.getDatabaseProductName()))
+                throw new SQLException("目标服务是 " + cap(metadata.getDatabaseProductName(), 128) + "，请核对连接类型");
+            String version = metadata.getDatabaseProductVersion();
             int id = nextSession.getAndIncrement();
             response.data.writeInt(id);
             writeText(response.data, version);
@@ -298,6 +302,7 @@ public final class Bridge {
             throw new IOException("JDBC 结果限制或参数数量无效");
         try (Statement statement = parameterCount == 0 ? connection.createStatement() : connection.prepareStatement(sql)) {
             request.statement = statement;
+            boolean hiveStatement = statement.getClass().getName().startsWith("org.apache.hive.jdbc.");
             if (timeout > 0) statement.setQueryTimeout(timeout);
             statement.setFetchSize(128);
             boolean hasRows;
@@ -325,7 +330,7 @@ public final class Bridge {
                 }
                 remaining -= result.cachedBytes();
                 results.add(result.bytes());
-                if (!hasRows && statement.getUpdateCount() == -1) break;
+                if (hiveStatement || (!hasRows && statement.getUpdateCount() == -1)) break;
                 try {
                     hasRows = statement.getMoreResults(Statement.CLOSE_CURRENT_RESULT);
                 } catch (SQLFeatureNotSupportedException unsupported) {
@@ -368,7 +373,8 @@ public final class Bridge {
         int columns = metadata.getColumnCount();
         if (columns < 1 || columns > MAX_COLUMNS) throw new SQLException("JDBC 结果列数超出限制");
         String driverClass = rows.getClass().getName();
-        boolean materializedPages = driverClass.startsWith("io.trino.jdbc.") ||
+        boolean hive = driverClass.startsWith("org.apache.hive.jdbc.");
+        boolean materializedPages = hive || driverClass.startsWith("io.trino.jdbc.") ||
             driverClass.startsWith("io.prestosql.jdbc.") || driverClass.startsWith("org.apache.ignite.internal.jdbc.thin.");
         int[] types = new int[columns];
         Bytes part = new Bytes();
@@ -403,7 +409,7 @@ public final class Bridge {
             int logicalSize = 64 + columns * 48;
             boolean clipped = false;
             for (int column = 1; column <= columns; ++column) {
-                Cell cell = readCell(rows, column, types[column - 1], maxCell, materializedPages);
+                Cell cell = readCell(rows, column, types[column - 1], maxCell, materializedPages, hive);
                 logicalSize += cell.size();
                 if (cached + logicalSize > maxBytes) break;
                 cell.write(row.data);
@@ -442,12 +448,12 @@ public final class Bridge {
     }
 
     private static Cell readCell(ResultSet rows, int column, int type, int limit,
-                                 boolean materializedPages)
+                                 boolean materializedPages, boolean hive)
         throws SQLException, IOException {
         if (type == Types.BLOB || type == Types.BINARY || type == Types.VARBINARY ||
             type == Types.LONGVARBINARY) {
             if (materializedPages) {
-                byte[] bytes = rows.getBytes(column);
+                byte[] bytes = hive ? (byte[]) rows.getObject(column) : rows.getBytes(column);
                 if (bytes == null || bytes.length <= limit) return new Cell(null, bytes, false);
                 return new Cell(null, Arrays.copyOf(bytes, limit), true);
             }

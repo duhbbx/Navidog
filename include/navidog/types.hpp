@@ -22,7 +22,7 @@ struct ConnectionProfile {
     HttpConnectionOptions http;
     OracleConnectionOptions oracle;
     QString jdbcDriverJar;
-    QString mongoAuthDatabase, databendWarehouse, kafkaSasl, cnosTenant, tdWsLibrary;
+    QString mongoAuthDatabase, databendWarehouse, kafkaSasl, cnosTenant, tdWsLibrary, hiveHttpPath, hivePrincipal;
     bool h2File = false;
     QString credentialStorePath; // Runtime workspace binding; never serialized.
     bool secretsLoaded=false;
@@ -40,7 +40,7 @@ struct ConnectionProfile {
     bool readOnly = false;
     bool tls = true;
     bool operator==(const ConnectionProfile& p)const {
-        return std::tie(advanced,ssl,ssh,http,oracle,jdbcDriverJar,mongoAuthDatabase,databendWarehouse,kafkaSasl,cnosTenant,tdWsLibrary,h2File,savePassword,notes,groupId,id,name,host,database,user,password,driver,version,detectedVersion,serverVersion,credentialSource,credentialContainer,credentialVariable,port,readOnly,tls)==std::tie(p.advanced,p.ssl,p.ssh,p.http,p.oracle,p.jdbcDriverJar,p.mongoAuthDatabase,p.databendWarehouse,p.kafkaSasl,p.cnosTenant,p.tdWsLibrary,p.h2File,p.savePassword,p.notes,p.groupId,p.id,p.name,p.host,p.database,p.user,p.password,p.driver,p.version,p.detectedVersion,p.serverVersion,p.credentialSource,p.credentialContainer,p.credentialVariable,p.port,p.readOnly,p.tls);
+        return std::tie(advanced,ssl,ssh,http,oracle,jdbcDriverJar,mongoAuthDatabase,databendWarehouse,kafkaSasl,cnosTenant,tdWsLibrary,hiveHttpPath,hivePrincipal,h2File,savePassword,notes,groupId,id,name,host,database,user,password,driver,version,detectedVersion,serverVersion,credentialSource,credentialContainer,credentialVariable,port,readOnly,tls)==std::tie(p.advanced,p.ssl,p.ssh,p.http,p.oracle,p.jdbcDriverJar,p.mongoAuthDatabase,p.databendWarehouse,p.kafkaSasl,p.cnosTenant,p.tdWsLibrary,p.hiveHttpPath,p.hivePrincipal,p.h2File,p.savePassword,p.notes,p.groupId,p.id,p.name,p.host,p.database,p.user,p.password,p.driver,p.version,p.detectedVersion,p.serverVersion,p.credentialSource,p.credentialContainer,p.credentialVariable,p.port,p.readOnly,p.tls);
     }
     bool operator!=(const ConnectionProfile& p)const{return !(*this==p);}
 };

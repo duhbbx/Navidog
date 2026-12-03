@@ -645,6 +645,125 @@ private slots:
         QCOMPARE(databaseFile.readAll(),original);
     }
 
+    void hiveThriftOwnedFixture_data() {
+        QTest::addColumn<QByteArray>("portVariable");
+        QTest::addColumn<bool>("spark");
+        QTest::addColumn<QString>("httpPath");
+        QTest::newRow("hive-binary") << QByteArray("NAVIDOG_TEST_HIVE_PORT") << false << QString{};
+        QTest::newRow("hive-http") << QByteArray("NAVIDOG_TEST_HIVE_HTTP_PORT") << false << QString("navidog/hive");
+        QTest::newRow("spark-binary") << QByteArray("NAVIDOG_TEST_SPARK_THRIFT_PORT") << true << QString{};
+    }
+
+    void hiveThriftOwnedFixture() {
+        QFETCH(QByteArray, portVariable);
+        QFETCH(bool, spark);
+        QFETCH(QString, httpPath);
+        const auto port = qEnvironmentVariableIntValue(portVariable);
+        const auto jar = qEnvironmentVariable("NAVIDOG_TEST_HIVE_JAR");
+        if (!port || jar.isEmpty()) QSKIP("需要项目自建 Thrift Server 和官方 Hive JDBC standalone JAR");
+        ConnectionProfile p;
+        p.driver = spark ? DatabaseKind::SparkSql : DatabaseKind::Hive;
+        p.host = "127.0.0.1";
+        p.port = port;
+        p.user = "navidog_fixture";
+        p.database = "default";
+        p.hiveHttpPath = httpPath;
+        p.jdbcDriverJar = jar;
+        p.tls = false;
+        const auto token = cancellation();
+        try {
+            const auto db = connectDatabase(p);
+            QCOMPARE(detectVersion(p.driver,db->serverVersion()),spark ? DatabaseVersion::Spark3_5 : DatabaseVersion::Hive4);
+            QCOMPARE(db->transactionState(),TransactionState::Unavailable);
+            const auto checked = [&](const QString &sql, QueryLimits limits=QueryLimits{}) {
+                try {
+                    const auto result = db->execute(sql,limits,token);
+                    if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+                    return result;
+                } catch (const std::exception &error) {
+                    throw std::runtime_error(sql.toStdString() + ": " + error.what());
+                }
+            };
+            auto current = checked("SELECT current_database()");
+            QCOMPARE(current.rows.value(0).value(0).toString(),QString("default"));
+            const auto schema = "navidog_owned_" + QUuid::createUuid().toString(QUuid::Id128).left(12);
+            checked("CREATE DATABASE " + schema);
+            QScopeGuard cleanup([&] {
+                try {
+                    if (db->healthy()) db->execute("DROP DATABASE IF EXISTS " + schema + " CASCADE",{},cancellation());
+                } catch (...) {}
+            });
+            applyQuerySchema(*db,p,schema,token);
+            current = checked("SELECT current_database()");
+            QCOMPARE(current.rows.value(0).value(0).toString(),schema);
+            checked("CREATE TABLE partitioned (id BIGINT, amount DECIMAL(20,6)) PARTITIONED BY (region STRING) STORED AS PARQUET");
+            checked("ALTER TABLE partitioned ADD PARTITION (region='fixture')");
+            checked("CREATE VIEW fixture_view AS SELECT id FROM partitioned");
+            if (spark) {
+                QCOMPARE(checked("SHOW CATALOGS").rows.value(0).value(0).toString(),QString("spark_catalog"));
+                checked("CREATE TEMPORARY VIEW fixture_temp AS SELECT 7 AS id");
+                QCOMPARE(checked("SELECT id FROM fixture_temp").rows.value(0).value(0).toLongLong(),7);
+                const auto second = connectDatabase(p);
+                QVERIFY_EXCEPTION_THROWN(second->execute("SELECT id FROM fixture_temp",{},token),std::runtime_error);
+            }
+            CatalogNode node;
+            const auto catalogs = loadCatalog(*db,p,node,token);
+            QVERIFY2(catalogs.error.isEmpty(),qPrintable(catalogs.error));
+            const auto found = std::find_if(catalogs.nodes.cbegin(),catalogs.nodes.cend(),[&](const auto &entry) {
+                return entry.kind == "schema" && entry.schema == schema;
+            });
+            QVERIFY(found != catalogs.nodes.cend());
+            node = *found;
+            node.kind = "tables";
+            const auto tables = loadCatalog(*db,p,node,token);
+            QVERIFY2(tables.error.isEmpty(),qPrintable(tables.error));
+            QCOMPARE(tables.nodes.size(),1);
+            QCOMPARE(tables.nodes.first().object,QString("partitioned"));
+            node.kind = "views";
+            const auto views = loadCatalog(*db,p,node,token);
+            QVERIFY2(views.error.isEmpty(),qPrintable(views.error));
+            QCOMPARE(views.nodes.size(),1);
+            QCOMPARE(views.nodes.first().object,QString("fixture_view"));
+            const auto &table = tables.nodes.first();
+            QVERIFY(checked(definitionSql(p,table)).rows.value(0).value(0).toString().contains("CREATE",Qt::CaseInsensitive));
+            QVERIFY(checked(previewSql(p,table)).rows.isEmpty());
+            const auto children = loadCatalog(*db,p,table,token);
+            QVERIFY2(children.error.isEmpty(),qPrintable(children.error));
+            QCOMPARE(children.nodes.size(),2);
+            const auto fields = loadCatalog(*db,p,children.nodes.first(),token);
+            QVERIFY2(fields.error.isEmpty(),qPrintable(fields.error));
+            QCOMPARE(fields.nodes.size(),3);
+            QCOMPARE(fields.nodes[1].detail,QString("decimal(20,6)"));
+            const auto partitions = loadCatalog(*db,p,children.nodes.last(),token);
+            QVERIFY2(partitions.error.isEmpty(),qPrintable(partitions.error));
+            QCOMPARE(partitions.nodes.size(),1);
+            QCOMPARE(partitions.nodes.first().name,QString("region=fixture"));
+            const auto values = db->executeBound("SELECT CAST(? AS DECIMAL(20,6)), ?, unhex('00ff')",
+                {QString("12345678901234.123456"),QString("测'试")},{},token);
+            QVERIFY2(values.error.isEmpty(),qPrintable(values.error));
+            QCOMPARE(values.rows[0][0].toString(),QString("12345678901234.123456"));
+            QCOMPARE(values.rows[0][1].toString(),QString("测'试"));
+            QCOMPARE(values.rows[0][2].toByteArray(),QByteArray::fromHex("00ff"));
+            const auto capped = checked("SELECT repeat('a',400)",{1,8192,32});
+            QVERIFY(capped.cellTruncated);
+            if (spark) {
+                const auto stop = cancellation();
+                std::jthread cancelQuery([stop] {
+                    QThread::msleep(200);
+                    stop->store(true);
+                });
+                const auto cancelled = db->execute("SELECT count(*) FROM range(0,1000000000) WHERE pmod(hash(id),7)=1",{},stop);
+                QVERIFY(cancelled.cancelled);
+                QCOMPARE(checked("SELECT 42").rows[0][0].toLongLong(),42);
+                auto wrongProfile = p;
+                wrongProfile.driver = DatabaseKind::Hive;
+                QVERIFY_EXCEPTION_THROWN(connectDatabase(wrongProfile),std::runtime_error);
+            }
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+    }
+
     void trinoOwnedIntegration_data() {
         QTest::addColumn<QString>("product");
         QTest::newRow("trino") << QString("TRINO");

@@ -5,7 +5,7 @@
 #include <optional>
 #include <utility>
 namespace navidog {
-enum class DatabaseKind { Unknown, SQLite, MySQL, PostgreSQL, Oracle, OceanBase, SQLServer, MariaDB, TiDB, OceanBaseOracle, Dameng, H2, Kingbase, UxDb, Redis, PolarDbMySql, PolarDbPostgres, GaussDb, Db2, DuckDb, ClickHouse, OpenGauss, MongoDb, Doris, StarRocks, CockroachDb, YugabyteDb, Firebird, RabbitMq, Etcd, EtcdV2, Trino, PrestoSql, Databend, Kafka, ZooKeeper, CnosDb, Access, Tdengine, Ignite2, Ignite3 };
+enum class DatabaseKind { Unknown, SQLite, MySQL, PostgreSQL, Oracle, OceanBase, SQLServer, MariaDB, TiDB, OceanBaseOracle, Dameng, H2, Kingbase, UxDb, Redis, PolarDbMySql, PolarDbPostgres, GaussDb, Db2, DuckDb, ClickHouse, OpenGauss, MongoDb, Doris, StarRocks, CockroachDb, YugabyteDb, Firebird, RabbitMq, Etcd, EtcdV2, Trino, PrestoSql, Databend, Kafka, ZooKeeper, CnosDb, Access, Tdengine, Ignite2, Ignite3, Hive, SparkSql };
 constexpr bool isMySqlFamily(DatabaseKind kind){return kind==DatabaseKind::MySQL || kind==DatabaseKind::OceanBase || kind==DatabaseKind::MariaDB || kind==DatabaseKind::TiDB || kind==DatabaseKind::PolarDbMySql;}
 constexpr bool isAnalyticalMySql(DatabaseKind kind) {
     return kind == DatabaseKind::Doris || kind == DatabaseKind::StarRocks;
@@ -48,11 +48,14 @@ constexpr bool usesJdbcCatalog(DatabaseKind kind) {
 constexpr bool isTrinoFamily(DatabaseKind kind) {
     return kind == DatabaseKind::Trino || kind == DatabaseKind::PrestoSql;
 }
+constexpr bool isHiveThrift(DatabaseKind kind) {
+    return kind == DatabaseKind::Hive || kind == DatabaseKind::SparkSql;
+}
 constexpr bool usesJdbcDriver(DatabaseKind kind) {
-    return usesJdbcCatalog(kind) || kind == DatabaseKind::Dameng || isTrinoFamily(kind) || kind == DatabaseKind::Access;
+    return usesJdbcCatalog(kind) || kind == DatabaseKind::Dameng || isTrinoFamily(kind) || isHiveThrift(kind) || kind == DatabaseKind::Access;
 }
 constexpr bool usesSchemaAtConnection(DatabaseKind kind) {
-    return usesOracleSql(kind) || kind == DatabaseKind::Dameng || usesJdbcCatalog(kind) || kind == DatabaseKind::Ignite3;
+    return usesOracleSql(kind) || kind == DatabaseKind::Dameng || usesJdbcCatalog(kind) || kind == DatabaseKind::Ignite3 || isHiveThrift(kind);
 }
 // Version families are stable identifiers. Exact patch/build stays in serverVersion.
 enum class DatabaseVersion {
@@ -66,7 +69,7 @@ enum class DatabaseVersion {
     TiDB6, TiDB7, TiDB8, TiDB9, OceanBase5, Dameng8, H2_2, Kingbase8, Kingbase9, UxDb2, Redis6, Redis7, Redis8,
     PolarMySql5, PolarMySql8, PolarPostgres11, PolarPostgres14, PolarPostgres15, PolarPostgres16, PolarPostgres17,
     GaussDb2, Db2_11, Db2_12, DuckDb1, DuckDb2, ClickHouse25, ClickHouse26, OpenGauss5, OpenGauss6, OpenGauss7,
-    MongoDb7, MongoDb8, Doris2, Doris3, Doris4, StarRocks3, StarRocks4, Cockroach24, Cockroach25, Cockroach26, Yugabyte2, YugabyteCalendar, MariaDB13, PostgreSQL19, Firebird5, RabbitMq4, Etcd3, Etcd2, TrinoModern, PrestoSql350, Databend1, CnosDb2, AccessMdb, AccessAccdb, Tdengine3, Ignite2_17, Ignite3_1
+    MongoDb7, MongoDb8, Doris2, Doris3, Doris4, StarRocks3, StarRocks4, Cockroach24, Cockroach25, Cockroach26, Yugabyte2, YugabyteCalendar, MariaDB13, PostgreSQL19, Firebird5, RabbitMq4, Etcd3, Etcd2, TrinoModern, PrestoSql350, Databend1, CnosDb2, AccessMdb, AccessAccdb, Tdengine3, Ignite2_17, Ignite3_1, Hive4, Spark3_5
 };
 enum class CredentialSource { Prompt, LocalDocker, Passwordless, SystemStore, LocalEncrypted };
 struct VersionInfo { DatabaseVersion version; DatabaseKind kind; const char* key; const char* name; };

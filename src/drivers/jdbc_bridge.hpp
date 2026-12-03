@@ -17,7 +17,10 @@ struct JdbcConnectionSpec {
     int connectTimeout;
     int readTimeout;
     bool isolatedProcess=false;
+    bool supportsTransactions=true;
     JdbcTransportVerification verification = JdbcTransportVerification::None;
+    QString expectedProduct;
+    int cancelGraceMs=3000;
 };
 
 bool bundledJdbcAvailable();

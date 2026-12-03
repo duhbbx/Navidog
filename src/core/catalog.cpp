@@ -107,6 +107,78 @@ CatalogResult loadAnalyticalCatalog(Database &db, const ConnectionProfile &p, co
   return out;
 }
 
+CatalogResult loadHiveCatalog(Database &db,const ConnectionProfile &p,const CatalogNode &parent,
+                              const Cancellation &cancel) {
+  CatalogResult out;
+  if (cancel->load()) { out.cancelled = true; return out; }
+  if (parent.kind == "schema") {
+    out.nodes << child(parent,"tables","表") << child(parent,"views","视图");
+    return out;
+  }
+  if (parent.kind == "view") {
+    out.nodes << child(parent,"columns","字段");
+    return out;
+  }
+
+  constexpr QueryLimits limits{2000,8*1024*1024,8192};
+  const auto name = analyticalObjectName(parent,p.driver);
+  QueryResult rows;
+  if (parent.kind == "connection")
+    rows = db.execute("SHOW DATABASES",limits,cancel);
+  else if (parent.kind == "tables" || parent.kind == "views")
+    rows = db.jdbcMetadata(JdbcMetadata::Tables,parent.schema,{},limits,cancel);
+  else if (parent.kind == "table" || parent.kind == "columns")
+    rows = db.execute("DESCRIBE " + name,limits,cancel);
+  else if (parent.kind == "hivePartitions")
+    rows = db.execute("SHOW PARTITIONS " + name,limits,cancel);
+  else
+    return out;
+
+  out.error = rows.error;
+  out.cancelled = rows.cancelled;
+  out.truncated = rows.truncated || rows.cellTruncated;
+  if (out.cancelled || !out.error.isEmpty()) return out;
+  if (parent.kind == "tables" || parent.kind == "views") {
+    const auto schema = rows.columns.indexOf("TABLE_SCHEM");
+    const auto table = rows.columns.indexOf("TABLE_NAME");
+    const auto type = rows.columns.indexOf("TABLE_TYPE");
+    if (schema < 0 || table < 0 || type < 0) {
+      out.error = "Thrift Server 返回的表目录缺少字段";
+      return out;
+    }
+    for (const auto &row : rows.rows) {
+      // Spark's JDBC catalog includes local temporary views with a null namespace.
+      if (row.value(schema).toString() != parent.schema) continue;
+      const auto nativeType = row.value(type).toString();
+      const auto view = nativeType.contains("VIEW",Qt::CaseInsensitive);
+      if (view == (parent.kind == "views"))
+        out.nodes << child(parent,view ? "view" : "table",row.value(table).toString(),true,nativeType);
+    }
+    return out;
+  }
+  if (parent.kind == "table") {
+    out.nodes << child(parent,"columns","字段");
+    const auto partitioned = std::any_of(rows.rows.cbegin(),rows.rows.cend(),[](const auto &row) {
+      return row.value(0).toString().trimmed() == "# Partition Information";
+    });
+    if (partitioned) out.nodes << child(parent,"hivePartitions","分区");
+    return out;
+  }
+  for (const auto &row : rows.rows) {
+    const auto value = row.value(0).toString().trimmed();
+    if (value.isEmpty()) continue;
+    if (parent.kind == "columns") {
+      if (value.startsWith('#')) break;
+      out.nodes << child(parent,"column",value,false,row.value(1).toString());
+    } else if (parent.kind == "connection") {
+      out.nodes << child(parent,"schema",value);
+    } else {
+      out.nodes << child(parent,"hivePartition",value,false);
+    }
+  }
+  return out;
+}
+
 CatalogResult loadIgniteCatalog(Database &db,const CatalogNode &parent,const Cancellation &cancel) {
   CatalogResult out;
   if (cancel->load()) { out.cancelled=true; return out; }
@@ -362,7 +434,7 @@ QString quoteIdentifier(QString name, navidog::DatabaseKind driver) {
     name.replace("]", "]]");
     return "[" + name + "]";
   }
-  auto q = (navidog::isMySqlFamily(driver) || isAnalyticalMySql(driver) || driver == DatabaseKind::ClickHouse || driver == DatabaseKind::Databend || driver == DatabaseKind::Tdengine) ? QString("`") : QString("\"");
+  auto q = (navidog::isMySqlFamily(driver) || isAnalyticalMySql(driver) || driver == DatabaseKind::ClickHouse || driver == DatabaseKind::Databend || driver == DatabaseKind::Tdengine || isHiveThrift(driver)) ? QString("`") : QString("\"");
   name.replace(q, q + q);
   return q + name + q;
 }
@@ -391,7 +463,7 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   if (p.driver == DatabaseKind::Redis)
     return "TYPE " + quoteRedisArgument(QByteArray::fromBase64(node.key.toLatin1()));
   auto name = qualified(p, node);
-  if (p.driver == DatabaseKind::Ignite2)
+  if (p.driver == DatabaseKind::Ignite2 || isHiveThrift(p.driver))
     return "SELECT * FROM " + name + " LIMIT 100";
   if (p.driver == DatabaseKind::Access)
     return "SELECT TOP 100 * FROM " + name;
@@ -405,6 +477,7 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
   if (p.driver == DatabaseKind::RabbitMq) return rabbitMqCommand(n);
   if (p.driver==DatabaseKind::CnosDb) return "DESCRIBE TABLE " + quoteIdentifier(n.object,p.driver);
   if (p.driver==DatabaseKind::Tdengine) return "SHOW CREATE TABLE "+analyticalObjectName(n,p.driver);
+  if (isHiveThrift(p.driver)) return "SHOW CREATE TABLE " + analyticalObjectName(n,p.driver);
   if (isTrinoFamily(p.driver) || p.driver == DatabaseKind::Databend)
     return QString(n.kind == "view" ? "SHOW CREATE VIEW " : "SHOW CREATE TABLE ") + analyticalObjectName(n,p.driver);
   if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerDefinitionSql(p,n);
@@ -509,6 +582,7 @@ CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
   if (p.driver == DatabaseKind::RabbitMq) return loadRabbitMqCatalog(db, n, cancel);
   if (isEtcd(p.driver)) return loadEtcdCatalog(db, p, n, cancel);
   if (p.driver == DatabaseKind::Kafka) return loadKafkaCatalog(db,n,cancel);
+  if (isHiveThrift(p.driver)) return loadHiveCatalog(db,p,n,cancel);
   if (p.driver == DatabaseKind::Ignite3) return loadIgniteCatalog(db,n,cancel);
   if (p.driver == DatabaseKind::Tdengine) return loadTdengineCatalog(db,p,n,cancel);
   if (p.driver == DatabaseKind::ZooKeeper) return loadZooKeeperCatalog(db,p,n,cancel);

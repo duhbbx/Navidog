@@ -4,6 +4,8 @@
 
 | 项目 | 连接路径 | 已验证范围 |
 | --- | --- | --- |
+| Apache Hive 4.0.1 | 官方 HiveServer2 JDBC standalone 4.0.1 | 自建 binary 和 HTTP 服务分别验证独立会话、Schema、表、视图、字段、真实分区、参数、精确 DECIMAL、二进制及单元格上限。Kerberos 主体可配置，真实 KDC 认证待验证。 [HiveServer2 JDBC](https://hive.apache.org/docs/latest/user/hiveserver2-clients/) |
+| Apache Spark 3.5.5 | Spark Thrift Server，复用 Hive JDBC 4.0.1 | 独立 Spark 实例验证 `spark_catalog`、Schema、表和分区、临时视图会话隔离、精确 DECIMAL、二进制及取消后复用。导航读取当前 Catalog 的 Schema。插件 Catalog 和 HTTP 服务模式待验证。 [Spark Thrift Server](https://spark.apache.org/docs/3.5.6/sql-distributed-sql-engine.html) |
 | Apache Ignite 2.17.0 | 官方 JDBC Thin 2.17.0 与独立 Java 25 会话 | 自建实例验证 schema、表、主键、DECIMAL、二进制及 Unicode 参数。TLS 和其他 2.x 版本待验收。 [Ignite 2 JDBC](https://ignite.apache.org/docs/ignite2/latest/SQL/JDBC/jdbc-driver) |
 | Apache Ignite 3.1.0 | 官方 C++ SDK 3.1.0 | 独立集群验证 schema、表、字段和主键、参数、分页、精确小数、二进制、时间字段、事务回滚与查询取消。直连 TLS 待验收。 [Ignite 3 安装与客户端](https://ignite.apache.org/docs/ignite3/latest/quick-start/getting-started-guide) |
 | TDengine 3.3.6.13 | 3.3.7.5 客户端包中的官方 libtaosws 0.2.1 | 验证 macOS arm64 正常连接、超级表、子表、普通表、标签、纳秒时间、无符号 BIGINT、NCHAR 和时间窗口。WSS 与等待首个响应期间的取消待验收。 [TDengine C/C++ 客户端](https://docs.tdengine.com/developer-guide/connectors-reference/cpp/) |
@@ -67,3 +69,5 @@
 
 - Ignite 2 使用 2.17.0 官方 JDBC Thin。安装托管 JAR 后，填写客户端监听主机、端口和初始 Schema。Java 模块兼容选项限于这个驱动的独立桥接进程。
 - 构建 Ignite 3 适配器时设置 `-DNAVIDOG_IGNITE3_ROOT=/path/to/sdk`。若 SDK 安装没有完整的头文件，可用 `-DNAVIDOG_IGNITE3_HEADERS=/path/to/ignite-3/modules/platforms/cpp` 指向匹配版本源码。SDK 路径下的 `share/licenses/ignite3` 可放入上游 LICENSE 和 NOTICE 供打包。
+
+- `navidog-jdbc hiveThriftOwnedFixture` 读取 `NAVIDOG_TEST_HIVE_JAR`、`NAVIDOG_TEST_HIVE_PORT`、`NAVIDOG_TEST_HIVE_HTTP_PORT` 和 `NAVIDOG_TEST_SPARK_THRIFT_PORT`。HTTP 测试配置路径为 `navidog/hive`，每次运行在环回测试服务中创建独立 Schema。
