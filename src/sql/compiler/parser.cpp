@@ -1205,14 +1205,20 @@ ExprId Parser::primary() {
     value.query=query;
     return node(std::move(value));
   }
-  if (nativeArray && at("ROW") && at("(",1)) {
+  const bool mariaDb = context_.dialect == Dialect::MariaDB;
+  if ((nativeArray || mariaDb) && at("ROW") && at("(",1)) {
     take();
     expect("(");
     std::vector<ExprId> fields;
     if (!eat(")")) {
-      do { fields.push_back(expression()); } while (eat(","));
+      do {
+        if (fields.size() >= context_.options.limits.columnsPerQuery)
+          fail("row constructor field count exceeds the list limit", DiagnosticCode::ResourceLimit);
+        fields.push_back(expression());
+      } while (eat(","));
       expect(")");
     }
+    if (mariaDb && fields.size() < 2) fail("MariaDB ROW requires at least two fields");
     return node({ExprKind::Row,{token.range.begin,previous().range.end},"ROW",{},std::move(fields)});
   }
   if (context_.dialect == Dialect::H2 && h2RowFunctionAhead())

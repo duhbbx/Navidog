@@ -221,6 +221,8 @@ struct RoutineCompletionSite {
   bool anchorCanBeRow = false;
   bool anchorLocalAllowed = false;
   bool anchorCursorAllowed = false;
+  bool mariaDbAnchorType = false;
+  TypeAnchor mariaDbAnchorReference = TypeAnchor::None;
   std::vector<std::string> keywords, conditionNames, preparedNames;
   std::vector<std::pair<std::string,bool>> labels; // Name and whether it names a loop.
 };

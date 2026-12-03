@@ -183,17 +183,20 @@ const char *distributionOptionName(DistributionOptionKind kind) {
   return "";
 }
 ProceduralRecordField findProceduralRecordField(std::shared_ptr<const TableDefinition> owner,
-    std::vector<std::string>::const_iterator first, std::vector<std::string>::const_iterator end) {
+    std::vector<std::string>::const_iterator first, std::vector<std::string>::const_iterator end,
+    bool caseInsensitive) {
   while (owner && first != end) {
     const auto &name = *first++;
     const auto field = std::find_if(owner->columns.begin(), owner->columns.end(),
-        [&](const auto &column) { return column.name == name; });
+        [&](const auto &column) {
+          return column.name == name || (caseInsensitive && asciiUpper(column.name) == asciiUpper(name));
+        });
     if (field == owner->columns.end()) {
       const bool complete = owner->complete;
       return {std::move(owner), {}, nullptr, complete};
     }
     if (owner->nestedRecords) {
-      const auto child = owner->nestedRecords->find(name);
+      const auto child = owner->nestedRecords->find(field->name);
       if (child != owner->nestedRecords->end()) {
         if (first == end) return {owner, child->second, &*field, false, true};
         owner = child->second;

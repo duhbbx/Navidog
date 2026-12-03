@@ -3901,6 +3901,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
         out << ']';
       }
       if (m.selectInto->recordTarget) out << ",\"recordTarget\":true";
+      if (m.selectInto->mariaDbRecordFieldWidth) out << ",\"mariaDbRecordFieldWidth\":true";
       out << '}';
     }
     out << '}';

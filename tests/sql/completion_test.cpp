@@ -137,6 +137,26 @@ int main() {
       constexpr auto maria = Dialect::MariaDB;
       MemoryCatalog catalog;
       catalog.objects.push_back({CatalogObjectKind::Sequence, "app", "", "invoice_seq"});
+      catalog.tables.push_back({"app", "", "anchor_items",
+        {{"amount", ValueType::Decimal}, {"title", ValueType::String}}, true, true});
+      expect(complete(maria, "CREATE PROCEDURE p() BEGIN DECLARE r ROW TY|; END;"),
+             "TYPE OF", CompletionKind::Keyword);
+      expect(complete(maria, "CREATE PROCEDURE p() BEGIN DECLARE r RO|; END;"),
+             "ROW TYPE OF", CompletionKind::Keyword);
+      expect(complete(maria, "CREATE PROCEDURE p() BEGIN DECLARE r ROW TYPE OF anc|; END;", &catalog, ""),
+             "anchor_items", CompletionKind::Table);
+      expect(complete(maria, "CREATE PROCEDURE p() BEGIN DECLARE v TYPE OF anchor_items.am|; END;", &catalog, ""),
+             "amount", CompletionKind::Column);
+      expect(complete(maria, "CREATE PROCEDURE p(seed INT) BEGIN DECLARE v TYPE OF se|; END;"),
+             "seed", CompletionKind::Variable);
+      expect(complete(maria, "CREATE PROCEDURE p() BEGIN DECLARE rec ROW TYPE OF anchor_items; SELECT REC.ti|; END;", &catalog, ""),
+             "title", CompletionKind::Column);
+      expect(complete(maria, "CREATE PROCEDURE p() BEGIN DECLARE rec ROW TYPE OF anchor_items; SET rec.am| = 1; END;", &catalog, ""),
+             "amount", CompletionKind::Column);
+      expect(complete(maria, "CREATE PROCEDURE p() BEGIN DECLARE cur CURSOR FOR SELECT 7 AS label; BEGIN DECLARE r ROW TYPE OF cu|; END; END;"),
+             "cur", CompletionKind::Cursor);
+      expect(complete(maria, "CREATE PROCEDURE p() BEGIN DECLARE cur CURSOR FOR SELECT 7 AS label; BEGIN DECLARE r ROW TYPE OF cur; SELECT r.la|; END; END;"),
+             "label", CompletionKind::Column);
       expect(complete(maria, "SELECT PREV|", &catalog), "PREVIOUS VALUE FOR", CompletionKind::Keyword);
       expect(complete(maria, "SELECT NEXT VA|", &catalog), "VALUE FOR", CompletionKind::Keyword);
       expect(complete(maria, "SELECT NEXT VALUE F|", &catalog), "FOR", CompletionKind::Keyword);

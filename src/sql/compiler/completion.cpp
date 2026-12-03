@@ -1537,7 +1537,7 @@ class Completer {
       routine = compileRoutineForCompletion(dialect, std::move(patched), options.language,
                                             catalog, names, result.replacement.begin,
                                             &routineSite, &probe);
-      if (routine.ast.mysqlEvent && routine.ast.name.size() == 2) {
+      if ((routine.ast.mysqlEvent || dialect == Dialect::MariaDB) && routine.ast.name.size() == 2) {
         if (names.database != routine.ast.name.front()) names.routines.clear();
         names.database = routine.ast.name.front();
         names.schema.clear();
@@ -6401,6 +6401,29 @@ class Completer {
     return true;
   }
   bool anchoredDeclarationGrammar() {
+    if (routineSite.mariaDbAnchorType) {
+      expect = Expect::Type;
+      if (qualifier.empty() && !quotedPrefix && !parameterPrefix)
+        for (const auto *syntax : {"TYPE OF", "ROW TYPE OF"})
+          add(syntax, syntax, "anchored declaration", CompletionKind::Keyword, 148);
+      return true;
+    }
+    if (routineSite.mariaDbAnchorReference != TypeAnchor::None) {
+      expect = Expect::FixedKeywords;
+      punctuationCompletion = true;
+      if (parameterPrefix) return true;
+      if (qualifier.size() <= 1) relations();
+      if (routineSite.mariaDbAnchorReference == TypeAnchor::Type && catalog && !qualifier.empty()) {
+        if (const auto table = catalog->findTable(names, qualifier))
+          for (const auto &field : table->columns) {
+            stop();
+            add(field.name, spelling(field.name, quotedPrefix), "column type reference", CompletionKind::Column, 150);
+          }
+      }
+      if (routineSite.anchorLocalAllowed && qualifier.empty()) variables();
+      if (routineSite.anchorCursorAllowed && qualifier.empty()) cursorNames(false);
+      return true;
+    }
     if (routineSite.anchorSuffix) {
       expect = Expect::FixedKeywords;
       if (routineSite.anchorCanBeColumn) keywordChoices.push_back("TYPE");
@@ -7015,7 +7038,8 @@ class Completer {
       return;
     }
     if (nameSite.columnVisibility && !quotedPrefix && !parameterPrefix && qualifier.empty()) {
-      add("VISIBLE", "VISIBLE", "include the column in wildcard projections", CompletionKind::Keyword, 150);
+      if (dialect != Dialect::MariaDB)
+        add("VISIBLE", "VISIBLE", "include the column in wildcard projections", CompletionKind::Keyword, 150);
       add("INVISIBLE", "INVISIBLE", "require an explicit reference to the column", CompletionKind::Keyword, 150);
     }
     if (nameSite.trimDirection || nameSite.trimFrom || nameSite.trimOperand) {
@@ -8752,7 +8776,9 @@ class Completer {
         if (!routineSymbolVisible(symbol, cursor)) continue;
         const bool labeled = qualifier.size() >= 2 && symbol.name == qualifier[1] &&
             routineSymbolLabel(routine.ast, symbol) == qualifier.front();
-        const std::size_t base = labeled ? 2 : symbol.name == qualifier.front() ? 1 : 0;
+        const bool sameName = dialect == Dialect::MariaDB ? fold(symbol.name) == fold(qualifier.front()) :
+                                                          symbol.name == qualifier.front();
+        const std::size_t base = labeled ? 2 : sameName ? 1 : 0;
         if (!base || (base < qualifier.size() && dialect != Dialect::Oracle && !postgresTarget)) continue;
         if ((expect == Expect::VariableTarget || expect == Expect::Statement) &&
             !routineSymbolWritable(dialect, symbol)) return;
@@ -8872,8 +8898,11 @@ class Completer {
                 : symbol.kind == SymbolKind::LoopIndex ? "numeric FOR index"
                 : symbol.kind == SymbolKind::ExceptionStatus ? "PL/pgSQL exception status"
                 : "local variable";
-        if (symbol.type.anchor != TypeAnchor::None)
-          detail += symbol.type.anchor == TypeAnchor::RowType ? " · %ROWTYPE" : " · %TYPE";
+        if (symbol.type.anchor != TypeAnchor::None) {
+          const bool row = symbol.type.anchor == TypeAnchor::RowType;
+          detail += dialect == Dialect::MariaDB ? (row ? " · ROW TYPE OF" : " · TYPE OF") :
+                                                 (row ? " · %ROWTYPE" : " · %TYPE");
+        }
         else if (const auto type = generateTypeSql(symbol.type, dialect); type.ok() && !type.sql.empty())
           detail += " · " + type.sql;
         if (expect == Expect::Statement && mysql(dialect)) {

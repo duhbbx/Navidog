@@ -3614,7 +3614,8 @@ std::optional<Diagnostic> applyTableAlterations(
       table.name = *action.newName;
     }
   }
-  if ((dialect == Dialect::Oracle || dialect == Dialect::MySQL) && table.complete && !ddl.actions.empty() &&
+  if ((dialect == Dialect::Oracle || dialect == Dialect::MySQL || dialect == Dialect::MariaDB) &&
+      table.complete && !ddl.actions.empty() &&
       !table.columns.empty() && std::all_of(table.columns.begin(), table.columns.end(),
                                           [](const auto &column) { return column.hidden; }))
     return Diagnostic{DiagnosticCode::InvalidQueryShape, ddl.actions.back().origin,

@@ -1706,7 +1706,9 @@ class Printer {
       }
       case ExprKind::Row:
         if (e.value=="ROW") {
-          if (!pg() && (dialect != Dialect::H2 || program.sourceDialect != dialect))
+          const bool nativeRow = (dialect == Dialect::H2 || dialect == Dialect::MariaDB) &&
+                                 program.sourceDialect == dialect;
+          if (!pg() && !nativeRow)
             fail("explicit row constructor requires compatible target row semantics");
           put("ROW");
         }
@@ -3845,7 +3847,9 @@ class Printer {
           fail("unbound SELECT INTO target in routine generation", DiagnosticCode::InvalidQueryShape);
         identifier(options.localNames[id].name);
         if (field != assignment.fields.end() && field->target == index) {
-          if ((!oracle() && !pg()) || field->path.empty())
+          const bool mariaDbField = dialect == Dialect::MariaDB && program.sourceDialect == dialect &&
+                                    field->path.size() == 1;
+          if ((!oracle() && !pg() && !mariaDbField) || field->path.empty())
             fail("invalid SELECT INTO record field for target", DiagnosticCode::InvalidQueryShape);
           for (const auto &member : field->path) {
             put(".");
@@ -4568,10 +4572,13 @@ public:
                         q.kind != StatementKind::Select || q.setOperation || !q.from))
       fail("Oracle hierarchical clauses require a native SELECT query block", DiagnosticCode::InvalidQueryShape);
     active.push_back(id);
+    const bool mariaDbRecordFieldWidth = q.selectInto && q.selectInto->mariaDbRecordFieldWidth &&
+        dialect == Dialect::MariaDB && program.sourceDialect == dialect &&
+        q.selectInto->fields.size() == 1 && q.selectInto->fields.front().target == 0;
     if (q.selectInto && (q.kind != StatementKind::Select || q.setOperation || q.valuesQuery ||
         q.tableQuery != TableQuerySyntax::None || q.selectInto->targets.empty() ||
-        (q.selectInto->recordTarget ? q.selectInto->targets.size() != 1
-                                    : q.selectInto->targets.size() != q.projections.size()) ||
+        (q.selectInto->recordTarget || mariaDbRecordFieldWidth ? q.selectInto->targets.size() != 1
+                                                               : q.selectInto->targets.size() != q.projections.size()) ||
         (pg() && q.selectInto->mode == SelectIntoMode::SingleRowOrUnchanged) ||
         (oracle() && q.selectInto->mode != SelectIntoMode::ExactlyOne) ||
         (mysql() && q.selectInto->mode != SelectIntoMode::SingleRowOrUnchanged) ||

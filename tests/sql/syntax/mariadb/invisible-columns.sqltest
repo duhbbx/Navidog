@@ -1,0 +1,41 @@
+case default-and-explicit-read valid <<SQL
+CREATE TABLE records (a INT, b INT NOT NULL DEFAULT 9 INVISIBLE, c INT);
+INSERT INTO records VALUES (1, 3);
+SELECT b FROM records;
+SQL
+
+case invisible-skipped-by-star semantic-error UnknownColumn <<SQL
+CREATE TABLE records (a INT, b INT INVISIBLE);
+SELECT b FROM (SELECT records.* FROM records) r;
+SQL
+
+case missing-invisible-default semantic-error InvalidQueryShape <<SQL
+CREATE TABLE records (a INT, b INT INVISIBLE NOT NULL);
+SQL
+
+case invisible-primary-requires-value semantic-error InvalidQueryShape <<SQL
+CREATE TABLE records (a INT, b INT INVISIBLE, PRIMARY KEY(b));
+SQL
+
+case automatic-value-for-hidden-key valid <<SQL
+CREATE TABLE records (a INT, b INT AUTO_INCREMENT PRIMARY KEY INVISIBLE);
+SQL
+
+case modify-column-restores-visibility valid <<SQL
+CREATE TABLE records (a INT, b INT INVISIBLE);
+ALTER TABLE records MODIFY COLUMN b INT;
+SELECT b FROM (SELECT * FROM records) r;
+SQL
+
+case cannot-hide-final-visible-field semantic-error InvalidQueryShape <<SQL
+CREATE TABLE records (a INT, b INT INVISIBLE);
+ALTER TABLE records MODIFY COLUMN a INT INVISIBLE;
+SQL
+
+case explicit-visible-is-unsupported syntax-error ExpectedToken <<SQL
+CREATE TABLE records (a INT, b INT VISIBLE);
+SQL
+
+case mysql-alter-visibility-syntax-is-unsupported syntax-error ExpectedToken <<SQL
+ALTER TABLE records ALTER COLUMN b SET INVISIBLE;
+SQL

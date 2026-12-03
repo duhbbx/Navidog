@@ -118,6 +118,9 @@ constexpr auto featureTable = [] {
   registerFeatures({D::MariaDB}, {
     {F::MariaDbSequences, mariaDbVersion<10, 3>},
     {F::MariaDbTypedSequences, mariaDbVersion<11, 5>},
+    {F::MariaDbAnchoredTypes, mariaDbVersion<10, 3>},
+    {F::MariaDbAnchoredResult, mariaDbVersion<11, 7>},
+    {F::InvisibleColumns, mariaDbVersion<10, 3>},
     {F::StandardTrim},
     {F::RoutineSqlBody},
     {F::MySqlSpecialIndex},

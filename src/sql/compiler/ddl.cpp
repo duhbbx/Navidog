@@ -621,12 +621,15 @@ Parser::constraintSpec(std::optional<NamePart> column) {
 }
 ColumnVisibility Parser::columnVisibility() {
   const auto status = featureStatus(context_.dialect, context_.options, SqlFeature::InvisibleColumns);
+  const bool mariaDb = context_.dialect == Dialect::MariaDB;
   if (status == FeatureStatus::Unavailable)
     fail("column visibility is unavailable in this dialect", DiagnosticCode::UnsupportedSyntax);
   if (status == FeatureStatus::RequiresNewerVersion)
-    fail(context_.dialect == Dialect::Oracle ? "invisible columns require Oracle 12c or later"
-                                           : "invisible columns require MySQL 8.0.23 or later",
+    fail(context_.dialect == Dialect::Oracle ? "invisible columns require Oracle 12c or later" :
+         mariaDb ? "invisible columns require MariaDB 10.3 or later" : "invisible columns require MySQL 8.0.23 or later",
          DiagnosticCode::UnsupportedVersion);
+  if (mariaDb && at("VISIBLE"))
+    fail("MariaDB makes a column visible by omitting INVISIBLE from its definition");
   const auto &written = take();
   return {asciiUpper(written.value) == "VISIBLE", written.range};
 }
@@ -2135,10 +2138,11 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
         if (eat("USING"))
           action.value = expression();
       } else if (eat("SET")) {
-        if (g.mysql && completionNameAhead() &&
+        const bool setVisibility = g.mysql && context_.dialect != Dialect::MariaDB;
+        if (setVisibility && completionNameAhead() &&
             featureStatus(context_.dialect, context_.options, SqlFeature::InvisibleColumns) == FeatureStatus::Available)
           nameCompletionProbe_->columnVisibility = true;
-        if (g.mysql && (at("VISIBLE") || at("INVISIBLE"))) {
+        if (setVisibility && (at("VISIBLE") || at("INVISIBLE"))) {
           action.kind = AlterKind::SetColumnVisibility;
           action.columnVisibility = columnVisibility();
         } else if (eat("DEFAULT")) {

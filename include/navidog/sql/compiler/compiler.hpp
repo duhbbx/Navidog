@@ -844,6 +844,7 @@ struct SelectIntoAssignment {
     SourceRange origin;
   };
   std::vector<Field> fields = {};
+  bool mariaDbRecordFieldWidth = false; // MariaDB 13.0 checks the parent row width for a sole field destination.
 };
 enum class CteMaterialization { Default, Materialized, NotMaterialized };
 enum class CteSearchOrder { DepthFirst, BreadthFirst };
@@ -3252,7 +3253,8 @@ struct ProceduralRecordField {
   bool missing = false, record = false;
 };
 ProceduralRecordField findProceduralRecordField(std::shared_ptr<const TableDefinition>,
-    std::vector<std::string>::const_iterator, std::vector<std::string>::const_iterator);
+    std::vector<std::string>::const_iterator, std::vector<std::string>::const_iterator,
+    bool caseInsensitive = false);
 ValueType typeCategory(const std::vector<std::string> &,Dialect);
 struct ExternalSymbol {
   std::vector<std::string> name;

@@ -193,6 +193,70 @@ void sqlServerXmlMutations() {
         formattedRoutine.sql.find("@doc.modify(") != std::string::npos &&
         checkSqlScript(dialect, formattedRoutine.sql).ok());
 }
+void mariaDbRoutineAnchors() {
+  constexpr auto dialect = Dialect::MariaDB;
+  MemoryCatalog catalog;
+  TableDefinition table{"warehouse", "", "ledger",
+                        {{"Amount", ValueType::Decimal, std::make_shared<const SqlType>(
+                             *catalogTypeFromText(dialect, "decimal(9,3)"))},
+                         {"internal", ValueType::Integer, std::make_shared<const SqlType>(
+                             *catalogTypeFromText(dialect, "smallint unsigned"))}}, true, true};
+  table.columns.back().hidden = true;
+  catalog.tables.push_back(table);
+  table.database = "app";
+  table.columns.front().sqlType = std::make_shared<const SqlType>(*catalogTypeFromText(dialect, "decimal(20,7)"));
+  catalog.tables.push_back(table);
+  const NameResolutionContext names{"app", "", dialect};
+  const std::string source = "CREATE PROCEDURE warehouse.inspect_ledger() BEGIN "
+      "DECLARE rec ROW TYPE OF ledger; DECLARE price TYPE OF ledger.amount; "
+      "SELECT Amount, internal INTO rec FROM ledger; SET rec.AMOUNT=7.500; "
+      "SELECT price, REC.amount, rec.internal; END;";
+  const auto parsed = compileRoutine(dialect, source, {}, &catalog, names);
+  if (!parsed.ok()) throw std::runtime_error(parsed.diagnostics.front().message);
+  CHECK(parsed.runtimeDiagnostics.empty());
+  const auto record = parsed.records.at(1);
+  CHECK(record && record->database == "warehouse" && record->columns.size() == 2 && record->columns.back().hidden);
+  const auto select = std::find_if(parsed.model.nodes.begin(), parsed.model.nodes.end(), [](const auto &node) {
+    return !node.code.empty() && node.code.front().projections.size() == 3;
+  });
+  CHECK(select != parsed.model.nodes.end());
+  const auto &query = select->code.front();
+  const auto type = [&](std::size_t ordinal) -> const SqlType & {
+    return select->code.types.get(query.expressions.at(query.projections.at(ordinal).expression).sqlType);
+  };
+  CHECK(type(0).precision == 9 && type(0).scale == 3 && type(1).precision == 9 && type(1).scale == 3);
+  CHECK(type(2).bits == 16 && type(2).unsignedInteger == true);
+  CHECK(dumpRoutineModel(parsed).find("\"typeAnchor\":\"ROW TYPE OF\"") != std::string::npos);
+  const std::string star = "CREATE PROCEDURE warehouse.all_ledger() BEGIN "
+      "DECLARE rec ROW TYPE OF ledger; SELECT * INTO rec FROM ledger; END;";
+  const auto width = compileRoutine(dialect, star, {}, &catalog, names);
+  CHECK(width.ok() && width.runtimeDiagnostics.size() == 1 &&
+        width.runtimeDiagnostics.front().message.find("output width") != std::string::npos);
+  const auto converted = convertSql(dialect, dialect, source);
+  CHECK(converted.ok() && converted.sql.find("ROW TYPE OF ") != std::string::npos);
+  CHECK(checkSqlScript(dialect, converted.sql, {}, &catalog, names).ok());
+  CHECK(!convertSql(dialect, Dialect::MySQL, source).ok());
+  const std::string oneField = "CREATE PROCEDURE warehouse.read_field() BEGIN "
+      "DECLARE rec ROW TYPE OF ledger; SELECT 7 INTO rec.Amount; END;";
+  const std::string twoFields = "CREATE PROCEDURE warehouse.read_field() BEGIN "
+      "DECLARE rec ROW TYPE OF ledger; SELECT 7, 9 INTO rec.Amount; END;";
+  LanguageOptions versions;
+  versions.mariaDbVersion = {11, 4};
+  CHECK(!compileRoutine(dialect, oneField, versions, &catalog, names).ok());
+  versions.mariaDbVersion = {12, 3};
+  CHECK(compileRoutine(dialect, oneField, versions, &catalog, names).ok());
+  ConversionOptions versioned;
+  versioned.language = versions;
+  versioned.targetLanguage = versions;
+  const auto nativeOne = convertSql(dialect, dialect, oneField, versioned);
+  CHECK(nativeOne.ok() && checkSqlScript(dialect, nativeOne.sql, versions, &catalog, names).ok());
+  versions.mariaDbVersion = {13, 0};
+  CHECK(!compileRoutine(dialect, oneField, versions, &catalog, names).runtimeDiagnostics.empty());
+  CHECK(compileRoutine(dialect, twoFields, versions, &catalog, names).ok());
+  versioned.language = versions;
+  versioned.targetLanguage = versions;
+  CHECK(convertSql(dialect, dialect, twoFields, versioned).ok());
+}
 void mariaDbSequenceValues() {
   constexpr auto dialect = Dialect::MariaDB;
   const std::string source = "SELECT NEXT VALUE FOR app.invoice_seq, PREVIOUS VALUE FOR app.invoice_seq, "
@@ -8742,6 +8806,7 @@ int main() {
       {"SQL Server XML mutations preserve the writable target and DML literal", sqlServerXmlMutations},
       {"MariaDB sequence expressions retain names, result types and evaluation order", mariaDbSequenceValues},
       {"MariaDB sequence DDL preserves typed bounds, storage and restart", mariaDbSequenceDdl},
+      {"MariaDB anchored routine types keep native record scope and invisible fields", mariaDbRoutineAnchors},
       {"MariaDB sequence storage facts follow declaration scope and conditional DDL", mariaDbSequenceContextTypes},
       {"visible columns follow each dialect's ordering rules", invisibleColumnOrdinals},
       {"Db2 frontend preserves native identifiers and read semantics", db2Frontend},

@@ -132,6 +132,12 @@ class RoutineEmitter {
                    const std::vector<std::string> &sourceFields = {}) {
     if (mssql() && t.name == std::vector<std::string>{"CURSOR"}) return "CURSOR";
     if (t.anchor != TypeAnchor::None) {
+      if (ast().dialect == Dialect::MariaDB || target == Dialect::MariaDB) {
+        if (ast().dialect != target)
+          fail(t.origin, "MariaDB anchored types require their native lookup scope and row shape");
+        const auto prefix = t.anchor == TypeAnchor::RowType ? "ROW TYPE OF " : "TYPE OF ";
+        return prefix + (source ? variable(source) : qualified(t.name));
+      }
       std::string result = source ? variable(source, t.name.size() > 1 + sourceFields.size())
                                   : qualified(t.name);
       for (const auto &member : sourceFields) result += "." + quote(member);

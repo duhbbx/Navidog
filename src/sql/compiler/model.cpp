@@ -1168,9 +1168,16 @@ public:
             out.localRecord = record->recordDefinition;
             const auto *definition = out.localRecord.get();
             const ColumnDefinition *column = nullptr;
-            if (definition && out.kind != ExprKind::Star)
+            if (definition && out.kind != ExprKind::Star) {
+              const bool mariaDb = c.dialect == Dialect::MariaDB;
+              const auto expected = mariaDb ? asciiUpper(field) : field;
               for (const auto &candidate : definition->columns)
-                if (candidate.name == field) { column = &candidate; break; }
+                if (mariaDb ? asciiUpper(candidate.name) == expected : candidate.name == expected) {
+                  column = &candidate;
+                  break;
+                }
+              if (column && c.dialect == Dialect::MariaDB) out.name.back() = column->name;
+            }
             if (column || out.kind == ExprKind::Star || !definition || !definition->complete) {
               out.localSymbol = record->symbol;
               out.localRecordMember = true;
@@ -3017,6 +3024,10 @@ public:
     for (auto &p : m.projections) {
       bind(m, p.expression, visible, false, ctes, outer, pendingQueries,
            visibleShape);
+      if (c.dialect == Dialect::MariaDB && m.context.environment == SemanticEnvironment::Sql &&
+          m.expressions.at(p.expression).kind == ExprKind::Row)
+        c.report(DiagnosticCode::InvalidQueryShape, m.expressions.at(p.expression).origin,
+                 "a MariaDB SELECT output requires a scalar value at each position");
       bindCompositeProjection(m, p);
       for (const auto &replacement : p.replacements)
         bind(m, replacement.expression, visible, false, ctes, outer, pendingQueries, visibleShape);
@@ -3660,6 +3671,27 @@ public:
       for (const auto &opt : ddl.sequenceOptions)
         bindDdl(opt.second, false);
       validatePostgresConstraints(c, m, catalog);
+      if (c.dialect == Dialect::MariaDB && ddl.object == ObjectKind::Table) {
+        std::unordered_set<std::string> primaryColumns;
+        for (const auto &key : ddl.constraints)
+          if (key.kind == ConstraintKind::PrimaryKey)
+            for (const auto &name : key.columns) primaryColumns.insert(asciiUpper(name));
+        const auto verify = [&](const auto &column) {
+          if (!column.visibility || column.visibility->visible || column.generated ||
+              column.identity != IdentityKind::None ||
+              (column.type.name.size() == 1 && asciiUpper(column.type.name.front()) == "SERIAL")) return;
+          const bool notNull = column.nullable == false ||
+              primaryColumns.count(asciiUpper(column.name)) ||
+              std::any_of(column.constraints.begin(), column.constraints.end(),
+                          [](const auto &key) { return key.kind == ConstraintKind::PrimaryKey; });
+          if (notNull && (!column.defaultValue || m.expressions.at(column.defaultValue).kind == ExprKind::Null))
+            c.report(DiagnosticCode::InvalidQueryShape, column.visibility->origin,
+                     "a non-null MariaDB invisible column requires a non-NULL default or automatic value");
+        };
+        for (const auto &column : ddl.definitions) verify(column);
+        for (const auto &action : ddl.actions)
+          if (action.column) verify(*action.column);
+      }
       if ((s.kind == StatementKind::Create || s.kind == StatementKind::DeclareTableVariable) &&
           ddl.object == ObjectKind::Table && !ddl.definitions.empty()) {
         if (std::all_of(ddl.definitions.begin(), ddl.definitions.end(), [](const auto &column) {
