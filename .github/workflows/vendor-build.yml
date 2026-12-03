@@ -8,6 +8,10 @@ on:
         type: choice
         required: true
         options: [uos, kylin, harmonyos, harmonyos-cli]
+      release:
+        description: Prepare versioned assets for GitHub Release (GUI HAP requires signing)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -20,17 +24,23 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Create fresh output directories
+        run: |
+          output="$(mktemp -d "$RUNNER_TEMP/navidog-vendor.XXXXXX")"
+          echo "NAVIDOG_BUILD_DIR=$output/build" >> "$GITHUB_ENV"
+          echo "NAVIDOG_PACKAGE_DIR=$output/packages" >> "$GITHUB_ENV"
       - name: Build and test desktop application
         env:
           TARGET: ${{ inputs.target }}
+          NAVIDOG_RELEASE_BUILD: ${{ inputs.release }}
         run: ./scripts/build-linux.sh "$TARGET"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: Navidog-${{ inputs.target }}-${{ runner.arch }}
+          name: Navidog-${{ inputs.release && 'vendor-' || '' }}${{ inputs.target }}-${{ runner.arch }}
           path: |
-            dist/${{ inputs.target }}/*.tar.gz
-            dist/${{ inputs.target }}/*.deb
-            dist/${{ inputs.target }}/*.rpm
+            ${{ env.NAVIDOG_PACKAGE_DIR }}/*.tar.gz
+            ${{ env.NAVIDOG_PACKAGE_DIR }}/*.deb
+            ${{ env.NAVIDOG_PACKAGE_DIR }}/*.rpm
           if-no-files-found: error
 
   harmonyos:
@@ -40,14 +50,25 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - if: inputs.target == 'harmonyos'
-        run: ./scripts/build-harmonyos.sh --gui
-      - if: inputs.target == 'harmonyos-cli'
-        run: ./scripts/build-harmonyos.sh arm64-v8a
+      - name: Create fresh output directories
+        run: |
+          output="$(mktemp -d "$RUNNER_TEMP/navidog-vendor.XXXXXX")"
+          echo "NAVIDOG_BUILD_DIR=$output/build" >> "$GITHUB_ENV"
+          echo "NAVIDOG_PACKAGE_DIR=$output/packages" >> "$GITHUB_ENV"
+      - name: Build HarmonyOS package
+        env:
+          TARGET: ${{ inputs.target }}
+          NAVIDOG_RELEASE_BUILD: ${{ inputs.release }}
+        run: |
+          if [[ "$TARGET" == harmonyos ]]; then
+            ./scripts/build-harmonyos.sh --gui
+          else
+            ./scripts/build-harmonyos.sh arm64-v8a
+          fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: Navidog-${{ inputs.target }}-arm64-v8a
+          name: Navidog-${{ inputs.release && 'vendor-' || '' }}${{ inputs.target }}-arm64-v8a
           path: |
-            dist/harmonyos/*.hap
-            dist/harmonyos/*.tar.gz
+            ${{ env.NAVIDOG_PACKAGE_DIR }}/*.hap
+            ${{ env.NAVIDOG_PACKAGE_DIR }}/*.tar.gz
           if-no-files-found: error
