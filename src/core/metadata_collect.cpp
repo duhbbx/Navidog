@@ -7,8 +7,10 @@
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include "navidog/query_context.hpp"
 #include "metadata_relation_proofs.hpp"
+#include "postgres_type_metadata.hpp"
 #include <QCryptographicHash>
 #include <QElapsedTimer>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QMap>
@@ -37,11 +39,86 @@ QString stableKey(const QString &kind, const QString &schema,
           .toHex());
 }
 } // namespace
+void metadata_detail::appendPostgresTypeMetadata(
+    MetadataSnapshot &snapshot, const QString &schema,
+    const std::function<QueryResult(const QString &, int)> &read) {
+  if (snapshot.objects.size() >= 20000) return;
+  ConnectionProfile profile;
+  profile.driver = snapshot.driver;
+  const QString scope = schema.isEmpty() ? QString{} : " AND n.nspname=" + literal(schema, profile);
+  // Select both names and all their members in one catalog snapshot. A
+  // composite backing a table is already represented by the table catalog.
+  const auto rows = read(
+      "WITH visible AS (SELECT t.oid,t.typname,n.nspname,t.typtype,t.typrelid "
+      "FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON n.oid=t.typnamespace "
+      "LEFT JOIN pg_catalog.pg_class c ON c.oid=t.typrelid "
+      "WHERE (t.typtype='e' OR (t.typtype='c' AND c.relkind='c')) "
+      "AND n.nspname NOT IN ('pg_catalog','information_schema') "
+      "AND n.nspname !~ '^pg_(temp_|toast)' "
+      "AND pg_catalog.has_schema_privilege(n.oid,'USAGE') "
+      "AND pg_catalog.has_type_privilege(t.oid,'USAGE')" + scope +
+      ") SELECT v.nspname,v.typname,v.oid::text,v.typtype::text,COALESCE(a.attnum,0)::bigint,"
+      "a.attname::text," + metadata_detail::postgresAttributeTypeSql +
+      " FROM visible v LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid=v.typrelid "
+      "AND a.attnum>0 AND NOT a.attisdropped "
+      "LEFT JOIN pg_catalog.pg_type t ON t.oid=a.atttypid "
+      "LEFT JOIN pg_catalog.pg_namespace tn ON tn.oid=t.typnamespace WHERE v.typtype='c' "
+      "UNION ALL SELECT nspname,typname,v.oid::text,typtype::text,"
+      "CASE WHEN e.oid IS NULL THEN 0 ELSE row_number() OVER (PARTITION BY v.oid ORDER BY e.enumsortorder) END,"
+      "e.enumlabel::text,NULL FROM visible v LEFT JOIN pg_catalog.pg_enum e ON e.enumtypid=v.oid "
+      "WHERE typtype='e' ORDER BY 1,2,3,5 LIMIT 8193", 8192);
+  if (rows.cancelled || !rows.error.isEmpty())
+    throw std::runtime_error("PostgreSQL type metadata query failed");
+  if (rows.truncated || rows.cellTruncated || rows.cachedBytes > 2 * 1024 * 1024) {
+    if (snapshot.objectWarning.isEmpty()) snapshot.objectWarning = "复合类型和枚举已达到读取上限";
+    return;
+  }
+
+  QVector<MetadataObject> shapes;
+  QString previousOid;
+  for (const auto &row : rows.rows) {
+    if (row.size() != 7 || row[2].toString().isEmpty() ||
+        (row[3].toString() != "c" && row[3].toString() != "e"))
+      throw std::runtime_error("invalid PostgreSQL type metadata shape");
+    const auto oid = row[2].toString();
+    if (shapes.isEmpty() || previousOid != oid) {
+      MetadataObject type;
+      type.kind = "type";
+      type.database = snapshot.database;
+      type.schema = row[0].toString();
+      type.name = row[1].toString();
+      type.key = stableKey(type.kind, type.schema, oid);
+      type.type = row[3].toString() == "c" ? postgresComposite : postgresEnum;
+      shapes.push_back(std::move(type));
+      previousOid = oid;
+    }
+    const auto ordinal = row[4].toInt();
+    if (ordinal > 0)
+      shapes.back().columns.push_back({row[5].toString(), row[6].toString(), {}, ordinal});
+  }
+  QHash<QString, int> known;
+  qsizetype members = 0;
+  for (int i = 0; i < snapshot.objects.size(); ++i) {
+    const auto &object = std::as_const(snapshot.objects)[i];
+    if (object.kind == "type") known.insert(object.key, i);
+    members += object.columns.size() + object.resultColumns.size();
+  }
+  for (auto &shape : shapes) {
+    if (members + shape.columns.size() > 100000) break;
+    const auto position = known.value(shape.key, -1);
+    if (position < 0 && snapshot.objects.size() >= 20000) continue;
+    members += shape.columns.size();
+    if (position >= 0)
+      snapshot.objects[position] = std::move(shape);
+    else
+      snapshot.objects.push_back(std::move(shape));
+  }
+}
 MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
                                  const QString &schema,
                                  const Cancellation &cancel, bool searchOnly) {
   if (usesExtendedCatalog(p.driver))
-    return collectExtendedMetadata(db,p,schema,cancel);
+    return collectExtendedMetadata(db,p,schema,cancel,searchOnly);
   if (usesJdbcCatalog(p.driver))
     return collectJdbcMetadata(db, p, schema, cancel, searchOnly);
   MetadataSnapshot out;
@@ -144,12 +221,14 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
              "has_table_privilege(c.oid,'SELECT,INSERT,UPDATE,DELETE,"
              "REFERENCES') ORDER BY n.nspname,c.relname";
     columns =
-        "SELECT "
-        "n.nspname,c.relname,a.attnum,a.attname,format_type(a.atttypid,a."
-        "atttypmod),CASE WHEN a.attnotnull AND a.attgenerated='' THEN 1 ELSE 0 END,"
+        QStringLiteral("SELECT n.nspname,c.relname,a.attnum,a.attname,") +
+        metadata_detail::postgresAttributeTypeSql +
+        ",CASE WHEN a.attnotnull AND a.attgenerated='' THEN 1 ELSE 0 END,"
         "CASE a.attgenerated WHEN 's' THEN 'stored' WHEN 'v' THEN 'virtual' WHEN '' THEN 'ordinary' END "
         "FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid "
-        "JOIN pg_namespace n ON n.oid=c.relnamespace WHERE a.attnum>0 AND NOT "
+        "JOIN pg_namespace n ON n.oid=c.relnamespace "
+        "JOIN pg_catalog.pg_type t ON t.oid=a.atttypid JOIN pg_catalog.pg_namespace tn ON tn.oid=t.typnamespace "
+        "WHERE a.attnum>0 AND NOT "
         "a.attisdropped AND c.relkind IN('r','p','v','m','f') AND " +
         filter +
         " AND "
@@ -981,6 +1060,17 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
       total = previousBytes; // Return the usable table and routine metadata.
     }
   }
+  if (!searchOnly && !cancel->load() && elapsed.elapsed() < 12000)
+    if (const auto profile = compilerProfileFor(p.driver);
+        profile && sql::compiler::hasFeatureGrammar(*profile, sql::compiler::SqlFeature::PostgresUserTypes)) {
+      const auto previousBytes = total;
+      try {
+        metadata_detail::appendPostgresTypeMetadata(out, {}, query);
+      } catch (const std::exception &) {
+        total = previousBytes;
+        if (out.objectWarning.isEmpty()) out.objectWarning = "复合类型和枚举目录未完成";
+      }
+    }
   if(cancel->load())throw std::runtime_error("metadata refresh cancelled");
   prepareMetadataTypeFacts(out,cancel);
   if(cancel->load())throw std::runtime_error("metadata type enrichment cancelled");

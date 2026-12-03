@@ -1,5 +1,6 @@
 #include "navidog/database_sql.hpp"
 #include "navidog/metadata_cache.hpp"
+#include "postgres_type_metadata.hpp"
 #include <algorithm>
 #include <map>
 #include <set>
@@ -118,6 +119,7 @@ struct MetadataLookupIndex {
   std::map<std::string,std::shared_ptr<const sql::compiler::SqlType>> types;
   std::unordered_map<std::string,std::vector<std::size_t>> names;
   std::unordered_map<std::string,std::vector<std::size_t>> relationObjects;
+  std::unordered_map<std::size_t, std::shared_ptr<const sql::compiler::PostgresTypeDefinition>> postgresTypes;
 };
 MetadataCatalog::MetadataCatalog(MetadataSnapshotPtr snapshot, QVector<MetadataSnapshotPtr> related)
     : snapshot_(std::move(snapshot)), related_(std::move(related)) {
@@ -150,6 +152,36 @@ MetadataCatalog::MetadataCatalog(MetadataSnapshotPtr snapshot, QVector<MetadataS
     lookup->names[key].push_back(std::size_t(i));
     if ((kind == "index" || kind == "statistic") && !o.type.isEmpty())
       lookup->relationObjects[indexKey(kind, schema, normalized(o.type.toStdString()))].push_back(std::size_t(i));
+    if (!snapshot_->verified || kind != "type") continue;
+    using namespace sql::compiler;
+    if (o.type == metadata_detail::postgresComposite) {
+      auto record = std::make_shared<TableDefinition>();
+      record->kind = ObjectKind::Type;
+      record->database = o.database.toStdString();
+      record->schema = o.schema.toStdString();
+      record->name = o.name.toStdString();
+      record->columns.reserve(o.columns.size());
+      for (const auto &column : o.columns) {
+        ColumnDefinition field{column.name.toStdString(), valueType(column.type, snapshot_->driver)};
+        if (const auto type = lookup->types.find(column.type.toStdString()); type != lookup->types.end())
+          field.sqlType = type->second;
+        record->columns.push_back(std::move(field));
+      }
+      auto type = std::make_shared<PostgresTypeDefinition>();
+      type->composite = std::move(record);
+      lookup->postgresTypes.emplace(i, std::move(type));
+    } else if (o.type == metadata_detail::postgresEnum) {
+      auto labels = std::make_shared<std::vector<PostgresEnumLabel>>();
+      labels->reserve(o.columns.size());
+      auto type = std::make_shared<PostgresTypeDefinition>();
+      type->enumValues.reserve(o.columns.size());
+      for (const auto &column : o.columns) {
+        labels->push_back({column.name.toStdString(), {}});
+        type->enumValues.insert(labels->back().value);
+      }
+      type->enumeration = std::move(labels);
+      lookup->postgresTypes.emplace(i, std::move(type));
+    }
   }
   // Publish the entire immutable index together. Concurrent workers use
   // the one that wins publication and never observe partially built names.
@@ -257,7 +289,11 @@ MetadataCatalog::listObjects(const sql::compiler::NameResolutionContext &ctx,
   for(const auto &o:snapshot_->objects) {
     if(out.size()>=limit)break;
     if(o.kind!=found->second)continue;
-    out.push_back({kind,o.database.toStdString(),o.schema.toStdString(),o.name.toStdString(),o.type.toStdString(),{}});
+    const bool composite = kind == K::Type && o.type == metadata_detail::postgresComposite;
+    const bool enumeration = kind == K::Type && o.type == metadata_detail::postgresEnum;
+    out.push_back({kind,o.database.toStdString(),o.schema.toStdString(),o.name.toStdString(),
+                   composite || enumeration ? std::string{} : o.type.toStdString(),
+                   composite ? "composite type" : enumeration ? "enumeration" : ""});
   }
   return out;
 }
@@ -277,6 +313,26 @@ std::optional<sql::compiler::CatalogObjectDefinition> MetadataCatalog::findOracl
         {target.schema.toStdString(), target.name.toStdString()}, target.remote});
   }
   return result;
+}
+std::optional<sql::compiler::CatalogObjectDefinition> MetadataCatalog::findPostgresType(
+    const sql::compiler::NameResolutionContext &ctx, const std::vector<std::string> &name) const {
+  using namespace sql::compiler;
+  if (!lookup_ || !current() || ctx.dialect != Dialect::PostgreSQL ||
+      (ctx.postgresSearchPathUnknown && name.size() == 1)) return {};
+  for (const auto &schema : resolvedSchemas(ctx, name)) {
+    const auto found = lookup_->names.find(indexKey("type", normalized(schema), normalized(name.back())));
+    if (found == lookup_->names.end()) continue;
+    const auto id = found->second.front();
+    const auto &object = snapshot_->objects[int(id)];
+    CatalogObjectDefinition result{CatalogObjectKind::Type, ctx.database, schema, object.name.toStdString(),
+                                   {}, {}};
+    if (const auto shape = lookup_->postgresTypes.find(id); shape != lookup_->postgresTypes.end()) {
+      result.postgresType = shape->second;
+      result.detail = result.postgresType->composite ? "composite type" : "enumeration";
+    }
+    return result;
+  }
+  return {};
 }
 std::vector<sql::compiler::TableDefinition>
 MetadataCatalog::listRelations(const sql::compiler::NameResolutionContext &ctx,

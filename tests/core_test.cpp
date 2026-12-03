@@ -38,6 +38,7 @@
 #include "navidog/query_parameters.hpp"
 #include "navidog/query_safety.hpp"
 #include "navidog/sql/compiler/compiler.hpp"
+#include "navidog/sql/compiler/completion.hpp"
 #include "navidog/sql/compiler/conversion.hpp"
 #include "navidog/sql/compiler/formatter.hpp"
 #include "navidog/sql/compiler/script_context.hpp"
@@ -1514,6 +1515,149 @@ private slots:
         auto invalid=snapshot;invalid.objects.push_back(invalid.objects[0]);QVERIFY_THROWS_EXCEPTION(std::runtime_error,store.replace(invalid));QCOMPARE(store.load(snapshot.key)->objects.size(),snapshot.objects.size());
         store.invalidate(profile_.id,profile_.database);QVERIFY(store.load(snapshot.key)->invalidated);store.replace(snapshot);store.removeProfile(profile_.id);QVERIFY(!store.load(snapshot.key));
         QFile file(path);QVERIFY(file.open(QIODevice::ReadOnly));auto bytes=file.readAll();QVERIFY(!bytes.contains("private-row-never-cache"));db->execute("DROP TABLE metadata_owned",{},token);
+    }
+    void postgresUserTypeMetadataRoundTrips() {
+      using namespace navidog;
+      using namespace navidog::sql::compiler;
+      QTemporaryDir storage;
+      QVERIFY(storage.isValid());
+      MetadataSnapshot snapshot;
+      snapshot.key = "postgres-types";
+      snapshot.profileId = "fixture";
+      snapshot.identity = "fixture-server";
+      snapshot.database = "fixture";
+      snapshot.driver = DatabaseKind::PostgreSQL;
+      snapshot.searchPath = {"app"};
+      snapshot.verified = true;
+      snapshot.refreshedMs = QDateTime::currentMSecsSinceEpoch();
+      snapshot.objects = {
+          {"addr", "type", "fixture", "app", "addr", "postgres-composite",
+           {{"Zip Code", "numeric(5,0)", {}, 2}}},
+          {"mood", "type", "fixture", "app", "mood", "postgres-enum",
+           {{"", {}, {}, 1}, {"Bob's Mood", {}, {}, 2}}},
+          {"name-only", "type", "fixture", "app", "legacy"}};
+      MetadataStore store(storage.filePath("metadata.sqlite"));
+      store.replace(snapshot);
+      const auto cached = store.load(snapshot.key);
+      QVERIFY(cached && !cached->usable());
+      const NameResolutionContext scope{"fixture", "app", Dialect::PostgreSQL};
+      const MetadataCatalog offline(cached);
+      QCOMPARE(offline.listObjects(scope, CatalogObjectKind::Type, 20).size(), std::size_t(3));
+      QVERIFY(!offline.findPostgresType(scope, {"addr"}));
+      QVERIFY(compile(Dialect::PostgreSQL, "SELECT 'unknown'::app.mood", {}, &offline, scope)->ok());
+
+      auto refreshed = std::make_shared<MetadataSnapshot>(*cached);
+      refreshed->verified = true;
+      const MetadataCatalog catalog(refreshed);
+      const auto address = catalog.findPostgresType(scope, {"addr"});
+      QVERIFY(address && address->postgresType && address->postgresType->composite);
+      const auto &column = address->postgresType->composite->columns.front();
+      QCOMPARE(column.name, std::string("Zip Code"));
+      QVERIFY(column.sqlType);
+      QCOMPARE(column.sqlType->precision, std::optional<int>(5));
+      const auto mood = catalog.findPostgresType(scope, {"app", "mood"});
+      QVERIFY(mood && mood->postgresType && mood->postgresType->enumeration);
+      QCOMPARE(mood->postgresType->enumeration->at(0).value, std::string{});
+      QCOMPARE(mood->postgresType->enumeration->at(1).value, std::string("Bob's Mood"));
+      const auto legacy = catalog.findPostgresType(scope, {"app", "legacy"});
+      QVERIFY(legacy && !legacy->postgresType);
+      QVERIFY(!catalog.findPostgresType(scope, {"other", "app", "addr"}));
+      QVERIFY(compile(Dialect::PostgreSQL,
+          "SELECT (ROW(12)::app.addr).\"Zip Code\", ''::app.mood", {}, &catalog, scope)->ok());
+      QVERIFY(!compile(Dialect::PostgreSQL,
+          "SELECT (ROW(12)::app.addr).typo", {}, &catalog, scope)->ok());
+      QVERIFY(!compile(Dialect::PostgreSQL, "SELECT 'bob'::mood", {}, &catalog, scope)->ok());
+      const std::string field = "SELECT (ROW(12)::app.addr).";
+      const auto completion = completeSql(Dialect::PostgreSQL, field, field.size(), &catalog, scope);
+      QVERIFY(std::any_of(completion.items.begin(), completion.items.end(), [](const auto &candidate) {
+        return candidate.kind == CompletionKind::Column && candidate.insertText == "\"Zip Code\"";
+      }));
+
+      store.invalidate(snapshot.profileId, snapshot.database);
+      QVERIFY(!MetadataCatalog(store.load(snapshot.key)).findPostgresType(scope, {"addr"}));
+    }
+    void postgresUserTypeNativeFixture_data() {
+      using navidog::DatabaseKind;
+      QTest::addColumn<int>("kind");
+      QTest::newRow("postgresql") << int(DatabaseKind::PostgreSQL);
+      QTest::newRow("yugabytedb") << int(DatabaseKind::YugabyteDb);
+    }
+    void postgresUserTypeNativeFixture() {
+      using namespace navidog;
+      using namespace navidog::sql::compiler;
+      QFETCH(int, kind);
+      const auto driver = static_cast<DatabaseKind>(kind);
+      const bool yugabyte = driver == DatabaseKind::YugabyteDb;
+      const auto endpoint = qEnvironmentVariable(yugabyte ? "NAVIDOG_TEST_YUGABYTE_PORT"
+                                                        : "NAVIDOG_TEST_POSTGRES_TYPES_PORT");
+      if (endpoint.isEmpty()) QSKIP("Set the isolated fixture endpoint to run this integration test");
+      ConnectionProfile profile;
+      profile.id = "postgres-native-type-fixture";
+      profile.driver = driver;
+      profile.host = "127.0.0.1";
+      profile.port = endpoint.toInt();
+      profile.user = yugabyte ? QString("yugabyte") : qEnvironmentVariable("NAVIDOG_TEST_POSTGRES_TYPES_USER");
+      profile.database = yugabyte ? QString("yugabyte") : qEnvironmentVariable("NAVIDOG_TEST_POSTGRES_TYPES_DATABASE");
+      profile.password = yugabyte ? QString{} : qEnvironmentVariable("NAVIDOG_TEST_POSTGRES_TYPES_PASSWORD");
+      profile.credentialSource = profile.password.isEmpty() ? CredentialSource::Passwordless : CredentialSource::Prompt;
+      profile.secretsLoaded = true;
+      profile.tls = false;
+      auto database = connectDatabase(profile);
+      const auto token = cancellation();
+      const auto schema = "type_fixture_" + QUuid::createUuid().toString(QUuid::Id128);
+      const auto exec = [&](const QString &sql) { return database->execute(sql, {}, token); };
+      auto created = exec("CREATE SCHEMA " + schema);
+      QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
+      struct OwnedSchema {
+        Database &database;
+        QString name;
+        ~OwnedSchema() {
+          try { database.execute("DROP SCHEMA " + name + " CASCADE", {}, cancellation()); } catch (...) {}
+        }
+      } cleanup{*database, schema};
+      QStringList definitions = {
+               "CREATE TYPE %1.mood AS ENUM ('','A','Bob''s Mood')",
+               "ALTER TYPE %1.mood ADD VALUE 'first' BEFORE ''",
+               "CREATE TYPE %1.empty_record AS ()",
+               "CREATE TYPE %1.empty_enum AS ENUM ()"};
+      if (yugabyte)
+        definitions << "CREATE TYPE %1.address AS (\"Zip Code\" numeric(5,0))";
+      else
+        definitions << "CREATE TYPE %1.address AS (obsolete text, \"Zip Code\" numeric(5,0))"
+                    << "ALTER TYPE %1.address DROP ATTRIBUTE obsolete";
+      definitions << "CREATE TABLE %1.addresses (address %1.address, mood %1.mood)";
+      for (const auto &statement : definitions) {
+        const auto result = exec(statement.arg(schema));
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+      }
+      auto snapshot = std::make_shared<MetadataSnapshot>(collectMetadata(*database, profile, schema, token));
+      QVERIFY2(snapshot->usable(), qPrintable(snapshot->objectWarning));
+      const auto compilerProfile = compilerProfileFor(driver);
+      QVERIFY(compilerProfile);
+      LanguageOptions language;
+      language.extension = compilerProfile->extension;
+      const NameResolutionContext scope{profile.database.toStdString(), schema.toStdString(), Dialect::PostgreSQL};
+      const MetadataCatalog catalog(snapshot);
+      const auto address = catalog.findPostgresType(scope, {"address"});
+      QVERIFY2(address && address->postgresType && address->postgresType->composite, qPrintable(snapshot->objectWarning));
+      QCOMPARE(address->postgresType->composite->columns.size(), std::size_t(1));
+      QCOMPARE(address->postgresType->composite->columns.front().name, std::string("Zip Code"));
+      const auto mood = catalog.findPostgresType(scope, {"mood"});
+      QVERIFY(mood && mood->postgresType && mood->postgresType->enumeration);
+      QCOMPARE(mood->postgresType->enumeration->front().value, std::string("first"));
+      for (const auto &name : {"empty_record", "empty_enum"}) {
+        const auto empty = catalog.findPostgresType(scope, {name});
+        QVERIFY(empty && empty->postgresType);
+        QVERIFY(empty->postgresType->composite ? empty->postgresType->composite->columns.empty()
+                                              : empty->postgresType->enumeration->empty());
+      }
+      const auto text = QString("SELECT (address).\"Zip Code\", 'Bob''s Mood'::%1.mood FROM %1.addresses").arg(schema);
+      auto checked = compile(Dialect::PostgreSQL, text.toStdString(), language, &catalog, scope);
+      QVERIFY2(checked->ok(), checked->diagnostics.empty() ? "no model" : checked->diagnostics.front().message.c_str());
+      const auto native = exec(text);
+      QVERIFY2(native.error.isEmpty(), qPrintable(native.error));
+      QVERIFY(!compile(Dialect::PostgreSQL, QString("SELECT (address).typo FROM %1.addresses").arg(schema).toStdString(),
+                       language, &catalog, scope)->ok());
     }
     void otherObjectMetadataRoundTripsWithoutDataReads() {
       using namespace navidog;using namespace navidog::sql::compiler;

@@ -137,6 +137,8 @@ public:
   std::vector<sql::compiler::CatalogObjectDefinition> listObjects(const sql::compiler::NameResolutionContext&,sql::compiler::CatalogObjectKind,std::size_t) const override;
   std::optional<sql::compiler::CatalogObjectDefinition> findOracleSynonym(
       const sql::compiler::NameResolutionContext &, const std::vector<std::string> &) const override;
+  std::optional<sql::compiler::CatalogObjectDefinition> findPostgresType(
+      const sql::compiler::NameResolutionContext &, const std::vector<std::string> &) const override;
   std::vector<std::string> listTableIndexes(const sql::compiler::NameResolutionContext &,
       const std::vector<std::string> &, std::size_t) const override;
   std::vector<std::string> listTableStatistics(const sql::compiler::NameResolutionContext &,
