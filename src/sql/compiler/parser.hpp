@@ -46,7 +46,7 @@ void validatePartitionAlterBounds(Compilation &, const ModelStatement &);
 void validateSqlServerStatisticsOptions(Compilation &, const std::vector<SqlServerStatisticsOption> &, bool create, bool filtered = false);
 void validatePostgresStatistics(Compilation &, const ModelStatement &);
 void validateClickHouseFill(Compilation &, const ModelStatement &);
-void lowerAndBind(Compilation &, const CatalogSnapshot *,
+std::vector<QueryId> lowerAndBind(Compilation &, const CatalogSnapshot *,
                   const NameResolutionContext &);
 std::vector<std::size_t> relationLeaves(const ModelStatement &, RelationId,
                                        const std::function<void()> &checkCancellation);
@@ -91,7 +91,7 @@ inline constexpr std::string_view mySqlLiteralCharsets[] = {
 std::string mySqlLiteralCharacterSet(std::string_view introducer);
 void validatePostgresJsonSemantics(Compilation &);
 bool possibleJsonLiteral(std::string_view, bool allowBom = false);
-void inferSqlTypes(Compilation &);
+void inferSqlTypes(Compilation &, const std::vector<QueryId> &);
 BasicTypeSpec<std::vector<std::string>> lowerTypeSpec(const Compilation &,const BasicTypeSpec<QualifiedName> &);
 void validateGroupingSemantics(Compilation &);
 void inferModelTypes(ModelSelect &, DialectProfile);

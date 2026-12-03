@@ -319,10 +319,11 @@ using Frames = std::vector<Frame>;
 class Lowering {
 public:
   Lowering(Compilation &c, const CatalogSnapshot *catalog,
-           const NameResolutionContext &names)
+           const NameResolutionContext &names, std::vector<QueryId> &bindingOrder)
       : c(c), catalog(catalog), names(names),
         foldCteCase(c.dialect == Dialect::SQLite || c.options.extension == SqlExtension::DuckDb ||
-                    (catalog && catalog->relationNameEquals("A", "a"))) {}
+                    (catalog && catalog->relationNameEquals("A", "a"))),
+        bindingOrder(bindingOrder) {}
   QueryId run(const SelectStatement &s, const Ctes &parentCtes = {}, Frames outer = {},
               const CommonTableExpression *recursiveCte = nullptr, bool commandBody = false,
               bool oracleSequenceProjection = false) {
@@ -1407,6 +1408,7 @@ public:
       const auto id = m.id;
       inferModelTypes(m, {c.dialect, c.options.extension});
       c.model.queries[id - 1] = std::move(m);
+      bindingOrder.push_back(id);
       return id;
     }
     auto tables = s.tables;
@@ -3586,6 +3588,7 @@ public:
         }))
       (void)output(m, true);
     c.model.queries[id - 1] = std::move(m);
+    bindingOrder.push_back(id);
     return id;
   }
 
@@ -5174,6 +5177,7 @@ private:
   const CatalogSnapshot *catalog;
   NameResolutionContext names;
   const bool foldCteCase;
+  std::vector<QueryId> &bindingOrder;
   std::unordered_set<std::string> scalarDeclarationNames;
   std::size_t inferredColumns = 0, duckDbGeneratedNameBytes = 0;
   std::size_t duckDbColumnEvaluationBudget = 100000;
@@ -7329,10 +7333,11 @@ private:
   }
 };
 } // namespace
-void lowerAndBind(Compilation &c, const CatalogSnapshot *catalog,
-                  const NameResolutionContext &names) {
+std::vector<QueryId> lowerAndBind(Compilation &c, const CatalogSnapshot *catalog,
+                                  const NameResolutionContext &names) {
   ScriptContext script(c.dialect, catalog, names);
-  Lowering lower(c, &script, names);
+  std::vector<QueryId> bindingOrder;
+  Lowering lower(c, &script, names, bindingOrder);
   for (const auto &statement : c.statements) {
     const auto errors = c.diagnostics.size();
     const auto root = lower.run(statement);
@@ -7351,5 +7356,6 @@ void lowerAndBind(Compilation &c, const CatalogSnapshot *catalog,
           throw CompilationAborted{};
       }
   }
+  return bindingOrder;
 }
 } // namespace navidog::sql::compiler

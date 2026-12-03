@@ -225,6 +225,23 @@ void cteLexicalScopes() {
     if (!caseSensitive) CHECK(has(*duplicate, DiagnosticCode::DuplicateAlias));
   }
 }
+void longCteTypeDependencies() {
+  for (const auto profile : {DialectProfile{Dialect::PostgreSQL}, DialectProfile{Dialect::SQLite},
+                             DialectProfile{Dialect::MySQL}, DialectProfile{Dialect::PostgreSQL, SqlExtension::DuckDb},
+                             DialectProfile{Dialect::PostgreSQL, SqlExtension::OpenGauss}}) {
+    const int last = profile.dialect == Dialect::MySQL ? 40 : 160;
+    std::string sql = "WITH step0 AS (SELECT 1 AS amount)";
+    for (int i = 1; i <= last; ++i)
+      sql += ", step" + std::to_string(i) + " AS (SELECT amount+1 AS amount FROM step" + std::to_string(i-1) + ")";
+    sql += " SELECT amount FROM step" + std::to_string(last) + ";";
+    LanguageOptions language;
+    language.extension = profile.extension;
+    const auto parsed = compile(profile.dialect, sql, language);
+    success(*parsed);
+    CHECK(parsed->model.front().ctes.size() == std::size_t(last+1));
+    CHECK(parsed->model.types.get(projection(*parsed).sqlType).family == TypeFamily::Integer);
+  }
+}
 void mariaDbReturning() {
   constexpr auto maria = Dialect::MariaDB;
   MemoryCatalog catalog;
@@ -7903,6 +7920,7 @@ int main() {
       {"openGauss upsert binds incoming values and guards mode and version", openGaussUpsert},
       {"Oracle SQL macros bind table and column-name descriptors", oracleSqlMacroDescriptors},
       {"CTE lexical scopes resolve shadowing within each dialect", cteLexicalScopes},
+      {"long CTE chains reuse types bound by earlier queries", longCteTypeDependencies},
       {"openGauss database creation carries a typed compatibility option", openGaussDatabaseProperties},
       {"SQL Server structured JSON constructors and result types",sqlServerJsonConstructors},
       {"SQL Server structured CONVERT/TRY conversions and type binding",sqlServerConversions},

@@ -2827,7 +2827,7 @@ class Inference {
   }
 public:
   explicit Inference(Compilation &context):c(context),states(c.model.queries.size()),nullableTables(c.model.queries.size()){}
-  void run() {
+  void run(const std::vector<QueryId> &bindingOrder) {
     if(c.names.locals.size()>8192)limit("SQL local type context symbol limit exceeded");
     for(const auto &symbol:c.names.locals) {
       auto inserted=localTypes.emplace(symbol.symbol,symbol.sqlType);
@@ -2880,8 +2880,12 @@ public:
         }
     }
     const auto inferExpressions = [&] {
-      for (auto &q : c.model.queries)
+      // Query IDs are reserved before binding nested queries. Visit in
+      // binding completion order so a chain of CTEs reuses inferred types.
+      for (auto query : bindingOrder) {
+        const auto &q = c.model.queries.at(query - 1);
         for (ExprId id = 1; id < q.expressions.size(); ++id) expression(q.id,id,0);
+      }
     };
     inferExpressions();
     for (auto &q:c.model.queries)
@@ -2990,7 +2994,9 @@ public:
   }
 };
 }
-void inferSqlTypes(Compilation &compilation) { Inference(compilation).run(); }
+void inferSqlTypes(Compilation &compilation, const std::vector<QueryId> &bindingOrder) {
+  Inference(compilation).run(bindingOrder);
+}
 SqlType postgresCycleMarkType(Compilation &c, const ModelExpression &mark, const ModelExpression &normal) {
   const auto typeOf = [&](const ModelExpression &entry) {
     switch (entry.kind) {
