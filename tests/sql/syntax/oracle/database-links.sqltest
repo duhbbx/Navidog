@@ -61,3 +61,20 @@ INSERT INTO sales@reporting.example (remote_col) VALUES (1);
 UPDATE sales@reporting.example r SET r.remote_col = 2 WHERE r.remote_col = 1;
 DELETE FROM sales@reporting.example WHERE remote_col = 2;
 SQL
+
+case quoted-link-dns-and-connection-qualifier valid <<SQL
+CREATE DATABASE LINK "9abc";
+CREATE DATABASE LINK "_link";
+CREATE DATABASE LINK "central.example-name";
+CREATE DATABASE LINK "warehouse.example@1";
+SELECT remote_amount FROM orders@"central.example-name";
+DROP DATABASE LINK "9abc";
+SQL
+
+case dashes-cannot-appear-in-the-database-identifier syntax-error ExpectedToken <<SQL
+CREATE DATABASE LINK "central-node";
+SQL
+
+case qualifier-cannot-contain-a-domain syntax-error ExpectedToken <<SQL
+CREATE DATABASE LINK "warehouse.example@branch.site";
+SQL

@@ -6977,8 +6977,7 @@ class Completer {
               if (label.rfind(domain, 0) != 0) continue;
               label.erase(0, domain.size());
             }
-            add(label, quotedPrefix ? spelling(label, true) : label, link.detail,
-                CompletionKind::Keyword, 148);
+            add(label, spelling(label, true), link.detail, CompletionKind::Keyword, 148);
           }
         }
         if (!quotedPrefix && qualifier.empty()) keywordChoices = std::move(nameSite.keywords);

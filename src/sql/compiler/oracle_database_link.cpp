@@ -13,7 +13,9 @@ bool Parser::oracleDatabaseLinkAhead() const {
 
 std::string Parser::oracleDatabaseLinkName() {
   // Oracle stores database link names in uppercase, including quoted names.
-  constexpr auto alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$#.@";
+  constexpr auto alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$#.@-";
+  constexpr auto unqualifiedAlphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$#";
+  const auto start = current().range.begin;
   const auto component = [&]() {
     const auto &token = current();
     if ((token.kind != TokenKind::Word && token.kind != TokenKind::Identifier) || token.value.empty() ||
@@ -23,27 +25,35 @@ std::string Parser::oracleDatabaseLinkName() {
     context_.identifierRanges.push_back(token.range);
     return take().value;
   };
+  const auto letter = [](char ch) {
+    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
+  };
   const bool quoted = current().kind == TokenKind::Identifier;
-  if (!quoted && !nameToken()) fail("expected an Oracle database link name");
+  if (!quoted && (!nameToken() || current().value.empty() || !letter(current().value.front())))
+    fail("expected an unquoted Oracle database link name beginning with a letter, or a quoted name");
   auto name = component();
   if (!quoted) {
     bool qualifier = false;
-    while (at(".") || (!qualifier && at("@") && previous().range.end == current().range.begin)) {
+    while (!qualifier && (at(".") || (at("@") && previous().range.end == current().range.begin))) {
       const auto separator = take();
-      qualifier |= separator.value == "@";
+      qualifier = separator.value == "@";
       name += separator.value + component();
       if (name.size() > 128) fail("Oracle database link names have a 128-byte limit");
     }
   }
-  const auto letter = [](char ch) {
-    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
-  };
-  // The quoted spelling may include the domain or connection qualifier.
-  if (!letter(name.front()) || name.back() == '.' || name.back() == '@' ||
-      name.find("..") != std::string::npos || name.find(".@") != std::string::npos ||
-      name.find("@.") != std::string::npos ||
-      (name.find('@') != std::string::npos && name.find('@') != name.rfind('@')))
-    fail("invalid Oracle database link name");
+  // Quoted database components may start with a digit or underscore. A hyphen
+  // is legal only in the domain, and the connection qualifier is a single part.
+  const auto qualifier = name.find('@');
+  const auto database = std::string_view(name).substr(0, qualifier);
+  const auto domain = database.find('.');
+  if (database.empty() || database.front() == '.' || database.back() == '.' ||
+      database.find("..") != std::string_view::npos ||
+      database.substr(0, domain).find_first_not_of(unqualifiedAlphabet) != std::string_view::npos ||
+      (qualifier != std::string::npos && (qualifier + 1 == name.size() ||
+          std::string_view(name).substr(qualifier + 1).find_first_not_of(unqualifiedAlphabet) != std::string_view::npos))) {
+    context_.report(DiagnosticCode::ExpectedToken, {start, previous().range.end}, "invalid Oracle database link name");
+    throw ParseFailure{};
+  }
   return asciiUpper(name);
 }
 
