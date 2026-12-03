@@ -361,7 +361,8 @@ void openGaussTimeZones() {
       "CAST('2026-12-04' AS text) AT TIME ZONE 'UTC', "
       "TIMESTAMP '2026-12-04' AT TIME ZONE 3, "
       "TIMESTAMPTZ '2026-12-04 08:00:00+08' AT TIME ZONE INTERVAL '1 hour', "
-      "TIME '08:00:00' AT TIME ZONE 'UTC', CURRENT_DATE AT TIME ZONE 'UTC', CURRENT_TIMESTAMP AT TIME ZONE 'UTC'";
+      "TIME '08:00:00' AT TIME ZONE 'UTC', CURRENT_DATE AT TIME ZONE 'UTC', "
+      "CURRENT_TIMESTAMP AT TIME ZONE 'UTC', NOW() AT TIME ZONE 'UTC'";
   const auto unknown = compile(pg, source, language);
   success(*unknown);
   CHECK(unknown->model.types.get(projection(*unknown).sqlType).timeZone == TimeZoneKind::Unknown);
@@ -380,6 +381,7 @@ void openGaussTimeZones() {
     CHECK(type(4).family == TypeFamily::Time && type(4).timeZone == TimeZoneKind::With);
     CHECK(type(5).timeZone == TimeZoneKind::Without);
     CHECK(type(6).timeZone == (mode == OpenGaussMode::MySql ? TimeZoneKind::With : TimeZoneKind::Without));
+    CHECK(type(7) == type(6));
     CHECK(compiled->model.front().projections.front().alias == "timezone");
     const auto emitted = generateSql(compiled->model, profile);
     CHECK(emitted.ok());

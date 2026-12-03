@@ -2753,9 +2753,10 @@ class Inference {
           type={};type.family=TypeFamily::Timestamp;
           type.timeZone=(pg && (name=="NOW" || name=="CURRENT_TIMESTAMP")) || (ora && (name=="SYSTIMESTAMP" || name=="CURRENT_TIMESTAMP"))?TimeZoneKind::With:TimeZoneKind::Without;
           if (h2 && name == "CURRENT_TIMESTAMP") type.timeZone = TimeZoneKind::With;
-          if (openGaussMySql && name == "CURRENT_TIMESTAMP") type.timeZone = TimeZoneKind::Without;
-          if (c.options.extension == SqlExtension::OpenGauss && !c.options.openGaussMode && name == "CURRENT_TIMESTAMP")
-            type.timeZone = TimeZoneKind::Unknown;
+          if (c.options.extension == SqlExtension::OpenGauss && (name == "CURRENT_TIMESTAMP" || name == "NOW")) {
+            if (openGaussMySql) type.timeZone = TimeZoneKind::Without;
+            else if (!c.options.openGaussMode) type.timeZone = TimeZoneKind::Unknown;
+          }
           if(my || name=="GETDATE")type.flavor="datetime";
           if (c.dialect == Dialect::SQLServer) {
             if (name == "CURRENT_TIMESTAMP" || name == "GETUTCDATE") type.flavor = "datetime";
