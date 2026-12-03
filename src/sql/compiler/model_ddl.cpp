@@ -86,6 +86,9 @@ void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
   if (d.sqlServerAlterIndex) work.push_back(d.sqlServerAlterIndex->partition);
   work.push_back(d.predicate);
   work.push_back(d.commentValue);
+  if (d.duckDbMacro)
+    for (const auto &parameter : d.duckDbMacro->parameters)
+      work.push_back(parameter.defaultValue);
   if (d.tiDbTtl) {
     if (d.tiDbTtl->rule) work.push_back(d.tiDbTtl->rule->amount);
     work.push_back(d.tiDbTtl->jobInterval);
@@ -510,6 +513,18 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
   out.sqlServerViewAttributes = in.sqlServerViewAttributes;
   out.mysqlViewOptions = in.mysqlViewOptions;
   out.mysqlLoadableFunction = in.mysqlLoadableFunction;
+  if (in.duckDbMacro) {
+    auto macro = std::make_shared<BasicDuckDbMacro<std::string, std::vector<std::string>>>();
+    macro->functionKeyword = in.duckDbMacro->functionKeyword;
+    macro->table = in.duckDbMacro->table;
+    for (const auto &parameter : in.duckDbMacro->parameters)
+      macro->parameters.push_back({c.ast.identifier(parameter.name.identifier), parameter.origin,
+          parameter.type ? std::optional{type(*parameter.type)} : std::nullopt, id(parameter.defaultValue)});
+    out.name.clear();
+    for (const auto &part : in.name) out.name.push_back(c.ast.identifier(part.identifier));
+    if (!out.names.empty()) out.names = {out.name};
+    out.duckDbMacro = std::move(macro);
+  }
   out.tableComment = in.tableComment;
   out.tabletCount = in.tabletCount;
   out.yugabyteSplitOrigin = in.yugabyteSplitOrigin;

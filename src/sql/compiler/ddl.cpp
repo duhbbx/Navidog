@@ -1457,6 +1457,12 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
       d.orReplace = true;
     }
   }
+  const auto macroOffset = at("TEMP") || at("TEMPORARY") ? 1u : 0u;
+  if ((at("MACRO", macroOffset) || at("FUNCTION", macroOffset)) &&
+      hasFeatureGrammar({context_.dialect, context_.options.extension}, SqlFeature::DuckDbMacros)) {
+    duckDbCreateMacro(s, d);
+    return;
+  }
   if (g.mysql && mysqlLoadableFunctionAhead(tokens_,cursor_)) {
     const auto dialect=context_.dialect;
     if (dialect!=Dialect::MySQL && dialect!=Dialect::MariaDB)
@@ -2250,6 +2256,11 @@ Parser::routineIdentity(const QualifiedName &routine, ObjectKind kind) {
 }
 void Parser::dropDdl(DdlSyntax &d) {
   const auto g = ddlGrammar();
+  if ((at("MACRO") || at("FUNCTION")) &&
+      hasFeatureGrammar({context_.dialect, context_.options.extension}, SqlFeature::DuckDbMacros)) {
+    duckDbDropMacro(d);
+    return;
+  }
   if (eat("TEMPORARY")) {
     if (!g.mysql)
       fail("DROP TEMPORARY is MySQL-specific");

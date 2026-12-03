@@ -1,6 +1,7 @@
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "navidog/sql/compiler/script_context.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
+#include "aggregate_functions.hpp"
 #include "index_hints.hpp"
 #include "parser.hpp"
 #include "mysql_online_ddl.hpp"
@@ -1041,8 +1042,8 @@ public:
                             ? std::vector<std::string>{out.value}
                             : out.name;
         auto canonical = [&](std::vector<std::string> n) {
-          if (isMySqlDialect(c.dialect) ||
-              c.dialect == Dialect::SQLServer)
+          if (isMySqlDialect(c.dialect) || c.dialect == Dialect::SQLServer ||
+              c.options.extension == SqlExtension::DuckDb)
             for (auto &p : n)
               for (auto &ch : p)
                 if (ch >= 'A' && ch <= 'Z')
@@ -1050,7 +1051,7 @@ public:
           return n;
         };
         spelling = canonical(spelling);
-        for (const auto &local : c.names.locals)
+        for (const auto &local : names.locals)
           if (out.kind != ExprKind::Star && canonical(local.name) == spelling) {
             out.localSymbol = local.symbol;
             out.type = local.type;
@@ -1058,10 +1059,10 @@ public:
           }
         if (!out.localSymbol && spelling.size() > 1 && c.dialect == Dialect::Oracle) {
           for (std::size_t base = std::min<std::size_t>(2, spelling.size() - 1); base > 0; --base) {
-            const auto record = std::find_if(c.names.locals.begin(), c.names.locals.end(),
+            const auto record = std::find_if(names.locals.begin(), names.locals.end(),
                 [&](const auto &local) { return local.record && local.name.size() == base &&
                     std::equal(local.name.begin(), local.name.end(), spelling.begin()); });
-            if (record == c.names.locals.end()) continue;
+            if (record == names.locals.end()) continue;
             const auto field = findProceduralRecordField(record->recordDefinition,
                                                           spelling.begin() + base, spelling.end());
             out.localRecord = field.owner;
@@ -1076,9 +1077,9 @@ public:
         } else if (!out.localSymbol && spelling.size() > 1) {
           const auto field = spelling.back();
           spelling.pop_back();
-          const auto record = std::find_if(c.names.locals.begin(), c.names.locals.end(),
+          const auto record = std::find_if(names.locals.begin(), names.locals.end(),
               [&](const auto &local) { return local.record && local.name == spelling; });
-          if (record != c.names.locals.end()) {
+          if (record != names.locals.end()) {
             out.localRecord = record->recordDefinition;
             const auto *definition = out.localRecord.get();
             const ColumnDefinition *column = nullptr;
@@ -2724,9 +2725,12 @@ public:
       const auto originalSchema = names.schema;
       if (oracleViewSource && m.ddl->name.size() == 2) names.schema = m.ddl->name.front();
       const auto sourceDiagnostics = c.diagnostics.size();
-      m.source = run(c.ast.query(s.source), ctes, outer, nullptr,
-                     s.h2Explain || s.postgresExplain || s.mysqlExplain || s.tiDbExplain || createAs || prepared,
-                     oracleSequenceSource);
+      if (m.ddl && m.ddl->duckDbMacro)
+        m.source = lowerDuckDbMacroBody(*m.ddl->duckDbMacro, c.ast.query(s.source), ctes, outer);
+      else
+        m.source = run(c.ast.query(s.source), ctes, outer, nullptr,
+                       s.h2Explain || s.postgresExplain || s.mysqlExplain || s.tiDbExplain || createAs || prepared,
+                       oracleSequenceSource);
       if (oracleViewSource) {
         names.schema = originalSchema;
         retainOracleViewBindingDiagnostics(c, *m.ddl, sourceDiagnostics);
@@ -3454,6 +3458,28 @@ public:
       if (ddl.sqlServerAlterIndex) bindDdl(ddl.sqlServerAlterIndex->partition, false);
       bindDdl(ddl.predicate, true);
       bindDdl(ddl.commentValue, false);
+      if (ddl.duckDbMacro)
+        for (const auto &parameter : ddl.duckDbMacro->parameters) {
+          bindDdl(parameter.defaultValue, false);
+          std::vector<ExprId> work{parameter.defaultValue};
+          std::unordered_set<ExprId> visited;
+          while (!work.empty()) {
+            checkStop(c);
+            const auto id = work.back();
+            work.pop_back();
+            if (!id || !visited.insert(id).second) continue;
+            const auto &expression = m.expressions.at(id);
+            if ((expression.kind == ExprKind::Name && !expression.duckDbLambdaSymbol) ||
+                expression.kind == ExprKind::Parameter || expression.query ||
+                expression.kind == ExprKind::Window || expression.window ||
+                builtinAggregate(expression, c.dialect)) {
+              c.report(DiagnosticCode::InvalidQueryShape, expression.origin,
+                       "DuckDB macro defaults cannot use columns, bind parameters, subqueries, windows or aggregates");
+              break;
+            }
+            work.insert(work.end(), expression.operands.begin(), expression.operands.end());
+          }
+        }
       for (const auto &opt : ddl.sequenceOptions)
         bindDdl(opt.second, false);
       validatePostgresConstraints(c, m, catalog);
@@ -5100,6 +5126,41 @@ private:
   std::size_t inferredColumns = 0, duckDbGeneratedNameBytes = 0;
   std::size_t duckDbColumnEvaluationBudget = 100000;
   std::unordered_map<QueryId, std::shared_ptr<const Shape>> queryShapes;
+  QueryId lowerDuckDbMacroBody(const BasicDuckDbMacro<std::string, std::vector<std::string>> &macro,
+                              const Statement &body, const Ctes &ctes, const Frames &outer) {
+    struct RestoreLocalScope {
+      NameResolutionContext &names;
+      std::vector<ExternalSymbol> locals;
+      LocalNamePolicy policy;
+      ~RestoreLocalScope() {
+        names.locals = std::move(locals);
+        names.localPolicy = policy;
+      }
+    } restore{names, std::move(names.locals), names.localPolicy};
+    names.localPolicy = LocalNamePolicy::PreferLocals;
+    for (const auto &parameter : macro.parameters) {
+      ExternalSymbol symbol;
+      symbol.name = {parameter.name};
+      symbol.symbol = static_cast<std::uint32_t>(names.locals.size() + 1);
+      if (parameter.type) {
+        const auto type = resolveDeclaredType(*parameter.type, c.dialect, TypeUse::Signature);
+        if (!type.error.empty())
+          c.report(DiagnosticCode::InvalidQueryShape, parameter.type->origin, type.error);
+        symbol.type = valueCategory(type.type);
+        symbol.sqlType = std::make_shared<const SqlType>(type.type);
+      }
+      names.locals.push_back(std::move(symbol));
+    }
+    const auto id = run(body, ctes, outer, nullptr);
+    const auto &query = c.model.queries.at(id - 1);
+    if (!macro.table && query.tables.empty())
+      for (const auto &expression : query.expressions)
+        if (expression.kind == ExprKind::Name && !expression.name.empty() && !expression.localSymbol &&
+            !expression.duckDbLambdaSymbol && !expression.binding)
+          c.report(DiagnosticCode::UnknownColumn, expression.origin,
+                   "unknown DuckDB macro parameter: " + expression.name.front());
+    return id;
+  }
   void lowerPostgresSchemaElements(const PgNamespaceSyntax &syntax, ModelDdl &ddl) {
     auto ns = std::make_shared<ModelPgNamespace>(*ddl.postgresNamespace);
     struct RestoreScope {

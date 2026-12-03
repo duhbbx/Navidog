@@ -1,0 +1,46 @@
+# DuckDB 1.5.4 scalar and table macro declarations.
+case scalar-body-and-typed-default valid <<SQL
+CREATE FUNCTION ScAlE(X INT, offset_val := 2) AS X + offset_val;
+SQL
+
+case default-with-type valid <<SQL
+CREATE MACRO bucket(v INTEGER, width INTEGER := 2 * 5) AS v + width;
+SQL
+
+case table-body-and-drop-alias valid <<SQL
+CREATE TEMP MACRO main.threshold(p_value) AS TABLE
+(SELECT p_value AS value, p_value > 5 AS exceeds);
+DROP FUNCTION main.threshold;
+SQL
+
+case scalar-subquery-with-parameter valid <<SQL
+CREATE MACRO choose_value(p_value INT) AS (SELECT p_value AS result);
+SQL
+
+case preserves-quoted-parameter-case-insensitivity valid <<SQL
+CREATE MACRO summer("MixedCase") AS mixedcase + "MIXEDCASE";
+SQL
+
+case duplicate-parameter-with-case syntax-error InvalidQueryShape <<SQL
+CREATE MACRO duplicate(parameter, "PARAMETER") AS parameter;
+SQL
+
+case missing-body syntax-error <<SQL
+CREATE MACRO missing(p_value) AS TABLE;
+SQL
+
+case required-after-default syntax-error <<SQL
+CREATE MACRO misplaced(a := 2, b) AS b;
+SQL
+
+case default-with-free-reference semantic-error InvalidQueryShape <<SQL
+CREATE MACRO bad_default(a := missing) AS a;
+SQL
+
+case default-with-query semantic-error InvalidQueryShape <<SQL
+CREATE MACRO bad_default(a := (SELECT 1)) AS a;
+SQL
+
+case unbound-scalar-name semantic-error UnknownColumn <<SQL
+CREATE MACRO unknown_parameter(x INT) AS x + missing;
+SQL

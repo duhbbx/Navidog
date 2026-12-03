@@ -438,7 +438,7 @@ class Completer {
         continue;
       }
       const auto begin = significant[i].range.begin;
-      const bool isRoutine = isRoutineStart(dialect, significant, i);
+      const bool isRoutine = isRoutineStart({dialect, preludeLanguage.extension}, significant, i);
       std::size_t end = begin;
       if (isRoutine) {
         chargeStatement();
@@ -779,7 +779,7 @@ class Completer {
       if (t.kind != TokenKind::Comment && t.kind != TokenKind::End)
         significant.push_back(t);
     const bool routineBodies = hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::RoutineSqlBody);
-    routineHeader = routineBodies && isRoutineStart(dialect, significant);
+    routineHeader = routineBodies && isRoutineStart({dialect, options.language.extension}, significant);
     if (mysqlPreparedLiterals() && recoverLiteral &&
         preparedSourcePrefix(significant, significant.size())) {
       for (const auto &d : outer.diagnostics) {
@@ -849,7 +849,7 @@ class Completer {
         const auto headerEnd = std::size_t(beforeBody - significant.begin());
         auto headerStart = headerEnd;
         while (headerStart && !isSymbol(significant[headerStart - 1], ";")) --headerStart;
-        if (!isRoutineStart(dialect, significant, headerStart)) continue;
+        if (!isRoutineStart({dialect, options.language.extension}, significant, headerStart)) continue;
         const auto headerSize = headerEnd - headerStart;
         const bool routineBody = headerSize && wordAt(significant, headerEnd - 1, "AS");
         const bool doBlock = wordAt(significant, headerStart, "DO") &&
@@ -7880,6 +7880,10 @@ class Completer {
       break;
     }
     if (routineHeader && (expressionSlot || nameSite.expression)) return;
+    if (nameSite.expression && !nameSite.duckDbMacroParameters.empty()) {
+      expect = Expect::Expression;
+      return;
+    }
     if (duckDbColumnSelectorGrammar() || duckDbWildcardGrammar() || wildcardExclusionGrammar() || dorisWildcardContinuation() || starRocksQualifyGrammar() ||
         objectGrammar()) return;
     if(rowOrdinalityGrammar() || selectContinuationGrammar())return;
@@ -8465,6 +8469,12 @@ class Completer {
     }
   }
   void variables(bool cursorOnly = false) {
+    if (!cursorOnly && qualifier.empty() && expect == Expect::Expression)
+      for (const auto &parameter : nameSite.duckDbMacroParameters) {
+        stop();
+        add(parameter, spelling(parameter, quotedPrefix), "DuckDB macro parameter",
+            CompletionKind::RoutineParameter, 155);
+      }
     if (!cursorOnly && dialect == Dialect::SQLServer && !routineHeader && qualifier.empty() &&
         !quotedPrefix) {
       const auto &locals = cursorQuery ? cursorQuery->context.sqlServerScalars : names.sqlServerScalars;
@@ -9382,6 +9392,8 @@ class Completer {
         words.insert(words.end(), {"FUNCTION", "PROCEDURE", "TRIGGER"});
       else if (dialect == Dialect::SQLite)
         words.push_back("TRIGGER");
+      if (hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::DuckDbMacros))
+        words.insert(words.end(), {"MACRO", "FUNCTION"});
       if (dialect == Dialect::MySQL || dialect == Dialect::MariaDB) words.push_back("EVENT");
       if(dialect!=Dialect::SQLite) words.push_back("SCHEMA");
       if (hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::OceanBaseTableGroup))
@@ -9516,6 +9528,10 @@ class Completer {
              : "TABLE object_name (\n  id INTEGER PRIMARY KEY\n);");
     item("VIEW", "VIEW object_name AS\nSELECT column_name\nFROM table_name;");
     item("INDEX","INDEX object_name ON table_name (column_name);");
+    if (hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::DuckDbMacros)) {
+      item("MACRO", "MACRO object_name (p_value) AS p_value;");
+      item("FUNCTION", "FUNCTION object_name (p_value) AS p_value;");
+    }
     if(dialect==Dialect::PostgreSQL || dialect==Dialect::Oracle || dialect==Dialect::SQLServer)
       item("SEQUENCE","SEQUENCE object_name START WITH 1 INCREMENT BY 1;");
     if(dialect==Dialect::PostgreSQL || dialect==Dialect::Oracle)

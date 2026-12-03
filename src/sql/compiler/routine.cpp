@@ -4954,6 +4954,11 @@ void checkPreparedRuntime(RoutineCompilation &out,const LanguageOptions &options
 }
 } // namespace
 bool isRoutineStart(Dialect dialect, const std::vector<Token> &tokens, std::size_t index) {
+  return isRoutineStart(DialectProfile{dialect}, tokens, index);
+}
+bool isRoutineStart(DialectProfile profile, const std::vector<Token> &tokens, std::size_t index) {
+  if (hasFeatureGrammar(profile, SqlFeature::DuckDbMacros)) return false;
+  const auto dialect = profile.dialect;
   const auto keyword = [&](std::size_t i, std::string_view word) {
     return i < tokens.size() && tokens[i].kind == TokenKind::Word &&
            asciiUpper(tokens[i].value) == word;

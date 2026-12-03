@@ -234,7 +234,7 @@ void checkFixture(sql::DialectProfile profile, SqlBlock block, const Expectation
           std::equal(significant.front().value.begin(), significant.front().value.end(),
                      delimiter.begin(), delimiter.end(),
                      [](unsigned char input, char expected) { return std::toupper(input) == expected; });
-      if (clientRoutine || sql::isRoutineStart(dialect,significant)) {
+      if (clientRoutine || sql::isRoutineStart(profile,significant)) {
         const auto routine=sql::compileRoutine(dialect,std::string(statement->source.text()),options,catalog);
         requireMatch(expected,statement->source,routine.ok(),false,routine.diagnostics,outcome,block.firstLine);
         return;

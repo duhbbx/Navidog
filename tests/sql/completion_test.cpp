@@ -5592,6 +5592,12 @@ int main() {
         return completeSql(pg, text, cursor, &catalog, {"app", "public", pg}, duck);
       };
       expect(at("SELECT list_fi|"), "list_filter", CompletionKind::Function);
+      expect(at("CREATE MAC|"), "MACRO", CompletionKind::Snippet);
+      expect(at("CREATE FUNCTION scale(p_value INT) AS p_v|"), "p_value", CompletionKind::RoutineParameter);
+      expect(at("CREATE MACRO selector(p_value) AS TABLE (SELECT p_v| + 1)"),
+             "p_value", CompletionKind::RoutineParameter);
+      check(!find(at("CREATE MACRO selector(p_value) AS p_value; SELECT p_v|"), "p_value",
+                  CompletionKind::RoutineParameter), "DuckDB macro parameter escaped its body");
       expect(at("SELECT list_transform([1], lam|)"), "LAMBDA", CompletionKind::Snippet);
       expect(at("SELECT list_transform([1], lambda item, position: it| + position)"), "item", CompletionKind::Variable);
       expect(at("SELECT list_transform([1], lambda item: item + id|) FROM users"), "id", CompletionKind::Column);

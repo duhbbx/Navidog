@@ -1,5 +1,6 @@
 #include "sqlserver_alter_index.hpp"
 #include "navidog/sql/compiler/outline.hpp"
+#include "navidog/sql/compiler/dialect_features.hpp"
 #include "conversion_internal.hpp"
 #include "parser.hpp"
 
@@ -969,8 +970,9 @@ SqlOutline outlineSql(Dialect dialect, std::string source, LanguageOptions optio
       const auto begin = tokens[i].range.begin;
       const auto type = definitionType(tokens, i);
       const auto verb = asciiUpper(tokens[i].value);
-      const bool routine = isRoutineStart(dialect, tokens, i);
+      const bool routine = isRoutineStart({dialect, options.extension}, tokens, i);
       const bool routineDefinition = verb != "DROP" &&
+          !hasFeatureGrammar({dialect, options.extension}, SqlFeature::DuckDbMacros) &&
           (routine || keyword(tokens, type, "FUNCTION") ||
            keyword(tokens, type, "PROCEDURE") || keyword(tokens, type, "PROC"));
       const bool package = keyword(tokens, type, "PACKAGE");

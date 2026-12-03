@@ -57,6 +57,7 @@ enum class SqlFeature {
   MySqlEnhancedRowLocks,
   OceanBaseTableGroupCatalog,
   RoutineSqlBody,
+  DuckDbMacros,
   Count
 };
 

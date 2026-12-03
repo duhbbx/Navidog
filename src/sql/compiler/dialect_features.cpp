@@ -173,7 +173,7 @@ constexpr auto featureTable = [] {
   registerFeatures({D::PostgreSQL, E::CockroachDb}, {{F::RoutineSqlBody}});
   registerFeatures({D::PostgreSQL, E::YugabyteDb}, {{F::RoutineSqlBody}});
   registerFeatures({D::H2}, {{F::Qualify}});
-  registerFeatures({D::PostgreSQL, E::DuckDb}, {{F::Qualify}});
+  registerFeatures({D::PostgreSQL, E::DuckDb}, {{F::Qualify}, {F::DuckDbMacros}});
   registerFeatures({D::MySQL, E::ClickHouse}, {{F::Qualify}});
   registerFeatures({D::MySQL, E::StarRocks}, {{F::Qualify}});
   return table;

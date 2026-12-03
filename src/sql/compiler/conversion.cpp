@@ -712,7 +712,7 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
       }
     std::size_t end = begin;
     std::vector<Diagnostic> errors;
-    if (isRoutineStart(dialect, tokens, i)) {
+    if (isRoutineStart({dialect, options.extension}, tokens, i)) {
       ++result.routines;
       auto routine = compileRoutinePrefix(dialect, normalized.substr(begin),
                                           options, activeCatalog, context.namesAtStatement(names));
@@ -1767,6 +1767,10 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           issue(errors, action.origin, "ALTER INDEX actions require a matching access method and deployment policy");
     if (q.ddl && q.ddl->mysqlViewOptions && source != target)
       issue(errors, q.origin, "view algorithm, definer and security require an explicit target mapping");
+    if (q.ddl && q.ddl->duckDbMacro &&
+        (source != target || model.sourceExtension != targetLanguage.extension ||
+         !hasFeatureGrammar({target, targetLanguage.extension}, SqlFeature::DuckDbMacros)))
+      issue(errors, q.origin, "a DuckDB macro requires a target with the same macro expansion semantics");
     if (q.ddl && q.ddl->mysqlLoadableFunction && source != target)
       issue(errors,q.origin,"loadable functions require a target library and deployment mapping");
     if (q.ddl && q.ddl->virtualTable && source != target)
@@ -3017,7 +3021,8 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
   auto targetLanguage = conversionTargetLanguage(options);
   const DialectProfile targetProfile{target, targetLanguage.extension};
   if (targetProfile.extension != SqlExtension::None &&
-      !hasFeatureGrammar(targetProfile, SqlFeature::OceanBaseTableGroup)) {
+      !hasFeatureGrammar(targetProfile, SqlFeature::OceanBaseTableGroup) &&
+      !hasFeatureGrammar(targetProfile, SqlFeature::DuckDbMacros)) {
     issue(result.diagnostics, {}, "the conversion target has no SQL emitter for this dialect extension");
     return result;
   }
@@ -3085,7 +3090,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
         }
         return true;
       };
-      if (isRoutineStart(source, stream, cursor)) {
+      if (isRoutineStart({source, options.language.extension}, stream, cursor)) {
         if (targetProfile.extension != SqlExtension::None) {
           issue(result.diagnostics, stream[cursor].range,
                 "the target compatibility profile has no verified routine emitter");

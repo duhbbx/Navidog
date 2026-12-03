@@ -498,6 +498,29 @@ public:
     value(std::string(objectKindName(d.object)));
     key("name");
     list(d.name);
+    if (d.duckDbMacro) {
+      key("duckDbMacro");
+      out << "{\"table\":" << (d.duckDbMacro->table ? "true" : "false")
+          << ",\"functionKeyword\":" << (d.duckDbMacro->functionKeyword ? "true" : "false")
+          << ",\"parameters\":[";
+      bool first = true;
+      for (const auto &parameter : d.duckDbMacro->parameters) {
+        if (!first) out << ',';
+        first = false;
+        out << "{\"name\":";
+        value(parameter.name);
+        if (parameter.type) {
+          key("type");
+          type(*parameter.type);
+        }
+        key("defaultValue");
+        out << parameter.defaultValue;
+        key("origin");
+        range(parameter.origin);
+        out << '}';
+      }
+      out << "]}";
+    }
     key("indexedTable");
     list(d.indexedTable);
     key("indexMethod");

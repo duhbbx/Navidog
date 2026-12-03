@@ -1655,7 +1655,7 @@ struct Relation {
 };
 enum class ObjectKind {
   Table, View, Index, Schema, Database, Sequence, MaterializedView, TableGroup,
-  LoadableFunction, Column, Function, Procedure, Routine
+  LoadableFunction, Column, Function, Procedure, Routine, Macro
 };
 enum class OracleRoutineObject { Function, Procedure, Package };
 enum class OraclePackageCompilePart { Default, Package, Specification, Body };
@@ -2779,6 +2779,17 @@ template<class Qualified> struct BasicPgPartitionLink {
   SourceRange relationOrigin;
   std::optional<PgPartitionBounds> bounds;
 };
+template<class Name, class Qualified> struct BasicDuckDbMacro {
+  struct Parameter {
+    Name name;
+    SourceRange origin;
+    std::optional<BasicTypeSpec<Qualified>> type;
+    ExprId defaultValue = 0;
+  };
+  std::vector<Parameter> parameters;
+  bool table = false;
+  bool functionKeyword = false;
+};
 template <class Name, class Qualified> struct BasicDdl {
   ObjectKind object = ObjectKind::Table;
   Qualified name, indexedTable, likeTable, indexMethod;
@@ -2821,6 +2832,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::vector<SqlServerViewAttribute> sqlServerViewAttributes;
   bool sqlServerCreateOrAlter = false;
   std::optional<MySqlLoadableFunction> mysqlLoadableFunction;
+  std::shared_ptr<const BasicDuckDbMacro<Name, Qualified>> duckDbMacro;
   std::optional<std::string> tableComment;
   std::optional<BasicOlapLayout<Name>> olap;
   std::optional<std::uint32_t> tabletCount;

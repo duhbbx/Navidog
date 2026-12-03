@@ -360,6 +360,7 @@ struct RoutineAst {
 // The token stream contains significant tokens, in source order.
 // Oracle anonymous PL/SQL blocks use the same procedural parser.
 bool isRoutineStart(Dialect, const std::vector<Token> &, std::size_t index = 0);
+bool isRoutineStart(DialectProfile, const std::vector<Token> &, std::size_t index = 0);
 struct ProceduralModelNode {
   ProceduralAstNode syntax;
   ModelProgram code; // Scalar projection or complete embedded SQL statement.

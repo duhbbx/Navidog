@@ -168,6 +168,7 @@ struct NameCompletionProbe {
   std::vector<std::string> columnTable = {};
   std::string columnAlias = {};
   bool expression = false;
+  std::vector<std::string> duckDbMacroParameters;
   bool mysqlIndexExpression = false;
   std::vector<std::string> mysqlInlineIndexColumns = {};
   std::optional<std::vector<std::string>> partitionKeyColumns = {};
@@ -563,6 +564,8 @@ private:
   int setPrecedence() const;
   Statement setTail(Statement, int);
   Statement ddl();
+  void duckDbCreateMacro(Statement &, DdlSyntax &);
+  void duckDbDropMacro(DdlSyntax &);
   ObjectKind objectKind();
   BasicColumnSpec<NamePart, QualifiedName>
   columnSpec(bool allowMissingType = false, bool postgresForeign = false);

@@ -42,6 +42,7 @@ class Printer {
   std::string sql;
   std::size_t visits = 0, lastPoll = 0;
   std::vector<QueryId> active;
+  std::size_t duckDbMacroParameterCount = 0;
   bool allowNamedWindowReferences = true;
   SourceRange origin;
   enum class ExpressionRoot { Default, Delimited, MySqlListBound, MySqlIndexKey };
@@ -574,6 +575,11 @@ class Printer {
         continue;
       }
       if (e.localSymbol && e.kind != ExprKind::OracleCursorAttribute) {
+        if (duckDbMacroParameterCount && e.kind == ExprKind::Name &&
+            e.localSymbol <= duckDbMacroParameterCount && e.name.size() == 1) {
+          identifier(e.name.front());
+          continue;
+        }
         if(q.package && oracle()) {
           if(e.localSymbol>q.package->declarations.size())
             fail("unbound package state symbol",DiagnosticCode::InvalidQueryShape);
@@ -4306,13 +4312,16 @@ public:
     const auto &q = query(id);
     const auto oldOrigin = origin;
     origin = q.origin;
-    if (targetExtension != SqlExtension::None &&
-        !(hasFeatureGrammar({dialect, targetExtension}, SqlFeature::OceanBaseTableGroup) &&
-          program.sourceDialect == dialect && program.sourceExtension == targetExtension &&
-          q.ddl && q.ddl->object == ObjectKind::TableGroup &&
-          (q.kind == StatementKind::Create || q.kind == StatementKind::Alter ||
-           q.kind == StatementKind::Drop)))
-      fail("the target compatibility profile has no verified emitter for this statement");
+    if (active.empty() && targetExtension != SqlExtension::None) {
+      const DialectProfile target{dialect, targetExtension};
+      const bool tableGroup = q.ddl && q.ddl->object == ObjectKind::TableGroup &&
+          hasFeatureGrammar(target, SqlFeature::OceanBaseTableGroup) &&
+          (q.kind == StatementKind::Create || q.kind == StatementKind::Alter || q.kind == StatementKind::Drop);
+      const bool macro = q.ddl && q.ddl->duckDbMacro && hasFeatureGrammar(target, SqlFeature::DuckDbMacros) &&
+          (q.kind == StatementKind::Create || q.kind == StatementKind::Drop);
+      if (program.sourceDialect != dialect || program.sourceExtension != targetExtension || (!tableGroup && !macro))
+        fail("the target compatibility profile has no verified emitter for this statement");
+    }
     if (q.prewhere || (q.qualify && (!h2() || program.sourceDialect != dialect)) ||
         q.systemTime || q.limitBy || (q.groupByAll && (!oracle() || program.sourceDialect != dialect)) ||
         q.clickHouseInterpolation ||
@@ -5936,6 +5945,7 @@ public:
   }
   void postgresIndexOptions(const std::vector<ConflictTarget<std::vector<std::string>>::Option> &, bool storage);
   void type(const BasicTypeSpec<std::vector<std::string>> &);
+  void duckDbMacro(const ModelStatement &, const ModelDdl &);
   void column(const ModelStatement &,
               const BasicColumnSpec<std::string, std::vector<std::string>> &,
               bool allowMissingType = false);
@@ -7816,7 +7826,58 @@ void Printer::oracleDomainIndex(const ModelStatement &q,
   if (index.parameters) parameters(*index.parameters);
   if (index.unusable) put(" UNUSABLE");
 }
+void Printer::duckDbMacro(const ModelStatement &q, const ModelDdl &d) {
+  const auto &macro = *d.duckDbMacro;
+  if (!hasFeatureGrammar({dialect, targetExtension}, SqlFeature::DuckDbMacros) ||
+      program.sourceExtension != targetExtension || d.name.empty())
+    fail("DuckDB macro definitions require their native compatibility profile");
+  if (q.kind == StatementKind::Drop) {
+    put(macro.functionKeyword ? "DROP FUNCTION " : macro.table ? "DROP MACRO TABLE " : "DROP MACRO ");
+    if (d.ifExists) put("IF EXISTS ");
+    name(d.name);
+    if (d.dropBehavior == DropBehavior::Cascade) put(" CASCADE");
+    if (d.dropBehavior == DropBehavior::Restrict) put(" RESTRICT");
+    return;
+  }
+  if (q.kind != StatementKind::Create || !q.source)
+    fail("invalid DuckDB macro definition", DiagnosticCode::InvalidQueryShape);
+  put("CREATE ");
+  if (d.orReplace) put("OR REPLACE ");
+  if (d.temporary) put("TEMPORARY ");
+  put(macro.functionKeyword ? "FUNCTION " : "MACRO ");
+  if (d.ifNotExists) put("IF NOT EXISTS ");
+  name(d.name);
+  put("(");
+  separated(macro.parameters, [&](const auto &parameter) {
+    identifier(parameter.name);
+    if (parameter.type) {
+      put(" ");
+      type(*parameter.type);
+    }
+    if (parameter.defaultValue) {
+      put(" := ");
+      expr(q, parameter.defaultValue);
+    }
+  });
+  put(") AS ");
+  duckDbMacroParameterCount = macro.parameters.size();
+  if (macro.table) {
+    put("TABLE ");
+    statement(q.source);
+  } else {
+    const auto &body = query(q.source);
+    if (body.kind != StatementKind::Select || body.projections.size() != 1 || body.from)
+      fail("invalid DuckDB scalar macro expression", DiagnosticCode::InvalidQueryShape);
+    expr(body, body.projections.front().expression);
+  }
+  duckDbMacroParameterCount = 0;
+}
+
 void Printer::ddl(const ModelStatement &q) {
+  if (q.ddl && q.ddl->duckDbMacro) {
+    duckDbMacro(q, *q.ddl);
+    return;
+  }
   if (q.oracleRoutineAlter) {
     const auto &alter = *q.oracleRoutineAlter;
     if (!oracle() || program.sourceDialect != Dialect::Oracle || program.sourceExtension != SqlExtension::None)
@@ -8407,6 +8468,7 @@ void Printer::ddl(const ModelStatement &q) {
     case ObjectKind::Function:
     case ObjectKind::Procedure:
     case ObjectKind::Routine:
+    case ObjectKind::Macro:
       fail("invalid CREATE object dispatch", DiagnosticCode::InvalidQueryShape);
     }
   } else if (q.kind == StatementKind::Alter) {

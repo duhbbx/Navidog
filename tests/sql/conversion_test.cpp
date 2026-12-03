@@ -33,6 +33,32 @@ public:
   bool routineLookupComplete(const NameResolutionContext &,
       const std::vector<std::string> &,bool) const override { return true; }
 };
+void duckDbMacroEmission() {
+  constexpr auto pg = Dialect::PostgreSQL;
+  LanguageOptions language;
+  language.extension = SqlExtension::DuckDb;
+  const DialectProfile duck{pg, language.extension};
+  const std::string input =
+      "CREATE FUNCTION ScAlE(X INT, offset_value := 2) AS X + offset_value;\n"
+      "CREATE TEMP MACRO t(x) AS TABLE (SELECT x AS MixedCase);\n"
+      "DROP FUNCTION t;";
+  require(!compile(pg, input)->ok(), "PostgreSQL accepted DuckDB macro syntax");
+  const auto source = compile(pg, input, language);
+  require(source->ok() && source->model.roots.size() == 3, "DuckDB macro IR was not built");
+  const auto emitted = generateSql(source->model, duck);
+  require(emitted.ok() && compile(pg, emitted.sql, language)->ok(),
+          "native macro emission did not reparse");
+  require(emitted.sql.find("\"ScAlE\"(\"X\" INT") != std::string::npos &&
+          emitted.sql.find("AS \"MixedCase\"") != std::string::npos,
+          "native macro emission changed identifiers");
+  ConversionOptions options;
+  options.language = language;
+  options.targetLanguage = language;
+  good(pg, pg, input, options);
+  options.targetLanguage.reset();
+  bad(pg, pg, input, options);
+  bad(pg, Dialect::MySQL, input, options);
+}
 void nativeNullSafeComparisons() {
   constexpr auto pg = Dialect::PostgreSQL, my = Dialect::MySQL, sql = Dialect::SQLServer, sqlite = Dialect::SQLite;
   const auto distinct = good(pg, my, "SELECT 1 WHERE NOT (NULL IS DISTINCT FROM -7)");
@@ -328,6 +354,7 @@ void portableSequences() {
 
 int main() {
   try {
+    duckDbMacroEmission();
     nativeNullSafeComparisons();
     portableSequences();
     versionedSetConversion();
