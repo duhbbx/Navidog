@@ -543,9 +543,9 @@ QColor SqlEditor::paintLineMarker(QPainter &painter, const QTextBlock &block, in
     if (block.blockNumber() + 1 == debugLine_) {
       painter.setBrush(QColor("#d39200"));
       painter.setPen(Qt::NoPen);
-      const QPolygonF arrow{{25, double(top + 3)}, {31, center},
+      const QPointF arrow[]{{25, double(top + 3)}, {31, center},
                            {25, double(top + fontMetrics().height() - 3)}};
-      painter.drawPolygon(arrow);
+      painter.drawPolygon(arrow, 3);
     }
     return QColor("#9aa8b6");
   }
