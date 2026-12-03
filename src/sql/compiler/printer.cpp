@@ -3511,7 +3511,84 @@ class Printer {
     sqlServerOutput(q);
     db2ReadOptions(q);
   }
+  void rankedDistinctSelection(const ModelStatement &q) {
+    const auto &ranking = *q.distinctSelection;
+    if ((!oracle() && !mssql() && dialect != Dialect::MySQL) || !q.from ||
+        ranking.partitionKeys.empty() || ranking.orderKeys.empty() || ranking.orderKeys.size() != q.orderBy.size())
+      fail("invalid target ranking rewrite for DISTINCT ON", DiagnosticCode::InvalidQueryShape);
+    const std::string derived = "nvd_ranked_rows";
+    const std::string rank = "nvd_row_rank";
+    const auto projectionName = [](std::size_t index) { return "nvd_result_" + std::to_string(index + 1); };
+    const auto orderName = [](std::size_t index) { return "nvd_order_" + std::to_string(index + 1); };
+    const auto qualifiedColumn = [&](const std::string &column) {
+      identifier(derived);
+      put(".");
+      identifier(column);
+    };
+    const auto orderBy = [&](const auto &emitKey) {
+      put(" ORDER BY ");
+      for (std::size_t index = 0; index < q.orderBy.size(); ++index) {
+        tick();
+        if (index) put(", ");
+        const auto &item = q.orderBy[index];
+        const bool nullFirst = item.nulls.empty() ? item.descending : item.nulls == "FIRST";
+        if (!oracle() && nullFirst == item.descending) {
+          put("CASE WHEN ");
+          emitKey(index);
+          put(nullFirst ? " IS NULL THEN 0 ELSE 1 END, " : " IS NULL THEN 1 ELSE 0 END, ");
+        }
+        emitKey(index);
+        if (item.descending) put(" DESC");
+        if (oracle() && !item.nulls.empty()) put(nullFirst ? " NULLS FIRST" : " NULLS LAST");
+      }
+    };
+    put("SELECT ");
+    top(q);
+    for (std::size_t index = 0; index < q.projections.size(); ++index) {
+      tick();
+      if (index) put(", ");
+      const auto &entry = q.projections[index];
+      const auto &value = expression(q, entry.expression);
+      if (value.kind != ExprKind::Name || value.name.empty())
+        fail("invalid DISTINCT ON output binding", DiagnosticCode::InvalidQueryShape);
+      qualifiedColumn(projectionName(index));
+      put(" AS ");
+      identifier(entry.alias.empty() ? value.name.back() : entry.alias);
+    }
+    put(" FROM (SELECT ");
+    for (std::size_t index = 0; index < q.projections.size(); ++index) {
+      if (index) put(", ");
+      expr(q, q.projections[index].expression, ExpressionRoot::Delimited);
+      put(" AS ");
+      identifier(projectionName(index));
+    }
+    for (std::size_t index = 0; index < ranking.orderKeys.size(); ++index) {
+      put(", ");
+      expr(q, ranking.orderKeys[index], ExpressionRoot::Delimited);
+      put(" AS ");
+      identifier(orderName(index));
+    }
+    put(", ROW_NUMBER() OVER (PARTITION BY ");
+    separated(ranking.partitionKeys, [&](auto key) { expr(q, key, ExpressionRoot::Delimited); });
+    orderBy([&](std::size_t index) { expr(q, ranking.orderKeys[index], ExpressionRoot::Delimited); });
+    put(") AS ");
+    identifier(rank);
+    put(" FROM ");
+    relation(q, q.from);
+    where(q);
+    put(") ");
+    identifier(derived);
+    put(" WHERE ");
+    qualifiedColumn(rank);
+    put(" = 1");
+    orderBy([&](std::size_t index) { qualifiedColumn(orderName(index)); });
+    pagination(q);
+  }
   void select(const ModelStatement &q) {
+    if (q.distinctSelection) {
+      rankedDistinctSelection(q);
+      return;
+    }
     if (q.h2TableCall) {
       if (dialect != Dialect::H2 || program.sourceDialect != dialect || q.tables.size() != 1 ||
           !q.tables.front().h2RowFunction || !h2TypedTable(q.tables.front().h2RowFunction->kind))

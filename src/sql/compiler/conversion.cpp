@@ -1437,8 +1437,18 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       else if (source == Dialect::MySQL)
         for (auto &name : lock.targets) mappedName(name, lock.origin);
     }
-    if (!q.distinctOn.empty() && source != target)
-      issue(errors, q.origin, "DISTINCT ON requires an explicit rewrite that preserves tie-breaking and output order");
+    if (!q.distinctOn.empty() && source != target) {
+      if (const auto diagnostic = rewritePostgresDistinctSelection(model, q, target, targetLanguage)) {
+        errors.push_back(*diagnostic);
+      } else {
+        change(Change::DistinctSelection, q.origin, "DISTINCT ON", "ROW_NUMBER() OVER (PARTITION BY … ORDER BY …) = 1");
+        if ((target == Dialect::SQLServer || target == Dialect::MySQL) &&
+            std::any_of(q.orderBy.begin(), q.orderBy.end(), [](const auto &item) {
+              return item.nulls.empty() || (item.nulls == "FIRST") == item.descending;
+            }))
+          change(Change::NullOrdering, q.origin, "PostgreSQL NULL ordering", "CASE WHEN sort key IS NULL … END");
+      }
+    }
     if (q.groupQuantifier && !explicitGrouping) {
       const auto modifier = *q.groupQuantifier;
       const auto distinct = modifier.value == GroupingQuantifier::Distinct;
@@ -2632,7 +2642,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       if ((!targetHavingAlias && !family) || inlineOracleAliases || expandedGroupByAll)
         aliases(q.having, true);
     }
-    preserveNullOrdering(q, q.orderBy, q.origin);
+    if (!q.distinctSelection) preserveNullOrdering(q, q.orderBy, q.origin);
     if (source == Dialect::SQLServer && !q.namedWindows.empty()) {
       for (const auto &window : q.namedWindows)
         change(Change::WindowDeclaration, window.origin, "WINDOW " + window.name, "resolved inline OVER specification");

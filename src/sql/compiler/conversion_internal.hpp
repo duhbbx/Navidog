@@ -3,6 +3,9 @@
 #include "mysql_variables.hpp"
 #include <set>
 namespace navidog::sql::compiler {
+std::optional<Diagnostic> rewritePostgresDistinctSelection(const ModelProgram &, ModelStatement &,
+                                                          Dialect target, const LanguageOptions &);
+
 inline constexpr std::string_view postgresRaiseLevels[]{
     "DEBUG", "LOG", "INFO", "NOTICE", "WARNING", "EXCEPTION"};
 inline constexpr std::string_view postgresRaiseOptions[]{

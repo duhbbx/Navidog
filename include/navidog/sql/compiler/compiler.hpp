@@ -3298,6 +3298,10 @@ struct ModelExpression {
 struct ModelSqlServerScalarAssignment : SqlServerScalarAssignment {
   std::uint32_t localSymbol = 0;
 };
+struct DistinctSelectionRewrite {
+  // ORDER BY output aliases and ordinals are resolved to input expressions.
+  std::vector<ExprId> partitionKeys, orderKeys;
+};
 struct ModelProjection {
   ExprId expression = 0;
   std::string alias;
@@ -3488,6 +3492,7 @@ struct ModelStatement {
   NameResolutionContext context;
   bool distinct = false;
   std::vector<ExprId> distinctOn;
+  std::shared_ptr<const DistinctSelectionRewrite> distinctSelection;
   bool fixedJoinOrder = false;
   std::vector<ModelExpression> expressions; // ID 0 reserved.
   std::vector<ModelProjection> projections;

@@ -911,6 +911,51 @@ int main() {
     }
 
     {
+      constexpr auto pg = Dialect::PostgreSQL;
+      MemoryCatalog catalog;
+      const auto integer = std::make_shared<const SqlType>(*catalogTypeFromText(pg, "integer"));
+      TableDefinition input{"app", "public", "pick_rows", {{"id", ValueType::Integer, integer},
+          {"category", ValueType::Integer, integer}, {"score", ValueType::Integer, integer}}};
+      input.primaryKeyKnown = input.noDescendantsKnown = input.rowSecurityDisabledKnown = true;
+      input.primaryKey = {"id"};
+      catalog.tables.push_back(input);
+      ConversionOptions options;
+      options.catalog = &catalog;
+      options.names = {"app", "public", pg};
+      const std::string source = "SELECT DISTINCT ON (p.category) p.category AS group_id, p.id AS chosen_id "
+                                 "FROM public.pick_rows p WHERE p.score >= 0 OR p.score IS NULL "
+                                 "ORDER BY group_id NULLS FIRST, p.score DESC NULLS LAST, chosen_id LIMIT 3 OFFSET 1;";
+      for (auto dialect : {Dialect::Oracle, Dialect::SQLServer, Dialect::MySQL}) {
+        const auto ranked = convertSql(pg, dialect, source, options);
+        require(ranked.ok() && ranked.sql.find("ROW_NUMBER() OVER (PARTITION BY") != std::string::npos &&
+                    ranked.sql.find("DISTINCT ON") == std::string::npos &&
+                    ranked.sql.find("chosen_id") != std::string::npos &&
+                    checkSqlScript(dialect, ranked.sql).ok(),
+                ranked.diagnostics.empty() ? "DISTINCT ON ranking lost output or order" : ranked.diagnostics.front().message.c_str());
+        require(std::any_of(ranked.changes.begin(), ranked.changes.end(), [](const auto &change) {
+                  return change.kind == ConversionChangeKind::DistinctSelection;
+                }), "DISTINCT ON rewrite was not listed in conversion changes");
+        if (dialect == Dialect::SQLServer || dialect == Dialect::MySQL)
+          require(ranked.sql.find("CASE WHEN") != std::string::npos && ranked.sql.find("NULLS LAST") == std::string::npos,
+                  "NULL ranking was not converted to target syntax");
+        require(convertSql(pg, dialect, "SELECT DISTINCT ON (category) category, score FROM pick_rows "
+                                      "ORDER BY 1, score DESC;", options).ok(),
+                "DISTINCT ON with ordinal keys and identical outputs on ties failed");
+        require(!convertSql(pg, dialect, "SELECT DISTINCT ON (category) category, id FROM pick_rows "
+                                       "ORDER BY category, score DESC;", options).ok(),
+                "DISTINCT ON conversion silently chose an arbitrary tied row");
+      }
+      auto preWindow = options;
+      preWindow.targetLanguage = LanguageOptions{};
+      preWindow.targetLanguage->mySqlVersion = MySqlVersion{5, 7};
+      require(!convertSql(pg, Dialect::MySQL, source, preWindow).ok(),
+              "DISTINCT ON converted to a MySQL version without ranking");
+      catalog.tables.front().noDescendantsKnown = false;
+      require(!convertSql(pg, Dialect::Oracle, source, options).ok(),
+              "DISTINCT ON conversion treated an inherited table key as globally unique");
+    }
+
+    {
       constexpr auto mssql = Dialect::SQLServer;
       const std::string declaration = "DECLARE @start INT = 2, @amount DECIMAL(8,2), @word NVARCHAR(20) = N'起点'; ";
       const auto script = declaration + "DECLARE @next AS INT = @start + 1; "
