@@ -27,6 +27,7 @@ public:
   void setContext(navidog::DatabaseKind, const QString &, const QString &, bool calciteExtensions, navidog::sql::compiler::ServerVersionOptions versions = {});
   void setMetadataSnapshot(navidog::MetadataSnapshotPtr, QVector<navidog::MetadataSnapshotPtr> related);
   void invalidate();
+  void setSnippets(QVector<QPair<QString,QString>> items) { snippets_ = std::move(items); invalidate(); }
   void request(Activation = Activation::Automatic);
 signals:
   void ready(const EditorCompletionResult &);
@@ -34,6 +35,7 @@ signals:
 
 private:
   Read read_;
+  QVector<QPair<QString,QString>> snippets_;
   QTimer timer_;
   navidog::DatabaseKind kind_ = navidog::DatabaseKind::Unknown;
   QString database_, schema_;

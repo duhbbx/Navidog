@@ -18,6 +18,7 @@ class EditorSqlTools;
 class MetadataController;
 class QuerySessionController;
 class NavigationPane;
+class QuerySnippetController;
 class QTreeWidgetItem;
 class QTabWidget;
 class QComboBox;
@@ -67,6 +68,7 @@ class MainWindow final : public QMainWindow {
     ConnectionController *connectionController_;
     QuerySessionController *querySessions_;
     NavigationPane *navigation_;
+    QuerySnippetController *snippets_;
     QTabWidget *tabs_;
     QComboBox *connection_;
     QLabel *status_, *connectionCount_;

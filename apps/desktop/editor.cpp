@@ -721,7 +721,7 @@ void SqlEditor::requestCompletionForText(const QString &inserted) {
   const auto word = cursor.selectedText();
   const auto spaceAfterToken = inserted == " " && caret.positionInBlock() >= 2 &&
       !caret.block().text().at(caret.positionInBlock() - 2).isSpace();
-  if (inserted == "." || inserted == "%" ||
+  if (inserted == "." || inserted == "%" || inserted == "{" || inserted == ":" ||
       (word.size() >= completionPrefix_ &&
        (inserted.back().isLetterOrNumber() || inserted.back() == '_' ||
         inserted.back() == '@' || inserted.back() == '$' || inserted.back() == '#')) ||
@@ -745,6 +745,13 @@ void SqlEditor::contextMenuEvent(QContextMenuEvent *event) {
   std::unique_ptr<QMenu> standard(createStandardContextMenu());
   menu.addActions(standard->actions());
   addFoldActions(menu, *event);
+  if (property("querySnippetActions").toBool() && navidog::isMySqlFamily(diagnosticKind_) && !isReadOnly()) {
+    menu.addSeparator();
+    auto *save = menu.addAction("将选中 SQL 另存为片段…",this,&SqlEditor::saveSnippetRequested);
+    save->setObjectName("saveSelectionAsSnippet");
+    save->setEnabled(textCursor().hasSelection() && hasBoundedSqlSelection());
+    menu.addAction("插入片段引用…",this,&SqlEditor::insertSnippetRequested)->setObjectName("insertSnippetReference");
+  }
   if (conversionEnabled_ || optimizationEnabled_) menu.addSeparator();
   if (conversionEnabled_) {
     auto *action=menu.addAction("SQL 转换…");
@@ -812,7 +819,8 @@ void SqlEditor::setLiveSafetyMarks(QVector<SqlEditorDiagnostic> marks) {
   refreshDiagnostics();
 }
 void SqlEditor::refreshDiagnostics() {
-  diagnostics_ = localDiagnostics_;
+  const bool templates = navidog::isMySqlFamily(diagnosticKind_) && !largeDocument_ && textSnapshot().contains("{{");
+  diagnostics_ = templates ? QVector<SqlEditorDiagnostic>{} : localDiagnostics_;
   for (const auto& mark : liveSafetyMarks_) {
     auto duplicate = std::find_if(diagnostics_.begin(), diagnostics_.end(), [&](const auto& old) {
       return old.safety && old.begin == mark.begin && old.end == mark.end;
@@ -820,7 +828,7 @@ void SqlEditor::refreshDiagnostics() {
     if (duplicate == diagnostics_.end()) diagnostics_.push_back(mark);
     else *duplicate = mark;
   }
-  const auto status = liveSafetyMarks_.isEmpty() ? diagnosticStatus_ :
+  const auto status = templates ? QString("查询片段与模板参数将在执行前展开并检查") : liveSafetyMarks_.isEmpty() ? diagnosticStatus_ :
       diagnosticStatus_ + QString(" · %1 处影响范围较大").arg(liveSafetyMarks_.size());
   QToolTip::hideText();
   diagnosticCard_->hide();

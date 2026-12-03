@@ -20,6 +20,7 @@
 #include "navidog/query_service.hpp"
 #include "navidog/query_plan.hpp"
 #include "navidog/query_parameters.hpp"
+#include "navidog/query_snippets.hpp"
 #include "navidog/query_safety.hpp"
 #include "navidog/sql.hpp"
 #include "navidog/sql/compiler/compiler.hpp"
@@ -492,6 +493,33 @@ private slots:
         QCOMPARE(outcome.analysis.statements.size(), 1);
         QCOMPARE(outcome.analysis.statements[0].state, SqlAnalysisState::Parsed);
         setup("ROLLBACK");
+    }
+    void querySnippetsExpandAndBindWithTheNativeDriver() {
+        using namespace navidog;
+        QTemporaryDir directory;const auto path=localStorePath(directory.path());
+        updateQuerySnippets(path,[&](auto &l){
+            l.snippets << QuerySnippet{"value",QString("owned-query-snippets"),p_.database,{},"value",{},"CAST({{number}} AS SIGNED)",false};
+            l.snippets << QuerySnippet{"outer",QString("owned-query-snippets"),p_.database,{},"outer",{},"SELECT {{snippet: value}} AS n, {{label}} AS label",false};
+        });
+        const auto run=[&](int expected){
+            auto sql=expandQuerySnippets(loadQuerySnippets(path),QString("owned-query-snippets"),p_.database,"{{snippet: outer}}");
+            auto plan=inspectQueryParameters(p_.driver,sql,p_.database,{});
+            QCOMPARE(plan.parameters.size(),2);
+            sql=nativeQueryParameterSql(p_.driver,sql,plan);
+            const QString label="O'Reilly; DROP TABLE never_execute; --";
+            QueryExecutionOptions options;options.sessionId="owned-snippet-test";
+            options.bindings=bindQueryParameters(plan,{qlonglong(42),label});
+            QueryService service;QSignalSpy done(&service,&QueryService::completed);
+            QVERIFY(service.run(p_,sql,{},options));QVERIFY(done.wait(5000));
+            const auto outcome=qvariant_cast<QueryOutcome>(done.takeFirst()[0]);
+            const auto result=outcome.result;
+            QCOMPARE(outcome.analysis.statements.front().state,SqlAnalysisState::Parsed);
+            QVERIFY2(result.error.isEmpty(),qPrintable(result.error));
+            QCOMPARE(result.rows.size(),1);QCOMPARE(result.rows[0][0].toInt(),expected);QCOMPARE(result.rows[0][1].toString(),label);
+        };
+        run(42);
+        updateQuerySnippets(path,[](auto &l){l.snippets[0].sql="CAST({{number}} AS SIGNED) + 1";l.snippets[0].archived=true;});
+        run(43);
     }
     void editorParametersBindValuesWithTheNativeDriver() {
         using namespace navidog;

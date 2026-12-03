@@ -27,6 +27,9 @@ struct QueryParameterPlan {
 bool mayHaveQueryParameters(DatabaseKind, const QString&);
 QueryParameterPlan inspectQueryParameters(DatabaseKind, const QString& sql, const QString& database,
                                           const QString& schema, MetadataSnapshotPtr metadata = {});
+// Lower MySQL template parameters to native markers, preserving names, shared
+// values and marker ranges for execution analysis and write-safety previews.
+QString nativeQueryParameterSql(DatabaseKind, const QString &, QueryParameterPlan &);
 QVector<BoundQueryStatement> bindQueryParameters(const QueryParameterPlan&, const QVector<QVariant>&);
 bool rewriteQueryPredicate(DatabaseKind, QByteArray& predicate, int originalOffset,
                            const BoundQueryStatement*, QVector<QVariant>&);

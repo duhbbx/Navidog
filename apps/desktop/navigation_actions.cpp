@@ -1,5 +1,6 @@
 #include "navidog/trigger_design.hpp"
 #include "main_window.hpp"
+#include "query_snippet_controller.hpp"
 #include "connection_controller.hpp"
 #include "navigation_pane.hpp"
 #include "navidog/node_actions.hpp"
@@ -48,6 +49,11 @@ void MainWindow::populateNavigationMenu(QMenu *contextMenu, QTreeWidgetItem *ite
   for (auto action : navidog::nodeActions(kind, opened, driver)) {
     QAction *added = nullptr;
     switch (action) {
+    case A::NewSnippet: case A::NewSnippetGroup: case A::RenameSnippetGroup:
+    case A::RemoveSnippetGroup: case A::EditSnippet: case A::OpenSnippet:
+    case A::ReferenceSnippet: case A::ArchiveSnippet: case A::ArchivedSnippets: case A::ExportSnippet:
+      snippets_->populate(menu,action,id,node);
+      break;
     case A::GenerateSql: {
       auto *generate = menu.addMenu("生成 SQL");
       generate->setEnabled(idle);

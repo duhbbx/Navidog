@@ -1,6 +1,7 @@
 #pragma once
 
 #include "navidog/catalog.hpp"
+#include "navidog/query_snippets.hpp"
 #include <QJsonObject>
 #include <QList>
 #include <QPersistentModelIndex>
@@ -70,6 +71,7 @@ class NavigationPane final : public QWidget {
                                             const QString &newName = {});
     void removeTableSettings(const QString &, const QVector<navidog::CatalogNode> &);
     void rebuild();
+    void setSnippetLibrary(navidog::QuerySnippetLibrary);
     int refreshConnectionStates(const QString &disconnectingProfile);
     void updateConnectionTooltip(const navidog::ConnectionProfile &profile);
     void clearConnectionCatalog(QTreeWidgetItem *);
@@ -95,6 +97,7 @@ class NavigationPane final : public QWidget {
 
   signals:
     void selectionChanged();
+    void snippetRequested(const QString &id);
     void treeRebuilt();
     void connectionRenamed(const QString &id, const QString &name);
     void objectsRequested(QTreeWidgetItem *item);
@@ -142,6 +145,10 @@ class NavigationPane final : public QWidget {
     bool dialogOpen_ = false;
     QList<std::pair<QString, navidog::CatalogResult>> deferredResults_;
 
+    navidog::QuerySnippetLibrary snippets_;
+    bool snippetRefreshPending_ = false;
+    void refreshSnippetNodes();
+    void renderSnippetChildren(QTreeWidgetItem *, const QString &groupId = {});
     enum class TableGroupAction { Create, Assign, Remove, Rename, Delete };
     void renameConnection(const QString &id);
     void renameConnectionGroup(const QString &id);

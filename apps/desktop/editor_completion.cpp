@@ -306,6 +306,35 @@ void SqlCompletionController::start() {
     emit cleared();
     return;
   }
+  if (navidog::isMySqlFamily(kind_)) {
+    static const QRegularExpression reference(QStringLiteral("\\{\\{\\s*snippet\\s*:\\s*([^{}\\n]*)$"));
+    const auto match = reference.match(snapshot.first.left(snapshot.second));
+    if (match.hasMatch()) {
+      EditorCompletionResult result;
+      result.status = "查询片段补全";
+      result.explicitRequest = activation_ == Activation::Manual;
+      const auto bytes = snapshot.first.toUtf8();
+      const auto offset = snapshot.first.left(match.capturedStart()).toUtf8().size();
+      const auto tokens = navidog::sql::lex(std::string_view(bytes.constData(),bytes.size()),navidog::sql::Dialect::MySQL).tokens;
+      for (const auto &token : tokens) if (token.begin <= std::size_t(offset) && token.end > std::size_t(offset) &&
+          (token.kind == navidog::sql::TokenKind::String || token.kind == navidog::sql::TokenKind::Identifier || token.kind == navidog::sql::TokenKind::Comment)) {
+        completionSlots.release(); requested_ = false; emit ready(result); return;
+      }
+      const auto prefix = match.captured(1);
+      auto end = snapshot.second;
+      while (end < snapshot.first.size() && snapshot.first.at(end) != '}' && snapshot.first.at(end) != '\n') ++end;
+      if (snapshot.first.mid(end,2) == "}}") end += 2;
+      for (const auto &s : snippets_) {
+        if (!s.first.startsWith(prefix,Qt::CaseInsensitive)) continue;
+        EditorCompletionItem item;
+        item.label = s.first; item.insertText = "{{snippet: " + s.first + "}}"; item.kind = "snippet";
+        item.detail = s.second; item.begin = match.capturedStart(); item.end = end; item.cursor = item.insertText.size();
+        result.items << item;
+        if (result.items.size() >= 128) break;
+      }
+      completionSlots.release(); requested_ = false; emit ready(result); return;
+    }
+  }
   auto *task = new CompletionTask;
   task->text = std::move(snapshot.first);
   task->cursor = snapshot.second;

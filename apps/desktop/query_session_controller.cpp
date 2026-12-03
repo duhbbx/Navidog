@@ -121,8 +121,9 @@ void QuerySessionController::submit(QueryPane &pane, const QString &sql, Mode mo
         source = {document, document->revision(), documentStart, int(sql.size())};
     }
     const auto* profile = profileFor(pane.profileId);
-    if (!profile || mode == Mode::Analyze || action != navidog::TransactionAction::None ||
-        !navidog::mayHaveQueryParameters(profile->driver, sql) || workspace_.closingTabs() ||
+    const bool templates = profile && navidog::isMySqlFamily(profile->driver) && sql.contains("{{");
+    if (!profile || (mode == Mode::Analyze && !templates) || action != navidog::TransactionAction::None ||
+        (!templates && !navidog::mayHaveQueryParameters(profile->driver, sql)) || workspace_.closingTabs() ||
         pane.property("closingWorkspace").toBool() || service_.operationBusy()) {
         dispatch(pane, sql, mode, action, source);
         return;
@@ -136,18 +137,24 @@ void QuerySessionController::submit(QueryPane &pane, const QString &sql, Mode mo
     auto metadata = workspace_.metadata ? workspace_.metadata(*profile, pane) : navidog::MetadataSnapshotPtr{};
     const QPointer<QueryPane> guarded(&pane);
     pane.setProperty("bindingQueryParameters", true);
-    emit statusChanged("正在检查 SQL 参数…");
-    parameterChecks_.start(QRunnable::create([this, guarded, sql, id, session, database, schema,
+    emit statusChanged(templates ? "正在展开片段并检查 SQL 参数…" : "正在检查 SQL 参数…");
+    const auto expand = workspace_.expandSnippets;
+    parameterChecks_.start(QRunnable::create([this, guarded, inputSql = sql, expand, templates, id, session, database, schema,
                                               kind, catalogDatabase, metadata, mode, action, source] {
         navidog::QueryParameterPlan plan;
+        QString sql = inputSql;
+        auto resolvedSource = source;
         QString error;
         try {
+            if (templates && expand) sql = expand(id,catalogDatabase,inputSql);
             plan = navidog::inspectQueryParameters(kind, sql, catalogDatabase, schema, metadata);
+            if (templates) sql = navidog::nativeQueryParameterSql(kind,sql,plan);
+            if (sql != inputSql) resolvedSource = {}; // Expanded offsets do not map directly to the editor.
         } catch (const std::exception& failure) {
             error = QString::fromUtf8(failure.what());
         }
         QMetaObject::invokeMethod(this, [this, guarded, sql, id, session, database, schema, kind, mode, action,
-                                        plan = std::move(plan), error, source] {
+                                        plan = std::move(plan), error, source = resolvedSource] {
             if (!guarded) return;
             const auto reset = qScopeGuard([guarded] {
                 if (guarded) guarded->setProperty("bindingQueryParameters", false);
@@ -164,8 +171,8 @@ void QuerySessionController::submit(QueryPane &pane, const QString &sql, Mode mo
                 return;
             }
             if (!error.isEmpty()) {
-                emit statusChanged("SQL 参数检查失败");
-                emit errorOccurred("无法准备 SQL 参数", error);
+                emit statusChanged("SQL 模板与参数检查失败");
+                emit errorOccurred("无法准备 SQL 模板与参数", error);
                 return;
             }
             QVector<navidog::BoundQueryStatement> bindings;
@@ -353,6 +360,7 @@ void QuerySessionController::checkLiveSafety() {
     QString sql;
     try { sql = pane->statementAtCursor(&begin); }
     catch (const std::exception&) { return; }
+    if (navidog::isMySqlFamily(target.driver) && sql.contains("{{")) return;
     if (!navidog::mightNeedQuerySafety(target.driver, sql)) return;
     const auto stop = liveSafetyCancel_ = navidog::cancellation();
     const auto session = pane->sessionId;
