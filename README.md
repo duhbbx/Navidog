@@ -34,7 +34,9 @@ Navidog is a native database workbench built with C++ and Qt Widgets. Manage con
 | Dameng DM8 | Official Dameng JDBC | Requires a JDBC-enabled build and an official driver JAR. Includes schema browsing, queries, transactions and estimated plans. |
 | Microsoft SQL Server | Microsoft ODBC Driver 18 or 17 | Requires the Microsoft driver on the target machine and an ODBC-enabled build. |
 
-Check **Tools → Database Driver Status** in Navidog to see which adapters a particular build contains. The Windows 7 and 8 compatibility packages include SQLite. Driver availability, server permissions, and SQL dialect coverage determine which operations are available.
+Check **Tools → Drivers & Runtime** in Navidog to see which adapters a particular build contains. The Windows 7 and 8 compatibility packages include SQLite. Driver availability, server permissions, and SQL dialect coverage determine which operations are available.
+
+[Driver integration roadmap](docs/product-roadmap.md)
 
 ## Downloads and development
 

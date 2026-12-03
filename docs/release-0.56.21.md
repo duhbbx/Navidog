@@ -14,3 +14,10 @@
 - Adds local MySQL-family query snippets with three folder levels, selection saving, descriptions, SQL export and query creation.
 - Resolves nested snippet and saved-query references in the background before execution and uses bound template parameters. Detects missing references and cycles and bounds expansion.
 - Archived names remain reserved; archived snippets remain callable while disappearing from navigation and completion. Restore is available from the archive dialog.
+
+## 驱动与运行时
+
+- 在「工具 → 驱动与运行时」按分类、协议、版本和可用状态查找驱动。选中驱动后查看配置要求和可执行操作。
+- 「JDBC 与 Java」展示 Java 25、托管 JDBC 和厂商驱动。通过连接设置打开时，可为该连接选择本地 JAR。
+- 「存储占用」显示托管 Java、原生组件和 JDBC 驱动的文件大小，可直接打开组件目录。
+- [驱动接入路线图](product-roadmap.md) 覆盖 57 项数据库、数据仓库、图数据库、时序、键值和消息队列需求。

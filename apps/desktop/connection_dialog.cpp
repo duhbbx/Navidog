@@ -180,7 +180,8 @@ void ConnectionDialog::buildSettings() {
     footer->insertWidget(1, drivers);
     connect(drivers, &QPushButton::clicked, this, [this] {
         if (testing_) return;
-        showDriverManager(this, kind_);
+        const auto jar = showDriverManager(this, kind_);
+        if (!jar.isEmpty()) extra_->setJdbcDriverJar(jar);
         for (const auto& entry : navidog::driverRegistry()) if (entry.id == kind_) {
             driverNote_->setText(entry.provider + "\n" + entry.status);
             test_->setEnabled(entry.ready);

@@ -55,15 +55,20 @@ QString packagePlatform() {
     return os + '-' + arch;
 }
 
-QString driverPackageDirectory(DriverPackage package) {
+QString driverPackagesDirectory() {
     const auto data = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
-    if (data.isEmpty()) return {};
-    QString key = "components/" + packageKey(package);
+    return data.isEmpty() ? QString{} : QDir(data).filePath("components");
+}
+
+QString driverPackageDirectory(DriverPackage package) {
+    const auto root = driverPackagesDirectory();
+    if (root.isEmpty()) return {};
+    QString key = packageKey(package);
     // These runtime ABIs are unchanged in 0.54.24. Keep otherwise identical
     // components installed by 0.54.23 usable without downloading again.
     if (package == DriverPackage::Java || package == DriverPackage::Redis)
         key += '/' + packagePlatform() + "/0.54.23";
-    return QDir(data).filePath(key);
+    return QDir(root).filePath(key);
 }
 
 QString javaPackageExecutable() {

@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <QtTest>
 #include <QTemporaryDir>
+#include <QScopeGuard>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QToolButton>
@@ -73,6 +74,8 @@
 #include "er_pane.hpp"
 #include "result_grid.hpp"
 #include "connection_dialog.hpp"
+#include "driver_manager_dialog.hpp"
+#include "navidog/driver_packages.hpp"
 #include "connection_controller.hpp"
 #include "namespace_dialog.hpp"
 #include "table_task_dialog.hpp"
@@ -206,6 +209,45 @@ private slots:
         for(const auto &id:{"g1","g2","g3"})find("snippetGroup",id)->setExpanded(true);
         pane->editor->setPlainText("SELECT u.id, u.name\nFROM users u\n{{snippet: team_join}}\n{{snippet: active_filter}};");
         if(const auto screenshot=qEnvironmentVariable("NAVIDOG_SNIPPET_SCREENSHOT");!screenshot.isEmpty())window.grab().save(screenshot);
+    }
+
+    void driverManagerFiltersAndFocusesConnectionDriver() {
+        QWidget owner;
+        bool checked = false;
+        QTimer::singleShot(0, &owner, [&] {
+            auto* dialog = owner.findChild<QDialog*>("driverManager");
+            if (!dialog) {
+                if (auto* modal = qobject_cast<QDialog*>(QApplication::activeModalWidget())) modal->reject();
+                return;
+            }
+            const auto close = qScopeGuard([dialog] { dialog->reject(); });
+            auto* navigation = dialog->findChild<QListWidget*>("driverSections");
+            auto* grid = dialog->findChild<QTableView*>("driverTable");
+            auto* search = dialog->findChild<QLineEdit*>("driverSearch");
+            auto* family = dialog->findChild<QComboBox*>("driverFamily");
+            auto* path = dialog->findChild<QLineEdit*>("driverStoragePath");
+            QVERIFY(navigation && grid && search && family && path);
+            QCOMPARE(navigation->currentRow(), 1);
+            QCOMPARE(grid->model()->index(grid->currentIndex().row(), 0).data(Qt::UserRole).toInt(),
+                     int(navidog::DatabaseKind::H2));
+            for (int row = 0; row < grid->model()->rowCount(); ++row)
+                QCOMPARE(grid->model()->index(row, 1).data().toString(), QString("JDBC"));
+
+            navigation->setCurrentRow(0);
+            family->setCurrentText("嵌入式数据库");
+            search->setText("SQLite");
+            QCOMPARE(grid->model()->rowCount(), 1);
+            search->setText("Oracle");
+            QCOMPARE(grid->model()->rowCount(), 0);
+            search->clear();
+            QCOMPARE(grid->model()->rowCount(), 3);
+            navigation->setCurrentRow(2);
+            QVERIFY(path->isVisible());
+            QCOMPARE(QDir::fromNativeSeparators(path->text()), navidog::driverPackagesDirectory());
+            checked = true;
+        });
+        QVERIFY(showDriverManager(&owner, navidog::DatabaseKind::H2).isEmpty());
+        QVERIFY(checked);
     }
 
     void mysqlAccountWorkspaceDoesNotAutoConnectAndShowsGrants() {

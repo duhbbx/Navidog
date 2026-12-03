@@ -33,7 +33,9 @@ Navidog 是使用 C++ 和 Qt Widgets 开发的原生数据库工作台。可以�
 | 达梦 DM8 | 达梦官方 JDBC | 支持 Schema 浏览、查询、事务和执行计划。使用含 JDBC 的构建，并选择达梦官方驱动 JAR。 |
 | Microsoft SQL Server | Microsoft ODBC Driver 18 或 17 | 目标机需安装微软驱动，应用需启用 ODBC 适配器 |
 
-在 **工具 → 数据库驱动状态** 中可以查看当前构建内置的适配器。Windows 7 和 8 兼容包内置 SQLite。具体功能取决于构建选项、数据库版本、权限和方言覆盖范围。
+在 **工具 → 驱动与运行时** 中可以查看当前构建内置的适配器。Windows 7 和 8 兼容包内置 SQLite。具体功能取决于构建选项、数据库版本、权限和方言覆盖范围。
+
+[驱动接入路线图](docs/product-roadmap.md)
 
 ## 下载与构建
 

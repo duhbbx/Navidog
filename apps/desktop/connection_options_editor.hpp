@@ -20,6 +20,7 @@ public:
     std::function<void()> changed;
     std::function<navidog::ui::ExportContext()> outputContext;
     void setProfile(const navidog::ConnectionProfile&);
+    void setJdbcDriverJar(const QString&);
     void apply(navidog::ConnectionProfile&)const;
     void updateKind(navidog::DatabaseKind);
     void resetHostKey();

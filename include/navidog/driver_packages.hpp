@@ -14,6 +14,7 @@ struct DriverDownload {
     bool archive = false;
 };
 
+QString driverPackagesDirectory();
 QString driverPackageDirectory(DriverPackage);
 QString packagePlatform();
 QString javaPackageExecutable();
