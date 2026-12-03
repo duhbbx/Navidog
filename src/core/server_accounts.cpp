@@ -1,0 +1,302 @@
+#include "server_accounts_internal.hpp"
+#include "navidog/catalog.hpp"
+#include "navidog/redis_commands.hpp"
+#include <QJsonDocument>
+
+namespace navidog {
+
+using E = AccountEngine;
+using A = AccountAction;
+using S = AccountScope;
+using P = PrincipalKind;
+
+AccountEngine accountEngine(DatabaseKind kind, AccountRealm realm) {
+    using K = DatabaseKind;
+    switch (kind) {
+    case K::PostgreSQL: case K::PolarDbPostgres: case K::YugabyteDb:
+    case K::Kingbase: case K::UxDb: case K::OpenGauss: case K::GaussDb:
+        return E::Postgres;
+    case K::CockroachDb: return E::Cockroach;
+    case K::SQLServer: return realm==AccountRealm::Instance ? E::SqlServerInstance : E::SqlServer;
+    case K::Oracle: case K::OceanBaseOracle: case K::Dameng: return E::Oracle;
+    case K::MySQL: case K::MariaDB: case K::OceanBase: case K::TiDB:
+    case K::PolarDbMySql: return E::MySql;
+    case K::Doris: return E::Doris;
+    case K::StarRocks: return E::StarRocks;
+    case K::ClickHouse: return E::ClickHouse;
+    case K::H2: return E::H2;
+    case K::Db2: return E::Db2;
+    case K::MongoDb: return E::Mongo;
+    case K::Redis: return E::Redis;
+    case K::SQLite: case K::DuckDb: return E::File;
+    default: return E::None;
+    }
+}
+
+QString accountEngineDescription(E engine) {
+    switch (engine) {
+    case E::Cockroach:
+        return "用户和角色在实例级定义。CockroachDB 将账号名转换为小写。对象权限使用当前数据库。";
+    case E::Postgres:
+        return "登录用户和组角色在实例级定义。对象权限显示当前数据库中的直接授权。";
+    case E::SqlServer:
+        return "管理当前数据库的用户和角色。关联现有登录时，请填写实例登录名。";
+    case E::SqlServerInstance:
+        return "管理 SQL Server 实例的登录、服务器角色和实例级权限。新建登录使用 SQL Server 身份验证。";
+    case E::Oracle:
+        return "管理当前服务或容器中的用户和角色。新用户连接数据库需要 CREATE SESSION。";
+    case E::Db2:
+        return "Db2 用户由操作系统或目录服务管理。这里管理数据库角色及其授权。";
+    case E::Mongo:
+        return "当前数据库定义用户和角色。用户通过所属角色获得权限，自定义角色可直接授权。";
+    case E::Redis:
+        return "Redis 使用服务器级 ACL。规则在当前实例生效，重启后的持久化由服务器配置决定。";
+    case E::None:
+        return "当前连接没有可用的用户和权限适配器。";
+    case E::File:
+        return "此文件数据库没有服务端用户、角色或 GRANT。请通过文件和目录的访问权限控制读写。";
+    default:
+        return "选择用户或角色，查看直接授权并预览要提交的变更。";
+    }
+}
+
+QString principalLabel(const ServerPrincipal &principal) {
+    return principal.host.isEmpty() ? principal.name
+                                    : principal.name + "@" + principal.host;
+}
+
+QString accountScopeLabel(E engine, S scope) {
+    switch (scope) {
+    case S::Membership: return "所属角色";
+    case S::Server: return engine == E::Oracle ? "系统权限" : engine == E::SqlServerInstance ? "实例权限" : "全局";
+    case S::Database: return "数据库";
+    case S::Schema: return engine == E::Doris || engine == E::StarRocks ? "数据库" : "架构";
+    case S::Relation: return engine == E::Mongo ? "集合" : "表 / 视图";
+    case S::Sequence: return "序列";
+    case S::Routine: return "例程";
+    case S::RedisCommand: return "命令 / 命令类别";
+    case S::RedisKeys: return "键模式";
+    case S::RedisChannels: return "频道模式";
+    }
+    return {};
+}
+
+bool accountActionAvailable(E engine, A action, const ServerPrincipal &principal) {
+    if (engine == E::None || engine == E::File)
+        return false;
+    if (action == A::Grant || action == A::Revoke || action == A::Deny)
+        return !principal.fixed && (action != A::Deny || engine == E::SqlServer || engine == E::SqlServerInstance);
+    if (principal.fixed)
+        return false;
+    const bool user = principal.kind == P::User;
+    switch (action) {
+    case A::Create: return !(user && engine == E::Db2) && !(!user && engine == E::Redis);
+    case A::Drop: return !(user && engine == E::Db2);
+    case A::Rename:
+        return engine == E::Postgres || engine == E::SqlServer || engine == E::SqlServerInstance ||
+               engine == E::ClickHouse || (user && (engine == E::H2 || engine == E::MySql));
+    case A::Password:
+        return user && engine != E::Db2 &&
+               (engine != E::SqlServer || principal.status == "DATABASE") &&
+               (engine != E::SqlServerInstance || principal.status.startsWith("SQL_LOGIN"));
+    case A::Enable: case A::Disable:
+        return (engine == E::Postgres || engine == E::Cockroach) ||
+               (user && (engine == E::Oracle || engine == E::Redis || engine == E::SqlServerInstance));
+    default: return false;
+    }
+}
+
+QVector<S> accountScopes(E engine, P kind) {
+    switch (engine) {
+    case E::Postgres: return {S::Membership, S::Database, S::Schema, S::Relation, S::Sequence};
+    case E::Cockroach: return {S::Membership, S::Database, S::Schema, S::Relation, S::Sequence};
+    case E::SqlServer: return {S::Membership, S::Database, S::Schema, S::Relation, S::Routine};
+    case E::SqlServerInstance: return {S::Membership,S::Server};
+    case E::Oracle: return {S::Membership, S::Server, S::Relation, S::Sequence, S::Routine};
+    case E::MySql: return {S::Membership, S::Server, S::Schema, S::Relation};
+    case E::Doris:
+        return kind == P::User ? QVector<S>{S::Membership, S::Schema, S::Relation} : QVector<S>{S::Schema,S::Relation};
+    case E::StarRocks: return {S::Membership, S::Schema, S::Relation};
+    case E::ClickHouse: return {S::Membership, S::Server, S::Schema, S::Relation};
+    case E::H2: return {S::Membership, S::Schema, S::Relation};
+    case E::Db2: return {S::Membership, S::Database, S::Schema, S::Relation};
+    case E::Mongo:
+        return kind == P::Role ? QVector<S>{S::Membership, S::Database, S::Relation}
+                               : QVector<S>{S::Membership};
+    case E::Redis: return {S::RedisCommand, S::RedisKeys, S::RedisChannels};
+    default: return {};
+    }
+}
+
+QStringList accountPrivileges(E engine, S scope) {
+    if (scope == S::Membership)
+        return {};
+    if (engine == E::Mongo)
+        return {"find", "insert", "update", "remove", "createIndex", "dropIndex",
+                "listIndexes", "listCollections"};
+    if (engine == E::Redis)
+        return {};
+    if (engine == E::SqlServerInstance && scope == S::Server)
+        return {"CONNECT SQL","VIEW ANY DATABASE","VIEW SERVER STATE","VIEW ANY DEFINITION",
+                "ALTER ANY LOGIN","ALTER ANY SERVER ROLE","CREATE ANY DATABASE","CONTROL SERVER"};
+    if (engine == E::Oracle && scope == S::Server)
+        return {"CREATE SESSION", "CREATE TABLE", "CREATE VIEW", "CREATE SEQUENCE",
+                "CREATE PROCEDURE", "CREATE TRIGGER", "CREATE SYNONYM"};
+    if (scope == S::Routine)
+        return {"EXECUTE"};
+    if (scope == S::Sequence)
+        return engine == E::Oracle ? QStringList{"SELECT", "ALTER"} :
+               QStringList{"USAGE", "SELECT", "UPDATE"};
+    if (scope == S::Database) {
+        if (engine == E::SqlServer)
+            return {"CONNECT", "CREATE TABLE", "CREATE VIEW", "CREATE PROCEDURE",
+                    "SELECT", "INSERT", "UPDATE", "DELETE", "EXECUTE", "VIEW DEFINITION"};
+        if (engine == E::Db2)
+            return {"CONNECT", "CREATETAB", "BINDADD", "IMPLICIT_SCHEMA"};
+        return {"CONNECT", "CREATE", "TEMPORARY"};
+    }
+    if (scope == S::Schema) {
+        if (engine == E::SqlServer)
+            return {"SELECT", "INSERT", "UPDATE", "DELETE", "EXECUTE", "ALTER", "REFERENCES", "VIEW DEFINITION"};
+        if (engine == E::Db2)
+            return {"CREATEIN", "ALTERIN", "DROPIN"};
+        if (engine == E::Postgres || engine == E::Cockroach)
+            return {"USAGE", "CREATE"};
+    }
+    if (engine == E::Doris)
+        return {"SELECT_PRIV", "LOAD_PRIV", "ALTER_PRIV", "DROP_PRIV"};
+    if (engine == E::StarRocks)
+        return {"SELECT", "INSERT", "UPDATE", "DELETE", "ALTER", "DROP"};
+    if (engine == E::ClickHouse)
+        return {"SELECT", "INSERT", "ALTER", "TRUNCATE", "DROP TABLE", "SHOW TABLES"};
+    QStringList privileges{"SELECT", "INSERT", "UPDATE", "DELETE"};
+    if (engine != E::H2)
+        privileges << "REFERENCES";
+    if (engine == E::MySql)
+        privileges << "CREATE" << "DROP" << "INDEX" << "ALTER" << "SHOW VIEW";
+    if (engine == E::Postgres)
+        privileges << "TRUNCATE" << "TRIGGER";
+    if (engine == E::Oracle)
+        privileges << "ALTER" << "INDEX";
+    if (engine == E::SqlServer)
+        privileges << "ALTER" << "VIEW DEFINITION";
+    return privileges;
+}
+
+bool accountDelegationAvailable(E engine, S scope) {
+    if (engine == E::Mongo || engine == E::Redis || engine == E::H2 ||
+        engine == E::Doris || engine == E::Db2)
+        return false;
+    return scope != S::Membership || (engine != E::SqlServer && engine != E::SqlServerInstance && engine != E::StarRocks);
+}
+
+bool accountScopeUsesSchema(E engine, S scope) {
+    return scope == S::Schema || (accountScopeUsesObject(scope) && engine != E::Mongo);
+}
+
+bool accountScopeUsesObject(S scope) {
+    return scope == S::Relation || scope == S::Sequence || scope == S::Routine;
+}
+
+namespace accounts {
+
+[[noreturn]] void fail(const QString &message) {
+    throw std::runtime_error(message.toStdString());
+}
+void checkName(const QString &name, int max, bool empty) {
+    if ((!empty && name.isEmpty()) || name.size() > max)
+        fail("名称为空或超出长度限制。");
+    for (auto c : name)
+        if (c.category() == QChar::Other_Control)
+            fail("名称含控制字符。");
+}
+
+QString identifier(const QString &value, DatabaseKind kind) {
+    checkName(value);
+    if ((accountEngine(kind) == E::Postgres || accountEngine(kind) == E::Cockroach) &&
+        value.toUtf8().size() > 63)
+        fail("此名称超过 63 个 UTF-8 字节。");
+    if (kind == DatabaseKind::ClickHouse) {
+        auto escaped = value;
+        escaped.replace("\\", "\\\\");
+        escaped.replace("`", "\\`");
+        return "`" + escaped + "`";
+    }
+    return quoteIdentifier(value, kind);
+}
+
+QString literal(QString value) {
+    value.replace("'", "''");
+    return "'" + value + "'";
+}
+
+QString backslashLiteral(QString value) {
+    value.replace("\\", "\\\\");
+    return literal(value);
+}
+
+QString pgLiteral(QString value) { return "E" + backslashLiteral(value); }
+
+QString redisArg(const QString &value) { return quoteRedisArgument(value.toUtf8()); }
+
+QString jsonCommand(const QString &verb, const QJsonValue &argument, const QJsonObject &options) {
+    const auto encoded = QJsonDocument(QJsonArray{argument}).toJson(QJsonDocument::Compact);
+    const auto fields = QJsonDocument(options).toJson(QJsonDocument::Compact);
+    auto result = "{\"" + verb + "\":" + QString::fromUtf8(encoded.mid(1, encoded.size() - 2));
+    if (!options.isEmpty())
+        result += "," + QString::fromUtf8(fields.mid(1, fields.size() - 2));
+    return result + "}";
+}
+
+QString mysqlPrincipal(const ServerPrincipal &p, E engine) {
+    checkName(p.name, 128, p.kind == P::User);
+    if (p.kind == P::Role && p.host.isEmpty()) {
+        if (engine == E::Doris) {
+            if (p.name.contains('\\')) fail("此角色名含反斜杠，请使用原生 SQL。");
+            return literal(p.name);
+        }
+        return quoteIdentifier(p.name, DatabaseKind::MySQL);
+    }
+    const auto host = p.host.isEmpty() ? QString("%") : p.host;
+    checkName(host, 255);
+    if (engine == E::StarRocks || engine == E::Doris) {
+        // Both engines expose user identities as SQL strings. Avoid dependence
+        // on their session backslash-escaping modes when rebuilding them.
+        if (p.name.contains('\\') || host.contains('\\'))
+            fail("该用户名或主机含反斜杠，请使用服务器原生命令。");
+        return literal(p.name) + "@" + literal(host);
+    }
+    return quoteIdentifier(p.name, DatabaseKind::MySQL) + "@" +
+           quoteIdentifier(host, DatabaseKind::MySQL);
+}
+
+QueryResult read(Database &db, const QString &source, const Cancellation &cancel, QueryLimits limits) {
+    if (cancel->load())
+        fail("操作已取消。");
+    auto result = db.executeDefinition(source, limits, cancel);
+    if (result.cancelled || cancel->load())
+        fail("操作已取消。");
+    if (!result.error.isEmpty())
+        fail(result.error);
+    if (result.truncated || result.cellTruncated || result.rows.size() >= 5001)
+        fail("目录超过 5000 条或返回值过大，请缩小访问范围。");
+    return result;
+}
+
+QStringList firstColumn(const QueryResult &result) {
+    QStringList names;
+    for (const auto &row : result.rows)
+        names << row.value(0).toString();
+    return names;
+}
+
+QJsonObject mongoResponse(Database &db, const QString &command, const Cancellation &cancel) {
+    const auto result = read(db, command, cancel, {1, 4 * 1024 * 1024, 1024 * 1024});
+    const auto document = QJsonDocument::fromJson(result.rows.value(0).value(0).toString().toUtf8());
+    if (!document.isObject())
+        fail("MongoDB 返回的信息超出读取上限或格式无效。");
+    return document.object();
+}
+
+} // namespace accounts
+} // namespace navidog

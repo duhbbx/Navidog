@@ -43,6 +43,7 @@ namespace navidog::ui {
 class QuickEntryBar;
 }
 class MySqlAccountsPane;
+class ServerAccountsPane;
 class EventEditorPane;
 class ScheduledJobsPane;
 class MainWindow final : public QMainWindow {
@@ -139,6 +140,7 @@ class MainWindow final : public QMainWindow {
     void saveQueryInLibrary(QueryPane *);
     void browseServerObjects(bool events);
     void openMysqlEventList(const QString &id, const navidog::CatalogNode &context, bool readNow);
+    ServerAccountsPane *openServerAccounts(const QString &id, const QString &database = {}, bool readNow = true);
     MySqlAccountsPane *openMySqlAccounts(const QString &id, bool readNow = true);
     ScheduledJobsPane *openScheduledJobs(const QString &, const navidog::CatalogNode &, bool readNow);
     void openScheduledJobEditor(const QString &, const navidog::CatalogNode &, const navidog::ScheduledJob &,

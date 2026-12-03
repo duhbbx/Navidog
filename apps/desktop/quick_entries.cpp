@@ -1,5 +1,6 @@
 #include "main_window.hpp"
 #include "mysql_accounts_pane.hpp"
+#include "server_accounts_pane.hpp"
 #include "query_session_controller.hpp"
 #include "export_paths.hpp"
 #include "navigation_pane.hpp"
@@ -419,104 +420,50 @@ bool MainWindow::restoreEventWorkspace(const QJsonObject &state) {
     return true;
 }
 
+ServerAccountsPane *MainWindow::openServerAccounts(const QString &id, const QString &requested, bool readNow) {
+    const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                                      [&](const auto &p) { return p.id == id; });
+    if (profile == profiles_.cend() || navidog::accountEngine(profile->driver)==navidog::AccountEngine::None)
+        return nullptr;
+    if (navidog::supportsMySqlAccountWorkbench(profile->driver)) {
+        openMySqlAccounts(id,readNow);
+        return nullptr;
+    }
+    navidog::CatalogNode context;
+    if (!navidog::usesOracleSql(profile->driver) && !navidog::isFileDatabase(profile->driver) &&
+        profile->driver!=DatabaseKind::Redis)
+        context.database=requested;
+    const auto database=navidog::scopeDatabase(*profile,context).database;
+    for (int i=0;i<tabs_->count();++i) {
+        auto *pane=qobject_cast<ServerAccountsPane *>(tabs_->widget(i));
+        if (!pane || pane->profileId!=id || pane->database!=database) continue;
+        tabs_->setCurrentIndex(i);
+        if (readNow) pane->refresh();
+        return pane;
+    }
+    auto *pane=new ServerAccountsPane(*profile,database,[this,id,context] {
+        return databaseToolProfile(id,context);
+    });
+    const auto index=addWorkspaceTab(pane,profile->name+
+        (database.isEmpty() ? "" : " / "+database)+" · 用户与权限");
+    tabs_->setTabIcon(index,navidog::ui::objectIcon("users"));
+    tabs_->setCurrentIndex(index);
+    if (readNow) pane->refresh();
+    return pane;
+}
+
 void MainWindow::browseServerObjects(bool events) {
     QString id;
     const auto context = quickEntryContext(id);
     const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto& p) { return p.id == id; });
     if (profile == profiles_.cend()) { status_->setText("请先选择数据库连接"); return; }
-    if (!events && navidog::supportsMySqlAccountWorkbench(profile->driver)) {
-        openMySqlAccounts(id);
-        return;
+    if (!events) {
+        openServerAccounts(id, context.database);
+    } else if (navidog::supportsScheduledJobs(profile->driver)) {
+        openScheduledJobs(id, context, true);
+    } else {
+        openMysqlEventList(id, context, true);
     }
-    if (events) {
-        if (navidog::supportsScheduledJobs(profile->driver))
-            openScheduledJobs(id, context, true);
-        else
-            openMysqlEventList(id, context, true);
-        return;
-    }
-    QString sql;
-    switch (profile->driver) {
-    case DatabaseKind::PostgreSQL:
-        sql = "SELECT rolname, rolcanlogin, rolcreatedb, rolcreaterole, rolsuper "
-                           "FROM pg_catalog.pg_roles ORDER BY rolname";
-        break;
-    case DatabaseKind::Oracle:
-        sql = "SELECT username, user_id, created FROM all_users ORDER BY username";
-        break;
-    case DatabaseKind::SQLServer:
-        sql = "SELECT name, type_desc, authentication_type_desc, create_date "
-                           "FROM sys.database_principals WHERE principal_id > 4 ORDER BY name";
-        break;
-    default: break;
-    }
-    const QString title = "用户";
-    if (sql.isEmpty()) { status_->setText(navidog::databaseKindName(profile->driver) + " 暂无 " + title + " 列表入口"); return; }
-    const auto kind = profile->driver;
-    const auto attachActions = [this, id, context, kind, sql](QueryPane* list) {
-        if (list->findChild<QWidget*>("serverObjectActions")) return;
-        auto* actions = new QWidget(list);
-        actions->setObjectName("serverObjectActions");
-        auto* tools = new QHBoxLayout(actions);
-        tools->setContentsMargins(8, 3, 8, 3);
-        const auto add = [actions, tools](const QString& title, const QString& name,
-                                          std::function<void()> handler) {
-            auto* button = new navidog::ui::Button(title, name);
-            tools->addWidget(button);
-            QObject::connect(button, &QToolButton::clicked, actions, std::move(handler));
-        };
-        const auto runChange = [this, id, context, sql, guard = QPointer<QueryPane>(list)](const QString& statement) {
-            newQuery(statement, id, context.database, navidog::WorkspaceTabKind::Query, context.schema);
-            auto* operation = currentPane();
-            querySessions_->run(*operation, statement);
-            if (!operation->executing) return;
-            const auto session = operation->sessionId;
-            auto completion = std::make_shared<QMetaObject::Connection>();
-            *completion = connect(&service_, &navidog::QueryService::completed, operation,
-                [this, session, guard, sql, completion](const navidog::QueryOutcome& result) {
-                    if (result.sessionId != session) return;
-                    disconnect(*completion);
-                    if (guard && result.result.error.isEmpty() && !result.result.cancelled)
-                        QTimer::singleShot(0, guard, [this, guard, sql] { if (guard) querySessions_->run(*guard, sql); });
-                });
-        };
-        if (kind == DatabaseKind::Oracle) {
-            add("新建用户 / Schema…", "createOracleUserQuick", [this, id] {
-                if (auto *item = navigation_->connectionItem(id))
-                    namespaceDialog(item, navidog::NamespaceKind::Schema);
-            });
-        } else if (kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::SQLServer) {
-            add("新建角色…", "createServerRole", [this, kind, runChange] {
-                bool accepted = false;
-                const auto name = QInputDialog::getText(this, "新建角色", "角色名称", QLineEdit::Normal, {}, &accepted).trimmed();
-                if (!accepted || name.isEmpty() || name.size() > 128 || name.contains(QChar::Null)) return;
-                const auto statement = "CREATE ROLE " + navidog::quoteIdentifier(name, kind);
-                runChange(kind == DatabaseKind::PostgreSQL ? statement + " NOLOGIN" : statement);
-            });
-        }
-        tools->addStretch();
-        if (tools->count() > 1)
-            static_cast<QVBoxLayout*>(list->layout())->insertWidget(2, actions);
-        else actions->hide();
-    };
-    for (int i = 0; i < tabs_->count(); ++i) {
-        auto* query = dynamic_cast<QueryPane*>(tabs_->widget(i));
-        if (query && query->kind == navidog::WorkspaceTabKind::Definition && query->profileId == id &&
-            query->database == context.database && query->schema == context.schema && query->editor->toPlainText() == sql) {
-            tabs_->setCurrentIndex(i);
-            query->run->setText("刷新列表");
-            attachActions(query);
-            querySessions_->run(*query, sql);
-            return;
-        }
-    }
-    newQuery(sql, id, context.database, navidog::WorkspaceTabKind::Definition, context.schema);
-    auto* query = currentPane();
-    query->run->setText("刷新列表");
-    query->setProperty("queryBaseTitle", title);
-    attachActions(query);
-    tabs_->setTabText(tabs_->currentIndex(), title);
-    querySessions_->run(*query, sql);
 }
 
 void MainWindow::openMysqlEventList(const QString &id, const navidog::CatalogNode &context, bool readNow) {

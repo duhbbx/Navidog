@@ -2,6 +2,7 @@
 #include "debug_pane.hpp"
 #include "debug_controller.hpp"
 #include "mysql_accounts_pane.hpp"
+#include "server_accounts_pane.hpp"
 #include "navidog/query_parameters.hpp"
 #include "navidog/query_snippets.hpp"
 #include "navidog/node_actions.hpp"
@@ -250,6 +251,78 @@ private slots:
         QVERIFY(checked);
     }
 
+    void serverAccountsWorkspaceScopeAndRestore() {
+        navidog::ConnectionProfile profile;
+        profile.id = "owned-account-workspace";
+        profile.name = "Owned fixture";
+        profile.driver = navidog::DatabaseKind::PostgreSQL;
+        int connections = 0;
+        ServerAccountsPane pane(profile, "owned", [&]() -> std::optional<navidog::ConnectionProfile> {
+            ++connections;
+            return {};
+        });
+        pane.restoreState({{"filter","owned"}, {"type",2}});
+        QCOMPARE(connections,0);
+        const auto state = pane.sessionState();
+        QCOMPARE(state["kind"].toString(),QString("serverAccounts"));
+        QCOMPARE(state["database"].toString(),QString("owned"));
+        QCOMPARE(state["filter"].toString(),QString("owned"));
+        QCOMPARE(state["type"].toInt(),2);
+        auto *refresh = pane.findChild<QToolButton *>("serverAccountsRefresh");
+        QVERIFY(refresh);
+        refresh->click();
+        QCOMPARE(connections,1);
+        profile.driver = navidog::DatabaseKind::SQLite;
+        ServerAccountsPane file(profile, "temporary.db", [&]() -> std::optional<navidog::ConnectionProfile> {
+            ++connections;
+            return {};
+        });
+        file.refresh();
+        QCOMPARE(connections,1);
+        QVERIFY(!file.findChild<QToolButton *>("serverAccountsRefresh"));
+        profile.driver=navidog::DatabaseKind::SQLServer;
+        ServerAccountsPane sqlServer(profile,"owned",[&]() -> std::optional<navidog::ConnectionProfile> {
+            ++connections;
+            return {};
+        });
+        sqlServer.restoreState({{"realm",1}});
+        QCOMPARE(sqlServer.sessionState()["realm"].toInt(),1);
+        QCOMPARE(connections,1);
+    }
+    void serverAccountsDisplaysRoleMembership() {
+        const auto port=qEnvironmentVariableIntValue("NAVIDOG_OWNED_ACCOUNTS_UI_PORT");
+        if (!port) QSKIP("Set an isolated PostgreSQL UI fixture port");
+        navidog::ConnectionProfile profile;
+        profile.id="owned-account-ui";
+        profile.name="测试工作区";
+        profile.driver=navidog::DatabaseKind::PostgreSQL;
+        profile.host="127.0.0.1";
+        profile.port=port;
+        profile.user="postgres";
+        profile.database="postgres";
+        profile.tls=false;
+        profile.credentialSource=navidog::CredentialSource::Passwordless;
+        ServerAccountsPane pane(profile,"postgres",[profile] { return std::optional(profile); });
+        pane.resize(1100,680);
+        pane.show();
+        pane.restoreState({{"filter","navidog_demo"}});
+        pane.refresh();
+        auto *tree=pane.findChild<QTreeView *>("serverAccountsList");
+        auto *details=pane.findChild<QPlainTextEdit *>("serverAccountPermissions");
+        QVERIFY(tree && details);
+        QTRY_COMPARE(tree->model()->rowCount(),2);
+        QTRY_VERIFY(tree->isEnabled());
+        for (int i=0;i<tree->model()->rowCount();++i) {
+            const auto row=tree->model()->index(i,0);
+            if (row.data().toString()=="navidog_demo_reader") {
+                tree->setCurrentIndex(row);
+                break;
+            }
+        }
+        QTRY_VERIFY(details->toPlainText().contains("navidog_demo_reports"));
+        const auto screenshot=qEnvironmentVariable("NAVIDOG_OWNED_ACCOUNTS_UI_SCREENSHOT");
+        if (!screenshot.isEmpty()) QVERIFY(pane.grab().save(screenshot));
+    }
     void mysqlAccountWorkspaceDoesNotAutoConnectAndShowsGrants() {
         using namespace navidog;
         ConnectionProfile profile;
@@ -4850,7 +4923,7 @@ a
             QTimer::singleShot(20,&window,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;QStringList labels;for(auto* a:menu->actions())labels<< (a->isSeparator()?"---":a->text());const auto* create=menu->findChild<QAction*>("contextNewSchema");const auto* drop=menu->findChild<QAction*>("contextDropNamespace");const auto screenshot=qEnvironmentVariable("NAVIDOG_MENU_SCREENSHOT");const bool captured=item!=root || screenshot.isEmpty() || menu->grab().save(screenshot);checked=true;menu->close();QCOMPARE(labels,expected);if(create)QCOMPARE(create->isEnabled(),enabled);if(drop)QCOMPARE(drop->isEnabled(),enabled);QVERIFY(captured);});
             tree->setCurrentItem(item);QTest::keyClick(tree,Qt::Key_F10,Qt::ShiftModifier);QVERIFY(checked);
         };
-        inspect(root,{"打开连接","---","编辑连接…","新建连接…","删除连接…","复制连接…","重命名…","导出连接…","---","新建数据库…","新建查询","在连接中查找…","---","管理组","---","刷新"},true);
+        inspect(root,{"打开连接","---","编辑连接…","新建连接…","删除连接…","复制连接…","重命名…","导出连接…","---","新建数据库…","新建查询","用户与权限","在连接中查找…","---","管理组","---","刷新"},true);
         // Catalog fixtures only; never connect these profiles to any server.
         navidog::ProfileStore store(directory.filePath("navidog.sqlite"));auto profiles=store.load();navidog::ConnectionProfile pg;pg.id="pg-menu-fixture";pg.name="PG fixture";pg.driver=navidog::DatabaseKind::PostgreSQL;pg.database="owned";pg.readOnly=true;profiles<<pg;store.save(profiles);
         MainWindow pgWindow(directory.path());pgWindow.show();tree=pgWindow.findChild<QTreeWidget*>("connectionTree");auto* parent=tree->topLevelItem(1);

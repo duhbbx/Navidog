@@ -98,7 +98,7 @@ void MainWindow::populateNavigationMenu(QMenu *contextMenu, QTreeWidgetItem *ite
       navigation_->appendGroupAction(menu, action, item);
       break;
     case A::ServerAccounts:
-      added = menu.addAction("用户与权限", this, [this, id] { openMySqlAccounts(id); });
+      added = menu.addAction("用户与权限", this, [this, id] { openServerAccounts(id); });
       break;
     case A::Connect:
       menu.addAction(connectAction_);

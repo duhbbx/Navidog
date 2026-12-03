@@ -3,6 +3,7 @@
 #include "main_window.hpp"
 #include "query_snippet_controller.hpp"
 #include "mysql_accounts_pane.hpp"
+#include "server_accounts_pane.hpp"
 #include "export_paths.hpp"
 #include "application_help.hpp"
 #include "components.hpp"
@@ -2102,6 +2103,9 @@ void MainWindow::restoreSession() {
                 openDatabaseSearch(id, scope);
             else
                 openDatabaseConsole(id, scope);
+        } else if (kind == "serverAccounts") {
+            if (auto *pane = openServerAccounts(id, q["database"].toString(), false))
+                pane->restoreState(q);
         } else if (kind == "mysqlAccounts") {
             if (auto *pane = openMySqlAccounts(id, false))
                 pane->restoreState(q);
