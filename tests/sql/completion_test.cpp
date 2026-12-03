@@ -2572,6 +2572,16 @@ int main() {
       catalog.tables.push_back({"app", "public", "JOBS", {{"ID", ValueType::Integer},
           {"OWNER_ID", ValueType::Integer}}, true, true});
       expect(complete(oracle, "SELECT id FROM jobs FOR UPDATE W|", &catalog), "WAIT", CompletionKind::Keyword);
+      expect(complete(oracle, "SELECT id FROM jobs FOR UPDATE WAIT F|", &catalog), "FOREVER", CompletionKind::Keyword);
+      const auto units = complete(oracle, "SELECT id FROM jobs FOR UPDATE OF owner_id WAIT 1 |", &catalog);
+      for (const char *unit : {"SECONDS", "MILLISECONDS", "MICROSECONDS"})
+        expect(units, unit, CompletionKind::Keyword);
+      CompletionOptions oracle19;
+      oracle19.language.oracleMajor = 19;
+      const std::string afterInterval = "SELECT id FROM jobs FOR UPDATE WAIT 1 ";
+      check(!find(completeSql(oracle, afterInterval, afterInterval.size(), &catalog,
+                 {"app", "public", oracle}, oracle19), "MILLISECONDS", CompletionKind::Keyword),
+            "Oracle 19 offered extended lock timeout units");
       const auto targets = complete(oracle, "SELECT j.id FROM jobs j FOR UPDATE OF j.o|", &catalog);
       expect(targets, "OWNER_ID", CompletionKind::Column);
       check(!find(complete(oracle, "SELECT id FROM jobs FOR |", &catalog), "SHARE", CompletionKind::Keyword),

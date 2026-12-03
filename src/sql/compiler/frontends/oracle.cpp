@@ -1,4 +1,5 @@
 #include "frontends.hpp"
+#include "navidog/sql/compiler/dialect_features.hpp"
 namespace navidog::sql::compiler {
 ExprId Parser::oracleListAgg(QualifiedName name, std::size_t begin) {
   auto syntax = std::make_shared<OracleListAgg>();
@@ -253,11 +254,29 @@ void OracleParser::lockingRead(SelectStatement &s) {
     expect("LOCKED");
     lock.wait = RowLockWait::SkipLocked;
   } else if (eat("WAIT")) {
-    if (at("FOREVER"))
-      fail("WAIT FOREVER is outside the Oracle 19c locking syntax baseline", DiagnosticCode::UnsupportedSyntax);
-    lock.waitSeconds = std::to_string(ddlUnsignedInteger());
-    if (at("SECONDS") || at("MILLISECONDS") || at("MICROSECONDS"))
-      fail("explicit WAIT units are outside the Oracle 19c locking syntax baseline", DiagnosticCode::UnsupportedSyntax);
+    const auto requireExtendedWait = [&] {
+      const auto status = featureStatus(context_.dialect, context_.options, SqlFeature::OracleExtendedRowLockWait);
+      if (status != FeatureStatus::Available)
+        fail("WAIT FOREVER and explicit WAIT units require Oracle 26ai",
+             status == FeatureStatus::RequiresNewerVersion ? DiagnosticCode::UnsupportedVersion
+                                                           : DiagnosticCode::UnsupportedSyntax);
+    };
+    if (at("FOREVER")) {
+      requireExtendedWait();
+      take();
+      lock.wait = RowLockWait::Forever;
+    } else {
+      auto interval = std::to_string(ddlUnsignedInteger());
+      if (at("SECONDS") || at("MILLISECONDS") || at("MICROSECONDS")) {
+        requireExtendedWait();
+        const auto unit = at("SECONDS") ? RowLockWaitUnit::Seconds :
+            at("MILLISECONDS") ? RowLockWaitUnit::Milliseconds : RowLockWaitUnit::Microseconds;
+        take();
+        lock.explicitWait = RowLockDuration{std::move(interval), unit};
+      } else {
+        lock.waitSeconds = std::move(interval);
+      }
+    }
   }
   if (at("FOR") || at("NOWAIT") || at("WAIT") || at("SKIP"))
     fail("Oracle permits a single FOR UPDATE clause with a single wait option");

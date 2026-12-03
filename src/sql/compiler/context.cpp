@@ -14,6 +14,23 @@ std::string_view rowLockStrengthName(RowLockStrength strength) {
   }
   return {};
 }
+std::string_view rowLockWaitName(RowLockWait wait) {
+  switch (wait) {
+  case RowLockWait::Wait: return "WAIT";
+  case RowLockWait::NoWait: return "NOWAIT";
+  case RowLockWait::SkipLocked: return "SKIP LOCKED";
+  case RowLockWait::Forever: return "FOREVER";
+  }
+  return {};
+}
+std::string_view rowLockWaitUnitName(RowLockWaitUnit unit) {
+  switch (unit) {
+  case RowLockWaitUnit::Seconds: return "SECONDS";
+  case RowLockWaitUnit::Milliseconds: return "MILLISECONDS";
+  case RowLockWaitUnit::Microseconds: return "MICROSECONDS";
+  }
+  return {};
+}
 bool allowsDerivedColumnAliases(Dialect dialect) {
   if (dialect == Dialect::H2 || dialect == Dialect::Db2) return true;
   return dialect == Dialect::PostgreSQL || dialect == Dialect::MySQL || dialect == Dialect::SQLServer;

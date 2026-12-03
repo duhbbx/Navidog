@@ -593,6 +593,10 @@ class Layout {
         "PLSQL_OPTIMIZE_LEVEL", "PLSQL_CODE_TYPE", "PLSQL_DEBUG", "PLSQL_WARNINGS",
         "PLSQL_CCFLAGS", "PLSCOPE_SETTINGS", "NLS_LENGTH_SEMANTICS", "INTERPRETED", "NATIVE"};
     const bool oracleCompileKeyword = dialect == Dialect::Oracle && oracleCompileKeywords.count(token.up);
+    const bool oracleWaitKeyword =
+        (token.up == "FOREVER" || token.up == "SECONDS" ||
+         token.up == "MILLISECONDS" || token.up == "MICROSECONDS") &&
+        featureStatus(dialect, options.language, SqlFeature::OracleExtendedRowLockWait) == FeatureStatus::Available;
     const bool identityOverrideKeyword = dialect == Dialect::PostgreSQL && token.up == "OVERRIDING";
     const bool postgresStatisticsKeyword = dialect == Dialect::PostgreSQL && token.up == "STATISTICS";
     const bool windowNullKeyword = token.up == "RESPECT" &&
@@ -610,7 +614,7 @@ class Layout {
     if (style.keywordCase == KeywordCase::Preserve || !keywordAllowed(token) ||
         (!token.contextualKeyword && !arithmeticKeyword && !distributedKeyword && !hierarchyKeyword &&
          !identityOverrideKeyword && !postgresStatisticsKeyword && !h2Keyword && !db2Keyword &&
-         !oracleTypeKeyword && !oracleCompileKeyword && !mysqlFullTextKeyword && !mysqlIndexVisibilityKeyword && !cockroachIndexKeyword &&
+         !oracleTypeKeyword && !oracleCompileKeyword && !oracleWaitKeyword && !mysqlFullTextKeyword && !mysqlIndexVisibilityKeyword && !cockroachIndexKeyword &&
          !yugabyteLayoutKeyword && !sqlServerStatisticsKeyword && !windowNullKeyword && !keywords.count(token.up)))
       return token.raw;
     if (style.keywordCase == KeywordCase::Upper)

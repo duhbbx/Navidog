@@ -113,6 +113,7 @@ std::optional<MinimumVersion> featureVersion(DialectProfile profile, SqlFeature 
     break;
   case SqlFeature::OracleGroupingPositions:
   case SqlFeature::OracleGroupingAll:
+  case SqlFeature::OracleExtendedRowLockWait:
     if (profile.dialect == Dialect::Oracle && profile.extension == SqlExtension::None)
       return Version::Oracle26ai;
     break;

@@ -727,7 +727,14 @@ struct RowLimit {
 };
 enum class RowLockStrength { Update, Share, NoKeyUpdate, KeyShare };
 std::string_view rowLockStrengthName(RowLockStrength);
-enum class RowLockWait { Wait, NoWait, SkipLocked };
+enum class RowLockWait { Wait, NoWait, SkipLocked, Forever };
+std::string_view rowLockWaitName(RowLockWait);
+enum class RowLockWaitUnit { Seconds, Milliseconds, Microseconds };
+std::string_view rowLockWaitUnitName(RowLockWaitUnit);
+struct RowLockDuration {
+  std::string interval;
+  RowLockWaitUnit unit;
+};
 template<class Name> struct BasicRowLock {
   RowLockStrength strength = RowLockStrength::Update;
   RowLockWait wait = RowLockWait::Wait;
@@ -735,6 +742,7 @@ template<class Name> struct BasicRowLock {
   bool legacyShare = false;
   SourceRange origin;
   std::optional<std::string> waitSeconds = {}; // Native numeric spelling, including fractional waits.
+  std::optional<RowLockDuration> explicitWait = {};
 };
 using RowLockSyntax = BasicRowLock<QualifiedName>;
 using ModelRowLock = BasicRowLock<std::vector<std::string>>;

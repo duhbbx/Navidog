@@ -5458,6 +5458,8 @@ class Completer {
     const bool postgresRowLocks = dialect == Dialect::PostgreSQL &&
                                   options.language.extension == SqlExtension::None;
     const bool oracleRowLocks = dialect == Dialect::Oracle;
+    const bool oracleExtendedWait = oracleRowLocks &&
+        featureStatus(dialect, options.language, SqlFeature::OracleExtendedRowLockWait) == FeatureStatus::Available;
     const bool mariaLocks = dialect == Dialect::MariaDB;
     const bool oceanBaseLocks = dialect == Dialect::OceanBase;
     const bool tiDbLocks = dialect == Dialect::TiDB;
@@ -5552,6 +5554,11 @@ class Completer {
         choices = {"UPDATE"};
       } else if (last == "SKIP") {
         choices = {"LOCKED"};
+      } else if (oracleExtendedWait && last == "WAIT") {
+        choices = {"FOREVER"};
+      } else if (oracleExtendedWait && previous == "WAIT" && end.kind == TokenKind::Number &&
+                 end.value.find_first_not_of("0123456789") == std::string::npos) {
+        choices = {"SECONDS", "MILLISECONDS", "MICROSECONDS"};
       } else if (lockTarget) {
         expect = Expect::FixedKeywords;
         if (oracleRowLocks) {

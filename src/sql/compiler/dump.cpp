@@ -566,10 +566,12 @@ void rowLocksJson(std::ostream &out, const std::vector<BasicRowLock<Name>> &lock
     if (i) out << ',';
     const auto &lock = locks[i];
     out << "{\"strength\":" << json(rowLockStrengthName(lock.strength))
-        << ",\"wait\":" << json(lock.wait == RowLockWait::NoWait ? "NOWAIT" :
-                                  lock.wait == RowLockWait::SkipLocked ? "SKIP LOCKED" : "WAIT")
+        << ",\"wait\":" << json(rowLockWaitName(lock.wait))
         << ",\"legacyShare\":" << (lock.legacyShare ? "true" : "false");
     if (lock.waitSeconds) out << ",\"waitSeconds\":" << json(*lock.waitSeconds);
+    if (lock.explicitWait)
+      out << ",\"waitInterval\":" << json(lock.explicitWait->interval)
+          << ",\"waitUnit\":" << json(rowLockWaitUnitName(lock.explicitWait->unit));
     out << ",\"targets\":[";
     for (std::size_t j = 0; j < lock.targets.size(); ++j) {
       if (j) out << ',';

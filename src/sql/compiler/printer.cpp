@@ -3123,6 +3123,12 @@ class Printer {
   void lockingRead(const ModelStatement &q) {
     for (const auto &lock : q.rowLocks) {
       tick();
+      const bool extended = lock.wait == RowLockWait::Forever || lock.explicitWait;
+      if (extended && (!oracle() ||
+          !hasFeatureGrammar({dialect, program.sourceExtension}, SqlFeature::OracleExtendedRowLockWait) ||
+          lock.waitSeconds ||
+          (lock.explicitWait && lock.wait != RowLockWait::Wait)))
+        fail("invalid Oracle extended row locking wait", DiagnosticCode::InvalidQueryShape);
       if (lock.legacyShare) put(" LOCK IN SHARE MODE");
       else {
         put(" FOR ");
@@ -3134,7 +3140,20 @@ class Printer {
       }
       if (lock.wait == RowLockWait::NoWait) put(" NOWAIT");
       else if (lock.wait == RowLockWait::SkipLocked) put(" SKIP LOCKED");
-      else if (lock.waitSeconds) {
+      else if (lock.wait == RowLockWait::Forever) put(" WAIT FOREVER");
+      else if (lock.explicitWait) {
+        const auto &duration = *lock.explicitWait;
+        const auto unit = rowLockWaitUnitName(duration.unit);
+        if (unit.empty() || duration.interval.empty() ||
+            duration.interval.find_first_not_of("0123456789") != std::string::npos ||
+            duration.interval.size() > 10 ||
+            (duration.interval.size() == 10 && duration.interval > "4294967295"))
+          fail("invalid Oracle row locking wait interval", DiagnosticCode::InvalidQueryShape);
+        put(" WAIT ");
+        put(duration.interval);
+        put(" ");
+        put(unit);
+      } else if (lock.waitSeconds) {
         if (!numeric(*lock.waitSeconds)) fail("invalid row locking wait interval", DiagnosticCode::InvalidQueryShape);
         put(" WAIT ");
         put(*lock.waitSeconds);

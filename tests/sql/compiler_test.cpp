@@ -3443,6 +3443,35 @@ void oracleLockingReads() {
   CHECK(formatted.ok());
   CHECK(formatted.sql.find("\nFOR UPDATE OF j.owner_id WAIT 0") != std::string::npos);
   success(*compile(dialect, formatted.sql));
+  const std::string explicitWait = "select j.id from jobs j for update of j.owner_id wait 3 milliseconds;";
+  LanguageOptions current;
+  current.oracleMajor = 23;
+  current.oracleReleaseUpdate = 26;
+  const auto timed = compile(dialect, explicitWait, current);
+  success(*timed);
+  const auto &duration = timed->model.front().rowLocks.front().explicitWait;
+  CHECK(duration && duration->interval == "3" && duration->unit == RowLockWaitUnit::Milliseconds);
+  CHECK(dumpAST(*timed).find(R"("waitUnit":"MILLISECONDS")") != std::string::npos);
+  CHECK(dumpModel(*timed).find(R"("waitInterval":"3")") != std::string::npos);
+  const auto timedSql = generateSql(timed->model, dialect);
+  CHECK(timedSql.ok() && timedSql.sql.find("WAIT 3 MILLISECONDS") != std::string::npos);
+  success(*compile(dialect, timedSql.sql, current));
+  CHECK(!generateSql(timed->model, Dialect::PostgreSQL).ok());
+  const auto styled = formatSql(dialect, explicitWait);
+  CHECK(styled.ok() && styled.syntaxSupported && styled.sql.find("WAIT 3 MILLISECONDS") != std::string::npos);
+  CHECK(formatSql(dialect, styled.sql).sql == styled.sql);
+
+  const std::string indefinite = "SELECT id FROM jobs FOR UPDATE WAIT FOREVER;";
+  const auto forever = compile(dialect, indefinite, current);
+  success(*forever);
+  CHECK(forever->model.front().rowLocks.front().wait == RowLockWait::Forever);
+  const auto foreverSql = generateSql(forever->model, dialect);
+  CHECK(foreverSql.ok() && foreverSql.sql.find("WAIT FOREVER") != std::string::npos);
+  auto previous = current;
+  previous.oracleReleaseUpdate = 9;
+  CHECK(has(*compile(dialect, explicitWait, previous), DiagnosticCode::UnsupportedVersion));
+  CHECK(has(*compile(dialect, indefinite, previous), DiagnosticCode::UnsupportedVersion));
+  success(*compile(dialect, parsed->source.text(), previous));
 }
 void mysqlCompatibleLockingReads() {
   const std::vector<std::pair<Dialect, std::string>> cases{

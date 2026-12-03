@@ -410,11 +410,14 @@ public:
     m.db2Read = s.db2Read;
     m.db2WriteIsolation = s.db2WriteIsolation;
     for (const auto &lock : s.rowLocks) {
-      ModelRowLock out{lock.strength, lock.wait, {}, lock.legacyShare, lock.origin, lock.waitSeconds};
+      ModelRowLock out{lock.strength, lock.wait, {}, lock.legacyShare, lock.origin,
+                       lock.waitSeconds, lock.explicitWait};
       for (const auto &target : lock.targets)
         out.targets.push_back(qualified(c, target));
-      if (c.dialect == Dialect::Oracle && lock.waitSeconds &&
-          (lock.waitSeconds->size() > 10 || (lock.waitSeconds->size() == 10 && *lock.waitSeconds > "4294967295")))
+      const auto *interval = lock.explicitWait ? &lock.explicitWait->interval :
+          lock.waitSeconds ? &*lock.waitSeconds : nullptr;
+      if (c.dialect == Dialect::Oracle && interval &&
+          (interval->size() > 10 || (interval->size() == 10 && *interval > "4294967295")))
         c.report(DiagnosticCode::InvalidQueryShape, lock.origin, "Oracle WAIT interval exceeds the unsigned 32-bit range");
       m.rowLocks.push_back(std::move(out));
     }

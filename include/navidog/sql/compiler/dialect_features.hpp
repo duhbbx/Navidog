@@ -31,6 +31,7 @@ enum class SqlFeature {
   OracleGroupingAll,
   OracleModernSetOperators,
   OracleDirectDelete,
+  OracleExtendedRowLockWait,
   SqlServerNamedWindows,
   SqlServerApproxPercentiles,
   SqlServerExactPercentiles,
