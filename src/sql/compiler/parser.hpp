@@ -47,10 +47,10 @@ void validateSqlServerStatisticsOptions(Compilation &, const std::vector<SqlServ
 void validatePostgresStatistics(Compilation &, const ModelStatement &);
 void validateClickHouseFill(Compilation &, const ModelStatement &);
 std::vector<QueryId> lowerAndBind(Compilation &, const CatalogSnapshot *,
-                  const NameResolutionContext &);
+                                  const NameResolutionContext &);
 std::vector<std::size_t> relationLeaves(const ModelStatement &, RelationId,
                                        const std::function<void()> &checkCancellation);
-void validateModelSemantics(Compilation &);
+void validateModelSemantics(Compilation &, const std::vector<QueryId> &bindingOrder);
 void validateTypedDialectSemantics(Compilation &);
 void validateSqliteJsonWalks(Compilation &);
 std::optional<SqliteJsonWalkKind> sqliteJsonWalkKind(std::string_view);

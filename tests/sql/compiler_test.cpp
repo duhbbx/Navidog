@@ -242,6 +242,23 @@ void longCteTypeDependencies() {
     CHECK(parsed->model.types.get(projection(*parsed).sqlType).family == TypeFamily::Integer);
   }
 }
+void mySqlExpandedSelectNesting() {
+  std::string prefix = "WITH step0 AS (SELECT 1 AS amount)";
+  for (int i = 1; i < 64; ++i)
+    prefix += ", step" + std::to_string(i) + " AS (SELECT amount+1 AS amount FROM step" + std::to_string(i-1) + ")";
+  constexpr auto mysql = Dialect::MySQL;
+  success(*compile(mysql, prefix + " SELECT 1;"));
+  success(*compile(mysql, prefix + " SELECT amount FROM step62;"));
+  const auto direct = prefix + " SELECT amount FROM step63;";
+  const auto expanded = compile(mysql, direct);
+  CHECK(expanded->syntaxValid && has(*expanded, DiagnosticCode::InvalidQueryShape));
+  CHECK(expanded->source.slice(expanded->diagnostics.front().range) == "step63");
+  CHECK(has(*compile(mysql, prefix + " SELECT (SELECT amount FROM step62);"), DiagnosticCode::InvalidQueryShape));
+  success(*compile(Dialect::PostgreSQL, direct));
+  const auto converted = convertSql(Dialect::PostgreSQL, mysql, direct);
+  CHECK(!converted.ok() && converted.sql.empty());
+  CHECK(converted.diagnostics.front().message.find("63 nested SELECT") != std::string::npos);
+}
 void mariaDbReturning() {
   constexpr auto maria = Dialect::MariaDB;
   MemoryCatalog catalog;
@@ -7921,6 +7938,7 @@ int main() {
       {"Oracle SQL macros bind table and column-name descriptors", oracleSqlMacroDescriptors},
       {"CTE lexical scopes resolve shadowing within each dialect", cteLexicalScopes},
       {"long CTE chains reuse types bound by earlier queries", longCteTypeDependencies},
+      {"MySQL expanded SELECT depth only counts referenced query blocks", mySqlExpandedSelectNesting},
       {"openGauss database creation carries a typed compatibility option", openGaussDatabaseProperties},
       {"SQL Server structured JSON constructors and result types",sqlServerJsonConstructors},
       {"SQL Server structured CONVERT/TRY conversions and type binding",sqlServerConversions},

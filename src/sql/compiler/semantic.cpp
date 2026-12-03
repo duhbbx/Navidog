@@ -1496,10 +1496,49 @@ public:
     }
   }
 };
+void validateMySqlReadNesting(Compilation &c, const std::vector<QueryId> &bindingOrder) {
+  if (c.dialect != Dialect::MySQL || c.options.extension != SqlExtension::None) return;
+  constexpr std::size_t maxNesting = 63;
+  struct Depth {
+    std::size_t levels = 0;
+    SourceRange origin;
+  };
+  std::vector<Depth> depths(c.model.queries.size() + 1);
+  for (const auto id : bindingOrder) {
+    checkStop(c);
+    const auto &query = c.model.at(id - 1);
+    if (query.kind != StatementKind::Select) continue;
+    auto &depth = depths[id];
+    const auto include = [&](QueryId child, std::size_t additional, SourceRange origin) {
+      if (!child || child >= depths.size()) return;
+      const auto levels = std::min(maxNesting + 1, depths[child].levels + additional);
+      if (levels > depth.levels) depth = {levels, origin};
+    };
+    // The server expands only CTEs referenced by a query. UNION arms belong
+    // to the same query level, and a recursive working table is already bound.
+    if (query.setOperation) {
+      include(query.setOperation->left, 0, query.setOperation->origin);
+      include(query.setOperation->right, 0, query.setOperation->origin);
+    }
+    for (const auto &table : query.tables)
+      if (!table.pseudo && !table.workingTableOf)
+        include(table.query, 1, table.sourceNameOrigin);
+    for (const auto &expression : query.expressions)
+      include(expression.query, 1, expression.origin);
+  }
+  for (const auto id : c.model.roots) {
+    const auto &depth = depths.at(id);
+    if (depth.levels > maxNesting)
+      c.report(DiagnosticCode::InvalidQueryShape, depth.origin.end > depth.origin.begin ?
+                   depth.origin : c.model.at(id - 1).origin,
+               "this query exceeds MySQL's maximum of 63 nested SELECT levels");
+  }
+}
 } // namespace
-void validateModelSemantics(Compilation &c) {
+void validateModelSemantics(Compilation &c, const std::vector<QueryId> &bindingOrder) {
   Semantics(c).run();
   validateGroupingSemantics(c);
+  validateMySqlReadNesting(c, bindingOrder);
 }
 void validateTypedDialectSemantics(Compilation &c) {
   if (hasFeatureGrammar(c.model.sourceProfile(), SqlFeature::MySqlSpecialIndex))
