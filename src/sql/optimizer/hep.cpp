@@ -13,6 +13,21 @@ struct HepLimit {};
 bool same(const ColumnRef &a,const ColumnRef &b){return a.query==b.query && a.table==b.table && a.name==b.name;}
 bool columns(const std::vector<ColumnRef> &a,const std::vector<ColumnRef> &b){return a.size()==b.size() && std::equal(a.begin(),a.end(),b.begin(),same);}
 bool expressions(const std::vector<ExpressionRef> &a,const std::vector<ExpressionRef> &b){return a.size()==b.size() && std::equal(a.begin(),a.end(),b.begin(),[](const auto &x,const auto &y){return x.query==y.query && x.expression==y.expression;});}
+
+enum class SqlTruth { False, Unknown, True };
+constexpr unsigned truthBit(SqlTruth value) { return 1u << static_cast<unsigned>(value); }
+constexpr auto False = truthBit(SqlTruth::False), Unknown = truthBit(SqlTruth::Unknown), True = truthBit(SqlTruth::True);
+constexpr std::array sqlTruthValues{SqlTruth::False, SqlTruth::Unknown, SqlTruth::True};
+
+unsigned combineTruth(unsigned left, unsigned right, bool conjunction) {
+  unsigned result = 0;
+  for (const auto a : sqlTruthValues)
+    for (const auto b : sqlTruthValues)
+      if ((left & truthBit(a)) && (right & truthBit(b)))
+        result |= truthBit(conjunction ? std::min(a, b) : std::max(a, b));
+  return result;
+}
+
 class HepPlanner {
   PlannerContext &c;
   LogicalPlan &plan;
@@ -1818,6 +1833,87 @@ class HepPlanner {
            type.family != compiler::TypeFamily::Null && !type.arrayDimensions &&
            !type.sqliteAffinity && type.opaqueName.empty();
   }
+  // Abstract evaluation for PostgreSQL's native operators. Giving the
+  // preserved side every possible value overapproximates the unmatched rows.
+  std::optional<unsigned> postgresPredicateOnNullSide(ExpressionRef ref, std::size_t nullSide,
+      std::size_t otherSide, std::size_t &visited, std::size_t depth = 0) {
+    using namespace compiler;
+    c.stop();
+    if (++visited > 1024 || depth >= c.options.maxDepth) return {};
+    const auto &expression = modelExpression(plan, ref);
+    const auto operand = [&](std::size_t index) { return ExpressionRef{ref.query, expression.operands[index]}; };
+    const auto recurse = [&](std::size_t index) {
+      return postgresPredicateOnNullSide(operand(index), nullSide, otherSide, visited, depth + 1);
+    };
+    const auto nullExtendedColumn = [&](ExpressionRef value) -> std::optional<bool> {
+      const auto column = boundScalarColumn(plan, value);
+      if (!column || (column->table != nullSide && column->table != otherSide)) return {};
+      return column->table == nullSide;
+    };
+    if (expression.kind == ExprKind::Null) return Unknown;
+    if (expression.kind == ExprKind::Boolean && !expression.unresolvedBooleanName)
+      return expression.value == "TRUE" ? True : False;
+    if (expression.kind == ExprKind::Name && plan.program.types.get(expression.sqlType).family == TypeFamily::Boolean) {
+      if (const auto extended = nullExtendedColumn(ref)) return *extended ? Unknown : False | Unknown | True;
+      return {};
+    }
+    if (expression.kind == ExprKind::IsNull && expression.operands.size() == 1 &&
+        (expression.value == "IS NULL" || expression.value == "IS NOT NULL")) {
+      const auto extended = nullExtendedColumn(operand(0));
+      if (!extended) return {};
+      if (!*extended) return False | True;
+      return expression.value == "IS NULL" ? True : False;
+    }
+    if (expression.kind == ExprKind::Unary && expression.value == "NOT" && expression.operands.size() == 1) {
+      const auto state = recurse(0);
+      if (!state) return {};
+      return (*state & Unknown) | ((*state & False) ? True : 0u) | ((*state & True) ? False : 0u);
+    }
+    if (expression.kind == ExprKind::TruthTest && expression.operands.size() == 1) {
+      const auto state = recurse(0);
+      if (!state) return {};
+      const std::string_view test = expression.value;
+      if (test.substr(0, 3) != "IS ") return {};
+      const bool negated = test.substr(0, 7) == "IS NOT ";
+      const auto suffix = test.substr(negated ? 7 : 3);
+      if (suffix != "TRUE" && suffix != "FALSE" && suffix != "UNKNOWN") return {};
+      const auto expected = suffix == "TRUE" ? True : suffix == "FALSE" ? False : Unknown;
+      return ((*state & expected) ? (negated ? False : True) : 0u) |
+             ((*state & ~expected) ? (negated ? True : False) : 0u);
+    }
+    if (expression.kind != ExprKind::Binary || expression.operands.size() != 2) return {};
+    const auto &op = expression.value;
+    if (op == "AND" || op == "OR") {
+      const auto left = recurse(0), right = recurse(1);
+      if (!left || !right) return {};
+      return combineTruth(*left, *right, op == "AND");
+    }
+    const bool distinct = op == "IS DISTINCT FROM", sameValue = op == "IS NOT DISTINCT FROM";
+    const bool nullSafe = distinct || sameValue;
+    if (!nullSafe && op != "=" && op != "<>" && op != "!=" && op != "<" && op != "<=" && op != ">" && op != ">=")
+      return {};
+    struct IntegerNullability { bool canBeNull, canBeValue; };
+    const auto integerState = [&](ExpressionRef value) -> std::optional<IntegerNullability> {
+      const auto &argument = modelExpression(plan, value);
+      // Explicit = NULL can have different semantics with transform_null_equals.
+      if (nullSafe && argument.kind == ExprKind::Null) return IntegerNullability{true, false};
+      if (!signedIntegerBits(plan.program.types.get(argument.sqlType))) return {};
+      if (exactIntegerLiteral(plan, value)) return IntegerNullability{false, true};
+      if (const auto extended = nullExtendedColumn(value)) return IntegerNullability{true, !*extended};
+      return {};
+    };
+    const auto left = integerState(operand(0)), right = integerState(operand(1));
+    if (!left || !right) return {};
+    unsigned result = left->canBeValue && right->canBeValue ? False | True : 0u;
+    if (nullSafe) {
+      if (left->canBeNull && right->canBeNull) result |= distinct ? False : True;
+      if ((left->canBeNull && right->canBeValue) || (left->canBeValue && right->canBeNull))
+        result |= distinct ? True : False;
+    } else if (left->canBeNull || right->canBeNull) {
+      result |= Unknown;
+    }
+    return result;
+  }
   RelId simplifyOuterJoin(RelId id, const RelNode &filter, RelNode join) {
     using compiler::ExprKind;
     using compiler::JoinKind;
@@ -1848,14 +1944,24 @@ class HepPlanner {
         return id;
     }
 
-    // For a null-extended side every direct IS NOT NULL on that side is
-    // false. The builder already split the top-level conjunction. Keep all
-    // original filters and do not reason through OR, casts or user functions.
+    // The builder split the top-level conjunction. Each side needs one term
+    // which cannot be TRUE on its null-extended rows. Keep the original terms.
     bool rejectsNullLeft = false, rejectsNullRight = false;
+    const bool postgres = plan.program.sourceDialect == compiler::Dialect::PostgreSQL;
+    std::size_t visited = 0;
     for (auto ref : filter.predicates) {
       c.stop();
+      if (ref.query != join.query) return id;
+      if (postgres) {
+        const auto nullLeft = postgresPredicateOnNullSide(ref, *left.table, *right.table, visited);
+        const auto nullRight = postgresPredicateOnNullSide(ref, *right.table, *left.table, visited);
+        if (!nullLeft || !nullRight) return id;
+        rejectsNullLeft |= !(*nullLeft & True);
+        rejectsNullRight |= !(*nullRight & True);
+        continue;
+      }
       const auto &predicate = modelExpression(plan, ref);
-      if (ref.query != join.query || predicate.kind != ExprKind::IsNull ||
+      if (predicate.kind != ExprKind::IsNull ||
           predicate.operands.size() != 1 ||
           (predicate.value != "IS NULL" && predicate.value != "IS NOT NULL"))
         return id;
@@ -4695,6 +4801,7 @@ class HepPlanner {
           reason="使用同一标量列绑定上的互斥 NULL 测试，或已验证的非空约束、主键和输入谓词。保留其他求值条件";
         if(selected==HepRule::FilterDuplicatePredicates)reason="同一列绑定上的整数比较或标量 NULL 测试重复出现。保留首次求值、三值逻辑和其他条件";
         if(selected==HepRule::FilterIntegerBounds)reason="同一整数列的同向范围条件只需保留最严格的边界。保留 NULL 语义和其他谓词";
+        if(selected==HepRule::SimplifyOuterJoin)reason="筛选条件在补 NULL 的未匹配行上无法为 TRUE，缩小外连接保留的范围。保留原 ON 和 WHERE 条件";
         if(selected==HepRule::SortLimitRemove)reason="硬行数上界证明排序 / 正整数 LIMIT 冗余；输入和排序键没有已知求值影响，非零 OFFSET 保留；统计估计不作证明";
         if(selected==HepRule::SortConstantKeys)reason="排序键由字面量、精确整数等值或 IS NULL 固定。保留其他排序键的方向与 NULL 顺序，WITH TIES 全为常量时保留一个键";
         if(selected==HepRule::SortDuplicateKeys)reason="重复排序键解析到相同作用域 / 表 / 列绑定；保留首次出现的方向和 NULL 顺序，不合并函数或未知列";

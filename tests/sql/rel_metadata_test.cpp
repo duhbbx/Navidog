@@ -722,7 +722,13 @@ int main(){try{
              {"RIGHT", "a.n IS NOT NULL", JoinKind::Inner},
              {"FULL", "a.n IS NOT NULL", JoinKind::Left},
              {"FULL", "b.n IS NOT NULL", JoinKind::Right},
-             {"FULL", "a.n IS NOT NULL AND b.n IS NOT NULL", JoinKind::Inner}}) {
+             {"FULL", "a.n IS NOT NULL AND b.n IS NOT NULL", JoinKind::Inner},
+             {"LEFT", "b.n > 2 OR b.n < -2", JoinKind::Inner},
+             {"RIGHT", "NOT (a.n = 4)", JoinKind::Inner},
+             {"FULL", "(a.n >= 0) IS TRUE", JoinKind::Left},
+             {"FULL", "b.n IS DISTINCT FROM NULL", JoinKind::Right},
+             {"FULL", "a.n IS NOT DISTINCT FROM 7 AND (b.n <= 7) IS FALSE", JoinKind::Inner},
+             {"FULL", "a.n < b.n", JoinKind::Inner}}) {
       auto result = plan(query(join, predicate), {});
       const auto event = std::find_if(result.rules.begin(), result.rules.end(),
           [](const auto &r) { return r.rule == "HepSimplifyOuterJoin"; });
@@ -740,6 +746,11 @@ int main(){try{
              query("LEFT", "a.n IS NOT NULL"),
              query("LEFT", "b.n IS NULL"),
              query("LEFT", "b.n IS NOT NULL OR a.n IS NOT NULL"),
+             query("LEFT", "(b.n > 2) IS NOT FALSE"),
+             query("LEFT", "(b.n = 2) IS UNKNOWN"),
+             query("LEFT", "b.n IS DISTINCT FROM 7"),
+             query("LEFT", "b.n IS NOT DISTINCT FROM a.n"),
+             query("LEFT", "b.n = NULL"),
              query("LEFT", "b.n IS NOT NULL AND random()>0"),
              query("LEFT", "b.n IS NOT NULL", "ON a.id+1=b.id"),
              query("LEFT", "b.n IS NOT NULL", "USING (id)")}) {

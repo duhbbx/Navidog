@@ -2106,6 +2106,34 @@ private slots:
         QCOMPARE(pushed.rows.at(1).at(1).toInt(),9);
         QCOMPARE(pushed.rows.at(2).at(1).toInt(),10);
         QVERIFY(pushed.rows.at(4).at(1).isNull());
+        run("INSERT INTO public.on_left_owned VALUES(8,-5),(NULL,4),(9,NULL)");
+        run("INSERT INTO public.on_right_owned VALUES(10,-7),(NULL,5),(11,NULL)");
+        for (const auto &[condition, shouldReduce] : std::vector<std::pair<std::string, bool>>{
+                 {"b.n > 7 OR b.n < -2", true},
+                 {"(a.n > 1) IS FALSE", true},
+                 {"b.n IS DISTINCT FROM NULL", true},
+                 {"NOT (a.n IS NULL OR b.n IS NULL)", true},
+                 {"a.n < b.n", true},
+                 {"(b.n > 7) IS NOT FALSE", false},
+                 {"b.n IS DISTINCT FROM 7", false},
+                 {"b.n IS NOT DISTINCT FROM a.n", false}}) {
+            const auto query = "SELECT a.id AS left_id,b.id AS right_id,a.n AS left_value,b.n AS right_value "
+                               "FROM public.on_left_owned a FULL JOIN public.on_right_owned b ON a.id=b.id WHERE " +
+                               condition + " ORDER BY 1,2,3,4;";
+            const auto bound = compile(Dialect::PostgreSQL, query, {}, &catalog, context);
+            QVERIFY2(bound->ok(), query.c_str());
+            const auto optimized = opt::optimize(bound->model);
+            QVERIFY(optimized.ok());
+            const bool reduced = std::any_of(optimized.rules.begin(), optimized.rules.end(),
+                [](const auto &rule) { return rule.rule == "HepSimplifyOuterJoin"; });
+            QCOMPARE(reduced, shouldReduce);
+            if (reduced) {
+                const auto emitted = opt::generatePlanSql(optimized.logical, optimized.heuristicRoot);
+                QVERIFY2(emitted.ok(), emitted.diagnostics.empty() ? "No regenerated SQL" :
+                    emitted.diagnostics.front().message.c_str());
+                QCOMPARE(run(QString::fromStdString(emitted.sql)).rows, run(QString::fromStdString(query)).rows);
+            }
+        }
         run("DROP TABLE public.on_left_owned, public.on_right_owned");
     }catch(const std::exception &e){QFAIL(e.what());}}
     void aggregateFilterPushdownPreservesGroupedRows() {try {
