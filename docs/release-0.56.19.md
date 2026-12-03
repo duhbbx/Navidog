@@ -1,4 +1,4 @@
-# Navidog 0.56.18
+# Navidog 0.56.19
 
 ## English
 
