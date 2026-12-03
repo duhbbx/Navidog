@@ -11,6 +11,7 @@ using Tls = MySqlTlsRequirement;
 using Resource = MySqlAccountResource;
 using Policy = MySqlPasswordPolicy;
 using Value = MySqlPolicyValue;
+using FactorAction = MySqlFactorAction;
 
 constexpr std::pair<std::string_view, Resource> resourceOptions[] = {
     {"MAX_QUERIES_PER_HOUR", Resource::QueriesPerHour}, {"MAX_UPDATES_PER_HOUR", Resource::UpdatesPerHour},
@@ -19,6 +20,7 @@ constexpr std::pair<std::string_view, Resource> resourceOptions[] = {
 
 bool Parser::mySqlAccountAhead() const {
   if (context_.dialect != Dialect::MySQL || context_.options.extension != SqlExtension::None) return false;
+  if (at("SET")) return at("PASSWORD", 1);
   if (at("CREATE") || at("DROP")) return at("USER", 1) || at("ROLE", 1);
   return (at("ALTER") || at("RENAME")) && at("USER", 1);
 }
@@ -28,6 +30,7 @@ Statement Parser::mySqlAccountStatement() {
   Statement result;
   result.kind = StatementKind::MySqlAccount;
   result.mySqlAccount = command;
+  command->atomic = context_.options.mySqlAtLeast(8, 0, 11);
   if (nameCompletionProbe_) nameCompletionProbe_->mySqlAccountManagement = true;
   const auto choices = [&](std::initializer_list<const char *> words) {
     if (completionNameAhead())
@@ -51,6 +54,15 @@ Statement Parser::mySqlAccountStatement() {
     if (current().kind != TokenKind::String) fail("expected a quoted MySQL account option value");
     return take().value;
   };
+  const auto credential = [&](bool &binary) {
+    const auto &token = current();
+    if (token.kind == TokenKind::BinaryLiteral && !token.value.empty() &&
+        (token.value.front() == 'X' || token.value.front() == 'x' || token.value.rfind("0x", 0) == 0)) {
+      binary = true;
+      return take().value;
+    }
+    return string();
+  };
   const auto count = [&]() {
     const auto token = current();
     std::uint64_t number = 0;
@@ -61,6 +73,57 @@ Statement Parser::mySqlAccountStatement() {
     take();
     return number;
   };
+  const auto passwordChangeOptions = [&](MySqlAuthentication &auth) {
+    if (context_.options.mySqlAtLeast(8, 0, 13)) choices({"REPLACE"});
+    if (context_.options.mySqlAtLeast(8, 0, 14)) choices({"RETAIN CURRENT PASSWORD"});
+    if (eat("REPLACE")) {
+      version(13, "account password verification requires MySQL 8.0.13 or later");
+      auth.priorPassword = string();
+    }
+    if (eat("RETAIN")) {
+      version(14, "dual account passwords require MySQL 8.0.14 or later");
+      expect("CURRENT");
+      expect("PASSWORD");
+      auth.retainPassword = true;
+    }
+  };
+  if (eat("SET")) {
+    expect("PASSWORD");
+    command->action = Action::SetPassword;
+    auto &target = command->targets.emplace_back();
+    choices({"FOR"});
+    if (eat("FOR")) {
+      choices({"CURRENT_USER"});
+      noteReferencedName(NameCompletionKind::MySqlAccount);
+      target.account = mySqlRoleAccount(true);
+      command->explicitPasswordAccount = true;
+    } else target.account.currentUser = true;
+    auto &auth = target.authentication.emplace_back();
+    auth.origin.begin = current().range.begin;
+    if (context_.options.mySqlAtLeast(8, 0, 18)) choices({"TO RANDOM"});
+    if (eat("TO")) {
+      expect("RANDOM");
+      version(18, "random account passwords require MySQL 8.0.18 or later");
+      auth.method = Method::RandomPassword;
+    } else {
+      expect("=");
+      if (eat("PASSWORD")) {
+        if (command->atomic)
+          diagnose(DiagnosticCode::UnsupportedVersion, previous().range,
+                   "PASSWORD() credential hashing is available only with the legacy MySQL 5.7 grammar");
+        expect("(");
+        auth.method = Method::LegacyPasswordFunction;
+        auth.credential = string();
+        expect(")");
+      } else {
+        auth.method = Method::Password;
+        auth.credential = string();
+      }
+    }
+    passwordChangeOptions(auth);
+    auth.origin.end = previous().range.end;
+    return result;
+  }
   const bool create = eat("CREATE"), alter = !create && eat("ALTER");
   const bool drop = !create && !alter && eat("DROP");
   if (!create && !alter && !drop) expect("RENAME");
@@ -122,30 +185,21 @@ Statement Parser::mySqlAccountStatement() {
       }
     } else if (auth.plugin && eat("AS")) {
       auth.method = Method::PluginCredential;
-      if (current().kind == TokenKind::BinaryLiteral &&
-          (current().value.front() == 'X' || current().value.front() == 'x' ||
-           (current().value.size() > 2 && current().value[0] == '0' && current().value[1] == 'x'))) {
-        auth.credential = take().value;
-        auth.binaryCredential = true;
-      } else auth.credential = string();
+      auth.credential = credential(auth.binaryCredential);
     } else if (!auth.plugin || initial) {
       fail("expected BY for a password or AS for a plugin credential");
     }
-    if (modifyPrimary && (auth.method == Method::Password || auth.method == Method::RandomPassword)) {
-      choices({"REPLACE", "RETAIN CURRENT PASSWORD"});
-      if (eat("REPLACE")) {
-        version(13, "account password verification requires MySQL 8.0.13 or later");
-        auth.priorPassword = string();
-      }
-      if (eat("RETAIN")) {
-        version(14, "dual account passwords require MySQL 8.0.14 or later");
-        expect("CURRENT");
-        expect("PASSWORD");
-        auth.retainPassword = true;
-      }
-    }
+    if (modifyPrimary && (auth.method == Method::Password || auth.method == Method::RandomPassword))
+      passwordChangeOptions(auth);
     auth.origin.end = previous().range.end;
     return auth;
+  };
+  const auto factorNumber = [&]() {
+    const auto number = count();
+    if (number != 2 && number != 3)
+      diagnose(DiagnosticCode::InvalidQueryShape, previous().range, "MySQL factor changes apply to factor 2 or 3");
+    expect("FACTOR");
+    return number == 3 ? 3u : 2u;
   };
   do {
     limited(command->targets.size());
@@ -157,7 +211,10 @@ Statement Parser::mySqlAccountStatement() {
       expect(")");
       target.account.range.end = previous().range.end;
       target.currentSessionFunction = true;
-    } else target.account = mySqlRoleAccount(!role);
+    } else {
+      if (!create) noteReferencedName(NameCompletionKind::MySqlAccount);
+      target.account = mySqlRoleAccount(!role);
+    }
     if (command->action == Action::RenameUser) {
       choices({"TO"});
       expect("TO");
@@ -167,6 +224,8 @@ Statement Parser::mySqlAccountStatement() {
       choices(alter ? std::initializer_list<const char *>{"IDENTIFIED", "DISCARD OLD PASSWORD", "DEFAULT ROLE",
                                                         "REQUIRE", "WITH", "PASSWORD", "ACCOUNT"} :
                       std::initializer_list<const char *>{"IDENTIFIED", "DEFAULT ROLE", "REQUIRE", "WITH", "PASSWORD", "ACCOUNT"});
+      if (alter && context_.options.mySqlAtLeast(8, 0, 27))
+        choices({"ADD 2 FACTOR", "MODIFY 2 FACTOR", "DROP 2 FACTOR", "2 FACTOR", "3 FACTOR"});
       if (at("IDENTIFIED")) {
         target.authentication.push_back(authentication(alter, false));
         while (create && eat("AND")) {
@@ -191,6 +250,36 @@ Statement Parser::mySqlAccountStatement() {
         auto &auth = target.authentication.emplace_back();
         auth.method = Method::DiscardOldPassword;
         auth.origin = {begin, previous().range.end};
+      } else if (alter && current().kind == TokenKind::Number) {
+        const auto factor = factorNumber();
+        version(27, "authentication registration requires MySQL 8.0.27 or later");
+        choices({"INITIATE REGISTRATION", "FINISH REGISTRATION", "UNREGISTER"});
+        MySqlFactorChange registration{FactorAction::Unregister, factor, {}, {}};
+        if (eat("INITIATE")) {
+          expect("REGISTRATION");
+          registration.action = FactorAction::InitiateRegistration;
+        } else if (eat("FINISH")) {
+          expect("REGISTRATION");
+          expect("SET");
+          expect("CHALLENGE_RESPONSE");
+          expect("AS");
+          registration.action = FactorAction::FinishRegistration;
+          registration.challengeResponse = credential(registration.binaryChallenge);
+        } else expect("UNREGISTER");
+        if (command->targets.size() != 1) fail("authentication registration requires a single MySQL account");
+        target.factorChanges.push_back(std::move(registration));
+        return result;
+      } else if (alter && (at("ADD") || at("MODIFY") || at("DROP"))) {
+        const auto operation = asciiUpper(take().value);
+        version(27, "multifactor account changes require MySQL 8.0.27 or later");
+        const auto action = operation == "ADD" ? FactorAction::Add :
+                            operation == "MODIFY" ? FactorAction::Modify : FactorAction::Drop;
+        do {
+          if (target.factorChanges.size() >= 2) fail("MySQL permits at most two changes to secondary factors");
+          MySqlFactorChange change{action, factorNumber(), {}, {}};
+          if (action != FactorAction::Drop) change.authentication = authentication(false, false);
+          target.factorChanges.push_back(std::move(change));
+        } while (eat(operation));
       }
     }
     if (target.currentSessionFunction) {
@@ -208,7 +297,8 @@ Statement Parser::mySqlAccountStatement() {
   if (eat("DEFAULT")) {
     expect("ROLE");
     version(11, "default roles require MySQL 8.0 or later");
-    if (alter && (command->targets.size() != 1 || !command->targets.front().authentication.empty()))
+    if (alter && (command->targets.size() != 1 || !command->targets.front().authentication.empty() ||
+                  !command->targets.front().factorChanges.empty()))
       fail("ALTER USER DEFAULT ROLE accepts one account and no authentication clause");
     if (alter && eat("NONE")) command->defaultRoleMode = RoleMode::None;
     else if (alter && eat("ALL")) command->defaultRoleMode = RoleMode::All;
@@ -216,6 +306,7 @@ Statement Parser::mySqlAccountStatement() {
       command->defaultRoleMode = RoleMode::Named;
       do {
         limited(command->defaultRoles.size());
+        noteReferencedName(NameCompletionKind::MySqlAccount);
         command->defaultRoles.push_back(mySqlRoleAccount());
       } while (eat(","));
     }

@@ -58,6 +58,7 @@ struct ScriptContext::Impl {
   std::map<Key, std::vector<RoutineDefinition>> packages;
   std::set<std::pair<Key, OracleRoutineObject>> staleOracleSignatures;
   Objects objects;
+  bool inheritedMySqlAccounts = true;
   UndoLog<Relations> relationUndo;
   UndoLog<Objects> objectUndo;
   struct PgPathState {
@@ -153,15 +154,28 @@ struct ScriptContext::Impl {
     objectUndo.clear();
     startsWithSavepoint = false;
   }
-  void clearDeclarations() {
+  void clearDeclarations(bool keepMySqlAccounts = false) {
     finish();
     inherited = false;
     relations.clear();
     routines.clear();
     packages.clear();
     staleOracleSignatures.clear();
-    objects.clear();
-    bytes = 0;
+    if (keepMySqlAccounts) {
+      bytes = 0;
+      for (auto it = objects.begin(); it != objects.end();) {
+        if (std::get<0>(it->first) != CatalogObjectKind::MySqlAccount) it = objects.erase(it);
+        else {
+          const auto &name = std::get<1>(it->first);
+          bytes += sizeof(it->first) + sizeof(it->second) + 2 * (name.name.size() + name.schema.size());
+          ++it;
+        }
+      }
+    } else {
+      objects.clear();
+      inheritedMySqlAccounts = false;
+      bytes = 0;
+    }
   }
   std::string canonical(std::string s) const {
     return insensitive ? fold(std::move(s)) : s;
@@ -200,6 +214,8 @@ struct ScriptContext::Impl {
                       const std::vector<std::string> &name, const std::string &parent) const {
     // PostgreSQL roles are cluster-wide and quoted names retain case.
     if (kind == CatalogObjectKind::Role) return {kind, {{}, {}, name.empty() ? std::string{} : name.back()}, {}};
+    if (kind == CatalogObjectKind::MySqlAccount)
+      return {kind, {{}, fold(ctx.schema), name.empty() ? std::string{} : name.back()}, {}};
     auto object = key(ctx, name);
     if (kind == CatalogObjectKind::Schema) object.schema.clear();
     const bool tableOwned = kind == CatalogObjectKind::Statistic ||
@@ -208,6 +224,9 @@ struct ScriptContext::Impl {
     return {kind, std::move(object), tableOwned ? canonical(parent) : std::string{}};
   }
   bool baseCurrent() const { return inherited && !pgEffectivePrincipalUnknown && base && base->current(); }
+  bool baseMySqlAccountsCurrent() const { return inheritedMySqlAccounts && base && base->current(); }
+  std::optional<Diagnostic> observeMySqlAccounts(const MySqlAccountManagement &, SourceRange);
+  State mySqlAccountState(const ObjectKey &) const;
   using RelationChange = std::pair<Key, DeclaredRelation>;
   static std::size_t relationCharge(const Key &key, const DeclaredRelation &relation) {
     std::size_t charge = sizeof(DeclaredRelation) + sizeof(Key) + key.database.size() +
@@ -756,9 +775,98 @@ ScriptContext::postgresPathRelation(const NameResolutionContext &ctx, const std:
     if (consider(entry.name)) break;
   return {std::move(table), complete};
 }
+State ScriptContext::Impl::mySqlAccountState(const ObjectKey &key) const {
+  for (auto layer = this; layer;) {
+    if (const auto found = layer->objects.find(key); found != layer->objects.end())
+      return found->second ? State::Present : State::Absent;
+    const auto *parent = layer->baseMySqlAccountsCurrent()
+        ? dynamic_cast<const ScriptContext *>(layer->base) : nullptr;
+    layer = parent ? parent->d.get() : nullptr;
+  }
+  return State::Unknown;
+}
+
+std::optional<Diagnostic> ScriptContext::Impl::observeMySqlAccounts(const MySqlAccountManagement &command, SourceRange origin) {
+  using Action = MySqlAccountAction;
+  constexpr auto kind = CatalogObjectKind::MySqlAccount;
+  finish(); // Account statements sit outside MySQL DML transaction boundaries.
+  if (!command.atomic) return {}; // The legacy server can apply part of an account list on failure.
+  const bool rename = command.action == Action::RenameUser;
+  const bool create = command.action == Action::CreateUser || command.action == Action::CreateRole;
+  const bool drop = command.action == Action::DropUser || command.action == Action::DropRole;
+  const auto identity = [&](const RoleAccount &account) -> ObjectKey {
+    return {kind, {{}, fold(account.host.value_or("%")), account.name}, {}};
+  };
+  if ((rename || drop) && std::any_of(command.targets.begin(), command.targets.end(), [](const auto &target) {
+        return target.account.currentUser || (target.renameTo && target.renameTo->currentUser);
+      })) {
+    for (auto it = objects.begin(); it != objects.end();) {
+      if (std::get<0>(it->first) == kind) it = objects.erase(it);
+      else ++it;
+    }
+    inheritedMySqlAccounts = false;
+    return {};
+  }
+  Objects changes;
+  const auto state = [&](const ObjectKey &key) {
+    const auto pending = changes.find(key);
+    if (pending != changes.end()) return pending->second ? State::Present : State::Absent;
+    return mySqlAccountState(key);
+  };
+  const auto add = [&](const ObjectKey &key) {
+    const auto &name = std::get<1>(key);
+    changes.insert_or_assign(key, CatalogObjectDefinition{kind, {}, name.schema, name.name, {}, "MySQL account"});
+  };
+  for (const auto &target : command.targets) {
+    const auto &account = target.account;
+    if (account.currentUser || target.currentSessionFunction) continue;
+    const auto key = identity(account);
+    const auto known = state(key);
+    if (create) {
+      if (known == State::Present && command.guarded) continue;
+      if (known == State::Present)
+        return Diagnostic{DiagnosticCode::DuplicateAlias, account.range, "MySQL account already exists in this script"};
+      add(key);
+    } else {
+      if (known == State::Absent && command.guarded) continue;
+      if (known == State::Absent)
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, account.range, "MySQL account was removed earlier in this script"};
+      if (rename) {
+        if (!target.renameTo)
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, account.range, "MySQL account rename has no destination"};
+        const auto to = identity(*target.renameTo);
+        if (state(to) == State::Present || (std::get<1>(key).name == std::get<1>(to).name &&
+                                          std::get<1>(key).schema == std::get<1>(to).schema))
+          return Diagnostic{DiagnosticCode::DuplicateAlias, target.renameTo->range,
+                            "MySQL account rename destination already exists"};
+        changes.insert_or_assign(key, std::nullopt);
+        add(to);
+      } else if (drop) changes.insert_or_assign(key, std::nullopt);
+      else if (known == State::Unknown && !command.guarded) add(key);
+    }
+  }
+  if (!command.guarded)
+    for (const auto &role : command.defaultRoles)
+      if (!role.currentUser && state(identity(role)) == State::Absent)
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, role.range, "MySQL default role was removed earlier in this script"};
+  std::size_t added = 0, charge = 0;
+  for (const auto &[key, object] : changes) {
+    const auto &name = std::get<1>(key);
+    added += objects.count(key) == 0;
+    charge += sizeof(key) + sizeof(object) + 2 * (name.name.size() + name.schema.size());
+  }
+  if (objects.size() + added > 4096 || charge > 8 * 1024 * 1024 - bytes)
+    return Diagnostic{DiagnosticCode::ResourceLimit, origin, "MySQL account declarations exceed the script budget"};
+  bytes += charge;
+  for (auto &[key, object] : changes) putObject(key, std::move(object));
+  return {};
+}
+
 std::vector<CatalogObjectDefinition>
 ScriptContext::listObjects(const NameResolutionContext &ctx,CatalogObjectKind kind,std::size_t limit) const {
-  auto out=d->baseCurrent()?d->base->listObjects(ctx,kind,limit):std::vector<CatalogObjectDefinition>{};
+  const bool account = kind == CatalogObjectKind::MySqlAccount;
+  auto out = (account ? d->baseMySqlAccountsCurrent() : d->baseCurrent())
+      ? d->base->listObjects(ctx, kind, limit) : std::vector<CatalogObjectDefinition>{};
   const auto ownerDeclaration = [&](const CatalogObjectDefinition &object) {
     return d->relations.find(d->key({object.database, object.schema, d->dialect}, {object.parent}));
   };
@@ -776,7 +884,7 @@ ScriptContext::listObjects(const NameResolutionContext &ctx,CatalogObjectKind ki
   for (const auto &[key, object] : d->objects) {
     if (out.size() >= limit) break;
     if (std::get<0>(key) != kind || !object ||
-        (kind != CatalogObjectKind::Role && std::get<1>(key).database != d->canonical(ctx.database))) continue;
+        (kind != CatalogObjectKind::Role && !account && std::get<1>(key).database != d->canonical(ctx.database))) continue;
     if (mysqlIndex) {
       const auto owner = ownerDeclaration(*object);
       if (owner != d->relations.end() && owner->second.state != State::Present) continue;
@@ -1358,7 +1466,7 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       else if (!tiDbHistoricalRead(initialTiDbRead) &&
                (control.action == TransactionAction::Rollback || control.action == TransactionAction::RollbackTo ||
                 control.action == TransactionAction::NamedRollback))
-        d->clearDeclarations();
+        d->clearDeclarations(d->dialect == Dialect::MySQL);
       return {};
     }
     switch (control.action) {
@@ -1419,6 +1527,7 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     return {};
   }
   if (q.postgresRole) return d->observePostgresRole(*q.postgresRole);
+  if (q.mySqlAccount) return d->observeMySqlAccounts(*q.mySqlAccount, q.origin);
   if (q.oracleSynonym) {
     const auto &synonym = *q.oracleSynonym;
     using Action = OracleSynonymAction;

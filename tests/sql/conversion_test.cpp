@@ -619,6 +619,46 @@ int main() {
       version.targetLanguage->mySqlVersion = MySqlVersion{9, 0, 0};
       require(!convertSql(mysql, mysql, "CREATE USER u IDENTIFIED WITH mysql_native_password BY 'sample_one';", version).ok(),
               "a removed authentication plugin was emitted to MySQL 9.0");
+
+      const auto password = good(mysql, mysql, "SET PASSWORD FOR writer@localhost = 'fixture_password' "
+          "REPLACE 'fixture_prior' RETAIN CURRENT PASSWORD; SET PASSWORD TO RANDOM;");
+      require(password.sql.find("SET PASSWORD FOR 'writer'@'localhost' = 'fixture_password'") != std::string::npos &&
+                  password.sql.find("SET PASSWORD TO RANDOM") != std::string::npos &&
+                  password.modelJson.find("fixture_") == std::string::npos,
+              "typed password change lost its recipient, operation or redaction");
+      require(checkSqlScript(mysql, "SET PASSWORD = PASSWORD('fixture_legacy');", v57).ok() &&
+                  !checkSqlScript(mysql, "SET PASSWORD = PASSWORD('fixture_legacy');").ok(),
+              "legacy password hashing was not version-scoped");
+      const auto factorChange = good(mysql, mysql,
+          "ALTER USER writer ADD 2 FACTOR IDENTIFIED WITH plugin_a ADD 3 FACTOR IDENTIFIED WITH plugin_b; "
+          "ALTER USER writer MODIFY 2 FACTOR IDENTIFIED BY RANDOM PASSWORD ACCOUNT LOCK; "
+          "ALTER USER writer DROP 2 FACTOR DROP 3 FACTOR; ALTER USER writer 2 FACTOR INITIATE REGISTRATION; "
+          "ALTER USER USER() 3 FACTOR FINISH REGISTRATION SET CHALLENGE_RESPONSE AS X'4243'; "
+          "ALTER USER writer 2 FACTOR UNREGISTER;");
+      require(factorChange.sql.find("DROP 2 FACTOR DROP 3 FACTOR") != std::string::npos &&
+                  factorChange.sql.find("USER() 3 FACTOR FINISH REGISTRATION SET CHALLENGE_RESPONSE AS X'4243'") != std::string::npos &&
+                  factorChange.modelJson.find("4243") == std::string::npos,
+              "multiple authentication factors changed operation or emitted a secret in IR");
+      require(!checkSqlScript(mysql, "ALTER USER writer ADD 1 FACTOR IDENTIFIED BY 'fixture';").ok() &&
+                  !checkSqlScript(mysql, "ALTER USER writer DROP 2 FACTOR 3 FACTOR;").ok() &&
+                  !checkSqlScript(mysql, "ALTER USER writer DROP 2 FACTOR ADD 3 FACTOR IDENTIFIED BY 'fixture';").ok(),
+              "invalid factor operation syntax passed");
+
+      const std::string names = "CREATE USER writer@LocalHost, Writer@localhost; ";
+      require(checkSqlScript(mysql, names + "RENAME USER writer@localhost TO editor@localhost, "
+                            "editor@localhost TO publisher@localhost; ALTER USER publisher@localhost ACCOUNT LOCK;").ok(),
+              "MySQL account renames were not applied sequentially");
+      require(!checkSqlScript(mysql, names + "CREATE USER writer@LOCALHOST;").ok(),
+              "a case-insensitive host duplicate escaped the account ledger");
+      require(checkSqlScript(mysql, names + "CREATE USER IF NOT EXISTS writer@LOCALHOST;").ok(),
+              "a guarded duplicate account was rejected");
+      require(!checkSqlScript(mysql, names + "DROP USER writer@localhost; ROLLBACK; "
+                            "SET PASSWORD FOR writer@localhost = 'fixture_changed';").ok(),
+              "rollback restored a removed account despite an implicit commit");
+      require(checkSqlScript(mysql, "ALTER USER deployment_account ACCOUNT LOCK;").ok(),
+              "an account outside the script was required to be present in a local catalog");
+      require(!checkSqlScript(mysql, "CREATE ROLE role_a; DROP ROLE role_a; CREATE USER writer DEFAULT ROLE role_a;").ok(),
+              "a locally dropped role was accepted as a default role");
     }
 
     {

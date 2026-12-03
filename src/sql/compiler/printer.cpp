@@ -1972,11 +1972,63 @@ class Printer {
         put(*auth.credential);
       } else literal(*auth.credential);
     }
+    mySqlPasswordChangeOptions(auth);
+  }
+  void mySqlPasswordChangeOptions(const MySqlAuthentication &auth) {
     if (auth.priorPassword) {
       put(" REPLACE ");
       literal(*auth.priorPassword);
     }
     if (auth.retainPassword) put(" RETAIN CURRENT PASSWORD");
+  }
+  void mySqlSetPassword(const MySqlAccountManagement &command) {
+    using Method = MySqlAuthenticationMethod;
+    if (command.targets.size() != 1 || command.targets.front().authentication.size() != 1)
+      fail("invalid MySQL password change", DiagnosticCode::InvalidQueryShape);
+    const auto &target = command.targets.front();
+    const auto &auth = target.authentication.front();
+    put("SET PASSWORD");
+    if (command.explicitPasswordAccount) {
+      put(" FOR ");
+      mySqlAccount(target.account);
+    }
+    if (auth.method == Method::RandomPassword) put(" TO RANDOM");
+    else if (auth.credential && (auth.method == Method::Password || auth.method == Method::LegacyPasswordFunction)) {
+      const bool legacy = auth.method == Method::LegacyPasswordFunction;
+      put(legacy ? " = PASSWORD(" : " = ");
+      literal(*auth.credential);
+      if (legacy) put(")");
+    } else fail("invalid MySQL password change value", DiagnosticCode::InvalidQueryShape);
+    mySqlPasswordChangeOptions(auth);
+  }
+  void mySqlFactorChange(const MySqlFactorChange &change) {
+    using Action = MySqlFactorAction;
+    switch (change.action) {
+    case Action::Add: put(" ADD "); break;
+    case Action::Modify: put(" MODIFY "); break;
+    case Action::Drop: put(" DROP "); break;
+    default: put(" "); break;
+    }
+    put(std::to_string(change.factor));
+    put(" FACTOR");
+    switch (change.action) {
+    case Action::Add:
+    case Action::Modify:
+      if (!change.authentication) fail("missing MySQL factor authentication", DiagnosticCode::InvalidQueryShape);
+      mySqlAccountAuthentication(*change.authentication);
+      break;
+    case Action::Drop: break;
+    case Action::InitiateRegistration: put(" INITIATE REGISTRATION"); break;
+    case Action::FinishRegistration:
+      if (!change.challengeResponse) fail("missing MySQL registration response", DiagnosticCode::InvalidQueryShape);
+      put(" FINISH REGISTRATION SET CHALLENGE_RESPONSE AS ");
+      if (change.binaryChallenge) {
+        if (!mySqlBinaryLiteral(*change.challengeResponse)) fail("invalid binary MySQL registration response");
+        put(*change.challengeResponse);
+      } else literal(*change.challengeResponse);
+      break;
+    case Action::Unregister: put(" UNREGISTER"); break;
+    }
   }
   void mySqlAccountManagement(const ModelStatement &q) {
     if (dialect != Dialect::MySQL || program.sourceDialect != dialect || !q.mySqlAccount)
@@ -1994,6 +2046,7 @@ class Printer {
     case Action::RenameUser: put("RENAME USER "); break;
     case Action::CreateRole: put("CREATE ROLE "); break;
     case Action::DropRole: put("DROP ROLE "); break;
+    case Action::SetPassword: mySqlSetPassword(command); return;
     }
     if (command.guarded)
       put(command.action == Action::CreateUser || command.action == Action::CreateRole ? "IF NOT EXISTS " : "IF EXISTS ");
@@ -2012,6 +2065,7 @@ class Printer {
         put(" INITIAL AUTHENTICATION");
         mySqlAccountAuthentication(*target.initialAuthentication);
       }
+      for (const auto &change : target.factorChanges) mySqlFactorChange(change);
     });
     if (command.defaultRoleMode) {
       put(" DEFAULT ROLE ");

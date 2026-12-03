@@ -1359,7 +1359,9 @@ void mySqlAccountManagementJson(std::ostream &out, const std::shared_ptr<const M
     out << '}';
   };
   out << ",\"mySqlAccount\":{\"action\":" << int(command->action)
-      << ",\"guarded\":" << (command->guarded ? "true" : "false") << ",\"targets\":[";
+      << ",\"guarded\":" << (command->guarded ? "true" : "false");
+  if (command->explicitPasswordAccount) out << ",\"explicitPasswordAccount\":true";
+  out << ",\"targets\":[";
   for (std::size_t i = 0; i < command->targets.size(); ++i) {
     if (i) out << ',';
     const auto &target = command->targets[i];
@@ -1379,6 +1381,21 @@ void mySqlAccountManagementJson(std::ostream &out, const std::shared_ptr<const M
     if (target.initialAuthentication) {
       out << ",\"initialAuthentication\":";
       authentication(*target.initialAuthentication);
+    }
+    if (!target.factorChanges.empty()) {
+      out << ",\"factorChanges\":[";
+      for (std::size_t j = 0; j < target.factorChanges.size(); ++j) {
+        if (j) out << ',';
+        const auto &factor = target.factorChanges[j];
+        out << "{\"action\":" << int(factor.action) << ",\"factor\":" << factor.factor;
+        if (factor.authentication) {
+          out << ",\"authentication\":";
+          authentication(*factor.authentication);
+        }
+        if (factor.challengeResponse) out << ",\"challengeResponse\":\"[redacted]\"";
+        out << '}';
+      }
+      out << ']';
     }
     out << '}';
   }

@@ -112,7 +112,7 @@ enum class NameCompletionKind {
   LockRelation, Package, IndexRelation, MySqlHandlerName, MySqlHandlerIndex,
   SqlServerAlterIndexName, SqlServerAlterIndexRelation, SqlServerStatisticsName, SqlServerDropStatisticsName,
   MySqlAlterIndexName, MySqlIndexColumn, PostgresTableIndexName, PostgresTableTriggerName,
-  OracleSynonym, OracleSynonymTarget
+  OracleSynonym, OracleSynonymTarget, MySqlAccount
 };
 struct CallArgumentSite {
   std::vector<std::string> routine;

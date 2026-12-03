@@ -1311,8 +1311,10 @@ struct RoleControl {
   RoleMode mode = RoleMode::Named;
   std::vector<RoleAccount> roles, recipients;
 };
-enum class MySqlAccountAction { CreateUser, AlterUser, DropUser, RenameUser, CreateRole, DropRole };
-enum class MySqlAuthenticationMethod { Plugin, Password, RandomPassword, PluginCredential, LegacyHash, DiscardOldPassword };
+enum class MySqlAccountAction { CreateUser, AlterUser, DropUser, RenameUser, CreateRole, DropRole, SetPassword };
+enum class MySqlAuthenticationMethod {
+  Plugin, Password, RandomPassword, PluginCredential, LegacyHash, DiscardOldPassword, LegacyPasswordFunction
+};
 struct MySqlAuthentication {
   MySqlAuthenticationMethod method = MySqlAuthenticationMethod::Plugin;
   std::optional<std::string> plugin, credential, priorPassword;
@@ -1323,12 +1325,21 @@ enum class MySqlTlsRequirement { None, Ssl, X509, Cipher, Issuer, Subject };
 enum class MySqlAccountResource { QueriesPerHour, UpdatesPerHour, ConnectionsPerHour, UserConnections };
 enum class MySqlPasswordPolicy { Expire, History, ReuseInterval, RequireCurrent, FailedLoginAttempts, LockTime, AccountLock };
 enum class MySqlPolicyValue { Unspecified, Count, Default, Never, Optional, Unbounded, Lock, Unlock };
+enum class MySqlFactorAction { Add, Modify, Drop, InitiateRegistration, FinishRegistration, Unregister };
+struct MySqlFactorChange {
+  MySqlFactorAction action;
+  unsigned factor;
+  std::optional<MySqlAuthentication> authentication;
+  std::optional<std::string> challengeResponse;
+  bool binaryChallenge = false;
+};
 struct MySqlAccountManagement {
   struct Target {
     RoleAccount account;
     std::optional<RoleAccount> renameTo;
     std::vector<MySqlAuthentication> authentication;
     std::optional<MySqlAuthentication> initialAuthentication;
+    std::vector<MySqlFactorChange> factorChanges;
     bool currentSessionFunction = false;
   };
   struct TlsRule {
@@ -1346,6 +1357,8 @@ struct MySqlAccountManagement {
   };
   MySqlAccountAction action = MySqlAccountAction::CreateUser;
   bool guarded = false;
+  bool explicitPasswordAccount = false;
+  bool atomic = true;
   std::vector<Target> targets;
   std::optional<RoleMode> defaultRoleMode;
   std::vector<RoleAccount> defaultRoles;
@@ -2847,7 +2860,7 @@ bool oraclePackagedRoutineMatches(const NameResolutionContext &, const RoutineDe
 // Positive, bounded symbol enumeration; separate from DDL grammar kinds and
 // negative existence proofs. Entries do not imply a live server connection.
 enum class CatalogObjectKind { Database, Schema, Table, View, MaterializedView,
-  Index, Sequence, Trigger, Function, Procedure, Type, Synonym, Package, Event, Statistic, Role };
+  Index, Sequence, Trigger, Function, Procedure, Type, Synonym, Package, Event, Statistic, Role, MySqlAccount };
 struct OracleSynonymReference {
   std::vector<std::string> target;
   bool remote = false;

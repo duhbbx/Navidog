@@ -6710,6 +6710,17 @@ class Completer {
     if (postgresRoleGrammar()) return;
     if (dialect == Dialect::MySQL && options.language.extension == SqlExtension::None && qualifier.empty() && !parameterPrefix) {
       if (nameSite.mySqlAccountManagement) {
+        if (nameSite.kind == NameCompletionKind::MySqlAccount && catalog) {
+          const auto accounts = catalog->listObjects(names, CatalogObjectKind::MySqlAccount, options.maxCatalogEntries + 1);
+          result.truncated |= accounts.size() > options.maxCatalogEntries;
+          for (std::size_t i = 0; i < std::min(accounts.size(), options.maxCatalogEntries); ++i) {
+            stop();
+            const auto &account = accounts[i];
+            add(account.name + "@" + account.schema,
+                spelling(account.name, true) + "@" + spelling(account.schema, true),
+                "MySQL account", CompletionKind::Keyword, 148);
+          }
+        }
         if (!quotedPrefix) keywordChoices = std::move(nameSite.keywords);
         expect = Expect::FixedKeywords;
         punctuationCompletion = true;
@@ -6721,6 +6732,8 @@ class Completer {
         if (options.language.mySqlAtLeast(8, 0, 11) && (wordAt(before, 0, "CREATE") || wordAt(before, 0, "DROP")))
           add("ROLE", "ROLE ", "MySQL role", CompletionKind::Keyword, 145);
       }
+      if (before.size() == 1 && !quotedPrefix && wordAt(before, 0, "SET"))
+        add("PASSWORD", "PASSWORD ", "MySQL account password change", CompletionKind::Keyword, 145);
     }
     if (nameSite.postgresPeriodAvailable && !quotedPrefix)
       add("PERIOD", "PERIOD ", "PostgreSQL temporal foreign-key column", CompletionKind::Keyword, 150);
@@ -7548,6 +7561,7 @@ class Completer {
     case NameCompletionKind::MySqlHandlerIndex:
     case NameCompletionKind::OracleSynonym:
     case NameCompletionKind::OracleSynonymTarget:
+    case NameCompletionKind::MySqlAccount:
     case NameCompletionKind::None:
       break;
     }

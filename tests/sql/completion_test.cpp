@@ -75,7 +75,7 @@ int main() {
       expect(complete(mysql, "CREATE USER reader IDENTIFIED WITH cach|"), "caching_sha2_password", CompletionKind::Keyword);
       expect(complete(mysql, "CREATE USER reader IDENTIFIED BY RA|"), "RANDOM PASSWORD", CompletionKind::Keyword);
       expect(complete(mysql, "ALTER USER reader REQU|"), "REQUIRE", CompletionKind::Keyword);
-      expect(complete(mysql, "ALTER USER reader REQUIRE XI|"), "X509", CompletionKind::Keyword);
+      expect(complete(mysql, "ALTER USER reader REQUIRE X5|"), "X509", CompletionKind::Keyword);
       expect(complete(mysql, "ALTER USER reader WITH MAX_U|"), "MAX_USER_CONNECTIONS", CompletionKind::Keyword);
       expect(complete(mysql, "ALTER USER reader PASSWORD HIS|"), "HISTORY", CompletionKind::Keyword);
       CompletionOptions older;
@@ -83,6 +83,15 @@ int main() {
       const std::string incomplete = "CREATE USER reader IDENTIFIED BY RA";
       check(!find(completeSql(mysql, incomplete, incomplete.size(), nullptr, {}, older), "RANDOM PASSWORD", CompletionKind::Keyword),
             "MySQL 8.0.17 offered newer random-password syntax");
+      const std::string accounts = "CREATE USER writer@localhost; CREATE ROLE scheduler; ";
+      const auto target = complete(mysql, accounts + "ALTER USER wri|");
+      const auto *writer = find(target, "writer@localhost", CompletionKind::Keyword);
+      check(writer && writer->insertText == "`writer`@`localhost`", "missing or incorrectly quoted MySQL account suggestion");
+      expect(complete(mysql, accounts + "ALTER USER writer@localhost DEFAULT ROLE sch|"),
+             "scheduler@%", CompletionKind::Keyword);
+      expect(complete(mysql, accounts + "SET PASSWORD FOR wri|"), "writer@localhost", CompletionKind::Keyword);
+      const auto dropped = complete(mysql, accounts + "DROP USER writer@localhost; ALTER USER wri|");
+      check(!find(dropped, "writer@localhost", CompletionKind::Keyword), "dropped account remained in completion");
     }
     {
       constexpr auto pg = Dialect::PostgreSQL;

@@ -565,6 +565,8 @@ private:
           rolePrefix = RolePrefix::SetDefault;
         else if ((rolePrefix == RolePrefix::Set || rolePrefix == RolePrefix::SetDefault) && keyword == "ROLE")
           rolePrefix = RolePrefix::Accounts;
+        else if (c.dialect == Dialect::MySQL && rolePrefix == RolePrefix::Set && keyword == "PASSWORD")
+          rolePrefix = RolePrefix::Accounts;
         else if (c.dialect == Dialect::MySQL && rolePrefix == RolePrefix::Start && (keyword == "GRANT" || keyword == "REVOKE"))
           rolePrefix = RolePrefix::Accounts;
         else
