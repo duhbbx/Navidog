@@ -60,8 +60,10 @@ CatalogResult loadAnalyticalCatalog(Database &db, const ConnectionProfile &p, co
   CatalogResult out;
   if (cancel->load()) { out.cancelled = true; return out; }
   const bool databend = p.driver == DatabaseKind::Databend;
-  if (parent.kind == "schema" || (databend && parent.kind == "database")) {
-    out.nodes << child(parent,"tables","表") << child(parent,"views","视图");
+  const bool cnos = p.driver == DatabaseKind::CnosDb;
+  if (parent.kind == "schema" || ((databend || cnos) && parent.kind == "database")) {
+    out.nodes << child(parent,"tables","表");
+    if (!cnos) out.nodes << child(parent,"views","视图");
     return out;
   }
   if (parent.kind == "table" || parent.kind == "view") {
@@ -70,14 +72,16 @@ CatalogResult loadAnalyticalCatalog(Database &db, const ConnectionProfile &p, co
   }
   QString sql, kind;
   if (parent.kind == "connection") {
-    sql = databend ? "SHOW DATABASES" : "SHOW CATALOGS";
+    sql = databend || cnos ? "SHOW DATABASES" : "SHOW CATALOGS";
     kind = "database";
   } else if (parent.kind == "database") {
     sql = "SHOW SCHEMAS FROM " + quoteIdentifier(parent.database,p.driver);
     kind = "schema";
   } else if (parent.kind == "tables" || parent.kind == "views") {
     kind = parent.kind == "tables" ? "table" : "view";
-    if (databend)
+    if (cnos)
+      sql = "SHOW TABLES";
+    else if (databend)
       sql = "SELECT name, engine FROM system.tables WHERE database=" + sqlLiteral(parent.database,p) +
             (kind == "table" ? " AND engine<>'VIEW'" : " AND engine='VIEW'") + " ORDER BY name";
     else
@@ -87,7 +91,8 @@ CatalogResult loadAnalyticalCatalog(Database &db, const ConnectionProfile &p, co
             " ORDER BY table_name";
   } else if (parent.kind == "columns") {
     kind = "column";
-    sql = "DESCRIBE " + analyticalObjectName(parent,p.driver);
+    sql = cnos ? "DESCRIBE TABLE " + quoteIdentifier(parent.object,p.driver) :
+          "DESCRIBE " + analyticalObjectName(parent,p.driver);
   } else {
     return out;
   }
@@ -265,7 +270,7 @@ CatalogResult loadRabbitMqCatalog(Database &db, const CatalogNode &parent, const
 }
 } // namespace
 QString quoteIdentifier(QString name, navidog::DatabaseKind driver) {
-  if (driver == navidog::DatabaseKind::SQLServer) {
+  if (driver == navidog::DatabaseKind::SQLServer || driver == navidog::DatabaseKind::Access) {
     name.replace("]", "]]");
     return "[" + name + "]";
   }
@@ -291,12 +296,15 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   if (isEtcd(p.driver)) return etcdCommand(node);
   if (p.driver == DatabaseKind::Kafka) return kafkaCommand(node);
   if (p.driver == DatabaseKind::ZooKeeper) return zooCommand("get",node.object);
+  if (p.driver==DatabaseKind::CnosDb) return "SELECT * FROM " + quoteIdentifier(node.object,p.driver) + " LIMIT 100";
   if (isTrinoFamily(p.driver) || p.driver==DatabaseKind::Databend) return "SELECT * FROM " + analyticalObjectName(node,p.driver) + " LIMIT 100";
   if (usesExtendedCatalog(p.driver) || p.driver == DatabaseKind::MongoDb)
     return extendedPreview(p,node);
   if (p.driver == DatabaseKind::Redis)
     return "TYPE " + quoteRedisArgument(QByteArray::fromBase64(node.key.toLatin1()));
   auto name = qualified(p, node);
+  if (p.driver == DatabaseKind::Access)
+    return "SELECT TOP 100 * FROM " + name;
   if (p.driver == navidog::DatabaseKind::SQLServer)
     return "SELECT TOP (100) * FROM " + name + ";";
   if (navidog::usesSchemaAtConnection(p.driver) && !usesPostgresCompatibleSql(p.driver))
@@ -305,6 +313,7 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
 }
 QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
   if (p.driver == DatabaseKind::RabbitMq) return rabbitMqCommand(n);
+  if (p.driver==DatabaseKind::CnosDb) return "DESCRIBE TABLE " + quoteIdentifier(n.object,p.driver);
   if (isTrinoFamily(p.driver) || p.driver == DatabaseKind::Databend)
     return QString(n.kind == "view" ? "SHOW CREATE VIEW " : "SHOW CREATE TABLE ") + analyticalObjectName(n,p.driver);
   if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerDefinitionSql(p,n);
@@ -410,7 +419,7 @@ CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
   if (isEtcd(p.driver)) return loadEtcdCatalog(db, p, n, cancel);
   if (p.driver == DatabaseKind::Kafka) return loadKafkaCatalog(db,n,cancel);
   if (p.driver == DatabaseKind::ZooKeeper) return loadZooKeeperCatalog(db,p,n,cancel);
-  if (isTrinoFamily(p.driver) || p.driver==DatabaseKind::Databend) return loadAnalyticalCatalog(db,p,n,cancel);
+  if (isTrinoFamily(p.driver) || p.driver==DatabaseKind::Databend || p.driver==DatabaseKind::CnosDb) return loadAnalyticalCatalog(db,p,n,cancel);
   if (p.driver == DatabaseKind::Redis) {
     CatalogResult out;
     if (n.kind == "connection") out.nodes << child(n, "redisKeys", "键");
@@ -450,7 +459,7 @@ CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
       routine.key=row[1].toString();routine.detail=row[2].toString();routine.expandable=false;out.nodes<<routine;}
     return out;
   }
-  if (usesJdbcCatalog(p.driver))
+  if (usesJdbcCatalog(p.driver) || p.driver==DatabaseKind::Access)
     return loadJdbcCatalog(db, p, n, cancel);
   CatalogResult out;
   auto literal = [&p](QString s) { return sqlLiteral(s, p); };

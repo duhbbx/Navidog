@@ -45,7 +45,7 @@
 | 崖山 YashanDB | 厂商 JDBC | 服务、schema、NUMBER、LOB 和 Oracle 兼容 SQL |
 | 虚谷 XuguDB | 厂商 JDBC | URL、分页、对象目录和驱动授权 |
 | Firebird | 官方 fbclient，远程 TCP 与 WireCrypt | 服务端别名或路径、UTF-8、生成器、事务、参数、BLOB 与取消 |
-| Microsoft Access | 评估 UCanAccess 和 Windows ACE ODBC | MDB/ACCDB 文件、只读浏览、日期/货币字段和锁。写入在副本上单独验收 |
+| Microsoft Access | UCanAccess 只读；后续评估 Windows ACE ODBC | MDB/ACCDB 文件、只读浏览、日期/货币字段和锁。写入在副本上单独验收 |
 | IBM Informix | 厂商 JDBC | 实例名、DB_LOCALE、系统目录、SERIAL 与事务 |
 | InterSystems IRIS | 厂商 JDBC | namespace、SQL schema、行类型和元数据权限 |
 | InterSystems Caché | 对应服务器版本的厂商 JDBC | 单独验证旧 JAR、Java 版本、namespace 和编码 |

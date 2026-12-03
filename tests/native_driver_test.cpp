@@ -9,6 +9,7 @@
 #include <QTemporaryDir>
 #include <QTcpServer>
 #include <QTcpSocket>
+#include <QTimer>
 #include <future>
 #ifdef NAVIDOG_TEST_HAS_DUCKDB
 #include <duckdb.h>
@@ -18,6 +19,117 @@ using namespace navidog;
 class NativeDriverTest final : public QObject {
     Q_OBJECT
 private slots:
+    void cnosDbStreamProtocol() {
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost,0));
+        bool tenantMatched = false;
+        connect(&server,&QTcpServer::newConnection,&server,[&] {
+            auto *socket = server.nextPendingConnection();
+            connect(socket,&QTcpSocket::disconnected,socket,&QObject::deleteLater);
+            auto request = std::make_shared<QByteArray>();
+            connect(socket,&QTcpSocket::readyRead,socket,[socket,request,&tenantMatched] {
+                *request += socket->readAll();
+                const auto delimiter = request->indexOf("\r\n\r\n");
+                if (delimiter<0) return;
+                const auto head = request->left(delimiter);
+                auto body = request->mid(delimiter+4);
+                if (head.startsWith("POST ")) {
+                    static const QRegularExpression length(R"(content-length: (\d+))",
+                        QRegularExpression::CaseInsensitiveOption);
+                    if (body.size() < length.match(QString::fromLatin1(head)).captured(1).toInt()) return;
+                    tenantMatched = head.contains("db=public&tenant=owned");
+                }
+                QByteArray output;
+                if (head.startsWith("GET /api/v1/ping ")) output=R"({"version":"2.4.3.4","status":"healthy"})";
+                else if (body=="SELECT 1") output="one\n1\n";
+                else if (body=="SELECT stream_error")
+                    output="event\nfirst\n" R"({"error_code":"010001","error_message":"stream failed"})";
+                else output="accurate,stamp,description\n18446744073709551615,2026-01-01T00:00:00.123456789,"
+                            "\"a,b\n\"\"quoted\"\"\"\n2,2026-01-01T00:00:01,test\n";
+                socket->write("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: " +
+                              QByteArray::number(output.size())+"\r\n\r\n"+output.left(86));
+                QTimer::singleShot(15,socket,[socket,tail=output.mid(86)] {
+                    socket->write(tail);
+                    socket->disconnectFromHost();
+                });
+            });
+        });
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::CnosDb;
+        profile.host = "127.0.0.1";
+        profile.port = server.serverPort();
+        profile.user = "root";
+        profile.cnosTenant = "owned";
+        profile.tls = false;
+        const auto token = cancellation();
+        try {
+            const auto db = connectDatabase(profile);
+            QCOMPARE(detectVersion(profile.driver,db->serverVersion()),DatabaseVersion::CnosDb2);
+            QVERIFY(tenantMatched);
+            const auto result = db->execute("SELECT stream",{1,8192,128},token);
+            QVERIFY2(result.error.isEmpty(),qPrintable(result.error));
+            QCOMPARE(result.columns,QStringList({"accurate","stamp","description"}));
+            QCOMPARE(result.rows.size(),1);
+            QCOMPARE(result.rows[0][0].toString(),QString("18446744073709551615"));
+            QCOMPARE(result.rows[0][1].toString(),QString("2026-01-01T00:00:00.123456789"));
+            QCOMPARE(result.rows[0][2].toString(),QString("a,b\n\"quoted\""));
+            QVERIFY(result.truncated);
+            const auto error = db->execute("SELECT stream_error",{},token);
+            QVERIFY(error.error.contains("stream failed"));
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+    }
+
+    void cnosDbOwnedFixture() {
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_CNOSDB_PORT");
+        if (!port) QSKIP("需要自建 CnosDB HTTP 服务");
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::CnosDb;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.user = "root";
+        profile.database = "public";
+        profile.tls = false;
+        const auto token = cancellation();
+        try {
+            const auto check = [&](Database &db,const QString &sql) {
+                const auto result = db.execute(sql,{},token);
+                if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+                return result;
+            };
+            const auto root = connectDatabase(profile);
+            QCOMPARE(detectVersion(profile.driver,root->serverVersion()),DatabaseVersion::CnosDb2);
+            check(*root,"CREATE DATABASE IF NOT EXISTS navidog_fixture");
+            const auto databases=loadCatalog(*root,profile,{},token);
+            QVERIFY2(databases.error.isEmpty(),qPrintable(databases.error));
+            const auto owned=std::find_if(databases.nodes.cbegin(),databases.nodes.cend(),
+                [](const auto &node) { return node.name=="navidog_fixture"; });
+            QVERIFY(owned!=databases.nodes.cend());
+            profile.database=owned->name;
+            const auto db=connectDatabase(profile);
+            check(*db,"CREATE TABLE IF NOT EXISTS observations (reading BIGINT, TAGS(location))");
+            check(*db,"INSERT INTO observations (time, reading, location) VALUES ('2026-01-01 00:00:00.123456789',9223372036854775806,'north')");
+            const auto tables=loadCatalog(*db,profile,{"tables","表",profile.database},token);
+            QVERIFY2(tables.error.isEmpty(),qPrintable(tables.error));
+            const auto table=std::find_if(tables.nodes.cbegin(),tables.nodes.cend(),
+                [](const auto &node) { return node.name=="observations"; });
+            QVERIFY(table!=tables.nodes.cend());
+            const auto data=check(*db,previewSql(profile,*table));
+            QCOMPARE(data.rows.size(),1);
+            QVERIFY(data.rows.first().value(data.columns.indexOf("time")).toString().contains("123456789"));
+            QCOMPARE(data.rows.first().value(data.columns.indexOf("reading")).toString(),QString("9223372036854775806"));
+            auto columns=*table;
+            columns.kind="columns";
+            const auto fields=loadCatalog(*db,profile,columns,token);
+            QVERIFY2(fields.error.isEmpty(),qPrintable(fields.error));
+            QCOMPARE(fields.nodes.size(),3);
+            QVERIFY(!db->execute("SELECT undefined_column FROM observations",{},token).error.isEmpty());
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+    }
+
     void databendOwnedFixture() {
         const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_DATABEND_PORT");
         if (!port) QSKIP("需要项目自建 Databend HTTP 服务");

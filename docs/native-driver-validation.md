@@ -4,6 +4,8 @@
 
 | 项目 | 连接路径 | 已验证范围 |
 | --- | --- | --- |
+| CnosDB 2.4.3.4、2.5.0 | C++ HTTP SQL API | 两个独立实例验证数据库和列目录、时序表、纳秒时间戳、精确 BIGINT 和错误响应。流式分段、引号和结果上限使用本地协议夹具覆盖。HTTPS 和服务端取消仍待完整验收。 [CnosDB REST API](https://docs.cnosdb.com/en/docs/reference/rest_api/) |
+| Microsoft Access | UCanAccess 5.2.0 与 Java 25 | 在自建 Access 2000 MDB 和 Access 2010 ACCDB 上验证表和字段、货币、日期、参数和只读约束。回归校验执行后文件字节一致。Windows ACE ODBC、Access 锁竞争和副本写入仍待验收。 [UCanAccess](https://github.com/spannm/ucanaccess) |
 | Trino 480 | 官方 JDBC 480 与 Java 25 | 独立服务验证 Catalog、Schema、列、DECIMAL、数组、Map、VARBINARY、NULL、有界预览和查询取消。 [Trino JDBC](https://trino.io/docs/current/client/jdbc.html) |
 | PrestoSQL 350 | 官方旧版 JDBC 350 与 Java 25 | 独立 350 服务重复验证目录、结果类型和取消，采用该版本专用的 JDBC 类和 URL。 [迁移说明](https://trino.io/blog/2021/01/04/migrating-from-prestosql-to-trino) |
 | Databend v1.2.925-patch-15 | C++ HTTP Query API | 验证独立实例的版本、会话数据库、表和视图目录、分页、结果上限、精确数值与取消。Warehouse 和 HTTPS 配置仍待真实环境验收。 [HTTP API](https://docs.databend.com/developer/apis/http) |

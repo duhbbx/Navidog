@@ -15,6 +15,7 @@ struct VendorDriver {
 };
 constexpr VendorDriver vendors[] = {
     {DatabaseKind::OpenGauss, "org.opengauss.Driver", "opengauss"},
+    {DatabaseKind::Access, "net.ucanaccess.jdbc.UcanaccessDriver", "ucanaccess"},
     {DatabaseKind::H2, "org.h2.Driver", "h2:tcp"},
     {DatabaseKind::Kingbase, "com.kingbase8.Driver", "kingbase8"},
     {DatabaseKind::UxDb, "com.uxsino.uxdb.Driver", "uxdb"},
@@ -54,7 +55,12 @@ std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool iso
     spec.connectTimeout = p.advanced.connectTimeout;
     spec.readTimeout = p.advanced.readTimeout;
 
-    if (isTrinoFamily(p.driver)) {
+    if (p.driver == DatabaseKind::Access) {
+        spec.url = "jdbc:ucanaccess://" + QFileInfo(p.database).absoluteFilePath();
+        spec.isolatedProcess = true;
+        spec.verification = JdbcTransportVerification::AccessReadOnly;
+        spec.properties = {{"immediatelyRelease","true"},{"allowRemoteLinks","false"}};
+    } else if (isTrinoFamily(p.driver)) {
         spec.url = QString("jdbc:%1://%2").arg(QString::fromLatin1(vendor->protocol),serverEndpoint(p));
         if (!p.database.isEmpty()) spec.url += '/' + QString::fromLatin1(QUrl::toPercentEncoding(p.database));
         if (p.password.isEmpty()) spec.properties.remove("password");

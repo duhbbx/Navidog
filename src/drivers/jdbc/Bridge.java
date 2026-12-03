@@ -199,7 +199,8 @@ public final class Bridge {
         if (count < 0 || count > 256) throw new IOException("JDBC 连接属性数量无效");
         for (int i = 0; i < count; ++i) properties.setProperty(readText(in), readText(in));
         int verification = in.readUnsignedByte();
-        if (verification != 0 && verification != DamengTls.VERIFY_MODE)
+        boolean accessReadOnly = verification == 2 && driverClass.equals("net.ucanaccess.jdbc.UcanaccessDriver");
+        if (verification != 0 && verification != DamengTls.VERIFY_MODE && !accessReadOnly)
             throw new IOException("未知 JDBC 传输校验模式");
         LoadedDriver loaded;
         try {
@@ -223,6 +224,7 @@ public final class Bridge {
             }
             if (connection == null) throw new SQLException("JDBC 驱动不支持连接地址");
             if (verification == DamengTls.VERIFY_MODE) DamengTls.verify(connection);
+            if (accessReadOnly) connection.setReadOnly(true);
             if (!connection.getAutoCommit()) connection.setAutoCommit(true);
             String version = connection.getMetaData().getDatabaseProductVersion();
             int id = nextSession.getAndIncrement();

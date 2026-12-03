@@ -537,6 +537,63 @@ private slots:
         QCOMPARE(catalog.nodes.value(0).name, QString("NDG_TCP"));
     }
 
+    void accessOwnedFiles_data() {
+        QTest::addColumn<QString>("format");
+        QTest::newRow("MDB") << QString("MDB");
+        QTest::newRow("ACCDB") << QString("ACCDB");
+    }
+
+    void accessOwnedFiles() {
+        QFETCH(QString,format);
+        const auto jar = qEnvironmentVariable("NAVIDOG_TEST_ACCESS_JAR");
+        const auto file = qEnvironmentVariable(QString("NAVIDOG_TEST_ACCESS_%1").arg(format).toLatin1());
+        if (jar.isEmpty() || file.isEmpty()) QSKIP("需要 UCanAccess 和自建 Access 文件");
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Access;
+        profile.jdbcDriverJar=jar;
+        profile.database=file;
+        profile.readOnly=true;
+        profile.tls=false;
+        const auto token=cancellation();
+        QFile databaseFile(file);
+        QVERIFY(databaseFile.open(QIODevice::ReadOnly));
+        const auto original=databaseFile.readAll();
+        databaseFile.close();
+        try {
+            const auto db=connectDatabase(profile);
+            QCOMPARE(detectVersion(profile.driver,db->serverVersion()),
+                     format=="MDB" ? DatabaseVersion::AccessMdb : DatabaseVersion::AccessAccdb);
+            QCOMPARE(db->transactionState(),TransactionState::Unavailable);
+            const auto root=loadCatalog(*db,profile,{},token);
+            QCOMPARE(root.nodes.size(),2);
+            const auto tables=loadCatalog(*db,profile,root.nodes.value(0),token);
+            QVERIFY2(tables.error.isEmpty(),qPrintable(tables.error));
+            const auto table=std::find_if(tables.nodes.cbegin(),tables.nodes.cend(),
+                [](const auto &node){ return node.name.compare("OwnedOrders",Qt::CaseInsensitive)==0; });
+            QVERIFY(table!=tables.nodes.cend());
+            const auto orders=db->execute(previewSql(profile,*table),{},token);
+            QVERIFY2(orders.error.isEmpty(),qPrintable(orders.error));
+            QCOMPARE(orders.rows.size(),1);
+            QCOMPARE(orders.rows.first().value(0).toInt(),42);
+            QCOMPARE(orders.rows.first().value(1).toString(),QString("12345.6789"));
+            QVERIFY(orders.rows.first().value(2).toString().startsWith("2026-01-03"));
+            const auto bound=db->executeBound("SELECT id FROM OwnedOrders WHERE id=?", {42}, {}, token);
+            QVERIFY2(bound.error.isEmpty(),qPrintable(bound.error));
+            QCOMPARE(bound.rows.first().value(0).toInt(),42);
+            QVERIFY_THROWS_EXCEPTION(std::runtime_error,db->execute("UPDATE OwnedOrders SET amount=0",{},token));
+            QVERIFY_THROWS_EXCEPTION(std::runtime_error,db->execute("SELECT id INTO copied FROM OwnedOrders",{},token));
+            auto columns=*table;
+            columns.kind="columns";
+            const auto fields = loadCatalog(*db,profile,columns,token);
+            QVERIFY2(fields.error.isEmpty(),qPrintable(fields.error));
+            QCOMPARE(fields.nodes.size(),3);
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+        QVERIFY(databaseFile.open(QIODevice::ReadOnly));
+        QCOMPARE(databaseFile.readAll(),original);
+    }
+
     void trinoOwnedIntegration_data() {
         QTest::addColumn<QString>("product");
         QTest::newRow("trino") << QString("TRINO");

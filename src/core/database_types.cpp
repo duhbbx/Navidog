@@ -5,6 +5,9 @@ namespace navidog {
 namespace {
 using K=DatabaseKind; using V=DatabaseVersion;
 constexpr VersionInfo versions[]{
+    {V::AccessMdb,K::Access,"access-mdb","Access MDB"},
+    {V::AccessAccdb,K::Access,"access-accdb","Access ACCDB"},
+    {V::CnosDb2,K::CnosDb,"cnosdb2","CnosDB 2.x"},
     {V::Databend1,K::Databend,"databend1","Databend 1.x"},
     {V::TrinoModern,K::Trino,"trino-modern","Trino 351+"},
     {V::PrestoSql350,K::PrestoSql,"prestosql350","PrestoSQL 350"},
@@ -71,11 +74,13 @@ constexpr VersionInfo versions[]{
     {V::SQLServer2014,K::SQLServer,"sqlserver2014","SQL Server 2014"},{V::SQLServer2016,K::SQLServer,"sqlserver2016","SQL Server 2016"},
     {V::SQLServer2017,K::SQLServer,"sqlserver2017","SQL Server 2017"},{V::SQLServer2019,K::SQLServer,"sqlserver2019","SQL Server 2019"},
     {V::SQLServer2022,K::SQLServer,"sqlserver2022","SQL Server 2022"},{V::SQLServer2025,K::SQLServer,"sqlserver2025","SQL Server 2025"}};
-constexpr std::array kinds{K::SQLite,K::MySQL,K::PostgreSQL,K::Oracle,K::OceanBase,K::SQLServer,K::MariaDB,K::TiDB,K::OceanBaseOracle,K::Dameng,K::H2,K::Kingbase,K::UxDb,K::Redis,K::PolarDbMySql,K::PolarDbPostgres,K::GaussDb,K::Db2,K::DuckDb,K::ClickHouse,K::OpenGauss,K::MongoDb,K::Doris,K::StarRocks,K::CockroachDb,K::YugabyteDb,K::Firebird,K::RabbitMq,K::Etcd,K::EtcdV2,K::Trino,K::PrestoSql,K::Databend,K::Kafka,K::ZooKeeper};
+constexpr std::array kinds{K::SQLite,K::MySQL,K::PostgreSQL,K::Oracle,K::OceanBase,K::SQLServer,K::MariaDB,K::TiDB,K::OceanBaseOracle,K::Dameng,K::H2,K::Kingbase,K::UxDb,K::Redis,K::PolarDbMySql,K::PolarDbPostgres,K::GaussDb,K::Db2,K::DuckDb,K::ClickHouse,K::OpenGauss,K::MongoDb,K::Doris,K::StarRocks,K::CockroachDb,K::YugabyteDb,K::Firebird,K::RabbitMq,K::Etcd,K::EtcdV2,K::Trino,K::PrestoSql,K::Databend,K::Kafka,K::ZooKeeper,K::CnosDb,K::Access};
 }
 QString databaseKindKey(K kind) {
     switch(kind) {
     case K::Databend:return "databend";
+    case K::CnosDb:return "cnosdb";
+    case K::Access:return "access";
     case K::Kafka:return "kafka";
     case K::ZooKeeper:return "zookeeper";
     case K::Trino:return "trino";
@@ -111,6 +116,8 @@ QString databaseKindName(K kind) {
     case K::Etcd:return "etcd";
     case K::EtcdV2:return "etcd（v2 API）";
     case K::Databend:return "Databend";
+    case K::CnosDb:return "CnosDB";
+    case K::Access:return "Microsoft Access";
     case K::Kafka:return "Apache Kafka";
     case K::ZooKeeper:return "Apache ZooKeeper";
     case K::Trino:return "Trino";
@@ -190,6 +197,12 @@ QString distributedMySqlVersionNumber(K kind, const QString &raw) {
     return {};
 }
 V detectVersion(K kind,const QString& raw) {
+    if (kind == K::Access) {
+        if (raw.startsWith("V2007") || raw.startsWith("V201")) return V::AccessAccdb;
+        if (raw.startsWith("V199") || raw.startsWith("V2000") || raw.startsWith("V2003") || raw.startsWith("GENERIC_JET"))
+            return V::AccessMdb;
+        return V::Unknown;
+    }
     auto source = raw;
     if (kind == K::MariaDB) {
         const auto version = mariaDbVersionNumbers(raw);
@@ -222,6 +235,7 @@ V detectVersion(K kind,const QString& raw) {
     if(!match.hasMatch()) return V::Unknown;
     int major=match.captured(1).toInt(), minor=match.captured(2).toInt();
     switch(kind) {
+    case K::CnosDb:return major==2 ? V::CnosDb2 : V::Unknown;
     case K::Databend:return major==1 ? V::Databend1 : V::Unknown;
     case K::Etcd:return major==3 ? V::Etcd3 : V::Unknown;
     case K::EtcdV2:return major==2 ? V::Etcd2 : V::Unknown;

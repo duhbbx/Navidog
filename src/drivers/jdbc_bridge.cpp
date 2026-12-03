@@ -251,7 +251,8 @@ std::shared_ptr<Bridge> bridgeForConnection(const JdbcConnectionSpec& spec) {
 class JdbcDatabase final : public Database {
 public:
     explicit JdbcDatabase(const JdbcConnectionSpec& spec)
-        : bridge_(bridgeForConnection(spec)), dialect_(spec.scriptDialect), readTimeout_(spec.readTimeout) {
+        : bridge_(bridgeForConnection(spec)), dialect_(spec.scriptDialect), readTimeout_(spec.readTimeout),
+          accessReadOnly_(spec.verification==JdbcTransportVerification::AccessReadOnly) {
         QByteArray data;
         QDataStream out(&data, QIODevice::WriteOnly);
         configure(out);
@@ -274,12 +275,13 @@ public:
     bool healthy() const override { return !broken_ && bridge_->healthy(); }
     QString serverVersion() override { return version_; }
     TransactionState transactionState() const override {
+        if (accessReadOnly_) return TransactionState::Unavailable;
         if (!healthy())
             return TransactionState::Unknown;
         return active_ ? TransactionState::Active : TransactionState::Idle;
     }
     void setAutoCommit(bool enabled) override {
-        if (enabled == autoCommit_ || (enabled && active_))
+        if (accessReadOnly_ || enabled == autoCommit_ || (enabled && active_))
             return;
         setDriverAutoCommit(enabled);
     }
@@ -287,6 +289,10 @@ public:
         QueryResult result;
         if (token && token->load()) {
             result.cancelled = true;
+            return result;
+        }
+        if (accessReadOnly_) {
+            result.error = "Access 连接使用只读浏览";
             return result;
         }
         if (action == TransactionAction::Begin) {
@@ -317,6 +323,18 @@ public:
         if (!(definitionMode_ && sql::isCompoundDefinition(source, dialect_)) &&
             !sql::isSingleStatement(source, dialect_, error))
             fail(QString::fromStdString(error));
+        if (accessReadOnly_) {
+            bool select = false;
+            for (const auto &token : sql::lex(source,dialect_).tokens) {
+                if (token.kind == sql::TokenKind::Comment) continue;
+                const auto word = bytes.mid(token.begin,token.end-token.begin).toUpper();
+                if (!select && (token.kind != sql::TokenKind::Word || word != "SELECT"))
+                    fail("Access 连接只支持只读 SELECT");
+                if (token.kind == sql::TokenKind::Word && word == "INTO")
+                    fail("Access 只读连接不支持 SELECT INTO");
+                select = true;
+            }
+        }
         QByteArray data;
         QDataStream out(&data, QIODevice::WriteOnly);
         configure(out);
@@ -480,6 +498,7 @@ private:
     int readTimeout_;
     qint32 session_ = 0;
     QString version_;
+    const bool accessReadOnly_;
     bool autoCommit_ = true, active_ = false, broken_ = false;
 };
 }

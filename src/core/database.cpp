@@ -476,6 +476,7 @@ std::unique_ptr<Database> connectFirebird(const ConnectionProfile&);
 std::unique_ptr<Database> connectRabbitMq(const ConnectionProfile&);
 std::unique_ptr<Database> connectEtcd(const ConnectionProfile&);
 std::unique_ptr<Database> connectDatabend(const ConnectionProfile&);
+std::unique_ptr<Database> connectCnosDb(const ConnectionProfile&);
 #ifdef NAVIDOG_HAS_KAFKA
 std::unique_ptr<Database> connectKafka(const ConnectionProfile&);
 QString kafkaClientVersion();
@@ -484,7 +485,7 @@ QString kafkaClientVersion();
 std::unique_ptr<Database> connectZooKeeper(const ConnectionProfile&);
 #endif
 QVector<DatabaseKind> availableDrivers() {
-    QVector<DatabaseKind> out{DatabaseKind::SQLite, DatabaseKind::RabbitMq, DatabaseKind::Etcd, DatabaseKind::EtcdV2, DatabaseKind::Databend};
+    QVector<DatabaseKind> out{DatabaseKind::SQLite, DatabaseKind::RabbitMq, DatabaseKind::Etcd, DatabaseKind::EtcdV2, DatabaseKind::Databend, DatabaseKind::CnosDb};
 #ifdef NAVIDOG_HAS_KAFKA
     out << DatabaseKind::Kafka;
 #endif
@@ -525,7 +526,7 @@ QVector<DatabaseKind> availableDrivers() {
     if (bundledJdbcAvailable())
         out << DatabaseKind::Dameng << DatabaseKind::H2 << DatabaseKind::Kingbase
             << DatabaseKind::UxDb << DatabaseKind::GaussDb << DatabaseKind::Db2 << DatabaseKind::OpenGauss
-            << DatabaseKind::Trino << DatabaseKind::PrestoSql;
+            << DatabaseKind::Trino << DatabaseKind::PrestoSql << DatabaseKind::Access;
 #endif
     return out;
 }
@@ -534,6 +535,8 @@ QVector<DriverInfo> driverRegistry() {
     QVector<DriverInfo> drivers{
         {DatabaseKind::ZooKeeper, "Apache ZooKeeper", "官方 C 客户端 · 只读", {}, false, 2181},
         {DatabaseKind::Kafka, "Apache Kafka", "librdkafka · 只读", {}, false, 9092},
+        {DatabaseKind::Access, "Microsoft Access", "UCanAccess JDBC · 只读", {}, false, 0},
+        {DatabaseKind::CnosDb, "CnosDB", "CnosDB HTTP SQL API", {}, false, 8902},
         {DatabaseKind::Databend, "Databend", "Databend HTTP Query API", {}, false, 8000},
         {DatabaseKind::Trino, "Trino", "Trino 官方 JDBC", {}, false, 8080},
         {DatabaseKind::PrestoSql, "PrestoSQL", "PrestoSQL 350 官方 JDBC", {}, false, 8080},
@@ -598,6 +601,7 @@ std::unique_ptr<Database> connectDirect(const ConnectionProfile& p,bool isolated
     if (p.driver == DatabaseKind::RabbitMq) return connectRabbitMq(p);
     if (isEtcd(p.driver)) return connectEtcd(p);
     if (p.driver == DatabaseKind::Databend) return connectDatabend(p);
+    if (p.driver == DatabaseKind::CnosDb) return connectCnosDb(p);
 #ifdef NAVIDOG_HAS_KAFKA
     if (p.driver == DatabaseKind::Kafka) return connectKafka(p);
 #endif

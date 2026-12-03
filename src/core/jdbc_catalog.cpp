@@ -116,7 +116,10 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
         out.cancelled |= rows.result.cancelled;
         return rows;
     };
-    if (parent.kind == "connection") {
+    if (parent.kind == "connection" && profile.driver == DatabaseKind::Access) {
+        add("tables","表");
+        add("views","视图");
+    } else if (parent.kind == "connection") {
         const auto rows = load(JdbcMetadata::Schemas);
         for (const auto& row : rows.result.rows)
             add("schema", rows.get(row, "TABLE_SCHEM").toString());
