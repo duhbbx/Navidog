@@ -256,9 +256,9 @@ protected:
       continuedComment &= !info->first;
     }
     const auto text = prefix ? line.mid(prefix) : line;
-    if (kind == navidog::DatabaseKind::Neo4j) {
+    if (navidog::isGraphDatabase(kind)) {
       static const QRegularExpression parts(
-          R"re((//.*)|('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`(?:[^`]|``)*`)|(\$[\p{L}\p{N}_]+)|(\b(?:MATCH|OPTIONAL|WHERE|RETURN|UNWIND|WITH|CALL|YIELD|CREATE|MERGE|SET|REMOVE|DETACH|DELETE|ORDER\s+BY|LIMIT|SKIP|ASC|DESC|UNION|AS|DISTINCT|SHOW|ON|NOT|AND|OR|IN|IS|NULL|TRUE|FALSE)\b))re",
+          R"re((//.*)|('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`(?:[^`]|``)*`)|(\$[\p{L}\p{N}_]+)|(\b(?:MATCH|OPTIONAL|WHERE|RETURN|UNWIND|WITH|CALL|YIELD|CREATE|MERGE|SET|REMOVE|DETACH|DELETE|ORDER\s+BY|LIMIT|SKIP|USE|GO|FETCH|LOOKUP|INSERT|UPSERT|TAG|EDGE|SPACE|DESCRIBE|ASC|DESC|UNION|AS|DISTINCT|SHOW|ON|NOT|AND|OR|IN|IS|NULL|TRUE|FALSE)\b))re",
           QRegularExpression::CaseInsensitiveOption);
       auto matches = parts.globalMatch(text);
       while (matches.hasNext()) {

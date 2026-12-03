@@ -625,7 +625,7 @@ QString quoteIdentifier(QString name, navidog::DatabaseKind driver) {
     name.replace("]", "]]");
     return "[" + name + "]";
   }
-  auto q = (navidog::isMySqlFamily(driver) || isAnalyticalMySql(driver) || driver == DatabaseKind::ClickHouse || driver == DatabaseKind::Databend || driver == DatabaseKind::Tdengine || driver == DatabaseKind::Neo4j || driver == DatabaseKind::Spanner || driver == DatabaseKind::BigQuery || isHiveThrift(driver)) ? QString("`") : QString("\"");
+  auto q = (navidog::isMySqlFamily(driver) || isAnalyticalMySql(driver) || driver == DatabaseKind::ClickHouse || driver == DatabaseKind::Databend || driver == DatabaseKind::Tdengine || navidog::isGraphDatabase(driver) || driver == DatabaseKind::Spanner || driver == DatabaseKind::BigQuery || isHiveThrift(driver)) ? QString("`") : QString("\"");
   name.replace(q, q + q);
   return q + name + q;
 }
@@ -652,6 +652,14 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   if (p.driver == DatabaseKind::RocketMq) return rocketMqCommand(node);
   if (p.driver == DatabaseKind::Kafka) return kafkaCommand(node);
   if (p.driver == DatabaseKind::ZooKeeper) return zooCommand("get",node.object);
+  if (p.driver == DatabaseKind::NebulaGraph) {
+    if (node.database.contains('`') || node.object.contains('`')) return {};
+    const auto space = quoteIdentifier(node.database,p.driver);
+    const auto label = quoteIdentifier(node.object,p.driver);
+    if (node.kind == "nebulaEdge") return "USE " + space + "; MATCH p=()-[r:" + label + "]->() RETURN p LIMIT 100";
+    if (node.kind == "nebulaTag") return "USE " + space + "; MATCH (n:" + label + ") RETURN n LIMIT 100";
+    return {};
+  }
   if (p.driver == DatabaseKind::Neo4j) {
     const auto label = quoteIdentifier(node.object,p.driver);
     return node.kind == "neoType" ? "MATCH p=()-[r:" + label + "]->() RETURN p LIMIT 100" :
@@ -791,7 +799,7 @@ CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
   if (p.driver == DatabaseKind::RabbitMq) return loadRabbitMqCatalog(db, n, cancel);
   if (isEtcd(p.driver)) return loadEtcdCatalog(db, p, n, cancel);
   if (p.driver == DatabaseKind::RocketMq) return loadRocketMqCatalog(db,n,cancel);
-  if (p.driver == DatabaseKind::BigQuery) return db.nativeCatalog(n,cancel);
+  if (p.driver == DatabaseKind::BigQuery || p.driver == DatabaseKind::NebulaGraph) return db.nativeCatalog(n,cancel);
   if (p.driver == DatabaseKind::Kafka) return loadKafkaCatalog(db,n,cancel);
   if (p.driver == DatabaseKind::Neo4j) return loadNeo4jCatalog(db,n,cancel);
   if (p.driver == DatabaseKind::IoTDb) return loadIoTDbCatalog(db,p,n,cancel);

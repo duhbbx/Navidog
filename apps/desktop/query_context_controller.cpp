@@ -78,7 +78,7 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
   if (!p.database.isEmpty())
     databases << p.database;
   for (const auto &n : navigation_->namespaces(p.id)) {
-    if (n.kind == "database")
+    if (n.kind == "database" || n.kind == "nebulaSpace")
       databases << n.database;
     else if (n.kind == "schema" && (navidog::usesSchemaAtConnection(p.driver) ||
                                     n.database == database))
@@ -114,7 +114,8 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
         QString{});
   }
   setContextHelp(pane->databaseContext,
-      navidog::isInterSystems(p.driver) ? "Namespace 由连接决定，请切换连接来改变 Namespace"
+      p.driver == navidog::DatabaseKind::NebulaGraph ? "图空间；可输入名称或从左侧目录新建查询"
+      : navidog::isInterSystems(p.driver) ? "Namespace 由连接决定，请切换连接来改变 Namespace"
       : p.driver == navidog::DatabaseKind::Dameng ? "达梦在连接内按 Schema 组织对象"
       : navidog::usesOracleSql(p.driver)
           ? "Oracle 服务 / SID / TNS 由连接决定，请切换连接来改变服务"

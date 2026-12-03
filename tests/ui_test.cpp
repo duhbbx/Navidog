@@ -4081,9 +4081,16 @@ a
         QCOMPARE(QFileInfo(path).size(), qint64(navidog::editableScriptBytes) + 1);
     }
 
-    void neo4jGraphResultsAppearOnlyForGraphColumns() {
+    void graphResultsAppearOnlyForGraphColumns_data() {
+        QTest::addColumn<navidog::DatabaseKind>("driver");
+        QTest::newRow("Cypher") << navidog::DatabaseKind::Neo4j;
+        QTest::newRow("nGQL") << navidog::DatabaseKind::NebulaGraph;
+    }
+
+    void graphResultsAppearOnlyForGraphColumns() {
+        QFETCH(navidog::DatabaseKind,driver);
         QueryPane pane({},navidog::WorkspaceTabKind::Query);
-        pane.setConnectionCapabilities(navidog::DatabaseKind::Neo4j,false);
+        pane.setConnectionCapabilities(driver,false);
         navidog::QueryResult rows;
         rows.columns={"path"};
         rows.columnTypes={"PATH"};

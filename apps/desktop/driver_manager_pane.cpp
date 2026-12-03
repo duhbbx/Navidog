@@ -97,6 +97,7 @@ Family driverFamily(DatabaseKind kind) {
     case DatabaseKind::EtcdV2:
     case DatabaseKind::Redis:
     case DatabaseKind::Neo4j:
+    case DatabaseKind::NebulaGraph:
     case DatabaseKind::Cassandra:
     case DatabaseKind::MongoDb:
         return Family::Document;
@@ -223,6 +224,10 @@ QVector<DriverEntry> driverEntries() {
             entry.transport = "ODBC";
             entry.vendorUrl = QUrl("https://learn.microsoft.com/sql/connect/odbc/download-odbc-driver-for-sql-server");
             if (!info.ready && info.status.startsWith("未安装")) entry.state = State::Setup;
+            break;
+        case DatabaseKind::NebulaGraph:
+            entry.transport = "nGQL";
+            entry.vendorUrl = QUrl("https://docs.nebula-graph.io/3.8.0/");
             break;
         case DatabaseKind::BigQuery:
             entry.transport = "HTTP(S)";

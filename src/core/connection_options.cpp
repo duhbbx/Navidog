@@ -220,6 +220,17 @@ void validateConnectionOptions(const ConnectionProfile& p){
             fail("此 JDBC 配置的 HTTPS 使用直连主机和系统或自选信任库");
         if (p.readOnly) fail("请使用服务端授权的只读账号");
     }
+    if (p.driver == DatabaseKind::NebulaGraph) {
+        if (p.host.isEmpty() || p.port < 1 || p.port > 65535 || p.user.isEmpty())
+            fail("请填写 NebulaGraph Graph Service 主机、端口和账号");
+        if (p.database.toUtf8().size() > 256 || p.database.contains('`') ||
+            p.database.contains(QRegularExpression("[\\x00-\\x1f\\x7f]")))
+            fail("NebulaGraph 图空间名称无效");
+        if (p.tls && (p.ssh.enabled || !p.ssl.serverName.isEmpty() || !p.ssl.certificateFile.isEmpty() ||
+                      !p.ssl.keyFile.isEmpty() || !p.ssl.ciphers.isEmpty() || !p.ssl.tlsVersions.isEmpty()))
+            fail("NebulaGraph TLS 验证服务端主机名，可配置 CA 证书。SSH 隧道请单独使用");
+        if (p.readOnly) fail("请使用 NebulaGraph 服务端授予 GUEST 角色的账号");
+    }
     if (p.driver == DatabaseKind::Neo4j) {
         if (p.host.isEmpty() || p.port < 1 || p.port > 65535) fail("请填写 Neo4j Bolt 主机和端口");
         if (!p.password.isEmpty() && p.user.isEmpty()) fail("请填写 Neo4j 账号");

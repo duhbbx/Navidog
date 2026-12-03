@@ -770,6 +770,7 @@ bool QueryService::testConnection(const ConnectionProfile& profile,QString reque
                 else if (profile.driver == DatabaseKind::Db2) probe = "VALUES 1";
                 else if (profile.driver == DatabaseKind::Redis) probe = "PING";
                 else if (profile.driver == DatabaseKind::Neo4j) probe = "RETURN 1";
+                else if (profile.driver == DatabaseKind::NebulaGraph) probe = "YIELD 1";
                 else if (profile.driver == DatabaseKind::MongoDb) probe = R"({"ping":1})";
                 else if (profile.driver == DatabaseKind::RabbitMq) probe = R"({"resource":"overview"})";
                 else if (isEtcd(profile.driver) || profile.driver == DatabaseKind::Kafka)

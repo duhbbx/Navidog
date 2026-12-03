@@ -1040,7 +1040,7 @@ NavigationPane::namespaces(const QString &id) const {
         const auto *child = connection->child(i);
         const auto node =
             child->data(0, CatalogRole).value<navidog::CatalogNode>();
-        if (node.kind == "schema") {
+        if (node.kind == "schema" || node.kind == "nebulaSpace") {
             result << node;
         } else if (node.kind == "database") {
             result << node;
@@ -1443,7 +1443,7 @@ void NavigationPane::queueRefresh(const QString &profileId) {
     const QStringList folders{
         "tables",  "views", "materializedViews", "functions", "procedures", "columns",
         "indexes", "foreignKeys", "checks", "constraints", "triggers", "parameters", "mongoCollection",
-        "rabbitVhosts", "rabbitVhost", "rabbitQueues", "rabbitExchanges", "etcdKeys", "etcdDirectory", "kafkaTopics", "kafkaTopic", "kafkaGroups", "rocketTopics", "rocketTopic", "rocketGroups", "zooNode", "tdStables", "tdChildren", "hivePartitions", "iotdbDevices", "iotdbDevice", "iotdbMeasurements", "neoLabels", "neoTypes"};
+        "rabbitVhosts", "rabbitVhost", "rabbitQueues", "rabbitExchanges", "etcdKeys", "etcdDirectory", "kafkaTopics", "kafkaTopic", "kafkaGroups", "rocketTopics", "rocketTopic", "rocketGroups", "zooNode", "tdStables", "tdChildren", "hivePartitions", "iotdbDevices", "iotdbDevice", "iotdbMeasurements", "neoLabels", "neoTypes", "nebulaSpace", "nebulaTags", "nebulaEdges"};
     for (QTreeWidgetItemIterator it(tree_); *it; ++it) {
         auto *item = *it;
         if (item->data(0, ProfileRole).toString() != profileId ||

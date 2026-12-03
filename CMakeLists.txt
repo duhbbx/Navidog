@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(Navidog VERSION 0.56.40 LANGUAGES C CXX)
+project(Navidog VERSION 0.56.41 LANGUAGES C CXX)
 if(PROJECT_VERSION_PATCH GREATER_EQUAL 100)
     math(EXPR navidog_next_minor "${PROJECT_VERSION_MINOR} + ${PROJECT_VERSION_PATCH} / 100")
     math(EXPR navidog_next_patch "${PROJECT_VERSION_PATCH} % 100")
@@ -92,7 +92,7 @@ add_library(navidog_core
     src/core/server_accounts.cpp src/core/server_account_catalog.cpp src/core/server_account_changes.cpp src/core/server_account_commands.cpp
     src/core/debugger.cpp src/core/mysql_routine_debugger.cpp
     src/core/jdbc_catalog.cpp src/core/metadata_store.cpp src/core/metadata_collect.cpp src/core/metadata_catalog.cpp
-    src/core/database.cpp src/drivers/rabbitmq.cpp src/drivers/http_json.cpp src/drivers/etcd.cpp src/drivers/databend.cpp src/drivers/cnosdb.cpp src/drivers/bigquery.cpp src/core/query_plan.cpp src/core/estimated_plan.cpp src/core/planner_statistics.cpp src/core/query_context.cpp src/core/script_document.cpp src/core/statement_templates.cpp src/core/source_design.cpp src/core/mysql_trigger_design.cpp src/core/trigger_design.cpp src/core/mysql_event_design.cpp src/core/scheduled_jobs.cpp src/core/scheduled_jobs_vendor.cpp src/core/result_export.cpp src/core/http_tunnel.cpp resources/tunnel/tunnel.qrc src/core/connection_options.cpp src/core/secret_store.cpp src/core/local_store.cpp src/core/ssh_tunnel.cpp src/drivers/sqlite_ssh.cpp src/core/database_types.cpp src/core/credentials.cpp src/core/catalog.cpp src/core/profile_store.cpp src/core/query_service.cpp src/core/operation_timing.cpp src/core/database_tools.cpp src/core/database_search_metadata.cpp src/core/database_search_commands.cpp
+    src/core/database.cpp src/drivers/rabbitmq.cpp src/drivers/http_json.cpp src/drivers/etcd.cpp src/drivers/databend.cpp src/drivers/cnosdb.cpp src/drivers/bigquery.cpp src/drivers/nebula.cpp src/core/query_plan.cpp src/core/estimated_plan.cpp src/core/planner_statistics.cpp src/core/query_context.cpp src/core/script_document.cpp src/core/statement_templates.cpp src/core/source_design.cpp src/core/mysql_trigger_design.cpp src/core/trigger_design.cpp src/core/mysql_event_design.cpp src/core/scheduled_jobs.cpp src/core/scheduled_jobs_vendor.cpp src/core/result_export.cpp src/core/http_tunnel.cpp resources/tunnel/tunnel.qrc src/core/connection_options.cpp src/core/secret_store.cpp src/core/local_store.cpp src/core/ssh_tunnel.cpp src/drivers/sqlite_ssh.cpp src/core/database_types.cpp src/core/credentials.cpp src/core/catalog.cpp src/core/profile_store.cpp src/core/query_service.cpp src/core/operation_timing.cpp src/core/database_tools.cpp src/core/database_search_metadata.cpp src/core/database_search_commands.cpp
     include/navidog/background_tasks.hpp src/core/background_tasks.cpp
     src/core/table_actions.cpp src/core/data_generation.cpp src/core/generation_rules.cpp src/core/generation_regex.cpp src/core/namespace_design.cpp src/core/demo.cpp src/core/table_design.cpp src/core/table_objects.cpp src/core/table_metadata.cpp src/core/sqlite_table_rebuild.cpp src/core/data_edit.cpp src/sql/lexer.cpp src/sql/script.cpp
     include/navidog/query_service.hpp)
@@ -107,6 +107,24 @@ target_link_libraries(navidog_core PUBLIC ${NAVIDOG_QT}::Core ${NAVIDOG_QT}::Net
 target_sources(navidog_core PRIVATE src/core/query_analysis.cpp src/core/query_parameters.cpp src/core/query_snippets.cpp src/core/query_safety.cpp src/core/object_management.cpp src/core/redis_commands.cpp src/core/driver_packages.cpp src/core/document_commands.cpp src/core/extended_catalog.cpp)
 include(cmake/NavidogRedis.cmake)
 include(cmake/NavidogExtendedDrivers.cmake)
+option(NAVIDOG_WITH_NEBULA "Build the NebulaGraph client when Go is available" ON)
+if(NAVIDOG_WITH_NEBULA AND NOT CMAKE_CROSSCOMPILING AND NOT NAVIDOG_WIN7 AND NOT NAVIDOG_HARMONYOS)
+    find_program(NAVIDOG_GO_EXECUTABLE go)
+    if(NAVIDOG_GO_EXECUTABLE)
+        set(navidog_nebula_source "${CMAKE_CURRENT_SOURCE_DIR}/apps/tools/nebula_worker")
+        set(navidog_nebula_executable "${CMAKE_CURRENT_BINARY_DIR}/navidog-nebula-worker${CMAKE_EXECUTABLE_SUFFIX}")
+        add_custom_command(OUTPUT "${navidog_nebula_executable}"
+            COMMAND ${CMAKE_COMMAND} -E env CGO_ENABLED=0 GOTOOLCHAIN=local
+                "${NAVIDOG_GO_EXECUTABLE}" build -mod=readonly -trimpath -buildvcs=false -o "${navidog_nebula_executable}" .
+            DEPENDS "${navidog_nebula_source}/go.mod" "${navidog_nebula_source}/go.sum" "${navidog_nebula_source}/main.go"
+            WORKING_DIRECTORY "${navidog_nebula_source}" VERBATIM)
+        add_custom_target(navidog_nebula_worker DEPENDS "${navidog_nebula_executable}")
+        add_dependencies(navidog_core navidog_nebula_worker)
+        if(NOT APPLE)
+            install(PROGRAMS "${navidog_nebula_executable}" DESTINATION bin)
+        endif()
+    endif()
+endif()
 target_sources(navidog_core PRIVATE src/core/federated_query.cpp)
 target_sources(navidog_core PRIVATE src/core/er_model.cpp src/core/er_compare.cpp src/core/er_reverse.cpp src/core/er_layout.cpp src/core/er_routing.cpp)
 target_sources(navidog_core PRIVATE src/core/generation_configuration.cpp)

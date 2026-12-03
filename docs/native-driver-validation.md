@@ -4,6 +4,7 @@
 
 | 项目 | 连接路径 | 已验证范围 |
 | --- | --- | --- |
+| NebulaGraph 3.8.0 | 官方 Go SDK 3.8.0 生成的 GraphService 客户端 | 自建三服务集群验证认证、图空间、标签、边类型、属性、Unicode、精确 INT64、节点、边、路径及结果上限。自建 TLS Graph Service 验证 CA、错误主机名拒绝。延迟响应测试中停止会关闭客户端连接，服务端查询终止待验收。官方 C++ SDK 的 3.8.0 构建目前面向 Linux。 [NebulaGraph SDK](https://github.com/vesoft-inc/nebula-go/tree/v3.8.0) |
 | Google BigQuery | C++ Jobs REST API | 自建协议服务验证数据集、表与视图、参数、精确数值、字节、分页、结果限制、作业区域、扫描预算传递和取消请求。项目自建 BigQuery Emulator 0.8.1 另行验证表与列目录、SQL 作业、NUMERIC、BYTES、Unicode 和结果上限。真实云端 OAuth、计费限制与 JDBC 路径待验收。 [BigQuery Jobs API](https://cloud.google.com/bigquery/docs/reference/rest/v2/jobs) [BigQuery Emulator](https://github.com/goccy/bigquery-emulator/tree/v0.8.1) |
 | SQL Server ODBC 17 / 18 显式选择 | Microsoft ODBC 17.12.1.1 与 18.7.2.1，macOS arm64 | 同一个自建 SQL Server 2022 实例分别验证两条驱动路径、未被信任的证书拒绝、测试用加密会话和选项往返保存。SQL Server 2008 至 2016、Windows 旧版本及旧 TLS 矩阵待验收。 [Microsoft ODBC 版本差异](https://learn.microsoft.com/sql/connect/odbc/major-version-differences) |
 | Google Cloud Spanner | 官方 JDBC 2.50.0，GoogleSQL 和 PostgreSQL 两种连接配置 | 官方 Emulator 1.5.59 上分别验证方言识别、互选时拒绝、Schema、表、主键、参数、NUMERIC、二进制、Unicode、结果限制和事务回滚。1.5.6 的 GoogleSQL 可查询，现代 JDBC 所需的 `IS_IDENTITY` 字段不可用。真实云端 TLS 和 IAM 待验收。 [Spanner JDBC](https://docs.cloud.google.com/spanner/docs/use-oss-jdbc) |
@@ -87,4 +88,5 @@
 
 - `navidog-native-driver-tests iotDbOwnedModels` 使用 `NAVIDOG_TEST_IOTDB_PORT` 与环回测试账号，覆盖同一 2.0.11 实例中的树与表两种模型。选配 `NAVIDOG_IOTDB_ROOT` 指向官方 SDK 安装目录。
 
-- `navidog-jdbc neo4jOwnedFixture` 使用 `NAVIDOG_TEST_NEO4J_PORT`、`NAVIDOG_TEST_NEO4J_JAR` 和自建实例账号。图结果 UI 由 `navidog-ui-tests neo4jGraphResultsAppearOnlyForGraphColumns` 验证。
+- `navidog-jdbc neo4jOwnedFixture` 使用 `NAVIDOG_TEST_NEO4J_PORT`、`NAVIDOG_TEST_NEO4J_JAR` 和自建实例账号。图结果 UI 由 `navidog-ui-tests graphResultsAppearOnlyForGraphColumns` 验证。
+- `navidog-native-driver-tests nebulaOwnedGraph nebulaOwnedTlsAndCancellation` 使用 `NAVIDOG_TEST_NEBULA_PORT`、`NAVIDOG_TEST_NEBULA_TLS_PORT`、`NAVIDOG_TEST_NEBULA_CA`、`NAVIDOG_TEST_NEBULA_BLOCKED_PORT` 和自建实例账号。构建客户端组件需要 Go 1.21 或更高版本。

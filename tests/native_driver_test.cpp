@@ -821,6 +821,141 @@ private slots:
         }
     }
 
+    void nebulaOwnedGraph() {
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_NEBULA_PORT");
+        const auto password = qEnvironmentVariable("NAVIDOG_TEST_NEBULA_PASSWORD");
+        if (!port || password.isEmpty() || !availableDrivers().contains(DatabaseKind::NebulaGraph))
+            QSKIP("需要自建 NebulaGraph 3.8 集群及图测试数据");
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::NebulaGraph;
+        profile.id = "nebula-owned";
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.user = "root";
+        profile.password = password;
+        profile.database = "navowned";
+        profile.tls = false;
+        profile.advanced.connectTimeout = 5;
+        const auto token = cancellation();
+        try {
+            auto rejected = profile;
+            rejected.password = QUuid::createUuid().toString(QUuid::Id128);
+            QVERIFY_EXCEPTION_THROWN(connectDatabase(rejected),std::runtime_error);
+            const auto db = connectDatabase(profile);
+            QCOMPARE(detectVersion(profile.driver,db->serverVersion()),DatabaseVersion::NebulaGraph3_8);
+            const auto spaces = loadCatalog(*db,profile,{},token);
+            QVERIFY2(spaces.error.isEmpty(),qPrintable(spaces.error));
+            const auto space = std::find_if(spaces.nodes.cbegin(),spaces.nodes.cend(),[](const auto &node) {
+                return node.kind == "nebulaSpace" && node.database == "navowned";
+            });
+            QVERIFY(space != spaces.nodes.cend());
+            const auto groups = loadCatalog(*db,profile,*space,token);
+            QCOMPARE(groups.nodes.size(),2);
+            const auto tags = loadCatalog(*db,profile,groups.nodes[0],token);
+            QVERIFY2(tags.error.isEmpty(),qPrintable(tags.error));
+            QCOMPARE(tags.nodes.value(0).object,QString("person"));
+            const auto edges = loadCatalog(*db,profile,groups.nodes[1],token);
+            QVERIFY2(edges.error.isEmpty(),qPrintable(edges.error));
+            QCOMPARE(edges.nodes.value(0).object,QString("knows"));
+            const auto properties = loadCatalog(*db,profile,tags.nodes[0],token);
+            QVERIFY2(properties.error.isEmpty(),qPrintable(properties.error));
+            QCOMPARE(properties.nodes.size(),2);
+            QCOMPARE(properties.nodes[1].detail,QString("int64"));
+            const auto preview = db->execute(previewSql(profile,tags.nodes[0]),{},token);
+            QVERIFY2(preview.error.isEmpty(),qPrintable(preview.error));
+            QCOMPARE(preview.rows.size(),2);
+            const auto bounded = db->execute(previewSql(profile,tags.nodes[0]),{1,4096,16},token);
+            QVERIFY2(bounded.error.isEmpty(),qPrintable(bounded.error));
+            QCOMPARE(bounded.rows.size(),1);
+            QVERIFY(bounded.truncated);
+            QVERIFY(bounded.cellTruncated);
+            const auto result = db->execute(R"(MATCH p=(a:person)-[r:knows]->(b:person)
+                                               WHERE id(a)=="alice" RETURN a,r,p,a.person.score LIMIT 10)",{},token);
+            QVERIFY2(result.error.isEmpty(),qPrintable(result.error));
+            QCOMPARE(result.rows.size(),1);
+            QCOMPARE(result.columnTypes,QStringList({"NODE","RELATIONSHIP","PATH","INT64"}));
+            const auto row = result.rows[0];
+            const auto node = QJsonDocument::fromJson(row[0].toString().toUtf8()).object();
+            const auto path = QJsonDocument::fromJson(row[2].toString().toUtf8()).object();
+            QCOMPARE(node.value("properties").toObject().value("person").toObject().value("name").toString(),
+                     QString("Navidog 中文"));
+            QCOMPARE(path.value("nodes").toArray().size(),2);
+            QCOMPARE(path.value("relationships").toArray().size(),1);
+            QCOMPARE(row[3].toLongLong(),9007199254740993LL);
+            const auto cancelled = cancellation();
+            cancelled->store(true);
+            QVERIFY(db->execute("YIELD 1",{},cancelled).cancelled);
+            QVERIFY(db->execute("YIELD 1",{},token).error.isEmpty());
+
+            const auto guestPassword = qEnvironmentVariable("NAVIDOG_TEST_NEBULA_GUEST_PASSWORD");
+            if (!guestPassword.isEmpty()) {
+                auto guest = profile;
+                guest.user = "navidog_guest";
+                guest.password = guestPassword;
+                const auto readOnly = connectDatabase(guest);
+                QVERIFY(readOnly->execute(previewSql(guest,tags.nodes[0]),{},token).error.isEmpty());
+                const auto denied = readOnly->execute(
+                    R"(INSERT VERTEX person(name,score) VALUES "guest-attempt":("denied",0))",{},token);
+                QVERIFY(!denied.error.isEmpty());
+            }
+
+            QueryService service;
+            QSignalSpy finished(&service,&QueryService::connectionTestCompleted);
+            QVERIFY(service.testConnection(profile,"nebula-owned"));
+            QTRY_COMPARE_WITH_TIMEOUT(finished.size(),1,10000);
+            const auto outcome = finished.front().at(1).value<QueryOutcome>();
+            QVERIFY2(outcome.result.error.isEmpty(),qPrintable(outcome.result.error));
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+    }
+
+    void nebulaOwnedTlsAndCancellation() {
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_NEBULA_TLS_PORT");
+        const auto blockedPort = qEnvironmentVariableIntValue("NAVIDOG_TEST_NEBULA_BLOCKED_PORT");
+        const auto ca = qEnvironmentVariable("NAVIDOG_TEST_NEBULA_CA");
+        const auto password = qEnvironmentVariable("NAVIDOG_TEST_NEBULA_PASSWORD");
+        if (!port || !blockedPort || ca.isEmpty() || password.isEmpty() ||
+            !availableDrivers().contains(DatabaseKind::NebulaGraph))
+            QSKIP("需要自建 NebulaGraph TLS 服务和延迟响应夹具");
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::NebulaGraph;
+        profile.id = "nebula-owned-tls";
+        profile.host = "localhost";
+        profile.port = port;
+        profile.user = "root";
+        profile.password = password;
+        profile.database = "navowned";
+        profile.advanced.connectTimeout = 5;
+        profile.tls = true;
+        try {
+            QVERIFY_EXCEPTION_THROWN(connectDatabase(profile),std::runtime_error);
+            profile.ssl.caFile = ca;
+            const auto verified = connectDatabase(profile);
+            const auto result = verified->execute("YIELD 7 AS sample",{},cancellation());
+            QVERIFY2(result.error.isEmpty(),qPrintable(result.error));
+            QCOMPARE(result.rows.value(0).value(0).toLongLong(),7LL);
+            profile.host = "127.0.0.1";
+            QVERIFY_EXCEPTION_THROWN(connectDatabase(profile),std::runtime_error);
+            profile.tls = false;
+            profile.ssl.caFile.clear();
+            profile.port = blockedPort;
+            const auto blocked = connectDatabase(profile);
+            const auto stop = cancellation();
+            auto interrupt = std::async(std::launch::async,[stop] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                stop->store(true);
+            });
+            const auto cancelled = blocked->execute("YIELD 1",{},stop);
+            interrupt.get();
+            QVERIFY2(cancelled.cancelled,qPrintable(cancelled.error));
+            QVERIFY(!blocked->healthy());
+            QVERIFY(verified->execute("YIELD 1",{},cancellation()).error.isEmpty());
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+    }
+
     void rocketMqOwnedRemoting() {
         const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_ROCKETMQ_PORT");
         if (!port || !availableDrivers().contains(DatabaseKind::RocketMq))

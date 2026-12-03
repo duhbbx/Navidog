@@ -5,7 +5,7 @@
 #include <optional>
 #include <utility>
 namespace navidog {
-enum class DatabaseKind { Unknown, SQLite, MySQL, PostgreSQL, Oracle, OceanBase, SQLServer, MariaDB, TiDB, OceanBaseOracle, Dameng, H2, Kingbase, UxDb, Redis, PolarDbMySql, PolarDbPostgres, GaussDb, Db2, DuckDb, ClickHouse, OpenGauss, MongoDb, Doris, StarRocks, CockroachDb, YugabyteDb, Firebird, RabbitMq, Etcd, EtcdV2, Trino, PrestoSql, Databend, Kafka, ZooKeeper, CnosDb, Access, Tdengine, Ignite2, Ignite3, Hive, SparkSql, Cassandra, IoTDb, Neo4j, Iris, Cache, RocketMq, Spanner, SpannerPostgres, BigQuery };
+enum class DatabaseKind { Unknown, SQLite, MySQL, PostgreSQL, Oracle, OceanBase, SQLServer, MariaDB, TiDB, OceanBaseOracle, Dameng, H2, Kingbase, UxDb, Redis, PolarDbMySql, PolarDbPostgres, GaussDb, Db2, DuckDb, ClickHouse, OpenGauss, MongoDb, Doris, StarRocks, CockroachDb, YugabyteDb, Firebird, RabbitMq, Etcd, EtcdV2, Trino, PrestoSql, Databend, Kafka, ZooKeeper, CnosDb, Access, Tdengine, Ignite2, Ignite3, Hive, SparkSql, Cassandra, IoTDb, Neo4j, Iris, Cache, RocketMq, Spanner, SpannerPostgres, BigQuery, NebulaGraph };
 constexpr bool isMySqlFamily(DatabaseKind kind){return kind==DatabaseKind::MySQL || kind==DatabaseKind::OceanBase || kind==DatabaseKind::MariaDB || kind==DatabaseKind::TiDB || kind==DatabaseKind::PolarDbMySql;}
 constexpr bool isAnalyticalMySql(DatabaseKind kind) {
     return kind == DatabaseKind::Doris || kind == DatabaseKind::StarRocks;
@@ -19,9 +19,12 @@ constexpr bool isFileDatabase(DatabaseKind kind) {
 constexpr bool isEtcd(DatabaseKind kind) {
     return kind == DatabaseKind::Etcd || kind == DatabaseKind::EtcdV2;
 }
+constexpr bool isGraphDatabase(DatabaseKind kind) {
+    return kind == DatabaseKind::Neo4j || kind == DatabaseKind::NebulaGraph;
+}
 constexpr bool isCommandDatabase(DatabaseKind kind) {
     return kind == DatabaseKind::Redis || kind == DatabaseKind::MongoDb || kind == DatabaseKind::RabbitMq || kind == DatabaseKind::Kafka ||
-        kind == DatabaseKind::ZooKeeper || kind == DatabaseKind::RocketMq || kind == DatabaseKind::Neo4j || isEtcd(kind);
+        kind == DatabaseKind::ZooKeeper || kind == DatabaseKind::RocketMq || isGraphDatabase(kind) || isEtcd(kind);
 }
 constexpr bool usesExtendedCatalog(DatabaseKind kind) {
     return isAnalyticalMySql(kind) || isDistributedPostgres(kind) ||
@@ -75,7 +78,7 @@ enum class DatabaseVersion {
     TiDB6, TiDB7, TiDB8, TiDB9, OceanBase5, Dameng8, H2_2, Kingbase8, Kingbase9, UxDb2, Redis6, Redis7, Redis8,
     PolarMySql5, PolarMySql8, PolarPostgres11, PolarPostgres14, PolarPostgres15, PolarPostgres16, PolarPostgres17,
     GaussDb2, Db2_11, Db2_12, DuckDb1, DuckDb2, ClickHouse25, ClickHouse26, OpenGauss5, OpenGauss6, OpenGauss7,
-    MongoDb7, MongoDb8, Doris2, Doris3, Doris4, StarRocks3, StarRocks4, Cockroach24, Cockroach25, Cockroach26, Yugabyte2, YugabyteCalendar, MariaDB13, PostgreSQL19, Firebird5, RabbitMq4, Etcd3, Etcd2, TrinoModern, PrestoSql350, Databend1, CnosDb2, AccessMdb, AccessAccdb, Tdengine3, Ignite2_17, Ignite3_1, Hive4, Spark3_5, Cassandra4, IoTDb2, Neo4j5, Iris2026, Cache2018, RocketMq5
+    MongoDb7, MongoDb8, Doris2, Doris3, Doris4, StarRocks3, StarRocks4, Cockroach24, Cockroach25, Cockroach26, Yugabyte2, YugabyteCalendar, MariaDB13, PostgreSQL19, Firebird5, RabbitMq4, Etcd3, Etcd2, TrinoModern, PrestoSql350, Databend1, CnosDb2, AccessMdb, AccessAccdb, Tdengine3, Ignite2_17, Ignite3_1, Hive4, Spark3_5, Cassandra4, IoTDb2, Neo4j5, Iris2026, Cache2018, RocketMq5, NebulaGraph3_8
 };
 enum class CredentialSource { Prompt, LocalDocker, Passwordless, SystemStore, LocalEncrypted };
 struct VersionInfo { DatabaseVersion version; DatabaseKind kind; const char* key; const char* name; };

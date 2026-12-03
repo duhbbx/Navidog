@@ -480,6 +480,8 @@ std::unique_ptr<Database> connectDatabend(const ConnectionProfile&);
 std::unique_ptr<Database> connectSqliteSsh(const ConnectionProfile&);
 std::unique_ptr<Database> connectCnosDb(const ConnectionProfile&);
 std::unique_ptr<Database> connectBigQuery(const ConnectionProfile&);
+std::unique_ptr<Database> connectNebula(const ConnectionProfile&);
+bool nebulaWorkerAvailable();
 #ifdef NAVIDOG_HAS_IOTDB
 std::unique_ptr<Database> connectIoTDb(const ConnectionProfile&);
 #endif
@@ -504,6 +506,7 @@ std::unique_ptr<Database> connectZooKeeper(const ConnectionProfile&);
 #endif
 QVector<DatabaseKind> availableDrivers() {
     QVector<DatabaseKind> out{DatabaseKind::SQLite, DatabaseKind::RabbitMq, DatabaseKind::Etcd, DatabaseKind::EtcdV2, DatabaseKind::Databend, DatabaseKind::CnosDb, DatabaseKind::BigQuery};
+    if (nebulaWorkerAvailable()) out << DatabaseKind::NebulaGraph;
 #ifdef NAVIDOG_HAS_ROCKETMQ
     out << DatabaseKind::RocketMq;
 #endif
@@ -577,6 +580,7 @@ QVector<DriverInfo> driverRegistry() {
         {DatabaseKind::SpannerPostgres, "Google Cloud Spanner（PostgreSQL）", "Google Cloud Spanner JDBC · 应用默认凭据", {}, false, 443},
         {DatabaseKind::Iris, "InterSystems IRIS", "InterSystems IRIS Type 4 JDBC", {}, false, 1972},
         {DatabaseKind::Cache, "InterSystems Caché", "InterSystems Caché JDBC · 自选版本", {}, false, 1972},
+        {DatabaseKind::NebulaGraph, "NebulaGraph", "NebulaGraph 官方 Go 客户端 · nGQL", {}, false, 9669},
         {DatabaseKind::Neo4j, "Neo4j", "Neo4j 官方 JDBC · Bolt 与 Cypher", {}, false, 7687},
         {DatabaseKind::IoTDb, "Apache IoTDB", "Apache IoTDB C++ Session · 树模型 / 表模型", {}, false, 6667},
         {DatabaseKind::Cassandra, "Apache Cassandra", "Apache Cassandra C/C++ · CQL", {}, false, 9042},
@@ -622,6 +626,8 @@ QVector<DriverInfo> driverRegistry() {
     for (auto& driver : drivers) {
         driver.ready = compiled.contains(driver.id);
         driver.status = driver.ready ? "适配器已编译" : "此构建未包含适配器";
+        if (driver.id == DatabaseKind::NebulaGraph)
+            driver.status = driver.ready ? "NebulaGraph 3.8 客户端已就绪" : "当前安装未包含 NebulaGraph 客户端";
         if (driver.id == DatabaseKind::Tdengine && driver.ready) driver.status="请在连接中选择 libtaosws 客户端";
         if (usesJdbcDriver(driver.id))
             driver.status = driver.ready
@@ -656,6 +662,7 @@ std::unique_ptr<Database> connectDirect(const ConnectionProfile& p,bool isolated
     if (p.driver == DatabaseKind::Databend) return connectDatabend(p);
     if (p.driver == DatabaseKind::CnosDb) return connectCnosDb(p);
     if (p.driver == DatabaseKind::BigQuery) return connectBigQuery(p);
+    if (p.driver == DatabaseKind::NebulaGraph) return connectNebula(p);
 #ifdef NAVIDOG_HAS_IOTDB
     if (p.driver == DatabaseKind::IoTDb) return connectIoTDb(p);
 #endif

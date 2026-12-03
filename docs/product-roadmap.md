@@ -1,6 +1,25 @@
 # Navidog 驱动接入路线图
 
-本路线图覆盖 57 项连接或兼容需求。表中的接入方式是实现选型，逐项以厂商文档、可取得的驱动和目标服务版本验证。参考清单记录的组件版本、大小和 JRE 标识属于参考产品。Navidog 的驱动目录从自身适配器、托管包和本机环境读取状态。
+原 P0–P4 清单覆盖 57 项连接或兼容需求。DBX 截图提供另一套按连接入口统计的清单，覆盖 102 个可见入口。表中的接入方式按厂商文档、可取得的驱动和目标服务版本验证。Navidog 的驱动目录从自身适配器、托管包和本机环境读取状态。
+
+## DBX 截图中的连接入口
+
+以下基线为 Navidog 0.56.41。**现有路径**表示有连接配置与适配器，验收范围见[数据库驱动验收](native-driver-validation.md)。**待接入**统计截图里尚无独立路径的入口，包含三种通用连接配置。多模式产品按截图卡片统计，GBase 的 8a、8s、8c 等分支继续按 P0–P4 单独验收。
+
+| 截图分类 | 可见入口 | 现有路径 | 待接入 | 待接入入口 |
+| --- | ---: | ---: | ---: | --- |
+| 关系型 | 16 | 11 | 5 | Informix、Dolt、自定义 JDBC（JDBCX）、自定义 MySQL、自定义 PostgreSQL |
+| 数仓分析 | 25 | 10 | 15 | Apache Cloudberry、Databricks SQL、SAP HANA、Teradata、Vertica、Exasol、SelectDB、Redshift、Snowflake、Apache Kyuubi、Apache Impala、Dremio、Apache Kylin、Salesforce、Apache Flink |
+| 国产数据库 | 22 | 8 | 14 | OpenTenBase、GoldenDB、TDSQL、GreatSQL、GBase、KWDB、HighGo、YashanDB、Vastbase、Inceptor、ArgoDB、SUNDB、OSCAR、XuguDB |
+| 轻量数据库 | 7 | 4 | 3 | rqlite、Turso、Cloudflare D1 |
+| 文档、缓存与搜索 | 11 | 3 | 8 | Amazon DynamoDB、Elasticsearch、Easysearch、Apache Solr、Apache CouchDB、Meilisearch、Apache HBase、Manticore Search |
+| 图谱与向量 | 6 | 2 | 4 | Qdrant、Milvus、Weaviate、ChromaDB |
+| 时序数据库 | 6 | 3 | 3 | QuestDB、InfluxDB、VictoriaMetrics |
+| 消息队列 | 5 | 3 | 2 | Apache Pulsar、MQTT |
+| 注册与配置 | 4 | 2 | 2 | Nacos、Consul |
+| 合计 | 102 | 46 | 56 | 53 个产品或协议入口，3 个通用配置入口 |
+
+第一轮交付各连接的必填配置、凭据处理和连通性测试。目录、执行和编辑能力按产品逐项补齐。底部被裁切的名称按截图可识别的文字与图标记录。
 
 ## 交付顺序
 
@@ -79,7 +98,7 @@
 | 项目 | 拟验证的第一条连接路径 | 交付验收 |
 | --- | --- | --- |
 | Neo4j | Neo4j 官方 JDBC 和 Bolt，已验证 5.26.34 | Cypher 编辑器、节点/关系/路径、表格与图视图、只读路由。[Neo4j Drivers](https://neo4j.com/docs/bolt/current/neo4j-drivers/) |
-| NebulaGraph | 评估官方 C++ 客户端和目标平台构建 | Graph Space、Tag、Edge、nGQL 和图结果映射。[Nebula C++ 客户端](https://github.com/vesoft-inc/nebula-cpp) |
+| NebulaGraph | 官方 Go SDK 3.8.0，已验证 Community 3.8.0 | 图空间、标签、边类型、nGQL、图结果映射、TLS 及客户端取消。[Nebula Go 客户端](https://github.com/vesoft-inc/nebula-go/tree/v3.8.0) |
 | Apache Cassandra | Apache Cassandra C/C++ 与 CQL，已验证 4.1.9 | keyspace、分区键与聚簇键、分页令牌、一致性级别、TLS 与鉴权 |
 | TDengine | 官方 WebSocket C 客户端 | 超级表、子表、时间戳精度和时间窗 |
 | Apache IoTDB | 官方 C++ Session，已验证 2.0.11 | 树模型路径与测点、表模型目录与类型、时间窗和有界查询已验证 |

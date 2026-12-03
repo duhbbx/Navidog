@@ -54,7 +54,7 @@ public:
         setDragMode(ScrollHandDrag);
         setTransformationAnchor(AnchorUnderMouse);
         setObjectName("neo4jGraphView");
-        setAccessibleName("Neo4j 查询结果关系图");
+        setAccessibleName("查询结果关系图");
     }
 protected:
     void wheelEvent(QWheelEvent *event) override {

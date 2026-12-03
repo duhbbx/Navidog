@@ -235,7 +235,11 @@ void QueryPane::setConnectionCapabilities(navidog::DatabaseKind driver,
 
 void QueryPane::updateEditorContext(const navidog::ConnectionProfile &profile) {
     const auto dialect = kind == navidog::WorkspaceTabKind::Query ? profile.driver : navidog::DatabaseKind::Unknown;
-    if (scriptReady()) editor->setPlaceholderText(profile.driver == navidog::DatabaseKind::Neo4j ? QString("输入 Cypher 查询") : QString{});
+    if (scriptReady()) {
+        const auto kind = profile.driver;
+        editor->setPlaceholderText(kind == navidog::DatabaseKind::Neo4j ? QString("输入 Cypher 查询") :
+            kind == navidog::DatabaseKind::NebulaGraph ? QString("输入 nGQL 查询") : QString{});
+    }
     editor->setDiagnosticContext(dialect, navidog::metadataDatabase(profile, database), schema, false,
         navidog::compilerServerVersions(dialect, profile.version, profile.detectedVersion, profile.serverVersion));
 }
@@ -475,7 +479,7 @@ void QueryPane::showResults(const navidog::QueryOutcome &outcome) {
             pendingResultGrids_.insert(grid, result);
             resultTabs->insertTab(resultTabs->indexOf(messages), grid, QString("结果 %1").arg(count + 1));
         }
-        if (statementDriver_ == navidog::DatabaseKind::Neo4j) {
+        if (navidog::isGraphDatabase(statementDriver_)) {
             if (auto *graph = neo4jGraphView(result,resultTabs))
                 resultTabs->insertTab(resultTabs->indexOf(messages),graph,"图结果");
         }
