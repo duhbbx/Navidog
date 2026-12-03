@@ -2917,9 +2917,12 @@ class HepPlanner {
     return leaves;
   }
   enum class UnionColumnTypes { SignedIntegers, NativeScalars };
-  const compiler::SqlType &unionLeafType(RelId leaf, std::size_t ordinal) {
+  compiler::TypeId unionLeafTypeId(RelId leaf, std::size_t ordinal) {
     const auto &query = modelQuery(plan, plan.nodes.at(leaf).query);
-    return plan.program.types.get(query.expressions.at(query.projections[ordinal].expression).sqlType);
+    return query.expressions.at(query.projections[ordinal].expression).sqlType;
+  }
+  const compiler::SqlType &unionLeafType(RelId leaf, std::size_t ordinal) {
+    return plan.program.types.get(unionLeafTypeId(leaf, ordinal));
   }
   std::optional<std::vector<RelId>> verifiedUnionLeaves(const RelNode &root, UnionColumnTypes allowed) {
     if (!isUnionAll(root) || root.outputs.empty() || root.outputs.size() > 64) return {};
@@ -3427,6 +3430,42 @@ class HepPlanner {
     result.inputs = {append(std::move(finalAggregate))};
     return append(std::move(result));
   }
+  struct UnionFilterArm {
+    RelId input;
+    std::vector<IntegerWidening> widenings;
+  };
+  std::optional<std::vector<UnionFilterArm>> verifyUnionFilterArms(
+      const RelNode &set, const compiler::ModelStatement &owner) {
+    const auto width = set.outputs.size();
+    if (!width || width > 64 || set.query != owner.id || owner.projections.size() != width) return {};
+    const auto leaves = collectDirectUnionLeaves(set);
+    if (!leaves) return {};
+    std::vector<UnionFilterArm> arms;
+    arms.reserve(leaves->size());
+    for (const auto leaf : *leaves) arms.push_back({leaf, {}});
+    c.charge(arms.size() * sizeof(UnionFilterArm));
+    for (std::size_t ordinal = 0; ordinal < width; ++ordinal) {
+      const auto target = owner.expressions.at(owner.projections[ordinal].expression).sqlType;
+      const auto &expected = plan.program.types.get(target);
+      const auto bits = signedIntegerBits(expected);
+      bool hasExactInput = false;
+      for (auto &arm : arms) {
+        c.stop();
+        const auto source = unionLeafTypeId(arm.input, ordinal);
+        const auto &actual = plan.program.types.get(source);
+        if (identicalPostgresUnionTypes(expected, actual)) {
+          hasExactInput = true;
+          continue;
+        }
+        const auto sourceBits = signedIntegerBits(actual);
+        if (!bits || !sourceBits || *sourceBits >= *bits) return {};
+        c.charge(sizeof(IntegerWidening));
+        arm.widenings.push_back({ordinal, source, target});
+      }
+      if (!hasExactInput) return {};
+    }
+    return arms;
+  }
   RelId pushSetFilter(RelId id, const RelNode &filter, const RelNode &wrapper) {
     using namespace compiler;
     if (!c.options.filterPushdown || !postgresSemantics ||
@@ -3444,10 +3483,6 @@ class HepPlanner {
         !setQuery.orderBy.empty()) return id;
     const auto *set = directSetInput(wrapper.inputs.front(), setQuery.id);
     if (!set || set->outputs.size() != wrapper.outputs.size()) return id;
-    std::optional<std::vector<RelId>> arms;
-    if (isUnionAll(*set)) arms = verifiedUnionLeaves(*set, UnionColumnTypes::SignedIntegers);
-    else if (verifiedIntegerSetInputs(*set, setQuery)) arms = set->inputs;
-    if (!arms) return id;
     for (auto predicate : filter.predicates) {
       c.stop();
       if (predicate.query != query.id) return id;
@@ -3456,23 +3491,43 @@ class HepPlanner {
             return column.query == query.id && column.table == *wrapper.table && containsOutput(wrapper, column);
           })) return id;
     }
+    std::vector<UnionFilterArm> arms;
+    if (isUnionAll(*set)) {
+      auto validated = verifyUnionFilterArms(*set, setQuery);
+      if (!validated) return id;
+      arms = std::move(*validated);
+    } else {
+      if (!verifiedIntegerSetInputs(*set, setQuery)) return id;
+      for (const auto arm : set->inputs) arms.push_back({arm, {}});
+    }
     // Each arm keeps the set alias's output coordinates. Predicates still
     // reference their original, immutable query expression arena.
     auto moved = *set;
     moved.outputs = filter.outputs;
-    auto wrappedFilter = [&](RelId arm) {
+    auto wrappedFilter = [&](UnionFilterArm arm) {
+      if (!arm.widenings.empty()) {
+        const auto &input = plan.nodes.at(arm.input);
+        RelNode cast;
+        cast.kind = RelKind::Coerce;
+        cast.query = input.query;
+        cast.origin = input.origin;
+        cast.outputs = input.outputs;
+        cast.inputs = {arm.input};
+        cast.integerWidenings = std::move(arm.widenings);
+        arm.input = append(std::move(cast));
+      }
       RelNode alias;
       alias.kind = RelKind::Rename;
       alias.query = wrapper.query;
       alias.origin = wrapper.origin;
       alias.outputs = wrapper.outputs;
-      alias.inputs = {arm};
+      alias.inputs = {arm.input};
       auto selection = filter;
       selection.inputs = {append(std::move(alias))};
       return append(std::move(selection));
     };
     moved.inputs.clear();
-    for (const auto arm : *arms) moved.inputs.push_back(wrappedFilter(arm));
+    for (auto &arm : arms) moved.inputs.push_back(wrappedFilter(std::move(arm)));
     return append(std::move(moved));
   }
   struct SetFilterArm {

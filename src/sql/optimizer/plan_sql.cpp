@@ -1037,14 +1037,39 @@ class PlanRenderer {
     return acceptedInput && plan.program.types.get(call.sqlType) ==
         resolveAggregateType(Dialect::PostgreSQL, name, type).type;
   }
-  TypeId directUnionFieldType(RelId id, std::size_t ordinal) {
+  const SqlType *directUnionFieldType(RelId id, std::size_t ordinal, std::size_t depth = 0) {
     const auto &input = node(id);
-    if ((input.kind != RelKind::Project && input.kind != RelKind::Calc) ||
-        input.keys.size() != input.outputs.size() || ordinal >= input.keys.size())
-      return 0;
-    const auto ref = input.keys[ordinal];
-    return ref.query == input.query && boundScalarColumn(plan, ref)
-        ? modelExpression(plan, ref).sqlType : 0;
+    if (depth >= std::min<std::size_t>(64, options.maxNesting) || ordinal >= input.outputs.size()) return nullptr;
+    visit(input.origin);
+    if ((input.kind == RelKind::Project || input.kind == RelKind::Calc) &&
+        input.keys.size() == input.outputs.size()) {
+      const auto ref = input.keys[ordinal];
+      return ref.query == input.query && boundScalarColumn(plan, ref)
+          ? &plan.program.types.get(modelExpression(plan, ref).sqlType) : nullptr;
+    }
+    if (input.kind == RelKind::Scan && input.table) {
+      const auto &query = modelQuery(plan, input.query);
+      const auto &field = input.outputs[ordinal];
+      if (!query.catalogChecked || field.query != query.id || field.table != input.table ||
+          *input.table >= query.tables.size()) return nullptr;
+      const auto &table = query.tables[*input.table].definition;
+      if (!table || !table->complete) return nullptr;
+      const auto column = std::find_if(table->columns.begin(), table->columns.end(), [&](const auto &candidate) {
+        return candidate.name == field.name;
+      });
+      return column == table->columns.end() ? nullptr : column->sqlType.get();
+    }
+    if (input.inputs.size() != 1 || node(input.inputs.front()).outputs.size() != input.outputs.size()) return nullptr;
+    switch (input.kind) {
+    case RelKind::Coerce:
+      if (std::any_of(input.integerWidenings.begin(), input.integerWidenings.end(),
+                      [&](const auto &cast) { return cast.ordinal == ordinal; })) return nullptr;
+      break;
+    case RelKind::Filter: case RelKind::Rename: case RelKind::Sort: case RelKind::Limit: case RelKind::Subquery:
+      break;
+    default: return nullptr;
+    }
+    return directUnionFieldType(input.inputs.front(), ordinal, depth + 1);
   }
   void setOperation(const RelNode &n,const ModelStatement &query,const Demand &needed,
                     bool visible,std::size_t depth) {
@@ -1056,7 +1081,7 @@ class PlanRenderer {
       fail(n.origin,"relational SQL set operation needs bounded explicit arms");
     std::vector<int> widths(n.outputs.size());
     std::vector<bool> exactNumeric(n.outputs.size());
-    std::vector<TypeId> exactScalars(n.outputs.size());
+    std::vector<const SqlType *> exactScalars(n.outputs.size());
     const bool allowExactNumeric = n.setKind == SetKind::Union && !n.distinct && n.setAlgorithm == SetAlgorithm::Native;
     for (std::size_t arm=0;arm<n.inputs.size();++arm) {
       const auto child=n.inputs[arm];
@@ -1065,12 +1090,11 @@ class PlanRenderer {
       for (std::size_t i=0;i<n.outputs.size();++i) {
         const auto width=integerWidth(child,i);
         const bool exact = !width && allowExactNumeric && exactNumericUnionState(child, i);
-        const auto scalar = !width && !exact && allowExactNumeric &&
-            nativePostgres(plan.program.sourceProfile()) ? directUnionFieldType(child, i) : 0;
-        const auto &type = plan.program.types.get(scalar);
+        const auto *scalar = !width && !exact && allowExactNumeric &&
+            nativePostgres(plan.program.sourceProfile()) ? directUnionFieldType(child, i) : nullptr;
+        const auto *expectedScalar = arm ? exactScalars[i] : scalar;
         if ((!width && !exact && !scalar) || (arm && exact != exactNumeric[i]) ||
-            ((scalar || exactScalars[i]) &&
-             !identicalPostgresUnionTypes(type, arm ? plan.program.types.get(exactScalars[i]) : type)) ||
+            ((scalar || expectedScalar) && (!scalar || !expectedScalar || !identicalPostgresUnionTypes(*scalar, *expectedScalar))) ||
             (n.setAlgorithm != SetAlgorithm::Native && arm && width != widths[i]))
           fail(n.origin,"relational SQL set inputs require verified integer types, matching UNION ALL columns or exact aggregate states");
         if (!arm) {

@@ -2187,6 +2187,17 @@ private slots:
         };
         run("CREATE TABLE public.set_left_owned(n INT)");
         run("CREATE TABLE public.set_right_owned(n INT)");
+        const auto createTypedArm = [&](const QString &name, const QString &type) {
+            run(QStringLiteral("CREATE TABLE public.%1 (n %2, label TEXT, price NUMERIC(12,3), "
+                               "active BOOLEAN, logged_at TIMESTAMPTZ(2))").arg(name, type));
+            run(QStringLiteral("INSERT INTO public.%1 VALUES "
+                               "(NULL,NULL,NULL,NULL,NULL), (7,'a',1.250,true,'2026-12-03 06:00Z'), "
+                               "(7,'a',1.250,true,'2026-12-03 06:00Z'), (-8,NULL,2.125,false,NULL)").arg(name));
+        };
+        createTypedArm("set_small_owned", "SMALLINT");
+        createTypedArm("set_int_owned", "INT");
+        createTypedArm("set_big_owned", "BIGINT");
+        run("INSERT INTO public.set_big_owned VALUES (2147483648,'b',2000.123,true,'2026-12-04 06:00Z')");
         run("INSERT INTO public.set_left_owned VALUES(NULL),(NULL),(1),(1),(2),(3),(3)");
         run("INSERT INTO public.set_right_owned VALUES(NULL),(1),(2),(2),(4)");
         const auto snapshot=collectMetadata(*db,profile_,"public",token);
@@ -2233,6 +2244,42 @@ private slots:
                 QCOMPARE(rewritten.columnTypes, original.columnTypes);
             }
         }
+        const std::string smallArm = "SELECT n,label,price,active,logged_at FROM public.set_small_owned";
+        const std::string intArm = "SELECT n,label,price,active,logged_at FROM public.set_int_owned";
+        const std::string bigArm = "SELECT n,label,price,active,logged_at FROM public.set_big_owned";
+        for (const auto &input : {smallArm + " UNION ALL " + intArm + " UNION ALL " + bigArm,
+                                  "(" + bigArm + " UNION ALL " + smallArm + ") UNION ALL " + intArm}) {
+            for (const auto *predicate : {"s.k>=7 AND s.k<2147483649", "s.tag IS NULL", "s.k IS NULL"}) {
+                const auto sql = "SELECT s.k,s.tag,s.price,s.active,s.logged_at FROM (" + input +
+                    ") s(k,tag,price,active,logged_at) WHERE " + predicate + " ORDER BY 1 NULLS FIRST,2,3,4,5";
+                const auto parsed = compile(Dialect::PostgreSQL, sql, {}, &catalog, context);
+                QVERIFY2(parsed->ok(), parsed->diagnostics.empty() ? "invalid SQL" : parsed->diagnostics.front().message.c_str());
+                const auto plan = opt::optimize(parsed->model);
+                QVERIFY(plan.ok());
+                const auto event = std::find_if(plan.rules.begin(), plan.rules.end(), [](const auto &rule) {
+                    return rule.rule == "HepFilterSetOpTranspose";
+                });
+                QVERIFY(event != plan.rules.end());
+                const auto &after = plan.logical.nodes.at(event->after);
+                QCOMPARE(after.inputs.size(), std::size_t(3));
+                int casts = 0;
+                for (const auto arm : after.inputs) {
+                    const auto &filter = plan.logical.nodes.at(arm);
+                    const auto &alias = plan.logical.nodes.at(filter.inputs.front());
+                    const auto &child = plan.logical.nodes.at(alias.inputs.front());
+                    if (child.kind == opt::RelKind::Coerce) ++casts;
+                }
+                QCOMPARE(casts, 2);
+                const auto emitted = opt::generatePlanSql(plan.logical, plan.heuristicRoot);
+                QVERIFY2(emitted.ok(), emitted.diagnostics.empty() ? "no SQL" : emitted.diagnostics.front().message.c_str());
+                const auto original = run(QString::fromStdString(sql));
+                const auto rewritten = run(QString::fromStdString(emitted.sql));
+                QCOMPARE(rewritten.rows, original.rows);
+                QCOMPARE(rewritten.columns, original.columns);
+                QCOMPARE(rewritten.columnTypes, original.columnTypes);
+            }
+        }
+        run("DROP TABLE public.set_small_owned,public.set_int_owned,public.set_big_owned");
         opt::MemoryStatistics stats;
         opt::TableStatistics leftStats;
         leftStats.database=profile_.database.toStdString();
