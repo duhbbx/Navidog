@@ -1367,6 +1367,15 @@ int main() {
       expect(complete(oracle, "ALTER INDEX order_idx REB|;", &catalog, "APP"), "REBUILD", CompletionKind::Keyword);
       expect(complete(oracle, "ALTER INDEX order_idx REBUILD COMPRESS ADVANCED L|;", &catalog, "APP"),
              "LOW", CompletionKind::Keyword);
+      expect(complete(oracle, "CREATE OR REPLACE FOR|"), "FORCE VIEW", CompletionKind::Keyword);
+      expect(complete(oracle, "CREATE FORCE EDITIONING VIE|"), "VIEW", CompletionKind::Keyword);
+      expect(complete(oracle, "CREATE VIEW only_id AS SELECT id FROM orders WITH R|;", &catalog, "APP"),
+             "READ ONLY", CompletionKind::Keyword);
+      expect(complete(oracle, "CREATE MATERIALIZED VIEW report BUILD DE| AS SELECT id FROM orders;", &catalog, "APP"),
+             "DEFERRED", CompletionKind::Keyword);
+      expect(complete(oracle, "ALTER MATERIALIZED VIEW report REFRESH COMPLETE ON DE|"),
+             "DEMAND", CompletionKind::Keyword);
+      expect(complete(oracle, "DROP MATERIALIZED VIEW report PRES|"), "PRESERVE TABLE", CompletionKind::Keyword);
       expect(complete(oracle, "CREATE PUBLIC SYN|;", &catalog, "APP"), "SYNONYM", CompletionKind::Keyword);
       expect(complete(oracle, "CREATE SYNONYM reporting FOR ORD|;", &catalog, "APP"), "ORDERS", CompletionKind::Table);
       expect(complete(oracle, "CREATE TABL|"), "TABLESPACE", CompletionKind::Keyword);

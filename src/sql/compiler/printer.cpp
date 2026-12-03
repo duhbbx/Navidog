@@ -4184,6 +4184,7 @@ class Printer {
   void postgresWalWait(const ModelStatement &);
   void postgresRoutineIdentity(const BasicRoutineIdentity<std::string, std::vector<std::string>> &);
   void oracleIndexOptions(const ModelOracleIndex &);
+  void oracleMaterializedOptions(const ModelOracleView &);
   void oracleDomainIndex(const ModelStatement &,
                          const BasicOracleDomainIndex<std::string, std::vector<std::string>> &);
   void writeIsolation(const ModelStatement &q) {
@@ -7280,6 +7281,37 @@ void Printer::postgresPrivilege(const ModelStatement &q) {
   if (change.behavior == DropBehavior::Cascade) put(" CASCADE");
   else if (change.behavior == DropBehavior::Restrict) put(" RESTRICT");
 }
+void Printer::oracleMaterializedOptions(const ModelOracleView &view) {
+  if (view.tablespace) {
+    put(" TABLESPACE ");
+    identifier(*view.tablespace);
+  }
+  if (view.build == OracleMaterializedBuild::Prebuilt) {
+    put(" ON PREBUILT TABLE");
+    if (view.reducedPrecision) put(*view.reducedPrecision ? " WITH REDUCED PRECISION" : " WITHOUT REDUCED PRECISION");
+  } else if (view.build) {
+    put(" BUILD ");
+    put(oracleMaterializedBuildName(*view.build));
+  }
+  if (view.usingIndex) put(*view.usingIndex ? " USING INDEX" : " USING NO INDEX");
+  if (view.refresh == OracleMaterializedRefresh::Never) {
+    put(" NEVER REFRESH");
+  } else if (view.refreshClause) {
+    put(" REFRESH");
+    if (view.refresh) {
+      put(" ");
+      put(oracleMaterializedRefreshName(*view.refresh));
+    }
+    if (view.timing) {
+      put(" ON ");
+      put(oracleRefreshTimingName(*view.timing));
+    }
+    if (view.refreshIdentity)
+      put(*view.refreshIdentity == OracleMaterializedIdentity::RowId ? " WITH ROWID" : " WITH PRIMARY KEY");
+  }
+  if (view.queryRewrite) put(*view.queryRewrite ? " ENABLE QUERY REWRITE" : " DISABLE QUERY REWRITE");
+}
+
 void Printer::oracleIndexOptions(const ModelOracleIndex &index) {
   using Kind = OracleIndexOptionKind;
   for (const auto &option : index.options) {
@@ -7412,6 +7444,9 @@ void Printer::ddl(const ModelStatement &q) {
   const auto &d = *q.ddl;
   if (oracle() && (d.ifExists || d.ifNotExists) && !oracleExistenceGuardObject(d.object))
     fail("Oracle has no existence guard for this object");
+  if (d.oracleView && (!oracle() || program.sourceDialect != Dialect::Oracle ||
+                       program.sourceExtension != SqlExtension::None))
+    fail("Oracle view definition or maintenance requires its native target");
   if (d.oracleIndex) {
     if (!oracle() || program.sourceDialect != Dialect::Oracle || program.sourceExtension != SqlExtension::None)
       fail("Oracle physical index clauses require their native target");
@@ -7595,6 +7630,12 @@ void Printer::ddl(const ModelStatement &q) {
     put(redefiningView ? "ALTER " : d.sqlServerCreateOrAlter ? "CREATE OR ALTER " : "CREATE ");
     if (d.orReplace)
       put("OR REPLACE ");
+    if (d.oracleView && d.object == ObjectKind::View) {
+      const auto &view = *d.oracleView;
+      if (view.force) put(*view.force ? "FORCE " : "NOFORCE ");
+      if (view.editionable) put(*view.editionable ? "EDITIONABLE " : "NONEDITIONABLE ");
+      if (view.editioning) put("EDITIONING ");
+    }
     if (d.mysqlViewOptions) {
       if (d.object != ObjectKind::View || dialect != program.sourceDialect ||
           (dialect != Dialect::MySQL && dialect != Dialect::MariaDB))
@@ -7769,6 +7810,11 @@ void Printer::ddl(const ModelStatement &q) {
         put(" WITH ");
         separated(d.sqlServerViewAttributes, [&](auto attribute) { put(sqlServerViewAttributeName(attribute)); });
       }
+      if (d.oracleView) {
+        if (d.object == ObjectKind::MaterializedView) oracleMaterializedOptions(*d.oracleView);
+        else if (d.oracleView->bequeathCurrentUser)
+          put(*d.oracleView->bequeathCurrentUser ? " BEQUEATH CURRENT_USER" : " BEQUEATH DEFINER");
+      }
       put(" AS ");
       statement(q.source);
       if (d.object == ObjectKind::MaterializedView && d.withNoData) {
@@ -7776,7 +7822,14 @@ void Printer::ddl(const ModelStatement &q) {
           fail("deferred materialized-view population has different semantics");
         put(" WITH NO DATA");
       }
-      if (!d.viewCheck.empty()) {
+      if (d.oracleView && d.oracleView->restriction) {
+        const auto &view = *d.oracleView;
+        put(*view.restriction == OracleViewRestriction::ReadOnly ? " WITH READ ONLY" : " WITH CHECK OPTION");
+        if (view.constraint) {
+          put(" CONSTRAINT ");
+          identifier(*view.constraint);
+        }
+      } else if (!d.viewCheck.empty()) {
         if (d.viewCheck != "LOCAL" && d.viewCheck != "CASCADED" &&
             d.viewCheck != "DEFAULT")
           fail("invalid view check option");
@@ -7931,6 +7984,15 @@ void Printer::ddl(const ModelStatement &q) {
       fail("ALTER TABLE inheritance scope requires native PostgreSQL");
     if (d.postgresAlterScope == PgAlterTableScope::Only) put("ONLY ");
     name(d.name);
+    if (d.oracleView) {
+      const auto &view = *d.oracleView;
+      if (view.action == OracleViewAction::ModifyMaterialized) oracleMaterializedOptions(view);
+      else {
+        put(" ");
+        put(oracleViewActionName(view.action));
+      }
+      return;
+    }
     if (d.postgresAlterScope == PgAlterTableScope::Descendants) put(" *");
     if (d.oraclePartitionOperation) {
       oraclePartitionOperation(q, *d.oraclePartitionOperation);
@@ -8278,6 +8340,7 @@ void Printer::ddl(const ModelStatement &q) {
     }
     behavior(d.dropBehavior);
     if (d.oracleIndex) oracleIndexOptions(*d.oracleIndex);
+    if (d.oracleView && d.oracleView->action == OracleViewAction::PreserveTable) put(" PRESERVE TABLE");
     if (d.purge)
       put(" PURGE");
   } else if (q.kind == StatementKind::Truncate) {

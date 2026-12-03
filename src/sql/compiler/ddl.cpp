@@ -1340,6 +1340,10 @@ void Parser::viewDefinition(Statement &s, DdlSyntax &d) {
   const auto g = ddlGrammar();
   if (at("("))
     columnList(d.columns);
+  if (g.oracle && context_.options.extension == SqlExtension::None) {
+    oracleViewDefinition(s, d);
+    return;
+  }
   const auto words = [&](std::initializer_list<std::string_view> choices) {
     if (!nameCompletionProbe_ || nameCompletionProbe_->offset != current().range.begin) return;
     for (auto choice : choices) nameCompletionProbe_->keywords.emplace_back(choice);
@@ -1444,6 +1448,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
     return;
   }
   mysqlViewHeader(d);
+  if (g.oracle && context_.options.extension == SqlExtension::None) oracleViewHeader(d);
   if (eat("GLOBAL")) {
     expect("TEMPORARY");
     d.temporary = d.globalTemporary = true;
@@ -1777,6 +1782,11 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
   d.name = referencedName(nativeOracleIndex ? NameCompletionKind::OracleIndexName : ddlNameCompletionKind(d.object));
   if (nativeOracleIndex) {
     oracleIndexDdl(d, OracleIndexOperation::Attributes);
+    return;
+  }
+  if (g.oracle && context_.options.extension == SqlExtension::None &&
+      (d.object == ObjectKind::View || d.object == ObjectKind::MaterializedView)) {
+    oracleAlterView(d);
     return;
   }
   if (wrapped) expect(")");
@@ -2193,6 +2203,19 @@ void Parser::dropDdl(DdlSyntax &d) {
       fail("multiple DROP targets are unavailable in this dialect");
   } while (eat(","));
   d.name = d.names.front();
+  if (g.oracle && context_.options.extension == SqlExtension::None && d.object == ObjectKind::MaterializedView) {
+    offerOracleViewKeywords({"PRESERVE TABLE"});
+    if (eat("PRESERVE")) {
+      auto view = std::make_shared<OracleViewSyntax>();
+      view->origin.begin = previous().range.begin;
+      offerOracleViewKeywords({"TABLE"});
+      expect("TABLE");
+      view->action = OracleViewAction::PreserveTable;
+      view->origin.end = previous().range.end;
+      d.oracleView = std::move(view);
+      return;
+    }
+  }
   if (g.sqlserver && d.object==ObjectKind::Sequence)
     for (const auto &name:d.names) if (name.size()>2)
       fail("SQL Server sequence names permit at most a schema qualifier");

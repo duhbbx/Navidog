@@ -2044,6 +2044,39 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       ddl.object != ObjectKind::MaterializedView)
     return {};
   auto key = d->key(q.context, ddl.name);
+  const auto &oracleView = ddl.oracleView;
+  if (q.kind == StatementKind::Alter && oracleView) {
+    const auto view = findTable(q.context, ddl.name);
+    if (!view) {
+      if (!ddl.ifExists && tableLookupComplete(q.context, ddl.name))
+        return Diagnostic{DiagnosticCode::UnknownTable, q.origin, "Oracle view to alter does not exist"};
+      return {};
+    }
+    if (view->kind != ddl.object)
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "Oracle view maintenance targets a different object kind"};
+    const auto action = oracleView->action;
+    if (action != OracleViewAction::ReadOnly && action != OracleViewAction::ReadWrite) return {};
+    if (view->oracleEditioningView == false)
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, oracleView->origin, "only Oracle editioning views can change their read mode"};
+    auto definition = *view;
+    definition.oracleViewReadOnly = action == OracleViewAction::ReadOnly;
+    return d->put(std::move(key), {State::Present, std::move(definition)}, q.origin);
+  }
+  if (q.kind == StatementKind::Drop && oracleView && oracleView->action == OracleViewAction::PreserveTable) {
+    auto view = findTable(q.context, ddl.name);
+    if (!view) {
+      if (!tableLookupComplete(q.context, ddl.name))
+        return d->put(std::move(key), {State::Unknown, {}}, q.origin);
+      if (ddl.ifExists) return {};
+      return Diagnostic{DiagnosticCode::UnknownTable, q.origin, "Oracle materialized view to drop does not exist"};
+    }
+    if (view->kind != ObjectKind::MaterializedView) {
+      if (ddl.ifExists) return {};
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "PRESERVE TABLE requires an Oracle materialized view"};
+    }
+    view->kind = ObjectKind::Table;
+    return d->put(std::move(key), {State::Present, std::move(*view)}, q.origin);
+  }
   const bool explicitPostgresPath = d->dialect == Dialect::PostgreSQL &&
       (q.context.postgresSearchPath || q.context.postgresSearchPathUnknown);
   if (explicitPostgresPath && q.kind == StatementKind::Create && ddl.temporary) key.schema = "pg_temp";
@@ -2095,6 +2128,9 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
   }
   const bool replacingView = q.kind == StatementKind::Alter && ddl.object == ObjectKind::View && q.source;
   if (q.kind == StatementKind::Create || replacingView) {
+    const bool nativeOracleView = program.sourceDialect == Dialect::Oracle &&
+        program.sourceExtension == SqlExtension::None && ddl.object == ObjectKind::View;
+    const bool onPrebuilt = oracleView && oracleView->build == OracleMaterializedBuild::Prebuilt;
     if (replacingView) {
       const auto target = findTable(q.context, ddl.name);
       if (!target && tableLookupComplete(q.context, ddl.name))
@@ -2104,11 +2140,13 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     }
     auto prior = d->relations.find(key);
     if (prior != d->relations.end() && prior->second.state == State::Present &&
-        !ddl.ifNotExists && !ddl.orReplace && !ddl.sqlServerCreateOrAlter && !replacingView && !ddl.temporary)
+        !ddl.ifNotExists && !ddl.orReplace && !ddl.sqlServerCreateOrAlter && !replacingView && !ddl.temporary &&
+        !(onPrebuilt && prior->second.table.kind == ObjectKind::Table))
       return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
                         "relation is already declared in this script context"};
     if (ddl.ifNotExists) {
-      if (findTable(q.context, ddl.name))
+      const auto existing = findTable(q.context, ddl.name);
+      if (existing && (!onPrebuilt || existing->kind != ObjectKind::Table))
         return {};
       if (!tableLookupComplete(q.context, ddl.name))
         return d->put(std::move(key), {State::Unknown, {}}, q.origin);
@@ -2141,6 +2179,36 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
                            i<table.columns.size()?table.columns[i].sqlType:std::shared_ptr<const SqlType>{}});
       table.columns = std::move(columns);
       table.complete = table.arityKnown = true;
+    }
+    if (nativeOracleView && ddl.orReplace) {
+      const auto existing = findTable(q.context, ddl.name);
+      if (existing && existing->kind != ObjectKind::View)
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "Oracle view replacement targets a different object kind"};
+      if (existing && existing->oracleEditioningView &&
+          *existing->oracleEditioningView != (oracleView && oracleView->editioning))
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "Oracle cannot replace a view with a different editioning kind"};
+    }
+    if (nativeOracleView) {
+      table.oracleEditioningView = oracleView && oracleView->editioning;
+      table.oracleViewReadOnly = oracleView && oracleView->restriction == OracleViewRestriction::ReadOnly;
+      if (oracleView && !oracleView->deferredDiagnostics.empty()) table.complete = table.arityKnown = false;
+    }
+    if (onPrebuilt) {
+      const auto container = findTable(q.context, ddl.name);
+      if (!container && tableLookupComplete(q.context, ddl.name))
+        return Diagnostic{DiagnosticCode::UnknownTable, q.origin, "ON PREBUILT TABLE requires an existing container table"};
+      if (container && container->kind != ObjectKind::Table)
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "ON PREBUILT TABLE requires a table, not a view"};
+      if (container && container->complete && table.complete) {
+        std::set<std::string_view> containerColumns;
+        for (const auto &column : container->columns) containerColumns.insert(column.name);
+        for (const auto &column : table.columns) {
+          if (!containerColumns.count(column.name))
+            return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
+                              "Oracle materialized view column is absent from its prebuilt table: " + column.name};
+        }
+      }
+      if (container) table = *container;
     }
     if(q.source && ddl.object==ObjectKind::Table && ddl.definitions.empty())for(auto &column:table.columns) {
       column.nonNullKnown=false;

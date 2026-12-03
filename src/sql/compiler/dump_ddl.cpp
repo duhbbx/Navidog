@@ -978,6 +978,60 @@ public:
     value(d.onCommit);
     key("viewCheck");
     value(d.viewCheck);
+    if (d.oracleView) {
+      const auto &view = *d.oracleView;
+      key("oracleView");
+      out << "{\"action\":";
+      value(std::string(oracleViewActionName(view.action)));
+      key("force"); value(view.force);
+      key("editionable"); value(view.editionable);
+      key("editioning");
+      value(view.editioning);
+      key("bequeathCurrentUser"); value(view.bequeathCurrentUser);
+      if (view.restriction) {
+        key("restriction");
+        value(std::string(*view.restriction == OracleViewRestriction::ReadOnly ? "READ ONLY" : "CHECK OPTION"));
+      }
+      key("constraint"); value(view.constraint);
+      if (view.build) {
+        key("build");
+        value(std::string(oracleMaterializedBuildName(*view.build)));
+      }
+      key("tablespace"); value(view.tablespace);
+      key("reducedPrecision"); value(view.reducedPrecision);
+      key("usingIndex"); value(view.usingIndex);
+      key("queryRewrite"); value(view.queryRewrite);
+      if (view.refresh) {
+        key("refresh");
+        value(std::string(oracleMaterializedRefreshName(*view.refresh)));
+      }
+      if (view.timing) {
+        key("timing");
+        value(std::string(oracleRefreshTimingName(*view.timing)));
+      }
+      if (view.refreshIdentity) {
+        key("refreshIdentity");
+        value(std::string(*view.refreshIdentity == OracleMaterializedIdentity::RowId ? "ROWID" : "PRIMARY KEY"));
+      }
+      if (!view.deferredDiagnostics.empty()) {
+        key("deferredDiagnostics");
+        out << '[';
+        for (std::size_t i = 0; i < view.deferredDiagnostics.size(); ++i) {
+          if (i) out << ',';
+          const auto &diagnostic = view.deferredDiagnostics[i];
+          out << "{\"code\":" << int(diagnostic.code);
+          key("origin");
+          range(diagnostic.range);
+          key("message");
+          value(diagnostic.message);
+          out << '}';
+        }
+        out << ']';
+      }
+      key("origin");
+      range(view.origin);
+      out << '}';
+    }
     if (d.sqlServerCreateOrAlter) { key("sqlServerCreateOrAlter"); value(true); }
     if (!d.sqlServerViewAttributes.empty()) {
       key("sqlServerViewAttributes");

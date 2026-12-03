@@ -2512,6 +2512,36 @@ template<class Name> struct BasicOracleIndex {
 };
 using OracleIndexSyntax = BasicOracleIndex<NamePart>;
 using ModelOracleIndex = BasicOracleIndex<std::string>;
+enum class OracleViewRestriction { ReadOnly, CheckOption };
+enum class OracleViewAction { Definition, Compile, ReadOnly, ReadWrite, ModifyMaterialized, ConsiderFresh, PreserveTable };
+enum class OracleMaterializedBuild { Immediate, Deferred, Prebuilt };
+enum class OracleMaterializedRefresh { Fast, Complete, Force, Never };
+enum class OracleRefreshTiming { Commit, Demand, Statement };
+enum class OracleMaterializedIdentity { PrimaryKey, RowId };
+std::string_view oracleViewActionName(OracleViewAction);
+std::string_view oracleMaterializedBuildName(OracleMaterializedBuild);
+std::string_view oracleMaterializedRefreshName(OracleMaterializedRefresh);
+std::string_view oracleRefreshTimingName(OracleRefreshTiming);
+template<class Name> struct BasicOracleView {
+  OracleViewAction action = OracleViewAction::Definition;
+  std::optional<bool> force, editionable, bequeathCurrentUser;
+  bool editioning = false;
+  std::optional<OracleViewRestriction> restriction;
+  std::optional<Name> constraint;
+  std::optional<OracleMaterializedBuild> build;
+  std::optional<Name> tablespace;
+  std::optional<bool> reducedPrecision, usingIndex, queryRewrite;
+  bool refreshClause = false;
+  std::optional<OracleMaterializedRefresh> refresh;
+  std::optional<OracleRefreshTiming> timing;
+  std::optional<OracleMaterializedIdentity> refreshIdentity;
+  // FORCE permits these source-binding failures and creates an invalid view.
+  std::vector<Diagnostic> deferredDiagnostics;
+  SourceRange origin;
+};
+using OracleViewSyntax = BasicOracleView<NamePart>;
+using ModelOracleView = BasicOracleView<std::string>;
+
 template <class Name, class Qualified> struct BasicOracleDomainIndex {
   struct Partition {
     Name name;
@@ -2671,6 +2701,7 @@ template <class Name, class Qualified> struct BasicDdl {
   DropBehavior dropBehavior = DropBehavior::Default;
   std::string engine, characterSet, collation, tablespace, onCommit, viewCheck;
   std::optional<MySqlViewOptions> mysqlViewOptions;
+  std::shared_ptr<const BasicOracleView<Name>> oracleView;
   std::vector<SqlServerViewAttribute> sqlServerViewAttributes;
   bool sqlServerCreateOrAlter = false;
   std::optional<MySqlLoadableFunction> mysqlLoadableFunction;
@@ -2966,6 +2997,7 @@ struct TableDefinition {
   std::optional<OraclePartitionMethod> oraclePartitionMethod = {}, oracleSubpartitionMethod = {};
   std::size_t oraclePartitionArity = 0, oracleSubpartitionArity = 0;
   bool oracleRangeHasUnboundedEnd = false;
+  std::optional<bool> oracleEditioningView = {}, oracleViewReadOnly = {};
   std::optional<bool> postgresMaterializedViewPopulated = {};
   std::optional<PgPartitionStrategy> postgresPartitionStrategy = {};
   std::size_t postgresPartitionArity = 0;

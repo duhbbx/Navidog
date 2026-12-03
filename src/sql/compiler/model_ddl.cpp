@@ -449,6 +449,27 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
   out.tablespace = in.tablespace;
   out.onCommit = in.onCommit;
   out.viewCheck = in.viewCheck;
+  if (const auto &source = in.oracleView) {
+    auto view = std::make_shared<ModelOracleView>();
+    view->action = source->action;
+    view->force = source->force;
+    view->editionable = source->editionable;
+    view->editioning = source->editioning;
+    view->bequeathCurrentUser = source->bequeathCurrentUser;
+    view->restriction = source->restriction;
+    if (source->constraint) view->constraint = name(*source->constraint);
+    view->build = source->build;
+    if (source->tablespace) view->tablespace = name(*source->tablespace);
+    view->reducedPrecision = source->reducedPrecision;
+    view->usingIndex = source->usingIndex;
+    view->queryRewrite = source->queryRewrite;
+    view->refreshClause = source->refreshClause;
+    view->refresh = source->refresh;
+    view->timing = source->timing;
+    view->refreshIdentity = source->refreshIdentity;
+    view->origin = source->origin;
+    out.oracleView = std::move(view);
+  }
   out.sqlServerCreateOrAlter = in.sqlServerCreateOrAlter;
   out.sqlServerViewAttributes = in.sqlServerViewAttributes;
   out.mysqlViewOptions = in.mysqlViewOptions;

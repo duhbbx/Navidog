@@ -1,0 +1,85 @@
+catalog reporting <<DDL
+CREATE TABLE event_source (id NUMBER, category NUMBER);
+CREATE TABLE prepared_report (id NUMBER, extra_data NUMBER DEFAULT 7);
+DDL
+
+case oracle-read-only-view valid catalog=reporting <<SQL
+CREATE NOFORCE NONEDITIONABLE VIEW readonly_events (event_id)
+  BEQUEATH DEFINER AS SELECT e.id FROM event_source e WITH READ ONLY CONSTRAINT readonly_rule;
+SQL
+
+case oracle-check-with-name valid catalog=reporting <<SQL
+CREATE VIEW selected_events AS SELECT id FROM event_source WHERE category = 1
+  WITH CHECK OPTION CONSTRAINT selected_events_ck;
+SQL
+
+case oracle-force-defers-missing-table valid catalog=reporting <<SQL
+CREATE OR REPLACE FORCE VIEW v_future AS SELECT id FROM future_table;
+SQL
+
+case oracle-noforce-diagnoses-missing-table semantic-error UnknownTable catalog=reporting <<SQL
+CREATE NOFORCE VIEW v_future AS SELECT id FROM future_table;
+SQL
+
+case oracle-force-defers-missing-column valid catalog=reporting <<SQL
+CREATE FORCE VIEW v_future AS SELECT future_id FROM event_source;
+SQL
+
+case oracle-force-keeps-parser-error syntax-error ExpectedToken catalog=reporting <<SQL
+CREATE FORCE VIEW v_future AS SELECT e.id FROM (event_source e;
+SQL
+
+case oracle-editioning-view valid catalog=reporting <<SQL
+CREATE EDITIONABLE EDITIONING VIEW ev_events AS SELECT e.id, e.category AS group_id
+  FROM event_source e WITH READ ONLY;
+ALTER VIEW ev_events READ WRITE;
+ALTER VIEW ev_events RECOMPILE;
+SQL
+
+case oracle-editioning-view-wildcard valid catalog=reporting <<SQL
+CREATE EDITIONING VIEW ev_events AS SELECT e.* FROM event_source e;
+SQL
+
+case oracle-editioning-view-cannot-filter syntax-error InvalidQueryShape <<SQL
+CREATE FORCE EDITIONING VIEW ev_events AS SELECT id FROM event_source WHERE id > 10;
+SQL
+
+case oracle-editioning-view-cannot-compute-columns syntax-error InvalidQueryShape <<SQL
+CREATE EDITIONING VIEW ev_events AS SELECT id + 1 AS id FROM event_source;
+SQL
+
+case oracle-editioning-view-cannot-repeat-base-column syntax-error InvalidQueryShape <<SQL
+CREATE EDITIONING VIEW ev_events AS SELECT id AS i1, e.id AS i2 FROM event_source e;
+SQL
+
+case oracle-editioning-view-cannot-use-different-owner semantic-error InvalidQueryShape <<SQL
+CREATE EDITIONING VIEW app.ev_events AS SELECT id FROM other.event_source;
+SQL
+
+case oracle-read-only-view-rejects-writes semantic-error InvalidQueryShape catalog=reporting <<SQL
+CREATE VIEW locked_events AS SELECT id FROM event_source WITH READ ONLY;
+UPDATE locked_events SET id = 4;
+SQL
+
+case oracle-materialized-view-build-and-refresh valid catalog=reporting <<SQL
+CREATE MATERIALIZED VIEW event_summary TABLESPACE users BUILD DEFERRED USING NO INDEX
+  REFRESH COMPLETE ON DEMAND DISABLE QUERY REWRITE AS SELECT id FROM event_source;
+ALTER MATERIALIZED VIEW event_summary REFRESH COMPLETE ON DEMAND ENABLE QUERY REWRITE;
+ALTER MATERIALIZED VIEW event_summary COMPILE;
+SQL
+
+case oracle-materialized-view-prebuilt valid catalog=reporting <<SQL
+CREATE MATERIALIZED VIEW prepared_report ON PREBUILT TABLE WITHOUT REDUCED PRECISION
+  REFRESH COMPLETE ON DEMAND AS SELECT id FROM event_source;
+DROP MATERIALIZED VIEW prepared_report PRESERVE TABLE;
+SELECT extra_data FROM prepared_report;
+SQL
+
+case oracle-materialized-view-missing-prebuilt-column semantic-error InvalidQueryShape catalog=reporting <<SQL
+CREATE MATERIALIZED VIEW prepared_report ON PREBUILT TABLE
+  REFRESH COMPLETE ON DEMAND AS SELECT category FROM event_source;
+SQL
+
+case oracle-materialized-view-invalid-refresh-method syntax-error InvalidQueryShape <<SQL
+CREATE MATERIALIZED VIEW event_summary REFRESH COMPLETE ON STATEMENT AS SELECT id FROM event_source;
+SQL

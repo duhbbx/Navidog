@@ -799,6 +799,49 @@ int main() {
     }
 
     {
+      constexpr auto oracle = Dialect::Oracle;
+      ConversionOptions options;
+      options.language.oracleMajor = 23;
+      options.language.oracleReleaseUpdate = 26;
+      const std::string views =
+          "CREATE OR REPLACE FORCE EDITIONABLE EDITIONING VIEW app.e AS SELECT id FROM app.events WITH READ ONLY; "
+          "ALTER VIEW app.e READ WRITE; "
+          "CREATE VIEW app.c BEQUEATH CURRENT_USER AS SELECT id FROM app.events WITH CHECK OPTION CONSTRAINT c_rule; "
+          "CREATE MATERIALIZED VIEW app.r BUILD DEFERRED REFRESH COMPLETE ON DEMAND "
+          "DISABLE QUERY REWRITE AS SELECT id FROM app.events; "
+          "ALTER MATERIALIZED VIEW app.r REFRESH COMPLETE ON COMMIT ENABLE QUERY REWRITE; "
+          "DROP MATERIALIZED VIEW IF EXISTS app.r PRESERVE TABLE;";
+      const auto converted = convertSql(oracle, oracle, views, options);
+      require(converted.ok() && converted.sql.find("FORCE EDITIONABLE EDITIONING VIEW") != std::string::npos &&
+                  converted.sql.find("WITH CHECK OPTION CONSTRAINT \"C_RULE\"") != std::string::npos &&
+                  converted.sql.find("BUILD DEFERRED REFRESH COMPLETE ON DEMAND") != std::string::npos &&
+                  converted.sql.find("PRESERVE TABLE") != std::string::npos &&
+                  checkSqlScript(oracle, converted.sql, options.language).ok(),
+              "Oracle view clauses were lost during regeneration");
+      const auto formatted = formatSql(oracle, views, {});
+      require(formatted.ok() && checkSqlScript(oracle, formatted.sql, options.language).ok(),
+              "Oracle view formatting produced invalid SQL");
+      const auto forced = compile(oracle, "CREATE TABLE event_source (id NUMBER); "
+                                          "CREATE FORCE VIEW events AS SELECT other_id FROM event_source;");
+      require(forced->ok() && forced->model.queries.at(forced->model.roots.back() - 1).ddl->oracleView &&
+                  dumpModel(*forced).find("deferredDiagnostics") != std::string::npos,
+              "Oracle FORCE should retain unresolved bindings as deferred diagnostics");
+      const std::string lifecycle = "CREATE TABLE event_source (id NUMBER); "
+                                    "CREATE EDITIONING VIEW events AS SELECT id FROM event_source; ";
+      require(!checkSqlScript(oracle, lifecycle + "CREATE OR REPLACE VIEW events AS SELECT id FROM event_source;").ok(),
+              "conventional view incorrectly replaced an editioning view");
+      require(!checkSqlScript(oracle, lifecycle + "ALTER VIEW events READ ONLY; UPDATE events SET id = 7;").ok(),
+              "script accepted a write against a read-only editioning view");
+      require(checkSqlScript(oracle, lifecycle + "ALTER VIEW events READ ONLY; "
+                                                 "ALTER VIEW events READ WRITE; UPDATE events SET id = 7;").ok(),
+              "script did not restore write access after ALTER VIEW READ WRITE");
+      require(!checkSqlScript(oracle, "ALTER MATERIALIZED VIEW IF EXISTS app.events COMPILE;", options.language).ok(),
+              "Oracle 23.26 accepted a guarded ALTER MATERIALIZED VIEW");
+      bad(oracle, Dialect::PostgreSQL, "CREATE VIEW events AS SELECT id FROM event_source WITH READ ONLY;");
+      bad(oracle, Dialect::PostgreSQL, "CREATE MATERIALIZED VIEW events BUILD DEFERRED AS SELECT id FROM event_source;");
+    }
+
+    {
       constexpr auto mssql = Dialect::SQLServer;
       const std::string declaration = "DECLARE @start INT = 2, @amount DECIMAL(8,2), @word NVARCHAR(20) = N'起点'; ";
       const auto script = declaration + "DECLARE @next AS INT = @start + 1; "

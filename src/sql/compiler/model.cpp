@@ -10,6 +10,7 @@
 #include "oracle_index.hpp"
 #include "oracle_partition.hpp"
 #include "oracle_privileges.hpp"
+#include "oracle_view.hpp"
 #include "postgres_explain.hpp"
 #include "postgres_extension.hpp"
 #include "postgres_maintenance.hpp"
@@ -2634,9 +2635,19 @@ public:
             (s.ddl->object == ObjectKind::Table || s.ddl->object == ObjectKind::MaterializedView)));
       if (m.mysqlExplain && m.mysqlExplain->schema)
         names.database = names.schema = *m.mysqlExplain->schema;
+      const bool oracleViewSource = c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None &&
+          m.ddl && (m.ddl->object == ObjectKind::View || m.ddl->object == ObjectKind::MaterializedView);
+      const auto originalSchema = names.schema;
+      if (oracleViewSource && m.ddl->name.size() == 2) names.schema = m.ddl->name.front();
+      const auto sourceDiagnostics = c.diagnostics.size();
       m.source = run(c.ast.query(s.source), ctes, outer, nullptr,
                      s.h2Explain || s.postgresExplain || s.mysqlExplain || s.tiDbExplain || createAs || prepared,
                      oracleSequenceSource);
+      if (oracleViewSource) {
+        names.schema = originalSchema;
+        retainOracleViewBindingDiagnostics(c, *m.ddl, sourceDiagnostics);
+        validateOracleViewSource(c, *m.ddl, c.model.queries.at(m.source - 1));
+      }
       if (m.mysqlExplain && m.mysqlExplain->schema) {
         names.database = m.context.database;
         names.schema = m.context.schema;
@@ -3407,6 +3418,8 @@ public:
     auto id = m.id;
     if (c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None)
       validateOracleSequenceUse(m, loweringDepth == 1 || oracleSequenceProjection);
+    if (c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None)
+      validateOracleViewWrite(c, m);
     inferModelTypes(m, c.dialect);
     if (m.ddl && m.ddl->object == ObjectKind::Index && c.dialect == Dialect::Oracle)
       validateOracleIndex(c, m);

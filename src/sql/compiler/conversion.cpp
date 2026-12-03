@@ -2764,6 +2764,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         if ((q.kind == StatementKind::Alter && d.object == ObjectKind::View && q.source) ||
             d.sqlServerCreateOrAlter || !d.sqlServerViewAttributes.empty())
           issue(errors, q.origin, "view replacement and attributes require an explicit target deployment policy");
+        if (d.oracleView)
+          issue(errors, d.oracleView->origin, "Oracle view definition or maintenance requires an explicit target deployment policy");
         if (d.object == ObjectKind::TableGroup)
           issue(errors, q.origin, "OceanBase TABLEGROUP requires an explicit target mapping");
         for (const auto &option : d.distribution)

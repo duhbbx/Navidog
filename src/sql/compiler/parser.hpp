@@ -589,6 +589,11 @@ private:
   PgPartitionBounds postgresPartitionBounds();
   bool postgresTableControl(const DdlSyntax &, BasicAlterAction<NamePart, QualifiedName> &);
   void mysqlViewHeader(DdlSyntax &, bool altering = false);
+  void oracleViewHeader(DdlSyntax &);
+  void oracleViewDefinition(Statement &, DdlSyntax &);
+  void oracleAlterView(DdlSyntax &);
+  void oracleMaterializedOptions(OracleViewSyntax &, bool altering);
+  void offerOracleViewKeywords(std::initializer_list<std::string_view>);
   void viewDefinition(Statement &, DdlSyntax &);
   void sqlServerAlterIndex(DdlSyntax &);
   void dropDdl(DdlSyntax &);
