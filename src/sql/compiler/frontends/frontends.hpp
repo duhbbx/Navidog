@@ -173,7 +173,6 @@ public:
   explicit MariaDBParser(Compilation &);
 private:
   DmlGrammar dmlGrammar() const override;
-  void lockingRead(SelectStatement &) override;
   int precedence(std::string_view op) const override;
 };
 class OceanBaseParser final : public MySQLParser {
@@ -181,7 +180,6 @@ public:
   explicit OceanBaseParser(Compilation &);
 
 private:
-  void lockingRead(SelectStatement &) override;
   DdlGrammar ddlGrammar() const override;
   Statement inspectionStatement() override;
 };
@@ -190,7 +188,6 @@ public:
   using MySQLParser::MySQLParser;
 
 private:
-  void lockingRead(SelectStatement &) override;
   bool nameToken() const override;
   void validateColumnType(const BasicTypeSpec<QualifiedName> &) override;
   DdlGrammar ddlGrammar() const override;

@@ -7560,6 +7560,19 @@ void formattingConfiguration() {
   }
 }
 } // namespace
+void mysqlVersionedRowLocks() {
+  const auto dialect = Dialect::MySQL;
+  LanguageOptions language;
+  language.mySqlVersion = parseMySqlVersion("5.7.44");
+  success(*compile(dialect, "SELECT id FROM jobs FOR UPDATE;", language));
+  success(*compile(dialect, "SELECT id FROM jobs LOCK IN SHARE MODE;", language));
+  for (const auto *clause : {"FOR SHARE", "FOR UPDATE OF jobs", "FOR UPDATE NOWAIT", "FOR UPDATE SKIP LOCKED"})
+    CHECK(has(*compile(dialect, std::string("SELECT id FROM jobs ") + clause, language),
+              DiagnosticCode::UnsupportedVersion));
+  language.mySqlVersion = parseMySqlVersion("8.0.1");
+  success(*compile(dialect, "SELECT id FROM jobs FOR SHARE OF jobs NOWAIT;", language));
+}
+
 void oceanBaseTableGroupContext() {
   for (const auto dialect : {Dialect::OceanBase, Dialect::Oracle}) {
     LanguageOptions language;
@@ -7652,6 +7665,7 @@ int main() {
       {"SQLite join precedence, CROSS order, and USING columns follow native semantics", sqliteNativeJoinPrecedence},
       {"MariaDB, TiDB and OceanBase locking read round trips", mysqlCompatibleLockingReads},
       {"OceanBase table groups track case, versions and script declarations", oceanBaseTableGroupContext},
+      {"MySQL row-lock clauses follow the exact server version", mysqlVersionedRowLocks},
       {"PostgreSQL DISTINCT ON keys, alias binding and generation", postgresDistinctOn},
       {"PostgreSQL RETURNING row aliases retain types, nullability, and whole rows", postgresReturningRows},
       {"PostgreSQL identity overrides and conflict operator classes round-trip", postgresIdentityOverridesAndInference},

@@ -3174,6 +3174,17 @@ END;
       require(!downlevelGroup.ok() && downlevelGroup.sql.empty() &&
                   downlevelGroup.diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
               "target version did not reject SHARDING before OceanBase 4.2");
+      ConversionOptions rowLockVersion;
+      rowLockVersion.language.mySqlVersion = parseMySqlVersion("8.0.1");
+      rowLockVersion.targetLanguage.emplace().mySqlVersion = parseMySqlVersion("5.7.44");
+      const auto oldLock = convertSql(Dialect::MySQL, Dialect::MySQL,
+          "SELECT id FROM jobs FOR UPDATE NOWAIT;", rowLockVersion);
+      require(!oldLock.ok() && oldLock.sql.empty() &&
+                  oldLock.diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
+              "target MySQL version changed locking behavior");
+      const auto legacyLock = convertSql(Dialect::MySQL, Dialect::MySQL,
+          "SELECT id FROM jobs LOCK IN SHARE MODE;", rowLockVersion);
+      require(legacyLock.ok(), "legacy MySQL locking clause should survive downlevel conversion");
       const std::string random = "CREATE TABLE t(id BIGINT PRIMARY KEY CLUSTERED AUTO_RANDOM);";
       require(good(tidb,tidb,random).sql.find("AUTO_RANDOM") != std::string::npos,
               "TiDB ID allocation was discarded");

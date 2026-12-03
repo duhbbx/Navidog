@@ -3,25 +3,6 @@
 
 namespace navidog::sql::compiler {
 OceanBaseParser::OceanBaseParser(Compilation &c) : MySQLParser(c) {}
-void OceanBaseParser::lockingRead(SelectStatement &s) {
-  if (!at("FOR") && !at("LOCK")) return;
-  auto lock = rowLockPrefix(false, false);
-  if (!lock.legacyShare) {
-    if (eat("NOWAIT") || eat("NO_WAIT")) lock.wait = RowLockWait::NoWait;
-    else if (eat("SKIP")) {
-      expect("LOCKED");
-      lock.wait = RowLockWait::SkipLocked;
-    } else if (eat("WAIT")) {
-      if (current().kind != TokenKind::Number)
-        fail("OceanBase WAIT requires an unsigned numeric literal");
-      lock.waitSeconds = take().value;
-    }
-  }
-  if (at("FOR") || at("LOCK") || at("WAIT") || at("NOWAIT") || at("NO_WAIT") || at("SKIP"))
-    fail("unsupported wait option or additional locking clause in OceanBase MySQL mode");
-  lock.origin.end = previous().range.end;
-  s.rowLocks.push_back(std::move(lock));
-}
 
 Parser::DdlGrammar OceanBaseParser::ddlGrammar() const {
   auto grammar = MySQLParser::ddlGrammar();

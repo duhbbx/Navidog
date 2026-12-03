@@ -3099,6 +3099,21 @@ int main() {
              "WAIT", CompletionKind::Keyword);
       expect(complete(Dialect::OceanBase, "SELECT id FROM tasks FOR UPDATE W|"),
              "WAIT", CompletionKind::Keyword);
+      expect(complete(Dialect::OceanBase, "SELECT id FROM tasks FOR UPDATE NO_W|"),
+             "NO_WAIT", CompletionKind::Keyword);
+      check(!find(complete(Dialect::Oracle, "SELECT id FROM tasks FOR UPDATE NO_W|"),
+                  "NO_WAIT", CompletionKind::Keyword), "Oracle offered the OceanBase-only WAIT alias");
+      const auto mySqlLock = [](std::string version, std::string text) {
+        CompletionOptions options;
+        options.language.mySqlVersion = parseMySqlVersion(version);
+        return completeSql(Dialect::MySQL, text, text.size(), nullptr, {}, options);
+      };
+      expect(mySqlLock("5.7.44", "SELECT id FROM tasks FOR U"), "UPDATE", CompletionKind::Keyword);
+      check(!find(mySqlLock("5.7.44", "SELECT id FROM tasks FOR S"), "SHARE", CompletionKind::Keyword),
+            "MySQL 5.7 offered FOR SHARE");
+      check(!find(mySqlLock("5.7.44", "SELECT id FROM tasks FOR UPDATE N"), "NOWAIT", CompletionKind::Keyword),
+            "MySQL 5.7 offered NOWAIT");
+      expect(mySqlLock("8.0.1", "SELECT id FROM tasks FOR UPDATE N"), "NOWAIT", CompletionKind::Keyword);
       expect(complete(Dialect::TiDB, "SELECT id FROM tasks FOR UPDATE W|"),
              "WAIT", CompletionKind::Keyword);
       check(!find(complete(Dialect::TiDB, "SELECT id FROM tasks FOR SHARE W|"),

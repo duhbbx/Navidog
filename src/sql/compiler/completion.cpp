@@ -5616,21 +5616,17 @@ class Completer {
         "FROM", "JOIN", "APPLY", "WHERE", "ON", "GROUP", "HAVING", "ORDER",
         "LIMIT", "OFFSET", "FETCH", "WINDOW", "UNION", "EXCEPT", "INTERSECT",
         "INTO", "FOR", "RETURNING", "QUALIFY", "CONNECT", "START", "USING"};
-    const bool mysqlRowLocks = dialect == Dialect::MySQL &&
-                               options.language.extension == SqlExtension::None;
-    const bool postgresRowLocks = dialect == Dialect::PostgreSQL &&
-                                  options.language.extension == SqlExtension::None;
-    const bool oracleRowLocks = dialect == Dialect::Oracle;
-    const bool oracleExtendedWait = oracleRowLocks &&
+    using Wait = RowLockWaitGrammar;
+    const auto locks = rowLockGrammar(dialect, options.language);
+    const bool postgresRowLocks = locks.keyStrengths;
+    const bool oracleHierarchy = dialect == Dialect::Oracle;
+    const bool locksColumns = locks.targets == RowLockTargets::Columns;
+    const bool oracleExtendedWait =
         featureStatus(dialect, options.language, SqlFeature::OracleExtendedRowLockWait) == FeatureStatus::Available;
-    const bool mariaLocks = dialect == Dialect::MariaDB;
-    const bool oceanBaseLocks = dialect == Dialect::OceanBase;
-    const bool tiDbLocks = dialect == Dialect::TiDB;
-    const bool legacyLocks = mysqlRowLocks || mariaLocks || oceanBaseLocks || tiDbLocks;
-    const bool h2RowLocks = dialect == Dialect::H2;
-    const bool rowLocks = legacyLocks || postgresRowLocks || oracleRowLocks || h2RowLocks;
-    const bool forShare = mysqlRowLocks || postgresRowLocks || tiDbLocks;
-    const bool lockTargets = mysqlRowLocks || postgresRowLocks || oracleRowLocks || tiDbLocks;
+    const bool legacyLocks = locks.legacyShare != Wait::Unavailable;
+    const bool rowLocks = locks.update != Wait::Unavailable;
+    const bool forShare = locks.share != Wait::Unavailable;
+    const bool lockTargets = locks.targets != RowLockTargets::None;
     for (std::size_t i = 1; i <= lastIndex; ++i) {
       const auto token = word(i);
       if (((clauses.count(token) && (token != "APPLY" || dialect == Dialect::SQLServer)) ||
@@ -5664,19 +5660,23 @@ class Completer {
         if (word(i) == first && word(i + 1) == second) return true;
       return false;
     };
-    const bool oracleConnect = oracleRowLocks && hierarchyClauseWritten("CONNECT", "BY");
-    const bool oracleStart = oracleRowLocks && hierarchyClauseWritten("START", "WITH");
+    const bool oracleConnect = oracleHierarchy && hierarchyClauseWritten("CONNECT", "BY");
+    const bool oracleStart = oracleHierarchy && hierarchyClauseWritten("START", "WITH");
     const bool lockTarget = lockTargets && clause == "FOR" &&
         findWord("OF") != terms.end() &&
-        (last == "OF" || isSymbol(end, ",") || (oracleRowLocks && isSymbol(end, ".")));
+        (last == "OF" || isSymbol(end, ",") || (locksColumns && isSymbol(end, ".")));
     if ((quotedPrefix || !qualifier.empty()) && !lockTarget) return false;
     const bool postgresSample = dialect == Dialect::PostgreSQL && extension == SqlExtension::None;
-    const auto lockWaitChoices = [&](bool update) {
-      std::vector<std::string> wait{"NOWAIT", "SKIP LOCKED"};
-      if (oracleRowLocks || h2RowLocks || mariaLocks || oceanBaseLocks || (tiDbLocks && update))
-        wait.push_back("WAIT");
+    const auto lockWaitChoices = [&](Wait mode) {
+      std::vector<std::string> wait;
+      if (mode >= Wait::Immediate) {
+        wait = {"NOWAIT", "SKIP LOCKED"};
+        if (locks.noWaitAlias) wait.push_back("NO_WAIT");
+      }
+      if (mode >= Wait::Integer) wait.push_back("WAIT");
       return wait;
     };
+    const auto forWait = word(head + 1) == "SHARE" ? locks.share : locks.update;
     if (dialect == Dialect::SQLServer && clause == "FOR") {
       const auto format = word(head + 1);
       const auto mode = word(head + 2);
@@ -5715,7 +5715,7 @@ class Completer {
         choices = {"SHARE"};
       } else if (postgresRowLocks && head + 2 == lastIndex && previous == "NO" && last == "KEY") {
         choices = {"UPDATE"};
-      } else if (last == "SKIP") {
+      } else if (last == "SKIP" && forWait >= Wait::Immediate) {
         choices = {"LOCKED"};
       } else if (oracleExtendedWait && last == "WAIT") {
         choices = {"FOREVER"};
@@ -5724,7 +5724,7 @@ class Completer {
         choices = {"SECONDS", "MILLISECONDS", "MICROSECONDS"};
       } else if (lockTarget) {
         expect = Expect::FixedKeywords;
-        if (oracleRowLocks) {
+        if (locksColumns) {
           columns();
           return true;
         }
@@ -5734,7 +5734,7 @@ class Completer {
                (table.query && !table.name.empty()))))
             return;
           add(alias, spelling(alias, quotedPrefix), "relation in this SELECT", CompletionKind::Alias, 145);
-          if (tiDbLocks && !table.name.empty() && table.name.back() != alias)
+          if (dialect == Dialect::TiDB && !table.name.empty() && table.name.back() != alias)
             add(table.name.back(), spelling(table.name.back(), quotedPrefix),
                 "base table in this SELECT", CompletionKind::Table, 140);
         };
@@ -5746,19 +5746,19 @@ class Completer {
             offer(relation.alias, relation.table);
         return true;
       } else if (ident(end) && findWord("OF") != terms.end() &&
-                 findWord("NOWAIT") == terms.end() && findWord("LOCKED") == terms.end() &&
-                 findWord("WAIT") == terms.end()) {
-        choices = lockWaitChoices(word(head + 1) == "UPDATE");
-      } else if (findWord("OF") == terms.end() && (last == "UPDATE" || last == "SHARE")) {
-        choices = lockWaitChoices(last == "UPDATE");
+                 findWord("NOWAIT") == terms.end() && findWord("NO_WAIT") == terms.end() &&
+                 findWord("LOCKED") == terms.end() && findWord("WAIT") == terms.end()) {
+        choices = lockWaitChoices(forWait);
+      } else if (findWord("OF") == terms.end() && (last == "UPDATE" || (last == "SHARE" && forShare))) {
+        choices = lockWaitChoices(forWait);
         if (lockTargets) choices.insert(choices.begin(), "OF");
       }
     } else if (legacyLocks && clause == "LOCK") {
       if (head == lastIndex) choices = {"IN SHARE MODE"};
       else if (last == "IN") choices = {"SHARE MODE"};
       else if (last == "SHARE") choices = {"MODE"};
-      else if (mariaLocks && last == "MODE") choices = lockWaitChoices(false);
-      else if (mariaLocks && last == "SKIP") choices = {"LOCKED"};
+      else if (last == "MODE") choices = lockWaitChoices(locks.legacyShare);
+      else if (locks.legacyShare >= Wait::Immediate && last == "SKIP") choices = {"LOCKED"};
     } else if (namedTable && postgresSample && last == "TABLESAMPLE") {
       choices = {"SYSTEM", "BERNOULLI"};
     } else if (namedTable && extension == SqlExtension::CockroachDb && last == "OF" &&
@@ -5770,7 +5770,7 @@ class Completer {
     } else if (extension == SqlExtension::ClickHouse && clause == "LIMIT" &&
                head + 1 == lastIndex && end.kind == TokenKind::Number) {
       choices = {"BY", "OFFSET"};
-    } else if (oracleRowLocks && (clause == "CONNECT" || clause == "START") && head == lastIndex) {
+    } else if (oracleHierarchy && (clause == "CONNECT" || clause == "START") && head == lastIndex) {
       choices = {clause == "CONNECT" ? "BY" : "WITH"};
     } else if (oracleConnect && clause == "ORDER" && head + 1 == lastIndex && last == "SIBLINGS") {
       choices = {"BY"};
@@ -5821,7 +5821,7 @@ class Completer {
       }
     }
     bool finishedPredicate = false;
-    const bool hierarchyPredicate = oracleRowLocks && (clause == "CONNECT" || clause == "START");
+    const bool hierarchyPredicate = oracleHierarchy && (clause == "CONNECT" || clause == "START");
     if (clause == "WHERE" || clause == "HAVING" || clause == "ON" || hierarchyPredicate) {
       static const std::set<std::string_view> signs{"=", "!=", "<>", "<", ">", "<=", ">=", "<=>"};
       bool pendingBetween = false;
@@ -5848,7 +5848,7 @@ class Completer {
         choices.push_back("ORDER BY");
       }
     }
-    if (oracleRowLocks && !joinModifier && (from || clause == "USING" ||
+    if (oracleHierarchy && !joinModifier && (from || clause == "USING" ||
         ((clause == "WHERE" || clause == "ON" || hierarchyPredicate) && finishedPredicate))) {
       if (!oracleStart) choices.push_back("START WITH");
       if (!oracleConnect) choices.push_back("CONNECT BY");
@@ -5895,7 +5895,7 @@ class Completer {
       choices.insert(choices.end(), {"OFFSET", "FETCH FIRST"});
     if (rowLocks && !joinModifier &&
         (clause == "FROM" || clause == "USING" || clause == "LIMIT" ||
-         ((postgresRowLocks || h2RowLocks) && (clause == "OFFSET" || clause == "FETCH")) ||
+         ((postgresRowLocks || dialect == Dialect::H2) && (clause == "OFFSET" || clause == "FETCH")) ||
          (clause == "WHERE" && finishedPredicate) ||
          (clause == "ORDER" && word(head + 1) == "BY"))) {
       choices.push_back("FOR UPDATE");

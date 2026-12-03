@@ -54,10 +54,24 @@ enum class SqlFeature {
   PostgresSetGenerationExpression,
   PostgresDropGenerationExpression,
   PostgresTemporalConstraints,
+  MySqlEnhancedRowLocks,
   Count
 };
 
 enum class FeatureStatus { Unavailable, RequiresNewerVersion, Available };
+
+enum class RowLockTargets { None, Relations, Columns };
+enum class RowLockWaitGrammar { Unavailable, Plain, Immediate, Integer, Numeric, NumericWithPlus };
+struct RowLockGrammar {
+  RowLockTargets targets = RowLockTargets::None;
+  RowLockWaitGrammar update = RowLockWaitGrammar::Unavailable;
+  RowLockWaitGrammar share = RowLockWaitGrammar::Unavailable;
+  RowLockWaitGrammar legacyShare = RowLockWaitGrammar::Unavailable;
+  bool keyStrengths = false;
+  bool noWaitAlias = false;
+  bool multiple = false;
+};
+RowLockGrammar rowLockGrammar(Dialect, const LanguageOptions &);
 bool intersectBindsTighter(Dialect);
 bool supportsSetAll(DialectProfile, SetKind);
 bool supportsExplicitSetDistinct(DialectProfile, SetKind);

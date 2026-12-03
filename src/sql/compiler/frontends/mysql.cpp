@@ -1,4 +1,5 @@
 #include "frontends.hpp"
+#include "navidog/sql/compiler/dialect_features.hpp"
 #include "../mysql_variables.hpp"
 namespace navidog::sql::compiler {
 namespace {
@@ -316,28 +317,52 @@ RowLockSyntax MySQLParser::rowLockPrefix(bool forShare, bool tableTargets) {
   return lock;
 }
 void MySQLParser::lockingRead(SelectStatement &s) {
-  if (context_.dialect != Dialect::MySQL || context_.options.extension != SqlExtension::None)
-    return;
-  while (at("FOR") || at("LOCK")) {
-    if (s.setOperation)
+  using Wait = RowLockWaitGrammar;
+  const auto grammar = rowLockGrammar(context_.dialect, context_.options);
+  if (grammar.update == Wait::Unavailable || (!at("FOR") && !at("LOCK"))) return;
+  const bool nativeMySql = context_.dialect == Dialect::MySQL;
+  const bool oldMySql = nativeMySql && grammar.share == Wait::Unavailable;
+  const auto requireEnhancedLock = [&] {
+    fail("FOR SHARE, OF, NOWAIT and SKIP LOCKED require MySQL 8.0.1 or later",
+         DiagnosticCode::UnsupportedVersion);
+  };
+  do {
+    if (nativeMySql && s.setOperation)
       fail("MySQL requires parentheses around a SELECT with row locks in a set operation");
-    if (s.valuesQuery)
+    if (nativeMySql && s.valuesQuery)
       fail("MySQL row locking requires SELECT");
-    auto clause = rowLockPrefix(true, true);
-    if (!clause.legacyShare) {
-      if (eat("NOWAIT")) clause.wait = RowLockWait::NoWait;
-      else if (eat("SKIP")) {
+    if (oldMySql && at("FOR") && at("SHARE", 1)) requireEnhancedLock();
+    if (oldMySql && at("FOR") && at("UPDATE", 1) && at("OF", 2)) requireEnhancedLock();
+    auto lock = rowLockPrefix(grammar.share != Wait::Unavailable,
+                              grammar.targets == RowLockTargets::Relations);
+    const auto wait = lock.legacyShare ? grammar.legacyShare :
+                      lock.strength == RowLockStrength::Share ? grammar.share : grammar.update;
+    if (oldMySql && !lock.legacyShare && (at("NOWAIT") || at("SKIP"))) requireEnhancedLock();
+    if (wait >= Wait::Immediate) {
+      if (eat("NOWAIT") || (grammar.noWaitAlias && eat("NO_WAIT"))) {
+        lock.wait = RowLockWait::NoWait;
+      } else if (eat("SKIP")) {
         expect("LOCKED");
-        clause.wait = RowLockWait::SkipLocked;
+        lock.wait = RowLockWait::SkipLocked;
+      } else if (wait >= Wait::Integer && eat("WAIT")) {
+        if (wait == Wait::Integer) {
+          lock.waitSeconds = std::to_string(ddlUnsignedInteger());
+        } else {
+          if (wait == Wait::NumericWithPlus) eat("+");
+          if (current().kind != TokenKind::Number)
+            fail("WAIT requires an unsigned numeric literal");
+          lock.waitSeconds = take().value;
+        }
       }
-      if (at("NOWAIT") || at("SKIP"))
-        fail("use only one wait option for a MySQL locking clause");
     }
-    clause.origin.end = previous().range.end;
-    if (!s.rowLocks.empty() && (clause.targets.empty() || s.rowLocks.front().targets.empty()))
+    if ((!grammar.multiple && (at("FOR") || at("LOCK"))) ||
+        at("WAIT") || at("NOWAIT") || at("SKIP") || (grammar.noWaitAlias && at("NO_WAIT")))
+      fail("unsupported wait option or additional locking clause");
+    lock.origin.end = previous().range.end;
+    if (!s.rowLocks.empty() && (lock.targets.empty() || s.rowLocks.front().targets.empty()))
       fail("a MySQL lock without OF cannot be combined with another locking clause");
-    s.rowLocks.push_back(std::move(clause));
-  }
+    s.rowLocks.push_back(std::move(lock));
+  } while (at("FOR") || at("LOCK"));
 }
 Statement MySQLParser::triggerStatement() {
   Statement result;

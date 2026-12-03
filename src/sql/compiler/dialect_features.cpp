@@ -87,6 +87,7 @@ constexpr auto featureTable = [] {
     {F::MySqlExpressionIndex, mysqlVersion<8, 0, 13>},
     {F::MySqlIndexVisibility, mysqlVersion<8, 0>},
     {F::MySqlIntersectExcept, mysqlVersion<8, 0, 31>},
+    {F::MySqlEnhancedRowLocks, mysqlVersion<8, 0, 1>},
     {F::BoundedRecursiveUnion, mysqlVersion<8, 0, 19>},
     {F::WindowNullTreatment, mysqlVersion<8, 0>},
     {F::WindowValuePosition, mysqlVersion<8, 0>},
@@ -178,6 +179,33 @@ VersionRequirement featureVersion(DialectProfile profile, SqlFeature feature) {
 }
 
 } // namespace
+
+RowLockGrammar rowLockGrammar(Dialect dialect, const LanguageOptions &options) {
+  using Targets = RowLockTargets;
+  using Wait = RowLockWaitGrammar;
+  if (dialect == Dialect::Oracle &&
+      (options.extension == SqlExtension::None || options.extension == SqlExtension::OceanBaseOracle))
+    return {Targets::Columns, Wait::Integer};
+  if (options.extension != SqlExtension::None) return {};
+  switch (dialect) {
+  case Dialect::MySQL:
+    if (featureStatus(dialect, options, SqlFeature::MySqlEnhancedRowLocks) == FeatureStatus::Available)
+      return {Targets::Relations, Wait::Immediate, Wait::Immediate, Wait::Plain, false, false, true};
+    return {Targets::None, Wait::Plain, Wait::Unavailable, Wait::Plain};
+  case Dialect::MariaDB:
+    return {Targets::None, Wait::NumericWithPlus, Wait::Unavailable, Wait::NumericWithPlus};
+  case Dialect::OceanBase:
+    return {Targets::None, Wait::Numeric, Wait::Unavailable, Wait::Plain, false, true};
+  case Dialect::TiDB:
+    return {Targets::Relations, Wait::Integer, Wait::Immediate, Wait::Plain};
+  case Dialect::PostgreSQL:
+    return {Targets::Relations, Wait::Immediate, Wait::Immediate, Wait::Unavailable, true, false, true};
+  case Dialect::H2:
+    return {Targets::None, Wait::Numeric};
+  default:
+    return {};
+  }
+}
 
 bool intersectBindsTighter(Dialect dialect) {
   return dialect != Dialect::Oracle && dialect != Dialect::OceanBase && dialect != Dialect::SQLite;

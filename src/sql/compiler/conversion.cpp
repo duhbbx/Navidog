@@ -1470,7 +1470,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       }
     }
     for (auto &lock : q.rowLocks) {
-      if (target != source)
+      if (target != source || model.sourceExtension != targetLanguage.extension)
         issue(errors, lock.origin, "target has no proven equivalent for the source row locking semantics");
       else if (source == Dialect::MySQL)
         for (auto &name : lock.targets) mappedName(name, lock.origin);
