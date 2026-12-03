@@ -118,7 +118,7 @@ enum class NameCompletionKind {
   SqlServerAlterIndexName, SqlServerAlterIndexRelation, SqlServerStatisticsName, SqlServerDropStatisticsName,
   MySqlAlterIndexName, MySqlIndexColumn, PostgresTableIndexName, PostgresTableTriggerName,
   OracleSynonym, OracleSynonymTarget, MySqlAccount, OracleIndexName, OracleDatabaseLink, PostgresForeignWrapper, PostgresForeignServer,
-  PostgresEventTrigger, PostgresEventTriggerFunction, OceanBaseTableGroup
+  PostgresEventTrigger, PostgresEventTriggerFunction, OceanBaseTableGroup, TypeObject
 };
 struct CallArgumentSite {
   std::vector<std::string> routine;
@@ -590,6 +590,7 @@ private:
   void duckDbCreateMacro(Statement &, DdlSyntax &);
   void duckDbDropMacro(DdlSyntax &);
   ObjectKind objectKind();
+  void postgresCreateType(DdlSyntax &);
   BasicColumnSpec<NamePart, QualifiedName>
   columnSpec(bool allowMissingType = false, bool postgresForeign = false);
   ColumnVisibility columnVisibility();

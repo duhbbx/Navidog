@@ -1002,6 +1002,22 @@ public:
       out.kind = e.kind;
       out.interval=e.interval;
       if (e.castType) out.castType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(lowerTypeSpec(c,*e.castType));
+      if (catalog && out.kind == ExprKind::Cast && out.castType && !out.castType->arrayDimensions &&
+          hasFeatureGrammar(c.model.sourceProfile(), SqlFeature::PostgresUserTypes)) {
+        const auto resolved = resolveDeclaredType(*out.castType, c.model.sourceProfile(), TypeUse::Cast);
+        if (!resolved.type.opaqueName.empty())
+          if (const auto object = catalog->findPostgresType(names, resolved.type.opaqueName);
+              object && object->postgresType) {
+              out.postgresCompositeResult = object->postgresType->composite;
+              const auto &input = c.ast.expression(e.operands.front());
+              if (object->postgresType->enumeration && input.kind == ExprKind::String &&
+                  !object->postgresType->enumValues.count(input.value))
+                c.report(DiagnosticCode::InvalidQueryShape, input.range, "value is not a label of " + object->name);
+              if (out.postgresCompositeResult && input.kind == ExprKind::Row &&
+                  input.operands.size() != out.postgresCompositeResult->columns.size())
+                c.report(DiagnosticCode::InvalidQueryShape, input.range, "row width does not match composite type " + object->name);
+          }
+      }
       out.origin = e.range;
       out.value = e.value;
       out.openGaussIncomingValue = e.openGaussIncomingValue;
@@ -2010,6 +2026,20 @@ public:
       if (s.ddl->postgresNamespace && !s.ddl->postgresNamespace->elements.empty())
         lowerPostgresSchemaElements(*s.ddl->postgresNamespace, *m.ddl);
       const auto &ddl = *m.ddl;
+      if (ddl.object == ObjectKind::Type) {
+        std::set<std::string> names;
+        for (const auto &attribute : ddl.definitions) {
+          checkStop(c);
+          if (!names.insert(attribute.name).second)
+            c.report(DiagnosticCode::DuplicateAlias, attribute.origin, "duplicate composite attribute: " + attribute.name);
+        }
+        if (ddl.postgresEnumLabels)
+          for (const auto &label : *ddl.postgresEnumLabels) {
+            checkStop(c);
+            if (!names.insert(label.value).second)
+              c.report(DiagnosticCode::InvalidQueryShape, label.origin, "duplicate ENUM label: " + label.value);
+          }
+      }
       if (catalog && catalog->current() && ddl.object == ObjectKind::View && s.source &&
           (s.kind == StatementKind::Alter || ddl.sqlServerCreateOrAlter)) {
         const auto &spelling = s.ddl->name;
@@ -6765,7 +6795,9 @@ private:
         if (name.empty())
           result.complete = false;
         const auto sqlType = e.sqlType ? std::make_shared<const SqlType>(c.model.types.get(e.sqlType)) : nullptr;
-        result.columns.push_back({std::move(name), e.type, sqlType});
+        const auto typedCategory = sqlType ? valueCategory(*sqlType) : ValueType::Unknown;
+        result.columns.push_back({std::move(name),
+            typedCategory == ValueType::Unknown ? e.type : typedCategory, sqlType});
       }
     }
     if (lastExcludedStar.end && result.arityKnown && result.columns.empty())
@@ -7494,6 +7526,24 @@ private:
           !(postgresGeneration && m.ddl && !postgresGenerationSystemColumn(*m.ddl, e).empty()) &&
           (e.kind == ExprKind::Name || e.kind == ExprKind::Star))
         bindName(m, e, visible, outer, shape);
+      if (catalog && e.binding && hasFeatureGrammar(c.model.sourceProfile(), SqlFeature::PostgresUserTypes)) {
+        const auto &binding = *e.binding;
+        const ModelSelect *owner = &m;
+        if (binding.scope != m.id) {
+          const auto frame = std::find_if(outer.rbegin(), outer.rend(), [&](const auto &entry) {
+            return entry.query->id == binding.scope;
+          });
+          owner = frame == outer.rend() ? nullptr : frame->query;
+        }
+        if (owner) {
+          const auto &table = owner->tables.at(binding.table).definition;
+          const auto *type = table && binding.column < table->columns.size()
+              ? table->columns[binding.column].sqlType.get() : nullptr;
+          if (type && !type->arrayDimensions && !type->opaqueName.empty())
+            if (const auto object = catalog->findPostgresType(names, type->opaqueName); object && object->postgresType)
+              e.postgresCompositeResult = object->postgresType->composite;
+        }
+      }
     }
   }
 };

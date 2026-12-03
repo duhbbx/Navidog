@@ -166,6 +166,8 @@ const char *objectKindName(ObjectKind k) {
     return "ROUTINE";
   case ObjectKind::Macro:
     return "MACRO";
+  case ObjectKind::Type:
+    return "TYPE";
   }
   return "UNKNOWN";
 }

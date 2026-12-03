@@ -78,6 +78,7 @@ enum class SqlFeature {
   YugabyteExplainPlanIds,
   PostgresRowLocks,
   PostgresCompositeFields,
+  PostgresUserTypes,
   Count
 };
 

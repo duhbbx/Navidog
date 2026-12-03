@@ -7372,6 +7372,43 @@ void postgresCompositeFields() {
   success(*cte);
   CHECK(cte->queryOutput && cte->queryOutput->columns[0].sqlType && cte->queryOutput->columns[0].sqlType->bits == 64);
 }
+void postgresDeclaredTypeContext() {
+  constexpr auto pg = Dialect::PostgreSQL;
+  LanguageOptions language;
+  language.describeQueryOutput = true;
+  const NameResolutionContext names{"app", "public", pg};
+  ScriptContext script(pg, nullptr, names);
+  const auto advance = [&](const std::string &sql) {
+    const auto compiled = compile(pg, sql, language, &script, names);
+    success(*compiled);
+    for (const auto root : compiled->model.roots)
+      CHECK(!script.observe(compiled->model, root));
+  };
+  advance("CREATE TYPE public.state AS ENUM ('New', 'Done', 'can''t')");
+  advance("CREATE TYPE public.address AS (code BIGINT, city TEXT COLLATE \"C\")");
+  const auto parsed = compile(pg, "SELECT (ROW(7, 'Shanghai')::address).code AS code, 'can''t'::state AS label",
+                              language, &script, names);
+  success(*parsed);
+  CHECK(parsed->queryOutput && parsed->queryOutput->columns.front().sqlType &&
+        parsed->queryOutput->columns.front().sqlType->bits == 64);
+  CHECK(has(*compile(pg, "SELECT 'wrong'::state", language, &script, names), DiagnosticCode::InvalidQueryShape));
+  advance("CREATE TABLE person (id INTEGER, home address)");
+  const auto fromTable = compile(pg, "SELECT (p.home).city FROM person p", language, &script, names);
+  success(*fromTable);
+  CHECK(fromTable->queryOutput && fromTable->queryOutput->columns.front().type == ValueType::String);
+  CHECK(has(*compile(pg, "SELECT (p.home).unknown_field FROM person p", language, &script, names),
+            DiagnosticCode::UnknownColumn));
+  advance("BEGIN; SAVEPOINT type_change");
+  advance("DROP TYPE public.state");
+  CHECK(!script.findPostgresType(names, {"state"}));
+  advance("ROLLBACK TO SAVEPOINT type_change; COMMIT");
+  CHECK(script.findPostgresType(names, {"state"}).has_value());
+  const auto conversion = convertSql(pg, pg, "CREATE TYPE address AS (code BIGINT, city TEXT COLLATE \"C\");"
+                                       "CREATE TYPE state AS ENUM ('can''t'); DROP TYPE IF EXISTS address, state RESTRICT;");
+  CHECK(conversion.ok());
+  CHECK(conversion.sql.find("'can''t'") != std::string::npos);
+  CHECK(!convertSql(pg, Dialect::MySQL, "CREATE TYPE address AS (code bigint)").ok());
+}
 void yugabyteTableLayout() {
   using Order = YugabyteIndexOrder;
   constexpr auto dialect = Dialect::PostgreSQL;
@@ -8405,6 +8442,7 @@ int main() {
       {"YugabyteDB row locks retain alias and conflict policies", yugabyteRowLockProfiles},
       {"YugabyteDB builtin output descriptors follow the selected server release", yugabyteBuiltinRowTypes},
       {"PostgreSQL composite field selection preserves column and record scope", postgresCompositeFields},
+      {"PostgreSQL user types participate in field analysis, enum checks and savepoint scope", postgresDeclaredTypeContext},
       {"H2 range and unnest row sources retain native column types and scope", h2RowFunctions},
       {"H2 typed tables expose declared column types", h2TypedTableSources},
       {"Doris wildcard replacements retain new output types and names", dorisWildcardReplacement},

@@ -1617,6 +1617,19 @@ FormatResult runFormat(Dialect dialect, std::string source,
             for (auto token = tokenAt(option.origin.begin);
                  token != tokens.end() && token->range.begin < option.origin.end; ++token)
               token->contextualKeyword |= token->kind == TokenKind::Word && !token->identifier;
+        if (statement.ddl && statement.ddl->object == ObjectKind::Type) {
+          const auto &name = statement.ddl->name;
+          if (!name.empty())
+            for (auto token = tokenAt(statement.range.begin);
+                 token != tokens.end() && token->range.begin < name.front().range.begin; ++token)
+              if (token->is("TYPE")) token->contextualKeyword = true;
+          if (statement.ddl->postgresEnumLabels && !name.empty())
+            for (auto token = tokenAt(name.back().range.end);
+                 token != tokens.end() && token->range.begin < statement.range.end; ++token) {
+              if (token->is("ENUM")) token->contextualKeyword = true;
+              if (token->symbol("(")) break;
+            }
+        }
         if (statement.ddl && hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::InvisibleColumns)) {
           const auto markVisibility = [&](const std::optional<ColumnVisibility> &visibility) {
             if (!visibility) return;

@@ -142,6 +142,12 @@ int main() {
       expect(explain("SELECT (t).x| FROM (SELECT 5 AS x) AS t"), "x", CompletionKind::Column);
       expect(explain("SELECT (yb_table_properties('items'::regclass)).* ORDER BY num_t|"),
              "num_tablets", CompletionKind::Alias);
+      expect(explain("CREATE TY|"), "TYPE", CompletionKind::Keyword);
+      expect(explain("CREATE TYPE account_status AS EN|"), "ENUM", CompletionKind::Keyword);
+      expect(explain("CREATE TYPE account_address AS (city text); DROP TYPE account_a|"),
+             "account_address", CompletionKind::Type);
+      expect(explain("CREATE TYPE account_address AS (city text); "
+                     "SELECT (ROW('Shanghai')::account_address).ci|"), "city", CompletionKind::Column);
       options.language.nativeProductVersion = parseEngineVersion("2.20.0.0");
       check(!find(explain("SELECT s.uni| FROM yb_servers() AS s"), "universe_uuid", CompletionKind::Column),
             "YugabyteDB system-function completion used the wrong native release");

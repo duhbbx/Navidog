@@ -4949,7 +4949,12 @@ class Completer {
           w=="CONCURRENTLY" || w=="MATERIALIZED" || w=="ON" || w=="PUBLIC" || w=="GLOBAL" || w=="UNLOGGED")continue;
       break;
     }
-    if(at>=before.size())return false;
+    if (at >= before.size()) {
+      if ((create || first == "DROP") && qualifier.empty() && !quotedPrefix &&
+          hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::PostgresUserTypes))
+        add("TYPE", "TYPE ", "user-defined type", CompletionKind::Keyword, 135);
+      return false;
+    }
     const auto object=word(at);
     static const std::map<std::string,CatalogObjectKind> kinds={
       {"TABLE",CatalogObjectKind::Table},{"VIEW",CatalogObjectKind::View},{"INDEX",CatalogObjectKind::Index},
@@ -8050,6 +8055,10 @@ class Completer {
       return;
     case NameCompletionKind::Sequence:
       objectKind = CatalogObjectKind::Sequence;
+      expect = Expect::CatalogObject;
+      return;
+    case NameCompletionKind::TypeObject:
+      objectKind = CatalogObjectKind::Type;
       expect = Expect::CatalogObject;
       return;
     case NameCompletionKind::MaterializedView:

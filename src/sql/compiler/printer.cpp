@@ -4448,7 +4448,8 @@ public:
           (q.kind == StatementKind::Select || q.kind == StatementKind::Transaction ||
            q.cockroachUpsert || q.cockroachReturningNothing || q.cockroachExplain);
       const bool yugabyteStatement = targetExtension == SqlExtension::YugabyteDb &&
-          (q.postgresExplain || q.kind == StatementKind::Select);
+          (q.postgresExplain || q.kind == StatementKind::Select ||
+           (q.ddl && q.ddl->object == ObjectKind::Type));
       if (program.sourceDialect != dialect || program.sourceExtension != targetExtension ||
           (!tableGroup && !macro && !openGaussQuery && !openGaussDatabase && !cockroachStatement && !yugabyteStatement))
         fail("the target compatibility profile has no verified emitter for this statement");
@@ -8254,6 +8255,10 @@ void Printer::ddl(const ModelStatement &q) {
     if (d.object == ObjectKind::TableGroup &&
         !hasFeatureGrammar({dialect, targetExtension}, SqlFeature::OceanBaseTableGroup))
       fail("target does not support OceanBase TABLEGROUP");
+    if (d.object == ObjectKind::Type &&
+        (!hasFeatureGrammar({dialect, targetExtension}, SqlFeature::PostgresUserTypes) ||
+         program.sourceDialect != dialect || program.sourceExtension != targetExtension))
+      fail("user-defined types require a source-compatible target");
     if (d.postgresForeignTable) {
       if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None ||
           d.object != ObjectKind::Table)
@@ -8628,6 +8633,24 @@ void Printer::ddl(const ModelStatement &q) {
     }
     case ObjectKind::Sequence:
       sequence(q, d);
+      break;
+    case ObjectKind::Type:
+      if (d.postgresEnumLabels) {
+        put(" AS ENUM (");
+        separated(*d.postgresEnumLabels, [&](const auto &label) { literal(label.value); });
+      } else {
+        put(" AS (");
+        separated(d.definitions, [&](const auto &field) {
+          identifier(field.name);
+          put(" ");
+          type(field.type);
+          if (!field.collation.empty()) {
+            put(" COLLATE ");
+            name(field.collation);
+          }
+        });
+      }
+      put(")");
       break;
     case ObjectKind::TableGroup:
     case ObjectKind::Schema:

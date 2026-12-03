@@ -2977,6 +2977,9 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           (source != target || model.sourceExtension != targetLanguage.extension ||
            !hasFeatureGrammar({target, targetLanguage.extension}, SqlFeature::OceanBaseTableGroup)))
         issue(errors, q.origin, "OceanBase TABLEGROUP requires a matching target mode");
+      if (d.object == ObjectKind::Type &&
+          (source != target || model.sourceExtension != targetLanguage.extension))
+        issue(errors, q.origin, "user-defined types require an explicit mapping for the target product");
       for (const auto &option : d.distribution)
         if (option.kind == DistributionOptionKind::Sharding &&
             featureStatus(target, targetLanguage, SqlFeature::OceanBaseTableGroupSharding) ==

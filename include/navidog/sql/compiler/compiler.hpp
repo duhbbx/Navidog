@@ -10,6 +10,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <variant>
 #include <vector>
 
@@ -1706,7 +1707,7 @@ struct Relation {
 };
 enum class ObjectKind {
   Table, View, Index, Schema, Database, Sequence, MaterializedView, TableGroup,
-  LoadableFunction, Column, Function, Procedure, Routine, Macro
+  LoadableFunction, Column, Function, Procedure, Routine, Macro, Type
 };
 enum class OracleRoutineObject { Function, Procedure, Package };
 enum class OraclePackageCompilePart { Default, Package, Specification, Body };
@@ -2851,6 +2852,10 @@ template<class Name, class Qualified> struct BasicDuckDbMacro {
   bool table = false;
   bool functionKeyword = false;
 };
+struct PostgresEnumLabel {
+  std::string value;
+  SourceRange origin;
+};
 template <class Name, class Qualified> struct BasicDdl {
   ObjectKind object = ObjectKind::Table;
   Qualified name, indexedTable, likeTable, indexMethod;
@@ -2889,6 +2894,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<MySqlViewOptions> mysqlViewOptions;
   std::shared_ptr<const BasicOracleView<Name>> oracleView;
   std::shared_ptr<const BasicPgNamespace<Name>> postgresNamespace;
+  std::shared_ptr<const std::vector<PostgresEnumLabel>> postgresEnumLabels;
   std::shared_ptr<const BasicPgForeignTable<Name, Qualified>> postgresForeignTable;
   std::vector<SqlServerViewAttribute> sqlServerViewAttributes;
   bool sqlServerCreateOrAlter = false;
@@ -3315,6 +3321,11 @@ struct OracleDatabaseLinkState {
   bool shared = false;
   std::string fixedUser, authenticationUser;
 };
+struct PostgresTypeDefinition {
+  std::shared_ptr<const TableDefinition> composite;
+  std::shared_ptr<const std::vector<PostgresEnumLabel>> enumeration;
+  std::unordered_set<std::string> enumValues;
+};
 struct CatalogObjectDefinition {
   CatalogObjectKind kind=CatalogObjectKind::Table;
   std::string database,schema,name,parent,detail;
@@ -3323,6 +3334,7 @@ struct CatalogObjectDefinition {
   std::optional<PgPublicationScope> postgresPublicationScope = {};
   std::shared_ptr<const PgSubscriptionState> postgresSubscriptionState = {};
   std::shared_ptr<const OracleDatabaseLinkState> oracleDatabaseLinkState = {};
+  std::shared_ptr<const PostgresTypeDefinition> postgresType = {};
 };
 // Providers receive dialect-normalized names. Database-specific catalogue
 // matching (e.g. MySQL lower_case_table_names) belongs to the snapshot
@@ -3345,6 +3357,8 @@ public:
   virtual std::vector<CatalogObjectDefinition> listObjects(const NameResolutionContext&,CatalogObjectKind,std::size_t) const {return {};}
   // Exact schema-qualified synonym lookup. The entry may omit an unknown target.
   virtual std::optional<CatalogObjectDefinition> findOracleSynonym(const NameResolutionContext &,
+      const std::vector<std::string> &) const { return {}; }
+  virtual std::optional<CatalogObjectDefinition> findPostgresType(const NameResolutionContext &,
       const std::vector<std::string> &) const { return {}; }
   // Positive index names for the resolved table, including schema ownership.
   // A missing entry has no meaning when metadata is partial or stale.
@@ -3440,6 +3454,7 @@ struct ModelExpression {
   bool oracleRecordOthers = false;
   std::uint8_t localRecordMembers = 0; // Trailing name components owned by the record, excluding its qualifier.
   std::shared_ptr<const TableDefinition> localRecord = {}; // Bound record shape for a field or .* expression.
+  std::shared_ptr<const TableDefinition> postgresCompositeResult = {};
   std::optional<std::size_t> outputColumn; // Resolved SELECT output alias / positional reference.
   std::uint32_t expandedOutputField = 0; // One-based field of an expanded projection.
   std::vector<ExprId> operands;

@@ -318,6 +318,7 @@ struct ScriptContext::Impl {
     objects.insert_or_assign(std::move(key), std::move(object));
   }
   std::optional<Diagnostic> observePostgresNamespace(const ModelStatement &);
+  std::optional<Diagnostic> observePostgresType(const ModelStatement &);
   std::optional<Diagnostic> observePostgresForeignData(const ModelStatement &);
   bool droppedPostgresForeignServer(const NameResolutionContext &context, const std::string &name) const {
     const auto entry = objects.find(objectKey(CatalogObjectKind::ForeignServer, context, {name}, {}));
@@ -955,6 +956,91 @@ ScriptContext::postgresPathRelation(const NameResolutionContext &ctx, const std:
   for (const auto &entry : path)
     if (consider(entry.name)) break;
   return {std::move(table), complete};
+}
+std::optional<CatalogObjectDefinition> ScriptContext::findPostgresType(
+    const NameResolutionContext &ctx, const std::vector<std::string> &name) const {
+  if (name.empty() || name.size() > 3 || ctx.dialect != Dialect::PostgreSQL) return {};
+  const auto find = [&](const std::vector<std::string> &spelling) -> std::optional<CatalogObjectDefinition> {
+    const auto key = d->objectKey(CatalogObjectKind::Type, ctx, spelling, {});
+    const auto entry = d->objects.find(key);
+    if (entry != d->objects.end()) return entry->second;
+    return d->baseCurrent() ? d->base->findPostgresType(ctx, spelling) : std::optional<CatalogObjectDefinition>{};
+  };
+  if (name.size() != 1) return find(name);
+  if (ctx.postgresSearchPathUnknown) return {};
+  if (!ctx.postgresSearchPath) return find(name);
+  const auto &path = *ctx.postgresSearchPath;
+  if (path.size() > 64) return {};
+  for (const std::string schema : {"pg_temp", "pg_catalog"})
+    if (std::none_of(path.begin(), path.end(), [&](const auto &entry) { return entry.name == schema; }))
+      if (auto type = find({schema, name.front()})) return type;
+  for (const auto &entry : path) {
+    if (entry.name == "$user") return {};
+    if (auto type = find({entry.name, name.front()})) return type;
+  }
+  return {};
+}
+std::optional<Diagnostic> ScriptContext::Impl::observePostgresType(const ModelStatement &query) {
+  const auto &ddl = *query.ddl;
+  const bool create = query.kind == StatementKind::Create;
+  if (!create && query.kind != StatementKind::Drop) return {};
+  constexpr auto kind = CatalogObjectKind::Type;
+  Objects changes;
+  const auto edit = [&](const std::vector<std::string> &name) -> std::optional<Diagnostic> {
+    if (name.empty()) return {};
+    const auto identity = objectKey(kind, query.context, name, {});
+    const auto found = objects.find(identity);
+    if (found != objects.end() && bool(found->second) == create) {
+      if (!create && ddl.ifExists) return {};
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, query.origin,
+          create ? "type already declared in this script" : "type already dropped in this script"};
+    }
+    if (!create) {
+      changes.insert_or_assign(identity, std::nullopt);
+      return {};
+    }
+    const auto &owner = std::get<1>(identity);
+    auto type = std::make_shared<PostgresTypeDefinition>();
+    type->enumeration = ddl.postgresEnumLabels;
+    if (type->enumeration) {
+      type->enumValues.reserve(type->enumeration->size());
+      for (const auto &label : *type->enumeration) type->enumValues.insert(label.value);
+    } else {
+      auto composite = std::make_shared<TableDefinition>();
+      composite->database = owner.database;
+      composite->schema = owner.schema;
+      composite->name = owner.name;
+      composite->kind = ObjectKind::Type;
+      for (const auto &field : ddl.definitions) composite->columns.push_back(declaredColumn(field, dialect));
+      type->composite = std::move(composite);
+    }
+    CatalogObjectDefinition object{kind, owner.database, owner.schema, owner.name, {},
+                                   type->enumeration ? "enumeration" : "composite type"};
+    object.postgresType = std::move(type);
+    changes.insert_or_assign(identity, std::move(object));
+    return {};
+  };
+  if (create || ddl.names.empty()) {
+    if (auto diagnostic = edit(ddl.name)) return diagnostic;
+  } else {
+    for (const auto &name : ddl.names)
+      if (auto diagnostic = edit(name)) return diagnostic;
+  }
+  std::size_t newEntries = 0, charge = 3 * (query.origin.end - query.origin.begin);
+  for (const auto &[identity, object] : changes) {
+    newEntries += !objects.count(identity);
+    charge += sizeof(Objects::value_type);
+    if (object && object->postgresType->composite)
+      charge += object->postgresType->composite->columns.size() * (sizeof(ColumnDefinition) + sizeof(SqlType));
+    else if (object && object->postgresType->enumeration)
+      charge += object->postgresType->enumValues.size() * (sizeof(PostgresEnumLabel) + sizeof(std::string) + 4 * sizeof(void *));
+  }
+  if (objects.size() + newEntries > 4096 || charge > 8 * 1024 * 1024 - bytes)
+    return Diagnostic{DiagnosticCode::ResourceLimit, query.origin, "script type context exceeds its budget"};
+  bytes += charge;
+  for (auto &entry : changes) putObject(entry.first, std::move(entry.second));
+  if (!create && ddl.dropBehavior == DropBehavior::Cascade) inherited = false;
+  return {};
 }
 State ScriptContext::Impl::mySqlAccountState(const ObjectKey &key) const {
   for (auto layer = this; layer;) {
@@ -2628,6 +2714,7 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
   if (!q.ddl)
     return {};
   const auto &ddl = *q.ddl;
+  if (ddl.object == ObjectKind::Type) return d->observePostgresType(q);
   if (ddl.duckDbMacro) return d->observeDuckDbMacro(program, q);
   constexpr auto tableGroup = CatalogObjectKind::TableGroup;
   if (ddl.object == ObjectKind::TableGroup && !ddl.name.empty()) {

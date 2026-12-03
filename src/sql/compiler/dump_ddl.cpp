@@ -502,6 +502,21 @@ public:
     value(std::string(objectKindName(d.object)));
     key("name");
     list(d.name);
+    if (d.postgresEnumLabels) {
+      key("enumLabels");
+      out << '[';
+      bool first = true;
+      for (const auto &label : *d.postgresEnumLabels) {
+        if (!first) out << ',';
+        first = false;
+        out << "{\"value\":";
+        value(label.value);
+        key("origin");
+        range(label.origin);
+        out << '}';
+      }
+      out << ']';
+    }
     if (d.duckDbMacro) {
       key("duckDbMacro");
       out << "{\"table\":" << (d.duckDbMacro->table ? "true" : "false")

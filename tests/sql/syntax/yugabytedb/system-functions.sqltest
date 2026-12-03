@@ -27,6 +27,12 @@ case scalar-server-attribute-has-no-fields semantic-error InvalidQueryShape <<SQ
 SELECT (yb_server_region()).region;
 SQL
 
+case yugabyte-user-defined-composite-and-enum valid <<SQL
+CREATE TYPE public.status AS ENUM ('registered', 'active');
+CREATE TYPE public.account_state AS (id bigint, status public.status);
+SELECT (ROW(1000, 'active'::public.status)::public.account_state).id;
+SQL
+
 case table-properties-does-not-implicitly-cast-text-to-oid semantic-error InvalidQueryShape <<SQL
 SELECT * FROM yb_table_properties(table_oid => 'items'::text);
 SQL

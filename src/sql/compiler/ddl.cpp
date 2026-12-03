@@ -16,11 +16,16 @@ NameCompletionKind ddlNameCompletionKind(ObjectKind kind) {
   case ObjectKind::Procedure: return NameCompletionKind::ProcedureObject;
   case ObjectKind::Routine: return NameCompletionKind::RoutineObject;
   case ObjectKind::TableGroup: return NameCompletionKind::OceanBaseTableGroup;
+  case ObjectKind::Type: return NameCompletionKind::TypeObject;
   default: return NameCompletionKind::None;
   }
 }
 
 ObjectKind Parser::objectKind() {
+  if (at("TYPE") && hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::PostgresUserTypes)) {
+    take();
+    return ObjectKind::Type;
+  }
   if (at("TABLEGROUP") || (at("TABLE") && at("GROUP", 1))) {
     if (!hasFeatureGrammar({context_.dialect, context_.options.extension}, SqlFeature::OceanBaseTableGroup))
       fail("TABLEGROUP is specific to OceanBase", DiagnosticCode::UnsupportedSyntax);
@@ -49,6 +54,43 @@ ObjectKind Parser::objectKind() {
   if (eat("SEQUENCE"))
     return ObjectKind::Sequence;
   fail("unsupported DDL object kind", DiagnosticCode::UnsupportedSyntax);
+}
+void Parser::postgresCreateType(DdlSyntax &type) {
+  if (!eat("AS"))
+    fail("CREATE TYPE supports composite attributes and ENUM labels in this grammar",
+         DiagnosticCode::UnsupportedSyntax);
+  if (completionNameAhead()) nameCompletionProbe_->keywords = {"ENUM"};
+  const bool enumeration = eat("ENUM");
+  if (!at("(") && !enumeration)
+    fail("expected composite attributes or ENUM after CREATE TYPE AS", DiagnosticCode::UnsupportedSyntax);
+  expect("(");
+  if (enumeration) {
+    auto labels = std::make_shared<std::vector<PostgresEnumLabel>>();
+    if (!eat(")")) {
+      do {
+        syntaxNode();
+        if (current().kind != TokenKind::String) fail("an ENUM label must be a quoted string");
+        auto token = take();
+        labels->push_back({std::move(token.value), token.range});
+      } while (eat(","));
+      expect(")");
+    }
+    type.postgresEnumLabels = std::move(labels);
+    return;
+  }
+  if (eat(")")) return;
+  do {
+    if (type.definitions.size() >= context_.options.limits.columnsPerQuery)
+      fail("composite type attribute limit exceeded", DiagnosticCode::ResourceLimit);
+    syntaxNode();
+    BasicColumnSpec<NamePart, QualifiedName> attribute;
+    attribute.name = namePart();
+    attribute.type = typeSpec();
+    if (eat("COLLATE")) attribute.collation = collationName();
+    attribute.origin = {attribute.name.range.begin, previous().range.end};
+    type.definitions.push_back(std::move(attribute));
+  } while (eat(","));
+  expect(")");
 }
 void Parser::requireOracleExistenceGuard(ObjectKind object) {
   const auto status = featureStatus(context_.dialect, context_.options, SqlFeature::OracleExistenceGuard);
@@ -1590,6 +1632,11 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
   if ((d.temporary || d.unlogged) && d.object != ObjectKind::Table &&
       !(g.sqlite && d.object == ObjectKind::View))
     fail("temporary/unlogged prefix is unsupported for this object");
+  if (d.object == ObjectKind::Type) {
+    if (d.ifNotExists) fail("CREATE TYPE does not support IF NOT EXISTS");
+    postgresCreateType(d);
+    return;
+  }
   if (d.object == ObjectKind::TableGroup) {
     if (d.name.size() != 1) fail("TABLEGROUP names are unqualified");
     tableGroupSharding(d);

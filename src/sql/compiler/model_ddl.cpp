@@ -464,6 +464,7 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
   out.tablespace = in.tablespace;
   out.onCommit = in.onCommit;
   out.viewCheck = in.viewCheck;
+  out.postgresEnumLabels = in.postgresEnumLabels;
   if (const auto &source = in.postgresNamespace) {
     auto ns = std::make_shared<ModelPgNamespace>();
     ns->action = source->action;
