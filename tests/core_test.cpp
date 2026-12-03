@@ -133,6 +133,11 @@ private slots:
         QVERIFY(!findings.isEmpty());
         findings = inspectQuerySafety(K::PostgreSQL, "WITH deleted AS (DELETE FROM t RETURNING id) SELECT * FROM deleted", policy);
         QVERIFY(!findings.isEmpty() && findings.front().risk == QueryRisk::Unverified);
+        QVERIFY(inspectQuerySafety(K::MySQL, "EXPLAIN FORMAT='JSON' DELETE FROM t", policy).isEmpty());
+        findings = inspectQuerySafety(K::MySQL, "DESC ANALYZE FORMAT=TREE DELETE FROM t", policy);
+        QCOMPARE(findings.size(), 1);
+        QCOMPARE(findings.front().risk, QueryRisk::NoFilter);
+        QCOMPARE(findings.front().target, QString("t"));
         QVERIFY(inspectQuerySafety(K::H2, "EXPLAIN PLAN FOR DELETE FROM t", policy).isEmpty());
         findings = inspectQuerySafety(K::H2, "EXPLAIN ANALYZE /* execute */ DELETE FROM t", policy);
         QCOMPARE(findings.size(), 1);

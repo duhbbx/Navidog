@@ -624,7 +624,40 @@ int main() {
                                              generated.diagnostics.front().message.c_str());
     }
     {
+      constexpr auto mysql = Dialect::MySQL;
+      const std::string explain =
+          "EXPLAIN INSERT INTO jobs (id, status) VALUES (1, 'pending'); "
+          "EXPLAIN ANALYZE FORMAT=TREE SELECT id FROM jobs; "
+          "EXPLAIN FORMAT=JSON FOR CONNECTION 42;";
+      const auto converted = convertSql(mysql, mysql, explain);
+      require(converted.ok() && converted.sql.find("EXPLAIN INSERT") != std::string::npos &&
+                  converted.sql.find("EXPLAIN ANALYZE FORMAT = TREE") != std::string::npos &&
+                  converted.sql.find("FOR CONNECTION 42") != std::string::npos &&
+                  compile(mysql, converted.sql)->ok(),
+              "MySQL EXPLAIN must round trip its pending statement and output options");
+      require(!convertSql(mysql, Dialect::PostgreSQL, explain).ok(),
+              "MySQL EXPLAIN must preserve native optimizer semantics");
+      LanguageOptions mysql57;
+      mysql57.mySqlVersion = MySqlVersion{5, 7, {}};
+      const auto older = compile(mysql, "EXPLAIN ANALYZE SELECT 1", mysql57);
+      require(!older->ok() && older->diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
+              "MySQL 5.7 must reject EXPLAIN ANALYZE as a version mismatch");
+    }
+    {
       constexpr auto pg = Dialect::PostgreSQL;
+      const std::string ioSource = "EXPLAIN (ANALYZE, IO, FORMAT JSON) SELECT 1;";
+      const auto explained = compile(pg, ioSource);
+      require(explained->ok() && dumpModel(*explained).find(R"("name":"IO","value":true)") != std::string::npos,
+              "PostgreSQL EXPLAIN IO must preserve its option in the model");
+      const auto ioRoundTrip = convertSql(pg, pg, ioSource);
+      require(ioRoundTrip.ok() && ioRoundTrip.sql.find("IO ON") != std::string::npos &&
+                  compile(pg, ioRoundTrip.sql)->ok(),
+              "PostgreSQL EXPLAIN IO must round trip");
+      LanguageOptions postgres18;
+      postgres18.postgresMajor = 18;
+      const auto older = compile(pg, ioSource, postgres18);
+      require(!older->ok() && older->diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
+              "PostgreSQL 18 must reject the EXPLAIN IO option as a version mismatch");
       const std::string source = "EXPLAIN (FORMAT JSON, ANALYZE true, ANALYZE false) "
           "UPDATE items SET price = price + 1 WHERE id = 10 RETURNING id;";
       LanguageOptions options;

@@ -4211,6 +4211,15 @@ class Completer {
     auto database = [&] { objectKind=CatalogObjectKind::Database; expect=Expect::CatalogObject; return true; };
     const auto first=word(0);
     if (first == "DESCRIBE" || first == "DESC" || first == "EXPLAIN") {
+      if (dialect == Dialect::MySQL && options.language.extension == SqlExtension::None &&
+          before.size() == 1) {
+        for (const std::string choice : {"FORMAT", "FOR CONNECTION", "SELECT", "TABLE",
+                                         "WITH", "INSERT", "REPLACE", "UPDATE", "DELETE"})
+          add(choice, choice + (choice == "FORMAT" ? " = " : " "),
+              "MySQL query plan", CompletionKind::Keyword, 140);
+        if (options.language.mySqlAtLeast(8, 0, 18))
+          add("ANALYZE", "ANALYZE ", "execute and analyze the query", CompletionKind::Keyword, 140);
+      }
       if (nameSite.kind == NameCompletionKind::TableColumn ||
           nameSite.kind == NameCompletionKind::Relation)
         return false; // Keep the parser's role for the table or the optional column.

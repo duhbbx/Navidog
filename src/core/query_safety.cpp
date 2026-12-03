@@ -403,19 +403,22 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
         const auto span = spans[i];
         const auto original = sql::statementSource(source, span, dialect);
         bool explainStart = false;
-        auto head = mutationHead(original, dialect, &explainStart, kind == DatabaseKind::TiDB);
+        auto head = mutationHead(original, dialect, &explainStart,
+                                 kind == DatabaseKind::MySQL || kind == DatabaseKind::TiDB);
         std::unique_ptr<sc::Compilation> parsedExplain;
         const sc::Statement* explainedWrite = nullptr;
-        if (explainStart && (kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::H2 ||
+        if (explainStart && (kind == DatabaseKind::MySQL || kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::H2 ||
                              kind == DatabaseKind::TiDB) &&
             original.size() <= 1024 * 1024 && Clock::now() < deadline) {
             try {
                 parsedExplain = parse(original);
                 if (parsedExplain->syntaxValid && parsedExplain->statements.size() == 1) {
                     const auto& explain = parsedExplain->statements.front();
-                    if ((explain.postgresExplain || explain.h2Explain || explain.tiDbExplain) && explain.source) {
+                    if ((explain.postgresExplain || explain.h2Explain || explain.mysqlExplain || explain.tiDbExplain) &&
+                        explain.source) {
                         const bool analyze = (explain.postgresExplain && explain.postgresExplain->analyze()) ||
                             explain.h2Explain == sc::H2ExplainMode::Analyze ||
+                            (explain.mysqlExplain && explain.mysqlExplain->analyze) ||
                             (explain.tiDbExplain && explain.tiDbExplain->analyze);
                         if (!analyze) continue;
                         explainedWrite = &parsedExplain->ast.query(explain.source);

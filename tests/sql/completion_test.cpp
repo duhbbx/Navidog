@@ -1722,11 +1722,28 @@ int main() {
             "live table suggested as a new recovery name");
     }
     {
+      constexpr auto mysql = Dialect::MySQL;
+      const auto catalog = fixture();
+      expect(complete(mysql, "EXPLAIN AN|"), "ANALYZE", CompletionKind::Keyword);
+      expect(complete(mysql, "EXPLAIN FORMAT = J| SELECT 1"), "JSON", CompletionKind::Keyword);
+      expect(complete(mysql, "EXPLAIN ANALYZE SELECT * FROM ord|", &catalog),
+             "orders", CompletionKind::Table);
+      expect(complete(mysql, "EXPLAIN UPDATE orders SET am| = 1", &catalog),
+             "amount", CompletionKind::Column);
+    }
+    {
       constexpr auto pg = Dialect::PostgreSQL;
       auto catalog = fixture();
       expect(complete(pg, "EXP|"), "EXPLAIN", CompletionKind::Keyword);
       expect(complete(pg, "EXPLAIN (co|) SELECT 1"), "COSTS", CompletionKind::Keyword);
       expect(complete(pg, "EXPLAIN (FORMAT js|) SELECT 1"), "JSON", CompletionKind::Keyword);
+      expect(complete(pg, "EXPLAIN (ANALYZE, I|) SELECT 1"), "IO", CompletionKind::Keyword);
+      CompletionOptions server18;
+      server18.language.postgresMajor = 18;
+      const std::string ioPrefix = "EXPLAIN (ANALYZE, I";
+      check(!find(completeSql(pg, ioPrefix, ioPrefix.size(), nullptr, {}, server18),
+                  "IO", CompletionKind::Keyword),
+            "PostgreSQL 18 offered the PostgreSQL 19 EXPLAIN IO option");
       expect(complete(pg, "EXPLAIN (ANALYZE OFF) SEL|"), "SELECT", CompletionKind::Keyword);
       expect(complete(pg, "EXPLAIN (FORMAT JSON) SELECT * FROM ord|", &catalog),
           "orders", CompletionKind::Table);

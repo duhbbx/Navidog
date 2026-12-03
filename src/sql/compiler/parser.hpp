@@ -360,7 +360,6 @@ protected:
   ExprId castType(ExprId base, std::size_t begin,
                   bool closeParenthesis = false);
   QueryId nestedQuery();
-  void checkQuantifiedSubquery(QueryId);
   ExprId caseExpression(std::size_t begin);
   struct DmlGrammar {
     bool mysql = false, updateFrom = false, deleteUsing = false;
@@ -381,6 +380,8 @@ protected:
   Statement mysqlHandler();
   Statement rowPolicyStatement();
   Statement h2Explain();
+  bool mysqlExplainAhead() const;
+  Statement mysqlExplain();
   Statement tiDbExplain();
   bool tiDbExplainAhead() const;
   Statement tiDbIndexAdvisor();

@@ -295,6 +295,7 @@ public:
                                     // retain arena references.
     m.kind = s.kind;
     m.h2Explain = s.h2Explain;
+    m.mysqlExplain = s.mysqlExplain;
     m.tiDbExplain = s.tiDbExplain;
     m.h2TableCall = s.h2TableCall;
     m.postgresExplain = s.postgresExplain;
@@ -2327,7 +2328,8 @@ public:
         }
         names.postgresPreparedParameters = std::move(declared);
       }
-      m.source = run(c.ast.query(s.source), ctes, outer, nullptr, s.h2Explain || s.postgresExplain || s.tiDbExplain || createAs || prepared);
+      m.source = run(c.ast.query(s.source), ctes, outer, nullptr,
+                     s.h2Explain || s.postgresExplain || s.mysqlExplain || s.tiDbExplain || createAs || prepared);
       names.postgresPreparedParameters = outerParameters;
     }
     if (s.oracleMultiInsert) {
@@ -6311,6 +6313,11 @@ private:
         auto frames = outer;
         frames.push_back({&m, visible, shape});
         e.query = run(c.ast.query(astId), ctes, std::move(frames));
+        if (isMySqlDialect(c.dialect) && (e.kind == ExprKind::In || e.kind == ExprKind::Quantified)) {
+          if (const auto limit = c.ast.query(astId).limit.count)
+            c.report(DiagnosticCode::InvalidQueryShape, c.ast.expression(limit).range,
+                     "MySQL-family IN/ALL/ANY/SOME subqueries do not allow a direct LIMIT");
+        }
         const auto result = output(c.model.queries[e.query - 1]);
         std::size_t arity=id==root?expectedColumns:1;
         if (e.kind==ExprKind::ArrayConstructor) arity=1;

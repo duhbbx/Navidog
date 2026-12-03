@@ -19,6 +19,7 @@ inline constexpr PgExplainOptionSpec pgExplainOptions[] = {
     {PgExplainOptionKind::Timing, "TIMING", 0},
     {PgExplainOptionKind::Summary, "SUMMARY", 0},
     {PgExplainOptionKind::Memory, "MEMORY", 17},
+    {PgExplainOptionKind::Io, "IO", 19},
     {PgExplainOptionKind::Format, "FORMAT", 0},
 };
 std::string_view pgExplainOptionName(PgExplainOptionKind);

@@ -1,4 +1,6 @@
 #include "frontends/frontends.hpp"
+#include <algorithm>
+#include <iterator>
 
 namespace navidog::sql::compiler {
 const char *inspectionKindName(InspectionKind kind) {
@@ -36,6 +38,92 @@ Statement Parser::inspectionStatement() {
   fail("inspection statement is not implemented for this dialect",
        DiagnosticCode::UnsupportedSyntax);
 }
+
+std::string_view mySqlExplainFormatName(MySqlExplainFormat format) {
+  switch (format) {
+  case MySqlExplainFormat::Traditional: return "TRADITIONAL";
+  case MySqlExplainFormat::Json: return "JSON";
+  case MySqlExplainFormat::Tree: return "TREE";
+  }
+  return {};
+}
+
+bool Parser::mysqlExplainAhead() const {
+  if (context_.dialect != Dialect::MySQL || context_.options.extension != SqlExtension::None ||
+      (!at("EXPLAIN") && !at("DESC") && !at("DESCRIBE")))
+    return false;
+  return at("ANALYZE", 1) || at("FORMAT", 1) || at("FOR", 1) || at("WITH", 1) ||
+         at("INSERT", 1) || at("REPLACE", 1) || at("UPDATE", 1) || at("DELETE", 1) ||
+         queryAhead(1);
+}
+
+Statement Parser::mysqlExplain() {
+  using Format = MySqlExplainFormat;
+  Statement result;
+  result.kind = StatementKind::Explain;
+  auto &command = result.mysqlExplain.emplace();
+  command.origin.begin = take().range.begin;
+  if (at("ANALYZE")) {
+    if (!context_.options.mySqlAtLeast(8, 0, 18))
+      fail("MySQL EXPLAIN ANALYZE requires MySQL 8.0.18 or later", DiagnosticCode::UnsupportedVersion);
+    take();
+    command.analyze = true;
+  }
+  const auto offer = [&](std::initializer_list<const char *> words) {
+    if (!completionNameAhead()) return;
+    nameCompletionProbe_->keywordPunctuation = true;
+    nameCompletionProbe_->keywords.assign(words.begin(), words.end());
+  };
+  if (eat("FORMAT")) {
+    offer({"="});
+    expect("=");
+    if (!command.analyze) offer({"TRADITIONAL", "JSON", "TREE"});
+    else if (context_.options.mySqlAtLeast(8, 3)) offer({"TREE", "JSON"});
+    else offer({"TREE"});
+    const Format formats[] = {Format::Traditional, Format::Json, Format::Tree};
+    const auto spelling = asciiUpper(current().value);
+    const auto format = std::find_if(std::begin(formats), std::end(formats), [&](Format candidate) {
+      return (current().kind == TokenKind::Word || current().kind == TokenKind::String) &&
+             spelling == mySqlExplainFormatName(candidate);
+    });
+    if (format == std::end(formats))
+      fail("MySQL EXPLAIN FORMAT requires TRADITIONAL, JSON, or TREE");
+    if (*format == Format::Tree && !context_.options.mySqlAtLeast(8, 0, 16))
+      fail("MySQL EXPLAIN FORMAT TREE requires MySQL 8.0.16 or later", DiagnosticCode::UnsupportedVersion);
+    if (command.analyze && *format == Format::Traditional)
+      fail("MySQL EXPLAIN ANALYZE does not allow TRADITIONAL output", DiagnosticCode::InvalidQueryShape);
+    if (command.analyze && *format == Format::Json && !context_.options.mySqlAtLeast(8, 3))
+      fail("MySQL EXPLAIN ANALYZE FORMAT JSON requires MySQL 8.3 or later and JSON format version 2",
+           DiagnosticCode::UnsupportedVersion);
+    command.format = *format;
+    take();
+  }
+  if (at("FOR")) {
+    if (command.analyze)
+      fail("MySQL EXPLAIN ANALYZE cannot be used with FOR CONNECTION", DiagnosticCode::InvalidQueryShape);
+    take();
+    offer({"CONNECTION"});
+    expect("CONNECTION");
+    command.connection = ddlUnsignedInteger();
+  } else {
+    if (command.analyze && !command.format)
+      offer({"FORMAT", "SELECT", "TABLE", "VALUES", "WITH", "INSERT", "REPLACE", "UPDATE", "DELETE"});
+    else if (command.analyze)
+      offer({"SELECT", "TABLE", "VALUES", "WITH", "INSERT", "REPLACE", "UPDATE", "DELETE"});
+    else
+      offer({"SELECT", "TABLE", "VALUES", "WITH", "INSERT", "REPLACE", "UPDATE", "DELETE", "FOR CONNECTION"});
+    if (!queryAhead() && !at("WITH") && !at("INSERT") && !at("REPLACE") && !at("UPDATE") && !at("DELETE"))
+      fail("expected a query or a supported write statement after MySQL EXPLAIN");
+    auto explained = statement();
+    if (explained.kind != StatementKind::Select && explained.kind != StatementKind::Insert &&
+        explained.kind != StatementKind::Update && explained.kind != StatementKind::Delete)
+      fail("expected a query or a supported write statement after MySQL EXPLAIN");
+    result.source = storeQuery(std::move(explained));
+  }
+  command.origin.end = previous().range.end;
+  return result;
+}
+
 Statement MySQLParser::inspectionStatement() {
   Statement s;
   s.kind = StatementKind::Inspect;

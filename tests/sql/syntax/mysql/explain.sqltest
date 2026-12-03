@@ -1,0 +1,33 @@
+# Query-plan examples from mysql/yangxu.sqltest. Server execution is separate.
+case explain-insert valid <<SQL
+EXPLAIN INSERT INTO jobs (id, status) VALUES (1, 'pending');
+SQL
+
+case explain-analyze-select valid <<SQL
+EXPLAIN ANALYZE SELECT * FROM jobs WHERE id = 1;
+SQL
+
+case explain-cte-and-formats valid <<SQL
+EXPLAIN FORMAT=JSON WITH active AS (SELECT id FROM jobs) SELECT id FROM active;
+EXPLAIN ANALYZE FORMAT=TREE SELECT id FROM jobs;
+EXPLAIN FORMAT=TRADITIONAL FOR CONNECTION 42;
+DESC UPDATE jobs SET status = 'done' WHERE id = 1;
+EXPLAIN FORMAT='JSON' VALUES ROW(1);
+SQL
+
+case explain-analyze-connection-invalid syntax-error InvalidQueryShape <<SQL
+EXPLAIN ANALYZE FOR CONNECTION 42;
+SQL
+
+case explain-analyze-traditional-invalid syntax-error InvalidQueryShape <<SQL
+EXPLAIN ANALYZE FORMAT=TRADITIONAL SELECT 1;
+SQL
+
+case explain-analyze-insert valid <<SQL
+EXPLAIN ANALYZE INSERT INTO jobs (id) VALUES (1);
+EXPLAIN ANALYZE REPLACE INTO jobs (id) VALUES (1);
+SQL
+
+case explain-format-invalid syntax-error ExpectedToken <<SQL
+EXPLAIN FORMAT=CSV SELECT 1;
+SQL

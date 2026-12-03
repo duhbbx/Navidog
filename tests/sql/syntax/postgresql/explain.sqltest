@@ -55,7 +55,7 @@ case postgres-explain-invalid-option-value syntax-error ExpectedToken <<SQL
 EXPLAIN (FORMAT CSV) SELECT 42;
 SQL
 
-case postgres-explain-invalid-case-quoted-option unsupported <<SQL
+case postgres-explain-invalid-case-quoted-option syntax-error ExpectedToken <<SQL
 EXPLAIN ("FORMAT" json) SELECT 42;
 SQL
 
@@ -73,4 +73,19 @@ SQL
 
 case postgres-explain-missing-query syntax-error ExpectedToken <<SQL
 EXPLAIN (FORMAT JSON);
+SQL
+
+# Imported PostgreSQL 19 cases, checked against PostgreSQL 19.0.
+case postgres-explain-io-analyze valid <<SQL
+EXPLAIN (ANALYZE, IO) SELECT 1;
+EXPLAIN (ANALYZE, BUFFERS, IO, FORMAT JSON) SELECT 1;
+EXPLAIN (ANALYZE, BUFFERS OFF, IO) SELECT 1;
+SQL
+
+case postgres-explain-io-requires-analyze syntax-error InvalidQueryShape <<SQL
+EXPLAIN (BUFFERS, IO) SELECT 1;
+SQL
+
+case postgres-explain-io-off-without-analyze valid <<SQL
+EXPLAIN (IO ON, IO OFF) SELECT 1;
 SQL

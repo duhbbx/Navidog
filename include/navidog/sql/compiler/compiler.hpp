@@ -940,7 +940,7 @@ template<class Name, class QualifiedNameT> struct BasicMySqlHandler {
 using MySqlHandlerSyntax = BasicMySqlHandler<NamePart, QualifiedName>;
 using ModelMySqlHandler = BasicMySqlHandler<std::string, std::vector<std::string>>;
 enum class PgExplainOptionKind { Analyze, Verbose, Costs, Settings, GenericPlan, Buffers,
-                                 Serialize, Wal, Timing, Summary, Memory, Format };
+                                 Serialize, Wal, Timing, Summary, Memory, Format, Io };
 enum class PgExplainFormat { Text, Xml, Json, Yaml };
 enum class PgExplainSerialize { None, Text, Binary };
 struct PgExplainOption {
@@ -1025,6 +1025,14 @@ using OracleMultiInsert = BasicOracleMultiInsert<NamePart, QualifiedName>;
 using ModelOracleMultiInsert = BasicOracleMultiInsert<std::string, std::vector<std::string>>;
 
 enum class H2ExplainMode { Plain, PlanFor, Analyze };
+enum class MySqlExplainFormat { Traditional, Json, Tree };
+std::string_view mySqlExplainFormatName(MySqlExplainFormat);
+struct MySqlExplain {
+  bool analyze = false;
+  std::optional<MySqlExplainFormat> format;
+  std::optional<std::uint64_t> connection;
+  SourceRange origin;
+};
 enum class TiDbExplainFormat { Row, Brief, Traditional, Verbose, CostTrace, Dot, Hint, Binary, TiDbJson };
 std::string_view tiDbExplainFormatName(TiDbExplainFormat);
 struct TiDbExplain {
@@ -2003,6 +2011,7 @@ struct Statement {
   std::shared_ptr<const MySqlHandlerSyntax> mysqlHandler;
   std::shared_ptr<const RowPolicySyntax> rowPolicy;
   std::optional<H2ExplainMode> h2Explain = {};
+  std::optional<MySqlExplain> mysqlExplain = {};
   std::optional<TiDbExplain> tiDbExplain;
   std::shared_ptr<const TiDbIndexAdvisor> tiDbIndexAdvisor;
   bool h2TableCall = false;
@@ -2488,6 +2497,7 @@ struct ModelStatement {
   std::shared_ptr<const ModelMySqlHandler> mysqlHandler;
   std::shared_ptr<const ModelRowPolicy> rowPolicy;
   std::optional<H2ExplainMode> h2Explain = {};
+  std::optional<MySqlExplain> mysqlExplain = {};
   std::optional<TiDbExplain> tiDbExplain;
   std::shared_ptr<const TiDbIndexAdvisor> tiDbIndexAdvisor;
   bool h2TableCall = false;

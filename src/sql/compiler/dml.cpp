@@ -141,6 +141,9 @@ Statement Parser::statement(bool nested) {
                context_.options.extension == SqlExtension::None) {
       if (!ctes.empty()) fail("WITH cannot precede EXPLAIN");
       s = postgresExplain();
+    } else if (mysqlExplainAhead()) {
+      if (!ctes.empty() || nested) fail("EXPLAIN is a standalone MySQL statement");
+      s = mysqlExplain();
     } else if (tiDbExplainAhead()) {
       if (!ctes.empty() || nested) fail("EXPLAIN is a standalone TiDB statement");
       s = tiDbExplain();
@@ -660,6 +663,8 @@ void Parser::dmlTail(Statement &s, bool allowLimit) {
         clause.name = namePart();
       }
       clause.origin = {begin, previous().range.end};
+      if (at("AND") || at("OR"))
+        fail("WHERE CURRENT OF cannot be combined with another predicate");
     } else {
       s.where = expression();
       requireScalar(s.where);

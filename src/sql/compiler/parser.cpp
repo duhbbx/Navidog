@@ -740,7 +740,6 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
         expect("(");
         if (queryAhead()) {
           const auto query = nestedQuery();
-          checkQuantifiedSubquery(query);
           expect(")");
           Expr e{ExprKind::In,
                  {begin, previous().range.end},
@@ -824,10 +823,8 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
       std::vector<ExprId> operands{left};
       if (context_.dialect==Dialect::PostgreSQL && !queryAhead())
         operands.push_back(expression());
-      else {
+      else
         query=nestedQuery();
-        checkQuantifiedSubquery(query);
-      }
       expect(")");
       Expr e{ExprKind::Quantified,
              {begin, previous().range.end},
@@ -995,11 +992,6 @@ ExprId Parser::typedLiteral() {
   Expr result{ExprKind::TypedLiteral,{begin,value.range.end},std::move(value.value),{}, {}};
   result.castType=std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(type));
   return node(std::move(result));
-}
-void Parser::checkQuantifiedSubquery(QueryId query) {
-  if (dmlGrammar().mysql && context_.ast.query(query).limit.count)
-    fail("MySQL-family IN/ALL/ANY/SOME subqueries do not support a direct LIMIT",
-         DiagnosticCode::UnsupportedSyntax);
 }
 ExprId Parser::arrayConstructor(bool named) {
   const auto start=current().range.begin;

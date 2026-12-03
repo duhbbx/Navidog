@@ -75,7 +75,7 @@ Statement Parser::postgresExplain() {
                  key.value == canonicalIdentifier(Dialect::PostgreSQL, std::string(option.spelling), false));
           });
       if (spec == std::end(pgExplainOptions))
-        fail("unsupported PostgreSQL EXPLAIN option: " + key.value, DiagnosticCode::UnsupportedSyntax);
+        fail("unrecognized PostgreSQL EXPLAIN option: " + key.value);
       if (spec->since && !context_.options.postgresAtLeast(spec->since))
         fail("EXPLAIN " + spelling + " requires PostgreSQL " + std::to_string(spec->since) + " or later",
              DiagnosticCode::UnsupportedVersion);
@@ -173,6 +173,7 @@ Statement Parser::postgresExplain() {
   };
   check(Option::GenericPlan, false);
   check(Option::Wal, true);
+  check(Option::Io, true);
   check(Option::Timing, true);
   check(Option::Serialize, true);
   if (!context_.options.postgresAtLeast(18)) check(Option::Buffers, true);

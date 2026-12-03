@@ -4432,8 +4432,11 @@ void dmlDialectExtensions() {
     for (const auto sql : {"SELECT 1 IN (SELECT 1 LIMIT 1);",
                            "SELECT 1 NOT IN (SELECT 1 LIMIT 1);",
                            "SELECT 1 = ANY (SELECT 1 LIMIT 1);",
-                           "SELECT 1 = ALL (SELECT 1 LIMIT 1);"})
-      CHECK(has(*compile(d, sql), DiagnosticCode::UnsupportedSyntax));
+                           "SELECT 1 = ALL (SELECT 1 LIMIT 1);"}) {
+      const auto result = compile(d, sql);
+      CHECK(result->syntaxValid && has(*result, DiagnosticCode::InvalidQueryShape));
+      CHECK(result->source.slice(result->diagnostics.front().range) == "1");
+    }
     success(*compile(d, "SELECT EXISTS(SELECT 1 LIMIT 1),"
                         " 1 IN (SELECT id FROM (SELECT 1 AS id LIMIT 1) t);"));
   }
@@ -5807,9 +5810,10 @@ void mysqlInspectionStatements() {
                     "WITH x AS (SELECT 1) SHOW TABLES;", "SHOW TABLES junk;"})
     CHECK(!compile(Dialect::MySQL, text)->ok());
   CHECK(has(*compile(Dialect::MySQL, "SHOW ENGINE INNODB STATUS;"), DiagnosticCode::UnsupportedSyntax));
-  CHECK(has(*compile(Dialect::MySQL, "DESCRIBE SELECT 1;"), DiagnosticCode::UnsupportedSyntax));
-  CHECK(has(*compile(Dialect::MySQL, "EXPLAIN FORMAT=JSON SELECT 1;"), DiagnosticCode::UnsupportedSyntax));
-  CHECK(has(*compile(Dialect::MySQL, "EXPLAIN FOR CONNECTION 2;"), DiagnosticCode::UnsupportedSyntax));
+  for (const auto *text : {"DESCRIBE SELECT 1;", "EXPLAIN FORMAT=JSON SELECT 1;", "EXPLAIN FOR CONNECTION 2;"}) {
+    const auto result = compile(Dialect::MySQL, text);
+    CHECK(result->ok() && result->statements.front().mysqlExplain.has_value());
+  }
   auto view = table;
   view.kind = ObjectKind::View;
   view.name = "item_view";

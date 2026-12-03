@@ -3748,6 +3748,31 @@ public:
       break;
     }
     case StatementKind::Explain: {
+      if (q.mysqlExplain) {
+        if (dialect != Dialect::MySQL || program.sourceDialect != dialect ||
+            program.sourceExtension != SqlExtension::None)
+          fail("MySQL EXPLAIN requires the source MySQL plan semantics");
+        const auto &explain = *q.mysqlExplain;
+        const auto kind = q.source ? query(q.source).kind : StatementKind::Explain;
+        if ((explain.connection && (q.source || explain.analyze)) ||
+            (!explain.connection && kind != StatementKind::Select && kind != StatementKind::Insert &&
+             kind != StatementKind::Update && kind != StatementKind::Delete) ||
+            (explain.analyze && (kind == StatementKind::Insert || explain.format == MySqlExplainFormat::Traditional)))
+          fail("invalid MySQL EXPLAIN statement", DiagnosticCode::InvalidQueryShape);
+        put(explain.analyze ? "EXPLAIN ANALYZE " : "EXPLAIN ");
+        if (explain.format) {
+          const auto format = mySqlExplainFormatName(*explain.format);
+          if (format.empty()) fail("invalid MySQL EXPLAIN format", DiagnosticCode::InvalidQueryShape);
+          put("FORMAT = ");
+          put(format);
+          put(" ");
+        }
+        if (explain.connection)
+          put("FOR CONNECTION " + std::to_string(*explain.connection));
+        else
+          statement(q.source);
+        break;
+      }
       if (q.tiDbExplain) {
         if (dialect != Dialect::TiDB || program.sourceDialect != dialect)
           fail("TiDB EXPLAIN requires the native plan semantics");
