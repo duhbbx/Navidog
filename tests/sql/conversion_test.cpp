@@ -667,6 +667,22 @@ int main() {
               "Oracle collection row sources lost their subquery or left scope");
       bad(oracle, Dialect::PostgreSQL, "SELECT * FROM TABLE(SYS.ODCINUMBERLIST(1,2));");
       bad(oracle, Dialect::PostgreSQL, scalar);
+      const auto definitions = scalar + table + "CREATE TABLE measurements(n NUMBER, id NUMBER);";
+      require(checkSqlScript(oracle, definitions +
+                  "CREATE VIEW v AS SELECT score_twice(n) AS score FROM measurements;").ok(),
+              "a supported Oracle view rejected a SQL macro");
+      for (const auto *invalid : {
+          "CREATE INDEX ix ON measurements(score_twice(n) + 2);",
+          "ALTER TABLE measurements ADD (v NUMBER GENERATED ALWAYS AS (score_twice(n)));",
+          "CREATE MATERIALIZED VIEW mv AS SELECT score_twice(n) AS score FROM measurements;",
+          "CREATE MATERIALIZED VIEW mv AS SELECT id FROM (SELECT id FROM region_ids()) r;"}) {
+        const auto checked = checkSqlScript(oracle, definitions + invalid);
+        require(!checked.ok() &&
+                    std::any_of(checked.diagnostics.begin(), checked.diagnostics.end(), [](const auto &diagnostic) {
+                      return diagnostic.message.find("Oracle SQL macros are not allowed") != std::string::npos;
+                    }),
+                "an unsupported Oracle macro use was not attributed to the macro call");
+      }
       ConversionOptions downgrade;
       downgrade.targetLanguage.emplace().oracleMajor = 19;
       downgrade.targetLanguage->oracleReleaseUpdate = 28;

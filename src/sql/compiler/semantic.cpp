@@ -712,6 +712,9 @@ class Semantics {
         report(e,"PostgreSQL pagination cannot reference a column of the current query");
       if (e.query && !schemaClause.empty())
         report(e, "subqueries are not allowed in " + std::string(schemaClause));
+      if (e.oracleMacroExpansion &&
+          (schemaClause == "generated column expressions" || schemaClause == "index expressions"))
+        report(e, "Oracle SQL macros are not allowed in " + std::string(schemaClause));
       if (schemaClause == "functional index keys") {
         if (e.kind == ExprKind::Variable || e.kind == ExprKind::Parameter || e.localSymbol)
           report(e, "functional index keys cannot depend on parameters or variables");
@@ -1024,9 +1027,14 @@ public:
     c.report(DiagnosticCode::InvalidQueryShape,autoColumn->origin,"AUTO_INCREMENT requires an index on this column");
   }
   void viewDefinition(const ModelSelect &view) {
+    if (!view.ddl || !view.source) return;
     const bool sqlServer = c.dialect == Dialect::SQLServer;
-    if ((!sqlServer && c.dialect != Dialect::MySQL && c.dialect != Dialect::MariaDB && c.dialect != Dialect::OceanBase) ||
-        !view.ddl || view.ddl->object != ObjectKind::View || !view.source) return;
+    const bool oracleMacroProhibited = c.dialect == Dialect::Oracle &&
+        (view.ddl->object == ObjectKind::MaterializedView ||
+         (view.ddl->object == ObjectKind::View && view.ddl->oracleView && view.ddl->oracleView->editioning));
+    const bool validateColumnNames = view.ddl->object == ObjectKind::View &&
+        (sqlServer || c.dialect == Dialect::MySQL || c.dialect == Dialect::MariaDB || c.dialect == Dialect::OceanBase);
+    if (!oracleMacroProhibited && !validateColumnNames) return;
     const auto &attributes = view.ddl->sqlServerViewAttributes;
     const bool schemaBound = std::find(attributes.begin(), attributes.end(),
         SqlServerViewAttribute::SchemaBinding) != attributes.end();
@@ -1037,7 +1045,7 @@ public:
       if (!name.empty() && !names.insert(asciiUpper(name)).second)
         c.report(DiagnosticCode::DuplicateAlias, origin, "duplicate view column: " + name);
     };
-    if (!declared.empty()) {
+    if (validateColumnNames && !declared.empty()) {
       for (const auto &name : declared) duplicate(name, view.origin);
       if (!source.setOperation && !source.projections.empty() &&
           std::none_of(source.projections.begin(), source.projections.end(), [&](const auto &projection) {
@@ -1045,7 +1053,7 @@ public:
           }) && declared.size() != source.projections.size())
         c.report(DiagnosticCode::InvalidQueryShape, view.origin,
                  "view column list does not match the SELECT output count");
-    } else {
+    } else if (validateColumnNames) {
       for (const auto &projection : source.projections) {
         const auto &value = expr(source, projection.expression);
         if (!projection.alias.empty()) duplicate(projection.alias, value.origin);
@@ -1072,7 +1080,9 @@ public:
       const auto &query = c.model.queries.at(id - 1);
       for (const auto &value : query.expressions) {
         if ((++visits & 63u) == 0) checkStop(c);
-        if (value.kind == ExprKind::Variable || value.kind == ExprKind::Parameter || value.localSymbol)
+        if (oracleMacroProhibited && value.oracleMacroExpansion)
+          report(value, "Oracle SQL macros are not allowed in materialized views or editioning views");
+        if (validateColumnNames && (value.kind == ExprKind::Variable || value.kind == ExprKind::Parameter || value.localSymbol))
           report(value, "view definitions cannot reference variables or parameters");
         if (value.query) pending.push_back(value.query);
       }
@@ -1085,7 +1095,7 @@ public:
         }
         const bool sqlServerTemporary = sqlServer && !relation.name.empty() &&
             relation.name.back().find('#') == 0;
-        if ((sqlServerTemporary || (relation.definition && relation.definition->sessionTemporary)) &&
+        if (validateColumnNames && (sqlServerTemporary || (relation.definition && relation.definition->sessionTemporary)) &&
             !relation.name.empty()) {
           const auto origin=relation.sourceNameOrigin.end?relation.sourceNameOrigin:query.origin;
           c.report(DiagnosticCode::InvalidQueryShape,origin,
