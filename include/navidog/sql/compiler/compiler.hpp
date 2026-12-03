@@ -1262,10 +1262,14 @@ template <class Name, class Qualified> struct BasicMySqlPrivilegeChange {
 enum class InspectionKind { Databases, Tables, Columns, Indexes, TableStatus,
                             Variables, Status, ProcessList, CreateDefinition, Describe,
                             TableGroups, DdlStatus, DdlJobs, ReplicaStatus, Replicas,
-                            BinaryLogStatus, BinaryLogs };
+                            BinaryLogStatus, BinaryLogs, Warnings, Errors };
 enum class InspectionObject { Table, View, Database, Function, Procedure, Trigger, Event, TableGroup };
 enum class InspectionScope { Default, Session, Global };
 const char *inspectionKindName(InspectionKind);
+struct DiagnosticInspectionOptions {
+  bool countOnly = false;
+  std::optional<std::uint64_t> count, offset;
+};
 const char *mysqlReplicationInspectionName(InspectionKind, bool legacy);
 const char *inspectionObjectName(InspectionObject);
 template<class Name, class QName> struct BasicInspection {
@@ -1277,6 +1281,7 @@ template<class Name, class QName> struct BasicInspection {
   ExprId pattern = 0;
   std::optional<std::uint64_t> jobCount;
   bool full = false, extended = false, ifNotExists = false;
+  std::optional<DiagnosticInspectionOptions> diagnosticOptions = {};
   bool legacyReplicationTerminology = false;
   std::optional<std::string> replicationChannel = {};
 };

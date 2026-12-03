@@ -16,6 +16,8 @@ const char *inspectionKindName(InspectionKind kind) {
   case InspectionKind::Variables: return "VARIABLES";
   case InspectionKind::Status: return "STATUS";
   case InspectionKind::ProcessList: return "PROCESSLIST";
+  case InspectionKind::Warnings: return "WARNINGS";
+  case InspectionKind::Errors: return "ERRORS";
   case InspectionKind::CreateDefinition: return "CREATE";
   case InspectionKind::Describe: return "DESCRIBE";
   case InspectionKind::ReplicaStatus: case InspectionKind::Replicas:
@@ -195,6 +197,30 @@ Statement MySQLParser::inspectionStatement() {
     return s;
   }
   expect("SHOW");
+  if ((context_.dialect == Dialect::MySQL || context_.dialect == Dialect::MariaDB) &&
+      (at("COUNT") || at("WARNINGS") || at("ERRORS"))) {
+    auto &diagnostics = out.diagnosticOptions.emplace();
+    if (eat("COUNT")) {
+      expect("(");
+      expect("*");
+      expect(")");
+      diagnostics.countOnly = true;
+    }
+    if (eat("WARNINGS")) out.kind = InspectionKind::Warnings;
+    else {
+      expect("ERRORS");
+      out.kind = InspectionKind::Errors;
+    }
+    if (eat("LIMIT")) {
+      if (diagnostics.countOnly) fail("SHOW COUNT(*) diagnostics do not allow LIMIT");
+      diagnostics.count = ddlUnsignedInteger();
+      if (eat(",")) {
+        diagnostics.offset = diagnostics.count;
+        diagnostics.count = ddlUnsignedInteger();
+      } else if (eat("OFFSET")) diagnostics.offset = ddlUnsignedInteger();
+    }
+    return s;
+  }
   out.extended = eat("EXTENDED");
   out.full = eat("FULL");
   if (eat("GLOBAL")) out.scope = InspectionScope::Global;
@@ -356,6 +382,16 @@ TableDefinition inspectionOutput(const ModelInspection &inspection,
     break;
   case InspectionKind::Variables:
   case InspectionKind::Status: add("Variable_name"); add("Value"); break;
+  case InspectionKind::Warnings:
+  case InspectionKind::Errors:
+    if (inspection.diagnosticOptions && inspection.diagnosticOptions->countOnly)
+      add(inspection.kind == InspectionKind::Warnings ? "@@session.warning_count" : "@@session.error_count", ValueType::Integer);
+    else {
+      add("Level");
+      add("Code", ValueType::Integer);
+      add("Message");
+    }
+    break;
   case InspectionKind::ProcessList:
     for (auto name : {"Id", "User", "Host", "db", "Command", "Time", "State", "Info"}) add(name, ValueType::Unknown);
     break;

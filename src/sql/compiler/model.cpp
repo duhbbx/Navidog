@@ -2167,6 +2167,7 @@ public:
       auto definition = inspectionOutput(inspection, names, c.options);
       chargeColumns(definition.columns.size());
       ModelTable output;
+      inspection.diagnosticOptions = in.diagnosticOptions;
       output.name = {definition.name}; output.pseudo = true;
       output.definition = std::make_shared<const TableDefinition>(std::move(definition));
       m.tables.push_back(std::move(output));

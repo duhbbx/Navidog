@@ -1789,6 +1789,12 @@ void inspectionJson(std::ostream &out, const std::optional<Spec> &inspection,
   out << ",\"column\":";
   if (value.column) writeName(*value.column); else out << "null";
   if (value.jobCount) out << ",\"jobCount\":" << *value.jobCount;
+  if (const auto &diagnostics = value.diagnosticOptions) {
+    out << ",\"diagnosticOptions\":{\"countOnly\":" << (diagnostics->countOnly ? "true" : "false");
+    if (diagnostics->count) out << ",\"count\":" << *diagnostics->count;
+    if (diagnostics->offset) out << ",\"offset\":" << *diagnostics->offset;
+    out << '}';
+  }
   if (value.legacyReplicationTerminology) out << ",\"legacyReplicationTerminology\":true";
   if (value.replicationChannel) out << ",\"replicationChannel\":" << json(*value.replicationChannel);
   out << '}';

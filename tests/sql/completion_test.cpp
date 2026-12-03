@@ -4943,6 +4943,9 @@ int main() {
       indexed.columns={{"ACCOUNT_ID",ValueType::Integer},{"DISPLAY_NAME",ValueType::String}};
       MemoryCatalog oracleCatalog;
       oracleCatalog.tables.push_back(indexed);
+      expect(complete(my, "SHOW WARN|"), "WARNINGS", CompletionKind::Keyword);
+      expect(complete(my, "SHOW WARNINGS LI|"), "LIMIT", CompletionKind::Keyword);
+      expect(complete(my, "SHOW COUNT(*) ER|"), "ERRORS", CompletionKind::Keyword);
       expect(complete(my, "SIGN|"), "SIGNAL", CompletionKind::Keyword);
       expect(complete(my, "SIGNAL SQLST|"), "SQLSTATE", CompletionKind::Keyword);
       expect(complete(my, "SIGNAL SQLSTATE '45000' SET MESS|"), "MESSAGE_TEXT", CompletionKind::Keyword);

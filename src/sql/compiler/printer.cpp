@@ -4896,6 +4896,24 @@ public:
         if (q.where) { put(" WHERE "); expr(q, q.where); }
         break;
       }
+      if (inspection.kind == InspectionKind::Warnings || inspection.kind == InspectionKind::Errors) {
+        if (!inspection.diagnosticOptions || (dialect != Dialect::MySQL && dialect != Dialect::MariaDB))
+          fail("diagnostic inspection requires native MySQL or MariaDB diagnostics");
+        const auto &options = *inspection.diagnosticOptions;
+        if ((options.countOnly && options.count) || (options.offset && !options.count))
+          fail("invalid diagnostic inspection limit", DiagnosticCode::InvalidQueryShape);
+        put(options.countOnly ? "SHOW COUNT(*) " : "SHOW ");
+        put(inspectionKindName(inspection.kind));
+        if (options.count) {
+          put(" LIMIT ");
+          if (options.offset) {
+            put(std::to_string(*options.offset));
+            put(", ");
+          }
+          put(std::to_string(*options.count));
+        }
+        break;
+      }
       if (inspection.kind == InspectionKind::Describe) {
         put("DESCRIBE "); name(inspection.target);
         if (inspection.column) { put(" "); identifier(*inspection.column); }

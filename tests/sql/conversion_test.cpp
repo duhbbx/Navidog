@@ -940,6 +940,17 @@ int main() {
               "MySQL SIGNAL failed to round trip its state code or assignments");
       require(!convertSql(mysql, Dialect::PostgreSQL, warnings).ok(),
               "MySQL SIGNAL did not preserve diagnostic severity and session semantics");
+      const std::string inspection = "SHOW WARNINGS LIMIT 2 OFFSET 1; SHOW COUNT(*) ERRORS;";
+      const auto diagnostics = compile(mysql, inspection);
+      require(diagnostics->ok() && diagnostics->model[0].tables.front().definition->columns.at(1).name == "Code" &&
+                  diagnostics->model[1].tables.front().definition->columns.front().name == "@@session.error_count",
+              "MySQL diagnostics inspection did not expose native output column names");
+      const auto nativeInspection = convertSql(mysql, mysql, inspection);
+      require(nativeInspection.ok() && nativeInspection.sql.find("SHOW WARNINGS LIMIT 1, 2") != std::string::npos &&
+                  nativeInspection.sql.find("SHOW COUNT(*) ERRORS") != std::string::npos && compile(mysql, nativeInspection.sql)->ok(),
+              "MySQL diagnostics inspection lost its pagination or count mode");
+      require(!convertSql(mysql, Dialect::PostgreSQL, inspection).ok(),
+              "diagnostic inspection was emitted without equivalent target session semantics");
     }
     {
       constexpr auto pg = Dialect::PostgreSQL;

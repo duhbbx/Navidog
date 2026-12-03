@@ -4255,6 +4255,7 @@ class Completer {
     for (const auto &token : before) if (token.kind==TokenKind::Word && fold(token.value)=="WHERE") return false;
     std::size_t head=1;
     while (head<before.size() && (word(head)=="EXTENDED" || word(head)=="FULL" || word(head)=="GLOBAL" || word(head)=="SESSION")) ++head;
+    const bool diagnostics = head == 1 && (dialect == Dialect::MySQL || dialect == Dialect::MariaDB);
     const bool replication = dialect == Dialect::MySQL && options.language.extension == SqlExtension::None && head == 1;
     const bool legacyReplication = replication && (!options.language.mySqlVersion || !options.language.mySqlAtLeast(8, 4));
     const bool modernReplication = replication && options.language.mySqlAtLeast(8, 0, 22);
@@ -4265,6 +4266,7 @@ class Completer {
       if (word(head-1)=="EXTENDED") return keywords({"FULL","TABLES","COLUMNS","FIELDS","INDEX"});
       std::vector<std::string> words{"DATABASES","SCHEMAS","TABLES","COLUMNS","FIELDS","INDEX","INDEXES","KEYS","TABLE STATUS","VARIABLES","STATUS","PROCESSLIST","CREATE","FULL","EXTENDED","GLOBAL","SESSION"};
       if (dialect == Dialect::OceanBase) words.push_back("TABLEGROUPS");
+      if (diagnostics) words.insert(words.end(), {"WARNINGS", "ERRORS", "COUNT(*)"});
       if (replication) words.push_back("BINARY LOGS");
       if (modernReplication) words.insert(words.end(), {"REPLICA STATUS", "REPLICAS"});
       if (modernLogStatus) words.push_back("BINARY LOG STATUS");
@@ -4272,6 +4274,17 @@ class Completer {
       return keywords(std::move(words));
     }
     const auto kind=word(head), last=word(before.size()-1);
+    if (diagnostics && (kind == "WARNINGS" || kind == "ERRORS")) {
+      if (before.size() == head + 1) return keywords({"LIMIT"});
+      if (before.size() == head + 3 && word(head + 1) == "LIMIT" && before.back().kind == TokenKind::Number)
+        return keywords({"OFFSET"});
+      return keywords({});
+    }
+    if (diagnostics && kind == "COUNT") {
+      const bool count = before.size() == head + 4 && before[head + 1].value == "(" &&
+          before[head + 2].value == "*" && before[head + 3].value == ")";
+      return keywords(count ? std::vector<std::string>{"WARNINGS", "ERRORS"} : std::vector<std::string>{});
+    }
     if (replication) {
       const bool replicaStatus = (kind == "REPLICA" && modernReplication) || (kind == "SLAVE" && legacyReplication);
       if (replicaStatus) {

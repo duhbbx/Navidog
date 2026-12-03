@@ -1,0 +1,21 @@
+case mysql-show-warnings-and-errors valid <<SQL
+SHOW WARNINGS;
+SHOW ERRORS;
+SHOW COUNT(*) WARNINGS;
+SHOW COUNT(*) ERRORS;
+SHOW WARNINGS LIMIT 0, 5;
+SHOW ERRORS LIMIT 10 OFFSET 2;
+SHOW WARNINGS LIMIT 18446744073709551615;
+SQL
+
+case mysql-show-diagnostic-count-cannot-limit syntax-error ExpectedToken <<SQL
+SHOW COUNT(*) WARNINGS LIMIT 1;
+SQL
+
+case mysql-show-diagnostic-limit-is-unsigned syntax-error ExpectedToken <<SQL
+SHOW ERRORS LIMIT -1;
+SQL
+
+case mysql-show-count-controls-diagnostics-only syntax-error ExpectedToken <<SQL
+SHOW COUNT(*) TABLES;
+SQL
