@@ -124,6 +124,12 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
   };
   if (sql.ddl) {
     const auto &ddl = *sql.ddl;
+    if (ddl.postgresNamespace)
+      for (const auto id : ddl.postgresNamespace->elements) {
+        if (!id || id > ast.queryCount()) continue;
+        const auto &element = ast.query(id);
+        if (auto *entry = child(excerpt(shifted(element.range, shift)), element.range)) query(*entry, id);
+      }
     for (const auto &field : ddl.definitions)
       if (auto *column = child(withName("COLUMN", ast.identifier(field.name.identifier)), field.origin))
         for (const auto &key : field.constraints)

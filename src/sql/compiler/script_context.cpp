@@ -2225,8 +2225,21 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
                       "script declaration column/action budget exceeded"};
   if (d->dialect == Dialect::PostgreSQL && program.sourceExtension == SqlExtension::None &&
       (ddl.object == ObjectKind::Database || ddl.object == ObjectKind::Schema) &&
-      (q.kind == StatementKind::Create || q.kind == StatementKind::Alter || q.kind == StatementKind::Drop))
-    return d->observePostgresNamespace(q);
+      (q.kind == StatementKind::Create || q.kind == StatementKind::Alter || q.kind == StatementKind::Drop)) {
+    if (!ddl.postgresNamespace || ddl.postgresNamespace->elements.empty() || ddl.name.empty())
+      return d->observePostgresNamespace(q);
+    const auto checkpoint = d->checkpoint();
+    const bool standalone = !d->transactionStart;
+    if (standalone) d->begin();
+    auto error = d->observePostgresNamespace(q);
+    for (const auto child : ddl.postgresNamespace->elements) {
+      if (error) break;
+      error = observe(program, child);
+    }
+    if (error) d->rewind(checkpoint);
+    if (standalone) d->finish();
+    return error;
+  }
   if (ddl.object == ObjectKind::Database || ddl.object == ObjectKind::Schema) {
     if (d->dialect == Dialect::Db2) d->clearDeclarations();
     else invalidate();

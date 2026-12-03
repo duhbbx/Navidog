@@ -24,6 +24,7 @@
 #include "sqlserver_permissions.hpp"
 #include "sqlserver_syntax.hpp"
 #include <algorithm>
+#include <array>
 #include <limits>
 #include <set>
 #include <unordered_map>
@@ -1885,6 +1886,8 @@ public:
       m.orderBy.push_back(lowerOrder(order));
     if (s.ddl) {
       m.ddl = lowerDdl(c, *s.ddl, ids);
+      if (s.ddl->postgresNamespace && !s.ddl->postgresNamespace->elements.empty())
+        lowerPostgresSchemaElements(*s.ddl->postgresNamespace, *m.ddl);
       const auto &ddl = *m.ddl;
       if (catalog && catalog->current() && ddl.object == ObjectKind::View && s.source &&
           (s.kind == StatementKind::Alter || ddl.sqlServerCreateOrAlter)) {
@@ -5019,6 +5022,68 @@ private:
   std::size_t inferredColumns = 0, duckDbGeneratedNameBytes = 0;
   std::size_t duckDbColumnEvaluationBudget = 100000;
   std::unordered_map<QueryId, std::shared_ptr<const Shape>> queryShapes;
+  void lowerPostgresSchemaElements(const PgNamespaceSyntax &syntax, ModelDdl &ddl) {
+    auto ns = std::make_shared<ModelPgNamespace>(*ddl.postgresNamespace);
+    struct RestoreScope {
+      const CatalogSnapshot *&catalog;
+      const CatalogSnapshot *parent;
+      NameResolutionContext &names;
+      NameResolutionContext enclosing;
+      ~RestoreScope() { catalog = parent; names = std::move(enclosing); }
+    } restore{catalog, catalog, names, names};
+    if (!ddl.name.empty()) {
+      const auto path = names.postgresSearchPath;
+      auto elements = std::make_shared<std::vector<PgSearchPathEntry>>();
+      names.schema = ddl.name.front();
+      elements->push_back({names.schema});
+      if (path) {
+        for (const auto &entry : *path)
+          if (entry.name != names.schema) elements->push_back(entry);
+      } else if (!restore.enclosing.schema.empty() && restore.enclosing.schema != names.schema) {
+        elements->push_back({restore.enclosing.schema});
+      }
+      names.postgresSearchPath = std::move(elements);
+      names.postgresSearchPathUnknown = false;
+    } else {
+      names.schema.clear();
+      names.postgresSearchPath.reset();
+      names.postgresSearchPathUnknown = true;
+    }
+    ScriptContext scoped(c.dialect, ddl.name.empty() ? nullptr : catalog, names);
+    catalog = &scoped;
+
+    // Released versions through PostgreSQL 19 run each class in order when
+    // deploying a compound schema definition, preserving order within a class.
+    std::array<std::vector<QueryId>, 6> batches;
+    for (const auto id : syntax.elements) {
+      const auto &element = c.ast.query(id);
+      std::size_t phase = 5;
+      if (element.trigger) phase = 4;
+      else if (element.ddl) {
+        switch (element.ddl->object) {
+        case ObjectKind::Sequence: phase = 0; break;
+        case ObjectKind::Table: phase = 1; break;
+        case ObjectKind::View: phase = 2; break;
+        case ObjectKind::Index: phase = 3; break;
+        default: break;
+        }
+      }
+      batches[phase].push_back(id);
+    }
+    for (const auto &batch : batches)
+      for (const auto id : batch) {
+        checkStop(c);
+        const auto before = c.diagnostics.size();
+        const auto model = run(c.ast.query(id));
+        ns->elements.push_back(model);
+        if (c.diagnostics.size() == before)
+          if (const auto error = scoped.observe(c.model, model)) {
+            c.report(error->code, error->range, error->message);
+            if (error->code == DiagnosticCode::ResourceLimit) throw CompilationAborted{};
+          }
+      }
+    ddl.postgresNamespace = std::move(ns);
+  }
   [[noreturn]] void limit(const char *message) {
     c.report(DiagnosticCode::ResourceLimit, {}, message);
     throw CompilationAborted{};

@@ -1,3 +1,7 @@
+catalog existing_namespace <<DDL
+CREATE TABLE unrelated (id INTEGER);
+DDL
+
 case postgres-create-database-options valid <<SQL
 CREATE DATABASE warehouse WITH OWNER warehouse_role TEMPLATE template0 ENCODING 'UTF8'
   STRATEGY WAL_LOG LOCALE_PROVIDER 'builtin' BUILTIN_LOCALE 'C' TABLESPACE pg_default
@@ -69,4 +73,44 @@ case postgres-schema-drop-restrict-local-dependency semantic-error InvalidQueryS
 CREATE SCHEMA reporting;
 CREATE TABLE reporting.items (id INTEGER);
 DROP SCHEMA reporting RESTRICT;
+SQL
+
+case postgres-schema-embedded-definition valid <<SQL
+CREATE SCHEMA reporting AUTHORIZATION report_user
+  GRANT SELECT ON active_orders TO read_only
+  CREATE VIEW active_orders AS SELECT id FROM orders
+  CREATE INDEX orders_id ON orders(id)
+  CREATE TABLE orders(id INTEGER CHECK (id > 0))
+  CREATE SEQUENCE ticket;
+SELECT id FROM reporting.active_orders;
+SQL
+
+case postgres-schema-embedded-forward-foreign-key valid <<SQL
+CREATE SCHEMA reporting
+  CREATE TABLE child (parent_id INTEGER REFERENCES parent(id))
+  CREATE TABLE parent (id INTEGER PRIMARY KEY);
+SQL
+
+case postgres-schema-embedded-owner-inferred valid <<SQL
+CREATE SCHEMA AUTHORIZATION reporting CREATE TABLE orders (id INTEGER);
+SELECT id FROM reporting.orders;
+SQL
+
+case postgres-schema-embedded-if-not-exists syntax-error ExpectedToken <<SQL
+CREATE SCHEMA IF NOT EXISTS reporting CREATE TABLE items (id INTEGER);
+SQL
+
+case postgres-schema-embedded-cross-schema syntax-error InvalidQueryShape <<SQL
+CREATE SCHEMA reporting CREATE TABLE other.items (id INTEGER);
+SQL
+
+case postgres-schema-embedded-unsupported-ctas syntax-error ExpectedToken <<SQL
+CREATE SCHEMA reporting CREATE TABLE items AS SELECT 1 AS id;
+SQL
+
+case postgres-schema-embedded-rollback semantic-error UnknownTable catalog=existing_namespace <<SQL
+BEGIN;
+CREATE SCHEMA reporting CREATE TABLE items (id INTEGER);
+ROLLBACK;
+SELECT id FROM reporting.items;
 SQL

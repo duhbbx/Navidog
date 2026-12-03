@@ -2393,6 +2393,7 @@ template<class Name> struct BasicPgNamespace {
   bool inferredSchemaName = false;
   std::optional<Name> newName, tablespace;
   std::optional<PgRoleSetting> setting;
+  std::vector<QueryId> elements;
   SourceRange origin;
 };
 using PgNamespaceSyntax = BasicPgNamespace<NamePart>;

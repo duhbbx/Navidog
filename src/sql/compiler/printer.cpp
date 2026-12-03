@@ -7325,6 +7325,10 @@ void Printer::postgresNamespace(const ModelStatement &statement, const ModelDdl 
       role(*ns.owner);
     }
     emitOptions();
+    for (const auto child : ns.elements) {
+      put("\n  ");
+      this->statement(child);
+    }
     return;
   }
   if (statement.kind == StatementKind::Drop) {

@@ -595,6 +595,7 @@ private:
   void oracleMaterializedOptions(OracleViewSyntax &, bool altering);
   void offerOracleViewKeywords(std::initializer_list<std::string_view>);
   void postgresCreateNamespace(DdlSyntax &);
+  void postgresSchemaElements(PgNamespaceSyntax &, const DdlSyntax &);
   void postgresAlterNamespace(DdlSyntax &);
   void postgresDropDatabase(DdlSyntax &);
   void postgresDatabaseOptions(PgNamespaceSyntax &, bool altering);

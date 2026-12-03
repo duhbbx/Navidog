@@ -260,11 +260,55 @@ void Parser::postgresCreateNamespace(DdlSyntax &ddl) {
       if (name.compare(0, 3, "pg_") == 0)
         fail("the PostgreSQL pg_ schema prefix is reserved", DiagnosticCode::InvalidQueryShape);
     }
-    if (at("CREATE") || at("GRANT"))
-      fail("embedded PostgreSQL schema elements require a compound definition", DiagnosticCode::UnsupportedSyntax);
+    postgresSchemaElements(*ns, ddl);
   } else postgresDatabaseOptions(*ns, false);
   ns->origin.end = previous().range.end;
-  if (ns->owner || !ns->options.empty()) ddl.postgresNamespace = std::move(ns);
+  if (ns->owner || !ns->options.empty() || !ns->elements.empty()) ddl.postgresNamespace = std::move(ns);
+}
+
+void Parser::postgresSchemaElements(PgNamespaceSyntax &ns, const DdlSyntax &ddl) {
+  const auto schemaName = [&](const NamePart &part) {
+    return canonicalIdentifier(context_.dialect, context_.ast.identifier(part.identifier), part.quoted);
+  };
+  const auto checkOwner = [&](const QualifiedName &name) {
+    if (name.size() > 1 && !ddl.name.empty() && schemaName(name[name.size() - 2]) != schemaName(ddl.name.front())) {
+      context_.report(DiagnosticCode::InvalidQueryShape, name[name.size() - 2].range,
+                      "embedded PostgreSQL schema objects must be created in the enclosing schema");
+      throw ParseFailure{};
+    }
+  };
+  while (at("CREATE") || at("GRANT")) {
+    checkStop(context_);
+    if (ddl.ifNotExists) fail("CREATE SCHEMA IF NOT EXISTS cannot include embedded objects");
+    if (ns.elements.size() >= std::min<std::size_t>(128, context_.options.limits.statements))
+      fail("PostgreSQL schema element count exceeds the local analysis limit", DiagnosticCode::ResourceLimit);
+    const auto start = current().range.begin;
+    Statement element;
+    if (at("GRANT")) {
+      element = privilegeStatement();
+      if (!element.postgresPrivilege || !element.postgresPrivilege->objectKind)
+        fail("a PostgreSQL schema element can grant object privileges only");
+    } else {
+      std::size_t item = at("OR", 1) && at("REPLACE", 2) ? 3 : 1;
+      if (at("TEMP", item) || at("TEMPORARY", item))
+        fail("an embedded PostgreSQL schema element cannot create a temporary relation", DiagnosticCode::InvalidQueryShape);
+      if (at("UNLOGGED", item) || at("UNIQUE", item) || at("CONSTRAINT", item)) ++item;
+      if (!at("TABLE", item) && !at("VIEW", item) && !at("SEQUENCE", item) &&
+          !at("INDEX", item) && !at("TRIGGER", item))
+        fail("unsupported PostgreSQL schema element", DiagnosticCode::UnsupportedSyntax);
+      element = this->ddl();
+      if (element.ddl) {
+        const auto &definition = *element.ddl;
+        if (definition.object == ObjectKind::Table && element.source)
+          fail("PostgreSQL CREATE TABLE AS cannot be embedded in CREATE SCHEMA");
+        if (definition.postgresIndexConcurrently)
+          fail("an embedded PostgreSQL index cannot be created CONCURRENTLY", DiagnosticCode::InvalidQueryShape);
+        checkOwner(definition.object == ObjectKind::Index ? definition.indexedTable : definition.name);
+      } else if (element.trigger) checkOwner(element.trigger->target);
+    }
+    element.range = {start, previous().range.end};
+    ns.elements.push_back(storeQuery(std::move(element)));
+  }
 }
 
 void Parser::postgresAlterNamespace(DdlSyntax &ddl) {

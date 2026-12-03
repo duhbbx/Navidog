@@ -898,6 +898,16 @@ int main() {
                          "BEGIN; ALTER SCHEMA temp_reports RENAME TO archive; "
                          "SELECT id FROM archive.actual; ROLLBACK; SELECT id FROM temp_reports.actual;",
                       {}, &catalog, names)->ok(), "local table declarations did not follow and roll back a schema rename");
+      const std::string compound = "CREATE SCHEMA app_report GRANT SELECT ON v TO PUBLIC "
+                                   "CREATE VIEW v AS SELECT id FROM t "
+                                   "CREATE TABLE t(id INTEGER); SELECT id FROM app_report.v;";
+      const auto bundle = convertSql(pg, pg, compound);
+      const auto tableAt = bundle.sql.find("CREATE TABLE");
+      const auto viewAt = bundle.sql.find("CREATE VIEW");
+      const auto grantAt = bundle.sql.find("GRANT SELECT");
+      require(bundle.ok() && tableAt != std::string::npos && tableAt < viewAt && viewAt < grantAt &&
+                  checkSqlScript(pg, bundle.sql).ok(),
+              "compound PostgreSQL schema generation lost its dependency ordering");
     }
 
     {

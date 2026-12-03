@@ -987,6 +987,13 @@ public:
       key("inferredSchemaName"); value(ns.inferredSchemaName);
       key("newName"); value(ns.newName);
       key("tablespace"); value(ns.tablespace);
+      key("elements");
+      out << '[';
+      for (std::size_t index = 0; index < ns.elements.size(); ++index) {
+        if (index) out << ',';
+        out << ns.elements[index];
+      }
+      out << ']';
       if (ns.owner) {
         key("owner");
         out << "{\"kind\":" << int(ns.owner->kind);
