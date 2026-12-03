@@ -83,6 +83,7 @@ private slots:
         p.database=qEnvironmentVariable("NAVIDOG_OWNED_ACCOUNT_DATABASE");
         p.user=qEnvironmentVariable("NAVIDOG_OWNED_ACCOUNT_ADMIN");
         p.password=qEnvironmentVariable("NAVIDOG_OWNED_ACCOUNT_SECRET");
+        p.jdbcDriverJar=qEnvironmentVariable("NAVIDOG_OWNED_ACCOUNT_JDBC_JAR");
         p.oracle.clientDirectory=qEnvironmentVariable("NAVIDOG_TEST_ORACLE_CLIENT_DIR");
         p.tls=false;
         p.credentialSource=p.password.isEmpty() ? CredentialSource::Passwordless : CredentialSource::Prompt;
@@ -170,13 +171,13 @@ private slots:
             privilege.principal=createdRole;
             privilege.scope=engine==E::Oracle ? S::Server : S::Relation;
             privilege.privilege=engine==E::Oracle ? "CREATE SESSION" : engine==E::Mongo ? "find" : "SELECT";
-            privilege.object="NDG_ACCOUNT_TEST";
+            privilege.object="NDG_ACCOUNT_"+unique;
             privilege.schema=engine==E::SqlServer ? "dbo" : engine==E::Postgres ? "public" : engine==E::H2 ? "PUBLIC" : p.database;
             QString statement;
             if (engine==E::SqlServer || engine==E::Postgres || engine==E::H2)
-                statement="CREATE TABLE "+privilege.schema+".\"NDG_ACCOUNT_TEST\"(n INTEGER)";
+                statement="CREATE TABLE "+privilege.schema+".\""+privilege.object+"\"(n INTEGER)";
             else if (engine==E::ClickHouse)
-                statement="CREATE TABLE NDG_ACCOUNT_TEST(n Int32) ENGINE=Memory";
+                statement="CREATE TABLE "+privilege.object+"(n Int32) ENGINE=Memory";
             if (!statement.isEmpty()) {
                 const auto result=db->executeDefinition(statement,{},token);
                 QVERIFY2(result.error.isEmpty(),qPrintable(result.error));

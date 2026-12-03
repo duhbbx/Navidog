@@ -9,11 +9,6 @@ using namespace accounts;
 
 namespace {
 
-QString escapedLiteral(QString value) {
-    value.replace("\\", "\\\\");
-    return literal(value);
-}
-
 QString passwordSql(DatabaseKind kind, QString password, bool preview) {
     if (preview)
         password = "[密码已隐藏]";
@@ -25,7 +20,7 @@ QString passwordSql(DatabaseKind kind, QString password, bool preview) {
             fail("Oracle 密码不能包含双引号。");
         return "\"" + password + "\"";
     case E::SqlServer: return "N" + literal(password);
-    case E::MySql: case E::ClickHouse: return escapedLiteral(password);
+    case E::MySql: case E::ClickHouse: return backslashLiteral(password);
     case E::Doris: case E::StarRocks:
         if (password.contains('\\') || password.contains('\''))
             fail("当前数据库的账号表单不接受引号或反斜杠密码。");

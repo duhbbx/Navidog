@@ -398,7 +398,7 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
         appendRows(details,result);
         if (engine==E::ClickHouse && principal.kind==P::Role)
             readSection(details.notice,cancel,"角色成员列表",[&] {
-                appendRows(details,read(db,"SELECT user_name,role_name FROM system.role_grants WHERE granted_role_name="+key+
+                appendRows(details,read(db,"SELECT user_name,role_name FROM system.role_grants WHERE granted_role_name="+backslashLiteral(principal.name)+
                     " LIMIT 5001",cancel),"成员");
             });
         break;

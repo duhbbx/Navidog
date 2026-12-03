@@ -221,10 +221,12 @@ QString literal(QString value) {
     return "'" + value + "'";
 }
 
-QString pgLiteral(QString value) {
+QString backslashLiteral(QString value) {
     value.replace("\\", "\\\\");
-    return "E" + literal(value);
+    return literal(value);
 }
+
+QString pgLiteral(QString value) { return "E" + backslashLiteral(value); }
 
 QString redisArg(const QString &value) { return quoteRedisArgument(value.toUtf8()); }
 

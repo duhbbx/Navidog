@@ -11,6 +11,7 @@ QString identifier(const QString &value, DatabaseKind kind);
 void checkName(const QString &name, int max = 128, bool empty = false);
 QString literal(QString value);
 QString pgLiteral(QString value);
+QString backslashLiteral(QString value);
 QString redisArg(const QString &value);
 QString jsonCommand(const QString &verb, const QJsonValue &argument, const QJsonObject &options = {});
 QString mysqlPrincipal(const ServerPrincipal &, AccountEngine);

@@ -51,10 +51,13 @@ QString mongoChange(const ConnectionProfile &p, const ServerAccountChange &chang
 QString redisChange(const ServerAccountChange &change, bool preview) {
     const auto user=redisArg(change.principal.name);
     const auto set="ACL SETUSER "+user+" ";
+    const auto password=[&] {
+        return preview ? QString("\">[密码已隐藏]\"") : redisArg(">"+commandPassword(change,false));
+    };
     switch (change.action) {
-    case A::Create: return set+redisArg(">"+commandPassword(change,preview));
+    case A::Create: return set+password();
     case A::Drop: return "ACL DELUSER "+user;
-    case A::Password: return set+"resetpass "+redisArg(">"+commandPassword(change,preview));
+    case A::Password: return set+"resetpass "+password();
     case A::Enable: return set+"on";
     case A::Disable: return set+"off";
     case A::Grant: case A::Revoke: {
