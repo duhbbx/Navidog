@@ -3,6 +3,7 @@
 #include "parser.hpp"
 #include "oracle_partition.hpp"
 #include "postgres_extension.hpp"
+#include "postgres_subscription.hpp"
 #include "postgres_temporal_constraints.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
@@ -15,6 +16,7 @@
 #include <map>
 #include <set>
 #include <tuple>
+#include <unordered_set>
 
 namespace navidog::sql::compiler {
 namespace {
@@ -222,7 +224,8 @@ struct ScriptContext::Impl {
     if (kind == CatalogObjectKind::MySqlAccount)
       return {kind, {{}, fold(ctx.schema), name.empty() ? std::string{} : name.back()}, {}};
     auto object = key(ctx, name);
-    if (kind == CatalogObjectKind::Schema || kind == CatalogObjectKind::Publication) object.schema.clear();
+    if (kind == CatalogObjectKind::Schema || kind == CatalogObjectKind::Publication ||
+        kind == CatalogObjectKind::Subscription) object.schema.clear();
     const bool tableOwned = kind == CatalogObjectKind::Statistic ||
         (kind == CatalogObjectKind::Index && (mysql(dialect) || dialect == Dialect::SQLServer));
     if (kind == CatalogObjectKind::Index && mysql(dialect)) object.name = fold(std::move(object.name));
@@ -278,6 +281,7 @@ struct ScriptContext::Impl {
     objects.insert_or_assign(std::move(key), std::move(object));
   }
   std::optional<Diagnostic> observePostgresPublication(const ModelPgPublication &, const NameResolutionContext &);
+  std::optional<Diagnostic> observePostgresSubscription(const ModelPgSubscription &, const NameResolutionContext &);
   std::optional<Diagnostic> observePostgresRole(const ModelPgRole &role) {
     using Action = PgRoleAction;
     constexpr auto kind = CatalogObjectKind::Role;
@@ -941,6 +945,110 @@ std::optional<Diagnostic> ScriptContext::Impl::observeMySqlAccounts(const MySqlA
   return {};
 }
 
+std::optional<Diagnostic> ScriptContext::Impl::observePostgresSubscription(
+    const ModelPgSubscription &command, const NameResolutionContext &context) {
+  using Action = PgSubscriptionAction;
+  using Option = PgSubscriptionOption;
+  constexpr auto kind = CatalogObjectKind::Subscription;
+  const auto key = [&](const std::string &name) { return objectKey(kind, context, {name}, {}); };
+  const auto action = command.action;
+  const auto identity = key(command.name);
+  const auto previous = objects.find(identity);
+  const bool known = previous != objects.end();
+  const bool present = known && previous->second.has_value();
+  const auto error = [&](std::string message) {
+    return Diagnostic{DiagnosticCode::InvalidQueryShape, command.nameOrigin, std::move(message)};
+  };
+  if (action == Action::Create && present)
+    return error("PostgreSQL subscription already exists in this script: " + command.name);
+  if (action != Action::Create && known && !present && !command.ifExists)
+    return error("PostgreSQL subscription has been dropped or renamed: " + command.name);
+  auto state = std::make_shared<PgSubscriptionState>();
+  if (present && previous->second->postgresSubscriptionState)
+    *state = *previous->second->postgresSubscriptionState;
+
+  if ((pgSubscriptionRefreshes(command) || action == Action::RefreshSequences) && state->enabled == false)
+    return error("a disabled PostgreSQL subscription cannot refresh");
+  if (transactionStart && (pgSubscriptionEffect(command) == TransactionEffect::ForbiddenInTransaction ||
+      (action == Action::Drop && state->hasSlot == true)))
+    return error("this PostgreSQL subscription operation must run outside the active script transaction");
+  if (action == Action::Enable && state->hasSlot == false)
+    return error("assign a replication slot before enabling the PostgreSQL subscription");
+
+  const auto flag = [&](Option option) { return pgSubscriptionBoolean(command, option); };
+  const auto slot = pgSubscriptionText(command, Option::SlotName);
+  if (action == Action::Create) {
+    state->enabled = flag(Option::Connect).value_or(true) && flag(Option::Enabled).value_or(true);
+    state->hasSlot = slot != "none";
+  } else if (action == Action::SetOptions) {
+    if (slot == "none" && state->enabled == true)
+      return error("disable the PostgreSQL subscription before unsetting its slot");
+    if (state->hasSlot == false && (flag(Option::Failover).has_value() || flag(Option::TwoPhase) == true))
+      return error("assign a replication slot before changing failover or enabling two-phase replication");
+    if (slot) state->hasSlot = *slot != "none";
+  } else if (action == Action::Disable || action == Action::Enable) {
+    state->enabled = action == Action::Enable;
+  }
+
+  std::size_t listBytes = 0;
+  if (action == Action::Create || action == Action::SetPublications) {
+    state->publications = std::make_shared<const std::vector<std::string>>(command.publications);
+  } else if ((action == Action::AddPublications || action == Action::DropPublications) && state->publications) {
+    const auto &previousList = *state->publications;
+    std::unordered_set<std::string_view> names(previousList.begin(), previousList.end());
+    const bool add = action == Action::AddPublications;
+    for (std::size_t i = 0; i < command.publications.size(); ++i) {
+      const auto &publication = command.publications[i];
+      if (add ? !names.insert(publication).second : !names.erase(publication))
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, command.publicationOrigins[i],
+                          add ? "publication is already in this subscription: " + publication
+                              : "publication is absent from this subscription: " + publication};
+    }
+    if (names.empty()) return error("a PostgreSQL subscription needs at least one publication");
+    std::vector<std::string> list;
+    list.reserve(names.size());
+    for (const auto &publication : previousList)
+      if (names.count(publication)) list.push_back(publication);
+    if (add) list.insert(list.end(), command.publications.begin(), command.publications.end());
+    state->publications = std::make_shared<const std::vector<std::string>>(std::move(list));
+  }
+  if (state->publications && (!present || !previous->second->postgresSubscriptionState ||
+      previous->second->postgresSubscriptionState->publications != state->publications)) {
+    if (state->publications->size() > 4096)
+      return Diagnostic{DiagnosticCode::ResourceLimit, command.origin, "script subscription publication list exceeds the object budget"};
+    for (const auto &publication : *state->publications) listBytes += sizeof(std::string) + publication.size();
+  }
+
+  Objects changes;
+  const auto declare = [&](const std::string &name) {
+    CatalogObjectDefinition entry{kind, context.database, {}, name, {}, "PostgreSQL subscription"};
+    entry.postgresSubscriptionState = state;
+    changes.insert_or_assign(key(name), std::move(entry));
+  };
+  if (action == Action::Drop) changes.insert_or_assign(identity, std::nullopt);
+  else if (action == Action::Rename) {
+    if (!command.rename) return error("subscription replacement name is missing");
+    const auto destination = objects.find(key(*command.rename));
+    if (destination != objects.end() && destination->second)
+      return error("PostgreSQL subscription already exists in this script: " + *command.rename);
+    changes.insert_or_assign(identity, std::nullopt);
+    declare(*command.rename);
+  } else declare(command.name);
+
+  std::size_t added = 0, charge = listBytes;
+  for (const auto &[objectKey, value] : changes) {
+    if (!objects.count(objectKey)) ++added;
+    const auto &object = std::get<1>(objectKey);
+    charge += sizeof(objectKey) + sizeof(value) + object.name.size() + object.database.size();
+    if (value) charge += sizeof(PgSubscriptionState) + value->name.size() + value->database.size() + value->detail.size();
+  }
+  if (objects.size() + added > 4096 || charge > 8 * 1024 * 1024 - bytes)
+    return Diagnostic{DiagnosticCode::ResourceLimit, command.origin, "script subscriptions exceed the object/byte budget"};
+  bytes += charge;
+  for (auto &[objectKey, value] : changes) putObject(objectKey, std::move(value));
+  return {};
+}
+
 std::vector<CatalogObjectDefinition>
 ScriptContext::listObjects(const NameResolutionContext &ctx,CatalogObjectKind kind,std::size_t limit) const {
   const bool account = kind == CatalogObjectKind::MySqlAccount;
@@ -1487,6 +1595,7 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
                       "this PostgreSQL REINDEX form must run outside the active script transaction"};
   if (q.postgresPublication) return d->observePostgresPublication(*q.postgresPublication, q.context);
+  if (q.postgresSubscription) return d->observePostgresSubscription(*q.postgresSubscription, q.context);
   if (d->transactionStart && q.postgresRepack && q.transactionEffect == TransactionEffect::ForbiddenInTransaction)
     return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
                       "this PostgreSQL REPACK form must run outside the active script transaction"};

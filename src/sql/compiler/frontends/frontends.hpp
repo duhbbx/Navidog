@@ -39,6 +39,10 @@ private:
   void publicationMembers(PgPublicationSyntax &, bool allowAll);
   void publicationTableList(std::vector<PgPublicationSyntax::Member> &, bool excluded, bool removing);
   PgPublicationOptions publicationOptions();
+  BasicPgRoleReference<NamePart> replicationOwner();
+  Statement postgresSubscriptionStatement() override;
+  void subscriptionPublications(PgSubscriptionSyntax &);
+  void subscriptionSettings(PgSubscriptionSyntax &);
   Statement repackStatement();
   Statement reindexStatement();
   Statement walWaitStatement();

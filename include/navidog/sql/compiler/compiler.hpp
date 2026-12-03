@@ -898,7 +898,7 @@ enum class StatementKind {
   SqlServerDeclareScalar,
   SqlServerAssignScalar,
   PostgresRole,
-  OracleSynonym, MySqlAccount, MySqlReplication, OracleStorage, PostgresReindex, PostgresPublication
+  OracleSynonym, MySqlAccount, MySqlReplication, OracleStorage, PostgresReindex, PostgresPublication, PostgresSubscription
 };
 
 enum class SqlServerSetOption {
@@ -2326,6 +2326,42 @@ template<class Name, class Qualified, class Predicate> struct BasicPgPublication
 };
 using PgPublicationSyntax = BasicPgPublication<NamePart, QualifiedName, ExprId>;
 using ModelPgPublication = BasicPgPublication<std::string, std::vector<std::string>, ModelPgPublicationPredicate>;
+enum class PgSubscriptionAction {
+  Create, Drop, Connection, Server, SetPublications, AddPublications, DropPublications,
+  RefreshPublications, RefreshSequences, SetOptions, Enable, Disable, Skip, Owner, Rename
+};
+enum class PgSubscriptionOption {
+  Connect, CreateSlot, Enabled, CopyData, SlotName, SynchronousCommit, Binary, Streaming, TwoPhase,
+  DisableOnError, PasswordRequired, RunAsOwner, Origin, Failover, RetainDeadTuples, MaxRetentionDuration,
+  WalReceiverTimeout, Refresh
+};
+struct PgSubscriptionDuration {
+  std::string setting;
+  std::int32_t milliseconds;
+};
+struct PgSubscriptionSetting {
+  PgSubscriptionOption option;
+  std::variant<bool, std::int32_t, std::string, PgSubscriptionDuration> value;
+  SourceRange origin;
+};
+std::string_view pgSubscriptionOptionName(PgSubscriptionOption);
+std::string_view pgSubscriptionActionName(PgSubscriptionAction);
+template<class Name> struct BasicPgSubscription {
+  PgSubscriptionAction action = PgSubscriptionAction::Create;
+  Name name;
+  SourceRange origin, nameOrigin, connectionOrigin;
+  std::optional<Name> server, rename;
+  std::optional<std::string> connection; // May contain credentials. AST and IR dumps redact this field.
+  std::vector<Name> publications;
+  std::vector<SourceRange> publicationOrigins;
+  std::vector<PgSubscriptionSetting> settings;
+  std::optional<std::uint64_t> skipLsn; // An absent LSN clears the skip position.
+  std::optional<BasicPgRoleReference<Name>> owner;
+  bool ifExists = false;
+  DropBehavior dropBehavior = DropBehavior::Default;
+};
+using PgSubscriptionSyntax = BasicPgSubscription<NamePart>;
+using ModelPgSubscription = BasicPgSubscription<std::string>;
 enum class PgRoleAction { Create, Alter, Rename, Drop, Configure, AddMembers, DropMembers };
 enum class PgRoleSpelling { Role, User, Group };
 enum class PgRoleAttribute { Superuser, CreateDb, CreateRole, Inherit, Login, Replication, BypassRls };
@@ -2747,6 +2783,7 @@ struct Statement {
   std::shared_ptr<const PgRepackSyntax> postgresRepack = {};
   std::shared_ptr<const PgReindexSyntax> postgresReindex = {};
   std::shared_ptr<const PgPublicationSyntax> postgresPublication = {};
+  std::shared_ptr<const PgSubscriptionSyntax> postgresSubscription = {};
   std::shared_ptr<const BasicPgPrivilegeChange<NamePart, QualifiedName>> postgresPrivilege = {};
   std::shared_ptr<const BasicOraclePrivilegeChange<NamePart, QualifiedName>> oraclePrivilege = {};
   std::shared_ptr<const BasicMySqlPrivilegeChange<NamePart, QualifiedName>> mySqlPrivilege = {};
@@ -2991,8 +3028,12 @@ bool oraclePackagedRoutineMatches(const NameResolutionContext &, const RoutineDe
 // negative existence proofs. Entries do not imply a live server connection.
 enum class CatalogObjectKind { Database, Schema, Table, View, MaterializedView,
   Index, Sequence, Trigger, Function, Procedure, Type, Synonym, Package, Event, Statistic, Role, MySqlAccount,
-  Publication };
+  Publication, Subscription };
 enum class PgPublicationScope { Empty, Explicit, AllTables, AllSequences, AllTablesAndSequences };
+struct PgSubscriptionState {
+  std::optional<bool> enabled, hasSlot;
+  std::shared_ptr<const std::vector<std::string>> publications;
+};
 struct OracleSynonymReference {
   std::vector<std::string> target;
   bool remote = false;
@@ -3003,6 +3044,7 @@ struct CatalogObjectDefinition {
   std::vector<std::string> indexKeys = {};
   std::shared_ptr<const OracleSynonymReference> oracleSynonym = {};
   std::optional<PgPublicationScope> postgresPublicationScope = {};
+  std::shared_ptr<const PgSubscriptionState> postgresSubscriptionState = {};
 };
 // Providers receive dialect-normalized names. Database-specific catalogue
 // matching (e.g. MySQL lower_case_table_names) belongs to the snapshot
@@ -3306,6 +3348,7 @@ struct ModelStatement {
   std::shared_ptr<const ModelPgRepack> postgresRepack = {};
   std::shared_ptr<const ModelPgReindex> postgresReindex = {};
   std::shared_ptr<const ModelPgPublication> postgresPublication = {};
+  std::shared_ptr<const ModelPgSubscription> postgresSubscription = {};
   std::shared_ptr<const BasicPgPrivilegeChange<std::string, std::vector<std::string>>> postgresPrivilege = {};
   std::shared_ptr<const BasicOraclePrivilegeChange<std::string, std::vector<std::string>>> oraclePrivilege = {};
   std::shared_ptr<const BasicMySqlPrivilegeChange<std::string, std::vector<std::string>>> mySqlPrivilege = {};

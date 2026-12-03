@@ -1557,7 +1557,7 @@ class Completer {
         if (q.ddl || q.transaction || q.role || q.mysqlHandler || q.mysqlSetTargets || q.mysqlLoadData ||
             q.mysqlFileOutput || q.oracleSession ||
             q.sqlServerSet || q.postgresSearchPath || q.postgresRuntimeSetting || q.postgresNotification ||
-            q.postgresRepack || q.postgresReindex || q.postgresPublication || q.postgresWalWait ||
+            q.postgresRepack || q.postgresReindex || q.postgresPublication || q.postgresSubscription || q.postgresWalWait ||
             q.db2Schema || q.db2SetPath || q.db2SetIsolation || q.kind == StatementKind::Call) {
           if (auto error = context->observe(parsed->model, root)) {
             result.diagnostics.push_back(*error);
@@ -6772,8 +6772,30 @@ class Completer {
       }
       return;
     }
-    if (nameSite.postgresPublicationObject && !parameterPrefix) {
-      objects(*nameSite.postgresPublicationObject);
+    if (nameSite.postgresSubscribedPublications && !parameterPrefix && qualifier.empty()) {
+      if (catalog) {
+        const auto subscriptions = catalog->listObjects(names, CatalogObjectKind::Subscription, options.maxCatalogEntries + 1);
+        result.truncated |= subscriptions.size() > options.maxCatalogEntries;
+        for (const auto &subscription : subscriptions) {
+          stop();
+          if (subscription.name != *nameSite.postgresSubscribedPublications || !subscription.postgresSubscriptionState ||
+              !subscription.postgresSubscriptionState->publications) continue;
+          const auto &publications = *subscription.postgresSubscriptionState->publications;
+          result.truncated |= publications.size() > options.maxCatalogEntries;
+          for (std::size_t i = 0; i < std::min(publications.size(), options.maxCatalogEntries); ++i) {
+            stop();
+            const auto &name = publications[i];
+            add(name, spelling(name, quotedPrefix), "publication in this subscription", CompletionKind::Keyword, 148);
+          }
+          break;
+        }
+      }
+      expect = Expect::FixedKeywords;
+      punctuationCompletion = true;
+      return;
+    }
+    if (nameSite.postgresReplicationObject && !parameterPrefix) {
+      objects(*nameSite.postgresReplicationObject);
       if (!quotedPrefix && qualifier.empty()) keywordChoices = std::move(nameSite.keywords);
       expect = Expect::FixedKeywords;
       punctuationCompletion = true;
@@ -6781,8 +6803,10 @@ class Completer {
     }
     if (dialect == Dialect::PostgreSQL && options.language.extension == SqlExtension::None &&
         options.language.postgresAtLeast(10) && before.size() == 1 && qualifier.empty() && !quotedPrefix &&
-        (wordAt(before, 0, "CREATE") || wordAt(before, 0, "ALTER") || wordAt(before, 0, "DROP")))
+        (wordAt(before, 0, "CREATE") || wordAt(before, 0, "ALTER") || wordAt(before, 0, "DROP"))) {
       add("PUBLICATION", "PUBLICATION ", "PostgreSQL replication publication", CompletionKind::Keyword, 145);
+      add("SUBSCRIPTION", "SUBSCRIPTION ", "PostgreSQL replication subscription", CompletionKind::Keyword, 145);
+    }
     if (nameSite.postgresReindexTarget && !parameterPrefix) {
       using Target = PgReindexTarget;
       switch (*nameSite.postgresReindexTarget) {
@@ -8612,7 +8636,7 @@ class Completer {
       {CatalogObjectKind::Trigger,CompletionKind::Trigger},{CatalogObjectKind::Type,CompletionKind::Type},
       {CatalogObjectKind::Synonym,CompletionKind::Synonym},{CatalogObjectKind::Package,CompletionKind::Package},
       {CatalogObjectKind::Event,CompletionKind::Event},{CatalogObjectKind::Role,CompletionKind::Keyword},
-      {CatalogObjectKind::Publication,CompletionKind::Keyword}};
+      {CatalogObjectKind::Publication,CompletionKind::Keyword},{CatalogObjectKind::Subscription,CompletionKind::Keyword}};
     auto found=kinds.find(kind);if(found==kinds.end())return;
     auto list=catalog->listObjects(qualifiedCatalogContext(),kind,options.maxCatalogEntries+1);
     result.truncated|=list.size()>options.maxCatalogEntries;

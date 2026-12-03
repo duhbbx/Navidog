@@ -1964,6 +1964,19 @@ int main() {
           "abs", CompletionKind::Function);
       check(!find(complete(pg, "CREATE PUBLICATION changes FOR TABLE orders WHERE (ran|)", &catalog),
             "random", CompletionKind::Function), "publication row filters offered a volatile built-in");
+      expect(complete(pg, "CREATE SUB|"), "SUBSCRIPTION", CompletionKind::Keyword);
+      expect(complete(pg, "CREATE SUBSCRIPTION reports CON|"), "CONNECTION", CompletionKind::Keyword);
+      expect(complete(pg, "CREATE SUBSCRIPTION reports SERVER publisher PUB|"), "PUBLICATION", CompletionKind::Keyword);
+      expect(complete(pg, "ALTER SUBSCRIPTION reports REFRESH SEQ|"), "SEQUENCES", CompletionKind::Keyword);
+      expect(complete(pg, "ALTER SUBSCRIPTION reports SET (streaming = PAR|)"), "PARALLEL", CompletionKind::Keyword);
+      expect(complete(pg, "ALTER SUBSCRIPTION reports SKIP (lsn = NO|)"), "NONE", CompletionKind::Keyword);
+      expect(complete(pg,
+          "CREATE SUBSCRIPTION reports CONNECTION 'dbname=test' PUBLICATION remote_orders WITH (connect=false); "
+          "ALTER SUBSCRIPTION rep|", &catalog), "reports", CompletionKind::Keyword);
+      expect(complete(pg,
+          "CREATE SUBSCRIPTION reports CONNECTION 'dbname=test' PUBLICATION remote_orders WITH (connect=false); "
+          "ALTER SUBSCRIPTION reports DROP PUBLICATION remote_o| WITH (refresh=false)", &catalog),
+          "remote_orders", CompletionKind::Keyword);
       expect(complete(pg, "CREATE EXTE|"), "EXTENSION", CompletionKind::Keyword);
       expect(complete(pg, "CREATE EXTENSION IF|"), "IF NOT EXISTS", CompletionKind::Keyword);
       expect(complete(pg, "CREATE EXTENSION hstore WITH SCHEMA arch|", &catalog), "archive", CompletionKind::Schema);

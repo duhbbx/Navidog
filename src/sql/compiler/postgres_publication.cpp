@@ -143,7 +143,7 @@ Statement PostgreSQLParser::postgresPublicationStatement() {
   }
   do {
     syntaxNode();
-    if (!create && completionNameAhead()) nameCompletionProbe_->postgresPublicationObject = CatalogObjectKind::Publication;
+    if (!create && completionNameAhead()) nameCompletionProbe_->postgresReplicationObject = CatalogObjectKind::Publication;
     auto name = namePart();
     publication->nameOrigins.push_back(name.range);
     publication->names.push_back(name);
@@ -180,21 +180,7 @@ Statement PostgreSQLParser::postgresPublicationStatement() {
       }
     } else if (eat("OWNER")) {
       publication->action = Action::Owner;
-      expect("TO");
-      auto &owner = publication->owner.emplace();
-      owner.origin.begin = current().range.begin;
-      suggest({"CURRENT_USER", "SESSION_USER"});
-      if (completionNameAhead() && context_.options.postgresAtLeast(14))
-        nameCompletionProbe_->keywords.emplace_back("CURRENT_ROLE");
-      if (completionNameAhead()) nameCompletionProbe_->postgresPublicationObject = CatalogObjectKind::Role;
-      if (eat("CURRENT_ROLE")) {
-        if (!context_.options.postgresAtLeast(14))
-          fail("CURRENT_ROLE as a publication owner requires PostgreSQL 14 or later", DiagnosticCode::UnsupportedVersion);
-        owner.kind = PgRoleReferenceKind::CurrentRole;
-      } else if (eat("CURRENT_USER")) owner.kind = PgRoleReferenceKind::CurrentUser;
-      else if (eat("SESSION_USER")) owner.kind = PgRoleReferenceKind::SessionUser;
-      else owner.name = namePart();
-      owner.origin.end = previous().range.end;
+      publication->owner = replicationOwner();
     } else if (eat("RENAME")) {
       publication->action = Action::Rename;
       expect("TO");
@@ -203,6 +189,26 @@ Statement PostgreSQLParser::postgresPublicationStatement() {
   }
   publication->origin = {begin, previous().range.end};
   return statement;
+}
+
+BasicPgRoleReference<NamePart> PostgreSQLParser::replicationOwner() {
+  expect("TO");
+  BasicPgRoleReference<NamePart> owner;
+  owner.origin.begin = current().range.begin;
+  if (completionNameAhead()) {
+    nameCompletionProbe_->postgresReplicationObject = CatalogObjectKind::Role;
+    auto &words = nameCompletionProbe_->keywords;
+    words = {"CURRENT_USER", "SESSION_USER"};
+    if (context_.options.postgresAtLeast(14)) words.emplace_back("CURRENT_ROLE");
+  }
+  if (at("CURRENT_ROLE") && !context_.options.postgresAtLeast(14))
+    fail("CURRENT_ROLE as the owner requires PostgreSQL 14 or later", DiagnosticCode::UnsupportedVersion);
+  if (eat("CURRENT_ROLE")) owner.kind = PgRoleReferenceKind::CurrentRole;
+  else if (eat("CURRENT_USER")) owner.kind = PgRoleReferenceKind::CurrentUser;
+  else if (eat("SESSION_USER")) owner.kind = PgRoleReferenceKind::SessionUser;
+  else owner.name = namePart();
+  owner.origin.end = previous().range.end;
+  return owner;
 }
 
 void PostgreSQLParser::publicationMembers(PgPublicationSyntax &publication, bool allowAll) {
@@ -271,7 +277,7 @@ void PostgreSQLParser::publicationMembers(PgPublicationSyntax &publication, bool
       for (;;) {
         syntaxNode();
         if (completionNameAhead()) {
-          nameCompletionProbe_->postgresPublicationObject = CatalogObjectKind::Schema;
+          nameCompletionProbe_->postgresReplicationObject = CatalogObjectKind::Schema;
           nameCompletionProbe_->keywords = {"CURRENT_SCHEMA"};
         }
         auto &member = publication.members.emplace_back();
@@ -297,7 +303,7 @@ void PostgreSQLParser::publicationTableList(std::vector<PgPublicationSyntax::Mem
     if (completionNameAhead()) nameCompletionProbe_->keywords = {"ONLY"};
     const bool only = eat("ONLY");
     const bool grouped = only && eat("(");
-    if (completionNameAhead()) nameCompletionProbe_->postgresPublicationObject = CatalogObjectKind::Table;
+    if (completionNameAhead()) nameCompletionProbe_->postgresReplicationObject = CatalogObjectKind::Table;
     member.name = qualifiedName();
     if (member.name.size() > 3) fail("too many PostgreSQL publication table qualifiers");
     member.nameOrigin = {member.name.front().range.begin, member.name.back().range.end};

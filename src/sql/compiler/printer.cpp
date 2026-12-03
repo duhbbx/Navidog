@@ -13,6 +13,7 @@
 #include "sqlserver_permissions.hpp"
 #include "sqlserver_session.hpp"
 #include "postgres_explain.hpp"
+#include "postgres_maintenance.hpp"
 #include "postgres_privileges.hpp"
 #include "postgres_role.hpp"
 #include "oracle_privileges.hpp"
@@ -20,7 +21,6 @@
 #include "mysql_replication.hpp"
 #include "tidb_index.hpp"
 #include <algorithm>
-#include <charconv>
 #include <limits>
 #include <stdexcept>
 #include <unordered_set>
@@ -4173,6 +4173,7 @@ class Printer {
   void postgresRepack(const ModelStatement &);
   void postgresReindex(const ModelStatement &);
   void postgresPublication(const ModelStatement &);
+  void postgresSubscription(const ModelStatement &);
   void postgresPartitionBounds(const ModelStatement &, const PgPartitionBounds &);
   void oraclePartition(const ModelStatement &, const BasicOraclePartitionSpec<std::string> &);
   void oraclePartitionValues(const ModelStatement &, const std::vector<std::vector<OraclePartitionBound>> &, bool grouped);
@@ -4723,6 +4724,9 @@ public:
       break;
     case StatementKind::PostgresPublication:
       postgresPublication(q);
+      break;
+    case StatementKind::PostgresSubscription:
+      postgresSubscription(q);
       break;
     case StatementKind::PostgresRepack:
       postgresRepack(q);
@@ -6823,6 +6827,65 @@ void Printer::postgresPublication(const ModelStatement &q) {
     put(")");
   }
 }
+void Printer::postgresSubscription(const ModelStatement &q) {
+  using Action = PgSubscriptionAction;
+  if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !q.postgresSubscription)
+    fail("subscription SQL requires native PostgreSQL logical replication");
+  const auto &command = *q.postgresSubscription;
+  const auto action = command.action;
+  put(action == Action::Create ? "CREATE SUBSCRIPTION " : action == Action::Drop ? "DROP SUBSCRIPTION " : "ALTER SUBSCRIPTION ");
+  if (command.ifExists) put("IF EXISTS ");
+  identifier(command.name);
+  if (action == Action::Drop) {
+    if (command.dropBehavior == DropBehavior::Cascade) put(" CASCADE");
+    else if (command.dropBehavior == DropBehavior::Restrict) put(" RESTRICT");
+    return;
+  }
+  if (action != Action::Create && action != Action::Connection && action != Action::Server) {
+    put(" ");
+    put(pgSubscriptionActionName(action));
+  }
+  if (command.connection) {
+    put(" CONNECTION ");
+    literal(*command.connection);
+  } else if (command.server) {
+    put(" SERVER ");
+    identifier(*command.server);
+  }
+  if (!command.publications.empty()) {
+    put(action == Action::Create ? " PUBLICATION " : " ");
+    separated(command.publications, [&](const auto &publication) { identifier(publication); });
+  }
+  if (action == Action::Skip) {
+    put(" (lsn = ");
+    if (command.skipLsn) literal(pgWalPositionText(*command.skipLsn));
+    else put("NONE");
+    put(")");
+  }
+  if (action == Action::Owner) {
+    if (!command.owner) fail("subscription owner is missing");
+    put(" ");
+    if (command.owner->name) identifier(*command.owner->name);
+    else put(postgresRoleReferenceName(command.owner->kind));
+  }
+  if (action == Action::Rename) {
+    if (!command.rename) fail("subscription replacement name is missing");
+    put(" ");
+    identifier(*command.rename);
+  }
+  if (!command.settings.empty()) {
+    put(action == Action::SetOptions ? " (" : " WITH (");
+    separated(command.settings, [&](const auto &option) {
+      put(pgSubscriptionOptionName(option.option));
+      put(" = ");
+      if (const auto *boolean = std::get_if<bool>(&option.value)) put(*boolean ? "TRUE" : "FALSE");
+      else if (const auto *integer = std::get_if<std::int32_t>(&option.value)) put(std::to_string(*integer));
+      else if (const auto *duration = std::get_if<PgSubscriptionDuration>(&option.value)) literal(duration->setting);
+      else literal(std::get<std::string>(option.value));
+    });
+    put(")");
+  }
+}
 void Printer::postgresRepack(const ModelStatement &q) {
   if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !q.postgresRepack)
     fail("REPACK requires PostgreSQL storage and locking semantics");
@@ -6861,13 +6924,8 @@ void Printer::postgresWalWait(const ModelStatement &q) {
   if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !q.postgresWalWait)
     fail("WAIT FOR LSN requires the native PostgreSQL WAL protocol");
   const auto &command = *q.postgresWalWait;
-  const auto hex = [](std::uint32_t value) {
-    char buffer[8];
-    const auto printed = std::to_chars(buffer, buffer + sizeof buffer, value, 16);
-    return asciiUpper(std::string_view(buffer, printed.ptr - buffer));
-  };
   put("WAIT FOR LSN ");
-  literal(hex(command.lsn >> 32) + "/" + hex(static_cast<std::uint32_t>(command.lsn)));
+  literal(pgWalPositionText(command.lsn));
   bool opened = false;
   const auto option = [&](std::string_view keyword) {
     put(opened ? ", " : " WITH (");

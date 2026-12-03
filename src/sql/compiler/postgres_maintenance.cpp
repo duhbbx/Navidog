@@ -49,7 +49,7 @@ std::optional<std::int64_t> maintenanceInteger(std::string_view text) {
   return negative ? -value : value;
 }
 
-std::optional<int> waitMilliseconds(const std::string &text) {
+std::optional<int> durationMilliseconds(const std::string &text) {
   if (text.find('\0') != std::string::npos) return {};
   char *end = nullptr;
   errno = 0;
@@ -80,6 +80,21 @@ std::optional<int> waitMilliseconds(const std::string &text) {
   return static_cast<int>(value);
 }
 } // namespace
+
+std::optional<std::uint64_t> parsePgWalPosition(std::string_view text) { return walPosition(text); }
+
+std::string pgWalPositionText(std::uint64_t value) {
+  const auto hex = [](std::uint32_t segment) {
+    char buffer[8];
+    const auto printed = std::to_chars(buffer, buffer + sizeof buffer, segment, 16);
+    return asciiUpper(std::string_view(buffer, printed.ptr - buffer));
+  };
+  return hex(static_cast<std::uint32_t>(value >> 32)) + "/" + hex(static_cast<std::uint32_t>(value));
+}
+
+std::optional<int> parsePgDurationMilliseconds(const std::string &text) {
+  return durationMilliseconds(text);
+}
 
 std::string_view pgWalWaitModeName(PgWalWaitMode mode) {
   switch (mode) {
@@ -353,7 +368,7 @@ Statement PostgreSQLParser::walWaitStatement() {
   statement.kind = StatementKind::PostgresWalWait;
   statement.postgresWalWait = wait;
   wait->lsnOrigin = position.range;
-  if (const auto lsn = walPosition(position.value)) wait->lsn = *lsn;
+  if (const auto lsn = parsePgWalPosition(position.value)) wait->lsn = *lsn;
   else maintenanceError(position.range, "invalid PostgreSQL WAL position");
   suggest({"WITH"});
   if (eat("WITH")) {
@@ -379,7 +394,7 @@ Statement PostgreSQLParser::walWaitStatement() {
         if (wait->timeoutMilliseconds)
           maintenanceError(origin, "duplicate WAIT TIMEOUT");
         const auto timeout = maintenanceValue();
-        if (const auto milliseconds = waitMilliseconds(timeout.value)) wait->timeoutMilliseconds = *milliseconds;
+        if (const auto milliseconds = parsePgDurationMilliseconds(timeout.value)) wait->timeoutMilliseconds = *milliseconds;
         else maintenanceError(timeout.range,
                              "WAIT TIMEOUT requires a nonnegative value of at most 2147483647 milliseconds");
       } else if (option == "no_throw") {

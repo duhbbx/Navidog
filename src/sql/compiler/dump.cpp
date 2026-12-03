@@ -1704,6 +1704,51 @@ void postgresPublicationJson(std::ostream &out, const std::shared_ptr<const Spec
   out << '}';
 }
 template<class Spec, class WriteNames>
+void postgresSubscriptionJson(std::ostream &out, const std::shared_ptr<const Spec> &command, WriteNames writeNames) {
+  if (!command) return;
+  using Names = std::decay_t<decltype(command->publications)>;
+  out << ",\"postgresSubscription\":{\"action\":" << json(pgSubscriptionActionName(command->action)) << ",\"name\":";
+  writeNames(Names{command->name});
+  out << ",\"nameRange\":";
+  range(out, command->nameOrigin);
+  if (command->connection) {
+    out << ",\"connection\":\"[redacted]\",\"connectionRange\":";
+    range(out, command->connectionOrigin);
+  }
+  if (command->server) {
+    out << ",\"server\":";
+    writeNames(Names{*command->server});
+  }
+  if (command->rename) {
+    out << ",\"rename\":";
+    writeNames(Names{*command->rename});
+  }
+  if (command->owner) {
+    out << ",\"owner\":";
+    if (command->owner->name) writeNames(Names{*command->owner->name});
+    else out << json(postgresRoleReferenceName(command->owner->kind));
+  }
+  if (command->skipLsn) out << ",\"skipLsn\":" << json(std::to_string(*command->skipLsn));
+  out << ",\"publications\":";
+  writeNames(command->publications);
+  out << ",\"settings\":[";
+  bool comma = false;
+  for (const auto &option : command->settings) {
+    if (comma) out << ',';
+    comma = true;
+    out << "{\"name\":" << json(pgSubscriptionOptionName(option.option)) << ",\"value\":";
+    if (const auto *boolean = std::get_if<bool>(&option.value)) out << (*boolean ? "true" : "false");
+    else if (const auto *integer = std::get_if<std::int32_t>(&option.value)) out << *integer;
+    else if (const auto *duration = std::get_if<PgSubscriptionDuration>(&option.value))
+      out << json(duration->setting) << ",\"milliseconds\":" << duration->milliseconds;
+    else out << json(std::get<std::string>(option.value));
+    out << ",\"range\":";
+    range(out, option.origin);
+    out << '}';
+  }
+  out << "]}";
+}
+template<class Spec, class WriteNames>
 void postgresReindexJson(std::ostream &out, const std::shared_ptr<const Spec> &index, WriteNames writeNames) {
   if (!index) return;
   out << ",\"postgresReindex\":{\"target\":" << json(pgReindexTargetName(index->target)) << ",\"name\":";
@@ -2976,6 +3021,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   postgresPublicationJson(out, s.postgresPublication,
       [&](const auto &n) { names(out, c, n); },
       [&](ExprId filter) { out << ",\"filterExpression\":" << filter; });
+  postgresSubscriptionJson(out, s.postgresSubscription, [&](const auto &n) { names(out, c, n); });
   postgresRepackJson(out, s.postgresRepack, [&](const auto &n) { names(out, c, n); });
   postgresWalWaitJson(out, s.postgresWalWait);
   postgresExtensionJson(out, c, s.postgresExtension, [&](const auto &n) { names(out, c, n); });
@@ -3295,6 +3341,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
         [&](const ModelPgPublicationPredicate &filter) {
           out << ",\"filterScope\":" << filter.scope << ",\"filterExpression\":" << filter.expression;
         });
+    postgresSubscriptionJson(out, m.postgresSubscription, [&](const auto &n) { strings(out, n); });
     postgresRepackJson(out, m.postgresRepack, [&](const auto &n) { strings(out, n); });
     postgresWalWaitJson(out, m.postgresWalWait);
     postgresExtensionJson(out, c, m.postgresExtension, [&](const auto &n) { strings(out, n); });

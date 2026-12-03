@@ -14,6 +14,7 @@
 #include "postgres_maintenance.hpp"
 #include "postgres_privileges.hpp"
 #include "postgres_publication.hpp"
+#include "postgres_subscription.hpp"
 #include "postgres_role.hpp"
 #include "postgres_temporal_constraints.hpp"
 #include "postgres_partition.hpp"
@@ -595,6 +596,10 @@ public:
       m.postgresPublication = lowerPgPublication(c, *s.postgresPublication, names, catalog,
           [&](const auto &predicateScope) { return run(predicateScope); });
       m.transactionEffect = TransactionEffect::TransactionalDdl;
+    }
+    if (s.postgresSubscription) {
+      m.postgresSubscription = lowerPgSubscription(c, *s.postgresSubscription);
+      m.transactionEffect = pgSubscriptionEffect(*m.postgresSubscription);
     }
     if (s.postgresReindex) {
       m.postgresReindex = lowerPgReindex(c, *s.postgresReindex, names, catalog);

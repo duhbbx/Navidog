@@ -1354,6 +1354,40 @@ int main() {
               "PostgreSQL publication row filters were accepted before version 15");
     }
     {
+      constexpr auto pg = Dialect::PostgreSQL;
+      ConversionOptions options;
+      options.language.postgresMajor = 19;
+      const std::string source =
+          "CREATE SUBSCRIPTION changes CONNECTION 'host=localhost password=fixture-sql-secret' PUBLICATION remote_orders "
+          "WITH (connect=false, slot_name=NONE, streaming=parallel, origin=ANY, wal_receiver_timeout='1.5 s'); "
+          "ALTER SUBSCRIPTION changes SKIP (lsn='a/0000001f'); ALTER SUBSCRIPTION changes SKIP (lsn=NONE);";
+      const auto parsed = compile(pg, source, options.language);
+      require(parsed->ok() && parsed->model.roots.size() == 3,
+              "PostgreSQL subscription did not produce typed statement roots");
+      for (const auto &dump : {dumpAST(*parsed), dumpModel(*parsed)})
+        require(dump.find("[redacted]") != std::string::npos && dump.find("fixture-sql-secret") == std::string::npos,
+                "SQL compiler dump exposed a subscription connection string");
+      const auto converted = good(pg, pg, source, options);
+      require(converted.sql.find("password=fixture-sql-secret") != std::string::npos &&
+                  converted.sql.find("wal_receiver_timeout = '1.5 s'") != std::string::npos &&
+                  dumpModel(*parsed).find("\"milliseconds\":1500") != std::string::npos &&
+                  converted.sql.find("SKIP (lsn = 'A/1F')") != std::string::npos,
+              "regeneration changed the connection string, WAL position or timeout");
+      bad(pg, Dialect::Oracle, source, options);
+      options.targetLanguage = options.language;
+      options.targetLanguage->postgresMajor = 18;
+      bad(pg, pg, source, options);
+      auto old = options.language;
+      old.postgresMajor = 15;
+      require(!compile(pg, "ALTER SUBSCRIPTION changes SET (streaming=parallel);", old)->ok() &&
+                  compile(pg, "ALTER SUBSCRIPTION changes SET (streaming=TRUE);", old)->ok(),
+              "PARALLEL streaming was not version-gated separately from streaming");
+      old.postgresMajor = 13;
+      require(!compile(pg, "ALTER SUBSCRIPTION changes ADD PUBLICATION remote_orders;", old)->ok() &&
+                  compile(pg, "ALTER SUBSCRIPTION changes SET PUBLICATION remote_orders;", old)->ok(),
+              "ADD PUBLICATION was exposed before PostgreSQL 14");
+    }
+    {
       constexpr auto tsql = Dialect::SQLServer;
       ConversionOptions options;
       options.language.sqlServerMajor = 16;
