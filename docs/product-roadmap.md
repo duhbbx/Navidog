@@ -1,0 +1,104 @@
+# Navidog 驱动接入路线图
+
+本路线图覆盖 57 项连接或兼容需求。表中的接入方式是实现选型，逐项以厂商文档、可取得的驱动和目标服务版本验证。参考清单记录的组件版本、大小和 JRE 标识属于参考产品。Navidog 的驱动目录从自身适配器、托管包和本机环境读取状态。
+
+## 交付顺序
+
+| 阶段 | 项数 | 首批交付 | 完成条件 |
+| --- | ---: | --- | --- |
+| P0 · 现有驱动与兼容组件 | 11 | 驱动目录、JDBC 与 Java、存储页面。随后验证 DM8、KingbaseES、H2、Oracle 及其余已有驱动 | 现有连接可打开，包版本与状态可追溯。兼容组件分别有自己的版本矩阵和回归 |
+| P1 · 关系型与国产数据库 | 15 | HighGo、Vastbase、GoldenDB、Firebird。同期收集 GBase 三个系列的 SDK 与测试环境 | 从连接、目录、查询到类型映射形成闭环，通过后再开放编辑与表设计 |
+| P2 · 数仓与分析 | 19 | Trino、Hive、Spark、Databend，随后 Databricks、Snowflake、BigQuery | catalog/schema 浏览、鉴权、分页、限量读取、取消及结果导出可验证 |
+| P3 · 图、时序与键值 | 9 | Neo4j、NebulaGraph、TDengine、etcd v3，随后其余产品 | 各类连接有合适的对象树、查询输入和结果视图 |
+| P4 · 消息系统 | 3 | Kafka、RabbitMQ、RocketMQ | 浏览资源与消费状态有界。预览、发布和消费管理有各自明确的行为 |
+
+先完成每一阶段的首批闭环。拿到正式驱动、代表性测试服务和授权条款后再排定后续项的交付版本。消息系统的只读资源视图可以与 P3 并行，不依赖图或时序适配。
+
+## P0 · 现有驱动与兼容组件
+
+| 项目 | 仓库基线 | 交付验收 |
+| --- | --- | --- |
+| 达梦 DM8 | 厂商 JDBC，托管 JAR | 核验服务版本、TLS、schema、注释、序列和事务，覆盖 BLOB 与大结果取消 |
+| 金仓 KingbaseES | 厂商 JDBC，托管 JAR | 拆分已验证的服务版本与兼容模式，覆盖类型、元数据和主键 |
+| 优炫 UXDB | 厂商 JDBC，连接指定 JAR | 验证厂商 JAR 选择、Java 兼容性、模式目录和未安装提示 |
+| OceanBase Oracle Mode | 官方 Connector/C | 回归租户身份、Oracle 对象目录、NUMBER 与长字段，独立验证 MySQL 模式的连接配置 |
+| Oracle | ODPI-C / OCI | 验证服务名、SID、TNS、Instant Client 与平台架构检测。按需求评估 JDBC 连接路径 |
+| H2 | 厂商 JDBC，托管 JAR | 覆盖本地 MVStore 和 TCP。校验文件与 JAR 主版本，并在项目自建副本上测试升级 |
+| IBM Db2 | JCC Type 4 JDBC，托管 JAR | 先支持 LUW 版本矩阵，验证 schema、DECIMAL、LOB、事务与权限错误 |
+| DuckDB | 官方 C API | 核验应用构建包含的库版本、只读文件、扩展依赖、结果上限和查询取消 |
+| MongoDB (Legacy) | 当前使用 libmongoc | 先验证现有库可覆盖的服务器、线协议和鉴权版本，再确定是否需要独立的旧版组件 |
+| SQL Server legacy compatibility component | Microsoft ODBC 18 / 17 | 核对旧服务器、OS、驱动、TLS 和加密默认值的组合。兼容配置显式选择并标注验证范围 |
+| SQLite SSH Worker | 本地 SQLite 和 HTTP 隧道 | 设计远端文件 worker，通过 SSH 启动受控的 worker 并走标准输入输出。验证主机密钥、路径、只读、锁竞争、断线和取消，避免用文件下载模拟在线编辑 |
+
+## P1 · 关系型与国产数据库
+
+| 项目 | 拟验证的第一条连接路径 | 交付验收 |
+| --- | --- | --- |
+| 瀚高 HighGo | 优先验证 PostgreSQL 协议，厂商 JDBC 备用 | 角色、schema、函数、身份认证和厂商扩展 |
+| 海量 Vastbase | 厂商 JDBC，验证 pgwire 兼容范围 | 实例版本、大小写、catalog、列类型和兼容模式 |
+| 金篆 GoldenDB | 验证 MySQL 协议，厂商 JDBC 备用 | 集群入口、分片对象、DDL 能力和分页 |
+| 南大通用 GBase 8a | 对照厂商 SDK 评估 JDBC 与 MySQL 协议 | 按分析集群验证库、列、分布式表和 SQL 差异 |
+| 南大通用 GBase 8s | 厂商 JDBC | 服务器名、编码、系统目录和 Informix 兼容类型 |
+| 南大通用 GBase 8c | 验证 pgwire，厂商 JDBC 备用 | 节点、schema、对象目录和兼容模式 |
+| 科蓝 SUNDB | 厂商 JDBC | URL、认证、数据库元数据和类型 |
+| 神通 OSCAR | 厂商 JDBC | URL、标识符大小写、LOB 和对象定义 |
+| 崖山 YashanDB | 厂商 JDBC | 服务、schema、NUMBER、LOB 和 Oracle 兼容 SQL |
+| 虚谷 XuguDB | 厂商 JDBC | URL、分页、对象目录和驱动授权 |
+| Firebird | Jaybird（JDBC），后续评估官方客户端库 | 服务端/文件路径、字符集、生成器和事务 |
+| Microsoft Access | 评估 UCanAccess 和 Windows ACE ODBC | MDB/ACCDB 文件、只读浏览、日期/货币字段和锁。写入在副本上单独验收 |
+| IBM Informix | 厂商 JDBC | 实例名、DB_LOCALE、系统目录、SERIAL 与事务 |
+| InterSystems IRIS | 厂商 JDBC | namespace、SQL schema、行类型和元数据权限 |
+| InterSystems Caché | 对应服务器版本的厂商 JDBC | 单独验证旧 JAR、Java 版本、namespace 和编码 |
+
+## P2 · 数仓与分析
+
+| 项目 | 拟验证的第一条连接路径 | 交付验收 |
+| --- | --- | --- |
+| Databend | 官方 HTTP API 或厂商 JDBC，优先验证 HTTP | session、分页、warehouse、取消和对象目录 |
+| Databricks SQL | 官方 JDBC | HTTP path、catalog、schema、OAuth/PAT 和长查询取消 |
+| SAP HANA | SAP JDBC | 数据库租户、TLS、schema、列存对象和系统权限 |
+| Teradata | 官方 JDBC | 登录机制、会话模式、database 与大结果分页 |
+| Vertica | 官方 JDBC | projection 和外表目录、列类型、导出 |
+| Exasol | 官方 JDBC | schema 目录、证书校验、并发与取消 |
+| Snowflake | 官方 JDBC | account、role、warehouse、OAuth/密钥对和结果分页 |
+| Trino | 官方 JDBC，后续评估 HTTP Client Protocol | catalog/schema、身份认证、取消、大结果与复杂类型。[Trino JDBC](https://trino.io/docs/current/client/jdbc.html) |
+| Apache Hive | HiveServer2 JDBC | HTTP/binary 模式、Kerberos、schema 和分区 |
+| Apache Spark | Spark Thrift Server JDBC | 与 HiveServer2 共用传输适配，独立验证 Spark SQL、catalog 与临时视图 |
+| Google BigQuery | 官方 JDBC，评估 Jobs API 作为补充 | 项目、数据集、区域、OAuth、查询取消和扫描预算。[BigQuery JDBC](https://docs.cloud.google.com/bigquery/docs/jdbc-for-bigquery) |
+| Google Cloud Spanner | 官方 JDBC | 实例与数据库、模拟器、GoogleSQL 和 PostgreSQL 方言、事务与权限 |
+| Apache Kylin | 官方 JDBC / API，按服务版本验证 | project、模型、对象目录与分析查询 |
+| Apache Ignite | 官方 thin JDBC，验证 Ignite 2 | cache 与 SQL schema、节点发现与类型 |
+| Apache Ignite 3 | 官方 Ignite 3 客户端或 JDBC | 独立的驱动与服务器版本，通过表、tuple、事务和 SQL 验收 |
+| 星环 Argo | 先确认版本、官方驱动和传输协议 | 获取测试实例，完成连接、对象目录和基本查询后确定语法范围 |
+| 星环 Inceptor | 厂商 JDBC，验证实际 SQL 服务协议 | 认证、catalog、分页和方言差异 |
+| PrestoSQL | 为 350 系列验证 PrestoSQL JDBC | 覆盖旧驱动类、URL、认证和分页。Trino 从 351 起更名，将两个范围分别纳入兼容矩阵。[迁移说明](https://trino.io/blog/2021/01/04/migrating-from-prestosql-to-trino) |
+| Apache Phoenix JDBC | 先验证 Query Server thin JDBC，评估直连 HBase | namespace、表与索引、复合主键和批量写入 |
+
+## P3 · 图、时序与键值
+
+| 项目 | 拟验证的第一条连接路径 | 交付验收 |
+| --- | --- | --- |
+| Neo4j | 官方 Java 驱动和 Bolt | Cypher 编辑器、节点/关系/路径、表格与图视图、只读路由。[Neo4j Drivers](https://neo4j.com/docs/bolt/current/neo4j-drivers/) |
+| NebulaGraph | 评估官方 C++ 客户端和目标平台构建 | Graph Space、Tag、Edge、nGQL 和图结果映射。[Nebula C++ 客户端](https://github.com/vesoft-inc/nebula-cpp) |
+| Apache Cassandra | Apache Java 驱动及 CQL | keyspace、分区键/聚簇键、分页令牌和一致性级别 |
+| TDengine | 厂商 WebSocket 客户端或 JDBC | 超级表、子表、时间戳精度和时间窗 |
+| Apache IoTDB | 官方 Session 客户端或 JDBC，按服务版本选型 | 树模型和表模型分别验收，覆盖路径、测点和有界查询 |
+| CnosDB | 官方 HTTP SQL API | tenant/database、时间列、TLS 和流式数据类型 |
+| etcd | 官方 v3 gRPC KV | 前缀、revision、只读查询和可取消 watch |
+| etcd 2.x (v2 API) | 旧版 HTTP v2 API，独立配置 | 旧版测试集群、层级 key 和 watch。仅在服务端开启 v2 时可用 |
+| Apache ZooKeeper | 官方客户端 | znode 树、ACL、数据字节和 watch 断开清理 |
+
+## P4 · 消息系统
+
+| 项目 | 拟验证的第一条连接路径 | 交付验收 |
+| --- | --- | --- |
+| Apache Kafka | 评估 librdkafka Admin/Consumer | 列出 topic、partition、group 和 lag。用独立预览会话按 offset 读取，关闭业务组 offset 自动提交 |
+| Apache RocketMQ | 官方客户端及相应版本管理接口 | topic、队列、消费组、积压和消息查询，按 Broker/Proxy 模式验证 |
+| RabbitMQ | Management HTTP API 浏览，AMQP 用于发布和消费 | vhost、queue、exchange、binding 和速率。首批交付元数据和指标，读取消息之前单独定义 ack 与 requeue 行为。[RabbitMQ HTTP API](https://www.rabbitmq.com/docs/http-api-reference) |
+
+## 共用能力与验收
+
+- **驱动与运行时。** 复用仓库的驱动注册表、校验下载和 JDBC Bridge。Bridge 使用 Navidog 当前的 Java 25 构建，后续按厂商验证 JDK 范围。扩展包清单以便记录发行方、许可证、依赖、平台、服务端范围和 SHA-256。后续增加多 JAR 隔离、离线包、下载源配置、存储迁移及运行时进程统计。厂商限制再分发的组件使用官网下载和连接级 JAR。
+- **SQL 驱动。** 先跑通显式连接测试、catalog/schema、列和索引、参数化查询、有界分页、取消、导出。再按能力开放写入、事务、DDL、ER 比对、格式化和补全。SQL 方言单独记录支持范围，每项新增语法配成功及失败回归。复用同协议连接代码时保留各产品的元数据和方言差异。
+- **专用工作区。** 图数据库补图结果，键值和注册服务提供键或路径树，时序数据库保留时间类型和精度，消息队列使用资源树、指标和预览。首批以浏览为主。写入、消费确认、重置位点与管理操作使用独立权限和明确入口。
+- **发布门槛。** 每项记录验证过的客户端、服务器和 OS/架构组合。使用临时服务、官方模拟器或项目专用测试实例，覆盖认证失败、TLS、超时、取消、断线与超大单元格。涉及不兼容的旧服务、云权限、计费或厂商授权时，在该项的测试矩阵内单独记录。
