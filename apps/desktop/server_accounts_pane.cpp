@@ -681,7 +681,6 @@ void ServerAccountsPane::confirm(Change change) {
         applyServerAccountChange(db,scoped,change,cancel);
         change.password.clear();
         Result out;
-        out.changed=true;
         try {
             out.catalog=readServerAccounts(db,scoped,cancel,change.realm);
         } catch (const std::exception &error) {
