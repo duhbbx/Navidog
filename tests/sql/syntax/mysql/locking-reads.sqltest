@@ -54,3 +54,16 @@ SQL
 case lock-repeated-target semantic-error InvalidQueryShape <<SQL
 SELECT * FROM jobs j JOIN claims c ON j.id = c.job_id FOR UPDATE OF j FOR SHARE OF j;
 SQL
+
+# Set the server version on a case header without changing the SQL body.
+case mysql57-legacy-lock valid version=5.7.44 <<SQL
+SELECT id FROM queue LOCK IN SHARE MODE;
+SQL
+
+case mysql57-nowait syntax-error UnsupportedVersion version=5.7.44 <<SQL
+SELECT id FROM queue FOR UPDATE NOWAIT;
+SQL
+
+case mysql80-nowait valid version=8.0.1 <<SQL
+SELECT id FROM queue FOR UPDATE NOWAIT;
+SQL

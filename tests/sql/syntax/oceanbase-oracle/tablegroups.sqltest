@@ -21,3 +21,11 @@ SQL
 case reject-native-oracle-if-exists unsupported <<SQL
 DROP TABLEGROUP IF EXISTS order_group;
 SQL
+
+case before-sharding syntax-error UnsupportedVersion version=4.1.0 <<SQL
+CREATE TABLEGROUP order_group SHARDING = 'NONE';
+SQL
+
+case first-sharding-version valid version=4.2.0 <<SQL
+CREATE TABLEGROUP order_group SHARDING = 'NONE';
+SQL
