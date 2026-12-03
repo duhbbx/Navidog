@@ -6826,6 +6826,9 @@ class Completer {
         if (!wordAt(before, before.size() - 1, "PUBLIC"))
           add("PUBLIC SYNONYM", "PUBLIC SYNONYM ", "Oracle public synonym", CompletionKind::Keyword, 145);
       }
+      if (!quotedPrefix && qualifier.empty() && before.size() == 1 &&
+          (wordAt(before, 0, "CREATE") || wordAt(before, 0, "DROP") || wordAt(before, 0, "ALTER")))
+        add("TABLESPACE", "TABLESPACE ", "Oracle tablespace", CompletionKind::Keyword, 145);
     }
     if (mysql(dialect) && qualifier.empty() && !quotedPrefix && wordAt(before, 0, "SET")) {
       if (prefix.rfind("@", 0) == 0 && before.size() == 1) {

@@ -2202,6 +2202,132 @@ class Printer {
     }
     channel(command.channel);
   }
+  void oracleStorageCommand(const ModelStatement &query) {
+    if (!oracle() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !query.oracleStorage)
+      fail("storage changes require native Oracle file and tablespace semantics");
+    using Action = OracleStorageAction;
+    using State = OracleStorageState;
+    using Extents = OracleExtentManagement;
+    using Space = OracleStorageKind;
+    const auto &storage = *query.oracleStorage;
+    const auto size = [&](const OracleStorageSize &value) {
+      if (value.unit > 6 || value.amount > (std::numeric_limits<std::uint64_t>::max() >> (10 * value.unit)))
+        fail("invalid Oracle storage size", DiagnosticCode::InvalidQueryShape);
+      put(oracleStorageSizeText(value));
+    };
+    const auto requiredSize = [&](const std::optional<OracleStorageSize> &value) {
+      if (!value) fail("missing Oracle storage size", DiagnosticCode::InvalidQueryShape);
+      size(*value);
+    };
+    const auto requiredName = [&](const std::optional<std::string> &value) {
+      if (!value) fail("missing Oracle tablespace or group name", DiagnosticCode::InvalidQueryShape);
+      identifier(*value);
+    };
+    const auto autoextend = [&](const std::optional<OracleFileAutoextend> &setting) {
+      if (!setting) fail("missing Oracle AUTOEXTEND setting", DiagnosticCode::InvalidQueryShape);
+      put(setting->enabled ? " AUTOEXTEND ON" : " AUTOEXTEND OFF");
+      if (setting->next) { put(" NEXT "); size(*setting->next); }
+      if (setting->unlimited) put(" MAXSIZE UNLIMITED");
+      else if (setting->maximum) { put(" MAXSIZE "); size(*setting->maximum); }
+    };
+    const auto reference = [&] {
+      if (!storage.reference) fail("missing Oracle file reference", DiagnosticCode::InvalidQueryShape);
+      if (const auto *file = std::get_if<std::string>(&*storage.reference)) literal(*file, false);
+      else put(std::to_string(std::get<std::uint64_t>(*storage.reference)));
+    };
+    const auto files = [&] {
+      if (storage.files.empty()) fail("missing Oracle file specification", DiagnosticCode::InvalidQueryShape);
+      separated(storage.files, [&](const auto &file) {
+        if (file.name) { put(" "); literal(*file.name, false); }
+        if (file.size) { put(" SIZE "); size(*file.size); }
+        if (file.reuse) put(" REUSE");
+        if (file.autoextend) autoextend(file.autoextend);
+      });
+    };
+    const auto group = [&] {
+      put(" TABLESPACE GROUP ");
+      if (storage.clearGroup) literal("", false);
+      else requiredName(storage.group);
+    };
+    const auto state = [&] {
+      switch (storage.state) {
+      case State::Default: break;
+      case State::Online: put(" ONLINE"); break;
+      case State::Offline: put(" OFFLINE"); break;
+      case State::OfflineNormal: put(" OFFLINE NORMAL"); break;
+      case State::OfflineTemporary: put(" OFFLINE TEMPORARY"); break;
+      case State::OfflineImmediate: put(" OFFLINE IMMEDIATE"); break;
+      case State::ReadOnly: put(" READ ONLY"); break;
+      case State::ReadWrite: put(" READ WRITE"); break;
+      }
+    };
+    const auto action = storage.action;
+    if (action == Action::DatabaseFileResize || action == Action::DatabaseFileAutoextend) {
+      put(storage.tempfile ? "ALTER DATABASE TEMPFILE " : "ALTER DATABASE DATAFILE ");
+      reference();
+      if (action == Action::DatabaseFileResize) { put(" RESIZE "); requiredSize(storage.size); }
+      else autoextend(storage.autoextend);
+      return;
+    }
+    if (action == Action::DefaultPermanent || action == Action::DefaultTemporary) {
+      put(action == Action::DefaultTemporary ? "ALTER DATABASE DEFAULT TEMPORARY TABLESPACE "
+                                             : "ALTER DATABASE DEFAULT TABLESPACE ");
+      requiredName(storage.name);
+      return;
+    }
+    if (action == Action::Create) {
+      put("CREATE ");
+      if (storage.bigfile) put(*storage.bigfile ? "BIGFILE " : "SMALLFILE ");
+      if (storage.kind == Space::Temporary) put("TEMPORARY ");
+      if (storage.kind == Space::Undo) put("UNDO ");
+    } else put(action == Action::Drop ? "DROP " : "ALTER ");
+    put("TABLESPACE ");
+    if (storage.guarded) put(action == Action::Create ? "IF NOT EXISTS " : "IF EXISTS ");
+    requiredName(storage.name);
+    switch (action) {
+    case Action::Create:
+      if (!storage.files.empty()) {
+        put(storage.kind == Space::Temporary ? " TEMPFILE" : " DATAFILE");
+        files();
+      }
+      if (storage.group || storage.clearGroup) group();
+      if (storage.minimumExtent) { put(" MINIMUM EXTENT "); size(*storage.minimumExtent); }
+      if (storage.blockSize) { put(" BLOCKSIZE "); size(*storage.blockSize); }
+      if (storage.logging) put(*storage.logging ? " LOGGING" : " NOLOGGING");
+      if (storage.forceLogging) put(" FORCE LOGGING");
+      state();
+      if (storage.extents != Extents::Default) {
+        put(storage.extents == Extents::Dictionary ? " EXTENT MANAGEMENT DICTIONARY" : " EXTENT MANAGEMENT LOCAL");
+        if (storage.extents == Extents::Autoallocate) put(" AUTOALLOCATE");
+        if (storage.extents == Extents::Uniform) put(" UNIFORM");
+        if (storage.uniformSize) { put(" SIZE "); size(*storage.uniformSize); }
+      }
+      if (storage.segmentAuto) put(*storage.segmentAuto ? " SEGMENT SPACE MANAGEMENT AUTO" : " SEGMENT SPACE MANAGEMENT MANUAL");
+      if (storage.flashback) put(*storage.flashback ? " FLASHBACK ON" : " FLASHBACK OFF");
+      if (storage.retention) put(*storage.retention ? " RETENTION GUARANTEE" : " RETENTION NOGUARANTEE");
+      break;
+    case Action::Drop:
+      if (storage.includingContents) put(" INCLUDING CONTENTS");
+      if (storage.removeFiles) put(*storage.removeFiles ? " AND DATAFILES" : " KEEP DATAFILES");
+      if (storage.cascadeConstraints) put(" CASCADE CONSTRAINTS");
+      break;
+    case Action::AddFile: put(storage.tempfile ? " ADD TEMPFILE" : " ADD DATAFILE"); files(); break;
+    case Action::DropFile: put(storage.tempfile ? " DROP TEMPFILE " : " DROP DATAFILE "); reference(); break;
+    case Action::Rename: put(" RENAME TO "); requiredName(storage.rename); break;
+    case Action::Resize: put(" RESIZE "); requiredSize(storage.size); break;
+    case Action::Autoextend: autoextend(storage.autoextend); break;
+    case Action::Shrink:
+      put(" SHRINK SPACE");
+      if (storage.size) { put(" KEEP "); size(*storage.size); }
+      break;
+    case Action::Coalesce: put(" COALESCE"); break;
+    case Action::Group: group(); break;
+    case Action::Retention: put(storage.retention == true ? " RETENTION GUARANTEE" : " RETENTION NOGUARANTEE"); break;
+    case Action::Logging: put(storage.logging == true ? " LOGGING" : " NOLOGGING"); break;
+    case Action::Status: state(); break;
+    default: fail("invalid Oracle storage operation", DiagnosticCode::InvalidQueryShape);
+    }
+  }
   void table(const ModelStatement &q, std::size_t index) {
     if (index >= q.tables.size())
       fail("invalid table reference", DiagnosticCode::InvalidQueryShape);
@@ -4545,6 +4671,9 @@ public:
       break;
     case StatementKind::MySqlReplication:
       mySqlReplicationControl(q);
+      break;
+    case StatementKind::OracleStorage:
+      oracleStorageCommand(q);
       break;
     case StatementKind::OracleSynonym: {
       if (!oracle() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !q.oracleSynonym)

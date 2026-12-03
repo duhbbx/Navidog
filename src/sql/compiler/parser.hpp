@@ -433,6 +433,14 @@ protected:
   bool postgresRoleAhead() const;
   Statement postgresRoleStatement();
   bool oracleSynonymAhead() const;
+  bool oracleStorageAhead() const;
+  Statement oracleStorageStatement();
+  OracleStorageSize oracleStorageSize(bool allowZero = false);
+  OracleFileAutoextend oracleFileAutoextend();
+  std::vector<OracleStorageFile> oracleStorageFiles();
+  OracleFileReference oracleStorageFileReference();
+  void oracleCreateStorage(OracleStorageSyntax &);
+  void oracleAlterStorage(OracleStorageSyntax &);
   Statement oracleSynonymStatement();
   bool mySqlAccountAhead() const;
   Statement mySqlAccountStatement();

@@ -121,6 +121,9 @@ Statement Parser::statement(bool nested) {
     } else if (oracleSynonymAhead()) {
       if (!ctes.empty() || nested) fail("Oracle synonym changes require a standalone statement");
       s = oracleSynonymStatement();
+    } else if (oracleStorageAhead()) {
+      if (!ctes.empty() || nested) fail("Oracle storage changes require a standalone statement");
+      s = oracleStorageStatement();
     } else if (mySqlAccountAhead()) {
       if (!ctes.empty() || nested) fail("MySQL account changes require a standalone statement");
       s = mySqlAccountStatement();

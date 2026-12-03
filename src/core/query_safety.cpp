@@ -98,7 +98,7 @@ Head mutationHead(std::string_view source, sql::Dialect dialect, bool* explainSt
     const auto tokens = sql::lex(source, dialect).tokens;
     int depth = 0;
     bool with = false, alter = false, first = true, explain = false, analyze = false, opening = false;
-    bool procedural = false;
+    bool procedural = false, oracleAlterTablespace = false;
     Head possible;
     for (auto current = tokens.begin(); current != tokens.end(); ++current) {
         const auto& t = *current;
@@ -126,6 +126,15 @@ Head mutationHead(std::string_view source, sql::Dialect dialect, bool* explainSt
         if (t.kind != sql::TokenKind::Word || (depth != 0 && !explain && !firstInCte)) continue;
         const auto word = fromSql(spelling).toUpper();
         if (first) {
+            if (dialect == sql::Dialect::Oracle && (word == "ALTER" || word == "DROP")) {
+                const auto next = std::find_if(std::next(current), tokens.end(),
+                    [](const auto& token) { return token.kind != sql::TokenKind::Comment; });
+                if (next != tokens.end() && next->kind == sql::TokenKind::Word &&
+                    fromSql(source.substr(next->begin, next->end - next->begin)).toUpper() == "TABLESPACE") {
+                    if (word == "DROP") return {"DROP TABLESPACE", t.begin, next->end, false};
+                    oracleAlterTablespace = true;
+                }
+            }
             if (dialect == sql::Dialect::MySQL && (word == "RESET" || word == "PURGE")) {
                 const auto match = [&](std::initializer_list<std::string_view> suffix) -> Head {
                     auto next = std::next(current);
@@ -171,6 +180,8 @@ Head mutationHead(std::string_view source, sql::Dialect dialect, bool* explainSt
                 const auto selector = fromSql(source.substr(next->begin, next->end - next->begin)).toUpper();
                 if (selector == "PARTITION" || (dialect == sql::Dialect::Oracle &&
                     (selector == "PARTITIONS" || selector == "SUBPARTITION" || selector == "SUBPARTITIONS")))
+                    return {word + " " + selector, t.begin, next->end, false};
+                if (oracleAlterTablespace && word == "DROP" && (selector == "DATAFILE" || selector == "TEMPFILE"))
                     return {word + " " + selector, t.begin, next->end, false};
             }
         }
@@ -472,10 +483,14 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
         item.operation = head.operation;
         const bool partitionOperation = head.operation.endsWith("PARTITION") || head.operation.endsWith("PARTITIONS");
         const bool replicationOperation = head.operation.startsWith("RESET ") || head.operation.startsWith("PURGE ");
-        item.risk = (head.operation == "TRUNCATE" || head.operation == "DROP" || partitionOperation || replicationOperation) ?
+        const bool oracleStorageOperation = head.operation == "DROP TABLESPACE" ||
+            head.operation == "DROP DATAFILE" || head.operation == "DROP TEMPFILE";
+        item.risk = (head.operation == "TRUNCATE" || head.operation == "DROP" || partitionOperation ||
+                     replicationOperation || oracleStorageOperation) ?
             QueryRisk::Destructive : QueryRisk::Unverified;
         item.impact = {ImpactStatus::Unavailable, 0, -1, false, "此写入形式没有可安全生成的预查"};
         if (replicationOperation) item.impact.detail = "此操作影响日志或复制状态，无法按行数预查";
+        if (oracleStorageOperation) item.impact.detail = "此操作删除表空间或数据库文件，无法按行数预查";
         if (!head.opaque && original.size() <= 1024 * 1024 && Clock::now() < deadline) {
             try {
                 auto parsed = parsedExplain ? std::move(parsedExplain) : parse(original);
@@ -522,6 +537,18 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
                             }
                             item.target = targets.join("、").left(240);
                         } else if (operation.logFile) item.target = QString::fromStdString(*operation.logFile).left(240);
+                    } else if (oracleStorageOperation && stmt.oracleStorage) {
+                        const auto& operation = *stmt.oracleStorage;
+                        if (operation.name) {
+                            const auto range = operation.name->range;
+                            item.target = fromSql(original.substr(range.begin, range.end - range.begin)).left(240);
+                        }
+                        if (operation.reference) {
+                            const auto file = std::get_if<std::string>(&*operation.reference);
+                            const auto description = file ? QString::fromStdString(*file) :
+                                QString::number(qulonglong(std::get<std::uint64_t>(*operation.reference)));
+                            item.target = (item.target + " · " + description).left(240);
+                        }
                     } else if (stmt.ddl && (stmt.kind == sc::StatementKind::Truncate ||
                                stmt.kind == sc::StatementKind::Drop ||
                                (partitionOperation && (stmt.ddl->partitionOperation || stmt.ddl->oraclePartitionOperation)))) {

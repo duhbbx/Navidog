@@ -145,6 +145,18 @@ private slots:
         QCOMPARE(findings[1].operation, QString("TRUNCATE SUBPARTITION"));
         QCOMPARE(findings[1].target, QString("ledger (FOR (2025, 1))"));
         QCOMPARE(findings[1].risk, QueryRisk::Destructive);
+        findings = inspectQuerySafety(K::Oracle,
+            "DROP TABLESPACE app_files INCLUDING CONTENTS AND DATAFILES; "
+            "ALTER TABLESPACE temp_files DROP TEMPFILE '/fixture/temp.dbf';", policy);
+        QCOMPARE(findings.size(), 2);
+        QCOMPARE(findings[0].operation, QString("DROP TABLESPACE"));
+        QCOMPARE(findings[0].target, QString("app_files"));
+        QCOMPARE(findings[1].operation, QString("DROP TEMPFILE"));
+        QCOMPARE(findings[1].target, QString("temp_files · /fixture/temp.dbf"));
+        for (const auto& finding : findings) {
+            QCOMPARE(finding.risk, QueryRisk::Destructive);
+            QCOMPARE(finding.impact.status, ImpactStatus::Unavailable);
+        }
         const auto generic = inspectQueryParameters(K::PostgreSQL,
             "EXPLAIN (GENERIC_PLAN) SELECT $1::integer;", {}, {});
         QVERIFY(generic.parameters.isEmpty());

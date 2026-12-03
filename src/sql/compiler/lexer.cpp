@@ -314,6 +314,14 @@ public:
       if (digit(s[i]) || (s[i] == '.' && i + 1 < s.size() && digit(s[i + 1]) && !mysqlBinaryName(i + 1))) {
         while (i < s.size() && digit(s[i]))
           ++i;
+        // Oracle treats a storage suffix as a following word. In expression
+        // context the same token can be an alias, while E+3 is an exponent.
+        if (oracle && i > start && i < s.size() && std::string_view("kKmMgGtTpPeE").find(s[i]) != std::string_view::npos &&
+            (i + 1 == s.size() || (!word(s[i + 1]) && ((s[i] != 'e' && s[i] != 'E') ||
+                                                   (s[i + 1] != '+' && s[i + 1] != '-'))))) {
+          emit(TokenKind::Number, start);
+          continue;
+        }
         if (i < s.size() && s[i] == '.' && (!(pg || oracle) || s.compare(i, 2, "..") != 0)) {
           ++i;
           while (i < s.size() && digit(s[i]))

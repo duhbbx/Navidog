@@ -398,6 +398,16 @@ public:
       m.postgresRole = std::make_shared<const ModelPgRole>(lowerPostgresRole(c, *s.postgresRole));
       m.transactionEffect = TransactionEffect::TransactionalDdl;
     }
+    if (s.oracleStorage) {
+      const auto &source = *s.oracleStorage;
+      auto storage = std::make_shared<ModelOracleStorage>();
+      static_cast<OracleStorageOptions &>(*storage) = source;
+      if (source.name) storage->name = identifier(c, *source.name);
+      if (source.rename) storage->rename = identifier(c, *source.rename);
+      if (source.group) storage->group = identifier(c, *source.group);
+      m.oracleStorage = std::move(storage);
+      m.transactionEffect = TransactionEffect::ImplicitCommit;
+    }
     if (s.oracleSynonym) {
       const auto &syntax = *s.oracleSynonym;
       auto synonym = std::make_shared<ModelOracleSynonym>();

@@ -1390,6 +1390,14 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       issue(errors, q.origin, "PostgreSQL notifications require a native channel and transaction delivery model");
     if (q.postgresRole && source != target)
       issue(errors, q.origin, "PostgreSQL roles require explicit target account, membership and authentication mappings");
+    if (q.oracleStorage) {
+      if (source != target)
+        issue(errors, q.origin, "Oracle storage commands need an explicit target tablespace, file and extent policy");
+      else if (q.oracleStorage->guarded &&
+               featureStatus(target, targetLanguage, SqlFeature::OracleExistenceGuard) != FeatureStatus::Available)
+        errors.push_back({DiagnosticCode::UnsupportedVersion, q.origin,
+                          "guarded tablespace DDL requires an Oracle 19.28 or 23ai target"});
+    }
     if (q.oracleSynonym) {
       const auto &synonym = *q.oracleSynonym;
       if (source != target)

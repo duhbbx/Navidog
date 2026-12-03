@@ -713,6 +713,58 @@ int main() {
     }
 
     {
+      constexpr auto oracle = Dialect::Oracle;
+      ConversionOptions options;
+      options.language.oracleMajor = 23;
+      const std::string storage =
+          "CREATE SMALLFILE TABLESPACE app_data DATAFILE SIZE 8M AUTOEXTEND ON NEXT 1M MAXSIZE 20M "
+          "EXTENT MANAGEMENT LOCAL UNIFORM SIZE 1M SEGMENT SPACE MANAGEMENT AUTO; "
+          "ALTER TABLESPACE app_data ADD DATAFILE SIZE 8 M AUTOEXTEND OFF; "
+          "ALTER TABLESPACE app_data RENAME TO app_files; "
+          "ALTER TABLESPACE app_files READ ONLY; ALTER TABLESPACE app_files READ WRITE; "
+          "CREATE BIGFILE TEMPORARY TABLESPACE temp_data TEMPFILE SIZE 10M AUTOEXTEND ON MAXSIZE UNLIMITED "
+          "TABLESPACE GROUP local_temp EXTENT MANAGEMENT LOCAL UNIFORM SIZE 1M; "
+          "ALTER TABLESPACE temp_data SHRINK SPACE KEEP 6M; "
+          "ALTER DATABASE DATAFILE 4 RESIZE 20M; ALTER DATABASE TEMPFILE '/fixture/temp.dbf' AUTOEXTEND OFF; "
+          "ALTER DATABASE DEFAULT TEMPORARY TABLESPACE temp_data; "
+          "DROP TABLESPACE IF EXISTS app_files INCLUDING CONTENTS AND DATAFILES CASCADE CONSTRAINTS;";
+      const auto converted = convertSql(oracle, oracle, storage, options);
+      require(converted.ok() && converted.sql.find("DROP TABLESPACE IF EXISTS \"APP_FILES\"") != std::string::npos &&
+                  converted.sql.find("DATAFILE 4 RESIZE 20M") != std::string::npos &&
+                  converted.modelJson.find("\"bytes\":8388608") != std::string::npos &&
+                  checkSqlScript(oracle, converted.sql, options.language).ok(), "Oracle storage definition lost units or file operations");
+      FormatOptions formatting;
+      formatting.language = options.language;
+      const auto formatted = formatSql(oracle, storage, {}, formatting);
+      require(formatted.ok() && checkSqlScript(oracle, formatted.sql, options.language).ok(),
+              "Oracle formatter changed storage syntax or size units");
+      require(checkSqlScript(oracle, "SELECT 1M, 2E, 1E-3, 1E+3 FROM dual;").ok(),
+              "Oracle size alias tokenization changed exponent expressions");
+      for (const auto *invalid : {"CREATE BIGFILE TABLESPACE t DATAFILE 'a' SIZE 8M,'b' SIZE 8M;",
+                                 "CREATE TEMPORARY TABLESPACE t TEMPFILE SIZE 8M EXTENT MANAGEMENT LOCAL AUTOALLOCATE;",
+                                 "CREATE TABLESPACE t DATAFILE SIZE 8M BLOCKSIZE 8;",
+                                 "CREATE TABLESPACE t DATAFILE SIZE 20E;",
+                                 "CREATE TABLESPACE t DATAFILE SIZE 8M MINIMUM EXTENT 1M MINIMUM EXTENT 2M;",
+                                 "CREATE TABLESPACE t DATAFILE SIZE 8M AUTOEXTEND OFF NEXT 1M;",
+                                 "CREATE BIGFILE TABLESPACE t DATAFILE SIZE 8M; ALTER TABLESPACE t ADD DATAFILE SIZE 8M;",
+                                 "CREATE SMALLFILE TABLESPACE t DATAFILE SIZE 8M; ALTER TABLESPACE t RENAME TO u; ALTER TABLESPACE u RESIZE 9M;",
+                                 "CREATE TEMPORARY TABLESPACE t TEMPFILE SIZE 8M; ALTER TABLESPACE t ADD DATAFILE SIZE 8M;",
+                                 "DROP TABLESPACE t; ALTER TABLESPACE t ONLINE;"})
+        require(!checkSqlScript(oracle, invalid, options.language).ok(), "invalid Oracle storage statement passed");
+      require(checkSqlScript(oracle, "CREATE BIGFILE TABLESPACE IF NOT EXISTS t DATAFILE SIZE 8M; "
+                                    "ALTER TABLESPACE t ADD DATAFILE SIZE 8M;", options.language).ok(),
+              "an existing external tablespace must retain its unknown layout");
+      require(checkSqlScript(oracle, "ALTER TABLESPACE external_ts ADD DATAFILE SIZE 8M;").ok(),
+              "storage command incorrectly required a deployed tablespace");
+      LanguageOptions before;
+      before.oracleMajor = 19;
+      before.oracleReleaseUpdate = 27;
+      require(!checkSqlScript(oracle, "CREATE TABLESPACE IF NOT EXISTS t DATAFILE SIZE 8M;", before).ok(),
+              "Oracle 19.27 accepted guarded tablespace DDL");
+      bad(oracle, Dialect::PostgreSQL, "CREATE TABLESPACE app_data DATAFILE SIZE 8M;");
+    }
+
+    {
       constexpr auto mssql = Dialect::SQLServer;
       const std::string declaration = "DECLARE @start INT = 2, @amount DECIMAL(8,2), @word NVARCHAR(20) = N'起点'; ";
       const auto script = declaration + "DECLARE @next AS INT = @start + 1; "

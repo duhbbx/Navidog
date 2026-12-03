@@ -1363,6 +1363,10 @@ int main() {
       catalog.objects.push_back({CatalogObjectKind::Synonym, "app", "PUBLIC", "REPORT_SHARED", {}, {}});
       expect(complete(oracle, "CREATE PUBLIC SYN|;", &catalog, "APP"), "SYNONYM", CompletionKind::Keyword);
       expect(complete(oracle, "CREATE SYNONYM reporting FOR ORD|;", &catalog, "APP"), "ORDERS", CompletionKind::Table);
+      expect(complete(oracle, "CREATE TABL|"), "TABLESPACE", CompletionKind::Keyword);
+      expect(complete(oracle, "ALTER TABLESPACE app_files RES|"), "RESIZE", CompletionKind::Keyword);
+      expect(complete(oracle, "CREATE TABLESPACE app_files DATAFILE SIZE 8M AUTOEXTEND ON NE|"),
+             "NEXT", CompletionKind::Keyword);
       expect(complete(oracle, "ALTER SYNONYM REPORT_AL| COMPILE;", &catalog, "APP"),
              "REPORT_ALIAS", CompletionKind::Synonym);
       expect(complete(oracle, "ALTER PUBLIC SYNONYM report_alias COM|;", &catalog, "APP"),

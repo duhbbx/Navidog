@@ -82,6 +82,11 @@ struct ScriptContext::Impl {
   OracleTransaction oracleTransaction = OracleTransaction::Current;
   std::optional<std::string> oracleSessionSchema;
   std::optional<bool> oracleGroupByPosition;
+  struct OracleTablespace {
+    OracleStorageKind kind;
+    std::optional<bool> bigfile;
+  };
+  std::map<std::string, std::optional<OracleTablespace>> oracleTablespaces;
   std::optional<bool> sqlServerQuotedIdentifier, sqlServerAnsiNulls;
   bool startsWithSavepoint = false;
   struct PreparedHandle {
@@ -527,6 +532,7 @@ void ScriptContext::invalidate() {
   d->oracleTransaction = Impl::OracleTransaction::Current;
   d->oracleSessionSchema.reset();
   d->oracleGroupByPosition.reset();
+  d->oracleTablespaces.clear();
   d->names.tiDbReadContext = TiDbReadContext::Current;
   if (d->dialect == Dialect::PostgreSQL && (d->pgSessionPath.entries || d->pgSessionPath.unknown))
     d->pgSessionPath = d->pgEffectivePath = {{}, true};
@@ -1533,6 +1539,67 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
   if (q.mySqlAccount) return d->observeMySqlAccounts(*q.mySqlAccount, q.origin);
   if (q.mySqlReplication && q.mySqlReplication->action == MySqlReplicationAction::FlushPrivileges) {
     d->forgetMySqlAccounts();
+    return {};
+  }
+  if (q.oracleStorage) {
+    using Action = OracleStorageAction;
+    using Space = OracleStorageKind;
+    const auto &storage = *q.oracleStorage;
+    if (!storage.name) return {}; // ALTER DATABASE DATAFILE/TEMPFILE references a file directly.
+    const auto &name = *storage.name;
+    const auto action = storage.action;
+    auto &spaces = d->oracleTablespaces;
+    const auto found = spaces.find(name);
+    const bool known = found != spaces.end();
+    const bool present = known && found->second.has_value();
+    const auto error = [&](std::string message, DiagnosticCode code = DiagnosticCode::InvalidQueryShape) {
+      return Diagnostic{code, storage.origin, std::move(message)};
+    };
+    const auto record = [&](const std::string &key, std::optional<Impl::OracleTablespace> entry) -> std::optional<Diagnostic> {
+      if (!spaces.count(key) && (spaces.size() >= 4096 || key.size() > 1024))
+        return error("script Oracle tablespaces exceed the object/name limit", DiagnosticCode::ResourceLimit);
+      spaces.insert_or_assign(key, entry);
+      return {};
+    };
+    if (action == Action::Create) {
+      if (present && !storage.guarded) return error("Oracle tablespace already exists in this script: " + name, DiagnosticCode::DuplicateAlias);
+      // Existing storage settings are unknown when a guarded CREATE may do nothing.
+      if (storage.guarded && (!known || present)) return {};
+      return record(name, Impl::OracleTablespace{storage.kind, storage.bigfile});
+    }
+    if (known && !present) {
+      if (!storage.guarded) return error("Oracle tablespace was dropped earlier in this script: " + name);
+      return {};
+    }
+    if (action == Action::Drop) return record(name, std::nullopt);
+    if (action == Action::Rename && storage.rename && *storage.rename != name) {
+      const auto destination = spaces.find(*storage.rename);
+      if (destination != spaces.end() && destination->second)
+        return error("Oracle tablespace already exists in this script: " + *storage.rename, DiagnosticCode::DuplicateAlias);
+      if (!present && storage.guarded) return {};
+      if (!present) {
+        if (auto problem = record(name, std::nullopt)) return problem;
+        spaces.erase(*storage.rename); // The source layout was not known.
+        return {};
+      }
+      if (auto problem = record(*storage.rename, found->second)) return problem;
+      return record(name, std::nullopt);
+    }
+    if (!present) return {};
+    const auto &state = *found->second;
+    const bool temporary = state.kind == Space::Temporary;
+    if ((action == Action::AddFile || action == Action::DropFile) && storage.tempfile != temporary)
+      return error("Oracle file kind differs from the tablespace declared in this script");
+    if ((action == Action::AddFile || action == Action::DropFile) && state.bigfile == true)
+      return error("a BIGFILE tablespace cannot add or drop individual files");
+    if ((action == Action::Resize || action == Action::Autoextend) && state.bigfile == false)
+      return error("resize a SMALLFILE tablespace through ALTER DATABASE DATAFILE or TEMPFILE");
+    if ((action == Action::Shrink || action == Action::Group || action == Action::DefaultTemporary) && !temporary)
+      return error("this Oracle storage command requires a temporary tablespace");
+    if ((action == Action::Logging || action == Action::DefaultPermanent) && state.kind != Space::Permanent)
+      return error("this Oracle storage command requires a permanent tablespace");
+    if (action == Action::Retention && state.kind != Space::Undo)
+      return error("RETENTION requires an undo tablespace");
     return {};
   }
   if (q.oracleSynonym) {

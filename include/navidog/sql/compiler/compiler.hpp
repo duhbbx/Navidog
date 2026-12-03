@@ -898,7 +898,7 @@ enum class StatementKind {
   SqlServerDeclareScalar,
   SqlServerAssignScalar,
   PostgresRole,
-  OracleSynonym, MySqlAccount, MySqlReplication
+  OracleSynonym, MySqlAccount, MySqlReplication, OracleStorage
 };
 
 enum class SqlServerSetOption {
@@ -1661,6 +1661,49 @@ template<class Qualified> struct BasicOracleSynonym {
 };
 using OracleSynonymSyntax = BasicOracleSynonym<QualifiedName>;
 using ModelOracleSynonym = BasicOracleSynonym<std::vector<std::string>>;
+enum class OracleStorageAction { Create, Drop, AddFile, DropFile, Rename, Resize, Autoextend, Shrink, Coalesce,
+                                 Group, Retention, Logging, Status, DatabaseFileResize, DatabaseFileAutoextend,
+                                 DefaultPermanent, DefaultTemporary };
+enum class OracleStorageKind { Permanent, Temporary, Undo };
+enum class OracleExtentManagement { Default, Local, Autoallocate, Uniform, Dictionary };
+enum class OracleStorageState { Default, Online, Offline, OfflineNormal, OfflineTemporary, OfflineImmediate,
+                                ReadOnly, ReadWrite };
+struct OracleStorageSize {
+  std::uint64_t amount = 0;
+  unsigned unit = 0; // Powers of 1024. Zero denotes bytes.
+  std::uint64_t bytes() const { return unit <= 6 ? amount << (10 * unit) : 0; }
+};
+struct OracleFileAutoextend {
+  bool enabled = false, unlimited = false;
+  std::optional<OracleStorageSize> next, maximum;
+};
+struct OracleStorageFile {
+  std::optional<std::string> name;
+  std::optional<OracleStorageSize> size;
+  bool reuse = false;
+  std::optional<OracleFileAutoextend> autoextend;
+};
+using OracleFileReference = std::variant<std::string, std::uint64_t>;
+struct OracleStorageOptions {
+  OracleStorageAction action = OracleStorageAction::Create;
+  OracleStorageKind kind = OracleStorageKind::Permanent;
+  OracleExtentManagement extents = OracleExtentManagement::Default;
+  OracleStorageState state = OracleStorageState::Default;
+  std::optional<bool> bigfile, logging, segmentAuto, flashback, retention, removeFiles;
+  bool guarded = false, tempfile = false, clearGroup = false, forceLogging = false;
+  bool includingContents = false, cascadeConstraints = false;
+  std::vector<OracleStorageFile> files;
+  std::optional<OracleFileReference> reference;
+  std::optional<OracleStorageSize> size, minimumExtent, uniformSize, blockSize;
+  std::optional<OracleFileAutoextend> autoextend;
+  SourceRange origin;
+};
+template<class Name> struct BasicOracleStorage : OracleStorageOptions {
+  std::optional<Name> name, rename, group;
+};
+using OracleStorageSyntax = BasicOracleStorage<NamePart>;
+using ModelOracleStorage = BasicOracleStorage<std::string>;
+std::string oracleStorageSizeText(const OracleStorageSize &);
 std::string_view oracleRoutineObjectName(OracleRoutineObject);
 std::string_view oraclePackageCompilePartName(OraclePackageCompilePart);
 enum class TransactionEffect {
@@ -2643,6 +2686,7 @@ struct Statement {
   std::shared_ptr<const BasicPgNotification<NamePart>> postgresNotification = {};
   std::shared_ptr<const PgRoleSyntax> postgresRole = {};
   std::shared_ptr<const OracleSynonymSyntax> oracleSynonym = {};
+  std::shared_ptr<const OracleStorageSyntax> oracleStorage = {};
   std::shared_ptr<const PgWalWait> postgresWalWait = {};
   std::shared_ptr<const PgRepackSyntax> postgresRepack = {};
   std::shared_ptr<const BasicPgPrivilegeChange<NamePart, QualifiedName>> postgresPrivilege = {};
@@ -3195,6 +3239,7 @@ struct ModelStatement {
   std::shared_ptr<const BasicPgNotification<std::string>> postgresNotification = {};
   std::shared_ptr<const ModelPgRole> postgresRole = {};
   std::shared_ptr<const ModelOracleSynonym> oracleSynonym = {};
+  std::shared_ptr<const ModelOracleStorage> oracleStorage = {};
   std::shared_ptr<const PgWalWait> postgresWalWait = {};
   std::shared_ptr<const ModelPgRepack> postgresRepack = {};
   std::shared_ptr<const BasicPgPrivilegeChange<std::string, std::vector<std::string>>> postgresPrivilege = {};

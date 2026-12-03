@@ -1805,6 +1805,74 @@ void oracleSynonymJson(std::ostream &out, const std::shared_ptr<const BasicOracl
       << ",\"guarded\":" << (synonym->guarded ? "true" : "false")
       << ",\"force\":" << (synonym->force ? "true" : "false") << '}';
 }
+template<class Name, class WriteName>
+void oracleStorageJson(std::ostream &out, const std::shared_ptr<const BasicOracleStorage<Name>> &storage,
+                       WriteName writeName) {
+  if (!storage) return;
+  out << ",\"oracleStorage\":{\"action\":" << int(storage->action) << ",\"kind\":" << int(storage->kind)
+      << ",\"extents\":" << int(storage->extents) << ",\"state\":" << int(storage->state) << ",\"range\":";
+  range(out, storage->origin);
+  const auto flag = [&](std::string_view key, std::optional<bool> value) {
+    if (value) out << ',' << json(key) << ':' << (*value ? "true" : "false");
+  };
+  const auto named = [&](std::string_view key, const auto &value) {
+    if (!value) return;
+    out << ',' << json(key) << ':';
+    writeName(*value);
+  };
+  const auto size = [&](std::string_view key, const std::optional<OracleStorageSize> &value) {
+    if (value) out << ',' << json(key) << ":{\"written\":" << json(oracleStorageSizeText(*value))
+                   << ",\"bytes\":" << value->bytes() << '}';
+  };
+  const auto automatic = [&](const std::optional<OracleFileAutoextend> &setting) {
+    if (!setting) return;
+    out << ",\"autoextend\":{\"enabled\":" << (setting->enabled ? "true" : "false");
+    if (setting->unlimited) flag("unlimited", true);
+    size("next", setting->next);
+    size("maximum", setting->maximum);
+    out << '}';
+  };
+  named("name", storage->name);
+  named("rename", storage->rename);
+  named("group", storage->group);
+  flag("guarded", storage->guarded);
+  flag("bigfile", storage->bigfile);
+  flag("tempfile", storage->tempfile || storage->kind == OracleStorageKind::Temporary);
+  flag("logging", storage->logging);
+  flag("forceLogging", storage->forceLogging);
+  flag("segmentAuto", storage->segmentAuto);
+  flag("flashback", storage->flashback);
+  flag("retention", storage->retention);
+  flag("clearGroup", storage->clearGroup);
+  flag("includingContents", storage->includingContents);
+  flag("removeFiles", storage->removeFiles);
+  flag("cascadeConstraints", storage->cascadeConstraints);
+  size("size", storage->size);
+  size("blockSize", storage->blockSize);
+  size("minimumExtent", storage->minimumExtent);
+  size("uniformSize", storage->uniformSize);
+  automatic(storage->autoextend);
+  if (storage->reference) {
+    out << ",\"reference\":";
+    if (const auto *path = std::get_if<std::string>(&*storage->reference)) out << json(*path);
+    else out << std::get<std::uint64_t>(*storage->reference);
+  }
+  if (!storage->files.empty()) {
+    out << ",\"files\":[";
+    bool first = true;
+    for (const auto &file : storage->files) {
+      if (!first) out << ',';
+      first = false;
+      out << "{\"reuse\":" << (file.reuse ? "true" : "false");
+      if (file.name) out << ",\"name\":" << json(*file.name);
+      size("size", file.size);
+      automatic(file.autoextend);
+      out << '}';
+    }
+    out << ']';
+  }
+  out << '}';
+}
 template <class Name, class Qualified, class WriteNames>
 void oraclePrivilegeJson(std::ostream &out,
     const std::shared_ptr<const BasicOraclePrivilegeChange<Name, Qualified>> &grant, WriteNames writeNames) {
@@ -2831,6 +2899,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   postgresRuntimeSettingJson(out, s.postgresRuntimeSetting.get());
   postgresRoleJson(out, s.postgresRole, [&](const auto &part) { namePartJson(out, c, part); });
   oracleSynonymJson(out, s.oracleSynonym, [&](const auto &q) { names(out, c, q); });
+  oracleStorageJson(out, s.oracleStorage, [&](const auto &n) { out << json(c.ast.identifier(n.identifier)); });
   postgresNotificationJson(out, s.postgresNotification, [&](const auto &part) { namePartJson(out, c, part); });
   postgresRepackJson(out, s.postgresRepack, [&](const auto &n) { names(out, c, n); });
   postgresWalWaitJson(out, s.postgresWalWait);
@@ -3144,6 +3213,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     postgresRuntimeSettingJson(out, m.postgresRuntimeSetting.get());
     postgresRoleJson(out, m.postgresRole, [&](const auto &name) { out << json(name); });
     oracleSynonymJson(out, m.oracleSynonym, [&](const auto &q) { strings(out, q); });
+    oracleStorageJson(out, m.oracleStorage, [&](const auto &n) { out << json(n); });
     postgresNotificationJson(out, m.postgresNotification, [&](const auto &part) { out << json(part); });
     postgresRepackJson(out, m.postgresRepack, [&](const auto &n) { strings(out, n); });
     postgresWalWaitJson(out, m.postgresWalWait);
