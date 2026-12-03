@@ -269,6 +269,16 @@ bool postgresRegexMatchOperator(std::string_view op) {
 bool postgresSimilarMatchOperator(std::string_view op) {
   return op == "SIMILAR TO" || op == "NOT SIMILAR TO";
 }
+bool postgresCatalogOperatorsFirst(const NameResolutionContext &names) {
+  if (names.postgresSearchPathUnknown) return false;
+  if (!names.postgresSearchPath) return true;
+  const auto &path = *names.postgresSearchPath;
+  const auto catalog = std::find_if(path.begin(), path.end(), [](const auto &entry) {
+    return entry.name == "pg_catalog";
+  });
+  // Unlisted pg_catalog is implicitly searched before the configured schemas.
+  return catalog == path.end() || catalog == path.begin();
+}
 bool postgresOverlapOrRangeOperator(std::string_view op) {
   return op == "&&" || op == "&<" || op == "&>" || op == "-|-";
 }

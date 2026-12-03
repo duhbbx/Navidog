@@ -485,14 +485,9 @@ bool isUnionAll(const RelNode &rel) {
   return rel.kind == RelKind::SetOperation && rel.setKind == compiler::SetKind::Union && !rel.distinct;
 }
 bool postgresOperatorsUnshadowed(const LogicalPlan &plan, compiler::QueryId query) {
-  const auto &names = modelQuery(plan, query).context;
-  if (names.postgresSearchPathUnknown) return false;
-  const auto &path = names.postgresSearchPath;
-  if (!path) return true;
-  const auto catalog = std::find_if(path->begin(), path->end(), [](const auto &entry) { return entry.name == "pg_catalog"; });
-  // PostgreSQL implicitly searches pg_catalog first unless the path explicitly places it elsewhere.
-  return catalog == path->end() || catalog == path->begin();
+  return compiler::postgresCatalogOperatorsFirst(modelQuery(plan, query).context);
 }
+
 static std::optional<JoinKeyPair> integerEqualityOperands(
     const LogicalPlan &plan, ExpressionRef ref, IntegerEquality comparison = IntegerEquality::SameType) {
   if (plan.program.sourceDialect == compiler::Dialect::PostgreSQL && !postgresOperatorsUnshadowed(plan, ref.query)) return {};

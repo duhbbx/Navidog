@@ -357,6 +357,12 @@ int main(){try{
           {"owned_key WHERE id BETWEEN -7 AND -3 OR id BETWEEN -5 AND 3",11},
           {"owned_key WHERE id IN (1,5,ABS(n))",{}},
           {"owned_composite_key WHERE id BETWEEN 2 AND 4 AND n BETWEEN -5 AND 2",24},
+          {"owned_key WHERE id BETWEEN SYMMETRIC 9 AND 8",2},
+          {"owned_key WHERE id NOT BETWEEN 8 AND 9 AND id BETWEEN 7 AND 10",2},
+          {"owned_key WHERE id NOT BETWEEN 9 AND 8 AND id BETWEEN 7 AND 10",4},
+          {"owned_key WHERE id NOT BETWEEN NULL AND 9 AND id BETWEEN 9 AND 10",1},
+          {"owned_key WHERE id NOT BETWEEN 8 AND NULL AND id BETWEEN 7 AND 8",1},
+          {"owned_key WHERE id <> 8 AND id BETWEEN 7 AND 9",2},
           {"owned_composite_key WHERE id BETWEEN 2 AND 4",{}},
           {"owned_repeat WHERE id BETWEEN 1 AND 2",{}}}) {
       const auto bound=c::compile(c::Dialect::PostgreSQL,"SELECT n FROM "+clause,{},&typed);
@@ -370,6 +376,14 @@ int main(){try{
     }
     for (const auto *predicate:{"id=7 AND (id=8 OR (id=9 AND id=10))",
                                 "id>7 AND id<8","id< -2147483648","id BETWEEN 9 AND 8",
+                                "id BETWEEN SYMMETRIC 9 AND 8 AND id=7",
+                                "id NOT BETWEEN SYMMETRIC 9 AND 8 AND id=9",
+                                "id NOT BETWEEN 8 AND 9 AND id=8",
+                                "id BETWEEN NULL AND 9",
+                                "id NOT BETWEEN SYMMETRIC NULL AND 9",
+                                "id NOT BETWEEN NULL AND 9 AND id<=9",
+                                "id NOT BETWEEN 8 AND NULL AND id>=8",
+                                "id=8 AND id<>8","id=8 AND 8!=id",
                                 "id IN (1,5) AND id BETWEEN 2 AND 4","id NOT IN (1,NULL)",
                                 "id = ANY(ARRAY[]::int[])","id = ANY(NULL::int[])",
                                 "id <> ALL(ARRAY[1,NULL])","id = ANY(ARRAY[1,5]) AND id BETWEEN 2 AND 4",

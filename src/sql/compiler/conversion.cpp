@@ -1790,7 +1790,17 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       }
     std::vector<ModelExpression> appended;
     std::optional<std::vector<bool>> predicateContext;
+    const bool postgresComparisonMayBeShadowed = source == Dialect::PostgreSQL && source != target &&
+        !postgresCatalogOperatorsFirst(q.context);
     for (auto &e : q.expressions) {
+      if (postgresComparisonMayBeShadowed &&
+          (e.kind == ExprKind::Between || e.kind == ExprKind::In || e.kind == ExprKind::Quantified ||
+           (e.kind == ExprKind::Binary && (e.value == "=" || e.value == "<>" || e.value == "!=" ||
+                e.value == "<" || e.value == "<=" || e.value == ">" || e.value == ">=" ||
+                nullSafeComparison(e.value))))) {
+        issue(errors, e.origin, "PostgreSQL comparison conversion needs pg_catalog ahead of custom operators");
+        continue;
+      }
       if (source != target && e.kind == ExprKind::Db2SpecialRegister) {
         issue(errors, e.origin, "Db2 " + e.value + " requires an explicit target session or clock mapping");
         continue;

@@ -2053,6 +2053,22 @@ END;
               symmetric.changes.front().before=="BETWEEN SYMMETRIC 3 AND 1" &&
               symmetric.changes.front().after=="BETWEEN 1 AND 3",
             "conversion omitted the reason and ordered bounds");
+    ConversionOptions shadowedBounds;
+    shadowedBounds.names.postgresSearchPath = std::make_shared<const std::vector<PgSearchPathEntry>>(
+        std::vector<PgSearchPathEntry>{{"custom_operators"}, {"pg_catalog"}});
+    for (const auto *sql : {"SELECT 5 BETWEEN SYMMETRIC 5 AND 1;", "SELECT 5 = 1;",
+                            "SELECT 5 IN (1, 2);", "SELECT 5 IS DISTINCT FROM 1;"}) {
+      const auto refusal = convertSql(pg, my, sql, shadowedBounds);
+      require(!refusal.ok() && refusal.sql.empty() &&
+                  refusal.diagnostics.front().message.find("custom operators") != std::string::npos,
+              "conversion assumed built-in comparison semantics on a shadowed search path");
+      require(convertSql(pg, pg, sql, shadowedBounds).ok(),
+              "same-dialect regeneration lost a comparison with a custom search path");
+    }
+    shadowedBounds.names.postgresSearchPath = std::make_shared<const std::vector<PgSearchPathEntry>>(
+        std::vector<PgSearchPathEntry>{{"custom_operators"}});
+    require(convertSql(pg, my, "SELECT 5 BETWEEN SYMMETRIC 5 AND 1;", shadowedBounds).ok(),
+            "conversion overlooked the implicitly first pg_catalog search path");
     ConversionOptions compact;
     compact.generation.compactExpressions=true;
     const auto readable=good(my,pg,
