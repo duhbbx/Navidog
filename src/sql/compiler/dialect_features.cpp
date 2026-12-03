@@ -156,6 +156,7 @@ constexpr auto featureTable = [] {
     {F::OceanBaseShowTableGroups},
   });
   registerFeatures({D::PostgreSQL}, {
+    {F::AtTimeZone}, {F::AtLocalTimeZone, postgresVersion<17>},
     {F::StandardTrim},
     {F::PostgresTrimList},
     {F::PostgresRowLocks},
@@ -179,6 +180,7 @@ constexpr auto featureTable = [] {
     {F::WindowNullTreatment, postgresVersion<19>},
   });
   registerFeatures({D::Oracle}, {
+    {F::AtTimeZone}, {F::AtLocalTimeZone},
     {F::StandardTrim},
     {F::OracleTableMacro, oracleTableMacroVersion},
     {F::OracleExplicitMacroKind, oracleVersion<21>},
@@ -195,6 +197,7 @@ constexpr auto featureTable = [] {
     {F::OracleExtendedRowLockWait, oracle26ai},
   });
   registerFeatures({D::SQLServer}, {
+    {F::AtTimeZone, sqlServerVersion<13>},
     {F::StandardTrim, sqlServerVersion<14>},
     {F::SqlServerTrimDirection, sqlServerVersion<16, 160>},
     {F::RoutineSqlBody},

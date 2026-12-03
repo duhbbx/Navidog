@@ -385,6 +385,9 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     if(!syntax.arguments.empty()) {type.precision=arg(0);if(!type.precision || *type.precision<0 || *type.precision>6)error("interval precision must be between 0 and 6");}
   }
   else if(name=="DATE") {count(0);type.family=dialect==Dialect::Oracle?TypeFamily::Timestamp:TypeFamily::Date;if(dialect==Dialect::Oracle)type.flavor="oracle-date";}
+  else if(name=="SMALLDATETIME" && dialect==Dialect::SQLServer) {
+    count(0);type.family=TypeFamily::Timestamp;type.timeZone=TimeZoneKind::Without;type.flavor="smalldatetime";
+  }
   else if(name=="TIME" || name=="TIMESTAMP" || name=="DATETIME" || name=="DATETIME2" || name=="TIMESTAMPTZ" || name=="TIMETZ" || name=="DATETIMEOFFSET") {
     if(dialect==Dialect::SQLServer && name=="TIMESTAMP"){type.family=TypeFamily::Binary;type.length=8;type.lengthUnit=LengthUnit::Bytes;type.flavor="rowversion";}
     else {

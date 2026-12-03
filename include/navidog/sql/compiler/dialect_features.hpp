@@ -86,6 +86,8 @@ enum class SqlFeature {
   MariaDbTypedSequences,
   MariaDbRowAndAnchoredTypes,
   MariaDbRowAndAnchoredResults,
+  AtTimeZone,
+  AtLocalTimeZone,
   Count
 };
 

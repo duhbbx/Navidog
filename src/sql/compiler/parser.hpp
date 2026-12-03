@@ -335,6 +335,7 @@ protected:
   QualifiedName collationName();
   std::vector<ConflictTarget<QualifiedName>::Option> postgresIndexOptions(bool storage);
   int collationPrecedence() const;
+  std::optional<ExprId> timeZoneSuffix(ExprId, std::size_t begin, int minimum);
   int mysqlExpressionLevel(ExprId) const;
   int postgresqlNonAssociativeLevel(ExprId) const;
   ExprId primary();

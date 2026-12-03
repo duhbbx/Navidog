@@ -4971,6 +4971,16 @@ int main() {
     expect(r, "process_order", CompletionKind::Procedure);
     r = complete(pg, "SELECT cal|", &c);
     expect(r, "calculate", CompletionKind::Function);
+    for (const auto &[dialect, value] : std::vector<std::pair<Dialect, std::string>>{
+        {pg, "CURRENT_TIMESTAMP"}, {ms, "GETDATE()"}, {ora, "SYSTIMESTAMP"}}) {
+      expect(complete(dialect, "SELECT " + value + " AT T|"), "TIME ZONE", CompletionKind::Keyword);
+      expect(complete(dialect, "SELECT " + value + " AT TIME Z|"), "ZONE", CompletionKind::Keyword);
+      const auto local = complete(dialect, "SELECT " + value + " AT LO|");
+      check(bool(find(local, "LOCAL", CompletionKind::Keyword)) == (dialect != ms),
+            "AT LOCAL completion ignored the active SQL dialect");
+    }
+    expect(complete(pg, "SELECT s.timez| FROM (SELECT CURRENT_TIMESTAMP AT LOCAL) AS s"),
+           "timezone", CompletionKind::Column);
     r = complete(pg, "CALL pro|", &c);
     expect(r, "process_order", CompletionKind::Procedure);
     r = complete(pg, "CREATE TA|");

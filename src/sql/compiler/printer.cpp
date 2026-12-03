@@ -1580,6 +1580,21 @@ class Printer {
         child(e.operands.front());
         break;
       }
+      case ExprKind::AtTimeZone: {
+        const bool local = e.value == "AT LOCAL";
+        const auto feature = local ? SqlFeature::AtLocalTimeZone : SqlFeature::AtTimeZone;
+        if (program.sourceDialect != dialect || program.sourceExtension != targetExtension ||
+            !hasFeatureGrammar({dialect, targetExtension}, feature))
+          fail("time zone conversion requires the source dialect and session semantics");
+        if (e.operands.size() != (local ? 1u : 2u) || (!local && e.value != "AT TIME ZONE"))
+          fail("invalid time zone conversion shape", DiagnosticCode::InvalidQueryShape);
+        put("(");
+        text(")");
+        if (!local) child(e.operands.back());
+        text(local ? " AT LOCAL" : " AT TIME ZONE ");
+        child(e.operands.front());
+        break;
+      }
       case ExprKind::Cast:
         if (e.operands.size() != 1)
           fail("invalid cast", DiagnosticCode::InvalidQueryShape);

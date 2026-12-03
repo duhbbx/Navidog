@@ -350,6 +350,8 @@ const char *kind(ExprKind k) {
     return "aggregateFilter";
   case ExprKind::Collate:
     return "collate";
+  case ExprKind::AtTimeZone:
+    return "atTimeZone";
   case ExprKind::Cast:
     return "cast";
   case ExprKind::Convert:

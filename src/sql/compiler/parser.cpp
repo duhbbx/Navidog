@@ -613,6 +613,12 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
       if (!repeated && input.kind != ExprKind::Star && input.kind != ExprKind::Row)
         nameCompletionProbe_->collationSuffix = true;
     }
+    if (!postgresqlRestricted && at("AT")) {
+      if (const auto zoned = timeZoneSuffix(left, begin, minimum)) {
+        left = *zoned;
+        continue;
+      }
+    }
     if (depth_==projectionExpressionDepth_ && trailingProjectionAlias()) break;
     // Compact PostgreSQL/SQLite null tests share the IS predicate precedence.
     // Keep this in the precedence loop: parsing it in primary()/postfix()

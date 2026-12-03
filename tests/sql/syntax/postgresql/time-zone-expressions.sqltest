@@ -1,0 +1,21 @@
+case names-and-fixed-offsets valid <<SQL
+SELECT TIMESTAMP '2026-12-04 08:00:00' AT TIME ZONE 'Asia/Shanghai',
+       TIMESTAMP WITH TIME ZONE '2026-12-04 08:00:00+08' AT TIME ZONE INTERVAL '+02:00',
+       TIME WITH TIME ZONE '08:00:00+08' AT TIME ZONE 'UTC';
+SQL
+
+case mixed-zone-chain valid <<SQL
+SELECT (TIMESTAMP '2026-12-04 08:00:00' + INTERVAL '1 hour') AT TIME ZONE 'UTC' AT LOCAL;
+SQL
+
+case date-and-time-implicit-overloads valid <<SQL
+SELECT DATE '2026-12-04' AT TIME ZONE 'UTC', TIME '08:00:00' AT TIME ZONE 'UTC';
+SQL
+
+case session-zone-before-17 syntax-error UnsupportedVersion version=16 <<SQL
+SELECT CURRENT_TIMESTAMP AT LOCAL;
+SQL
+
+case invalid-zone-numeric semantic-error InvalidQueryShape <<SQL
+SELECT CURRENT_TIMESTAMP AT TIME ZONE 8;
+SQL

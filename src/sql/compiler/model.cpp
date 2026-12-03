@@ -1276,6 +1276,7 @@ public:
         }
         const auto &base=m.expressions.at(field);
         if (collated && base.kind == ExprKind::Call && !base.name.empty()) alias = base.name.back();
+        else if (base.kind == ExprKind::AtTimeZone) alias = "timezone";
         else if (base.kind==ExprKind::ArrayConstructor) alias="array";
         else if (field!=expression && base.kind==ExprKind::Name && !base.name.empty()) alias=base.name.back();
         else if (field==expression && base.kind==ExprKind::Call &&
@@ -2748,9 +2749,14 @@ public:
         values.push_back(ids[e]);
       m.rows.push_back(std::move(values));
     }
-    for (const auto &p : s.returning)
-      m.returning.push_back(
-          {ids[p.expression], p.alias ? identifier(c, *p.alias) : ""});
+    for (const auto &p : s.returning) {
+      const auto expression = ids.at(p.expression);
+      const bool implicitZone = !p.alias && c.dialect == Dialect::PostgreSQL &&
+                                m.expressions.at(expression).kind == ExprKind::AtTimeZone;
+      ModelProjection projection{expression, p.alias ? identifier(c, *p.alias) : implicitZone ? "timezone" : ""};
+      projection.implicitAlias = implicitZone;
+      m.returning.push_back(std::move(projection));
+    }
     for (auto e : s.returningInto)
       m.returningInto.push_back(ids[e]);
     if (s.outputInto) {

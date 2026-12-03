@@ -525,7 +525,7 @@ class Layout {
         "UNION",     "ALL",         "DISTINCT",  "INTERSECT",  "EXCEPT",
         "JOIN",      "STRAIGHT_JOIN", "LEFT",    "RIGHT",      "FULL",       "INNER",
         "OUTER",     "CROSS",       "APPLY",     "NATURAL",    "ON",         "USING",
-        "AND",       "OR",          "NOT",       "IN",         "EXISTS",
+        "AND",       "OR",          "NOT",       "IN",         "EXISTS", "AT",
         "BETWEEN",   "SYMMETRIC",   "ASYMMETRIC", "LIKE",      "ILIKE", "SIMILAR", "IS", "NULL", "UNKNOWN",
         "TRUE",      "FALSE",       "CASE",      "WHEN",       "THEN",
         "ELSE",      "END",         "INSERT",    "UPSERT",    "INTO",       "VALUES",

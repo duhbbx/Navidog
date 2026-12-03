@@ -238,7 +238,8 @@ const std::unordered_map<std::string, Entries> &registry() {
     for (auto name : {"SESSIONTIMEZONE", "DBTIMEZONE"})
       add(name,scalar,ORA,0,0,ValueType::String,false,false,false,FunctionVolatility::Stable);
     add("INTERVAL",scalar,MY,2,many,ValueType::Integer);
-    for(auto name:{"GETDATE","SYSDATETIME"})add(name,scalar,SS,0,0,ValueType::Unknown,false,false,true,FunctionVolatility::Stable);
+    for(auto name:{"GETDATE","GETUTCDATE","SYSDATETIME","SYSUTCDATETIME","SYSDATETIMEOFFSET"})
+      add(name,scalar,SS,0,0,ValueType::Unknown,false,false,true,FunctionVolatility::Stable);
     add("RANDOM",scalar,PG|SQ,0,0,ValueType::Unknown,false,false,true,FunctionVolatility::Volatile);
     add("RANDOM_NORMAL",scalar,PG,0,2,ValueType::Unknown,false,false,true,FunctionVolatility::Volatile);
     add("RANDOMBLOB",scalar,SQ,1,1,ValueType::Binary,false,false,true,FunctionVolatility::Volatile);

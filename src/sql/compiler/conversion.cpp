@@ -2305,6 +2305,39 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         issue(errors, e.origin, "COLLATE requires equivalent target collation and coercion rules");
         continue;
       }
+      if (e.kind == ExprKind::AtTimeZone) {
+        const bool local = e.value == "AT LOCAL";
+        const auto feature = local ? SqlFeature::AtLocalTimeZone : SqlFeature::AtTimeZone;
+        if (source != target || model.sourceExtension != targetLanguage.extension) {
+          issue(errors, e.origin, "time zone conversion requires an explicit target zone and result type mapping");
+          continue;
+        }
+        if (featureStatus(target, targetLanguage, feature) == FeatureStatus::Available) continue;
+        if (local && source == Dialect::PostgreSQL && model.sourceExtension == SqlExtension::None &&
+            e.operands.size() == 1) {
+          const auto &input = model.types.get(q.expressions.at(e.operands.front()).sqlType);
+          const auto &result = model.types.get(e.sqlType);
+          const auto targetZone = input.timeZone == TimeZoneKind::With ? TimeZoneKind::Without : TimeZoneKind::With;
+          if (input.family == TypeFamily::Timestamp && input.opaqueName.empty() && input.flavor.empty() &&
+              !input.arrayDimensions && (input.timeZone == TimeZoneKind::With || input.timeZone == TimeZoneKind::Without) &&
+              result.family == TypeFamily::Timestamp && result.timeZone == targetZone) {
+            // PostgreSQL's timestamp AT LOCAL overloads call the same native
+            // functions as the two casts, including DST and infinity handling.
+            BasicTypeSpec<std::vector<std::string>> type;
+            type.name = {"TIMESTAMP"};
+            type.modifiers = {targetZone == TimeZoneKind::With ? "WITH TIME ZONE" : "WITHOUT TIME ZONE"};
+            type.origin = e.origin;
+            change(Change::Type, e.origin, "AT LOCAL", "CAST(value AS TIMESTAMP " + type.modifiers.front() + ")");
+            e.kind = ExprKind::Cast;
+            e.value.clear();
+            e.castType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(type));
+            continue;
+          }
+        }
+        errors.push_back({DiagnosticCode::UnsupportedVersion, e.origin,
+                          "target version does not support " + e.value + " for this operand type"});
+        continue;
+      }
       if (source!=target && e.kind==ExprKind::LikeEscape) {
         issue(errors,e.origin,"LIKE/ILIKE ESCAPE requires an explicit target escape and collation policy");
         continue;

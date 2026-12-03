@@ -285,7 +285,8 @@ enum class ExprKind {
   PostgresCompositeField, // one composite operand and an unqualified field name
   PostgresCompositeWildcard, // one composite operand expanded by the source server
   SqlServerTypeMethod, // :: includes the type name; . takes a receiver as its first operand.
-  SequenceValue
+  SequenceValue,
+  AtTimeZone // Value and written zone, or just value for AT LOCAL.
 };
 // Subscript.value stores one kind per bracket pair. Operands start with the
 // base expression, followed by the indices and written slice bounds in order.

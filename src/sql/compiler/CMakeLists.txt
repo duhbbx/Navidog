@@ -1,5 +1,6 @@
 # Can also be built without Qt/drivers through NAVIDOG_COMPILER_ONLY.
 add_library(navidog_sql_frontend STATIC
+    time_zone_expression.cpp
     temporal.cpp types.cpp type_inference.cpp inspection.cpp table_lock.cpp oracle_flashback.cpp oracle_session.cpp oracle_routine_alter.cpp oracle_synonym.cpp oracle_database_link.cpp tidb_snapshot.cpp tidb_explain.cpp mysql_handler.cpp row_policy.cpp postgres_explain.cpp postgres_cursor.cpp sqlserver_cursor.cpp sqlserver_local_table.cpp sqlserver_alter_index.cpp oracle_multi_insert.cpp transaction.cpp prepared.cpp postgres_prepared.cpp sql_literal.cpp json_table.cpp sqlite_json_rows.cpp postgres_json.cpp postgres_json_table.cpp operator_catalog.cpp merge.cpp script_context.cpp semantic.cpp grouping.cpp query_features.cpp completion.cpp conversion.cpp outline.cpp routine.cpp routine_printer.cpp
     format_style.cpp formatter.cpp context.cpp dialect_features.cpp lexer.cpp parser.cpp dml.cpp ddl.cpp mysql_partition.cpp index_hints.cpp postgres_cte.cpp joins.cpp query_extensions.cpp model.cpp model_ddl.cpp dump.cpp dump_ddl.cpp printer.cpp
     postgres_generated.cpp db2_path.cpp sql_trim.cpp mariadb_sequences.cpp

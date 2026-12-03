@@ -205,6 +205,78 @@ void sqlServerXmlMutations() {
     return diagnostic.code == DiagnosticCode::UnknownColumn;
   }));
 }
+void timeZoneOperators() {
+  constexpr auto pg = Dialect::PostgreSQL;
+  constexpr auto ms = Dialect::SQLServer;
+  constexpr auto ora = Dialect::Oracle;
+  const auto verify = [](Dialect dialect, const std::string &sql, TypeFamily family, TimeZoneKind zone,
+                        std::optional<int> precision = {}) {
+    const auto parsed = compile(dialect, sql);
+    success(*parsed);
+    const auto &value = projection(*parsed);
+    CHECK(value.kind == ExprKind::AtTimeZone);
+    const auto &type = parsed->model.types.get(value.sqlType);
+    if (type.family != family || type.timeZone != zone || type.precision != precision)
+      throw std::runtime_error("unexpected time zone result type: " + sql);
+    CHECK(dumpModel(*parsed).find("\"atTimeZone\"") != std::string::npos);
+    const auto regenerated = generateSql(parsed->model, dialect);
+    CHECK(regenerated.ok());
+    const auto after = compile(dialect, regenerated.sql);
+    success(*after);
+    CHECK(after->model.types.get(projection(*after).sqlType) == type);
+    const auto formatted = formatSql(dialect, sql);
+    CHECK(formatted.ok() && formatted.syntaxSupported &&
+          (formatted.sql.find("AT TIME ZONE") != std::string::npos || formatted.sql.find("AT LOCAL") != std::string::npos));
+    success(*compile(dialect, formatted.sql));
+  };
+  verify(pg, "SELECT CAST('2026-12-04 08:00' AS timestamp(2)) at time zone 'UTC'",
+        TypeFamily::Timestamp, TimeZoneKind::With);
+  verify(pg, "SELECT TIMESTAMP WITH TIME ZONE '2026-12-04 08:00+08' AT TIME ZONE INTERVAL '+02:00'",
+        TypeFamily::Timestamp, TimeZoneKind::Without);
+  verify(pg, "SELECT DATE '2026-12-04' AT TIME ZONE 'UTC'", TypeFamily::Timestamp, TimeZoneKind::Without);
+  verify(pg, "SELECT TIME '08:00' at local", TypeFamily::Time, TimeZoneKind::With);
+  verify(pg, "SELECT '2026-12-04' AT LOCAL", TypeFamily::Timestamp, TimeZoneKind::Without);
+  verify(pg, "SELECT TIMESTAMP '2026-12-04 08:00' AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Shanghai'",
+        TypeFamily::Timestamp, TimeZoneKind::Without);
+  verify(ms, "SELECT CAST('2026-12-04T08:00:00' AS datetime2(2)) at time zone CONCAT('U','TC')",
+        TypeFamily::Timestamp, TimeZoneKind::With, 2);
+  verify(ms, "SELECT CAST('2026-12-04' AS datetime) + 1 AT TIME ZONE 'UTC'",
+        TypeFamily::Timestamp, TimeZoneKind::With, 3);
+  verify(ms, "SELECT CAST('2026-12-04' AS smalldatetime) AT TIME ZONE 'UTC'", TypeFamily::Timestamp, TimeZoneKind::With, 0);
+  verify(ms, "SELECT CURRENT_TIMESTAMP AT TIME ZONE 'UTC'", TypeFamily::Timestamp, TimeZoneKind::With, 3);
+  verify(ms, "SELECT NULL AT TIME ZONE 'UTC'", TypeFamily::Timestamp, TimeZoneKind::With, 7);
+  verify(ora, "SELECT CAST(TIMESTAMP '2026-12-04 08:00:00.12' AS TIMESTAMP(2)) at local FROM dual",
+        TypeFamily::Timestamp, TimeZoneKind::With, 2);
+  verify(ora, "SELECT (SYSTIMESTAMP AT TIME ZONE DBTIMEZONE) AT TIME ZONE SESSIONTIMEZONE FROM dual",
+        TypeFamily::Timestamp, TimeZoneKind::With);
+
+  for (const auto &[dialect, sql] : std::vector<std::pair<Dialect,std::string>>{
+      {pg,"SELECT 7 AT TIME ZONE 'UTC'"}, {pg,"SELECT NOW() AT TIME ZONE 7"},
+      {pg,"SELECT CAST('2026-12-04' AS text) AT TIME ZONE 'UTC'"},
+      {ms,"SELECT CAST('2026-12-04' AS date) AT TIME ZONE 'UTC'"},
+      {ms,"SELECT GETDATE() AT TIME ZONE CAST('UTC' AS text)"},
+      {ora,"SELECT DATE '2026-12-04' AT LOCAL FROM dual"},
+      {ora,"SELECT SYSTIMESTAMP AT TIME ZONE 7 FROM dual"},
+      {ora,"SELECT SYSTIMESTAMP AT TIME ZONE 'UTC' AT LOCAL FROM dual"}})
+    CHECK(has(*compile(dialect,sql), DiagnosticCode::InvalidQueryShape));
+  LanguageOptions legacy;
+  legacy.postgresMajor = 16;
+  legacy.sqlServerMajor = 12;
+  CHECK(has(*compile(pg,"SELECT NOW() AT LOCAL",legacy), DiagnosticCode::UnsupportedVersion));
+  CHECK(has(*compile(ms,"SELECT GETDATE() AT TIME ZONE 'UTC'",legacy), DiagnosticCode::UnsupportedVersion));
+  ConversionOptions conversion;
+  conversion.targetLanguage = legacy;
+  const auto downgraded = convertSql(pg,pg,"SELECT NOW() AT LOCAL, TIMESTAMP '2026-12-04 08:00' AT LOCAL AS zoned",conversion);
+  CHECK(downgraded.ok() && downgraded.changes.size() >= 2 &&
+        downgraded.sql.find("AS TIMESTAMP WITHOUT TIME ZONE") != std::string::npos &&
+        downgraded.sql.find("AS TIMESTAMP WITH TIME ZONE") != std::string::npos);
+  CHECK(!convertSql(pg,pg,"SELECT TIME '08:00' AT LOCAL",conversion).ok());
+  CHECK(!convertSql(pg,pg,"SELECT unresolved_value AT LOCAL FROM unknown_table",conversion).ok());
+  const auto returning = convertSql(pg,pg,"INSERT INTO items(id) VALUES(1) RETURNING NOW() AT LOCAL",conversion);
+  CHECK(returning.ok() && returning.sql.find("AS \"timezone\"") != std::string::npos);
+  CHECK(!convertSql(ms,pg,"SELECT GETDATE() AT TIME ZONE 'UTC'").ok());
+  success(*compile(pg,"SELECT s.timezone FROM (SELECT NOW() AT TIME ZONE 'UTC') AS s"));
+}
 void mySqlOrderedRoutineSet() {
   const std::string prefix = "CREATE PROCEDURE set_pair(IN seed INT) BEGIN "
       "DECLARE first_value INT DEFAULT seed; DECLARE second_value INT; ";
@@ -8983,6 +9055,7 @@ int main() {
       {"MariaDB sequence DDL preserves typed bounds, storage and restart", mariaDbSequenceDdl},
       {"MariaDB anchored routine types keep native record scope and invisible fields", mariaDbRoutineAnchors},
       {"MySQL-family routine SET preserves ordered local assignments and native defaults", mySqlOrderedRoutineSet},
+      {"Datetime zone operators preserve dialect precedence, result type and generation", timeZoneOperators},
       {"Routine statement binding shares immutable scopes without changing local resolution", sharedRoutineBindings},
       {"Routine scope lookup preserves shadowing, batch declarations and implicit variables", routineScopeLookupPrecedence},
       {"MariaDB explicit row definitions expose field types and round trip", mariaDbExplicitRowShapes},

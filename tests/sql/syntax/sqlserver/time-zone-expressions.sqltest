@@ -1,0 +1,15 @@
+case datetimeoffset-chain valid <<SQL
+SELECT CAST('2026-12-04T08:00:00' AS datetime2(3)) AT TIME ZONE N'China Standard Time' AT TIME ZONE 'UTC';
+SQL
+
+case date-arithmetic-precedes-zone valid <<SQL
+SELECT CAST('2026-12-04' AS datetime) + 1 AT TIME ZONE CONCAT('U','TC');
+SQL
+
+case type-date-rejected semantic-error InvalidQueryShape <<SQL
+SELECT CAST('2026-12-04' AS date) AT TIME ZONE 'UTC';
+SQL
+
+case at-time-zone-before-2016 syntax-error UnsupportedVersion version=12 <<SQL
+SELECT GETDATE() AT TIME ZONE 'UTC';
+SQL

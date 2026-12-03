@@ -1092,6 +1092,58 @@ class Inference {
     return type.opaqueName.empty() && family != TypeFamily::Unknown && family != TypeFamily::Null &&
            family != TypeFamily::String && family != TypeFamily::Character && family != TypeFamily::VarCharacter;
   }
+  SqlType timeZoneType(const ModelStatement &query, const ModelExpression &call,
+                       const std::vector<SqlType> &operands) {
+    const bool postgres = c.dialect == Dialect::PostgreSQL;
+    const bool sqlServer = c.dialect == Dialect::SQLServer;
+    const auto &input = operands.front();
+    const auto known = [](const SqlType &type) {
+      return type.family != TypeFamily::Unknown && type.family != TypeFamily::Null && type.opaqueName.empty();
+    };
+    const auto report = [&](std::size_t operand, const char *message) {
+      c.report(DiagnosticCode::InvalidQueryShape, query.expressions.at(call.operands[operand]).origin, message);
+    };
+    if (operands.size() == 2) {
+      const auto &zone = operands.back();
+      const bool character = zone.family == TypeFamily::String || zone.family == TypeFamily::Character ||
+                             zone.family == TypeFamily::VarCharacter;
+      const bool valid = (character && !(sqlServer && (zone.flavor == "TEXT" || zone.flavor == "NTEXT"))) ||
+                         (postgres && zone.family == TypeFamily::Interval);
+      if (zone.arrayDimensions || (known(zone) && !valid)) {
+        report(1, postgres ? "AT TIME ZONE requires a character zone or an interval offset" :
+                              "AT TIME ZONE requires a character zone expression");
+        return {};
+      }
+    }
+    const bool postgresPreferred = postgres && (input.family == TypeFamily::Date || input.family == TypeFamily::Null ||
+                                                input.flavor == "untyped-string-literal");
+    const bool validInput = (input.family == TypeFamily::Timestamp && input.flavor != "oracle-date") ||
+                            (postgres && input.family == TypeFamily::Time) || postgresPreferred;
+    if (input.arrayDimensions || (known(input) && !validInput)) {
+      report(0, postgres ? "time zone conversion requires a PostgreSQL date, time or timestamp" :
+                sqlServer ? "AT TIME ZONE requires smalldatetime, datetime, datetime2 or datetimeoffset" :
+                            "Oracle time zone conversion requires a TIMESTAMP value");
+      return {};
+    }
+    SqlType result;
+    if (postgres) {
+      if (!validInput) return {};
+      result.family = input.family == TypeFamily::Time ? TypeFamily::Time : TypeFamily::Timestamp;
+      result.timeZone = result.family == TypeFamily::Time ? TimeZoneKind::With :
+          postgresPreferred || input.timeZone == TimeZoneKind::With ? TimeZoneKind::Without :
+          input.timeZone == TimeZoneKind::Without ? TimeZoneKind::With : TimeZoneKind::Unknown;
+    } else {
+      result.family = TypeFamily::Timestamp;
+      result.timeZone = TimeZoneKind::With;
+      result.precision = input.precision;
+      if (sqlServer && (validInput || input.family == TypeFamily::Null))
+        result.precision = input.flavor == "smalldatetime" ? 0 : input.flavor == "datetime" ? 3 :
+                           input.precision.value_or(7);
+      if (!sqlServer && input.family == TypeFamily::Null) result.precision = 1;
+    }
+    result.nullability = sqlServer ? Nullability::Nullable : combined(operands);
+    return result;
+  }
   std::string mySqlLiteralCharset(const ModelExpression &e) const {
     auto charset = mySqlLiteralCharacterSet(e.mySqlLiteralIntroducer);
     if (charset == "utf8mb3" && c.dialect == Dialect::TiDB) charset = "utf8";
@@ -1678,6 +1730,10 @@ class Inference {
       e.type = valueCategory(type);
       break;
     }
+    case ExprKind::AtTimeZone:
+      type = timeZoneType(q, e, operands);
+      e.routineVolatility = FunctionVolatility::Stable;
+      break;
     case ExprKind::Cast:case ExprKind::Convert:
       if(e.castType) {
         validate(*e.castType, TypeUse::Cast);
@@ -1922,7 +1978,18 @@ class Inference {
       }
       if(e.value=="+" || e.value=="-") {
         const auto dateTime=[](const SqlType &t){return t.family==TypeFamily::Date || t.family==TypeFamily::Time || t.family==TypeFamily::Timestamp;};
-        if(dateTime(a) && b.family==TypeFamily::Interval) {
+        const auto legacySqlServerDate = [](const SqlType &value) {
+          return value.family == TypeFamily::Timestamp && !value.arrayDimensions &&
+                 (value.flavor == "datetime" || value.flavor == "smalldatetime");
+        };
+        const auto numericDays = [](const SqlType &value) {
+          return !value.arrayDimensions && value.opaqueName.empty() &&
+              (value.family == TypeFamily::Integer || value.family == TypeFamily::Decimal ||
+               value.family == TypeFamily::Numeric || value.family == TypeFamily::Floating);
+        };
+        if (c.dialect == Dialect::SQLServer && legacySqlServerDate(a) && numericDays(b)) type = a;
+        else if (c.dialect == Dialect::SQLServer && legacySqlServerDate(b) && numericDays(a)) type = b;
+        else if(dateTime(a) && b.family==TypeFamily::Interval) {
           type=a;
           if(pg && a.family==TypeFamily::Date){type.family=TypeFamily::Timestamp;type.timeZone=TimeZoneKind::Without;}
           // MySQL returns DATETIME for DATE + sub-day intervals, DATE for
@@ -2594,10 +2661,15 @@ class Inference {
         }
       }
       if(pg || ora || my || c.dialect==Dialect::SQLServer) {
-        if(name=="NOW" || name=="CURRENT_TIMESTAMP" || name=="LOCALTIMESTAMP" || name=="GETDATE" || name=="SYSDATETIME" || name=="SYSDATE" || name=="SYSTIMESTAMP" || (my && name=="UTC_TIMESTAMP")) {
+        if(name=="NOW" || name=="CURRENT_TIMESTAMP" || name=="LOCALTIMESTAMP" || name=="GETDATE" || name=="SYSDATETIME" || name=="SYSDATE" || name=="SYSTIMESTAMP" || (my && name=="UTC_TIMESTAMP") ||
+           (c.dialect==Dialect::SQLServer && (name=="GETUTCDATE" || name=="SYSUTCDATETIME" || name=="SYSDATETIMEOFFSET"))) {
           type={};type.family=TypeFamily::Timestamp;
           type.timeZone=(pg && (name=="NOW" || name=="CURRENT_TIMESTAMP")) || (ora && (name=="SYSTIMESTAMP" || name=="CURRENT_TIMESTAMP"))?TimeZoneKind::With:TimeZoneKind::Without;
           if(my || name=="GETDATE")type.flavor="datetime";
+          if (c.dialect == Dialect::SQLServer) {
+            if (name == "CURRENT_TIMESTAMP" || name == "GETUTCDATE") type.flavor = "datetime";
+            if (name == "SYSDATETIMEOFFSET") type.timeZone = TimeZoneKind::With;
+          }
           if(ora && name=="SYSDATE")type.flavor="oracle-date";
           type.nullability=Nullability::NotNull;
         } else if(name=="CURRENT_DATE" || (my && (name=="CURDATE" || name=="UTC_DATE"))) {

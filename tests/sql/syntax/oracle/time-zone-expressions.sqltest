@@ -1,0 +1,18 @@
+case database-and-session-zones valid <<SQL
+SELECT SYSTIMESTAMP AT TIME ZONE DBTIMEZONE,
+       (SYSTIMESTAMP AT TIME ZONE 'Asia/Shanghai') AT LOCAL,
+       TIMESTAMP '2026-12-04 08:00:00' AT TIME ZONE SESSIONTIMEZONE
+FROM DUAL;
+SQL
+
+case date-cannot-be-zoned semantic-error InvalidQueryShape <<SQL
+SELECT DATE '2026-12-04' AT TIME ZONE 'UTC' FROM DUAL;
+SQL
+
+case chained-requires-parentheses syntax-error InvalidQueryShape <<SQL
+SELECT SYSTIMESTAMP AT LOCAL AT TIME ZONE 'UTC' FROM DUAL;
+SQL
+
+case scalar-subquery-is-not-the-datetime-primary syntax-error InvalidQueryShape <<SQL
+SELECT (SELECT SYSTIMESTAMP FROM DUAL) AT TIME ZONE 'UTC' FROM DUAL;
+SQL
