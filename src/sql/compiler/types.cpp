@@ -1,5 +1,6 @@
 #include "parser.hpp"
 #include "sqlserver_syntax.hpp"
+#include "sqlserver_hierarchyid.hpp"
 #include <algorithm>
 #include <charconv>
 #include <limits>
@@ -152,6 +153,12 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
   TypeResolution result;auto &type=result.type;
   type.arrayDimensions=dialect==Dialect::PostgreSQL && syntax.arrayDimensions>0?1:syntax.arrayDimensions;
   if(syntax.name.empty())return result;
+  if (dialect == Dialect::SQLServer && sqlServerHierarchyIdName(syntax.name)) {
+    if (!syntax.arguments.empty() || !syntax.modifiers.empty() || syntax.arrayDimensions)
+      result.error = "hierarchyid does not accept type modifiers";
+    else type.opaqueName = {"hierarchyid"};
+    return result;
+  }
   if (dialect == Dialect::H2)
     for (const auto maximum : syntax.h2ArrayCardinalities)
       if (maximum && *maximum > 65536) {

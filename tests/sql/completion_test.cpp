@@ -62,6 +62,27 @@ void expect(const CompletionResult &r, const std::string &label,
 int main() {
   try {
     {
+      constexpr auto tsql = Dialect::SQLServer;
+      auto root = complete(tsql, "SELECT sys.hierarchyid::Ge|");
+      expect(root, "GetRoot", CompletionKind::Function);
+      check(find(root, "GetRoot", CompletionKind::Function)->insertText == "GetRoot()",
+            "hierarchyid methods preserve CLR method case");
+      auto instance = complete(tsql, "DECLARE @p hierarchyid; SELECT @p.Ge|;");
+      expect(instance, "GetAncestor", CompletionKind::Function);
+      expect(instance, "GetLevel", CompletionKind::Function);
+      check(!find(instance, "GetRoot", CompletionKind::Function),
+            "static methods are excluded from instance completion");
+      expect(complete(tsql, "SELECT hierarchyid::Parse('/7/').To|"),
+             "ToString", CompletionKind::Function);
+      auto call = complete(tsql, "SELECT hierarchyid::Ge|();");
+      expect(call, "GetRoot", CompletionKind::Function);
+      check(find(call, "GetRoot", CompletionKind::Function)->insertText == "GetRoot",
+            "hierarchyid completion duplicated existing parentheses");
+      check(!find(complete(tsql, "DECLARE @p int; SELECT @p.Ge|;"),
+                  "GetLevel", CompletionKind::Function),
+            "hierarchyid methods suggested for an integer");
+    }
+    {
       constexpr auto pg = Dialect::PostgreSQL;
       const std::string declared = "CREATE TYPE public.address AS (code integer, \"Zip Code\" integer); ";
       expect(complete(pg, "ALTER TY|"), "TYPE", CompletionKind::Keyword);

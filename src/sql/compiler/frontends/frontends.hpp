@@ -192,6 +192,7 @@ public:
   using Parser::Parser;
 
 private:
+  ExprId postfix(ExprId base) override;
   bool sessionStatementAhead() const override;
   Statement sessionStatement() override;
   bool privilegeStatementAhead() const override;

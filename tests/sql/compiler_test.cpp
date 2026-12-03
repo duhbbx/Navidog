@@ -36,6 +36,30 @@ const ModelExpression &projection(const Compilation &c, std::size_t index = 0) {
   return c.model.at(0).expressions.at(
       c.model.at(0).projections.at(index).expression);
 }
+void sqlServerHierarchyId() {
+  constexpr auto dialect = Dialect::SQLServer;
+  const std::string source = "SELECT hierarchyid::GetRoot(), sys.hierarchyid::Parse('/7/3/').GetLevel(), "
+      "hierarchyid::Parse('/7/3/').IsDescendantOf('/7/'), hierarchyid::Parse('/7/3/').ToString();";
+  const auto compiled = compile(dialect, source);
+  success(*compiled);
+  const auto type = [&](std::size_t index) -> const SqlType & {
+    CHECK(projection(*compiled, index).kind == ExprKind::SqlServerTypeMethod);
+    return compiled->model.types.get(projection(*compiled, index).sqlType);
+  };
+  CHECK(type(0).opaqueName == std::vector<std::string>{"hierarchyid"});
+  CHECK(type(0).nullability == Nullability::NotNull);
+  CHECK(type(1).family == TypeFamily::Integer && type(1).bits == 16);
+  CHECK(type(2).family == TypeFamily::Integer && type(2).bits == 1);
+  CHECK(type(3).family == TypeFamily::VarCharacter && type(3).length == 4000 &&
+        type(3).nationalCharacter == true);
+  const auto emitted = generateSql(compiled->model, dialect);
+  CHECK(emitted.ok() && emitted.sql.find("::[Parse](") != std::string::npos);
+  success(*compile(dialect, emitted.sql));
+  CHECK(!generateSql(compiled->model, Dialect::PostgreSQL).ok());
+  const auto formatted = formatSql(dialect, source);
+  CHECK(formatted.ok() && formatted.syntaxSupported);
+  success(*compile(dialect, formatted.sql));
+}
 void openGaussProfileAndCompatibility() {
   const auto profile = parseDialectProfile("openGauss");
   CHECK(profile && profile->dialect == Dialect::PostgreSQL && profile->extension == SqlExtension::OpenGauss);
@@ -8494,6 +8518,7 @@ void invisibleColumnOrdinals() {
 int main() {
   const std::vector<std::pair<const char *, std::function<void()>>> tests = {
       {"dialects", dialects},
+      {"SQL Server hierarchyid methods parse, retain exact types and emit natively", sqlServerHierarchyId},
       {"visible columns follow each dialect's ordering rules", invisibleColumnOrdinals},
       {"Db2 frontend preserves native identifiers and read semantics", db2Frontend},
       {"PostgreSQL generated columns preserve storage and expression constraints", postgresVirtualGeneratedColumns},

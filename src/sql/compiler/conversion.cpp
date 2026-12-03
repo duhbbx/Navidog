@@ -2396,6 +2396,10 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         issue(errors, e.origin, "SQL Server system variable requires an explicit target session mapping");
         continue;
       }
+      if (source != target && e.kind == ExprKind::SqlServerTypeMethod) {
+        issue(errors, e.origin, "SQL Server CLR type methods require an equivalent target type and method mapping");
+        continue;
+      }
       if (source != target && e.kind == ExprKind::BinaryLiteral) {
         issue(errors, e.origin, "binary literal requires a verified target type and encoding");
         continue;

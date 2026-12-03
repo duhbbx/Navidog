@@ -1,6 +1,7 @@
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "db2_registers.hpp"
 #include "navidog/sql/compiler/completion.hpp"
+#include "sqlserver_hierarchyid.hpp"
 #include "conversion_internal.hpp"
 #include "index_hints.hpp"
 #include "navidog/sql/compiler/conversion.hpp"
@@ -164,6 +165,7 @@ class Completer {
   bool postgresMergeReturning = false, privilegeRelation = false;
   bool expressionSlot = false;
   bool postgresCompositeFieldSite = false;
+  bool hierarchyInstanceMethod = false;
   std::size_t unpivotInputClosings = 0;
   enum class PivotSite { None, Aggregate, Argument, For, Axis, In };
   PivotSite pivotSite=PivotSite::None;
@@ -1639,6 +1641,14 @@ class Completer {
     if (chosen && nameSite.sqlServerCursorUpdateColumns && chosen->sqlServerCursor && chosen->source)
       chosen = &program->at(chosen->source - 1);
     cursorQuery = chosen;
+    if (nameSite.sqlServerMethodReceiver && chosen && program) {
+      const auto range = *nameSite.sqlServerMethodReceiver;
+      if (std::any_of(chosen->expressions.begin(), chosen->expressions.end(), [&](const auto &expression) {
+            return expression.origin.begin == range.begin && expression.origin.end == range.end &&
+                sqlServerHierarchyIdName(program->types.get(expression.sqlType).opaqueName);
+          }))
+        hierarchyInstanceMethod = true;
+    }
     if (compositeInput) {
       postgresCompositeFieldSite = punctuationCompletion = true;
       const auto field = [&](const std::string &name) {
@@ -6501,6 +6511,21 @@ class Completer {
     }
     return true;
   }
+  bool sqlServerHierarchyGrammar() {
+    if (!nameSite.sqlServerHierarchyStatic && !hierarchyInstanceMethod) return false;
+    expect = Expect::FixedKeywords;
+    punctuationCompletion = true;
+    const auto next = source.find_first_not_of(" \t\r\n", result.replacement.end);
+    const bool existingCall = next != std::string::npos && source[next] == '(';
+    for (const auto &method : sqlServerHierarchyMethods) {
+      if (method.staticMethod != nameSite.sqlServerHierarchyStatic) continue;
+      const std::string spelling(method.name);
+      const std::string insertion = existingCall ? spelling : spelling + "()";
+      add(spelling, insertion, "hierarchyid · " + std::string(method.result), CompletionKind::Function, 156,
+          existingCall || !method.arity ? insertion.size() : spelling.size() + 1);
+    }
+    return true;
+  }
   bool sqlServerFullTextGrammar() {
     using Site = SqlServerFullTextCompletion;
     const auto site = nameSite.sqlServerFullText;
@@ -7466,7 +7491,7 @@ class Completer {
     }
     if (mySqlLoadGrammar() || mySqlFileOutputGrammar() || postgresNotificationGrammar() || sqlServerSetGrammar() || tiDbAdvisorGrammar() || tiDbExplainGrammar() || tiDbSnapshotGrammar() || oracleFlashbackGrammar() || oraclePaginationGrammar() || mySqlJsonValueGrammar() ||
         mySqlJsonMembershipGrammar() || mySqlFullTextGrammar() || postgresJsonPredicateGrammar() ||
-        postgresJsonGrammar() || sqlServerFullTextGrammar()) return;
+        postgresJsonGrammar() || sqlServerHierarchyGrammar() || sqlServerFullTextGrammar()) return;
     if (dialect == Dialect::SQLServer && before.size() == 1 &&
         (wordAt(before, 0, "CREATE") || wordAt(before, 0, "UPDATE") || wordAt(before, 0, "DROP")) &&
         qualifier.empty() && !parameterPrefix && !quotedPrefix)

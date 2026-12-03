@@ -1058,6 +1058,27 @@ class Printer {
         text(" OUTPUT");
         child(e.operands.front());
         break;
+      case ExprKind::SqlServerTypeMethod: {
+        const bool scoped = e.value == "::";
+        if (!mssql() || program.sourceDialect != dialect ||
+            (scoped ? e.name.size() < 2 : e.name.size() != 1 || e.operands.empty()))
+          fail("CLR type methods require native SQL Server emission");
+        const auto first = scoped ? 0u : 1u;
+        text(")");
+        for (auto i = e.operands.size(); i > first; --i) {
+          child(e.operands[i - 1]);
+          if (i - 1 > first) text(", ");
+        }
+        if (scoped) {
+          name(std::vector<std::string>(e.name.begin(), std::prev(e.name.end())));
+          put("::" + quotedIdentifier(e.name.back()) + "(");
+        } else {
+          put("(");
+          text(")." + quotedIdentifier(e.name.back()) + "(");
+          child(e.operands.front());
+        }
+        break;
+      }
       case ExprKind::Call: {
         if (e.name.empty())
           fail("call has no name", DiagnosticCode::InvalidQueryShape);

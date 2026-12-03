@@ -184,6 +184,8 @@ struct NameCompletionProbe {
   std::optional<std::vector<std::string>> tiDbTtlColumns = {};
   bool sqlServerExecValue = false, sqlServerIndexPartitionExpression = false;
   bool sqlServerSchemaBoundView = false;
+  bool sqlServerHierarchyStatic = false;
+  std::optional<SourceRange> sqlServerMethodReceiver = {};
   SqlServerFullTextCompletion sqlServerFullText = SqlServerFullTextCompletion::None;
   std::vector<std::string> sqlServerFullTextTable;
   std::vector<std::string> sqlServerFullTextFirstColumn = {};

@@ -3,6 +3,8 @@
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "postgres_temporal_constraints.hpp"
 #include "sqlserver_syntax.hpp"
+#include "sqlserver_hierarchyid.hpp"
+#include "conversion_internal.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
 #include <charconv>
@@ -1657,6 +1659,10 @@ class Inference {
         validate(*e.castType, TypeUse::Cast);
         const auto resolved = resolveDeclaredType(*e.castType, c.model.sourceProfile(), TypeUse::Cast);
         type=resolved.error.empty()?resolved.type:SqlType{};
+        if (c.dialect == Dialect::SQLServer && sqlServerHierarchyIdName(type.opaqueName) &&
+            child(0).family == TypeFamily::Integer)
+          c.report(DiagnosticCode::InvalidQueryShape, e.origin,
+                   "SQL Server does not support an integer cast to hierarchyid");
         type.nullability=child(0).nullability==Nullability::Nullable?Nullability::Nullable:Nullability::Unknown;
         if (e.kind==ExprKind::Convert && (e.value!="CONVERT" ||
             (e.operands.size()==2 && child(1).nullability==Nullability::Nullable)))
@@ -1669,6 +1675,34 @@ class Inference {
         }
       }
       break;
+    case ExprKind::SqlServerTypeMethod: {
+      const bool scoped = e.value == "::";
+      if (!scoped && !sqlServerHierarchyIdName(child(0).opaqueName)) {
+        if (child(0).family != TypeFamily::Unknown && child(0).family != TypeFamily::Null)
+          c.report(DiagnosticCode::InvalidQueryShape, e.origin,
+                   "SQL Server type methods require a CLR or XML receiver");
+        break;
+      }
+      const auto *method = sqlServerHierarchyMethod(e.name.back(), scoped);
+      if (!method) {
+        c.report(DiagnosticCode::UnknownRoutine, e.origin,
+                 "hierarchyid has no matching case-sensitive method " + e.name.back());
+        break;
+      }
+      const std::size_t actual = operands.size() - (scoped ? 0u : 1u);
+      if (actual != method->arity) {
+        c.report(DiagnosticCode::RoutineArgumentCount, e.origin,
+                 std::string(method->name) + " requires " + std::to_string(method->arity) + " argument(s)");
+        break;
+      }
+      if (method->name == "GetAncestor" && child(0).nullability == Nullability::NotNull)
+        if (const auto depth = exactSignedIntegerLiteral(q, e.operands[1]); depth && *depth < 0)
+          c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands[1]).origin,
+                   "GetAncestor does not accept a negative level count");
+      type = catalogTypeFromText(Dialect::SQLServer, std::string(method->result)).value_or(SqlType{});
+      type.nullability = method->name == "GetRoot" ? Nullability::NotNull : Nullability::Nullable;
+      break;
+    }
     case ExprKind::Exists:type=categoryType(ValueType::Boolean,Nullability::NotNull);break;
     case ExprKind::IsNull:case ExprKind::TruthTest:type=categoryType(ValueType::Boolean,Nullability::NotNull);break;
     case ExprKind::PostgresJsonPredicate:

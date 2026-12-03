@@ -1,5 +1,6 @@
 #include "frontends.hpp"
 #include "../sqlserver_keywords.hpp"
+#include "../sqlserver_hierarchyid.hpp"
 #include "../sqlserver_session.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include <algorithm>
@@ -457,6 +458,54 @@ TableSource Parser::sqlServerTableFunctionSource() {
 bool SQLServerParser::nameToken() const {
   if (current().kind==TokenKind::Word && sqlServerReservedWord(asciiUpper(current().value))) return false;
   return Parser::nameToken();
+}
+ExprId SQLServerParser::postfix(ExprId base) {
+  for (;;) {
+    const auto &input = context_.ast.expression(base);
+    const auto begin = input.range.begin;
+    const auto receiverRange = input.range;
+    const bool methodProbe = nameCompletionProbe_ && cursor_ + 1 < tokens_.size() &&
+        tokens_[cursor_ + 1].range.begin == nameCompletionProbe_->offset;
+    bool scoped = false;
+    QualifiedName name;
+    if (at("::") && input.kind == ExprKind::Name) {
+      std::vector<std::string> owner;
+      for (const auto &part : input.name) owner.push_back(context_.ast.identifier(part.identifier));
+      if (!sqlServerHierarchyIdName(owner)) return base;
+      name = input.name;
+      scoped = true;
+    } else if (!(at(".") && (at("(", 2) || methodProbe) &&
+                 (input.kind == ExprKind::Parameter || input.kind == ExprKind::SqlServerTypeMethod ||
+                  (previous().kind == TokenKind::Symbol && previous().value == ")" &&
+                   previous().range.end >= input.range.end)))) {
+      return base;
+    }
+    take();
+    std::vector<ExprId> arguments;
+    if (!scoped) arguments.push_back(base);
+    if (methodProbe) {
+      if (scoped) nameCompletionProbe_->sqlServerHierarchyStatic = true;
+      else nameCompletionProbe_->sqlServerMethodReceiver = receiverRange;
+      if (!at("(", 1)) {
+        const auto marker = take();
+        name.push_back({context_.ast.intern(scoped ? "GetRoot" : "GetLevel"), false, marker.range});
+        return node({ExprKind::SqlServerTypeMethod, {begin, marker.range.end}, scoped ? "::" : ".",
+                     std::move(name), std::move(arguments)});
+      }
+    }
+    name.push_back(namePart(true));
+    expect("(");
+    if (!eat(")")) {
+      do {
+        if (arguments.size() >= context_.options.limits.columnsPerQuery)
+          fail("type method argument limit exceeded", DiagnosticCode::ResourceLimit);
+        arguments.push_back(expression());
+      } while (eat(","));
+      expect(")");
+    }
+    base = node({ExprKind::SqlServerTypeMethod, {begin, previous().range.end}, scoped ? "::" : ".",
+                 std::move(name), std::move(arguments)});
+  }
 }
 bool SQLServerParser::functionNameToken() const {
   if (current().kind==TokenKind::Word && (at("COALESCE") || at("NULLIF") || at("LEFT") ||

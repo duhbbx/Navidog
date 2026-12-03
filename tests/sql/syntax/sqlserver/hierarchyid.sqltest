@@ -1,0 +1,47 @@
+# SQL Server 2022 CLR hierarchyid methods.
+
+case static-root valid <<SQL
+SELECT hierarchyid::GetRoot(), [sys].[hierarchyid]::[Parse]('/7/3/');
+SQL
+
+case direct-chain valid <<SQL
+SELECT hierarchyid::Parse('/7/3/').GetAncestor(1).ToString();
+SQL
+
+case cast-receiver valid <<SQL
+SELECT (CAST('/7/3/' AS sys.hierarchyid)).GetLevel();
+SQL
+
+case local-receiver valid <<SQL
+DECLARE @path hierarchyid = hierarchyid::Parse('/7/3/');
+SELECT @path.GetDescendant(NULL, NULL), @path.GetAncestor('1'), @path.IsDescendantOf('/7/');
+SQL
+
+case static-name-case semantic-error UnknownRoutine <<SQL
+SELECT hierarchyid::getroot();
+SQL
+
+case instance-name-case semantic-error UnknownRoutine <<SQL
+SELECT hierarchyid::Parse('/').getlevel();
+SQL
+
+case method-arity semantic-error RoutineArgumentCount <<SQL
+SELECT hierarchyid::Parse('/').GetDescendant(NULL);
+SQL
+
+case negative-ancestor-depth semantic-error InvalidQueryShape <<SQL
+SELECT hierarchyid::GetRoot().GetAncestor(-1);
+SQL
+
+case null-receiver-short-circuit valid <<SQL
+DECLARE @path hierarchyid = NULL;
+SELECT @path.GetAncestor(-1);
+SQL
+
+case invalid-cast semantic-error InvalidQueryShape <<SQL
+SELECT CAST(1 AS hierarchyid);
+SQL
+
+case invalid-receiver semantic-error InvalidQueryShape <<SQL
+SELECT (CAST(7 AS int)).GetLevel();
+SQL

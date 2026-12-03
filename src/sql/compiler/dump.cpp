@@ -382,6 +382,8 @@ const char *kind(ExprKind k) {
     return "composite-field";
   case ExprKind::PostgresCompositeWildcard:
     return "composite-wildcard";
+  case ExprKind::SqlServerTypeMethod:
+    return "sqlserver-type-method";
   case ExprKind::Db2SpecialRegister: return "db2SpecialRegister";
   case ExprKind::MergeAction:
     return "mergeAction";
