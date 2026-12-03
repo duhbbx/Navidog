@@ -1098,7 +1098,7 @@ class PlanRenderer {
   }
   void membership(const RelNode &n,const Demand &needed,bool visible,std::size_t depth) {
     const auto keys=membershipColumns(plan,n);
-    if (!keys) fail(n.origin,"relational SQL membership needs a verified integer key pair");
+    if (!keys) fail(n.origin,"relational SQL membership needs a verified equality key pair");
     auto outer=input(n.inputs[0]),inner=input(n.inputs[1]);
     const auto slot=[&](const Input &source,const ColumnRef &field) {
       const auto &columns=source.node->outputs;

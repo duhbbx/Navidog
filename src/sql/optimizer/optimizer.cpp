@@ -578,9 +578,6 @@ boundJoinKeys(const LogicalPlan &plan,const RelNode &join,const JoinKeyPair &key
   if (join.inputs.size()!=2 || join.predicates.size()!=1) return {};
   const auto &outer=plan.nodes.at(join.inputs[0]);
   const auto &inner = plan.nodes.at(join.inputs[1]);
-  if (!sameIntegerType(plan,keys.left,keys.right) ||
-      !signedIntegerBits(plan.program.types.get(modelExpression(plan,keys.left).sqlType)))
-    return {};
   const auto &left=modelExpression(plan,keys.left), &right=modelExpression(plan,keys.right);
   if (!left.binding || !right.binding ||
       (left.binding->scope==right.binding->scope && left.binding->table==right.binding->table))
@@ -597,7 +594,17 @@ boundJoinKeys(const LogicalPlan &plan,const RelNode &join,const JoinKeyPair &key
 }
 std::optional<std::pair<ColumnRef,ColumnRef>>
 membershipColumns(const LogicalPlan &plan,const RelNode &join) {
-  return join.membershipKeys?boundJoinKeys(plan,join,*join.membershipKeys):std::nullopt;
+  if (!join.membershipKeys || join.predicates.size() != 1) return {};
+  const auto &keys = *join.membershipKeys;
+  const auto &left = plan.program.types.get(modelExpression(plan, keys.left).sqlType);
+  const auto &right = plan.program.types.get(modelExpression(plan, keys.right).sqlType);
+  if (plan.program.sourceDialect == compiler::Dialect::PostgreSQL) {
+    if (!postgresOperatorsUnshadowed(plan, join.predicates.front().query)) return {};
+    const bool integer = signedIntegerBits(left) && signedIntegerBits(right);
+    const bool boolean = postgresGroupingType(left) == "boolean" && postgresGroupingType(right) == "boolean";
+    if (!integer && !boolean) return {};
+  } else if (!signedIntegerBits(left) || !sameIntegerType(plan, keys.left, keys.right)) return {};
+  return boundJoinKeys(plan, join, keys);
 }
 bool nullAwareAntiJoin(const LogicalPlan &plan, const RelNode &join) {
   using compiler::ExprKind;
@@ -608,7 +615,11 @@ bool nullAwareAntiJoin(const LogicalPlan &plan, const RelNode &join) {
 }
 std::optional<std::pair<ColumnRef,ColumnRef>>
 correlationColumns(const LogicalPlan &plan,const RelNode &join) {
-  return join.correlationKeys?boundJoinKeys(plan,join,*join.correlationKeys):std::nullopt;
+  if (!join.correlationKeys) return {};
+  const auto &keys = *join.correlationKeys;
+  if (!sameIntegerType(plan, keys.left, keys.right) ||
+      !signedIntegerBits(plan.program.types.get(modelExpression(plan, keys.left).sqlType))) return {};
+  return boundJoinKeys(plan, join, keys);
 }
 std::vector<ColumnRef> referencedColumns(PlannerContext &c, ExpressionRef ref) {
   std::vector<ColumnRef> out;

@@ -2109,7 +2109,8 @@ class HepPlanner {
         dependency.inputs.size() != 1)
       return id;
     const auto &inner = modelQuery(plan, predicate.query);
-    if (inner.kind != compiler::StatementKind::Select || inner.where || inner.having ||
+    const bool postgres = plan.program.sourceDialect == Dialect::PostgreSQL;
+    if (inner.kind != compiler::StatementKind::Select || (!postgres && inner.where) || inner.having ||
         inner.distinct || inner.limit || inner.offset || inner.setOperation ||
         !inner.groupBy.empty() || !inner.groupingSets.empty() || !inner.orderBy.empty() ||
         !inner.ctes.empty() || inner.tables.size() != 1 || inner.projections.size() != 1)
@@ -2120,8 +2121,9 @@ class HepPlanner {
     if (source.kind == RelKind::Project && source.inputs.size() == 1)
       rightId = source.inputs.front();
     const auto &right = plan.nodes.at(rightId);
-    if (right.kind != RelKind::Scan || right.query != inner.id ||
-        properties(where.inputs[0]).mayHaveEffects || properties(rightId).mayHaveEffects)
+    const bool safeRight = right.kind == RelKind::Scan ? !properties(rightId).mayHaveEffects
+        : postgres && safeMembershipInputFilter(right);
+    if (right.query != inner.id || !safeRight || properties(where.inputs[0]).mayHaveEffects)
       return id;
     auto membership = where;
     membership.kind = anti ? RelKind::AntiJoin : RelKind::SemiJoin;
@@ -2146,6 +2148,50 @@ class HepPlanner {
     if (!pre->predicates.empty()) membership.inputs[0]=append(std::move(*pre));
     return append(std::move(membership));
   }
+  bool directProjection(const RelNode &project, const RelNode &input) {
+    if (project.kind != RelKind::Project || project.keys.size() != project.outputs.size()) return false;
+    for (std::size_t i = 0; i < project.keys.size(); ++i) {
+      c.stop();
+      const auto field = boundScalarColumn(plan, project.keys[i]);
+      if (!field || !same(*field, project.outputs[i]) || !containsOutput(input, *field)) return false;
+    }
+    return true;
+  }
+  bool safeMembershipInputFilter(const RelNode &filter) {
+    using compiler::ExprKind;
+    if (filter.kind != RelKind::Filter || filter.inputs.size() != 1 || filter.predicates.empty() ||
+        !postgresOperatorsUnshadowed(plan, filter.query)) return false;
+    const auto &input = plan.nodes.at(filter.inputs.front());
+    if (input.query != filter.query || !columns(input.outputs, filter.outputs)) return false;
+    if (input.kind != RelKind::Scan) {
+      if (input.kind != RelKind::Project || input.inputs.size() != 1) return false;
+      const auto &scan = plan.nodes.at(input.inputs.front());
+      if (scan.kind != RelKind::Scan || scan.query != filter.query || !directProjection(input, scan)) return false;
+    }
+    if (properties(filter.inputs.front()).mayHaveEffects) return false;
+    auto pending = filter.predicates;
+    std::size_t checked = 0;
+    while (!pending.empty()) {
+      c.stop();
+      const auto ref = pending.back();
+      pending.pop_back();
+      if (++checked > 64 || ref.query != filter.query) return false;
+      const auto &expression = modelExpression(plan, ref);
+      if (const auto fields = totalPredicateColumns(plan, ref)) {
+        if (std::any_of(fields->begin(), fields->end(), [&](const auto &field) { return !containsOutput(input, field); }))
+          return false;
+      } else if (const auto comparison = transitiveComparison(ref)) {
+        if (!containsOutput(input, comparison->column)) return false;
+      } else if (const auto field = boundScalarColumn(plan, ref)) {
+        if (postgresGroupingType(plan.program.types.get(expression.sqlType)) != "boolean" || !containsOutput(input, *field))
+          return false;
+      } else if ((expression.kind == ExprKind::Binary && (expression.value == "AND" || expression.value == "OR")) ||
+                 (expression.kind == ExprKind::Unary && expression.value == "NOT") || expression.kind == ExprKind::TruthTest) {
+        for (const auto operand : expression.operands) pending.push_back({ref.query, operand});
+      } else return false;
+    }
+    return true;
+  }
   std::optional<RelId> preservedOuterScan(const RelNode &join,compiler::QueryId owner,
                                           bool requireUnique) {
     using compiler::JoinKind;
@@ -2163,17 +2209,7 @@ class HepPlanner {
           source=&below;
           continue;
         }
-        if (source->kind!=RelKind::Project || source->keys.size()!=source->outputs.size()) break;
-        bool direct=true;
-        for (std::size_t i=0;i<source->keys.size();++i) {
-          c.stop();
-          const auto field=boundScalarColumn(plan,source->keys[i]);
-          if (!field || !same(*field,source->outputs[i]) || !containsOutput(below,*field)) {
-            direct=false;
-            break;
-          }
-        }
-        if (!direct) break;
+        if (!directProjection(*source, below)) break;
         source=&below;
       }
       return *source;

@@ -3777,6 +3777,11 @@ private slots:
         run("CREATE TABLE public.emit_members_left_owned(id integer NOT NULL,ref integer)");
         run("CREATE TABLE public.emit_members_right_owned(id integer)");
         run("CREATE TABLE public.emit_members_key_owned(id integer PRIMARY KEY)");
+        run("CREATE TABLE public.emit_members_wide_owned(id integer NOT NULL, k bigint, flag boolean)");
+        run("CREATE TABLE public.emit_members_narrow_owned(k smallint, flag boolean, active boolean)");
+        run("INSERT INTO public.emit_members_wide_owned VALUES "
+            "(1,-32768,TRUE),(2,40000,FALSE),(3,NULL,NULL),(4,2,TRUE),(4,2,TRUE),(5,9223372036854775807,FALSE)");
+        run("INSERT INTO public.emit_members_narrow_owned VALUES (2,TRUE,TRUE),(2,TRUE,TRUE),(NULL,NULL,TRUE),(3,FALSE,FALSE)");
         run("INSERT INTO public.emit_members_left_owned VALUES (1,2),(1,2),(3,9),(4,NULL)");
         run("INSERT INTO public.emit_members_right_owned VALUES (2),(2),(NULL)");
         run("INSERT INTO public.emit_members_key_owned VALUES (1),(2)");
@@ -3845,6 +3850,27 @@ private slots:
                 QCOMPARE(actual.columns,expected.columns);
                 QCOMPARE(actual.columnTypes,expected.columnTypes);
             }
+        }
+        const std::string mixed = "SELECT l.id FROM public.emit_members_wide_owned l WHERE ";
+        for (const auto &predicate : {
+                 "l.k IN (SELECT r.k FROM public.emit_members_narrow_owned r)",
+                 "l.k <> ALL (SELECT r.k FROM public.emit_members_narrow_owned r)",
+                 "l.k NOT IN (SELECT r.k FROM public.emit_members_narrow_owned r WHERE r.active AND r.k IS NOT NULL)",
+                 "l.k NOT IN (SELECT r.k FROM public.emit_members_narrow_owned r WHERE r.k > 0 AND r.active)",
+                 "l.flag IN (SELECT r.flag FROM public.emit_members_narrow_owned r WHERE r.active)",
+                 "l.flag NOT IN (SELECT r.flag FROM public.emit_members_narrow_owned r WHERE r.active AND r.flag IS NOT NULL)",
+                 "l.flag NOT IN (SELECT r.flag FROM public.emit_members_narrow_owned r WHERE r.active IS UNKNOWN)"}) {
+            const auto sql = mixed + predicate + " ORDER BY 1;";
+            const auto plan = planFor(sql);
+            QVERIFY(std::any_of(plan.rules.begin(), plan.rules.end(), [](const auto &rule) {
+                return rule.rule == "HepRewriteInSubquery";
+            }));
+            const auto emitted = opt::generatePlanSql(plan.logical, plan.heuristicRoot);
+            QVERIFY2(emitted.ok(), emitted.diagnostics.empty() ? sql.c_str() : emitted.diagnostics.front().message.c_str());
+            const auto expected = run(sql), actual = run(emitted.sql);
+            QCOMPARE(actual.rows, expected.rows);
+            QCOMPARE(actual.columns, expected.columns);
+            QCOMPARE(actual.columnTypes, expected.columnTypes);
         }
     }catch(const std::exception &e){QFAIL(e.what());}}
     void correlatedScalarQueriesUseCurrentRowsAndSqlTruth() {try {

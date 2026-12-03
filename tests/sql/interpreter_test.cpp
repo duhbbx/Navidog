@@ -1,4 +1,5 @@
 #include "navidog/sql/optimizer/interpreter.hpp"
+#include "navidog/sql/optimizer/optimizer.hpp"
 #include <algorithm>
 #include <iostream>
 #include <map>
@@ -57,7 +58,8 @@ public:
     offeredKeys=request.keySet?std::optional<RelationKeySet>(*request.keySet):std::nullopt;
     projection=request.columns;
     receivedPage|=request.page!=nullptr;
-    const auto found=sources.find(name);
+    auto found=sources.find(name + "." + request.table.name);
+    if (found==sources.end()) found=sources.find(name);
     return found==sources.end()?nullptr:std::make_unique<FixtureCursor>(found->second,request.columns);
   }
 };
@@ -79,6 +81,77 @@ void orderedFilterFallback() {
   check(result.ok() && !source.receivedPage && source.offered.size()==1 &&
         result.rows==std::vector<LocalRow>{{std::int64_t{1}}},
         "source that declines ordered predicates was truncated or skipped local sorting");
+}
+void postgresTypedMembershipSubqueries() {
+  constexpr auto pg = Dialect::PostgreSQL;
+  const auto type = [&](const std::string &name) {
+    return std::make_shared<const SqlType>(*catalogTypeFromText(pg, name));
+  };
+  const auto integer = type("integer"), smallint = type("smallint"), bigint = type("bigint"), boolean = type("boolean");
+  MemoryCatalog catalog;
+  catalog.tables = {
+      {"owned", "public", "left_members", {{"id", ValueType::Integer, integer}, {"wide", ValueType::Integer, bigint},
+          {"flag", ValueType::Boolean, boolean}}},
+      {"owned", "public", "right_members", {{"narrow", ValueType::Integer, smallint},
+          {"flag", ValueType::Boolean, boolean}, {"active", ValueType::Boolean, boolean}}}
+  };
+  NameResolutionContext names{"owned", "public", pg};
+  const auto number = [](std::int64_t value) { return LocalValue{value}; };
+  const LocalValue null;
+  FixtureProvider source;
+  source.sources["owned.left_members"] = {
+      {number(1), number(-32768), true}, {number(2), number(40000), false}, {number(3), null, null},
+      {number(4), number(2), true}, {number(4), number(2), true}, {number(5), number(INT64_MAX), false}
+  };
+  source.sources["owned.right_members"] = {
+      {number(2), true, true}, {number(2), true, true}, {null, null, true}, {number(3), false, false}
+  };
+  const auto execute = [&](const std::string &predicate, const std::vector<LocalRow> &expected) {
+    const auto query = compile(pg, "SELECT l.id FROM left_members l WHERE " + predicate + " ORDER BY l.id;", {}, &catalog, names);
+    check(query->ok(), "invalid typed PostgreSQL subquery fixture: " + predicate);
+    const auto plan = optimize(query->model);
+    check(plan.ok() && std::any_of(plan.rules.begin(), plan.rules.end(), [](const auto &rule) {
+      return rule.rule == "HepRewriteInSubquery";
+    }), "typed membership was not lowered to a semi/anti join: " + predicate);
+    const auto result = interpretWithRelations(query->model, source);
+    check(result.ok() && result.rows == expected,
+          "typed membership changed SQL NULL or duplicate semantics: " + predicate + " " + dumpInterpretation(result));
+  };
+  execute("l.wide IN (SELECT r.narrow FROM right_members r)", {{number(4)}, {number(4)}});
+  check(source.offeredKeys && source.offeredKeys->columns.front().width == 16 &&
+            source.offeredKeys->keys.size() == 2 && source.offeredKeys->keys[0][0] == -32768 &&
+            source.offeredKeys->keys[1][0] == 2, "out-of-range bigint keys were offered to a smallint source");
+  execute("l.wide <> ALL (SELECT r.narrow FROM right_members r)", {});
+  check(!source.offeredKeys, "NULL-aware anti join narrowed a source that could contain NULL keys");
+  execute("l.wide NOT IN (SELECT r.narrow FROM right_members r WHERE r.active AND r.narrow IS NOT NULL)",
+          {{number(1)}, {number(2)}, {number(5)}});
+  execute("l.wide NOT IN (SELECT r.narrow FROM right_members r WHERE r.narrow > 0 AND r.active)",
+          {{number(1)}, {number(2)}, {number(5)}});
+  execute("l.flag IN (SELECT r.flag FROM right_members r WHERE r.active)",
+          {{number(1)}, {number(4)}, {number(4)}});
+  execute("l.flag NOT IN (SELECT r.flag FROM right_members r WHERE r.active AND r.flag IS NOT NULL)",
+          {{number(2)}, {number(5)}});
+  execute("l.flag NOT IN (SELECT r.flag FROM right_members r WHERE r.active IS UNKNOWN)",
+          {{number(1)}, {number(2)}, {number(3)}, {number(4)}, {number(4)}, {number(5)}});
+  for (const auto &predicate : {
+      "l.wide IN (SELECT r.narrow FROM right_members r WHERE random() < 0.1)",
+      "l.wide IN (SELECT r.narrow FROM right_members r WHERE 10 / r.narrow > 0)"}) {
+    const auto checked = compile(pg, std::string("SELECT l.id FROM left_members l WHERE ") + predicate, {}, &catalog, names);
+    check(checked->ok(), "invalid unsafe membership fixture");
+    const auto plan = optimize(checked->model);
+    check(plan.ok() && std::none_of(plan.rules.begin(), plan.rules.end(), [](const auto &rule) {
+      return rule.rule == "HepRewriteInSubquery";
+    }), "volatile or potentially throwing predicate was moved during membership optimization");
+  }
+  names.postgresSearchPath = std::make_shared<const std::vector<PgSearchPathEntry>>(
+      std::vector<PgSearchPathEntry>{{"public"}, {"pg_catalog"}});
+  const auto shadowable = compile(pg, "SELECT l.id FROM left_members l WHERE l.wide IN (SELECT r.narrow FROM right_members r)",
+      {}, &catalog, names);
+  check(shadowable->ok(), "invalid operator shadowing fixture");
+  const auto plan = optimize(shadowable->model);
+  check(plan.ok() && std::none_of(plan.rules.begin(), plan.rules.end(), [](const auto &rule) {
+    return rule.rule == "HepRewriteInSubquery";
+  }), "an unfixed PostgreSQL comparison operator was assumed to be the native equality");
 }
 void dynamicPaginationIsNotDropped() {
   for (const auto *sql:{"SELECT 17 LIMIT 1+1;","SELECT 17 LIMIT NULL;","SELECT 17 OFFSET 1-1;"}) {
@@ -583,6 +656,7 @@ void federatedScans() {
 int main() {
   try {
     orderedFilterFallback();
+    postgresTypedMembershipSubqueries();
     dynamicPaginationIsNotDropped();
     postgresWindowNullTreatments();
     calciteUnpivotRows();
