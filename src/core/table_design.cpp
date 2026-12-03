@@ -253,8 +253,17 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
     statements<<tableObjectCreates(p,before,after)<<tablePropertySql(p,before,after);
     if(mysql(k)){
         QStringList combined,remaining;int anchor=-1;auto prefix="ALTER TABLE "+table+" ";auto suffix=" ON "+table;
-        for(const auto& statement:statements){QString clause;if(statement.startsWith(prefix) && !statement.mid(prefix.size()).startsWith("DROP FOREIGN KEY ") && !statement.mid(prefix.size()).startsWith("DROP CHECK ") && !statement.mid(prefix.size()).startsWith("ADD CONSTRAINT "))clause=statement.mid(prefix.size());else if(statement.startsWith("DROP INDEX ") && statement.endsWith(suffix))clause="DROP INDEX "+statement.mid(11,statement.size()-11-suffix.size());
-            else if(QRegularExpression("^CREATE (?:UNIQUE |FULLTEXT |SPATIAL )?INDEX ").match(statement).hasMatch() && statement.contains(" ON "+table+" ")){auto pos=statement.indexOf(" ON "+table+" ");clause="ADD "+statement.mid(7,pos-7)+statement.mid(pos+4+table.size());}
+        const QRegularExpression createIndex("^CREATE (?:UNIQUE |FULLTEXT |SPATIAL )?INDEX ");
+        for(const auto& statement:statements){
+            const bool indexCreate = createIndex.match(statement).hasMatch() && statement.contains(" ON "+table+" ");
+            const bool indexDrop = statement.startsWith("DROP INDEX ") && statement.endsWith(suffix);
+            // TiDB validates a multi-action ALTER against the pre-change schema.
+            if (k == K::TiDB && (indexCreate || indexDrop || statement.startsWith(prefix+"RENAME INDEX "))) {
+                remaining << statement;
+                continue;
+            }
+            QString clause;if(statement.startsWith(prefix) && !statement.mid(prefix.size()).startsWith("DROP FOREIGN KEY ") && !statement.mid(prefix.size()).startsWith("DROP CHECK ") && !statement.mid(prefix.size()).startsWith("ADD CONSTRAINT "))clause=statement.mid(prefix.size());else if(indexDrop)clause="DROP INDEX "+statement.mid(11,statement.size()-11-suffix.size());
+            else if(indexCreate){auto pos=statement.indexOf(" ON "+table+" ");clause="ADD "+statement.mid(7,pos-7)+statement.mid(pos+4+table.size());}
             if(clause.isEmpty())remaining<<statement;else{if(anchor<0)anchor=remaining.size();combined<<clause;}
         }
         if(!combined.isEmpty())remaining.insert(qMax(0,anchor),prefix+combined.join(",\n    "));return remaining;

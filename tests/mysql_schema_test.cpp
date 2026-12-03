@@ -1532,6 +1532,46 @@ private slots:
         QVERIFY(std::any_of(found->columns.begin(),found->columns.end(),[](const auto &c){return c.name=="id" && c.distinct.has_value();}));
         QCOMPARE(run("SELECT COUNT(*) FROM planner_stats_owned").rows[0][0].toInt(),5);run("DROP TABLE planner_stats_owned");
     }catch(const std::exception& e){QFAIL(e.what());}}
+    void plannerCatalogSkipsRestrictedIndexKeys() {try {
+        using namespace navidog;
+        auto db = connectDatabase(p_);
+        const auto token = cancellation();
+        const auto run = [&](const QString &sql) {
+            auto result = db->execute(sql, {}, token);
+            if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+            return result;
+        };
+        const bool maria = p_.driver == DatabaseKind::MariaDB;
+        const auto state = db->execute(
+            QString("SELECT %1 FROM information_schema.statistics LIMIT 0").arg(maria ? "ignored" : "is_visible"),
+            {}, token);
+        if (!state.error.isEmpty()) QSKIP("This native server has no index visibility support");
+        run("CREATE TABLE planner_key_probe (id INT PRIMARY KEY, visible_value INT, blocked_value INT, "
+            "prefix_value VARCHAR(32), mix_value INT, KEY ix_visible(visible_value), "
+            "KEY ix_blocked(blocked_value), KEY ix_prefix(prefix_value(4)), KEY ix_mix(mix_value,prefix_value(4)))");
+        run(QString("ALTER TABLE planner_key_probe ALTER INDEX ix_blocked %1").arg(maria ? "IGNORED" : "INVISIBLE"));
+        if (!maria) run("CREATE INDEX ix_expression ON planner_key_probe ((id+1), visible_value)");
+        run("INSERT INTO planner_key_probe VALUES (1,10,20,'title-a',1),(2,40,50,'title-b',2)");
+        run("ANALYZE TABLE planner_key_probe");
+        const auto stats = collectPlannerStatistics(*db, p_, {}, token);
+        const auto table = std::find_if(stats.tables.begin(), stats.tables.end(),
+                                      [](const auto &entry) { return entry.name == "planner_key_probe"; });
+        QVERIFY(table != stats.tables.end());
+        std::vector<std::string> indexes;
+        for (const auto &index : table->indexes) indexes.push_back(index.name);
+        std::sort(indexes.begin(), indexes.end());
+        QCOMPARE(indexes, (std::vector<std::string>{"PRIMARY", "ix_visible"}));
+        QVERIFY(std::none_of(table->columns.begin(), table->columns.end(),
+                           [](const auto &column) { return column.name == "blocked_value" || column.name == "prefix_value"; }));
+        run(QString("ALTER TABLE planner_key_probe ALTER INDEX ix_blocked %1").arg(maria ? "NOT IGNORED" : "VISIBLE"));
+        const auto restored = collectPlannerStatistics(*db, p_, {}, token);
+        const auto current = std::find_if(restored.tables.begin(), restored.tables.end(),
+                                        [](const auto &entry) { return entry.name == "planner_key_probe"; });
+        QVERIFY(current != restored.tables.end());
+        QVERIFY(std::any_of(current->indexes.begin(), current->indexes.end(),
+                           [](const auto &index) { return index.name == "ix_blocked"; }));
+        run("DROP TABLE planner_key_probe");
+    } catch (const std::exception &e) { QFAIL(e.what()); }}
     void typedLiteralCanonicalSqlMatchesServer() {try {
       using namespace navidog;using namespace navidog::sql::compiler;
       auto db=connectDatabase(p_);auto token=cancellation();

@@ -196,6 +196,14 @@ std::optional<int> signedIntegerBits(const compiler::SqlType &type) {
     return type.bits;
   return {};
 }
+std::optional<std::pair<int, int>> boundedPostgresNumeric(const compiler::SqlType &type) {
+  if (type.family == compiler::TypeFamily::Decimal && type.precision && type.scale &&
+      *type.precision >= 1 && *type.precision <= 1000 && *type.scale >= -1000 && *type.scale <= 1000 &&
+      !type.arrayDimensions && !type.sqliteAffinity && type.opaqueName.empty() && type.flavor.empty() &&
+      type.unsignedInteger != true)
+    return std::pair{*type.precision, *type.scale};
+  return {};
+}
 namespace {
 constexpr std::string_view arrayWhitespace=" \t\n\r\f\v";
 void skipArrayWhitespace(std::string_view &text) {
@@ -458,10 +466,19 @@ std::optional<ExtremumLookup> matchExtremumLookup(const LogicalPlan &plan, const
   if (name != "MIN" && name != "MAX") return {};
   const ExpressionRef argument{key.query, call.operands.front()};
   const auto &value = modelExpression(plan, argument);
+  const auto &inputType = plan.program.types.get(value.sqlType);
   if (!boundScalarColumn(plan, argument) || !value.binding || value.binding->table != *scan.table ||
       value.binding->column >= scan.outputs.size() ||
       scan.outputs[value.binding->column].name != table->columns[value.binding->column].name ||
-      !signedIntegerBits(plan.program.types.get(value.sqlType)) || !sameIntegerType(plan, key, argument)) return {};
+      table->columns[value.binding->column].postgresGenerated == PostgresGeneratedStorage::Virtual)
+    return {};
+  if (signedIntegerBits(inputType)) {
+    if (!sameIntegerType(plan, key, argument)) return {};
+  } else if (!boundedPostgresNumeric(inputType) ||
+             plan.program.types.get(call.sqlType) !=
+                 resolveAggregateType(Dialect::PostgreSQL, name, inputType).type) {
+    return {};
+  }
   return ExtremumLookup{scanId, argument, value.binding->column, name == "MAX"};
 }
 bool isUnionAll(const RelNode &rel) {
@@ -703,6 +720,11 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
         }
       }
     }
+    if (q.db2Read)
+      context.fail(q.db2Read->origin, "Db2 cursor and isolation clauses require the database optimizer");
+    if (q.db2WriteIsolation || q.context.db2SessionIsolation)
+      context.fail(q.db2WriteIsolation ? q.db2WriteIsolation->origin : q.origin,
+                   "Db2 write or session isolation requires the database optimizer");
     if (!q.rowLocks.empty())
       context.fail(q.rowLocks.front().origin, "locking reads must use the database optimizer");
     if (!q.distinctOn.empty())
@@ -856,7 +878,9 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
     for (const auto &e : q.expressions) {
       if (e.oracleListAgg) context.fail(e.origin, "Oracle LISTAGG must use the database optimizer");
       if (e.mysqlGroupConcat) context.fail(e.origin, "GROUP_CONCAT must use the database optimizer");
-      if (e.postgresAggregateOrder)
+      if (e.kind == compiler::ExprKind::Db2SpecialRegister)
+        context.fail(e.origin, "Db2 special registers must use the database's current session");
+      if (e.aggregateInputOrder)
         context.fail(e.origin, "aggregate ORDER BY must use the database optimizer");
       if (e.kind == compiler::ExprKind::NamedArgument || e.kind == compiler::ExprKind::OutputArgument)
         context.fail(e.origin, "named and output routine arguments must use the database optimizer");
@@ -866,6 +890,12 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
           e.value.size() + e.routineSchema.size() + e.operands.size() * sizeof(compiler::ExprId);
       for (const auto &name : e.name)
         bytes += sizeof(std::string) + name.size();
+      if (e.windowNullTreatment && (e.kind != compiler::ExprKind::Window || !e.window ||
+           e.operands.empty() || compiler::windowNullTreatmentName(e.windowNullTreatment->mode).empty()))
+        context.fail(e.origin, "invalid window NULL treatment in optimizer input");
+      if (e.windowValuePosition && (e.kind != compiler::ExprKind::Window || !e.window ||
+           e.operands.empty() || compiler::windowValuePositionName(e.windowValuePosition->direction).empty()))
+        context.fail(e.origin, "invalid NTH_VALUE position in optimizer input");
       if(e.window) {
         const auto &window=*e.window;
         if(window.ordering.size()>4096 || window.partitions>4096 ||

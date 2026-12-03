@@ -223,8 +223,13 @@ class PlanRenderer {
           continue;
         if (name=="COUNT" && e.distinct && argument.kind==ExprKind::Row && argument.value=="ROW")
           break;
-        if (!signedIntegerBits(plan.program.types.get(argument.sqlType)))
-          fail(argument.origin,"relational SQL aggregate argument needs a verified signed integer type");
+        const auto &type = plan.program.types.get(argument.sqlType);
+        const bool nativeDecimal = (name == "SUM" || name == "MIN" || name == "MAX") &&
+            type.family == TypeFamily::Decimal && !type.arrayDimensions && !type.sqliteAffinity &&
+            type.opaqueName.empty() && type.flavor.empty();
+        const bool boundedDecimal = (name == "AVG" || name == "COUNT") && boundedPostgresNumeric(type);
+        if (!signedIntegerBits(type) && !nativeDecimal && !boundedDecimal)
+          fail(argument.origin,"relational SQL aggregate argument needs a verified integer or supported exact numeric type");
         break;
       }
       case ExprKind::AggregateFilter:
@@ -419,6 +424,8 @@ class PlanRenderer {
       const auto &ref=n.outputs[i];
       if (ref.query!=q.id || ref.table!=*n.table || ref.name!=table->columns[i].name)
         fail(n.origin,"relational SQL scan column identity changed",DiagnosticCode::InvalidQueryShape);
+      if (table->columns[i].postgresGenerated == PostgresGeneratedStorage::Virtual)
+        fail(n.origin,"virtual generated columns require native evaluation order");
       identifier(alias);
       write(".");
       identifier(ref.name);
@@ -1009,6 +1016,27 @@ class PlanRenderer {
       write(n.setKind==SetKind::Except && arm?") = 0":") > 0");
     }
   }
+  bool exactNumericUnionState(RelId id, std::size_t ordinal) {
+    const auto &input = node(id);
+    if ((input.kind != RelKind::Project && input.kind != RelKind::Calc) ||
+        input.keys.size() != input.outputs.size() || ordinal >= input.keys.size())
+      return false;
+    const auto ref = input.keys[ordinal];
+    const auto &expression = modelExpression(plan, ref);
+    const auto &call = expression.kind == ExprKind::AggregateFilter && expression.operands.size() == 2
+        ? modelExpression(plan, {ref.query, expression.operands.front()}) : expression;
+    if (call.kind != ExprKind::Call || call.operands.size() != 1 || call.distinct || call.window)
+      return false;
+    const auto native = builtinOperator(Dialect::PostgreSQL, call.name, call.nameQuoted, 1);
+    const auto &value = modelExpression(plan, {ref.query, call.operands.front()});
+    const auto &type = plan.program.types.get(value.sqlType);
+    if (!native) return false;
+    const auto name = native->name;
+    const bool acceptedInput = name == "SUM" ? signedIntegerBits(type) == 64 || boundedPostgresNumeric(type).has_value()
+        : (name == "MIN" || name == "MAX") && boundedPostgresNumeric(type).has_value();
+    return acceptedInput && plan.program.types.get(call.sqlType) ==
+        resolveAggregateType(Dialect::PostgreSQL, name, type).type;
+  }
   void setOperation(const RelNode &n,const ModelStatement &query,const Demand &needed,
                     bool visible,std::size_t depth) {
     if (!query.setOperation && !query.groupingSets.empty()) {
@@ -1018,15 +1046,22 @@ class PlanRenderer {
     if (n.inputs.size()<2 || n.inputs.size()>64)
       fail(n.origin,"relational SQL set operation needs bounded explicit arms");
     std::vector<int> widths(n.outputs.size());
+    std::vector<bool> exactNumeric(n.outputs.size());
+    const bool allowExactNumeric = n.setKind == SetKind::Union && !n.distinct && n.setAlgorithm == SetAlgorithm::Native;
     for (std::size_t arm=0;arm<n.inputs.size();++arm) {
       const auto child=n.inputs[arm];
       if (n.outputs.size()!=node(child).outputs.size())
         fail(n.origin,"relational SQL set operation changed the column count",DiagnosticCode::InvalidQueryShape);
       for (std::size_t i=0;i<n.outputs.size();++i) {
         const auto width=integerWidth(child,i);
-        if (!width || (n.setAlgorithm!=SetAlgorithm::Native && arm && *width!=widths[i]))
-          fail(n.origin,"relational SQL set inputs require independently typed signed integer columns");
-        if (!arm) widths[i]=*width;
+        const bool exact = !width && allowExactNumeric && exactNumericUnionState(child, i);
+        if ((!width && !exact) || (arm && exact != exactNumeric[i]) ||
+            (n.setAlgorithm != SetAlgorithm::Native && arm && width != widths[i]))
+          fail(n.origin,"relational SQL set inputs require independently typed integers or exact UNION ALL states");
+        if (!arm) {
+          widths[i] = width.value_or(0);
+          exactNumeric[i] = exact;
+        }
       }
     }
     if (n.setAlgorithm!=SetAlgorithm::Native) {
@@ -1623,5 +1658,28 @@ GeneratedSql generatePlanSql(const LogicalPlan &plan,RelId root,GenerationOption
   } catch (const std::exception &error) {
     return {{},{{DiagnosticCode::InvalidQueryShape,{},error.what()}}};
   }
+}
+GeneratedSql generatePlanSql(const OptimizationResult &result, GenerationOptions options) {
+  if (!result.diagnostics.empty()) return {{}, result.diagnostics};
+  if (!result.best.root)
+    return {{}, {{DiagnosticCode::InvalidQueryShape, {}, "optimization has no selected plan"}}};
+  const auto &plan = result.logical;
+  const auto fallback = result.heuristicRoot ? result.heuristicRoot : plan.root;
+  if (result.best.root && result.best.root < result.best.nodes.size()) {
+    const auto selected = result.best.nodes[result.best.root].logical;
+    if (selected && selected != fallback && selected != plan.root &&
+        selected < plan.nodes.size() && fallback < plan.nodes.size()) {
+      const auto &output = plan.nodes[selected].outputs;
+      const auto &expected = plan.nodes[fallback].outputs;
+      if (output.size() == expected.size() &&
+          std::equal(output.begin(), output.end(), expected.begin(), [](const auto &a, const auto &b) {
+            return a.query == b.query && a.table == b.table && a.name == b.name;
+          })) {
+        auto sql = generatePlanSql(plan, selected, options);
+        if (sql.ok() || sql.diagnostics.front().code == DiagnosticCode::Stopped) return sql;
+      }
+    }
+  }
+  return generatePlanSql(plan, fallback, std::move(options));
 }
 } // namespace navidog::sql::optimizer

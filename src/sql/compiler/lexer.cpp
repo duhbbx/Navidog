@@ -84,6 +84,13 @@ public:
         tidbFeatureComment();
         continue;
       }
+      constexpr std::string_view tiDbHiddenIndex = "/*!80000 INVISIBLE */";
+      if (!opaqueComments && c.dialect == Dialect::TiDB &&
+          s.compare(i, tiDbHiddenIndex.size(), tiDbHiddenIndex) == 0) {
+        i += tiDbHiddenIndex.size();
+        emit(TokenKind::Word, start, "INVISIBLE");
+        continue;
+      }
       if (s.compare(i, 2, "/*") == 0) {
         if (!opaqueComments && i + 2 < s.size() &&
             (s[i + 2] == '!' || s[i + 2] == '+' ||
@@ -221,7 +228,7 @@ public:
         else emit(TokenKind::Variable, start);
         continue;
       }
-      if ((s[i] == ':' && (oracle || sqlite) && i + 1 < s.size() &&
+      if ((s[i] == ':' && (oracle || sqlite || c.dialect == Dialect::Db2) && i + 1 < s.size() &&
            s[i + 1] != ':' && s[i + 1] != '=') ||
           (s[i] == '@' && (mssql || sqlite)) || (s[i] == '$' && sqlite)) {
         ++i;
@@ -443,6 +450,7 @@ private:
         (tag == "auto_rand" && word == "AUTO_RANDOM") ||
         (tag == "clustered_index" && clustering) ||
         (tag == "placement" && word == "PLACEMENT") ||
+        (tag == "ttl" && (word == "TTL" || word == "TTL_ENABLE" || word == "TTL_JOB_INTERVAL")) ||
         (tag.empty() && (word == "SHARD_ROW_ID_BITS" || word == "PRE_SPLIT_REGIONS" ||
                          word == "AUTO_RANDOM_BASE" || word == "PLACEMENT" ||
                          word == "AUTO_RANDOM" || clustering));

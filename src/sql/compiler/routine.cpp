@@ -1,5 +1,6 @@
 #include "bounded_output.hpp"
 #include "conversion_internal.hpp"
+#include "navidog/sql/compiler/dialect_features.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include "parser.hpp"
 #include "sql_literal.hpp"
@@ -2704,7 +2705,7 @@ class RoutineParser {
       need(")");
   }
   bool atCompletionSite() const {
-    return mysql(lexed.dialect) && completionSite && token().range.begin == completionSite->offset;
+    return completionSite && token().range.begin == completionSite->offset;
   }
   void completionKeywords(std::initializer_list<const char *> words) {
     if (atCompletionSite()) completionSite->keywords.assign(words.begin(), words.end());
@@ -3003,7 +3004,7 @@ class RoutineParser {
   }
   void attributes() {
     while (token().kind != TokenKind::End) {
-      if (atCompletionSite()) {
+      if (mysql(lexed.dialect) && atCompletionSite()) {
         completionKeywords({"COMMENT", "LANGUAGE SQL", "DETERMINISTIC", "NOT DETERMINISTIC",
                         "SQL SECURITY", "CONTAINS SQL", "NO SQL", "READS SQL DATA",
                         "MODIFIES SQL DATA", "BEGIN"});
@@ -3208,6 +3209,17 @@ class RoutineParser {
     return schedule;
   }
 
+  void routineIfNotExists() {
+    const auto start = take().range.begin;
+    completionKeywords({"NOT EXISTS"});
+    need("NOT");
+    completionKeywords({"EXISTS"});
+    const auto end = token().range.end;
+    need("EXISTS");
+    out.ast.ifNotExists = true;
+    out.ast.ifNotExistsOrigin = SourceRange{start, end};
+  }
+
   void mysqlEventDefinition(bool currentRole) {
     auto &event = out.ast.mysqlEvent.emplace();
     event.currentRole = currentRole;
@@ -3217,11 +3229,7 @@ class RoutineParser {
       fail("MySQL CREATE EVENT does not support OR REPLACE", DiagnosticCode::UnsupportedSyntax);
     if (!alter && !replace) {
       completionKeywords({"IF NOT EXISTS"});
-      if (eat("IF")) {
-        need("NOT");
-        need("EXISTS");
-        out.ast.ifNotExists = true;
-      }
+      if (is("IF")) routineIfNotExists();
     }
     out.ast.name = qualified();
     if (out.ast.name.size() > 2)
@@ -3390,16 +3398,20 @@ public:
         out.ast.function = true;
       else if (!(lexed.dialect == Dialect::SQLServer && eat("PROC")))
         need("PROCEDURE");
-      if (lexed.dialect == Dialect::MySQL || lexed.dialect == Dialect::MariaDB) {
-        completionKeywords({"IF NOT EXISTS"});
-        if (eat("IF")) {
+      if (lexed.dialect == Dialect::MySQL || lexed.dialect == Dialect::MariaDB ||
+          lexed.dialect == Dialect::Oracle) {
+        const auto status = lexed.dialect == Dialect::Oracle ?
+            featureStatus(lexed.dialect, lexed.options, SqlFeature::OracleExistenceGuard) : FeatureStatus::Available;
+        if (out.ast.action == RoutineDefinitionAction::Create && status == FeatureStatus::Available)
+          completionKeywords({"IF NOT EXISTS"});
+        if (is("IF")) {
+          if (status == FeatureStatus::RequiresNewerVersion)
+            fail("routine IF NOT EXISTS requires Oracle 19.28 or 23 and later", DiagnosticCode::UnsupportedVersion);
+          if (status == FeatureStatus::Unavailable)
+            fail("routine IF NOT EXISTS is unavailable in this dialect profile", DiagnosticCode::UnsupportedSyntax);
           if (out.ast.action != RoutineDefinitionAction::Create)
-            fail("routine IF NOT EXISTS requires plain CREATE");
-          completionKeywords({"NOT EXISTS"});
-          need("NOT");
-          completionKeywords({"EXISTS"});
-          need("EXISTS");
-          out.ast.ifNotExists = true;
+            fail("routine IF NOT EXISTS requires plain CREATE", DiagnosticCode::InvalidQueryShape);
+          routineIfNotExists();
         }
       }
       out.ast.name = qualified();
@@ -5199,6 +5211,8 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     out << '}';
   }
   if (c.ast.ifNotExists) out << ",\"ifNotExists\":true";
+  if (c.ast.ifNotExistsOrigin)
+    out << ",\"ifNotExistsRange\":[" << c.ast.ifNotExistsOrigin->begin << ',' << c.ast.ifNotExistsOrigin->end << ']';
   if (c.ast.comment) {
     out << ",\"comment\":";
     quoted(*c.ast.comment);

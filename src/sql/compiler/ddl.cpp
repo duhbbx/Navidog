@@ -1,5 +1,7 @@
 #include "parser.hpp"
+#include "navidog/sql/compiler/dialect_features.hpp"
 #include "sqlserver_syntax.hpp"
+#include "tidb_index.hpp"
 #include <algorithm>
 #include <charconv>
 #include <unordered_set>
@@ -47,22 +49,41 @@ ObjectKind Parser::objectKind() {
     return ObjectKind::Sequence;
   fail("unsupported DDL object kind", DiagnosticCode::UnsupportedSyntax);
 }
+void Parser::requireOracleExistenceGuard(ObjectKind object) {
+  const auto status = featureStatus(context_.dialect, context_.options, SqlFeature::OracleExistenceGuard);
+  if (status == FeatureStatus::Unavailable || !oracleExistenceGuardObject(object))
+    fail("existence guards are unavailable for this object in this Oracle compatibility profile",
+         DiagnosticCode::UnsupportedSyntax);
+  if (status == FeatureStatus::RequiresNewerVersion)
+    fail("Oracle existence guards require Oracle 19.28 or 23 and later", DiagnosticCode::UnsupportedVersion);
+}
 void Parser::ifNotExists(DdlSyntax &d) {
-  if (!eat("IF"))
+  const bool oracleGuard = ddlGrammar().oracle && !d.orReplace && oracleExistenceGuardObject(d.object) &&
+      featureStatus(context_.dialect, context_.options, SqlFeature::OracleExistenceGuard) == FeatureStatus::Available;
+  if (oracleGuard && completionNameAhead()) nameCompletionProbe_->keywords = {"IF NOT EXISTS"};
+  if (!at("IF"))
     return;
-  if (ddlGrammar().oracle || ddlGrammar().sqlserver)
+  if (ddlGrammar().oracle) requireOracleExistenceGuard(d.object);
+  if (ddlGrammar().sqlserver)
     fail("IF NOT EXISTS is unavailable in this DDL grammar baseline",
          DiagnosticCode::UnsupportedSyntax);
+  if (d.orReplace) fail("OR REPLACE cannot be combined with IF NOT EXISTS");
+  take();
+  if (oracleGuard && completionNameAhead()) nameCompletionProbe_->keywords = {"NOT EXISTS"};
   expect("NOT");
+  if (oracleGuard && completionNameAhead()) nameCompletionProbe_->keywords = {"EXISTS"};
   expect("EXISTS");
   d.ifNotExists = true;
 }
 void Parser::ifExists(DdlSyntax &d) {
-  if (!eat("IF"))
+  const bool oracleGuard = ddlGrammar().oracle && oracleExistenceGuardObject(d.object) &&
+      featureStatus(context_.dialect, context_.options, SqlFeature::OracleExistenceGuard) == FeatureStatus::Available;
+  if (oracleGuard && completionNameAhead()) nameCompletionProbe_->keywords = {"IF EXISTS"};
+  if (!at("IF"))
     return;
-  if (ddlGrammar().oracle)
-    fail("IF EXISTS is unavailable in the Oracle 19c baseline",
-         DiagnosticCode::UnsupportedSyntax);
+  if (ddlGrammar().oracle) requireOracleExistenceGuard(d.object);
+  take();
+  if (oracleGuard && completionNameAhead()) nameCompletionProbe_->keywords = {"EXISTS"};
   expect("EXISTS");
   d.ifExists = true;
 }
@@ -164,48 +185,225 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
   type.origin.end = previous().range.end;
   return type;
 }
-BasicTableIndex<NamePart> Parser::tableIndex() {
+std::optional<BasicMySqlSpecialIndex<NamePart>> Parser::mysqlSpecialIndex() {
+  if (!at("FULLTEXT") && !at("SPATIAL")) return {};
+  if (!hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::MySqlSpecialIndex))
+    fail("FULLTEXT or SPATIAL index syntax requires a verified MySQL-family profile", DiagnosticCode::UnsupportedSyntax);
+  const auto kind = at("FULLTEXT") ? MySqlIndexKind::FullText : MySqlIndexKind::Spatial;
+  return BasicMySqlSpecialIndex<NamePart>{kind, {}, take().range};
+}
+void Parser::mysqlSpecialIndexOptions(BasicMySqlSpecialIndex<NamePart> &index) {
+  if (!at("WITH")) return;
+  if (index.kind != MySqlIndexKind::FullText)
+    fail("WITH PARSER requires a FULLTEXT index", DiagnosticCode::InvalidQueryShape);
+  take();
+  expect("PARSER");
+  index.parser = namePart();
+}
+IndexElement Parser::mysqlIndexKey(const DdlSyntax &owner, bool special, bool alter) {
+  IndexElement key;
+  if (at("(")) {
+    const auto status = featureStatus(context_.dialect, context_.options, SqlFeature::MySqlExpressionIndex);
+    if (special || status != FeatureStatus::Available)
+      fail(status == FeatureStatus::RequiresNewerVersion
+               ? "functional index keys require MySQL 8.0.13 or later"
+               : "expression keys are unavailable for this index type or dialect",
+           status == FeatureStatus::RequiresNewerVersion ? DiagnosticCode::UnsupportedVersion
+                                                         : DiagnosticCode::UnsupportedSyntax);
+    take();
+    struct RestoreOwner {
+      const DdlSyntax *&slot;
+      const DdlSyntax *previous;
+      ~RestoreOwner() { slot = previous; }
+    } restore{mysqlExpressionIndex_, mysqlExpressionIndex_};
+    mysqlExpressionIndex_ = &owner;
+    key.expression = expression();
+    requireScalar(key.expression);
+    expect(")");
+    key.mysqlExpressionKey = true;
+  } else {
+    if (alter && !special && completionNameAhead()) {
+      noteTableColumn(owner.name);
+      nameCompletionProbe_->kind = NameCompletionKind::MySqlIndexColumn;
+    }
+    const auto column = namePart();
+    key.expression = node({ExprKind::Name, column.range, "", {column}, {}});
+    if (eat("(")) {
+      const auto location = current().range;
+      const auto length = ddlUnsignedInteger();
+      if (!length || length > UINT32_MAX) {
+        context_.report(DiagnosticCode::InvalidQueryShape, location, "index prefix length requires a positive integer");
+        throw ParseFailure{};
+      }
+      key.prefixLength = node({ExprKind::Number, location, std::to_string(length), {}, {}});
+      expect(")");
+    }
+  }
+  if (context_.dialect == Dialect::MySQL && special && (at("ASC") || at("DESC")))
+    fail("FULLTEXT and SPATIAL index keys cannot specify ordering", DiagnosticCode::InvalidQueryShape);
+  key.descending = eat("DESC");
+  if (!key.descending) eat("ASC");
+  return key;
+}
+std::optional<MySqlIndexVisibility> Parser::mysqlIndexVisibility(bool required, bool suggest) {
+  const bool maria = context_.dialect == Dialect::MariaDB;
+  const auto status = featureStatus(context_.dialect, context_.options, SqlFeature::MySqlIndexVisibility);
+  if (suggest && status == FeatureStatus::Available && completionNameAhead())
+    nameCompletionProbe_->keywords = maria ? std::vector<std::string>{"IGNORED", "NOT IGNORED"}
+                                           : std::vector<std::string>{"VISIBLE", "INVISIBLE"};
+  const bool written = at("VISIBLE") || at("INVISIBLE") || at("IGNORED") ||
+      (at("NOT") && (required || at("IGNORED", 1)));
+  if (!written && !required) return {};
+  if (status != FeatureStatus::Available)
+    fail(maria ? "ignored indexes require MariaDB 10.6 or later" :
+                 "index visibility requires MySQL 8.0 or a supporting compatibility profile",
+         status == FeatureStatus::RequiresNewerVersion ? DiagnosticCode::UnsupportedVersion
+                                                       : DiagnosticCode::UnsupportedSyntax);
+  const auto start = current().range.begin;
+  bool visible;
+  if (maria) {
+    visible = eat("NOT");
+    if (visible && completionNameAhead()) nameCompletionProbe_->keywords = {"IGNORED"};
+    expect("IGNORED");
+  } else {
+    visible = eat("VISIBLE");
+    if (!visible) expect("INVISIBLE");
+  }
+  return MySqlIndexVisibility{visible, {start, previous().range.end}};
+}
+ExprId Parser::tiDbIndexPredicate(const DdlSyntax &owner) {
+  const auto status = featureStatus(context_.dialect, context_.options, SqlFeature::TiDbPartialIndex);
+  if (status != FeatureStatus::Available)
+    fail("partial indexes require TiDB 8.5.7 or later",
+         status == FeatureStatus::RequiresNewerVersion ? DiagnosticCode::UnsupportedVersion
+                                                       : DiagnosticCode::UnsupportedSyntax);
+  take();
+  const auto begin = current().range.begin;
+  const auto operand = [&](bool offerColumn) {
+    if (at("(")) fail("TiDB partial index predicates require unparenthesized operands");
+    struct Restore {
+      const DdlSyntax *&slot;
+      const DdlSyntax *previous;
+      ~Restore() { slot = previous; }
+    } restore{tiDbPartialIndex_, tiDbPartialIndex_};
+    tiDbPartialIndex_ = offerColumn ? &owner : nullptr;
+    return primary();
+  };
+  const auto offer = [&](std::vector<std::string> choices) {
+    if (completionNameAhead()) {
+      nameCompletionProbe_->keywords = std::move(choices);
+      nameCompletionProbe_->keywordPunctuation = true;
+    }
+  };
+  const auto first = operand(true);
+  const bool isColumn = context_.ast.expression(first).kind == ExprKind::Name;
+  Expr value;
+  if (isColumn)
+    offer({"=", "<>", "<", "<=", ">", ">=", "IS NULL", "IS NOT NULL"});
+  if (eat("IS")) {
+    offer({"NULL", "NOT NULL"});
+    const bool negated = eat("NOT");
+    if (negated) offer({"NULL"});
+    expect("NULL");
+    value = {ExprKind::IsNull, {begin, previous().range.end}, negated ? "IS NOT NULL" : "IS NULL", {}, {first}};
+  } else {
+    if (current().kind != TokenKind::Symbol || !tiDbIndexComparison(current().value))
+      fail("TiDB partial indexes require a comparison or IS [NOT] NULL");
+    const auto comparison = take().value;
+    const auto second = operand(!isColumn);
+    value = {ExprKind::Binary, {begin, previous().range.end}, comparison, {}, {first, second}};
+  }
+  const auto predicate = node(std::move(value));
+  if (!tiDbIndexPredicateParts(predicate, [&](ExprId id) -> const Expr & { return context_.ast.expression(id); }))
+    fail("TiDB partial indexes compare one table column with a non-NULL literal", DiagnosticCode::InvalidQueryShape);
+  if (at("AND") || at("OR") || at("IN") || at("BETWEEN"))
+    fail("TiDB 8.5.7 supports a single comparison or NULL test as an index predicate", DiagnosticCode::UnsupportedSyntax);
+  return predicate;
+}
+void Parser::tableIndexMethod(BasicTableIndex<NamePart> &index) {
+  if (index.mysqlSpecialIndex)
+    fail("USING is unavailable on FULLTEXT and SPATIAL indexes", DiagnosticCode::UnsupportedSyntax);
+  if (index.method != TableIndexMethod::Default && context_.dialect != Dialect::TiDB)
+    fail("duplicate index method", DiagnosticCode::InvalidQueryShape);
+  if (completionNameAhead()) nameCompletionProbe_->keywords = {"BTREE", "HASH"};
+  if (eat("BTREE")) index.method = TableIndexMethod::Btree;
+  else {
+    expect("HASH");
+    index.method = TableIndexMethod::Hash;
+  }
+}
+void Parser::tiDbIndexOptions(const DdlSyntax &owner, BasicTableIndex<NamePart> &index) {
+  while (true) {
+    if (eat("USING")) {
+      tableIndexMethod(index);
+    } else if (eat("COMMENT")) {
+      if (current().kind != TokenKind::String) fail("index COMMENT requires a string literal");
+      index.comment = take().value;
+    } else if (at("WHERE")) {
+      if (index.predicate) fail("duplicate partial index predicate", DiagnosticCode::InvalidQueryShape);
+      index.predicate = tiDbIndexPredicate(owner);
+    } else {
+      const auto visibility = mysqlIndexVisibility(false, !index.visibility);
+      if (!visibility) break;
+      index.visibility = visibility;
+    }
+  }
+  if (completionNameAhead()) {
+    auto &choices = nameCompletionProbe_->keywords;
+    if (index.method == TableIndexMethod::Default) choices.emplace_back("USING");
+    if (!index.comment) choices.emplace_back("COMMENT");
+    if (!index.predicate &&
+        featureStatus(context_.dialect, context_.options, SqlFeature::TiDbPartialIndex) == FeatureStatus::Available)
+      choices.emplace_back("WHERE");
+  }
+}
+BasicTableIndex<NamePart> Parser::tableIndex(const DdlSyntax &owner, bool *ifNotExists) {
   syntaxNode();
   BasicTableIndex<NamePart> index;
   index.origin.begin=current().range.begin;
   index.unique=eat("UNIQUE");
-  if (!eat("KEY")) expect("INDEX");
-  if (!at("USING") && nameToken()) index.name=namePart();
-  const auto readMethod=[&] {
-    if (index.method!=TableIndexMethod::Default)
-      fail("duplicate index method",DiagnosticCode::InvalidQueryShape);
-    if (eat("BTREE")) index.method=TableIndexMethod::Btree;
-    else {
-      expect("HASH");
-      index.method=TableIndexMethod::Hash;
+  if (!index.unique) index.mysqlSpecialIndex = mysqlSpecialIndex();
+  if (!eat("KEY")) {
+    if (index.mysqlSpecialIndex) eat("INDEX");
+    else expect("INDEX");
+  }
+  if (ifNotExists) {
+    const auto offer = [&](const char *word) {
+      if (completionNameAhead()) nameCompletionProbe_->keywords = {word};
+    };
+    const bool guard = mysqlAlterIndexGuard(context_.dialect, AlterKind::AddIndex, index.unique);
+    if (guard) offer("IF NOT EXISTS");
+    if (at("IF")) {
+      if (!guard) fail("ADD INDEX IF NOT EXISTS is unavailable for this dialect and index kind",
+                       DiagnosticCode::UnsupportedSyntax);
+      take();
+      offer("NOT EXISTS");
+      expect("NOT");
+      offer("EXISTS");
+      expect("EXISTS");
+      *ifNotExists = true;
     }
-  };
-  if (eat("USING")) readMethod();
+  }
+  if (!at("USING") && nameToken()) index.name=namePart();
+  if (eat("USING")) tableIndexMethod(index);
   expect("(");
   do {
     if (index.keys.size()>=context_.options.limits.columnsPerQuery)
       fail("table index key count exceeds the column limit",DiagnosticCode::ResourceLimit);
-    if (at("("))
-      fail("inline functional indexes require expression-key support",DiagnosticCode::UnsupportedSyntax);
-    IndexElement key;
-    const auto column=namePart();
-    key.expression=node({ExprKind::Name,column.range,"",{column},{}});
-    if (eat("(")) {
-      const auto location=current().range;
-      const auto length=ddlUnsignedInteger();
-      if (!length || length>UINT32_MAX) {
-        context_.report(DiagnosticCode::InvalidQueryShape,location,"index prefix length requires a positive integer");
-        throw ParseFailure{};
-      }
-      key.prefixLength=node({ExprKind::Number,location,std::to_string(length),{},{}});
-      expect(")");
-    }
-    key.descending=eat("DESC");
-    if (!key.descending) eat("ASC");
-    index.keys.push_back(key);
+    index.keys.push_back(mysqlIndexKey(owner, index.mysqlSpecialIndex.has_value(), ifNotExists != nullptr));
   } while (eat(","));
   expect(")");
-  if (eat("USING")) readMethod();
+  if (context_.dialect == Dialect::TiDB) tiDbIndexOptions(owner, index);
+  else {
+    if (eat("USING")) tableIndexMethod(index);
+    if (index.mysqlSpecialIndex) mysqlSpecialIndexOptions(*index.mysqlSpecialIndex);
+    index.visibility = mysqlIndexVisibility(false, !index.mysqlSpecialIndex);
+  }
+  if (ifNotExists && context_.dialect == Dialect::OceanBase && index.visibility && !index.visibility->visible) {
+    context_.report(DiagnosticCode::UnsupportedSyntax, index.visibility->origin,
+                    "OceanBase ADD INDEX ignores INVISIBLE; set it with ALTER INDEX after creation");
+    throw ParseFailure{};
+  }
   index.origin.end=previous().range.end;
   return index;
 }
@@ -413,32 +611,61 @@ Parser::columnSpec(bool allowMissingType) {
       col.identity = IdentityKind::Identity;
       identityOptions();
     } else if (at("GENERATED") || (ddlGrammar().mysql && at("AS"))) {
+      if (col.generated || col.identity != IdentityKind::None)
+        fail("duplicate generated column or identity clause");
+      const bool postgres = ddlGrammar().postgres;
+      const auto virtualStatus = featureStatus(context_.dialect, context_.options, SqlFeature::PostgresVirtualGenerated);
+      const auto storedStatus = featureStatus(context_.dialect, context_.options, SqlFeature::PostgresStoredGenerated);
+      const auto offer = [&](std::initializer_list<const char *> words) {
+        if (postgres && completionNameAhead()) {
+          nameCompletionProbe_->keywords.assign(words.begin(), words.end());
+          nameCompletionProbe_->keywordPunctuation = true;
+        }
+      };
       bool generated = eat("GENERATED");
       IdentityKind mode = IdentityKind::GeneratedAlways;
       if (generated) {
+        offer({"ALWAYS", "BY DEFAULT"});
         if (eat("BY")) {
+          offer({"DEFAULT"});
           expect("DEFAULT");
           mode = IdentityKind::GeneratedByDefault;
         } else
           expect("ALWAYS");
       }
+      offer({"AS"});
       expect("AS");
+      if (postgres && mode == IdentityKind::GeneratedAlways && storedStatus != FeatureStatus::RequiresNewerVersion)
+        offer({"IDENTITY", "("});
+      else
+        offer({"IDENTITY"});
       if (eat("IDENTITY")) {
         if (!ddlGrammar().postgres && !ddlGrammar().oracle && !ddlGrammar().h2)
           fail("generated identity is unavailable in this dialect");
         col.identity = mode;
         identityOptions();
       } else {
+        if (postgres && mode != IdentityKind::GeneratedAlways)
+          fail("PostgreSQL generated expressions require GENERATED ALWAYS");
+        if (storedStatus == FeatureStatus::RequiresNewerVersion)
+          fail("PostgreSQL generated columns require server version 12 or later", DiagnosticCode::UnsupportedVersion);
         expect("(");
         col.generated = expression();
         requireScalar(col.generated);
         expect(")");
+        if (virtualStatus == FeatureStatus::Available)
+          offer({"STORED", "VIRTUAL"});
+        else
+          offer({"STORED"});
         if (eat("STORED"))
           col.stored = true;
-        else if (eat("VIRTUAL"))
+        else if (at("VIRTUAL")) {
+          if (postgres && virtualStatus != FeatureStatus::Available)
+            fail("VIRTUAL generated columns require native PostgreSQL 18 or later", DiagnosticCode::UnsupportedVersion);
+          take();
           col.stored = false;
-        else if (ddlGrammar().postgres)
-          fail("PostgreSQL generated columns require STORED in the baseline");
+        } else if (postgres && virtualStatus != FeatureStatus::Available)
+          fail("this PostgreSQL version requires STORED for a generated expression", DiagnosticCode::UnsupportedVersion);
       }
     } else if (eat("COLLATE"))
       col.collation = collationPrecedence() >= 0 ? collationName() : qualifiedName();
@@ -456,6 +683,8 @@ Parser::columnSpec(bool allowMissingType) {
   }
   if (col.defaultValue && col.generated)
     fail("generated column cannot also have DEFAULT");
+  if (ddlGrammar().postgres && col.defaultValue && col.identity != IdentityKind::None)
+    fail("PostgreSQL identity columns cannot also have DEFAULT");
   if (context_.dialect == Dialect::MySQL && col.defaultValue && col.type.name.size() == 1) {
     const auto &value = context_.ast.expression(col.defaultValue);
     const auto type = asciiUpper(context_.ast.identifier(col.type.name.front().identifier));
@@ -753,7 +982,7 @@ void Parser::tableOptions(DdlSyntax &d) {
   const auto g = ddlGrammar();
   bool afterComma = false;
   while (true) {
-    if (vendorTableOption(d) || distributionOption(d)) {
+    if (vendorTableOption(d) || distributionOption(d) || tiDbTtlOption(d)) {
       // The option was recorded with its source range.
     } else if (g.mysql && eat("ENGINE")) {
       eat("=");
@@ -798,6 +1027,7 @@ void Parser::tableOptions(DdlSyntax &d) {
         d.onCommit = "DROP";
       }
     } else {
+      noteTiDbTtlOptions(d);
       if (afterComma) fail("expected table option after ','");
       break;
     }
@@ -809,14 +1039,49 @@ void Parser::sequenceOptions(DdlSyntax &d, bool alter) {
   if (g.sqlite || (g.mysql && context_.dialect != Dialect::MariaDB))
     fail("sequences are unavailable in this dialect",
          DiagnosticCode::UnsupportedSyntax);
+  if (g.sqlserver && featureStatus(context_.dialect, context_.options, SqlFeature::SqlServerSequence) != FeatureStatus::Available)
+    fail("sequences require SQL Server 2012 or later", DiagnosticCode::UnsupportedVersion);
+  using Option = SequenceOptionKind;
+  const auto group = [](Option option) {
+    if (option == Option::NoMinimum) return Option::Minimum;
+    if (option == Option::NoMaximum) return Option::Maximum;
+    if (option == Option::NoCache) return Option::Cache;
+    if (option == Option::NoCycle) return Option::Cycle;
+    return option;
+  };
+  const auto used = [&](Option kind) {
+    return std::any_of(d.sequenceOptions.begin(), d.sequenceOptions.end(), [&](const auto &option) {
+      return group(option.first) == group(kind);
+    });
+  };
+  const auto offer = [&](std::initializer_list<const char *> words) {
+    if (completionNameAhead()) nameCompletionProbe_->keywords.assign(words.begin(), words.end());
+  };
   while (true) {
+    if (completionNameAhead()) {
+      auto &choices = nameCompletionProbe_->keywords;
+      if (!used(Option::Start) && !(g.sqlserver && alter)) choices.emplace_back("START WITH");
+      if (!used(Option::Increment)) choices.emplace_back("INCREMENT BY");
+      if (!used(Option::Minimum))
+        choices.insert(choices.end(), {"MINVALUE", g.oracle ? "NOMINVALUE" : "NO MINVALUE"});
+      if (!used(Option::Maximum))
+        choices.insert(choices.end(), {"MAXVALUE", g.oracle ? "NOMAXVALUE" : "NO MAXVALUE"});
+      if (!used(Option::Cycle))
+        choices.insert(choices.end(), {"CYCLE", g.oracle ? "NOCYCLE" : "NO CYCLE"});
+      if (!used(Option::Cache)) {
+        choices.emplace_back("CACHE");
+        if (g.oracle || g.sqlserver) choices.emplace_back(g.oracle ? "NOCACHE" : "NO CACHE");
+      }
+    }
     SequenceOptionKind kind;
     bool value = true;
     if (eat("START")) {
       if (g.sqlserver && alter) fail("ALTER SEQUENCE uses RESTART, not START");
+      offer({"WITH"});
       if (g.sqlserver) expect("WITH"); else eat("WITH");
       kind = SequenceOptionKind::Start;
     } else if (eat("INCREMENT")) {
+      offer({"BY"});
       if (g.sqlserver) expect("BY"); else eat("BY");
       kind = SequenceOptionKind::Increment;
     } else if (eat("MINVALUE"))
@@ -829,6 +1094,9 @@ void Parser::sequenceOptions(DdlSyntax &d, bool alter) {
       kind = SequenceOptionKind::Cycle;
       value = false;
     } else if (eat("NO")) {
+      if (g.oracle) fail("Oracle sequences use the single-word NOMINVALUE, NOMAXVALUE, NOCYCLE and NOCACHE options");
+      if (g.sqlserver) offer({"MINVALUE", "MAXVALUE", "CYCLE", "CACHE"});
+      else offer({"MINVALUE", "MAXVALUE", "CYCLE"});
       value = false;
       if (eat("MINVALUE"))
         kind = SequenceOptionKind::NoMinimum;
@@ -854,16 +1122,9 @@ void Parser::sequenceOptions(DdlSyntax &d, bool alter) {
       value = false;
     } else
       break;
-    const auto group=[](SequenceOptionKind option) {
-      if (option==SequenceOptionKind::NoMinimum) return SequenceOptionKind::Minimum;
-      if (option==SequenceOptionKind::NoMaximum) return SequenceOptionKind::Maximum;
-      if (option==SequenceOptionKind::NoCache) return SequenceOptionKind::Cache;
-      if (option==SequenceOptionKind::NoCycle) return SequenceOptionKind::Cycle;
-      return option;
-    };
-    for (const auto &option : d.sequenceOptions)
-      if (option.first == kind || (g.sqlserver && group(option.first)==group(kind)))
-        fail("duplicate sequence option");
+    if ((g.sqlserver || g.postgres || g.oracle) ? used(kind) :
+        std::any_of(d.sequenceOptions.begin(), d.sequenceOptions.end(), [&](const auto &option) { return option.first == kind; }))
+      fail("duplicate sequence option");
     if (g.sqlserver && kind==SequenceOptionKind::Cache &&
         current().kind!=TokenKind::Number && !at("+") && !at("-")) value=false;
     d.sequenceOptions.push_back({kind, value ? expression() : 0});
@@ -1135,7 +1396,10 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
     d.unlogged = true;
   }
   d.unique = eat("UNIQUE");
+  if (g.mysql && !d.unique) d.mysqlSpecialIndex = mysqlSpecialIndex();
   d.object = objectKind();
+  if (d.mysqlSpecialIndex && d.object != ObjectKind::Index)
+    fail("FULLTEXT or SPATIAL must precede INDEX", DiagnosticCode::InvalidQueryShape);
   if (d.sqlServerCreateOrAlter && d.object != ObjectKind::View)
     fail("CREATE OR ALTER is supported here for SQL Server views", DiagnosticCode::UnsupportedSyntax);
   if (g.postgres && d.object == ObjectKind::Index) {
@@ -1155,7 +1419,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
   if (g.sqlserver && d.object==ObjectKind::View &&
       context_.ast.identifier(d.name.back().identifier).find('#')==0)
     fail("SQL Server views cannot have temporary names");
-  if (d.ifNotExists && ((d.object == ObjectKind::View && !g.sqlite) ||
+  if (d.ifNotExists && ((d.object == ObjectKind::View && !g.sqlite && !g.oracle) ||
                         (d.object == ObjectKind::Index && g.mysql &&
                          context_.dialect != Dialect::MariaDB) ||
                         (d.object == ObjectKind::Database && g.postgres)))
@@ -1186,8 +1450,9 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
       if (at(")") && !g.postgres)
         fail("CREATE TABLE requires a column or constraint");
       if (!at(")")) do {
-        if (g.mysql && (at("INDEX") || at("KEY") || (at("UNIQUE") && (at("INDEX",1) || at("KEY",1)))))
-          d.tableIndexes.push_back(tableIndex());
+        if (g.mysql && (at("INDEX") || at("KEY") || at("FULLTEXT") || at("SPATIAL") ||
+                        (at("UNIQUE") && (at("INDEX",1) || at("KEY",1)))))
+          d.tableIndexes.push_back(tableIndex(d));
         else if (constraintStart())
           d.constraints.push_back(constraintSpec());
         else
@@ -1223,6 +1488,8 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
   }
   if (d.object == ObjectKind::Index) {
     const bool yugabyte = context_.options.extension == SqlExtension::YugabyteDb;
+    BasicTableIndex<NamePart> tiDbOptions;
+    if (g.tidb && eat("USING")) tableIndexMethod(tiDbOptions);
     expect("ON");
     d.postgresIndexOnly = g.postgres && eat("ONLY");
     const bool wrapped = d.postgresIndexOnly && eat("(");
@@ -1236,6 +1503,11 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
       if (yugabyte && yugabyteHashIndexGroup(d)) continue;
       syntaxNode();
       StandaloneIndexElement<QualifiedName> key;
+      if (g.mysql) {
+        static_cast<IndexElement &>(key) = mysqlIndexKey(d, d.mysqlSpecialIndex.has_value());
+        d.keys.push_back(std::move(key));
+        continue;
+      }
       if (g.sqlserver) {
         const auto column=namePart();
         key.expression=node({ExprKind::Name,column.range,"",{column},{}});
@@ -1254,21 +1526,6 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
                 value.kind==ExprKind::Extract))
             fail("PostgreSQL index expressions require parentheses");
         }
-      } else if (g.mysql && nameToken() && at("(", 1) &&
-          current().kind != TokenKind::End &&
-          tokens_[std::min(cursor_ + 2, tokens_.size() - 1)].kind ==
-              TokenKind::Number &&
-          at(")", 3)) {
-        const auto begin = current().range.begin;
-        auto col = qualifiedName();
-        key.expression = node({ExprKind::Name,
-                               {begin, previous().range.end},
-                               "",
-                               std::move(col),
-                               {}});
-        expect("(");
-        key.prefixLength = limitValue();
-        expect(")");
       } else
         key.expression = expression();
       requireScalar(key.expression);
@@ -1309,9 +1566,15 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
       d.keys.push_back(key);
     } while (eat(","));
     expect(")");
+    if (d.mysqlSpecialIndex) mysqlSpecialIndexOptions(*d.mysqlSpecialIndex);
     if (g.oceanbase && (at("LOCAL") || at("GLOBAL"))) {
       d.indexScope = eat("LOCAL") ? IndexScope::Local : IndexScope::Global;
       if (d.indexScope == IndexScope::Global) expect("GLOBAL");
+    }
+    if (g.mysql && !g.tidb) d.mysqlIndexVisibility = mysqlIndexVisibility(false, !d.mysqlSpecialIndex);
+    if (g.oceanbase && !d.mysqlIndexVisibility && d.indexScope == IndexScope::Unspecified && completionNameAhead()) {
+      auto &choices = nameCompletionProbe_->keywords;
+      choices.insert(choices.end(), {"LOCAL", "GLOBAL"});
     }
     const bool cockroach = context_.options.extension == SqlExtension::CockroachDb;
     const auto storedColumnsAhead = [&] {
@@ -1340,7 +1603,13 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
     }
     if (yugabyteTabletOption(d) && at("SPLIT"))
       fail("duplicate SPLIT clause");
-    if (eat("WHERE")) {
+    if (g.tidb) {
+      tiDbIndexOptions(d, tiDbOptions);
+      d.predicate = tiDbOptions.predicate;
+      d.mysqlIndexMethod = tiDbOptions.method;
+      d.mysqlIndexVisibility = tiDbOptions.visibility;
+      d.mysqlIndexComment = std::move(tiDbOptions.comment);
+    } else if (eat("WHERE")) {
       if (!g.postgres && !g.sqlserver && !g.sqlite)
         fail("partial indexes are unavailable in this dialect");
       d.predicate = expression();
@@ -1368,6 +1637,8 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
 void Parser::alterDdl(Statement &s, DdlSyntax &d) {
   const auto g = ddlGrammar();
   const bool maria = context_.dialect == Dialect::MariaDB;
+  const bool indexAlter = hasFeatureGrammar({context_.dialect, context_.options.extension},
+                                          SqlFeature::MySqlAlterIndex);
   const bool viewDefinitionSupported = g.sqlserver || g.oceanbase ||
       context_.dialect == Dialect::MySQL || maria;
   if (viewDefinitionSupported) mysqlViewHeader(d, true);
@@ -1393,7 +1664,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
       (g.mysql && d.object == ObjectKind::Sequence &&
        context_.dialect != Dialect::MariaDB))
     fail("object kind is unavailable for DROP in this dialect");
-  if (d.ifExists && !g.postgres && !(maria && d.object == ObjectKind::Table))
+  if (d.ifExists && !g.postgres && !g.oracle && !(maria && d.object == ObjectKind::Table))
     fail("ALTER IF EXISTS is unavailable for this object in this dialect");
   if (g.sqlserver && d.object == ObjectKind::Index) {
     sqlServerAlterIndex(d);
@@ -1410,9 +1681,17 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
     fail("ALTER for this object is not implemented yet",
          DiagnosticCode::UnsupportedSyntax);
   if (distributionOption(d, true)) return;
+  if (tiDbTtlOption(d, true)) {
+    if (!d.tiDbTtl->remove) {
+      while (tiDbTtlOption(d, true)) {}
+      noteTiDbTtlOptions(d);
+    }
+    return;
+  }
   do {
-    if (mysqlPartitionAlter(d, !d.actions.empty())) return;
+    if (mysqlPartitionAlter(d, !d.actions.empty() || !d.mysqlAlterDirectives.empty())) return;
     syntaxNode();
+    if (mysqlAlterDirective(d)) continue;
     BasicAlterAction<NamePart, QualifiedName> action;
     action.origin.begin = current().range.begin;
     const bool rowSecurity = g.postgres && context_.options.extension == SqlExtension::None &&
@@ -1430,6 +1709,45 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
       expect("ROW");
       expect("LEVEL");
       expect("SECURITY");
+    } else if (g.mysql && at("ADD") && (at("FULLTEXT", 1) || at("SPATIAL", 1))) {
+      take();
+      action.kind = AlterKind::AddIndex;
+      action.index = tableIndex(d);
+    } else if (indexAlter && at("ADD") &&
+        (at("INDEX", 1) || at("KEY", 1) ||
+         (at("UNIQUE", 1) && (at("INDEX", 2) || at("KEY", 2))))) {
+      take();
+      action.kind = AlterKind::AddIndex;
+      action.index = tableIndex(d, &action.ifNotExists);
+    } else if (indexAlter && (at("DROP") || at("RENAME") || at("ALTER")) &&
+               (at("INDEX", 1) || at("KEY", 1))) {
+      const bool rename = at("RENAME"), visibility = at("ALTER");
+      take();
+      if (visibility && !maria) expect("INDEX");
+      else take();
+      action.kind = visibility ? AlterKind::SetIndexVisibility :
+                    rename ? AlterKind::RenameIndex : AlterKind::DropIndex;
+      const bool guard = mysqlAlterIndexGuard(context_.dialect, action.kind);
+      if (at("IF")) {
+        if (!guard) fail("index IF EXISTS is unavailable for this ALTER TABLE action",
+                         DiagnosticCode::UnsupportedSyntax);
+        take();
+        if (completionNameAhead()) nameCompletionProbe_->keywords = {"EXISTS"};
+        expect("EXISTS");
+        action.ifExists = true;
+      }
+      if (completionNameAhead()) {
+        noteTableColumn(d.name);
+        nameCompletionProbe_->kind = NameCompletionKind::MySqlAlterIndexName;
+        if (guard && !action.ifExists) nameCompletionProbe_->keywords = {"IF EXISTS"};
+      }
+      action.name = namePart();
+      if (rename) {
+        if (completionNameAhead()) nameCompletionProbe_->keywords = {"TO"};
+        expect("TO");
+        action.newName = namePart();
+      }
+      if (visibility) action.indexVisibility = mysqlIndexVisibility(true);
     } else if (eat("ADD")) {
       const bool columnKeyword = eat("COLUMN");
       if (eat("IF")) {
@@ -1572,6 +1890,18 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
             if (!literal && !signedNumber)
               fail("TiDB ALTER COLUMN DEFAULT expressions require parentheses");
           }
+        } else if (eat("EXPRESSION")) {
+          const auto status = featureStatus(context_.dialect, context_.options, SqlFeature::PostgresSetGenerationExpression);
+          if (status == FeatureStatus::Unavailable)
+            fail("SET EXPRESSION requires native PostgreSQL syntax", DiagnosticCode::UnsupportedSyntax);
+          if (status == FeatureStatus::RequiresNewerVersion)
+            fail("SET EXPRESSION requires PostgreSQL 17 or later", DiagnosticCode::UnsupportedVersion);
+          action.kind = AlterKind::SetGenerationExpression;
+          expect("AS");
+          expect("(");
+          action.value = expression();
+          requireScalar(action.value);
+          expect(")");
         } else {
           expect("NOT");
           expect("NULL");
@@ -1582,7 +1912,18 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
       } else if (eat("DROP")) {
         if (eat("DEFAULT"))
           action.kind = AlterKind::DropDefault;
-        else {
+        else if (eat("EXPRESSION")) {
+          const auto status = featureStatus(context_.dialect, context_.options, SqlFeature::PostgresDropGenerationExpression);
+          if (status == FeatureStatus::Unavailable)
+            fail("DROP EXPRESSION requires native PostgreSQL syntax", DiagnosticCode::UnsupportedSyntax);
+          if (status == FeatureStatus::RequiresNewerVersion)
+            fail("DROP EXPRESSION requires PostgreSQL 13 or later", DiagnosticCode::UnsupportedVersion);
+          action.kind = AlterKind::DropGenerationExpression;
+          if (eat("IF")) {
+            expect("EXISTS");
+            action.ifExists = true;
+          }
+        } else {
           expect("NOT");
           expect("NULL");
           if (!g.postgres)
@@ -1831,6 +2172,8 @@ Statement Parser::ddl() {
   syntaxNode();
   const auto grammar=ddlGrammar();
   if(grammar.oracle) {
+    if (at("ALTER") && (at("FUNCTION", 1) || at("PROCEDURE", 1) || at("PACKAGE", 1)))
+      return oracleRoutineAlter();
     if(at("DROP") && at("PACKAGE",1))return packageStatement();
     if(at("CREATE")) {
       std::size_t next=1;

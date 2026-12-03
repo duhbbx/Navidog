@@ -445,9 +445,18 @@ bool QueryService::metadata(const ConnectionProfile& original,const QString& dat
         MetadataResult result;result.fromDisk=!refresh;
         try {MetadataStore store(path);if(refresh){if(token->load())throw std::runtime_error("metadata refresh cancelled");auto db=connectDatabase(profile);auto collected=collectMetadata(*db,profile,schema,token);if(token->load())throw std::runtime_error("metadata refresh cancelled");store.replace(collected);result.snapshot=std::make_shared<const MetadataSnapshot>(std::move(collected));}else result.snapshot=store.load(metadataKey(profile,profile.database,schema));}
         catch(const std::exception& e){result.error=QString::fromUtf8(e.what());}result.cancelled=token->load();if(result.cancelled){result.snapshot.reset();if(refresh)try{MetadataStore(path).invalidate(profile.id,profile.database);}catch(...){}}
-        QMetaObject::invokeMethod(this,[this,profile,requestId,refresh,epoch,result]()mutable{
+        QMetaObject::invokeMethod(this,[this,profile,requestId,refresh,epoch,path,result]()mutable{
             --metadataLoads_;if(refresh){metadataRefreshing_=false;metadataProfileId_.clear();metadataDatabase_.clear();}
-            if(metadataEpochs_.value(profile.id)!=epoch){result.snapshot.reset();result.error="元数据刷新期间已失效，等待后台重试";const auto path=metadataPath_;if(refresh)QMetaObject::invokeMethod(metadataWorker_,[path,profile]{try{MetadataStore(path).invalidate(profile.id);}catch(...){}},Qt::QueuedConnection);}
+            if (metadataEpochs_.value(profile.id) != epoch) {
+                result.snapshot.reset();
+                result.superseded = !result.cancelled;
+                result.error = "元数据刷新期间已失效，等待后台重试";
+                if (refresh) {
+                    QMetaObject::invokeMethod(metadataWorker_, [path, profile] {
+                        try { MetadataStore(path).invalidate(profile.id); } catch (...) {}
+                    }, Qt::QueuedConnection);
+                }
+            }
             emit metadataCompleted(requestId,result);
         },Qt::QueuedConnection);
     },Qt::QueuedConnection);return true;

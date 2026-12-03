@@ -1,5 +1,84 @@
 #include "frontends.hpp"
 namespace navidog::sql::compiler {
+std::string_view mySqlFullTextModeName(MySqlFullTextMode mode) {
+  switch (mode) {
+  case MySqlFullTextMode::Default: return {};
+  case MySqlFullTextMode::NaturalLanguage: return "IN NATURAL LANGUAGE MODE";
+  case MySqlFullTextMode::Boolean: return "IN BOOLEAN MODE";
+  case MySqlFullTextMode::QueryExpansion: return "WITH QUERY EXPANSION";
+  case MySqlFullTextMode::NaturalLanguageExpansion: return "IN NATURAL LANGUAGE MODE WITH QUERY EXPANSION";
+  }
+  return {};
+}
+
+ExprId Parser::mySqlFullTextSearch() {
+  using Site = MySqlFullTextCompletion;
+  const auto note = [&](Site site, std::initializer_list<const char *> keywords = {}) {
+    if (!completionNameAhead()) return;
+    nameCompletionProbe_->mySqlFullText = site;
+    nameCompletionProbe_->keywords.assign(keywords.begin(), keywords.end());
+  };
+  const auto match = take();
+  expect("(");
+  std::vector<ExprId> operands;
+  do {
+    if (operands.size() >= context_.options.limits.columnsPerQuery)
+      fail("MATCH column count exceeds budget", DiagnosticCode::ResourceLimit);
+    note(Site::Column);
+    if (!operands.empty() && completionNameAhead()) {
+      for (const auto &part : context_.ast.expression(operands.front()).name)
+        nameCompletionProbe_->mySqlFullTextFirstColumn.push_back(
+            canonicalIdentifier(context_.dialect, context_.ast.identifier(part.identifier), part.quoted));
+    }
+    auto column = qualifiedName();
+    if (column.size() > 3)
+      fail("MATCH columns allow at most database and table qualifiers");
+    const SourceRange range{column.front().range.begin, column.back().range.end};
+    operands.push_back(node({ExprKind::Name, range, {}, std::move(column), {}}));
+  } while (eat(","));
+  expect(")");
+  note(Site::Against, {"AGAINST"});
+  expect("AGAINST");
+  expect("(");
+  note(Site::Term);
+  // AGAINST takes a bit_expr. Predicates require their own parentheses,
+  // and IN here belongs to the search modifier.
+  const auto term = expression(precedence("IN") + 1);
+  requireScalar(term);
+  operands.push_back(term);
+  auto mode = MySqlFullTextMode::Default;
+  note(Site::Modifier, {"IN NATURAL LANGUAGE MODE", "IN BOOLEAN MODE", "WITH QUERY EXPANSION"});
+  if (eat("IN")) {
+    note(Site::Modifier, {"NATURAL LANGUAGE MODE", "BOOLEAN MODE"});
+    if (eat("BOOLEAN")) {
+      note(Site::Modifier, {"MODE"});
+      expect("MODE");
+      mode = MySqlFullTextMode::Boolean;
+    } else {
+      expect("NATURAL");
+      note(Site::Modifier, {"LANGUAGE MODE"});
+      expect("LANGUAGE");
+      note(Site::Modifier, {"MODE"});
+      expect("MODE");
+      mode = MySqlFullTextMode::NaturalLanguage;
+      note(Site::Modifier, {"WITH QUERY EXPANSION"});
+    }
+  }
+  if (mode != MySqlFullTextMode::Boolean && eat("WITH")) {
+    note(Site::Modifier, {"QUERY EXPANSION"});
+    expect("QUERY");
+    note(Site::Modifier, {"EXPANSION"});
+    expect("EXPANSION");
+    mode = mode == MySqlFullTextMode::NaturalLanguage ? MySqlFullTextMode::NaturalLanguageExpansion :
+                                                       MySqlFullTextMode::QueryExpansion;
+  }
+  expect(")");
+  Expr result{ExprKind::Call, {match.range.begin, previous().range.end}, {},
+              {{context_.ast.intern("MATCH"), false, match.range}}, std::move(operands)};
+  result.mySqlFullText = mode;
+  return node(std::move(result));
+}
+
 ExprId Parser::mysqlGroupConcat(QualifiedName name, std::size_t begin) {
   auto syntax = std::make_shared<MySqlGroupConcat>();
   const bool distinct = eat("DISTINCT") || eat("DISTINCTROW");

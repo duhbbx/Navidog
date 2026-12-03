@@ -68,6 +68,8 @@ MetadataController::MetadataController(
   connect(&service_, &navidog::QueryService::catalogCompleted, this, [this] {
     QTimer::singleShot(0, this, &MetadataController::refreshCurrent);
   });
+  connect(&service_, &navidog::QueryService::tableDesignCompleted,
+          this, &MetadataController::scheduleRefresh);
 }
 
 void MetadataController::setAutoRefreshEnabled(bool enabled) {
@@ -222,6 +224,14 @@ void MetadataController::complete(const QString &requestId, const navidog::Metad
 
   auto &entry = cache_[request.key];
   entry.profileId = request.profileId;
+  if (result.superseded) {
+    // The table structure changed past this worker's cache epoch. The
+    // refresh was preempted, so reconnect backoff would delay completion.
+    entry.failures = 0;
+    entry.retryAt = 0;
+    scheduleRefresh();
+    return;
+  }
   if (result.snapshot) {
     entry.snapshot = result.snapshot;
     snapshotOrder_.removeAll(request.key);
@@ -254,6 +264,7 @@ void MetadataController::invalidate(const QString &id, const QString &database) 
     it->snapshot = std::move(invalidated);
     publish(it.key(), id);
   }
+  scheduleRefresh();
 }
 
 void MetadataController::evictSnapshots() {

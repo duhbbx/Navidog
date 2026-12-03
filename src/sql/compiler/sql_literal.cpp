@@ -166,6 +166,8 @@ void checkStatementSqlLiterals(const Compilation &outer, std::vector<Diagnostic>
     const auto &root = outer.model.at(id - 1);
     if (root.prepared && root.prepared->action == PreparedAction::Prepare)
       check(root, root.prepared->source, true);
+    if (root.tiDbIndexAdvisor)
+      check(root, root.tiDbIndexAdvisor->queryText, false);
     if (const auto &execute = root.sqlServerExecute) {
       if (execute->spExecuteSql)
         check(root, execute->spExecuteSql->statement, false);

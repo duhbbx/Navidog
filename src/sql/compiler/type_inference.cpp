@@ -1,4 +1,6 @@
 #include "parser.hpp"
+#include "db2_registers.hpp"
+#include "navidog/sql/compiler/dialect_features.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
 #include <charconv>
@@ -11,6 +13,11 @@
 namespace navidog::sql::compiler {
 ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<std::string>> &syntax,Dialect dialect) {
   ColumnDefinition column;column.name=syntax.name;
+  if (dialect == Dialect::PostgreSQL) {
+    column.postgresGenerated = PostgresGeneratedStorage::Ordinary;
+    if (syntax.generated)
+      column.postgresGenerated = syntax.stored ? PostgresGeneratedStorage::Stored : PostgresGeneratedStorage::Virtual;
+  }
   column.type=syntax.type.arrayDimensions?ValueType::Unknown:typeCategory(syntax.type.name,dialect);
   auto type=resolveDeclaredType(syntax.type,dialect).type;
   type.nullability=syntax.nullable?(*syntax.nullable?Nullability::Nullable:Nullability::NotNull):
@@ -388,6 +395,17 @@ bool pgUntyped(const SqlType &type) {
   return type.family == TypeFamily::Null || type.flavor == "untyped-string-literal" ||
       type.flavor == "postgres-bind-parameter";
 }
+bool pgJsonType(const SqlType &type) {
+  return postgresNativeType(type, "json") || postgresNativeType(type, "jsonb") ||
+      postgresNativeType(type, "jsonpath");
+}
+bool pgTypeIsUnresolved(const SqlType &type) {
+  return !type.arrayDimensions && type.family == TypeFamily::Unknown && type.opaqueName.empty();
+}
+bool pgKnownNonJson(const SqlType &type) {
+  return !pgUntyped(type) && (type.arrayDimensions || knownPgCategory(type) ||
+      postgresNativeType(type, "jsonpath"));
+}
 SqlType pgCommon(const std::vector<SqlType> &types) {
   if (types.empty()) return {};
   std::vector<SqlType> concrete;
@@ -670,19 +688,19 @@ class Inference {
         }))) return {};
     return expression(query,fields[column].expression,depth+1);
   }
-  enum class OracleUnpivotGroup { Numeric, Character, DateTime, Interval, Binary };
-  static std::optional<OracleUnpivotGroup> unpivotGroup(const SqlType &type) {
+  enum class OracleTypeGroup { Numeric, Character, DateTime, Interval, Binary };
+  static std::optional<OracleTypeGroup> oracleTypeGroup(const SqlType &type) {
     if (type.arrayDimensions || !type.opaqueName.empty()) return {};
     switch (type.family) {
     case TypeFamily::Integer:case TypeFamily::Numeric:case TypeFamily::Decimal:case TypeFamily::Floating:
-      return OracleUnpivotGroup::Numeric;
+      return OracleTypeGroup::Numeric;
     case TypeFamily::Character:case TypeFamily::VarCharacter:case TypeFamily::String:
-      return OracleUnpivotGroup::Character;
+      return OracleTypeGroup::Character;
     case TypeFamily::Date:case TypeFamily::Time:case TypeFamily::Timestamp:
-      return OracleUnpivotGroup::DateTime;
-    case TypeFamily::Interval:return OracleUnpivotGroup::Interval;
+      return OracleTypeGroup::DateTime;
+    case TypeFamily::Interval:return OracleTypeGroup::Interval;
     case TypeFamily::Binary:case TypeFamily::VarBinary:case TypeFamily::Bytes:
-      return OracleUnpivotGroup::Binary;
+      return OracleTypeGroup::Binary;
     default:return {};
     }
   }
@@ -693,12 +711,12 @@ class Inference {
   }
   SqlType oracleUnpivotType(const std::vector<SqlType> &types,
                             const std::vector<SourceRange> &origins,bool label) {
-    std::optional<OracleUnpivotGroup> group;
+    std::optional<OracleTypeGroup> group;
     bool unknown=false;
     for (std::size_t i=0;i<types.size();++i) {
       const auto &type=types[i];
       if (type.family==TypeFamily::Null) continue;
-      const auto found=unpivotGroup(type);
+      const auto found=oracleTypeGroup(type);
       if (!found) unknown=true;
       else if (group && group!=found) {
         c.report(DiagnosticCode::InvalidQueryShape,origins[i],label?
@@ -709,7 +727,7 @@ class Inference {
     }
     auto combinedType=common(types);
     if (unknown) return combinedType;
-    if (group==OracleUnpivotGroup::Numeric) {
+    if (group==OracleTypeGroup::Numeric) {
       const auto rank=[](const SqlType &type) {
         return type.family==TypeFamily::Floating?type.bits.value_or(32):0;
       };
@@ -717,7 +735,7 @@ class Inference {
       if (widest!=types.end() && rank(*widest)>0) combinedType=*widest;
       else if (label || combinedType.family!=TypeFamily::Decimal)
         combinedType=catalogTypeFromText(c.dialect,"NUMBER").value_or(SqlType{});
-    } else if (group==OracleUnpivotGroup::Character && (label || combinedType.family==TypeFamily::Unknown)) {
+    } else if (group==OracleTypeGroup::Character && (label || combinedType.family==TypeFamily::Unknown)) {
       combinedType=unpivotCharacter();
       if (!label && std::all_of(types.begin(),types.end(),[](const auto &type) {
             return type.family==TypeFamily::Character || type.family==TypeFamily::Null;
@@ -895,8 +913,16 @@ class Inference {
       }
     } else if(q.setOperation && binding.table==0) {
       type=projected(q.setOperation->left,binding.column,depth);
-      if(!q.setOperation->recursive)
-        type=commonResult({std::move(type),projected(q.setOperation->right,binding.column,depth)}, q.setOperation->origin);
+      if (!q.setOperation->recursive) {
+        auto right = projected(q.setOperation->right, binding.column, depth);
+        if (c.dialect == Dialect::Oracle) {
+          const auto leftGroup = oracleTypeGroup(type), rightGroup = oracleTypeGroup(right);
+          if (leftGroup && rightGroup && leftGroup != rightGroup)
+            c.report(DiagnosticCode::InvalidQueryShape, q.setOperation->origin,
+                     "corresponding Oracle set operands must belong to the same data type group");
+        }
+        type = commonResult({std::move(type), std::move(right)}, q.setOperation->origin);
+      }
     }
     else if (table.unpivot) {
       const auto &unpivot=*table.unpivot;
@@ -1011,6 +1037,90 @@ class Inference {
     if (charset == "utf8mb3" && c.dialect == Dialect::TiDB) charset = "utf8";
     return charset;
   }
+  SqlType postgresJsonBinary(const ModelStatement &query, const ModelExpression &e,
+                             PostgresJsonOperator op, const std::vector<SqlType> &inputs) {
+    using Operand = PostgresOperatorOperand;
+    using Result = PostgresOperatorResult;
+    const auto &left = inputs[0], &right = inputs[1];
+    const bool json = postgresNativeType(left, "json"), jsonb = postgresNativeType(left, "jsonb");
+    const bool rightJsonb = postgresNativeType(right, "jsonb");
+    const bool extraction = op.result == Result::Document || op.result == Result::Text;
+    const bool containment = op.right == Operand::Json;
+    const bool rightUntyped = pgUntyped(right) || pgTypeIsUnresolved(right);
+    const bool leftUntyped = pgUntyped(left) || pgTypeIsUnresolved(left);
+    const auto invalid = [&](std::size_t operand, std::string message) {
+      c.report(DiagnosticCode::InvalidQueryShape, query.expressions.at(e.operands[operand]).origin,
+               "PostgreSQL operator " + e.value + " " + std::move(message));
+    };
+    const auto boolean = [&] { return categoryType(ValueType::Boolean, combined(inputs)); };
+
+    if (!json && !jsonb && op.overloaded && !(containment && rightJsonb)) {
+      // Arrays, ranges, geometric types, full text and extensions can use
+      // the same spelling. Leave unresolved overloads for the server.
+      if (containment && (left.arrayDimensions || right.arrayDimensions)) return boolean();
+      return {};
+    }
+    if ((json && !extraction) || pgKnownNonJson(left) ||
+        (!json && !jsonb && !leftUntyped && pgJsonType(left))) {
+      invalid(0, extraction ? "expects json or jsonb on the left" : "expects jsonb on the left");
+      return {};
+    }
+    if (!json && !jsonb && !leftUntyped && !rightJsonb) return {};
+    if (op.right == Operand::JsonPath &&
+        featureStatus(c.dialect, c.options, SqlFeature::PostgresJsonPathOperators) == FeatureStatus::RequiresNewerVersion) {
+      c.report(DiagnosticCode::UnsupportedVersion, e.origin,
+               "PostgreSQL JSON path operators require PostgreSQL 12 or later");
+      return {};
+    }
+
+    auto element = right;
+    element.arrayDimensions = 0;
+    const auto category = knownPgCategory(element);
+    const bool text = category == PgTypeCategory::Text || postgresNativeType(element, "name");
+    const bool integer = element.family == TypeFamily::Integer && !element.unsignedInteger.value_or(false) &&
+        element.bits.value_or(32) <= 32;
+    const bool known = category.has_value() || pgJsonType(element) || postgresNativeType(element, "name");
+    if (!rightUntyped && (known || right.arrayDimensions)) {
+      switch (op.right) {
+      case Operand::KeyOrIndex:
+        if (right.arrayDimensions || (!text && !integer)) invalid(1, "expects text or a 32-bit integer on the right");
+        break;
+      case Operand::Keys:
+        if (!right.arrayDimensions || (known && !text)) invalid(1, "expects a text array on the right");
+        break;
+      case Operand::Key:
+        if (right.arrayDimensions || !text) invalid(1, "expects a text key on the right");
+        break;
+      case Operand::Json:
+        if (!rightJsonb) invalid(1, "expects jsonb on the right");
+        break;
+      case Operand::JsonPath:
+        if (!postgresNativeType(right, "jsonpath")) invalid(1, "expects jsonpath on the right");
+        break;
+      }
+    }
+    switch (op.result) {
+    case Result::Document: {
+      auto result = json || jsonb ? left : SqlType{};
+      result.nullability = Nullability::Nullable;
+      return result;
+    }
+    case Result::Text: {
+      auto result = catalogTypeFromText(Dialect::PostgreSQL, "text").value_or(SqlType{});
+      result.nullability = Nullability::Nullable;
+      return result;
+    }
+    case Result::Boolean:
+      return e.value == "@@" ? categoryType(ValueType::Boolean, Nullability::Nullable) : boolean();
+    case Result::Jsonb: {
+      SqlType result;
+      result.opaqueName = {"jsonb"};
+      result.nullability = combined(inputs);
+      return result;
+    }
+    }
+    return {};
+  }
   SqlType expression(QueryId query,ExprId id,std::size_t depth) {
     tick(depth);
     if(!query || query>c.model.queries.size() || !id || id>=c.model.queries[query-1].expressions.size())return {};
@@ -1077,6 +1187,25 @@ class Inference {
       type.family=TypeFamily::Decimal; // Oracle NUMBER without declared precision or scale.
       type.nullability=Nullability::NotNull;
       break;
+    case ExprKind::Db2SpecialRegister: {
+      const auto *reg = db2SpecialRegister(e.value);
+      if (!reg) break;
+      type.family = reg->type;
+      if (reg->type == TypeFamily::Integer) {
+        type.bits = reg->size;
+        type.unsignedInteger = false;
+      } else if (reg->type == TypeFamily::Timestamp) {
+        type.precision = e.operands.empty() ? reg->size : std::stoi(q.expressions.at(e.operands.front()).value);
+        type.timeZone = TimeZoneKind::Without;
+      } else if (reg->type == TypeFamily::Time) {
+        type.precision = 0;
+        type.timeZone = TimeZoneKind::Without;
+      } else if (reg->size) {
+        type.length = reg->size;
+      }
+      type.nullability = Nullability::NotNull;
+      break;
+    }
     case ExprKind::MergeAction: {
       static const auto actionType=catalogTypeFromText(Dialect::SQLServer,"nvarchar(10)").value_or(SqlType{});
       type=c.dialect == Dialect::PostgreSQL ? catalogTypeFromText(Dialect::PostgreSQL,"text").value_or(SqlType{}) : actionType;
@@ -1106,7 +1235,7 @@ class Inference {
       if (!e.localSymbol && c.dialect == Dialect::PostgreSQL && !e.value.empty() && e.value.front() == '$') {
         const auto &resolved = c.model.types.get(e.sqlType);
         if (const auto *declared = preparedParameterType(q, e)) type = *declared;
-        else if (resolved.family == TypeFamily::Unknown) type.flavor = "postgres-bind-parameter";
+        else if (pgTypeIsUnresolved(resolved)) type.flavor = "postgres-bind-parameter";
         else type = resolved;
       }
       break;
@@ -1305,6 +1434,27 @@ class Inference {
         break;
       }
       const bool pg=c.dialect==Dialect::PostgreSQL,ora=c.dialect==Dialect::Oracle;
+      if (hasFeatureGrammar(c.model.sourceProfile(), SqlFeature::PostgresJsonOperators)) {
+        if (const auto op = postgresJsonOperator(e.value)) {
+          type = postgresJsonBinary(q, e, *op, operands);
+          break;
+        }
+        const bool jsonb = postgresNativeType(a, "jsonb");
+        const bool jsonbConcat = e.value == "CONCAT" &&
+            ((jsonb && (postgresNativeType(b, "jsonb") || pgUntyped(b))) ||
+             (postgresNativeType(b, "jsonb") && pgUntyped(a)));
+        if (jsonb && e.value == "-") {
+          type = postgresJsonBinary(q, e,
+              {b.arrayDimensions ? PostgresOperatorOperand::Keys : PostgresOperatorOperand::KeyOrIndex,
+               PostgresOperatorResult::Jsonb, false}, operands);
+          break;
+        }
+        if (jsonbConcat) {
+          type = jsonb ? a : b;
+          type.nullability = combined(operands);
+          break;
+        }
+      }
       if(e.value=="+" || e.value=="-") {
         const auto dateTime=[](const SqlType &t){return t.family==TypeFamily::Date || t.family==TypeFamily::Time || t.family==TypeFamily::Timestamp;};
         if(dateTime(a) && b.family==TypeFamily::Interval) {
@@ -1477,6 +1627,11 @@ class Inference {
       type = child(0);
       break;
     case ExprKind::Call: {
+      if (e.mySqlFullText) {
+        type.family = TypeFamily::Floating;
+        type.bits = 64;
+        break;
+      }
       if (c.options.extension == SqlExtension::DuckDb && e.argumentCount() >= 2 &&
           q.expressions.at(e.operands[1]).duckDbLambda) {
         if (const auto function = duckDbLambdaFunction(e.name)) {
@@ -1556,7 +1711,53 @@ class Inference {
         type.nullability = op->name == "JSON_EXTRACT" ? Nullability::Nullable : Nullability::NotNull;
         break;
       }
-      if (e.postgresAggregateOrder) operands.resize(e.argumentCount());
+      if (e.aggregateInputOrder) operands.resize(e.argumentCount());
+      if (c.dialect == Dialect::SQLServer && op && op->name == "STRING_AGG" &&
+          !e.routineResolved && operands.size() == 2) {
+        const auto isCharacter = [](const SqlType &value) {
+          return value.family == TypeFamily::String || value.family == TypeFamily::Character ||
+                 value.family == TypeFamily::VarCharacter;
+        };
+        const auto national = [&](std::size_t index) -> std::optional<bool> {
+          const auto &value = operands[index];
+          const auto &expr = q.expressions.at(e.operands[index]);
+          return expr.kind == ExprKind::String ? std::optional<bool>{expr.unicodeString} : value.nationalCharacter;
+        };
+        const auto &input = operands.front();
+        const auto &separator = operands.back();
+        const bool text = isCharacter(input);
+        auto unicode = text ? national(0) : std::optional<bool>{};
+        if (!text) {
+          const bool numericOrTemporal = input.family == TypeFamily::Integer || input.family == TypeFamily::Decimal ||
+              input.family == TypeFamily::Numeric || input.family == TypeFamily::Floating ||
+              input.family == TypeFamily::Date || input.family == TypeFamily::Time || input.family == TypeFamily::Timestamp;
+          const bool money = input.opaqueName.size() == 1 &&
+              (asciiUpper(input.opaqueName.front()) == "MONEY" || asciiUpper(input.opaqueName.front()) == "SMALLMONEY");
+          if (numericOrTemporal || money) unicode = true;
+        }
+        const auto location = q.expressions.at(e.operands[1]).origin;
+        if (separator.flavor == "max" || separator.flavor == "TEXT" || separator.flavor == "NTEXT")
+          c.report(DiagnosticCode::InvalidQueryShape, location, "STRING_AGG separator cannot have a large-object type");
+        else if (separator.arrayDimensions ||
+                 (!isCharacter(separator) && separator.family != TypeFamily::Unknown && separator.family != TypeFamily::Null))
+          c.report(DiagnosticCode::InvalidQueryShape, location, "STRING_AGG separator must be a character expression");
+        else if (unicode == false && national(1) == true)
+          c.report(DiagnosticCode::InvalidQueryShape, location,
+                   "STRING_AGG with varchar input requires a non-Unicode separator");
+        type = categoryType(ValueType::String, Nullability::Nullable);
+        if (unicode) {
+          type.family = TypeFamily::VarCharacter;
+          type.nationalCharacter = unicode;
+          type.lengthUnit = *unicode ? LengthUnit::Utf16CodeUnits : LengthUnit::Bytes;
+          if (input.flavor == "max") type.flavor = "max";
+          else type.length = *unicode ? 4000 : 8000;
+          if (text) {
+            type.collation = input.collation;
+            type.characterSet = input.characterSet;
+          }
+        }
+        break;
+      }
       if (c.dialect == Dialect::PostgreSQL && op &&
           (!e.routineResolved || e.routineSchema == "pg_catalog")) {
         if (op->name == "ARRAY_AGG" && operands.size() == 1) {
@@ -1622,6 +1823,32 @@ class Inference {
           type.opaqueName={"json"};
         } else type=catalogTypeFromText(Dialect::SQLServer,"nvarchar(max)").value_or(SqlType{});
         type.nullability = e.jsonConstructor->aggregate ? Nullability::Unknown : Nullability::NotNull;
+        break;
+      }
+      if (c.dialect == Dialect::SQLServer && e.withinGroup && op &&
+          (sqlServerExactPercentile(op->name) || sqlServerApproxPercentile(op->name)) && operands.size() == 2) {
+        const auto &order = operands.back();
+        const auto opaque = order.opaqueName.size() == 1 ? asciiUpper(order.opaqueName.front()) : std::string{};
+        const bool money = opaque == "MONEY" || opaque == "SMALLMONEY";
+        const bool approximate = sqlServerApproxPercentile(op->name);
+        const bool continuous = op->name == "PERCENTILE_CONT" || op->name == "APPROX_PERCENTILE_CONT";
+        const bool numeric = order.family == TypeFamily::Integer || order.family == TypeFamily::Decimal ||
+                             order.family == TypeFamily::Numeric || order.family == TypeFamily::Floating || money;
+        const bool known = order.family != TypeFamily::Unknown && order.family != TypeFamily::Null;
+        const bool unsortable = order.arrayDimensions || order.flavor == "TEXT" || order.flavor == "NTEXT" ||
+            opaque == "XML" || opaque == "IMAGE" || opaque == "GEOGRAPHY" || opaque == "GEOMETRY";
+        const auto location = q.expressions.at(e.operands.back()).origin;
+        if (unsortable)
+          c.report(DiagnosticCode::InvalidQueryShape, location, "SQL Server percentile ORDER BY requires a sortable type");
+        else if ((approximate || continuous) && known && !numeric)
+          c.report(DiagnosticCode::InvalidQueryShape, location,
+                   "SQL Server continuous and approximate percentiles require a numeric ORDER BY expression");
+        else if (approximate && !continuous && !money && (order.family == TypeFamily::Decimal ||
+                 (order.family == TypeFamily::Floating && order.bits == 64)))
+          c.report(DiagnosticCode::InvalidQueryShape, location,
+                   "APPROX_PERCENTILE_DISC does not accept decimal or float(53) ordering");
+        type = continuous ? catalogTypeFromText(Dialect::SQLServer, "float(53)").value_or(SqlType{}) : order;
+        type.nullability = Nullability::Nullable;
         break;
       }
       if (e.withinGroup && op && op->requiresWithinGroup &&
@@ -1711,8 +1938,9 @@ class Inference {
         // The catalog binds a family of native overloads by name and arity.
         // Infer its exact aggregate result from the bound argument instead of
         // treating the intersection of all overloads as an exact result.
-        if (c.dialect != Dialect::PostgreSQL || e.routineSchema != "pg_catalog" ||
-            e.routineKind != RoutineKind::Aggregate || !op || op->kind != RoutineKind::Aggregate)
+        const bool nativeAggregate = (c.dialect == Dialect::PostgreSQL && e.routineSchema == "pg_catalog") ||
+                                     (c.dialect == Dialect::Db2 && e.routineSchema == "SYSIBM");
+        if (!nativeAggregate || e.routineKind != RoutineKind::Aggregate || !op || op->kind != RoutineKind::Aggregate)
           break;
       }
       if(!op)break;
@@ -1848,9 +2076,9 @@ class Inference {
         } else if(my && precisionFunction)type.precision=0;
       }
       if(op->kind==RoutineKind::Aggregate) {
-        const auto resolved=resolveAggregateType(c.dialect,name,child(0));
+        const auto resolved=resolveAggregateType(c.dialect,name,child(0),c.options.db2Aggregates);
         if(!resolved.error.empty())c.report(DiagnosticCode::InvalidQueryShape,e.operands.empty()?e.origin:q.expressions.at(e.operands[0]).origin,resolved.error);
-        if(resolved.type.family!=TypeFamily::Unknown)type=resolved.type;
+        if(resolved.type.family!=TypeFamily::Unknown || !resolved.type.opaqueName.empty())type=resolved.type;
         if (c.dialect == Dialect::MySQL && type.family == TypeFamily::Decimal &&
             (name == "SUM" || name == "AVG") && !e.operands.empty()) {
           type.unsignedInteger = false;
@@ -1864,6 +2092,10 @@ class Inference {
       }
       if(name=="COUNT" || name=="COUNT_BIG" || name=="ROW_NUMBER" || name=="RANK" || name=="DENSE_RANK" || name=="GROUPING") {
         type.nullability=Nullability::NotNull;
+        if (c.dialect == Dialect::Db2 && op->kind == RoutineKind::Window) {
+          type.bits = 64;
+          type.unsignedInteger = false;
+        }
         if(c.dialect==Dialect::SQLServer && (name=="COUNT" || name=="COUNT_BIG"))type.nullability=Nullability::Unknown;
       } else if(name=="COALESCE") {
 
@@ -1930,7 +2162,7 @@ class Inference {
     const auto ordinal = postgresParameterOrdinal(value.value);
     if (!ordinal || *ordinal > parameters->size()) return nullptr;
     const auto &type = parameters->at(*ordinal - 1);
-    return type.family == TypeFamily::Unknown ? nullptr : &type;
+    return pgTypeIsUnresolved(type) ? nullptr : &type;
   }
   bool parameterTypes() {
     if (c.dialect != Dialect::PostgreSQL || c.names.environment != SemanticEnvironment::Sql)
@@ -1966,7 +2198,7 @@ class Inference {
               preparedParameterType(owner, owner.expressions[id])) return;
           auto scalarType = expectedType;
           scalarType.arrayDimensions = 0;
-          if (!knownPgCategory(scalarType)) return;
+          if (!knownPgCategory(scalarType) && !pgJsonType(scalarType)) return;
           const auto &e = owner.expressions[id];
           auto expected = expectedType;
           // A PostgreSQL parameter identity is a base type OID. Declared
@@ -1989,6 +2221,26 @@ class Inference {
           const auto &args = e.operands;
           if (args.size() == 1 && e.kind == ExprKind::Cast) {
             here(args.front(), c.model.types.get(e.sqlType));
+          } else if (e.kind == ExprKind::Binary && args.size() == 2 &&
+                     hasFeatureGrammar(c.model.sourceProfile(), SqlFeature::PostgresJsonOperators) &&
+                     postgresJsonOperator(e.value)) {
+            using Operand = PostgresOperatorOperand;
+            const auto op = *postgresJsonOperator(e.value);
+            const auto &left = typeOf(args.front()), &right = typeOf(args.back());
+            const bool json = postgresNativeType(left, "json"), jsonb = postgresNativeType(left, "jsonb");
+            if (jsonb || (json && (op.result == PostgresOperatorResult::Text ||
+                                   op.result == PostgresOperatorResult::Document))) {
+              SqlType expected;
+              if (op.right == Operand::Json || op.right == Operand::JsonPath) {
+                expected.opaqueName = {op.right == Operand::Json ? "jsonb" : "jsonpath"};
+              } else {
+                expected = catalogTypeFromText(Dialect::PostgreSQL, "text").value_or(SqlType{});
+                expected.arrayDimensions = op.right == Operand::Keys ? 1 : 0;
+              }
+              here(args.back(), expected);
+            }
+            if (op.right == Operand::Json && postgresNativeType(right, "jsonb"))
+              here(args.front(), right);
           } else if (e.kind==ExprKind::Subscript && !args.empty() && typeOf(args.front()).arrayDimensions) {
             for (auto i=std::next(args.begin());i!=args.end();++i) here(*i,integer);
           } else if (e.kind==ExprKind::In && !e.query && args.size()>1) {

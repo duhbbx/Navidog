@@ -4,6 +4,7 @@
 #include <QTemporaryDir>
 #include <QFile>
 #include <QBuffer>
+#include <QScopeGuard>
 #include <QProcess>
 #include <QTimer>
 #include <QUuid>
@@ -1033,7 +1034,127 @@ private slots:
         auto found=std::find_if(stats.tables.begin(),stats.tables.end(),[](const auto &t){return t.name=="orders";});QVERIFY(found!=stats.tables.end());QCOMPARE(found->rows,100000.);QVERIFY(found->rowBytesAssumed);
         auto snapshot=collectMetadata(*db,p,{},token);QVERIFY(snapshot.statistics);MetadataStore store(owned.filePath("cache.sqlite"));store.replace(snapshot);auto loaded=store.load(snapshot.key);QVERIFY(loaded&&loaded->statistics);QCOMPARE(loaded->statistics->tables.size(),snapshot.statistics->tables.size());QVERIFY(!loaded->verified);
         auto copy=plannerTableFromJson(plannerTableJson(*found));QCOMPARE(copy.name,found->name);QCOMPARE(copy.rows,found->rows);QCOMPARE(copy.source,sql::optimizer::StatisticsSource::ServerCatalog);
+        auto indexed = *found;
+        indexed.indexes = {{"lookup_hash", {"id"}, false, false, {}}, {"ordered_key", {"id"}, false, true, {}}};
+        auto saved = plannerTableJson(indexed);
+        QCOMPARE(plannerTableFromJson(saved).indexes.size(), std::size_t(2));
+        saved.remove("scalarIndexAccess");
+        const auto legacy = plannerTableFromJson(saved);
+        QCOMPARE(legacy.rows, found->rows);
+        QCOMPARE(legacy.indexes.size(), std::size_t(1));
+        QCOMPARE(QString::fromStdString(legacy.indexes.front().name), QString("ordered_key"));
         QCOMPARE(db->execute("SELECT count(*) FROM orders",{},token).rows[0][0].toInt(),before);
+    }
+    void tiDbPartialIndexCatalogAndDesigner() {
+        using namespace navidog;
+        bool configured = false;
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_TIDB_PARTIAL_PORT", &configured);
+        const auto database = qEnvironmentVariable("NAVIDOG_TEST_TIDB_PARTIAL_DATABASE");
+        if (!configured || database.isEmpty()) QSKIP("Provide an owned TiDB 8.5.7 scratch database with TLS");
+        ConnectionProfile profile;
+        profile.id = "tidb-partial-index-statistics";
+        profile.driver = DatabaseKind::TiDB;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.database = database;
+        profile.user = qEnvironmentVariable("NAVIDOG_TEST_TIDB_PARTIAL_USER", "root");
+        profile.password = qEnvironmentVariable("NAVIDOG_TEST_TIDB_PARTIAL_PASSWORD");
+        profile.credentialSource = profile.password.isEmpty() ? CredentialSource::Passwordless : CredentialSource::Prompt;
+        profile.secretsLoaded = !profile.password.isEmpty();
+        profile.tls = true;
+        const auto db = connectDatabase(profile);
+        profile.serverVersion = db->serverVersion();
+        const auto cancel = cancellation();
+        const auto tableName = "nvd_partial_" + QUuid::createUuid().toString(QUuid::Id128).left(12);
+        const auto table = quoteIdentifier(tableName, profile.driver);
+        const auto created = db->execute("CREATE TABLE " + table +
+            " (id INT PRIMARY KEY, score INT, label VARCHAR(30), INDEX full_score(score), "
+            "UNIQUE INDEX partial_label(label) WHERE score > 1 COMMENT 'current scope', "
+            "INDEX partial_text(score) WHERE label = 'a\\\\b')", {}, cancel);
+        QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
+        const auto cleanup = qScopeGuard([&] {
+            try { db->execute("DROP TABLE " + table, {}, cancellation()); } catch (const std::exception &) {}
+        });
+        const auto inserted = db->execute("INSERT INTO " + table + " VALUES (1,1,'same'),(2,2,'same'),(3,4,'other')", {}, cancel);
+        QVERIFY2(inserted.error.isEmpty(), qPrintable(inserted.error));
+        const auto analyzed = db->execute("ANALYZE TABLE " + table, {}, cancel);
+        QVERIFY2(analyzed.error.isEmpty(), qPrintable(analyzed.error));
+        const auto stats = collectPlannerStatistics(*db, profile, {}, cancel);
+        const auto found = std::find_if(stats.tables.begin(), stats.tables.end(),
+            [&](const auto &entry) { return QString::fromStdString(entry.name) == tableName; });
+        QVERIFY2(found != stats.tables.end(), qPrintable(stats.warning));
+        QVERIFY(std::any_of(found->indexes.begin(), found->indexes.end(),
+            [](const auto &index) { return index.name == "full_score"; }));
+        QVERIFY(std::none_of(found->indexes.begin(), found->indexes.end(),
+            [](const auto &index) { return index.name == "partial_label"; }));
+        QVERIFY(std::none_of(found->columns.begin(), found->columns.end(),
+            [](const auto &column) { return column.name == "label"; }));
+        CatalogNode node;
+        node.kind = "table";
+        node.database = database;
+        node.object = tableName;
+        auto original = readTableDefinition(*db, profile, node, cancel);
+        const auto position = [&](const auto &table) {
+            auto it = std::find_if(table.objects.begin(), table.objects.end(),
+                                  [](const auto &object) { return object.name == "partial_label"; });
+            return static_cast<int>(it - table.objects.begin());
+        };
+        const auto match = position(original);
+        QVERIFY(match < original.objects.size());
+        const auto &index = original.objects[match];
+        QCOMPARE(index.predicate, QString("`score` > 1"));
+        QCOMPARE(index.comment, QString("current scope"));
+        QVERIFY(index.unique && index.enabled && index.protectedReason.isEmpty());
+        auto edited = original;
+        edited.objects[match].enabled = false;
+        const auto visibility = tableChangeSql(profile, original, edited);
+        QCOMPARE(visibility.size(), 1);
+        QVERIFY(visibility.front().endsWith("ALTER INDEX `partial_label` INVISIBLE"));
+        const auto disabled = db->execute(visibility.front(), {}, cancel);
+        QVERIFY2(disabled.error.isEmpty(), qPrintable(disabled.error));
+        edited = original = readTableDefinition(*db, profile, node, cancel);
+        QVERIFY(position(original) < original.objects.size());
+        QVERIFY(!original.objects[position(original)].enabled);
+        edited.objects[position(original)].predicate = "`score` > '2'";
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, tableChangeSql(profile, original, edited));
+        edited.objects[position(original)].predicate = "`score` >= 1";
+        const auto conflict = tableChangeSql(profile, original, edited);
+        QCOMPARE(conflict.size(), 4);
+        QVERIFY(conflict.front().startsWith("CREATE UNIQUE INDEX `navidog_index_"));
+        const auto rejected = applyTableChanges(profile, original, edited, cancel);
+        QVERIFY(!rejected.error.isEmpty());
+        QCOMPARE(rejected.appliedStatements, 0);
+        const auto unchanged = readTableDefinition(*db, profile, node, cancel);
+        QVERIFY(position(unchanged) < unchanged.objects.size());
+        QCOMPARE(unchanged.objects[position(unchanged)].predicate, QString("`score` > 1"));
+        edited.objects[position(original)].predicate = "`score` > 2";
+        edited.objects[position(original)].comment = "worker's \\ queue";
+        const auto rebuilt = tableChangeSql(profile, original, edited);
+        QCOMPARE(rebuilt.size(), 4);
+        const auto changedDesign = applyTableChanges(profile, original, edited, cancel);
+        QVERIFY2(changedDesign.error.isEmpty(), qPrintable(changedDesign.error));
+        QVERIFY2(changedDesign.refreshError.isEmpty(), qPrintable(changedDesign.refreshError));
+        QCOMPARE(changedDesign.appliedStatements, 4);
+        const auto &result = changedDesign.definition;
+        QVERIFY(position(result) < result.objects.size());
+        const auto &changed = result.objects[position(result)];
+        QCOMPARE(changed.predicate, QString("`score` > 2"));
+        QCOMPARE(changed.comment, QString("worker's \\ queue"));
+        QVERIFY(changed.unique && !changed.enabled);
+        auto textEdit = result;
+        auto filter = std::find_if(textEdit.objects.begin(), textEdit.objects.end(),
+                                   [](const auto &object) { return object.name == "partial_text"; });
+        QVERIFY(filter != textEdit.objects.end());
+        QVERIFY2(filter->protectedReason.isEmpty(), qPrintable(filter->protectedReason));
+        QVERIFY(filter->predicate.contains("'a\\b'"));
+        const auto savedPredicate = filter->predicate;
+        filter->comment = "preserve text comparison";
+        const auto preserved = applyTableChanges(profile, result, textEdit, cancel);
+        QVERIFY2(preserved.error.isEmpty(), qPrintable(preserved.error));
+        const auto stored = std::find_if(preserved.definition.objects.begin(), preserved.definition.objects.end(),
+                                      [](const auto &object) { return object.name == "partial_text"; });
+        QVERIFY(stored != preserved.definition.objects.end());
+        QCOMPARE(stored->predicate, savedPredicate);
     }
     void metadataTypesArePreparedOnceAndRebuiltFromDisk() {
       using namespace navidog;using namespace navidog::sql::compiler;
@@ -1206,6 +1327,112 @@ private slots:
       auto check=compile(Dialect::SQLite,"SELECT n FROM owned_objects",{},&catalog,context);QVERIFY(check->ok());
       QCOMPARE(db->execute("SELECT COUNT(*) FROM owned_objects",{},token).rows[0][0].toInt(),0);
     }
+    void sqlServerScopeMetadataKeepsCompatibilityAndCollation() {
+      using namespace navidog;
+      using namespace navidog::sql::compiler;
+      QTemporaryDir storage;
+      QVERIFY(storage.isValid());
+      MetadataSnapshot fixture;
+      fixture.key = "sqlserver-scope-compiler-test";
+      fixture.profileId = "owned-profile";
+      fixture.identity = "owned-server";
+      fixture.database = "legacy";
+      fixture.schema = "dbo";
+      fixture.driver = DatabaseKind::SQLServer;
+      fixture.sqlServerCompatibilityLevel = 150;
+      fixture.caseSensitive = true;
+      fixture.refreshedMs = QDateTime::currentMSecsSinceEpoch();
+      fixture.verified = true;
+      const auto live = std::make_shared<const MetadataSnapshot>(fixture);
+      ServerVersionOptions defaults;
+      defaults.sqlServerMajor = 16;
+      auto versions = compilerVersionsWithMetadata(defaults, DatabaseKind::SQLServer, "legacy", live);
+      QCOMPARE(versions.sqlServerCompatibilityLevel.value_or(0), 150);
+      QVERIFY(versions.sqlServerCaseSensitiveIdentifiers.value_or(false));
+      QVERIFY(compilerVersionsWithMetadata(defaults, DatabaseKind::SQLServer, "other", live) == defaults);
+      QVERIFY(compilerVersionsWithMetadata(defaults, DatabaseKind::PostgreSQL, "legacy", live) == defaults);
+      auto explicitOverrides = defaults;
+      explicitOverrides.sqlServerCompatibilityLevel = 160;
+      explicitOverrides.sqlServerCaseSensitiveIdentifiers = false;
+      QVERIFY(compilerVersionsWithMetadata(explicitOverrides, DatabaseKind::SQLServer, "legacy", live) == explicitOverrides);
+      MetadataStore store(storage.filePath("metadata.sqlite"));
+      store.replace(fixture);
+      auto cached = store.load(fixture.key);
+      QVERIFY(cached);
+      QCOMPARE(cached->sqlServerCompatibilityLevel.value_or(0), 150);
+      QVERIFY(compilerVersionsWithMetadata(defaults, DatabaseKind::SQLServer, "legacy", cached) == defaults);
+      fixture.invalidated = true;
+      QVERIFY(compilerVersionsWithMetadata(defaults, DatabaseKind::SQLServer, "legacy",
+                 std::make_shared<const MetadataSnapshot>(fixture)) == defaults);
+      fixture.sqlServerCompatibilityLevel.reset();
+      store.replace(fixture);
+      cached = store.load(fixture.key);
+      QVERIFY(cached && !cached->sqlServerCompatibilityLevel);
+    }
+    void db2CompilerOptionsUseOnlyVerifiedDatabaseMetadata() {
+      using namespace navidog;
+      using namespace navidog::sql::compiler;
+      MetadataSnapshot fixture;
+      fixture.driver = DatabaseKind::Db2;
+      fixture.database = "SAMPLE";
+      fixture.refreshedMs = QDateTime::currentMSecsSinceEpoch();
+      fixture.verified = true;
+      fixture.db2Aggregates = {false, Db2DecimalMode::Dec31};
+      const auto read = [&](const QString &database, ServerVersionOptions explicitOptions = {}) {
+        return compilerVersionsWithMetadata(explicitOptions, DatabaseKind::Db2, database,
+                                            std::make_shared<const MetadataSnapshot>(fixture)).db2Aggregates;
+      };
+      QVERIFY(read("SAMPLE") == fixture.db2Aggregates);
+      QVERIFY(read("OTHER") == Db2AggregateOptions{});
+      ServerVersionOptions overrides;
+      overrides.db2Aggregates.largeAggregation = true;
+      QVERIFY(read("SAMPLE", overrides).largeAggregation == true);
+      QVERIFY(read("SAMPLE", overrides).decimalMode == Db2DecimalMode::Dec31);
+      fixture.verified = false;
+      QVERIFY(read("SAMPLE") == Db2AggregateOptions{});
+      fixture.verified = true;
+      fixture.refreshedMs -= MetadataSnapshot::ttlMs + 1;
+      QVERIFY(read("SAMPLE") == Db2AggregateOptions{});
+    }
+    void db2SchemaSwitchUsesVerifiedCatalogAndDoesNotFallBackToOldSchema() {
+      using namespace navidog;
+      using namespace navidog::sql::compiler;
+      MetadataSnapshot snapshot;
+      snapshot.driver = DatabaseKind::Db2;
+      snapshot.database = "SAMPLE";
+      snapshot.searchPath = QStringList{"SALES"};
+      snapshot.refreshedMs = QDateTime::currentMSecsSinceEpoch();
+      snapshot.verified = snapshot.tablesComplete = snapshot.columnsComplete = true;
+      for (const auto &schema : {QString("SALES"), QString("Archive")}) {
+        MetadataObject table;
+        table.kind = "table";
+        table.database = snapshot.database;
+        table.schema = schema;
+        table.name = "ITEMS";
+        table.columns = {{schema == "SALES" ? "LIVE_ID" : "ARCHIVE_ID", "INTEGER", {}, 1}};
+        snapshot.objects.push_back(std::move(table));
+      }
+      MetadataObject schema;
+      schema.kind = "schema";
+      schema.database = snapshot.database;
+      schema.schema = schema.name = "UNLOADED";
+      snapshot.objects.push_back(std::move(schema));
+      const MetadataCatalog catalog(std::make_shared<const MetadataSnapshot>(snapshot));
+      const NameResolutionContext names{"SAMPLE", "SALES", Dialect::Db2};
+      const auto check = [&](const char* sql) { return compile(Dialect::Db2, sql, {}, &catalog, names); };
+      const auto valid = check("SET SCHEMA 'Archive'; SELECT archive_id FROM items;");
+      QVERIFY(valid->ok());
+      const auto &select = valid->model.at(valid->model.roots.back() - 1);
+      QVERIFY(select.expressions[select.projections.front().expression].binding);
+      const auto wrong = check("SET SCHEMA 'Archive'; SELECT live_id FROM items;");
+      QVERIFY(!wrong->ok());
+      QVERIFY(wrong->diagnostics.front().code == DiagnosticCode::UnknownColumn);
+      const auto deferred = check("SET SCHEMA USER; SELECT live_id FROM items;");
+      QVERIFY(deferred->ok());
+      const auto &unknown = deferred->model.at(deferred->model.roots.back() - 1);
+      QVERIFY(!unknown.expressions[unknown.projections.front().expression].binding);
+      QVERIFY(check("SET SCHEMA UNLOADED; SELECT * FROM items;")->ok());
+    }
     void sqlServerIndexKeyMetadataKeepsTableOwnershipAndOrder() {
       using namespace navidog;
       using namespace navidog::sql::compiler;
@@ -1341,7 +1568,16 @@ private slots:
         QVERIFY(service.metadata(profile_,profile_.database,{},"refresh",true));QVERIFY(ready.wait(5000));auto result=qvariant_cast<MetadataResult>(ready.takeFirst()[1]);QVERIFY2(result.error.isEmpty(),qPrintable(result.error));QVERIFY(result.snapshot && result.snapshot->usable());
         QSignalSpy done(&service,&QueryService::completed);QVERIFY(service.run(profile_,"CREATE TABLE metadata_service_owned(n)"));QVERIFY(done.wait(3000));QVERIFY(invalidated.count()>=1);auto outcome=qvariant_cast<QueryOutcome>(done.takeFirst()[0]);QVERIFY(outcome.metadataChanged);
         QVERIFY(service.metadata(profile_,profile_.database,{},"disk-after-ddl",false));QVERIFY(ready.wait(3000));result=qvariant_cast<MetadataResult>(ready.takeFirst()[1]);QVERIFY(result.snapshot && result.snapshot->invalidated);QVERIFY(!result.snapshot->usable());
-        QVERIFY(service.metadata(profile_,profile_.database,{},"race-refresh",true));service.invalidateMetadata(profile_.id,profile_.database);QVERIFY(ready.wait(5000));result=qvariant_cast<MetadataResult>(ready.takeFirst()[1]);QVERIFY(!result.snapshot);QVERIFY(result.error.contains("已失效"));
+        QVERIFY(service.metadata(profile_, profile_.database, {}, "race-refresh", true));
+        service.invalidateMetadata(profile_.id, profile_.database);
+        QVERIFY(ready.wait(5000));
+        result = qvariant_cast<MetadataResult>(ready.takeFirst()[1]);
+        QVERIFY(!result.snapshot && result.superseded && !result.cancelled);
+        QVERIFY(result.error.contains("已失效"));
+        QVERIFY(service.metadata(profile_, profile_.database, {}, "retry-refresh", true));
+        QVERIFY(ready.wait(5000));
+        result = qvariant_cast<MetadataResult>(ready.takeFirst()[1]);
+        QVERIFY(result.snapshot && result.snapshot->usable() && !result.superseded);
         auto db=connectDatabase(profile_);db->execute("DROP TABLE metadata_service_owned",{},cancellation());
     }
     void nativeNonNullFactsRequireCurrentSnapshotAndSurviveCache() {try {
@@ -1633,6 +1869,20 @@ private slots:
         analysis=analyzeQueryScript(p,"public",functions,sql::splitStatements(functions,sql::Dialect::PostgreSQL),cancellation());
         QCOMPARE(analysis.statements.size(),2);QCOMPARE(analysis.statements[0].state,SqlAnalysisState::Parsed);
         QCOMPARE(analysis.statements[1].state,SqlAnalysisState::NotCovered);QVERIFY(analysis.statements[1].detail.contains("argument"));
+    }
+    void queryAnalysisUsesDb2Frontend() {
+        using namespace navidog;
+        auto profile = profile_;
+        profile.driver = DatabaseKind::Db2;
+        const std::string source =
+            "SELECT ID FROM APP.ITEMS FETCH FIRST 5 ROWS ONLY FOR READ ONLY OPTIMIZE FOR 2 ROWS WITH UR;";
+        const auto spans = sql::splitStatements(source, scriptDialect(profile.driver));
+        QCOMPARE(spans.size(), std::size_t(1));
+        const auto result = analyzeQueryScript(profile, "APP", source, spans, cancellation());
+        QCOMPARE(result.statements.size(), 1);
+        QCOMPARE(result.statements.front().state, SqlAnalysisState::Parsed);
+        QVERIFY(result.statements.front().generatedSql.contains("OPTIMIZE FOR 2 ROWS WITH UR"));
+        QVERIFY(!result.statements.front().unifiedAst.isEmpty());
     }
     void queryAnalysisRecognizesPostgresDoSource() {
         using namespace navidog;
@@ -2242,6 +2492,7 @@ private slots:
         QCOMPARE(navidog::detectVersion(K::MySQL,"8.4.9"),V::MySQL8_4);
         QCOMPARE(navidog::detectVersion(K::MySQL,"8.0.46"),V::MySQL8_0);
         QCOMPARE(navidog::detectVersion(K::PostgreSQL,"15.18 (Alpine)"),V::PostgreSQL15);
+        QCOMPARE(navidog::detectVersion(K::PostgreSQL,"19.0 (Debian 19.0-2.pgdg13+1)"),V::PostgreSQL19);
         QCOMPARE(navidog::detectVersion(K::Oracle,"23.26.1"),V::Oracle23);
         QCOMPARE(navidog::detectVersion(K::OceanBase,"5.7.25-OceanBase_CE-v4.3.5.5"),V::OceanBase4);
         QCOMPARE(navidog::detectVersion(K::TiDB,"8.0.11-TiDB-v8.5.3"),V::TiDB8);
@@ -2263,6 +2514,21 @@ private slots:
         const auto mysqlFamily = navidog::compilerMySqlVersion(K::MySQL,V::MySQL5_7,V::MySQL8_4,"8.4.11");
         QVERIFY(mysqlFamily && mysqlFamily->major == 5 && mysqlFamily->minor == 7 && !mysqlFamily->patch);
         QVERIFY(!navidog::compilerMySqlVersion(K::MySQL,V::Auto,V::Unknown,"8.0.11-TiDB-v8.5.3"));
+        const auto tidb = navidog::compilerServerVersions(K::TiDB,V::Auto,V::TiDB8,"8.0.11-TiDB-v8.5.7");
+        QVERIFY(tidb.tiDbVersion && tidb.tiDbVersion->major == 8 && tidb.tiDbVersion->patch == 7);
+        QVERIFY(!tidb.mySqlVersion && !tidb.oceanBaseVersion);
+        const auto tidbFamily = navidog::compilerServerVersions(K::TiDB,V::TiDB7,V::TiDB8,"8.0.11-TiDB-v8.5.7");
+        QVERIFY(tidbFamily.tiDbVersion && tidbFamily.tiDbVersion->major == 7 && !tidbFamily.tiDbVersion->minor);
+        const auto bareOb = navidog::compilerServerVersions(K::OceanBase,V::Auto,V::Unknown,"4.3.5.5");
+        const auto taggedOb = navidog::compilerServerVersions(K::OceanBaseOracle,V::OceanBase4,V::OceanBase4,
+                                                              "5.7.25-OceanBase_CE-v4.3.5.5");
+        QVERIFY(bareOb == taggedOb);
+        QVERIFY(taggedOb.oceanBaseVersion && taggedOb.oceanBaseVersion->major == 4 &&
+                taggedOb.oceanBaseVersion->patch == 5 && taggedOb.oceanBaseVersion->revision == 5);
+        QCOMPARE(navidog::detectVersion(K::OceanBase,"5.7.25"),V::Unknown);
+        QCOMPARE(navidog::detectVersion(K::OceanBase,"8.0.11-TiDB-v8.5.7"),V::Unknown);
+        QVERIFY(!navidog::compilerServerVersions(K::OceanBase,V::Auto,V::OceanBase5,"5.7.25").oceanBaseVersion);
+        QVERIFY(!navidog::compilerServerVersions(K::OceanBase,V::Auto,V::Unknown,"4.3.5.5.2").oceanBaseVersion);
         QVERIFY(navidog::isMySqlFamily(K::MariaDB));QVERIFY(!navidog::isMySqlFamily(K::PostgreSQL));QCOMPARE(navidog::quoteIdentifier("a`b",K::MariaDB),QString("`a``b`"));
         QCOMPARE(navidog::detectVersion(K::PostgreSQL,"unknown"),V::Unknown);
         QVERIFY(!navidog::versionBelongsTo(V::MySQL8_4,K::PostgreSQL));

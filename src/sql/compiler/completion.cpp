@@ -1,4 +1,5 @@
 #include "navidog/sql/compiler/dialect_features.hpp"
+#include "db2_registers.hpp"
 #include "navidog/sql/compiler/completion.hpp"
 #include "conversion_internal.hpp"
 #include "index_hints.hpp"
@@ -190,11 +191,12 @@ class Completer {
     ScalarVariable
   };
   Expect expect = Expect::Expression;
-  enum class AliasClause { None, OrderBy, GroupBy, Qualify };
+  enum class AliasClause { None, OrderBy, GroupBy, Having, Qualify };
   AliasClause aliasClause = AliasClause::None;
   std::vector<std::string> inspectionWords, keywordChoices;
   CatalogObjectKind objectKind=CatalogObjectKind::Table;
   std::vector<std::string> columnListTarget, listColumns;
+  bool generationExpressionSlot = false;
   bool indexExpressionList = false;
   bool punctuationCompletion = false;
   const char *columnListDetail="column of the indexed table";
@@ -327,6 +329,26 @@ class Completer {
     }
     return at;
   }
+  bool plainPreludeRead(const std::vector<Token> &list, std::size_t begin, std::size_t end) {
+    if (!wordAt(list, begin, "SELECT")) return false;
+    for (auto i = begin + 1; i < end; ++i) {
+      if ((i & 63u) == 0) stop();
+      const auto &token = list[i];
+      // Calls, nested statements, assignments and dialect-specific clauses
+      // still go through the script observer and its ordinary work budget.
+      if (token.kind == TokenKind::Variable || token.kind == TokenKind::Parameter || isSymbol(token, "(") ||
+          isSymbol(token, ":=") || isSymbol(token, ":")) return false;
+      if (token.kind != TokenKind::Word) continue;
+      const auto word = fold(token.value);
+      if (word == "INTO" || word == "FOR" || word == "LOCK" || word == "WITH" ||
+          word == "SET" || word == "USE" || word == "CALL" || word == "EXEC" ||
+          word == "EXECUTE" || word == "BEGIN" || word == "DECLARE" ||
+          word == "CREATE" || word == "DROP" || word == "ALTER" || word == "TRUNCATE" ||
+          word == "INSERT" || word == "UPDATE" || word == "DELETE" || word == "MERGE" ||
+          (word == "AS" && wordAt(list, i + 1, "OF"))) return false;
+    }
+    return true;
+  }
   void scriptPrelude() {
     // Keep byte coordinates unchanged: hide complete neighbouring statements
     // in this private analysis copy, and retain their declarations in an
@@ -349,6 +371,10 @@ class Completer {
     auto context = std::make_unique<ScriptContext>(dialect, catalog, names);
     std::size_t keepBegin = 0, keepEnd = normalized.size(), count = 0;
     bool inherited = false;
+    const auto chargeStatement = [&] {
+      if (++count > std::min<std::size_t>(options.language.limits.statements, 256))
+        throw CompilationAborted{};
+    };
     auto batch = separators.begin();
     for (std::size_t i = 0;
          i < significant.size() && significant[i].kind != TokenKind::End;) {
@@ -365,13 +391,11 @@ class Completer {
         keepBegin = significant[i++].range.end;
         continue;
       }
-      if (++count >
-          std::min<std::size_t>(options.language.limits.statements, 256))
-        throw CompilationAborted{};
       const auto begin = significant[i].range.begin;
       const bool isRoutine = isRoutineStart(dialect, significant, i);
       std::size_t end = begin;
       if (isRoutine) {
+        chargeStatement();
         auto previous = parseRoutineForCompletion(dialect, normalized.substr(begin), options.language);
         if (previous.ast.origin.end == 0)
           break;
@@ -402,6 +426,12 @@ class Completer {
           keepEnd = end;
           break;
         }
+        if (plainPreludeRead(significant, i, next)) {
+          keepBegin = end;
+          i = next + 1;
+          continue;
+        }
+        chargeStatement();
         auto previous = compile(dialect, normalized.substr(begin, end - begin),
                                 options.language, context.get(), context->namesAtStatement(names));
         if (previous->ok()) {
@@ -489,6 +519,17 @@ class Completer {
   bool preparedSourcePrefix(const std::vector<Token> &list, std::size_t at) const {
     return at >= 3 && wordAt(list, at-3, "PREPARE") && ident(list[at-2]) &&
            wordAt(list, at-1, "FROM");
+  }
+  bool tiDbAdvisorSource(const std::vector<Token> &list, std::size_t offset) const {
+    if (!allowEmbeddedSql || routineHeader ||
+        featureStatus(dialect, options.language, SqlFeature::TiDbIndexAdvisor) != FeatureStatus::Available)
+      return false;
+    const auto pos = std::lower_bound(list.begin(), list.end(), offset,
+        [](const Token &token, std::size_t at) { return token.range.begin < at; });
+    const auto index = std::size_t(pos - list.begin());
+    return index >= 4 && (index == 4 || isSymbol(list[index - 5], ";")) &&
+           wordAt(list, index - 4, "RECOMMEND") && wordAt(list, index - 3, "INDEX") &&
+           wordAt(list, index - 2, "RUN") && wordAt(list, index - 1, "FOR");
   }
   bool preparedSource(const std::vector<Token> &list, const Token &literal) {
     if (!mysqlPreparedLiterals() || literal.kind != TokenKind::String)
@@ -777,7 +818,8 @@ class Completer {
           duckDbColumnLiteral = t.range;
           break;
         }
-        if (preparedSource(significant, t)) {
+        if (preparedSource(significant, t) ||
+            (t.kind == TokenKind::String && tiDbAdvisorSource(significant, t.range.begin))) {
           result.suppressed = true;
           completeSqlLiteral(t);
           return false;
@@ -842,6 +884,13 @@ class Completer {
       if (at >= cursor)
         continue;
       const auto ch = source[at];
+      if (recoverLiteral && d.message == "unterminated quoted token" && d.range.end == code.size() &&
+          (ch == '\'' || (ch == '"' && !options.language.mysqlAnsiQuotes)) && tiDbAdvisorSource(significant, at)) {
+        auto closed = source;
+        closed.insert(base + code.size(), 1, ch);
+        result = Completer(dialect, std::move(closed), cursor, catalog, names, options, true, false).run();
+        return false;
+      }
       if (recoverLiteral && d.message == "unterminated quoted token" &&
           d.range.end == code.size() && routineDynamicPrefix(tokens, at) &&
           (ch == '\'' ||
@@ -1047,9 +1096,16 @@ class Completer {
     }
     return result;
   }
+  bool sqlServerNamedWindowCompletion() const {
+    return featureStatus(dialect, options.language, SqlFeature::SqlServerNamedWindows) == FeatureStatus::Available;
+  }
+  bool namedWindowCompletion() const {
+    return dialect == Dialect::PostgreSQL || dialect == Dialect::SQLite || dialect == Dialect::H2 ||
+           mysql(dialect) || sqlServerNamedWindowCompletion();
+  }
   bool namedWindowDefinition(std::size_t opening) {
-    if ((dialect!=Dialect::PostgreSQL && dialect!=Dialect::SQLite && !mysql(dialect)) ||
-        opening<3 || !wordAt(before,opening-1,"AS") || !ident(before[opening-2])) return false;
+    if (!namedWindowCompletion() || opening<3 ||
+        !wordAt(before,opening-1,"AS") || !ident(before[opening-2])) return false;
     auto name=opening-2;
     while (name && !wordAt(before,name-1,"WINDOW")) {
       stop();
@@ -1069,11 +1125,22 @@ class Completer {
     }
     return {};
   }
-  WindowReference windowReferenceAtCursor() const {
+  WindowReference windowReferenceAtCursor() {
     if (parameterPrefix || !qualifier.empty() || before.size()<2) return WindowReference::None;
-    const auto end=before.size();
-    if (wordAt(before,end-1,"OVER") && isSymbol(before[end-2],")")) return WindowReference::Direct;
-    if (windowOpening && *windowOpening+1==end && *windowOpening && wordAt(before,*windowOpening-1,"OVER"))
+    const auto end = before.size();
+    if (wordAt(before, end - 1, "OVER")) {
+      auto callEnd = end - 2;
+      if (callEnd >= 2 && wordAt(before, callEnd, "NULLS") &&
+          (wordAt(before, callEnd - 1, "IGNORE") || wordAt(before, callEnd - 1, "RESPECT")))
+        callEnd -= 2;
+      if (callEnd >= 2 && (wordAt(before, callEnd, "FIRST") || wordAt(before, callEnd, "LAST")) &&
+          wordAt(before, callEnd - 1, "FROM"))
+        callEnd -= 2;
+      if (isSymbol(before[callEnd], ")")) return WindowReference::Direct;
+    }
+    if (windowOpening && *windowOpening + 1 == end && *windowOpening &&
+        (wordAt(before, *windowOpening - 1, "OVER") ||
+         (sqlServerNamedWindowCompletion() && namedWindowDefinition(*windowOpening))))
       return WindowReference::Copy;
     return WindowReference::None;
   }
@@ -1427,7 +1494,8 @@ class Completer {
         const auto &q = parsed->model.queries.at(root - 1);
         if (q.origin.end > localBegin)
           continue;
-        if (q.ddl || q.transaction || q.role || q.mysqlHandler || q.oracleSession || q.kind == StatementKind::Call) {
+        if (q.ddl || q.transaction || q.role || q.mysqlHandler || q.oracleSession ||
+            q.db2Schema || q.db2SetPath || q.db2SetIsolation || q.kind == StatementKind::Call) {
           if (auto error = context->observe(parsed->model, root)) {
             result.diagnostics.push_back(*error);
             break;
@@ -1602,15 +1670,15 @@ class Completer {
         }
         bool incomingRow = false;
         if (t.pseudo && !q->conflicts.empty()) {
-          bool fromConflict = false, inUpdate = false;
+          bool fromConflict = false, inAction = false;
           for (const auto &arm : q->conflicts) {
             stop();
             if (arm.incomingTable != i) continue;
             fromConflict = true;
             incomingRow = !arm.rowAlias.empty(); // MySQL also exposes unqualified incoming columns.
-            inUpdate |= arm.updateRange.end && arm.updateRange.begin <= at && at <= arm.updateRange.end;
+            inAction |= arm.actionRange.end && arm.actionRange.begin <= at && at <= arm.actionRange.end;
           }
-          if (fromConflict && q == chosen && !inUpdate) continue;
+          if (fromConflict && q == chosen && !inAction) continue;
         }
         const auto alias =
             t.alias.empty() ? (t.name.empty() ? std::string{} : t.name.back())
@@ -1754,7 +1822,11 @@ class Completer {
   bool windowReferenceGrammar() {
     if (windowReference==WindowReference::None) return false;
     const bool copied=windowReference==WindowReference::Copy;
-    bool partitions=false,ordering=false;
+    const bool sqlServer = sqlServerNamedWindowCompletion();
+    bool partitions=false,ordering=false,frame=false;
+    if (copied && windowOpening && *windowOpening >= 2 &&
+        wordAt(before, *windowOpening - 1, "OVER") && sqlServerExactOrderedSetAt(*windowOpening - 2))
+      return false;
     if (copied) {
       auto i=std::lower_bound(tokens.begin(),tokens.end(),result.replacement.end,
           [](const Token &token,std::size_t at) { return token.range.begin<at; });
@@ -1772,15 +1844,24 @@ class Completer {
           if (word=="FROM" || word=="WHERE" || word=="WINDOW") break;
           partitions|=word=="PARTITION";
           ordering|=word=="ORDER";
+          frame|=word=="ROWS" || word=="RANGE" || word=="GROUPS";
         }
       }
     }
-    const bool named=dialect==Dialect::PostgreSQL || dialect==Dialect::SQLite || mysql(dialect);
-    if (named && cursorQuery && !partitions)
+    const bool declaration = copied && sqlServer && windowOpening && namedWindowDefinition(*windowOpening);
+    if (namedWindowCompletion() && cursorQuery && (sqlServer || !partitions))
       for (const auto &window:cursorQuery->namedWindows) {
         stop();
-        if (copied && (!window.specification.frameUnit.empty() ||
-                       (ordering && !window.specification.ordering.empty()))) continue;
+        if (declaration) {
+          const auto declared = canonical(before[*windowOpening - 2]);
+          const bool same = options.language.sqlServerCaseSensitiveIdentifiers.value_or(false) ?
+              window.name == declared : fold(window.name) == fold(declared);
+          if (same) continue;
+        }
+        if (copied && ((!sqlServer && !window.specification.frameUnit.empty()) ||
+            (frame && !window.specification.frameUnit.empty()) ||
+            (partitions && window.specification.partitions) ||
+            (ordering && !window.specification.ordering.empty()))) continue;
         add(window.name,spelling(window.name,quotedPrefix),"named window in this SELECT",CompletionKind::Alias,155);
       }
     if (copied) {
@@ -1807,6 +1888,13 @@ class Completer {
     };
     const bool exclusionSupported=dialect==Dialect::PostgreSQL || dialect==Dialect::SQLite;
     const bool nullPlacement=exclusionSupported || dialect==Dialect::Oracle;
+    const bool analytic = *windowOpening >= 2 && word(*windowOpening - 1, "OVER") &&
+        sqlServerExactOrderedSetAt(*windowOpening - 2);
+    if (analytic) {
+      if (start == n) return offer({"PARTITION BY"});
+      if (n == start + 1 && word(start, "PARTITION")) return offer({"BY"});
+      return false;
+    }
     if (start==n) return offer({"PARTITION BY","ORDER BY"});
     const auto last=n-1;
     std::optional<std::size_t> frame,separator;
@@ -2212,33 +2300,61 @@ class Completer {
     expect=Expect::WriteColumn;
     return true;
   }
-  bool sqliteConflictGrammar() {
-    if (dialect != Dialect::SQLite || before.empty() || !qualifier.empty() || quotedPrefix || parameterPrefix)
+  bool conflictActionGrammar() {
+    const bool sqlite = dialect == Dialect::SQLite;
+    const auto select = featureStatus(dialect, options.language, SqlFeature::PostgresConflictSelect);
+    if ((!sqlite && select == FeatureStatus::Unavailable) || before.empty() ||
+        !qualifier.empty() || quotedPrefix || parameterPrefix)
       return false;
     const auto word = [&](std::size_t i, std::string_view spelling) {
       return i < before.size() && wordAt(before, i, spelling);
     };
     std::size_t depth = 0;
     bool insert = false;
-    std::optional<std::size_t> conflict;
+    std::optional<std::size_t> conflict, action;
     for (std::size_t i = 0; i < before.size(); ++i) {
       if ((i & 63u) == 0) stop();
       if (isSymbol(before[i], "(")) { ++depth; continue; }
       if (isSymbol(before[i], ")") && depth) { --depth; continue; }
       if (depth) continue;
       insert |= word(i, "INSERT") || word(i, "REPLACE");
-      if (insert && word(i, "ON") && word(i + 1, "CONFLICT")) conflict = i;
+      if (insert && word(i, "ON") && word(i + 1, "CONFLICT")) {
+        conflict = i;
+        action.reset();
+      }
+      if (conflict && word(i, "DO")) action = i;
       if (word(i, "RETURNING")) return false;
     }
     if (!conflict || depth) return false;
     const auto last = before.size() - 1;
-    if (word(last, "DO"))
-      keywordChoices = {"NOTHING", "UPDATE SET"};
-    else if (word(last, "UPDATE") && last > *conflict && word(last - 1, "DO"))
+    const auto targetAt = *conflict + 2;
+    const bool target = targetAt < before.size() &&
+        (isSymbol(before[targetAt], "(") || (word(targetAt, "ON") && word(targetAt + 1, "CONSTRAINT")));
+    if (action == last) {
+      keywordChoices = {"NOTHING"};
+      if (sqlite || target) keywordChoices.push_back("UPDATE SET");
+      if (target && select == FeatureStatus::Available) keywordChoices.push_back("SELECT");
+    } else if (word(last, "UPDATE") && last > *conflict && word(last - 1, "DO"))
       keywordChoices = {"SET"};
     else if (word(last, "CONFLICT") && last == *conflict + 1)
-      keywordChoices = {"DO NOTHING", "DO UPDATE SET"};
-    else return false;
+      keywordChoices = sqlite ? std::vector<std::string>{"DO NOTHING", "DO UPDATE SET"} :
+                                std::vector<std::string>{"ON CONSTRAINT", "DO NOTHING"};
+    else if (select == FeatureStatus::Available && action && word(*action + 1, "SELECT")) {
+      const auto after = *action + 2;
+      if (before.size() == after)
+        keywordChoices = {"RETURNING", "WHERE", "FOR UPDATE", "FOR NO KEY UPDATE", "FOR SHARE", "FOR KEY SHARE"};
+      else if (!word(after, "FOR")) return false;
+      else if (last == after)
+        keywordChoices = {"UPDATE", "NO KEY UPDATE", "SHARE", "KEY SHARE"};
+      else if (last == after + 1 && word(last, "NO")) keywordChoices = {"KEY UPDATE"};
+      else if (last == after + 1 && word(last, "KEY")) keywordChoices = {"SHARE"};
+      else if (last == after + 2 && word(after + 1, "NO") && word(last, "KEY")) keywordChoices = {"UPDATE"};
+      else if ((last == after + 1 && (word(last, "SHARE") || word(last, "UPDATE"))) ||
+               (last == after + 2 && word(after + 1, "KEY") && word(last, "SHARE")) ||
+               (last == after + 3 && word(after + 1, "NO") && word(after + 2, "KEY") && word(last, "UPDATE")))
+        keywordChoices = {"RETURNING", "WHERE"};
+      else return false;
+    } else return false;
     expect = Expect::FixedKeywords;
     return true;
   }
@@ -2938,9 +3054,26 @@ class Completer {
     if (!word(0,"CREATE")) return false;
     const bool inlineTable=mysql(dialect) && (word(1,"TABLE") ||
         (word(1,"TEMPORARY") && word(2,"TABLE")));
-    const bool standalone=word(1,"INDEX") || (word(1,"UNIQUE") && word(2,"INDEX"));
-    if (!inlineTable && !standalone) return false;
     const auto last=before.size()-1;
+    const bool special = hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::MySqlSpecialIndex);
+    const auto specialWord = [&](std::size_t i) { return word(i, "FULLTEXT") || word(i, "SPATIAL"); };
+    if (special && !quotedPrefix && specialWord(last) &&
+        ((inlineTable && openColumnList()) || last == 1)) {
+      keywordChoices = inlineTable ? std::vector<std::string>{"INDEX", "KEY"} : std::vector<std::string>{"INDEX"};
+      expect = Expect::FixedKeywords;
+      return true;
+    }
+    const bool standalone=word(1,"INDEX") ||
+        ((word(1,"UNIQUE") || (special && specialWord(1))) && word(2,"INDEX"));
+    if (!inlineTable && !standalone) return false;
+    if (standalone && special && word(1,"FULLTEXT") && !quotedPrefix && !openColumnList()) {
+      if (word(last,"WITH") && last && symbol(last-1,")")) {
+        keywordChoices = {"PARSER"};
+        expect = Expect::FixedKeywords;
+        return true;
+      }
+      if (symbol(last,")")) add("WITH PARSER", "WITH PARSER ", "name a full-text parser plugin", CompletionKind::Keyword, 145);
+    }
     const bool yugabyte = options.language.extension == SqlExtension::YugabyteDb;
     if (standalone && yugabyte && word(last, "INDEX") && !quotedPrefix &&
         !prefix.empty() && std::string_view("NONCONCURRENTLY").substr(0, prefix.size()) == fold(prefix)) {
@@ -3068,10 +3201,11 @@ class Completer {
       if (head>=3 && word(head-2,"USING") && (word(head-1,"BTREE") || word(head-1,"HASH")))
         head-=2;
       const auto indexWord=[&](std::size_t i) { return word(i,"KEY") || word(i,"INDEX"); };
-      if (head>=2 && indexWord(head-1)) --head;
+      if (head>=2 && (indexWord(head-1) || (special && specialWord(head - 1)))) --head;
       else if (head>=3 && indexWord(head-2) && ident(before[head-1])) head-=2;
+      else if (head>=3 && special && specialWord(head-2) && ident(before[head-1])) head-=2;
       else return false;
-      if (head && word(head-1,"UNIQUE")) --head;
+      if (head && (word(head-1,"UNIQUE") || (special && specialWord(head - 1)))) --head;
       if (!head || (!symbol(head-1,",") && !symbol(head-1,"("))) return false;
     }
     std::size_t listDepth=0;
@@ -3435,13 +3569,17 @@ class Completer {
     for (const auto &column : definition->columns) {
       stop();
       if (++visited > options.maxCatalogEntries) { result.truncated = true; break; }
-      if (assignedColumns.count(key(column.name))) continue;
+      if (assignedColumns.count(key(column.name)) ||
+          (generationExpressionSlot && postgresGeneratedColumn(column.postgresGenerated)) ||
+          (nameSite.tiDbTtlColumns && !possibleTiDbTtlColumn(column.type, column.sqlType.get()))) continue;
       const bool primary = expect == Expect::ReferenceColumn && definition->primaryKeyKnown &&
           std::any_of(definition->primaryKey.begin(), definition->primaryKey.end(), [&](const auto &field) {
             return key(field) == key(column.name);
           });
+      const auto generated = column.postgresGenerated == PostgresGeneratedStorage::Virtual ? " · virtual generated" :
+          column.postgresGenerated == PostgresGeneratedStorage::Stored ? " · stored generated" : "";
       add(column.name, spelling(column.name, quotedPrefix),
-          columnListTarget.back() + " · " + valueTypeName(column.type) + (primary ? " · primary key" : ""),
+          columnListTarget.back() + " · " + valueTypeName(column.type) + (primary ? " · primary key" : "") + generated,
           CompletionKind::Column, primary ? 145 : 130);
     }
   }
@@ -3464,6 +3602,8 @@ class Completer {
     const bool maria=dialect==Dialect::MariaDB, tidb=dialect==Dialect::TiDB;
     const bool tableGuard=pg || maria, dropGuard=tableGuard || ms || tidb;
     const bool family=mysql(dialect), ora=dialect==Dialect::Oracle, sqlite=dialect==Dialect::SQLite;
+    const bool mysqlSpecialIndexes =
+        hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::MySqlSpecialIndex);
     std::size_t at=2;
     if (tableGuard && word(at,"IF")) {
       if (at+1==before.size()) return keywords({"EXISTS"});
@@ -3492,6 +3632,12 @@ class Completer {
     if (action==before.size() && qualifier.empty() && !quotedPrefix) {
       std::vector<std::string> choices{ms?"ADD":"ADD COLUMN","DROP COLUMN"};
       if (!sqlite) choices.push_back("ADD CONSTRAINT");
+      if (mysqlSpecialIndexes)
+        choices.insert(choices.end(), {"ADD FULLTEXT INDEX", "ADD SPATIAL INDEX"});
+      if (featureStatus(dialect, options.language, SqlFeature::MySqlOnlineDdl) == FeatureStatus::Available)
+        choices.insert(choices.end(), {"ALGORITHM", "LOCK"});
+      if (hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::MySqlAlterIndex))
+        choices.insert(choices.end(), {"ADD INDEX", "ADD UNIQUE INDEX", "DROP INDEX", "RENAME INDEX"});
       if (pg || ms || family) choices.push_back("ALTER COLUMN");
       if (pg && options.language.extension == SqlExtension::None)
         choices.insert(choices.end(), {"ENABLE ROW LEVEL SECURITY", "DISABLE ROW LEVEL SECURITY",
@@ -3590,6 +3736,66 @@ class Completer {
     const bool drop=word(action,"DROP"), alter=word(action,"ALTER"), rename=word(action,"RENAME");
     const bool modify=word(action,"MODIFY"), change=word(action,"CHANGE");
     const bool addColumn=word(action,"ADD");
+    if (alter && action + 1 == before.size() && qualifier.empty() && !quotedPrefix &&
+        featureStatus(dialect, options.language, SqlFeature::MySqlIndexVisibility) == FeatureStatus::Available) {
+      add("INDEX", "INDEX ", "index visibility", CompletionKind::Keyword, 150);
+      if (dialect == Dialect::MariaDB)
+        add("KEY", "KEY ", "ignore index", CompletionKind::Keyword, 145);
+    }
+    if ((addColumn || drop || rename) && action + 1 == before.size() && qualifier.empty() &&
+        !quotedPrefix && hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::MySqlAlterIndex)) {
+      add("INDEX", "INDEX ", "table index", CompletionKind::Keyword, 150);
+      add("KEY", "KEY ", "table index", CompletionKind::Keyword, 145);
+      if (addColumn) add("UNIQUE INDEX", "UNIQUE INDEX ", "unique table index", CompletionKind::Keyword, 145);
+    }
+    if (mysqlSpecialIndexes && addColumn && qualifier.empty()) {
+      const auto kind = action + 1;
+      const bool fulltext = word(kind, "FULLTEXT");
+      if (kind == before.size() && !quotedPrefix) {
+        add("FULLTEXT", "FULLTEXT ", "full-text index", CompletionKind::Keyword, 145);
+        add("SPATIAL", "SPATIAL ", "spatial index", CompletionKind::Keyword, 145);
+      }
+      if (fulltext || word(kind, "SPATIAL")) {
+        auto opening = kind + 1;
+        if (opening == before.size()) return keywords({"INDEX", "KEY"});
+        if (word(opening, "INDEX") || word(opening, "KEY")) ++opening;
+        if (identifier(opening)) ++opening;
+        const auto last = before.size() - 1;
+        if (!symbol(opening, "(")) return false;
+        if (depth == 0 && fulltext && !quotedPrefix) {
+          if (symbol(last, ")")) return keywords({"WITH PARSER"});
+          if (word(last, "WITH") && symbol(last - 1, ")")) return keywords({"PARSER"});
+        }
+        if (openColumnList() == opening && (symbol(last, "(") || symbol(last, ","))) {
+          const auto columnsFrom = [&](const ModelStatement &statement) {
+            if (statement.kind != StatementKind::Alter || !statement.ddl ||
+                statement.ddl->name != target || statement.tables.empty()) return false;
+            const auto &table = statement.tables.back();
+            if (table.definition)
+              for (const auto &column : table.definition->columns) {
+                stop();
+                if (listColumns.size() >= options.maxCatalogEntries) {
+                  result.truncated = true;
+                  break;
+                }
+                listColumns.push_back(column.name);
+              }
+            return true;
+          };
+          if (!cursorQuery || !columnsFrom(*cursorQuery)) {
+            auto prefixSql = source.substr(base, before.back().range.end - base);
+            prefixSql += " __nvd_index_column__)";
+            const auto partial = compile(dialect, std::move(prefixSql), options.language, catalog, names);
+            if (partial->syntaxValid && partial->model.roots.size() == 1)
+              columnsFrom(partial->model.at(partial->model.roots.front() - 1));
+          }
+          excludeEarlierListColumns(opening);
+          expect = Expect::ColumnList;
+          return true;
+        }
+        return false;
+      }
+    }
     if (dialect == Dialect::MySQL && action == at && action + 1 == before.size() &&
         (drop || addColumn) && qualifier.empty() && !quotedPrefix)
       add("PARTITION", "PARTITION", "partition operation", CompletionKind::Keyword, 145);
@@ -3662,17 +3868,44 @@ class Completer {
       }
       return false;
     }
+    const bool canSetGeneration = featureStatus(dialect, options.language,
+        SqlFeature::PostgresSetGenerationExpression) == FeatureStatus::Available;
+    const bool canDropGeneration = featureStatus(dialect, options.language,
+        SqlFeature::PostgresDropGenerationExpression) == FeatureStatus::Available;
     if (slot+1==before.size() && qualifier.empty()) {
       if (drop && pg) return keywords({"CASCADE","RESTRICT"});
       if (rename && (explicitColumn || pg)) return keywords({"TO"});
-      if (alter && pg) return keywords({"TYPE","SET DATA TYPE","SET DEFAULT","DROP DEFAULT","SET NOT NULL","DROP NOT NULL"});
+      if (alter && pg) {
+        std::vector<std::string> choices{"TYPE","SET DATA TYPE","SET DEFAULT","DROP DEFAULT","SET NOT NULL","DROP NOT NULL"};
+        if (canSetGeneration) choices.push_back("SET EXPRESSION AS");
+        if (canDropGeneration) choices.push_back("DROP EXPRESSION");
+        return keywords(std::move(choices));
+      }
       if (alter && family) return keywords({"SET DEFAULT","DROP DEFAULT"});
       if (change) { expect=Expect::ObjectDeclaration; return true; }
     }
     if (alter && (pg || family) && (word(slot+1,"SET") || word(slot+1,"DROP"))) {
+      const bool setting = word(slot+1, "SET");
       if (slot+2==before.size()) {
         if (!pg) return keywords({"DEFAULT"});
-        return word(slot+1,"SET")?keywords({"DATA TYPE","DEFAULT","NOT NULL"}):keywords({"DEFAULT","NOT NULL"});
+        std::vector<std::string> choices{"DEFAULT", "NOT NULL"};
+        if (setting) choices.push_back("DATA TYPE");
+        if (setting ? canSetGeneration : canDropGeneration)
+          choices.push_back(setting ? "EXPRESSION AS" : "EXPRESSION");
+        return keywords(std::move(choices));
+      }
+      if (word(slot+2, "EXPRESSION")) {
+        if (setting && canSetGeneration) {
+          if (slot+3==before.size()) return keywords({"AS"});
+          if (word(slot+3, "AS") && symbol(slot+4, "(") && depth) {
+            generationExpressionSlot = true;
+            assignedColumns.insert(key(canonical(before[slot])));
+            return columns({});
+          }
+        } else if (!setting && canDropGeneration) {
+          if (slot+3==before.size()) return keywords({"IF EXISTS"});
+          if (word(slot+3, "IF") && slot+4==before.size()) return keywords({"EXISTS"});
+        }
       }
       if (pg && slot+3==before.size() && word(slot+1,"SET") && word(slot+2,"DATA"))
         return keywords({"TYPE"});
@@ -3923,12 +4156,23 @@ class Completer {
         before.back().value == ")")
       return offer({"LOCAL", "GLOBAL"});
     if (word(1) != "TABLE" || before.size() < 3) return false;
+    const bool ttl = featureStatus(dialect, options.language, SqlFeature::TiDbTtl) == FeatureStatus::Available;
+    const bool jobInterval =
+        featureStatus(dialect, options.language, SqlFeature::TiDbTtlJobInterval) == FeatureStatus::Available;
+    if (alter && ttl && last == "REMOVE" && (before.size() == 4 || before.size() == 6))
+      return offer({"TTL"});
     if (last == "PLACEMENT" && tidb) return offer({"POLICY"});
     if (last == "SET" && !tidb && alter) return offer({"TABLEGROUP"});
     if (alter && (before.size() == 3 ||
-        (before.size() == 5 && before[3].value == ".")) && ident(before.back()))
-      return tidb ? offer({"PLACEMENT POLICY", "SHARD_ROW_ID_BITS", "AUTO_RANDOM_BASE", "ADD", "DROP", "MODIFY", "RENAME"})
-                  : offer({"SET TABLEGROUP", "ADD", "DROP", "MODIFY", "RENAME"});
+        (before.size() == 5 && before[3].value == ".")) && ident(before.back())) {
+      if (!tidb) return offer({"SET TABLEGROUP", "ADD", "DROP", "MODIFY", "RENAME"});
+      std::vector<std::string> choices{"PLACEMENT POLICY", "SHARD_ROW_ID_BITS", "AUTO_RANDOM_BASE", "ADD", "DROP", "MODIFY", "RENAME"};
+      if (ttl) choices.insert(choices.end(), {"TTL", "TTL_ENABLE", "REMOVE TTL"});
+      if (jobInterval) choices.emplace_back("TTL_JOB_INTERVAL");
+      if (featureStatus(dialect, options.language, SqlFeature::MySqlOnlineDdl) == FeatureStatus::Available)
+        choices.insert(choices.end(), {"ALGORITHM", "LOCK"});
+      return offer(std::move(choices));
+    }
     if (!create) return false;
 
     std::vector<std::size_t> opens;
@@ -3941,10 +4185,13 @@ class Completer {
         opens.pop_back();
       }
     }
-    if (closed && opens.empty())
-      return tidb ? offer({"PLACEMENT POLICY", "SHARD_ROW_ID_BITS", "PRE_SPLIT_REGIONS",
-                           "AUTO_RANDOM_BASE", "ENGINE", "PARTITION BY", "AS"})
-                  : offer({"TABLEGROUP", "PARTITION BY", "AS"});
+    if (closed && opens.empty()) {
+      if (!tidb) return offer({"TABLEGROUP", "PARTITION BY", "AS"});
+      std::vector<std::string> choices{"PLACEMENT POLICY", "SHARD_ROW_ID_BITS", "PRE_SPLIT_REGIONS",
+                                       "AUTO_RANDOM_BASE", "ENGINE", "PARTITION BY", "AS"};
+      if (ttl) choices.emplace_back("TTL");
+      return offer(std::move(choices));
+    }
     if (tidb && opens.size() == 1) {
       const auto key = closed ? *closed : before.size();
       if (key >= 2 && word(key - 2) == "PRIMARY" && word(key - 1) == "KEY")
@@ -4635,12 +4882,56 @@ class Completer {
     }
     return false;
   }
+  bool sqlServerExactOrderedSetAt(std::size_t close) {
+    if (dialect != Dialect::SQLServer || close >= before.size() || !isSymbol(before[close], ")"))
+      return false;
+    const auto ordering = openingParenthesis(close);
+    if (!ordering || *ordering < 3 || !wordAt(before, *ordering - 1, "GROUP") ||
+        !wordAt(before, *ordering - 2, "WITHIN") || !isSymbol(before[*ordering - 3], ")"))
+      return false;
+    const auto arguments = openingParenthesis(*ordering - 3);
+    return arguments && *arguments && before[*arguments - 1].kind == TokenKind::Word &&
+        sqlServerExactPercentile(fold(before[*arguments - 1].value)) &&
+        (*arguments < 2 || !isSymbol(before[*arguments - 2], "."));
+  }
   bool orderedSetGrammar() {
-    if (dialect!=Dialect::PostgreSQL || quotedPrefix || parameterPrefix ||
+    const bool exact = featureStatus(dialect, options.language, SqlFeature::SqlServerExactPercentiles) == FeatureStatus::Available;
+    const bool approximate = featureStatus(dialect, options.language, SqlFeature::SqlServerApproxPercentiles) == FeatureStatus::Available;
+    const bool concat = featureStatus(dialect, options.language, SqlFeature::SqlServerStringAggOrder) == FeatureStatus::Available;
+    const bool postgres = dialect == Dialect::PostgreSQL;
+    if ((!exact && !approximate && !concat && !postgres) || quotedPrefix || parameterPrefix ||
         !qualifier.empty() || before.size()<3) return false;
     const auto i=before.size()-1;
+    const auto sqlServerPercentile = [&](std::size_t name) {
+      if (before[name].kind != TokenKind::Word || (name && isSymbol(before[name - 1], "."))) return false;
+      const auto native = fold(before[name].value);
+      return (exact && sqlServerExactPercentile(native)) || (approximate && sqlServerApproxPercentile(native));
+    };
+    const auto existing = [&](std::string_view keyword) {
+      const auto end = skipHorizontal(result.replacement.end);
+      const auto next = std::find_if(tokens.begin(), tokens.end(), [&](const auto &token) {
+        return token.kind != TokenKind::Comment && token.range.begin >= end;
+      });
+      return next != tokens.end() && next->kind == TokenKind::Word && fold(next->value) == keyword;
+    };
+    if (exact && sqlServerExactOrderedSetAt(i) && !existing("OVER")) {
+      add("OVER", "OVER ()", "SQL Server percentile window", CompletionKind::Keyword, 155, 6);
+      expect = Expect::FixedKeywords;
+      return true;
+    }
+    if (exact && wordAt(before, i, "OVER") && sqlServerExactOrderedSetAt(i - 1)) {
+      add("PARTITION BY", "(PARTITION BY )", "SQL Server percentile partition", CompletionKind::Keyword, 155, 14);
+      expect = Expect::FixedKeywords;
+      return true;
+    }
+    if (isSymbol(before[i], "(") && sqlServerPercentile(i - 1)) {
+      expect = Expect::FixedKeywords;
+      for (const auto *value : {"0.1", "0.5", "0.9"})
+        add(value, value, "percentile fraction", CompletionKind::Snippet, 150);
+      return true;
+    }
     if (wordAt(before,i,"WITHIN") && isSymbol(before[i-1],")"))
-      keywordChoices=options.language.calciteExtensions?std::vector<std::string>{"GROUP","DISTINCT"}:
+      keywordChoices=postgres && options.language.calciteExtensions?std::vector<std::string>{"GROUP","DISTINCT"}:
           std::vector<std::string>{"GROUP"};
     else if (i>=2 && isSymbol(before[i],"(") && wordAt(before,i-1,"GROUP") && wordAt(before,i-2,"WITHIN"))
       keywordChoices={"ORDER BY"};
@@ -4655,16 +4946,18 @@ class Completer {
         if (isSymbol(before[open],")")) ++depth;
         if (isSymbol(before[open],"(") && --depth==0) break;
       }
-      if (!open || depth ||
-          (!wordAt(before,open-1,"MODE") && !wordAt(before,open-1,"PERCENTILE_DISC") &&
-           !wordAt(before,open-1,"PERCENTILE_CONT"))) return false;
-      const auto end=skipHorizontal(result.replacement.end);
-      const auto next=std::find_if(tokens.begin(),tokens.end(),[&](const auto &token) {
-        return token.kind!=TokenKind::Comment && token.range.begin>=end;
-      });
-      if (next!=tokens.end() && next->kind==TokenKind::Word && fold(next->value)=="WITHIN") return false;
+      if (!open || depth) return false;
+      const bool supported = postgres ?
+          wordAt(before,open-1,"MODE") || wordAt(before,open-1,"PERCENTILE_DISC") ||
+          wordAt(before,open-1,"PERCENTILE_CONT") :
+          sqlServerPercentile(open - 1) || (concat && wordAt(before, open - 1, "STRING_AGG") &&
+              (open < 2 || !isSymbol(before[open - 2], ".")));
+      if (!supported || existing("WITHIN")) return false;
       const std::string clause="WITHIN GROUP (ORDER BY ";
-      add("WITHIN GROUP",clause+")","ordered-set aggregate",CompletionKind::Keyword,150,clause.size());
+      const bool analytic = exact && sqlServerExactPercentile(fold(before[open - 1].value));
+      add("WITHIN GROUP",clause + (analytic ? ") OVER ()" : ")"),
+          postgres ? "ordered-set aggregate" : "SQL Server aggregate ordering",
+          CompletionKind::Keyword,150,clause.size());
     } else return false;
     expect=Expect::FixedKeywords;
     return true;
@@ -5422,6 +5715,11 @@ class Completer {
         choices.push_back("FETCH FIRST");
       if (dialect == Dialect::SQLServer && clause == "ORDER") choices.push_back("OFFSET");
     }
+    if (dialect == Dialect::Db2 && !joinModifier &&
+        (page || clause == "FETCH" || ((clause == "WHERE" || clause == "HAVING") && finishedPredicate))) {
+      if (clause != "FETCH") choices.insert(choices.end(), {"OFFSET", "FETCH FIRST", "LIMIT"});
+      choices.insert(choices.end(), {"FOR READ ONLY", "OPTIMIZE FOR", "WITH UR", "WITH CS", "WITH RS", "WITH RR"});
+    }
     if (dialect == Dialect::Oracle && options.language.oracleAtLeast(12) &&
         (page || (!joinModifier && (clause == "WHERE" || clause == "HAVING") && finishedPredicate)))
       choices.insert(choices.end(), {"OFFSET", "FETCH FIRST"});
@@ -5439,6 +5737,10 @@ class Completer {
         (clause == "FROM" || clause == "FETCH" || clause == "OFFSET" ||
          (clause == "WHERE" && finishedPredicate) || (clause == "ORDER" && word(head + 1) == "BY")))
       choices.insert(choices.end(), {"FOR JSON PATH", "FOR XML PATH", "FOR BROWSE"});
+    if (sqlServerNamedWindowCompletion() && !joinModifier &&
+        (from || ((clause == "WHERE" || clause == "HAVING") && finishedPredicate) ||
+         (clause == "GROUP" && word(head + 1) == "BY")))
+      choices.push_back("WINDOW");
     if (hasFeatureGrammar({dialect, extension}, SqlFeature::Qualify) && !joinModifier &&
         (from || clause == "USING" || clause == "WHERE" || clause == "HAVING" ||
          clause == "WINDOW" || (clause == "ON" && finishedPredicate) ||
@@ -5505,7 +5807,14 @@ class Completer {
       if (markerExpression(order.expression)) return AliasClause::OrderBy;
     for (const auto id : cursorQuery->distinctOn)
       if (markerExpression(id)) return AliasClause::OrderBy;
-    if (dialect == Dialect::PostgreSQL || mysql(dialect) || dialect == Dialect::SQLite)
+    const bool oracleGrouping =
+        featureStatus(dialect, options.language, SqlFeature::OracleGroupingAliases) == FeatureStatus::Available;
+    if (oracleGrouping && cursorQuery->having) {
+      const auto &predicate = cursorQuery->expressions.at(cursorQuery->having);
+      const auto at = result.replacement.begin - base;
+      if (predicate.origin.begin <= at && at < predicate.origin.end) return AliasClause::Having;
+    }
+    if (oracleGrouping || dialect == Dialect::PostgreSQL || mysql(dialect) || dialect == Dialect::SQLite)
       for (auto group : cursorQuery->groupBy)
         if (markerExpression(group)) return AliasClause::GroupBy;
     return AliasClause::None;
@@ -5883,6 +6192,35 @@ class Completer {
     }
     return true;
   }
+  bool tiDbAdvisorGrammar() {
+    using Site = TiDbAdvisorCompletion;
+    const auto site = nameSite.tiDbAdvisor;
+    if (site == Site::None) return false;
+    expect = Expect::FixedKeywords;
+    punctuationCompletion = true;
+    if (site == Site::Keywords) {
+      keywordChoices = std::move(nameSite.keywords);
+      return true;
+    }
+    if (qualifier.empty() && !quotedPrefix && !parameterPrefix) {
+      if (site == Site::Option) {
+        const auto end = skipHorizontal(result.replacement.end);
+        const bool hasEquals = end < source.size() && source[end] == '=';
+        for (const auto option : {TiDbAdvisorOptionKind::MaxIndexCount, TiDbAdvisorOptionKind::MaxIndexColumns,
+                                  TiDbAdvisorOptionKind::MaxQueryCount, TiDbAdvisorOptionKind::Timeout}) {
+          const std::string name(tiDbAdvisorOptionName(option));
+          add(name, hasEquals ? name : name + " = ", "TiDB index advisor option", CompletionKind::Keyword, 150);
+        }
+      }
+      if (site == Site::QueryText)
+        add("SQL", "''", "query to analyze", CompletionKind::Snippet, 150, 1);
+      if (site == Site::Timeout)
+        add("30s", "'30s'", "duration", CompletionKind::Snippet, 150);
+      if (site == Site::Integer)
+        add("1", "1", "positive integer", CompletionKind::Snippet, 150);
+    }
+    return true;
+  }
   bool tiDbExplainGrammar() {
     if (dialect != Dialect::TiDB) return false;
     const auto site = nameSite.tiDbExplain;
@@ -6047,6 +6385,28 @@ class Completer {
     }
     return true;
   }
+  bool mySqlFullTextGrammar() {
+    using Site = MySqlFullTextCompletion;
+    const auto site = nameSite.mySqlFullText;
+    if (site == Site::None) return false;
+    expect = Expect::FixedKeywords;
+    punctuationCompletion = true;
+    if (site == Site::Column) {
+      if (!parameterPrefix) columns();
+    } else if (site == Site::Term) {
+      variables();
+      if (prefix.empty() && qualifier.empty() && !quotedPrefix && !parameterPrefix)
+        add("''", "''", "full-text search term", CompletionKind::Keyword, 145, 1);
+      if (!parameterPrefix) functions();
+    } else if (qualifier.empty() && !quotedPrefix && !parameterPrefix) {
+      const auto end = skipHorizontal(result.replacement.end);
+      if (site == Site::Against && (end == source.size() || source[end] != '('))
+        add("AGAINST", "AGAINST ()", "full-text search term", CompletionKind::Keyword, 150, 9);
+      else
+        keywordChoices = std::move(nameSite.keywords);
+    }
+    return true;
+  }
   bool mySqlJsonValueGrammar() {
     using Site = MySqlJsonValueCompletion;
     const auto site = nameSite.mySqlJsonValue;
@@ -6129,8 +6489,40 @@ class Completer {
         qualifier.empty() && !quotedPrefix && !parameterPrefix)
       add("TRANSACTION", "TRANSACTION ", "configure the current transaction", CompletionKind::Keyword, 148);
     if (dialect == Dialect::Oracle && before.size() == 1 && wordAt(before, 0, "ALTER") &&
-        qualifier.empty() && !quotedPrefix && !parameterPrefix)
+        qualifier.empty() && !quotedPrefix && !parameterPrefix) {
       add("SESSION SET", "SESSION SET ", "configure the current session", CompletionKind::Keyword, 148);
+      if (options.language.extension == SqlExtension::None)
+        for (const std::string kind : {"FUNCTION", "PROCEDURE", "PACKAGE"})
+          add(kind, kind + " ", "alter a PL/SQL object", CompletionKind::Keyword, 148);
+    }
+    if (dialect == Dialect::Db2 && wordAt(before, 0, "SET") && qualifier.empty() &&
+        !quotedPrefix && !parameterPrefix && (before.size() == 1 ||
+          (before.size() == 2 && wordAt(before, 1, "CURRENT")))) {
+      expect = Expect::FixedKeywords;
+      punctuationCompletion = true;
+      keywordChoices = before.size() == 1 ? std::vector<std::string>{"SCHEMA", "CURRENT SCHEMA", "ISOLATION",
+                                                                    "CURRENT ISOLATION", "PATH", "CURRENT PATH", "CURRENT_PATH"}
+                                         : std::vector<std::string>{"SCHEMA", "SQLID", "ISOLATION", "PATH"};
+      return;
+    }
+    if (nameSite.db2PathValue) {
+      expect = Expect::FixedKeywords;
+      punctuationCompletion = true;
+      if (qualifier.empty() && !parameterPrefix) {
+        if (catalog) objects(CatalogObjectKind::Schema);
+        if (!quotedPrefix) keywordChoices = std::move(nameSite.keywords);
+      }
+      return;
+    }
+    if (nameSite.db2SchemaValue) {
+      expect = Expect::FixedKeywords;
+      punctuationCompletion = true;
+      if (qualifier.empty() && !parameterPrefix) {
+        if (catalog) objects(CatalogObjectKind::Schema);
+        if (!quotedPrefix) keywordChoices = {"USER", "SESSION_USER", "CURRENT_USER", "SYSTEM_USER"};
+      }
+      return;
+    }
     if (nameSite.oracleSessionSchema || nameSite.oracleSessionKeywords) {
       expect = Expect::FixedKeywords;
       punctuationCompletion = true;
@@ -6148,6 +6540,13 @@ class Completer {
           add("''", "''", "transaction name", CompletionKind::Keyword, 145, 1);
         else keywordChoices = std::move(nameSite.keywords);
       }
+      return;
+    }
+    if (nameSite.windowModifiers) {
+      expect = Expect::FixedKeywords;
+      punctuationCompletion = true;
+      if (qualifier.empty() && !quotedPrefix && !parameterPrefix)
+        keywordChoices = std::move(nameSite.keywords);
       return;
     }
     if (nameSite.sqlServerJsonKeywords) {
@@ -6175,8 +6574,9 @@ class Completer {
           add(name, spelling(name, quotedPrefix), "DuckDB lambda parameter", CompletionKind::Variable, 185);
       return;
     }
-    if (tiDbExplainGrammar() || tiDbSnapshotGrammar() || oracleFlashbackGrammar() || oraclePaginationGrammar() || mySqlJsonValueGrammar() ||
-        mySqlJsonMembershipGrammar() || postgresJsonPredicateGrammar() || postgresJsonGrammar() || sqlServerFullTextGrammar()) return;
+    if (tiDbAdvisorGrammar() || tiDbExplainGrammar() || tiDbSnapshotGrammar() || oracleFlashbackGrammar() || oraclePaginationGrammar() || mySqlJsonValueGrammar() ||
+        mySqlJsonMembershipGrammar() || mySqlFullTextGrammar() || postgresJsonPredicateGrammar() ||
+        postgresJsonGrammar() || sqlServerFullTextGrammar()) return;
     if (dialect == Dialect::SQLServer && before.size() == 1 &&
         (wordAt(before, 0, "CREATE") || wordAt(before, 0, "UPDATE") || wordAt(before, 0, "DROP")) &&
         qualifier.empty() && !parameterPrefix && !quotedPrefix)
@@ -6417,6 +6817,66 @@ class Completer {
       }
       return;
     }
+    if (nameSite.kind == NameCompletionKind::MySqlAlterIndexName) {
+      expect = Expect::FixedKeywords;
+      if (!parameterPrefix && qualifier.empty()) {
+        if (!quotedPrefix) keywordChoices = std::move(nameSite.keywords);
+        if (catalog && !nameSite.columnTable.empty()) {
+          const auto indexes = catalog->listTableIndexes(names, nameSite.columnTable, options.maxCatalogEntries + 1);
+          result.truncated |= indexes.size() > options.maxCatalogEntries;
+          for (std::size_t i = 0; i < std::min(indexes.size(), options.maxCatalogEntries); ++i) {
+            stop();
+            const auto &index = indexes[i];
+            if (asciiUpper(index) != "PRIMARY")
+              add(index, spelling(index, quotedPrefix), nameSite.columnTable.back(), CompletionKind::Index, 148);
+          }
+        }
+      }
+      return;
+    }
+    if (nameSite.tiDbTtlColumns) {
+      if (!qualifier.empty() || parameterPrefix) {
+        expect = Expect::FixedKeywords;
+      } else if (wordAt(before, 0, "CREATE")) {
+        expect = Expect::ColumnList;
+        listColumns = *nameSite.tiDbTtlColumns;
+        columnListDetail = "TiDB TTL date column";
+      } else {
+        expect = Expect::WriteColumn;
+        columnListTarget = nameSite.columnTable;
+      }
+      return;
+    }
+    if (nameSite.kind == NameCompletionKind::MySqlIndexColumn) {
+      expect = Expect::ColumnList;
+      indexExpressionList = nameSite.mysqlIndexExpression;
+      if (!qualifier.empty()) {
+        if (!indexExpressionList || qualifier.size() > nameSite.columnTable.size() ||
+            !std::equal(qualifier.rbegin(), qualifier.rend(), nameSite.columnTable.rbegin(),
+                        [&](const auto &a, const auto &b) { return key(a) == key(b); }))
+          return;
+      }
+      const auto fill = [&](const TableDefinition &table) {
+        for (const auto &column : table.columns) {
+          stop();
+          if (listColumns.size() >= options.maxCatalogEntries) {
+            result.truncated = true;
+            break;
+          }
+          listColumns.push_back(column.name);
+        }
+      };
+      if (cursorQuery && !cursorQuery->tables.empty() &&
+          cursorQuery->tables.back().definition)
+        fill(*cursorQuery->tables.back().definition);
+      else if (!nameSite.mysqlInlineIndexColumns.empty())
+        listColumns = std::move(nameSite.mysqlInlineIndexColumns);
+      else if (catalog)
+        if (const auto table = catalog->findTable(names, nameSite.columnTable)) fill(*table);
+      if (!indexExpressionList)
+        if (const auto list = openColumnList()) excludeEarlierListColumns(*list);
+      return;
+    }
     if (nameSite.sqlServerIndexPartitionExpression) {
       expect = Expect::FixedKeywords;
       punctuationCompletion = true;
@@ -6569,7 +7029,7 @@ class Completer {
     }
     if (sqliteMaintenanceGrammar() || tableIndexHintGrammar() || postgresCteTraversalGrammar()) return;
     if (triggerRowGrammar() || constraintColumnGrammar() || indexColumnGrammar() ||
-        conflictColumnGrammar() || conflictAssignmentGrammar() || sqliteConflictGrammar() ||
+        conflictColumnGrammar() || conflictAssignmentGrammar() || conflictActionGrammar() ||
         postgresReturningGrammar() || postgresIdentityOverrideGrammar() ||
         outputIntoGrammar() || writeColumnGrammar() || referenceColumnGrammar()) return;
     aliasClause = aliasClauseAtCursor();
@@ -6892,14 +7352,53 @@ class Completer {
           CompletionKind::Statistic, 149);
     }
   }
+  bool oracleGroupingAlias(ExprId root, bool groupKey) {
+    std::vector<ExprId> pending{root};
+    for (std::size_t visits = 0; !pending.empty(); ++visits) {
+      if (visits == 128) return false;
+      stop();
+      const auto id = pending.back();
+      pending.pop_back();
+      const auto &expr = cursorQuery->expressions.at(id);
+      if (expr.query || expr.window || expr.localSymbol || expr.outputColumn) return false;
+      switch (expr.kind) {
+      case ExprKind::Name:
+        if (!expr.binding || expr.binding->scope != cursorQuery->id) return false;
+        break;
+      case ExprKind::Call: {
+        const auto kind = callKind(expr, dialect);
+        if (kind != RoutineKind::Scalar && (groupKey || kind != RoutineKind::Aggregate)) return false;
+        break;
+      }
+      case ExprKind::Star:
+        if (groupKey || id == root) return false;
+        break;
+      case ExprKind::Number: case ExprKind::String: case ExprKind::Null: case ExprKind::TypedLiteral:
+      case ExprKind::Binary: case ExprKind::Unary: case ExprKind::Cast: case ExprKind::Case:
+      case ExprKind::IsNull: case ExprKind::Between: case ExprKind::In:
+        break;
+      default: return false;
+      }
+      pending.insert(pending.end(), expr.operands.begin(), expr.operands.end());
+    }
+    return true;
+  }
   void outputAliases() {
     if (aliasClause == AliasClause::None) return;
     const bool grouping = aliasClause == AliasClause::GroupBy;
+    const bool having = aliasClause == AliasClause::Having;
+    const bool oracleGrouping = dialect == Dialect::Oracle && (grouping || having);
+    const bool oraclePositions = oracleGrouping && grouping && !quotedPrefix &&
+        cursorQuery->context.oracleGroupByPositionEnabled &&
+        featureStatus(dialect, options.language, SqlFeature::OracleGroupingPositions) == FeatureStatus::Available &&
+        std::none_of(cursorQuery->projections.begin(), cursorQuery->projections.end(), [&](const auto &p) {
+          return cursorQuery->expressions.at(p.expression).kind == ExprKind::Star;
+        });
     const bool insensitive = mysql(dialect) || (catalog && catalog->columnNameEquals("a", "A"));
     const auto nameKey = [&](const std::string &name) { return insensitive ? fold(name) : name; };
     std::set<std::string> inputNames;
     std::size_t inspected = 0;
-    if (grouping) {
+    if (grouping || having) {
       for (const auto &table : cursorQuery->tables) {
         if (!table.definition || !table.definition->complete) return;
         for (const auto &column : table.definition->columns) {
@@ -6917,16 +7416,24 @@ class Completer {
       stop();
       if (!projection.alias.empty()) ++counts[nameKey(projection.alias)];
     }
-    for (const auto &projection : cursorQuery->projections) {
+    for (std::size_t index = 0; index < cursorQuery->projections.size(); ++index) {
       stop();
-      if (projection.alias.empty()) continue;
+      const auto &projection = cursorQuery->projections[index];
+      if (projection.alias.empty() && !oraclePositions) continue;
       if (++inspected > options.maxCatalogEntries) { result.truncated = true; break; }
+      if (oracleGrouping && !oracleGroupingAlias(projection.expression, grouping)) continue;
+      if (oraclePositions) {
+        const auto ordinal = std::to_string(index + 1);
+        add(ordinal, ordinal, projection.alias.empty() ? "SELECT output position" :
+            "SELECT output position · " + projection.alias, CompletionKind::Keyword, 139);
+      }
+      if (projection.alias.empty()) continue;
       const auto name = nameKey(projection.alias);
       if (counts.at(name) > 1 || inputNames.count(name)) continue;
       const auto &expr = cursorQuery->expressions.at(projection.expression);
-      // A grouping alias that represents an aggregate or window expression
-      // is not legal. Start with known direct columns, where this is provable.
-      if (grouping && (expr.kind != ExprKind::Name || !expr.binding || expr.binding->scope != cursorQuery->id))
+      // Grouping keys must resolve to an eligible scalar projection.
+      if (grouping && !oracleGrouping &&
+          (expr.kind != ExprKind::Name || !expr.binding || expr.binding->scope != cursorQuery->id))
         continue;
       add(projection.alias, spelling(projection.alias, quotedPrefix),
           std::string("SELECT output · ") + valueTypeName(expr.type), CompletionKind::Column, 145);
@@ -6947,7 +7454,8 @@ class Completer {
         if (local.name.size() == 1) locals.insert(key(local.name.front()));
     using Site = SqlServerFullTextCompletion;
     const auto site = nameSite.sqlServerFullText;
-    const bool fullTextColumn = site != Site::None;
+    const bool mySqlFullText = nameSite.mySqlFullText == MySqlFullTextCompletion::Column;
+    const bool fullTextColumn = mySqlFullText || site != Site::None;
     const bool property = site == Site::PropertyColumn;
     const auto matches = [&](const VisibleRelation &relation, const std::vector<std::string> &parts,
                              std::size_t count) {
@@ -6958,12 +7466,35 @@ class Completer {
           relation.table.alias.empty() && count == relation.table.name.size() &&
           std::equal(parts.begin(), parts.begin() + count, relation.table.name.begin(), equal);
     };
-    const auto &first = nameSite.sqlServerFullTextFirstColumn;
+    const auto &first = mySqlFullText ? nameSite.mySqlFullTextFirstColumn : nameSite.sqlServerFullTextFirstColumn;
     const VisibleRelation *preferred = nullptr;
-    if (site == Site::Column && first.size() > 1) {
+    if ((site == Site::Column && first.size() > 1) || (mySqlFullText && !first.empty())) {
+      std::size_t inspected = 0;
       for (const auto &relation : visible) {
         stop();
-        if (!matches(relation, first, first.size() - 1)) continue;
+        if (first.size() > 1) {
+          if (!matches(relation, first, first.size() - 1)) continue;
+        } else {
+          const auto table = definition(relation);
+          if (!table || !table->complete) {
+            preferred = nullptr;
+            break;
+          }
+          bool found = false;
+          for (const auto &column : table->columns) {
+            if (++inspected > options.maxCatalogEntries) break;
+            if (key(column.name) == key(first.front())) {
+              found = true;
+              break;
+            }
+          }
+          if (inspected > options.maxCatalogEntries) {
+            preferred = nullptr;
+            result.truncated = true;
+            break;
+          }
+          if (!found) continue;
+        }
         if (preferred) {
           preferred = nullptr;
           break;
@@ -7012,7 +7543,8 @@ class Completer {
             (col.type == ValueType::Integer || col.type == ValueType::Decimal || col.type == ValueType::Boolean))
           continue;
         if (fullTextColumn && ((preferred && preferred != &relation) ||
-                               !possibleSqlServerFullTextColumn(col.type, col.sqlType.get())))
+              !(mySqlFullText ? possibleMySqlFullTextColumn(col.type, col.sqlType.get())
+                              : possibleSqlServerFullTextColumn(col.type, col.sqlType.get()))))
           continue;
         columns.push_back({col.name, relation.alias, col.type, qualifiedOnly});
       }
@@ -7503,6 +8035,24 @@ class Completer {
       add(label, name + (parentheses ? "" : "()"), detail, kind, priority,
           parentheses ? name.size() : name.size() + 1);
     };
+    if (nameSite.mysqlIndexExpression) {
+      if (qualifier.empty() && !quotedPrefix && !parameterPrefix) {
+        for (const auto *name : {"JSON_DEPTH", "JSON_LENGTH"})
+          call(name, name, "expression index function", CompletionKind::Function, 120);
+        if (dialect != Dialect::TiDB)
+          for (const auto *name : {"ABS", "LOWER", "TRIM"})
+            call(name, name, "expression index function", CompletionKind::Function, 120);
+      }
+      return;
+    }
+    if (site == Invocation::Expression && qualifier.empty() && !quotedPrefix && !parameterPrefix &&
+        nameSite.mySqlFullText != MySqlFullTextCompletion::Term &&
+        hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::MySqlFullTextSearch)) {
+      const auto end = skipHorizontal(result.replacement.end);
+      const bool opened = end < source.size() && source[end] == '(';
+      add("MATCH", opened ? "MATCH" : "MATCH() AGAINST ('')", "full-text relevance",
+          CompletionKind::Function, 145, opened ? 5 : 6);
+    }
     if (dialect == Dialect::PostgreSQL && options.language.extension == SqlExtension::None &&
         options.language.postgresAtLeast(17) && site == Invocation::Expression &&
         qualifier.empty() && !quotedPrefix)
@@ -7537,7 +8087,8 @@ class Completer {
       if (package.empty()) {
         if (!catalogQualifierMatches(database, schema)) return {};
         const bool qualify = qualifier.empty() && !schema.empty() &&
-            ((dialect == Dialect::SQLServer && !procedure) || key(schema) != key(names.schema)) &&
+            ((dialect == Dialect::SQLServer && !procedure) || dialect == Dialect::Db2 ||
+             key(schema) != key(names.schema)) &&
             !mysql(dialect);
         return qualify ? std::vector<std::string>{schema} : std::vector<std::string>{};
       }
@@ -7595,10 +8146,12 @@ class Completer {
       if (!r.packageName.empty() && !scope->empty())
         add(label.substr(0, label.size() - 1), insertion, "Oracle package",
             CompletionKind::Package, 115);
+      const bool onDb2Path = dialect == Dialect::Db2 && names.db2RoutinePath &&
+          db2PathContains(*names.db2RoutinePath, r.schema);
       call(label + r.name, insertion + spelling(r.name, quotedPrefix),
            std::to_string(r.minArguments) + ".." + (r.variadic ? "*" : std::to_string(r.maxArguments)) +
-               " args" + std::string(category),
-           procedure ? CompletionKind::Procedure : CompletionKind::Function, 100);
+               " args" + std::string(category) + (onDb2Path ? " · SQL path" : ""),
+           procedure ? CompletionKind::Procedure : CompletionKind::Function, onDb2Path ? 125 : 100);
     };
     const bool handlerRead = nameSite.mysqlHandlerExpression ||
         (cursorQuery && cursorQuery->mysqlHandler &&
@@ -7678,8 +8231,16 @@ class Completer {
     if (procedure || site == Invocation::ExecuteScalar || (!qualifier.empty() && !nativeScope)) return;
     for (const auto &builtin:builtinOperators(dialect)) {
       if (dialect == Dialect::SQLServer) {
+        if (builtin.name == "STRING_AGG" && (quotedPrefix ||
+            featureStatus(dialect, options.language, SqlFeature::SqlServerStringAgg) != FeatureStatus::Available))
+          continue;
         const auto json = sqlServerJsonSyntax(builtin.name);
         if (json && featureStatus(dialect, options.language, json->feature) != FeatureStatus::Available)
+          continue;
+        if ((sqlServerApproxPercentile(builtin.name) && (quotedPrefix ||
+             featureStatus(dialect, options.language, SqlFeature::SqlServerApproxPercentiles) != FeatureStatus::Available)) ||
+            (sqlServerExactPercentile(builtin.name) && (quotedPrefix ||
+             featureStatus(dialect, options.language, SqlFeature::SqlServerExactPercentiles) != FeatureStatus::Available)))
           continue;
       }
       if (dialect == Dialect::MySQL && builtin.name == "JSON_VALUE" && !options.language.mySqlAtLeast(8, 0, 21))
@@ -7705,7 +8266,10 @@ class Completer {
         const bool mode=builtin.name=="MODE";
         const auto lead=name+(mode?"(":"(0.5")+") WITHIN GROUP (ORDER BY ";
         const bool opened=end<source.size() && source[end]=='(';
-        add(builtin.name,opened?name:lead+")","PostgreSQL ordered-set aggregate",
+        const bool analytic = dialect == Dialect::SQLServer && sqlServerExactPercentile(builtin.name);
+        add(builtin.name,opened ? name : lead + (analytic ? ") OVER ()" : ")"),
+            analytic ? "SQL Server analytic percentile" :
+            dialect == Dialect::SQLServer ? "SQL Server approximate percentile" : "PostgreSQL ordered-set aggregate",
             CompletionKind::Function,110,opened?name.size():mode?lead.size():name.size()+1,
             !opened && !mode?3:0);
       } else if (qualifier.empty()) {
@@ -7766,6 +8330,17 @@ class Completer {
         "REFERENCES",  "CHECK",      "UNIQUE",     "NOT NULL",    "DEFAULT",
         "BEGIN",       "RETURN",     "DECLARE",    "IF",          "WHILE",
         "COMMIT",      "ROLLBACK"};
+    if (cursorQuery && cursorQuery->kind == StatementKind::Select && !prefix.empty()) {
+      const auto oracleModern = featureStatus(dialect, options.language, SqlFeature::OracleModernSetOperators);
+      const bool mysqlSupportsSet =
+          featureStatus(dialect, options.language, SqlFeature::MySqlIntersectExcept) != FeatureStatus::RequiresNewerVersion;
+      if (mysqlSupportsSet) {
+        words.emplace_back("INTERSECT");
+        if (dialect != Dialect::Oracle || oracleModern == FeatureStatus::Available) words.emplace_back("EXCEPT");
+      }
+      if (dialect == Dialect::Oracle || dialect == Dialect::OceanBase || dialect == Dialect::H2)
+        words.emplace_back("MINUS");
+    }
     if (mysql(dialect) || dialect == Dialect::PostgreSQL ||
         dialect == Dialect::SQLite || dialect == Dialect::H2) {
       words.push_back("LIMIT");
@@ -7830,6 +8405,8 @@ class Completer {
     }
     if (dialect == Dialect::H2)
       words.insert(words.end(), {"TOP", "FETCH FIRST", "MINUS", "ILIKE"});
+    if (dialect == Dialect::Db2 && expect == Expect::Statement)
+      words.insert(words.end(), {"VALUES", "SET SCHEMA", "SET PATH", "SET CURRENT ISOLATION"});
     if (dialect == Dialect::SQLServer)
       for (auto w : {"TOP", "OUTPUT", "GO", "MERGE", "CROSS APPLY",
                      "OUTER APPLY", "TRY", "CATCH", "EXEC"})
@@ -7860,6 +8437,8 @@ class Completer {
         words.push_back(dialect==Dialect::SQLServer?"EXEC":"CALL");
       if (dialect == Dialect::TiDB)
         words.insert(words.end(), {"ADMIN SHOW DDL", "RECOVER TABLE", "FLASHBACK TABLE", "FLASHBACK DATABASE"});
+      if (featureStatus(dialect, options.language, SqlFeature::TiDbIndexAdvisor) == FeatureStatus::Available)
+        words.push_back("RECOMMEND INDEX");
       if (dialect == Dialect::H2) words.insert(words.end(), {"MERGE INTO", "EXPLAIN"});
       if (mysql(dialect)) for(auto word:{"DELIMITER","SHOW","DESCRIBE","EXPLAIN"}) words.push_back(word);
       if (dialect == Dialect::PostgreSQL && options.language.extension == SqlExtension::None) {
@@ -7915,13 +8494,26 @@ class Completer {
     if ((expect == Expect::Statement || expect == Expect::QueryStart) &&
         options.language.extension == SqlExtension::DuckDb)
       words.push_back("FROM");
-    if ((options.language.extension == SqlExtension::ClickHouse ||
-         options.language.extension == SqlExtension::DuckDb) && before.size() >= 2 &&
-        before[before.size() - 2].kind == TokenKind::Word && before.back().kind == TokenKind::Word &&
-        fold(before[before.size() - 2].value) == "GROUP" && fold(before.back().value) == "BY")
-      words.push_back("ALL");
+    if (before.size() >= 2 && wordAt(before, before.size() - 2, "GROUP") &&
+        wordAt(before, before.size() - 1, "BY")) {
+      const auto grouping = featureStatus(dialect, options.language, SqlFeature::PostgresGroupingQuantifier);
+      if (grouping == FeatureStatus::Available) {
+        add("ALL", "ALL ", "retain duplicate grouping sets", CompletionKind::Keyword, 145);
+        add("DISTINCT", "DISTINCT ", "remove duplicate grouping sets", CompletionKind::Keyword, 145);
+      } else if (featureStatus(dialect, options.language, SqlFeature::OracleGroupingAll) == FeatureStatus::Available) {
+        add("ALL", "ALL", "derive grouping keys from eligible SELECT expressions", CompletionKind::Keyword, 145);
+      } else if (options.language.extension == SqlExtension::ClickHouse ||
+                 options.language.extension == SqlExtension::DuckDb) {
+        words.push_back("ALL");
+      }
+      words.erase(std::remove(words.begin(), words.end(), "DISTINCT"), words.end());
+    }
     if (expect == Expect::CreateObject) {
       words={"TABLE","VIEW","INDEX"};
+      if (hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::MySqlSpecialIndex)) {
+        words.push_back("FULLTEXT INDEX");
+        words.push_back("SPATIAL INDEX");
+      }
       if (dialect!=Dialect::TiDB) {
         words.push_back("TRIGGER");
         if(dialect!=Dialect::SQLite)for(auto w:{"FUNCTION","PROCEDURE"})words.push_back(w);
@@ -7942,6 +8534,9 @@ class Completer {
       words={"CASE","AND","OR","NOT","NULL","IS NULL","IS NOT NULL","IN","EXISTS","BETWEEN","LIKE","TRUE","FALSE"};
       if (dialect==Dialect::PostgreSQL) words.push_back("ILIKE");
     }
+    if (expect == Expect::Expression && dialect == Dialect::Db2 && !quotedPrefix && qualifier.empty())
+      for (const auto &reg : db2Registers)
+        add(std::string(reg.name), std::string(reg.name), "Db2 special register", CompletionKind::Keyword, 130);
     if (expect == Expect::Type) {
       words = {"INTEGER", "SMALLINT", "BIGINT", "DECIMAL",  "NUMERIC",
                "VARCHAR", "CHAR",     "DATE",   "TIMESTAMP"};
@@ -7952,6 +8547,8 @@ class Completer {
         for (auto w : {"TEXT", "JSONB", "JSON", "BOOLEAN", "UUID", "BYTEA",
                        "TIMESTAMPTZ"})
           words.push_back(w);
+      if (dialect == Dialect::Db2)
+        words.insert(words.end(), {"DECFLOAT", "REAL", "DOUBLE", "BOOLEAN", "TIME", "CLOB", "BLOB", "XML"});
       if (dialect == Dialect::Oracle)
         words = {"NUMBER",      "VARCHAR2",  "NVARCHAR2", "CHAR",
                  "DATE",        "TIMESTAMP", "CLOB",      "BLOB",
@@ -7975,6 +8572,31 @@ class Completer {
         !qualifier.empty())
       return;
     if (expect == Expect::Expression && prefix.empty() && !before.empty()) {
+      if (before.back().kind == TokenKind::Symbol &&
+          hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::PostgresJsonOperators)) {
+        const auto &spelling = before.back().value;
+        if (const auto op = postgresJsonOperator(spelling)) {
+          switch (op->right) {
+          case PostgresOperatorOperand::KeyOrIndex:
+            add("JSON array index", "0", "choose a zero-based array element", CompletionKind::Snippet, 149, 0, 1);
+            [[fallthrough]];
+          case PostgresOperatorOperand::Key:
+            add("JSON key", "''", "choose a JSON object key", CompletionKind::Snippet, 150, 1);
+            break;
+          case PostgresOperatorOperand::Keys:
+            add("ARRAY of keys", "ARRAY['']", "supply JSON keys or path elements", CompletionKind::Snippet, 150, 7);
+            break;
+          case PostgresOperatorOperand::JsonPath:
+            if (featureStatus(dialect, options.language, SqlFeature::PostgresJsonPathOperators) == FeatureStatus::Available &&
+                (spelling == "@?" || (before.size() >= 4 && wordAt(before, before.size() - 2, "JSONB") &&
+                                      isSymbol(before[before.size() - 3], "::"))))
+              add("JSON path", "'$'", "supply a PostgreSQL JSON path", CompletionKind::Snippet, 150, 2);
+            break;
+          case PostgresOperatorOperand::Json:
+            break; // The same operator can expect an array, range or other native type.
+          }
+        }
+      }
       const auto word = [&](std::size_t previous) -> std::string {
         if (previous >= before.size()) return {};
         const auto &token = before[before.size()-1-previous];
@@ -8114,7 +8736,7 @@ public:
           if (!assignedColumns.count(key(column)))
             add(column,spelling(column,quotedPrefix),columnListDetail,CompletionKind::Column,145);
         }
-        if (indexExpressionList) functions();
+        if (indexExpressionList && !nameSite.tiDbPartialIndexColumn) functions();
       }
       else if (expect == Expect::OutputColumn) outputAliases();
       else if(expect==Expect::CatalogObject)objects(objectKind);

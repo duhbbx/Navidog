@@ -59,7 +59,7 @@ enum class DatabaseVersion {
     TiDB6, TiDB7, TiDB8, TiDB9, OceanBase5, Dameng8, H2_2, Kingbase8, Kingbase9, UxDb2, Redis6, Redis7, Redis8,
     PolarMySql5, PolarMySql8, PolarPostgres11, PolarPostgres14, PolarPostgres15, PolarPostgres16, PolarPostgres17,
     GaussDb2, Db2_11, Db2_12, DuckDb1, DuckDb2, ClickHouse25, ClickHouse26, OpenGauss5, OpenGauss6, OpenGauss7,
-    MongoDb7, MongoDb8, Doris2, Doris3, Doris4, StarRocks3, StarRocks4, Cockroach24, Cockroach25, Cockroach26, Yugabyte2, YugabyteCalendar, MariaDB13
+    MongoDb7, MongoDb8, Doris2, Doris3, Doris4, StarRocks3, StarRocks4, Cockroach24, Cockroach25, Cockroach26, Yugabyte2, YugabyteCalendar, MariaDB13, PostgreSQL19
 };
 enum class CredentialSource { Prompt, LocalDocker, Passwordless, SystemStore, LocalEncrypted };
 struct VersionInfo { DatabaseVersion version; DatabaseKind kind; const char* key; const char* name; };
@@ -71,6 +71,7 @@ QString versionName(DatabaseVersion);
 DatabaseVersion versionFromKey(const QString&);
 DatabaseVersion detectVersion(DatabaseKind,const QString& raw);
 std::optional<std::pair<int, int>> mariaDbVersionNumbers(const QString& raw);
+QString distributedMySqlVersionNumber(DatabaseKind kind, const QString &raw);
 QVector<VersionInfo> versionsFor(DatabaseKind);
 bool versionBelongsTo(DatabaseVersion,DatabaseKind);
 }

@@ -155,7 +155,7 @@ Parser::DmlGrammar OracleParser::dmlGrammar() const {
   return g;
 }
 bool OracleParser::nameToken() const {
-  return at("VALUE") || (!at("LEVEL") && !at("PRIOR") && Parser::nameToken());
+  return at("VALUE") || at("KEY") || (!at("LEVEL") && !at("PRIOR") && Parser::nameToken());
 }
 void OracleParser::hierarchyClause(SelectStatement &s) {
   if (!at("START") && !at("CONNECT")) return;

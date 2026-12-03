@@ -1,4 +1,5 @@
 #include "frontends.hpp"
+#include "navidog/sql/compiler/dialect_features.hpp"
 #include "../postgresql_keywords.hpp"
 #include <algorithm>
 #include <array>
@@ -247,11 +248,21 @@ Statement PostgreSQLParser::copyStatement() {
   Statement result;
   result.kind = StatementKind::Copy;
   auto copy = std::make_shared<CopySyntax>();
+  const auto offer = [&](std::initializer_list<const char *> words) {
+    if (completionNameAhead()) nameCompletionProbe_->keywords.assign(words.begin(), words.end());
+  };
+  const auto jsonStatus = featureStatus(context_.dialect, context_.options, SqlFeature::PostgresCopyJson);
+  const auto requireJsonOptions = [&] {
+    if (jsonStatus == FeatureStatus::RequiresNewerVersion)
+      fail("COPY FORMAT JSON and FORCE_ARRAY require PostgreSQL 19 or later", DiagnosticCode::UnsupportedVersion);
+    if (jsonStatus == FeatureStatus::Unavailable)
+      fail("COPY JSON options are unavailable in this dialect profile", DiagnosticCode::UnsupportedSyntax);
+  };
   const auto columns = [&] {
     std::vector<NamePart> list;
     do {
       syntaxNode();
-      noteTableColumn(result.target->name);
+      if (result.target) noteTableColumn(result.target->name);
       list.push_back(namePart());
     } while (eat(","));
     expect(")");
@@ -269,6 +280,8 @@ Statement PostgreSQLParser::copyStatement() {
     result.target = std::move(target);
     if (eat("(")) copy->columns = columns();
   }
+  if (result.source) offer({"TO"});
+  else offer({"FROM", "TO"});
   if (eat("FROM")) {
     if (result.source) fail("COPY FROM requires a table destination");
   } else {
@@ -277,20 +290,50 @@ Statement PostgreSQLParser::copyStatement() {
   }
   if (current().kind == TokenKind::String || at("PROGRAM"))
     fail("COPY syntax support covers client STDIN and STDOUT transfers", DiagnosticCode::UnsupportedSyntax);
-  expect(copy->direction == CopyDirection::From ? "STDIN" : "STDOUT");
+  const bool from = copy->direction == CopyDirection::From;
+  offer({from ? "STDIN" : "STDOUT"});
+  expect(from ? "STDIN" : "STDOUT");
+  if (from) offer({"WITH", "WHERE"});
+  else offer({"WITH"});
   const bool with = eat("WITH");
   if (with || at("(")) {
     expect("(");
     std::set<std::string> seen;
-    const auto text = [&](bool nameAllowed) {
+    const auto text = [&](bool nameAllowed, bool format = false) {
       const auto &arg = current();
       if (arg.kind != TokenKind::String && (!nameAllowed || (arg.kind != TokenKind::Word && arg.kind != TokenKind::Identifier)))
         fail("expected a COPY option value");
-      const auto token = take();
-      return token.kind == TokenKind::Word ? canonicalIdentifier(Dialect::PostgreSQL, token.value, false) : token.value;
+      auto value = arg.kind == TokenKind::Word ? canonicalIdentifier(Dialect::PostgreSQL, arg.value, false) : arg.value;
+      if (format && value == "json") requireJsonOptions();
+      take();
+      return value;
     };
     do {
       syntaxNode();
+      if (completionNameAhead()) {
+        const auto add = [&](std::string_view name) {
+          if (!seen.count(std::string(name))) nameCompletionProbe_->keywords.emplace_back(name);
+        };
+        const auto format = copy->format;
+        const bool json = format == CopyFormat::Json;
+        add("FORMAT");
+        add("ENCODING");
+        if (!json && format != CopyFormat::Binary) {
+          add("HEADER");
+          add("DELIMITER");
+          add("NULL");
+        }
+        if (!format || format == CopyFormat::Csv) {
+          add("QUOTE");
+          add("ESCAPE");
+          if (from) {
+            add("FORCE_NULL");
+            add("FORCE_NOT_NULL");
+          } else add("FORCE_QUOTE");
+        }
+        if (from) add("FREEZE");
+        else if (jsonStatus == FeatureStatus::Available && (!format || json)) add("FORCE_ARRAY");
+      }
       if (current().kind != TokenKind::Word && current().kind != TokenKind::Identifier)
         fail("expected a COPY option");
       if (current().kind == TokenKind::Identifier &&
@@ -298,13 +341,22 @@ Statement PostgreSQLParser::copyStatement() {
         fail("unrecognized PostgreSQL COPY option", DiagnosticCode::InvalidQueryShape);
       const auto name = asciiUpper(current().value);
       if (!seen.insert(name).second) fail("COPY option appears more than once", DiagnosticCode::InvalidQueryShape);
-      take();
+      if (name == "FORCE_ARRAY") requireJsonOptions();
+      const auto optionRange = take().range;
       if (name == "FORMAT") {
-        const auto format = text(true);
+        if (!from && jsonStatus == FeatureStatus::Available) offer({"TEXT", "CSV", "BINARY", "JSON"});
+        else offer({"TEXT", "CSV", "BINARY"});
+        copy->formatOrigin = current().range;
+        const auto format = text(true, true);
         if (format == "text") copy->format = CopyFormat::Text;
         else if (format == "csv") copy->format = CopyFormat::Csv;
         else if (format == "binary") copy->format = CopyFormat::Binary;
+        else if (format == "json") copy->format = CopyFormat::Json;
         else fail("unknown PostgreSQL COPY format", DiagnosticCode::InvalidQueryShape);
+      } else if (name == "FORCE_ARRAY") {
+        offer({"TRUE", "FALSE"});
+        copy->forceArray = optionBoolean();
+        copy->forceArrayOrigin = {optionRange.begin, previous().range.end};
       } else if (name == "FREEZE") copy->freeze = optionBoolean();
       else if (name == "HEADER") {
         if (at("MATCH")) { take(); copy->header = CopyHeader::Match; }
@@ -323,7 +375,7 @@ Statement PostgreSQLParser::copyStatement() {
           else if (name == "FORCE_NOT_NULL") copy->forceNotNull = std::move(names);
           else copy->forceNull = std::move(names);
         }
-      } else fail("COPY option is not supported by the PostgreSQL 15 frontend", DiagnosticCode::UnsupportedSyntax);
+      } else fail("COPY option is not supported by the PostgreSQL frontend", DiagnosticCode::UnsupportedSyntax);
     } while (eat(","));
     expect(")");
   }
@@ -335,19 +387,29 @@ Statement PostgreSQLParser::copyStatement() {
   result.copy = std::move(copy);
   return result;
 }
-std::optional<std::string> copyOptionError(const ModelCopy &options) {
+std::optional<Diagnostic> copyOptionError(const ModelCopy &options, SourceRange origin) {
   const bool csv = options.format == CopyFormat::Csv, binary = options.format == CopyFormat::Binary;
+  const bool json = options.format == CopyFormat::Json;
   const bool from = options.direction == CopyDirection::From;
   const bool forceQuote = options.forceQuoteAll || !options.forceQuote.empty();
   const bool forceInput = !options.forceNotNull.empty() || !options.forceNull.empty();
-  if (options.header == CopyHeader::Match && !from) return "COPY HEADER MATCH requires COPY FROM";
-  if (binary && (options.delimiter || options.nullMarker ||
+  const auto invalid = [&](const char *message, SourceRange option = {}) {
+    return Diagnostic{DiagnosticCode::InvalidQueryShape, option.end ? option : origin, message};
+  };
+  if (options.header == CopyHeader::Match && !from) return invalid("COPY HEADER MATCH requires COPY FROM");
+  if (json && from) return invalid("COPY FORMAT JSON requires COPY TO", options.formatOrigin);
+  if (options.forceArray.value_or(false) && !json)
+    return invalid("COPY FORCE_ARRAY requires FORMAT JSON", options.forceArrayOrigin);
+  if (options.freeze.value_or(false) && !from) return invalid("COPY FREEZE requires COPY FROM");
+  if ((binary || json) && (options.delimiter || options.nullMarker ||
       (options.header && options.header != CopyHeader::Disabled)))
-    return "binary COPY does not allow DELIMITER, NULL, or an enabled HEADER";
+    return invalid(json ? "JSON COPY does not allow DELIMITER, NULL, or an enabled HEADER"
+                        : "binary COPY does not allow DELIMITER, NULL, or an enabled HEADER",
+                   options.formatOrigin);
   if (!csv && (options.quote || options.escape || forceQuote || forceInput))
-    return "COPY QUOTE, ESCAPE and FORCE options require CSV format";
-  if (forceQuote && from) return "COPY FORCE_QUOTE requires COPY TO";
-  if (forceInput && !from) return "COPY FORCE_NULL and FORCE_NOT_NULL require COPY FROM";
+    return invalid("COPY QUOTE, ESCAPE and FORCE options require CSV format");
+  if (forceQuote && from) return invalid("COPY FORCE_QUOTE requires COPY TO");
+  if (forceInput && !from) return invalid("COPY FORCE_NULL and FORCE_NOT_NULL require COPY FROM");
   const auto delimiter = options.delimiter.value_or(csv ? "," : "\t");
   const auto quote = options.quote.value_or("\"");
   const auto oneCharacter = [](const std::string &value) {
@@ -355,14 +417,14 @@ std::optional<std::string> copyOptionError(const ModelCopy &options) {
   };
   const auto endOfLine = [](const auto &value) { return value.find_first_of("\r\n") != std::string::npos; };
   if (!oneCharacter(delimiter) || endOfLine(delimiter))
-    return "COPY delimiter must be one character other than a line break";
+    return invalid("COPY delimiter must be one character other than a line break");
   if (!csv && delimiter.size() == 1 && std::string_view("\\.abcdefghijklmnopqrstuvwxyz0123456789").find(delimiter[0]) != std::string_view::npos)
-    return "COPY text delimiter conflicts with backslash escaping";
+    return invalid("COPY text delimiter conflicts with backslash escaping");
   if (csv && (!oneCharacter(quote) || !oneCharacter(options.escape.value_or(quote)) || delimiter == quote))
-    return "COPY CSV quote and escape must each be one character, and quote must differ from delimiter";
+    return invalid("COPY CSV quote and escape must each be one character, and quote must differ from delimiter");
   if (options.nullMarker && (endOfLine(*options.nullMarker) || options.nullMarker->find(delimiter) != std::string::npos ||
       (csv && options.nullMarker->find(quote) != std::string::npos)))
-    return "COPY NULL marker cannot contain a delimiter, quote, or line break";
+    return invalid("COPY NULL marker cannot contain a delimiter, quote, or line break");
   return {};
 }
 Statement Parser::vacuumStatement() {
@@ -621,18 +683,7 @@ void PostgreSQLParser::lockingRead(SelectStatement &s) {
     syntaxNode();
     RowLockSyntax lock;
     lock.origin.begin = take().range.begin;
-    if (eat("NO")) {
-      expect("KEY");
-      expect("UPDATE");
-      lock.strength = RowLockStrength::NoKeyUpdate;
-    } else if (eat("KEY")) {
-      expect("SHARE");
-      lock.strength = RowLockStrength::KeyShare;
-    } else if (eat("SHARE")) {
-      lock.strength = RowLockStrength::Share;
-    } else {
-      expect("UPDATE");
-    }
+    lock.strength = postgresRowLockStrength();
     if (eat("OF")) {
       do {
         syntaxNode();
@@ -649,6 +700,16 @@ void PostgreSQLParser::lockingRead(SelectStatement &s) {
   }
 }
 std::pair<std::string, int> PostgreSQLParser::binaryOperator() const {
+  if (current().kind == TokenKind::Symbol &&
+      hasFeatureGrammar({context_.dialect, context_.options.extension}, SqlFeature::PostgresJsonOperators)) {
+    if (const auto op = postgresJsonOperator(current().value)) {
+      if (op->right == PostgresOperatorOperand::JsonPath && current().value == "@?" &&
+          featureStatus(context_.dialect, context_.options, SqlFeature::PostgresJsonPathOperators) == FeatureStatus::RequiresNewerVersion)
+        fail("JSON path operator @? requires PostgreSQL 12 or later", DiagnosticCode::UnsupportedVersion);
+      // PostgreSQL's general operator class binds below + and - and above LIKE.
+      return {current().value, 70};
+    }
+  }
   if (at("ILIKE"))
     return {"ILIKE", 60};
   if (at("||"))

@@ -67,14 +67,18 @@ bool Parser::intervalAhead() const {
   }
   return false;
 }
+IntervalUnit Parser::mySqlIntervalUnit() {
+  const auto found = current().kind == TokenKind::Word ? unit(current().value) : IntervalUnit::None;
+  if (found == IntervalUnit::None) fail("expected MySQL interval unit");
+  take();
+  return found;
+}
 ExprId Parser::intervalExpression() {
   const auto begin=take().range.begin;IntervalSpec spec;
   Expr result;result.kind=ExprKind::Interval;result.range.begin=begin;
   if(dmlGrammar().mysql) {
     result.operands.push_back(expression());requireScalar(result.operands.back());
-    spec.mysqlUnit=unit(current().value);
-    if(spec.mysqlUnit==IntervalUnit::None)fail("expected MySQL interval unit");
-    take();
+    spec.mysqlUnit=mySqlIntervalUnit();
   } else {
     if(!ddlGrammar().postgres && !ddlGrammar().oracle)
       fail("INTERVAL literals are unavailable in this dialect",DiagnosticCode::ExpectedToken);

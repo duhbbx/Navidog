@@ -26,7 +26,8 @@ constexpr FrontendRegistration frontends[] = {
     {Dialect::MariaDB, "mariadb", makeParser<MariaDBParser>},
     {Dialect::OceanBase, "oceanbase", makeParser<OceanBaseParser>},
     {Dialect::TiDB, "tidb", makeParser<TiDBParser>},
-    {Dialect::H2, "h2", makeParser<H2Parser>}
+    {Dialect::H2, "h2", makeParser<H2Parser>},
+    {Dialect::Db2, "db2", makeParser<Db2Parser>}
 };
 
 struct NamedProfile {
@@ -41,6 +42,7 @@ constexpr NamedProfile compatibleProfiles[] = {
     {"doris", {Dialect::MySQL, SqlExtension::Doris}},
     {"starrocks", {Dialect::MySQL, SqlExtension::StarRocks}},
     {"yugabytedb", {Dialect::PostgreSQL, SqlExtension::YugabyteDb}},
+    {"oceanbase-oracle", {Dialect::Oracle, SqlExtension::OceanBaseOracle}},
     {"opengauss", {Dialect::PostgreSQL}}
 };
 

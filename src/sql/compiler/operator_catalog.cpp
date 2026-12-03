@@ -1,4 +1,5 @@
 #include "navidog/sql/compiler/operator_catalog.hpp"
+#include "navidog/sql/compiler/dialect_features.hpp"
 #include "parser.hpp"
 #include <limits>
 #include <algorithm>
@@ -14,7 +15,7 @@ constexpr unsigned mask(Dialect d) {
 constexpr unsigned PG=mask(Dialect::PostgreSQL), ORA=mask(Dialect::Oracle),
  SS=mask(Dialect::SQLServer), SQ=mask(Dialect::SQLite),
  TI=mask(Dialect::TiDB), OB=mask(Dialect::OceanBase),
- H2=mask(Dialect::H2), MY=mask(Dialect::MySQL)|mask(Dialect::MariaDB)|OB|TI, ALL=PG|ORA|SS|SQ|MY|H2;
+ H2=mask(Dialect::H2), DB2=mask(Dialect::Db2), MY=mask(Dialect::MySQL)|mask(Dialect::MariaDB)|OB|TI, ALL=PG|ORA|SS|SQ|MY|H2;
 constexpr auto many=std::numeric_limits<std::size_t>::max();
 struct Entry { OperatorInfo info;unsigned dialects;bool pgQualified; };
 const std::unordered_map<std::string,Entry> &registry() {
@@ -28,8 +29,8 @@ const std::unordered_map<std::string,Entry> &registry() {
     };
     const auto agg=RoutineKind::Aggregate, scalar=RoutineKind::Scalar, win=RoutineKind::Window;
     add("GROUPING",scalar,PG|ORA|SS|MY,1,64,ValueType::Integer,false,false,false);
-    add("COUNT",agg,ALL,1,1,ValueType::Integer);
-    add("COUNT_BIG",agg,SS,1,1,ValueType::Integer);
+    add("COUNT",agg,ALL|DB2,1,1,ValueType::Integer);
+    add("COUNT_BIG",agg,SS|DB2,1,1,ValueType::Integer);
     add("TIDB_VERSION",scalar,TI,0,0,ValueType::String,false,false,false);
     add("H2VERSION",scalar,H2,0,0,ValueType::String,false,false,false,FunctionVolatility::Stable);
     add("RANDOM_UUID",scalar,H2,0,1,ValueType::Unknown,false,false,false,FunctionVolatility::Volatile);
@@ -37,8 +38,8 @@ const std::unordered_map<std::string,Entry> &registry() {
     add("OB_VERSION",scalar,OB,0,0,ValueType::String,false,false,false);
     for (auto name : {"DATABASE", "SCHEMA"})
       add(name, scalar, MY, 0, 0, ValueType::String, false, false, false, FunctionVolatility::Stable);
-    for(auto name:{"SUM","MIN","MAX"})add(name,agg,ALL,1,1,ValueType::Unknown,true);
-    add("AVG",agg,ALL,1,1,ValueType::Decimal);
+    for(auto name:{"SUM","MIN","MAX"})add(name,agg,ALL|DB2,1,1,ValueType::Unknown,true);
+    add("AVG",agg,ALL|DB2,1,1,ValueType::Decimal);
     add("TOTAL",agg,SQ,1,1,ValueType::Decimal);
     for(auto name:{"STDDEV","STDDEV_POP","STDDEV_SAMP","VARIANCE","VAR_POP","VAR_SAMP"})
       add(name,agg,PG|ORA|MY,1,1,ValueType::Decimal);
@@ -56,9 +57,13 @@ const std::unordered_map<std::string,Entry> &registry() {
       add(name, agg, PG, 2, 2);
     add("MODE",agg,PG,1,1,ValueType::Unknown,true);
     for (auto name:{"PERCENTILE_DISC","PERCENTILE_CONT"})
-      add(name,agg,PG,2,2);
+      add(name,agg,PG|SS,2,2);
     for (auto name:{"MODE","PERCENTILE_DISC","PERCENTILE_CONT"})
       out.at(name).info.requiresWithinGroup=true;
+    for (auto name : {"APPROX_PERCENTILE_CONT", "APPROX_PERCENTILE_DISC"}) {
+      add(name, agg, SS, 2, 2, ValueType::Unknown, false, false, false, FunctionVolatility::Volatile);
+      out.at(name).info.requiresWithinGroup = true;
+    }
     add("UNNEST",RoutineKind::TableFunction,PG,1,1,ValueType::Unknown);
     for (const auto *name : {"SUPPRESS_REDUNDANT_UPDATES_TRIGGER", "TSVECTOR_UPDATE_TRIGGER",
                              "TSVECTOR_UPDATE_TRIGGER_COLUMN"})
@@ -68,17 +73,17 @@ const std::unordered_map<std::string,Entry> &registry() {
     add("GENERATE_SERIES",RoutineKind::TableFunction,PG,2,4,ValueType::Unknown,
         false,false,true,FunctionVolatility::Stable);
     for(auto name:{"BOOL_AND","BOOL_OR"})add(name,agg,PG,1,1,ValueType::Boolean);
-    for(auto name:{"ROW_NUMBER","RANK","DENSE_RANK"})add(name,win,ALL,0,0,ValueType::Integer);
+    for(auto name:{"ROW_NUMBER","RANK","DENSE_RANK"})add(name,win,ALL|DB2,0,0,ValueType::Integer);
     for(auto name:{"PERCENT_RANK","CUME_DIST"})add(name,win,ALL,0,0,ValueType::Decimal);
     add("NTILE",win,ALL,1,1,ValueType::Integer);
     for(auto name:{"LAG","LEAD"})add(name,win,ALL,1,3,ValueType::Unknown,true);
     for(auto name:{"FIRST_VALUE","LAST_VALUE"})add(name,win,ALL,1,1,ValueType::Unknown,true);
     add("NTH_VALUE",win,PG|ORA|MY|SQ,2,2,ValueType::Unknown,true);
-    add("ABS",scalar,ALL,1,1,ValueType::Unknown,true);
+    add("ABS",scalar,ALL|DB2,1,1,ValueType::Unknown,true);
     add("ROUND",scalar,ALL,1,3,ValueType::Unknown,true);
-    add("COALESCE",scalar,ALL,1,many,ValueType::Unknown,false,true,false);
-    add("NULLIF",scalar,ALL,2,2,ValueType::Unknown,true,false,false);
-    for(auto name:{"LOWER","UPPER"})add(name,scalar,ALL,1,1,ValueType::String);
+    add("COALESCE",scalar,ALL|DB2,1,many,ValueType::Unknown,false,true,false);
+    add("NULLIF",scalar,ALL|DB2,2,2,ValueType::Unknown,true,false,false);
+    for(auto name:{"LOWER","UPPER"})add(name,scalar,ALL|DB2,1,1,ValueType::String);
     for(auto name:{"TRIM","LTRIM","RTRIM"})add(name,scalar,ALL,1,2,ValueType::String);
     add("REPLACE",scalar,ALL,3,3,ValueType::String);
     add("INSERT",scalar,MY,4,4,ValueType::String);
@@ -126,6 +131,10 @@ const std::unordered_map<std::string,Entry> &registry() {
     for(auto name:{"DATE","TIME"})add(name,scalar,MY,1,1);
     add("TIMESTAMP",scalar,MY,1,2);
     add("NOW",scalar,PG|MY,0,1,ValueType::Unknown,false,false,true,FunctionVolatility::Stable);
+    for (const auto *clock : {"CLOCK_TIMESTAMP", "TIMEOFDAY"})
+      add(clock, scalar, PG, 0, 0, ValueType::Unknown, false, false, true, FunctionVolatility::Volatile);
+    for (const auto *clock : {"STATEMENT_TIMESTAMP", "TRANSACTION_TIMESTAMP"})
+      add(clock, scalar, PG, 0, 0, ValueType::Unknown, false, false, true, FunctionVolatility::Stable);
     add("TIDB_BOUNDED_STALENESS",scalar,TI,2,2,ValueType::Unknown,false,false,true,FunctionVolatility::Stable);
     for(auto name:{"CURDATE","UTC_DATE"})
       add(name,scalar,MY,0,0,ValueType::Unknown,false,false,false,FunctionVolatility::Stable);
@@ -158,10 +167,106 @@ const std::unordered_map<std::string,Entry> &registry() {
   }();
   return entries;
 }
+
+TypeResolution db2AggregateType(std::string_view name, const SqlType &input,
+                                const Db2AggregateOptions &options) {
+  TypeResolution result;
+  auto &type = result.type;
+  type.nullability = Nullability::Nullable;
+  const auto integer = [&](std::optional<int> bits) {
+    type.family = TypeFamily::Integer;
+    type.bits = bits;
+    type.unsignedInteger = false;
+  };
+  const auto decimal = [&](std::optional<int> precision, std::optional<int> scale) {
+    type.family = TypeFamily::Decimal;
+    type.precision = precision;
+    type.scale = scale;
+    type.unsignedInteger = false;
+  };
+  if (name == "COUNT" || name == "COUNT_BIG") {
+    if (name == "COUNT_BIG" || options.largeAggregation == true) decimal(31, 0);
+    else if (options.largeAggregation == false) integer(32);
+    else type.family = TypeFamily::Numeric;
+    type.nullability = Nullability::NotNull;
+    return result;
+  }
+  if (name == "MIN" || name == "MAX") {
+    type = input;
+    type.nullability = Nullability::Nullable;
+    if (input.arrayDimensions || (input.opaqueName.size() == 1 &&
+        (input.opaqueName.front() == "CLOB" || input.opaqueName.front() == "DBCLOB" ||
+         input.opaqueName.front() == "BLOB" || input.opaqueName.front() == "XML")))
+      result.error = "Db2 " + std::string(name) + " does not accept this argument type";
+    return result;
+  }
+  if (name != "SUM" && name != "AVG") return result;
+  const bool average = name == "AVG";
+  if (input.arrayDimensions) {
+    result.error = "Db2 " + std::string(name) + " requires a scalar numeric argument";
+    return result;
+  }
+  switch (input.family) {
+  case TypeFamily::Unknown:
+    if (input.opaqueName.size() == 1 && input.opaqueName.front() == "DECFLOAT") {
+      type.opaqueName = {"DECFLOAT"};
+      type.opaqueArguments = {std::to_string(int(TokenKind::Number)) + ":34"};
+    }
+    break;
+  case TypeFamily::Null:
+    break;
+  case TypeFamily::Integer:
+    if (average && options.largeAggregation == true) decimal(31, 6);
+    else if (average && !options.largeAggregation) type.family = TypeFamily::Numeric;
+    else if (input.bits == 64 || options.largeAggregation == true) integer(64);
+    else if (input.bits && options.largeAggregation == false) integer(32);
+    else integer({});
+    break;
+  case TypeFamily::Decimal: {
+    // Unknown settings preserve known scale (SUM) and leave the affected
+    // precision or scale unset until the connection supplies its rules.
+    if (!options.decimalMode || !input.precision || !input.scale ||
+        *input.precision < 1 || *input.precision > 31 ||
+        *input.scale < 0 || *input.scale > *input.precision) {
+      decimal({}, average ? std::optional<int>{} : input.scale);
+      break;
+    }
+    const int p = *input.precision, s = *input.scale;
+    const auto mode = *options.decimalMode;
+    const bool shortDecimal = mode == Db2DecimalMode::Dec15 && p <= 15;
+    if (average) {
+      const int digits = mode == Db2DecimalMode::Default ? 31 : shortDecimal ? 15 : 28;
+      decimal(shortDecimal ? 15 : 31, std::max(0, digits - p + s));
+    } else {
+      decimal(shortDecimal ? 15 : mode == Db2DecimalMode::Default ? 31 : std::min(31, p + 10), s);
+    }
+    break;
+  }
+  case TypeFamily::Floating:
+    type.family = TypeFamily::Floating;
+    type.bits = 64;
+    break;
+  case TypeFamily::Numeric:
+    type.family = TypeFamily::Numeric;
+    break;
+  case TypeFamily::Boolean:
+    if (average) {
+      integer(64);
+      break;
+    }
+    [[fallthrough]];
+  default:
+    result.error = "Db2 " + std::string(name) + " requires a numeric argument";
+    break;
+  }
+  return result;
 }
-TypeResolution resolveAggregateType(Dialect dialect,std::string_view function,const SqlType &input) {
+} // namespace
+TypeResolution resolveAggregateType(Dialect dialect, std::string_view function, const SqlType &input,
+                                    const Db2AggregateOptions &db2) {
+  const auto name = asciiUpper(function);
+  if (dialect == Dialect::Db2) return db2AggregateType(name, input, db2);
   TypeResolution out;auto &type=out.type;type.nullability=Nullability::Nullable;
-  const auto name=asciiUpper(std::string(function));
   auto integer=[&](int bits){type.family=TypeFamily::Integer;type.bits=bits;type.unsignedInteger=false;};
   auto decimal=[&]{type.family=TypeFamily::Decimal;};
   auto floating=[&](int bits){type.family=TypeFamily::Floating;type.bits=bits;};
@@ -217,16 +322,29 @@ std::optional<OperatorInfo> builtinOperator(Dialect dialect,
     const std::vector<std::string>& name,const std::vector<bool>& quoted,std::size_t arguments) {
   if(name.empty() || name.size()>2)return {};
   const auto last=name.size()-1;
-  if(dialect==Dialect::SQLServer && last<quoted.size() && quoted[last] &&
-      (asciiUpper(name[last])=="JSON_OBJECT" || asciiUpper(name[last])=="JSON_ARRAY"))return {};
+  const auto uppercaseName = asciiUpper(name[last]);
+  if (dialect == Dialect::SQLServer && last < quoted.size() && quoted[last] &&
+      (uppercaseName == "JSON_OBJECT" || uppercaseName == "JSON_ARRAY" ||
+       uppercaseName == "STRING_AGG" || sqlServerExactPercentile(uppercaseName) ||
+       sqlServerApproxPercentile(uppercaseName))) return {};
   if(last<quoted.size() && quoted[last] && canonicalIdentifier(dialect,name[last],false)!=name[last])return {};
   const bool qualified=name.size()==2;
-  if(qualified && (dialect!=Dialect::PostgreSQL || name[0]!="pg_catalog"))return {};
-  auto it=registry().find(asciiUpper(name[last]));
+  const bool nativeSchema = qualified && ((dialect == Dialect::PostgreSQL && name[0] == "pg_catalog") ||
+                                           (dialect == Dialect::Db2 && name[0] == "SYSIBM"));
+  if (qualified && !nativeSchema) return {};
+  auto it=registry().find(uppercaseName);
   if(it==registry().end() || !(it->second.dialects & mask(dialect)) || (qualified && !it->second.pgQualified))return {};
   auto out=it->second.info;
+  if (dialect == Dialect::SQLServer && sqlServerExactPercentile(out.name)) {
+    out.kind = RoutineKind::Window;
+    out.volatility = FunctionVolatility::Volatile;
+  }
+  if (dialect == Dialect::SQLServer && out.name == "STRING_AGG")
+    out.volatility = FunctionVolatility::Volatile;
   if(out.name=="CURRENT_DATE")out.maxArguments=0;
   if(out.name=="GROUPING")out.maxArguments=(dialect==Dialect::Oracle || dialect==Dialect::SQLServer)?1:dialect==Dialect::PostgreSQL?31:64;
+  if (dialect == Dialect::Db2 && out.name == "COALESCE") out.minArguments = 2;
+  if (dialect == Dialect::Db2 && qualified && out.kind == RoutineKind::Window) return {};
   if(dialect==Dialect::Oracle && out.name=="REPLACE")out.minArguments=2;
   if(out.name=="ROUND") {out.maxArguments=dialect==Dialect::SQLServer?3:2;if(dialect==Dialect::SQLServer)out.minArguments=2;}
   if(dialect==Dialect::PostgreSQL && out.name=="NOW")out.maxArguments=0;
@@ -238,7 +356,17 @@ std::optional<OperatorInfo> builtinOperator(Dialect dialect,
 }
 std::vector<OperatorInfo> builtinOperators(Dialect dialect) {
   std::vector<OperatorInfo> out;
-  for(const auto& entry:registry())if(entry.second.dialects & mask(dialect))out.push_back(entry.second.info);
+  for (const auto &entry : registry()) {
+    if (!(entry.second.dialects & mask(dialect))) continue;
+    auto info = entry.second.info;
+    if (dialect == Dialect::SQLServer && sqlServerExactPercentile(info.name)) {
+      info.kind = RoutineKind::Window;
+      info.volatility = FunctionVolatility::Volatile;
+    }
+    if (dialect == Dialect::SQLServer && info.name == "STRING_AGG")
+      info.volatility = FunctionVolatility::Volatile;
+    out.push_back(std::move(info));
+  }
   return out;
 }
 bool builtinAcceptsDistinct(Dialect dialect,std::string_view spelling) {
@@ -295,7 +423,7 @@ RoutineKind callKind(const ModelExpression& e,Dialect dialect) {
   if(e.postgresJson)return RoutineKind::Scalar;
   if(e.routineResolved)return e.routineKind;
   auto op=builtinOperator(dialect,e.name,e.nameQuoted,e.argumentCount());
-  return op ? op->kind : e.postgresAggregateOrder ? RoutineKind::Aggregate : RoutineKind::Unknown;
+  return op ? op->kind : e.aggregateInputOrder ? RoutineKind::Aggregate : RoutineKind::Unknown;
 }
 FunctionVolatility callVolatility(const ModelExpression& e,Dialect dialect) {
   if(e.routineResolved)return e.routineVolatility;

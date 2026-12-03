@@ -1,4 +1,5 @@
 #include "sqlserver_alter_index.hpp"
+#include "mysql_online_ddl.hpp"
 #include "navidog/sql/compiler/compiler.hpp"
 #include <iomanip>
 #include <ostream>
@@ -11,6 +12,63 @@ class DdlJson {
 public:
   DdlJson(std::ostream &stream, const Compilation &compilation)
       : out(stream), c(compilation) {}
+  template<class Name>
+  void mysqlSpecialIndex(const BasicMySqlSpecialIndex<Name> &index) {
+    key("mysqlSpecialIndex");
+    out << "{\"kind\":";
+    value(std::string(index.kind == MySqlIndexKind::FullText ? "FULLTEXT" : "SPATIAL"));
+    if (index.parser) {
+      key("parser");
+      value(*index.parser);
+    }
+    key("origin");
+    range(index.origin);
+    out << '}';
+  }
+  void mysqlIndexVisibility(const MySqlIndexVisibility &visibility) {
+    key("indexVisibility");
+    out << "{\"visible\":";
+    value(visibility.visible);
+    key("origin");
+    range(visibility.origin);
+    out << '}';
+  }
+  template<class Name> void tableIndex(const BasicTableIndex<Name> &index) {
+    out << "{\"name\":";
+    if (index.name) value(*index.name);
+    else out << "null";
+    key("unique");
+    value(index.unique);
+    key("method");
+    out << int(index.method);
+    if (index.mysqlSpecialIndex) mysqlSpecialIndex(*index.mysqlSpecialIndex);
+    if (index.visibility) mysqlIndexVisibility(*index.visibility);
+    if (index.predicate) {
+      key("predicate");
+      out << index.predicate;
+    }
+    if (index.comment) {
+      key("comment");
+      value(*index.comment);
+    }
+    key("origin");
+    range(index.origin);
+    key("keys");
+    out << '[';
+    for (std::size_t i=0;i<index.keys.size();++i) {
+      if (i) out << ',';
+      const auto &part=index.keys[i];
+      out << "{\"expression\":" << part.expression << ",\"prefixLength\":" << part.prefixLength;
+      key("descending");
+      value(part.descending);
+      if (part.mysqlExpressionKey) {
+        key("mysqlExpressionKey");
+        value(true);
+      }
+      out << '}';
+    }
+    out << "]}";
+  }
   void value(const std::string &text) {
     out << '"';
     for (unsigned char ch : text) {
@@ -273,6 +331,34 @@ public:
     list(d.indexedTable);
     key("indexMethod");
     list(d.indexMethod);
+    if (d.mysqlIndexMethod != TableIndexMethod::Default) {
+      key("mysqlIndexMethod");
+      value(std::string(d.mysqlIndexMethod == TableIndexMethod::Btree ? "BTREE" : "HASH"));
+    }
+    if (d.mysqlIndexComment) {
+      key("mysqlIndexComment");
+      value(*d.mysqlIndexComment);
+    }
+    if (!d.mysqlAlterDirectives.empty()) {
+      key("mysqlAlterDirectives");
+      out << '[';
+      bool first = true;
+      for (const auto &directive : d.mysqlAlterDirectives) {
+        if (!first) out << ',';
+        first = false;
+        out << '{';
+        if (const auto *algorithm = std::get_if<MySqlAlterAlgorithm>(&directive.value)) {
+          out << "\"algorithm\":";
+          value(std::string(mysqlAlterAlgorithmName(*algorithm)));
+        } else {
+          out << "\"lock\":";
+          value(std::string(mysqlAlterLockName(std::get<MySqlAlterLock>(directive.value))));
+        }
+        key("origin"); range(directive.origin);
+        out << '}';
+      }
+      out << ']';
+    }
     if (d.sqlServerAlterIndex) {
       const auto &action = *d.sqlServerAlterIndex;
       key("sqlServerAlterIndex");
@@ -425,6 +511,11 @@ public:
       value(a.ifExists);
       key("ifNotExists");
       value(a.ifNotExists);
+      if (a.index) {
+        key("index");
+        tableIndex(*a.index);
+      }
+      if (a.indexVisibility) mysqlIndexVisibility(*a.indexVisibility);
       key("origin");
       range(a.origin);
       out << '}';
@@ -442,6 +533,10 @@ public:
       value(k.nulls);
       out << ",\"descending\":";
       value(k.descending);
+      if (k.mysqlExpressionKey) {
+        key("mysqlExpressionKey");
+        value(true);
+      }
       if (k.yugabyteOrder != YugabyteIndexOrder::Implicit) {
         key("yugabyteOrder");
         value(std::string(k.yugabyteOrder == YugabyteIndexOrder::Hash ? "HASH" :
@@ -490,32 +585,15 @@ public:
       key("indexStorage");
       indexOptions(d.postgresIndexStorage);
     }
+    if (d.mysqlSpecialIndex) mysqlSpecialIndex(*d.mysqlSpecialIndex);
+    if (d.mysqlIndexVisibility) mysqlIndexVisibility(*d.mysqlIndexVisibility);
     key("tableIndexes");
     out << '[';
     comma=false;
     for (const auto &index:d.tableIndexes) {
       if (comma) out << ',';
       comma=true;
-      out << "{\"name\":";
-      if (index.name) value(*index.name);
-      else out << "null";
-      key("unique");
-      value(index.unique);
-      key("method");
-      out << int(index.method);
-      key("origin");
-      range(index.origin);
-      key("keys");
-      out << '[';
-      for (std::size_t i=0;i<index.keys.size();++i) {
-        if (i) out << ',';
-        const auto &part=index.keys[i];
-        out << "{\"expression\":" << part.expression << ",\"prefixLength\":" << part.prefixLength;
-        key("descending");
-        value(part.descending);
-        out << '}';
-      }
-      out << "]}";
+      tableIndex(index);
     }
     out << ']';
     key("truncateTargets");
@@ -695,6 +773,27 @@ public:
     if (d.indexScope != IndexScope::Unspecified) {
       key("indexScope");
       value(std::string(d.indexScope == IndexScope::Local ? "local" : "global"));
+    }
+    if (d.tiDbTtl) {
+      const auto &ttl = *d.tiDbTtl;
+      key("tiDbTtl");
+      out << "{\"remove\":";
+      value(ttl.remove);
+      key("enabled");
+      value(ttl.enabled);
+      key("jobInterval");
+      out << ttl.jobInterval;
+      if (ttl.rule) {
+        key("column");
+        value(ttl.rule->column);
+        key("amount");
+        out << ttl.rule->amount;
+        key("unit");
+        value(std::string(intervalUnitName(ttl.rule->unit)));
+      }
+      key("origin");
+      range(ttl.origin);
+      out << '}';
     }
     if (!d.distribution.empty()) {
       key("distribution");

@@ -4,6 +4,7 @@
 #include <QJsonArray>
 #include <QMap>
 #include <QRegularExpression>
+#include <QSet>
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -90,7 +91,7 @@ PlannerStatisticsSnapshot collectPlannerStatistics(Database &db,
         "CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY "
         "k(attnum,ordinality) JOIN pg_attribute a ON a.attrelid=c.oid AND "
         "a.attnum=k.attnum WHERE i.indisvalid AND i.indisready AND i.indpred "
-        "IS NULL AND i.indexprs IS NULL AND k.ordinality<=i.indnkeyatts AND " +
+        "IS NULL AND i.indexprs IS NULL AND am.amname IN('btree','hash') AND k.ordinality<=i.indnkeyatts AND " +
         filter + " ORDER BY n.nspname,c.relname,ic.relname,k.ordinality";
   } else if (isMySqlFamily(p.driver)) {
     tables = "SELECT table_schema,table_name,table_rows,CASE WHEN "
@@ -99,25 +100,70 @@ PlannerStatisticsSnapshot collectPlannerStatistics(Database &db,
              database +
              " AND table_type='BASE TABLE' AND table_rows IS NOT NULL ORDER BY "
              "table_name";
-    // Cardinality of a composite prefix is not an individual column NDV.
-    columns =
+    const auto version = db.serverVersion();
+    const auto tiDbRelease = distributedMySqlVersionNumber(DatabaseKind::TiDB, version);
+    const bool tiDb = p.driver == DatabaseKind::TiDB || !tiDbRelease.isEmpty();
+    const auto tiDbVersion = sql::compiler::parseEngineVersion(tiDbRelease.toStdString());
+    const bool possiblePartialIndexes = tiDb && (!tiDbVersion || tiDbVersion->couldMeet(8, 5, 7));
+    QSet<QString> indexFields;
+    try {
+      const QString tiDbPredicate = tiDb ?
+          " OR (table_name='TIDB_INDEXES' AND UPPER(column_name)='PREDICATE')" : "";
+      const auto capability = query(
+          "SELECT UPPER(column_name) FROM information_schema.columns "
+          "WHERE table_schema='information_schema' AND ((table_name='STATISTICS' "
+          "AND UPPER(column_name) IN ('SUB_PART','EXPRESSION','IS_VISIBLE','IGNORED'))" + tiDbPredicate + ")", 5);
+      if (!capability.truncated && !capability.cellTruncated)
+        for (const auto &row : capability.rows) indexFields.insert(row.value(0).toString());
+    } catch (const std::exception &) {
+      if (cancel->load() || timer.elapsed() > 6000) throw;
+    }
+    const bool expressions = indexFields.contains("EXPRESSION");
+    const bool visible = indexFields.contains("IS_VISIBLE");
+    const bool ignored = indexFields.contains("IGNORED");
+    const auto native = sql::compiler::parseMySqlVersion(version.toStdString());
+    const bool maria = version.contains("MariaDB", Qt::CaseInsensitive);
+    const auto mariaVersion = maria ? sql::compiler::parseMySqlVersion(
+        QString(version).remove(QRegularExpression("^5\\.5\\.5-")).toStdString()) : std::nullopt;
+    const bool legacyMySql = p.driver == DatabaseKind::MySQL && native && !maria && native->major < 8 &&
+        !version.contains("TiDB", Qt::CaseInsensitive) && !version.contains("OceanBase", Qt::CaseInsensitive);
+    const bool legacyMariaDb = (p.driver == DatabaseKind::MySQL || p.driver == DatabaseKind::MariaDB) &&
+        mariaVersion && std::pair(mariaVersion->major, mariaVersion->minor) < std::pair(10, 6);
+    const bool distributed = tiDb || p.driver == DatabaseKind::OceanBase ||
+                             p.driver == DatabaseKind::PolarDbMySql;
+    const bool findPartial = indexFields.contains("PREDICATE");
+    if (indexFields.contains("SUB_PART") && (visible || ignored || legacyMySql || legacyMariaDb) &&
+        (!possiblePartialIndexes || findPartial) &&
+        (!distributed || expressions)) {
+      QString usable = " AND s.index_type IN('BTREE','HASH')";
+      if (visible) usable += " AND s.is_visible='YES'";
+      if (ignored) usable += " AND s.ignored='NO'";
+      if (findPartial)
+        usable += " AND EXISTS(SELECT 1 FROM information_schema.tidb_indexes ti WHERE "
+                  "ti.table_schema=" + database + " AND ti.table_name=s.table_name AND "
+                  "ti.key_name=s.index_name AND ti.seq_in_index=s.seq_in_index AND ti.predicate IS NULL)";
+      const QString scalar = " AND s.column_name IS NOT NULL AND s.sub_part IS NULL" +
+          QString(expressions ? " AND s.expression IS NULL" : "");
+      const QString unsupported = "e.column_name IS NULL OR e.sub_part IS NOT NULL" +
+          QString(expressions ? " OR e.expression IS NOT NULL" : "");
+      // A prefix key does not supply a full-column NDV estimate.
+      columns =
         "SELECT "
         "s.table_schema,s.table_name,s.column_name,s.cardinality,NULL,NULL "
         "FROM information_schema.statistics s WHERE s.table_schema=" +
-        database +
-        " AND s.seq_in_index=1 AND s.column_name IS NOT NULL ORDER BY "
-        "s.table_name,s.index_name";
-    indexes = "SELECT "
+        database + usable + scalar + " AND s.seq_in_index=1 ORDER BY s.table_name,s.index_name";
+      indexes = "SELECT "
               "s.table_schema,s.table_name,s.index_name,s.column_name,s.seq_in_"
               "index,CASE WHEN s.non_unique=0 THEN 1 ELSE 0 END,CASE WHEN "
               "s.index_type='BTREE' AND s.collation='A' THEN 1 ELSE 0 END,NULL "
               "FROM information_schema.statistics s WHERE s.table_schema=" +
-              database +
-              " AND s.column_name IS NOT NULL AND NOT EXISTS(SELECT 1 FROM "
+              database + usable + scalar + " AND NOT EXISTS(SELECT 1 FROM "
               "information_schema.statistics e WHERE "
               "e.table_schema=s.table_schema AND e.table_name=s.table_name AND "
-              "e.index_name=s.index_name AND e.column_name IS NULL) ORDER BY "
-              "s.table_name,s.index_name,s.seq_in_index";
+              "e.index_name=s.index_name AND (" + unsupported + ")) ORDER BY s.table_name,s.index_name,s.seq_in_index";
+    } else {
+      out.warning = "目录未提供可核实的索引状态，已省略索引和关联列统计";
+    }
   } else if (p.driver == DatabaseKind::Oracle) {
     const QString owner =
         schema.isEmpty() ? "SYS_CONTEXT('USERENV','CURRENT_SCHEMA')" : sch;
@@ -272,8 +318,10 @@ PlannerStatisticsSnapshot collectPlannerStatistics(Database &db,
         index->columns.push_back(row.value(3).toString().toStdString());
       }
   }
-  if (!out.complete)
-    out.warning = "部分目录统计达到读取上限；缺失的列或索引统计不会猜测补全";
+  if (!out.complete) {
+    if (!out.warning.isEmpty()) out.warning += '\n';
+    out.warning += "部分目录统计达到读取上限；缺失的列或索引统计不会猜测补全";
+  }
   out.refreshedMs = QDateTime::currentMSecsSinceEpoch();
   return out;
 }
@@ -309,6 +357,8 @@ QJsonObject plannerTableJson(const opt::TableStatistics &t) {
     indexes.append(v);
   }
   o.insert("columns", columns);
+  o.insert("scalarIndexAccess", true);
+  o.insert("mySqlIndexEligibility", plannerIndexEligibilityVersion);
   o.insert("indexes", indexes);
   return o;
 }
@@ -356,6 +406,8 @@ opt::TableStatistics plannerTableFromJson(const QJsonObject &o) {
     i.name = text(v, "name");
     i.unique = v["unique"].toBool();
     i.ordered = v["ordered"].toBool();
+    // Old snapshots did not distinguish hash access from specialized indexes.
+    if (!o["scalarIndexAccess"].toBool() && !i.ordered) continue;
     i.pages = optional(v, "pages");
     auto names = v["columns"].toArray();
     if (names.size() > 4096)

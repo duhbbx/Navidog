@@ -5995,6 +5995,99 @@ private slots:
         check("MIN",false,false);check("MAX",false,false);
         run("DROP TABLE public.extremum_owned");
     }catch(const std::exception &e){QFAIL(e.what());}}
+    void boundedNumericExtremaMatchNativeOrderedReads() {
+      try {
+        using namespace navidog;
+        using namespace navidog::sql::compiler;
+        namespace opt = navidog::sql::optimizer;
+        auto db = connectDatabase(profile_);
+        const auto token = cancellation();
+        const auto run = [&](const std::string &sql) {
+          auto result = db->execute(QString::fromStdString(sql), {}, token);
+          if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+          return result;
+        };
+        const bool negativeScale = run("SHOW server_version_num").rows.front().front().toInt() >= 150000;
+        run(std::string("CREATE TABLE public.owned_numeric_extrema(amount numeric(38,7),rounded ") +
+            (negativeScale ? "numeric(5,-2)" : "numeric(7,0)") + ", freely_scaled numeric)");
+        run("CREATE INDEX owned_numeric_extrema_amount ON public.owned_numeric_extrema(amount)");
+        run("CREATE INDEX owned_numeric_extrema_rounded ON public.owned_numeric_extrema(rounded)");
+        run("INSERT INTO public.owned_numeric_extrema(amount,rounded) "
+            "SELECT i::numeric/10000000,i FROM generate_series(-1024,1024) s(i)");
+        run("INSERT INTO public.owned_numeric_extrema(amount,rounded) VALUES "
+            "(-9999999999999999999999999999999.9999999,-12345),"
+            "(9999999999999999999999999999999.9999999,12345),('NaN','NaN'),(NULL,NULL)");
+        run("ANALYZE public.owned_numeric_extrema");
+        const auto snapshot = std::make_shared<const MetadataSnapshot>(
+            collectMetadata(*db, profile_, "public", token));
+        MetadataCatalog catalog(snapshot);
+        const NameResolutionContext names{profile_.database.toStdString(), "public", Dialect::PostgreSQL};
+        const auto statistics = collectPlannerStatistics(*db, profile_, "public", token);
+        QVERIFY2(statistics.complete, qPrintable(statistics.warning));
+        opt::MemoryStatistics stats;
+        stats.tables = statistics.tables;
+        const auto signature = [&](std::string sql) {
+          if (sql.ends_with(';')) sql.pop_back();
+          return run("SELECT edge::text,pg_typeof(edge)::text,scale(edge) FROM (" + sql + ") q");
+        };
+        const auto compare = [&](bool checkIndex) {
+          for (const std::string column : {"amount", "rounded"}) {
+            for (const std::string function : {"MIN", "MAX"}) {
+              const auto sql = "SELECT " + function + "(" + column +
+                  ") AS edge FROM public.owned_numeric_extrema";
+              const auto compiled = compile(names.dialect, sql, {}, &catalog, names);
+              QVERIFY(compiled->ok());
+              const auto plan = opt::optimize(compiled->model, &stats);
+              QVERIFY(plan.ok());
+              const auto rule = std::find_if(plan.rules.begin(), plan.rules.end(), [](const auto &event) {
+                return event.rule == "AggregateMinMaxToLimit";
+              });
+              QVERIFY2(rule != plan.rules.end(), opt::dumpOptimization(plan).c_str());
+              const auto emitted = opt::generatePlanSql(plan.logical, rule->after);
+              QVERIFY2(emitted.ok(), emitted.diagnostics.empty() ? "missing SQL" :
+                       emitted.diagnostics.front().message.c_str());
+              QCOMPARE(signature(emitted.sql).rows, signature(sql).rows);
+              if (!checkIndex) continue;
+              std::vector<opt::PlanId> reachable{plan.best.root};
+              bool found = false;
+              while (!reachable.empty()) {
+                const auto &node = plan.best.nodes.at(reachable.back());
+                reachable.pop_back();
+                found |= node.kind == opt::PhysicalKind::IndexScan &&
+                    node.index == "owned_numeric_extrema_" + column &&
+                    node.description.find(function == "MIN" ? "forward ordered" : "backward ordered") !=
+                        std::string::npos;
+                reachable.insert(reachable.end(), node.inputs.begin(), node.inputs.end());
+              }
+              QVERIFY2(found, opt::dumpOptimization(plan).c_str());
+              QVERIFY(plan.best.nodes.at(plan.best.root).total.score() <
+                      plan.baseline.nodes.at(plan.baseline.root).total.score());
+              const auto preview = opt::generatePlanSql(plan);
+              QVERIFY(preview.ok() && preview.sql.find("LIMIT 1") != std::string::npos);
+              QCOMPARE(signature(preview.sql).rows, signature(sql).rows);
+            }
+          }
+        };
+        compare(true);
+        const auto unbounded = compile(names.dialect,
+            "SELECT MIN(freely_scaled) FROM public.owned_numeric_extrema", {}, &catalog, names);
+        QVERIFY(unbounded->ok());
+        const auto unboundedPlan = opt::optimize(unbounded->model, &stats);
+        QVERIFY(unboundedPlan.ok());
+        QVERIFY(std::none_of(unboundedPlan.rules.begin(), unboundedPlan.rules.end(), [](const auto &event) {
+          return event.rule == "AggregateMinMaxToLimit";
+        }));
+        run("DELETE FROM public.owned_numeric_extrema WHERE amount < 'NaN'::numeric");
+        compare(false);
+        run("DELETE FROM public.owned_numeric_extrema WHERE amount = 'NaN'::numeric");
+        compare(false);
+        run("TRUNCATE public.owned_numeric_extrema");
+        compare(false);
+        run("DROP TABLE public.owned_numeric_extrema");
+      } catch (const std::exception &error) {
+        QFAIL(error.what());
+      }
+    }
     void emptyAggregateFoldingPreservesResultTypes() {try {
         using namespace navidog;
         using namespace navidog::sql::compiler;
@@ -6467,8 +6560,11 @@ private slots:
         if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
         return result;
       };
-      run("CREATE TABLE public.singleton_group_owned(p INT,q INT,v BIGINT,n SMALLINT,PRIMARY KEY(p,q))");
-      run("INSERT INTO public.singleton_group_owned VALUES (1,1,NULL,NULL),(1,2,9223372036854775807,9),(2,1,-3,5)");
+      run("CREATE TABLE public.singleton_group_owned(p INT,q INT,v BIGINT,n SMALLINT,"
+          "amount NUMERIC(38,7), unrestricted NUMERIC,PRIMARY KEY(p,q))");
+      run("INSERT INTO public.singleton_group_owned(p,q,v,n,amount) VALUES "
+          "(1,1,NULL,NULL,NULL),(1,2,9223372036854775807,9,9999999999999999999999999999999.9999999),"
+          "(2,1,-3,5,'NaN'),(2,2,-4,8,-0.0000010)");
       const MetadataCatalog catalog(std::make_shared<const MetadataSnapshot>(collectMetadata(*db,profile_,"public",token)));
       const NameResolutionContext context{profile_.database.toStdString(),"public",Dialect::PostgreSQL};
       const auto check=[&](const QString &sql, bool allow) {
@@ -6508,10 +6604,16 @@ private slots:
                            "SUM(n) AS sum_n,SUM(v) AS sum_v FROM public.singleton_group_owned ";
       check(select+"GROUP BY p,q ORDER BY 1,2",true);
       check(select+"WHERE p=99 GROUP BY p,q ORDER BY 1,2",true);
+      const QString numeric = "SELECT p,q,MIN(amount) AS low,MAX(amount) AS high,SUM(amount) AS total "
+                              "FROM public.singleton_group_owned ";
+      check(numeric+"GROUP BY p,q ORDER BY 1,2",true);
+      check(numeric+"WHERE p=99 GROUP BY p,q ORDER BY 1,2",true);
       check("SELECT p,q FROM public.singleton_group_owned GROUP BY p,q ORDER BY p,q",true);
       check("SELECT p,COUNT(*) FROM public.singleton_group_owned GROUP BY p",false);
       check("SELECT p,COUNT(DISTINCT n) FROM public.singleton_group_owned GROUP BY p,q",false);
       check("SELECT p,AVG(n) FROM public.singleton_group_owned GROUP BY p,q",false);
+      check("SELECT p,AVG(amount) FROM public.singleton_group_owned GROUP BY p,q",false);
+      check("SELECT p,MIN(unrestricted) FROM public.singleton_group_owned GROUP BY p,q",false);
       check("SELECT p,COUNT(*) FROM public.singleton_group_owned GROUP BY p,q HAVING COUNT(*)=1",false);
       check("SELECT p,COUNT(*) FROM public.singleton_group_owned GROUP BY p,q ORDER BY COUNT(*)",false);
       run("DROP TABLE public.singleton_group_owned");
@@ -7949,7 +8051,7 @@ private slots:
           QVERIFY(findRule(plan)==plan.rules.end());
       }
     }catch(const std::exception &e){QFAIL(e.what());}}
-    void groupedExtremaCanPrecedeUnionAllInOwnedPostgres(){try {
+    void branchAggregatesCanPrecedeUnionAllInOwnedPostgres(){try {
       using namespace navidog;
       using namespace navidog::sql::compiler;
       namespace opt=navidog::sql::optimizer;
@@ -7976,10 +8078,12 @@ private slots:
             return event.rule=="HepAggregateUnionTranspose";
           });
       };
-      const auto verify=[&](bool grouped) {
+      const auto verify=[&](bool grouped, bool sharedInput = false) {
           const auto fields=grouped?std::string("id,")+ "MIN(low_value) AS low,MAX(high_value) AS high":
               "MIN(low_value) AS low,MAX(high_value) AS high";
-          const std::string prefix="SELECT "+fields+" FROM (";
+          const std::string prefix="SELECT "+fields+ (sharedInput?
+              ",AVG(low_value) AS average,MAX(low_value) AS upper_low,MIN(low_value) AS repeated_low,COUNT(*) AS total,"
+              "COUNT(low_value) AS present,COUNT(low_value) AS repeated_present,SUM(low_value) AS total_value":"")+" FROM (";
           const std::string source=grouped?
               "SELECT k,lo,hi FROM public.owned_extreme_west UNION ALL "
               "SELECT g,p,q FROM public.owned_extreme_east":
@@ -8000,53 +8104,35 @@ private slots:
           QCOMPARE(united.kind,opt::RelKind::SetOperation);
           QCOMPARE(united.inputs.size(),std::size_t(2));
           QVERIFY(!united.distinct);
-          std::string partialSql;
           for (const auto id:united.inputs) {
               const auto &output=plan.logical.nodes.at(id);
               const auto &partial=plan.logical.nodes.at(output.inputs.front());
-              const auto &wrapped=plan.logical.nodes.at(partial.inputs.front());
-              const auto &arm=plan.logical.nodes.at(wrapped.inputs.front());
               QCOMPARE(partial.kind,opt::RelKind::Aggregate);
               QCOMPARE(partial.keys.size(),grouped?std::size_t(1):std::size_t(0));
-              QCOMPARE(output.outputs.size(),grouped?std::size_t(3):std::size_t(2));
-              auto sourceSql=plan.logical.program;
-              sourceSql.roots={arm.query};
-              auto generated=generateSql(sourceSql,Dialect::PostgreSQL);
-              QVERIFY2(generated.ok(),generated.diagnostics.empty()?"no SQL":generated.diagnostics.front().message.c_str());
-              if (generated.sql.back()==';') generated.sql.pop_back();
-              if (!partialSql.empty()) partialSql+=" UNION ALL ";
-              partialSql+="SELECT ";
-              for (std::size_t i=0;i<output.keys.size();++i) {
-                  if (i) partialSql+=",";
-                  const auto ref=output.keys.at(i);
-                  const auto &owner=plan.logical.program.queries.at(ref.query-1);
-                  const auto &expr=owner.expressions.at(ref.expression);
-                  if (expr.kind==ExprKind::Call)
-                      partialSql+=expr.name.back()+"("+owner.expressions.at(expr.operands.front()).name.back()+")";
-                  else
-                      partialSql+=expr.name.back();
-                  partialSql+=" AS "+output.outputs.at(i).name;
-              }
-              partialSql+=" FROM ("+generated.sql+") AS branch";
-              partialSql+=grouped?"(id,low_value,high_value) GROUP BY id":"(low_value,high_value)";
+              QCOMPARE(output.outputs.size(),std::size_t(2+grouped+4*sharedInput));
           }
+          const auto generated=opt::generatePlanSql(plan.logical,plan.heuristicRoot);
+          QVERIFY2(generated.ok(),generated.diagnostics.empty()?"no SQL":generated.diagnostics.front().message.c_str());
           const auto original=run(sql);
-          const auto alternative=run(prefix+partialSql+suffix);
+          const auto alternative=run(generated.sql);
           QCOMPARE(alternative.rows,original.rows);
           QCOMPARE(alternative.columns,original.columns);
           QCOMPARE(alternative.columnTypes,original.columnTypes);
       };
       verify(true);
+      verify(true,true);
       verify(false);
       run("TRUNCATE public.owned_extreme_east");
       verify(true);
       verify(false);
       run("TRUNCATE public.owned_extreme_west");
       verify(false);
+      verify(false,true);
       for (const auto *barrier:{
-          "SELECT SUM(x) FROM (SELECT lo FROM public.owned_extreme_west UNION ALL SELECT p FROM public.owned_extreme_east) s(x)",
+          "SELECT SUM(x) FROM (SELECT k FROM public.owned_extreme_west UNION ALL SELECT g FROM public.owned_extreme_east) s(x)",
+          "SELECT SUM(DISTINCT x) FROM (SELECT lo FROM public.owned_extreme_west UNION ALL SELECT p FROM public.owned_extreme_east) s(x)",
           "SELECT MIN(x) FROM (SELECT lo FROM public.owned_extreme_west UNION SELECT p FROM public.owned_extreme_east) s(x)",
-          "SELECT MIN(x),MAX(x) FROM (SELECT lo FROM public.owned_extreme_west UNION ALL SELECT p FROM public.owned_extreme_east) s(x)"}) {
+          "SELECT MIN(x) FROM (SELECT lo FROM public.owned_extreme_west UNION ALL SELECT p FROM public.owned_extreme_east) s(x) ORDER BY MAX(x)"}) {
           const auto query=compile(Dialect::PostgreSQL,barrier,{},&catalog,names);
           QVERIFY(query->ok());
           const auto plan=opt::optimize(query->model,nullptr,options);
@@ -8054,6 +8140,121 @@ private slots:
           QVERIFY(findRule(plan)==plan.rules.end());
       }
     } catch(const std::exception &e){QFAIL(e.what());}}
+    void postgresGeneratedColumnMetadataRoundTrips() {
+      using namespace navidog;
+      using namespace navidog::sql::compiler;
+      auto db = connectDatabase(profile_);
+      const auto token = cancellation();
+      const auto server = db->execute("SHOW server_version_num", {}, token);
+      QVERIFY(server.error.isEmpty() && !server.rows.isEmpty());
+      const bool virtualColumns = server.rows.front().front().toInt() >= 180000;
+      const auto ddl = QString("CREATE TABLE public.owned_generated_metadata(a int, "
+          "stored_value int GENERATED ALWAYS AS (a + 1) STORED%1)")
+          .arg(virtualColumns ? ", virtual_value int GENERATED ALWAYS AS (a + 2) VIRTUAL" : "");
+      QVERIFY(db->execute(ddl, {}, token).error.isEmpty());
+      const auto snapshot = std::make_shared<const MetadataSnapshot>(collectMetadata(*db, profile_, "public", token));
+      const MetadataCatalog catalog(snapshot);
+      const NameResolutionContext names{profile_.database.toStdString(), "public", Dialect::PostgreSQL};
+      const auto table = catalog.findTable(names, {"owned_generated_metadata"});
+      QVERIFY(table && table->complete);
+      QCOMPARE(table->columns.size(), virtualColumns ? std::size_t(3) : std::size_t(2));
+      QCOMPARE(table->columns[0].postgresGenerated, PostgresGeneratedStorage::Ordinary);
+      QCOMPARE(table->columns[1].postgresGenerated, PostgresGeneratedStorage::Stored);
+      if (virtualColumns)
+        QCOMPARE(table->columns[2].postgresGenerated, PostgresGeneratedStorage::Virtual);
+      const std::string update = "UPDATE owned_generated_metadata SET stored_value=7;";
+      QVERIFY(!compile(Dialect::PostgreSQL, update, {}, &catalog, names)->ok());
+      QVERIFY(compile(Dialect::PostgreSQL, "UPDATE owned_generated_metadata SET stored_value=DEFAULT;",
+                      {}, &catalog, names)->ok());
+      QString serverError;
+      try {
+        serverError = db->execute(QString::fromStdString(update), {}, token).error;
+      } catch (const std::runtime_error &error) {
+        serverError = QString::fromUtf8(error.what());
+      }
+      QVERIFY2(serverError.contains("can only be updated to DEFAULT"), qPrintable(serverError));
+      QVERIFY(db->execute("INSERT INTO public.owned_generated_metadata(a,stored_value) VALUES (7,DEFAULT)",
+                          {}, token).error.isEmpty());
+      QTemporaryDir cache;
+      MetadataStore store(cache.filePath("catalog.sqlite"));
+      store.replace(*snapshot);
+      const auto loaded = store.load(snapshot->key);
+      QVERIFY(loaded && !loaded->verified);
+      const auto found = std::find_if(loaded->objects.cbegin(), loaded->objects.cend(), [](const auto &object) {
+        return object.kind == "table" && object.schema == "public" && object.name == "owned_generated_metadata";
+      });
+      QVERIFY(found != loaded->objects.cend() && found->columns.size() >= 2);
+      QCOMPARE(found->columns[1].postgresGenerated, PostgresGeneratedStorage::Stored);
+      if (virtualColumns)
+        QCOMPARE(found->columns[2].postgresGenerated, PostgresGeneratedStorage::Virtual);
+    }
+    void boundedNumericBranchAggregatesKeepNativeScale() {
+      try {
+        using namespace navidog;
+        using namespace navidog::sql::compiler;
+        namespace opt = navidog::sql::optimizer;
+        auto db = connectDatabase(profile_);
+        const auto token = cancellation();
+        const auto run = [&](const std::string &sql) {
+          auto result = db->execute(QString::fromStdString(sql), {}, token);
+          if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+          return result;
+        };
+        run("CREATE TABLE public.owned_exact_west(id int,amount numeric(38,7),unused int)");
+        run("CREATE TABLE public.owned_exact_east(id int,amount numeric(38,7),unused int)");
+        run("INSERT INTO public.owned_exact_west VALUES "
+            "(1,9999999999999999999999999999999.9999999,3),"
+            "(1,9999999999999999999999999999999.9999999,4),"
+            "(2,'NaN',7),(3,NULL,6),(NULL,0.0000001,8)");
+        run("INSERT INTO public.owned_exact_east VALUES "
+            "(1,-9999999999999999999999999999999.9999999,1),"
+            "(2,0.0000001,2),(3,NULL,3),(NULL,0.0000002,4)");
+        const auto snapshot = std::make_shared<const MetadataSnapshot>(
+            collectMetadata(*db, profile_, "public", token));
+        MetadataCatalog catalog(snapshot);
+        const NameResolutionContext names{profile_.database.toStdString(), "public", Dialect::PostgreSQL};
+        const std::string from = " FROM (SELECT id,amount,unused FROM public.owned_exact_west UNION ALL "
+            "SELECT id,amount,unused FROM public.owned_exact_east) u";
+        opt::PlannerOptions options;
+        options.heuristic.rules = {opt::HepRule::AggregateUnionTranspose};
+        const auto rowSignatures = [&](const std::string &sql) {
+          return run("SELECT id,total::text,average::text,n,scale(total),scale(average),"
+              "pg_typeof(total)::text,pg_typeof(average)::text,lowest::text,highest::text,"
+              "scale(lowest),scale(highest),pg_typeof(lowest)::text,pg_typeof(highest)::text "
+              "FROM (" + sql + ") q ORDER BY id NULLS FIRST");
+        };
+        for (const auto &source : {
+            "SELECT id,SUM(amount) AS total,AVG(amount) AS average,COUNT(amount) AS n,"
+            "MIN(amount) AS lowest,MAX(amount) AS highest" + from +
+                " GROUP BY id ORDER BY id NULLS FIRST",
+            "SELECT id,SUM(amount) FILTER(WHERE unused > 3) AS total,"
+                "AVG(amount) FILTER(WHERE unused > 3) AS average,COUNT(amount) FILTER(WHERE FALSE) AS n,"
+            "MIN(amount) FILTER(WHERE unused > 3) AS lowest,MAX(amount) FILTER(WHERE unused > 3) AS highest" + from +
+                " GROUP BY id ORDER BY id NULLS FIRST",
+            "SELECT MIN(id) AS id,SUM(amount) FILTER(WHERE FALSE) AS total,"
+                "AVG(amount) FILTER(WHERE unused IS NULL) AS average,COUNT(*) FILTER(WHERE unused > 100) AS n,"
+                "MIN(amount) AS lowest,MAX(amount) FILTER(WHERE FALSE) AS highest" + from}) {
+          const auto query = compile(Dialect::PostgreSQL, source, {}, &catalog, names);
+          QVERIFY2(query->ok(), query->diagnostics.empty() ? "invalid fixture" : query->diagnostics.front().message.c_str());
+          const auto plan = opt::optimize(query->model, nullptr, options);
+          QVERIFY(plan.ok());
+          QVERIFY(std::any_of(plan.rules.cbegin(), plan.rules.cend(), [](const auto &event) {
+            return event.rule == "HepAggregateUnionTranspose";
+          }));
+          const auto emitted = opt::generatePlanSql(plan.logical, plan.heuristicRoot);
+          QVERIFY2(emitted.ok(), emitted.diagnostics.empty() ? "missing SQL" : emitted.diagnostics.front().message.c_str());
+          auto replacement = emitted.sql;
+          if (!replacement.empty() && replacement.back() == ';') replacement.pop_back();
+          const auto original = rowSignatures(source);
+          const auto alternative = rowSignatures(replacement);
+          QCOMPARE(alternative.rows, original.rows);
+          QCOMPARE(alternative.columns, original.columns);
+          QCOMPARE(alternative.columnTypes, original.columnTypes);
+        }
+      } catch (const std::exception &error) {
+        QFAIL(error.what());
+      }
+    }
     void nestedExtremumAggregatesMergeAcrossIntegerRollupsInOwnedPostgres(){try {
       using namespace navidog;
       using namespace navidog::sql::compiler;

@@ -84,10 +84,7 @@ public:
     void setHighlightDialect(navidog::sql::compiler::Dialect);
     navidog::sql::compiler::Dialect highlightDialect() const { return highlightDialect_; }
     void setDiagnosticContext(navidog::DatabaseKind, const QString& database={}, const QString& schema={},
-                              bool calciteExtensions=false, std::optional<int> postgresMajor={}, bool mysqlLegacyLockPriority=false, std::optional<int> oracleMajor={},
-                              std::optional<std::pair<int, int>> mariaDbVersion={},
-                              std::optional<navidog::sql::compiler::MySqlVersion> mySqlVersion={},
-                              std::optional<int> sqlServerMajor={});
+                              bool calciteExtensions=false, navidog::sql::compiler::ServerVersionOptions versions = {});
     void setMetadataSyncState(const QString&);
     void setMetadataSnapshot(navidog::MetadataSnapshotPtr,
                              QVector<navidog::MetadataSnapshotPtr> related = {});
@@ -97,9 +94,7 @@ public:
     QString diagnosticAtPosition(int position) const;
     QString diagnosticStatus() const { return diagnosticStatus_; }
     navidog::sql::compiler::SqlExtension sqlExtension() const { return extension_; }
-    std::optional<std::pair<int, int>> mariaDbVersion() const { return mariaDbVersion_; }
-    std::optional<navidog::sql::compiler::MySqlVersion> mySqlVersion() const { return mySqlVersion_; }
-    std::optional<int> sqlServerMajor() const { return sqlServerMajor_; }
+    navidog::sql::compiler::ServerVersionOptions serverVersions() const;
 signals:
     void largeDocumentChanged(bool);
     void highlightDialectChanged();
@@ -149,9 +144,10 @@ private:
     QVector<SqlEditorDiagnostic> diagnostics_, localDiagnostics_, liveSafetyMarks_;
     void refreshDiagnostics();
     QString diagnosticStatus_;
-    std::optional<std::pair<int, int>> mariaDbVersion_;
-    std::optional<navidog::sql::compiler::MySqlVersion> mySqlVersion_;
-    std::optional<int> sqlServerMajor_;
+    navidog::sql::compiler::ServerVersionOptions serverVersions_;
+    navidog::DatabaseKind diagnosticKind_ = navidog::DatabaseKind::Unknown;
+    QString diagnosticDatabase_;
+    navidog::MetadataSnapshotPtr compilerMetadata_;
     navidog::sql::compiler::SqlExtension extension_ = navidog::sql::compiler::SqlExtension::None;
     void updateEditorSelections();
     void scheduleEditorSelections();

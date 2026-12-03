@@ -2916,7 +2916,7 @@ class Memo {
     auto answer = project;
     answer.inputs = {make(std::move(aggregate))};
     equivalent(group, std::move(answer), "AggregateMinMaxToLimit", id,
-               "对定宽整数 MIN / MAX 先跳过 NULL，再取有序首行，最终聚合保留空输入的 NULL");
+               "对有确定范围的数值列，MIN / MAX 跳过 NULL 后取有序首行，最终聚合保留空输入的 NULL");
   }
   std::optional<RelNode> unnestInput(const RelNode &relation) {
     if (logical.program.sourceDialect!=Dialect::PostgreSQL || relation.kind!=RelKind::Correlate ||
@@ -3432,8 +3432,9 @@ class Memo {
     const auto key = sort.keys.front();
     const auto column = boundScalarColumn(logical, key);
     const auto nonNull = boundScalarColumn(logical, {predicate.query, condition.operands.front()});
+    const auto &type = logical.program.types.get(modelExpression(logical, key).sqlType);
     if (!column || !nonNull || !sameColumn(*column, *nonNull) || column->query != scan.query ||
-        column->table != *scan.table || !signedIntegerBits(logical.program.types.get(modelExpression(logical, key).sqlType)))
+        column->table != *scan.table || (!signedIntegerBits(type) && !boundedPostgresNumeric(type)))
       return {};
     const auto &stats = table(scan.query, *scan.table);
     const IndexStatistics *best = nullptr;
@@ -4117,13 +4118,15 @@ class Memo {
     case RelKind::Window: {
       base.rows=inputRows;
       base.kind = PhysicalKind::Window;
-      std::size_t ordered=0,functions=0,extrema=0;
+      std::size_t ordered=0,functions=0,extrema=0,ignoreNulls=0;
       for (const auto &group:n.windowGroups) {
         ordered+=group.ordered;
         functions+=group.functions.size();
         for (const auto ref:group.functions) {
           c.stop();
           const auto &window=modelExpression(logical,ref);
+          if (window.windowNullTreatment && window.windowNullTreatment->mode == WindowNullTreatment::Ignore)
+            ++ignoreNulls;
           if (window.operands.empty()) continue;
           const auto *call=&modelExpression(logical,{ref.query,window.operands.front()});
           if (call->kind==ExprKind::AggregateFilter && !call->operands.empty())
@@ -4135,14 +4138,17 @@ class Memo {
       const auto passes=std::log2(std::max(2.0,inputRows));
       base.self.cpu =
           bounded(inputRows*(passes*(ordered+extrema)+
-              std::max<std::size_t>(1,functions)-n.nonNullWindowSums.size()*.05));
-      base.self.memory = bounded(inputRows*(base.rowBytes+(extrema?2*sizeof(std::optional<std::int64_t>):0)));
+              std::max<std::size_t>(1,functions) + ignoreNulls - n.nonNullWindowSums.size()*.05));
+      const auto workspace = std::max(extrema ? 2*sizeof(std::optional<std::int64_t>) : 0,
+                                      ignoreNulls ? 2*sizeof(std::size_t) : 0);
+      base.self.memory = bounded(inputRows*(base.rowBytes + workspace) + (ignoreNulls ? sizeof(std::size_t) : 0));
       base.self.io = base.self.memory > c.options.memoryBytes
                          ? 2 * base.self.memory / c.options.pageBytes
                          : 0;
       base.description = std::to_string(n.windowGroups.size())+" window groups; "+
                          std::to_string(ordered)+" partition/order passes";
       if (extrema) base.description+=", "+std::to_string(extrema)+" frame extrema";
+      if (ignoreNulls) base.description += ", " + std::to_string(ignoreNulls) + " non-null position indexes";
       return addPlan(base);
     }
     case RelKind::Subquery:

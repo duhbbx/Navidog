@@ -1,4 +1,5 @@
 #include "navidog/sql/compiler/dialect_features.hpp"
+#include "db2_registers.hpp"
 #include "navidog/sql/compiler/formatter.hpp"
 #include "conversion_internal.hpp"
 #include "parser.hpp"
@@ -472,6 +473,10 @@ class Layout {
               ((dialect == Dialect::MySQL || dialect == Dialect::TiDB) && next(i, "SHARE")))) ||
              (is(i, "LOCK") && next(i, "IN"));
     if (dialect == Dialect::H2) return is(i, "FOR") && next(i, "UPDATE");
+    if (dialect == Dialect::Db2)
+      return (is(i, "FOR") && (next(i, "READ") || next(i, "FETCH"))) ||
+             (is(i, "OPTIMIZE") && next(i, "FOR")) ||
+             (is(i, "WITH") && (next(i, "UR") || next(i, "CS") || next(i, "RS") || next(i, "RR")));
     if (dialect == Dialect::Oracle)
       return (is(i, "FOR") && next(i, "UPDATE")) || (is(i, "START") && next(i, "WITH")) ||
              (is(i, "CONNECT") && next(i, "BY")) || (is(i, "ORDER") && next(i, "SIBLINGS"));
@@ -568,11 +573,30 @@ class Layout {
         "CONNECT", "NOCYCLE", "PRIOR", "CONNECT_BY_ROOT", "CONNECT_BY_ISLEAF", "CONNECT_BY_ISCYCLE", "SIBLINGS"};
     const bool hierarchyKeyword = dialect == Dialect::Oracle && hierarchyKeywords.count(token.up);
     const bool h2Keyword = dialect == Dialect::H2 && token.up == "MINUS";
+    static const std::unordered_set<std::string> db2Keywords = {
+        "OPTIMIZE", "UR", "CS", "RS", "RR", "USE", "KEEP", "LOCKS", "SQLID", "RESET", "DIRTY", "STABILITY"};
+    const bool db2Keyword = dialect == Dialect::Db2 && (db2Keywords.count(token.up) ||
+        db2SpecialRegister(token.up) || db2SpecialRegister("CURRENT " + token.up));
+    const bool mysqlFullTextKeyword =
+        (dialect == Dialect::MySQL || dialect == Dialect::MariaDB) &&
+        options.language.extension == SqlExtension::None &&
+        (token.up == "MATCH" || token.up == "AGAINST" || token.up == "EXPANSION" || token.up == "BOOLEAN");
+    const bool mysqlIndexVisibilityKeyword =
+        featureStatus(dialect, options.language, SqlFeature::MySqlIndexVisibility) == FeatureStatus::Available &&
+        (dialect == Dialect::MariaDB ? token.up == "IGNORED" :
+         token.up == "VISIBLE" || token.up == "INVISIBLE");
     const bool oracleTypeKeyword = dialect == Dialect::Oracle &&
         (token.up == "TYPE" || token.up == "REF" || token.up == "CURSOR" || token.up == "ROWTYPE" ||
          token.up == "RECORD");
+    static const std::unordered_set<std::string> oracleCompileKeywords = {
+        "COMPILE", "DEBUG", "SPECIFICATION", "REUSE", "SETTINGS", "EDITIONABLE", "NONEDITIONABLE",
+        "PLSQL_OPTIMIZE_LEVEL", "PLSQL_CODE_TYPE", "PLSQL_DEBUG", "PLSQL_WARNINGS",
+        "PLSQL_CCFLAGS", "PLSCOPE_SETTINGS", "NLS_LENGTH_SEMANTICS", "INTERPRETED", "NATIVE"};
+    const bool oracleCompileKeyword = dialect == Dialect::Oracle && oracleCompileKeywords.count(token.up);
     const bool identityOverrideKeyword = dialect == Dialect::PostgreSQL && token.up == "OVERRIDING";
     const bool postgresStatisticsKeyword = dialect == Dialect::PostgreSQL && token.up == "STATISTICS";
+    const bool windowNullKeyword = token.up == "RESPECT" &&
+        featureStatus(dialect, options.language, SqlFeature::WindowNullTreatment) == FeatureStatus::Available;
     const bool cockroachIndexKeyword = options.language.extension == SqlExtension::CockroachDb &&
         (token.up == "STORING" || token.up == "COVERING");
     const bool yugabyteLayoutKeyword = options.language.extension == SqlExtension::YugabyteDb &&
@@ -585,9 +609,9 @@ class Layout {
         sqlServerStatisticsKeywords.count(token.up);
     if (style.keywordCase == KeywordCase::Preserve || !keywordAllowed(token) ||
         (!token.contextualKeyword && !arithmeticKeyword && !distributedKeyword && !hierarchyKeyword &&
-         !identityOverrideKeyword && !postgresStatisticsKeyword && !h2Keyword &&
-         !oracleTypeKeyword && !cockroachIndexKeyword &&
-         !yugabyteLayoutKeyword && !sqlServerStatisticsKeyword && !keywords.count(token.up)))
+         !identityOverrideKeyword && !postgresStatisticsKeyword && !h2Keyword && !db2Keyword &&
+         !oracleTypeKeyword && !oracleCompileKeyword && !mysqlFullTextKeyword && !mysqlIndexVisibilityKeyword && !cockroachIndexKeyword &&
+         !yugabyteLayoutKeyword && !sqlServerStatisticsKeyword && !windowNullKeyword && !keywords.count(token.up)))
       return token.raw;
     if (style.keywordCase == KeywordCase::Upper)
       return token.up;
@@ -1268,6 +1292,14 @@ public:
           continue;
         }
       }
+      if (top() && (t.is("SELECT") || t.is("FOR")) &&
+          featureStatus(dialect, options.language, SqlFeature::PostgresConflictSelect) == FeatureStatus::Available) {
+        const auto select = t.is("SELECT") ? i : previousCodeToken(i);
+        if (is(select, "SELECT") && is(previousCodeToken(select), "DO")) {
+          emit(i);
+          continue;
+        }
+      }
       if (top() && t.is("SELECT")) {
         if (state.kind != Kind::Select)
           newLine(state.base);
@@ -1292,12 +1324,17 @@ public:
         startClause(i, Clause::Other);
         continue;
       }
+      const bool directDeleteSource = state.kind == Kind::Delete && state.clause == Clause::None &&
+          !state.join && ((t.is("USING") && (dialect == Dialect::PostgreSQL || dialect == Dialect::Oracle)) ||
+          (dialect == Dialect::Oracle && fromClauseWord(i) && !is(previousCodeToken(i), "DELETE")));
       if (top() && !t.tableHint &&
-          ((fromClauseWord(i) && state.kind != Kind::Delete) || t.is("WHERE") ||
+          ((fromClauseWord(i) && state.kind != Kind::Delete) || directDeleteSource || t.is("WHERE") ||
            (t.is("GROUP") && next(i, "BY")) ||
            (t.is("ORDER") && next(i, "BY")) || t.is("HAVING") || t.is("WINDOW") ||
            t.is("LIMIT") || t.is("OFFSET") || t.is("FETCH") ||
-           (state.kind == Kind::Select && queryTailStart(i)) ||
+           ((state.kind == Kind::Select || (dialect == Dialect::Db2 &&
+             (state.kind == Kind::Update || state.kind == Kind::Delete || state.kind == Kind::Insert))) &&
+             queryTailStart(i)) ||
            ((state.kind == Kind::Insert || state.kind == Kind::Select) && conflictStart(i)) ||
            t.is("RETURNING") || t.is("OUTPUT") ||
            (t.is("VALUES") && (state.kind == Kind::Insert ||
@@ -1307,7 +1344,7 @@ public:
            (t.is("USING") && state.kind == Kind::Merge) ||
            (t.is("ON") && state.kind == Kind::Merge) ||
            (t.is("WHEN") && state.kind == Kind::Merge))) {
-        Clause clause = t.is("FROM")     ? Clause::From
+        Clause clause = t.is("FROM") || directDeleteSource ? Clause::From
                         : t.is("WHERE")  ? Clause::Where
                         : t.is("HAVING") ? Clause::Having
                         : t.is("SET")    ? Clause::Set
@@ -1385,6 +1422,15 @@ FormatResult runFormat(Dialect dialect, std::string source,
     };
     auto ast = compile(dialect, source, language);
     result.syntaxSupported = ast->syntaxValid;
+    const bool routineHeader = !depth && !result.syntaxSupported &&
+        std::any_of(tokens.begin(), tokens.end(), [](const auto &token) {
+          return token.is("FUNCTION") || token.is("PROCEDURE") || token.is("PROC") ||
+                 token.is("PACKAGE") || token.is("EVENT");
+        });
+    if (routineHeader) {
+      const auto script = checkSqlScript(dialect, source, language);
+      result.syntaxSupported = script.routines != 0 && script.ok();
+    }
     for (const auto &error : ast->diagnostics)
       if (error.code == DiagnosticCode::ResourceLimit ||
           error.code == DiagnosticCode::Stopped)
@@ -1519,7 +1565,8 @@ FormatResult runFormat(Dialect dialect, std::string source,
             token->contextualKeyword = true;
       }
     }
-    if (dialect == Dialect::SQLServer || dialect == Dialect::PostgreSQL || mysql(dialect) || dialect == Dialect::SQLite) {
+    if (dialect == Dialect::SQLServer || dialect == Dialect::PostgreSQL || dialect == Dialect::Oracle ||
+        mysql(dialect) || dialect == Dialect::SQLite || dialect == Dialect::Db2) {
       const auto tokenAt = [&](std::size_t offset) {
         return std::lower_bound(tokens.begin(), tokens.end(), offset,
             [](const auto &entry, auto position) { return entry.range.begin < position; });
@@ -1560,6 +1607,16 @@ FormatResult runFormat(Dialect dialect, std::string source,
             token->contextualKeyword |= token->kind == TokenKind::Word && !token->identifier;
         };
         if (statement.tiDbRecovery) markTraversal(statement.tiDbRecovery->origin);
+        if (statement.db2SetPath) markTraversal(statement.range);
+        if (statement.ddl && statement.ddl->tiDbTtl) markTraversal(statement.ddl->tiDbTtl->origin);
+        if (statement.setOperation) markTraversal(statement.setOperation->origin);
+        if (statement.ddl && statement.ddl->object == ObjectKind::Sequence &&
+            !statement.ddl->name.empty() && !statement.ddl->sequenceOptions.empty())
+          markTraversal({statement.ddl->name.back().range.end, statement.range.end});
+        if (statement.copy) {
+          if (statement.copy->format) markTraversal(statement.copy->formatOrigin);
+          if (statement.copy->forceArray) markTraversal(statement.copy->forceArrayOrigin);
+        }
         for (const auto &cte : statement.ctes) {
           if (cte.search) markTraversal(cte.search->origin);
           if (cte.cycle) markTraversal(cte.cycle->origin);
@@ -1585,6 +1642,16 @@ FormatResult runFormat(Dialect dialect, std::string source,
         }
         if (statement.ddl && statement.ddl->sqlServerAlterIndex)
           markTraversal(statement.ddl->sqlServerAlterIndex->origin);
+        if (statement.ddl)
+          for (const auto &directive : statement.ddl->mysqlAlterDirectives) markTraversal(directive.origin);
+        if (statement.ddl)
+          for (const auto &action : statement.ddl->actions) {
+            if (action.kind != AlterKind::SetGenerationExpression && action.kind != AlterKind::DropGenerationExpression)
+              continue;
+            for (auto token = tokenAt(action.origin.begin);
+                 token != tokens.end() && token->range.begin < action.origin.end; ++token)
+              if (token->is("EXPRESSION") && !token->identifier) token->contextualKeyword = true;
+          }
         if (statement.ddl && statement.ddl->partition) {
           const auto range = statement.ddl->partition->origin;
           static const std::unordered_set<std::string> words = {

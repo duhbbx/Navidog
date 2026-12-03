@@ -48,7 +48,8 @@ navidog::sql::Dialect displayDialect(navidog::sql::compiler::Dialect dialect) {
   case sc::Dialect::MariaDB:
   case sc::Dialect::TiDB:
   case sc::Dialect::OceanBase: return View::MySQL;
-  case sc::Dialect::Oracle: return View::Oracle;
+  case sc::Dialect::Oracle:
+  case sc::Dialect::Db2: return View::Oracle;
   case sc::Dialect::SQLServer: return View::SQLServer;
   case sc::Dialect::SQLite: return View::SQLite;
   case sc::Dialect::H2:
@@ -670,19 +671,16 @@ void SqlEditor::setHighlightDialect(navidog::sql::compiler::Dialect dialect) {
 void SqlEditor::setDiagnosticContext(navidog::DatabaseKind kind,
                                      const QString &database,
                                      const QString &schema,
-                                     bool calciteExtensions, std::optional<int> postgresMajor,
-                                     bool mysqlLegacyLockPriority, std::optional<int> oracleMajor,
-                                         std::optional<std::pair<int, int>> mariaDbVersion,
-                                         std::optional<navidog::sql::compiler::MySqlVersion> mySqlVersion,
-                                         std::optional<int> sqlServerMajor) {
+                                     bool calciteExtensions, navidog::sql::compiler::ServerVersionOptions versions) {
   extension_ = navidog::compilerExtensionFor(kind);
   setHighlightDialect(displayDialect(kind));
   highlighter_->setCommandMode(navidog::isCommandDatabase(kind) ? kind : navidog::DatabaseKind::Unknown);
-  mariaDbVersion_ = mariaDbVersion;
-  mySqlVersion_ = mySqlVersion;
-  sqlServerMajor_ = sqlServerMajor;
-  diagnosticController_->setContext(kind, database, schema, calciteExtensions, postgresMajor, mysqlLegacyLockPriority, oracleMajor, mariaDbVersion, mySqlVersion, sqlServerMajor);
-  completionController_->setContext(kind, database, schema, calciteExtensions, postgresMajor, mysqlLegacyLockPriority, oracleMajor, mariaDbVersion, mySqlVersion, sqlServerMajor);
+  if (diagnosticKind_ != kind || diagnosticDatabase_ != database) compilerMetadata_.reset();
+  diagnosticKind_ = kind;
+  diagnosticDatabase_ = database;
+  serverVersions_ = versions;
+  diagnosticController_->setContext(kind, database, schema, calciteExtensions, versions);
+  completionController_->setContext(kind, database, schema, calciteExtensions, versions);
 }
 void SqlEditor::setQuerySafetyPolicy(const navidog::QuerySafetyPolicy& policy) {
   setLiveSafetyMarks({});
@@ -827,8 +825,13 @@ void SqlEditor::setMetadataSyncState(const QString &state) {
     diagnosticController_->invalidate();
 }
 
+navidog::sql::compiler::ServerVersionOptions SqlEditor::serverVersions() const {
+  return navidog::compilerVersionsWithMetadata(serverVersions_, diagnosticKind_, diagnosticDatabase_, compilerMetadata_);
+}
+
 void SqlEditor::setMetadataSnapshot(navidog::MetadataSnapshotPtr snapshot,
                                     QVector<navidog::MetadataSnapshotPtr> related) {
+  compilerMetadata_ = snapshot;
   diagnosticController_->setMetadataSnapshot(snapshot);
   completionController_->setMetadataSnapshot(std::move(snapshot), std::move(related));
 }

@@ -237,7 +237,13 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
   auto arg=[&](std::size_t index)->std::optional<int>{return index<syntax.arguments.size() && syntax.arguments[index].kind==TokenKind::Number?integer(syntax.arguments[index].value):std::nullopt;};
   auto error=[&](std::string text){if(result.error.empty())result.error=std::move(text);};
   auto count=[&](std::size_t max){if(syntax.arguments.size()>max)error("too many arguments for type "+name);};
-  if(name=="DECIMAL" || name=="DEC" || name=="NUMERIC" || name=="NUMBER") {
+  if (dialect == Dialect::Db2 && name == "DECFLOAT") {
+    count(1);
+    const auto digits = syntax.arguments.empty() ? std::optional<int>{34} : arg(0);
+    if (digits != 16 && digits != 34) error("Db2 DECFLOAT precision must be 16 or 34");
+    type.opaqueName = {"DECFLOAT"};
+    if (digits) type.opaqueArguments = {std::to_string(int(TokenKind::Number)) + ":" + std::to_string(*digits)};
+  } else if(name=="DECIMAL" || name=="DEC" || name=="NUMERIC" || name=="NUMBER") {
     type.family=TypeFamily::Decimal;count(2);
     type.unsignedInteger=mysql(dialect) && (has("UNSIGNED") || has("ZEROFILL"));
     if(has("ZEROFILL"))type.opaqueModifiers.push_back("ZEROFILL");
@@ -249,8 +255,9 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
       if(!type.scale)error("type scale must be an integer");
     } else if(mysql(dialect)) {type.precision=10;type.scale=0;}
     else if(dialect==Dialect::SQLServer){type.precision=18;type.scale=0;}
+    else if(dialect==Dialect::Db2){type.precision=5;type.scale=0;}
     else if(dialect==Dialect::Oracle && name!="NUMBER"){type.precision=38;type.scale=0;}
-    const int maxPrecision=mysql(dialect)?65:dialect==Dialect::PostgreSQL?1000:38;
+    const int maxPrecision=mysql(dialect)?65:dialect==Dialect::PostgreSQL?1000:dialect==Dialect::Db2?31:38;
     if(type.precision && (*type.precision<1 || *type.precision>maxPrecision))error("type precision is outside this dialect's supported range");
     if(type.scale) {
       if(dialect==Dialect::PostgreSQL) {if(*type.scale < -1000 || *type.scale>1000)error("PostgreSQL numeric scale must be between -1000 and 1000");}

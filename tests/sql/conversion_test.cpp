@@ -32,8 +32,307 @@ public:
   bool routineLookupComplete(const NameResolutionContext &,
       const std::vector<std::string> &,bool) const override { return true; }
 };
+void nativeNullSafeComparisons() {
+  constexpr auto pg = Dialect::PostgreSQL, my = Dialect::MySQL, sql = Dialect::SQLServer, sqlite = Dialect::SQLite;
+  const auto distinct = good(pg, my, "SELECT 1 WHERE NOT (NULL IS DISTINCT FROM -7)");
+  require(distinct.sql.find("<=>") != std::string::npos && distinct.sql.find("IS DISTINCT") == std::string::npos,
+          "MySQL NULL-safe comparison was not emitted");
+  require(std::any_of(distinct.changes.begin(), distinct.changes.end(), [](const auto &change) {
+    return change.kind == ConversionChangeKind::NullSafeComparison && change.before == "IS DISTINCT FROM";
+  }), "NULL-safe comparison must appear in the conversion details");
+  const auto opposite = good(my, pg, "SELECT CASE WHEN 5 <=> NULL THEN 1 ELSE 2 END AS result");
+  require(opposite.sql.find("IS NOT DISTINCT FROM") != std::string::npos,
+          "PostgreSQL NULL-safe equality was not emitted");
+  const auto toSqlite = good(pg, sqlite, "SELECT 1 WHERE 7 IS DISTINCT FROM 9");
+  require(toSqlite.sql.find(" IS NOT ") != std::string::npos, "SQLite should use its equivalent short operator");
+  good(sqlite, my, "SELECT 1 WHERE (-7 IS NOT -9) AND (7 IS 7)");
+  good(pg, sql, "SELECT 1 WHERE NULL IS NOT DISTINCT FROM NULL");
+  good(sql, my, "SELECT 1 WHERE NULL IS DISTINCT FROM 7");
+  for (auto dialect : {Dialect::MariaDB, Dialect::TiDB, Dialect::OceanBase})
+    good(pg, dialect, "SELECT 1 WHERE NULL IS DISTINCT FROM -12");
+
+  const auto integer = std::make_shared<const SqlType>(*catalogTypeFromText(pg, "int4"));
+  const auto text = std::make_shared<const SqlType>(*catalogTypeFromText(pg, "text"));
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"app", "public", "jobs", {
+    {"id", ValueType::Integer, integer}, {"parent", ValueType::Integer, integer}, {"note", ValueType::String, text}
+  }});
+  ConversionOptions fromPg;
+  fromPg.names = {"app", "public", pg};
+  fromPg.catalog = &catalog;
+  good(pg, my, "SELECT l.id FROM jobs l JOIN jobs r ON l.parent IS NOT DISTINCT FROM r.parent", fromPg);
+  good(pg, my, "UPDATE jobs SET id=17 WHERE parent IS DISTINCT FROM 8", fromPg);
+  bad(pg, my, "SELECT id FROM jobs WHERE note IS NOT DISTINCT FROM 'abc'", fromPg);
+  bad(pg, my, "SELECT id IS DISTINCT FROM parent FROM jobs", fromPg);
+  bad(pg, my, "SELECT 1 WHERE untyped_a IS DISTINCT FROM untyped_b");
+  bad(pg, my, "SELECT 1 WHERE 1.25 IS DISTINCT FROM 1.5");
+  bad(pg, Dialect::Oracle, "SELECT 1 WHERE NULL IS DISTINCT FROM 2");
+  ConversionOptions olderTarget;
+  olderTarget.targetLanguage.emplace().sqlServerMajor = 15;
+  const auto older = good(pg, sql, "SELECT 1 WHERE 2 IS DISTINCT FROM NULL", olderTarget);
+  require(older.sql.find("IS NOT NULL") != std::string::npos && older.sql.find("DISTINCT FROM") == std::string::npos,
+          "literal NULL comparison should lower to a single test");
+  LanguageOptions oldSqlServer;
+  oldSqlServer.sqlServerMajor = 15;
+  require(compile(sql, older.sql, oldSqlServer)->ok(), "lowered predicate is invalid in SQL Server 2019");
+  olderTarget.names = fromPg.names;
+  olderTarget.catalog = &catalog;
+  const auto known = good(pg, sql, "SELECT id FROM jobs WHERE NOT (parent IS DISTINCT FROM 8)", olderTarget);
+  require(known.sql.find("<> 8") != std::string::npos && known.sql.find("IS NULL") != std::string::npos,
+          "comparison with one constant should retain two-valued negation");
+  const auto pair = good(pg, sql, "SELECT l.id FROM jobs l JOIN jobs r ON l.parent IS NOT DISTINCT FROM r.parent", olderTarget);
+  require(pair.sql.find("IS NOT NULL") != std::string::npos && pair.sql.find("IS NULL") != std::string::npos,
+          "nullable join equality needs explicit NULL and non-NULL cases");
+  good(pg, sql, "SELECT CASE WHEN NOT (id IS DISTINCT FROM parent) THEN 1 ELSE 0 END FROM jobs", olderTarget);
+  good(my, sql, "SELECT 1 WHERE NOT (NULL <=> -9223372036854775808)", olderTarget);
+  good(sqlite, sql, "SELECT 1 WHERE (-7 IS NOT -9) OR (NULL IS NULL)", olderTarget);
+  good(sql, sql, "SELECT 1 WHERE 2 IS NOT DISTINCT FROM 4", olderTarget);
+  bad(pg, sql, "SELECT id FROM jobs WHERE note IS DISTINCT FROM 'abc'", olderTarget);
+  bad(pg, sql, "SELECT id IS DISTINCT FROM parent FROM jobs", olderTarget);
+  bad(pg, sql, "SELECT id FROM jobs WHERE CAST(id + id AS INTEGER) IS DISTINCT FROM parent", olderTarget);
+  olderTarget.targetLanguage->limits.nodes = 10;
+  const auto bounded = convertSql(pg, sql, "SELECT id FROM jobs WHERE id IS NOT DISTINCT FROM parent", olderTarget);
+  require(!bounded.ok(), "legacy comparison lowering must obey the target node budget");
+  require(!compile(sql, "SELECT 1 WHERE NULL IS DISTINCT FROM 2", oldSqlServer)->ok(),
+          "SQL Server 2019 parser accepted a 2022 comparison");
+}
+void oraclePostgresWindowTransfers() {
+  constexpr auto pg = Dialect::PostgreSQL;
+  constexpr auto ora = Dialect::Oracle;
+  const auto pgInt = std::make_shared<const SqlType>(*catalogTypeFromText(pg, "integer"));
+  const auto oraInt = std::make_shared<const SqlType>(*catalogTypeFromText(ora, "NUMBER(9,0)"));
+  const auto text = std::make_shared<const SqlType>(*catalogTypeFromText(pg, "text"));
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"source_pg", "public", "events", {
+      {"id", ValueType::Integer, pgInt}, {"v", ValueType::Integer, pgInt},
+      {"group_id", ValueType::Integer, pgInt}, {"text_key", ValueType::String, text}}});
+  catalog.tables.push_back({"source_ora", "APP", "events", {
+      {"id", ValueType::Decimal, oraInt}, {"v", ValueType::Decimal, oraInt},
+      {"group_id", ValueType::Decimal, oraInt}}});
+  ConversionOptions fromPg;
+  fromPg.catalog = &catalog;
+  fromPg.names = {"source_pg", "public", pg};
+  fromPg.language.postgresMajor = 19;
+  ConversionOptions fromOra;
+  fromOra.catalog = &catalog;
+  fromOra.names = {"source_ora", "APP", ora};
+  fromOra.targetLanguage.emplace().postgresMajor = 19;
+  for (const auto *function : {
+          "LEAD(\"v\",2,-17) IGNORE NULLS OVER (PARTITION BY \"group_id\" ORDER BY \"id\")",
+          "LAG(\"v\",0,NULL) RESPECT NULLS OVER (ORDER BY \"id\")",
+          "FIRST_VALUE(\"v\") IGNORE NULLS OVER (ORDER BY \"id\" ROWS BETWEEN 1 PRECEDING AND 2 FOLLOWING)",
+          "LAST_VALUE(\"v\") RESPECT NULLS OVER (ORDER BY \"id\" ROWS UNBOUNDED PRECEDING)",
+          "NTH_VALUE(\"v\",2) IGNORE NULLS OVER (ORDER BY \"id\" ROWS UNBOUNDED PRECEDING)"}) {
+    const auto sql = std::string("SELECT ") + function + " AS picked FROM \"events\"";
+    for (const auto source : {pg, ora}) {
+      const auto target = source == pg ? ora : pg;
+      const auto result = good(source, target, sql, source == pg ? fromPg : fromOra);
+      const auto mode = sql.find("IGNORE NULLS") != std::string::npos ? "IGNORE NULLS" : "RESPECT NULLS";
+      require(result.sql.find(mode) != std::string::npos, "window null treatment changed during native transfer");
+    }
+  }
+  const auto qualified = good(pg, ora, "SELECT pg_catalog.lead(v) IGNORE NULLS OVER w AS next_v "
+      "FROM events WINDOW w AS (ORDER BY id)", fromPg);
+  require(qualified.sql.find("pg_catalog") == std::string::npos &&
+              std::any_of(qualified.changes.begin(), qualified.changes.end(), [](const auto &change) {
+                return change.kind == ConversionChangeKind::Qualifier;
+              }), "source routine qualifier remained on the converted builtin");
+  const auto direction = good(ora, pg, "SELECT NTH_VALUE(\"v\", 2) FROM FIRST IGNORE NULLS "
+      "OVER (ORDER BY \"id\" ROWS UNBOUNDED PRECEDING) FROM \"events\"", fromOra);
+  require(direction.sql.find("FROM FIRST") == std::string::npos &&
+              std::any_of(direction.changes.begin(), direction.changes.end(), [](const auto &change) {
+                return change.kind == ConversionChangeKind::WindowValuePosition;
+              }), "implicit NTH_VALUE direction was not recorded");
+  for (const auto *function : {
+          "LEAD(v,-1) IGNORE NULLS OVER (ORDER BY id)",
+          "LEAD(v,0) IGNORE NULLS OVER (ORDER BY id)",
+          "LEAD(v,id) IGNORE NULLS OVER (ORDER BY id)",
+          "LEAD(v,1,2147483648) IGNORE NULLS OVER (ORDER BY id)",
+          "FIRST_VALUE(v) IGNORE NULLS OVER (ORDER BY id)",
+          "FIRST_VALUE(v) IGNORE NULLS OVER (ORDER BY text_key ROWS UNBOUNDED PRECEDING)"})
+    bad(pg, ora, std::string("SELECT ") + function + " FROM events", fromPg);
+  bad(pg, ora, "SELECT LEAD(v) IGNORE NULLS OVER (ORDER BY id) FROM missing", fromPg);
+  good(pg, ora, "SELECT LEAD(42) IGNORE NULLS OVER (ORDER BY 1) FROM missing", fromPg);
+  fromOra.targetLanguage->postgresMajor = 18;
+  const auto tooOld = convertSql(ora, pg, "SELECT LAG(\"v\") IGNORE NULLS OVER (ORDER BY \"id\") FROM \"events\"", fromOra);
+  require(!tooOld.ok() && tooOld.sql.empty() && !tooOld.diagnostics.empty() &&
+              tooOld.diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
+          "PostgreSQL 18 accepted Oracle IGNORE NULLS");
+  const auto defaultMode = good(ora, pg, "SELECT LAG(\"v\") RESPECT NULLS OVER (ORDER BY \"id\") FROM \"events\"", fromOra);
+  require(defaultMode.sql.find("RESPECT NULLS") == std::string::npos,
+          "PostgreSQL 18 received an explicit NULL modifier");
+}
+
+void oracleReverseWindowPosition() {
+  constexpr auto ora = Dialect::Oracle, pg = Dialect::PostgreSQL;
+  const auto numeric = std::make_shared<const SqlType>(*catalogTypeFromText(ora, "NUMBER(9,0)"));
+  MemoryCatalog catalog;
+  TableDefinition definition;
+  definition.database = "source_ora";
+  definition.schema = "APP";
+  definition.name = "events";
+  definition.columns = {{"id", ValueType::Decimal, numeric}, {"v", ValueType::Decimal, numeric},
+                        {"group_id", ValueType::Decimal, numeric}};
+  definition.primaryKeyKnown = true;
+  definition.primaryKey = {"group_id", "id"};
+  catalog.tables.push_back(std::move(definition));
+  ConversionOptions options;
+  options.catalog = &catalog;
+  options.names = {"source_ora", "APP", ora};
+  options.targetLanguage.emplace().postgresMajor = 19;
+  const std::string prefix = "SELECT NTH_VALUE(\"v\",2) FROM LAST IGNORE NULLS "
+                             "OVER (PARTITION BY \"group_id\" ORDER BY \"group_id\", \"id\" DESC NULLS LAST ";
+  const std::string suffix = ") AS picked FROM \"events\"";
+  const auto translated = good(ora, pg, prefix + "ROWS BETWEEN 1 PRECEDING AND 2 FOLLOWING" + suffix, options);
+  require(translated.sql.find("FROM LAST") == std::string::npos &&
+              std::any_of(translated.changes.begin(), translated.changes.end(), [](const auto &change) {
+                return change.kind == ConversionChangeKind::WindowValuePosition &&
+                       change.before == "FROM LAST" && change.after.find("ROWS") != std::string::npos;
+              }), "reversing the window was absent from the conversion report");
+  const auto parsed = compile(pg, translated.sql, *options.targetLanguage);
+  require(parsed->ok(), "reversed window failed target parsing");
+  const auto &q = parsed->model.front();
+  const auto &window = q.expressions.at(q.projections.front().expression);
+  require(window.window && window.windowNullTreatment && !window.windowValuePosition &&
+          window.windowNullTreatment->mode == WindowNullTreatment::Ignore, "reverse transfer lost NULL policy");
+  const auto &spec = *window.window;
+  require(spec.ordering.size() == 2 && spec.ordering[0].descending &&
+              !spec.ordering[1].descending && spec.ordering[1].nulls == "FIRST" &&
+              spec.start == WindowBound::Preceding && spec.end == WindowBound::Following &&
+              q.expressions.at(window.operands.at(window.operands.size()-2)).value == "2" &&
+              q.expressions.at(window.operands.back()).value == "1",
+          "reversed frame bounds, order keys or explicit NULL placement are wrong");
+  const auto shortFrame = good(ora, pg, prefix + "ROWS 3 PRECEDING" + suffix, options);
+  require(shortFrame.sql.find("ROWS BETWEEN CURRENT ROW AND 3 FOLLOWING") != std::string::npos,
+          "implicit frame end was not reflected correctly");
+  bad(ora, pg, prefix + "RANGE UNBOUNDED PRECEDING" + suffix, options);
+  bad(ora, pg, prefix + "ROWS UNBOUNDED PRECEDING) FROM \"events\" CROSS JOIN \"events\" e", options);
+  bad(ora, pg, "SELECT NTH_VALUE(\"v\",2) FROM LAST IGNORE NULLS "
+               "OVER (ORDER BY \"id\" ROWS UNBOUNDED PRECEDING) FROM \"events\"", options);
+  catalog.tables.front().kind = ObjectKind::View;
+  bad(ora, pg, prefix + "ROWS UNBOUNDED PRECEDING" + suffix, options);
+  catalog.tables.front().kind = ObjectKind::Table;
+  catalog.tables.front().primaryKeyKnown = false;
+  bad(ora, pg, prefix + "ROWS UNBOUNDED PRECEDING" + suffix, options);
+  catalog.tables.front().primaryKeyKnown = true;
+  options.targetLanguage->postgresMajor = 18;
+  bad(ora, pg, prefix + "ROWS UNBOUNDED PRECEDING" + suffix, options);
+  const auto oldTarget = good(ora, pg,
+      "SELECT NTH_VALUE(\"v\",2) FROM LAST RESPECT NULLS OVER "
+      "(ORDER BY \"id\", \"group_id\" ROWS UNBOUNDED PRECEDING) FROM \"events\"", options);
+  require(oldTarget.sql.find("RESPECT NULLS") == std::string::npos &&
+          oldTarget.sql.find("ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING") != std::string::npos,
+          "PostgreSQL 18 cannot use the exact reflected default window frame");
+}
+
+void joinedDeleteConversion() {
+  constexpr auto pg = Dialect::PostgreSQL, ora = Dialect::Oracle, my = Dialect::MySQL, ms = Dialect::SQLServer;
+  const std::string sql = "DELETE FROM items i USING retirements r WHERE i.id = r.item_id AND i.state > 0;";
+  const auto oracle = good(pg, ora, sql);
+  require(oracle.sql.find(" FROM \"retirements\"") != std::string::npos, "Oracle DELETE lost its direct join");
+  require(std::any_of(oracle.changes.begin(), oracle.changes.end(), [](const auto &entry) {
+    return entry.kind == ConversionChangeKind::DeleteTarget;
+  }), "joined DELETE conversion did not explain the source clause change");
+  require(good(ora, pg, oracle.sql).sql.find(" USING ") != std::string::npos, "PostgreSQL DELETE lost USING");
+  const auto mysql = good(pg, my, sql);
+  require(mysql.sql.find("DELETE `i` FROM") == 0 && mysql.sql.find("CROSS JOIN") != std::string::npos,
+          "MySQL DELETE needs exactly one write target and both read relations");
+  const auto server = good(pg, ms, sql);
+  require(server.sql.find("DELETE [i] FROM") == 0 && server.sql.find("CROSS JOIN") != std::string::npos,
+          "SQL Server DELETE needs to name the target alias");
+  good(ora, my, "DELETE FROM ITEMS i FROM RETIREMENTS r WHERE i.ID=r.ITEM_ID;");
+  good(pg, my, "DELETE FROM items USING retirements WHERE items.id=retirements.item_id;");
+  ConversionOptions old;
+  old.targetLanguage.emplace().oracleMajor = 19;
+  bad(pg, ora, sql, old);
+  bad(pg, my, "DELETE FROM items i USING retirements r WHERE i.id=r.item_id RETURNING i.id;");
+  bad(pg, my, "DELETE FROM items i USING retirements r WHERE i.id=r.item_id "
+              "AND EXISTS (SELECT 1 FROM items another WHERE another.id=i.id);");
+  bad(pg, ora, "DELETE FROM items i USING (SELECT id FROM retirements) r WHERE i.id=r.id;");
+  bad(pg, my, "DELETE FROM ONLY items i USING retirements r WHERE i.id=r.item_id;");
+  bad(my, pg, "DELETE i,r FROM items i JOIN retirements r ON i.id=r.item_id;");
+}
+void versionedSetConversion() {
+  constexpr auto pg = Dialect::PostgreSQL, ora = Dialect::Oracle, ob = Dialect::OceanBase;
+  const auto intersect = good(pg, ora, "SELECT 7 INTERSECT ALL SELECT 7;");
+  require(intersect.sql.find("INTERSECT ALL") != std::string::npos, "Oracle conversion lost ALL multiplicity");
+  const auto difference = good(ora, pg, "SELECT 9 FROM SYS.DUAL MINUS ALL SELECT 1 FROM SYS.DUAL;");
+  require(difference.sql.find("EXCEPT ALL") != std::string::npos, "PostgreSQL conversion changed MINUS ALL semantics");
+  bad(ora, pg, "SELECT 'one' FROM SYS.DUAL EXCEPT ALL SELECT 'two' FROM SYS.DUAL;");
+  bad(pg, ob, "SELECT 9 EXCEPT ALL SELECT 1;");
+  bad(pg, Dialect::TiDB, "SELECT 9 EXCEPT ALL SELECT 1;");
+  const auto leftAssociative = good(ob, pg, "SELECT 1 UNION SELECT 2 INTERSECT SELECT 2;");
+  require(leftAssociative.sql.find("(") != std::string::npos, "OceanBase left-associative set input lost grouping");
+  const auto lowerPrecedence = good(pg, ob, "SELECT 1 UNION SELECT 2 INTERSECT SELECT 2;");
+  require(lowerPrecedence.sql.find("(") != std::string::npos, "OceanBase target lost PostgreSQL INTERSECT precedence");
+  ConversionOptions version;
+  version.language.oracleMajor = 23;
+  version.targetLanguage.emplace().oracleMajor = 19;
+  const auto downgraded = good(ora, ora, "SELECT 9 FROM SYS.DUAL EXCEPT DISTINCT SELECT 1 FROM SYS.DUAL;", version);
+  require(downgraded.sql.find(" MINUS ") != std::string::npos && downgraded.sql.find("DISTINCT") == std::string::npos,
+          "Oracle 19c needs the MINUS synonym for an ordinary difference");
+  bad(ora, ora, "SELECT 9 FROM SYS.DUAL EXCEPT ALL SELECT 1 FROM SYS.DUAL;", version);
+  version.targetLanguage->mySqlVersion = parseMySqlVersion("8.0.30");
+  bad(pg, Dialect::MySQL, "SELECT 9 INTERSECT SELECT 1;", version);
+}
+void portableSequences() {
+  constexpr auto pg = Dialect::PostgreSQL, ora = Dialect::Oracle, ms = Dialect::SQLServer;
+  const std::string declaration =
+      "CREATE SEQUENCE seq MINVALUE -120 MAXVALUE 500 START WITH 5 INCREMENT BY 3 ";
+  ConversionOptions options;
+  options.allowDdlTransactionChange = true;
+  const auto oracle = good(pg, ora, declaration + "CYCLE CACHE 1;", options);
+  require(oracle.sql.find("CYCLE") != std::string::npos && oracle.sql.find("NOCACHE") != std::string::npos &&
+          oracle.sql.find("MINVALUE -120") != std::string::npos,
+          "Oracle sequence lost cycle, cache or bounds");
+  require(std::any_of(oracle.changes.begin(), oracle.changes.end(), [](const auto &entry) {
+    return entry.kind == ConversionChangeKind::SequenceCache && entry.before == "CACHE 1" && entry.after == "NOCACHE";
+  }), "sequence conversion did not explain the allocation policy change");
+  const auto roundTrip = good(ora, pg, oracle.sql, options);
+  require(roundTrip.sql.find("CACHE 1") != std::string::npos && roundTrip.sql.find("START WITH 5") != std::string::npos,
+          "Oracle NOCACHE must become PostgreSQL CACHE 1");
+  const auto sqlServer = good(pg, ms, declaration + "NO CYCLE;");
+  require(sqlServer.sql.find("NO CYCLE") != std::string::npos && sqlServer.sql.find("NO CACHE") != std::string::npos,
+          "SQL Server conversion must materialize PostgreSQL's default single allocation");
+  good(ms, pg, sqlServer.sql);
+  good(ora, ms, declaration + "NOCYCLE NOCACHE;", options);
+  good(ms, ora, declaration + "NO CYCLE NO CACHE;", options);
+  good(pg, ora, "CREATE SEQUENCE quoted_seq START WITH -2 INCREMENT BY -3 "
+                "MINVALUE -20 MAXVALUE -1 NO CYCLE CACHE 1;", options);
+  good(pg, ora, "CREATE SEQUENCE long_seq START WITH -1 INCREMENT BY -5 "
+                "MINVALUE -9223372036854775808 MAXVALUE 9223372036854775807 CACHE 1;", options);
+  bad(pg, ora, declaration + "CACHE 1;"); // Implicit commit needs explicit consent.
+  bad(pg, Dialect::MySQL, declaration + "CACHE 1;", options);
+  bad(pg, ora, declaration + "CACHE 2;", options);
+  bad(ora, pg, declaration + "NOCYCLE;", options);
+  bad(ms, pg, declaration + "CACHE;");
+  bad(pg, ms, "CREATE SEQUENCE s START WITH 4 INCREMENT BY 1;");
+  bad(pg, ora, "CREATE SEQUENCE s START WITH 4 INCREMENT BY 1 NO MINVALUE MAXVALUE 100;", options);
+  bad(ora, pg, "CREATE SEQUENCE s START WITH 4 INCREMENT BY 1 MINVALUE 1 MAXVALUE 10000000000000000000 NOCACHE;", options);
+  bad(pg, ora, "CREATE SEQUENCE s START WITH 4 INCREMENT BY 0 MINVALUE 1 MAXVALUE 100;", options);
+  bad(pg, ora, "CREATE SEQUENCE s START WITH 4 INCREMENT BY 100 MINVALUE 1 MAXVALUE 100;", options);
+  bad(pg, ora, "ALTER SEQUENCE s CACHE 1;", options);
+  auto legacy = options;
+  legacy.targetLanguage.emplace().sqlServerMajor = 10;
+  const auto oldServer = convertSql(pg, ms, declaration + ";", legacy);
+  require(!oldServer.ok() && !oldServer.diagnostics.empty() &&
+          oldServer.diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
+          "SQL Server 2008 accepted CREATE SEQUENCE conversion");
+  legacy.targetLanguage->sqlServerMajor = 11;
+  good(pg, ms, declaration + ";", legacy);
+  const auto formatted = formatSql(ora, "create sequence seq minvalue 1 maxvalue 100 nocache nocycle;");
+  require(formatted.syntaxSupported && formatted.sql.find("MINVALUE") != std::string::npos &&
+          formatted.sql.find("NOCACHE") != std::string::npos, "Oracle sequence formatting lost contextual keywords");
+}
+
 int main() {
   try {
+    nativeNullSafeComparisons();
+    portableSequences();
+    versionedSetConversion();
+    joinedDeleteConversion();
+    oraclePostgresWindowTransfers();
+    oracleReverseWindowPosition();
     {
       constexpr auto server = Dialect::SQLServer;
       const std::string constructors = "SELECT 1; SELECT JSON_ARRAY(42 NULL ON NULL RETURNING JSON);";

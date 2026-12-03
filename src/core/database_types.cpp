@@ -52,7 +52,7 @@ constexpr VersionInfo versions[]{
     {V::PostgreSQL12,K::PostgreSQL,"postgres12","PostgreSQL 12"},{V::PostgreSQL13,K::PostgreSQL,"postgres13","PostgreSQL 13"},
     {V::PostgreSQL14,K::PostgreSQL,"postgres14","PostgreSQL 14"},{V::PostgreSQL15,K::PostgreSQL,"postgres15","PostgreSQL 15"},
     {V::PostgreSQL16,K::PostgreSQL,"postgres16","PostgreSQL 16"},{V::PostgreSQL17,K::PostgreSQL,"postgres17","PostgreSQL 17"},
-    {V::PostgreSQL18,K::PostgreSQL,"postgres18","PostgreSQL 18"},
+    {V::PostgreSQL18,K::PostgreSQL,"postgres18","PostgreSQL 18"},{V::PostgreSQL19,K::PostgreSQL,"postgres19","PostgreSQL 19"},
     {V::Oracle11,K::Oracle,"oracle11","Oracle 11"},{V::Oracle12,K::Oracle,"oracle12","Oracle 12"},
     {V::Oracle18,K::Oracle,"oracle18","Oracle 18"},{V::Oracle19,K::Oracle,"oracle19","Oracle 19"},
     {V::Oracle21,K::Oracle,"oracle21","Oracle 21"},{V::Oracle23,K::Oracle,"oracle23","Oracle 23"},{V::Oracle26,K::Oracle,"oracle26","Oracle 26"},
@@ -141,6 +141,29 @@ std::optional<std::pair<int, int>> mariaDbVersionNumbers(const QString& raw) {
     if (!majorOk || !minorOk || major <= 0) return {};
     return std::pair<int, int>{major, minor};
 }
+QString distributedMySqlVersionNumber(K kind, const QString &raw) {
+    static const QRegularExpression tidb(
+        R"((?:^|[- ])TiDB[- ]+v?([0-9]+\.[0-9]+(?:\.[0-9]+)?)(?:[-+ ].*)?$)",
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression oceanbase(
+        R"((?:^|[- ])OceanBase(?:_(?:CE|EE))?[- ]+v?([0-9]+\.[0-9]+(?:\.[0-9]+){0,2})(?:[-+ ].*)?$)",
+        QRegularExpression::CaseInsensitiveOption);
+    // OB_VERSION reports a bare release. Exclude ambiguous MySQL handshake
+    // versions such as 5.7.25 when a proxy strips the product label.
+    static const QRegularExpression bareOceanBase(
+        R"(^v?([0-9]+\.[0-9]+(?:\.[0-9]+){0,2})(?:[-+ ].*)?$)",
+        QRegularExpression::CaseInsensitiveOption);
+    const auto source = raw.trimmed();
+    if (kind == K::TiDB) return tidb.match(source).captured(1);
+    if (!isOceanBase(kind)) return {};
+    const auto labelled = oceanbase.match(source);
+    if (labelled.hasMatch()) return labelled.captured(1);
+    if (source.contains("TiDB", Qt::CaseInsensitive) || source.contains("MariaDB", Qt::CaseInsensitive)) return {};
+    const auto bare = bareOceanBase.match(source).captured(1);
+    if (bare.count('.') == 3 || bare.startsWith("3.") || bare.startsWith("4.") ||
+        bare == "5.0" || bare.startsWith("5.0.")) return bare;
+    return {};
+}
 V detectVersion(K kind,const QString& raw) {
     auto source = raw;
     if (kind == K::MariaDB) {
@@ -159,16 +182,11 @@ V detectVersion(K kind,const QString& raw) {
         if (match.hasMatch()) source=match.captured(1);
         else if (!QRegularExpression("^v?\\d+\\.\\d+(?:\\.\\d+)?$").match(raw.trimmed()).hasMatch()) return V::Unknown;
     }
-    if(kind==K::TiDB) {
-        const auto version=QRegularExpression(R"(TiDB[- ]*v?(\d+)\.(\d+))",QRegularExpression::CaseInsensitiveOption).match(raw);
-        if(!version.hasMatch())return V::Unknown;
-        source=version.captured(1)+"."+version.captured(2);
-    }
-    if(kind!=K::TiDB && raw.contains("-TiDB-",Qt::CaseInsensitive))return V::Unknown;
-    if(isOceanBase(kind)) {
-        auto match=QRegularExpression("OceanBase.*?[vV]?(\\d+)\\.(\\d+)",QRegularExpression::CaseInsensitiveOption).match(raw);
-        if(match.hasMatch()) source=match.captured(1)+"."+match.captured(2);
-    }
+    if (kind == K::TiDB || isOceanBase(kind)) {
+        source = distributedMySqlVersionNumber(kind, raw);
+        if (source.isEmpty()) return V::Unknown;
+    } else if (raw.contains("-TiDB-", Qt::CaseInsensitive) || raw.contains("OceanBase", Qt::CaseInsensitive))
+        return V::Unknown;
     auto match=QRegularExpression("(?:^|[^0-9])(\\d+)\\.(\\d+)(?:\\.|$|[^0-9])").match(source);
     if(!match.hasMatch()) return V::Unknown;
     int major=match.captured(1).toInt(), minor=match.captured(2).toInt();

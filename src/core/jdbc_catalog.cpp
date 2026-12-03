@@ -1,5 +1,6 @@
 #include "jdbc_catalog.hpp"
 #include <QHash>
+#include <QSet>
 
 namespace navidog {
 namespace {
@@ -18,6 +19,40 @@ public:
 private:
     QHash<QString, int> offsets_;
 };
+sql::compiler::Db2AggregateOptions db2AggregateOptions(Database& db, const Cancellation& cancel) {
+    using sql::compiler::Db2AggregateOptions;
+    using sql::compiler::Db2DecimalMode;
+    const auto result = db.execute(
+        "SELECT DISTINCT NAME, VALUE FROM SYSIBMADM.DBCFG "
+        "WHERE NAME IN ('large_aggregation','dec_arithmetic')",
+        {16, 16384, 1024}, cancel);
+    if (!result.error.isEmpty() || result.cancelled || result.truncated || result.cellTruncated)
+        return {};
+    QHash<QString, QSet<QString>> values;
+    for (const auto& row : result.rows) {
+        if (row.size() != 2) return {};
+        const auto name = row[0].toString().trimmed().toLower();
+        values[name].insert(row[1].isNull() ? QString("NULL") : row[1].toString().trimmed().toUpper());
+    }
+    Db2AggregateOptions options;
+    const auto large = values.value("large_aggregation");
+    if (large.size() == 1) {
+        if (large.contains("YES")) options.largeAggregation = true;
+        if (large.contains("NO")) options.largeAggregation = false;
+    }
+    const auto decimal = values.value("dec_arithmetic");
+    if (decimal.size() == 1) {
+        const auto mode = *decimal.cbegin();
+        if (mode == "NULL" || mode.startsWith("DEC.") || mode.startsWith("DEC,"))
+            options.decimalMode = Db2DecimalMode::Default;
+        else if (mode == "DEC15" || mode == "15" || mode.startsWith("D15.") || mode.startsWith("D15,"))
+            options.decimalMode = Db2DecimalMode::Dec15;
+        else if (mode == "DEC31" || mode == "31" || mode.startsWith("D31.") || mode.startsWith("D31,"))
+            options.decimalMode = Db2DecimalMode::Dec31;
+    }
+    return options;
+}
+
 QString tableType(QString type) {
     return type.contains("VIEW", Qt::CaseInsensitive) ? "view" : "table";
 }
@@ -165,7 +200,29 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
     if (current.isEmpty() || cancel->load())
         return out;
     out.searchPath = QStringList{current};
-    out.caseSensitive = false;
+    out.caseSensitive = p.driver == DatabaseKind::Db2;
+    if (p.driver == DatabaseKind::Db2) {
+        const auto addSchema = [&](const QString& name) {
+            MetadataObject object;
+            object.database = p.database;
+            object.schema = object.name = name;
+            object.kind = "schema";
+            object.key = "schema:" + name;
+            out.objects << std::move(object);
+        };
+        addSchema(current);
+        try {
+            out.db2Aggregates = db2AggregateOptions(db, cancel);
+            const auto schemas = query(db, JdbcMetadata::Schemas, {}, {}, 5000, cancel);
+            for (const auto& row : schemas.result.rows) {
+                const auto name = schemas.get(row, "TABLE_SCHEM").toString();
+                if (!name.isEmpty() && name != current)
+                    addSchema(name);
+            }
+        } catch (const std::exception&) {
+            if (cancel->load()) throw;
+        }
+    }
     const auto scope = allSchemas ? QString{} : current;
     auto tables = query(db, JdbcMetadata::Tables, scope, {}, 20000, cancel);
     auto columns = query(db, JdbcMetadata::Columns, scope, {}, 50000, cancel);
@@ -211,6 +268,15 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
         } catch (const std::exception&) {
             out.objectWarning = "JDBC 驱动未提供完整的例程目录";
         }
+    }
+    if (cancel->load()) throw std::runtime_error("JDBC metadata refresh cancelled");
+    prepareMetadataTypeFacts(out, cancel);
+    if (cancel->load()) throw std::runtime_error("JDBC metadata type enrichment cancelled");
+    out.refreshedMs = QDateTime::currentMSecsSinceEpoch();
+    out.verified = true;
+    if (p.http.enabled || !p.advanced.initialSql.trimmed().isEmpty()) {
+        out.tablesComplete = false;
+        out.columnsComplete = false;
     }
     return out;
 }

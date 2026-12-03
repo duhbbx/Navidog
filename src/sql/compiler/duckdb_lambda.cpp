@@ -96,7 +96,7 @@ void validateDuckDbLambdas(Compilation &c) {
         c.report(DiagnosticCode::RoutineArgumentCount, lambda.origin,
                  reduce ? "DuckDB reduction lambdas need accumulator, element and optional index"
                         : "DuckDB list lambdas need an element and optional index");
-      if (call.argumentCount() > (reduce ? 3u : 2u) || call.distinct || call.postgresAggregateOrder)
+      if (call.argumentCount() > (reduce ? 3u : 2u) || call.distinct || call.aggregateInputOrder)
         c.report(DiagnosticCode::RoutineArgumentCount, call.origin,
                  "invalid arguments for a DuckDB higher-order list function");
       const auto &input = query.expressions.at(call.operands.front());

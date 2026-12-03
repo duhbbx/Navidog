@@ -13,6 +13,7 @@ struct MetadataColumn {
   int ordinal = 0;
   bool input = true, hasDefault = false, variadic = false;
   bool nonNullKnown=false; // Verified immediate constraint on an ordinary table column.
+  sql::compiler::PostgresGeneratedStorage postgresGenerated = sql::compiler::PostgresGeneratedStorage::Unknown;
 };
 struct MetadataObject {
   QString key, kind, database, schema, name, type;
@@ -49,6 +50,8 @@ public:
 struct MetadataSnapshot {
   QString key, profileId, identity, database, schema, serverVersion;
   DatabaseKind driver = DatabaseKind::Unknown;
+  std::optional<int> sqlServerCompatibilityLevel;
+  sql::compiler::Db2AggregateOptions db2Aggregates; // Current server settings, only used from a live snapshot.
   QStringList searchPath;
   QVector<MetadataObject> objects;
   std::shared_ptr<const PlannerStatisticsSnapshot> statistics;
@@ -68,11 +71,16 @@ struct MetadataSnapshot {
   }
 };
 using MetadataSnapshotPtr = std::shared_ptr<const MetadataSnapshot>;
+// Database and collation facts are scoped to the selected database and a
+// verified snapshot. Explicit compiler overrides retain precedence.
+sql::compiler::ServerVersionOptions compilerVersionsWithMetadata(
+    sql::compiler::ServerVersionOptions, DatabaseKind, const QString &database, const MetadataSnapshotPtr &);
 void prepareMetadataTypeFacts(MetadataSnapshot &,const Cancellation & = {});
 struct MetadataResult {
   MetadataSnapshotPtr snapshot;
   QString error;
   bool cancelled = false, fromDisk = false;
+  bool superseded = false;
 };
 struct CachedObjectName {
   QString database, schema, kind, name, parent;

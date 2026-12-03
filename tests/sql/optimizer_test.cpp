@@ -184,9 +184,295 @@ void materializedViewMatching() {
         "overlapping column names in the two sources changed predicate ownership");
 
 }
+void transitiveJoinPredicates() {
+  const auto integer = std::make_shared<const sc::SqlType>(
+      *sc::catalogTypeFromText(sc::Dialect::PostgreSQL, "integer"));
+  const auto table = [&](const char *name) {
+    sc::TableDefinition result;
+    result.database = "fixture";
+    result.schema = "public";
+    result.name = name;
+    result.columns = {{"key", sc::ValueType::Integer, integer}, {"payload", sc::ValueType::Integer, integer}};
+    result.rowSecurityDisabledKnown = result.noDescendantsKnown = true;
+    return result;
+  };
+  sc::MemoryCatalog catalog;
+  catalog.tables = {table("left_input"), table("right_input"), table("third_input"), table("fourth_input")};
+  const sc::NameResolutionContext names{"fixture", "public", sc::Dialect::PostgreSQL};
+  const auto plan = [&](const char *sql, bool enabled = true) {
+    auto parsed = sc::compile(names.dialect, sql, {}, &catalog, names);
+    check(parsed->ok(), parsed->diagnostics.empty() ? "invalid join fixture" : parsed->diagnostics.front().message);
+    opt::PlannerOptions options;
+    options.filterPushdown = enabled;
+    options.heuristic.rules = {opt::HepRule::JoinPushTransitivePredicates};
+    const auto optimized = opt::optimize(parsed->model, nullptr, options);
+    check(optimized.ok() && optimized.heuristicComplete, optimized.diagnostics.empty() ?
+          "no complete transitive predicate plan" : optimized.diagnostics.front().message);
+    return optimized;
+  };
+  const auto occurrences = [](const auto &plan) {
+    return std::count_if(plan.rules.begin(), plan.rules.end(), [](const auto &rule) {
+      return rule.rule == "HepJoinPushTransitivePredicates";
+    });
+  };
+  for (const auto *query : {
+        "SELECT a.payload,b.payload FROM left_input a JOIN right_input b ON a.key=b.key WHERE -3<a.key;",
+        "SELECT a.payload,b.payload FROM left_input a LEFT JOIN right_input b ON a.key=b.key WHERE a.key>=7;",
+        "SELECT a.payload,b.payload FROM left_input a RIGHT JOIN right_input b ON a.key=b.key AND b.key<=9;"}) {
+    const auto optimized = plan(query);
+    check(occurrences(optimized) > 0 && occurrences(optimized) <= 2, "missing or repeated partition of equijoin predicates");
+    const auto emitted = opt::generatePlanSql(optimized.logical, optimized.heuristicRoot);
+    check(emitted.ok() && sc::compile(names.dialect, emitted.sql, {}, &catalog, names)->ok(),
+          emitted.diagnostics.empty() ? "emitted transitive filter did not reparse" : emitted.diagnostics.front().message);
+  }
+  check(occurrences(plan("SELECT a.payload,b.payload FROM left_input a LEFT JOIN right_input b ON a.key=b.key WHERE b.key>=7;")) == 0,
+        "null-extended WHERE propagated to the preserved side of a left join");
+  check(occurrences(plan("SELECT a.payload,b.payload FROM left_input a FULL JOIN right_input b ON a.key=b.key WHERE a.key>=7;")) == 0,
+        "filter propagated through both preserved sides of a full join");
+  check(occurrences(plan("SELECT a.payload,b.payload FROM left_input a JOIN right_input b ON a.key=b.key WHERE abs(a.key)>=7;")) == 0,
+        "effectful or potentially throwing key computation was transposed");
+  check(occurrences(plan("SELECT a.payload,b.payload FROM left_input a JOIN right_input b ON a.key=b.key WHERE a.key>=7;", false)) == 0,
+        "disabled filter pushdown still inferred a join predicate");
+  for (const auto &[query, copies] : std::vector<std::pair<const char *, std::size_t>>{
+      {"SELECT a.payload,b.payload,c.payload FROM left_input a "
+       "JOIN right_input b ON a.key=b.key JOIN third_input c ON c.key=b.key WHERE 7<=a.key;", 3},
+      {"SELECT a.payload,d.payload FROM left_input a JOIN right_input b ON a.key=b.key "
+       "JOIN third_input c ON c.key=b.key JOIN fourth_input d ON d.key=c.key WHERE 7<=a.key;", 4},
+      {"SELECT a.payload,b.payload,c.payload FROM left_input a "
+       "JOIN right_input b ON b.key=a.key JOIN third_input c ON c.payload=b.payload WHERE 7<=a.key;", 2}
+  }) {
+    const auto optimized = plan(query);
+    check(occurrences(optimized) > 0 && optimized.heuristicComplete, "transitive graph rule did not converge");
+    const auto optimizedSql = opt::generatePlanSql(optimized.logical, optimized.heuristicRoot);
+    check(optimizedSql.ok(), optimizedSql.diagnostics.empty() ?
+          "no graph SQL" : optimizedSql.diagnostics.front().message);
+    std::size_t pushed = 0;
+    for (std::size_t pos = 0; (pos = optimizedSql.sql.find(" >= 7", pos)) != std::string::npos; ++pos)
+      ++pushed;
+    check(pushed == copies, "integer range crossed the wrong equivalence class or was repeated: " + optimizedSql.sql);
+    check(sc::compile(names.dialect, optimizedSql.sql, {}, &catalog, names)->ok(), "graph SQL did not reparse");
+  }
+  check(occurrences(plan("SELECT a.payload,b.payload,c.payload FROM left_input a LEFT JOIN right_input b "
+      "ON a.key=b.key JOIN third_input c ON b.key=c.key WHERE 7<=c.key;")) == 0,
+        "graph propagated through an outer-join boundary");
+  check(occurrences(plan("SELECT a.payload,b.payload,c.payload FROM left_input a JOIN right_input b "
+      "ON a.key=b.key JOIN third_input c ON b.key=c.key WHERE abs(a.key)>=7;")) == 0,
+        "graph propagated a potentially effectful predicate");
+  catalog.tables.front().noDescendantsKnown = false;
+  check(occurrences(plan("SELECT a.payload,b.payload FROM left_input a JOIN right_input b ON a.key=b.key WHERE a.key>=7;")) == 0,
+        "unverified table inheritance was accepted");
+}
+void branchUnionExtrema() {
+  constexpr auto pg = sc::Dialect::PostgreSQL;
+  const auto integer = std::make_shared<const sc::SqlType>(*sc::catalogTypeFromText(pg, "integer"));
+  const auto bigint = std::make_shared<const sc::SqlType>(*sc::catalogTypeFromText(pg, "bigint"));
+  const auto numeric = std::make_shared<const sc::SqlType>(*sc::catalogTypeFromText(pg, "numeric(24,7)"));
+  const auto mismatched = std::make_shared<const sc::SqlType>(*sc::catalogTypeFromText(pg, "numeric(24,6)"));
+  const auto unbounded = std::make_shared<const sc::SqlType>(*sc::catalogTypeFromText(pg, "numeric"));
+  const sc::NameResolutionContext names{"fixture", "public", pg};
+  sc::MemoryCatalog catalog;
+  for (int i = 1; i <= 10; ++i) {
+    sc::TableDefinition table;
+    table.database = names.database;
+    table.schema = names.schema;
+    table.name = "branch_" + std::to_string(i);
+    table.columns = {{"g", sc::ValueType::Integer, integer}, {"a", sc::ValueType::Integer, integer},
+                     {"b", sc::ValueType::Integer, i == 10 ? bigint : integer},
+                     {"unused", sc::ValueType::Integer, integer}, {"amount", sc::ValueType::Integer, bigint}};
+    table.columns.push_back({"price", sc::ValueType::Decimal, i == 10 ? mismatched : numeric});
+    table.columns.push_back({"free_amount", sc::ValueType::Decimal, unbounded});
+    table.rowSecurityDisabledKnown = table.noDescendantsKnown = true;
+    catalog.tables.push_back(std::move(table));
+  }
+  opt::PlannerOptions options;
+  options.heuristic.rules = {opt::HepRule::AggregateUnionTranspose};
+  const auto optimize = [&](const std::string &sql) {
+    auto model = sc::compile(pg, sql, {}, &catalog, names);
+    check(model->ok(), model->diagnostics.empty() ? "invalid union fixture" : model->diagnostics.front().message);
+    auto plan = opt::optimize(model->model, nullptr, options);
+    check(plan.ok() && plan.heuristicComplete, plan.diagnostics.empty() ? "union optimization incomplete" :
+                                                                    plan.diagnostics.front().message);
+    return plan;
+  };
+  const auto arm = [](int i) { return "SELECT g, a, b, unused FROM branch_" + std::to_string(i); };
+  const auto fired = [](const auto &plan) {
+    return std::count_if(plan.rules.begin(), plan.rules.end(), [](const auto &rule) {
+      return rule.rule == "HepAggregateUnionTranspose";
+    }) == 1;
+  };
+  auto compound = arm(1);
+  for (int i = 2; i <= 9; ++i) {
+    compound += " UNION ALL " + arm(i);
+    const auto plan = optimize("SELECT g, MIN(a) AS lo, MAX(b) AS hi FROM (" + compound + ") u GROUP BY g");
+    check(fired(plan) == (i <= 8), "unexpected UNION ALL branch limit or missing aggregate pushdown at " + std::to_string(i));
+    if (i > 8) continue;
+    const auto emitted = opt::generatePlanSql(plan.logical, plan.heuristicRoot);
+    check(emitted.ok(), emitted.diagnostics.empty() ? "UNION aggregate SQL missing" : emitted.diagnostics.front().message);
+    check(emitted.sql.find("\"unused\"") == std::string::npos, "unused field retained in union SQL: " + emitted.sql);
+    check(sc::compile(pg, emitted.sql, {}, &catalog, names)->ok(), "emitted partial aggregates do not reparse");
+  }
+  const auto ungrouped = optimize("SELECT MIN(a) AS lo FROM ((" + arm(1) + " UNION ALL " + arm(2) +
+                                  ") UNION ALL (" + arm(3) + " UNION ALL " + arm(4) + ")) u");
+  check(fired(ungrouped) && opt::generatePlanSql(ungrouped.logical, ungrouped.heuristicRoot).ok(),
+        "ungrouped nested UNION could not preaggregate");
+  for (const auto &select : {
+      std::string("SELECT MIN(a) AS lo, MAX(a) AS hi, MIN(a) AS repeated FROM ("),
+      std::string("SELECT g, MIN(g) AS lower_group, MAX(g) AS upper_group, MIN(a) AS lo, MAX(a) AS hi FROM (")}) {
+    const auto body = arm(1) + " UNION ALL " + arm(2) + " UNION ALL " + arm(3);
+    const auto grouped = select.find("SELECT g,") == 0;
+    const auto rewritten = optimize(select + body + ") u" + (grouped ? " GROUP BY g" : ""));
+    check(fired(rewritten), "extrema that share an input should have independent intermediate states");
+    const auto emitted = opt::generatePlanSql(rewritten.logical, rewritten.heuristicRoot);
+    check(emitted.ok(), emitted.diagnostics.empty() ? "separate integer extrema did not emit" : emitted.diagnostics.front().message);
+    check(sc::compile(pg, emitted.sql, {}, &catalog, names)->ok(), "independent extrema output did not reparse");
+  }
+  const auto unionBody = arm(1) + " UNION ALL " + arm(2) + " UNION ALL " + arm(3);
+  for (const auto *grouping : {"", " GROUP BY g ORDER BY g NULLS FIRST"}) {
+    const std::string groupKey = *grouping ? "g, " : "";
+    const auto counts = optimize("SELECT " + groupKey + "COUNT(*) AS rows, COUNT(a) AS present, "
+                                 "COUNT(a) AS repeated, MIN(a) AS low FROM (" + unionBody + ") u" + grouping);
+    check(fired(counts), "COUNT and MIN did not share the bounded UNION ALL rewrite");
+    const auto emitted = opt::generatePlanSql(counts.logical, counts.heuristicRoot);
+    check(emitted.ok(), emitted.diagnostics.empty() ? "COUNT rollup could not emit SQL" : emitted.diagnostics.front().message);
+    check(emitted.sql.find("pg_catalog.sum(") != std::string::npos && emitted.sql.find("AS BIGINT") != std::string::npos &&
+          sc::compile(pg, emitted.sql, {}, &catalog, names)->ok(),
+          "recombined COUNT needs a checked bigint result and valid SQL");
+  }
+  for (const auto *argument : {"DISTINCT a", "a + 1"}) {
+    check(!fired(optimize("SELECT COUNT(" + std::string(argument) + ") FROM (" + unionBody + ") u")),
+          "aggregate preaggregation accepted an unverified COUNT argument");
+  }
+  const auto filtered = optimize("SELECT g, COUNT(*) FILTER (WHERE a > 0) AS valid, "
+      "MIN(a) FILTER (WHERE b IS NULL) AS lowest, COUNT(*) FILTER (WHERE FALSE) AS absent "
+      "FROM (" + unionBody + ") u GROUP BY g ORDER BY g NULLS FIRST");
+  check(fired(filtered), "total predicates blocked branch aggregate preaggregation");
+  const auto filteredSql = opt::generatePlanSql(filtered.logical, filtered.heuristicRoot);
+  check(filteredSql.ok() && filteredSql.sql.find("FILTER (WHERE") != std::string::npos &&
+        filteredSql.sql.find("\"unused\"") == std::string::npos &&
+        sc::compile(pg, filteredSql.sql, {}, &catalog, names)->ok(),
+        filteredSql.diagnostics.empty() ? "filtered aggregates lost filters or pruning" : filteredSql.diagnostics.front().message);
+  for (const auto *filter : {"a + 1 > 0", "random() > 0.5", "a > 0 OR b > 0"}) {
+    const auto plan = optimize("SELECT COUNT(*) FILTER (WHERE " + std::string(filter) +
+                               ") AS n FROM (" + unionBody + ") u");
+    check(!fired(plan), "aggregate preaggregation crossed an unproven filter");
+  }
+  const std::string bigRows = "SELECT g,amount,unused FROM branch_1 UNION ALL "
+                              "SELECT g,amount,unused FROM branch_2 UNION ALL "
+                              "SELECT g,amount,unused FROM branch_3";
+  const auto sums = optimize("SELECT g, SUM(amount) AS total, SUM(amount) AS repeated, "
+                             "COUNT(amount) AS present FROM (" + bigRows + ") u GROUP BY g ORDER BY g");
+  check(fired(sums), "exact bigint SUM did not use per-branch numeric states");
+  const auto sumSql = opt::generatePlanSql(sums.logical, sums.heuristicRoot);
+  check(sumSql.ok(), sumSql.diagnostics.empty() ? "numeric SUM states did not emit" : sumSql.diagnostics.front().message);
+  const auto parsed = sc::compile(pg, sumSql.sql, {}, &catalog, names);
+  check(parsed->ok() && sumSql.sql.find("\"unused\"") == std::string::npos,
+        "numeric SUM SQL lost type or projection pruning");
+  const auto &sumQuery = parsed->model.front();
+  const auto &sumType = parsed->model.types.get(sumQuery.expressions.at(sumQuery.projections.at(1).expression).sqlType);
+  check(sumType.family == sc::TypeFamily::Decimal, "recombined SUM lost its numeric result");
+  check(!fired(optimize("SELECT SUM(a) FROM (" + unionBody + ") u")),
+        "fixed-width integer SUM was reassociated without an overflow proof");
+  check(!fired(optimize("SELECT SUM(DISTINCT amount) FROM (" + bigRows + ") u")),
+        "DISTINCT SUM was moved across UNION ALL duplicates");
+  const auto averages = optimize("SELECT g, AVG(amount) AS average, AVG(amount) AS again, COUNT(amount) AS present, "
+                                 "SUM(amount) AS total FROM (" + bigRows + ") u GROUP BY g");
+  check(fired(averages), "AVG(bigint) did not share sum and count in UNION ALL branches");
+  const auto emittedAverage = opt::generatePlanSql(averages.logical, averages.heuristicRoot);
+  check(emittedAverage.ok(), emittedAverage.diagnostics.empty() ? "average rollup SQL missing" :
+                                                                  emittedAverage.diagnostics.front().message);
+  check(emittedAverage.sql.find("pg_catalog.numeric_div(") != std::string::npos &&
+        sc::compile(pg, emittedAverage.sql, {}, &catalog, names)->ok(),
+        "AVG rewrite must use PostgreSQL exact numeric division");
+  check(!fired(optimize("SELECT AVG(a) FROM (" + unionBody + ") u")),
+        "unproved fixed-width average was decomposed");
+  const std::string typedRows = "SELECT g, price, unused FROM branch_1 UNION ALL "
+                               "SELECT g, price, unused FROM branch_2 UNION ALL "
+                               "SELECT g, price, unused FROM branch_3";
+  const auto decimals = optimize("SELECT g, SUM(price) AS total, AVG(price) AS mean, COUNT(price) AS n "
+                                 "FROM (" + typedRows + ") u GROUP BY g ORDER BY g");
+  check(fired(decimals), "bounded decimal SUM/AVG did not preaggregate");
+  const auto decimalSql = opt::generatePlanSql(decimals.logical, decimals.heuristicRoot);
+  check(decimalSql.ok(), decimalSql.diagnostics.empty() ? "decimal rollup SQL missing" :
+                                                           decimalSql.diagnostics.front().message);
+  check(decimalSql.sql.find("pg_catalog.numeric_div(") != std::string::npos &&
+        decimalSql.sql.find("\"unused\"") == std::string::npos &&
+        sc::compile(pg, decimalSql.sql, {}, &catalog, names)->ok(), "bounded decimal rollup lost its native types");
+  const auto conditions = optimize("SELECT g, SUM(price) FILTER (WHERE unused > 4) AS total, "
+      "AVG(price) FILTER (WHERE unused > 4) AS mean, COUNT(price) FILTER (WHERE unused > 4) AS n, "
+      "COUNT(price) FILTER (WHERE unused > 8) AS others "
+      "FROM (" + typedRows + ") u GROUP BY g ORDER BY g");
+  check(fired(conditions), "filtered numeric states could not be pushed into branches");
+  const auto conditionsSql = opt::generatePlanSql(conditions.logical, conditions.heuristicRoot);
+  check(conditionsSql.ok() && sc::compile(pg, conditionsSql.sql, {}, &catalog, names)->ok(),
+        conditionsSql.diagnostics.empty() ? "filtered numeric SQL did not reparse" : conditionsSql.diagnostics.front().message);
+  std::size_t filters = 0;
+  for (std::size_t i = 0; (i = conditionsSql.sql.find("FILTER (WHERE", i)) != std::string::npos; ++i)
+    ++filters;
+  check(filters == 9, "same filters should share sum and count; different filters must use separate states");
+  const auto different = "SELECT price FROM branch_1 UNION ALL SELECT price FROM branch_10";
+  check(!fired(optimize("SELECT SUM(price) FROM (" + std::string(different) + ") u")),
+        "incompatible numeric typmods crossed a UNION ALL aggregate boundary");
+  const auto freeRows = "SELECT free_amount FROM branch_1 UNION ALL SELECT free_amount FROM branch_2";
+  check(!fired(optimize("SELECT AVG(free_amount) FROM (" + std::string(freeRows) + ") u")),
+        "unconstrained numeric input preaggregated without an overflow proof");
+  check(!fired(optimize("SELECT MIN(free_amount) FROM (" + std::string(freeRows) + ") u")),
+        "unconstrained numeric extrema may observe different scales in a tie");
+  check(!fired(optimize("SELECT MAX(price) FROM (" + std::string(different) + ") u")),
+        "extrema merged differently declared scales");
+  const auto extrema = optimize("SELECT g, MIN(price) AS lo, MAX(price) FILTER (WHERE unused > 0) AS hi "
+                                "FROM (" + typedRows + ") u GROUP BY g ORDER BY g");
+  check(fired(extrema), "fixed numeric precision and scale did not qualify for branch extrema");
+  const auto extremaSql = opt::generatePlanSql(extrema.logical, extrema.heuristicRoot);
+  check(extremaSql.ok() && sc::compile(pg, extremaSql.sql, {}, &catalog, names)->ok(),
+        extremaSql.diagnostics.empty() ? "numeric extrema output did not reparse" : extremaSql.diagnostics.front().message);
+  for (auto &branch : catalog.tables) {
+    branch.primaryKeyKnown = true;
+    branch.primaryKey = {"g"};
+  }
+  const auto groupedExtrema = "SELECT g, MIN(a) FROM (" + unionBody + ") u GROUP BY g";
+  check(!fired(optimize(groupedExtrema)), "local aggregation cannot reduce any proven unique branch");
+  catalog.tables[1].primaryKeyKnown = false;
+  catalog.tables[1].strictUniqueKeys = {{"g"}};
+  check(fired(optimize(groupedExtrema)), "a nullable UNIQUE key cannot prove one row per NULL group");
+  check(!fired(optimize("SELECT AVG(DISTINCT price) FROM (" + typedRows + ") u")),
+        "bounded numeric DISTINCT was split across branch duplicates");
+  check(!fired(optimize("SELECT MIN(a) AS lo FROM (" + arm(1) + " UNION ALL " + arm(2) +
+                        ") u ORDER BY MAX(b)")),
+        "UNION column pruning removed an unprojected sort aggregate");
+  for (const auto &invalid : {
+      arm(1) + " UNION ALL " + arm(10),
+      "(" + arm(1) + " UNION " + arm(2) + ") UNION ALL " + arm(3),
+      arm(1) + " UNION ALL (" + arm(2) + " LIMIT 2)",
+      arm(1) + " UNION ALL SELECT g,a+1,b,unused FROM branch_2"}) {
+    check(!fired(optimize("SELECT g, MIN(a) AS lo, MAX(b) AS hi FROM (" + invalid + ") u GROUP BY g")),
+          "UNION preaggregation crossed a type, DISTINCT, effect or row limit boundary");
+  }
+}
 int main() {
   try {
     materializedViewMatching();
+    {
+      constexpr auto pg = sc::Dialect::PostgreSQL;
+      sc::MemoryCatalog catalog;
+      sc::TableDefinition table{"app", "public", "readings",
+          {{"raw_value", sc::ValueType::Integer}, {"dynamic_value", sc::ValueType::Integer}}};
+      table.columns[1].postgresGenerated = sc::PostgresGeneratedStorage::Virtual;
+      table.noDescendantsKnown = table.rowSecurityDisabledKnown = true;
+      catalog.tables.push_back(std::move(table));
+      const auto plan = [&](const char *sql) {
+        const auto parsed = sc::compile(pg, sql, {}, &catalog, {"app", "public", pg});
+        check(parsed->ok(), "generated expression planner fixture did not bind");
+        auto result = opt::optimize(parsed->model);
+        check(result.ok(), "generated expression query needs a readable local plan");
+        return result;
+      };
+      const auto virtualColumn = plan("SELECT dynamic_value FROM readings WHERE raw_value > 0;");
+      check(!opt::generatePlanSql(virtualColumn.logical, virtualColumn.logical.root).ok(),
+            "alternative plan SQL changed native virtual-column evaluation");
+      const auto ordinary = plan("SELECT raw_value FROM readings;");
+      check(opt::generatePlanSql(ordinary.logical, ordinary.logical.root).ok(),
+            "unused virtual column prevented emitting an ordinary scan");
+    }
     {
       const auto dialect = sc::Dialect::PostgreSQL;
       sc::MemoryCatalog catalog;
@@ -681,6 +967,18 @@ int main() {
       auto grouped=opt::optimize(parse("SELECT id,COUNT(*) FROM a GROUP BY GROUPING SETS ((id),(id),(),());"),&groupedStats);
       check(grouped.ok(),grouped.diagnostics.empty()?"grouping sets no plan":grouped.diagnostics.front().message);
       check(grouped.best.nodes[grouped.best.root].rows==22,"grouping-set duplicates/cardinality lost");
+      sc::MemoryCatalog groupingCatalog;
+      groupingCatalog.tables.push_back({"", "", "a", {{"id", sc::ValueType::Integer}}});
+      const auto distinct = sc::compile(sc::Dialect::PostgreSQL,
+          "SELECT id,COUNT(*) FROM a GROUP BY DISTINCT GROUPING SETS ((id),(a.id),(id,id),(),());",
+          {}, &groupingCatalog);
+      check(distinct->ok(), "GROUP BY DISTINCT fixture failed compilation");
+      const auto distinctPlan = opt::optimize(distinct->model, &groupedStats);
+      check(distinctPlan.ok() && distinctPlan.best.nodes.at(distinctPlan.best.root).rows == 11,
+            "GROUP BY DISTINCT counted redundant grouping sets");
+      check(!opt::optimize(parse("SELECT id+1 FROM a GROUP BY DISTINCT GROUPING SETS ((id+1),(id+1));"),
+                           &groupedStats).ok(),
+            "local planning guessed the identity of unresolved grouping expressions");
       bool aggregateFound=false;
       for(const auto &node:grouped.logical.nodes)if(node.kind==opt::RelKind::Aggregate && !node.distinct) {
         aggregateFound=true;check(node.groupingSets.size()==4,"logical grouping sets missing");
@@ -706,6 +1004,8 @@ int main() {
       malformed=parse("SELECT COUNT(*) FROM a GROUP BY GROUPING SETS(());");malformed.queries[0].groupingSets.resize(257);
       check(!opt::optimize(malformed).ok(),"grouping budget ignored");
     }
+    transitiveJoinPredicates();
+    branchUnionExtrema();
     auto unsupported = opt::optimize(parse("CREATE TABLE t(id INTEGER);"));
     check(!unsupported.ok(), "DDL incorrectly given query cost");
     std::cout << "PASS optimizer: relational lowering, memo, rules, costs, "

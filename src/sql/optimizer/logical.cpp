@@ -438,6 +438,11 @@ public:
       }
     } leave{depth, active, id};
     const auto &q = query(id);
+    if (q.groupQuantifier && !q.groupingSetMultiplicityResolved)
+      context.fail(q.groupQuantifier->origin, "GROUP BY DISTINCT needs server-resolved grouping expression identities");
+    for (const auto &arm : q.conflicts)
+      if (arm.action == ConflictClause::Action::Select)
+        context.fail(arm.origin, "ON CONFLICT DO SELECT needs native conflict detection and row visibility");
     if (std::any_of(q.tables.begin(), q.tables.end(), [](const auto &table) {
           return bool(table.h2RowFunction);
         }))
@@ -448,6 +453,10 @@ public:
                  (expression.kind == ExprKind::Binary && (expression.value == "->" || expression.value == "->>"));
         }))
       context.fail(q.origin, "MySQL binary, character-set and JSON path expressions require native evaluation");
+    const auto fullText = std::find_if(q.expressions.begin(), q.expressions.end(),
+                                      [](const auto &e) { return e.mySqlFullText.has_value(); });
+    if (fullText != q.expressions.end())
+      context.fail(fullText->origin, "MATCH AGAINST selectivity and ranking require the server's full-text index; use native EXPLAIN");
     if (std::any_of(q.expressions.begin(), q.expressions.end(), [](const auto &expression) {
           return expression.jsonConstructor && expression.jsonConstructor->aggregate;
         }))
@@ -464,6 +473,15 @@ public:
           return expression.postgresJson || expression.postgresJsonPredicate;
         }))
       context.fail(q.origin, "PostgreSQL SQL/JSON expressions require native JSON evaluation");
+    if (hasFeatureGrammar(plan.program.sourceProfile(), SqlFeature::PostgresJsonOperators)) {
+      const auto native = std::find_if(q.expressions.begin(), q.expressions.end(), [&](const auto &expression) {
+        return expression.kind == ExprKind::Binary && (postgresJsonOperator(expression.value) ||
+            ((expression.value == "CONCAT" || expression.value == "-") &&
+             postgresNativeType(plan.program.types.get(expression.sqlType), "jsonb")));
+      });
+      if (native != q.expressions.end())
+        context.fail(native->origin, "PostgreSQL operator " + native->value + " requires server evaluation");
+    }
     if (std::any_of(q.tables.begin(), q.tables.end(), [](const auto &table) {
           return bool(table.oracleFlashback);
         }))

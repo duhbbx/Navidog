@@ -95,6 +95,14 @@ CREATE TRIGGER tr BEFORE UPDATE ON t FOR EACH ROW SET NEW.id = 1;
 SQL
 
 case unknown-feature-comment unsupported <<SQL
+CREATE TABLE t(id INT) /*T![future_feature] FUTURE_OPTION = 1 */;
+SQL
+
+case ttl-feature-comment valid <<SQL
+CREATE TABLE t(created DATETIME) /*T![ttl] TTL = created + INTERVAL 1 DAY TTL_ENABLE = 'OFF' */;
+SQL
+
+case ttl-needs-temporal-column semantic-error InvalidQueryShape <<SQL
 CREATE TABLE t(id INT) /*T![ttl] TTL = id + INTERVAL 1 DAY */;
 SQL
 

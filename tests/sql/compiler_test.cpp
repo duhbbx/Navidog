@@ -1541,6 +1541,474 @@ void tiDbExplainQueries() {
   CHECK(!compile(ti, "EXPLAIN items 'id'")->ok());
   CHECK(formatSql(ti, "EXPLAIN ANALYZE UPDATE items SET v=5 WHERE id=7;").ok());
 }
+void tiDbIndexAdvisorCommands() {
+  constexpr auto ti = Dialect::TiDB;
+  LanguageOptions language;
+  language.tiDbVersion = parseEngineVersion("8.5.3");
+  const std::string sql = "recommend index run for 'SELECT a FROM items WHERE name = ''a;b''' "
+                          "WITH max_num_index=2, max_index_columns=3, timeout='1m20.5s';";
+  const auto compiled = compile(ti, sql, language);
+  success(*compiled);
+  const auto &query = compiled->model.front();
+  CHECK(query.kind == StatementKind::TiDbIndexAdvisor && query.tiDbIndexAdvisor);
+  const auto &advisor = *query.tiDbIndexAdvisor;
+  CHECK(advisor.action == TiDbAdvisorAction::Run && advisor.options.size() == 3);
+  CHECK(query.expressions.at(advisor.queryText).value == "SELECT a FROM items WHERE name = 'a;b'");
+  CHECK(std::get<std::uint64_t>(advisor.options.front().value) == 2);
+  CHECK(std::get<std::string>(advisor.options.back().value) == "1m20.5s");
+  CHECK(dumpAST(*compiled).find("\"indexAdvisor\":{\"action\":\"RUN\"") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"name\":\"timeout\"") != std::string::npos);
+  const auto generated = generateSql(compiled->model, ti);
+  CHECK(generated.ok());
+  success(*compile(ti, generated.sql, language));
+  CHECK(!generateSql(compiled->model, Dialect::MySQL).ok());
+  FormatOptions formatting;
+  formatting.language = language;
+  const auto fmt = formatSql(ti, sql, {}, formatting);
+  CHECK(fmt.ok() && fmt.syntaxSupported);
+  success(*compile(ti, fmt.sql, language));
+  CHECK(formatSql(ti, fmt.sql, {}, formatting).sql == fmt.sql);
+  auto old = language;
+  old.tiDbVersion = parseEngineVersion("8.4.0");
+  CHECK(has(*compile(ti, sql, old), DiagnosticCode::UnsupportedVersion));
+  ConversionOptions conversion;
+  conversion.language = language;
+  CHECK(convertSql(ti, ti, sql, conversion).ok());
+  CHECK(!convertSql(ti, Dialect::MySQL, sql, conversion).ok());
+  conversion.targetLanguage = old;
+  CHECK(!convertSql(ti, ti, sql, conversion).ok());
+
+  for (const auto *command : {"RECOMMEND INDEX SHOW", "RECOMMEND INDEX RUN",
+                             "RECOMMEND INDEX RUN WITH max_num_query=10",
+                             "RECOMMEND INDEX SET timeout='+.5s', max_num_index=3, max_num_query=50"})
+    success(*compile(ti, command, language));
+  for (const auto *command : {"RECOMMEND INDEX SHOW OPTION", "RECOMMEND INDEX SET",
+      "RECOMMEND INDEX APPLY 1", "RECOMMEND INDEX IGNORE 1", "RECOMMEND INDEX RUN FOR SELECT 1",
+      "RECOMMEND INDEX SET MAX_NUM_INDEX=2", "RECOMMEND INDEX SET max_num_index=0",
+      "RECOMMEND INDEX SET max_num_index='2'", "RECOMMEND INDEX SET timeout='soon'",
+      "RECOMMEND INDEX SET timeout='-1s'", "RECOMMEND INDEX SET timeout='3000000h'",
+      "RECOMMEND INDEX SET max_num_query=9223372036854775808",
+      "RECOMMEND INDEX RUN WITH timeout=2", "RECOMMEND INDEX RUN WITH max_num_index=1+1"})
+    CHECK(!compile(ti, command, language)->ok());
+
+  language.checkEmbeddedSql = true;
+  const auto innerError = checkSqlScript(ti, "RECOMMEND INDEX RUN FOR 'SELECT FROM items';", language);
+  CHECK(innerError.ok() && !innerError.runtimeDiagnostics.empty());
+}
+void oracleGroupingAliases() {
+  constexpr auto ora = Dialect::Oracle;
+  LanguageOptions current;
+  current.oracleMajor = 23;
+  current.oracleReleaseUpdate = 26;
+  auto old = current;
+  old.oracleMajor = 19;
+  old.oracleReleaseUpdate = 28;
+  MemoryCatalog catalog;
+  const NameResolutionContext names{"APP", "PUBLIC", ora};
+  catalog.tables.push_back({"APP", "PUBLIC", "SALES", {{"X", ValueType::Integer}, {"Y", ValueType::Integer}}});
+  const std::string sql = "SELECT x + 1 AS bucket, COUNT(*) AS found FROM sales "
+                          "GROUP BY bucket HAVING COALESCE(found, 0) > 1 ORDER BY bucket;";
+  const auto compileWith = [&](std::string query, const LanguageOptions &language) {
+    return compile(ora, std::move(query), language, &catalog, names);
+  };
+  const auto parsed = compileWith(sql, current);
+  success(*parsed);
+  const auto &query = parsed->model.front();
+  CHECK(query.expressions.at(query.groupBy.front()).outputColumn == 0);
+  CHECK(std::any_of(query.expressions.begin(), query.expressions.end(), [](const auto &entry) {
+    return entry.name == std::vector<std::string>{"FOUND"} && entry.outputColumn == 1;
+  }));
+  CHECK(has(*compileWith(sql, old), DiagnosticCode::UnknownColumn));
+
+  FormatOptions formatting;
+  formatting.language = current;
+  const auto formatted = formatSql(ora, sql, {}, formatting);
+  CHECK(formatted.ok() && formatted.syntaxSupported);
+  success(*compileWith(formatted.sql, current));
+  CHECK(formatSql(ora, formatted.sql, {}, formatting).sql == formatted.sql);
+  ConversionOptions convert;
+  convert.catalog = &catalog;
+  convert.names = names;
+  convert.language = current;
+  convert.targetLanguage = old;
+  const auto legacy = convertSql(ora, ora, sql, convert);
+  CHECK(legacy.ok());
+  CHECK(std::count_if(legacy.changes.begin(), legacy.changes.end(), [](const auto &entry) {
+    return entry.kind == ConversionChangeKind::GroupingAlias;
+  }) == 2);
+  success(*compileWith(legacy.sql, old));
+  convert.targetLanguage.reset();
+  CHECK(convertSql(ora, Dialect::PostgreSQL, sql, convert).ok());
+
+  for (const auto *valid : {
+      "SELECT x+1 AS k, y+2 AS r, COUNT(*) AS n FROM sales GROUP BY GROUPING SETS ((k), (r)) HAVING n>0",
+      "SELECT x+1 AS \"mixedCase\", COUNT(*) AS \"Found\" FROM sales GROUP BY \"mixedCase\" HAVING \"Found\">1",
+      "SELECT x+1 AS k, COUNT(*) AS n FROM sales HAVING n>1 GROUP BY k ORDER BY k",
+      "SELECT x AS k, COUNT(*) AS x FROM sales GROUP BY k HAVING x=2"})
+    success(*compileWith(valid, current));
+  for (const auto *invalid : {
+      "SELECT y+1 AS x, COUNT(*) FROM sales GROUP BY x",
+      "SELECT x+1 AS k, COUNT(*) FROM sales GROUP BY k+0",
+      "SELECT x AS k, y AS k, COUNT(*) FROM sales GROUP BY k",
+      "SELECT x, COUNT(*) AS n FROM sales GROUP BY n",
+      "SELECT x, COUNT(*) FROM sales HAVING COUNT(*)>1 GROUP BY x HAVING COUNT(*)<10",
+      "SELECT y, COUNT(*) AS x FROM sales GROUP BY y HAVING x>1",
+      "SELECT x AS \"mixedCase\", COUNT(*) FROM sales GROUP BY mixedCase"})
+    CHECK(!compileWith(invalid, current)->ok());
+}
+void oracleGroupingPositions() {
+  constexpr auto ora = Dialect::Oracle;
+  LanguageOptions current;
+  current.oracleMajor = 23;
+  current.oracleReleaseUpdate = 26;
+  MemoryCatalog catalog;
+  NameResolutionContext names{"APP", "PUBLIC", ora};
+  catalog.tables.push_back({"APP", "PUBLIC", "SALES", {{"X", ValueType::Integer}, {"Y", ValueType::Integer}}});
+  const std::string select = "SELECT x, COUNT(*) AS n FROM sales GROUP BY ";
+  CHECK(!compile(ora, select + "1", current, &catalog, names)->ok());
+  const auto script = compile(ora, "ALTER SESSION SET GROUP_BY_POSITION_ENABLED=TRUE;" + select +
+      "1.9; ALTER SESSION SET GROUP_BY_POSITION_ENABLED=FALSE;"
+      "SELECT COUNT(*) FROM sales GROUP BY 1;", current, &catalog, names);
+  success(*script);
+  const auto &on = script->model.at(script->model.roots.at(1) - 1);
+  const auto &off = script->model.at(script->model.roots.at(3) - 1);
+  CHECK(on.context.oracleGroupByPositionEnabled && on.expressions.at(on.groupBy.front()).outputColumn == 0);
+  CHECK(!off.context.oracleGroupByPositionEnabled && !off.expressions.at(off.groupBy.front()).outputColumn);
+  CHECK(checkSqlScript(ora, "ALTER SESSION SET GROUP_BY_POSITION_ENABLED=TRUE;" + select + "1;",
+                       current, &catalog, names).ok());
+  auto old = current;
+  old.oracleReleaseUpdate = 9;
+  CHECK(has(*compile(ora, "ALTER SESSION SET GROUP_BY_POSITION_ENABLED=TRUE;", old), DiagnosticCode::UnsupportedVersion));
+  CHECK(!compile(ora, "ALTER SESSION SET GROUP_BY_POSITION_ENABLED='TRUE';", current)->ok());
+
+  names.oracleGroupByPositionEnabled = true;
+  for (const auto *position : {"1", "+1", "1.9", "1E0", "(1)", "ROLLUP(1)"}) {
+    const auto statement = compile(ora, select + position, current, &catalog, names);
+    success(*statement);
+    const auto &query = statement->model.front();
+    CHECK(query.expressions.at(query.groupBy.front()).outputColumn == 0);
+  }
+  for (const auto *position : {"0", "0.9", "-1", "3", "2", "1+0", "184467440737095516160"})
+    CHECK(!compile(ora, select + position, current, &catalog, names)->ok());
+  CHECK(has(*compile(ora, select + "1.9999999999999999999999999999999999999999999999",
+                     current, &catalog, names), DiagnosticCode::UnsupportedSyntax));
+
+  ConversionOptions options;
+  options.names = names;
+  options.catalog = &catalog;
+  options.language = current;
+  options.targetLanguage = old;
+  const auto legacy = convertSql(ora, ora, select + "1.7", options);
+  CHECK(legacy.ok());
+  const auto reparsed = compile(ora, legacy.sql, old, &catalog, names);
+  success(*reparsed);
+  const auto &reparsedKey = reparsed->model.front().expressions.at(reparsed->model.front().groupBy.front());
+  CHECK(reparsedKey.kind == ExprKind::Name && reparsedKey.name.back() == "X" && !reparsedKey.outputColumn);
+  options.targetLanguage.reset();
+  CHECK(convertSql(ora, Dialect::PostgreSQL, select + "1.7", options).ok());
+  CHECK(convertSql(ora, Dialect::PostgreSQL, "SELECT sales.*, COUNT(*) FROM sales GROUP BY 1,2", options).ok());
+  CHECK(!compile(ora, "SELECT sales.*, COUNT(*) FROM sales GROUP BY 1", current, &catalog, names)->ok());
+  options.names.oracleGroupByPositionEnabled = false;
+  const auto constant = convertSql(ora, Dialect::PostgreSQL, "SELECT COUNT(*) FROM sales GROUP BY 1", options);
+  CHECK(constant.ok() && constant.sql.find("1 + 0") != std::string::npos);
+  CHECK(!convertSql(ora, Dialect::SQLServer, "SELECT COUNT(*) FROM sales GROUP BY 1", options).ok());
+}
+void oracleGroupingAll() {
+  constexpr auto ora = Dialect::Oracle;
+  LanguageOptions current;
+  current.oracleMajor = 23;
+  current.oracleReleaseUpdate = 26;
+  auto old = current;
+  old.oracleReleaseUpdate = 9;
+  MemoryCatalog catalog;
+  const NameResolutionContext names{"APP", "PUBLIC", ora};
+  catalog.tables.push_back({"APP", "PUBLIC", "SALES", {{"X", ValueType::Integer}, {"Y", ValueType::Integer}}});
+  const auto compileWith = [&](std::string query, const LanguageOptions &language) {
+    return compile(ora, std::move(query), language, &catalog, names);
+  };
+  const std::string raw = "SELECT x, y+1 AS shifted, COUNT(*) AS n FROM sales GROUP BY ALL HAVING n>0";
+  const auto parsed = compileWith(raw, current);
+  success(*parsed);
+  const auto &query = parsed->model.front();
+  CHECK(query.groupByAll && query.oracleGroupingKeysResolved && query.groupBy.size() == 2);
+  CHECK(query.groupBy.front() == query.projections.front().expression);
+  CHECK(has(*compileWith(raw, old), DiagnosticCode::UnsupportedVersion));
+  CHECK(!compileWith("SELECT x, COUNT(*) FROM sales GROUP BY ALL,x", current)->ok());
+  CHECK(!compileWith("SELECT x+SUM(y) FROM sales GROUP BY ALL", current)->ok());
+  success(*compileWith("SELECT x, x+SUM(y) FROM sales GROUP BY ALL", current));
+
+  for (const auto &[projection, keyCount] : std::vector<std::pair<std::string, std::size_t>>{
+      {"COUNT(*)", 0}, {"42, COUNT(*)", 0}, {"+42, COUNT(*)", 0}, {"-42, COUNT(*)", 1},
+      {"CAST(NULL AS NUMBER), COUNT(*)", 1}, {"1+2, COUNT(*)", 1}, {"NULL, COUNT(*)", 0},
+      {"x, GROUPING(x), COUNT(*)", 1}, {"x, ROW_NUMBER() OVER(ORDER BY x), COUNT(*)", 1}}) {
+    const auto statement = compileWith("SELECT " + projection + " FROM sales GROUP BY ALL", current);
+    success(*statement);
+    CHECK(statement->model.front().oracleGroupingKeysResolved &&
+          statement->model.front().groupBy.size() == keyCount);
+  }
+
+  const auto native = generateSql(parsed->model, ora);
+  CHECK(native.ok() && native.sql.find("GROUP BY ALL") != std::string::npos);
+  success(*compileWith(native.sql, current));
+  FormatOptions format;
+  format.language = current;
+  const auto formatted = formatSql(ora, raw, {}, format);
+  CHECK(formatted.ok() && formatted.syntaxSupported);
+  CHECK(formatSql(ora, formatted.sql, {}, format).sql == formatted.sql);
+  ConversionOptions options;
+  options.language = current;
+  options.targetLanguage = old;
+  options.catalog = &catalog;
+  options.names = names;
+  const auto legacy = convertSql(ora, ora, raw, options);
+  CHECK(legacy.ok() && legacy.sql.find("GROUP BY ALL") == std::string::npos);
+  success(*compileWith(legacy.sql, old));
+  CHECK(std::any_of(legacy.changes.begin(), legacy.changes.end(), [](const auto &entry) {
+    return entry.kind == ConversionChangeKind::GroupingAll;
+  }));
+  options.targetLanguage.reset();
+  CHECK(convertSql(ora, Dialect::PostgreSQL, raw, options).ok());
+  const std::string wildcard = "SELECT sales.*, COUNT(*) FROM sales GROUP BY ALL";
+  const auto expanded = compileWith(wildcard, current);
+  success(*expanded);
+  CHECK(expanded->model.front().projections.size() == 3);
+  CHECK(expanded->model.front().oracleGroupingKeysResolved && expanded->model.front().groupBy.size() == 2);
+  CHECK(convertSql(ora, Dialect::PostgreSQL, wildcard, options).ok());
+  catalog.tables[0].complete = false;
+  const auto unresolved = compileWith(wildcard, current);
+  success(*unresolved);
+  CHECK(!unresolved->model.front().oracleGroupingKeysResolved && generateSql(unresolved->model, ora).ok());
+  CHECK(!convertSql(ora, Dialect::PostgreSQL, wildcard, options).ok());
+}
+void oracleGroupedWildcards() {
+  constexpr auto ora = Dialect::Oracle;
+  LanguageOptions current;
+  current.oracleMajor = 23;
+  current.oracleReleaseUpdate = 26;
+  MemoryCatalog catalog;
+  const NameResolutionContext names{"APP", "PUBLIC", ora};
+  const auto integer = std::make_shared<const SqlType>(*catalogTypeFromText(ora, "NUMBER(9)"));
+  catalog.tables.push_back({"APP", "PUBLIC", "SALES",
+      {{"KEY", ValueType::Integer, integer}, {"mixed Label", ValueType::Integer, integer},
+       {"INVISIBLE", ValueType::Integer, integer, false, true}}});
+  catalog.tables.push_back({"APP", "PUBLIC", "RETURNS", {{"KEY", ValueType::Integer, integer}}});
+  const auto compileWith = [&](std::string sql) { return compile(ora, std::move(sql), current, &catalog, names); };
+  const auto query = compileWith("SELECT s.*, r.*, COUNT(*) AS n FROM sales s JOIN returns r ON r.key=s.key GROUP BY ALL");
+  success(*query);
+  const auto &root = query->model.front();
+  CHECK(root.projections.size() == 4 && root.groupBy.size() == 3);
+  CHECK(root.expressions.at(root.projections[0].expression).name == (std::vector<std::string>{"S", "KEY"}));
+  CHECK(root.expressions.at(root.projections[1].expression).name == (std::vector<std::string>{"S", "mixed Label"}));
+  CHECK(root.expressions.at(root.projections[2].expression).name == (std::vector<std::string>{"R", "KEY"}));
+  const auto native = generateSql(query->model, ora);
+  CHECK(native.ok() && native.sql.find("INVISIBLE") == std::string::npos);
+  success(*compileWith(native.sql));
+  const auto suspended = compileWith("SELECT * FROM sales JOIN returns USING (key) GROUP BY ALL");
+  success(*suspended);
+  CHECK(!suspended->model.front().oracleGroupingKeysResolved);
+  CHECK(!compileWith("SELECT *, COUNT(*) FROM sales GROUP BY ALL")->ok());
+  const auto unqualified = compileWith("SELECT * FROM sales GROUP BY ALL");
+  success(*unqualified);
+  CHECK(unqualified->model.front().groupBy.size() == 2);
+}
+void sqlServerOrderedStringAgg() {
+  constexpr auto dialect = Dialect::SQLServer;
+  LanguageOptions language;
+  language.sqlServerMajor = 14;
+  language.sqlServerCompatibilityLevel = 110;
+  const std::string input =
+      "select string_agg(cast(t.name as nvarchar(max)), N' | ') within group "
+      "(order by t.rank_id desc, t.name asc) as names from dbo.employees t;";
+  const auto parsed = compile(dialect, input, language);
+  success(*parsed);
+  const auto &expr = projection(*parsed);
+  CHECK(expr.aggregateInputOrder && expr.argumentCount() == 2 && expr.operands.size() == 4);
+  CHECK(expr.aggregateInputOrder->placement == AggregateOrderPlacement::WithinGroup &&
+        expr.aggregateInputOrder->ordering.front().descending && expr.aggregateInputOrder->ordering.back().explicitAscending);
+  const auto &type = parsed->model.types.get(expr.sqlType);
+  CHECK(type.family == TypeFamily::VarCharacter && type.nationalCharacter == true &&
+        type.lengthUnit == LengthUnit::Utf16CodeUnits && type.flavor == "max" && type.nullability == Nullability::Nullable);
+  CHECK(dumpAST(*parsed).find("\"withinGroupOrder\":{\"arguments\":2") != std::string::npos);
+  CHECK(dumpModel(*parsed).find("\"withinGroupOrder\":{\"arguments\":2") != std::string::npos);
+  const auto emitted = generateSql(parsed->model, dialect);
+  CHECK(emitted.ok() && emitted.sql.find("N' | '") != std::string::npos &&
+        emitted.sql.find(") WITHIN GROUP (ORDER BY ") != std::string::npos);
+  success(*compile(dialect, emitted.sql, language));
+  const auto format = formatSql(dialect, input);
+  CHECK(format.ok() && format.syntaxSupported &&
+        formatSql(dialect, format.sql).sql == format.sql);
+  success(*compile(dialect, format.sql, language));
+  ConversionOptions conversion;
+  conversion.language = language;
+  CHECK(convertSql(dialect, dialect, input, conversion).ok());
+  CHECK(!convertSql(dialect, Dialect::PostgreSQL, input, conversion).ok());
+  const auto legacy = compile(Dialect::PostgreSQL, "SELECT string_agg(name, ' ' ORDER BY id) FROM t;");
+  success(*legacy);
+  CHECK(dumpModel(*legacy).find("\"postgresAggregateOrder\":") != std::string::npos);
+  const auto pg = generateSql(legacy->model, Dialect::PostgreSQL);
+  CHECK(pg.ok() && pg.sql.find("ORDER BY") != std::string::npos && pg.sql.find("WITHIN GROUP") == std::string::npos);
+
+  for (const auto &item : std::vector<std::pair<const char *, int>>{
+      {"SELECT STRING_AGG(CAST('x' AS varchar(12)), ',')", 8000},
+      {"SELECT STRING_AGG(CAST('x' AS nchar(12)), N',')", 4000},
+      {"SELECT STRING_AGG(CAST(7 AS int), ',')", 4000},
+      {"SELECT STRING_AGG(N'a', N',')", 4000},
+      {"SELECT STRING_AGG('a', ',')", 8000},
+      {"SELECT STRING_AGG(N'a', CHAR(13))", 4000}}) {
+    const auto bounded = compile(dialect, item.first, language);
+    success(*bounded);
+    const auto &result = bounded->model.types.get(projection(*bounded).sqlType);
+    CHECK(result.length == item.second && result.nationalCharacter == (item.second == 4000));
+  }
+
+  auto old = language;
+  old.sqlServerMajor = 13;
+  CHECK(has(*compile(dialect, "SELECT STRING_AGG('a', ',')", old), DiagnosticCode::UnsupportedVersion));
+  old = language;
+  old.sqlServerCompatibilityLevel = 100;
+  success(*compile(dialect, "SELECT STRING_AGG('a', ',')", old));
+  CHECK(has(*compile(dialect, input, old), DiagnosticCode::UnsupportedVersion));
+  for (const auto *invalid : {
+      "SELECT STRING_AGG(DISTINCT n, ',') FROM t",
+      "SELECT STRING_AGG(ALL n, ',') FROM t",
+      "SELECT STRING_AGG(n, ',', '|') FROM t",
+      "SELECT STRING_AGG(n, CAST(1 AS int)) FROM t",
+      "SELECT STRING_AGG(n, CAST('x' AS varchar(max))) FROM t",
+      "SELECT STRING_AGG(n, t.delimiter) FROM t",
+      "SELECT STRING_AGG(CAST(n AS varchar(10)), N'|') FROM t",
+      "SELECT STRING_AGG(n, ',') OVER (PARTITION BY k) FROM t",
+      "SELECT STRING_AGG(n, ',') WITHIN GROUP (ORDER BY 1) FROM t",
+      "SELECT STRING_AGG(n, ',') WITHIN GROUP (ORDER BY k NULLS FIRST) FROM t"})
+    CHECK(!compile(dialect, invalid, language)->ok());
+}
+void sqlServerExactPercentiles() {
+  constexpr auto ss = Dialect::SQLServer;
+  LanguageOptions supported;
+  supported.sqlServerMajor = 11;
+  supported.sqlServerCompatibilityLevel = 110;
+  const std::string query =
+      "SELECT PERCENTILE_CONT(.95) WITHIN GROUP (ORDER BY CAST(price AS decimal(12,2)) DESC)"
+      " OVER (PARTITION BY category) AS c, "
+      "PERCENTILE_DISC(5e-1) WITHIN GROUP (ORDER BY CAST(price AS decimal(12,2))) OVER () AS d FROM orders;";
+  const auto parsed = compile(ss, query, supported);
+  success(*parsed);
+  const auto &root = parsed->model.front();
+  const auto &c = root.expressions.at(root.projections.at(0).expression);
+  const auto &d = root.expressions.at(root.projections.at(1).expression);
+  CHECK(c.kind == ExprKind::Window && c.window && c.window->partitions == 1 && c.window->ordering.empty());
+  CHECK(d.kind == ExprKind::Window && d.window && d.window->partitions == 0);
+  const auto &call = root.expressions.at(c.operands.front());
+  CHECK(call.withinGroup && call.withinGroup->descending && call.operands.size() == 2);
+  CHECK(callKind(call, ss) == RoutineKind::Window && callVolatility(call, ss) == FunctionVolatility::Volatile);
+  const auto ct = parsed->model.types.get(c.sqlType);
+  const auto dt = parsed->model.types.get(d.sqlType);
+  CHECK(ct.family == TypeFamily::Floating && ct.bits == 64);
+  CHECK(dt.family == TypeFamily::Decimal && dt.precision == 12 && dt.scale == 2 &&
+        dt.nullability == Nullability::Nullable);
+  const auto text = compile(ss,
+      "SELECT PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY CAST('x' AS varchar(30))) OVER ()", supported);
+  success(*text);
+  const auto &result = text->model.types.get(projection(*text).sqlType);
+  CHECK(result.family == TypeFamily::VarCharacter && result.length == 30);
+  const auto generated = generateSql(parsed->model,ss);
+  CHECK(generated.ok() && generated.sql.find("OVER (PARTITION BY") != std::string::npos);
+  success(*compile(ss, generated.sql, supported));
+  CHECK(!generateSql(parsed->model,Dialect::PostgreSQL).ok());
+  ConversionOptions conversion;
+  conversion.language = supported;
+  CHECK(convertSql(ss,ss,query,conversion).ok());
+  const auto x = convertSql(ss,Dialect::PostgreSQL,query,conversion);
+  CHECK(!x.ok() && x.sql.empty());
+  FormatOptions format;
+  format.language = supported;
+  const auto formatted = formatSql(ss,query,{},format);
+  CHECK(formatted.ok() && formatted.syntaxSupported);
+  success(*compile(ss,formatted.sql,supported));
+  CHECK(formatSql(ss,formatted.sql,{},format).sql == formatted.sql);
+  auto old = supported;
+  old.sqlServerMajor = 10;
+  CHECK(has(*compile(ss,query,old),DiagnosticCode::UnsupportedVersion));
+  old = supported;
+  old.sqlServerCompatibilityLevel = 100;
+  CHECK(has(*compile(ss,query,old),DiagnosticCode::UnsupportedVersion));
+  conversion.targetLanguage = old;
+  CHECK(!convertSql(ss,ss,query,conversion).ok());
+  for (const auto *sql : {
+      "SELECT PERCENTILE_CONT(.5) OVER ()",
+      "SELECT PERCENTILE_DISC(.5) WITHIN GROUP (ORDER BY 1)",
+      "SELECT PERCENTILE_CONT(.5) WITHIN GROUP (ORDER BY 1,2) OVER ()",
+      "SELECT PERCENTILE_CONT(.5) WITHIN GROUP (ORDER BY 1 NULLS FIRST) OVER ()",
+      "SELECT PERCENTILE_CONT(.5) WITHIN GROUP (ORDER BY CAST('x' AS varchar(2))) OVER ()",
+      "SELECT PERCENTILE_DISC(.5) WITHIN GROUP (ORDER BY CAST('<x/>' AS XML)) OVER ()",
+      "SELECT PERCENTILE_CONT(1.000000000000000000000000001) WITHIN GROUP (ORDER BY 1) OVER ()",
+      "SELECT PERCENTILE_CONT(@f) WITHIN GROUP (ORDER BY 1) OVER ()",
+      "SELECT PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY 1) OVER (ORDER BY a) FROM t",
+      "SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY 1) OVER (ROWS CURRENT ROW)",
+      "SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY 1) OVER named FROM t",
+      "SELECT 1 WHERE PERCENTILE_CONT(.5) WITHIN GROUP (ORDER BY 1) OVER () > 1"})
+    CHECK(!compile(ss,sql,supported)->ok());
+}
+void sqlServerApproximatePercentiles() {
+  constexpr auto ss = Dialect::SQLServer;
+  LanguageOptions current;
+  current.sqlServerMajor = 16;
+  current.sqlServerCompatibilityLevel = 110;
+  const std::string query =
+      "SELECT APPROX_PERCENTILE_CONT(.95) WITHIN GROUP (ORDER BY CAST(10 AS decimal(12,2)) DESC) AS c, "
+      "APPROX_PERCENTILE_DISC(5e-1) WITHIN GROUP (ORDER BY CAST(12 AS bigint) ASC) AS d;";
+  const auto parsed = compile(ss, query, current);
+  success(*parsed);
+  const auto &root = parsed->model.front();
+  const auto &continuous = root.expressions.at(root.projections.at(0).expression);
+  const auto &discrete = root.expressions.at(root.projections.at(1).expression);
+  CHECK(continuous.withinGroup && continuous.withinGroup->descending && discrete.withinGroup);
+  const auto &continuousType = parsed->model.types.get(continuous.sqlType);
+  const auto &discreteType = parsed->model.types.get(discrete.sqlType);
+  CHECK(continuousType.family == TypeFamily::Floating && continuousType.bits == 64);
+  CHECK(discreteType.family == TypeFamily::Integer && discreteType.bits == 64);
+  CHECK(discreteType.nullability == Nullability::Nullable);
+
+  auto legacy = current;
+  legacy.sqlServerMajor = 15;
+  auto compatibility = current;
+  compatibility.sqlServerCompatibilityLevel = 100;
+  CHECK(has(*compile(ss, query, legacy), DiagnosticCode::UnsupportedVersion));
+  CHECK(has(*compile(ss, query, compatibility), DiagnosticCode::UnsupportedVersion));
+  const auto native = generateSql(parsed->model, ss);
+  CHECK(native.ok() && native.sql.find("WITHIN GROUP") != std::string::npos);
+  success(*compile(ss, native.sql, current));
+  CHECK(!generateSql(parsed->model, Dialect::PostgreSQL).ok());
+  ConversionOptions conversion;
+  conversion.language = current;
+  CHECK(convertSql(ss, ss, query, conversion).ok());
+  CHECK(!convertSql(ss, Dialect::PostgreSQL, query, conversion).ok());
+  conversion.targetLanguage = legacy;
+  CHECK(!convertSql(ss, ss, query, conversion).ok());
+  FormatOptions format;
+  format.language = current;
+  const auto formatted = formatSql(ss, query, {}, format);
+  CHECK(formatted.ok() && formatted.syntaxSupported);
+  success(*compile(ss, formatted.sql, current));
+  CHECK(formatSql(ss, formatted.sql, {}, format).sql == formatted.sql);
+
+  for (const auto *fraction : {"0", "1", "0.5", "+0.5", "-0", "1.0e0", "1.0e-2"}) {
+    const auto sql = "SELECT APPROX_PERCENTILE_DISC(" + std::string(fraction) +
+                     ") WITHIN GROUP (ORDER BY CAST(7 AS money))";
+    success(*compile(ss, sql, current));
+  }
+  for (const auto *fraction : {"1.01", "-0.001", "@p", "'0.5'", "1/2", "NULL", "1, 2", "DISTINCT 0.5"})
+    CHECK(!compile(ss, "SELECT APPROX_PERCENTILE_CONT(" + std::string(fraction) +
+                    ") WITHIN GROUP (ORDER BY CAST(7 AS int))", current)->ok());
+  for (const auto *sql : {
+      "SELECT APPROX_PERCENTILE_DISC(0.5)",
+      "SELECT APPROX_PERCENTILE_DISC(0.5) OVER ()",
+      "SELECT APPROX_PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY CAST(7 AS int)) OVER ()",
+      "SELECT APPROX_PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY CAST(7 AS int), CAST(8 AS int))",
+      "SELECT APPROX_PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY CAST(7 AS int) NULLS LAST)",
+      "SELECT APPROX_PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY CAST(7 AS decimal(10,2)))",
+      "SELECT APPROX_PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY CAST('a' AS varchar(8)))"})
+    CHECK(!compile(ss, sql, current)->ok());
+}
 void tiDbHistoricalQueries() {
   constexpr auto ti = Dialect::TiDB;
   MemoryCatalog catalog;
@@ -1638,6 +2106,797 @@ void oracleSessionSettings() {
   CHECK(failed->model.at(failed->model.roots.back() - 1).context.schema == "MAIN");
 }
 
+void mysqlFamilyAlterIndexes() {
+  constexpr auto mysql = Dialect::MySQL, maria = Dialect::MariaDB, tidb = Dialect::TiDB, ocean = Dialect::OceanBase;
+  const auto basic = "ALTER TABLE jobs ADD KEY ix_contact (contact(8)), ADD UNIQUE INDEX ix_number (number DESC);";
+  const auto change = "ALTER TABLE jobs RENAME KEY ix_contact TO ix_current; ALTER TABLE jobs DROP INDEX ix_current;";
+  for (const auto dialect : {mysql, maria, tidb, ocean}) {
+    MemoryCatalog catalog;
+    catalog.tables.push_back({"app", "app", "jobs", {{"contact", ValueType::String}, {"number", ValueType::Integer}}});
+    const NameResolutionContext names{"app", "app", dialect};
+    const auto parsed = compile(dialect, basic, {}, &catalog, names);
+    success(*parsed);
+    const auto &actions = parsed->model.front().ddl->actions;
+    CHECK(actions.size() == 2 && actions[0].kind == AlterKind::AddIndex && actions[1].kind == AlterKind::AddIndex);
+    CHECK(actions[0].index->keys.front().prefixLength && actions[1].index->unique);
+    CHECK(actions[1].index->keys.front().descending);
+    const auto emitted = generateSql(parsed->model, dialect);
+    CHECK(emitted.ok() && emitted.sql.find("UNIQUE KEY") != std::string::npos);
+    success(*compile(dialect, emitted.sql, {}, &catalog, names));
+    auto ddl = compile(dialect, change);
+    success(*ddl);
+    CHECK(ddl->model.front().ddl->actions.front().kind == AlterKind::RenameIndex);
+    CHECK(ddl->model.at(ddl->model.roots.back() - 1).ddl->actions.front().kind == AlterKind::DropIndex);
+    CHECK(convertSql(dialect, dialect, change).ok());
+    CHECK(!convertSql(dialect, Dialect::PostgreSQL, basic).ok());
+    const auto formatted = formatSql(dialect, change, {});
+    CHECK(formatted.ok() && formatted.syntaxSupported);
+    success(*compile(dialect, formatted.sql, {}, &catalog, names));
+    CHECK(has(*compile(dialect, "ALTER TABLE jobs ADD INDEX ix_missing (misspelled);", {}, &catalog, names),
+              DiagnosticCode::UnknownColumn));
+    const std::string sameStatement =
+        "ALTER TABLE jobs ADD INDEX ix_priority (priority), ADD COLUMN priority INT;";
+    if (dialect == tidb)
+      CHECK(has(*compile(dialect, sameStatement, {}, &catalog, names), DiagnosticCode::UnknownColumn));
+    else
+      success(*compile(dialect, sameStatement, {}, &catalog, names));
+  }
+  const std::string addGuard = "ALTER TABLE jobs ADD INDEX IF NOT EXISTS idx (number);";
+  for (auto d : {maria, tidb}) {
+    const auto parsed = compile(d, addGuard);
+    success(*parsed);
+    CHECK(parsed->model.front().ddl->actions.front().ifNotExists);
+    success(*compile(d, "ALTER TABLE jobs DROP KEY IF EXISTS idx;"));
+    CHECK(convertSql(d, d, addGuard).ok());
+  }
+  for (auto d : {mysql, ocean}) CHECK(has(*compile(d, addGuard), DiagnosticCode::UnsupportedSyntax));
+  success(*compile(maria, "ALTER TABLE jobs ADD UNIQUE INDEX IF NOT EXISTS idx (number), RENAME INDEX IF EXISTS old TO newer;"));
+  CHECK(has(*compile(tidb, "ALTER TABLE jobs ADD UNIQUE INDEX IF NOT EXISTS idx (number);"), DiagnosticCode::UnsupportedSyntax));
+  CHECK(has(*compile(tidb, "ALTER TABLE jobs RENAME INDEX IF EXISTS idx TO newer;"), DiagnosticCode::UnsupportedSyntax));
+}
+void mysqlIndexScriptContext() {
+  for (const auto dialect : {Dialect::MySQL, Dialect::MariaDB, Dialect::TiDB, Dialect::OceanBase}) {
+    MemoryCatalog catalog;
+    catalog.tables.push_back({"app", "app", "jobs", {{"number", ValueType::Integer}}});
+    catalog.tables.push_back({"app", "app", "archive", {{"number", ValueType::Integer}}});
+    catalog.objects.push_back({CatalogObjectKind::Index, "app", "app", "Ix_Original", "jobs", "", {"number"}});
+    catalog.objects.push_back({CatalogObjectKind::Index, "app", "app", "Ix_Original", "archive", "", {"number"}});
+    const NameResolutionContext names{"app", "app", dialect};
+    ScriptContext context(dialect, &catalog, names);
+    const auto observe = [&](std::string sql) {
+      const auto compiled = compile(dialect, std::move(sql), {}, &context, names);
+      success(*compiled);
+      CHECK(compiled->model.roots.size() == 1);
+      CHECK(!context.observe(compiled->model, compiled->model.roots.front()));
+    };
+    const std::vector<std::string> original{"Ix_Original"}, number{"number"}, priority{"priority"};
+    observe("ALTER TABLE jobs ADD COLUMN priority INT;");
+    CHECK(context.listTableIndexes(names, {"jobs"}, 10) == original);
+    observe("ALTER TABLE jobs RENAME INDEX ix_original TO Ix_New;");
+    CHECK(context.listTableIndexes(names, {"jobs"}, 10) == std::vector<std::string>{"Ix_New"});
+    CHECK(context.tableIndexKeys(names, {"jobs"}, "ix_new") == number);
+    CHECK(context.listTableIndexes(names, {"archive"}, 10) == original);
+    if (dialect == Dialect::MariaDB || dialect == Dialect::TiDB) {
+      observe("ALTER TABLE jobs ADD INDEX IF NOT EXISTS IX_NEW (missing_column);");
+      CHECK(context.tableIndexKeys(names, {"jobs"}, "Ix_New") == number);
+      CHECK(has(*compile(dialect, "ALTER TABLE jobs ADD INDEX IF NOT EXISTS ix_absent (missing_column);",
+                         {}, &context, names), DiagnosticCode::UnknownColumn));
+    }
+    observe("ALTER TABLE jobs ADD INDEX Ix_Extra (priority);");
+    CHECK(context.tableIndexKeys(names, {"jobs"}, "ix_extra") == priority);
+    observe("ALTER TABLE jobs DROP INDEX IX_NEW;");
+    CHECK(context.listTableIndexes(names, {"jobs"}, 10) == std::vector<std::string>{"Ix_Extra"});
+    observe("ALTER TABLE jobs DROP COLUMN priority;");
+    CHECK(context.listTableIndexes(names, {"jobs"}, 10).empty());
+    CHECK(context.tableIndexKeys(names, {"jobs"}, "ix_extra").empty());
+    observe("CREATE TABLE fresh (number INT, KEY ix_inline (number));");
+    CHECK(context.tableIndexKeys(names, {"fresh"}, "IX_INLINE") == number);
+    observe("DROP TABLE fresh;");
+    CHECK(context.listTableIndexes(names, {"fresh"}, 10).empty());
+    for (const auto &object : context.listObjects(names, CatalogObjectKind::Index, 10))
+      CHECK(object.parent != "fresh");
+    observe("CREATE TABLE fresh (other INT, KEY ix_second (other));");
+    CHECK(context.listTableIndexes(names, {"fresh"}, 10) == std::vector<std::string>{"ix_second"});
+  }
+}
+void mysqlFunctionalIndexKeys() {
+  const std::string inlineDdl =
+      "CREATE TABLE jobs (qty INT, note VARCHAR(40), KEY ix_calc ((qty + 1) DESC, note(4)));";
+  const std::string standaloneDdl = "CREATE INDEX ix_calc ON jobs ((qty + 1) DESC, note(4));";
+  const std::string alterDdl = "ALTER TABLE jobs ADD UNIQUE INDEX ix_calc ((qty + 1), note);";
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"app", "app", "jobs", {{"qty", ValueType::Integer},
+      {"note", ValueType::String}, {"payload", ValueType::Unknown}}});
+  for (const auto dialect : {Dialect::MySQL, Dialect::TiDB, Dialect::OceanBase}) {
+    const NameResolutionContext names{"app", "app", dialect};
+    for (const auto &sql : {inlineDdl, standaloneDdl, alterDdl}) {
+      const auto parsed = compile(dialect, sql, {}, &catalog, names);
+      success(*parsed);
+      CHECK(dumpAST(*parsed).find("\"mysqlExpressionKey\":true") != std::string::npos);
+      CHECK(dumpModel(*parsed).find("\"mysqlExpressionKey\":true") != std::string::npos);
+      const auto emitted = generateSql(parsed->model, dialect);
+      CHECK(emitted.ok() && emitted.sql.find("((") != std::string::npos);
+      CHECK(emitted.sql.find("(((") == std::string::npos);
+      success(*compile(dialect, emitted.sql, {}, &catalog, names));
+      const auto formatting = formatSql(dialect, sql);
+      CHECK(formatting.ok() && formatting.syntaxSupported);
+      CHECK(formatSql(dialect, formatting.sql).sql == formatting.sql);
+      success(*compile(dialect, formatting.sql, {}, &catalog, names));
+      CHECK(convertSql(dialect, dialect, sql).ok());
+      CHECK(!convertSql(dialect, Dialect::PostgreSQL, sql).ok());
+    }
+    success(*compile(dialect, "CREATE INDEX ix_json ON jobs ((JSON_LENGTH(payload)));", {}, &catalog, names));
+    const auto plain = compile(dialect, "CREATE INDEX ix_calc ON jobs (qty + 1);");
+    CHECK(!plain->syntaxValid);
+    CHECK(has(*compile(dialect, "CREATE INDEX ix_calc ON jobs ((qty));", {}, &catalog, names),
+              DiagnosticCode::InvalidQueryShape));
+    CHECK(has(*compile(dialect, "CREATE INDEX ix_calc ON jobs ((typo + 1));", {}, &catalog, names),
+              DiagnosticCode::UnknownColumn));
+    for (const auto *sql : {"CREATE INDEX ix ON jobs ((RAND() + qty));",
+                            "ALTER TABLE jobs ADD INDEX ix ((qty + @delta));",
+                            "CREATE TABLE x (qty INT, KEY ix ((SUM(qty))));",
+                            "CREATE INDEX ix ON jobs (((SELECT 1)));"})
+      CHECK(has(*compile(dialect, sql, {}, &catalog, names), DiagnosticCode::InvalidQueryShape));
+  }
+  CHECK(has(*compile(Dialect::MariaDB, standaloneDdl), DiagnosticCode::UnsupportedSyntax));
+  LanguageOptions legacy;
+  legacy.mySqlVersion = MySqlVersion{8, 0, 12};
+  CHECK(has(*compile(Dialect::MySQL, standaloneDdl, legacy), DiagnosticCode::UnsupportedVersion));
+  ConversionOptions options;
+  options.targetLanguage = legacy;
+  const auto downgraded = convertSql(Dialect::MySQL, Dialect::MySQL, standaloneDdl, options);
+  CHECK(!downgraded.ok());
+  CHECK(std::any_of(downgraded.diagnostics.begin(), downgraded.diagnostics.end(), [](const auto &diagnostic) {
+    return diagnostic.code == DiagnosticCode::UnsupportedVersion;
+  }));
+}
+void mysqlIndexVisibility() {
+  for (const auto dialect : {Dialect::MySQL, Dialect::MariaDB, Dialect::TiDB, Dialect::OceanBase}) {
+    const bool maria = dialect == Dialect::MariaDB;
+    const std::string off = maria ? "ignored" : "invisible", on = maria ? "not ignored" : "visible";
+    const std::string change = "alter table jobs alter index ix_value " + off + ";";
+    const auto parsed = compile(dialect, change);
+    success(*parsed);
+    const auto &action = parsed->model.front().ddl->actions.front();
+    CHECK(action.kind == AlterKind::SetIndexVisibility && action.indexVisibility && !action.indexVisibility->visible);
+    CHECK(parsed->source.slice(action.indexVisibility->origin) == off);
+    CHECK(dumpAST(*parsed).find("\"indexVisibility\":{\"visible\":false") != std::string::npos);
+    CHECK(dumpModel(*parsed).find("\"indexVisibility\":{\"visible\":false") != std::string::npos);
+    const auto inlineDdl = "create table jobs (id int primary key, value int, key ix_value (value) " + off + ");";
+    const auto standalone = "create index ix_value on jobs (value) " + on + ";";
+    for (const auto &sql : {change, inlineDdl, standalone}) {
+      const auto once = formatSql(dialect, sql);
+      CHECK(once.ok() && once.syntaxSupported && formatSql(dialect, once.sql).sql == once.sql);
+      const auto spelling = sql == standalone ? (maria ? "NOT IGNORED" : "VISIBLE")
+                                              : (maria ? "IGNORED" : "INVISIBLE");
+      CHECK(once.sql.find(spelling) != std::string::npos);
+      success(*compile(dialect, once.sql));
+      CHECK(convertSql(dialect, dialect, sql).ok());
+      CHECK(!convertSql(dialect, Dialect::PostgreSQL, sql).ok());
+    }
+    const auto add = compile(dialect, "alter table jobs add index ix_value (value) " + off + ";");
+    if (dialect == Dialect::OceanBase)
+      CHECK(has(*add, DiagnosticCode::UnsupportedSyntax));
+    else success(*add);
+    CHECK(has(*compile(dialect, "alter table jobs alter index `PRIMARY` " + off + ";"),
+              DiagnosticCode::InvalidQueryShape));
+    success(*compile(dialect, "alter table jobs alter index ix_value " + on + ";"));
+  }
+  success(*compile(Dialect::MariaDB, "ALTER TABLE jobs ALTER KEY IF EXISTS ix NOT IGNORED;"));
+  CHECK(!compile(Dialect::MySQL, "ALTER TABLE jobs ALTER KEY ix INVISIBLE")->ok());
+  CHECK(!compile(Dialect::TiDB, "ALTER TABLE jobs ALTER INDEX IF EXISTS ix INVISIBLE")->ok());
+  LanguageOptions my5, maria10;
+  my5.mySqlVersion = MySqlVersion{5, 7, 44};
+  maria10.mariaDbVersion = std::pair{10, 5};
+  CHECK(has(*compile(Dialect::MySQL, "CREATE INDEX ix ON jobs (id) INVISIBLE", my5),
+            DiagnosticCode::UnsupportedVersion));
+  CHECK(has(*compile(Dialect::MariaDB, "ALTER TABLE jobs ALTER INDEX ix IGNORED", maria10),
+            DiagnosticCode::UnsupportedVersion));
+  ConversionOptions legacy;
+  legacy.targetLanguage = my5;
+  CHECK(!convertSql(Dialect::MySQL, Dialect::MySQL, "CREATE INDEX ix ON jobs (id) INVISIBLE", legacy).ok());
+}
+void mysqlOnlineAlterDirectives() {
+  constexpr auto mysql = Dialect::MySQL, maria = Dialect::MariaDB;
+  const std::string sql = "alter table jobs algorithm inplace, add column priority int, lock=none;";
+  for (auto dialect : {mysql, maria}) {
+    const auto parsed = compile(dialect, sql);
+    success(*parsed);
+    const auto &ddl = *parsed->model.front().ddl;
+    CHECK(ddl.actions.size() == 1 && ddl.actions.front().kind == AlterKind::AddColumn);
+    CHECK(ddl.mysqlAlterDirectives.size() == 2);
+    CHECK(std::get<MySqlAlterAlgorithm>(ddl.mysqlAlterDirectives.front().value) == MySqlAlterAlgorithm::Inplace);
+    CHECK(std::get<MySqlAlterLock>(ddl.mysqlAlterDirectives.back().value) == MySqlAlterLock::None);
+    CHECK(parsed->source.slice(ddl.mysqlAlterDirectives.front().origin) == "algorithm inplace");
+    CHECK(dumpModel(*parsed).find("\"algorithm\":\"INPLACE\"") != std::string::npos);
+    const auto generated = generateSql(parsed->model, dialect);
+    CHECK(generated.ok() && generated.sql.find("ALGORITHM = INPLACE, LOCK = NONE") != std::string::npos);
+    success(*compile(dialect, generated.sql));
+    const auto formatted = formatSql(dialect, sql, {});
+    CHECK(formatted.ok() && formatted.syntaxSupported && formatted.sql.find("ALGORITHM INPLACE") != std::string::npos);
+    CHECK(formatted.sql.find("LOCK = NONE") != std::string::npos);
+    CHECK(formatSql(dialect, formatted.sql, {}).sql == formatted.sql);
+    CHECK(convertSql(dialect, dialect, sql).ok());
+    CHECK(!convertSql(dialect, Dialect::PostgreSQL, sql).ok());
+    CHECK(!generateSql(parsed->model, Dialect::PostgreSQL).ok());
+    CHECK(!compile(dialect, "ALTER TABLE jobs ADD COLUMN v INT, ALGORITHM='INPLACE';")->ok());
+    success(*compile(dialect, "ALTER TABLE jobs ALGORITHM=INPLACE;"));
+    success(*compile(dialect, "ALTER TABLE jobs ADD COLUMN v INT, LOCK=NONE, "
+                                     "ALGORITHM=INSTANT, LOCK=DEFAULT;"));
+    CHECK(checkSqlScript(dialect, "CREATE TABLE jobs (id INT PRIMARY KEY); "
+             "ALTER TABLE jobs ALGORITHM=INPLACE, ADD COLUMN priority INT, LOCK=NONE; "
+             "SELECT priority FROM jobs;").ok());
+  }
+  CHECK(has(*compile(mysql, "ALTER TABLE jobs ADD COLUMN v INT, ALGORITHM=NOCOPY;"), DiagnosticCode::UnsupportedSyntax));
+  success(*compile(maria, "ALTER TABLE jobs ADD COLUMN v INT, ALGORITHM=NOCOPY, LOCK=NONE;"));
+  const std::string instant = "ALTER TABLE jobs ADD COLUMN v INT, ALGORITHM=INSTANT, LOCK=NONE;";
+  const auto invalid = compile(mysql, instant);
+  CHECK(has(*invalid, DiagnosticCode::InvalidQueryShape));
+  CHECK(invalid->source.slice(invalid->diagnostics.front().range) == "LOCK=NONE");
+  success(*compile(maria, instant));
+  LanguageOptions oldMySql;
+  oldMySql.mySqlVersion = MySqlVersion{8, 0, 11};
+  const std::string instantDefault = "ALTER TABLE jobs ADD COLUMN v INT, ALGORITHM=INSTANT, LOCK=DEFAULT;";
+  const auto old = compile(mysql, instantDefault, oldMySql);
+  CHECK(has(*old, DiagnosticCode::UnsupportedVersion));
+  CHECK(old->source.slice(old->diagnostics.front().range) == "INSTANT");
+  ConversionOptions target;
+  target.targetLanguage = oldMySql;
+  const auto downgraded = convertSql(mysql, mysql, instantDefault, target);
+  CHECK(!downgraded.ok() && downgraded.diagnostics.front().code == DiagnosticCode::UnsupportedVersion);
+  success(*compile(Dialect::TiDB, instantDefault));
+  const std::string copyNone = "ALTER TABLE jobs ADD COLUMN v INT, ALGORITHM=COPY, LOCK=NONE;";
+  CHECK(has(*compile(mysql, copyNone), DiagnosticCode::InvalidQueryShape));
+  success(*compile(maria, copyNone));
+  LanguageOptions oldMaria;
+  oldMaria.mariaDbVersion = std::pair{11, 1};
+  CHECK(has(*compile(maria, copyNone, oldMaria), DiagnosticCode::UnsupportedVersion));
+  CHECK(!convertSql(maria, mysql, copyNone).ok());
+
+  for (const auto *partition : {
+         "ALTER TABLE jobs ALGORITHM=INPLACE, LOCK=NONE, ADD PARTITION (PARTITION p1 VALUES LESS THAN MAXVALUE);",
+         "ALTER TABLE jobs ALGORITHM=INPLACE, LOCK=NONE, DROP PARTITION p0;",
+         "ALTER TABLE jobs ALGORITHM=COPY, LOCK=SHARED REMOVE PARTITIONING;",
+         "ALTER TABLE jobs ALGORITHM=DEFAULT, LOCK=DEFAULT PARTITION BY HASH (id) PARTITIONS 2;"}) {
+    const auto parsed = compile(mysql, partition);
+    success(*parsed);
+    const auto generated = generateSql(parsed->model, mysql);
+    CHECK(generated.ok());
+    success(*compile(mysql, generated.sql));
+  }
+}
+void tiDbOnlineAlterAssertions() {
+  constexpr auto tidb = Dialect::TiDB;
+  LanguageOptions current;
+  current.tiDbVersion = parseEngineVersion("v8.5.7");
+  CHECK(current.tiDbVersion && current.tiDbVersion->couldMeet(8, 5, 7));
+  CHECK(!current.tiDbVersion->couldMeet(8, 5, 8));
+  const auto oceanbase = parseEngineVersion("4.3.5.5");
+  CHECK(oceanbase && oceanbase->revision == 5 && !oceanbase->couldMeet(4, 3, 5, 6));
+  CHECK(!parseEngineVersion("0.1") && !parseEngineVersion("4..3"));
+  CHECK(!parseEngineVersion("4.3.5.5.1") && !parseEngineVersion("8.5.999999999999999999"));
+  CHECK(parseEngineVersion("8")->couldMeet(8, 5, 7) && !parseEngineVersion("8")->couldMeet(9));
+  const auto source = "alter table jobs algorithm inplace, add index ix_value(value), lock = exclusive;";
+  const auto compiled = compile(tidb, source, current);
+  success(*compiled);
+  const auto &ddl = *compiled->model.front().ddl;
+  CHECK(ddl.actions.front().kind == AlterKind::AddIndex && ddl.mysqlAlterDirectives.size() == 2);
+  CHECK(std::get<MySqlAlterAlgorithm>(ddl.mysqlAlterDirectives.front().value) == MySqlAlterAlgorithm::Inplace);
+  CHECK(std::get<MySqlAlterLock>(ddl.mysqlAlterDirectives.back().value) == MySqlAlterLock::Exclusive);
+  CHECK(dumpModel(*compiled).find("\"algorithm\":\"INPLACE\"") != std::string::npos);
+  const auto emitted = generateSql(compiled->model, tidb);
+  CHECK(emitted.ok() && emitted.sql.find("ALGORITHM = INPLACE, LOCK = EXCLUSIVE") != std::string::npos);
+  success(*compile(tidb, emitted.sql, current));
+  FormatOptions format;
+  format.language = current;
+  const auto formatted = formatSql(tidb, source, {}, format);
+  CHECK(formatted.ok() && formatted.syntaxSupported && formatted.sql.find("LOCK = EXCLUSIVE") != std::string::npos);
+  CHECK(formatSql(tidb, formatted.sql, {}, format).sql == formatted.sql);
+  ConversionOptions conversion;
+  conversion.language = current;
+  CHECK(convertSql(tidb, tidb, source, conversion).ok());
+  CHECK(!convertSql(tidb, Dialect::MySQL, source, conversion).ok());
+  auto legacy = current;
+  legacy.tiDbVersion = parseEngineVersion("2.1.19");
+  CHECK(has(*compile(tidb, source, legacy), DiagnosticCode::UnsupportedVersion));
+  conversion.targetLanguage = legacy;
+  const auto downgrade = convertSql(tidb, tidb, source, conversion);
+  CHECK(!downgrade.ok() && downgrade.diagnostics.front().code == DiagnosticCode::UnsupportedVersion);
+  success(*compile(tidb, "ALTER TABLE jobs ADD INDEX ix_value(value), ALGORITHM=COPY, LOCK=NONE;", current));
+  success(*compile(tidb, "ALTER TABLE jobs ALGORITHM=INSTANT, ADD INDEX ix_value(value), ALGORITHM=INPLACE;", current));
+  const auto rejected = compile(tidb, "ALTER TABLE jobs ALGORITHM=INPLACE, ADD INDEX ix_value(value), ALGORITHM=INSTANT;", current);
+  CHECK(rejected->syntaxValid && has(*rejected, DiagnosticCode::InvalidQueryShape));
+  CHECK(rejected->source.slice(rejected->diagnostics.front().range) == "ALGORITHM=INSTANT");
+  CHECK(has(*compile(tidb, "ALTER TABLE jobs ADD COLUMN q INT, ALGORITHM=NOCOPY;", current), DiagnosticCode::UnsupportedSyntax));
+}
+void tiDbTableTtl() {
+  constexpr auto tidb = Dialect::TiDB;
+  LanguageOptions native;
+  native.tiDbVersion = parseEngineVersion("8.5.7");
+  const std::string table = "CREATE TABLE events(id int, created_at TIMESTAMP, expired_on DATE)";
+  const std::string rule = " TTL = created_at + INTERVAL 3 DAY TTL_ENABLE='OFF'";
+  const std::string source = table + rule + " TTL_JOB_INTERVAL='1d1.5h30m'; "
+      "ALTER TABLE events TTL = expired_on + INTERVAL 0 DAY TTL_ENABLE = 'OFF'; "
+      "ALTER TABLE events TTL_JOB_INTERVAL = '2h'; "
+      "ALTER TABLE events RENAME COLUMN expired_on TO expires_at; "
+      "ALTER TABLE events REMOVE TTL; ALTER TABLE events DROP COLUMN expires_at;";
+  const auto parsed = compile(tidb, source, native);
+  success(*parsed);
+  const auto &first = parsed->model.at(parsed->model.roots.front() - 1);
+  const auto &ttl = *first.ddl->tiDbTtl;
+  CHECK(ttl.rule && ttl.rule->column == "created_at" && ttl.rule->unit == IntervalUnit::Day);
+  CHECK(ttl.enabled == false && first.expressions.at(ttl.jobInterval).value == "1d1.5h30m");
+  CHECK(dumpModel(*parsed).find("\"tiDbTtl\"") != std::string::npos);
+  const auto generated = generateSql(parsed->model, tidb);
+  CHECK(generated.ok() && generated.sql.find("REMOVE TTL") != std::string::npos);
+  success(*compile(tidb, generated.sql, native));
+  const auto comment = table +
+      " /*T![ttl] ttl=created_at + interval _utf8mb4'1:30' minute_second */ "
+      "/*T![ttl] ttl_enable='OFF' */ /*T![ttl] ttl_job_interval='1h' */;";
+  success(*compile(tidb, comment, native));
+  const auto inert = compile(Dialect::MySQL, comment);
+  success(*inert);
+  CHECK(!inert->model.at(inert->model.roots.front() - 1).ddl->tiDbTtl);
+  FormatOptions formatter;
+  formatter.language = native;
+  const std::string lowerCase = table + " ttl=created_at+interval 2 day ttl_enable='Off';";
+  const auto formatted = formatSql(tidb, lowerCase, {}, formatter);
+  CHECK(formatted.ok() && formatted.syntaxSupported && formatted.sql.find("TTL_ENABLE") != std::string::npos);
+  success(*compile(tidb, formatted.sql, native));
+  CHECK(formatted.sql == formatSql(tidb, formatted.sql, {}, formatter).sql);
+  for (const auto *suffix : {" TTL = id + INTERVAL 1 HOUR;", " TTL = missing + INTERVAL 1 DAY;",
+                             " TTL = created_at + INTERVAL NULL DAY;", " TTL = created_at + INTERVAL 'bad' DAY;",
+                             " TTL_ENABLE='OFF';",
+                             " TTL_JOB_INTERVAL='2h';", " TTL = created_at + INTERVAL -1 DAY;",
+                             " TTL = created_at + INTERVAL (1+2) DAY;",
+                             " TTL = events.created_at + INTERVAL 1 DAY;",
+                             " TTL = created_at + INTERVAL 1 BOGUS;",
+                             " TTL = created_at + INTERVAL 1 HOUR TTL_ENABLE='false';",
+                             " TTL = created_at + INTERVAL 1 HOUR TTL_JOB_INTERVAL='30s';"})
+    CHECK(!compile(tidb, table + suffix, native)->ok());
+  for (const auto *alter : {"ALTER TABLE events DROP COLUMN created_at;",
+                            "ALTER TABLE events MODIFY created_at int;",
+                            "ALTER TABLE events RENAME COLUMN created_at TO renamed; ALTER TABLE events DROP COLUMN renamed;",
+                            "ALTER TABLE events REMOVE TTL; ALTER TABLE events TTL_ENABLE='OFF';",
+                            "ALTER TABLE events TTL=created_at+INTERVAL 0 DAY, TTL_ENABLE='OFF';"})
+    CHECK(!compile(tidb, table + rule + "; " + alter, native)->ok());
+  CHECK(!compile(tidb, "CREATE TEMPORARY TABLE events(created_at DATE)" + rule + ";", native)->ok());
+  success(*compile(tidb, "ALTER TABLE external_table TTL_ENABLE='OFF';", native));
+  success(*compile(tidb, table + rule + ", TTL=expired_on+INTERVAL 1 DAY;", native));
+  LanguageOptions earlier;
+  earlier.tiDbVersion = parseEngineVersion("6.4");
+  CHECK(has(*compile(tidb, table + rule + ";", earlier), DiagnosticCode::UnsupportedVersion));
+  earlier.tiDbVersion = parseEngineVersion("6.5.0");
+  success(*compile(tidb, table + rule + ";", earlier));
+  CHECK(has(*compile(tidb, source, earlier), DiagnosticCode::UnsupportedVersion));
+  ConversionOptions convert;
+  convert.language = native;
+  convert.targetLanguage = earlier;
+  CHECK(!convertSql(tidb, tidb, source, convert).ok());
+  CHECK(!convertSql(tidb, Dialect::MySQL, table + rule + ";", convert).ok());
+  CHECK(convertSql(tidb, tidb, table + rule + ";", convert).ok());
+}
+void tiDbPartialIndexes() {
+  constexpr auto tidb = Dialect::TiDB;
+  LanguageOptions language;
+  language.tiDbVersion = parseEngineVersion("8.5.7");
+  auto previous = language;
+  previous.tiDbVersion = parseEngineVersion("8.5.6");
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"app", "app", "jobs",
+      {{"id", ValueType::Integer}, {"score", ValueType::Integer}, {"label", ValueType::String}}});
+  const NameResolutionContext names{"app", "app", tidb};
+  const std::vector<std::string> statements{
+      "CREATE UNIQUE INDEX ix ON jobs (label) WHERE score > 10 INVISIBLE;",
+      "ALTER TABLE jobs ADD INDEX ix (label) INVISIBLE WHERE 10 < jobs.score;",
+      "CREATE TABLE jobs (id INT PRIMARY KEY, label VARCHAR(20), INDEX ix (label) WHERE score IS NOT NULL, score INT);",
+      "CREATE INDEX ix ON jobs ((LOWER(label))) WHERE score <> 10;"
+  };
+  for (const auto &statement : statements) {
+    const auto compiled = compile(tidb, statement, language, &catalog, names);
+    success(*compiled);
+    const auto &query = compiled->model.front();
+    const auto &ddl = *query.ddl;
+    const auto predicate = ddl.predicate ? ddl.predicate :
+        !ddl.tableIndexes.empty() ? ddl.tableIndexes.front().predicate : ddl.actions.front().index->predicate;
+    CHECK(predicate && !query.expressions.at(predicate).operands.empty());
+    CHECK(std::any_of(query.expressions.at(predicate).operands.begin(), query.expressions.at(predicate).operands.end(),
+        [&](auto child) { return query.expressions.at(child).binding.has_value(); }));
+    CHECK(has(*compile(tidb, statement, previous, &catalog, names), DiagnosticCode::UnsupportedVersion));
+    CHECK(!compile(Dialect::MySQL, statement)->ok());
+    const auto output = generateSql(compiled->model, tidb);
+    CHECK(output.ok() && output.sql.find(" WHERE ") != std::string::npos);
+    success(*compile(tidb, output.sql, language, &catalog, names));
+    CHECK(!generateSql(compiled->model, Dialect::PostgreSQL).ok());
+    FormatOptions format;
+    format.language = language;
+    const auto formatted = formatSql(tidb, statement, {}, format);
+    CHECK(formatted.ok() && formatted.syntaxSupported);
+    success(*compile(tidb, formatted.sql, language, &catalog, names));
+    CHECK(formatSql(tidb, formatted.sql, {}, format).sql == formatted.sql);
+    ConversionOptions conversion;
+    conversion.language = language;
+    conversion.catalog = &catalog;
+    conversion.names = names;
+    CHECK(convertSql(tidb, tidb, statement, conversion).ok());
+    conversion.targetLanguage = previous;
+    const auto rejected = convertSql(tidb, tidb, statement, conversion);
+    CHECK(!rejected.ok() && rejected.diagnostics.front().code == DiagnosticCode::UnsupportedVersion);
+  }
+  for (const auto &predicate : {"score > -1", "score > 1 AND id > 0", "(score > 1)", "score = NULL",
+                                "score > id", "ABS(score) > 1", "score IN (1, 2)"})
+    CHECK(!compile(tidb, std::string("CREATE INDEX ix ON jobs(label) WHERE ") + predicate, language)->ok());
+  const auto unknown = compile(tidb, "CREATE INDEX ix ON jobs(label) WHERE missing > 1", language, &catalog, names);
+  CHECK(has(*unknown, DiagnosticCode::UnknownColumn));
+  const auto wrong = compile(tidb, "CREATE INDEX ix ON jobs(label) WHERE score > '10'", language, &catalog, names);
+  CHECK(has(*wrong, DiagnosticCode::InvalidQueryShape));
+  CHECK(wrong->source.slice(wrong->diagnostics.front().range) == "'10'");
+  CHECK(!checkSqlScript(tidb, "CREATE TABLE jobs(id INT PRIMARY KEY, label VARCHAR(20)); "
+      "ALTER TABLE jobs ADD COLUMN score INT, ADD INDEX ix (label) WHERE score > 0;", language).ok());
+}
+void tiDbIndexCatalogOptions() {
+  constexpr auto tidb = Dialect::TiDB;
+  LanguageOptions language;
+  language.tiDbVersion = parseEngineVersion("8.5.7");
+  const std::string predicate = "WHERE score > 5";
+  const auto standalone = "CREATE INDEX ix USING HASH ON jobs (id) COMMENT 'old' " +
+      predicate + " COMMENT 'worker''s queue' INVISIBLE";
+  const auto compiled = compile(tidb, standalone, language);
+  success(*compiled);
+  const auto &index = *compiled->model.front().ddl;
+  CHECK(index.mysqlIndexMethod == TableIndexMethod::Hash);
+  CHECK(index.mysqlIndexComment && *index.mysqlIndexComment == "worker's queue");
+  CHECK(index.mysqlIndexVisibility && !index.mysqlIndexVisibility->visible && index.predicate);
+  const auto dumped = dumpModel(*compiled);
+  CHECK(dumped.find("\"mysqlIndexMethod\":\"HASH\"") != std::string::npos);
+  CHECK(dumped.find("worker's queue") != std::string::npos);
+  const auto generated = generateSql(compiled->model, tidb);
+  CHECK(generated.ok() && generated.sql.find("COMMENT 'worker''s queue'") != std::string::npos);
+  success(*compile(tidb, generated.sql, language));
+
+  const std::string native = "CREATE TABLE `jobs` (`id` int NOT NULL, `score` int DEFAULT NULL, "
+      "PRIMARY KEY (`id`) /*T![clustered_index] CLUSTERED */, "
+      "KEY `ix` (`id`) WHERE `score` > 5 /*!80000 INVISIBLE */ COMMENT 'worker''s queue') "
+      "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;";
+  const auto table = compile(tidb, native, language);
+  success(*table);
+  const auto &inlineIndex = table->model.front().ddl->tableIndexes.front();
+  CHECK(inlineIndex.comment && *inlineIndex.comment == "worker's queue");
+  CHECK(inlineIndex.predicate && inlineIndex.visibility && !inlineIndex.visibility->visible);
+  const auto reconstructed = generateSql(table->model, tidb);
+  CHECK(reconstructed.ok() && reconstructed.sql.find("INVISIBLE") != std::string::npos);
+  success(*compile(tidb, reconstructed.sql, language));
+  FormatOptions format;
+  format.language = language;
+  const auto formatted = formatSql(tidb, native, {}, format);
+  CHECK(formatted.ok() && formatted.syntaxSupported && formatted.sql.find("/*!80000 INVISIBLE */") != std::string::npos);
+  success(*compile(tidb, formatted.sql, language));
+  CHECK(!compile(tidb, "SELECT /*!80000 1 + 2 */")->ok());
+}
+void mySqlSpecialIndexes() {
+  constexpr auto mysql = Dialect::MySQL;
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"app", "app", "articles",
+      {{"id", ValueType::Integer}, {"body", ValueType::String}}});
+  const NameResolutionContext names{"app", "app", mysql};
+  const auto standalone = "CREATE FULLTEXT INDEX keyword_idx ON articles (body) WITH PARSER ngram;";
+  const auto parsed = compile(mysql, standalone, {}, &catalog, names);
+  success(*parsed);
+  CHECK(parsed->model.front().ddl->mysqlSpecialIndex->kind == MySqlIndexKind::FullText);
+  CHECK(parsed->model.front().ddl->mysqlSpecialIndex->parser == "ngram");
+  CHECK(dumpModel(*parsed).find("\"kind\":\"FULLTEXT\"") != std::string::npos);
+  CHECK(!generateSql(parsed->model, Dialect::PostgreSQL).ok());
+  CHECK(!convertSql(mysql, Dialect::PostgreSQL, standalone).ok());
+  CHECK(convertSql(mysql, mysql, standalone).ok());
+  for (const auto *sql : {
+         standalone,
+         "CREATE TABLE messages (body TEXT, FULLTEXT KEY lookup (body(10)) WITH PARSER ngram);",
+         "CREATE TABLE messages (body TEXT, FULLTEXT (body));",
+         "CREATE TABLE locations (shape GEOMETRY NOT NULL, SPATIAL INDEX shape_idx (shape));",
+         "CREATE SPATIAL INDEX shape_idx ON locations (shape);",
+         "CREATE TABLE locations (shape POINT NOT NULL, SPATIAL KEY (shape));"}) {
+    const auto compiled = compile(mysql, sql);
+    success(*compiled);
+    const auto &ddl = *compiled->model.front().ddl;
+    CHECK(ddl.mysqlSpecialIndex || (!ddl.tableIndexes.empty() && ddl.tableIndexes.front().mysqlSpecialIndex));
+    const auto generated = generateSql(compiled->model, mysql);
+    CHECK(generated.ok());
+    success(*compile(mysql, generated.sql));
+    const auto formatted = formatSql(mysql, sql, {});
+    CHECK(formatted.ok() && formatted.syntaxSupported);
+    CHECK(formatSql(mysql, formatted.sql, {}).sql == formatted.sql);
+    success(*compile(mysql, formatted.sql));
+  }
+  for (const auto *bad : {
+        "CREATE FULLTEXT INDEX keyword_idx ON articles (id);",
+        "CREATE TABLE invalid (body BLOB, FULLTEXT INDEX lookup (body));",
+        "CREATE TABLE invalid (shape POINT, SPATIAL INDEX lookup (shape));",
+        "CREATE TABLE invalid (shape INT NOT NULL, SPATIAL KEY lookup (shape));",
+        "CREATE TABLE invalid (shape POINT NOT NULL, SPATIAL INDEX lookup (shape(10)));",
+        "CREATE FULLTEXT INDEX keyword_idx ON articles (body DESC);",
+        "CREATE SPATIAL INDEX lookup ON locations (a,b);"}) {
+    CHECK(has(*compile(mysql, bad, {}, &catalog, names), DiagnosticCode::InvalidQueryShape));
+  }
+  CHECK(!compile(Dialect::TiDB, standalone)->ok());
+  success(*compile(Dialect::MariaDB, "CREATE FULLTEXT INDEX lookup ON articles (body);"));
+  success(*compile(Dialect::MariaDB, "CREATE SPATIAL INDEX lookup ON geo (point_column DESC);"));
+
+  catalog.tables.push_back({"app", "app", "surveys",
+      {{"id", ValueType::Integer}, {"shape", ValueType::String}}});
+  for (const auto dialect : {mysql, Dialect::MariaDB}) {
+    for (const auto *sql : {
+           "ALTER TABLE articles ADD FULLTEXT KEY search_idx (body) WITH PARSER ngram;",
+           "ALTER TABLE surveys ADD SPATIAL INDEX loc_idx (location), ADD COLUMN location POINT NOT NULL;",
+           "ALTER TABLE surveys MODIFY shape POINT NOT NULL, ADD SPATIAL KEY loc_idx (shape);",
+           "ALTER TABLE surveys ADD FULLTEXT (abstract), ADD COLUMN abstract TEXT;",
+           "ALTER TABLE surveys ADD COLUMN abstract TEXT, ADD FULLTEXT (abstract);"}) {
+      const auto compiled = compile(dialect, sql, {}, &catalog, names);
+      success(*compiled);
+      const auto &statement = compiled->model.front();
+      const auto &actions = statement.ddl->actions;
+      const auto action = std::find_if(actions.begin(), actions.end(),
+                                       [](const auto &entry) { return entry.kind == AlterKind::AddIndex; });
+      CHECK(action != actions.end() && action->index && action->index->mysqlSpecialIndex);
+      CHECK(statement.expressions.at(action->index->keys.front().expression).binding);
+      CHECK(dumpModel(*compiled).find("\"mysqlSpecialIndex\"") != std::string::npos);
+      const auto generated = generateSql(compiled->model, dialect);
+      CHECK(generated.ok());
+      success(*compile(dialect, generated.sql, {}, &catalog, names));
+      const auto formatted = formatSql(dialect, sql, {});
+      CHECK(formatted.ok() && formatted.syntaxSupported);
+      CHECK(formatSql(dialect, formatted.sql, {}).sql == formatted.sql);
+      success(*compile(dialect, formatted.sql, {}, &catalog, names));
+      CHECK(convertSql(dialect, dialect, sql).ok());
+      CHECK(!convertSql(dialect, Dialect::PostgreSQL, sql).ok());
+    }
+  }
+  for (const auto *sql : {
+         "ALTER TABLE surveys ADD SPATIAL INDEX p(location), ADD COLUMN location POINT;",
+         "ALTER TABLE surveys ADD SPATIAL INDEX p(location), ADD COLUMN location INT NOT NULL;"}) {
+    CHECK(has(*compile(mysql, sql, {}, &catalog, names), DiagnosticCode::InvalidQueryShape));
+  }
+  CHECK(has(*compile(mysql, "ALTER TABLE articles ADD FULLTEXT KEY i(body), ADD FULLTEXT KEY i(body);",
+                     {}, &catalog, names), DiagnosticCode::DuplicateAlias));
+  CHECK(has(*compile(mysql, "ALTER TABLE articles ADD FULLTEXT KEY i(body), DROP COLUMN body;",
+                     {}, &catalog, names), DiagnosticCode::UnknownColumn));
+  CHECK(!compile(Dialect::TiDB, "ALTER TABLE articles ADD FULLTEXT KEY i(body);")->ok());
+  success(*compile(mysql, "CREATE TABLE article_archive (id INT PRIMARY KEY, body TEXT); "
+                          "ALTER TABLE article_archive ADD FULLTEXT KEY lookup (body); "
+                          "SELECT id FROM article_archive;"));
+}
+void mySqlFullTextSearches() {
+  using Mode = MySqlFullTextMode;
+  for (const auto dialect : {Dialect::MySQL, Dialect::MariaDB}) {
+    MemoryCatalog catalog;
+    catalog.tables.push_back({"app", "app", "articles",
+        {{"id", ValueType::Integer}, {"title", ValueType::String}, {"body", ValueType::String}}});
+    catalog.tables.push_back({"app", "app", "notes", {{"body", ValueType::String}}});
+    const NameResolutionContext names{"app", "app", dialect};
+    const std::pair<Mode,const char *> examples[] = {
+      {Mode::Default, "select match(a.title) against(?) from articles a"},
+      {Mode::NaturalLanguage, "select match(title) against('forest' in natural language mode) from articles"},
+      {Mode::Boolean, "select match(title,body) against(lower('+FOREST') in boolean mode) from articles"},
+      {Mode::QueryExpansion, "select match(title) against((select 'forest') with query expansion) from articles"},
+      {Mode::NaturalLanguageExpansion, "select match(a.title, a.body) against(@word "
+          "in natural language mode with query expansion) from articles a"},
+      {Mode::Default, "select match(title) against(('forest' = 'forest')) from articles"},
+      {Mode::Default, "select match(title) against(NULL) from articles"},
+      {Mode::Default, "select match(title,title) against(123) from articles"},
+    };
+    for (const auto &[mode, sql] : examples) {
+      const auto compiled = compile(dialect, sql, {}, &catalog, names);
+      success(*compiled);
+      const auto &search = projection(*compiled);
+      CHECK(search.mySqlFullText == mode && search.type == ValueType::Decimal);
+      CHECK(compiled->model.types.get(search.sqlType).family == TypeFamily::Floating);
+      CHECK(compiled->model.types.get(search.sqlType).bits == 64);
+      CHECK(compiled->model.front().expressions.at(search.operands.front()).binding);
+      CHECK(dumpAST(*compiled).find("\"mySqlFullText\"") != std::string::npos);
+      CHECK(dumpModel(*compiled).find("\"mySqlFullText\"") != std::string::npos);
+      const auto generated = generateSql(compiled->model, dialect);
+      CHECK(generated.ok());
+      const auto roundTrip = compile(dialect, generated.sql, {}, &catalog, names);
+      success(*roundTrip);
+      CHECK(projection(*roundTrip).mySqlFullText == mode);
+      const auto formatted = formatSql(dialect, sql, {});
+      CHECK(formatted.ok() && formatted.syntaxSupported);
+      CHECK(formatSql(dialect, formatted.sql, {}).sql == formatted.sql);
+      const auto formattedParsed = compile(dialect, formatted.sql, {}, &catalog, names);
+      success(*formattedParsed);
+      CHECK(projection(*formattedParsed).mySqlFullText == mode);
+      CHECK(convertSql(dialect, dialect, sql).ok());
+      CHECK(!convertSql(dialect, Dialect::PostgreSQL, sql).ok());
+      CHECK(!generateSql(compiled->model, Dialect::PostgreSQL).ok());
+    }
+    for (const auto *bad : {
+           "select match(id) against('x') from articles",
+           "select match(a.title, n.body) against('x') from articles a cross join notes n",
+           "select match(title) against(lower(body)) from articles"})
+      CHECK(has(*compile(dialect, bad, {}, &catalog, names), DiagnosticCode::InvalidQueryShape));
+    for (const auto *bad : {
+           "select match() against('forest') from articles",
+           "select match(title) against('forest' = 'forest') from articles",
+           "select match(title) against('forest' in boolean mode with query expansion) from articles",
+           "select match(title) against('forest') over() from articles"})
+      CHECK(!compile(dialect, bad)->syntaxValid);
+  }
+  CHECK(!compile(Dialect::TiDB, "SELECT MATCH(title) AGAINST('forest') FROM articles")->ok());
+}
+void oracleRoutineExistenceGuards() {
+  constexpr auto ora = Dialect::Oracle;
+  LanguageOptions current;
+  current.oracleMajor = 19;
+  current.oracleReleaseUpdate = 28;
+  auto older = current;
+  older.oracleReleaseUpdate = 27;
+  const std::string function = "CREATE FUNCTION IF NOT EXISTS safe_value(a NUMBER) RETURN NUMBER AS "
+                               "BEGIN RETURN a + 2; END;";
+  const std::string procedure = "CREATE PROCEDURE IF NOT EXISTS safe_update(a NUMBER) AS "
+                                "seen NUMBER; BEGIN seen := a; INSERT INTO work_log VALUES(a); END;";
+  for (const auto &sql : {function, procedure}) {
+    const auto parsed = compileRoutine(ora, sql, current);
+    CHECK(parsed.ok() && parsed.ast.ifNotExists && parsed.ast.ifNotExistsOrigin);
+    const auto range = *parsed.ast.ifNotExistsOrigin;
+    CHECK(sql.substr(range.begin, range.end - range.begin) == "IF NOT EXISTS");
+    CHECK(dumpRoutineModel(parsed).find("\"ifNotExistsRange\"") != std::string::npos);
+    const auto unsupported = compileRoutine(ora, sql, older);
+    CHECK(!unsupported.ok() && unsupported.diagnostics.front().code == DiagnosticCode::UnsupportedVersion);
+    const auto oldRange = unsupported.diagnostics.front().range;
+    CHECK(sql.substr(oldRange.begin, oldRange.end - oldRange.begin) == "IF");
+    auto compatibility = current;
+    compatibility.extension = SqlExtension::OceanBaseOracle;
+    const auto job = compileRoutine(ora, sql, compatibility);
+    CHECK(!job.ok() && job.diagnostics.front().code == DiagnosticCode::UnsupportedSyntax);
+    ConversionOptions options;
+    options.language = current;
+    const auto same = convertSql(ora, ora, sql, options);
+    CHECK(same.ok() && same.sql.find("IF NOT EXISTS") != std::string::npos);
+    CHECK(compileRoutine(ora, same.sql, current).ok());
+    options.targetLanguage = older;
+    const auto rejected = convertSql(ora, ora, sql, options);
+    CHECK(!rejected.ok() && rejected.sql.empty() && rejected.diagnostics.front().code == DiagnosticCode::UnsupportedVersion);
+    CHECK(rejected.diagnostics.front().range.begin == range.begin);
+    CHECK(!convertSql(ora, Dialect::PostgreSQL, sql, options).ok());
+    FormatOptions formatting;
+    formatting.language = current;
+    const auto formatted = formatSql(ora, sql, {}, formatting);
+    CHECK(formatted.ok() && formatted.syntaxSupported && compileRoutine(ora, formatted.sql, current).ok());
+  }
+  CHECK(!compileRoutine(ora, "CREATE OR REPLACE " + function.substr(7), current).ok());
+  CHECK(!compileRoutine(ora, "CREATE PROCEDURE IF EXISTS p AS BEGIN NULL; END;", current).ok());
+  const auto transaction = checkSqlScript(ora,
+      "INSERT INTO work_log VALUES(1);\n" + procedure +
+      "\n/\nSET TRANSACTION READ ONLY;\nSELECT 1 FROM dual;", current);
+  CHECK(transaction.ok());
+  const auto unchanged = checkSqlScript(ora,
+      "CREATE FUNCTION safe_value(a NUMBER) RETURN NUMBER AS BEGIN RETURN a; END;\n/\n"
+      "CREATE FUNCTION IF NOT EXISTS safe_value(a NUMBER, b NUMBER) RETURN NUMBER AS "
+      "BEGIN RETURN b; END;\n/\nSELECT safe_value(1) FROM dual;", current);
+  CHECK(unchanged.ok());
+  const auto wrongSignature = checkSqlScript(ora,
+      "CREATE FUNCTION safe_value(a NUMBER) RETURN NUMBER AS BEGIN RETURN a; END;\n/\n"
+      "CREATE FUNCTION IF NOT EXISTS safe_value(a NUMBER, b NUMBER) RETURN NUMBER AS "
+      "BEGIN RETURN b; END;\n/\nSELECT safe_value(1,2) FROM dual;", current);
+  CHECK(!wrongSignature.ok());
+}
+void oracleRoutineCompilation() {
+  constexpr auto ora = Dialect::Oracle;
+  LanguageOptions version;
+  version.oracleMajor = 19;
+  version.oracleReleaseUpdate = 28;
+  FormatOptions formatting;
+  formatting.language = version;
+  const auto statement = "alter function if exists reporting.f_score compile plsql_optimize_level=3 "
+      "plsql_code_type=interpreted reuse settings;";
+  const auto compiled = compile(ora, statement, version);
+  success(*compiled);
+  const auto &feature = *compiled->model.front().oracleRoutineAlter;
+  CHECK(feature.object == OracleRoutineObject::Function && feature.compile && feature.ifExists && feature.reuseSettings);
+  CHECK(feature.settings.size() == 2 && compiled->source.slice(feature.settings[0].valueOrigin) == "3");
+  CHECK(compiled->model.front().transactionEffect == TransactionEffect::ImplicitCommit);
+  CHECK(dumpAST(*compiled).find("\"oracleRoutineAlter\"") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"parameter\":\"PLSQL_CODE_TYPE\"") != std::string::npos);
+  const auto fmt = formatSql(ora, statement, {}, formatting);
+  CHECK(fmt.ok() && fmt.syntaxSupported && fmt.sql.find("COMPILE PLSQL_OPTIMIZE_LEVEL") != std::string::npos);
+  CHECK(formatSql(ora, fmt.sql, {}, formatting).sql == fmt.sql);
+  const auto emitted = generateSql(compiled->model, ora);
+  CHECK(emitted.ok() && emitted.sql.find("REUSE SETTINGS") != std::string::npos);
+  success(*compile(ora, emitted.sql, version));
+  ConversionOptions conversion;
+  conversion.language = version;
+  CHECK(convertSql(ora, ora, statement, conversion).ok());
+  CHECK(!convertSql(ora, Dialect::PostgreSQL, statement, conversion).ok());
+  auto old = version;
+  old.oracleReleaseUpdate = 27;
+  CHECK(has(*compile(ora, statement, old), DiagnosticCode::UnsupportedVersion));
+  conversion.targetLanguage = old;
+  CHECK(!convertSql(ora, ora, statement, conversion).ok());
+  auto compatibility = version;
+  compatibility.extension = SqlExtension::OceanBaseOracle;
+  CHECK(has(*compile(ora, statement, compatibility), DiagnosticCode::UnsupportedSyntax));
+  const auto package = compile(ora, "ALTER PACKAGE reporting.pkg COMPILE DEBUG BODY REUSE SETTINGS;", version);
+  success(*package);
+  CHECK(package->model.front().oracleRoutineAlter->part == OraclePackageCompilePart::Body);
+  CHECK(package->model.front().oracleRoutineAlter->debug);
+  success(*compile(ora, "ALTER PROCEDURE p_job NONEDITIONABLE;", version));
+  for (const auto *sql : {"ALTER FUNCTION fn COMPILE PLSQL_OPTIMIZE_LEVEL=4;",
+                          "ALTER FUNCTION fn COMPILE PLSQL_CODE_TYPE='NATIVE';",
+                          "ALTER FUNCTION fn COMPILE PLSQL_DEBUG=FALSE PLSQL_DEBUG=TRUE;"})
+    CHECK(has(*compile(ora, sql, version), DiagnosticCode::InvalidQueryShape));
+  CHECK(!compile(ora, "ALTER PACKAGE PK COMPILE BODY DEBUG;", version)->syntaxValid);
+
+  MemoryCatalog catalog;
+  catalog.routines.push_back({"database", "REPORTING", "F_SCORE", 1, 1});
+  catalog.routines.push_back({"database", "REPORTING", "F_OTHER", 1, 1});
+  catalog.tables.push_back({"database", "REPORTING", "AUDIT_LOG", {{"ID", ValueType::Decimal}}});
+  const NameResolutionContext names{"database", "REPORTING", ora};
+  ScriptContext context(ora, &catalog, names);
+  const auto observe = [&](std::string sql) {
+    const auto result = compile(ora, std::move(sql), version, &context, names);
+    success(*result);
+    CHECK(!context.observe(result->model, result->model.roots.front()));
+  };
+  observe("ALTER FUNCTION F_SCORE COMPILE PLSQL_OPTIMIZE_LEVEL=3 REUSE SETTINGS;");
+  CHECK(context.findRoutines(names, {"F_SCORE"}, false).size() == 1);
+  observe("ALTER FUNCTION F_SCORE COMPILE PLSQL_CCFLAGS='NEW_API:TRUE' REUSE SETTINGS;");
+  CHECK(context.findRoutines(names, {"F_SCORE"}, false).empty());
+  CHECK(!context.routineLookupComplete(names, {"F_SCORE"}, false));
+  CHECK(context.findRoutines(names, {"F_OTHER"}, false).size() == 1);
+  CHECK(context.findTable(names, {"AUDIT_LOG"}));
+  const auto definition = compileRoutine(ora, "CREATE OR REPLACE FUNCTION F_SCORE RETURN NUMBER AS BEGIN RETURN 0; END;", version);
+  CHECK(definition.ok() && !context.observe(definition));
+  const auto replacement = context.findRoutines(names, {"F_SCORE"}, false);
+  CHECK(replacement.size() == 1 && replacement.front().minArguments == 0);
+  CHECK(checkSqlScript(ora, "INSERT INTO AUDIT_LOG VALUES(1); ALTER FUNCTION IF EXISTS F_SCORE COMPILE; "
+      "SET TRANSACTION READ ONLY; SELECT ID FROM AUDIT_LOG;", version, &catalog, names).ok());
+}
+void oracleExistenceGuards() {
+  constexpr auto oracle = Dialect::Oracle;
+  LanguageOptions current;
+  current.oracleMajor = 19;
+  current.oracleReleaseUpdate = 28;
+  auto older = current;
+  older.oracleReleaseUpdate = 27;
+  FormatOptions formatting;
+  formatting.language = current;
+  for (const auto *sql : {
+         "create table if not exists sample_table (id NUMBER);",
+         "alter table if exists sample_table add (label VARCHAR2(20));",
+         "create view if not exists sample_view as select 1 id from dual;",
+         "create index if not exists sample_idx on sample_table (id);",
+         "create sequence if not exists sample_seq start with 10;",
+         "alter sequence if exists sample_seq increment by 10;",
+         "drop table if exists sample_table purge;",
+         "drop view if exists sample_view;",
+         "drop function if exists sample_fn;",
+         "drop procedure if exists sample_proc;"}) {
+    const auto compiled = compile(oracle, sql, current);
+    success(*compiled);
+    CHECK(compiled->model.front().ddl->ifNotExists || compiled->model.front().ddl->ifExists);
+    const auto prior = compile(oracle, sql, older);
+    CHECK(has(*prior, DiagnosticCode::UnsupportedVersion));
+    CHECK(prior->source.slice(prior->diagnostics.front().range) == "if");
+    const auto emitted = generateSql(compiled->model, oracle);
+    CHECK(emitted.ok());
+    success(*compile(oracle, emitted.sql, current));
+    const auto formatted = formatSql(oracle, sql, {}, formatting);
+    CHECK(formatted.ok() && formatted.syntaxSupported);
+    CHECK(formatSql(oracle, formatted.sql, {}, formatting).sql == formatted.sql);
+    success(*compile(oracle, formatted.sql, current));
+  }
+  auto compatibility = current;
+  compatibility.extension = SqlExtension::OceanBaseOracle;
+  CHECK(has(*compile(oracle, "CREATE TABLE IF NOT EXISTS small_t(id NUMBER)", compatibility),
+            DiagnosticCode::UnsupportedSyntax));
+  CHECK(!compile(oracle, "CREATE OR REPLACE VIEW IF NOT EXISTS v AS SELECT 1 id FROM dual", current)->ok());
+  ConversionOptions conversion;
+  conversion.language = current;
+  conversion.targetLanguage = older;
+  const auto rejected = convertSql(oracle, oracle, "CREATE TABLE IF NOT EXISTS sample_table (id NUMBER)", conversion);
+  CHECK(!rejected.ok() && rejected.diagnostics.front().code == DiagnosticCode::UnsupportedVersion);
+  conversion.targetLanguage = current;
+  CHECK(convertSql(oracle, oracle, "CREATE TABLE IF NOT EXISTS sample_table (id NUMBER)", conversion).ok());
+}
 void oracleFlashbackQueries() {
   constexpr auto dialect = Dialect::Oracle;
   MemoryCatalog catalog;
@@ -1748,6 +3007,79 @@ void mysqlJsonValue() {
   success(*compile(dialect, "SELECT JSON_VALUE('{}','$')", options));
   success(*compile(Dialect::MariaDB, "SELECT JSON_VALUE('{}',CONCAT('$','.id'))"));
   CHECK(!compile(Dialect::MariaDB, input)->syntaxValid);
+}
+
+void postgresJsonOperators() {
+  constexpr auto pg = Dialect::PostgreSQL;
+  const auto sql = "SELECT '{\"a\":1}'::json -> 'a', '{\"a\":1}'::jsonb#>'{a}', "
+                   "'{\"a\":1}'::jsonb ->> 'a', '{\"a\":1}'::jsonb #>> ARRAY['a'], "
+                   "'{\"a\":1}'::jsonb ? 'a', '{\"a\":1}'::jsonb ?| ARRAY['a','b'], "
+                   "'{\"a\":1}'::jsonb ?& ARRAY['a'], '[1]'::jsonb @> '[1]', '[1]'::jsonb <@ '[1,2]', "
+                   "'{}'::jsonb @? '$.a', '{}'::jsonb @@ '$.a == 1', '{}'::jsonb #- ARRAY['a'];";
+  const auto parsed = compile(pg, sql);
+  success(*parsed);
+  const auto type = [&](std::size_t index) -> const SqlType & {
+    return parsed->model.types.get(projection(*parsed, index).sqlType);
+  };
+  CHECK(postgresNativeType(type(0), "json"));
+  CHECK(postgresNativeType(type(1), "jsonb"));
+  CHECK(type(2).flavor == "TEXT" && type(3).nullability == Nullability::Nullable);
+  for (std::size_t i = 4; i < 11; ++i) CHECK(type(i).family == TypeFamily::Boolean);
+  CHECK(type(10).nullability == Nullability::Nullable);
+  CHECK(postgresNativeType(type(11), "jsonb"));
+  for (const auto &token : parsed->tokens) CHECK(token.kind != TokenKind::Parameter);
+
+  const auto formatted = formatSql(pg, sql, {});
+  CHECK(formatted.ok() && formatted.syntaxSupported);
+  CHECK(formatSql(pg, formatted.sql, {}).sql == formatted.sql);
+  success(*compile(pg, formatted.sql));
+  const auto sameDialect = convertSql(pg, pg, sql);
+  CHECK(sameDialect.ok());
+  success(*compile(pg, sameDialect.sql));
+  CHECK(!convertSql(pg, Dialect::MySQL, "SELECT payload -> 'id' FROM events").ok());
+  CHECK(!generateSql(parsed->model, Dialect::SQLite).ok());
+
+  const auto chain = compile(pg, "SELECT '{}'::jsonb || '{}'::jsonb -> 'a' ->> -1");
+  success(*chain);
+  const auto &root = projection(*chain);
+  const auto &expressions = chain->model.front().expressions;
+  CHECK(root.value == "->>" && expressions.at(root.operands.front()).value == "->");
+  CHECK(expressions.at(expressions.at(root.operands.front()).operands.front()).value == "CONCAT");
+  const auto rightNested = compile(pg, "SELECT '{}'::jsonb || ('{}'::jsonb -> 'a')");
+  success(*rightNested);
+  GenerationOptions compact;
+  compact.compactExpressions = true;
+  const auto generated = generateSql(rightNested->model, pg, compact);
+  CHECK(generated.ok());
+  const auto roundTrip = compile(pg, generated.sql);
+  success(*roundTrip);
+  CHECK(projection(*roundTrip).value == "CONCAT");
+
+  const auto overloaded = compile(pg,
+      "SELECT ARRAY[1] @> ARRAY[1], numrange(1,2) @> 1::numeric, to_tsvector('a') @@ to_tsquery('a')");
+  success(*overloaded);
+  CHECK(overloaded->model.types.get(projection(*overloaded).sqlType).family == TypeFamily::Boolean);
+  LanguageOptions old;
+  old.postgresMajor = 11;
+  success(*compile(pg, "SELECT to_tsvector('a') @@ to_tsquery('a')", old));
+  CHECK(has(*compile(pg, "SELECT '{}'::jsonb @? '$'", old), DiagnosticCode::UnsupportedVersion));
+  CHECK(has(*compile(pg, "SELECT '{}'::jsonb @@ '$.a == 1'", old), DiagnosticCode::UnsupportedVersion));
+  success(*compile(pg, "SELECT '{}'::jsonb -> 1::smallint, '{}'::jsonb ?| ARRAY['a'::varchar]"));
+  for (const auto *bad : {"SELECT '{}'::jsonb -> 1::bigint", "SELECT '{}'::json ? 'a'",
+                          "SELECT '{}'::jsonb ? 1", "SELECT '{}'::jsonb #- ARRAY[1]",
+                          "SELECT '{}'::jsonb @> '{}'::text", "SELECT '{}'::jsonb @? '$'::text"})
+    CHECK(has(*compile(pg, bad), DiagnosticCode::InvalidQueryShape));
+
+  const auto binds = compile(pg, "SELECT '{}'::jsonb -> $1, '{}'::jsonb ?| $2, '{}'::jsonb @? $3, '{}'::jsonb @> $4");
+  success(*binds);
+  const auto argument = [&](std::size_t index) -> const SqlType & {
+    const auto &parameter = binds->model.front().expressions.at(projection(*binds, index).operands.back());
+    CHECK(parameter.kind == ExprKind::Parameter);
+    return binds->model.types.get(parameter.sqlType);
+  };
+  CHECK(argument(0).flavor == "TEXT");
+  CHECK(argument(1).flavor == "TEXT" && argument(1).arrayDimensions == 1);
+  CHECK(postgresNativeType(argument(2), "jsonpath") && postgresNativeType(argument(3), "jsonb"));
 }
 
 void postgresJsonTableSources() {
@@ -3426,8 +4758,10 @@ void ddlBoundariesAndEffects() {
   CHECK(
       !compile(Dialect::MySQL, "CREATE INDEX IF NOT EXISTS ix ON t(id)")->ok());
   CHECK(!compile(Dialect::MySQL, "CREATE SEQUENCE seq")->ok());
-  CHECK(
-      !compile(Dialect::Oracle, "CREATE TABLE IF NOT EXISTS t(id int)")->ok());
+  LanguageOptions oracleBeforeGuards;
+  oracleBeforeGuards.oracleMajor = 19;
+  oracleBeforeGuards.oracleReleaseUpdate = 27;
+  CHECK(!compile(Dialect::Oracle, "CREATE TABLE IF NOT EXISTS t(id int)", oracleBeforeGuards)->ok());
   CHECK(!compile(
              Dialect::Oracle,
              "ALTER TABLE t ADD id int REFERENCES other(id) ON UPDATE CASCADE")
@@ -3909,6 +5243,76 @@ void namedWindowsAndSemanticRules() {
   success(*compile(Dialect::SQLite,"SELECT MAX(a,b),MIN(a,b) FROM t"));
   MemoryCatalog catalog;TableDefinition table;table.name="t";table.columns={{"x",ValueType::Integer}};catalog.tables.push_back(table);
   CHECK(!compile(Dialect::PostgreSQL,"SELECT x FROM t WINDOW unused AS(ORDER BY absent)",{},&catalog)->ok());
+}
+void sqlServerNamedWindows() {
+  constexpr auto server = Dialect::SQLServer;
+  LanguageOptions current;
+  current.sqlServerMajor = 16;
+  current.sqlServerCompatibilityLevel = 160;
+  auto older = current;
+  older.sqlServerCompatibilityLevel = 150;
+  const auto sql = "SELECT SUM(v) OVER child AS total FROM t "
+      "WINDOW child AS (base PARTITION BY bucket), base AS (ORDER BY id ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) "
+      "ORDER BY id";
+  const auto parsed = compile(server, sql, current);
+  success(*parsed);
+  const auto &q = parsed->model.front();
+  const auto &window = projection(*parsed);
+  CHECK(q.namedWindows.size() == 2);
+  CHECK(window.window && window.window->partitions == 1 && window.window->ordering.size() == 1 &&
+        window.window->frameUnit == "ROWS" && window.window->start == WindowBound::Preceding &&
+        window.window->end == WindowBound::CurrentRow && window.operands.size() == 4);
+  CHECK(q.expressions.at(window.operands[1]).name.front() == "bucket");
+  CHECK(q.expressions.at(window.operands[2]).name.front() == "id");
+  CHECK(q.expressions.at(window.operands[3]).value == "2");
+  CHECK(has(*compile(server, sql, older), DiagnosticCode::UnsupportedVersion));
+  auto previousServer = current;
+  previousServer.sqlServerMajor = 15;
+  CHECK(has(*compile(server, sql, previousServer), DiagnosticCode::UnsupportedVersion));
+  CHECK(has(*compile(server, "SELECT 1 WINDOW w AS ()", older), DiagnosticCode::UnsupportedVersion));
+  const auto generated = generateSql(parsed->model, server);
+  CHECK(generated.ok() && generated.sql.find("WINDOW") == std::string::npos);
+  const auto inlined = compile(server, generated.sql, older);
+  success(*inlined);
+  CHECK(projection(*inlined).window->partitions == 1);
+  FormatOptions formatting;
+  formatting.language = current;
+  const auto formatted = formatSql(server, sql, {}, formatting);
+  CHECK(formatted.ok() && formatted.syntaxSupported && formatted.sql.find("WINDOW") != std::string::npos);
+  success(*compile(server, formatted.sql, current));
+  ConversionOptions conversion;
+  conversion.language = current;
+  conversion.targetLanguage = previousServer;
+  const auto converted = convertSql(server, server, sql, conversion);
+  CHECK(converted.ok() && converted.sql.find("WINDOW") == std::string::npos);
+  CHECK(std::count_if(converted.changes.begin(), converted.changes.end(), [](const auto &change) {
+          return change.kind == ConversionChangeKind::WindowDeclaration;
+        }) == 2);
+  success(*compile(server, converted.sql, previousServer));
+  auto caseSensitive = current;
+  caseSensitive.sqlServerCaseSensitiveIdentifiers = true;
+  success(*compile(server, "SELECT SUM(v) OVER A FROM t WINDOW A AS (), a AS ()", caseSensitive));
+  CHECK(!compile(server, "SELECT SUM(v) OVER A FROM t WINDOW a AS ()", caseSensitive)->ok());
+  success(*compile(server, "SELECT SUM(v) OVER A FROM t WINDOW a AS ()", current));
+  for (const auto *valid : {
+         "SELECT SUM(v) OVER (Base) FROM t WINDOW base AS (ORDER BY id ROWS UNBOUNDED PRECEDING)",
+         "SELECT SUM(v) OVER (base ORDER BY id) FROM t WINDOW base AS (PARTITION BY bucket)",
+         "SELECT id FROM t WINDOW win AS (ORDER BY id) ORDER BY SUM(v) OVER win",
+         "SELECT FIRST_VALUE(v) IGNORE NULLS OVER [Working] FROM t WINDOW [working] AS (ORDER BY id)"}) {
+    success(*compile(server, valid, current));
+  }
+  for (const auto *invalid : {
+         "SELECT SUM(v) OVER a FROM t WINDOW a AS (b), b AS (a)",
+         "SELECT SUM(v) OVER a FROM t WINDOW a AS (b)",
+         "SELECT SUM(v) OVER a FROM t WINDOW a AS (), A AS ()",
+         "SELECT SUM(v) OVER (a PARTITION BY x) FROM t WINDOW a AS (PARTITION BY y)",
+         "SELECT SUM(v) OVER (a ORDER BY x) FROM t WINDOW a AS (ORDER BY y)",
+         "SELECT SUM(v) OVER (a ROWS 1 PRECEDING) FROM t WINDOW a AS (ORDER BY y ROWS CURRENT ROW)",
+         "SELECT SUM(v) OVER a FROM t WINDOW a AS (ROWS CURRENT ROW)",
+         "SELECT (SELECT SUM(v) OVER a FROM inner_t) FROM t WINDOW a AS (ORDER BY id)"}) {
+    CHECK(has(*compile(server, invalid, current), DiagnosticCode::InvalidQueryShape) ||
+          !compile(server, invalid, current)->syntaxValid);
+  }
 }
 void windowsAndDialectDiagnostics() {
   for(auto d:{Dialect::MySQL,Dialect::PostgreSQL,Dialect::Oracle,Dialect::SQLServer,Dialect::SQLite,Dialect::MariaDB,Dialect::OceanBase}){
@@ -4423,6 +5827,309 @@ void groupingSetsAndBoundedExpansion() {
   small.limits.groupingSets=256;small.limits.groupingReferences=3;
   CHECK(has(*compile(Dialect::PostgreSQL,"SELECT COUNT(*) FROM t GROUP BY CUBE(a,b,c);",small),DiagnosticCode::ResourceLimit));
   CHECK(has(*compile(Dialect::PostgreSQL,"SELECT COUNT(*) FROM t GROUP BY CUBE(a,b,c,d,e,f,g,h,i);"),DiagnosticCode::ResourceLimit));
+}
+void postgresCopyJson() {
+  constexpr auto pg = Dialect::PostgreSQL;
+  LanguageOptions current;
+  current.postgresMajor = 19;
+  auto older = current;
+  older.postgresMajor = 18;
+  const std::string source = "copy (select 1 as id, 'json' as force_array) to stdout "
+                             "with (format json, force_array, encoding 'UTF8', header false);";
+  const auto parsed = compile(pg, source, current);
+  success(*parsed);
+  const auto &copy = *parsed->model.front().copy;
+  CHECK(copy.format == CopyFormat::Json && copy.forceArray == true && copy.direction == CopyDirection::To);
+  CHECK(parsed->model.front().source && copy.header == CopyHeader::Disabled && copy.encoding == "UTF8");
+  CHECK(parsed->source.slice(copy.formatOrigin) == "json");
+  CHECK(parsed->source.slice(copy.forceArrayOrigin) == "force_array");
+  CHECK(dumpModel(*parsed).find("\"forceArray\":true") != std::string::npos);
+  const auto generated = generateSql(parsed->model, pg);
+  CHECK(generated.ok() && generated.sql.find("FORCE_ARRAY TRUE") != std::string::npos);
+  success(*compile(pg, generated.sql, current));
+  FormatOptions format;
+  format.language = current;
+  const auto formatted = formatSql(pg, source, {}, format);
+  CHECK(formatted.ok() && formatted.syntaxSupported && formatted.sql.find("FORMAT JSON, FORCE_ARRAY") != std::string::npos);
+  CHECK(formatted.sql.find("'json' AS force_array") != std::string::npos);
+  CHECK(formatSql(pg, formatted.sql, {}, format).sql == formatted.sql);
+  success(*compile(pg, formatted.sql, current));
+  CHECK(convertSql(pg, pg, source).ok());
+  CHECK(!convertSql(pg, Dialect::SQLServer, source).ok());
+  CHECK(!generateSql(parsed->model, Dialect::SQLServer).ok());
+  const auto unavailable = compile(pg, source, older);
+  CHECK(has(*unavailable, DiagnosticCode::UnsupportedVersion));
+  CHECK(unavailable->source.slice(unavailable->diagnostics.front().range) == "json");
+  auto yugabyte = current;
+  yugabyte.extension = SqlExtension::YugabyteDb;
+  CHECK(has(*compile(pg, source, yugabyte), DiagnosticCode::UnsupportedSyntax));
+  ConversionOptions downgrade;
+  downgrade.language = current;
+  downgrade.targetLanguage = older;
+  const auto rejected = convertSql(pg, pg, source, downgrade);
+  CHECK(!rejected.ok() && rejected.sql.empty() && rejected.diagnostics.front().code == DiagnosticCode::UnsupportedVersion);
+  CHECK(source.substr(rejected.diagnostics.front().range.begin, 4) == "json");
+
+  const std::string noop = "COPY (SELECT 1 AS id) TO STDOUT WITH (FORMAT CSV, FORCE_ARRAY FALSE);";
+  const auto preserved = convertSql(pg, pg, noop);
+  CHECK(preserved.ok() && preserved.sql.find("FORCE_ARRAY FALSE") != std::string::npos);
+  const auto compatible = convertSql(pg, pg, noop, downgrade);
+  CHECK(compatible.ok() && compatible.sql.find("FORCE_ARRAY") == std::string::npos && compatible.changes.size() == 1);
+  CHECK(compatible.changes.front().kind == ConversionChangeKind::CopyOption);
+  success(*compile(pg, compatible.sql, older));
+  CHECK(has(*compile(pg, noop, older), DiagnosticCode::UnsupportedVersion));
+  success(*compile(pg, "COPY t (id, label) TO STDOUT WITH (FORCE_ARRAY ON, FORMAT 'json');", current));
+  success(*compile(pg, "COPY t FROM STDIN WITH (FORMAT CSV, FORCE_ARRAY FALSE);", current));
+  success(*compile(pg, "COPY (SELECT 1 AS id) TO STDOUT WITH (FORMAT CSV, FORCE_QUOTE (id));", current));
+  for (const auto *invalid : {
+         "COPY t FROM STDIN WITH (FORMAT JSON);",
+         "COPY t TO STDOUT WITH (FORMAT CSV, FORCE_ARRAY);",
+         "COPY t TO STDOUT WITH (FORMAT JSON, HEADER TRUE);",
+         "COPY t TO STDOUT WITH (FORMAT JSON, FREEZE);",
+         "COPY t TO STDOUT WITH (FORMAT JSON, DELIMITER ',');",
+         "COPY t TO STDOUT WITH (FORMAT JSON, FORCE_ARRAY, FORCE_ARRAY FALSE);"})
+    CHECK(has(*compile(pg, invalid, current), DiagnosticCode::InvalidQueryShape));
+}
+void postgresConflictSelect() {
+  constexpr auto pg = Dialect::PostgreSQL;
+  LanguageOptions language;
+  language.postgresMajor = 19;
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"app", "public", "events", {{"id", ValueType::Integer}, {"label", ValueType::String}}});
+  const NameResolutionContext names{"app", "public", pg};
+  const std::string head = "INSERT INTO events AS e(id,label) VALUES (1,'candidate') ";
+  const auto source = head + "ON CONFLICT(id) DO SELECT FOR NO KEY UPDATE "
+      "WHERE e.label <> excluded.label RETURNING WITH (OLD AS before,NEW AS after) before.label,after.label;";
+  const auto parsed = compile(pg, source, language, &catalog, names);
+  success(*parsed);
+  const auto &q = parsed->model.front();
+  const auto &arm = q.conflicts.front();
+  CHECK(arm.action == ConflictClause::Action::Select && arm.selectLock == RowLockStrength::NoKeyUpdate);
+  CHECK(arm.incomingTable && arm.where && arm.assignments.empty() && q.returning.size() == 2);
+  const auto &predicate = q.expressions.at(arm.where);
+  const auto excluded = q.expressions.at(predicate.operands.at(1)).binding;
+  CHECK(excluded && excluded->table == *arm.incomingTable);
+  CHECK(dumpModel(*parsed).find("\"selectLock\":\"NO KEY UPDATE\"") != std::string::npos);
+  const auto generated = generateSql(parsed->model, pg);
+  CHECK(generated.ok() && generated.sql.find("DO SELECT FOR NO KEY UPDATE") != std::string::npos);
+  success(*compile(pg, generated.sql, language, &catalog, names));
+  const auto formatted = formatSql(pg, source, {});
+  CHECK(formatted.ok() && formatted.syntaxSupported);
+  CHECK(formatted.sql.find("DO SELECT FOR NO KEY UPDATE") != std::string::npos);
+  CHECK(formatSql(pg, formatted.sql, {}).sql == formatted.sql);
+  success(*compile(pg, formatted.sql, language, &catalog, names));
+  CHECK(convertSql(pg, pg, source).ok());
+  CHECK(!convertSql(pg, Dialect::SQLite, source).ok());
+  CHECK(!generateSql(parsed->model, Dialect::SQLite).ok());
+  auto old = language;
+  old.postgresMajor = 18;
+  const auto unsupported = compile(pg, source, old, &catalog, names);
+  CHECK(has(*unsupported, DiagnosticCode::UnsupportedVersion));
+  CHECK(unsupported->source.slice(unsupported->diagnostics.front().range) == "SELECT");
+  ConversionOptions downgrade;
+  downgrade.targetLanguage = old;
+  CHECK(!convertSql(pg, pg, source, downgrade).ok());
+
+  for (const auto *lock : {"", " FOR UPDATE", " FOR SHARE", " FOR KEY SHARE"}) {
+    success(*compile(pg, head + "ON CONFLICT ON CONSTRAINT events_pkey DO SELECT" + lock +
+                     " RETURNING id;", language, &catalog, names));
+  }
+  for (const auto *invalid : {"ON CONFLICT DO SELECT RETURNING id;", "ON CONFLICT(id) DO SELECT;",
+                             "ON CONFLICT(id) DO SELECT WHERE 1 RETURNING id;"})
+    CHECK(has(*compile(pg, head + invalid, language, &catalog, names), DiagnosticCode::InvalidQueryShape));
+  CHECK(!compile(pg, head + "ON CONFLICT(id) DO SELECT FOR UPDATE NOWAIT RETURNING id;", language)->ok());
+  CHECK(has(*compile(pg, head + "ON CONFLICT(id) DO SELECT RETURNING excluded.id;", language, &catalog, names),
+            DiagnosticCode::UnknownColumn));
+}
+void dialectWindowModifiers() {
+  struct Example {
+    Dialect dialect;
+    const char *expression;
+    WindowNullTreatment mode;
+    std::optional<WindowValuePosition> position;
+  };
+  using Mode = WindowNullTreatment;
+  using Position = WindowValuePosition;
+  const Example examples[] = {
+    {Dialect::Oracle, "FIRST_VALUE(v IGNORE NULLS) OVER (ORDER BY id)", Mode::Ignore, {}},
+    {Dialect::Oracle, "LAST_VALUE(v RESPECT NULLS) OVER (ORDER BY id)", Mode::Respect, {}},
+    {Dialect::Oracle, "FIRST_VALUE(COALESCE(v,0) IGNORE NULLS) OVER (ORDER BY id)", Mode::Ignore, {}},
+    {Dialect::Oracle, "LAG(v) IGNORE NULLS OVER (ORDER BY id)", Mode::Ignore, {}},
+    {Dialect::Oracle, "LEAD(v,0,-5) RESPECT NULLS OVER (ORDER BY id)", Mode::Respect, {}},
+    {Dialect::Oracle, "NTH_VALUE(v,2) FROM LAST IGNORE NULLS OVER (ORDER BY id)", Mode::Ignore, Position::Last},
+    {Dialect::Oracle, "NTH_VALUE(v,2) FROM FIRST RESPECT NULLS OVER (ORDER BY id)", Mode::Respect, Position::First},
+    {Dialect::MySQL, "NTH_VALUE(v,2) FROM FIRST RESPECT NULLS OVER (ORDER BY id)", Mode::Respect, Position::First},
+    {Dialect::MySQL, "LAG(v,0) RESPECT NULLS OVER (ORDER BY id)", Mode::Respect, {}},
+    {Dialect::SQLServer, "FIRST_VALUE(v) IGNORE NULLS OVER (ORDER BY id)", Mode::Ignore, {}},
+    {Dialect::SQLServer, "LAST_VALUE(v) RESPECT NULLS OVER (ORDER BY id)", Mode::Respect, {}},
+    {Dialect::SQLServer, "LEAD(v,2) IGNORE NULLS OVER (ORDER BY id)", Mode::Ignore, {}},
+  };
+  for (const auto &example : examples) {
+    const auto dialect = example.dialect;
+    const auto sql = std::string("SELECT ") + example.expression + " FROM window_data";
+    LanguageOptions language;
+    language.sqlServerMajor = 16;
+    const auto assertMode = [&](const Compilation &parsed) {
+      success(parsed);
+      const auto &window = projection(parsed);
+      CHECK(window.windowNullTreatment && window.windowNullTreatment->mode == example.mode);
+      CHECK(bool(window.windowValuePosition) == bool(example.position));
+      if (example.position) CHECK(window.windowValuePosition->direction == *example.position);
+      CHECK(!parsed.model.front().expressions.at(window.operands.front()).windowNullTreatment);
+    };
+    const auto parsed = compile(dialect, sql, language);
+    assertMode(*parsed);
+    const auto native = generateSql(parsed->model, dialect);
+    CHECK(native.ok());
+    assertMode(*compile(dialect, native.sql, language));
+    FormatOptions formatting;
+    formatting.language = language;
+    const auto format = formatSql(dialect, sql, {}, formatting);
+    CHECK(format.ok() && format.syntaxSupported);
+    CHECK(formatSql(dialect, format.sql, {}, formatting).sql == format.sql);
+    assertMode(*compile(dialect, format.sql, language));
+    ConversionOptions conversion;
+    conversion.language = language;
+    const auto same = convertSql(dialect, dialect, sql, conversion);
+    CHECK(same.ok());
+    assertMode(*compile(dialect, same.sql, language));
+    if (dialect == Dialect::SQLServer) {
+      language.sqlServerMajor = 15;
+      CHECK(has(*compile(dialect, sql, language), DiagnosticCode::UnsupportedVersion));
+    }
+  }
+  for (const auto *bad : {
+         "SELECT LEAD(v,0) IGNORE NULLS OVER (ORDER BY id) FROM t",
+         "SELECT LEAD(v,-1) RESPECT NULLS OVER (ORDER BY id) FROM t"})
+    CHECK(has(*compile(Dialect::Oracle, bad), DiagnosticCode::InvalidQueryShape));
+  CHECK(has(*compile(Dialect::MySQL, "SELECT LAG(v) IGNORE NULLS OVER (ORDER BY id) FROM t"), DiagnosticCode::UnsupportedSyntax));
+  CHECK(has(*compile(Dialect::MySQL, "SELECT NTH_VALUE(v,2) FROM LAST OVER (ORDER BY id) FROM t"), DiagnosticCode::UnsupportedSyntax));
+  CHECK(has(*compile(Dialect::SQLServer, "SELECT FIRST_VALUE(v) IGNORE NULLS OVER () FROM t"), DiagnosticCode::InvalidQueryShape));
+  CHECK(!compile(Dialect::Oracle, "SELECT FIRST_VALUE(v IGNORE NULLS) RESPECT NULLS OVER () FROM t")->ok());
+  CHECK(!compile(Dialect::Oracle, "SELECT FIRST_VALUE(v IGNORE NULLS) FROM t")->ok());
+  CHECK(!compile(Dialect::Oracle, "SELECT NTH_VALUE(v,2) IGNORE NULLS FROM LAST OVER () FROM t")->ok());
+  LanguageOptions oceanbase;
+  oceanbase.extension = SqlExtension::OceanBaseOracle;
+  CHECK(has(*compile(Dialect::Oracle, "SELECT LAG(v) IGNORE NULLS OVER (ORDER BY id) FROM t", oceanbase),
+            DiagnosticCode::UnsupportedSyntax));
+}
+void postgresWindowNullTreatments() {
+  constexpr auto postgres = Dialect::PostgreSQL;
+  LanguageOptions current;
+  current.postgresMajor = 19;
+  auto older = current;
+  older.postgresMajor = 18;
+  FormatOptions formatting;
+  formatting.language = current;
+  for (const auto *call : {
+         "lead(v) ignore nulls over w",
+         "lag(v, 1, -1) ignore nulls over (w rows unbounded preceding)",
+         "first_value(v) ignore nulls over (w rows unbounded preceding exclude current row)",
+         "last_value(v) respect nulls over w",
+         "nth_value(v, 2) ignore nulls over w",
+         "pg_catalog.\"lead\"(v) ignore nulls over w"}) {
+    const auto sql = std::string("select ") + call +
+        " from (values (1, 10), (2, null), (3, 30)) t(id,v) window w as (order by id)";
+    const auto compiled = compile(postgres, sql, current);
+    success(*compiled);
+    const auto &window = projection(*compiled);
+    CHECK(window.kind == ExprKind::Window && window.windowNullTreatment);
+    CHECK(window.windowNullTreatment->mode == (sql.find("respect") == std::string::npos ?
+          WindowNullTreatment::Ignore : WindowNullTreatment::Respect));
+    CHECK(dumpAST(*compiled).find("\"windowNullTreatment\"") != std::string::npos);
+    CHECK(dumpModel(*compiled).find("\"windowNullTreatment\"") != std::string::npos);
+    const auto prior = compile(postgres, sql, older);
+    CHECK(has(*prior, DiagnosticCode::UnsupportedVersion));
+    const auto marker = prior->source.slice(prior->diagnostics.front().range);
+    CHECK(marker == "ignore" || marker == "respect");
+    const auto generated = generateSql(compiled->model, postgres);
+    CHECK(generated.ok());
+    const auto regenerated = compile(postgres, generated.sql, current);
+    success(*regenerated);
+    CHECK(projection(*regenerated).windowNullTreatment->mode == window.windowNullTreatment->mode);
+    const auto formatted = formatSql(postgres, sql, {}, formatting);
+    CHECK(formatted.ok() && formatted.syntaxSupported);
+    CHECK(formatSql(postgres, formatted.sql, {}, formatting).sql == formatted.sql);
+    const auto formattedParsed = compile(postgres, formatted.sql, current);
+    success(*formattedParsed);
+    CHECK(projection(*formattedParsed).windowNullTreatment->mode == window.windowNullTreatment->mode);
+    ConversionOptions conversion;
+    conversion.language = current;
+    CHECK(convertSql(postgres, postgres, sql, conversion).ok());
+    conversion.targetLanguage = older;
+    const auto downgraded = convertSql(postgres, postgres, sql, conversion);
+    if (window.windowNullTreatment->mode == WindowNullTreatment::Respect) {
+      CHECK(downgraded.ok() && downgraded.sql.find("RESPECT NULLS") == std::string::npos);
+      CHECK(std::any_of(downgraded.changes.begin(), downgraded.changes.end(), [](const auto &change) {
+        return change.kind == ConversionChangeKind::WindowNullTreatment;
+      }));
+      success(*compile(postgres, downgraded.sql, older));
+    } else {
+      CHECK(!downgraded.ok() && downgraded.sql.empty() &&
+            downgraded.diagnostics.front().code == DiagnosticCode::UnsupportedVersion);
+      CHECK(!generateSql(compiled->model, Dialect::MySQL).ok());
+      CHECK(!convertSql(postgres, Dialect::MySQL, sql, conversion).ok());
+    }
+  }
+  CHECK(has(*compile(postgres, "select sum(1) ignore nulls over ()", current), DiagnosticCode::InvalidQueryShape));
+  CHECK(has(*compile(postgres, "select row_number() respect nulls over ()", current), DiagnosticCode::InvalidQueryShape));
+  CHECK(!compile(postgres, "select lead(1) ignore nulls", current)->ok());
+  CHECK(!compile(postgres, "select nth_value(1,2) from first ignore nulls over ()", current)->ok());
+  success(*compile(postgres, "select abs(1) respect", current));
+  auto compatibility = current;
+  compatibility.extension = SqlExtension::YugabyteDb;
+  CHECK(has(*compile(postgres, "select lead(1) ignore nulls over ()", compatibility), DiagnosticCode::UnsupportedSyntax));
+}
+void postgresGroupingQuantifier() {
+  constexpr auto pg = Dialect::PostgreSQL;
+  const std::string input = "SELECT a AS category, b, COUNT(*) FROM (VALUES (1,2),(1,3)) t(a,b) "
+      "GROUP BY DISTINCT GROUPING SETS ((category,b),(b,t.a),(1,b),(a,a),(),());";
+  const auto compiled = compile(pg, input);
+  success(*compiled);
+  const auto &q = compiled->model.front();
+  CHECK(q.groupQuantifier && q.groupQuantifier->value == GroupingQuantifier::Distinct);
+  CHECK(q.groupingSetMultiplicityResolved && q.groupingSets.size() == 3);
+  CHECK(dumpAST(*compiled).find("\"groupQuantifier\":\"distinct\"") != std::string::npos);
+  CHECK(q.groupingSets[0].size() == 2 && q.groupingSets[1].size() == 1 && q.groupingSets[2].empty());
+  const auto generated = generateSql(compiled->model, pg);
+  CHECK(generated.ok() && generated.sql.find("GROUP BY DISTINCT GROUPING SETS") != std::string::npos);
+  success(*compile(pg, generated.sql));
+  const auto formatted = formatSql(pg, input, {});
+  CHECK(formatted.ok() && formatted.syntaxSupported);
+  CHECK(formatSql(pg, formatted.sql, {}).sql == formatted.sql);
+  success(*compile(pg, formatted.sql));
+
+  LanguageOptions older;
+  older.postgresMajor = 13;
+  const auto rejected = compile(pg, input, older);
+  CHECK(has(*rejected, DiagnosticCode::UnsupportedVersion));
+  CHECK(rejected->source.slice(rejected->diagnostics.front().range) == "DISTINCT");
+  ConversionOptions downgrade;
+  downgrade.targetLanguage = older;
+  const auto converted = convertSql(pg, pg, input, downgrade);
+  CHECK(converted.ok());
+  CHECK(converted.sql.find("GROUP BY DISTINCT") == std::string::npos);
+  CHECK(std::any_of(converted.changes.begin(), converted.changes.end(), [](const auto &change) {
+    return change.kind == ConversionChangeKind::GroupingQuantifier;
+  }));
+  success(*compile(pg, converted.sql, older));
+  const auto sqlServer = convertSql(pg, Dialect::SQLServer,
+      "SELECT a,b FROM (VALUES (1,2),(1,3)) t(a,b) GROUP BY DISTINCT GROUPING SETS ((a,b),(b,a),(a),(),());");
+  CHECK(sqlServer.ok());
+  const auto target = compile(Dialect::SQLServer, sqlServer.sql);
+  success(*target);
+  CHECK(target->model.front().groupingSets.size() == 3);
+
+  auto unresolved = compile(pg, "SELECT a+1 FROM t GROUP BY DISTINCT GROUPING SETS ((a+1),(a+1));");
+  success(*unresolved);
+  CHECK(!unresolved->model.front().groupingSetMultiplicityResolved);
+  CHECK(generateSql(unresolved->model, pg).ok());
+  CHECK(!convertSql(pg, pg, "SELECT a+1 FROM t GROUP BY DISTINCT GROUPING SETS ((a+1),(a+1));", downgrade).ok());
+  auto all = compile(pg, "SELECT a FROM (VALUES (1)) t(a) GROUP BY ALL GROUPING SETS ((a),(a));");
+  success(*all);
+  CHECK(all->model.front().groupingSetMultiplicityResolved && all->model.front().groupingSets.size() == 2);
+  CHECK(all->model.front().groupQuantifier->value == GroupingQuantifier::All);
+  CHECK(!compile(pg, "SELECT a FROM (VALUES (1)) t(a) GROUP BY ALL;")->ok());
 }
 void operatorCatalogAndRoutineFacts() {
   using RK=RoutineKind;using FV=FunctionVolatility;
@@ -5127,6 +6834,599 @@ void duckDbWildcardModifiers() {
   CHECK(formatSql(dialect, formatted.sql, {}, formatting).sql == formatted.sql);
   CHECK((names(formatted.sql) == std::vector<std::string>{"A", "Area"}));
 }
+void postgresVirtualGeneratedColumns() {
+  constexpr auto pg = Dialect::PostgreSQL;
+  LanguageOptions modern, legacy, old;
+  modern.postgresMajor = 18;
+  legacy.postgresMajor = 17;
+  old.postgresMajor = 11;
+  const std::string sql =
+      "create table readings (reading int not null, "
+      "display_value int generated always as (reading + 1), "
+      "stored_value int generated always as (reading * 2) stored, "
+      "owner oid generated always as (readings.tableoid) virtual, "
+      "check (display_value > 0)); "
+      "select * from readings;";
+  const auto result = compile(pg, sql, modern);
+  success(*result);
+  const auto &definitions = result->model.front().ddl->definitions;
+  CHECK(definitions[1].generated && !definitions[1].stored);
+  CHECK(definitions[2].generated && definitions[2].stored);
+  CHECK(definitions[3].generated && !definitions[3].stored);
+  const auto &selection = result->model.at(result->model.roots.back() - 1);
+  CHECK(selection.tables.front().definition->columns[1].postgresGenerated == PostgresGeneratedStorage::Virtual);
+  CHECK(selection.tables.front().definition->columns[2].postgresGenerated == PostgresGeneratedStorage::Stored);
+  const auto generated = generateSql(result->model, pg);
+  CHECK(generated.ok() && generated.sql.find(" VIRTUAL") != std::string::npos &&
+        generated.sql.find(" STORED") != std::string::npos);
+  success(*compile(pg, generated.sql, modern));
+  FormatOptions formatOptions;
+  formatOptions.language = modern;
+  const auto formatted = formatSql(pg, sql, {}, formatOptions);
+  CHECK(formatted.ok() && formatted.syntaxSupported && formatted.sql.find("VIRTUAL") != std::string::npos);
+  CHECK(formatSql(pg, formatted.sql, {}, formatOptions).sql == formatted.sql);
+  success(*compile(pg, formatted.sql, modern));
+  CHECK(has(*compile(pg, sql, legacy), DiagnosticCode::UnsupportedVersion));
+  const std::string stored = "CREATE TABLE readings(a int, b int GENERATED ALWAYS AS (a + 1) STORED);";
+  success(*compile(pg, stored, legacy));
+  CHECK(has(*compile(pg, stored, old), DiagnosticCode::UnsupportedVersion));
+  ConversionOptions convert;
+  convert.language = modern;
+  convert.targetLanguage = legacy;
+  const auto downgraded = convertSql(pg, pg, sql, convert);
+  CHECK(!downgraded.ok() && downgraded.sql.empty() &&
+        downgraded.diagnostics.front().code == DiagnosticCode::UnsupportedVersion);
+  CHECK(convertSql(pg, pg, stored, convert).ok());
+  CHECK(!convertSql(pg, Dialect::MySQL, sql, convert).ok());
+  for (const auto *invalid : {
+      "CREATE TABLE t(a int, b int GENERATED ALWAYS AS (b + 1) VIRTUAL);",
+      "CREATE TABLE t(a int, b int GENERATED ALWAYS AS (a + 1), c int GENERATED ALWAYS AS (b + 1) STORED);",
+      "CREATE TABLE t(a int, b int GENERATED ALWAYS AS ((SELECT a)) VIRTUAL);",
+      "CREATE TABLE t(a int, b double precision GENERATED ALWAYS AS (random()) VIRTUAL);",
+      "CREATE TABLE t(a int, b timestamp GENERATED ALWAYS AS (CURRENT_TIMESTAMP) STORED);",
+      "CREATE TABLE t(a int, b timestamp GENERATED ALWAYS AS (pg_catalog.clock_timestamp()) VIRTUAL);",
+      "CREATE TABLE t(a int, b tid GENERATED ALWAYS AS (ctid) VIRTUAL);",
+      "CREATE TABLE t(a int, b int GENERATED ALWAYS AS ($1) VIRTUAL);",
+      "CREATE TABLE t(a int, b int GENERATED ALWAYS AS (DEFAULT) VIRTUAL);",
+      "CREATE TABLE t(a int, b custom.d GENERATED ALWAYS AS (a + 1) VIRTUAL);",
+      "CREATE TABLE t(a int, b int GENERATED ALWAYS AS (custom.convert(a)) VIRTUAL);",
+      "CREATE TABLE t(a int, b int GENERATED ALWAYS AS (CAST(a AS custom.d)) VIRTUAL);",
+      "CREATE TABLE t(a int, b int GENERATED BY DEFAULT AS (a + 1));",
+      "CREATE TABLE t(a int, b int GENERATED ALWAYS AS (a + 1) DEFAULT 1);",
+      "CREATE TABLE t(a int, b int GENERATED ALWAYS AS (a + 1) PRIMARY KEY);",
+      "CREATE TABLE t(a int, b int GENERATED ALWAYS AS (a + 1), UNIQUE (b));",
+      "CREATE TABLE t(a int, b int GENERATED ALWAYS AS (a + 1) REFERENCES p(id));",
+      "CREATE TABLE t(a int, b int GENERATED ALWAYS AS (a + 1)); CREATE INDEX ix ON t(a) INCLUDE(b);",
+      "CREATE TABLE t(a int, b int GENERATED ALWAYS AS (a + 1)); CREATE INDEX ix ON t(a) WHERE b>0;",
+      "CREATE TABLE t(a int, b int GENERATED ALWAYS AS (a + 1)); ALTER TABLE t ADD COLUMN c int GENERATED ALWAYS AS (b + 1);"})
+    CHECK(!compile(pg, invalid, modern)->ok());
+  success(*compile(pg, "CREATE TABLE t(a int, b int GENERATED ALWAYS AS (custom.convert(a)) STORED);", modern));
+  success(*compile(pg, "CREATE TABLE t(a int, b int GENERATED ALWAYS AS (abs(a)) VIRTUAL NOT NULL);", modern));
+  success(*compile(pg, "CREATE TABLE t(a int, b int GENERATED ALWAYS AS (a + 1) STORED UNIQUE); "
+                      "CREATE INDEX ix ON t(b);", modern));
+}
+void postgresGeneratedWrites() {
+  constexpr auto pg = Dialect::PostgreSQL;
+  LanguageOptions version;
+  version.postgresMajor = 18;
+  const std::string ddl = "CREATE TABLE readings(a int PRIMARY KEY, "
+      "v int GENERATED ALWAYS AS (a + 1), s int GENERATED ALWAYS AS (a + 2) STORED); ";
+  for (const auto *source : {
+      "INSERT INTO readings VALUES (1);",
+      "INSERT INTO readings(a,v,s) VALUES (1,DEFAULT,DEFAULT),(2,DEFAULT,DEFAULT);",
+      "INSERT INTO readings(a) SELECT 3;",
+      "INSERT INTO readings DEFAULT VALUES;",
+      "UPDATE readings SET v=DEFAULT, s=DEFAULT;",
+      "UPDATE readings SET (a,v,s) = (1,DEFAULT,DEFAULT);",
+      "INSERT INTO readings(a) VALUES(1) ON CONFLICT(a) DO UPDATE SET s=DEFAULT;",
+      "MERGE INTO readings r USING (VALUES(1)) t(id) ON r.a=t.id "
+      "WHEN MATCHED THEN UPDATE SET v=DEFAULT "
+      "WHEN NOT MATCHED THEN INSERT (a,v) VALUES (t.id,DEFAULT);"})
+    success(*compile(pg, ddl + source, version));
+  for (const auto *source : {
+      "INSERT INTO readings VALUES (1, 9);",
+      "INSERT INTO readings(a,v) VALUES (1,DEFAULT),(2,NULL);",
+      "INSERT INTO readings OVERRIDING USER VALUE VALUES (1,2,DEFAULT);",
+      "INSERT INTO readings(v) SELECT 1;",
+      "INSERT INTO readings SELECT 1, 2;",
+      "UPDATE readings SET v=NULL;",
+      "UPDATE readings SET (a,s) = (1,9);",
+      "UPDATE readings SET (a,v) = (SELECT 1,9);",
+      "INSERT INTO readings(a) VALUES(1) ON CONFLICT(a) DO UPDATE SET s=99;",
+      "MERGE INTO readings r USING (VALUES(1)) t(id) ON r.a=t.id WHEN MATCHED THEN UPDATE SET v=9;",
+      "MERGE INTO readings r USING (VALUES(1)) t(id) ON r.a=t.id "
+      "WHEN NOT MATCHED THEN INSERT (a,v) VALUES (t.id,9);"})
+    CHECK(has(*compile(pg, ddl + source, version), DiagnosticCode::InvalidQueryShape));
+  MemoryCatalog catalog;
+  TableDefinition partial{"app", "public", "readings", {{"v", ValueType::Integer}}};
+  partial.complete = partial.arityKnown = false;
+  partial.columns.front().postgresGenerated = PostgresGeneratedStorage::Virtual;
+  catalog.tables.push_back(std::move(partial));
+  const NameResolutionContext context{"app", "public", pg};
+  CHECK(has(*compile(pg, "INSERT INTO readings(v) VALUES (1);", version, &catalog, context),
+            DiagnosticCode::InvalidQueryShape));
+  success(*compile(pg, "INSERT INTO readings VALUES (1);", version, &catalog, context));
+  success(*compile(pg, "UPDATE readings SET v=1;", version)); // No catalog proof.
+}
+void postgresAlterGenerationExpression() {
+  constexpr auto pg = Dialect::PostgreSQL;
+  LanguageOptions native;
+  native.postgresMajor = 18;
+  const std::string table =
+      "CREATE TABLE t(a int, s int GENERATED ALWAYS AS (a+1) STORED, v int GENERATED ALWAYS AS (a+2)); ";
+  const std::string set = "alter table t alter column s set expression as (a + 3);";
+  const std::string drop = "ALTER TABLE t ALTER COLUMN s DROP EXPRESSION IF EXISTS;";
+  const auto parsed = compile(pg, table + set + drop + "UPDATE t SET s = 99;", native);
+  success(*parsed);
+  const auto &action = parsed->model.at(parsed->model.roots[1] - 1).ddl->actions.front();
+  CHECK(action.kind == AlterKind::SetGenerationExpression && action.value);
+  const auto regenerated = generateSql(parsed->model, pg);
+  CHECK(regenerated.ok());
+  success(*compile(pg, regenerated.sql, native));
+  FormatOptions formatter;
+  formatter.language = native;
+  const auto formatted = formatSql(pg, set, {}, formatter);
+  CHECK(formatted.ok() && formatted.sql.find("SET EXPRESSION AS") != std::string::npos);
+  CHECK(formatSql(pg, "select expression from t;", {}, formatter).sql.find("expression") != std::string::npos);
+  for (const auto *valid : {
+      "ALTER TABLE t ALTER COLUMN a DROP EXPRESSION IF EXISTS;",
+      "ALTER TABLE t ALTER COLUMN v SET EXPRESSION AS (a + 4);",
+      "ALTER TABLE t ADD COLUMN b int, ALTER COLUMN s SET EXPRESSION AS (b + 3);",
+      "ALTER TABLE t ALTER COLUMN s DROP EXPRESSION, ALTER COLUMN v SET EXPRESSION AS (s + 5);",
+      "ALTER TABLE t ADD COLUMN z int GENERATED ALWAYS AS (a + 1) STORED, ADD COLUMN later int;"})
+    success(*compile(pg, table + valid, native));
+  for (const auto *invalid : {
+      "ALTER TABLE t ALTER COLUMN a SET EXPRESSION AS (42);",
+      "ALTER TABLE t ALTER COLUMN s SET EXPRESSION AS (s + 1);",
+      "ALTER TABLE t ALTER COLUMN s SET EXPRESSION AS (v + 1);",
+      "ALTER TABLE t ALTER COLUMN v SET EXPRESSION AS (custom.convert(a));",
+      "ALTER TABLE t ALTER COLUMN s SET EXPRESSION AS (random());",
+      "ALTER TABLE t ALTER COLUMN s SET EXPRESSION AS ((SELECT 1));",
+      "ALTER TABLE t ALTER COLUMN s SET EXPRESSION AS (SUM(a));",
+      "ALTER TABLE t ALTER COLUMN a DROP EXPRESSION;",
+      "ALTER TABLE t ALTER COLUMN s SET DEFAULT 1;",
+      "ALTER TABLE t ALTER COLUMN v DROP DEFAULT;",
+      "ALTER TABLE t ALTER COLUMN v DROP EXPRESSION IF EXISTS;"})
+    CHECK(has(*compile(pg, table + invalid, native), DiagnosticCode::InvalidQueryShape));
+  CHECK(has(*compile(pg, table + "ALTER TABLE t ALTER COLUMN missing DROP EXPRESSION IF EXISTS;", native),
+            DiagnosticCode::UnknownColumn));
+  CHECK(has(*compile(pg, table + "ALTER TABLE t ALTER COLUMN s SET EXPRESSION AS (missing + 1);", native),
+            DiagnosticCode::UnknownColumn));
+  CHECK(has(*compile(pg, table + "ALTER TABLE t ADD COLUMN z int GENERATED ALWAYS AS (later+1) STORED, ADD COLUMN later int;", native),
+            DiagnosticCode::UnknownColumn));
+  success(*compile(pg, set, native)); // Offline conversion allows unknown table shape.
+  LanguageOptions older = native;
+  older.postgresMajor = 16;
+  CHECK(has(*compile(pg, set, older), DiagnosticCode::UnsupportedVersion));
+  older.postgresMajor = 12;
+  CHECK(has(*compile(pg, drop, older), DiagnosticCode::UnsupportedVersion));
+  ConversionOptions convert;
+  convert.language = native;
+  convert.targetLanguage = older;
+  CHECK(!convertSql(pg, pg, drop, convert).ok());
+  CHECK(!convertSql(pg, Dialect::MySQL, set, convert).ok());
+  convert.targetLanguage->postgresMajor = 17;
+  CHECK(convertSql(pg, pg, set, convert).ok());
+}
+void oracleDirectDelete() {
+  constexpr auto ora = Dialect::Oracle;
+  LanguageOptions modern;
+  modern.oracleMajor = 23;
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"app", "APP", "ITEMS", {{"ID", ValueType::Integer}, {"STATUS", ValueType::Integer}}});
+  catalog.tables.push_back({"app", "APP", "RETIREMENTS", {{"ITEM_ID", ValueType::Integer}}});
+  const NameResolutionContext names{"app", "APP", ora};
+  const auto lower = [&](std::string sql, LanguageOptions language) {
+    return compile(ora, std::move(sql), language, &catalog, names);
+  };
+  for (const auto *intro : {"FROM", "USING"}) {
+    const auto sql = std::string("DELETE FROM ITEMS i ") + intro +
+        " RETIREMENTS r WHERE i.ID = r.ITEM_ID AND i.STATUS > 0;";
+    const auto parsed = lower(sql, modern);
+    success(*parsed);
+    const auto &write = parsed->model.front();
+    CHECK(write.kind == StatementKind::Delete && write.targetTable == 0 &&
+          write.sourceFrom && write.from != write.sourceFrom && write.tables.size() == 2);
+    CHECK(write.tables[0].alias == "I" && write.tables[1].alias == "R");
+    const auto &clause = write.expressions.at(write.where);
+    const auto &match = write.expressions.at(clause.operands.front());
+    CHECK(write.expressions.at(match.operands.front()).binding->table == 0);
+    CHECK(write.expressions.at(match.operands.back()).binding->table == 1);
+    const auto emitted = generateSql(parsed->model, ora);
+    CHECK(emitted.ok());
+    success(*lower(emitted.sql, modern));
+    const auto formatted = formatSql(ora, sql);
+    CHECK(formatted.sql.find(std::string("\n") + intro + " RETIREMENTS") != std::string::npos);
+    success(*lower(formatted.sql, modern));
+    auto legacy = modern;
+    legacy.oracleMajor = 19;
+    CHECK(has(*lower(sql, legacy), DiagnosticCode::UnsupportedVersion));
+  }
+  success(*lower("DELETE ITEMS i FROM RETIREMENTS r WHERE i.ID=r.ITEM_ID;", modern));
+  CHECK(has(*lower("DELETE FROM ITEMS i USING RETIREMENTS r WHERE r.BAD=i.ID;", modern),
+            DiagnosticCode::UnknownColumn));
+  CHECK(!lower("DELETE FROM ITEMS AS i USING RETIREMENTS r WHERE r.ITEM_ID=i.ID;", modern)->ok());
+  CHECK(!lower("DELETE FROM ITEMS i FROM ;", modern)->ok());
+  modern.extension = SqlExtension::OceanBaseOracle;
+  CHECK(has(*lower("DELETE FROM ITEMS i USING RETIREMENTS r WHERE r.ITEM_ID=i.ID;", modern),
+            DiagnosticCode::UnsupportedSyntax));
+}
+void versionedSetOperators() {
+  constexpr auto ora = Dialect::Oracle, ob = Dialect::OceanBase, ti = Dialect::TiDB, my = Dialect::MySQL;
+  LanguageOptions modern;
+  modern.oracleMajor = 23;
+  const auto a = std::string("SELECT 1 FROM DUAL");
+  const auto b = std::string("SELECT 2 FROM DUAL");
+  for (const auto *op : {"EXCEPT", "EXCEPT ALL", "EXCEPT DISTINCT", "MINUS ALL", "INTERSECT ALL",
+                         "INTERSECT DISTINCT", "UNION DISTINCT"}) {
+    const auto query = compile(ora, a + " " + op + " " + b + ";", modern);
+    success(*query);
+    const auto generated = generateSql(query->model, ora);
+    CHECK(generated.ok());
+    success(*compile(ora, generated.sql, modern));
+    const auto kind = query->model.front().setOperation->kind;
+    CHECK((kind == SetKind::Except) == (std::string_view(op).find("EXCEPT") == 0 ||
+                                       std::string_view(op).find("MINUS") == 0));
+  }
+  LanguageOptions older;
+  older.oracleMajor = 19;
+  success(*compile(ora, a + " MINUS " + b + ";", older));
+  CHECK(has(*compile(ora, a + " EXCEPT " + b + ";", older), DiagnosticCode::UnsupportedVersion));
+  CHECK(has(*compile(ora, a + " MINUS ALL " + b + ";", older), DiagnosticCode::UnsupportedVersion));
+  LanguageOptions obOra = modern;
+  obOra.extension = SqlExtension::OceanBaseOracle;
+  CHECK(!compile(ora, a + " INTERSECT ALL " + b + ";", obOra)->ok());
+  success(*compile(ora, a + " UNION SELECT NULL FROM DUAL;", modern));
+  CHECK(has(*compile(ora, a + " MINUS SELECT 'not a number' FROM DUAL;", modern),
+            DiagnosticCode::InvalidQueryShape));
+  CHECK(!compile(ora, a + " UNION ALL DISTINCT " + b + ";", modern)->ok());
+  CHECK(formatSql(ora, a + " minus all " + b).sql.find("MINUS ALL") != std::string::npos);
+  for (const auto dialect : {ora, ob, my, ti}) {
+    const std::string one = dialect == ora ? a : "SELECT 1";
+    const std::string two = dialect == ora ? b : "SELECT 2";
+    const auto query = compile(dialect, one + " UNION " + two + " INTERSECT " + two + ";");
+    success(*query);
+    const auto kind = query->model.front().setOperation->kind;
+    CHECK(kind == (dialect == ora || dialect == ob ? SetKind::Intersect : SetKind::Union));
+  }
+  success(*compile(ob, "SELECT 1 MINUS SELECT 2;"));
+  success(*compile(ob, "SELECT 1 UNION DISTINCT SELECT 2;"));
+  CHECK(!compile(ob, "SELECT 1 EXCEPT DISTINCT SELECT 2;")->ok());
+  CHECK(!compile(ob, "SELECT 1 INTERSECT ALL SELECT 2;")->ok());
+  CHECK(!compile(ti, "SELECT 1 EXCEPT ALL SELECT 2;")->ok());
+  success(*compile(ti, "SELECT 1 EXCEPT DISTINCT SELECT 2;"));
+  LanguageOptions pre;
+  pre.mySqlVersion = parseMySqlVersion("8.0.30");
+  CHECK(has(*compile(my, "SELECT 1 EXCEPT SELECT 2;", pre), DiagnosticCode::UnsupportedVersion));
+  success(*compile(my, "SELECT 1 UNION ALL SELECT 2;", pre));
+  pre.mySqlVersion = parseMySqlVersion("8.0.31");
+  success(*compile(my, "SELECT 1 INTERSECT ALL SELECT 2;", pre));
+}
+void db2RoutinePath() {
+  constexpr auto db2 = Dialect::Db2;
+  struct VerifiedCatalog final : CatalogSnapshot {
+    MemoryCatalog entries;
+    bool systemComplete = true;
+    std::optional<TableDefinition> findTable(const NameResolutionContext &context,
+                                             const std::vector<std::string> &name) const override {
+      return entries.findTable(context, name);
+    }
+    std::vector<RoutineDefinition> findRoutines(const NameResolutionContext &context,
+                                                 const std::vector<std::string> &name,
+                                                 bool procedure) const override {
+      return entries.findRoutines(context, name, procedure);
+    }
+    bool routineLookupComplete(const NameResolutionContext &, const std::vector<std::string> &name,
+                               bool) const override {
+      return name.size() == 2 && (name.front() != "SYSIBM" || systemComplete);
+    }
+  } catalog;
+  catalog.entries.tables.push_back({"app", "BASE", "ITEM", {{"ID", ValueType::Integer}}});
+  catalog.entries.routines.push_back({"app", "SALES", "REPRICE", 1, 1, false, false, ValueType::Decimal, RoutineKind::Scalar});
+  catalog.entries.routines.push_back({"app", "LEGACY", "REPRICE", 2, 2, false, false, ValueType::String, RoutineKind::Scalar});
+  catalog.entries.routines.push_back({"app", "SYSIBM", "SYSTEM_EXACT", 0, 0, false, false, ValueType::Integer, RoutineKind::Scalar});
+  const NameResolutionContext names{"app", "BASE", db2};
+  const auto compileHere = [&](const std::string &sql) { return compile(db2, sql, {}, &catalog, names); };
+  const std::string sql =
+      "set current path = SALES, 'MiXeD ', \"With,Comma\"; "
+      "set current_path = current path, LEGACY; "
+      "SELECT id, reprice(1), system_exact(), current package path FROM item; "
+      "ROLLBACK; VALUES CURRENT PATH;";
+  const auto parsed = compileHere(sql);
+  success(*parsed);
+  const auto &query = parsed->model.at(parsed->model.roots.at(2) - 1);
+  const auto &afterRollback = parsed->model.at(parsed->model.roots.back() - 1);
+  CHECK(afterRollback.context.db2RoutinePath == query.context.db2RoutinePath);
+  CHECK(!afterRollback.catalogChecked);
+  CHECK(query.context.schema == "BASE" && query.context.db2RoutinePath);
+  CHECK((*query.context.db2RoutinePath == std::vector<std::string>{"SALES", "MiXeD", "With,Comma", "LEGACY"}));
+  CHECK(query.expressions.at(query.projections[1].expression).routineSchema == "SALES");
+  CHECK(query.expressions.at(query.projections[2].expression).routineSchema == "SYSIBM");
+  const auto &packagePath = query.expressions.at(query.projections[3].expression);
+  CHECK(packagePath.kind == ExprKind::Db2SpecialRegister && parsed->model.types.get(packagePath.sqlType).length == 4096);
+  CHECK(dumpAST(*parsed).find("\"db2SetPath\"") != std::string::npos);
+  CHECK(dumpModel(*parsed).find("\"db2RoutinePath\"") != std::string::npos);
+  const auto output = generateSql(parsed->model, db2);
+  CHECK(output.ok() && output.sql.find("SET PATH =") != std::string::npos &&
+        output.sql.find("CURRENT PACKAGE PATH") != std::string::npos);
+  success(*compileHere(output.sql));
+  CHECK(!convertSql(db2, Dialect::PostgreSQL, "SET PATH = sales;").ok());
+  CHECK(formatSql(db2, "set current_path = sales, system path;").sql.find("SYSTEM PATH") != std::string::npos);
+  const auto runtime = compileHere("SET PATH = sales, USER; SET PATH = :dynamic_schema, CURRENT PACKAGE PATH; "
+      "SELECT reprice(1,2,3) FROM item;");
+  success(*runtime);
+  CHECK(!runtime->model.at(runtime->model.roots.back() - 1).context.db2RoutinePath);
+  CHECK(generateSql(runtime->model, db2).sql.find(":dynamic_schema") != std::string::npos);
+
+  for (const auto *invalid : {"SET PATH = sales, SALES;", "SET PATH = a, 'A ';", "SET PATH = SYSPUBLIC;",
+                             "SET PATH = SYSTEM PATH, SYSFUN;", "SET PATH = sales; SET PATH = CURRENT_PATH, sales;",
+                             "SET PATH = USER, 'ALL', 'ALL';", "SET PATH = '  ';", "SET PATH = '';"} )
+    CHECK(has(*compileHere(invalid), DiagnosticCode::InvalidQueryShape));
+  std::string wide = "SET PATH = ";
+  for (int i = 0; i < 16; ++i) {
+    if (i) wide += ", ";
+    wide += "'" + std::to_string(i) + std::string(125, 'A') + "'";
+  }
+  CHECK(has(*compileHere(wide + ";"), DiagnosticCode::InvalidQueryShape));
+  CHECK(has(*compileHere("SET PATH = sales; SELECT reprice(1,2) FROM item;"), DiagnosticCode::RoutineArgumentCount));
+  CHECK(has(*compileHere("SET PATH = legacy; SELECT not_on_path() FROM item;"), DiagnosticCode::UnknownRoutine));
+  success(*compileHere("SET PATH = sales; SELECT legacy.reprice(1,2), ABS(4) FROM item;"));
+  catalog.systemComplete = false;
+  success(*compileHere("SET PATH = sales; SELECT reprice(1,2), not_on_path() FROM item;"));
+}
+void db2SpecialRegisters() {
+  constexpr auto d = Dialect::Db2;
+  const std::string source =
+      "select current schema, current_sqlid_alias.current_schema, current sqlid, "
+      "current timestamp(12), CURRENT_TIMESTAMP, CURRENT_TIME, CURRENT DATE, "
+      "current function path, current isolation, current server, current member, SESSION_USER "
+      "from current_sqlid_alias;";
+  const auto parsed = compile(d, source);
+  success(*parsed);
+  CHECK(projection(*parsed).kind == ExprKind::Db2SpecialRegister && projection(*parsed).value == "CURRENT SCHEMA");
+  CHECK(projection(*parsed, 1).kind == ExprKind::Name);
+  CHECK(projection(*parsed, 2).value == projection(*parsed).value);
+  const auto type = [&](std::size_t index) -> const SqlType & {
+    return parsed->model.types.get(projection(*parsed, index).sqlType);
+  };
+  CHECK(type(0).family == TypeFamily::VarCharacter && type(0).length == 128 &&
+        type(0).nullability == Nullability::NotNull);
+  CHECK(type(3).family == TypeFamily::Timestamp && type(3).precision == 12 &&
+        type(3).timeZone == TimeZoneKind::Without);
+  CHECK(type(4).precision == 6 && type(5).family == TypeFamily::Time && type(5).precision == 0);
+  CHECK(type(6).family == TypeFamily::Date);
+  CHECK(type(7).length == 2048 && type(8).length == 2 && type(8).family == TypeFamily::Character);
+  CHECK(type(9).length == 18 && type(10).bits == 32 && type(11).length == 128);
+  CHECK(dumpAST(*parsed).find("\"db2SpecialRegister\"") != std::string::npos);
+  const auto output = generateSql(parsed->model, d);
+  CHECK(output.ok() && output.sql.find("CURRENT TIMESTAMP(12)") != std::string::npos &&
+        output.sql.find("CURRENT PATH") != std::string::npos);
+  success(*compile(d, output.sql));
+  const auto format = formatSql(d, source);
+  CHECK(format.ok() && format.syntaxSupported && format.sql.find("CURRENT SERVER") != std::string::npos);
+  CHECK(formatSql(d, format.sql).sql == format.sql);
+  CHECK(convertSql(d, d, source).ok());
+  CHECK(!convertSql(d, Dialect::PostgreSQL, source).ok());
+  success(*compile(d, "VALUES CURRENT SCHEMA;"));
+  success(*compile(d, "VALUES CURRENT TIMESTAMP(0), CURRENT TIMESTAMP(1);"));
+  for (const auto *sql : {"VALUES CURRENT TIMESTAMP(13);", "VALUES CURRENT TIMESTAMP(-1);",
+       "VALUES CURRENT TIMESTAMP(1.0);", "VALUES CURRENT TIMESTAMP(?);",
+       "VALUES CURRENT TIMESTAMP(1,2);", "VALUES CURRENT DATE();",
+       "VALUES CURRENT SCHEMA(1);", "VALUES CURRENT FOO;"})
+    CHECK(!compile(d, sql)->ok());
+}
+void db2SetSchema() {
+  constexpr auto d = Dialect::Db2;
+  MemoryCatalog catalog;
+  catalog.tables = {
+      {"APP", "SALES", "ORDERS", {{"SALES_ID", ValueType::Integer}}},
+      {"APP", "Audit", "ORDERS", {{"AUDIT_ID", ValueType::String}}}};
+  catalog.routines = {{"APP", "SALES", "AMOUNT_OF", 1, 1, false, false, ValueType::Integer}};
+  const auto parse = [&](std::string sql) {
+    return compile(d, std::move(sql), {}, &catalog, {"APP", "SALES", d});
+  };
+  const std::string source = R"(set current sqlid = 'Audit';
+select audit_id, sales.amount_of(1), amount_of(1) from orders;
+commit work;
+select audit_id from orders;
+rollback;
+set schema=sales;
+select sales_id from orders;)";
+  const auto result = parse(source);
+  success(*result);
+  const auto root = [&](std::size_t position) -> const ModelStatement & {
+    return result->model.at(result->model.roots[position] - 1);
+  };
+  CHECK(root(0).kind == StatementKind::Db2SetSchema);
+  CHECK(root(0).transactionEffect == TransactionEffect::NonTransactionalWithoutCommit);
+  CHECK(root(0).db2Schema->kind == Db2SchemaValueKind::String && root(0).db2Schema->value == "Audit");
+  CHECK(root(1).context.schema == "Audit" && root(1).expressions[root(1).projections[0].expression].binding);
+  CHECK(root(1).expressions[root(1).projections[1].expression].routineResolved);
+  CHECK(!root(1).expressions[root(1).projections[2].expression].routineResolved);
+  CHECK(root(3).context.schema == "Audit" && root(3).expressions[root(3).projections[0].expression].binding);
+  CHECK(root(4).context.schema == "Audit");
+  CHECK(root(6).context.schema == "SALES");
+  CHECK(dumpAST(*result).find("\"db2Schema\"") != std::string::npos);
+  CHECK(dumpModel(*result).find("\"db2Schema\"") != std::string::npos);
+  const auto nativeSql = generateSql(result->model, d);
+  CHECK(nativeSql.ok() && nativeSql.sql.find("SET SCHEMA = 'Audit'") != std::string::npos);
+  success(*parse(nativeSql.sql));
+  const auto formatted = formatSql(d, source);
+  CHECK(formatted.ok() && formatted.syntaxSupported && formatted.sql.find("SET CURRENT SQLID") != std::string::npos);
+  CHECK(formatSql(d, formatted.sql).sql == formatted.sql);
+  success(*parse(formatted.sql));
+  CHECK(convertSql(d, d, source).ok());
+  CHECK(!convertSql(d, Dialect::Oracle, source).ok());
+  CHECK(has(*parse("SET SCHEMA 'Audit'; SELECT sales_id FROM orders;"), DiagnosticCode::UnknownColumn));
+  CHECK(has(*parse("SET SCHEMA USER; SELECT missing FROM sales.orders;"), DiagnosticCode::UnknownColumn));
+  const auto unknown = parse("SET SCHEMA :host_schema; SELECT missing FROM orders; "
+      "WITH local(id) AS (VALUES 3) SELECT id FROM local;");
+  success(*unknown);
+  CHECK(unknown->model.at(unknown->model.roots[1] - 1).context.db2SchemaUnknown);
+  const auto unknownSql = generateSql(unknown->model, d);
+  CHECK(unknownSql.ok() && unknownSql.sql.find("SET SCHEMA = :host_schema") != std::string::npos);
+  success(*parse("SET SCHEMA \"Audit\"; SELECT audit_id FROM orders;"));
+  success(*parse("SET SCHEMA future_schema;"));
+  for (const auto *sql : {"SET SCHEMA '';", "SET SCHEMA 1;", "SET CURRENT SQLID sales.orders;",
+       "SET SCHEMA NULL;", "SET SCHEMA CURRENT DATE;", "SET SCHEMA;", "SET CURRENT_SCHEMA SALES;"})
+    CHECK(!parse(sql)->ok());
+  CHECK(!parse("SET SCHEMA '" + std::string(129, 'x') + "';")->ok());
+}
+void db2IsolationSettings() {
+  constexpr auto d = Dialect::Db2;
+  const std::string sql =
+      "set current isolation to read committed; "
+      "select id from sales.orders; "
+      "insert into sales.orders(id) values (1) with rs; "
+      "insert into sales.orders(id) select id from archive.orders with rr; "
+      "update sales.orders set id = 4 where id = 1 with ur; "
+      "delete from sales.orders where id = 4 with cs; "
+      "rollback work; "
+      "select id from sales.orders with rr; "
+      "set isolation reset; "
+      "select id from sales.orders;";
+  const auto compiled = compile(d, sql);
+  success(*compiled);
+  const auto root = [&](std::size_t i) -> const ModelStatement & {
+    return compiled->model.at(compiled->model.roots[i] - 1);
+  };
+  CHECK(root(0).kind == StatementKind::Db2SetIsolation);
+  CHECK(root(0).db2SetIsolation->level == Db2Isolation::CursorStability);
+  CHECK(root(0).transactionEffect == TransactionEffect::NonTransactionalWithoutCommit);
+  CHECK(root(1).context.db2SessionIsolation == Db2Isolation::CursorStability);
+  CHECK(root(2).db2WriteIsolation->level == Db2Isolation::ReadStability);
+  CHECK(root(3).db2WriteIsolation->level == Db2Isolation::RepeatableRead);
+  CHECK(!compiled->model.at(root(3).source - 1).db2Read);
+  CHECK(root(4).db2WriteIsolation->level == Db2Isolation::UncommittedRead);
+  CHECK(root(5).db2WriteIsolation->level == Db2Isolation::CursorStability);
+  CHECK(root(7).db2Read->isolation == Db2Isolation::RepeatableRead);
+  CHECK(root(7).context.db2SessionIsolation == Db2Isolation::CursorStability);
+  CHECK(root(8).db2SetIsolation && !root(8).db2SetIsolation->level);
+  CHECK(!root(9).context.db2SessionIsolation);
+  const auto generated = generateSql(compiled->model, d);
+  CHECK(generated.ok() && generated.sql.find("SET CURRENT ISOLATION = CS") != std::string::npos &&
+        generated.sql.find("SET CURRENT ISOLATION = RESET") != std::string::npos);
+  success(*compile(d, generated.sql));
+  const auto formatted = formatSql(d, sql);
+  CHECK(formatted.ok() && formatted.syntaxSupported);
+  CHECK(formatSql(d, formatted.sql).sql == formatted.sql);
+  success(*compile(d, formatted.sql));
+  CHECK(convertSql(d, d, sql).ok());
+  CHECK(!convertSql(d, Dialect::PostgreSQL, sql).ok());
+  CHECK(!convertSql(d, Dialect::PostgreSQL, "UPDATE sales.orders SET id=9 WITH RR;").ok());
+  for (const auto *source : {"SET ISOLATION DIRTY READ;", "SET ISOLATION = READ UNCOMMITTED;",
+       "SET CURRENT ISOLATION TO CURSOR STABILITY;", "SET CURRENT ISOLATION REPEATABLE READ;",
+       "SET CURRENT ISOLATION SERIALIZABLE;", "SET CURRENT ISOLATION RS;",
+       "INSERT INTO SALES.ORDERS (ID) SELECT ID FROM ARCHIVE.ORDERS ORDER BY ID FETCH FIRST ROW ONLY WITH RR;"})
+    success(*compile(d, source));
+  for (const auto *source : {"SET CURRENT ISOLATION NULL;", "SET CURRENT ISOLATION 'RR';",
+       "SET ISOLATION = READ STABILITY;", "SET ISOLATION SNAPSHOT;", "SET ISOLATION RR RESET;",
+       "UPDATE sales.orders SET id=9 WITH RESET;", "DELETE FROM orders WITH RS USE AND KEEP UPDATE LOCKS;",
+       "SELECT id FROM (SELECT id FROM orders WITH RR) d;"})
+    CHECK(!compile(d, source)->syntaxValid);
+}
+void db2Frontend() {
+  const auto d = Dialect::Db2;
+  CHECK(parseDialectProfile("Db2")->dialect == d);
+  CHECK(std::string_view(dialectName(d)) == "db2");
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"APP", "SALES", "ORDERS",
+                            {{"ID", ValueType::Integer}, {"Mixed", ValueType::String}},
+                            true, true});
+  const auto parse = [&](std::string sql) {
+    return compile(d, std::move(sql), {}, &catalog, {"APP", "SALES", d});
+  };
+  const std::string input = R"(select id, "Mixed" from orders order by id
+offset 3 rows fetch next 4 rows only for fetch only optimize for 1 row
+with rs use and keep share locks;)";
+  const auto compiled = parse(input);
+  success(*compiled);
+  const auto &q = compiled->model.front();
+  CHECK(q.tables.front().name.front() == "ORDERS");
+  CHECK(projection(*compiled).binding);
+  CHECK(projection(*compiled, 1).name.front() == "Mixed");
+  CHECK(q.limit && q.offset && q.db2Read && q.db2Read->readOnly);
+  CHECK(q.db2Read->optimizeForRows == 1);
+  CHECK(q.db2Read->isolation == Db2Isolation::ReadStability);
+  CHECK(q.db2Read->keepLocks == Db2KeepLocks::Share);
+  CHECK(dumpAST(*compiled).find("\"isolation\":\"RS\"") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"keepLocks\":\"SHARE\"") != std::string::npos);
+
+  const auto generated = generateSql(compiled->model, d);
+  CHECK(generated.ok());
+  CHECK(generated.sql.find("FOR READ ONLY OPTIMIZE FOR 1 ROW WITH RS USE AND KEEP SHARE LOCKS") != std::string::npos);
+  success(*parse(generated.sql));
+  const auto native = convertSql(d, d, input);
+  CHECK(native.ok() && native.sql.find("WITH RS USE AND KEEP SHARE LOCKS") != std::string::npos);
+  const auto foreign = convertSql(d, Dialect::PostgreSQL, input);
+  CHECK(!foreign.ok() && foreign.sql.empty());
+  CHECK(!generateSql(compiled->model, Dialect::PostgreSQL).ok());
+  const auto formatted = formatSql(d, input);
+  CHECK(formatted.ok() && formatted.syntaxSupported);
+  CHECK(formatted.sql.find("WITH RS USE AND KEEP SHARE LOCKS") != std::string::npos);
+  CHECK(formatSql(d, formatted.sql).sql == formatted.sql);
+  success(*parse(formatted.sql));
+
+  for (auto sql : {
+      "SELECT id FROM orders WITH UR;",
+      "SELECT id FROM orders WITH CS;",
+      "SELECT id FROM orders LIMIT 1, 4 WITH UR;",
+      "SELECT id FROM orders LIMIT 4 OFFSET 1;",
+      "SELECT id FROM orders WITH RR USE AND KEEP UPDATE LOCKS;",
+      "SELECT id FROM orders UNION ALL SELECT id FROM orders FETCH FIRST ROW ONLY WITH RR;",
+      "SELECT d.id FROM (VALUES 1, 2, 3) AS d(id);",
+      "WITH d(id) AS (VALUES (1), (2)) SELECT id FROM d;",
+      "INSERT INTO orders(id) VALUES (1), (2);",
+      "UPDATE orders SET id=3 WHERE id=2;",
+      "DELETE FROM orders WHERE id=3;"}) {
+    const auto query = parse(sql);
+    success(*query);
+    const auto output = generateSql(query->model, d);
+    CHECK(output.ok());
+    success(*parse(output.sql));
+  }
+  const auto compound = parse("SELECT id FROM orders UNION ALL SELECT id FROM orders WITH RR;");
+  success(*compound);
+  const auto compoundSql = generateSql(compound->model, d);
+  CHECK(compoundSql.ok() && compoundSql.sql.find("WITH RR") != std::string::npos);
+  CHECK(!generateSql(compound->model, Dialect::PostgreSQL).ok());
+  const auto typedValues = parse("VALUES 1, 2, 3;");
+  success(*typedValues);
+  CHECK(typedValues->model.front().rows.size() == 3);
+  CHECK(has(*parse("SELECT missing FROM orders WITH UR"), DiagnosticCode::UnknownColumn));
+  CHECK(has(*parse("SELECT id FROM missing WITH UR"), DiagnosticCode::UnknownTable));
+  CHECK(has(*parse("SELECT mixed FROM orders WITH UR"), DiagnosticCode::UnknownColumn));
+
+  for (auto sql : {"SELECT 1;", "SELECT id FROM orders LIMIT ALL;",
+       "SELECT id FROM orders FETCH FIRST 2 ROWS WITH TIES;",
+       "SELECT id FROM orders OPTIMIZE FOR 0 ROWS;",
+       "SELECT id FROM orders OPTIMIZE FOR 2147483648 ROWS;",
+       "SELECT id FROM orders WITH CS USE AND KEEP UPDATE LOCKS;",
+       "SELECT id FROM orders WITH READ COMMITTED;",
+       "SELECT id FROM (SELECT id FROM orders FOR READ ONLY) d;",
+       "INSERT INTO orders(id) SELECT id FROM orders OPTIMIZE FOR 2 ROWS;",
+       "SELECT id FROM orders WITH UR OPTIMIZE FOR 1 ROW;"})
+    CHECK(!parse(sql)->syntaxValid);
+
+  const auto simple = convertSql(d, Dialect::PostgreSQL, "SELECT id FROM orders FETCH FIRST 3 ROWS ONLY;");
+  CHECK(simple.ok() && simple.sql.find("LIMIT 3") != std::string::npos);
+  const auto toDb2 = convertSql(Dialect::PostgreSQL, d, "SELECT id FROM orders LIMIT 3;");
+  CHECK(toDb2.ok() && toDb2.sql.find("FETCH FIRST 3 ROWS ONLY") != std::string::npos);
+  success(*compile(d, toDb2.sql));
+  CHECK(!convertSql(Dialect::PostgreSQL, d, "SELECT 1;").ok());
+  CHECK(!convertSql(d, Dialect::PostgreSQL, "SELECT id FROM orders ORDER BY id;").ok());
+  const auto explicitNulls = convertSql(d, Dialect::PostgreSQL,
+      "SELECT id FROM orders ORDER BY id NULLS LAST;");
+  CHECK(explicitNulls.ok() && explicitNulls.sql.find("NULLS LAST") != std::string::npos);
+  const auto defaultNulls = convertSql(Dialect::PostgreSQL, d, "SELECT id FROM orders ORDER BY id;");
+  CHECK(defaultNulls.ok() && defaultNulls.sql.find("NULLS LAST") != std::string::npos);
+  const auto concat = compile(d, "VALUES 1 + 2 CONCAT '3';");
+  success(*concat);
+  const auto &value = concat->statements.front().rows.front().front();
+  const auto &plus = concat->ast.expression(value);
+  CHECK(plus.value == "+" && concat->ast.expression(plus.operands.back()).value == "CONCAT");
+  CHECK(!convertSql(d, Dialect::PostgreSQL, "VALUES 1 CONCAT '3';").ok());
+}
 void formattingConfiguration() {
   for(auto preset:{"Readable","Compact","Expanded"}){
     const auto style=formatPreset(preset);const auto text=dumpFormatStyle(style);
@@ -5142,6 +7442,16 @@ void formattingConfiguration() {
 int main() {
   const std::vector<std::pair<const char *, std::function<void()>>> tests = {
       {"dialects", dialects},
+      {"Db2 frontend preserves native identifiers and read semantics", db2Frontend},
+      {"PostgreSQL generated columns preserve storage and expression constraints", postgresVirtualGeneratedColumns},
+      {"PostgreSQL only permits DEFAULT writes into verified generated columns", postgresGeneratedWrites},
+      {"PostgreSQL ALTER generation expressions bind against the updated table", postgresAlterGenerationExpression},
+      {"Db2 special registers retain session and datetime types", db2SpecialRegisters},
+      {"Db2 session schema writes update only the relation namespace", db2SetSchema},
+      {"Db2 SQL paths remain independent of the table namespace", db2RoutinePath},
+      {"Oracle direct DELETE binds the target and read source separately", oracleDirectDelete},
+      {"Set operators enforce engine versions, typing and precedence", versionedSetOperators},
+      {"Db2 isolation tracks requested statement and session scopes", db2IsolationSettings},
       {"MariaDB RETURNING binds the write target and respects version limits", mariaDbReturning},
       {"H2 EXPLAIN retains the planned statement and execution mode", h2Explain},
       {"YugabyteDB table primary key and split bound metadata", yugabyteTableLayout},
@@ -5160,13 +7470,36 @@ int main() {
       {"Oracle UPDATE qualifiers and explicit transactions", oracleQualifiedUpdateAndTransactions},
       {"Oracle session settings and schema resolution", oracleSessionSettings},
       {"Oracle flashback snapshots and version columns are typed", oracleFlashbackQueries},
+      {"Oracle guarded DDL checks release updates and keeps guard semantics", oracleExistenceGuards},
+      {"Oracle routine existence guards preserve signatures and implicit commits", oracleRoutineExistenceGuards},
+      {"Oracle routine compilation preserves settings and invalidates affected signatures", oracleRoutineCompilation},
+      {"MySQL index access classes preserve FULLTEXT parsers and spatial key constraints", mySqlSpecialIndexes},
+      {"MySQL and MariaDB ALTER TABLE algorithms and locks retain effective native controls", mysqlOnlineAlterDirectives},
+      {"TiDB version policy validates online ALTER algorithms as native assertions", tiDbOnlineAlterAssertions},
+      {"TiDB partial indexes retain predicates, table scope and release boundaries", tiDbPartialIndexes},
+      {"TiDB TTL preserves typed table retention and runtime effects", tiDbTableTtl},
+      {"TiDB index options and native catalog output retain comments and visibility", tiDbIndexCatalogOptions},
+      {"MySQL-family index changes preserve keys, guards, and each engine's input shape", mysqlFamilyAlterIndexes},
+      {"MySQL-family script indexes follow scoped DDL and preserve guarded definitions", mysqlIndexScriptContext},
+      {"MySQL-family functional index keys preserve syntax, binding, and native conversion", mysqlFunctionalIndexKeys},
+      {"MySQL-family index visibility carries native spelling and version policy", mysqlIndexVisibility},
+      {"MySQL and MariaDB MATCH AGAINST preserves native search modes and validates known columns", mySqlFullTextSearches},
       {"TiDB historical reads keep their own timestamp and catalog context", tiDbHistoricalQueries},
       {"TiDB EXPLAIN retains format, execution and connection semantics", tiDbExplainQueries},
+      {"TiDB index advisor preserves its native options and embedded SQL", tiDbIndexAdvisorCommands},
+      {"Oracle 23ai grouping aliases preserve input-column precedence and legacy conversion", oracleGroupingAliases},
+      {"Oracle 26ai grouping positions respect session state and preserve grouping constants", oracleGroupingPositions},
+      {"Oracle GROUP BY ALL derives whole eligible SELECT expressions", oracleGroupingAll},
+      {"Oracle grouped wildcards expand verified slots without adding invisible fields", oracleGroupedWildcards},
+      {"SQL Server STRING_AGG keeps ordering and bounded Unicode return type", sqlServerOrderedStringAgg},
+      {"SQL Server analytic percentiles bind ordered values and window partitions", sqlServerExactPercentiles},
+      {"SQL Server approximate percentiles bind fractions, ordering and versioned return types", sqlServerApproximatePercentiles},
       {"TiDB historical transaction scope tracks script and physical reads", tiDbHistoricalTransactions},
       {"SQL Server ranked full-text row sources expose KEY and RANK", sqlServerRankedFullTextRows},
       {"MySQL and TiDB JSON membership preserves predicate precedence", mysqlJsonMembership},
       {"PostgreSQL SQL/JSON queries bind PASSING and infer the result", postgresSqlJsonQuery},
       {"PostgreSQL IS JSON predicate and version", postgresJsonPredicates},
+      {"PostgreSQL JSON operators retain overloads, precedence and bind types", postgresJsonOperators},
       {"PostgreSQL JSON_TABLE handles lateral type and column scope", postgresJsonTableSources},
       {"MySQL locking read AST, model, formatting and printing", mysqlLockingReads},
       {"PostgreSQL locking read AST, model, formatting and printing", postgresLockingReads},
@@ -5245,6 +7578,7 @@ int main() {
       {"grouped column semantics",groupedColumnSemantics},
       {"PostgreSQL source structure",postgresqlSourceStructure},
       {"named windows and semantic rules",namedWindowsAndSemanticRules},
+      {"SQL Server 2022 named windows resolve components and inline for older targets", sqlServerNamedWindows},
       {"windows and dialect diagnostics",windowsAndDialectDiagnostics},
       {"cross-dialect clause semantics", crossDialectClauseSemantics},
       {"window exclusions and typed frames",windowExclusionsAndTypedFrames},
@@ -5260,6 +7594,11 @@ int main() {
       {"PostgreSQL and Oracle table lock model",tableLockStatements},
       {"PostgreSQL row security flags and transaction scope",rowSecurityFlagsStayInTheScriptTransaction},
       {"grouping sets and bounded expansion",groupingSetsAndBoundedExpansion},
+      {"PostgreSQL grouping quantifiers normalize bound duplicates and support safe downgrade", postgresGroupingQuantifier},
+      {"PostgreSQL 19 conflict selection binds incoming rows and preserves row locks", postgresConflictSelect},
+      {"PostgreSQL 19 window NULL treatment preserves named frames and checks target versions", postgresWindowNullTreatments},
+      {"PostgreSQL 19 COPY JSON retains stream options and gates target versions", postgresCopyJson},
+      {"Oracle, MySQL and SQL Server window modifiers use their own syntax and version policy", dialectWindowModifiers},
       {"ClickHouse time-series fill and interpolation preserve AST, model and format", clickHouseTimeSeriesFill},
       {"H2 keyed MERGE lowering and native generation", h2KeyedMerge},
       {"DuckDB COLUMNS selectors expand known fields with native ordering", duckDbColumnsSelectors},

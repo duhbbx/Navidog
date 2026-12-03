@@ -23,8 +23,11 @@ bool isOracleCursorAttribute(std::string_view);
 std::vector<std::string> sqlServerFullTextCatalogName(std::vector<std::string>,
                                                      const NameResolutionContext &);
 std::optional<Diagnostic> validateVirtualTableArgument(std::string_view, std::function<bool()> shouldStop);
-std::optional<std::string> copyOptionError(const ModelCopy &);
+std::optional<Diagnostic> copyOptionError(const ModelCopy &, SourceRange = {});
 void collectDdlExpressions(const DdlSyntax &, std::vector<ExprId> &);
+std::optional<Diagnostic> applyTableAlterations(
+    TableDefinition &, const ModelDdl &, Dialect,
+    const std::function<bool(std::string_view, std::string_view)> &columnNameEquals);
 ModelDdl lowerDdl(const Compilation &, const DdlSyntax &,
                   const std::unordered_map<ExprId, ExprId> &);
 void validateTablePartition(Compilation &, const ModelStatement &,
@@ -46,8 +49,15 @@ bool sqliteJsonWalkAvailable(const LanguageOptions &, SqliteJsonWalkKind);
 std::optional<SqliteJsonWalkKind> sqliteJsonWalkRelation(const std::vector<std::string> &);
 TableDefinition sqliteJsonWalkOutput(std::string name);
 std::optional<std::string> validateOracleSessionSetting(const OracleSessionSetting &);
+std::string_view postgresGenerationSystemColumn(const ModelDdl &, const ModelExpression &);
+void validatePostgresGeneratedColumns(Compilation &);
+void validatePostgresGeneratedWrites(Compilation &, const ModelStatement &, std::optional<std::size_t> sourceWidth);
+std::optional<std::string> validateOracleCompilerSetting(const OracleSessionSetting &);
 void validateOracleFlashback(Compilation &);
 void validateTiDbSnapshots(Compilation &);
+void validateTiDbTtlAmount(Compilation &, const ModelStatement &);
+bool possibleTiDbTtlColumn(ValueType, const SqlType *);
+std::optional<Diagnostic> applyTiDbTtl(TableDefinition &, const BasicTiDbTtl<std::string> &);
 void validateTiDbTimestamp(Compilation &, const ModelStatement &, ExprId);
 std::optional<Diagnostic> observeTiDbSnapshotContext(TiDbReadContext &, const ModelProgram &, QueryId);
 std::optional<bool> duckDbColumnLambdaMatches(const ModelStatement &, ExprId lambda,
@@ -89,7 +99,8 @@ enum class NameCompletionKind {
   None, Relation, RowSource, RowFunction, TableQuery, Table, View, MaterializedView, Procedure,
   TableColumn, TriggerFunction, FunctionObject, ProcedureObject, RoutineObject, QualifiedRelationColumn,
   LockRelation, Package, IndexRelation, MySqlHandlerName, MySqlHandlerIndex,
-  SqlServerAlterIndexName, SqlServerAlterIndexRelation, SqlServerStatisticsName, SqlServerDropStatisticsName
+  SqlServerAlterIndexName, SqlServerAlterIndexRelation, SqlServerStatisticsName, SqlServerDropStatisticsName,
+  MySqlAlterIndexName, MySqlIndexColumn
 };
 struct CallArgumentSite {
   std::vector<std::string> routine;
@@ -124,10 +135,13 @@ inline bool possibleSqlServerFullTextColumn(ValueType type, const SqlType *descr
 }
 enum class DuckDbColumnCompletion { None, Argument, NameList };
 enum class TiDbExplainCompletion { None, Body, Format, Connection };
+enum class TiDbAdvisorCompletion { None, Keywords, QueryText, Option, Integer, Timeout };
 enum class TiDbSnapshotCompletion { None, OptionalClause, RequiredKeyword, Value };
 enum class OracleFlashbackCompletion { None, OptionalClause, Clause, Scn, Time, LowerScn, LowerTime, UpperScn, UpperTime };
 enum class MySqlMemberCompletion { None, Lead, Tail, Document };
 enum class MySqlJsonValueCompletion { None, Path, Clauses, Type, Charset, DefaultValue, Events };
+enum class MySqlFullTextCompletion { None, Column, Against, Term, Modifier };
+bool possibleMySqlFullTextColumn(ValueType, const SqlType *);
 enum class PostgresJsonPredicateCompletion { None, Operator, Kind, Uniqueness, UniqueKeyword, KeysKeyword };
 enum class PostgresJsonCompletion { None, AfterDocument, Path, Clauses, PassingName, ResultType, Format, Wrapper, Quotes, Fallback, ResponseEvent, TablePath, TableColumn, TableColumnType };
 struct NameCompletionProbe {
@@ -136,17 +150,24 @@ struct NameCompletionProbe {
   std::vector<std::string> columnTable = {};
   std::string columnAlias = {};
   bool expression = false;
+  bool mysqlIndexExpression = false;
+  std::vector<std::string> mysqlInlineIndexColumns = {};
+  bool tiDbPartialIndexColumn = false;
+  std::optional<std::vector<std::string>> tiDbTtlColumns = {};
   bool sqlServerExecValue = false, sqlServerIndexPartitionExpression = false;
   bool sqlServerSchemaBoundView = false;
   SqlServerFullTextCompletion sqlServerFullText = SqlServerFullTextCompletion::None;
   std::vector<std::string> sqlServerFullTextTable;
   std::vector<std::string> sqlServerFullTextFirstColumn = {};
+  MySqlFullTextCompletion mySqlFullText = MySqlFullTextCompletion::None;
+  std::vector<std::string> mySqlFullTextFirstColumn;
   bool sqlServerDynamicLiteral = false;
   std::optional<std::string> sqlServerDynamicDatabase = {};
   std::vector<SqlServerDynamicParameter> sqlServerDynamicParameters = {};
   std::vector<std::string> sqlServerExecKeywords = {};
   std::vector<std::string> keywords = {};
   bool keywordPunctuation = false;
+  bool windowModifiers = false;
   bool preparedName = false, typeName = false, cursorName = false;
   bool collationName = false, collationSuffix = false;
   bool oraclePagination = false, oraclePaginationValue = false;
@@ -158,11 +179,13 @@ struct NameCompletionProbe {
   bool clickHouseInterpolationTarget = false;
   OracleFlashbackCompletion oracleFlashback = OracleFlashbackCompletion::None;
   TiDbExplainCompletion tiDbExplain = TiDbExplainCompletion::None;
+  TiDbAdvisorCompletion tiDbAdvisor = TiDbAdvisorCompletion::None;
   TiDbSnapshotCompletion tiDbSnapshot = TiDbSnapshotCompletion::None;
   std::vector<std::string> tiDbSnapshotKeywords = {};
   bool h2TypedTableName = false, h2TypedTableValue = false;
   bool oracleSessionKeywords = false;
   bool oracleSessionSchema = false;
+  bool db2SchemaValue = false, db2PathValue = false;
   bool oracleTransactionOptions = false;
   bool oracleTransactionName = false;
   bool sqliteJsonRoot = false;
@@ -214,6 +237,8 @@ protected:
   bool postgresReturning_ = false;
   bool postgresTriggerPredicate_ = false;
   bool oraclePaginationExpression_ = false;
+  const DdlSyntax *mysqlExpressionIndex_ = nullptr;
+  const DdlSyntax *tiDbPartialIndex_ = nullptr;
   OracleFlashbackCompletion oracleFlashbackExpression_ = OracleFlashbackCompletion::None;
   std::vector<Diagnostic> analysisDiagnostics_;
   std::size_t projectionExpressionDepth_ = 0;
@@ -224,7 +249,7 @@ protected:
   Token take();
   void expect(std::string_view spelling);
   [[noreturn]] void fail(std::string message,
-                         DiagnosticCode code = DiagnosticCode::ExpectedToken);
+                         DiagnosticCode code = DiagnosticCode::ExpectedToken) const;
   virtual bool nameToken() const;
   virtual bool functionNameToken() const { return nameToken(); }
   virtual bool typeNameToken() const { return nameToken(); }
@@ -243,6 +268,7 @@ protected:
   };
   std::vector<std::string> completionCtes_;
   bool completionNameAhead() const;
+  bool mysqlAlterDirective(DdlSyntax &);
   void noteReferencedName(NameCompletionKind);
   void noteTableColumn(const QualifiedName &table, const std::optional<NamePart> &alias = {});
   NameCompletionProbe *nameCompletionProbe_ = nullptr;
@@ -266,10 +292,13 @@ protected:
   ExprId mySqlLiteral(std::string introducer = {});
   ExprId sqlServerJsonConstructor(QualifiedName, std::size_t begin, SqlServerJsonSyntax);
   ExprId sqlServerFullTextPredicate(QualifiedName, std::size_t begin);
+  ExprId sqlServerStringAgg(QualifiedName, std::size_t begin);
+  std::optional<ExprId> readDb2Register();
   ExprId sqlServerFullTextSearchTerm();
   ExprId sqlServerFullTextLanguageTerm();
   void sqlServerFullTextTableArguments(SqlServerTableFunctionSyntax &);
   ExprId mySqlJsonValue(QualifiedName, std::size_t begin);
+  ExprId mySqlFullTextSearch();
   ExprId postgresJsonFunction(QualifiedName, std::size_t begin);
   void notePostgresJson(PostgresJsonCompletion, std::initializer_list<const char *> = {});
   PostgresJsonFormat postgresJsonFormat();
@@ -289,8 +318,16 @@ protected:
   ExprId typedLiteral();
   bool intervalAhead() const;
   ExprId intervalExpression();
+  IntervalUnit mySqlIntervalUnit();
   ExprId extractExpression();
   void intervalTypeTail(BasicTypeSpec<QualifiedName> &);
+  bool oracleWindowValueArgument_ = false;
+  bool windowProbeHere(std::size_t ahead = 0) const;
+  void noteWindowModifiers(std::initializer_list<const char *>);
+  bool windowNullTreatmentAhead() const;
+  WindowNullTreatmentSyntax readWindowNullTreatment();
+  std::pair<std::optional<WindowNullTreatmentSyntax>, std::optional<WindowValuePositionSyntax>>
+  windowCallModifiers(ExprId base);
   ExprId window(ExprId);
   ExprId oracleListAgg(QualifiedName, std::size_t begin);
   ExprId mysqlGroupConcat(QualifiedName, std::size_t begin);
@@ -314,6 +351,7 @@ protected:
   std::size_t expandedWindowOperands_ = 0;
   PendingWindow windowBody();
   bool namedWindowsAllowed() const;
+  void requireNamedWindows() const;
   std::string windowName(const NamePart &) const;
   bool deferWindowError(DiagnosticCode,SourceRange,std::string);
   PendingWindow inheritWindow(PendingWindow, const PendingWindow &);
@@ -345,6 +383,7 @@ protected:
   Statement h2Explain();
   Statement tiDbExplain();
   bool tiDbExplainAhead() const;
+  Statement tiDbIndexAdvisor();
   std::optional<H2RowFunctionKind> h2RowFunctionAhead() const;
   TableSource h2RowFunctionSource(JoinKind, H2RowFunctionKind);
   Statement h2CallTable();
@@ -378,11 +417,12 @@ protected:
   virtual void hierarchyClause(SelectStatement &) {}
   virtual void pagination(SelectStatement &statement);
   virtual void lockingRead(SelectStatement &) {}
+  RowLockStrength postgresRowLockStrength();
   virtual void queryTail(SelectStatement &s) { pagination(s); lockingRead(s); }
   virtual bool tableAliasWithAS() const { return true; }
   virtual bool fullJoin() const { return true; }
   virtual bool nullOrdering() const { return false; }
-  virtual bool requiresFrom() const { return false; }
+  virtual std::string_view requiredFromMessage() const { return {}; }
   virtual std::pair<std::string, int> binaryOperator() const;
   virtual int precedence(std::string_view op) const;
   void limitOffset(SelectStatement &statement, bool comma, bool all);
@@ -400,8 +440,12 @@ private:
   void sqlServerStatisticsKeywords(std::initializer_list<std::string_view>);
   Statement postgresStatisticsStatement();
   bool transactionAhead() const;
+  virtual bool sessionStatementAhead() const { return false; }
+  virtual Statement sessionStatement();
+  virtual void writeStatementTail(Statement &) {}
   void oracleTransactionOptions(TransactionSyntax &);
   Statement oracleSessionStatement();
+  Statement oracleRoutineAlter();
   Statement transactionStatement();
   Statement preparedStatement();
   Statement roleStatement();
@@ -445,7 +489,15 @@ private:
   void referenceTail(BasicConstraint<NamePart, QualifiedName> &);
   bool constraintStart() const;
   void columnList(std::vector<NamePart> &);
-  BasicTableIndex<NamePart> tableIndex();
+  BasicTableIndex<NamePart> tableIndex(const DdlSyntax &owner,
+                                      bool *ifNotExists = nullptr);
+  IndexElement mysqlIndexKey(const DdlSyntax &owner, bool special, bool alter = false);
+  ExprId tiDbIndexPredicate(const DdlSyntax &owner);
+  void tableIndexMethod(BasicTableIndex<NamePart> &);
+  void tiDbIndexOptions(const DdlSyntax &, BasicTableIndex<NamePart> &);
+  std::optional<MySqlIndexVisibility> mysqlIndexVisibility(bool required, bool suggest = true);
+  std::optional<BasicMySqlSpecialIndex<NamePart>> mysqlSpecialIndex();
+  void mysqlSpecialIndexOptions(BasicMySqlSpecialIndex<NamePart> &);
   void createDdl(Statement &, DdlSyntax &);
   void alterDdl(Statement &, DdlSyntax &);
   void mysqlViewHeader(DdlSyntax &, bool altering = false);
@@ -472,8 +524,11 @@ private:
   bool yugabyteTabletOption(DdlSyntax &);
   bool yugabyteHashIndexGroup(DdlSyntax &);
   bool distributionOption(DdlSyntax &, bool alter = false);
+  bool tiDbTtlOption(DdlSyntax &, bool alter = false);
+  void noteTiDbTtlOptions(const DdlSyntax &);
   void tableGroupSharding(DdlSyntax &);
   void ifExists(DdlSyntax &);
+  void requireOracleExistenceGuard(ObjectKind);
   Statement merge();
   bool h2MergeUsingAhead() const;
   Statement h2MergeInto();

@@ -1,6 +1,7 @@
 #include "parser.hpp"
 #include <charconv>
 #include <algorithm>
+#include <array>
 #include <limits>
 
 namespace navidog::sql::compiler {
@@ -14,7 +15,7 @@ std::string_view rowLockStrengthName(RowLockStrength strength) {
   return {};
 }
 bool allowsDerivedColumnAliases(Dialect dialect) {
-  if (dialect == Dialect::H2) return true;
+  if (dialect == Dialect::H2 || dialect == Dialect::Db2) return true;
   return dialect == Dialect::PostgreSQL || dialect == Dialect::MySQL || dialect == Dialect::SQLServer;
 }
 SourceBuffer::SourceBuffer(std::string text, std::string name)
@@ -91,7 +92,7 @@ std::string asciiUpper(std::string_view s) {
 std::string canonicalIdentifier(Dialect d, std::string value, bool quoted) {
   if (quoted)
     return value;
-  if (d == Dialect::Oracle || d == Dialect::H2)
+  if (d == Dialect::Oracle || d == Dialect::H2 || d == Dialect::Db2)
     return asciiUpper(value);
   if (d == Dialect::PostgreSQL)
     for (char &c : value)
@@ -200,10 +201,18 @@ const char *tiDbRecoveryName(TiDbRecoveryAction action) {
 }
 const char *statementKindName(StatementKind k) {
   switch (k) {
+  case StatementKind::Db2SetPath:
+    return "SET PATH";
+  case StatementKind::Db2SetSchema:
+    return "SET SCHEMA";
+  case StatementKind::Db2SetIsolation:
+    return "SET CURRENT ISOLATION";
   case StatementKind::OracleSession:
     return "ALTER SESSION";
   case StatementKind::TiDbRecovery:
     return "RECOVERY";
+  case StatementKind::TiDbIndexAdvisor:
+    return "RECOMMEND INDEX";
   case StatementKind::SqlServerUpdateStatistics:
     return "UPDATE STATISTICS";
   case StatementKind::SqlServerCreateStatistics:
@@ -291,6 +300,7 @@ const char *copyFormatName(CopyFormat format) {
   case CopyFormat::Text: return "text";
   case CopyFormat::Csv: return "csv";
   case CopyFormat::Binary: return "binary";
+  case CopyFormat::Json: return "json";
   }
   return "";
 }
@@ -343,28 +353,42 @@ const char *vacuumIndexCleanupName(VacuumIndexCleanup value) {
   }
   return "";
 }
-std::optional<MySqlVersion> parseMySqlVersion(std::string_view version) {
-  version = version.substr(0, version.find_first_of("-+"));
-  if (!version.empty() && (version.front() == 'v' || version.front() == 'V')) version.remove_prefix(1);
-  const auto first = version.find('.');
-  if (first == version.npos) return {};
-  const auto second = version.find('.', first + 1);
-  const auto digits = [](std::string_view text, int &out) {
-    if (text.empty()) return false;
-    const auto end = text.data() + text.size();
-    const auto parsed = std::from_chars(text.data(), end, out);
-    return parsed.ptr == end && parsed.ec == std::errc{} && out >= 0;
-  };
-  MySqlVersion result;
-  if (!digits(version.substr(0, first), result.major) || !result.major ||
-      !digits(version.substr(first + 1, second == version.npos ? version.npos : second - first - 1), result.minor))
-    return {};
-  if (second != version.npos) {
-    int patch = 0;
-    if (!digits(version.substr(second + 1), patch)) return {};
-    result.patch = patch;
+bool EngineVersion::operator==(const EngineVersion &other) const {
+  return major == other.major && minor == other.minor && patch == other.patch && revision == other.revision;
+}
+bool EngineVersion::couldMeet(int requiredMajor, int requiredMinor, int requiredPatch, int requiredRevision) const {
+  const std::array<std::optional<int>, 4> known{major, minor, patch, revision};
+  const std::array required{requiredMajor, requiredMinor, requiredPatch, requiredRevision};
+  for (std::size_t i = 0; i < known.size(); ++i) {
+    if (!known[i]) return true;
+    if (*known[i] != required[i]) return *known[i] > required[i];
   }
-  return result;
+  return true;
+}
+std::optional<EngineVersion> parseEngineVersion(std::string_view version) {
+  if (!version.empty() && (version.front() == 'v' || version.front() == 'V')) version.remove_prefix(1);
+  std::array<std::optional<int>, 4> parts;
+  for (auto &part : parts) {
+    const auto dot = version.find('.');
+    const auto number = version.substr(0, dot);
+    if (number.empty() || number.front() < '0' || number.front() > '9') return {};
+    int value = 0;
+    const auto end = number.data() + number.size();
+    const auto read = std::from_chars(number.data(), end, value);
+    if (read.ptr != end || read.ec != std::errc{}) return {};
+    part = value;
+    if (dot == version.npos) {
+      if (!*parts[0]) return {};
+      return EngineVersion{*parts[0], parts[1], parts[2], parts[3]};
+    }
+    version.remove_prefix(dot + 1);
+  }
+  return {};
+}
+std::optional<MySqlVersion> parseMySqlVersion(std::string_view version) {
+  const auto parsed = parseEngineVersion(version.substr(0, version.find_first_of("-+")));
+  if (!parsed || !parsed->minor || parsed->revision) return {};
+  return MySqlVersion{parsed->major, *parsed->minor, parsed->patch};
 }
 static std::unique_ptr<Compilation> compileSource(Dialect d, std::string sql,
                                      LanguageOptions options,

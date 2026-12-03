@@ -339,6 +339,7 @@ struct RoutineAst {
   RoutineDataAccess dataAccess = RoutineDataAccess::Unspecified;
   bool securityDefiner = false, deterministic = false, explicitLanguageSql = false;
   bool ifNotExists = false;
+  std::optional<SourceRange> ifNotExistsOrigin;
   std::optional<std::string> comment;
   std::optional<TriggerDefiner> definer;
   std::string volatility = "VOLATILE";
@@ -416,7 +417,9 @@ struct ConversionOptions {
 enum class ConversionChangeKind {
   Qualifier, Type, NullOrdering, Pagination, TableShorthand, DerivedValues,
   CteSyntax, WindowExclusion, SymmetricBounds, DateLiteral, OneRowSource,
-  UpdateTarget, DdlCommit, RoutineBody, AggregateFilter
+  UpdateTarget, DdlCommit, RoutineBody, AggregateFilter, GroupingQuantifier,
+  WindowNullTreatment, WindowValuePosition, WindowDeclaration, CopyOption,
+  NullSafeComparison, GroupingAlias, GroupingPosition, GroupingAll, SequenceCache, DeleteTarget
 };
 struct ConversionChange {
   ConversionChangeKind kind;

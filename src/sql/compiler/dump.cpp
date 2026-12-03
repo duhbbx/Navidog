@@ -61,6 +61,16 @@ void windowJson(std::ostream &out, const std::optional<WindowSpec> &spec) {
       << ",\"exclusion\":" << json(windowExclusionName(spec->exclusion))
       << '}';
 }
+void windowNullTreatmentJson(std::ostream &out, const std::optional<WindowNullTreatmentSyntax> &treatment) {
+  if (!treatment) return;
+  out << ",\"windowNullTreatment\":{\"mode\":" << json(windowNullTreatmentName(treatment->mode))
+      << ",\"range\":[" << treatment->origin.begin << ',' << treatment->origin.end << "]}";
+}
+void windowValuePositionJson(std::ostream &out, const std::optional<WindowValuePositionSyntax> &position) {
+  if (!position) return;
+  out << ",\"windowValuePosition\":{\"direction\":" << json(windowValuePositionName(position->direction))
+      << ",\"range\":[" << position->origin.begin << ',' << position->origin.end << "]}";
+}
 void windowSourceJson(std::ostream &out,const std::optional<WindowSource> &source) {
   if (!source) return;
   out << ",\"windowSource\":{\"reference\":" << json(source->reference)
@@ -128,10 +138,17 @@ void sqlServerFullTextJson(std::ostream &out, const SqlServerFullTextPredicate *
   }
   out << '}';
 }
-void postgresAggregateOrderJson(std::ostream &out,
-                                const std::shared_ptr<const PostgresAggregateOrder> &aggregate) {
+void mySqlFullTextJson(std::ostream &out, std::optional<MySqlFullTextMode> mode) {
+  if (!mode) return;
+  const auto name = mySqlFullTextModeName(*mode);
+  out << ",\"mySqlFullText\":{\"mode\":" << json(name.empty() ? "DEFAULT" : name) << '}';
+}
+void aggregateInputOrderJson(std::ostream &out,
+                                const std::shared_ptr<const AggregateInputOrder> &aggregate) {
   if (!aggregate) return;
-  out << ",\"postgresAggregateOrder\":{\"arguments\":" << aggregate->arguments
+  out << (aggregate->placement == AggregateOrderPlacement::WithinGroup
+              ? ",\"withinGroupOrder\":{\"arguments\":"
+              : ",\"postgresAggregateOrder\":{\"arguments\":") << aggregate->arguments
       << ",\"ordering\":[";
   for (std::size_t i = 0; i < aggregate->ordering.size(); ++i) {
     if (i) out << ',';
@@ -340,6 +357,7 @@ const char *kind(ExprKind k) {
     return "arrayConstructor";
   case ExprKind::Subscript:
     return "subscript";
+  case ExprKind::Db2SpecialRegister: return "db2SpecialRegister";
   case ExprKind::MergeAction:
     return "mergeAction";
   case ExprKind::Quantified:
@@ -520,6 +538,26 @@ void limitByJson(std::ostream &out, const std::optional<GroupedRowLimit> &limit)
   }
   out << "]}";
 }
+void db2ReadJson(std::ostream &out, const std::optional<Db2ReadOptions> &read) {
+  if (!read) return;
+  out << ",\"db2Read\":{\"range\":";
+  range(out, read->origin);
+  out << ",\"readOnly\":" << (read->readOnly ? "true" : "false");
+  if (read->isolation) out << ",\"isolation\":" << json(db2IsolationName(*read->isolation));
+  if (read->keepLocks) out << ",\"keepLocks\":" << json(db2KeepLocksName(*read->keepLocks));
+  if (read->optimizeForRows) out << ",\"optimizeForRows\":" << *read->optimizeForRows;
+  out << '}';
+}
+void db2IsolationJson(std::ostream &out, std::string_view key,
+                      const std::optional<Db2IsolationSetting> &setting) {
+  if (!setting) return;
+  out << ',' << json(key) << ":{\"level\":"
+      << json(setting->level ? db2IsolationName(*setting->level) : std::string_view("RESET"))
+      << ",\"range\":";
+  range(out, setting->origin);
+  out << '}';
+}
+
 template<class Name, class WriteName>
 void rowLocksJson(std::ostream &out, const std::vector<BasicRowLock<Name>> &locks, WriteName write) {
   if (locks.empty()) return;
@@ -1261,6 +1299,7 @@ void copyJson(std::ostream &out, const std::shared_ptr<const Spec> &copy, WriteN
   if (copy->format) out << ",\"format\":" << json(copyFormatName(*copy->format));
   if (copy->header) out << ",\"header\":" << json(copyHeaderName(*copy->header));
   if (copy->freeze) out << ",\"freeze\":" << (*copy->freeze ? "true" : "false");
+  if (copy->forceArray) out << ",\"forceArray\":" << (*copy->forceArray ? "true" : "false");
   const auto option = [&](std::string_view key, const std::optional<std::string> &value) {
     if (value) out << ',' << json(key) << ':' << json(*value);
   };
@@ -1334,18 +1373,61 @@ void transactionJson(std::ostream &out, const std::optional<Spec> &transaction,
   if (control.tiDbExplicitSession) out << ",\"explicitSession\":true";
   out << '}';
 }
-void oracleSessionJson(std::ostream &out, const std::shared_ptr<const std::vector<OracleSessionSetting>> &settings) {
-  if (!settings) return;
-  out << ",\"oracleSession\":[";
-  for (std::size_t i = 0; i < settings->size(); ++i) {
+void oracleSettingsJson(std::ostream &out, const std::vector<OracleSessionSetting> &settings) {
+  out << '[';
+  for (std::size_t i = 0; i < settings.size(); ++i) {
     if (i) out << ',';
-    const auto &setting = (*settings)[i];
+    const auto &setting = settings[i];
     out << "{\"parameter\":" << json(setting.parameter) << ",\"value\":" << json(setting.value)
         << ",\"kind\":" << static_cast<int>(setting.kind) << ",\"range\":";
     range(out, setting.valueOrigin);
     out << '}';
   }
   out << ']';
+}
+void oracleSessionJson(std::ostream &out, const std::shared_ptr<const std::vector<OracleSessionSetting>> &settings) {
+  if (!settings) return;
+  out << ",\"oracleSession\":";
+  oracleSettingsJson(out, *settings);
+}
+void db2PathJson(std::ostream &out, const std::shared_ptr<const Db2PathSetting> &setting) {
+  if (!setting) return;
+  out << ",\"db2SetPath\":[";
+  bool comma = false;
+  for (const auto &term : setting->terms) {
+    if (comma) out << ',';
+    comma = true;
+    out << "{\"kind\":" << int(term.kind) << ",\"value\":" << json(term.value)
+        << ",\"range\":[" << term.origin.begin << ',' << term.origin.end << "]}";
+  }
+  out << ']';
+}
+
+void db2SchemaJson(std::ostream &out, const std::shared_ptr<const Db2SchemaSetting> &setting) {
+  if (!setting) return;
+  out << ",\"db2Schema\":{\"kind\":" << int(setting->kind) << ",\"value\":" << json(setting->value)
+      << ",\"range\":";
+  range(out, setting->origin);
+  out << '}';
+}
+template<class Qualified, class WriteName>
+void oracleRoutineAlterJson(std::ostream &out, const std::optional<BasicOracleRoutineAlter<Qualified>> &alter,
+                           WriteName writeName) {
+  if (!alter) return;
+  out << ",\"oracleRoutineAlter\":{\"object\":" << json(oracleRoutineObjectName(alter->object))
+      << ",\"name\":";
+  writeName(alter->name);
+  out << ",\"range\":";
+  range(out, alter->nameOrigin);
+  out << ",\"ifExists\":" << (alter->ifExists ? "true" : "false")
+      << ",\"compile\":" << (alter->compile ? "true" : "false")
+      << ",\"debug\":" << (alter->debug ? "true" : "false")
+      << ",\"reuseSettings\":" << (alter->reuseSettings ? "true" : "false")
+      << ",\"part\":" << json(oraclePackageCompilePartName(alter->part));
+  if (alter->editionable) out << ",\"editionable\":" << (*alter->editionable ? "true" : "false");
+  out << ",\"settings\":";
+  oracleSettingsJson(out, alter->settings);
+  out << '}';
 }
 template<class Spec, class WriteName, class WriteTarget>
 void inspectionJson(std::ostream &out, const std::optional<Spec> &inspection,
@@ -1447,6 +1529,8 @@ void conflictsJson(std::ostream &out, const std::vector<Arm> &arms, Names names,
     out << ",\"targetWhere\":" << arm.targetWhere << ",\"where\":" << arm.where
         << ",\"assignments\":";
     assignments(out, arm.assignments);
+    if (arm.selectLock)
+      out << ",\"selectLock\":" << json(rowLockStrengthName(*arm.selectLock));
     if (std::any_of(arm.targets.begin(), arm.targets.end(), [](const auto &target) {
           return !target.collation.empty() || target.sort != ConflictSort::Unspecified ||
               target.parenthesized || !target.operatorClass.empty();
@@ -1872,6 +1956,24 @@ void tiDbExplainJson(std::ostream &out, const std::optional<TiDbExplain> &explai
   if (explain->connection) out << ",\"connection\":" << json(std::to_string(*explain->connection));
   out << '}';
 }
+void tiDbAdvisorJson(std::ostream &out, const std::shared_ptr<const TiDbIndexAdvisor> &advisor) {
+  if (!advisor) return;
+  out << ",\"indexAdvisor\":{\"action\":" << json(tiDbAdvisorActionName(advisor->action));
+  if (advisor->queryText) out << ",\"queryText\":" << advisor->queryText;
+  out << ",\"options\":[";
+  bool comma = false;
+  for (const auto &option : advisor->options) {
+    if (comma) out << ',';
+    comma = true;
+    out << "{\"name\":" << json(tiDbAdvisorOptionName(option.kind)) << ",\"value\":";
+    if (const auto *duration = std::get_if<std::string>(&option.value)) out << json(*duration);
+    else out << json(std::to_string(std::get<std::uint64_t>(option.value)));
+    out << ",\"range\":";
+    range(out, option.origin);
+    out << '}';
+  }
+  out << "]}";
+}
 void h2ExplainJson(std::ostream &out, const std::optional<H2ExplainMode> &mode, QueryId query) {
   if (!mode) return;
   out << ",\"explain\":{\"query\":" << query
@@ -1984,6 +2086,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
       [&](const auto &n) { names(out, c, n); }, [&](const auto &columns) { names(out, c, columns); });
   h2ExplainJson(out, s.h2Explain, s.source);
   tiDbExplainJson(out, s.tiDbExplain, s.source);
+  tiDbAdvisorJson(out, s.tiDbIndexAdvisor);
   if (s.h2TableCall) out << ",\"h2TableCall\":true";
   explainJson(out, s.postgresExplain, s.source);
   postgresCursorJson(out, s.postgresCursor, s.source, [&](const auto &n) { names(out, c, {n}); });
@@ -1994,6 +2097,9 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
                   [&](const auto &target) { names(out, c, target); });
   transactionJson(out, s.transaction, [&](const auto &n) { names(out, c, {n}); });
   oracleSessionJson(out, s.oracleSession);
+  db2SchemaJson(out, s.db2Schema);
+  db2PathJson(out, s.db2SetPath);
+  oracleRoutineAlterJson(out, s.oracleRoutineAlter, [&](const auto &n) { names(out, c, n); });
   preparedJson(out, c, s.prepared, s.source, [&](const auto &n) { names(out, c, {n}); });
   roleJson(out, s.role);
   pragmaJson(out, s.pragma, [&](const auto &n) { names(out, c, n); });
@@ -2139,8 +2245,13 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
       << ",\"qualify\":" << s.qualify;
   if (s.systemTime) out << ",\"systemTime\":" << s.systemTime;
   if (s.groupByAll) out << ",\"groupByAll\":true";
+  if (s.groupQuantifier)
+    out << ",\"groupQuantifier\":" << json(s.groupQuantifier->value == GroupingQuantifier::All ? "all" : "distinct");
   limitByJson(out, s.limitBy);
   rowLocksJson(out, s.rowLocks, [&](const auto &target) { names(out, c, target); });
+  db2ReadJson(out, s.db2Read);
+  db2IsolationJson(out, "db2SetIsolation", s.db2SetIsolation);
+  db2IsolationJson(out, "db2WriteIsolation", s.db2WriteIsolation);
   sqlServerOutputJson(out, s.sqlServerOutput);
   hierarchyJson(out, s.hierarchy);
   out << ",\"groupBy\":";
@@ -2192,11 +2303,12 @@ std::string dumpAST(const Compilation &c) {
     out << ",\"operands\":";
     numbers(out, e.operands);
     if(e.castType){out<<(e.kind==ExprKind::TypedLiteral ? ",\"literalType\":" : (e.mySqlJsonValue || e.postgresJson) ? ",\"returnType\":" : ",\"castType\":");dumpTypeSpec(out,c,*e.castType);}
-    windowJson(out, e.window);windowSourceJson(out,e.windowSource);intervalJson(out,e.interval);withinGroupJson(out,e.withinGroup);constructorJson(out,e.jsonConstructor);
+    windowJson(out, e.window);windowNullTreatmentJson(out,e.windowNullTreatment);windowValuePositionJson(out,e.windowValuePosition);windowSourceJson(out,e.windowSource);intervalJson(out,e.interval);withinGroupJson(out,e.withinGroup);constructorJson(out,e.jsonConstructor);
     oracleListAggJson(out, e.oracleListAgg);
     groupConcatJson(out, e.mysqlGroupConcat);
-    postgresAggregateOrderJson(out, e.postgresAggregateOrder);
+    aggregateInputOrderJson(out, e.aggregateInputOrder);
     sqlServerFullTextJson(out, e.sqlServerFullText.get());
+    mySqlFullTextJson(out, e.mySqlFullText);
     postgresJsonPredicateJson(out, e.postgresJsonPredicate);
     postgresJsonCall(out, e.postgresJson, [&](const NamePart &name) { return c.ast.identifier(name.identifier); });
     duckDbColumnsJson(out, e.duckDbColumns);
@@ -2259,6 +2371,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
         [&](const auto &n) { strings(out, n); }, [&](const auto &columns) { strings(out, columns); });
     h2ExplainJson(out, m.h2Explain, m.source);
     tiDbExplainJson(out, m.tiDbExplain, m.source);
+    tiDbAdvisorJson(out, m.tiDbIndexAdvisor);
     if (m.h2TableCall) out << ",\"h2TableCall\":true";
     explainJson(out, m.postgresExplain, m.source);
     postgresCursorJson(out, m.postgresCursor, m.source, [&](const auto &n) { out << json(n); });
@@ -2271,6 +2384,9 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
                     [&](const auto &target) { strings(out, target); });
     transactionJson(out, m.transaction, [&](const auto &n) { out << json(n); });
     oracleSessionJson(out, m.oracleSession);
+    db2SchemaJson(out, m.db2Schema);
+    db2PathJson(out, m.db2SetPath);
+    oracleRoutineAlterJson(out, m.oracleRoutineAlter, [&](const auto &n) { strings(out, n); });
     preparedJson(out, c, m.prepared, m.source, [&](const auto &n) { out << json(n); });
     roleJson(out, m.role);
     pragmaJson(out, m.pragma, [&](const auto &n) { strings(out, n); });
@@ -2341,11 +2457,12 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       out << ",\"operands\":";
       numbers(out, e.operands);
       if(e.castType){out<<(e.kind==ExprKind::TypedLiteral ? ",\"literalType\":" : (e.mySqlJsonValue || e.postgresJson) ? ",\"returnType\":" : ",\"castType\":");dumpTypeSpec(out,c,*e.castType);}
-      windowJson(out, e.window);windowSourceJson(out,e.windowSource);intervalJson(out,e.interval);withinGroupJson(out,e.withinGroup);constructorJson(out,e.jsonConstructor);
+      windowJson(out, e.window);windowNullTreatmentJson(out,e.windowNullTreatment);windowValuePositionJson(out,e.windowValuePosition);windowSourceJson(out,e.windowSource);intervalJson(out,e.interval);withinGroupJson(out,e.withinGroup);constructorJson(out,e.jsonConstructor);
       oracleListAggJson(out, e.oracleListAgg);
       groupConcatJson(out, e.mysqlGroupConcat);
-      postgresAggregateOrderJson(out, e.postgresAggregateOrder);
+      aggregateInputOrderJson(out, e.aggregateInputOrder);
       sqlServerFullTextJson(out, e.sqlServerFullText.get());
+      mySqlFullTextJson(out, e.mySqlFullText);
       postgresJsonPredicateJson(out, e.postgresJsonPredicate);
       postgresJsonCall(out, e.postgresJson, [](const std::string &name) { return name; });
       duckDbColumnsJson(out, e.duckDbColumns);
@@ -2522,8 +2639,22 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
         << ",\"qualify\":" << m.qualify;
     if (m.systemTime) out << ",\"systemTime\":" << m.systemTime;
     if (m.groupByAll) out << ",\"groupByAll\":true";
+    if (m.oracleGroupingKeysResolved) out << ",\"oracleGroupingKeysResolved\":true";
+    if (m.context.oracleGroupByPositionEnabled) out << ",\"oracleGroupByPositionEnabled\":true";
+    if (m.groupQuantifier)
+      out << ",\"groupQuantifier\":" << json(m.groupQuantifier->value == GroupingQuantifier::All ? "all" : "distinct")
+          << ",\"groupingSetMultiplicityResolved\":" << (m.groupingSetMultiplicityResolved ? "true" : "false");
     limitByJson(out, m.limitBy);
     rowLocksJson(out, m.rowLocks, [&](const auto &target) { strings(out, target); });
+    db2ReadJson(out, m.db2Read);
+    db2IsolationJson(out, "db2SetIsolation", m.db2SetIsolation);
+    db2IsolationJson(out, "db2WriteIsolation", m.db2WriteIsolation);
+    if (m.context.db2SessionIsolation)
+      out << ",\"db2SessionIsolation\":" << json(db2IsolationName(*m.context.db2SessionIsolation));
+    if (m.context.db2RoutinePath) {
+      out << ",\"db2RoutinePath\":";
+      strings(out, *m.context.db2RoutinePath);
+    }
     sqlServerOutputJson(out, m.sqlServerOutput);
     hierarchyJson(out, m.hierarchy);
     if (!m.distinctOn.empty()) {

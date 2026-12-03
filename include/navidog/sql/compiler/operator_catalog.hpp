@@ -16,7 +16,8 @@ struct OperatorInfo {
 };
 // Partial native aggregate signature/result facts. Unknown attributes stay
 // unknown; descriptor equality alone is not cross-engine execution equivalence.
-TypeResolution resolveAggregateType(Dialect, std::string_view, const SqlType &);
+TypeResolution resolveAggregateType(Dialect, std::string_view, const SqlType &,
+                                    const Db2AggregateOptions & = {});
 std::optional<OperatorInfo>
 builtinOperator(Dialect, const std::vector<std::string> &,
                 const std::vector<bool> &quoted, std::size_t arguments);

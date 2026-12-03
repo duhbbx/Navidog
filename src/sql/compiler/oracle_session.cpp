@@ -1,4 +1,5 @@
 #include "parser.hpp"
+#include "navidog/sql/compiler/dialect_features.hpp"
 #include <algorithm>
 
 namespace navidog::sql::compiler {
@@ -11,6 +12,7 @@ struct Parameter {
 constexpr Parameter parameters[] = {
     {"CURRENT_SCHEMA", ParameterKind::Schema}, {"TIME_ZONE", ParameterKind::TimeZone},
     {"ISOLATION_LEVEL", ParameterKind::Isolation}, {"ERROR_ON_OVERLAP_TIME", ParameterKind::Boolean},
+    {"GROUP_BY_POSITION_ENABLED", ParameterKind::Boolean},
     {"DDL_LOCK_TIMEOUT", ParameterKind::UnsignedInteger}, {"NLS_LENGTH_SEMANTICS", ParameterKind::Length},
     {"NLS_NUMERIC_CHARACTERS", ParameterKind::NumericCharacters}, {"NLS_DATE_FORMAT", ParameterKind::Text},
     {"NLS_DATE_LANGUAGE", ParameterKind::Text}, {"NLS_TIMESTAMP_FORMAT", ParameterKind::Text},
@@ -45,7 +47,7 @@ std::optional<std::string> validateOracleSessionSetting(const OracleSessionSetti
     return "ISOLATION_LEVEL accepts SERIALIZABLE or READ COMMITTED";
   case ParameterKind::Boolean:
     if (keyword({"TRUE", "FALSE"})) return {};
-    return "ERROR_ON_OVERLAP_TIME accepts TRUE or FALSE";
+    return setting.parameter + " accepts TRUE or FALSE";
   case ParameterKind::UnsignedInteger:
     if ((setting.kind == Value::Number || setting.kind == Value::String) && !setting.value.empty() &&
         setting.value.find_first_not_of("0123456789") == std::string::npos) return {};
@@ -82,10 +84,14 @@ Statement Parser::oracleSessionStatement() {
   note({"SET"});
   if (!eat("SET")) fail("only ALTER SESSION SET has a local model", DiagnosticCode::UnsupportedSyntax);
   auto settings = std::make_shared<std::vector<OracleSessionSetting>>();
+  const bool groupingPositions =
+      featureStatus(context_.dialect, context_.options, SqlFeature::OracleGroupingPositions) == FeatureStatus::Available;
   do {
     if (completionNameAhead()) {
       note({});
-      for (const auto &item : parameters) nameCompletionProbe_->keywords.emplace_back(item.name);
+      for (const auto &item : parameters)
+        if (groupingPositions || item.name != "GROUP_BY_POSITION_ENABLED")
+          nameCompletionProbe_->keywords.emplace_back(item.name);
     }
     syntaxNode();
     if (settings->size() >= context_.options.limits.columnsPerQuery)
@@ -93,6 +99,8 @@ Statement Parser::oracleSessionStatement() {
     const auto option = current();
     if (option.kind != TokenKind::Word) fail("expected an Oracle session parameter");
     const auto optionName = asciiUpper(option.value);
+    if (optionName == "GROUP_BY_POSITION_ENABLED" && !groupingPositions)
+      fail("GROUP_BY_POSITION_ENABLED requires Oracle 26ai", DiagnosticCode::UnsupportedVersion);
     const auto *spec = parameter(optionName);
     if (!spec) fail("Oracle session parameter has no local model", DiagnosticCode::UnsupportedSyntax);
     take();

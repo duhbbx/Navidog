@@ -3,6 +3,8 @@
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include "index_hints.hpp"
 #include "parser.hpp"
+#include "mysql_online_ddl.hpp"
+#include "oracle_grouping.hpp"
 #include "postgres_explain.hpp"
 #include <algorithm>
 #include <set>
@@ -352,6 +354,32 @@ public:
     }
     m.fixedJoinOrder = s.fixedJoinOrder;
     m.oracleSession = s.oracleSession;
+    m.db2Schema = s.db2Schema;
+    m.db2SetPath = s.db2SetPath;
+    m.db2SetIsolation = s.db2SetIsolation;
+    if (m.db2Schema || m.db2SetPath || m.db2SetIsolation)
+      m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
+    if (s.oracleRoutineAlter) {
+      const auto &syntax = *s.oracleRoutineAlter;
+      auto &alter = m.oracleRoutineAlter.emplace();
+      alter.object = syntax.object;
+      alter.name = qualified(c, syntax.name);
+      alter.nameOrigin = syntax.nameOrigin;
+      alter.ifExists = syntax.ifExists;
+      alter.compile = syntax.compile;
+      alter.debug = syntax.debug;
+      alter.reuseSettings = syntax.reuseSettings;
+      alter.part = syntax.part;
+      alter.editionable = syntax.editionable;
+      alter.settings = syntax.settings;
+      m.transactionEffect = TransactionEffect::ImplicitCommit;
+      if (!alter.ifExists && alter.object != OracleRoutineObject::Package && catalog && catalog->current()) {
+        const bool procedure = alter.object == OracleRoutineObject::Procedure;
+        if (catalog->routineLookupComplete(names, alter.name, procedure) &&
+            catalog->findRoutines(names, alter.name, procedure).empty())
+          c.report(DiagnosticCode::UnknownRoutine, alter.nameOrigin, "standalone Oracle routine does not exist");
+      }
+    }
     if (s.transaction) {
       const auto &syntax = *s.transaction;
       auto &control = m.transaction.emplace();
@@ -379,6 +407,8 @@ public:
     m.recursiveWith = s.recursiveWith;
     m.tableQuery = s.tableQuery;
     m.valuesQuery = s.valuesQuery;
+    m.db2Read = s.db2Read;
+    m.db2WriteIsolation = s.db2WriteIsolation;
     for (const auto &lock : s.rowLocks) {
       ModelRowLock out{lock.strength, lock.wait, {}, lock.legacyShare, lock.origin, lock.waitSeconds};
       for (const auto &target : lock.targets)
@@ -410,7 +440,8 @@ public:
     }
     for (const auto &target : s.deleteTargets)
       m.deleteTargets.push_back(qualified(c, target));
-    if ((c.dialect == Dialect::Oracle || c.dialect == Dialect::TiDB) && loweringDepth == 1)
+    if ((c.dialect == Dialect::Oracle || c.dialect == Dialect::TiDB || c.dialect == Dialect::Db2) &&
+        loweringDepth == 1)
       if (const auto *script = dynamic_cast<const ScriptContext *>(catalog))
         names = script->namesAtStatement(std::move(names));
     m.context = names;
@@ -651,15 +682,18 @@ public:
       }
       out.distinct = e.distinct;
       out.window = e.window;
+      out.windowNullTreatment = e.windowNullTreatment;
+      out.windowValuePosition = e.windowValuePosition;
       out.windowSource = e.windowSource;
       out.implicitCaseElse=e.kind==ExprKind::Case && !e.explicitElse;
       out.withinGroup = e.withinGroup;
       out.jsonConstructor = e.jsonConstructor;
       out.oracleListAgg = e.oracleListAgg;
       out.mysqlGroupConcat = e.mysqlGroupConcat;
-      out.postgresAggregateOrder = e.postgresAggregateOrder;
+      out.aggregateInputOrder = e.aggregateInputOrder;
       out.mySqlJsonValue = e.mySqlJsonValue;
       out.sqlServerFullText = e.sqlServerFullText;
+      out.mySqlFullText = e.mySqlFullText;
       out.postgresJsonPredicate = e.postgresJsonPredicate;
       if (e.postgresJson) {
         const auto &source = *e.postgresJson;
@@ -1030,6 +1064,11 @@ public:
     }
     auto tables = s.tables;
     std::size_t tableOffset = 0;
+    if (s.tiDbIndexAdvisor) {
+      auto command = std::make_shared<TiDbIndexAdvisor>(*s.tiDbIndexAdvisor);
+      command->queryText = ids.at(command->queryText);
+      m.tiDbIndexAdvisor = std::move(command);
+    }
     if (s.prepared) {
       auto &prepared = m.prepared.emplace();
       prepared.action = s.prepared->action;
@@ -1499,6 +1538,7 @@ public:
     m.qualify = ids[s.qualify];
     m.systemTime = ids[s.systemTime];
     m.groupByAll = s.groupByAll;
+    m.groupQuantifier = s.groupQuantifier;
     if (s.limitBy) {
       m.limitBy = *s.limitBy;
       m.limitBy->count = ids.at(m.limitBy->count);
@@ -1873,7 +1913,7 @@ public:
       copy->forceQuote = qualified(c, syntax.forceQuote);
       copy->forceNotNull = qualified(c, syntax.forceNotNull);
       copy->forceNull = qualified(c, syntax.forceNull);
-      if (const auto error = copyOptionError(*copy)) c.report(DiagnosticCode::InvalidQueryShape, s.range, *error);
+      if (const auto error = copyOptionError(*copy, s.range)) c.report(error->code, error->range, error->message);
       const auto checkColumns = [&](const auto &cols, const auto &parts, bool force) {
         std::set<std::string> seen;
         for (std::size_t i = 0; i < cols.size(); ++i) {
@@ -2234,7 +2274,8 @@ public:
       auto &out = m.conflicts.emplace_back();
       out.action = arm.action;
       out.origin = arm.origin;
-      out.updateRange = arm.updateRange;
+      out.actionRange = arm.actionRange;
+      out.selectLock = arm.selectLock;
       out.targetWhere = ids.at(arm.targetWhere);
       out.where = ids.at(arm.where);
       lowerAssignments(arm.assignments, out.assignments);
@@ -2347,6 +2388,7 @@ public:
       combined.arityKnown=source.arityKnown;
       table.definition=std::make_shared<const TableDefinition>(std::move(combined));
     }
+    std::optional<std::size_t> insertSourceWidth;
     if (m.kind == StatementKind::Insert || m.h2MergeKeys) {
       const auto *definition = m.target ? m.target->definition.get() : nullptr;
       const auto label = m.h2MergeKeys ? "MERGE" : "INSERT";
@@ -2390,6 +2432,7 @@ public:
         const auto &source = c.model.queries[m.source - 1];
         const auto sourceOutput = output(source);
         if (sourceOutput.arityKnown) {
+          insertSourceWidth = sourceOutput.columns.size();
           if (!m.columns.empty() && m.columns.size() != sourceOutput.columns.size())
             c.report(DiagnosticCode::InvalidQueryShape, source.origin,
                      std::string(label) + " column/source query counts differ");
@@ -2449,6 +2492,13 @@ public:
     }
     const bool mysqlAliases = isMySqlDialect(c.dialect);
     const bool expressionAliases = mysqlAliases || c.dialect == Dialect::SQLite;
+    const bool oracleGroupingAliases =
+        featureStatus(c.dialect, c.options, SqlFeature::OracleGroupingAliases) == FeatureStatus::Available;
+    const bool oracleGroupingPositions = m.context.oracleGroupByPositionEnabled &&
+        featureStatus(c.dialect, c.options, SqlFeature::OracleGroupingPositions) == FeatureStatus::Available;
+    if (c.dialect == Dialect::Oracle && m.kind == StatementKind::Select &&
+        (m.groupByAll || (oracleGroupingPositions && !m.groupBy.empty())))
+      expandOracleGroupingWildcards(m, visible, *visibleShape);
     const bool starOutput = std::any_of(
         m.projections.begin(), m.projections.end(), [&](const auto &p) {
           return m.expressions[p.expression].kind == ExprKind::Star;
@@ -2495,11 +2545,21 @@ public:
       }
     };
     if (m.kind == StatementKind::Select) {
-      for (auto id : m.groupBy)
-        ordinal(id,
-                mysqlAliases || c.dialect == Dialect::PostgreSQL ||
-                    c.dialect == Dialect::SQLite,
-                "GROUP BY");
+      for (auto id : m.groupBy) {
+        if (!oracleGroupingPositions) {
+          ordinal(id, mysqlAliases || c.dialect == Dialect::PostgreSQL || c.dialect == Dialect::SQLite, "GROUP BY");
+          continue;
+        }
+        if (const auto position = oracleGroupingPosition(m, id)) {
+          auto &key = m.expressions.at(id);
+          if (*position == std::numeric_limits<std::size_t>::max())
+            c.report(DiagnosticCode::UnsupportedSyntax, key.origin, "cannot resolve this Oracle GROUP BY position exactly");
+          else if (!*position || (!starOutput && *position > m.projections.size()))
+            c.report(DiagnosticCode::InvalidQueryShape, key.origin, "GROUP BY position is outside the SELECT list");
+          else if (!starOutput)
+            key.outputColumn = *position - 1;
+        }
+      }
       for (const auto &order : m.orderBy)
         ordinal(order.expression, true, "ORDER BY");
       if (c.dialect == Dialect::PostgreSQL)
@@ -2508,9 +2568,9 @@ public:
     }
     for (auto id : m.groupBy)
       bind(m, id, visible,
-           expressionAliases || c.dialect == Dialect::PostgreSQL, ctes, outer,
+           oracleGroupingAliases || expressionAliases || c.dialect == Dialect::PostgreSQL, ctes, outer,
            pendingQueries, visibleShape, 1, true, expressionAliases);
-    bind(m, m.having, visible, expressionAliases, ctes, outer, pendingQueries,
+    bind(m, m.having, visible, oracleGroupingAliases || expressionAliases, ctes, outer, pendingQueries,
          visibleShape, 1, true, true, mysqlAliases);
     if (m.qualify && !m.orderBy.empty() && c.options.extension == SqlExtension::StarRocks) {
       // StarRocks applies QUALIFY in a wrapper query. Its ORDER BY can see
@@ -2687,7 +2747,7 @@ public:
       bind(m, arm.targetWhere, targetVisible, false, ctes, outer, pendingQueries, targetShape);
       Visible conflictVisible = targetVisible;
       auto conflictShape = targetShape;
-      if (arm.action == ConflictClause::Action::Update && m.target) {
+      if ((arm.action == ConflictClause::Action::Update || arm.action == ConflictClause::Action::Select) && m.target) {
         // SQLite gives a target explicitly named or aliased excluded priority
         // over the proposed row of the same name.
         const auto &targetName = m.target->alias.empty() ? m.target->name.back() : m.target->alias;
@@ -2795,17 +2855,65 @@ public:
       validateRoutine(m.routine, m.arguments.size(), true, s.range, nullptr, namedActuals(m, m.arguments));
     }
     if (m.ddl) {
-      const auto &ddl = *m.ddl;
+      auto &ddl = *m.ddl;
+      if (const auto error = mysqlAlterDirectiveError(c.dialect, c.options, ddl.mysqlAlterDirectives))
+        c.report(error->code, error->range, error->message);
+      else if (c.dialect == Dialect::TiDB)
+        if (const auto error = tiDbIndexAlgorithmError(ddl))
+          c.report(error->code, error->range, error->message);
+      if (ddl.actions.size() == 1 && catalog && catalog->current()) {
+        auto &action = ddl.actions.front();
+        if (action.ifNotExists && action.index && action.index->name) {
+          const auto wanted = asciiUpper(*action.index->name);
+          const auto indexes = catalog->listTableIndexes(names, ddl.name, 1024);
+          action.indexCreationSkipped = std::any_of(indexes.begin(), indexes.end(), [&](const auto &index) {
+            return asciiUpper(index) == wanted;
+          });
+        }
+      }
       const auto ddlShape=m.source && !ddl.tableIndexes.empty()?shapeForTables(m,visible):visibleShape;
-      auto bindDdl = [&](ExprId e, bool local) {
-        bind(m, e, local ? visible : Visible{}, false, ctes, outer,
-             pendingQueries,
-             local ? ddlShape : std::make_shared<const Shape>());
+      Visible generationScope = visible;
+      auto generationShape = ddlShape;
+      const bool pgGeneration = c.dialect == Dialect::PostgreSQL && c.options.extension == SqlExtension::None;
+      if (pgGeneration && visible.size() == 1 &&
+          std::any_of(ddl.actions.begin(), ddl.actions.end(), [](const auto &action) {
+            return action.kind == AlterKind::SetGenerationExpression;
+          }) &&
+          std::any_of(ddl.actions.begin(), ddl.actions.end(), [](const auto &action) {
+            return action.kind == AlterKind::AddColumn || action.kind == AlterKind::DropColumn ||
+                   action.kind == AlterKind::DropGenerationExpression;
+          })) {
+        auto table = m.tables.at(visible.front());
+        TableDefinition result;
+        if (table.definition) result = *table.definition;
+        else {
+          result.name = ddl.name.back();
+          result.complete = result.arityKnown = false;
+        }
+        // PostgreSQL binds generation expressions after the column changes.
+        if (const auto error = applyTableAlterations(result, ddl, c.dialect,
+              [&](auto first, auto second) { checkStop(c); return columnEquals(first, second); }))
+          c.report(error->code, error->range, error->message);
+        else {
+          chargeColumns(result.columns.size());
+          table.definition = std::make_shared<const TableDefinition>(std::move(result));
+          table.pseudo = true;
+          generationScope = {m.tables.size()};
+          m.scope.tables.push_back({table.name.back(), generationScope.front()});
+          m.tables.push_back(std::move(table));
+          generationShape = shapeForTables(m, generationScope);
+        }
+      }
+      auto bindDdl = [&](ExprId e, bool local, bool generation = false, bool afterAlter = false) {
+        const auto localScope = afterAlter ? generationScope : local ? visible : Visible{};
+        const auto localShape = afterAlter ? generationShape : local ? ddlShape : std::make_shared<const Shape>();
+        bind(m, e, localScope, false, ctes, outer, pendingQueries, localShape,
+             1, false, false, false, generation);
       };
       auto constraint = [&](const auto &k) { bindDdl(k.check, true); };
       auto column = [&](const auto &col) {
         bindDdl(col.defaultValue, false);
-        bindDdl(col.generated, true);
+        bindDdl(col.generated, true, pgGeneration);
         bindDdl(col.identityStart, false);
         bindDdl(col.identityIncrement, false);
         for (const auto &k : col.constraints)
@@ -2816,21 +2924,62 @@ public:
       for (const auto &k : ddl.constraints)
         constraint(k);
       for (const auto &action : ddl.actions) {
-        bindDdl(action.value, action.kind == AlterKind::AlterType);
+        const bool altersGeneration = action.kind == AlterKind::SetGenerationExpression;
+        bindDdl(action.value, action.kind == AlterKind::AlterType, altersGeneration, altersGeneration);
         if (action.column)
           column(*action.column);
         if (action.constraint)
           constraint(*action.constraint);
       }
+      if (std::any_of(ddl.actions.begin(), ddl.actions.end(), [](const auto &action) { return bool(action.index); })) {
+        Visible indexScope = visible;
+        auto indexShape = ddlShape;
+        if (visible.size() == 1 && c.dialect != Dialect::TiDB &&
+            std::any_of(ddl.actions.begin(), ddl.actions.end(), [](const auto &action) {
+              return !mysqlIndexAlteration(action.kind);
+            })) {
+          // TiDB checks index columns against the input table. The other
+          // MySQL-family frontends bind them against the final change.
+          auto table = m.tables.at(visible.front());
+          TableDefinition result;
+          if (table.definition) result = *table.definition;
+          else {
+            result.name = ddl.name.back();
+            result.complete = result.arityKnown = false;
+          }
+          if (const auto error = applyTableAlterations(result, ddl, c.dialect,
+                [&](auto first, auto second) { checkStop(c); return columnEquals(first, second); }))
+            c.report(error->code, error->range, error->message);
+          else {
+            chargeColumns(result.columns.size());
+            table.definition = std::make_shared<const TableDefinition>(std::move(result));
+            table.pseudo = true;
+            indexScope = {m.tables.size()};
+            m.scope.tables.push_back({table.name.back(), indexScope.front()});
+            m.tables.push_back(std::move(table));
+            indexShape = shapeForTables(m, indexScope);
+          }
+        }
+        for (const auto &action : ddl.actions)
+          if (action.index && !action.indexCreationSkipped) {
+            bind(m, action.index->predicate, indexScope, false, ctes, outer, pendingQueries, indexShape);
+            for (const auto &key : action.index->keys) {
+              bind(m, key.expression, indexScope, false, ctes, outer, pendingQueries, indexShape);
+              bindDdl(key.prefixLength, false);
+            }
+          }
+      }
       for (const auto &key : ddl.keys) {
         bindDdl(key.expression, true);
         bindDdl(key.prefixLength, false);
       }
-      for (const auto &index:ddl.tableIndexes)
+      for (const auto &index:ddl.tableIndexes) {
+        bindDdl(index.predicate, true);
         for (const auto &key:index.keys) {
           bindDdl(key.expression,true);
           bindDdl(key.prefixLength,false);
         }
+      }
       const auto bindPartitionValues = [&](const auto &definitions) {
         for (const auto &definition : definitions)
           for (const auto &tuple : definition.values)
@@ -2891,6 +3040,8 @@ public:
       bind(m, timestamp, {}, false, ctes, {}, pendingQueries, std::make_shared<const Shape>());
       validateTiDbTimestamp(c, m, timestamp);
     }
+    if (c.dialect == Dialect::PostgreSQL && c.options.extension == SqlExtension::None)
+      validatePostgresGeneratedWrites(c, m, insertSourceWidth);
     auto id = m.id;
     inferModelTypes(m, c.dialect);
     if (c.options.extension == SqlExtension::DuckDb)
@@ -3239,6 +3390,8 @@ private:
         work.push_back(dynamic->principal);
       }
     }
+    if (s.tiDbIndexAdvisor)
+      work.push_back(s.tiDbIndexAdvisor->queryText);
     if (s.prepared) {
       work.push_back(s.prepared->source);
       work.insert(work.end(), s.prepared->arguments.begin(), s.prepared->arguments.end());
@@ -4582,6 +4735,120 @@ private:
                          return relationEquals(a, b);
                        }));
   }
+  void expandOracleGroupingWildcards(ModelSelect &m, const Visible &visible, const Shape &shape) {
+    if (std::none_of(m.projections.begin(), m.projections.end(), [&](const auto &projection) {
+          return m.expressions.at(projection.expression).kind == ExprKind::Star;
+        }) || std::any_of(m.relations.begin(), m.relations.end(), [](const auto &relation) {
+          return relation.natural || !relation.usingColumns.empty();
+        })) return;
+
+    struct Wildcard {
+      std::size_t projection;
+      std::vector<std::string> qualifier;
+      std::vector<ColumnBinding> fields;
+    };
+    std::vector<Wildcard> expansions;
+    std::set<std::size_t> checkedTables;
+    std::size_t fieldCount = 0;
+    const bool insensitiveColumns = catalog && catalog->columnNameEquals("a", "A");
+    const bool insensitiveRelations = catalog && catalog->relationNameEquals("a", "A");
+    const auto relationKey = [&](const std::string &name) { return insensitiveRelations ? asciiUpper(name) : name; };
+    std::map<std::string, std::size_t> aliases;
+    for (const auto table : visible) ++aliases[relationKey(m.scope.tables.at(table).name)];
+    const auto knownTable = [&](std::size_t id) {
+      if (!checkedTables.insert(id).second) return true;
+      const auto &definition = m.tables.at(id).definition;
+      if (!definition || !definition->complete || !definition->arityKnown) return false;
+      std::set<std::string> names;
+      for (const auto &column : definition->columns) {
+        checkStop(c);
+        if (column.name.empty() ||
+            !names.insert(insensitiveColumns ? asciiUpper(column.name) : column.name).second)
+          return false;
+      }
+      return true;
+    };
+
+    for (std::size_t i = 0; i < m.projections.size(); ++i) {
+      checkStop(c);
+      const auto &projection = m.projections[i];
+      const auto &value = m.expressions.at(projection.expression);
+      if (value.kind != ExprKind::Star) continue;
+      if (!projection.alias.empty() || value.localRecordMember) return;
+      Wildcard expansion{i, value.name, {}};
+      if (!expansion.qualifier.empty()) expansion.qualifier.pop_back();
+      if (expansion.qualifier.empty()) {
+        if (m.projections.size() != 1) {
+          c.report(DiagnosticCode::InvalidQueryShape, value.origin,
+                   "unqualified * must be the only Oracle SELECT item");
+          return;
+        }
+        if (!shape.complete || !shape.arityKnown) return;
+        for (const auto &column : shape.columns) {
+          checkStop(c);
+          if (column.hidden) continue;
+          if (column.bindings.size() != 1 || column.bindings.front().scope != m.id) return;
+          const auto binding = column.bindings.front();
+          const auto &alias = m.scope.tables.at(binding.table).name;
+          const auto match = aliases.find(relationKey(alias));
+          if ((visible.size() > 1 && alias.empty()) || match == aliases.end() || match->second != 1 ||
+              !knownTable(binding.table)) return;
+          expansion.fields.push_back(binding);
+        }
+      } else {
+        std::optional<std::size_t> table;
+        for (const auto candidate : visible) {
+          if (!matchesTable(m, candidate, expansion.qualifier)) continue;
+          if (table) return;
+          table = candidate;
+        }
+        if (!table || !knownTable(*table)) return;
+        const auto &columns = m.tables.at(*table).definition->columns;
+        for (std::size_t column = 0; column < columns.size(); ++column)
+          if (!columns[column].hidden) expansion.fields.push_back({*table, column, m.id});
+      }
+      if (expansion.fields.empty()) return;
+      fieldCount += expansion.fields.size();
+      if (fieldCount > c.options.limits.columnsPerQuery ||
+          m.expressions.size() + fieldCount > c.options.limits.nodes)
+        limit("Oracle grouping wildcard expansion exceeds the column or expression limit");
+      expansions.push_back(std::move(expansion));
+    }
+
+    const auto width = m.projections.size() - expansions.size() + fieldCount;
+    if (width > c.options.limits.columnsPerQuery) limit("expanded Oracle SELECT list exceeds the column limit");
+    chargeColumns(fieldCount);
+    std::vector<ModelProjection> projection;
+    projection.reserve(width);
+    auto next = expansions.begin();
+    for (std::size_t i = 0; i < m.projections.size(); ++i) {
+      if (next == expansions.end() || next->projection != i) {
+        projection.push_back(std::move(m.projections[i]));
+        continue;
+      }
+      const auto origin = m.expressions.at(m.projections[i].expression).origin;
+      for (const auto binding : next->fields) {
+        checkStop(c);
+        const auto &column = m.tables.at(binding.table).definition->columns.at(binding.column);
+        ModelExpression field;
+        field.kind = ExprKind::Name;
+        field.origin = origin;
+        field.name = next->qualifier;
+        if (field.name.empty() && !m.scope.tables.at(binding.table).name.empty())
+          field.name.push_back(m.scope.tables.at(binding.table).name);
+        field.name.push_back(column.name);
+        field.nameQuoted.assign(field.name.size(), true);
+        field.type = column.type;
+        if (column.sqlType) field.sqlType = c.model.types.intern(*column.sqlType);
+        field.binding = binding;
+        const auto ref = static_cast<ExprId>(m.expressions.size());
+        m.expressions.push_back(std::move(field));
+        projection.push_back({ref, {}});
+      }
+      ++next;
+    }
+    m.projections = std::move(projection);
+  }
   void validateJsonOutputNames(const ModelSelect &m) {
     const bool path = m.sqlServerOutput->mode == SqlServerOutputMode::JsonPath;
     constexpr unsigned scalar = 1, nested = 2;
@@ -5870,6 +6137,7 @@ private:
     }
     for (const auto &routine : names.routines) {
       if (routine.proceduralScope || name.empty() || name.size() > 3 ||
+          (c.dialect == Dialect::Db2 && name.size() == 1) ||
           (routine.procedure != procedure && !scalarModule(routine)))
         continue;
       const auto database = name.size() == 3 ? name[0] : names.database;
@@ -6005,7 +6273,7 @@ private:
             std::unordered_map<ExprId, QueryId> &pending,
             std::shared_ptr<const Shape> shape, std::size_t expectedColumns = 1,
             bool inputFirst = false, bool nestedAliases = false,
-            bool groupInputOnly = false) {
+            bool groupInputOnly = false, bool postgresGeneration = false) {
     if (!root)
       return;
     checkStop(c);
@@ -6058,6 +6326,10 @@ private:
         else if (e.postgresJson->function == PostgresJsonFunction::Value) e.type = ValueType::String;
       } else if (e.sqlServerFullText) {
         e.type = ValueType::Boolean;
+      } else if (e.mySqlFullText) {
+        e.type = ValueType::Decimal;
+        e.routineKind = RoutineKind::Scalar;
+        e.routineResolved = true;
       } else if (c.options.extension == SqlExtension::DuckDb && e.kind == ExprKind::Call &&
                  duckDbLambdaFunction(e.name)) {
         e.routineKind = RoutineKind::Scalar;
@@ -6070,6 +6342,7 @@ private:
       const bool quotedFilename = m.sqliteMaintenance && e.kind == ExprKind::Name && e.name.size() == 1 &&
           c.source.slice(e.origin).substr(0, 1) == "\"";
       if (!quotedFilename && !bindSqliteBooleanName(m, e, visible, outer, shape) &&
+          !(postgresGeneration && m.ddl && !postgresGenerationSystemColumn(*m.ddl, e).empty()) &&
           (e.kind == ExprKind::Name || e.kind == ExprKind::Star))
         bindName(m, e, visible, outer, shape);
     }
@@ -6089,6 +6362,8 @@ void lowerAndBind(Compilation &c, const CatalogSnapshot *catalog,
       c.selectArity = lower.selectArity(root);
     if (c.options.describeQueryOutput && c.statements.size() == 1 && c.diagnostics.size() == errors)
       c.queryOutput = lower.queryOutput(root);
+    if (c.dialect == Dialect::TiDB && c.diagnostics.size() == errors)
+      validateTiDbTtlAmount(c, c.model.at(root - 1));
     if (c.diagnostics.size() == errors)
       if (auto error = script.observe(c.model, root)) {
         c.report(error->code, error->range, error->message);

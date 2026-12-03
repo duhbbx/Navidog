@@ -255,7 +255,12 @@ bool Parser::mysqlPartitionAlter(DdlSyntax &ddl, bool afterComma) {
     else if (at("IMPORT")) kind = Kind::ImportTablespace;
   }
   if (!kind) return false;
-  if (afterComma) fail("partition operations do not follow a comma in ALTER TABLE");
+  const bool hasDirectives = !ddl.mysqlAlterDirectives.empty();
+  const bool addOrDrop = *kind == Kind::Add || *kind == Kind::Drop;
+  if (afterComma && !(hasDirectives && ddl.actions.empty() && addOrDrop))
+    fail("only ADD or DROP PARTITION can follow standalone online ALTER options and a comma");
+  if (!afterComma && hasDirectives && *kind != Kind::Remove)
+    fail("this partition operation requires its own ALTER TABLE statement or a preceding comma");
   if (*kind != Kind::Remove && !ddl.actions.empty())
     fail("this partition operation requires its own ALTER TABLE statement");
   auto &operation = ddl.partitionOperation.emplace();

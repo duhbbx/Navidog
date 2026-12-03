@@ -41,10 +41,11 @@ void EditorSqlTools::open(QWidget &pane, const SqlEditor &editor, EditorSqlTool 
     }
     const auto sqlText = editor.selectedSqlOrAll();
     const auto kind = found == profiles_.cend() ? navidog::DatabaseKind::Unknown : found->driver;
+    const auto versions = editor.serverVersions();
     if (tool == EditorSqlTool::Convert)
         showSqlConversion(&pane, context.dialect, sqlText, context, snapshot, settings_.formatting,
-                          output, kind);
+                          output, kind, versions);
     else
         showSqlOptimization(&pane, context.dialect, sqlText, context, snapshot, storePath_,
-                            statisticsKey, settings_, output, kind);
+                            statisticsKey, settings_, output, kind, versions);
 }

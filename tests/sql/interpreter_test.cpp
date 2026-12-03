@@ -90,6 +90,27 @@ void dynamicPaginationIsNotDropped() {
   equal(Dialect::PostgreSQL,"SELECT item_id FROM (SELECT 17 AS item_id);",{{std::int64_t{17}}});
   equal(Dialect::PostgreSQL,"SELECT column1 FROM (VALUES(17),(23));",{{std::int64_t{17}},{std::int64_t{23}}});
 }
+void postgresWindowNullTreatments() {
+  constexpr auto pg = Dialect::PostgreSQL;
+  const auto n = [](std::int64_t v) { return LocalValue{v}; };
+  const LocalValue null;
+  // PostgreSQL 19.0 reference results. Offsets move in either direction
+  // and zero must still read the current row, including a NULL.
+  equal(pg, "SELECT id, LEAD(v, off, -5) IGNORE NULLS OVER w, "
+            "LAG(v, off, -6) IGNORE NULLS OVER w, LEAD(v, 0, -7) IGNORE NULLS OVER w "
+            "FROM (VALUES (1,NULL,0),(2,10,-1),(3,NULL,1),(4,20,NULL),(5,NULL,2),(6,30,1)) t(id,v,off) "
+            "WINDOW w AS (ORDER BY id) ORDER BY id;",
+      {{n(1),null,null,null}, {n(2),n(-5),n(20),n(10)}, {n(3),n(20),n(10),null},
+       {n(4),null,null,n(20)}, {n(5),n(-5),n(10),null}, {n(6),n(-5),n(20),n(30)}});
+  equal(pg, "SELECT id, FIRST_VALUE(v) IGNORE NULLS OVER w, "
+            "NTH_VALUE(v,2) IGNORE NULLS OVER (ORDER BY id ROWS UNBOUNDED PRECEDING EXCLUDE CURRENT ROW), "
+            "LAST_VALUE(v) IGNORE NULLS OVER (ORDER BY id ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING EXCLUDE CURRENT ROW), "
+            "LAST_VALUE(v) RESPECT NULLS OVER w "
+            "FROM (VALUES (1,10),(2,NULL),(3,30),(4,NULL),(5,50)) t(id,v) "
+            "WINDOW w AS (ORDER BY id) ORDER BY id;",
+      {{n(1),n(10),null,n(50),n(10)}, {n(2),n(10),null,n(50),null}, {n(3),n(10),null,n(50),n(30)},
+       {n(4),n(10),n(30),n(50),null}, {n(5),n(10),n(30),null,n(50)}});
+}
 void calciteUnpivotRows() {
   const auto pg=Dialect::PostgreSQL;
   LanguageOptions options;
@@ -563,6 +584,7 @@ int main() {
   try {
     orderedFilterFallback();
     dynamicPaginationIsNotDropped();
+    postgresWindowNullTreatments();
     calciteUnpivotRows();
     calcitePivotIsBoundedAndRejectsUnverifiedComparisons();
     federatedScans();

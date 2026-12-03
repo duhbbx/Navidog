@@ -13,6 +13,7 @@
 #include <QRunnable>
 #include <QSaveFile>
 #include <QSemaphore>
+#include <QSignalBlocker>
 #include <QSplitter>
 #include <QThreadPool>
 #include <QVBoxLayout>
@@ -37,9 +38,20 @@ QString changeReason(sc::ConversionChangeKind kind) {
   case Kind::DateLiteral: return "使用不依赖会话日期格式的目标写法";
   case Kind::OneRowSource: return "按目标方言生成单行常量查询";
   case Kind::UpdateTarget: return "根据目标方言重写单表更新的目标引用";
+  case Kind::DeleteTarget: return "保留唯一删除目标，用目标方言表示参与匹配的来源表";
   case Kind::DdlCommit: return "按授权保留目标数据库的 DDL 提交行为";
   case Kind::RoutineBody: return "用目标过程语言重新生成作用域、声明和控制流";
   case Kind::AggregateFilter: return "将过滤掉的行映射为 NULL，保留计数值和整数宽度";
+  case Kind::GroupingQuantifier: return "为目标方言显式保留分组集合及其重复次数";
+  case Kind::GroupingAlias: return "将分组或 HAVING 中的别名展开为原表达式";
+  case Kind::GroupingPosition: return "解析分组位置或保留数值分组键的含义";
+  case Kind::GroupingAll: return "从 SELECT 的有效表达式生成明确的分组键";
+  case Kind::SequenceCache: return "在目标数据库采用每次分配一个序列值的设置";
+  case Kind::WindowNullTreatment: return "保留源窗口函数读取 NULL 的行为";
+  case Kind::WindowValuePosition: return "保留从窗口末端或开头选择值的行为";
+  case Kind::WindowDeclaration: return "将命名窗口展开成等价的窗口定义";
+  case Kind::CopyOption: return "沿用与源设置等价的目标导出默认值";
+  case Kind::NullSafeComparison: return "保留两侧为 NULL、单侧为 NULL 与整数比较的结果";
   }
   return {};
 }
@@ -59,6 +71,7 @@ public:
   sc::Dialect source, target;
   sc::SqlExtension extension = sc::SqlExtension::None;
   sc::FormatStyle style;
+  sc::ServerVersionOptions sourceVersions, targetVersions;
   QString text, fromQualifier, toQualifier;
   bool allowDdl = false;
   sc::NameResolutionContext names;
@@ -70,7 +83,9 @@ public:
     sc::ConversionResult result;
     try {
       sc::ConversionOptions options;
+      options.language.setServerVersions(sourceVersions);
       options.language.extension = extension;
+      options.targetLanguage.emplace().setServerVersions(targetVersions);
       options.names = names;
       navidog::MetadataCatalog catalog(snapshot);
       if (snapshot && snapshot->usable() &&
@@ -87,6 +102,7 @@ public:
       options.language.shouldStop = [flag = cancel, deadline] {
         return flag->load() || std::chrono::steady_clock::now() > deadline;
       };
+      options.targetLanguage->limits.sourceBytes = options.generation.maxBytes;
       options.allowDdlTransactionChange = allowDdl;
       if (!fromQualifier.isEmpty())
         options.qualifiers.push_back(
@@ -98,8 +114,7 @@ public:
           sc::convertSql(source, target, text.toUtf8().toStdString(), options);
       if(result.ok()) {
         sc::FormatOptions format;
-        format.language=options.language;
-        format.language.extension = sc::SqlExtension::None;
+        format.language=*options.targetLanguage;
         format.language.limits.sourceBytes=options.generation.maxBytes;
         format.maxOutputBytes=options.generation.maxBytes;
         format.shouldStop=options.language.shouldStop;
@@ -120,10 +135,12 @@ signals:
 class ConversionDialog final : public navidog::ui::Dialog {
   sc::Dialect initial;
   navidog::DatabaseKind sourceKind;
+  sc::ServerVersionOptions sourceVersions;
   sc::NameResolutionContext names;
   navidog::MetadataSnapshotPtr snapshot;
   sc::FormatStyle formatting;
-  navidog::ui::Select *sourceDialect, *targetDialect;
+  navidog::ui::Select *sourceDialect, *targetDialect, *targetVersion, *targetCompatibility;
+  QLabel *compatibilityLabel;
   SqlEditor *source;
   SqlReadOnlyView *output;
   QPlainTextEdit *model;
@@ -134,6 +151,64 @@ class ConversionDialog final : public navidog::ui::Dialog {
   QCheckBox *ddl;
   std::shared_ptr<std::atomic_bool> active;
   std::uint64_t revision = 0;
+  sc::ServerVersionOptions currentSourceVersions() const {
+    const auto dialect = static_cast<sc::Dialect>(sourceDialect->currentData().toInt());
+    const auto extension = static_cast<sc::SqlExtension>(sourceDialect->currentData(Qt::UserRole + 1).toInt());
+    return dialect == initial && extension == navidog::compilerExtensionFor(sourceKind) ?
+        sourceVersions : sc::ServerVersionOptions{};
+  }
+  void configureSourceEditor() {
+    const auto kind = sourceDialect->currentData(Qt::UserRole + 2).value<navidog::DatabaseKind>();
+    source->setDiagnosticContext(kind, {}, {}, false, currentSourceVersions());
+  }
+  navidog::DatabaseKind targetKind() const {
+    return targetDialect->currentData(Qt::UserRole + 1).value<navidog::DatabaseKind>();
+  }
+  sc::ServerVersionOptions targetVersionOptions() const {
+    const auto version = targetVersion->currentData().value<navidog::DatabaseVersion>();
+    auto result = navidog::compilerServerVersions(targetKind(), version, navidog::DatabaseVersion::Unknown,
+                                                  targetVersion->currentData(Qt::UserRole + 1).toString());
+    if (targetKind() == navidog::DatabaseKind::SQLServer && targetCompatibility->currentData().isValid())
+      result.sqlServerCompatibilityLevel = targetCompatibility->currentData().toInt();
+    return result;
+  }
+  void setTargetCompatibilityChoices() {
+    const QSignalBlocker blocked(targetCompatibility);
+    const auto previous = targetCompatibility->currentData();
+    const bool sqlServer = targetKind() == navidog::DatabaseKind::SQLServer;
+    compatibilityLabel->setVisible(sqlServer);
+    targetCompatibility->setVisible(sqlServer);
+    targetCompatibility->clear();
+    targetCompatibility->addItem("未指定");
+    if (!sqlServer) return;
+    const auto server = targetVersionOptions().sqlServerMajor;
+    for (int level = server.value_or(17) * 10; level >= 100; level -= 10)
+      targetCompatibility->addItem(QString::number(level), level);
+    if (previous.isValid()) {
+      const auto index = targetCompatibility->findData(previous);
+      if (index >= 0) targetCompatibility->setCurrentIndex(index);
+    }
+  }
+  void setTargetVersionChoices() {
+    const QSignalBlocker blocked(targetVersion);
+    targetVersion->clear();
+    targetVersion->addItem("未指定", QVariant::fromValue(navidog::DatabaseVersion::Auto));
+    const auto kind = targetKind();
+    for (const auto &version : navidog::versionsFor(kind)) {
+      if (navidog::compilerServerVersions(kind, version.version, navidog::DatabaseVersion::Unknown, {}) ==
+          sc::ServerVersionOptions{}) continue;
+      targetVersion->addItem(QString::fromUtf8(version.name), QVariant::fromValue(version.version));
+      if (version.version == navidog::DatabaseVersion::Oracle19) {
+        targetVersion->addItem("Oracle 19.28", QVariant::fromValue(version.version));
+        targetVersion->setItemData(targetVersion->count() - 1, QString("19.28"), Qt::UserRole + 1);
+      } else if (version.version == navidog::DatabaseVersion::TiDB8) {
+        targetVersion->addItem("TiDB 8.5.7", QVariant::fromValue(version.version));
+        targetVersion->setItemData(targetVersion->count() - 1, QString("TiDB 8.5.7"), Qt::UserRole + 1);
+      }
+    }
+    targetVersion->setEnabled(targetVersion->count() > 1);
+    setTargetCompatibilityChoices();
+  }
   void invalidate() {
     ++revision;
     if (active)
@@ -168,6 +243,8 @@ class ConversionDialog final : public navidog::ui::Dialog {
         sourceDialect->currentData(Qt::UserRole + 1).toInt());
     task->target =
         static_cast<sc::Dialect>(targetDialect->currentData().toInt());
+    task->sourceVersions = currentSourceVersions();
+    task->targetVersions = targetVersionOptions();
     task->text = source->toPlainText();
     task->style = formatting;
     task->names = names;
@@ -247,8 +324,9 @@ public:
   ConversionDialog(QWidget *parent, sc::Dialect dialect, const QString &text,
                    sc::NameResolutionContext names,
                    navidog::MetadataSnapshotPtr snapshot, sc::FormatStyle style,
-                   navidog::ui::ExportContext exportContext, navidog::DatabaseKind kind)
-      : navidog::ui::Dialog(parent), initial(dialect), sourceKind(kind),
+                   navidog::ui::ExportContext exportContext, navidog::DatabaseKind kind,
+                   sc::ServerVersionOptions versions)
+      : navidog::ui::Dialog(parent), initial(dialect), sourceKind(kind), sourceVersions(std::move(versions)),
         names(std::move(names)), snapshot(std::move(snapshot)), formatting(std::move(style)) {
     setObjectName("sqlConversionDialog");
     setWindowTitle("SQL 转换");
@@ -260,13 +338,16 @@ public:
     sourceDialect->setObjectName("conversionSourceDialect");
     targetDialect = new navidog::ui::Select;
     targetDialect->setObjectName("conversionTargetDialect");
-    for (auto d :
-         {sc::Dialect::MySQL, sc::Dialect::PostgreSQL, sc::Dialect::Oracle,
-          sc::Dialect::SQLServer, sc::Dialect::SQLite, sc::Dialect::MariaDB,
-          sc::Dialect::OceanBase, sc::Dialect::TiDB}) {
-      auto label = QString::fromLatin1(sc::dialectName(d));
-      sourceDialect->addItem(label, int(d));
-      targetDialect->addItem(label, int(d));
+    using Kind = navidog::DatabaseKind;
+    for (auto engine : {Kind::MySQL, Kind::PostgreSQL, Kind::Oracle, Kind::SQLServer,
+                        Kind::SQLite, Kind::MariaDB, Kind::OceanBase, Kind::TiDB, Kind::H2, Kind::Db2}) {
+      const auto d = navidog::compilerDialectFor(engine);
+      if (!d) continue;
+      const auto label = navidog::databaseKindName(engine);
+      sourceDialect->addItem(label, int(*d));
+      sourceDialect->setItemData(sourceDialect->count() - 1, QVariant::fromValue(engine), Qt::UserRole + 2);
+      targetDialect->addItem(label, int(*d));
+      targetDialect->setItemData(targetDialect->count() - 1, QVariant::fromValue(engine), Qt::UserRole + 1);
     }
     sourceDialect->setCurrentIndex(sourceDialect->findData(int(initial)));
     const auto sourceExtension = navidog::compilerExtensionFor(sourceKind);
@@ -274,6 +355,7 @@ public:
       sourceDialect->addItem(navidog::databaseKindName(sourceKind), int(initial));
       const int index = sourceDialect->count() - 1;
       sourceDialect->setItemData(index, int(sourceExtension), Qt::UserRole + 1);
+      sourceDialect->setItemData(index, QVariant::fromValue(sourceKind), Qt::UserRole + 2);
       sourceDialect->setCurrentIndex(index);
     }
     targetDialect->setCurrentIndex(targetDialect->findData(
@@ -289,6 +371,19 @@ public:
     context->addWidget(convert);
     context->addWidget(cancel);
     layout->addLayout(context);
+    auto *versionsLayout = new QHBoxLayout;
+    versionsLayout->addWidget(new QLabel("目标版本"));
+    targetVersion = new navidog::ui::Select;
+    targetVersion->setObjectName("conversionTargetVersion");
+    versionsLayout->addWidget(targetVersion);
+    compatibilityLabel = new QLabel("目标兼容级别");
+    versionsLayout->addWidget(compatibilityLabel);
+    targetCompatibility = new navidog::ui::Select;
+    targetCompatibility->setObjectName("conversionTargetCompatibility");
+    versionsLayout->addWidget(targetCompatibility);
+    versionsLayout->addStretch();
+    layout->addLayout(versionsLayout);
+    setTargetVersionChoices();
     auto *mappings = new QHBoxLayout;
     from = new navidog::ui::TextInput;
     to = new navidog::ui::TextInput;
@@ -312,8 +407,7 @@ public:
     leftLayout->addWidget(new QLabel("源 SQL（选区或全文副本；不要求对象已存在）"));
     source = new SqlEditor;
     source->setObjectName("conversionSource");
-    source->setDiagnosticContext(navidog::DatabaseKind::Unknown);
-    source->setHighlightDialect(initial);
+    configureSourceEditor();
     source->setPlainText(text);
     leftLayout->addWidget(source);
     splitter->addWidget(left);
@@ -378,14 +472,20 @@ public:
     connect(to, &QLineEdit::textChanged, this, [this] { invalidate(); });
     connect(sourceDialect, qOverload<int>(&QComboBox::currentIndexChanged),
             this, [this] {
-              source->setHighlightDialect(static_cast<sc::Dialect>(sourceDialect->currentData().toInt()));
+              configureSourceEditor();
               invalidate();
             });
     connect(targetDialect, qOverload<int>(&QComboBox::currentIndexChanged),
             this, [this] {
               output->setDialect(static_cast<sc::Dialect>(targetDialect->currentData().toInt()));
+              setTargetVersionChoices();
               invalidate();
             });
+    connect(targetVersion, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] {
+      setTargetCompatibilityChoices();
+      invalidate();
+    });
+    connect(targetCompatibility, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { invalidate(); });
     connect(ddl, &QCheckBox::toggled, this, [this] { invalidate(); });
     const auto locate = [this](QListWidgetItem *item) {
           if (!item->data(Qt::UserRole).isValid())
@@ -416,9 +516,10 @@ public:
 void showSqlConversion(QWidget *parent, sc::Dialect dialect,
                        const QString &source, sc::NameResolutionContext names,
                        navidog::MetadataSnapshotPtr snapshot, sc::FormatStyle formatting,
-                       navidog::ui::ExportContext exportContext, navidog::DatabaseKind kind) {
+                       navidog::ui::ExportContext exportContext, navidog::DatabaseKind kind,
+                       sc::ServerVersionOptions sourceVersions) {
   ConversionDialog dialog(parent, dialect, source, std::move(names),
-                          std::move(snapshot),std::move(formatting),std::move(exportContext),kind);
+                          std::move(snapshot),std::move(formatting),std::move(exportContext),kind,std::move(sourceVersions));
   dialog.exec();
 }
 #include "sql_conversion.moc"

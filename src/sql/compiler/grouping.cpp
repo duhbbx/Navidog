@@ -1,5 +1,6 @@
 #include "parser.hpp"
 #include "aggregate_functions.hpp"
+#include "oracle_grouping.hpp"
 #include <algorithm>
 #include <map>
 #include <set>
@@ -128,9 +129,9 @@ class Grouping {
         for (const auto &order : aggregate.ordering)
           key << order.descending << ':' << order.parenthesizedLiteral << ':';
       }
-      if (e.postgresAggregateOrder) {
-        key << "aggregate-order:" << e.argumentCount() << ':';
-        for (const auto &order : e.postgresAggregateOrder->ordering)
+      if (e.aggregateInputOrder) {
+        key << "aggregate-order:" << int(e.aggregateInputOrder->placement) << ':' << e.argumentCount() << ':';
+        for (const auto &order : e.aggregateInputOrder->ordering)
           key << order.descending << ':' << order.nulls << ':';
       }
       if (e.jsonConstructor) {
@@ -316,7 +317,7 @@ public:
     if (c.dialect == Dialect::PostgreSQL)
       for (const auto &call : q.expressions) {
         budget();
-        if (!call.postgresAggregateOrder || !call.distinct) continue;
+        if (!call.aggregateInputOrder || !call.distinct) continue;
         auto arguments = std::set<std::size_t>{};
         bool resolved = true;
         for (std::size_t i = 0; i < call.argumentCount(); ++i) {
@@ -338,6 +339,7 @@ public:
     if (q.kind != StatementKind::Select || q.setOperation ||
         (c.dialect != Dialect::PostgreSQL && c.dialect != Dialect::Oracle &&
          c.dialect != Dialect::SQLServer && c.dialect != Dialect::SQLite &&
+         c.dialect != Dialect::Db2 &&
          (c.dialect != Dialect::H2 || q.rowLocks.empty())))
       return;
     distinctOrder();
@@ -382,11 +384,12 @@ public:
                  "SQLite HAVING requires an aggregate/grouped query");
       return;
     }
-    if (q.groupBy.empty() && q.groupingSets.empty() && !q.groupByAll &&
+    if (q.groupBy.empty() && q.groupingSets.empty() && (!q.groupByAll || q.oracleGroupingKeysResolved) &&
         !q.having && !features->aggregate)
       return;
     std::set<std::size_t> grouped;
-    bool incompleteGroups = false;
+    const bool unresolvedOracleGrouping = q.groupByAll && c.dialect == Dialect::Oracle && !q.oracleGroupingKeysResolved;
+    bool incompleteGroups = unresolvedOracleGrouping;
     std::map<std::size_t, std::set<std::string>> groupedColumns;
     const bool inferred = q.groupByAll && c.options.extension == SqlExtension::DuckDb;
     auto groupingKeys = inferred ? duckDbGroupingKeys(incompleteGroups) : q.groupBy;
@@ -395,6 +398,9 @@ public:
       if (reference.kind == ExprKind::Number && !reference.outputColumn &&
           (c.dialect == Dialect::PostgreSQL || c.dialect == Dialect::SQLite ||
            isMySqlDialect(c.dialect)))
+        incompleteGroups = true;
+      if (c.dialect == Dialect::Oracle && q.context.oracleGroupByPositionEnabled &&
+          !reference.outputColumn && oracleGroupingPosition(q, id))
         incompleteGroups = true;
       if (reference.outputColumn &&
           *reference.outputColumn < q.projections.size())
@@ -458,7 +464,7 @@ public:
           continue;
       if (e.kind == ExprKind::Star) {
         // Do not expand unknown table shapes into invented columns.
-        if (q.groupBy.empty() && !q.tables.empty() &&
+        if (!unresolvedOracleGrouping && q.groupBy.empty() && !q.tables.empty() &&
             std::any_of(
                 q.projections.begin(), q.projections.end(),
                 [&](const auto &p) { return p.expression == current.id; }))
@@ -499,10 +505,45 @@ public:
     }
   }
 };
+void resolveGroupingSetMultiplicity(Compilation &c, ModelSelect &q) {
+  if (!q.groupQuantifier) return;
+  if (q.groupQuantifier->value == GroupingQuantifier::All || q.groupingSets.empty()) {
+    q.groupingSetMultiplicityResolved = true;
+    return;
+  }
+  using Column = std::pair<std::size_t, std::size_t>;
+  std::set<std::vector<Column>> seen;
+  std::vector<std::vector<ExprId>> normalized;
+  normalized.reserve(q.groupingSets.size());
+  for (const auto &set : q.groupingSets) {
+    checkStop(c);
+    std::set<Column> columns;
+    std::vector<ExprId> keys;
+    keys.reserve(set.size());
+    for (auto id : set) {
+      if (const auto output = q.expressions.at(id).outputColumn) {
+        if (*output >= q.projections.size()) return;
+        id = q.projections[*output].expression;
+      }
+      const auto &e = q.expressions.at(id);
+      if (e.kind != ExprKind::Name || !e.binding || e.binding->scope != q.id ||
+          e.localSymbol || e.outputColumn || !e.coalescedBindings.empty())
+        return; // Server expression identity is required for this grouping key.
+      if (columns.emplace(e.binding->table, e.binding->column).second)
+        keys.push_back(id);
+    }
+    if (seen.emplace(columns.begin(), columns.end()).second)
+      normalized.push_back(std::move(keys));
+  }
+  q.groupingSets = std::move(normalized);
+  q.groupingSetMultiplicityResolved = true;
+}
 } // namespace
 void validateGroupingSemantics(Compilation &c) {
-  for (const auto &q : c.model.queries) {
+  for (auto &q : c.model.queries) {
     checkStop(c);
+    resolveOracleGroupingAll(c, q);
+    resolveGroupingSetMultiplicity(c, q);
     Grouping(c, q).run();
   }
 }

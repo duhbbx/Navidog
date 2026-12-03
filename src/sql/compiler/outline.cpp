@@ -145,6 +145,7 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
     }
     for (const auto &action : ddl.actions)
       child(excerpt(shifted(action.origin, shift)), action.origin);
+    if (ddl.tiDbTtl) child(excerpt(shifted(ddl.tiDbTtl->origin, shift)), ddl.tiDbTtl->origin);
     if (ddl.names.size() > 1)
       for (const auto &name : ddl.names)
         if (!name.empty()) child(nameOf(ast, name), {name.front().range.begin, name.back().range.end});
@@ -227,6 +228,7 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
   }
   for (const auto &arm : sql.conflicts) {
     if (arm.action == ConflictClause::Action::DuplicateKey) child("ON DUPLICATE KEY UPDATE", arm.origin);
+    else if (arm.action == ConflictClause::Action::Select) child("ON CONFLICT DO SELECT", arm.origin);
     else if (arm.action != ConflictClause::Action::None)
       child(arm.action == ConflictClause::Action::Nothing ? "ON CONFLICT DO NOTHING" : "ON CONFLICT DO UPDATE", arm.origin);
   }
@@ -279,6 +281,16 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
   if (sql.oracleSession)
     for (const auto &setting : *sql.oracleSession)
       child(setting.parameter, setting.origin);
+  if (sql.db2Schema)
+    child(sql.db2Schema->value, sql.db2Schema->origin);
+  if (sql.db2SetPath)
+    for (const auto &term : sql.db2SetPath->terms)
+      child(excerpt(shifted(term.origin, shift)), term.origin);
+  if (sql.db2SetIsolation)
+    child(sql.db2SetIsolation->level ? std::string(db2IsolationName(*sql.db2SetIsolation->level)) : "RESET",
+          sql.db2SetIsolation->origin);
+  if (sql.db2WriteIsolation && sql.db2WriteIsolation->level)
+    child("WITH " + std::string(db2IsolationName(*sql.db2WriteIsolation->level)), sql.db2WriteIsolation->origin);
   if (sql.transaction && sql.transaction->action == TransactionAction::OracleSet)
     child("SET TRANSACTION options", sql.transaction->oracleOptionsRange);
   if (sql.transaction && sql.transaction->tiDbSnapshot)

@@ -4,6 +4,24 @@
 #include <map>
 #include <set>
 namespace navidog {
+sql::compiler::ServerVersionOptions compilerVersionsWithMetadata(
+    sql::compiler::ServerVersionOptions versions, DatabaseKind kind, const QString &database,
+    const MetadataSnapshotPtr &snapshot) {
+  if (!snapshot || snapshot->driver != kind || snapshot->database != database || !snapshot->usable())
+    return versions;
+  if (kind == DatabaseKind::SQLServer) {
+    if (!versions.sqlServerCompatibilityLevel)
+      versions.sqlServerCompatibilityLevel = snapshot->sqlServerCompatibilityLevel;
+    if (!versions.sqlServerCaseSensitiveIdentifiers)
+      versions.sqlServerCaseSensitiveIdentifiers = snapshot->caseSensitive;
+  } else if (kind == DatabaseKind::Db2) {
+    if (!versions.db2Aggregates.largeAggregation)
+      versions.db2Aggregates.largeAggregation = snapshot->db2Aggregates.largeAggregation;
+    if (!versions.db2Aggregates.decimalMode)
+      versions.db2Aggregates.decimalMode = snapshot->db2Aggregates.decimalMode;
+  }
+  return versions;
+}
 namespace {
 std::optional<sql::compiler::Dialect> compilerDialect(DatabaseKind kind) {
   return compilerDialectFor(kind);
@@ -323,6 +341,10 @@ std::vector<std::string> MetadataCatalog::resolvedSchemas(
       return {};
     return {schema};
   }
+  if (ctx.dialect == sql::compiler::Dialect::Db2) {
+    if (ctx.db2SchemaUnknown) return {};
+    if (!ctx.schema.empty()) return {ctx.schema};
+  }
   std::vector<std::string> result;
   for (const auto &p : snapshot_->searchPath)
     result.push_back(p.toStdString());
@@ -359,6 +381,7 @@ MetadataCatalog::findTable(const sql::compiler::NameResolutionContext &ctx,
     for (const auto &column : object.columns) {
       sql::compiler::ColumnDefinition definition{column.name.toStdString(),valueType(column.type,snapshot_->driver)};
       definition.nonNullKnown=column.nonNullKnown && object.kind=="table";
+      definition.postgresGenerated = column.postgresGenerated;
       if(auto type=lookup_->types.find(column.type.toStdString());type!=lookup_->types.end())definition.sqlType=type->second;
       table.columns.push_back(std::move(definition));
       if ((isMySqlFamily(snapshot_->driver) || !snapshot_->caseSensitive) &&
@@ -419,7 +442,9 @@ bool MetadataCatalog::tableLookupComplete(
     bool known = snapshot_->searchPath.contains(QString::fromStdString(schema));
     if (!known)
       for (const auto &object : snapshot_->objects)
-        if (object.schema.toStdString() == schema) {
+        if (object.schema.toStdString() == schema &&
+            (ctx.dialect != sql::compiler::Dialect::Db2 || object.kind == "table" ||
+             object.kind == "view" || object.kind == "materializedView")) {
           known = true;
           break;
         }

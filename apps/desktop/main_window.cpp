@@ -1641,18 +1641,8 @@ void MainWindow::updateServerInfo(const QString &id, const QString &raw,
         if (p.id == id) {
             if (p.serverVersion != raw || p.detectedVersion != detected) {
                 const bool languageChanged =
-                    navidog::compilerPostgresMajor(p.driver, p.version, p.detectedVersion) !=
-                        navidog::compilerPostgresMajor(p.driver, p.version, detected) ||
-                    navidog::compilerMysqlLegacyLockPriority(p.driver, p.version, p.detectedVersion) !=
-                        navidog::compilerMysqlLegacyLockPriority(p.driver, p.version, detected) ||
-                    navidog::compilerOracleMajor(p.driver, p.version, p.detectedVersion) !=
-                        navidog::compilerOracleMajor(p.driver, p.version, detected) ||
-                    navidog::compilerSqlServerMajor(p.driver, p.version, p.detectedVersion) !=
-                        navidog::compilerSqlServerMajor(p.driver, p.version, detected) ||
-                    navidog::compilerMariaDbVersion(p.driver, p.version, p.detectedVersion, p.serverVersion) !=
-                        navidog::compilerMariaDbVersion(p.driver, p.version, detected, raw) ||
-                    navidog::compilerMySqlVersion(p.driver, p.version, p.detectedVersion, p.serverVersion) !=
-                        navidog::compilerMySqlVersion(p.driver, p.version, detected, raw);
+                    navidog::compilerServerVersions(p.driver, p.version, p.detectedVersion, p.serverVersion) !=
+                    navidog::compilerServerVersions(p.driver, p.version, detected, raw);
                 p.serverVersion = raw;
                 p.detectedVersion = detected;
                 try {

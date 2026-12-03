@@ -213,7 +213,7 @@ class HepPlanner {
     const auto &facts = properties(input);
     if (!coversNonNullUniqueKey(facts, groups)) return id;
 
-    enum class Rewrite { Keep, IntegerValue, CountOne, CountNullable, SumBigInt, SumNumeric };
+    enum class Rewrite { Keep, IntegerValue, CountOne, CountNullable, CastBigInt, CastNumeric };
     std::vector<Rewrite> actions;
     c.charge(project.keys.size() * sizeof(Rewrite));
     for (auto ref : project.keys) {
@@ -232,6 +232,9 @@ class HepPlanner {
       const ExpressionRef argument{q.id, entry.operands.front()};
       const auto &arg = modelExpression(plan, argument);
       const auto col = boundScalarColumn(plan, argument);
+      const auto &inputType = plan.program.types.get(arg.sqlType);
+      const auto &resultType = plan.program.types.get(entry.sqlType);
+      const bool extremum = builtin->name == "MIN" || builtin->name == "MAX";
       if (builtin->name == "COUNT" && bits(ref) == 64) {
         if (arg.kind == ExprKind::Star && arg.name.empty()) actions.push_back(Rewrite::CountOne);
         else if (col) {
@@ -239,14 +242,20 @@ class HepPlanner {
                                               [&](const auto &known) { return same(*col, known); });
           actions.push_back(notNull ? Rewrite::CountOne : Rewrite::CountNullable);
         } else return id;
-      } else if (col && bits(argument) && (builtin->name == "MIN" || builtin->name == "MAX") &&
-                 sameIntegerType(plan, ref, argument)) {
+      } else if (col && extremum && bits(argument) && sameIntegerType(plan, ref, argument)) {
         actions.push_back(Rewrite::IntegerValue);
+      } else if (col && (extremum || builtin->name == "SUM") && boundedPostgresNumeric(inputType) &&
+                 q.tables[arg.binding->table].definition->columns[arg.binding->column].postgresGenerated !=
+                     PostgresGeneratedStorage::Virtual &&
+                 resultType == resolveAggregateType(Dialect::PostgreSQL, builtin->name, inputType).type) {
+        // Aggregates return unmodified NUMERIC. A bare column would expose
+        // its declared precision and scale as part of the output schema.
+        actions.push_back(Rewrite::CastNumeric);
       } else if (col && bits(argument) && builtin->name == "SUM") {
-        const auto &result = plan.program.types.get(entry.sqlType);
-        if (bits(argument) != 64 && bits(ref) == 64) actions.push_back(Rewrite::SumBigInt);
-        else if (bits(argument) == 64 && result.family == TypeFamily::Decimal && !result.arrayDimensions &&
-                 result.opaqueName.empty() && !result.precision && !result.scale) actions.push_back(Rewrite::SumNumeric);
+        if (bits(argument) != 64 && bits(ref) == 64) actions.push_back(Rewrite::CastBigInt);
+        else if (bits(argument) == 64 && resultType.family == TypeFamily::Decimal && !resultType.arrayDimensions &&
+                 resultType.opaqueName.empty() && !resultType.precision && !resultType.scale)
+          actions.push_back(Rewrite::CastNumeric);
         else return id;
       } else return id;
     }
@@ -297,7 +306,7 @@ class HepPlanner {
         }
         c.charge(sizeof(BasicTypeSpec<std::vector<std::string>>) + sizeof(std::string) + 8);
         auto target = std::make_shared<BasicTypeSpec<std::vector<std::string>>>();
-        target->name = {action == Rewrite::SumNumeric ? "numeric" : "bigint"};
+        target->name = {action == Rewrite::CastNumeric ? "numeric" : "bigint"};
         replacement.kind = ExprKind::Cast;
         replacement.castType = std::move(target);
         replacement.operands = {operand};
@@ -398,16 +407,19 @@ class HepPlanner {
     }
     return changed?append(std::move(project)):id;
   }
-  std::string nativeExtremum(ExpressionRef ref) const {
+  std::string nativeUnaryAggregate(ExpressionRef ref) const {
     using namespace compiler;
     const auto &call = modelExpression(plan, ref);
-    if (call.kind != ExprKind::Call || call.distinct || call.window || call.operands.size() != 1 ||
+    if (call.kind != ExprKind::Call || call.distinct || call.window || call.withinGroup || call.operands.size() != 1 ||
         (call.routineResolved && (call.routineSchema != "pg_catalog" ||
          call.routineKind != RoutineKind::Aggregate || call.routineVolatility != FunctionVolatility::Immutable)))
       return {};
     const auto builtin = builtinOperator(Dialect::PostgreSQL, call.name, call.nameQuoted, 1);
-    return builtin && builtin->kind == RoutineKind::Aggregate &&
-        (builtin->name == "MIN" || builtin->name == "MAX") ? builtin->name : std::string{};
+    return builtin && builtin->kind == RoutineKind::Aggregate ? builtin->name : std::string{};
+  }
+  std::string nativeExtremum(ExpressionRef ref) const {
+    auto name = nativeUnaryAggregate(ref);
+    return name == "MIN" || name == "MAX" ? name : std::string{};
   }
   RelId reduceGroupKeyExtrema(RelId id,RelNode project) {
     using namespace compiler;
@@ -2721,6 +2733,56 @@ class HepPlanner {
     }
     return &input;
   }
+  std::optional<std::vector<RelId>> verifiedAggregateUnionLeaves(const RelNode &root) {
+    constexpr std::size_t maxArms = 8;
+    if (root.inputs.size() > maxArms) return {};
+    const auto width = root.outputs.size();
+    std::vector<RelId> pending, leaves;
+    pending.reserve(maxArms);
+    leaves.reserve(maxArms);
+    pending.insert(pending.end(), root.inputs.rbegin(), root.inputs.rend());
+    std::vector<compiler::TypeId> types(width);
+    c.charge((2 * maxArms * sizeof(RelId)) + (width * sizeof(compiler::TypeId)));
+    while (!pending.empty()) {
+      c.stop();
+      const auto id = pending.back();
+      pending.pop_back();
+      const auto &arm = plan.nodes.at(id);
+      if (!arm.query || arm.outputs.size() != width || properties(id).mayHaveEffects) return {};
+      const auto &query = modelQuery(plan, arm.query);
+      if (query.setOperation) {
+        const auto *set = directSetInput(id, query.id);
+        if (!set || !isUnionAll(*set) || set->query != query.id || set->outputs.size() != width ||
+            set->inputs.size() < 2 || set->inputs.size() > maxArms - leaves.size() - pending.size() ||
+            query.setOperation->recursive ||
+            query.limit || query.offset || !query.orderBy.empty()) return {};
+        pending.insert(pending.end(), set->inputs.rbegin(), set->inputs.rend());
+        continue;
+      }
+      if (query.projections.size() != width ||
+          (arm.kind != RelKind::Scan &&
+           (arm.kind != RelKind::Project || arm.inputs.size() != 1 || arm.keys.size() != width ||
+            plan.nodes.at(arm.inputs.front()).kind != RelKind::Scan))) return {};
+      for (std::size_t i = 0; i < width; ++i) {
+        const ExpressionRef field{query.id, query.projections[i].expression};
+        if (arm.kind == RelKind::Project &&
+            (arm.keys[i].query != field.query || arm.keys[i].expression != field.expression)) return {};
+        const auto id = modelExpression(plan, field).sqlType;
+        const auto &type = plan.program.types.get(id);
+        const auto bits = signedIntegerBits(type);
+        const auto decimal = boundedPostgresNumeric(type);
+        if ((!bits && !decimal) || !boundScalarColumn(plan, field)) return {};
+        if (!leaves.empty()) {
+          const auto &expected = plan.program.types.get(types[i]);
+          if (bits != signedIntegerBits(expected) || decimal != boundedPostgresNumeric(expected)) return {};
+        }
+        types[i] = id;
+      }
+      leaves.push_back(id);
+    }
+    if (leaves.size() < 2) return {};
+    return leaves;
+  }
   RelId pullUpUnionConstants(RelId id,const RelNode &set) {
     using namespace compiler;
     if (plan.program.sourceDialect!=Dialect::PostgreSQL || !isUnionAll(set) ||
@@ -2896,7 +2958,7 @@ class HepPlanner {
     rename.outputs=project.outputs;
     return append(std::move(rename));
   }
-  RelId pushExtremumIntoUnion(RelId id, const RelNode &project) {
+  RelId pushAggregateIntoUnion(RelId id, const RelNode &project) {
     using namespace compiler;
     if (plan.program.sourceDialect != Dialect::PostgreSQL || project.kind != RelKind::Project ||
         project.inputs.size() != 1 || project.keys.empty() || project.keys.size() > 64 ||
@@ -2911,27 +2973,38 @@ class HepPlanner {
         wrapper.scalar || wrapper.materialized || wrapper.outputs.empty() ||
         wrapper.outputs.size() > 64) return id;
     if (!columns(finalAggregate.outputs, wrapper.outputs)) return id;
-    const auto &query = modelQuery(plan, project.query);
+    auto &query = plan.program.queries.at(project.query - 1);
     const auto &relation = query.tables.at(*wrapper.table);
     if (!query.catalogChecked || query.where || query.having || query.selectInto ||
         !relation.query || !relation.definition || !relation.definition->arityKnown) return id;
+    for (const auto &item : query.orderBy) {
+      const ExpressionRef key{query.id, item.expression};
+      const auto &expression = modelExpression(plan, key);
+      if (expression.outputColumn && *expression.outputColumn < project.outputs.size()) continue;
+      const auto column = boundScalarColumn(plan, key);
+      if (!column || !containsOutput(project, *column)) return id;
+    }
     const auto &unionQuery = modelQuery(plan, relation.query);
-    if (!unionQuery.setOperation || unionQuery.limit || unionQuery.offset ||
+    if (!unionQuery.setOperation || unionQuery.setOperation->recursive || unionQuery.limit || unionQuery.offset ||
         !unionQuery.orderBy.empty()) return id;
     const auto *operand = directSetInput(wrapper.inputs.front(), unionQuery.id);
-    if (!operand || !isUnionAll(*operand) || !verifiedIntegerSetInputs(*operand, unionQuery) ||
+    if (!operand || !isUnionAll(*operand) || operand->query != unionQuery.id || operand->inputs.size() < 2 ||
         operand->outputs.size() != wrapper.outputs.size()) return id;
+    const auto leaves = verifiedAggregateUnionLeaves(*operand);
+    if (!leaves) return id;
     auto united = *operand;
 
     const auto width = wrapper.outputs.size();
-    std::vector<ExpressionRef> partialResults(width);
     std::vector<bool> grouping(width);
-    c.charge(width * (sizeof(ExpressionRef) + sizeof(bool)));
+    std::vector<ExpressionRef> partialKeys;
+    std::vector<ColumnRef> partialOutputs;
+    c.charge(width * sizeof(bool) + (finalAggregate.keys.size() + project.keys.size()) *
+                                     (sizeof(ExpressionRef) + sizeof(ColumnRef)));
     const auto integer = [&](ExpressionRef ref) {
       return signedIntegerBits(plan.program.types.get(modelExpression(plan, ref).sqlType));
     };
     const auto position = [&](ExpressionRef ref) -> std::optional<std::size_t> {
-      if (ref.query != query.id || !integer(ref)) return {};
+      if (ref.query != query.id) return {};
       const auto column = boundScalarColumn(plan, ref);
       if (!column || column->table != *wrapper.table) return {};
       const auto index = modelExpression(plan, ref).binding->column;
@@ -2941,46 +3014,244 @@ class HepPlanner {
     for (const auto key : finalAggregate.keys) {
       c.stop();
       const auto index = position(key);
-      if (!index || grouping[*index]) return id;
+      if (!index || !integer(key) || grouping[*index]) return id;
       grouping[*index] = true;
-      partialResults[*index] = key;
+      partialKeys.push_back(key);
+      partialOutputs.push_back(wrapper.outputs[*index]);
     }
-    bool hasExtremum = false;
-    for (const auto ref : project.keys) {
+    c.charge(partialKeys.size() * sizeof(ColumnRef));
+    std::vector<ColumnRef> branchGroups;
+    branchGroups.reserve(partialKeys.size());
+    const auto redundant = [&](RelId arm) {
       c.stop();
+      const auto &facts = properties(arm);
+      if (facts.rows.maximum && *facts.rows.maximum <= 1) return true;
+      if (partialKeys.empty()) return false;
+      const auto &fields = plan.nodes.at(arm).outputs;
+      branchGroups.clear();
+      for (std::size_t i = 0; i < grouping.size(); ++i)
+        if (grouping[i]) branchGroups.push_back(fields[i]);
+      return coversNonNullUniqueKey(facts, branchGroups);
+    };
+    // One row per group in every arm means there is nothing to reduce locally.
+    if (std::all_of(leaves->begin(), leaves->end(), redundant)) return id;
+
+    enum class AggregateState { Min, Max, Count, Sum };
+    struct PartialState { ExpressionRef call; AggregateState operation; ExprId predicate; bool synthesized; };
+    struct AggregateOutput { std::size_t value; std::optional<std::size_t> divisor; };
+    using FilterOperand = std::variant<std::size_t, std::string>;
+    using FilterKey = std::tuple<ExprKind, std::string, std::vector<FilterOperand>>;
+    std::map<FilterKey, ExprId> verifiedFilters;
+    std::map<std::tuple<std::size_t, AggregateState, ExprId>, std::size_t> stateOrdinals;
+    std::vector<PartialState> states;
+    std::vector<std::optional<AggregateOutput>> finalStates(project.keys.size());
+    c.charge(project.keys.size() * 256);
+    const auto verifiedFilter = [&](ExprId predicate) -> std::optional<ExprId> {
+      const auto &condition = modelExpression(plan, {query.id, predicate});
+      const auto fields = totalPredicateColumns(plan, {query.id, predicate});
+      if (!fields || !std::all_of(fields->begin(), fields->end(), [&](const auto &field) {
+            return containsOutput(wrapper, field);
+          })) return {};
+      std::vector<FilterOperand> operands;
+      for (const auto operand : condition.operands) {
+        if (const auto index = position({query.id, operand})) {
+          operands.push_back(*index);
+        } else {
+          const auto &value = modelExpression(plan, {query.id, operand});
+          if (value.kind != ExprKind::Number) return {};
+          operands.push_back(value.value);
+        }
+      }
+      return verifiedFilters.try_emplace({condition.kind, condition.value, std::move(operands)}, predicate)
+          .first->second;
+    };
+    const auto useState = [&](std::size_t input, AggregateState operation, ExprId predicate,
+                              ExpressionRef call, bool synthesized = false) {
+      const auto [entry, inserted] = stateOrdinals.try_emplace({input, operation, predicate}, states.size());
+      if (inserted) states.push_back({call, operation, predicate, synthesized});
+      return entry->second;
+    };
+    for (std::size_t i = 0; i < project.keys.size(); ++i) {
+      c.stop();
+      const auto ref = project.keys[i];
       if (ref.query != query.id) return id;
       if (const auto index = position(ref)) {
         if (!grouping[*index]) return id;
         continue;
       }
-      if (nativeExtremum(ref).empty()) return id;
-      const ExpressionRef argument{query.id, modelExpression(plan, ref).operands.front()};
-      const auto index = position(argument);
-      if (!index || partialResults[*index].expression || integer(ref) != integer(argument)) return id;
-      partialResults[*index] = ref;
-      hasExtremum = true;
+      auto callRef = ref;
+      ExprId predicate = 0;
+      const auto &result = modelExpression(plan, ref);
+      if (result.kind == ExprKind::AggregateFilter) {
+        if (result.operands.size() != 2) return id;
+        const auto verified = verifiedFilter(result.operands[1]);
+        if (!verified) return id;
+        predicate = *verified;
+        callRef.expression = result.operands.front();
+      }
+      const auto name = nativeUnaryAggregate(callRef);
+      const bool average = name == "AVG";
+      if (name != "MIN" && name != "MAX" && name != "COUNT" && name != "SUM" && !average) return id;
+      const auto operation = name == "COUNT" ? AggregateState::Count :
+                             name == "SUM" || average ? AggregateState::Sum :
+                             name == "MIN" ? AggregateState::Min : AggregateState::Max;
+      const auto &call = modelExpression(plan, callRef);
+      const ExpressionRef argument{query.id, call.operands.front()};
+      const auto &operand = modelExpression(plan, argument);
+      const bool countRows = operation == AggregateState::Count && operand.kind == ExprKind::Star && operand.name.empty();
+      const auto index = countRows ? std::optional<std::size_t>{width} : position(argument);
+      if (!index) return id;
+      const auto &argumentType = plan.program.types.get(operand.sqlType);
+      const auto decimal = boundedPostgresNumeric(argumentType);
+      if (operation == AggregateState::Sum) {
+        // A bigint or a numeric typmod bounds each finite input well below
+        // the native numeric result limit, even after a bigint row count.
+        // Smaller integer SUMs can overflow bigint after reassociation.
+        if ((integer(argument) != 64 && !decimal) || plan.program.types.get(call.sqlType) !=
+            resolveAggregateType(Dialect::PostgreSQL, name, argumentType).type)
+          return id;
+      } else if (operation == AggregateState::Count) {
+        if (integer(ref) != 64 || (!countRows && !integer(argument) && !decimal)) return id;
+      } else if (decimal) {
+        // Equal inputs have the same declared scale in every arm, so the
+        // selected representative has the same numeric representation.
+        if (plan.program.types.get(call.sqlType) != resolveAggregateType(Dialect::PostgreSQL, name, argumentType).type)
+          return id;
+      } else if (!integer(argument) || integer(ref) != integer(argument)) return id;
+      AggregateOutput output{useState(*index, operation, predicate, callRef, average), std::nullopt};
+      if (average) output.divisor = useState(*index, AggregateState::Count, predicate, callRef, true);
+      finalStates[i] = output;
     }
-    // Each UNION field is represented by either a group key or one
-    // same-type extremum. Extra output fields and multiple aggregate states
-    // per field require independent projection/type mappings.
-    if (!hasExtremum || std::any_of(partialResults.begin(), partialResults.end(),
-        [](const auto ref) { return !ref.expression; })) return id;
-    const auto originalArms = united.inputs;
+    if (states.empty() || query.expressions.size() + 5 * states.size() + project.keys.size() > c.options.maxNodes)
+      return id;
+
+    // Separate state slots let one source column serve as a group key and
+    // feed distinct aggregates without changing the owning input relation.
+    const auto stateTable = query.tables.size();
+    auto stateShape = std::make_shared<TableDefinition>();
+    ModelTable stateInput;
+    stateInput.pseudo = true;
+    stateInput.definition = stateShape;
+    c.charge(sizeof(TableDefinition) + sizeof(ModelTable) + states.size() * (sizeof(ColumnDefinition) + sizeof(SqlType)));
+    std::vector<ExprId> rolledStates;
+    rolledStates.reserve(states.size());
+    const auto appendExpression = [&](ModelExpression expression) {
+      c.charge(sizeof(expression) + expression.operands.size() * sizeof(ExprId) + 64);
+      const auto id = static_cast<ExprId>(query.expressions.size());
+      query.expressions.push_back(std::move(expression));
+      return id;
+    };
+    for (std::size_t i = 0; i < states.size(); ++i) {
+      c.stop();
+      const auto &state = states[i];
+      auto partialRef = state.call;
+      auto call = modelExpression(plan, partialRef);
+      if (state.synthesized) {
+        const bool count = state.operation == AggregateState::Count;
+        const auto &operand = modelExpression(plan, {query.id, call.operands.front()});
+        const auto type = resolveAggregateType(Dialect::PostgreSQL, count ? "COUNT" : "SUM",
+                                               plan.program.types.get(operand.sqlType)).type;
+        const auto before = plan.program.types.accountedBytes();
+        ModelExpression partial;
+        partial.kind = ExprKind::Call;
+        partial.origin = call.origin;
+        partial.name = {"pg_catalog", count ? "count" : "sum"};
+        partial.operands = call.operands;
+        partial.sqlType = plan.program.types.intern(type);
+        partial.type = valueCategory(type);
+        c.charge(plan.program.types.accountedBytes() - before);
+        partialRef.expression = appendExpression(partial);
+        call = std::move(partial);
+      }
+      if (state.predicate) {
+        ModelExpression filtered;
+        filtered.kind = ExprKind::AggregateFilter;
+        filtered.origin = call.origin;
+        filtered.type = call.type;
+        filtered.sqlType = call.sqlType;
+        filtered.operands = {partialRef.expression, state.predicate};
+        partialRef.expression = appendExpression(std::move(filtered));
+      }
+      const auto field = "aggregate_state_" + std::to_string(i + 1);
+      stateShape->columns.push_back({field, call.type, std::make_shared<const SqlType>(plan.program.types.get(call.sqlType))});
+      ModelExpression reference;
+      reference.kind = ExprKind::Name;
+      reference.name = {field};
+      reference.origin = call.origin;
+      reference.type = call.type;
+      reference.sqlType = call.sqlType;
+      reference.binding = ColumnBinding{stateTable, i, query.id};
+      const auto stateRef = appendExpression(std::move(reference));
+      partialKeys.push_back(partialRef);
+      partialOutputs.push_back({query.id, stateTable, field});
+      if (state.operation != AggregateState::Count) {
+        call.operands = {stateRef};
+        rolledStates.push_back(appendExpression(std::move(call)));
+        continue;
+      }
+
+      // Each global branch emits a COUNT even when its input is empty.
+      // Recombine nonnegative bigint states exactly before restoring bigint.
+      const auto before = plan.program.types.accountedBytes();
+      const auto numeric = plan.program.types.intern(
+          resolveAggregateType(Dialect::PostgreSQL, "SUM", plan.program.types.get(call.sqlType)).type);
+      c.charge(plan.program.types.accountedBytes() - before);
+      ModelExpression sum;
+      sum.kind = ExprKind::Call;
+      sum.origin = call.origin;
+      sum.name = {"pg_catalog", "sum"};
+      sum.operands = {stateRef};
+      sum.type = ValueType::Decimal;
+      sum.sqlType = numeric;
+      auto bigint = std::make_shared<BasicTypeSpec<std::vector<std::string>>>();
+      bigint->name = {"bigint"};
+      c.charge(sizeof(*bigint) + sizeof(std::string) + 8);
+      ModelExpression cast;
+      cast.kind = ExprKind::Cast;
+      cast.origin = call.origin;
+      cast.castType = std::move(bigint);
+      cast.operands = {appendExpression(std::move(sum))};
+      cast.type = call.type;
+      cast.sqlType = call.sqlType;
+      rolledStates.push_back(appendExpression(std::move(cast)));
+    }
+    query.tables.push_back(std::move(stateInput));
+    auto result = project;
+    for (std::size_t i = 0; i < finalStates.size(); ++i) {
+      if (!finalStates[i]) continue;
+      const auto output = *finalStates[i];
+      const auto value = rolledStates[output.value];
+      if (!output.divisor) {
+        result.keys[i].expression = value;
+        continue;
+      }
+      // A NULL sum denotes no non-NULL inputs. PostgreSQL's strict numeric
+      // division returns NULL in that case, including the empty global group.
+      const auto &average = modelExpression(plan, project.keys[i]);
+      ModelExpression division;
+      division.kind = ExprKind::Call;
+      division.origin = average.origin;
+      division.name = {"pg_catalog", "numeric_div"};
+      division.operands = {value, rolledStates[*output.divisor]};
+      division.type = average.type;
+      division.sqlType = average.sqlType;
+      result.keys[i].expression = appendExpression(std::move(division));
+    }
     united.inputs.clear();
-    united.outputs = wrapper.outputs;
-    for (const auto arm : originalArms) {
+    united.outputs = partialOutputs;
+    for (const auto arm : *leaves) {
       auto source = wrapper;
       source.inputs = {arm};
       auto partial = finalAggregate;
       partial.inputs = {append(std::move(source))};
       auto output = project;
       output.inputs = {append(std::move(partial))};
-      output.keys = partialResults;
-      output.outputs = wrapper.outputs;
+      output.keys = partialKeys;
+      output.outputs = partialOutputs;
       united.inputs.push_back(append(std::move(output)));
     }
+    finalAggregate.outputs = std::move(partialOutputs);
     finalAggregate.inputs = {append(std::move(united))};
-    auto result = project;
     result.inputs = {append(std::move(finalAggregate))};
     return append(std::move(result));
   }
@@ -3722,6 +3993,308 @@ class HepPlanner {
     }
     return append(std::move(join));
   }
+  struct JoinComparison {
+    ColumnRef column;
+    std::string operation;
+    std::int64_t value;
+    compiler::ExprId literal;
+    compiler::SourceRange origin;
+    compiler::TypeId type;
+  };
+  using JoinRestriction = std::tuple<std::string, std::string, std::int64_t>;
+  struct JoinInference {
+    compiler::ExprId key;
+    JoinComparison condition;
+  };
+  std::optional<JoinComparison> transitiveComparison(ExpressionRef ref) {
+    using namespace compiler;
+    const auto &expr = modelExpression(plan, ref);
+    const auto &op = expr.value;
+    if (expr.kind != ExprKind::Binary || expr.operands.size() != 2 ||
+        (op != "=" && op != "<" && op != "<=" && op != ">" && op != ">=")) return {};
+    for (unsigned i = 0; i != 2; ++i) {
+      const ExpressionRef key{ref.query, expr.operands[i]}, literal{ref.query, expr.operands[1 - i]};
+      auto column = boundScalarColumn(plan, key);
+      if (!column || !signedIntegerBits(plan.program.types.get(modelExpression(plan, key).sqlType))) continue;
+      const auto number = exactIntegerLiteral(plan, literal);
+      if (!number) continue;
+      auto operation = op;
+      if (i && op != "=") operation.front() = op.front() == '<' ? '>' : '<';
+      return JoinComparison{std::move(*column), std::move(operation), *number, literal.expression, expr.origin, expr.sqlType};
+    }
+    return {};
+  }
+  bool totalTransitivePredicates(const std::vector<ExpressionRef> &terms, compiler::QueryId query) {
+    return terms.size() <= 32 && std::all_of(terms.begin(), terms.end(), [&](auto term) {
+      c.stop();
+      return term.query == query &&
+             (totalPredicateColumns(plan, term).has_value() || transitiveComparison(term).has_value());
+    });
+  }
+  std::optional<std::size_t> transitiveBaseTable(RelId input, const compiler::ModelStatement &q) {
+    const auto &scan = plan.nodes.at(input);
+    if (scan.kind != RelKind::Scan || scan.scanSource != ScanSource::BaseTable || scan.query != q.id ||
+        !scan.table || *scan.table >= q.tables.size() || !scan.inputs.empty() || !scan.predicates.empty() ||
+        scan.sampling || properties(input).mayHaveEffects)
+      return {};
+    const auto &table = q.tables[*scan.table].definition;
+    if (!table || !table->complete || !table->arityKnown ||
+        !table->rowSecurityDisabledKnown || !table->noDescendantsKnown)
+      return {};
+    return scan.table;
+  }
+  RelId filterInferredJoinInput(RelId input, compiler::ModelStatement &q, compiler::SourceRange origin,
+                               const std::vector<JoinInference> &inferred) {
+    using namespace compiler;
+    if (inferred.empty()) return input;
+    RelNode filter;
+    filter.kind = RelKind::Filter;
+    filter.query = q.id;
+    filter.origin = origin;
+    filter.inputs = {input};
+    filter.outputs = plan.nodes.at(input).outputs;
+    for (const auto &condition : inferred) {
+      ModelExpression expression;
+      expression.kind = ExprKind::Binary;
+      expression.type = ValueType::Boolean;
+      expression.sqlType = condition.condition.type;
+      expression.value = condition.condition.operation;
+      expression.origin = condition.condition.origin;
+      expression.operands = {condition.key, condition.condition.literal};
+      c.charge(sizeof(expression) + expression.value.size() + 2 * sizeof(ExprId));
+      filter.predicates.push_back({q.id, static_cast<ExprId>(q.expressions.size())});
+      q.expressions.push_back(std::move(expression));
+    }
+    return append(std::move(filter));
+  }
+  RelId pushTransitiveInnerGraph(RelId id, compiler::ModelStatement &q) {
+    using namespace compiler;
+    std::vector<RelId> pending{id}, traversal;
+    std::set<RelId> seen;
+    std::map<std::size_t, RelId> scans;
+    std::size_t predicateCount = 0;
+    while (!pending.empty()) {
+      c.stop();
+      const auto nodeId = pending.back();
+      pending.pop_back();
+      if (traversal.size() >= 40 || !seen.insert(nodeId).second) return id;
+      traversal.push_back(nodeId);
+      const auto &node = plan.nodes.at(nodeId);
+      if (node.query != q.id || node.fixedOrder || node.distinct || node.correlated) return id;
+      if (node.kind == RelKind::Scan) {
+        const auto table = transitiveBaseTable(nodeId, q);
+        if (!table || scans.size() >= 6 || !scans.emplace(*table, nodeId).second) return id;
+        continue;
+      }
+      if (node.kind == RelKind::Join) {
+        if (node.join != JoinKind::Inner || node.inputs.size() != 2) return id;
+      } else if (node.kind != RelKind::Filter || node.inputs.size() != 1) {
+        return id;
+      }
+      predicateCount += node.predicates.size();
+      if (predicateCount > 64 || !totalTransitivePredicates(node.predicates, q.id)) return id;
+      pending.insert(pending.end(), node.inputs.rbegin(), node.inputs.rend());
+    }
+    if (scans.size() < 3) return id;
+    c.charge(traversal.size() * 8 * sizeof(RelId) + predicateCount * sizeof(ExpressionRef));
+
+    using MemberKey = std::pair<std::size_t, std::string>;
+    struct Member {
+      ColumnRef column;
+      ExprId expression;
+      std::size_t parent;
+    };
+    std::map<MemberKey, std::size_t> positions;
+    std::vector<Member> members;
+    const auto insertMember = [&](const ColumnRef &field, ExprId expression) {
+      const auto [entry, inserted] = positions.emplace(MemberKey{field.table, field.name}, members.size());
+      if (inserted) {
+        c.charge(sizeof(Member) + sizeof(MemberKey) + 4 * sizeof(void *) + field.name.size() * 2);
+        members.push_back({field, expression, entry->second});
+      }
+      return entry->second;
+    };
+    const auto root = [&](std::size_t member) {
+      while (members[member].parent != member) {
+        members[member].parent = members[members[member].parent].parent;
+        member = members[member].parent;
+      }
+      return member;
+    };
+    std::map<RelId, std::size_t> singleTables;
+    std::map<std::size_t, std::set<JoinRestriction>> known;
+    std::vector<JoinComparison> facts;
+    for (auto it = traversal.rbegin(); it != traversal.rend(); ++it) {
+      const auto &node = plan.nodes.at(*it);
+      if (node.kind == RelKind::Scan) {
+        singleTables.emplace(*it, *node.table);
+      } else if (node.kind == RelKind::Filter) {
+        const auto child = singleTables.find(node.inputs.front());
+        if (child != singleTables.end()) singleTables.emplace(*it, child->second);
+      }
+      const auto local = singleTables.find(*it);
+      for (const auto term : node.predicates) {
+        c.stop();
+        if (const auto eq = integerEqualityColumns(plan, term, IntegerEquality::ExactSigned);
+            eq && eq->first.table != eq->second.table &&
+            scans.count(eq->first.table) && scans.count(eq->second.table)) {
+          const auto &expression = modelExpression(plan, term);
+          const auto left = insertMember(eq->first, expression.operands.front());
+          const auto right = insertMember(eq->second, expression.operands.back());
+          members[root(right)].parent = root(left);
+        }
+        if (auto comparison = transitiveComparison(term)) {
+          if (local != singleTables.end() && local->second == comparison->column.table) {
+            auto &restrictions = known[local->second];
+            if (restrictions.emplace(comparison->column.name, comparison->operation, comparison->value).second)
+              c.charge(sizeof(JoinRestriction) + 4 * sizeof(void *) +
+                       comparison->column.name.size() + comparison->operation.size());
+          }
+          c.charge(sizeof(JoinComparison) + comparison->column.name.size() + comparison->operation.size());
+          facts.push_back(std::move(*comparison));
+        }
+      }
+    }
+    std::map<std::size_t, std::vector<JoinInference>> inferred;
+    std::size_t count = 0;
+    for (const auto &fact : facts) {
+      const auto source = positions.find({fact.column.table, fact.column.name});
+      if (source == positions.end()) continue;
+      const auto component = root(source->second);
+      for (std::size_t i = 0; i < members.size(); ++i) {
+        c.stop();
+        const auto &member = members[i];
+        if (root(i) != component) continue;
+        auto &conditions = inferred[member.column.table];
+        if (conditions.size() >= 16 ||
+            !known[member.column.table].emplace(member.column.name, fact.operation, fact.value).second)
+          continue;
+        c.charge(sizeof(JoinRestriction) + sizeof(JoinInference) + 4 * sizeof(void *) +
+                 fact.column.name.size() + member.column.name.size() + 2 * fact.operation.size());
+        conditions.push_back({member.expression, fact});
+        ++count;
+      }
+    }
+    if (!count || q.expressions.size() + count > c.options.maxNodes) return id;
+    std::map<RelId, RelId> rebuilt;
+    for (auto it = traversal.rbegin(); it != traversal.rend(); ++it) {
+      auto node = plan.nodes.at(*it);
+      auto replacement = *it;
+      if (node.kind == RelKind::Scan) {
+        const auto filters = inferred.find(*node.table);
+        if (filters != inferred.end())
+          replacement = filterInferredJoinInput(*it, q, node.origin, filters->second);
+      } else {
+        bool changed = false;
+        for (auto &child : node.inputs) {
+          const auto next = rebuilt.at(child);
+          changed |= next != child;
+          child = next;
+        }
+        if (changed) replacement = append(std::move(node));
+      }
+      rebuilt.emplace(*it, replacement);
+    }
+    return rebuilt.at(id);
+  }
+  RelId pushTransitiveJoinPredicates(RelId id, const RelNode &owner) {
+    using namespace compiler;
+    if (!c.options.filterPushdown || plan.program.sourceDialect != Dialect::PostgreSQL ||
+        plan.program.sourceExtension != SqlExtension::None) return id;
+    const bool external = owner.kind == RelKind::Filter && owner.inputs.size() == 1;
+    const auto &candidate = external ? plan.nodes.at(owner.inputs.front()) : owner;
+    if (candidate.kind != RelKind::Join || candidate.query != owner.query || candidate.inputs.size() != 2 ||
+        candidate.fixedOrder || candidate.distinct || candidate.correlated || candidate.predicates.empty() ||
+        (candidate.join != JoinKind::Inner && candidate.join != JoinKind::Left && candidate.join != JoinKind::Right)) return id;
+    auto &q = plan.program.queries.at(candidate.query - 1);
+    if (!q.catalogChecked) return id;
+    const auto nestedJoin = [&](RelId input) {
+      for (unsigned depth = 0; depth != 4; ++depth) {
+        const auto &node = plan.nodes.at(input);
+        if (node.kind == RelKind::Join) return true;
+        if (node.kind != RelKind::Filter || node.inputs.size() != 1) return false;
+        input = node.inputs.front();
+      }
+      return false;
+    };
+    if (candidate.join == JoinKind::Inner && std::any_of(candidate.inputs.begin(), candidate.inputs.end(), nestedJoin)) {
+      if (const auto expanded = pushTransitiveInnerGraph(id, q); expanded != id) return expanded;
+    }
+    if (!totalTransitivePredicates(candidate.predicates, q.id) ||
+        (external && !totalTransitivePredicates(owner.predicates, q.id))) return id;
+
+    std::array<std::size_t,2> tables{};
+    std::array<std::vector<ExpressionRef>,2> filters;
+    for (std::size_t side = 0; side < tables.size(); ++side) {
+      auto input = candidate.inputs[side];
+      for (unsigned depth = 0; plan.nodes.at(input).kind == RelKind::Filter; ++depth) {
+        const auto &filter = plan.nodes.at(input);
+        if (depth >= 4 || filter.inputs.size() != 1 || filter.query != q.id ||
+            !totalTransitivePredicates(filter.predicates, q.id) ||
+            filter.predicates.size() + filters[side].size() > 32) return id;
+        filters[side].insert(filters[side].end(), filter.predicates.begin(), filter.predicates.end());
+        input = filter.inputs.front();
+      }
+      const auto table = transitiveBaseTable(input, q);
+      if (!table) return id;
+      tables[side] = *table;
+    }
+    if (tables[0] == tables[1]) return id;
+    std::array<std::set<JoinRestriction>,2> known;
+    std::array<std::vector<JoinComparison>,2> facts;
+    const auto collect = [&](ExpressionRef ref, std::optional<std::size_t> below) {
+      c.stop();
+      auto test = transitiveComparison(ref);
+      if (!test) return;
+      const auto side = test->column.table == tables[0] ? 0u : 1u;
+      if (test->column.table != tables[side] || (below && *below != side)) return;
+      if (below) {
+        const auto [where, inserted] = known[side].emplace(test->column.name, test->operation, test->value);
+        if (inserted) c.charge(sizeof(JoinRestriction) + 4 * sizeof(void *) + test->column.name.size() + test->operation.size());
+      }
+      c.charge(sizeof(JoinComparison) + test->column.name.size() + test->operation.size());
+      facts[side].push_back(std::move(*test));
+    };
+    for (std::size_t side = 0; side < filters.size(); ++side)
+      for (auto term : filters[side]) collect(term, side);
+    for (auto term : candidate.predicates) collect(term, {});
+    if (external)
+      for (auto term : owner.predicates) collect(term, {});
+
+    std::array<std::vector<JoinInference>,2> inferred;
+    for (auto term : candidate.predicates) {
+      c.stop();
+      const auto equal = integerEqualityColumns(plan, term);
+      if (!equal) continue;
+      const auto reversed = equal->first.table == tables[1] && equal->second.table == tables[0];
+      if (!reversed && (equal->first.table != tables[0] || equal->second.table != tables[1])) continue;
+      const auto &expr = modelExpression(plan, term);
+      const std::array keys{expr.operands[reversed ? 1 : 0], expr.operands[reversed ? 0 : 1]};
+      const std::array<const ColumnRef *,2> columns{reversed ? &equal->second : &equal->first,
+                                                   reversed ? &equal->first : &equal->second};
+      for (std::size_t from = 0; from < facts.size(); ++from) {
+        if ((candidate.join == JoinKind::Left && from == 1) || (candidate.join == JoinKind::Right && from == 0)) continue;
+        const auto to = 1 - from;
+        for (const auto &test : facts[from]) {
+          if (inferred[to].size() >= 16 || !same(test.column, *columns[from])) continue;
+          if (!known[to].emplace(columns[to]->name, test.operation, test.value).second) continue;
+          c.charge(sizeof(JoinInference) + sizeof(JoinRestriction) + 4 * sizeof(void *) +
+                   test.column.name.size() + columns[to]->name.size() + 2 * test.operation.size());
+          inferred[to].push_back({keys[to], test});
+        }
+      }
+    }
+    const auto count = inferred[0].size() + inferred[1].size();
+    if (!count || q.expressions.size() + count > c.options.maxNodes) return id;
+    auto join = candidate;
+    for (std::size_t side = 0; side < inferred.size(); ++side)
+      join.inputs[side] = filterInferredJoinInput(join.inputs[side], q, join.origin, inferred[side]);
+    const auto pushed = append(std::move(join));
+    if (!external) return pushed;
+    auto result = owner;
+    result.inputs = {pushed};
+    return append(std::move(result));
+  }
   RelId rule(RelId id,HepRule rule) {
     const auto n=plan.nodes.at(id);
     if (rule == HepRule::DecorrelateExists)
@@ -3759,11 +4332,13 @@ class HepPlanner {
     if (rule == HepRule::AggregateMerge)
       return mergeExtremumAggregates(id,n);
     if (rule == HepRule::AggregateUnionTranspose)
-      return pushExtremumIntoUnion(id,n);
+      return pushAggregateIntoUnion(id,n);
     if (rule == HepRule::AggregateGroupingSetsToUnion)
       return splitGroupingSets(id,n);
     if (rule == HepRule::JoinDeriveNotNull)
       return deriveJoinNullFilters(id, n);
+    if (rule == HepRule::JoinPushTransitivePredicates)
+      return pushTransitiveJoinPredicates(id, n);
     if (rule == HepRule::ValuesReduce)
       return reduceValues(id, n);
     if (rule == HepRule::ProjectMerge)
@@ -3843,7 +4418,7 @@ class HepPlanner {
     case HepRule::PruneEmpty:case HepRule::DecorrelateExists:case HepRule::RemoveUnusedOuterJoin:
     case HepRule::RewriteInSubquery:case HepRule::MarkToSemiOrAntiJoin:
     case HepRule::AggregateRemove:case HepRule::AggregateJoinRemove:
-    case HepRule::JoinDeriveNotNull:
+    case HepRule::JoinDeriveNotNull:case HepRule::JoinPushTransitivePredicates:
     case HepRule::AggregateCaseToFilter:case HepRule::AggregateMerge:case HepRule::ValuesReduce:
     case HepRule::AggregateReduceFunctionsOnGroupKeys:case HepRule::AggregateExtractProject:
     case HepRule::AggregateFilterToFilteredAggregate:
@@ -4025,12 +4600,13 @@ class HepPlanner {
           reason="中间左连接的匹配键唯一，后续条件和结果都未使用该输入，可以移除这一层而保持整行重数";
         if(selected==HepRule::ProjectOverSumToSum0)reason="每个窗口帧都保留当前行，且整数求和参数已验证非空。运行时可省去每帧的非空计数";
         if(selected==HepRule::AggregateMerge)reason="外层分组键是内层分组键的子集，已验证的同类型 MIN/MIN 与 MAX/MAX 可只聚合一次，保留 NULL 和全局空组";
-        if(selected==HepRule::AggregateUnionTranspose)reason="在 UNION ALL 各分支先计算同类型整数 MIN/MAX，再对同一分组键合并极值。保留 NULL、重复输入与空组语义";
+        if(selected==HepRule::AggregateUnionTranspose)reason="在 UNION ALL 分支先计算极值、计数及精确数值状态。匹配精度和小数位的 NUMERIC 可计算极值；FILTER 保留在原聚合中，AVG 共享同条件的 SUM 和非空 COUNT";
         if(selected==HepRule::AggregateProjectPullUpConstants)reason="已验证的筛选让部分整数分组键保持同值。聚合仅使用变化的键，投影恢复原类型的常量，至少保留一个分组键以维护空输入语义";
         if(selected==HepRule::AggregateGroupingSetsToUnion)reason="各分组集合独立聚合后用 UNION ALL 合并。缺席的键补入同类型 NULL，按分支计算 GROUPING，保留重复集合和空输入上的总计";
         if(selected==HepRule::ValuesReduce)reason="在已知类型的字面量 VALUES 行上预先计算整数/布尔过滤，或按列位置完成直接投影。保留列名、重复行和三值逻辑";
         if(selected==HepRule::ProjectMerge)reason="按位置合并派生表的直接列投影。保留结果列名、顺序、类型与底层过滤，避免重复读取和投影无用字段";
         if(selected==HepRule::JoinDeriveNotNull)reason="已验证的整数等值键在 NULL 时无法匹配。仅过滤两侧内连接输入或外连接的可补 NULL 输入";
+        if(selected==HepRule::JoinPushTransitivePredicates)reason="整数等值键匹配时值相同。在对应输入提前应用已验证的范围条件，同时保留原条件、重复行和外连接补 NULL 语义";
         if(selected==HepRule::SimplifyOuterJoin)reason="WHERE 的标量 IS NOT NULL 拒绝对应一侧的补 NULL 行；保留原过滤条件、列身份与基线，统计估计不作证明";
         if(selected==HepRule::DecorrelateExists)reason="EXISTS / NOT EXISTS 只依赖是否有同类型整数等值匹配；保留左侧重复行，右侧重复不放大结果，NULL 不构成匹配";
         if(selected==HepRule::RewriteInSubquery)reason="WHERE IN 只保留找到等值匹配的行；NOT IN 必须证明两个键都非空，才能使用普通反连接";
@@ -4139,6 +4715,7 @@ const char* hepRuleName(HepRule rule) {
   case HepRule::AggregateProjectPullUpConstants:return "HepAggregateProjectPullUpConstants";
   case HepRule::ValuesReduce:return "HepValuesReduce";
   case HepRule::JoinDeriveNotNull:return "HepJoinDeriveNotNull";
+  case HepRule::JoinPushTransitivePredicates:return "HepJoinPushTransitivePredicates";
   case HepRule::FilterNullability:return "HepFilterNullability";
   case HepRule::PruneEmpty:return "HepPruneEmpty";
   case HepRule::SimplifyOuterJoin:return "HepSimplifyOuterJoin";

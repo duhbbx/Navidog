@@ -1,5 +1,6 @@
 #include "navidog/sql/compiler/compiler.hpp"
 #include "navidog/sql/compiler/conversion.hpp"
+#include "navidog/sql/compiler/dialect_features.hpp"
 #include "navidog/sql/compiler/formatter.hpp"
 #include "navidog/sql/compiler/script_context.hpp"
 #include "navidog/sql/optimizer/optimizer.hpp"
@@ -13,6 +14,93 @@
 
 using namespace navidog::sql::compiler;
 namespace {
+enum class VersionOption { None, MariaDb, MySql, TiDb, OceanBase, Oracle, Postgres, Sqlite, SqlServer, Compatibility,
+                           Db2LargeAggregation, Db2DecimalMode };
+VersionOption versionOption(std::string_view option) {
+  if (option == "mariadb-version") return VersionOption::MariaDb;
+  if (option == "mysql-version") return VersionOption::MySql;
+  if (option == "tidb-version") return VersionOption::TiDb;
+  if (option == "oceanbase-version") return VersionOption::OceanBase;
+  if (option == "oracle-version") return VersionOption::Oracle;
+  if (option == "postgres-major") return VersionOption::Postgres;
+  if (option == "sqlite-version") return VersionOption::Sqlite;
+  if (option == "sqlserver-major") return VersionOption::SqlServer;
+  if (option == "sqlserver-compatibility") return VersionOption::Compatibility;
+  if (option == "db2-large-aggregation") return VersionOption::Db2LargeAggregation;
+  if (option == "db2-decimal-mode") return VersionOption::Db2DecimalMode;
+  return VersionOption::None;
+}
+Dialect versionDialect(VersionOption option) {
+  switch (option) {
+  case VersionOption::MariaDb: return Dialect::MariaDB;
+  case VersionOption::MySql: return Dialect::MySQL;
+  case VersionOption::TiDb: return Dialect::TiDB;
+  case VersionOption::OceanBase: return Dialect::OceanBase;
+  case VersionOption::Oracle: return Dialect::Oracle;
+  case VersionOption::Postgres: return Dialect::PostgreSQL;
+  case VersionOption::Sqlite: return Dialect::SQLite;
+  case VersionOption::SqlServer:
+  case VersionOption::Compatibility: return Dialect::SQLServer;
+  case VersionOption::Db2LargeAggregation:
+  case VersionOption::Db2DecimalMode: return Dialect::Db2;
+  case VersionOption::None: throw std::logic_error("version dialect requires a version option");
+  }
+  throw std::logic_error("invalid version option");
+}
+bool readVersion(VersionOption option, std::string_view value, LanguageOptions &language) {
+  if (option == VersionOption::Db2LargeAggregation) {
+    if (value != "yes" && value != "no") return false;
+    language.db2Aggregates.largeAggregation = value == "yes";
+    return true;
+  }
+  if (option == VersionOption::Db2DecimalMode) {
+    if (value == "default") language.db2Aggregates.decimalMode = Db2DecimalMode::Default;
+    else if (value == "dec15") language.db2Aggregates.decimalMode = Db2DecimalMode::Dec15;
+    else if (value == "dec31") language.db2Aggregates.decimalMode = Db2DecimalMode::Dec31;
+    else return false;
+    return true;
+  }
+  if (option == VersionOption::TiDb || option == VersionOption::OceanBase) {
+    const auto version = parseEngineVersion(value);
+    if (!version || (option == VersionOption::TiDb && version->revision)) return false;
+    if (option == VersionOption::TiDb) language.tiDbVersion = version;
+    else language.oceanBaseVersion = version;
+    return true;
+  }
+  if (option == VersionOption::Postgres || option == VersionOption::SqlServer ||
+      option == VersionOption::Compatibility) {
+    if (value.empty()) return false;
+    const auto end = value.data() + value.size();
+    int version = 0;
+    const auto parsed = std::from_chars(value.data(), end, version);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || version <= 0) return false;
+    if (option == VersionOption::Postgres) language.postgresMajor = version;
+    else if (option == VersionOption::SqlServer) language.sqlServerMajor = version;
+    else language.sqlServerCompatibilityLevel = version;
+    return true;
+  }
+  const auto version = parseMySqlVersion(value);
+  if (!version) return false;
+  switch (option) {
+  case VersionOption::MariaDb:
+    if (version->patch) return false;
+    language.mariaDbVersion = std::pair{version->major, version->minor};
+    return true;
+  case VersionOption::MySql:
+    language.mySqlVersion = version;
+    return true;
+  case VersionOption::Oracle:
+    language.oracleMajor = version->major;
+    language.oracleReleaseUpdate = version->minor;
+    return true;
+  case VersionOption::Sqlite:
+    if (version->major > 999 || version->minor > 999 || version->patch.value_or(0) > 999) return false;
+    language.sqliteVersionNumber = version->major * 1000000 + version->minor * 1000 + version->patch.value_or(0);
+    return true;
+  default:
+    return false;
+  }
+}
 int rewriteUsingDeclarations(const std::string &path, std::string query,
                              const LanguageOptions &options, bool allowPartial) {
   using namespace navidog::sql::optimizer;
@@ -112,10 +200,9 @@ int main(int argc, char **argv) {
   bool ddlReview = false, emitPlan = false;
   bool calciteExtensions = false;
   bool mysqlIgnoreSpace = false;
-  std::optional<std::pair<int, int>> mariaDbVersion;
-  std::optional<MySqlVersion> mySqlVersion;
-  std::optional<int> sqlServerMajor;
-  std::optional<int> sqliteVersionNumber;
+  NameResolutionContext names;
+  LanguageOptions options, targetLanguage;
+  std::optional<Dialect> targetVersionDialect;
   navidog::sql::optimizer::LocalRow bindings;
   navidog::sql::optimizer::LocalExchangeSpec exchange;
   bool exchangeCountSpecified=false;
@@ -123,11 +210,15 @@ int main(int argc, char **argv) {
   auto usage = [] {
     std::cerr << "Usage: navidog-sql --dialect "
                  "mysql|postgresql|oracle|sqlite|sqlserver|mariadb|oceanbase|tidb|"
-                 "duckdb|clickhouse|cockroachdb|doris|starrocks|yugabytedb|opengauss|h2 "
+                 "duckdb|clickhouse|cockroachdb|doris|starrocks|yugabytedb|opengauss|h2|db2 "
                  "[--ast|--model|--emit source-dialect|--convert "
                  "target-dialect|--optimize|--emit-plan|--evaluate [--bind number|true|false|null]...|--format] [--style file] "
                  "[--preset Readable|Compact|Expanded] [--dump-format-config] [--calcite-extensions] [--mysql-ignore-space] "
-                  "[--mariadb-version major.minor] [--mysql-version major.minor[.patch]] [--sqlserver-major major] [--sqlite-version major.minor[.patch]] [file|-]\n"
+                 "[--mariadb-version major.minor] [--mysql-version major.minor[.patch]] [--postgres-major major] [--oracle-version major.update] [--sqlserver-major major] [--sqlserver-compatibility level] [--sqlite-version major.minor[.patch]]\n"
+                 "                 [--tidb-version major[.minor[.patch]]] [--oceanbase-version major[.minor[.patch[.revision]]]] "
+                 "[--db2-large-aggregation yes|no] [--db2-decimal-mode default|dec15|dec31] "
+                 "[--oracle-group-by-position] [file|-]\n"
+                 "       Conversion accepts independent --target-<version option>, for example --target-postgres-major 18.\n"
                  "       navidog-sql --dialect postgresql --evaluate --exchange-key column "
                  "[--exchange-key column]... [--exchange-partitions 4] [file|-]\n"
                  "       navidog-sql --dialect postgresql --rewrite-materialized-view declarations.sql "
@@ -135,6 +226,25 @@ int main(int argc, char **argv) {
   };
   for (int i = 1; i < argc; ++i) {
     std::string arg = argv[i];
+    const auto isTargetVersion = arg.rfind("--target-", 0) == 0;
+    const auto setting = arg.rfind("--", 0) == 0 ?
+        versionOption(std::string_view(arg).substr(isTargetVersion ? 9 : 2)) : VersionOption::None;
+    if (setting != VersionOption::None) {
+      auto &language = isTargetVersion ? targetLanguage : options;
+      if (i + 1 == argc || !readVersion(setting, argv[++i], language)) {
+        std::cerr << arg << " requires a valid option value\n";
+        return 2;
+      }
+      if (isTargetVersion) {
+        const auto expected = versionDialect(setting);
+        if (targetVersionDialect && *targetVersionDialect != expected) {
+          std::cerr << "Target version options must describe a single dialect\n";
+          return 2;
+        }
+        targetVersionDialect = expected;
+      }
+      continue;
+    }
     if (arg == "--help") {
       usage();
       return 0;
@@ -165,45 +275,9 @@ int main(int argc, char **argv) {
       calciteExtensions = true;
     else if (arg == "--mysql-ignore-space")
       mysqlIgnoreSpace = true;
-    else if (arg == "--sqlite-version" && i + 1 < argc) {
-      const auto version = parseMySqlVersion(argv[++i]);
-      if (!version || version->major > 999 || version->minor > 999 || version->patch.value_or(0) > 999) {
-        std::cerr << "--sqlite-version requires major.minor or major.minor.patch\n";
-        return 2;
-      }
-      sqliteVersionNumber = version->major * 1000000 + version->minor * 1000 + version->patch.value_or(0);
-    } else if (arg == "--mysql-version" && i + 1 < argc) {
-      mySqlVersion = parseMySqlVersion(argv[++i]);
-      if (!mySqlVersion) {
-        std::cerr << "--mysql-version requires major.minor or major.minor.patch\n";
-        return 2;
-      }
-    } else if (arg == "--sqlserver-major" && i + 1 < argc) {
-      const std::string_view value = argv[++i];
-      const auto end = value.data() + value.size();
-      int version = 0;
-      const auto parsed = std::from_chars(value.data(), end, version);
-      if (parsed.ec != std::errc{} || parsed.ptr != end || version <= 0) {
-        std::cerr << "--sqlserver-major requires a positive product version number\n";
-        return 2;
-      }
-      sqlServerMajor = version;
-    } else if (arg == "--mariadb-version" && i + 1 < argc) {
-      const std::string_view version = argv[++i];
-      const auto dot = version.find('.');
-      int major = 0, minor = 0;
-      auto parse = [](std::string_view value, int &number) {
-        const auto end = value.data() + value.size();
-        const auto result = std::from_chars(value.data(), end, number);
-        return result.ec == std::errc{} && result.ptr == end && number >= 0;
-      };
-      if (dot == version.npos || !parse(version.substr(0, dot), major) || major == 0 ||
-          !parse(version.substr(dot + 1), minor)) {
-        std::cerr << "--mariadb-version requires major.minor\n";
-        return 2;
-      }
-      mariaDbVersion = std::pair<int, int>{major, minor};
-    } else if (arg == "--optimize")
+    else if (arg == "--oracle-group-by-position")
+      names.oracleGroupByPositionEnabled = true;
+    else if (arg == "--optimize")
       optimize = true;
     else if (arg == "--evaluate")
       evaluate = true;
@@ -258,6 +332,15 @@ int main(int argc, char **argv) {
   }
   if (!dialect) {
     usage();
+    return 2;
+  }
+  if (names.oracleGroupByPositionEnabled &&
+      featureStatus(*dialect, options, SqlFeature::OracleGroupingPositions) != FeatureStatus::Available) {
+    std::cerr << "--oracle-group-by-position requires Oracle 26ai\n";
+    return 2;
+  }
+  if (targetVersionDialect && convertDialect != targetVersionDialect) {
+    std::cerr << "Target version options require --convert with the matching dialect\n";
     return 2;
   }
   if ((!materializationPath.empty() && (!verifiedMaterialization || *dialect != Dialect::PostgreSQL ||
@@ -318,12 +401,7 @@ int main(int argc, char **argv) {
     }
     input = &file;
   }
-  LanguageOptions options;
   options.extension = extension;
-  options.mariaDbVersion = mariaDbVersion;
-  options.mySqlVersion = mySqlVersion;
-  options.sqlServerMajor = sqlServerMajor;
-  options.sqliteVersionNumber = sqliteVersionNumber;
   options.calciteExtensions=calciteExtensions;
   options.mysqlIgnoreSpace=mysqlIgnoreSpace;
   std::string source;
@@ -348,6 +426,8 @@ int main(int argc, char **argv) {
     }
     ConversionOptions conversion;
     conversion.language = options;
+    conversion.names = names;
+    if (targetVersionDialect) conversion.targetLanguage = targetLanguage;
     conversion.allowDdlTransactionChange = ddlReview;
     auto result = convertSql(*dialect, *convertDialect, source, conversion);
     if (result.ok())
@@ -376,7 +456,7 @@ int main(int argc, char **argv) {
     std::cout << formatted.sql;
     return 0;
   }
-  auto result = compile(*dialect, std::move(source), options, nullptr, {},
+  auto result = compile(*dialect, std::move(source), options, nullptr, names,
                         path.empty() ? "<stdin>" : path);
   const auto reportDiagnostics = [&](const auto &diagnostics) {
     for (const auto &diagnostic : diagnostics) {
@@ -417,8 +497,7 @@ int main(int argc, char **argv) {
       reportDiagnostics(plan.diagnostics);
       return 1;
     }
-    const auto root=plan.heuristicRoot ? plan.heuristicRoot : plan.logical.root;
-    const auto generated=generatePlanSql(plan.logical,root);
+    const auto generated=generatePlanSql(plan);
     if (!generated.ok()) {
       reportDiagnostics(generated.diagnostics);
       return 1;

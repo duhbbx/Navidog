@@ -1,7 +1,35 @@
 #include "parser.hpp"
+#include "navidog/sql/compiler/dialect_features.hpp"
+#include "navidog/sql/compiler/operator_catalog.hpp"
 #include <charconv>
 
 namespace navidog::sql::compiler {
+namespace {
+bool unitFraction(std::string_view text, bool negative) {
+  if (text.empty() || text.size() > 512) return false;
+  int exponent = 0;
+  if (const auto at = text.find_first_of("eE"); at != std::string_view::npos) {
+    auto suffix = text.substr(at + 1);
+    if (!suffix.empty() && suffix.front() == '+') suffix.remove_prefix(1);
+    const auto *end = suffix.data() + suffix.size();
+    const auto parsed = std::from_chars(suffix.data(), end, exponent);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || exponent < -1000 || exponent > 1000) return false;
+    text = text.substr(0, at);
+  }
+  std::string digits(text);
+  auto point = digits.find('.');
+  if (point == std::string::npos) point = digits.size();
+  else digits.erase(point, 1);
+  if (digits.empty() || digits.find_first_not_of("0123456789") != std::string::npos) return false;
+  const auto first = digits.find_first_not_of('0');
+  if (first == std::string::npos) return true;
+  if (negative) return false;
+  const int integralDigits = int(point) + exponent - int(first);
+  return integralDigits <= 0 || (integralDigits == 1 && digits[first] == '1' &&
+                                digits.find_first_not_of('0', first + 1) == std::string::npos);
+}
+}
+
 ExprId Parser::starRocksQualify(const SelectStatement &select) {
   for (const auto &projection : select.projections) {
     const auto &item = context_.ast.expression(projection.expression);
@@ -234,6 +262,21 @@ void Parser::unpivotClause(TableSource &table) {
     fail("UNPIVOT needs an output relation alias in this dialect");
   table.unpivot=std::move(unpivot);
 }
+std::string_view windowNullTreatmentName(WindowNullTreatment mode) {
+  switch (mode) {
+  case WindowNullTreatment::Respect: return "RESPECT NULLS";
+  case WindowNullTreatment::Ignore: return "IGNORE NULLS";
+  }
+  return {};
+}
+
+std::string_view windowValuePositionName(WindowValuePosition position) {
+  switch (position) {
+  case WindowValuePosition::First: return "FROM FIRST";
+  case WindowValuePosition::Last: return "FROM LAST";
+  }
+  return {};
+}
 const char *windowExclusionName(WindowExclusion exclusion) {
   switch(exclusion) {
   case WindowExclusion::None:return "";
@@ -259,12 +302,22 @@ QueryId Parser::nestedQuery() {
 
 bool Parser::namedWindowsAllowed() const {
   return context_.dialect == Dialect::PostgreSQL || context_.dialect == Dialect::H2 ||
-         context_.dialect == Dialect::SQLite || dmlGrammar().mysql;
+         context_.dialect == Dialect::SQLite || dmlGrammar().mysql ||
+         featureStatus(context_.dialect, context_.options, SqlFeature::SqlServerNamedWindows) == FeatureStatus::Available;
+}
+void Parser::requireNamedWindows() const {
+  if (namedWindowsAllowed()) return;
+  if (context_.dialect == Dialect::SQLServer)
+    fail("named windows require SQL Server 2022 or later and database compatibility level 160 or higher",
+         DiagnosticCode::UnsupportedVersion);
+  fail("named windows are unavailable in this dialect profile", DiagnosticCode::UnsupportedSyntax);
 }
 std::string Parser::windowName(const NamePart &part) const {
   auto value = canonicalIdentifier(
       context_.dialect, context_.ast.identifier(part.identifier), part.quoted);
-  if (dmlGrammar().mysql || context_.dialect == Dialect::SQLite)
+  const bool sqlServerIgnoreCase = context_.dialect == Dialect::SQLServer &&
+      !context_.options.sqlServerCaseSensitiveIdentifiers.value_or(false);
+  if (dmlGrammar().mysql || context_.dialect == Dialect::SQLite || sqlServerIgnoreCase)
     for (auto &c : value)
       if (c >= 'A' && c <= 'Z')
         c += 32;
@@ -275,9 +328,11 @@ Parser::PendingWindow Parser::windowBody() {
   PendingWindow result;
   auto &spec = result.spec;
   auto &operands = result.keys;
-  if (namedWindowsAllowed() && nameToken() && !at("PARTITION") && !at("RANGE") && !at("GROUPS") &&
-      !at("ROWS") && !at("EXCLUDE"))
+  if ((namedWindowsAllowed() || context_.dialect == Dialect::SQLServer) &&
+      nameToken() && !at("PARTITION") && !at("RANGE") && !at("GROUPS") && !at("ROWS") && !at("EXCLUDE")) {
+    requireNamedWindows();
     result.parent = namePart();
+  }
   if (eat("PARTITION")) {
     expect("BY");
     do {
@@ -368,6 +423,29 @@ bool Parser::deferWindowError(DiagnosticCode code,SourceRange range,std::string 
 Parser::PendingWindow Parser::inheritWindow(PendingWindow child,
                                             const PendingWindow &parent) {
   const auto location=child.parent?child.parent->range:previous().range;
+  if (context_.dialect == Dialect::SQLServer) {
+    const char *conflict = child.spec.partitions && parent.spec.partitions ? "PARTITION BY" :
+        !child.spec.ordering.empty() && !parent.spec.ordering.empty() ? "ORDER BY" :
+        !child.spec.frameUnit.empty() && !parent.spec.frameUnit.empty() ? "frame" : nullptr;
+    if (conflict) {
+      context_.report(DiagnosticCode::InvalidQueryShape, location,
+                      std::string("a named window cannot redefine ") + conflict);
+      throw ParseFailure{};
+    }
+    const auto &partition = child.spec.partitions ? child : parent;
+    const auto &order = child.spec.ordering.empty() ? parent : child;
+    const auto &frame = child.spec.frameUnit.empty() ? parent : child;
+    PendingWindow out;
+    out.spec = frame.spec;
+    out.spec.partitions = partition.spec.partitions;
+    out.spec.ordering = order.spec.ordering;
+    out.keys.insert(out.keys.end(), partition.keys.begin(), partition.keys.begin() + out.spec.partitions);
+    const auto orderStart = order.keys.begin() + order.spec.partitions;
+    out.keys.insert(out.keys.end(), orderStart, orderStart + out.spec.ordering.size());
+    const auto frameStart = frame.keys.begin() + frame.spec.partitions + frame.spec.ordering.size();
+    out.keys.insert(out.keys.end(), frameStart, frame.keys.end());
+    return out;
+  }
   if (child.spec.partitions) {
     if(deferWindowError(DiagnosticCode::InvalidQueryShape,location,"a copied window cannot override PARTITION BY")) return parent;
     fail("a copied window cannot override PARTITION BY",
@@ -468,29 +546,141 @@ void Parser::rowMatchClause(TableSource &source) {
   source.rowMatch=std::move(match);
   source.alias=alias(true);
 }
+bool Parser::windowProbeHere(std::size_t ahead) const {
+  return nameCompletionProbe_ && cursor_ + ahead < tokens_.size() &&
+         tokens_[cursor_ + ahead].range.begin == nameCompletionProbe_->offset;
+}
+void Parser::noteWindowModifiers(std::initializer_list<const char *> keywords) {
+  if (!windowProbeHere()) return;
+  nameCompletionProbe_->windowModifiers = true;
+  nameCompletionProbe_->keywords.assign(keywords.begin(), keywords.end());
+}
+bool Parser::windowNullTreatmentAhead() const {
+  return (at("IGNORE") || at("RESPECT")) && (at("NULLS", 1) || windowProbeHere(1));
+}
+WindowNullTreatmentSyntax Parser::readWindowNullTreatment() {
+  const auto mode = at("IGNORE") ? WindowNullTreatment::Ignore : WindowNullTreatment::Respect;
+  if (mode == WindowNullTreatment::Ignore && !windowSupportsIgnoringNulls(context_.dialect))
+    fail("this dialect does not support IGNORE NULLS", DiagnosticCode::UnsupportedSyntax);
+  const auto start = take().range.begin;
+  noteWindowModifiers({"NULLS"});
+  expect("NULLS");
+  return {mode, {start, previous().range.end}};
+}
+std::pair<std::optional<WindowNullTreatmentSyntax>, std::optional<WindowValuePositionSyntax>>
+Parser::windowCallModifiers(ExprId base) {
+  auto &call = context_.ast.mutableExpression(base);
+  if (oracleWindowValueArgument_ && !call.windowNullTreatment && windowNullTreatmentAhead() && !at("OVER", 2))
+    return {}; // The containing Oracle FIRST_VALUE/LAST_VALUE argument owns this suffix.
+  auto mode = std::exchange(call.windowNullTreatment, {});
+  std::optional<WindowValuePositionSyntax> position;
+  const bool from = at("FROM") && (at("FIRST", 1) || at("LAST", 1) || windowProbeHere(1));
+  if (!mode && !from && !windowProbeHere() && !windowNullTreatmentAhead()) return {};
+  const auto dialect = context_.dialect;
+  const auto status = featureStatus(dialect, context_.options, SqlFeature::WindowNullTreatment);
+  std::optional<OperatorInfo> function;
+  if (status != FeatureStatus::Unavailable && call.kind == ExprKind::Call &&
+      !call.distinct && !call.withinGroup && !call.aggregateInputOrder) {
+    std::vector<std::string> name;
+    std::vector<bool> quoted;
+    for (const auto &part : call.name) {
+      name.push_back(canonicalIdentifier(dialect, context_.ast.identifier(part.identifier), part.quoted));
+      quoted.push_back(part.quoted);
+    }
+    function = builtinOperator(dialect, name, quoted, call.operands.size());
+  }
+  const bool knownFunction = function && function->kind == RoutineKind::Window &&
+                             windowSupportsNullTreatment(dialect, function->name);
+  const auto positionStatus = featureStatus(dialect, context_.options, SqlFeature::WindowValuePosition);
+  const bool positioned = knownFunction && function->name == "NTH_VALUE" &&
+                          positionStatus != FeatureStatus::Unavailable;
+  const auto noteOptions = [&] {
+    if (!windowProbeHere() || status != FeatureStatus::Available || !knownFunction) return;
+    auto &probe = *nameCompletionProbe_;
+    probe.windowModifiers = true;
+    probe.keywords = {"OVER"};
+    if (!mode) {
+      probe.keywords.push_back("RESPECT NULLS");
+      if (windowSupportsIgnoringNulls(dialect)) probe.keywords.push_back("IGNORE NULLS");
+    }
+    if (positioned && !position && !mode) {
+      probe.keywords.push_back("FROM FIRST");
+      if (windowSupportsLastPosition(dialect)) probe.keywords.push_back("FROM LAST");
+    }
+  };
+  noteOptions();
+  if (from && positioned && !mode) {
+    if (positionStatus == FeatureStatus::RequiresNewerVersion)
+      fail("NTH_VALUE position requires MySQL 8.0 or later", DiagnosticCode::UnsupportedVersion);
+    const auto start = take().range.begin;
+    if (windowSupportsLastPosition(dialect)) noteWindowModifiers({"FIRST", "LAST"});
+    else noteWindowModifiers({"FIRST"});
+    if (at("LAST") && !windowSupportsLastPosition(dialect))
+      fail("this dialect does not support NTH_VALUE FROM LAST", DiagnosticCode::UnsupportedSyntax);
+    const auto direction = eat("LAST") ? WindowValuePosition::Last : WindowValuePosition::First;
+    if (direction == WindowValuePosition::First) expect("FIRST");
+    position = WindowValuePositionSyntax{direction, {start, previous().range.end}};
+    noteOptions();
+  }
+  if (windowNullTreatmentAhead()) {
+    if (mode) fail("use one window NULL treatment");
+    if (status == FeatureStatus::RequiresNewerVersion) {
+      const auto version = dialect == Dialect::PostgreSQL ? "PostgreSQL 19" :
+                           dialect == Dialect::SQLServer ? "SQL Server 2022" : "MySQL 8.0";
+      fail(std::string("window NULL treatment requires ") + version + " or later", DiagnosticCode::UnsupportedVersion);
+    }
+    if (status == FeatureStatus::Unavailable)
+      fail("this dialect profile does not support window NULL treatment", DiagnosticCode::UnsupportedSyntax);
+    if (!knownFunction)
+      fail("this function does not support IGNORE/RESPECT NULLS", DiagnosticCode::InvalidQueryShape);
+    mode = readWindowNullTreatment();
+  }
+  if (mode || position) {
+    if (mode) noteWindowModifiers({"OVER"});
+    if (!at("OVER")) fail("window function modifiers require an OVER clause");
+  }
+  return {mode, position};
+}
+
 ExprId Parser::window(ExprId base) {
+  if (context_.ast.expression(base).mySqlFullText && (at("OVER") || at("FILTER") || at("WITHIN")))
+    fail("MATCH AGAINST does not accept aggregate or window clauses");
   if ((context_.ast.expression(base).jsonConstructor || context_.ast.expression(base).kind==ExprKind::Convert) &&
       (at("OVER") || at("FILTER") || at("WITHIN")))
     fail("scalar JSON constructors and conversions do not accept aggregate/window clauses");
   const bool withinGroup=at("WITHIN") && at("GROUP",1);
+  const auto &baseExpression = context_.ast.expression(base);
+  const auto sqlServerCallName = context_.dialect == Dialect::SQLServer &&
+      baseExpression.kind == ExprKind::Call && baseExpression.name.size() == 1 && !baseExpression.name.front().quoted
+      ? asciiUpper(context_.ast.identifier(baseExpression.name.front().identifier)) : std::string{};
+  const bool sqlServerApprox = sqlServerApproxPercentile(sqlServerCallName);
+  const bool sqlServerExact = sqlServerExactPercentile(sqlServerCallName);
+  const bool sqlServerPercentile = sqlServerExact || sqlServerApprox;
+  if (sqlServerPercentile && featureStatus(context_.dialect, context_.options, sqlServerExact
+          ? SqlFeature::SqlServerExactPercentiles : SqlFeature::SqlServerApproxPercentiles) != FeatureStatus::Available)
+    fail(sqlServerExact ? "exact percentiles require SQL Server 2012 and compatibility level 110 or later"
+                        : "approximate percentiles require SQL Server 2022 and compatibility level 110 or later",
+         DiagnosticCode::UnsupportedVersion);
+  if (sqlServerExact && !withinGroup)
+    fail("SQL Server PERCENTILE_CONT/DISC requires WITHIN GROUP (ORDER BY ...) OVER (...)");
   if (withinGroup) {
     auto call=context_.ast.expression(base);
     const auto isName=[&](const NamePart &part,std::string_view expected) {
       return canonicalIdentifier(context_.dialect,
           std::string(context_.ast.identifier(part.identifier)),part.quoted)==expected;
     };
-    if (context_.dialect!=Dialect::PostgreSQL || call.kind!=ExprKind::Call ||
+    if (!sqlServerPercentile && (context_.dialect!=Dialect::PostgreSQL || call.kind!=ExprKind::Call ||
         call.name.empty() || call.name.size()>2 ||
-        (call.name.size()==2 && !isName(call.name.front(),"pg_catalog")))
-      fail("WITHIN GROUP requires a supported PostgreSQL aggregate",DiagnosticCode::UnsupportedSyntax);
+        (call.name.size()==2 && !isName(call.name.front(),"pg_catalog"))))
+      fail("WITHIN GROUP requires a supported native aggregate",DiagnosticCode::UnsupportedSyntax);
     const auto &name=call.name.back();
     const bool mode=isName(name,"mode");
-    if (!mode && !isName(name,"percentile_disc") && !isName(name,"percentile_cont"))
+    if (!sqlServerPercentile && !mode && !isName(name,"percentile_disc") && !isName(name,"percentile_cont"))
       fail("unknown PostgreSQL ordered-set aggregate in this frontend",DiagnosticCode::UnsupportedSyntax);
     const bool star=call.operands.size()==1 &&
         context_.ast.expression(call.operands.front()).kind==ExprKind::Star &&
         context_.ast.expression(call.operands.front()).name.empty();
-    if (call.postgresAggregateOrder)
+    if (call.aggregateInputOrder)
       fail("WITHIN GROUP cannot be combined with aggregate ORDER BY");
     if (call.distinct)
       fail("ordered-set aggregates do not accept DISTINCT");
@@ -498,6 +688,17 @@ ExprId Parser::window(ExprId base) {
       fail("MODE takes no direct arguments before WITHIN GROUP");
     if (!mode && (call.operands.size()!=1 || star))
       fail("percentile requires one direct fraction argument");
+    if (sqlServerPercentile) {
+      const auto &fraction = context_.ast.expression(call.operands.front());
+      const bool signedLiteral = fraction.kind == ExprKind::Unary && fraction.operands.size() == 1 &&
+          (fraction.value == "-" || fraction.value == "+");
+      const auto &literal = signedLiteral ? context_.ast.expression(fraction.operands.front()) : fraction;
+      if (literal.kind != ExprKind::Number || !unitFraction(literal.value, signedLiteral && fraction.value == "-")) {
+        context_.report(DiagnosticCode::InvalidQueryShape, fraction.range,
+                        "SQL Server percentile requires a numeric literal between 0 and 1");
+        throw ParseFailure{};
+      }
+    }
     take();
     take();
     expect("(");
@@ -509,6 +710,7 @@ ExprId Parser::window(ExprId base) {
     ordering.descending=eat("DESC");
     if (!ordering.descending) eat("ASC");
     if (eat("NULLS")) {
+      if (sqlServerPercentile) fail("SQL Server WITHIN GROUP does not allow an explicit NULL ordering");
       if (eat("FIRST")) ordering.nulls="FIRST";
       else { expect("LAST"); ordering.nulls="LAST"; }
     }
@@ -570,9 +772,12 @@ ExprId Parser::window(ExprId base) {
               {},
               {base, predicate}});
   }
-  if (!eat("OVER"))
+  auto [nullTreatment, valuePosition] = windowCallModifiers(base);
+  if (!eat("OVER")) {
+    if (sqlServerExact) fail("SQL Server PERCENTILE_CONT/DISC requires OVER after WITHIN GROUP");
     return base;
-  if (withinGroup)
+  }
+  if (withinGroup && !sqlServerExact)
     fail("OVER is unavailable for this ordered-set aggregate");
   if (withinDistinct)
     fail("WITHIN DISTINCT does not support OVER",DiagnosticCode::UnsupportedSyntax);
@@ -581,12 +786,14 @@ ExprId Parser::window(ExprId base) {
     fail("OVER requires a function call");
   PendingWindow pending;
   bool copy = at("(");
-  if (copy)
+  if (sqlServerExact && !copy)
+    fail("SQL Server PERCENTILE_CONT/DISC requires a parenthesized OVER clause");
+  if (copy) {
     pending = windowBody();
-  else {
-    if (!namedWindowsAllowed())
-      fail("named windows require a newer dialect/version baseline",
-           DiagnosticCode::UnsupportedSyntax);
+    if (sqlServerExact && (pending.parent || !pending.spec.ordering.empty() || !pending.spec.frameUnit.empty()))
+      fail("SQL Server PERCENTILE_CONT/DISC allows only PARTITION BY inside OVER");
+  } else {
+    requireNamedWindows();
     pending.parent = namePart();
     if(context_.dialect==Dialect::PostgreSQL)
       pending.source=WindowSource{windowName(*pending.parent),true,{},0};
@@ -599,6 +806,8 @@ ExprId Parser::window(ExprId base) {
               {},
               std::move(operands)};
   result.window = pending.spec;
+  result.windowNullTreatment = nullTreatment;
+  result.windowValuePosition = valuePosition;
   result.windowSource = pending.source;
   if (pending.parent)
     result.value = "window:" + windowName(*pending.parent);
@@ -612,11 +821,9 @@ ExprId Parser::window(ExprId base) {
   return id;
 }
 void Parser::windowClause(Statement &) {
-  if (!eat("WINDOW"))
-    return;
-  if (!namedWindowsAllowed())
-    fail("WINDOW clause is not enabled in this dialect/version baseline",
-         DiagnosticCode::UnsupportedSyntax);
+  if (!at("WINDOW")) return;
+  requireNamedWindows();
+  take();
   auto *scope = windowScopes_.back().get();
   do {
     if (scope->names.size() >= 1024)
@@ -625,7 +832,7 @@ void Parser::windowClause(Statement &) {
     const auto key = windowName(name);
     expect("AS");
     auto definition = windowBody();
-    if (definition.parent && !isMySqlDialect(context_.dialect) &&
+    if (definition.parent && !isMySqlDialect(context_.dialect) && context_.dialect != Dialect::SQLServer &&
         !scope->definitions.count(windowName(*definition.parent))) {
       if(!deferWindowError(DiagnosticCode::InvalidQueryShape,definition.parent->range,
                           "copied window must refer to an earlier WINDOW definition"))
@@ -713,14 +920,12 @@ bool Parser::tableQueryAhead(std::size_t ahead) const {
 }
 bool Parser::valuesQueryAhead(std::size_t ahead) const {
   return (context_.dialect == Dialect::PostgreSQL || context_.dialect == Dialect::SQLite ||
-          context_.dialect == Dialect::MySQL || context_.dialect == Dialect::H2) && at("VALUES", ahead);
+          context_.dialect == Dialect::MySQL || context_.dialect == Dialect::H2 ||
+          context_.dialect == Dialect::Db2) && at("VALUES", ahead);
 }
 int Parser::setPrecedence() const {
   if (at("INTERSECT"))
-    return context_.dialect == Dialect::Oracle ||
-                   context_.dialect == Dialect::SQLite
-               ? 10
-               : 20;
+    return intersectBindsTighter(context_.dialect) ? 20 : 10;
   if (at("UNION") || at("EXCEPT") || at("MINUS"))
     return 10;
   return 0;
@@ -730,32 +935,58 @@ Statement Parser::setTail(Statement left, int minimum) {
     const auto precedence = setPrecedence();
     const auto token = take();
     const auto op = asciiUpper(token.value);
-    if (op == "MINUS" && context_.dialect != Dialect::Oracle && context_.dialect != Dialect::H2)
-      fail("MINUS set operator requires Oracle or H2");
-    if (op == "EXCEPT" && context_.dialect == Dialect::Oracle)
-      fail("Oracle baseline uses MINUS instead of EXCEPT",
-           DiagnosticCode::UnsupportedSyntax);
-    const auto kind = op == "UNION"       ? SetKind::Union
-                      : op == "INTERSECT" ? SetKind::Intersect
-                                          : SetKind::Except;
+    const auto dialect = context_.dialect;
+    const DialectProfile profile{dialect, context_.options.extension};
+    const auto oracleModern = featureStatus(dialect, context_.options, SqlFeature::OracleModernSetOperators);
+    const auto indicate = [&](std::string message, DiagnosticCode code) {
+      context_.report(code, token.range, std::move(message));
+      throw ParseFailure{};
+    };
+    if (op == "MINUS" && dialect != Dialect::Oracle && dialect != Dialect::H2 && dialect != Dialect::OceanBase)
+      indicate("MINUS set operator requires Oracle, H2 or OceanBase", DiagnosticCode::UnsupportedSyntax);
+    if (op == "EXCEPT" && dialect == Dialect::Oracle && oracleModern != FeatureStatus::Available)
+      indicate("Oracle EXCEPT requires native Oracle 21c or later; use MINUS for distinct results",
+               oracleModern == FeatureStatus::RequiresNewerVersion ? DiagnosticCode::UnsupportedVersion
+                                                                  : DiagnosticCode::UnsupportedSyntax);
+    const auto kind = op == "UNION" ? SetKind::Union : op == "INTERSECT" ? SetKind::Intersect : SetKind::Except;
+    if (dialect == Dialect::MySQL && kind != SetKind::Union &&
+        featureStatus(dialect, context_.options, SqlFeature::MySqlIntersectExcept) == FeatureStatus::RequiresNewerVersion)
+      indicate("INTERSECT and EXCEPT require MySQL 8.0.31 or later", DiagnosticCode::UnsupportedVersion);
+    const auto allowAll = supportsSetAll(profile, kind) &&
+        (dialect != Dialect::Oracle || kind == SetKind::Union || oracleModern == FeatureStatus::Available);
+    const auto allowDistinct = supportsExplicitSetDistinct(profile, kind) &&
+        (dialect != Dialect::Oracle || oracleModern == FeatureStatus::Available);
+    const auto offer = [&](bool quantifier) {
+      if (!completionNameAhead()) return;
+      auto &site = *nameCompletionProbe_;
+      site.keywords = {"SELECT"};
+      if (dialect != Dialect::SQLite) site.keywords.emplace_back("(");
+      if (dialect == Dialect::MySQL || dialect == Dialect::PostgreSQL || dialect == Dialect::H2)
+        site.keywords.emplace_back("TABLE");
+      if (dialect == Dialect::MySQL || dialect == Dialect::PostgreSQL || dialect == Dialect::SQLite ||
+          dialect == Dialect::H2 || dialect == Dialect::Db2)
+        site.keywords.emplace_back("VALUES");
+      if (quantifier && allowAll) site.keywords.emplace_back("ALL");
+      if (quantifier && allowDistinct) site.keywords.emplace_back("DISTINCT");
+      site.keywordPunctuation = true;
+    };
+    offer(true);
     const bool all = eat("ALL");
-    if (at("DISTINCT")) {
-      if (context_.dialect == Dialect::H2 && (all || kind != SetKind::Union))
-        fail("DISTINCT is unavailable after this H2 set operator");
-      if (context_.dialect == Dialect::Oracle ||
-          context_.dialect == Dialect::SQLServer)
-        fail("explicit DISTINCT on set operators is not supported in this "
-             "baseline");
+    if (all && !allowAll) {
+      if (dialect == Dialect::H2) fail("H2 only permits ALL with UNION");
+      indicate("ALL is unavailable for this set operator on the selected server",
+               oracleModern == FeatureStatus::RequiresNewerVersion ? DiagnosticCode::UnsupportedVersion
+                                                                  : DiagnosticCode::UnsupportedSyntax);
+    }
+    const bool distinct = at("DISTINCT");
+    if (distinct) {
+      if (all || !allowDistinct)
+        fail("DISTINCT is unavailable after this set operator or quantifier",
+             !all && oracleModern == FeatureStatus::RequiresNewerVersion ? DiagnosticCode::UnsupportedVersion
+                                                                         : DiagnosticCode::ExpectedToken);
       take();
     }
-    if (all && kind != SetKind::Union && context_.dialect == Dialect::H2)
-      fail("H2 only permits ALL with UNION");
-    if (all && kind != SetKind::Union &&
-        (context_.dialect == Dialect::Oracle ||
-         context_.dialect == Dialect::SQLServer ||
-         context_.dialect == Dialect::SQLite))
-      fail("ALL is not supported for this set operator in the current baseline",
-           DiagnosticCode::UnsupportedSyntax);
+    if (all || distinct) offer(false);
     Statement right;
     if (eat("(")) {
       if (context_.dialect == Dialect::SQLite)

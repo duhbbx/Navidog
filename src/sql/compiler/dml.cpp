@@ -66,7 +66,10 @@ Statement Parser::statement(bool nested) {
       fail("this dialect does not accept a leading WITH on DML",
            DiagnosticCode::UnsupportedSyntax);
     }
-    if (transactionAhead()) {
+    if (sessionStatementAhead()) {
+      if (!ctes.empty() || nested) fail("session settings require a standalone statement");
+      s = sessionStatement();
+    } else if (transactionAhead()) {
       if (!ctes.empty()) fail("WITH cannot precede a transaction statement");
       s = transactionStatement();
     } else if (dmlGrammar().mysql && (at("PREPARE") || at("EXECUTE") || at("DEALLOCATE") ||
@@ -141,6 +144,9 @@ Statement Parser::statement(bool nested) {
     } else if (tiDbExplainAhead()) {
       if (!ctes.empty() || nested) fail("EXPLAIN is a standalone TiDB statement");
       s = tiDbExplain();
+    } else if (context_.dialect == Dialect::TiDB && at("RECOMMEND")) {
+      if (!ctes.empty() || nested) fail("RECOMMEND INDEX is a standalone TiDB statement");
+      s = tiDbIndexAdvisor();
     } else if (context_.dialect == Dialect::TiDB && (at("RECOVER") || at("FLASHBACK"))) {
       if (!ctes.empty() || nested) fail("TiDB recovery is a standalone statement");
       s = tiDbRecovery();
@@ -211,6 +217,9 @@ Statement Parser::statement(bool nested) {
   if (!ctes.empty() && s.kind == StatementKind::Insert && dmlGrammar().mysql)
     fail("MySQL INSERT places WITH before its source SELECT",
          DiagnosticCode::UnsupportedSyntax);
+  if (s.kind == StatementKind::Insert || s.kind == StatementKind::Update ||
+      s.kind == StatementKind::Delete)
+    writeStatementTail(s);
   if (recursive && s.kind == StatementKind::Merge && context_.dialect == Dialect::PostgreSQL)
     fail("PostgreSQL MERGE does not allow WITH RECURSIVE", DiagnosticCode::InvalidQueryShape);
   if (!ctes.empty()) {
@@ -223,6 +232,9 @@ Statement Parser::statement(bool nested) {
   s.range = {begin, previous().range.end};
   endStatement(nested);
   return s;
+}
+Statement Parser::sessionStatement() {
+  fail("this dialect does not support the requested session setting", DiagnosticCode::UnsupportedSyntax);
 }
 Statement Parser::roleStatement() {
   Statement result;
@@ -690,10 +702,10 @@ void Parser::conflict(Statement &s) {
     expect("DUPLICATE");
     expect("KEY");
     expect("UPDATE");
-    arm.updateRange.begin = previous().range.begin;
+    arm.actionRange.begin = previous().range.begin;
     arm.action = ConflictClause::Action::DuplicateKey;
     assignments(arm.assignments, true);
-    arm.updateRange.end = arm.origin.end = previous().range.end;
+    arm.actionRange.end = arm.origin.end = previous().range.end;
     return;
   }
   if (!dmlGrammar().conflict)
@@ -753,20 +765,43 @@ void Parser::conflictArm(ConflictClause &arm) {
   if (eat("NOTHING"))
     arm.action = ConflictClause::Action::Nothing;
   else {
-    expect("UPDATE");
-    arm.updateRange.begin = previous().range.begin;
-    expect("SET");
-    arm.action = ConflictClause::Action::Update;
-    if (context_.dialect == Dialect::PostgreSQL && arm.targets.empty() && !arm.constraint)
-      fail("PostgreSQL DO UPDATE requires a conflict target");
-    assignments(arm.assignments, false);
+    const auto selectStatus = featureStatus(context_.dialect, context_.options, SqlFeature::PostgresConflictSelect);
+    if (at("SELECT") && selectStatus != FeatureStatus::Unavailable) {
+      if (selectStatus == FeatureStatus::RequiresNewerVersion)
+        fail("ON CONFLICT DO SELECT requires PostgreSQL 19 or later", DiagnosticCode::UnsupportedVersion);
+      arm.action = ConflictClause::Action::Select;
+      arm.actionRange.begin = take().range.begin;
+      if (eat("FOR")) arm.selectLock = postgresRowLockStrength();
+    } else {
+      expect("UPDATE");
+      arm.actionRange.begin = previous().range.begin;
+      expect("SET");
+      arm.action = ConflictClause::Action::Update;
+      if (context_.dialect == Dialect::PostgreSQL && arm.targets.empty() && !arm.constraint)
+        fail("PostgreSQL DO UPDATE requires a conflict target");
+      assignments(arm.assignments, false);
+    }
     if (eat("WHERE")) {
       arm.where = expression();
       requireScalar(arm.where);
     }
-    arm.updateRange.end = previous().range.end;
+    arm.actionRange.end = previous().range.end;
   }
   arm.origin.end = previous().range.end;
+}
+RowLockStrength Parser::postgresRowLockStrength() {
+  if (eat("NO")) {
+    expect("KEY");
+    expect("UPDATE");
+    return RowLockStrength::NoKeyUpdate;
+  }
+  if (eat("KEY")) {
+    expect("SHARE");
+    return RowLockStrength::KeyShare;
+  }
+  if (eat("SHARE")) return RowLockStrength::Share;
+  expect("UPDATE");
+  return RowLockStrength::Update;
 }
 IdentityOverride Parser::identityOverrideClause() {
   if (context_.dialect != Dialect::PostgreSQL || context_.options.extension != SqlExtension::None || !at("OVERRIDING"))
@@ -994,6 +1029,7 @@ Statement Parser::deleteStatement() {
   s.kind = StatementKind::Delete;
   expect("DELETE");
   const auto g = dmlGrammar();
+  const bool oracle = context_.dialect == Dialect::Oracle;
   if (g.mysql) {
     bool low=false,quick=false,ignore=false;
     if (context_.dialect==Dialect::TiDB) {
@@ -1034,12 +1070,17 @@ Statement Parser::deleteStatement() {
     target.range={target.name.front().range.begin,target.name.back().range.end};
     s.target = target;
   } else {
-    if (!g.output)
+    if (!g.output && !oracle)
       expect("FROM");
     else
       eat("FROM");
     if (g.mysql && at("(")) fail("DELETE requires a named target table");
     s.target = table(JoinKind::First,false,g.mysql,SqlServerHintSite::Delete);
+    const auto oracleDirect = featureStatus(context_.dialect, context_.options, SqlFeature::OracleDirectDelete);
+    if (oracleDirect == FeatureStatus::Available && nameCompletionProbe_ &&
+        (completionNameAhead() || (s.target->alias && s.target->alias->range.begin == nameCompletionProbe_->offset))) {
+      nameCompletionProbe_->keywords = {"FROM", "USING", "WHERE", "RETURNING"};
+    }
     const bool wildcard=g.mysql && !s.target->name.back().quoted &&
         context_.ast.identifier(s.target->name.back().identifier)=="*";
     if (wildcard) s.target->name.pop_back();
@@ -1067,6 +1108,14 @@ Statement Parser::deleteStatement() {
       s.targetInTables = true;
     } else if (g.output && eat("FROM"))
       fromClause(s);
+    else if (oracle && (at("FROM") || at("USING"))) {
+      if (oracleDirect == FeatureStatus::Unavailable)
+        fail("direct joined DELETE is unavailable for this Oracle-compatible dialect", DiagnosticCode::UnsupportedSyntax);
+      if (oracleDirect != FeatureStatus::Available)
+        fail("DELETE with a direct join requires Oracle Database 23ai or later", DiagnosticCode::UnsupportedVersion);
+      take();
+      fromClause(s);
+    }
     else if (g.deleteUsing && eat("USING"))
       fromClause(s);
     else if (g.mysql && eat("USING")) {

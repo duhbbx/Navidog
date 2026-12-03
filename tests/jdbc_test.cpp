@@ -267,7 +267,15 @@ private slots:
             fields.kind = "columns";
             QCOMPARE(loadCatalog(*db, profile, fields, token).nodes.size(), 2);
             const auto metadata = collectMetadata(*db, profile, "PUBLIC", token);
-            QVERIFY(metadata.tablesComplete && metadata.columnsComplete);
+            QVERIFY(metadata.tablesComplete && metadata.columnsComplete && metadata.usable());
+            QVERIFY(metadata.typeFacts.count("DECIMAL(12,3)"));
+            MetadataCatalog sqlCatalog(std::make_shared<const MetadataSnapshot>(metadata));
+            const auto invalid = sql::compiler::compile(sql::compiler::Dialect::H2, "SELECT missing FROM inventory",
+                {}, &sqlCatalog, {profile.database.toStdString(), "PUBLIC", sql::compiler::Dialect::H2});
+            QVERIFY(!invalid->ok());
+            QVERIFY(std::any_of(invalid->diagnostics.cbegin(), invalid->diagnostics.cend(), [](const auto &error) {
+                return error.code == sql::compiler::DiagnosticCode::UnknownColumn;
+            }));
             QVERIFY(std::any_of(metadata.objects.begin(), metadata.objects.end(), [](const auto& object) {
                 return object.name == "INVENTORY" && object.columns.size() == 2;
             }));

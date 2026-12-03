@@ -1,7 +1,55 @@
 #include "frontends.hpp"
 #include "../sqlserver_keywords.hpp"
+#include "navidog/sql/compiler/dialect_features.hpp"
 #include <set>
 namespace navidog::sql::compiler {
+ExprId Parser::sqlServerStringAgg(QualifiedName name, std::size_t begin) {
+  const auto feature = [&](SqlFeature required) {
+    return featureStatus(context_.dialect, context_.options, required) == FeatureStatus::Available;
+  };
+  if (!feature(SqlFeature::SqlServerStringAgg))
+    fail("STRING_AGG requires SQL Server 2017 or later", DiagnosticCode::UnsupportedVersion);
+  if (at("DISTINCT") || at("ALL"))
+    fail("SQL Server STRING_AGG has no DISTINCT or ALL argument quantifier");
+  const auto value = expression();
+  requireScalar(value);
+  expect(",");
+  const auto separator = expression();
+  requireScalar(separator);
+  expect(")");
+  std::vector<ExprId> operands{value, separator};
+  std::shared_ptr<AggregateInputOrder> order;
+  if (eat("WITHIN")) {
+    if (!feature(SqlFeature::SqlServerStringAggOrder))
+      fail("STRING_AGG WITHIN GROUP requires database compatibility level 110 or later",
+           DiagnosticCode::UnsupportedVersion);
+    expect("GROUP");
+    expect("(");
+    expect("ORDER");
+    expect("BY");
+    order = std::make_shared<AggregateInputOrder>();
+    order->placement = AggregateOrderPlacement::WithinGroup;
+    order->arguments = 2;
+    do {
+      if (order->ordering.size() >= context_.options.limits.columnsPerQuery)
+        fail("STRING_AGG sort key limit exceeded", DiagnosticCode::ResourceLimit);
+      auto key = orderItem();
+      const auto &sort = context_.ast.expression(key.expression);
+      if (sort.kind == ExprKind::Number || sort.kind == ExprKind::String || sort.kind == ExprKind::Null) {
+        context_.report(DiagnosticCode::InvalidQueryShape, sort.range,
+                        "STRING_AGG WITHIN GROUP requires a nonconstant ORDER BY expression");
+        throw ParseFailure{};
+      }
+      operands.push_back(key.expression);
+      order->ordering.push_back({key.descending, {}, key.explicitAscending});
+    } while (eat(","));
+    expect(")");
+  }
+  if (at("OVER") || at("FILTER")) fail("SQL Server STRING_AGG does not accept OVER or FILTER");
+  Expr call{ExprKind::Call, {begin, previous().range.end}, {}, std::move(name), std::move(operands)};
+  call.aggregateInputOrder = std::move(order);
+  return node(std::move(call));
+}
 std::vector<SqlServerDynamicParameter> Parser::sqlServerDynamicParameterDeclarations() {
   std::vector<SqlServerDynamicParameter> output;
   std::set<std::string> names;

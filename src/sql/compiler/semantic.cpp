@@ -1,5 +1,7 @@
 #include "parser.hpp"
+#include "navidog/sql/compiler/dialect_features.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
+#include "tidb_index.hpp"
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -9,6 +11,12 @@
 #include <tuple>
 #include <unordered_set>
 namespace navidog::sql::compiler {
+bool possibleMySqlFullTextColumn(ValueType category, const SqlType *type) {
+  if (!type || (type->family == TypeFamily::Unknown && type->opaqueName.empty()))
+    return category == ValueType::Unknown || category == ValueType::String;
+  return !type->arrayDimensions && (type->family == TypeFamily::String ||
+      type->family == TypeFamily::Character || type->family == TypeFamily::VarCharacter);
+}
 ValueType typeCategory(const std::vector<std::string> &name, Dialect dialect) {
   if (name.size() != 1)
     return ValueType::Unknown;
@@ -178,6 +186,31 @@ class Semantics {
         kind == RoutineKind::Procedure)
       report(call, "OVER requires an aggregate or window function");
     const auto name = call.name.empty() ? "" : asciiUpper(call.name.back());
+    if (e.windowNullTreatment && (kind != RoutineKind::Window ||
+        !windowSupportsNullTreatment(c.dialect, name) ||
+        (c.dialect == Dialect::PostgreSQL && call.routineResolved && call.routineSchema != "pg_catalog")))
+      c.report(DiagnosticCode::InvalidQueryShape, e.windowNullTreatment->origin,
+               "NULL treatment requires a native navigation window function");
+    if (e.windowValuePosition && (kind != RoutineKind::Window || name != "NTH_VALUE"))
+      c.report(DiagnosticCode::InvalidQueryShape, e.windowValuePosition->origin,
+               "FROM FIRST/LAST is specific to NTH_VALUE");
+    if (e.kind == ExprKind::Window && c.dialect == Dialect::SQLServer && spec.ordering.empty() &&
+        (e.windowNullTreatment || !spec.frameUnit.empty()))
+      report(e, "SQL Server window frames and explicit NULL treatment require ORDER BY");
+    if (e.windowNullTreatment && c.dialect == Dialect::Oracle && (name == "LAG" || name == "LEAD") &&
+        call.operands.size() >= 2) {
+      const auto &offset = expr(q, call.operands[1]);
+      const bool signedNumber = offset.kind == ExprKind::Unary && offset.operands.size() == 1 &&
+          (offset.value == "+" || offset.value == "-");
+      const auto &magnitude = signedNumber ? expr(q, offset.operands.front()) : offset;
+      if (magnitude.kind == ExprKind::Number && !magnitude.value.empty() &&
+          magnitude.value.find_first_not_of("0123456789") == std::string::npos) {
+        const bool zero = magnitude.value.find_first_not_of('0') == std::string::npos;
+        if ((!zero && signedNumber && offset.value == "-") ||
+            (zero && e.windowNullTreatment->mode == WindowNullTreatment::Ignore))
+          report(offset, "Oracle LAG/LEAD with IGNORE NULLS requires a positive offset; RESPECT NULLS permits zero");
+      }
+    }
     const bool strictOrder =
         c.dialect == Dialect::SQLServer || c.dialect == Dialect::Oracle;
     if (strictOrder && spec.ordering.empty() &&
@@ -283,18 +316,44 @@ class Semantics {
       }
     }
   }
-  void arity(const ModelExpression &e) {
+  void checkExpressionBudget() {
+    if (++visits > c.options.limits.nodes * 32) {
+      c.report(DiagnosticCode::ResourceLimit, {}, "semantic expression visit limit exceeded");
+      throw CompilationAborted{};
+    }
+    if ((visits & 127u) == 0) checkStop(c);
+  }
+  void arity(const ModelStatement &q, const ModelExpression &e) {
     if (e.oracleListAgg || e.mysqlGroupConcat) return;
-    if (e.postgresAggregateOrder) {
+    if (e.aggregateInputOrder) {
       const auto kind = callKind(e, c.dialect);
       if (kind != RoutineKind::Aggregate && kind != RoutineKind::Unknown)
-        report(e, "ORDER BY in an argument list requires a PostgreSQL aggregate");
+        report(e, "aggregate ordering requires a native aggregate call");
     }
     if (e.routineResolved && e.routineSchema!="pg_catalog")
       return;
     auto op=builtinOperator(c.dialect,e.name,e.nameQuoted,e.argumentCount());
     if(!op)return;
-    if (c.dialect==Dialect::PostgreSQL && e.distinct && op->kind==RoutineKind::Scalar &&
+    if (c.dialect == Dialect::SQLServer && op->name == "STRING_AGG" && e.argumentCount() == 2) {
+      std::vector<ExprId> work{e.operands[1]};
+      while (!work.empty()) {
+        checkExpressionBudget();
+        const auto id = work.back();
+        work.pop_back();
+        const auto &part = expr(q, id);
+        if ((part.kind == ExprKind::Name && !part.localSymbol) || part.query ||
+            part.kind == ExprKind::Window || aggregate(part, c.dialect)) {
+          report(part, "STRING_AGG separator cannot depend on a row, query or aggregate");
+          break;
+        }
+        work.insert(work.end(), part.operands.begin(), part.operands.end());
+      }
+    }
+    if (c.dialect == Dialect::Db2 && e.argumentCount() == 1 &&
+        expr(q, e.operands.front()).kind == ExprKind::Star &&
+        (e.distinct || (op->name != "COUNT" && op->name != "COUNT_BIG")))
+      report(e, "Db2 only accepts an unqualified * argument in COUNT(*) or COUNT_BIG(*)");
+    if ((c.dialect==Dialect::PostgreSQL || c.dialect==Dialect::Db2) && e.distinct && op->kind==RoutineKind::Scalar &&
         (!e.routineResolved || e.routineKind==RoutineKind::Scalar))
       report(e,"DISTINCT requires an aggregate rather than a scalar function");
     if (op->requiresWithinGroup && !e.withinGroup) {
@@ -419,6 +478,31 @@ class Semantics {
     else
       field(target);
   }
+  void mySqlFullTextSearch(const ModelSelect &q, const ModelExpression &search) {
+    std::optional<std::pair<QueryId, std::size_t>> source;
+    for (std::size_t i = 0; i + 1 < search.operands.size(); ++i) {
+      checkStop(c);
+      const auto &column = expr(q, search.operands[i]);
+      if (!possibleMySqlFullTextColumn(column.type, &c.model.types.get(column.sqlType)))
+        report(column, "MATCH requires a CHAR, VARCHAR or TEXT column");
+      if (!column.binding) continue;
+      const auto identity = std::pair{column.binding->scope, column.binding->table};
+      if (source && *source != identity)
+        report(column, "MATCH columns must refer to the same table source");
+      if (!source) source = identity;
+    }
+    std::vector<ExprId> work{search.operands.back()};
+    while (!work.empty()) {
+      checkStop(c);
+      const auto &part = expr(q, work.back());
+      work.pop_back();
+      if (part.binding || part.rowBinding || !part.coalescedBindings.empty()) {
+        report(part, "AGAINST must use a search term that is independent of the current row");
+        return;
+      }
+      work.insert(work.end(), part.operands.begin(), part.operands.end());
+    }
+  }
   void sqlServerFullTextOperands(const ModelSelect &q, const ModelExpression &parent) {
     if ((parent.kind == ExprKind::Unary && parent.value == "NOT") ||
         (parent.kind == ExprKind::Binary && (parent.value == "AND" || parent.value == "OR"))) return;
@@ -517,6 +601,14 @@ class Semantics {
     for (const auto &arm : q.conflicts) {
       condition(q, arm.where);
       condition(q, arm.targetWhere);
+      if (arm.action == ConflictClause::Action::Select) {
+        if (arm.targets.empty() && arm.constraint.empty())
+          c.report(DiagnosticCode::InvalidQueryShape, arm.actionRange,
+                   "PostgreSQL ON CONFLICT DO SELECT needs a conflict target or ON CONSTRAINT");
+        if (q.returning.empty())
+          c.report(DiagnosticCode::InvalidQueryShape, arm.actionRange,
+                   "PostgreSQL ON CONFLICT DO SELECT needs a RETURNING clause");
+      }
     }
     for (const auto &r : q.relations)
       condition(q, r.condition);
@@ -601,19 +693,25 @@ class Semantics {
       work.pop_back();
       if (!seen.insert({w.id, w.window, w.aggregate, w.covered}).second)
         continue;
-      if (++visits > c.options.limits.nodes * 32) {
-        c.report(DiagnosticCode::ResourceLimit, {},
-                 "semantic expression visit limit exceeded");
-        throw CompilationAborted{};
-      }
-      if ((visits & 127u) == 0)
-        checkStop(c);
+      checkExpressionBudget();
       const auto &e = expr(q, w.id);
       if (rowLimit && e.kind==ExprKind::Name && !e.localSymbol &&
           ((e.binding && e.binding->scope==q.id) || (!e.binding && !q.scope.parent)))
         report(e,"PostgreSQL pagination cannot reference a column of the current query");
       if (e.query && !schemaClause.empty())
         report(e, "subqueries are not allowed in " + std::string(schemaClause));
+      if (schemaClause == "functional index keys") {
+        if (e.kind == ExprKind::Variable || e.kind == ExprKind::Parameter || e.localSymbol)
+          report(e, "functional index keys cannot depend on parameters or variables");
+        if (e.kind == ExprKind::Row || e.kind == ExprKind::Default)
+          report(e, "functional index keys require a scalar expression");
+        if (e.kind == ExprKind::Call) {
+          const auto volatility = callVolatility(e, c.dialect);
+          if (e.routineResolved || e.name.size() > 1 || volatility == FunctionVolatility::Stable ||
+              volatility == FunctionVolatility::Volatile)
+            report(e, "functional index keys require deterministic native expressions");
+        }
+      }
       if (c.dialect==Dialect::PostgreSQL && e.kind==ExprKind::Call &&
           (schemaClause=="index expressions" || schemaClause=="index predicates")) {
         const auto volatility=callVolatility(e,c.dialect);
@@ -655,7 +753,7 @@ class Semantics {
           const auto &body = expr(q, e.operands.front());
           const auto &call = body.kind == ExprKind::AggregateFilter && !body.operands.empty()
                               ? expr(q, body.operands.front()) : body;
-          if (call.postgresAggregateOrder)
+          if (call.aggregateInputOrder)
             report(call, "PostgreSQL does not allow aggregate ORDER BY in a window function");
         }
         if (e.window && !e.operands.empty() && expr(q, e.operands.front()).oracleListAgg &&
@@ -683,7 +781,7 @@ class Semantics {
       if (e.oracleListAgg) listAggArguments(q, e);
       else if (e.mysqlGroupConcat) groupConcatArguments(q, e);
       else if (e.kind == ExprKind::Call)
-        arity(e);
+        arity(q, e);
       for (std::size_t i = 0; i < e.operands.size(); ++i) {
         if (filtered && i == 1)
           continue;
@@ -695,6 +793,29 @@ class Semantics {
 
 public:
   explicit Semantics(Compilation &context) : c(context) {}
+  void validateMySqlSpecialIndexes() {
+    for (const auto &q : c.model.queries) {
+      checkStop(c);
+      if (!q.ddl) continue;
+      const auto &ddl = *q.ddl;
+      if (ddl.mysqlSpecialIndex) validateMySqlSpecialIndex(q, *ddl.mysqlSpecialIndex, ddl.keys);
+      for (const auto &index : ddl.tableIndexes)
+        if (index.mysqlSpecialIndex) validateMySqlSpecialIndex(q, *index.mysqlSpecialIndex, index.keys);
+      for (const auto &action : ddl.actions)
+        if (action.index && !action.indexCreationSkipped && action.index->mysqlSpecialIndex)
+          validateMySqlSpecialIndex(q, *action.index->mysqlSpecialIndex, action.index->keys);
+    }
+  }
+  void validateMySqlFullTextSearches() {
+    for (const auto &q : c.model.queries) {
+      checkStop(c);
+      for (std::size_t i = 1; i < q.expressions.size(); ++i) {
+        if ((i & 255u) == 0) checkStop(c);
+        if (q.expressions[i].mySqlFullText)
+          mySqlFullTextSearch(q, q.expressions[i]);
+      }
+    }
+  }
   void mysqlTemporalOperands(const ModelSelect &q) {
     if (!isMySqlDialect(c.dialect) || c.options.extension == SqlExtension::ClickHouse) return;
     std::vector<bool> accepted(q.expressions.size());
@@ -761,20 +882,31 @@ public:
     for (const auto &key : ddl.constraints)
       constraint(key);
     for (const auto &action : ddl.actions) {
-      scalar(action.value, action.kind == AlterKind::SetDefault ? "column defaults" : "");
+      if (action.indexVisibility && !action.indexVisibility->visible && action.name &&
+          asciiUpper(*action.name) == "PRIMARY")
+        c.report(DiagnosticCode::InvalidQueryShape, action.indexVisibility->origin,
+                 "the primary index cannot be excluded from optimization");
+      scalar(action.value, action.kind == AlterKind::SetDefault ? "column defaults" :
+                           action.kind == AlterKind::SetGenerationExpression ? "generated column expressions" : "");
       if (action.column)
         column(*action.column);
       if (action.constraint)
         constraint(*action.constraint);
     }
-    for (const auto &key : ddl.keys) {
-      scalar(key.expression, "index expressions");
+    const auto indexKey = [&](const auto &key) {
+      if (key.mysqlExpressionKey) {
+        const auto &part = expr(q, key.expression);
+        if (part.kind == ExprKind::Name)
+          report(part, "use an ordinary index column for a bare column reference");
+      }
+      scalar(key.expression, key.mysqlExpressionKey ? "functional index keys" : "index expressions");
       scalar(key.prefixLength);
-    }
+    };
+    for (const auto &key : ddl.keys) indexKey(key);
     for (const auto &point : ddl.yugabyteSplitPoints)
       for (const auto &bound : point.bounds) scalar(bound.expression, "tablet split bounds");
     std::set<std::string> indexNames;
-    for (const auto &index:ddl.tableIndexes) {
+    const auto tableIndex = [&](const auto &index) {
       if (index.name) {
         const auto indexName=asciiUpper(*index.name);
         if (indexName=="PRIMARY" || !indexNames.insert(indexName).second)
@@ -783,15 +915,47 @@ public:
       std::set<std::string> columns;
       for (const auto &key:index.keys) {
         const auto &part=expr(q,key.expression);
-        if (!part.name.empty() && !columns.insert(asciiUpper(part.name.front())).second)
+        if (!key.mysqlExpressionKey && !part.name.empty() && !columns.insert(asciiUpper(part.name.front())).second)
           c.report(DiagnosticCode::DuplicateAlias,part.origin,"duplicate table index column: "+part.name.front());
-        scalar(key.expression,"index expressions");
-        scalar(key.prefixLength);
+        indexKey(key);
       }
-    }
+    };
+    for (const auto &index : ddl.tableIndexes) tableIndex(index);
+    for (const auto &action : ddl.actions)
+      if (action.index && !action.indexCreationSkipped) tableIndex(*action.index);
     scalar(ddl.predicate, "index predicates");
     for (const auto &option : ddl.sequenceOptions)
       scalar(option.second);
+  }
+  template<class Key>
+  void validateMySqlSpecialIndex(const ModelSelect &q, const BasicMySqlSpecialIndex<std::string> &index,
+                                 const std::vector<Key> &keys) {
+    const bool spatial = index.kind == MySqlIndexKind::Spatial;
+    if (keys.empty() || (spatial && keys.size() != 1))
+      c.report(DiagnosticCode::InvalidQueryShape, index.origin,
+               spatial ? "SPATIAL indexes require exactly one geometry column" : "FULLTEXT indexes require text columns");
+    for (const auto &key : keys) {
+      const auto &column = expr(q, key.expression);
+      if (column.kind != ExprKind::Name || column.name.size() != 1) {
+        report(column, "FULLTEXT and SPATIAL indexes require ordinary column names");
+        continue;
+      }
+      if (spatial && key.prefixLength)
+        report(expr(q, key.prefixLength), "SPATIAL index columns cannot use a prefix length");
+      const auto &type = c.model.types.get(column.sqlType);
+      const bool known = type.family != TypeFamily::Unknown || !type.opaqueName.empty();
+      if (!known) continue;
+      const auto native = type.opaqueName.empty() ? std::string{} : asciiUpper(type.opaqueName.back());
+      static const std::set<std::string> geometry = {
+          "GEOMETRY", "POINT", "LINESTRING", "POLYGON", "MULTIPOINT", "MULTILINESTRING",
+          "MULTIPOLYGON", "GEOMETRYCOLLECTION", "GEOMCOLLECTION"};
+      if (!spatial && !possibleMySqlFullTextColumn(column.type, &type))
+        report(column, "FULLTEXT indexes require a CHAR, VARCHAR or TEXT column");
+      if (spatial && !geometry.count(native))
+        report(column, "SPATIAL indexes require a geometry column");
+      else if (spatial && type.nullability == Nullability::Nullable)
+        report(column, "columns in a SPATIAL index must be NOT NULL");
+    }
   }
   void mysqlAutoIncrement(const ModelSelect &q) {
     if ((c.dialect!=Dialect::MySQL && c.dialect!=Dialect::MariaDB) ||
@@ -1280,10 +1444,17 @@ void validateModelSemantics(Compilation &c) {
   validateGroupingSemantics(c);
 }
 void validateTypedDialectSemantics(Compilation &c) {
+  if (hasFeatureGrammar(c.model.sourceProfile(), SqlFeature::MySqlSpecialIndex))
+    Semantics(c).validateMySqlSpecialIndexes();
+  if (hasFeatureGrammar(c.model.sourceProfile(), SqlFeature::MySqlFullTextSearch))
+    Semantics(c).validateMySqlFullTextSearches();
   if (c.dialect == Dialect::H2) validateH2TypedTables(c);
   if (c.options.extension == SqlExtension::DuckDb) validateDuckDbLambdas(c);
   if (c.dialect == Dialect::SQLite) validateSqliteJsonWalks(c);
-  if (c.dialect == Dialect::PostgreSQL) validatePostgresJsonSemantics(c);
+  if (c.dialect == Dialect::PostgreSQL) {
+    validatePostgresJsonSemantics(c);
+    if (c.options.extension == SqlExtension::None) validatePostgresGeneratedColumns(c);
+  }
   if (c.dialect == Dialect::Oracle)
     for (const auto &query : c.model.queries) {
       if (!query.transaction || !query.transaction->oracleTransactionName) continue;
@@ -1321,7 +1492,10 @@ void validateTypedDialectSemantics(Compilation &c) {
       }
     }
   }
-  if (c.dialect == Dialect::TiDB) validateTiDbSnapshots(c);
+  if (c.dialect == Dialect::TiDB) {
+    validateTiDbSnapshots(c);
+    validateTiDbIndexPredicates(c);
+  }
   if (c.dialect != Dialect::Oracle) return;
   validateOracleFlashback(c);
   for (const auto &q : c.model.queries)

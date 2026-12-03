@@ -8,4 +8,9 @@ namespace navidog::sql::optimizer {
 // with an empty SQL string. The renderer never contacts a database.
 compiler::GeneratedSql generatePlanSql(const LogicalPlan &, RelId root,
                                        compiler::GenerationOptions = {});
+// Prefer a distinct, serializable logical root chosen by the cost planner.
+// Otherwise render the heuristic root. Physical choices inside that root
+// (such as an index scan) still belong to the native database planner.
+compiler::GeneratedSql generatePlanSql(const OptimizationResult &,
+                                       compiler::GenerationOptions = {});
 }

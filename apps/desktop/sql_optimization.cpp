@@ -99,6 +99,7 @@ struct Request {
   opt::PlannerOptions options;
   sc::FormatStyle formatting;
   navidog::DatabaseKind kind = navidog::DatabaseKind::Unknown;
+  sc::ServerVersionOptions versions;
   bool load = false, save = false, calciteSyntax = false;
 };
 class Task final : public QObject, public QRunnable {
@@ -162,6 +163,7 @@ public:
       const auto deadline =
           std::chrono::steady_clock::now() + std::chrono::milliseconds(10000);
       sc::LanguageOptions language;
+      language.setServerVersions(request.versions);
       language.extension = navidog::compilerExtensionFor(request.kind);
       language.calciteExtensions=request.calciteSyntax;
       language.limits.sourceBytes = 512 * 1024;
@@ -181,15 +183,19 @@ public:
           sc::GenerationOptions generation;
           generation.maxBytes=256*1024;
           generation.shouldStop=language.shouldStop;
-          const auto root=result.heuristicRoot?result.heuristicRoot:result.logical.root;
-          auto preview=opt::generatePlanSql(result.logical,root,generation);
+          auto preview=opt::generatePlanSql(result,generation);
           if (preview.ok()) {
             sc::FormatOptions format;
+            format.language=language;
+            format.language.calciteExtensions=false;
             format.language.limits.sourceBytes=generation.maxBytes;
             format.maxOutputBytes=generation.maxBytes;
             format.shouldStop=language.shouldStop;
             auto formatted=sc::formatSql(request.dialect,preview.sql,request.formatting,format);
-            planSql=name(formatted.ok()?formatted.sql:preview.sql);
+            if (formatted.ok() && formatted.syntaxSupported)
+              planSql=name(formatted.sql);
+            else
+              planSqlError="计划 SQL 未通过当前服务器语法校验";
           } else {
             planSqlError=name(preview.diagnostics.front().message);
           }
@@ -230,7 +236,7 @@ class Dialog final : public navidog::ui::Dialog {
         base.dialect==sc::Dialect::PostgreSQL?navidog::DatabaseKind::PostgreSQL:
         navidog::databaseKindFromKey(QString::fromLatin1(sc::dialectName(base.dialect)));
     source->setDiagnosticContext(kind,name(base.context.database),name(base.context.schema),
-                                 calciteSyntax && calciteSyntax->isChecked());
+                                 calciteSyntax && calciteSyntax->isChecked(),base.versions);
     source->setMetadataSnapshot(base.metadata);
   }
   void invalidate() {
@@ -702,10 +708,11 @@ void showSqlOptimization(QWidget *parent, sc::Dialect dialect,
                          navidog::MetadataSnapshotPtr metadata,
                          const QString &path, const QString &key,
                          const ApplicationSettings &settings, navidog::ui::ExportContext exportContext,
-                         navidog::DatabaseKind kind) {
+                         navidog::DatabaseKind kind, sc::ServerVersionOptions versions) {
   Request r;
   r.dialect = dialect;
   r.kind = kind;
+  r.versions = std::move(versions);
   r.sql = sql;
   r.context = context;
   r.metadata = std::move(metadata);

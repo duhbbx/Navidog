@@ -26,6 +26,7 @@ inline sql::compiler::SqlExtension compilerExtensionFor(DatabaseKind kind) {
     if (kind == DatabaseKind::Doris) return E::Doris;
     if (kind == DatabaseKind::StarRocks) return E::StarRocks;
     if (kind == DatabaseKind::YugabyteDb) return E::YugabyteDb;
+    if (kind == DatabaseKind::OceanBaseOracle) return E::OceanBaseOracle;
     return E::None;
 }
 inline std::optional<int> compilerPostgresMajor(DatabaseKind kind, DatabaseVersion selected, DatabaseVersion detected) {
@@ -39,6 +40,7 @@ inline std::optional<int> compilerPostgresMajor(DatabaseKind kind, DatabaseVersi
     case V::PostgreSQL16: return 16;
     case V::PostgreSQL17: return 17;
     case V::PostgreSQL18: return 18;
+    case V::PostgreSQL19: return 19;
     default: return {};
     }
 }
@@ -120,9 +122,54 @@ inline std::optional<int> compilerSqlServerMajor(DatabaseKind kind, DatabaseVers
     default: return {};
     }
 }
+inline std::optional<sql::compiler::EngineVersion> compilerDistributedMySqlVersion(
+        DatabaseKind kind, DatabaseVersion selected, DatabaseVersion detected, const QString &raw) {
+    if (kind != DatabaseKind::TiDB && !isOceanBase(kind)) return {};
+    using V = DatabaseVersion;
+    const auto actual = sql::compiler::parseEngineVersion(distributedMySqlVersionNumber(kind, raw).toStdString());
+    if (selected == V::Auto || selected == V::Unknown) {
+        if (actual) return actual;
+        if (!raw.trimmed().isEmpty()) return {};
+        selected = detected;
+    }
+    if (!versionBelongsTo(selected, kind)) return {};
+    int major;
+    switch (selected) {
+    case V::TiDB6: major = 6; break;
+    case V::TiDB7: major = 7; break;
+    case V::TiDB8: major = 8; break;
+    case V::TiDB9: major = 9; break;
+    case V::OceanBase3: major = 3; break;
+    case V::OceanBase4: major = 4; break;
+    case V::OceanBase5: major = 5; break;
+    default: return {};
+    }
+    if (actual && actual->major == major) return actual;
+    return sql::compiler::EngineVersion{major, {}, {}, {}};
+}
+inline sql::compiler::ServerVersionOptions compilerServerVersions(
+    DatabaseKind kind, DatabaseVersion selected, DatabaseVersion detected, const QString &raw) {
+    sql::compiler::ServerVersionOptions result;
+    result.postgresMajor = compilerPostgresMajor(kind, selected, detected);
+    result.mysqlLegacyLockPriority = compilerMysqlLegacyLockPriority(kind, selected, detected);
+    result.oracleMajor = compilerOracleMajor(kind, selected, detected);
+    result.sqlServerMajor = compilerSqlServerMajor(kind, selected, detected);
+    result.mariaDbVersion = compilerMariaDbVersion(kind, selected, detected, raw);
+    result.mySqlVersion = compilerMySqlVersion(kind, selected, detected, raw);
+    if (kind == DatabaseKind::TiDB)
+        result.tiDbVersion = compilerDistributedMySqlVersion(kind, selected, detected, raw);
+    else if (isOceanBase(kind))
+        result.oceanBaseVersion = compilerDistributedMySqlVersion(kind, selected, detected, raw);
+    if (result.oracleMajor == 19 && raw.startsWith(QStringLiteral("19."))) {
+        bool valid = false;
+        const auto update = raw.section('.', 1, 1).toInt(&valid);
+        if (valid && update >= 0) result.oracleReleaseUpdate = update;
+    }
+    return result;
+}
 inline std::optional<sql::compiler::Dialect> compilerDialectFor(DatabaseKind kind) {
     using D = sql::compiler::Dialect;
-    if (usesPostgresCompatibleSql(kind) || kind == DatabaseKind::Db2 || kind == DatabaseKind::DuckDb)
+    if (usesPostgresCompatibleSql(kind) || kind == DatabaseKind::DuckDb)
         return D::PostgreSQL;
     if (kind == DatabaseKind::PolarDbMySql || isAnalyticalMySql(kind) || kind == DatabaseKind::ClickHouse)
         return D::MySQL;
