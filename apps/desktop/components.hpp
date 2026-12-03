@@ -35,6 +35,7 @@
 #include <QProxyStyle>
 #include <QStyleFactory>
 #include <QStyleOption>
+#include <QStyledItemDelegate>
 #include <QTabBar>
 #include <QTabWidget>
 #include "navidog/database_types.hpp"
@@ -125,6 +126,61 @@ inline QIcon databaseIcon(navidog::DatabaseKind kind){
     QPixmap pixmap(64,64);pixmap.fill(Qt::transparent);QPainter p(&pixmap);p.setRenderHint(QPainter::Antialiasing);p.scale(2,2);p.setPen(QPen(color.darker(120),1));p.setBrush(color.lighter(155));p.drawRect(QRectF(5,8,22,17));p.drawEllipse(QRectF(5,20,22,9));p.setBrush(color);p.drawEllipse(QRectF(5,4,22,10));p.setPen(color.darker(170));p.setFont(QFont("Arial",11,QFont::Bold));p.drawText(QRectF(5,11,22,17),Qt::AlignCenter,label);
     return QIcon(pixmap);
 }
+
+// Connection pickers retain the native combo box icon slot and menu layout.
+inline QIcon connectionListIcon(navidog::DatabaseKind kind) {
+    static QHash<int, QIcon> icons;
+    const auto key = static_cast<int>(kind);
+    const auto existing = icons.constFind(key);
+    if (existing != icons.cend())
+        return existing.value();
+    const auto artwork = databaseIcon(kind).pixmap(128, 128);
+    const int margin = qMin(artwork.width(), artwork.height()) / 16;
+    const QIcon icon(artwork.copy(artwork.rect().adjusted(margin, margin, -margin, -margin)));
+    icons.insert(key, icon);
+    return icon;
+}
+
+class EnlargedItemIconDelegate : public QStyledItemDelegate {
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+
+    void paint(QPainter* painter, const QStyleOptionViewItem& option,
+               const QModelIndex& index) const override {
+        QStyleOptionViewItem item(option);
+        initStyleOption(&item, index);
+        const auto* style = item.widget ? item.widget->style() : QApplication::style();
+        const auto decoration = style->subElementRect(QStyle::SE_ItemViewItemDecoration, &item, item.widget);
+        if (item.icon.isNull() || decoration.isEmpty()) {
+            style->drawControl(QStyle::CE_ItemViewItem, &item, painter, item.widget);
+            return;
+        }
+        const auto text = style->subElementRect(QStyle::SE_ItemViewItemText, &item, item.widget);
+        const auto artwork = item.icon;
+        static const QIcon emptyIcon = [] {
+            QPixmap pixmap(64, 64);
+            pixmap.fill(Qt::transparent);
+            return QIcon(pixmap);
+        }();
+        item.icon = emptyIcon;
+        style->drawControl(QStyle::CE_ItemViewItem, &item, painter, item.widget);
+
+        auto clip = item.rect;
+        if (!item.text.isEmpty() && !text.isEmpty()) {
+            if (decoration.right() < text.left())
+                clip.setRight(text.left() - 1);
+            else if (decoration.left() > text.right())
+                clip.setLeft(text.right() + 1);
+        }
+        const auto mode = !(item.state & QStyle::State_Enabled) ? QIcon::Disabled
+            : (item.state & QStyle::State_Selected) ? QIcon::Selected : QIcon::Normal;
+        const auto state = item.state & QStyle::State_Open ? QIcon::On : QIcon::Off;
+        painter->save();
+        painter->setClipRect(clip, Qt::IntersectClip);
+        artwork.paint(painter, decoration.adjusted(-2, -2, 2, 2), Qt::AlignCenter, mode, state);
+        painter->restore();
+    }
+};
 #ifdef Q_OS_MACOS
 bool showNativeContextMenu(QMenu*,QWidget*,const QPoint&);
 #endif

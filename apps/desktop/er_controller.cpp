@@ -40,7 +40,7 @@ ErPane* MainWindow::createErPane() {
         auto* connections=new ui::Select;connections->setObjectName("erCompareConnection");
         for(const auto& p:profiles_) if(m::supportsReverse(p.driver) &&
             (p.driver==pane->project().driver || (navidog::isMySqlFamily(p.driver) && navidog::isMySqlFamily(pane->project().driver))))
-            connections->addItem(ui::databaseIcon(p.driver), p.name, p.id);
+            connections->addItem(ui::connectionListIcon(p.driver), p.name, p.id);
         auto* database=new ui::ContextSelect;database->setEditable(true);database->setObjectName("erCompareDatabase");
         auto* schema=new ui::ContextSelect;schema->setEditable(true);schema->setObjectName("erCompareSchema");
         auto* description=new QLabel("读取所选范围的表、字段、约束和视图，与当前模型比较。不会修改数据库或覆盖模型。");description->setWordWrap(true);
@@ -200,7 +200,7 @@ void MainWindow::importErProject(QTreeWidgetItem* context) {
     connections->setObjectName("erImportConnection");
     for (const auto& p : profiles_)
         if (m::supportsReverse(p.driver))
-            connections->addItem(ui::databaseIcon(p.driver), p.name, p.id);
+            connections->addItem(ui::connectionListIcon(p.driver), p.name, p.id);
     if (!connections->count()) {
         delete dialog;
         showError("没有数据库连接","请先通过连接管理创建数据库连接。");

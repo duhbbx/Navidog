@@ -339,9 +339,9 @@ class NavigationTree final : public navidog::ui::ObjectTree {
     }
 };
 
-class NavigationIconDelegate final : public QStyledItemDelegate {
+class NavigationIconDelegate final : public navidog::ui::EnlargedItemIconDelegate {
   public:
-    using QStyledItemDelegate::QStyledItemDelegate;
+    using EnlargedItemIconDelegate::EnlargedItemIconDelegate;
 
   protected:
     void initStyleOption(QStyleOptionViewItem *option,
@@ -453,6 +453,7 @@ NavigationPane::NavigationPane(navidog::QueryService &service,
     cachedTree_->setHeaderHidden(true);
     cachedTree_->setUniformRowHeights(true);
     cachedTree_->setIndentation(17);
+    cachedTree_->setItemDelegate(new navidog::ui::EnlargedItemIconDelegate(cachedTree_));
     cachedTree_->setExpandsOnDoubleClick(false);
     cachedLayout->addWidget(cachedTree_, 1);
     layout->addWidget(cachedResults_, 1);

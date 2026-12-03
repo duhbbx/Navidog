@@ -192,7 +192,7 @@ public:
         connection_ = new ui::Select;
         connection_->setObjectName("databaseSearchConnection");
         for (const auto& profile : profiles) {
-            connection_->addItem(ui::databaseIcon(profile.driver), profile.name, profile.id);
+            connection_->addItem(ui::connectionListIcon(profile.driver), profile.name, profile.id);
             drivers_.insert(profile.id, profile.driver);
         }
         connection_->setCurrentIndex(connection_->findData(id));

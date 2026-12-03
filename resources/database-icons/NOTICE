@@ -11,3 +11,9 @@ and projects. Their use identifies the relevant connection type.
 
 The Redis sidebar mark is attributed upstream to Simple Icons under CC0-1.0.
 https://github.com/simple-icons/simple-icons/blob/develop/LICENSE.md
+
+The YugabyteDB logomark comes from the official Yugabyte brand artwork.
+https://www.yugabyte.com/yugabyte-brand-logos/
+Original path: Logo Assets 2/Logomark/RGB/Color/SVG/Yugabyte-Logomark-RGB.svg
+The app uses Yugabyte's matching PNG, scaled and centered on a transparent canvas.
+The YugabyteDB name and logomark identify the corresponding connection type.

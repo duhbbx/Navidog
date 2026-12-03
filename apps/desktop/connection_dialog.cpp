@@ -105,7 +105,7 @@ protected:
         const QSize imageSize = iconSize();
         const QRect image((width() - imageSize.width()) / 2, 12,
                           imageSize.width(), imageSize.height());
-        icon().paint(&painter, image, Qt::AlignCenter,
+        icon().paint(&painter, image.adjusted(-2, -2, 2, 2), Qt::AlignCenter,
                      isEnabled() ? QIcon::Normal : QIcon::Disabled);
         const QRect captionRect = rect().adjusted(6, image.bottom() + 7, -6, -8);
         QTextLayout caption(text(), font(), this);

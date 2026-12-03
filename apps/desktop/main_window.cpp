@@ -855,7 +855,7 @@ void MainWindow::syncConnections() {
             QSignalBlocker blocker(pane->connection);
             pane->connection->clear();
             for (const auto &profile : profiles_)
-                pane->connection->addItem(navidog::ui::databaseIcon(profile.driver),
+                pane->connection->addItem(navidog::ui::connectionListIcon(profile.driver),
                                           profile.name, profile.id);
             pane->connection->setCurrentIndex(
                 pane->connection->findData(pane->profileId));

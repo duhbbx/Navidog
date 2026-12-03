@@ -98,6 +98,7 @@
         <file alias="weaviate.png">png/weaviate.png</file>
         <file alias="xugu.png">png/xugu.png</file>
         <file alias="yashandb.png">png/yashandb.png</file>
+        <file alias="yugabytedb.png">png/yugabytedb.png</file>
         <file alias="zookeeper.png">png/zookeeper.png</file>
         <file alias="LICENSE">LICENSE</file>
         <file alias="NOTICE">NOTICE</file>

@@ -302,9 +302,9 @@ QVector<DriverEntry> driverEntries() {
     return entries;
 }
 
-class CurrentDriverRowDelegate final : public QStyledItemDelegate {
+class CurrentDriverRowDelegate final : public EnlargedItemIconDelegate {
 public:
-    explicit CurrentDriverRowDelegate(QTableView& view) : QStyledItemDelegate(&view), view_(view) {}
+    explicit CurrentDriverRowDelegate(QTableView& view) : EnlargedItemIconDelegate(&view), view_(view) {}
 
 protected:
     void initStyleOption(QStyleOptionViewItem* option, const QModelIndex& index) const override {

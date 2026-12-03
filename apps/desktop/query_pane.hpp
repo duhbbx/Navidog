@@ -145,7 +145,7 @@ public:
         connection->setObjectName("activeConnection");
         connection->setMinimumWidth(180);
         for (const auto &profile : profiles)
-            connection->addItem(navidog::ui::databaseIcon(profile.driver), profile.name, profile.id);
+            connection->addItem(navidog::ui::connectionListIcon(profile.driver), profile.name, profile.id);
         tools->addWidget(connection);
         databaseContext=new navidog::ui::ContextSelect;databaseContext->setObjectName("queryDatabase");databaseContext->setAccessibleName("数据库");databaseContext->setEditable(true);databaseContext->setMinimumWidth(130);databaseContext->setMaximumWidth(300);tools->addWidget(databaseContext);
         schemaContext=new navidog::ui::ContextSelect;schemaContext->setObjectName("querySchema");schemaContext->setAccessibleName("Schema");schemaContext->setEditable(true);schemaContext->setMinimumWidth(120);schemaContext->setMaximumWidth(260);tools->addWidget(schemaContext);

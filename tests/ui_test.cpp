@@ -125,7 +125,7 @@ class UiTest : public QObject {
 private slots:
     void packagedDatabaseArtwork() {
         using K = navidog::DatabaseKind;
-        QCOMPARE(QDir(":/database-icons").entryList({"*.png"}, QDir::Files).size(),99);
+        QCOMPARE(QDir(":/database-icons").entryList({"*.png"}, QDir::Files).size(),100);
         QVERIFY(QFile::exists(":/database-icons/LICENSE"));
         QVERIFY(QFile::exists(":/database-icons/NOTICE"));
         const auto verify = [](K kind,const QString &resource) {
@@ -138,7 +138,17 @@ private slots:
         verify(K::NebulaGraph,":/database-icons/nebula.png");
         verify(K::DynamoDb,":/database-icons/dynamodb.png");
         verify(K::Mqtt,":/database-icons/mqtt.png");
-        QVERIFY(!navidog::ui::databaseIcon(K::YugabyteDb).pixmap(24,24).isNull());
+        verify(K::YugabyteDb,":/database-icons/yugabytedb.png");
+        const auto opaqueArea = [](const QIcon& icon) {
+            const auto image = icon.pixmap(16, 16).toImage();
+            int area = 0;
+            for (int y = 0; y < image.height(); ++y)
+                for (int x = 0; x < image.width(); ++x)
+                    area += qAlpha(image.pixel(x, y));
+            return area;
+        };
+        QVERIFY(opaqueArea(navidog::ui::connectionListIcon(K::MySQL)) >
+                opaqueArea(navidog::ui::databaseIcon(K::MySQL)));
     }
 
     void querySnippetsSaveGroupOpenArchiveAndRestoreWithoutConnecting() {
@@ -1455,7 +1465,7 @@ private slots:
         auto *connection = navigation->connectionItem("harbor-demo");
         QVERIFY(connection);
 
-        const auto paintIcon = [&](QTreeWidgetItem *item) {
+        const auto paintRow = [&](QTreeWidgetItem *item, QAbstractItemDelegate* delegate) {
             QStyleOptionViewItem option;
             option.initFrom(tree);
             option.widget = tree;
@@ -1466,9 +1476,12 @@ private slots:
             row.fill(Qt::white);
             {
                 QPainter painter(&row);
-                tree->itemDelegate()->paint(&painter, option, navigation->indexFor(item));
+                delegate->paint(&painter, option, navigation->indexFor(item));
             }
-            return row.copy(0, 0, 20, row.height());
+            return row;
+        };
+        const auto paintIcon = [&](QTreeWidgetItem *item) {
+            return paintRow(item, tree->itemDelegate()).copy(0, 0, 24, 28);
         };
         const auto contrast = [](const QImage &icon) {
             int darkness = 0;
@@ -1489,6 +1502,17 @@ private slots:
         const auto openConnection = paintIcon(connection);
         QVERIFY(contrast(closedConnection) > 0);
         QVERIFY(contrast(closedConnection) < contrast(openConnection));
+        QStyledItemDelegate standardDelegate;
+        const auto standard = paintRow(connection, &standardDelegate);
+        const auto enlarged = paintRow(connection, tree->itemDelegate());
+        QCOMPARE(enlarged.copy(24, 0, 176, 28), standard.copy(24, 0, 176, 28));
+        QVERIFY(contrast(openConnection) > contrast(standard.copy(0, 0, 24, 28)));
+        QStyleOptionViewItem geometry;
+        geometry.widget = tree;
+        geometry.decorationSize = QSize(16, 16);
+        const auto index = navigation->indexFor(connection);
+        QCOMPARE(tree->itemDelegate()->sizeHint(geometry, index),
+                 standardDelegate.sizeHint(geometry, index));
 
         auto *database = connection->child(0);
         QCOMPARE(database->icon(0).pixmap(16, 16).toImage(), sqliteIcon);
@@ -3612,11 +3636,11 @@ a
         auto *connections = newPane->connection;
         QCOMPARE(connections->currentData().toString(), pg.id);
         QCOMPARE(connections->itemIcon(connections->currentIndex()).pixmap(16, 16).toImage(),
-                 QIcon(":/database-icons/postgres.png").pixmap(16, 16).toImage());
+                 navidog::ui::connectionListIcon(DatabaseKind::PostgreSQL).pixmap(16, 16).toImage());
         const auto demoIndex = connections->findData("harbor-demo");
         QVERIFY(demoIndex >= 0);
         QCOMPARE(connections->itemIcon(demoIndex).pixmap(16, 16).toImage(),
-                 QIcon(":/database-icons/sqlite.png").pixmap(16, 16).toImage());
+                 navidog::ui::connectionListIcon(DatabaseKind::SQLite).pixmap(16, 16).toImage());
         QTest::mouseClick(window.findChild<QToolButton*>("browse_queries"),Qt::LeftButton);
         QCOMPARE(tabs->count(),initialCount+2);
         auto* library=dynamic_cast<WorkspacePane*>(tabs->currentWidget());QVERIFY(library);
