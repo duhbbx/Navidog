@@ -445,6 +445,13 @@ void h2TimeZones() {
   CHECK(!convertSql(h2, h2, zoned, crossing).ok());
   crossing.language.nativeProductVersion = parseEngineVersion("2.2.220");
   CHECK(convertSql(h2, h2, zoned, crossing).ok());
+
+  std::string nested = "SELECT TIMESTAMP '2026-12-04' ";
+  for (int i = 0; i < 512; ++i) nested += "AT TIME ZONE TIMESTAMP '2026-12-04' ";
+  nested += "AT TIME ZONE 'UTC'";
+  auto limited = language;
+  limited.limits.nesting = 96;
+  CHECK(has(*compile(h2, nested, limited), DiagnosticCode::ResourceLimit));
 }
 void mySqlOrderedRoutineSet() {
   const std::string prefix = "CREATE PROCEDURE set_pair(IN seed INT) BEGIN "
