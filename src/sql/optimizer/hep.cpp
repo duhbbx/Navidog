@@ -4056,6 +4056,57 @@ class HepPlanner {
     }
     return reduced.predicates.size() == filter.predicates.size() ? id : append(std::move(reduced));
   }
+  RelId removeWeakerIntegerBounds(RelId id, const RelNode &filter) {
+    using namespace compiler;
+    if (!c.options.filterPushdown || plan.program.sourceDialect != Dialect::PostgreSQL ||
+        plan.program.sourceExtension != SqlExtension::None || filter.kind != RelKind::Filter ||
+        filter.predicates.size() < 2 || filter.predicates.size() > 4096) return id;
+    using BindingAndDirection = std::tuple<QueryId, std::size_t, std::size_t, bool>;
+    struct Bound {
+      BindingAndDirection key;
+      std::int64_t value;
+      bool strict;
+    };
+    c.charge(filter.predicates.size() * sizeof(std::optional<Bound>));
+    std::vector<std::optional<Bound>> recognized(filter.predicates.size());
+    std::map<BindingAndDirection, Bound> strongest;
+    for (std::size_t i = 0; i < filter.predicates.size(); ++i) {
+      c.stop();
+      const auto ref = filter.predicates[i];
+      if (ref.query != filter.query) continue;
+      const auto comparison = transitiveComparison(ref);
+      if (!comparison || comparison->operation == "=") continue;
+      const auto &expression = modelExpression(plan, ref);
+      const auto columnId = expression.operands.front() == comparison->literal
+          ? expression.operands.back() : expression.operands.front();
+      const auto &binding = modelExpression(plan, {ref.query, columnId}).binding;
+      if (!binding || binding->scope != filter.query) continue;
+      const bool lower = comparison->operation.front() == '>';
+      const Bound bound{{binding->scope, binding->table, binding->column, lower},
+                        comparison->value, comparison->operation.size() == 1};
+      recognized[i] = bound;
+      auto [position, fresh] = strongest.try_emplace(bound.key, bound);
+      if (fresh) {
+        c.charge(sizeof(BindingAndDirection) + sizeof(Bound) + 4 * sizeof(void *));
+        continue;
+      }
+      auto &previous = position->second;
+      const bool tighterValue = lower ? bound.value > previous.value : bound.value < previous.value;
+      if (tighterValue || (bound.value == previous.value && bound.strict && !previous.strict))
+        previous = bound;
+    }
+    auto reduced = filter;
+    reduced.predicates.clear();
+    for (std::size_t i = 0; i < filter.predicates.size(); ++i) {
+      c.stop();
+      if (const auto &bound = recognized[i]) {
+        const auto &best = strongest.at(bound->key);
+        if (bound->value != best.value || bound->strict != best.strict) continue;
+      }
+      reduced.predicates.push_back(filter.predicates[i]);
+    }
+    return reduced.predicates.size() == filter.predicates.size() ? id : append(std::move(reduced));
+  }
   bool totalTransitivePredicates(const std::vector<ExpressionRef> &terms, compiler::QueryId query) {
     return terms.size() <= 32 && std::all_of(terms.begin(), terms.end(), [&](auto term) {
       c.stop();
@@ -4526,6 +4577,8 @@ class HepPlanner {
       break;
     case HepRule::FilterDuplicatePredicates:
       return removeDuplicatePredicates(id, n);
+    case HepRule::FilterIntegerBounds:
+      return removeWeakerIntegerBounds(id, n);
     case HepRule::ProjectRemove:
       if(n.kind==RelKind::Project && !n.keys.empty()) {
         if(n.keys.size()==1 && modelExpression(plan,n.keys[0]).kind==compiler::ExprKind::Star) {
@@ -4617,6 +4670,7 @@ class HepPlanner {
         }
         if(selected==HepRule::FilterNullability)reason="已验证的非空约束、主键或输入谓词与列绑定证明该列非空。证明沿保留列身份的关系节点传播";
         if(selected==HepRule::FilterDuplicatePredicates)reason="同一列绑定上的整数比较或标量 NULL 测试重复出现。保留首次求值、三值逻辑和其他条件";
+        if(selected==HepRule::FilterIntegerBounds)reason="同一整数列的同向范围条件只需保留最严格的边界。保留 NULL 语义和其他谓词";
         if(selected==HepRule::SortLimitRemove)reason="硬行数上界证明排序 / 正整数 LIMIT 冗余；输入和排序键没有已知求值影响，非零 OFFSET 保留；统计估计不作证明";
         if(selected==HepRule::SortConstantKeys)reason="排序键由字面量、精确整数等值或 IS NULL 固定。保留其他排序键的方向与 NULL 顺序，WITH TIES 全为常量时保留一个键";
         if(selected==HepRule::SortDuplicateKeys)reason="重复排序键解析到相同作用域 / 表 / 列绑定；保留首次出现的方向和 NULL 顺序，不合并函数或未知列";
@@ -4753,6 +4807,7 @@ const char* hepRuleName(HepRule rule) {
   case HepRule::JoinPushTransitivePredicates:return "HepJoinPushTransitivePredicates";
   case HepRule::FilterNullability:return "HepFilterNullability";
   case HepRule::FilterDuplicatePredicates:return "HepFilterDuplicatePredicates";
+  case HepRule::FilterIntegerBounds:return "HepFilterIntegerBounds";
   case HepRule::PruneEmpty:return "HepPruneEmpty";
   case HepRule::SimplifyOuterJoin:return "HepSimplifyOuterJoin";
   case HepRule::DecorrelateExists:return "HepDecorrelateExists";

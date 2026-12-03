@@ -232,6 +232,44 @@ void transitiveJoinPredicates() {
           result.logical.nodes.at(rule->after).predicates.size() == 5,
           "duplicate filtering lost a distinct or volatile predicate");
   }
+  {
+    constexpr auto query =
+        "SELECT payload FROM left_input WHERE key >= 0 AND 3 < key AND key >= 3 AND "
+        "10 > key AND key < 20 AND payload IS NOT NULL AND random() >= 0 AND key > $1";
+    const auto parsed = sc::compile(names.dialect, query, {}, &catalog, names);
+    check(parsed->ok(), "integer-bound fixture did not compile");
+    opt::PlannerOptions options;
+    options.heuristic.rules = {opt::HepRule::FilterIntegerBounds};
+    const auto result = opt::optimize(parsed->model, nullptr, options);
+    const auto rule = std::find_if(result.rules.begin(), result.rules.end(), [](const auto &item) {
+      return item.rule == "HepFilterIntegerBounds";
+    });
+    check(result.ok() && rule != result.rules.end(), "integer bounds were not reduced");
+    const auto &before = result.logical.nodes.at(rule->before).predicates;
+    const auto &after = result.logical.nodes.at(rule->after).predicates;
+    check(before.size() == 8 && after.size() == 5, "integer-bound filtering changed unrelated predicates");
+    for (std::size_t i = 0; i < after.size(); ++i) {
+      constexpr std::size_t retained[] = {1, 3, 5, 6, 7};
+      check(after[i].query == before[retained[i]].query &&
+            after[i].expression == before[retained[i]].expression,
+            "integer-bound filtering changed strictness, binding or predicate order");
+    }
+    const auto printable = sc::compile(names.dialect,
+        "SELECT key FROM left_input WHERE key >= 0 AND 3 < key AND 10 > key AND key < 20",
+        {}, &catalog, names);
+    check(printable->ok(), "printable integer-bound fixture did not compile");
+    const auto printablePlan = opt::optimize(printable->model, nullptr, options);
+    const auto emitted = opt::generatePlanSql(printablePlan.logical, printablePlan.heuristicRoot);
+    check(emitted.ok(), emitted.diagnostics.empty() ? "integer-bound plan SQL was empty" : emitted.diagnostics.front().message);
+    const auto roundTrip = sc::compile(names.dialect, emitted.sql, {}, &catalog, names);
+    check(roundTrip->ok(), roundTrip->diagnostics.empty() ? "integer-bound plan SQL did not reparse" :
+          roundTrip->diagnostics.front().message + " in " + emitted.sql);
+    options.filterPushdown = false;
+    const auto disabled = opt::optimize(parsed->model, nullptr, options);
+    check(std::none_of(disabled.rules.begin(), disabled.rules.end(), [](const auto &item) {
+      return item.rule == "HepFilterIntegerBounds";
+    }), "integer-bound rule ran with filtering disabled");
+  }
   for (const auto *query : {
         "SELECT a.payload,b.payload FROM left_input a JOIN right_input b ON a.key=b.key WHERE -3<a.key;",
         "SELECT a.payload,b.payload FROM left_input a LEFT JOIN right_input b ON a.key=b.key WHERE a.key>=7;",
