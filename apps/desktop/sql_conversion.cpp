@@ -51,6 +51,7 @@ QString changeReason(sc::ConversionChangeKind kind) {
   case Kind::ReplicationTerminology: return "按目标 MySQL 版本调整复制命令或选项的写法";
   case Kind::IntegerSeries: return "显式设置整数序列的步长和类型，保留结果列名";
   case Kind::DistinctSelection: return "按原分组键和排序计算行号，每组保留第一行";
+  case Kind::LegacyInsertDelayed: return "源 MySQL 同步执行 INSERT DELAYED，目标使用普通 INSERT";
   case Kind::WindowNullTreatment: return "保留源窗口函数读取 NULL 的行为";
   case Kind::WindowValuePosition: return "保留从窗口末端或开头选择值的行为";
   case Kind::WindowDeclaration: return "将命名窗口展开成等价的窗口定义";

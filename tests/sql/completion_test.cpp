@@ -63,6 +63,8 @@ int main() {
   try {
     {
       constexpr auto mysql = Dialect::MySQL;
+      expect(complete(mysql, "INSERT DEL|"), "DELAYED", CompletionKind::Keyword);
+      expect(complete(mysql, "REPLACE DEL|"), "DELAYED", CompletionKind::Keyword);
       expect(complete(mysql, "SET ses|"), "SESSION", CompletionKind::Keyword);
       expect(complete(mysql, "SET SESSION sql_m|"), "sql_mode", CompletionKind::Variable);
       expect(complete(mysql, "SET @customer.id = 1; SELECT @|"), "@customer.id", CompletionKind::Variable);

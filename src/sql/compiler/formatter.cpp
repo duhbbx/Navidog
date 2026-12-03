@@ -1577,6 +1577,10 @@ FormatResult runFormat(Dialect dialect, std::string source,
             [](const auto &entry, auto position) { return entry.range.begin < position; });
       };
       const auto markContext = [&](const Statement &statement) {
+        if (statement.mySqlDelayed) {
+          const auto token = tokenAt(statement.mySqlDelayed->begin);
+          if (token != tokens.end() && token->is("DELAYED")) token->contextualKeyword = true;
+        }
         if (statement.oracleStorage || statement.oracleDatabaseLink || statement.mySqlAccount ||
             (statement.mySqlReplication && statement.arguments.empty()))
           for (auto token = tokenAt(statement.range.begin);

@@ -951,7 +951,10 @@ Statement Parser::insert(bool replaceExisting) {
     return oracleMultiInsert();
   const auto g = dmlGrammar();
   if (g.mysql) {
-    if (eat("LOW_PRIORITY"))
+    if (context_.dialect == Dialect::MySQL && context_.options.extension == SqlExtension::None &&
+        eat("DELAYED"))
+      s.mySqlDelayed = previous().range;
+    else if (eat("LOW_PRIORITY"))
       s.modifiers.push_back("LOW_PRIORITY");
     else if (!replaceExisting && eat("HIGH_PRIORITY"))
       s.modifiers.push_back("HIGH_PRIORITY");

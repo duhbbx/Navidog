@@ -1,0 +1,13 @@
+# https://dev.mysql.com/doc/refman/8.4/en/insert-delayed.html
+case legacy-insert-and-replace valid <<SQL
+CREATE TABLE jobs (id INT PRIMARY KEY, status VARCHAR(20));
+INSERT DELAYED INTO jobs VALUES (1,'values');
+INSERT DELAYED INTO jobs SET id=2,status='set';
+REPLACE DELAYED INTO jobs VALUES (1,'replace');
+INSERT DELAYED INTO jobs SELECT 3,'select';
+INSERT DELAYED INTO jobs VALUES ROW(4,'row');
+SQL
+
+case only-one-priority-modifier syntax-error ExpectedToken <<SQL
+INSERT DELAYED LOW_PRIORITY INTO jobs VALUES (1,'values');
+SQL

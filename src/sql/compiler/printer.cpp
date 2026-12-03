@@ -3883,6 +3883,11 @@ class Printer {
     if (q.replaceExisting && (!mysql() || !q.conflicts.empty()))
       fail("REPLACE requires native delete/insert and unique-key semantics");
     put(q.replaceExisting ? "REPLACE " : "INSERT ");
+    if (q.mySqlDelayed) {
+      if (dialect != Dialect::MySQL || program.sourceDialect != dialect)
+        fail("DELAYED requires its original MySQL insert semantics");
+      put("DELAYED ");
+    }
     for (const auto &modifier : q.modifiers) {
       static const std::unordered_set<std::string> allowed = {
           "IGNORE",     "LOW_PRIORITY", "HIGH_PRIORITY", "OR IGNORE",

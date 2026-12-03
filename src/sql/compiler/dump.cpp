@@ -2652,6 +2652,7 @@ void syntaxDml(std::ostream &out, const Compilation &c, const Statement &s) {
   }
   out << ",\"modifiers\":";
   strings(out, s.modifiers);
+  if (s.mySqlDelayed) { out << ",\"mySqlDelayed\":"; range(out, *s.mySqlDelayed); }
   out << ",\"deleteTargets\":[";
   comma = false;
   for (const auto &target : s.deleteTargets) {
@@ -2770,6 +2771,7 @@ void modelDml(std::ostream &out, const ModelStatement &m) {
   }
   out << ",\"modifiers\":";
   strings(out, m.modifiers);
+  if (m.mySqlDelayed) { out << ",\"mySqlDelayed\":"; range(out, *m.mySqlDelayed); }
   out << ",\"deleteTargets\":[";
   comma = false;
   for (const auto &target : m.deleteTargets) {

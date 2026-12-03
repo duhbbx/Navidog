@@ -6879,6 +6879,13 @@ class Completer {
           add("PRIVILEGES", "PRIVILEGES", "reload the MySQL privilege tables", CompletionKind::Keyword, 145);
       }
     }
+    if (dialect == Dialect::MySQL && options.language.extension == SqlExtension::None &&
+        !quotedPrefix && qualifier.empty() && before.size() == 1 &&
+        (wordAt(before, 0, "INSERT") || wordAt(before, 0, "REPLACE"))) {
+      const auto ignored = options.language.mySqlAtLeast(5, 7);
+      add("DELAYED", "DELAYED ", ignored ? "deprecated; ignored by current MySQL" : "legacy queued insert",
+          CompletionKind::Keyword, 95);
+    }
     if (nameSite.postgresPeriodAvailable && !quotedPrefix)
       add("PERIOD", "PERIOD ", "PostgreSQL temporal foreign-key column", CompletionKind::Keyword, 150);
     if (dialect == Dialect::Oracle && options.language.extension == SqlExtension::None) {

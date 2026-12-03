@@ -1923,6 +1923,19 @@ bool lowerTarget(ModelProgram &model, Dialect target,
                                                          DiagnosticCode::UnsupportedSyntax,
                           arm.actionRange, "atomic INSERT or SELECT requires a compatible PostgreSQL 19 target"});
       }
+    if (q.mySqlDelayed && source == target && options.language.mySqlVersion && targetLanguage.mySqlVersion &&
+        options.language.mySqlAtLeast(5, 7) != targetLanguage.mySqlAtLeast(5, 7))
+      issue(errors, *q.mySqlDelayed, "the target MySQL version changes whether DELAYED actually queues rows");
+    if (q.mySqlDelayed && source != target) {
+      if (q.replaceExisting || !q.modifiers.empty() || !q.conflicts.empty() ||
+          q.insertSource == InsertSource::Assignments || target == Dialect::MariaDB ||
+          !options.language.mySqlVersion || !options.language.mySqlAtLeast(5, 7))
+        issue(errors, *q.mySqlDelayed, "DELAYED needs a verified synchronous source with portable INSERT semantics");
+      else {
+        change(Change::LegacyInsertDelayed, *q.mySqlDelayed, "INSERT DELAYED (legacy warning)", "INSERT");
+        q.mySqlDelayed.reset();
+      }
+    }
     if (source != target && q.replaceExisting)
       issue(errors, q.origin, "REPLACE requires explicit mapping of unique keys, delete triggers and insert defaults");
     if (source == Dialect::SQLite && source != target &&

@@ -624,6 +624,29 @@ int main() {
 
     {
       constexpr auto mysql = Dialect::MySQL;
+      const std::string source = "insert delayed into jobs(id) values (1);";
+      ConversionOptions options;
+      options.language.mySqlVersion = MySqlVersion{8, 4, 11};
+      const auto formatted = formatSql(mysql, source);
+      require(formatted.ok() && formatted.sql.find("INSERT DELAYED") != std::string::npos,
+              "MySQL formatting failed to retain the legacy DELAYED modifier");
+      const auto native = good(mysql, mysql, source, options);
+      require(native.sql.find("INSERT DELAYED") != std::string::npos,
+              "native MySQL generation dropped the DELAYED compatibility warning");
+      const auto postgres = good(mysql, Dialect::PostgreSQL, source, options);
+      require(postgres.sql.find("DELAYED") == std::string::npos &&
+                  postgres.changes.size() == 1 && postgres.changes.front().kind == ConversionChangeKind::LegacyInsertDelayed,
+              "MySQL conversion failed to explain removing the ignored keyword");
+      bad(mysql, Dialect::PostgreSQL, "REPLACE DELAYED INTO jobs (id) VALUES (1);", options);
+      options.targetLanguage.emplace().mySqlVersion = MySqlVersion{5, 6, 0};
+      bad(mysql, mysql, source, options);
+      options.language.mySqlVersion = MySqlVersion{5, 6, 0};
+      bad(mysql, Dialect::PostgreSQL, source, options);
+      bad(mysql, Dialect::PostgreSQL, source);
+    }
+
+    {
+      constexpr auto mysql = Dialect::MySQL;
       const std::string source = "CREATE ROLE IF NOT EXISTS 'reader'@'%'; "
           "create user if not exists 'writer'@'localhost' identified with caching_sha2_password by 'sample_one', "
           "'reviewer'@'localhost' identified by 'sample_two' DEFAULT ROLE 'reader'@'%' "
