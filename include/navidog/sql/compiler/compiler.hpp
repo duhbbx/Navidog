@@ -896,7 +896,8 @@ enum class StatementKind {
   PostgresUnlisten,
   MySqlLoadData,
   SqlServerDeclareScalar,
-  SqlServerAssignScalar
+  SqlServerAssignScalar,
+  PostgresRole
 };
 
 enum class SqlServerSetOption {
@@ -2117,6 +2118,44 @@ enum class PgPrivilegeObject { Table, Sequence, Database, Domain, ForeignDataWra
                                Tablespace, Type };
 enum class PgPrivilegeOption { Grant, Admin, Inherit, Set };
 enum class PgRoleReferenceKind { Named, Public, CurrentRole, CurrentUser, SessionUser };
+template<class Name> struct BasicPgRoleReference {
+  PgRoleReferenceKind kind = PgRoleReferenceKind::Named;
+  std::optional<Name> name;
+  SourceRange origin;
+};
+enum class PgRoleAction { Create, Alter, Rename, Drop, Configure, AddMembers, DropMembers };
+enum class PgRoleSpelling { Role, User, Group };
+enum class PgRoleAttribute { Superuser, CreateDb, CreateRole, Inherit, Login, Replication, BypassRls };
+enum class PgRoleMembership { InRole, Members, Administrators };
+struct PgRolePassword {
+  std::optional<std::string> value; // Disengaged for an explicit PASSWORD NULL.
+  bool encrypted = false;
+};
+struct PgRoleSettingFromCurrent {
+  std::vector<std::string> parameter;
+};
+using PgRoleSetting = std::variant<PgRuntimeSetting, PgSearchPath, PgRoleSettingFromCurrent>;
+template<class Name> struct BasicPgRole {
+  using Reference = BasicPgRoleReference<Name>;
+  struct Membership {
+    PgRoleMembership kind = PgRoleMembership::InRole;
+    std::vector<Reference> roles;
+  };
+  PgRoleAction action = PgRoleAction::Create;
+  PgRoleSpelling spelling = PgRoleSpelling::Role;
+  std::vector<Reference> targets, members;
+  std::vector<std::pair<PgRoleAttribute, bool>> flags;
+  std::vector<Membership> membership;
+  std::optional<Name> newName, database;
+  std::optional<std::int32_t> connectionLimit, sysid;
+  std::optional<PgRolePassword> password;
+  std::optional<std::string> validUntil;
+  std::optional<PgRoleSetting> setting;
+  bool all = false, ifExists = false;
+  SourceRange origin;
+};
+using PgRoleSyntax = BasicPgRole<NamePart>;
+using ModelPgRole = BasicPgRole<std::string>;
 template <class Name, class Qualified> struct BasicPgPrivilegeChange {
   struct Privilege {
     PgPrivilege kind = PgPrivilege::All;
@@ -2130,11 +2169,7 @@ template <class Name, class Qualified> struct BasicPgPrivilegeChange {
     std::optional<BasicRoutineIdentity<Name, Qualified>> signature = {};
     SourceRange origin;
   };
-  struct Principal {
-    PgRoleReferenceKind kind = PgRoleReferenceKind::Named;
-    std::optional<Name> name = {};
-    SourceRange origin;
-  };
+  using Principal = BasicPgRoleReference<Name>;
   std::optional<PgPrivilegeObject> objectKind = {};
   bool allInSchema = false;
   std::vector<Privilege> privileges;
@@ -2502,6 +2537,7 @@ struct Statement {
   std::shared_ptr<const PgSearchPath> postgresSearchPath = {};
   std::shared_ptr<const PgRuntimeSetting> postgresRuntimeSetting = {};
   std::shared_ptr<const BasicPgNotification<NamePart>> postgresNotification = {};
+  std::shared_ptr<const PgRoleSyntax> postgresRole = {};
   std::shared_ptr<const PgWalWait> postgresWalWait = {};
   std::shared_ptr<const PgRepackSyntax> postgresRepack = {};
   std::shared_ptr<const BasicPgPrivilegeChange<NamePart, QualifiedName>> postgresPrivilege = {};
@@ -2738,7 +2774,7 @@ bool oraclePackagedRoutineMatches(const NameResolutionContext &, const RoutineDe
 // Positive, bounded symbol enumeration; separate from DDL grammar kinds and
 // negative existence proofs. Entries do not imply a live server connection.
 enum class CatalogObjectKind { Database, Schema, Table, View, MaterializedView,
-  Index, Sequence, Trigger, Function, Procedure, Type, Synonym, Package, Event, Statistic };
+  Index, Sequence, Trigger, Function, Procedure, Type, Synonym, Package, Event, Statistic, Role };
 struct CatalogObjectDefinition {
   CatalogObjectKind kind=CatalogObjectKind::Table;
   std::string database,schema,name,parent,detail;
@@ -3026,6 +3062,7 @@ struct ModelStatement {
   std::shared_ptr<const PgSearchPath> postgresSearchPath = {};
   std::shared_ptr<const PgRuntimeSetting> postgresRuntimeSetting = {};
   std::shared_ptr<const BasicPgNotification<std::string>> postgresNotification = {};
+  std::shared_ptr<const ModelPgRole> postgresRole = {};
   std::shared_ptr<const PgWalWait> postgresWalWait = {};
   std::shared_ptr<const ModelPgRepack> postgresRepack = {};
   std::shared_ptr<const BasicPgPrivilegeChange<std::string, std::vector<std::string>>> postgresPrivilege = {};

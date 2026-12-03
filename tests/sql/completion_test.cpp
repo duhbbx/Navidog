@@ -1288,6 +1288,25 @@ int main() {
     {
       auto catalog = fixture();
       constexpr auto pg = Dialect::PostgreSQL;
+      const std::string role = "CREATE ROLE \"Case Worker\"; ";
+      catalog.objects.push_back({CatalogObjectKind::Schema, "app", {}, "public", {}, {}});
+      catalog.objects.push_back({CatalogObjectKind::Role, {}, {}, "service_reader", {}, {}});
+      const auto listed = complete(pg, role + "ALTER ROLE Ca| LOGIN;");
+      expect(listed, "Case Worker", CompletionKind::Keyword);
+      check(find(listed, "Case Worker", CompletionKind::Keyword)->insertText == "\"Case Worker\"",
+            "PostgreSQL role suggestion lost its quoted spelling");
+      expect(complete(pg, role + "CREATE ROLE member IN ROLE Ca|;"), "Case Worker", CompletionKind::Keyword);
+      expect(complete(pg, "CREATE ROLE app LOG|;"), "LOGIN", CompletionKind::Keyword);
+      expect(complete(pg, "ALTER ROLE ALL SET search_p|;"), "search_path", CompletionKind::Keyword);
+      expect(complete(pg, "ALTER ROLE ALL SET search_path TO pu|;", &catalog), "public", CompletionKind::Schema);
+      expect(complete(pg, "DROP ROLE IF EXISTS service_r|;", &catalog), "service_reader", CompletionKind::Keyword);
+      const auto gone = complete(pg, role + "DROP ROLE \"Case Worker\"; ALTER ROLE Ca| LOGIN;");
+      check(!find(gone, "Case Worker", CompletionKind::Keyword), "a dropped role leaked into completion");
+    }
+
+    {
+      auto catalog = fixture();
+      constexpr auto pg = Dialect::PostgreSQL;
       expect(complete(pg, "SELECT u.na| COLLATE \"C\" FROM users u;", &catalog),
              "name", CompletionKind::Column);
       expect(complete(pg, "SELECT cal|(u.id) COLLATE \"C\" FROM users u;", &catalog),

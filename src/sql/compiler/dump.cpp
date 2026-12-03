@@ -3,6 +3,7 @@
 #include "navidog/sql/compiler/compiler.hpp"
 #include "postgres_explain.hpp"
 #include "postgres_privileges.hpp"
+#include "postgres_role.hpp"
 #include "oracle_privileges.hpp"
 #include "sqlserver_permissions.hpp"
 #include "sqlserver_local_scalar.hpp"
@@ -1517,7 +1518,7 @@ void oracleSessionJson(std::ostream &out, const std::shared_ptr<const std::vecto
   out << ",\"oracleSession\":";
   oracleSettingsJson(out, *settings);
 }
-void postgresSearchPathJson(std::ostream &out, const std::shared_ptr<const PgSearchPath> &setting) {
+void postgresSearchPathJson(std::ostream &out, const PgSearchPath *setting) {
   if (!setting) return;
   out << ",\"postgresSearchPath\":{\"action\":" << int(setting->action) << ",\"useDefault\":"
       << (setting->useDefault ? "true" : "false") << ",\"schemas\":[";
@@ -1577,7 +1578,7 @@ void postgresNotificationJson(std::ostream &out, const std::shared_ptr<const Bas
   }
   out << '}';
 }
-void postgresRuntimeSettingJson(std::ostream &out, const std::shared_ptr<const PgRuntimeSetting> &setting) {
+void postgresRuntimeSettingJson(std::ostream &out, const PgRuntimeSetting *setting) {
   if (!setting) return;
   out << ",\"postgresRuntimeSetting\":{\"action\":" << int(setting->action) << ",\"form\":" << int(setting->form)
       << ",\"parameter\":";
@@ -1594,6 +1595,66 @@ void postgresRuntimeSettingJson(std::ostream &out, const std::shared_ptr<const P
     if (value.kind == PgSettingValueKind::Interval)
       out << ",\"intervalFields\":" << int(value.intervalFields);
     if (value.intervalPrecision) out << ",\"intervalPrecision\":" << *value.intervalPrecision;
+    out << '}';
+  }
+  out << "]}";
+}
+template<class Name, class WriteName>
+void postgresRoleJson(std::ostream &out, const std::shared_ptr<const BasicPgRole<Name>> &role, WriteName writeName) {
+  if (!role) return;
+  out << ",\"postgresRole\":{\"action\":" << int(role->action) << ",\"spelling\":" << int(role->spelling)
+      << ",\"all\":" << (role->all ? "true" : "false") << ",\"ifExists\":" << (role->ifExists ? "true" : "false");
+  const auto list = [&](std::string_view key, const auto &refs) {
+    out << ',' << json(key) << ":[";
+    bool comma = false;
+    for (const auto &ref : refs) {
+      if (comma) out << ',';
+      comma = true;
+      out << "{\"kind\":" << int(ref.kind) << ",\"name\":";
+      if (ref.name) writeName(*ref.name);
+      else out << "null";
+      out << ",\"range\":";
+      range(out, ref.origin);
+      out << '}';
+    }
+    out << ']';
+  };
+  list("targets", role->targets);
+  if (!role->members.empty()) list("members", role->members);
+  if (role->newName) { out << ",\"newName\":"; writeName(*role->newName); }
+  if (role->database) { out << ",\"database\":"; writeName(*role->database); }
+  if (role->connectionLimit) out << ",\"connectionLimit\":" << *role->connectionLimit;
+  if (role->validUntil) out << ",\"validUntil\":" << json(*role->validUntil);
+  if (role->sysid) out << ",\"sysid\":" << *role->sysid;
+  if (role->password) {
+    out << ",\"password\":{\"present\":" << (role->password->value ? "true" : "false")
+        << ",\"encryptedKeyword\":" << (role->password->encrypted ? "true" : "false") << '}';
+  }
+  if (role->setting) {
+    postgresRuntimeSettingJson(out, std::get_if<PgRuntimeSetting>(&*role->setting));
+    postgresSearchPathJson(out, std::get_if<PgSearchPath>(&*role->setting));
+    if (const auto *current = std::get_if<PgRoleSettingFromCurrent>(&*role->setting)) {
+      out << ",\"settingFromCurrent\":";
+      strings(out, current->parameter);
+    }
+  }
+  out << ",\"attributes\":{";
+  bool comma = false;
+  for (const auto &[kind, enabled] : role->flags) {
+    const auto flag = std::find_if(postgresRoleFlags.begin(), postgresRoleFlags.end(),
+        [&](const auto &entry) { return entry.kind == kind; });
+    if (flag == postgresRoleFlags.end()) continue;
+    if (comma) out << ',';
+    comma = true;
+    out << json(flag->enabled) << ':' << (enabled ? "true" : "false");
+  }
+  out << "},\"membership\":[";
+  comma = false;
+  for (const auto &membership : role->membership) {
+    if (comma) out << ',';
+    comma = true;
+    out << "{\"kind\":" << int(membership.kind);
+    list("roles", membership.roles);
     out << '}';
   }
   out << "]}";
@@ -2616,8 +2677,9 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   transactionJson(out, s.transaction, [&](const auto &n) { names(out, c, {n}); });
   oracleSessionJson(out, s.oracleSession);
   db2SchemaJson(out, s.db2Schema);
-  postgresSearchPathJson(out, s.postgresSearchPath);
-  postgresRuntimeSettingJson(out, s.postgresRuntimeSetting);
+  postgresSearchPathJson(out, s.postgresSearchPath.get());
+  postgresRuntimeSettingJson(out, s.postgresRuntimeSetting.get());
+  postgresRoleJson(out, s.postgresRole, [&](const auto &part) { namePartJson(out, c, part); });
   postgresNotificationJson(out, s.postgresNotification, [&](const auto &part) { namePartJson(out, c, part); });
   postgresRepackJson(out, s.postgresRepack, [&](const auto &n) { names(out, c, n); });
   postgresWalWaitJson(out, s.postgresWalWait);
@@ -2925,8 +2987,9 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     transactionJson(out, m.transaction, [&](const auto &n) { out << json(n); });
     oracleSessionJson(out, m.oracleSession);
     db2SchemaJson(out, m.db2Schema);
-    postgresSearchPathJson(out, m.postgresSearchPath);
-    postgresRuntimeSettingJson(out, m.postgresRuntimeSetting);
+    postgresSearchPathJson(out, m.postgresSearchPath.get());
+    postgresRuntimeSettingJson(out, m.postgresRuntimeSetting.get());
+    postgresRoleJson(out, m.postgresRole, [&](const auto &name) { out << json(name); });
     postgresNotificationJson(out, m.postgresNotification, [&](const auto &part) { out << json(part); });
     postgresRepackJson(out, m.postgresRepack, [&](const auto &n) { strings(out, n); });
     postgresWalWaitJson(out, m.postgresWalWait);

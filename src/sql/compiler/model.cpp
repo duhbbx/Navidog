@@ -13,6 +13,7 @@
 #include "postgres_extension.hpp"
 #include "postgres_maintenance.hpp"
 #include "postgres_privileges.hpp"
+#include "postgres_role.hpp"
 #include "postgres_partition.hpp"
 #include "sqlserver_local_scalar.hpp"
 #include "sqlserver_permissions.hpp"
@@ -63,7 +64,8 @@ MemoryCatalog::listObjects(const NameResolutionContext &ctx,CatalogObjectKind ki
   std::vector<CatalogObjectDefinition> out;
   for(const auto &o:objects) {
     if(out.size()>=limit)break;
-    if(o.kind==kind && (kind==CatalogObjectKind::Database || ctx.database.empty() || o.database==ctx.database))out.push_back(o);
+    if (o.kind == kind && (kind == CatalogObjectKind::Database || kind == CatalogObjectKind::Role ||
+                           ctx.database.empty() || o.database == ctx.database)) out.push_back(o);
   }
   return out;
 }
@@ -380,6 +382,10 @@ public:
       notification->payload = syntax.payload;
       notification->payloadOrigin = syntax.payloadOrigin;
       m.postgresNotification = std::move(notification);
+    }
+    if (s.postgresRole) {
+      m.postgresRole = std::make_shared<const ModelPgRole>(lowerPostgresRole(c, *s.postgresRole));
+      m.transactionEffect = TransactionEffect::TransactionalDdl;
     }
     m.postgresWalWait = s.postgresWalWait;
     m.mysqlSignal = s.mysqlSignal;

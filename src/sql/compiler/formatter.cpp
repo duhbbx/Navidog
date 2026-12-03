@@ -1613,6 +1613,8 @@ FormatResult runFormat(Dialect dialect, std::string source,
         };
         if (statement.tiDbRecovery) markTraversal(statement.tiDbRecovery->origin);
         if (statement.db2SetPath) markTraversal(statement.range);
+        if (statement.postgresRole && statement.postgresRole->action != PgRoleAction::Configure)
+          markTraversal(statement.postgresRole->origin);
         if (statement.ddl && statement.ddl->tiDbTtl) markTraversal(statement.ddl->tiDbTtl->origin);
         if (statement.setOperation) markTraversal(statement.setOperation->origin);
         if (statement.ddl && statement.ddl->object == ObjectKind::Sequence &&

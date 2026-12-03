@@ -100,6 +100,9 @@ Statement Parser::statement(bool nested) {
     } else if (sqlServerScalarStatementAhead()) {
       if (!ctes.empty() || nested) fail("local scalar variables require a standalone SQL Server statement");
       s = sqlServerScalarStatement();
+    } else if (postgresRoleAhead()) {
+      if (!ctes.empty() || nested) fail("PostgreSQL role changes require a standalone statement");
+      s = postgresRoleStatement();
     } else if (context_.dialect == Dialect::SQLServer && at("UPDATE") && at("STATISTICS", 1)) {
       if (!ctes.empty()) fail("WITH cannot precede UPDATE STATISTICS");
       s = sqlServerUpdateStatistics();

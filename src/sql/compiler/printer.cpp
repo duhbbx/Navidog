@@ -14,6 +14,7 @@
 #include "sqlserver_session.hpp"
 #include "postgres_explain.hpp"
 #include "postgres_privileges.hpp"
+#include "postgres_role.hpp"
 #include "oracle_privileges.hpp"
 #include "mysql_privileges.hpp"
 #include "tidb_index.hpp"
@@ -3742,6 +3743,9 @@ class Printer {
   }
   void ddl(const ModelStatement &);
   void postgresPrivilege(const ModelStatement &);
+  void postgresSearchPathSetting(const PgSearchPath &);
+  void postgresParameterSetting(const PgRuntimeSetting &);
+  void postgresRole(const ModelStatement &);
   void oraclePrivilege(const ModelStatement &);
   void mySqlPrivilege(const ModelStatement &);
   void sqlServerPermission(const ModelStatement &);
@@ -4235,21 +4239,12 @@ public:
     case StatementKind::PostgresSearchPath: {
       if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !q.postgresSearchPath)
         fail("search_path requires PostgreSQL session and namespace semantics");
-      const auto &setting = *q.postgresSearchPath;
-      if (setting.action == PgSearchPathAction::Show) put("SHOW search_path");
-      else if (setting.action == PgSearchPathAction::Reset) put("RESET search_path");
-      else {
-        put(setting.action == PgSearchPathAction::SetLocal ? "SET LOCAL search_path TO " : "SET search_path TO ");
-        if (setting.useDefault) put("DEFAULT");
-        else if (setting.schemas.empty()) put("NULL");
-        else separated(setting.schemas, [&](const auto &entry) {
-          if (!entry.numeric) literal(entry.name);
-          else if (signedNumeric(entry.name)) put(entry.name);
-          else fail("invalid numeric search_path value", DiagnosticCode::InvalidQueryShape);
-        });
-      }
+      postgresSearchPathSetting(*q.postgresSearchPath);
       break;
     }
+    case StatementKind::PostgresRole:
+      postgresRole(q);
+      break;
     case StatementKind::Grant:
     case StatementKind::Revoke:
     case StatementKind::Deny:
@@ -4304,56 +4299,7 @@ public:
     case StatementKind::PostgresRuntimeSetting: {
       if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !q.postgresRuntimeSetting)
         fail("the run-time setting requires native PostgreSQL session semantics");
-      const auto &setting = *q.postgresRuntimeSetting;
-      const bool set = setting.action == PgSettingAction::Set || setting.action == PgSettingAction::SetLocal;
-      const bool zone = setting.form == PgSettingForm::TimeZone;
-      if (setting.action == PgSettingAction::Show) put("SHOW ");
-      else if (setting.action == PgSettingAction::Reset) put("RESET ");
-      else put(setting.action == PgSettingAction::SetLocal ? "SET LOCAL " : "SET ");
-      if (setting.form == PgSettingForm::All) {
-        if (set) fail("invalid PostgreSQL ALL assignment", DiagnosticCode::InvalidQueryShape);
-        put("ALL");
-        break;
-      }
-      if (zone) put("TIME ZONE");
-      else {
-        if (setting.parameter.empty()) fail("missing PostgreSQL parameter name", DiagnosticCode::InvalidQueryShape);
-        name(setting.parameter);
-      }
-      if (!set) break;
-      put(zone ? " " : " TO ");
-      if (setting.values.empty() || (zone && setting.values.size() != 1))
-        fail("invalid PostgreSQL parameter value count", DiagnosticCode::InvalidQueryShape);
-      separated(setting.values, [&](const PgSettingValue &value) {
-        switch (value.kind) {
-        case PgSettingValueKind::Text:
-          literal(value.value);
-          break;
-        case PgSettingValueKind::Number:
-          if (!signedNumeric(value.value)) fail("invalid PostgreSQL setting number", DiagnosticCode::InvalidQueryShape);
-          put(value.value);
-          break;
-        case PgSettingValueKind::Default:
-        case PgSettingValueKind::EmptyList:
-          if (setting.values.size() != 1 || (zone && value.kind == PgSettingValueKind::EmptyList))
-            fail("invalid PostgreSQL default or empty-list setting", DiagnosticCode::InvalidQueryShape);
-          put(value.kind == PgSettingValueKind::Default ? "DEFAULT" : "NULL");
-          break;
-        case PgSettingValueKind::Interval:
-          if (!zone) fail("interval setting requires SET TIME ZONE", DiagnosticCode::InvalidQueryShape);
-          put("INTERVAL");
-          if (value.intervalPrecision) {
-            if (*value.intervalPrecision < 0 || value.intervalFields != PgSettingIntervalFields::Unspecified)
-              fail("invalid PostgreSQL time zone interval precision", DiagnosticCode::InvalidQueryShape);
-            put("(" + std::to_string(*value.intervalPrecision) + ")");
-          }
-          put(" ");
-          literal(value.value);
-          if (value.intervalFields == PgSettingIntervalFields::Hour) put(" HOUR");
-          else if (value.intervalFields == PgSettingIntervalFields::HourToMinute) put(" HOUR TO MINUTE");
-          break;
-        }
-      });
+      postgresParameterSetting(*q.postgresRuntimeSetting);
       break;
     }
     case StatementKind::Db2SetSchema: {
@@ -6460,6 +6406,153 @@ void Printer::postgresRoutineIdentity(const BasicRoutineIdentity<std::string, st
   });
   put(")");
 }
+void Printer::postgresSearchPathSetting(const PgSearchPath &setting) {
+  if (setting.action == PgSearchPathAction::Show) put("SHOW search_path");
+  else if (setting.action == PgSearchPathAction::Reset) put("RESET search_path");
+  else {
+    put(setting.action == PgSearchPathAction::SetLocal ? "SET LOCAL search_path TO " : "SET search_path TO ");
+    if (setting.useDefault) put("DEFAULT");
+    else if (setting.schemas.empty()) put("NULL");
+    else separated(setting.schemas, [&](const auto &entry) {
+      if (!entry.numeric) literal(entry.name);
+      else if (signedNumeric(entry.name)) put(entry.name);
+      else fail("invalid numeric search_path value", DiagnosticCode::InvalidQueryShape);
+    });
+  }
+}
+
+void Printer::postgresParameterSetting(const PgRuntimeSetting &setting) {
+  const bool set = setting.action == PgSettingAction::Set || setting.action == PgSettingAction::SetLocal;
+  const bool zone = setting.form == PgSettingForm::TimeZone;
+  if (setting.action == PgSettingAction::Show) put("SHOW ");
+  else if (setting.action == PgSettingAction::Reset) put("RESET ");
+  else put(setting.action == PgSettingAction::SetLocal ? "SET LOCAL " : "SET ");
+  if (setting.form == PgSettingForm::All) {
+    if (set) fail("invalid PostgreSQL ALL assignment", DiagnosticCode::InvalidQueryShape);
+    put("ALL");
+    return;
+  }
+  if (zone) put("TIME ZONE");
+  else {
+    if (setting.parameter.empty()) fail("missing PostgreSQL parameter name", DiagnosticCode::InvalidQueryShape);
+    name(setting.parameter);
+  }
+  if (!set) return;
+  put(zone ? " " : " TO ");
+  if (setting.values.empty() || (zone && setting.values.size() != 1))
+    fail("invalid PostgreSQL parameter value count", DiagnosticCode::InvalidQueryShape);
+  separated(setting.values, [&](const PgSettingValue &value) {
+    switch (value.kind) {
+    case PgSettingValueKind::Text:
+      literal(value.value);
+      break;
+    case PgSettingValueKind::Number:
+      if (!signedNumeric(value.value)) fail("invalid PostgreSQL setting number", DiagnosticCode::InvalidQueryShape);
+      put(value.value);
+      break;
+    case PgSettingValueKind::Default:
+    case PgSettingValueKind::EmptyList:
+      if (setting.values.size() != 1 || (zone && value.kind == PgSettingValueKind::EmptyList))
+        fail("invalid PostgreSQL default or empty-list setting", DiagnosticCode::InvalidQueryShape);
+      put(value.kind == PgSettingValueKind::Default ? "DEFAULT" : "NULL");
+      break;
+    case PgSettingValueKind::Interval:
+      if (!zone) fail("interval setting requires SET TIME ZONE", DiagnosticCode::InvalidQueryShape);
+      put("INTERVAL");
+      if (value.intervalPrecision) {
+        if (*value.intervalPrecision < 0 || value.intervalFields != PgSettingIntervalFields::Unspecified)
+          fail("invalid PostgreSQL time zone interval precision", DiagnosticCode::InvalidQueryShape);
+        put("(" + std::to_string(*value.intervalPrecision) + ")");
+      }
+      put(" ");
+      literal(value.value);
+      if (value.intervalFields == PgSettingIntervalFields::Hour) put(" HOUR");
+      else if (value.intervalFields == PgSettingIntervalFields::HourToMinute) put(" HOUR TO MINUTE");
+      break;
+    }
+  });
+}
+
+void Printer::postgresRole(const ModelStatement &q) {
+  if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !q.postgresRole)
+    fail("role administration requires PostgreSQL cluster role and authentication semantics");
+  using Action = PgRoleAction;
+  const auto &role = *q.postgresRole;
+  const auto principal = [&](const ModelPgRole::Reference &ref) {
+    if (ref.kind == PgRoleReferenceKind::Named && ref.name) identifier(*ref.name);
+    else if (const auto spelling = postgresRoleReferenceName(ref.kind); !spelling.empty()) put(spelling);
+    else fail("missing PostgreSQL role name", DiagnosticCode::InvalidQueryShape);
+  };
+  put(role.action == Action::Create ? "CREATE " : role.action == Action::Drop ? "DROP " : "ALTER ");
+  switch (role.spelling) {
+  case PgRoleSpelling::Role: put("ROLE "); break;
+  case PgRoleSpelling::User: put("USER "); break;
+  case PgRoleSpelling::Group: put("GROUP "); break;
+  }
+  if (role.ifExists) put("IF EXISTS ");
+  if (role.all) put("ALL");
+  else if (!role.targets.empty()) separated(role.targets, principal);
+  else fail("missing PostgreSQL role target", DiagnosticCode::InvalidQueryShape);
+  switch (role.action) {
+  case Action::Drop:
+    return;
+  case Action::Rename:
+    if (!role.newName) fail("missing PostgreSQL role rename destination", DiagnosticCode::InvalidQueryShape);
+    put(" RENAME TO ");
+    identifier(*role.newName);
+    return;
+  case Action::AddMembers:
+  case Action::DropMembers:
+    put(role.action == Action::AddMembers ? " ADD USER " : " DROP USER ");
+    separated(role.members, principal);
+    return;
+  case Action::Configure:
+    if (!role.setting) fail("missing PostgreSQL role configuration", DiagnosticCode::InvalidQueryShape);
+    if (role.database) {
+      put(" IN DATABASE ");
+      identifier(*role.database);
+    }
+    put(" ");
+    if (const auto *parameter = std::get_if<PgRuntimeSetting>(&*role.setting)) postgresParameterSetting(*parameter);
+    else if (const auto *path = std::get_if<PgSearchPath>(&*role.setting)) postgresSearchPathSetting(*path);
+    else {
+      put("SET ");
+      name(std::get<PgRoleSettingFromCurrent>(*role.setting).parameter);
+      put(" FROM CURRENT");
+    }
+    return;
+  case Action::Create:
+  case Action::Alter:
+    break;
+  }
+  for (const auto &[kind, enabled] : role.flags) {
+    const auto spelling = std::find_if(postgresRoleFlags.begin(), postgresRoleFlags.end(),
+        [&](const auto &flag) { return flag.kind == kind; });
+    if (spelling == postgresRoleFlags.end()) fail("invalid PostgreSQL role attribute", DiagnosticCode::InvalidQueryShape);
+    put(" ");
+    put(enabled ? spelling->enabled : spelling->disabled);
+  }
+  if (role.connectionLimit) put(" CONNECTION LIMIT " + std::to_string(*role.connectionLimit));
+  if (role.password) {
+    put(role.password->encrypted ? " ENCRYPTED PASSWORD " : " PASSWORD ");
+    if (role.password->value) literal(*role.password->value);
+    else put("NULL");
+  }
+  if (role.validUntil) {
+    put(" VALID UNTIL ");
+    literal(*role.validUntil);
+  }
+  if (role.sysid) put(" SYSID " + std::to_string(*role.sysid));
+  for (const auto &membership : role.membership) {
+    switch (membership.kind) {
+    case PgRoleMembership::InRole: put(" IN ROLE "); break;
+    case PgRoleMembership::Members: put(" ROLE "); break;
+    case PgRoleMembership::Administrators: put(" ADMIN "); break;
+    }
+    separated(membership.roles, principal);
+  }
+}
+
 void Printer::postgresPrivilege(const ModelStatement &q) {
   if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !q.postgresPrivilege)
     fail("PostgreSQL privileges require native roles, ownership and grant semantics");

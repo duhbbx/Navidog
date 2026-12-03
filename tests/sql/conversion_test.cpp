@@ -398,6 +398,43 @@ int main() {
     }
 
     {
+      constexpr auto pg = Dialect::PostgreSQL;
+      const std::string roles = "CREATE ROLE base_reader NOLOGIN; "
+          "CREATE USER \"App Worker\" ENCRYPTED PASSWORD 'fixture-pass' VALID UNTIL 'infinity' "
+          "CONNECTION LIMIT 8 IN ROLE base_reader; "
+          "ALTER ROLE \"App Worker\" IN DATABASE app SET search_path = public, \"$user\"; "
+          "ALTER ROLE ALL SET statement_timeout FROM CURRENT; "
+          "ALTER USER \"App Worker\" PASSWORD NULL; ALTER ROLE \"App Worker\" RESET ALL; "
+          "ALTER USER \"App Worker\" RENAME TO app_worker; DROP ROLE IF EXISTS app_worker, base_reader;";
+      const auto roundtrip = good(pg, pg, roles);
+      require(roundtrip.sql.find("CREATE USER \"App Worker\" ") != std::string::npos &&
+                  roundtrip.sql.find("SET \"statement_timeout\" FROM CURRENT") != std::string::npos &&
+                  roundtrip.sql.find("ENCRYPTED PASSWORD 'fixture-pass'") != std::string::npos,
+              "PostgreSQL role aliases, password or role defaults were lost");
+      const auto ast = compile(pg, roles);
+      require(ast->ok() && dumpModel(*ast).find("fixture-pass") == std::string::npos,
+              "the IR inspection output exposed a role password");
+      const auto formatted = formatSql(pg, "create role r nologin connection limit 12 in role \"Case Role\";");
+      require(formatted.ok() && formatted.sql.find("NOLOGIN") != std::string::npos &&
+                  formatted.sql.find("\"Case Role\"") != std::string::npos && checkSqlScript(pg, formatted.sql).ok(),
+              "role formatter changed quoted names or left role attributes unformatted");
+      bad(pg, Dialect::MySQL, "CREATE USER app_user;");
+      for (const auto *invalid : {"CREATE ROLE pg_reserved;", "CREATE ROLE r LOGIN NOLOGIN;",
+                                  "CREATE ROLE r ENCRYPTED PASSWORD NULL;", "CREATE ROLE r IN ROLE r;",
+                                  "CREATE ROLE r VALID UNTIL now();", "ALTER ROLE r CONNECTION LIMIT -2;",
+                                  "ALTER ROLE r SET LOCAL search_path TO public;", "DROP ROLE r CASCADE;",
+                                  "CREATE ROLE r; DROP ROLE r; ALTER ROLE r LOGIN;"})
+        require(!checkSqlScript(pg, invalid).ok(), "invalid PostgreSQL role command passed checking");
+      require(checkSqlScript(pg, "BEGIN; CREATE ROLE r; ROLLBACK; CREATE ROLE r; "
+                                 "BEGIN; SAVEPOINT before_rename; ALTER ROLE r RENAME TO renamed; "
+                                 "ROLLBACK TO SAVEPOINT before_rename; ALTER ROLE r NOLOGIN; COMMIT;").ok(),
+              "role declarations did not follow transaction and savepoint rollback");
+      const auto scope = "CREATE ROLE r; ALTER ROLE r IN DATABASE production SET search_path TO hidden; "
+                         "CREATE ROLE member IN ROLE r;";
+      require(checkSqlScript(pg, scope).ok(), "role configuration changed the current compilation namespace");
+    }
+
+    {
       constexpr auto mssql = Dialect::SQLServer;
       const std::string declaration = "DECLARE @start INT = 2, @amount DECIMAL(8,2), @word NVARCHAR(20) = N'起点'; ";
       const auto script = declaration + "DECLARE @next AS INT = @start + 1; "

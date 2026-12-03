@@ -199,6 +199,7 @@ struct NameCompletionProbe {
   bool oracleSessionSchema = false;
   bool db2SchemaValue = false, db2PathValue = false;
   bool postgresSearchPathSchema = false;
+  bool postgresRoleName = false, postgresRoleDatabase = false, postgresRoleParameter = false;
   bool oracleDomainIndexType = false;
   std::optional<CatalogObjectKind> privilegeCatalogObject = {};
   bool mySqlExplainDatabase = false;
@@ -422,6 +423,8 @@ protected:
   Statement sqlServerCursor();
   bool sqlServerLocalVariableAhead(std::size_t offset = 0) const;
   bool sqlServerScalarStatementAhead() const;
+  bool postgresRoleAhead() const;
+  Statement postgresRoleStatement();
   std::optional<SqlServerScalarOperator> sqlServerScalarOperatorAhead(std::size_t offset) const;
   SqlServerScalarName sqlServerScalarName();
   std::shared_ptr<const SqlServerScalarAssignment> sqlServerScalarAssignment();

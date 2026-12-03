@@ -1229,6 +1229,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       issue(errors, q.mysqlFileOutput->origin, "MySQL file output requires explicit target path, file and encoding semantics");
     if (q.postgresNotification && source != target)
       issue(errors, q.origin, "PostgreSQL notifications require a native channel and transaction delivery model");
+    if (q.postgresRole && source != target)
+      issue(errors, q.origin, "PostgreSQL roles require explicit target account, membership and authentication mappings");
     for (auto &lock : q.rowLocks) {
       if (target != source)
         issue(errors, lock.origin, "target has no proven equivalent for the source row locking semantics");

@@ -6659,7 +6659,44 @@ class Completer {
     }
     return true;
   }
+  void postgresParameters(bool set) {
+    for (const std::string parameter : {"search_path", "application_name", "client_encoding", "datestyle", "enable_seqscan",
+         "idle_in_transaction_session_timeout", "jit", "lock_timeout", "standard_conforming_strings", "statement_timeout", "work_mem"})
+      add(parameter, parameter + (set ? " TO " : ""), "PostgreSQL run-time parameter", CompletionKind::Keyword, 142);
+    add("TIME ZONE", set ? "TIME ZONE " : "TIME ZONE", "PostgreSQL session time zone", CompletionKind::Keyword, 142);
+  }
+  bool postgresRoleGrammar() {
+    if (dialect != Dialect::PostgreSQL || options.language.extension != SqlExtension::None ||
+        parameterPrefix || !qualifier.empty() || before.empty()) return false;
+    const bool alter = wordAt(before, 0, "ALTER");
+    if (!alter && !wordAt(before, 0, "CREATE") && !wordAt(before, 0, "DROP")) return false;
+    if (before.size() == 1 && !quotedPrefix) {
+      for (const std::string form : {"ROLE", "USER", "GROUP"})
+        add(form, form + " ", "PostgreSQL role", CompletionKind::Keyword, 145);
+      return false;
+    }
+    if (nameSite.postgresRoleName) objects(CatalogObjectKind::Role);
+    else if (nameSite.postgresRoleDatabase) objects(CatalogObjectKind::Database);
+    else if (nameSite.postgresRoleParameter && !quotedPrefix) {
+      const bool set = wordAt(before, before.size() - 1, "SET");
+      postgresParameters(set);
+      if (!set) keywordChoices = {"ALL"};
+    } else if (alter && nameSite.postgresSearchPathSchema &&
+               (wordAt(before, 1, "ROLE") || wordAt(before, 1, "USER"))) {
+      objects(CatalogObjectKind::Schema);
+      if (!quotedPrefix) {
+        keywordChoices = {"DEFAULT"};
+        if (options.language.postgresAtLeast(19)) keywordChoices.emplace_back("NULL");
+      }
+    } else return false;
+    if (!quotedPrefix && !nameSite.keywords.empty() && !nameSite.postgresRoleParameter)
+      keywordChoices = std::move(nameSite.keywords);
+    expect = Expect::FixedKeywords;
+    punctuationCompletion = true;
+    return true;
+  }
   void grammar() {
+    if (postgresRoleGrammar()) return;
     if (mysql(dialect) && qualifier.empty() && !quotedPrefix && wordAt(before, 0, "SET")) {
       if (prefix.rfind("@", 0) == 0 && before.size() == 1) {
         expect = Expect::ScalarVariable;
@@ -6768,10 +6805,7 @@ class Completer {
       const bool show = wordAt(before, 0, "SHOW");
       if (before.size() == 1 || (set && before.size() == 2 &&
           (wordAt(before, 1, "LOCAL") || wordAt(before, 1, "SESSION")))) {
-        for (const std::string parameter : {"search_path", "application_name", "client_encoding", "datestyle", "enable_seqscan",
-             "idle_in_transaction_session_timeout", "jit", "lock_timeout", "standard_conforming_strings", "statement_timeout", "work_mem"})
-          add(parameter, parameter + (set ? " TO " : ""), "PostgreSQL run-time parameter", CompletionKind::Keyword, 142);
-        add("TIME ZONE", set ? "TIME ZONE " : "TIME ZONE", "PostgreSQL session time zone", CompletionKind::Keyword, 142);
+        postgresParameters(set);
         if (set) {
           for (const std::string clause : {"SCHEMA", "ROLE", "NAMES", "SESSION AUTHORIZATION"})
             add(clause, clause + " ", "PostgreSQL session setting", CompletionKind::Keyword, 142);
@@ -8367,7 +8401,8 @@ class Completer {
       {CatalogObjectKind::Database,CompletionKind::Database},{CatalogObjectKind::Schema,CompletionKind::Schema},
       {CatalogObjectKind::Index,CompletionKind::Index},{CatalogObjectKind::Sequence,CompletionKind::Sequence},
       {CatalogObjectKind::Trigger,CompletionKind::Trigger},{CatalogObjectKind::Type,CompletionKind::Type},
-      {CatalogObjectKind::Synonym,CompletionKind::Synonym},{CatalogObjectKind::Package,CompletionKind::Package},{CatalogObjectKind::Event,CompletionKind::Event}};
+      {CatalogObjectKind::Synonym,CompletionKind::Synonym},{CatalogObjectKind::Package,CompletionKind::Package},
+      {CatalogObjectKind::Event,CompletionKind::Event},{CatalogObjectKind::Role,CompletionKind::Keyword}};
     auto found=kinds.find(kind);if(found==kinds.end())return;
     auto list=catalog->listObjects(qualifiedCatalogContext(),kind,options.maxCatalogEntries+1);
     result.truncated|=list.size()>options.maxCatalogEntries;

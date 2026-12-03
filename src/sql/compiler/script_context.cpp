@@ -197,6 +197,8 @@ struct ScriptContext::Impl {
   }
   ObjectKey objectKey(CatalogObjectKind kind, const NameResolutionContext &ctx,
                       const std::vector<std::string> &name, const std::string &parent) const {
+    // PostgreSQL roles are cluster-wide and quoted names retain case.
+    if (kind == CatalogObjectKind::Role) return {kind, {{}, {}, name.empty() ? std::string{} : name.back()}, {}};
     auto object = key(ctx, name);
     if (kind == CatalogObjectKind::Schema) object.schema.clear();
     const bool tableOwned = kind == CatalogObjectKind::Statistic ||
@@ -237,6 +239,62 @@ struct ScriptContext::Impl {
   void putObject(ObjectKey key, std::optional<CatalogObjectDefinition> object) {
     if (transactionStart) remember(objects, objectUndo, key);
     objects.insert_or_assign(std::move(key), std::move(object));
+  }
+  std::optional<Diagnostic> observePostgresRole(const ModelPgRole &role) {
+    using Action = PgRoleAction;
+    constexpr auto kind = CatalogObjectKind::Role;
+    if ((role.action == Action::Create || role.action == Action::Rename || role.action == Action::Drop) &&
+        (role.targets.empty() || std::any_of(role.targets.begin(), role.targets.end(),
+             [](const auto &target) { return !target.name; }) || (role.action == Action::Rename && !role.newName)))
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, role.origin, "missing PostgreSQL role name"};
+    const auto key = [&](const std::string &name) { return objectKey(kind, names, {name}, {}); };
+    const auto state = [&](const std::string &name) -> std::optional<bool> {
+      const auto entry = objects.find(key(name));
+      return entry == objects.end() ? std::nullopt : std::optional<bool>(entry->second.has_value());
+    };
+    const auto missing = [&](const auto &roles) -> std::optional<Diagnostic> {
+      for (const auto &ref : roles)
+        if (ref.name && state(*ref.name) == false)
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, ref.origin,
+                            "PostgreSQL role has been dropped or renamed earlier in this script: " + *ref.name};
+      return {};
+    };
+    const auto duplicate = [&](const std::string &name, SourceRange origin) -> std::optional<Diagnostic> {
+      if (state(name) == true)
+        return Diagnostic{DiagnosticCode::DuplicateAlias, origin, "PostgreSQL role already exists in this script: " + name};
+      return {};
+    };
+    if (role.action != Action::Create && !(role.action == Action::Drop && role.ifExists))
+      if (auto error = missing(role.targets)) return error;
+    if (auto error = missing(role.members)) return error;
+    for (const auto &membership : role.membership)
+      if (auto error = missing(membership.roles)) return error;
+    Objects changes;
+    const auto declare = [&](const auto &name) {
+      changes.insert_or_assign(key(name), CatalogObjectDefinition{kind, {}, {}, name, {}, "PostgreSQL role"});
+    };
+    if (role.action == Action::Create) {
+      const auto &target = role.targets.front();
+      if (auto error = duplicate(*target.name, target.origin)) return error;
+      declare(*target.name);
+    } else if (role.action == Action::Rename) {
+      if (auto error = duplicate(*role.newName, role.origin)) return error;
+      changes.insert_or_assign(key(*role.targets.front().name), std::nullopt);
+      declare(*role.newName);
+    } else if (role.action == Action::Drop) {
+      for (const auto &target : role.targets)
+        changes.insert_or_assign(key(*target.name), std::nullopt);
+    }
+    std::size_t added = 0, charge = 0;
+    for (const auto &[key, value] : changes) {
+      if (!objects.count(key)) ++added;
+      charge += sizeof(key) + sizeof(value) + std::get<1>(key).name.size() + (value ? value->name.size() : 0);
+    }
+    if (objects.size() + added > 4096 || charge > 8 * 1024 * 1024 - bytes)
+      return Diagnostic{DiagnosticCode::ResourceLimit, role.origin, "script role declarations exceed the object/byte budget"};
+    bytes += charge;
+    for (auto &[key, value] : changes) putObject(key, std::move(value));
+    return {};
   }
   struct IndexEdits {
     Objects changes;
@@ -663,7 +721,8 @@ ScriptContext::listObjects(const NameResolutionContext &ctx,CatalogObjectKind ki
   }), out.end());
   for (const auto &[key, object] : d->objects) {
     if (out.size() >= limit) break;
-    if (std::get<0>(key) != kind || !object || std::get<1>(key).database != d->canonical(ctx.database)) continue;
+    if (std::get<0>(key) != kind || !object ||
+        (kind != CatalogObjectKind::Role && std::get<1>(key).database != d->canonical(ctx.database))) continue;
     if (mysqlIndex) {
       const auto owner = ownerDeclaration(*object);
       if (owner != d->relations.end() && owner->second.state != State::Present) continue;
@@ -1305,6 +1364,7 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     }
     return {};
   }
+  if (q.postgresRole) return d->observePostgresRole(*q.postgresRole);
   if (q.postgresExtension) {
     if (!postgresExtensionMembershipOnly(q.postgresExtension->action)) d->inherited = false;
     return {};
