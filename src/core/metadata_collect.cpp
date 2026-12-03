@@ -1,4 +1,6 @@
 #include "navidog/catalog.hpp"
+#include "navidog/database_sql.hpp"
+#include "navidog/sql/compiler/dialect_features.hpp"
 #include "navidog/metadata_cache.hpp"
 #include "jdbc_catalog.hpp"
 #include "extended_catalog.hpp"
@@ -642,6 +644,41 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     } catch (const std::exception &) {
       total = previousBytes;
       if (out.objectWarning.isEmpty()) out.objectWarning = "Oracle 数据库链接目录未完成";
+    }
+  }
+  if (const auto profile = compilerProfileFor(p.driver);
+      profile && isOceanBase(p.driver) && elapsed.elapsed() < 12000 && out.objects.size() < 20000 && !cancel->load()) {
+    using namespace sql::compiler;
+    LanguageOptions options;
+    options.setServerVersions(compilerServerVersions(p.driver, p.version, p.detectedVersion, out.serverVersion));
+    options.extension = profile->extension;
+    if (featureStatus(profile->dialect, options, SqlFeature::OceanBaseTableGroupCatalog) == FeatureStatus::Available) {
+      const auto previousBytes = total;
+      try {
+        const auto catalog = p.driver == DatabaseKind::OceanBaseOracle ? "SYS.DBA_OB_TABLEGROUPS"
+                                                                      : "oceanbase.DBA_OB_TABLEGROUPS";
+        const auto rows = query(QString("SELECT tablegroup_name FROM %1 ORDER BY tablegroup_name").arg(catalog),
+                                std::min(4096, 20000 - int(out.objects.size())));
+        QVector<MetadataObject> groups;
+        groups.reserve(rows.rows.size());
+        for (const auto &row : rows.rows) {
+          if (row.size() != 1 || row.front().toString().isEmpty())
+            throw std::runtime_error("invalid OceanBase table group metadata shape");
+          MetadataObject object;
+          object.kind = "tableGroup";
+          object.database = p.database;
+          object.name = row.front().toString();
+          object.type = "OceanBase 表组";
+          object.key = stableKey(object.kind, {}, object.name);
+          groups.push_back(std::move(object));
+        }
+        if (!rows.cellTruncated) out.objects += groups;
+        if ((rows.truncated || rows.cellTruncated) && out.objectWarning.isEmpty())
+          out.objectWarning = "OceanBase 表组候选已达到读取上限";
+      } catch (const std::exception &) {
+        total = previousBytes;
+        if (out.objectWarning.isEmpty()) out.objectWarning = "OceanBase 表组目录未完成";
+      }
     }
   }
   if (out.objects.size() > 20000)

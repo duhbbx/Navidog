@@ -18,16 +18,16 @@ inline sql::Dialect scriptDialect(DatabaseKind kind) {
         return sql::Dialect::SQLServer;
     return sql::Dialect::SQLite;
 }
+inline std::optional<sql::compiler::DialectProfile> compilerProfileFor(DatabaseKind kind) {
+    return sql::compiler::parseDialectProfile(databaseKindKey(kind).toStdString());
+}
+inline std::optional<sql::compiler::Dialect> compilerDialectFor(DatabaseKind kind) {
+    if (const auto profile = compilerProfileFor(kind)) return profile->dialect;
+    return {};
+}
 inline sql::compiler::SqlExtension compilerExtensionFor(DatabaseKind kind) {
-    using E = sql::compiler::SqlExtension;
-    if (kind == DatabaseKind::DuckDb) return E::DuckDb;
-    if (kind == DatabaseKind::ClickHouse) return E::ClickHouse;
-    if (kind == DatabaseKind::CockroachDb) return E::CockroachDb;
-    if (kind == DatabaseKind::Doris) return E::Doris;
-    if (kind == DatabaseKind::StarRocks) return E::StarRocks;
-    if (kind == DatabaseKind::YugabyteDb) return E::YugabyteDb;
-    if (kind == DatabaseKind::OceanBaseOracle) return E::OceanBaseOracle;
-    return E::None;
+    if (const auto profile = compilerProfileFor(kind)) return profile->extension;
+    return sql::compiler::SqlExtension::None;
 }
 inline std::optional<int> compilerPostgresMajor(DatabaseKind kind, DatabaseVersion selected, DatabaseVersion detected) {
     if (kind != DatabaseKind::PostgreSQL) return {};
@@ -166,15 +166,5 @@ inline sql::compiler::ServerVersionOptions compilerServerVersions(
         if (valid && update >= 0) result.oracleReleaseUpdate = update;
     }
     return result;
-}
-inline std::optional<sql::compiler::Dialect> compilerDialectFor(DatabaseKind kind) {
-    using D = sql::compiler::Dialect;
-    if (usesPostgresCompatibleSql(kind) || kind == DatabaseKind::DuckDb)
-        return D::PostgreSQL;
-    if (kind == DatabaseKind::PolarDbMySql || isAnalyticalMySql(kind) || kind == DatabaseKind::ClickHouse)
-        return D::MySQL;
-    if (usesOracleSql(kind))
-        return D::Oracle;
-    return sql::compiler::parseDialect(databaseKindKey(kind).toStdString());
 }
 }

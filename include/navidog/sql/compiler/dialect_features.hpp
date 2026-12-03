@@ -55,6 +55,7 @@ enum class SqlFeature {
   PostgresDropGenerationExpression,
   PostgresTemporalConstraints,
   MySqlEnhancedRowLocks,
+  OceanBaseTableGroupCatalog,
   Count
 };
 

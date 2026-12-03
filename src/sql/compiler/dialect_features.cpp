@@ -113,6 +113,7 @@ constexpr auto featureTable = [] {
   const auto oceanBaseTableGroups = {
     FeatureRequirement{F::OceanBaseTableGroup},
     FeatureRequirement{F::OceanBaseTableGroupSharding, oceanBaseVersion<4, 2>},
+    FeatureRequirement{F::OceanBaseTableGroupCatalog, oceanBaseVersion<4, 0>},
   };
   registerFeatures({D::OceanBase}, oceanBaseTableGroups);
   registerFeatures({D::Oracle, E::OceanBaseOracle}, oceanBaseTableGroups);

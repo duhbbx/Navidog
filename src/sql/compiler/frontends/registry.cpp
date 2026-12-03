@@ -44,7 +44,12 @@ constexpr NamedProfile compatibleProfiles[] = {
     {"yugabytedb", {Dialect::PostgreSQL, SqlExtension::YugabyteDb}},
     {"oceanbase-mysql", {Dialect::OceanBase}},
     {"oceanbase-oracle", {Dialect::Oracle, SqlExtension::OceanBaseOracle}},
-    {"opengauss", {Dialect::PostgreSQL, SqlExtension::None}}
+    {"opengauss", {Dialect::PostgreSQL}},
+    {"gaussdb", {Dialect::PostgreSQL}},
+    {"kingbase", {Dialect::PostgreSQL}},
+    {"uxdb", {Dialect::PostgreSQL}},
+    {"polardb-postgres", {Dialect::PostgreSQL}},
+    {"polardb-mysql", {Dialect::MySQL}}
 };
 
 const FrontendRegistration *findFrontend(Dialect dialect) {

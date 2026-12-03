@@ -2673,6 +2673,42 @@ private slots:
         QVERIFY(!navidog::versionBelongsTo(V::MySQL8_4,K::PostgreSQL));
         auto bad=profile_;bad.version=V::MySQL8_4;QVERIFY_THROWS_EXCEPTION(std::runtime_error,navidog::connectDatabase(bad));
     }
+    void compilerProfilesKeepCompatibilityModeAndDialectTogether() {
+        using namespace navidog;
+        using namespace sql::compiler;
+        using Kind = DatabaseKind;
+        const auto mysql = compilerProfileFor(Kind::OceanBase);
+        const auto oracle = compilerProfileFor(Kind::OceanBaseOracle);
+        QVERIFY(mysql && mysql->dialect == Dialect::OceanBase && mysql->extension == SqlExtension::None);
+        QVERIFY(oracle && oracle->dialect == Dialect::Oracle && oracle->extension == SqlExtension::OceanBaseOracle);
+        const auto duckdb = compilerProfileFor(Kind::DuckDb);
+        QVERIFY(duckdb && duckdb->dialect == Dialect::PostgreSQL && duckdb->extension == SqlExtension::DuckDb);
+        for (const auto alias : {Kind::Kingbase, Kind::UxDb, Kind::GaussDb, Kind::OpenGauss, Kind::PolarDbPostgres}) {
+            const auto profile = compilerProfileFor(alias);
+            QVERIFY(profile && profile->dialect == Dialect::PostgreSQL && profile->extension == SqlExtension::None);
+        }
+        QVERIFY(!compilerProfileFor(Kind::MongoDb));
+        QVERIFY(!compilerProfileFor(Kind::Unknown));
+    }
+    void metadataCatalogOffersOceanBaseTableGroups() {
+        using namespace navidog;
+        using namespace sql::compiler;
+        auto snapshot = std::make_shared<MetadataSnapshot>();
+        snapshot->driver = DatabaseKind::OceanBaseOracle;
+        snapshot->database = "tenant_service";
+        snapshot->schema = "ORDERS";
+        MetadataObject group;
+        group.kind = "tableGroup";
+        group.database = snapshot->database;
+        group.name = "BILLING_GROUP";
+        snapshot->objects.push_back(std::move(group));
+        MetadataCatalog catalog(snapshot);
+        const NameResolutionContext context{"tenant_service", "OTHER_SCHEMA", Dialect::Oracle};
+        const auto groups = catalog.listObjects(context, CatalogObjectKind::TableGroup, 20);
+        QCOMPARE(groups.size(), std::size_t{1});
+        QCOMPARE(QString::fromStdString(groups.front().name), QString("BILLING_GROUP"));
+        QVERIFY(catalog.listObjects({"different_tenant","ORDERS",Dialect::Oracle}, CatalogObjectKind::TableGroup, 20).empty());
+    }
     void tableActionsCopyRenameClearAndProtectExistingObjects() {
         using namespace navidog;QTemporaryDir owned;auto p=profile_;p.database=ensureDemoDatabase(owned.path());auto db=connectDatabase(p);auto cancel=cancellation();
         QVERIFY(db->execute("CREATE TABLE actions_owned(id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT NOT NULL CHECK(length(label)>0), calc INTEGER GENERATED ALWAYS AS (id*2) STORED)",{},cancel).error.isEmpty());

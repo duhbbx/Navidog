@@ -423,16 +423,16 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
     const std::string_view source(bytes.constData(), std::size_t(bytes.size()));
     const auto dialect = scriptDialect(kind);
     const auto spans = sql::splitStatements(source, dialect);
-    const auto frontend = compilerDialectFor(kind).value_or(sc::Dialect::Oracle);
+    const auto frontend = compilerProfileFor(kind).value_or(sc::DialectProfile{sc::Dialect::Oracle});
     const auto deadline = Clock::now() + std::chrono::milliseconds(220);
     const auto parse = [&](std::string_view sql) {
         sc::LanguageOptions options;
-        options.extension = compilerExtensionFor(kind);
+        options.extension = frontend.extension;
         options.limits.nodes = 12000;
         options.limits.tokens = 30000;
         options.limits.statements = 1;
         options.shouldStop = [stop, deadline] { return (stop && stop->load()) || Clock::now() >= deadline; };
-        return sc::compile(frontend, std::string(sql), options);
+        return sc::compile(frontend.dialect, std::string(sql), options);
     };
     std::size_t lastByte = 0;
     int position = 0, line = 1;
