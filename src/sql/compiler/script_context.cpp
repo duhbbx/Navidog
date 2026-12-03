@@ -501,7 +501,12 @@ NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext resu
 }
 void ScriptContext::applyLanguageOptions(LanguageOptions &options) const {
   if (d->sqlServerQuotedIdentifier) options.sqlServerQuotedIdentifier = *d->sqlServerQuotedIdentifier;
-  if (d->sqlServerAnsiNulls) options.sqlServerAnsiNulls = d->sqlServerAnsiNulls;
+  if (d->sqlServerAnsiNulls) {
+    // The deprecated OFF mode still works in SQL Server 2022 (16.x).
+    // A script setting alone cannot establish OFF on an unverified release.
+    const bool offSupported = options.sqlServerMajor && *options.sqlServerMajor <= 16;
+    options.sqlServerAnsiNulls = *d->sqlServerAnsiNulls || offSupported ? d->sqlServerAnsiNulls : std::nullopt;
+  }
 }
 void ScriptContext::sqlServerBatchBoundary() {
   d->names.sqlServerTables.reset();

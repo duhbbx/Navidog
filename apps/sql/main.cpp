@@ -15,7 +15,7 @@
 using namespace navidog::sql::compiler;
 namespace {
 enum class VersionOption { None, MariaDb, MySql, TiDb, OceanBase, Oracle, Postgres, Sqlite, SqlServer, Compatibility,
-                           Db2LargeAggregation, Db2DecimalMode };
+                           SqlServerAnsiNulls, SqlServerQuotedIdentifier, Db2LargeAggregation, Db2DecimalMode };
 VersionOption versionOption(std::string_view option) {
   if (option == "mariadb-version") return VersionOption::MariaDb;
   if (option == "mysql-version") return VersionOption::MySql;
@@ -26,6 +26,8 @@ VersionOption versionOption(std::string_view option) {
   if (option == "sqlite-version") return VersionOption::Sqlite;
   if (option == "sqlserver-major") return VersionOption::SqlServer;
   if (option == "sqlserver-compatibility") return VersionOption::Compatibility;
+  if (option == "sqlserver-ansi-nulls") return VersionOption::SqlServerAnsiNulls;
+  if (option == "sqlserver-quoted-identifier") return VersionOption::SqlServerQuotedIdentifier;
   if (option == "db2-large-aggregation") return VersionOption::Db2LargeAggregation;
   if (option == "db2-decimal-mode") return VersionOption::Db2DecimalMode;
   return VersionOption::None;
@@ -40,6 +42,8 @@ Dialect versionDialect(VersionOption option) {
   case VersionOption::Postgres: return Dialect::PostgreSQL;
   case VersionOption::Sqlite: return Dialect::SQLite;
   case VersionOption::SqlServer:
+  case VersionOption::SqlServerAnsiNulls:
+  case VersionOption::SqlServerQuotedIdentifier:
   case VersionOption::Compatibility: return Dialect::SQLServer;
   case VersionOption::Db2LargeAggregation:
   case VersionOption::Db2DecimalMode: return Dialect::Db2;
@@ -48,6 +52,12 @@ Dialect versionDialect(VersionOption option) {
   throw std::logic_error("invalid version option");
 }
 bool readVersion(VersionOption option, std::string_view value, LanguageOptions &language) {
+  if (option == VersionOption::SqlServerAnsiNulls || option == VersionOption::SqlServerQuotedIdentifier) {
+    if (value != "on" && value != "off") return false;
+    if (option == VersionOption::SqlServerAnsiNulls) language.sqlServerAnsiNulls = value == "on";
+    else language.sqlServerQuotedIdentifier = value == "on";
+    return true;
+  }
   if (option == VersionOption::Db2LargeAggregation) {
     if (value != "yes" && value != "no") return false;
     language.db2Aggregates.largeAggregation = value == "yes";
@@ -216,6 +226,7 @@ int main(int argc, char **argv) {
                  "[--preset Readable|Compact|Expanded] [--dump-format-config] [--calcite-extensions] [--mysql-ignore-space] "
                  "[--mariadb-version major.minor] [--mysql-version major.minor[.patch]] [--postgres-major major] [--oracle-version major.update] [--sqlserver-major major] [--sqlserver-compatibility level] [--sqlite-version major.minor[.patch]]\n"
                  "                 [--tidb-version major[.minor[.patch]]] [--oceanbase-version major[.minor[.patch[.revision]]]] "
+                 "[--sqlserver-ansi-nulls on|off] [--sqlserver-quoted-identifier on|off] "
                  "[--db2-large-aggregation yes|no] [--db2-decimal-mode default|dec15|dec31] "
                  "[--oracle-group-by-position] [file|-]\n"
                  "       Conversion accepts independent --target-<version option>, for example --target-postgres-major 18.\n"

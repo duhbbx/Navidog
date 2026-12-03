@@ -1873,6 +1873,59 @@ private slots:
         poll.start();QTimer watchdog;watchdog.setSingleShot(true);connect(&watchdog,&QTimer::timeout,[&]{if(active)active->reject();else if(auto* d=qobject_cast<QDialog*>(QApplication::activeModalWidget()))d->reject();});watchdog.start(5000);
         showSqlConversion(nullptr,Dialect::MySQL,original);poll.stop();QCOMPARE(stage,3);QVERIFY(success);QVERIFY(scope);QVERIFY(explained);QVERIFY(highlighted);QVERIFY(cleared);QVERIFY(failed);
     }
+    void sqlConversionUsesSelectedSqlServerNullMode() {
+        using namespace navidog::sql::compiler;
+        QString failure;
+        int stage = 0;
+        QTimer poll;
+        poll.setInterval(15);
+        connect(&poll, &QTimer::timeout, this, [&] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!dialog || dialog->objectName() != "sqlConversionDialog") return;
+            auto *mode = dialog->findChild<QComboBox *>("conversionSourceAnsiNulls");
+            auto *targetMode = dialog->findChild<QComboBox *>("conversionTargetAnsiNulls");
+            auto *run = dialog->findChild<QToolButton *>("convertSqlNow");
+            auto *output = dialog->findChild<QPlainTextEdit *>("conversionOutput");
+            auto *diagnostics = dialog->findChild<QListWidget *>("conversionDiagnostics");
+            if (!mode || !mode->isVisible() || !targetMode || targetMode->isVisible() || !run || !output || !diagnostics) {
+                failure = "SQL Server source mode control is missing or visible for the wrong dialect";
+                dialog->reject();
+                return;
+            }
+            if (!run->isEnabled()) return;
+            if (stage == 0) {
+                ++stage;
+                run->click();
+            } else if (stage == 1) {
+                if (diagnostics->count() == 0 || !output->toPlainText().isEmpty()) {
+                    failure = "conversion accepted unknown ANSI_NULLS";
+                    dialog->reject();
+                    return;
+                }
+                ++stage;
+                mode->setCurrentIndex(mode->findText("OFF"));
+                run->click();
+            } else {
+                if (!output->toPlainText().contains("NULL IS NULL"))
+                    failure = "conversion did not use the selected ANSI_NULLS OFF mode";
+                ++stage;
+                dialog->reject();
+            }
+        });
+        QTimer watchdog;
+        watchdog.setSingleShot(true);
+        connect(&watchdog, &QTimer::timeout, this, [&] {
+            failure = "SQL Server mode conversion timed out";
+            if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) dialog->reject();
+        });
+        watchdog.start(5000);
+        poll.start();
+        showSqlConversion(nullptr, Dialect::SQLServer, "SELECT 1 WHERE NULL = NULL;");
+        poll.stop();
+        watchdog.stop();
+        QVERIFY2(failure.isEmpty(), qPrintable(failure));
+        QCOMPARE(stage, 3);
+    }
     void sqlConversionVersionsAreIndependent() {
         using namespace navidog::sql::compiler;
         using navidog::DatabaseKind;

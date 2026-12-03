@@ -1031,11 +1031,26 @@ int main() {
       require(convertSql(tsql, pg, nullEquality, standard).ok() &&
                   convertSql(pg, tsql, nullEquality, standard).ok(),
               "an explicit SQL Server ANSI_NULLS ON session did not permit conversion");
+      LanguageOptions server2022;
+      server2022.sqlServerMajor = 16;
       const auto ansiState = compile(tsql,
-          "SET ANSI_NULLS OFF; SELECT 1 WHERE NULL = NULL; SET ANSI_NULLS ON; SELECT 2 WHERE NULL = NULL;");
+          "SET ANSI_NULLS OFF; SELECT 1 WHERE NULL = NULL; SET ANSI_NULLS ON; SELECT 2 WHERE NULL = NULL;", server2022);
       require(ansiState->ok() && ansiState->model.at(1).context.sqlServerAnsiNulls == false &&
                   ansiState->model.at(3).context.sqlServerAnsiNulls == true,
               "SQL Server IR lost a session setting between statements");
+      ConversionOptions legacy;
+      legacy.language.sqlServerAnsiNulls = false;
+      const auto legacyNulls = convertSql(tsql, pg, "SELECT 1 WHERE NULL = NULL AND 1 <> NULL;", legacy);
+      require(legacyNulls.ok() && legacyNulls.changes.size() == 2 &&
+                  legacyNulls.sql.find("NULL IS NULL") != std::string::npos &&
+                  legacyNulls.sql.find("1 IS NOT NULL") != std::string::npos,
+              "verified SQL Server ANSI_NULLS OFF did not preserve literal NULL equality");
+      for (const auto *sensitive : {"SELECT 1 WHERE 1 NOT IN (SELECT CAST(NULL AS INT));",
+                                    "SELECT CASE NULL WHEN CAST(NULL AS INT) THEN 1 ELSE 0 END;"}) {
+        const auto blocked = convertSql(tsql, pg, sensitive, legacy);
+        require(!blocked.ok() && blocked.diagnostics.front().message.find("ANSI_NULLS") != std::string::npos,
+                "SQL Server NULL-sensitive membership or CASE converted without equivalent semantics");
+      }
     }
     {
       constexpr auto pg = Dialect::PostgreSQL;

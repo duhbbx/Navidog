@@ -856,6 +856,14 @@ int main() {
       check(filtered(), "GO dropped the SQL Server null equality setting");
       set("SET ANSI_DEFAULTS OFF;");
       check(!filtered(), "SQL Server NULL equality was changed under ANSI_DEFAULTS OFF");
+      sc::LanguageOptions server2022;
+      server2022.sqlServerMajor = 16;
+      const auto legacy = sc::compile(tsql, "SELECT id FROM a WHERE NULL = NULL AND 1 <> NULL;",
+                                    server2022, &session);
+      check(legacy->ok(), "SQL Server 2022 ANSI_NULLS OFF predicate did not parse");
+      const auto reduced = opt::optimize(legacy->model, &stats);
+      check(reduced.ok() && opt::dumpOptimization(reduced).find("FilterRemoveTrue") != std::string::npos,
+            "SQL Server 2022 ANSI_NULLS OFF should retain all rows for the tested comparisons");
     }
     for (const auto dialect : {sc::Dialect::MySQL, sc::Dialect::PostgreSQL, sc::Dialect::Oracle,
                                sc::Dialect::SQLServer, sc::Dialect::SQLite}) {

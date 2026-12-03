@@ -186,8 +186,9 @@ class Memo {
            (logical.program.sourceDialect == Dialect::Oracle &&
             e.kind == ExprKind::String && e.value.empty());
   }
-  bool sqlServerNullEqualityUncertain(QueryId id) const {
-    return logical.program.sourceDialect == Dialect::SQLServer && query(id).context.sqlServerAnsiNulls != true;
+  std::optional<bool> standardNullEquality(QueryId id) const {
+    if (logical.program.sourceDialect == Dialect::SQLServer) return query(id).context.sqlServerAnsiNulls;
+    return true;
   }
   // Exact, deliberately small constant domain. Never calls a function, folds
   // a subquery/cast, compares collation-sensitive strings or approximates a
@@ -273,11 +274,14 @@ class Memo {
       return (e.value == "IS DISTINCT FROM" ? !equal : equal) ? 1 : 0;
     }
     if (a->first < 0 || b->first < 0) {
-      if ((e.value == "=" || e.value == "<>" || e.value == "!=") && sqlServerNullEqualityUncertain(ref.query))
-        return {};
+      const bool equal = a->first == b->first;
+      if (e.value == "=" || e.value == "<>") {
+        const auto ansiNulls = standardNullEquality(ref.query);
+        if (!ansiNulls) return {};
+        if (!*ansiNulls) return (e.value == "=" ? equal : !equal) ? 1 : 0;
+      }
       if (!nullSafe)
         return -1;
-      const bool equal = a->first == b->first;
       return (e.value == "IS DISTINCT FROM" ? !equal : equal) ? 1 : 0;
     }
     if (a->first != b->first || a->first == 2)
@@ -347,7 +351,7 @@ class Memo {
         else if (!nullConstant(value))
           known = false;
       }
-      if (null && sqlServerNullEqualityUncertain(ref.query)) return {};
+      if (null && standardNullEquality(ref.query) != true) return {};
       if (known)
         if (auto col = resolveColumn(logical, {ref.query, e.operands[0]})) {
           const auto nonNull = 1 - nullFraction(*col);
@@ -370,9 +374,13 @@ class Memo {
                  &right = modelExpression(logical, {ref.query, e.operands[1]});
       const auto a = resolveColumn(logical, {ref.query, e.operands[0]}),
                  b = resolveColumn(logical, {ref.query, e.operands[1]});
-      const bool distinct = e.value == "IS DISTINCT FROM";
+      const bool hasNullLiteral = nullConstant(left) || nullConstant(right);
+      const bool plainEquality = e.value == "=" || e.value == "<>" || e.value == "!=";
+      const auto ansiNulls = hasNullLiteral && plainEquality ? standardNullEquality(ref.query) : std::optional<bool>{true};
+      if (!ansiNulls) return {};
+      const bool distinct = e.value == "IS DISTINCT FROM" || (!*ansiNulls && e.value != "=");
       const bool nullSafe = e.value == "NULL_SAFE_EQUAL" || distinct ||
-                            e.value == "IS NOT DISTINCT FROM";
+                            e.value == "IS NOT DISTINCT FROM" || !*ansiNulls;
       auto polarity = [&](Truth value) {
         if (distinct)
           std::swap(value.yes, value.no);
@@ -383,9 +391,7 @@ class Memo {
         const auto estimate = (1 - nullFraction(*a)) * .5;
         return polarity({estimate, 1 - estimate, true});
       }
-      if (nullConstant(left) || nullConstant(right)) {
-        if ((e.value == "=" || e.value == "<>" || e.value == "!=") && sqlServerNullEqualityUncertain(ref.query))
-          return {};
+      if (hasNullLiteral) {
         if (!nullSafe)
           return {0, 0, false};
         if (nullConstant(left) && nullConstant(right))

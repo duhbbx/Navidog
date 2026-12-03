@@ -163,7 +163,7 @@ struct LanguageOptions : ServerVersionOptions {
   // MySQL/MariaDB/TiDB native function-token lookup skips whitespace in this mode.
   bool mysqlIgnoreSpace = false;
   bool sqlServerQuotedIdentifier = true;
-  // An explicit session setting. OFF may still be overridden by the server.
+  // Effective SQL Server ANSI_NULLS mode, when known by the caller or script.
   std::optional<bool> sqlServerAnsiNulls;
   void setServerVersions(const ServerVersionOptions &versions) { ServerVersionOptions::operator=(versions); }
   // SQLite's native major*1000000 + minor*1000 + patch version encoding.

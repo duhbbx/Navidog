@@ -987,6 +987,46 @@ static bool exactNullSafeOperand(const ModelProgram &model, const ModelStatement
   return e.kind == ExprKind::Cast && exactIntegerCast(model, q, e, type, type) &&
          (!repeatable || exactNullSafeOperand(model, q, e.operands.front(), target, true));
 }
+static bool sqlServerNullSensitive(const ModelStatement &q, const ModelExpression &e, Dialect source) {
+  const auto couldBeNull = [&](ExprId id) {
+    const auto &value = q.expressions.at(id);
+    switch (value.kind) {
+    case ExprKind::Number:
+    case ExprKind::Boolean:
+    case ExprKind::BinaryLiteral: return false;
+    case ExprKind::String: return source == Dialect::Oracle && value.value.empty();
+    default: return true;
+    }
+  };
+  if (e.kind == ExprKind::Case && e.value == "simple" && !e.operands.empty()) {
+    if (!couldBeNull(e.operands.front())) return false;
+    for (std::size_t i = 1; i + 1 < e.operands.size(); i += 2)
+      if (couldBeNull(e.operands[i])) return true;
+    return false;
+  }
+  if (e.kind == ExprKind::In || (e.kind == ExprKind::Quantified &&
+      (e.value.rfind("= ", 0) == 0 || e.value.rfind("<> ", 0) == 0)))
+    return e.query || std::any_of(e.operands.begin(), e.operands.end(), couldBeNull);
+  if (e.kind != ExprKind::Binary || (e.value != "=" && e.value != "<>" && e.value != "!=")) return false;
+  return std::any_of(e.operands.begin(), e.operands.end(), [&](ExprId id) {
+    const auto &value = q.expressions.at(id);
+    return value.kind == ExprKind::Null || value.kind == ExprKind::Parameter || value.kind == ExprKind::Variable ||
+        (source == Dialect::Oracle && value.kind == ExprKind::String && value.value.empty());
+  });
+}
+static bool lowerSqlServerNullEquality(const ModelProgram &model, const ModelStatement &q,
+                                      ModelExpression &expression, Dialect target) {
+  if (expression.kind != ExprKind::Binary || expression.operands.size() != 2) return false;
+  const auto left = expression.operands.front(), right = expression.operands.back();
+  const bool leftNull = q.expressions.at(left).kind == ExprKind::Null;
+  if (!leftNull && q.expressions.at(right).kind != ExprKind::Null) return false;
+  const auto tested = leftNull ? right : left;
+  if (!exactNullSafeOperand(model, q, tested, target)) return false;
+  expression.kind = ExprKind::IsNull;
+  expression.value = expression.value == "=" ? "IS NULL" : "IS NOT NULL";
+  expression.operands = {tested};
+  return true;
+}
 
 static bool lowerLegacySqlServerComparison(const ModelStatement &q, ModelExpression &expression,
                                           std::vector<ModelExpression> &appended, std::size_t nodeLimit) {
@@ -1835,16 +1875,15 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         ((source == Dialect::SQLServer && q.context.sqlServerAnsiNulls != true) ||
          (target == Dialect::SQLServer && targetLanguage.sqlServerAnsiNulls != true));
     for (auto &e : q.expressions) {
-      if (needsStandardSqlServerNulls &&
-          ((e.kind == ExprKind::Binary && (e.value == "=" || e.value == "<>" || e.value == "!=")) ||
-           e.kind == ExprKind::In ||
-           (e.kind == ExprKind::Quantified && (e.value.rfind("= ", 0) == 0 || e.value.rfind("<> ", 0) == 0))) &&
-          std::any_of(e.operands.begin(), e.operands.end(), [&](ExprId id) {
-            const auto kind = q.expressions.at(id).kind;
-            return kind == ExprKind::Null || kind == ExprKind::Parameter || kind == ExprKind::Variable;
-          })) {
-        issue(errors, e.origin, "NULL-sensitive equality conversion requires an explicit SQL Server ANSI_NULLS ON setting");
-        continue;
+      if (needsStandardSqlServerNulls && sqlServerNullSensitive(q, e, source)) {
+        const auto original = e.value;
+        if (source == Dialect::SQLServer && q.context.sqlServerAnsiNulls == false &&
+            lowerSqlServerNullEquality(model, q, e, target)) {
+          change(Change::NullSafeComparison, e.origin, original + " (ANSI_NULLS OFF)", e.value);
+        } else {
+          issue(errors, e.origin, "this expression requires verified SQL Server ANSI_NULLS semantics for conversion");
+          continue;
+        }
       }
       if (postgresComparisonMayBeShadowed &&
           (e.kind == ExprKind::Between || e.kind == ExprKind::In || e.kind == ExprKind::Quantified ||
