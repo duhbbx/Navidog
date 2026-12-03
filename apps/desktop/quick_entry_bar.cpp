@@ -5,15 +5,15 @@ namespace navidog::ui {
 
 QuickEntryBar::QuickEntryBar(QWidget *parent) : OverflowStrip(parent) {
     setObjectName("globalToolbar");
-    setFixedHeight(68);
+    setFixedHeight(62);
     row()->setContentsMargins(8, 4, 8, 4);
     row()->setSpacing(2);
 
     using Icon = QuickActionIcon;
     const auto addButton = [this](const QString &title, const QString &name, Icon icon) {
         auto *control = new Button(title, name, this);
-        control->setIcon(quickActionIcon(icon));
-        control->setIconSize({32, 32});
+        control->setIcon(quickActionIcon(icon, false));
+        control->setIconSize({25, 25});
         control->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
         row()->addWidget(control);
         return control;
@@ -59,9 +59,7 @@ QuickEntryBar::QuickEntryBar(QWidget *parent) : OverflowStrip(parent) {
     connect(addAction("自动运行", "openAutomation", Icon::Automation), &QToolButton::clicked,
             this, &QuickEntryBar::automationRequested);
     auto *model = addAction("模型", "openModels", Icon::Model);
-    modelMenu_ = new QMenu(model);
-    model->setMenu(modelMenu_);
-    model->setPopupMode(QToolButton::InstantPopup);
+    modelMenu_ = attachToolbarMenu(model);
     connect(addAction("BI", "openBi", Icon::Bi), &QToolButton::clicked,
             this, &QuickEntryBar::biRequested);
 

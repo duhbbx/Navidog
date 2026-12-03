@@ -5,6 +5,7 @@
 #include <QFrame>
 #include <QLabel>
 #include <QScreen>
+#include <QShowEvent>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QPointer>
@@ -273,6 +274,42 @@ public:
     Button(const QString& text, const QString& name, QuickActionIcon icon, QWidget* parent = nullptr)
         : Button(text, name, parent) { setButtonIcon(this, icon); }
 };
+class ToolbarMenu final : public QMenu {
+public:
+    explicit ToolbarMenu(QToolButton* anchor, Qt::AlignmentFlag alignment)
+        : QMenu(anchor), anchor_(anchor), alignment_(alignment) {
+        setObjectName("toolbarPopup");
+        setSeparatorsCollapsible(true);
+    }
+
+protected:
+    void showEvent(QShowEvent* event) override {
+        QMenu::showEvent(event);
+        if (!anchor_->isVisible()) return; // Qt places nested menus opened from overflow.
+        const auto anchor = QRect(anchor_->mapToGlobal(QPoint{}), anchor_->size());
+        const auto* display = QGuiApplication::screenAt(anchor.center());
+        if (!display) return;
+        const auto screen = display->availableGeometry().adjusted(4, 4, -4, -4);
+        constexpr int gap = 4;
+        const int left = alignment_ == Qt::AlignRight ? anchor.right() + 1 - width() : anchor.left();
+        const int below = anchor.bottom() + 1 + gap;
+        const int above = anchor.top() - height() - gap;
+        const int top = below + height() > screen.bottom() + 1 && above >= screen.top() ? above : below;
+        move(qBound(screen.left(), left, qMax(screen.left(), screen.right() + 1 - width())),
+             qBound(screen.top(), top, qMax(screen.top(), screen.bottom() + 1 - height())));
+    }
+
+private:
+    QToolButton* anchor_;
+    Qt::AlignmentFlag alignment_;
+};
+inline QMenu* attachToolbarMenu(QToolButton* button, Qt::AlignmentFlag alignment = Qt::AlignLeft) {
+    button->setProperty("toolbarMenu", true);
+    auto* menu = new ToolbarMenu(button, alignment);
+    button->setMenu(menu);
+    button->setPopupMode(QToolButton::InstantPopup);
+    return menu;
+}
 // Compact command row with reachable overflow actions at narrow window sizes.
 class OverflowStrip : public QWidget {
     QHBoxLayout* row_;
@@ -298,7 +335,9 @@ protected:
 public:
     explicit OverflowStrip(QWidget* parent=nullptr):QWidget(parent){
         setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);row_=new QHBoxLayout(this);row_->setSizeConstraint(QLayout::SetNoConstraint);
-        more_=new Button("更多 ▾","queryToolbarMore",this);menu_=new QMenu(more_);more_->setMenu(menu_);more_->setPopupMode(QToolButton::InstantPopup);more_->hide();
+        more_ = new Button("更多", "queryToolbarMore", this);
+        menu_ = attachToolbarMenu(more_, Qt::AlignRight);
+        more_->hide();
         connect(menu_,&QMenu::aboutToShow,this,[this]{
             menu_->clear();
             for(auto* button:buttons_)if(button->isHidden() && !button->property("overflowExcluded").toBool()){
@@ -306,6 +345,10 @@ public:
                 action->setText(button->text());action->setIcon(button->icon());action->setIconVisibleInMenu(true);
                 action->setEnabled(button->isEnabled());action->setToolTip(button->toolTip());
                 if(!button->menu()){
+                    action->setCheckable(button->isCheckable());
+                    action->setChecked(button->isChecked());
+                    if (button->isChecked())
+                        setActionIcon(action, QuickActionIcon::Check);
                     QPointer<QToolButton> target(button);
                     connect(action,&QAction::triggered,this,[target]{if(target)target->click();});
                 }
@@ -644,9 +687,20 @@ inline void applyTheme(QWidget* widget) {
         QTabWidget::tab-bar { alignment:left; }
         QToolButton#closeWorkspaceTab { font-size:15px; min-width:14px; padding:0px 2px; margin:0px; }
         QWidget#globalToolbar { background:#f0f1f3; border-bottom:1px solid #cbd2d9; }
-        QWidget#globalToolbar QToolButton { border-radius:2px; min-width:54px; padding:4px 9px; }
-        QWidget#globalToolbar QToolButton[categorySelected="true"] { background:#cfe6f6; border-color:#b2d2e8; }
-        QWidget#globalToolbar QToolButton:hover { background:#dcebf6; border-color:#b8d6ee; }
+        QWidget#globalToolbar QToolButton { border-radius:6px; min-width:54px; padding:4px 8px; }
+        QWidget#globalToolbar QToolButton[categorySelected="true"] { background:#deedf9; border-color:#bdd8ed; color:#194c79; }
+        QWidget#globalToolbar QToolButton:hover { background:#e7eff6; border-color:#cadceb; }
+        QToolButton[toolbarMenu="true"] { border-radius:6px; padding-left:9px; padding-right:22px; }
+        QWidget#globalToolbar QToolButton[toolbarMenu="true"] { padding-right:18px; }
+        QToolButton[toolbarMenu="true"]:pressed, QToolButton[toolbarMenu="true"]:open { background:#deedf9; border-color:#bdd8ed; }
+        QToolButton[toolbarMenu="true"]::menu-indicator {
+            image:url(:/action-icons/chevron-down.png); width:12px; height:12px;
+            subcontrol-origin:padding; subcontrol-position:right center; right:6px;
+        }
+        QToolButton#openModels::menu-indicator { subcontrol-position:right bottom; right:14px; bottom:6px; }
+        QToolButton#queryToolbarMore { background:#f8fafc; border:1px solid #d6e2eb; }
+        QToolButton#queryToolbarMore:hover, QToolButton#queryToolbarMore:open { background:#e7f0f8; border-color:#bcd5e9; }
+        QWidget#queryViewToolbar QToolButton:checked { background:#e6f0f9; border-color:#c8daea; }
         QToolButton[primary="true"] { background:#295f9b; color:white; }
         QToolButton[primary="true"]:disabled { background:#aebdca; }
         QPushButton[primary="true"] { background:#295f9b; color:white; }
@@ -657,6 +711,10 @@ inline void applyTheme(QWidget* widget) {
         QMenu::item:selected { background:#2878d8; color:white; }
         QMenu::item:disabled { color:#999999; }
         QMenu::separator { height:1px; background:#d7d7d7; margin:5px 8px; }
+        QMenu#toolbarPopup { background:#ffffff; border:1px solid #ccdbe7; border-radius:8px; padding:5px; font-size:12px; }
+        QMenu#toolbarPopup::item { color:#253548; border-radius:5px; padding:6px 22px 6px 8px; margin:1px 0; }
+        QMenu#toolbarPopup::item:selected { background:#e6f1fb; color:#194c79; }
+        QMenu#toolbarPopup::item:disabled { color:#8795a5; }
         QTabWidget::pane { border:0; background:white; }
         QTabBar::tab { background:#edf2f7; padding:5px 12px; border-right:1px solid #dce4ec; min-width:65px; }
         QTabBar::tab:selected { background:white; color:#245c99; border-top:2px solid #3674b8; padding-top:3px; }

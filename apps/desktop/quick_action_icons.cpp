@@ -79,7 +79,15 @@ const std::unordered_map<Icon, Glyph> glyphs{
     {Icon::Up, {"arrow-up", Tone::Slate}},
     {Icon::Down, {"arrow-down", Tone::Slate}},
     {Icon::Locate, {"crosshair", Tone::Slate}},
-    {Icon::Key, {":/navigation-icons/key.png", Tone::Amber}}
+    {Icon::Key, {":/navigation-icons/key.png", Tone::Amber}},
+    {Icon::LayoutBelow, {"panel-bottom", Tone::Blue}},
+    {Icon::LayoutBeside, {"panel-right", Tone::Blue}},
+    {Icon::Focus, {"scan-line", Tone::Slate}},
+    {Icon::Indent, {"indent-increase", Tone::Slate}},
+    {Icon::Outdent, {"indent-decrease", Tone::Slate}},
+    {Icon::Sidebar, {"panel-left", Tone::Blue}},
+    {Icon::SaveAs, {"file-pen-line", Tone::Blue}},
+    {Icon::Help, {"circle-help", Tone::Slate}}
 };
 
 struct Palette {

@@ -587,8 +587,26 @@ private slots:
     void queryToolbarOverflowKeepsHiddenCommandsReachable() {
         navidog::ui::OverflowStrip strip;QList<QToolButton*> buttons;int clicks=0;
         for(int i=0;i<8;++i){auto* b=new navidog::ui::Button(QString("操作 %1").arg(i));strip.row()->addWidget(b);buttons.push_back(b);connect(b,&QToolButton::clicked,this,[&]{++clicks;});}
+        buttons.back()->setCheckable(true);
+        buttons.back()->setChecked(true);
+        navidog::ui::setButtonIcon(buttons.back(), navidog::ui::QuickActionIcon::LayoutBeside);
         strip.complete(buttons);strip.resize(200,45);strip.show();auto* more=strip.findChild<QToolButton*>("queryToolbarMore");QTRY_VERIFY(more->isVisible());QVERIFY(buttons.back()->isHidden());
-        more->menu()->popup(strip.mapToGlobal(QPoint(0,40)));QTRY_VERIFY(!more->menu()->actions().isEmpty());auto* action=more->menu()->actions().back();QCOMPARE(action->text(),QString("操作 7"));action->trigger();more->menu()->hide();QCOMPARE(clicks,1);
+        QCOMPARE(more->text(), QString("更多"));
+        QCOMPARE(more->menu()->objectName(), QString("toolbarPopup"));
+        more->menu()->popup(strip.mapToGlobal(QPoint(0,40)));
+        QTRY_VERIFY(!more->menu()->actions().isEmpty());
+        auto* action=more->menu()->actions().back();
+        QCOMPARE(action->text(),QString("操作 7"));
+        QVERIFY(!action->icon().pixmap(16,16).isNull());
+        QVERIFY(action->isCheckable() && action->isChecked());
+        QCOMPARE(action->icon().pixmap(16, 16).toImage(),
+                 navidog::ui::quickActionIcon(navidog::ui::QuickActionIcon::Check, false).pixmap(16, 16).toImage());
+        const auto rightEdge = more->mapToGlobal(QPoint(more->width(), 0)).x();
+        QCOMPARE(more->menu()->geometry().right() + 1, rightEdge);
+        action->trigger();
+        more->menu()->hide();
+        QCOMPARE(clicks,1);
+        QVERIFY(!buttons.back()->isChecked());
         strip.resize(2400,45);QTRY_VERIFY(!more->isVisible());for(auto* b:buttons)QVERIFY(!b->isHidden());
     }
     void scriptDdlDeclarationsParticipateInEditorChecks() {
@@ -3794,6 +3812,12 @@ a
                 window.findChild<QAction*>("menuOpenErModel"),
                 window.findChild<QAction*>("menuReverseErModel")};
             QCOMPARE(modelButton->menu()->actions(), modelActions);
+            QCOMPARE(modelButton->menu()->objectName(), QString("toolbarPopup"));
+            QVERIFY(!modelButton->icon().pixmap(24, 24).isNull());
+            for (auto* action : modelActions)
+                QVERIFY(action->isIconVisibleInMenu() && !action->icon().pixmap(16, 16).isNull());
+            const auto* fileAction = window.findChild<QAction*>("menuOpenSql");
+            QVERIFY(fileAction && fileAction->isIconVisibleInMenu() && !fileAction->icon().pixmap(16, 16).isNull());
             auto* tree = window.findChild<QTreeWidget*>("connectionTree");
             auto* tabs = window.findChild<QTabWidget*>("queryTabs");
             auto* root = tree->topLevelItem(0);

@@ -125,7 +125,7 @@ public:
     bool executing=false,editorFocus=false,changingContext=false;
     QSplitter* resultSplitter;
     QWidget* resultArea;
-    QToolButton* focusEditor;
+    QToolButton *focusEditor, *resultsBelow, *resultsBeside;
     QCheckBox* autoCommit;
     QToolButton *beginTransaction,*commitTransaction,*rollbackTransaction,*runStatement;
     QLabel* transactionStatus;
@@ -143,8 +143,21 @@ public:
         explain=button("解释","explainQuery", navidog::ui::QuickActionIcon::Bi);
         explain->setToolTip("连接当前数据库并发送 EXPLAIN / SHOWPLAN，读取服务端估计计划，不执行原语句。使用独立会话，无法查看本页的临时表或未提交结构。");
         views->addWidget(explain);
-        views->addStretch();auto* below=button("结果在下方","resultsBelow");auto* beside=button("结果在右侧","resultsBeside");focusEditor=button("专注编辑","focusQueryEditor");views->addWidget(below);views->addWidget(beside);views->addWidget(focusEditor);viewToolbar->setVisible(kind==navidog::WorkspaceTabKind::Query);layout->addWidget(viewToolbar);
-        connect(below,&QToolButton::clicked,this,[this]{setResultsLayout(false);});connect(beside,&QToolButton::clicked,this,[this]{setResultsLayout(true);});connect(focusEditor,&QToolButton::clicked,this,[this]{setEditorFocus(!editorFocus);});
+        views->addStretch();
+        using Icon = navidog::ui::QuickActionIcon;
+        resultsBelow = button("结果在下方", "resultsBelow", Icon::LayoutBelow);
+        resultsBeside = button("结果在右侧", "resultsBeside", Icon::LayoutBeside);
+        focusEditor = button("专注编辑", "focusQueryEditor", Icon::Focus);
+        for (auto* control : {resultsBelow, resultsBeside, focusEditor}) {
+            control->setCheckable(true);
+            views->addWidget(control);
+        }
+        resultsBelow->setChecked(true);
+        viewToolbar->setVisible(kind == navidog::WorkspaceTabKind::Query);
+        layout->addWidget(viewToolbar);
+        connect(resultsBelow, &QToolButton::clicked, this, [this] { setResultsLayout(false); });
+        connect(resultsBeside, &QToolButton::clicked, this, [this] { setResultsLayout(true); });
+        connect(focusEditor, &QToolButton::clicked, this, &QueryPane::setEditorFocus);
         auto* toolbar=new QWidget;toolbar->setObjectName("queryToolbar");toolbar->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Fixed);auto* tools=new QHBoxLayout(toolbar);tools->setContentsMargins(8,3,8,3);tools->setSpacing(7);
         auto* connectionPicker = new navidog::ui::ContextSelect;
         connectionPicker->setProperty("connectionPicker", true);
@@ -160,7 +173,6 @@ public:
         databaseContext=new navidog::ui::ContextSelect;databaseContext->setObjectName("queryDatabase");databaseContext->setSearchPlaceholder("搜索数据库…");databaseContext->setNamesCopyable(true);databaseContext->setAccessibleName("数据库");databaseContext->setEditable(true);databaseContext->setMinimumWidth(130);databaseContext->setMaximumWidth(300);tools->addWidget(databaseContext);
         schemaContext=new navidog::ui::ContextSelect;schemaContext->setObjectName("querySchema");schemaContext->setSearchPlaceholder("搜索 Schema…");schemaContext->setNamesCopyable(true);schemaContext->setAccessibleName("Schema");schemaContext->setEditable(true);schemaContext->setMinimumWidth(120);schemaContext->setMaximumWidth(260);tools->addWidget(schemaContext);
         run=button(kind==navidog::WorkspaceTabKind::Preview?"刷新数据":kind==navidog::WorkspaceTabKind::Definition?"读取定义":"运行","runQuery");
-        using Icon = navidog::ui::QuickActionIcon;
         const auto runIcon = kind == navidog::WorkspaceTabKind::Preview ? Icon::Refresh
             : kind == navidog::WorkspaceTabKind::Definition ? Icon::Document : Icon::Run;
         navidog::ui::setButtonIcon(run, runIcon, Qt::white);tools->addWidget(run);
@@ -182,7 +194,7 @@ public:
         auto* split = new QSplitter(Qt::Vertical);resultSplitter=split;split->setObjectName("queryResultSplitter");split->setChildrenCollapsible(false);
         editor = new SqlEditor; editor->setSqlToolsEnabled(kind==navidog::WorkspaceTabKind::Query,kind==navidog::WorkspaceTabKind::Query); editor->setMinimumHeight(140); editorArea_ = new SqlEditorArea(editor, outlineToggle, false); split->addWidget(editorArea_);connect(editor,&QPlainTextEdit::textChanged,this,[this]{if(scriptReady())emit documentChanged();});connect(editor,&QPlainTextEdit::modificationChanged,this,[this]{if(scriptReady())emit documentChanged();});
         auto* checkStatus=new QLabel("等待检查…");checkStatus->setObjectName("sqlCheckStatus");checkStatus->setToolTip("本地实时语法检查，不连接数据库。加粗红色波浪线表示语法或当前目录中的对象问题；浅红底色和行号红点帮助定位；琥珀色加粗虚线波浪、浅黄底色和行号标记表示解析器暂未覆盖的检查说明。悬停可区分语法错误和可刷新的元数据提示。元数据同步后参与检查；过期 / 不完整缓存不能断言对象不存在，完整类型与权限仍由服务器校验。");
-        checkStatus->setMaximumWidth(240);views->insertWidget(6,checkStatus);connect(editor,&SqlEditor::diagnosticStatusChanged,checkStatus,&QLabel::setText);viewToolbar->complete({openScript,saveScript,saveToLibrary,format,conversion,optimize,parseAst,findSql,outlineToggle,explain,below,beside,focusEditor},checkStatus);
+        checkStatus->setMaximumWidth(240);views->insertWidget(6,checkStatus);connect(editor,&SqlEditor::diagnosticStatusChanged,checkStatus,&QLabel::setText);viewToolbar->complete({openScript,saveScript,saveToLibrary,format,conversion,optimize,parseAst,findSql,outlineToggle,explain,resultsBelow,resultsBeside,focusEditor},checkStatus);
         editorArea_->setVisible(kind==navidog::WorkspaceTabKind::Query);editor->setReadOnly(kind!=navidog::WorkspaceTabKind::Query);
         auto* results = new QWidget;resultArea=results;results->setObjectName("queryResultArea");auto* resultLayout = new QVBoxLayout(results); resultLayout->setContentsMargins(0, 0, 0, 0); resultLayout->setSpacing(0);
         auto* resultHeader = new QWidget; resultHeader->setObjectName("resultHeader"); auto* headerLayout = new QHBoxLayout(resultHeader); headerLayout->setContentsMargins(10, 4, 10, 4);
@@ -210,8 +222,18 @@ public:
         const bool active=transactionState==navidog::TransactionState::Active || transactionState==navidog::TransactionState::Failed;autoCommit->setEnabled(!busy && supported);beginTransaction->setEnabled(!busy && supported && !active);commitTransaction->setEnabled(!busy && supported && transactionState==navidog::TransactionState::Active);rollbackTransaction->setEnabled(!busy && supported && active);
         transactionStatus->setText(!supported?(statementDriver_==navidog::DatabaseKind::Redis?"Redis 命令会话":"HTTP 独立会话"):transactionState==navidog::TransactionState::Failed?"事务已失败 · 请回滚":active?"事务进行中 · 尚未提交":autoCommit->isChecked()?"无活动事务":"手动提交 · 等待执行");
     }
-    void setEditorFocus(bool value){editorFocus=value;resultArea->setVisible(!value);focusEditor->setText(value?"恢复结果":"专注编辑");}
-    void setResultsLayout(bool horizontal){setEditorFocus(false);resultSplitter->setOrientation(horizontal?Qt::Horizontal:Qt::Vertical);resultSplitter->setSizes(horizontal?QList<int>{600,600}:QList<int>{360,350});}
+    void setEditorFocus(bool value) {
+        editorFocus = value;
+        resultArea->setVisible(!value);
+        focusEditor->setChecked(value);
+    }
+    void setResultsLayout(bool horizontal) {
+        setEditorFocus(false);
+        resultsBelow->setChecked(!horizontal);
+        resultsBeside->setChecked(horizontal);
+        resultSplitter->setOrientation(horizontal ? Qt::Horizontal : Qt::Vertical);
+        resultSplitter->setSizes(horizontal ? QList<int>{600,600} : QList<int>{360,350});
+    }
     QJsonObject sessionState() const override;
 protected:
     void showEvent(QShowEvent *) override;

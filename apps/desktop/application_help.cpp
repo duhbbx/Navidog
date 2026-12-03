@@ -262,15 +262,15 @@ ApplicationHelp::ApplicationHelp(QMenu *menu, QWidget *owner,
       startupTiming_(startupTiming),
       checker_(QCoreApplication::applicationVersion(), QUrl(latestReleaseApi),
                navidog::localStorePath(dataDirectory_)) {
-  checkAction_ = menu->addAction("检查更新…", this, [this] {
+  checkAction_ = navidog::ui::addIconAction(*menu, navidog::ui::QuickActionIcon::Refresh, "检查更新…", this, [this] {
     checkForUpdates(true);
   });
   checkAction_->setObjectName("menuCheckForUpdates");
   connect(&checker_, &ReleaseChecker::finished, this,
           &ApplicationHelp::showUpdateResult);
-  menu->addAction("查看启动日志…", this, [this] { showTimingLog(false); })
+  navidog::ui::addIconAction(*menu, navidog::ui::QuickActionIcon::Document, "查看启动日志…", this, [this] { showTimingLog(false); })
       ->setObjectName("menuStartupLog");
-  menu->addAction("查看运行耗时日志…", this, [this] { showTimingLog(true); })
+  navidog::ui::addIconAction(*menu, navidog::ui::QuickActionIcon::Events, "查看运行耗时日志…", this, [this] { showTimingLog(true); })
       ->setObjectName("menuOperationLog");
 }
 
