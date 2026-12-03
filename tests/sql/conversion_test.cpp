@@ -673,6 +673,27 @@ int main() {
               "MySQL 5.7 must reject EXPLAIN ANALYZE as a version mismatch");
       LanguageOptions mysql80;
       mysql80.mySqlVersion = MySqlVersion{8, 0, 36};
+      LanguageOptions mysql84;
+      mysql84.mySqlVersion = MySqlVersion{8, 4, 0};
+      ConversionOptions binlogUpgrade;
+      binlogUpgrade.language = mysql80;
+      binlogUpgrade.targetLanguage = mysql84;
+      const auto newerLogs = convertSql(mysql, mysql, "SHOW MASTER STATUS; SHOW MASTER LOGS;", binlogUpgrade);
+      require(newerLogs.ok() && newerLogs.sql.find("SHOW BINARY LOG STATUS") != std::string::npos &&
+                  newerLogs.sql.find("SHOW BINARY LOGS") != std::string::npos && newerLogs.changes.size() == 2 &&
+                  newerLogs.changes.front().kind == ConversionChangeKind::InspectionSyntax,
+              "MySQL 8.4 did not replace removed binlog inspection aliases");
+      require(!convertSql(mysql, mysql, "SHOW SLAVE STATUS;", binlogUpgrade).ok(),
+              "replica-status conversion guessed incompatible result names across versions");
+      ConversionOptions binlogDowngrade;
+      binlogDowngrade.language = mysql84;
+      binlogDowngrade.targetLanguage = mysql80;
+      const auto olderStatus = convertSql(mysql, mysql, "SHOW BINARY LOG STATUS;", binlogDowngrade);
+      require(olderStatus.ok() && olderStatus.sql.find("SHOW MASTER STATUS") != std::string::npos,
+              "MySQL 8.0 conversion did not retain binary log status semantics");
+      const auto channel = convertSql(mysql, mysql, "SHOW REPLICA STATUS FOR CHANNEL 'archive';");
+      require(channel.ok() && channel.sql.find("FOR CHANNEL 'archive'") != std::string::npos,
+              "same-version replica status lost its replication channel");
       for (const auto *sql : {"EXPLAIN FOR SCHEMA archive SELECT 1",
                               "EXPLAIN FORMAT=JSON INTO @plan SELECT 1"}) {
         const auto result = compile(mysql, sql, mysql80);
@@ -716,6 +737,20 @@ int main() {
               "Oracle domain index failed to preserve its type and cartridge parameters");
       require(!convertSql(ora, Dialect::PostgreSQL, index).ok(),
               "a domain index cannot be translated as an ordinary PostgreSQL index");
+      const std::string grants = "GRANT CREATE SESSION, app_reader TO \"App Worker\" WITH ADMIN OPTION; "
+          "GRANT UPDATE (description), REFERENCES (item_id) ON app.items TO \"App Worker\" WITH GRANT OPTION; "
+          "GRANT READ, WRITE ON DIRECTORY import_area TO PUBLIC CONTAINER = CURRENT; "
+          "REVOKE REFERENCES ON app.items FROM \"App Worker\" CASCADE CONSTRAINTS;";
+      const auto nativeGrants = convertSql(ora, ora, grants);
+      require(nativeGrants.ok() && nativeGrants.sql.find("ON DIRECTORY \"IMPORT_AREA\" TO PUBLIC CONTAINER = CURRENT") != std::string::npos &&
+                  nativeGrants.sql.find("CASCADE CONSTRAINTS") != std::string::npos && compile(ora, nativeGrants.sql)->ok(),
+              "Oracle privilege conversion lost names, scope or revoke dependencies");
+      require(!convertSql(ora, Dialect::PostgreSQL, grants).ok(), "Oracle privileges need explicit target authorization semantics");
+      ConversionOptions oracle19;
+      oracle19.targetLanguage = LanguageOptions{};
+      oracle19.targetLanguage->oracleMajor = 19;
+      require(!convertSql(ora, ora, "GRANT SELECT ANY TABLE ON SCHEMA app TO viewer;", oracle19).ok(),
+              "Oracle 19c accepted a schema privilege from a newer version");
     }
     {
       constexpr auto pg = Dialect::PostgreSQL;

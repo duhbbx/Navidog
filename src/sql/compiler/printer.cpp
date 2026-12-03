@@ -9,6 +9,7 @@
 #include "sqlserver_syntax.hpp"
 #include "postgres_explain.hpp"
 #include "postgres_privileges.hpp"
+#include "oracle_privileges.hpp"
 #include "tidb_index.hpp"
 #include <algorithm>
 #include <stdexcept>
@@ -3639,6 +3640,7 @@ class Printer {
   }
   void ddl(const ModelStatement &);
   void postgresPrivilege(const ModelStatement &);
+  void oraclePrivilege(const ModelStatement &);
   void postgresRoutineIdentity(const BasicRoutineIdentity<std::string, std::vector<std::string>> &);
   void oracleDomainIndex(const ModelStatement &,
                          const BasicOracleDomainIndex<std::string, std::vector<std::string>> &);
@@ -4107,7 +4109,8 @@ public:
     }
     case StatementKind::Grant:
     case StatementKind::Revoke:
-      postgresPrivilege(q);
+      if (q.oraclePrivilege) oraclePrivilege(q);
+      else postgresPrivilege(q);
       break;
     case StatementKind::PostgresRuntimeSetting: {
       if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !q.postgresRuntimeSetting)
@@ -4844,6 +4847,19 @@ public:
         put("DESCRIBE "); name(inspection.target);
         if (inspection.column) { put(" "); identifier(*inspection.column); }
         if (inspection.pattern) { put(" "); expr(q, inspection.pattern); }
+        break;
+      }
+      if (const auto replication = mysqlReplicationInspectionName(inspection.kind, inspection.legacyReplicationTerminology)) {
+        if (dialect != Dialect::MySQL || program.sourceExtension != SqlExtension::None)
+          fail("replication inspection requires native MySQL");
+        put("SHOW ");
+        put(replication);
+        if (inspection.replicationChannel) {
+          if (inspection.kind != InspectionKind::ReplicaStatus)
+            fail("FOR CHANNEL requires replica status", DiagnosticCode::InvalidQueryShape);
+          put(" FOR CHANNEL ");
+          literal(*inspection.replicationChannel);
+        }
         break;
       }
       put("SHOW ");
@@ -5647,6 +5663,51 @@ void Printer::partitionDefinitions(const ModelStatement &q,
     }
   });
   put(")");
+}
+void Printer::oraclePrivilege(const ModelStatement &q) {
+  if (!oracle() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !q.oraclePrivilege)
+    fail("Oracle privileges require native scope, ownership and delegation semantics");
+  const auto &grant = *q.oraclePrivilege;
+  const bool revoke = q.kind == StatementKind::Revoke;
+  if (grant.items.empty() || grant.grantees.empty()) fail("missing Oracle privileges or grantees", DiagnosticCode::InvalidQueryShape);
+  put(revoke ? "REVOKE " : "GRANT ");
+  separated(grant.items, [&](const auto &item) {
+    if (item.role) identifier(*item.role);
+    else {
+      if (!oraclePrivilegeKeyword(item.keyword, grant.targetKind)) fail("invalid Oracle privilege name", DiagnosticCode::InvalidQueryShape);
+      put(item.keyword);
+      if (item.keyword == "ALL") put(" PRIVILEGES");
+    }
+    if (!item.columns.empty()) {
+      if (revoke) fail("Oracle revokes require the object privilege", DiagnosticCode::InvalidQueryShape);
+      put(" (");
+      separated(item.columns, [&](const auto &column) { identifier(column); });
+      put(")");
+    }
+  });
+  if (grant.targetKind) {
+    put(" ON ");
+    if (const auto target = oraclePrivilegeTargetName(*grant.targetKind); !target.empty()) {
+      put(target);
+      put(" ");
+    }
+    name(grant.target);
+  }
+  put(revoke ? " FROM " : " TO ");
+  separated(grant.grantees, [&](const auto &grantee) {
+    if (grantee.name) identifier(*grantee.name);
+    else put("PUBLIC");
+  });
+  if (grant.hierarchy) put(" WITH HIERARCHY OPTION");
+  if (const auto option = oraclePrivilegeDelegationName(grant.delegation); !option.empty()) {
+    put(" WITH ");
+    put(option);
+    put(" OPTION");
+  }
+  if (grant.cascadeConstraints) put(" CASCADE CONSTRAINTS");
+  if (grant.force) put(" FORCE");
+  if (grant.container == OraclePrivilegeContainer::Current) put(" CONTAINER = CURRENT");
+  else if (grant.container == OraclePrivilegeContainer::All) put(" CONTAINER = ALL");
 }
 void Printer::postgresRoutineIdentity(const BasicRoutineIdentity<std::string, std::vector<std::string>> &signature) {
   if (!pg()) fail("target cannot express PostgreSQL routine signatures");

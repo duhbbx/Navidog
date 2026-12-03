@@ -1159,10 +1159,12 @@ struct RoleControl {
 // a guessed information_schema view. Its output/privilege semantics are vendor-specific.
 enum class InspectionKind { Databases, Tables, Columns, Indexes, TableStatus,
                             Variables, Status, ProcessList, CreateDefinition, Describe,
-                            TableGroups, DdlStatus, DdlJobs };
+                            TableGroups, DdlStatus, DdlJobs, ReplicaStatus, Replicas,
+                            BinaryLogStatus, BinaryLogs };
 enum class InspectionObject { Table, View, Database, Function, Procedure, Trigger, Event, TableGroup };
 enum class InspectionScope { Default, Session, Global };
 const char *inspectionKindName(InspectionKind);
+const char *mysqlReplicationInspectionName(InspectionKind, bool legacy);
 const char *inspectionObjectName(InspectionObject);
 template<class Name, class QName> struct BasicInspection {
   InspectionKind kind = InspectionKind::Tables;
@@ -1173,6 +1175,8 @@ template<class Name, class QName> struct BasicInspection {
   ExprId pattern = 0;
   std::optional<std::uint64_t> jobCount;
   bool full = false, extended = false, ifNotExists = false;
+  bool legacyReplicationTerminology = false;
+  std::optional<std::string> replicationChannel = {};
 };
 using InspectionSyntax = BasicInspection<NamePart, QualifiedName>;
 using ModelInspection = BasicInspection<std::string, std::vector<std::string>>;
@@ -1912,6 +1916,31 @@ template <class Name, class Qualified> struct BasicPgPrivilegeChange {
   std::optional<PgPrivilegeOption> revokeOption = {};
   DropBehavior behavior = DropBehavior::Default;
 };
+enum class OraclePrivilegeTarget { Named, Schema, User, Directory, Edition, MiningModel,
+                                   JavaSource, JavaResource, TranslationProfile };
+enum class OraclePrivilegeDelegation { None, Grant, Admin, Delegate };
+enum class OraclePrivilegeContainer { Default, Current, All };
+template <class Name, class Qualified> struct BasicOraclePrivilegeChange {
+  struct Item {
+    std::string keyword;
+    std::optional<Name> role = {};
+    std::vector<Name> columns;
+    std::vector<SourceRange> columnOrigins;
+    SourceRange origin;
+  };
+  struct Grantee {
+    std::optional<Name> name = {}; // An absent name represents PUBLIC.
+    SourceRange origin;
+  };
+  std::optional<OraclePrivilegeTarget> targetKind = {};
+  Qualified target;
+  SourceRange targetOrigin;
+  std::vector<Item> items;
+  std::vector<Grantee> grantees;
+  OraclePrivilegeDelegation delegation = OraclePrivilegeDelegation::None;
+  OraclePrivilegeContainer container = OraclePrivilegeContainer::Default;
+  bool hierarchy = false, cascadeConstraints = false, force = false;
+};
 enum class SqlServerIndexAction { Rebuild, Reorganize, Disable, Set, Resume, Pause, Abort };
 enum class SqlServerIndexOptionKind {
   PadIndex, FillFactor, SortInTempdb, IgnoreDupKey, StatisticsNoRecompute, StatisticsIncremental,
@@ -2134,6 +2163,7 @@ struct Statement {
   std::shared_ptr<const PgSearchPath> postgresSearchPath = {};
   std::shared_ptr<const PgRuntimeSetting> postgresRuntimeSetting = {};
   std::shared_ptr<const BasicPgPrivilegeChange<NamePart, QualifiedName>> postgresPrivilege = {};
+  std::shared_ptr<const BasicOraclePrivilegeChange<NamePart, QualifiedName>> oraclePrivilege = {};
   std::shared_ptr<const std::vector<MySqlSetTarget>> mysqlSetTargets = {}; // Values are in arguments. Zero means DEFAULT.
   std::shared_ptr<const Db2PathSetting> db2SetPath = {};
   std::optional<OracleRoutineAlterSyntax> oracleRoutineAlter;
@@ -2628,6 +2658,7 @@ struct ModelStatement {
   std::shared_ptr<const PgSearchPath> postgresSearchPath = {};
   std::shared_ptr<const PgRuntimeSetting> postgresRuntimeSetting = {};
   std::shared_ptr<const BasicPgPrivilegeChange<std::string, std::vector<std::string>>> postgresPrivilege = {};
+  std::shared_ptr<const BasicOraclePrivilegeChange<std::string, std::vector<std::string>>> oraclePrivilege = {};
   std::shared_ptr<const std::vector<MySqlSetTarget>> mysqlSetTargets = {};
   std::shared_ptr<const Db2PathSetting> db2SetPath = {};
   std::optional<ModelOracleRoutineAlter> oracleRoutineAlter;

@@ -94,6 +94,8 @@ public:
   using Parser::Parser;
 
 private:
+  bool privilegeStatementAhead() const override;
+  Statement privilegeStatement() override;
   bool nameToken() const override;
   void hierarchyClause(SelectStatement &) override;
   Statement packageStatement() override;

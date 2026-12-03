@@ -1435,6 +1435,18 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       issue(errors, q.origin, "SQLite virtual tables require matching target modules and argument semantics");
     if (q.inspection && source != target)
       issue(errors, q.origin, "administrative inspection output, privileges and version semantics require explicit target mapping");
+    if (q.inspection && source == Dialect::MySQL && source == target && targetLanguage.mySqlVersion &&
+        (q.inspection->kind == InspectionKind::BinaryLogStatus || q.inspection->kind == InspectionKind::BinaryLogs)) {
+      auto &inspection = *q.inspection;
+      const bool writtenLegacy = inspection.legacyReplicationTerminology;
+      if (targetLanguage.mySqlAtLeast(8, 4)) inspection.legacyReplicationTerminology = false;
+      else if (inspection.kind == InspectionKind::BinaryLogStatus && !targetLanguage.mySqlAtLeast(8, 2))
+        inspection.legacyReplicationTerminology = true;
+      if (writtenLegacy != inspection.legacyReplicationTerminology)
+        change(Change::InspectionSyntax, q.origin,
+               mysqlReplicationInspectionName(inspection.kind, writtenLegacy),
+               mysqlReplicationInspectionName(inspection.kind, inspection.legacyReplicationTerminology));
+    }
     if (q.setOperation && q.setOperation->kind != SetKind::Union) {
       const auto &set = *q.setOperation;
       if (target == Dialect::MySQL &&

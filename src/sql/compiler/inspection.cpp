@@ -18,8 +18,20 @@ const char *inspectionKindName(InspectionKind kind) {
   case InspectionKind::ProcessList: return "PROCESSLIST";
   case InspectionKind::CreateDefinition: return "CREATE";
   case InspectionKind::Describe: return "DESCRIBE";
+  case InspectionKind::ReplicaStatus: case InspectionKind::Replicas:
+  case InspectionKind::BinaryLogStatus: case InspectionKind::BinaryLogs:
+    return mysqlReplicationInspectionName(kind, false);
   }
   return "UNKNOWN";
+}
+const char *mysqlReplicationInspectionName(InspectionKind kind, bool legacy) {
+  switch (kind) {
+  case InspectionKind::ReplicaStatus: return legacy ? "SLAVE STATUS" : "REPLICA STATUS";
+  case InspectionKind::Replicas: return legacy ? "SLAVE HOSTS" : "REPLICAS";
+  case InspectionKind::BinaryLogStatus: return legacy ? "MASTER STATUS" : "BINARY LOG STATUS";
+  case InspectionKind::BinaryLogs: return legacy ? "MASTER LOGS" : "BINARY LOGS";
+  default: return nullptr;
+  }
 }
 const char *inspectionObjectName(InspectionObject object) {
   switch (object) {
@@ -208,6 +220,53 @@ Statement MySQLParser::inspectionStatement() {
     out.kind = InspectionKind::Status; filter = true;
   } else if (eat("PROCESSLIST")) {
     out.kind = InspectionKind::ProcessList;
+  } else if (context_.dialect == Dialect::MySQL && context_.options.extension == SqlExtension::None &&
+             (at("REPLICA") || at("REPLICAS") || at("SLAVE") || at("MASTER") || at("BINARY"))) {
+    const auto start = current().range.begin;
+    out.legacyReplicationTerminology = at("SLAVE") || at("MASTER");
+    if (eat("REPLICAS")) out.kind = InspectionKind::Replicas;
+    else if (eat("REPLICA")) {
+      expect("STATUS");
+      out.kind = InspectionKind::ReplicaStatus;
+    } else if (eat("SLAVE")) {
+      if (eat("STATUS")) out.kind = InspectionKind::ReplicaStatus;
+      else {
+        expect("HOSTS");
+        out.kind = InspectionKind::Replicas;
+      }
+    } else if (eat("MASTER")) {
+      if (eat("STATUS")) out.kind = InspectionKind::BinaryLogStatus;
+      else {
+        expect("LOGS");
+        out.kind = InspectionKind::BinaryLogs;
+      }
+    } else {
+      expect("BINARY");
+      if (eat("LOGS")) out.kind = InspectionKind::BinaryLogs;
+      else {
+        expect("LOG");
+        expect("STATUS");
+        out.kind = InspectionKind::BinaryLogStatus;
+      }
+    }
+    const auto versionError = [&](const char *message) {
+      if (analysisDiagnostics_.size() < std::max<std::size_t>(1, context_.options.limits.diagnostics))
+        analysisDiagnostics_.push_back({DiagnosticCode::UnsupportedVersion, {start, previous().range.end}, message});
+    };
+    if (out.legacyReplicationTerminology && context_.options.mySqlVersion && context_.options.mySqlAtLeast(8, 4))
+      versionError("MySQL 8.4 removed the legacy replication SHOW spelling");
+    else if (!out.legacyReplicationTerminology) {
+      if ((out.kind == InspectionKind::ReplicaStatus || out.kind == InspectionKind::Replicas) && !context_.options.mySqlAtLeast(8, 0, 22))
+        versionError("SHOW REPLICA STATUS and SHOW REPLICAS require MySQL 8.0.22 or later");
+      else if (out.kind == InspectionKind::BinaryLogStatus && !context_.options.mySqlAtLeast(8, 2))
+        versionError("SHOW BINARY LOG STATUS requires MySQL 8.2 or later");
+    }
+    if (eat("FOR")) {
+      if (out.kind != InspectionKind::ReplicaStatus) fail("FOR CHANNEL is only available for replica status");
+      expect("CHANNEL");
+      if (current().kind != TokenKind::String) fail("expected a quoted MySQL replication channel");
+      out.replicationChannel = take().value;
+    }
   } else if (eat("CREATE")) {
     out.kind = InspectionKind::CreateDefinition;
     if (eat("TABLE")) out.object = InspectionObject::Table;
@@ -259,7 +318,8 @@ Statement MySQLParser::inspectionStatement() {
 }
 
 TableDefinition inspectionOutput(const ModelInspection &inspection,
-                                 const NameResolutionContext &context) {
+                                 const NameResolutionContext &context,
+                                 const LanguageOptions &options) {
   TableDefinition output;
   output.name = "__inspection_output";
   auto add = [&](const char *name, ValueType type = ValueType::String) {
@@ -311,6 +371,23 @@ TableDefinition inspectionOutput(const ModelInspection &inspection,
     for (auto name : {"DB_NAME", "TABLE_NAME", "JOB_TYPE", "SCHEMA_STATE", "STATE", "COMMENTS"}) add(name);
     for (auto name : {"CREATE_TIME", "START_TIME", "END_TIME"}) add(name, ValueType::Unknown);
     output.complete = false; // Job output gains columns across versions.
+    break;
+  case InspectionKind::ReplicaStatus:
+    output.complete = output.arityKnown = false;
+    break;
+  case InspectionKind::Replicas:
+    add("Server_id", ValueType::Integer); add("Host"); add("Port", ValueType::Integer);
+    if (!inspection.legacyReplicationTerminology) {
+      add("Source_id", ValueType::Integer); add("Replica_UUID");
+    } else output.complete = output.arityKnown = false;
+    break;
+  case InspectionKind::BinaryLogStatus:
+    add("File"); add("Position", ValueType::Integer); add("Binlog_Do_DB"); add("Binlog_Ignore_DB"); add("Executed_Gtid_Set");
+    break;
+  case InspectionKind::BinaryLogs:
+    add("Log_name"); add("File_size", ValueType::Integer);
+    if (options.mySqlVersion && options.mySqlAtLeast(8, 0, 14)) add("Encrypted");
+    if (!options.mySqlVersion) output.complete = output.arityKnown = false;
     break;
   case InspectionKind::CreateDefinition:
     break; // Not filterable; vendor version controls the returned definition fields.

@@ -99,7 +99,7 @@ void validateYugabyteTableLayout(Compilation &, const ModelStatement &);
 SqlType postgresCycleMarkType(Compilation &, const ModelExpression &, const ModelExpression &);
 SqlType sqlServerSerializedType(const SqlServerOutput &);
 bool postgresRowVersionMayBeMissing(const ModelStatement &, DmlRowVersion);
-TableDefinition inspectionOutput(const ModelInspection &, const NameResolutionContext &);
+TableDefinition inspectionOutput(const ModelInspection &, const NameResolutionContext &, const LanguageOptions &);
 struct ParseFailure {};
 struct CompilationAborted {};
 void checkStop(Compilation &);

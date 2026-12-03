@@ -4239,15 +4239,36 @@ class Completer {
     for (const auto &token : before) if (token.kind==TokenKind::Word && fold(token.value)=="WHERE") return false;
     std::size_t head=1;
     while (head<before.size() && (word(head)=="EXTENDED" || word(head)=="FULL" || word(head)=="GLOBAL" || word(head)=="SESSION")) ++head;
+    const bool replication = dialect == Dialect::MySQL && options.language.extension == SqlExtension::None && head == 1;
+    const bool legacyReplication = replication && (!options.language.mySqlVersion || !options.language.mySqlAtLeast(8, 4));
+    const bool modernReplication = replication && options.language.mySqlAtLeast(8, 0, 22);
+    const bool modernLogStatus = replication && options.language.mySqlAtLeast(8, 2);
     if (head==before.size()) {
       if (word(head-1)=="GLOBAL" || word(head-1)=="SESSION") return keywords({"VARIABLES","STATUS"});
       if (word(head-1)=="FULL") return keywords({"TABLES","COLUMNS","FIELDS","PROCESSLIST"});
       if (word(head-1)=="EXTENDED") return keywords({"FULL","TABLES","COLUMNS","FIELDS","INDEX"});
       std::vector<std::string> words{"DATABASES","SCHEMAS","TABLES","COLUMNS","FIELDS","INDEX","INDEXES","KEYS","TABLE STATUS","VARIABLES","STATUS","PROCESSLIST","CREATE","FULL","EXTENDED","GLOBAL","SESSION"};
       if (dialect == Dialect::OceanBase) words.push_back("TABLEGROUPS");
+      if (replication) words.push_back("BINARY LOGS");
+      if (modernReplication) words.insert(words.end(), {"REPLICA STATUS", "REPLICAS"});
+      if (modernLogStatus) words.push_back("BINARY LOG STATUS");
+      if (legacyReplication) words.insert(words.end(), {"SLAVE STATUS", "SLAVE HOSTS", "MASTER STATUS", "MASTER LOGS"});
       return keywords(std::move(words));
     }
     const auto kind=word(head), last=word(before.size()-1);
+    if (replication) {
+      const bool replicaStatus = (kind == "REPLICA" && modernReplication) || (kind == "SLAVE" && legacyReplication);
+      if (replicaStatus) {
+        if (before.size() == head + 1) return kind == "SLAVE" ? keywords({"STATUS", "HOSTS"}) : keywords({"STATUS"});
+        if (word(head + 1) == "STATUS" && before.size() == head + 2) return keywords({"FOR CHANNEL"});
+        if (word(head + 1) == "STATUS" && word(head + 2) == "FOR" && before.size() == head + 3) return keywords({"CHANNEL"});
+        return keywords({});
+      }
+      if (kind == "MASTER" && legacyReplication && before.size() == head + 1) return keywords({"STATUS", "LOGS"});
+      if (kind == "BINARY" && before.size() == head + 1)
+        return modernLogStatus ? keywords({"LOG STATUS", "LOGS"}) : keywords({"LOGS"});
+      if (kind == "BINARY" && word(head + 1) == "LOG" && modernLogStatus && before.size() == head + 2) return keywords({"STATUS"});
+    }
     if (kind=="CREATE") {
       if (head+1==before.size()) {
         if (dialect == Dialect::TiDB) return keywords({"TABLE","VIEW","DATABASE","SCHEMA"});

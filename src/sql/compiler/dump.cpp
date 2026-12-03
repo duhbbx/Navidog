@@ -2,6 +2,7 @@
 #include "navidog/sql/compiler/compiler.hpp"
 #include "postgres_explain.hpp"
 #include "postgres_privileges.hpp"
+#include "oracle_privileges.hpp"
 #include "parser.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
@@ -1430,6 +1431,50 @@ void postgresRuntimeSettingJson(std::ostream &out, const std::shared_ptr<const P
   out << "]}";
 }
 template <class Name, class Qualified, class WriteNames>
+void oraclePrivilegeJson(std::ostream &out,
+    const std::shared_ptr<const BasicOraclePrivilegeChange<Name, Qualified>> &grant, WriteNames writeNames) {
+  if (!grant) return;
+  out << ",\"oraclePrivilege\":{\"target\":";
+  writeNames(grant->target);
+  if (grant->targetKind) {
+    const auto name = oraclePrivilegeTargetName(*grant->targetKind);
+    out << ",\"targetKind\":" << json(name.empty() ? "OBJECT" : name) << ",\"targetRange\":";
+    range(out, grant->targetOrigin);
+  }
+  out << ",\"delegation\":" << json(oraclePrivilegeDelegationName(grant->delegation))
+      << ",\"container\":" << int(grant->container) << ",\"hierarchy\":" << (grant->hierarchy ? "true" : "false")
+      << ",\"cascadeConstraints\":" << (grant->cascadeConstraints ? "true" : "false")
+      << ",\"force\":" << (grant->force ? "true" : "false") << ",\"items\":[";
+  bool comma = false;
+  for (const auto &item : grant->items) {
+    if (comma) out << ',';
+    comma = true;
+    out << "{\"range\":";
+    range(out, item.origin);
+    if (item.role) {
+      out << ",\"role\":";
+      writeNames(Qualified{*item.role});
+    } else out << ",\"privilege\":" << json(item.keyword);
+    out << ",\"columns\":";
+    writeNames(item.columns);
+    out << '}';
+  }
+  out << "],\"grantees\":[";
+  comma = false;
+  for (const auto &grantee : grant->grantees) {
+    if (comma) out << ',';
+    comma = true;
+    out << "{\"range\":";
+    range(out, grantee.origin);
+    if (grantee.name) {
+      out << ",\"name\":";
+      writeNames(Qualified{*grantee.name});
+    } else out << ",\"public\":true";
+    out << '}';
+  }
+  out << "]}";
+}
+template <class Name, class Qualified, class WriteNames>
 void postgresPrivilegeJson(std::ostream &out, const Compilation &compilation,
     const std::shared_ptr<const BasicPgPrivilegeChange<Name, Qualified>> &change, WriteNames writeNames) {
   if (!change) return;
@@ -1587,6 +1632,8 @@ void inspectionJson(std::ostream &out, const std::optional<Spec> &inspection,
   out << ",\"column\":";
   if (value.column) writeName(*value.column); else out << "null";
   if (value.jobCount) out << ",\"jobCount\":" << *value.jobCount;
+  if (value.legacyReplicationTerminology) out << ",\"legacyReplicationTerminology\":true";
+  if (value.replicationChannel) out << ",\"replicationChannel\":" << json(*value.replicationChannel);
   out << '}';
 }
 void header(std::ostream &out, const Compilation &c) {
@@ -2250,6 +2297,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   postgresSearchPathJson(out, s.postgresSearchPath);
   postgresRuntimeSettingJson(out, s.postgresRuntimeSetting);
   postgresPrivilegeJson(out, c, s.postgresPrivilege, [&](const auto &n) { names(out, c, n); });
+  oraclePrivilegeJson(out, s.oraclePrivilege, [&](const auto &n) { names(out, c, n); });
   mysqlSetVariablesJson(out, s.mysqlSetTargets, s.arguments);
   db2PathJson(out, s.db2SetPath);
   oracleRoutineAlterJson(out, s.oracleRoutineAlter, [&](const auto &n) { names(out, c, n); });
@@ -2546,6 +2594,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     postgresSearchPathJson(out, m.postgresSearchPath);
     postgresRuntimeSettingJson(out, m.postgresRuntimeSetting);
     postgresPrivilegeJson(out, c, m.postgresPrivilege, [&](const auto &n) { strings(out, n); });
+    oraclePrivilegeJson(out, m.oraclePrivilege, [&](const auto &n) { strings(out, n); });
     mysqlSetVariablesJson(out, m.mysqlSetTargets, m.arguments);
     db2PathJson(out, m.db2SetPath);
     oracleRoutineAlterJson(out, m.oracleRoutineAlter, [&](const auto &n) { strings(out, n); });

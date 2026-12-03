@@ -5,6 +5,7 @@
 #include "parser.hpp"
 #include "mysql_online_ddl.hpp"
 #include "oracle_grouping.hpp"
+#include "oracle_privileges.hpp"
 #include "postgres_explain.hpp"
 #include "postgres_privileges.hpp"
 #include <algorithm>
@@ -473,6 +474,11 @@ public:
       m.postgresPrivilege = lowerPostgresPrivilege(c, *s.postgresPrivilege);
       m.transactionEffect = TransactionEffect::TransactionalDdl;
       validatePostgresPrivilege(c, m, catalog);
+    }
+    if (s.oraclePrivilege) {
+      m.oraclePrivilege = lowerOraclePrivilege(c, *s.oraclePrivilege);
+      m.transactionEffect = TransactionEffect::ImplicitCommit;
+      validateOraclePrivilege(c, m, catalog);
     }
     if (s.tiDbRecovery) {
       using Action = TiDbRecoveryAction;
@@ -2111,6 +2117,8 @@ public:
       if (in.column) inspection.column = identifier(c, *in.column);
       inspection.pattern = ids.at(in.pattern);
       inspection.jobCount = in.jobCount;
+      inspection.legacyReplicationTerminology = in.legacyReplicationTerminology;
+      inspection.replicationChannel = in.replicationChannel;
       const bool relation = in.kind == InspectionKind::Columns || in.kind == InspectionKind::Describe ||
           in.kind == InspectionKind::Indexes || (in.kind == InspectionKind::CreateDefinition &&
           (in.object == InspectionObject::Table || in.object == InspectionObject::View));
@@ -2123,7 +2131,7 @@ public:
                    {in.target.front().range.begin, in.target.back().range.end},
                    "inspection target not found in supplied catalog snapshot");
       }
-      auto definition = inspectionOutput(inspection, names);
+      auto definition = inspectionOutput(inspection, names, c.options);
       chargeColumns(definition.columns.size());
       ModelTable output;
       output.name = {definition.name}; output.pseudo = true;

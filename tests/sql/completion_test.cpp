@@ -1764,6 +1764,9 @@ int main() {
       archived.columns = {{"archived_amount", ValueType::Integer}};
       catalog.tables.push_back(std::move(archived));
       expect(complete(mysql, "EXPLAIN AN|"), "ANALYZE", CompletionKind::Keyword);
+      expect(complete(mysql, "SHOW REP|"), "REPLICA STATUS", CompletionKind::Keyword);
+      expect(complete(mysql, "SHOW REPLICA STATUS FOR CH|"), "CHANNEL", CompletionKind::Keyword);
+      expect(complete(mysql, "SHOW BINARY LOG ST|"), "STATUS", CompletionKind::Keyword);
       expect(complete(mysql, "EXPLAIN FORMAT = J| SELECT 1"), "JSON", CompletionKind::Keyword);
       expect(complete(mysql, "EXPLAIN ANALYZE SELECT * FROM ord|", &catalog),
              "orders", CompletionKind::Table);
