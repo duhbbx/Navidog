@@ -883,7 +883,8 @@ enum class StatementKind {
   SqlServerSet,
   PostgresListen,
   PostgresNotify,
-  PostgresUnlisten
+  PostgresUnlisten,
+  MySqlLoadData
 };
 
 enum class SqlServerSetOption {
@@ -980,6 +981,32 @@ struct MySqlSetTarget {
   MySqlSetScope scope = MySqlSetScope::Implicit;
   std::vector<std::string> name;
   SourceRange origin;
+};
+enum class MySqlFileDelimiterKind { FieldTerminated, FieldEnclosed, FieldOptionallyEnclosed, FieldEscaped, LineStarting, LineTerminated };
+struct MySqlFileDelimiter {
+  MySqlFileDelimiterKind kind;
+  std::string value;
+  SourceRange origin;
+};
+struct MySqlFileFormat {
+  std::optional<std::string> characterSet;
+  std::vector<MySqlFileDelimiter> delimiters;
+};
+enum class MySqlLoadPriority { Default, Low, Concurrent };
+enum class MySqlLoadDuplicates { Default, Replace, Ignore };
+struct MySqlLoadField {
+  std::optional<std::size_t> column; // Index in the statement's list of target columns.
+  std::string userVariable;
+};
+struct MySqlLoadData {
+  MySqlLoadPriority priority = MySqlLoadPriority::Default;
+  MySqlLoadDuplicates duplicates = MySqlLoadDuplicates::Default;
+  bool local = false;
+  std::string filePath;
+  SourceRange fileOrigin;
+  MySqlFileFormat format;
+  std::optional<std::uint64_t> skipRows;
+  std::optional<std::vector<MySqlLoadField>> inputFields;
 };
 enum class PgSearchPathAction { Set, SetLocal, Reset, Show };
 struct PgSearchPathEntry {
@@ -2453,6 +2480,7 @@ struct Statement {
   std::shared_ptr<const PgExtensionSyntax> postgresExtension = {};
   std::shared_ptr<const MySqlSignalSpec> mysqlSignal = {}; // Values are in arguments.
   std::shared_ptr<const std::vector<MySqlSetTarget>> mysqlSetTargets = {}; // Values are in arguments. Zero means DEFAULT.
+  std::shared_ptr<const MySqlLoadData> mysqlLoadData = {};
   std::shared_ptr<const Db2PathSetting> db2SetPath = {};
   std::optional<OracleRoutineAlterSyntax> oracleRoutineAlter;
   std::optional<PreparedSyntax> prepared;
@@ -2963,6 +2991,7 @@ struct ModelStatement {
   std::shared_ptr<const ModelPgExtension> postgresExtension = {};
   std::shared_ptr<const MySqlSignalSpec> mysqlSignal = {}; // Values are in arguments.
   std::shared_ptr<const std::vector<MySqlSetTarget>> mysqlSetTargets = {};
+  std::shared_ptr<const MySqlLoadData> mysqlLoadData = {};
   std::shared_ptr<const Db2PathSetting> db2SetPath = {};
   std::optional<ModelOracleRoutineAlter> oracleRoutineAlter;
   std::optional<ModelPrepared> prepared;

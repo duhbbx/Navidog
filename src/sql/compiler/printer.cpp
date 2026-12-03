@@ -2,6 +2,7 @@
 #include "sqlserver_alter_index.hpp"
 #include "conversion_internal.hpp"
 #include "mysql_online_ddl.hpp"
+#include "mysql_file_transfer.hpp"
 #include "mysql_variables.hpp"
 #include "db2_registers.hpp"
 #include "navidog/sql/compiler/compiler.hpp"
@@ -2953,6 +2954,61 @@ class Printer {
     indexHints(*t);
     if (q.kind != StatementKind::Merge) sqlServerTableHints(*t);
   }
+  void mySqlFileFormat(const MySqlFileFormat &format) {
+    if (format.characterSet) {
+      put(" CHARACTER SET ");
+      identifier(*format.characterSet);
+    }
+    bool emittedFields = false, emittedLines = false;
+    for (const auto &delimiter : format.delimiters) {
+      const auto clause = mySqlFileDelimiterName(delimiter.kind);
+      const bool lines = mySqlLineDelimiter(delimiter.kind);
+      if (clause.empty() || (!lines && emittedLines))
+        fail("invalid MySQL file delimiter order", DiagnosticCode::InvalidQueryShape);
+      put(lines && !emittedLines ? " LINES " : !lines && !emittedFields ? " FIELDS " : " ");
+      put(clause);
+      put(" ");
+      literal(delimiter.value);
+      emittedLines |= lines;
+      emittedFields |= !lines;
+    }
+  }
+  void mySqlLoadData(const ModelStatement &q) {
+    if (dialect != Dialect::MySQL || program.sourceDialect != dialect || !q.mysqlLoadData)
+      fail("LOAD DATA requires native MySQL file and row handling");
+    const auto &load = *q.mysqlLoadData;
+    put("LOAD DATA");
+    if (load.priority == MySqlLoadPriority::Low) put(" LOW_PRIORITY");
+    else if (load.priority == MySqlLoadPriority::Concurrent) put(" CONCURRENT");
+    if (load.local) put(" LOCAL");
+    put(" INFILE ");
+    literal(load.filePath);
+    if (load.duplicates == MySqlLoadDuplicates::Replace) put(" REPLACE");
+    else if (load.duplicates == MySqlLoadDuplicates::Ignore) put(" IGNORE");
+    put(" INTO TABLE ");
+    target(q, false);
+    mySqlFileFormat(load.format);
+    if (load.skipRows) {
+      put(" IGNORE ");
+      put(std::to_string(*load.skipRows));
+      put(" ROWS");
+    }
+    if (load.inputFields) {
+      put(" (");
+      separated(*load.inputFields, [&](const MySqlLoadField &field) {
+        if (field.column && *field.column < q.columns.size() && field.userVariable.empty())
+          identifier(q.columns[*field.column]);
+        else if (!field.column && isCanonicalMySqlUserVariable(field.userVariable))
+          parameter(field.userVariable, true);
+        else fail("invalid LOAD DATA input field", DiagnosticCode::InvalidQueryShape);
+      });
+      put(")");
+    }
+    if (!q.assignments.empty()) {
+      put(" SET ");
+      assignments(q, q.assignments);
+    }
+  }
   void top(const ModelStatement &q) {
     if (mssql() && q.limit && !q.offset) {
       put("TOP (");
@@ -4310,6 +4366,9 @@ public:
       break;
     case StatementKind::Role:
       role(q);
+      break;
+    case StatementKind::MySqlLoadData:
+      mySqlLoadData(q);
       break;
     case StatementKind::Copy: {
       if (!pg() || program.sourceDialect != dialect || !q.copy)

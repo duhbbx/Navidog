@@ -1509,7 +1509,7 @@ class Completer {
         const auto &q = parsed->model.queries.at(root - 1);
         if (q.origin.end > localBegin)
           continue;
-        if (q.ddl || q.transaction || q.role || q.mysqlHandler || q.mysqlSetTargets || q.oracleSession ||
+        if (q.ddl || q.transaction || q.role || q.mysqlHandler || q.mysqlSetTargets || q.mysqlLoadData || q.oracleSession ||
             q.sqlServerSet || q.postgresSearchPath || q.postgresRuntimeSetting || q.postgresNotification ||
             q.postgresRepack || q.postgresWalWait ||
             q.db2Schema || q.db2SetPath || q.db2SetIsolation || q.kind == StatementKind::Call) {
@@ -6559,6 +6559,31 @@ class Completer {
     }
     return true;
   }
+  bool mySqlLoadGrammar() {
+    if (dialect != Dialect::MySQL || !wordAt(before, 0, "LOAD") || !qualifier.empty() ||
+        quotedPrefix || parameterPrefix) return false;
+    if (before.size() > 1 && !wordAt(before, 1, "DATA")) return false;
+    const auto last = before.size() - 1;
+    std::vector<std::string> choices;
+    if (last == 0) choices = {"DATA"};
+    else if (last == 1) choices = {"LOW_PRIORITY", "CONCURRENT", "LOCAL", "INFILE"};
+    else if (wordAt(before, last, "LOW_PRIORITY") || wordAt(before, last, "CONCURRENT"))
+      choices = {"LOCAL", "INFILE"};
+    else if (wordAt(before, last, "LOCAL")) choices = {"INFILE"};
+    else if (wordAt(before, last, "INFILE")) {
+      if (options.snippets) add("''", "''", "input file path", CompletionKind::Snippet, 150, 1);
+    } else if (before[last].kind == TokenKind::String && wordAt(before, last - 1, "INFILE"))
+      choices = {"REPLACE", "IGNORE", "INTO TABLE"};
+    else if (wordAt(before, last, "INTO")) choices = {"TABLE"};
+    else if (wordAt(before, last, "FIELDS") || wordAt(before, last, "COLUMNS"))
+      choices = {"TERMINATED BY", "OPTIONALLY ENCLOSED BY", "ENCLOSED BY", "ESCAPED BY"};
+    else if (wordAt(before, last, "LINES")) choices = {"STARTING BY", "TERMINATED BY"};
+    else return false;
+    expect = Expect::FixedKeywords;
+    punctuationCompletion = true;
+    keywordChoices = std::move(choices);
+    return true;
+  }
   bool postgresNotificationGrammar() {
     if (dialect != Dialect::PostgreSQL || options.language.extension != SqlExtension::None ||
         before.empty() || !qualifier.empty() || parameterPrefix) return false;
@@ -6810,7 +6835,7 @@ class Completer {
           add(name, spelling(name, quotedPrefix), "DuckDB lambda parameter", CompletionKind::Variable, 185);
       return;
     }
-    if (postgresNotificationGrammar() || sqlServerSetGrammar() || tiDbAdvisorGrammar() || tiDbExplainGrammar() || tiDbSnapshotGrammar() || oracleFlashbackGrammar() || oraclePaginationGrammar() || mySqlJsonValueGrammar() ||
+    if (mySqlLoadGrammar() || postgresNotificationGrammar() || sqlServerSetGrammar() || tiDbAdvisorGrammar() || tiDbExplainGrammar() || tiDbSnapshotGrammar() || oracleFlashbackGrammar() || oraclePaginationGrammar() || mySqlJsonValueGrammar() ||
         mySqlJsonMembershipGrammar() || mySqlFullTextGrammar() || postgresJsonPredicateGrammar() ||
         postgresJsonGrammar() || sqlServerFullTextGrammar()) return;
     if (dialect == Dialect::SQLServer && before.size() == 1 &&
@@ -8770,6 +8795,7 @@ class Completer {
       if (dialect == Dialect::SQLServer) words.push_back("DENY");
       if (!routineHeader && (dialect == Dialect::MySQL || dialect == Dialect::MariaDB))
         words.push_back("SIGNAL");
+      if (!routineHeader && dialect == Dialect::MySQL) words.push_back("LOAD DATA");
       if (mysql(dialect) || dialect == Dialect::SQLite) words.push_back("REPLACE INTO");
       if (dialect == Dialect::SQLite)
         for (auto word : {"VACUUM", "ANALYZE", "REINDEX", "PRAGMA"}) words.push_back(word);

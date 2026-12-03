@@ -384,6 +384,8 @@ public:
     m.mysqlSignal = s.mysqlSignal;
     if (m.mysqlSignal) m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
     m.mysqlSetTargets = s.mysqlSetTargets;
+    m.mysqlLoadData = s.mysqlLoadData;
+    if (m.mysqlLoadData) m.transactionEffect = TransactionEffect::Dynamic;
     if (m.mysqlSetTargets) {
       m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
       for (const auto &target : *m.mysqlSetTargets)
@@ -2539,6 +2541,17 @@ public:
       table.definition=std::make_shared<const TableDefinition>(std::move(combined));
     }
     std::optional<std::size_t> insertSourceWidth;
+    if (m.mysqlLoadData && m.target && m.target->definition && m.target->definition->complete) {
+      // MySQL permits repeated input columns. Each occurrence consumes a
+      // field, and the later value wins.
+      for (std::size_t i = 0; i < m.columns.size(); ++i) {
+        checkStop(c);
+        if (std::none_of(m.target->definition->columns.begin(), m.target->definition->columns.end(),
+                        [&](const auto &column) { return columnEquals(column.name, m.columns[i]); }))
+          c.report(DiagnosticCode::UnknownColumn, s.columns[i].range,
+                   "unknown LOAD DATA target column: " + m.columns[i]);
+      }
+    }
     if (m.kind == StatementKind::Insert || m.h2MergeKeys) {
       const auto *definition = m.target ? m.target->definition.get() : nullptr;
       const auto label = m.h2MergeKeys ? "MERGE" : "INSERT";

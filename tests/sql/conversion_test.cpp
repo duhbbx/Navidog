@@ -951,6 +951,32 @@ int main() {
               "MySQL diagnostics inspection lost its pagination or count mode");
       require(!convertSql(mysql, Dialect::PostgreSQL, inspection).ok(),
               "diagnostic inspection was emitted without equivalent target session semantics");
+      const std::string load = "LOAD DATA LOCAL INFILE '/tmp/jobs.csv' IGNORE INTO TABLE jobs "
+          "CHARACTER SET 'utf8mb4' COLUMNS ESCAPED BY '' TERMINATED BY '\\t' TERMINATED BY ',' "
+          "OPTIONALLY ENCLOSED BY '\"' LINES TERMINATED BY '\\n' IGNORE 1 LINES "
+          "(job_id, @label, job_id) SET label = UPPER(@label), status = DEFAULT;";
+      const auto file = compile(mysql, load);
+      require(file->ok() && file->model.front().mysqlLoadData &&
+                  file->model.front().mysqlLoadData->inputFields->size() == 3 &&
+                  dumpAST(*file).find("inputFields") != std::string::npos &&
+                  dumpModel(*file).find("OPTIONALLY ENCLOSED BY") != std::string::npos,
+              "MySQL input path, duplicate fields or ordered delimiters were lost from AST or IR");
+      const auto nativeLoad = convertSql(mysql, mysql, load);
+      require(nativeLoad.ok() && nativeLoad.sql.find("IGNORE 1 ROWS") != std::string::npos &&
+                  nativeLoad.sql.find("(`job_id`, @label, `job_id`)") != std::string::npos &&
+                  compile(mysql, nativeLoad.sql)->ok(),
+              "MySQL LOAD DATA did not round trip its row and file policies");
+      require(compile(mysql, "LOAD DATA INFILE 'f' INTO TABLE jobs ();")->ok() &&
+                  !compile(mysql, "LOAD DATA INFILE 'f' INTO TABLE jobs FIELDS ENCLOSED BY '中';")->ok() &&
+                  !compile(mysql, "LOAD DATA INFILE 'f' INTO TABLE jobs IGNORE -1 ROWS;")->ok() &&
+                  !convertSql(mysql, Dialect::PostgreSQL, load).ok(),
+              "MySQL LOAD DATA accepted an invalid delimiter, row count or target dialect");
+      MemoryCatalog importCatalog;
+      importCatalog.tables.push_back({"fixture", "", "jobs", {{"job_id", ValueType::Integer}}});
+      const auto missing = compile(mysql, "LOAD DATA INFILE 'f' INTO TABLE jobs (missing);",
+                                   {}, &importCatalog, {"fixture", "", mysql});
+      require(!missing->ok() && missing->diagnostics.front().code == DiagnosticCode::UnknownColumn,
+              "LOAD DATA did not validate input fields against catalog columns");
     }
     {
       constexpr auto tsql = Dialect::SQLServer;

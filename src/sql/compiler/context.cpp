@@ -256,6 +256,8 @@ const char *statementKindName(StatementKind k) {
   case StatementKind::MySqlSetVariables:
   case StatementKind::SqlServerSet:
     return "SET";
+  case StatementKind::MySqlLoadData:
+    return "LOAD DATA";
   case StatementKind::TiDbRecovery:
     return "RECOVERY";
   case StatementKind::TiDbIndexAdvisor:

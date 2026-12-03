@@ -937,6 +937,15 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     }
     return {};
   }
+  if (const auto &load = q.mysqlLoadData) {
+    if (load->inputFields)
+      for (const auto &field : *load->inputFields) {
+        if (d->mysqlUserVariables.size() >= 2048) break;
+        const auto name = mySqlUserVariableName(field.userVariable);
+        if (!name.empty()) d->mysqlUserVariables.try_emplace(asciiUpper(name), field.userVariable);
+      }
+    return {};
+  }
   if (const auto &setting = q.postgresSearchPath) {
     const bool local = setting->action == PgSearchPathAction::SetLocal;
     if (setting->action == PgSearchPathAction::Show || (local && !d->transactionStart)) return {};

@@ -6,6 +6,7 @@
 #include "oracle_privileges.hpp"
 #include "sqlserver_permissions.hpp"
 #include "sqlserver_session.hpp"
+#include "mysql_file_transfer.hpp"
 #include "parser.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
@@ -1795,6 +1796,42 @@ void mysqlSignalJson(std::ostream &out, const std::shared_ptr<const MySqlSignalS
   }
   out << "]}";
 }
+void mySqlFileFormatJson(std::ostream &out, const MySqlFileFormat &format) {
+  out << "{\"delimiters\":[";
+  for (std::size_t i = 0; i < format.delimiters.size(); ++i) {
+    if (i) out << ',';
+    const auto &item = format.delimiters[i];
+    out << "{\"group\":" << json(mySqlLineDelimiter(item.kind) ? "lines" : "fields")
+        << ",\"kind\":" << json(mySqlFileDelimiterName(item.kind)) << ",\"value\":" << json(item.value)
+        << ",\"range\":";
+    range(out, item.origin);
+    out << '}';
+  }
+  out << ']';
+  if (format.characterSet) out << ",\"characterSet\":" << json(*format.characterSet);
+  out << '}';
+}
+void mySqlLoadDataJson(std::ostream &out, const std::shared_ptr<const MySqlLoadData> &load) {
+  if (!load) return;
+  out << ",\"mysqlLoadData\":{\"local\":" << (load->local ? "true" : "false")
+      << ",\"priority\":" << int(load->priority) << ",\"duplicates\":" << int(load->duplicates)
+      << ",\"file\":" << json(load->filePath) << ",\"fileRange\":";
+  range(out, load->fileOrigin);
+  out << ",\"format\":";
+  mySqlFileFormatJson(out, load->format);
+  if (load->skipRows) out << ",\"skipRows\":" << *load->skipRows;
+  if (load->inputFields) {
+    out << ",\"inputFields\":[";
+    for (std::size_t i = 0; i < load->inputFields->size(); ++i) {
+      if (i) out << ',';
+      const auto &field = load->inputFields->at(i);
+      if (field.column) out << "{\"columnIndex\":" << *field.column << '}';
+      else out << "{\"userVariable\":" << json(field.userVariable) << '}';
+    }
+    out << ']';
+  }
+  out << '}';
+}
 void mysqlSetVariablesJson(std::ostream &out, const std::shared_ptr<const std::vector<MySqlSetTarget>> &targets,
                            const std::vector<ExprId> &values) {
   if (!targets) return;
@@ -2555,6 +2592,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   oraclePrivilegeJson(out, s.oraclePrivilege, [&](const auto &n) { names(out, c, n); });
   mysqlSignalJson(out, s.mysqlSignal, s.arguments);
   mysqlSetVariablesJson(out, s.mysqlSetTargets, s.arguments);
+  mySqlLoadDataJson(out, s.mysqlLoadData);
   db2PathJson(out, s.db2SetPath);
   oracleRoutineAlterJson(out, s.oracleRoutineAlter, [&](const auto &n) { names(out, c, n); });
   preparedJson(out, c, s.prepared, s.source, [&](const auto &n) { names(out, c, {n}); });
@@ -2860,6 +2898,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     oraclePrivilegeJson(out, m.oraclePrivilege, [&](const auto &n) { strings(out, n); });
     mysqlSignalJson(out, m.mysqlSignal, m.arguments);
     mysqlSetVariablesJson(out, m.mysqlSetTargets, m.arguments);
+    mySqlLoadDataJson(out, m.mysqlLoadData);
     db2PathJson(out, m.db2SetPath);
     oracleRoutineAlterJson(out, m.oracleRoutineAlter, [&](const auto &n) { strings(out, n); });
     preparedJson(out, c, m.prepared, m.source, [&](const auto &n) { out << json(n); });

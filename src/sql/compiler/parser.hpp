@@ -402,6 +402,8 @@ protected:
   bool mysqlExplainAhead() const;
   bool mysqlSetVariablesAhead() const;
   Statement mysqlSetVariables();
+  Statement mysqlLoadStatement();
+  MySqlFileFormat mysqlFileFormat();
   Statement mysqlSignalStatement();
   Statement mysqlExplain();
   Statement tiDbExplain();

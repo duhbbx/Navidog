@@ -119,6 +119,9 @@ Statement Parser::statement(bool nested) {
     } else if (dmlGrammar().mysql && mysqlSetVariablesAhead()) {
       if (!ctes.empty() || nested) fail("MySQL variable assignment requires a standalone statement");
       s = mysqlSetVariables();
+    } else if (context_.dialect == Dialect::MySQL && at("LOAD") && at("DATA", 1)) {
+      if (!ctes.empty() || nested) fail("LOAD DATA requires a standalone MySQL statement");
+      s = mysqlLoadStatement();
     } else if (context_.dialect == Dialect::Oracle && at("ALTER") && at("SESSION", 1)) {
       if (!ctes.empty() || nested) fail("ALTER SESSION is a standalone Oracle statement");
       s = oracleSessionStatement();
