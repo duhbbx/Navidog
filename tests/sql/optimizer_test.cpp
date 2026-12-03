@@ -283,6 +283,48 @@ void transitiveJoinPredicates() {
     }), "integer-bound rule ran with filtering disabled");
   }
   {
+    opt::PlannerOptions options;
+    options.heuristic.rules = {opt::HepRule::FilterIntegerPointSets};
+    const auto optimize = [&](std::string_view predicate, const sc::NameResolutionContext &scope) {
+      const auto parsed = sc::compile(scope.dialect,
+          "SELECT payload FROM public.left_input WHERE " + std::string(predicate), {}, &catalog, scope);
+      check(parsed->ok(), "invalid integer IN fixture");
+      auto optimized = opt::optimize(parsed->model, nullptr, options);
+      check(optimized.ok() && optimized.heuristicComplete, "incomplete integer IN plan");
+      return optimized;
+    };
+    const auto rewritten = optimize("key IN (1, 2, 3, 3, 4, NULL) AND key >= 2 AND key < 4 AND key <> 2", names);
+    const auto rule = [](const auto &plan) {
+      return std::find_if(plan.rules.begin(), plan.rules.end(), [](const auto &item) {
+        return item.rule == "HepFilterIntegerPointSets";
+      });
+    };
+    const auto step = rule(rewritten);
+    check(step != rewritten.rules.end(), "integer IN candidates were not narrowed");
+    const auto &before = rewritten.logical.nodes.at(step->before).predicates;
+    const auto &after = rewritten.logical.nodes.at(step->after).predicates;
+    check(before.size() == 4 && after.size() == 4, "IN narrowing dropped other predicates");
+    const auto &query = rewritten.logical.program.at(after.front().query - 1);
+    const auto &narrowed = query.expressions.at(after.front().expression);
+    check(narrowed.operands.size() == 3 &&
+          query.expressions.at(narrowed.operands[1]).value == "3" &&
+          query.expressions.at(narrowed.operands[2]).kind == sc::ExprKind::Null,
+          "IN narrowing lost the surviving integer or NULL");
+    const auto emitted = opt::generatePlanSql(rewritten.logical, rewritten.heuristicRoot);
+    check(emitted.ok() && sc::compile(names.dialect, emitted.sql, {}, &catalog, names)->ok(),
+          "IN narrowing emitted invalid PostgreSQL");
+
+    const auto volatileFilter = optimize("key IN (1, 2, 3) AND key > 1 AND random() > 0.2", names);
+    check(rule(volatileFilter) == volatileFilter.rules.end(), "IN narrowing changed a volatile filter");
+    const auto nullableNotIn = optimize("key NOT IN (1, 2, NULL) AND key > 1", names);
+    check(rule(nullableNotIn) == nullableNotIn.rules.end(), "IN narrowing changed NOT IN with NULL");
+    auto custom = names;
+    custom.postgresSearchPath = std::make_shared<const std::vector<sc::PgSearchPathEntry>>(
+        std::vector<sc::PgSearchPathEntry>{{"custom_operators"}, {"pg_catalog"}});
+    const auto shadowed = optimize("key IN (1, 2, 3) AND key > 1", custom);
+    check(rule(shadowed) == shadowed.rules.end(), "IN narrowing used unproven operator semantics");
+  }
+  {
     auto small = table("bounded_input");
     small.columns.front().sqlType = std::make_shared<const sc::SqlType>(
         *sc::catalogTypeFromText(sc::Dialect::PostgreSQL, "smallint"));

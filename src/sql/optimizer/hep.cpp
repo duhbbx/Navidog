@@ -4251,6 +4251,65 @@ class HepPlanner {
     }
     return reduced.predicates.size() == filter.predicates.size() ? id : append(std::move(reduced));
   }
+  RelId narrowIntegerPointSets(RelId id, const RelNode &filter) {
+    using namespace compiler;
+    if (!c.options.filterPushdown || !postgresSemantics ||
+        plan.program.sourceExtension != SqlExtension::None || filter.kind != RelKind::Filter ||
+        filter.predicates.empty() || filter.predicates.size() > 256) return id;
+    const auto membership = [&](ExpressionRef ref) {
+      if (ref.query != filter.query) return false;
+      const auto &expression = modelExpression(plan, ref);
+      return expression.kind == ExprKind::In && expression.value == "IN" && !expression.query &&
+          expression.operands.size() >= 3 && expression.operands.size() <= 33;
+    };
+    if (std::none_of(filter.predicates.begin(), filter.predicates.end(), membership)) return id;
+    const auto &proof = properties(id);
+    if (!proof.integerDomains || (proof.mayHaveEffects && !canSkipEmptyFilteredScan(filter))) return id;
+
+    auto result = filter;
+    auto &query = plan.program.queries.at(filter.query - 1);
+    bool changed = false;
+    for (auto &ref : result.predicates) {
+      c.stop();
+      if (query.expressions.size() >= c.options.maxNodes) break;
+      if (!membership(ref) || !totalPostgresIntegerSearch(plan, ref)) continue;
+      const auto &source = modelExpression(plan, ref);
+      const auto column = boundScalarColumn(plan, {ref.query, source.operands.front()});
+      if (!column) continue;
+      const auto domain = std::find_if(proof.integerDomains->begin(), proof.integerDomains->end(),
+          [&](const auto &entry) {
+            return entry.column.query == column->query && entry.column.table == column->table &&
+                   entry.column.name == column->name;
+          });
+      if (domain == proof.integerDomains->end()) continue;
+      std::vector<ExprId> retained{source.operands.front()};
+      std::set<std::int64_t> points;
+      for (std::size_t i = 1; i < source.operands.size(); ++i) {
+        const auto item = source.operands[i];
+        if (modelExpression(plan, {ref.query, item}).kind == ExprKind::Null) {
+          retained.push_back(item);
+          continue;
+        }
+        const auto point = exactIntegerLiteral(plan, {ref.query, item});
+        if (!point) { retained.clear(); break; }
+        const auto range = std::lower_bound(domain->ranges.begin(), domain->ranges.end(), *point,
+            [](const auto &interval, auto value) { return interval.high < value; });
+        if (range != domain->ranges.end() && range->low <= *point && points.insert(*point).second)
+          retained.push_back(item);
+      }
+      // Keep NULL operands and every surrounding predicate. The domain is
+      // an upper bound on rows that can pass this filter, not a replacement
+      // for the predicates that established it.
+      if (points.empty() || retained.empty() || retained.size() == source.operands.size()) continue;
+      auto narrowed = source;
+      narrowed.operands = std::move(retained);
+      c.charge(sizeof(narrowed) + narrowed.value.size() + narrowed.operands.size() * sizeof(ExprId));
+      ref.expression = static_cast<ExprId>(query.expressions.size());
+      query.expressions.push_back(std::move(narrowed));
+      changed = true;
+    }
+    return changed ? append(std::move(result)) : id;
+  }
   bool totalTransitivePredicates(const std::vector<ExpressionRef> &terms, compiler::QueryId query) {
     return terms.size() <= 32 && std::all_of(terms.begin(), terms.end(), [&](auto term) {
       c.stop();
@@ -4760,6 +4819,8 @@ class HepPlanner {
       return removeDuplicatePredicates(id, n);
     case HepRule::FilterIntegerBounds:
       return removeWeakerIntegerBounds(id, n);
+    case HepRule::FilterIntegerPointSets:
+      return narrowIntegerPointSets(id, n);
     case HepRule::ProjectRemove:
       if(n.kind==RelKind::Project && !n.keys.empty()) {
         if(n.keys.size()==1 && modelExpression(plan,n.keys[0]).kind==compiler::ExprKind::Star) {
@@ -4853,6 +4914,7 @@ class HepPlanner {
           reason="使用同一标量列绑定上的互斥 NULL 测试，或已验证的非空约束、主键和输入谓词。保留其他求值条件";
         if(selected==HepRule::FilterDuplicatePredicates)reason="同一列绑定上的整数比较或标量 NULL 测试重复出现。保留首次求值、三值逻辑和其他条件";
         if(selected==HepRule::FilterIntegerBounds)reason="同一整数列的同向范围条件只需保留最严格的边界。保留 NULL 语义和其他谓词";
+        if(selected==HepRule::FilterIntegerPointSets)reason="根据整数列的可能取值范围缩小 IN 候选，保留 NULL 项以及建立范围的所有筛选条件";
         if(selected==HepRule::SimplifyOuterJoin)reason="筛选条件在补 NULL 的未匹配行上无法为 TRUE，缩小外连接保留的范围。保留原 ON 和 WHERE 条件";
         if(selected==HepRule::SortLimitRemove)reason="硬行数上界证明排序 / 正整数 LIMIT 冗余；输入和排序键没有已知求值影响，非零 OFFSET 保留；统计估计不作证明";
         if(selected==HepRule::SortConstantKeys)reason="排序键由字面量、精确整数等值或 IS NULL 固定。保留其他排序键的方向与 NULL 顺序，WITH TIES 全为常量时保留一个键";
@@ -4992,6 +5054,7 @@ const char* hepRuleName(HepRule rule) {
   case HepRule::FilterNullability:return "HepFilterNullability";
   case HepRule::FilterDuplicatePredicates:return "HepFilterDuplicatePredicates";
   case HepRule::FilterIntegerBounds:return "HepFilterIntegerBounds";
+  case HepRule::FilterIntegerPointSets:return "HepFilterIntegerPointSets";
   case HepRule::PruneEmpty:return "HepPruneEmpty";
   case HepRule::SimplifyOuterJoin:return "HepSimplifyOuterJoin";
   case HepRule::DecorrelateExists:return "HepDecorrelateExists";
