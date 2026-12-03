@@ -7,6 +7,7 @@
 #include "oracle_grouping.hpp"
 #include "postgres_explain.hpp"
 #include <algorithm>
+#include <limits>
 #include <set>
 #include <unordered_map>
 
