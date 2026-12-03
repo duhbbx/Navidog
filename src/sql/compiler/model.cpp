@@ -590,6 +590,14 @@ public:
       m.context.environment = SemanticEnvironment::Sql;
     m.distinct = s.distinct;
     m.catalogChecked = catalog && catalog->current() && !tiDbHistoricalRead(m.context.tiDbReadContext);
+    if (s.postgresReindex) {
+      m.postgresReindex = lowerPgReindex(c, *s.postgresReindex, names, catalog);
+      const auto &command = *m.postgresReindex;
+      const auto target = command.target;
+      m.transactionEffect = command.usesConcurrentRebuild() || command.partitionedTarget ||
+          (target != PgReindexTarget::Index && target != PgReindexTarget::Table)
+          ? TransactionEffect::ForbiddenInTransaction : TransactionEffect::TransactionalDdl;
+    }
     if (s.postgresRepack) {
       m.postgresRepack = lowerPgRepack(c, *s.postgresRepack, names, catalog);
       const auto &command = *m.postgresRepack;

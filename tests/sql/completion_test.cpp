@@ -1935,6 +1935,18 @@ int main() {
       materialized.kind = ObjectKind::MaterializedView;
       materialized.columns = {{"id", ValueType::Integer}};
       catalog.tables.push_back(std::move(materialized));
+      catalog.objects.push_back({CatalogObjectKind::Index, "app", "public", "order_snapshot_pk", "order_snapshot"});
+      expect(complete(pg, "REIN|"), "REINDEX", CompletionKind::Keyword);
+      expect(complete(pg, "REINDEX (TABL|) INDEX x"), "TABLESPACE", CompletionKind::Keyword);
+      expect(complete(pg, "REINDEX (VERBOSE FA|) TABLE orders"), "FALSE", CompletionKind::Keyword);
+      expect(complete(pg, "REINDEX IN|"), "INDEX", CompletionKind::Keyword);
+      expect(complete(pg, "REINDEX INDEX public.order_s|", &catalog), "order_snapshot_pk", CompletionKind::Index);
+      expect(complete(pg, "REINDEX TABLE CONCURRENTLY order_s|", &catalog),
+          "order_snapshot", CompletionKind::MaterializedView);
+      expect(complete(pg, "REINDEX SCHEMA arch|", &catalog), "archive", CompletionKind::Schema);
+      expect(complete(pg, "REINDEX DATABASE ap|", &catalog), "app", CompletionKind::Database);
+      expect(complete(pg, "DO $$ BEGIN REINDEX INDEX public.order_s|; END; $$", &catalog),
+          "order_snapshot_pk", CompletionKind::Index);
       expect(complete(pg, "CREATE EXTE|"), "EXTENSION", CompletionKind::Keyword);
       expect(complete(pg, "CREATE EXTENSION IF|"), "IF NOT EXISTS", CompletionKind::Keyword);
       expect(complete(pg, "CREATE EXTENSION hstore WITH SCHEMA arch|", &catalog), "archive", CompletionKind::Schema);

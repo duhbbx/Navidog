@@ -237,6 +237,8 @@ const char *statementKindName(StatementKind k) {
     return "NOTIFY";
   case StatementKind::PostgresUnlisten:
     return "UNLISTEN";
+  case StatementKind::PostgresReindex:
+    return "REINDEX";
   case StatementKind::PostgresRepack:
     return "REPACK";
   case StatementKind::PostgresWalWait:

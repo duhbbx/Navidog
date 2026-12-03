@@ -4171,6 +4171,7 @@ class Printer {
   void mySqlPrivilege(const ModelStatement &);
   void sqlServerPermission(const ModelStatement &);
   void postgresRepack(const ModelStatement &);
+  void postgresReindex(const ModelStatement &);
   void postgresPartitionBounds(const ModelStatement &, const PgPartitionBounds &);
   void oraclePartition(const ModelStatement &, const BasicOraclePartitionSpec<std::string> &);
   void oraclePartitionValues(const ModelStatement &, const std::vector<std::vector<OraclePartitionBound>> &, bool grouped);
@@ -4715,6 +4716,9 @@ public:
       else if (q.oraclePrivilege) oraclePrivilege(q);
       else if (q.mySqlPrivilege) mySqlPrivilege(q);
       else postgresPrivilege(q);
+      break;
+    case StatementKind::PostgresReindex:
+      postgresReindex(q);
       break;
     case StatementKind::PostgresRepack:
       postgresRepack(q);
@@ -6691,6 +6695,38 @@ void Printer::postgresPartitionBounds(const ModelStatement &q, const PgPartition
   values(bounds.lower);
   put(" TO ");
   values(bounds.upper);
+}
+void Printer::postgresReindex(const ModelStatement &q) {
+  if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !q.postgresReindex)
+    fail("REINDEX requires PostgreSQL index-storage and locking semantics");
+  const auto &command = *q.postgresReindex;
+  put("REINDEX");
+  bool opened = false;
+  const auto option = [&](std::string_view spelling) {
+    put(opened ? ", " : " (");
+    opened = true;
+    put(spelling);
+  };
+  if (command.verbose) {
+    option("VERBOSE");
+    if (!*command.verbose) put(" OFF");
+  }
+  if (command.concurrently) {
+    option("CONCURRENTLY");
+    if (!*command.concurrently) put(" OFF");
+  }
+  if (command.tablespace) {
+    option("TABLESPACE ");
+    identifier(*command.tablespace);
+  }
+  if (opened) put(")");
+  put(" ");
+  put(pgReindexTargetName(command.target));
+  if (command.concurrentlyKeyword) put(" CONCURRENTLY");
+  if (!command.name.empty()) {
+    put(" ");
+    name(command.name);
+  }
 }
 void Printer::postgresRepack(const ModelStatement &q) {
   if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !q.postgresRepack)

@@ -1413,6 +1413,9 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     }
     return {};
   }
+  if (d->transactionStart && q.postgresReindex && q.transactionEffect == TransactionEffect::ForbiddenInTransaction)
+    return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
+                      "this PostgreSQL REINDEX form must run outside the active script transaction"};
   if (d->transactionStart && q.postgresRepack && q.transactionEffect == TransactionEffect::ForbiddenInTransaction)
     return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
                       "this PostgreSQL REPACK form must run outside the active script transaction"};

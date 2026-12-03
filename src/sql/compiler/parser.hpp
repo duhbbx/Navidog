@@ -205,6 +205,7 @@ struct NameCompletionProbe {
   bool db2SchemaValue = false, db2PathValue = false;
   bool postgresSearchPathSchema = false;
   bool postgresRoleName = false, postgresRoleDatabase = false, postgresRoleParameter = false;
+  std::optional<PgReindexTarget> postgresReindexTarget = {};
   bool postgresPeriodAvailable = false, postgresPeriodColumn = false;
   bool oracleDomainIndexType = false;
   std::optional<CatalogObjectKind> privilegeCatalogObject = {};

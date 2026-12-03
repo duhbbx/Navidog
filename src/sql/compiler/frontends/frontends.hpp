@@ -36,6 +36,7 @@ private:
   Statement vacuumStatement() override;
   Statement postgresMaintenanceStatement() override;
   Statement repackStatement();
+  Statement reindexStatement();
   Statement walWaitStatement();
   bool maintenanceBoolean();
   std::string maintenanceOptionName();

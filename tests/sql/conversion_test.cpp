@@ -1282,6 +1282,42 @@ int main() {
               "WAIT FOR LSN did not describe its result row");
     }
     {
+      constexpr auto pg = Dialect::PostgreSQL;
+      ConversionOptions options;
+      options.language.postgresMajor = 19;
+      const std::string source =
+          "REINDEX (TABLESPACE 'With Space', VERBOSE true, VERBOSE false, CONCURRENTLY off) "
+          "INDEX CONCURRENTLY public.orders_by_date; REINDEX DATABASE;";
+      const auto parsed = compile(pg, source, options.language);
+      require(parsed->ok() && parsed->model.roots.size() == 2, "PostgreSQL REINDEX did not parse into separate roots");
+      const auto &index = *parsed->model.at(parsed->model.roots.front() - 1).postgresReindex;
+      require(index.target == PgReindexTarget::Index && index.usesConcurrentRebuild() &&
+                  index.verbose == false && index.concurrently == false && index.tablespace == "With Space" &&
+                  index.name == std::vector<std::string>{"public", "orders_by_date"},
+              "REINDEX lost PostgreSQL option precedence or object identity");
+      const auto converted = good(pg, pg, source, options);
+      require(converted.sql.find("REINDEX (VERBOSE OFF, CONCURRENTLY OFF, TABLESPACE \"With Space\")") != std::string::npos &&
+                  converted.sql.find("INDEX CONCURRENTLY \"public\".\"orders_by_date\"") != std::string::npos,
+              "REINDEX regeneration lost the outer CONCURRENTLY or a quoted tablespace");
+      bad(pg, Dialect::SQLite, source, options);
+      options.targetLanguage = options.language;
+      options.targetLanguage->postgresMajor = 15;
+      bad(pg, pg, source, options);
+      options.language.postgresMajor = 11;
+      require(compile(pg, "REINDEX (VERBOSE) TABLE orders;", options.language)->ok() &&
+                  !compile(pg, "REINDEX TABLE CONCURRENTLY orders;", options.language)->ok(),
+              "PostgreSQL 11 REINDEX option or concurrency compatibility diverged");
+      options.language.postgresMajor = 13;
+      require(!compile(pg, "REINDEX (TABLESPACE app_space) TABLE orders;", options.language)->ok(),
+              "PostgreSQL 13 accepted the later REINDEX tablespace option");
+      options.language.postgresMajor = 19;
+      NameResolutionContext names;
+      names.database = "app";
+      require(!compile(pg, "REINDEX DATABASE unrelated;", options.language, nullptr, names)->ok() &&
+                  !compile(pg, "REINDEX INDEX unrelated.public.idx;", options.language, nullptr, names)->ok(),
+              "REINDEX accepted a different explicit database despite a known connection context");
+    }
+    {
       constexpr auto tsql = Dialect::SQLServer;
       ConversionOptions options;
       options.language.sqlServerMajor = 16;

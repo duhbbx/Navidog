@@ -1,0 +1,68 @@
+catalog orders <<DDL
+CREATE TABLE orders (id integer PRIMARY KEY);
+CREATE TABLE partitioned_orders (id integer PRIMARY KEY) PARTITION BY RANGE (id);
+DDL
+
+case reindex-scopes-and-options valid catalog=orders <<SQL
+REINDEX INDEX orders_pkey;
+REINDEX TABLE CONCURRENTLY orders;
+CREATE MATERIALIZED VIEW order_snapshot AS SELECT id FROM orders;
+REINDEX TABLE order_snapshot;
+REINDEX (TABLESPACE new_space, CONCURRENTLY false, VERBOSE 0) INDEX orders_pkey;
+REINDEX SCHEMA public;
+REINDEX DATABASE;
+REINDEX SYSTEM;
+SQL
+
+case reindex-option-false-allows-ordinary-transaction valid catalog=orders <<SQL
+BEGIN;
+REINDEX (CONCURRENTLY true, CONCURRENTLY false) TABLE orders;
+ROLLBACK;
+SQL
+
+case reindex-outer-concurrently-wins semantic-error InvalidQueryShape catalog=orders <<SQL
+BEGIN;
+REINDEX (CONCURRENTLY false) TABLE CONCURRENTLY orders;
+ROLLBACK;
+SQL
+
+case reindex-scope-outside-transaction semantic-error InvalidQueryShape <<SQL
+BEGIN;
+REINDEX SCHEMA public;
+ROLLBACK;
+SQL
+
+case reindex-partitioned-table-outside-transaction semantic-error InvalidQueryShape catalog=orders <<SQL
+BEGIN;
+REINDEX TABLE partitioned_orders;
+ROLLBACK;
+SQL
+
+case reindex-partitioned-table-concurrently valid catalog=orders <<SQL
+REINDEX TABLE CONCURRENTLY partitioned_orders;
+SQL
+
+case reindex-system-no-concurrency semantic-error InvalidQueryShape <<SQL
+REINDEX (CONCURRENTLY) SYSTEM;
+SQL
+
+case reindex-requires-indexable-relation semantic-error InvalidQueryShape catalog=orders <<SQL
+CREATE VIEW order_view AS SELECT id FROM orders;
+REINDEX TABLE order_view;
+SQL
+
+case reindex-missing-relation semantic-error UnknownTable catalog=orders <<SQL
+REINDEX TABLE missing_table;
+SQL
+
+case reindex-boolean-domain semantic-error InvalidQueryShape <<SQL
+REINDEX (VERBOSE 1.0) INDEX any_index;
+SQL
+
+case reindex-unqualified-schema syntax-error ExpectedToken <<SQL
+REINDEX SCHEMA app.public;
+SQL
+
+case reindex-concurrent-in-do routine-error InvalidQueryShape <<SQL
+DO $$ BEGIN REINDEX TABLE CONCURRENTLY orders; END; $$;
+SQL

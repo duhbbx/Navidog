@@ -165,7 +165,7 @@ Statement Parser::statement(bool nested) {
       if (!ctes.empty() || nested) fail("REFRESH MATERIALIZED VIEW requires a standalone statement");
       s = postgresRefreshMaterializedView();
     } else if (context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None &&
-               (at("REPACK") || at("WAIT"))) {
+               (at("REPACK") || at("REINDEX") || at("WAIT"))) {
       if (!ctes.empty() || nested) fail("PostgreSQL maintenance commands require a standalone statement");
       s = postgresMaintenanceStatement();
     } else if (at("VACUUM")) {

@@ -100,6 +100,17 @@ std::string_view pgRepackOptionName(PgRepackOption option) {
   return {};
 }
 
+std::string_view pgReindexTargetName(PgReindexTarget target) {
+  switch (target) {
+  case PgReindexTarget::Index: return "INDEX";
+  case PgReindexTarget::Table: return "TABLE";
+  case PgReindexTarget::Schema: return "SCHEMA";
+  case PgReindexTarget::Database: return "DATABASE";
+  case PgReindexTarget::System: return "SYSTEM";
+  }
+  return {};
+}
+
 Statement Parser::postgresRefreshMaterializedView() {
   Statement statement;
   statement.kind = StatementKind::RefreshMaterializedView;
@@ -135,6 +146,7 @@ Statement Parser::postgresMaintenanceStatement() {
   fail("PostgreSQL maintenance requires the native PostgreSQL frontend", DiagnosticCode::UnsupportedSyntax);
 }
 Statement PostgreSQLParser::postgresMaintenanceStatement() {
+  if (at("REINDEX")) return reindexStatement();
   const bool repack = at("REPACK");
   const auto feature = repack ? SqlFeature::PostgresRepack : SqlFeature::PostgresWalWait;
   if (featureStatus(context_.dialect, context_.options, feature) != FeatureStatus::Available)
@@ -192,6 +204,76 @@ bool PostgreSQLParser::maintenanceBoolean() {
   }
   maintenanceError(value.range, "invalid PostgreSQL Boolean option");
   return false;
+}
+
+Statement PostgreSQLParser::reindexStatement() {
+  using Target = PgReindexTarget;
+  constexpr Target targets[]{Target::Index, Target::Table, Target::Schema, Target::Database, Target::System};
+  expect("REINDEX");
+  Statement statement;
+  statement.kind = StatementKind::PostgresReindex;
+  auto index = std::make_shared<PgReindexSyntax>();
+  statement.postgresReindex = index;
+  const bool utilityOptions = context_.options.postgresAtLeast(14);
+  if (eat("(")) {
+    do {
+      syntaxNode();
+      if (completionNameAhead()) {
+        auto &site = *nameCompletionProbe_;
+        site.keywords = {"VERBOSE"};
+        if (utilityOptions) site.keywords.insert(site.keywords.end(), {"CONCURRENTLY", "TABLESPACE"});
+      }
+      const auto origin = current().range;
+      const auto option = maintenanceOptionName();
+      if (!utilityOptions && (option != "verbose" || (!at(",") && !at(")"))))
+        fail("these REINDEX options require PostgreSQL 14 or later", DiagnosticCode::UnsupportedVersion);
+      if (option == "verbose") index->verbose = maintenanceBoolean();
+      else if (option == "concurrently") index->concurrently = maintenanceBoolean();
+      else if (option == "tablespace") {
+        if (current().kind == TokenKind::String) {
+          const auto token = take();
+          index->tablespace = NamePart{context_.ast.intern(token.value), true, token.range};
+        } else index->tablespace = namePart();
+      } else {
+        context_.report(DiagnosticCode::ExpectedToken, origin, "unknown PostgreSQL REINDEX option");
+        throw ParseFailure{};
+      }
+    } while (eat(","));
+    expect(")");
+  }
+  if (completionNameAhead()) {
+    auto &words = nameCompletionProbe_->keywords;
+    for (const auto target : targets) words.emplace_back(pgReindexTargetName(target));
+  }
+  const auto target = std::find_if(std::begin(targets), std::end(targets),
+      [&](Target t) { return at(pgReindexTargetName(t)); });
+  if (target == std::end(targets)) fail("expected an index, table, schema, database or system REINDEX scope");
+  index->target = *target;
+  index->targetOrigin = take().range;
+  if (at("CONCURRENTLY") && !context_.options.postgresAtLeast(12))
+    fail("REINDEX CONCURRENTLY requires PostgreSQL 12 or later", DiagnosticCode::UnsupportedVersion);
+  index->concurrentlyKeyword = eat("CONCURRENTLY");
+  if (completionNameAhead()) {
+    auto &site = *nameCompletionProbe_;
+    site.postgresReindexTarget = *target;
+    if (!index->concurrentlyKeyword && *target != Target::System && context_.options.postgresAtLeast(12))
+      site.keywords.push_back("CONCURRENTLY");
+  }
+  const bool database = *target == Target::Database || *target == Target::System;
+  if (database && (at(";") || current().kind == TokenKind::End)) {
+    if (!context_.options.postgresAtLeast(16))
+      fail("omitting the REINDEX database name requires PostgreSQL 16 or later", DiagnosticCode::UnsupportedVersion);
+    return statement;
+  }
+  if (*target == Target::Index || *target == Target::Table) {
+    index->name = qualifiedName();
+    if (index->name.size() > 3) fail("too many PostgreSQL REINDEX target qualifiers");
+  } else {
+    index->name.push_back(namePart());
+    if (at(".")) fail("this PostgreSQL REINDEX scope requires a single unqualified name");
+  }
+  index->nameOrigin = {index->name.front().range.begin, index->name.back().range.end};
+  return statement;
 }
 
 Statement PostgreSQLParser::repackStatement() {
@@ -358,6 +440,47 @@ std::shared_ptr<const ModelPgRepack> lowerPgRepack(Compilation &compilation, con
     }
   }
   // The catalog can suggest known indexes but cannot prove the list is complete.
+  return model;
+}
+std::shared_ptr<const ModelPgReindex> lowerPgReindex(Compilation &compilation, const PgReindexSyntax &syntax,
+    const NameResolutionContext &context, const CatalogSnapshot *catalog) {
+  using Target = PgReindexTarget;
+  auto model = std::make_shared<ModelPgReindex>();
+  const auto name = [&](const NamePart &part) {
+    return canonicalIdentifier(compilation.dialect, compilation.ast.identifier(part.identifier), part.quoted);
+  };
+  model->target = syntax.target;
+  model->targetOrigin = syntax.targetOrigin;
+  model->nameOrigin = syntax.nameOrigin;
+  for (const auto &part : syntax.name) model->name.push_back(name(part));
+  model->verbose = syntax.verbose;
+  model->concurrently = syntax.concurrently;
+  model->concurrentlyKeyword = syntax.concurrentlyKeyword;
+  if (syntax.tablespace) model->tablespace = name(*syntax.tablespace);
+
+  if (model->usesConcurrentRebuild() && model->target == Target::System)
+    compilation.report(DiagnosticCode::InvalidQueryShape, model->targetOrigin,
+                       "PostgreSQL cannot reindex system catalogs concurrently");
+  const bool usesDatabase = model->target == Target::Database || model->target == Target::System || model->name.size() == 3;
+  if (usesDatabase && !model->name.empty() && !context.database.empty() && model->name.front() != context.database)
+    compilation.report(DiagnosticCode::InvalidQueryShape, syntax.name.front().range,
+                       "REINDEX can only target the current PostgreSQL database");
+  if (model->target != Target::Table || !catalog || !catalog->current()) return model;
+  const auto table = catalog->findTable(context, model->name);
+  if (!table) {
+    if (catalog->tableLookupComplete(context, model->name))
+      compilation.report(DiagnosticCode::UnknownTable, model->nameOrigin, "unknown PostgreSQL REINDEX relation");
+    return model;
+  }
+  const auto allowed = table->kind == ObjectKind::Table || table->kind == ObjectKind::MaterializedView;
+  if (!allowed)
+    compilation.report(DiagnosticCode::InvalidQueryShape, model->nameOrigin,
+                       "REINDEX TABLE requires a table or materialized view");
+  model->partitionedTarget = table->postgresPartitionStrategy &&
+      table->postgresPartitionStrategy != PgPartitionStrategy::Unpartitioned;
+  if (model->partitionedTarget && !compilation.options.postgresAtLeast(14))
+    compilation.report(DiagnosticCode::UnsupportedVersion, model->nameOrigin,
+                       "REINDEX on a partitioned table requires PostgreSQL 14 or later");
   return model;
 }
 } // namespace navidog::sql::compiler

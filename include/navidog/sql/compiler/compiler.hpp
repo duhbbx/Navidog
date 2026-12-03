@@ -898,7 +898,7 @@ enum class StatementKind {
   SqlServerDeclareScalar,
   SqlServerAssignScalar,
   PostgresRole,
-  OracleSynonym, MySqlAccount, MySqlReplication, OracleStorage
+  OracleSynonym, MySqlAccount, MySqlReplication, OracleStorage, PostgresReindex
 };
 
 enum class SqlServerSetOption {
@@ -939,6 +939,21 @@ template<class Name, class Qualified> struct BasicPgRepack {
 };
 using PgRepackSyntax = BasicPgRepack<NamePart, QualifiedName>;
 using ModelPgRepack = BasicPgRepack<std::string, std::vector<std::string>>;
+
+enum class PgReindexTarget { Index, Table, Schema, Database, System };
+std::string_view pgReindexTargetName(PgReindexTarget);
+template<class Name, class Qualified> struct BasicPgReindex {
+  PgReindexTarget target = PgReindexTarget::Index;
+  Qualified name;
+  SourceRange targetOrigin, nameOrigin;
+  std::optional<bool> verbose, concurrently;
+  std::optional<Name> tablespace;
+  bool concurrentlyKeyword = false;
+  bool partitionedTarget = false;
+  bool usesConcurrentRebuild() const { return concurrentlyKeyword || concurrently.value_or(false); }
+};
+using PgReindexSyntax = BasicPgReindex<NamePart, QualifiedName>;
+using ModelPgReindex = BasicPgReindex<std::string, std::vector<std::string>>;
 
 enum class SqlServerSecurable {
   Implicit, Object, Schema, Database, Type, User, Role, ApplicationRole, Login, ServerRole, Assembly, Endpoint,
@@ -2689,6 +2704,7 @@ struct Statement {
   std::shared_ptr<const OracleStorageSyntax> oracleStorage = {};
   std::shared_ptr<const PgWalWait> postgresWalWait = {};
   std::shared_ptr<const PgRepackSyntax> postgresRepack = {};
+  std::shared_ptr<const PgReindexSyntax> postgresReindex = {};
   std::shared_ptr<const BasicPgPrivilegeChange<NamePart, QualifiedName>> postgresPrivilege = {};
   std::shared_ptr<const BasicOraclePrivilegeChange<NamePart, QualifiedName>> oraclePrivilege = {};
   std::shared_ptr<const BasicMySqlPrivilegeChange<NamePart, QualifiedName>> mySqlPrivilege = {};
@@ -3242,6 +3258,7 @@ struct ModelStatement {
   std::shared_ptr<const ModelOracleStorage> oracleStorage = {};
   std::shared_ptr<const PgWalWait> postgresWalWait = {};
   std::shared_ptr<const ModelPgRepack> postgresRepack = {};
+  std::shared_ptr<const ModelPgReindex> postgresReindex = {};
   std::shared_ptr<const BasicPgPrivilegeChange<std::string, std::vector<std::string>>> postgresPrivilege = {};
   std::shared_ptr<const BasicOraclePrivilegeChange<std::string, std::vector<std::string>>> oraclePrivilege = {};
   std::shared_ptr<const BasicMySqlPrivilegeChange<std::string, std::vector<std::string>>> mySqlPrivilege = {};

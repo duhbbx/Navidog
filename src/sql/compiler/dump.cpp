@@ -1652,6 +1652,25 @@ void postgresSearchPathJson(std::ostream &out, const PgSearchPath *setting) {
   out << "]}";
 }
 template<class Spec, class WriteNames>
+void postgresReindexJson(std::ostream &out, const std::shared_ptr<const Spec> &index, WriteNames writeNames) {
+  if (!index) return;
+  out << ",\"postgresReindex\":{\"target\":" << json(pgReindexTargetName(index->target)) << ",\"name\":";
+  writeNames(index->name);
+  if (!index->name.empty()) {
+    out << ",\"nameRange\":";
+    range(out, index->nameOrigin);
+  }
+  if (index->tablespace) {
+    out << ",\"tablespace\":";
+    using Names = std::decay_t<decltype(index->name)>;
+    writeNames(Names{*index->tablespace});
+  }
+  if (index->verbose) out << ",\"verbose\":" << (*index->verbose ? "true" : "false");
+  if (index->concurrently) out << ",\"concurrentlyOption\":" << (*index->concurrently ? "true" : "false");
+  out << ",\"concurrently\":" << (index->usesConcurrentRebuild() ? "true" : "false")
+      << ",\"partitionedTarget\":" << (index->partitionedTarget ? "true" : "false") << '}';
+}
+template<class Spec, class WriteNames>
 void postgresRepackJson(std::ostream &out, const std::shared_ptr<const Spec> &repack, WriteNames writeNames) {
   if (!repack) return;
   out << ",\"postgresRepack\":{\"table\":";
@@ -2901,6 +2920,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   oracleSynonymJson(out, s.oracleSynonym, [&](const auto &q) { names(out, c, q); });
   oracleStorageJson(out, s.oracleStorage, [&](const auto &n) { out << json(c.ast.identifier(n.identifier)); });
   postgresNotificationJson(out, s.postgresNotification, [&](const auto &part) { namePartJson(out, c, part); });
+  postgresReindexJson(out, s.postgresReindex, [&](const auto &n) { names(out, c, n); });
   postgresRepackJson(out, s.postgresRepack, [&](const auto &n) { names(out, c, n); });
   postgresWalWaitJson(out, s.postgresWalWait);
   postgresExtensionJson(out, c, s.postgresExtension, [&](const auto &n) { names(out, c, n); });
@@ -3215,6 +3235,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     oracleSynonymJson(out, m.oracleSynonym, [&](const auto &q) { strings(out, q); });
     oracleStorageJson(out, m.oracleStorage, [&](const auto &n) { out << json(n); });
     postgresNotificationJson(out, m.postgresNotification, [&](const auto &part) { out << json(part); });
+    postgresReindexJson(out, m.postgresReindex, [&](const auto &n) { strings(out, n); });
     postgresRepackJson(out, m.postgresRepack, [&](const auto &n) { strings(out, n); });
     postgresWalWaitJson(out, m.postgresWalWait);
     postgresExtensionJson(out, c, m.postgresExtension, [&](const auto &n) { strings(out, n); });

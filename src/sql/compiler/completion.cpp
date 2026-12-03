@@ -1557,7 +1557,7 @@ class Completer {
         if (q.ddl || q.transaction || q.role || q.mysqlHandler || q.mysqlSetTargets || q.mysqlLoadData ||
             q.mysqlFileOutput || q.oracleSession ||
             q.sqlServerSet || q.postgresSearchPath || q.postgresRuntimeSetting || q.postgresNotification ||
-            q.postgresRepack || q.postgresWalWait ||
+            q.postgresRepack || q.postgresReindex || q.postgresWalWait ||
             q.db2Schema || q.db2SetPath || q.db2SetIsolation || q.kind == StatementKind::Call) {
           if (auto error = context->observe(parsed->model, root)) {
             result.diagnostics.push_back(*error);
@@ -6749,6 +6749,26 @@ class Completer {
     return true;
   }
   void grammar() {
+    if (nameSite.postgresReindexTarget && !parameterPrefix) {
+      using Target = PgReindexTarget;
+      switch (*nameSite.postgresReindexTarget) {
+      case Target::Index: objects(CatalogObjectKind::Index); break;
+      case Target::Table:
+        objects(CatalogObjectKind::Table);
+        objects(CatalogObjectKind::MaterializedView);
+        break;
+      case Target::Schema: objects(CatalogObjectKind::Schema); break;
+      case Target::Database:
+      case Target::System:
+        if (!names.database.empty() && qualifier.empty())
+          add(names.database, spelling(names.database, quotedPrefix), "current PostgreSQL database", CompletionKind::Database, 145);
+        break;
+      }
+      if (!quotedPrefix && qualifier.empty()) keywordChoices = std::move(nameSite.keywords);
+      expect = Expect::FixedKeywords;
+      punctuationCompletion = true;
+      return;
+    }
     if (postgresRoleGrammar()) return;
     if (dialect == Dialect::MySQL && options.language.extension == SqlExtension::None && qualifier.empty() && !parameterPrefix) {
       if (nameSite.mySqlReplication && !nameSite.expression) {
@@ -9044,7 +9064,7 @@ class Completer {
       if (dialect == Dialect::H2) words.insert(words.end(), {"MERGE INTO", "EXPLAIN"});
       if (mysql(dialect)) for(auto word:{"DELIMITER","SHOW","DESCRIBE","EXPLAIN"}) words.push_back(word);
       if (dialect == Dialect::PostgreSQL && options.language.extension == SqlExtension::None) {
-        words.insert(words.end(), {"EXPLAIN", "LISTEN", "NOTIFY", "UNLISTEN"});
+        words.insert(words.end(), {"EXPLAIN", "LISTEN", "NOTIFY", "UNLISTEN", "REINDEX"});
         if (!routineHeader &&
             featureStatus(dialect, options.language, SqlFeature::PostgresRepack) == FeatureStatus::Available)
           words.push_back("REPACK");

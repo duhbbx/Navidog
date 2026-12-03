@@ -2579,7 +2579,7 @@ class RoutineParser {
                is("WITH") || is("CALL") || is("MERGE") ||
                (lexed.dialect == Dialect::PostgreSQL &&
                 ((is("WAIT") && is("FOR", 1)) ||
-                 (is("REPACK") && !is(":=", 1) && !is("=", 1) && !is(".", 1)))) ||
+                 ((is("REPACK") || is("REINDEX")) && !is(":=", 1) && !is("=", 1) && !is(".", 1)))) ||
                ((lexed.dialect == Dialect::Oracle || lexed.dialect == Dialect::PostgreSQL) &&
                 is("LOCK") && (is("TABLE", 1) || (lexed.dialect == Dialect::PostgreSQL &&
                      !is(":=", 1) && !is("=", 1) && !is(".", 1)))) ||
@@ -4166,7 +4166,7 @@ void lower(RoutineCompilation &out, const std::string &source,
             expressionProbe.cursorName || expressionProbe.collationName || expressionProbe.collationSuffix ||
             expressionProbe.sqlServerCursorUpdateColumns ||
             expressionProbe.sqlServerTableVariable || expressionProbe.sqlServerOutputIntoColumn ||
-            expressionProbe.sqlServerCursorDestination ||
+            expressionProbe.sqlServerCursorDestination || expressionProbe.postgresReindexTarget ||
             !expressionProbe.keywords.empty() || !expressionProbe.sqlServerExecKeywords.empty()) {
           expressionProbe.offset = probe->offset;
           *probe = std::move(expressionProbe);
@@ -4180,6 +4180,9 @@ void lower(RoutineCompilation &out, const std::string &source,
           if (statement.postgresWalWait)
             report({DiagnosticCode::InvalidQueryShape, node.expression,
                     "WAIT FOR LSN must run as a top-level PostgreSQL command"});
+          if (statement.postgresReindex && statement.transactionEffect == TransactionEffect::ForbiddenInTransaction)
+            report({DiagnosticCode::InvalidQueryShape, node.expression,
+                    "this REINDEX form cannot run inside a PostgreSQL routine"});
           if (statement.postgresRepack && statement.transactionEffect == TransactionEffect::ForbiddenInTransaction)
             report({DiagnosticCode::InvalidQueryShape, node.expression,
                     "this REPACK form cannot run inside a PostgreSQL routine"});
