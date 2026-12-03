@@ -41,7 +41,7 @@ QString principalSql(DatabaseKind kind, const ServerPrincipal &principal) {
 }
 
 QString roleStatement(const ConnectionProfile &p, const ServerAccountChange &change, const QString &recipient) {
-    const auto engine=accountEngine(p.driver);
+    const auto engine=accountEngine(p.driver,change.realm);
     const bool grant=change.action==A::Grant;
     if (change.action==A::Deny)
         fail("角色成员不支持 DENY，请使用添加或移除成员。");
@@ -49,8 +49,9 @@ QString roleStatement(const ConnectionProfile &p, const ServerAccountChange &cha
         (change.extra.isEmpty() || change.extra==change.principal.host))
         fail("角色不能加入自身。");
     const auto role=principalSql(p.driver,{change.object,change.extra,P::Role,{},false});
-    if (engine==E::SqlServer)
-        return "ALTER ROLE "+role+(grant ? " ADD MEMBER " : " DROP MEMBER ")+recipient;
+    if (engine==E::SqlServer || engine==E::SqlServerInstance)
+        return QString(engine==E::SqlServerInstance ? "ALTER SERVER ROLE " : "ALTER ROLE ")+role+
+               (grant ? " ADD MEMBER " : " DROP MEMBER ")+recipient;
     const auto roleKeyword=engine==E::Db2 ? "ROLE " : "";
     const auto recipientKind=engine==E::StarRocks ? (change.principal.kind==P::Role ? "ROLE " : "USER ") : "";
     return QString(grant ? "GRANT " : "REVOKE ")+roleKeyword+role+(grant ? " TO " : " FROM ")+recipientKind+recipient+
@@ -58,7 +59,7 @@ QString roleStatement(const ConnectionProfile &p, const ServerAccountChange &cha
 }
 
 QString privilegeScope(const ConnectionProfile &p, const ServerAccountChange &change, bool mysqlLiteral) {
-    const auto engine=accountEngine(p.driver);
+    const auto engine=accountEngine(p.driver,change.realm);
     const auto scope=change.scope;
     if (scope==S::Server)
         return engine==E::MySql || engine==E::ClickHouse ? " ON *.*" : "";
@@ -94,12 +95,13 @@ QString privilegeScope(const ConnectionProfile &p, const ServerAccountChange &ch
 }
 
 QString sqlChange(const ConnectionProfile &p, const ServerAccountChange &change, bool preview, bool mysqlLiteral) {
-    const auto engine=accountEngine(p.driver);
+    const auto engine=accountEngine(p.driver,change.realm);
     const auto role=change.principal.kind==P::Role;
     const auto action=change.action;
     checkName(change.principal.name,128,engine==E::MySql && action!=A::Create && !role);
     const auto name=principalSql(p.driver,change.principal);
-    const auto kind=role ? "ROLE " : "USER ";
+    const auto kind=engine==E::SqlServerInstance ? (role ? "SERVER ROLE " : "LOGIN ") :
+                    (role ? "ROLE " : "USER ");
     if (permissionAction(action)) {
         if (change.scope==S::Membership)
             return roleStatement(p,change,engine==E::Db2 ? QString(kind)+name : name);
@@ -122,7 +124,8 @@ QString sqlChange(const ConnectionProfile &p, const ServerAccountChange &change,
             return "RENAME USER "+name+" TO "+principalSql(p.driver,renamed);
         }
         const auto rename=identifier(change.extra,p.driver);
-        if (engine==E::SqlServer) return QString("ALTER ")+kind+name+" WITH NAME = "+rename;
+        if (engine==E::SqlServer || engine==E::SqlServerInstance)
+            return QString("ALTER ")+kind+name+" WITH NAME = "+rename;
         const auto type=engine==E::Postgres || engine==E::Cockroach ? "ROLE " : kind;
         return QString("ALTER ")+type+name+" RENAME TO "+rename;
     }
@@ -130,10 +133,12 @@ QString sqlChange(const ConnectionProfile &p, const ServerAccountChange &change,
         const bool enable=action==A::Enable;
         if (engine==E::Postgres || engine==E::Cockroach)
             return "ALTER ROLE "+name+(enable ? " LOGIN" : " NOLOGIN");
+        if (engine==E::SqlServerInstance)
+            return "ALTER LOGIN "+name+(enable ? " ENABLE" : " DISABLE");
         return "ALTER USER "+name+(enable ? " ACCOUNT UNLOCK" : " ACCOUNT LOCK");
     }
     if (action==A::Create && role)
-        return "CREATE ROLE "+name+(engine==E::Postgres || engine==E::Cockroach ? " NOLOGIN" : "");
+        return QString("CREATE ")+kind+name+(engine==E::Postgres || engine==E::Cockroach ? " NOLOGIN" : "");
     if (action==A::Create && engine==E::SqlServer && change.password.isEmpty()) {
         if (change.extra.isEmpty()) return "CREATE USER "+name+" WITHOUT LOGIN";
         return "CREATE USER "+name+" FOR LOGIN "+identifier(change.extra,p.driver);
@@ -141,8 +146,8 @@ QString sqlChange(const ConnectionProfile &p, const ServerAccountChange &change,
     const auto password=passwordSql(p.driver,change.password,preview);
     if (engine==E::Postgres || engine==E::Cockroach)
         return (action==A::Create ? "CREATE ROLE "+name+" LOGIN" : "ALTER ROLE "+name)+" PASSWORD "+password;
-    if (engine==E::SqlServer)
-        return (action==A::Create ? "CREATE USER "+name : "ALTER USER "+name)+" WITH PASSWORD = "+password;
+    if (engine==E::SqlServer || engine==E::SqlServerInstance)
+        return QString(action==A::Create ? "CREATE " : "ALTER ")+kind+name+" WITH PASSWORD = "+password;
     if (engine==E::H2)
         return (action==A::Create ? "CREATE USER "+name+" PASSWORD " : "ALTER USER "+name+" SET PASSWORD ")+password;
     if (engine==E::ClickHouse)
@@ -151,7 +156,9 @@ QString sqlChange(const ConnectionProfile &p, const ServerAccountChange &change,
 }
 
 void validate(const ConnectionProfile &p, const ServerAccountChange &change) {
-    const auto engine=accountEngine(p.driver);
+    if (change.realm==AccountRealm::Instance && p.driver!=DatabaseKind::SQLServer)
+        fail("此数据库没有独立的实例级账号工作台。");
+    const auto engine=accountEngine(p.driver,change.realm);
     if (!accountActionAvailable(engine,change.action,change.principal))
         fail("此账号或数据库类型不可执行该操作。");
     if (!permissionAction(change.action))
@@ -167,7 +174,7 @@ void validate(const ConnectionProfile &p, const ServerAccountChange &change) {
 
 QString build(const ConnectionProfile &p, const ServerAccountChange &change, bool preview, bool mysqlLiteral = false) {
     validate(p,change);
-    const auto engine=accountEngine(p.driver);
+    const auto engine=accountEngine(p.driver,change.realm);
     return engine==E::Redis || engine==E::Mongo ? commandChange(p,change,preview) :
                                                  sqlChange(p,change,preview,mysqlLiteral);
 }
@@ -188,7 +195,7 @@ void applyServerAccountChange(Database &db, const ConnectionProfile &p, const Se
     if (p.readOnly || p.http.enabled)
         fail("账号变更需要可写的直连或 SSH 连接。");
     validate(p,change);
-    const auto engine=accountEngine(p.driver);
+    const auto engine=accountEngine(p.driver,change.realm);
     const bool secret=credentialChange(engine,change);
     bool mysqlLiteral=false;
     if (engine==E::MySql) {

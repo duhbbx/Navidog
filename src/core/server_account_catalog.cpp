@@ -228,6 +228,29 @@ void detailsSqlServer(Database &db, const QString &key, P kind, const Cancellati
     });
 }
 
+void detailsSqlServerInstance(Database &db, const QString &key, P kind, const Cancellation &cancel,
+                              ServerAccountDetails &details) {
+    const auto id="(SELECT principal_id FROM sys.server_principals WHERE name=N"+key+")";
+    readSection(details.notice,cancel,"所属角色",[&] {
+        appendRows(details,read(db,"SELECT TOP 5001 r.name FROM sys.server_role_members m "
+            "JOIN sys.server_principals r ON r.principal_id=m.role_principal_id "
+            "WHERE m.member_principal_id="+id+" ORDER BY r.name",cancel),"角色");
+    });
+    if (kind==P::Role)
+        readSection(details.notice,cancel,"角色成员列表",[&] {
+            appendRows(details,read(db,"SELECT TOP 5001 member.name FROM sys.server_role_members m "
+                "JOIN sys.server_principals member ON member.principal_id=m.member_principal_id "
+                "WHERE m.role_principal_id="+id+" ORDER BY member.name",cancel),"成员");
+        });
+    readSection(details.notice,cancel,"实例权限",[&] {
+        appendRows(details,read(db,"SELECT TOP 5001 p.state_desc,p.permission_name,p.class_desc,"
+            "CASE WHEN p.class=101 THEN sp.name ELSE CONVERT(varchar(32),p.major_id) END,grantor.name "
+            "FROM sys.server_permissions p LEFT JOIN sys.server_principals sp ON p.class=101 AND sp.principal_id=p.major_id "
+            "LEFT JOIN sys.server_principals grantor ON grantor.principal_id=p.grantor_principal_id "
+            "WHERE p.grantee_principal_id="+id+" ORDER BY p.class,p.major_id,p.permission_name",cancel));
+    });
+}
+
 void detailsOracle(Database &db, const QString &name, P kind, const Cancellation &cancel, ServerAccountDetails &details) {
     if (kind==P::Role)
         readSection(details.notice,cancel,"角色成员列表",[&] {
@@ -316,8 +339,8 @@ QString accounts::activeDatabase(Database &db, const ConnectionProfile &p, const
     }
 }
 
-ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p, const Cancellation &cancel) {
-    const auto engine = accountEngine(p.driver);
+ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p, const Cancellation &cancel, AccountRealm realm) {
+    const auto engine = accountEngine(p.driver,realm);
     if (engine == E::Mongo || engine == E::Redis)
         return readCommandAccounts(db, p, cancel);
     ServerAccountCatalog out;
@@ -333,6 +356,17 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
             const auto type = row.value(1).toString();
             out.principals << ServerPrincipal{row.value(0).toString(), {}, type=="R" ? P::Role : P::User,
                 row.value(2).toString(), row.value(3).toBool() || QStringList{"A","C","K"}.contains(type)};
+        }
+        break;
+    case E::SqlServerInstance:
+        for (const auto &row : read(db,"SELECT TOP 5001 name,type,type_desc,is_disabled,"
+            "CASE WHEN is_fixed_role=1 OR principal_id=1 OR name='public' OR sid=SUSER_SID() THEN 1 ELSE 0 END "
+            "FROM sys.server_principals WHERE type IN ('R','S','U','G','E','X','C','K') ORDER BY name",cancel).rows) {
+            const auto type=row.value(1).toString();
+            auto status=row.value(2).toString();
+            if (type!="R" && row.value(3).toBool()) status+=" · 已禁用";
+            out.principals << ServerPrincipal{row.value(0).toString(),{},type=="R" ? P::Role : P::User,
+                status,row.value(4).toBool() || type=="C" || type=="K"};
         }
         break;
     case E::ClickHouse:
@@ -366,8 +400,8 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
 }
 
 ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProfile &p,
-                                              const ServerPrincipal &principal, const Cancellation &cancel) {
-    const auto engine=accountEngine(p.driver);
+                                              const ServerPrincipal &principal, const Cancellation &cancel, AccountRealm realm) {
+    const auto engine=accountEngine(p.driver,realm);
     if (engine==E::Mongo || engine==E::Redis)
         return readCommandDetails(db,p,principal,cancel);
     checkName(principal.name,128,engine==E::MySql);
@@ -376,6 +410,7 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
     switch (engine) {
     case E::Postgres: case E::Cockroach: detailsPg(db,p,principal,cancel,details); break;
     case E::SqlServer: detailsSqlServer(db,key,principal.kind,cancel,details); break;
+    case E::SqlServerInstance: detailsSqlServerInstance(db,key,principal.kind,cancel,details); break;
     case E::Oracle: detailsOracle(db,key,principal.kind,cancel,details); break;
     case E::Db2: detailsDb2(db,key,principal.kind,cancel,details); break;
     case E::H2:

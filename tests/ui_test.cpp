@@ -144,6 +144,48 @@ private slots:
         file.refresh();
         QCOMPARE(connections,1);
         QVERIFY(!file.findChild<QToolButton *>("serverAccountsRefresh"));
+        profile.driver=navidog::DatabaseKind::SQLServer;
+        ServerAccountsPane sqlServer(profile,"owned",[&]() -> std::optional<navidog::ConnectionProfile> {
+            ++connections;
+            return {};
+        });
+        sqlServer.restoreState({{"realm",1}});
+        QCOMPARE(sqlServer.sessionState()["realm"].toInt(),1);
+        QCOMPARE(connections,1);
+    }
+    void serverAccountsDisplaysRoleMembership() {
+        const auto port=qEnvironmentVariableIntValue("NAVIDOG_OWNED_ACCOUNTS_UI_PORT");
+        if (!port) QSKIP("Set an isolated PostgreSQL UI fixture port");
+        navidog::ConnectionProfile profile;
+        profile.id="owned-account-ui";
+        profile.name="测试工作区";
+        profile.driver=navidog::DatabaseKind::PostgreSQL;
+        profile.host="127.0.0.1";
+        profile.port=port;
+        profile.user="postgres";
+        profile.database="postgres";
+        profile.tls=false;
+        profile.credentialSource=navidog::CredentialSource::Passwordless;
+        ServerAccountsPane pane(profile,"postgres",[profile] { return std::optional(profile); });
+        pane.resize(1100,680);
+        pane.show();
+        pane.restoreState({{"filter","navidog_demo"}});
+        pane.refresh();
+        auto *tree=pane.findChild<QTreeView *>("serverAccountsList");
+        auto *details=pane.findChild<QPlainTextEdit *>("serverAccountPermissions");
+        QVERIFY(tree && details);
+        QTRY_COMPARE(tree->model()->rowCount(),2);
+        QTRY_VERIFY(tree->isEnabled());
+        for (int i=0;i<tree->model()->rowCount();++i) {
+            const auto row=tree->model()->index(i,0);
+            if (row.data().toString()=="navidog_demo_reader") {
+                tree->setCurrentIndex(row);
+                break;
+            }
+        }
+        QTRY_VERIFY(details->toPlainText().contains("navidog_demo_reports"));
+        const auto screenshot=qEnvironmentVariable("NAVIDOG_OWNED_ACCOUNTS_UI_SCREENSHOT");
+        if (!screenshot.isEmpty()) QVERIFY(pane.grab().save(screenshot));
     }
     void mysqlAccountWorkspaceDoesNotAutoConnectAndShowsGrants() {
         using namespace navidog;

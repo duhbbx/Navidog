@@ -40,6 +40,14 @@ private slots:
         change.object="some role";
         p.driver=K::SQLServer;
         QCOMPARE(previewServerAccountChange(p,change),QString("ALTER ROLE [some role] ADD MEMBER [sample\" principal]"));
+        change.realm=AccountRealm::Instance;
+        QCOMPARE(previewServerAccountChange(p,change),QString("ALTER SERVER ROLE [some role] ADD MEMBER [sample\" principal]"));
+        change.action=A::Create;
+        const auto login=previewServerAccountChange(p,change);
+        QVERIFY(login.startsWith("CREATE LOGIN [sample\" principal] WITH PASSWORD = N'"));
+        QVERIFY(!login.contains(change.password));
+        change.action=A::Grant;
+        change.realm=AccountRealm::Database;
         p.driver=K::PostgreSQL;
         change.option=true;
         QCOMPARE(previewServerAccountChange(p,change),QString("GRANT \"some role\" TO \"sample\"\" principal\" WITH ADMIN OPTION"));

@@ -40,6 +40,7 @@ private:
     using Done = std::function<void(const Result &)>;
 
     void dispatch(Read, Done);
+    void setRealm(navidog::AccountRealm, bool refresh);
     void installCatalog(const Catalog &, const QString &preferred = {});
     void rebuild(const QString &preferred = {});
     void selectPrincipal(bool read = true);
@@ -54,19 +55,20 @@ private:
 
     Profile previewProfile_;
     ProfileProvider authenticate_;
-    const navidog::AccountEngine engine_;
+    navidog::AccountEngine engine_;
+    navidog::AccountRealm realm_ = navidog::AccountRealm::Database;
     Catalog catalog_;
     navidog::Cancellation cancel_;
     bool busy_ = false, loaded_ = false, writable_ = false;
     bool updating_ = false;
     QString displayedKey_, objectDirectory_;
     QLineEdit *filter_{};
-    QComboBox *type_{}, *scope_{}, *role_{}, *privilege_{}, *schema_{}, *object_{};
+    QComboBox *type_{}, *realmChoice_{}, *scope_{}, *role_{}, *privilege_{}, *schema_{}, *object_{};
     QLineEdit *qualifier_{};
     QTreeView *view_{};
     QStandardItemModel *model_{};
     QPlainTextEdit *permissions_{};
-    QLabel *status_{}, *summary_{}, *detailStatus_{}, *connectionLabel_{};
+    QLabel *status_{}, *summary_{}, *detailStatus_{}, *connectionLabel_{}, *description_{};
     QCheckBox *option_{};
     QWidget *editor_{};
     QToolButton *refresh_{}, *newUser_{}, *newRole_{}, *external_{};

@@ -5,9 +5,10 @@
 namespace navidog {
 
 enum class AccountEngine {
-    None, File, Postgres, Cockroach, SqlServer, Oracle, MySql, Doris, StarRocks,
+    None, File, Postgres, Cockroach, SqlServer, SqlServerInstance, Oracle, MySql, Doris, StarRocks,
     ClickHouse, H2, Db2, Mongo, Redis
 };
+enum class AccountRealm { Database, Instance };
 enum class PrincipalKind { User, Role };
 enum class AccountAction {
     Create, Drop, Rename, Password, Enable, Disable, Grant, Revoke, Deny
@@ -39,9 +40,10 @@ struct ServerAccountChange {
     AccountScope scope = AccountScope::Membership;
     QString privilege, schema, object, extra, password;
     bool option = false;
+    AccountRealm realm = AccountRealm::Database;
 };
 
-AccountEngine accountEngine(DatabaseKind);
+AccountEngine accountEngine(DatabaseKind, AccountRealm = AccountRealm::Database);
 QString accountEngineDescription(AccountEngine);
 QString accountScopeLabel(AccountEngine, AccountScope);
 QString principalLabel(const ServerPrincipal &);
@@ -53,8 +55,8 @@ bool accountScopeUsesSchema(AccountEngine, AccountScope);
 bool accountScopeUsesObject(AccountScope);
 QStringList serverAccountSchemas(Database &, const ConnectionProfile &, const Cancellation &);
 QStringList serverAccountObjects(Database &, const ConnectionProfile &, AccountScope, const QString &, const Cancellation &);
-ServerAccountCatalog readServerAccounts(Database &, const ConnectionProfile &, const Cancellation &);
-ServerAccountDetails readServerAccountDetails(Database &, const ConnectionProfile &, const ServerPrincipal &, const Cancellation &);
+ServerAccountCatalog readServerAccounts(Database &, const ConnectionProfile &, const Cancellation &, AccountRealm = AccountRealm::Database);
+ServerAccountDetails readServerAccountDetails(Database &, const ConnectionProfile &, const ServerPrincipal &, const Cancellation &, AccountRealm = AccountRealm::Database);
 QString previewServerAccountChange(const ConnectionProfile &, const ServerAccountChange &);
 void applyServerAccountChange(Database &, const ConnectionProfile &, const ServerAccountChange &, const Cancellation &);
 

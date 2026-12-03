@@ -99,14 +99,23 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
     heading->addWidget(connectionLabel_);
     heading->addStretch();
     layout->addLayout(heading);
-    auto *description=label(accountEngineDescription(engine_),"muted");
-    description->setWordWrap(true);
-    layout->addWidget(description);
+    description_=label(accountEngineDescription(engine_),"muted");
+    description_->setWordWrap(true);
+    layout->addWidget(description_);
     if (engine_==E::File || engine_==E::None) {
         layout->addStretch();
         return;
     }
 
+    if (engine_==E::SqlServer) {
+        realmChoice_=field("serverAccountsRealm");
+        realmChoice_->setMinimumContentsLength(8);
+        realmChoice_->addItems({"数据库级","实例级"});
+        heading->addWidget(realmChoice_);
+        connect(realmChoice_,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int index){
+            setRealm(index==1 ? AccountRealm::Instance : AccountRealm::Database,true);
+        });
+    }
     refresh_=new Button("刷新","serverAccountsRefresh");
     newUser_=new Button("新建用户…","serverAccountNewUser");
     newRole_=new Button("新建角色…","serverAccountNewRole");
@@ -282,12 +291,39 @@ ServerAccountsPane::~ServerAccountsPane() {
 
 QJsonObject ServerAccountsPane::sessionState() const {
     return {{"kind","serverAccounts"},{"profileId",profileId},{"database",database},
-            {"filter",filter_ ? filter_->text() : QString()},{"type",type_ ? type_->currentIndex() : 0}};
+            {"filter",filter_ ? filter_->text() : QString()},{"type",type_ ? type_->currentIndex() : 0},{"realm",int(realm_)}};
 }
 void ServerAccountsPane::restoreState(const QJsonObject &state) {
     if (!filter_) return;
+    if (realmChoice_ && state["realm"].toInt()==int(AccountRealm::Instance)) {
+        QSignalBlocker block(realmChoice_);
+        realmChoice_->setCurrentIndex(1);
+        setRealm(AccountRealm::Instance,false);
+    }
     filter_->setText(state["filter"].toString());
     type_->setCurrentIndex(qBound(0,state["type"].toInt(),2));
+}
+
+void ServerAccountsPane::setRealm(AccountRealm realm, bool load) {
+    if (realm==realm_ || busy_) return;
+    realm_=realm;
+    engine_=accountEngine(previewProfile_.driver,realm_);
+    const bool instance=realm==AccountRealm::Instance;
+    previewProfile_.database=instance ? "master" : database;
+    catalog_={};
+    loaded_=false;
+    displayedKey_.clear();
+    objectDirectory_.clear();
+    schema_->clear();
+    object_->clear();
+    role_->clear();
+    newUser_->setText(instance ? "新建登录…" : "新建用户…");
+    type_->setItemText(1,instance ? "登录" : "用户");
+    description_->setText(accountEngineDescription(engine_));
+    connectionLabel_->setText(previewProfile_.name+"  /  SQL Server");
+    status_->setText("点击刷新，读取服务器账号目录。");
+    rebuild();
+    if (load) refresh();
 }
 
 void ServerAccountsPane::dispatch(Read read, Done done) {
@@ -302,6 +338,7 @@ void ServerAccountsPane::dispatch(Read read, Done done) {
         status_->setText("连接类型已变更，请重新打开用户与权限工作台。");
         return;
     }
+    if (realm_==AccountRealm::Instance) target.database="master";
     target.advanced.initialSql.clear();
     target.advanced.connectTimeout=qBound(1,target.advanced.connectTimeout,12);
     target.advanced.readTimeout=qBound(1,target.advanced.readTimeout ? target.advanced.readTimeout : 15,25);
@@ -333,9 +370,9 @@ void ServerAccountsPane::dispatch(Read read, Done done) {
 void ServerAccountsPane::refresh() {
     if (!refresh_) return;
     const auto preferred=selected() ? principalKey(*selected()) : QString();
-    dispatch([](auto &db,const auto &p,const auto &cancel) {
+    dispatch([realm=realm_](auto &db,const auto &p,const auto &cancel) {
         Result out;
-        out.catalog=readServerAccounts(db,p,cancel);
+        out.catalog=readServerAccounts(db,p,cancel,realm);
         return out;
     },[this,preferred](const Result &out){ installCatalog(*out.catalog,preferred); });
 }
@@ -374,7 +411,8 @@ void ServerAccountsPane::rebuild(const QString &preferred) {
         if (type_->currentIndex()!=0 && (type_->currentIndex()==2)!=(p.kind==P::Role)) continue;
         auto *item=new QStandardItem(name);
         item->setData(i,Qt::UserRole);
-        model_->appendRow({item,new QStandardItem(p.kind==P::Role ? "角色" : "用户")});
+        model_->appendRow({item,new QStandardItem(p.kind==P::Role ? "角色" :
+            realm_==AccountRealm::Instance ? "登录" : "用户")});
         if (principalKey(p)==current) select=model_->rowCount()-1;
     }
     if (model_->rowCount()) view_->setCurrentIndex(model_->index(qMax(0,select),0));
@@ -412,9 +450,9 @@ void ServerAccountsPane::selectPrincipal(bool read) {
     updateScope();
     updateActions();
     if (!p || !read) return;
-    dispatch([principal=*p](auto &db,const auto &profile,const auto &cancel) {
+    dispatch([principal=*p,realm=realm_](auto &db,const auto &profile,const auto &cancel) {
         Result out;
-        out.details=readServerAccountDetails(db,profile,principal,cancel);
+        out.details=readServerAccountDetails(db,profile,principal,cancel,realm);
         return out;
     },[this,key](const Result &out) {
         displayedKey_=key;
@@ -430,6 +468,7 @@ void ServerAccountsPane::updateActions() {
     const auto *p=selected();
     const bool canWrite=writable_ && loaded_ && !busy_;
     refresh_->setEnabled(!busy_);
+    if (realmChoice_) realmChoice_->setEnabled(!busy_);
     view_->setEnabled(!busy_);
     filter_->setEnabled(!busy_);
     type_->setEnabled(!busy_);
@@ -475,7 +514,7 @@ void ServerAccountsPane::updateScope() {
     option_->setText(grantLabel(engine_,choice));
     option_->setVisible(delegation);
     if (!delegation) option_->setChecked(false);
-    deny_->setVisible(engine_==E::SqlServer && !membership);
+    deny_->setVisible((engine_==E::SqlServer || engine_==E::SqlServerInstance) && !membership);
     revoke_->setText(redis && choice!=S::RedisCommand ? "重置全部模式…" : "撤权…");
 }
 
@@ -523,12 +562,14 @@ void ServerAccountsPane::loadObjects() {
 void ServerAccountsPane::principalAction(A action, P kind) {
     Change change;
     change.action=action;
+    change.realm=realm_;
     if (action==A::Create) change.principal.kind=kind;
     else if (selected()) change.principal=*selected();
     else return;
     if (action==A::Create || action==A::Rename || action==A::Password) {
         Dialog dialog(this);
-        dialog.setWindowTitle(title(action,change.principal.kind));
+        dialog.setWindowTitle(engine_==E::SqlServerInstance && action==A::Create && kind==P::User ?
+                              QString("新建登录") : title(action,change.principal.kind));
         auto *form=new QFormLayout(&dialog);
         auto *name=new TextInput;
         auto *extra=new TextInput;
@@ -591,6 +632,7 @@ void ServerAccountsPane::permissionAction(A action) {
     if (!selected()) return;
     Change change;
     change.action=action;
+    change.realm=realm_;
     change.principal=*selected();
     change.scope=S(scope_->currentData().toInt());
     change.privilege=privilege_->currentText();
@@ -640,7 +682,7 @@ void ServerAccountsPane::confirm(Change change) {
         Result out;
         out.changed=true;
         try {
-            out.catalog=readServerAccounts(db,scoped,cancel);
+            out.catalog=readServerAccounts(db,scoped,cancel,change.realm);
         } catch (const std::exception &error) {
             out.notice="变更已执行，无法重新读取账号目录。 "+QString::fromUtf8(error.what()).left(300);
         }

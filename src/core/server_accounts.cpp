@@ -10,14 +10,14 @@ using A = AccountAction;
 using S = AccountScope;
 using P = PrincipalKind;
 
-AccountEngine accountEngine(DatabaseKind kind) {
+AccountEngine accountEngine(DatabaseKind kind, AccountRealm realm) {
     using K = DatabaseKind;
     switch (kind) {
     case K::PostgreSQL: case K::PolarDbPostgres: case K::YugabyteDb:
     case K::Kingbase: case K::UxDb: case K::OpenGauss: case K::GaussDb:
         return E::Postgres;
     case K::CockroachDb: return E::Cockroach;
-    case K::SQLServer: return E::SqlServer;
+    case K::SQLServer: return realm==AccountRealm::Instance ? E::SqlServerInstance : E::SqlServer;
     case K::Oracle: case K::OceanBaseOracle: case K::Dameng: return E::Oracle;
     case K::MySQL: case K::MariaDB: case K::OceanBase: case K::TiDB:
     case K::PolarDbMySql: return E::MySql;
@@ -41,6 +41,8 @@ QString accountEngineDescription(E engine) {
         return "登录用户和组角色在实例级定义。对象权限显示当前数据库中的直接授权。";
     case E::SqlServer:
         return "管理当前数据库的用户和角色。关联现有登录时，请填写实例登录名。";
+    case E::SqlServerInstance:
+        return "管理 SQL Server 实例的登录、服务器角色和实例级权限。";
     case E::Oracle:
         return "管理当前服务或容器中的用户和角色。新用户连接数据库需要 CREATE SESSION。";
     case E::Db2:
@@ -66,7 +68,7 @@ QString principalLabel(const ServerPrincipal &principal) {
 QString accountScopeLabel(E engine, S scope) {
     switch (scope) {
     case S::Membership: return "所属角色";
-    case S::Server: return engine == E::Oracle ? "系统权限" : "全局";
+    case S::Server: return engine == E::Oracle ? "系统权限" : engine == E::SqlServerInstance ? "实例权限" : "全局";
     case S::Database: return "数据库";
     case S::Schema: return engine == E::Doris || engine == E::StarRocks ? "数据库" : "架构";
     case S::Relation: return engine == E::Mongo ? "集合" : "表 / 视图";
@@ -83,7 +85,7 @@ bool accountActionAvailable(E engine, A action, const ServerPrincipal &principal
     if (engine == E::None || engine == E::File)
         return false;
     if (action == A::Grant || action == A::Revoke || action == A::Deny)
-        return !principal.fixed && (action != A::Deny || engine == E::SqlServer);
+        return !principal.fixed && (action != A::Deny || engine == E::SqlServer || engine == E::SqlServerInstance);
     if (principal.fixed)
         return false;
     const bool user = principal.kind == P::User;
@@ -91,14 +93,15 @@ bool accountActionAvailable(E engine, A action, const ServerPrincipal &principal
     case A::Create: return !(user && engine == E::Db2) && !(!user && engine == E::Redis);
     case A::Drop: return !(user && engine == E::Db2);
     case A::Rename:
-        return engine == E::Postgres || engine == E::SqlServer ||
+        return engine == E::Postgres || engine == E::SqlServer || engine == E::SqlServerInstance ||
                engine == E::ClickHouse || (user && (engine == E::H2 || engine == E::MySql));
     case A::Password:
         return user && engine != E::Db2 &&
-               (engine != E::SqlServer || principal.status == "DATABASE");
+               (engine != E::SqlServer || principal.status == "DATABASE") &&
+               (engine != E::SqlServerInstance || principal.status.startsWith("SQL_LOGIN"));
     case A::Enable: case A::Disable:
         return (engine == E::Postgres || engine == E::Cockroach) ||
-               (user && (engine == E::Oracle || engine == E::Redis));
+               (user && (engine == E::Oracle || engine == E::Redis || engine == E::SqlServerInstance));
     default: return false;
     }
 }
@@ -108,6 +111,7 @@ QVector<S> accountScopes(E engine, P kind) {
     case E::Postgres: return {S::Membership, S::Database, S::Schema, S::Relation, S::Sequence};
     case E::Cockroach: return {S::Membership, S::Database, S::Schema, S::Relation, S::Sequence};
     case E::SqlServer: return {S::Membership, S::Database, S::Schema, S::Relation, S::Routine};
+    case E::SqlServerInstance: return {S::Membership,S::Server};
     case E::Oracle: return {S::Membership, S::Server, S::Relation, S::Sequence, S::Routine};
     case E::MySql: return {S::Membership, S::Server, S::Schema, S::Relation};
     case E::Doris:
@@ -132,6 +136,9 @@ QStringList accountPrivileges(E engine, S scope) {
                 "listIndexes", "listCollections"};
     if (engine == E::Redis)
         return {};
+    if (engine == E::SqlServerInstance && scope == S::Server)
+        return {"CONNECT SQL","VIEW ANY DATABASE","VIEW SERVER STATE","VIEW ANY DEFINITION",
+                "ALTER ANY LOGIN","ALTER ANY SERVER ROLE","CREATE ANY DATABASE","CONTROL SERVER"};
     if (engine == E::Oracle && scope == S::Server)
         return {"CREATE SESSION", "CREATE TABLE", "CREATE VIEW", "CREATE SEQUENCE",
                 "CREATE PROCEDURE", "CREATE TRIGGER", "CREATE SYNONYM"};
@@ -180,7 +187,7 @@ bool accountDelegationAvailable(E engine, S scope) {
     if (engine == E::Mongo || engine == E::Redis || engine == E::H2 ||
         engine == E::Doris || engine == E::Db2)
         return false;
-    return scope != S::Membership || (engine != E::SqlServer && engine != E::StarRocks);
+    return scope != S::Membership || (engine != E::SqlServer && engine != E::SqlServerInstance && engine != E::StarRocks);
 }
 
 bool accountScopeUsesSchema(E engine, S scope) {
