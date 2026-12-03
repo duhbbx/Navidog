@@ -416,7 +416,7 @@ enum class ConversionChangeKind {
   UpdateTarget, DdlCommit, RoutineBody, AggregateFilter, GroupingQuantifier,
   WindowNullTreatment, WindowValuePosition, WindowDeclaration, CopyOption,
   NullSafeComparison, GroupingAlias, GroupingPosition, GroupingAll, SequenceCache, DeleteTarget,
-  InspectionSyntax, ReplicationTerminology
+  InspectionSyntax, ReplicationTerminology, IntegerSeries
 };
 struct ConversionChange {
   ConversionChangeKind kind;

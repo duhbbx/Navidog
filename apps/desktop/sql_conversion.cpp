@@ -49,6 +49,7 @@ QString changeReason(sc::ConversionChangeKind kind) {
   case Kind::SequenceCache: return "在目标数据库采用每次分配一个序列值的设置";
   case Kind::InspectionSyntax: return "按目标 MySQL 版本调整二进制日志查看语句";
   case Kind::ReplicationTerminology: return "按目标 MySQL 版本调整复制命令或选项的写法";
+  case Kind::IntegerSeries: return "显式设置整数序列的步长和类型，保留结果列名";
   case Kind::WindowNullTreatment: return "保留源窗口函数读取 NULL 的行为";
   case Kind::WindowValuePosition: return "保留从窗口末端或开头选择值的行为";
   case Kind::WindowDeclaration: return "将命名窗口展开成等价的窗口定义";

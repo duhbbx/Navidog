@@ -10,8 +10,10 @@
 #include "sqlserver_syntax.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
+#include <limits>
 #include <set>
 #include <sstream>
+#include <type_traits>
 
 namespace navidog::sql::compiler {
 namespace {
@@ -801,6 +803,88 @@ static bool portableIntegerValues(const ModelStatement &query) {
   }
   return std::all_of(typed.begin(), typed.end(), [](bool known) { return known; });
 }
+static bool seriesIntegerType(const SqlType &type) {
+  return type.family == TypeFamily::Integer && (type.bits == 32 || type.bits == 64) &&
+      type.unsignedInteger == false && !type.arrayDimensions && type.opaqueName.empty() && type.flavor.empty();
+}
+static bool seriesIntegerArgument(const ModelStatement &query, ExprId id, Dialect source, int bits,
+                                  std::optional<std::int64_t> &value) {
+  const auto &expression = query.expressions.at(id);
+  if (expression.kind == ExprKind::Cast && expression.value.empty() && expression.castType && expression.operands.size() == 1) {
+    const auto resolved = resolveDeclaredType(*expression.castType, source, TypeUse::Cast);
+    if (!resolved.error.empty() || !seriesIntegerType(resolved.type)) return false;
+    bits = std::min(bits, *resolved.type.bits);
+    id = expression.operands.front();
+  }
+  if (query.expressions.at(id).kind == ExprKind::Null) {
+    value.reset();
+    return true;
+  }
+  value = exactSignedIntegerLiteral(query, id, false);
+  return value && (bits == 64 || (*value >= std::numeric_limits<std::int32_t>::min() &&
+                                 *value <= std::numeric_limits<std::int32_t>::max()));
+}
+static bool resolveIntegerSeries(ModelProgram &model, ModelStatement &query, ModelTable &table,
+                                 const LanguageOptions &targetLanguage, std::set<QueryId> &functionBodies,
+                                 std::vector<Diagnostic> &errors, const ConversionChanges &change) {
+  if (!table.definition || table.definition->columns.size() != 1 || table.sourceLateralKeyword ||
+      table.ordinalityColumn || table.pivot || table.unpivot || table.sampling || !table.sqlServerHints.empty()) return false;
+  const auto source = model.sourceDialect;
+  const bool postgres = source == Dialect::PostgreSQL;
+  const ModelStatement *arguments = &query;
+  const std::vector<ExprId> *operands = nullptr;
+  const SqlType *type = nullptr;
+  auto origin = table.sourceNameOrigin;
+  if (postgres) {
+    if (table.postgresFunction != PostgresRowFunction::GenerateSeries || !table.query) return false;
+    arguments = &model.at(table.query - 1);
+    if (arguments->projections.size() != 1) return false;
+    const auto &call = arguments->expressions.at(arguments->projections.front().expression);
+    if (call.kind != ExprKind::Call || (call.routineResolved && call.routineSchema != "pg_catalog")) return false;
+    if (call.name.size() == 1) {
+      if (query.context.postgresSearchPathUnknown) return false;
+      if (const auto &path = query.context.postgresSearchPath) {
+        const auto catalog = std::find_if(path->begin(), path->end(), [](const auto &entry) {
+          return entry.name == "pg_catalog";
+        });
+        if (catalog != path->begin() && catalog != path->end()) return false;
+      }
+    } else if (call.name.size() != 2 || call.name.front() != "pg_catalog") return false;
+    origin = call.origin;
+    operands = &call.operands;
+    type = &model.types.get(call.sqlType);
+  } else {
+    if (!table.sqlServerFunction || table.sqlServerFunction->kind != SqlServerRowFunction::GenerateSeries) return false;
+    operands = &table.sqlServerFunction->arguments;
+    type = table.definition->columns.front().sqlType.get();
+  }
+  if (!type || !seriesIntegerType(*type) || operands->size() < 2 || operands->size() > 3) return false;
+  ModelIntegerSeries series;
+  series.bits = *type->bits;
+  if (!seriesIntegerArgument(*arguments, operands->at(0), source, series.bits, series.start) ||
+      !seriesIntegerArgument(*arguments, operands->at(1), source, series.bits, series.stop)) return false;
+  if (operands->size() == 3) {
+    if (!seriesIntegerArgument(*arguments, operands->at(2), source, series.bits, series.step) || series.step == 0)
+      return false;
+  } else {
+    series.step = !postgres && series.start && series.stop && *series.start > *series.stop ? -1 : 1;
+  }
+  if (postgres && featureStatus(Dialect::SQLServer, targetLanguage, SqlFeature::SqlServerGenerateSeries) != FeatureStatus::Available) {
+    errors.push_back({DiagnosticCode::UnsupportedVersion, origin,
+                      "target GENERATE_SERIES requires SQL Server 2022 and database compatibility level 160"});
+    return false;
+  }
+  if (table.alias.empty()) table.alias = table.name.back();
+  table.integerSeries = std::move(series);
+  if (postgres) functionBodies.insert(table.query);
+  const auto before = postgres ? "PostgreSQL generate_series" : "SQL Server GENERATE_SERIES";
+  auto after = std::string(postgres ? "GENERATE_SERIES" : "pg_catalog.generate_series") +
+               (operands->size() == 2 ? " with explicit step " + std::to_string(*table.integerSeries->step)
+                                     : " with the source step") +
+               " and " + (table.integerSeries->bits == 64 ? "BIGINT" : "INTEGER") + " arguments";
+  change(ConversionChangeKind::IntegerSeries, origin, before, std::move(after));
+  return true;
+}
 static bool portableCountOperand(const ModelStatement &query, const SqlType &type,
                                  const ModelExpression &value) {
   if (value.kind==ExprKind::Null) return true;
@@ -1150,10 +1234,12 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     change(Change::Type,type.origin,before,typeSpelling(type));
   };
   std::set<QueryId> portableValueTables;
+  std::set<QueryId> portableSeriesBodies;
   if ((source == Dialect::PostgreSQL && target == Dialect::SQLServer) ||
       (source == Dialect::SQLServer && target == Dialect::PostgreSQL)) {
-    for (const auto &query : model.queries)
-      for (const auto &table : query.tables) {
+    for (auto &query : model.queries)
+      for (auto &table : query.tables) {
+        resolveIntegerSeries(model, query, table, targetLanguage, portableSeriesBodies, errors, change);
         if (!table.name.empty() || table.alias.empty() || table.columnAliases.empty() ||
             !table.query || table.query > model.queries.size()) continue;
         const auto &values = model.queries[table.query - 1];
@@ -1161,6 +1247,22 @@ bool lowerTarget(ModelProgram &model, Dialect target,
             table.columnAliases.size() == values.rows.front().size() && portableIntegerValues(values))
           portableValueTables.insert(table.query);
       }
+    if (!errors.empty()) return false;
+    for (auto &query : model.queries)
+      for (auto &value : query.expressions) {
+        if (value.rowBinding) {
+          const auto &scope = model.at(value.rowBinding->scope - 1);
+          if (scope.tables.at(value.rowBinding->table).integerSeries)
+            issue(errors, value.origin, "a whole-row series reference needs an equivalent target composite type");
+        }
+        if (source != Dialect::SQLServer || value.kind != ExprKind::Name || value.name.empty() || !value.binding) continue;
+        const auto &scope = model.at(value.binding->scope - 1);
+        const auto &table = scope.tables.at(value.binding->table);
+        if (!table.integerSeries) continue;
+        if (value.name.size() > 1) value.name = {table.alias, "value"};
+        else value.name.front() = "value";
+      }
+    if (!errors.empty()) return false;
   }
   const std::set<std::string> portableCalls = {
       "COUNT",      "SUM",         "MIN",         "MAX",
@@ -1172,10 +1274,27 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     return mysqlFamily(dialect) || dialect == Dialect::SQLite ||
            dialect == Dialect::SQLServer;
   };
-  auto preserveNullOrdering = [&](auto &ordering, SourceRange origin) {
+  auto preserveNullOrdering = [&](const ModelStatement &query, auto &ordering, SourceRange origin) {
     if (family)
       return;
     for (auto &order : ordering) {
+      if constexpr (std::is_same_v<std::decay_t<decltype(order)>, OrderItem>) {
+        if (target == Dialect::SQLServer && query.tables.size() == 1 && query.tables.front().integerSeries &&
+            query.groupingSets.empty() && !query.setOperation) {
+          const auto &key = query.expressions.at(order.expression);
+          const auto &value = key.outputColumn ? query.expressions.at(query.projections.at(*key.outputColumn).expression) : key;
+          const bool seriesColumn = value.kind == ExprKind::Name && value.binding &&
+                                    value.binding->scope == query.id && value.binding->table == 0;
+          const bool wildcardPosition = query.projections.size() == 1 &&
+              query.expressions.at(query.projections.front().expression).kind == ExprKind::Star &&
+              exactSignedIntegerLiteral(query, order.expression, false) == 1;
+          if (seriesColumn || wildcardPosition) {
+            if (!order.nulls.empty()) change(Change::NullOrdering, origin, "NULLS " + order.nulls, "non-null series key");
+            order.nulls.clear();
+            continue;
+          }
+        }
+      }
       if (source == Dialect::Db2 && order.nulls.empty()) {
         issue(errors, origin, "Db2 default NULL ordering depends on the server; specify NULLS FIRST or NULLS LAST");
         continue;
@@ -1215,6 +1334,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
   };
   std::vector<std::optional<bool>> exactSetArms(model.queries.size());
   for (auto &q : model.queries) {
+    if (portableSeriesBodies.count(q.id)) continue;
     if (options.language.shouldStop && options.language.shouldStop()) {
       errors.push_back(
           {DiagnosticCode::Stopped, q.origin, "conversion cancelled"});
@@ -1745,11 +1865,11 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       if (std::any_of(q.tables.begin(),q.tables.end(),[](const auto &table) { return table.rowMatch.has_value(); }))
         issue(errors,q.origin,"MATCH_RECOGNIZE requires equivalent target row pattern semantics");
       if (std::any_of(q.tables.begin(),q.tables.end(),[](const auto &table) {
-            return table.postgresFunction!=PostgresRowFunction::None || bool(table.postgresTableFunction);
+            return !table.integerSeries && (table.postgresFunction!=PostgresRowFunction::None || bool(table.postgresTableFunction));
           }))
         issue(errors,q.origin,"PostgreSQL set-returning function requires equivalent target row-source semantics");
       if (std::any_of(q.tables.begin(), q.tables.end(), [](const auto &table) {
-            return bool(table.sqlServerFunction);
+            return !table.integerSeries && bool(table.sqlServerFunction);
           }))
         issue(errors, q.origin, "SQL Server table-valued function requires equivalent target row-source semantics");
       if(q.tableQuery==TableQuerySyntax::Table)
@@ -2066,7 +2186,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           mappedName(e.name, e.origin);
       }
       if (e.window)
-        preserveNullOrdering(e.window->ordering, e.origin);
+        preserveNullOrdering(q, e.window->ordering, e.origin);
       if (source!=target && e.withinGroup) {
         issue(errors,e.origin,"ordered-set aggregate requires an explicit target mapping");
         continue;
@@ -2500,14 +2620,14 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       if ((!targetHavingAlias && !family) || inlineOracleAliases || expandedGroupByAll)
         aliases(q.having, true);
     }
-    preserveNullOrdering(q.orderBy, q.origin);
+    preserveNullOrdering(q, q.orderBy, q.origin);
     if (source == Dialect::SQLServer && !q.namedWindows.empty()) {
       for (const auto &window : q.namedWindows)
         change(Change::WindowDeclaration, window.origin, "WINDOW " + window.name, "resolved inline OVER specification");
       q.namedWindows.clear();
     }
     for (auto &window : q.namedWindows) {
-      preserveNullOrdering(window.specification.ordering, window.origin);
+      preserveNullOrdering(q, window.specification.ordering, window.origin);
       preserveExclusion(window.specification,window.origin);
     }
     if (q.ddl) {

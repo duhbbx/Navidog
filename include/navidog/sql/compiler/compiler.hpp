@@ -3075,6 +3075,11 @@ struct ModelProjection {
   std::shared_ptr<const ModelSqlServerScalarAssignment> sqlServerAssignment = {};
 };
 enum class OracleSynonymResolution { None, Resolved, Provisional, Unresolved, Remote, Broken, Cycle, DepthLimit };
+struct ModelIntegerSeries {
+  // An absent value denotes a typed NULL argument.
+  std::optional<std::int64_t> start, stop, step;
+  int bits = 0;
+};
 struct ModelTable {
   std::vector<std::string> name;
   std::string alias;
@@ -3103,6 +3108,7 @@ struct ModelTable {
   std::optional<ModelRowMatch> rowMatch = {};
   std::shared_ptr<const TableDefinition> matchInput = {};
   PostgresRowFunction postgresFunction=PostgresRowFunction::None;
+  std::optional<ModelIntegerSeries> integerSeries; // Explicit arguments proved portable by conversion.
   std::optional<std::string> ordinalityColumn = {};
   SourceRange sourceNameOrigin;
   bool inferredFunctionAlias = false;

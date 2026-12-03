@@ -21,6 +21,7 @@
 #include "tidb_index.hpp"
 #include <algorithm>
 #include <charconv>
+#include <limits>
 #include <stdexcept>
 #include <unordered_set>
 
@@ -2212,6 +2213,41 @@ class Printer {
     }
     if (t.pseudo)
       fail("pseudo-table cannot be a FROM source");
+    if (const auto &series = t.integerSeries) {
+      if ((!pg() && !mssql()) || program.sourceDialect != dialect || t.alias.empty() ||
+          !t.definition || t.definition->columns.size() != 1 ||
+          (series->bits != 32 && series->bits != 64) || series->step == 0)
+        fail("invalid portable integer series", DiagnosticCode::InvalidQueryShape);
+      const auto &output = t.definition->columns.front().name;
+      const bool wrapped = mssql() && output != "value";
+      if (wrapped) {
+        put("(SELECT [value] AS ");
+        identifier(output);
+        put(" FROM ");
+      }
+      put(pg() ? "pg_catalog.generate_series(" : "GENERATE_SERIES(");
+      const auto bound = [&](const auto &value) {
+        if (series->bits == 32 && value && (*value < std::numeric_limits<std::int32_t>::min() ||
+                                           *value > std::numeric_limits<std::int32_t>::max()))
+          fail("integer series argument exceeds its type", DiagnosticCode::InvalidQueryShape);
+        put("CAST(");
+        put(value ? std::to_string(*value) : "NULL");
+        put(series->bits == 64 ? " AS BIGINT)" : " AS INT)");
+      };
+      bound(series->start);
+      put(", ");
+      bound(series->stop);
+      put(", ");
+      bound(series->step);
+      put(wrapped ? ")) AS " : ") AS ");
+      identifier(t.alias);
+      if (pg()) {
+        put("(");
+        identifier(output);
+        put(")");
+      }
+      return;
+    }
     if (t.pivot && pg() && program.sourceDialect==Dialect::PostgreSQL) {
       postgresPivot(q,t);
       return;

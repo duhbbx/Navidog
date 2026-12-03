@@ -2501,6 +2501,41 @@ END;
       older.sqlServerCompatibilityLevel = 160;
       require(compile(mssql, series, older)->ok(), "SQL Server 2022 failed to bind GENERATE_SERIES");
     }
+    {
+      constexpr auto mssql = Dialect::SQLServer;
+      const auto ascending = good(pg, mssql,
+          "SELECT g.v FROM pg_catalog.generate_series(1,5,2) AS g(v) ORDER BY g.v NULLS LAST;");
+      require(ascending.sql.find("[value] AS [v]") != std::string::npos &&
+                  ascending.sql.find("CAST(2 AS INT)") != std::string::npos &&
+                  ascending.sql.find("NULLS LAST") == std::string::npos,
+              "PostgreSQL series lost its projected field or integer step in SQL Server");
+      const auto empty = good(pg, mssql, "SELECT * FROM generate_series(5,1) ORDER BY 1;");
+      require(empty.sql.find("CAST(1 AS INT))") != std::string::npos &&
+                  empty.sql.find("[value] AS [generate_series]") != std::string::npos,
+              "PostgreSQL default step or implicit series field changed");
+      const auto descending = good(mssql, pg, "SELECT g.value FROM GENERATE_SERIES(4,1) AS g ORDER BY g.value;");
+      require(descending.sql.find("CAST(-1 AS INT)") != std::string::npos &&
+                  descending.sql.find("AS \"g\"(\"value\")") != std::string::npos &&
+                  std::any_of(descending.changes.begin(), descending.changes.end(), [](const auto &change) {
+                    return change.kind == ConversionChangeKind::IntegerSeries;
+                  }),
+              "SQL Server descending default step or column binding changed");
+      const auto big = good(pg, mssql, "SELECT v FROM generate_series(NULL::bigint,9223372036854775807::bigint,2) AS g(v);");
+      require(big.sql.find("CAST(NULL AS BIGINT)") != std::string::npos &&
+                  big.sql.find("CAST(2 AS BIGINT)") != std::string::npos, "bigint series lost typed NULL or widened step");
+      for (const auto *source : {"SELECT * FROM generate_series(1,3) WITH ORDINALITY;",
+                                 "SELECT g FROM generate_series(1,3) AS g(v);",
+                                 "SELECT * FROM generate_series(1.1,3.0,0.5);",
+                                 "SELECT * FROM generate_series(1,3,0);",
+                                 "SELECT * FROM generate_series(1,$1::integer);"})
+        bad(pg, mssql, source);
+      bad(mssql, pg, "SELECT value FROM GENERATE_SERIES(CAST(1 AS SMALLINT),CAST(3 AS SMALLINT));");
+      ConversionOptions older;
+      older.targetLanguage.emplace().sqlServerCompatibilityLevel = 150;
+      const auto incompatible = convertSql(pg, mssql, "SELECT * FROM generate_series(1,3);", older);
+      require(!incompatible.ok() && incompatible.diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
+              "cross-dialect series accepted a legacy SQL Server target");
+    }
     for (const auto dialect : {my,Dialect::MariaDB}) {
       const std::string definition="create aggregate function if not exists `sum_udf` returns int soname 'demo''lib.so';";
       const auto parsed=compile(dialect,definition);
