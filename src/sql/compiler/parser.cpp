@@ -2350,7 +2350,26 @@ void Parser::parse() {
   bool batchExclusive=false;
   const bool initialQuotedIdentifier = context_.options.sqlServerQuotedIdentifier;
   bool quotedIdentifier = initialQuotedIdentifier;
+  std::size_t quotesClassifiedThrough = 0;
   auto sourceToken = context_.tokens.begin();
+  const auto quoteSetting = [&](std::size_t index) {
+    const auto word = [&](std::size_t offset, std::string_view name) {
+      return offset < tokens_.size() && tokens_[offset].kind == TokenKind::Word &&
+             asciiUpper(tokens_[offset].value) == name;
+    };
+    if (!word(index, "SET")) return false;
+    bool changesQuoting = false;
+    for (++index; index + 1 < tokens_.size() && tokens_[index].kind == TokenKind::Word; index += 2) {
+      if ((index & 255u) == 0) checkStop(context_);
+      const auto *setting = sqlServerSetSpelling(tokens_[index].value, false);
+      if (!setting) return false;
+      changesQuoting |= setting->option == SqlServerSetOption::QuotedIdentifier ||
+                        setting->option == SqlServerSetOption::AnsiDefaults;
+      if (word(index + 1, "ON") || word(index + 1, "OFF")) return changesQuoting;
+      if (tokens_[index + 1].kind != TokenKind::Symbol || tokens_[index + 1].value != ",") return false;
+    }
+    return false;
+  };
   while (current().kind != TokenKind::End) {
     if (eat(";"))
       continue;
@@ -2360,19 +2379,22 @@ void Parser::parse() {
       break;
     }
     try {
-      // Double-quoted T-SQL tokens have identical boundaries in either mode.
-      // Reclassify the next statement before the parser reads a name or literal.
-      if (quotedIdentifier != initialQuotedIdentifier) {
+      // Double quotes have the same lexical extent in either mode. Scan each
+      // interval once and stop before the next SET that can change its mode.
+      if (quotedIdentifier != initialQuotedIdentifier && cursor_ >= quotesClassifiedThrough && !quoteSetting(cursor_)) {
         const auto quotedKind = quotedIdentifier ? TokenKind::Identifier : TokenKind::String;
-        for (auto i = cursor_; i < tokens_.size(); ++i) {
+        auto i = cursor_;
+        for (; i < tokens_.size(); ++i) {
+          if ((i & 255u) == 0) checkStop(context_);
           auto &token = tokens_[i];
-          if (token.kind == TokenKind::End || (token.kind == TokenKind::Symbol && token.value == ";")) break;
+          if (token.kind == TokenKind::End || quoteSetting(i)) break;
           if ((token.kind != TokenKind::String && token.kind != TokenKind::Identifier) ||
               context_.source.text()[token.range.begin] != '"') continue;
           token.kind = quotedKind;
           while (sourceToken->range.begin < token.range.begin) ++sourceToken;
           sourceToken->kind = quotedKind;
         }
+        quotesClassifiedThrough = i;
       }
       if (batchExclusive && at("GO"))
         fail("SQL Server GO client batch boundaries require a separate script model",DiagnosticCode::UnsupportedSyntax);

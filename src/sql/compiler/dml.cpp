@@ -4,8 +4,20 @@
 #include <unordered_set>
 
 namespace navidog::sql::compiler {
+bool sqlServerImplicitStatementStart(const Token &token) {
+  if (token.kind != TokenKind::Word) return false;
+  static const std::unordered_set<std::string> boundaries = {
+      "SELECT", "INSERT", "UPDATE", "DELETE", "MERGE", "CREATE", "ALTER", "DROP", "TRUNCATE",
+      "DECLARE", "SET", "EXECUTE", "EXEC", "BEGIN", "COMMIT", "ROLLBACK", "SAVE", "USE",
+      "GRANT", "DENY", "REVOKE", "OPEN", "CLOSE", "FETCH", "DEALLOCATE"};
+  return boundaries.count(asciiUpper(token.value)) != 0;
+}
 void Parser::endStatement(bool nested) {
   if (at("=>")) fail("named argument association is available only inside a routine call");
+  if (!nested && context_.dialect == Dialect::SQLServer && current().kind == TokenKind::Word) {
+    if (sqlServerImplicitStatementStart(current())) return;
+    if (at("WITH")) fail("a SQL Server CTE must begin the batch or follow a semicolon");
+  }
   if (current().kind != TokenKind::End && !at(";") && !(nested && at(")")))
     fail("unsupported or misplaced clause: " + current().value,
          current().kind == TokenKind::Number || current().kind == TokenKind::String

@@ -760,6 +760,44 @@ int main() {
 
     {
       constexpr auto mssql = Dialect::SQLServer;
+      const std::string batch = "DECLARE @amount INT = 4 SET @amount += 5 "
+                                "SELECT @amount AS amount SELECT @amount + 2 AS adjusted";
+      const auto unit = compile(mssql, batch);
+      require(unit->ok() && unit->model.roots.size() == 4 &&
+                  unit->model.at(unit->model.roots.back() - 1).projections.size() == 1,
+              "SQL Server implicit statement boundaries lost a scalar or SELECT");
+      const auto checked = checkSqlScript(mssql, batch);
+      require(checked.ok() && checked.statements == 4, "SQL Server script check counted batches instead of roots");
+      const auto generated = good(mssql, mssql, batch + "\nGO\nSELECT 23");
+      const auto reparsed = checkSqlScript(mssql, generated.sql);
+      require(reparsed.ok() && reparsed.statements == 5 && generated.sql.find("\nGO\n") != std::string::npos,
+              "SQL Server implicit statements changed across conversion");
+      const auto paginated = good(mssql, Dialect::PostgreSQL, "SELECT TOP (2) 1 SELECT TOP (3) 2");
+      require(paginated.changes.size() == 2 && paginated.changes[0].statement == 1 &&
+                  paginated.changes[1].statement == 2,
+              "conversion change report lost the owning implicit statement number");
+      require(!checkSqlScript(mssql, batch + "\nGO\nSELECT @amount").ok(), "GO retained a local scalar");
+      const std::string quotedModes = "SET QUOTED_IDENTIFIER OFF SELECT \"a\" AS v SELECT \"b\" AS v "
+                                      "SET ANSI_NULLS, QUOTED_IDENTIFIER ON SELECT \"v\" FROM (SELECT 7 AS v) t";
+      const auto quotes = good(mssql, mssql, quotedModes);
+      require(quotes.sql.find("SELECT 'a'") != std::string::npos && quotes.sql.find("SELECT 'b'") != std::string::npos &&
+                  quotes.sql.find("SELECT [v]") != std::string::npos && checkSqlScript(mssql, quotes.sql).ok(),
+              "an implicit SQL Server boundary changed double-quoted token types");
+      const std::string cte = "WITH c AS (SELECT 2 AS x) SELECT x FROM c";
+      require(checkSqlScript(mssql, "SELECT 1; " + cte).ok() && checkSqlScript(mssql, "SELECT 1\nGO\n" + cte).ok() &&
+                  !checkSqlScript(mssql, "SELECT 1 " + cte).ok(), "SQL Server CTE separator rules changed");
+      const std::string merge = "MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN UPDATE SET n = s.n";
+      require(!checkSqlScript(mssql, merge + "\nGO\nSELECT 1").ok() &&
+                  checkSqlScript(mssql, merge + ";\nGO\nSELECT 1").ok(), "GO satisfied the mandatory MERGE semicolon");
+      bad(mssql, mssql, merge + "\nGO\nSELECT 1");
+      LanguageOptions bounded;
+      bounded.limits.statements = 4;
+      require(checkSqlScript(mssql, batch, bounded).ok() &&
+                  !checkSqlScript(mssql, "SELECT 0; " + batch, bounded).ok(), "implicit statements bypassed the script limit");
+    }
+
+    {
+      constexpr auto mssql = Dialect::SQLServer;
       const std::string declarations = "DECLARE @x INT = 3, @y INT = 2; ";
       const auto converted = good(mssql, mssql, declarations +
           "SELECT @x = MAX(i), @y += MIN(i) FROM (VALUES (5), (4)) AS v(i); SELECT @x, @y;");

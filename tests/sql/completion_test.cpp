@@ -2069,6 +2069,16 @@ int main() {
     }
     {
       constexpr auto ms = Dialect::SQLServer;
+      expect(complete(ms, "DECLARE @subtotal INT = 7 SELECT @sub|"), "@subtotal", CompletionKind::Variable);
+      expect(complete(ms, "SELECT 1; DECLARE @subtotal INT = 7\nSET @subtotal += 1\nSELECT @sub|;"),
+             "@subtotal", CompletionKind::Variable);
+      check(!find(complete(ms, "DECLARE @subtotal INT = 7\nGO\nSELECT @sub|"), "@subtotal", CompletionKind::Variable),
+            "a scalar variable leaked into completion in a later SQL Server batch");
+      check(!find(complete(ms, "SELECT @sub| DECLARE @subtotal INT = 7"), "@subtotal", CompletionKind::Variable),
+            "a later declaration leaked into SQL Server completion");
+    }
+    {
+      constexpr auto ms = Dialect::SQLServer;
       auto catalog = fixture();
       catalog.routines[1].maxArguments = 2;
       catalog.routines[1].minArguments = 0;

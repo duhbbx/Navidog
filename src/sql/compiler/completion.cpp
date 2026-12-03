@@ -351,6 +351,40 @@ class Completer {
     }
     return true;
   }
+  std::size_t sqlServerImplicitPrelude(const std::string &normalized, const std::vector<Token> &tokens,
+                                      std::size_t first, LanguageOptions language) {
+    // Only the statement at the cursor can need recovery. Let the SQL Server
+    // parser separate its prefix so an INSERT source or a subquery stays intact.
+    const auto begin = tokens[first].range.begin;
+    std::size_t depth = 0;
+    bool candidate = false;
+    for (auto i = first + 1; i < tokens.size() && tokens[i].range.end <= cursor; ++i) {
+      if ((i & 63u) == 0) stop();
+      if (isSymbol(tokens[i], "(")) ++depth;
+      else if (isSymbol(tokens[i], ")") && depth) --depth;
+      else if (!depth && sqlServerImplicitStatementStart(tokens[i])) {
+        candidate = true;
+        break;
+      }
+    }
+    if (!candidate) return begin;
+    language.limits.statements = std::min<std::size_t>(language.limits.statements, 256);
+    Compilation prefix(dialect, normalized.substr(begin, cursor - begin), std::move(language), "<completion prefix>");
+    lex(prefix);
+    if (!prefix.diagnostics.empty()) return begin;
+    createParser(prefix)->parse();
+    auto next = tokens.begin() + first + 1;
+    auto boundary = begin;
+    for (const auto &statement : prefix.statements) {
+      const auto parsedEnd = begin + statement.range.end;
+      next = std::lower_bound(next, tokens.end(), parsedEnd, [](const Token &token, std::size_t at) {
+        return token.range.begin < at;
+      });
+      if (next == tokens.end() || next->range.end > cursor || !sqlServerImplicitStatementStart(*next)) break;
+      boundary = next->range.begin;
+    }
+    return boundary;
+  }
   void scriptPrelude() {
     // Keep byte coordinates unchanged: hide complete neighbouring statements
     // in this private analysis copy, and retain their declarations in an
@@ -433,12 +467,13 @@ class Completer {
           ++next;
         end = next < significant.size() ? significant[next].range.end
                                         : normalized.size();
-        if (end > cursor || next >= significant.size() ||
-            significant[next].kind == TokenKind::End) {
+        const bool active = end > cursor || next >= significant.size() || significant[next].kind == TokenKind::End;
+        if (active) {
           keepEnd = end;
-          break;
-        }
-        if (plainPreludeRead(significant, i, next)) {
+          if (dialect != Dialect::SQLServer) break;
+          end = sqlServerImplicitPrelude(normalized, significant, i, preludeLanguage);
+          if (end == begin) break;
+        } else if (plainPreludeRead(significant, i, next)) {
           keepBegin = end;
           i = next + 1;
           continue;
@@ -446,6 +481,8 @@ class Completer {
         chargeStatement();
         auto previous = compile(dialect, normalized.substr(begin, end - begin),
                                 preludeLanguage, context.get(), context->namesAtStatement(names));
+        if (dialect == Dialect::SQLServer)
+          for (std::size_t root = 1; root < previous->statements.size(); ++root) chargeStatement();
         if (previous->ok()) {
           for (auto root : previous->model.roots) {
             const auto &statement = previous->model.at(root - 1);
@@ -460,6 +497,11 @@ class Completer {
           // An unrecognized command may change schemas/session state. Do not
           // expose stale catalog suggestions past that uncertainty.
           context->invalidate();
+        }
+        if (active) {
+          inherited = true;
+          keepBegin = end;
+          break;
         }
       }
       inherited = true;
@@ -8174,12 +8216,14 @@ class Completer {
   }
   void variables(bool cursorOnly = false) {
     if (!cursorOnly && dialect == Dialect::SQLServer && !routineHeader && qualifier.empty() &&
-        !quotedPrefix && names.sqlServerScalars) {
-      for (const auto &entry : *names.sqlServerScalars) {
-        stop();
-        const auto &name = entry.variable.name;
-        add(name, name, "scalar variable declared in this batch", CompletionKind::Variable, 150);
-      }
+        !quotedPrefix) {
+      const auto &locals = cursorQuery ? cursorQuery->context.sqlServerScalars : names.sqlServerScalars;
+      if (locals)
+        for (const auto &entry : *locals) {
+          stop();
+          const auto &name = entry.variable.name;
+          add(name, name, "scalar variable declared in this batch", CompletionKind::Variable, 150);
+        }
     }
     if (!cursorOnly && declarations && mysql(dialect) && qualifier.empty() &&
         !prefix.empty() && prefix.front() == '@' && prefix.rfind("@@", 0) != 0) {

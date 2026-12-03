@@ -235,6 +235,7 @@ std::unique_ptr<Compilation> compileWithNameCompletion(
     Dialect, std::string, LanguageOptions, const CatalogSnapshot *,
     NameResolutionContext, NameCompletionProbe &);
 NameCompletionKind ddlNameCompletionKind(ObjectKind);
+bool sqlServerImplicitStatementStart(const Token &);
 std::shared_ptr<const TableDefinition> sqlServerLocalTable(const NameResolutionContext &, std::string_view);
 std::optional<Diagnostic> declareSqlServerLocalTable(NameResolutionContext &, const ModelStatement &);
 

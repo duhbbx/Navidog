@@ -79,6 +79,7 @@ std::string typeSpelling(const BasicTypeSpec<std::vector<std::string>> &type) {
 struct ConversionChanges {
   ConversionResult *result=nullptr;
   std::size_t statement=0, start=0, end=0;
+  const std::vector<Statement> *roots = nullptr;
   void operator()(ConversionChangeKind kind, SourceRange origin,
                   std::string before, std::string after) const {
     if (!result || before == after ||
@@ -87,9 +88,15 @@ struct ConversionChanges {
       result->changesTruncated = true;
       return;
     }
+    auto number = statement;
+    if (roots && roots->size() > 1) {
+      const auto owner = std::upper_bound(roots->begin() + 1, roots->end(), origin.begin,
+          [](std::size_t at, const Statement &root) { return at < root.range.begin; });
+      number += static_cast<std::size_t>(owner - (roots->begin() + 1));
+    }
     origin.begin = std::min(start+origin.begin, end);
     origin.end = std::min(start+origin.end, end);
-    result->changes.push_back({kind, statement, origin, std::move(before), std::move(after)});
+    result->changes.push_back({kind, number, origin, std::move(before), std::move(after)});
   }
 };
 bool rewriteJoinedDelete(ModelStatement &query, Dialect source, Dialect target,
@@ -436,6 +443,15 @@ std::size_t statementEndIndex(Dialect dialect, const std::vector<Token> &tokens,
   return tokens.size();
 }
 namespace {
+std::size_t scriptStatementEnd(Dialect dialect, const std::vector<Token> &tokens, std::size_t first,
+                               std::size_t sourceSize, std::optional<std::size_t> nextBatch) {
+  const auto next = statementEndIndex(dialect, tokens, first);
+  if (next >= tokens.size()) return sourceSize;
+  // A normalized GO separates client batches without terminating a native statement.
+  if (dialect == Dialect::SQLServer && nextBatch && tokens[next].range.begin == *nextBatch)
+    return *nextBatch;
+  return tokens[next].range.end;
+}
 void shift(std::vector<Diagnostic> &diagnostics, std::size_t offset) {
   for (auto &d : diagnostics) {
     d.range.begin += offset;
@@ -714,11 +730,18 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
         break;
       }
     } else {
-      const auto next = statementEndIndex(dialect, tokens, i);
-      end = next < tokens.size() ? tokens[next].range.end : normalized.size();
+      end = scriptStatementEnd(dialect, tokens, i, normalized.size(),
+                               batch == separators.end() ? std::nullopt : std::optional<std::size_t>{*batch});
       auto c = compile(dialect, normalized.substr(begin, end - begin), options,
                        activeCatalog, context.namesAtStatement(names));
       errors = c->diagnostics;
+      if (dialect == Dialect::SQLServer && c->statements.size() > 1) {
+        result.statements += c->statements.size() - 1;
+        if (result.statements > options.limits.statements) {
+          errors.push_back({DiagnosticCode::ResourceLimit, {}, "script statement limit exceeded"});
+          result.complete = false;
+        }
+      }
       if (c->ok()) {
         std::vector<Diagnostic> warnings;
         checkStatementSqlLiterals(*c, warnings);
@@ -748,6 +771,7 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
       result.complete = false;
       break;
     }
+    if (!result.complete) break;
     if (result.diagnostics.size() >= options.limits.diagnostics) {
       result.diagnostics.resize(
           std::max<std::size_t>(1, options.limits.diagnostics));
@@ -2880,8 +2904,8 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
         } else if (target == Dialect::Oracle)
           sql += "\n/";
       } else {
-        const auto next = statementEndIndex(source, stream, cursor);
-        end = next < stream.size() ? stream[next].range.end : normalized.size();
+        end = scriptStatementEnd(source, stream, cursor, normalized.size(),
+                                 batch == separators.end() ? std::nullopt : std::optional<std::size_t>{*batch});
         if (!checkLexicalMode(false)) break;
         auto sourceNames = context.namesAtStatement(options.names);
         sourceNames.sqlServerTablesComplete = false;
@@ -2891,6 +2915,14 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
           result.diagnostics = c->diagnostics;
           shift(result.diagnostics, begin);
           break;
+        }
+        const auto statementNumber = count;
+        if (source == Dialect::SQLServer && c->statements.size() > 1) {
+          count += c->statements.size() - 1;
+          if (count > options.language.limits.statements) {
+            issue(result.diagnostics, {begin, end}, "conversion statement limit exceeded");
+            break;
+          }
         }
         for (auto root : c->model.roots) {
           lexicalHazards.observe(c->model.queries.at(root - 1), options.language);
@@ -2903,7 +2935,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
         }
         model = dumpModel(*c);
         auto program = c->model;
-        const ConversionChanges change{&result,count,begin,end};
+        const ConversionChanges change{&result,statementNumber,begin,end,&c->statements};
         if (!lowerTarget(program, target, options, result.diagnostics,change)) {
           shift(result.diagnostics, begin);
           break;
