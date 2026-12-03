@@ -648,7 +648,7 @@ QVector<DriverInfo> driverRegistry() {
         if (usesJdbcDriver(driver.id))
             driver.status = driver.ready
                 ? (managedJdbcJar(driver.id).isEmpty() ? "可下载安装或选择官方 JDBC JAR" : "托管 JDBC 已安装，可自选覆盖")
-                : (jdbcBridgeSupported() ? "请在驱动与运行时安装 Java 25" : "此构建未包含 JDBC 连接组件");
+                : (jdbcBridgeSupported() ? "请在驱动与运行时配置 Java 运行时" : "此构建未包含 JDBC 连接组件");
         if (isManualJdbc(driver.id) && driver.ready) driver.status = "请选择官方 JDBC JAR 并填写 JDBC URL";
         if (driver.id == DatabaseKind::Redis && managedRedisSupported())
             driver.status = driver.ready ? "原生驱动已就绪" : "通过驱动与运行时下载安装";

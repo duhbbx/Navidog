@@ -1,18 +1,68 @@
 #include "navidog/driver_packages.hpp"
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <QSettings>
 #include <QStandardPaths>
 #include <QSysInfo>
+#include <QVersionNumber>
 
 namespace navidog {
 namespace {
 constexpr auto releaseRepository = "https://github.com/duhbbx/Navidog/releases/download/";
 constexpr auto maven = "https://repo.maven.apache.org/maven2/";
 constexpr qint64 mib = 1024 * 1024;
+constexpr auto javaPreferenceKey = "jdbc/javaRuntime";
+#ifdef Q_OS_WIN
+constexpr auto javaBinary = "bin/java.exe";
+#else
+constexpr auto javaBinary = "bin/java";
+#endif
+
+QString absoluteExecutable(const QString& path) {
+    const QFileInfo executable(path);
+    return executable.isAbsolute() && executable.isFile() && executable.isExecutable()
+        ? executable.absoluteFilePath() : QString{};
+}
+
+QString supportedJava(const QString& path) {
+    if (path.isEmpty()) return {};
+    const QFileInfo info(path);
+    const auto executable = absoluteExecutable(info.isDir()
+        ? QDir(path).filePath(javaBinary) : path);
+    const auto version = QVersionNumber::fromString(javaRuntimeVersion(executable));
+    return !version.isNull() && version.majorVersion() >= 17 ? executable : QString{};
+}
+
+QString systemJava() {
+    if (const auto java = supportedJava(qEnvironmentVariable("JAVA_HOME")); !java.isEmpty())
+        return java;
+    if (const auto java = supportedJava(QStandardPaths::findExecutable("java")); !java.isEmpty())
+        return java;
+#ifdef Q_OS_MACOS
+    QString selected;
+    QVersionNumber best;
+    for (const auto& directory : {QDir::homePath() + "/Library/Java/JavaVirtualMachines",
+                                  QString("/Library/Java/JavaVirtualMachines")}) {
+        const QDir root(directory);
+        for (const auto& bundle : root.entryList({"*.jdk", "*.jre"}, QDir::Dirs)) {
+            const auto java = supportedJava(root.filePath(bundle + "/Contents/Home"));
+            const auto version = QVersionNumber::fromString(javaRuntimeVersion(java));
+            if (!java.isEmpty() && version > best) {
+                selected = java;
+                best = version;
+            }
+        }
+    }
+    return selected;
+#else
+    return {};
+#endif
+}
 
 QString packageKey(DriverPackage package) {
     switch (package) {
@@ -80,11 +130,63 @@ QString driverPackageDirectory(DriverPackage package) {
 }
 
 QString javaPackageExecutable() {
-#ifdef Q_OS_WIN
-    return QDir(driverPackageDirectory(DriverPackage::Java)).filePath("bin/java.exe");
-#else
-    return QDir(driverPackageDirectory(DriverPackage::Java)).filePath("bin/java");
-#endif
+    return QDir(driverPackageDirectory(DriverPackage::Java)).filePath(javaBinary);
+}
+
+QString javaRuntimeVersion(const QString& executable) {
+    const auto path = QFileInfo(executable).canonicalFilePath();
+    if (path.isEmpty()) return {};
+    QFile release(QDir(QFileInfo(path).absolutePath()).filePath("../release"));
+    if (!release.open(QIODevice::ReadOnly) || release.size() > 65536) return {};
+    for (const auto& property : release.readAll().split('\n')) {
+        const auto line = property.trimmed();
+        if (line.startsWith("JAVA_VERSION=\"") && line.endsWith('"'))
+            return QString::fromLatin1(line.mid(14, line.size() - 15));
+    }
+    return {};
+}
+
+std::optional<JavaRuntimePreference> javaRuntimePreference() {
+    const auto setting = QSettings().value(javaPreferenceKey).toMap();
+    const auto source = setting.value("source").toString();
+    if (source == "managed") return JavaRuntimePreference{};
+    if (source == "system") return JavaRuntimePreference{JavaRuntimeSource::System, {}};
+    if (source == "custom")
+        return JavaRuntimePreference{JavaRuntimeSource::Custom, setting.value("path").toString()};
+    return {};
+}
+
+bool saveJavaRuntimePreference(const JavaRuntimePreference& preference) {
+    QString source;
+    switch (preference.source) {
+    case JavaRuntimeSource::Managed: source = "managed"; break;
+    case JavaRuntimeSource::System: source = "system"; break;
+    case JavaRuntimeSource::Custom:
+        if (supportedJava(preference.path).isEmpty()) return false;
+        source = "custom";
+        break;
+    }
+    QSettings settings;
+    settings.setValue(javaPreferenceKey, QVariantMap{
+        {"source", source},
+        {"path", preference.source == JavaRuntimeSource::Custom ? preference.path : QString{}}
+    });
+    settings.sync();
+    return settings.status() == QSettings::NoError;
+}
+
+QString javaRuntimeExecutable(const std::optional<JavaRuntimePreference>& preference,
+                              const QString& bundledExecutable) {
+    if (preference) {
+        if (preference->source == JavaRuntimeSource::System) return systemJava();
+        if (preference->source == JavaRuntimeSource::Custom) return supportedJava(preference->path);
+    }
+    if (const auto managed = absoluteExecutable(javaPackageExecutable()); !managed.isEmpty())
+        return managed;
+    if (!preference)
+        if (const auto external = absoluteExecutable(qEnvironmentVariable("NAVIDOG_JAVA")); !external.isEmpty())
+            return external;
+    return absoluteExecutable(bundledExecutable);
 }
 
 QString redisPackageLibraryName() {

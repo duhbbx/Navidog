@@ -13,11 +13,21 @@ struct DriverDownload {
     qint64 maxBytes = 0;
     bool archive = false;
 };
+enum class JavaRuntimeSource { Managed, System, Custom };
+struct JavaRuntimePreference {
+    JavaRuntimeSource source = JavaRuntimeSource::Managed;
+    QString path;
+};
 
 QString driverPackagesDirectory();
 QString driverPackageDirectory(DriverPackage);
 QString packagePlatform();
 QString javaPackageExecutable();
+std::optional<JavaRuntimePreference> javaRuntimePreference();
+bool saveJavaRuntimePreference(const JavaRuntimePreference&);
+QString javaRuntimeExecutable(const std::optional<JavaRuntimePreference>&,
+                              const QString& bundledExecutable = {});
+QString javaRuntimeVersion(const QString& executable);
 QString managedJdbcJar(DatabaseKind);
 QString jdbcJarPath(DatabaseKind, const QString& selected);
 DriverDownload driverDownload(DriverPackage);

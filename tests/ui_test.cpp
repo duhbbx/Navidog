@@ -306,6 +306,20 @@ private slots:
         auto* path = pane->findChild<QLineEdit*>("driverStoragePath");
         auto* back = pane->findChild<QPushButton*>("returnToDriverConnection");
         QVERIFY(navigation && grid && search && family && path && back);
+        QVERIFY(grid->columnWidth(1) > grid->fontMetrics().horizontalAdvance("RocketMQ Remoting"));
+        navigation->setCurrentRow(1);
+        auto* runtime = pane->findChild<QComboBox *>("javaRuntimeSource");
+        auto* javaPath = pane->findChild<QLineEdit *>("javaRuntimePath");
+        auto* saveRuntime = pane->findChild<QPushButton *>("saveJavaRuntime");
+        QVERIFY(runtime && runtime->isVisible() && javaPath && saveRuntime && saveRuntime->isVisible());
+        QCOMPARE(runtime->count(), 3);
+        if (runtime->isEnabled()) {
+            runtime->setCurrentText("自定义路径");
+            QVERIFY(javaPath->isVisible());
+            runtime->setCurrentText("系统 Java");
+            QVERIFY(!javaPath->isVisible());
+        }
+        navigation->setCurrentRow(0);
         family->setCurrentText("嵌入式数据库");
         search->setText("SQLite");
         QCOMPARE(grid->model()->rowCount(), 1);
@@ -5825,6 +5839,26 @@ a
         QVERIFY(typeCount);
         const auto totalLabel = QString("%1 个连接类型").arg(cards.size());
         QCOMPARE(typeCount->text(), totalLabel);
+        auto* categories = dialog.findChild<QListWidget *>("connectionCategories");
+        QVERIFY(categories);
+        QCOMPARE(categories->currentRow(), 0);
+        QCOMPARE(categories->item(0)->text(), QString("全部"));
+        QSet<QString> categorized;
+        for (int row = 1; row < categories->count(); ++row) {
+            categories->setCurrentRow(row);
+            bool hasCards = false;
+            for (auto* card : cards) {
+                if (!card->isVisible())
+                    continue;
+                hasCards = true;
+                QVERIFY2(!categorized.contains(card->objectName()), qPrintable(card->objectName()));
+                categorized.insert(card->objectName());
+            }
+            QVERIFY2(hasCards, qPrintable(categories->item(row)->text()));
+        }
+        QCOMPARE(categorized.size(), cards.size());
+        categories->setCurrentRow(0);
+        QCOMPARE(typeCount->text(), totalLabel);
         auto* scrollbar = cardScroll->verticalScrollBar();
         QVERIFY(scrollbar->isVisible());
         QVERIFY(scrollbar->isEnabled());
@@ -5838,7 +5872,18 @@ a
         auto* next=dialog.findChild<QPushButton*>("connectionNext");QVERIFY(!next->isEnabled());QTest::keyClick(&dialog,Qt::Key_Return);QVERIFY(dialog.isVisible());QCOMPARE(dialog.result(),0);
         if(!qEnvironmentVariableIsEmpty("NAVIDOG_WIZARD_SCREENSHOT")){QApplication::processEvents();QVERIFY(dialog.grab().save(qEnvironmentVariable("NAVIDOG_WIZARD_SCREENSHOT")));}
         auto* search=dialog.findChild<QLineEdit*>("connectionTypeSearch");
+        const auto domestic = categories->findItems("国产数据库", Qt::MatchExactly);
+        QCOMPARE(domestic.size(), 1);
+        categories->setCurrentItem(domestic.front());
+        auto* domesticChoice = dialog.findChild<QToolButton *>("choose_opentenbase");
+        QVERIFY(domesticChoice && domesticChoice->isVisible());
+        QVERIFY(!dialog.findChild<QToolButton *>("choose_mysql")->isVisible());
+        domesticChoice->setChecked(true);
+        QVERIFY(next->isEnabled());
         search->setText("Snowflake");
+        QCOMPARE(typeCount->text(), QString("显示 0 / %1 个连接类型").arg(cards.size()));
+        QVERIFY(!next->isEnabled());
+        categories->setCurrentRow(0);
         QVERIFY(dialog.findChild<QToolButton *>("choose_snowflake")->isVisible());
         QCOMPARE(typeCount->text(), QString("显示 1 / %1 个连接类型").arg(cards.size()));
         const auto longName = navidog::databaseKindName(navidog::DatabaseKind::SpannerPostgres);

@@ -13,9 +13,70 @@
 #include <QMessageBox>
 #include "navidog/secret_store.hpp"
 #include <QVBoxLayout>
+#include <utility>
 
 namespace {
 using K=navidog::DatabaseKind;
+enum class ConnectionCategory {
+    All, Relational, Analytics, Domestic, Lightweight, Document, Graph,
+    TimeSeries, Messaging, Configuration, Custom
+};
+
+constexpr std::pair<ConnectionCategory, const char*> connectionCategories[]{
+    {ConnectionCategory::All, "全部"},
+    {ConnectionCategory::Relational, "关系型数据库"},
+    {ConnectionCategory::Analytics, "数仓与分析"},
+    {ConnectionCategory::Domestic, "国产数据库"},
+    {ConnectionCategory::Lightweight, "轻量数据库"},
+    {ConnectionCategory::Document, "文档、缓存与检索"},
+    {ConnectionCategory::Graph, "图与向量"},
+    {ConnectionCategory::TimeSeries, "时序数据库"},
+    {ConnectionCategory::Messaging, "消息队列"},
+    {ConnectionCategory::Configuration, "注册与配置"},
+    {ConnectionCategory::Custom, "自定义连接"}
+};
+
+ConnectionCategory connectionCategory(K kind) {
+    using C = ConnectionCategory;
+    switch (kind) {
+    case K::Cloudberry: case K::ClickHouse: case K::Databend: case K::DatabricksSql:
+    case K::SapHana: case K::Teradata: case K::Vertica: case K::Exasol: case K::Doris:
+    case K::SelectDb: case K::StarRocks: case K::Redshift: case K::Snowflake:
+    case K::Trino: case K::PrestoSql: case K::Hive: case K::Kyuubi: case K::Impala:
+    case K::SparkSql: case K::Dremio: case K::BigQuery: case K::Kylin:
+    case K::Ignite2: case K::Ignite3: case K::Salesforce: case K::Phoenix:
+        return C::Analytics;
+    case K::OpenTenBase: case K::TiDB: case K::OceanBase: case K::OceanBaseOracle:
+    case K::GoldenDb: case K::TdSql: case K::PolarDbMySql: case K::PolarDbPostgres:
+    case K::GreatSql: case K::GBase8a: case K::GBase8s: case K::GBase8c:
+    case K::OpenGauss: case K::GaussDb: case K::KwDb: case K::Kingbase: case K::HighGo:
+    case K::UxDb: case K::YashanDb: case K::Vastbase: case K::Dameng:
+    case K::Inceptor: case K::ArgoDb: case K::SunDb: case K::Oscar: case K::XuguDb:
+        return C::Domestic;
+    case K::SQLite: case K::Rqlite: case K::Turso: case K::CloudflareD1: case K::DuckDb:
+    case K::Access: case K::H2: case K::H2Legacy:
+        return C::Lightweight;
+    case K::Redis: case K::MongoDb: case K::DynamoDb: case K::Elasticsearch:
+    case K::Easysearch: case K::Solr: case K::CouchDb: case K::Meilisearch:
+    case K::HBase: case K::ManticoreSearch: case K::Cassandra:
+        return C::Document;
+    case K::Qdrant: case K::Milvus: case K::Weaviate: case K::ChromaDb:
+    case K::Neo4j: case K::NebulaGraph:
+        return C::Graph;
+    case K::QuestDb: case K::Tdengine: case K::CnosDb: case K::IoTDb:
+    case K::InfluxDb: case K::InfluxDb3: case K::VictoriaMetrics:
+        return C::TimeSeries;
+    case K::Pulsar: case K::Kafka: case K::RocketMq: case K::RabbitMq: case K::Mqtt:
+        return C::Messaging;
+    case K::Etcd: case K::EtcdV2: case K::ZooKeeper: case K::Nacos: case K::Consul:
+        return C::Configuration;
+    case K::CustomJdbc: case K::JdbcX: case K::CustomMySql: case K::CustomPostgres:
+        return C::Custom;
+    default:
+        return C::Relational;
+    }
+}
+
 class ConnectionTypeCard final : public navidog::ui::Button {
 public:
     explicit ConnectionTypeCard(K kind)
@@ -29,6 +90,8 @@ public:
         setMinimumSize(105,108);
         setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
     }
+
+    QSize sizeHint() const override { return minimumSize(); }
 
 protected:
     void paintEvent(QPaintEvent*) override {
@@ -106,12 +169,12 @@ ConnectionDialog::ConnectionDialog(const navidog::ConnectionProfile& original,bo
         QDialog#connectionDialog QTabWidget::pane {border-top:1px solid #d9dce0;background:white;}
         QDialog#connectionDialog QTabBar::tab {background:white;border:0;padding:9px 22px;min-width:35px;color:#646b73;}
         QDialog#connectionDialog QTabBar::tab:selected {color:#1c72bf;border-bottom:2px solid #2684d7;padding-top:9px;}
-        QDialog#connectionDialog QWidget#connectionFilters {background:#f0f0f0;}
         QDialog#connectionDialog QScrollArea#connectionCardScroll QScrollBar:vertical:disabled {background:transparent;}
         QDialog#connectionDialog QScrollArea#connectionCardScroll QScrollBar::handle:vertical:disabled {background:transparent;}
-        QDialog#connectionDialog QToolButton[connectionCard="true"] {border:1px solid transparent;border-radius:6px;padding:12px 4px;background:white;}
+        QDialog#connectionDialog QToolButton[connectionCard="true"] {border:1px solid #dce4ed;border-radius:6px;padding:12px 4px;background:white;}
         QDialog#connectionDialog QToolButton[connectionCard="true"]:hover {background:#f2f7fc;}
         QDialog#connectionDialog QToolButton[connectionCard="true"]:checked {background:#e5f0fc;border-color:#72a8d7;}
+        QDialog#connectionDialog QToolButton[connectionCard="true"]:focus {border-color:#287bd3;}
         QDialog#connectionDialog QLabel#connectionTitle {font-weight:600;font-size:15px;}
     )");
     auto* layout=new QVBoxLayout(this);layout->setContentsMargins(0,0,0,0);layout->setSpacing(0);
@@ -151,28 +214,53 @@ void ConnectionDialog::buildPicker() {
     }();
 
     picker_ = new QWidget(pages_);
-    auto* pickerLayout=new QVBoxLayout(picker_);pickerLayout->setContentsMargins(0,0,0,0);pickerLayout->setSpacing(0);pages_->addWidget(picker_);
-    auto* body=new QWidget;auto* bodyLayout=new QHBoxLayout(body);bodyLayout->setContentsMargins(0,0,0,0);bodyLayout->setSpacing(0);pickerLayout->addWidget(body,1);
-    auto* filterScroll = new QScrollArea;
-    filterScroll->setWidgetResizable(true);
-    filterScroll->setFrameShape(QFrame::NoFrame);
-    filterScroll->setFixedWidth(190);
-    auto* filters=new QWidget;filters->setObjectName("connectionFilters");auto* filterLayout=new QVBoxLayout(filters);filterLayout->setContentsMargins(22,28,16,20);filterLayout->setSpacing(15);filterLayout->addWidget(new QLabel("连接筛选"));filterScroll->setWidget(filters);bodyLayout->addWidget(filterScroll);
-    auto* content=new QWidget;auto* contentLayout=new QVBoxLayout(content);contentLayout->setContentsMargins(24,22,24,20);auto* pickerTitle=new QLabel("新建连接");pickerTitle->setObjectName("connectionTitle");pickerTitle->setAlignment(Qt::AlignCenter);contentLayout->addWidget(pickerTitle);
+    pages_->addWidget(picker_);
+    auto* pickerLayout = new QVBoxLayout(picker_);
+    pickerLayout->setContentsMargins(18,14,18,12);
+    pickerLayout->setSpacing(12);
+    auto* pickerTitle = new QLabel("新建连接");
+    pickerTitle->setObjectName("connectionTitle");
+    pickerLayout->addWidget(pickerTitle);
+
     auto* heading = new QHBoxLayout;
-    heading->setContentsMargins(0,24,0,8);
-    const auto totalLabel = QString("%1 个连接类型").arg(kinds.size());
-    auto* typeCount = new QLabel(totalLabel);
-    typeCount->setObjectName("connectionTypeCount");
-    heading->addWidget(typeCount);
-    heading->addStretch();
     auto* search = new navidog::ui::TextInput;
     search->setObjectName("connectionTypeSearch");
     search->setPlaceholderText("搜索连接类型");
     search->setClearButtonEnabled(true);
-    search->setMaximumWidth(180);
+    search->setFixedWidth(270);
     heading->addWidget(search);
-    contentLayout->addLayout(heading);
+    heading->addStretch();
+    const auto totalLabel = QString("%1 个连接类型").arg(kinds.size());
+    auto* typeCount = new QLabel(totalLabel);
+    typeCount->setObjectName("connectionTypeCount");
+    heading->addWidget(typeCount);
+    pickerLayout->addLayout(heading);
+
+    auto* body = new QHBoxLayout;
+    body->setSpacing(12);
+    pickerLayout->addLayout(body, 1);
+    auto* categories = new navidog::ui::CategoryList;
+    categories->setObjectName("connectionCategories");
+    categories->setAccessibleName("连接类型分类");
+    categories->setFixedWidth(164);
+    categories->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    categories->setSpacing(2);
+    categories->setStyleSheet(R"(
+        QListWidget { background:#f3f6f9; border:1px solid #dce4ed; border-radius:6px; padding:5px; }
+        QListWidget::item { padding:8px 11px; border:1px solid transparent; border-radius:4px; }
+        QListWidget::item:hover { background:#e9f0f7; }
+        QListWidget::item:selected { background:#d9e9f7; color:#234d70; font-weight:600; }
+        QListWidget::item:focus { border-color:#aac7e0; }
+    )");
+    for (const auto& [category, label] : connectionCategories) {
+        auto* item = new QListWidgetItem(QString::fromUtf8(label), categories);
+        item->setData(Qt::UserRole, static_cast<int>(category));
+    }
+    categories->setCurrentRow(0);
+    body->addWidget(categories);
+
+    auto* content = new QStackedWidget;
+    body->addWidget(content, 1);
     auto* cardScroll = new QScrollArea(content);
     cardScroll->setObjectName("connectionCardScroll");
     cardScroll->setWidgetResizable(true);
@@ -186,57 +274,90 @@ void ConnectionDialog::buildPicker() {
         scrollbar->setEnabled(maximum > minimum);
     });
     auto* cardPanel = new QWidget;
-    auto* grid=new QGridLayout(cardPanel);
+    auto* grid = new QGridLayout(cardPanel);
     grid->setAlignment(Qt::AlignTop);
     grid->setHorizontalSpacing(10);
-    grid->setVerticalSpacing(18);
+    grid->setVerticalSpacing(10);
+    grid->setContentsMargins(0,0,6,0);
+    constexpr int columns = 5;
+    for (int column = 0; column < columns; ++column)
+        grid->setColumnStretch(column, 1);
     auto* empty = new QLabel("没有匹配的连接类型", content);
     empty->setAlignment(Qt::AlignCenter);
-    empty->hide();
-    contentLayout->addWidget(cardScroll,1);
-    contentLayout->addWidget(empty);
-    bodyLayout->addWidget(content,1);
+    content->addWidget(cardScroll);
+    content->addWidget(empty);
+
+    auto* pickerFooter = new QHBoxLayout;
+    auto* selection = new QLabel;
+    selection->setObjectName("connectionTypeSelection");
+    pickerFooter->addWidget(selection);
+    pickerFooter->addStretch();
+    auto* cancel = new navidog::ui::PushButton("取消");
+    pickerFooter->addWidget(cancel);
+    next_ = new navidog::ui::PushButton("下一步");
+    next_->setObjectName("connectionNext");
+    next_->setProperty("primary",true);
+    next_->setEnabled(false);
+    pickerFooter->addWidget(next_);
+    pickerLayout->addLayout(pickerFooter);
+    connect(cancel, &QPushButton::clicked, this, &ConnectionDialog::reject);
+    connect(next_, &QPushButton::clicked, this, &ConnectionDialog::showSettings);
+
     QVector<ConnectionTypeCard*> cards;
-    QVector<navidog::ui::CheckBox*> checks;
     for (int i = 0; i < kinds.size(); ++i) {
         const auto kind = kinds[i];
         auto* card = new ConnectionTypeCard(kind);
-        grid->addWidget(card, i / 5, i % 5);
+        grid->addWidget(card, i / columns, i % columns);
         cards << card;
-        auto* check = new navidog::ui::CheckBox(card->text());
-        check->setChecked(true);
-        filterLayout->addWidget(check);
-        checks << check;
-        connect(card, &QToolButton::toggled, this, [this, kind](bool checked) {
+        connect(card, &QToolButton::toggled, this, [this, card, kind, selection](bool checked) {
             if (checked) {
                 pendingKind_ = kind;
+                selection->setText(QString("已选择 %1").arg(card->text()));
                 next_->setEnabled(true);
+            } else if (pendingKind_ == kind) {
+                pendingKind_ = K::Unknown;
+                selection->clear();
+                next_->setEnabled(false);
             }
         });
     }
     cardScroll->setWidget(cardPanel);
-    filterLayout->addStretch();
-    const auto filter = [search, cards, checks, grid, empty, typeCount, totalLabel] {
+    const auto filter = [search, categories, cards, grid, content, cardScroll, empty,
+                         typeCount, totalLabel, scrollbar] {
+        const auto* selectedCategory = categories->currentItem();
+        const auto category = selectedCategory
+            ? static_cast<ConnectionCategory>(selectedCategory->data(Qt::UserRole).toInt())
+            : ConnectionCategory::All;
         const auto text = search->text().trimmed();
         int count = 0;
         for (int i = 0; i < cards.size(); ++i) {
             auto* card = cards[i];
             grid->removeWidget(card);
-            const bool show = checks[i]->isChecked() &&
+            const bool show = (category == ConnectionCategory::All ||
+                               category == connectionCategory(kinds[i])) &&
                               card->text().contains(text, Qt::CaseInsensitive);
+            if (!show && card->isChecked()) {
+                card->setAutoExclusive(false);
+                card->setChecked(false);
+                card->setAutoExclusive(true);
+            }
             card->setVisible(show);
             if (show) {
-                grid->addWidget(card, count / 5, count % 5);
+                grid->addWidget(card, count / columns, count % columns);
                 ++count;
             }
         }
-        empty->setVisible(count == 0);
+        scrollbar->setValue(scrollbar->minimum());
+        if (count == 0)
+            content->setCurrentWidget(empty);
+        else
+            content->setCurrentWidget(cardScroll);
         typeCount->setText(count == cards.size()
                                ? totalLabel
                                : QString("显示 %1 / %2 个连接类型").arg(count).arg(cards.size()));
     };
-    connect(search,&QLineEdit::textChanged,this,filter);for(auto* check:checks)connect(check,&QCheckBox::toggled,this,filter);
-    auto* pickerFooter=new QHBoxLayout;pickerFooter->setContentsMargins(20,12,20,12);pickerFooter->addStretch();auto* cancel=new navidog::ui::PushButton("取消");pickerFooter->addWidget(cancel);next_=new navidog::ui::PushButton("下一步");next_->setObjectName("connectionNext");next_->setProperty("primary",true);next_->setEnabled(false);pickerFooter->addWidget(next_);pickerLayout->addLayout(pickerFooter);connect(cancel,&QPushButton::clicked,this,&ConnectionDialog::reject);connect(next_,&QPushButton::clicked,this,&ConnectionDialog::showSettings);
+    connect(search, &QLineEdit::textChanged, this, filter);
+    connect(categories, &QListWidget::currentItemChanged, this, filter);
 }
 
 void ConnectionDialog::buildSettings() {

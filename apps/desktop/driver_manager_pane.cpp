@@ -38,6 +38,8 @@ namespace {
 using navidog::DriverDownload;
 using navidog::DriverPackage;
 using navidog::DatabaseKind;
+using navidog::JavaRuntimePreference;
+using navidog::JavaRuntimeSource;
 
 
 using namespace navidog::ui;
@@ -322,6 +324,7 @@ class DriverManagerPane final : public WorkspacePane {
     std::unique_ptr<QSaveFile> downloadFile_;
     QCryptographicHash hash_{QCryptographicHash::Sha256};
     DriverPackage package_ = DriverPackage::Java;
+    std::optional<DriverPackage> jdbcAfterJava_;
     DriverDownload download_;
     CategoryList* navigation_ = nullptr;
     QStackedWidget* pages_ = nullptr;
@@ -329,7 +332,11 @@ class DriverManagerPane final : public WorkspacePane {
     QWidget* storage_ = nullptr;
     QFrame* javaPanel_ = nullptr;
     QLabel* heading_ = nullptr;
+    Select* javaSource_ = nullptr;
+    QWidget* javaPathRow_ = nullptr;
+    TextInput* javaPath_ = nullptr;
     QLabel* javaStatus_ = nullptr;
+    PushButton* javaSave_ = nullptr;
     PushButton* javaInstall_ = nullptr;
     TextInput* search_ = nullptr;
     Select* family_ = nullptr;
@@ -362,6 +369,7 @@ class DriverManagerPane final : public WorkspacePane {
     void reset(const QString& message) {
         stage_.reset();
         downloadFile_.reset();
+        jdbcAfterJava_.reset();
         progress_->hide();
         installing_ = false;
         returnToConnection_->setEnabled(true);
@@ -393,7 +401,9 @@ class DriverManagerPane final : public WorkspacePane {
             reply_ = nullptr;
             reply->deleteLater();
             if (reply->error() != QNetworkReply::NoError) {
-                reset("无法读取此版本的 GitHub Release。请检查网络或稍后重试。");
+                reset(reply->error() == QNetworkReply::ContentNotFoundError
+                    ? "此版本的托管组件尚未发布。可以选择系统 Java 或自定义路径。"
+                    : "无法读取此版本的 GitHub Release。请检查网络或稍后重试。");
                 return;
             }
             auto asset = navidog::githubDriverAsset(download_, *metadata);
@@ -468,6 +478,15 @@ class DriverManagerPane final : public WorkspacePane {
 
     void install(DriverPackage package) {
         if (installing_) return;
+        const bool jdbcPackage = package != DriverPackage::Java && package != DriverPackage::Redis;
+        const auto java = navidog::javaRuntimePreference().value_or(JavaRuntimePreference{});
+        if (jdbcPackage && java.source == JavaRuntimeSource::Managed &&
+            std::none_of(entries_.cbegin(), entries_.cend(), [](const auto& entry) {
+                return navidog::usesJdbcDriver(entry.info.id) && entry.info.ready;
+            }) && !navidog::driverDownload(DriverPackage::Java).asset.isEmpty()) {
+            jdbcAfterJava_ = package;
+            package = DriverPackage::Java;
+        }
         package_ = package;
         download_ = navidog::driverDownload(package);
         if (download_.asset.isEmpty()) return;
@@ -560,27 +579,50 @@ class DriverManagerPane final : public WorkspacePane {
         updateDetails();
     }
 
+    JavaRuntimePreference pendingJava() const {
+        return {static_cast<JavaRuntimeSource>(javaSource_->currentData().toInt()),
+                javaPath_->text().trimmed()};
+    }
+
     void updateJava() {
-        const auto executable = QFileInfo(navidog::javaPackageExecutable());
-        const bool installed = executable.isFile() && executable.isExecutable();
+        const auto preference = pendingJava();
+        const auto executable = navidog::javaRuntimeExecutable(preference);
+        const bool managed = preference.source == JavaRuntimeSource::Managed;
         const bool jdbc = navidog::jdbcBridgeSupported();
-        const bool detected = std::any_of(entries_.cbegin(), entries_.cend(), [](const auto& entry) {
-            return navidog::usesJdbcDriver(entry.info.id) && entry.info.ready;
-        });
-        QString statusText = "安装托管 Java 25 后，可在连接中使用 JDBC 驱动。";
-        if (!jdbc) statusText = "此构建未包含 JDBC 连接组件。";
-        else if (detected && installed) statusText = "已检测到托管 Java 25。";
-        else if (detected) statusText = "已检测到外部或随附的 Java。";
-        else if (installed) statusText = "已安装托管 Java 25，当前构建未检测到可用 JDBC 桥接。";
+        const bool downloadable = !navidog::driverDownload(DriverPackage::Java).asset.isEmpty();
+        QString statusText;
+        if (!jdbc)
+            statusText = "此构建未包含 JDBC 连接组件。";
+        else if (managed)
+            statusText = executable.isEmpty()
+                ? (downloadable ? "JRE 25 未安装。首次安装托管 JDBC 驱动时会自动下载。"
+                                : "当前平台暂无托管 JRE，请选择系统 Java 或自定义路径。")
+                : "JRE 25 已安装";
+        else if (!executable.isEmpty())
+            statusText = QString("Java %1  ·  %2")
+                             .arg(navidog::javaRuntimeVersion(executable), executable);
+        else
+            statusText = preference.source == JavaRuntimeSource::System
+                ? "未找到系统 Java 17 或更新版本。"
+                : "请选择 Java 17 或更新版本的可执行文件或安装目录。";
         javaStatus_->setText(statusText);
-        javaStatus_->setToolTip(installed ? executable.absoluteFilePath() : QString{});
-        javaInstall_->setVisible(jdbc && !installed && !navidog::driverDownload(DriverPackage::Java).asset.isEmpty());
+        javaStatus_->setToolTip(executable);
+        javaPathRow_->setVisible(preference.source == JavaRuntimeSource::Custom);
+        javaSource_->setEnabled(jdbc && !installing_);
+        javaPathRow_->setEnabled(jdbc && !installing_);
+        javaSave_->setEnabled(jdbc && !installing_);
+        javaInstall_->setVisible(jdbc && managed && executable.isEmpty() && downloadable);
         javaInstall_->setEnabled(!installing_);
     }
 
     void refreshCatalog() {
         const auto current = currentKind();
         entries_ = driverEntries();
+        int transportWidth = grid_->columnWidth(1);
+        const auto metrics = grid_->fontMetrics();
+        for (const auto& entry : entries_)
+            transportWidth = qMax(transportWidth, metrics.horizontalAdvance(entry.transport) + 24);
+        grid_->setColumnWidth(1, transportWidth);
         updateJava();
         filterCatalog(current == DatabaseKind::Unknown ? selected_ : current);
     }
@@ -637,17 +679,73 @@ class DriverManagerPane final : public WorkspacePane {
 
         javaPanel_ = new QFrame(catalog_);
         javaPanel_->setObjectName("driverPanel");
-        auto* java = new QHBoxLayout(javaPanel_);
-        auto* javaText = new QVBoxLayout;
-        javaText->addWidget(label(javaPanel_, "Java 运行时", "driverSection"));
+        auto* java = new QVBoxLayout(javaPanel_);
+        auto* javaHeader = new QHBoxLayout;
+        javaHeader->addWidget(label(javaPanel_, "Java 运行时", "driverSection"));
+        javaSource_ = new Select(javaPanel_);
+        javaSource_->setObjectName("javaRuntimeSource");
+        javaSource_->setAccessibleName("Java 运行时来源");
+        javaSource_->addItem("Navidog 托管 JRE", int(JavaRuntimeSource::Managed));
+        javaSource_->addItem("系统 Java", int(JavaRuntimeSource::System));
+        javaSource_->addItem("自定义路径", int(JavaRuntimeSource::Custom));
+        javaHeader->addWidget(javaSource_);
+        javaHeader->addStretch();
+        javaSave_ = new PushButton("保存", javaPanel_);
+        javaSave_->setObjectName("saveJavaRuntime");
+        javaSave_->setAutoDefault(false);
+        javaSave_->setProperty("primary", true);
+        javaHeader->addWidget(javaSave_);
+        java->addLayout(javaHeader);
+
+        javaPathRow_ = new QWidget(javaPanel_);
+        auto* location = new QHBoxLayout(javaPathRow_);
+        location->setContentsMargins(0, 0, 0, 0);
+        javaPath_ = new TextInput(javaPathRow_);
+        javaPath_->setObjectName("javaRuntimePath");
+        javaPath_->setAccessibleName("Java 安装路径");
+        javaPath_->setPlaceholderText("Java 可执行文件或安装目录");
+        location->addWidget(javaPath_, 1);
+        auto* browse = new PushButton("浏览…", javaPathRow_);
+        browse->setAutoDefault(false);
+        location->addWidget(browse);
+        java->addWidget(javaPathRow_);
+        const auto saved = navidog::javaRuntimePreference().value_or(JavaRuntimePreference{});
+        javaSource_->setCurrentIndex(javaSource_->findData(int(saved.source)));
+        javaPath_->setText(saved.path);
+
+        auto* runtime = new QHBoxLayout;
         javaStatus_ = label(javaPanel_, {}, "driverMuted");
+        javaStatus_->setAccessibleName("Java 运行时状态");
         javaStatus_->setWordWrap(true);
-        javaText->addWidget(javaStatus_);
-        java->addLayout(javaText, 1);
-        javaInstall_ = new PushButton("安装 Java 25", javaPanel_);
+        javaStatus_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        runtime->addWidget(javaStatus_, 1);
+        javaInstall_ = new PushButton("安装", javaPanel_);
+        javaInstall_->setObjectName("installManagedJava");
+        javaInstall_->setAccessibleName("安装托管 Java 25");
         javaInstall_->setAutoDefault(false);
         javaInstall_->setProperty("primary", true);
-        java->addWidget(javaInstall_);
+        runtime->addWidget(javaInstall_);
+        java->addLayout(runtime);
+        connect(javaSource_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { updateJava(); });
+        connect(javaPath_, &QLineEdit::textChanged, this, [this] { updateJava(); });
+        connect(browse, &QPushButton::clicked, this, [this] {
+            const auto path = QFileDialog::getOpenFileName(this, "选择 Java 可执行文件", javaPath_->text());
+            if (!path.isEmpty()) javaPath_->setText(path);
+        });
+        connect(javaSave_, &QPushButton::clicked, this, [this] {
+            const auto preference = pendingJava();
+            if (preference.source != JavaRuntimeSource::Managed &&
+                navidog::javaRuntimeExecutable(preference).isEmpty()) {
+                status_->setText("请选择可用的 Java 17 或更新版本后再保存。");
+                return;
+            }
+            if (!navidog::saveJavaRuntimePreference(preference)) {
+                status_->setText("无法保存 Java 运行时设置。");
+                return;
+            }
+            refreshCatalog();
+            status_->setText("Java 运行时设置已保存。新建 JDBC 连接将使用此设置。");
+        });
         connect(javaInstall_, &QPushButton::clicked, this, [this] { install(DriverPackage::Java); });
         layout->addWidget(javaPanel_);
 
@@ -692,13 +790,15 @@ class DriverManagerPane final : public WorkspacePane {
         grid_->setItemDelegate(new CurrentDriverRowDelegate(*grid_));
         grid_->setAlternatingRowColors(true);
         grid_->setShowGrid(false);
+        grid_->setWordWrap(false);
         grid_->setIconSize(QSize(24, 24));
         grid_->verticalHeader()->hide();
         grid_->verticalHeader()->setDefaultSectionSize(36);
         grid_->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
         grid_->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);
         grid_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-        grid_->setColumnWidth(1, 67);
+        grid_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Interactive);
+        grid_->setColumnWidth(1, 126);
         grid_->setColumnWidth(2, 125);
         grid_->setColumnWidth(3, 96);
         results_->addWidget(grid_);
@@ -891,7 +991,9 @@ public:
                 return;
             }
             if (!QDir().rename(root.absolutePath(), target)) { reset("无法安装组件，请检查目录权限。"); return; }
+            const auto next = jdbcAfterJava_;
             reset(java ? "Java 运行时已安装。" : "Redis 原生驱动已安装。");
+            if (java && next) install(*next);
         });
         navigation_->setCurrentRow(int(Page::Catalog));
         refreshCatalog();

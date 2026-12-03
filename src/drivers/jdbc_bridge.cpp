@@ -39,8 +39,8 @@ Bundle jdbcBundle(const QString &customJava = {}) {
 #else
     const auto installed = base + "/../lib/navidog/jdbc";
 #endif
-    const auto managedJava = javaPackageExecutable();
-    const auto externalJava = qEnvironmentVariable("NAVIDOG_JAVA");
+    const auto preference = javaRuntimePreference();
+    Bundle unavailable;
     for (const auto& path : {installed, base + "/jdbc", base + "/../jdbc"}) {
         const QDir root(path);
 #ifdef Q_OS_WIN
@@ -50,11 +50,24 @@ Bundle jdbcBundle(const QString &customJava = {}) {
 #endif
         const auto bridge = root.filePath("navidog-jdbc-bridge.jar");
         if (!QFileInfo(bridge).isFile()) continue;
-        for (const auto& java : {customJava, managedJava, externalJava, bundledJava})
-            if (QFileInfo(java).isAbsolute() && QFileInfo(java).isFile() && QFileInfo(java).isExecutable())
-                return {QFileInfo(java).absoluteFilePath(), QFileInfo(bridge).absoluteFilePath()};
+        unavailable.bridge = QFileInfo(bridge).absoluteFilePath();
+        const QFileInfo overrideJava(customJava);
+        const auto java = customJava.isEmpty()
+            ? javaRuntimeExecutable(preference, bundledJava)
+            : (overrideJava.isAbsolute() && overrideJava.isFile() && overrideJava.isExecutable()
+                ? overrideJava.absoluteFilePath() : QString{});
+        if (!java.isEmpty()) return {java, unavailable.bridge};
     }
-    return {};
+    return unavailable;
+}
+Bundle requiredJdbcBundle(const QString& customJava = {}) {
+    auto bundle = jdbcBundle(customJava);
+    if (bundle.bridge.isEmpty())
+        fail("此构建未包含 JDBC 连接组件");
+    if (bundle.java.isEmpty())
+        fail(customJava.isEmpty() ? "请在「工具 → 驱动与运行时」选择并保存可用的 Java 运行时"
+                                  : "此连接选择的 Java 运行时不可用");
+    return bundle;
 }
 void configure(QDataStream& stream) {
     stream.setVersion(QDataStream::Qt_5_15);
@@ -218,12 +231,14 @@ private:
 std::shared_ptr<Bridge> sharedBridge() {
     static std::mutex mutex;
     static std::weak_ptr<Bridge> cached;
+    static QString cachedJava;
+    static QString cachedJar;
     std::lock_guard lock(mutex);
+    auto bundle = requiredJdbcBundle();
     auto active = cached.lock();
-    if (!active || !active->healthy()) {
-        auto bundle = jdbcBundle();
-        if (bundle.java.isEmpty())
-            fail("请在「工具 → 驱动与运行时」安装 Java 25 运行时");
+    if (!active || !active->healthy() || bundle.java != cachedJava || bundle.bridge != cachedJar) {
+        cachedJava = bundle.java;
+        cachedJar = bundle.bridge;
         active = std::make_shared<Bridge>(std::move(bundle));
         cached = active;
     }
@@ -235,8 +250,7 @@ std::shared_ptr<Bridge> sharedBridge() {
 // compiler and runtime classpaths; other vendors retain their isolated loaders.
 std::shared_ptr<Bridge> bridgeForConnection(const JdbcConnectionSpec& spec) {
     if (!spec.javaExecutable.isEmpty()) {
-        auto bundle = jdbcBundle(spec.javaExecutable);
-        if (bundle.bridge.isEmpty()) fail("此构建未包含 JDBC 连接组件");
+        auto bundle = requiredJdbcBundle(spec.javaExecutable);
         const auto java = QFileInfo(spec.javaExecutable).canonicalFilePath();
         QFile release(QDir(QFileInfo(java).absolutePath()).absoluteFilePath("../release"));
         if (java.isEmpty() || !release.open(QIODevice::ReadOnly) || release.size() > 65536)
@@ -250,29 +264,28 @@ std::shared_ptr<Bridge> bridgeForConnection(const JdbcConnectionSpec& spec) {
         return std::make_shared<Bridge>(std::move(bundle));
     }
     if (spec.driverClass == "org.apache.ignite.IgniteJdbcThinDriver") {
-        auto bundle=jdbcBundle();
+        auto bundle=requiredJdbcBundle();
         bundle.vmOptions={"--add-opens=java.base/java.nio=ALL-UNNAMED"};
         return std::make_shared<Bridge>(std::move(bundle));
     }
     if (spec.driverClass == "com.google.cloud.spanner.jdbc.JdbcDriver") {
-        auto bundle = jdbcBundle();
+        auto bundle = requiredJdbcBundle();
         bundle.ignoreSpannerEmulator = true;
         return std::make_shared<Bridge>(std::move(bundle));
     }
     if (spec.driverClass != "org.h2.Driver")
-        return spec.isolatedProcess ? std::make_shared<Bridge>(jdbcBundle()) : sharedBridge();
-    auto bundle = jdbcBundle();
-    if (bundle.java.isEmpty()) fail("请安装 Java 25 运行时");
+        return spec.isolatedProcess ? std::make_shared<Bridge>(requiredJdbcBundle()) : sharedBridge();
+    auto bundle = requiredJdbcBundle();
     bundle.compilerJar = QFileInfo(spec.driverJar).canonicalFilePath();
     if (bundle.compilerJar.isEmpty() || bundle.compilerJar.contains(QDir::listSeparator()))
         fail("H2 驱动路径无效或含 Java 类路径分隔符");
     if (spec.isolatedProcess) return std::make_shared<Bridge>(std::move(bundle));
     static std::mutex mutex;
-    static std::map<QString,std::weak_ptr<Bridge>> helpers;
+    static std::map<std::pair<QString, QString>,std::weak_ptr<Bridge>> helpers;
     std::lock_guard lock(mutex);
     for (auto it=helpers.begin();it!=helpers.end();)
         if(it->second.expired())it=helpers.erase(it);else ++it;
-    auto& cached=helpers[bundle.compilerJar];
+    auto& cached=helpers[{bundle.java, bundle.compilerJar}];
     auto active=cached.lock();
     if(!active || !active->healthy()){
         if(helpers.size()>16)fail("已达到 H2 驱动版本数量上限");

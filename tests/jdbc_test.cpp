@@ -4,6 +4,7 @@
 #include "navidog/credentials.hpp"
 #include "navidog/metadata_cache.hpp"
 #include "navidog/database.hpp"
+#include "navidog/driver_packages.hpp"
 #include "navidog/database_tools.hpp"
 #include "navidog/query_context.hpp"
 #include "navidog/query_service.hpp"
@@ -23,6 +24,7 @@
 #include <QProcess>
 #include <QRegularExpression>
 #include <QScopeGuard>
+#include <QSettings>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
@@ -36,6 +38,61 @@ using namespace navidog;
 class JdbcTest final : public QObject {
     Q_OBJECT
 private slots:
+    void savedJavaRuntimeAppliesToNewJdbcSessions() {
+        const auto jar = qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_JAR");
+        if (jar.isEmpty()) QSKIP("Set NAVIDOG_JDBC_TEST_H2_JAR for the owned H2 test");
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto organization = QCoreApplication::organizationName();
+        const auto format = QSettings::defaultFormat();
+        const auto originalJavaHome = qgetenv("JAVA_HOME");
+        const auto restore = qScopeGuard([&] {
+            QCoreApplication::setOrganizationName(organization);
+            QSettings::setDefaultFormat(format);
+            if (originalJavaHome.isNull()) qunsetenv("JAVA_HOME");
+            else qputenv("JAVA_HOME", originalJavaHome);
+        });
+        QCoreApplication::setOrganizationName("Navidog-JdbcRuntime-Test");
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory.path());
+
+        QDir root(QCoreApplication::applicationDirPath());
+        auto home = root.filePath("jdbc/runtime");
+        if (!QFileInfo::exists(home)) home = root.absoluteFilePath("../jdbc/runtime");
+        QVERIFY(QFileInfo::exists(QDir(home).filePath("release")));
+        const JavaRuntimePreference custom{JavaRuntimeSource::Custom, home};
+        QVERIFY(saveJavaRuntimePreference(custom));
+        QCOMPARE(javaRuntimePreference()->path, home);
+        const auto java = javaRuntimeExecutable(javaRuntimePreference());
+        QVERIFY(!java.isEmpty());
+        QVERIFY(javaRuntimeVersion(java).startsWith("25"));
+
+        const JdbcConnectionSpec spec{jar, "org.h2.Driver", "jdbc:h2:mem:selected_java",
+            {{"user", "sa"}}, sql::Dialect::SQLite, 5, 5};
+        auto existing = connectJdbc(spec);
+        auto result = existing->execute("SELECT 42", {}, cancellation());
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        QCOMPARE(result.rows.at(0).at(0).toInt(), 42);
+
+        {
+            QSettings settings;
+            settings.setValue("jdbc/javaRuntime", QVariantMap{
+                {"source", "custom"}, {"path", directory.filePath("missing-java")}
+            });
+            settings.sync();
+        }
+        QVERIFY(javaRuntimeExecutable(javaRuntimePreference()).isEmpty());
+        QVERIFY_EXCEPTION_THROWN(connectJdbc(spec), std::runtime_error);
+        QCOMPARE(existing->execute("SELECT 43", {}, cancellation()).rows.at(0).at(0).toInt(), 43);
+
+        qputenv("JAVA_HOME", QFile::encodeName(home));
+        QVERIFY(saveJavaRuntimePreference({JavaRuntimeSource::System, {}}));
+        QCOMPARE(javaRuntimePreference()->source, JavaRuntimeSource::System);
+        QCOMPARE(javaRuntimeExecutable(javaRuntimePreference()), java);
+        auto system = connectJdbc(spec);
+        QCOMPARE(system->execute("SELECT 44", {}, cancellation()).rows.at(0).at(0).toInt(), 44);
+    }
+
     void damengProfile() {
         ConnectionProfile profile;
         profile.driver = DatabaseKind::Dameng;
