@@ -1817,6 +1817,9 @@ int main() {
       expect(complete(pg, "REPACK (CONCUR|) orders"), "CONCURRENTLY", CompletionKind::Keyword);
       expect(complete(pg, "REPACK (ANALYZE) ord|", &catalog), "orders", CompletionKind::Table);
       expect(complete(pg, "REPACK (ANALYZE) orders (user_|)", &catalog), "user_id", CompletionKind::Column);
+      expect(complete(pg, "ALTER TABLE orders ENABLE REP|"), "REPLICA", CompletionKind::Keyword);
+      expect(complete(pg, "ALTER TABLE orders DISABLE TRIGGER US|"), "USER", CompletionKind::Keyword);
+      expect(complete(pg, "ALTER TABLE orders REPLICA IDENTITY US|"), "USING INDEX", CompletionKind::Keyword);
       expect(complete(pg, "WAIT F|"), "FOR LSN", CompletionKind::Keyword);
       expect(complete(pg, "WAIT FOR LSN '0/0' WITH (TIME|)"), "TIMEOUT", CompletionKind::Keyword);
       expect(complete(pg, "WAIT FOR LSN '0/0' WITH (MODE primary_|)"), "primary_flush", CompletionKind::Keyword);

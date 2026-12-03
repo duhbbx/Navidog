@@ -3609,6 +3609,7 @@ class Completer {
     };
     if (!word(0,"ALTER") || !word(1,"TABLE") || parameterPrefix) return false;
     const bool pg=dialect==Dialect::PostgreSQL, ms=dialect==Dialect::SQLServer;
+    const bool nativePg = pg && options.language.extension == SqlExtension::None;
     const bool maria=dialect==Dialect::MariaDB, tidb=dialect==Dialect::TiDB;
     const bool tableGuard=pg || maria, dropGuard=tableGuard || ms || tidb;
     const bool family=mysql(dialect), ora=dialect==Dialect::Oracle, sqlite=dialect==Dialect::SQLite;
@@ -3622,6 +3623,12 @@ class Completer {
     } else if (tableGuard && at==before.size() && !quotedPrefix && qualifier.empty()) {
       add("IF EXISTS","IF EXISTS","ALTER TABLE clause",CompletionKind::Keyword,135);
     }
+    const bool only = nativePg && word(at, "ONLY");
+    if (only) ++at;
+    else if (nativePg && at == before.size() && !quotedPrefix && qualifier.empty())
+      add("ONLY", "ONLY", "ALTER TABLE inheritance scope", CompletionKind::Keyword, 135);
+    const bool wrapped = only && symbol(at, "(");
+    if (wrapped) ++at;
     std::vector<std::string> target;
     while (identifier(at)) {
       target.push_back(canonical(before[at++]));
@@ -3630,6 +3637,11 @@ class Completer {
       if (!identifier(at)) return false;
     }
     if (target.empty()) return false;
+    if (wrapped) {
+      if (!symbol(at, ")")) return false;
+      ++at;
+    }
+    if (nativePg && !only && symbol(at, "*")) ++at;
     auto action=at;
     std::size_t depth=0;
     const bool partitionAction = dialect == Dialect::MySQL && word(at + 1, "PARTITION");
@@ -3649,9 +3661,10 @@ class Completer {
       if (hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::MySqlAlterIndex))
         choices.insert(choices.end(), {"ADD INDEX", "ADD UNIQUE INDEX", "DROP INDEX", "RENAME INDEX"});
       if (pg || ms || family) choices.push_back("ALTER COLUMN");
-      if (pg && options.language.extension == SqlExtension::None)
+      if (nativePg)
         choices.insert(choices.end(), {"ENABLE ROW LEVEL SECURITY", "DISABLE ROW LEVEL SECURITY",
-                                      "FORCE ROW LEVEL SECURITY", "NO FORCE ROW LEVEL SECURITY"});
+            "FORCE ROW LEVEL SECURITY", "NO FORCE ROW LEVEL SECURITY", "ENABLE TRIGGER", "DISABLE TRIGGER",
+            "ENABLE RULE", "DISABLE RULE", "ENABLE ALWAYS", "ENABLE REPLICA", "REPLICA IDENTITY"});
       if (!ms) choices.push_back("RENAME COLUMN");
       if (family || ora) choices.push_back(ora?"MODIFY":"MODIFY COLUMN");
       if (family) choices.push_back("CHANGE COLUMN");
@@ -6964,9 +6977,27 @@ class Completer {
       }
       return;
     }
-    if (nameSite.kind == NameCompletionKind::PostgresMaintenanceIndex) {
+    if (nameSite.kind == NameCompletionKind::PostgresTableIndexName) {
       expect = Expect::FixedKeywords;
       if (qualifier.empty() && !parameterPrefix) addTableIndexCompletions(nameSite.columnTable, {});
+      return;
+    }
+    if (nameSite.kind == NameCompletionKind::PostgresTableTriggerName) {
+      expect = Expect::FixedKeywords;
+      if (!qualifier.empty() || parameterPrefix || nameSite.columnTable.empty()) return;
+      if (!quotedPrefix) keywordChoices = nameSite.keywords;
+      if (!catalog) return;
+      const auto &table = nameSite.columnTable;
+      const auto owner = catalog->findTable(names, table);
+      const auto tableSchema = owner ? owner->schema : (table.size() >= 2 ? table[table.size() - 2] : names.schema);
+      const auto entries = catalog->listObjects(names, CatalogObjectKind::Trigger, options.maxCatalogEntries + 1);
+      result.truncated |= entries.size() > options.maxCatalogEntries;
+      for (std::size_t i = 0; i < std::min(entries.size(), options.maxCatalogEntries); ++i) {
+        stop();
+        const auto &entry = entries[i];
+        if (key(entry.parent) == key(table.back()) && (tableSchema.empty() || key(entry.schema) == key(tableSchema)))
+          add(entry.name, spelling(entry.name, quotedPrefix), "trigger on " + table.back(), CompletionKind::Trigger, 148);
+      }
       return;
     }
     if (nameSite.kind == NameCompletionKind::MySqlAlterIndexName) {

@@ -480,6 +480,13 @@ public:
         out << ',';
       comma = true;
       out << "{\"kind\":" << int(a.kind);
+      if (a.kind == AlterKind::PostgresTriggerMode || a.kind == AlterKind::PostgresRuleMode) {
+        out << ",\"fireMode\":" << int(a.fireMode);
+        if (a.kind == AlterKind::PostgresTriggerMode)
+          out << ",\"triggerSelector\":" << int(a.triggerSelector);
+      }
+      if (a.kind == AlterKind::PostgresReplicaIdentity)
+        out << ",\"replicaIdentity\":" << int(a.replicaIdentity);
       key("name");
       value(a.name);
       key("newName");
@@ -569,6 +576,8 @@ public:
       key("yugabyteIndexNonconcurrently");
       value(true);
     }
+    if (d.postgresAlterScope != PgAlterTableScope::Implicit)
+      out << ",\"postgresAlterScope\":" << int(d.postgresAlterScope);
     if (d.postgresIndexOnly) {
       key("indexOnly");
       value(true);

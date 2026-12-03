@@ -1677,7 +1677,14 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
     sqlServerAlterIndex(d);
     return;
   }
+  const bool scopedAlter = context_.dialect == Dialect::PostgreSQL && d.object == ObjectKind::Table &&
+                           context_.options.extension == SqlExtension::None;
+  const bool only = scopedAlter && eat("ONLY");
+  const bool wrapped = only && eat("(");
   d.name = referencedName(ddlNameCompletionKind(d.object));
+  if (wrapped) expect(")");
+  if (only) d.postgresAlterScope = PgAlterTableScope::Only;
+  else if (scopedAlter && eat("*")) d.postgresAlterScope = PgAlterTableScope::Descendants;
   if (d.object == ObjectKind::Sequence) {
     if (g.sqlserver && d.name.size()>2)
       fail("SQL Server sequence names permit at most a schema qualifier");
@@ -1716,6 +1723,8 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
       expect("ROW");
       expect("LEVEL");
       expect("SECURITY");
+    } else if (postgresTableControl(d, action)) {
+      // The native PostgreSQL production owns trigger, rule and replica identity options.
     } else if (g.mysql && at("ADD") && (at("FULLTEXT", 1) || at("SPATIAL", 1))) {
       take();
       action.kind = AlterKind::AddIndex;

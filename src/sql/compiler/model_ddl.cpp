@@ -207,6 +207,9 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
     if (a.index)
       action.index = lowerTableIndex(*a.index);
     action.indexVisibility = a.indexVisibility;
+    action.fireMode = a.fireMode;
+    action.triggerSelector = a.triggerSelector;
+    action.replicaIdentity = a.replicaIdentity;
     action.value = id(a.value);
     action.defaultParenthesized = a.defaultParenthesized;
     action.nullable = a.nullable;
@@ -235,6 +238,7 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
   lowerIndexOptions(in.postgresIndexStorage, out.postgresIndexStorage);
   out.postgresIndexNullsDistinct = in.postgresIndexNullsDistinct;
   out.postgresIndexConcurrently = in.postgresIndexConcurrently;
+  out.postgresAlterScope = in.postgresAlterScope;
   out.postgresIndexOnly = in.postgresIndexOnly;
   out.postgresIndexDescendants = in.postgresIndexDescendants;
   if (in.oracleDomainIndex) {

@@ -1598,7 +1598,10 @@ std::optional<Diagnostic> applyTableAlterations(
   if (ddl.actions.empty() && !ddl.mysqlAlterDirectives.empty() && !ddl.partition && !ddl.partitionOperation)
     return {};
   if (!ddl.actions.empty() && std::all_of(ddl.actions.begin(), ddl.actions.end(),
-        [](const auto &action) { return mysqlIndexAlteration(action.kind); })) return {};
+        [](const auto &action) {
+          return mysqlIndexAlteration(action.kind) || action.kind == AlterKind::PostgresTriggerMode ||
+              action.kind == AlterKind::PostgresRuleMode || action.kind == AlterKind::PostgresReplicaIdentity;
+        })) return {};
   // Constraint changes/dependencies need a dedicated key model. Never
   // keep a primary-key exemption after an unmodeled ALTER.
   table.primaryKeyKnown = false;

@@ -110,7 +110,7 @@ enum class NameCompletionKind {
   TableColumn, TriggerFunction, FunctionObject, ProcedureObject, RoutineObject, QualifiedRelationColumn,
   LockRelation, Package, IndexRelation, MySqlHandlerName, MySqlHandlerIndex,
   SqlServerAlterIndexName, SqlServerAlterIndexRelation, SqlServerStatisticsName, SqlServerDropStatisticsName,
-  MySqlAlterIndexName, MySqlIndexColumn, PostgresMaintenanceIndex
+  MySqlAlterIndexName, MySqlIndexColumn, PostgresTableIndexName, PostgresTableTriggerName
 };
 struct CallArgumentSite {
   std::vector<std::string> routine;
@@ -526,6 +526,7 @@ private:
   void mysqlSpecialIndexOptions(BasicMySqlSpecialIndex<NamePart> &);
   void createDdl(Statement &, DdlSyntax &);
   void alterDdl(Statement &, DdlSyntax &);
+  bool postgresTableControl(const DdlSyntax &, BasicAlterAction<NamePart, QualifiedName> &);
   void mysqlViewHeader(DdlSyntax &, bool altering = false);
   void viewDefinition(Statement &, DdlSyntax &);
   void sqlServerAlterIndex(DdlSyntax &);

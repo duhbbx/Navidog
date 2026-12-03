@@ -209,7 +209,7 @@ Statement PostgreSQLParser::repackStatement() {
     if (!repack->table.empty()) {
       if (completionNameAhead()) {
         auto &site = *nameCompletionProbe_;
-        site.kind = NameCompletionKind::PostgresMaintenanceIndex;
+        site.kind = NameCompletionKind::PostgresTableIndexName;
         for (const auto &table : repack->table) {
           const auto spelling = context_.ast.identifier(table.identifier);
           site.columnTable.push_back(canonicalIdentifier(context_.dialect, spelling, table.quoted));

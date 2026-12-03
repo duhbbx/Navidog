@@ -776,6 +776,21 @@ int main() {
     }
     {
       constexpr auto pg = Dialect::PostgreSQL;
+      const std::string source =
+          "ALTER TABLE ONLY (public.docs) ENABLE REPLICA TRIGGER task_trigger; "
+          "ALTER TABLE public.docs * DISABLE TRIGGER USER, ENABLE ALWAYS RULE update_rule; "
+          "ALTER TABLE public.docs REPLICA IDENTITY USING INDEX doc_pk;";
+      const auto converted = convertSql(pg, pg, source);
+      require(converted.ok() && compile(pg, converted.sql)->ok() &&
+                  converted.sql.find("ONLY \"public\".\"docs\" ENABLE REPLICA TRIGGER") != std::string::npos &&
+                  converted.sql.find(" * DISABLE TRIGGER USER, ENABLE ALWAYS RULE") != std::string::npos &&
+                  converted.sql.find("REPLICA IDENTITY USING INDEX \"doc_pk\"") != std::string::npos,
+              "PostgreSQL ALTER TABLE controls lost inheritance scope, firing modes or replication identity");
+      require(!convertSql(pg, Dialect::SQLServer, source).ok(),
+              "conversion guessed firing mode or logical replication semantics in SQL Server");
+    }
+    {
+      constexpr auto pg = Dialect::PostgreSQL;
       const std::string source = "SELECT 'dog' ~* ANY (ARRAY['cat', 'DOG']), "
           "('Nav' || 'idog') ~ '^Navi', 'a_b' NOT SIMILAR TO 'a!_b' ESCAPE '!';";
       const auto formatted = convertSql(pg, pg, source);

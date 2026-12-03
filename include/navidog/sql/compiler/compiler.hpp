@@ -1522,8 +1522,15 @@ enum class AlterKind {
   RenameIndex,
   SetIndexVisibility,
   SetGenerationExpression,
-  DropGenerationExpression
+  DropGenerationExpression,
+  PostgresTriggerMode,
+  PostgresRuleMode,
+  PostgresReplicaIdentity
 };
+enum class PgTableFireMode { Origin, Disabled, Replica, Always };
+enum class PgTriggerSelector { Named, All, User };
+enum class PgReplicaIdentity { Default, Index, Full, Nothing };
+enum class PgAlterTableScope { Implicit, Only, Descendants };
 enum class DropBehavior { Default, Cascade, Restrict, CascadeConstraints };
 enum class RowPolicyAction { Create, Alter, Rename, Drop };
 enum class RowPolicyBehavior { Permissive, Restrictive };
@@ -1831,6 +1838,9 @@ template <class Name, class Qualified> struct BasicAlterAction {
   std::optional<BasicConstraint<Name, Qualified>> constraint;
   std::optional<BasicTableIndex<Name>> index;
   std::optional<MySqlIndexVisibility> indexVisibility;
+  PgTableFireMode fireMode = PgTableFireMode::Origin;
+  PgTriggerSelector triggerSelector = PgTriggerSelector::Named;
+  PgReplicaIdentity replicaIdentity = PgReplicaIdentity::Default;
   std::optional<BasicTypeSpec<Qualified>> type;
   ExprId value = 0;
   bool defaultParenthesized = false;
@@ -2090,6 +2100,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::vector<BasicColumnSpec<Name, Qualified>> definitions;
   std::vector<BasicConstraint<Name, Qualified>> constraints;
   std::vector<BasicAlterAction<Name, Qualified>> actions;
+  PgAlterTableScope postgresAlterScope = PgAlterTableScope::Implicit;
   std::vector<MySqlAlterDirective> mysqlAlterDirectives;
   std::vector<StandaloneIndexElement<Qualified>> keys;
   std::vector<typename ConflictTarget<Qualified>::Option> postgresIndexStorage;

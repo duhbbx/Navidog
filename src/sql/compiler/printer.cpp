@@ -6537,7 +6537,12 @@ void Printer::ddl(const ModelStatement &q) {
         fail("target cannot preserve ALTER IF EXISTS for this object");
       put("IF EXISTS ");
     }
+    if (d.postgresAlterScope != PgAlterTableScope::Implicit &&
+        (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None))
+      fail("ALTER TABLE inheritance scope requires native PostgreSQL");
+    if (d.postgresAlterScope == PgAlterTableScope::Only) put("ONLY ");
     name(d.name);
+    if (d.postgresAlterScope == PgAlterTableScope::Descendants) put(" *");
     if (d.object == ObjectKind::Sequence) {
       sequence(q, d);
       return;
@@ -6556,6 +6561,39 @@ void Printer::ddl(const ModelStatement &q) {
     if (!d.actions.empty()) put(" ");
     separated(d.actions, [&](const auto &a) {
       switch (a.kind) {
+      case AlterKind::PostgresTriggerMode:
+      case AlterKind::PostgresRuleMode:
+        if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None)
+          fail("trigger and rule firing modes require native PostgreSQL");
+        switch (a.fireMode) {
+        case PgTableFireMode::Origin: put("ENABLE "); break;
+        case PgTableFireMode::Disabled: put("DISABLE "); break;
+        case PgTableFireMode::Replica: put("ENABLE REPLICA "); break;
+        case PgTableFireMode::Always: put("ENABLE ALWAYS "); break;
+        }
+        put(a.kind == AlterKind::PostgresRuleMode ? "RULE " : "TRIGGER ");
+        if (a.triggerSelector == PgTriggerSelector::All) put("ALL");
+        else if (a.triggerSelector == PgTriggerSelector::User) put("USER");
+        else {
+          if (!a.name) fail("missing PostgreSQL trigger or rule name", DiagnosticCode::InvalidQueryShape);
+          identifier(*a.name);
+        }
+        break;
+      case AlterKind::PostgresReplicaIdentity:
+        if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None)
+          fail("replica identity requires the PostgreSQL logical replication protocol");
+        put("REPLICA IDENTITY ");
+        switch (a.replicaIdentity) {
+        case PgReplicaIdentity::Default: put("DEFAULT"); break;
+        case PgReplicaIdentity::Full: put("FULL"); break;
+        case PgReplicaIdentity::Nothing: put("NOTHING"); break;
+        case PgReplicaIdentity::Index:
+          if (!a.name) fail("missing replica identity index name", DiagnosticCode::InvalidQueryShape);
+          put("USING INDEX ");
+          identifier(*a.name);
+          break;
+        }
+        break;
       case AlterKind::EnableRowSecurity:
       case AlterKind::DisableRowSecurity:
       case AlterKind::ForceRowSecurity:
