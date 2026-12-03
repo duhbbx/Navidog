@@ -43,7 +43,7 @@ constexpr NamedProfile compatibleProfiles[] = {
     {"starrocks", {Dialect::MySQL, SqlExtension::StarRocks}},
     {"yugabytedb", {Dialect::PostgreSQL, SqlExtension::YugabyteDb}},
     {"oceanbase-oracle", {Dialect::Oracle, SqlExtension::OceanBaseOracle}},
-    {"opengauss", {Dialect::PostgreSQL}}
+    {"opengauss", {Dialect::PostgreSQL, SqlExtension::None}}
 };
 
 const FrontendRegistration *findFrontend(Dialect dialect) {
