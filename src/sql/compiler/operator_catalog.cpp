@@ -65,6 +65,12 @@ const std::unordered_map<std::string,Entry> &registry() {
       out.at(name).info.requiresWithinGroup = true;
     }
     add("UNNEST",RoutineKind::TableFunction,PG,1,1,ValueType::Unknown);
+    add("PG_LISTENING_CHANNELS", RoutineKind::TableFunction, PG, 0, 0, ValueType::String,
+        false, false, true, FunctionVolatility::Stable);
+    add("PG_NOTIFY", scalar, PG, 2, 2, ValueType::Unknown,
+        false, false, true, FunctionVolatility::Volatile);
+    add("PG_NOTIFICATION_QUEUE_USAGE", scalar, PG, 0, 0, ValueType::Unknown,
+        false, false, true, FunctionVolatility::Volatile);
     for (const auto *name : {"SUPPRESS_REDUNDANT_UPDATES_TRIGGER", "TSVECTOR_UPDATE_TRIGGER",
                              "TSVECTOR_UPDATE_TRIGGER_COLUMN"})
       add(name, RoutineKind::TriggerFunction, PG, 0, 0, ValueType::Unknown, false, false, true,

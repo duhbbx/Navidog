@@ -97,6 +97,7 @@ struct ScriptContext::Impl {
   std::map<std::pair<bool,std::string>, std::string> sqlServerCursors;
   std::map<std::string, MySqlHandlerBinding> mysqlHandlers;
   std::map<std::string, std::string> mysqlUserVariables;
+  std::set<std::string> postgresNotificationChannels; // Names referenced in the script, not active listeners.
   std::size_t cursorGeneration = 0;
   bool cursorNamespaceComplete = false;
 
@@ -516,6 +517,14 @@ std::vector<std::string> ScriptContext::cursorNames(std::size_t limit) const {
   }
   return names;
 }
+std::vector<std::string> ScriptContext::postgresNotificationChannels(std::size_t limit) const {
+  std::vector<std::string> names;
+  for (const auto &name : d->postgresNotificationChannels) {
+    if (names.size() >= limit) break;
+    names.push_back(name);
+  }
+  return names;
+}
 std::vector<std::string> ScriptContext::preparedNames(std::size_t limit) const {
   std::vector<std::string> names;
   for (const auto &[name, handle] : d->prepared) {
@@ -907,6 +916,12 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
   if (q.sqlServerSet) {
     if (const auto value = sqlServerQuotedIdentifierChange(*q.sqlServerSet))
       d->sqlServerQuotedIdentifier = value;
+    return {};
+  }
+  if (q.postgresNotification) {
+    const auto &channel = q.postgresNotification->channel;
+    if (channel && channel->size() <= 1024 && d->postgresNotificationChannels.size() < 512)
+      d->postgresNotificationChannels.insert(*channel);
     return {};
   }
   if (const auto &targets = q.mysqlSetTargets) {

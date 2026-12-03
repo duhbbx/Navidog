@@ -231,6 +231,12 @@ const char *statementKindName(StatementKind k) {
     return "POSTGRES SEARCH_PATH";
   case StatementKind::PostgresRuntimeSetting:
     return "POSTGRES SETTING";
+  case StatementKind::PostgresListen:
+    return "LISTEN";
+  case StatementKind::PostgresNotify:
+    return "NOTIFY";
+  case StatementKind::PostgresUnlisten:
+    return "UNLISTEN";
   case StatementKind::PostgresRepack:
     return "REPACK";
   case StatementKind::PostgresWalWait:

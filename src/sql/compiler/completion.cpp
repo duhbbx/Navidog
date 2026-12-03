@@ -1509,7 +1509,8 @@ class Completer {
         const auto &q = parsed->model.queries.at(root - 1);
         if (q.origin.end > localBegin)
           continue;
-        if (q.ddl || q.transaction || q.role || q.mysqlHandler || q.mysqlSetTargets || q.oracleSession || q.sqlServerSet || q.postgresSearchPath || q.postgresRuntimeSetting ||
+        if (q.ddl || q.transaction || q.role || q.mysqlHandler || q.mysqlSetTargets || q.oracleSession ||
+            q.sqlServerSet || q.postgresSearchPath || q.postgresRuntimeSetting || q.postgresNotification ||
             q.postgresRepack || q.postgresWalWait ||
             q.db2Schema || q.db2SetPath || q.db2SetIsolation || q.kind == StatementKind::Call) {
           if (auto error = context->observe(parsed->model, root)) {
@@ -6558,6 +6559,26 @@ class Completer {
     }
     return true;
   }
+  bool postgresNotificationGrammar() {
+    if (dialect != Dialect::PostgreSQL || options.language.extension != SqlExtension::None ||
+        before.empty() || !qualifier.empty() || parameterPrefix) return false;
+    const bool unlisten = wordAt(before, 0, "UNLISTEN");
+    const bool notify = wordAt(before, 0, "NOTIFY");
+    if (!unlisten && !notify && !wordAt(before, 0, "LISTEN")) return false;
+    expect = Expect::FixedKeywords;
+    punctuationCompletion = true;
+    if (before.size() == 1) {
+      if (declarations)
+        for (const auto &name : declarations->postgresNotificationChannels(options.maxCatalogEntries))
+          add(name, spelling(name, quotedPrefix), "notification channel referenced in this script",
+              CompletionKind::Keyword, 155);
+      if (unlisten && !quotedPrefix) keywordChoices = {"*"};
+    } else if (notify && before.size() == 3 && ident(before[1]) && isSymbol(before[2], ",") &&
+               !quotedPrefix && options.snippets) {
+      add("''", "''", "notification payload", CompletionKind::Snippet, 150, 1);
+    }
+    return true;
+  }
   bool sqlServerSetGrammar() {
     if (dialect != Dialect::SQLServer || !wordAt(before, 0, "SET") ||
         !qualifier.empty() || quotedPrefix || parameterPrefix) return false;
@@ -6789,7 +6810,7 @@ class Completer {
           add(name, spelling(name, quotedPrefix), "DuckDB lambda parameter", CompletionKind::Variable, 185);
       return;
     }
-    if (sqlServerSetGrammar() || tiDbAdvisorGrammar() || tiDbExplainGrammar() || tiDbSnapshotGrammar() || oracleFlashbackGrammar() || oraclePaginationGrammar() || mySqlJsonValueGrammar() ||
+    if (postgresNotificationGrammar() || sqlServerSetGrammar() || tiDbAdvisorGrammar() || tiDbExplainGrammar() || tiDbSnapshotGrammar() || oracleFlashbackGrammar() || oraclePaginationGrammar() || mySqlJsonValueGrammar() ||
         mySqlJsonMembershipGrammar() || mySqlFullTextGrammar() || postgresJsonPredicateGrammar() ||
         postgresJsonGrammar() || sqlServerFullTextGrammar()) return;
     if (dialect == Dialect::SQLServer && before.size() == 1 &&
@@ -8766,7 +8787,7 @@ class Completer {
       if (dialect == Dialect::H2) words.insert(words.end(), {"MERGE INTO", "EXPLAIN"});
       if (mysql(dialect)) for(auto word:{"DELIMITER","SHOW","DESCRIBE","EXPLAIN"}) words.push_back(word);
       if (dialect == Dialect::PostgreSQL && options.language.extension == SqlExtension::None) {
-        words.push_back("EXPLAIN");
+        words.insert(words.end(), {"EXPLAIN", "LISTEN", "NOTIFY", "UNLISTEN"});
         if (!routineHeader &&
             featureStatus(dialect, options.language, SqlFeature::PostgresRepack) == FeatureStatus::Available)
           words.push_back("REPACK");

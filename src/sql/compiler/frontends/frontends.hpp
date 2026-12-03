@@ -29,6 +29,7 @@ private:
   bool sessionStatementAhead() const override;
   Statement sessionStatement() override;
   Statement searchPathStatement();
+  Statement notificationStatement();
   PgSettingValue runtimeSettingValue(bool timeZone);
   bool privilegeStatementAhead() const override;
   Statement privilegeStatement() override;

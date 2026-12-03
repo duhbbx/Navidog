@@ -372,6 +372,14 @@ public:
     m.db2Schema = s.db2Schema;
     m.postgresSearchPath = s.postgresSearchPath;
     m.postgresRuntimeSetting = s.postgresRuntimeSetting;
+    if (s.postgresNotification) {
+      const auto &syntax = *s.postgresNotification;
+      auto notification = std::make_shared<BasicPgNotification<std::string>>();
+      if (syntax.channel) notification->channel = identifier(c, *syntax.channel);
+      notification->payload = syntax.payload;
+      notification->payloadOrigin = syntax.payloadOrigin;
+      m.postgresNotification = std::move(notification);
+    }
     m.postgresWalWait = s.postgresWalWait;
     m.mysqlSignal = s.mysqlSignal;
     if (m.mysqlSignal) m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;

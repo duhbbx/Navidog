@@ -878,7 +878,10 @@ enum class StatementKind {
   PostgresRepack,
   PostgresWalWait,
   Deny,
-  SqlServerSet
+  SqlServerSet,
+  PostgresListen,
+  PostgresNotify,
+  PostgresUnlisten
 };
 
 enum class SqlServerSetOption {
@@ -1003,6 +1006,11 @@ struct PgRuntimeSetting {
   std::vector<std::string> parameter;
   SourceRange parameterOrigin;
   std::vector<PgSettingValue> values;
+};
+template <class Name> struct BasicPgNotification {
+  std::optional<Name> channel; // Absent for UNLISTEN *.
+  std::optional<std::string> payload;
+  SourceRange payloadOrigin;
 };
 enum class Db2SchemaValueKind { Identifier, String, Authorization, HostVariable };
 struct Db2SchemaSetting {
@@ -2432,6 +2440,7 @@ struct Statement {
   std::shared_ptr<const Db2SchemaSetting> db2Schema;
   std::shared_ptr<const PgSearchPath> postgresSearchPath = {};
   std::shared_ptr<const PgRuntimeSetting> postgresRuntimeSetting = {};
+  std::shared_ptr<const BasicPgNotification<NamePart>> postgresNotification = {};
   std::shared_ptr<const PgWalWait> postgresWalWait = {};
   std::shared_ptr<const PgRepackSyntax> postgresRepack = {};
   std::shared_ptr<const BasicPgPrivilegeChange<NamePart, QualifiedName>> postgresPrivilege = {};
@@ -2940,6 +2949,7 @@ struct ModelStatement {
   std::shared_ptr<const Db2SchemaSetting> db2Schema;
   std::shared_ptr<const PgSearchPath> postgresSearchPath = {};
   std::shared_ptr<const PgRuntimeSetting> postgresRuntimeSetting = {};
+  std::shared_ptr<const BasicPgNotification<std::string>> postgresNotification = {};
   std::shared_ptr<const PgWalWait> postgresWalWait = {};
   std::shared_ptr<const ModelPgRepack> postgresRepack = {};
   std::shared_ptr<const BasicPgPrivilegeChange<std::string, std::vector<std::string>>> postgresPrivilege = {};

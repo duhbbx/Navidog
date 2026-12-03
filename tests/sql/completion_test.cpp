@@ -1847,6 +1847,13 @@ int main() {
       expect(complete(pg, "WAIT F|"), "FOR LSN", CompletionKind::Keyword);
       expect(complete(pg, "WAIT FOR LSN '0/0' WITH (TIME|)"), "TIMEOUT", CompletionKind::Keyword);
       expect(complete(pg, "WAIT FOR LSN '0/0' WITH (MODE primary_|)"), "primary_flush", CompletionKind::Keyword);
+      expect(complete(pg, "LISTEN Activity_Changed; NOTIFY activity_ch|"),
+          "activity_changed", CompletionKind::Keyword);
+      expect(complete(pg, R"(LISTEN "Mixed Channel"; UNLISTEN "Mixed|")"),
+          "Mixed Channel", CompletionKind::Keyword);
+      expect(complete(pg, "UNLISTEN |"), "*", CompletionKind::Keyword);
+      expect(complete(pg, "NOTIFY activity_changed, |"), "''", CompletionKind::Snippet);
+      expect(complete(pg, "SELECT pg_notif|"), "PG_NOTIFY", CompletionKind::Function);
       expect(complete(Dialect::SQLServer, "SET QUOTED_I|"), "QUOTED_IDENTIFIER", CompletionKind::Keyword);
       expect(complete(Dialect::SQLServer, "SET NOCOUNT, XACT_|"), "XACT_ABORT", CompletionKind::Keyword);
       expect(complete(Dialect::SQLServer, "SET STATISTICS IO, T|"), "TIME", CompletionKind::Keyword);

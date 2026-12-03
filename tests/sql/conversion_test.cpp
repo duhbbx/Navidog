@@ -997,6 +997,28 @@ int main() {
     }
     {
       constexpr auto pg = Dialect::PostgreSQL;
+      const std::string notification =
+          R"(LISTEN Notice_Channel; BEGIN; NOTIFY Notice_Channel, E'one\\two'; )"
+          R"(NOTIFY "Mixed Channel", $$中文's$$; COMMIT; UNLISTEN "Mixed Channel"; UNLISTEN *;)";
+      const auto notifications = compile(pg, notification);
+      require(notifications->ok() &&
+                  dumpAST(*notifications).find("postgresNotification") != std::string::npos &&
+                  dumpModel(*notifications).find(R"("channel":"notice_channel")") != std::string::npos,
+              "PostgreSQL notification channels and payloads were lost from the AST or IR");
+      const auto nativeNotification = convertSql(pg, pg, notification);
+      require(nativeNotification.ok() &&
+                  nativeNotification.sql.find(R"(NOTIFY "notice_channel", E'one\\two')") != std::string::npos &&
+                  nativeNotification.sql.find("UNLISTEN *") != std::string::npos &&
+                  compile(pg, nativeNotification.sql)->ok(),
+              "PostgreSQL transport changed channel or payload bytes in a native round trip");
+      require(!compile(pg, "NOTIFY samples, repeat('x', 8001);")->ok() &&
+                  !compile(pg, "LISTEN app.samples;")->ok() &&
+                  !convertSql(pg, Dialect::SQLServer, notification).ok(),
+              "PostgreSQL notification accepted an expression, qualified channel or incompatible target");
+      const auto notifyProcedure = convertSql(pg, pg,
+          "CREATE PROCEDURE announce() LANGUAGE plpgsql AS $$ BEGIN NOTIFY announce, 'done'; END; $$;");
+      require(notifyProcedure.ok() && notifyProcedure.sql.find(R"(NOTIFY "announce", 'done')") != std::string::npos,
+              "PostgreSQL notification inside a routine did not survive conversion");
       const std::string extension = "CREATE EXTENSION IF NOT EXISTS hstore WITH SCHEMA archive VERSION '1.8'; "
           "ALTER EXTENSION hstore SET SCHEMA public; "
           "ALTER EXTENSION hstore ADD FUNCTION public.echo_id(IN value integer); "

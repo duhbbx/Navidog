@@ -8,7 +8,9 @@
 #include <set>
 namespace navidog::sql::compiler {
 bool PostgreSQLParser::sessionStatementAhead() const {
-  if (context_.options.extension != SqlExtension::None || (!at("SET") && !at("SHOW") && !at("RESET")))
+  if (context_.options.extension != SqlExtension::None) return false;
+  if (at("LISTEN") || at("NOTIFY") || at("UNLISTEN")) return true;
+  if (!at("SET") && !at("SHOW") && !at("RESET"))
     return false;
   if (at("SHOW") || at("RESET")) return true;
   std::size_t offset = at("LOCAL", 1) || (at("SESSION", 1) && !at("AUTHORIZATION", 2)) ? 2 : 1;
@@ -24,6 +26,7 @@ bool PostgreSQLParser::sessionStatementAhead() const {
 }
 
 Statement PostgreSQLParser::sessionStatement() {
+  if (at("LISTEN") || at("NOTIFY") || at("UNLISTEN")) return notificationStatement();
   const bool set = at("SET");
   const std::size_t offset = set && (at("LOCAL", 1) || (at("SESSION", 1) && !at("AUTHORIZATION", 2))) ? 2 : 1;
   const auto &parameter = tokens_[std::min(cursor_ + offset, tokens_.size() - 1)];
@@ -134,6 +137,28 @@ Statement PostgreSQLParser::sessionStatement() {
       analysisDiagnostics_.push_back({DiagnosticCode::UnsupportedVersion, value.origin,
           "PostgreSQL 19 and later require standard_conforming_strings to remain enabled"});
   }
+  return statement;
+}
+
+Statement PostgreSQLParser::notificationStatement() {
+  Statement statement;
+  auto notification = std::make_shared<BasicPgNotification<NamePart>>();
+  if (eat("LISTEN")) statement.kind = StatementKind::PostgresListen;
+  else if (eat("NOTIFY")) statement.kind = StatementKind::PostgresNotify;
+  else {
+    expect("UNLISTEN");
+    statement.kind = StatementKind::PostgresUnlisten;
+  }
+  if (statement.kind != StatementKind::PostgresUnlisten || !eat("*"))
+    notification->channel = namePart();
+  if (statement.kind == StatementKind::PostgresNotify && eat(",")) {
+    if (current().kind != TokenKind::String)
+      fail("NOTIFY requires a string literal payload");
+    auto payload = take();
+    notification->payloadOrigin = payload.range;
+    notification->payload = std::move(payload.value);
+  }
+  statement.postgresNotification = std::move(notification);
   return statement;
 }
 

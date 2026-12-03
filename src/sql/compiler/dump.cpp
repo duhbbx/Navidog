@@ -1562,6 +1562,19 @@ void postgresWalWaitJson(std::ostream &out, const std::shared_ptr<const PgWalWai
   if (wait->noThrow) out << ",\"noThrow\":" << (*wait->noThrow ? "true" : "false");
   out << '}';
 }
+template <class Name, class Emit>
+void postgresNotificationJson(std::ostream &out, const std::shared_ptr<const BasicPgNotification<Name>> &notification,
+                              Emit emitName) {
+  if (!notification) return;
+  out << ",\"postgresNotification\":{\"channel\":";
+  if (notification->channel) emitName(*notification->channel);
+  else out << "null";
+  if (notification->payload) {
+    out << ",\"payload\":" << json(*notification->payload) << ",\"payloadRange\":";
+    range(out, notification->payloadOrigin);
+  }
+  out << '}';
+}
 void postgresRuntimeSettingJson(std::ostream &out, const std::shared_ptr<const PgRuntimeSetting> &setting) {
   if (!setting) return;
   out << ",\"postgresRuntimeSetting\":{\"action\":" << int(setting->action) << ",\"form\":" << int(setting->form)
@@ -2531,6 +2544,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   db2SchemaJson(out, s.db2Schema);
   postgresSearchPathJson(out, s.postgresSearchPath);
   postgresRuntimeSettingJson(out, s.postgresRuntimeSetting);
+  postgresNotificationJson(out, s.postgresNotification, [&](const auto &part) { namePartJson(out, c, part); });
   postgresRepackJson(out, s.postgresRepack, [&](const auto &n) { names(out, c, n); });
   postgresWalWaitJson(out, s.postgresWalWait);
   postgresExtensionJson(out, c, s.postgresExtension, [&](const auto &n) { names(out, c, n); });
@@ -2835,6 +2849,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     db2SchemaJson(out, m.db2Schema);
     postgresSearchPathJson(out, m.postgresSearchPath);
     postgresRuntimeSettingJson(out, m.postgresRuntimeSetting);
+    postgresNotificationJson(out, m.postgresNotification, [&](const auto &part) { out << json(part); });
     postgresRepackJson(out, m.postgresRepack, [&](const auto &n) { strings(out, n); });
     postgresWalWaitJson(out, m.postgresWalWait);
     postgresExtensionJson(out, c, m.postgresExtension, [&](const auto &n) { strings(out, n); });

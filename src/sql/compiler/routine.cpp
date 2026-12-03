@@ -2354,6 +2354,9 @@ class RoutineParser {
     const bool pgCursor = lexed.dialect == Dialect::PostgreSQL &&
         (is("OPEN") || is("FETCH") || is("CLOSE") || is("MOVE")) &&
         !is(":=", 1) && !is("=", 1) && !is(".", 1);
+    const bool pgNotification = lexed.dialect == Dialect::PostgreSQL &&
+        (is("LISTEN") || is("NOTIFY") || is("UNLISTEN")) &&
+        (token(1).kind == TokenKind::Word || token(1).kind == TokenKind::Identifier || is("*", 1));
     const bool cursor = pgCursor || ((my || lexed.dialect == Dialect::Oracle) &&
                         (is("OPEN") || is("FETCH") || is("CLOSE")));
     const bool signal = my && (is("SIGNAL") || is("RESIGNAL"));
@@ -2565,7 +2568,7 @@ class RoutineParser {
                ((lexed.dialect == Dialect::Oracle || lexed.dialect == Dialect::PostgreSQL) &&
                 is("LOCK") && (is("TABLE", 1) || (lexed.dialect == Dialect::PostgreSQL &&
                      !is(":=", 1) && !is("=", 1) && !is(".", 1)))) ||
-               transaction || prepared || tsqlExec || tsqlCursor) {
+               transaction || prepared || tsqlExec || tsqlCursor || pgNotification) {
       n.kind = ProceduralKind::Sql;
       const auto first = at;
       n.expression = statementExpression();

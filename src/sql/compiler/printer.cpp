@@ -4183,6 +4183,26 @@ public:
       put(setting.enabled ? " ON" : " OFF");
       break;
     }
+    case StatementKind::PostgresListen:
+    case StatementKind::PostgresNotify:
+    case StatementKind::PostgresUnlisten: {
+      if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None ||
+          !q.postgresNotification)
+        fail("the notification statement requires native PostgreSQL session semantics");
+      const auto &notification = *q.postgresNotification;
+      put(statementKindName(q.kind));
+      put(" ");
+      if (notification.channel) identifier(*notification.channel);
+      else if (q.kind == StatementKind::PostgresUnlisten) put("*");
+      else fail("missing PostgreSQL notification channel", DiagnosticCode::InvalidQueryShape);
+      if (notification.payload) {
+        if (q.kind != StatementKind::PostgresNotify)
+          fail("unexpected PostgreSQL notification payload", DiagnosticCode::InvalidQueryShape);
+        put(", ");
+        literal(*notification.payload);
+      }
+      break;
+    }
     case StatementKind::PostgresRuntimeSetting: {
       if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !q.postgresRuntimeSetting)
         fail("the run-time setting requires native PostgreSQL session semantics");
