@@ -2916,7 +2916,6 @@ class HepPlanner {
     }
     return leaves;
   }
-  enum class UnionColumnTypes { SignedIntegers, NativeScalars };
   compiler::TypeId unionLeafTypeId(RelId leaf, std::size_t ordinal) {
     const auto &query = modelQuery(plan, plan.nodes.at(leaf).query);
     return query.expressions.at(query.projections[ordinal].expression).sqlType;
@@ -2924,13 +2923,12 @@ class HepPlanner {
   const compiler::SqlType &unionLeafType(RelId leaf, std::size_t ordinal) {
     return plan.program.types.get(unionLeafTypeId(leaf, ordinal));
   }
-  std::optional<std::vector<RelId>> verifiedUnionLeaves(const RelNode &root, UnionColumnTypes allowed) {
+  std::optional<std::vector<RelId>> matchingScalarUnionLeaves(const RelNode &root) {
     if (!isUnionAll(root) || root.outputs.empty() || root.outputs.size() > 64) return {};
     const auto leaves = collectDirectUnionLeaves(root);
     if (!leaves) return {};
     for (std::size_t ordinal = 0; ordinal < root.outputs.size(); ++ordinal) {
       const auto &expected = unionLeafType(leaves->front(), ordinal);
-      if (allowed == UnionColumnTypes::SignedIntegers && !signedIntegerBits(expected)) return {};
       for (const auto arm : *leaves) {
         c.stop();
         if (!identicalPostgresUnionTypes(expected, unionLeafType(arm, ordinal))) return {};
@@ -3090,7 +3088,7 @@ class HepPlanner {
       if (!field || !containsOutput(project,*field)) return id;
     }
 
-    const auto leaves=verifiedUnionLeaves(*input,UnionColumnTypes::NativeScalars);
+    const auto leaves=matchingScalarUnionLeaves(*input);
     if (!leaves) return id;
     std::vector<std::size_t> positions;
     c.charge(project.keys.size()*sizeof(std::size_t));
@@ -3430,24 +3428,27 @@ class HepPlanner {
     result.inputs = {append(std::move(finalAggregate))};
     return append(std::move(result));
   }
-  struct UnionFilterArm {
+  enum class UnionColumnTypes { SignedIntegers, NativeScalars };
+  struct VerifiedUnionArm {
     RelId input;
     std::vector<IntegerWidening> widenings;
   };
-  std::optional<std::vector<UnionFilterArm>> verifyUnionFilterArms(
-      const RelNode &set, const compiler::ModelStatement &owner) {
+  std::optional<std::vector<VerifiedUnionArm>> verifyUnionArms(
+      const RelNode &set, const compiler::ModelStatement &owner, UnionColumnTypes allowed) {
     const auto width = set.outputs.size();
-    if (!width || width > 64 || set.query != owner.id || owner.projections.size() != width) return {};
+    if (!isUnionAll(set) || !width || width > 64 || set.query != owner.id || owner.projections.size() != width)
+      return {};
     const auto leaves = collectDirectUnionLeaves(set);
     if (!leaves) return {};
-    std::vector<UnionFilterArm> arms;
+    std::vector<VerifiedUnionArm> arms;
     arms.reserve(leaves->size());
     for (const auto leaf : *leaves) arms.push_back({leaf, {}});
-    c.charge(arms.size() * sizeof(UnionFilterArm));
+    c.charge(arms.size() * sizeof(VerifiedUnionArm));
     for (std::size_t ordinal = 0; ordinal < width; ++ordinal) {
       const auto target = owner.expressions.at(owner.projections[ordinal].expression).sqlType;
       const auto &expected = plan.program.types.get(target);
       const auto bits = signedIntegerBits(expected);
+      if (allowed == UnionColumnTypes::SignedIntegers && !bits) return {};
       bool hasExactInput = false;
       for (auto &arm : arms) {
         c.stop();
@@ -3465,6 +3466,18 @@ class HepPlanner {
       if (!hasExactInput) return {};
     }
     return arms;
+  }
+  RelId applyUnionWidenings(VerifiedUnionArm arm) {
+    if (arm.widenings.empty()) return arm.input;
+    const auto &input = plan.nodes.at(arm.input);
+    RelNode cast;
+    cast.kind = RelKind::Coerce;
+    cast.query = input.query;
+    cast.origin = input.origin;
+    cast.outputs = input.outputs;
+    cast.inputs = {arm.input};
+    cast.integerWidenings = std::move(arm.widenings);
+    return append(std::move(cast));
   }
   RelId pushSetFilter(RelId id, const RelNode &filter, const RelNode &wrapper) {
     using namespace compiler;
@@ -3491,9 +3504,9 @@ class HepPlanner {
             return column.query == query.id && column.table == *wrapper.table && containsOutput(wrapper, column);
           })) return id;
     }
-    std::vector<UnionFilterArm> arms;
+    std::vector<VerifiedUnionArm> arms;
     if (isUnionAll(*set)) {
-      auto validated = verifyUnionFilterArms(*set, setQuery);
+      auto validated = verifyUnionArms(*set, setQuery, UnionColumnTypes::NativeScalars);
       if (!validated) return id;
       arms = std::move(*validated);
     } else {
@@ -3504,30 +3517,19 @@ class HepPlanner {
     // reference their original, immutable query expression arena.
     auto moved = *set;
     moved.outputs = filter.outputs;
-    auto wrappedFilter = [&](UnionFilterArm arm) {
-      if (!arm.widenings.empty()) {
-        const auto &input = plan.nodes.at(arm.input);
-        RelNode cast;
-        cast.kind = RelKind::Coerce;
-        cast.query = input.query;
-        cast.origin = input.origin;
-        cast.outputs = input.outputs;
-        cast.inputs = {arm.input};
-        cast.integerWidenings = std::move(arm.widenings);
-        arm.input = append(std::move(cast));
-      }
+    auto wrappedFilter = [&](RelId arm) {
       RelNode alias;
       alias.kind = RelKind::Rename;
       alias.query = wrapper.query;
       alias.origin = wrapper.origin;
       alias.outputs = wrapper.outputs;
-      alias.inputs = {arm.input};
+      alias.inputs = {arm};
       auto selection = filter;
       selection.inputs = {append(std::move(alias))};
       return append(std::move(selection));
     };
     moved.inputs.clear();
-    for (auto &arm : arms) moved.inputs.push_back(wrappedFilter(std::move(arm)));
+    for (auto &arm : arms) moved.inputs.push_back(wrappedFilter(applyUnionWidenings(std::move(arm))));
     return append(std::move(moved));
   }
   struct SetFilterArm {
@@ -3986,7 +3988,7 @@ class HepPlanner {
     if (set.query != query.id || !query.setOperation || query.setOperation->recursive ||
         !columns(set.outputs, sort.outputs) || query.tables.size() != 1 || !query.tables[0].pseudo)
       return id;
-    const auto arms = verifiedUnionLeaves(set, UnionColumnTypes::SignedIntegers);
+    auto arms = verifyUnionArms(set, query, UnionColumnTypes::SignedIntegers);
     if (!arms) return id;
     // Two rows that tie on every output position are interchangeable even
     // around OFFSET. An ORDER BY prefix can select different visible rows.
@@ -4001,12 +4003,12 @@ class HepPlanner {
     }
     if (std::find(compared.begin(), compared.end(), false) != compared.end()) return id;
     set.inputs.clear();
-    for (const auto arm : *arms) {
+    for (auto &arm : *arms) {
       RelNode alias;
       alias.kind = RelKind::Rename;
       alias.query = query.id;
       alias.origin = set.origin;
-      alias.inputs = {arm};
+      alias.inputs = {applyUnionWidenings(std::move(arm))};
       alias.outputs = set.outputs;
       auto localSort = sort;
       localSort.inputs = {append(std::move(alias))};

@@ -4854,8 +4854,12 @@ private slots:
         };
         run("CREATE TABLE public.page_left_owned(n INT,id INT)");
         run("CREATE TABLE public.page_right_owned(v INT,seq INT)");
+        run("CREATE TABLE public.page_small_owned(n SMALLINT,id BIGINT)");
+        run("CREATE TABLE public.page_big_owned(n BIGINT,id SMALLINT)");
         run("INSERT INTO public.page_left_owned VALUES(NULL,10),(7,3),(7,3),(7,4),(5,6),(3,9),(1,11)");
         run("INSERT INTO public.page_right_owned VALUES(NULL,10),(7,3),(7,7),(6,5),(4,8),(2,12)");
+        run("INSERT INTO public.page_small_owned VALUES(NULL,10),(7,3),(7,3),(3,2147483648),(-8,NULL)");
+        run("INSERT INTO public.page_big_owned VALUES(2147483649,2),(7,3),(3,NULL),(NULL,10),(-8,2)");
         const auto snapshot=collectMetadata(*db,profile_,"public",token);
         const MetadataCatalog catalog(std::make_shared<const MetadataSnapshot>(snapshot));
         const NameResolutionContext context{profile_.database.toStdString(),"public",Dialect::PostgreSQL};
@@ -4914,6 +4918,28 @@ private slots:
                 QCOMPARE(generated.columnTypes, original.columnTypes);
             }
         }
+        const std::string small = "SELECT n AS score,id FROM public.page_small_owned";
+        const std::string big = "SELECT n AS score,id FROM public.page_big_owned";
+        for (const auto &branches : {small + " UNION ALL " + left + " UNION ALL " + big,
+             "(" + big + " UNION ALL " + small + ") UNION ALL (" + right + " UNION ALL " + small + ")"}) {
+            for (const auto *suffix : {" ORDER BY 1 DESC NULLS FIRST,2 NULLS LAST LIMIT 6 OFFSET 2",
+                                       " ORDER BY 1 ASC NULLS LAST,2 DESC NULLS FIRST LIMIT 4 OFFSET 6"}) {
+                const auto sql = branches + suffix;
+                const auto optimized = planned(sql);
+                const auto distributed = std::find_if(optimized.rules.begin(), optimized.rules.end(),
+                    [](const auto &rule) { return rule.rule == "HepSortUnionTranspose"; });
+                QVERIFY(distributed != optimized.rules.end());
+                const auto emitted = opt::generatePlanSql(optimized.logical, optimized.heuristicRoot);
+                QVERIFY2(emitted.ok(), emitted.diagnostics.empty() ? "no SQL" : emitted.diagnostics.front().message.c_str());
+                QVERIFY(emitted.sql.find(" AS bigint)") != std::string::npos);
+                const auto expected = run(QString::fromStdString(sql));
+                const auto result = run(QString::fromStdString(emitted.sql));
+                QCOMPARE(result.rows, expected.rows);
+                QCOMPARE(result.columns, expected.columns);
+                QCOMPARE(result.columnTypes, expected.columnTypes);
+            }
+        }
+        run("DROP TABLE public.page_small_owned,public.page_big_owned");
         opt::MemoryStatistics estimates;
         for (const auto &[name, columns] : std::vector<std::pair<std::string,std::vector<std::string>>>{
                  {"page_left_owned",{"n","id"}},{"page_right_owned",{"v","seq"}}}) {
