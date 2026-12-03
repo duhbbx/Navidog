@@ -720,6 +720,14 @@ int main() {
       const auto random = convertSql(pg, pg, boundedRandom);
       require(random.ok() && compile(pg, random.sql)->ok() && !convertSql(pg, Dialect::SQLite, boundedRandom).ok(),
               "bounded RANDOM must preserve PostgreSQL semantics during conversion");
+      const std::string overlap = "SELECT (ARRAY[1,2] && ARRAY[2]) AND TRUE, "
+          "'[1,4)'::int4range -|- '[4,6)'::int4range, 'cat'::tsquery && 'dog'::tsquery;";
+      const auto nativeOverlap = convertSql(pg, pg, overlap);
+      require(nativeOverlap.ok() && nativeOverlap.sql.find(" && ") != std::string::npos &&
+                  nativeOverlap.sql.find(" -|- ") != std::string::npos && compile(pg, nativeOverlap.sql)->ok(),
+              "PostgreSQL overlap and range operators must round trip with native precedence");
+      require(!convertSql(pg, Dialect::MySQL, overlap).ok(),
+              "PostgreSQL collection overlap is not MySQL boolean AND");
       const auto ioRoundTrip = convertSql(pg, pg, ioSource);
       require(ioRoundTrip.ok() && ioRoundTrip.sql.find("IO ON") != std::string::npos &&
                   compile(pg, ioRoundTrip.sql)->ok(),

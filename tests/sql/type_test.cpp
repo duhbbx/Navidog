@@ -366,6 +366,19 @@ void postgresParameterTypes() {
   const auto randomParameters = parse(pg, "SELECT RANDOM(1::bigint, max => $1), RANDOM_NORMAL($2)");
   checkParameter(*randomParameters, "$1", TypeFamily::Integer, 64, 1);
   checkParameter(*randomParameters, "$2", TypeFamily::Floating, 64, 1);
+  const auto overlap = parse(pg, "SELECT ARRAY[1] && $1, $2 <@ ARRAY['a'], "
+      "'cat'::tsquery && 'dog'::tsquery, '[1,4)'::int4range -|- '[4,5)'::int4range");
+  checkParameter(*overlap, "$1", TypeFamily::Integer, 32, 1);
+  checkParameter(*overlap, "$2", TypeFamily::VarCharacter, {}, 1);
+  check(projected(*overlap, 0).family == TypeFamily::Boolean &&
+        projected(*overlap, 2).opaqueName == std::vector<std::string>{"tsquery"} &&
+        projected(*overlap, 3).family == TypeFamily::Boolean,
+        "PostgreSQL overlap must distinguish array, full-text and range result types");
+  LanguageOptions noMultiranges;
+  noMultiranges.postgresMajor = 13;
+  const auto olderRange = compile(pg, "SELECT '[1,4)'::int4range && '{[2,3)}'::int4multirange", noMultiranges);
+  check(!olderRange->ok() && olderRange->diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
+        "PostgreSQL 13 must report the multirange version boundary");
   for (const auto &[version, sql] : std::vector<std::pair<int, const char *>>{
       {15, "SELECT RANDOM_NORMAL()"}, {16, "SELECT RANDOM(1, 2)"},
       {18, "SELECT RANDOM(DATE '2024-01-01', DATE '2024-02-01')"}}) {

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <set>
@@ -410,6 +411,37 @@ bool pgKnownNonText(const SqlType &type) {
   const auto category = knownPgCategory(type);
   return (category && *category != PgTypeCategory::Text) ||
          (type.arrayDimensions && type.opaqueName.empty()) || pgJsonType(type);
+}
+bool pgDifferentArrayElements(SqlType left, SqlType right) {
+  left.arrayDimensions = right.arrayDimensions = 0;
+  const auto a = knownPgCategory(left), b = knownPgCategory(right);
+  if (!a || !b) return false;
+  if (a != b) return true;
+  if (*a == PgTypeCategory::Numeric) {
+    if ((left.family == TypeFamily::Integer) != (right.family == TypeFamily::Integer) ||
+        (left.family == TypeFamily::Floating) != (right.family == TypeFamily::Floating)) return true;
+    return left.bits && right.bits && left.bits != right.bits;
+  }
+  if (*a == PgTypeCategory::DateTime) {
+    return left.family != right.family ||
+        (left.timeZone != TimeZoneKind::Unknown && right.timeZone != TimeZoneKind::Unknown && left.timeZone != right.timeZone);
+  }
+  return false;
+}
+struct PgRangeType {
+  std::size_t subtype;
+  bool multirange;
+};
+std::optional<PgRangeType> pgKnownRange(const SqlType &type) {
+  static constexpr std::string_view ranges[][2] = {
+      {"int4range", "int4multirange"}, {"int8range", "int8multirange"},
+      {"numrange", "nummultirange"}, {"daterange", "datemultirange"},
+      {"tsrange", "tsmultirange"}, {"tstzrange", "tstzmultirange"}};
+  for (std::size_t i = 0; i < std::size(ranges); ++i) {
+    if (postgresNativeType(type, ranges[i][0])) return PgRangeType{i, false};
+    if (postgresNativeType(type, ranges[i][1])) return PgRangeType{i, true};
+  }
+  return {};
 }
 SqlType pgCommon(const std::vector<SqlType> &types) {
   if (types.empty()) return {};
@@ -1174,6 +1206,59 @@ class Inference {
     result.nullability = combined(arguments);
     return result;
   }
+  SqlType postgresOverlapOrContainment(const ModelStatement &query, const ModelExpression &e,
+                                     const std::vector<SqlType> &inputs) {
+    const auto &left = inputs[0], &right = inputs[1];
+    const auto boolean = [&] { return categoryType(ValueType::Boolean, combined(inputs)); };
+    const auto invalid = [&](std::size_t index, std::string message) {
+      c.report(DiagnosticCode::InvalidQueryShape, query.expressions.at(e.operands[index]).origin, std::move(message));
+    };
+    if (left.arrayDimensions || right.arrayDimensions) {
+      if (e.value != "&&" && e.value != "@>" && e.value != "<@") {
+        invalid(left.arrayDimensions ? 0 : 1, "PostgreSQL range position operators do not accept arrays");
+        return {};
+      }
+      if (left.arrayDimensions && right.arrayDimensions) {
+        if (pgDifferentArrayElements(left, right))
+          invalid(1, "PostgreSQL array overlap and containment require the same element type");
+      } else {
+        const auto index = left.arrayDimensions ? 1u : 0u;
+        if (knownPgCategory(inputs[index]) || pgJsonType(inputs[index]))
+          invalid(index, "PostgreSQL array overlap and containment require two array operands");
+      }
+      return boolean();
+    }
+    const auto knownTextQuery = [](const SqlType &value) { return postgresNativeType(value, "tsquery"); };
+    if (knownTextQuery(left) || knownTextQuery(right)) {
+      const auto other = knownTextQuery(left) ? 1u : 0u;
+      if (e.value != "&&" || knownPgCategory(inputs[other]) || pgJsonType(inputs[other])) {
+        invalid(other, "PostgreSQL accepts tsquery && tsquery, which returns a tsquery");
+        return {};
+      }
+      auto type = knownTextQuery(left) ? left : right;
+      type.nullability = combined(inputs);
+      return type;
+    }
+    const auto a = pgKnownRange(left), b = pgKnownRange(right);
+    if (a || b) {
+      if (((a && a->multirange) || (b && b->multirange)) && !c.options.postgresAtLeast(14)) {
+        c.report(DiagnosticCode::UnsupportedVersion, e.origin, "multirange operators require PostgreSQL 14 or later");
+      } else if (a && b && a->subtype != b->subtype) {
+        invalid(1, "PostgreSQL range operators require matching range element types");
+      } else if (!a || !b) {
+        const auto other = a ? 1u : 0u;
+        if (knownPgCategory(inputs[other]) || pgJsonType(inputs[other]))
+          invalid(other, "PostgreSQL range overlap and position require two range or multirange operands");
+      }
+      return boolean();
+    }
+    if ((knownPgCategory(left) || pgJsonType(left)) && (knownPgCategory(right) || pgJsonType(right)))
+      invalid(1, "no PostgreSQL overlap or range overload for these scalar types");
+    for (const auto geometry : {"box", "polygon", "circle"})
+      if (e.value != "-|-" && postgresNativeType(left, geometry) && postgresNativeType(right, geometry))
+        return boolean();
+    return {}; // Extension types and unresolved overloads are left to the server.
+  }
   SqlType postgresJsonBinary(const ModelStatement &query, const ModelExpression &e,
                              PostgresJsonOperator op, const std::vector<SqlType> &inputs) {
     using Operand = PostgresOperatorOperand;
@@ -1610,6 +1695,12 @@ class Inference {
         break;
       }
       const bool pg=c.dialect==Dialect::PostgreSQL,ora=c.dialect==Dialect::Oracle;
+      if (pg && c.options.extension == SqlExtension::None &&
+          (postgresOverlapOrRangeOperator(e.value) ||
+           ((e.value == "@>" || e.value == "<@") && (a.arrayDimensions || b.arrayDimensions)))) {
+        type = postgresOverlapOrContainment(q, e, operands);
+        break;
+      }
       if (pg && (postgresRegexMatchOperator(e.value) || postgresSimilarMatchOperator(e.value))) {
         for (std::size_t i = 0; i < operands.size(); ++i)
           if (pgKnownNonText(operands[i]))
@@ -2423,6 +2514,12 @@ class Inference {
           const auto &args = e.operands;
           if (args.size() == 1 && e.kind == ExprKind::Cast) {
             here(args.front(), c.model.types.get(e.sqlType));
+          } else if (e.kind == ExprKind::Binary && args.size() == 2 && c.options.extension == SqlExtension::None &&
+                     (e.value == "&&" || e.value == "@>" || e.value == "<@") &&
+                     (typeOf(args.front()).arrayDimensions || typeOf(args.back()).arrayDimensions)) {
+            const auto &left = typeOf(args.front()), &right = typeOf(args.back());
+            if (left.arrayDimensions) here(args.back(), left);
+            if (right.arrayDimensions) here(args.front(), right);
           } else if (e.kind == ExprKind::Binary && args.size() == 2 &&
                      hasFeatureGrammar(c.model.sourceProfile(), SqlFeature::PostgresJsonOperators) &&
                      postgresJsonOperator(e.value)) {

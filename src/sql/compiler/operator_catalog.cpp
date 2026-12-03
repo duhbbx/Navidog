@@ -269,6 +269,9 @@ bool postgresRegexMatchOperator(std::string_view op) {
 bool postgresSimilarMatchOperator(std::string_view op) {
   return op == "SIMILAR TO" || op == "NOT SIMILAR TO";
 }
+bool postgresOverlapOrRangeOperator(std::string_view op) {
+  return op == "&&" || op == "&<" || op == "&>" || op == "-|-";
+}
 TypeResolution resolveAggregateType(Dialect dialect, std::string_view function, const SqlType &input,
                                     const Db2AggregateOptions &db2) {
   const auto name = asciiUpper(function);

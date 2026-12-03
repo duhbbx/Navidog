@@ -29,6 +29,7 @@ bool builtinAcceptsDistinctAll(Dialect,std::string_view);
 bool nativeFunctionNeedsAdjacentParen(Dialect,std::string_view);
 bool postgresRegexMatchOperator(std::string_view);
 bool postgresSimilarMatchOperator(std::string_view);
+bool postgresOverlapOrRangeOperator(std::string_view);
 RoutineKind callKind(const ModelExpression &, Dialect);
 FunctionVolatility callVolatility(const ModelExpression &, Dialect);
 const char *routineKindName(RoutineKind);

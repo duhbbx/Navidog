@@ -485,6 +485,9 @@ public:
     }
     if (plan.program.sourceProfile().dialect == Dialect::PostgreSQL &&
         plan.program.sourceProfile().extension == SqlExtension::None) {
+      for (const auto &expression : q.expressions)
+        if (expression.kind == ExprKind::Binary && postgresOverlapOrRangeOperator(expression.value))
+          context.fail(expression.origin, "PostgreSQL overlap and range operators require native overload resolution");
       const auto pattern = std::find_if(q.expressions.begin(), q.expressions.end(), [](const auto &expression) {
         if (expression.kind == ExprKind::PostgresSubstring) return true;
         if (expression.kind == ExprKind::Binary || expression.kind == ExprKind::LikeEscape)

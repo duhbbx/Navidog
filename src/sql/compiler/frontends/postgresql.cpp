@@ -765,7 +765,8 @@ void PostgreSQLParser::lockingRead(SelectStatement &s) {
 }
 std::pair<std::string, int> PostgreSQLParser::binaryOperator() const {
   if (context_.options.extension == SqlExtension::None) {
-    if (current().kind == TokenKind::Symbol && postgresRegexMatchOperator(current().value))
+    if (current().kind == TokenKind::Symbol &&
+        (postgresRegexMatchOperator(current().value) || postgresOverlapOrRangeOperator(current().value)))
       return {current().value, 70};
     if (at("SIMILAR") && (depth_ != postgresSubstringInputDepth_ || at("TO", 1)))
       return {"SIMILAR TO", 60};

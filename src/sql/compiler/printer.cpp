@@ -831,7 +831,10 @@ class Printer {
         if (e.operands.size() != 2)
           fail("invalid binary arity", DiagnosticCode::InvalidQueryShape);
         const bool postgresOperators = hasFeatureGrammar(program.sourceProfile(), SqlFeature::PostgresJsonOperators);
-        const bool postgresNativeOperator = postgresOperators && bool(postgresJsonOperator(e.value));
+        const bool postgresRangeOperator = program.sourceDialect == Dialect::PostgreSQL &&
+            program.sourceExtension == SqlExtension::None && postgresOverlapOrRangeOperator(e.value);
+        const bool postgresNativeOperator = (postgresOperators && bool(postgresJsonOperator(e.value))) ||
+            postgresRangeOperator;
         const auto &left = expression(q, e.operands[0]);
         const auto &right = expression(q, e.operands[1]);
         if (!pg() && (postgresNativeOperator || (postgresOperators && e.value == "-" &&
@@ -885,7 +888,8 @@ class Printer {
         }
         const auto binaryPriority = [&](std::string_view value) {
           if (pg() && postgresOperators) {
-            if (value == "CONCAT" || postgresJsonOperator(value) || postgresRegexMatchOperator(value)) return 4;
+            if (value == "CONCAT" || postgresJsonOperator(value) || postgresRegexMatchOperator(value) ||
+                postgresOverlapOrRangeOperator(value)) return 4;
             const auto portable = portableBinaryPriority(value);
             return portable >= 4 ? portable + 1 : portable;
           }
