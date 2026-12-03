@@ -6769,6 +6769,17 @@ class Completer {
     return true;
   }
   void grammar() {
+    if (nameSite.trimDirection || nameSite.trimFrom || nameSite.trimOperand) {
+      if (qualifier.empty() && !parameterPrefix && !quotedPrefix) {
+        if (nameSite.trimDirection)
+          for (const auto *direction : {"BOTH", "LEADING", "TRAILING"})
+            add(direction, std::string(direction) + " ", "TRIM direction", CompletionKind::Keyword, 146);
+        if (nameSite.trimFrom)
+          add("FROM", "FROM ", "TRIM source expression", CompletionKind::Keyword, 145);
+      }
+      expect = nameSite.trimFrom && !nameSite.trimDirection ? Expect::FixedKeywords : Expect::Expression;
+      return;
+    }
     if (nameSite.postgresPublicationFilter && !parameterPrefix) {
       expect = Expect::FixedKeywords;
       punctuationCompletion = true;

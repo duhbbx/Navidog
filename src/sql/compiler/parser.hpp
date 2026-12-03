@@ -171,6 +171,7 @@ struct NameCompletionProbe {
   std::vector<std::string> columnTable = {};
   std::string columnAlias = {};
   bool expression = false;
+  bool trimDirection = false, trimFrom = false, trimOperand = false;
   std::vector<std::string> duckDbMacroParameters = {};
   bool duckDbDropTableMacro = false;
   bool mysqlIndexExpression = false;
@@ -337,6 +338,7 @@ protected:
   ExprId sqlServerFullTextLanguageTerm();
   void sqlServerFullTextTableArguments(SqlServerTableFunctionSyntax &);
   ExprId mySqlJsonValue(QualifiedName, std::size_t begin);
+  ExprId sqlTrim(std::size_t begin);
   ExprId mySqlFullTextSearch();
   ExprId postgresJsonFunction(QualifiedName, std::size_t begin);
   void notePostgresJson(PostgresJsonCompletion, std::initializer_list<const char *> = {});

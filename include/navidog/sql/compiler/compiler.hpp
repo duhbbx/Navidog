@@ -267,7 +267,8 @@ enum class ExprKind {
   Collate, // one scalar operand and the name of the explicitly selected collation.
   DuckDbLambda,
   PostgresJsonPredicate,
-  Db2SpecialRegister
+  Db2SpecialRegister,
+  SqlTrim // source, optional trim character/set. Value is BOTH, LEADING or TRAILING.
 };
 // Subscript.value stores one kind per bracket pair. Operands start with the
 // base expression, followed by the indices and written slice bounds in order.

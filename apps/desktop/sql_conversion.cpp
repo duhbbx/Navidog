@@ -53,6 +53,7 @@ QString changeReason(sc::ConversionChangeKind kind) {
   case Kind::DistinctSelection: return "按原分组键和排序计算行号，每组保留第一行";
   case Kind::LegacyInsertDelayed: return "源 MySQL 同步执行 INSERT DELAYED，目标使用普通 INSERT";
   case Kind::TriggerCallbackSyntax: return "使用目标 PostgreSQL 版本支持的触发器函数调用写法";
+  case Kind::TrimSyntax: return "使用两种方言共有的单字符 TRIM 写法";
   case Kind::WindowNullTreatment: return "保留源窗口函数读取 NULL 的行为";
   case Kind::WindowValuePosition: return "保留从窗口末端或开头选择值的行为";
   case Kind::WindowDeclaration: return "将命名窗口展开成等价的窗口定义";

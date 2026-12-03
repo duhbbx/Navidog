@@ -1402,6 +1402,52 @@ class Inference {
       type.nullability = pattern ? Nullability::Nullable : combined(operands);
       break;
     }
+    case ExprKind::SqlTrim: {
+      const auto &source = operands.front();
+      const bool duck = c.options.extension == SqlExtension::DuckDb;
+      const auto byteDomain = std::find_if(operands.begin(), operands.end(), [](const auto &operand) {
+        return knownPgCategory(operand) == PgTypeCategory::Bytes;
+      });
+      const bool bytes = c.dialect == Dialect::PostgreSQL && !duck && byteDomain != operands.end();
+      if (c.dialect == Dialect::PostgreSQL || c.dialect == Dialect::SQLServer)
+        for (std::size_t index = 0; index < operands.size(); ++index) {
+          const auto &operand = operands[index];
+          const auto category = knownPgCategory(operand);
+          if (operand.arrayDimensions || pgJsonType(operand) || (category && category !=
+              (bytes ? PgTypeCategory::Bytes : PgTypeCategory::Text)))
+            c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands[index]).origin,
+                     bytes ? "TRIM byte-string operands must both use BYTEA" : "TRIM requires text operands");
+        }
+      if (bytes && operands.size() == 1)
+        c.report(DiagnosticCode::InvalidQueryShape, e.origin, "PostgreSQL BYTEA TRIM requires explicit trim bytes");
+      if (c.dialect == Dialect::SQLServer && operands.size() == 2) {
+        const auto &flavor = operands.back().flavor;
+        if (flavor == "max" || flavor == "TEXT" || flavor == "NTEXT")
+          c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands.back()).origin,
+                   "SQL Server TRIM characters require a non-LOB character type");
+      }
+      if (c.dialect == Dialect::Oracle && e.operands.size() == 2) {
+        const auto &characters = q.expressions.at(e.operands.back());
+        if (characters.kind == ExprKind::String &&
+            std::count_if(characters.value.begin(), characters.value.end(),
+                [](unsigned char ch) { return (ch & 0xc0) != 0x80; }) > 1)
+          c.report(DiagnosticCode::InvalidQueryShape, characters.origin,
+                   "Oracle TRIM accepts one trim character");
+      }
+      if (bytes) type = *byteDomain;
+      else if (c.dialect == Dialect::PostgreSQL && !duck) {
+        static const auto text = catalogTypeFromText(Dialect::PostgreSQL, "text").value_or(SqlType{});
+        type = text;
+        type.collation = source.collation;
+      } else if (c.dialect == Dialect::SQLServer && knownPgCategory(source) == PgTypeCategory::Text) {
+        type = source;
+        if (type.family == TypeFamily::Character) type.family = TypeFamily::VarCharacter;
+      } else {
+        type = categoryType(ValueType::String);
+      }
+      type.nullability = c.dialect == Dialect::Oracle ? Nullability::Nullable : combined(operands);
+      break;
+    }
     case ExprKind::Db2SpecialRegister: {
       const auto *reg = db2SpecialRegister(e.value);
       if (!reg) break;

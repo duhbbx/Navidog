@@ -327,6 +327,8 @@ const char *kind(ExprKind k) {
     return "postgresMultiUnnest";
   case ExprKind::PostgresSubstring:
     return "postgresSubstring";
+  case ExprKind::SqlTrim:
+    return "trim";
   case ExprKind::Binary:
     return "binary";
   case ExprKind::LikeEscape:

@@ -1415,6 +1415,10 @@ ExprId Parser::primary() {
       if (!name.back().quoted &&
           context_.ast.identifier(name.back().identifier) == "*")
         fail("wildcard cannot be called");
+      if (name.size() == 1 && !name.front().quoted &&
+          asciiUpper(context_.ast.identifier(name.front().identifier)) == "TRIM" &&
+          hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::StandardTrim))
+        return sqlTrim(token.range.begin);
       if (isMySqlDialect(context_.dialect) && context_.options.extension == SqlExtension::None &&
           name.size() == 1 && !name.front().quoted &&
           asciiUpper(context_.ast.identifier(name.front().identifier)) == "GROUP_CONCAT")

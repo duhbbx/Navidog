@@ -64,6 +64,20 @@ void duckDbMacroEmission() {
   bad(pg, pg, input, options);
   bad(pg, Dialect::MySQL, input, options);
 }
+void standardTrimConversion() {
+  constexpr auto pg = Dialect::PostgreSQL, my = Dialect::MySQL, ora = Dialect::Oracle;
+  const auto trimmed = good(pg, my, "SELECT TRIM(LEADING 'x' FROM 'xxaxy') AS result");
+  require(trimmed.sql.find("TRIM(LEADING 'x' FROM 'xxaxy')") != std::string::npos,
+          "single-character TRIM conversion lost the trim direction");
+  require(std::any_of(trimmed.changes.begin(), trimmed.changes.end(), [](const auto &change) {
+    return change.kind == ConversionChangeKind::TrimSyntax;
+  }), "TRIM conversion did not report its rewrite");
+  good(my, pg, "SELECT TRIM(BOTH 'x' FROM 'xxaxyxx') AS result");
+  good(pg, ora, "SELECT TRIM(LEADING 'x' FROM 'xxaxy') AS result");
+  bad(pg, ora, "SELECT TRIM(BOTH 'x' FROM 'xxxx') AS result");
+  bad(pg, my, "SELECT TRIM(BOTH 'ab' FROM 'baxyaba') AS result");
+  bad(pg, my, "SELECT TRIM(LEADING 'x' FROM 'xxaxy')");
+}
 void nativeNullSafeComparisons() {
   constexpr auto pg = Dialect::PostgreSQL, my = Dialect::MySQL, sql = Dialect::SQLServer, sqlite = Dialect::SQLite;
   const auto distinct = good(pg, my, "SELECT 1 WHERE NOT (NULL IS DISTINCT FROM -7)");
@@ -360,6 +374,7 @@ void portableSequences() {
 int main() {
   try {
     duckDbMacroEmission();
+    standardTrimConversion();
     nativeNullSafeComparisons();
     portableSequences();
     versionedSetConversion();

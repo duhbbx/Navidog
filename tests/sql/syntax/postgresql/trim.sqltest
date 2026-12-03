@@ -1,0 +1,23 @@
+case trim-from-imported-sample valid <<SQL
+SELECT trim(both ' ' FROM ' hello ');
+SQL
+
+case postgres-trim-list valid <<SQL
+SELECT TRIM(LEADING 'aabbX', 'ab'), TRIM(FROM 'xxax', 'x'), TRIM(TRAILING FROM 'x  ');
+SQL
+
+case postgres-trim-byte-string valid <<SQL
+SELECT TRIM('x'::BYTEA FROM 'xxaxy'::BYTEA), TRIM('x'::BYTEA FROM NULL);
+SQL
+
+case postgres-trim-byte-string-without-pattern semantic-error InvalidQueryShape <<SQL
+SELECT TRIM(' xx '::BYTEA);
+SQL
+
+case postgres-trim-rejects-numeric-input semantic-error InvalidQueryShape <<SQL
+SELECT TRIM('x' FROM 123);
+SQL
+
+case postgres-trim-rejects-missing-input syntax-error <<SQL
+SELECT TRIM(LEADING FROM);
+SQL

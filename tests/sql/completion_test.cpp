@@ -3454,6 +3454,10 @@ int main() {
       }
       const auto pg=Dialect::PostgreSQL;
       auto catalog=fixture();
+      expect(complete(pg, "SELECT TRIM(lea|)"), "LEADING", CompletionKind::Keyword);
+      expect(complete(pg, "SELECT TRIM(LEADING 'x' fr|)"), "FROM", CompletionKind::Keyword);
+      expect(complete(pg, "SELECT TRIM(BOTH 'x' FROM dis|) FROM users", &catalog),
+             "DisplayName", CompletionKind::Column);
       const auto scope=complete(pg,"SELECT CASE WHEN id>0 THEN dis| FROM users",&catalog);
       expect(scope,"DisplayName",CompletionKind::Column);
       check(scope.parsedScope,"incomplete CASE discarded its SELECT scope");

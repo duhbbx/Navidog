@@ -1,0 +1,11 @@
+case oracle-trim-one-character valid <<SQL
+SELECT TRIM(LEADING 'x' FROM 'xxxax'), TRIM(TRAILING FROM 'xy  ') FROM dual;
+SQL
+
+case oracle-trim-uses-characters-rather-than-bytes valid <<SQL
+SELECT TRIM(BOTH '中' FROM '中甲中') FROM dual;
+SQL
+
+case oracle-trim-rejects-multiple-characters semantic-error InvalidQueryShape <<SQL
+SELECT TRIM(BOTH 'ab' FROM 'baxyaba') FROM dual;
+SQL

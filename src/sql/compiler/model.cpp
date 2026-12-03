@@ -6587,6 +6587,9 @@ private:
         }
         if (name.empty() && e.kind == ExprKind::OracleSequenceValue) name = e.value;
         if (name.empty() && e.kind == ExprKind::PostgresSubstring) name = "substring";
+        if (name.empty() && e.kind == ExprKind::SqlTrim && c.dialect == Dialect::PostgreSQL &&
+            c.options.extension == SqlExtension::None)
+          name = e.value == "LEADING" ? "ltrim" : e.value == "TRAILING" ? "rtrim" : "btrim";
         if (name.empty() && e.kind == ExprKind::MergeAction && m.postgresReturning)
           name = "merge_action";
         if (name.empty())

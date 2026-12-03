@@ -78,6 +78,10 @@ void inferModelTypes(ModelSelect &query, DialectProfile profile) {
       e.type = child(0);
       continue;
     }
+    if (e.kind == ExprKind::SqlTrim) {
+      e.type = child(0) == ValueType::Binary ? ValueType::Binary : ValueType::String;
+      continue;
+    }
     if (e.kind == ExprKind::TypedLiteral) {
       e.type=e.castType?valueCategory(resolveDeclaredType(*e.castType,dialect,TypeUse::Literal).type):ValueType::Unknown;
       continue;

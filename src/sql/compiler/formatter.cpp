@@ -1578,6 +1578,20 @@ FormatResult runFormat(Dialect dialect, std::string source,
         return std::lower_bound(tokens.begin(), tokens.end(), offset,
             [](const auto &entry, auto position) { return entry.range.begin < position; });
       };
+      for (ExprId id = 1; id <= ast->ast.size(); ++id) {
+        const auto &expression = ast->ast.expression(id);
+        if (expression.kind != ExprKind::SqlTrim) continue;
+        auto token = tokenAt(expression.range.begin);
+        if (token == tokens.end()) continue;
+        token->identifier = false;
+        token->contextualKeyword = true;
+        for (++token; token != tokens.end() && token->range.begin < expression.range.end; ++token) {
+          if (token->kind == TokenKind::Comment || token->symbol("(")) continue;
+          if (token->is("BOTH") || token->is("LEADING") || token->is("TRAILING"))
+            token->contextualKeyword = true;
+          break;
+        }
+      }
       const auto markContext = [&](const Statement &statement) {
         if (statement.ddl && statement.ddl->duckDbMacro && !statement.ddl->name.empty()) {
           const auto &macro = *statement.ddl->duckDbMacro;

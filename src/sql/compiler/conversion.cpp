@@ -2161,6 +2161,39 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         ((source == Dialect::SQLServer && q.context.sqlServerAnsiNulls != true) ||
          (target == Dialect::SQLServer && targetLanguage.sqlServerAnsiNulls != true));
     for (auto &e : q.expressions) {
+      if (e.kind == ExprKind::SqlTrim &&
+          (source != target || model.sourceExtension != targetLanguage.extension)) {
+        const auto asciiString = [&](ExprId id) {
+          const auto &operand = q.expressions.at(id);
+          return operand.kind == ExprKind::String && operand.mySqlLiteralIntroducer.empty() &&
+              std::all_of(operand.value.begin(), operand.value.end(),
+                  [](unsigned char ch) { return ch >= 0x20 && ch < 0x7f; });
+        };
+        const auto &input = q.expressions.at(e.operands.front());
+        const auto trimCharacter = e.operands.size() == 1 ? std::string(" ") :
+            asciiString(e.operands.back()) ? q.expressions.at(e.operands.back()).value : std::string{};
+        const auto isUnaliased = [&](const auto &projection) {
+          return &q.expressions.at(projection.expression) == &e &&
+              (projection.alias.empty() || projection.implicitAlias);
+        };
+        const bool targetTrim = featureStatus(target, targetLanguage, SqlFeature::StandardTrim) == FeatureStatus::Available;
+        const bool targetDirection = target != Dialect::SQLServer || e.value == "BOTH" ||
+            featureStatus(target, targetLanguage, SqlFeature::SqlServerTrimDirection) == FeatureStatus::Available;
+        if (!targetTrim || !targetDirection ||
+            trimCharacter.size() != 1 || !asciiString(e.operands.front()) ||
+            ((source == Dialect::Oracle || target == Dialect::Oracle ||
+              source == Dialect::MariaDB || target == Dialect::MariaDB) &&
+             input.value.find_first_not_of(trimCharacter.front()) == std::string::npos) ||
+            std::any_of(q.projections.begin(), q.projections.end(), isUnaliased) ||
+            std::any_of(q.returning.begin(), q.returning.end(), isUnaliased)) {
+          issue(errors, e.origin, "TRIM conversion needs an aliased projection and a verified single-character text operation");
+        } else {
+          change(Change::TrimSyntax, e.origin, std::string(dialectProfileName(model.sourceProfile())) + " TRIM",
+                 e.operands.size() == 1 && e.value == "BOTH" ? "TRIM(input)" :
+                     "TRIM(" + e.value + " … FROM input)");
+        }
+        continue;
+      }
       if (model.sourceExtension == SqlExtension::DuckDb && e.kind == ExprKind::Binary &&
           (e.value == "/" || e.value == "//") &&
           (targetLanguage.extension != SqlExtension::DuckDb ||

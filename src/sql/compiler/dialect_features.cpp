@@ -79,6 +79,7 @@ constexpr auto featureTable = [] {
   };
 
   registerFeatures({D::MySQL}, {
+    {F::StandardTrim},
     {F::RoutineSqlBody},
     {F::MySqlValuesRow, mysqlVersion<8, 0, 19>},
     {F::MySqlSpecialIndex},
@@ -94,6 +95,7 @@ constexpr auto featureTable = [] {
     {F::WindowValuePosition, mysqlVersion<8, 0>},
   });
   registerFeatures({D::MariaDB}, {
+    {F::StandardTrim},
     {F::RoutineSqlBody},
     {F::MySqlSpecialIndex},
     {F::MySqlFullTextSearch},
@@ -120,6 +122,7 @@ constexpr auto featureTable = [] {
   registerFeatures({D::OceanBase}, oceanBaseTableGroups);
   registerFeatures({D::Oracle, E::OceanBaseOracle}, oceanBaseTableGroups);
   registerFeatures({D::OceanBase}, {
+    {F::StandardTrim},
     {F::RoutineSqlBody},
     {F::MySqlAlterIndex},
     {F::MySqlExpressionIndex},
@@ -127,6 +130,8 @@ constexpr auto featureTable = [] {
     {F::OceanBaseShowTableGroups},
   });
   registerFeatures({D::PostgreSQL}, {
+    {F::StandardTrim},
+    {F::PostgresTrimList},
     {F::RoutineSqlBody},
     {F::PostgresJsonOperators},
     {F::PostgresJsonPathOperators, postgresVersion<12>},
@@ -143,6 +148,7 @@ constexpr auto featureTable = [] {
     {F::WindowNullTreatment, postgresVersion<19>},
   });
   registerFeatures({D::Oracle}, {
+    {F::StandardTrim},
     {F::RoutineSqlBody},
     {F::WindowNullTreatment},
     {F::WindowValuePosition},
@@ -155,6 +161,8 @@ constexpr auto featureTable = [] {
     {F::OracleExtendedRowLockWait, oracle26ai},
   });
   registerFeatures({D::SQLServer}, {
+    {F::StandardTrim, sqlServerVersion<14>},
+    {F::SqlServerTrimDirection, sqlServerVersion<16, 160>},
     {F::RoutineSqlBody},
     {F::WindowNullTreatment, sqlServerVersion<16>},
     {F::SqlServerNamedWindows, sqlServerVersion<16, 160>},
@@ -173,7 +181,7 @@ constexpr auto featureTable = [] {
   registerFeatures({D::PostgreSQL, E::CockroachDb}, {{F::RoutineSqlBody}});
   registerFeatures({D::PostgreSQL, E::YugabyteDb}, {{F::RoutineSqlBody}});
   registerFeatures({D::H2}, {{F::Qualify}});
-  registerFeatures({D::PostgreSQL, E::DuckDb}, {{F::Qualify}, {F::DuckDbMacros}});
+  registerFeatures({D::PostgreSQL, E::DuckDb}, {{F::Qualify}, {F::DuckDbMacros}, {F::StandardTrim}, {F::PostgresTrimList}});
   registerFeatures({D::MySQL, E::ClickHouse}, {{F::Qualify}});
   registerFeatures({D::MySQL, E::StarRocks}, {{F::Qualify}});
   return table;

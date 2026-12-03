@@ -696,6 +696,23 @@ class Printer {
         child(e.operands[0]);
         break;
       }
+      case ExprKind::SqlTrim:
+        if (!hasFeatureGrammar({dialect, targetExtension}, SqlFeature::StandardTrim) ||
+            program.sourceExtension != targetExtension ||
+            e.operands.empty() || e.operands.size() > 2 ||
+            (e.value != "BOTH" && e.value != "LEADING" && e.value != "TRAILING"))
+          fail("TRIM requires an emitter for the selected dialect and trim semantics");
+        put("TRIM(");
+        text(")");
+        child(e.operands.front());
+        if (e.operands.size() == 2) {
+          if (!mssql() || e.value != "BOTH") put(e.value + " ");
+          text(" FROM ");
+          child(e.operands.back());
+        } else if (e.value != "BOTH") {
+          put(e.value + (mssql() ? " ' ' FROM " : " FROM "));
+        }
+        break;
       case ExprKind::Star:
         if (!e.name.empty()) {
           if (e.name.back() != "*")

@@ -58,6 +58,9 @@ enum class SqlFeature {
   OceanBaseTableGroupCatalog,
   RoutineSqlBody,
   DuckDbMacros,
+  StandardTrim,
+  PostgresTrimList,
+  SqlServerTrimDirection,
   Count
 };
 
