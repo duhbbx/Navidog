@@ -118,6 +118,7 @@ private slots:
         profile.id = "owned-mysql-account-preview";
         profile.name = "测试工作区";
         profile.driver = DatabaseKind::MySQL;
+        profile.host = "localhost";
         profile.user = "root";
         profile.credentialSource = CredentialSource::Passwordless;
         profile.advanced.socketFile = qEnvironmentVariable("NAVIDOG_ACCOUNTS_PREVIEW_SOCKET");

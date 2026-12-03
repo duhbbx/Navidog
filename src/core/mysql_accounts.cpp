@@ -40,9 +40,8 @@ QString passwordLiteral(QString password) {
     return "'" + password + "'";
 }
 
-QString literalBytes(const QString &name) {
-    return "CONVERT(X'" + QString::fromLatin1(name.toUtf8().toHex()) +
-           "' USING utf8mb4)";
+QString hexLiteral(const QString &name) {
+    return "X'" + QString::fromLatin1(name.toUtf8().toHex()) + "'";
 }
 
 bool usesPassword(MySqlAccountAction action) {
@@ -283,8 +282,8 @@ QStringList readMySqlPrivilegeTables(Database &db, const QString &database,
     validateName(database, 64);
     return values(checked(db,
                           "SELECT TABLE_NAME FROM information_schema.TABLES "
-                          "WHERE TABLE_SCHEMA=" +
-                              literalBytes(database) +
+                          "WHERE CAST(TABLE_SCHEMA AS BINARY)=" +
+                              hexLiteral(database) +
                               " ORDER BY TABLE_NAME LIMIT 5001",
                           cancel, {maxCatalogNames + 1, 2 * 1024 * 1024, 1024}),
                   maxCatalogNames, "该数据库的可见表超过 5000 个。");

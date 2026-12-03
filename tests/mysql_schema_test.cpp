@@ -127,7 +127,8 @@ private slots:
             if (p_.driver == DatabaseKind::MySQL) {
                 // The fixture's password plugin requires a secure transport
                 // before the server caches its first successful login.
-                grantee.advanced.socketFile = dir_.filePath("mysql.sock");
+                grantee.tls = true;
+                grantee.ssl.verification = SslVerification::Encryption;
             }
             {
                 auto newLogin = connectDatabase(grantee);
