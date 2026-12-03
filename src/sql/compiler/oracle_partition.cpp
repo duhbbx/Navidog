@@ -16,6 +16,7 @@ std::string_view oraclePartitionMethodName(Method method) {
   case Method::List: return "LIST";
   case Method::Hash: return "HASH";
   case Method::System: return "SYSTEM";
+  case Method::Unpartitioned: return {};
   }
   return {};
 }
@@ -88,6 +89,45 @@ OraclePartitionQuantity<NamePart> Parser::oraclePartitionQuantity() {
   return quantity;
 }
 
+OraclePartitionBound Parser::oraclePartitionDatum(bool maximumAllowed) {
+  syntaxNode();
+  OraclePartitionBound bound;
+  bound.origin.begin = current().range.begin;
+  if (maximumAllowed && eat("MAXVALUE")) bound.maximum = true;
+  else {
+    if (completionNameAhead() && maximumAllowed) nameCompletionProbe_->keywords = {"MAXVALUE"};
+    bound.expression = expression();
+    requireScalar(bound.expression);
+  }
+  bound.origin.end = previous().range.end;
+  return bound;
+}
+
+std::vector<OraclePartitionBound> Parser::oraclePartitionTuple(bool maximumAllowed) {
+  std::vector<OraclePartitionBound> values;
+  do {
+    if (values.size() >= context_.options.limits.columnsPerQuery)
+      fail("partition values exceed the local limit", DiagnosticCode::ResourceLimit);
+    values.push_back(oraclePartitionDatum(maximumAllowed));
+  } while (eat(","));
+  return values;
+}
+
+std::vector<std::vector<OraclePartitionBound>> Parser::oraclePartitionListValues(bool grouped, std::size_t keyWidth) {
+  std::vector<std::vector<OraclePartitionBound>> values;
+  do {
+    if (grouped) {
+      expect("(");
+      values.push_back(oraclePartitionTuple(false));
+      expect(")");
+    } else {
+      if (values.empty() || values.back().size() >= keyWidth) values.emplace_back();
+      values.back().push_back(oraclePartitionDatum(false));
+    }
+  } while (eat(","));
+  return values;
+}
+
 OraclePartitionDescriptor<NamePart> Parser::oraclePartitionDescriptor(const OraclePartitionKey<NamePart> &key,
                                                                        bool subpartition, bool named) {
   syntaxNode();
@@ -97,28 +137,6 @@ OraclePartitionDescriptor<NamePart> Parser::oraclePartitionDescriptor(const Orac
   if (named || (!at("VALUES") && !at("TABLESPACE") && !at("SUBPARTITIONS") &&
                 !at("(") && !at(")") && !at(",")))
     part.name = namePart();
-  const auto datum = [&] {
-    syntaxNode();
-    OraclePartitionBound value;
-    value.origin.begin = current().range.begin;
-    if (key.method == Method::Range && eat("MAXVALUE")) value.maximum = true;
-    else {
-      if (completionNameAhead() && key.method == Method::Range) nameCompletionProbe_->keywords = {"MAXVALUE"};
-      value.expression = expression();
-      requireScalar(value.expression);
-    }
-    value.origin.end = previous().range.end;
-    return value;
-  };
-  const auto tuple = [&] {
-    std::vector<OraclePartitionBound> values;
-    do {
-      if (values.size() >= context_.options.limits.columnsPerQuery)
-        fail("partition values exceed the local limit", DiagnosticCode::ResourceLimit);
-      values.push_back(datum());
-    } while (eat(","));
-    return values;
-  };
   if (key.method == Method::Range || key.method == Method::List) {
     if (completionNameAhead()) nameCompletionProbe_->keywords = {key.method == Method::Range ? "VALUES LESS THAN" : "VALUES"};
     expect("VALUES");
@@ -127,23 +145,15 @@ OraclePartitionDescriptor<NamePart> Parser::oraclePartitionDescriptor(const Orac
       expect("THAN");
     }
     expect("(");
-    if (key.method == Method::Range) part.bounds.push_back(tuple());
+    if (key.method == Method::Range) {
+      part.rangeUpperBound = true;
+      part.bounds.push_back(oraclePartitionTuple(true));
+    }
     else if (eat("DEFAULT")) part.defaultPartition = true;
     else {
       if (completionNameAhead()) nameCompletionProbe_->keywords = {"DEFAULT", "NULL"};
-      if (key.columns.size() > 1 && at("(")) {
-        do {
-          expect("(");
-          part.bounds.push_back(tuple());
-          expect(")");
-        } while (eat(","));
-      } else {
-        do {
-          if (part.bounds.empty() || part.bounds.back().size() == key.columns.size())
-            part.bounds.emplace_back();
-          part.bounds.back().push_back(datum());
-        } while (eat(","));
-      }
+      part.groupedValues = key.columns.size() > 1 && at("(");
+      part.bounds = oraclePartitionListValues(part.groupedValues, key.columns.size());
     }
     expect(")");
   }
@@ -226,6 +236,24 @@ void Parser::oraclePartitionSpec(DdlSyntax &ddl) {
   ddl.oraclePartition = std::move(partition);
 }
 
+void validateOraclePartitionExpression(Compilation &c, const ModelStatement &statement, ExprId root, bool rejectNull) {
+  if (!root) return;
+  std::vector<ExprId> work{root};
+  while (!work.empty()) {
+    checkStop(c);
+    const auto id = work.back();
+    work.pop_back();
+    const auto &value = statement.expressions.at(id);
+    if (rejectNull && id == root && value.kind == ExprKind::Null)
+      c.report(DiagnosticCode::InvalidQueryShape, value.origin, "Oracle range partition bounds cannot be NULL");
+    if (value.kind == ExprKind::Parameter || value.kind == ExprKind::Name || value.query) {
+      c.report(DiagnosticCode::InvalidQueryShape, value.origin, "Oracle partition bounds require constant expressions");
+      return;
+    }
+    work.insert(work.end(), value.operands.begin(), value.operands.end());
+  }
+}
+
 void validateOraclePartition(Compilation &c, const ModelStatement &statement) {
   const auto &ddl = *statement.ddl;
   const auto &partition = *ddl.oraclePartition;
@@ -277,20 +305,7 @@ void validateOraclePartition(Compilation &c, const ModelStatement &statement) {
       if (interval) report(bound.origin, "Oracle interval partition bounds cannot be MAXVALUE");
       return;
     }
-    std::vector<ExprId> work{bound.expression};
-    while (!work.empty()) {
-      checkStop(c);
-      const auto id = work.back();
-      work.pop_back();
-      const auto &value = statement.expressions.at(id);
-      if (range && id == bound.expression && value.kind == ExprKind::Null)
-        report(bound.origin, "Oracle range partition bounds cannot be NULL");
-      if (value.kind == ExprKind::Parameter || value.kind == ExprKind::Name || value.query) {
-        report(value.origin, "Oracle partition bounds require constant expressions");
-        return;
-      }
-      work.insert(work.end(), value.operands.begin(), value.operands.end());
-    }
+    validateOraclePartitionExpression(c, statement, bound.expression, range);
   };
   if (partition.interval) checkBound({partition.interval, false, partition.origin}, true, false);
   const auto checkDescriptors = [&](const auto &descriptors, const auto &key, bool interval, bool automatic) {
@@ -308,8 +323,8 @@ void validateOraclePartition(Compilation &c, const ModelStatement &statement) {
         if (tuple.size() != key.columns.size())
           report(part.origin, "Oracle partition bound width does not match its key columns");
         for (const auto &bound : tuple) checkBound(bound, key.method == Method::Range, interval);
-        sawMaximum = !tuple.empty() && std::all_of(tuple.begin(), tuple.end(), [](const auto &bound) { return bound.maximum; });
       }
+      sawMaximum = sawMaximum || oracleUnboundedRangeEnd(part);
     }
   };
   checkDescriptors(partition.partitions, partition.key, partition.interval != 0, partition.automaticList);

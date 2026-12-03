@@ -1,6 +1,7 @@
 #include "navidog/sql/compiler/script_context.hpp"
 #include "navidog/sql/compiler/conversion.hpp"
 #include "parser.hpp"
+#include "oracle_partition.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include "db2_registers.hpp"
@@ -1532,6 +1533,21 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     table.name = ddl.name.back();
     table.kind = ddl.object;
     table.sessionTemporary = ddl.temporary;
+    if (d->dialect == Dialect::Oracle && ddl.object == ObjectKind::Table) {
+      table.oraclePartitionMethod = OraclePartitionMethod::Unpartitioned;
+      table.oracleSubpartitionMethod = OraclePartitionMethod::Unpartitioned;
+      if (ddl.oraclePartition) {
+        const auto &partition = *ddl.oraclePartition;
+        table.oraclePartitionMethod = partition.key.method;
+        table.oraclePartitionArity = partition.key.columns.size();
+        table.oracleRangeHasUnboundedEnd = partition.key.method == OraclePartitionMethod::Range &&
+            !partition.partitions.empty() && oracleUnboundedRangeEnd(partition.partitions.back());
+        if (partition.subpartitionKey) {
+          table.oracleSubpartitionMethod = partition.subpartitionKey->method;
+          table.oracleSubpartitionArity = partition.subpartitionKey->columns.size();
+        }
+      }
+    }
     if (d->dialect == Dialect::TiDB && ddl.object == ObjectKind::Table) {
       if (ddl.likeTable.empty()) table.tiDbTtlColumn = std::string{};
       if (ddl.tiDbTtl)
@@ -1596,6 +1612,14 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       return d->put(std::move(key), {State::Unknown, {}}, q.origin);
     }
     auto table = *found;
+    if (const auto &partition = ddl.oraclePartitionOperation; partition && !partition->subpartition) {
+      if (partition->kind == OraclePartitionOperationKind::Drop)
+        table.oracleRangeHasUnboundedEnd = false; // The selector can include the high partition.
+      if (partition->kind == OraclePartitionOperationKind::Add &&
+          partition->addMethod == OraclePartitionMethod::Range && !partition->definitions.empty())
+        table.oracleRangeHasUnboundedEnd = oracleUnboundedRangeEnd(partition->definitions.back());
+      return putTable(key, std::move(table), true);
+    }
     if (ddl.postgresPartitionLink) {
       if (d->transactionStart && ddl.postgresPartitionLink->action == PgPartitionLinkAction::DetachConcurrently)
         return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,

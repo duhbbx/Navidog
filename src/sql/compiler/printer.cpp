@@ -3659,6 +3659,11 @@ class Printer {
   void postgresRepack(const ModelStatement &);
   void postgresPartitionBounds(const ModelStatement &, const PgPartitionBounds &);
   void oraclePartition(const ModelStatement &, const BasicOraclePartitionSpec<std::string> &);
+  void oraclePartitionValues(const ModelStatement &, const std::vector<std::vector<OraclePartitionBound>> &, bool grouped);
+  void oraclePartitionDescriptor(const ModelStatement &, const OraclePartitionDescriptor<std::string> &,
+                                 bool subpartition, bool grouped);
+  void oraclePartitionOperation(const ModelStatement &,
+                                const BasicOraclePartitionOperation<std::string, std::vector<std::string>> &);
   void postgresWalWait(const ModelStatement &);
   void postgresRoutineIdentity(const BasicRoutineIdentity<std::string, std::vector<std::string>> &);
   void oracleDomainIndex(const ModelStatement &,
@@ -5593,6 +5598,36 @@ void Printer::tableOptions(const ModelStatement &q, const ModelDdl &d) {
   if (d.partition) tablePartition(q, *d.partition);
   if (d.oraclePartition) oraclePartition(q, *d.oraclePartition);
 }
+void Printer::oraclePartitionValues(const ModelStatement &q, const std::vector<std::vector<OraclePartitionBound>> &bounds,
+                                    bool grouped) {
+  put("(");
+  separated(bounds, [&](const auto &tuple) {
+    if (grouped) put("(");
+    separated(tuple, [&](const auto &datum) {
+      if (datum.maximum) put("MAXVALUE");
+      else expr(q, datum.expression, ExpressionRoot::Delimited);
+    });
+    if (grouped) put(")");
+  });
+  put(")");
+}
+void Printer::oraclePartitionDescriptor(const ModelStatement &q, const OraclePartitionDescriptor<std::string> &part,
+                                        bool subpartition, bool grouped) {
+  put(subpartition ? "SUBPARTITION" : "PARTITION");
+  if (part.name) {
+    put(" ");
+    identifier(*part.name);
+  }
+  if (part.defaultPartition) put(" VALUES (DEFAULT)");
+  else if (!part.bounds.empty()) {
+    put(part.rangeUpperBound ? " VALUES LESS THAN " : " VALUES ");
+    oraclePartitionValues(q, part.bounds, grouped);
+  }
+  if (part.tablespace) {
+    put(" TABLESPACE ");
+    identifier(*part.tablespace);
+  }
+}
 void Printer::oraclePartition(const ModelStatement &q, const BasicOraclePartitionSpec<std::string> &partition) {
   if (!oracle() || program.sourceDialect != Dialect::Oracle)
     fail("Oracle partition layout requires an explicit target deployment policy");
@@ -5614,35 +5649,12 @@ void Printer::oraclePartition(const ModelStatement &q, const BasicOraclePartitio
     put(std::to_string(value.count));
     tablespaces(value.tablespaces);
   };
-  const auto descriptor = [&](const auto &value, const auto &layout, bool subpartition) {
-    put(subpartition ? "SUBPARTITION" : "PARTITION");
-    if (value.name) {
-      put(" ");
-      identifier(*value.name);
-    }
-    if (!value.bounds.empty() || value.defaultPartition) {
-      const bool range = layout.method == OraclePartitionMethod::Range;
-      const bool rowValues = layout.method == OraclePartitionMethod::List && layout.columns.size() > 1;
-      put(range ? " VALUES LESS THAN (" : " VALUES (");
-      if (value.defaultPartition) put("DEFAULT");
-      else separated(value.bounds, [&](const auto &tuple) {
-        if (rowValues) put("(");
-        separated(tuple, [&](const auto &datum) {
-          if (datum.maximum) put("MAXVALUE");
-          else expr(q, datum.expression, ExpressionRoot::Delimited);
-        });
-        if (rowValues) put(")");
-      });
-      put(")");
-    }
-    if (value.tablespace) {
-      put(" TABLESPACE ");
-      identifier(*value.tablespace);
-    }
-  };
   const auto children = [&](const auto &definitions) {
     put("(");
-    separated(definitions, [&](const auto &child) { descriptor(child, *partition.subpartitionKey, true); });
+    const auto &layout = *partition.subpartitionKey;
+    separated(definitions, [&](const auto &child) {
+      oraclePartitionDescriptor(q, child, true, layout.method == OraclePartitionMethod::List && layout.columns.size() > 1);
+    });
     put(")");
   };
   put(" PARTITION BY ");
@@ -5672,7 +5684,8 @@ void Printer::oraclePartition(const ModelStatement &q, const BasicOraclePartitio
   } else if (!partition.partitions.empty()) {
     put(" (");
     separated(partition.partitions, [&](const auto &part) {
-      descriptor(part, partition.key, false);
+      const auto &layout = partition.key;
+      oraclePartitionDescriptor(q, part, false, layout.method == OraclePartitionMethod::List && layout.columns.size() > 1);
       if (part.subpartitionQuantity) {
         put(" SUBPARTITIONS ");
         quantity(*part.subpartitionQuantity);
@@ -5685,6 +5698,99 @@ void Printer::oraclePartition(const ModelStatement &q, const BasicOraclePartitio
     put(")");
   }
   if (partition.rowMovement) put(*partition.rowMovement ? " ENABLE ROW MOVEMENT" : " DISABLE ROW MOVEMENT");
+}
+void Printer::oraclePartitionOperation(const ModelStatement &q,
+    const BasicOraclePartitionOperation<std::string, std::vector<std::string>> &operation) {
+  if (!oracle() || program.sourceDialect != Dialect::Oracle)
+    fail("Oracle partition maintenance requires the native deployment policy");
+  using Action = OraclePartitionOperationKind;
+  const auto kind = operation.kind;
+  const auto target = [&](const auto &entry) {
+    if (entry.name) identifier(*entry.name);
+    else {
+      put("FOR (");
+      separated(entry.keyValues, [&](const auto &value) { expr(q, value.expression, ExpressionRoot::Delimited); });
+      put(")");
+    }
+  };
+  const auto definition = [&](const auto &part) {
+    oraclePartitionDescriptor(q, part, operation.subpartition, part.groupedValues);
+  };
+  put(" ");
+  put(oraclePartitionOperationName(kind));
+  put(" ");
+  if (kind == Action::Add) separated(operation.definitions, definition);
+  else {
+    put(operation.subpartition ? "SUBPARTITION" : "PARTITION");
+    if (operation.plural) put("S");
+    if (!operation.targets.empty()) {
+      put(" ");
+      if (operation.mergeThrough) {
+        target(operation.targets.front());
+        put(" TO ");
+        target(operation.targets.back());
+      } else separated(operation.targets, target);
+    }
+  }
+  switch (kind) {
+  case Action::Add:
+  case Action::Drop:
+  case Action::Coalesce:
+    break;
+  case Action::Truncate:
+    switch (operation.storage) {
+    case OraclePartitionStorage::Default: break;
+    case OraclePartitionStorage::Drop: put(" DROP STORAGE"); break;
+    case OraclePartitionStorage::DropAll: put(" DROP ALL STORAGE"); break;
+    case OraclePartitionStorage::Reuse: put(" REUSE STORAGE"); break;
+    }
+    break;
+  case Action::Exchange:
+    put(" WITH TABLE ");
+    name(operation.exchangeTable);
+    if (operation.includeIndexes) put(*operation.includeIndexes ? " INCLUDING INDEXES" : " EXCLUDING INDEXES");
+    if (operation.validate) put(*operation.validate ? " WITH VALIDATION" : " WITHOUT VALIDATION");
+    break;
+  case Action::Rename:
+    if (!operation.renamed) fail("missing Oracle partition rename destination", DiagnosticCode::InvalidQueryShape);
+    put(" TO ");
+    identifier(*operation.renamed);
+    break;
+  case Action::Move:
+    if (operation.tablespace) {
+      put(" TABLESPACE ");
+      identifier(*operation.tablespace);
+    }
+    break;
+  case Action::Split:
+    if (!operation.splitValues.empty()) {
+      put(operation.splitKind == OraclePartitionSplitKind::At ? " AT " : " VALUES ");
+      oraclePartitionValues(q, operation.splitValues, operation.splitGroupedValues);
+    }
+    if (!operation.definitions.empty()) {
+      put(" INTO (");
+      separated(operation.definitions, definition);
+      put(")");
+    }
+    break;
+  case Action::Merge:
+    if (!operation.definitions.empty()) {
+      put(" INTO ");
+      definition(operation.definitions.front());
+    }
+    break;
+  }
+  if (operation.indexes == OraclePartitionIndexes::Global) put(" UPDATE GLOBAL INDEXES");
+  else if (operation.indexes == OraclePartitionIndexes::All) put(" UPDATE INDEXES");
+  if (operation.parallel) {
+    put(" PARALLEL");
+    if (*operation.parallel) {
+      put(" ");
+      put(std::to_string(*operation.parallel));
+    }
+  }
+  if (operation.online) put(" ONLINE");
+  if (operation.cascade) put(" CASCADE");
 }
 void Printer::tablePartition(const ModelStatement &q, const BasicTablePartition<std::string> &partition) {
   if (!mysql() || program.sourceDialect != dialect)
@@ -6711,6 +6817,10 @@ void Printer::ddl(const ModelStatement &q) {
     if (d.postgresAlterScope == PgAlterTableScope::Only) put("ONLY ");
     name(d.name);
     if (d.postgresAlterScope == PgAlterTableScope::Descendants) put(" *");
+    if (d.oraclePartitionOperation) {
+      oraclePartitionOperation(q, *d.oraclePartitionOperation);
+      return;
+    }
     if (const auto &link = d.postgresPartitionLink) {
       if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None)
         fail("attach and detach require native PostgreSQL partition semantics");

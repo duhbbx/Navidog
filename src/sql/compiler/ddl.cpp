@@ -1713,6 +1713,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
     postgresPartitionLink(d, false);
     return;
   }
+  if (context_.dialect == Dialect::Oracle && oraclePartitionAlter(d)) return;
   if (distributionOption(d, true)) return;
   if (tiDbTtlOption(d, true)) {
     if (!d.tiDbTtl->remove) {

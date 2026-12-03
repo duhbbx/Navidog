@@ -517,6 +517,10 @@ private:
   void columnList(std::vector<NamePart> &);
   void oracleDomainIndex(DdlSyntax &);
   void oraclePartitionSpec(DdlSyntax &);
+  bool oraclePartitionAlter(DdlSyntax &);
+  OraclePartitionBound oraclePartitionDatum(bool maximumAllowed);
+  std::vector<OraclePartitionBound> oraclePartitionTuple(bool maximumAllowed);
+  std::vector<std::vector<OraclePartitionBound>> oraclePartitionListValues(bool grouped, std::size_t keyWidth = 1);
   OraclePartitionKey<NamePart> oraclePartitionKey(const DdlSyntax &, bool subpartition);
   OraclePartitionDescriptor<NamePart> oraclePartitionDescriptor(const OraclePartitionKey<NamePart> &,
                                                                  bool subpartition, bool named);

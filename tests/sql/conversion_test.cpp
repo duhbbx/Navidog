@@ -870,6 +870,24 @@ int main() {
               "Oracle partition conversion lost routing, storage or row movement options");
       require(!convertSql(ora, Dialect::PostgreSQL, partitions).ok(),
               "Oracle partition conversion dropped a native routing or storage policy");
+      const std::string partitionMaintenance =
+          "ALTER TABLE activity EXCHANGE PARTITION FOR (DATE '2025-05-01') WITH TABLE staging "
+          "INCLUDING INDEXES WITHOUT VALIDATION UPDATE GLOBAL INDEXES; "
+          "ALTER TABLE activity TRUNCATE PARTITIONS p_first, p_second DROP ALL STORAGE UPDATE INDEXES CASCADE;";
+      const auto nativeMaintenance = convertSql(ora, ora, partitionMaintenance);
+      require(nativeMaintenance.ok() &&
+                  nativeMaintenance.sql.find("PARTITION FOR (DATE '2025-05-01')") != std::string::npos &&
+                  nativeMaintenance.sql.find("INCLUDING INDEXES WITHOUT VALIDATION UPDATE GLOBAL INDEXES") != std::string::npos &&
+                  nativeMaintenance.sql.find("DROP ALL STORAGE UPDATE INDEXES CASCADE") != std::string::npos &&
+                  compile(ora, nativeMaintenance.sql)->ok(),
+              "Oracle maintenance regeneration lost its selectors, data validation or index options");
+      const auto originalMaintenance = compile(ora, partitionMaintenance);
+      require(originalMaintenance->ok() && dumpAST(*originalMaintenance).find("oraclePartitionOperation") != std::string::npos &&
+                  dumpModel(*originalMaintenance).find("oraclePartitionOperation") != std::string::npos,
+              "Oracle partition maintenance was not lowered to typed model nodes");
+      require(!convertSql(ora, Dialect::PostgreSQL, partitionMaintenance).ok(),
+              "Oracle partition maintenance emitted without target routing and index guarantees");
+
       const std::string automaticList = "CREATE TABLE events (bucket NUMBER) "
           "PARTITION BY LIST (bucket) AUTOMATIC (PARTITION initial VALUES (10));";
       ConversionOptions oracle12;

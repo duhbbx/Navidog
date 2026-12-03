@@ -1418,6 +1418,9 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     if (q.ddl && q.ddl->mysqlSpecialIndex && source != target)
       issue(errors, q.ddl->mysqlSpecialIndex->origin,
             "FULLTEXT and SPATIAL indexes need an explicit target access method and parser mapping");
+    if (q.ddl && q.ddl->oraclePartitionOperation && source != target)
+      issue(errors, q.ddl->oraclePartitionOperation->origin,
+            "Oracle partition maintenance needs a target mapping for row routing, locking and index maintenance");
     if (q.ddl && q.ddl->oraclePartition) {
       const auto &partition = *q.ddl->oraclePartition;
       if (source != target)

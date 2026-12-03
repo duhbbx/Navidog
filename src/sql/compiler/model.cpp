@@ -3078,6 +3078,12 @@ public:
         visitOraclePartitionExpressions(*ddl.oraclePartition, [&](ExprId expression) { bindDdl(expression, false); });
         validateOraclePartition(c, m);
       }
+      if (ddl.oraclePartitionOperation) {
+        visitOraclePartitionOperationExpressions(*ddl.oraclePartitionOperation, [&](ExprId expression) {
+          bindDdl(expression, false);
+        });
+        validateOraclePartitionOperation(c, m, catalog);
+      }
       if (ddl.postgresPartition) {
         for (const auto &key : ddl.postgresPartition->keys) bindDdl(key.expression, true);
         validatePgPartition(c, m);

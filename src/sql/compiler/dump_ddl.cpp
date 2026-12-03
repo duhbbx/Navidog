@@ -125,22 +125,77 @@ public:
     key("default"); value(part.defaultPartition);
     key("range"); range(part.origin);
     key("bounds");
+    oraclePartitionBounds(part.bounds);
+    key("groupedValues"); value(part.groupedValues);
+    key("rangeUpperBound"); value(part.rangeUpperBound);
+  }
+  void oraclePartitionTuple(const std::vector<OraclePartitionBound> &tuple) {
     out << '[';
-    for (std::size_t i = 0; i < part.bounds.size(); ++i) {
+    for (std::size_t i = 0; i < tuple.size(); ++i) {
       if (i) out << ',';
-      out << '[';
-      const auto &tuple = part.bounds[i];
-      for (std::size_t j = 0; j < tuple.size(); ++j) {
-        if (j) out << ',';
-        const auto &bound = tuple[j];
-        out << "{\"expression\":" << bound.expression;
-        key("maximum"); value(bound.maximum);
-        key("range"); range(bound.origin);
-        out << '}';
-      }
-      out << ']';
+      const auto &bound = tuple[i];
+      out << "{\"expression\":" << bound.expression;
+      key("maximum"); value(bound.maximum);
+      key("range"); range(bound.origin);
+      out << '}';
     }
     out << ']';
+  }
+  void oraclePartitionBounds(const std::vector<std::vector<OraclePartitionBound>> &bounds) {
+    out << '[';
+    for (std::size_t i = 0; i < bounds.size(); ++i) {
+      if (i) out << ',';
+      oraclePartitionTuple(bounds[i]);
+    }
+    out << ']';
+  }
+  template<class Name, class Qualified>
+  void oraclePartitionOperation(const BasicOraclePartitionOperation<Name, Qualified> &operation) {
+    key("oraclePartitionOperation");
+    out << "{\"kind\":";
+    value(std::string(oraclePartitionOperationName(operation.kind)));
+    key("range"); range(operation.origin);
+    key("subpartition"); value(operation.subpartition);
+    key("plural"); value(operation.plural);
+    key("storage"); out << int(operation.storage);
+    key("indexes"); out << int(operation.indexes);
+    key("splitKind"); out << int(operation.splitKind);
+    if (operation.addMethod) {
+      key("addMethod"); value(std::string(oraclePartitionMethodName(*operation.addMethod)));
+    }
+    key("renamed"); value(operation.renamed);
+    key("tablespace"); value(operation.tablespace);
+    key("includeIndexes"); value(operation.includeIndexes);
+    key("validate"); value(operation.validate);
+    if (operation.parallel) {
+      key("parallel"); out << *operation.parallel;
+    }
+    key("exchangeTable"); list(operation.exchangeTable);
+    key("mergeThrough"); value(operation.mergeThrough);
+    key("splitGroupedValues"); value(operation.splitGroupedValues);
+    key("online"); value(operation.online);
+    key("cascade"); value(operation.cascade);
+    key("splitValues"); oraclePartitionBounds(operation.splitValues);
+    key("targets");
+    out << '[';
+    for (std::size_t i = 0; i < operation.targets.size(); ++i) {
+      if (i) out << ',';
+      const auto &target = operation.targets[i];
+      out << "{\"name\":";
+      value(target.name);
+      key("range"); range(target.origin);
+      key("keyValues"); oraclePartitionTuple(target.keyValues);
+      out << '}';
+    }
+    out << ']';
+    key("definitions");
+    out << '[';
+    for (std::size_t i = 0; i < operation.definitions.size(); ++i) {
+      if (i) out << ',';
+      oraclePartitionDescriptor(operation.definitions[i]);
+      out << '}';
+    }
+    out << "]}";
   }
   template<class Name>
   void oraclePartition(const BasicOraclePartitionSpec<Name> &partition) {
@@ -664,6 +719,7 @@ public:
       value(true);
     }
     if (d.oraclePartition) oraclePartition(*d.oraclePartition);
+    if (d.oraclePartitionOperation) oraclePartitionOperation(*d.oraclePartitionOperation);
     if (d.postgresPartition) {
       key("postgresPartition");
       const auto &partition = *d.postgresPartition;

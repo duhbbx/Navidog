@@ -1,5 +1,6 @@
 #pragma once
 #include "navidog/sql/compiler/compiler.hpp"
+#include <algorithm>
 
 namespace navidog::sql::compiler {
 inline bool supportsOracleMultiColumnList(const LanguageOptions &options) {
@@ -20,5 +21,24 @@ void visitOraclePartitionExpressions(Partition &partition, Visitor visit) {
   }
 }
 
+template<class Operation, class Visitor>
+void visitOraclePartitionOperationExpressions(Operation &operation, Visitor visit) {
+  const auto tuple = [&](auto &values) {
+    for (auto &value : values) visit(value.expression);
+  };
+  for (auto &part : operation.targets) tuple(part.keyValues);
+  for (auto &part : operation.definitions)
+    for (auto &values : part.bounds) tuple(values);
+  for (auto &values : operation.splitValues) tuple(values);
+}
+template<class Name>
+bool oracleUnboundedRangeEnd(const OraclePartitionDescriptor<Name> &partition) {
+  return partition.rangeUpperBound && !partition.bounds.empty() && !partition.bounds.front().empty() &&
+      std::all_of(partition.bounds.front().begin(), partition.bounds.front().end(),
+                  [](const auto &datum) { return datum.maximum; });
+}
+
 void validateOraclePartition(Compilation &, const ModelStatement &);
+void validateOraclePartitionExpression(Compilation &, const ModelStatement &, ExprId, bool rejectNull = false);
+void validateOraclePartitionOperation(Compilation &, const ModelStatement &, const CatalogSnapshot *);
 } // namespace navidog::sql::compiler

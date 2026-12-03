@@ -4950,6 +4950,11 @@ int main() {
       expect(complete(Dialect::Oracle, create + "PARTITION BY RANGE (observed_on) INTE|"), "INTERVAL", CompletionKind::Keyword);
       expect(complete(Dialect::Oracle, create + "PARTITION BY RANGE (observed_on) SUBPARTITION BY HASH (acc|)"),
              "ACCOUNT_ID", CompletionKind::Column);
+      expect(complete(Dialect::Oracle, "ALTER TABLE activity SPL|"), "SPLIT PARTITION", CompletionKind::Keyword);
+      expect(complete(Dialect::Oracle, "ALTER TABLE activity SPLIT PARTITION p_old I|"), "INTO", CompletionKind::Keyword);
+      expect(complete(Dialect::Oracle, "ALTER TABLE activity EXCHANGE PARTITION p_old W|"), "WITH TABLE", CompletionKind::Keyword);
+      expect(complete(Dialect::Oracle, "ALTER TABLE activity EXCHANGE PARTITION p_old WITH TABLE ind|",
+                      &oracleCatalog), "INDEX_SOURCE", CompletionKind::Table);
       const std::string domain = "CREATE INDEX idx ON index_source (display_name) ";
       expect(complete(Dialect::Oracle, domain + "INDEXT|", &oracleCatalog), "INDEXTYPE IS", CompletionKind::Keyword);
       expect(complete(Dialect::Oracle, domain + "INDEXTYPE IS CTXSYS.CON|", &oracleCatalog), "CONTEXT", CompletionKind::Type);

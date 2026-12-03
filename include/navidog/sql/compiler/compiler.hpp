@@ -2092,7 +2092,7 @@ template <class Name, class Qualified> struct BasicOracleDomainIndex {
   bool local = false, online = false, unusable = false;
   SourceRange origin;
 };
-enum class OraclePartitionMethod { Range, List, Hash, System };
+enum class OraclePartitionMethod { Range, List, Hash, System, Unpartitioned };
 std::string_view oraclePartitionMethodName(OraclePartitionMethod);
 struct OraclePartitionBound {
   ExprId expression = 0;
@@ -2106,7 +2106,7 @@ template<class Name> struct OraclePartitionQuantity {
 template<class Name> struct OraclePartitionDescriptor {
   std::optional<Name> name, tablespace;
   std::vector<std::vector<OraclePartitionBound>> bounds;
-  bool defaultPartition = false;
+  bool defaultPartition = false, groupedValues = false, rangeUpperBound = false;
   SourceRange origin;
 };
 template<class Name> struct OracleTablePartitionDescriptor : OraclePartitionDescriptor<Name> {
@@ -2128,6 +2128,33 @@ template<class Name> struct BasicOraclePartitionSpec {
   std::vector<OraclePartitionDescriptor<Name>> subpartitionTemplate;
   std::vector<OracleTablePartitionDescriptor<Name>> partitions;
   std::optional<bool> rowMovement;
+  SourceRange origin;
+};
+enum class OraclePartitionOperationKind { Add, Drop, Truncate, Exchange, Rename, Move, Split, Merge, Coalesce };
+std::string_view oraclePartitionOperationName(OraclePartitionOperationKind);
+enum class OraclePartitionStorage { Default, Drop, DropAll, Reuse };
+enum class OraclePartitionIndexes { Default, All, Global };
+enum class OraclePartitionSplitKind { At, List, Into };
+template<class Name> struct OraclePartitionTarget {
+  std::optional<Name> name;
+  std::vector<OraclePartitionBound> keyValues;
+  SourceRange origin;
+};
+template<class Name, class Qualified> struct BasicOraclePartitionOperation {
+  OraclePartitionOperationKind kind = OraclePartitionOperationKind::Drop;
+  OraclePartitionStorage storage = OraclePartitionStorage::Default;
+  OraclePartitionIndexes indexes = OraclePartitionIndexes::Default;
+  OraclePartitionSplitKind splitKind = OraclePartitionSplitKind::At;
+  std::optional<OraclePartitionMethod> addMethod;
+  std::optional<Name> renamed, tablespace;
+  std::optional<bool> includeIndexes, validate;
+  std::optional<std::uint32_t> parallel;
+  Qualified exchangeTable;
+  std::vector<OraclePartitionTarget<Name>> targets;
+  std::vector<OraclePartitionDescriptor<Name>> definitions;
+  std::vector<std::vector<OraclePartitionBound>> splitValues;
+  bool subpartition = false, plural = false, mergeThrough = false, splitGroupedValues = false;
+  bool cascade = false, online = false;
   SourceRange origin;
 };
 enum class PgPartitionStrategy { Range, List, Hash, Unpartitioned };
@@ -2230,6 +2257,7 @@ template <class Name, class Qualified> struct BasicDdl {
   IndexScope indexScope = IndexScope::Unspecified;
   std::optional<BasicTablePartition<Name>> partition;
   std::shared_ptr<const BasicOraclePartitionSpec<Name>> oraclePartition = {};
+  std::shared_ptr<const BasicOraclePartitionOperation<Name, Qualified>> oraclePartitionOperation = {};
   std::shared_ptr<const BasicPgPartitionSpec<Name, Qualified>> postgresPartition = {};
   std::shared_ptr<const BasicPgPartitionLink<Qualified>> postgresPartitionLink = {};
   std::optional<BasicPartitionOperation<Name, Qualified>> partitionOperation;
@@ -2468,6 +2496,9 @@ struct TableDefinition {
   std::shared_ptr<const NestedRecords> nestedRecords = {};
   // An empty value proves the table has no TTL rule; a disengaged value is unknown.
   std::optional<std::string> tiDbTtlColumn = {};
+  std::optional<OraclePartitionMethod> oraclePartitionMethod = {}, oracleSubpartitionMethod = {};
+  std::size_t oraclePartitionArity = 0, oracleSubpartitionArity = 0;
+  bool oracleRangeHasUnboundedEnd = false;
   std::optional<PgPartitionStrategy> postgresPartitionStrategy = {};
   std::size_t postgresPartitionArity = 0;
 };
