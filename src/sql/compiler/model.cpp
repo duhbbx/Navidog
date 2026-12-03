@@ -1126,28 +1126,17 @@ public:
         auto spelling = out.kind == ExprKind::Parameter
                             ? std::vector<std::string>{out.value}
                             : out.name;
-        auto canonical = [&](std::vector<std::string> n) {
-          if (isMySqlDialect(c.dialect) || c.dialect == Dialect::SQLServer ||
-              c.options.extension == SqlExtension::DuckDb)
-            for (auto &p : n)
-              for (auto &ch : p)
-                if (ch >= 'A' && ch <= 'Z')
-                  ch += 32;
-          return n;
-        };
-        spelling = canonical(spelling);
-        for (const auto &local : names.locals)
-          if (out.kind != ExprKind::Star && canonical(local.name) == spelling) {
-            out.localSymbol = local.symbol;
-            out.type = local.type;
-            break;
+        spelling = canonicalLocalName(std::move(spelling));
+        if (out.kind != ExprKind::Star)
+          if (const auto *local = localBinding(spelling)) {
+            out.localSymbol = local->symbol;
+            out.type = local->type;
           }
         if (!out.localSymbol && spelling.size() > 1 && c.dialect == Dialect::Oracle) {
           for (std::size_t base = std::min<std::size_t>(2, spelling.size() - 1); base > 0; --base) {
-            const auto record = std::find_if(names.locals.begin(), names.locals.end(),
-                [&](const auto &local) { return local.record && local.name.size() == base &&
-                    std::equal(local.name.begin(), local.name.end(), spelling.begin()); });
-            if (record == names.locals.end()) continue;
+            const std::vector<std::string> prefix(spelling.begin(), spelling.begin() + base);
+            const auto *record = localBinding(prefix, true);
+            if (!record) continue;
             const auto field = findProceduralRecordField(record->recordDefinition,
                                                           spelling.begin() + base, spelling.end());
             out.localRecord = field.owner;
@@ -1162,9 +1151,7 @@ public:
         } else if (!out.localSymbol && spelling.size() > 1) {
           const auto field = spelling.back();
           spelling.pop_back();
-          const auto record = std::find_if(names.locals.begin(), names.locals.end(),
-              [&](const auto &local) { return local.record && local.name == spelling; });
-          if (record != names.locals.end()) {
+          if (const auto *record = localBinding(spelling, true)) {
             out.localRecord = record->recordDefinition;
             const auto *definition = out.localRecord.get();
             const ColumnDefinition *column = nullptr;
@@ -5447,23 +5434,53 @@ private:
   std::size_t loweringDepth = 0, cteDependencyVisits = 0;
   const CatalogSnapshot *catalog;
   NameResolutionContext names;
+  struct LocalBindingIndex {
+    std::map<std::vector<std::string>, std::size_t> names, records;
+  };
+  std::optional<LocalBindingIndex> localBindings;
   const bool foldCteCase;
   std::vector<QueryId> &bindingOrder;
   std::unordered_set<std::string> scalarDeclarationNames;
   std::size_t inferredColumns = 0, duckDbGeneratedNameBytes = 0;
   std::size_t duckDbColumnEvaluationBudget = 100000;
   std::unordered_map<QueryId, std::shared_ptr<const Shape>> queryShapes;
+  std::vector<std::string> canonicalLocalName(std::vector<std::string> name) const {
+    if (isMySqlDialect(c.dialect) || c.dialect == Dialect::SQLServer || c.options.extension == SqlExtension::DuckDb)
+      for (auto &part : name)
+        for (auto &ch : part)
+          if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
+    return name;
+  }
+  const ExternalSymbol *localBinding(const std::vector<std::string> &name, bool record = false) {
+    if (names.locals.empty()) return nullptr;
+    if (!localBindings) {
+      auto &index = localBindings.emplace();
+      for (std::size_t i = 0; i < names.locals.size(); ++i) {
+        if ((i & 255u) == 0) checkStop(c);
+        const auto &symbol = names.locals[i];
+        index.names.try_emplace(canonicalLocalName(symbol.name), i);
+        if (symbol.record) index.records.try_emplace(symbol.name, i);
+      }
+    }
+    const auto &index = record ? localBindings->records : localBindings->names;
+    const auto found = index.find(name);
+    return found == index.end() ? nullptr : &names.locals[found->second];
+  }
   QueryId lowerDuckDbMacroBody(const BasicDuckDbMacro<std::string, std::vector<std::string>> &macro,
                               const Statement &body, const Ctes &ctes, const Frames &outer) {
     struct RestoreLocalScope {
       NameResolutionContext &names;
       std::vector<ExternalSymbol> locals;
+      std::optional<LocalBindingIndex> &index;
+      std::optional<LocalBindingIndex> enclosingIndex;
       LocalNamePolicy policy;
       ~RestoreLocalScope() {
         names.locals = std::move(locals);
+        index = std::move(enclosingIndex);
         names.localPolicy = policy;
       }
-    } restore{names, std::move(names.locals), names.localPolicy};
+    } restore{names, std::move(names.locals), localBindings, std::move(localBindings), names.localPolicy};
+    localBindings.reset();
     names.localPolicy = LocalNamePolicy::PreferLocals;
     for (const auto &parameter : macro.parameters) {
       ExternalSymbol symbol;

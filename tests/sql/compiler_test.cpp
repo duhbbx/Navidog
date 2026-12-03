@@ -279,6 +279,29 @@ void routineScopeLookupPrecedence() {
   CHECK(saved.name == "saved" && saved.typeSource &&
         implicit.ast.symbols.at(saved.typeSource).kind == SymbolKind::Implicit);
 }
+void embeddedSqlLocalBindingsSurviveMacroScope() {
+  constexpr auto dialect = Dialect::PostgreSQL;
+  LanguageOptions language;
+  language.extension = SqlExtension::DuckDb;
+  NameResolutionContext names{"app", "main", dialect};
+  names.locals = {
+      {{"Written_Value"}, 51, ValueType::Integer},
+      {{"written_value"}, 52, ValueType::String}};
+  const auto compiled = compile(dialect,
+      "SELECT written_value; CREATE MACRO scoped(written_value) AS written_value + 1; SELECT WRITTEN_VALUE;",
+      language, nullptr, names);
+  success(*compiled);
+  CHECK(compiled->model.roots.size() == 3);
+  for (const auto index : {0u, 2u}) {
+    const auto &query = compiled->model.at(compiled->model.roots.at(index) - 1);
+    const auto &binding = query.expressions.at(query.projections.front().expression);
+    CHECK(binding.localSymbol == 51 && binding.type == ValueType::Integer);
+  }
+  const auto &macro = compiled->model.at(compiled->model.roots.at(1) - 1);
+  const auto &body = compiled->model.at(macro.source - 1);
+  const auto &value = body.expressions.at(body.projections.front().expression);
+  CHECK(body.expressions.at(value.operands.front()).localSymbol == 1);
+}
 void mariaDbSequenceValues() {
   constexpr auto dialect = Dialect::MariaDB;
   const std::string source = "SELECT NEXT VALUE FOR app.invoice_seq, PREVIOUS VALUE FOR app.invoice_seq, "
@@ -8830,6 +8853,7 @@ int main() {
       {"MariaDB sequence DDL preserves typed bounds, storage and restart", mariaDbSequenceDdl},
       {"MariaDB anchored routine types keep native record scope and invisible fields", mariaDbRoutineAnchors},
       {"Routine scope lookup preserves shadowing, batch declarations and implicit variables", routineScopeLookupPrecedence},
+      {"Embedded SQL local bindings survive temporary macro scopes", embeddedSqlLocalBindingsSurviveMacroScope},
       {"MariaDB sequence storage facts follow declaration scope and conditional DDL", mariaDbSequenceContextTypes},
       {"visible columns follow each dialect's ordering rules", invisibleColumnOrdinals},
       {"Db2 frontend preserves native identifiers and read semantics", db2Frontend},
