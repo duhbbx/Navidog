@@ -29,6 +29,7 @@
 #include "navidog/result_export.hpp"
 #include "navidog/source_design.hpp"
 #include "navidog/mysql_trigger_design.hpp"
+#include "navidog/trigger_design.hpp"
 #include "navidog/statement_templates.hpp"
 #include "navidog/script_document.hpp"
 #include "navidog/query_plan.hpp"
@@ -48,6 +49,18 @@
 #include "navidog/secret_store.hpp"
 #include "navidog/local_store.hpp"
 
+class TriggerMetadataFixture final : public navidog::Database {
+public:
+    QVector<navidog::QueryResult> responses;
+    QStringList statements;
+    navidog::QueryResult execute(const QString& sql,navidog::QueryLimits,const navidog::Cancellation&) override {
+        statements<<sql;
+        if(responses.isEmpty())throw std::runtime_error("Unexpected metadata request");
+        return responses.takeFirst();
+    }
+    QStringList tables()override{return {};}
+    QString serverVersion()override{return "Owned metadata fixture";}
+};
 class CoreTest : public QObject {
     Q_OBJECT
     QTemporaryDir dir_;
@@ -2298,7 +2311,7 @@ private slots:
     void sqliteCatalogUsesRealMetadataAndQuotedNames() {
         auto db=navidog::connectDatabase(profile_); auto cancel=navidog::cancellation(); navidog::CatalogNode root;
         auto databases=navidog::loadCatalog(*db,profile_,root,cancel); QCOMPARE(databases.nodes.size(),1);
-        auto folders=navidog::loadCatalog(*db,profile_,databases.nodes[0],cancel); QCOMPARE(folders.nodes.size(),3);
+        auto folders=navidog::loadCatalog(*db,profile_,databases.nodes[0],cancel); QCOMPARE(folders.nodes.size(),4);
         auto tables=navidog::loadCatalog(*db,profile_,folders.nodes[0],cancel); QCOMPARE(tables.nodes.size(),2);
         auto children=navidog::loadCatalog(*db,profile_,tables.nodes[1],cancel); QCOMPARE(children.nodes.size(),5);
         auto columns=navidog::loadCatalog(*db,profile_,children.nodes[0],cancel); QVERIFY(columns.nodes.size()>=6); QCOMPARE(columns.nodes[0].name,QString("id"));
@@ -2800,6 +2813,100 @@ private slots:
         d.filePath=dir.filePath("cancelled.sqlite");auto cancel=cancellation();cancel->store(true);result=createNamespace(p,d,cancel);QVERIFY(result.cancelled);QVERIFY(!QFile::exists(d.filePath));
         p.readOnly=true;result=createNamespace(p,d,cancellation());QVERIFY(!result.error.isEmpty());QVERIFY(!QFile::exists(d.filePath));
     }
+    void crossDatabaseTriggerCapabilitiesAndTemplates() {
+        using namespace navidog;
+        for(auto k:{DatabaseKind::SQLite,DatabaseKind::PostgreSQL,DatabaseKind::PolarDbPostgres,DatabaseKind::PolarDbMySql,
+                    DatabaseKind::Kingbase,DatabaseKind::UxDb,DatabaseKind::GaussDb,DatabaseKind::OpenGauss,
+                    DatabaseKind::YugabyteDb,DatabaseKind::CockroachDb,DatabaseKind::Oracle,
+                    DatabaseKind::OceanBaseOracle,DatabaseKind::Dameng,DatabaseKind::SQLServer,
+                    DatabaseKind::Db2,DatabaseKind::H2}) {
+            QVERIFY(supportsSourceDesign(k,"trigger"));
+            auto actions=nodeActions("trigger",true,k);
+            QVERIFY(actions.contains(NodeAction::EditSource));QVERIFY(actions.contains(NodeAction::DropSource));
+            QCOMPARE(actions.contains(NodeAction::EnableTrigger),supportsTriggerState(k));
+            QCOMPARE(actions.contains(NodeAction::TriggerFunction),usesPostgresTriggers(k));
+            QCOMPARE(actions.contains(NodeAction::CompileObject),usesOracleTriggers(k));
+            QVERIFY(!actions.contains(NodeAction::CallSource));QVERIFY(!actions.contains(NodeAction::EditConnection));
+            ConnectionProfile p;p.driver=k;CatalogNode n;n.kind="trigger";n.name=n.object="owned_trigger";
+            n.schema="owned_schema";n.database="owned_database";n.key="owned_table";
+            const auto sql=sourceTemplate(p,n);QVERIFY(sql.contains("owned_trigger"));QVERIFY(sql.contains("owned_table"));
+            auto next=n;next.object="renamed_trigger";
+            auto rewritten=rewriteSourceTarget(sql,p,next);QVERIFY(rewritten.contains("renamed_trigger"));
+            QVERIFY(rewritten.contains("owned_table"));
+            if(usesPostgresTriggers(k)) {
+                QVERIFY(!sql.contains("TRIGGER \"owned_schema\"."));
+                QVERIFY(sql.contains("RETURNS trigger"));
+                QVERIFY(sourceDropSql(p,n).contains(" ON \"owned_schema\".\"owned_table\""));
+                auto other=n;other.key="other_table";QVERIFY(sourceTemplate(p,other)!=sql);
+            }
+            if(k==DatabaseKind::SQLServer)QVERIFY(sql.contains("SET NOCOUNT ON"));
+            if(k==DatabaseKind::H2)QVERIFY(sql.contains("org.h2.api.Trigger"));
+            if(usesOracleTriggers(k))QVERIFY(sql.contains("CREATE OR REPLACE TRIGGER"));
+            if(supportsTriggerState(k)){
+                SourceDefinition d;d.node=n;d.creationContext={{"tableSchema","table_owner"},{"enabled",false}};
+                auto disabled=triggerStateSql(p,d,false);QVERIFY(disabled.contains("DISABLE"));
+                auto enabled=triggerStateSql(p,d,true);QVERIFY(enabled.contains("ENABLE"));
+                if(k==DatabaseKind::SQLServer)QVERIFY(disabled.contains("[table_owner].[owned_table]"));
+            }
+            auto readOnly=p;readOnly.readOnly=true;
+            auto denied=applySourceChanges(readOnly,{},n,sql,false,cancellation());QVERIFY(!denied.applied);
+        }
+        for(auto k:{DatabaseKind::TiDB,DatabaseKind::DuckDb,DatabaseKind::ClickHouse,DatabaseKind::Doris,
+                    DatabaseKind::StarRocks,DatabaseKind::Redis,DatabaseKind::MongoDb})
+            QVERIFY(!supportsSourceDesign(k,"trigger"));
+    }
+    void triggerMetadataKeepsSqlServerAndOracleOwnershipAndState() {
+        using namespace navidog;
+        const auto rows=[](QVector<QVector<QVariant>> values){QueryResult r;r.rows=std::move(values);return r;};
+        ConnectionProfile p;p.driver=DatabaseKind::SQLServer;
+        CatalogNode n;n.kind="trigger";n.schema="trigger_owner";n.name=n.object="audit_owned";n.key="target_owned";
+        TriggerMetadataFixture server;
+        server.responses={rows({{"CREATE TRIGGER [trigger_owner].[audit_owned] ON [table_owner].[target_owned] AFTER INSERT, UPDATE AS BEGIN SET NOCOUNT ON; END"}}),
+                          rows({{"target_owned","table_owner",true,true,false}}),rows({{1,0}}),rows({{0,1}}),rows({{0,0}})};
+        const auto d=readTriggerDefinition(server,p,n,cancellation());
+        QVERIFY(!d.creationContext["enabled"].toBool());QVERIFY(d.creationContext["ansiNulls"].toBool());
+        QVERIFY(!d.creationContext["quotedIdentifier"].toBool());
+        QCOMPARE(d.creationContext["order"].toArray().size(),2);
+        QCOMPARE(triggerStateSql(p,d,false),QString("DISABLE TRIGGER [trigger_owner].[audit_owned] ON [table_owner].[target_owned]"));
+        QVERIFY(server.responses.isEmpty());
+        for(auto driver:{DatabaseKind::Oracle,DatabaseKind::OceanBaseOracle,DatabaseKind::Dameng}){
+            p.driver=driver;n.schema="TRIGGER_OWNER";n.object=n.name="AUDIT_OWNED";n.key="TARGET_OWNED";
+            TriggerMetadataFixture oracle;
+            oracle.responses={rows({{"TRIGGER \"TRIGGER_OWNER\".\"AUDIT_OWNED\" BEFORE INSERT ON \"TABLE_OWNER\".\"TARGET_OWNED\" FOR EACH ROW\n"},{"BEGIN NULL; END;"}}),
+                              rows({{"TARGET_OWNED","TABLE_OWNER","DISABLED","BEFORE EACH ROW","INSERT"}})};
+            const auto definition=readTriggerDefinition(oracle,p,n,cancellation());
+            QVERIFY(definition.sql.startsWith("CREATE OR REPLACE TRIGGER"));
+            QCOMPARE(definition.node.key,QString("TARGET_OWNED"));QVERIFY(!definition.creationContext["enabled"].toBool());
+            QCOMPARE(triggerStateSql(p,definition,true),QString("ALTER TRIGGER \"TRIGGER_OWNER\".\"AUDIT_OWNED\" ENABLE"));
+            QVERIFY(oracle.responses.isEmpty());
+        }
+    }
+    void sqliteTriggerSourceRoundtripAndRollback() {
+        using namespace navidog;
+        QTemporaryDir owned;auto p=profile_;p.database=ensureDemoDatabase(owned.path());
+        auto db=connectDatabase(p);auto token=cancellation();
+        const auto run=[&](const QString& text){auto r=db->executeDefinition(text,{},token);if(!r.error.isEmpty())throw std::runtime_error(r.error.toStdString());return r;};
+        try{
+            run("CREATE TABLE trigger_target_owned(n INT)");run("CREATE TABLE trigger_log_owned(n INT)");
+            CatalogNode n;n.kind="trigger";n.schema="main";n.name=n.object="source_trigger_owned";n.key="trigger_target_owned";
+            const auto sql="CREATE TRIGGER main.source_trigger_owned AFTER INSERT ON trigger_target_owned BEGIN INSERT INTO trigger_log_owned VALUES(NEW.n); END";
+            auto result=applySourceChanges(p,{},n,sql,false,token);
+            QVERIFY2(result.applied,qPrintable(result.error));QVERIFY2(result.refreshError.isEmpty(),qPrintable(result.refreshError));
+            auto before=result.definition;
+            CatalogNode folder;folder.kind="triggers";folder.schema="main";
+            auto list=loadCatalog(*db,p,folder,token);QCOMPARE(list.nodes.size(),1);QCOMPARE(list.nodes[0].key,n.key);
+            auto edited=before.sql;edited.replace("VALUES(NEW.n)","VALUES(NEW.n+5)");
+            result=applySourceChanges(p,before,n,edited,false,token);QVERIFY2(result.applied,qPrintable(result.error));
+            run("INSERT INTO trigger_target_owned VALUES(2)");QCOMPARE(run("SELECT n FROM trigger_log_owned").rows[0][0].toInt(),7);
+            before=result.definition;
+            const auto invalid="CREATE TRIGGER main.source_trigger_owned AFTER INSERT ON trigger_target_owned BEGIN THIS IS INVALID; END";
+            result=applySourceChanges(p,before,n,invalid,false,token);QVERIFY(!result.applied);QVERIFY2(result.rolledBack,qPrintable(result.error));
+            QCOMPARE(readSourceDefinition(*db,p,n,token).sql,before.sql);
+            const auto details=readCatalogObjectDetails(*db,p,n,token);QVERIFY2(details.error.isEmpty(),qPrintable(details.error));QCOMPARE(details.sql,before.sql);
+            auto removed=changeCatalogObject(p,n,CatalogObjectChange::Drop,token);QVERIFY2(removed.applied,qPrintable(removed.error));
+            QCOMPARE(loadCatalog(*db,p,folder,token).nodes.size(),0);
+        }catch(const std::exception& e){QFAIL(e.what());}
+    }
     void mysqlAndMariaDbTriggersHaveSourceMenusAndKeepOrdering() {
         using namespace navidog;
         for (auto kind : {DatabaseKind::MySQL, DatabaseKind::MariaDB}) {
@@ -2845,7 +2952,7 @@ private slots:
             QVERIFY_EXCEPTION_THROWN(sourceCallSql(profile,definition),std::runtime_error);
         }
         QVERIFY(!supportsSourceDesign(DatabaseKind::TiDB,"trigger"));
-        QVERIFY(nodeActions("trigger",true,DatabaseKind::SQLite).contains(NodeAction::EditTableChild));
+        QVERIFY(nodeActions("trigger",true,DatabaseKind::SQLite).contains(NodeAction::EditSource));
     }
     void contextActionsRespectNodeMeaning() {
         using A=navidog::NodeAction;

@@ -1,3 +1,6 @@
+#include "database_job.hpp"
+#include <QRegularExpression>
+#include "navidog/trigger_design.hpp"
 #include "main_window.hpp"
 #include "navidog/database_tools.hpp"
 #include "metadata_controller.hpp"
@@ -111,11 +114,11 @@ void MainWindow::openSource(const QString& id, navidog::CatalogNode node, bool e
         if(node.kind=="trigger" && node.object!=node.name)node.key=node.object;
         node.object = node.kind=="trigger" ? "new_trigger" : node.kind == "view" ? "new_view" : node.kind == "materializedView" ? "new_materialized_view" :
                       node.kind == "function" ? "new_function" : "new_procedure";
-        if (navidog::usesOracleSql(profile->driver)) node.object = node.object.toUpper();
+        if (navidog::usesOracleSql(profile->driver) || profile->driver==navidog::DatabaseKind::Dameng || profile->driver==navidog::DatabaseKind::Db2 || profile->driver==navidog::DatabaseKind::H2) node.object = node.object.toUpper();
         node.name = node.object;
         if(node.kind!="trigger")node.key.clear();
         node.detail.clear();
-        if (node.schema.isEmpty() && navidog::usesNativePostgres(profile->driver)) node.schema = "public";
+        if (node.schema.isEmpty() && navidog::usesPostgresTriggers(profile->driver)) node.schema = "public";
         if (node.schema.isEmpty() && profile->driver == navidog::DatabaseKind::SQLServer) node.schema = "dbo";
     }
     auto* pane = createSourcePane(*profile, node, existing);
@@ -150,6 +153,9 @@ void MainWindow::saveSource(SourcePane* pane) {
             "保存会先核对原定义和授权，再删除并重建例程。失败时会尝试恢复，重建期间例程会短暂不可用。继续保存？",
             QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
         return;
+    if(pane->baseline.exists && node.kind=="trigger" &&
+       (pane->profile.driver==navidog::DatabaseKind::H2 || pane->profile.driver==navidog::DatabaseKind::Db2) &&
+       QMessageBox::question(this,"修改触发器",navidog::triggerDesignHint(pane->profile.driver)+"\n继续保存？",QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Yes)return;
     if (!guarded) return;
     const auto target = databaseToolProfile(pane->profileId, node);
     if (!target || !guarded || pane->property("closingWorkspace").toBool() ||
@@ -219,7 +225,7 @@ void MainWindow::changeObject(const QString& id, const navidog::CatalogNode& nod
             newName = *chosen;
         } else {
             const auto preview = navidog::catalogObjectChangeSql(previewProfile, node, change);
-            if (change!=Change::Compile && !navidog::ui::confirmObjectDrop(this, previewProfile, node, change, preview))
+            if (change!=Change::Compile && change!=Change::EnableTrigger && change!=Change::DisableTrigger && !navidog::ui::confirmObjectDrop(this, previewProfile, node, change, preview))
                 return;
         }
         const auto target = databaseToolProfile(id, node);
@@ -236,12 +242,13 @@ void MainWindow::changeObject(const QString& id, const navidog::CatalogNode& nod
                 if (result.applied || result.cancelled) navigation_->queueRefresh(id);
                 if (result.cancelled) status_->setText("操作已停止，正在刷新目录核对");
                 else if (!result.error.isEmpty()) {
-                    status_->setText(change==Change::Compile ? "编译失败" : change==Change::Rename ? "重命名失败" : "删除失败");
+                    status_->setText(change==Change::Compile ? "编译失败" : change==Change::Rename ? "重命名失败" : change==Change::EnableTrigger || change==Change::DisableTrigger ? "触发器状态修改失败" : "删除失败");
                     showError(status_->text(), result.error +
                               (result.diagnostics.isEmpty() ? QString{} : "\n" + result.diagnostics));
                 } else if (change == Change::Compile) {
                     status_->setText("服务器已编译对象");
                     if (!result.diagnostics.isEmpty()) showError("服务器编译信息", result.diagnostics);
+                } else if(result.applied && (change==Change::EnableTrigger || change==Change::DisableTrigger)){status_->setText(change==Change::EnableTrigger?"触发器已启用":"触发器已禁用");
                 } else if (result.applied) {
                     for (int i = tabs_->count() - 1; i >= 0; --i) {
                         auto* pane = tabs_->widget(i);
@@ -264,7 +271,7 @@ void MainWindow::changeObject(const QString& id, const navidog::CatalogNode& nod
                 emit queryFinished();
             });
         refreshWorkspaceActivity();
-        status_->setText(change==Change::Compile ? "正在编译对象…" : change==Change::Rename ? "正在重命名对象…" : "正在删除对象…");
+        status_->setText(change==Change::Compile ? "正在编译对象…" : change==Change::Rename ? "正在重命名对象…" : change==Change::EnableTrigger ? "正在启用触发器…" : change==Change::DisableTrigger ? "正在禁用触发器…" : "正在删除对象…");
     } catch (const std::exception& error) {
         showError("无法操作对象", QString::fromUtf8(error.what()));
     }
@@ -275,4 +282,22 @@ void MainWindow::dropSource(QTreeWidgetItem* item) {
         item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>(), navidog::CatalogObjectChange::Drop);
 }
 void MainWindow::callSource(SourcePane* pane){if(tabs_->indexOf(pane)<0 || !pane->loaded || !pane->baseline.exists || pane->dirty())return;auto n=pane->baseline.node;if(navidog::isSourceRelation(n.kind)){QTreeWidgetItem item;item.setData(0,Qt::UserRole,pane->profileId);item.setData(0,Qt::UserRole+2,QVariant::fromValue(n));openObject(&item,false);return;}try{auto sql=navidog::sourceCallSql(pane->profile,pane->baseline);newQuery(sql,pane->profileId,pane->database);}catch(const std::exception& e){showError("无法生成调用 SQL",QString::fromUtf8(e.what()));}
+}
+
+void MainWindow::openTriggerFunction(const QString& id,const navidog::CatalogNode& node){
+    if(service_.busy())return;
+    const auto target=databaseToolProfile(id,node);if(!target || !navidog::usesPostgresTriggers(target->driver))return;
+    runDatabaseJob(this,[target=*target,node]{
+        auto db=navidog::connectDatabase(target);const auto cancel=navidog::cancellation();
+        const auto d=navidog::readTriggerDefinition(*db,target,node,cancel);
+        const auto oid=d.creationContext["functionOid"].toString();
+        if(!QRegularExpression("^[0-9]+$").match(oid).hasMatch())throw std::runtime_error("无法定位触发函数");
+        const auto r=db->execute("SELECT pg_get_functiondef("+oid+"::oid)",{1,2*1024*1024,1024*1024},cancel);
+        if(!r.error.isEmpty())throw std::runtime_error(r.error.toStdString());
+        if(r.truncated || r.cellTruncated || r.rows.size()!=1 || r.rows[0][0].toString().isEmpty())throw std::runtime_error("未能读取完整触发函数");
+        return r.rows[0][0].toString();
+    },[this,id,node](std::optional<QString> sql,const QString& error){
+        if(!sql){showError("读取触发函数失败",error);return;}
+        newQuery(*sql,id,node.database,navidog::WorkspaceTabKind::Definition,node.schema);
+    });
 }

@@ -29,13 +29,17 @@ QString identifier(QString value) {
 QJsonObject readMysqlTriggerContext(Database &db, const ConnectionProfile &profile,
                                     const CatalogNode &node, const Cancellation &cancel) {
     const auto database = node.database.isEmpty() ? profile.database : node.database;
+    const bool hasOrder = !read(db,
+        "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='information_schema' "
+        "AND UPPER(TABLE_NAME)='TRIGGERS' AND UPPER(COLUMN_NAME)='ACTION_ORDER'", cancel).rows.isEmpty();
     const auto result = read(db,
         "SELECT t.EVENT_OBJECT_TABLE,t.ACTION_TIMING,t.EVENT_MANIPULATION,"
         "t.COLLATION_CONNECTION,t.CHARACTER_SET_CLIENT,p.TRIGGER_NAME,@@lower_case_table_names FROM information_schema.TRIGGERS t "
         "JOIN information_schema.TRIGGERS p ON p.TRIGGER_SCHEMA=t.TRIGGER_SCHEMA "
         "AND p.EVENT_OBJECT_TABLE=t.EVENT_OBJECT_TABLE AND p.ACTION_TIMING=t.ACTION_TIMING "
         "AND p.EVENT_MANIPULATION=t.EVENT_MANIPULATION WHERE t.TRIGGER_SCHEMA=" + literal(database) +
-        " AND t.TRIGGER_NAME=" + literal(node.object) + " ORDER BY p.ACTION_ORDER", cancel);
+        " AND t.TRIGGER_NAME=" + literal(node.object) + (hasOrder ? " ORDER BY p.ACTION_ORDER" : " ORDER BY p.TRIGGER_NAME"), cancel);
+    if (!hasOrder && result.rows.size() > 1) fail("服务端缺少可靠的触发顺序元数据，已停止定义编辑以保留现有执行顺序");
     if (result.rows.isEmpty()) fail("触发器不存在或无权读取，请刷新目录");
     const auto &first = result.rows.front();
     QJsonArray order;

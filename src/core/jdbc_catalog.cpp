@@ -1,3 +1,4 @@
+#include "navidog/trigger_design.hpp"
 #include "jdbc_catalog.hpp"
 #include <QHash>
 #include <QSet>
@@ -124,6 +125,7 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
         add("views", "视图");
         add("functions", "函数");
         add("procedures", "存储过程");
+        if(supportsCrossDatabaseTriggers(profile.driver))add("triggers","触发器");
     } else if (parent.kind == "tables" || parent.kind == "views") {
         const auto rows = load(JdbcMetadata::Tables);
         for (const auto& row : rows.result.rows) {
@@ -134,6 +136,7 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
         }
     } else if (parent.kind == "table" || parent.kind == "view") {
         add("columns", "字段");
+        if(supportsCrossDatabaseTriggers(profile.driver))add("triggers","触发器");
         if (profile.driver == DatabaseKind::OpenGauss && parent.kind == "table") {
             add("indexes", "索引");
             add("constraints", "约束");

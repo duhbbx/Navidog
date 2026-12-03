@@ -1,3 +1,4 @@
+#include "navidog/trigger_design.hpp"
 #include "main_window.hpp"
 #include "connection_controller.hpp"
 #include "navigation_pane.hpp"
@@ -336,6 +337,12 @@ void MainWindow::populateNavigationMenu(QMenu *contextMenu, QTreeWidgetItem *ite
       added->setEnabled(idle && sourceWritable);
       added = nullptr;
       break;
+    case A::EnableTrigger:
+    case A::DisableTrigger:
+      added=menu.addAction(action==A::EnableTrigger?"启用触发器":"禁用触发器",this,[this,id,node,action]{changeObject(id,node,action==A::EnableTrigger?navidog::CatalogObjectChange::EnableTrigger:navidog::CatalogObjectChange::DisableTrigger);});
+      added->setEnabled(idle && sourceWritable);added=nullptr;break;
+    case A::TriggerFunction:
+      added=menu.addAction("打开触发函数…",this,[this,id,node]{openTriggerFunction(id,node);});break;
     case A::CompileObject:
       added = menu.addAction("编译" + navidog::catalogObjectTypeName(kind), this,
         [this, id, node] { changeObject(id, node, navidog::CatalogObjectChange::Compile); });

@@ -1,3 +1,4 @@
+#include "navidog/trigger_design.hpp"
 #include "source_pane.hpp"
 #include "debug_pane.hpp"
 #include "navidog/object_management.hpp"
@@ -46,6 +47,7 @@ SourcePane::SourcePane(const navidog::ConnectionProfile& p,const navidog::Catalo
     message=new QLabel(existing?"点击重新读取以加载完整定义":"编辑完整定义后保存");message->setObjectName("sourceMessage");message->setWordWrap(true);message->setTextFormat(Qt::PlainText);message->setTextInteractionFlags(Qt::TextSelectableByMouse);message->setContentsMargins(12,8,12,8);layout->addWidget(message);if((navidog::isMySqlFamily(p.driver)) && existing && n.kind!="view")message->setText("MySQL 修改例程需要删除后重建；保存时核对原定义和授权，失败会尝试恢复。保存前将展示确认。");
     if(debugger)connect(debugger,&DebugPane::notice,this,[this](const QString& text){message->setText(text);});
     if(n.kind=="trigger")message->setText(existing?"触发器随表的数据写入自动执行。编辑保存会短暂删除后重建，并保留原有执行顺序；失败时尝试恢复。":"请将 ON 后的表名改为目标表，选择 BEFORE / AFTER 和 INSERT / UPDATE / DELETE，再编辑触发器逻辑。触发器由表写入自动执行，不能直接调用。");
+    if(n.kind=="trigger" && navidog::supportsCrossDatabaseTriggers(p.driver))message->setText(navidog::triggerDesignHint(p.driver));
     if(p.http.enabled)message->setText("HTTP 连接可读取定义。保存对象请使用直连或 SSH 连接。");
     if(!existing)editor->setPlainText(navidog::sourceTemplate(p,n));
     if(debugger)debugger->setContext(profile,baseline);

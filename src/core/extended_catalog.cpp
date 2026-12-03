@@ -1,3 +1,4 @@
+#include "navidog/trigger_design.hpp"
 #include "extended_catalog.hpp"
 #include "navidog/document_commands.hpp"
 #include <QHash>
@@ -141,6 +142,7 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
     } else if (node == "database" || node == "schema") {
         add("tables", "表");
         add("views", "视图");
+        if(supportsCrossDatabaseTriggers(kind))add("triggers","触发器");
     } else if (node == "tables" || node == "views") {
         for (const auto& row : rows(tableListSql(kind, scopeName(profile,parent)))) {
             const auto view = row.value(1).toString().contains("VIEW", Qt::CaseInsensitive);
@@ -149,6 +151,7 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
         }
     } else if (node == "table" || node == "view") {
         add("columns", "字段");
+        if(supportsCrossDatabaseTriggers(kind))add("triggers","触发器");
         if (node == "table") {
             add("indexes", "索引");
             if (kind == DatabaseKind::DuckDb || usesPostgresCompatibleSql(kind))
