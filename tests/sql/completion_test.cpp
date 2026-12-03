@@ -117,6 +117,17 @@ int main() {
              "nodes", CompletionKind::Function);
     }
     {
+      constexpr auto maria = Dialect::MariaDB;
+      MemoryCatalog catalog;
+      catalog.objects.push_back({CatalogObjectKind::Sequence, "app", "", "invoice_seq"});
+      expect(complete(maria, "SELECT PREV|", &catalog), "PREVIOUS VALUE FOR", CompletionKind::Keyword);
+      expect(complete(maria, "SELECT NEXT VA|", &catalog), "VALUE FOR", CompletionKind::Keyword);
+      expect(complete(maria, "SELECT NEXT VALUE F|", &catalog), "FOR", CompletionKind::Keyword);
+      expect(complete(maria, "SELECT NEXT VALUE FOR inv|;", &catalog, ""), "invoice_seq", CompletionKind::Sequence);
+      expect(complete(maria, "SELECT LASTVAL(inv|);", &catalog, ""), "invoice_seq", CompletionKind::Sequence);
+      expect(complete(maria, "SELECT SETVAL(inv|, 12);", &catalog, ""), "invoice_seq", CompletionKind::Sequence);
+    }
+    {
       constexpr auto pg = Dialect::PostgreSQL;
       const std::string declared = "CREATE TYPE public.address AS (code integer, \"Zip Code\" integer); ";
       expect(complete(pg, "ALTER TY|"), "TYPE", CompletionKind::Keyword);

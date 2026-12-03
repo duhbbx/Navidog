@@ -116,6 +116,8 @@ constexpr auto featureTable = [] {
     {F::WindowValuePosition, mysqlVersion<8, 0>},
   });
   registerFeatures({D::MariaDB}, {
+    {F::MariaDbSequences, mariaDbVersion<10, 3>},
+    {F::MariaDbTypedSequences, mariaDbVersion<11, 5>},
     {F::StandardTrim},
     {F::RoutineSqlBody},
     {F::MySqlSpecialIndex},

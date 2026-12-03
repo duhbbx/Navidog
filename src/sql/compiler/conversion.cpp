@@ -2400,6 +2400,17 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         issue(errors, e.origin, "SQL Server CLR type methods require an equivalent target type and method mapping");
         continue;
       }
+      if (e.kind == ExprKind::SequenceValue) {
+        if (source != target) {
+          issue(errors, e.origin, "MariaDB sequence operations require equivalent target session and evaluation order");
+          continue;
+        }
+        if (featureStatus(target, targetLanguage, SqlFeature::MariaDbSequences) != FeatureStatus::Available) {
+          errors.push_back({DiagnosticCode::UnsupportedVersion, e.origin,
+                            "the target requires MariaDB 10.3 or later for sequence values"});
+          continue;
+        }
+      }
       if (source != target && e.kind == ExprKind::BinaryLiteral) {
         issue(errors, e.origin, "binary literal requires a verified target type and encoding");
         continue;

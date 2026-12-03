@@ -645,6 +645,9 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
       " GROUP BY table_schema,table_name,index_name UNION ALL "
       "SELECT trigger_schema,trigger_name,'trigger',event_object_table,trigger_name FROM information_schema.triggers WHERE trigger_schema="+database+
       " UNION ALL SELECT event_schema,event_name,'event','',event_name FROM information_schema.events WHERE event_schema="+database;
+    if (p.driver == DatabaseKind::MariaDB)
+      extraObjects += " UNION ALL SELECT table_schema,table_name,'sequence','',table_name "
+                      "FROM information_schema.tables WHERE table_type='SEQUENCE' AND table_schema=" + database;
   } else if(usesNativePostgres(p.driver)) {
     extraObjects="SELECT ''::text,datname::text,'database'::text,''::text,oid::text FROM pg_database WHERE datallowconn AND has_database_privilege(oid,'CONNECT') UNION ALL "
       "SELECT ''::text,nspname::text,'schema','',oid::text FROM pg_namespace WHERE nspname NOT LIKE 'pg_toast%' AND nspname NOT LIKE 'pg_temp_%' AND has_schema_privilege(oid,'USAGE') UNION ALL "

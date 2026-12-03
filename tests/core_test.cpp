@@ -2498,6 +2498,28 @@ private slots:
         QVERIFY(invalid.open(QIODevice::WriteOnly|QIODevice::Truncate));invalid.write(QByteArray::fromHex("fffe00d8"));invalid.close();QVERIFY_THROWS_EXCEPTION(std::runtime_error,readScriptDocument(path));
         QVERIFY(invalid.open(QIODevice::WriteOnly|QIODevice::Truncate));invalid.write(QByteArray(4*1024*1024+1,'a'));invalid.close();QVERIFY_THROWS_EXCEPTION(std::runtime_error,readScriptDocument(path));
     }
+    void mariaDbPlanRejectsSequenceAdvancementBeforeConnecting() {
+        using namespace navidog;
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::MariaDB;
+        auto cancel = cancellation();
+        for (const auto &source : {QString("SELECT id FROM orders WHERE id = NEXTVAL(order_seq)"),
+                                   QString("SELECT NEXT /* sequence */ VALUE FOR order_seq"),
+                                   QString("SELECT SETVAL(order_seq, 11, 0)"),
+                                   QString("SELECT /*M!100300 NEXTVAL(order_seq) */ 1")}) {
+            PlanRequestTrace trace;
+            try {
+                (void)readQueryPlan(profile, source, {}, cancel, {}, {}, &trace);
+                QFAIL("sequence advancement should be rejected before contacting the server");
+            } catch (const std::runtime_error &error) {
+                QVERIFY(QString::fromUtf8(error.what()).contains("推进序列"));
+            }
+            QVERIFY(!trace.issued);
+        }
+        cancel->store(true);
+        QVERIFY(readQueryPlan(profile, "SELECT 'NEXTVAL(order_seq)'", {}, cancel).cancelled);
+        QVERIFY(readQueryPlan(profile, "SELECT LASTVAL(order_seq)", {}, cancel).cancelled);
+    }
     void executionPlansDoNotExecuteDmlOrCommitQueryTransactions(){
         using namespace navidog;auto token=cancellation();PlanRequestTrace trace;auto plan=readQueryPlan(profile_,"DELETE FROM orders WHERE id=1",{},token,{}, {},&trace);QVERIFY(trace.issued && trace.received);QVERIFY(trace.commands.front().startsWith("EXPLAIN QUERY PLAN DELETE"));QVERIFY(!trace.serverVersion.isEmpty());QVERIFY2(plan.error.isEmpty(),qPrintable(plan.error));QVERIFY(!plan.rows.isEmpty());auto db=connectDatabase(profile_);QCOMPARE(db->execute("SELECT count(*) FROM orders",{},token).rows[0][0].toInt(),100000);
         QVERIFY_THROWS_EXCEPTION(std::runtime_error,readQueryPlan(profile_,"DELETE FROM orders; DELETE FROM customers",{},token));QVERIFY_THROWS_EXCEPTION(std::runtime_error,readQueryPlan(profile_,"DROP TABLE orders",{},token));

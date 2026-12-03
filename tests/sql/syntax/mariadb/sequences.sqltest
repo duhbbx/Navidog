@@ -1,0 +1,41 @@
+# MariaDB 11.4 sequence expressions and literal arguments.
+
+case sequence-keyword-values valid <<SQL
+SELECT NEXT VALUE FOR app.invoice_seq, PREVIOUS VALUE FOR app.invoice_seq;
+SQL
+
+case sequence-function-values valid <<SQL
+SELECT NEXTVAL (invoice_seq), LASTVAL(app.invoice_seq);
+SQL
+
+case sequence-default-expression valid <<SQL
+CREATE TABLE invoices (id BIGINT DEFAULT (NEXT VALUE FOR invoice_seq));
+SQL
+
+case setval-signed-literal valid <<SQL
+SELECT SETVAL(invoice_seq, -7, FALSE), SETVAL(app.invoice_seq, +25, 2);
+SQL
+
+case setval-optional-flag valid <<SQL
+SELECT SETVAL(invoice_seq, 25);
+SQL
+
+case nextval-requires-an-identifier syntax-error ExpectedToken <<SQL
+SELECT NEXTVAL('invoice_seq');
+SQL
+
+case sequence-extra-qualifier syntax-error ExpectedToken <<SQL
+SELECT NEXT VALUE FOR db.schema.invoice_seq;
+SQL
+
+case setval-value-is-a-literal syntax-error ExpectedToken <<SQL
+SELECT SETVAL(invoice_seq, 3 + 7, 0);
+SQL
+
+case setval-flag-is-a-literal syntax-error ExpectedToken <<SQL
+SELECT SETVAL(invoice_seq, 25, 1=1);
+SQL
+
+case setval-no-decimal-literal syntax-error ExpectedToken <<SQL
+SELECT SETVAL(invoice_seq, 37.0);
+SQL

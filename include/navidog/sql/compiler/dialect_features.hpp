@@ -82,6 +82,8 @@ enum class SqlFeature {
   PostgresAlterTypeAttributes,
   PostgresDropTypeAttribute,
   NativeRoutineEmission,
+  MariaDbSequences,
+  MariaDbTypedSequences,
   Count
 };
 

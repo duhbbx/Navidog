@@ -216,6 +216,7 @@ class MariaDBParser final : public MySQLParser {
 public:
   explicit MariaDBParser(Compilation &);
 private:
+  ExprId specializedValue() override;
   DmlGrammar dmlGrammar() const override;
   int precedence(std::string_view op) const override;
 };

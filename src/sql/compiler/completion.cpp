@@ -9717,6 +9717,14 @@ class Completer {
     if (expect == Expect::Expression && dialect == Dialect::Db2 && !quotedPrefix && qualifier.empty())
       for (const auto &reg : db2Registers)
         add(std::string(reg.name), std::string(reg.name), "Db2 special register", CompletionKind::Keyword, 130);
+    if (expect == Expect::Expression && dialect == Dialect::MariaDB && !quotedPrefix && qualifier.empty() &&
+        featureStatus(dialect, options.language, SqlFeature::MariaDbSequences) == FeatureStatus::Available) {
+      for (auto phrase : {"NEXT VALUE FOR", "PREVIOUS VALUE FOR"})
+        add(phrase, std::string(phrase) + " ", "MariaDB sequence value", CompletionKind::Keyword, 135);
+      for (auto function : {"NEXTVAL", "LASTVAL", "SETVAL"})
+        add(function, std::string(function) + "()", "MariaDB sequence function", CompletionKind::Function, 135,
+            std::char_traits<char>::length(function) + 1);
+    }
     if (expect == Expect::Type) {
       words = {"INTEGER", "SMALLINT", "BIGINT", "DECIMAL",  "NUMERIC",
                "VARCHAR", "CHAR",     "DATE",   "TIMESTAMP"};

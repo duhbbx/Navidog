@@ -851,6 +851,36 @@ class Printer {
           name(*e.oracleSequenceDatabaseLink);
         }
         break;
+      case ExprKind::SequenceValue: {
+        if (dialect != Dialect::MariaDB || program.sourceDialect != dialect || e.name.empty() || e.name.size() > 2)
+          fail("sequence evaluation requires native MariaDB statement and session semantics");
+        const bool keyword = e.value == "NEXT VALUE FOR" || e.value == "PREVIOUS VALUE FOR";
+        if (e.value == "SETVAL" ? e.operands.empty() || e.operands.size() > 2 :
+            (!keyword && e.value != "NEXTVAL" && e.value != "LASTVAL") || !e.operands.empty())
+          fail("invalid MariaDB sequence operation", DiagnosticCode::InvalidQueryShape);
+        put(e.value + (keyword ? " " : "("));
+        name(e.name);
+        if (!keyword) {
+          for (std::size_t i = 0; i < e.operands.size(); ++i) {
+            put(", ");
+            const auto *argument = &expression(q, e.operands[i]);
+            if (i == 0 && argument->kind == ExprKind::Unary && argument->operands.size() == 1 &&
+                (argument->value == "+" || argument->value == "-")) {
+              put(argument->value);
+              argument = &expression(q, argument->operands.front());
+            }
+            if ((argument->kind == ExprKind::Number && !argument->value.empty() &&
+                 argument->value.find_first_not_of("0123456789") == std::string::npos) ||
+                (i == 1 && argument->kind == ExprKind::Boolean &&
+                 (argument->value == "TRUE" || argument->value == "FALSE")))
+              put(argument->value);
+            else
+              fail("SETVAL requires native integer or flag literals", DiagnosticCode::InvalidQueryShape);
+          }
+          put(")");
+        }
+        break;
+      }
       case ExprKind::Unary:
         if (e.operands.size() != 1 ||
             (e.value != "+" && e.value != "-" && e.value != "NOT" &&

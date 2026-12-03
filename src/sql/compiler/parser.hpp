@@ -512,6 +512,7 @@ protected:
   Statement statement(bool nested = false);
   void ifNotExists(DdlSyntax &);
   std::uint64_t ddlUnsignedInteger();
+  virtual ExprId specializedValue() { return 0; }
   virtual ExprId postfix(ExprId base);
   virtual void selectPrefix(SelectStatement &statement);
   virtual bool historicalReadAhead() const { return false; }

@@ -928,6 +928,8 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
       for (const auto &projection:output.projections) context.charge(projection.alias.size());
     }
     for (const auto &e : q.expressions) {
+      if (e.kind == compiler::ExprKind::SequenceValue || e.kind == compiler::ExprKind::OracleSequenceValue)
+        context.fail(e.origin, "sequence values depend on native evaluation order and session state");
       if (e.oracleListAgg) context.fail(e.origin, "Oracle LISTAGG must use the database optimizer");
       if (e.mysqlGroupConcat) context.fail(e.origin, "GROUP_CONCAT must use the database optimizer");
       if (e.kind == compiler::ExprKind::Db2SpecialRegister)

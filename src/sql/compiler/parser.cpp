@@ -1104,6 +1104,7 @@ ExprId Parser::primary() {
   if (nameCompletionProbe_ && current().range.begin == nameCompletionProbe_->offset &&
       nameToken())
     nameCompletionProbe_->expression = true;
+  if (const auto expression = specializedValue()) return expression;
   if (context_.options.extension == SqlExtension::DuckDb) {
     noteDuckDbLambdaLocals();
     if (at("[")) return arrayConstructor(false);

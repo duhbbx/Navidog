@@ -324,6 +324,8 @@ const char *kind(ExprKind k) {
     return "oracleCursorAttribute";
   case ExprKind::OracleSequenceValue:
     return "oracleSequenceValue";
+  case ExprKind::SequenceValue:
+    return "sequenceValue";
   case ExprKind::PostgresMultiUnnest:
     return "postgresMultiUnnest";
   case ExprKind::PostgresSubstring:

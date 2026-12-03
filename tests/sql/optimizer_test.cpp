@@ -1315,6 +1315,9 @@ int main() {
     check(!unsupported.ok(), "DDL incorrectly given query cost");
     const auto assigning = sc::compile(sc::Dialect::SQLServer, "SELECT @state = 7;");
     check(assigning->ok() && !opt::optimize(assigning->model).ok(), "variable assignment planned as a read query");
+    const auto sequence = sc::compile(sc::Dialect::MariaDB, "SELECT NEXT VALUE FOR invoice_seq;");
+    check(sequence->ok() && !opt::optimize(sequence->model).ok(),
+          "MariaDB sequence advancement was accepted for local replanning");
     std::cout << "PASS optimizer: relational lowering, memo, rules, costs, "
                  "indexes, barriers, resource limits\n";
     return 0;

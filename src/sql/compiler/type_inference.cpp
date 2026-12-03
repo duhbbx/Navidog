@@ -1433,6 +1433,15 @@ class Inference {
       type.family=TypeFamily::Decimal; // Oracle NUMBER without declared precision or scale.
       type.nullability=Nullability::NotNull;
       break;
+    case ExprKind::SequenceValue:
+      type.family = TypeFamily::Integer;
+      type.bits = 64;
+      if (!c.options.mariaDbAtLeast(11, 5))
+        type.unsignedInteger = false;
+      type.nullability = Nullability::Nullable;
+      e.type = ValueType::Integer;
+      e.routineVolatility = FunctionVolatility::Volatile;
+      break;
     case ExprKind::PostgresMultiUnnest:
       for (std::size_t index = 0; index < operands.size(); ++index)
         if (!operands[index].arrayDimensions && operands[index].opaqueName.empty() &&

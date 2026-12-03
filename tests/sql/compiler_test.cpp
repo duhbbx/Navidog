@@ -159,6 +159,36 @@ void sqlServerXmlNodes() {
   success(*compile(dialect, generated.sql));
   CHECK(!generateSql(result->model, Dialect::PostgreSQL).ok());
 }
+void mariaDbSequenceValues() {
+  constexpr auto dialect = Dialect::MariaDB;
+  const std::string source = "SELECT NEXT VALUE FOR app.invoice_seq, PREVIOUS VALUE FOR app.invoice_seq, "
+      "NEXTVAL(invoice_seq), LASTVAL(invoice_seq), SETVAL(invoice_seq,-7,FALSE);";
+  const auto result = compile(dialect, source);
+  success(*result);
+  for (std::size_t i = 0; i < 5; ++i) {
+    const auto &value = projection(*result, i);
+    CHECK(value.kind == ExprKind::SequenceValue && value.routineVolatility == FunctionVolatility::Volatile);
+    const auto &type = result->model.types.get(value.sqlType);
+    CHECK(type.family == TypeFamily::Integer && type.bits == 64 && type.unsignedInteger == false);
+    CHECK(type.nullability == Nullability::Nullable);
+  }
+  CHECK(projection(*result).name == (std::vector<std::string>{"app", "invoice_seq"}));
+  const auto sql = generateSql(result->model, dialect);
+  CHECK(sql.ok() && sql.sql.find("SETVAL(`invoice_seq`, -7, FALSE)") != std::string::npos);
+  success(*compile(dialect, sql.sql));
+  const auto formatted = formatSql(dialect, source);
+  CHECK(formatted.ok() && formatted.syntaxSupported);
+  success(*compile(dialect, formatted.sql));
+  CHECK(!convertSql(dialect, Dialect::PostgreSQL, source).ok());
+  CHECK(!convertSql(dialect, Dialect::MySQL, source).ok());
+  LanguageOptions legacy;
+  legacy.mariaDbVersion = {10, 2};
+  CHECK(has(*compile(dialect, source, legacy), DiagnosticCode::UnsupportedVersion));
+  ConversionOptions conversion;
+  conversion.targetLanguage = legacy;
+  const auto downgraded = convertSql(dialect, dialect, source, conversion);
+  CHECK(!downgraded.ok() && downgraded.diagnostics.front().code == DiagnosticCode::UnsupportedVersion);
+}
 void openGaussProfileAndCompatibility() {
   const auto profile = parseDialectProfile("openGauss");
   CHECK(profile && profile->dialect == Dialect::PostgreSQL && profile->extension == SqlExtension::OpenGauss);
@@ -8621,6 +8651,7 @@ int main() {
       {"SQL Server XML scalar methods retain XQuery literals and precise result types", sqlServerXmlScalars},
       {"SQL Server typed XML retains its collection and document facet", sqlServerTypedXml},
       {"SQL Server XML nodes exposes a context column to correlated methods", sqlServerXmlNodes},
+      {"MariaDB sequence expressions retain names, result types and evaluation order", mariaDbSequenceValues},
       {"visible columns follow each dialect's ordering rules", invisibleColumnOrdinals},
       {"Db2 frontend preserves native identifiers and read semantics", db2Frontend},
       {"PostgreSQL generated columns preserve storage and expression constraints", postgresVirtualGeneratedColumns},
