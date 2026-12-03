@@ -79,6 +79,7 @@ constexpr auto featureTable = [] {
   };
 
   registerFeatures({D::MySQL}, {
+    {F::RoutineSqlBody},
     {F::MySqlValuesRow, mysqlVersion<8, 0, 19>},
     {F::MySqlSpecialIndex},
     {F::MySqlFullTextSearch},
@@ -93,6 +94,7 @@ constexpr auto featureTable = [] {
     {F::WindowValuePosition, mysqlVersion<8, 0>},
   });
   registerFeatures({D::MariaDB}, {
+    {F::RoutineSqlBody},
     {F::MySqlSpecialIndex},
     {F::MySqlFullTextSearch},
     {F::MySqlOnlineDdl},
@@ -118,12 +120,14 @@ constexpr auto featureTable = [] {
   registerFeatures({D::OceanBase}, oceanBaseTableGroups);
   registerFeatures({D::Oracle, E::OceanBaseOracle}, oceanBaseTableGroups);
   registerFeatures({D::OceanBase}, {
+    {F::RoutineSqlBody},
     {F::MySqlAlterIndex},
     {F::MySqlExpressionIndex},
     {F::MySqlIndexVisibility},
     {F::OceanBaseShowTableGroups},
   });
   registerFeatures({D::PostgreSQL}, {
+    {F::RoutineSqlBody},
     {F::PostgresJsonOperators},
     {F::PostgresJsonPathOperators, postgresVersion<12>},
     {F::PostgresGroupingQuantifier, postgresVersion<14>},
@@ -139,6 +143,7 @@ constexpr auto featureTable = [] {
     {F::WindowNullTreatment, postgresVersion<19>},
   });
   registerFeatures({D::Oracle}, {
+    {F::RoutineSqlBody},
     {F::WindowNullTreatment},
     {F::WindowValuePosition},
     {F::OracleExistenceGuard, oracleExistenceGuardVersion},
@@ -150,6 +155,7 @@ constexpr auto featureTable = [] {
     {F::OracleExtendedRowLockWait, oracle26ai},
   });
   registerFeatures({D::SQLServer}, {
+    {F::RoutineSqlBody},
     {F::WindowNullTreatment, sqlServerVersion<16>},
     {F::SqlServerNamedWindows, sqlServerVersion<16, 160>},
     {F::SqlServerGenerateSeries, sqlServerVersion<16, 160>},
@@ -163,6 +169,9 @@ constexpr auto featureTable = [] {
     {F::SqlServerJsonAggregate, sqlServerVersion<17>},
     {F::SqlServerJsonReturning, sqlServerVersion<17>},
   });
+  registerFeatures({D::Oracle, E::OceanBaseOracle}, {{F::RoutineSqlBody}});
+  registerFeatures({D::PostgreSQL, E::CockroachDb}, {{F::RoutineSqlBody}});
+  registerFeatures({D::PostgreSQL, E::YugabyteDb}, {{F::RoutineSqlBody}});
   registerFeatures({D::H2}, {{F::Qualify}});
   registerFeatures({D::PostgreSQL, E::DuckDb}, {{F::Qualify}});
   registerFeatures({D::MySQL, E::ClickHouse}, {{F::Qualify}});

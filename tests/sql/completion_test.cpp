@@ -3462,6 +3462,23 @@ int main() {
       expect(complete(pg,"SELECT CASE WHEN id BETWEEN 1 AND 3 TH| FROM users",&catalog),"THEN",CompletionKind::Keyword);
       const auto alreadyThen=complete(pg,"SELECT CASE WHEN id>1 | THEN 2 END FROM users",&catalog);
       check(!find(alreadyThen,"THEN",CompletionKind::Keyword),"CASE suggested duplicating the following THEN");
+      expect(complete(Dialect::MySQL,
+                 "CREATE PROCEDURE p() BEGIN WHILE 1 DO SET @counter=1; END W|; END;"),
+             "END WHILE;", CompletionKind::Keyword);
+      expect(complete(Dialect::Oracle,
+                 "CREATE PROCEDURE p AS BEGIN LOOP NULL; END L|; END;"),
+             "END LOOP;", CompletionKind::Keyword);
+      expect(complete(Dialect::PostgreSQL,
+                 "DO $$ BEGIN CASE WHEN TRUE THEN NULL; END C|; END; $$;"),
+             "END CASE;", CompletionKind::Keyword);
+      expect(complete(Dialect::PostgreSQL,
+                 "DO $$ BEGIN IF TRUE THEN NULL; EN|; END; $$;"),
+             "END IF;", CompletionKind::Keyword);
+      CompletionOptions duckRoutine;
+      duckRoutine.language.extension = SqlExtension::DuckDb;
+      const std::string duckCreate = "CREATE PRO";
+      check(!find(completeSql(Dialect::PostgreSQL, duckCreate, duckCreate.size(), nullptr, {}, duckRoutine),
+                  "PROCEDURE", CompletionKind::Snippet), "DuckDB completion leaked a PL/pgSQL template");
       expect(complete(Dialect::MySQL,"DELIMITER $$\nCREATE FUNCTION f(_id INT) RETURNS INT "
                       "BEGIN RETURN CASE WHEN _id>0 THEN _i| ELSE 0 END; END$$"),
              "_id",CompletionKind::Variable);

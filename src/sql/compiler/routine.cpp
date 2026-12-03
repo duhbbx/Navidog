@@ -17,6 +17,13 @@
 namespace navidog::sql::compiler {
 namespace {
 struct Failure {};
+std::optional<Diagnostic> unavailableRoutine(Dialect dialect, const LanguageOptions &options,
+                                             std::size_t sourceBytes) {
+  if (hasFeatureGrammar({dialect, options.extension}, SqlFeature::RoutineSqlBody)) return {};
+  return Diagnostic{DiagnosticCode::UnsupportedSyntax, {0, sourceBytes},
+      dialect == Dialect::TiDB ? "TiDB does not support stored procedures or stored functions" :
+      "Navidog has no SQL routine body compiler for this dialect profile"};
+}
 void recordDiagnostic(RoutineCompilation &out, std::size_t limit, Diagnostic diagnostic) {
   if (out.diagnostics.size() < std::max<std::size_t>(1, limit)) {
     out.diagnostics.push_back(std::move(diagnostic));
@@ -893,12 +900,12 @@ class RoutineParser {
     need(";");
   }
   std::vector<std::uint32_t> list(const std::set<std::string> &ends,
-                                  bool ifBranch = false) {
+                                  std::optional<RoutineEnd> closingKeyword = {}) {
     std::vector<std::uint32_t> result;
     while (token().kind != TokenKind::End) {
       if (completionSite && token().range.begin == completionSite->offset) {
         completionSite->statement = true;
-        completionSite->closesIf = ifBranch;
+        completionSite->closingKeyword = closingKeyword;
       }
       if (ends.count(structuralSpelling(token())))
         break;
@@ -1228,7 +1235,7 @@ class RoutineParser {
         branch.expression = expressionUntil({"THEN"});
       }
       need("THEN");
-      branch.children = list({"WHEN", "ELSE", "END"});
+      branch.children = list({"WHEN", "ELSE", "END"}, RoutineEnd::Case);
       if (branch.children.empty() && lexed.dialect != Dialect::PostgreSQL)
         fail("procedural CASE WHEN requires a statement");
       branch.origin.end = token().range.begin;
@@ -1236,7 +1243,7 @@ class RoutineParser {
     } while (is("WHEN"));
     n.hasElse = eat("ELSE");
     if (n.hasElse) {
-      n.otherwise = list({"END"});
+      n.otherwise = list({"END"}, RoutineEnd::Case);
       if (n.otherwise.empty() && lexed.dialect != Dialect::PostgreSQL)
         fail("procedural CASE ELSE requires a statement");
     }
@@ -1366,7 +1373,7 @@ class RoutineParser {
     }
     loop.source = node(std::move(query));
     beginLoop(n);
-    n.children = list({"END"});
+    n.children = list({"END"}, RoutineEnd::Loop);
     if (oracle && n.children.empty()) fail("Oracle cursor FOR requires an executable statement");
     endLoop(n, "LOOP");
     leave();
@@ -1515,7 +1522,7 @@ class RoutineParser {
     out.ast.scopes[scope].label = n.loopLabel;
     out.ast.nodes[n.arrayForSource].loopBodyScope = scope;
     beginLoop(n);
-    n.children = list({"END"});
+    n.children = list({"END"}, RoutineEnd::Loop);
     endLoop(n, "LOOP");
     leave();
   }
@@ -1550,7 +1557,7 @@ class RoutineParser {
     out.ast.scopes[scope].label = n.loopLabel;
     n.target = declare(std::move(index));
     beginLoop(n);
-    n.children = list({"END"});
+    n.children = list({"END"}, RoutineEnd::Loop);
     if (oracle && n.children.empty()) fail("Oracle numeric FOR requires a body statement");
     endLoop(n, "LOOP");
     leave();
@@ -2424,7 +2431,7 @@ class RoutineParser {
         eat(";");
       } else {
         need("THEN");
-        n.children = list({"ELSE", "ELSEIF", "ELSIF", "END"}, true);
+        n.children = list({"ELSE", "ELSEIF", "ELSIF", "END"}, RoutineEnd::If);
         std::vector<ProceduralAstNode> alternatives;
         while (is("ELSIF") || is("ELSEIF")) {
           if ((mysql(lexed.dialect) && !is("ELSEIF")) ||
@@ -2440,11 +2447,11 @@ class RoutineParser {
           branch.origin.begin = take().range.begin;
           branch.expression = expressionUntil({"THEN"});
           need("THEN");
-          branch.children = list({"ELSE", "ELSIF", "ELSEIF", "END"}, true);
+          branch.children = list({"ELSE", "ELSIF", "ELSEIF", "END"}, RoutineEnd::If);
           alternatives.push_back(std::move(branch));
         }
         if (eat("ELSE"))
-          n.otherwise = list({"END"}, true);
+          n.otherwise = list({"END"}, RoutineEnd::If);
         need("END");
         need("IF");
         need(";");
@@ -2489,7 +2496,7 @@ class RoutineParser {
     } else if (eat("LOOP")) {
       n.kind = ProceduralKind::Loop;
       beginLoop(n);
-      n.children = list({"END"});
+      n.children = list({"END"}, RoutineEnd::Loop);
       if (my && n.children.empty()) fail("MySQL LOOP requires a body statement");
       endLoop(n, "LOOP");
     } else if (is("EXIT") || is("CONTINUE") || is("LEAVE") || is("ITERATE")) {
@@ -2507,8 +2514,9 @@ class RoutineParser {
         jumpTargets.pop_back();
       } else {
         need(mysql(lexed.dialect) ? "DO" : "LOOP");
-        n.children = list({"END"});
-        endLoop(n, my ? "WHILE" : "LOOP");
+        const auto closingKeyword = my ? RoutineEnd::While : RoutineEnd::Loop;
+        n.children = list({"END"}, closingKeyword);
+        endLoop(n, std::string(routineEndKeyword(closingKeyword)));
       }
     } else if (oracleExecute) {
       take();
@@ -5013,6 +5021,11 @@ RoutineCompilation parseRoutineForCompletion(Dialect dialect, std::string source
     result.diagnostics.push_back({DiagnosticCode::ResourceLimit, {}, "routine source limit exceeded"});
     return result;
   }
+  if (const auto diagnostic = unavailableRoutine(dialect, options, source.size())) {
+    RoutineCompilation result;
+    result.diagnostics.push_back(*diagnostic);
+    return result;
+  }
   return RoutineParser(dialect, std::move(source), std::move(options), true, site).parse();
 }
 RoutineCompilation compileRoutineForCompletion(Dialect dialect, std::string source, LanguageOptions options,
@@ -5128,9 +5141,8 @@ RoutineCompilation compileRoutinePrefix(Dialect d, std::string source,
         {DiagnosticCode::ResourceLimit, {}, "routine source limit exceeded"});
     return out;
   }
-  if (d == Dialect::TiDB) {
-    out.diagnostics.push_back({DiagnosticCode::UnsupportedSyntax,
-        {0, source.size()}, "TiDB does not support stored procedures or stored functions"});
+  if (const auto diagnostic = unavailableRoutine(d, opts, source.size())) {
+    out.diagnostics.push_back(*diagnostic);
     return out;
   }
   try {

@@ -180,6 +180,17 @@ inline bool postgresRefcursor(const ProceduralSymbol &symbol) {
          !type.name.empty() && type.name.back() == "refcursor" &&
          (type.name.size() == 1 || (type.name.size() == 2 && type.name.front() == "pg_catalog"));
 }
+enum class RoutineEnd { If, Case, Loop, While };
+inline std::string_view routineEndKeyword(RoutineEnd end) {
+  switch (end) {
+  case RoutineEnd::If: return "IF";
+  case RoutineEnd::Case: return "CASE";
+  case RoutineEnd::Loop: return "LOOP";
+  case RoutineEnd::While: return "WHILE";
+  }
+  return {};
+}
+
 struct RoutineCompletionSite {
   std::size_t offset = std::string::npos;
   bool statement = false;
@@ -195,7 +206,7 @@ struct RoutineCompletionSite {
   std::map<std::string, bool> sqlServerDeclaredCursors; // Spelling and explicit GLOBAL scope.
   bool cursorAssociationPresent = false;
   std::vector<std::string> cursorArguments;
-  bool closesIf = false;
+  std::optional<RoutineEnd> closingKeyword;
   bool cursorName = false;
   bool variableTarget = false;
   bool scalarVariable = false;

@@ -778,7 +778,8 @@ class Completer {
     for (const auto &t : outer.tokens)
       if (t.kind != TokenKind::Comment && t.kind != TokenKind::End)
         significant.push_back(t);
-    routineHeader = dialect != Dialect::TiDB && isRoutineStart(dialect, significant);
+    const bool routineBodies = hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::RoutineSqlBody);
+    routineHeader = routineBodies && isRoutineStart(dialect, significant);
     if (mysqlPreparedLiterals() && recoverLiteral &&
         preparedSourcePrefix(significant, significant.size())) {
       for (const auto &d : outer.diagnostics) {
@@ -835,7 +836,7 @@ class Completer {
         }
       }
     code = source;
-    if (dialect == Dialect::PostgreSQL) {
+    if (dialect == Dialect::PostgreSQL && routineBodies) {
       // An unfinished dollar body is lexically opaque to the outer SQL
       // parser. Recover it only at a routine or DO body boundary, and
       // keep ordinary strings and comments inside the body opaque.
@@ -1516,7 +1517,7 @@ class Completer {
       if (!missingBodyDelimiter.empty())
         patched += ";" + missingBodyDelimiter;
       routineSite.offset = result.replacement.begin;
-      if (mysql(dialect)) {
+      if (dialect != Dialect::SQLServer) {
         if (!before.empty()) {
           const auto &last = before.back();
           afterRoutineEnd = last.kind == TokenKind::Word && fold(last.value) == "END" &&
@@ -7729,9 +7730,9 @@ class Completer {
         expect = Expect::Statement;
         return;
       }
-      if (routineSite.closesIf) {
+      if (routineSite.closingKeyword) {
         expect = Expect::FixedKeywords;
-        endIfCompletion(true);
+        endRoutineBlockCompletion(*routineSite.closingKeyword, true);
         return;
       }
     }
@@ -7943,7 +7944,8 @@ class Completer {
              }))
       expect = Expect::Type;
   }
-  void endIfCompletion(bool afterEnd) {
+  void endRoutineBlockCompletion(RoutineEnd end, bool afterEnd) {
+    const std::string word(routineEndKeyword(end));
     auto range = result.replacement;
     if (afterEnd) {
       range.begin = before.back().range.begin;
@@ -7952,16 +7954,17 @@ class Completer {
       const auto next = std::lower_bound(tokens.begin(), tokens.end(), at,
           [](const Token &token, std::size_t offset) { return token.range.begin < offset; });
       if (next != tokens.end() && next->range.begin == at &&
-          next->kind == TokenKind::Word && fold(next->value) == "IF")
+          next->kind == TokenKind::Word && fold(next->value) == word)
         range.end = next->range.end;
     }
     const auto separator = skipHorizontal(range.end);
     if (separator < source.size() && source[separator] == ';' &&
         !std::binary_search(clientSeparators.begin(), clientSeparators.end(), separator))
       range.end = separator + 1;
-    add("END IF;", "END IF;", "close the procedural IF block",
+    const auto close = "END " + word + ";";
+    add(close, close, "close the procedural " + word + " block",
         CompletionKind::Keyword, 200, std::string::npos, 0, range,
-        afterEnd ? "IF;" : "");
+        afterEnd ? word + ";" : "");
   }
   void ifStatementCompletion() {
     const auto after = skipHorizontal(result.replacement.end);
@@ -9318,12 +9321,12 @@ class Completer {
       if (dialect==Dialect::SQLServer || routineHeader) words.push_back("DECLARE");
       if (routineHeader) {
         for (auto word : {"RETURN", "WHILE"}) words.push_back(word);
-        if (mysql(dialect) && routineSite.statement)
+        if (dialect != Dialect::SQLServer && routineSite.statement)
           ifStatementCompletion();
         else
           words.push_back("IF");
-        if (routineSite.closesIf)
-          endIfCompletion(false);
+        if (routineSite.closingKeyword)
+          endRoutineBlockCompletion(*routineSite.closingKeyword, false);
         else
           words.push_back("END");
         if (mysql(dialect)) {
@@ -9375,10 +9378,10 @@ class Completer {
         words.push_back("FULLTEXT INDEX");
         words.push_back("SPATIAL INDEX");
       }
-      if (dialect!=Dialect::TiDB) {
+      if (hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::RoutineSqlBody))
+        words.insert(words.end(), {"FUNCTION", "PROCEDURE", "TRIGGER"});
+      else if (dialect == Dialect::SQLite)
         words.push_back("TRIGGER");
-        if(dialect!=Dialect::SQLite)for(auto w:{"FUNCTION","PROCEDURE"})words.push_back(w);
-      }
       if (dialect == Dialect::MySQL || dialect == Dialect::MariaDB) words.push_back("EVENT");
       if(dialect!=Dialect::SQLite) words.push_back("SCHEMA");
       if (hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::OceanBaseTableGroup))
@@ -9528,7 +9531,8 @@ class Completer {
       item("TABLEGROUP", sharding ? "TABLEGROUP object_name SHARDING = 'NONE';"
                                  : "TABLEGROUP object_name;");
     }
-    if (dialect == Dialect::PostgreSQL) {
+    const bool routineBodies = hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::RoutineSqlBody);
+    if (dialect == Dialect::PostgreSQL && routineBodies) {
       item("FUNCTION",
            "FUNCTION object_name(p_value INTEGER) RETURNS INTEGER\nLANGUAGE "
            "plpgsql AS $body$\nBEGIN\n  RETURN p_value;\nEND;\n$body$;");
@@ -9536,7 +9540,7 @@ class Completer {
                         "plpgsql AS $body$\nBEGIN\n  NULL;\nEND;\n$body$;");
       item("TRIGGER", "TRIGGER object_name BEFORE INSERT ON table_name\nFOR "
                       "EACH ROW EXECUTE FUNCTION trigger_function();");
-    } else if (mysql(dialect) && dialect != Dialect::TiDB) {
+    } else if (mysql(dialect) && routineBodies) {
       item("FUNCTION", "FUNCTION object_name(p_value INTEGER) RETURNS "
                        "INTEGER\nDETERMINISTIC\nRETURN p_value;");
       item("PROCEDURE",
