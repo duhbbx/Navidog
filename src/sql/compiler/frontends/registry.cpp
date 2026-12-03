@@ -39,7 +39,7 @@ struct NamedProfile {
 constexpr NamedProfile compatibleProfiles[] = {
     {"duckdb", {Dialect::PostgreSQL, SqlExtension::DuckDb}, makeParser<DuckDbParser>},
     {"clickhouse", {Dialect::MySQL, SqlExtension::ClickHouse}},
-    {"cockroachdb", {Dialect::PostgreSQL, SqlExtension::CockroachDb}},
+    {"cockroachdb", {Dialect::PostgreSQL, SqlExtension::CockroachDb}, makeParser<CockroachParser>},
     {"doris", {Dialect::MySQL, SqlExtension::Doris}},
     {"starrocks", {Dialect::MySQL, SqlExtension::StarRocks}},
     {"yugabytedb", {Dialect::PostgreSQL, SqlExtension::YugabyteDb}},

@@ -2692,6 +2692,8 @@ public:
         c.report(DiagnosticCode::InvalidQueryShape,sink.origin,"OUTPUT projection count differs from the INTO columns");
     }
     m.replaceExisting = s.replaceExisting;
+    m.cockroachUpsert = s.cockroachUpsert;
+    m.cockroachReturningNothing = s.cockroachReturningNothing;
     m.mySqlDelayed = s.mySqlDelayed;
     for (const auto &arm : s.conflicts) {
       checkStop(c);

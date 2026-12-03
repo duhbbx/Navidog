@@ -194,7 +194,8 @@ constexpr auto featureTable = [] {
     {F::SqlServerJsonReturning, sqlServerVersion<17>},
   });
   registerFeatures({D::Oracle, E::OceanBaseOracle}, {{F::RoutineSqlBody}});
-  registerFeatures({D::PostgreSQL, E::CockroachDb}, {{F::RoutineSqlBody}});
+  registerFeatures({D::PostgreSQL, E::CockroachDb},
+                   {{F::RoutineSqlBody}, {F::CockroachUpsert}, {F::CockroachReturningNothing}});
   registerFeatures({D::PostgreSQL, E::YugabyteDb}, {{F::RoutineSqlBody}});
   registerFeatures({D::PostgreSQL, E::OpenGauss}, {
     {F::StandardTrim}, {F::RoutineSqlBody}, {F::PostgresJsonOperators}, {F::PostgresStoredGenerated},

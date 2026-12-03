@@ -1993,6 +1993,12 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     }
     if (source != target && q.replaceExisting)
       issue(errors, q.origin, "REPLACE requires explicit mapping of unique keys, delete triggers and insert defaults");
+    if (q.cockroachUpsert && !hasFeatureGrammar({target, targetLanguage.extension}, SqlFeature::CockroachUpsert))
+      issue(errors, *q.cockroachUpsert,
+            "CockroachDB UPSERT needs an explicit mapping for its primary key and omitted column defaults");
+    if (q.cockroachReturningNothing &&
+        !hasFeatureGrammar({target, targetLanguage.extension}, SqlFeature::CockroachReturningNothing))
+      issue(errors, *q.cockroachReturningNothing, "RETURNING NOTHING needs native CockroachDB write output");
     if (source == Dialect::SQLite && source != target &&
         std::any_of(q.modifiers.begin(), q.modifiers.end(), [](const auto &modifier) {
           return modifier.rfind("OR ", 0) == 0;
@@ -3116,6 +3122,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
   }
   if (targetProfile.extension != SqlExtension::None &&
       !openGaussTarget &&
+      !(targetProfile.extension == SqlExtension::CockroachDb && options.language.extension == targetProfile.extension) &&
       !hasFeatureGrammar(targetProfile, SqlFeature::OceanBaseTableGroup) &&
       !hasFeatureGrammar(targetProfile, SqlFeature::DuckDbMacros)) {
     issue(result.diagnostics, {}, "the conversion target has no SQL emitter for this dialect extension");

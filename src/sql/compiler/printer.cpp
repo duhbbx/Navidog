@@ -3394,6 +3394,13 @@ class Printer {
     }
   }
   void returning(const ModelStatement &q) {
+    if (q.cockroachReturningNothing) {
+      if (!hasFeatureGrammar({dialect, targetExtension}, SqlFeature::CockroachReturningNothing) ||
+          program.sourceExtension != targetExtension || !q.returning.empty() || q.outputInto)
+        fail("RETURNING NOTHING requires native CockroachDB write output");
+      put(" RETURNING NOTHING");
+      return;
+    }
     if (q.outputInto) {
       if (!mssql()) fail("target cannot preserve OUTPUT INTO");
       const auto &sink=*q.outputInto;
@@ -3944,7 +3951,11 @@ class Printer {
   void insert(const ModelStatement &q) {
     if (q.replaceExisting && (!mysql() || !q.conflicts.empty()))
       fail("REPLACE requires native delete/insert and unique-key semantics");
-    put(q.replaceExisting ? "REPLACE " : "INSERT ");
+    if (q.cockroachUpsert && (!hasFeatureGrammar({dialect, targetExtension}, SqlFeature::CockroachUpsert) ||
+        program.sourceExtension != targetExtension || q.replaceExisting || !q.conflicts.empty() ||
+        q.identityOverride != IdentityOverride::None))
+      fail("UPSERT requires native CockroachDB primary-key conflict semantics");
+    put(q.cockroachUpsert ? "UPSERT " : q.replaceExisting ? "REPLACE " : "INSERT ");
     if (q.mySqlDelayed) {
       if (dialect != Dialect::MySQL || program.sourceDialect != dialect)
         fail("DELAYED requires its original MySQL insert semantics");
@@ -4388,8 +4399,10 @@ public:
       const bool openGaussDatabase = targetExtension == SqlExtension::OpenGauss &&
           q.ddl && q.ddl->object == ObjectKind::Database &&
           (q.kind == StatementKind::Create || q.kind == StatementKind::Alter || q.kind == StatementKind::Drop);
+      const bool cockroachWrite = targetExtension == SqlExtension::CockroachDb &&
+          (q.kind == StatementKind::Select || q.cockroachUpsert || q.cockroachReturningNothing);
       if (program.sourceDialect != dialect || program.sourceExtension != targetExtension ||
-          (!tableGroup && !macro && !openGaussQuery && !openGaussDatabase))
+          (!tableGroup && !macro && !openGaussQuery && !openGaussDatabase && !cockroachWrite))
         fail("the target compatibility profile has no verified emitter for this statement");
     }
     if (q.prewhere || (q.qualify && (!h2() || program.sourceDialect != dialect)) ||

@@ -242,6 +242,7 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
       child(arm.action == ConflictClause::Action::Nothing ? "ON CONFLICT DO NOTHING" : "ON CONFLICT DO UPDATE", arm.origin);
   }
   if (sql.postgresReturning) child("RETURNING", sql.postgresReturning->origin);
+  if (sql.cockroachReturningNothing) child("RETURNING NOTHING", *sql.cockroachReturningNothing);
   const auto addPartitions = [&](Node &parent, const auto &definitions) {
     for (const auto &part : definitions) {
       auto *entry = add(parent.children, withName("PARTITION", ast.identifier(part.name.identifier)),
@@ -399,7 +400,8 @@ std::string statementName(const Compilation &parsed, const Statement &stmt,
   }
   if (stmt.prepared && !stmt.prepared->all)
     return withName(verb, parsed.ast.identifier(stmt.prepared->name.identifier));
-  if (stmt.target) return withName(statementKindName(stmt.kind), nameOf(parsed.ast, stmt.target->name));
+  if (stmt.target)
+    return withName(stmt.cockroachUpsert ? "UPSERT" : statementKindName(stmt.kind), nameOf(parsed.ast, stmt.target->name));
   if (!stmt.routine.empty()) return withName(verb, nameOf(parsed.ast, stmt.routine));
   return stmt.kind == StatementKind::Select ? verb : statementKindName(stmt.kind);
 }

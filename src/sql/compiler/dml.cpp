@@ -237,8 +237,12 @@ Statement Parser::statement(bool nested) {
       s = context_.dialect == Dialect::H2 && !h2MergeUsingAhead() ? h2MergeInto() : merge();
     else if (at("INSERT"))
       s = insert();
-    else if ((dmlGrammar().mysql || context_.dialect == Dialect::SQLite) && at("REPLACE"))
-      s = insert(true);
+    else if (at("UPSERT")) {
+      if (!dmlGrammar().cockroachUpsert)
+        fail("UPSERT is unavailable in this dialect profile", DiagnosticCode::UnsupportedSyntax);
+      s = insert(InsertVerb::CockroachUpsert);
+    } else if ((dmlGrammar().mysql || context_.dialect == Dialect::SQLite) && at("REPLACE"))
+      s = insert(InsertVerb::Replace);
     else if (at("UPDATE"))
       s = update();
     else if (at("DELETE"))
@@ -606,6 +610,10 @@ void Parser::returning(Statement &s) {
     if (atContinuation) nameCompletionProbe_->keywords.emplace_back("RETURNING");
   }
   if (eat(g.output ? "OUTPUT" : "RETURNING")) {
+    if (g.returningNothing && at("NOTHING")) {
+      s.cockroachReturningNothing = SourceRange{previous().range.begin, take().range.end};
+      return;
+    }
     struct RestoreOutputScope {
       bool &merge;
       bool oldMerge;
@@ -989,12 +997,15 @@ bool Parser::mysqlInsertRowQueryAhead() const {
   }
   return false;
 }
-Statement Parser::insert(bool replaceExisting) {
+Statement Parser::insert(InsertVerb verb) {
   Statement s;
   s.kind = StatementKind::Insert;
   const bool sqlite = context_.dialect == Dialect::SQLite;
+  const bool replaceExisting = verb == InsertVerb::Replace;
+  const bool cockroachUpsert = verb == InsertVerb::CockroachUpsert;
   s.replaceExisting = replaceExisting && !sqlite;
-  expect(replaceExisting ? "REPLACE" : "INSERT");
+  expect(cockroachUpsert ? "UPSERT" : replaceExisting ? "REPLACE" : "INSERT");
+  if (cockroachUpsert) s.cockroachUpsert = previous().range;
   if (context_.dialect == Dialect::Oracle && (at("ALL") || at("FIRST") || at("WHEN")))
     return oracleMultiInsert();
   const auto g = dmlGrammar();
@@ -1017,6 +1028,8 @@ Statement Parser::insert(bool replaceExisting) {
     s.modifiers.push_back("OR " + asciiUpper(take().value));
   }
   dmlTop(s);
+  if (cockroachUpsert && completionNameAhead())
+    nameCompletionProbe_->keywords = {"INTO"};
   if (!g.mysql && !g.output)
     expect("INTO");
   else
@@ -1051,6 +1064,8 @@ Statement Parser::insert(bool replaceExisting) {
   }
   if (g.output)
     returning(s);
+  if (cockroachUpsert && at("OVERRIDING"))
+    fail("CockroachDB UPSERT does not accept an identity override");
   s.identityOverride = identityOverrideClause();
   const auto rowFeature = featureStatus(context_.dialect, context_.options, SqlFeature::MySqlValuesRow);
   const bool explicitRowAvailable = rowFeature == FeatureStatus::Available;
@@ -1109,7 +1124,9 @@ Statement Parser::insert(bool replaceExisting) {
   }
   if (s.replaceExisting && at("ON"))
     fail("REPLACE cannot have an ON DUPLICATE KEY UPDATE clause");
-  if (!s.replaceExisting)
+  if (cockroachUpsert && at("ON"))
+    fail("CockroachDB UPSERT uses the primary key and cannot specify ON CONFLICT");
+  if (!s.replaceExisting && !cockroachUpsert)
     conflict(s);
   if (!g.output)
     returning(s);

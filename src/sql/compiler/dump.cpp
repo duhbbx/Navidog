@@ -2714,6 +2714,14 @@ void syntaxDml(std::ostream &out, const Compilation &c, const Statement &s) {
   out << ",\"insertSource\":" << int(s.insertSource)
       << ",\"replaceExisting\":" << (s.replaceExisting ? "true" : "false")
       << ",\"source\":" << s.source;
+  if (s.cockroachUpsert) {
+    out << ",\"cockroachUpsert\":";
+    range(out, *s.cockroachUpsert);
+  }
+  if (s.cockroachReturningNothing) {
+    out << ",\"cockroachReturningNothing\":";
+    range(out, *s.cockroachReturningNothing);
+  }
   if (s.identityOverride != IdentityOverride::None)
     out << ",\"identityOverride\":" << json(s.identityOverride == IdentityOverride::System ? "system" : "user");
   out << ",\"rows\":";
@@ -2835,6 +2843,14 @@ void modelDml(std::ostream &out, const ModelStatement &m) {
   out << ",\"insertSource\":" << int(m.insertSource)
       << ",\"replaceExisting\":" << (m.replaceExisting ? "true" : "false")
       << ",\"source\":" << m.source;
+  if (m.cockroachUpsert) {
+    out << ",\"cockroachUpsert\":";
+    range(out, *m.cockroachUpsert);
+  }
+  if (m.cockroachReturningNothing) {
+    out << ",\"cockroachReturningNothing\":";
+    range(out, *m.cockroachReturningNothing);
+  }
   if (m.identityOverride != IdentityOverride::None)
     out << ",\"identityOverride\":" << json(m.identityOverride == IdentityOverride::System ? "system" : "user");
   out << ",\"rows\":";

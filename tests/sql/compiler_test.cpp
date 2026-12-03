@@ -338,6 +338,51 @@ void oraclePackageSqlMacros() {
   CHECK(has(*compile(dialect, specification, old), DiagnosticCode::UnsupportedVersion));
   success(*compile(dialect, "CREATE PACKAGE legacy AS FUNCTION f RETURN VARCHAR2 SQL_MACRO; END;", old));
 }
+void cockroachNativeUpsert() {
+  constexpr auto dialect = Dialect::PostgreSQL;
+  const DialectProfile profile{dialect, SqlExtension::CockroachDb};
+  LanguageOptions language;
+  language.extension = profile.extension;
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"app", "public", "items",
+      {{"id", ValueType::Integer}, {"qty", ValueType::Integer}}});
+  const NameResolutionContext names{"app", "public", dialect};
+  const std::string upsert = "upsert into items as i(id,qty) values(1,2) returning nothing;";
+  const auto parsed = compile(dialect, upsert, language, &catalog, names);
+  success(*parsed);
+  const auto &root = parsed->model.front();
+  CHECK(root.kind == StatementKind::Insert && root.cockroachUpsert && root.cockroachReturningNothing);
+  CHECK(parsed->source.slice(*root.cockroachUpsert) == "upsert");
+  CHECK(root.conflicts.empty() && root.returning.empty());
+  CHECK(dumpAST(*parsed).find("\"cockroachUpsert\"") != std::string::npos);
+  CHECK(dumpModel(*parsed).find("\"cockroachReturningNothing\"") != std::string::npos);
+  CHECK(!generateSql(parsed->model, dialect).ok());
+  FormatOptions formatting;
+  formatting.language = language;
+  ConversionOptions conversion;
+  conversion.language = language;
+  conversion.targetLanguage = language;
+  for (const auto &source : {upsert,
+         std::string("UPSERT INTO items DEFAULT VALUES RETURNING id;"),
+         std::string("WITH batch AS (SELECT 1 AS id, 2 AS qty) UPSERT INTO items(id,qty) SELECT id,qty FROM batch;"),
+         std::string("WITH r AS (UPSERT INTO items(id,qty) VALUES(1,2) RETURNING qty) SELECT qty FROM r;"),
+         std::string("DELETE FROM items WHERE id=1 RETURNING NOTHING;")}) {
+    const auto compiled = compile(dialect, source, language, &catalog, names);
+    success(*compiled);
+    const auto printed = generateSql(compiled->model, profile);
+    CHECK(printed.ok());
+    success(*compile(dialect, printed.sql, language, &catalog, names));
+    CHECK(convertSql(dialect, dialect, source, conversion).ok());
+    const auto formatted = formatSql(dialect, source, {}, formatting);
+    CHECK(formatted.ok() && formatted.syntaxSupported);
+    CHECK(formatSql(dialect, formatted.sql, {}, formatting).sql == formatted.sql);
+  }
+  CHECK(!compile(dialect, upsert)->ok());
+  CHECK(!compile(dialect, "UPSERT INTO items VALUES(1,2) ON CONFLICT DO NOTHING;", language)->syntaxValid);
+  CHECK(!compile(dialect, "UPSERT INTO items(id,qty) OVERRIDING SYSTEM VALUE VALUES(1,2);", language)->syntaxValid);
+  conversion.targetLanguage = LanguageOptions{};
+  CHECK(!convertSql(dialect, dialect, upsert, conversion).ok());
+}
 void mariaDbReturning() {
   constexpr auto maria = Dialect::MariaDB;
   MemoryCatalog catalog;
@@ -8020,6 +8065,7 @@ int main() {
       {"MySQL expanded SELECT depth only counts referenced query blocks", mySqlExpandedSelectNesting},
       {"openGauss JSON operators preserve the available native overloads", openGaussJsonOperatorCapabilities},
       {"Oracle package specifications publish table and scalar SQL macros", oraclePackageSqlMacros},
+      {"CockroachDB UPSERT retains primary-key and result-set semantics", cockroachNativeUpsert},
       {"openGauss database creation carries a typed compatibility option", openGaussDatabaseProperties},
       {"SQL Server structured JSON constructors and result types",sqlServerJsonConstructors},
       {"SQL Server structured CONVERT/TRY conversions and type binding",sqlServerConversions},

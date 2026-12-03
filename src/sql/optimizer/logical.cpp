@@ -439,6 +439,8 @@ public:
       }
     } leave{depth, active, id};
     const auto &q = query(id);
+    if (q.cockroachUpsert)
+      context.fail(*q.cockroachUpsert, "CockroachDB UPSERT needs native primary-key conflict detection");
     if (q.groupQuantifier && !q.groupingSetMultiplicityResolved)
       context.fail(q.groupQuantifier->origin, "GROUP BY DISTINCT needs server-resolved grouping expression identities");
     for (const auto &arm : q.conflicts) {

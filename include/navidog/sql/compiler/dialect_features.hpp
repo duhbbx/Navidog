@@ -69,6 +69,8 @@ enum class SqlFeature {
   OpenGaussDatabaseExistenceGuard,
   OpenGaussDuplicateKey,
   OpenGaussOnConflict,
+  CockroachUpsert,
+  CockroachReturningNothing,
   Count
 };
 

@@ -3584,6 +3584,8 @@ class Completer {
       return i < before.size() && before[i].kind == TokenKind::Symbol &&
              before[i].value == spelling;
     };
+    const bool upsert = hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::CockroachUpsert);
+    const auto insertWord = [&](std::size_t i) { return word(i, "INSERT") || (upsert && word(i, "UPSERT")); };
     std::size_t statement = 0, depth = 0;
     for (std::size_t i = 0; i < before.size(); ++i) {
       if (symbol(i, "(")) ++depth;
@@ -3595,10 +3597,10 @@ class Completer {
       for (++statement; statement < before.size(); ++statement) {
         if (symbol(statement, "(")) ++depth;
         else if (symbol(statement, ")") && depth) --depth;
-        else if (!depth && (word(statement, "INSERT") || word(statement, "UPDATE"))) break;
+        else if (!depth && (insertWord(statement) || word(statement, "UPDATE"))) break;
       }
     }
-    const bool insert = word(statement, "INSERT") || (mysql(dialect) && word(statement, "REPLACE"));
+    const bool insert = insertWord(statement) || (mysql(dialect) && word(statement, "REPLACE"));
     const bool update = word(statement, "UPDATE");
     if (!insert && !update) return false;
     std::size_t at = statement + 1;
@@ -7814,6 +7816,12 @@ class Completer {
       expect = Expect::FixedKeywords;
       return;
     }
+    if (hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::CockroachReturningNothing) &&
+        cursorQuery && (cursorQuery->kind == StatementKind::Insert || cursorQuery->kind == StatementKind::Update ||
+                        cursorQuery->kind == StatementKind::Delete) &&
+        !before.empty() && wordAt(before, before.size() - 1, "RETURNING") && qualifier.empty() &&
+        !quotedPrefix && !parameterPrefix)
+      add("NOTHING", "NOTHING", "return no result rows", CompletionKind::Keyword, 145);
     if (!nameSite.sqlServerExecKeywords.empty()) {
       keywordChoices = std::move(nameSite.sqlServerExecKeywords);
       expect = Expect::FixedKeywords;
@@ -9456,6 +9464,8 @@ class Completer {
         words.push_back("SIGNAL");
       if (!routineHeader && dialect == Dialect::MySQL) words.push_back("LOAD DATA");
       if (mysql(dialect) || dialect == Dialect::SQLite) words.push_back("REPLACE INTO");
+      if (hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::CockroachUpsert))
+        words.push_back("UPSERT INTO");
       if (dialect == Dialect::SQLite)
         for (auto word : {"VACUUM", "ANALYZE", "REINDEX", "PRAGMA"}) words.push_back(word);
       if (dialect == Dialect::Oracle || (dialect == Dialect::PostgreSQL &&

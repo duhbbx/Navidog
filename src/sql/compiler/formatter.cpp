@@ -528,7 +528,7 @@ class Layout {
         "AND",       "OR",          "NOT",       "IN",         "EXISTS",
         "BETWEEN",   "SYMMETRIC",   "ASYMMETRIC", "LIKE",      "ILIKE", "SIMILAR", "IS", "NULL", "UNKNOWN",
         "TRUE",      "FALSE",       "CASE",      "WHEN",       "THEN",
-        "ELSE",      "END",         "INSERT",    "INTO",       "VALUES",
+        "ELSE",      "END",         "INSERT",    "UPSERT",    "INTO",       "VALUES",
         "DEFAULT",   "UPDATE",      "SET",       "DELETE",     "RETURNING",
         "OUTPUT",    "CONFLICT",    "DO",        "NOTHING",    "DUPLICATE",
         "KEY",       "IGNORE",      "CREATE",    "OR",         "REPLACE",
@@ -1242,7 +1242,8 @@ public:
         state.group = groups++;
         if (t.is("SELECT") || t.is("WITH"))
           state.kind = Kind::Select;
-        else if (t.is("INSERT") || ((mysql(dialect) || dialect == Dialect::SQLite) && t.is("REPLACE")))
+        else if (t.is("INSERT") || ((mysql(dialect) || dialect == Dialect::SQLite) && t.is("REPLACE")) ||
+                 (t.is("UPSERT") && options.language.extension == SqlExtension::CockroachDb))
           state.kind = Kind::Insert;
         else if (t.is("UPDATE"))
           state.kind = Kind::Update;

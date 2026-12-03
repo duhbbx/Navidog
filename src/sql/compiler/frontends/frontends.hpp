@@ -87,6 +87,13 @@ public:
 private:
   DmlGrammar dmlGrammar() const override;
 };
+class CockroachParser final : public PostgreSQLParser {
+public:
+  using PostgreSQLParser::PostgreSQLParser;
+
+private:
+  DmlGrammar dmlGrammar() const override;
+};
 class H2Parser final : public Parser {
 public:
   using Parser::Parser;

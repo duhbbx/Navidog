@@ -410,6 +410,7 @@ protected:
     bool leadingWith = true, qualifiedAssignment = false;
     bool naturalUsing = true, defaultExpression = true;
     bool insertTargetAlias = false, openGaussDuplicateKey = false;
+    bool cockroachUpsert = false, returningNothing = false;
   };
   virtual DmlGrammar dmlGrammar() const = 0;
   struct DdlGrammar {
@@ -662,7 +663,8 @@ private:
   Statement h2MergeInto();
   bool mysqlInsertRowQueryAhead() const;
   void writeValues(Statement &, bool allowEmpty, bool multiple, bool explicitRow = false);
-  Statement insert(bool replaceExisting = false);
+  enum class InsertVerb { Insert, Replace, CockroachUpsert };
+  Statement insert(InsertVerb verb = InsertVerb::Insert);
   Statement update();
   Statement deleteStatement();
   void assignments(std::vector<Assignment> &out, bool qualified, const TableSource *target = nullptr,

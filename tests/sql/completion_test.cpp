@@ -63,6 +63,25 @@ int main() {
   try {
     {
       CompletionOptions options;
+      options.language.extension = SqlExtension::CockroachDb;
+      constexpr auto pg = Dialect::PostgreSQL;
+      const auto catalog = fixture();
+      const auto complete = [&](std::string sql) {
+        lastCompletionInput = sql;
+        auto at = sql.find('|');
+        check(at != std::string::npos, "missing CockroachDB completion cursor");
+        sql.erase(at, 1);
+        return completeSql(pg, sql, at, &catalog, {"app", "public", pg}, options);
+      };
+      expect(complete("ups|"), "UPSERT INTO", CompletionKind::Keyword);
+      expect(complete("UPSERT |"), "INTO", CompletionKind::Keyword);
+      expect(complete("UPSERT INTO ord|"), "orders", CompletionKind::Table);
+      expect(complete("UPSERT INTO orders(id,am|) VALUES(1,2)"), "amount", CompletionKind::Column);
+      expect(complete("UPSERT INTO orders(id,amount) VALUES(1,2) RETURNING NO|"), "NOTHING", CompletionKind::Keyword);
+      expect(complete("UPSERT INTO orders(id,amount) VALUES(1,2) RETURNING am|"), "amount", CompletionKind::Column);
+    }
+    {
+      CompletionOptions options;
       options.language.extension = SqlExtension::OpenGauss;
       const std::string query = "CREATE DATABASE workspace dbco";
       const auto completion = completeSql(Dialect::PostgreSQL, query, query.size(), nullptr, {}, options);

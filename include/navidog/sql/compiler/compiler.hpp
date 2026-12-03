@@ -3045,6 +3045,7 @@ struct Statement {
   IdentityOverride identityOverride = IdentityOverride::None;
   bool replaceExisting = false; // MySQL REPLACE applies delete/insert semantics.
   std::optional<SourceRange> mySqlDelayed = {};
+  std::optional<SourceRange> cockroachUpsert = {}, cockroachReturningNothing = {};
   std::vector<std::vector<ExprId>> rows;
   std::vector<Assignment> assignments;
   QueryId source = 0;
@@ -3648,6 +3649,7 @@ struct ModelStatement {
   IdentityOverride identityOverride = IdentityOverride::None;
   bool replaceExisting = false;
   std::optional<SourceRange> mySqlDelayed = {};
+  std::optional<SourceRange> cockroachUpsert = {}, cockroachReturningNothing = {};
   std::vector<std::vector<ExprId>> rows;
   std::vector<Assignment> assignments;
   QueryId source = 0;
