@@ -61,7 +61,7 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-Navidog includes Lucide 1.67.0 navigation icons. The icons were recolored
+Navidog includes Lucide 1.67.0 navigation and action icons. The icons were recolored
 and rasterized from https://github.com/lucide-icons/lucide/tree/1.67.0.
 
 ISC License

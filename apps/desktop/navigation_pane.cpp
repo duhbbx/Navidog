@@ -87,22 +87,6 @@ int catalogInsertionRow(const QTreeWidgetItem *parent) {
     return count;
 }
 
-QIcon locateIcon(const QColor &color) {
-    QPixmap pixmap(32, 32);
-    pixmap.fill(Qt::transparent);
-    QPainter painter(&pixmap);
-    painter.setRenderHint(QPainter::Antialiasing);
-    painter.setPen(QPen(color, 2.5, Qt::SolidLine, Qt::RoundCap));
-    painter.drawEllipse(QPointF(16, 16), 9, 9);
-    painter.drawLine(16, 3, 16, 9);
-    painter.drawLine(16, 23, 16, 29);
-    painter.drawLine(3, 16, 9, 16);
-    painter.drawLine(23, 16, 29, 16);
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(color);
-    painter.drawEllipse(QPointF(16, 16), 2.5, 2.5);
-    return QIcon(pixmap);
-}
 
 bool isConnectionRow(const QTreeWidgetItem *item) {
     return item && !item->data(0, ProfileRole).toString().isEmpty() &&
@@ -576,15 +560,17 @@ NavigationPane::NavigationPane(navidog::QueryService &service,
     search_->setPlaceholderText("搜索连接或对象…");
     search_->setToolTip("搜索导航树和未打开连接的本地元数据缓存");
     search_->setClearButtonEnabled(true);
+    search_->addAction(navidog::ui::quickActionIcon(navidog::ui::QuickActionIcon::Search, false),
+                       QLineEdit::LeadingPosition);
     auto *searchRow = new QHBoxLayout;
     searchRow->setSpacing(2);
     searchRow->addWidget(search_, 1);
-    locate_->setIcon(locateIcon(palette().color(QPalette::ButtonText)));
+    locate_->setIcon(navidog::ui::quickActionIcon(navidog::ui::QuickActionIcon::Locate, false));
     locate_->setToolButtonStyle(Qt::ToolButtonIconOnly);
     locate_->setToolTip("清除筛选并在完整导航树中定位所选节点");
     locate_->setEnabled(false);
     searchRow->addWidget(locate_);
-    auto *collapse = new navidog::ui::Button("收起", "collapseNavigation");
+    auto *collapse = new navidog::ui::Button("收起", "collapseNavigation", navidog::ui::QuickActionIcon::Fold);
     collapse->setToolTip("折叠全部导航节点");
     searchRow->addWidget(collapse);
     layout->addLayout(searchRow);
@@ -696,6 +682,9 @@ void NavigationPane::appendGroupAction(QMenu &menu, navidog::NodeAction action,
                                        QTreeWidgetItem *item) {
     const bool enabled = !service_.busy() && !dialogOpen_;
     using A = navidog::NodeAction;
+    using Icon = navidog::ui::QuickActionIcon;
+    using navidog::ui::addIconAction;
+    using navidog::ui::addIconMenu;
     if (action == A::NewGroup) {
         menu.addAction("新建分组…", this, &NavigationPane::addConnectionGroup)
             ->setEnabled(enabled);
@@ -726,10 +715,10 @@ void NavigationPane::appendGroupAction(QMenu &menu, navidog::NodeAction action,
             return;
         auto *manage = menu.addMenu("管理组");
         manage->setEnabled(enabled);
-        manage->addAction("新建组…", this, &NavigationPane::addConnectionGroup);
-        auto *move = manage->addMenu("移动到分组");
+        addIconAction(*manage, Icon::NewFolder, "新建组…", this, &NavigationPane::addConnectionGroup);
+        auto *move = addIconMenu(*manage, Icon::Folder, "移动到分组");
         for (const auto &group : groups_) {
-            auto *target = move->addAction(group.name, this,
+            auto *target = addIconAction(*move, Icon::Folder, group.name, this,
                                            [this, id, targetId = group.id] {
                                                moveConnection(id, targetId);
                                            });
@@ -737,8 +726,7 @@ void NavigationPane::appendGroupAction(QMenu &menu, navidog::NodeAction action,
             target->setChecked(group.id == profile->groupId);
         }
         move->setEnabled(!groups_.isEmpty());
-        manage
-            ->addAction("从组中排除", this,
+        addIconAction(*manage, Icon::Close, "从组中排除", this,
                         [this, id] { moveConnection(id, {}); })
             ->setEnabled(!profile->groupId.isEmpty());
         break;
@@ -746,22 +734,21 @@ void NavigationPane::appendGroupAction(QMenu &menu, navidog::NodeAction action,
     case A::ManageTableGroup: {
         auto *manage = menu.addMenu("管理组");
         manage->setEnabled(enabled);
-        manage->addAction("新建组…", this, [this, id, node] {
+        addIconAction(*manage, Icon::NewFolder, "新建组…", this, [this, id, node] {
             manageTableGroup(id, node, TableGroupAction::Create);
         });
-        auto *move = manage->addMenu("添加到组");
+        auto *move = addIconMenu(*manage, Icon::Folder, "添加到组");
         const auto settings =
             tableSettings_.value(tableSettingsKey(id, node)).toObject();
         const auto names = settings["groups"].toArray();
         for (auto name : names) {
             auto label = name.toString();
-            move->addAction(label, this, [this, id, node, label] {
+            addIconAction(*move, Icon::Folder, label, this, [this, id, node, label] {
                 manageTableGroup(id, node, TableGroupAction::Assign, label);
             });
         }
         move->setEnabled(node.kind == "table" && !names.isEmpty());
-        manage
-            ->addAction("从组中排除", this,
+        addIconAction(*manage, Icon::Close, "从组中排除", this,
                         [this, id, node] {
                             manageTableGroup(id, node,
                                              TableGroupAction::Remove);

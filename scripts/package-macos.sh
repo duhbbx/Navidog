@@ -98,7 +98,7 @@ ditto NOTICE "$stage_dir/Contents/Resources/licenses/Navidog-NOTICE"
 ditto resources/database-icons/LICENSE "$stage_dir/Contents/Resources/licenses/DBX-database-icons-LICENSE"
 ditto resources/database-icons/NOTICE "$stage_dir/Contents/Resources/licenses/DBX-database-icons-NOTICE"
 ditto resources/navigation-icons/LICENSE "$stage_dir/Contents/Resources/licenses/Lucide-LICENSE"
-ditto resources/navigation-icons/NOTICE "$stage_dir/Contents/Resources/licenses/Lucide-navigation-icons-NOTICE"
+ditto resources/navigation-icons/NOTICE "$stage_dir/Contents/Resources/licenses/Lucide-icons-NOTICE"
 if [[ -n "$kafka_root" ]]; then
   for notice in "$kafka_root/share/licenses/librdkafka/"LICENSE*.txt; do
     if [[ -f "$notice" ]]; then

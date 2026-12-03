@@ -1,4 +1,5 @@
 #pragma once
+#include <QAction>
 #include <QToolButton>
 #include <QFile>
 #include <QFrame>
@@ -31,6 +32,7 @@
 #include <QPainterPath>
 #include <QTimer>
 #include <functional>
+#include <utility>
 #include <QApplication>
 #include <QProxyStyle>
 #include <QStyleFactory>
@@ -195,6 +197,17 @@ bool showNativeContextMenu(QMenu*,QWidget*,const QPoint&);
 inline QIcon objectIcon(const QString& kind, bool expandable = false) {
     using Icon = QuickActionIcon;
     static const QHash<QString, Icon> glyphs{
+        {"connection", Icon::Plug}, {"database", Icon::Database}, {"schema", Icon::Folder},
+        {"table", Icon::Tables}, {"tables", Icon::Tables}, {"newTable", Icon::NewTable}, {"alterTable", Icon::EditTable},
+        {"view", Icon::Views}, {"views", Icon::Views},
+        {"materializedView", Icon::Views}, {"materializedViews", Icon::Views},
+        {"function", Icon::Functions}, {"functions", Icon::Functions},
+        {"procedure", Icon::Procedures}, {"procedures", Icon::Procedures},
+        {"query", Icon::Query}, {"refresh", Icon::Refresh}, {"column", Icon::Columns},
+        {"index", Icon::Key}, {"indexes", Icon::Key}, {"primaryKey", Icon::Key}, {"uniqueKey", Icon::Key},
+        {"redisKey", Icon::Key}, {"redisKeys", Icon::Key}, {"keys", Icon::Key},
+        {"foreignKey", Icon::Link}, {"foreignKeys", Icon::Link}, {"check", Icon::Check}, {"checks", Icon::Check},
+        {"trigger", Icon::Automation}, {"triggers", Icon::Automation},
         {"columns", Icon::Columns}, {"parameter", Icon::Settings}, {"parameters", Icon::Settings},
         {"sequence", Icon::Sequence}, {"sequences", Icon::Sequence},
         {"querySnippets", Icon::Query}, {"querySnippet", Icon::Document}, {"snippetGroup", Icon::Folder},
@@ -218,26 +231,34 @@ inline QIcon objectIcon(const QString& kind, bool expandable = false) {
         {"rabbitOverview", Icon::Bi}, {"rabbitVhost", Icon::Network}, {"rabbitVhosts", Icon::Network}
     };
     const auto glyph = glyphs.constFind(kind);
-    if (glyph != glyphs.cend()) return quickActionIcon(*glyph, false);
-    QPixmap pixmap(64,64);pixmap.fill(Qt::transparent);QPainter p(&pixmap);p.setRenderHint(QPainter::Antialiasing);p.scale(2,2);
-    const QColor blue("#329bd5"),green("#45a475"),orange("#dd9363"),ink("#607789");
-    if(kind=="table" || kind=="tables" || kind=="view" || kind=="views" || kind=="materializedView" || kind=="materializedViews" || kind=="newTable" || kind=="alterTable") {
-        auto color=kind.contains("view",Qt::CaseInsensitive)?orange:blue;p.setPen(Qt::NoPen);p.setBrush(color.lighter(155));p.drawRoundedRect(QRectF(3,5,26,23),3,3);p.setBrush(color);p.drawRoundedRect(QRectF(3,5,26,8),3,3);p.drawRect(QRectF(3,9,26,4));p.setPen(QPen(Qt::white,1));for(int x:{12,21})p.drawLine(x,14,x,27);p.drawLine(4,20,28,20);
-        if(kind=="newTable"){p.setPen(QPen(green,3));p.drawLine(25,20,25,30);p.drawLine(20,25,30,25);}else if(kind=="alterTable"){p.setPen(QPen(orange.darker(130),3));p.drawLine(20,28,29,19);}
-    } else if(kind=="functions" || kind=="function") {p.setPen(blue);p.setFont(QFont("Georgia",21,QFont::Normal,true));p.drawText(QRectF(1,1,31,29),Qt::AlignCenter,"ƒ");}
-    else if(kind=="procedures" || kind=="procedure"){p.setPen(QPen(ink,2));p.setBrush(orange.lighter(145));p.drawRoundedRect(QRectF(6,3,20,26),2,2);for(int y:{10,16,22})p.drawLine(10,y,22,y);}
-    else if(kind=="query"){p.setPen(Qt::NoPen);p.setBrush(blue.lighter(170));p.drawRoundedRect(QRectF(5,2,23,28),2,2);p.setPen(QPen(blue,2));p.drawLine(9,9,23,9);p.drawLine(9,14,22,14);p.drawLine(9,19,17,19);p.setPen(QPen(green,2.5));p.drawLine(23,20,23,29);p.drawLine(19,25,28,25);}
-    else if(kind=="refresh"){p.setPen(QPen(ink,3));p.drawArc(QRectF(6,5,20,21),35*16,285*16);p.setBrush(ink);p.setPen(Qt::NoPen);QPolygonF arrow;arrow<<QPointF(24,3)<<QPointF(28,12)<<QPointF(19,10);p.drawPolygon(arrow);}
-    else if(kind=="column"){p.setPen(QPen(ink,2));p.setFont(QFont("Menlo",17));p.drawText(QRectF(0,0,32,32),Qt::AlignCenter,"#");}
-    else if(kind=="index" || kind=="indexes" || kind=="primaryKey" || kind=="uniqueKey" || kind=="keys" || kind=="redisKey" || kind=="redisKeys"){p.setPen(QPen(orange.darker(120),2.5));p.setBrush(orange.lighter(165));p.drawEllipse(QRectF(3,7,11,11));p.drawLine(14,13,29,13);p.drawLine(24,13,24,19);p.drawLine(28,13,28,17);}
-    else if(kind=="foreignKey" || kind=="foreignKeys"){p.setPen(QPen(green,2.5));p.setBrush(Qt::NoBrush);p.drawRoundedRect(QRectF(3,4,13,11),3,3);p.drawRoundedRect(QRectF(16,18,13,11),3,3);p.drawLine(9,15,9,23);p.drawLine(9,23,16,23);}
-    else if(kind=="check" || kind=="checks"){p.setPen(QPen(green,3));p.drawLine(6,16,13,23);p.drawLine(13,23,27,8);}
-    else if(kind=="trigger" || kind=="triggers"){p.setBrush(orange);p.setPen(Qt::NoPen);QPolygonF bolt;bolt<<QPointF(18,2)<<QPointF(6,18)<<QPointF(15,18)<<QPointF(12,30)<<QPointF(27,12)<<QPointF(18,12);p.drawPolygon(bolt);}
-    else if(kind=="schema"){p.setPen(QPen(ink,2));p.setBrush(blue.lighter(160));p.drawRoundedRect(QRectF(11,2,10,8),1,1);p.drawLine(16,10,16,18);p.drawLine(6,18,26,18);p.drawLine(6,18,6,22);p.drawLine(26,18,26,22);p.drawRoundedRect(QRectF(1,22,10,8),1,1);p.drawRoundedRect(QRectF(21,22,10,8),1,1);}
-    else if(kind=="database" || kind=="connection"){p.setPen(QPen(ink,1));p.setBrush(blue.lighter(160));p.drawRect(QRectF(5,8,22,17));p.drawEllipse(QRectF(5,20,22,9));p.setBrush(blue);p.drawEllipse(QRectF(5,4,22,10));if(kind=="connection"){p.setPen(QPen(green,3));p.drawLine(25,19,25,30);p.drawLine(20,25,30,25);}}
-    else return quickActionIcon(expandable ? Icon::Folder : Icon::Document, false);
-    p.end();
-    return QIcon(pixmap);
+    return quickActionIcon(glyph != glyphs.cend() ? *glyph : expandable ? Icon::Folder : Icon::Document, false);
+}
+inline void setActionIcon(QAction* action, QuickActionIcon icon) {
+    action->setIcon(quickActionIcon(icon, false));
+    action->setIconVisibleInMenu(true);
+}
+template<class... Args>
+QAction* addIconAction(QMenu& menu, QuickActionIcon icon, Args&&... args) {
+    auto* action = menu.addAction(std::forward<Args>(args)...);
+    setActionIcon(action, icon);
+    return action;
+}
+inline QMenu* addIconMenu(QMenu& menu, QuickActionIcon icon, const QString& title) {
+    auto* submenu = menu.addMenu(title);
+    setActionIcon(submenu->menuAction(), icon);
+    return submenu;
+}
+inline void setTextMenuIcons(QMenu& menu) {
+    using Icon = QuickActionIcon;
+    static const QHash<QString, Icon> icons{
+        {"edit-undo", Icon::Undo}, {"edit-redo", Icon::Redo}, {"edit-cut", Icon::Cut},
+        {"edit-copy", Icon::Copy}, {"edit-paste", Icon::Paste}, {"edit-delete", Icon::Remove},
+        {"select-all", Icon::SelectAll}, {"edit-select-all", Icon::SelectAll}
+    };
+    for (auto* action : menu.actions()) {
+        const auto icon = icons.constFind(action->objectName());
+        if (icon != icons.cend()) setActionIcon(action, *icon);
+    }
 }
 inline void setButtonIcon(QToolButton* button, QuickActionIcon icon, const QColor& foreground = {}) {
     button->setIcon(quickActionIcon(icon, false, foreground));
@@ -282,7 +303,7 @@ public:
             menu_->clear();
             for(auto* button:buttons_)if(button->isHidden() && !button->property("overflowExcluded").toBool()){
                 auto* action=button->menu()?menu_->addMenu(button->menu()):menu_->addAction(button->text());
-                action->setText(button->text());action->setIcon(button->icon());
+                action->setText(button->text());action->setIcon(button->icon());action->setIconVisibleInMenu(true);
                 action->setEnabled(button->isEnabled());action->setToolTip(button->toolTip());
                 if(!button->menu()){
                     QPointer<QToolButton> target(button);

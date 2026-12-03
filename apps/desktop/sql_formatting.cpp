@@ -250,10 +250,11 @@ void SqlReadOnlyView::copySql() {
 
 void SqlReadOnlyView::contextMenuEvent(QContextMenuEvent *event) {
   std::unique_ptr<QMenu> menu(createStandardContextMenu());
+  navidog::ui::setTextMenuIcons(*menu);
   addFoldActions(*menu, *event);
   menu->addSeparator();
-  auto *format = menu->addAction("格式化 SQL", this, &SqlReadOnlyView::formatSql);
-  auto *copy = menu->addAction("复制全部 SQL", this, &SqlReadOnlyView::copySql);
+  auto *format = navidog::ui::addIconAction(*menu, navidog::ui::QuickActionIcon::Format, "格式化 SQL", this, &SqlReadOnlyView::formatSql);
+  auto *copy = navidog::ui::addIconAction(*menu, navidog::ui::QuickActionIcon::Copy, "复制全部 SQL", this, &SqlReadOnlyView::copySql);
   format->setEnabled(canFormat());
   copy->setEnabled(!document()->isEmpty());
   menu->exec(event->globalPos());

@@ -2105,6 +2105,16 @@ private slots:
             connect(&poll,&QTimer::timeout,[&]{
                 if(auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget())){
                     auto* action=menu->findChild<QAction*>(command);if(!action){failure="missing editor command";menu->close();return;}
+                    const auto entries = menu->actions();
+                    const auto copy = std::find_if(entries.cbegin(), entries.cend(), [](const QAction* entry) {
+                        return entry->objectName() == "edit-copy";
+                    });
+                    if (action->icon().pixmap(16, 16).isNull() || copy == entries.cend() ||
+                        (*copy)->icon().pixmap(16, 16).isNull()) {
+                        failure = "missing editor menu icon";
+                        menu->close();
+                        return;
+                    }
                     if(!selected){selected=true;action->trigger();menu->close();}
                 }
                 if(auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget())){
@@ -5542,20 +5552,37 @@ a
         QTemporaryDir directory;MainWindow window(directory.path());window.show();
         auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* connection=tree->topLevelItem(0);connection->setExpanded(true);
         QTRY_COMPARE_WITH_TIMEOUT(connection->childCount(),1,3000);auto* database=connection->child(0);
-        bool openOffered=false;
+        bool openOffered=false, openHasIcon=false;
         QTimer::singleShot(20,&window,[&] {
             auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;
             QStringList labels;for(auto* a:menu->actions())labels<<a->text();
             QVERIFY(!labels.contains("新建连接…"));QVERIFY(!labels.contains("删除连接…"));
-            for(auto* a:menu->actions())if(a->text()=="打开数据库"){a->trigger();openOffered=true;break;}
+            for(auto* a:menu->actions())if(a->text()=="打开数据库"){
+                openHasIcon = a->isIconVisibleInMenu() && !a->icon().pixmap(16, 16).isNull();
+                a->trigger();openOffered=true;break;
+            }
             menu->close();
         });
         QMetaObject::invokeMethod(tree,"customContextMenuRequested",Qt::DirectConnection,Q_ARG(QPoint,tree->visualItemRect(database).center()));
-        QVERIFY(openOffered);QTRY_COMPARE_WITH_TIMEOUT(database->childCount(),4,3000);QVERIFY(database->isExpanded());
+        QVERIFY(openOffered);QVERIFY(openHasIcon);QTRY_COMPARE_WITH_TIMEOUT(database->childCount(),4,3000);QVERIFY(database->isExpanded());
         auto* tables=database->child(0);tables->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(tables->childCount(),2,3000);
-        auto* table=tables->child(0);tree->scrollToItem(table);bool checked=false;
-        QTimer::singleShot(20,&window,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;QStringList labels;for(auto* a:menu->actions())labels<<a->text();QVERIFY(!labels.contains("新建连接…"));QVERIFY(!labels.contains("删除连接…"));QVERIFY(labels.contains("打开表"));checked=true;menu->close();});
-        QMetaObject::invokeMethod(tree,"customContextMenuRequested",Qt::DirectConnection,Q_ARG(QPoint,tree->visualItemRect(table).center()));QVERIFY(checked);
+        auto* table=tables->child(0);tree->scrollToItem(table);bool checked=false, submenuHasIcon=false;
+        QTimer::singleShot(20,&window,[&]{
+            auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;
+            QStringList labels;
+            for (auto* action : menu->actions()) {
+                labels << action->text();
+                if (action->text() != "生成 SQL" || !action->menu()) continue;
+                const auto children = action->menu()->actions();
+                submenuHasIcon = !action->icon().pixmap(16, 16).isNull() &&
+                    !children.isEmpty() && std::all_of(children.cbegin(), children.cend(), [](QAction* child) {
+                        return !child->icon().pixmap(16, 16).isNull();
+                    });
+            }
+            checked = labels.contains("打开表") && !labels.contains("新建连接…") && !labels.contains("删除连接…");
+            menu->close();
+        });
+        QMetaObject::invokeMethod(tree,"customContextMenuRequested",Qt::DirectConnection,Q_ARG(QPoint,tree->visualItemRect(table).center()));QVERIFY(checked);QVERIFY(submenuHasIcon);
         QVERIFY(window.findChild<QToolButton*>("addConnection")->isEnabled());QVERIFY(!window.findChild<QToolButton*>("removeConnection")->isEnabled());
         auto* tabs=window.findChild<QTabWidget*>("queryTabs");QVERIFY(!tabs->tabBar()->expanding());QVERIFY(tabs->tabBar()->height()<=36);
         QVERIFY(!tabs->cornerWidget(Qt::TopRightCorner));QVERIFY(tabs->tabBar()->tabButton(0,QTabBar::RightSide));
