@@ -1,5 +1,6 @@
 #include "conversion_internal.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
+#include "sqlserver_local_scalar.hpp"
 #include <utility>
 #include <algorithm>
 #include <map>
@@ -934,11 +935,17 @@ class RoutineEmitter {
     case ProceduralKind::OracleRecordFieldDefault:
       fail(n.origin, "a declaration default must be emitted inside its declaration");
     case ProceduralKind::Assign: {
+      auto operation = mysql() || mssql() ? std::string_view{"="} : std::string_view{":="};
+      if (n.sqlServerOperation != SqlServerScalarOperator::Assign) {
+        if (!mssql() || ast().dialect != target)
+          fail(n.origin, "SQL Server compound assignment needs exact target operator and assignment conversion semantics");
+        operation = sqlServerScalarOperatorName(n.sqlServerOperation);
+        if (operation.empty()) fail(n.origin, "unrecognized SQL Server assignment operator");
+      }
       auto destination = variable(n.target, n.targetField.has_value());
       if (n.targetField) destination += "." + quote(*n.targetField);
       for (const auto &field : n.targetFieldPath) destination += "." + quote(field);
-      line((mysql() || mssql() ? "SET " : "") + destination +
-           (mysql() || mssql() ? " = " : " := ") + scalar(node) + ";");
+      line((mysql() || mssql() ? "SET " : "") + destination + " " + std::string(operation) + " " + scalar(node) + ";");
       break;
     }
     case ProceduralKind::Return:

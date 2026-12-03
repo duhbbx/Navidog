@@ -270,6 +270,7 @@ struct ProceduralAstNode {
   std::optional<OracleProcedureInvocation> oracleProcedureInvocation;
   bool discardRows = false; // PL/pgSQL PERFORM executes a query without returning its rows.
   std::optional<std::string> targetField; // Assignment to a procedural record member.
+  SqlServerScalarOperator sqlServerOperation = SqlServerScalarOperator::Assign;
   SourceRange targetFieldOrigin;
   std::vector<std::string> targetFieldPath;
   std::optional<std::vector<std::uint32_t>> dynamicSqlArguments;

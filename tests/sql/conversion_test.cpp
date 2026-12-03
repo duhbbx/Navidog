@@ -829,6 +829,26 @@ int main() {
 
     {
       constexpr auto mssql = Dialect::SQLServer;
+      const std::string source = "CREATE FUNCTION dbo.adjust(@seed INT) RETURNS INT AS BEGIN "
+                                 "DECLARE @n INT = @seed SET @n += 3 SET @n *= 2 "
+                                 "SET @n ^= CASE WHEN @seed > 0 THEN 4 ELSE 0 END RETURN @n END;";
+      const auto output = good(mssql, mssql, source);
+      require(output.sql.find(" += 3;") != std::string::npos &&
+                  output.sql.find(" *= 2;") != std::string::npos &&
+                  output.sql.find(" ^= CASE") != std::string::npos &&
+                  output.modelJson.find("\"sqlServerOperation\":\"^=\"") != std::string::npos &&
+                  checkSqlScript(mssql, output.sql).ok(), "procedural assignments lost scope, boundaries or operator semantics");
+      require(checkSqlScript(mssql, formatSql(mssql, source).sql).ok(), "formatting changed compound procedure syntax");
+      for (const auto *invalid : {"SET @missing += 3;", "@seed = 4;", "SET seed += 3;", "SET @seed := 2;",
+                                 "DECLARE value INT;", "SET @seed += 1 THROW 50000, 'bad', 1;"}) {
+        const auto routine = std::string("CREATE PROCEDURE dbo.adjust @seed INT AS BEGIN ") + invalid + " END;";
+        require(!compileRoutine(mssql, routine).ok(), "invalid Transact-SQL procedural assignment passed checking");
+      }
+      bad(mssql, Dialect::PostgreSQL, source);
+    }
+
+    {
+      constexpr auto mssql = Dialect::SQLServer;
       const std::string declarations = "DECLARE @x INT = -1; CREATE TABLE #assignment (id INT, amount INT, phrase NVARCHAR(30)); ";
       const auto source = declarations +
           "UPDATE #assignment SET @x = amount += 4, phrase += N'!' WHERE id=1; "

@@ -4,6 +4,7 @@
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include "parser.hpp"
 #include "sql_literal.hpp"
+#include "sqlserver_local_scalar.hpp"
 #include "navidog/sql/compiler/script_context.hpp"
 #include <algorithm>
 #include <charconv>
@@ -103,12 +104,23 @@ class RoutineParser {
     if (!eat(s))
       fail("expected '" + s + "' in routine");
   }
-  void statementEnd() {
-    if (lexed.dialect != Dialect::SQLServer || !is("END")) need(";");
+  static const std::set<std::string> &sqlServerScalarStops() {
+    static const std::set<std::string> keywords = {
+        ";", "DECLARE", "SET", "SELECT", "INSERT", "UPDATE", "DELETE", "MERGE", "RETURN", "IF",
+        "WHILE", "BEGIN", "END", "ELSE", "EXEC", "EXECUTE", "THROW", "BREAK", "CONTINUE", "OPEN",
+        "FETCH", "CLOSE", "DEALLOCATE", "COMMIT", "ROLLBACK"};
+    return keywords;
   }
-  SourceRange statementExpression() {
-    return lexed.dialect == Dialect::SQLServer ? expressionUntil({";", "END"})
-                                               : expressionUntil({";"});
+  void statementEnd(bool scalar = false) {
+    if (lexed.dialect == Dialect::SQLServer &&
+        (is("END") || (scalar && !is(";") && !is("THROW") && sqlServerScalarStops().count(structuralSpelling(token())))))
+      return;
+    need(";");
+  }
+  SourceRange statementExpression(bool scalar = false) {
+    if (lexed.dialect == Dialect::SQLServer)
+      return scalar ? expressionUntil(sqlServerScalarStops()) : expressionUntil({";", "END"});
+    return expressionUntil({";"});
   }
   std::string name(bool variable = true) {
     auto t = token();
@@ -449,6 +461,8 @@ class RoutineParser {
     ProceduralSymbol v;
     if (lexed.dialect == Dialect::PostgreSQL && is("FOREACH"))
       fail("quote FOREACH when using it as a PL/pgSQL variable name");
+    if (lexed.dialect == Dialect::SQLServer && token().kind != TokenKind::Parameter)
+      fail("expected a local SQL Server variable beginning with @");
     std::vector<std::string> names{name()};
     while (mysql(lexed.dialect) && eat(",")) {
       if (names.size() >= lexed.options.limits.columnsPerQuery)
@@ -463,11 +477,11 @@ class RoutineParser {
     resolveOracleVariableType(v);
     if (v.typeSource && v.record) v.typeCursor = out.ast.symbols[v.typeSource].typeCursor;
     if (eat("DEFAULT") || eat(":=") || eat("="))
-      v.initializer = statementExpression();
+      v.initializer = statementExpression(true);
     if (v.constant && v.initializer.begin == v.initializer.end)
       fail("a PL/SQL constant requires an initializer");
     v.origin.end = token().range.begin;
-    statementEnd();
+    statementEnd(true);
     for (auto &spelling : names) {
       v.name = std::move(spelling);
       ProceduralAstNode n;
@@ -2526,9 +2540,9 @@ class RoutineParser {
         fail("a query in RETURN must be parenthesized as a scalar subquery");
       if (n.kind == ProceduralKind::ReturnQuery && eat("EXECUTE"))
         postgresDynamicCommand(n, false);
-      else if (!is(";") && !(lexed.dialect == Dialect::SQLServer && is("END")))
-        n.expression = statementExpression();
-      statementEnd();
+      else if (!is(";") && !(lexed.dialect == Dialect::SQLServer && sqlServerScalarStops().count(structuralSpelling(token()))))
+        n.expression = statementExpression(true);
+      statementEnd(true);
       const bool value = n.expression.begin != n.expression.end;
       if (pg && n.kind == ProceduralKind::ReturnQuery && !value)
         fail("RETURN QUERY requires a row-producing SQL statement");
@@ -2593,16 +2607,26 @@ class RoutineParser {
       n.expression = statementExpression();
       if (!eventBody || token().kind != TokenKind::End) statementEnd();
     } else {
-      if (!eat("SET") && my)
-        fail("expected a MySQL routine statement; use SET for a variable assignment");
+      const bool set = eat("SET");
+      const bool tsql = lexed.dialect == Dialect::SQLServer;
+      if (!set && (my || tsql))
+        fail("use SET for a variable assignment");
+      if (tsql && token().kind != TokenKind::Parameter)
+        fail("expected a local SQL Server variable beginning with @");
       n.target = scalarTarget("assignment", &n);
-      if (!eat(":=") && !eat("="))
+      if (tsql) {
+        const auto operation = token().kind == TokenKind::Symbol ? sqlServerScalarOperator(token().value) : std::nullopt;
+        if (!operation) fail("expected a SQL Server assignment operator");
+        n.sqlServerOperation = *operation;
+        take();
+      } else if (!eat(":=") && !eat("=")) {
         fail("expected assignment operator");
+      }
       if (mysql(lexed.dialect) && is("DEFAULT") && is(";", 1))
         fail("DEFAULT is unavailable for MySQL local variable assignments");
       n.kind = ProceduralKind::Assign;
-      n.expression = statementExpression();
-      statementEnd();
+      n.expression = statementExpression(true);
+      statementEnd(true);
     }
     n.origin.end = tokens[at - 1].range.end;
     return node(std::move(n));
@@ -5589,6 +5613,10 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
       }
       out << ",\"targetFieldOrigin\":[" << n.syntax.targetFieldOrigin.begin << ','
           << n.syntax.targetFieldOrigin.end << ']';
+    }
+    if (n.syntax.sqlServerOperation != SqlServerScalarOperator::Assign) {
+      out << ",\"sqlServerOperation\":";
+      quoted(std::string(sqlServerScalarOperatorName(n.syntax.sqlServerOperation)));
     }
     if (!n.syntax.handlers.empty()) {
       out << ",\"handlers\":[";

@@ -2074,6 +2074,9 @@ int main() {
              "@subtotal", CompletionKind::Variable);
       expect(complete(ms, "DECLARE @subtotal INT; UPDATE items SET @sub| = amount += 2;"),
              "@subtotal", CompletionKind::Variable);
+      const std::string routine = "CREATE PROCEDURE dbo.p @minimum INT AS BEGIN DECLARE @subtotal INT = 7 ";
+      expect(complete(ms, routine + "SET @sub| += @minimum END;"), "subtotal", CompletionKind::Variable);
+      expect(complete(ms, routine + "SET @subtotal += @mi| END;"), "minimum", CompletionKind::Variable);
       check(!find(complete(ms, "DECLARE @subtotal INT = 7\nGO\nSELECT @sub|"), "@subtotal", CompletionKind::Variable),
             "a scalar variable leaked into completion in a later SQL Server batch");
       check(!find(complete(ms, "SELECT @sub| DECLARE @subtotal INT = 7"), "@subtotal", CompletionKind::Variable),

@@ -33,6 +33,11 @@ std::string_view sqlServerScalarOperatorName(SqlServerScalarOperator kind) {
                                   [&](const auto &entry) { return entry.first == kind; });
   return option == scalarOperators.end() ? std::string_view{} : option->second;
 }
+std::optional<SqlServerScalarOperator> sqlServerScalarOperator(std::string_view spelling) {
+  const auto option = std::find_if(scalarOperators.begin(), scalarOperators.end(),
+                                  [&](const auto &entry) { return entry.second == spelling; });
+  return option == scalarOperators.end() ? std::nullopt : std::optional<SqlServerScalarOperator>{option->first};
+}
 bool sqlServerScalarNameEquals(const NameResolutionContext &names, std::string_view left, std::string_view right) {
   return left == right || (names.sqlServerScalarCaseSensitive == false && asciiUpper(left) == asciiUpper(right));
 }
@@ -49,10 +54,8 @@ bool Parser::sqlServerScalarStatementAhead() const {
   return sqlServerLocalVariableAhead(1) && (at("DECLARE") || at("SET"));
 }
 std::optional<SqlServerScalarOperator> Parser::sqlServerScalarOperatorAhead(std::size_t offset) const {
-  const auto option = std::find_if(scalarOperators.begin(), scalarOperators.end(),
-                                  [&](const auto &entry) { return at(entry.second, offset); });
-  if (option == scalarOperators.end()) return {};
-  return option->first;
+  if (offset >= tokens_.size() - cursor_ || tokens_[cursor_ + offset].kind != TokenKind::Symbol) return {};
+  return sqlServerScalarOperator(tokens_[cursor_ + offset].value);
 }
 SqlServerScalarName Parser::sqlServerScalarName() {
   if (!sqlServerLocalVariableAhead()) fail("expected a local SQL Server scalar variable");
