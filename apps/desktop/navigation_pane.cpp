@@ -543,6 +543,8 @@ void NavigationPane::activate(QTreeWidgetItem *item) {
     if (!data.isValid())
         return;
     const auto node = data.value<navidog::CatalogNode>();
+    if (node.kind == "querySnippet") { emit snippetRequested(node.key); return; }
+    if (node.kind == "querySnippets" || node.kind == "snippetGroup") { item->setExpanded(!item->isExpanded()); return; }
     if (node.kind == "table" || navidog::isSourceRelation(node.kind) || node.kind == "redisKey" || node.kind == "mongoCollection")
         emit previewRequested(item);
     else if (node.kind=="trigger" && std::any_of(profiles_.cbegin(),profiles_.cend(),[&](const auto& p){return p.id==item->data(0,ProfileRole).toString() && navidog::supportsSourceDesign(p.driver,"trigger");}))
@@ -571,6 +573,7 @@ void NavigationPane::showContextMenu(QTreeWidgetItem *item,
         const auto results = std::exchange(deferredResults_, {});
         for (const auto &[request, result] : results)
             applyCatalogResult(request, result);
+        if (snippetRefreshPending_) refreshSnippetNodes();
         scheduleRefresh();
     });
     const bool partOfSelection = item && tree_->selectionModel()->isSelected(tree_->indexFromItem(item));
@@ -1254,6 +1257,10 @@ NavigationPane::addCatalogItem(QTreeWidgetItem *parent, const QString &id,
         item->setIcon(0, style()->standardIcon(node.expandable
                                                    ? QStyle::SP_DirIcon
                                                    : QStyle::SP_FileIcon));
+    if (node.kind == "querySnippets" || node.kind == "snippetGroup") {
+        item->setData(0,LoadedRole,true);
+        renderSnippetChildren(item,node.kind == "snippetGroup" ? node.key : QString{});
+    }
     return item;
 }
 void NavigationPane::expandCatalog(QTreeWidgetItem *item, bool refresh,
@@ -1261,6 +1268,7 @@ void NavigationPane::expandCatalog(QTreeWidgetItem *item, bool refresh,
     if (!item || dialogOpen_ || !item->data(0, GroupRole).toString().isEmpty())
         return;
     auto node = item->data(0, CatalogRole).value<navidog::CatalogNode>();
+    if (node.kind == "querySnippets" || node.kind == "snippetGroup" || node.kind == "querySnippet") return;
     if (node.kind == "tableGroup") {
         if (refresh)
             expandCatalog(item->parent(), true, isolated);
@@ -1348,6 +1356,16 @@ void NavigationPane::reconcileCatalogChildren(
     QTreeWidgetItem *parent, const QVector<navidog::CatalogNode> &nodes,
     bool truncated) {
 
+    auto children = nodes;
+    const auto parentNode = parent->data(0,CatalogRole).value<navidog::CatalogNode>();
+    const auto parentProfile = parent->data(0,ProfileRole).toString();
+    const auto profile = std::find_if(profiles_.cbegin(),profiles_.cend(),[&](const auto &p){return p.id == parentProfile;});
+    if (parentNode.kind == "database" && profile != profiles_.cend() && navidog::isMySqlFamily(profile->driver)) {
+        navidog::CatalogNode root;
+        root.kind = "querySnippets"; root.name = "查询片段"; root.database = parentNode.database;
+        root.expandable = true;
+        children.prepend(root);
+    }
     using Identity = decltype(childIdentity(navidog::CatalogNode{}));
     std::multimap<Identity, QTreeWidgetItem *> current;
     for (int i = parent->childCount() - 1; i >= 0; --i) {
@@ -1360,7 +1378,7 @@ void NavigationPane::reconcileCatalogChildren(
             delete child;
     }
     const auto id = parent->data(0, ProfileRole).toString();
-    for (const auto &node : nodes) {
+    for (const auto &node : children) {
         const auto entry = current.find(childIdentity(node));
         if (entry == current.end()) {
             addCatalogItem(parent, id, node);
@@ -1969,4 +1987,60 @@ void NavigationPane::searchCachedObjects() {
             visible |= !tree_->topLevelItem(i)->isHidden();
         tree_->setVisible(visible);
     });
+}
+
+
+void NavigationPane::setSnippetLibrary(navidog::QuerySnippetLibrary library) {
+    snippets_ = std::move(library);
+    if (menuOpen_) { snippetRefreshPending_ = true; return; }
+    refreshSnippetNodes();
+}
+void NavigationPane::renderSnippetChildren(QTreeWidgetItem *parent, const QString &groupId) {
+    const auto profile = parent->data(0,ProfileRole).toString();
+    const auto context = parent->data(0,CatalogRole).value<navidog::CatalogNode>();
+    for (const auto &g : snippets_.groups) if (g.profileId == profile && g.database == context.database && g.parentId == groupId) {
+        navidog::CatalogNode node;
+        node.kind = "snippetGroup"; node.name = g.name; node.key = g.id; node.database = context.database; node.expandable = true;
+        addCatalogItem(parent,profile,node);
+    }
+    for (const auto &s : snippets_.snippets) if (!s.archived && s.profileId == profile && s.database == context.database && s.groupId == groupId) {
+        navidog::CatalogNode node;
+        node.expandable = false; node.kind = "querySnippet"; node.name = s.name; node.key = s.id; node.database = context.database; node.detail = s.description;
+        addCatalogItem(parent,profile,node);
+    }
+}
+void NavigationPane::refreshSnippetNodes() {
+    snippetRefreshPending_ = false;
+    QSet<QString> expanded;
+    QString selected;
+    if (tree_->currentItem()) selected = tree_->currentItem()->data(0,CatalogRole).value<navidog::CatalogNode>().key;
+    QVector<QTreeWidgetItem*> roots, databases;
+    for (QTreeWidgetItemIterator it(tree_); *it; ++it) {
+        const auto node = (*it)->data(0,CatalogRole).value<navidog::CatalogNode>();
+        if (node.kind == "snippetGroup" && (*it)->isExpanded()) expanded.insert(node.key);
+        if (node.kind == "querySnippets") roots << *it;
+        if (node.kind == "database" && (*it)->data(0,LoadedRole).toBool()) {
+            const auto id = (*it)->data(0,ProfileRole).toString();
+            if (std::any_of(profiles_.cbegin(),profiles_.cend(),[&](const auto &p){return p.id==id && navidog::isMySqlFamily(p.driver);}))
+                databases << *it;
+        }
+    }
+    for (auto *database : databases) {
+        bool exists = false;
+        for (int i=0;i<database->childCount();++i)
+            exists = exists || database->child(i)->data(0,CatalogRole).value<navidog::CatalogNode>().kind == "querySnippets";
+        if (!exists) {
+            navidog::CatalogNode node;
+            node.kind="querySnippets";node.name="查询片段";
+            node.database=database->data(0,CatalogRole).value<navidog::CatalogNode>().database;
+            roots << addCatalogItem(database,database->data(0,ProfileRole).toString(),node);
+        }
+    }
+    for (auto *root : roots) { qDeleteAll(root->takeChildren()); renderSnippetChildren(root); }
+    for (QTreeWidgetItemIterator it(tree_); *it; ++it) {
+        const auto node = (*it)->data(0,CatalogRole).value<navidog::CatalogNode>();
+        if (node.kind == "snippetGroup" && expanded.contains(node.key)) (*it)->setExpanded(true);
+        if (!selected.isEmpty() && node.key == selected) tree_->setCurrentItem(*it);
+    }
+    applyFilter(search_->text(),false);
 }

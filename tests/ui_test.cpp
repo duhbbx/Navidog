@@ -3,6 +3,9 @@
 #include "debug_controller.hpp"
 #include "mysql_accounts_pane.hpp"
 #include "navidog/query_parameters.hpp"
+#include "navidog/query_snippets.hpp"
+#include "navidog/node_actions.hpp"
+#include "query_snippet_controller.hpp"
 #include "navidog/database_sql.hpp"
 #include "navidog/database_tools.hpp"
 #include <algorithm>
@@ -116,6 +119,94 @@ class UiTest : public QObject {
     }
 
 private slots:
+    void querySnippetsSaveGroupOpenArchiveAndRestoreWithoutConnecting() {
+        using namespace navidog;
+        QTemporaryDir directory;
+        const auto path = localStorePath(directory.path());
+        ConnectionProfile profile; profile.id="snippet-ui";profile.name="片段测试";
+        profile.driver=DatabaseKind::MySQL; profile.host="127.0.0.1";profile.port=9;profile.database="demo";
+        ProfileStore(path).save({profile});
+        ApplicationSettings settings; settings.autoMetadata=false; saveApplicationSettings(path,settings);
+        updateQuerySnippets(path,[](auto &l){
+            l.groups={{"g1","snippet-ui","demo",{},"业务分析"},{"g2","snippet-ui","demo","g1","用户"},{"g3","snippet-ui","demo","g2","活跃用户"}};
+            l.snippets << QuerySnippet{"filter","snippet-ui","demo","g3","active_filter","仅保留活跃用户","WHERE active = {{active}}",false};
+            l.snippets << QuerySnippet{"archived","snippet-ui","demo",{},"old_filter",{},"WHERE active=0",true};
+        });
+        QJsonObject tab{{"kind","query"},{"profileId",profile.id},{"database","demo"},{"sql","SELECT * FROM users;"},{"title","片段查询"}};
+        LocalStore(path).putDocument("workspace-session",QJsonDocument(QJsonObject{{"version",3},{"queries",QJsonArray{tab}},{"active",0}}).toJson());
+        MainWindow window(directory.path());window.show();window.activateWindow();
+        auto *controller=window.findChild<QuerySnippetController*>();
+        auto *navigation=window.findChild<NavigationPane*>("navigationPane");
+        auto *service=window.findChild<QueryService*>();
+        auto *tabs=window.findChild<QTabWidget*>("queryTabs");
+        QVERIFY(controller && navigation && service && tabs);
+        auto *pane=qobject_cast<QueryPane*>(tabs->currentWidget());QVERIFY(pane);
+        QCOMPARE(pane->profileId,profile.id);QCOMPARE(pane->database,QString("demo"));
+        // Inject owned catalog fixtures; no MySQL server or user's connection is contacted.
+        auto *connection=navigation->connectionItem(profile.id);QVERIFY(connection);
+        CatalogNode db;db.kind="database";db.name=db.database="demo";
+        auto *database=new QTreeWidgetItem(connection,{db.name});
+        database->setData(0,Qt::UserRole,profile.id);database->setData(0,Qt::UserRole+2,QVariant::fromValue(db));
+        database->setData(0,Qt::UserRole+3,true);connection->setData(0,Qt::UserRole+3,true);
+        navigation->setSnippetLibrary(loadQuerySnippets(path));
+        auto find=[&](const QString &kind,const QString &key=QString{}){
+            return navigation->findCatalogItem(profile.id,[&](const auto &n){return n.kind==kind && (key.isEmpty() || n.key==key);});
+        };
+        auto *folder=find("querySnippets");QVERIFY(folder);QCOMPARE(folder->text(0),QString("查询片段"));
+        QVERIFY(find("snippetGroup","g3"));QVERIFY(find("querySnippet","filter"));
+        QVERIFY(!find("querySnippet","archived"));
+        QVERIFY(!find("querySnippet","filter")->data(0,Qt::UserRole+2).value<CatalogNode>().expandable);
+        const auto before=tabs->count();
+        emit navigation->snippetRequested("filter");
+        QCOMPARE(tabs->count(),before+1);
+        pane=qobject_cast<QueryPane*>(tabs->currentWidget());QVERIFY(pane);
+        QCOMPARE(pane->editor->toPlainText(),QString("WHERE active = {{active}}"));
+        pane->editor->setPlainText("JOIN teams t ON t.id = u.team_id");pane->editor->selectAll();
+        bool duplicateRejected=false,saved=false;
+        QTimer::singleShot(30,&window,[&]{
+            auto *dialog=window.findChild<QDialog*>("querySnippetDialog");if(!dialog)return;
+            auto *name=dialog->findChild<QLineEdit*>("snippetName");
+            auto *groups=dialog->findChild<QComboBox*>("snippetGroup");
+            auto *buttons=dialog->findChild<QDialogButtonBox*>();
+            if(!name || !groups || !buttons){dialog->reject();return;}
+            name->setText("active_filter");buttons->button(QDialogButtonBox::Save)->click();
+            duplicateRejected=!dialog->findChild<QLabel*>("snippetSaveError")->text().isEmpty();
+            name->setText("team_join");groups->setCurrentIndex(groups->findData("g3"));
+            buttons->button(QDialogButtonBox::Save)->click();saved=dialog->result()==QDialog::Accepted;
+        });
+        emit pane->editor->saveSnippetRequested();
+        QVERIFY(duplicateRejected);QVERIFY(saved);
+        auto library=loadQuerySnippets(path);QCOMPARE(library.snippets.size(),3);
+        const auto created=std::find_if(library.snippets.cbegin(),library.snippets.cend(),[](const auto &s){return s.name=="team_join";});
+        QVERIFY(created!=library.snippets.cend());QCOMPARE(created->groupId,QString("g3"));
+        QCOMPARE(created->sql,QString("JOIN teams t ON t.id = u.team_id"));
+        pane->editor->setFocus();pane->editor->setPlainText("{{snippet: active");pane->editor->moveCursor(QTextCursor::End);
+        auto *completion=pane->editor->findChild<SqlCompletionController*>();QSignalSpy ready(completion,&SqlCompletionController::ready);
+        completion->request(SqlCompletionController::Activation::Manual);
+        QTRY_VERIFY(!ready.isEmpty());
+        auto result=qvariant_cast<EditorCompletionResult>(ready.last().at(0));
+        QCOMPARE(result.items.size(),1);QCOMPARE(result.items[0].label,QString("active_filter"));
+        CatalogNode node;node.kind="querySnippet";node.key="filter";node.name="active_filter";node.database="demo";
+        QMenu archiveMenu;controller->populate(archiveMenu,NodeAction::ArchiveSnippet,profile.id,node);archiveMenu.actions().first()->trigger();
+        QVERIFY(!find("querySnippet","filter"));
+        ready.clear();completion->request(SqlCompletionController::Activation::Manual);QTRY_VERIFY(!ready.isEmpty());
+        QVERIFY(qvariant_cast<EditorCompletionResult>(ready.last().at(0)).items.isEmpty());
+        QVERIFY(controller->expand(profile.id,"demo","{{snippet: active_filter}}").contains("WHERE active"));
+        QTimer::singleShot(30,&window,[&]{
+            auto *dialog=window.findChild<QDialog*>("archivedSnippetsDialog");if(!dialog)return;
+            auto *list=dialog->findChild<QListWidget*>();
+            for(int i=0;i<list->count();++i)if(list->item(i)->data(Qt::UserRole).toString()=="filter")list->setCurrentRow(i);
+            dialog->findChild<QToolButton*>("restoreSnippet")->click();dialog->accept();
+        });
+        QMenu restoreMenu;controller->populate(restoreMenu,NodeAction::ArchivedSnippets,profile.id,node);restoreMenu.actions().first()->trigger();
+        QVERIFY(find("querySnippet","filter"));
+        QCOMPARE(service->sessionCount(),0);
+        connection->setExpanded(true);database->setExpanded(true);find("querySnippets")->setExpanded(true);
+        for(const auto &id:{"g1","g2","g3"})find("snippetGroup",id)->setExpanded(true);
+        pane->editor->setPlainText("SELECT u.id, u.name\nFROM users u\n{{snippet: team_join}}\n{{snippet: active_filter}};");
+        if(const auto screenshot=qEnvironmentVariable("NAVIDOG_SNIPPET_SCREENSHOT");!screenshot.isEmpty())window.grab().save(screenshot);
+    }
+
     void mysqlAccountWorkspaceDoesNotAutoConnectAndShowsGrants() {
         using namespace navidog;
         ConnectionProfile profile;
