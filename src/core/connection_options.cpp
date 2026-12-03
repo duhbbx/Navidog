@@ -50,6 +50,12 @@ void validateConnectionOptions(const ConnectionProfile& p){
         if (p.user.contains(':') || p.user.contains(QChar(0)) || p.password.contains(QChar(0)))
             fail("ZooKeeper Digest 凭据格式无效");
     }
+    if (p.driver == DatabaseKind::RocketMq) {
+        if (p.host.isEmpty() || p.port < 1 || p.port > 65535)
+            fail("请填写 RocketMQ NameServer 主机和端口");
+        if (p.tls || p.ssh.enabled || p.http.enabled || !p.user.isEmpty() || !p.password.isEmpty())
+            fail("此 RocketMQ 配置使用可信网络内的 NameServer / Broker 直连，无 TLS 或 ACL 凭据");
+    }
     if (p.driver == DatabaseKind::Kafka) {
         auto host = p.host;
         if (host.startsWith('[') && host.endsWith(']')) host = host.mid(1,host.size()-2);

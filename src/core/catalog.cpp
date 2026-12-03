@@ -8,6 +8,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <QSet>
 #include <algorithm>
 #include <stdexcept>
 namespace navidog {
@@ -439,6 +440,49 @@ CatalogResult loadZooKeeperCatalog(Database &db,const ConnectionProfile &profile
   return out;
 }
 
+QString rocketMqCommand(const CatalogNode &node) {
+  QJsonObject request{{"op","topics"}};
+  if (node.kind == "rocketBrokers") request["op"] = "status";
+  else if (node.kind == "rocketGroups") request["op"] = "groups";
+  else if (node.kind == "rocketTopic" || node.kind == "rocketQueues") request = {{"op","queues"},{"topic",node.object}};
+  else if (node.kind == "rocketOffsets") request = {{"op","offsets"},{"topic",node.object}};
+  else if (node.kind == "rocketGroup") request = {{"op","offsets"},{"group",node.object}};
+  return QString::fromUtf8(QJsonDocument(request).toJson(QJsonDocument::Compact));
+}
+
+CatalogResult loadRocketMqCatalog(Database &db, const CatalogNode &parent, const Cancellation &cancel) {
+  CatalogResult out;
+  if (cancel->load()) { out.cancelled = true; return out; }
+  if (parent.kind == "connection") {
+    out.nodes << child(parent,"rocketBrokers","Broker",false)
+              << child(parent,"rocketTopics","Topic")
+              << child(parent,"rocketGroups","消费组");
+    return out;
+  }
+  if (parent.kind == "rocketTopic") {
+    out.nodes << child(parent,"rocketQueues","队列",false)
+              << child(parent,"rocketOffsets","位点",false);
+    return out;
+  }
+  const bool topics = parent.kind == "rocketTopics";
+  if (!topics && parent.kind != "rocketGroups") return out;
+  const auto result = db.execute(rocketMqCommand(parent),{2000,4*1024*1024,4096},cancel);
+  out.error = result.error;
+  out.cancelled = result.cancelled;
+  out.truncated = result.truncated || result.cellTruncated;
+  if (out.cancelled || !out.error.isEmpty()) return out;
+  QSet<QString> names;
+  for (const auto &row : result.rows) {
+    const auto name = row.value(0).toString();
+    if (names.contains(name)) continue;
+    names.insert(name);
+    auto node = child(parent,topics ? "rocketTopic" : "rocketGroup",name,topics);
+    node.object = name;
+    out.nodes << std::move(node);
+  }
+  return out;
+}
+
 QString kafkaCommand(const CatalogNode &node) {
   QJsonObject request;
   if (node.kind == "kafkaBrokers") request["operation"] = "status";
@@ -596,6 +640,7 @@ static QString qualified(const ConnectionProfile &p, const CatalogNode &node) {
 QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   if (p.driver == DatabaseKind::RabbitMq) return rabbitMqCommand(node);
   if (isEtcd(p.driver)) return etcdCommand(node);
+  if (p.driver == DatabaseKind::RocketMq) return rocketMqCommand(node);
   if (p.driver == DatabaseKind::Kafka) return kafkaCommand(node);
   if (p.driver == DatabaseKind::ZooKeeper) return zooCommand("get",node.object);
   if (p.driver == DatabaseKind::Neo4j) {
@@ -735,6 +780,7 @@ CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
   if(n.kind=="triggers" && supportsCrossDatabaseTriggers(p.driver))return loadTriggerCatalog(db,p,n,cancel);
   if (p.driver == DatabaseKind::RabbitMq) return loadRabbitMqCatalog(db, n, cancel);
   if (isEtcd(p.driver)) return loadEtcdCatalog(db, p, n, cancel);
+  if (p.driver == DatabaseKind::RocketMq) return loadRocketMqCatalog(db,n,cancel);
   if (p.driver == DatabaseKind::Kafka) return loadKafkaCatalog(db,n,cancel);
   if (p.driver == DatabaseKind::Neo4j) return loadNeo4jCatalog(db,n,cancel);
   if (p.driver == DatabaseKind::IoTDb) return loadIoTDbCatalog(db,p,n,cancel);

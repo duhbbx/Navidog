@@ -13,6 +13,9 @@ if(NAVIDOG_WIN7 OR NAVIDOG_HARMONYOS)
     return()
 endif()
 
+target_sources(navidog_core PRIVATE src/drivers/rocketmq.cpp)
+target_compile_definitions(navidog_core PRIVATE NAVIDOG_HAS_ROCKETMQ=1)
+
 if(NAVIDOG_FIREBIRD_ROOT)
     find_path(NAVIDOG_FIREBIRD_INCLUDE ibase.h HINTS "${NAVIDOG_FIREBIRD_ROOT}"
               PATH_SUFFIXES include include/firebird Headers NO_DEFAULT_PATH REQUIRED)

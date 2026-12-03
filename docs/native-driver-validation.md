@@ -4,6 +4,7 @@
 
 | 项目 | 连接路径 | 已验证范围 |
 | --- | --- | --- |
+| Apache RocketMQ 5.3.2 | C++ NameServer / Broker Remoting | 自建实例验证 Broker、Topic、队列、消费组、积压、按 Key 查询、UTF-8 消息体、结果上限及查询前后消费位点一致。查询返回压缩消息体时保留原始字节并标注编码。独立探测 Proxy Remoting 8080，服务明确拒绝 NameServer 的 Topic 列表请求。Proxy SDK 路径、ACL 和 TLS 待验收。 [RocketMQ 管理操作](https://rocketmq.apache.org/docs/cli-admin-tool/) |
 | InterSystems IRIS 2026.3.0.212 Community | 官方 JDBC 3.11.0 和 Java 25 | 自建实例验证 Namespace、Schema、表、字段与主键、限定名称预览、19 位有效数字、二进制、Unicode、绑定、回滚和只读账号。最小权限账号可读取获授权对象，删除被服务器拒绝。直连 TLS 待验收。 [InterSystems JDBC](https://docs.intersystems.com/components/csp/docbook/DocBook.UI.Page.cls?KEY=GDRIVE_iris) |
 | InterSystems Caché | 独立连接配置，匹配服务器的 `cachejdbc.jar` 与可选 Java 17 | 已验证 IRIS JAR 不可用于该配置。真实 Caché 的旧驱动、协议、Namespace 与编码仍需对应服务器验证。 [Caché JDBC](https://docs.intersystems.com/latest/csp/docbook/DocBook.UI.Page.cls?KEY=BGJD_connecting) |
 | Neo4j 5.26.34 Community | Neo4j 官方 JDBC Full Bundle 6.9.1，经 Bolt | 自建实例验证认证、Cypher、数据库、节点标签、关系类型、路径、精确整数、有界结果和只读路由拒绝写入。表格保留原始图结构，图页显示节点和关系。TLS 与企业集群路由待验收。 [Neo4j JDBC](https://neo4j.com/docs/jdbc-manual/current/) |
@@ -32,7 +33,7 @@
 | Oracle 23.26.3 | ODPI-C 与 Oracle Instant Client Basic Light 23.26.3 arm64 | 验证服务名、SID、TNS 别名、参数、事务、类型元数据和 OCI 取消。 [Oracle Instant Client](https://www.oracle.com/database/technologies/instant-client/macos-arm64-downloads.html) |
 | 达梦 DM8 8.1.3.162 | 官方 JDBC 8.1.3.140 与 Java 25 | 验证 schema、表和字段注释、序列、BLOB、事务、大查询取消及独立会话。双向 TLS 的测试组合在 JDBC 8.1.3.140 和 8.1.5.45 上均返回握手错误 20002，待后续验收。 [达梦 JDBC](https://eco.dameng.com/document/dm/zh-cn/pm/jdbc-rogramming-guide.html) |
 | Vastbase 2.2.15 | 候选 pgwire | 测试镜像中的许可已过期，服务未能启动。服务兼容性待验收。 |
-| MongoDB Legacy | 现有 libmongoc 2.2.3 | 厂商矩阵覆盖 MongoDB 4.2 至 8.0。4.2.25 在本机自建实例中验证了线协议 8、SCRAM-SHA-1、SCRAM-SHA-256 和基本读写。现有驱动在同进程重连时存在一项错误密码缓存异常，暂未开放独立 Legacy 入口。 [MongoDB C 驱动兼容矩阵](https://www.mongodb.com/docs/drivers/compatibility/?driver-language=c) |
+| MongoDB Legacy | 现有 libmongoc 2.2.3 | 厂商矩阵覆盖 MongoDB 4.2 至 8.0。4.2.25 在本机自建实例中验证了线协议 8、SCRAM-SHA-1、SCRAM-SHA-256 和基本读写。重新用强制认证的独立 4.2.25 实例验证正常凭据、同进程错误密码拒绝及读写。4.2.25 可沿用当前 MongoDB 入口，低于 4.2 的版本仍待验收。 [MongoDB C 驱动兼容矩阵](https://www.mongodb.com/docs/drivers/compatibility/?driver-language=c) |
 
 ## Firebird 构建与使用
 

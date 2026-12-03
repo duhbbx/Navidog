@@ -26,7 +26,7 @@
 | H2 | 厂商 JDBC，托管 JAR | 覆盖本地 MVStore 和 TCP。校验文件与 JAR 主版本，并在项目自建副本上测试升级 |
 | IBM Db2 | JCC Type 4 JDBC，托管 JAR | 先支持 LUW 版本矩阵，验证 schema、DECIMAL、LOB、事务与权限错误 |
 | DuckDB | 官方 C API | 核验应用构建包含的库版本、只读文件、扩展依赖、结果上限和查询取消 |
-| MongoDB (Legacy) | 当前使用 libmongoc | 先验证现有库可覆盖的服务器、线协议和鉴权版本，再确定是否需要独立的旧版组件 |
+| MongoDB (Legacy) | 当前 libmongoc，已验证 4.2.25 | 线协议 8、SCRAM、读写和错误密码拒绝通过。低于 4.2 的服务器待单独验证 |
 | SQL Server legacy compatibility component | Microsoft ODBC 18 / 17 | 核对旧服务器、OS、驱动、TLS 和加密默认值的组合。兼容配置显式选择并标注验证范围 |
 | SQLite SSH Worker | C++ Worker、libssh2 与 SQLite C API | 设计远端文件 worker，通过 SSH 启动受控的 worker 并走标准输入输出。验证主机密钥、路径、只读、锁竞争、断线和取消，避免用文件下载模拟在线编辑 |
 
@@ -93,7 +93,7 @@
 | 项目 | 拟验证的第一条连接路径 | 交付验收 |
 | --- | --- | --- |
 | Apache Kafka | librdkafka Admin/Consumer | 列出 topic、partition、group 和 lag。用独立预览会话按 offset 读取，关闭业务组 offset 自动提交 |
-| Apache RocketMQ | 官方客户端及相应版本管理接口 | topic、队列、消费组、积压和消息查询，按 Broker/Proxy 模式验证 |
+| Apache RocketMQ | C++ NameServer / Broker Remoting，已验证 5.3.2 | 已验证 Topic、队列、消费组、积压及按 Key 查询消息。单独验证 Proxy 端口拒绝 NameServer 目录请求。Proxy SDK、ACL 和 TLS 待验收 |
 | RabbitMQ | Management HTTP API 浏览，AMQP 用于发布和消费 | vhost、queue、exchange、binding 和速率。首批交付元数据和指标，读取消息之前单独定义 ack 与 requeue 行为。[RabbitMQ HTTP API](https://www.rabbitmq.com/docs/http-api-reference) |
 
 ## 共用能力与验收

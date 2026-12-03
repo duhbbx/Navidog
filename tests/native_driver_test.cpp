@@ -670,6 +670,81 @@ private slots:
         }
     }
 
+    void rocketMqOwnedRemoting() {
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_ROCKETMQ_PORT");
+        if (!port || !availableDrivers().contains(DatabaseKind::RocketMq))
+            QSKIP("需要自建 RocketMQ 5.3.2 NameServer 与 Broker");
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::RocketMq;
+        profile.id = "rocketmq-owned";
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.tls = false;
+        profile.readOnly = true;
+        profile.credentialSource = CredentialSource::Passwordless;
+        profile.advanced.connectTimeout = 5;
+        const auto token = cancellation();
+        try {
+            const auto db = connectDatabase(profile);
+            QCOMPARE(detectVersion(profile.driver,db->serverVersion()),DatabaseVersion::RocketMq5);
+            const auto checked = [&](const QString &command, QueryLimits limits = {}) {
+                const auto result = db->execute(command,limits,token);
+                if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+                return result;
+            };
+            const auto root = loadCatalog(*db,profile,{},token);
+            QCOMPARE(root.nodes.size(),3);
+            QVERIFY(!checked(previewSql(profile,root.nodes[0])).rows.isEmpty());
+            const auto topics = loadCatalog(*db,profile,root.nodes[1],token);
+            QVERIFY2(topics.error.isEmpty(),qPrintable(topics.error));
+            const auto topic = std::find_if(topics.nodes.cbegin(),topics.nodes.cend(),[](const auto &n) {
+                return n.object == "NavidogOwnedEvents";
+            });
+            QVERIFY(topic != topics.nodes.cend());
+            const auto queues = loadCatalog(*db,profile,*topic,token);
+            QCOMPARE(queues.nodes.size(),2);
+            QCOMPARE(checked(previewSql(profile,queues.nodes[0])).rows.value(0).value(1).toInt(),3);
+            auto offsets = checked(previewSql(profile,queues.nodes[1]));
+            QCOMPARE(offsets.rows.size(),3);
+            QVERIFY(std::any_of(offsets.rows.cbegin(),offsets.rows.cend(),[](const auto &row) {
+                return row.value(4).toLongLong() > 0;
+            }));
+            const auto groups = loadCatalog(*db,profile,root.nodes[2],token);
+            QVERIFY2(groups.error.isEmpty(),qPrintable(groups.error));
+            QVERIFY(std::any_of(groups.nodes.cbegin(),groups.nodes.cend(),[](const auto &n) {
+                return n.object=="NavidogOwnedReaders";
+            }));
+            const auto lag = R"({"op":"offsets","topic":"NavidogOwnedEvents","group":"NavidogOwnedReaders"})";
+            const auto before = checked(lag);
+            QCOMPARE(before.rows.size(),3);
+            QVERIFY(std::any_of(before.rows.cbegin(),before.rows.cend(),[](const auto &row) {
+                return row.value(5).toLongLong() > 0;
+            }));
+            const auto find = R"({"op":"messages","topic":"NavidogOwnedEvents","key":"NavidogOwnedKey"})";
+            const auto messages = checked(find);
+            QVERIFY(!messages.rows.isEmpty());
+            QCOMPARE(messages.rows.first().value(7).toByteArray(),QString("Navidog 自建消息").toUtf8());
+            QCOMPARE(messages.rows.first().value(5).toString(),QString("navidog"));
+            const auto clipped = checked(find,{1,4096,7});
+            QVERIFY(clipped.cellTruncated);
+            QCOMPARE(clipped.rows.first().value(7).toByteArray().size(),7);
+            QCOMPARE(checked(lag).rows,before.rows);
+            QVERIFY(checked(R"({"op":"messages","topic":"NavidogOwnedEvents","key":"NavidogMissingMessage"})").rows.isEmpty());
+            QVERIFY(!db->execute(R"({"op":"publish","topic":"NavidogOwnedEvents"})",{},token).error.isEmpty());
+            const auto stopped = cancellation();
+            stopped->store(true);
+            QVERIFY(db->execute(R"({"op":"topics"})",{},stopped).cancelled);
+            QueryService service;
+            QSignalSpy probe(&service,&QueryService::connectionTestCompleted);
+            QVERIFY(service.testConnection(profile,"rocketmq-owned"));
+            QVERIFY(probe.wait(10000));
+            const auto outcome = probe.first().at(1).value<QueryOutcome>();
+            QVERIFY2(outcome.result.error.isEmpty(),qPrintable(outcome.result.error));
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+    }
+
     void kafkaOwnedFixture() {
         const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_KAFKA_PORT");
         if (!port || !availableDrivers().contains(DatabaseKind::Kafka)) QSKIP("需要 Kafka C SDK 和自建 Broker");
@@ -1024,11 +1099,15 @@ private slots:
         const auto authentication = db->execute(R"({"connectionStatus":1})", {}, token);
         QVERIFY2(authentication.error.isEmpty(), qPrintable(authentication.error));
         QVERIFY(authentication.rows.value(0).value(0).toString().contains(profile.user));
-        const auto inserted = db->execute(R"({"insert":"items","documents":[{"value":"兼容测试"}]})", {}, token);
-        QVERIFY2(inserted.error.isEmpty(), qPrintable(inserted.error));
-        const auto found = db->execute(R"({"find":"items","filter":{"value":"兼容测试"}})", {}, token);
-        QVERIFY2(found.error.isEmpty(), qPrintable(found.error));
-        QCOMPARE(found.rows.size(), 1);
+        const auto unique = QUuid::createUuid().toString(QUuid::Id128);
+        // MongoDB treats the first member as the command name.
+        const auto inserted = db->execute(QString(R"({"insert":"items","documents":[{"_id":"%1","value":"兼容测试"}]})").arg(unique),{},token);
+        QVERIFY2(inserted.error.isEmpty(),qPrintable(inserted.error));
+        const auto found = db->execute(QString(R"({"find":"items","filter":{"_id":"%1"}})").arg(unique),{},token);
+        QVERIFY2(found.error.isEmpty(),qPrintable(found.error));
+        QCOMPARE(found.rows.size(),1);
+        const auto deleted = db->execute(QString(R"({"delete":"items","deletes":[{"q":{"_id":"%1"},"limit":1}]})").arg(unique),{},token);
+        QVERIFY2(deleted.error.isEmpty(),qPrintable(deleted.error));
         auto invalid = profile;
         invalid.password = QUuid::createUuid().toString(QUuid::Id128);
         QVERIFY_THROWS_EXCEPTION(std::runtime_error, connectDatabase(invalid));

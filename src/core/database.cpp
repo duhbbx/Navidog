@@ -490,6 +490,9 @@ std::unique_ptr<Database> connectIgnite3(const ConnectionProfile&);
 #ifdef NAVIDOG_HAS_TDENGINE
 std::unique_ptr<Database> connectTdengine(const ConnectionProfile&);
 #endif
+#ifdef NAVIDOG_HAS_ROCKETMQ
+std::unique_ptr<Database> connectRocketMq(const ConnectionProfile&);
+#endif
 #ifdef NAVIDOG_HAS_KAFKA
 std::unique_ptr<Database> connectKafka(const ConnectionProfile&);
 QString kafkaClientVersion();
@@ -499,6 +502,9 @@ std::unique_ptr<Database> connectZooKeeper(const ConnectionProfile&);
 #endif
 QVector<DatabaseKind> availableDrivers() {
     QVector<DatabaseKind> out{DatabaseKind::SQLite, DatabaseKind::RabbitMq, DatabaseKind::Etcd, DatabaseKind::EtcdV2, DatabaseKind::Databend, DatabaseKind::CnosDb};
+#ifdef NAVIDOG_HAS_ROCKETMQ
+    out << DatabaseKind::RocketMq;
+#endif
 #ifdef NAVIDOG_HAS_KAFKA
     out << DatabaseKind::Kafka;
 #endif
@@ -561,6 +567,7 @@ QVector<DriverInfo> driverRegistry() {
     auto compiled = availableDrivers();
     QVector<DriverInfo> drivers{
         {DatabaseKind::ZooKeeper, "Apache ZooKeeper", "官方 C 客户端 · 只读", {}, false, 2181},
+        {DatabaseKind::RocketMq, "Apache RocketMQ", "NameServer / Broker Remoting · 只读", {}, false, 9876},
         {DatabaseKind::Kafka, "Apache Kafka", "librdkafka · 只读", {}, false, 9092},
         {DatabaseKind::Ignite3, "Apache Ignite 3", "Ignite 3 官方 C++ 客户端", {}, false, 10800},
         {DatabaseKind::Iris, "InterSystems IRIS", "InterSystems IRIS Type 4 JDBC", {}, false, 1972},
@@ -654,6 +661,9 @@ std::unique_ptr<Database> connectDirect(const ConnectionProfile& p,bool isolated
 #endif
 #ifdef NAVIDOG_HAS_TDENGINE
     if (p.driver == DatabaseKind::Tdengine) return connectTdengine(p);
+#endif
+#ifdef NAVIDOG_HAS_ROCKETMQ
+    if (p.driver == DatabaseKind::RocketMq) return connectRocketMq(p);
 #endif
 #ifdef NAVIDOG_HAS_KAFKA
     if (p.driver == DatabaseKind::Kafka) return connectKafka(p);

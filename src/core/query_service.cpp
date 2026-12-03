@@ -774,6 +774,7 @@ bool QueryService::testConnection(const ConnectionProfile& profile,QString reque
                 else if (profile.driver == DatabaseKind::RabbitMq) probe = R"({"resource":"overview"})";
                 else if (isEtcd(profile.driver) || profile.driver == DatabaseKind::Kafka)
                     probe = R"({"operation":"status"})";
+                else if (profile.driver == DatabaseKind::RocketMq) probe = R"({"op":"status"})";
                 else if (profile.driver == DatabaseKind::ZooKeeper)
                     probe = R"({"operation":"stat"})";
                 outcome.result=db->execute(probe,limits,token);

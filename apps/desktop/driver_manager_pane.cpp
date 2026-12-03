@@ -85,6 +85,7 @@ Family driverFamily(DatabaseKind kind) {
         return Family::Analytics;
     case DatabaseKind::RabbitMq:
     case DatabaseKind::Kafka:
+    case DatabaseKind::RocketMq:
         return Family::Messaging;
     case DatabaseKind::ZooKeeper:
     case DatabaseKind::Etcd:
@@ -163,6 +164,10 @@ QVector<DriverEntry> driverEntries() {
         case DatabaseKind::ZooKeeper:
             entry.transport = "ZooKeeper";
             entry.vendorUrl = QUrl("https://zookeeper.apache.org/doc/current/zookeeperProgrammers.html");
+            break;
+        case DatabaseKind::RocketMq:
+            entry.transport = "RocketMQ Remoting";
+            entry.vendorUrl = QUrl("https://rocketmq.apache.org/docs/cli-admin-tool/");
             break;
         case DatabaseKind::Kafka:
             entry.transport = "Kafka";

@@ -27,7 +27,7 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
         if(driver==DatabaseKind::Oracle || driver==DatabaseKind::DuckDb || driver==DatabaseKind::OpenGauss)a<<A::NewSchema;
         a<<A::NewQuery;
         if(accountEngine(driver)!=AccountEngine::None)a<<A::ServerAccounts;
-        if(driver!=DatabaseKind::Unknown && driver!=DatabaseKind::RabbitMq && driver!=DatabaseKind::Kafka && driver!=DatabaseKind::ZooKeeper && !isEtcd(driver) && driver != DatabaseKind::Neo4j && !isTrinoFamily(driver) && !isHiveThrift(driver) && driver != DatabaseKind::Cassandra && driver != DatabaseKind::IoTDb && driver != DatabaseKind::Databend && driver!=DatabaseKind::CnosDb && driver!=DatabaseKind::Access && driver!=DatabaseKind::Tdengine && driver!=DatabaseKind::Ignite2 && driver!=DatabaseKind::Ignite3)a<<A::SearchDatabase;
+        if(driver!=DatabaseKind::Unknown && driver!=DatabaseKind::RabbitMq && driver!=DatabaseKind::Kafka && driver!=DatabaseKind::RocketMq && driver!=DatabaseKind::ZooKeeper && !isEtcd(driver) && driver != DatabaseKind::Neo4j && !isTrinoFamily(driver) && !isHiveThrift(driver) && driver != DatabaseKind::Cassandra && driver != DatabaseKind::IoTDb && driver != DatabaseKind::Databend && driver!=DatabaseKind::CnosDb && driver!=DatabaseKind::Access && driver!=DatabaseKind::Tdengine && driver!=DatabaseKind::Ignite2 && driver!=DatabaseKind::Ignite3)a<<A::SearchDatabase;
         return a<<A::Separator<<A::MoveConnection<<A::Separator<<A::Refresh;
     }
     if(isTrinoFamily(driver) || isHiveThrift(driver) || driver == DatabaseKind::Cassandra || driver == DatabaseKind::IoTDb || driver == DatabaseKind::Databend || driver==DatabaseKind::CnosDb || driver==DatabaseKind::Tdengine) {
@@ -51,6 +51,13 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
     }
     if(driver==DatabaseKind::ZooKeeper) {
         if(kind=="zooNode") return {A::Preview,A::NewQuery,A::Refresh,A::CopyName};
+        return {A::CopyName};
+    }
+    if (driver==DatabaseKind::RocketMq) {
+        if (QStringList{"rocketTopics","rocketTopic","rocketGroups"}.contains(kind))
+            return {A::Preview,A::Refresh,A::CopyName};
+        if (QStringList{"rocketBrokers","rocketQueues","rocketOffsets","rocketGroup"}.contains(kind))
+            return {A::Preview,A::CopyName};
         return {A::CopyName};
     }
     if(driver==DatabaseKind::Kafka) {
