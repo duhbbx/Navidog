@@ -4525,6 +4525,80 @@ public:
       if(package.endName) {put(" ");identifier(*package.endName);}
       break;
     }
+    case StatementKind::PostgresExtension: {
+      if (!pg() || program.sourceDialect != Dialect::PostgreSQL || program.sourceExtension != SqlExtension::None ||
+          !q.postgresExtension || q.postgresExtension->names.empty())
+        fail("extension deployment requires native PostgreSQL extension semantics");
+      using Action = PgExtensionAction;
+      using Kind = PgExtensionMemberKind;
+      const auto &edit = *q.postgresExtension;
+      if (edit.action != Action::Drop && edit.names.size() != 1)
+        fail("this PostgreSQL extension action requires a single name", DiagnosticCode::InvalidQueryShape);
+      if (edit.action == Action::Create) {
+        put("CREATE EXTENSION ");
+        if (edit.hasExistenceGuard) put("IF NOT EXISTS ");
+        identifier(edit.names.front());
+        if (edit.schema) {
+          put(" SCHEMA ");
+          identifier(*edit.schema);
+        }
+        if (edit.version) {
+          put(" VERSION ");
+          literal(*edit.version);
+        }
+        if (edit.cascade) put(" CASCADE");
+      } else if (edit.action == Action::Drop) {
+        put("DROP EXTENSION ");
+        if (edit.hasExistenceGuard) put("IF EXISTS ");
+        separated(edit.names, [&](const auto &item) { identifier(item); });
+        if (edit.dropBehavior == DropBehavior::Cascade) put(" CASCADE");
+        else if (edit.dropBehavior == DropBehavior::Restrict) put(" RESTRICT");
+      } else {
+        put("ALTER EXTENSION ");
+        identifier(edit.names.front());
+        if (edit.action == Action::Update) {
+          put(" UPDATE");
+          if (edit.version) {
+            put(" TO ");
+            literal(*edit.version);
+          }
+        } else if (edit.action == Action::SetSchema) {
+          if (!edit.schema) fail("missing target schema for extension relocation", DiagnosticCode::InvalidQueryShape);
+          put(" SET SCHEMA ");
+          identifier(*edit.schema);
+        } else {
+          if (!edit.member) fail("missing PostgreSQL extension member", DiagnosticCode::InvalidQueryShape);
+          const auto &member = *edit.member;
+          put(edit.action == Action::AddMember ? " ADD " : " DROP ");
+          put(postgresExtensionMemberName(member.kind));
+          if (member.kind == Kind::Cast) {
+            if (!member.sourceType || !member.targetType)
+              fail("extension cast membership requires both cast types", DiagnosticCode::InvalidQueryShape);
+            put(" (");
+            type(*member.sourceType);
+            put(" AS ");
+            type(*member.targetType);
+            put(")");
+          } else if (member.kind == Kind::Transform) {
+            if (!member.sourceType || !member.language)
+              fail("extension transform membership requires a type and language", DiagnosticCode::InvalidQueryShape);
+            put(" FOR ");
+            type(*member.sourceType);
+            put(" LANGUAGE ");
+            identifier(*member.language);
+          } else {
+            put(" ");
+            name(member.name);
+            if (member.signature) postgresRoutineIdentity(*member.signature);
+            if (member.accessMethod) {
+              put(" USING ");
+              identifier(*member.accessMethod);
+            }
+          }
+        }
+      }
+      break;
+    }
     case StatementKind::RowPolicy: {
       if (!pg() || program.sourceDialect != dialect || !q.rowPolicy || !q.targetReference)
         fail("row policies require the original PostgreSQL security semantics");

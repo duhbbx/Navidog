@@ -7327,6 +7327,14 @@ class Completer {
       objectKind = CatalogObjectKind::View;
       expect = Expect::CatalogObject;
       return;
+    case NameCompletionKind::Schema:
+      objectKind = CatalogObjectKind::Schema;
+      expect = Expect::CatalogObject;
+      return;
+    case NameCompletionKind::Sequence:
+      objectKind = CatalogObjectKind::Sequence;
+      expect = Expect::CatalogObject;
+      return;
     case NameCompletionKind::MaterializedView:
       objectKind = CatalogObjectKind::MaterializedView;
       expect = Expect::CatalogObject;
@@ -8725,7 +8733,8 @@ class Completer {
         if (!routineHeader &&
             featureStatus(dialect, options.language, SqlFeature::PostgresWalWait) == FeatureStatus::Available)
           words.push_back("WAIT FOR LSN");
-        if (!routineHeader) words.push_back("REFRESH MATERIALIZED VIEW");
+        if (!routineHeader)
+          words.insert(words.end(), {"REFRESH MATERIALIZED VIEW", "CREATE EXTENSION", "ALTER EXTENSION", "DROP EXTENSION"});
         if (!routineHeader)
           for (auto word : {"PREPARE", "EXECUTE", "DEALLOCATE", "DECLARE", "FETCH", "MOVE", "CLOSE"})
             words.push_back(word);
@@ -8807,6 +8816,8 @@ class Completer {
       if(mysql(dialect) || dialect==Dialect::PostgreSQL || dialect==Dialect::SQLServer)words.push_back("DATABASE");
       if(dialect==Dialect::PostgreSQL || dialect==Dialect::Oracle || dialect==Dialect::SQLServer)for(auto w:{"SEQUENCE","TYPE"})words.push_back(w);
       if(dialect==Dialect::PostgreSQL || dialect==Dialect::Oracle)words.push_back("MATERIALIZED VIEW");
+      if(dialect==Dialect::PostgreSQL && options.language.extension==SqlExtension::None)
+        words.push_back("EXTENSION");
       if(dialect==Dialect::Oracle || dialect==Dialect::SQLServer)words.push_back("SYNONYM");
       if(dialect==Dialect::Oracle)words.push_back("PACKAGE");
       if(mysql(dialect) && dialect!=Dialect::TiDB)words.push_back("EVENT");

@@ -10,6 +10,7 @@
 #include "oracle_partition.hpp"
 #include "oracle_privileges.hpp"
 #include "postgres_explain.hpp"
+#include "postgres_extension.hpp"
 #include "postgres_maintenance.hpp"
 #include "postgres_privileges.hpp"
 #include "postgres_partition.hpp"
@@ -485,6 +486,41 @@ public:
       m.transactionEffect = command.table.empty() || command.partitionedTarget || command.settings.analyze.value_or(false) ||
           command.settings.concurrently.value_or(false)
           ? TransactionEffect::ForbiddenInTransaction : TransactionEffect::TransactionalDdl;
+    }
+    if (s.postgresExtension) {
+      const auto &syntax = *s.postgresExtension;
+      auto edit = std::make_shared<ModelPgExtension>();
+      edit->action = syntax.action;
+      edit->dropBehavior = syntax.dropBehavior;
+      edit->hasExistenceGuard = syntax.hasExistenceGuard;
+      edit->cascade = syntax.cascade;
+      edit->origin = syntax.origin;
+      edit->version = syntax.version;
+      for (const auto &name : syntax.names) edit->names.push_back(identifier(c, name));
+      if (syntax.schema) edit->schema = identifier(c, *syntax.schema);
+      if (syntax.member) {
+        const auto &source = *syntax.member;
+        auto &member = edit->member.emplace();
+        member.kind = source.kind;
+        member.origin = source.origin;
+        member.name = qualified(c, source.name);
+        if (source.accessMethod) member.accessMethod = identifier(c, *source.accessMethod);
+        if (source.language) member.language = identifier(c, *source.language);
+        if (source.sourceType) member.sourceType = lowerTypeSpec(c, *source.sourceType);
+        if (source.targetType) member.targetType = lowerTypeSpec(c, *source.targetType);
+        if (source.signature) {
+          auto &arguments = member.signature.emplace().arguments;
+          for (const auto &part : source.signature->arguments) {
+            auto &argument = arguments.emplace_back();
+            argument.mode = part.mode;
+            if (part.name) argument.name = identifier(c, *part.name);
+            argument.type = lowerTypeSpec(c, part.type);
+          }
+        }
+      }
+      m.postgresExtension = std::move(edit);
+      m.transactionEffect = TransactionEffect::TransactionalDdl;
+      validatePostgresExtension(c, m, catalog);
     }
     if (s.postgresPrivilege) {
       m.postgresPrivilege = lowerPostgresPrivilege(c, *s.postgresPrivilege);

@@ -1821,6 +1821,12 @@ int main() {
       materialized.kind = ObjectKind::MaterializedView;
       materialized.columns = {{"id", ValueType::Integer}};
       catalog.tables.push_back(std::move(materialized));
+      expect(complete(pg, "CREATE EXTE|"), "EXTENSION", CompletionKind::Keyword);
+      expect(complete(pg, "CREATE EXTENSION IF|"), "IF NOT EXISTS", CompletionKind::Keyword);
+      expect(complete(pg, "CREATE EXTENSION hstore WITH SCHEMA arch|", &catalog), "archive", CompletionKind::Schema);
+      expect(complete(pg, "ALTER EXTENSION hstore UPD|"), "UPDATE", CompletionKind::Keyword);
+      expect(complete(pg, "ALTER EXTENSION hstore ADD MATERIAL|"), "MATERIALIZED VIEW", CompletionKind::Keyword);
+      expect(complete(pg, "ALTER EXTENSION hstore ADD TABLE ord|", &catalog), "orders", CompletionKind::Table);
       expect(complete(pg, "REF|"), "REFRESH MATERIALIZED VIEW", CompletionKind::Keyword);
       expect(complete(pg, "REFRESH MAT|"), "MATERIALIZED VIEW", CompletionKind::Keyword);
       expect(complete(pg, "REFRESH MATERIALIZED VIEW CONC|"), "CONCURRENTLY", CompletionKind::Keyword);

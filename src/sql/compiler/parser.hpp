@@ -107,6 +107,7 @@ std::optional<std::size_t> postgresParameterOrdinal(std::string_view);
 
 enum class NameCompletionKind {
   None, Relation, RowSource, RowFunction, TableQuery, Table, View, MaterializedView, Procedure,
+  Schema, Sequence,
   TableColumn, TriggerFunction, FunctionObject, ProcedureObject, RoutineObject, QualifiedRelationColumn,
   LockRelation, Package, IndexRelation, MySqlHandlerName, MySqlHandlerIndex,
   SqlServerAlterIndexName, SqlServerAlterIndexRelation, SqlServerStatisticsName, SqlServerDropStatisticsName,
@@ -540,6 +541,7 @@ private:
   void alterDdl(Statement &, DdlSyntax &);
   void postgresPartitionSpec(DdlSyntax &);
   Statement postgresRefreshMaterializedView();
+  Statement postgresExtensionStatement();
   void postgresPartitionLink(DdlSyntax &, bool creating);
   PgPartitionBounds postgresPartitionBounds();
   bool postgresTableControl(const DdlSyntax &, BasicAlterAction<NamePart, QualifiedName> &);

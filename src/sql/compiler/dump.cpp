@@ -1614,6 +1614,64 @@ void oraclePrivilegeJson(std::ostream &out,
   out << "]}";
 }
 template <class Name, class Qualified, class WriteNames>
+void postgresExtensionJson(std::ostream &out, const Compilation &compilation,
+    const std::shared_ptr<const BasicPgExtension<Name, Qualified>> &edit, WriteNames writeNames) {
+  if (!edit) return;
+  out << ",\"postgresExtension\":{\"action\":" << json(postgresExtensionActionName(edit->action)) << ",\"names\":";
+  writeNames(edit->names);
+  out << ",\"hasExistenceGuard\":" << (edit->hasExistenceGuard ? "true" : "false")
+      << ",\"cascade\":" << (edit->cascade ? "true" : "false")
+      << ",\"dropBehavior\":" << int(edit->dropBehavior) << ",\"range\":";
+  range(out, edit->origin);
+  if (edit->schema) {
+    out << ",\"schema\":";
+    writeNames(Qualified{*edit->schema});
+  }
+  if (edit->version) out << ",\"version\":" << json(*edit->version);
+  if (edit->member) {
+    const auto &member = *edit->member;
+    out << ",\"member\":{\"kind\":" << json(postgresExtensionMemberName(member.kind)) << ",\"name\":";
+    writeNames(member.name);
+    out << ",\"range\":";
+    range(out, member.origin);
+    if (member.accessMethod) {
+      out << ",\"accessMethod\":";
+      writeNames(Qualified{*member.accessMethod});
+    }
+    if (member.language) {
+      out << ",\"language\":";
+      writeNames(Qualified{*member.language});
+    }
+    if (member.sourceType) {
+      out << ",\"sourceType\":";
+      dumpTypeSpec(out, compilation, *member.sourceType);
+    }
+    if (member.targetType) {
+      out << ",\"targetType\":";
+      dumpTypeSpec(out, compilation, *member.targetType);
+    }
+    if (member.signature) {
+      out << ",\"signature\":[";
+      for (std::size_t i = 0; i < member.signature->arguments.size(); ++i) {
+        if (i) out << ',';
+        const auto &argument = member.signature->arguments[i];
+        out << "{\"mode\":" << int(argument.mode);
+        if (argument.name) {
+          out << ",\"name\":";
+          writeNames(Qualified{*argument.name});
+        }
+        out << ",\"type\":";
+        dumpTypeSpec(out, compilation, argument.type);
+        out << '}';
+      }
+      out << ']';
+    }
+    out << '}';
+  }
+  out << '}';
+}
+
+template <class Name, class Qualified, class WriteNames>
 void postgresPrivilegeJson(std::ostream &out, const Compilation &compilation,
     const std::shared_ptr<const BasicPgPrivilegeChange<Name, Qualified>> &change, WriteNames writeNames) {
   if (!change) return;
@@ -2461,6 +2519,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   postgresRuntimeSettingJson(out, s.postgresRuntimeSetting);
   postgresRepackJson(out, s.postgresRepack, [&](const auto &n) { names(out, c, n); });
   postgresWalWaitJson(out, s.postgresWalWait);
+  postgresExtensionJson(out, c, s.postgresExtension, [&](const auto &n) { names(out, c, n); });
   postgresPrivilegeJson(out, c, s.postgresPrivilege, [&](const auto &n) { names(out, c, n); });
   mySqlPrivilegeJson(out, s.mySqlPrivilege, [&](const auto &n) { names(out, c, n); });
   sqlServerPermissionJson(out, s.sqlServerPermission, [&](const auto &n) { names(out, c, n); });
@@ -2763,6 +2822,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     postgresRuntimeSettingJson(out, m.postgresRuntimeSetting);
     postgresRepackJson(out, m.postgresRepack, [&](const auto &n) { strings(out, n); });
     postgresWalWaitJson(out, m.postgresWalWait);
+    postgresExtensionJson(out, c, m.postgresExtension, [&](const auto &n) { strings(out, n); });
     postgresPrivilegeJson(out, c, m.postgresPrivilege, [&](const auto &n) { strings(out, n); });
     mySqlPrivilegeJson(out, m.mySqlPrivilege, [&](const auto &n) { strings(out, n); });
     sqlServerPermissionJson(out, m.sqlServerPermission, [&](const auto &n) { strings(out, n); });

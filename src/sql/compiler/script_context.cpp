@@ -2,6 +2,7 @@
 #include "navidog/sql/compiler/conversion.hpp"
 #include "parser.hpp"
 #include "oracle_partition.hpp"
+#include "postgres_extension.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include "db2_registers.hpp"
@@ -65,7 +66,7 @@ struct ScriptContext::Impl {
   struct Checkpoint {
     std::size_t relationEdits, objectEdits, routines, bytes, cursorGeneration;
     PgPathState pgSessionPath, pgEffectivePath;
-    bool pgSessionPrincipalUnknown, pgEffectivePrincipalUnknown;
+    bool pgSessionPrincipalUnknown, pgEffectivePrincipalUnknown, inherited;
   };
   struct Savepoint {
     std::string name;
@@ -115,7 +116,7 @@ struct ScriptContext::Impl {
   }
   Checkpoint checkpoint() const {
     return {relationUndo.size(), objectUndo.size(), routines.size(), bytes, cursorGeneration,
-            pgSessionPath, pgEffectivePath, pgSessionPrincipalUnknown, pgEffectivePrincipalUnknown};
+            pgSessionPath, pgEffectivePath, pgSessionPrincipalUnknown, pgEffectivePrincipalUnknown, inherited};
   }
   void begin(bool fromSavepoint = false) {
     if (!transactionStart) {
@@ -132,6 +133,7 @@ struct ScriptContext::Impl {
     pgEffectivePath = std::move(state.pgEffectivePath);
     pgSessionPrincipalUnknown = state.pgSessionPrincipalUnknown;
     pgEffectivePrincipalUnknown = state.pgEffectivePrincipalUnknown;
+    inherited = state.inherited;
     for (auto &[name, cursor] : cursors) {
       (void)name;
       if (cursor.generation > state.cursorGeneration) cursor.open = false;
@@ -1226,6 +1228,10 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       invalidate();
       break;
     }
+    return {};
+  }
+  if (q.postgresExtension) {
+    if (!postgresExtensionMembershipOnly(q.postgresExtension->action)) d->inherited = false;
     return {};
   }
   if (q.kind == StatementKind::Call) {

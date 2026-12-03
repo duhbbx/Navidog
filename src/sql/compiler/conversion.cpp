@@ -1418,6 +1418,14 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     if (q.ddl && q.ddl->mysqlSpecialIndex && source != target)
       issue(errors, q.ddl->mysqlSpecialIndex->origin,
             "FULLTEXT and SPATIAL indexes need an explicit target access method and parser mapping");
+    if (q.postgresExtension && (source != target || targetLanguage.extension != SqlExtension::None))
+      issue(errors, q.postgresExtension->origin, "PostgreSQL extension changes require native installation and ownership semantics");
+    if (q.postgresExtension && q.postgresExtension->member && target == Dialect::PostgreSQL &&
+        !targetLanguage.postgresAtLeast(11) &&
+        (q.postgresExtension->member->kind == PgExtensionMemberKind::Procedure ||
+         q.postgresExtension->member->kind == PgExtensionMemberKind::Routine))
+      errors.push_back({DiagnosticCode::UnsupportedVersion, q.postgresExtension->member->origin,
+                        "extension procedure and routine members require PostgreSQL 11 or later"});
     if (q.ddl && q.ddl->postgresRefresh && (source != target || targetLanguage.extension != SqlExtension::None))
       issue(errors, q.ddl->postgresRefresh->origin, "materialized view refresh requires matching concurrency and population semantics");
     if (q.mysqlSignal && source != target)

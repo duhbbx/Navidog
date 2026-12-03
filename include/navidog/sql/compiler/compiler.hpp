@@ -870,6 +870,7 @@ enum class StatementKind {
   MySqlSetVariables,
   MySqlSignal,
   RefreshMaterializedView,
+  PostgresExtension,
   PostgresRuntimeSetting,
   Grant,
   Revoke,
@@ -1998,6 +1999,35 @@ template <class Name, class Qualified> struct BasicRoutineIdentity {
   };
   std::vector<Argument> arguments;
 };
+enum class PgExtensionAction { Create, Drop, Update, SetSchema, AddMember, DropMember };
+enum class PgExtensionMemberKind {
+  AccessMethod, Cast, Collation, Conversion, Domain, EventTrigger, ForeignDataWrapper, ForeignTable,
+  Function, Language, MaterializedView, OperatorClass, OperatorFamily, Procedure, Routine, Schema,
+  Sequence, Server, Table, TextSearchConfiguration, TextSearchDictionary, TextSearchParser,
+  TextSearchTemplate, Transform, Type, View
+};
+std::string_view postgresExtensionMemberName(PgExtensionMemberKind);
+std::string_view postgresExtensionActionName(PgExtensionAction);
+template<class Name, class Qualified> struct BasicPgExtension {
+  struct Member {
+    PgExtensionMemberKind kind = PgExtensionMemberKind::Table;
+    Qualified name;
+    std::optional<Name> accessMethod, language;
+    std::optional<BasicTypeSpec<Qualified>> sourceType, targetType;
+    std::optional<BasicRoutineIdentity<Name, Qualified>> signature;
+    SourceRange origin;
+  };
+  PgExtensionAction action = PgExtensionAction::Create;
+  std::vector<Name> names;
+  std::optional<Name> schema;
+  std::optional<std::string> version;
+  std::optional<Member> member;
+  DropBehavior dropBehavior = DropBehavior::Default;
+  bool hasExistenceGuard = false, cascade = false;
+  SourceRange origin;
+};
+using PgExtensionSyntax = BasicPgExtension<NamePart, QualifiedName>;
+using ModelPgExtension = BasicPgExtension<std::string, std::vector<std::string>>;
 enum class PgPrivilege { All, Select, Insert, Update, Delete, Truncate, References, Trigger, Maintain,
                          Usage, Create, Connect, Temporary, Execute, Set, AlterSystem };
 enum class PgPrivilegeObject { Table, Sequence, Database, Domain, ForeignDataWrapper, ForeignServer,
@@ -2395,6 +2425,7 @@ struct Statement {
   std::shared_ptr<const BasicOraclePrivilegeChange<NamePart, QualifiedName>> oraclePrivilege = {};
   std::shared_ptr<const BasicMySqlPrivilegeChange<NamePart, QualifiedName>> mySqlPrivilege = {};
   std::shared_ptr<const SqlServerPermissionSyntax> sqlServerPermission = {};
+  std::shared_ptr<const PgExtensionSyntax> postgresExtension = {};
   std::shared_ptr<const MySqlSignalSpec> mysqlSignal = {}; // Values are in arguments.
   std::shared_ptr<const std::vector<MySqlSetTarget>> mysqlSetTargets = {}; // Values are in arguments. Zero means DEFAULT.
   std::shared_ptr<const Db2PathSetting> db2SetPath = {};
@@ -2901,6 +2932,7 @@ struct ModelStatement {
   std::shared_ptr<const BasicOraclePrivilegeChange<std::string, std::vector<std::string>>> oraclePrivilege = {};
   std::shared_ptr<const BasicMySqlPrivilegeChange<std::string, std::vector<std::string>>> mySqlPrivilege = {};
   std::shared_ptr<const ModelSqlServerPermission> sqlServerPermission = {};
+  std::shared_ptr<const ModelPgExtension> postgresExtension = {};
   std::shared_ptr<const MySqlSignalSpec> mysqlSignal = {}; // Values are in arguments.
   std::shared_ptr<const std::vector<MySqlSetTarget>> mysqlSetTargets = {};
   std::shared_ptr<const Db2PathSetting> db2SetPath = {};

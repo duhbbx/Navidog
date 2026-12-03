@@ -66,7 +66,11 @@ Statement Parser::statement(bool nested) {
       fail("this dialect does not accept a leading WITH on DML",
            DiagnosticCode::UnsupportedSyntax);
     }
-    if (sessionStatementAhead()) {
+    if (context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None &&
+        (at("CREATE") || at("ALTER") || at("DROP")) && at("EXTENSION", 1)) {
+      if (!ctes.empty() || nested) fail("PostgreSQL extension changes require a standalone statement");
+      s = postgresExtensionStatement();
+    } else if (sessionStatementAhead()) {
       if (!ctes.empty() || nested) fail("session settings require a standalone statement");
       s = sessionStatement();
     } else if (privilegeStatementAhead()) {

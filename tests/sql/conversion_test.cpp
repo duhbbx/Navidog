@@ -954,6 +954,22 @@ int main() {
     }
     {
       constexpr auto pg = Dialect::PostgreSQL;
+      const std::string extension = "CREATE EXTENSION IF NOT EXISTS hstore WITH SCHEMA archive VERSION '1.8'; "
+          "ALTER EXTENSION hstore SET SCHEMA public; "
+          "ALTER EXTENSION hstore ADD FUNCTION public.echo_id(IN value integer); "
+          "ALTER EXTENSION hstore DROP FUNCTION public.echo_id(integer); "
+          "DROP EXTENSION hstore RESTRICT;";
+      const auto extensionModel = compile(pg, extension);
+      require(extensionModel->ok() && dumpAST(*extensionModel).find("postgresExtension") != std::string::npos &&
+                  dumpModel(*extensionModel).find(R"("signature":[)") != std::string::npos,
+              "PostgreSQL extension edits did not preserve their membership and signatures");
+      const auto nativeExtension = convertSql(pg, pg, extension);
+      require(nativeExtension.ok() && nativeExtension.sql.find("VERSION '1.8'") != std::string::npos &&
+                  nativeExtension.sql.find("DROP EXTENSION \"hstore\" RESTRICT") != std::string::npos &&
+                  compile(pg, nativeExtension.sql)->ok(),
+              "PostgreSQL extension deployment failed round-trip without metadata");
+      require(!convertSql(pg, Dialect::Oracle, extension).ok(),
+              "PostgreSQL extension install was emitted for an incompatible engine");
       const std::string refresh = "REFRESH MATERIALIZED VIEW CONCURRENTLY public.activity WITH DATA; "
           "REFRESH MATERIALIZED VIEW public.activity WITH NO DATA;";
       const auto refreshModel = compile(pg, refresh);
