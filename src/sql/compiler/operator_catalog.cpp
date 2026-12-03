@@ -18,6 +18,67 @@ constexpr unsigned PG=mask(Dialect::PostgreSQL), ORA=mask(Dialect::Oracle),
  TI=mask(Dialect::TiDB), OB=mask(Dialect::OceanBase),
  H2=mask(Dialect::H2), DB2=mask(Dialect::Db2), MY=mask(Dialect::MySQL)|mask(Dialect::MariaDB)|OB|TI, ALL=PG|ORA|SS|SQ|MY|H2;
 constexpr auto many=std::numeric_limits<std::size_t>::max();
+std::shared_ptr<const SqlType> nativeType(TypeFamily family, std::string opaque = {}) {
+  SqlType type;
+  type.family = family;
+  if (!opaque.empty()) type.opaqueName.push_back(std::move(opaque));
+  return std::make_shared<const SqlType>(std::move(type));
+}
+const std::shared_ptr<const SqlType> &nativeBigint() {
+  static const auto type = [] {
+    SqlType integer;
+    integer.family = TypeFamily::Integer;
+    integer.bits = 64;
+    integer.unsignedInteger = false;
+    return std::make_shared<const SqlType>(std::move(integer));
+  }();
+  return type;
+}
+const TableDefinition *yugabyteServersResult(const LanguageOptions &options) {
+  static const auto legacy = [] {
+    const auto text = nativeType(TypeFamily::String);
+    const auto &integer = nativeBigint();
+    TableDefinition result;
+    result.columns = {{"host", ValueType::String, text}, {"port", ValueType::Integer, integer},
+                      {"num_connections", ValueType::Integer, integer}, {"node_type", ValueType::String, text},
+                      {"cloud", ValueType::String, text}, {"region", ValueType::String, text},
+                      {"zone", ValueType::String, text}, {"public_ip", ValueType::String, text},
+                      {"uuid", ValueType::String, text}};
+    return result;
+  }();
+  static const auto current = [] {
+    auto result = legacy;
+    result.columns.push_back({"universe_uuid", ValueType::String, legacy.columns.front().sqlType});
+    return result;
+  }();
+  static const auto partial = [] {
+    auto result = legacy;
+    result.complete = result.arityKnown = false;
+    return result;
+  }();
+  const auto &release = options.nativeProductVersion;
+  if (!release || !release->minor) return &partial;
+  if (release->major == 2) {
+    if (*release->minor < 20 || (*release->minor == 25 && !release->patch)) return &partial;
+    return release->couldMeet(2, 25, 2) ? &current : &legacy;
+  }
+  return release->couldMeet(2025, 1) ? &current : &legacy;
+}
+const TableDefinition *yugabyteTablePropertiesResult(const LanguageOptions &) {
+  static const auto shape = [] {
+    const auto oid = nativeType(TypeFamily::Unknown, "oid");
+    const auto boolean = nativeType(TypeFamily::Boolean);
+    const auto &integer = nativeBigint();
+    TableDefinition result;
+    result.columns = {{"num_tablets", ValueType::Integer, integer},
+                      {"num_hash_key_columns", ValueType::Integer, integer},
+                      {"is_colocated", ValueType::Boolean, boolean},
+                      {"tablegroup_oid", ValueType::Unknown, oid},
+                      {"colocation_id", ValueType::Unknown, oid}};
+    return result;
+  }();
+  return &shape;
+}
 struct Entry { OperatorInfo info; unsigned dialects; bool nativeQualified; };
 using Entries = std::vector<Entry>;
 const std::unordered_map<std::string, Entries> &registry() {
@@ -191,7 +252,9 @@ const std::unordered_map<std::string, Entries> &registry() {
     const auto addProfile = [&](DialectProfile profile, const char *name, RoutineKind kind,
                                 std::size_t minimum, std::size_t maximum, FunctionVolatility volatility,
                                 const std::shared_ptr<const SqlType> &result, bool strict,
-                                std::vector<SqlType> parameters = {}) {
+                                std::vector<SqlType> parameters = {},
+                                std::vector<RoutineFormalParameter> formals = {},
+                                const TableDefinition *(*tableResult)(const LanguageOptions &) = nullptr) {
       OperatorInfo info;
       info.name = name;
       info.kind = kind;
@@ -201,8 +264,11 @@ const std::unordered_map<std::string, Entries> &registry() {
       info.strict = strict;
       info.nativeProfile = profile.extension;
       info.nativeResult = result;
+      info.nativeTableResult = tableResult;
       if (!parameters.empty())
         info.nativeParameters = std::make_shared<const std::vector<SqlType>>(std::move(parameters));
+      if (!formals.empty())
+        info.nativeFormals = std::make_shared<const std::vector<RoutineFormalParameter>>(std::move(formals));
       info.fixedResult = valueCategory(*result);
       insert(std::move(info), mask(profile.dialect), true);
     };
@@ -213,11 +279,7 @@ const std::unordered_map<std::string, Entries> &registry() {
     SqlType decimalType;
     decimalType.family = TypeFamily::Decimal;
     const auto decimal = std::make_shared<const SqlType>(std::move(decimalType));
-    SqlType integerType;
-    integerType.family = TypeFamily::Integer;
-    integerType.bits = 64;
-    integerType.unsignedInteger = false;
-    const auto integer = std::make_shared<const SqlType>(std::move(integerType));
+    const auto &integer = nativeBigint();
     SqlType jsonType;
     jsonType.opaqueName = {"jsonb"};
     const auto json = std::make_shared<const SqlType>(std::move(jsonType));
@@ -247,6 +309,26 @@ const std::unordered_map<std::string, Entries> &registry() {
     addProfile(openGauss, "WORKING_VERSION_NUM", scalar, 0, 0, volatileCall, int32, true);
     addProfile(openGauss, "INSTR", scalar, 2, 4, FunctionVolatility::Immutable, int32, true,
                {*text, *text, *int32, *int32});
+
+    constexpr DialectProfile yugabyte{Dialect::PostgreSQL, SqlExtension::YugabyteDb};
+    constexpr auto stable = FunctionVolatility::Stable;
+    const auto uuid = nativeType(TypeFamily::Unknown, "uuid");
+    const auto oid = nativeType(TypeFamily::Unknown, "oid");
+    const auto record = nativeType(TypeFamily::Unknown, "record");
+    const auto varchar = nativeType(TypeFamily::VarCharacter);
+    const auto boolType = std::make_shared<const SqlType>(boolean);
+    addProfile(yugabyte, "YB_SERVERS", RoutineKind::TableFunction, 0, 0, volatileCall, record, true,
+               {}, {}, yugabyteServersResult);
+    addProfile(yugabyte, "YB_TABLE_PROPERTIES", scalar, 1, 1, stable, record, true, {*oid},
+               {{"table_oid", false, false, true, "oid"}}, yugabyteTablePropertiesResult);
+    addProfile(yugabyte, "YB_HASH_CODE", scalar, 1, many, FunctionVolatility::Immutable, int32, false);
+    addProfile(yugabyte, "YB_IS_LOCAL_TABLE", scalar, 1, 1, stable, boolType, true, {*oid});
+    addProfile(yugabyte, "YB_IS_DATABASE_COLOCATED", scalar, 0, 1, stable, boolType, true,
+               {boolean}, {{"check_legacy", true, false, true, "boolean"}});
+    addProfile(yugabyte, "YB_CATALOG_VERSION", scalar, 0, 0, volatileCall, integer, true);
+    addProfile(yugabyte, "YB_GET_CURRENT_TRANSACTION", scalar, 0, 0, volatileCall, uuid, true);
+    for (auto name : {"YB_SERVER_CLOUD", "YB_SERVER_REGION", "YB_SERVER_ZONE"})
+      addProfile(yugabyte, name, scalar, 0, 0, stable, varchar, true);
     return out;
   }();
   return entries;

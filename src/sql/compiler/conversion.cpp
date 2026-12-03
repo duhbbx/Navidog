@@ -2493,12 +2493,21 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         }
       }
       if (e.kind == ExprKind::Call && model.sourceExtension != SqlExtension::None &&
-          model.sourceExtension != targetLanguage.extension &&
+          (model.sourceExtension != targetLanguage.extension ||
+           !(options.language.nativeProductVersion == targetLanguage.nativeProductVersion)) &&
           (!e.routineResolved || e.routineSchema == "pg_catalog")) {
         const auto builtin = builtinOperator(model.sourceProfile(), e.name, e.nameQuoted, e.argumentCount());
-        if (builtin && builtin->nativeProfile != SqlExtension::None) {
+        if (builtin && builtin->nativeProfile != SqlExtension::None && model.sourceExtension != targetLanguage.extension) {
           issue(errors, e.origin, builtin->name + " requires an explicit mapping for the target product");
           continue;
+        }
+        if (builtin && builtin->nativeTableResult) {
+          const auto *before = builtin->nativeTableResult(options.language);
+          const auto *after = builtin->nativeTableResult(targetLanguage);
+          if (before->arityKnown && after->arityKnown && before->columns.size() != after->columns.size()) {
+            issue(errors, e.origin, builtin->name + " returns different columns in the selected product releases");
+            continue;
+          }
         }
       }
       if (family) {

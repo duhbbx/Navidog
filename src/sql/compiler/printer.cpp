@@ -4436,7 +4436,7 @@ public:
           (q.kind == StatementKind::Select || q.kind == StatementKind::Transaction ||
            q.cockroachUpsert || q.cockroachReturningNothing || q.cockroachExplain);
       const bool yugabyteStatement = targetExtension == SqlExtension::YugabyteDb &&
-          (q.postgresExplain || (q.kind == StatementKind::Select && !q.rowLocks.empty()));
+          (q.postgresExplain || q.kind == StatementKind::Select);
       if (program.sourceDialect != dialect || program.sourceExtension != targetExtension ||
           (!tableGroup && !macro && !openGaussQuery && !openGaussDatabase && !cockroachStatement && !yugabyteStatement))
         fail("the target compatibility profile has no verified emitter for this statement");

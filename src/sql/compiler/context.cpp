@@ -502,9 +502,7 @@ static std::unique_ptr<Compilation> compileSource(Dialect d, std::string sql,
       return out;
     }
     if (out->syntaxValid) {
-      const auto bindingOrder = lowerAndBind(*out, catalog, names);
-      validateModelSemantics(*out, bindingOrder);
-      inferSqlTypes(*out, bindingOrder);
+      lowerAndAnalyze(*out, catalog, names);
       validateTypedDialectSemantics(*out);
       const auto exactSignedDomain=[](const SqlType &type,int dimensions) {
         return type.family==TypeFamily::Integer && type.unsignedInteger==false &&

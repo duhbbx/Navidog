@@ -7279,6 +7279,59 @@ void yugabyteRowLockProfiles() {
   success(*run(std::string(outerJoin) + "i"));
   CHECK(has(*run(std::string(outerJoin) + "g"), DiagnosticCode::InvalidQueryShape));
 }
+void yugabyteBuiltinRowTypes() {
+  constexpr auto pg = Dialect::PostgreSQL;
+  const DialectProfile profile{pg, SqlExtension::YugabyteDb};
+  LanguageOptions language;
+  language.extension = profile.extension;
+  language.describeQueryOutput = true;
+  language.nativeProductVersion = parseEngineVersion("2026.1.3.0");
+  const auto run = [&](const std::string &sql) { return compile(pg, sql, language); };
+  const auto servers = run("SELECT s.host, s.port, s.universe_uuid, s.ordinality "
+                           "FROM pg_catalog.yb_servers() WITH ORDINALITY AS s");
+  success(*servers);
+  const auto &output = servers->queryOutput;
+  CHECK(output && output->arityKnown && output->columns.size() == 4);
+  CHECK(output->columns[0].type == ValueType::String);
+  CHECK(output->columns[1].sqlType && output->columns[1].sqlType->bits == 64);
+  CHECK(output->columns[3].sqlType && output->columns[3].sqlType->bits == 64);
+  CHECK(servers->model.front().tables.front().definition->columns.size() == 11);
+  const auto emitted = generateSql(servers->model, profile);
+  CHECK(emitted.ok());
+  success(*run(emitted.sql));
+  CHECK(!generateSql(servers->model, pg).ok());
+  const auto properties = run("SELECT p.num_tablets, p.is_colocated, p.tablegroup_oid "
+                              "FROM yb_table_properties(table_oid => $1) AS p");
+  success(*properties);
+  CHECK(properties->queryOutput && properties->queryOutput->columns[1].type == ValueType::Boolean);
+  CHECK(properties->queryOutput->columns[2].sqlType &&
+        properties->queryOutput->columns[2].sqlType->opaqueName == std::vector<std::string>{"oid"});
+  const auto scalar = run("SELECT yb_hash_code(42), yb_server_region(), yb_get_current_transaction()");
+  success(*scalar);
+  CHECK(scalar->queryOutput && scalar->queryOutput->columns.size() == 3);
+  CHECK(scalar->queryOutput->columns[0].sqlType && scalar->queryOutput->columns[0].sqlType->bits == 32);
+  CHECK(scalar->queryOutput->columns[1].sqlType && scalar->queryOutput->columns[1].sqlType->family == TypeFamily::VarCharacter);
+  CHECK(scalar->queryOutput->columns[2].sqlType &&
+        scalar->queryOutput->columns[2].sqlType->opaqueName == std::vector<std::string>{"uuid"});
+  CHECK(!builtinOperator({pg, SqlExtension::None}, {"yb_servers"}, {}, 0));
+
+  auto old = language;
+  old.nativeProductVersion = parseEngineVersion("2.20.0.0");
+  const std::string latestField = "SELECT s.universe_uuid FROM yb_servers() AS s";
+  CHECK(has(*compile(pg, latestField, old), DiagnosticCode::UnknownColumn));
+  ConversionOptions conversion;
+  conversion.language = language;
+  conversion.targetLanguage = language;
+  CHECK(convertSql(pg, pg, latestField, conversion).ok());
+  conversion.targetLanguage = old;
+  CHECK(!convertSql(pg, pg, latestField, conversion).ok());
+  CHECK(!convertSql(pg, pg, "SELECT * FROM yb_servers()", conversion).ok());
+  auto unknownRelease = language;
+  unknownRelease.nativeProductVersion.reset();
+  const auto unknown = compile(pg, "SELECT * FROM yb_servers()", unknownRelease);
+  success(*unknown);
+  CHECK(!unknown->model.front().tables.front().definition->arityKnown);
+}
 void yugabyteTableLayout() {
   using Order = YugabyteIndexOrder;
   constexpr auto dialect = Dialect::PostgreSQL;
@@ -8310,6 +8363,7 @@ int main() {
       {"YugabyteDB table primary key and split bound metadata", yugabyteTableLayout},
       {"YugabyteDB EXPLAIN preserves distributed options and native plan identifiers", yugabyteExplainProfiles},
       {"YugabyteDB row locks retain alias and conflict policies", yugabyteRowLockProfiles},
+      {"YugabyteDB builtin output descriptors follow the selected server release", yugabyteBuiltinRowTypes},
       {"H2 range and unnest row sources retain native column types and scope", h2RowFunctions},
       {"H2 typed tables expose declared column types", h2TypedTableSources},
       {"Doris wildcard replacements retain new output types and names", dorisWildcardReplacement},

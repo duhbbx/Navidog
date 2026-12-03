@@ -46,8 +46,7 @@ void validatePartitionAlterBounds(Compilation &, const ModelStatement &);
 void validateSqlServerStatisticsOptions(Compilation &, const std::vector<SqlServerStatisticsOption> &, bool create, bool filtered = false);
 void validatePostgresStatistics(Compilation &, const ModelStatement &);
 void validateClickHouseFill(Compilation &, const ModelStatement &);
-std::vector<QueryId> lowerAndBind(Compilation &, const CatalogSnapshot *,
-                                  const NameResolutionContext &);
+void lowerAndAnalyze(Compilation &, const CatalogSnapshot *, const NameResolutionContext &);
 std::vector<std::size_t> relationLeaves(const ModelStatement &, RelationId,
                                        const std::function<void()> &checkCancellation);
 void validateModelSemantics(Compilation &, const std::vector<QueryId> &bindingOrder);

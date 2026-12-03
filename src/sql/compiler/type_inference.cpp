@@ -2038,16 +2038,32 @@ class Inference {
             const auto &value = operands[arg];
             const auto actual = knownPgCategory(value);
             const auto expected = knownPgCategory(parameters[arg]);
+            auto id = e.operands[arg];
+            if (q.expressions.at(id).kind == ExprKind::NamedArgument)
+              id = q.expressions.at(id).operands.front();
+            const bool untypedString = q.expressions.at(id).kind == ExprKind::String;
+            const bool incompatibleOid = postgresNativeType(parameters[arg], "oid") &&
+                actual && value.family != TypeFamily::Integer && !untypedString;
             const bool gaussInstrCast = op->nativeProfile == SqlExtension::OpenGauss && op->name == "INSTR" &&
                 ((actual == PgTypeCategory::Numeric && expected == PgTypeCategory::Text) ||
                  (actual == PgTypeCategory::Boolean && expected == PgTypeCategory::Numeric));
             // Leave unknown, user-defined and string literal coercions to the server.
-            if (value.arrayDimensions || (actual && expected && actual != expected && !gaussInstrCast &&
-                q.expressions.at(e.operands[arg]).kind != ExprKind::String))
-              c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands[arg]).origin,
+            if (value.arrayDimensions || incompatibleOid ||
+                (actual && expected && actual != expected && !gaussInstrCast && !untypedString))
+              c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(id).origin,
                        "argument type is incompatible with the native " + op->name + " signature");
           }
         }
+        if (op->nativeProfile == SqlExtension::YugabyteDb && op->name == "YB_HASH_CODE")
+          for (std::size_t arg = 0; arg < operands.size(); ++arg) {
+            const auto &input = q.expressions.at(e.operands[arg]);
+            if (input.kind == ExprKind::String || input.kind == ExprKind::Null)
+              c.report(DiagnosticCode::InvalidQueryShape, input.origin,
+                       "YB_HASH_CODE requires a declared type for this argument");
+            else if (operands[arg].arrayDimensions)
+              c.report(DiagnosticCode::InvalidQueryShape, input.origin,
+                       "YB_HASH_CODE does not support array inputs");
+          }
         type = *op->nativeResult;
         if (op->strict && std::any_of(operands.begin(), operands.end(), [](const auto &argument) {
               return argument.family == TypeFamily::Null || argument.nullability == Nullability::Nullable;

@@ -6233,8 +6233,11 @@ class Completer {
           (tsql && !routine.procedure && (routine.kind == RoutineKind::Scalar || routine.kind == RoutineKind::Unknown));
     };
     bool offered = false;
+    bool knownRoutine = false;
     const auto offer = [&](const RoutineDefinition &routine) {
-      if (!routine.parameters || !callable(routine)) return;
+      if (!callable(routine)) return;
+      knownRoutine = true;
+      if (!routine.parameters) return;
       const auto &parameters = *routine.parameters;
       if (routine.oracleRecordType && !options.language.oracleAtLeast(18)) return;
       if (routine.oracleRecordType && !quotedPrefix && options.language.oracleAtLeast(21) &&
@@ -6280,6 +6283,16 @@ class Completer {
         if (tsql)
           for (const auto &routine : catalog->findRoutines(context, name, false))
             offer(routine);
+      }
+    }
+    if (!knownRoutine && dialect == Dialect::PostgreSQL && !site.procedure &&
+        (site.routine.size() == 2 || postgresCatalogOperatorsFirst(context))) {
+      const auto builtin = builtinOperator({dialect, options.language.extension}, site.routine,
+          std::vector<bool>(site.routine.size(), true), site.index);
+      if (builtin && builtin->nativeFormals) {
+        RoutineDefinition signature;
+        signature.parameters = builtin->nativeFormals;
+        offer(signature);
       }
     }
     if (!offered && dialect == Dialect::PostgreSQL && options.language.extension == SqlExtension::None &&
@@ -9243,6 +9256,13 @@ class Completer {
       for (const auto &r : listing) emit(r, catalog->current() ? "" : " · cached");
     }
     if (tableValued) {
+      if (dialect == Dialect::PostgreSQL && !procedure &&
+          (qualifier.empty() || (qualifier.size() == 1 && qualifier.front() == "pg_catalog")))
+        for (const auto &builtin : builtinOperators({dialect, options.language.extension})) {
+          if (!builtin.nativeTableResult) continue;
+          const auto name = spelling(canonicalIdentifier(dialect, builtin.name, false), quotedPrefix);
+          call(builtin.name, name, "native function returning named fields", CompletionKind::Function, 120);
+        }
       if (dialect == Dialect::Oracle && qualifier.empty() && !quotedPrefix)
         call("TABLE", "TABLE", "Oracle collection row source", CompletionKind::Function, 120);
       if (dialect == Dialect::PostgreSQL && options.language.extension == SqlExtension::None &&

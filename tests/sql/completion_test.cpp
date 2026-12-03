@@ -131,6 +131,15 @@ int main() {
       expect(explain("SELECT i.id FROM items AS i FOR UPDATE OF i|"), "i", CompletionKind::Alias);
       check(!find(explain("SELECT id FROM items FOR UPDATE W|"), "WAIT", CompletionKind::Keyword),
             "YugabyteDB inherited an unsupported numeric row-lock wait");
+      expect(explain("SELECT * FROM yb_serv|"), "YB_SERVERS", CompletionKind::Function);
+      expect(explain("SELECT * FROM pg_catalog.yb_table_p|"), "YB_TABLE_PROPERTIES", CompletionKind::Function);
+      expect(explain("SELECT s.po| FROM yb_servers() AS s"), "port", CompletionKind::Column);
+      expect(explain("SELECT s.uni| FROM yb_servers() AS s"), "universe_uuid", CompletionKind::Column);
+      expect(explain("SELECT * FROM yb_table_properties(table_o|)"), "table_oid", CompletionKind::RoutineParameter);
+      expect(explain("SELECT yb_is_database_colocated(check_l|)"), "check_legacy", CompletionKind::RoutineParameter);
+      options.language.nativeProductVersion = parseEngineVersion("2.20.0.0");
+      check(!find(explain("SELECT s.uni| FROM yb_servers() AS s"), "universe_uuid", CompletionKind::Column),
+            "YugabyteDB system-function completion used the wrong native release");
     }
     {
       CompletionOptions options;

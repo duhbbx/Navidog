@@ -3613,7 +3613,8 @@ public:
       const auto restriction = m.distinct ? "DISTINCT" :
           (!m.groupBy.empty() || !m.groupingSets.empty() || m.having) ? "GROUP BY or HAVING" :
           features && features->aggregate ? "aggregate functions" :
-          features && features->window ? "window functions" : nullptr;
+          features && features->window ? "window functions" :
+          features && features->tableFunction ? "set-returning projections" : nullptr;
       if (restriction)
         c.report(DiagnosticCode::InvalidQueryShape, m.rowLocks.front().origin,
                  std::string("row locking cannot be applied in a query with ") + restriction);
@@ -4358,10 +4359,14 @@ private:
               namedActualsMatch(candidate, named))
             candidates.push_back(std::move(candidate));
         }
-      const auto *shape = macro ? macro->tableResult.get() :
+      auto *shape = macro ? macro->tableResult.get() :
           candidates.size() == 1 ? candidates.front().tableResult.get() : nullptr;
-      const auto builtin = call.routineResolved ? std::optional<OperatorInfo>{}
-          : builtinOperator(c.dialect, call.name, call.nameQuoted, count);
+      const auto builtin = call.routineResolved && call.routineSchema != "pg_catalog"
+          ? std::optional<OperatorInfo>{}
+          : builtinOperator(c.model.sourceProfile(), call.name, call.nameQuoted, count);
+      if (!shape && builtin && builtin->nativeTableResult &&
+          call.routineResolved && call.routineSchema == "pg_catalog")
+        shape = builtin->nativeTableResult(c.options);
       const bool knownScalar = !shape && ((builtin && builtin->kind == RoutineKind::Scalar) ||
           ((call.routineType || kind == RoutineKind::Scalar) &&
            (call.type != ValueType::Unknown || (call.routineType && call.routineType->family != TypeFamily::Unknown))));
@@ -5817,7 +5822,8 @@ private:
     }
     const auto knownNullableTable = [&](std::size_t i) {
       const auto &table = m.tables[i];
-      return nullable[i] && !table.query && table.definition && table.definition->kind == ObjectKind::Table;
+      return nullable[i] && !table.query && !table.postgresTableFunction && !table.postgresJsonTable &&
+          table.definition && table.definition->kind == ObjectKind::Table;
     };
     std::set<std::size_t> lockedTables;
     for (std::size_t n = 0; n < s.rowLocks.size(); ++n) {
@@ -6704,9 +6710,12 @@ private:
           name = e.value == "LEADING" ? "ltrim" : e.value == "TRAILING" ? "rtrim" : "btrim";
         if (name.empty() && e.kind == ExprKind::MergeAction && m.postgresReturning)
           name = "merge_action";
+        if (name.empty() && c.dialect == Dialect::PostgreSQL && e.kind == ExprKind::Call && !e.name.empty())
+          name = e.name.back();
         if (name.empty())
           result.complete = false;
-        result.columns.push_back({std::move(name), e.type});
+        const auto sqlType = e.sqlType ? std::make_shared<const SqlType>(c.model.types.get(e.sqlType)) : nullptr;
+        result.columns.push_back({std::move(name), e.type, sqlType});
       }
     }
     if (lastExcludedStar.end && result.arityKnown && result.columns.empty())
@@ -7120,13 +7129,25 @@ private:
       if (procedure || !call || c.options.extension == SqlExtension::None) return {};
       const auto builtin = builtinOperator(c.model.sourceProfile(), name, call->nameQuoted, arguments);
       if (!builtin || builtin->nativeProfile == SqlExtension::None) return {};
-      if ((name.size() == 2 || postgresCatalogOperatorsFirst(names)) && named.empty() &&
+      const bool catalogFirst = name.size() == 2 || postgresCatalogOperatorsFirst(names);
+      if (catalogFirst &&
           arguments >= builtin->minArguments && arguments <= builtin->maxArguments) {
-        call->routineSchema = "pg_catalog";
-        call->routineType = builtin->nativeResult;
-        call->routineKind = builtin->kind;
-        call->routineVolatility = builtin->volatility;
-        call->routineResolved = true;
+        if (builtin->nativeFormals && !named.empty()) {
+          RoutineDefinition signature;
+          signature.parameters = builtin->nativeFormals;
+          if (!namedActualsMatch(signature, named)) {
+            c.report(DiagnosticCode::RoutineArgumentName, origin,
+                     "named arguments do not match the native " + builtin->name + " signature");
+            return ValueType::Unknown;
+          }
+        }
+        if (named.empty() || builtin->nativeFormals) {
+          call->routineSchema = "pg_catalog";
+          call->routineType = builtin->nativeResult;
+          call->routineKind = builtin->kind;
+          call->routineVolatility = builtin->volatility;
+          call->routineResolved = true;
+        }
       }
       return builtin->fixedResult;
     };
@@ -7413,8 +7434,8 @@ private:
   }
 };
 } // namespace
-std::vector<QueryId> lowerAndBind(Compilation &c, const CatalogSnapshot *catalog,
-                                  const NameResolutionContext &names) {
+void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
+                     const NameResolutionContext &names) {
   ScriptContext script(c.dialect, catalog, names);
   std::vector<QueryId> bindingOrder;
   Lowering lower(c, &script, names, bindingOrder);
@@ -7425,8 +7446,6 @@ std::vector<QueryId> lowerAndBind(Compilation &c, const CatalogSnapshot *catalog
     if (c.options.describeSelectArity && c.statements.size() == 1 &&
         c.diagnostics.size() == errors)
       c.selectArity = lower.selectArity(root);
-    if (c.options.describeQueryOutput && c.statements.size() == 1 && c.diagnostics.size() == errors)
-      c.queryOutput = lower.queryOutput(root);
     if (c.dialect == Dialect::TiDB && c.diagnostics.size() == errors)
       validateTiDbTtlAmount(c, c.model.at(root - 1));
     if (c.diagnostics.size() == errors)
@@ -7436,6 +7455,9 @@ std::vector<QueryId> lowerAndBind(Compilation &c, const CatalogSnapshot *catalog
           throw CompilationAborted{};
       }
   }
-  return bindingOrder;
+  validateModelSemantics(c, bindingOrder);
+  inferSqlTypes(c, bindingOrder);
+  if (c.options.describeQueryOutput && c.model.roots.size() == 1 && c.diagnostics.empty())
+    c.queryOutput = lower.queryOutput(c.model.roots.front());
 }
 } // namespace navidog::sql::compiler

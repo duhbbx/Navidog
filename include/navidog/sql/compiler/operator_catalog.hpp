@@ -16,6 +16,8 @@ struct OperatorInfo {
   SqlExtension nativeProfile = SqlExtension::None;
   std::shared_ptr<const SqlType> nativeResult;
   std::shared_ptr<const std::vector<SqlType>> nativeParameters;
+  std::shared_ptr<const std::vector<RoutineFormalParameter>> nativeFormals;
+  const TableDefinition *(*nativeTableResult)(const LanguageOptions &) = nullptr;
 };
 // Partial native aggregate signature/result facts. Unknown attributes stay
 // unknown; descriptor equality alone is not cross-engine execution equivalence.
