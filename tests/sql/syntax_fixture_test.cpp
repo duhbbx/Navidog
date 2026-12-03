@@ -184,6 +184,7 @@ sql::LanguageOptions fixtureLanguage(sql::DialectProfile profile, const std::str
     options.mariaDbVersion = {parsed->major, *parsed->minor};
     break;
   case Dialect::PostgreSQL: options.postgresMajor = parsed->major; break;
+  case Dialect::H2: options.nativeProductVersion = parsed; break;
   case Dialect::Oracle:
     options.oracleMajor = parsed->major;
     options.oracleReleaseUpdate = parsed->minor;

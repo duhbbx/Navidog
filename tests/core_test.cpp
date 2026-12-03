@@ -557,6 +557,16 @@ private slots:
                 explicitFamily.nativeProductVersion);
         snapshot->invalidated = true;
         QVERIFY(!compilerVersionsWithMetadata({}, kind, "app", snapshot).nativeProductVersion);
+
+        constexpr auto h2 = DatabaseKind::H2;
+        auto oldH2 = compilerServerVersions(h2, DatabaseVersion::Auto, DatabaseVersion::Unknown, "1.4.197 (2018-03-18)");
+        QVERIFY(oldH2.nativeProductVersion == sc::parseEngineVersion("1.4.197"));
+        snapshot->driver = h2;
+        snapshot->serverVersion = "2.3.232 (2024-08-11)";
+        snapshot->invalidated = false;
+        prepareMetadataTypeFacts(*snapshot);
+        QVERIFY(compilerVersionsWithMetadata({}, h2, "app", snapshot).nativeProductVersion ==
+                sc::parseEngineVersion("2.3.232"));
     }
 
     void cockroachNativePlanDoesNotExecuteSql() {

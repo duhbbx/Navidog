@@ -367,7 +367,7 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     }
   } else if(name=="BOOL" || name=="BOOLEAN") {type.family=TypeFamily::Boolean;if(mysql(dialect)){type.family=TypeFamily::Integer;type.bits=8;type.unsignedInteger=false;}}
   else if(name=="BIT" && dialect==Dialect::SQLServer){type.family=TypeFamily::Integer;type.bits=1;type.unsignedInteger=true;}
-  else if(name=="INTERVAL" && (dialect==Dialect::PostgreSQL || dialect==Dialect::Oracle)) {
+  else if(name=="INTERVAL" && (dialect==Dialect::PostgreSQL || dialect==Dialect::Oracle || dialect==Dialect::H2)) {
     type.family=TypeFamily::Interval;
     if(syntax.intervalType) {
       const auto &s=*syntax.intervalType;
@@ -392,7 +392,11 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     if(dialect==Dialect::SQLServer && name=="TIMESTAMP"){type.family=TypeFamily::Binary;type.length=8;type.lengthUnit=LengthUnit::Bytes;type.flavor="rowversion";}
     else {
       type.family=name=="TIME" || name=="TIMETZ"?TypeFamily::Time:TypeFamily::Timestamp;
-      count(1);if(!syntax.arguments.empty()){type.precision=arg(0);if(!type.precision || *type.precision<0 || *type.precision>(dialect==Dialect::SQLServer?7:dialect==Dialect::Oracle?9:6))error("fractional-second precision is outside this dialect's supported range");}
+      const auto maxPrecision = dialect == Dialect::SQLServer ? 7 :
+          (dialect == Dialect::Oracle || dialect == Dialect::H2) ? 9 : 6;
+      count(1);if(!syntax.arguments.empty()){type.precision=arg(0);if(!type.precision || *type.precision<0 || *type.precision>maxPrecision)error("fractional-second precision is outside this dialect's supported range");}
+      if (dialect == Dialect::H2 && !type.precision)
+        type.precision = use == TypeUse::Literal ? 9 : type.family == TypeFamily::Time ? 0 : 6;
       type.timeZone=name=="TIMESTAMPTZ" || name=="TIMETZ" || name=="DATETIMEOFFSET" || has("WITH TIME ZONE")?TimeZoneKind::With:has("WITH LOCAL TIME ZONE")?TimeZoneKind::Local:TimeZoneKind::Without;
       type.flavor=name=="DATETIME" || (mysql(dialect) && use==TypeUse::Literal && name=="TIMESTAMP")?"datetime":std::string{};
       if(use==TypeUse::Literal && dialect==Dialect::Oracle && name=="TIMESTAMP" && syntax.modifiers.empty())

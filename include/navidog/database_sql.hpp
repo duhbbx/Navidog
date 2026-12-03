@@ -148,6 +148,8 @@ inline std::optional<sql::compiler::EngineVersion> compilerDistributedMySqlVersi
     return sql::compiler::EngineVersion{major, {}, {}, {}};
 }
 inline std::optional<sql::compiler::EngineVersion> compilerProductVersion(DatabaseKind kind, const QString &raw) {
+    if (kind == DatabaseKind::H2)
+        return sql::compiler::parseEngineVersion(raw.trimmed().section(' ', 0, 0).toStdString());
     if (kind == DatabaseKind::OpenGauss)
         return sql::compiler::parseEngineVersion(openGaussVersionNumber(raw).toStdString());
     if (kind == DatabaseKind::CockroachDb)
@@ -169,6 +171,14 @@ inline sql::compiler::ServerVersionOptions compilerServerVersions(
         result.tiDbVersion = compilerDistributedMySqlVersion(kind, selected, detected, raw);
     else if (isOceanBase(kind))
         result.oceanBaseVersion = compilerDistributedMySqlVersion(kind, selected, detected, raw);
+    else if (kind == DatabaseKind::H2) {
+        using V = DatabaseVersion;
+        const auto exact = compilerProductVersion(kind, raw);
+        const bool automatic = selected == V::Auto || selected == V::Unknown;
+        if (exact && (automatic || exact->major == 2)) result.nativeProductVersion = exact;
+        else if (selected == V::H2_2 || (automatic && detected == V::H2_2))
+            result.nativeProductVersion = sql::compiler::EngineVersion{2, {}, {}, {}};
+    }
     else if (kind == DatabaseKind::OpenGauss) {
         using V = DatabaseVersion;
         const auto exact = compilerProductVersion(kind, raw);

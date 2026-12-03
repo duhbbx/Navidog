@@ -4988,6 +4988,13 @@ int main() {
     expect(complete(my, "SELECT CAST(received AT TIME ZONE '+00:00' AS DATE|"), "DATETIME", CompletionKind::Keyword);
     const auto tidbZone = complete(Dialect::TiDB, "SELECT CAST(received AT T|");
     check(!find(tidbZone, "TIME ZONE", CompletionKind::Keyword), "TiDB completion offered the MySQL UTC CAST clause");
+    expect(complete(Dialect::H2, "SELECT CURRENT_TIMESTAMP AT LO|"), "LOCAL", CompletionKind::Keyword);
+    expect(complete(Dialect::H2, "SELECT CURRENT_TIMESTAMP AT T|"), "TIME ZONE", CompletionKind::Keyword);
+    CompletionOptions legacyH2;
+    legacyH2.language.nativeProductVersion = parseEngineVersion("1.4.197");
+    const std::string zonedH2 = "SELECT CURRENT_TIMESTAMP AT LO";
+    check(!find(completeSql(Dialect::H2, zonedH2, zonedH2.size(), nullptr, {}, legacyH2), "LOCAL", CompletionKind::Keyword),
+          "legacy H2 completion offered unavailable AT LOCAL");
     r = complete(pg, "CALL pro|", &c);
     expect(r, "process_order", CompletionKind::Procedure);
     r = complete(pg, "CREATE TA|");

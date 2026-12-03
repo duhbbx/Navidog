@@ -1,0 +1,19 @@
+case timestamp-and-time-zone-expressions valid version=2.3.232 <<SQL
+SELECT TIMESTAMP '2026-12-04 08:00:00' AT TIME ZONE 'UTC' AS value_utc,
+       (TIMESTAMP '2026-12-04 08:00:00' AT TIME ZONE 'UTC') AT TIME ZONE '+09:00' AS converted,
+       TIME '08:00:00' AT LOCAL AS local_time,
+       TIMESTAMP '2026-12-04 08:00:00' AT TIME ZONE INTERVAL -'02:30' HOUR TO MINUTE AS shifted;
+SQL
+
+case timestamp-zone-unavailable-in-old-release syntax-error UnsupportedVersion version=1.4.197 <<SQL
+SELECT CURRENT_TIMESTAMP AT TIME ZONE 'UTC';
+SQL
+
+case first-release-with-zone-operators valid version=1.4.200 <<SQL
+SELECT TIMESTAMP '2026-12-04 08:00:00' AT TIME ZONE 'UTC',
+       TIMESTAMP WITH TIME ZONE '2026-12-04 08:00:00+00' AT LOCAL;
+SQL
+
+case date-is-not-timestamp semantic-error InvalidQueryShape version=2.3.232 <<SQL
+SELECT DATE '2026-12-04' AT TIME ZONE 'UTC';
+SQL

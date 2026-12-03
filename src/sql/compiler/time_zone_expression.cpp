@@ -24,9 +24,12 @@ std::optional<ExprId> Parser::timeZoneSuffix(ExprId input, std::size_t begin, in
   const auto status = useLocal ? local : named;
   if (status == FeatureStatus::Unavailable)
     fail("this time zone expression is unavailable in the local dialect profile", DiagnosticCode::UnsupportedSyntax);
-  if (status == FeatureStatus::RequiresNewerVersion)
+  if (status == FeatureStatus::RequiresNewerVersion) {
+    if (context_.dialect == Dialect::H2)
+      fail("AT TIME ZONE and AT LOCAL require H2 1.4.200 or later", DiagnosticCode::UnsupportedVersion);
     fail(useLocal ? "AT LOCAL requires PostgreSQL 17 or later" : "AT TIME ZONE requires SQL Server 2016 or later",
          DiagnosticCode::UnsupportedVersion);
+  }
   if (context_.dialect == Dialect::Oracle) {
     const auto &value = context_.ast.expression(input);
     if (value.kind == ExprKind::Subquery)
@@ -43,7 +46,9 @@ std::optional<ExprId> Parser::timeZoneSuffix(ExprId input, std::size_t begin, in
   expect("TIME");
   if (completionNameAhead()) nameCompletionProbe_->keywords = {"ZONE"};
   expect("ZONE");
-  const auto zone = expression(binding + 1);
+  // H2 reads a full expression on the right. Parentheses can terminate that
+  // expression before a following predicate, arithmetic operator or AT.
+  const auto zone = expression(context_.dialect == Dialect::H2 ? 0 : binding + 1);
   return node({ExprKind::AtTimeZone, {begin, previous().range.end}, "AT TIME ZONE", {}, {input, zone}});
 }
 ExprId Parser::mySqlUtcCast(ExprId input, std::size_t begin) {

@@ -2312,6 +2312,24 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           issue(errors, e.origin, "time zone conversion requires an explicit target zone and result type mapping");
           continue;
         }
+        if (local && source == Dialect::H2 && e.operands.size() == 1 &&
+            !(options.language.nativeProductVersion == targetLanguage.nativeProductVersion)) {
+          const auto &input = model.types.get(q.expressions.at(e.operands.front()).sqlType);
+          const auto legacy = [](const std::optional<EngineVersion> &version) -> std::optional<bool> {
+            if (!version) return {};
+            if (!version->couldMeet(2, 2, 220)) return true;
+            if (version->major > 2 || (version->minor && *version->minor > 2) || version->patch) return false;
+            return {};
+          };
+          const auto from = legacy(options.language.nativeProductVersion);
+          const auto to = legacy(targetLanguage.nativeProductVersion);
+          // H2 2.2.220 changed AT LOCAL to convert already-zoned values to
+          // the session zone. A target with the other behavior needs a mapping.
+          if (input.timeZone != TimeZoneKind::Without && (!from || !to || from != to)) {
+            issue(errors, e.origin, "H2 AT LOCAL on a zoned operand changes behavior across version 2.2.220");
+            continue;
+          }
+        }
         if (featureStatus(target, targetLanguage, feature) == FeatureStatus::Available) continue;
         if (local && source == Dialect::PostgreSQL && model.sourceExtension == SqlExtension::None &&
             e.operands.size() == 1) {

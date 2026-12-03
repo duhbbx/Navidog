@@ -1099,6 +1099,7 @@ class Inference {
     const bool cockroach = c.options.extension == SqlExtension::CockroachDb;
     const bool openGauss = c.options.extension == SqlExtension::OpenGauss;
     const bool sqlServer = c.dialect == Dialect::SQLServer;
+    const bool h2 = c.dialect == Dialect::H2;
     const auto &input = operands.front();
     const auto character = [](TypeFamily family) {
       return family == TypeFamily::String || family == TypeFamily::Character || family == TypeFamily::VarCharacter;
@@ -1113,13 +1114,17 @@ class Inference {
     const auto report = [&](std::size_t operand, const char *message) {
       c.report(DiagnosticCode::InvalidQueryShape, query.expressions.at(call.operands[operand]).origin, message);
     };
-    const bool intervalZone = postgres && !duckDb && !cockroach;
+    const bool intervalZone = (postgres && !duckDb && !cockroach) || h2;
     if (operands.size() == 2) {
       const auto &zone = operands.back();
-      const bool valid = (character(zone.family) && !(sqlServer && (zone.flavor == "TEXT" || zone.flavor == "NTEXT"))) ||
-                         (intervalZone && zone.family == TypeFamily::Interval) || (openGauss && numeric(zone.family));
+      const bool valid = (character(zone.family) && !(sqlServer && (zone.flavor == "TEXT" || zone.flavor == "NTEXT")) &&
+                            !(h2 && (zone.flavor == "CLOB" || zone.flavor == "NCLOB"))) ||
+                         (intervalZone && zone.family == TypeFamily::Interval &&
+                            (!h2 || (zone.intervalLeading != IntervalField::Year && zone.intervalLeading != IntervalField::Month))) ||
+                         ((openGauss || h2) && numeric(zone.family));
       if (zone.arrayDimensions || (known(zone) && !valid)) {
         report(1, openGauss ? "openGauss AT TIME ZONE requires a character or numeric zone, or an interval offset" :
+                  h2 ? "H2 AT TIME ZONE requires a character or numeric zone, or a day-time interval" :
                   intervalZone ? "AT TIME ZONE requires a character zone or an interval offset" :
                                  "AT TIME ZONE requires a character zone expression");
         return {};
@@ -1131,6 +1136,18 @@ class Inference {
         report(1, "DuckDB AT TIME ZONE requires a named zone rather than a numeric UTC offset");
         return {};
       }
+    }
+    if (h2) {
+      if (input.arrayDimensions || input.family == TypeFamily::Null ||
+          (known(input) && input.family != TypeFamily::Time && input.family != TypeFamily::Timestamp)) {
+        report(0, "H2 AT TIME ZONE and AT LOCAL require a TIME or TIMESTAMP value");
+        return {};
+      }
+      if (input.family != TypeFamily::Time && input.family != TypeFamily::Timestamp) return {};
+      auto result = input;
+      result.timeZone = TimeZoneKind::With;
+      result.nullability = combined(operands);
+      return result;
     }
     if (cockroach && std::any_of(operands.begin(), operands.end(), [](const auto &operand) {
           return operand.family == TypeFamily::Null;
@@ -1166,10 +1183,17 @@ class Inference {
                           ? TypeFamily::Time : TypeFamily::Timestamp;
       if (result.family == TypeFamily::Time) result.timeZone = TimeZoneKind::With;
       else if (openGaussDate) {
-        // Mode A defines DATE as timestamp without time zone. Unset mode
-        // leaves the result's zone unspecified until the server is known.
-        if (c.options.openGaussMode)
-          result.timeZone = c.options.openGaussMode == OpenGaussMode::Oracle ? TimeZoneKind::With : TimeZoneKind::Without;
+        // Mode A's DATE spelling maps to timestamp without time zone, but
+        // CURRENT_DATE still returns the actual calendar-date type.
+        const auto &value = query.expressions.at(call.operands.front());
+        if (value.kind == ExprKind::Call && value.name.size() == 1 && asciiUpper(value.name.front()) == "CURRENT_DATE")
+          result.timeZone = TimeZoneKind::Without;
+        else if (c.options.openGaussMode == OpenGaussMode::Oracle) {
+          if (value.kind == ExprKind::TypedLiteral || value.kind == ExprKind::Cast)
+            result.timeZone = TimeZoneKind::With;
+        } else if (c.options.openGaussMode) {
+          result.timeZone = TimeZoneKind::Without;
+        }
       } else if (postgresPreferred || input.timeZone == TimeZoneKind::With || openGaussNumeric)
         result.timeZone = TimeZoneKind::Without;
       else if (input.timeZone == TimeZoneKind::Without || openGaussString || (duckDb && input.family == TypeFamily::Date))
@@ -2720,11 +2744,18 @@ class Inference {
             report(name+" integer literal exceeds this dialect's signed execution range");
         }
       }
-      if(pg || ora || my || c.dialect==Dialect::SQLServer) {
+      const bool h2 = c.dialect == Dialect::H2;
+      const bool openGaussMySql = c.options.extension == SqlExtension::OpenGauss &&
+          c.options.openGaussMode == OpenGaussMode::MySql;
+      if(pg || ora || my || h2 || c.dialect==Dialect::SQLServer) {
         if(name=="NOW" || name=="CURRENT_TIMESTAMP" || name=="LOCALTIMESTAMP" || name=="GETDATE" || name=="SYSDATETIME" || name=="SYSDATE" || name=="SYSTIMESTAMP" || (my && name=="UTC_TIMESTAMP") ||
            (c.dialect==Dialect::SQLServer && (name=="GETUTCDATE" || name=="SYSUTCDATETIME" || name=="SYSDATETIMEOFFSET"))) {
           type={};type.family=TypeFamily::Timestamp;
           type.timeZone=(pg && (name=="NOW" || name=="CURRENT_TIMESTAMP")) || (ora && (name=="SYSTIMESTAMP" || name=="CURRENT_TIMESTAMP"))?TimeZoneKind::With:TimeZoneKind::Without;
+          if (h2 && name == "CURRENT_TIMESTAMP") type.timeZone = TimeZoneKind::With;
+          if (openGaussMySql && name == "CURRENT_TIMESTAMP") type.timeZone = TimeZoneKind::Without;
+          if (c.options.extension == SqlExtension::OpenGauss && !c.options.openGaussMode && name == "CURRENT_TIMESTAMP")
+            type.timeZone = TimeZoneKind::Unknown;
           if(my || name=="GETDATE")type.flavor="datetime";
           if (c.dialect == Dialect::SQLServer) {
             if (name == "CURRENT_TIMESTAMP" || name == "GETUTCDATE") type.flavor = "datetime";
@@ -2736,7 +2767,10 @@ class Inference {
           type={};type.family=ora?TypeFamily::Timestamp:TypeFamily::Date;if(ora)type.flavor="oracle-date";
           type.nullability=Nullability::NotNull;
         } else if(name=="CURRENT_TIME" || name=="LOCALTIME" || (my && (name=="CURTIME" || name=="UTC_TIME"))) {
-          type={};type.family=TypeFamily::Time;type.timeZone=pg && name=="CURRENT_TIME"?TimeZoneKind::With:TimeZoneKind::Without;
+          type={};type.family=TypeFamily::Time;
+          type.timeZone = (pg || h2) && name == "CURRENT_TIME" && !openGaussMySql ? TimeZoneKind::With : TimeZoneKind::Without;
+          if (c.options.extension == SqlExtension::OpenGauss && !c.options.openGaussMode && name == "CURRENT_TIME")
+            type.timeZone = TimeZoneKind::Unknown;
           type.nullability=Nullability::NotNull;
         }
       }
@@ -2774,7 +2808,7 @@ class Inference {
             if (nonzero==std::string_view::npos) type.precision=0;
             else {
               digits.remove_prefix(nonzero);
-              if (negative || digits.size()>1 || digits.front()>'0'+(ora?9:6))
+              if (negative || digits.size()>1 || digits.front()>'0'+((ora || h2)?9:6))
                 c.report(DiagnosticCode::InvalidQueryShape,argument.origin,"temporal precision is outside this dialect's supported range");
               else type.precision=digits.front()-'0';
             }
@@ -2784,6 +2818,7 @@ class Inference {
             type.precision.reset();
           } else c.report(DiagnosticCode::InvalidQueryShape,argument.origin,"temporal precision requires an integer literal");
         } else if(my && precisionFunction)type.precision=0;
+        else if(h2 && precisionFunction)type.precision=type.family==TypeFamily::Time?0:6;
       }
       if(op->kind==RoutineKind::Aggregate) {
         const auto resolved=resolveAggregateType(c.dialect,name,child(0),c.options.db2Aggregates);

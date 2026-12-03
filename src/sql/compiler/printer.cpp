@@ -753,7 +753,7 @@ class Printer {
         put(e.value);
         break;
       case ExprKind::Interval: {
-        if(!e.interval || (!mysql() && !oracle() && dialect!=Dialect::PostgreSQL))
+        if(!e.interval || (!mysql() && !oracle() && !h2() && dialect!=Dialect::PostgreSQL))
           fail("invalid interval expression",DiagnosticCode::InvalidQueryShape);
         const auto &s=*e.interval;
         if(const auto error=validateIntervalSpec(s,dialect);!error.empty())fail(error,DiagnosticCode::InvalidQueryShape);
@@ -763,17 +763,17 @@ class Printer {
           text(std::string(" ")+intervalUnitName(s.mysqlUnit));child(e.operands[0]);
         } else {
           if(!e.operands.empty() || s.mysqlUnit!=IntervalUnit::None)fail("invalid interval literal shape");
-          if(s.prefixPrecision) {if(oracle() || !s.fractionalPrecision)fail("invalid interval prefix precision");put("("+std::to_string(*s.fractionalPrecision)+") ");}
+          if(s.prefixPrecision) {if(oracle() || h2() || !s.fractionalPrecision)fail("invalid interval prefix precision");put("("+std::to_string(*s.fractionalPrecision)+") ");}
           literal(e.value,false);
           if(s.leading!=IntervalField::None) {
             put(std::string(" ")+intervalFieldName(s.leading));
-            if(oracle() && s.leadingPrecision) {
+            if((oracle() || h2()) && s.leadingPrecision) {
               put("("+std::to_string(*s.leadingPrecision));
               if(s.leading==IntervalField::Second && s.fractionalPrecision)put(","+std::to_string(*s.fractionalPrecision));
               put(")");
             }
             if(s.trailing!=IntervalField::None)put(std::string(" TO ")+intervalFieldName(s.trailing));
-            if(s.fractionalPrecision && !s.prefixPrecision && (!oracle() || s.leading!=IntervalField::Second))
+            if(s.fractionalPrecision && !s.prefixPrecision && (!(oracle() || h2()) || s.leading!=IntervalField::Second))
               put("("+std::to_string(*s.fractionalPrecision)+")");
           }
         }
@@ -6369,9 +6369,14 @@ void Printer::type(const BasicTypeSpec<std::vector<std::string>> &t) {
     if(s.prefixPrecision)put("("+std::to_string(*s.fractionalPrecision)+")");
     if(s.leading!=IntervalField::None) {
       put(std::string(" ")+intervalFieldName(s.leading));
-      if(s.leadingPrecision)put("("+std::to_string(*s.leadingPrecision)+")");
+      const bool combined = h2() && s.leading == IntervalField::Second && s.leadingPrecision && s.fractionalPrecision;
+      if(s.leadingPrecision) {
+        put("("+std::to_string(*s.leadingPrecision));
+        if(combined)put(","+std::to_string(*s.fractionalPrecision));
+        put(")");
+      }
       if(s.trailing!=IntervalField::None)put(std::string(" TO ")+intervalFieldName(s.trailing));
-      if(s.fractionalPrecision && !s.prefixPrecision)put("("+std::to_string(*s.fractionalPrecision)+")");
+      if(s.fractionalPrecision && !s.prefixPrecision && !combined)put("("+std::to_string(*s.fractionalPrecision)+")");
     }
   }
   for (const auto &modifier : t.modifiers)
