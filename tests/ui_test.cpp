@@ -1516,12 +1516,17 @@ private slots:
                  standardDelegate.sizeHint(geometry, index));
 
         auto *database = connection->child(0);
-        QCOMPARE(database->icon(0).pixmap(16, 16).toImage(), sqliteIcon);
+        const QIcon databaseGlyph(":/navigation-icons/database.png");
+        QVERIFY(!databaseGlyph.pixmap(16, 16).isNull());
+        QCOMPARE(database->icon(0).pixmap(16, 16).toImage(), databaseGlyph.pixmap(16, 16).toImage());
         const auto databaseIcon = database->icon(0).cacheKey();
         const auto closedDatabase = paintIcon(database);
         navigation->openDatabase(database);
         QTRY_VERIFY(navigation->namespaceOpen(database));
         QCOMPARE(database->icon(0).cacheKey(), databaseIcon);
+        const QIcon tableGlyph(":/navigation-icons/table.png");
+        QVERIFY(!tableGlyph.pixmap(16, 16).isNull());
+        QCOMPARE(database->child(0)->icon(0).pixmap(16, 16).toImage(), tableGlyph.pixmap(16, 16).toImage());
         const auto openDatabase = paintIcon(database);
         QVERIFY(contrast(closedDatabase) > 0);
         QVERIFY(contrast(closedDatabase) < contrast(openDatabase));

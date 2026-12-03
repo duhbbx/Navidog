@@ -44,6 +44,41 @@ enum ItemRole {
     DatabaseArtworkRole
 };
 
+QIcon navigationObjectIcon(const QString& kind, bool expandable = false) {
+    static const auto icons = [] {
+        QHash<QString, QIcon> result;
+        const auto add = [&result](const QString& asset, std::initializer_list<const char*> kinds) {
+            const QIcon icon(":/navigation-icons/" + asset + ".png");
+            for (const auto* value : kinds) result.insert(QString::fromLatin1(value), icon);
+        };
+        add("database", {"database"});
+        add("database-inactive", {"inactiveDatabase"});
+        add("schema", {"schema"});
+        add("folder", {"connectionGroup", "tableGroup", "querySnippets", "snippetGroup", "etcdDirectory"});
+        add("table", {"table", "tables", "mongoCollection", "mongoCollections", "tdChildren", "tdStables"});
+        add("view", {"view", "views"});
+        add("materialized-view", {"materializedView", "materializedViews"});
+        add("procedure", {"procedure", "procedures"});
+        add("function", {"function", "functions"});
+        add("trigger", {"trigger", "triggers"});
+        add("event", {"event", "events", "job", "jobs"});
+        add("users", {"user", "users", "kafkaGroup", "kafkaGroups", "rocketGroup", "rocketGroups"});
+        add("column", {"column", "parameter", "parameters"});
+        add("columns", {"columns"});
+        add("key", {"index", "indexes", "keys", "primaryKey", "uniqueKey", "constraints", "check", "checks",
+                    "redisKey", "redisKeys"});
+        add("link", {"foreignKey", "foreignKeys", "synonym", "synonyms", "nebulaEdge", "nebulaEdges",
+                     "neoType", "neoTypes", "rabbitBindings"});
+        add("sequence", {"sequence", "sequences", "rocketQueues", "rocketOffsets"});
+        add("network", {"neoLabel", "neoLabels", "nebulaSpace", "nebulaTag", "nebulaTags",
+                        "kafkaBrokers", "rocketBrokers", "zooNode", "iotdbDevice", "iotdbDevices"});
+        add("query", {"querySnippet"});
+        return result;
+    }();
+    const auto icon = icons.constFind(kind);
+    return icon != icons.cend() ? *icon : navidog::ui::objectIcon(kind, expandable);
+}
+
 // Local snippets stay after catalog rows, including rows added by a refresh.
 int catalogInsertionRow(const QTreeWidgetItem *parent) {
     const int count = parent->childCount();
@@ -116,7 +151,7 @@ class NavigationTree final : public navidog::ui::ObjectTree {
         const int inset = (indentation() - side) / 2;
         const int x = layoutDirection() == Qt::RightToLeft ? rect.left() + inset
                                                           : rect.right() + 1 - inset - side;
-        static const QIcon icon = navidog::ui::objectIcon("column");
+        static const QIcon icon = navigationObjectIcon("column");
         icon.paint(painter, QRect(x, rect.y() + (rect.height() - side) / 2, side, side));
     }
 
@@ -391,6 +426,11 @@ class NavigationIconDelegate final : public navidog::ui::EnlargedItemIconDelegat
         QStyledItemDelegate::initStyleOption(option, index);
         if (!index.data(MutedIconRole).toBool() || option->icon.isNull())
             return;
+
+        if (index.data(CatalogRole).value<navidog::CatalogNode>().kind == "database") {
+            option->icon = navigationObjectIcon("inactiveDatabase");
+            return;
+        }
 
         const auto key = option->icon.cacheKey();
         if (const auto *muted = mutedIcons_.object(key)) {
@@ -1186,7 +1226,7 @@ void NavigationPane::rebuild() {
     for (const auto &group : groups_) {
         auto *item = new NavigationOrderItem(tree_, {group.name});
         item->setData(0, GroupRole, group.id);
-        item->setIcon(0, style()->standardIcon(QStyle::SP_DirIcon));
+        item->setIcon(0, navigationObjectIcon("connectionGroup"));
         item->setExpanded(expandedGroups.value(group.id, true));
         groupItems[group.id] = item;
     }
@@ -1302,17 +1342,7 @@ NavigationPane::addCatalogItem(QTreeWidgetItem *parent, const QString &id,
         item->setData(0, MutedIconRole, true);
     if (node.kind == "column")
         return item;
-    if (node.kind == "database") {
-        auto *connection = parent;
-        while (connection && !isConnectionRow(connection))
-            connection = connection->parent();
-        if (connection) {
-            item->setIcon(0, connection->icon(0));
-            item->setData(0, DatabaseArtworkRole, true);
-            return item;
-        }
-    }
-    item->setIcon(0, navidog::ui::objectIcon(node.kind, node.expandable));
+    item->setIcon(0, navigationObjectIcon(node.kind, node.expandable));
     if (node.kind == "querySnippets" || node.kind == "snippetGroup") {
         item->setData(0,LoadedRole,true);
         renderSnippetChildren(item,node.kind == "snippetGroup" ? node.key : QString{});
@@ -2024,11 +2054,10 @@ void NavigationPane::searchCachedObjects() {
                     context << match.parent;
                 auto *item = new QTreeWidgetItem(group, {context.isEmpty() ? match.name :
                     match.name + "  ·  " + context.join('.')});
-                if (match.kind == "database") {
-                    item->setIcon(0, connection->icon(0));
-                    item->setData(0, DatabaseArtworkRole, true);
-                } else if (match.kind != "column")
-                    item->setIcon(0, navidog::ui::objectIcon(match.kind));
+                if (match.kind == "database")
+                    item->setIcon(0, navigationObjectIcon("inactiveDatabase"));
+                else if (match.kind != "column")
+                    item->setIcon(0, navigationObjectIcon(match.kind));
                 item->setData(0, ProfileRole, entry.first);
                 item->setToolTip(0, (context << match.name).join('.') +
                                     "\n来自本地缓存，双击定位到所属连接");

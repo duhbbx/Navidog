@@ -1,0 +1,9 @@
+Lucide navigation glyphs, version 1.67.0
+https://github.com/lucide-icons/lucide/tree/1.67.0
+https://www.npmjs.com/package/lucide-static/v/1.67.0
+
+Navidog uses selected Lucide SVG shapes that DBX also uses for its database tree.
+Reference: https://github.com/t8y2/dbx/blob/4086b794884b0bac8b64e0166f24cb1237b4c8eb/apps/desktop/src/lib/sidebar/treeNodeIcon.ts
+
+Navidog recolored and rasterized the glyphs for its Qt navigation tree.
+See LICENSE for the Lucide ISC license and the MIT license for the Feather-derived icons.
