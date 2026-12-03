@@ -2757,6 +2757,18 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     }
     if (q.ddl) {
       auto &d = *q.ddl;
+      const auto checkColumnVisibility = [&](const std::optional<ColumnVisibility> &visibility) {
+        if (!visibility) return;
+        if (source != target || model.sourceExtension != targetLanguage.extension)
+          issue(errors, visibility->origin, "column visibility changes wildcard and implicit INSERT semantics");
+        else if (featureStatus(target, targetLanguage, SqlFeature::InvisibleColumns) != FeatureStatus::Available)
+          errors.push_back({DiagnosticCode::UnsupportedVersion, visibility->origin, "target version lacks invisible columns"});
+      };
+      for (const auto &column : d.definitions) checkColumnVisibility(column.visibility);
+      for (const auto &action : d.actions) {
+        checkColumnVisibility(action.columnVisibility);
+        if (action.column) checkColumnVisibility(action.column->visibility);
+      }
       const auto checkExpressionKeys = [&](const auto &keys) {
         for (const auto &key : keys) {
           if (!key.mysqlExpressionKey) continue;

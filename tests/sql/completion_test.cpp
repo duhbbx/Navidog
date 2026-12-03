@@ -4666,6 +4666,8 @@ int main() {
     r = complete(pg, "CREATE TABLE t(id |)");
     expect(r, "INTEGER", CompletionKind::Type);
     r = complete(ora, "CREATE TABLE t(id |)");
+    expect(complete(ora, "CREATE TABLE t(id NUMBER inv|)"), "INVISIBLE", CompletionKind::Keyword);
+    expect(complete(my, "ALTER TABLE users ALTER COLUMN id SET inv|"), "INVISIBLE", CompletionKind::Keyword);
     expect(r, "NUMBER", CompletionKind::Type);
     r = complete(my, "SELECT IFN|");
     expect(r, "IFNULL", CompletionKind::Function);

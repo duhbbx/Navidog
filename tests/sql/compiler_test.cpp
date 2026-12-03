@@ -7594,9 +7594,32 @@ void oceanBaseTableGroupContext() {
       "DROP TABLEGROUP GroupA; ALTER TABLEGROUP groupa SHARDING='NONE';").ok());
 }
 
+void invisibleColumnOrdinals() {
+  for (const auto dialect : {Dialect::Oracle, Dialect::MySQL}) {
+    const bool oracle = dialect == Dialect::Oracle;
+    const std::string declarations = oracle ?
+        "CREATE TABLE records (a NUMBER, b VARCHAR2(10) INVISIBLE, c NUMBER); "
+        "ALTER TABLE records MODIFY (b VISIBLE); SELECT * FROM records;" :
+        "CREATE TABLE records (a INT, b VARCHAR(10) INVISIBLE, c INT); "
+        "ALTER TABLE records ALTER COLUMN b SET VISIBLE; SELECT * FROM records;";
+    const auto compiled = compile(dialect, declarations);
+    success(*compiled);
+    const auto &query = compiled->model.queries.at(compiled->model.roots.back() - 1);
+    const auto &columns = query.tables.at(0).definition->columns;
+    CHECK(columns.size() == 3);
+    CHECK(columns.at(0).name == (oracle ? "A" : "a"));
+    CHECK(columns.at(1).name == (oracle ? "C" : "b"));
+    CHECK(columns.at(2).name == (oracle ? "B" : "c"));
+    CHECK(!columns.at(oracle ? 2 : 1).hidden);
+    const auto generated = generateSql(compiled->model, dialect);
+    CHECK(generated.ok());
+    success(*compile(dialect, generated.sql));
+  }
+}
 int main() {
   const std::vector<std::pair<const char *, std::function<void()>>> tests = {
       {"dialects", dialects},
+      {"visible columns follow each dialect's ordering rules", invisibleColumnOrdinals},
       {"Db2 frontend preserves native identifiers and read semantics", db2Frontend},
       {"PostgreSQL generated columns preserve storage and expression constraints", postgresVirtualGeneratedColumns},
       {"PostgreSQL only permits DEFAULT writes into verified generated columns", postgresGeneratedWrites},

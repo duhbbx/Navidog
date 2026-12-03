@@ -61,6 +61,7 @@ enum class SqlFeature {
   StandardTrim,
   PostgresTrimList,
   SqlServerTrimDirection,
+  InvisibleColumns,
   Count
 };
 

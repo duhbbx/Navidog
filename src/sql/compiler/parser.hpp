@@ -172,6 +172,7 @@ struct NameCompletionProbe {
   std::string columnAlias = {};
   bool expression = false;
   bool trimDirection = false, trimFrom = false, trimOperand = false;
+  bool columnVisibility = false;
   std::vector<std::string> duckDbMacroParameters = {};
   bool duckDbDropTableMacro = false;
   bool mysqlIndexExpression = false;
@@ -575,6 +576,7 @@ private:
   ObjectKind objectKind();
   BasicColumnSpec<NamePart, QualifiedName>
   columnSpec(bool allowMissingType = false, bool postgresForeign = false);
+  ColumnVisibility columnVisibility();
   BasicConstraint<NamePart, QualifiedName>
   constraintSpec(std::optional<NamePart> column = {});
   void referenceTail(BasicConstraint<NamePart, QualifiedName> &);

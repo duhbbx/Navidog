@@ -681,6 +681,14 @@ public:
       auto projected = unary(RelKind::Project, root, q);
       auto &project = plan.nodes[projected];
       project.outputs.clear();
+      std::set<std::pair<std::size_t, std::string_view>> hidden;
+      if (std::any_of(q.projections.begin(), q.projections.end(), [&](const auto &projection) {
+            return expression(q, projection.expression).kind == ExprKind::Star;
+          }))
+        for (std::size_t index = 0; index < q.tables.size(); ++index)
+          if (const auto &definition = q.tables[index].definition)
+            for (const auto &field : definition->columns)
+              if (field.hidden) hidden.emplace(index, field.name);
       for (const auto &p : q.projections) {
         const auto &e = expression(q, p.expression);
         if (!p.excludedColumns.empty() || !p.replacements.empty() || !p.renames.empty())
@@ -688,6 +696,7 @@ public:
         project.keys.push_back({q.id, p.expression});
         if (e.kind == ExprKind::Star) {
           for (const auto &col : plan.nodes[root].outputs) {
+            if (hidden.count({col.table, col.name})) continue;
             if (e.name.size() > 1) {
               if (col.table >= q.tables.size())
                 continue;

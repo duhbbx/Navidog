@@ -16,6 +16,7 @@
 namespace navidog::sql::compiler {
 ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<std::string>> &syntax,Dialect dialect) {
   ColumnDefinition column;column.name=syntax.name;
+  column.hidden = syntax.visibility && !syntax.visibility->visible;
   if (dialect == Dialect::PostgreSQL) {
     column.postgresGenerated = PostgresGeneratedStorage::Ordinary;
     if (syntax.generated)
@@ -2691,11 +2692,13 @@ class Inference {
           if (target.definition && target.definition->complete && target.definition->arityKnown) {
             const auto &columns = target.definition->columns;
             std::map<std::string_view, std::size_t> ordinals;
+            std::vector<std::size_t> implicitOrdinals;
             const auto targetType = [&](std::size_t ordinal) {
               return ordinal < columns.size() ? binding({*q.targetTable, ordinal, q.id}, 0) : SqlType{};
             };
             const auto positionType = [&](const auto &names, std::size_t position) {
-              if (names.empty()) return targetType(position);
+              if (names.empty()) return position < implicitOrdinals.size() ?
+                  targetType(implicitOrdinals[position]) : SqlType{};
               if (position >= names.size()) return SqlType{};
               const auto found = ordinals.find(names[position]);
               return found != ordinals.end() ? targetType(found->second) : SqlType{};
@@ -2703,6 +2706,7 @@ class Inference {
             for (std::size_t i = 0; i < columns.size(); ++i) {
               tick(0);
               ordinals.emplace(columns[i].name, i);
+              if (!columns[i].hidden) implicitOrdinals.push_back(i);
             }
             const auto row = [&](const auto &names, const auto &values) {
               for (std::size_t i = 0; i < values.size(); ++i) {

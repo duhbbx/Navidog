@@ -86,7 +86,9 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
              database + " ORDER BY table_name";
     columns = "SELECT "
               "table_schema,table_name,ordinal_position,column_name,column_"
-              "type,CASE WHEN is_nullable='NO' AND extra NOT LIKE '%GENERATED%' THEN 1 ELSE 0 END FROM information_schema.columns WHERE table_schema=" +
+              "type,CASE WHEN is_nullable='NO' AND extra NOT LIKE '%GENERATED%' THEN 1 ELSE 0 END,"
+              "CASE WHEN UPPER(extra) LIKE '%INVISIBLE%' THEN 1 ELSE 0 END "
+              "FROM information_schema.columns WHERE table_schema=" +
               database + " ORDER BY table_name,ordinal_position";
     routines =
         "SELECT "
@@ -238,6 +240,14 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     columns = "SELECT owner,table_name,column_id,column_name,data_type FROM "
               "all_tab_columns WHERE owner=" +
               sch + " ORDER BY table_name,column_id";
+    const auto versions = compilerServerVersions(p.driver, p.version, p.detectedVersion, out.serverVersion);
+    if (p.driver == DatabaseKind::Oracle && (!versions.oracleMajor || *versions.oracleMajor >= 12))
+      columns = "SELECT owner,table_name,ROW_NUMBER() OVER(PARTITION BY owner,table_name "
+                "ORDER BY column_id NULLS LAST,internal_column_id),column_name,data_type,"
+                "CASE WHEN nullable='N' AND virtual_column='NO' THEN 1 ELSE 0 END,"
+                "CASE WHEN hidden_column='YES' THEN 1 ELSE 0 END "
+                "FROM all_tab_cols WHERE user_generated='YES' AND owner=" +
+                sch + " ORDER BY table_name,3";
     routines =
         "SELECT p.owner,p.object_name,LOWER(o.object_type),MAX(CASE WHEN "
         "a.position=0 THEN a.data_type "
@@ -367,6 +377,8 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     if (found != relations.cend()) {
       MetadataColumn column{row[3].toString(),row[4].toString(),{},row[2].toInt()};
       column.nonNullKnown=row.size()>5 && row[5].toInt()==1 && out.objects[*found].kind=="table";
+      if ((isMySqlFamily(p.driver) || p.driver == DatabaseKind::Oracle) && row.size() > 6)
+        column.hidden = row[6].toInt() == 1;
       if (usesNativePostgres(p.driver) && row.size() > 6 && out.objects[*found].kind == "table") {
         using Storage = sql::compiler::PostgresGeneratedStorage;
         const auto native = row[6].toString();

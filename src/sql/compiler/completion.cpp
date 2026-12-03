@@ -6769,6 +6769,10 @@ class Completer {
     return true;
   }
   void grammar() {
+    if (nameSite.columnVisibility && !quotedPrefix && !parameterPrefix && qualifier.empty()) {
+      add("VISIBLE", "VISIBLE", "include the column in wildcard projections", CompletionKind::Keyword, 150);
+      add("INVISIBLE", "INVISIBLE", "require an explicit reference to the column", CompletionKind::Keyword, 150);
+    }
     if (nameSite.trimDirection || nameSite.trimFrom || nameSite.trimOperand) {
       if (qualifier.empty() && !parameterPrefix && !quotedPrefix) {
         if (nameSite.trimDirection)

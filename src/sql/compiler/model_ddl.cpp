@@ -143,6 +143,7 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
     out.name = name(col.name);
     out.type = type(col.type);
     out.nullable = col.nullable;
+    out.visibility = col.visibility;
     out.nullabilityOrigin=col.nullabilityOrigin;
     out.defaultValue = id(col.defaultValue);
     out.defaultParenthesized = col.defaultParenthesized;
@@ -241,6 +242,7 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
     if (a.index)
       action.index = lowerTableIndex(*a.index);
     action.indexVisibility = a.indexVisibility;
+    action.columnVisibility = a.columnVisibility;
     action.fireMode = a.fireMode;
     action.triggerSelector = a.triggerSelector;
     action.replicaIdentity = a.replicaIdentity;

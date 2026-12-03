@@ -1819,7 +1819,7 @@ enum class AlterKind {
   DropGenerationExpression,
   PostgresTriggerMode,
   PostgresRuleMode,
-  PostgresReplicaIdentity, PostgresForeignOptions
+  PostgresReplicaIdentity, PostgresForeignOptions, SetColumnVisibility
 };
 enum class PgTableFireMode { Origin, Disabled, Replica, Always };
 enum class PgTriggerSelector { Named, All, User };
@@ -2102,6 +2102,7 @@ struct PgForeignOption {
   std::optional<std::string> value;
   SourceRange origin;
 };
+struct ColumnVisibility { bool visible; SourceRange origin; };
 template <class Name, class Qualified> struct BasicColumnSpec {
   Name name;
   BasicTypeSpec<Qualified> type;
@@ -2117,6 +2118,7 @@ template <class Name, class Qualified> struct BasicColumnSpec {
   std::vector<BasicConstraint<Name, Qualified>> constraints;
   SourceRange origin;
   SourceRange nullabilityOrigin;
+  std::optional<ColumnVisibility> visibility = {};
 };
 struct IndexElement {
   ExprId expression = 0, prefixLength = 0;
@@ -2165,6 +2167,7 @@ template <class Name, class Qualified> struct BasicAlterAction {
   bool indexCreationSkipped = false;
   DropBehavior dropBehavior = DropBehavior::Default;
   SourceRange origin;
+  std::optional<ColumnVisibility> columnVisibility = {};
 };
 enum class YugabyteSplitBoundKind { Expression, Minimum, Maximum };
 struct YugabyteSplitBound {

@@ -459,6 +459,10 @@ public:
     out << col.identityIncrement;
     key("stored");
     value(col.stored);
+    if (col.visibility) {
+      key("visible");
+      value(col.visibility->visible);
+    }
     key("collation");
     list(col.collation);
     key("characterSet");
@@ -691,6 +695,10 @@ public:
         column(*a.column);
       else
         out << "null";
+      if (a.columnVisibility) {
+        key("columnVisible");
+        value(a.columnVisibility->visible);
+      }
       key("constraint");
       if (a.constraint)
         constraint(*a.constraint);

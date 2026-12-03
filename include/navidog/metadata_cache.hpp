@@ -14,6 +14,7 @@ struct MetadataColumn {
   bool input = true, hasDefault = false, variadic = false;
   bool nonNullKnown=false; // Verified immediate constraint on an ordinary table column.
   sql::compiler::PostgresGeneratedStorage postgresGenerated = sql::compiler::PostgresGeneratedStorage::Unknown;
+  bool hidden = false;
 };
 struct MetadataOracleSynonym {
   QString schema, name;

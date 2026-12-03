@@ -1466,6 +1466,45 @@ private slots:
       QCOMPARE(MetadataCatalog(store.load(snapshot.key)).listObjects(context, CatalogObjectKind::Synonym, 10).size(),
                std::size_t(3));
     }
+    void invisibleColumnMetadataRoundTrips() {
+      using namespace navidog;
+      using namespace navidog::sql::compiler;
+      QTemporaryDir storage;
+      QVERIFY(storage.isValid());
+      MetadataSnapshot snapshot;
+      snapshot.key = "oracle-column-visibility";
+      snapshot.profileId = "fixture";
+      snapshot.identity = "fixture-server";
+      snapshot.database = "FREEPDB1";
+      snapshot.schema = "APP";
+      snapshot.driver = DatabaseKind::Oracle;
+      snapshot.verified = snapshot.columnsComplete = true;
+      snapshot.refreshedMs = QDateTime::currentMSecsSinceEpoch();
+      snapshot.objects = {{"base", "table", "FREEPDB1", "APP", "EVENTS", {},
+                           {{"ID", "NUMBER", {}, 1}, {"DETAIL", "NUMBER", {}, 2}}}};
+      snapshot.objects.front().columns.back().hidden = true;
+      MetadataStore store(storage.filePath("metadata.sqlite"));
+      store.replace(snapshot);
+      auto loaded = store.load(snapshot.key);
+      QVERIFY(loaded);
+      QVERIFY(loaded->objects.front().columns.back().hidden);
+      auto refreshed = std::make_shared<MetadataSnapshot>(*loaded);
+      refreshed->verified = true;
+      const MetadataCatalog catalog(refreshed);
+      const NameResolutionContext names{"FREEPDB1", "APP", Dialect::Oracle};
+      LanguageOptions describe;
+      describe.describeSelectArity = true;
+      auto selected = compile(Dialect::Oracle, "SELECT * FROM EVENTS", describe, &catalog, names);
+      QVERIFY(selected->ok());
+      QCOMPARE(selected->selectArity.value_or(0), std::size_t(1));
+      auto explicitColumns = compile(Dialect::Oracle, "SELECT ID, DETAIL FROM EVENTS", describe, &catalog, names);
+      QVERIFY(explicitColumns->ok());
+      QCOMPARE(explicitColumns->selectArity.value_or(0), std::size_t(2));
+      snapshot.objects.front().columns.back().hidden = false;
+      store.replace(snapshot);
+      loaded = store.load(snapshot.key);
+      QVERIFY(loaded && !loaded->objects.front().columns.back().hidden);
+    }
     void sqlServerScopeMetadataKeepsCompatibilityAndCollation() {
       using namespace navidog;
       using namespace navidog::sql::compiler;

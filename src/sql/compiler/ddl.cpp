@@ -613,6 +613,18 @@ Parser::constraintSpec(std::optional<NamePart> column) {
   constraint.origin.end = previous().range.end;
   return constraint;
 }
+ColumnVisibility Parser::columnVisibility() {
+  const auto status = featureStatus(context_.dialect, context_.options, SqlFeature::InvisibleColumns);
+  if (status == FeatureStatus::Unavailable)
+    fail("column visibility is unavailable in this dialect", DiagnosticCode::UnsupportedSyntax);
+  if (status == FeatureStatus::RequiresNewerVersion)
+    fail(context_.dialect == Dialect::Oracle ? "invisible columns require Oracle 12c or later"
+                                           : "invisible columns require MySQL 8.0.23 or later",
+         DiagnosticCode::UnsupportedVersion);
+  const auto &written = take();
+  return {asciiUpper(written.value) == "VISIBLE", written.range};
+}
+
 BasicColumnSpec<NamePart, QualifiedName>
 Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
   syntaxNode();
@@ -627,7 +639,16 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
     col.origin.end = previous().range.end;
     return col;
   }
-  if ((!ddlGrammar().sqlite && !allowMissingType) || nameToken())
+  const auto visibilityAhead = [&] {
+    return at("VISIBLE") || at("INVISIBLE");
+  };
+  const auto noteVisibility = [&] {
+    if (!col.visibility && completionNameAhead() &&
+        featureStatus(context_.dialect, context_.options, SqlFeature::InvisibleColumns) == FeatureStatus::Available)
+      nameCompletionProbe_->columnVisibility = true;
+  };
+  if (allowMissingType && ddlGrammar().oracle) noteVisibility();
+  if ((!ddlGrammar().sqlite && !allowMissingType) || (nameToken() && !(allowMissingType && visibilityAhead())))
     col.type = typeSpec();
   validateColumnType(col.type);
   if (postgresForeign) col.postgresForeignOptions = postgresForeignOptions(false);
@@ -657,7 +678,14 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
     expect(")");
   };
   while (true) {
-    if (eat("NOT")) {
+    noteVisibility();
+    if (visibilityAhead()) {
+      if (col.visibility)
+        fail("duplicate column visibility");
+      if (ddlGrammar().oracle && col.generated)
+        fail("Oracle column visibility precedes the virtual column expression");
+      col.visibility = columnVisibility();
+    } else if (eat("NOT")) {
       const auto start=previous().range.begin;
       expect("NULL");
       if (col.nullable)
@@ -702,6 +730,8 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
       col.identity = IdentityKind::Identity;
       identityOptions();
     } else if (at("GENERATED") || (ddlGrammar().mysql && at("AS"))) {
+      if (ddlGrammar().mysql && col.visibility)
+        fail("MySQL places column visibility after the generated column clause");
       if (col.generated || col.identity != IdentityKind::None)
         fail("duplicate generated column or identity clause");
       const bool postgres = ddlGrammar().postgres;
@@ -2058,7 +2088,8 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
       action.column = columnSpec();
     } else if (eat("ALTER")) {
       eat("COLUMN");
-      if (foreignTable) noteTableColumn(d.name);
+      if (foreignTable || (g.mysql && hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::InvisibleColumns)))
+        noteTableColumn(d.name);
       action.name = namePart();
       if (foreignTable && completionNameAhead()) nameCompletionProbe_->keywords = {"OPTIONS", "TYPE", "SET", "DROP"};
       if (foreignTable && at("OPTIONS")) {
@@ -2083,7 +2114,13 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
         if (eat("USING"))
           action.value = expression();
       } else if (eat("SET")) {
-        if (eat("DEFAULT")) {
+        if (g.mysql && completionNameAhead() &&
+            featureStatus(context_.dialect, context_.options, SqlFeature::InvisibleColumns) == FeatureStatus::Available)
+          nameCompletionProbe_->columnVisibility = true;
+        if (g.mysql && (at("VISIBLE") || at("INVISIBLE"))) {
+          action.kind = AlterKind::SetColumnVisibility;
+          action.columnVisibility = columnVisibility();
+        } else if (eat("DEFAULT")) {
           action.kind = AlterKind::SetDefault;
           action.defaultParenthesized = (context_.dialect == Dialect::MySQL || g.tidb) && eat("(");
           action.value = expression();

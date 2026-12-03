@@ -3491,6 +3491,10 @@ public:
       validatePostgresConstraints(c, m, catalog);
       if ((s.kind == StatementKind::Create || s.kind == StatementKind::DeclareTableVariable) &&
           ddl.object == ObjectKind::Table && !ddl.definitions.empty()) {
+        if (std::all_of(ddl.definitions.begin(), ddl.definitions.end(), [](const auto &column) {
+              return column.visibility && !column.visibility->visible;
+            }))
+          c.report(DiagnosticCode::InvalidQueryShape, s.range, "a table must have a visible column");
         std::unordered_map<std::string, bool> columnsSeen, constraintsSeen;
         std::size_t primaryKeys = 0;
         for (const auto &col : ddl.definitions)
@@ -5509,7 +5513,8 @@ private:
                                    SourceRange origin) {
     if (m.target && m.target->definition && m.target->definition->complete &&
         m.target->definition->arityKnown &&
-        supplied > m.target->definition->columns.size())
+        supplied > static_cast<std::size_t>(std::count_if(m.target->definition->columns.begin(),
+            m.target->definition->columns.end(), [](const auto &column) { return !column.hidden; })))
       c.report(DiagnosticCode::InvalidQueryShape, origin,
                "INSERT supplies more values than the target has columns");
   }

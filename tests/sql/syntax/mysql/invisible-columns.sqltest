@@ -1,0 +1,34 @@
+case invisible-column-explicit-reference valid version=8.0.23 <<SQL
+CREATE TABLE records (a INT, b INT INVISIBLE, c INT);
+INSERT INTO records VALUES (1, 3);
+SELECT b FROM records;
+SQL
+
+case invisible-column-not-in-star semantic-error UnknownColumn <<SQL
+CREATE TABLE records (a INT, b INT INVISIBLE, c INT);
+SELECT b FROM (SELECT records.* FROM records) r;
+SQL
+
+case implicit-insert-omits-hidden-column semantic-error InvalidQueryShape <<SQL
+CREATE TABLE records (a INT, b INT INVISIBLE, c INT);
+INSERT INTO records VALUES (1, 2, 3);
+SQL
+
+case visibility-change-updates-column-availability valid <<SQL
+CREATE TABLE records (a INT, b INT INVISIBLE, c INT);
+ALTER TABLE records ALTER COLUMN b SET VISIBLE;
+SELECT b FROM (SELECT * FROM records) r;
+SQL
+
+case mysql-must-keep-visible-column semantic-error InvalidQueryShape <<SQL
+CREATE TABLE records (a INT, b INT INVISIBLE);
+ALTER TABLE records ALTER COLUMN a SET INVISIBLE;
+SQL
+
+case mysql-virtual-invisible-column valid <<SQL
+CREATE TABLE records (a INT, b INT GENERATED ALWAYS AS (a + 1) VIRTUAL INVISIBLE);
+SQL
+
+case mysql-80022-lacks-invisible-columns syntax-error UnsupportedVersion version=8.0.22 <<SQL
+CREATE TABLE records (a INT, b INT INVISIBLE);
+SQL

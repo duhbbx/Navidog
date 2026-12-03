@@ -80,6 +80,7 @@ constexpr auto featureTable = [] {
 
   registerFeatures({D::MySQL}, {
     {F::StandardTrim},
+    {F::InvisibleColumns, mysqlVersion<8, 0, 23>},
     {F::RoutineSqlBody},
     {F::MySqlValuesRow, mysqlVersion<8, 0, 19>},
     {F::MySqlSpecialIndex},
@@ -149,6 +150,7 @@ constexpr auto featureTable = [] {
   });
   registerFeatures({D::Oracle}, {
     {F::StandardTrim},
+    {F::InvisibleColumns, oracleVersion<12>},
     {F::RoutineSqlBody},
     {F::WindowNullTreatment},
     {F::WindowValuePosition},

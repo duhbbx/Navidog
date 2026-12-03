@@ -1593,6 +1593,19 @@ FormatResult runFormat(Dialect dialect, std::string source,
         }
       }
       const auto markContext = [&](const Statement &statement) {
+        if (statement.ddl && hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::InvisibleColumns)) {
+          const auto markVisibility = [&](const std::optional<ColumnVisibility> &visibility) {
+            if (!visibility) return;
+            const auto token = tokenAt(visibility->origin.begin);
+            if (token != tokens.end() && token->range.begin == visibility->origin.begin)
+              token->contextualKeyword = true;
+          };
+          for (const auto &column : statement.ddl->definitions) markVisibility(column.visibility);
+          for (const auto &action : statement.ddl->actions) {
+            markVisibility(action.columnVisibility);
+            if (action.column) markVisibility(action.column->visibility);
+          }
+        }
         if (statement.ddl && statement.ddl->duckDbMacro && !statement.ddl->name.empty()) {
           const auto &macro = *statement.ddl->duckDbMacro;
           if (!macro.functionKeyword)

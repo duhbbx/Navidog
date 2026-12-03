@@ -188,6 +188,9 @@ MetadataStore::MetadataStore(const QString &path)
           "CREATE TABLE IF NOT EXISTS member_generation(scope TEXT NOT NULL,object_key TEXT NOT NULL,ordinal INTEGER NOT NULL,"
           "storage TEXT NOT NULL CHECK(storage IN('stored','virtual')),PRIMARY KEY(scope,object_key,ordinal),"
           "FOREIGN KEY(scope,object_key,ordinal) REFERENCES members(scope,object_key,ordinal) ON DELETE CASCADE) WITHOUT ROWID;"
+          "CREATE TABLE IF NOT EXISTS invisible_members(scope TEXT NOT NULL,object_key TEXT NOT NULL,ordinal INTEGER NOT NULL,"
+          "PRIMARY KEY(scope,object_key,ordinal),FOREIGN KEY(scope,object_key,ordinal) "
+          "REFERENCES members(scope,object_key,ordinal) ON DELETE CASCADE) WITHOUT ROWID;"
           "CREATE TABLE IF NOT EXISTS table_proofs(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
           "no_descendants_known INTEGER NOT NULL CHECK(no_descendants_known IN(0,1)),"
           "primary_key_json TEXT NOT NULL CHECK(length(primary_key_json)<=65536),"
@@ -305,9 +308,10 @@ MetadataSnapshotPtr MetadataStore::load(const QString &key, bool pendingInvalida
   }
   Stmt members(
       d->db,
-      "SELECT m.object_key,m.ordinal,m.name,m.type,m.mode,m.is_input,m.has_default,m.variadic,COALESCE(c.not_null_known,0),g.storage "
+      "SELECT m.object_key,m.ordinal,m.name,m.type,m.mode,m.is_input,m.has_default,m.variadic,COALESCE(c.not_null_known,0),g.storage,i.ordinal IS NOT NULL "
       "FROM members m LEFT JOIN member_constraints c ON c.scope=m.scope AND c.object_key=m.object_key AND c.ordinal=m.ordinal "
       "LEFT JOIN member_generation g ON g.scope=m.scope AND g.object_key=m.object_key AND g.ordinal=m.ordinal "
+      "LEFT JOIN invisible_members i ON i.scope=m.scope AND i.object_key=m.object_key AND i.ordinal=m.ordinal "
       "WHERE m.scope=? ORDER BY m.object_key,m.ordinal");
   members.bind(1, key);
   int count = 0;
@@ -330,6 +334,7 @@ MetadataSnapshotPtr MetadataStore::load(const QString &key, bool pendingInvalida
       c.postgresGenerated = sql::compiler::PostgresGeneratedStorage::Stored;
     else if (storage == "virtual")
       c.postgresGenerated = sql::compiler::PostgresGeneratedStorage::Virtual;
+    c.hidden = members.number(10) == 1;
     loadedBytes += 2LL * (c.name.size() + c.type.size() + c.mode.size());
     if (loadedBytes > 16 * 1024 * 1024)
       throw std::runtime_error("metadata cache snapshot byte limit exceeded");
@@ -520,6 +525,7 @@ void MetadataStore::replace(const MetadataSnapshot &s, qint64 expectedGeneration
         property(d->db,"INSERT INTO routine_properties VALUES(?,?,?,?)"),
         constraint(d->db,"INSERT INTO member_constraints VALUES(?,?,?,1)"),
         generation(d->db, "INSERT INTO member_generation VALUES(?,?,?,?)"),
+        invisibleMember(d->db, "INSERT INTO invisible_members VALUES(?,?,?)"),
         tableProof(d->db,"INSERT INTO table_proofs VALUES(?,?,?,?)"),
         rowSecurity(d->db,"INSERT INTO row_security_disabled VALUES(?,?)"),
         source(d->db,"INSERT INTO object_definitions VALUES(?,?,?)");
@@ -604,6 +610,12 @@ void MetadataStore::replace(const MetadataSnapshot &s, qint64 expectedGeneration
         member.bind(8, c.hasDefault);
         member.bind(9, c.variadic);
         member.done();
+        if (c.hidden) {
+          invisibleMember.bind(1, s.key);
+          invisibleMember.bind(2, o.key);
+          invisibleMember.bind(3, c.ordinal);
+          invisibleMember.done();
+        }
         if(c.nonNullKnown && o.kind=="table") {constraint.bind(1,s.key);constraint.bind(2,o.key);constraint.bind(3,c.ordinal);constraint.done();}
         if (o.kind == "table" && sql::compiler::postgresGeneratedColumn(c.postgresGenerated)) {
           generation.bind(1, s.key);

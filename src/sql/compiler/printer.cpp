@@ -6270,6 +6270,10 @@ void Printer::column(
     type(col.type);
   } else if (!sqlite() && !allowMissingType)
     fail("missing column type", DiagnosticCode::InvalidQueryShape);
+  if (col.visibility && (!hasFeatureGrammar({dialect, targetExtension}, SqlFeature::InvisibleColumns) ||
+      program.sourceDialect != dialect || program.sourceExtension != targetExtension))
+    fail("column visibility requires its native wildcard and write semantics");
+  if (col.visibility && oracle()) put(col.visibility->visible ? " VISIBLE" : " INVISIBLE");
   postgresForeignOptions(col.postgresForeignOptions);
   if (!col.characterSet.empty()) {
     if (!mysql())
@@ -6368,6 +6372,7 @@ void Printer::column(
     else
       put(" VIRTUAL");
   }
+  if (col.visibility && !oracle()) put(col.visibility->visible ? " VISIBLE" : " INVISIBLE");
   if (col.nullable)
     put(*col.nullable ? " NULL" : " NOT NULL");
   for (const auto &k : col.constraints) {
@@ -8548,6 +8553,15 @@ void Printer::ddl(const ModelStatement &q) {
         (d.actions.empty() && !d.partition && !d.partitionOperation && d.mysqlAlterDirectives.empty()))
       fail("unsupported ALTER shape");
     if (!d.actions.empty()) put(" ");
+    if (oracle() && d.actions.size() > 1 &&
+        std::all_of(d.actions.begin(), d.actions.end(), [](const auto &action) {
+          return action.kind == AlterKind::ModifyColumn && action.column;
+        })) {
+      put("MODIFY (");
+      separated(d.actions, [&](const auto &action) { column(q, *action.column, true); });
+      put(")");
+      return;
+    }
     separated(d.actions, [&](const auto &a) {
       switch (a.kind) {
       case AlterKind::PostgresForeignOptions:
@@ -8656,6 +8670,14 @@ void Printer::ddl(const ModelStatement &q) {
           put("IF EXISTS ");
         }
         identifier(*a.name);
+        break;
+      case AlterKind::SetColumnVisibility:
+        if (dialect != Dialect::MySQL || program.sourceDialect != dialect ||
+            !a.name || !a.columnVisibility)
+          fail("column visibility alteration requires native MySQL");
+        put("ALTER COLUMN ");
+        identifier(*a.name);
+        put(a.columnVisibility->visible ? " SET VISIBLE" : " SET INVISIBLE");
         break;
       case AlterKind::RenameColumn:
         if (!a.name || !a.newName)

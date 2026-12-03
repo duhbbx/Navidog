@@ -3132,7 +3132,8 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
         !ddl.partition && !ddl.partitionOperation &&
         std::all_of(ddl.actions.begin(), ddl.actions.end(), [](const auto &action) {
           return mysqlIndexAlteration(action.kind) || action.kind == AlterKind::AddColumn ||
-                 action.kind == AlterKind::SetDefault || action.kind == AlterKind::DropDefault;
+                 action.kind == AlterKind::SetDefault || action.kind == AlterKind::DropDefault ||
+                 action.kind == AlterKind::SetColumnVisibility;
         });
     return putTable(std::move(newKey), std::move(table), keepIndexes);
   }
@@ -3181,7 +3182,8 @@ std::optional<Diagnostic> applyTableAlterations(
   for (const auto &action : ddl.actions) {
     if (mysqlIndexAlteration(action.kind)) continue;
     const auto *name = action.name ? &*action.name : nullptr;
-    if (!name && isMySqlDialect(dialect) && action.kind == AlterKind::ModifyColumn && action.column)
+    if (!name && (isMySqlDialect(dialect) || dialect == Dialect::Oracle) &&
+        action.kind == AlterKind::ModifyColumn && action.column)
       name = &action.column->name;
     auto column = std::find_if(
         table.columns.begin(), table.columns.end(), [&](const auto &col) {
@@ -3229,6 +3231,11 @@ std::optional<Diagnostic> applyTableAlterations(
       if (column != table.columns.end())
         column->name = *action.newName;
       if (altersTtlField) table.tiDbTtlColumn = *action.newName;
+    } else if (action.kind == AlterKind::SetColumnVisibility && action.columnVisibility) {
+      if (column != table.columns.end()) column->hidden = !action.columnVisibility->visible;
+      else if (table.complete)
+        return Diagnostic{DiagnosticCode::UnknownColumn, action.origin,
+                          "ALTER column not found in this script context"};
     } else if (action.kind == AlterKind::AlterType && action.type) {
       if (column != table.columns.end()) {
         column->type = action.type->arrayDimensions ? ValueType::Unknown : typeCategory(action.type->name,dialect);
@@ -3240,14 +3247,32 @@ std::optional<Diagnostic> applyTableAlterations(
                 action.kind == AlterKind::ChangeColumn) &&
                action.column) {
       if (column != table.columns.end()) {
-        *column = declaredColumn(*action.column,dialect);
+        if (dialect == Dialect::Oracle) {
+          const auto &definition = *action.column;
+          const bool wasHidden = column->hidden;
+          if (!definition.type.name.empty()) {
+            auto replacement = declaredColumn(definition, dialect);
+            if (!definition.nullable) replacement.nonNullKnown = column->nonNullKnown;
+            *column = std::move(replacement);
+          } else if (definition.nullable) {
+            auto type = column->sqlType ? *column->sqlType : categoryType(column->type);
+            type.nullability = *definition.nullable ? Nullability::Nullable : Nullability::NotNull;
+            column->sqlType = std::make_shared<const SqlType>(std::move(type));
+            column->nonNullKnown = !*definition.nullable;
+          }
+          column->hidden = definition.visibility ? !definition.visibility->visible : wasHidden;
+          if (wasHidden && !column->hidden)
+            std::rotate(column, std::next(column), table.columns.end());
+        } else {
+          *column = declaredColumn(*action.column, dialect);
+        }
         if (altersTtlField) {
           if (!possibleTiDbTtlColumn(column->type, column->sqlType.get()))
             return Diagnostic{DiagnosticCode::InvalidQueryShape, action.origin,
                               "the TTL column must retain a DATE, DATETIME or TIMESTAMP type"};
           table.tiDbTtlColumn = column->name;
         }
-      } else if (isMySqlDialect(dialect) && name) {
+      } else if ((isMySqlDialect(dialect) || dialect == Dialect::Oracle) && name) {
         if (table.complete)
           return Diagnostic{DiagnosticCode::UnknownColumn, action.origin,
                             "ALTER column not found in this script context"};
@@ -3295,6 +3320,11 @@ std::optional<Diagnostic> applyTableAlterations(
       table.name = *action.newName;
     }
   }
+  if ((dialect == Dialect::Oracle || dialect == Dialect::MySQL) && table.complete && !ddl.actions.empty() &&
+      !table.columns.empty() && std::all_of(table.columns.begin(), table.columns.end(),
+                                          [](const auto &column) { return column.hidden; }))
+    return Diagnostic{DiagnosticCode::InvalidQueryShape, ddl.actions.back().origin,
+                      "a table must have a visible column"};
   return {};
 }
 } // namespace navidog::sql::compiler
