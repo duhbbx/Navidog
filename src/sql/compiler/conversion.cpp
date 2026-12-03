@@ -1,6 +1,7 @@
 #include "conversion_internal.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "mysql_online_ddl.hpp"
+#include "mysql_replication.hpp"
 #include "oracle_grouping.hpp"
 #include "oracle_partition.hpp"
 #include "navidog/sql/compiler/script_context.hpp"
@@ -1248,6 +1249,25 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     }
     if (q.mySqlAccount && target != Dialect::MySQL)
       issue(errors, q.origin, "MySQL accounts require an explicit target authentication and authorization policy");
+    if (q.mySqlReplication) {
+      if (target != Dialect::MySQL) {
+        issue(errors, q.origin, "MySQL replication controls have no verified target replication mapping");
+      } else if (targetLanguage.mySqlVersion) {
+        const auto &original = *q.mySqlReplication;
+        auto mapped = std::make_shared<MySqlReplication>(original);
+        selectMySqlReplicationTerminology(*mapped, targetLanguage);
+        change(Change::ReplicationTerminology, q.origin,
+               std::string(mySqlReplicationHead(original)), std::string(mySqlReplicationHead(*mapped)));
+        for (std::size_t i = 0; i < original.resets.size(); ++i)
+          change(Change::ReplicationTerminology, q.origin, std::string(mySqlReplicationResetSpelling(original.resets[i])),
+                 std::string(mySqlReplicationResetSpelling(mapped->resets[i])));
+        for (std::size_t i = 0; i < original.options.size(); ++i)
+          change(Change::ReplicationTerminology, original.options[i].origin,
+                 std::string(mySqlReplicationOptionSpelling(original.options[i])),
+                 std::string(mySqlReplicationOptionSpelling(mapped->options[i])));
+        q.mySqlReplication = std::move(mapped);
+      }
+    }
     for (auto &lock : q.rowLocks) {
       if (target != source)
         issue(errors, lock.origin, "target has no proven equivalent for the source row locking semantics");

@@ -161,6 +161,7 @@ struct NameCompletionProbe {
   NameCompletionKind kind = NameCompletionKind::None;
   std::optional<bool> oraclePublicSynonym = {};
   bool mySqlAccountManagement = false;
+  bool mySqlReplication = false;
   std::vector<std::string> columnTable = {};
   std::string columnAlias = {};
   bool expression = false;
@@ -433,6 +434,8 @@ protected:
   Statement oracleSynonymStatement();
   bool mySqlAccountAhead() const;
   Statement mySqlAccountStatement();
+  bool mySqlReplicationAhead() const;
+  Statement mySqlReplicationStatement();
   std::optional<SqlServerScalarOperator> sqlServerScalarOperatorAhead(std::size_t offset) const;
   SqlServerScalarName sqlServerScalarName();
   std::shared_ptr<const SqlServerScalarAssignment> sqlServerScalarAssignment();

@@ -6709,6 +6709,12 @@ class Completer {
   void grammar() {
     if (postgresRoleGrammar()) return;
     if (dialect == Dialect::MySQL && options.language.extension == SqlExtension::None && qualifier.empty() && !parameterPrefix) {
+      if (nameSite.mySqlReplication && !nameSite.expression) {
+        if (!quotedPrefix) keywordChoices = std::move(nameSite.keywords);
+        expect = Expect::FixedKeywords;
+        punctuationCompletion = true;
+        return;
+      }
       if (nameSite.mySqlAccountManagement) {
         if (nameSite.kind == NameCompletionKind::MySqlAccount && catalog) {
           const auto accounts = catalog->listObjects(names, CatalogObjectKind::MySqlAccount, options.maxCatalogEntries + 1);
@@ -6734,6 +6740,24 @@ class Completer {
       }
       if (before.size() == 1 && !quotedPrefix && wordAt(before, 0, "SET"))
         add("PASSWORD", "PASSWORD ", "MySQL account password change", CompletionKind::Keyword, 145);
+      if (before.size() == 1 && !quotedPrefix) {
+        const bool modern = options.language.mySqlAtLeast(8, 0, 22);
+        const bool legacy = !options.language.mySqlVersion || !options.language.mySqlAtLeast(8, 4);
+        if (wordAt(before, 0, "START") || wordAt(before, 0, "STOP") || wordAt(before, 0, "RESET")) {
+          if (modern) add("REPLICA", "REPLICA ", "MySQL replication channel", CompletionKind::Keyword, 145);
+          if (legacy) add("SLAVE", "SLAVE ", "legacy MySQL replication channel", CompletionKind::Keyword, 130);
+        }
+        if (wordAt(before, 0, "RESET") && options.language.mySqlAtLeast(8, 2))
+          add("BINARY LOGS AND GTIDS", "BINARY LOGS AND GTIDS", "reset MySQL binary logs and GTID history", CompletionKind::Keyword, 145);
+        if (wordAt(before, 0, "CHANGE") && options.language.mySqlAtLeast(8, 0, 23))
+          add("REPLICATION SOURCE TO", "REPLICATION SOURCE TO ", "configure a MySQL replica channel", CompletionKind::Keyword, 145);
+        if (wordAt(before, 0, "CHANGE") && legacy)
+          add("MASTER TO", "MASTER TO ", "legacy MySQL replication source", CompletionKind::Keyword, 130);
+        if (wordAt(before, 0, "PURGE"))
+          add("BINARY LOGS", "BINARY LOGS ", "purge MySQL binary logs up to a cutoff", CompletionKind::Keyword, 145);
+        if (wordAt(before, 0, "FLUSH"))
+          add("PRIVILEGES", "PRIVILEGES", "reload the MySQL privilege tables", CompletionKind::Keyword, 145);
+      }
     }
     if (nameSite.postgresPeriodAvailable && !quotedPrefix)
       add("PERIOD", "PERIOD ", "PostgreSQL temporal foreign-key column", CompletionKind::Keyword, 150);

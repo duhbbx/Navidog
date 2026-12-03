@@ -662,6 +662,57 @@ int main() {
     }
 
     {
+      constexpr auto mysql = Dialect::MySQL;
+      ConversionOptions options;
+      options.language.mySqlVersion = MySqlVersion{8, 0, 36};
+      options.targetLanguage.emplace().mySqlVersion = MySqlVersion{8, 4, 11};
+      const std::string source = "RESET MASTER TO 7; PURGE MASTER LOGS TO 'fixture.000008'; "
+          "CHANGE MASTER TO MASTER_HOST='localhost',MASTER_PASSWORD='fixture_secret',MASTER_PORT=65536, "
+          "MASTER_SSL=2,MASTER_TLS_CIPHERSUITES=NULL,MASTER_HEARTBEAT_PERIOD=.5, "
+          "PRIVILEGE_CHECKS_USER='reader'@'localhost',REQUIRE_ROW_FORMAT=1,IGNORE_SERVER_IDS=() FOR CHANNEL 'archive'; "
+          "START SLAVE IO_THREAD,SQL_THREAD UNTIL MASTER_LOG_POS=4,MASTER_LOG_FILE='fixture.000008' FOR CHANNEL 'archive'; "
+          "STOP SLAVE IO_THREAD FOR CHANNEL 'archive'; RESET SLAVE ALL FOR CHANNEL 'archive'; FLUSH LOCAL PRIVILEGES;";
+      const auto rebuilt = good(mysql, mysql, source, options);
+      require(rebuilt.sql.find("RESET BINARY LOGS AND GTIDS TO 7") != std::string::npos &&
+                  rebuilt.sql.find("PURGE BINARY LOGS TO 'fixture.000008'") != std::string::npos &&
+                  rebuilt.sql.find("CHANGE REPLICATION SOURCE TO SOURCE_HOST = 'localhost', SOURCE_PASSWORD = 'fixture_secret'") != std::string::npos &&
+                  rebuilt.sql.find("SOURCE_PORT = 65536, SOURCE_SSL = 2, SOURCE_TLS_CIPHERSUITES = NULL") != std::string::npos &&
+                  rebuilt.sql.find("START REPLICA IO_THREAD, SQL_THREAD UNTIL SOURCE_LOG_POS = 4, SOURCE_LOG_FILE") != std::string::npos &&
+                  rebuilt.sql.find("RESET REPLICA ALL FOR CHANNEL 'archive'") != std::string::npos &&
+                  rebuilt.modelJson.find("fixture_secret") == std::string::npos,
+              "MySQL replication conversion changed coordinates, option values or IR secret handling");
+      require(std::count_if(rebuilt.changes.begin(), rebuilt.changes.end(), [](const auto &entry) {
+        return entry.kind == ConversionChangeKind::ReplicationTerminology;
+      }) > 8, "MySQL replication terminology changes were not reported");
+      const auto structured = compile(mysql, source, options.language);
+      require(structured->ok() && dumpAST(*structured).find("fixture_secret") == std::string::npos &&
+                  structured->model.queries.front().transactionEffect == TransactionEffect::ImplicitCommit &&
+                  structured->model.queries.at(1).transactionEffect == TransactionEffect::PreservesTransaction,
+              "replication transaction classification or credential redaction changed");
+      require(checkSqlScript(mysql, rebuilt.sql, *options.targetLanguage).ok(), "modern MySQL replication SQL failed revalidation");
+      std::swap(options.language, *options.targetLanguage);
+      const auto downgraded = good(mysql, mysql, "RESET BINARY LOGS AND GTIDS TO 5; "
+          "CHANGE REPLICATION SOURCE TO SOURCE_LOG_POS=4 FOR CHANNEL 'archive';", options);
+      require(downgraded.sql.find("RESET MASTER TO 5") != std::string::npos &&
+                  downgraded.sql.find("SOURCE_LOG_POS = 4") != std::string::npos,
+              "MySQL 8.0 downgrade lost binary-log or source coordinates");
+      options.targetLanguage->mySqlVersion = MySqlVersion{8, 0, 21};
+      const auto oldThread = good(mysql, mysql, "START REPLICA UNTIL SOURCE_LOG_FILE='fixture.000008',SOURCE_LOG_POS=4;", options);
+      require(oldThread.sql.find("START SLAVE UNTIL MASTER_LOG_FILE") != std::string::npos,
+              "replica generation ignored the pre-8.0.22 spelling");
+      const auto purge = good(mysql, mysql, "PURGE BINARY LOGS BEFORE DATE_SUB(NOW(), INTERVAL 1 DAY);");
+      require(purge.sql.find("BEFORE DATE_SUB(NOW(), INTERVAL 1 DAY)") != std::string::npos,
+              "native purge lost its date expression");
+      bad(mysql, Dialect::PostgreSQL, "RESET BINARY LOGS AND GTIDS;");
+      for (const auto *invalid : {"RESET BINARY LOGS AND GTIDS TO 0;", "RESET BINARY LOGS AND GTIDS TO 2000000001;",
+                                  "START REPLICA UNTIL SOURCE_LOG_FILE='f';", "START REPLICA SQL_THREAD USER='fixture';",
+                                  "START REPLICA UNTIL SOURCE_LOG_POS=4,RELAY_LOG_FILE='f';", "RESET MASTER;",
+                                  "CHANGE REPLICATION SOURCE TO SOURCE_AUTO_POSITION=1,RELAY_LOG_POS=4;",
+                                  "CHANGE REPLICATION SOURCE TO REQUIRE_ROW_FORMAT=2;"})
+        require(!checkSqlScript(mysql, invalid, options.language).ok(), "invalid MySQL replication command passed");
+    }
+
+    {
       constexpr auto mssql = Dialect::SQLServer;
       const std::string declaration = "DECLARE @start INT = 2, @amount DECIMAL(8,2), @word NVARCHAR(20) = N'起点'; ";
       const auto script = declaration + "DECLARE @next AS INT = @start + 1; "

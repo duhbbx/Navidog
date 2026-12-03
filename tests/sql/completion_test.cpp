@@ -92,6 +92,14 @@ int main() {
       expect(complete(mysql, accounts + "SET PASSWORD FOR wri|"), "writer@localhost", CompletionKind::Keyword);
       const auto dropped = complete(mysql, accounts + "DROP USER writer@localhost; ALTER USER wri|");
       check(!find(dropped, "writer@localhost", CompletionKind::Keyword), "dropped account remained in completion");
+      expect(complete(mysql, "RESET BIN|"), "BINARY LOGS AND GTIDS", CompletionKind::Keyword);
+      expect(complete(mysql, "START REP|"), "REPLICA", CompletionKind::Keyword);
+      expect(complete(mysql, "START REPLICA IO_THREAD, SQ|"), "SQL_THREAD", CompletionKind::Keyword);
+      expect(complete(mysql, "START REPLICA UNTIL SOURCE_LOG_FILE='fixture.000001', SOURCE_LOG_P|"),
+             "SOURCE_LOG_POS", CompletionKind::Keyword);
+      expect(complete(mysql, "CHANGE REPLICATION SOURCE TO SOURCE_HOST='localhost', SOURCE_SSL_CA|"),
+             "SOURCE_SSL_CA", CompletionKind::Keyword);
+      expect(complete(mysql, "RESET REPLICA ALL FOR CH|"), "CHANNEL", CompletionKind::Keyword);
     }
     {
       constexpr auto pg = Dialect::PostgreSQL;

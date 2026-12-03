@@ -225,6 +225,13 @@ struct ScriptContext::Impl {
   }
   bool baseCurrent() const { return inherited && !pgEffectivePrincipalUnknown && base && base->current(); }
   bool baseMySqlAccountsCurrent() const { return inheritedMySqlAccounts && base && base->current(); }
+  void forgetMySqlAccounts() {
+    for (auto it = objects.begin(); it != objects.end();) {
+      if (std::get<0>(it->first) == CatalogObjectKind::MySqlAccount) it = objects.erase(it);
+      else ++it;
+    }
+    inheritedMySqlAccounts = false;
+  }
   std::optional<Diagnostic> observeMySqlAccounts(const MySqlAccountManagement &, SourceRange);
   State mySqlAccountState(const ObjectKey &) const;
   using RelationChange = std::pair<Key, DeclaredRelation>;
@@ -800,11 +807,7 @@ std::optional<Diagnostic> ScriptContext::Impl::observeMySqlAccounts(const MySqlA
   if ((rename || drop) && std::any_of(command.targets.begin(), command.targets.end(), [](const auto &target) {
         return target.account.currentUser || (target.renameTo && target.renameTo->currentUser);
       })) {
-    for (auto it = objects.begin(); it != objects.end();) {
-      if (std::get<0>(it->first) == kind) it = objects.erase(it);
-      else ++it;
-    }
-    inheritedMySqlAccounts = false;
+    forgetMySqlAccounts();
     return {};
   }
   Objects changes;
@@ -1528,6 +1531,10 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
   }
   if (q.postgresRole) return d->observePostgresRole(*q.postgresRole);
   if (q.mySqlAccount) return d->observeMySqlAccounts(*q.mySqlAccount, q.origin);
+  if (q.mySqlReplication && q.mySqlReplication->action == MySqlReplicationAction::FlushPrivileges) {
+    d->forgetMySqlAccounts();
+    return {};
+  }
   if (q.oracleSynonym) {
     const auto &synonym = *q.oracleSynonym;
     using Action = OracleSynonymAction;

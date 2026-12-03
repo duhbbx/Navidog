@@ -8,6 +8,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QRegularExpression>
+#include <QStringList>
 #include <algorithm>
 #include <charconv>
 #include <chrono>
@@ -107,7 +108,8 @@ Head mutationHead(std::string_view source, sql::Dialect dialect, bool* explainSt
             if (dialect == sql::Dialect::MySQL &&
                 (prefix.substr(0, 3) == "/*!" || prefix == "/*M!")) {
                 static const QRegularExpression contained(
-                    R"(\b(?:UPDATE|DELETE|TRUNCATE|DROP|DISCARD)\b)", QRegularExpression::CaseInsensitiveOption);
+                    R"(\b(?:UPDATE|DELETE|TRUNCATE|DROP|DISCARD|RESET\s+(?:MASTER|REPLICA|SLAVE|BINARY\s+LOGS)|PURGE\s+(?:BINARY|MASTER)\s+LOGS)\b)",
+                    QRegularExpression::CaseInsensitiveOption);
                 if (contained.match(fromSql(spelling)).hasMatch())
                     possible = {"可执行注释", t.begin, t.end, true};
             }
@@ -124,6 +126,30 @@ Head mutationHead(std::string_view source, sql::Dialect dialect, bool* explainSt
         if (t.kind != sql::TokenKind::Word || (depth != 0 && !explain && !firstInCte)) continue;
         const auto word = fromSql(spelling).toUpper();
         if (first) {
+            if (dialect == sql::Dialect::MySQL && (word == "RESET" || word == "PURGE")) {
+                const auto match = [&](std::initializer_list<std::string_view> suffix) -> Head {
+                    auto next = std::next(current);
+                    auto end = t.end;
+                    auto operation = word;
+                    for (auto expected : suffix) {
+                        while (next != tokens.end() && next->kind == sql::TokenKind::Comment) ++next;
+                        if (next == tokens.end() || next->kind != sql::TokenKind::Word ||
+                            fromSql(source.substr(next->begin, next->end - next->begin)).toUpper() != fromSql(expected)) return {};
+                        operation += " " + fromSql(expected);
+                        end = next->end;
+                        ++next;
+                    }
+                    return {operation, t.begin, end, false};
+                };
+                if (word == "RESET") {
+                    for (const auto *entry : {"MASTER", "REPLICA", "SLAVE"})
+                        if (auto head = match({entry}); !head.operation.isEmpty()) return head;
+                    if (auto head = match({"BINARY", "LOGS", "AND", "GTIDS"}); !head.operation.isEmpty()) return head;
+                } else {
+                    for (const auto *entry : {"BINARY", "MASTER"})
+                        if (auto head = match({entry, "LOGS"}); !head.operation.isEmpty()) return head;
+                }
+            }
             first = false;
             with = word == "WITH";
             alter = word == "ALTER";
@@ -369,7 +395,7 @@ bool mightNeedQuerySafety(DatabaseKind kind, const QString& text) {
     if (text.isEmpty()) return false;
     if (isCommandDatabase(kind)) return true;
     static const QRegularExpression candidate(
-        R"(\b(?:UPDATE|DELETE|TRUNCATE|DROP|DISCARD)\b)", QRegularExpression::CaseInsensitiveOption);
+        R"(\b(?:UPDATE|DELETE|TRUNCATE|DROP|DISCARD|RESET|PURGE)\b)", QRegularExpression::CaseInsensitiveOption);
     return candidate.match(text).hasMatch();
 }
 
@@ -445,9 +471,11 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
         item.end = position;
         item.operation = head.operation;
         const bool partitionOperation = head.operation.endsWith("PARTITION") || head.operation.endsWith("PARTITIONS");
-        item.risk = (head.operation == "TRUNCATE" || head.operation == "DROP" || partitionOperation) ?
+        const bool replicationOperation = head.operation.startsWith("RESET ") || head.operation.startsWith("PURGE ");
+        item.risk = (head.operation == "TRUNCATE" || head.operation == "DROP" || partitionOperation || replicationOperation) ?
             QueryRisk::Destructive : QueryRisk::Unverified;
         item.impact = {ImpactStatus::Unavailable, 0, -1, false, "此写入形式没有可安全生成的预查"};
+        if (replicationOperation) item.impact.detail = "此操作影响日志或复制状态，无法按行数预查";
         if (!head.opaque && original.size() <= 1024 * 1024 && Clock::now() < deadline) {
             try {
                 auto parsed = parsedExplain ? std::move(parsedExplain) : parse(original);
@@ -483,6 +511,17 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
                             else
                                 planRelationalProbe(item, original, *parsed, stmt);
                         }
+                    } else if (replicationOperation && stmt.mySqlReplication) {
+                        const auto &operation = *stmt.mySqlReplication;
+                        if (operation.action == sc::MySqlReplicationAction::Reset) {
+                            QStringList targets;
+                            for (const auto &reset : operation.resets) {
+                                if (reset.binaryLogs) targets << "二进制日志和 GTID 历史";
+                                else if (reset.channel) targets << "复制通道 " + QString::fromStdString(*reset.channel);
+                                else targets << (reset.all ? "所有复制通道" : "复制通道");
+                            }
+                            item.target = targets.join("、").left(240);
+                        } else if (operation.logFile) item.target = QString::fromStdString(*operation.logFile).left(240);
                     } else if (stmt.ddl && (stmt.kind == sc::StatementKind::Truncate ||
                                stmt.kind == sc::StatementKind::Drop ||
                                (partitionOperation && (stmt.ddl->partitionOperation || stmt.ddl->oraclePartitionOperation)))) {

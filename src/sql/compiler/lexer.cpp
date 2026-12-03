@@ -544,6 +544,8 @@ private:
           rolePrefix = RolePrefix::Definition;
         else if (c.dialect == Dialect::MySQL && rolePrefix == RolePrefix::Start && (keyword == "DROP" || keyword == "RENAME"))
           rolePrefix = RolePrefix::AccountAction;
+        else if (c.dialect == Dialect::MySQL && rolePrefix == RolePrefix::Start && keyword == "CHANGE")
+          rolePrefix = RolePrefix::Accounts;
         else if (c.dialect == Dialect::MySQL &&
                  (rolePrefix == RolePrefix::Create || rolePrefix == RolePrefix::Definition || rolePrefix == RolePrefix::AccountAction) &&
                  (keyword == "USER" || keyword == "ROLE"))

@@ -898,7 +898,7 @@ enum class StatementKind {
   SqlServerDeclareScalar,
   SqlServerAssignScalar,
   PostgresRole,
-  OracleSynonym, MySqlAccount
+  OracleSynonym, MySqlAccount, MySqlReplication
 };
 
 enum class SqlServerSetOption {
@@ -1366,6 +1366,28 @@ struct MySqlAccountManagement {
   std::vector<ResourceRule> resources;
   std::vector<PolicyRule> passwordPolicy;
   std::optional<std::string> comment, attribute;
+};
+enum class MySqlReplicationAction { Start, Stop, Reset, PurgeBinaryLogs, ChangeSource, FlushPrivileges };
+enum class MySqlReplicationStopAt { None, SourcePosition, RelayPosition, BeforeGtid, AfterGtid, AfterParallelGaps };
+struct MySqlReplicationOption {
+  using Value = std::variant<std::monostate, std::string, std::uint64_t, std::vector<std::uint64_t>, RoleAccount>;
+  std::string name;
+  Value value;
+  SourceRange origin;
+  bool legacy = false, quotedValue = false;
+};
+struct MySqlReplication {
+  struct Reset {
+    bool binaryLogs = false, legacy = false, all = false;
+    std::optional<std::uint64_t> nextLogIndex;
+    std::optional<std::string> channel;
+  };
+  MySqlReplicationAction action = MySqlReplicationAction::Start;
+  bool legacy = false, ioThread = false, sqlThread = false, local = false;
+  MySqlReplicationStopAt until = MySqlReplicationStopAt::None;
+  std::vector<Reset> resets;
+  std::vector<MySqlReplicationOption> options;
+  std::optional<std::string> channel, logFile, gtidSet;
 };
 enum class MySqlPrivilegeScope { CurrentDatabase, Database, Global, Table, Function, Procedure };
 enum class MySqlPrivilegeForm { Objects, Roles, Proxy, RevokeAll };
@@ -2623,6 +2645,7 @@ struct Statement {
   std::shared_ptr<const BasicOraclePrivilegeChange<NamePart, QualifiedName>> oraclePrivilege = {};
   std::shared_ptr<const BasicMySqlPrivilegeChange<NamePart, QualifiedName>> mySqlPrivilege = {};
   std::shared_ptr<const MySqlAccountManagement> mySqlAccount = {};
+  std::shared_ptr<const MySqlReplication> mySqlReplication = {};
   std::shared_ptr<const SqlServerPermissionSyntax> sqlServerPermission = {};
   std::shared_ptr<const SqlServerSet> sqlServerSet = {};
   std::shared_ptr<const std::vector<SqlServerScalarDeclaration>> sqlServerScalarDeclarations = {};
@@ -3168,6 +3191,7 @@ struct ModelStatement {
   std::shared_ptr<const BasicOraclePrivilegeChange<std::string, std::vector<std::string>>> oraclePrivilege = {};
   std::shared_ptr<const BasicMySqlPrivilegeChange<std::string, std::vector<std::string>>> mySqlPrivilege = {};
   std::shared_ptr<const MySqlAccountManagement> mySqlAccount = {};
+  std::shared_ptr<const MySqlReplication> mySqlReplication = {};
   std::shared_ptr<const ModelSqlServerPermission> sqlServerPermission = {};
   std::shared_ptr<const SqlServerSet> sqlServerSet = {};
   std::shared_ptr<const std::vector<ModelSqlServerScalarDeclaration>> sqlServerScalarDeclarations = {};

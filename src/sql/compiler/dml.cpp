@@ -76,6 +76,9 @@ Statement Parser::statement(bool nested) {
     } else if (privilegeStatementAhead()) {
       if (!ctes.empty() || nested) fail("privilege changes require a standalone statement");
       s = privilegeStatement();
+    } else if (mySqlReplicationAhead()) {
+      if (!ctes.empty() || nested) fail("MySQL replication controls require a standalone statement");
+      s = mySqlReplicationStatement();
     } else if (transactionAhead()) {
       if (!ctes.empty()) fail("WITH cannot precede a transaction statement");
       s = transactionStatement();

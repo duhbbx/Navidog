@@ -17,6 +17,7 @@
 #include "postgres_role.hpp"
 #include "oracle_privileges.hpp"
 #include "mysql_privileges.hpp"
+#include "mysql_replication.hpp"
 #include "tidb_index.hpp"
 #include <algorithm>
 #include <charconv>
@@ -2121,6 +2122,84 @@ class Printer {
     }
     if (command.comment) { put(" COMMENT "); literal(*command.comment); }
     if (command.attribute) { put(" ATTRIBUTE "); literal(*command.attribute); }
+  }
+  void mySqlReplicationControl(const ModelStatement &q) {
+    if (dialect != Dialect::MySQL || program.sourceDialect != dialect || !q.mySqlReplication)
+      fail("replication control requires MySQL's native replication semantics");
+    using Action = MySqlReplicationAction;
+    using Until = MySqlReplicationStopAt;
+    const auto &command = *q.mySqlReplication;
+    const auto channel = [&](const std::optional<std::string> &name) {
+      if (!name) return;
+      put(" FOR CHANNEL ");
+      literal(*name);
+    };
+    const auto option = [&](const MySqlReplicationOption &entry) {
+      const auto spelling = mySqlReplicationOptionSpelling(entry);
+      if (spelling.empty()) fail("unknown MySQL replication option", DiagnosticCode::InvalidQueryShape);
+      put(spelling);
+      put(" = ");
+      if (const auto *value = std::get_if<std::string>(&entry.value)) {
+        if (entry.quotedValue) literal(*value);
+        else if (numeric(*value) || *value == "ON" || *value == "OFF" || *value == "STREAM" ||
+                 *value == "GENERATE" || *value == "LOCAL") put(*value);
+        else fail("invalid MySQL replication option value", DiagnosticCode::InvalidQueryShape);
+      } else if (const auto *value = std::get_if<std::uint64_t>(&entry.value)) put(std::to_string(*value));
+      else if (const auto *account = std::get_if<RoleAccount>(&entry.value)) mySqlAccount(*account);
+      else if (const auto *ids = std::get_if<std::vector<std::uint64_t>>(&entry.value)) {
+        put("(");
+        separated(*ids, [&](const auto value) { put(std::to_string(value)); });
+        put(")");
+      } else put("NULL");
+    };
+    put(mySqlReplicationHead(command));
+    switch (command.action) {
+    case Action::FlushPrivileges:
+      return;
+    case Action::Reset:
+      put(" ");
+      separated(command.resets, [&](const MySqlReplication::Reset &entry) {
+        put(mySqlReplicationResetSpelling(entry));
+        if (entry.binaryLogs) {
+          if (entry.nextLogIndex) { put(" TO "); put(std::to_string(*entry.nextLogIndex)); }
+        } else {
+          if (entry.all) put(" ALL");
+          channel(entry.channel);
+        }
+      });
+      return;
+    case Action::PurgeBinaryLogs:
+      if (command.logFile) { put(" TO "); literal(*command.logFile); }
+      else if (q.arguments.size() == 1) { put(" BEFORE "); expr(q, q.arguments.front(), ExpressionRoot::Delimited); }
+      else fail("PURGE BINARY LOGS requires a cutoff", DiagnosticCode::InvalidQueryShape);
+      return;
+    case Action::ChangeSource:
+      put(" ");
+      separated(command.options, option);
+      break;
+    case Action::Start: case Action::Stop: {
+      if (command.ioThread) put(" IO_THREAD");
+      if (command.sqlThread) put(command.ioThread ? ", SQL_THREAD" : " SQL_THREAD");
+      std::size_t offset = 0;
+      switch (command.until) {
+      case Until::None: break;
+      case Until::AfterParallelGaps: put(" UNTIL SQL_AFTER_MTS_GAPS"); break;
+      case Until::BeforeGtid: case Until::AfterGtid:
+        if (!command.gtidSet) fail("replication UNTIL requires a GTID set", DiagnosticCode::InvalidQueryShape);
+        put(command.until == Until::BeforeGtid ? " UNTIL SQL_BEFORE_GTIDS = " : " UNTIL SQL_AFTER_GTIDS = ");
+        literal(*command.gtidSet);
+        break;
+      case Until::SourcePosition: case Until::RelayPosition:
+        if (command.options.size() < 2) fail("replication UNTIL requires a file and position", DiagnosticCode::InvalidQueryShape);
+        put(" UNTIL "); option(command.options[0]); put(", "); option(command.options[1]);
+        offset = 2;
+        break;
+      }
+      for (; offset < command.options.size(); ++offset) { put(" "); option(command.options[offset]); }
+      break;
+    }
+    }
+    channel(command.channel);
   }
   void table(const ModelStatement &q, std::size_t index) {
     if (index >= q.tables.size())
@@ -4418,6 +4497,9 @@ public:
       break;
     case StatementKind::MySqlAccount:
       mySqlAccountManagement(q);
+      break;
+    case StatementKind::MySqlReplication:
+      mySqlReplicationControl(q);
       break;
     case StatementKind::OracleSynonym: {
       if (!oracle() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !q.oracleSynonym)

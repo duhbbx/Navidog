@@ -90,6 +90,20 @@ private slots:
         }
         auto findings = inspectQuerySafety(K::MySQL, "SELECT * FROM t FOR UPDATE;", policy);
         QVERIFY(findings.isEmpty());
+        const auto replication = inspectQuerySafety(K::MySQL,
+            "SELECT 'RESET MASTER';\nRESET /* 提示 */ BINARY LOGS AND GTIDS TO 7;\n"
+            "RESET REPLICA ALL FOR CHANNEL 'archive';\nPURGE BINARY LOGS TO 'fixture.000008';\n"
+            "RESET PERSIST IF EXISTS sql_mode;", policy);
+        QCOMPARE(replication.size(), 3);
+        QCOMPARE(replication[0].operation, QString("RESET BINARY LOGS AND GTIDS"));
+        QCOMPARE(replication[0].line, 2);
+        QCOMPARE(replication[1].target, QString("复制通道 archive"));
+        QCOMPARE(replication[2].target, QString("fixture.000008"));
+        for (const auto &finding : replication) {
+            QCOMPARE(finding.risk, QueryRisk::Destructive);
+            QCOMPARE(finding.impact.status, ImpactStatus::Unavailable);
+            QVERIFY(requiresQueryConfirmation(finding, policy));
+        }
         findings = inspectQuerySafety(K::MySQL, "DELETE FROM t WHERE 1", policy);
         QCOMPARE(findings.front().risk, QueryRisk::AlwaysTrue);
         findings = inspectQuerySafety(K::MySQL,

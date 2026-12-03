@@ -265,6 +265,8 @@ const char *statementKindName(StatementKind k) {
     return "SYNONYM";
   case StatementKind::MySqlAccount:
     return "ACCOUNT";
+  case StatementKind::MySqlReplication:
+    return "REPLICATION";
   case StatementKind::MySqlLoadData:
     return "LOAD DATA";
   case StatementKind::TiDbRecovery:

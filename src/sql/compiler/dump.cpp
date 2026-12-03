@@ -9,6 +9,7 @@
 #include "sqlserver_local_scalar.hpp"
 #include "sqlserver_session.hpp"
 #include "mysql_file_transfer.hpp"
+#include "mysql_replication.hpp"
 #include "parser.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
@@ -1429,6 +1430,43 @@ void mySqlAccountManagementJson(std::ostream &out, const std::shared_ptr<const M
   if (command->attribute) out << ",\"hasAttribute\":true";
   out << '}';
 }
+void mySqlReplicationJson(std::ostream &out, const std::shared_ptr<const MySqlReplication> &command) {
+  if (!command) return;
+  out << ",\"mySqlReplication\":{\"action\":" << int(command->action)
+      << ",\"head\":" << json(mySqlReplicationHead(*command));
+  if (command->channel) out << ",\"channel\":" << json(*command->channel);
+  if (command->logFile) out << ",\"logFile\":" << json(*command->logFile);
+  if (command->gtidSet) out << ",\"gtidSet\":" << json(*command->gtidSet);
+  if (command->ioThread) out << ",\"ioThread\":true";
+  if (command->sqlThread) out << ",\"sqlThread\":true";
+  if (command->until != MySqlReplicationStopAt::None) out << ",\"until\":" << int(command->until);
+  out << ",\"resets\":[";
+  for (std::size_t i = 0; i < command->resets.size(); ++i) {
+    if (i) out << ',';
+    const auto &entry = command->resets[i];
+    out << "{\"spelling\":" << json(mySqlReplicationResetSpelling(entry));
+    if (entry.all) out << ",\"all\":true";
+    if (entry.channel) out << ",\"channel\":" << json(*entry.channel);
+    if (entry.nextLogIndex) out << ",\"nextLogIndex\":" << *entry.nextLogIndex;
+    out << '}';
+  }
+  out << "],\"options\":[";
+  for (std::size_t i = 0; i < command->options.size(); ++i) {
+    if (i) out << ',';
+    const auto &entry = command->options[i];
+    out << "{\"name\":" << json(mySqlReplicationOptionSpelling(entry)) << ",\"value\":";
+    if (mySqlReplicationOptionSecret(entry)) out << "\"[redacted]\"";
+    else if (const auto *value = std::get_if<std::string>(&entry.value)) out << json(*value);
+    else if (const auto *value = std::get_if<std::uint64_t>(&entry.value)) out << *value;
+    else if (const auto *account = std::get_if<RoleAccount>(&entry.value)) mySqlAccountJson(out, *account);
+    else if (const auto *ids = std::get_if<std::vector<std::uint64_t>>(&entry.value)) numbers(out, *ids);
+    else out << "null";
+    out << ",\"range\":";
+    range(out, entry.origin);
+    out << '}';
+  }
+  out << "]}";
+}
 void roleJson(std::ostream &out, const std::optional<RoleControl> &role) {
   out << ",\"role\":";
   if (!role) {
@@ -2796,6 +2834,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   postgresPrivilegeJson(out, c, s.postgresPrivilege, [&](const auto &n) { names(out, c, n); });
   mySqlPrivilegeJson(out, s.mySqlPrivilege, [&](const auto &n) { names(out, c, n); });
   mySqlAccountManagementJson(out, s.mySqlAccount);
+  mySqlReplicationJson(out, s.mySqlReplication);
   sqlServerPermissionJson(out, s.sqlServerPermission, [&](const auto &n) { names(out, c, n); });
   sqlServerSetJson(out, s.sqlServerSet);
   oraclePrivilegeJson(out, s.oraclePrivilege, [&](const auto &n) { names(out, c, n); });
@@ -3108,6 +3147,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     postgresPrivilegeJson(out, c, m.postgresPrivilege, [&](const auto &n) { strings(out, n); });
     mySqlPrivilegeJson(out, m.mySqlPrivilege, [&](const auto &n) { strings(out, n); });
     mySqlAccountManagementJson(out, m.mySqlAccount);
+    mySqlReplicationJson(out, m.mySqlReplication);
     sqlServerPermissionJson(out, m.sqlServerPermission, [&](const auto &n) { strings(out, n); });
     sqlServerSetJson(out, m.sqlServerSet);
     oraclePrivilegeJson(out, m.oraclePrivilege, [&](const auto &n) { strings(out, n); });

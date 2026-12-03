@@ -645,6 +645,11 @@ public:
       m.mySqlAccount = s.mySqlAccount;
       m.transactionEffect = TransactionEffect::ImplicitCommit;
     }
+    if (s.mySqlReplication) {
+      m.mySqlReplication = s.mySqlReplication;
+      if (s.mySqlReplication->action != MySqlReplicationAction::PurgeBinaryLogs)
+        m.transactionEffect = TransactionEffect::ImplicitCommit;
+    }
     if (s.tiDbRecovery) {
       using Action = TiDbRecoveryAction;
       const auto &syntax = *s.tiDbRecovery;
