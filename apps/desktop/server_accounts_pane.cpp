@@ -674,15 +674,13 @@ void ServerAccountsPane::confirm(Change change) {
     if (change.action==A::Rename) principal.name=change.extra;
     if (engine_==E::Cockroach) principal.name=principal.name.toLower();
     const auto preferred=principalKey(principal);
-    const auto database=previewProfile_.database;
-    dispatch([change=std::move(change),database](auto &db,const auto &p,const auto &cancel) mutable {
-        auto scoped=p;
-        if (!database.isEmpty()) scoped.database=database;
-        applyServerAccountChange(db,scoped,change,cancel);
+    change.expectedDatabase=catalog_.database;
+    dispatch([change=std::move(change)](auto &db,const auto &p,const auto &cancel) mutable {
+        applyServerAccountChange(db,p,change,cancel);
         change.password.clear();
         Result out;
         try {
-            out.catalog=readServerAccounts(db,scoped,cancel,change.realm);
+            out.catalog=readServerAccounts(db,p,cancel,change.realm);
         } catch (const std::exception &error) {
             out.notice="变更已执行，无法重新读取账号目录。 "+QString::fromUtf8(error.what()).left(300);
         }

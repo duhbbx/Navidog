@@ -213,16 +213,22 @@ void applyServerAccountChange(Database &db, const ConnectionProfile &p, const Se
             mysqlLiteral=settings.rows.value(0).value(1).toString().compare("ON",Qt::CaseInsensitive)==0;
         }
     }
-    if (change.scope==S::Database && permissionAction(change.action) &&
-        !p.database.isEmpty() && activeDatabase(db,p,cancel)!=p.database)
-        fail("连接打开的数据库与预览范围不一致。请刷新工作台。");
+    auto scoped=p;
+    if (!change.expectedDatabase.isEmpty() ||
+        (change.scope==S::Database && permissionAction(change.action) && !p.database.isEmpty())) {
+        const auto expected=change.expectedDatabase.isEmpty() ? p.database : change.expectedDatabase;
+        const auto actual=activeDatabase(db,p,cancel);
+        if (actual!=expected)
+            fail("连接打开的数据库与预览范围不一致。请刷新工作台。");
+        scoped.database=actual;
+    }
     if (engine==E::Redis) {
         const auto rows=read(db,"ACL GETUSER "+redisArg(change.principal.name),cancel);
         const bool exists=!rows.rows.value(0).value(1).isNull();
         if ((change.action==A::Create)==exists)
             fail(exists ? "ACL 用户已经存在。" : "ACL 用户已不存在。请刷新列表。");
     }
-    const auto command=build(p,change,false,mysqlLiteral);
+    const auto command=build(scoped,change,false,mysqlLiteral);
     try {
         read(db,command,cancel);
     } catch (...) {

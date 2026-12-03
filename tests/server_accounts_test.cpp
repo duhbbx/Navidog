@@ -154,6 +154,16 @@ private slots:
             createRole.principal={role,{},P::Role,{},false};
             apply(createRole);
             auto createdRole=find(role,P::Role);
+            if (engine==E::Postgres || engine==E::Mongo) {
+                auto mismatch=createRole;
+                mismatch.action=A::Drop;
+                mismatch.expectedDatabase="another_fixture_database";
+                bool refused=false;
+                try { apply(mismatch); }
+                catch (const std::runtime_error &) { refused=true; }
+                QVERIFY(refused);
+                QCOMPARE(find(role,P::Role).name,role);
+            }
             if (engine==E::Cockroach) {
                 ServerAccountChange member;
                 member.principal={"ndg_member_"+unique.toLower(),{},P::Role,{},false};

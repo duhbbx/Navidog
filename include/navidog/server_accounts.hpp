@@ -39,6 +39,7 @@ struct ServerAccountChange {
     ServerPrincipal principal;
     AccountScope scope = AccountScope::Membership;
     QString privilege, schema, object, extra, password;
+    QString expectedDatabase;
     bool option = false;
     AccountRealm realm = AccountRealm::Database;
 };
