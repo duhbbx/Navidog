@@ -1494,7 +1494,7 @@ class Completer {
         const auto &q = parsed->model.queries.at(root - 1);
         if (q.origin.end > localBegin)
           continue;
-        if (q.ddl || q.transaction || q.role || q.mysqlHandler || q.oracleSession ||
+        if (q.ddl || q.transaction || q.role || q.mysqlHandler || q.oracleSession || q.postgresSearchPath ||
             q.db2Schema || q.db2SetPath || q.db2SetIsolation || q.kind == StatementKind::Call) {
           if (auto error = context->observe(parsed->model, root)) {
             result.diagnostics.push_back(*error);
@@ -6530,6 +6530,26 @@ class Completer {
       }
       return;
     }
+    if (dialect == Dialect::PostgreSQL && options.language.extension == SqlExtension::None &&
+        qualifier.empty() && !parameterPrefix && !before.empty() &&
+        (wordAt(before, 0, "SET") || wordAt(before, 0, "RESET") || wordAt(before, 0, "SHOW"))) {
+      if (nameSite.postgresSearchPathSchema) {
+        expect = Expect::FixedKeywords;
+        punctuationCompletion = true;
+        objects(CatalogObjectKind::Schema);
+        if (!quotedPrefix && (isSymbol(before.back(), "=") || wordAt(before, before.size() - 1, "TO"))) {
+          keywordChoices = {"DEFAULT"};
+          if (options.language.postgresAtLeast(19)) keywordChoices.emplace_back("NULL");
+        }
+        return;
+      }
+      const bool set = wordAt(before, 0, "SET");
+      if (before.size() == 1 || (set && before.size() == 2 &&
+          (wordAt(before, 1, "LOCAL") || wordAt(before, 1, "SESSION")))) {
+        add("search_path", set ? "search_path TO " : "search_path", "PostgreSQL schema search order",
+            CompletionKind::Keyword, 142);
+      }
+    }
     if (nameSite.db2SchemaValue) {
       expect = Expect::FixedKeywords;
       punctuationCompletion = true;
@@ -8030,6 +8050,49 @@ class Completer {
     result.truncated|=list.size()>options.maxCatalogEntries;
     for(std::size_t i=0;i<std::min(list.size(),options.maxCatalogEntries);++i)emit(list[i],found->second);
   }
+  void oracleSequenceValues() {
+    if (!catalog || dialect != Dialect::Oracle || options.language.extension != SqlExtension::None ||
+        parameterPrefix || qualifier.size() > 2 || (!expressionSlot && !routineSite.scalarVariable)) return;
+    if (cursorQuery && cursorQuery->kind == StatementKind::Select) {
+      const auto &query = *cursorQuery;
+      const auto at = routineQueryContext ? result.replacement.begin : result.replacement.begin - base;
+      if (query.distinct || query.setOperation || query.groupByAll || !query.groupBy.empty() ||
+          !query.groupingSets.empty() || !query.orderBy.empty() || query.limitSyntax != LimitSyntax::None ||
+          std::none_of(query.projections.begin(), query.projections.end(), [&](const auto &projection) {
+            const auto range = query.expressions.at(projection.expression).origin;
+            return range.begin <= at && at <= range.end;
+          })) return;
+    }
+    const auto sequenceNames = catalog->listObjects(names, CatalogObjectKind::Sequence, options.maxCatalogEntries + 1);
+    result.truncated |= sequenceNames.size() > options.maxCatalogEntries;
+    for (std::size_t i = 0; i < std::min(sequenceNames.size(), options.maxCatalogEntries); ++i) {
+      stop();
+      const auto &sequence = sequenceNames[i];
+      const std::string detail = sequence.schema.empty() ? "Oracle sequence" : "Oracle sequence · " + sequence.schema;
+      const bool inCurrentSchema = sequence.schema.empty() || sequence.schema == names.schema;
+      if ((qualifier.size() == 1 && qualifier.front() == sequence.name && inCurrentSchema) ||
+          (qualifier.size() == 2 && qualifier.front() == sequence.schema && qualifier.back() == sequence.name)) {
+        for (const std::string member : {"NEXTVAL", "CURRVAL"}) {
+          const auto shadowed = [&](const auto &relation) {
+            const bool matching = qualifier.size() == 1 ? qualifier.front() == relation.alias :
+                relation.table.alias.empty() && qualifier == relation.table.name;
+            if (!matching) return false;
+            const auto table = definition(relation);
+            return !table || !table->complete || std::any_of(table->columns.begin(), table->columns.end(),
+                [&](const auto &column) { return column.name == member; });
+          };
+          if (!std::any_of(visible.begin(), visible.end(), shadowed))
+            add(member, spelling(member, quotedPrefix), detail, CompletionKind::Sequence, 133);
+        }
+      } else if (qualifier.empty() || (qualifier.size() == 1 && qualifier.front() == sequence.schema)) {
+        const bool qualify = qualifier.empty() && !inCurrentSchema;
+        const auto label = qualify ? sequence.schema + "." + sequence.name : sequence.name;
+        const auto insert = qualify ? spelling(sequence.schema) + "." + spelling(sequence.name, quotedPrefix)
+                                    : spelling(sequence.name, quotedPrefix);
+        add(label, insert + ".", detail, CompletionKind::Sequence, 121);
+      }
+    }
+  }
   enum class Invocation { Expression, Procedure, RowSource, ExecuteScalar, TriggerFunction };
   void functions(Invocation site = Invocation::Expression) {
     const bool procedure = site == Invocation::Procedure;
@@ -8367,6 +8430,8 @@ class Completer {
                      "ILIKE", "NOT ILIKE", "IS DISTINCT FROM",
                      "IS NOT DISTINCT FROM", "LANGUAGE plpgsql", "ELSIF"})
         words.push_back(w);
+    if (dialect == Dialect::PostgreSQL && options.language.extension == SqlExtension::None)
+      words.insert(words.end(), {"SIMILAR TO", "NOT SIMILAR TO"});
     if (mysql(dialect) && options.language.extension == SqlExtension::None && expect == Expect::Expression &&
         qualifier.empty() && !quotedPrefix && !parameterPrefix && !prefix.empty() && prefix.front() == '_') {
       const auto next = nextCompletionToken();
@@ -8773,8 +8838,10 @@ public:
       }
       else if (expect == Expect::CursorName)
         cursorNames(dialect == Dialect::Oracle);
-      else if (expect == Expect::VariableTarget || expect == Expect::ScalarVariable)
+      else if (expect == Expect::VariableTarget || expect == Expect::ScalarVariable) {
         variables();
+        if (expect == Expect::ScalarVariable) oracleSequenceValues();
+      }
       else if (expect == Expect::Statement) {
         if (routineSite.oracleProcedureName) functions(Invocation::Procedure);
         if (routineHeader && (dialect == Dialect::PostgreSQL || dialect == Dialect::Oracle ||
@@ -8786,6 +8853,7 @@ public:
         columns();
         variables();
         functions();
+        if (expect == Expect::Expression) oracleSequenceValues();
       }
       keywords();
       snippets();

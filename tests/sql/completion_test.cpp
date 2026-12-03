@@ -83,6 +83,19 @@ int main() {
     {
       constexpr auto ora = Dialect::Oracle;
       auto catalog = fixture();
+      catalog.objects.push_back({CatalogObjectKind::Sequence, "app", "APP", "ENTRY_SEQ", {}, {}});
+      catalog.objects.push_back({CatalogObjectKind::Sequence, "app", "ARCHIVE", "HISTORY_SEQ", {}, {}});
+      expect(complete(ora, "SELECT ENTRY_| FROM dual", &catalog, "APP"), "ENTRY_SEQ", CompletionKind::Sequence);
+      expect(complete(ora, "SELECT ENTRY_SEQ.N| FROM dual", &catalog, "APP"), "NEXTVAL", CompletionKind::Sequence);
+      expect(complete(ora, "SELECT ARCHIVE.HISTORY_SEQ.C| FROM dual", &catalog, "APP"), "CURRVAL", CompletionKind::Sequence);
+      expect(complete(ora, "CREATE SEQUENCE LOCAL_SEQ; SELECT LOCAL_SEQ.N| FROM dual", nullptr, "APP"),
+             "NEXTVAL", CompletionKind::Sequence);
+      const auto invalid = complete(ora, "SELECT dummy FROM dual WHERE ENTRY_SEQ.N| > 1", &catalog, "APP");
+      check(!find(invalid, "NEXTVAL", CompletionKind::Sequence), "NEXTVAL was offered inside a WHERE predicate");
+    }
+    {
+      constexpr auto ora = Dialect::Oracle;
+      auto catalog = fixture();
       expect(complete(ora, "DELETE FROM \"users\" u US|"), "USING", CompletionKind::Keyword);
       expect(complete(ora, "DELETE FROM \"users\" u FR|"), "FROM", CompletionKind::Keyword);
       expect(complete(ora, "DELETE FROM \"users\" u USING ord|", &catalog), "orders", CompletionKind::Table);
@@ -1734,6 +1747,12 @@ int main() {
     {
       constexpr auto pg = Dialect::PostgreSQL;
       auto catalog = fixture();
+      catalog.objects.push_back({CatalogObjectKind::Schema, "app", {}, "archive", {}, {}});
+      expect(complete(pg, "SET LOCAL sear|"), "search_path", CompletionKind::Keyword);
+      expect(complete(pg, "SET search_path TO arch|", &catalog), "archive", CompletionKind::Schema);
+      expect(complete(pg, "SET search_path TO DEFA|", &catalog), "DEFAULT", CompletionKind::Keyword);
+      expect(complete(pg, "SELECT 'dog' SIMILAR T|"), "TO", CompletionKind::Keyword);
+      expect(complete(pg, "SELECT 'dog' NOT SIMILAR T|"), "TO", CompletionKind::Keyword);
       expect(complete(pg, "EXP|"), "EXPLAIN", CompletionKind::Keyword);
       expect(complete(pg, "EXPLAIN (co|) SELECT 1"), "COSTS", CompletionKind::Keyword);
       expect(complete(pg, "EXPLAIN (FORMAT js|) SELECT 1"), "JSON", CompletionKind::Keyword);

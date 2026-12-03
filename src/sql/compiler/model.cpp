@@ -279,7 +279,8 @@ public:
            const NameResolutionContext &names)
       : c(c), catalog(catalog), names(names) {}
   QueryId run(const SelectStatement &s, Ctes ctes = {}, Frames outer = {},
-              const CommonTableExpression *recursiveCte = nullptr, bool commandBody = false) {
+              const CommonTableExpression *recursiveCte = nullptr, bool commandBody = false,
+              bool oracleSequenceProjection = false) {
     checkStop(c);
     if (++loweringDepth > c.options.limits.nesting)
       limit("query lowering depth limit exceeded");
@@ -356,6 +357,7 @@ public:
     m.fixedJoinOrder = s.fixedJoinOrder;
     m.oracleSession = s.oracleSession;
     m.db2Schema = s.db2Schema;
+    m.postgresSearchPath = s.postgresSearchPath;
     m.db2SetPath = s.db2SetPath;
     m.db2SetIsolation = s.db2SetIsolation;
     if (m.db2Schema || m.db2SetPath || m.db2SetIsolation)
@@ -444,7 +446,8 @@ public:
     }
     for (const auto &target : s.deleteTargets)
       m.deleteTargets.push_back(qualified(c, target));
-    if ((c.dialect == Dialect::Oracle || c.dialect == Dialect::TiDB || c.dialect == Dialect::Db2) &&
+    if ((c.dialect == Dialect::Oracle || c.dialect == Dialect::TiDB || c.dialect == Dialect::Db2 ||
+         c.dialect == Dialect::PostgreSQL) &&
         loweringDepth == 1)
       if (const auto *script = dynamic_cast<const ScriptContext *>(catalog))
         names = script->namesAtStatement(std::move(names));
@@ -2328,8 +2331,13 @@ public:
         }
         names.postgresPreparedParameters = std::move(declared);
       }
+      const bool oracleSequenceSource = c.dialect == Dialect::Oracle &&
+          ((s.kind == StatementKind::Insert && !s.oracleMultiInsert) ||
+           (s.kind == StatementKind::Create && s.ddl &&
+            (s.ddl->object == ObjectKind::Table || s.ddl->object == ObjectKind::MaterializedView)));
       m.source = run(c.ast.query(s.source), ctes, outer, nullptr,
-                     s.h2Explain || s.postgresExplain || s.mysqlExplain || s.tiDbExplain || createAs || prepared);
+                     s.h2Explain || s.postgresExplain || s.mysqlExplain || s.tiDbExplain || createAs || prepared,
+                     oracleSequenceSource);
       names.postgresPreparedParameters = outerParameters;
     }
     if (s.oracleMultiInsert) {
@@ -3048,6 +3056,8 @@ public:
     if (c.dialect == Dialect::PostgreSQL && c.options.extension == SqlExtension::None)
       validatePostgresGeneratedWrites(c, m, insertSourceWidth);
     auto id = m.id;
+    if (c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None)
+      validateOracleSequenceUse(m, loweringDepth == 1 || oracleSequenceProjection);
     inferModelTypes(m, c.dialect);
     if (c.options.extension == SqlExtension::DuckDb)
       prepareDuckDbColumns(m);
@@ -3063,6 +3073,11 @@ public:
 
   std::shared_ptr<const TableDefinition> queryOutput(QueryId id) {
     const auto &statement = c.model.queries.at(id - 1);
+    if (statement.postgresSearchPath && statement.postgresSearchPath->action == PgSearchPathAction::Show) {
+      auto definition = std::make_shared<TableDefinition>();
+      definition->columns.push_back({"search_path", ValueType::String});
+      return definition;
+    }
     if (statement.mysqlHandler && statement.mysqlHandler->action == MySqlHandlerAction::Read)
       return statement.tables.empty() ? nullptr : statement.tables.front().definition;
     if (!statement.h2Explain && !statement.postgresExplain &&
@@ -3085,6 +3100,55 @@ public:
   }
 
 private:
+  void validateOracleSequenceUse(const ModelStatement &query, bool allowProjection) {
+    if (std::none_of(query.expressions.begin(), query.expressions.end(), [](const auto &expression) {
+          return expression.kind == ExprKind::OracleSequenceValue;
+        })) return;
+    std::vector<bool> allowed(query.expressions.size());
+    std::vector<ExprId> roots;
+    const auto assignments = [&](const auto &items) {
+      for (const auto &assignment : items) roots.push_back(assignment.value);
+    };
+    if (query.kind == StatementKind::Select && allowProjection && !query.distinct &&
+        !query.setOperation && !query.groupByAll && query.groupBy.empty() && query.groupingSets.empty() &&
+        !query.having && query.orderBy.empty() && query.limitSyntax == LimitSyntax::None)
+      for (const auto &projection : query.projections) roots.push_back(projection.expression);
+    if (query.kind == StatementKind::Insert)
+      for (const auto &row : query.rows) roots.insert(roots.end(), row.begin(), row.end());
+    if (query.oracleMultiInsert)
+      for (const auto &branch : query.oracleMultiInsert->branches)
+        for (const auto &target : branch.targets)
+          roots.insert(roots.end(), target.values.begin(), target.values.end());
+    if (query.kind == StatementKind::Update) assignments(query.assignments);
+    for (const auto &clause : query.mergeClauses) {
+      assignments(clause.assignments);
+      roots.insert(roots.end(), clause.values.begin(), clause.values.end());
+    }
+    if (query.ddl && query.ddl->object == ObjectKind::Table) {
+      for (const auto &column : query.ddl->definitions) roots.push_back(column.defaultValue);
+      for (const auto &action : query.ddl->actions) {
+        if (action.column) roots.push_back(action.column->defaultValue);
+        if (action.kind == AlterKind::SetDefault) roots.push_back(action.value);
+      }
+    }
+    while (!roots.empty()) {
+      checkStop(c);
+      const auto id = roots.back();
+      roots.pop_back();
+      if (!id || allowed[id]) continue;
+      const auto &expression = query.expressions.at(id);
+      allowed[id] = true;
+      if (expression.kind != ExprKind::Window && callKind(expression, c.dialect) != RoutineKind::Aggregate)
+        roots.insert(roots.end(), expression.operands.begin(), expression.operands.end());
+    }
+    for (std::size_t id = 1; id < query.expressions.size(); ++id) {
+      const auto &expression = query.expressions[id];
+      if (expression.kind == ExprKind::OracleSequenceValue && !allowed[id])
+        c.report(DiagnosticCode::InvalidQueryShape, expression.origin,
+                 "Oracle sequence " + expression.value + " is not permitted in this clause or query block");
+    }
+  }
+
   void lowerPackage(ModelStatement &statement,const PackageSyntax &syntax,
                     const std::unordered_map<ExprId,ExprId> &ids) {
     using Kind=PackageDeclarationKind;
@@ -5792,6 +5856,7 @@ private:
             if (table.sqliteJsonWalk) name = table.definition->columns.at(e.binding->column).name;
           }
         }
+        if (name.empty() && e.kind == ExprKind::OracleSequenceValue) name = e.value;
         if (name.empty() && e.kind == ExprKind::MergeAction && m.postgresReturning)
           name = "merge_action";
         if (name.empty())
@@ -5862,6 +5927,17 @@ private:
                                                 LocalNamePolicy::PreferLocals))
       return;
     const auto local = e.localSymbol;
+    const auto bindSequence = [&] {
+      if (c.dialect != Dialect::Oracle || c.options.extension != SqlExtension::None ||
+          e.kind != ExprKind::Name || local || e.localRecord || e.name.size() < 2 || e.name.size() > 3 ||
+          !isOracleSequenceMember(e.name.back())) return false;
+      e.kind = ExprKind::OracleSequenceValue;
+      e.value = std::move(e.name.back());
+      e.name.pop_back();
+      e.nameQuoted.pop_back();
+      e.type = ValueType::Decimal;
+      return true;
+    };
     Frames frames = outer;
     frames.push_back({&m, visible, shape});
     const bool qualified = e.name.size() > 1, star = e.kind == ExprKind::Star;
@@ -5957,6 +6033,7 @@ private:
       if (qualified) {
         if (local)
           return;
+        if (bindSequence()) return;
         c.report(DiagnosticCode::UnknownColumn, e.origin,
                  "column not found in the nearest matching table scope");
         return;
@@ -5965,6 +6042,7 @@ private:
     }
     if (local)
       return;
+    if (bindSequence()) return;
     if (e.localRecord && e.localRecord->complete) {
       c.report(DiagnosticCode::UnknownColumn, e.origin,
                "field not found in procedural record: " + e.name.back());

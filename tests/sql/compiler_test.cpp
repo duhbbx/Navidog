@@ -5624,6 +5624,49 @@ void mergeStatementsAndBranchScopes() {
   success(*compile(Dialect::SQLServer,"MERGE INTO t AS a USING t AS b ON a.id=b.id WHEN MATCHED THEN UPDATE SET a.n=b.n;",{},&catalog));
   success(*compile(Dialect::PostgreSQL,"WITH changes AS(SELECT 1 AS id) MERGE INTO t USING changes s ON t.id=s.id WHEN MATCHED THEN DO NOTHING;",{},&catalog));
 }
+void postgresSearchPathContexts() {
+  constexpr auto pg = Dialect::PostgreSQL;
+  MemoryCatalog catalog;
+  TableDefinition table;
+  table.database = "app";
+  table.schema = "archive";
+  table.name = "items";
+  table.columns = {{"archived_at", ValueType::String}};
+  catalog.tables.push_back(table);
+  table.schema = "public";
+  table.columns = {{"current_id", ValueType::Integer}};
+  catalog.tables.push_back(table);
+  const NameResolutionContext names{"app", "public", pg};
+  const auto script = compile(pg,
+      "SET search_path TO public, archive; "
+      "SELECT current_id FROM items; "
+      "BEGIN; SET LOCAL search_path TO archive, public; "
+      "SAVEPOINT local_path; SET SESSION search_path TO public; "
+      "SELECT current_id FROM items; ROLLBACK TO local_path; "
+      "SELECT archived_at FROM items; COMMIT; SELECT current_id FROM items; "
+      "CREATE SCHEMA custom; SET search_path TO custom; CREATE TABLE created_here (item_id integer); "
+      "SELECT item_id FROM custom.created_here; RESET search_path; "
+      "SELECT current_id FROM public.items;", {}, &catalog, names);
+  success(*script);
+  std::vector<std::string> schemas;
+  for (const auto root : script->model.roots) {
+    const auto &statement = script->model.at(root - 1);
+    if (statement.kind == StatementKind::Select) {
+      CHECK(statement.tables.front().definition);
+      schemas.push_back(statement.tables.front().definition->schema);
+    }
+  }
+  CHECK((schemas == std::vector<std::string>{"public", "public", "archive", "public", "custom", "public"}));
+  CHECK(has(*compile(pg, "SET search_path TO archive, public; SELECT current_id FROM items;", {}, &catalog, names),
+            DiagnosticCode::UnknownColumn));
+  const auto uncertain = compile(pg, "SET search_path TO \"$user\", archive; SELECT current_id FROM items;", {}, &catalog, names);
+  success(*uncertain);
+  CHECK(!uncertain->model.queries.back().tables.front().definition->complete);
+  LanguageOptions pg18;
+  pg18.postgresMajor = 18;
+  CHECK(has(*compile(pg, "SET search_path TO NULL;", pg18), DiagnosticCode::UnsupportedVersion));
+}
+
 void scriptDeclarationContexts() {
   {
     MemoryCatalog catalog;
@@ -7618,6 +7661,7 @@ int main() {
       {"source-preserving formatting",sourcePreservingFormatting},
       {"MERGE statements and branch scopes",mergeStatementsAndBranchScopes},
       {"script declaration context",scriptDeclarationContexts},
+      {"PostgreSQL ordered transactional search_path", postgresSearchPathContexts},
       {"filtered aggregate semantics",filteredAggregates},
       {"predicate/scalar environments",predicateAndScalarEnvironments},
       {"condition types and quoted routines",conditionTypesAndQuotedRoutines},

@@ -226,6 +226,8 @@ const char *statementKindName(StatementKind k) {
     return "SET CURRENT ISOLATION";
   case StatementKind::OracleSession:
     return "ALTER SESSION";
+  case StatementKind::PostgresSearchPath:
+    return "POSTGRES SEARCH_PATH";
   case StatementKind::TiDbRecovery:
     return "RECOVERY";
   case StatementKind::TiDbIndexAdvisor:

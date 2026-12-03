@@ -64,6 +64,8 @@ public:
                                                   const RoutineNameFilter &) const override;
 
 private:
+  std::pair<std::optional<TableDefinition>, bool>
+  postgresPathRelation(const NameResolutionContext &, const std::string &) const;
   std::vector<std::string> listRelationObjects(const NameResolutionContext &, const std::vector<std::string> &,
       std::size_t limit, CatalogObjectKind) const;
   struct Impl;

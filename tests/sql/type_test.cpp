@@ -332,6 +332,16 @@ void postgresParameterTypes() {
     return batch->model.types.get(q.expressions.at(cast.operands.front()).sqlType);
   };
   check(facts(first).bits==32 && facts(second).flavor=="TEXT","parameter numbers leaked across statements");
+
+  const auto patterns = parse(pg, "SELECT $1 ~* ANY ($2), 'a_b' SIMILAR TO $3 ESCAPE $4");
+  checkParameter(*patterns, "$1", TypeFamily::VarCharacter, {}, 1);
+  checkParameter(*patterns, "$2", TypeFamily::VarCharacter, {}, 1);
+  checkParameter(*patterns, "$3", TypeFamily::VarCharacter, {}, 1);
+  checkParameter(*patterns, "$4", TypeFamily::VarCharacter, {}, 1);
+  const auto &patternQuery = patterns->model.at(patterns->model.roots.front() - 1);
+  const auto &match = patternQuery.expressions.at(patternQuery.projections.front().expression);
+  check(patterns->model.types.get(patternQuery.expressions.at(match.operands.back()).sqlType).arrayDimensions == 1,
+        "quantified PostgreSQL regex lost its text array parameter");
 }
 void castDialectContracts() {
   for(const auto &target:{"INTEGER","INT","BIGINT","SMALLINT","VARCHAR(30)","BOOLEAN","TIMESTAMP","SIGNED(3)","DATE(3)","DOUBLE(3)","CHAR VARYING(20)"})

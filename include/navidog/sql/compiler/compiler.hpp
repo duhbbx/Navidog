@@ -256,6 +256,7 @@ enum class ExprKind {
   Convert, // SQL Server CONVERT/TRY_CONVERT/TRY_CAST; value + optional style, castType owns the target.
   HierarchyValue, // Oracle LEVEL, CONNECT_BY_ISLEAF, and CONNECT_BY_ISCYCLE.
   OracleCursorAttribute,
+  OracleSequenceValue, // Bound only after checking whether a column or PL/SQL symbol shadows it.
   Collate, // one scalar operand and the name of the explicitly selected collation.
   DuckDbLambda,
   PostgresJsonPredicate,
@@ -861,7 +862,18 @@ enum class StatementKind {
   TiDbIndexAdvisor,
   Db2SetSchema,
   Db2SetIsolation,
-  Db2SetPath
+  Db2SetPath,
+  PostgresSearchPath
+};
+enum class PgSearchPathAction { Set, SetLocal, Reset, Show };
+struct PgSearchPathEntry {
+  std::string name;
+  bool numeric = false;
+};
+struct PgSearchPath {
+  PgSearchPathAction action = PgSearchPathAction::Set;
+  bool useDefault = false;
+  std::vector<PgSearchPathEntry> schemas;
 };
 enum class Db2SchemaValueKind { Identifier, String, Authorization, HostVariable };
 struct Db2SchemaSetting {
@@ -2026,6 +2038,7 @@ struct Statement {
   std::optional<TransactionSyntax> transaction;
   std::shared_ptr<const std::vector<OracleSessionSetting>> oracleSession;
   std::shared_ptr<const Db2SchemaSetting> db2Schema;
+  std::shared_ptr<const PgSearchPath> postgresSearchPath = {};
   std::shared_ptr<const Db2PathSetting> db2SetPath = {};
   std::optional<OracleRoutineAlterSyntax> oracleRoutineAlter;
   std::optional<PreparedSyntax> prepared;
@@ -2227,6 +2240,9 @@ struct NameResolutionContext {
   std::optional<Db2Isolation> db2SessionIsolation;
   // Written CURRENT PATH entries. SYSIBM is implicit during routine lookup.
   std::shared_ptr<const std::vector<std::string>> db2RoutinePath = {};
+  // The written names, excluding PostgreSQL's implicit temporary and system schemas.
+  std::shared_ptr<const std::vector<PgSearchPathEntry>> postgresSearchPath = {};
+  bool postgresSearchPathUnknown = false;
 };
 bool oraclePackagedRoutineMatches(const NameResolutionContext &, const RoutineDefinition &,
                                   const std::vector<std::string> &);
@@ -2512,6 +2528,7 @@ struct ModelStatement {
   std::optional<ModelTransaction> transaction;
   std::shared_ptr<const std::vector<OracleSessionSetting>> oracleSession;
   std::shared_ptr<const Db2SchemaSetting> db2Schema;
+  std::shared_ptr<const PgSearchPath> postgresSearchPath = {};
   std::shared_ptr<const Db2PathSetting> db2SetPath = {};
   std::optional<ModelOracleRoutineAlter> oracleRoutineAlter;
   std::optional<ModelPrepared> prepared;

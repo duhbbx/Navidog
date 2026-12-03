@@ -1,11 +1,75 @@
 #include "frontends.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
+#include "navidog/sql/compiler/operator_catalog.hpp"
 #include "../postgresql_keywords.hpp"
 #include <algorithm>
 #include <array>
 #include <charconv>
 #include <set>
 namespace navidog::sql::compiler {
+bool PostgreSQLParser::sessionStatementAhead() const {
+  if (context_.options.extension != SqlExtension::None || (!at("SET") && !at("SHOW") && !at("RESET")))
+    return false;
+  const std::size_t offset = at("SET") && (at("LOCAL", 1) || at("SESSION", 1)) ? 2 : 1;
+  const auto &parameter = tokens_[std::min(cursor_ + offset, tokens_.size() - 1)];
+  return (at("SET") && at("SCHEMA", offset)) || at("SEARCH_PATH", offset) ||
+         (parameter.kind == TokenKind::Identifier && asciiUpper(parameter.value) == "SEARCH_PATH");
+}
+
+Statement PostgreSQLParser::sessionStatement() {
+  Statement statement;
+  statement.kind = StatementKind::PostgresSearchPath;
+  auto setting = std::make_shared<PgSearchPath>();
+  statement.postgresSearchPath = setting;
+  if (eat("SHOW")) setting->action = PgSearchPathAction::Show;
+  else if (eat("RESET")) setting->action = PgSearchPathAction::Reset;
+  else {
+    expect("SET");
+    if (eat("LOCAL")) setting->action = PgSearchPathAction::SetLocal;
+    else eat("SESSION");
+  }
+  if (eat("SCHEMA")) {
+    if (current().kind != TokenKind::String)
+      fail("PostgreSQL SET SCHEMA requires a string literal");
+    setting->schemas.push_back({take().value});
+    return statement;
+  }
+  take(); // SEARCH_PATH, as recognized by sessionStatementAhead().
+  if (setting->action == PgSearchPathAction::Show || setting->action == PgSearchPathAction::Reset)
+    return statement;
+  if (!eat("TO") && !eat("=")) {
+    if (completionNameAhead()) nameCompletionProbe_->keywords = {"TO"};
+    fail("expected TO or = after search_path");
+  }
+  if (eat("DEFAULT")) {
+    setting->useDefault = true;
+    return statement;
+  }
+  if (at("NULL")) {
+    if (!context_.options.postgresAtLeast(19))
+      fail("an empty SET list written as NULL requires PostgreSQL 19 or later", DiagnosticCode::UnsupportedVersion);
+    take();
+    return statement;
+  }
+  do {
+    if (setting->schemas.size() >= 64)
+      fail("search_path schema count exceeds the local analysis limit", DiagnosticCode::ResourceLimit);
+    if (completionNameAhead()) nameCompletionProbe_->postgresSearchPathSchema = true;
+    if (current().kind == TokenKind::Number || at("+") || at("-")) {
+      const auto sign = at("+") || at("-") ? take().value : "";
+      if (current().kind != TokenKind::Number) fail("expected a numeric search_path value");
+      setting->schemas.push_back({sign + take().value, true});
+    } else if (current().kind == TokenKind::String) {
+      setting->schemas.push_back({take().value});
+    } else {
+      const auto part = namePart(at("TRUE") || at("FALSE") || at("ON"));
+      setting->schemas.push_back({canonicalIdentifier(context_.dialect,
+          context_.ast.identifier(part.identifier), part.quoted)});
+    }
+  } while (eat(","));
+  return statement;
+}
+
 Statement PostgreSQLParser::triggerStatement() {
   Statement result;
   result.kind = StatementKind::Trigger;
@@ -700,6 +764,11 @@ void PostgreSQLParser::lockingRead(SelectStatement &s) {
   }
 }
 std::pair<std::string, int> PostgreSQLParser::binaryOperator() const {
+  if (context_.options.extension == SqlExtension::None) {
+    if (current().kind == TokenKind::Symbol && postgresRegexMatchOperator(current().value))
+      return {current().value, 70};
+    if (at("SIMILAR")) return {"SIMILAR TO", 60};
+  }
   if (current().kind == TokenKind::Symbol &&
       hasFeatureGrammar({context_.dialect, context_.options.extension}, SqlFeature::PostgresJsonOperators)) {
     if (const auto op = postgresJsonOperator(current().value)) {

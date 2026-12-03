@@ -289,6 +289,9 @@ class Printer {
     if (op == "GLOB" || op == "NOT GLOB")
       return sqlite() && program.sourceDialect==dialect;
     if (op == "NOT ILIKE") return pg();
+    if (postgresRegexMatchOperator(op) || postgresSimilarMatchOperator(op))
+      return pg() && program.sourceProfile().extension == SqlExtension::None &&
+             program.sourceDialect == dialect;
     if (op == "IS DISTINCT FROM" || op == "IS NOT DISTINCT FROM") return pg() || sqlite() || mssql();
     return operators.count(op);
   }
@@ -736,6 +739,13 @@ class Printer {
           fail("invalid Oracle hierarchical pseudocolumn", DiagnosticCode::InvalidQueryShape);
         put(e.value);
         break;
+      case ExprKind::OracleSequenceValue:
+        if (!oracle() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None ||
+            e.name.empty() || e.name.size() > 2 || !isOracleSequenceMember(e.value) || !e.operands.empty())
+          fail("Oracle sequence values require the native sequence and session semantics");
+        name(e.name);
+        put("." + e.value);
+        break;
       case ExprKind::Unary:
         if (e.operands.size() != 1 ||
             (e.value != "+" && e.value != "-" && e.value != "NOT" &&
@@ -750,10 +760,13 @@ class Printer {
         put(" ");
         child(e.operands[0]);
         break;
-      case ExprKind::LikeEscape:
+      case ExprKind::LikeEscape: {
+        const bool similar = postgresSimilarMatchOperator(e.value);
         if (e.operands.size()!=3 ||
-            (e.value!="LIKE" && e.value!="NOT LIKE" && e.value!="ILIKE" && e.value!="NOT ILIKE"))
-          fail("invalid LIKE ESCAPE model",DiagnosticCode::InvalidQueryShape);
+            (!similar && e.value!="LIKE" && e.value!="NOT LIKE" && e.value!="ILIKE" && e.value!="NOT ILIKE"))
+          fail("invalid pattern ESCAPE model",DiagnosticCode::InvalidQueryShape);
+        if (similar && !operatorAllowed(e.value))
+          fail("SIMILAR TO ESCAPE requires native PostgreSQL pattern semantics");
         if (program.sourceDialect!=dialect)
           fail("LIKE/ILIKE ESCAPE requires an explicit target escape and collation policy");
         if ((e.value=="ILIKE" || e.value=="NOT ILIKE") && !pg())
@@ -769,6 +782,7 @@ class Printer {
         text(" " + e.value + " ");
         child(e.operands[0]);
         break;
+      }
       case ExprKind::Binary: {
         if (e.operands.size() != 2)
           fail("invalid binary arity", DiagnosticCode::InvalidQueryShape);
@@ -827,7 +841,7 @@ class Printer {
         }
         const auto binaryPriority = [&](std::string_view value) {
           if (pg() && postgresOperators) {
-            if (value == "CONCAT" || postgresJsonOperator(value)) return 4;
+            if (value == "CONCAT" || postgresJsonOperator(value) || postgresRegexMatchOperator(value)) return 4;
             const auto portable = portableBinaryPriority(value);
             return portable >= 4 ? portable + 1 : portable;
           }
@@ -2082,6 +2096,7 @@ class Printer {
       jsonTableColumns(t.jsonTable->columns, 0);
       put(")");
     } else if (t.name.empty()) {
+      if (t.sourceLateralKeyword && pg()) put("LATERAL ");
       put("(");
       statement(t.query);
       put(")");
@@ -3946,6 +3961,24 @@ public:
         case Db2PathTermKind::User: put("USER"); break;
         }
       });
+      break;
+    }
+    case StatementKind::PostgresSearchPath: {
+      if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !q.postgresSearchPath)
+        fail("search_path requires PostgreSQL session and namespace semantics");
+      const auto &setting = *q.postgresSearchPath;
+      if (setting.action == PgSearchPathAction::Show) put("SHOW search_path");
+      else if (setting.action == PgSearchPathAction::Reset) put("RESET search_path");
+      else {
+        put(setting.action == PgSearchPathAction::SetLocal ? "SET LOCAL search_path TO " : "SET search_path TO ");
+        if (setting.useDefault) put("DEFAULT");
+        else if (setting.schemas.empty()) put("NULL");
+        else separated(setting.schemas, [&](const auto &entry) {
+          if (!entry.numeric) literal(entry.name);
+          else if (numeric(entry.name)) put(entry.name);
+          else fail("invalid numeric search_path value", DiagnosticCode::InvalidQueryShape);
+        });
+      }
       break;
     }
     case StatementKind::Db2SetSchema: {

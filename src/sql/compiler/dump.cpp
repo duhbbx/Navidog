@@ -309,6 +309,8 @@ const char *kind(ExprKind k) {
     return "hierarchyValue";
   case ExprKind::OracleCursorAttribute:
     return "oracleCursorAttribute";
+  case ExprKind::OracleSequenceValue:
+    return "oracleSequenceValue";
   case ExprKind::Binary:
     return "binary";
   case ExprKind::LikeEscape:
@@ -1392,6 +1394,18 @@ void oracleSessionJson(std::ostream &out, const std::shared_ptr<const std::vecto
   out << ",\"oracleSession\":";
   oracleSettingsJson(out, *settings);
 }
+void postgresSearchPathJson(std::ostream &out, const std::shared_ptr<const PgSearchPath> &setting) {
+  if (!setting) return;
+  out << ",\"postgresSearchPath\":{\"action\":" << int(setting->action) << ",\"useDefault\":"
+      << (setting->useDefault ? "true" : "false") << ",\"schemas\":[";
+  bool comma = false;
+  for (const auto &schema : setting->schemas) {
+    if (comma) out << ',';
+    comma = true;
+    out << json(schema.name);
+  }
+  out << "]}";
+}
 void db2PathJson(std::ostream &out, const std::shared_ptr<const Db2PathSetting> &setting) {
   if (!setting) return;
   out << ",\"db2SetPath\":[";
@@ -2109,6 +2123,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   transactionJson(out, s.transaction, [&](const auto &n) { names(out, c, {n}); });
   oracleSessionJson(out, s.oracleSession);
   db2SchemaJson(out, s.db2Schema);
+    postgresSearchPathJson(out, s.postgresSearchPath);
   db2PathJson(out, s.db2SetPath);
   oracleRoutineAlterJson(out, s.oracleRoutineAlter, [&](const auto &n) { names(out, c, n); });
   preparedJson(out, c, s.prepared, s.source, [&](const auto &n) { names(out, c, {n}); });
@@ -2397,6 +2412,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     transactionJson(out, m.transaction, [&](const auto &n) { out << json(n); });
     oracleSessionJson(out, m.oracleSession);
     db2SchemaJson(out, m.db2Schema);
+    postgresSearchPathJson(out, m.postgresSearchPath);
     db2PathJson(out, m.db2SetPath);
     oracleRoutineAlterJson(out, m.oracleRoutineAlter, [&](const auto &n) { strings(out, n); });
     preparedJson(out, c, m.prepared, m.source, [&](const auto &n) { out << json(n); });

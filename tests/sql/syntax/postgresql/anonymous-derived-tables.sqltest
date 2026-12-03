@@ -37,6 +37,23 @@ case anonymous-lateral valid <<SQL
 SELECT next_id FROM (SELECT 17 AS item_id) items CROSS JOIN LATERAL (SELECT items.item_id+1 AS next_id);
 SQL
 
+case comma-lateral-derived valid <<SQL
+SELECT items.item_id, next_id FROM (SELECT 17 AS item_id) items, LATERAL (SELECT items.item_id+1 AS next_id);
+SQL
+
+case leading-lateral-derived valid <<SQL
+SELECT result.next_id FROM LATERAL (SELECT 18 AS next_id) AS result;
+SQL
+
+case comma-lateral-before-joined-relation valid <<SQL
+SELECT l.next_id, suffix.id FROM (SELECT 17 AS item_id) items,
+ LATERAL (SELECT items.item_id + 1 AS next_id) l CROSS JOIN (SELECT 5 AS id) suffix;
+SQL
+
+case comma-lateral-cannot-see-following-input semantic-error UnknownColumn <<SQL
+SELECT next_id FROM LATERAL (SELECT items.item_id+1 AS next_id), (SELECT 17 AS item_id) items;
+SQL
+
 case explicit-alias-still-valid valid <<SQL
 SELECT items.item_id FROM (SELECT 17 AS item_id) AS items;
 SQL

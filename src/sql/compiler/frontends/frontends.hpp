@@ -24,6 +24,8 @@ public:
   using Parser::Parser;
 
 private:
+  bool sessionStatementAhead() const override;
+  Statement sessionStatement() override;
   Statement vacuumStatement() override;
   Statement copyStatement() override;
   Statement triggerStatement() override;

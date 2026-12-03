@@ -493,7 +493,8 @@ int Parser::postgresqlNonAssociativeLevel(ExprId id) const {
   // IN(list), IS NULL/TRUE and quantified comparisons end in a fixed token
   // rather than a recursive a_expr. PostgreSQL permits chains after them.
   if (e.kind!=ExprKind::Binary) return -1;
-  if (e.value=="LIKE" || e.value=="NOT LIKE" || e.value=="ILIKE" || e.value=="NOT ILIKE") return 60;
+  if (e.value=="LIKE" || e.value=="NOT LIKE" || e.value=="ILIKE" || e.value=="NOT ILIKE" ||
+      postgresSimilarMatchOperator(e.value)) return 60;
   if (e.value=="IS DISTINCT FROM" || e.value=="IS NOT DISTINCT FROM") return 40;
   if (e.value=="=" || e.value=="<>" || e.value=="<" || e.value==">" || e.value=="<=" || e.value==">=") return 50;
   return -1;
@@ -635,12 +636,14 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
         continue;
       }
     }
+    const bool pgSimilar = context_.dialect == Dialect::PostgreSQL &&
+                           context_.options.extension == SqlExtension::None && at("SIMILAR", 1);
     const bool negated =
         at("NOT") &&
         (at("IN", 1) || at("BETWEEN", 1) || at("LIKE", 1) ||
          (dmlGrammar().mysql && (at("REGEXP",1) || at("RLIKE",1))) ||
          (context_.dialect == Dialect::SQLite && at("GLOB",1)) ||
-         (context_.dialect == Dialect::PostgreSQL && at("ILIKE", 1)));
+         (context_.dialect == Dialect::PostgreSQL && at("ILIKE", 1)) || pgSimilar);
     const auto predicate = at("IS") ? "IS"
                            : at("BETWEEN") || (negated && at("BETWEEN", 1))
                                ? "BETWEEN"
@@ -775,9 +778,14 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
           left=node({ExprKind::Binary,{begin,previous().range.end},"NOT REGEXP",{}, {left,pattern}});
           continue;
         }
-        const bool insensitive =
+        const bool similar = pgSimilar && eat("SIMILAR");
+        if (similar) {
+          if (completionNameAhead()) nameCompletionProbe_->keywords = {"TO"};
+          expect("TO");
+        }
+        const bool insensitive = !similar &&
             context_.dialect == Dialect::PostgreSQL && eat("ILIKE");
-        if (!insensitive)
+        if (!similar && !insensitive)
           expect("LIKE");
         const auto patternMinimum=dmlGrammar().mysql && context_.dialect!=Dialect::MariaDB?100:predicatePower+1;
         auto right = expression(patternMinimum);
@@ -786,7 +794,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
         if (escaped) operands.push_back(patternEscapeOperand(std::max(51, patternMinimum)));
         left = node({escaped ? ExprKind::LikeEscape : ExprKind::Binary,
                      {begin, previous().range.end},
-                     insensitive ? "NOT ILIKE" : "NOT LIKE",
+                     similar ? "NOT SIMILAR TO" : insensitive ? "NOT ILIKE" : "NOT LIKE",
                      {},
                      std::move(operands)});
       }
@@ -796,7 +804,8 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
     auto [op, precedence] = binaryOperator();
     if (precedence < minimum || precedence < 0)
       break;
-    if (postgresqlRestricted && (op=="LIKE" || op=="ILIKE" || op=="AND" || op=="OR"))
+    if (postgresqlRestricted && (op=="LIKE" || op=="ILIKE" || op=="AND" || op=="OR" ||
+                                 postgresSimilarMatchOperator(op)))
       fail("this operator requires parentheses in a PostgreSQL BETWEEN lower bound");
     if (context_.dialect==Dialect::PostgreSQL && postgresqlNonAssociativeLevel(left)==precedence)
       fail("non-associative PostgreSQL operators require parentheses");
@@ -809,8 +818,12 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
         fail("this operator operand requires parentheses in this dialect");
     }
     take();
+    if (op == "SIMILAR TO") {
+      if (completionNameAhead()) nameCompletionProbe_->keywords = {"TO"};
+      expect("TO");
+    }
     if ((op == "=" || op == "<>" || op == "<" || op == ">" || op == "<=" ||
-         op == ">=") &&
+         op == ">=" || (context_.dialect == Dialect::PostgreSQL && postgresRegexMatchOperator(op))) &&
         (at("ANY") || at("ALL") || at("SOME"))) {
       if (postgresqlRestricted)
         fail("quantified comparisons require parentheses in a PostgreSQL BETWEEN lower bound");
@@ -842,7 +855,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
     if (context_.dialect==Dialect::SQLite && op=="GLOB" && at("ESCAPE"))
       fail("SQLite GLOB ESCAPE requires a three-argument function model; unsupported here",DiagnosticCode::UnsupportedSyntax);
     std::vector<ExprId> operands{left, right};
-    const bool escaped = (op == "LIKE" || op == "ILIKE") && eat("ESCAPE");
+    const bool escaped = (op == "LIKE" || op == "ILIKE" || postgresSimilarMatchOperator(op)) && eat("ESCAPE");
     if (escaped) operands.push_back(patternEscapeOperand(std::max(51, operandMinimum)));
     left = node({escaped ? ExprKind::LikeEscape : ExprKind::Binary,
                  {begin, previous().range.end},

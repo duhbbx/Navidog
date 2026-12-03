@@ -645,10 +645,44 @@ int main() {
     }
     {
       constexpr auto pg = Dialect::PostgreSQL;
+      const std::string source = "SELECT 'dog' ~* ANY (ARRAY['cat', 'DOG']), "
+          "('Nav' || 'idog') ~ '^Navi', 'a_b' NOT SIMILAR TO 'a!_b' ESCAPE '!';";
+      const auto formatted = convertSql(pg, pg, source);
+      require(formatted.ok() && compile(pg, formatted.sql)->ok() &&
+                  formatted.sql.find("~* ANY") != std::string::npos &&
+                  formatted.sql.find("NOT SIMILAR TO") != std::string::npos,
+              "PostgreSQL pattern operators must keep their distinct grammar on regeneration");
+      require(!convertSql(pg, Dialect::MySQL, source).ok(),
+              "PostgreSQL patterns require an explicit target regex mapping");
+    }
+    {
+      constexpr auto ora = Dialect::Oracle;
+      const std::string source = "SELECT app.entry_seq.nextval, app.entry_seq.currval FROM dual;";
+      const auto parsed = compile(ora, source);
+      require(parsed->ok() && dumpModel(*parsed).find("oracleSequenceValue") != std::string::npos,
+              "Oracle sequence references must preserve their typed meaning in the model");
+      const auto generated = convertSql(ora, ora, source);
+      require(generated.ok() && generated.sql.find(".NEXTVAL") != std::string::npos && compile(ora, generated.sql)->ok(),
+              "Oracle sequence references did not round trip");
+      require(!convertSql(ora, Dialect::PostgreSQL, source).ok(),
+              "Oracle sequence values must not silently become PostgreSQL columns");
+    }
+    {
+      constexpr auto pg = Dialect::PostgreSQL;
       const std::string ioSource = "EXPLAIN (ANALYZE, IO, FORMAT JSON) SELECT 1;";
       const auto explained = compile(pg, ioSource);
       require(explained->ok() && dumpModel(*explained).find(R"("name":"IO","value":true)") != std::string::npos,
               "PostgreSQL EXPLAIN IO must preserve its option in the model");
+      const std::string pathSource = "SET LOCAL search_path TO 'a, b', pg_temp, 123; SHOW search_path; RESET search_path;";
+      const auto path = convertSql(pg, pg, pathSource);
+      require(path.ok() && path.sql.find("'a, b', 'pg_temp', 123") != std::string::npos &&
+                  compile(pg, path.sql)->ok(), "PostgreSQL search_path must preserve numeric and literal list entries");
+      require(!convertSql(pg, Dialect::MySQL, pathSource).ok(), "a PostgreSQL search path cannot become MySQL USE");
+      const auto commaLateral = convertSql(pg, pg,
+          "SELECT x.next_id FROM (SELECT 4 AS id) AS items, LATERAL (SELECT items.id + 1 AS next_id) AS x;");
+      require(commaLateral.ok() && commaLateral.sql.find(", LATERAL (") != std::string::npos &&
+                  compile(pg, commaLateral.sql)->ok(),
+              "PostgreSQL comma LATERAL must keep the correlation and source keyword");
       const auto ioRoundTrip = convertSql(pg, pg, ioSource);
       require(ioRoundTrip.ok() && ioRoundTrip.sql.find("IO ON") != std::string::npos &&
                   compile(pg, ioRoundTrip.sql)->ok(),

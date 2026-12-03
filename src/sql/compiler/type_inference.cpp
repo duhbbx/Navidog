@@ -406,6 +406,11 @@ bool pgKnownNonJson(const SqlType &type) {
   return !pgUntyped(type) && (type.arrayDimensions || knownPgCategory(type) ||
       postgresNativeType(type, "jsonpath"));
 }
+bool pgKnownNonText(const SqlType &type) {
+  const auto category = knownPgCategory(type);
+  return (category && *category != PgTypeCategory::Text) ||
+         (type.arrayDimensions && type.opaqueName.empty()) || pgJsonType(type);
+}
 SqlType pgCommon(const std::vector<SqlType> &types) {
   if (types.empty()) return {};
   std::vector<SqlType> concrete;
@@ -1184,6 +1189,7 @@ class Inference {
     } else switch(e.kind) {
     case ExprKind::Null:type=categoryType(ValueType::Null);break;
     case ExprKind::HierarchyValue:
+    case ExprKind::OracleSequenceValue:
       type.family=TypeFamily::Decimal; // Oracle NUMBER without declared precision or scale.
       type.nullability=Nullability::NotNull;
       break;
@@ -1383,6 +1389,11 @@ class Inference {
         c.report(DiagnosticCode::InvalidQueryShape,e.origin,"LIKE ESCAPE requires three operands");
         break;
       }
+      if (c.dialect == Dialect::PostgreSQL && postgresSimilarMatchOperator(e.value))
+        for (std::size_t i = 0; i < operands.size(); ++i)
+          if (pgKnownNonText(operands[i]))
+            c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands[i]).origin,
+                     "PostgreSQL SIMILAR TO expects text operands");
       const auto &escape=q.expressions.at(e.operands[2]);
       if (c.dialect==Dialect::MySQL && escape.kind==ExprKind::Null)
         type.nullability=combined(std::vector<SqlType>{operands[0],operands[1]});
@@ -1434,6 +1445,15 @@ class Inference {
         break;
       }
       const bool pg=c.dialect==Dialect::PostgreSQL,ora=c.dialect==Dialect::Oracle;
+      if (pg && (postgresRegexMatchOperator(e.value) || postgresSimilarMatchOperator(e.value))) {
+        for (std::size_t i = 0; i < operands.size(); ++i)
+          if (pgKnownNonText(operands[i]))
+            c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands[i]).origin,
+                     "PostgreSQL " + e.value + " expects text operands");
+        type = categoryType(ValueType::Boolean);
+        type.nullability = combined(operands);
+        break;
+      }
       if (hasFeatureGrammar(c.model.sourceProfile(), SqlFeature::PostgresJsonOperators)) {
         if (const auto op = postgresJsonOperator(e.value)) {
           type = postgresJsonBinary(q, e, *op, operands);
@@ -1508,6 +1528,18 @@ class Inference {
       break;
     case ExprKind::Quantified: {
       type.nullability=Nullability::Nullable;
+      const auto op = std::string_view(e.value).substr(0, e.value.find(' '));
+      if (c.dialect == Dialect::PostgreSQL && postgresRegexMatchOperator(op)) {
+        if (pgKnownNonText(operands.front()))
+          c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands.front()).origin,
+                   "PostgreSQL regular-expression comparison expects text on the left");
+        auto item = e.query ? projected(e.query, 0, depth + 1) : child(1);
+        if (!e.query) item.arrayDimensions = 0;
+        if (pgKnownNonText(item))
+          c.report(DiagnosticCode::InvalidQueryShape, e.origin,
+                   "PostgreSQL regular-expression comparison expects a text query column or text array");
+        if (e.query || child(1).arrayDimensions) break;
+      }
       if (!e.query && c.dialect==Dialect::PostgreSQL && operands.size()==2) {
         const auto &array=operands[1];
         const auto location=q.expressions.at(e.operands[1]).origin;
@@ -2179,6 +2211,7 @@ class Inference {
              !e.value.empty() && e.value.front() == '$';
     };
     const auto boolean = categoryType(ValueType::Boolean);
+    const auto text = catalogTypeFromText(Dialect::PostgreSQL, "text").value_or(SqlType{});
     const auto integer = pgNumericLiteral("0");
     const auto bigint = pgNumericLiteral("2147483648");
     // Lowering reserves a root before visiting its subqueries, so contiguous
@@ -2241,6 +2274,17 @@ class Inference {
             }
             if (op.right == Operand::Json && postgresNativeType(right, "jsonb"))
               here(args.front(), right);
+          } else if ((e.kind == ExprKind::Binary || e.kind == ExprKind::LikeEscape) && args.size() >= 2 &&
+                     (postgresRegexMatchOperator(e.value) || postgresSimilarMatchOperator(e.value))) {
+            for (auto argument : args) here(argument, text);
+          } else if (e.kind == ExprKind::Quantified && !args.empty() &&
+                     postgresRegexMatchOperator(std::string_view(e.value).substr(0, e.value.find(' ')))) {
+            here(args.front(), text);
+            if (!e.query && args.size() == 2) {
+              auto array = text;
+              array.arrayDimensions = 1;
+              here(args.back(), array);
+            }
           } else if (e.kind==ExprKind::Subscript && !args.empty() && typeOf(args.front()).arrayDimensions) {
             for (auto i=std::next(args.begin());i!=args.end();++i) here(*i,integer);
           } else if (e.kind==ExprKind::In && !e.query && args.size()>1) {

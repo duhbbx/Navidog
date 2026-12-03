@@ -203,8 +203,10 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding) {
            DiagnosticCode::UnsupportedSyntax);
     return root;
   }
+  const auto lateralBegin = current().range.begin;
   const bool lateralKeyword = context_.dialect == Dialect::PostgreSQL && eat("LATERAL");
-  if (lateralKeyword) noteReferencedName(NameCompletionKind::RowFunction);
+  const bool lateralDerived = lateralKeyword && derivedTableAhead();
+  if (lateralKeyword && !lateralDerived) noteReferencedName(NameCompletionKind::RowFunction);
   const bool json = at("JSON_TABLE") && at("(", 1);
   const bool pgJson = json && context_.dialect == Dialect::PostgreSQL &&
                       context_.options.extension == SqlExtension::None;
@@ -213,9 +215,8 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding) {
   const auto function=postgresRowFunctionAhead();
   const bool builtin = function != PostgresRowFunction::None && s.kind == StatementKind::Select;
   const bool postgresFunction = builtin || postgresTableFunctionAhead();
-  if (lateralKeyword && !postgresFunction && !pgJson)
-    fail("a leading LATERAL currently requires a PostgreSQL function row source",
-         DiagnosticCode::UnsupportedSyntax);
+  if (lateralKeyword && !lateralDerived && !postgresFunction && !pgJson)
+    fail("LATERAL requires a PostgreSQL table function or a parenthesized query");
   auto source = pgJson ? postgresJsonTableSource() : json ? jsonTableSource()
       : builtin ? postgresFunctionSource(function)
       : postgresFunction ? postgresTableFunctionSource()
@@ -223,7 +224,8 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding) {
       : sqliteJsonWalkAhead() ? sqliteJsonWalkSource()
       : table(JoinKind::First, false, false, SqlServerHintSite::From, true);
   source.sourceLateralKeyword = lateralKeyword;
-  if (postgresFunction || pgJson) source.lateralOuter = preceding;
+  if (lateralDerived) source.range.begin = lateralBegin;
+  if (postgresFunction || pgJson || lateralDerived) source.lateralOuter = preceding;
   Relation r;
   r.table = s.tables.size();
   r.range = source.range;
@@ -375,10 +377,14 @@ void Parser::fromClause(Statement &s) {
   while (eat(",")) {
     Relation r;
     r.left = left;
+    const auto firstRightTable = s.tables.size();
     r.right = joinedTable(s, left);
     r.join = JoinKind::Cross;
     r.comma = true;
     r.range = {s.relations[left - 1].range.begin, previous().range.end};
+    if (context_.dialect == Dialect::PostgreSQL)
+      r.lateral = std::any_of(s.tables.begin() + firstRightTable, s.tables.end(),
+                             [&](const auto &table) { return table.lateralOuter == left; });
     if (!s.relations[r.right - 1].left) {
       auto &leaf = s.tables[s.relations[r.right - 1].table];
       leaf.join = JoinKind::Cross;
@@ -386,8 +392,6 @@ void Parser::fromClause(Statement &s) {
         r.lateral = r.implicitLateral = true;
         leaf.lateralLeft = left;
       }
-      if (leaf.postgresFunction != PostgresRowFunction::None || leaf.postgresTableFunction || leaf.postgresJsonTable)
-        r.lateral = true;
     }
     left = relation(s, std::move(r));
   }

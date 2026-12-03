@@ -525,7 +525,7 @@ class Layout {
         "JOIN",      "STRAIGHT_JOIN", "LEFT",    "RIGHT",      "FULL",       "INNER",
         "OUTER",     "CROSS",       "APPLY",     "NATURAL",    "ON",         "USING",
         "AND",       "OR",          "NOT",       "IN",         "EXISTS",
-        "BETWEEN",   "SYMMETRIC",   "ASYMMETRIC", "LIKE",      "ILIKE", "IS", "NULL", "UNKNOWN",
+        "BETWEEN",   "SYMMETRIC",   "ASYMMETRIC", "LIKE",      "ILIKE", "SIMILAR", "IS", "NULL", "UNKNOWN",
         "TRUE",      "FALSE",       "CASE",      "WHEN",       "THEN",
         "ELSE",      "END",         "INSERT",    "INTO",       "VALUES",
         "DEFAULT",   "UPDATE",      "SET",       "DELETE",     "RETURNING",

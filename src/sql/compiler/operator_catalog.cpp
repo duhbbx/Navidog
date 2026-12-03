@@ -262,6 +262,12 @@ TypeResolution db2AggregateType(std::string_view name, const SqlType &input,
   return result;
 }
 } // namespace
+bool postgresRegexMatchOperator(std::string_view op) {
+  return op == "~" || op == "~*" || op == "!~" || op == "!~*";
+}
+bool postgresSimilarMatchOperator(std::string_view op) {
+  return op == "SIMILAR TO" || op == "NOT SIMILAR TO";
+}
 TypeResolution resolveAggregateType(Dialect dialect, std::string_view function, const SqlType &input,
                                     const Db2AggregateOptions &db2) {
   const auto name = asciiUpper(function);

@@ -20,6 +20,9 @@ inline char oracleAlternativeQuoteCloser(char opening) {
 }
 inline constexpr std::string_view oracleCursorAttributes[] = {"FOUND", "ISOPEN", "NOTFOUND", "ROWCOUNT"};
 bool isOracleCursorAttribute(std::string_view);
+inline bool isOracleSequenceMember(std::string_view name) {
+  return name == "NEXTVAL" || name == "CURRVAL";
+}
 std::vector<std::string> sqlServerFullTextCatalogName(std::vector<std::string>,
                                                      const NameResolutionContext &);
 std::optional<Diagnostic> validateVirtualTableArgument(std::string_view, std::function<bool()> shouldStop);
@@ -186,6 +189,7 @@ struct NameCompletionProbe {
   bool oracleSessionKeywords = false;
   bool oracleSessionSchema = false;
   bool db2SchemaValue = false, db2PathValue = false;
+  bool postgresSearchPathSchema = false;
   bool oracleTransactionOptions = false;
   bool oracleTransactionName = false;
   bool sqliteJsonRoot = false;

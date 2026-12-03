@@ -1,4 +1,5 @@
 #include "navidog/sql/compiler/dialect_features.hpp"
+#include "navidog/sql/compiler/operator_catalog.hpp"
 #include "optimizer_internal.hpp"
 #include <algorithm>
 #include <cmath>
@@ -482,10 +483,26 @@ public:
       if (native != q.expressions.end())
         context.fail(native->origin, "PostgreSQL operator " + native->value + " requires server evaluation");
     }
+    if (plan.program.sourceProfile().dialect == Dialect::PostgreSQL &&
+        plan.program.sourceProfile().extension == SqlExtension::None) {
+      const auto pattern = std::find_if(q.expressions.begin(), q.expressions.end(), [](const auto &expression) {
+        if (expression.kind == ExprKind::Binary || expression.kind == ExprKind::LikeEscape)
+          return postgresRegexMatchOperator(expression.value) || postgresSimilarMatchOperator(expression.value);
+        if (expression.kind == ExprKind::Quantified)
+          return postgresRegexMatchOperator(std::string_view(expression.value).substr(0, expression.value.find(' ')));
+        return false;
+      });
+      if (pattern != q.expressions.end())
+        context.fail(pattern->origin, "PostgreSQL pattern matching requires native regex and collation semantics");
+    }
     if (std::any_of(q.tables.begin(), q.tables.end(), [](const auto &table) {
           return bool(table.oracleFlashback);
         }))
       context.fail(q.origin, "Oracle flashback must be evaluated by the database at the requested snapshot");
+    if (std::any_of(q.expressions.begin(), q.expressions.end(), [](const auto &expression) {
+          return expression.kind == ExprKind::OracleSequenceValue;
+        }))
+      context.fail(q.origin, "Oracle sequence values require database session state and native row evaluation");
     if (std::any_of(q.tables.begin(), q.tables.end(), [&](const auto &table) {
           return table.tiDbSnapshot || (tiDbHistoricalRead(q.context.tiDbReadContext) &&
                                         !table.pseudo && !table.query && !table.name.empty());
