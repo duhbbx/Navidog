@@ -81,7 +81,7 @@
 | Neo4j | 官方 Java 驱动和 Bolt | Cypher 编辑器、节点/关系/路径、表格与图视图、只读路由。[Neo4j Drivers](https://neo4j.com/docs/bolt/current/neo4j-drivers/) |
 | NebulaGraph | 评估官方 C++ 客户端和目标平台构建 | Graph Space、Tag、Edge、nGQL 和图结果映射。[Nebula C++ 客户端](https://github.com/vesoft-inc/nebula-cpp) |
 | Apache Cassandra | Apache Java 驱动及 CQL | keyspace、分区键/聚簇键、分页令牌和一致性级别 |
-| TDengine | 厂商 WebSocket 客户端或 JDBC | 超级表、子表、时间戳精度和时间窗 |
+| TDengine | 官方 WebSocket C 客户端 | 超级表、子表、时间戳精度和时间窗 |
 | Apache IoTDB | 官方 Session 客户端或 JDBC，按服务版本选型 | 树模型和表模型分别验收，覆盖路径、测点和有界查询 |
 | CnosDB | 官方 HTTP SQL API | tenant/database、时间列、TLS 和流式数据类型 |
 | etcd | 官方 v3 gRPC Gateway，通过 HTTP(S) 访问 | 前缀、revision、只读查询和可取消 watch |

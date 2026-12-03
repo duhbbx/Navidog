@@ -5,6 +5,7 @@ namespace navidog {
 namespace {
 using K=DatabaseKind; using V=DatabaseVersion;
 constexpr VersionInfo versions[]{
+    {V::Tdengine3,K::Tdengine,"tdengine3","TDengine 3.x"},
     {V::AccessMdb,K::Access,"access-mdb","Access MDB"},
     {V::AccessAccdb,K::Access,"access-accdb","Access ACCDB"},
     {V::CnosDb2,K::CnosDb,"cnosdb2","CnosDB 2.x"},
@@ -74,13 +75,14 @@ constexpr VersionInfo versions[]{
     {V::SQLServer2014,K::SQLServer,"sqlserver2014","SQL Server 2014"},{V::SQLServer2016,K::SQLServer,"sqlserver2016","SQL Server 2016"},
     {V::SQLServer2017,K::SQLServer,"sqlserver2017","SQL Server 2017"},{V::SQLServer2019,K::SQLServer,"sqlserver2019","SQL Server 2019"},
     {V::SQLServer2022,K::SQLServer,"sqlserver2022","SQL Server 2022"},{V::SQLServer2025,K::SQLServer,"sqlserver2025","SQL Server 2025"}};
-constexpr std::array kinds{K::SQLite,K::MySQL,K::PostgreSQL,K::Oracle,K::OceanBase,K::SQLServer,K::MariaDB,K::TiDB,K::OceanBaseOracle,K::Dameng,K::H2,K::Kingbase,K::UxDb,K::Redis,K::PolarDbMySql,K::PolarDbPostgres,K::GaussDb,K::Db2,K::DuckDb,K::ClickHouse,K::OpenGauss,K::MongoDb,K::Doris,K::StarRocks,K::CockroachDb,K::YugabyteDb,K::Firebird,K::RabbitMq,K::Etcd,K::EtcdV2,K::Trino,K::PrestoSql,K::Databend,K::Kafka,K::ZooKeeper,K::CnosDb,K::Access};
+constexpr std::array kinds{K::SQLite,K::MySQL,K::PostgreSQL,K::Oracle,K::OceanBase,K::SQLServer,K::MariaDB,K::TiDB,K::OceanBaseOracle,K::Dameng,K::H2,K::Kingbase,K::UxDb,K::Redis,K::PolarDbMySql,K::PolarDbPostgres,K::GaussDb,K::Db2,K::DuckDb,K::ClickHouse,K::OpenGauss,K::MongoDb,K::Doris,K::StarRocks,K::CockroachDb,K::YugabyteDb,K::Firebird,K::RabbitMq,K::Etcd,K::EtcdV2,K::Trino,K::PrestoSql,K::Databend,K::Kafka,K::ZooKeeper,K::CnosDb,K::Access,K::Tdengine};
 }
 QString databaseKindKey(K kind) {
     switch(kind) {
     case K::Databend:return "databend";
     case K::CnosDb:return "cnosdb";
     case K::Access:return "access";
+    case K::Tdengine:return "tdengine";
     case K::Kafka:return "kafka";
     case K::ZooKeeper:return "zookeeper";
     case K::Trino:return "trino";
@@ -118,6 +120,7 @@ QString databaseKindName(K kind) {
     case K::Databend:return "Databend";
     case K::CnosDb:return "CnosDB";
     case K::Access:return "Microsoft Access";
+    case K::Tdengine:return "TDengine";
     case K::Kafka:return "Apache Kafka";
     case K::ZooKeeper:return "Apache ZooKeeper";
     case K::Trino:return "Trino";
@@ -235,6 +238,7 @@ V detectVersion(K kind,const QString& raw) {
     if(!match.hasMatch()) return V::Unknown;
     int major=match.captured(1).toInt(), minor=match.captured(2).toInt();
     switch(kind) {
+    case K::Tdengine:return major==3 ? V::Tdengine3 : V::Unknown;
     case K::CnosDb:return major==2 ? V::CnosDb2 : V::Unknown;
     case K::Databend:return major==1 ? V::Databend1 : V::Unknown;
     case K::Etcd:return major==3 ? V::Etcd3 : V::Unknown;

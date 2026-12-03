@@ -1,6 +1,7 @@
 option(NAVIDOG_WITH_CLICKHOUSE "Build the official ClickHouse C++ adapter" OFF)
 set(NAVIDOG_FIREBIRD_ROOT "" CACHE PATH "Firebird 5 client SDK folder")
 set(NAVIDOG_DUCKDB_ROOT "" CACHE PATH "DuckDB official C SDK folder")
+set(NAVIDOG_TDENGINE_ROOT "" CACHE PATH "TDengine WebSocket SDK header prefix")
 set(NAVIDOG_ZOOKEEPER_ROOT "" CACHE PATH "Apache ZooKeeper C client SDK folder")
 set(NAVIDOG_RDKAFKA_ROOT "" CACHE PATH "librdkafka C SDK CMake prefix")
 set(NAVIDOG_MONGOC_ROOT "" CACHE PATH "MongoDB official C SDK CMake prefix")
@@ -47,6 +48,14 @@ if(TARGET mongoc::shared)
     target_sources(navidog_core PRIVATE src/drivers/mongodb.cpp)
     target_link_libraries(navidog_core PRIVATE mongoc::shared)
     target_compile_definitions(navidog_core PRIVATE NAVIDOG_HAS_MONGODB=1)
+endif()
+
+if(NAVIDOG_TDENGINE_ROOT)
+    find_path(NAVIDOG_TDENGINE_INCLUDE taosws.h HINTS "${NAVIDOG_TDENGINE_ROOT}"
+              PATH_SUFFIXES include NO_DEFAULT_PATH REQUIRED)
+    target_sources(navidog_core PRIVATE src/drivers/tdengine.cpp)
+    target_include_directories(navidog_core PRIVATE "${NAVIDOG_TDENGINE_INCLUDE}")
+    target_compile_definitions(navidog_core PRIVATE NAVIDOG_HAS_TDENGINE=1)
 endif()
 
 if(NAVIDOG_RDKAFKA_ROOT)

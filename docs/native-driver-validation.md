@@ -4,6 +4,7 @@
 
 | 项目 | 连接路径 | 已验证范围 |
 | --- | --- | --- |
+| TDengine 3.3.6.13 | 3.3.7.5 客户端包中的官方 libtaosws 0.2.1 | 验证 macOS arm64 正常连接、超级表、子表、普通表、标签、纳秒时间、无符号 BIGINT、NCHAR 和时间窗口。WSS 与等待首个响应期间的取消待验收。 [TDengine C/C++ 客户端](https://docs.tdengine.com/developer-guide/connectors-reference/cpp/) |
 | SQLite SSH Worker | C++ Worker、libssh2 与 SQLite C API | macOS arm64 Worker 与临时 SSH 服务验证主机密钥、远端路径和目录限制、参数与 BLOB、只读、写锁竞争、取消、会话继续使用和断线事务回滚。 |
 | CnosDB 2.4.3.4、2.5.0 | C++ HTTP SQL API | 两个独立实例验证数据库和列目录、时序表、纳秒时间戳、精确 BIGINT 和错误响应。流式分段、引号和结果上限使用本地协议夹具覆盖。经本机 HTTPS 反向代理验证自定义 CA 和主机名拒绝。服务端取消待验收。 [CnosDB REST API](https://docs.cnosdb.com/en/docs/reference/rest_api/) |
 | Microsoft Access | UCanAccess 5.2.0 与 Java 25 | 在自建 Access 2000 MDB 和 Access 2010 ACCDB 上验证表和字段、货币、日期、参数和只读约束。回归校验执行后文件字节一致。Windows ACE ODBC、Access 锁竞争和副本写入仍待验收。 [UCanAccess](https://github.com/spannm/ucanaccess) |
@@ -54,3 +55,8 @@
 - 确保 SSH 非交互会话可从 PATH 找到 `navidog-sqlite-worker`，或将该程序作为专用 SSH 密钥的固定命令，并附加 `--stdio-v1`。可在服务器配置 `NAVIDOG_SQLITE_ROOT` 限制文件访问目录。
 - 在 Navidog 新建 SQLite 连接并启用 SSH，填写远端数据库文件的绝对路径。Worker 直接执行读写，保留 SQLite 的文件锁和事务。勾选只读后，Worker 以 SQLite 的只读标志打开文件。
 - Worker 通过标准输入输出交换查询与结果。结果行、单元格和单次缓存均有上限，查询取消会发送给远端进程。SSH 断开时会话关闭，未提交的事务由 SQLite 回滚。
+
+## TDengine
+
+- 构建时使用 `-DNAVIDOG_TDENGINE_ROOT=/path/to/sdk`，SDK 目录需包含 `include/taosws.h`。应用在运行时使用连接配置指定的厂家 `libtaosws` 动态库。
+- 常规设置填写 taosAdapter 主机和 WebSocket 端口，默认 6041。高级设置选择客户端动态库。展开数据库后可分别浏览超级表、子表和普通表。

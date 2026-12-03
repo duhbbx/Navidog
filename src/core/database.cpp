@@ -478,6 +478,9 @@ std::unique_ptr<Database> connectEtcd(const ConnectionProfile&);
 std::unique_ptr<Database> connectDatabend(const ConnectionProfile&);
 std::unique_ptr<Database> connectSqliteSsh(const ConnectionProfile&);
 std::unique_ptr<Database> connectCnosDb(const ConnectionProfile&);
+#ifdef NAVIDOG_HAS_TDENGINE
+std::unique_ptr<Database> connectTdengine(const ConnectionProfile&);
+#endif
 #ifdef NAVIDOG_HAS_KAFKA
 std::unique_ptr<Database> connectKafka(const ConnectionProfile&);
 QString kafkaClientVersion();
@@ -492,6 +495,9 @@ QVector<DatabaseKind> availableDrivers() {
 #endif
 #ifdef NAVIDOG_HAS_ZOOKEEPER
     out << DatabaseKind::ZooKeeper;
+#endif
+#ifdef NAVIDOG_HAS_TDENGINE
+    out << DatabaseKind::Tdengine;
 #endif
 #ifdef NAVIDOG_HAS_FIREBIRD
     out << DatabaseKind::Firebird;
@@ -536,6 +542,7 @@ QVector<DriverInfo> driverRegistry() {
     QVector<DriverInfo> drivers{
         {DatabaseKind::ZooKeeper, "Apache ZooKeeper", "官方 C 客户端 · 只读", {}, false, 2181},
         {DatabaseKind::Kafka, "Apache Kafka", "librdkafka · 只读", {}, false, 9092},
+        {DatabaseKind::Tdengine, "TDengine", "官方 WebSocket C 客户端", {}, false, 6041},
         {DatabaseKind::Access, "Microsoft Access", "UCanAccess JDBC · 只读", {}, false, 0},
         {DatabaseKind::CnosDb, "CnosDB", "CnosDB HTTP SQL API", {}, false, 8902},
         {DatabaseKind::Databend, "Databend", "Databend HTTP Query API", {}, false, 8000},
@@ -574,6 +581,7 @@ QVector<DriverInfo> driverRegistry() {
     for (auto& driver : drivers) {
         driver.ready = compiled.contains(driver.id);
         driver.status = driver.ready ? "适配器已编译" : "此构建未包含适配器";
+        if (driver.id == DatabaseKind::Tdengine && driver.ready) driver.status="请在连接中选择 libtaosws 客户端";
         if (usesJdbcDriver(driver.id))
             driver.status = driver.ready
                 ? (managedJdbcJar(driver.id).isEmpty() ? "可下载安装或选择官方 JDBC JAR" : "托管 JDBC 已安装，可自选覆盖")
@@ -606,6 +614,9 @@ std::unique_ptr<Database> connectDirect(const ConnectionProfile& p,bool isolated
     if (isEtcd(p.driver)) return connectEtcd(p);
     if (p.driver == DatabaseKind::Databend) return connectDatabend(p);
     if (p.driver == DatabaseKind::CnosDb) return connectCnosDb(p);
+#ifdef NAVIDOG_HAS_TDENGINE
+    if (p.driver == DatabaseKind::Tdengine) return connectTdengine(p);
+#endif
 #ifdef NAVIDOG_HAS_KAFKA
     if (p.driver == DatabaseKind::Kafka) return connectKafka(p);
 #endif

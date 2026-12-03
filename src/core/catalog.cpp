@@ -107,6 +107,53 @@ CatalogResult loadAnalyticalCatalog(Database &db, const ConnectionProfile &p, co
   return out;
 }
 
+CatalogResult loadTdengineCatalog(Database &db,const ConnectionProfile &p,const CatalogNode &parent,
+                                  const Cancellation &cancel) {
+  CatalogResult out;
+  if (cancel->load()) { out.cancelled=true; return out; }
+  if (parent.kind=="database") {
+    out.nodes << child(parent,"tdStables","超级表")
+              << child(parent,"tdChildren","子表")
+              << child(parent,"tables","普通表");
+    return out;
+  }
+  if (parent.kind=="table") {
+    out.nodes << child(parent,"columns","字段与标签");
+    return out;
+  }
+  QString statement,kind;
+  if (parent.kind=="connection") {
+    statement="SHOW DATABASES";
+    kind="database";
+  } else if (parent.kind=="tdStables") {
+    statement="SHOW "+quoteIdentifier(parent.database,p.driver)+".STABLES";
+    kind="table";
+  } else if (parent.kind=="tdChildren" || parent.kind=="tables") {
+    statement="SELECT table_name, stable_name FROM information_schema.ins_tables WHERE db_name="
+        +sqlLiteral(parent.database,p)+(parent.kind=="tdChildren" ? " AND type='CHILD_TABLE'" : " AND type<>'CHILD_TABLE'")
+        +" ORDER BY table_name";
+    kind="table";
+  } else if (parent.kind=="columns") {
+    statement="DESCRIBE "+analyticalObjectName(parent,p.driver);
+    kind="column";
+  } else {
+    return out;
+  }
+  const auto result=db.execute(statement,{2000,8*1024*1024,8192},cancel);
+  out.error=result.error;
+  out.cancelled=result.cancelled;
+  out.truncated=result.truncated||result.cellTruncated;
+  if (!out.error.isEmpty() || out.cancelled) return out;
+  for (const auto &row:result.rows) {
+    const auto name=row.value(0).toString();
+    if (name.isEmpty()) continue;
+    const auto detail=parent.kind=="columns"?row.value(1).toString()+
+        (row.value(3).toString()=="TAG"?" · TAG":""):parent.kind=="tdChildren"?row.value(1).toString():QString{};
+    out.nodes << child(parent,kind,name,kind!="column",detail);
+  }
+  return out;
+}
+
 QString zooCommand(const QString &operation,const QString &path) {
   return QString::fromUtf8(QJsonDocument(QJsonObject{{"operation",operation},{"path",path}})
                            .toJson(QJsonDocument::Compact));
@@ -274,7 +321,7 @@ QString quoteIdentifier(QString name, navidog::DatabaseKind driver) {
     name.replace("]", "]]");
     return "[" + name + "]";
   }
-  auto q = (navidog::isMySqlFamily(driver) || isAnalyticalMySql(driver) || driver == DatabaseKind::ClickHouse || driver == DatabaseKind::Databend) ? QString("`") : QString("\"");
+  auto q = (navidog::isMySqlFamily(driver) || isAnalyticalMySql(driver) || driver == DatabaseKind::ClickHouse || driver == DatabaseKind::Databend || driver == DatabaseKind::Tdengine) ? QString("`") : QString("\"");
   name.replace(q, q + q);
   return q + name + q;
 }
@@ -297,7 +344,7 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   if (p.driver == DatabaseKind::Kafka) return kafkaCommand(node);
   if (p.driver == DatabaseKind::ZooKeeper) return zooCommand("get",node.object);
   if (p.driver==DatabaseKind::CnosDb) return "SELECT * FROM " + quoteIdentifier(node.object,p.driver) + " LIMIT 100";
-  if (isTrinoFamily(p.driver) || p.driver==DatabaseKind::Databend) return "SELECT * FROM " + analyticalObjectName(node,p.driver) + " LIMIT 100";
+  if (isTrinoFamily(p.driver) || p.driver==DatabaseKind::Databend || p.driver==DatabaseKind::Tdengine) return "SELECT * FROM " + analyticalObjectName(node,p.driver) + " LIMIT 100";
   if (usesExtendedCatalog(p.driver) || p.driver == DatabaseKind::MongoDb)
     return extendedPreview(p,node);
   if (p.driver == DatabaseKind::Redis)
@@ -314,6 +361,7 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
 QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
   if (p.driver == DatabaseKind::RabbitMq) return rabbitMqCommand(n);
   if (p.driver==DatabaseKind::CnosDb) return "DESCRIBE TABLE " + quoteIdentifier(n.object,p.driver);
+  if (p.driver==DatabaseKind::Tdengine) return "SHOW CREATE TABLE "+analyticalObjectName(n,p.driver);
   if (isTrinoFamily(p.driver) || p.driver == DatabaseKind::Databend)
     return QString(n.kind == "view" ? "SHOW CREATE VIEW " : "SHOW CREATE TABLE ") + analyticalObjectName(n,p.driver);
   if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerDefinitionSql(p,n);
@@ -418,6 +466,7 @@ CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
   if (p.driver == DatabaseKind::RabbitMq) return loadRabbitMqCatalog(db, n, cancel);
   if (isEtcd(p.driver)) return loadEtcdCatalog(db, p, n, cancel);
   if (p.driver == DatabaseKind::Kafka) return loadKafkaCatalog(db,n,cancel);
+  if (p.driver == DatabaseKind::Tdengine) return loadTdengineCatalog(db,p,n,cancel);
   if (p.driver == DatabaseKind::ZooKeeper) return loadZooKeeperCatalog(db,p,n,cancel);
   if (isTrinoFamily(p.driver) || p.driver==DatabaseKind::Databend || p.driver==DatabaseKind::CnosDb) return loadAnalyticalCatalog(db,p,n,cancel);
   if (p.driver == DatabaseKind::Redis) {

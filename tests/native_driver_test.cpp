@@ -98,6 +98,73 @@ private slots:
         }
     }
 
+    void tdengineOwnedFixture() {
+        const auto port=qEnvironmentVariableIntValue("NAVIDOG_TEST_TDENGINE_PORT");
+        const auto library=qEnvironmentVariable("NAVIDOG_TEST_TDENGINE_LIB");
+        if (!port || library.isEmpty() || !availableDrivers().contains(DatabaseKind::Tdengine))
+            QSKIP("需要官方 TDengine WebSocket C 客户端和独立测试实例");
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Tdengine;
+        profile.host="127.0.0.1";
+        profile.port=port;
+        profile.user="root";
+        profile.password=qEnvironmentVariable("NAVIDOG_TEST_TDENGINE_PASSWORD");
+        profile.tdWsLibrary=library;
+        profile.tls=false;
+        const auto token=cancellation();
+        try {
+            const auto check=[&](Database &db,const QString &sql) {
+                const auto result=db.execute(sql,{},token);
+                if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+                return result;
+            };
+            const auto root=connectDatabase(profile);
+            QCOMPARE(detectVersion(profile.driver,root->serverVersion()),DatabaseVersion::Tdengine3);
+            check(*root,"CREATE DATABASE IF NOT EXISTS navidog_fixture PRECISION 'ns'");
+            const auto databases=loadCatalog(*root,profile,{},token);
+            QVERIFY2(databases.error.isEmpty(),qPrintable(databases.error));
+            const auto owned=std::find_if(databases.nodes.cbegin(),databases.nodes.cend(),
+                [](const auto &node) {return node.name=="navidog_fixture";});
+            QVERIFY(owned!=databases.nodes.cend());
+            profile.database=owned->name;
+            const auto db=connectDatabase(profile);
+            check(*db,"CREATE STABLE IF NOT EXISTS weather (ts TIMESTAMP, reading BIGINT UNSIGNED, label NCHAR(20)) TAGS (site VARCHAR(30))");
+            check(*db,"CREATE TABLE IF NOT EXISTS weather_n USING weather TAGS ('north')");
+            check(*db,"CREATE TABLE IF NOT EXISTS ordinary (ts TIMESTAMP, sample_value INT)");
+            check(*db,"INSERT INTO weather_n VALUES (1767225600123456789,18446744073709551614,'气象')");
+            const auto folders=loadCatalog(*db,profile,*owned,token);
+            QCOMPARE(folders.nodes.size(),3);
+            for (int i=0;i<3;++i) {
+                const auto catalog=loadCatalog(*db,profile,folders.nodes.value(i),token);
+                QVERIFY2(catalog.error.isEmpty(),qPrintable(catalog.error));
+                QCOMPARE(catalog.nodes.size(),1);
+                QCOMPARE(catalog.nodes.first().name,QStringList({"weather","weather_n","ordinary"}).value(i));
+                if (i==0) {
+                    auto node=catalog.nodes.first();
+                    const auto preview=check(*db,previewSql(profile,node));
+                    QCOMPARE(preview.rows.size(),1);
+                    QVERIFY(preview.rows.first().value(0).toString().endsWith(".123456789Z"));
+                    QCOMPARE(preview.rows.first().value(1).toULongLong(),18446744073709551614ULL);
+                    QCOMPARE(preview.rows.first().value(2).toString(),QString("气象"));
+                    auto describe=node;
+                    describe.kind="columns";
+                    const auto columns=loadCatalog(*db,profile,describe,token);
+                    QVERIFY2(columns.error.isEmpty(),qPrintable(columns.error));
+                    QVERIFY(std::any_of(columns.nodes.cbegin(),columns.nodes.cend(),[](const auto &column) {
+                        return column.name=="site" && column.detail.contains("TAG");
+                    }));
+                    const auto ddl=check(*db,definitionSql(profile,node));
+                    QVERIFY(ddl.rows.value(0).value(1).toString().contains("TAGS",Qt::CaseInsensitive));
+                }
+            }
+            const auto window=check(*db,"SELECT _wstart, count(*) FROM weather_n WHERE ts>=1767225600000000000 AND ts<1767225660000000000 INTERVAL(1m)");
+            QCOMPARE(window.rows.size(),1);
+            QCOMPARE(window.rows.first().value(1).toLongLong(),1);
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+    }
+
     void cnosDbStreamProtocol() {
         QTcpServer server;
         QVERIFY(server.listen(QHostAddress::LocalHost,0));

@@ -66,6 +66,7 @@ Family driverFamily(DatabaseKind kind) {
         return Family::Embedded;
     case DatabaseKind::Databend:
     case DatabaseKind::CnosDb:
+    case DatabaseKind::Tdengine:
     case DatabaseKind::Trino:
     case DatabaseKind::PrestoSql:
     case DatabaseKind::ClickHouse:
@@ -154,6 +155,11 @@ QVector<DriverEntry> driverEntries() {
         case DatabaseKind::Kafka:
             entry.transport = "Kafka";
             entry.vendorUrl = QUrl("https://kafka.apache.org/");
+            break;
+        case DatabaseKind::Tdengine:
+            entry.transport = "WebSocket";
+            entry.vendorUrl = QUrl("https://tdengine.com/downloads/");
+            if (info.ready) entry.state = State::Setup;
             break;
         case DatabaseKind::CnosDb:
             entry.transport = "HTTP(S)";
