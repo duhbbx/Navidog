@@ -1,6 +1,7 @@
 #include "driver_manager_dialog.hpp"
 #include "navidog/database_sql.hpp"
 #include "main_window.hpp"
+#include "query_snippet_controller.hpp"
 #include "mysql_accounts_pane.hpp"
 #include "export_paths.hpp"
 #include "application_help.hpp"
@@ -202,6 +203,9 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
             &QLabel::setText);
     editorSqlTools_ = std::make_unique<EditorSqlTools>(
         profiles_, *metadata_, preferences_, navidog::localStorePath(dataDirectory_));
+    snippets_ = new QuerySnippetController(navidog::localStorePath(dataDirectory_),*navigation_,this);
+    connect(snippets_,&QuerySnippetController::queryRequested,this,[this](const QString &sql,const QString &profile,const QString &db){newQuery(sql,profile,db);});
+    connect(snippets_,&QuerySnippetController::errorOccurred,this,&MainWindow::showError);
     querySessions_ = new QuerySessionController(
         service_, *connectionController_, profiles_, *tabs_,
         {[this] { return workspaceCloseFlow_; },
@@ -218,6 +222,9 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
              if (pane.hasActiveTransaction() || pane.sessionContextChanged)
                  return navidog::MetadataSnapshotPtr{};
              return metadata_->snapshot(profile, pane.database, pane.schema);
+         },
+         [path = navidog::localStorePath(dataDirectory_)](const QString &profile,const QString &database,const QString &sql) {
+             return expandStoredQuerySnippets(path,profile,database,sql);
          }},
         preferences_.querySafety, this);
     connect(querySessions_, &QuerySessionController::activityChanged,
@@ -654,6 +661,7 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
             [this, pane](QueryContextPart part) { changeQueryContext(pane, part); });
 
     querySessions_->bind(*pane);
+    snippets_->bind(*pane);
     connect(pane, &QueryPane::formatRequested, this, &MainWindow::formatCurrent);
     connect(pane, &QueryPane::exportRequested, this, &MainWindow::exportCurrent);
     auto profile = std::find_if(profiles_.begin(), profiles_.end(),
@@ -1633,6 +1641,11 @@ void MainWindow::updateWorkspaceActions() {
         action->setEnabled(
             editableQuery || dynamic_cast<ErPane *>(active) ||
             (!service_.busy() && (dynamic_cast<TablePane *>(active) || source)));
+    const bool snippets = editableQuery && navidog::isMySqlFamily(query->editor->databaseKind()) && !query->database.isEmpty();
+    if (auto *action = findChild<QAction *>("menuSaveQuerySnippet"))
+        action->setEnabled(snippets && query->editor->textCursor().hasSelection() && query->editor->hasBoundedSqlSelection());
+    if (auto *action = findChild<QAction *>("menuInsertQuerySnippet"))
+        action->setEnabled(snippets);
     if (auto *action = findChild<QAction *>("menuExplainSql"))
         action->setEnabled(editableQuery && canRun);
     if (auto *action = findChild<QAction *>("menuStopCurrentQuery"))
@@ -1880,6 +1893,7 @@ void MainWindow::setupMenus() {
     });
     alterTableAction_->setObjectName("menuAlterTable");
     auto *query = menuBar()->addMenu("查询");
+    connect(query,&QMenu::aboutToShow,this,&MainWindow::updateWorkspaceActions);
     auto *newSql = query->addAction("新建查询", this, [this] { newQuery(); });
     newSql->setObjectName("menuNewQuery");
     newSql->setShortcut(QKeySequence("Ctrl+Y"));
@@ -1891,6 +1905,12 @@ void MainWindow::setupMenus() {
         ->addAction("保存到查询库…", this,
                     [this] { saveQueryInLibrary(currentPane()); })
         ->setObjectName("menuSaveQueryInLibrary");
+    query->addAction("将选中 SQL 另存为片段…",this,[this] {
+        if (auto *pane = currentPane()) emit pane->editor->saveSnippetRequested();
+    })->setObjectName("menuSaveQuerySnippet");
+    query->addAction("插入片段引用…",this,[this] {
+        if (auto *pane = currentPane()) emit pane->editor->insertSnippetRequested();
+    })->setObjectName("menuInsertQuerySnippet");
     query->addAction("解释当前语句", this, [this] {
         if (auto *pane = currentPane())
             pane->explainCurrent();

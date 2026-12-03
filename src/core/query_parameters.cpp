@@ -45,6 +45,14 @@ bool dollarMarkers(DatabaseKind kind) {
 std::optional<Marker> markerAt(DatabaseKind kind, std::string_view source, const sql::Token& token) {
     if (token.kind != sql::TokenKind::Symbol) return {};
     const auto spelling = source.substr(token.begin, token.end - token.begin);
+    if (isMySqlFamily(kind) && source.substr(token.begin, 2) == "{{") {
+        const auto close = source.find("}}", token.begin + 2);
+        if (close == std::string_view::npos) fail("SQL 参数缺少结束符 }}");
+        const auto name = fromSql(source.substr(token.begin + 2, close - token.begin - 2)).trimmed();
+        static const QRegularExpression valid(QStringLiteral("^[\\p{L}_][\\p{L}\\p{N}_]*$"));
+        if (!valid.match(name).hasMatch()) fail("参数名称只允许字母、数字和下划线，且不能以数字开头");
+        return Marker{token.begin, close + 2, "{{" + name + "}}"};
+    }
     const auto marker = spelling.front();
     if (spelling.size() != 1) return {};
     auto end = token.end;
@@ -270,7 +278,7 @@ QByteArray compilerMarker(Dialect dialect, int occurrence) {
 }
 
 bool mayHaveQueryParameters(DatabaseKind kind, const QString& text) {
-    return (questionMarkers(kind) && text.contains('?')) || (colonMarkers(kind) && text.contains(':')) ||
+    return (isMySqlFamily(kind) && text.contains("{{")) || (questionMarkers(kind) && text.contains('?')) || (colonMarkers(kind) && text.contains(':')) ||
         (dollarMarkers(kind) && text.contains('$')) ||
         (kind == DatabaseKind::SQLite && text.contains('@'));
 }
@@ -447,6 +455,33 @@ QueryParameterPlan inspectQueryParameters(DatabaseKind kind, const QString& text
         }
     }
     return plan;
+}
+
+QString nativeQueryParameterSql(DatabaseKind kind, const QString &text, QueryParameterPlan &plan) {
+    if (!isMySqlFamily(kind) || !text.contains("{{") || plan.statements.isEmpty()) return text;
+    const auto bytes = text.toUtf8();
+    const auto spans = sql::splitStatements(std::string_view(bytes.constData(),bytes.size()),scriptDialect(kind));
+    QByteArray rewritten;
+    int previous = 0;
+    for (auto &statement : plan.statements) {
+        const auto original = statement.original.toUtf8();
+        QVector<BoundQueryMarker> markers;
+        int consumed = 0, offset = 0;
+        for (const auto &marker : statement.markers) {
+            offset += marker.begin - consumed;
+            markers << BoundQueryMarker{offset,offset+1,marker.valueIndex};
+            ++offset;
+            consumed = marker.end;
+        }
+        const auto span = spans.at(std::size_t(statement.index));
+        rewritten += bytes.mid(previous,int(span.begin)-previous);
+        rewritten += statement.sql.toUtf8();
+        previous = int(span.begin) + original.size();
+        statement.original = statement.sql;
+        statement.markers = std::move(markers);
+    }
+    rewritten += bytes.mid(previous);
+    return QString::fromUtf8(rewritten);
 }
 
 QVector<BoundQueryStatement> bindQueryParameters(const QueryParameterPlan& plan, const QVector<QVariant>& values) {

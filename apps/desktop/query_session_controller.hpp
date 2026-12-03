@@ -25,6 +25,7 @@ public:
         std::function<bool()> closingTabs;
         std::function<bool(QueryPane &)> prepareContext;
         std::function<navidog::MetadataSnapshotPtr(const navidog::ConnectionProfile&, const QueryPane&)> metadata;
+        std::function<QString(const QString &, const QString &, const QString &)> expandSnippets;
     };
 
     QuerySessionController(navidog::QueryService &, ConnectionController &,

@@ -71,6 +71,8 @@ public:
     void setPlainText(const QString &text);
 
     void applyPreferences(int fontSize,int indentWidth,bool wordWrap,bool completion=true,int completionPrefix=1);
+    navidog::DatabaseKind databaseKind() const { return diagnosticKind_; }
+    void setSnippetCompletions(QVector<QPair<QString,QString>> items) { completionController_->setSnippets(std::move(items)); }
     void setSqlToolsEnabled(bool conversion,bool optimization){conversionEnabled_=conversion;optimizationEnabled_=optimization;}
     void setDebugGutterEnabled(bool);
     void setDebugBreakpoints(const QMap<int,QPair<bool,QString>>&);
@@ -107,6 +109,8 @@ signals:
     void diagnosticsChanged();
     void diagnosticStatusChanged(const QString&);
     void conversionRequested();
+    void saveSnippetRequested();
+    void insertSnippetRequested();
     void optimizationRequested();
     void debugBreakpointRequested(int line,bool disable);
     void debugWatchRequested();
