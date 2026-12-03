@@ -3043,7 +3043,7 @@ class RoutineParser {
     leave();
     out.model.syntax = out.ast;
   }
-  void oracleSqlMacro(const Token &attribute) {
+  OracleSqlMacro oracleSqlMacro(const Token &attribute) {
     const auto checkVersion = [&](SqlFeature feature, SourceRange where,
                                   const char *requirement) {
       const auto status = featureStatus(lexed.dialect, lexed.options, feature);
@@ -3052,10 +3052,6 @@ class RoutineParser {
       if (status == FeatureStatus::Unavailable)
         failAt(where, "SQL_MACRO is unavailable in this dialect profile", DiagnosticCode::UnsupportedSyntax);
     };
-    if (!out.ast.function)
-      failAt(attribute.range, "SQL_MACRO applies to Oracle functions", DiagnosticCode::InvalidQueryShape);
-    if (out.ast.oracleSqlMacro)
-      failAt(attribute.range, "a function can specify SQL_MACRO only once", DiagnosticCode::InvalidQueryShape);
     checkVersion(SqlFeature::OracleTableMacro, attribute.range, "SQL_MACRO requires Oracle 19.7 or later");
     OracleSqlMacro macro;
     macro.origin = attribute.range;
@@ -3076,7 +3072,7 @@ class RoutineParser {
       macro.explicitKind = true;
       macro.origin.end = tokens[at - 1].range.end;
     }
-    out.ast.oracleSqlMacro = macro;
+    return macro;
   }
 
   void attributes() {
@@ -3102,7 +3098,11 @@ class RoutineParser {
       }
       const auto &attribute = token();
       if (lexed.dialect == Dialect::Oracle && eat("SQL_MACRO")) {
-        oracleSqlMacro(attribute);
+        if (!out.ast.function)
+          failAt(attribute.range, "SQL_MACRO applies to Oracle functions", DiagnosticCode::InvalidQueryShape);
+        if (out.ast.oracleSqlMacro)
+          failAt(attribute.range, "a function can specify SQL_MACRO only once", DiagnosticCode::InvalidQueryShape);
+        out.ast.oracleSqlMacro = oracleSqlMacro(attribute);
         continue;
       }
       if (mysql(lexed.dialect) && eat("COMMENT")) {
@@ -3174,15 +3174,12 @@ class RoutineParser {
              DiagnosticCode::InvalidQueryShape);
     const auto &result = out.ast.result;
     const auto type = resolveDeclaredType(result, Dialect::Oracle, TypeUse::Signature).type;
-    if (result.anchor == TypeAnchor::None &&
-        ((type.family != TypeFamily::Unknown && valueCategory(type) != ValueType::String) ||
-         (result.name.size() == 1 && result.name.front() == "LONG")))
+    if (!oracleMacroResultTypeAllowed(result, type))
       failAt(result.origin, "SQL_MACRO must return a character type", DiagnosticCode::InvalidQueryShape);
     if (out.ast.oracleSqlMacro->kind == OracleSqlMacroKind::Scalar) {
       for (const auto id : out.ast.parameters) {
         const auto &param = out.ast.symbols.at(id);
-        const auto &name = param.type.name;
-        if (name.size() >= 2 && name[name.size() - 2] == "DBMS_TF" && name.back() == "TABLE_T")
+        if (oracleMacroOperandKind(param.type.name) == OracleMacroOperandKind::Relation)
           failAt(param.type.origin, "a scalar SQL macro cannot take DBMS_TF.TABLE_T", DiagnosticCode::InvalidQueryShape);
       }
     }
@@ -3226,7 +3223,16 @@ class RoutineParser {
         if (member.function) {
           need("RETURN");
           member.result = type(member.resultTypeSource, TypeUse::Signature);
-          eat("DETERMINISTIC");
+          const bool deterministic = eat("DETERMINISTIC");
+          if (atCompletionSite() && !deterministic &&
+              featureStatus(lexed.dialect, lexed.options, SqlFeature::OracleTableMacro) == FeatureStatus::Available)
+            completionKeywords({"AS", "IS", "SQL_MACRO"});
+          const auto &attribute = token();
+          if (eat("SQL_MACRO")) {
+            if (deterministic)
+              failAt(attribute.range, "SQL_MACRO cannot be combined with DETERMINISTIC", DiagnosticCode::InvalidQueryShape);
+            member.oracleSqlMacro = oracleSqlMacro(attribute);
+          }
         }
         member.header = {first.begin, tokens[at - 1].range.end};
         member.heading = std::string(lexed.source.slice(member.header));
@@ -5203,13 +5209,8 @@ RoutineDefinition routineSignature(const RoutineAst &ast) {
     if (!hasDefault) ++result.minArguments;
     ++result.maxArguments;
     auto &formal = parameters->emplace_back(RoutineFormalParameter{parameter.name, hasDefault, false});
-    const auto &type = parameter.type.name;
-    if (ast.oracleSqlMacro && parameter.type.anchor == TypeAnchor::None &&
-        (type.size() == 2 || (type.size() == 3 && type.front() == "SYS")) &&
-        type[type.size()-2] == "DBMS_TF") {
-      if (type.back() == "TABLE_T") formal.oracleMacroOperand = OracleMacroOperandKind::Relation;
-      if (type.back() == "COLUMNS_T") formal.oracleMacroOperand = OracleMacroOperandKind::ColumnNames;
-    }
+    if (ast.oracleSqlMacro && parameter.type.anchor == TypeAnchor::None)
+      formal.oracleMacroOperand = oracleMacroOperandKind(parameter.type.name);
   }
   result.parameters = std::move(parameters);
   return result;
@@ -5348,6 +5349,10 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
         const auto &member = std::get<OraclePackageMember>(entry);
         out << "{\"name\":";
         quoted(member.name);
+        if (member.oracleSqlMacro) {
+          out << ",\"oracleSqlMacro\":";
+          quoted(member.oracleSqlMacro->kind == OracleSqlMacroKind::Table ? "table" : "scalar");
+        }
         out << ",\"function\":" << (member.function ? "true" : "false")
             << ",\"body\":" << member.body << ",\"range\":[" << member.origin.begin << ',' << member.origin.end
             << "],\"parameters\":[";

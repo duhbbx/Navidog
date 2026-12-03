@@ -1732,8 +1732,7 @@ public:
         }
       } else if (oracle()) {
         if (const auto &macro = ast().oracleSqlMacro) {
-          if (!macro->explicitKind) line("SQL_MACRO");
-          else line(macro->kind == OracleSqlMacroKind::Table ? "SQL_MACRO(TABLE)" : "SQL_MACRO(SCALAR)");
+          line(std::string(oracleMacroSpelling(*macro)));
         } else {
           line(ast().securityDefiner ? "AUTHID DEFINER" : "AUTHID CURRENT_USER");
         }

@@ -1430,6 +1430,16 @@ FormatResult runFormat(Dialect dialect, std::string source,
     };
     auto ast = compile(dialect, source, language);
     result.syntaxSupported = ast->syntaxValid;
+    const auto markMacro = [&](SourceRange range) {
+      auto token = std::lower_bound(tokens.begin(), tokens.end(), range.begin,
+          [](const auto &item, std::size_t offset) { return item.range.begin < offset; });
+      for (; token != tokens.end() && token->range.begin < range.end; ++token)
+        token->contextualKeyword = token->kind == TokenKind::Word;
+    };
+    for (const auto &statement : ast->statements)
+      if (const auto &package = statement.package)
+        for (const auto &member : package->declarations)
+          if (member.oracleSqlMacro) markMacro(member.oracleSqlMacro->origin);
     const bool routineHeader = !depth && !result.syntaxSupported &&
         std::any_of(tokens.begin(), tokens.end(), [](const auto &token) {
           return token.is("FUNCTION") || token.is("PROCEDURE") || token.is("PROC") ||
@@ -1438,12 +1448,7 @@ FormatResult runFormat(Dialect dialect, std::string source,
     if (routineHeader) {
       const auto script = checkSqlScript(dialect, source, language);
       result.syntaxSupported = script.routines != 0 && script.ok();
-      for (const auto range : script.oracleSqlMacroAttributes) {
-        auto token = std::lower_bound(tokens.begin(), tokens.end(), range.begin,
-            [](const auto &item, std::size_t offset) { return item.range.begin < offset; });
-        for (; token != tokens.end() && token->range.begin < range.end; ++token)
-          token->contextualKeyword = token->kind == TokenKind::Word;
-      }
+      for (const auto range : script.oracleSqlMacroAttributes) markMacro(range);
     }
     for (const auto &error : ast->diagnostics)
       if (error.code == DiagnosticCode::ResourceLimit ||

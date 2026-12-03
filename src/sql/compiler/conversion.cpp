@@ -712,12 +712,18 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
       }
     std::size_t end = begin;
     std::vector<Diagnostic> errors;
+    const auto recordMacro = [&](const std::optional<OracleSqlMacro> &macro) {
+      if (macro) result.oracleSqlMacroAttributes.push_back({macro->origin.begin + begin, macro->origin.end + begin});
+    };
     if (isRoutineStart({dialect, options.extension}, tokens, i)) {
       ++result.routines;
       auto routine = compileRoutinePrefix(dialect, normalized.substr(begin),
                                           options, activeCatalog, context.namesAtStatement(names));
-      if (const auto &macro = routine.ast.oracleSqlMacro)
-        result.oracleSqlMacroAttributes.push_back({macro->origin.begin + begin, macro->origin.end + begin});
+      recordMacro(routine.ast.oracleSqlMacro);
+      if (const auto &package = routine.ast.oraclePackageBody)
+        for (const auto &declaration : package->declarations)
+          if (const auto *member = std::get_if<OraclePackageMember>(&declaration))
+            recordMacro(member->oracleSqlMacro);
       errors = routine.diagnostics;
       shift(routine.runtimeDiagnostics, begin);
       for (auto &warning : routine.runtimeDiagnostics)
@@ -739,6 +745,10 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
                                batch == separators.end() ? std::nullopt : std::optional<std::size_t>{*batch});
       auto c = compile(dialect, normalized.substr(begin, end - begin), options,
                        activeCatalog, context.namesAtStatement(names));
+      for (const auto &statement : c->statements)
+        if (const auto &package = statement.package)
+          for (const auto &member : package->declarations)
+            recordMacro(member.oracleSqlMacro);
       errors = c->diagnostics;
       if (dialect == Dialect::SQLServer && c->statements.size() > 1) {
         result.statements += c->statements.size() - 1;

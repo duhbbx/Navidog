@@ -2503,6 +2503,7 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
                                 member.parameters.size(), member.parameters.size(), procedure};
       routine.packageName = owner.name;
       routine.kind = procedure ? RoutineKind::Procedure : RoutineKind::Scalar;
+      if (member.oracleSqlMacro) routine.oracleSqlMacro = member.oracleSqlMacro->kind;
       routine.resultType = typeCategory(member.type.name, d->dialect);
       if (!procedure)
         routine.sqlType = std::make_shared<const SqlType>(
@@ -2512,7 +2513,9 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
                 owner.database.size() + owner.schema.size() + typeSyntaxBytes(member.type);
       for (const auto &parameter : member.parameters) {
         if (parameter.defaultValue) --routine.minArguments;
-        parameters->push_back({parameter.name, parameter.defaultValue != 0});
+        auto &formal = parameters->emplace_back(RoutineFormalParameter{parameter.name, parameter.defaultValue != 0});
+        if (routine.oracleSqlMacro && parameter.type.anchor == TypeAnchor::None)
+          formal.oracleMacroOperand = oracleMacroOperandKind(parameter.type.name);
         charge += sizeof(RoutineFormalParameter) + parameter.name.size();
       }
       routine.parameters = std::move(parameters);

@@ -3805,6 +3805,7 @@ private:
       declaration.name=identifier(c,member.name);
       declaration.kind=member.kind;
       declaration.deterministic=member.deterministic;
+      declaration.oracleSqlMacro=member.oracleSqlMacro;
       declaration.initializer=ids.at(member.initializer);
       declaration.origin=member.origin;
       const bool routine=member.kind==Kind::Procedure || member.kind==Kind::Function;
@@ -3824,6 +3825,10 @@ private:
           bound.defaultValue=ids.at(parameter.defaultValue);
           auto [type,resolved]=lowerType(parameter.type,TypeUse::Signature);
           bound.type=std::move(type);
+          if (declaration.oracleSqlMacro && declaration.oracleSqlMacro->kind == OracleSqlMacroKind::Scalar &&
+              oracleMacroOperandKind(bound.type.name) == OracleMacroOperandKind::Relation)
+            c.report(DiagnosticCode::InvalidQueryShape, bound.type.origin,
+                     "a scalar SQL macro cannot take DBMS_TF.TABLE_T");
           if(!parameters.insert(bound.name).second)
             c.report(DiagnosticCode::InvalidQueryShape,parameter.name.range,"duplicate package formal parameter");
           if((bound.noCopy && bound.mode==ParameterMode::In) ||
@@ -3841,7 +3846,12 @@ private:
         }
         if(!signatures.insert(std::move(signature)).second)
           c.report(DiagnosticCode::InvalidQueryShape,member.origin,"duplicate package routine signature");
-        if(member.kind==Kind::Function)declaration.type=lowerType(member.type,TypeUse::Signature).first;
+        if(member.kind==Kind::Function) {
+          auto [type,resolved]=lowerType(member.type,TypeUse::Signature);
+          if (declaration.oracleSqlMacro && !oracleMacroResultTypeAllowed(type,resolved))
+            c.report(DiagnosticCode::InvalidQueryShape, type.origin, "SQL_MACRO must return a character type");
+          declaration.type=std::move(type);
+        }
       } else {
         const bool inserted=nonRoutines.insert(declaration.name).second;
         if(!inserted || routineNames.count(declaration.name))

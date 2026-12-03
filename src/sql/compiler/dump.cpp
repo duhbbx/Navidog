@@ -1223,6 +1223,11 @@ void packageJson(std::ostream &out,const Compilation &c,
     out<<",\"type\":";
     if(kind==Kind::Procedure || kind==Kind::Exception)out<<"null";
     else dumpTypeSpec(out,c,declaration.type);
+    if (declaration.oracleSqlMacro) {
+      out << ",\"oracleSqlMacro\":" << json(declaration.oracleSqlMacro->kind == OracleSqlMacroKind::Table ? "table" : "scalar");
+      out << ",\"oracleSqlMacroOrigin\":";
+      range(out, declaration.oracleSqlMacro->origin);
+    }
     out<<",\"initializer\":"<<declaration.initializer<<",\"deterministic\":"
        <<(declaration.deterministic?"true":"false")<<",\"parameters\":[";
     bool firstParameter=true;

@@ -118,6 +118,37 @@ Statement OracleParser::packageStatement() {
           expect("RETURN");
           declaration.type=typeSpec();
           declaration.deterministic=eat("DETERMINISTIC");
+          if (completionNameAhead() && !declaration.deterministic && package->auth != PackageAuth::CurrentUser &&
+              featureStatus(context_.dialect, context_.options, SqlFeature::OracleTableMacro) == FeatureStatus::Available)
+            nameCompletionProbe_->keywords.emplace_back("SQL_MACRO");
+        }
+        if (at("SQL_MACRO")) {
+          if (!function || declaration.deterministic || package->auth == PackageAuth::CurrentUser)
+            fail("SQL_MACRO requires a function in a definer-rights package without DETERMINISTIC",
+                 DiagnosticCode::InvalidQueryShape);
+          const auto available = [&](SqlFeature feature, const char *requirement) {
+            const auto status = featureStatus(context_.dialect, context_.options, feature);
+            if (status == FeatureStatus::RequiresNewerVersion) fail(requirement, DiagnosticCode::UnsupportedVersion);
+            if (status == FeatureStatus::Unavailable)
+              fail("SQL_MACRO is unavailable in this dialect profile", DiagnosticCode::UnsupportedSyntax);
+          };
+          available(SqlFeature::OracleTableMacro, "SQL_MACRO requires Oracle 19.7 or later");
+          auto &macro = declaration.oracleSqlMacro.emplace();
+          macro.origin = take().range;
+          if (at("(")) {
+            available(SqlFeature::OracleExplicitMacroKind, "explicit SQL_MACRO kind requires Oracle 21c or later");
+            take();
+            if (completionNameAhead()) nameCompletionProbe_->keywords = {"TABLE", "SCALAR", "TYPE =>"};
+            if (eat("TYPE")) {
+              expect("=>");
+              if (completionNameAhead()) nameCompletionProbe_->keywords = {"TABLE", "SCALAR"};
+            }
+            if (eat("SCALAR")) macro.kind = OracleSqlMacroKind::Scalar;
+            else expect("TABLE");
+            expect(")");
+            macro.explicitKind = true;
+            macro.origin.end = previous().range.end;
+          }
         }
       } else if(eat("EXCEPTION"))declaration.kind=Kind::Exception;
       else {

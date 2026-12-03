@@ -150,6 +150,14 @@ int main() {
       expect(complete(oracle, "WITH dataset AS (SELECT 42 AS sample_score FROM dual) "
              "SELECT * FROM project_input(attrs=>COLUMNS(sample_|),input_rows=>dataset)", &descriptors, "APP"),
              "SAMPLE_SCORE", CompletionKind::Column);
+      expect(complete(oracle, "CREATE PACKAGE reporting AS FUNCTION f RETURN VARCHAR2 sql_m|; END;"),
+             "SQL_MACRO", CompletionKind::Keyword);
+      expect(complete(oracle, "CREATE PACKAGE reporting AS FUNCTION f RETURN VARCHAR2 SQL_MACRO(sca|); END;"),
+             "SCALAR", CompletionKind::Keyword);
+      const std::string package = "CREATE PACKAGE reporting AS FUNCTION list_rows(p NUMBER) "
+          "RETURN VARCHAR2 SQL_MACRO(TABLE); END;\n/\n";
+      expect(complete(oracle, package + "SELECT * FROM reporting.list_r|", &descriptors, "APP"),
+             "LIST_ROWS", CompletionKind::Function);
     }
     {
       constexpr auto mysql = Dialect::MySQL;

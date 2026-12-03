@@ -326,6 +326,19 @@ bool postgresNativeType(const SqlType &type, std::string_view name) {
   return !type.arrayDimensions && !type.opaqueName.empty() && type.opaqueName.back() == name &&
       (type.opaqueName.size() == 1 || (type.opaqueName.size() == 2 && type.opaqueName.front() == "pg_catalog"));
 }
+OracleMacroOperandKind oracleMacroOperandKind(const std::vector<std::string> &name) {
+  if (name.size() < 2 || name.size() > 3 || (name.size() == 3 && name.front() != "SYS"))
+    return OracleMacroOperandKind::Scalar;
+  if (name[name.size() - 2] != "DBMS_TF") return OracleMacroOperandKind::Scalar;
+  if (name.back() == "TABLE_T") return OracleMacroOperandKind::Relation;
+  if (name.back() == "COLUMNS_T") return OracleMacroOperandKind::ColumnNames;
+  return OracleMacroOperandKind::Scalar;
+}
+bool oracleMacroResultTypeAllowed(const BasicTypeSpec<std::vector<std::string>> &syntax, const SqlType &type) {
+  return syntax.anchor != TypeAnchor::None ||
+      ((type.family == TypeFamily::Unknown || valueCategory(type) == ValueType::String) &&
+       (syntax.name.size() != 1 || syntax.name.front() != "LONG"));
+}
 
 std::optional<SqlServerJsonSyntax> sqlServerJsonSyntax(std::string_view name) {
   if (name == "JSON_OBJECT") return SqlServerJsonSyntax{SqlFeature::SqlServerJsonConstructor, true};

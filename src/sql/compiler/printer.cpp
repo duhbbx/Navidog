@@ -5307,6 +5307,10 @@ public:
           if(member.kind==Kind::Function) {
             put(" RETURN ");type(member.type);
             if(member.deterministic)put(" DETERMINISTIC");
+            if(member.oracleSqlMacro) {
+              put(" ");
+              put(oracleMacroSpelling(*member.oracleSqlMacro));
+            }
           }
         } else if(member.kind==Kind::Exception) {
           put(" EXCEPTION");

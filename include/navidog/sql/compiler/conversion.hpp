@@ -299,6 +299,7 @@ struct OraclePackageMember {
   ProceduralScopeId scope = 0;
   std::uint32_t body = 0; // A forward declaration has no body.
   SourceRange origin, header;
+  std::optional<OracleSqlMacro> oracleSqlMacro;
 };
 struct OracleLocalSubprogram {
   OraclePackageMember declaration;
@@ -324,11 +325,6 @@ struct MySqlEvent {
   std::optional<MySqlEventStatus> status;
   std::vector<std::string> renameTo;
   bool compoundBody = false, currentRole = false;
-};
-struct OracleSqlMacro {
-  OracleSqlMacroKind kind = OracleSqlMacroKind::Table;
-  bool explicitKind = false;
-  SourceRange origin;
 };
 struct RoutineAst {
   Dialect dialect = Dialect::PostgreSQL;

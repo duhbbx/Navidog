@@ -1985,6 +1985,12 @@ enum class ParameterMode { In, Out, InOut };
 enum class PackageEdition { Default, Editionable, NonEditionable };
 enum class PackageAuth { Default, Definer, CurrentUser };
 enum class PackageDeclarationKind { Procedure, Function, Variable, Constant, Exception };
+enum class OracleSqlMacroKind { Table, Scalar };
+struct OracleSqlMacro {
+  OracleSqlMacroKind kind = OracleSqlMacroKind::Table;
+  bool explicitKind = false;
+  SourceRange origin;
+};
 template <class Name, class Qualified> struct BasicPackageParameter {
   Name name;
   BasicTypeSpec<Qualified> type;
@@ -2001,6 +2007,7 @@ template <class Name, class Qualified> struct BasicPackageDeclaration {
   ExprId initializer=0;
   bool deterministic=false;
   SourceRange origin;
+  std::optional<OracleSqlMacro> oracleSqlMacro;
 };
 template <class Name, class Qualified> struct BasicPackageSpec {
   Qualified name;
@@ -3186,8 +3193,8 @@ struct ExternalSymbol {
   bool preserveUnresolvedSpelling = false;
 };
 enum class RoutineKind { Unknown, Scalar, Aggregate, Window, Procedure, TableFunction, TriggerFunction, EventTriggerFunction };
-enum class OracleSqlMacroKind { Table, Scalar };
 enum class OracleMacroOperandKind { Scalar, Relation, ColumnNames };
+OracleMacroOperandKind oracleMacroOperandKind(const std::vector<std::string> &typeName);
 enum class FunctionVolatility { Unknown, Immutable, Stable, Volatile };
 struct RoutineFormalParameter {
   std::string name;

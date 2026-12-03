@@ -77,6 +77,11 @@ enum class FeatureStatus { Unavailable, RequiresNewerVersion, Available };
 constexpr SqlFeature oracleMacroFeature(OracleSqlMacroKind kind) {
   return kind == OracleSqlMacroKind::Table ? SqlFeature::OracleTableMacro : SqlFeature::OracleExplicitMacroKind;
 }
+constexpr std::string_view oracleMacroSpelling(const OracleSqlMacro &macro) {
+  if (!macro.explicitKind) return "SQL_MACRO";
+  return macro.kind == OracleSqlMacroKind::Table ? "SQL_MACRO(TABLE)" : "SQL_MACRO(SCALAR)";
+}
+bool oracleMacroResultTypeAllowed(const BasicTypeSpec<std::vector<std::string>> &, const SqlType &);
 
 enum class RowLockTargets { None, Relations, Columns };
 enum class RowLockWaitGrammar { Unavailable, Plain, Immediate, Integer, Numeric, NumericWithPlus };

@@ -294,6 +294,50 @@ void openGaussJsonOperatorCapabilities() {
   old.postgresMajor = 13;
   CHECK(has(*compile(dialect, "SELECT ('{}'::jsonb)['a'];", old), DiagnosticCode::UnsupportedVersion));
 }
+void oraclePackageSqlMacros() {
+  constexpr auto dialect = Dialect::Oracle;
+  const std::string specification =
+      "CREATE PACKAGE reporting AS "
+      "FUNCTION scale_score(p NUMBER) RETURN VARCHAR2 sql_macro(scalar); "
+      "FUNCTION input_rows(t DBMS_TF.TABLE_T, cols DBMS_TF.COLUMNS_T) RETURN VARCHAR2 SQL_MACRO(TABLE); "
+      "END reporting;";
+  const std::string body =
+      "CREATE PACKAGE BODY reporting AS "
+      "FUNCTION scale_score(p NUMBER) RETURN VARCHAR2 AS BEGIN RETURN 'scale_score.p * 2'; END; "
+      "FUNCTION input_rows(t DBMS_TF.TABLE_T, cols DBMS_TF.COLUMNS_T) RETURN VARCHAR2 sql_macro(TABLE) AS "
+      "BEGIN RETURN 'SELECT * FROM t'; END; END reporting;";
+  const auto spec = compile(dialect, specification);
+  success(*spec);
+  CHECK(spec->model.front().package->declarations.front().oracleSqlMacro->kind == OracleSqlMacroKind::Scalar);
+  CHECK(dumpAST(*spec).find("\"oracleSqlMacro\":\"table\"") != std::string::npos);
+  const auto packageBody = compileRoutine(dialect, body);
+  CHECK(packageBody.ok());
+  CHECK(dumpRoutineModel(packageBody).find("\"oracleSqlMacro\":\"table\"") != std::string::npos);
+  const auto prefix = specification + "\n/\n" + body + "\n/\n";
+  const auto sql = prefix +
+      "SELECT reporting.scale_score(7) FROM sys.dual; "
+      "SELECT dummy FROM reporting.input_rows(sys.dual,COLUMNS(dummy,unused));";
+  const auto script = checkSqlScript(dialect, sql);
+  CHECK(script.ok() && script.oracleSqlMacroAttributes.size() == 3);
+  const auto converted = convertSql(dialect, dialect, sql);
+  CHECK(converted.ok() && converted.sql.find("COLUMNS(") != std::string::npos);
+  CHECK(checkSqlScript(dialect, converted.sql).ok());
+  const auto formatted = formatSql(dialect, sql);
+  CHECK(formatted.ok() && formatted.syntaxSupported);
+  CHECK(formatSql(dialect, formatted.sql).sql == formatted.sql);
+  CHECK(!checkSqlScript(dialect, prefix + "SELECT * FROM reporting.scale_score(7);").ok());
+  CHECK(!checkSqlScript(dialect, prefix + "SELECT reporting.input_rows(sys.dual,COLUMNS(dummy)) FROM sys.dual;").ok());
+  const auto invalid = compile(dialect, "CREATE PACKAGE bad AUTHID CURRENT_USER AS "
+      "FUNCTION f RETURN VARCHAR2 SQL_MACRO; END;");
+  CHECK(has(*invalid, DiagnosticCode::InvalidQueryShape));
+  const auto invalidType = compile(dialect, "CREATE PACKAGE bad AS FUNCTION f RETURN NUMBER SQL_MACRO; END;");
+  CHECK(has(*invalidType, DiagnosticCode::InvalidQueryShape));
+  LanguageOptions old;
+  old.oracleMajor = 19;
+  old.oracleReleaseUpdate = 7;
+  CHECK(has(*compile(dialect, specification, old), DiagnosticCode::UnsupportedVersion));
+  success(*compile(dialect, "CREATE PACKAGE legacy AS FUNCTION f RETURN VARCHAR2 SQL_MACRO; END;", old));
+}
 void mariaDbReturning() {
   constexpr auto maria = Dialect::MariaDB;
   MemoryCatalog catalog;
@@ -7975,6 +8019,7 @@ int main() {
       {"long CTE chains reuse types bound by earlier queries", longCteTypeDependencies},
       {"MySQL expanded SELECT depth only counts referenced query blocks", mySqlExpandedSelectNesting},
       {"openGauss JSON operators preserve the available native overloads", openGaussJsonOperatorCapabilities},
+      {"Oracle package specifications publish table and scalar SQL macros", oraclePackageSqlMacros},
       {"openGauss database creation carries a typed compatibility option", openGaussDatabaseProperties},
       {"SQL Server structured JSON constructors and result types",sqlServerJsonConstructors},
       {"SQL Server structured CONVERT/TRY conversions and type binding",sqlServerConversions},
