@@ -2980,6 +2980,18 @@ a
         result=checkEditorSql("SELECT 'not closed",DatabaseKind::MySQL,{},{},cancel);QVERIFY(!result.diagnostics.isEmpty());QVERIFY(result.diagnostics[0].error);
         QString broken=QString("SELECT '")+QChar(0xd800)+"'; SELECT FROM";result=checkEditorSql(broken,DatabaseKind::MySQL,{},{},cancel);QVERIFY(!result.diagnostics.isEmpty());QCOMPARE(result.diagnostics[0].begin,broken.indexOf("FROM"));
         result=checkEditorSql("CREATE TABLE t(a int,a int)",DatabaseKind::PostgreSQL,{},{},cancel);QVERIFY(!result.diagnostics.isEmpty());QVERIFY(result.diagnostics[0].error);
+        const QString scalarBatch = "DECLARE @amount INT = 2; SELECT @amount += 3; SELECT @amount;";
+        result = checkEditorSql(scalarBatch, DatabaseKind::SQLServer, {}, {}, cancel);
+        QVERIFY(result.diagnostics.isEmpty());
+        const auto outsideBatch = scalarBatch + "\nGO\nSELECT @amount;";
+        result = checkEditorSql(outsideBatch, DatabaseKind::SQLServer, {}, {}, cancel);
+        QCOMPARE(result.diagnostics.size(), 1);
+        QVERIFY(result.diagnostics.front().error);
+        QCOMPARE(outsideBatch.mid(result.diagnostics.front().begin,
+                                 result.diagnostics.front().end - result.diagnostics.front().begin), QString("@amount"));
+        result = checkEditorSql("SELECT @unknown;", DatabaseKind::SQLServer, {}, {}, cancel);
+        QCOMPARE(result.diagnostics.size(), 1);
+        QVERIFY(result.diagnostics.front().error);
         const QString anonymousPg = "SELECT 1; DO $$ DECLARE item record; BEGIN "
                                     "FOR item IN SELECT 1 AS id LOOP PERFORM item.missing; END LOOP; END $$;";
         result=checkEditorSql(anonymousPg,DatabaseKind::PostgreSQL,"owned","public",cancel);

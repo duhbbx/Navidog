@@ -701,7 +701,8 @@ void sqlServerProjectionAliases() {
     CHECK(formatted.ok());
     success(*compile(Dialect::SQLServer,formatted.sql));
   }
-  CHECK(has(*compile(Dialect::SQLServer,"SELECT @flag=17;"),DiagnosticCode::UnsupportedSyntax));
+  const auto assignment = compile(Dialect::SQLServer, "DECLARE @flag INT; SELECT @flag=17;");
+  CHECK(assignment->ok() && assignment->model.at(assignment->model.roots.back() - 1).sqlServerAssignsFromSelect());
   CHECK(!compile(Dialect::SQLServer,"SELECT flag=17 AS other;")->syntaxValid);
   CHECK(!compile(Dialect::SQLServer,"UPDATE audit_items SET item_id=17 OUTPUT flag=inserted.item_id;")->ok());
 }

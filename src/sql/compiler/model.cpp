@@ -528,12 +528,7 @@ public:
       m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
     }
     if (s.sqlServerScalarAssignment) {
-      m.sqlServerScalarAssignment = s.sqlServerScalarAssignment;
-      const auto &variable = s.sqlServerScalarAssignment->variable;
-      const bool local = std::any_of(c.names.locals.begin(), c.names.locals.end(), [&](const auto &symbol) {
-        return symbol.name.size() == 1 && sqlServerScalarNameEquals(names, symbol.name.front(), variable.name);
-      });
-      if (!local) resolveSqlServerScalar(variable.name, variable.origin);
+      m.sqlServerScalarAssignment = lowerSqlServerAssignment(*s.sqlServerScalarAssignment);
       m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
     }
     if (loweringDepth > 1)
@@ -1046,7 +1041,22 @@ public:
       auto projection = lowerProjection(p, ids);
       projection.alias = std::move(alias);
       projection.implicitAlias = !p.alias && !projection.alias.empty();
+      if (p.sqlServerAssignment) projection.sqlServerAssignment = lowerSqlServerAssignment(*p.sqlServerAssignment);
       m.projections.push_back(std::move(projection));
+    }
+    if (m.sqlServerAssignsFromSelect()) {
+      const auto origin = m.projections.front().sqlServerAssignment->variable.origin;
+      if (loweringDepth != 1 || s.setOperation || s.target || s.sqlServerOutput)
+        c.report(DiagnosticCode::InvalidQueryShape, origin,
+                 "SQL Server variable assignments require a standalone SELECT without a set operation, INTO or FOR output");
+      std::unordered_set<std::string> written;
+      for (const auto &projection : m.projections) {
+        const auto &variable = projection.sqlServerAssignment->variable;
+        if (!written.insert(scalarNameKey(variable.name)).second)
+          c.report(DiagnosticCode::DuplicateAlias, variable.origin,
+                   "SQL Server SELECT assigns the same variable more than once: " + variable.name);
+      }
+      m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
     }
     std::unordered_map<std::string, bool> localCtes;
     if (s.recursiveWith)
@@ -3296,6 +3306,7 @@ public:
 
   std::shared_ptr<const TableDefinition> queryOutput(QueryId id) {
     const auto &statement = c.model.queries.at(id - 1);
+    if (statement.sqlServerAssignsFromSelect()) return {};
     if (statement.postgresSearchPath && statement.postgresSearchPath->action == PgSearchPathAction::Show) {
       auto definition = std::make_shared<TableDefinition>();
       definition->columns.push_back({"search_path", ValueType::String});
@@ -3335,7 +3346,7 @@ public:
 
   std::optional<std::size_t> selectArity(QueryId id) {
     const auto &statement = c.model.queries.at(id - 1);
-    if (statement.kind != StatementKind::Select)
+    if (statement.kind != StatementKind::Select || statement.sqlServerAssignsFromSelect())
       return {};
     if (statement.setOperation && !statement.tables.empty() &&
         statement.tables.front().definition && !statement.tables.front().definition->arityKnown)
@@ -3347,6 +3358,17 @@ public:
   }
 
 private:
+  std::shared_ptr<const ModelSqlServerScalarAssignment> lowerSqlServerAssignment(const SqlServerScalarAssignment &syntax) {
+    const auto &variable = syntax.variable;
+    const auto local = std::find_if(c.names.locals.begin(), c.names.locals.end(), [&](const auto &symbol) {
+      if (symbol.name.size() != 1) return false;
+      return names.sqlServerScalarCaseSensitive == true ? symbol.name.front() == variable.name
+          : asciiUpper(symbol.name.front()) == asciiUpper(variable.name);
+    });
+    if (local == c.names.locals.end()) resolveSqlServerScalar(variable.name, variable.origin);
+    return std::make_shared<const ModelSqlServerScalarAssignment>(
+        ModelSqlServerScalarAssignment{syntax, local == c.names.locals.end() ? 0u : local->symbol});
+  }
   std::string scalarNameKey(std::string_view name) const {
     return names.sqlServerScalarCaseSensitive == false ? asciiUpper(name) : std::string(name);
   }

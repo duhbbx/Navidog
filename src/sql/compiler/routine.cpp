@@ -4524,6 +4524,17 @@ void lower(RoutineCompilation &out, const std::string &source,
           };
           return SourceRange{absolute(range.begin), absolute(range.end)};
         };
+        if (q.sqlServerAssignsFromSelect())
+          for (auto &projection : q.projections) {
+            const auto &source = *projection.sqlServerAssignment;
+            if (!charge(sizeof(source) + source.variable.name.size(), node.origin)) return;
+            auto assignment = std::make_shared<ModelSqlServerScalarAssignment>(source);
+            auto &target = assignment->variable;
+            target.origin = shiftRange(target.origin);
+            if (!completionAt && !assignment->localSymbol)
+              report({DiagnosticCode::UnknownColumn, target.origin, "undeclared procedural variable: " + target.name});
+            projection.sqlServerAssignment = std::move(assignment);
+          }
         q.origin = shiftRange(q.origin);
         if (q.sqlServerCursor && !completionAt) {
           const auto &cursor = *q.sqlServerCursor;

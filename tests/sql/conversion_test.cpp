@@ -445,6 +445,37 @@ int main() {
 
     {
       constexpr auto mssql = Dialect::SQLServer;
+      const std::string declarations = "DECLARE @x INT = 3, @y INT = 2; ";
+      const auto converted = good(mssql, mssql, declarations +
+          "SELECT @x = MAX(i), @y += MIN(i) FROM (VALUES (5), (4)) AS v(i); SELECT @x, @y;");
+      require(converted.sql.find("SELECT @x = MAX(") != std::string::npos &&
+                  converted.sql.find("@y += MIN(") != std::string::npos,
+              "SELECT assignments lost the targets or compound operators");
+      const auto routine = "CREATE FUNCTION dbo.typed(@p INT) RETURNS INT AS BEGIN "
+                           "DECLARE @value INT; SELECT @value = @p; RETURN @value; END;";
+      require(compileRoutine(mssql, routine).ok(), "SELECT assignment lost the routine's source scope");
+      const auto generatedRoutine = good(mssql, mssql, routine);
+      require(generatedRoutine.sql.find("SELECT @") != std::string::npos &&
+                  compileRoutine(mssql, generatedRoutine.sql.substr(0, generatedRoutine.sql.rfind("\nGO"))).ok(),
+              "SELECT assignment lost the routine's generated symbol binding");
+      const auto nested = compileRoutine(mssql, "CREATE PROCEDURE p AS BEGIN SELECT @missing = 4; END;");
+      require(!nested.ok() && nested.diagnostics.front().message.find("@missing") != std::string::npos,
+              "routine SELECT assignment did not validate the target variable");
+      for (const auto *invalid : {"SELECT @x = 7, 8;", "SELECT @x = 4 AS a;", "SELECT @x = 4, @x = 5;",
+                                  "SELECT @x = 1 UNION ALL SELECT 2;", "SELECT @x = 3 INTO #target;",
+                                  "SELECT * FROM (SELECT @x = 8) t;", "SELECT @x = 3 FOR JSON PATH;"})
+        require(!checkSqlScript(mssql, declarations + invalid).ok(), "invalid SELECT assignment passed");
+      bad(mssql, Dialect::PostgreSQL, "SELECT @x = 7;");
+      LanguageOptions shape;
+      shape.describeSelectArity = shape.describeQueryOutput = true;
+      const auto checked = compile(mssql, "SELECT @x = 7 WHERE 1 = 0;", shape);
+      require(checked->ok() && checked->model.front().sqlServerAssignsFromSelect() &&
+                  !checked->selectArity && !checked->queryOutput,
+              "SELECT assignment was presented as returning rows");
+    }
+
+    {
+      constexpr auto mssql = Dialect::SQLServer;
       const std::string declaration =
           "DECLARE @input TABLE (id int PRIMARY KEY, amount decimal(10,2)); ";
       const auto script = declaration + "INSERT @input (id, amount) VALUES (1, 10.2); "

@@ -1221,6 +1221,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       issue(errors, q.origin, "SQL Server SET options need native session semantics");
     if ((q.sqlServerScalarDeclarations || q.sqlServerScalarAssignment) && source != target)
       issue(errors, q.origin, "SQL Server scalar variables require a target batch or procedural scope");
+    if (q.sqlServerAssignsFromSelect() && source != target)
+      issue(errors, q.origin, "SQL Server SELECT assignments require the native variable and row-processing semantics");
     if (q.mysqlLoadData && source != target)
       issue(errors, q.origin, "MySQL LOAD DATA requires explicit file, encoding and duplicate-row mappings");
     if (q.mysqlFileOutput && source != target)

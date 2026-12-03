@@ -53,7 +53,7 @@ case assignment-and-bare-alias syntax-error ExpectedToken <<SQL
 SELECT flag=17 other;
 SQL
 
-case variable-assignment-explicit-gap unsupported <<SQL
+case variable-assignment valid <<SQL
 SELECT @flag=17;
 SQL
 

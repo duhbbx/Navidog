@@ -1322,7 +1322,7 @@ int main() {
       constexpr auto mssql = Dialect::SQLServer;
       const std::string prior = "DECLARE @batch_count INT = 12; ";
       for (const auto *use : {"SELECT @bat|;", "SET @bat| = 9;", "SET @batch_count += @bat|;",
-                              "DECLARE @other INT = @bat|;"}) {
+                              "DECLARE @other INT = @bat|;", "SELECT @bat| = 5;", "SELECT @batch_count += @bat|;"}) {
         const auto result = complete(mssql, prior + use);
         expect(result, "@batch_count", CompletionKind::Variable);
         check(find(result, "@batch_count", CompletionKind::Variable)->insertText == "@batch_count",

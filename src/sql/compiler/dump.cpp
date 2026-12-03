@@ -2376,6 +2376,12 @@ void modelDml(std::ostream &out, const ModelStatement &m) {
   }
   out << ']';
 }
+void sqlServerAssignmentJson(std::ostream &out, const SqlServerScalarAssignment &assignment, ExprId value) {
+  out << ",\"sqlServerScalarAssignment\":{\"name\":" << json(assignment.variable.name)
+      << ",\"operator\":" << json(sqlServerScalarOperatorName(assignment.operation)) << ",\"range\":";
+  range(out, assignment.variable.origin);
+  out << ",\"value\":" << value << '}';
+}
 template<class Statement, class Name>
 void sqlServerScalarsJson(std::ostream &out, const Compilation &c, const Statement &statement, Name name) {
   if (statement.sqlServerScalarDeclarations) {
@@ -2392,13 +2398,8 @@ void sqlServerScalarsJson(std::ostream &out, const Compilation &c, const Stateme
     }
     out << ']';
   }
-  if (statement.sqlServerScalarAssignment) {
-    const auto &assignment = *statement.sqlServerScalarAssignment;
-    out << ",\"sqlServerScalarAssignment\":{\"name\":" << json(assignment.variable.name)
-        << ",\"operator\":" << json(sqlServerScalarOperatorName(assignment.operation)) << ",\"range\":";
-    range(out, assignment.variable.origin);
-    out << ",\"value\":" << statement.arguments.front() << '}';
-  }
+  if (statement.sqlServerScalarAssignment)
+    sqlServerAssignmentJson(out, *statement.sqlServerScalarAssignment, statement.arguments.front());
 }
 template<class Name, class QName, class WriteName, class WriteQualified>
 void sqlServerCursorJson(std::ostream &out, const BasicSqlServerCursor<Name, QName> &cursor,
@@ -2685,6 +2686,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
     comma = true;
     out << "{\"expression\":" << p.expression << ",\"alias\":";
     alias(out, c, p.alias);
+    if (p.sqlServerAssignment) sqlServerAssignmentJson(out, *p.sqlServerAssignment, p.expression);
     if (!p.excludedColumns.empty()) {
       out << ",\"excludedColumns\":[";
       for (std::size_t i = 0; i < p.excludedColumns.size(); ++i) {
@@ -3089,6 +3091,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       pc = true;
       out << "{\"expression\":" << p.expression
           << ",\"alias\":" << json(p.alias) << ",\"implicitAlias\":" << (p.implicitAlias?"true":"false");
+      if (p.sqlServerAssignment) sqlServerAssignmentJson(out, *p.sqlServerAssignment, p.expression);
       if (!p.excludedColumns.empty()) {
         out << ",\"excludedColumns\":[";
         for (std::size_t i = 0; i < p.excludedColumns.size(); ++i) {

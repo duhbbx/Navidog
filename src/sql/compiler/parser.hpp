@@ -422,6 +422,9 @@ protected:
   Statement sqlServerCursor();
   bool sqlServerLocalVariableAhead(std::size_t offset = 0) const;
   bool sqlServerScalarStatementAhead() const;
+  std::optional<SqlServerScalarOperator> sqlServerScalarOperatorAhead(std::size_t offset) const;
+  SqlServerScalarName sqlServerScalarName();
+  std::shared_ptr<const SqlServerScalarAssignment> sqlServerScalarAssignment();
   Statement sqlServerScalarStatement();
   bool sqlServerTableDeclarationAhead() const;
   bool sqlServerTableVariableName(TableSource &, NameCompletionKind);

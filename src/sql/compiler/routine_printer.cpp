@@ -394,9 +394,12 @@ class RoutineEmitter {
         fail(node.syntax.origin, "target needs an explicit procedural loop and BREAK mapping");
       if (node.syntax.kind == ProceduralKind::Case)
         validateCase(node);
-      if (node.syntax.kind == ProceduralKind::Sql && ast().function && mssql())
-        fail(node.syntax.origin, "SQL Server scalar functions cannot preserve "
-                                 "arbitrary table side effects/result sets");
+      if (node.syntax.kind == ProceduralKind::Sql && ast().function && mssql()) {
+        const bool nativeAssignment = ast().dialect == Dialect::SQLServer && node.code.roots.size() == 1 &&
+            node.code.at(node.code.roots.front() - 1).sqlServerAssignsFromSelect();
+        if (!nativeAssignment)
+          fail(node.syntax.origin, "SQL Server scalar functions cannot preserve arbitrary table side effects/result sets");
+      }
       if (node.syntax.kind == ProceduralKind::Return && !ast().function &&
           mysql())
         fail(node.syntax.origin,

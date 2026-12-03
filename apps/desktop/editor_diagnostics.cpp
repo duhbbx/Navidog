@@ -319,8 +319,10 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
     bool statementStart = true;
     for (const auto &token : originalTokens.tokens) {
       if (token.kind == navidog::sql::TokenKind::Comment) continue;
+      if (dialect == Dialect::SQLServer && source[token.begin] == '@') dynamicBatch = true;
       if (token.kind == navidog::sql::TokenKind::Word) {
         auto word = QString::fromUtf8(source.data() + token.begin, int(token.end - token.begin)).toUpper();
+        dynamicBatch |= dialect == Dialect::SQLServer && word == "GO";
         if (statementStart) {
           procedural |= (dialect == Dialect::PostgreSQL && word == "DO") ||
                         (dialect == Dialect::Oracle && (word == "BEGIN" || word == "DECLARE"));
@@ -359,12 +361,9 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
                                snapshot->schema == schema && snapshot->usable();
     if (usesScriptContext()) {
       navidog::MetadataCatalog catalog(snapshot);
-      auto checked = checkSqlScript(compilerDialect(kind), source, options,
-                                    usableCatalog ? &catalog : nullptr,
-                                    {database.toStdString(),
-                                     schema.toStdString(),
-                                     compilerDialect(kind),
-                                     {}});
+      NameResolutionContext scope{database.toStdString(), schema.toStdString(), dialect, {}};
+      scope.sqlServerScalarsComplete = dialect == Dialect::SQLServer;
+      auto checked = checkSqlScript(dialect, source, options, usableCatalog ? &catalog : nullptr, std::move(scope));
       for (const auto &d : c->diagnostics)
         if (d.message.rfind("疑似中文", 0) == 0)
           checked.diagnostics.push_back(d);

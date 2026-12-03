@@ -1167,6 +1167,8 @@ int main() {
     branchUnionExtrema();
     auto unsupported = opt::optimize(parse("CREATE TABLE t(id INTEGER);"));
     check(!unsupported.ok(), "DDL incorrectly given query cost");
+    const auto assigning = sc::compile(sc::Dialect::SQLServer, "SELECT @state = 7;");
+    check(assigning->ok() && !opt::optimize(assigning->model).ok(), "variable assignment planned as a read query");
     std::cout << "PASS optimizer: relational lowering, memo, rules, costs, "
                  "indexes, barriers, resource limits\n";
     return 0;

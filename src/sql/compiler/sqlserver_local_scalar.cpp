@@ -48,13 +48,26 @@ std::optional<std::size_t> sqlServerScalarIndex(const NameResolutionContext &nam
 bool Parser::sqlServerScalarStatementAhead() const {
   return sqlServerLocalVariableAhead(1) && (at("DECLARE") || at("SET"));
 }
+std::optional<SqlServerScalarOperator> Parser::sqlServerScalarOperatorAhead(std::size_t offset) const {
+  const auto option = std::find_if(scalarOperators.begin(), scalarOperators.end(),
+                                  [&](const auto &entry) { return at(entry.second, offset); });
+  if (option == scalarOperators.end()) return {};
+  return option->first;
+}
+SqlServerScalarName Parser::sqlServerScalarName() {
+  if (!sqlServerLocalVariableAhead()) fail("expected a local SQL Server scalar variable");
+  auto token = take();
+  return {std::move(token.value), token.range};
+}
+std::shared_ptr<const SqlServerScalarAssignment> Parser::sqlServerScalarAssignment() {
+  auto name = sqlServerScalarName();
+  const auto operation = sqlServerScalarOperatorAhead(0);
+  if (!operation) fail("expected an assignment operator after the SQL Server variable");
+  take();
+  return std::make_shared<const SqlServerScalarAssignment>(SqlServerScalarAssignment{std::move(name), *operation});
+}
 Statement Parser::sqlServerScalarStatement() {
   Statement statement;
-  const auto variable = [&] {
-    if (!sqlServerLocalVariableAhead()) fail("expected a local SQL Server scalar variable");
-    auto token = take();
-    return SqlServerScalarName{std::move(token.value), token.range};
-  };
   const auto value = [&] {
     const auto expressionId = expression();
     requireScalar(expressionId);
@@ -66,7 +79,7 @@ Statement Parser::sqlServerScalarStatement() {
     do {
       if (declarations->size() >= context_.options.limits.columnsPerQuery)
         fail("SQL Server scalar declarations exceed the list limit", DiagnosticCode::ResourceLimit);
-      auto name = variable();
+      auto name = sqlServerScalarName();
       eat("AS");
       if (at("TABLE") || at("CURSOR"))
         fail("table and cursor variables require their own DECLARE statement");
@@ -78,15 +91,8 @@ Statement Parser::sqlServerScalarStatement() {
   } else {
     expect("SET");
     statement.kind = StatementKind::SqlServerAssignScalar;
-    auto assignment = std::make_shared<SqlServerScalarAssignment>();
-    assignment->variable = variable();
-    const auto option = std::find_if(scalarOperators.begin(), scalarOperators.end(),
-                                    [&](const auto &entry) { return at(entry.second); });
-    if (option == scalarOperators.end()) fail("expected an assignment operator after the SQL Server variable");
-    take();
-    assignment->operation = option->first;
+    statement.sqlServerScalarAssignment = sqlServerScalarAssignment();
     statement.arguments.push_back(value());
-    statement.sqlServerScalarAssignment = std::move(assignment);
   }
   return statement;
 }

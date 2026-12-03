@@ -347,9 +347,9 @@ QueryId Parser::storeQuery(Statement s) {
 void Parser::projections(std::vector<Projection> &out, bool selectList) {
   do {
     std::optional<NamePart> assignedAlias;
-    if (selectList && context_.dialect==Dialect::SQLServer && at("=",1)) {
-      if (current().kind==TokenKind::Parameter)
-        fail("T-SQL SELECT variable assignments require a structured assignment model",DiagnosticCode::UnsupportedSyntax);
+    auto scalarAssignment = selectList && sqlServerLocalVariableAhead() && sqlServerScalarOperatorAhead(1)
+        ? sqlServerScalarAssignment() : nullptr;
+    if (!scalarAssignment && selectList && context_.dialect==Dialect::SQLServer && at("=",1)) {
       if (current().kind==TokenKind::String) {
         const auto token=take();
         if (token.value.empty()) fail("empty projection aliases cannot be represented by this output model",DiagnosticCode::UnsupportedSyntax);
@@ -375,6 +375,8 @@ void Parser::projections(std::vector<Projection> &out, bool selectList) {
       fail("a T-SQL projection cannot declare both assignment and trailing aliases");
     Projection projection;
     projection.expression = e;
+    if (scalarAssignment) requireScalar(e);
+    projection.sqlServerAssignment = std::move(scalarAssignment);
     const auto extension = context_.options.extension;
     const bool star = context_.ast.expression(e).kind == ExprKind::Star;
     const bool starRocks = extension == SqlExtension::StarRocks;
@@ -424,6 +426,10 @@ void Parser::projections(std::vector<Projection> &out, bool selectList) {
       projection.alias = assignedAlias ? assignedAlias : alias(false);
     }
     if (projection.alias && star) fail("wildcard cannot have an alias");
+    if (projection.sqlServerAssignment && (projection.alias || star))
+      fail("a SQL Server SELECT assignment requires a scalar value without a projection alias");
+    if (!out.empty() && bool(projection.sqlServerAssignment) != bool(out.front().sqlServerAssignment))
+      fail("SQL Server SELECT variable assignments cannot be combined with a result projection");
     out.push_back(std::move(projection));
   } while (eat(","));
 }

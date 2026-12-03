@@ -191,6 +191,20 @@ class Printer {
     }
     put(value);
   }
+  void sqlServerAssignmentHead(const ModelSqlServerScalarAssignment &assignment) {
+    if (!mssql() || dialect != program.sourceDialect)
+      fail("scalar assignments require Transact-SQL batch semantics");
+    const auto operation = sqlServerScalarOperatorName(assignment.operation);
+    if (operation.empty()) fail("unrecognized Transact-SQL assignment operator");
+    if (const auto local = assignment.localSymbol) {
+      if (local >= options.localNames.size() || options.localNames[local].name.empty())
+        fail("unresolved SQL Server routine assignment target");
+      parameter("@" + options.localNames[local].name);
+    } else {
+      parameter(assignment.variable.name);
+    }
+    put(" " + std::string(operation) + " ");
+  }
   void name(const std::vector<std::string> &parts, bool allowOmittedSchema = false) {
     if (parts.empty())
       fail("missing qualified name", DiagnosticCode::InvalidQueryShape);
@@ -2714,6 +2728,7 @@ class Printer {
         fail("wildcard exclusions require a verified target-specific rewrite");
       if (!p.replacements.empty() || !p.renames.empty())
         fail("wildcard replacements or renames require a verified target-specific rewrite");
+      if (p.sqlServerAssignment) sqlServerAssignmentHead(*p.sqlServerAssignment);
       expr(q, p.expression, ExpressionRoot::Delimited);
       bool nativeDefault=false;
       if(pg() && program.sourceDialect==Dialect::PostgreSQL && p.implicitAlias) {
@@ -5254,15 +5269,10 @@ public:
       break;
     }
     case StatementKind::SqlServerAssignScalar: {
-      if (!mssql() || dialect != program.sourceDialect || !q.sqlServerScalarAssignment ||
-          q.arguments.size() != 1 || !q.arguments.front())
+      if (!q.sqlServerScalarAssignment || q.arguments.size() != 1 || !q.arguments.front())
         fail("scalar assignments require Transact-SQL batch semantics");
-      const auto &assignment = *q.sqlServerScalarAssignment;
-      const auto operation = sqlServerScalarOperatorName(assignment.operation);
-      if (operation.empty()) fail("unrecognized Transact-SQL assignment operator");
       put("SET ");
-      parameter(assignment.variable.name);
-      put(" " + std::string(operation) + " ");
+      sqlServerAssignmentHead(*q.sqlServerScalarAssignment);
       expr(q, q.arguments.front());
       break;
     }

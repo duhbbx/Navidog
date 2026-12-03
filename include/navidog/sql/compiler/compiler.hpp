@@ -488,6 +488,15 @@ template<class Qualified, class Name> struct WildcardRename {
   Name target;
   SourceRange origin;
 };
+struct SqlServerScalarName {
+  std::string name;
+  SourceRange origin;
+};
+enum class SqlServerScalarOperator { Assign, Add, Subtract, Multiply, Divide, Modulo, BitAnd, BitXor, BitOr };
+struct SqlServerScalarAssignment {
+  SqlServerScalarName variable;
+  SqlServerScalarOperator operation = SqlServerScalarOperator::Assign;
+};
 struct Projection {
   ExprId expression = 0;
   std::optional<NamePart> alias;
@@ -497,6 +506,7 @@ struct Projection {
   SourceRange replacementKeyword = {};
   std::vector<WildcardRename<QualifiedName, NamePart>> renames = {};
   SourceRange renameKeyword = {};
+  std::shared_ptr<const SqlServerScalarAssignment> sqlServerAssignment = {};
 };
 enum class JoinKind { First, Cross, Inner, Left, Right, Full };
 enum class SetKind { Union, Intersect, Except };
@@ -1691,10 +1701,6 @@ template <class Qualified> struct BasicTypeSpec {
   SourceRange origin;
   TypeAnchor anchor = TypeAnchor::None;
 };
-struct SqlServerScalarName {
-  std::string name;
-  SourceRange origin;
-};
 struct SqlServerLocalScalar {
   SqlServerScalarName variable;
   std::shared_ptr<const SqlType> type;
@@ -1706,11 +1712,6 @@ struct SqlServerScalarDeclaration {
 struct ModelSqlServerScalarDeclaration {
   SqlServerLocalScalar binding;
   BasicTypeSpec<std::vector<std::string>> type;
-};
-enum class SqlServerScalarOperator { Assign, Add, Subtract, Multiply, Divide, Modulo, BitAnd, BitXor, BitOr };
-struct SqlServerScalarAssignment {
-  SqlServerScalarName variable;
-  SqlServerScalarOperator operation = SqlServerScalarOperator::Assign;
 };
 template<class Name, class Qualified> struct BasicPostgresTableFunction {
   struct Column {
@@ -2897,6 +2898,9 @@ struct ModelExpression {
     return aggregateInputOrder ? aggregateInputOrder->arguments : operands.size();
   }
 };
+struct ModelSqlServerScalarAssignment : SqlServerScalarAssignment {
+  std::uint32_t localSymbol = 0;
+};
 struct ModelProjection {
   ExprId expression = 0;
   std::string alias;
@@ -2909,6 +2913,7 @@ struct ModelProjection {
   std::vector<WildcardReplacement<std::string>> replacements = {};
   std::vector<WildcardRename<std::vector<std::string>, std::string>> renames = {};
   std::shared_ptr<const TableDefinition> duckDbExpanded = {};
+  std::shared_ptr<const ModelSqlServerScalarAssignment> sqlServerAssignment = {};
 };
 struct ModelTable {
   std::vector<std::string> name;
@@ -3029,7 +3034,7 @@ struct ModelStatement {
   std::shared_ptr<const ModelSqlServerPermission> sqlServerPermission = {};
   std::shared_ptr<const SqlServerSet> sqlServerSet = {};
   std::shared_ptr<const std::vector<ModelSqlServerScalarDeclaration>> sqlServerScalarDeclarations = {};
-  std::shared_ptr<const SqlServerScalarAssignment> sqlServerScalarAssignment = {};
+  std::shared_ptr<const ModelSqlServerScalarAssignment> sqlServerScalarAssignment = {};
   std::shared_ptr<const ModelPgExtension> postgresExtension = {};
   std::shared_ptr<const MySqlSignalSpec> mysqlSignal = {}; // Values are in arguments.
   std::shared_ptr<const std::vector<MySqlSetTarget>> mysqlSetTargets = {};
@@ -3116,6 +3121,10 @@ struct ModelStatement {
   struct NamedWindow { std::string name; WindowSpec specification; std::vector<ExprId> keys; SourceRange origin; std::optional<WindowSource> source = {}; };
   std::vector<NamedWindow> namedWindows;
   std::optional<SetOperation> setOperation;
+  bool sqlServerAssignsFromSelect() const {
+    // The parser requires every item in this SELECT list to be an assignment.
+    return kind == StatementKind::Select && !projections.empty() && projections.front().sqlServerAssignment;
+  }
 };
 using ModelSelect = ModelStatement;
 struct QueryFeatures {

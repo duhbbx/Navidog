@@ -680,6 +680,8 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
         context.fail(q.origin,"local planning requires read-only, bound CTEs");
     if (q.selectInto)
       context.fail(q.origin, "procedural SELECT INTO changes local state and requires a routine plan");
+    if (q.sqlServerAssignsFromSelect())
+      context.fail(q.origin, "SQL Server SELECT assignments change local variables and require a native batch");
     if (q.mysqlFileOutput)
       context.fail(q.mysqlFileOutput->origin, "MySQL file output has external effects and requires the native server");
     if (q.limitUnit == compiler::RowLimitUnit::Percent)
