@@ -513,7 +513,7 @@ struct SqlServerScalarName {
   std::string name;
   SourceRange origin;
 };
-enum class SqlServerScalarOperator { Assign, Add, Subtract, Multiply, Divide, Modulo, BitAnd, BitXor, BitOr };
+enum class SqlServerScalarOperator { Assign, Add, Subtract, Multiply, Divide, Modulo, BitAnd, BitXor, BitOr, XmlModify };
 struct SqlServerScalarAssignment {
   SqlServerScalarName variable;
   SqlServerScalarOperator operation = SqlServerScalarOperator::Assign;

@@ -2,6 +2,7 @@
 #include "db2_registers.hpp"
 #include "navidog/sql/compiler/completion.hpp"
 #include "sqlserver_type_methods.hpp"
+#include "sqlserver_local_scalar.hpp"
 #include "conversion_internal.hpp"
 #include "index_hints.hpp"
 #include "navidog/sql/compiler/conversion.hpp"
@@ -1648,6 +1649,19 @@ class Completer {
         sqlServerInstanceMethod = sqlServerMethodOwner(program->types.get(expression.sqlType).opaqueName);
         if (sqlServerInstanceMethod) break;
       }
+    } else if (nameSite.sqlServerXmlWriteMethod && chosen && chosen->sqlServerScalarAssignment) {
+      const auto &assignment = *chosen->sqlServerScalarAssignment;
+      const auto &context = chosen->context;
+      const SqlType *type = nullptr;
+      if (assignment.localSymbol) {
+        const auto local = std::find_if(context.locals.begin(), context.locals.end(), [&](const auto &binding) {
+          return binding.symbol == assignment.localSymbol;
+        });
+        if (local != context.locals.end()) type = local->sqlType.get();
+      } else if (const auto index = sqlServerScalarIndex(context, assignment.variable.name)) {
+        type = context.sqlServerScalars->at(*index).type.get();
+      }
+      if (type) sqlServerInstanceMethod = sqlServerMethodOwner(type->opaqueName);
     }
     if (compositeInput) {
       postgresCompositeFieldSite = punctuationCompletion = true;
@@ -6521,11 +6535,21 @@ class Completer {
   }
   bool sqlServerMethodGrammar() {
     const auto owner = nameSite.sqlServerStaticMethod ? nameSite.sqlServerStaticMethod : sqlServerInstanceMethod;
-    if (!owner || (nameSite.sqlServerXmlRowMethod && *owner != SqlServerMethodOwner::Xml)) return false;
+    if (!nameSite.sqlServerXmlWriteMethod &&
+        (!owner || (nameSite.sqlServerXmlRowMethod && *owner != SqlServerMethodOwner::Xml))) return false;
     expect = Expect::FixedKeywords;
     punctuationCompletion = true;
     const auto next = source.find_first_not_of(" \t\r\n", result.replacement.end);
     const bool existingCall = next != std::string::npos && source[next] == '(';
+    if (nameSite.sqlServerXmlWriteMethod) {
+      if (owner == SqlServerMethodOwner::Xml) {
+        const auto member = spelling("modify", quotedPrefix);
+        const auto insertion = existingCall ? member : member + "('')";
+        add("modify", insertion, "xml · update nodes with an XML DML string", CompletionKind::Function, 156,
+            existingCall ? insertion.size() : member.size() + 2);
+      }
+      return true;
+    }
     if (nameSite.sqlServerXmlRowMethod) {
       const auto member = spelling("nodes", quotedPrefix);
       const auto insertion = existingCall ? member : member + "('')";

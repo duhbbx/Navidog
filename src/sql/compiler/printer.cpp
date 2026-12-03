@@ -210,7 +210,8 @@ class Printer {
     } else {
       parameter(assignment.variable.name);
     }
-    put(" " + std::string(operation) + " ");
+    if (assignment.operation == SqlServerScalarOperator::XmlModify) put(".modify(");
+    else put(" " + std::string(operation) + " ");
   }
   void name(const std::vector<std::string> &parts, bool allowOmittedSchema = false) {
     if (parts.empty())
@@ -3338,6 +3339,15 @@ class Printer {
       if ((a.sqlServerVariable || a.sqlServerOperation != SqlServerScalarOperator::Assign) &&
           (!mssql() || dialect != program.sourceDialect))
         fail("compound or variable column assignments require native SQL Server semantics");
+      if (a.sqlServerOperation == SqlServerScalarOperator::XmlModify) {
+        if (a.sqlServerVariable || a.targets.size() != 1 || expression(q,a.value).kind != ExprKind::String)
+          fail("XML modify requires one column and an XML DML literal", DiagnosticCode::InvalidQueryShape);
+        expr(q, a.targets.front());
+        put(".modify(");
+        expr(q, a.value, ExpressionRoot::Delimited);
+        put(")");
+        return;
+      }
       if (a.sqlServerVariable) {
         expr(q, a.sqlServerVariable);
         if (!a.targets.empty()) put(" = ");
@@ -6085,6 +6095,7 @@ public:
       put("SET ");
       sqlServerAssignmentHead(*q.sqlServerScalarAssignment);
       expr(q, q.arguments.front());
+      if (q.sqlServerScalarAssignment->operation == SqlServerScalarOperator::XmlModify) put(")");
       break;
     }
     case StatementKind::DeclareTableVariable: {

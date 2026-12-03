@@ -2597,7 +2597,9 @@ class RoutineParser {
                ((lexed.dialect == Dialect::Oracle || lexed.dialect == Dialect::PostgreSQL) &&
                 is("LOCK") && (is("TABLE", 1) || (lexed.dialect == Dialect::PostgreSQL &&
                      !is(":=", 1) && !is("=", 1) && !is(".", 1)))) ||
-               transaction || prepared || tsqlExec || tsqlCursor || pgNotification) {
+               transaction || prepared || tsqlExec || tsqlCursor || pgNotification ||
+               (lexed.dialect == Dialect::SQLServer && is("SET") &&
+                token(1).kind == TokenKind::Parameter && is(".", 2))) {
       n.kind = ProceduralKind::Sql;
       const auto first = at;
       n.expression = statementExpression();
@@ -4329,7 +4331,13 @@ void lower(RoutineCompilation &out, const std::string &source,
             expressionProbe.sqlServerCursorUpdateColumns ||
             expressionProbe.sqlServerTableVariable || expressionProbe.sqlServerOutputIntoColumn ||
             expressionProbe.sqlServerCursorDestination || expressionProbe.postgresReindexTarget ||
+            expressionProbe.sqlServerStaticMethod || expressionProbe.sqlServerMethodReceiver ||
+            expressionProbe.sqlServerXmlWriteMethod ||
             !expressionProbe.keywords.empty() || !expressionProbe.sqlServerExecKeywords.empty()) {
+          if (auto &receiver = expressionProbe.sqlServerMethodReceiver) {
+            receiver->begin = node.expression.begin + (receiver->begin - prefix.size());
+            receiver->end = node.expression.begin + (receiver->end - prefix.size());
+          }
           expressionProbe.offset = probe->offset;
           *probe = std::move(expressionProbe);
         }
@@ -4713,6 +4721,11 @@ void lower(RoutineCompilation &out, const std::string &source,
           };
           return SourceRange{absolute(range.begin), absolute(range.end)};
         };
+        if (q.sqlServerScalarAssignment && !q.sqlServerScalarAssignment->localSymbol && !completionAt) {
+          const auto &target = q.sqlServerScalarAssignment->variable;
+          report({DiagnosticCode::UnknownColumn, shiftRange(target.origin),
+                  "undeclared procedural variable: " + target.name});
+        }
         if (q.sqlServerAssignsFromSelect())
           for (auto &projection : q.projections) {
             const auto &source = *projection.sqlServerAssignment;

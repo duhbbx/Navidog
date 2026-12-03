@@ -1467,8 +1467,15 @@ FormatResult runFormat(Dialect dialect, std::string source,
       const auto &part=expression.castType->name[0];const auto spelling=asciiUpper(ast->ast.identifier(part.identifier));
       if(!part.quoted && (spelling=="DATE" || spelling=="TIME" || spelling=="TIMESTAMP" || spelling=="INTERVAL"))names.erase(part.range.begin);
     }
-    for (auto &token : tokens)
-      token.identifier = names.count(token.range.begin);
+    const FToken *previous = nullptr;
+    for (auto &token : tokens) {
+      // Routine bodies may be parsed separately. Qualified T-SQL names and
+      // CLR/XML methods still retain their spelling under keyword casing.
+      token.identifier = names.count(token.range.begin) ||
+          (dialect == Dialect::SQLServer && token.kind == TokenKind::Word && previous &&
+           (previous->symbol(".") || previous->symbol("::")));
+      if (token.kind != TokenKind::Comment) previous = &token;
+    }
     if (options.language.extension == SqlExtension::ClickHouse) {
       const auto atOffset = [&](std::size_t offset) {
         return std::lower_bound(tokens.begin(), tokens.end(), offset,

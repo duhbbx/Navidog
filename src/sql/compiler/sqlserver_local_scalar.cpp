@@ -29,6 +29,7 @@ bool sqlServerSystemRegister(std::string_view name) {
   return std::binary_search(std::begin(registers), std::end(registers), asciiUpper(name));
 }
 std::string_view sqlServerScalarOperatorName(SqlServerScalarOperator kind) {
+  if (kind == SqlServerScalarOperator::XmlModify) return "modify";
   const auto option = std::find_if(scalarOperators.begin(), scalarOperators.end(),
                                   [&](const auto &entry) { return entry.first == kind; });
   return option == scalarOperators.end() ? std::string_view{} : option->second;
@@ -69,6 +70,41 @@ std::shared_ptr<const SqlServerScalarAssignment> Parser::sqlServerScalarAssignme
   take();
   return std::make_shared<const SqlServerScalarAssignment>(SqlServerScalarAssignment{std::move(name), *operation});
 }
+bool Parser::sqlServerXmlModifyAhead() const {
+  if (context_.dialect != Dialect::SQLServer || !at(".", 1) || cursor_ + 2 >= tokens_.size()) return false;
+  const auto &method = tokens_[cursor_ + 2];
+  if (nameCompletionProbe_ && method.range.begin == nameCompletionProbe_->offset) return true;
+  return at("(", 3) && (method.kind == TokenKind::Word || method.kind == TokenKind::Identifier) &&
+         asciiUpper(method.value) == "MODIFY";
+}
+ExprId Parser::sqlServerXmlModifyArgument(std::optional<SourceRange> receiver) {
+  expect(".");
+  const auto &method = current();
+  const bool probe = nameCompletionProbe_ && method.range.begin == nameCompletionProbe_->offset;
+  if (probe) {
+    nameCompletionProbe_->sqlServerXmlWriteMethod = true;
+    nameCompletionProbe_->sqlServerMethodReceiver = receiver;
+    if (!at("(", 1) || at(")", 2)) {
+      const auto range = take().range;
+      if (eat("(")) expect(")");
+      return node({ExprKind::String, range, "delete /r", {}, {}});
+    }
+  }
+  if (!probe && (method.value != "modify" || (method.kind != TokenKind::Word && method.kind != TokenKind::Identifier)))
+    fail("expected the case-sensitive SQL Server XML mutator modify", DiagnosticCode::UnknownRoutine);
+  context_.identifierRanges.push_back(take().range);
+  expect("(");
+  if (at(")")) fail("XML modify requires one argument", DiagnosticCode::RoutineArgumentCount);
+  const auto argument = expression();
+  if (at(",")) fail("XML modify requires one argument", DiagnosticCode::RoutineArgumentCount);
+  if (context_.ast.expression(argument).kind != ExprKind::String) {
+    context_.report(DiagnosticCode::InvalidQueryShape, context_.ast.expression(argument).range,
+                    "the XML modify argument must be an XML DML string literal");
+    throw ParseFailure{};
+  }
+  expect(")");
+  return argument;
+}
 Statement Parser::sqlServerScalarStatement() {
   Statement statement;
   const auto value = [&] {
@@ -94,8 +130,15 @@ Statement Parser::sqlServerScalarStatement() {
   } else {
     expect("SET");
     statement.kind = StatementKind::SqlServerAssignScalar;
-    statement.sqlServerScalarAssignment = sqlServerScalarAssignment();
-    statement.arguments.push_back(value());
+    if (at(".", 1)) {
+      auto variable = sqlServerScalarName();
+      statement.sqlServerScalarAssignment = std::make_shared<const SqlServerScalarAssignment>(
+          SqlServerScalarAssignment{std::move(variable), SqlServerScalarOperator::XmlModify});
+      statement.arguments.push_back(sqlServerXmlModifyArgument());
+    } else {
+      statement.sqlServerScalarAssignment = sqlServerScalarAssignment();
+      statement.arguments.push_back(value());
+    }
   }
   return statement;
 }

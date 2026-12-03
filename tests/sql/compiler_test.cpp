@@ -159,6 +159,40 @@ void sqlServerXmlNodes() {
   success(*compile(dialect, generated.sql));
   CHECK(!generateSql(result->model, Dialect::PostgreSQL).ok());
 }
+void sqlServerXmlMutations() {
+  constexpr auto dialect = Dialect::SQLServer;
+  const std::string sql = "DECLARE @doc xml = N'<r>é</r>'; "
+      "SET @doc.[modify](N'insert <n>甲</n> into (/r)[1]'); "
+      "CREATE TABLE #docs (id int, body xml, revision int); "
+      "UPDATE #docs SET body.modify('delete /r/n'), revision += 1 WHERE id=7;";
+  const auto parsed = compile(dialect, sql);
+  success(*parsed);
+  const auto &variable = parsed->model.at(parsed->model.roots.at(1) - 1);
+  CHECK(variable.sqlServerScalarAssignment &&
+        variable.sqlServerScalarAssignment->operation == SqlServerScalarOperator::XmlModify);
+  CHECK(variable.expressions.at(variable.arguments.front()).kind == ExprKind::String);
+  const auto &update = parsed->model.at(parsed->model.roots.back() - 1);
+  CHECK(update.assignments.size() == 2 && update.assignments[0].sqlServerOperation == SqlServerScalarOperator::XmlModify &&
+        update.assignments[1].sqlServerOperation == SqlServerScalarOperator::Add);
+  CHECK(update.expressions.at(update.assignments.front().targets.front()).binding.has_value());
+  const auto emitted = generateSql(parsed->model, dialect);
+  CHECK(emitted.ok() && emitted.sql.find("@doc.modify(N'insert") != std::string::npos &&
+        emitted.sql.find("[body].modify('delete /r/n')") != std::string::npos);
+  const auto formatted = formatSql(dialect, sql);
+  CHECK(formatted.ok() && formatted.syntaxSupported && formatted.sql.find("body.modify(") != std::string::npos);
+  success(*compile(dialect, emitted.sql));
+  success(*compile(dialect, formatted.sql));
+  CHECK(!convertSql(dialect, Dialect::PostgreSQL, sql).ok());
+  const std::string procedure = "CREATE PROCEDURE dbo.trim_xml @doc xml OUTPUT AS BEGIN "
+      "SET @doc.modify('delete /r/n[1]'); END;";
+  const auto routine = convertSql(dialect, dialect, procedure);
+  CHECK(routine.ok() && routine.sql.find("@doc.modify('delete /r/n[1]')") != std::string::npos);
+  CHECK(checkSqlScript(dialect, routine.sql).ok());
+  const auto formattedRoutine = formatSql(dialect, procedure);
+  CHECK(formattedRoutine.ok() && formattedRoutine.syntaxSupported &&
+        formattedRoutine.sql.find("@doc.modify(") != std::string::npos &&
+        checkSqlScript(dialect, formattedRoutine.sql).ok());
+}
 void mariaDbSequenceValues() {
   constexpr auto dialect = Dialect::MariaDB;
   const std::string source = "SELECT NEXT VALUE FOR app.invoice_seq, PREVIOUS VALUE FOR app.invoice_seq, "
@@ -8705,6 +8739,7 @@ int main() {
       {"SQL Server XML scalar methods retain XQuery literals and precise result types", sqlServerXmlScalars},
       {"SQL Server typed XML retains its collection and document facet", sqlServerTypedXml},
       {"SQL Server XML nodes exposes a context column to correlated methods", sqlServerXmlNodes},
+      {"SQL Server XML mutations preserve the writable target and DML literal", sqlServerXmlMutations},
       {"MariaDB sequence expressions retain names, result types and evaluation order", mariaDbSequenceValues},
       {"MariaDB sequence DDL preserves typed bounds, storage and restart", mariaDbSequenceDdl},
       {"MariaDB sequence storage facts follow declaration scope and conditional DDL", mariaDbSequenceContextTypes},

@@ -2988,7 +2988,7 @@ class Inference {
               };
               for (const auto &assignment : assignments) {
                 tick(0);
-                if (!assignment.value) continue;
+                if (!assignment.value || assignment.sqlServerOperation == SqlServerScalarOperator::XmlModify) continue;
                 if (assignment.targets.empty()) {
                   if (assignment.sqlServerVariable && assignment.sqlServerOperation == SqlServerScalarOperator::Assign)
                     here(assignment.value, typeOf(assignment.sqlServerVariable));

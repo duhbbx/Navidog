@@ -115,6 +115,23 @@ int main() {
              "nodes", CompletionKind::Function);
       expect(complete(tsql, "CREATE TABLE #docs (body xml); SELECT 1 FROM #docs d CROSS APPLY d.body.no|;"),
              "nodes", CompletionKind::Function);
+      check(!find(document, "modify", CompletionKind::Function), "XML mutator leaked into the SELECT list");
+      const auto written = complete(tsql, "DECLARE @doc xml; SET @doc.mo|;");
+      expect(written, "modify", CompletionKind::Function);
+      check(find(written, "modify", CompletionKind::Function)->insertText == "modify('')",
+            "XML mutator did not place an editable string argument");
+      check(!find(complete(tsql, "DECLARE @doc int; SET @doc.mo|;"), "modify", CompletionKind::Function),
+            "XML mutator suggested for an integer variable");
+      const auto quotedWrite = complete(tsql, "DECLARE @doc xml; SET @doc.[mo|]();");
+      expect(quotedWrite, "modify", CompletionKind::Function);
+      check(find(quotedWrite, "modify", CompletionKind::Function)->insertText == "[modify]",
+            "XML mutator did not reuse its quoted name and existing parentheses");
+      expect(complete(tsql, "CREATE TABLE #docs (body xml); UPDATE #docs SET body.mo|;"),
+             "modify", CompletionKind::Function);
+      check(!find(complete(tsql, "CREATE TABLE #docs (body int); UPDATE #docs SET body.mo|;"),
+                  "modify", CompletionKind::Function), "XML mutator suggested for an integer column");
+      expect(complete(tsql, "CREATE PROCEDURE dbo.edit_doc @doc xml AS BEGIN SET @doc.mo|; END;"),
+             "modify", CompletionKind::Function);
     }
     {
       constexpr auto maria = Dialect::MariaDB;

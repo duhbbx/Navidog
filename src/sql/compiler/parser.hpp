@@ -187,7 +187,7 @@ struct NameCompletionProbe {
   bool sqlServerSchemaBoundView = false;
   std::optional<SqlServerMethodOwner> sqlServerStaticMethod = {};
   std::optional<SourceRange> sqlServerMethodReceiver = {};
-  bool sqlServerXmlRowMethod = false;
+  bool sqlServerXmlRowMethod = false, sqlServerXmlWriteMethod = false;
   SqlServerFullTextCompletion sqlServerFullText = SqlServerFullTextCompletion::None;
   std::vector<std::string> sqlServerFullTextTable;
   std::vector<std::string> sqlServerFullTextFirstColumn = {};
@@ -487,6 +487,8 @@ protected:
   std::optional<SqlServerScalarOperator> sqlServerScalarOperatorAhead(std::size_t offset) const;
   SqlServerScalarName sqlServerScalarName();
   std::shared_ptr<const SqlServerScalarAssignment> sqlServerScalarAssignment();
+  bool sqlServerXmlModifyAhead() const;
+  ExprId sqlServerXmlModifyArgument(std::optional<SourceRange> receiver = {});
   Statement sqlServerScalarStatement();
   bool sqlServerTableDeclarationAhead() const;
   bool sqlServerTableVariableName(TableSource &, NameCompletionKind);

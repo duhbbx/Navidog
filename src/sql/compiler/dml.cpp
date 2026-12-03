@@ -524,6 +524,17 @@ void Parser::assignments(std::vector<Assignment> &out, bool qualified, const Tab
       if (!allowSqlServerCapture || output->operation != SqlServerScalarOperator::Assign)
         fail("assigning a column value to a variable requires UPDATE SET @variable = column operator expression");
     }
+    if (sqlServerXmlModifyAhead()) {
+      if (assignment.sqlServerVariable)
+        fail("XML modify cannot be combined with SQL Server variable assignment");
+      if (target) noteTableColumn(target->name, target->alias);
+      const auto column = namePart();
+      assignment.targets.push_back(node({ExprKind::Name, column.range, {}, {column}, {}}));
+      assignment.sqlServerOperation = SqlServerScalarOperator::XmlModify;
+      assignment.value = sqlServerXmlModifyArgument(column.range);
+      out.push_back(std::move(assignment));
+      continue;
+    }
     const bool tuple = eat("(");
     do {
       const auto begin = current().range.begin;

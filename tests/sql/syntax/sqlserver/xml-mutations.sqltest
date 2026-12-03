@@ -1,0 +1,110 @@
+# Native XML DML calls in SET and UPDATE targets.
+
+case scalar-variable-mutations valid <<SQL
+DECLARE @doc xml = N'<r><n>7</n><n>9</n></r>';
+SET @doc.modify('delete /r/n[1]');
+SET @doc.[modify](N'insert <n>é</n> as last into (/r)[1]');
+SET @doc.modify('replace value of (/r/n/text())[1] with "11"');
+SELECT @doc;
+SQL
+
+case update-column-mutation valid <<SQL
+CREATE TABLE #docs (id int, body xml, revision int);
+UPDATE #docs SET body.modify('delete /r/n[1]'), revision += 1
+OUTPUT INSERTED.body, DELETED.body WHERE id = 7;
+SQL
+
+case update-alias-source-binding valid <<SQL
+CREATE TABLE #docs (id int, body xml, revision int);
+UPDATE d SET body.[modify]('delete /r/n[1]'), revision = 3
+FROM #docs AS d WHERE d.id = 7;
+SQL
+
+case merge-column-mutation valid <<SQL
+CREATE TABLE #docs (id int, body xml);
+MERGE #docs AS dst USING (SELECT 7 AS id) AS src ON dst.id = src.id
+WHEN MATCHED THEN UPDATE SET body.modify('delete /r/n[1]');
+SQL
+
+case procedure-xml-local-and-parameter routine-valid <<SQL
+CREATE PROCEDURE dbo.trim_doc @doc xml OUTPUT AS
+BEGIN
+  DECLARE @local xml = @doc;
+  IF @local IS NOT NULL
+  BEGIN
+    SET @local.modify('delete /r/n[1]');
+    SET @doc = @local;
+  END;
+END;
+SQL
+
+case readonly-method-set-error syntax-error UnknownRoutine <<SQL
+DECLARE @doc xml;
+SET @doc.exist('/r');
+SQL
+
+case case-sensitive-mutator syntax-error UnknownRoutine <<SQL
+DECLARE @doc xml;
+SET @doc.MODIFY('delete /r/n[1]');
+SQL
+
+case mutator-arity-required syntax-error RoutineArgumentCount <<SQL
+DECLARE @doc xml;
+SET @doc.modify();
+SQL
+
+case mutator-rejects-variable-argument syntax-error InvalidQueryShape <<SQL
+DECLARE @doc xml, @dml nvarchar(80);
+SET @doc.modify(@dml);
+SQL
+
+case mutator-rejects-concat-argument syntax-error InvalidQueryShape <<SQL
+CREATE TABLE #docs (body xml);
+UPDATE #docs SET body.modify('delete ' + '/r/n');
+SQL
+
+case variable-receiver-type semantic-error InvalidQueryShape <<SQL
+DECLARE @doc int;
+SET @doc.modify('delete /r/n');
+SQL
+
+case column-receiver-type semantic-error InvalidQueryShape <<SQL
+CREATE TABLE #docs (body int);
+UPDATE #docs SET body.modify('delete /r/n');
+SQL
+
+case routine-receiver-type routine-error InvalidQueryShape <<SQL
+CREATE PROCEDURE dbo.trim_doc @doc int AS
+BEGIN
+  SET @doc.modify('delete /r/n');
+END;
+SQL
+
+case routine-undeclared-receiver routine-error UnknownColumn <<SQL
+CREATE PROCEDURE dbo.trim_doc AS
+BEGIN
+  SET @absent.modify('delete /r/n');
+END;
+SQL
+
+case assignment-column-duplicated semantic-error InvalidQueryShape <<SQL
+CREATE TABLE #docs (body xml);
+UPDATE #docs SET body.modify('delete /r/n'), body = NULL;
+SQL
+
+case quoted-identifier-required semantic-error InvalidQueryShape <<SQL
+SET QUOTED_IDENTIFIER OFF;
+DECLARE @doc xml;
+SET @doc.modify('delete /r/n');
+SQL
+
+case quoted-identifier-required-update semantic-error InvalidQueryShape <<SQL
+SET QUOTED_IDENTIFIER OFF;
+CREATE TABLE #docs (body xml);
+UPDATE #docs SET body.modify('delete /r/n');
+SQL
+
+case mutator-cannot-be-projected semantic-error UnknownRoutine <<SQL
+DECLARE @doc xml;
+SELECT @doc.modify('delete /r/n');
+SQL

@@ -3232,6 +3232,16 @@ public:
                            "DEFAULT is unavailable for a subscripted assignment");
               }
               const auto &target = m.expressions[root];
+              if (a.sqlServerOperation == SqlServerScalarOperator::XmlModify) {
+                const ColumnDefinition *column = nullptr;
+                if (target.binding && target.binding->scope == m.id && target.binding->table < m.tables.size()) {
+                  const auto &definition = m.tables[target.binding->table].definition;
+                  if (definition && target.binding->column < definition->columns.size())
+                    column = &definition->columns[target.binding->column];
+                }
+                validateSqlServerXmlModify(column ? column->sqlType.get() : nullptr,
+                                           column ? column->type : ValueType::Unknown, target.origin);
+              }
               if(m.kind==StatementKind::TriggerSet && !outer.empty() &&
                  outer.back().query->trigger && target.name.size()==2 &&
                  asciiUpper(target.name.front())=="NEW") {
@@ -3815,6 +3825,14 @@ public:
   }
 
 private:
+  void validateSqlServerXmlModify(const SqlType *type, ValueType category, SourceRange origin) {
+    if (!names.sqlServerQuotedIdentifier.value_or(c.options.sqlServerQuotedIdentifier))
+      c.report(DiagnosticCode::InvalidQueryShape, origin, "XML modify requires SET QUOTED_IDENTIFIER ON");
+    if ((type && (type->family != TypeFamily::Unknown || !type->opaqueName.empty()) &&
+         sqlServerMethodOwner(type->opaqueName) != SqlServerMethodOwner::Xml) ||
+        (!type && category != ValueType::Unknown && category != ValueType::Null))
+      c.report(DiagnosticCode::InvalidQueryShape, origin, "XML modify requires an XML variable or column");
+  }
   std::shared_ptr<const ModelSqlServerScalarAssignment> lowerSqlServerAssignment(const SqlServerScalarAssignment &syntax) {
     const auto &variable = syntax.variable;
     const auto local = std::find_if(c.names.locals.begin(), c.names.locals.end(), [&](const auto &symbol) {
@@ -3822,7 +3840,12 @@ private:
       return names.sqlServerScalarCaseSensitive == true ? symbol.name.front() == variable.name
           : asciiUpper(symbol.name.front()) == asciiUpper(variable.name);
     });
-    if (local == c.names.locals.end()) resolveSqlServerScalar(variable.name, variable.origin);
+    const auto scalar = local == c.names.locals.end() ? resolveSqlServerScalar(variable.name, variable.origin) : std::nullopt;
+    if (syntax.operation == SqlServerScalarOperator::XmlModify) {
+      if (local != c.names.locals.end()) validateSqlServerXmlModify(local->sqlType.get(), local->type, variable.origin);
+      else validateSqlServerXmlModify(scalar ? names.sqlServerScalars->at(*scalar).type.get() : nullptr,
+                                      ValueType::Unknown, variable.origin);
+    }
     return std::make_shared<const ModelSqlServerScalarAssignment>(
         ModelSqlServerScalarAssignment{syntax, local == c.names.locals.end() ? 0u : local->symbol});
   }
