@@ -1,6 +1,7 @@
 #include "server_accounts_internal.hpp"
 #include <QRegularExpression>
 #include <QJsonDocument>
+#include <algorithm>
 
 namespace navidog {
 using E = AccountEngine;
@@ -111,10 +112,21 @@ void catalogMySql(Database &db, const ConnectionProfile &p, const Cancellation &
                     memberships.insert({row.value(0).toString(), row.value(1).toString()});
             }
         });
-        for (const auto &row : read(db, "SELECT User,Host,plugin FROM mysql.user ORDER BY User,Host LIMIT 5001", cancel).rows) {
+        auto list=[&] {
+            try {
+                return read(db, "SELECT User,Host,plugin,CASE WHEN account_locked='Y' "
+                    "AND COALESCE(authentication_string,'')='' THEN 1 ELSE 0 END "
+                    "FROM mysql.user ORDER BY User,Host LIMIT 5001", cancel);
+            } catch (const std::exception &) {
+                if (cancel->load()) throw;
+                return read(db, "SELECT User,Host,plugin FROM mysql.user ORDER BY User,Host LIMIT 5001", cancel);
+            }
+        }();
+        for (const auto &row : list.rows) {
             const auto name = row.value(0).toString();
             const auto host = row.value(1).toString();
-            out.principals << ServerPrincipal{name, host, memberships.contains({name,host}) ? P::Role : P::User,
+            const bool role = memberships.contains({name,host}) || row.value(3).toBool();
+            out.principals << ServerPrincipal{name, host, role ? P::Role : P::User,
                                               row.value(2).toString(), false};
         }
         return;
@@ -337,7 +349,16 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
         break;
     case E::MySql: case E::Doris: case E::StarRocks: case E::ClickHouse: {
         const auto id=engine==E::ClickHouse ? identifier(principal.name,p.driver) : mysqlPrincipal(principal,engine);
-        const QString forRole=principal.kind==P::Role && (engine==E::StarRocks || engine==E::Doris) ? "ROLE " : "";
+        if (engine==E::Doris && principal.kind==P::Role) {
+            auto roles=read(db,"SHOW ROLES",cancel);
+            auto &rows=roles.rows;
+            rows.erase(std::remove_if(rows.begin(),rows.end(),[&](const auto &row) {
+                return row.value(0).toString()!=principal.name;
+            }),rows.end());
+            appendRows(details,roles);
+            break;
+        }
+        const QString forRole=principal.kind==P::Role && engine==E::StarRocks ? "ROLE " : "";
         auto result=read(db,"SHOW GRANTS FOR "+forRole+id,cancel);
         static const QRegularExpression redact("\\bIDENTIFIED\\s+(?:BY|WITH|VIA)\\b",QRegularExpression::CaseInsensitiveOption);
         for (auto &row: result.rows) {

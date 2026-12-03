@@ -1,0 +1,209 @@
+#include "navidog/server_accounts.hpp"
+#include <QTest>
+#include <QUuid>
+#include <algorithm>
+
+using namespace navidog;
+using K = DatabaseKind;
+using E = AccountEngine;
+using P = PrincipalKind;
+using A = AccountAction;
+using S = AccountScope;
+
+class ServerAccountsTest final : public QObject {
+    Q_OBJECT
+private slots:
+    void everyDriverHasExplicitPolicy() {
+        for (const auto &driver : driverRegistry())
+            QVERIFY2(accountEngine(driver.id)!=E::None,qPrintable(driver.name));
+        QCOMPARE(accountEngine(K::SQLite),E::File);
+        QCOMPARE(accountEngine(K::DuckDb),E::File);
+        QVERIFY(!accountActionAvailable(E::Redis,A::Create,{"sample",{},P::Role,{},false}));
+        QVERIFY(!accountActionAvailable(E::Db2,A::Drop,{"sample",{},P::User,{},false}));
+    }
+
+    void previewsUseNativeScopesAndHidePasswords() {
+        ConnectionProfile p;
+        p.database="owned";
+        ServerAccountChange change;
+        change.principal={"sample\" principal",{},P::User,{},false};
+        change.password="synthetic-test'\\value";
+        for (auto driver : {K::PostgreSQL,K::CockroachDb,K::Oracle,K::SQLServer,K::ClickHouse,K::H2,K::MongoDb,K::Redis}) {
+            p.driver=driver;
+            const auto preview=previewServerAccountChange(p,change);
+            QVERIFY2(preview.contains("[密码已隐藏]"),qPrintable(databaseKindName(driver)));
+            QVERIFY(!preview.contains(change.password));
+        }
+
+        change.action=A::Grant;
+        change.scope=S::Membership;
+        change.object="some role";
+        p.driver=K::SQLServer;
+        QCOMPARE(previewServerAccountChange(p,change),QString("ALTER ROLE [some role] ADD MEMBER [sample\" principal]"));
+        p.driver=K::PostgreSQL;
+        change.option=true;
+        QCOMPARE(previewServerAccountChange(p,change),QString("GRANT \"some role\" TO \"sample\"\" principal\" WITH ADMIN OPTION"));
+        p.driver=K::Oracle;
+        change.scope=S::Server;
+        change.privilege="CREATE SESSION";
+        QCOMPARE(previewServerAccountChange(p,change),QString("GRANT CREATE SESSION TO \"sample\"\" principal\" WITH ADMIN OPTION"));
+
+        p.driver=K::SQLServer;
+        change.scope=S::Relation;
+        change.privilege="SELECT";
+        change.schema="owned";
+        change.object="name] weird";
+        change.option=false;
+        change.action=A::Deny;
+        QVERIFY(previewServerAccountChange(p,change).contains("ON OBJECT::[owned].[name]] weird]"));
+        change.privilege="SELECT; DROP TABLE ignored";
+        bool rejected=false;
+        try { previewServerAccountChange(p,change); }
+        catch (const std::runtime_error &) { rejected=true; }
+        QVERIFY(rejected);
+
+        p.driver=K::Redis;
+        change.principal.name="sample";
+        change.action=A::Revoke;
+        change.scope=S::RedisKeys;
+        QCOMPARE(previewServerAccountChange(p,change),QString("ACL SETUSER \"sample\" resetkeys"));
+    }
+
+    void nativeLifecycle() {
+        const auto driver=databaseKindFromKey(qEnvironmentVariable("NAVIDOG_OWNED_ACCOUNT_FIXTURE"));
+        if (driver==K::Unknown)
+            QSKIP("Set NAVIDOG_OWNED_ACCOUNT_FIXTURE for an isolated test server only");
+        if (!availableDrivers().contains(driver))
+            QSKIP("Native driver is unavailable");
+        ConnectionProfile p;
+        p.id="owned-account-test";
+        p.driver=driver;
+        p.host="127.0.0.1";
+        p.port=qEnvironmentVariableIntValue("NAVIDOG_OWNED_ACCOUNT_PORT");
+        p.database=qEnvironmentVariable("NAVIDOG_OWNED_ACCOUNT_DATABASE");
+        p.user=qEnvironmentVariable("NAVIDOG_OWNED_ACCOUNT_ADMIN");
+        p.password=qEnvironmentVariable("NAVIDOG_OWNED_ACCOUNT_SECRET");
+        p.oracle.clientDirectory=qEnvironmentVariable("NAVIDOG_TEST_ORACLE_CLIENT_DIR");
+        p.tls=false;
+        p.credentialSource=p.password.isEmpty() ? CredentialSource::Passwordless : CredentialSource::Prompt;
+        p.secretsLoaded=true;
+        p.advanced.connectTimeout=5;
+        p.advanced.readTimeout=15;
+        const auto engine=accountEngine(p.driver);
+        const auto unique=QUuid::createUuid().toString(QUuid::Id128).left(10).toUpper();
+        const auto user=QString("NDG_U_")+unique;
+        const auto role=QString("NDG_R_")+unique;
+        const auto password=QString("Nad8!_")+QUuid::createUuid().toString(QUuid::Id128);
+        const auto token=cancellation();
+        try {
+            auto db=connectDatabase(p);
+            const auto initial=readServerAccounts(*db,p,token);
+            QVERIFY2(!initial.principals.isEmpty() || engine==E::Mongo,qPrintable(initial.notice));
+            if (!initial.database.isEmpty()) p.database=initial.database;
+            auto apply=[&](const ServerAccountChange &change){ applyServerAccountChange(*db,p,change,token); };
+            auto find=[&](const QString &name, P kind) {
+                const auto catalog=readServerAccounts(*db,p,token);
+                auto match=std::find_if(catalog.principals.cbegin(),catalog.principals.cend(),[&](const auto &item) {
+                    return item.name==name && item.kind==kind;
+                });
+                if (match!=catalog.principals.cend()) return *match;
+                throw std::runtime_error(("Account fixture could not find "+name+" · "+catalog.notice).toStdString());
+            };
+            auto details=[&](const ServerPrincipal &principal) {
+                return readServerAccountDetails(*db,p,principal,token);
+            };
+
+            ServerAccountChange operation;
+            operation.principal={user,{},P::User,{},false};
+            operation.password=password;
+            if (engine==E::Redis) {
+                apply(operation);
+                operation.principal=find(user,P::User);
+                operation.password.clear();
+                operation.action=A::Grant;
+                operation.scope=S::RedisCommand;
+                operation.object="get";
+                apply(operation);
+                operation.scope=S::RedisKeys;
+                operation.object="navidog_fixture:*";
+                apply(operation);
+                operation.action=A::Enable;
+                apply(operation);
+                const auto info=details(operation.principal);
+                QVERIFY(info.permissions.join("\n").contains("navidog_fixture:"));
+                QVERIFY(info.permissions.join("\n").contains("+get"));
+                QVERIFY(!info.permissions.join("\n").contains(password));
+                operation.action=A::Revoke;
+                apply(operation);
+                QVERIFY(!details(operation.principal).permissions.join("\n").contains("navidog_fixture:"));
+                operation.action=A::Drop;
+                apply(operation);
+                return;
+            }
+
+            ServerAccountChange createRole;
+            createRole.principal={role,{},P::Role,{},false};
+            apply(createRole);
+            auto createdRole=find(role,P::Role);
+            if (engine==E::Cockroach || engine==E::Db2) {
+                ServerAccountChange drop=createRole;
+                drop.action=A::Drop;
+                apply(drop);
+                return;
+            }
+            if (engine==E::SqlServer) operation.password.clear();
+            if (engine==E::MySql || engine==E::Doris || engine==E::StarRocks) operation.principal.host="%";
+            apply(operation);
+            operation.principal=find(user,P::User);
+            operation.action=A::Grant;
+            operation.scope=S::Membership;
+            operation.object=role;
+            apply(operation);
+            const auto membership=details(operation.principal);
+            QVERIFY2(membership.permissions.join("\n").contains(role,Qt::CaseInsensitive),qPrintable(membership.notice));
+            operation.action=A::Revoke;
+            apply(operation);
+            QVERIFY(!details(operation.principal).permissions.join("\n").contains(role,Qt::CaseInsensitive));
+
+            ServerAccountChange privilege;
+            privilege.action=A::Grant;
+            privilege.principal=createdRole;
+            privilege.scope=engine==E::Oracle ? S::Server : S::Relation;
+            privilege.privilege=engine==E::Oracle ? "CREATE SESSION" : engine==E::Mongo ? "find" : "SELECT";
+            privilege.object="NDG_ACCOUNT_TEST";
+            privilege.schema=engine==E::SqlServer ? "dbo" : engine==E::Postgres ? "public" : engine==E::H2 ? "PUBLIC" : p.database;
+            QString statement;
+            if (engine==E::SqlServer || engine==E::Postgres || engine==E::H2)
+                statement="CREATE TABLE "+privilege.schema+".\"NDG_ACCOUNT_TEST\"(n INTEGER)";
+            else if (engine==E::ClickHouse)
+                statement="CREATE TABLE NDG_ACCOUNT_TEST(n Int32) ENGINE=Memory";
+            if (!statement.isEmpty()) {
+                const auto result=db->executeDefinition(statement,{},token);
+                QVERIFY2(result.error.isEmpty(),qPrintable(result.error));
+            }
+            if (engine==E::SqlServer || engine==E::Postgres || engine==E::H2 ||
+                engine==E::Oracle || engine==E::Mongo || engine==E::ClickHouse) {
+                apply(privilege);
+                const auto rights=details(createdRole);
+                QVERIFY2(rights.permissions.join("\n").contains(privilege.privilege,Qt::CaseInsensitive),qPrintable(rights.notice));
+                privilege.action=A::Revoke;
+                apply(privilege);
+                QVERIFY(!details(createdRole).permissions.join("\n").contains(privilege.privilege,Qt::CaseInsensitive));
+            }
+            if (engine!=E::SqlServer) {
+                operation.action=A::Password;
+                operation.password=password+"2";
+                apply(operation);
+            }
+            operation.action=A::Drop;
+            apply(operation);
+            createRole.action=A::Drop;
+            apply(createRole);
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+    }
+};
+
+QTEST_GUILESS_MAIN(ServerAccountsTest)
+#include "server_accounts_test.moc"

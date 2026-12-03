@@ -55,8 +55,9 @@ QString roleStatement(const ConnectionProfile &p, const ServerAccountChange &cha
     const auto role=principalSql(p.driver,{change.object,change.extra,P::Role,{},false});
     if (engine==E::SqlServer)
         return "ALTER ROLE "+role+(grant ? " ADD MEMBER " : " DROP MEMBER ")+recipient;
-    const auto roleKeyword=engine==E::Db2 || engine==E::Doris ? "ROLE " : "";
-    return QString(grant ? "GRANT " : "REVOKE ")+roleKeyword+role+(grant ? " TO " : " FROM ")+recipient+
+    const auto roleKeyword=engine==E::Db2 ? "ROLE " : "";
+    const auto recipientKind=engine==E::StarRocks ? (change.principal.kind==P::Role ? "ROLE " : "USER ") : "";
+    return QString(grant ? "GRANT " : "REVOKE ")+roleKeyword+role+(grant ? " TO " : " FROM ")+recipientKind+recipient+
            (grant && change.option ? " WITH ADMIN OPTION" : "");
 }
 
@@ -82,8 +83,10 @@ QString privilegeScope(const ConnectionProfile &p, const ServerAccountChange &ch
             }
             return " ON "+identifier(exact,p.driver)+".*";
         }
-        if (engine==E::ClickHouse)
+        if (engine==E::ClickHouse || engine==E::Doris)
             return " ON "+schema+".*";
+        if (engine==E::StarRocks)
+            return " ON ALL TABLES IN DATABASE "+schema;
         return (engine==E::SqlServer ? " ON SCHEMA::" : " ON SCHEMA ")+schema;
     }
     const auto name=schema+"."+identifier(change.object,p.driver);
@@ -102,16 +105,11 @@ QString sqlChange(const ConnectionProfile &p, const ServerAccountChange &change,
     const auto name=principalSql(p.driver,change.principal);
     const auto kind=role ? "ROLE " : "USER ";
     if (permissionAction(action)) {
-        if (engine==E::Db2) {
-            const auto recipient=QString(kind)+name;
-            if (change.scope==S::Membership)
-                return roleStatement(p,change,recipient);
-        }
         if (change.scope==S::Membership)
-            return roleStatement(p,change,name);
+            return roleStatement(p,change,engine==E::Db2 ? QString(kind)+name : name);
         const auto target=privilegeScope(p,change,mysqlLiteral);
-        const auto recipient=engine==E::Db2 ? QString(kind)+name :
-                             engine==E::StarRocks && role ? "ROLE "+name : name;
+        const auto recipient=engine==E::Db2 || engine==E::StarRocks || (engine==E::Doris && role)
+            ? QString(kind)+name : name;
         const auto verb=action==A::Grant ? "GRANT " : action==A::Revoke ? "REVOKE " : "DENY ";
         if (change.option && engine==E::Oracle && role && change.scope!=S::Server)
             fail("Oracle 对象权限的 GRANT OPTION 只能授予用户。");

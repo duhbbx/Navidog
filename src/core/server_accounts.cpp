@@ -108,7 +108,9 @@ QVector<S> accountScopes(E engine, P kind) {
     case E::SqlServer: return {S::Membership, S::Database, S::Schema, S::Relation, S::Routine};
     case E::Oracle: return {S::Membership, S::Server, S::Relation, S::Sequence, S::Routine};
     case E::MySql: return {S::Membership, S::Server, S::Schema, S::Relation};
-    case E::Doris: case E::StarRocks: return {S::Membership, S::Relation};
+    case E::Doris:
+        return kind == P::User ? QVector<S>{S::Membership, S::Schema, S::Relation} : QVector<S>{S::Schema,S::Relation};
+    case E::StarRocks: return {S::Membership, S::Schema, S::Relation};
     case E::ClickHouse: return {S::Membership, S::Server, S::Schema, S::Relation};
     case E::H2: return {S::Membership, S::Schema, S::Relation};
     case E::Db2: return {S::Membership, S::Database, S::Schema, S::Relation};
@@ -174,9 +176,9 @@ QStringList accountPrivileges(E engine, S scope) {
 
 bool accountDelegationAvailable(E engine, S scope) {
     if (engine == E::Mongo || engine == E::Redis || engine == E::H2 ||
-        engine == E::Doris || engine == E::StarRocks || engine == E::Db2)
+        engine == E::Doris || engine == E::Db2)
         return false;
-    return scope != S::Membership || engine != E::SqlServer;
+    return scope != S::Membership || (engine != E::SqlServer && engine != E::StarRocks);
 }
 
 bool accountScopeUsesSchema(E engine, S scope) {
@@ -237,8 +239,13 @@ QString jsonCommand(const QString &verb, const QJsonValue &argument, const QJson
 
 QString mysqlPrincipal(const ServerPrincipal &p, E engine) {
     checkName(p.name, 128, p.kind == P::User);
-    if (p.kind == P::Role && p.host.isEmpty())
+    if (p.kind == P::Role && p.host.isEmpty()) {
+        if (engine == E::Doris) {
+            if (p.name.contains('\\')) fail("此角色名含反斜杠，请使用原生 SQL。");
+            return literal(p.name);
+        }
         return quoteIdentifier(p.name, DatabaseKind::MySQL);
+    }
     const auto host = p.host.isEmpty() ? QString("%") : p.host;
     checkName(host, 255);
     if (engine == E::StarRocks || engine == E::Doris) {

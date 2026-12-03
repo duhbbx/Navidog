@@ -2,6 +2,7 @@
 #include "debug_pane.hpp"
 #include "debug_controller.hpp"
 #include "mysql_accounts_pane.hpp"
+#include "server_accounts_pane.hpp"
 #include "navidog/query_parameters.hpp"
 #include "navidog/database_sql.hpp"
 #include <algorithm>
@@ -114,6 +115,36 @@ class UiTest : public QObject {
     }
 
 private slots:
+    void serverAccountsWorkspaceScopeAndRestore() {
+        navidog::ConnectionProfile profile;
+        profile.id = "owned-account-workspace";
+        profile.name = "Owned fixture";
+        profile.driver = navidog::DatabaseKind::PostgreSQL;
+        int connections = 0;
+        ServerAccountsPane pane(profile, "owned", [&]() -> std::optional<navidog::ConnectionProfile> {
+            ++connections;
+            return {};
+        });
+        pane.restoreState({{"filter","owned"}, {"type",2}});
+        QCOMPARE(connections,0);
+        const auto state = pane.sessionState();
+        QCOMPARE(state["kind"].toString(),QString("serverAccounts"));
+        QCOMPARE(state["database"].toString(),QString("owned"));
+        QCOMPARE(state["filter"].toString(),QString("owned"));
+        QCOMPARE(state["type"].toInt(),2);
+        auto *refresh = pane.findChild<QToolButton *>("serverAccountsRefresh");
+        QVERIFY(refresh);
+        refresh->click();
+        QCOMPARE(connections,1);
+        profile.driver = navidog::DatabaseKind::SQLite;
+        ServerAccountsPane file(profile, "temporary.db", [&]() -> std::optional<navidog::ConnectionProfile> {
+            ++connections;
+            return {};
+        });
+        file.refresh();
+        QCOMPARE(connections,1);
+        QVERIFY(!file.findChild<QToolButton *>("serverAccountsRefresh"));
+    }
     void mysqlAccountWorkspaceDoesNotAutoConnectAndShowsGrants() {
         using namespace navidog;
         ConnectionProfile profile;
