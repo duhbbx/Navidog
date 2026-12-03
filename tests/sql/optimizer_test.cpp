@@ -215,6 +215,23 @@ void transitiveJoinPredicates() {
       return rule.rule == "HepJoinPushTransitivePredicates";
     });
   };
+  {
+    const auto parsed = sc::compile(names.dialect,
+        "SELECT payload FROM left_input WHERE key >= 7 AND 7 <= key AND "
+        "payload IS NOT NULL AND payload IS NOT NULL AND key < 10 AND random() >= 0 AND random() >= 0",
+        {}, &catalog, names);
+    check(parsed->ok(), "duplicate predicate fixture did not compile");
+    opt::PlannerOptions options;
+    options.heuristic.rules = {opt::HepRule::FilterDuplicatePredicates};
+    const auto result = opt::optimize(parsed->model, nullptr, options);
+    const auto rule = std::find_if(result.rules.begin(), result.rules.end(), [](const auto &item) {
+      return item.rule == "HepFilterDuplicatePredicates";
+    });
+    check(result.ok() && rule != result.rules.end() &&
+          result.logical.nodes.at(rule->before).predicates.size() == 7 &&
+          result.logical.nodes.at(rule->after).predicates.size() == 5,
+          "duplicate filtering lost a distinct or volatile predicate");
+  }
   for (const auto *query : {
         "SELECT a.payload,b.payload FROM left_input a JOIN right_input b ON a.key=b.key WHERE -3<a.key;",
         "SELECT a.payload,b.payload FROM left_input a LEFT JOIN right_input b ON a.key=b.key WHERE a.key>=7;",
