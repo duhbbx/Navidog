@@ -10,7 +10,10 @@ DebugController::DebugController(QObject *parent)
     timer->setInterval(15000);
     connect(timer, &QTimer::timeout, this, [this] {
         if (!busy_ && active_)
-            task([this] { session_->heartbeat(); });
+            task([this] {
+                if (auto snapshot = session_->heartbeat())
+                    deliver(std::move(*snapshot));
+            });
     });
     timer->start();
 }
@@ -54,12 +57,13 @@ void DebugController::task(std::function<void()> work) {
         Qt::QueuedConnection);
 }
 void DebugController::inspect(navidog::ConnectionProfile p,
-                              const navidog::CatalogNode &node) {
+                              const navidog::CatalogNode &node,
+                              bool mysqlTestCopy) {
     if (busy_ || active_)
         return;
-    task([this, p = std::move(p), node] {
+    task([this, p = std::move(p), node, mysqlTestCopy] {
         session_ = std::make_unique<navidog::DebugSession>(p);
-        auto capabilities = session_->inspect(node, cancel_);
+        auto capabilities = session_->inspect(node, cancel_, mysqlTestCopy);
         QMetaObject::invokeMethod(
             this,
             [this, capabilities] { emit capabilitiesReady(capabilities); },

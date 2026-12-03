@@ -1,3 +1,5 @@
+#include <chrono>
+#include <thread>
 #include <QtTest>
 #include <QTemporaryDir>
 #include <QProcess>
@@ -73,6 +75,133 @@ private slots:
             QCOMPARE(exec(debugTraceSql(p_.driver,"another-run",{},p_.database)).rows.size(),qsizetype(0));
             exec("DROP PROCEDURE debug_assisted");exec("DROP TABLE navidog_debug_log");
         }catch(const std::exception& e){QFAIL(e.what());}
+    }
+    void mysqlProcedureTestCopyDebugging() {
+        using namespace navidog;
+        if (p_.driver != DatabaseKind::MySQL)
+            QSKIP("MySQL test-copy protocol");
+        auto db = connectDatabase(p_);
+        auto token = cancellation();
+        const auto exec = [&](const QString &sql) {
+            auto result = db->executeDefinition(sql, {}, token);
+            if (!result.error.isEmpty())
+                throw std::runtime_error(result.error.toStdString());
+            return result;
+        };
+        try {
+            exec("CREATE DATABASE navidog_debug_target");
+            exec("CREATE TABLE navidog_debug_target.debug_copy_data(n INT) ENGINE=InnoDB");
+            exec("CREATE PROCEDURE test_copy_original(IN p_value INT, OUT p_total INT)\n"
+                 "BEGIN\n"
+                 "  DECLARE v_total INT DEFAULT p_value;\n"
+                 "  INSERT INTO debug_copy_data VALUES (v_total);\n"
+                 "  WHILE v_total < 4 DO\n"
+                 "    SET v_total = v_total + 1;\n"
+                 "    IF v_total = 3 THEN\n"
+                 "      UPDATE debug_copy_data SET n=v_total;\n"
+                 "    END IF;\n"
+                 "  END WHILE;\n"
+                 "  SET p_total = v_total;\n"
+                 "  SELECT v_total;\n"
+                 "END");
+            CatalogNode node;
+            node.kind = "procedure";
+            node.name = node.object = "test_copy_original";
+            node.schema = node.database = p_.database;
+            DebugStart start;
+            start.definition = readSourceDefinition(*db, p_, node, token);
+            start.mysqlArguments = {QString("1"), QVariant{}};
+            auto testProfile = p_;
+            testProfile.database = "navidog_debug_target";
+            DebugSession session(testProfile);
+            QVERIFY(!session.inspect(node, token).ready);
+            const auto checked = session.inspect(node, token, true);
+            for (const auto &item : checked.checks)
+                if (item.required && !item.passed)
+                    qWarning().noquote() << item.guidance;
+            QVERIFY(checked.ready);
+            DebugBreakpoint breakpoint;
+            breakpoint.routine = node.object;
+            breakpoint.schema = node.schema;
+            breakpoint.line = 8;
+            const auto requirePause = [](const DebugSnapshot &snapshot, int line) {
+                if (snapshot.state != DebugState::Paused)
+                    throw std::runtime_error(snapshot.error.toStdString());
+                if (snapshot.line != line)
+                    throw std::runtime_error(QString("Expected pause at %1, got %2").arg(line).arg(snapshot.line).toStdString());
+            };
+            const auto value = [](const DebugSnapshot &snapshot, const QString &name) {
+                for (const auto &variable : snapshot.variables)
+                    if (variable.name == name) return variable.value;
+                return QString{};
+            };
+            auto paused = session.start(start, {breakpoint}, {}, token, cancellation());
+            requirePause(paused, 4);
+            QCOMPARE(value(paused, "p_value"), QString("1"));
+            QCOMPARE(value(paused, "v_total"), QString("1"));
+            paused = session.advance(DebugCommand::StepInto, token);
+            requirePause(paused, 5);
+            paused = session.advance(DebugCommand::Continue, token);
+            requirePause(paused, 8);
+            QCOMPARE(value(paused, "v_total"), QString("3"));
+            QCOMPARE(exec("SELECT COUNT(*) FROM navidog_debug_target.debug_copy_data").rows[0][0].toInt(), 0);
+            paused = session.advance(DebugCommand::StepInto, token);
+            requirePause(paused, 6);
+            auto finished = session.advance(DebugCommand::Continue, token);
+            QVERIFY2(finished.state == DebugState::Finished, qPrintable(finished.error));
+            QVERIFY(session.inspect(node, token, true).ready);
+            auto second = session.start(start, {}, {}, token, cancellation());
+            requirePause(second, 4);
+            second = session.advance(DebugCommand::StepInto, token);
+            requirePause(second, 5);
+            auto stopped = session.stop();
+            QCOMPARE(stopped.state, DebugState::Stopped);
+            QVERIFY(stopped.output.isEmpty());
+            QVERIFY_EXCEPTION_THROWN(session.advance(DebugCommand::Continue, token), std::runtime_error);
+            QCOMPARE(exec("SELECT COUNT(*) FROM navidog_debug_target.debug_copy_data").rows[0][0].toInt(), 0);
+            QCOMPARE(exec("SELECT COUNT(*) FROM information_schema.ROUTINES WHERE "
+                          "ROUTINE_SCHEMA='navidog_debug_target' AND LEFT(ROUTINE_NAME,7)='nd_dbg_'").rows[0][0].toInt(),0);
+            QCOMPARE(exec("SELECT COUNT(*) FROM information_schema.TABLES WHERE "
+                          "TABLE_SCHEMA='navidog_debug_target' AND LEFT(TABLE_NAME,7)='nd_dbg_'").rows[0][0].toInt(),0);
+            QCOMPARE(readSourceDefinition(*db, p_, node, token).sql, start.definition.sql);
+            // A running command must release the worker and kill its own
+            // target even when the server has not reached another pause point.
+            auto slow = start;
+            slow.definition.sql = "CREATE PROCEDURE slow_test() SELECT SLEEP(20);";
+            slow.definition.node.name = slow.definition.node.object = "slow_test";
+            slow.mysqlArguments.clear();
+            QVERIFY(session.inspect(node, token, true).ready);
+            auto running = session.start(slow, {}, {}, token, cancellation());
+            requirePause(running, 1);
+            const auto cancel = cancellation();
+            QElapsedTimer elapsed;
+            elapsed.start();
+            std::thread interrupt([cancel] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(150));
+                cancel->store(true);
+            });
+            auto interrupted = session.advance(DebugCommand::Continue, cancel);
+            interrupt.join();
+            QCOMPARE(interrupted.state, DebugState::Error);
+            QVERIFY(elapsed.elapsed() < 4000);
+            QVERIFY(interrupted.output.isEmpty());
+            QCOMPARE(session.stop().state, DebugState::Stopped);
+            auto unsupported = slow;
+            unsupported.definition.sql = "CREATE PROCEDURE slow_test() DROP TABLE debug_copy_data;";
+            QVERIFY(session.inspect(node, token, true).ready);
+            auto rejected = session.start(unsupported, {}, {}, token, cancellation());
+            QCOMPARE(rejected.state, DebugState::Error);
+            QVERIFY(!rejected.error.isEmpty());
+            QCOMPARE(exec("SELECT COUNT(*) FROM navidog_debug_target.debug_copy_data").rows[0][0].toInt(), 0);
+            QCOMPARE(exec("SELECT COUNT(*) FROM information_schema.ROUTINES WHERE "
+                          "ROUTINE_SCHEMA='navidog_debug_target' AND LEFT(ROUTINE_NAME,7)='nd_dbg_'").rows[0][0].toInt(),0);
+            QCOMPARE(exec("SELECT COUNT(*) FROM information_schema.TABLES WHERE "
+                          "TABLE_SCHEMA='navidog_debug_target' AND LEFT(TABLE_NAME,7)='nd_dbg_'").rows[0][0].toInt(),0);
+            exec("DROP PROCEDURE test_copy_original");
+            exec("DROP DATABASE navidog_debug_target");
+        } catch (const std::exception &e) {
+            QFAIL(e.what());
+        }
     }
     void hazardousWritesPreviewOnAnIndependentConnection() {
         using namespace navidog;

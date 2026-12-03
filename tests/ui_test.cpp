@@ -125,7 +125,15 @@ private slots:
         SourcePane pane(profile,node,true);navidog::SourceDefinition definition;definition.exists=true;definition.node=node;definition.sql="CREATE PROCEDURE demo_debug(IN p_value INT) BEGIN SELECT p_value; END";pane.acceptDefinition(definition);pane.resize(1000,700);pane.show();
         pane.startDebugger(profile);auto* notice=pane.findChild<QDialog*>("debugAssistanceDialog");QVERIFY(notice);QVERIFY(notice->isVisible());QVERIFY(!notice->isModal());auto* suppress=notice->findChild<QCheckBox*>();QVERIFY(suppress);QVERIFY(!suppress->isChecked());QVERIFY(!pane.debugging());
         QApplication::processEvents();auto* continueButton=pane.findChild<QToolButton*>("debugContinue");QVERIFY(continueButton);QVERIFY(continueButton->isHidden());
-        suppress->setChecked(true);notice->close();auto state=pane.sessionState();QVERIFY(state["debugger"].toObject()["suppressAssistance"].toBool());
+        auto* testCopy=notice->findChild<QToolButton*>("mysqlTestCopyRequested");
+        QVERIFY(testCopy);
+        QVERIFY(testCopy->isVisible());
+        QSignalSpy copyRequests(&pane, &SourcePane::mysqlTestCopyRequested);
+        suppress->setChecked(true);
+        testCopy->click();
+        QCOMPARE(copyRequests.size(), 1);
+        QVERIFY(!pane.debugging());
+        auto state=pane.sessionState();QVERIFY(state["debugger"].toObject()["suppressAssistance"].toBool());
         SourcePane restored(profile,node,true);restored.restoreState(state);QVERIFY(!restored.debugging());QCOMPARE(restored.editor->toPlainText(),definition.sql);QVERIFY(!restored.dirty());QCOMPARE(restored.sessionState()["debugger"].toObject()["suppressAssistance"].toBool(),true);
     }
     void debuggerPausedPresentationKeepsDefinition() {

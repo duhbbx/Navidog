@@ -9,7 +9,8 @@ class DebugController final : public QObject {
     ~DebugController() override;
     bool busy() const { return busy_; }
     bool active() const { return active_; }
-    void inspect(navidog::ConnectionProfile, const navidog::CatalogNode &);
+    void inspect(navidog::ConnectionProfile, const navidog::CatalogNode &,
+                 bool mysqlTestCopy = false);
     void start(navidog::DebugStart, QVector<navidog::DebugBreakpoint>,
                QStringList);
     void advance(navidog::DebugCommand);

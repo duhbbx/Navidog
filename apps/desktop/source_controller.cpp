@@ -2,6 +2,7 @@
 #include "navidog/database_tools.hpp"
 #include "metadata_controller.hpp"
 #include "source_pane.hpp"
+#include "debug_pane.hpp"
 #include "data_pane.hpp"
 #include "table_pane.hpp"
 #include "editor.hpp"
@@ -14,9 +15,69 @@
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QLabel>
+#include <QDialogButtonBox>
+#include <QFormLayout>
+#include <QPushButton>
 #include <QTimer>
 #include <algorithm>
-SourcePane* MainWindow::createSourcePane(const navidog::ConnectionProfile& p,const navidog::CatalogNode& node,bool existing){auto* pane=new SourcePane(p,node,existing);pane->setSqlTools(*editorSqlTools_);auto index=addWorkspaceTab(pane,(existing?"设计 · ":"新建 · ")+node.object+(pane->dirty()?" *":""));tabs_->setTabIcon(index,navidog::ui::objectIcon(node.kind));tabs_->setCurrentIndex(index);connect(pane,&SourcePane::formatRequested,this,&MainWindow::formatCurrent);connect(pane,&SourcePane::saveRequested,this,[this,pane]{saveSource(pane);});connect(pane,&SourcePane::reloadRequested,this,[this,pane]{if(pane->dirty() && QMessageBox::question(this,"重新读取","放弃本地定义修改并重新读取？",QMessageBox::Discard|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Discard)return;loadSource(pane);});connect(pane,&SourcePane::stopRequested,this,[this]{service_.cancel();});connect(pane,&SourcePane::callRequested,this,[this,pane]{callSource(pane);});connect(pane,&SourcePane::debugRequested,this,[this,pane]{if(pane->debugging())return;auto target=databaseToolProfile(pane->profileId,pane->baseline.node);if(target)pane->startDebugger(*target);});connect(pane,&SourcePane::debugQueryRequested,this,[this,pane](const QString& sql){newQuery(sql,pane->profileId,pane->database);});connect(pane,&SourcePane::draftChanged,this,[this,pane]{auto index=tabs_->indexOf(pane);if(index>=0)tabs_->setTabText(index,(pane->baseline.exists?"设计 · ":"新建 · ")+pane->name->text()+(pane->dirty()?" *":""));});pane->setBusy(service_.busy());metadata_->updateContext(*pane);return pane;}
+SourcePane* MainWindow::createSourcePane(const navidog::ConnectionProfile& p,const navidog::CatalogNode& node,bool existing){auto* pane=new SourcePane(p,node,existing);pane->setSqlTools(*editorSqlTools_);auto index=addWorkspaceTab(pane,(existing?"设计 · ":"新建 · ")+node.object+(pane->dirty()?" *":""));tabs_->setTabIcon(index,navidog::ui::objectIcon(node.kind));tabs_->setCurrentIndex(index);connect(pane,&SourcePane::formatRequested,this,&MainWindow::formatCurrent);connect(pane,&SourcePane::saveRequested,this,[this,pane]{saveSource(pane);});connect(pane,&SourcePane::reloadRequested,this,[this,pane]{if(pane->dirty() && QMessageBox::question(this,"重新读取","放弃本地定义修改并重新读取？",QMessageBox::Discard|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Discard)return;loadSource(pane);});connect(pane,&SourcePane::stopRequested,this,[this]{service_.cancel();});connect(pane,&SourcePane::callRequested,this,[this,pane]{callSource(pane);});connect(pane,&SourcePane::debugRequested,this,[this,pane]{if(pane->debugging())return;auto target=databaseToolProfile(pane->profileId,pane->baseline.node);if(target)pane->startDebugger(*target);});connect(pane,&SourcePane::debugQueryRequested,this,[this,pane](const QString& sql){newQuery(sql,pane->profileId,pane->database);});connect(pane,&SourcePane::draftChanged,this,[this,pane]{auto index=tabs_->indexOf(pane);if(index>=0)tabs_->setTabText(index,(pane->baseline.exists?"设计 · ":"新建 · ")+pane->name->text()+(pane->dirty()?" *":""));});connect(pane,&SourcePane::mysqlTestCopyRequested,this,[this,pane]{chooseMySqlDebugCopy(pane);});pane->setBusy(service_.busy());metadata_->updateContext(*pane);return pane;}
+void MainWindow::chooseMySqlDebugCopy(SourcePane *pane) {
+    if (!pane || !pane->debugger || pane->debugging() || !pane->loaded || pane->dirty())
+        return;
+    navidog::ui::Dialog dialog(this);
+    dialog.setWindowTitle("选择 MySQL 测试库");
+    auto *form = new QFormLayout(&dialog);
+    auto *profile = new navidog::ui::Select;
+    auto *database = new navidog::ui::TextInput;
+    profile->addItem("请选择测试连接");
+    for (const auto &p : profiles_)
+        if (p.driver == navidog::DatabaseKind::MySQL && !p.readOnly && !p.http.enabled)
+            profile->addItem(p.name + " · " + p.host + ":" + QString::number(p.port), p.id);
+    form->addRow("测试连接", profile);
+    database->setMaxLength(64);
+    database->setPlaceholderText("已有的测试数据库名称");
+    form->addRow("测试数据库", database);
+    auto *help = new QLabel("请选择测试环境。副本会执行原过程中的 SQL，并使用测试库中的对象。"
+                            "非事务表写入和触发器外部副作用无法通过回滚撤销。");
+    help->setWordWrap(true);
+    form->addRow(help);
+    auto *confirmed = new navidog::ui::CheckBox("我确认这是可以写入的测试环境");
+    form->addRow(confirmed);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    auto *check = buttons->button(QDialogButtonBox::Ok);
+    check->setText("检查测试库");
+    auto update = [=] {
+        check->setEnabled(profile->currentIndex() > 0 && !database->text().trimmed().isEmpty() &&
+                          confirmed->isChecked());
+    };
+    connect(profile, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, [this, profile, database, confirmed, update](int) {
+        const auto id = profile->currentData().toString();
+        for (const auto &p : profiles_)
+            if (p.id == id) {
+                database->setText(p.database);
+                break;
+            }
+        confirmed->setChecked(false);
+        update();
+    });
+    connect(database, &QLineEdit::textChanged, &dialog, [=] {
+        confirmed->setChecked(false);
+        update();
+    });
+    connect(confirmed, &QCheckBox::toggled, &dialog, update);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    form->addRow(buttons);
+    update();
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    navidog::CatalogNode testDatabase;
+    testDatabase.kind = "database";
+    testDatabase.name = testDatabase.database = database->text().trimmed();
+    if (auto target = databaseToolProfile(profile->currentData().toString(), testDatabase))
+        pane->debugger->activateMySqlTestCopy(std::move(*target));
+}
+
 void MainWindow::openSource(QTreeWidgetItem* item, bool existing) {
     if (!item) return;
     auto node = item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>();

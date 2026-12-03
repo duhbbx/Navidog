@@ -27,6 +27,7 @@ class DebugPane final : public QWidget {
     bool active() const;
     void stop();
     void showAssistance();
+    void activateMySqlTestCopy(navidog::ConnectionProfile);
     QJsonObject sessionState() const;
     void restoreState(const QJsonObject &);
     void showGuide();
@@ -42,11 +43,13 @@ class DebugPane final : public QWidget {
     void activityChanged();
     void notice(const QString &);
     void activated();
+    void mysqlTestCopyRequested();
 
   private:
     SqlEditor *source_, *code_;
     DebugController *controller_;
     navidog::ConnectionProfile profile_;
+    std::optional<navidog::ConnectionProfile> mysqlTestProfile_;
     navidog::SourceDefinition definition_;
     navidog::DebugCapabilities capabilities_;
     navidog::DebugStart start_;
@@ -59,7 +62,7 @@ class DebugPane final : public QWidget {
     QSplitter *splitter_;
     QTabWidget *panels_;
     QToolButton *startButton_, *into_, *over_, *out_, *stop_, *check_,
-        *collapse_;
+        *collapse_, *mysqlCopyButton_;
     QLabel *status_, *inlineError_, *capability_;
     QStandardItemModel *variables_, *parameters_, *watchModel_, *stack_,
         *bpModel_, *checks_, *trace_;
@@ -69,6 +72,8 @@ class DebugPane final : public QWidget {
     QComboBox *keymap_;
     void inspect();
     void start();
+    void startMySqlTestCopy();
+    bool supportsMySqlTestCopy() const;
     void applySnapshot(const navidog::DebugSnapshot &);
     void updateControls();
     void renderBreakpoints();

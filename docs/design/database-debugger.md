@@ -11,7 +11,8 @@
 | openGauss、兼容 DBE_PLDEBUGGER 的 GaussDB | L2 | 专用协议的断点、单步、变量、调用栈、附加 | 检测实际 API、调试角色和精确 OID；单机 / 版本约束以服务器返回为准。不会把 PostgreSQL 协议用于 openGauss。 |
 | SQL Server | L2（外部调试） | 调用 SQL 导出和 L3 辅助操作 | Navidog 的跨平台 ODBC 连接没有 Windows/DCOM T-SQL 调试协议。可把调用 SQL 放入 Visual Studio；不显示假单步功能。 |
 | Azure SQL Database / Managed Instance 等托管 SQL | L3 | 输出、日志和选区执行 | 服务端不支持 T-SQL 交互调试。已知 Azure 版本直接降级；SQL Server 环境检查也识别 EngineEdition。 |
-| MySQL、MariaDB、TiDB、OceanBase MySQL 等 | L3 | 输出、日志和选区执行 | 无可用的原生交互调试 API。MySQL 函数禁止产生 SELECT 结果集，选择日志追踪。 |
+| MySQL 8.0 及以上 | L3 原生 / L2 测试副本 | 存储过程副本支持断点、继续、逐语句、变量和停止。输出、日志和选区执行可用于原定义。 | 必须明确选择有权创建和删除过程及表的可写测试库。函数选择日志追踪。 |
+| MariaDB、TiDB、OceanBase MySQL 等 | L3 | 输出、日志和选区执行 | 无可用的原生交互调试 API。MySQL 系函数不能返回 SELECT 结果集。 |
 | 其他数据库 | L3 | 根据 SQL 方言生成辅助 SQL | 不根据兼容方言推断存在调试 API。 |
 
 L1 是交互执行控制等级，并不表示服务端插件能暴露所有数据类型。上游 pldbgapi 不暴露 `record` 字段，且部分类型的 SQL NULL 与文本 `NULL` 使用相同传输表示；界面将这些值明确标为不可用 / 有歧义，禁止用歧义值求值。数组和 JSON 在资源上限内展开。
@@ -45,6 +46,14 @@ L1 是交互执行控制等级，并不表示服务端插件能暴露所有数�
 
 PolarDB 某些版本限制最多三个调试连接。通用 API 不能准确查询并原子预留厂商调试配额，因此展示配额提示，启动时把服务端拒绝原因原样呈现；不伪造“配额检测通过”。
 
+## MySQL 存储过程测试副本
+
+在已保存的存储过程定义页点「调试」→「在测试库调试副本」，选择已经配置的 MySQL 测试连接和已有的测试数据库。环境检查通过后，在调试源码左栏设断点，再点「启动调试」填写参数。调试从第一个可执行位置开始暂停。原定义里有 IN、OUT 或 INOUT 参数时可以在参数页查看当前值。
+
+副本在所选测试数据库内按原例程 SQL 模式生成，用连接用户的权限执行。控制连接读取暂停点快照，独立目标连接运行副本。继续会停在下一个已启用的断点，逐语句会停在下一个实际到达的可执行位置。运行出错、主动停止或结束后回滚未提交事务并尝试删除本次调试创建的对象。清理失败时输出具体对象和删除 SQL。
+
+首版覆盖常见变量声明与赋值、IF / CASE、循环、查询和常规 DML。断点按行启用或禁用，条件和次数断点仍适用于原生调试器。支持查看已进入作用域的变量。声明行、单独的 ELSEIF / WHEN 和隐式循环条件检查没有暂停点。函数、子过程调用、游标、异常处理器、诊断区读取、事务控制、DDL 和动态 SQL 暂不适用。执行依赖测试库已有的表和数据，非事务表写入及外部副作用无法通过回滚撤销。
+
 ## 线程、清理与资源约束
 
 - `include/navidog/debugger.hpp` / `src/core/debugger.cpp`：分级、检查、SQL 生成和不依赖 Widgets 的同步协议引擎；可注入驱动工厂验证协议。
@@ -57,6 +66,8 @@ PolarDB 某些版本限制最多三个调试连接。通用 API 不能准确查�
 ## 验证
 
 默认 `ctest` 包含分级、L3 无连接、SQL 转义、批次隔离、变量发现与作用域、协议句柄、命中规则、错误失效、Oracle / openGauss 独立协议以及 UI 草稿 / 源码 / 非模态降级测试。
+
+真实 MySQL：设置 `NAVIDOG_TEST_MYSQLD` 为本地服务端二进制，并运行 `build/navidog-mysql-schema-tests mysqlProcedureTestCopyDebugging`。测试创建临时实例和独立测试库，验证断点、单步、变量、跨库执行、停止、事务回滚和调试对象清理。
 
 真实 PostgreSQL：先为隔离 PostgreSQL 服务端安装官方 `pldebugger`，再运行 `scripts/test-debugger-postgres.sh`。脚本新建随机端口临时集群，结束删除；覆盖直接与上下文启动、父 / 子调用、帧切换、Step Out、条件 / 次数断点、正常结束、运行时错误和 Stop。
 

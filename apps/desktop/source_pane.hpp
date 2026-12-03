@@ -43,6 +43,7 @@ signals:
     void stopRequested();
     void callRequested();
     void debugRequested();
+    void mysqlTestCopyRequested();
     void debugQueryRequested(const QString&);
     void draftChanged();
     void formatRequested();

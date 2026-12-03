@@ -138,13 +138,19 @@ DebugPane::DebugPane(SqlEditor *source, QWidget *parent)
     auto *selection =
         new navidog::ui::Button("执行定义选区", "debugExecuteSelection");
     auto *copy = new navidog::ui::Button("复制调试上下文", "debugCopyContext");
+    mysqlCopyButton_ = new navidog::ui::Button("选择 MySQL 测试库…",
+                                               "debugChooseMySqlTestCopy");
+    assisted->addWidget(mysqlCopyButton_);
+    connect(mysqlCopyButton_, &QToolButton::clicked, this,
+            &DebugPane::mysqlTestCopyRequested);
     assisted->addWidget(output);
     assisted->addWidget(log);
     assisted->addWidget(create);
     assisted->addWidget(selection);
     assisted->addStretch();
     assisted->addWidget(copy);
-    assistedStrip->complete({output, log, create, selection, copy});
+    assistedStrip->complete(
+        {mysqlCopyButton_, output, log, create, selection, copy});
     layout->addWidget(assistedStrip);
     connect(output, &QToolButton::clicked, this,
             [this] { insertOutput(false); });
@@ -403,6 +409,11 @@ DebugPane::DebugPane(SqlEditor *source, QWidget *parent)
                                          : "正在检查或执行…");
                     // Execution markers are cleared by executionStarted, not
                     // heartbeat.
+                } else if (snapshot_.state == navidog::DebugState::Paused &&
+                           controller_->active()) {
+                    status_->setText(navidog::debugStateName(snapshot_.state) +
+                                     " · " + snapshot_.routine + ":" +
+                                     QString::number(snapshot_.line));
                 }
                 updateControls();
                 emit activityChanged();
@@ -484,6 +495,7 @@ void DebugPane::setContext(const navidog::ConnectionProfile &profile,
     if (active())
         return;
     profile_ = profile;
+    mysqlTestProfile_.reset();
     definition_ = definition;
     capabilities_ =
         navidog::debugCapabilities(profile.driver, profile.serverVersion);
@@ -519,13 +531,33 @@ void DebugPane::activate(const navidog::ConnectionProfile &profile,
     }
     inspect();
 }
+bool DebugPane::supportsMySqlTestCopy() const {
+    return profile_.driver == navidog::DatabaseKind::MySQL &&
+           definition_.node.kind == "procedure" && definition_.exists;
+}
+void DebugPane::activateMySqlTestCopy(navidog::ConnectionProfile profile) {
+    if (active() || !supportsMySqlTestCopy() ||
+        source_->toPlainText() != definition_.sql)
+        return;
+    mysqlTestProfile_ = std::move(profile);
+    capabilities_ = {};
+    capabilities_.backend = navidog::DebugBackend::MySqlTestCopy;
+    capabilities_.level = navidog::DebugLevel::Limited;
+    snapshot_ = {};
+    frame_ = 0;
+    code_->setPlainText(definition_.sql);
+    renderBreakpoints();
+    emit activated();
+    inspect();
+}
 void DebugPane::inspect() {
     if (source_->toPlainText() != definition_.sql && definition_.exists) {
         appendOutput("请先保存或重新读取例程定义，再启动交互调试。");
         return;
     }
-    if (!controller_->busy() && !controller_->active())
-        controller_->inspect(profile_, definition_.node);
+    if (!active())
+        controller_->inspect(mysqlTestProfile_ ? *mysqlTestProfile_ : profile_,
+                             definition_.node, mysqlTestProfile_.has_value());
 }
 void DebugPane::appendOutput(const QString &text) {
     emit notice(text.left(4096));
@@ -539,21 +571,33 @@ void DebugPane::updateControls() {
     const bool native =
         capabilities_.backend != navidog::DebugBackend::None &&
         capabilities_.backend != navidog::DebugBackend::SqlServerExternal;
+    const bool mysqlCopy =
+        capabilities_.backend == navidog::DebugBackend::MySqlTestCopy;
     for (auto *b : {startButton_, into_, over_, out_, stop_, check_}) {
-        b->setProperty("overflowExcluded", !native);
-        b->setVisible(native);
+        const bool visible =
+            native && (!mysqlCopy || (b != over_ && b != out_));
+        b->setProperty("overflowExcluded", !visible);
+        b->setVisible(visible);
     }
+    const bool chooseTestCopy = supportsMySqlTestCopy();
+    mysqlCopyButton_->setProperty("overflowExcluded", !chooseTestCopy);
+    mysqlCopyButton_->setVisible(chooseTestCopy);
+    mysqlCopyButton_->setEnabled(!busy && !controller_->active());
     code_->setVisible(native);
+    code_->setProperty("debugWatchUnavailable", mysqlCopy);
+    bpView_->setColumnHidden(3, mysqlCopy);
+    bpView_->setColumnHidden(4, mysqlCopy);
     for (int i = 0; i < 5; ++i)
-        panels_->setTabVisible(i, native);
+        panels_->setTabVisible(i, native && (!mysqlCopy || (i != 2 && i != 3)));
     if (!native && panels_->currentIndex() < 5)
         panels_->setCurrentIndex(7);
     startButton_->setText(paused ? "继续" : "启动调试");
     startButton_->setEnabled(
         !busy && (paused || capabilities_.ready &&
                                 source_->toPlainText() == definition_.sql));
-    for (auto *b : {into_, over_, out_})
-        b->setEnabled(!busy && paused);
+    into_->setEnabled(!busy && paused);
+    over_->setEnabled(!busy && paused && !mysqlCopy);
+    out_->setEnabled(!busy && paused && !mysqlCopy);
     stop_->setEnabled(busy || paused);
     check_->setEnabled(!busy && !controller_->active());
     bpView_->setEnabled(!busy);
@@ -609,6 +653,10 @@ void DebugPane::start() {
     }
     if (!capabilities_.ready)
         return;
+    if (capabilities_.backend == navidog::DebugBackend::MySqlTestCopy) {
+        startMySqlTestCopy();
+        return;
+    }
     navidog::ui::Dialog dialog(this);
     dialog.setObjectName("debugStartDialog");
     dialog.setWindowTitle("启动例程调试");
@@ -748,6 +796,75 @@ void DebugPane::start() {
     appendOutput(start_.inContext ? "等待目标会话…" : "启动独立目标会话…");
     controller_->start(start_, breakpoints_, watches_);
 }
+void DebugPane::startMySqlTestCopy() {
+    if (!mysqlTestProfile_)
+        return;
+    navidog::ui::Dialog dialog(this);
+    dialog.setObjectName("mysqlTestCopyStart");
+    dialog.setWindowTitle("启动 MySQL 测试副本");
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *target = new QLabel("测试库 " + mysqlTestProfile_->name + " / " +
+                              mysqlTestProfile_->database);
+    target->setTextFormat(Qt::PlainText);
+    layout->addWidget(target);
+    auto *help = new QLabel(
+        "在测试库创建临时调试对象。输入参数按过程类型转换，勾选 NULL "
+        "可传入空值。结束时回滚未提交事务并删除调试对象。");
+    help->setWordWrap(true);
+    layout->addWidget(help);
+    auto *params = new QStandardItemModel(&dialog);
+    params->setHorizontalHeaderLabels(
+        {"参数", "类型 / 模式", "输入值", "NULL"});
+    for (const auto &parameter : definition_.parameters) {
+        auto *value = new QStandardItem;
+        auto *null = cell({});
+        null->setCheckable(true);
+        null->setCheckState(Qt::Checked);
+        const bool output = parameter.detail.startsWith("OUT ");
+        value->setEditable(!output);
+        null->setEnabled(!output);
+        params->appendRow(
+            {cell(parameter.name), cell(parameter.detail), value, null});
+    }
+    if (params->rowCount()) {
+        auto *view = new QTreeView;
+        view->setObjectName("mysqlTestCopyParameters");
+        view->setModel(params);
+        view->setRootIsDecorated(false);
+        view->setAlternatingRowColors(true);
+        view->header()->setSectionResizeMode(2, QHeaderView::Stretch);
+        layout->addWidget(view);
+        connect(
+            params, &QStandardItemModel::itemChanged, &dialog,
+            [params](QStandardItem *item) {
+                if (item->column() == 2)
+                    params->item(item->row(), 3)->setCheckState(Qt::Unchecked);
+            });
+    }
+    auto *buttons =
+        new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    buttons->button(QDialogButtonBox::Ok)->setText("启动测试副本");
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    layout->addWidget(buttons);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    start_ = {};
+    start_.definition = definition_;
+    start_.invocation = "测试库 " + mysqlTestProfile_->name + " / " +
+                        mysqlTestProfile_->database;
+    for (int i = 0; i < params->rowCount(); ++i) {
+        const bool isNull = params->item(i, 3)->checkState() == Qt::Checked;
+        const auto value = params->item(i, 2)->text();
+        start_.mysqlArguments << (isNull ? QVariant{} : QVariant(value));
+        start_.invocation += "\n" + params->item(i, 0)->text() + " = " +
+                             (isNull ? "NULL" : value.left(4096));
+    }
+    frame_ = 0;
+    snapshot_.state = navidog::DebugState::Starting;
+    appendOutput("正在创建并启动 MySQL 测试副本…");
+    controller_->start(start_, breakpoints_, {});
+}
 void DebugPane::applySnapshot(const navidog::DebugSnapshot &snapshot) {
     snapshot_ = snapshot;
     frame_ = snapshot.selectedFrame;
@@ -869,6 +986,12 @@ void DebugPane::toggleBreakpoint(int line, bool disable) {
             emit changed();
             return;
         }
+    if (capabilities_.backend == navidog::DebugBackend::MySqlTestCopy &&
+        !snapshot_.executableLines.isEmpty() &&
+        !snapshot_.executableLines.contains(line)) {
+        appendOutput(QString("第 %1 行没有可暂停的语句。").arg(line));
+        return;
+    }
     navidog::DebugBreakpoint b;
     b.key = key;
     b.routine = sourceRoutine();
@@ -880,7 +1003,8 @@ void DebugPane::toggleBreakpoint(int line, bool disable) {
     emit changed();
 }
 void DebugPane::editBreakpoint(int row) {
-    if (controller_->busy() || row < 0 || row >= breakpoints_.size())
+    if (controller_->busy() || row < 0 || row >= breakpoints_.size() ||
+        capabilities_.backend == navidog::DebugBackend::MySqlTestCopy)
         return;
     navidog::ui::Dialog dialog(this);
     dialog.setWindowTitle("断点条件");
@@ -912,7 +1036,8 @@ void DebugPane::sync() {
         controller_->refresh(frame_, breakpoints_, watches_);
 }
 void DebugPane::addWatch() {
-    if (watches_.size() >= 128)
+    if (watches_.size() >= 128 ||
+        capabilities_.backend == navidog::DebugBackend::MySqlTestCopy)
         return;
     bool ok = false;
     auto selection = code_->textCursor().selectedText();
@@ -1055,10 +1180,25 @@ void DebugPane::showAssistance() {
     label->setTextFormat(Qt::PlainText);
     label->setWordWrap(true);
     layout->addWidget(label);
+    if (supportsMySqlTestCopy()) {
+        auto *copy = new navidog::ui::Button("在测试库调试副本…",
+                                             "mysqlTestCopyRequested");
+        copy->setToolTip(
+            "为存储过程的测试副本提供断点、继续、逐语句和变量查看");
+        layout->addWidget(copy);
+        connect(copy, &QToolButton::clicked, this, [this, dialog] {
+            dialog->close();
+            emit mysqlTestCopyRequested();
+        });
+    }
     for (int action = 0; action < 5; ++action) {
         auto *button = new navidog::ui::Button(
             QStringList{"插入调试输出…", "创建调试日志表…", "插入日志写入…",
-                        "查看调试轨迹", "生成调用 SQL / 外部调试"}[action],
+                        "查看调试轨迹",
+                        capabilities_.backend ==
+                                navidog::DebugBackend::SqlServerExternal
+                            ? "生成调用 SQL / 外部调试"
+                            : "生成调用 SQL"}[action],
             "debugAssistance" + QString::number(action));
         layout->addWidget(button);
         connect(button, &QToolButton::clicked, this, [this, dialog, action] {

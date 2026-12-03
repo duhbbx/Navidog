@@ -652,7 +652,15 @@ void SqlEditor::contextMenuEvent(QContextMenuEvent *event) {
       QTimer::singleShot(0,this,[this]{emit optimizationRequested();});
     });
   }
-  if(debugGutter_){menu.addSeparator();menu.addAction("添加监视…",this,&SqlEditor::debugWatchRequested);auto* breakpoint=menu.addAction("切换当前行断点");connect(breakpoint,&QAction::triggered,this,[this]{emit debugBreakpointRequested(textCursor().blockNumber()+1,false);});}
+  if (debugGutter_) {
+    menu.addSeparator();
+    if (!property("debugWatchUnavailable").toBool())
+      menu.addAction("添加监视…", this, &SqlEditor::debugWatchRequested);
+    auto* breakpoint = menu.addAction("切换当前行断点");
+    connect(breakpoint, &QAction::triggered, this, [this] {
+      emit debugBreakpointRequested(textCursor().blockNumber()+1, false);
+    });
+  }
   if(debugAssistance_){menu.addSeparator();for(int action=0;action<4;++action){auto* item=menu.addAction(QStringList{"插入调试 SELECT / 输出…","创建调试日志表…","插入日志写入…","分段执行选区…"}[action]);connect(item,&QAction::triggered,this,[this,action]{emit debugAssistRequested(action);});}}
   menu.execAt(event->globalPos(),this);
   event->accept();

@@ -3,6 +3,7 @@
 #include "source_design.hpp"
 #include <QJsonObject>
 #include <QMap>
+#include <QSet>
 #include <functional>
 
 namespace navidog {
@@ -12,6 +13,7 @@ enum class DebugBackend {
     Postgres,
     Oracle,
     OpenGauss,
+    MySqlTestCopy,
     SqlServerExternal
 };
 enum class DebugState {
@@ -57,6 +59,7 @@ struct DebugSnapshot {
     DebugState state = DebugState::Idle;
     QVector<DebugVariable> variables, watches;
     QVector<DebugFrame> frames;
+    QSet<int> executableLines;
     QString source, sourceKey, routine, schema, error, output;
     int line = 0, selectedFrame = 0;
 };
@@ -64,6 +67,7 @@ struct DebugStart {
     SourceDefinition definition;
     // The user explicitly reviews this invocation before executing it.
     QString invocation;
+    QVector<QVariant> mysqlArguments;
     bool inContext = false;
     QString attachId, attachNode;
     int attachPort = 0, targetPid = 0;
@@ -105,7 +109,8 @@ class DebugSession {
     ~DebugSession();
     DebugSession(const DebugSession &) = delete;
     DebugSession &operator=(const DebugSession &) = delete;
-    DebugCapabilities inspect(const CatalogNode &, const Cancellation &);
+    DebugCapabilities inspect(const CatalogNode &, const Cancellation &,
+                              bool mysqlTestCopy = false);
     DebugSnapshot start(const DebugStart &, QVector<DebugBreakpoint>,
                         QStringList, const Cancellation &,
                         const Cancellation &targetCancel);
@@ -113,7 +118,7 @@ class DebugSession {
     DebugSnapshot refresh(int frame, QVector<DebugBreakpoint>, QStringList,
                           const Cancellation &);
     DebugSnapshot stop();
-    void heartbeat();
+    std::optional<DebugSnapshot> heartbeat();
 
   private:
     struct Impl;

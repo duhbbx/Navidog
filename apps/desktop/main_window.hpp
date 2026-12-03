@@ -88,6 +88,7 @@ class MainWindow final : public QMainWindow {
     std::optional<navidog::ConnectionProfile>
     databaseToolProfile(const QString &, const navidog::CatalogNode &);
     void editDatabaseProperties(const QString &, const navidog::CatalogNode &);
+    void chooseMySqlDebugCopy(SourcePane *);
     void openDatabaseConsole(const QString &, const navidog::CatalogNode &);
     bool databaseConsoleHasTransaction(QWidget *) const;
     void openDatabaseSearch(const QString &, const navidog::CatalogNode &);
