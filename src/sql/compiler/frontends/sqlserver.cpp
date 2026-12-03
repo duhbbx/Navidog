@@ -1,6 +1,6 @@
 #include "frontends.hpp"
 #include "../sqlserver_keywords.hpp"
-#include "../sqlserver_hierarchyid.hpp"
+#include "../sqlserver_type_methods.hpp"
 #include "../sqlserver_session.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include <algorithm>
@@ -477,11 +477,14 @@ ExprId SQLServerParser::postfix(ExprId base) {
     const bool methodProbe = nameCompletionProbe_ && cursor_ + 1 < tokens_.size() &&
         tokens_[cursor_ + 1].range.begin == nameCompletionProbe_->offset;
     bool scoped = false;
+    std::optional<SqlServerMethodOwner> typeOwner;
     QualifiedName name;
     if (at("::") && input.kind == ExprKind::Name) {
       std::vector<std::string> owner;
       for (const auto &part : input.name) owner.push_back(context_.ast.identifier(part.identifier));
-      if (!sqlServerHierarchyIdName(owner)) return base;
+      typeOwner = sqlServerMethodOwner(owner);
+      if (!typeOwner || std::none_of(sqlServerTypeMethods.begin(), sqlServerTypeMethods.end(),
+              [&](const auto &method) { return method.owner == *typeOwner && method.staticMethod; })) return base;
       name = input.name;
       scoped = true;
     } else if (!(at(".") && (at("(", 2) || methodProbe) &&
@@ -494,7 +497,7 @@ ExprId SQLServerParser::postfix(ExprId base) {
     std::vector<ExprId> arguments;
     if (!scoped) arguments.push_back(base);
     if (methodProbe) {
-      if (scoped) nameCompletionProbe_->sqlServerHierarchyStatic = true;
+      if (scoped) nameCompletionProbe_->sqlServerStaticMethod = typeOwner;
       else nameCompletionProbe_->sqlServerMethodReceiver = receiverRange;
       if (!at("(", 1)) {
         const auto marker = take();

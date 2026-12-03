@@ -93,6 +93,21 @@ int main() {
             "hierarchyid completion lost method identifier quoting");
     }
     {
+      constexpr auto tsql = Dialect::SQLServer;
+      const auto document = complete(tsql, "DECLARE @doc xml; SELECT @doc.|;");
+      expect(document, "exist", CompletionKind::Function);
+      expect(document, "query", CompletionKind::Function);
+      expect(document, "value", CompletionKind::Function);
+      check(!find(document, "GetLevel", CompletionKind::Function),
+            "hierarchyid methods suggested for XML");
+      expect(complete(tsql, "DECLARE @doc xml; SELECT @doc.query('/r').va|;"),
+             "value", CompletionKind::Function);
+      expect(complete(tsql, "CREATE TABLE #docs (body xml); SELECT d.body.qu| FROM #docs d;"),
+             "query", CompletionKind::Function);
+      expect(complete(tsql, "SELECT CAST('<r/>' AS xml).ex|;"),
+             "exist", CompletionKind::Function);
+    }
+    {
       constexpr auto pg = Dialect::PostgreSQL;
       const std::string declared = "CREATE TYPE public.address AS (code integer, \"Zip Code\" integer); ";
       expect(complete(pg, "ALTER TY|"), "TYPE", CompletionKind::Keyword);

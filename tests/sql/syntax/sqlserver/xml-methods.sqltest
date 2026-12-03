@@ -1,0 +1,83 @@
+# Native XML scalar methods. XQuery text remains a SQL string literal.
+
+case scalar-xml-methods valid <<SQL
+DECLARE @doc xml = N'<r><a>42</a></r>';
+SELECT @doc.value('(/r/a/text())[1]', 'int'), @doc.exist('/r'), @doc.query('/r');
+SQL
+
+case native-type-literal valid <<SQL
+DECLARE @doc xml;
+SELECT @doc.value(N'(/r/a/text())[1]', N'sys.int'), @doc.value('(/r/a/text())[1]', 'nvarchar(max)');
+SQL
+
+case chained-xml-methods valid <<SQL
+DECLARE @doc xml;
+SELECT @doc.query('/r').[value]('(/r/a/text())[1]', 'decimal(12,3)');
+SQL
+
+case declared-xml-column valid <<SQL
+CREATE TABLE #docs (body xml);
+SELECT d.body.value('(/r/a/@id)[1]', 'int'), body.exist('/r') FROM #docs AS d;
+SQL
+
+case parenthesized-argument valid <<SQL
+SELECT CAST('<r/>' AS xml).query(('/r'));
+SQL
+
+case quoted-identifier-off semantic-error InvalidQueryShape <<SQL
+SET QUOTED_IDENTIFIER OFF;
+DECLARE @doc xml;
+SELECT @doc.query('/r');
+SQL
+
+case quoted-identifier-reenabled valid <<SQL
+SET QUOTED_IDENTIFIER OFF;
+SET QUOTED_IDENTIFIER ON;
+DECLARE @doc xml;
+SELECT @doc.query('/r');
+SQL
+
+case xml-method-case-sensitive semantic-error UnknownRoutine <<SQL
+DECLARE @doc xml;
+SELECT @doc.VALUE('(/r/a/text())[1]', 'int');
+SQL
+
+case xml-method-arity semantic-error RoutineArgumentCount <<SQL
+DECLARE @doc xml;
+SELECT @doc.value('/r');
+SQL
+
+case xquery-must-be-literal semantic-error InvalidQueryShape <<SQL
+DECLARE @doc xml, @q nvarchar(40);
+SELECT @doc.exist(@q);
+SQL
+
+case concatenation-is-not-xquery-literal semantic-error InvalidQueryShape <<SQL
+DECLARE @doc xml;
+SELECT @doc.query('/r' + '/a');
+SQL
+
+case result-type-must-be-literal semantic-error InvalidQueryShape <<SQL
+DECLARE @doc xml, @t nvarchar(40);
+SELECT @doc.value('(/r/a/text())[1]', @t);
+SQL
+
+case xml-type-not-scalar-value-result semantic-error InvalidQueryShape <<SQL
+DECLARE @doc xml;
+SELECT @doc.value('(/r/a/text())[1]', 'xml');
+SQL
+
+case legacy-lob-not-xml-value-result semantic-error InvalidQueryShape <<SQL
+DECLARE @doc xml;
+SELECT @doc.value('(/r/a/text())[1]', 'sys.ntext');
+SQL
+
+case clr-type-not-xml-value-result semantic-error InvalidQueryShape <<SQL
+DECLARE @doc xml;
+SELECT @doc.value('(/r/a/text())[1]', 'geometry');
+SQL
+
+case invalid-precision-in-xml-value-result semantic-error InvalidQueryShape <<SQL
+DECLARE @doc xml;
+SELECT @doc.value('(/r/a/text())[1]', 'decimal(700,1)');
+SQL

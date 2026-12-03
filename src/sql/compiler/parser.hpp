@@ -7,6 +7,7 @@
 
 namespace navidog::sql::compiler {
 struct SqlServerJsonSyntax;
+enum class SqlServerMethodOwner;
 void lex(Compilation &compilation, bool opaqueComments = false,
          bool recoverSymbols = false);
 inline char oracleAlternativeQuoteCloser(char opening) {
@@ -184,7 +185,7 @@ struct NameCompletionProbe {
   std::optional<std::vector<std::string>> tiDbTtlColumns = {};
   bool sqlServerExecValue = false, sqlServerIndexPartitionExpression = false;
   bool sqlServerSchemaBoundView = false;
-  bool sqlServerHierarchyStatic = false;
+  std::optional<SqlServerMethodOwner> sqlServerStaticMethod = {};
   std::optional<SourceRange> sqlServerMethodReceiver = {};
   SqlServerFullTextCompletion sqlServerFullText = SqlServerFullTextCompletion::None;
   std::vector<std::string> sqlServerFullTextTable;

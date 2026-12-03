@@ -22,7 +22,7 @@
 #include "postgres_temporal_constraints.hpp"
 #include "postgres_partition.hpp"
 #include "sqlserver_local_scalar.hpp"
-#include "sqlserver_hierarchyid.hpp"
+#include "sqlserver_type_methods.hpp"
 #include "sqlserver_permissions.hpp"
 #include "sqlserver_syntax.hpp"
 #include <algorithm>
@@ -666,6 +666,7 @@ public:
         names.sqlServerScalarsComplete = batch.sqlServerScalarsComplete;
       }
       names.sqlServerAnsiNulls = language.sqlServerAnsiNulls;
+      names.sqlServerQuotedIdentifier = language.sqlServerQuotedIdentifier;
       scalarDeclarationNames.clear();
       if (s.sqlServerScalarDeclarations)
         for (const auto &declaration : *s.sqlServerScalarDeclarations) {
@@ -1173,7 +1174,7 @@ public:
         if (out.kind == ExprKind::Call && (e.name.size() == 2 || e.name.size() == 3))
           pendingQueries.sqlServerReceivers.emplace(ids[id],
               SourceRange{e.range.begin, e.name[e.name.size() - 2].range.end});
-        prepareSqlServerHierarchyType(m, out);
+        prepareSqlServerMethodType(m, out);
       }
       m.expressions.push_back(std::move(out));
     }
@@ -7509,19 +7510,21 @@ private:
     }
   }
 
-  void prepareSqlServerHierarchyType(const ModelSelect &query, ModelExpression &expression) {
+  void prepareSqlServerMethodType(const ModelSelect &query, ModelExpression &expression) {
     SqlType type;
-    if (expression.castType && sqlServerHierarchyIdName(expression.castType->name)) {
+    if (expression.castType && sqlServerMethodOwner(expression.castType->name)) {
       const auto declared = resolveDeclaredType(*expression.castType, c.model.sourceProfile(), TypeUse::Cast);
       if (!declared.error.empty()) return;
       type = declared.type;
     } else if (expression.kind == ExprKind::SqlServerTypeMethod) {
       const bool scoped = expression.value == "::";
-      if (!scoped && !sqlServerHierarchyIdName(c.model.types.get(
-              query.expressions.at(expression.operands.front()).sqlType).opaqueName)) return;
-      const auto *method = sqlServerHierarchyMethod(expression.name.back(), scoped);
+      const auto owner = scoped ? sqlServerMethodOwner(expression.name, true) : sqlServerMethodOwner(
+          c.model.types.get(query.expressions.at(expression.operands.front()).sqlType).opaqueName);
+      if (!owner) return;
+      const auto *method = sqlServerTypeMethod(*owner, expression.name.back(), scoped);
       if (!method || expression.operands.size() != method->arity + (scoped ? 0u : 1u)) return;
-      type = sqlServerHierarchyResult(*method);
+      if (method->result == SqlServerMethodResult::LiteralType) return;
+      type = sqlServerFixedMethodType(*method);
     } else {
       return;
     }
@@ -7543,8 +7546,8 @@ private:
     receiver.name.assign(call.name.begin(), std::prev(call.name.end()));
     receiver.nameQuoted.assign(call.nameQuoted.begin(), std::prev(call.nameQuoted.end()));
     const bool qualified = receiver.name.size() > 1;
-    const auto *method = sqlServerHierarchyMethod(call.name.back(), false);
     const ColumnDefinition *column = nullptr;
+    std::optional<SqlServerMethodOwner> owner;
     bool ambiguous = false;
     const auto inspect = [&](const Frame &frame) {
       const auto found = lookup(frame, receiver);
@@ -7552,11 +7555,14 @@ private:
       if (!found.complete) return true;
       for (const auto &binding : found.bindings) {
         const auto &candidate = frame.query->tables.at(binding.table).definition->columns.at(binding.column);
-        const auto hierarchy = candidate.sqlType && sqlServerHierarchyIdName(candidate.sqlType->opaqueName);
-        if (hierarchy || (qualified && found.bindings.size() == 1 && method &&
-                           candidate.type != ValueType::Unknown)) {
+        const auto type = candidate.sqlType ? sqlServerMethodOwner(candidate.sqlType->opaqueName) : std::nullopt;
+        if (type || (qualified && found.bindings.size() == 1 && candidate.type != ValueType::Unknown &&
+                     std::any_of(sqlServerTypeMethods.begin(), sqlServerTypeMethods.end(), [&](const auto &method) {
+                       return !method.staticMethod && method.name == call.name.back();
+                     }))) {
           column = &candidate;
           receiver.binding = binding;
+          owner = type;
         }
       }
       ambiguous = column && found.bindings.size() > 1;
@@ -7572,8 +7578,8 @@ private:
     }
     const auto routines = catalog ? catalog->findRoutines(names, call.name, false) : std::vector<RoutineDefinition>{};
     if (!routines.empty()) {
-      if (!column->sqlType || !sqlServerHierarchyIdName(column->sqlType->opaqueName) ||
-          !method || method->arity != call.argumentCount()) return false;
+      const auto *method = owner ? sqlServerTypeMethod(*owner, call.name.back(), false) : nullptr;
+      if (!method || method->arity != call.argumentCount()) return false;
       c.report(DiagnosticCode::InvalidQueryShape, call.origin,
                "ambiguous SQL Server invocation matches both a column method and a user-defined function");
       return true;
@@ -7599,7 +7605,7 @@ private:
     call.nameQuoted.erase(call.nameQuoted.begin(), std::prev(call.nameQuoted.end()));
     call.operands.insert(call.operands.begin(), receiverId);
     query.expressions.push_back(std::move(receiver));
-    prepareSqlServerHierarchyType(query, query.expressions.at(id));
+    prepareSqlServerMethodType(query, query.expressions.at(id));
     return true;
   }
 

@@ -1,6 +1,6 @@
 #include "parser.hpp"
 #include "sqlserver_syntax.hpp"
-#include "sqlserver_hierarchyid.hpp"
+#include "sqlserver_type_methods.hpp"
 #include <algorithm>
 #include <charconv>
 #include <limits>
@@ -153,11 +153,26 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
   TypeResolution result;auto &type=result.type;
   type.arrayDimensions=dialect==Dialect::PostgreSQL && syntax.arrayDimensions>0?1:syntax.arrayDimensions;
   if(syntax.name.empty())return result;
-  if (dialect == Dialect::SQLServer && sqlServerHierarchyIdName(syntax.name)) {
-    if (!syntax.arguments.empty() || !syntax.modifiers.empty() || syntax.arrayDimensions)
-      result.error = "hierarchyid does not accept type modifiers";
-    else type.opaqueName = {"hierarchyid"};
-    return result;
+  if (dialect == Dialect::SQLServer)
+    if (const auto owner = sqlServerMethodOwner(syntax.name)) {
+      const auto name = sqlServerMethodOwnerName(*owner);
+      if (!syntax.arguments.empty() || !syntax.modifiers.empty() || syntax.arrayDimensions)
+        result.error = std::string(name) + " does not accept these type modifiers";
+      else type.opaqueName = {std::string(name)};
+      return result;
+    }
+  if (dialect == Dialect::SQLServer && syntax.name.size() == 2 && upper(syntax.name.front()) == "SYS") {
+    static const std::set<std::string> nativeTypes{
+        "BIGINT", "BINARY", "BIT", "CHAR", "DATE", "DATETIME", "DATETIME2", "DATETIMEOFFSET",
+        "DECIMAL", "FLOAT", "IMAGE", "INT", "MONEY", "NCHAR", "NTEXT", "NUMERIC", "NVARCHAR",
+        "REAL", "SMALLDATETIME", "SMALLINT", "SMALLMONEY", "TEXT", "TIME", "TINYINT",
+        "UNIQUEIDENTIFIER", "VARBINARY", "VARCHAR"};
+    if (nativeTypes.count(upper(syntax.name.back()))) {
+      auto plain = syntax;
+      plain.name.erase(plain.name.begin());
+      if (!plain.nameQuoted.empty()) plain.nameQuoted.erase(plain.nameQuoted.begin());
+      return resolveDeclaredType(plain, dialect, use);
+    }
   }
   if (dialect == Dialect::H2)
     for (const auto maximum : syntax.h2ArrayCardinalities)

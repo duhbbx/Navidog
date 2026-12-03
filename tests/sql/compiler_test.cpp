@@ -87,6 +87,32 @@ void sqlServerHierarchyId() {
   success(*explicitReceiver);
   CHECK(projection(*explicitReceiver).kind == ExprKind::SqlServerTypeMethod);
 }
+void sqlServerXmlScalars() {
+  constexpr auto dialect = Dialect::SQLServer;
+  const std::string source = "SELECT CAST('<r><a>42</a></r>' AS xml).query('/r'), "
+      "CAST('<r/>' AS xml).exist('false()'), "
+      "CAST('<r><a>42</a></r>' AS xml).value('(/r/a/text())[1]', 'sys.int'), "
+      "CAST('<r><a>42</a></r>' AS xml).value('(/r/a/text())[1]', 'decimal(12,3)');";
+  const auto result = compile(dialect, source);
+  success(*result);
+  const auto typed = [&](std::size_t index) -> const SqlType & {
+    const auto &expression = projection(*result, index);
+    CHECK(expression.kind == ExprKind::SqlServerTypeMethod);
+    return result->model.types.get(expression.sqlType);
+  };
+  CHECK(typed(0).opaqueName == std::vector<std::string>{"xml"});
+  CHECK(typed(1).family == TypeFamily::Integer && typed(1).bits == 1);
+  CHECK(typed(2).family == TypeFamily::Integer && typed(2).bits == 32);
+  CHECK(typed(3).family == TypeFamily::Decimal && typed(3).precision == 12 && typed(3).scale == 3);
+  CHECK(typed(3).nullability == Nullability::Nullable);
+  const auto generated = generateSql(result->model, dialect);
+  CHECK(generated.ok() && generated.sql.find(".[value](") != std::string::npos);
+  success(*compile(dialect, generated.sql));
+  CHECK(!generateSql(result->model, Dialect::PostgreSQL).ok());
+  const auto formatted = formatSql(dialect, source);
+  CHECK(formatted.ok() && formatted.syntaxSupported && formatted.sql.find(".value(") != std::string::npos);
+  success(*compile(dialect, formatted.sql));
+}
 void openGaussProfileAndCompatibility() {
   const auto profile = parseDialectProfile("openGauss");
   CHECK(profile && profile->dialect == Dialect::PostgreSQL && profile->extension == SqlExtension::OpenGauss);
@@ -8546,6 +8572,7 @@ int main() {
   const std::vector<std::pair<const char *, std::function<void()>>> tests = {
       {"dialects", dialects},
       {"SQL Server hierarchyid methods parse, retain exact types and emit natively", sqlServerHierarchyId},
+      {"SQL Server XML scalar methods retain XQuery literals and precise result types", sqlServerXmlScalars},
       {"visible columns follow each dialect's ordering rules", invisibleColumnOrdinals},
       {"Db2 frontend preserves native identifiers and read semantics", db2Frontend},
       {"PostgreSQL generated columns preserve storage and expression constraints", postgresVirtualGeneratedColumns},

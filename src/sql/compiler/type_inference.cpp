@@ -3,7 +3,7 @@
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "postgres_temporal_constraints.hpp"
 #include "sqlserver_syntax.hpp"
-#include "sqlserver_hierarchyid.hpp"
+#include "sqlserver_type_methods.hpp"
 #include "conversion_internal.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
@@ -499,6 +499,7 @@ class Inference {
   std::map<std::tuple<QueryId,std::size_t,std::size_t>,SqlType> unpivotTypes;
   std::map<std::pair<QueryId,ExprId>, SqlType> arrayCastTypes;
   std::map<std::pair<QueryId,ExprId>,std::vector<std::size_t>> arrayShapes;
+  std::map<std::string, std::optional<SqlType>, std::less<>> sqlServerXmlValueTypes;
   [[noreturn]] void limit(const char *text) {c.report(DiagnosticCode::ResourceLimit,{},text);throw CompilationAborted{};}
   void tick(std::size_t depth) {
     if((++visits & 255u)==0)checkStop(c);
@@ -514,6 +515,16 @@ class Inference {
     const auto type = resolveDeclaredType(syntax, c.model.sourceProfile(), use);
     if(!type.error.empty())c.report(DiagnosticCode::InvalidQueryShape,syntax.origin,type.error);
     intern(type.error.empty()?type.type:SqlType{});
+  }
+  std::optional<SqlType> sqlServerXmlValueType(const std::string &literal) {
+    if (const auto found = sqlServerXmlValueTypes.find(literal); found != sqlServerXmlValueTypes.end())
+      return found->second;
+    const auto result = catalogTypeFromText(Dialect::SQLServer, literal);
+    // Common return types repeat across projections. Bound the cache for
+    // queries with many independently chosen type literals.
+    if (sqlServerXmlValueTypes.size() < 64 && literal.size() < 256)
+      sqlServerXmlValueTypes.emplace(literal, result);
+    return result;
   }
   SqlType commonResult(const std::vector<SqlType> &types,
                        std::optional<SourceRange> conflict = {}) {
@@ -1659,7 +1670,7 @@ class Inference {
         validate(*e.castType, TypeUse::Cast);
         const auto resolved = resolveDeclaredType(*e.castType, c.model.sourceProfile(), TypeUse::Cast);
         type=resolved.error.empty()?resolved.type:SqlType{};
-        if (c.dialect == Dialect::SQLServer && sqlServerHierarchyIdName(type.opaqueName) &&
+        if (c.dialect == Dialect::SQLServer && sqlServerMethodOwner(type.opaqueName) == SqlServerMethodOwner::HierarchyId &&
             child(0).family == TypeFamily::Integer)
           c.report(DiagnosticCode::InvalidQueryShape, e.origin,
                    "SQL Server does not support an integer cast to hierarchyid");
@@ -1677,16 +1688,17 @@ class Inference {
       break;
     case ExprKind::SqlServerTypeMethod: {
       const bool scoped = e.value == "::";
-      if (!scoped && !sqlServerHierarchyIdName(child(0).opaqueName)) {
-        if (child(0).family != TypeFamily::Unknown && child(0).family != TypeFamily::Null)
+      const auto owner = scoped ? sqlServerMethodOwner(e.name, true) : sqlServerMethodOwner(child(0).opaqueName);
+      if (!owner) {
+        if (!scoped && child(0).family != TypeFamily::Unknown && child(0).family != TypeFamily::Null)
           c.report(DiagnosticCode::InvalidQueryShape, e.origin,
                    "SQL Server type methods require a CLR or XML receiver");
         break;
       }
-      const auto *method = sqlServerHierarchyMethod(e.name.back(), scoped);
+      const auto *method = sqlServerTypeMethod(*owner, e.name.back(), scoped);
       if (!method) {
         c.report(DiagnosticCode::UnknownRoutine, e.origin,
-                 "hierarchyid has no matching case-sensitive method " + e.name.back());
+                 std::string(sqlServerMethodOwnerName(*owner)) + " has no matching case-sensitive method " + e.name.back());
         break;
       }
       const std::size_t actual = operands.size() - (scoped ? 0u : 1u);
@@ -1695,11 +1707,37 @@ class Inference {
                  std::string(method->name) + " requires " + std::to_string(method->arity) + " argument(s)");
         break;
       }
-      if (method->name == "GetAncestor" && child(0).nullability == Nullability::NotNull)
+      if (*owner == SqlServerMethodOwner::HierarchyId && method->name == "GetAncestor" &&
+          child(0).nullability == Nullability::NotNull)
         if (const auto depth = exactSignedIntegerLiteral(q, e.operands[1]); depth && *depth < 0)
           c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands[1]).origin,
                    "GetAncestor does not accept a negative level count");
-      type = sqlServerHierarchyResult(*method);
+      if (*owner == SqlServerMethodOwner::Xml) {
+        if (!q.context.sqlServerQuotedIdentifier.value_or(c.options.sqlServerQuotedIdentifier))
+          c.report(DiagnosticCode::InvalidQueryShape, e.origin,
+                   "XML scalar methods require SET QUOTED_IDENTIFIER ON");
+        for (std::size_t i = 1; i < e.operands.size(); ++i) {
+          const auto &argument = q.expressions.at(e.operands[i]);
+          if (argument.kind != ExprKind::String)
+            c.report(DiagnosticCode::InvalidQueryShape, argument.origin,
+                     i == 1 ? "the XML method's XQuery argument must be a string literal" :
+                              "the XML value method's SQL type must be a string literal");
+        }
+      }
+      if (method->result == SqlServerMethodResult::LiteralType) {
+        const auto &result = q.expressions.at(e.operands[2]);
+        if (result.kind != ExprKind::String || result.value.size() > 4096) break;
+        const auto resolved = sqlServerXmlValueType(result.value);
+        if (!resolved || sqlServerForbiddenXmlValueType(*resolved)) {
+          c.report(DiagnosticCode::InvalidQueryShape, result.origin,
+                   "invalid SQL type for the XML value method");
+          break;
+        }
+        type = *resolved;
+        type.nullability = Nullability::Nullable;
+      } else {
+        type = sqlServerFixedMethodType(*method);
+      }
       e.type = valueCategory(type);
       break;
     }

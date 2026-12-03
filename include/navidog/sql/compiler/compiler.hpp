@@ -3324,6 +3324,7 @@ struct NameResolutionContext {
   // A null pointer denotes current data. An empty string denotes a timestamp
   // whose value depends on runtime evaluation.
   std::shared_ptr<const std::string> cockroachTransactionTimestamp = {};
+  std::optional<bool> sqlServerQuotedIdentifier;
 };
 bool oraclePackagedRoutineMatches(const NameResolutionContext &, const RoutineDefinition &,
                                   const std::vector<std::string> &);
