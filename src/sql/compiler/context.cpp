@@ -240,6 +240,8 @@ const char *statementKindName(StatementKind k) {
     return "GRANT";
   case StatementKind::Revoke:
     return "REVOKE";
+  case StatementKind::MySqlSignal:
+    return "SIGNAL";
   case StatementKind::MySqlSetVariables:
     return "SET";
   case StatementKind::TiDbRecovery:

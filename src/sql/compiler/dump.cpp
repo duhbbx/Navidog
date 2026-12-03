@@ -1,4 +1,5 @@
 #include "bounded_output.hpp"
+#include "conversion_internal.hpp"
 #include "navidog/sql/compiler/compiler.hpp"
 #include "postgres_explain.hpp"
 #include "postgres_privileges.hpp"
@@ -1691,6 +1692,24 @@ void postgresPrivilegeJson(std::ostream &out, const Compilation &compilation,
   }
   out << '}';
 }
+void mysqlSignalJson(std::ostream &out, const std::shared_ptr<const MySqlSignalSpec> &signal,
+                     const std::vector<ExprId> &values) {
+  if (!signal) return;
+  out << ",\"mysqlSignal\":{\"resignal\":" << (signal->resignal ? "true" : "false") << ",\"sqlState\":" << json(signal->sqlState);
+  if (signal->conditionName) out << ",\"conditionName\":" << json(*signal->conditionName);
+  out << ",\"conditionRange\":";
+  range(out, signal->stateOrigin);
+  out << ",\"assignments\":[";
+  for (std::size_t i = 0; i < signal->assignments.size(); ++i) {
+    if (i) out << ',';
+    const auto &assignment = signal->assignments[i];
+    const auto *field = mysqlDiagnosticInfo(assignment.field);
+    out << "{\"field\":" << json(field ? field->spelling : "") << ",\"value\":" << values.at(i) << ",\"range\":";
+    range(out, assignment.origin);
+    out << '}';
+  }
+  out << "]}";
+}
 void mysqlSetVariablesJson(std::ostream &out, const std::shared_ptr<const std::vector<MySqlSetTarget>> &targets,
                            const std::vector<ExprId> &values) {
   if (!targets) return;
@@ -2440,6 +2459,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   mySqlPrivilegeJson(out, s.mySqlPrivilege, [&](const auto &n) { names(out, c, n); });
   sqlServerPermissionJson(out, s.sqlServerPermission, [&](const auto &n) { names(out, c, n); });
   oraclePrivilegeJson(out, s.oraclePrivilege, [&](const auto &n) { names(out, c, n); });
+  mysqlSignalJson(out, s.mysqlSignal, s.arguments);
   mysqlSetVariablesJson(out, s.mysqlSetTargets, s.arguments);
   db2PathJson(out, s.db2SetPath);
   oracleRoutineAlterJson(out, s.oracleRoutineAlter, [&](const auto &n) { names(out, c, n); });
@@ -2741,6 +2761,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     mySqlPrivilegeJson(out, m.mySqlPrivilege, [&](const auto &n) { strings(out, n); });
     sqlServerPermissionJson(out, m.sqlServerPermission, [&](const auto &n) { strings(out, n); });
     oraclePrivilegeJson(out, m.oraclePrivilege, [&](const auto &n) { strings(out, n); });
+    mysqlSignalJson(out, m.mysqlSignal, m.arguments);
     mysqlSetVariablesJson(out, m.mysqlSetTargets, m.arguments);
     db2PathJson(out, m.db2SetPath);
     oracleRoutineAlterJson(out, m.oracleRoutineAlter, [&](const auto &n) { strings(out, n); });

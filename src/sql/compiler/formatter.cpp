@@ -547,6 +547,7 @@ class Layout {
         "NOWAIT", "NO_WAIT", "SKIP", "LOCKED", "WAIT",
         "EXCEPTION", "RAISE", "ASSERT", "DEBUG", "LOG", "INFO", "NOTICE", "WARNING",
         "SQLSTATE", "MESSAGE", "DETAIL", "HINT", "ERRCODE", "DATATYPE", "EXECUTE", "EXEC", "CALL",
+        "SIGNAL", "RESIGNAL",
         "MERGE",     "MATCHED",     "TOP",       "PERCENT",    "TRY",
         "CATCH",     "TRANSACTION", "TRAN",      "COMMIT",     "ROLLBACK",
         "SAVEPOINT", "RELEASE",     "START",     "WORK",       "CHAIN",

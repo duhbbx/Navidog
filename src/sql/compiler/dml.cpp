@@ -108,6 +108,10 @@ Statement Parser::statement(bool nested) {
                (at("ROLE", 1) || (at("DEFAULT", 1) && at("ROLE", 2)))) {
       if (!ctes.empty()) fail("WITH cannot precede a role statement");
       s = roleStatement();
+    } else if ((context_.dialect == Dialect::MySQL || context_.dialect == Dialect::MariaDB) &&
+               (at("SIGNAL") || at("RESIGNAL"))) {
+      if (!ctes.empty() || nested) fail("MySQL SIGNAL requires a standalone statement or a stored program");
+      s = mysqlSignalStatement();
     } else if (dmlGrammar().mysql && mysqlSetVariablesAhead()) {
       if (!ctes.empty() || nested) fail("MySQL variable assignment requires a standalone statement");
       s = mysqlSetVariables();

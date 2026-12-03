@@ -1,5 +1,6 @@
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "sqlserver_alter_index.hpp"
+#include "conversion_internal.hpp"
 #include "mysql_online_ddl.hpp"
 #include "mysql_variables.hpp"
 #include "db2_registers.hpp"
@@ -4063,6 +4064,25 @@ public:
         case Db2PathTermKind::User: put("USER"); break;
         }
       });
+      break;
+    }
+    case StatementKind::MySqlSignal: {
+      if ((dialect != Dialect::MySQL && dialect != Dialect::MariaDB) || program.sourceDialect != dialect ||
+          !q.mysqlSignal || q.mysqlSignal->resignal || q.mysqlSignal->conditionName ||
+          !validMySqlSignalState(q.mysqlSignal->sqlState) || q.mysqlSignal->assignments.size() != q.arguments.size())
+        fail("standalone SIGNAL requires a native MySQL-compatible diagnostic context");
+      put("SIGNAL SQLSTATE ");
+      literal(q.mysqlSignal->sqlState);
+      if (!q.arguments.empty()) put(" SET ");
+      for (std::size_t i = 0; i < q.arguments.size(); ++i) {
+        const auto *field = mysqlDiagnosticInfo(q.mysqlSignal->assignments[i].field);
+        if (!field || field->use != MySqlDiagnosticUse::SignalAndCondition)
+          fail("invalid MySQL SIGNAL condition information field", DiagnosticCode::InvalidQueryShape);
+        if (i) put(", ");
+        put(field->spelling);
+        put(" = ");
+        expr(q, q.arguments[i], ExpressionRoot::Delimited);
+      }
       break;
     }
     case StatementKind::MySqlSetVariables: {

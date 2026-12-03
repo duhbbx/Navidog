@@ -68,6 +68,10 @@ inline constexpr MySqlDiagnosticFieldInfo mysqlDiagnosticFields[] = {
     {MySqlDiagnosticField::Number,"NUMBER",MySqlDiagnosticUse::Statement},
     {MySqlDiagnosticField::RowCount,"ROW_COUNT",MySqlDiagnosticUse::Statement},
 };
+inline bool validMySqlSignalState(std::string_view state) {
+  return state.size() == 5 && state.substr(0, 2) != "00" &&
+      state.find_first_not_of("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ") == state.npos;
+}
 inline const MySqlDiagnosticFieldInfo *mysqlDiagnosticInfo(MySqlDiagnosticField id) {
   for (const auto &field:mysqlDiagnosticFields)
     if (field.id==id) return &field;

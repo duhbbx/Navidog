@@ -8678,6 +8678,8 @@ class Completer {
           dialect == Dialect::MySQL || dialect == Dialect::MariaDB)
         words.insert(words.end(), {"GRANT", "REVOKE"});
       if (dialect == Dialect::SQLServer) words.push_back("DENY");
+      if (!routineHeader && (dialect == Dialect::MySQL || dialect == Dialect::MariaDB))
+        words.push_back("SIGNAL");
       if (mysql(dialect) || dialect == Dialect::SQLite) words.push_back("REPLACE INTO");
       if (dialect == Dialect::SQLite)
         for (auto word : {"VACUUM", "ANALYZE", "REINDEX", "PRAGMA"}) words.push_back(word);

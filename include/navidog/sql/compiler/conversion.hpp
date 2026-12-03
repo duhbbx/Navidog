@@ -164,11 +164,6 @@ struct ProceduralSymbol {
 };
 enum class ExceptionConditionKind { Named, SqlState, Others, MySqlErrorCode, SqlWarning, NotFound, SqlException };
 enum class MySqlHandlerMode { Continue, Exit };
-enum class MySqlDiagnosticField {
-  ClassOrigin, SubclassOrigin, MessageText, ErrorNumber, ConstraintCatalog,
-  ConstraintSchema, ConstraintName, CatalogName, SchemaName, TableName, ColumnName, CursorName,
-  ReturnedSqlstate, RowNumber, Number, RowCount
-};
 struct MySqlDiagnosticTarget {
   std::variant<ProceduralSymbolId,std::string> destination;
   MySqlDiagnosticField field;

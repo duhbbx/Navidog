@@ -4943,6 +4943,13 @@ int main() {
       indexed.columns={{"ACCOUNT_ID",ValueType::Integer},{"DISPLAY_NAME",ValueType::String}};
       MemoryCatalog oracleCatalog;
       oracleCatalog.tables.push_back(indexed);
+      expect(complete(my, "SIGN|"), "SIGNAL", CompletionKind::Keyword);
+      expect(complete(my, "SIGNAL SQLST|"), "SQLSTATE", CompletionKind::Keyword);
+      expect(complete(my, "SIGNAL SQLSTATE '45000' SET MESS|"), "MESSAGE_TEXT", CompletionKind::Keyword);
+      expect(complete(my, "SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'problem', MYSQL_|"),
+             "MYSQL_ERRNO", CompletionKind::Keyword);
+      check(!find(complete(my, "SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'problem', MESS|"),
+                  "MESSAGE_TEXT", CompletionKind::Keyword), "standalone SIGNAL suggested a used diagnostic field");
       const std::string create = "CREATE TABLE activity (account_id NUMBER, observed_on DATE) ";
       expect(complete(Dialect::Oracle, create + "PARTI|"), "PARTITION BY", CompletionKind::Keyword);
       expect(complete(Dialect::Oracle, create + "PARTITION BY RA|"), "RANGE", CompletionKind::Keyword);

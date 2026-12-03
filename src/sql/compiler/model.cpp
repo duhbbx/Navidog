@@ -4,6 +4,7 @@
 #include "index_hints.hpp"
 #include "parser.hpp"
 #include "mysql_online_ddl.hpp"
+#include "mysql_signal.hpp"
 #include "mysql_privileges.hpp"
 #include "oracle_grouping.hpp"
 #include "oracle_partition.hpp"
@@ -369,6 +370,8 @@ public:
     m.postgresSearchPath = s.postgresSearchPath;
     m.postgresRuntimeSetting = s.postgresRuntimeSetting;
     m.postgresWalWait = s.postgresWalWait;
+    m.mysqlSignal = s.mysqlSignal;
+    if (m.mysqlSignal) m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
     m.mysqlSetTargets = s.mysqlSetTargets;
     if (m.mysqlSetTargets) {
       m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
@@ -2902,6 +2905,7 @@ public:
          std::make_shared<const Shape>());
     bind(m, m.offset, {}, false, ctes, paginationOuter, pendingQueries,
          std::make_shared<const Shape>());
+    if (m.mysqlSignal) validateMySqlSignal(c, m);
     for (auto argument : m.arguments)
       bind(m, argument, {}, false, ctes, outer, pendingQueries,
            std::make_shared<const Shape>());

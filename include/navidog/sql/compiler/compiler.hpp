@@ -868,6 +868,7 @@ enum class StatementKind {
   Db2SetPath,
   PostgresSearchPath,
   MySqlSetVariables,
+  MySqlSignal,
   PostgresRuntimeSetting,
   Grant,
   Revoke,
@@ -936,6 +937,22 @@ template<class Name, class Qualified> struct BasicSqlServerPermissionChange {
 };
 using SqlServerPermissionSyntax = BasicSqlServerPermissionChange<NamePart, QualifiedName>;
 using ModelSqlServerPermission = BasicSqlServerPermissionChange<std::string, std::vector<std::string>>;
+enum class MySqlDiagnosticField {
+  ClassOrigin, SubclassOrigin, MessageText, ErrorNumber, ConstraintCatalog,
+  ConstraintSchema, ConstraintName, CatalogName, SchemaName, TableName, ColumnName, CursorName,
+  ReturnedSqlstate, RowNumber, Number, RowCount
+};
+struct MySqlSignalSpec {
+  struct Assignment {
+    MySqlDiagnosticField field = MySqlDiagnosticField::MessageText;
+    SourceRange origin;
+  };
+  std::string sqlState;
+  std::optional<std::string> conditionName;
+  std::vector<Assignment> assignments;
+  SourceRange stateOrigin, origin;
+  bool resignal = false;
+};
 enum class MySqlSetTargetKind { UserVariable, SystemVariable, DoubleAtSystemVariable };
 enum class MySqlSetScope { Implicit, Session, Global, Persist, PersistOnly };
 struct MySqlSetTarget {
@@ -2366,6 +2383,7 @@ struct Statement {
   std::shared_ptr<const BasicOraclePrivilegeChange<NamePart, QualifiedName>> oraclePrivilege = {};
   std::shared_ptr<const BasicMySqlPrivilegeChange<NamePart, QualifiedName>> mySqlPrivilege = {};
   std::shared_ptr<const SqlServerPermissionSyntax> sqlServerPermission = {};
+  std::shared_ptr<const MySqlSignalSpec> mysqlSignal = {}; // Values are in arguments.
   std::shared_ptr<const std::vector<MySqlSetTarget>> mysqlSetTargets = {}; // Values are in arguments. Zero means DEFAULT.
   std::shared_ptr<const Db2PathSetting> db2SetPath = {};
   std::optional<OracleRoutineAlterSyntax> oracleRoutineAlter;
@@ -2870,6 +2888,7 @@ struct ModelStatement {
   std::shared_ptr<const BasicOraclePrivilegeChange<std::string, std::vector<std::string>>> oraclePrivilege = {};
   std::shared_ptr<const BasicMySqlPrivilegeChange<std::string, std::vector<std::string>>> mySqlPrivilege = {};
   std::shared_ptr<const ModelSqlServerPermission> sqlServerPermission = {};
+  std::shared_ptr<const MySqlSignalSpec> mysqlSignal = {}; // Values are in arguments.
   std::shared_ptr<const std::vector<MySqlSetTarget>> mysqlSetTargets = {};
   std::shared_ptr<const Db2PathSetting> db2SetPath = {};
   std::optional<ModelOracleRoutineAlter> oracleRoutineAlter;

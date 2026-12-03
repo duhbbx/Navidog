@@ -401,6 +401,7 @@ protected:
   bool mysqlExplainAhead() const;
   bool mysqlSetVariablesAhead() const;
   Statement mysqlSetVariables();
+  Statement mysqlSignalStatement();
   Statement mysqlExplain();
   Statement tiDbExplain();
   bool tiDbExplainAhead() const;

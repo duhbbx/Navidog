@@ -927,6 +927,21 @@ int main() {
               "Oracle 19c accepted a schema privilege from a newer version");
     }
     {
+      constexpr auto mysql = Dialect::MySQL;
+      const std::string warnings = "SET @detail = 'problem'; SIGNAL SQLSTATE VALUE '01000' "
+          "SET MESSAGE_TEXT = @detail, MYSQL_ERRNO = 1234, CLASS_ORIGIN = _utf8mb4'custom';";
+      const auto original = compile(mysql, warnings);
+      require(original->ok() && dumpAST(*original).find("mysqlSignal") != std::string::npos &&
+                  dumpModel(*original).find("MESSAGE_TEXT") != std::string::npos,
+              "MySQL SIGNAL did not preserve diagnostic fields in the AST and IR");
+      const auto emitted = convertSql(mysql, mysql, warnings);
+      require(emitted.ok() && emitted.sql.find("SIGNAL SQLSTATE '01000'") != std::string::npos &&
+                  emitted.sql.find("MYSQL_ERRNO = 1234") != std::string::npos && compile(mysql, emitted.sql)->ok(),
+              "MySQL SIGNAL failed to round trip its state code or assignments");
+      require(!convertSql(mysql, Dialect::PostgreSQL, warnings).ok(),
+              "MySQL SIGNAL did not preserve diagnostic severity and session semantics");
+    }
+    {
       constexpr auto pg = Dialect::PostgreSQL;
       const std::string ioSource = "EXPLAIN (ANALYZE, IO, FORMAT JSON) SELECT 1;";
       const auto explained = compile(pg, ioSource);

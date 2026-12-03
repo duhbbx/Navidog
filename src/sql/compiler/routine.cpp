@@ -622,9 +622,7 @@ class RoutineParser {
     if (eat("SQLSTATE")) {
       if (use==MySqlConditionUse::Signal) completionKeywords({"VALUE"});
       eat("VALUE");
-      if (token().kind != TokenKind::String || token().value.size() != 5 ||
-          token().value.compare(0,2,"00") == 0 ||
-          token().value.find_first_not_of("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ") != std::string::npos)
+      if (token().kind != TokenKind::String || !validMySqlSignalState(token().value))
         fail("MySQL SQLSTATE needs a five-character uppercase error or warning code",
              DiagnosticCode::InvalidQueryShape);
       condition.kind = Kind::SqlState;
