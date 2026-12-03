@@ -73,7 +73,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     return r;
   };
   QString tables, columns, routines, parameters, postgresRoutineColumns;
-  QString oraclePackageRoutines, oraclePackageParameters;
+  QString oraclePackageRoutines, oraclePackageParameters, oracleMacros;
   auto sch = literal(schema, p), database = literal(p.database, p);
   if (isMySqlFamily(p.driver)) {
     auto settings = query("SELECT @@lower_case_table_names", 1);
@@ -241,6 +241,10 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
               "all_tab_columns WHERE owner=" +
               sch + " ORDER BY table_name,column_id";
     const auto versions = compilerServerVersions(p.driver, p.version, p.detectedVersion, out.serverVersion);
+    if (!searchOnly && p.driver == DatabaseKind::Oracle && versions.oracleMajor.value_or(0) >= 21)
+      oracleMacros = "SELECT owner,procedure_name,TO_CHAR(object_id)||':'||subprogram_id,sql_macro "
+                     "FROM all_procedures WHERE owner=" + sch +
+                     " AND sql_macro IN('SCALAR','TABLE') ORDER BY object_id,subprogram_id";
     if (p.driver == DatabaseKind::Oracle && (!versions.oracleMajor || *versions.oracleMajor >= 12))
       columns = "SELECT owner,table_name,ROW_NUMBER() OVER(PARTITION BY owner,table_name "
                 "ORDER BY column_id NULLS LAST,internal_column_id),column_name,data_type,"
@@ -861,6 +865,31 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
       }
     } catch (const std::exception &) {
       total = previousBytes; // Optional package signatures must not discard standalone metadata.
+    }
+  }
+  if (!oracleMacros.isEmpty()) {
+    const auto previousBytes = total;
+    try {
+      const auto result = query(oracleMacros, 6000);
+      if (!result.truncated && !result.cellTruncated) {
+        using Kind = sql::compiler::OracleSqlMacroKind;
+        QHash<QString, Kind> macros;
+        for (const auto &row : result.rows) {
+          if (row.size() != 4) continue;
+          const auto kind = row[1].toString().isEmpty() ? "function" : "package_member";
+          const auto value = row[3].toString();
+          if (value == "TABLE" || value == "SCALAR")
+            macros.insert(stableKey(kind, row[0].toString(), row[2].toString()),
+                          value == "TABLE" ? Kind::Table : Kind::Scalar);
+        }
+        for (auto &object : out.objects) {
+          if (object.kind != "function" && object.kind != "package_function") continue;
+          const auto found = macros.constFind(object.key);
+          if (found != macros.cend()) object.oracleSqlMacro = *found;
+        }
+      }
+    } catch (const std::exception &) {
+      total = previousBytes; // Routine names and signatures do not depend on this catalog column.
     }
   }
   if (!searchOnly && !postgresRoutineColumns.isEmpty()) {

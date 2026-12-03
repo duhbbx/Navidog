@@ -35,6 +35,7 @@ struct MetadataObject {
   QVector<MetadataColumn> resultColumns; // Separate from routine parameters.
   QString packageName;
   std::optional<MetadataOracleSynonym> oracleSynonym;
+  std::optional<sql::compiler::OracleSqlMacroKind> oracleSqlMacro;
 };
 struct MetadataLookupIndex;
 class MetadataLookupSlot {

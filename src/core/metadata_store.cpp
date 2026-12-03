@@ -174,6 +174,9 @@ MetadataStore::MetadataStore(const QString &path)
           "CREATE TABLE IF NOT EXISTS routine_package_names(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
           "package_name TEXT NOT NULL,PRIMARY KEY(scope,object_key),"
           "FOREIGN KEY(scope,object_key) REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
+          "CREATE TABLE IF NOT EXISTS oracle_sql_macros(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
+          "kind TEXT NOT NULL CHECK(kind IN('scalar','table')),PRIMARY KEY(scope,object_key),"
+          "FOREIGN KEY(scope,object_key) REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
           "CREATE TABLE IF NOT EXISTS oracle_synonym_targets(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
           "target_schema TEXT NOT NULL CHECK(length(target_schema)<=128),"
           "target_name TEXT NOT NULL CHECK(length(target_name) BETWEEN 1 AND 128),"
@@ -294,6 +297,18 @@ MetadataSnapshotPtr MetadataStore::load(const QString &key, bool pendingInvalida
     out->objects << o;
   }
   if (out->driver == DatabaseKind::Oracle) {
+    Stmt macros(d->db, "SELECT object_key,kind FROM oracle_sql_macros WHERE scope=?");
+    macros.bind(1, key);
+    while (macros.row()) {
+      const auto index = positions.value(macros.text(0), -1);
+      if (index < 0) continue;
+      auto &object = out->objects[index];
+      if (object.kind != "function" && object.kind != "package_function") continue;
+      using Kind = sql::compiler::OracleSqlMacroKind;
+      const auto kind = macros.text(1);
+      if (kind == "table") object.oracleSqlMacro = Kind::Table;
+      else if (kind == "scalar") object.oracleSqlMacro = Kind::Scalar;
+    }
     Stmt synonyms(d->db, "SELECT object_key,target_schema,target_name,remote FROM oracle_synonym_targets WHERE scope=?");
     synonyms.bind(1, key);
     while (synonyms.row()) {
@@ -521,6 +536,7 @@ void MetadataStore::replace(const MetadataSnapshot &s, qint64 expectedGeneration
         member(d->db, "INSERT INTO members VALUES(?,?,?,?,?,?,?,?,?)"),
         resultColumn(d->db, "INSERT INTO routine_result_columns VALUES(?,?,?,?,?)"),
         packageName(d->db, "INSERT INTO routine_package_names VALUES(?,?,?)"),
+        oracleMacro(d->db, "INSERT INTO oracle_sql_macros VALUES(?,?,?)"),
         synonym(d->db, "INSERT INTO oracle_synonym_targets VALUES(?,?,?,?,?)"),
         property(d->db,"INSERT INTO routine_properties VALUES(?,?,?,?)"),
         constraint(d->db,"INSERT INTO member_constraints VALUES(?,?,?,1)"),
@@ -555,6 +571,14 @@ void MetadataStore::replace(const MetadataSnapshot &s, qint64 expectedGeneration
         packageName.bind(2, o.key);
         packageName.bind(3, o.packageName);
         packageName.done();
+      }
+      if (s.driver == DatabaseKind::Oracle && o.oracleSqlMacro &&
+          (o.kind == "function" || o.kind == "package_function")) {
+        oracleMacro.bind(1, s.key);
+        oracleMacro.bind(2, o.key);
+        oracleMacro.bind(3, *o.oracleSqlMacro == sql::compiler::OracleSqlMacroKind::Table
+            ? QStringLiteral("table") : QStringLiteral("scalar"));
+        oracleMacro.done();
       }
       if (s.driver == DatabaseKind::Oracle && o.kind == "synonym" && o.oracleSynonym) {
         const auto &target = *o.oracleSynonym;

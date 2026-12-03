@@ -1466,6 +1466,56 @@ private slots:
       QCOMPARE(MetadataCatalog(store.load(snapshot.key)).listObjects(context, CatalogObjectKind::Synonym, 10).size(),
                std::size_t(3));
     }
+    void oracleSqlMacroMetadataRoundTripsAndBindsByCallSite() {
+      using namespace navidog;
+      using namespace navidog::sql::compiler;
+      QTemporaryDir storage;
+      QVERIFY(storage.isValid());
+      MetadataSnapshot snapshot;
+      snapshot.key = "oracle-sql-macro-catalog";
+      snapshot.profileId = "fixture";
+      snapshot.identity = "fixture-server";
+      snapshot.database = "FREEPDB1";
+      snapshot.schema = "APP";
+      snapshot.driver = DatabaseKind::Oracle;
+      snapshot.verified = snapshot.routinesComplete = true;
+      snapshot.refreshedMs = QDateTime::currentMSecsSinceEpoch();
+      snapshot.objects = {
+          {"standalone", "function", "FREEPDB1", "APP", "REGION_IDS", "VARCHAR2"},
+          {"member", "package_function", "FREEPDB1", "APP", "SCORE", "VARCHAR2",
+            {{"P", "NUMBER", "IN", 1}}, 1, 1}};
+      snapshot.objects[0].oracleSqlMacro = OracleSqlMacroKind::Table;
+      snapshot.objects[1].oracleSqlMacro = OracleSqlMacroKind::Scalar;
+      snapshot.objects[1].packageName = "REPORTING";
+      MetadataStore store(storage.filePath("metadata.sqlite"));
+      store.replace(snapshot);
+      const auto loaded = store.load(snapshot.key);
+      QVERIFY(loaded);
+      const NameResolutionContext names{"FREEPDB1", "APP", Dialect::Oracle};
+      QCOMPARE(MetadataCatalog(loaded).listRoutines(names, false, 10).size(), std::size_t(2));
+      auto verified = std::make_shared<MetadataSnapshot>(*loaded);
+      verified->verified = true;
+      const MetadataCatalog catalog(verified);
+      const auto table = catalog.findRoutines(names, {"REGION_IDS"}, false);
+      QVERIFY(table.size() == 1 && table.front().oracleSqlMacro == OracleSqlMacroKind::Table);
+      const auto scalar = catalog.findRoutines(names, {"REPORTING", "SCORE"}, false);
+      QVERIFY(scalar.size() == 1 && scalar.front().oracleSqlMacro == OracleSqlMacroKind::Scalar);
+      const auto query = compile(Dialect::Oracle, "SELECT id FROM region_ids()", {}, &catalog, names);
+      QVERIFY(query->ok());
+      const auto &row = query->model.queries.back().tables.front();
+      QVERIFY(row.oracleRowSource && !row.definition->arityKnown);
+      QVERIFY(!compile(Dialect::Oracle, "SELECT region_ids() FROM dual", {}, &catalog, names)->ok());
+      QVERIFY(compile(Dialect::Oracle, "SELECT reporting.score(p => 2) FROM dual", {}, &catalog, names)->ok());
+      QVERIFY(!compile(Dialect::Oracle, "SELECT * FROM reporting.score(2)", {}, &catalog, names)->ok());
+      snapshot.objects[0].oracleSqlMacro.reset();
+      store.replace(snapshot);
+      const auto replaced = store.load(snapshot.key);
+      QVERIFY(replaced);
+      const auto routines = MetadataCatalog(replaced).listRoutines(names, false, 10);
+      QVERIFY(std::none_of(routines.begin(), routines.end(), [](const auto &routine) {
+        return routine.name == "REGION_IDS" && routine.oracleSqlMacro.has_value();
+      }));
+    }
     void invisibleColumnMetadataRoundTrips() {
       using namespace navidog;
       using namespace navidog::sql::compiler;

@@ -330,6 +330,7 @@ MetadataCatalog::matchingRoutines(const sql::compiler::NameResolutionContext &ct
                    std::size_t(o.maxArgs), procedure, o.variadic,
                    valueType(o.type, snapshot_->driver),o.routineKind,o.volatility});
     routine.packageName = std::move(package);
+    routine.oracleSqlMacro = o.oracleSqlMacro;
   }
   return out;
 }
@@ -503,6 +504,7 @@ MetadataCatalog::findRoutines(const sql::compiler::NameResolutionContext &ctx,
                                 std::size_t(std::max(0, o.maxArgs)), procedure,
                                 o.variadic, valueType(o.type, snapshot_->driver), o.routineKind, o.volatility};
       routine.packageName = o.packageName.toStdString();
+      routine.oracleSqlMacro = o.oracleSqlMacro;
       const auto driver = snapshot_->driver;
       if (usesNativePostgres(driver) || usesOracleSql(driver) || driver == DatabaseKind::SQLServer) {
         auto formals = std::make_shared<std::vector<RoutineFormalParameter>>();

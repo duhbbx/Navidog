@@ -1548,8 +1548,11 @@ void validateTypedDialectSemantics(Compilation &c) {
       checkStop(c);
       const auto &input = q.expressions.at(table.oracleRowSource->syntax.value);
       const auto &type = c.model.types.get(input.sqlType);
+      const auto category = valueCategory(type);
+      // Oracle 19c does not publish the macro marker with routine metadata.
+      const bool possibleMacro = input.routineResolved && category == ValueType::String;
       if (!input.oracleMacroExpansion && !type.arrayDimensions &&
-          valueCategory(type) != ValueType::Unknown && valueCategory(type) != ValueType::Null)
+          !possibleMacro && category != ValueType::Unknown && category != ValueType::Null)
         c.report(DiagnosticCode::InvalidQueryShape, input.origin,
                  "Oracle FROM requires a collection or a table function with rows");
     }
