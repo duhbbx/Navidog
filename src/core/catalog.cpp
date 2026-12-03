@@ -648,7 +648,7 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
     if (p.driver==DatabaseKind::ManticoreSearch) return "SHOW STATUS LIKE 'version'";
     return p.driver==DatabaseKind::QuestDb ? "SELECT build()" : "SELECT version()";
   }
-  if (isHttpMetadataService(p.driver)) return R"({"operation":"info"})";
+  if (isHttpMetadataService(p.driver) || p.driver==DatabaseKind::Mqtt) return R"({"operation":"info"})";
   if (p.driver == DatabaseKind::RabbitMq) return rabbitMqCommand(node);
   if (isEtcd(p.driver)) return etcdCommand(node);
   if (p.driver == DatabaseKind::BigQuery) {
@@ -812,7 +812,7 @@ CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
       result.nodes << child(n,"nativeWireInfo","服务信息",false,db.serverVersion());
     return result;
   }
-  if (p.driver == DatabaseKind::BigQuery || p.driver == DatabaseKind::NebulaGraph || isHttpMetadataService(p.driver)) return db.nativeCatalog(n,cancel);
+  if (p.driver == DatabaseKind::BigQuery || p.driver == DatabaseKind::NebulaGraph || isHttpMetadataService(p.driver) || p.driver==DatabaseKind::Mqtt) return db.nativeCatalog(n,cancel);
   if (p.driver == DatabaseKind::Kafka) return loadKafkaCatalog(db,n,cancel);
   if (p.driver == DatabaseKind::Neo4j) return loadNeo4jCatalog(db,n,cancel);
   if (p.driver == DatabaseKind::IoTDb) return loadIoTDbCatalog(db,p,n,cancel);

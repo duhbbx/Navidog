@@ -508,7 +508,7 @@ QString kafkaClientVersion();
 std::unique_ptr<Database> connectZooKeeper(const ConnectionProfile&);
 #endif
 QVector<DatabaseKind> availableDrivers() {
-    QVector<DatabaseKind> out{DatabaseKind::SQLite, DatabaseKind::RabbitMq, DatabaseKind::Etcd, DatabaseKind::EtcdV2, DatabaseKind::Databend, DatabaseKind::CnosDb, DatabaseKind::BigQuery};
+    QVector<DatabaseKind> out{DatabaseKind::SQLite, DatabaseKind::RabbitMq, DatabaseKind::Etcd, DatabaseKind::EtcdV2, DatabaseKind::Databend, DatabaseKind::CnosDb, DatabaseKind::BigQuery, DatabaseKind::Mqtt};
     if (nebulaWorkerAvailable()) out << DatabaseKind::NebulaGraph;
     for (const auto &service : httpServiceInfos()) out << service.kind;
 #ifdef NAVIDOG_HAS_ROCKETMQ
@@ -580,6 +580,7 @@ QVector<DriverInfo> driverRegistry() {
     QVector<DriverInfo> drivers{
         {DatabaseKind::ZooKeeper, "Apache ZooKeeper", "官方 C 客户端 · 只读", {}, false, 2181},
         {DatabaseKind::RocketMq, "Apache RocketMQ", "NameServer / Broker Remoting · 只读", {}, false, 9876},
+        {DatabaseKind::Mqtt, "MQTT", "MQTT 3.1.1 TCP / TLS", {}, false, 1883},
         {DatabaseKind::Kafka, "Apache Kafka", "librdkafka · 只读", {}, false, 9092},
         {DatabaseKind::Ignite3, "Apache Ignite 3", "Ignite 3 官方 C++ 客户端", {}, false, 10800},
         {DatabaseKind::BigQuery, "Google BigQuery", "Google BigQuery Jobs REST API · OAuth", {}, false, 443},
@@ -680,6 +681,7 @@ std::unique_ptr<Database> connectDirect(const ConnectionProfile& p,bool isolated
     if (p.driver == DatabaseKind::BigQuery) return connectBigQuery(p);
     if (p.driver == DatabaseKind::NebulaGraph) return connectNebula(p);
     if (isHttpMetadataService(p.driver)) return connectHttpService(p);
+    if (p.driver==DatabaseKind::Mqtt) return connectMqtt(p);
 #ifdef NAVIDOG_HAS_IOTDB
     if (p.driver == DatabaseKind::IoTDb) return connectIoTDb(p);
 #endif

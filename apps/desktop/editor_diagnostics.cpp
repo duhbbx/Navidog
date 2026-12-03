@@ -146,7 +146,7 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
     out.status = "超出实时检查上限（1 MiB）";
     return out;
   }
-  if (navidog::isHttpMetadataService(kind)) {
+  if (navidog::isHttpMetadataService(kind) || kind==navidog::DatabaseKind::Mqtt) {
     out.status = "连接命令 · 查看服务信息";
     return out;
   }

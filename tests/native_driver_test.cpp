@@ -879,6 +879,21 @@ private slots:
         QTest::newRow("chroma") << DatabaseKind::ChromaDb << QString("CHROMA");
         QTest::newRow("couchdb") << DatabaseKind::CouchDb << QString("COUCHDB");
         QTest::newRow("meilisearch") << DatabaseKind::Meilisearch << QString("MEILI");
+        QTest::newRow("elasticsearch") << DatabaseKind::Elasticsearch << QString("ELASTIC");
+        QTest::newRow("easysearch") << DatabaseKind::Easysearch << QString("EASYSEARCH");
+        QTest::newRow("solr") << DatabaseKind::Solr << QString("SOLR");
+        QTest::newRow("hbase") << DatabaseKind::HBase << QString("HBASE");
+        QTest::newRow("milvus") << DatabaseKind::Milvus << QString("MILVUS");
+        QTest::newRow("pulsar") << DatabaseKind::Pulsar << QString("PULSAR");
+        QTest::newRow("consul") << DatabaseKind::Consul << QString("CONSUL");
+        QTest::newRow("victoriametrics") << DatabaseKind::VictoriaMetrics << QString("VICTORIA");
+        QTest::newRow("nacos") << DatabaseKind::Nacos << QString("NACOS");
+        QTest::newRow("influxdb") << DatabaseKind::InfluxDb << QString("INFLUX2");
+        QTest::newRow("influxdb3") << DatabaseKind::InfluxDb3 << QString("INFLUX3");
+        QTest::newRow("turso") << DatabaseKind::Turso << QString("TURSO");
+        QTest::newRow("cloudflare-d1") << DatabaseKind::CloudflareD1 << QString("D1");
+        QTest::newRow("dynamodb") << DatabaseKind::DynamoDb << QString("DYNAMO");
+        QTest::newRow("salesforce") << DatabaseKind::Salesforce << QString("SALESFORCE");
     }
 
     void ownedHttpServiceConnections() {
@@ -894,6 +909,7 @@ private slots:
         profile.port = port;
         profile.user = qEnvironmentVariable(key+"_USER");
         profile.password = qEnvironmentVariable(key+"_PASSWORD");
+        profile.database = qEnvironmentVariable(key+"_DATABASE");
         profile.tls = false;
         const auto token = cancellation();
         try {
@@ -907,7 +923,7 @@ private slots:
             QCOMPARE(info.rows.value(0).value(0).toString(),databaseKindName(driver));
             QCOMPARE(info.rows.value(0).value(1).toString(),db->serverVersion());
             QCOMPARE(databaseKindFromKey(databaseKindKey(driver)),driver);
-            if (!profile.password.isEmpty()) {
+            if (!profile.password.isEmpty() && driver!=DatabaseKind::DynamoDb) {
                 auto rejected = profile;
                 rejected.password = QUuid::createUuid().toString(QUuid::Id128);
                 QVERIFY_EXCEPTION_THROWN(connectDatabase(rejected),std::runtime_error);
@@ -918,6 +934,61 @@ private slots:
             QTRY_COMPARE_WITH_TIMEOUT(finished.size(),1,10000);
             const auto outcome = finished.front().at(1).value<QueryOutcome>();
             QVERIFY2(outcome.result.error.isEmpty(),qPrintable(outcome.result.error));
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+    }
+
+    void mqttOwnedBroker() {
+        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_MQTT_PORT");
+        if (!port) QSKIP("需要自建 MQTT Broker");
+        ConnectionProfile profile;
+        profile.id = "owned-mqtt";
+        profile.driver = DatabaseKind::Mqtt;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.tls = false;
+        profile.user = qEnvironmentVariable("NAVIDOG_TEST_MQTT_USER");
+        profile.password = qEnvironmentVariable("NAVIDOG_TEST_MQTT_PASSWORD");
+        const auto token = cancellation();
+        try {
+            const auto db = connectDatabase(profile);
+            QCOMPARE(db->serverVersion(),QString("MQTT 3.1.1"));
+            const auto catalog = loadCatalog(*db,profile,{},token);
+            QCOMPARE(catalog.nodes.size(),1);
+            const auto result = db->execute(previewSql(profile,catalog.nodes.front()),{},token);
+            QVERIFY2(result.error.isEmpty(),qPrintable(result.error));
+            QCOMPARE(result.rows.value(0).value(1).toString(),QString("已连接"));
+            QueryService service;
+            QSignalSpy finished(&service,&QueryService::connectionTestCompleted);
+            QVERIFY(service.testConnection(profile,"owned-mqtt"));
+            QTRY_COMPARE_WITH_TIMEOUT(finished.size(),1,10000);
+            const auto outcome = finished.front().at(1).value<QueryOutcome>();
+            QVERIFY2(outcome.result.error.isEmpty(),qPrintable(outcome.result.error));
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+    }
+
+    void mqttOwnedTls() {
+        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_MQTT_TLS_PORT");
+        const auto ca = qEnvironmentVariable("NAVIDOG_TEST_MQTT_CA");
+        if (!port || ca.isEmpty()) QSKIP("需要带自建 CA 的 MQTT Broker");
+        ConnectionProfile profile;
+        profile.id = "owned-mqtt-tls";
+        profile.driver = DatabaseKind::Mqtt;
+        profile.host = "127.0.0.1";
+        profile.ssl.serverName = "localhost";
+        profile.port = port;
+        profile.tls = true;
+        QVERIFY_EXCEPTION_THROWN(connectDatabase(profile),std::runtime_error);
+        profile.ssl.caFile = ca;
+        try {
+            const auto db = connectDatabase(profile);
+            const auto result = db->execute(previewSql(profile,{}),{},cancellation());
+            QVERIFY2(result.error.isEmpty(),qPrintable(result.error));
+            profile.ssl.serverName.clear();
+            QVERIFY_EXCEPTION_THROWN(connectDatabase(profile),std::runtime_error);
         } catch (const std::exception &error) {
             QFAIL(error.what());
         }

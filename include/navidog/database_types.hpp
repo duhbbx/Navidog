@@ -9,7 +9,9 @@ enum class DatabaseKind { Unknown, SQLite, MySQL, PostgreSQL, Oracle, OceanBase,
     CustomJdbc, JdbcX, H2Legacy, Informix, DatabricksSql, SapHana, Teradata, Vertica, Exasol, Snowflake, Redshift,
     Kylin, Kyuubi, Impala, Dremio, Phoenix, GBase8a, GBase8s, YashanDb, SunDb, Oscar, XuguDb, Inceptor, ArgoDb,
     CustomMySql, Dolt, GoldenDb, TdSql, GreatSql, SelectDb, ManticoreSearch, CustomPostgres,
-    Cloudberry, OpenTenBase, GBase8c, KwDb, HighGo, Vastbase, QuestDb };
+    Cloudberry, OpenTenBase, GBase8c, KwDb, HighGo, Vastbase, QuestDb,
+    Elasticsearch, Easysearch, Solr, HBase, Milvus, Pulsar, Consul, VictoriaMetrics, Nacos, InfluxDb, InfluxDb3,
+    Turso, CloudflareD1, DynamoDb, Salesforce, Mqtt };
 constexpr bool isMySqlFamily(DatabaseKind kind){return kind==DatabaseKind::MySQL || kind==DatabaseKind::OceanBase || kind==DatabaseKind::MariaDB || kind==DatabaseKind::TiDB || kind==DatabaseKind::PolarDbMySql;}
 constexpr bool isAnalyticalMySql(DatabaseKind kind) {
     return kind == DatabaseKind::Doris || kind == DatabaseKind::StarRocks;
@@ -28,11 +30,16 @@ constexpr bool isGraphDatabase(DatabaseKind kind) {
 }
 constexpr bool isHttpMetadataService(DatabaseKind kind) {
     return kind == DatabaseKind::Rqlite || kind == DatabaseKind::Qdrant || kind == DatabaseKind::Weaviate ||
-        kind == DatabaseKind::ChromaDb || kind == DatabaseKind::CouchDb || kind == DatabaseKind::Meilisearch;
+        kind == DatabaseKind::ChromaDb || kind == DatabaseKind::CouchDb || kind == DatabaseKind::Meilisearch ||
+        kind == DatabaseKind::Elasticsearch || kind == DatabaseKind::Easysearch || kind == DatabaseKind::Solr ||
+        kind == DatabaseKind::HBase || kind == DatabaseKind::Milvus || kind == DatabaseKind::Pulsar ||
+        kind == DatabaseKind::Consul || kind == DatabaseKind::VictoriaMetrics || kind == DatabaseKind::Nacos ||
+        kind == DatabaseKind::InfluxDb || kind == DatabaseKind::InfluxDb3 || kind == DatabaseKind::Turso ||
+        kind == DatabaseKind::CloudflareD1 || kind == DatabaseKind::DynamoDb || kind == DatabaseKind::Salesforce;
 }
 constexpr bool isCommandDatabase(DatabaseKind kind) {
     return kind == DatabaseKind::Redis || kind == DatabaseKind::MongoDb || kind == DatabaseKind::RabbitMq || kind == DatabaseKind::Kafka ||
-        kind == DatabaseKind::ZooKeeper || kind == DatabaseKind::RocketMq || isGraphDatabase(kind) || isEtcd(kind) || isHttpMetadataService(kind);
+        kind == DatabaseKind::ZooKeeper || kind == DatabaseKind::RocketMq || isGraphDatabase(kind) || isEtcd(kind) || isHttpMetadataService(kind) || kind == DatabaseKind::Mqtt;
 }
 constexpr bool usesExtendedCatalog(DatabaseKind kind) {
     return isAnalyticalMySql(kind) || isDistributedPostgres(kind) ||

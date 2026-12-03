@@ -89,14 +89,16 @@ constexpr VersionInfo versions[]{
     {V::SQLServer2014,K::SQLServer,"sqlserver2014","SQL Server 2014"},{V::SQLServer2016,K::SQLServer,"sqlserver2016","SQL Server 2016"},
     {V::SQLServer2017,K::SQLServer,"sqlserver2017","SQL Server 2017"},{V::SQLServer2019,K::SQLServer,"sqlserver2019","SQL Server 2019"},
     {V::SQLServer2022,K::SQLServer,"sqlserver2022","SQL Server 2022"},{V::SQLServer2025,K::SQLServer,"sqlserver2025","SQL Server 2025"}};
-constexpr std::array kinds{K::SQLite,K::MySQL,K::PostgreSQL,K::Oracle,K::OceanBase,K::SQLServer,K::MariaDB,K::TiDB,K::OceanBaseOracle,K::Dameng,K::H2,K::Kingbase,K::UxDb,K::Redis,K::PolarDbMySql,K::PolarDbPostgres,K::GaussDb,K::Db2,K::DuckDb,K::ClickHouse,K::OpenGauss,K::MongoDb,K::Doris,K::StarRocks,K::CockroachDb,K::YugabyteDb,K::Firebird,K::RabbitMq,K::Etcd,K::EtcdV2,K::Trino,K::PrestoSql,K::Databend,K::Kafka,K::ZooKeeper,K::CnosDb,K::Access,K::Tdengine,K::Ignite2,K::Ignite3,K::Hive,K::SparkSql,K::Cassandra,K::IoTDb,K::Neo4j,K::Iris,K::Cache,K::RocketMq,K::Spanner,K::SpannerPostgres,K::BigQuery,K::NebulaGraph,K::Rqlite,K::Qdrant,K::Weaviate,K::ChromaDb,K::CouchDb,K::Meilisearch};
+constexpr std::array kinds{K::SQLite,K::MySQL,K::PostgreSQL,K::Oracle,K::OceanBase,K::SQLServer,K::MariaDB,K::TiDB,K::OceanBaseOracle,K::Dameng,K::H2,K::Kingbase,K::UxDb,K::Redis,K::PolarDbMySql,K::PolarDbPostgres,K::GaussDb,K::Db2,K::DuckDb,K::ClickHouse,K::OpenGauss,K::MongoDb,K::Doris,K::StarRocks,K::CockroachDb,K::YugabyteDb,K::Firebird,K::RabbitMq,K::Etcd,K::EtcdV2,K::Trino,K::PrestoSql,K::Databend,K::Kafka,K::ZooKeeper,K::CnosDb,K::Access,K::Tdengine,K::Ignite2,K::Ignite3,K::Hive,K::SparkSql,K::Cassandra,K::IoTDb,K::Neo4j,K::Iris,K::Cache,K::RocketMq,K::Spanner,K::SpannerPostgres,K::BigQuery,K::NebulaGraph,K::Rqlite,K::Qdrant,K::Weaviate,K::ChromaDb,K::CouchDb,K::Meilisearch,K::Mqtt};
 }
 QString databaseKindKey(K kind) {
+    if (const auto service=httpServiceInfo(kind)) return QString::fromLatin1(service->key);
     if (const auto preset=nativeWireProfile(kind)) return QString::fromLatin1(preset->key);
     if (const auto preset=manualJdbcProfile(kind)) return QString::fromLatin1(preset->key);
     switch(kind) {
     case K::Rqlite: case K::Qdrant: case K::Weaviate: case K::ChromaDb: case K::CouchDb: case K::Meilisearch:
         return QString::fromLatin1(httpServiceInfo(kind)->key);
+    case K::Mqtt:return "mqtt";
     case K::Databend:return "databend";
     case K::CnosDb:return "cnosdb";
     case K::Access:return "access";
@@ -147,6 +149,7 @@ QString databaseKindKey(K kind) {
     return "unknown";
 }
 QString databaseKindName(K kind) {
+    if (const auto service=httpServiceInfo(kind)) return QString::fromLatin1(service->name);
     if (const auto preset=nativeWireProfile(kind)) return QString::fromUtf8(preset->name);
     if (const auto preset=manualJdbcProfile(kind)) return QString::fromUtf8(preset->name);
     switch(kind) {
@@ -154,6 +157,7 @@ QString databaseKindName(K kind) {
     case K::EtcdV2:return "etcd（v2 API）";
     case K::Rqlite: case K::Qdrant: case K::Weaviate: case K::ChromaDb: case K::CouchDb: case K::Meilisearch:
         return QString::fromLatin1(httpServiceInfo(kind)->name);
+    case K::Mqtt:return "MQTT";
     case K::Databend:return "Databend";
     case K::CnosDb:return "CnosDB";
     case K::Access:return "Microsoft Access";
@@ -202,6 +206,7 @@ QString databaseKindName(K kind) {
     return "未知数据库";
 }
 K databaseKindFromKey(const QString& key) { for(auto k:kinds) if(databaseKindKey(k)==key) return k;
+    for(const auto &service:httpServiceInfos()) if(key==QString::fromLatin1(service.key)) return service.kind;
     for(const auto &preset:nativeWireProfiles()) if(key==QString::fromLatin1(preset.key)) return preset.kind;
     for(const auto &preset:manualJdbcProfiles()) if(key==QString::fromLatin1(preset.key)) return preset.kind;
     return K::Unknown; }

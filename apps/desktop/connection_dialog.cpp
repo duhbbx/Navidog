@@ -17,7 +17,8 @@ using K=navidog::DatabaseKind;
 const QVector<K> kinds=[] {
     QVector<K> result{K::MySQL,K::PostgreSQL,K::SQLServer,K::Oracle,K::SQLite,K::OceanBase,K::MariaDB,K::TiDB,K::Dameng,K::H2,K::Kingbase,K::UxDb,K::Redis,
                          K::PolarDbMySql,K::PolarDbPostgres,K::GaussDb,K::Db2,K::DuckDb,K::ClickHouse,K::MongoDb,K::OpenGauss,
-                         K::Doris,K::StarRocks,K::CockroachDb,K::YugabyteDb,K::Firebird,K::RabbitMq,K::Etcd,K::EtcdV2,K::Trino,K::PrestoSql,K::Databend,K::Kafka,K::ZooKeeper,K::CnosDb,K::Access,K::Tdengine,K::Ignite2,K::Ignite3,K::Hive,K::SparkSql,K::Cassandra,K::IoTDb,K::Neo4j,K::Iris,K::Cache,K::RocketMq,K::Spanner,K::SpannerPostgres,K::BigQuery,K::NebulaGraph,K::Rqlite,K::Qdrant,K::Weaviate,K::ChromaDb,K::CouchDb,K::Meilisearch};
+                         K::Doris,K::StarRocks,K::CockroachDb,K::YugabyteDb,K::Firebird,K::RabbitMq,K::Etcd,K::EtcdV2,K::Trino,K::PrestoSql,K::Databend,K::Kafka,K::ZooKeeper,K::CnosDb,K::Access,K::Tdengine,K::Ignite2,K::Ignite3,K::Hive,K::SparkSql,K::Cassandra,K::IoTDb,K::Neo4j,K::Iris,K::Cache,K::RocketMq,K::Spanner,K::SpannerPostgres,K::BigQuery,K::NebulaGraph,K::Mqtt};
+    for (const auto &service:navidog::httpServiceInfos()) result << service.kind;
     for (const auto &preset:navidog::nativeWireProfiles()) result << preset.kind;
     for (const auto &preset:navidog::manualJdbcProfiles()) result << preset.kind;
     return result;
@@ -249,7 +250,13 @@ void ConnectionDialog::chooseDriver(K kind) {
             p.database=QString::fromLatin1(wire->database);
             p.tls=kind!=K::QuestDb && kind!=K::ManticoreSearch;
         }
-        if(navidog::isHttpMetadataService(kind)){p.user.clear();p.tls=false;}
+        if(navidog::isHttpMetadataService(kind)){
+            p.user.clear();
+            p.tls=kind==K::Salesforce || kind==K::CloudflareD1 || kind==K::DynamoDb || kind==K::Turso;
+            if(kind==K::CloudflareD1)p.host="api.cloudflare.com";
+            if(kind==K::DynamoDb){p.host="dynamodb.us-east-1.amazonaws.com";p.database="us-east-1";}
+        }
+        if(kind==K::Mqtt){p.user.clear();p.tls=false;}
         if(kind==K::IoTDb){p.user="root";p.tls=false;}
         if(kind==K::Tdengine){p.user="root";p.tls=false;}
         if(kind==K::Access){p.tls=false;p.readOnly=true;p.credentialSource=navidog::CredentialSource::Passwordless;}
@@ -290,17 +297,22 @@ void ConnectionDialog::updateDriver() {
     while(tabs_->count())tabs_->removeTab(0);tabs_->addTab(generalPage_,"常规");tabs_->addTab(advancedPage_,"高级");if(dbTab)tabs_->addTab(databasePage_,"数据库");if(!navidog::isManualJdbc(kind_) && !local && kind_!=K::Redis && kind_!=K::Firebird && kind_!=K::ZooKeeper && kind_!=K::RocketMq && kind_!=K::Ignite3 && kind_!=K::IoTDb && (!navidog::usesJdbcCatalog(kind_) || navidog::isSpanner(kind_)) && !navidog::isHiveThrift(kind_))tabs_->addTab(sslPage_,"SSL");if(!navidog::isManualJdbc(kind_) && (kind_==K::SQLite || !local) && !h2File && kind_!=K::Kafka && kind_!=K::RocketMq && !navidog::isSpanner(kind_) && kind_!=K::BigQuery)tabs_->addTab(extra_->sshPage,"SSH");if(navidog::isMySqlFamily(kind_) || navidog::usesNativePostgres(kind_) || kind_==K::SQLite)tabs_->addTab(extra_->httpPage,"HTTP");tabs_->addTab(extra_->notesPage,"备注");extra_->updateKind(kind_);
     version_->clear();version_->addItem("自动检测",QVariant::fromValue(navidog::DatabaseVersion::Auto));for(const auto& v:navidog::versionsFor(kind_))version_->addItem(v.name,QVariant::fromValue(v.version));
     const auto httpService = navidog::httpServiceInfo(kind_);
-    const bool httpToken = httpService && httpService->auth != navidog::HttpServiceAuth::Basic;
+    const bool httpToken = httpService && httpService->auth != navidog::HttpServiceAuth::Basic &&
+        httpService->auth != navidog::HttpServiceAuth::Dynamo && httpService->auth != navidog::HttpServiceAuth::Nacos &&
+        httpService->auth != navidog::HttpServiceAuth::Influx;
+    if (auto* label=qobject_cast<QLabel*>(general_->labelForField(user_)))
+        label->setText(kind_==K::DynamoDb ? "Access Key ID：" : "用户名：");
     for(QWidget* field:{static_cast<QWidget*>(host_),static_cast<QWidget*>(port_),static_cast<QWidget*>(user_),static_cast<QWidget*>(password_),static_cast<QWidget*>(passwordless_)}){const bool visible=!local && (!navidog::isManualJdbc(kind_) || (field!=host_ && field!=port_)) && !(h2File && (field==host_ || field==port_)) &&
             ((kind_!=K::RocketMq && !navidog::isSpanner(kind_)) || field==host_ || field==port_) &&
             ((kind_!=K::BigQuery && !httpToken) || field!=user_);
         field->setVisible(visible);
         if(auto* label=general_->labelForField(field))label->setVisible(visible);}
     if (auto* label = qobject_cast<QLabel*>(general_->labelForField(password_)))
-        label->setText(kind_==K::BigQuery?"OAuth 访问令牌：":httpToken?"API 密钥或令牌：":"密码：");
-    const bool initialPath=!dbTab && !httpService && !navidog::isManualJdbc(kind_) && !(kind_==K::OceanBaseOracle || kind_==K::Dameng || kind_==K::RabbitMq || kind_==K::Kafka || kind_==K::RocketMq);
+        label->setText(kind_==K::BigQuery?"OAuth 访问令牌：":kind_==K::DynamoDb?"Secret Access Key：":
+                       kind_==K::InfluxDb?"密码或令牌：":httpToken?"API 密钥或令牌：":"密码：");
+    const bool initialPath=!dbTab && (!httpService || httpService->resourceLabel) && kind_!=K::Mqtt && !navidog::isManualJdbc(kind_) && !(kind_==K::OceanBaseOracle || kind_==K::Dameng || kind_==K::RabbitMq || kind_==K::Kafka || kind_==K::RocketMq);
     port_->setToolTip(kind_==K::RocketMq ? "NameServer 端口，默认 9876。需要连通返回的 Broker 地址。" : kind_==K::RabbitMq ? "Management HTTP 端口，默认 15672。HTTPS 请填写管理端监听端口。" : QString{});
-    path_->setVisible(initialPath);databaseLabel_->setVisible(initialPath);browse_->setVisible(local || h2File);databaseLabel_->setText((local || h2File)?"数据库文件：":kind_==K::Oracle?"服务名称：":kind_==K::Redis?"数据库编号：":(kind_==K::Ignite2 || kind_==K::Ignite3 || navidog::isHiveThrift(kind_))?"初始 Schema：":kind_==K::NebulaGraph?"初始图空间：":kind_==K::BigQuery?"项目与数据集：":navidog::isSpanner(kind_)?"数据库资源：":navidog::isInterSystems(kind_)?"Namespace：":kind_==K::Cassandra?"初始 Keyspace：":kind_==K::ZooKeeper?"起始节点：":navidog::isEtcd(kind_)?"起始键前缀：":navidog::isTrinoFamily(kind_)?"初始 Catalog：":"初始数据库：");database_->setPlaceholderText(h2File?"选择现有 .mv.db 文件":kind_==K::DuckDb?"选择现有 DuckDB 文件":kind_==K::Access?"选择现有 MDB 或 ACCDB 文件":local?"选择现有 SQLite 数据库文件":kind_==K::Oracle?"例如 FREEPDB1":kind_==K::Redis?"默认 0":kind_==K::IoTDb?"可选，树模型使用完整路径":kind_==K::BigQuery?"项目，或项目.数据集":navidog::isSpanner(kind_)?"projects/项目/instances/实例/databases/数据库":navidog::isInterSystems(kind_)?"例如 USER 或 %SYS":kind_==K::Cassandra?"可选，留空浏览所有 Keyspace":kind_==K::ZooKeeper?"默认 /，请输入绝对 znode 路径":navidog::isEtcd(kind_)?"留空浏览根，或输入前缀":navidog::isTrinoFamily(kind_)?"可选，例如 tpch":kind_==K::Firebird?"服务端数据库别名或文件路径":navidog::isHiveThrift(kind_)?"默认 default":navidog::usesJdbcCatalog(kind_)?"输入数据库名称":"postgres");
+    path_->setVisible(initialPath);databaseLabel_->setVisible(initialPath);browse_->setVisible(local || h2File);databaseLabel_->setText(httpService && httpService->resourceLabel?QString::fromUtf8(httpService->resourceLabel):(local || h2File)?"数据库文件：":kind_==K::Oracle?"服务名称：":kind_==K::Redis?"数据库编号：":(kind_==K::Ignite2 || kind_==K::Ignite3 || navidog::isHiveThrift(kind_))?"初始 Schema：":kind_==K::NebulaGraph?"初始图空间：":kind_==K::BigQuery?"项目与数据集：":navidog::isSpanner(kind_)?"数据库资源：":navidog::isInterSystems(kind_)?"Namespace：":kind_==K::Cassandra?"初始 Keyspace：":kind_==K::ZooKeeper?"起始节点：":navidog::isEtcd(kind_)?"起始键前缀：":navidog::isTrinoFamily(kind_)?"初始 Catalog：":"初始数据库：");database_->setPlaceholderText(h2File?"选择现有 .mv.db 文件":kind_==K::DuckDb?"选择现有 DuckDB 文件":kind_==K::Access?"选择现有 MDB 或 ACCDB 文件":local?"选择现有 SQLite 数据库文件":kind_==K::Oracle?"例如 FREEPDB1":kind_==K::Redis?"默认 0":kind_==K::IoTDb?"可选，树模型使用完整路径":kind_==K::BigQuery?"项目，或项目.数据集":navidog::isSpanner(kind_)?"projects/项目/instances/实例/databases/数据库":navidog::isInterSystems(kind_)?"例如 USER 或 %SYS":kind_==K::Cassandra?"可选，留空浏览所有 Keyspace":kind_==K::ZooKeeper?"默认 /，请输入绝对 znode 路径":navidog::isEtcd(kind_)?"留空浏览根，或输入前缀":navidog::isTrinoFamily(kind_)?"可选，例如 tpch":kind_==K::Firebird?"服务端数据库别名或文件路径":navidog::isHiveThrift(kind_)?"默认 default":navidog::usesJdbcCatalog(kind_)?"输入数据库名称":"postgres");
     readOnly_->setText(kind_==K::Neo4j?"只读路由":"只读连接");
     readOnly_->setEnabled(kind_==K::Neo4j || (!navidog::isManualJdbc(kind_) && !navidog::nativeWireProfile(kind_) && kind_!=K::IoTDb && kind_!=K::Tdengine && kind_!=K::Access && kind_!=K::CnosDb && kind_!=K::Databend && !navidog::isTrinoFamily(kind_) && !navidog::usesSchemaAtConnection(kind_) && kind_!=K::SQLServer && !navidog::isCommandDatabase(kind_) && kind_!=K::ClickHouse));if(!readOnly_->isEnabled())readOnly_->setChecked(false);
     if(kind_==K::Access || kind_==K::RocketMq)readOnly_->setChecked(true);

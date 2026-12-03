@@ -4,7 +4,10 @@
 
 | 项目 | 连接路径 | 已验证范围 |
 | --- | --- | --- |
-| MySQL / PostgreSQL 协议兼容配置 | 原生 libmysqlclient、libpq | 自建 MySQL 8.4.11 验证自定义配置与受信 CA 加密连接，自建 PostgreSQL 18、QuestDB 9.1.0 与 Manticore Search 分别验证连接和基本查询。Dolt 和其余厂商的目标版本、TLS 及专用目录待实测。 |
+| MQTT | C++ MQTT 3.1.1 TCP / TLS | 自建 Mosquitto 2.1.4 验证 CONNECT、CONNACK、PING、受信 CA 和错误服务器名称拒绝。发布、订阅和 MQTT 5 待接入。 |
+| Solr、Consul、VictoriaMetrics、InfluxDB、DynamoDB | C++ HTTP(S) | 自建 Solr 9.10.0、Consul 1.20.6、VictoriaMetrics 1.120.0、InfluxDB 2.7.12 和 DynamoDB Local 验证连接及服务探测。InfluxDB 验证令牌和错误令牌拒绝。DynamoDB Local 覆盖 ListTables 及签名请求格式，真实 AWS IAM 与 STS 待验收。 |
+| Elasticsearch、Easysearch、HBase REST、Milvus、Pulsar Admin、Nacos、InfluxDB 3.x、Turso、Cloudflare D1、Salesforce | C++ HTTP(S) | 自建协议夹具验证请求地址、产品识别、凭据、应用连接测试和服务信息。使用真实厂商实例的兼容性、对象目录和数据操作另行验收。 |
+| MySQL / PostgreSQL 协议兼容配置 | 原生 libmysqlclient、libpq | 自建 MySQL 8.4.11 验证自定义配置与受信 CA 加密连接，自建 PostgreSQL 18、QuestDB 9.1.0、Dolt 2.7.9 与 Manticore Search 分别验证连接和基本查询。其余厂商的目标版本、TLS 及专用目录待实测。 |
 | 自定义 JDBC、JDBCX、H2 2.1 Legacy 和厂商 JDBC 配置 | 自选 JAR、驱动类及 URL，独立 Java 进程 | 自建 H2 2.3.232 和 2.1.214 验证驱动加载、查询、登录失败、URL 凭据拒绝、配置往返和桌面连接测试。厂商配置共享此通路，仍需分别验证真实服务、TLS 组合与目录细节。 |
 | rqlite、Qdrant、Weaviate、ChromaDB、Apache CouchDB、Meilisearch | C++ HTTP(S) | 自建实例全部通过连接、服务版本与服务信息预览。测试服务为 rqlite 10.8.1、Qdrant 1.15.4、Weaviate 1.33.0、ChromaDB API 返回 1.0.0（镜像 1.3.5）、CouchDB 3.5.0、Meilisearch 1.18.0。CouchDB Basic 与 Meilisearch Bearer 分别验证了错误凭据拒绝。各自的数据目录、搜索、写入及云端认证方式待验收。 |
 | NebulaGraph 3.8.0 | 官方 Go SDK 3.8.0 生成的 GraphService 客户端 | 自建三服务集群验证认证、图空间、标签、边类型、属性、Unicode、精确 INT64、节点、边、路径及结果上限。自建 TLS Graph Service 验证 CA、错误主机名拒绝。延迟响应测试中停止会关闭客户端连接，服务端查询终止待验收。官方 C++ SDK 的 3.8.0 构建目前面向 Linux。 [NebulaGraph SDK](https://github.com/vesoft-inc/nebula-go/tree/v3.8.0) |

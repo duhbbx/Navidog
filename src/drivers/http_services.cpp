@@ -2,6 +2,7 @@
 #include "navidog/http_services.hpp"
 #include "collector.hpp"
 #include "http_json.hpp"
+#include "http_service_probes.hpp"
 
 #include <QHostAddress>
 #include <QJsonArray>
@@ -21,13 +22,31 @@ const QVector<HttpServiceInfo> services{
     {K::Weaviate,"weaviate","Weaviate",8080,Auth::Bearer,"https://docs.weaviate.io/weaviate/api/rest"},
     {K::ChromaDb,"chromadb","ChromaDB",8000,Auth::ChromaToken,"https://docs.trychroma.com/reference/chroma-server"},
     {K::CouchDb,"couchdb","Apache CouchDB",5984,Auth::Basic,"https://docs.couchdb.org/en/stable/api/server/common.html"},
-    {K::Meilisearch,"meilisearch","Meilisearch",7700,Auth::Bearer,"https://www.meilisearch.com/docs/reference/api/version"}
+    {K::Meilisearch,"meilisearch","Meilisearch",7700,Auth::Bearer,"https://www.meilisearch.com/docs/reference/api/version"},
+    {K::Elasticsearch,"elasticsearch","Elasticsearch",9200,Auth::Basic,"https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-info"},
+    {K::Easysearch,"easysearch","Easysearch",9200,Auth::Basic,"https://docs.easysearch.cc/"},
+    {K::Solr,"solr","Apache Solr",8983,Auth::Basic,"https://solr.apache.org/guide/solr/latest/deployment-guide/system-info-handler.html"},
+    {K::HBase,"hbase","Apache HBase REST",8080,Auth::Basic,"https://hbase.apache.org/book.html#_rest"},
+    {K::Milvus,"milvus","Milvus",19530,Auth::Bearer,"https://milvus.io/api-reference/restful/","数据库："},
+    {K::Pulsar,"pulsar","Apache Pulsar",8080,Auth::Bearer,"https://pulsar.apache.org/admin-rest-api/"},
+    {K::Consul,"consul","Consul",8500,Auth::ConsulToken,"https://developer.hashicorp.com/consul/api-docs/agent"},
+    {K::VictoriaMetrics,"victoriametrics","VictoriaMetrics",8428,Auth::Basic,"https://docs.victoriametrics.com/victoriametrics/"},
+    {K::Nacos,"nacos","Nacos",8848,Auth::Nacos,"https://nacos.io/en/docs/latest/manual/admin/admin-api/"},
+    {K::InfluxDb,"influxdb","InfluxDB",8086,Auth::Influx,"https://docs.influxdata.com/influxdb/v2/api/"},
+    {K::InfluxDb3,"influxdb3","InfluxDB 3.x",8181,Auth::Bearer,"https://docs.influxdata.com/influxdb3/core/api/server-information/"},
+    {K::Turso,"turso","Turso",443,Auth::Bearer,"https://docs.turso.tech/sdk/http/reference"},
+    {K::CloudflareD1,"cloudflare-d1","Cloudflare D1",443,Auth::Bearer,
+     "https://developers.cloudflare.com/api/resources/d1/subresources/database/methods/get/","账户 ID / 数据库 ID："},
+    {K::DynamoDb,"dynamodb","Amazon DynamoDB",443,Auth::Dynamo,
+     "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/","AWS 区域："},
+    {K::Salesforce,"salesforce","Salesforce",443,Auth::Bearer,"https://developer.salesforce.com/docs/atlas.en-us.api_rest.meta/api_rest/"}
 };
 
-struct Interrupted {};
+using Interrupted = native::ServiceProbeCancelled;
 
 class HttpServiceDatabase final : public Database {
     const HttpServiceInfo &info_;
+    const ConnectionProfile profile_;
     native::HttpJsonTransport transport_;
     native::HttpHeaders headers_;
     const QString user_;
@@ -81,21 +100,23 @@ class HttpServiceDatabase final : public Database {
             return version.contains("commitSha") ? version.value("pkgVersion").toString() : QString{};
         }
         default:
-            return {};
+            return native::probeHttpService(profile_,transport_,headers_,cancel,timeout_);
         }
     }
 
 public:
     explicit HttpServiceDatabase(const ConnectionProfile &profile)
-        : info_(*httpServiceInfo(profile.driver)), transport_(profile), user_(profile.user),
+        : info_(*httpServiceInfo(profile.driver)), profile_(profile), transport_(profile), user_(profile.user),
           timeout_(1000 * profile.advanced.connectTimeout) {
         if (info_.auth == Auth::Basic && !user_.isEmpty())
             headers_ << qMakePair(QByteArray("Authorization"),native::HttpJsonTransport::basicAuth(user_,profile.password));
         if (!profile.password.isEmpty()) {
             const auto password = profile.password.toUtf8();
             if (info_.auth == Auth::ApiKey) headers_ << qMakePair(QByteArray("api-key"),password);
-            if (info_.auth == Auth::Bearer) headers_ << qMakePair(QByteArray("Authorization"),"Bearer " + password);
+            if (info_.auth == Auth::Bearer || info_.auth == Auth::Influx)
+                headers_ << qMakePair(QByteArray("Authorization"),(info_.auth == Auth::Influx ? "Token " : "Bearer ") + password);
             if (info_.auth == Auth::ChromaToken) headers_ << qMakePair(QByteArray("X-Chroma-Token"),password);
+            if (info_.auth == Auth::ConsulToken) headers_ << qMakePair(QByteArray("X-Consul-Token"),password);
         }
         version_ = detect(cancellation());
         static const QRegularExpression release(R"(^[A-Za-z0-9][A-Za-z0-9._+\-]{0,127}$)");
@@ -158,6 +179,19 @@ void validateHttpService(const ConnectionProfile &profile) {
         fail("登录凭据格式无效");
     if (info->auth == Auth::Basic && ((!profile.password.isEmpty() && profile.user.isEmpty()) || profile.user.contains(':')))
         fail("请填写有效的服务账号");
+    if (info->auth == Auth::Nacos && !profile.password.isEmpty() && profile.user.isEmpty())
+        fail("请填写 Nacos 账号");
+    if (profile.driver == K::CloudflareD1 && !QRegularExpression(R"(^[0-9a-fA-F]{32}/[0-9a-fA-F-]{36}$)").match(profile.database).hasMatch())
+        fail("请填写账户 ID / 数据库 ID");
+    if ((profile.driver == K::CloudflareD1 || profile.driver == K::Salesforce) && profile.password.isEmpty())
+        fail("请填写服务 API 访问令牌");
+    if (profile.driver == K::DynamoDb) {
+        const auto region = profile.database.isEmpty() ? QString("us-east-1") : profile.database;
+        if (!QRegularExpression(R"(^[a-z0-9]+(?:-[a-z0-9]+)+$)").match(region).hasMatch() || region.size() > 64)
+            fail("请填写有效的 AWS 区域");
+        if (!QRegularExpression("^[A-Za-z0-9]{1,128}$").match(profile.user).hasMatch() || profile.password.isEmpty())
+            fail("请填写 AWS Access Key ID 与 Secret Access Key");
+    }
     const bool local = QHostAddress(profile.host).isLoopback() || profile.host.compare("localhost",Qt::CaseInsensitive) == 0;
     if (!profile.tls && !profile.ssh.enabled && !local && (!profile.user.isEmpty() || !profile.password.isEmpty()))
         fail("远程服务的凭据需要 HTTPS 或 SSH 隧道");

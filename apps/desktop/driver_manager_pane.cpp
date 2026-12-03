@@ -91,6 +91,8 @@ Family driverFamily(DatabaseKind kind) {
     case DatabaseKind::StarRocks:
         return Family::Analytics;
     case DatabaseKind::RabbitMq:
+    case DatabaseKind::Pulsar:
+    case DatabaseKind::Mqtt:
     case DatabaseKind::Kafka:
     case DatabaseKind::RocketMq:
         return Family::Messaging;
@@ -173,7 +175,15 @@ QVector<DriverEntry> driverEntries() {
                         : "可安装托管 JAR，也可以在连接的高级设置中选择厂商 JAR。";
             }
         }
+        if (const auto service=navidog::httpServiceInfo(info.id)) {
+            entry.transport = "HTTP(S)";
+            entry.vendorUrl = QUrl(QString::fromLatin1(service->documentation));
+        }
         switch (info.id) {
+        case DatabaseKind::Mqtt:
+            entry.transport = "MQTT";
+            entry.vendorUrl = QUrl("https://mqtt.org/mqtt-specification/");
+            break;
         case DatabaseKind::ZooKeeper:
             entry.transport = "ZooKeeper";
             entry.vendorUrl = QUrl("https://zookeeper.apache.org/doc/current/zookeeperProgrammers.html");

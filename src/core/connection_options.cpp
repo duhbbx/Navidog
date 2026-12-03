@@ -230,6 +230,18 @@ void validateConnectionOptions(const ConnectionProfile& p){
         if (p.readOnly) fail("请使用服务端授权的只读账号");
     }
     if (isHttpMetadataService(p.driver)) validateHttpService(p);
+    if (p.driver == DatabaseKind::Mqtt) {
+        if (p.host.isEmpty() || p.port < 1 || p.port > 65535) fail("请填写 MQTT Broker 服务地址与端口");
+        if (p.user.toUtf8().size() > 4096 || p.password.toUtf8().size() > 4096 ||
+            p.user.contains(QChar(0)) || (!p.password.isEmpty() && p.user.isEmpty()))
+            fail("MQTT 凭据格式无效");
+        if ((!p.user.isEmpty() || !p.password.isEmpty()) && !p.tls && !p.ssh.enabled &&
+            !QHostAddress(p.host).isLoopback() && p.host.compare("localhost",Qt::CaseInsensitive)!=0)
+            fail("远程 MQTT 凭据需要 TLS 或 SSH 隧道");
+        if (p.tls && (!p.ssl.certificateFile.isEmpty() || !p.ssl.keyFile.isEmpty() ||
+                      !p.ssl.ciphers.isEmpty() || !p.ssl.tlsVersions.isEmpty()))
+            fail("MQTT TLS 使用 CA 证书与主机名验证");
+    }
     if (p.driver == DatabaseKind::NebulaGraph) {
         if (p.host.isEmpty() || p.port < 1 || p.port > 65535 || p.user.isEmpty())
             fail("请填写 NebulaGraph Graph Service 主机、端口和账号");
