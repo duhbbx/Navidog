@@ -97,7 +97,8 @@ class Grouping {
     // Cast identities, routine OIDs/search paths and structurally identical
     // subqueries require richer type/catalog facts. Their arena IDs or raw
     // spellings alone cannot prove that two expressions differ.
-    if (e.query || (e.postgresJson && e.castType) || e.kind == ExprKind::Cast || e.kind == ExprKind::Convert ||
+    if (e.expandedOutputField || e.query || (e.postgresJson && e.castType) ||
+        e.kind == ExprKind::Cast || e.kind == ExprKind::Convert ||
         (e.kind == ExprKind::Call && e.name.size() != 1)) {
       active.erase(id);
       fingerprints[id] = std::nullopt;
@@ -283,7 +284,7 @@ class Grouping {
       }
       return;
     }
-    if (std::any_of(q.projections.begin(), q.projections.end(),
+    if (q.hasCompositeExpansion || std::any_of(q.projections.begin(), q.projections.end(),
                     [&](const auto &p) {
                       return expression(p.expression).kind == ExprKind::Star;
                     }))

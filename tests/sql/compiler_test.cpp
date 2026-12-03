@@ -7358,6 +7358,19 @@ void postgresCompositeFields() {
   CHECK(field.name == "num_tablets" && field.sqlType && field.sqlType->bits == 64);
   CHECK(has(*compile(pg, "SELECT (yb_table_properties($1)).undocumented_column", options),
             DiagnosticCode::UnknownColumn));
+  const auto expanded = compile(pg, "SELECT (yb_table_properties($1)).* ORDER BY num_tablets, 5", options);
+  success(*expanded);
+  CHECK(expanded->queryOutput && expanded->queryOutput->columns.size() == 5);
+  CHECK(expanded->queryOutput->columns.front().sqlType && expanded->queryOutput->columns.front().sqlType->bits == 64);
+  const auto &order = expanded->model.front().expressions.at(expanded->model.front().orderBy.front().expression);
+  CHECK(order.expandedOutputField == 1 && expanded->model.types.get(order.sqlType).bits == 64);
+  const auto emittedExpansion = generateSql(expanded->model, DialectProfile{pg, SqlExtension::YugabyteDb});
+  CHECK(emittedExpansion.ok() && emittedExpansion.sql.find(").*") != std::string::npos);
+  success(*compile(pg, emittedExpansion.sql, options));
+  const auto cte = compile(pg, "WITH r AS (SELECT (ROW(17::bigint, 'ok'::text)).*, TRUE AS visible) "
+                               "SELECT f1, f2, visible FROM r", options);
+  success(*cte);
+  CHECK(cte->queryOutput && cte->queryOutput->columns[0].sqlType && cte->queryOutput->columns[0].sqlType->bits == 64);
 }
 void yugabyteTableLayout() {
   using Order = YugabyteIndexOrder;

@@ -380,6 +380,8 @@ const char *kind(ExprKind k) {
     return "subscript";
   case ExprKind::PostgresCompositeField:
     return "composite-field";
+  case ExprKind::PostgresCompositeWildcard:
+    return "composite-wildcard";
   case ExprKind::Db2SpecialRegister: return "db2SpecialRegister";
   case ExprKind::MergeAction:
     return "mergeAction";
@@ -3623,6 +3625,8 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
         out << ",\"localRecordMembers\":" << static_cast<unsigned>(e.localRecordMembers);
       if (e.outputColumn)
         out << ",\"outputColumn\":" << *e.outputColumn;
+      if (e.expandedOutputField)
+        out << ",\"expandedOutputField\":" << e.expandedOutputField;
       out << ",\"operands\":";
       numbers(out, e.operands);
       if(e.castType){out<<(e.kind==ExprKind::TypedLiteral ? ",\"literalType\":" : (e.mySqlJsonValue || e.postgresJson) ? ",\"returnType\":" : ",\"castType\":");dumpTypeSpec(out,c,*e.castType);}
@@ -3707,6 +3711,17 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       pc = true;
       out << "{\"expression\":" << p.expression
           << ",\"alias\":" << json(p.alias) << ",\"implicitAlias\":" << (p.implicitAlias?"true":"false");
+      if (p.compositeFields) {
+        out << ",\"compositeWidthKnown\":" << (p.compositeFields->arityKnown ? "true" : "false")
+            << ",\"expandedFields\":[";
+        bool first = true;
+        for (const auto &field : p.compositeFields->columns) {
+          if (!first) out << ',';
+          first = false;
+          out << json(field.name);
+        }
+        out << ']';
+      }
       if (p.sqlServerAssignment) sqlServerAssignmentJson(out, *p.sqlServerAssignment, p.expression);
       if (!p.excludedColumns.empty()) {
         out << ",\"excludedColumns\":[";

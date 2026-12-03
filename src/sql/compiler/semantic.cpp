@@ -70,7 +70,7 @@ void inferModelTypes(ModelSelect &query, DialectProfile profile) {
     };
     if (e.outputColumn && *e.outputColumn < query.projections.size()) {
       const auto ref = query.projections[*e.outputColumn].expression;
-      if (ref < query.expressions.size())
+      if (!e.expandedOutputField && ref < query.expressions.size())
         e.type = query.expressions[ref].type;
       continue;
     }

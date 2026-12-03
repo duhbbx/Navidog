@@ -21,3 +21,20 @@ SQL
 case scalar-cannot-have-a-field semantic-error InvalidQueryShape <<SQL
 SELECT (1).abc;
 SQL
+
+case composite-wildcard-expands-its-own-fields valid <<SQL
+SELECT (ROW(1, 'ok'::text)).* AS ignored, 3 AS c ORDER BY f2, 3;
+SQL
+
+case composite-wildcard-arity-check semantic-error InvalidQueryShape <<SQL
+SELECT (ROW(1, 'ok'::text)).* ORDER BY 3;
+SQL
+
+case scalar-cannot-expand-fields semantic-error InvalidQueryShape <<SQL
+SELECT (1).*;
+SQL
+
+case expanded-fields-become-derived-columns valid <<SQL
+WITH result AS (SELECT (ROW(1::bigint, 'ok'::text)).*, 2 AS n)
+SELECT f1, f2, n FROM result;
+SQL

@@ -818,8 +818,8 @@ ExprId PostgreSQLParser::postfix(ExprId base) {
           previous().range.end > input.range.end)) &&
         hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::PostgresCompositeFields)) {
       take();
-      if (at("*"))
-        fail("composite wildcard expansion needs a known projection shape", DiagnosticCode::UnsupportedSyntax);
+      if (eat("*"))
+        return node({ExprKind::PostgresCompositeWildcard, {begin, previous().range.end}, {}, {}, {base}});
       auto field = namePart(true);
       base = node({ExprKind::PostgresCompositeField, {begin, field.range.end}, {}, {field}, {base}});
       continue;

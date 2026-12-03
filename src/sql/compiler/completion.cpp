@@ -8378,11 +8378,28 @@ class Completer {
     std::map<std::string, std::size_t> counts;
     for (const auto &projection : cursorQuery->projections) {
       stop();
-      if (!projection.alias.empty()) ++counts[nameKey(projection.alias)];
+      if (projection.compositeFields)
+        for (const auto &field : projection.compositeFields->columns)
+          ++counts[nameKey(field.name)];
+      else if (!projection.alias.empty())
+        ++counts[nameKey(projection.alias)];
     }
     for (std::size_t index = 0; index < cursorQuery->projections.size(); ++index) {
       stop();
       const auto &projection = cursorQuery->projections[index];
+      if (projection.compositeFields) {
+        for (const auto &field : projection.compositeFields->columns) {
+          stop();
+          if (++inspected > options.maxCatalogEntries) {
+            result.truncated = true;
+            return;
+          }
+          const auto key = nameKey(field.name);
+          if (counts[key] == 1 && !inputNames.count(key))
+            add(field.name, spelling(field.name, quotedPrefix), "expanded output field", CompletionKind::Alias, 146);
+        }
+        continue;
+      }
       if (projection.alias.empty() && !oraclePositions) continue;
       if (++inspected > options.maxCatalogEntries) { result.truncated = true; break; }
       if (oracleGrouping && !oracleGroupingAlias(projection.expression, grouping)) continue;

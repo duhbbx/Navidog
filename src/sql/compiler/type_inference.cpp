@@ -665,12 +665,44 @@ class Inference {
       if(r.join==JoinKind::Right || r.join==JoinKind::Full)mark(r.left);
     }
   }
+  SqlType projectedComposite(const ModelStatement &query, const ModelProjection &projection,
+                             std::size_t column, std::size_t depth) {
+    if (!projection.compositeFields || column >= projection.compositeFields->columns.size()) return {};
+    const auto &whole = query.expressions.at(projection.expression);
+    const auto &input = query.expressions.at(whole.operands.front());
+    if (input.kind == ExprKind::Row)
+      return expression(query.id, input.operands.at(column), depth + 1);
+    if (input.rowBinding) {
+      const auto &row = *input.rowBinding;
+      const auto *record = postgresCompositeDefinition(c.model, input, c.options);
+      if (record && record->columns.size() == projection.compositeFields->columns.size())
+        return binding({row.table, column, row.scope}, depth + 1);
+    }
+    const auto &field = projection.compositeFields->columns[column];
+    return field.sqlType ? *field.sqlType : categoryType(field.type);
+  }
   SqlType projected(QueryId query,std::size_t column,std::size_t depth) {
     if(!query || query>c.model.queries.size())return {};
     const auto &q=c.model.queries[query-1];
     if (q.sqlServerOutput && q.sqlServerOutput->mode != SqlServerOutputMode::Browse)
       return column == 0 ? sqlServerSerializedType(*q.sqlServerOutput) : SqlType{};
     const auto &fields=q.kind==StatementKind::Select?q.projections:q.returning;
+    if (q.hasCompositeExpansion) {
+      for (const auto &projection : fields) {
+        const auto &item = q.expressions.at(projection.expression);
+        if (const auto &shape = projection.compositeFields) {
+          if (column < shape->columns.size() && shape->arityKnown)
+            return projectedComposite(q, projection, column, depth);
+          if (!shape->arityKnown) return {};
+          column -= shape->columns.size();
+        } else if (item.kind == ExprKind::Star) {
+          return {};
+        } else if (column-- == 0) {
+          return expression(query, projection.expression, depth + 1);
+        }
+      }
+      return {};
+    }
     if(column>=fields.size())return {};
     // An expanded star can shift later expression ordinals. Its bound
     // definition supplies the column's type when this is a returning shape.
@@ -1323,8 +1355,11 @@ class Inference {
     std::vector<SqlType> operands;for(auto child:e.operands)operands.push_back(expression(query,child,depth+1));
     auto type=categoryType(e.type);
     auto child=[&](std::size_t index){return index<operands.size()?operands[index]:SqlType{};};
-    if(e.outputColumn && *e.outputColumn<q.projections.size() && q.projections[*e.outputColumn].expression!=id)
-      type=expression(query,q.projections[*e.outputColumn].expression,depth+1);
+    if(e.outputColumn && *e.outputColumn<q.projections.size() && q.projections[*e.outputColumn].expression!=id) {
+      const auto &projection = q.projections[*e.outputColumn];
+      type = e.expandedOutputField ? projectedComposite(q, projection, e.expandedOutputField - 1, depth)
+                                   : expression(query, projection.expression, depth + 1);
+    }
     else if (e.localRecordMember) {
       if (e.kind != ExprKind::Star && e.localRecord)
         for (const auto &column : e.localRecord->columns)
@@ -1892,6 +1927,15 @@ class Inference {
         type.nullability=Nullability::NotNull;
       } else type=arrayType(query,id,e,std::move(operands));
       break;
+    case ExprKind::PostgresCompositeWildcard: {
+      const auto record = child(0);
+      if (!e.expandsComposite)
+        c.report(DiagnosticCode::UnsupportedSyntax, e.origin, "composite wildcard is only supported as a projection");
+      else if (pgKnownNonJson(record) || pgJsonType(record) ||
+               postgresNativeType(record, "oid") || postgresNativeType(record, "uuid"))
+        c.report(DiagnosticCode::InvalidQueryShape, e.origin, "wildcard expansion requires a composite value");
+      break;
+    }
     case ExprKind::PostgresCompositeField: {
       const auto &input = q.expressions.at(e.operands.front());
       const auto &name = e.name.front();
@@ -3027,6 +3071,21 @@ public:
       arrayShapes.clear();
       for (auto &queryStates : states) std::fill(queryStates.begin(), queryStates.end(), 0);
       inferExpressions();
+    }
+    for (auto &q : c.model.queries) {
+      if (!q.hasCompositeExpansion) continue;
+      auto &projections = q.kind == StatementKind::Select ? q.projections : q.returning;
+      for (auto &projection : projections) {
+        if (!projection.compositeFields) continue;
+        auto fields = *projection.compositeFields;
+        for (std::size_t i = 0; i < fields.columns.size(); ++i) {
+          tick(0);
+          auto type = projectedComposite(q, projection, i, 0);
+          fields.columns[i].type = valueCategory(type);
+          fields.columns[i].sqlType = std::make_shared<const SqlType>(std::move(type));
+        }
+        projection.compositeFields = std::make_shared<const TableDefinition>(std::move(fields));
+      }
     }
     if (c.dialect == Dialect::H2)
       for (auto &q : c.model.queries)

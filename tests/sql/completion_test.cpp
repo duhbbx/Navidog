@@ -140,6 +140,8 @@ int main() {
       expect(explain("SELECT (yb_table_properties('items'::regclass)).num_t|"), "num_tablets", CompletionKind::Column);
       expect(explain("SELECT (ROW(42, 'name')).f|"), "f2", CompletionKind::Column);
       expect(explain("SELECT (t).x| FROM (SELECT 5 AS x) AS t"), "x", CompletionKind::Column);
+      expect(explain("SELECT (yb_table_properties('items'::regclass)).* ORDER BY num_t|"),
+             "num_tablets", CompletionKind::Alias);
       options.language.nativeProductVersion = parseEngineVersion("2.20.0.0");
       check(!find(explain("SELECT s.uni| FROM yb_servers() AS s"), "universe_uuid", CompletionKind::Column),
             "YugabyteDB system-function completion used the wrong native release");

@@ -2930,9 +2930,10 @@ public:
               {m.expressions[row.front()].origin.begin, m.expressions[row.back()].origin.end});
       }
     }
-    for (const auto &p : m.projections) {
+    for (auto &p : m.projections) {
       bind(m, p.expression, visible, false, ctes, outer, pendingQueries,
            visibleShape);
+      bindCompositeProjection(m, p);
       for (const auto &replacement : p.replacements)
         bind(m, replacement.expression, visible, false, ctes, outer, pendingQueries, visibleShape);
     }
@@ -2985,8 +2986,20 @@ public:
       expandOracleGroupingWildcards(m, visible, *visibleShape);
     const bool starOutput = std::any_of(
         m.projections.begin(), m.projections.end(), [&](const auto &p) {
-          return m.expressions[p.expression].kind == ExprKind::Star;
+          return m.expressions[p.expression].kind == ExprKind::Star || p.compositeFields;
         });
+    std::optional<std::size_t> outputWidth;
+    if (m.hasCompositeExpansion) {
+      outputWidth = 0;
+      for (const auto &p : m.projections) {
+        if (m.expressions.at(p.expression).kind == ExprKind::Star ||
+            (p.compositeFields && !p.compositeFields->arityKnown)) {
+          outputWidth.reset();
+          break;
+        }
+        *outputWidth += p.compositeFields ? p.compositeFields->columns.size() : 1;
+      }
+    }
     auto ordinal = [&](ExprId id, bool positions, const char *clause) {
       auto &e = m.expressions[id];
       const bool integer =
@@ -3013,7 +3026,8 @@ public:
         return;
       try {
         auto number = std::stoull(e.value);
-        if (!number || (!starOutput && number > m.projections.size())) {
+        if (!number || (!starOutput && number > m.projections.size()) ||
+            (outputWidth && number > *outputWidth)) {
           c.report(DiagnosticCode::InvalidQueryShape, e.origin,
                    std::string(clause) +
                        " position is outside the SELECT list");
@@ -3307,7 +3321,10 @@ public:
       bind(m, p.expression, returnVisible, false, ctes, outer, pendingQueries,
            returnShape);
     };
-    for (const auto &p : m.returning) bindOutput(p);
+    for (auto &p : m.returning) {
+      bindOutput(p);
+      bindCompositeProjection(m, p);
+    }
     if (m.outputInto)
       for (const auto &p:m.outputInto->projections) bindOutput(p);
     for (auto e : m.returningInto)
@@ -3672,6 +3689,31 @@ public:
         (statement.kind == StatementKind::Select ? bool(statement.target) : statement.returning.empty()))
       return {};
     return std::make_shared<const TableDefinition>(output(statement));
+  }
+
+  void bindCompositeProjection(ModelSelect &query, ModelProjection &projection) {
+    auto &whole = query.expressions.at(projection.expression);
+    if (whole.kind != ExprKind::PostgresCompositeWildcard) return;
+    whole.expandsComposite = true;
+    query.hasCompositeExpansion = true;
+    auto fields = std::make_shared<TableDefinition>();
+    const auto &input = query.expressions.at(whole.operands.front());
+    if (input.kind == ExprKind::Row) {
+      if (input.operands.size() > c.options.limits.columnsPerQuery)
+        limit("composite output column limit exceeded");
+      chargeColumns(input.operands.size());
+      for (std::size_t i = 0; i < input.operands.size(); ++i)
+        fields->columns.push_back({"f" + std::to_string(i + 1), query.expressions.at(input.operands[i]).type});
+    } else if (const auto *record = postgresCompositeDefinition(c.model, input, c.options, &query)) {
+      chargeColumns(record->columns.size());
+      fields->complete = record->complete;
+      fields->arityKnown = record->arityKnown;
+      for (const auto &column : record->columns)
+        if (!column.hidden) fields->columns.push_back(column);
+    } else {
+      fields->complete = fields->arityKnown = false;
+    }
+    projection.compositeFields = std::move(fields);
   }
 
   std::optional<std::size_t> selectArity(QueryId id) {
@@ -6547,7 +6589,15 @@ private:
     SourceRange lastExcludedStar;
     for (const auto &p : fields) {
       const auto &e = m.expressions[p.expression];
-      if (p.duckDbExpanded) {
+      if (p.compositeFields) {
+        const auto &shape = *p.compositeFields;
+        chargeColumns(shape.columns.size());
+        result.columns.insert(result.columns.end(), shape.columns.begin(), shape.columns.end());
+        if (result.columns.size() > c.options.limits.columnsPerQuery)
+          limit("derived output column limit exceeded");
+        result.complete &= shape.complete;
+        result.arityKnown &= shape.arityKnown;
+      } else if (p.duckDbExpanded) {
         const auto &expansion = *p.duckDbExpanded;
         chargeColumns(expansion.columns.size());
         result.columns.insert(result.columns.end(), expansion.columns.begin(), expansion.columns.end());
@@ -7226,9 +7276,19 @@ private:
     std::size_t matches = 0;
     for (std::size_t index = 0; index < m.projections.size(); ++index) {
       const auto &p = m.projections[index];
-      if (!p.alias.empty() && columnEquals(p.alias, expression.name[0])) {
+      if (p.compositeFields) {
+        const auto &fields = p.compositeFields->columns;
+        for (std::size_t field = 0; field < fields.size(); ++field)
+          if (columnEquals(fields[field].name, expression.name.front())) {
+            ++matches;
+            expression.outputColumn = index;
+            expression.expandedOutputField = std::uint32_t(field + 1);
+            expression.type = fields[field].type;
+          }
+      } else if (!p.alias.empty() && columnEquals(p.alias, expression.name[0])) {
         ++matches;
         expression.outputColumn = index;
+        expression.expandedOutputField = 0;
         expression.type = m.expressions[p.expression].type;
       }
     }

@@ -460,10 +460,12 @@ bool postgresCatalogOperatorsFirst(const NameResolutionContext &names) {
   return catalog == path.end() || catalog == path.begin();
 }
 const TableDefinition *postgresCompositeDefinition(const ModelProgram &program,
-    const ModelExpression &expression, const LanguageOptions &options) {
+    const ModelExpression &expression, const LanguageOptions &options, const ModelStatement *current) {
   if (expression.rowBinding) {
     const auto &binding = *expression.rowBinding;
-    return program.queries.at(binding.scope - 1).tables.at(binding.table).definition.get();
+    const auto &owner = current && current->id == binding.scope
+        ? *current : program.queries.at(binding.scope - 1);
+    return binding.table < owner.tables.size() ? owner.tables[binding.table].definition.get() : nullptr;
   }
   if (expression.kind == ExprKind::Call && expression.routineResolved && expression.routineSchema == "pg_catalog") {
     const auto builtin = builtinOperator(program.sourceProfile(), expression.name,

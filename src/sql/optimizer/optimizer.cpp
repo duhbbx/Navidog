@@ -771,6 +771,8 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
                    "Db2 write or session isolation requires the database optimizer");
     if (!q.rowLocks.empty())
       context.fail(q.rowLocks.front().origin, "locking reads must use the database optimizer");
+    if (q.hasCompositeExpansion)
+      context.fail(q.origin, "composite expansion uses the database's field and evaluation order");
     if (!q.distinctOn.empty())
       context.fail(q.origin, "DISTINCT ON requires row selection with native PostgreSQL tie-breaking");
     if (q.sqlServerOutput)

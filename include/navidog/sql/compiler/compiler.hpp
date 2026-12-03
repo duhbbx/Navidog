@@ -281,7 +281,8 @@ enum class ExprKind {
   PostgresJsonPredicate,
   Db2SpecialRegister,
   SqlTrim, // source, optional trim character/set. Value is BOTH, LEADING or TRAILING.
-  PostgresCompositeField // one composite operand and an unqualified field name
+  PostgresCompositeField, // one composite operand and an unqualified field name
+  PostgresCompositeWildcard // one composite operand expanded by the source server
 };
 // Subscript.value stores one kind per bracket pair. Operands start with the
 // base expression, followed by the indices and written slice bounds in order.
@@ -3431,6 +3432,7 @@ struct ModelExpression {
   std::vector<bool> nameQuoted;
   bool unicodeString = false;
   bool unresolvedBooleanName = false; // SQLite TRUE/FALSE may name a column.
+  bool expandsComposite = false; // Native wildcard is used as a projection.
   std::uint32_t localSymbol = 0;
   std::optional<std::size_t> sqlServerScalar; // Index into the statement's batch scope.
   bool localRecordMember = false;
@@ -3439,6 +3441,7 @@ struct ModelExpression {
   std::uint8_t localRecordMembers = 0; // Trailing name components owned by the record, excluding its qualifier.
   std::shared_ptr<const TableDefinition> localRecord = {}; // Bound record shape for a field or .* expression.
   std::optional<std::size_t> outputColumn; // Resolved SELECT output alias / positional reference.
+  std::uint32_t expandedOutputField = 0; // One-based field of an expanded projection.
   std::vector<ExprId> operands;
   ValueType type = ValueType::Unknown;
   TypeId sqlType = 0;
@@ -3510,6 +3513,7 @@ struct ModelProjection {
   std::vector<WildcardRename<std::vector<std::string>, std::string>> renames = {};
   std::shared_ptr<const TableDefinition> duckDbExpanded = {};
   std::shared_ptr<const ModelSqlServerScalarAssignment> sqlServerAssignment = {};
+  std::shared_ptr<const TableDefinition> compositeFields = {};
 };
 enum class OracleSynonymResolution { None, Resolved, Provisional, Unresolved, Remote, Broken, Cycle, DepthLimit };
 struct ModelIntegerSeries {
@@ -3729,6 +3733,7 @@ struct ModelStatement {
   std::optional<SelectIntoAssignment> selectInto; // Bound routine symbols, never table creation.
   QueryScope scope;
   bool catalogChecked = false;
+  bool hasCompositeExpansion = false;
   struct CTE {
     std::string name;
     std::vector<std::string> columns;

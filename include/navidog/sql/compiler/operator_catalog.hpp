@@ -41,7 +41,7 @@ bool postgresSimilarMatchOperator(std::string_view);
 bool postgresOverlapOrRangeOperator(std::string_view);
 bool postgresCatalogOperatorsFirst(const NameResolutionContext &);
 const TableDefinition *postgresCompositeDefinition(const ModelProgram &,
-    const ModelExpression &, const LanguageOptions &);
+    const ModelExpression &, const LanguageOptions &, const ModelStatement *current = nullptr);
 RoutineKind callKind(const ModelExpression &, Dialect);
 FunctionVolatility callVolatility(const ModelExpression &, Dialect);
 const char *routineKindName(RoutineKind);
