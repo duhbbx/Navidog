@@ -167,6 +167,12 @@ void detailsPg(Database &db, const ConnectionProfile &p, const ServerPrincipal &
             "LEFT JOIN pg_catalog.pg_roles g ON g.oid=m.grantor WHERE m.member" + grantee +
             " ORDER BY r.rolname,g.rolname LIMIT 5001", cancel), "角色");
     });
+    if (principal.kind==P::Role)
+        readSection(details.notice,cancel,"角色成员列表",[&] {
+            appendRows(details,read(db,"SELECT member.rolname,CASE WHEN m.admin_option THEN 'ADMIN OPTION' END "
+                "FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles member ON member.oid=m.member "
+                "WHERE m.roleid"+grantee+" ORDER BY member.rolname LIMIT 5001",cancel),"成员");
+        });
     readSection(details.notice, cancel, "直接权限", [&] {
         const auto result = read(db,
             "SELECT source, target,privilege_type,CASE WHEN is_grantable THEN 'GRANT OPTION' END, "
@@ -185,7 +191,13 @@ void detailsPg(Database &db, const ConnectionProfile &p, const ServerPrincipal &
     });
 }
 
-void detailsSqlServer(Database &db, const QString &key, const Cancellation &cancel, ServerAccountDetails &details) {
+void detailsSqlServer(Database &db, const QString &key, P kind, const Cancellation &cancel, ServerAccountDetails &details) {
+    if (kind==P::Role)
+        readSection(details.notice,cancel,"角色成员列表",[&] {
+            appendRows(details,read(db,"SELECT TOP 5001 member.name FROM sys.database_role_members m "
+                "JOIN sys.database_principals member ON member.principal_id=m.member_principal_id "
+                "WHERE m.role_principal_id=DATABASE_PRINCIPAL_ID(N"+key+") ORDER BY member.name",cancel),"成员");
+        });
     readSection(details.notice, cancel, "角色成员", [&] {
         appendRows(details, read(db, "SELECT TOP 5001 r.name FROM sys.database_role_members m "
             "JOIN sys.database_principals r ON r.principal_id=m.role_principal_id "
@@ -203,7 +215,12 @@ void detailsSqlServer(Database &db, const QString &key, const Cancellation &canc
     });
 }
 
-void detailsOracle(Database &db, const QString &name, const Cancellation &cancel, ServerAccountDetails &details) {
+void detailsOracle(Database &db, const QString &name, P kind, const Cancellation &cancel, ServerAccountDetails &details) {
+    if (kind==P::Role)
+        readSection(details.notice,cancel,"角色成员列表",[&] {
+            appendRows(details,read(db,"SELECT grantee,CASE WHEN admin_option='YES' THEN 'ADMIN OPTION' END "
+                "FROM dba_role_privs WHERE granted_role="+name+" AND ROWNUM<=5001 ORDER BY grantee",cancel),"成员");
+        });
     readSection(details.notice, cancel, "角色成员", [&] {
         try {
             appendRows(details, read(db, "SELECT granted_role,CASE WHEN admin_option='YES' THEN 'ADMIN OPTION' END "
@@ -241,7 +258,12 @@ void detailsOracle(Database &db, const QString &name, const Cancellation &cancel
     });
 }
 
-void detailsDb2(Database &db, const QString &key, const Cancellation &cancel, ServerAccountDetails &details) {
+void detailsDb2(Database &db, const QString &key, P kind, const Cancellation &cancel, ServerAccountDetails &details) {
+    if (kind==P::Role)
+        readSection(details.notice,cancel,"角色成员列表",[&] {
+            appendRows(details,read(db,"SELECT GRANTEE,GRANTEETYPE,GRANTOR FROM SYSCAT.ROLEAUTH "
+                "WHERE ROLENAME="+key+" ORDER BY GRANTEE FETCH FIRST 5001 ROWS ONLY",cancel),"成员");
+        });
     readSection(details.notice, cancel, "角色成员", [&] {
         appendRows(details, read(db, "SELECT ROLENAME,CASE WHEN ADMIN='Y' THEN 'ADMIN OPTION' END,GRANTOR "
             "FROM SYSCAT.ROLEAUTH WHERE GRANTEE=" + key + " ORDER BY ROLENAME FETCH FIRST 5001 ROWS ONLY", cancel), "角色");
@@ -340,12 +362,17 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
     ServerAccountDetails details;
     switch (engine) {
     case E::Postgres: case E::Cockroach: detailsPg(db,p,principal,cancel,details); break;
-    case E::SqlServer: detailsSqlServer(db,key,cancel,details); break;
-    case E::Oracle: detailsOracle(db,key,cancel,details); break;
-    case E::Db2: detailsDb2(db,key,cancel,details); break;
+    case E::SqlServer: detailsSqlServer(db,key,principal.kind,cancel,details); break;
+    case E::Oracle: detailsOracle(db,key,principal.kind,cancel,details); break;
+    case E::Db2: detailsDb2(db,key,principal.kind,cancel,details); break;
     case E::H2:
         appendRows(details,read(db,"SELECT GRANTEDROLE,RIGHTS,TABLE_SCHEMA,TABLE_NAME FROM INFORMATION_SCHEMA.RIGHTS "
             "WHERE GRANTEE="+key+" ORDER BY GRANTEDROLE,TABLE_SCHEMA,TABLE_NAME FETCH FIRST 5001 ROWS ONLY",cancel));
+        if (principal.kind==P::Role)
+            readSection(details.notice,cancel,"角色成员列表",[&] {
+                appendRows(details,read(db,"SELECT GRANTEE FROM INFORMATION_SCHEMA.RIGHTS WHERE GRANTEDROLE="+key+
+                    " ORDER BY GRANTEE FETCH FIRST 5001 ROWS ONLY",cancel),"成员");
+            });
         break;
     case E::MySql: case E::Doris: case E::StarRocks: case E::ClickHouse: {
         const auto id=engine==E::ClickHouse ? identifier(principal.name,p.driver) : mysqlPrincipal(principal,engine);
@@ -369,6 +396,11 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
             }
         }
         appendRows(details,result);
+        if (engine==E::ClickHouse && principal.kind==P::Role)
+            readSection(details.notice,cancel,"角色成员列表",[&] {
+                appendRows(details,read(db,"SELECT user_name,role_name FROM system.role_grants WHERE granted_role_name="+key+
+                    " LIMIT 5001",cancel),"成员");
+            });
         break;
     }
     default: break;

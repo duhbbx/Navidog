@@ -95,7 +95,8 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
     layout->setContentsMargins(12,10,12,10);
     auto *heading=new QHBoxLayout;
     heading->addWidget(label("用户与权限","workspaceTitle"));
-    heading->addWidget(label(profile.name+"  /  "+databaseKindName(profile.driver),"muted"));
+    connectionLabel_=label(profile.name+"  /  "+databaseKindName(profile.driver),"muted");
+    heading->addWidget(connectionLabel_);
     heading->addStretch();
     layout->addLayout(heading);
     auto *description=label(accountEngineDescription(engine_),"muted");
@@ -225,7 +226,10 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
     search->setSingleShot(true);
     search->setInterval(160);
     connect(filter_,&QLineEdit::textChanged,search,qOverload<>(&QTimer::start));
-    connect(search,&QTimer::timeout,this,[this]{ rebuild(); });
+    connect(search,&QTimer::timeout,this,[this,search]{
+        if (busy_) search->start();
+        else rebuild();
+    });
     connect(type_,qOverload<int>(&QComboBox::currentIndexChanged),this,[this]{ rebuild(); });
     connect(view_->selectionModel(),&QItemSelectionModel::currentChanged,this,[this] {
         if (!updating_) selectPrincipal();
@@ -338,7 +342,11 @@ void ServerAccountsPane::refresh() {
 void ServerAccountsPane::installCatalog(const Catalog &catalog, const QString &preferred) {
     displayedKey_.clear();
     catalog_=catalog;
-    if (!catalog.database.isEmpty()) previewProfile_.database=catalog.database;
+    if (!catalog.database.isEmpty()) {
+        previewProfile_.database=catalog.database;
+        connectionLabel_->setText(previewProfile_.name+"  /  "+databaseKindName(previewProfile_.driver)+
+                                  "  /  "+catalog.database);
+    }
     loaded_=true;
     rebuild(preferred);
     if (!busy_)

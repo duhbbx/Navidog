@@ -63,7 +63,7 @@ QString principalLabel(const ServerPrincipal &principal) {
 
 QString accountScopeLabel(E engine, S scope) {
     switch (scope) {
-    case S::Membership: return "角色成员";
+    case S::Membership: return "所属角色";
     case S::Server: return engine == E::Oracle ? "系统权限" : "全局";
     case S::Database: return "数据库";
     case S::Schema: return engine == E::Doris || engine == E::StarRocks ? "数据库" : "架构";

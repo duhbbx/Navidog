@@ -66,7 +66,7 @@ private:
     QTreeView *view_{};
     QStandardItemModel *model_{};
     QPlainTextEdit *permissions_{};
-    QLabel *status_{}, *summary_{}, *detailStatus_{};
+    QLabel *status_{}, *summary_{}, *detailStatus_{}, *connectionLabel_{};
     QCheckBox *option_{};
     QWidget *editor_{};
     QToolButton *refresh_{}, *newUser_{}, *newRole_{}, *external_{};
