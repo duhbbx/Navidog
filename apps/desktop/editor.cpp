@@ -210,11 +210,14 @@ bool highlightSqlBlock(const QString &text, navidog::sql::Dialect dialect,
 
 namespace {
 struct SqlLogBlock final : QTextBlockUserData {
-  SqlLogBlock(navidog::DatabaseKind kind, int prefixLength, bool first)
-      : kind(kind), prefixLength(prefixLength), first(first) {}
+  SqlLogBlock(navidog::DatabaseKind kind, int prefixLength, bool first,
+              const QColor &color, const std::shared_ptr<const QString> &copyText)
+      : kind(kind), prefixLength(prefixLength), first(first), color(color), copyText(copyText) {}
   navidog::DatabaseKind kind;
   int prefixLength;
   bool first;
+  QColor color;
+  std::weak_ptr<const QString> copyText;
 };
 }
 
@@ -250,9 +253,15 @@ protected:
         setCurrentBlockState(0);
         return;
       }
+      if (info->color.isValid()) {
+        setFormat(0, line.size(), info->color);
+        setCurrentBlockState(0);
+        return;
+      }
       kind = info->kind;
       dialect = displayDialect(displayDialect(kind));
       prefix = info->prefixLength;
+      if (prefix) setFormat(0, prefix, QColor("#536f89"));
       continuedComment &= !info->first;
     }
     const auto text = prefix ? line.mid(prefix) : line;
@@ -302,8 +311,16 @@ private:
   navidog::sql::Dialect dialect_ = navidog::sql::Dialect::PostgreSQL;
   navidog::DatabaseKind commandKind_ = navidog::DatabaseKind::Unknown;
 };
-void appendSqlToLog(QPlainTextEdit &view, const QString &sql,
-                    navidog::DatabaseKind kind, const QString &prefix) {
+void installSqlHighlighting(QPlainTextEdit &view, navidog::DatabaseKind kind) {
+  auto *highlighter = new SqlHighlighter(view.document());
+  highlighter->setDialect(displayDialect(kind));
+  highlighter->setCommandMode(kind);
+}
+
+namespace {
+void appendHighlightedLog(QPlainTextEdit &view, QString text,
+                          navidog::DatabaseKind kind, int prefixLength, const QColor &color,
+                          const std::shared_ptr<const QString> &copyText) {
   auto *document = view.document();
   SqlHighlighter *highlighter = nullptr;
   for (auto *child : document->children())
@@ -314,15 +331,33 @@ void appendSqlToLog(QPlainTextEdit &view, const QString &sql,
     }
   if (!highlighter)
     highlighter = new SqlHighlighter(document, true);
-  const auto text = prefix + sql;
+  text.replace("\r\n", "\n").replace('\r', '\n').replace(QChar::ParagraphSeparator, '\n');
   view.appendPlainText(text);
-  const auto lines = int(text.count('\n') + 1);
-  auto block = document->findBlockByNumber(qMax(0, document->blockCount() - lines));
+  const int firstLine = document->blockCount() - int(text.count('\n') + 1);
+  auto block = document->findBlockByNumber(qMax(0, firstLine));
   for (; block.isValid(); block = block.next()) {
-    const bool first = block.blockNumber() == document->blockCount() - lines;
-    block.setUserData(new SqlLogBlock(kind, first ? int(prefix.size()) : 0, first));
+    const bool first = block.blockNumber() == firstLine;
+    block.setUserData(new SqlLogBlock(kind, first ? prefixLength : 0, first, color, copyText));
     highlighter->rehighlightBlock(block);
   }
+}
+}
+
+void appendSqlToLog(QPlainTextEdit &view, const QString &sql,
+                    navidog::DatabaseKind kind, const QString &prefix,
+                    const std::shared_ptr<const QString> &copyText) {
+  appendHighlightedLog(view, prefix + sql, kind, int(prefix.size()), {}, copyText);
+}
+
+void appendColoredLogText(QPlainTextEdit &view, const QString &text, const QColor &color,
+                          const std::shared_ptr<const QString> &copyText) {
+  appendHighlightedLog(view, text, navidog::DatabaseKind::Unknown, 0, color, copyText);
+}
+
+QString logCopyTextAt(const QTextBlock &block) {
+  const auto *info = dynamic_cast<const SqlLogBlock *>(block.userData());
+  const auto text = info ? info->copyText.lock() : nullptr;
+  return text ? *text : QString{};
 }
 
 SqlReadOnlyView::SqlReadOnlyView(QWidget* parent)

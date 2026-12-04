@@ -12,7 +12,12 @@ QFont sqlTextFont(const QString &family = {}, int size = 12);
 void setSqlTextAppearance(QWidget &, const QString &family, int size, int indent);
 void installSqlTextAppearance(QWidget &);
 void refreshSqlTextAppearances(QWidget &);
-void appendSqlToLog(QPlainTextEdit &, const QString &, navidog::DatabaseKind, const QString &prefix = {});
+void installSqlHighlighting(QPlainTextEdit &, navidog::DatabaseKind);
+void appendSqlToLog(QPlainTextEdit &, const QString &, navidog::DatabaseKind, const QString &prefix = {},
+                    const std::shared_ptr<const QString> &copyText = {});
+void appendColoredLogText(QPlainTextEdit &, const QString &, const QColor &,
+                          const std::shared_ptr<const QString> &copyText = {});
+QString logCopyTextAt(const QTextBlock &);
 
 class QContextMenuEvent;
 class QDialog;

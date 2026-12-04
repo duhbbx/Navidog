@@ -13,10 +13,13 @@
 #include "navidog/local_store.hpp"
 #include "navidog/script_document.hpp"
 
+#include <QClipboard>
+#include <QContextMenuEvent>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QHeaderView>
+#include <QMimeData>
 #include "message_dialog.hpp"
 #include <QStandardItemModel>
 #include <QUuid>
@@ -48,16 +51,69 @@ QString searchObjectKind(const QString& kind) {
     return labels.value(kind, kind);
 }
 
-class ConsoleInput final : public navidog::ui::TextInput {
+class ConsoleInput final : public QPlainTextEdit {
 public:
+    static constexpr int limit = 1024 * 1024;
+    std::function<void()> submit;
     std::function<void(int)> browseHistory;
+
 protected:
     void keyPressEvent(QKeyEvent* event) override {
-        if ((event->key() == Qt::Key_Up || event->key() == Qt::Key_Down) && browseHistory) {
-            browseHistory(event->key() == Qt::Key_Up ? -1 : 1);
+        const int key = event->key();
+        if ((key == Qt::Key_Return || key == Qt::Key_Enter) && !event->modifiers().testFlag(Qt::ShiftModifier)) {
+            if (submit) submit();
             return;
         }
-        TextInput::keyPressEvent(event);
+        if (event->modifiers() == Qt::NoModifier && browseHistory) {
+            const auto cursor = textCursor();
+            if ((key == Qt::Key_Up && cursor.blockNumber() == 0) ||
+                (key == Qt::Key_Down && cursor.block() == document()->lastBlock())) {
+                browseHistory(key == Qt::Key_Up ? -1 : 1);
+                return;
+            }
+        }
+        QPlainTextEdit::keyPressEvent(event);
+    }
+
+    void insertFromMimeData(const QMimeData* source) override {
+        const auto cursor = textCursor();
+        const auto length = document()->characterCount() - 1 - (cursor.selectionEnd() - cursor.selectionStart());
+        if (source->hasText() && source->text().size() <= limit - length)
+            insertPlainText(source->text());
+    }
+};
+
+class ConsoleOutput final : public QPlainTextEdit {
+public:
+    std::function<void()> copied;
+
+    void trimLog() {
+        constexpr int budget = 1024 * 1024;
+        if (document()->characterCount() <= budget) return;
+        const auto keep = document()->findBlock(document()->characterCount() - budget).next();
+        if (!keep.isValid()) return;
+        QTextCursor cursor(document());
+        cursor.setPosition(keep.position(), QTextCursor::KeepAnchor);
+        cursor.removeSelectedText();
+    }
+
+protected:
+    void contextMenuEvent(QContextMenuEvent* event) override {
+        const auto cursor = event->reason() == QContextMenuEvent::Keyboard
+            ? textCursor() : cursorForPosition(event->pos());
+        const auto text = logCopyTextAt(cursor.block());
+        std::unique_ptr<QMenu> menu(createStandardContextMenu(event->pos()));
+        ui::setTextMenuIcons(*menu);
+        if (!text.isEmpty()) {
+            auto* action = new QAction("复制完整记录", menu.get());
+            ui::setActionIcon(action, ui::QuickActionIcon::Copy);
+            connect(action, &QAction::triggered, this, [this, text] {
+                QGuiApplication::clipboard()->setText(text);
+                if (copied) copied();
+            });
+            menu->insertAction(menu->actions().value(0), action);
+        }
+        menu->exec(event->globalPos());
     }
 };
 
@@ -75,65 +131,159 @@ public:
         database = node.database;
         if (node.kind == "schema") schema = node.schema;
         setObjectName("databaseConsole");
+        setStyleSheet(R"(
+            QWidget#databaseConsole { background:#f1f6fa; }
+            QFrame#databaseConsoleTranscript, QFrame#databaseConsoleCommand {
+                background:#ffffff; border:1px solid #d5e2ed; border-radius:8px;
+            }
+            QPlainTextEdit#databaseConsoleOutput, QPlainTextEdit#databaseConsoleInput {
+                background:#ffffff; border:0; padding:2px;
+            }
+            QLabel#databaseConsolePrompt { color:#225880; font-weight:600; }
+            QLabel#databaseConsoleHint { color:#5d7285; }
+        )");
         auto *layout = new QVBoxLayout(this);
+        layout->setContentsMargins(12, 8, 12, 10);
+        layout->setSpacing(8);
         auto *tools = new QHBoxLayout;
-        tools->addWidget(new QLabel(profile.name + " · " + siteName(profile, node)));
+        const auto scope = siteName(profile, node);
+        const auto context = scope.isEmpty() || scope == profile.name ? profile.name : profile.name + " · " + scope;
+        tools->addWidget(ui::connectionForm::iconHeading("terminal", context, "databaseConsolePrompt"));
         tools->addStretch();
-        auto *clear = new ui::Button("清空输出");
-        stop_ = new ui::Button("停止");
+        copySql_ = new ui::Button("复制 SQL", "copyDatabaseConsoleSql", ui::QuickActionIcon::Copy);
+        copyError_ = new ui::Button("复制错误", "copyDatabaseConsoleError", ui::QuickActionIcon::Copy);
+        copySql_->setToolTip("复制最近执行的完整命令");
+        copyError_->setToolTip("复制最近一条错误的原始文本");
+        copySql_->setEnabled(false);
+        copyError_->setEnabled(false);
+        auto *clear = new ui::Button("清空输出", "clearDatabaseConsoleOutput", ui::QuickActionIcon::Erase);
+        stop_ = new ui::Button("停止", "stopDatabaseConsole", ui::QuickActionIcon::Stop);
         stop_->setEnabled(false);
+        tools->addWidget(copySql_);
+        tools->addWidget(copyError_);
         tools->addWidget(clear);
         tools->addWidget(stop_);
         layout->addLayout(tools);
-        output_ = new QPlainTextEdit;
+        auto *transcript = new QFrame;
+        transcript->setObjectName("databaseConsoleTranscript");
+        auto *transcriptLayout = new QVBoxLayout(transcript);
+        transcriptLayout->setContentsMargins(9, 7, 9, 7);
+        output_ = new ConsoleOutput;
         output_->setObjectName("databaseConsoleOutput");
+        output_->setAccessibleName("命令输出");
+        output_->setPlaceholderText("执行的命令、查询结果和错误会显示在这里。");
         installSqlTextAppearance(*output_);
         output_->setReadOnly(true);
-        output_->setLineWrapMode(QPlainTextEdit::NoWrap);
+        output_->setLineWrapMode(QPlainTextEdit::WidgetWidth);
+        output_->setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
         output_->setMaximumBlockCount(500);
-        layout->addWidget(output_, 1);
-        auto *inputRow = new QHBoxLayout;
+        output_->setMinimumHeight(160);
+        transcriptLayout->addWidget(output_);
+        layout->addWidget(transcript, 1);
+        auto *command = new QFrame;
+        command->setObjectName("databaseConsoleCommand");
+        auto *inputRow = new QHBoxLayout(command);
+        inputRow->setContentsMargins(9, 5, 9, 5);
         prompt_ = profile.driver == K::SQLite ? "sqlite> " :
                   isMySqlFamily(profile.driver) ? "mysql> " : "sql> ";
-        inputRow->addWidget(new QLabel(prompt_));
+        auto *prompt = new QLabel(prompt_);
+        prompt->setObjectName("databaseConsolePrompt");
+        inputRow->addWidget(prompt, 0, Qt::AlignTop);
         input_ = new ConsoleInput;
         input_->setObjectName("databaseConsoleInput");
+        input_->setAccessibleName("命令输入");
         installSqlTextAppearance(*input_);
-        input_->setPlaceholderText("输入 SQL，按回车执行");
-        input_->setMaxLength(1024 * 1024);
+        installSqlHighlighting(*input_, driver_);
+        input_->setPlaceholderText("输入命令");
+        input_->setTabChangesFocus(true);
+        input_->setFixedHeight(64);
         inputRow->addWidget(input_, 1);
-        layout->addLayout(inputRow);
-        connect(clear, &QToolButton::clicked, output_, &QPlainTextEdit::clear);
+        layout->addWidget(command);
+        auto *footer = new QHBoxLayout;
+        auto *hint = new QLabel("回车执行 · Shift+回车换行 · ↑↓浏览历史");
+        hint->setObjectName("databaseConsoleHint");
+        footer->addWidget(hint, 1);
+        status_ = new QLabel("就绪");
+        status_->setObjectName("databaseConsoleStatus");
+        footer->addWidget(status_);
+        layout->addLayout(footer);
+        output_->copied = [this] { status_->setText("已复制完整记录"); };
+        connect(copySql_, &QToolButton::clicked, this, [this] {
+            if (history_.isEmpty()) return;
+            QGuiApplication::clipboard()->setText(*history_.last());
+            status_->setText("已复制 SQL");
+        });
+        connect(copyError_, &QToolButton::clicked, this, [this] {
+            if (errors_.isEmpty()) return;
+            QGuiApplication::clipboard()->setText(*errors_.last());
+            status_->setText("已复制错误");
+        });
+        connect(clear, &QToolButton::clicked, this, [this] {
+            output_->clear();
+            errors_.clear();
+            copyError_->setEnabled(false);
+        });
         connect(stop_, &QToolButton::clicked, this, [this] { if (stop) stop(); });
-        connect(input_, &QLineEdit::returnPressed, this, [this] {
-            const auto sql = input_->text().trimmed();
+        input_->submit = [this] {
+            const auto sql = input_->toPlainText().trimmed();
             if (sql.isEmpty() || !execute) return;
+            if (sql.size() > ConsoleInput::limit) {
+                showError("命令过长，请分段执行。");
+                return;
+            }
             input_->setEnabled(false);
             stop_->setEnabled(true);
+            status_->setText("正在执行…");
             execute(sql);
-        });
+        };
         input_->browseHistory = [this](int step) {
-            historyIndex_ = qBound(0, historyIndex_ + step, int(history_.size()));
-            input_->setText(history_.value(historyIndex_));
+            const int next = qBound(0, historyIndex_ + step, int(history_.size()));
+            if (next == historyIndex_) return;
+            if (step < 0 && historyIndex_ == history_.size())
+                historyDraft_ = input_->toPlainText();
+            historyIndex_ = next;
+            input_->setPlainText(historyIndex_ == history_.size() ? historyDraft_ : *history_.at(historyIndex_));
+            input_->moveCursor(QTextCursor::End);
         };
     }
 
     void submitted(const QString& sql) {
-        appendSqlToLog(*output_, queryTraceText(sql), driver_, prompt_);
-        if (history_.size() == 100) history_.removeFirst();
-        if (sql.size() <= 65536) history_.push_back(sql);
+        history_.push_back(std::make_shared<const QString>(sql));
+        historyCharacters_ += int(sql.size());
+        while (history_.size() > 100 || historyCharacters_ > 2 * 1024 * 1024) {
+            historyCharacters_ -= int(history_.front()->size());
+            history_.removeFirst();
+        }
+        appendSqlToLog(*output_, queryTraceText(sql), driver_, prompt_, history_.last());
+        output_->trimLog();
+        copySql_->setEnabled(true);
         historyIndex_ = history_.size();
+        historyDraft_.clear();
         input_->clear();
     }
     void previewSubmitted(ImpactQueryKind kind, const QString& command) {
-        output_->appendPlainText(kind == ImpactQueryKind::MatchingRows ? "执行前预查 · 匹配行数" : "执行前预查 · 目标总行数");
+        appendColoredLogText(*output_, kind == ImpactQueryKind::MatchingRows
+            ? "执行前预查 · 匹配行数" : "执行前预查 · 目标总行数", QColor("#536f89"));
         appendSqlToLog(*output_, command, driver_);
+        output_->trimLog();
     }
 
-    void ready() {
+    void ready(const QString& status = "就绪") {
         input_->setEnabled(true);
         stop_->setEnabled(false);
+        status_->setText(status);
         if (isVisible()) input_->setFocus();
+    }
+
+    void showError(const QString& error) {
+        constexpr int maxError = 64 * 1024;
+        const auto text = error.size() <= maxError ? error : error.left(maxError) + "\n〔错误内容已截断〕";
+        if (errors_.size() == 32) errors_.removeFirst();
+        errors_.push_back(std::make_shared<const QString>(text));
+        appendColoredLogText(*output_, "执行失败\n" + text, QColor("#a33231"), errors_.last());
+        output_->trimLog();
+        copyError_->setEnabled(true);
+        ready("执行失败");
     }
 
     void accept(const QueryOutcome& outcome) {
@@ -141,7 +291,9 @@ public:
         sessionContextChanged |= outcome.sessionContextChanged;
         for (const auto& result : outcome.results) {
             if (result.columns.isEmpty()) continue;
-            QStringList lines{result.columns.join(" | ")};
+            appendColoredLogText(*output_, QString("结果 · %1 行\n").arg(result.rows.size()) +
+                result.columns.join(" | "), QColor("#285c87"));
+            QStringList lines;
             for (const auto& row : result.rows) {
                 QStringList fields;
                 for (const auto& field : row) {
@@ -150,14 +302,21 @@ public:
                 }
                 lines << fields.join(" | ");
             }
-            output_->appendPlainText(lines.join('\n').left(256 * 1024));
-            if (result.truncated) output_->appendPlainText("仅显示结果的前 100 行。");
+            const auto table = lines.join('\n');
+            if (!table.isEmpty()) output_->appendPlainText(table.left(256 * 1024));
+            if (result.truncated || table.size() > 256 * 1024)
+                appendColoredLogText(*output_, "结果预览已截断。", QColor("#8a571d"));
+            output_->trimLog();
         }
-        if (outcome.result.cancelled) output_->appendPlainText("已停止");
-        else if (!outcome.result.error.isEmpty()) output_->appendPlainText(outcome.result.error.left(4096));
-        else output_->appendPlainText(QString("完成 · %1 ms · 影响行数 %2")
-                                      .arg(outcome.result.elapsedMs).arg(outcome.result.affectedRows));
-        ready();
+        if (!outcome.result.cancelled && !outcome.result.error.isEmpty()) {
+            showError(outcome.result.error);
+            return;
+        }
+        const auto report = outcome.result.cancelled ? QString("已停止") : QString("完成 · %1 ms · 影响行数 %2")
+                                .arg(outcome.result.elapsedMs).arg(outcome.result.affectedRows);
+        appendColoredLogText(*output_, report, QColor(outcome.result.cancelled ? "#8a571d" : "#247867"));
+        output_->trimLog();
+        ready(outcome.result.cancelled ? "已停止" : "完成");
     }
 
     QJsonObject sessionState() const override {
@@ -167,11 +326,14 @@ public:
 private:
     DatabaseKind driver_;
     QString prompt_;
-    QStringList history_;
+    QList<std::shared_ptr<const QString>> history_, errors_;
+    QString historyDraft_;
+    int historyCharacters_ = 0;
     int historyIndex_ = 0;
-    QPlainTextEdit *output_;
+    ConsoleOutput *output_;
     ConsoleInput *input_;
-    ui::Button *stop_;
+    ui::Button *stop_, *copySql_, *copyError_;
+    QLabel *status_;
 };
 
 class DatabaseSearchPane final : public WorkspacePane {
@@ -421,6 +583,7 @@ void MainWindow::openDatabaseConsole(const QString& id, const navidog::CatalogNo
     auto *pane = new DatabaseConsole(*profile, node);
     addWorkspaceTab(pane, siteName(*profile, node) + " · 命令列");
     tabs_->setCurrentWidget(pane);
+    pane->ready();
     auto scoped = navidog::scopeDatabase(*profile, node);
     const auto database = scoped.database;
     const auto session = pane->session;
@@ -428,7 +591,7 @@ void MainWindow::openDatabaseConsole(const QString& id, const navidog::CatalogNo
     pane->execute = [this, id, node, session, pending, guard = QPointer<DatabaseConsole>(pane)](const QString& sql) {
         const auto target = databaseToolProfile(id, node);
         if (!guard) return;
-        if (!target) { guard->ready(); return; }
+        if (!target) { guard->ready("未执行"); return; }
         navidog::QueryExecutionOptions options;
         options.sessionId = session;
         if (node.kind == "schema" && !target->http.enabled &&
@@ -449,12 +612,12 @@ void MainWindow::openDatabaseConsole(const QString& id, const navidog::CatalogNo
                 if (!guard || *pending != token) return;
                 pending->reset();
                 if (confirmed && !workspaceCloseFlow_ && !guard->property("closingWorkspace").toBool() &&
-                    service_.run(target, sql, limit, options)) {
+                    querySessions_->runWithInlineErrors(target, sql, limit, options)) {
                     guard->submitted(sql);
                     refreshWorkspaceActivity();
                     return;
                 }
-                guard->ready();
+                guard->ready(confirmed ? "当前无法启动命令" : "已取消执行");
                 status_->setText(confirmed ? "当前无法启动命令，请等待正在运行的数据库操作" : "已取消危险语句执行");
             }, [guard](int, ImpactQueryKind kind, const QString& command) {
                 if (guard) guard->previewSubmitted(kind, command);
@@ -464,7 +627,7 @@ void MainWindow::openDatabaseConsole(const QString& id, const navidog::CatalogNo
         if (*pending) {
             (*pending)->store(true);
             pending->reset();
-            pane->ready();
+            pane->ready("已停止写入风险检查");
             status_->setText("已停止写入风险检查");
         } else {
             service_.cancelQuery(id, database, session);

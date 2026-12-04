@@ -1,14 +1,12 @@
 #include "namespace_dialog.hpp"
-#include "editor.hpp"
 #include "database_action_form.hpp"
+#include "message_dialog.hpp"
+#include <QCompleter>
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QLabel>
-#include "message_dialog.hpp"
-#include <QPlainTextEdit>
 #include <QSignalBlocker>
-#include <QTabWidget>
 #include <QTimer>
 #include <QUuid>
 #include <QVBoxLayout>
@@ -17,72 +15,75 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
                                  navidog::NamespaceKind kind,
                                  navidog::QueryService &service, QWidget *parent)
     : Dialog(parent), profile_(p), kind_(kind), service_(service) {
+  using namespace navidog::ui;
+  namespace appearance = databaseActionForm;
   const bool schema = kind == navidog::NamespaceKind::Schema,
              local = p.driver == navidog::DatabaseKind::SQLite,
              oracle = p.driver == navidog::DatabaseKind::Oracle;
+  const auto title = oracle   ? QString("新建用户 / Schema")
+                     : schema ? QString("新建 Schema")
+                              : QString("新建数据库");
   setObjectName("namespaceDialog");
-  setWindowTitle(oracle   ? "新建用户 / Schema"
-                 : schema ? "新建 Schema"
-                          : "新建数据库");
-  resize(640, oracle ? 640 : 570);
-  auto *layout = new QVBoxLayout(this);
-  layout->setContentsMargins(0, 0, 0, 0);
-  layout->setSpacing(0);
-  auto *tabs = new QTabWidget;
-  tabs->setObjectName("namespaceTabs");
-  layout->addWidget(tabs, 1);
-  form_ = new QWidget;
-  auto *body = new QVBoxLayout(form_);
-  body->setContentsMargins(52, 28, 52, 24);
-  auto *fields = new QFormLayout;
-  fields->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-  fields->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
-  fields->setHorizontalSpacing(12);
-  fields->setVerticalSpacing(12);
-  body->addLayout(fields);
-  body->addStretch();
-  name_ = new navidog::ui::TextInput;
-  name_->setObjectName("namespaceName");
-  fields->addRow(oracle   ? "用户名 / Schema："
-                 : schema ? "Schema 名称："
-                          : "数据库名称：",
+  setProperty("databaseAction", true);
+  setWindowTitle(title);
+  resize(660, oracle ? 650 : 460);
+  const auto context = schema && !p.database.isEmpty()
+                           ? (oracle ? "服务 / SID · " : "数据库 · ") + p.database
+                           : p.name;
+  auto *layout = appearance::layout(*this, title, context);
+  auto *fields = connectionForm::section(layout, "创建设置", "sliders-horizontal");
+  fields->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+  form_ = fields->parentWidget();
+  auto textInput = [this](const char *id) {
+    auto *input = new TextInput(form_);
+    input->setObjectName(id);
+    input->setProperty("databaseActionInput", true);
+    return input;
+  };
+  name_ = textInput("namespaceName");
+  fields->addRow(oracle   ? "用户名 / Schema"
+                 : schema ? "Schema 名称"
+                          : "数据库名称",
                  name_);
-  auto select = [this](const QString &id) {
-    auto *combo = new navidog::ui::Select(form_);
+  auto select = [this](const char *id, const QString &placeholder) {
+    auto *combo = new Select(form_);
     combo->setObjectName(id);
     combo->setEditable(true);
     combo->setInsertPolicy(QComboBox::NoInsert);
     combo->addItem("");
-    combo->lineEdit()->setPlaceholderText("默认");
+    combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    combo->lineEdit()->setPlaceholderText(placeholder);
+    auto *suggestions = combo->completer();
+    suggestions->setCompletionMode(QCompleter::PopupCompletion);
+    suggestions->setFilterMode(Qt::MatchContains);
+    suggestions->setCaseSensitivity(Qt::CaseInsensitive);
     return combo;
   };
-  owner_ = select("namespaceOwner");
-  charset_ = select("namespaceCharset");
-  collation_ = select("namespaceCollation");
+  owner_ = select("namespaceOwner", "默认");
+  charset_ = select("namespaceCharset", "默认 · 输入以筛选字符集");
+  collation_ = select("namespaceCollation", "默认 · 输入以筛选排序规则");
   const bool owner =
       (schema && !oracle && p.driver != navidog::DatabaseKind::DuckDb) ||
       (!schema && navidog::usesNativePostgres(p.driver));
   const bool mysql = navidog::isMySqlFamily(p.driver);
   if (owner)
-    fields->addRow("所有者：", owner_);
+    fields->addRow("所有者", owner_);
   else
     owner_->hide();
   if (mysql)
-    fields->addRow("字符集：", charset_);
+    fields->addRow("字符集", charset_);
   else
     charset_->hide();
   if (mysql || (!schema && p.driver == navidog::DatabaseKind::SQLServer))
-    fields->addRow("排序规则：", collation_);
+    fields->addRow("排序规则", collation_);
   else
     collation_->hide();
-  password_ = new navidog::ui::TextInput(form_);
-  password_->setObjectName("namespacePassword");
+  password_ = textInput("namespacePassword");
   password_->setEchoMode(QLineEdit::Password);
-  confirmPassword_ = new navidog::ui::TextInput(form_);
-  confirmPassword_->setObjectName("namespaceConfirmPassword");
+  confirmPassword_ = textInput("namespaceConfirmPassword");
   confirmPassword_->setEchoMode(QLineEdit::Password);
-  tablespace_ = select("namespaceTablespace");
-  temporaryTablespace_ = select("namespaceTemporaryTablespace");
+  tablespace_ = select("namespaceTablespace", "默认");
+  temporaryTablespace_ = select("namespaceTemporaryTablespace", "默认");
   quota_ = new navidog::ui::NumberInput(form_);
   quota_->setObjectName("namespaceQuota");
   quota_->setRange(0, 1048576);
@@ -95,11 +96,11 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
   locked_->setObjectName("namespaceLocked");
   if (oracle) {
     name_->setPlaceholderText("保持输入的大小写，如 APP_USER");
-    fields->addRow("密码：", password_);
-    fields->addRow("确认密码：", confirmPassword_);
-    fields->addRow("默认表空间：", tablespace_);
-    fields->addRow("临时表空间：", temporaryTablespace_);
-    fields->addRow("默认表空间配额：", quota_);
+    fields->addRow("密码", password_);
+    fields->addRow("确认密码", confirmPassword_);
+    fields->addRow("默认表空间", tablespace_);
+    fields->addRow("临时表空间", temporaryTablespace_);
+    fields->addRow("默认表空间配额", quota_);
     fields->addRow({}, grantSession_);
     fields->addRow({}, locked_);
     auto *hint = new QLabel("连接目标 PDB "
@@ -113,8 +114,7 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
          QList<QWidget *>{password_, confirmPassword_, tablespace_,
                           temporaryTablespace_, quota_, grantSession_, locked_})
       control->hide();
-  path_ = new navidog::ui::TextInput(form_);
-  path_->setObjectName("namespaceFile");
+  path_ = textInput("namespaceFile");
   if (local) {
     auto *pathRow = new QWidget;
     auto *line = new QHBoxLayout(pathRow);
@@ -122,8 +122,9 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
     line->addWidget(path_);
     auto *browse = new navidog::ui::PushButton("选择…");
     browse->setObjectName("namespaceBrowse");
+    connectionForm::buttonIcon(browse, "folder-open");
     line->addWidget(browse);
-    fields->addRow("数据库文件：", pathRow);
+    fields->addRow("数据库文件", pathRow);
     connect(browse, &QPushButton::clicked, this, [this] {
       auto file = QFileDialog::getSaveFileName(
           this, "新建 SQLite 数据库", path_->text(),
@@ -134,54 +135,24 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
     });
   } else
     path_->hide();
-  if (schema) {
-    auto *context =
-        new QLabel((oracle ? "服务 / SID：" : "数据库：") + p.database);
-    context->setObjectName("muted");
-    context->setTextFormat(Qt::PlainText);
-    fields->addRow({}, context);
-  }
-  tabs->addTab(form_, "常规");
-  auto *sqlPreview = new SqlReadOnlyView(this);
-  sqlPreview->setDatabaseKind(p.driver);
-  preview_ = sqlPreview;
-  preview_->setObjectName("namespaceSqlPreview");
-  tabs->addTab(preview_->withActions(), "SQL 预览");
-  auto *feedback = new QWidget;
-  auto *line = new QHBoxLayout(feedback);
-  line->setContentsMargins(20, 8, 20, 8);
-  message_ = new QLabel;
+  preview_ = appearance::sqlPreview(layout, p.driver, "namespaceSqlPreview");
+  preview_->setPlaceholderText("填写创建设置后显示预览。");
+  auto *footer = new QHBoxLayout;
+  message_ = appearance::message({});
   message_->setObjectName("namespaceMessage");
-  message_->setTextFormat(Qt::PlainText);
-  message_->setWordWrap(true);
-  line->addWidget(message_, 1);
+  footer->addWidget(message_, 1);
   retry_ = new navidog::ui::PushButton("重新加载选项");
   retry_->setObjectName("namespaceRetry");
   retry_->hide();
-  line->addWidget(retry_);
-  layout->addWidget(feedback);
-  auto *footer = new QWidget;
-  footer->setObjectName("namespaceFooter");
-  auto *footerLayout = new QHBoxLayout(footer);
-  footerLayout->setContentsMargins(16, 12, 16, 12);
-  footerLayout->addStretch();
+  footer->addWidget(retry_);
   buttons_ =
       new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
-  buttons_->button(QDialogButtonBox::Ok)->setText("好");
-  buttons_->button(QDialogButtonBox::Ok)->setProperty("primary", true);
+  auto *create = buttons_->button(QDialogButtonBox::Ok);
+  create->setObjectName("executeNamespaceCreate");
+  create->setText(oracle ? "创建用户" : schema ? "创建 Schema" : "创建数据库");
   buttons_->button(QDialogButtonBox::Cancel)->setText("取消");
-  footerLayout->addWidget(buttons_);
-  layout->addWidget(footer);
-  setStyleSheet(R"(
-        QDialog#namespaceDialog { background:white; }
-        QTabWidget#namespaceTabs::tab-bar { alignment:center; }
-        QTabWidget#namespaceTabs::pane { border-top:1px solid #d7d7d7; background:white; }
-        QTabWidget#namespaceTabs QTabBar::tab { margin:6px 0; padding:4px 16px; min-width:36px; border:0; border-radius:4px; background:transparent; color:#303030; }
-        QTabWidget#namespaceTabs QTabBar::tab:selected { background:#2878d8; color:white; }
-        QWidget#namespaceFooter { background:#f1f1f1; border-top:1px solid #d7d7d7; }
-        QWidget#namespaceFooter QPushButton { min-width:64px; padding:4px 12px; }
-        QPlainTextEdit#namespaceSqlPreview { padding:12px; }
-    )");
+  footer->addWidget(buttons_);
+  layout->addLayout(footer);
   connect(buttons_, &QDialogButtonBox::accepted, this,
           &NamespaceDialog::accept);
   connect(buttons_, &QDialogButtonBox::rejected, this,
@@ -197,6 +168,12 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
         updateCollations();
       updatePreview();
     });
+  const auto commitCharset = [this] {
+    updateCollations(true);
+    updatePreview();
+  };
+  connect(charset_, qOverload<int>(&QComboBox::activated), this, commitCharset);
+  connect(charset_->lineEdit(), &QLineEdit::editingFinished, this, commitCharset);
   connect(quota_, qOverload<int>(&QSpinBox::valueChanged), this,
           &NamespaceDialog::updatePreview);
   for (auto *check : {grantSession_, locked_})
@@ -219,7 +196,7 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
               entry.first->addItems(entry.second);
               entry.first->setEditText(text);
             }
-            updateCollations();
+            updateCollations(true);
             retry_->setVisible(!result.error.isEmpty());
             message_->setText(result.error.isEmpty()
                                   ? QString{}
@@ -285,19 +262,32 @@ void NamespaceDialog::loadOptions() {
     retry_->show();
   }
 }
-void NamespaceDialog::updateCollations() {
+void NamespaceDialog::updateCollations(bool resetIncompatible) {
+  const auto charset = charset_->currentText().trimmed();
+  const bool knownCharset = options_.charsets.contains(charset, Qt::CaseInsensitive);
+  QStringList choices;
+  for (int i = 0; i < options_.collations.size(); ++i) {
+    const auto collationCharset = options_.collationCharsets.value(i);
+    if (!knownCharset || collationCharset.isEmpty() ||
+        collationCharset.compare(charset, Qt::CaseInsensitive) == 0)
+      choices << options_.collations[i];
+  }
   const QSignalBlocker blocker(collation_);
-  auto old = collation_->currentText();
+  const auto old = collation_->currentText();
+  const bool incompatible = resetIncompatible && options_.collations.contains(old, Qt::CaseInsensitive) &&
+                            !choices.contains(old, Qt::CaseInsensitive);
   collation_->clear();
   collation_->addItem("");
-  for (int i = 0; i < options_.collations.size(); ++i)
-    if (charset_->currentText().isEmpty() ||
-        options_.collationCharsets.isEmpty() ||
-        options_.collationCharsets.value(i) == charset_->currentText())
-      collation_->addItem(options_.collations[i]);
-  collation_->setEditText(collation_->findText(old) >= 0 ? old : QString{});
+  collation_->addItems(choices);
+  collation_->setEditText(incompatible ? QString{} : old);
 }
 void NamespaceDialog::updatePreview() {
+  auto *create = buttons_->button(QDialogButtonBox::Ok);
+  if (name_->text().trimmed().isEmpty()) {
+    preview_->setSourceSql({});
+    create->setEnabled(false);
+    return;
+  }
   bool valid = true;
   try {
     auto sql = navidog::namespaceSql(profile_, draft());
@@ -305,8 +295,6 @@ void NamespaceDialog::updatePreview() {
         password_->text() != confirmPassword_->text())
       throw std::runtime_error("两次输入的密码不一致。");
     if (profile_.driver == navidog::DatabaseKind::SQLite) {
-      if (draft().name.trimmed().isEmpty())
-        throw std::runtime_error("请填写数据库名称。");
       sql =
           "-- SQLite 数据库由新文件创建，不执行 CREATE DATABASE。\n-- 文件：" +
           draft().filePath;
@@ -316,16 +304,19 @@ void NamespaceDialog::updatePreview() {
     valid = false;
     preview_->setSourceSql("-- " + QString::fromUtf8(e.what()));
   }
-  buttons_->button(QDialogButtonBox::Ok)
-      ->setEnabled(valid && !loading_ && !applying_ && !partial_);
+  create->setEnabled(valid && !loading_ && !applying_ && !partial_);
 }
 void NamespaceDialog::accept() {
-  if (loading_ || applying_ || partial_)
+  if (loading_ || applying_ || partial_ || name_->text().trimmed().isEmpty())
     return;
   if (profile_.driver == navidog::DatabaseKind::Oracle &&
       password_->text() != confirmPassword_->text()) {
     message_->setText("两次输入的密码不一致。");
     return;
+  }
+  if (navidog::isMySqlFamily(profile_.driver)) {
+    updateCollations(true);
+    updatePreview();
   }
   try {
     navidog::namespaceSql(profile_, draft());

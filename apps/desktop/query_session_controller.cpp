@@ -382,9 +382,19 @@ void QuerySessionController::checkLiveSafety() {
         }, previewMessages(guarded, true));
 }
 
+bool QuerySessionController::runWithInlineErrors(const navidog::ConnectionProfile &profile, const QString &sql,
+                                                 navidog::QueryLimits limits,
+                                                 const navidog::QueryExecutionOptions &options) {
+    if (!service_.run(profile, sql, limits, options))
+        return false;
+    inlineErrorSessions_.insert(options.sessionId);
+    return true;
+}
+
 void QuerySessionController::complete(const navidog::QueryOutcome &outcome) {
     const navidog::OperationTimer timing(navidog::TimedOperation::ApplyQueryResults);
     const auto request = pending_.take(outcome.sessionId);
+    const bool inlineError = inlineErrorSessions_.remove(outcome.sessionId);
     const auto &result = outcome.result;
     const auto message = outcome.analyzedOnly ? QString{} : QueryPane::resultSummary(result);
     if (!outcome.analyzedOnly)
@@ -435,7 +445,7 @@ void QuerySessionController::complete(const navidog::QueryOutcome &outcome) {
                                                                    : message);
     }
     emit activityChanged();
-    if (!outcome.analyzedOnly && !result.error.isEmpty() && !result.cancelled)
+    if (!inlineError && !outcome.analyzedOnly && !result.error.isEmpty() && !result.cancelled)
         emit errorOccurred("SQL 执行失败", result.error);
     emit operationFinished();
 }

@@ -4,7 +4,7 @@
 #include "editor.hpp"
 
 namespace navidog::ui::databaseActionForm {
-inline QVBoxLayout* layout(Dialog& dialog, const QString& title, const QString& target) {
+inline QVBoxLayout* layout(Dialog& dialog, const QString& title, const QString& target = {}) {
     dialog.setStyleSheet(dialog.styleSheet() + R"(
         QDialog[databaseAction="true"] { background: #f1f6fa; }
         QLabel#databaseActionTitle { color: #172d46; font-size: 20px; font-weight: 650; }
@@ -17,12 +17,14 @@ inline QVBoxLayout* layout(Dialog& dialog, const QString& title, const QString& 
         }
         QFrame#databaseActionWarning { background: #fff3f1; border: 1px solid #eac8c5; border-radius: 9px; }
         QDialog[databaseAction="true"] QComboBox, QDialog[databaseAction="true"] QSpinBox,
-        QLineEdit#confirmNamespaceDrop {
+        QLineEdit#confirmNamespaceDrop, QLineEdit[databaseActionInput="true"] {
             background: #fcfdff; border: 1px solid #bccfdf; border-radius: 6px; padding: 5px 10px; min-height: 22px;
         }
         QDialog[databaseAction="true"] QComboBox, QDialog[databaseAction="true"] QSpinBox { padding-right: 25px; }
+        QDialog[databaseAction="true"] QComboBox::drop-down { border: 0; width: 22px; }
+        QDialog[databaseAction="true"] QComboBox::down-arrow { image: none; width: 0; height: 0; }
         QDialog[databaseAction="true"] QComboBox:focus, QDialog[databaseAction="true"] QSpinBox:focus,
-        QLineEdit#confirmNamespaceDrop:focus { border-color: #2277ad; }
+        QLineEdit#confirmNamespaceDrop:focus, QLineEdit[databaseActionInput="true"]:focus { border-color: #2277ad; }
         QDialog[databaseAction="true"] QComboBox:disabled, QDialog[databaseAction="true"] QSpinBox:disabled { background: #edf2f6; }
         QDialog[databaseAction="true"] QSpinBox::up-button, QDialog[databaseAction="true"] QSpinBox::down-button {
             subcontrol-origin: border; width: 20px; border: 0;
@@ -41,12 +43,14 @@ inline QVBoxLayout* layout(Dialog& dialog, const QString& title, const QString& 
         }
         QDialog[databaseAction="true"] QPushButton:hover { background: #e6f0f8; }
         QDialog[databaseAction="true"] QPushButton:focus { border-color: #2277ad; }
-        QPushButton#databasePropertiesSave { background: #146397; border-color: #146397; color: white; }
-        QPushButton#databasePropertiesSave:hover { background: #104f7a; }
+        QPushButton#databasePropertiesSave, QPushButton#executeNamespaceCreate {
+            background: #146397; border-color: #146397; color: white;
+        }
+        QPushButton#databasePropertiesSave:hover, QPushButton#executeNamespaceCreate:hover { background: #104f7a; }
         QPushButton#executeNamespaceDrop { background: #aa3834; border-color: #aa3834; color: white; }
         QPushButton#executeNamespaceDrop:hover { background: #912c29; }
         QDialog[databaseAction="true"] QPushButton:disabled, QPushButton#executeNamespaceDrop:disabled,
-        QPushButton#databasePropertiesSave:disabled {
+        QPushButton#databasePropertiesSave:disabled, QPushButton#executeNamespaceCreate:disabled {
             background: #e7edf3; border-color: #d4dfe8; color: #60758a;
         }
     )");
@@ -56,12 +60,14 @@ inline QVBoxLayout* layout(Dialog& dialog, const QString& title, const QString& 
     auto* header = new QVBoxLayout;
     header->setSpacing(3);
     header->addWidget(connectionForm::iconHeading("database", title, "databaseActionTitle"));
-    auto* name = new QLabel(target);
-    name->setObjectName("databaseActionTarget");
-    name->setTextFormat(Qt::PlainText);
-    name->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    name->setWordWrap(true);
-    header->addWidget(name);
+    if (!target.isEmpty()) {
+        auto* name = new QLabel(target);
+        name->setObjectName("databaseActionTarget");
+        name->setTextFormat(Qt::PlainText);
+        name->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        name->setWordWrap(true);
+        header->addWidget(name);
+    }
     outer->addLayout(header);
     return outer;
 }
