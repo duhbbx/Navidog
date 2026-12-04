@@ -175,6 +175,9 @@ std::optional<std::string> convertSequence(ModelProgram &model, ModelStatement &
       return "native sequence bounds differ; specify explicit MINVALUE and MAXVALUE";
     case Kind::Restart:
       return "sequence RESTART depends on existing native sequence state";
+    case Kind::Order:
+    case Kind::NoOrder:
+      return "sequence ordering requires an explicit target allocation policy";
     case Kind::Cache:
       if (source != Dialect::PostgreSQL || exactSignedIntegerLiteral(query, expression) != 1)
         return "sequence preallocation differs between engines; use CACHE 1 on PostgreSQL or NO CACHE/NOCACHE";
@@ -3302,6 +3305,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       }
       for (auto &n : d.names)
         mappedName(n,q.origin);
+      for (auto &member : d.oceanBaseTableGroupMembers)
+        mappedName(member.table, member.origin);
       for (auto &r : d.renames) {
         mappedName(r.first,q.origin);
         mappedName(r.second,q.origin);

@@ -4431,6 +4431,7 @@ class Completer {
 
   bool distributionGrammar() {
     const bool tidb = dialect == Dialect::TiDB;
+    const bool oceanBaseOracle = options.language.extension == SqlExtension::OceanBaseOracle;
     const bool tableGroups = hasFeatureGrammar({dialect, options.language.extension},
                                                 SqlFeature::OceanBaseTableGroup);
     if ((!tidb && !tableGroups) || before.empty() ||
@@ -4461,19 +4462,26 @@ class Completer {
     if (tableGroups && word(1) == "TABLEGROUP" && before.size() > 2) {
       const bool sharding = featureStatus(dialect, options.language,
           SqlFeature::OceanBaseTableGroupSharding) == FeatureStatus::Available;
-      if (!sharding) return false;
-      if (last == "SHARDING" || before.back().value == "=") {
+      if (alter && oceanBaseOracle && before.size() == 4 && last == "ADD")
+        add("TABLE", "TABLE ", "optional keyword before table group members", CompletionKind::Keyword, 145);
+      if (sharding && word(3) == "SHARDING" &&
+          (before.size() == 4 || (before.size() == 5 && before.back().value == "="))) {
         std::vector<std::string> modes;
         for (const auto mode : oceanBaseTableGroupShardingModes)
           modes.push_back((last == "SHARDING" ? "= '" : "'") + std::string(mode) + "'");
         return offer(std::move(modes));
       }
-      if (ident(before.back())) return offer({"SHARDING"});
+      if (before.size() == 3 && ident(before.back())) {
+        std::vector<std::string> choices;
+        if (alter && oceanBaseOracle) choices.push_back("ADD");
+        if (sharding) choices.push_back("SHARDING");
+        if (!choices.empty()) return offer(std::move(choices));
+      }
       return false;
     }
-    // The other productions here belong to the MySQL-compatible parser.
-    if (!tidb && dialect != Dialect::OceanBase) return false;
-    if (!tidb && create && (word(1) == "INDEX" || (word(1) == "UNIQUE" && word(2) == "INDEX")) &&
+    if (!tidb && !tableGroups) return false;
+    if (dialect == Dialect::OceanBase && create &&
+        (word(1) == "INDEX" || (word(1) == "UNIQUE" && word(2) == "INDEX")) &&
         before.back().value == ")")
       return offer({"LOCAL", "GLOBAL"});
     if (word(1) != "TABLE" || before.size() < 3) return false;

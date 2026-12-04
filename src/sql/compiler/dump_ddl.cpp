@@ -1502,6 +1502,21 @@ public:
       }
       out << ']';
     }
+    if (!d.oceanBaseTableGroupMembers.empty()) {
+      key("oceanBaseTableGroupMembers");
+      out << '[';
+      comma = false;
+      for (const auto &member : d.oceanBaseTableGroupMembers) {
+        if (comma) out << ',';
+        comma = true;
+        out << "{\"table\":";
+        list(member.table);
+        key("origin");
+        range(member.origin);
+        out << '}';
+      }
+      out << ']';
+    }
     if (d.partitionOperation) {
       const auto &operation = *d.partitionOperation;
       key("partitionOperation"); out << "{\"kind\":";

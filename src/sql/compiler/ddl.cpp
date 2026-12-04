@@ -888,6 +888,7 @@ bool Parser::distributionOption(DdlSyntax &d, bool alter) {
   const auto grammar = ddlGrammar();
   const auto begin = current().range.begin;
   const bool setGroup = alter && at("SET") && at("TABLEGROUP", 1);
+  const bool oceanBaseOracle = context_.options.extension == SqlExtension::OceanBaseOracle;
   using Option = DistributionOptionKind;
   const auto kind = [&]() -> std::optional<Option> {
     if (at("TABLEGROUP") || setGroup) return Option::TableGroup;
@@ -901,7 +902,7 @@ bool Parser::distributionOption(DdlSyntax &d, bool alter) {
   if (d.object != ObjectKind::Table ||
       (*kind == Option::TableGroup ?
        (!hasFeatureGrammar({context_.dialect, context_.options.extension}, SqlFeature::OceanBaseTableGroup) ||
-        (alter && !grammar.oceanbase)) : !grammar.tidb))
+        (alter && !grammar.oceanbase && !(oceanBaseOracle && setGroup))) : !grammar.tidb))
     fail("distribution option is unavailable for this object or dialect",
          DiagnosticCode::UnsupportedSyntax);
   if (alter && *kind == Option::PreSplitRegions)
@@ -1220,8 +1221,21 @@ void Parser::tableOptions(DdlSyntax &d) {
     afterComma = g.tidb && eat(",");
   }
 }
+ExprId Parser::sequenceIntegerLiteral(bool allowSign) {
+  std::optional<Token> sign;
+  if (allowSign && (at("+") || at("-"))) sign = take();
+  if (current().kind != TokenKind::Number || current().value.find_first_not_of("0123456789") != std::string::npos)
+    fail("sequence option requires an integer literal");
+  const auto token = take();
+  const auto value = node({ExprKind::Number, token.range, token.value, {}, {}});
+  return sign ? node({ExprKind::Unary, {sign->range.begin, token.range.end}, sign->value, {}, {value}}) : value;
+}
+
 void Parser::sequenceOptions(DdlSyntax &d, bool alter) {
   const auto g = ddlGrammar();
+  const bool oceanBaseOracle = context_.options.extension == SqlExtension::OceanBaseOracle;
+  if (oceanBaseOracle && d.name.size() > 2)
+    fail("OceanBase Oracle sequence names allow at most one schema qualifier");
   if (g.sqlite || (g.mysql && context_.dialect != Dialect::MariaDB))
     fail("sequences are unavailable in this dialect",
          DiagnosticCode::UnsupportedSyntax);
@@ -1233,6 +1247,7 @@ void Parser::sequenceOptions(DdlSyntax &d, bool alter) {
     if (option == Option::NoMaximum) return Option::Maximum;
     if (option == Option::NoCache) return Option::Cache;
     if (option == Option::NoCycle) return Option::Cycle;
+    if (option == Option::NoOrder) return Option::Order;
     return option;
   };
   const auto used = [&](Option kind) {
@@ -1258,17 +1273,21 @@ void Parser::sequenceOptions(DdlSyntax &d, bool alter) {
         choices.emplace_back("CACHE");
         if (g.oracle || g.sqlserver) choices.emplace_back(g.oracle ? "NOCACHE" : "NO CACHE");
       }
+      if (oceanBaseOracle) {
+        if (!used(Option::Order)) choices.insert(choices.end(), {"ORDER", "NOORDER"});
+        if (alter && !used(Option::Restart)) choices.emplace_back("RESTART");
+      }
     }
     SequenceOptionKind kind;
     bool value = true;
     if (eat("START")) {
       if (g.sqlserver && alter) fail("ALTER SEQUENCE uses RESTART, not START");
       offer({"WITH"});
-      if (g.sqlserver) expect("WITH"); else eat("WITH");
+      if (g.sqlserver || oceanBaseOracle) expect("WITH"); else eat("WITH");
       kind = SequenceOptionKind::Start;
     } else if (eat("INCREMENT")) {
       offer({"BY"});
-      if (g.sqlserver) expect("BY"); else eat("BY");
+      if (g.sqlserver || oceanBaseOracle) expect("BY"); else eat("BY");
       kind = SequenceOptionKind::Increment;
     } else if (eat("MINVALUE"))
       kind = SequenceOptionKind::Minimum;
@@ -1306,6 +1325,16 @@ void Parser::sequenceOptions(DdlSyntax &d, bool alter) {
     } else if (g.oracle && eat("NOMAXVALUE")) {
       kind = SequenceOptionKind::NoMaximum;
       value = false;
+    } else if (oceanBaseOracle && (at("ORDER") || at("NOORDER"))) {
+      if (eat("ORDER")) kind = Option::Order;
+      else { expect("NOORDER"); kind = Option::NoOrder; }
+      value = false;
+    } else if (oceanBaseOracle && at("RESTART")) {
+      if (!alter) fail("RESTART is only available in ALTER SEQUENCE");
+      take();
+      if (at("WITH")) fail("OceanBase Oracle uses RESTART START WITH to set a value");
+      kind = Option::Restart;
+      value = false;
     } else
       break;
     if ((g.sqlserver || g.postgres || g.oracle) ? used(kind) :
@@ -1313,7 +1342,11 @@ void Parser::sequenceOptions(DdlSyntax &d, bool alter) {
       fail("duplicate sequence option");
     if (g.sqlserver && kind==SequenceOptionKind::Cache &&
         current().kind!=TokenKind::Number && !at("+") && !at("-")) value=false;
-    d.sequenceOptions.push_back({kind, value ? expression() : 0});
+    d.sequenceOptions.push_back({kind, value ? (oceanBaseOracle ? sequenceIntegerLiteral(true) : expression()) : 0});
+  }
+  if (oceanBaseOracle && alter && !completionNameAhead()) {
+    if (d.sequenceOptions.empty()) fail("ALTER SEQUENCE requires an option");
+    if (used(Option::Start) && !used(Option::Restart)) fail("ALTER SEQUENCE START WITH requires RESTART");
   }
 }
 const char *mysqlViewAlgorithmName(MySqlViewAlgorithm algorithm) {
@@ -1701,6 +1734,9 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
     tableOptions(d);
     if (context_.dialect == Dialect::Oracle && definitionList) {
       if (completionNameAhead()) nameCompletionProbe_->keywords = {"PARTITION BY"};
+      if (completionNameAhead() && context_.options.extension == SqlExtension::OceanBaseOracle &&
+          d.distribution.empty())
+        nameCompletionProbe_->keywords.push_back("TABLEGROUP");
       if (at("PARTITION")) oraclePartitionSpec(d);
       if (context_.options.extension == SqlExtension::Dameng) {
         if (completionNameAhead()) nameCompletionProbe_->keywords.push_back("AUTO_INCREMENT");

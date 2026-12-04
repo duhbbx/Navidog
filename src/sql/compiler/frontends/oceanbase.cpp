@@ -78,6 +78,40 @@ Parser::DmlGrammar OceanBaseOracleParser::dmlGrammar() const {
   return grammar;
 }
 
+bool OceanBaseOracleParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
+  if (ddl.object == ObjectKind::TableGroup && eat("ADD")) {
+    if (ddl.name.size() != 1) fail("TABLEGROUP names are unqualified");
+    eat("TABLE");
+    do {
+      syntaxNode();
+      const auto begin = current().range.begin;
+      auto table = referencedName(NameCompletionKind::Table);
+      if (table.size() > 2) fail("a table group member allows at most one schema qualifier");
+      ddl.oceanBaseTableGroupMembers.push_back({std::move(table), {begin, previous().range.end}});
+    } while (eat(","));
+    return true;
+  }
+  if (ddl.object == ObjectKind::Table && at("DROP") &&
+      (at("(", 1) || (at("COLUMN", 1) && at("(", 2)))) {
+    expect("DROP");
+    eat("COLUMN");
+    expect("(");
+    do {
+      syntaxNode();
+      const auto begin = current().range.begin;
+      noteTableColumn(ddl.name);
+      BasicAlterAction<NamePart, QualifiedName> column;
+      column.kind = AlterKind::DropColumn;
+      column.name = namePart();
+      column.origin = {begin, previous().range.end};
+      ddl.actions.push_back(std::move(column));
+    } while (eat(","));
+    expect(")");
+    return true;
+  }
+  return false;
+}
+
 Statement Parser::oceanBaseExplain() {
   const bool explainKeyword = eat("EXPLAIN");
   if (!explainKeyword && !eat("DESC")) expect("DESCRIBE");

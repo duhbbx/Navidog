@@ -2935,6 +2935,13 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       if (drop && ddl.ifExists) return {};
       return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "table group already dropped in this script"};
     }
+    for (const auto &member : ddl.oceanBaseTableGroupMembers) {
+      const auto relation = findTable(q.context, member.table);
+      if (!relation && tableLookupComplete(q.context, member.table))
+        return Diagnostic{DiagnosticCode::UnknownTable, member.origin, "table group member does not exist"};
+      if (relation && relation->kindKnown && relation->kind != ObjectKind::Table)
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, member.origin, "table group members must be tables"};
+    }
     if (!create && !drop) return {};
     const auto &name = ddl.name.back();
     const auto charge = sizeof(key) + sizeof(CatalogObjectDefinition) + name.size() * 2;

@@ -1031,6 +1031,45 @@ public:
     scalar(ddl.predicate, "index predicates");
     for (const auto &option : ddl.sequenceOptions)
       scalar(option.second);
+    if (c.options.extension == SqlExtension::OceanBaseOracle && ddl.object == ObjectKind::Sequence)
+      validateOceanBaseSequence(q, ddl);
+  }
+  void validateOceanBaseSequence(const ModelSelect &q, const ModelDdl &ddl) {
+    struct Integer {
+      std::string_view magnitude;
+      bool negative;
+      SourceRange origin;
+
+      bool operator<(const Integer &other) const {
+        if (negative != other.negative) return negative;
+        if (magnitude.size() != other.magnitude.size())
+          return negative ? magnitude.size() > other.magnitude.size() : magnitude.size() < other.magnitude.size();
+        return negative ? magnitude > other.magnitude : magnitude < other.magnitude;
+      }
+    };
+    using Option = SequenceOptionKind;
+    std::optional<Integer> minimum, maximum, start;
+    for (const auto &[kind, id] : ddl.sequenceOptions) {
+      if (!id) continue;
+      const auto &argument = expr(q, id);
+      const bool signedNumber = argument.kind == ExprKind::Unary;
+      const auto &number = signedNumber ? expr(q, argument.operands.front()) : argument;
+      auto magnitude = std::string_view(number.value);
+      const auto first = magnitude.find_first_not_of('0');
+      magnitude = first == std::string_view::npos ? std::string_view{} : magnitude.substr(first);
+      const Integer value{magnitude, !magnitude.empty() && signedNumber && argument.value == "-", argument.origin};
+      if (kind == Option::Minimum) minimum = value;
+      if (kind == Option::Maximum) maximum = value;
+      if (kind == Option::Start) start = value;
+      if (kind == Option::Increment && magnitude.empty())
+        c.report(DiagnosticCode::InvalidQueryShape, value.origin, "sequence increment cannot be zero");
+      if (kind == Option::Cache && (magnitude.empty() || value.negative))
+        c.report(DiagnosticCode::InvalidQueryShape, value.origin, "sequence cache size must be positive");
+    }
+    if (minimum && maximum && !(*minimum < *maximum))
+      c.report(DiagnosticCode::InvalidQueryShape, maximum->origin, "sequence MAXVALUE must be greater than MINVALUE");
+    else if (start && ((minimum && *start < *minimum) || (maximum && *maximum < *start)))
+      c.report(DiagnosticCode::InvalidQueryShape, start->origin, "sequence start must be within its explicit bounds");
   }
   void validateOracleDomainIndex(const ModelSelect &q, const ModelDdl &ddl) {
     const auto &index = *ddl.oracleDomainIndex;

@@ -2010,7 +2010,9 @@ enum class SequenceOptionKind {
   NoMaximum,
   NoCache,
   NoCycle,
-  Restart
+  Restart,
+  Order,
+  NoOrder
 };
 struct TypeArgument {
   TokenKind kind = TokenKind::Number;
@@ -3001,6 +3003,10 @@ template<class Name, class Qualified> struct BasicTrinoDdl {
   std::vector<std::pair<std::size_t, std::vector<BasicTrinoProperty<Name>>>> columnProperties;
   std::vector<BasicTrinoTableLike<Qualified>> likes;
 };
+template <class Qualified> struct BasicTableGroupMember {
+  Qualified table;
+  SourceRange origin;
+};
 template <class Name, class Qualified> struct BasicDdl {
   ObjectKind object = ObjectKind::Table;
   Qualified name, indexedTable, likeTable, indexMethod;
@@ -3073,6 +3079,7 @@ template <class Name, class Qualified> struct BasicDdl {
     return first == YugabyteIndexOrder::Ascending || first == YugabyteIndexOrder::Descending;
   }
   std::vector<DistributionOption> distribution;
+  std::vector<BasicTableGroupMember<Qualified>> oceanBaseTableGroupMembers;
   std::shared_ptr<const BasicTiDbTtl<Name>> tiDbTtl = {};
   IndexScope indexScope = IndexScope::Unspecified;
   std::optional<BasicTablePartition<Name>> partition;

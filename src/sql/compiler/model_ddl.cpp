@@ -652,6 +652,8 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
     for (auto column : source.sortColumns) layout.sortColumns.push_back(name(column));
   }
   out.distribution = in.distribution;
+  for (const auto &member : in.oceanBaseTableGroupMembers)
+    out.oceanBaseTableGroupMembers.push_back({qualified(member.table), member.origin});
   if (in.tiDbTtl) {
     const auto &source = *in.tiDbTtl;
     auto ttl = std::make_shared<BasicTiDbTtl<std::string>>();

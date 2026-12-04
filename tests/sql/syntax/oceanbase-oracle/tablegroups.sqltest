@@ -29,3 +29,54 @@ SQL
 case first-sharding-version valid version=4.2.0 <<SQL
 CREATE TABLEGROUP order_group SHARDING = 'NONE';
 SQL
+
+catalog sales <<SQL
+CREATE TABLE SALES.ORDERS (ID NUMBER PRIMARY KEY);
+CREATE TABLE SALES.ITEMS (ID NUMBER PRIMARY KEY);
+SQL
+
+case add-members valid catalog=sales version=4.2.1 <<SQL
+ALTER TABLEGROUP order_group ADD sales.orders, sales.items, sales.orders;
+SQL
+
+case add-members-with-table valid catalog=sales version=4.3.5.5 <<SQL
+ALTER TABLEGROUP order_group ADD TABLE sales.orders, sales.items;
+SQL
+
+case add-member-view semantic-error InvalidQueryShape catalog=sales version=4.3.5.5 <<SQL
+CREATE VIEW sales.orders_v AS SELECT id FROM sales.orders;
+ALTER TABLEGROUP order_group ADD sales.orders_v;
+SQL
+
+case add-member-after-drop semantic-error UnknownTable catalog=sales version=4.3.5.5 <<SQL
+DROP TABLE sales.orders;
+ALTER TABLEGROUP order_group ADD sales.orders;
+SQL
+
+case missing-member-name syntax-error ExpectedToken version=4.3.5.5 <<SQL
+ALTER TABLEGROUP order_group ADD TABLE;
+SQL
+
+case extra-member-qualifier syntax-error ExpectedToken version=4.3.5.5 <<SQL
+ALTER TABLEGROUP order_group ADD tenant.sales.orders;
+SQL
+
+case dangling-member-comma syntax-error ExpectedToken version=4.3.5.5 <<SQL
+ALTER TABLEGROUP order_group ADD orders,;
+SQL
+
+case set-tablegroup valid catalog=sales version=4.3.5.5 <<SQL
+ALTER TABLE sales.orders SET TABLEGROUP = order_group;
+SQL
+
+case clear-tablegroup valid catalog=sales version=4.3.5.5 <<SQL
+ALTER TABLE sales.orders SET TABLEGROUP '';
+SQL
+
+case attach-on-create valid version=4.3.5.5 <<SQL
+CREATE TABLE sales.orders (id NUMBER PRIMARY KEY, note VARCHAR2(256)) TABLEGROUP = order_group;
+SQL
+
+case alter-table-requires-set unsupported version=4.3.5.5 <<SQL
+ALTER TABLE sales.orders TABLEGROUP = order_group;
+SQL

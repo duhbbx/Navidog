@@ -4494,6 +4494,25 @@ int main() {
              "billing_group", CompletionKind::TableGroup);
       expect(groupCompletion(Dialect::Oracle, oracleMode, declared + "ALTER TABLEGROUP billing"),
              "BILLING_GROUP", CompletionKind::TableGroup);
+      expect(groupCompletion(Dialect::Oracle, oracleMode, "ALTER TABLEGROUP billing_group A"),
+             "ADD", CompletionKind::Keyword);
+      const std::string billingTables = declared + "CREATE TABLE BILLING_INVOICES (id NUMBER); "
+          "CREATE TABLE BILLING_PAYMENTS (id NUMBER); ";
+      expect(groupCompletion(Dialect::Oracle, oracleMode, billingTables + "ALTER TABLEGROUP billing_group ADD BILLING_I"),
+             "BILLING_INVOICES", CompletionKind::Table);
+      expect(groupCompletion(Dialect::Oracle, oracleMode,
+              billingTables + "ALTER TABLEGROUP billing_group ADD TABLE BILLING_INVOICES, BILLING_P"),
+             "BILLING_PAYMENTS", CompletionKind::Table);
+      expect(groupCompletion(Dialect::Oracle, oracleMode, "CREATE TABLE invoices (id NUMBER) TABLEG"),
+             "TABLEGROUP", CompletionKind::Keyword);
+      expect(groupCompletion(Dialect::Oracle, oracleMode, billingTables + "ALTER TABLE billing_invoices SET TABLEGROUP = billing"),
+             "BILLING_GROUP", CompletionKind::TableGroup);
+      expect(groupCompletion(Dialect::Oracle, oracleMode, "CREATE SEQUENCE billing_seq NOOR"),
+             "NOORDER", CompletionKind::Keyword);
+      expect(groupCompletion(Dialect::Oracle, oracleMode, "ALTER SEQUENCE billing_seq START WITH 9 RE"),
+             "RESTART", CompletionKind::Keyword);
+      check(!find(groupCompletion(Dialect::Oracle, oracleMode, "CREATE SEQUENCE billing_seq ORDER NOOR"),
+                  "NOORDER", CompletionKind::Keyword), "a sequence with ORDER offered a conflicting NOORDER");
       check(!find(groupCompletion(oceanbase, {}, declared + "DROP TABLEGROUP billing_group; DROP TABLEGROUP billing"),
                   "billing_group", CompletionKind::TableGroup), "dropped group leaked into completion");
       expect(complete(oceanbase, "CREATE INDEX k ON t(id) LO|"), "LOCAL", CompletionKind::Keyword);

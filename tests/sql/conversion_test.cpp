@@ -3452,10 +3452,33 @@ END;
       require(roundTrip.ok() && roundTrip.targetValidated &&
                 roundTrip.sql.find("ALTER TABLEGROUP") != std::string::npos,
               "Oracle-mode tablegroup failed to round-trip through the target profile");
+      const std::string membership = "ALTER TABLEGROUP test_group ADD sales.orders, sales.items; "
+                                     "ALTER TABLE sales.orders SET TABLEGROUP '';";
+      const auto members = convertSql(Dialect::Oracle, Dialect::Oracle, membership, oracleGroup);
+      require(members.ok() && members.targetValidated && members.sql.find(" ADD TABLE ") != std::string::npos &&
+                  members.sql.find("SET TABLEGROUP = ''") != std::string::npos,
+              "OceanBase Oracle table-group membership failed to round-trip");
+      const auto membersFormat = formatSql(Dialect::Oracle, members.sql, {}, {oracleMode});
+      require(membersFormat.ok() && membersFormat.syntaxSupported &&
+                  checkSqlScript(Dialect::Oracle, membersFormat.sql, oracleMode).ok(),
+              "formatting changed OceanBase Oracle table-group syntax");
+      const auto columns = convertSql(Dialect::Oracle, Dialect::Oracle,
+          "ALTER TABLE sales.orders DROP COLUMN (tax, note);", oracleGroup);
+      require(columns.ok() && columns.targetValidated && columns.sql.find("DROP COLUMN \"TAX\"") != std::string::npos &&
+                  columns.sql.find("DROP COLUMN \"NOTE\"") != std::string::npos,
+              "OceanBase Oracle grouped drop lost a column during generation");
+      const std::string sequence = "CREATE SEQUENCE invoice_seq START WITH 1 CACHE 2 ORDER; "
+                                   "ALTER SEQUENCE invoice_seq START WITH 9 RESTART NOORDER;";
+      const auto sequenceRoundTrip = convertSql(Dialect::Oracle, Dialect::Oracle, sequence, oracleGroup);
+      require(sequenceRoundTrip.ok() && sequenceRoundTrip.targetValidated &&
+                  sequenceRoundTrip.sql.find("START WITH 9 RESTART NOORDER") != std::string::npos,
+              "OceanBase Oracle sequence restart and ordering were lost during conversion");
       oracleGroup.targetLanguage->extension = SqlExtension::None;
       const auto nativeOracle = convertSql(Dialect::Oracle, Dialect::Oracle, groupSql, oracleGroup);
       require(!nativeOracle.ok() && nativeOracle.sql.empty(),
               "native Oracle accepted an OceanBase-specific definition");
+      require(!convertSql(Dialect::Oracle, Dialect::Oracle, sequence, oracleGroup).ok(),
+              "sequence conversion emitted an unverified Oracle allocation policy");
       oracleGroup.targetLanguage = oracleMode;
       oracleGroup.targetLanguage->oceanBaseVersion = parseEngineVersion("4.1.0");
       const auto downlevelGroup = convertSql(Dialect::Oracle, Dialect::Oracle, groupSql, oracleGroup);

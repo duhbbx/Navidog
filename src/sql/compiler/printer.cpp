@@ -4755,6 +4755,9 @@ public:
       const bool tableGroup = q.ddl && q.ddl->object == ObjectKind::TableGroup &&
           hasFeatureGrammar(target, SqlFeature::OceanBaseTableGroup) &&
           (q.kind == StatementKind::Create || q.kind == StatementKind::Alter || q.kind == StatementKind::Drop);
+      const bool oceanBaseOracleDdl = targetExtension == SqlExtension::OceanBaseOracle && q.ddl &&
+          (q.ddl->object == ObjectKind::Table || q.ddl->object == ObjectKind::Sequence) &&
+          (q.kind == StatementKind::Create || q.kind == StatementKind::Alter || q.kind == StatementKind::Drop);
       const bool macro = q.ddl && q.ddl->duckDbMacro && hasFeatureGrammar(target, SqlFeature::DuckDbMacros) &&
           (q.kind == StatementKind::Create || q.kind == StatementKind::Drop);
       const bool duckDbTimeZoneSelect = targetExtension == SqlExtension::DuckDb && q.kind == StatementKind::Select &&
@@ -4787,7 +4790,8 @@ public:
                (q.ddl->object == ObjectKind::Table || q.ddl->object == ObjectKind::View ||
                 q.ddl->object == ObjectKind::Schema || q.ddl->object == ObjectKind::MaterializedView)));
       if (!prestoStatement && (program.sourceDialect != dialect || program.sourceExtension != targetExtension ||
-          (!q.oceanBaseExplain && !q.damengExplain && !damengStatement && !tableGroup && !macro && !duckDbTimeZoneSelect && !openGaussQuery && !openGaussDatabase &&
+          (!q.oceanBaseExplain && !q.damengExplain && !damengStatement && !tableGroup && !oceanBaseOracleDdl &&
+           !macro && !duckDbTimeZoneSelect && !openGaussQuery && !openGaussDatabase &&
            !cockroachStatement && !yugabyteStatement)))
         fail("the target compatibility profile has no verified emitter for this statement");
     }
@@ -7151,8 +7155,18 @@ void Printer::sequence(const ModelStatement &q, const ModelDdl &d) {
       put(oracle() || maria ? "NOCYCLE" : "NO CYCLE");
       break;
     case SequenceOptionKind::Restart:
-      if (!maria || q.kind != StatementKind::Alter) fail("native RESTART requires MariaDB ALTER SEQUENCE");
+      if (targetExtension == SqlExtension::OceanBaseOracle && q.kind == StatementKind::Alter && !opt.second) {
+        put("RESTART");
+        break;
+      }
+      if (!maria || q.kind != StatementKind::Alter) fail("target cannot preserve sequence RESTART semantics");
       put(opt.second ? "RESTART WITH " : "RESTART");
+      break;
+    case SequenceOptionKind::Order:
+    case SequenceOptionKind::NoOrder:
+      if (targetExtension != SqlExtension::OceanBaseOracle)
+        fail("target cannot preserve OceanBase sequence ordering semantics");
+      put(opt.first == SequenceOptionKind::Order ? "ORDER" : "NOORDER");
       break;
     }
     if (opt.second)
@@ -9503,6 +9517,13 @@ void Printer::ddl(const ModelStatement &q) {
     }
     if (d.object == ObjectKind::Table && d.tiDbTtl && d.actions.empty()) {
       tiDbTtlOptions(q, *d.tiDbTtl);
+      return;
+    }
+    if (d.object == ObjectKind::TableGroup && !d.oceanBaseTableGroupMembers.empty()) {
+      if (targetExtension != SqlExtension::OceanBaseOracle)
+        fail("adding members to a table group requires the OceanBase Oracle target profile");
+      put(" ADD TABLE ");
+      separated(d.oceanBaseTableGroupMembers, [&](const auto &member) { name(member.table); });
       return;
     }
     if ((d.object == ObjectKind::Table || d.object == ObjectKind::TableGroup) &&

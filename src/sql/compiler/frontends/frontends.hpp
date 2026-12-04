@@ -241,6 +241,7 @@ public:
   using OracleParser::OracleParser;
 
 private:
+  bool alterDialectDdl(Statement &, DdlSyntax &) override;
   DmlGrammar dmlGrammar() const override;
   bool dialectExplainAhead() const override;
   Statement dialectExplain() override { return oceanBaseExplain(); }
@@ -310,7 +311,6 @@ public:
   explicit MariaDBParser(Compilation &);
 private:
   ExprId specializedValue() override;
-  ExprId sequenceIntegerLiteral(bool allowSign);
   void sequenceOptions(DdlSyntax &, bool alter) override;
   DmlGrammar dmlGrammar() const override;
   int precedence(std::string_view op) const override;
