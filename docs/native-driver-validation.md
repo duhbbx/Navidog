@@ -30,6 +30,7 @@
 | CnosDB 2.4.3.4、2.5.0 | C++ HTTP SQL API | 两个独立实例验证数据库和列目录、时序表、纳秒时间戳、精确 BIGINT 和错误响应。流式分段、引号和结果上限使用本地协议夹具覆盖。经本机 HTTPS 反向代理验证自定义 CA 和主机名拒绝。服务端取消待验收。 [CnosDB REST API](https://docs.cnosdb.com/en/docs/reference/rest_api/) |
 | Microsoft Access | UCanAccess 5.2.0 与 Java 25 | 在自建 Access 2000 MDB 和 Access 2010 ACCDB 上验证表和字段、货币、日期、参数和只读约束。回归校验执行后文件字节一致。Windows ACE ODBC、Access 锁竞争和副本写入仍待验收。 [UCanAccess](https://github.com/spannm/ucanaccess) |
 | Trino 480 | 官方 JDBC 480 与 Java 25 | 独立 480 服务验证 Catalog、Schema、复杂类型、有界查询、取消和分布式执行计划。Iceberg 测试库覆盖物化视图的创建、刷新、重命名、目录分类和定义读取。 [Trino JDBC](https://trino.io/docs/current/client/jdbc.html) |
+| Trino 484 | 官方 JDBC 484 与 Java 25 | 区间类型带字段精度与最多 12 位小数秒。旧 JDBC 协议返回毫秒，托管驱动使用 484 以保留小数位。 [Trino 484 变更](https://trino.io/docs/current/release/release-484.html) |
 | PrestoSQL 350 | 官方旧版 JDBC 350 与 Java 25 | 独立 350 服务使用专用 JDBC 类和 URL，验证目录、结果类型、取消、命名预编译语句、会话路径和分布式文本计划。 [迁移说明](https://trino.io/blog/2021/01/04/migrating-from-prestosql-to-trino) |
 | Databend v1.2.925-patch-15 | C++ HTTP Query API | 验证独立实例的版本、会话数据库、表和视图目录、分页、结果上限、精确数值与取消。Warehouse 和 HTTPS 配置仍待真实环境验收。 [HTTP API](https://docs.databend.com/developer/apis/http) |
 | etcd 3.6.5 | C++ HTTP(S) v3 gRPC Gateway | 独立服务验证自定义 CA、用户名密码登录及权限隔离、二进制键值、前缀、历史 revision 和 watch 取消。 [etcd Gateway](https://etcd.io/docs/v3.6/dev-guide/api_grpc_gateway/) |

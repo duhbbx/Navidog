@@ -1321,6 +1321,42 @@ private slots:
         }
     }
 
+    void trinoParametricIntervals() {
+        const auto jar = qEnvironmentVariable("NAVIDOG_TEST_TRINO_484_JAR");
+        bool configured = false;
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_TRINO_484_PORT", &configured);
+        if (jar.isEmpty() || !configured) QSKIP("Set an official Trino 484 JDBC jar and a disposable loopback server");
+        QVERIFY(port > 0 && port <= 65535);
+        try {
+            ConnectionProfile profile;
+            profile.driver = DatabaseKind::Trino;
+            profile.host = "127.0.0.1";
+            profile.port = port;
+            profile.user = "navidog";
+            profile.tls = false;
+            profile.jdbcDriverJar = jar;
+            profile.credentialSource = CredentialSource::Passwordless;
+            const auto frontend = compilerProfileFor(profile.driver);
+            QVERIFY(frontend);
+            auto db = connectDatabase(profile);
+            QCOMPARE(db->serverVersion(), QStringLiteral("484"));
+            sql::compiler::LanguageOptions language;
+            language.extension = frontend->extension;
+            language.nativeProductVersion = sql::compiler::parseEngineVersion(db->serverVersion().toStdString());
+            const auto parsed = sql::compiler::compile(frontend->dialect,
+                "SELECT INTERVAL '1.123456789012' SECOND(13,12) AS precise_interval", language);
+            QVERIFY2(parsed->ok(), parsed->diagnostics.empty() ? "" : parsed->diagnostics.front().message.c_str());
+            const auto emitted = sql::compiler::generateSql(parsed->model, *frontend);
+            QVERIFY(emitted.ok());
+            const auto result = db->execute(QString::fromStdString(emitted.sql), {}, cancellation());
+            QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+            QCOMPARE(result.rows.size(), 1);
+            QCOMPARE(result.rows.front().front().toString(), QStringLiteral("0 00:00:01.123456789012"));
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+    }
+
     void trinoOwnedIntegration_data() {
         QTest::addColumn<QString>("product");
         QTest::newRow("trino") << QString("TRINO");
