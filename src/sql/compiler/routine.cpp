@@ -8,6 +8,8 @@
 #include "parser.hpp"
 #include "sql_literal.hpp"
 #include "sqlserver_local_scalar.hpp"
+#include "sqlserver_control_flow.hpp"
+#include "sqlserver_session.hpp"
 #include "navidog/sql/compiler/script_context.hpp"
 #include <algorithm>
 #include <charconv>
@@ -3682,6 +3684,9 @@ class RoutineParser {
     const bool tsqlExec = lexed.dialect == Dialect::SQLServer && (is("EXEC") || is("EXECUTE"));
     const bool tsqlXmlWrite = lexed.dialect == Dialect::SQLServer && is("SET") &&
                               token(1).kind == TokenKind::Parameter && is(".", 2);
+    const bool tsqlSet = lexed.dialect == Dialect::SQLServer && is("SET") &&
+        (out.ast.anonymousBlock || sqlServerSetSpelling(structuralSpelling(token(1)), false) ||
+         (is("STATISTICS", 1) && sqlServerSetSpelling(structuralSpelling(token(2)), true)));
     const bool pgCursor = lexed.dialect == Dialect::PostgreSQL &&
         (is("OPEN") || is("FETCH") || is("CLOSE") || is("MOVE")) &&
         !is(":=", 1) && !is("=", 1) && !is(".", 1);
@@ -3870,7 +3875,9 @@ class RoutineParser {
         fail("a query in RETURN must be parenthesized as a scalar subquery");
       if (n.kind == ProceduralKind::ReturnQuery && eat("EXECUTE"))
         postgresDynamicCommand(n, false);
-      else if (!is(";") && !(lexed.dialect == Dialect::SQLServer && sqlServerScalarStops().count(structuralSpelling(token()))))
+      else if (!is(";") && !(lexed.dialect == Dialect::SQLServer &&
+               (sqlServerScalarStops().count(structuralSpelling(token())) ||
+                (out.ast.anonymousBlock && token().kind == TokenKind::End))))
         n.expression = statementExpression(true);
       statementEnd(true);
       const bool value = n.expression.begin != n.expression.end;
@@ -3888,7 +3895,7 @@ class RoutineParser {
                     : "scalar function RETURN requires a value",
                bare ? DiagnosticCode::InvalidQueryShape : DiagnosticCode::ExpectedToken);
       }
-      if (!functionContext() && value)
+      if (!functionContext() && value && !(lexed.dialect == Dialect::SQLServer && out.ast.anonymousBlock))
         fail("procedure RETURN values are dialect-specific", DiagnosticCode::UnsupportedSyntax);
     } else if (my && is("DO") && is("0", 1) && (is(";", 2) || (eventBody && token(2).kind == TokenKind::End))) {
       n.kind = ProceduralKind::Null;
@@ -3916,7 +3923,7 @@ class RoutineParser {
                ((lexed.dialect == Dialect::Oracle || lexed.dialect == Dialect::PostgreSQL) &&
                 is("LOCK") && (is("TABLE", 1) || (lexed.dialect == Dialect::PostgreSQL &&
                      !is(":=", 1) && !is("=", 1) && !is(".", 1)))) ||
-               transaction || prepared || tsqlExec || tsqlCursor || pgNotification || tsqlXmlWrite) {
+               transaction || prepared || tsqlExec || tsqlCursor || pgNotification || tsqlXmlWrite || tsqlSet) {
       n.kind = ProceduralKind::Sql;
       if (tsqlXmlWrite) n.sqlServerOperation = SqlServerScalarOperator::XmlModify;
       const auto first = at;
@@ -5439,10 +5446,24 @@ public:
       if (t.kind != TokenKind::Comment)
         tokens.push_back(t);
   }
-  RoutineCompilation parse() {
+  RoutineCompilation parse(bool sqlServerBatch = false) {
     try {
       if (!lexed.diagnostics.empty()) {
         out.diagnostics = lexed.diagnostics;
+        return out;
+      }
+      if (sqlServerBatch) {
+        out.ast.anonymousBlock = true;
+        ProceduralAstNode root;
+        root.kind = ProceduralKind::Block;
+        root.scope = enter();
+        root.origin.begin = token().range.begin;
+        root.children = list({});
+        root.origin.end = token().range.end;
+        out.ast.origin = root.origin;
+        out.ast.body = node(std::move(root));
+        leave();
+        out.model.syntax = out.ast;
         return out;
       }
       if (firebird()) {
@@ -5624,7 +5645,8 @@ public:
 void lower(RoutineCompilation &out, const std::string &source,
            LanguageOptions opts, const CatalogSnapshot *catalog,
            NameResolutionContext names, std::optional<std::size_t> completionAt = {},
-           NameCompletionProbe *probe = nullptr, const RoutineCompletionSite *completion = nullptr) {
+           NameCompletionProbe *probe = nullptr, const RoutineCompletionSite *completion = nullptr,
+           std::vector<std::shared_ptr<const SqlServerBatchAnalysis>> *sqlServerLeafResults = nullptr) {
   if (!completionAt && !out.ast.origin.end)
     return;
   auto report = [&](Diagnostic diagnostic) {
@@ -6597,10 +6619,13 @@ void lower(RoutineCompilation &out, const std::string &source,
   std::vector<std::pair<std::size_t, std::shared_ptr<const NameResolutionContext::LocalTables>>> tableScopes;
   if (out.ast.dialect == Dialect::SQLServer) {
     names.dialect = Dialect::SQLServer;
-    names.sqlServerTables.reset();
-    names.sqlServerTablesComplete = true;
-    names.sqlServerScalars.reset();
-    names.sqlServerScalarsComplete = false; // The routine's own binder handles undeclared variables.
+    if (!out.ast.anonymousBlock) {
+      names.sqlServerTables.reset();
+      names.sqlServerTablesComplete = true;
+      names.sqlServerScalars.reset();
+      // The routine's own binder handles undeclared variables.
+      names.sqlServerScalarsComplete = false;
+    }
     names.sqlServerScalarCaseSensitive = opts.sqlServerCaseSensitiveIdentifiers;
 
     auto locals = names;
@@ -7122,6 +7147,9 @@ void lower(RoutineCompilation &out, const std::string &source,
       if (schedule) context.routines.clear();
       const auto *queryCatalog = schedule ? nullptr : catalog;
       auto queryOptions = opts;
+      if (sqlServerLeafResults)
+        queryOptions.sqlServerResultAnalysis = node.kind == ProceduralKind::Sql
+            ? SqlServerResultAnalysis::Batch : SqlServerResultAnalysis::None;
       const bool checkRecordWidth = (out.ast.dialect == Dialect::Oracle || mariaDb) &&
           selectIntoRecordShape && selectIntoRecordShape->complete;
       queryOptions.describeSelectArity = cursorQuery || cursorOpenQuery || checkRecordWidth || node.oracleBulkSelect ||
@@ -7161,6 +7189,8 @@ void lower(RoutineCompilation &out, const std::string &source,
       } else {
         c = compile(out.ast.dialect, prefix + text + suffix, queryOptions, queryCatalog, context);
       }
+      if (sqlServerLeafResults && c->ok() && c->sqlServerBatch)
+        sqlServerLeafResults->at(&node - out.ast.nodes.data()) = c->sqlServerBatch;
       if (out.ast.dialect == Dialect::PostgreSQL && c->ok()) {
         for (const auto id : c->model.roots) {
           const auto &statement = c->model.queries.at(id - 1);
@@ -7815,10 +7845,14 @@ void lower(RoutineCompilation &out, const std::string &source,
                 return OracleOutputBinding{&value, &lowered.code.types.get(value.sqlType), shiftRange(value.origin)};
               });
         }
+        const auto declaredBatchScalar = [&](std::string_view name) {
+          return out.ast.anonymousBlock && sqlServerScalarIndex(q.context, name).has_value();
+        };
         if (q.sqlServerScalarAssignment && !q.sqlServerScalarAssignment->localSymbol && !completionAt) {
           const auto &target = q.sqlServerScalarAssignment->variable;
-          report({DiagnosticCode::UnknownColumn, shiftRange(target.origin),
-                  "undeclared procedural variable: " + target.name});
+          if (!declaredBatchScalar(target.name))
+            report({DiagnosticCode::UnknownColumn, shiftRange(target.origin),
+                    "undeclared procedural variable: " + target.name});
         }
         if (q.sqlServerAssignsFromSelect())
           for (auto &projection : q.projections) {
@@ -7827,7 +7861,7 @@ void lower(RoutineCompilation &out, const std::string &source,
             auto assignment = std::make_shared<ModelSqlServerScalarAssignment>(source);
             auto &target = assignment->variable;
             target.origin = shiftRange(target.origin);
-            if (!completionAt && !assignment->localSymbol)
+            if (!completionAt && !assignment->localSymbol && !declaredBatchScalar(target.name))
               report({DiagnosticCode::UnknownColumn, target.origin, "undeclared procedural variable: " + target.name});
             projection.sqlServerAssignment = std::move(assignment);
           }
@@ -7962,7 +7996,9 @@ void lower(RoutineCompilation &out, const std::string &source,
           const bool pgPositional = out.ast.dialect == Dialect::PostgreSQL &&
               e.kind == ExprKind::Parameter && !e.value.empty() && e.value.front() == '$';
           const bool firebirdLocal = q.context.firebirdPsql && e.kind == ExprKind::Parameter;
-          if (out.ast.dialect == Dialect::SQLServer && !tsqlLocal)
+          if (out.ast.dialect == Dialect::SQLServer &&
+              (!tsqlLocal || e.sqlServerScalar || sqlServerLocalTable(q.context, e.value) ||
+               (out.ast.anonymousBlock && !q.context.sqlServerScalarsComplete)))
             continue;
           if (e.binding || e.rowBinding || e.localSymbol || e.outputColumn || !e.coalescedBindings.empty())
             continue;
@@ -8476,6 +8512,17 @@ RoutineDefinition routineSignature(const RoutineAst &ast) {
   result.parameters = std::move(parameters);
   return result;
 }
+SqlServerControlBatch compileSqlServerControlBatch(const std::string &source, LanguageOptions opts,
+                                                  const CatalogSnapshot *catalog, NameResolutionContext names) {
+  SqlServerControlBatch result;
+  result.procedure = RoutineParser(Dialect::SQLServer, source, opts).parse(true);
+  if (result.procedure.ok() && result.procedure.ast.nodes.size() <= 128) {
+    result.leafResults.resize(result.procedure.ast.nodes.size());
+    lower(result.procedure, source, opts, catalog, std::move(names), {}, nullptr, nullptr, &result.leafResults);
+  }
+  return result;
+}
+
 RoutineCompilation compileRoutinePrefix(Dialect d, std::string source,
                                         LanguageOptions opts,
                                         const CatalogSnapshot *catalog,

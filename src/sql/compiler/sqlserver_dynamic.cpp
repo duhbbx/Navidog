@@ -2,6 +2,7 @@
 
 #include "parser.hpp"
 #include "sql_literal.hpp"
+#include "sqlserver_control_flow.hpp"
 #include <algorithm>
 #include <unordered_map>
 
@@ -235,27 +236,43 @@ std::shared_ptr<const SqlServerBatchAnalysis> analyzeSqlServerDynamicBatch(
   language.limits.nodes = std::min<std::size_t>(language.limits.nodes, 12000);
   language.limits.diagnostics = std::min<std::size_t>(language.limits.diagnostics, 8);
   language.limits.statements = std::min<std::size_t>(language.limits.statements, 32);
-  const auto inner = compile(Dialect::SQLServer, literal.value, language, catalog, std::move(names),
+  const auto inner = compile(Dialect::SQLServer, literal.value, language, catalog, names,
                              "<SQL Server dynamic batch>");
+  SqlServerControlBatch control;
+  if (!inner->syntaxValid && std::any_of(inner->tokens.begin(), inner->tokens.end(), [](const auto &token) {
+        if (token.kind != TokenKind::Word) return false;
+        const auto word = asciiUpper(token.value);
+        return word == "IF" || word == "WHILE" || word == "BEGIN";
+      }))
+    control = compileSqlServerControlBatch(literal.value, language, catalog, std::move(names));
   if (outer.options.shouldStop && outer.options.shouldStop()) return {};
 
   auto batch = std::make_shared<SqlServerBatchAnalysis>();
-  if ((!system || system->parametersKnown) && inner->sqlServerBatch)
-    *batch = *inner->sqlServerBatch;
-
+  std::vector<Diagnostic> branchAdvisories;
+  if (!system || system->parametersKnown) {
+    if (control.procedure.ok() && !control.leafResults.empty()) {
+      *batch = describeSqlServerControlBatch(control, language);
+      branchAdvisories = std::move(batch->advisories);
+      batch->advisories.clear();
+    } else if (inner->sqlServerBatch) {
+      *batch = *inner->sqlServerBatch;
+    }
+  }
   const auto add = [&](SourceRange range, std::string message) {
     if (batch->advisories.size() < language.limits.diagnostics)
       batch->advisories.push_back({DiagnosticCode::DynamicSqlRuntime, range, std::move(message)});
   };
-  if (!inner->diagnostics.empty()) {
+  const bool procedural = control.procedure.ast.body != 0 && !control.leafResults.empty();
+  const auto &issues = procedural ? control.procedure.diagnostics : inner->diagnostics;
+  if (!issues.empty() || !branchAdvisories.empty()) {
     const auto first = std::find_if(inner->tokens.begin(), inner->tokens.end(), [](const Token &token) {
       return token.kind != TokenKind::Comment;
     });
-    const bool describeSyntax = first != inner->tokens.end() && isCheckedSqlLiteralHead(*first);
+    const bool describeSyntax = procedural || (first != inner->tokens.end() && isCheckedSqlLiteralHead(*first));
     const auto map = SqlLiteralMap::create(Dialect::SQLServer, outer.options, outer.source.text(),
                                            literal.origin, literal.value.size());
     if (map) {
-      for (const auto &issue : inner->diagnostics) {
+      for (const auto &issue : issues) {
         const auto code = issue.code;
         const bool syntax = code == DiagnosticCode::ExpectedToken || code == DiagnosticCode::LexicalError ||
                             code == DiagnosticCode::InvalidEncoding;
@@ -263,13 +280,17 @@ std::shared_ptr<const SqlServerBatchAnalysis> analyzeSqlServerDynamicBatch(
             code == DiagnosticCode::AmbiguousColumn || code == DiagnosticCode::InvalidQueryShape ||
             code == DiagnosticCode::DuplicateAlias || code == DiagnosticCode::RoutineArgumentCount ||
             code == DiagnosticCode::RoutineArgumentName;
-        if ((syntax && describeSyntax) || (semantic && inner->syntaxValid))
+        if ((syntax && describeSyntax) || (semantic && (inner->syntaxValid || procedural)))
           if (const auto range = map->sourceRange(issue.range)) add(*range, issue.message);
       }
+      for (const auto &issue : branchAdvisories)
+        if (const auto range = map->sourceRange(issue.range)) add(*range, issue.message);
     }
   }
   if (execute.resultSets == SqlServerResultSets::None && !batch->resultSets.empty())
-    add(execute.resultSetsOrigin, "the dynamic batch returns a result set despite WITH RESULT SETS NONE");
+    add(execute.resultSetsOrigin, batch->resultCountKnown
+        ? "the dynamic batch returns a result set despite WITH RESULT SETS NONE"
+        : "a dynamic batch path may return a result set despite WITH RESULT SETS NONE");
   if (execute.resultDefinitions) {
     const auto &expected = *execute.resultDefinitions;
     const auto count = batch->resultSets.size();

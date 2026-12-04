@@ -4276,8 +4276,10 @@ public:
           });
         }
         return query.sqlServerAssignsFromSelect() || query.kind == StatementKind::SqlServerDeclareScalar ||
-               query.kind == StatementKind::SqlServerAssignScalar ||
-               query.kind == StatementKind::DeclareTableVariable;
+               query.kind == StatementKind::SqlServerAssignScalar || query.kind == StatementKind::DeclareTableVariable ||
+               (query.target && query.target->sqlServerTableVariable && query.returning.empty() &&
+                (query.kind == StatementKind::Insert || query.kind == StatementKind::Update ||
+                 query.kind == StatementKind::Delete || query.kind == StatementKind::Merge));
       };
       if (noResult()) continue;
       if ((query.kind != StatementKind::Select && query.returning.empty()) ||

@@ -10,7 +10,7 @@
 | --- | --- | --- | --- |
 | 1 | OceanBase Oracle 模式 | 本地阶段通过。59 条独立用例，覆盖表组成员、多列 DDL、序列选项及过程作用域。已验证表组、列 DDL 和序列的同方言 SQL 生成 | 待企业租户验证目录、执行、计划和结果类型。开发可继续下一项。 |
 | 2 | 达梦 DM8 与 Db2 LUW | 达梦已验证 `IN` 参数赋值、`OUT IN`、计算函数、过程结果集和行级 DML 触发器。Db2 本地已覆盖查询、表锁、会话锁超时、`EXPLAIN` 以及带条件和 `SIGNAL` 的 `MERGE`。 | 待 Db2 LUW 实库验证。后续补时态表的 `MERGE`、可更新游标、SQL PL 和原生计划表读取。达梦继续补事件谓词、触发器顺序和 MPP 触发器。 |
-| 3 | MySQL、PostgreSQL、Oracle、SQL Server 的过程语言验收 | Oracle 21c 扩展迭代器、多层集合与记录读写、静态和动态 FORALL、批量返回、`SELECT` 和 `FETCH BULK COLLECT`、状态读取及 23ai 行版本返回，PostgreSQL PL/pgSQL 过程及会话级名称绑定，MySQL `DO`、存储函数结果集限制、`SELECT … INTO`、用户变量表达式赋值、复合触发器和复合查询锁定，MariaDB 复合触发器、多事件触发和更新列过滤，SQL Server `EXEC … WITH RESULT SETS` 、`sp_executesql` 参数绑定和静态批次结果列、表类型目录、动态表值参数及存储过程与标量函数的 `READONLY` 参数与调用绑定已接入。 | 后续补 MySQL 同一查询表达式内的嵌套 WITH 和优化回放，Oracle 集合构造中的迭代源，以及 T-SQL 动态控制流结果合并与表类型内联索引。 |
+| 3 | MySQL、PostgreSQL、Oracle、SQL Server 的过程语言验收 | Oracle 21c 扩展迭代器、多层集合与记录读写、静态和动态 FORALL、批量返回、`SELECT` 和 `FETCH BULK COLLECT`、状态读取及 23ai 行版本返回，PostgreSQL PL/pgSQL 过程及会话级名称绑定，MySQL `DO`、存储函数结果集限制、`SELECT … INTO`、用户变量表达式赋值、复合触发器和复合查询锁定，MariaDB 复合触发器、多事件触发和更新列过滤，SQL Server `EXEC … WITH RESULT SETS` 、`sp_executesql` 参数绑定和静态批次结果列、表类型目录、动态表值参数、普通例程调用绑定与动态分支结果集已接入。 | 后续补 MySQL 同一查询表达式内的嵌套 WITH 和优化回放，Oracle 集合构造中的迭代源，以及 T-SQL 循环与异常处理的结果推导及表类型内联索引。 |
 | 4 | Firebird、Trino 与 PrestoSQL 的跨方言转换 | 已验收 Firebird 有序分页到 PostgreSQL、跨版本数值类型、`DECFLOAT` 和时区会话设置，以及时区表达式，以及 Trino / PrestoSQL 的一维布尔、有符号整数、二进制数组及由这些字面量组成的 `ROW` 数组 `UNNEST` 到 PostgreSQL。 | Firebird 后续补科学计数法的类型提升和时区系统目录。Trino / PrestoSQL 待补目录限定名、数组字段的实际维数证明、嵌套复合字段及字符类型。 |
 | 5 | KingbaseES、GaussDB、UXDB、PolarDB | PolarDB PostgreSQL 17.12.1.0 已实测分区挂载、会话开关、`ALTER SYSTEM` 的集群与重载选项。其他产品继续使用现有兼容前端。 | 补 PolarDB 15 的实库回归和多节点配置传播验证。其他产品按各自版本和兼容模式验证语法差异。 |
 
@@ -24,7 +24,7 @@
 | PostgreSQL | 1,136 | `RETURNING`、冲突处理、数组、分区、物化视图刷新、触发器、PL/pgSQL 编译指令与会话变量绑定、游标、动态执行、`ALTER SYSTEM` |
 | PolarDB PostgreSQL | 36 | PostgreSQL 基线语法继承、分区挂载、`NOCHECK_CONSTRAINT`、会话开关、`ALTER SYSTEM FOR CLUSTER RELOAD FORCE` 及其版本与转换限制 |
 | Oracle | 871 | `MERGE`、23ai 行版本返回、层次查询、分区维护、包与包体、记录、游标、局部集合类型、多层下标与记录字段、方法和键值构造、静态和动态 `FORALL`、批量返回、`SELECT` 和 `FETCH BULK COLLECT`、批量行数与异常状态、21c 数值范围、单表达式、集合、静态查询、REF CURSOR 与动态查询迭代 |
-| SQL Server | 816 | `OUTPUT`、分页、表提示、DDL、JSON/XML、游标、存储过程、`EXEC … WITH RESULT SETS` 、动态参数绑定、静态结果列、表类型目录与表值参数调用校验 |
+| SQL Server | 816 | `OUTPUT`、分页、表提示、DDL、JSON/XML、游标、存储过程、`EXEC … WITH RESULT SETS` 、动态参数绑定、动态分支结果列、表类型目录与表值参数调用校验 |
 | SQLite | 259 | UPSERT、分页、维护语句、JSON 表值函数、JOIN 及优先级 |
 | MariaDB | 457 | `RETURNING`、序列、锚定类型、记录类型、事件和处理器、复合触发器、多事件触发及更新列过滤、`DO` 与函数结果集约束 |
 | TiDB | 453 | MySQL 兼容查询、分布式 DDL、恢复、历史读、递归 CTE 限制、`DO` 及 `EXPLAIN` |
@@ -62,6 +62,8 @@ ctest --test-dir build/compiler --output-on-failure
 
 ## 最近完成
 
+- 2026-12-05 · SQL Server 动态字面量可分析 `BEGIN/END`、`IF/ELSE`、提前 `RETURN` 及其后的结果。汇总可能路径，保留共同可确定的列类型，合并匿名列、可空性和变长类型宽度，定位结果宽度、数据类型或排序规则冲突。循环、运行时调用及影响后续描述的会话状态仍保守处理。SQL Server 2022 通过 14 组原生结果描述对照。本地专项覆盖多结果集、无 `ELSE`、条件空结果、局部表变量及 24 个连续分支。 [Microsoft 首个结果集描述](https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sp-describe-first-result-set-transact-sql)
+
 - 2026-12-05 · T-SQL 过程体支持单语句和块形式的 `IF/ELSE`、嵌套 `ELSE IF`、单语句 `WHILE`。条件中的 `@var = …` 按比较绑定，`CASE … ELSE … END` 和子查询留在所属表达式内。新增 6 条用例，SQL Server 2022 原文、格式化和 IR 回写对照通过，验证三个分支及循环结束值。 [Microsoft IF/ELSE](https://learn.microsoft.com/en-us/sql/t-sql/language-elements/if-else-transact-sql)
 
 - 2026-12-05 · SQL Server 过程与函数调用依据实际声明的表类型检查参数，拒绝字段相同但名称不同的表类型、匿名表变量和标量实参。编辑器在实际参数位置优先补全可传入的表变量，元数据同时提供已部署对象的 `READONLY` 签名。新增 9 条用例，验证过程省略参数、函数显式传 `DEFAULT`、错误类型，以及直接读取表变量为标量的诊断。SQL Server 2022 的原文、格式化与回写结果一致，Qt 测试覆盖目录采集、SQLite 缓存及过期保护。 [Microsoft 表值参数](https://learn.microsoft.com/en-us/sql/relational-databases/tables/use-table-valued-parameters-database-engine)
@@ -94,7 +96,7 @@ ctest --test-dir build/compiler --output-on-failure
 
 - 2026-12-05 · Oracle 静态 DML 的 `RETURNING` 和 `RETURN` 可绑定标量、记录、集合及记录中的集合。解析和 IR 保留 `BULK COLLECT INTO`，补全按目标类型过滤。语义校验目标可写性、已知返回列数、整数集合下标、`FORALL` 索引的写入限制以及聚合规则。新增 30 条用例。Oracle Free 23.26.1 的原文、格式化和 IR 回写结果一致，覆盖静态批量返回、标量和记录目标、集合行数和聚合结果。 [Oracle RETURNING INTO](https://docs.oracle.com/en/database/oracle/oracle-database/19/lnpls/RETURNING-INTO-clause.html) · [Oracle UPDATE](https://docs.oracle.com/en/database/oracle/oracle-database/21/sqlrf/UPDATE.html)
 
-- 2026-12-05 · SQL Server 可分析直接写在 `EXEC` 和 `sp_executesql` 内的本地 SQL 字面量。内层批次独立绑定参数和变量，输出已知结果集的列名、类型、可空性及列数，支持多条顺序查询。编辑器把未声明变量和明确的 `WITH RESULT SETS` 数量冲突标到源码。SQL Server 2022 的原生描述接口与本地结果对照通过 7 组，包含 UTF-16 长度、无名列、空结果及局部标量。分支合并与不可静态确定的后续结果仍待补。 [Microsoft 首个结果集描述](https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sp-describe-first-result-set-transact-sql)
+- 2026-12-05 · SQL Server 可分析直接写在 `EXEC` 和 `sp_executesql` 内的本地 SQL 字面量。内层批次独立绑定参数和变量，输出已知结果集的列名、类型、可空性及列数，支持多条顺序查询。编辑器把未声明变量和明确的 `WITH RESULT SETS` 数量冲突标到源码。SQL Server 2022 的原生描述接口与本地结果对照通过 7 组，包含 UTF-16 长度、无名列、空结果及局部标量。不可静态确定的运行时调用、循环和异常路径仍待补。 [Microsoft 首个结果集描述](https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sp-describe-first-result-set-transact-sql)
 
 - 2026-12-05 · SQL Server 的 `sp_executesql` 按位置识别命令和签名，再按位置或名称绑定动态批次的值。支持常量默认值、`OUTPUT`、`READONLY` 表值参数及其空表默认行为。IR 保留实际参数的绑定与源码范围，编辑器可按已知签名补全参数名并显示类型及方向。SQL Server 2022 验证了具名参数乱序、默认值与引号、输出变量回填、系统过程别名和空表结果的原文、格式化及 IR 回写。动态结果列推导仍待补。 [Microsoft sp_executesql](https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sp-executesql-transact-sql)
 

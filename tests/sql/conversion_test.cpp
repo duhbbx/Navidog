@@ -1080,6 +1080,79 @@ int main() {
               "native procedure replay lost table parameter or local variable type");
       bad(ms, Dialect::PostgreSQL, source);
     }
+    {
+      LanguageOptions language;
+      language.sqlServerResultAnalysis = SqlServerResultAnalysis::EmbeddedBatches;
+      const auto describe = [&](std::string_view batch, std::string suffix = ";") {
+        std::string quoted;
+        for (const auto ch : batch) {
+          if (ch == '\'') quoted += ch;
+          quoted += ch;
+        }
+        const auto parsed = compile(Dialect::SQLServer,
+            "EXEC sys.sp_executesql N'" + quoted + "', N'@flag int', @flag=1" + suffix, language);
+        require(parsed->ok() && parsed->model.front().sqlServerExecute &&
+                    parsed->model.front().sqlServerExecute->embeddedBatch,
+                "SQL Server control batch was not described");
+        return parsed->model.front().sqlServerExecute->embeddedBatch;
+      };
+      const auto aliases = describe("IF @flag=1 SELECT 1 AS first_name ELSE SELECT 2 AS second_name;");
+      require(aliases->resultCountKnown && aliases->advisories.empty() && aliases->resultSets.size() == 1 &&
+                  aliases->resultSets[0]->columns.size() == 1 && aliases->resultSets[0]->columns[0].name.empty(),
+              "alternating result aliases did not merge to an anonymous column");
+      const auto size = describe("SET NOCOUNT ON; IF @flag=1 SELECT CAST(N'a' AS nvarchar(7)) AS label "
+                                 "ELSE SELECT CAST(NULL AS nvarchar(45)) AS label;");
+      require(size->resultCountKnown && size->advisories.empty() && size->resultSets.size() == 1,
+              "known result count lost through a branch or NOCOUNT");
+      const auto &wide = size->resultSets[0]->columns[0].sqlType;
+      require(wide && wide->length == 45 && wide->lengthUnit == LengthUnit::Utf16CodeUnits &&
+                  wide->nullability == Nullability::Nullable,
+              "varying width or nullability did not merge across branches");
+
+      const auto conflict = [&](std::string_view batch, std::string_view explanation) {
+        const auto described = describe(batch);
+        require(!described->resultCountKnown && described->resultSets.empty() &&
+                    described->advisories.size() == 1 &&
+                    described->advisories[0].message.find(explanation) != std::string::npos,
+                "incompatible branch descriptors were treated as one result set");
+      };
+      conflict("IF @flag=1 SELECT 1 AS id ELSE SELECT 2 AS id, 3 AS extra;", "column counts");
+      conflict("IF 1=1 SELECT 1 AS id ELSE SELECT CAST(2 AS bigint) AS id;", "incompatible types");
+      conflict("IF @flag=1 SELECT CAST(1 AS decimal(9,2)) AS id "
+               "ELSE SELECT CAST(1 AS decimal(9,3)) AS id;", "incompatible types");
+      conflict("IF @flag=1 SELECT CAST(N'a' AS nchar(7)) AS name "
+               "ELSE SELECT CAST(N'b' AS nchar(45)) AS name;", "incompatible types");
+      const auto binary = describe("IF @flag=1 SELECT CAST(0x42 AS varbinary(7)) AS b "
+                                   "ELSE SELECT CAST(0x43 AS varbinary(max)) AS b;");
+      require(binary->resultCountKnown && binary->advisories.empty() &&
+                  binary->resultSets[0]->columns[0].sqlType &&
+                  binary->resultSets[0]->columns[0].sqlType->flavor == "max",
+              "VARBINARY(max) fell out of branch result metadata");
+      const auto early = describe("IF @flag=1 RETURN; SELECT 2 AS remaining;");
+      require(!early->resultCountKnown && early->advisories.empty() && early->resultSets.size() == 1 &&
+                  early->resultSets[0]->columns[0].name == "remaining",
+              "early return discarded a possible first result or asserted a fixed result count");
+      const auto fallthrough = describe("IF @flag=1 SELECT 1 AS first_alias; SELECT 2 AS second_alias;");
+      require(!fallthrough->resultCountKnown && fallthrough->advisories.empty() &&
+                  !fallthrough->resultSets.empty() && fallthrough->resultSets[0]->columns[0].name.empty(),
+              "a missing ELSE did not consider the subsequent SELECT for the first result");
+      const auto local = describe("DECLARE @rows TABLE(id int); INSERT INTO @rows VALUES (1); "
+                                  "IF @flag=1 SELECT id FROM @rows ELSE SELECT 0 AS id;");
+      require(local->resultCountKnown && local->advisories.empty() && local->resultSets.size() == 1,
+              "local table DML hid the following branch results");
+      const auto several = describe("IF @flag=1 BEGIN SELECT 1 AS id; SELECT 3 AS next_id; END "
+                                    "ELSE BEGIN SELECT 2 AS id; SELECT 4 AS next_id; END; "
+                                    "SELECT 5 AS tail;");
+      require(several->resultCountKnown && several->advisories.empty() && several->resultSets.size() == 3 &&
+                  several->resultSets.back()->columns[0].name == "tail",
+              "branch result positions were not preserved across a sequence");
+      std::string many;
+      for (std::size_t i = 0; i < 24; ++i) many += "IF @flag=1 SELECT 1 AS id; ";
+      many += "SELECT 2 AS id;";
+      const auto bounded = describe(many);
+      require(!bounded->resultCountKnown && bounded->advisories.empty() && !bounded->resultSets.empty(),
+              "bounded branch merging dropped every result from many independent IF statements");
+    }
     trinoScalarArrayUnnestConversion();
     db2MergeEmission();
     {
@@ -3512,10 +3585,15 @@ END;
           "EXEC (N'SELECT 1 AS id') WITH RESULT SETS NONE;", options);
       require(unsupplied.ok() && unsupplied.runtimeDiagnostics.size() == 1,
               "WITH RESULT SETS NONE rejected a row-producing batch without an advisory");
-      const auto unknown = checkSqlScript(engine,
+      const auto conditional = checkSqlScript(engine,
           "EXEC (N'IF 1=1 SELECT 2') WITH RESULT SETS NONE;", options);
+      require(conditional.ok() && conditional.runtimeDiagnostics.size() == 1 &&
+                  conditional.runtimeDiagnostics.front().message.find("may return") != std::string::npos,
+              "conditional result did not produce a nonblocking possible-result advisory");
+      const auto unknown = checkSqlScript(engine,
+          "EXEC (N'WHILE 1=1 SELECT 2') WITH RESULT SETS NONE;", options);
       require(unknown.ok() && unknown.runtimeDiagnostics.empty(),
-              "control flow outside the analysis baseline was assumed to return a particular shape");
+              "loop output was assumed to return a particular shape");
       const auto multiple = checkSqlScript(Dialect::MySQL, "PREPARE q FROM 'SELECT 1; SELECT 2';", options);
       require(multiple.ok() && multiple.runtimeDiagnostics.size() == 1 &&
               multiple.runtimeDiagnostics.front().message.find("one SQL statement") != std::string::npos,
