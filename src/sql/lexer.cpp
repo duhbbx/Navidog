@@ -23,8 +23,7 @@ LexResult lex(std::string_view s, Dialect dialect) {
         } else if (s[i] == '/' && i + 1 < s.size() && s[i + 1] == '*') {
             i += 2; int depth = 1;
             while (i < s.size() && depth) {
-                if ((dialect == Dialect::PostgreSQL || dialect == Dialect::SQLServer || dialect == Dialect::Firebird) &&
-                    s.substr(i, 2) == "/*") { ++depth; i += 2; }
+                if ((dialect == Dialect::PostgreSQL || dialect == Dialect::SQLServer) && s.substr(i, 2) == "/*") { ++depth; i += 2; }
                 else if (s.substr(i, 2) == "*/") { --depth; i += 2; }
                 else ++i;
             }

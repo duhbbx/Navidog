@@ -3,7 +3,7 @@ CREATE TABLE events (id INTEGER NOT NULL PRIMARY KEY, amount DECIMAL(18,2), labe
 SQL
 
 case alternative-quote-with-statement-delimiters valid catalog=ledger <<SQL
-SELECT q'{It's a ^ quoted ; value}' FROM events /* outer /* inner */ tail */;
+SELECT q'{It's a ^ quoted ; value}' FROM events /* comment with /* and ; */;
 SQL
 
 case first-skip-before-distinct valid catalog=ledger <<SQL

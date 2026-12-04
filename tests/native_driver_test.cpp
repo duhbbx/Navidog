@@ -1823,7 +1823,7 @@ private slots:
         QCOMPARE(unicode.rows.value(0).value(0).toString(), QString("测试"));
         const std::string script = "SET TERM ^;\nEXECUTE BLOCK RETURNS (V VARCHAR(80)) AS "
             "BEGIN V=q'{It's a ^ quoted ; value}'; SUSPEND; END^\n"
-            "SET TERM ;^\nSELECT 17 /* outer /* ; */ inner */ FROM RDB$DATABASE;";
+            "SET TERM ;^\nSELECT 17 /* comment with /* and ; */ FROM RDB$DATABASE;";
         const auto dialect = scriptDialect(profile.driver);
         const auto spans = sql::splitStatements(script, dialect);
         QCOMPARE(spans.size(), std::size_t(2));

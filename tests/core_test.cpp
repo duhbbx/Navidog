@@ -2574,7 +2574,7 @@ private slots:
         const std::string source = "SET TERM ^;\n"
             "EXECUTE BLOCK RETURNS (V VARCHAR(80)) AS\n"
             "BEGIN\n V = q'{It's a ^ quoted ; value}'; SUSPEND;\nEND^\n"
-            "SET TERM ; ^\nSELECT 1 /* outer /* nested ; */ comment */ FROM RDB$DATABASE;";
+            "SET TERM ; ^\nSELECT 1 /* comment with /* and ; */ FROM RDB$DATABASE;";
         const auto batches = sql::splitStatements(source, firebird);
         QCOMPARE(batches.size(), std::size_t(2));
         QVERIFY(batches[0].compound);
@@ -2584,7 +2584,7 @@ private slots:
         QVERIFY(block.back() != '^');
         QVERIFY(!batches[1].compound);
         QCOMPARE(sql::statementSource(source, batches[1], firebird),
-                 std::string_view("\nSELECT 1 /* outer /* nested ; */ comment */ FROM RDB$DATABASE"));
+                 std::string_view("\nSELECT 1 /* comment with /* and ; */ FROM RDB$DATABASE"));
         QVERIFY_EXCEPTION_THROWN(sql::splitStatements("SET TERM without_current_terminator", firebird), std::runtime_error);
     }
     void queryScriptAnalysisCarriesHypotheticalDeclarationsForward(){

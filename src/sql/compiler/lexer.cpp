@@ -106,7 +106,7 @@ public:
         i += 2;
         std::size_t depth = 1;
         while (i < s.size() && depth) {
-          if (s.compare(i, 2, "/*") == 0 && (pg || mssql || c.dialect == Dialect::Firebird)) {
+          if (s.compare(i, 2, "/*") == 0 && (pg || mssql)) {
             ++depth;
             i += 2;
           } else if (s.compare(i, 2, "*/") == 0) {
