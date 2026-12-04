@@ -9150,7 +9150,7 @@ private slots:
         auto next=db->execute("SELECT 'after cap' AS status",{},token); QCOMPARE(next.rows[0][0].toString(),QString("after cap"));
         navidog::CatalogNode root; auto databases=navidog::loadCatalog(*db,profile_,root,token); QVERIFY(!databases.nodes.isEmpty());
         navidog::CatalogNode n; n.kind="schema"; n.schema=schema; n.database="postgres";
-        auto folders=navidog::loadCatalog(*db,profile_,n,token); QCOMPARE(folders.nodes.size(),6); QCOMPARE(folders.nodes[4].kind,QString("triggers")); QCOMPARE(folders.nodes[5].kind,QString("materializedViews"));
+        auto folders=navidog::loadCatalog(*db,profile_,n,token); QCOMPARE(folders.nodes.size(),7);QVERIFY(std::any_of(folders.nodes.cbegin(),folders.nodes.cend(),[](const auto& entry){return entry.kind=="sequences";})); QCOMPARE(folders.nodes[4].kind,QString("triggers")); QCOMPARE(folders.nodes[5].kind,QString("materializedViews"));
         auto tables=navidog::loadCatalog(*db,profile_,folders.nodes[0],token); QCOMPARE(tables.nodes.size(),1); QCOMPARE(tables.nodes[0].name,QString("odd.table"));
         auto children=navidog::loadCatalog(*db,profile_,tables.nodes[0],token);
         auto columns=navidog::loadCatalog(*db,profile_,children.nodes[0],token); QCOMPARE(columns.nodes.size(),2);

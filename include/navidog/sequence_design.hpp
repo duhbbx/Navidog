@@ -6,6 +6,7 @@ namespace navidog {
 // Capabilities describe schema objects, never counters, identity columns or
 // message offsets. Unknown/custom protocols do not imply sequence support.
 bool supportsSequences(DatabaseKind);
+bool supportsSequences(const ConnectionProfile &);
 bool supportsSequenceAlter(DatabaseKind);
 bool supportsSequenceRename(DatabaseKind);
 bool supportsSequenceCascade(DatabaseKind);

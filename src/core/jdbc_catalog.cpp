@@ -128,11 +128,15 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
         const auto rows = load(JdbcMetadata::Schemas);
         for (const auto& row : rows.result.rows) {
             const auto name = rows.get(row, "TABLE_SCHEM").toString();
-            if (isSpanner(profile.driver) && name.isEmpty()) {
+            if ((isSpanner(profile.driver) || profile.driver==DatabaseKind::Phoenix) && name.isEmpty()) {
                 add("schema","默认 Schema");
                 out.nodes.last().schema.clear();
             } else {
                 add("schema",name);
+            }
+            if((profile.driver==DatabaseKind::Snowflake || profile.driver==DatabaseKind::XuguDb || profile.driver==DatabaseKind::Inceptor || profile.driver==DatabaseKind::ArgoDb) && !out.nodes.isEmpty() && out.nodes.last().schema==name) {
+                const auto catalog=rows.get(row,"TABLE_CATALOG").toString();
+                if(!catalog.isEmpty())out.nodes.last().database=catalog;
             }
         }
     } else if (parent.kind == "schema") {

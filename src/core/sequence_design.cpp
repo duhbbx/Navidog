@@ -63,6 +63,7 @@ Family family(K k) {
     case K::OceanBaseOracle:
     case K::Dameng:
     case K::YashanDb:
+    case K::SunDb:
         return Family::Oracle;
     case K::SQLServer:
         return Family::SqlServer;
@@ -98,7 +99,6 @@ Family family(K k) {
     case K::Inceptor:
     case K::ArgoDb:
         return Family::Transwarp;
-    case K::SunDb:
     case K::Oscar:
         return Family::Standard;
     case K::XuguDb:
@@ -120,9 +120,10 @@ bool databaseScope(K k) {
 }
 bool globalScope(K k) { return k == K::Databend || k == K::Firebird; }
 QString scope(const ConnectionProfile &p, const CatalogNode &n) {
-    return databaseScope(p.driver)
-               ? (n.database.isEmpty() ? p.database : n.database)
-               : n.schema;
+    return databaseScope(p.driver) ? (!n.database.isEmpty() ? n.database
+                                      : !n.schema.isEmpty() ? n.schema
+                                                            : p.database)
+                                   : n.schema;
 }
 sql::Dialect dialect(K k) {
     if (family(k) == Family::Postgres)
@@ -177,14 +178,38 @@ QueryResult read(Database &db, const QString &statement,
         fail("序列目录超过读取上限，请缩小范围后重试");
     return r;
 }
+CatalogNode resolvedSequenceNode(Database &db, const ConnectionProfile &p,
+                                 const CatalogNode &n,
+                                 const Cancellation &cancel) {
+    if (p.driver != K::XuguDb)
+        return n;
+    if (cancel->load())
+        fail("操作已停止");
+    const auto result = db.jdbcMetadata(JdbcMetadata::CurrentCatalog, {}, {},
+                                        {1, 8192, 1024}, cancel);
+    if (result.cancelled || cancel->load())
+        fail("操作已停止");
+    if (!result.error.isEmpty())
+        fail(result.error);
+    if (result.truncated || result.cellTruncated || result.rows.size() != 1)
+        fail("无法完整读取当前数据库名称");
+    const auto current = result.rows.value(0).value(0).toString();
+    if (current.isEmpty() || (!n.database.isEmpty() && n.database != current))
+        fail("无法确认序列所属数据库，请重新打开当前连接的 Schema");
+    auto out = n;
+    out.database = current;
+    return out;
+}
 QString field(const QueryResult &r, const QVector<QVariant> &row,
               const QStringList &names) {
     for (const auto &name : names)
         for (int i = 0; i < r.columns.size(); ++i)
             if (QString(r.columns[i])
-                        .remove(QRegularExpression("[ _-]"))
+                        .remove(' ')
+                        .remove('_')
+                        .remove('-')
                         .compare(
-                            QString(name).remove(QRegularExpression("[ _-]")),
+                            QString(name).remove(' ').remove('_').remove('-'),
                             Qt::CaseInsensitive) == 0 &&
                 row.value(i).isValid() && !row.value(i).isNull())
                 return row.value(i).toString().trimmed();
@@ -211,7 +236,8 @@ void validateNode(const ConnectionProfile &p, const CatalogNode &n) {
     if (!supportsSequences(p.driver) || n.kind != "sequence")
         fail("此连接不支持独立序列对象");
     quote(n.object, p.driver);
-    if (!globalScope(p.driver) && !isSpanner(p.driver) && scope(p, n).isEmpty())
+    if (!globalScope(p.driver) && !isSpanner(p.driver) &&
+        p.driver != K::Phoenix && scope(p, n).isEmpty())
         fail("请从带有数据库或 Schema 的序列目录选择对象");
     if (p.driver == K::SQLServer &&
         (p.version == DatabaseVersion::SQLServer2008 ||
@@ -336,8 +362,8 @@ QJsonObject parameters(const QueryResult &r, const QVector<QVariant> &row) {
                                       "cycle", "is_cycling", "is_cycle"}));
     if (!cycle.isEmpty())
         out["cycle"] = cycle;
-    const auto order = boolean(
-        field(r, row, {"order_flag", "is_ordered", "ordered", "is_order"}));
+    const auto order = boolean(field(
+        r, row, {"order_flag", "is_ordered", "ordered", "is_order", "order"}));
     if (!order.isEmpty())
         out["order"] = order;
     auto type = field(r, row, {"data_type"}).toUpper();
@@ -393,7 +419,8 @@ QString options(const ConnectionProfile &p, const QJsonObject &params,
         f != Family::Snowflake && params.contains("cycle")) {
         const bool compact = f == Family::Oracle || f == Family::Maria ||
                              f == Family::TiDB || f == Family::OceanMySql ||
-                             f == Family::Informix || f == Family::Transwarp;
+                             f == Family::Informix || f == Family::Transwarp ||
+                             f == Family::Xugu;
         out << (params["cycle"] == "true" ? "CYCLE"
                 : compact                 ? "NOCYCLE"
                                           : "NO CYCLE");
@@ -418,6 +445,14 @@ QString options(const ConnectionProfile &p, const QJsonObject &params,
 } // namespace
 
 bool supportsSequences(K k) { return family(k) != Family::None; }
+bool supportsSequences(const ConnectionProfile &p) {
+    return supportsSequences(p.driver) &&
+           !(p.driver == K::SQLServer &&
+             (p.version == DatabaseVersion::SQLServer2008 ||
+              ((p.version == DatabaseVersion::Auto ||
+                p.version == DatabaseVersion::Unknown) &&
+               p.detectedVersion == DatabaseVersion::SQLServer2008)));
+}
 bool supportsSequenceAlter(K k) {
     return supportsSequences(k) && k != K::DuckDb && k != K::Databend &&
            k != K::Phoenix && k != K::TdSql;
@@ -431,14 +466,15 @@ bool supportsSequenceCascade(K k) {
     return family(k) == Family::Postgres || k == K::DuckDb;
 }
 bool sequenceFolderParent(const ConnectionProfile &p, const CatalogNode &n) {
-    if (!supportsSequences(p.driver))
+    if (!supportsSequences(p))
         return false;
     if (p.driver == K::SQLServer &&
         (p.version == DatabaseVersion::SQLServer2008 ||
          (p.version == DatabaseVersion::Auto &&
           p.detectedVersion == DatabaseVersion::SQLServer2008)))
         return false;
-    return n.kind == (p.driver == K::Databend ? "connection"
+    return n.kind == (p.driver == K::Databend                 ? "connection"
+                      : family(p.driver) == Family::Transwarp ? "schema"
                       : databaseScope(p.driver) || globalScope(p.driver)
                           ? "database"
                           : "schema");
@@ -513,11 +549,19 @@ QString sequenceListSql(const ConnectionProfile &p, const CatalogNode &n) {
         return "SELECT q.seq_name AS sequence_name FROM sys_sequences q JOIN "
                "sys_schemas s ON s.schema_id=q.schema_id AND s.db_id=q.db_id "
                "WHERE s.schema_name=" +
-               s + " AND q.is_sys=FALSE ORDER BY q.seq_name";
+               s + " AND q.is_sys=FALSE" +
+               (n.database.isEmpty()
+                    ? QString{}
+                    : " AND q.db_id=(SELECT db_id FROM sys_databases WHERE "
+                      "db_name=" +
+                          literal(n.database, p.driver) + ")") +
+               " ORDER BY q.seq_name";
     case Family::Phoenix:
-        return "SELECT SEQUENCE_NAME FROM SYSTEM.SEQUENCE WHERE "
-               "SEQUENCE_SCHEMA=" +
-               s + " ORDER BY SEQUENCE_NAME";
+        return "SELECT SEQUENCE_NAME FROM SYSTEM.SEQUENCE WHERE " +
+               (n.schema.isEmpty()
+                    ? QString("(SEQUENCE_SCHEMA IS NULL OR SEQUENCE_SCHEMA='')")
+                    : "SEQUENCE_SCHEMA=" + s) +
+               " ORDER BY SEQUENCE_NAME";
     case Family::Databend:
         return "SHOW SEQUENCES";
     case Family::Transwarp:
@@ -566,8 +610,10 @@ QString sequenceDetailsSql(const ConnectionProfile &p, const CatalogNode &n) {
                "sequence_schema=" +
                s + " AND sequence_name=" + name;
     case Family::Db2:
-        return "SELECT * FROM syscat.sequences WHERE seqschema=" + s +
-               " AND seqname=" + name + " AND seqtype='S'";
+        return "SELECT q.*,t.typename AS data_type FROM syscat.sequences q "
+               "JOIN syscat.datatypes t ON t.typeid=q.datatypeid WHERE "
+               "q.seqschema=" +
+               s + " AND q.seqname=" + name + " AND q.seqtype='S'";
     case Family::Duck:
         return "SELECT * FROM duckdb_sequences() WHERE "
                "database_name=current_database() AND schema_name=" +
@@ -589,9 +635,16 @@ QString sequenceDetailsSql(const ConnectionProfile &p, const CatalogNode &n) {
         return "SELECT q.* FROM sys_sequences q JOIN sys_schemas s ON "
                "s.schema_id=q.schema_id AND s.db_id=q.db_id WHERE "
                "s.schema_name=" +
-               s + " AND q.seq_name=" + name + " AND q.is_sys=FALSE";
+               s + " AND q.seq_name=" + name + " AND q.is_sys=FALSE" +
+               (n.database.isEmpty() ? QString{}
+                                     : " AND q.db_id=(SELECT db_id FROM "
+                                       "sys_databases WHERE db_name=" +
+                                           literal(n.database, p.driver) + ")");
     case Family::Phoenix:
-        return "SELECT * FROM SYSTEM.SEQUENCE WHERE SEQUENCE_SCHEMA=" + s +
+        return "SELECT * FROM SYSTEM.SEQUENCE WHERE " +
+               (n.schema.isEmpty()
+                    ? QString("(SEQUENCE_SCHEMA IS NULL OR SEQUENCE_SCHEMA='')")
+                    : "SEQUENCE_SCHEMA=" + s) +
                " AND SEQUENCE_NAME=" + name;
     case Family::Databend:
         return "DESC SEQUENCE " + sequenceQualifiedName(p, n);
@@ -610,7 +663,8 @@ CatalogResult loadSequenceCatalog(Database &db, const ConnectionProfile &p,
                                   const Cancellation &cancel) {
     CatalogResult out;
     try {
-        const auto rows = read(db, sequenceListSql(p, n), cancel, 10000);
+        const auto parent = resolvedSequenceNode(db, p, n, cancel);
+        const auto rows = read(db, sequenceListSql(p, parent), cancel, 10000);
         QSet<QString> seen;
         for (const auto &row : rows.rows) {
             auto name = field(rows, row,
@@ -621,7 +675,7 @@ CatalogResult loadSequenceCatalog(Database &db, const ConnectionProfile &p,
             if (name.isEmpty() || seen.contains(name))
                 continue;
             seen.insert(name);
-            auto node = n;
+            auto node = parent;
             node.kind = "sequence";
             node.name = node.object = name;
             node.key.clear();
@@ -639,8 +693,9 @@ CatalogResult loadSequenceCatalog(Database &db, const ConnectionProfile &p,
 }
 SourceDefinition readSequenceDefinition(Database &db,
                                         const ConnectionProfile &p,
-                                        const CatalogNode &n,
+                                        const CatalogNode &requested,
                                         const Cancellation &cancel) {
+    const auto n = resolvedSequenceNode(db, p, requested, cancel);
     auto r = read(
         db, sequenceDetailsSql(p, n), cancel,
         (p.driver == K::TdSql || family(p.driver) == Family::Transwarp) ? 10000
@@ -862,6 +917,8 @@ SourceDesignResult applySequenceChanges(Database &db,
     bool attempted = false;
     try {
         const auto statement = sequenceChangeSql(p, before, n, sql, remove);
+        if (p.driver == K::XuguDb)
+            resolvedSequenceNode(db, p, n, cancel);
         if (cancel->load())
             fail("操作已停止");
         if (before.exists) {

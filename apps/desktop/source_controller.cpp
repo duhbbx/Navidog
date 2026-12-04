@@ -1,6 +1,7 @@
 #include "database_job.hpp"
 #include <QRegularExpression>
 #include "navidog/trigger_design.hpp"
+#include "navidog/sequence_design.hpp"
 #include "main_window.hpp"
 #include "navidog/database_tools.hpp"
 #include "metadata_controller.hpp"
@@ -129,6 +130,9 @@ void MainWindow::openSource(const QString& id, navidog::CatalogNode node, bool e
         node.detail.clear();
         if (node.schema.isEmpty() && navidog::usesPostgresTriggers(profile->driver)) node.schema = "public";
         if (node.schema.isEmpty() && profile->driver == navidog::DatabaseKind::SQLServer) node.schema = "dbo";
+    }
+    if(node.kind=="sequence" && !existing){
+        try{navidog::sequenceTemplate(*profile,node);}catch(const std::exception& e){showError("无法新建序列",QString::fromUtf8(e.what()));return;}
     }
     auto* pane = createSourcePane(*profile, node, existing);
     if (existing) loadSource(pane);

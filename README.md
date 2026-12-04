@@ -6,6 +6,8 @@
 
 Navidog is a native database workbench built with C++ and Qt Widgets. Manage connections, edit and run SQL, inspect execution plans, and design relational schemas in one desktop app.
 
+[0.57.2 Sequence objects](docs/release-0.57.2.md) · [Sequence guide](docs/sequence-objects.md)
+
 ## Features
 
 - **Connections and objects** — Group connections, browse databases and schemas, and open tables, views, indexes, functions, and procedures. Connection options include TLS, SSH and HTTP tunneling when supported by the selected driver and build.

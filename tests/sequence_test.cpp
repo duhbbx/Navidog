@@ -43,6 +43,16 @@ class CatalogDatabase final : public Database {
         r.truncated = truncate;
         return r;
     }
+    QueryResult jdbcMetadata(JdbcMetadata kind, const QString &,
+                             const QString &, QueryLimits,
+                             const Cancellation &) override {
+        QueryResult r;
+        if (kind == JdbcMetadata::CurrentCatalog) {
+            r.columns = {"catalog"};
+            r.rows = {{"app"}};
+        }
+        return r;
+    }
     QStringList tables() override { return {}; }
     QString serverVersion() override { return "test"; }
     bool healthy() const override { return !unhealthy; }
@@ -107,6 +117,20 @@ class SequenceTest final : public QObject {
         QVERIFY(!sequenceFolderParent(p, n));
         QVERIFY_EXCEPTION_THROWN(sequenceTemplate(p, node()),
                                  std::runtime_error);
+    }
+    void xuguMetadataNeverReadsAnotherCatalog() {
+        CatalogDatabase db;
+        auto p = profile(DatabaseKind::XuguDb);
+        auto n = node();
+        n.database = "another_database";
+        QVERIFY_EXCEPTION_THROWN(
+            readSequenceDefinition(db, p, n, cancellation()),
+            std::runtime_error);
+        QVERIFY(db.statements.isEmpty());
+        n.database.clear();
+        const auto d = readSequenceDefinition(db, p, n, cancellation());
+        QCOMPARE(d.node.database, "app");
+        QVERIFY(db.statements.back().contains("sys_databases"));
     }
     void exactIdentityAndSingleStatementValidation() {
         const auto p = profile();
@@ -295,7 +319,7 @@ class SequenceTest final : public QObject {
         QTest::addColumn<QString>("key");
         QTest::addColumn<QString>("portVariable");
         QTest::newRow("postgres")
-            << QString("postgresql") << QString("NAVIDOG_SEQUENCE_PG_PORT");
+            << QString("postgres") << QString("NAVIDOG_SEQUENCE_PG_PORT");
         QTest::newRow("mariadb")
             << QString("mariadb") << QString("NAVIDOG_SEQUENCE_MARIA_PORT");
         QTest::newRow("tidb")
@@ -316,86 +340,106 @@ class SequenceTest final : public QObject {
         if (!port)
             QSKIP("Set the port of an explicitly provisioned, disposable "
                   "sequence test service");
-        auto p = profile(databaseKindFromKey(key));
-        p.host = "127.0.0.1";
-        p.port = port;
-        p.tls = false;
-        p.user = key == "postgresql" ? "navidog_sequence_owner"
-                 : key == "firebird" ? "SYSDBA"
-                                     : "root";
-        p.password = qEnvironmentVariable("NAVIDOG_SEQUENCE_TEST_PASSWORD");
-        p.database = key == "postgresql" ? "navidog_sequences"
-                     : key == "mariadb"  ? "navidog_sequences"
-                     : key == "databend" ? "default"
-                     : key == "firebird"
-                         ? "/var/lib/firebird/data/navidog_sequences.fdb"
-                     : key == "cockroachdb" ? "defaultdb"
-                                            : "";
-        const auto token = cancellation();
-        auto db = connectDatabase(p);
-        if (key == "tidb") {
-            const auto result =
-                db->execute("CREATE DATABASE navidog_sequences", {}, token);
-            QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
-            db.reset();
-            p.database = "navidog_sequences";
-            db = connectDatabase(p);
+        QString phase = "connect";
+        try {
+            auto p = profile(databaseKindFromKey(key));
+            p.host = "127.0.0.1";
+            p.port = port;
+            p.tls = false;
+            p.user = (key == "postgres" || key == "databend")
+                         ? "navidog_sequence_owner"
+                     : key == "firebird" ? "SYSDBA"
+                                         : "root";
+            p.password = qEnvironmentVariable("NAVIDOG_SEQUENCE_TEST_PASSWORD");
+            p.database = key == "postgres"   ? "navidog_sequences"
+                         : key == "mariadb"  ? "navidog_sequences"
+                         : key == "databend" ? "default"
+                         : key == "firebird"
+                             ? "/var/lib/firebird/data/navidog_sequences.fdb"
+                         : key == "cockroachdb" ? "defaultdb"
+                                                : "";
+            const auto token = cancellation();
+            auto db = connectDatabase(p);
+            if (key == "tidb") {
+                const auto result =
+                    db->execute("CREATE DATABASE navidog_sequences", {}, token);
+                QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+                db.reset();
+                p.database = "navidog_sequences";
+                db = connectDatabase(p);
+            }
+            auto n = node();
+            n.database = p.database;
+            n.schema = "public";
+            if (key == "tidb")
+                n.name = n.object = "owned_sequence";
+            phase = "create";
+            auto created = applySequenceChanges(
+                *db, p, {}, n, sequenceTemplate(p, n), false, token);
+            QVERIFY2(created.applied, qPrintable(created.error));
+            QVERIFY2(created.refreshError.isEmpty(),
+                     qPrintable(created.refreshError));
+            auto folder = n;
+            folder.kind = "sequences";
+            phase = "catalog";
+            auto listed = loadCatalog(*db, p, folder, token);
+            QVERIFY2(listed.error.isEmpty(), qPrintable(listed.error));
+            QVERIFY(std::any_of(
+                listed.nodes.cbegin(), listed.nodes.cend(),
+                [&](const auto &item) { return item.object == n.object; }));
+            auto baseline = created.definition;
+            const auto next =
+                key == "databend"
+                    ? "SELECT nextval(" + sequenceQualifiedName(p, n) + ")"
+                    : "SELECT NEXT VALUE FOR " + sequenceQualifiedName(p, n);
+            const auto pgNext = "SELECT nextval('public.\"order.id\"')";
+            const auto sql = usesNativePostgres(p.driver) ? pgNext : next;
+            phase = "initial next value";
+            const auto first = db->execute(sql, {}, token);
+            QVERIFY2(first.error.isEmpty(), qPrintable(first.error));
+            QCOMPARE(first.rows.front().front().toString(), "1");
+            phase = "alter";
+            if (supportsSequenceAlter(p.driver)) {
+                const auto altered = applySequenceChanges(
+                    *db, p, baseline, n,
+                    "ALTER SEQUENCE " + sequenceQualifiedName(p, n) +
+                        " INCREMENT BY 7;",
+                    false, token);
+                QVERIFY2(altered.applied, qPrintable(altered.error));
+                QVERIFY2(altered.refreshError.isEmpty(),
+                         qPrintable(altered.refreshError));
+                QCOMPARE(altered.definition.creationContext["parameters"]
+                             .toObject()["increment"]
+                             .toString(),
+                         "7");
+                baseline = altered.definition;
+            }
+            phase = "metadata and next values";
+            readSequenceDefinition(*db, p, n, token);
+            const auto second = db->execute(sql, {}, token);
+            QVERIFY2(second.error.isEmpty(), qPrintable(second.error));
+            const auto value = second.rows.front().front().toLongLong();
+            QVERIFY(value > 1);
+            readSequenceDefinition(*db, p, n, token);
+            const auto third = db->execute(sql, {}, token);
+            QVERIFY2(third.error.isEmpty(), qPrintable(third.error));
+            QCOMPARE(third.rows.front().front().toLongLong() - value,
+                     supportsSequenceAlter(p.driver) ? 7 : 1);
+            if (supportsSequenceRename(p.driver)) {
+                const auto renamed = db->execute(
+                    sequenceRenameSql(p, n, "renamed.sequence"), {}, token);
+                QVERIFY2(renamed.error.isEmpty(), qPrintable(renamed.error));
+                n.name = n.object = "renamed.sequence";
+                baseline = readSequenceDefinition(*db, p, n, token);
+            }
+            phase = "drop";
+            const auto dropped =
+                applySequenceChanges(*db, p, baseline, n, {}, true, token);
+            QVERIFY2(dropped.applied, qPrintable(dropped.error));
+            QVERIFY(loadCatalog(*db, p, folder, token).nodes.isEmpty());
+        } catch (const std::exception &error) {
+            QFAIL(qPrintable(phase + ": " + QString::fromUtf8(error.what())));
         }
-        auto n = node();
-        n.database = p.database;
-        n.schema = "public";
-        auto created = applySequenceChanges(
-            *db, p, {}, n, sequenceTemplate(p, n), false, token);
-        QVERIFY2(created.applied, qPrintable(created.error));
-        QVERIFY2(created.refreshError.isEmpty(),
-                 qPrintable(created.refreshError));
-        auto folder = n;
-        folder.kind = "sequences";
-        auto listed = loadCatalog(*db, p, folder, token);
-        QVERIFY2(listed.error.isEmpty(), qPrintable(listed.error));
-        QVERIFY(std::any_of(
-            listed.nodes.cbegin(), listed.nodes.cend(),
-            [&](const auto &item) { return item.object == n.object; }));
-        auto baseline = created.definition;
-        if (supportsSequenceAlter(p.driver)) {
-            const auto altered = applySequenceChanges(
-                *db, p, baseline, n,
-                "ALTER SEQUENCE " + sequenceQualifiedName(p, n) +
-                    " INCREMENT BY 7;",
-                false, token);
-            QVERIFY2(altered.applied, qPrintable(altered.error));
-            QVERIFY2(altered.refreshError.isEmpty(),
-                     qPrintable(altered.refreshError));
-            QCOMPARE(altered.definition.creationContext["parameters"]
-                         .toObject()["increment"]
-                         .toString(),
-                     "7");
-            baseline = altered.definition;
-        }
-        const auto next = key == "databend" ? "SELECT nextval('order.id')"
-                                            : "SELECT NEXT VALUE FOR " +
-                                                  sequenceQualifiedName(p, n);
-        const auto pgNext = "SELECT nextval('public.\"order.id\"')";
-        const auto sql = usesNativePostgres(p.driver) ? pgNext : next;
-        const auto first = db->execute(sql, {}, token);
-        QVERIFY2(first.error.isEmpty(), qPrintable(first.error));
-        QCOMPARE(first.rows.front().front().toString(), "1");
-        readSequenceDefinition(*db, p, n, token);
-        const auto second = db->execute(sql, {}, token);
-        QVERIFY2(second.error.isEmpty(), qPrintable(second.error));
-        QCOMPARE(second.rows.front().front().toString(),
-                 supportsSequenceAlter(p.driver) ? "8" : "2");
-        if (supportsSequenceRename(p.driver)) {
-            const auto renamed = db->execute(
-                sequenceRenameSql(p, n, "renamed.sequence"), {}, token);
-            QVERIFY2(renamed.error.isEmpty(), qPrintable(renamed.error));
-            n.name = n.object = "renamed.sequence";
-            baseline = readSequenceDefinition(*db, p, n, token);
-        }
-        const auto dropped =
-            applySequenceChanges(*db, p, baseline, n, {}, true, token);
-        QVERIFY2(dropped.applied, qPrintable(dropped.error));
-        QVERIFY(loadCatalog(*db, p, folder, token).nodes.isEmpty());
     }
     void ownedH2Lifecycle() {
         const auto jar = qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_JAR");
