@@ -10,6 +10,7 @@ struct FirebirdContextVariable {
   bool psqlOnly = false;
   int size = 0;
   TimeZoneKind timeZone = TimeZoneKind::Unknown;
+  bool relationTriggerOnly = false;
 };
 
 inline constexpr FirebirdContextVariable firebirdContextVariables[] = {
@@ -25,9 +26,11 @@ inline constexpr FirebirdContextVariable firebirdContextVariables[] = {
     {"LOCALTIMESTAMP", TypeFamily::Timestamp, false, 3, TimeZoneKind::Without},
     {"ROW_COUNT", TypeFamily::Integer, true, 32},
     {"GDSCODE", TypeFamily::Integer, true, 32},
-    {"GDSCODE", TypeFamily::Integer, true, 32},
     {"SQLCODE", TypeFamily::Integer, true, 32},
     {"SQLSTATE", TypeFamily::Character, true, 5},
+    {"INSERTING", TypeFamily::Boolean, true, 0, TimeZoneKind::Unknown, true},
+    {"UPDATING", TypeFamily::Boolean, true, 0, TimeZoneKind::Unknown, true},
+    {"DELETING", TypeFamily::Boolean, true, 0, TimeZoneKind::Unknown, true},
 };
 
 inline const FirebirdContextVariable *firebirdContextVariable(std::string_view name) {

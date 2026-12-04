@@ -220,6 +220,7 @@ struct RoutineCompletionSite {
   bool preparedSqlLiteral = false;
   bool dynamicSqlLiteral = false;
   bool declarationType = false;
+  bool firebirdTriggerRelation = false;
   bool oracleRefCursorReturn = false;
   bool anchorCanBeColumn = true;
   bool anchorSuffix = false;

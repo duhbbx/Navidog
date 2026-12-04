@@ -1405,6 +1405,7 @@ class Printer {
           if (program.sourceDialect == Dialect::Firebird)
             if (const auto *value = firebirdContextVariable(keyword)) {
               if (e.name.size() != 1 || !e.operands.empty() || (value->psqlOnly && !q.context.firebirdPsql) ||
+                  (value->relationTriggerOnly && !q.context.firebirdDmlTrigger) ||
                   (!firebird() && keyword != "CURRENT_DATE"))
                 fail("Firebird context variable requires its native session or procedural semantics");
               if (firebird()) {
@@ -3864,7 +3865,8 @@ class Printer {
       if (field != assignment.fields.end() && field->target == index) {
         const bool mariaDbField = dialect == Dialect::MariaDB && program.sourceDialect == dialect &&
                                   field->path.size() == 1;
-        if ((!oracle() && !pg() && !mariaDbField) || field->path.empty())
+        const bool firebirdField = firebird() && q.context.firebirdDmlTrigger && field->path.size() == 1;
+        if ((!oracle() && !pg() && !mariaDbField && !firebirdField) || field->path.empty())
           fail("invalid SELECT INTO record field for target", DiagnosticCode::InvalidQueryShape);
         for (const auto &member : field->path) {
           put(".");
@@ -4774,7 +4776,7 @@ public:
         (pg() && q.selectInto->mode == SelectIntoMode::SingleRowOrUnchanged) ||
         (oracle() && q.selectInto->mode != SelectIntoMode::ExactlyOne) ||
         ((mysql() || firebird()) && q.selectInto->mode != SelectIntoMode::SingleRowOrUnchanged) ||
-        (firebird() && (!q.context.firebirdPsql || !q.selectInto->fields.empty())) ||
+        (firebird() && !q.context.firebirdPsql) ||
         (!pg() && !oracle() && !mysql() && !firebird())))
       fail("invalid SELECT INTO assignment for target dialect", DiagnosticCode::InvalidQueryShape);
     if (q.limitUnit == RowLimitUnit::Percent &&

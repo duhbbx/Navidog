@@ -355,12 +355,26 @@ struct MySqlEvent {
   std::vector<std::string> renameTo;
   bool compoundBody = false, currentRole = false;
 };
+enum class FirebirdDatabaseEvent { Connect, Disconnect, TransactionStart, TransactionCommit, TransactionRollback };
+const char *firebirdDatabaseEventName(FirebirdDatabaseEvent);
+struct FirebirdTrigger {
+  std::string relation;
+  SourceRange relationOrigin;
+  std::optional<bool> active;
+  std::optional<TriggerTiming> timing;
+  std::optional<FirebirdDatabaseEvent> databaseEvent;
+  std::vector<TriggerEvent> events;
+  std::optional<unsigned> position;
+  ProceduralSymbolId oldRow = 0, newRow = 0;
+  bool dropSecurity = false;
+};
 struct FirebirdPsqlModule {
   std::optional<bool> securityDefiner;
   std::optional<std::string> resultCollation;
   std::vector<ProceduralSymbolId> outputs;
   std::vector<SourceRange> inputMarkers;
   std::vector<std::uint32_t> inputDefaults;
+  std::optional<FirebirdTrigger> trigger;
 };
 struct RoutineAst {
   Dialect dialect = Dialect::PostgreSQL;
@@ -420,7 +434,9 @@ struct RoutineCompilation {
   std::vector<Diagnostic> diagnostics;
   std::vector<Diagnostic> runtimeDiagnostics;
   bool ok() const {
-    return diagnostics.empty() && (ast.body != 0 || (ast.mysqlEvent && ast.origin.end));
+    const bool headerOnly = ast.mysqlEvent || (ast.firebirdModule && ast.firebirdModule->trigger &&
+        ast.action == RoutineDefinitionAction::Alter);
+    return diagnostics.empty() && (ast.body != 0 || (headerOnly && ast.origin.end));
   }
 };
 RoutineDefinition routineSignature(const RoutineAst &);

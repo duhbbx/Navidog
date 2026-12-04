@@ -1007,7 +1007,7 @@ class RoutineEmitter {
       sql += cursor;
       const char *separator = " INTO ";
       for (const auto &destination : use.destinations) {
-        sql += separator + variable(destination.symbol, false);
+        sql += separator + dynamicTarget(destination);
         separator = ", ";
       }
       line(sql + ";");
@@ -1032,7 +1032,7 @@ class RoutineEmitter {
         if (!sql.sql.empty() && sql.sql.back() == ';') sql.sql.pop_back();
         const char *separator = " INTO ";
         for (const auto &destination : into->targets) {
-          sql.sql += separator + variable(destination.symbol, false);
+          sql.sql += separator + dynamicTarget(destination);
           separator = ", ";
         }
         sql.sql += ';';
@@ -1056,8 +1056,25 @@ class RoutineEmitter {
       case RoutineDefinitionAction::CreateOrReplace:
         fail(ast().origin, "Firebird uses CREATE OR ALTER");
       }
-      heading += ast().function ? "FUNCTION " : "PROCEDURE ";
+      heading += module.trigger ? "TRIGGER " : ast().function ? "FUNCTION " : "PROCEDURE ";
       heading += qualified(ast().name);
+    }
+    if (const auto &trigger = module.trigger) {
+      if (!trigger->relation.empty()) heading += " FOR " + quote(trigger->relation);
+      if (trigger->active) heading += *trigger->active ? " ACTIVE" : " INACTIVE";
+      if (trigger->timing) {
+        heading += " ";
+        heading += triggerTimingName(*trigger->timing);
+        const char *separator = " ";
+        for (const auto event : trigger->events) {
+          heading += separator;
+          heading += triggerEventName(event);
+          separator = " OR ";
+        }
+      }
+      if (trigger->databaseEvent) heading += " ON " + std::string(firebirdDatabaseEventName(*trigger->databaseEvent));
+      if (trigger->position) heading += " POSITION " + std::to_string(*trigger->position);
+      if (trigger->dropSecurity) heading += " DROP SQL SECURITY";
     }
     const auto parameters = [&](const auto &ids, bool input) {
       heading += " (";
@@ -1082,8 +1099,10 @@ class RoutineEmitter {
     }
     if (module.securityDefiner)
       heading += *module.securityDefiner ? " SQL SECURITY DEFINER" : " SQL SECURITY INVOKER";
-    line(heading + " AS");
-    emit(ast().body);
+    if (ast().body) {
+      line(heading + " AS");
+      emit(ast().body);
+    } else line(heading);
   }
   void emit(std::uint32_t id) {
     if (++emissionVisits > options.generation.maxVisits ||

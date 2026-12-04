@@ -19,6 +19,16 @@
 #include <utility>
 
 namespace navidog::sql::compiler {
+const char *firebirdDatabaseEventName(FirebirdDatabaseEvent event) {
+  switch (event) {
+  case FirebirdDatabaseEvent::Connect: return "CONNECT";
+  case FirebirdDatabaseEvent::Disconnect: return "DISCONNECT";
+  case FirebirdDatabaseEvent::TransactionStart: return "TRANSACTION START";
+  case FirebirdDatabaseEvent::TransactionCommit: return "TRANSACTION COMMIT";
+  case FirebirdDatabaseEvent::TransactionRollback: return "TRANSACTION ROLLBACK";
+  }
+  return "";
+}
 namespace {
 struct Failure {};
 std::optional<Diagnostic> unavailableRoutine(Dialect dialect, const LanguageOptions &options,
@@ -213,12 +223,14 @@ class RoutineParser {
     out.ast.symbols.push_back(std::move(v));
     return id;
   }
-  void declareImplicit(std::string name, std::string type, unsigned dimensions = 0) {
+  ProceduralSymbolId declareImplicit(std::string name, std::string type, unsigned dimensions = 0,
+                                     bool readOnly = false) {
     ProceduralSymbol symbol;
     symbol.id = static_cast<ProceduralSymbolId>(out.ast.symbols.size());
     symbol.scope = scope;
     symbol.kind = SymbolKind::Implicit;
     symbol.record = type == "record";
+    symbol.constant = readOnly;
     symbol.name = std::move(name);
     symbol.type.name.push_back(std::move(type));
     symbol.type.arrayDimensions = dimensions;
@@ -229,6 +241,7 @@ class RoutineParser {
     auto &symbols = out.ast.scopes[scope].symbols;
     symbols.insert(symbols.begin(), out.ast.symbols.back().id);
     symbolsByScope[scope].insert_or_assign(out.ast.symbols.back().name, out.ast.symbols.back().id);
+    return out.ast.symbols.back().id;
   }
   void declareTriggerVariables() {
     declareImplicit("new", "record");
@@ -3899,6 +3912,74 @@ class RoutineParser {
     need(")");
   }
 
+  void firebirdTriggerHeader(FirebirdTrigger &trigger) {
+    const bool altering = out.ast.action == RoutineDefinitionAction::Alter;
+    const auto relation = [&] {
+      if (atCompletionSite()) completionSite->firebirdTriggerRelation = true;
+      trigger.relationOrigin = token().range;
+      trigger.relation = name(false);
+    };
+    completionKeywords({"FOR", "ACTIVE", "INACTIVE", "BEFORE", "AFTER", "ON"});
+    if (!altering && eat("FOR")) relation();
+    if (eat("ACTIVE")) trigger.active = true;
+    else if (eat("INACTIVE")) trigger.active = false;
+    if (!altering && trigger.relation.empty() && eat("ON")) {
+      using Event = FirebirdDatabaseEvent;
+      completionKeywords({"CONNECT", "DISCONNECT", "TRANSACTION START", "TRANSACTION COMMIT", "TRANSACTION ROLLBACK"});
+      if (eat("CONNECT")) trigger.databaseEvent = Event::Connect;
+      else if (eat("DISCONNECT")) trigger.databaseEvent = Event::Disconnect;
+      else {
+        need("TRANSACTION");
+        completionKeywords({"START", "COMMIT", "ROLLBACK"});
+        if (eat("START")) trigger.databaseEvent = Event::TransactionStart;
+        else if (eat("COMMIT")) trigger.databaseEvent = Event::TransactionCommit;
+        else {
+          need("ROLLBACK");
+          trigger.databaseEvent = Event::TransactionRollback;
+        }
+      }
+    } else if (!altering || is("BEFORE") || is("AFTER")) {
+      if (eat("BEFORE")) trigger.timing = TriggerTiming::Before;
+      else {
+        need("AFTER");
+        trigger.timing = TriggerTiming::After;
+      }
+      do {
+        completionKeywords({"INSERT", "UPDATE", "DELETE"});
+        const auto origin = token().range;
+        TriggerEvent event;
+        if (eat("INSERT")) event = TriggerEvent::Insert;
+        else if (eat("UPDATE")) event = TriggerEvent::Update;
+        else if (eat("DELETE")) event = TriggerEvent::Delete;
+        else fail("expected a Firebird DML trigger event", DiagnosticCode::UnsupportedSyntax);
+        if (std::find(trigger.events.begin(), trigger.events.end(), event) != trigger.events.end())
+          failAt(origin, "duplicate Firebird trigger event", DiagnosticCode::InvalidQueryShape);
+        trigger.events.push_back(event);
+      } while (eat("OR"));
+      if (!altering && trigger.relation.empty()) {
+        completionKeywords({"ON"});
+        need("ON");
+        relation();
+      }
+    }
+    completionKeywords({"POSITION", "SQL SECURITY", "AS"});
+    if (eat("POSITION")) {
+      const auto &number = token();
+      unsigned position = 0;
+      if (number.kind != TokenKind::Number) fail("Firebird trigger POSITION requires an unsigned integer");
+      const auto end = number.value.data() + number.value.size();
+      const auto parsed = std::from_chars(number.value.data(), end, position);
+      if (parsed.ec != std::errc() || parsed.ptr != end || position > 32767)
+        fail("Firebird trigger POSITION must be between 0 and 32767", DiagnosticCode::InvalidQueryShape);
+      take();
+      trigger.position = position;
+    }
+    if (altering && eat("DROP")) {
+      need("SQL");
+      need("SECURITY");
+      trigger.dropSecurity = true;
+    }
+  }
   void firebirdRoutine() {
     const auto begin = token().range.begin;
     auto &module = out.ast.firebirdModule.emplace();
@@ -3918,11 +3999,13 @@ class RoutineParser {
         }
       }
       if (eat("FUNCTION")) out.ast.function = true;
+      else if (eat("TRIGGER")) module.trigger.emplace();
       else need("PROCEDURE");
       out.ast.name = {name(false)};
     }
     enter();
-    if (is("(")) firebirdParameters(out.ast.parameters, false);
+    if (module.trigger) firebirdTriggerHeader(*module.trigger);
+    else if (is("(")) firebirdParameters(out.ast.parameters, false);
     if (out.ast.function) {
       completionKeywords({"RETURNS"});
       need("RETURNS");
@@ -3932,10 +4015,10 @@ class RoutineParser {
       out.ast.result = std::move(result.type);
       module.resultCollation = std::move(result.firebirdCollation);
       out.ast.deterministic = eat("DETERMINISTIC");
-    } else if (eat("RETURNS")) {
+    } else if (!module.trigger && eat("RETURNS")) {
       firebirdParameters(module.outputs, true);
     }
-    if (!out.ast.anonymousBlock && eat("SQL")) {
+    if (!out.ast.anonymousBlock && !(module.trigger && module.trigger->dropSecurity) && eat("SQL")) {
       need("SECURITY");
       completionKeywords({"DEFINER", "INVOKER"});
       if (eat("DEFINER")) module.securityDefiner = true;
@@ -3945,8 +4028,21 @@ class RoutineParser {
       }
     }
     completionKeywords({"AS"});
-    need("AS");
-    out.ast.body = block(true);
+    if (module.trigger && out.ast.action == RoutineDefinitionAction::Alter && !is("AS")) {
+      const auto &trigger = *module.trigger;
+      if (!trigger.active && !trigger.timing && !trigger.position && !trigger.dropSecurity && !module.securityDefiner)
+        fail("ALTER TRIGGER requires a header or body change");
+    } else {
+      need("AS");
+      if (module.trigger && !module.trigger->databaseEvent) {
+        auto &trigger = *module.trigger;
+        if (trigger.events.size() != 1 || trigger.events.front() != TriggerEvent::Insert)
+          trigger.oldRow = declareImplicit("OLD", "record", 0, true);
+        if (trigger.events.size() != 1 || trigger.events.front() != TriggerEvent::Delete)
+          trigger.newRow = declareImplicit("NEW", "record", 0, trigger.timing == TriggerTiming::After);
+      }
+      out.ast.body = block(true);
+    }
     eat(";");
     out.ast.origin = {begin, tokens[at - 1].range.end};
     leave();
@@ -4149,6 +4245,8 @@ void lower(RoutineCompilation &out, const std::string &source,
     report({DiagnosticCode::InvalidQueryShape,out.ast.nodes.at(out.ast.body).origin,
             "MySQL stored functions require a RETURN statement"});
   out.model.syntax = out.ast;
+  const auto *firebirdTrigger = out.ast.firebirdModule && out.ast.firebirdModule->trigger
+      ? &*out.ast.firebirdModule->trigger : nullptr;
   std::shared_ptr<const TableDefinition> triggerRows;
   if (catalog && out.ast.postgresTrigger) {
     auto destination = out.ast.name;
@@ -4160,6 +4258,13 @@ void lower(RoutineCompilation &out, const std::string &source,
       triggerRows = candidate.tableResult;
       break;
     }
+  } else if (catalog && firebirdTrigger && !firebirdTrigger->relation.empty()) {
+    const std::vector<std::string> name{firebirdTrigger->relation};
+    if (auto table = catalog->findTable(names, name))
+      triggerRows = std::make_shared<const TableDefinition>(std::move(*table));
+    else if (!completionAt && catalog->tableLookupComplete(names, name))
+      report({DiagnosticCode::UnknownTable, firebirdTrigger->relationOrigin,
+              "Firebird trigger relation not found: " + firebirdTrigger->relation});
   }
   std::vector<RoutineDefinition> recordSignatures(out.ast.oracleRecordTypes.size());
   for (OracleRecordTypeId id = 1; id < out.ast.oracleRecordTypes.size(); ++id) {
@@ -4468,7 +4573,9 @@ void lower(RoutineCompilation &out, const std::string &source,
         return;
       }
       type = resolved.type;
-      if (isPostgresTriggerRow(out.ast, symbol)) record = triggerRows;
+      if (isPostgresTriggerRow(out.ast, symbol) ||
+          (firebirdTrigger && (symbol.id == firebirdTrigger->oldRow || symbol.id == firebirdTrigger->newRow)))
+        record = triggerRows;
     }
     if (postgresTypes && !type.arrayDimensions) {
       if (!record) record = postgresRecord(type);
@@ -4781,6 +4888,10 @@ void lower(RoutineCompilation &out, const std::string &source,
         for (const auto &target : node.postgresDynamicInto->targets) checkTarget(target);
       if (node.arrayFor)
         for (const auto &target : node.arrayFor->targets) checkTarget(target);
+      if (node.firebirdForSelect)
+        for (const auto &target : node.firebirdForSelect->targets) checkTarget(target);
+      if (node.firebirdReturningInto)
+        for (const auto &target : node.firebirdReturningInto->targets) checkTarget(target);
       if (node.oracleDynamicSql) {
         for (const auto &target : node.oracleDynamicSql->targets) checkTarget(target);
         for (const auto &binding : node.oracleDynamicSql->binds)
@@ -4840,6 +4951,7 @@ void lower(RoutineCompilation &out, const std::string &source,
       context.clearLocalSymbols();
       context.dialect = out.ast.dialect;
       context.firebirdPsql = bool(out.ast.firebirdModule);
+      context.firebirdDmlTrigger = firebirdTrigger && !firebirdTrigger->databaseEvent;
       context.environment = !scalar && !node.oracleProcedureInvocation ? SemanticEnvironment::Sql
                             : (node.kind == ProceduralKind::If ||
                                node.kind == ProceduralKind::CaseWhen ||
@@ -5864,6 +5976,7 @@ bool isRoutineStart(DialectProfile profile, const std::vector<Token> &tokens, st
   if (mysqlEventDialect(dialect) && keyword(index, "EVENT")) return true;
   if (alteringEvent) return false;
   return keyword(index, "FUNCTION") || keyword(index, "PROCEDURE") ||
+         (firebird && keyword(index, "TRIGGER")) ||
          (tsql && keyword(index, "PROC"));
 }
 RoutineCompilation parseRoutineForCompletion(Dialect dialect, std::string source,
@@ -6075,7 +6188,8 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
   if (c.ast.anonymousBlock) action = "EXECUTE";
   out << "{\"action\":\"" << action << "\",\"kind\":\""
       << (c.ast.oraclePackageBody ? "packageBody" : c.ast.anonymousBlock ? "anonymousBlock" :
-          c.ast.mysqlEvent ? "event" : c.ast.function ? "function" : "procedure")
+          c.ast.mysqlEvent ? "event" : c.ast.firebirdModule && c.ast.firebirdModule->trigger ? "trigger" :
+          c.ast.function ? "function" : "procedure")
       << "\",\"sourceDialect\":";
   quoted(std::string(dialectName(c.ast.dialect)));
   if (const auto &macro = c.ast.oracleSqlMacro)
@@ -6104,6 +6218,23 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     if (module->resultCollation) {
       out << ",\"resultCollation\":";
       quoted(*module->resultCollation);
+    }
+    if (const auto &trigger = module->trigger) {
+      out << ",\"trigger\":{\"relation\":";
+      quoted(trigger->relation);
+      out << ",\"relationOrigin\":[" << trigger->relationOrigin.begin << ',' << trigger->relationOrigin.end << ']';
+      if (trigger->active) out << ",\"active\":" << (*trigger->active ? "true" : "false");
+      if (trigger->timing) { out << ",\"timing\":"; quoted(triggerTimingName(*trigger->timing)); }
+      if (trigger->databaseEvent) { out << ",\"databaseEvent\":"; quoted(firebirdDatabaseEventName(*trigger->databaseEvent)); }
+      if (trigger->position) out << ",\"position\":" << *trigger->position;
+      out << ",\"events\":[";
+      for (std::size_t i = 0; i < trigger->events.size(); ++i) {
+        if (i) out << ',';
+        quoted(triggerEventName(trigger->events[i]));
+      }
+      out << "],\"oldRow\":" << trigger->oldRow << ",\"newRow\":" << trigger->newRow;
+      if (trigger->dropSecurity) out << ",\"dropSecurity\":true";
+      out << '}';
     }
     out << '}';
   }

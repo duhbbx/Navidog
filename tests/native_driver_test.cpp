@@ -2013,6 +2013,21 @@ private slots:
         QCOMPARE(forResult.rows.size(), 2);
         QCOMPARE(forResult.rows[0][0].toInt(), 9);
         QCOMPARE(forResult.rows[1][0].toInt(), 11);
+        const auto triggerName = name + "_BEFORE";
+        const auto trigger = executeRoutine(QStringLiteral("CREATE OR ALTER TRIGGER %1 ACTIVE BEFORE INSERT ON %2 "
+            "POSITION 5 SQL SECURITY INVOKER AS BEGIN IF (INSERTING AND NEW.ID = 7) THEN "
+            "SELECT 57 FROM RDB$DATABASE INTO :NEW.AMOUNT; END").arg(triggerName, name));
+        QVERIFY2(trigger.error.isEmpty(), qPrintable(trigger.error));
+        {
+            QVERIFY(db->transaction(TransactionAction::Begin, token).error.isEmpty());
+            const auto rollback = qScopeGuard([&] { db->transaction(TransactionAction::Rollback, token); });
+            execute("INSERT INTO " + name + " (ID, AMOUNT) VALUES (7, 1)");
+            QCOMPARE(execute("SELECT AMOUNT FROM " + name + " WHERE ID = 7").rows.value(0).value(0).toString(),
+                     QStringLiteral("57.00"));
+        }
+        const auto disabledTrigger = executeRoutine(QStringLiteral("ALTER TRIGGER %1 INACTIVE").arg(triggerName));
+        QVERIFY2(disabledTrigger.error.isEmpty(), qPrintable(disabledTrigger.error));
+        execute("DROP TRIGGER " + triggerName);
         CatalogNode scope;
         scope.kind = "tables";
         scope.database = profile.database;

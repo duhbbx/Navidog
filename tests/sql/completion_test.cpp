@@ -94,6 +94,14 @@ int main() {
           "ROW_VALUE", CompletionKind::Column);
       expect(complete(firebird, forSelect + "DELETE FROM events WHERE CURRENT OF event_r|; END"),
           "EVENT_ROWS", CompletionKind::Cursor);
+      MemoryCatalog triggers;
+      triggers.tables.push_back({"app", "public", "EVENTS", {{"AMOUNT", ValueType::Decimal}}, true, true});
+      expect(complete(firebird, "CREATE TRIGGER ev BEFORE INSERT ON ev| AS BEGIN END", &triggers),
+             "EVENTS", CompletionKind::Table);
+      expect(complete(firebird, "CREATE TRIGGER ev BEFORE UPDATE ON EVENTS AS BEGIN NEW.amount = OLD.am|; END", &triggers),
+             "AMOUNT", CompletionKind::Column);
+      expect(complete(firebird, "CREATE TRIGGER ev BEFORE INSERT ON EVENTS AS BEGIN IF (INSER|) THEN EXIT; END", &triggers),
+             "INSERTING", CompletionKind::Keyword);
       expect(complete(firebird, "EXECUTE BLOCK RETURNS (v INTEGER) AS BEGIN v = ROW_C|; END"),
              "ROW_COUNT", CompletionKind::Keyword);
     }

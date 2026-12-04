@@ -7274,10 +7274,14 @@ private:
                  "this MySQL window argument requires a declared routine integer variable");
       return;
     }
-    if (e.duckDbLambdaSymbol || e.name.empty() || (e.localSymbol && m.context.localPolicy ==
-                                                LocalNamePolicy::PreferLocals))
+    // A colon explicitly selects a Firebird record variable. An unadorned
+    // qualifier can instead refer to a SQL table or RETURNING row version.
+    const bool firebirdImplicitRecord = m.context.firebirdPsql && e.localRecordMember &&
+        m.context.environment == SemanticEnvironment::Sql && e.kind == ExprKind::Name;
+    if (e.duckDbLambdaSymbol || e.name.empty() || (e.localSymbol && !firebirdImplicitRecord &&
+        m.context.localPolicy == LocalNamePolicy::PreferLocals))
       return;
-    const auto local = e.localSymbol;
+    auto local = e.localSymbol;
     const auto bindSequence = [&] {
       if (c.dialect != Dialect::Oracle || c.options.extension != SqlExtension::None ||
           e.kind != ExprKind::Name || local || e.localRecord || e.name.size() < 2 || e.name.size() > 3 ||
@@ -7300,6 +7304,13 @@ private:
       auto found = lookup(*it, e);
       if (qualified && !found.qualifier)
         continue;
+      if (firebirdImplicitRecord && found.qualifier) {
+        local = e.localSymbol = 0;
+        e.localRecordMember = false;
+        e.localRecordMembers = 0;
+        e.localRecord.reset();
+        e.type = ValueType::Unknown;
+      }
       const auto bindRow = [&] {
         const bool triggerRow = it->query->trigger && it->query->trigger->postgres;
         const bool wholeRow = !star && !qualified &&

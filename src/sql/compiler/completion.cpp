@@ -8029,6 +8029,11 @@ class Completer {
       expect=Expect::ScalarVariable;
       return;
     }
+    if (routineSite.firebirdTriggerRelation) {
+      expect = Expect::Relation;
+      nameSite.kind = NameCompletionKind::Relation;
+      return;
+    }
     if (routineSite.cursorName) {
       expect = Expect::CursorName;
       if (dialect == Dialect::PostgreSQL) {
@@ -9720,10 +9725,13 @@ class Completer {
       if (dialect == Dialect::Firebird) {
         words = {"SELECT", "WITH", "INSERT INTO", "UPDATE", "UPDATE OR INSERT INTO", "DELETE FROM",
                  "CREATE TABLE", "CREATE VIEW", "CREATE INDEX", "CREATE SEQUENCE", "ALTER TABLE",
-                 "DROP", "COMMIT", "ROLLBACK", "CREATE FUNCTION", "CREATE PROCEDURE", "EXECUTE BLOCK"};
-        if (routineHeader) words = {"SELECT", "WITH", "INSERT INTO", "UPDATE", "UPDATE OR INSERT INTO",
-                                    "DELETE FROM", "MERGE INTO", "BEGIN", "EXIT", "FOR SELECT", "FOR WITH",
-                                    "WHILE", "IF", "SUSPEND", "OPEN", "FETCH", "CLOSE"};
+                 "DROP", "COMMIT", "ROLLBACK", "CREATE FUNCTION", "CREATE PROCEDURE", "EXECUTE BLOCK",
+                 "CREATE TRIGGER", "ALTER TRIGGER", "DROP TRIGGER"};
+        if (routineHeader) {
+          words = {"SELECT", "WITH", "INSERT INTO", "UPDATE", "UPDATE OR INSERT INTO", "DELETE FROM",
+                   "MERGE INTO", "BEGIN", "EXIT", "FOR SELECT", "FOR WITH", "WHILE", "IF", "OPEN", "FETCH", "CLOSE"};
+          if (routine.ast.firebirdModule && !routine.ast.firebirdModule->outputs.empty()) words.push_back("SUSPEND");
+        }
       }
       if (dialect == Dialect::SQLServer) words.push_back("DENY");
       if (!routineHeader && (dialect == Dialect::MySQL || dialect == Dialect::MariaDB))
@@ -9861,7 +9869,9 @@ class Completer {
     }
     if (expect == Expect::Expression && dialect == Dialect::Firebird && !quotedPrefix && qualifier.empty())
       for (const auto &value : firebirdContextVariables)
-        if (!value.psqlOnly || routine.ast.firebirdModule)
+        if ((!value.psqlOnly || routine.ast.firebirdModule) && (!value.relationTriggerOnly ||
+            (routine.ast.firebirdModule && routine.ast.firebirdModule->trigger &&
+             !routine.ast.firebirdModule->trigger->databaseEvent)))
           add(std::string(value.name), std::string(value.name), "Firebird context variable", CompletionKind::Keyword, 134);
     if (expect == Expect::Expression && dialect == Dialect::Db2 && !quotedPrefix && qualifier.empty())
       for (const auto &reg : db2Registers)

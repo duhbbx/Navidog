@@ -511,7 +511,8 @@ void routineNodes(OutlineBuilder &out, std::vector<Node> &nodes, const RoutineAs
 bool addRoutine(OutlineBuilder &out, const RoutineAst &ast, std::size_t offset,
                 const std::string &normalized, const std::vector<Token> &tokens,
                 std::size_t tokenIndex) {
-  if (ast.oraclePackageBody || (!ast.body && !ast.mysqlEvent) ||
+  const bool firebirdTrigger = ast.firebirdModule && ast.firebirdModule->trigger;
+  if (ast.oraclePackageBody || (!ast.body && !ast.mysqlEvent && !firebirdTrigger) ||
       (!ast.anonymousBlock && ast.name.empty()) || !ast.origin.end)
     return false;
   const auto verb = ast.action == RoutineDefinitionAction::Alter ? "ALTER" :
@@ -523,7 +524,7 @@ bool addRoutine(OutlineBuilder &out, const RoutineAst &ast, std::size_t offset,
   const auto anonymous = ast.firebirdModule ? "EXECUTE BLOCK" :
       ast.dialect == Dialect::PostgreSQL ? "DO" : "PL/SQL block";
   auto *root = out.add(out.result.roots, ast.anonymousBlock ? anonymous : withName(std::string(verb) +
-      (ast.mysqlEvent ? " EVENT" : ast.function ? " FUNCTION" : " PROCEDURE"), joinedName(ast.name)), range);
+      (ast.mysqlEvent ? " EVENT" : firebirdTrigger ? " TRIGGER" : ast.function ? " FUNCTION" : " PROCEDURE"), joinedName(ast.name)), range);
   if (!root || !ast.body) return true;
   const auto &body = ast.nodes.at(ast.body);
   auto headerEnd = offset + body.origin.begin;

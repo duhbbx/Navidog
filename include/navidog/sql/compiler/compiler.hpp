@@ -3414,6 +3414,7 @@ struct NameResolutionContext {
   // Immutable bindings shared by statements in the same lexical scope.
   std::shared_ptr<const LocalBindingScope> localScope = {};
   bool firebirdPsql = false;
+  bool firebirdDmlTrigger = false;
   const std::vector<ExternalSymbol> &localSymbols() const;
   void clearLocalSymbols();
 };
