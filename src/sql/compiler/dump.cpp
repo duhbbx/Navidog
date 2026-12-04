@@ -409,6 +409,8 @@ const char *kind(ExprKind k) {
     return "oracleAssociativeChoice";
   case ExprKind::OracleAssociativeIterator:
     return "oracleAssociativeIterator";
+  case ExprKind::OracleIteratorQuery:
+    return "oracleIteratorQuery";
   case ExprKind::OutputArgument:
     return "outputArgument";
   case ExprKind::BinaryLiteral:

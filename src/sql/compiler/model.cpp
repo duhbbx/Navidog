@@ -8953,7 +8953,18 @@ private:
             c.report(DiagnosticCode::InvalidQueryShape, c.ast.expression(limit).range,
                      "MySQL-family IN/ALL/ANY/SOME subqueries do not allow a direct LIMIT");
         }
-        const auto result = output(c.model.queries[e.query - 1]);
+        auto result = output(c.model.queries[e.query - 1]);
+        if (e.kind == ExprKind::OracleIteratorQuery) {
+          std::set<std::string_view> fieldNames;
+          for (const auto &field : result.columns) {
+            checkStop(c);
+            if (!field.name.empty() && !fieldNames.insert(field.name).second)
+              c.report(DiagnosticCode::DuplicateAlias, e.origin,
+                       "cursor SELECT requires distinct field names: " + field.name);
+          }
+          e.oracleIteratorRow = std::make_shared<const TableDefinition>(std::move(result));
+          continue;
+        }
         std::size_t arity=id==root?expectedColumns:1;
         if (e.kind==ExprKind::ArrayConstructor) arity=1;
         else if ((e.kind==ExprKind::In || e.kind==ExprKind::Quantified) && !e.operands.empty() &&

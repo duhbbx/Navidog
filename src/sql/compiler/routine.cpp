@@ -6983,6 +6983,8 @@ void lower(RoutineCompilation &out, const std::string &source,
           if (opts.shouldStop && opts.shouldStop()) throw CompilationAborted{};
           auto signature = kind == OracleLocalCallable::Subprogram ? localSignatures.at(id) :
               kind == OracleLocalCallable::RecordConstructor ? recordSignatures.at(id) : collectionSignatures.at(id);
+          if (kind == OracleLocalCallable::RecordConstructor)
+            signature.oracleResultRecord = recordShape(recordShape, id);
           signature.proceduralUnqualified = unqualified;
           if (!charge(sizeof(RoutineDefinition) + signature.name.size() + signature.proceduralLabel.size(), node.origin))
             throw CompilationAborted{};

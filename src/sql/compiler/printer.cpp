@@ -671,7 +671,7 @@ class Printer {
       if (e.oracleMacroExpansion && (!oracle() || program.sourceExtension != targetExtension))
         fail("Oracle SQL macro expansion requires its native dialect");
       if ((e.oracleAssociativeConstructor || e.kind == ExprKind::OracleAssociativeChoice ||
-           e.oracleAssociativeIteration || e.oracleIteratorSymbol) &&
+           e.oracleAssociativeIteration || e.kind == ExprKind::OracleIteratorQuery || e.oracleIteratorSymbol) &&
           (!oracle() || program.sourceDialect != Dialect::Oracle ||
            program.sourceExtension != SqlExtension::None || targetExtension != SqlExtension::None))
         fail("associative-array qualified expressions require native Oracle PL/SQL");
@@ -1937,6 +1937,7 @@ class Printer {
         break;
       case ExprKind::Exists:
       case ExprKind::Subquery:
+      case ExprKind::OracleIteratorQuery:
         if (e.kind == ExprKind::Exists)
           put("EXISTS ");
         put("(");

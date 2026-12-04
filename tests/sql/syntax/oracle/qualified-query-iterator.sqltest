@@ -1,0 +1,104 @@
+catalog inventory <<DDL
+CREATE TABLE stock (id NUMBER, product_name VARCHAR2(30), price NUMBER);
+DDL
+
+case associative-query-projects-a-record routine-valid version=21 <<SQL
+DECLARE TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; n scores_t;
+BEGIN
+  n := scores_t(FOR r IN (SELECT 6 id, 'red' label FROM dual
+      UNION ALL SELECT 7, 'blue' FROM dual ORDER BY id) INDEX r.id => LENGTH(r.label));
+END;
+SQL
+
+case associative-query-values-accepts-cte-and-filter routine-valid version=21 <<SQL
+DECLARE TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; n scores_t;
+BEGIN
+  n := scores_t(FOR r IN VALUES OF (WITH ids AS (SELECT 5 id FROM dual) SELECT * FROM ids)
+      WHEN r.id > 2 SEQUENCE => r.id);
+END;
+SQL
+
+case associative-query-indices-are-numeric routine-valid version=21 <<SQL
+DECLARE TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; n scores_t;
+BEGIN n := scores_t(FOR k IN INDICES OF (SELECT 6 id FROM dual) => k*10); END;
+SQL
+
+case associative-query-pair-binds-index-and-record routine-valid version=21 <<SQL
+DECLARE TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; n scores_t;
+BEGIN n := scores_t(FOR k, r IN PAIRS OF (SELECT 6 id, 'red' label FROM dual) INDEX k+10 => r.id); END;
+SQL
+
+case associative-query-explicit-record-fields-are-positional routine-valid version=21 <<SQL
+DECLARE TYPE row_t IS RECORD(id NUMBER, label VARCHAR2(20));
+ TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; n scores_t;
+BEGIN n := scores_t(FOR r row_t IN (SELECT 5 other_id, 'value' other_name FROM dual)
+    INDEX r.id => LENGTH(r.label)); END;
+SQL
+
+case associative-query-infers-iteration-record-value routine-valid version=21 <<SQL
+DECLARE TYPE row_t IS RECORD(id NUMBER, label VARCHAR2(20));
+ TYPE rows_t IS TABLE OF row_t INDEX BY PLS_INTEGER; rows_out rows_t;
+BEGIN rows_out := rows_t(FOR r IN (SELECT 5 id, 'value' label FROM dual) SEQUENCE => r); END;
+SQL
+
+case associative-query-rejects-implicit-record-as-key routine-error InvalidQueryShape version=21 <<SQL
+DECLARE TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; n scores_t;
+BEGIN n := scores_t(FOR r IN (SELECT 5 id FROM dual) => r.id); END;
+SQL
+
+case associative-query-rejects-reverse-with-sql-source routine-error InvalidQueryShape version=21 <<SQL
+DECLARE TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; n scores_t;
+BEGIN n := scores_t(FOR r IN REVERSE (SELECT 5 id FROM dual) SEQUENCE => r.id); END;
+SQL
+
+case associative-query-requires-record-for-static-cursor routine-error InvalidQueryShape version=21 <<SQL
+DECLARE TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; n scores_t;
+BEGIN n := scores_t(FOR r NUMBER IN (SELECT 5 id FROM dual) SEQUENCE => r); END;
+SQL
+
+case associative-query-explicit-record-width-must-match routine-error InvalidQueryShape version=21 <<SQL
+DECLARE TYPE row_t IS RECORD(id NUMBER, label VARCHAR2(20));
+ TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; n scores_t;
+BEGIN n := scores_t(FOR r row_t IN (SELECT 5 id FROM dual) SEQUENCE => r.id); END;
+SQL
+
+case associative-query-checks-implicit-record-field routine-error UnknownColumn version=21 <<SQL
+DECLARE TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; n scores_t;
+BEGIN n := scores_t(FOR r IN (SELECT 5 id, 'value' label FROM dual) SEQUENCE => r.missing); END;
+SQL
+
+case associative-query-checks-explicit-record-field routine-error UnknownColumn version=21 <<SQL
+DECLARE TYPE row_t IS RECORD(id NUMBER, label VARCHAR2(20));
+ TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; n scores_t;
+BEGIN n := scores_t(FOR r row_t IN (SELECT 5 source_id, 'value' label FROM dual) SEQUENCE => r.source_id); END;
+SQL
+
+case associative-query-duplicate-field-names routine-error DuplicateAlias version=21 <<SQL
+DECLARE TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; n scores_t;
+BEGIN n := scores_t(FOR r IN (SELECT 5 id, 6 id FROM dual) SEQUENCE => r.id); END;
+SQL
+
+case associative-query-implicit-fields-must-match-across-sources routine-error InvalidQueryShape version=21 <<SQL
+DECLARE TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; n scores_t;
+BEGIN n := scores_t(FOR r IN (SELECT 5 id FROM dual), (SELECT 6 other_id FROM dual) SEQUENCE => r.id); END;
+SQL
+
+case associative-query-implicit-field-types-must-match-across-sources routine-error InvalidQueryShape version=21 <<SQL
+DECLARE TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; n scores_t;
+BEGIN n := scores_t(FOR r IN (SELECT 5 id FROM dual), (SELECT '6' id FROM dual) SEQUENCE => r.id); END;
+SQL
+
+case associative-query-rejects-temporal-field-for-numeric-record routine-error InvalidQueryShape version=21 <<SQL
+DECLARE TYPE row_t IS RECORD(id NUMBER); TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; n scores_t;
+BEGIN n := scores_t(FOR r row_t IN (SELECT DATE '2026-12-05' id FROM dual) SEQUENCE => r.id); END;
+SQL
+
+case associative-query-expands-catalog-wildcard routine-valid version=21 catalog=inventory <<SQL
+DECLARE TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; n scores_t;
+BEGIN n := scores_t(FOR r IN (SELECT s.* FROM stock s) INDEX r.id => r.price); END;
+SQL
+
+case associative-query-checks-field-after-expanding-catalog-wildcard routine-error UnknownColumn version=21 catalog=inventory <<SQL
+DECLARE TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; n scores_t;
+BEGIN n := scores_t(FOR r IN (SELECT s.* FROM stock s) INDEX r.id => r.unknown_price); END;
+SQL

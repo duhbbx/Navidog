@@ -182,7 +182,7 @@ BEGIN
 END;
 SQL
 
-case associative-sql-iterator-follow-up routine-error UnsupportedSyntax version=21 <<SQL
+case associative-static-query-iterator routine-valid version=21 <<SQL
 DECLARE
   TYPE numbers_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
   n numbers_t;

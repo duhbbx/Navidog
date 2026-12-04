@@ -4962,6 +4962,12 @@ int main() {
              "CODE", CompletionKind::Column);
       expect(completeOracle(iteratedRecords + "FOR rowdata IN VALUES OF recs WHEN rowdata.ti", 21),
              "TITLE", CompletionKind::Column);
+      expect(completeOracle(iteratedRecords + "FOR rowdata IN (SELECT 1 AS code, 'title' AS title FROM dual) "
+              "INDEX rowdata.co", 21), "CODE", CompletionKind::Column);
+      expect(completeOracle(iteratedRecords + "FOR rowdata rec_t IN (SELECT 1 AS x, 'title' AS y FROM dual) "
+              "INDEX rowdata.ti", 21), "TITLE", CompletionKind::Column);
+      expect(completeOracle(iteratedRecords + "FOR idx, rowdata IN PAIRS OF (WITH data AS (SELECT 5 AS code FROM dual) "
+              "SELECT * FROM data) INDEX idx => rowdata.co", 21), "CODE", CompletionKind::Column);
       const std::string bulk = "DECLARE TYPE keys_type IS TABLE OF PLS_INTEGER; selected_keys keys_type; "
                                "row_ids SYS.ODCINUMBERLIST; selected_count NUMBER; BEGIN ";
       expect(completeOracle(bulk + "FORA", 19), "FORALL", CompletionKind::Keyword);

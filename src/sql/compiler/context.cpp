@@ -590,8 +590,22 @@ std::unique_ptr<Compilation> compile(Dialect dialect, std::string sql,
 std::unique_ptr<Compilation> compileWithNameCompletion(
     Dialect dialect, std::string sql, LanguageOptions options, const CatalogSnapshot *catalog,
     NameResolutionContext names, NameCompletionProbe &probe) {
-  return compileSource(dialect, std::move(sql), std::move(options), catalog, std::move(names),
-                       "<completion>", &probe);
+  auto compiled = compileSource(dialect, std::move(sql), std::move(options), catalog, std::move(names),
+                                "<completion>", &probe);
+  const auto range = probe.oracleIteratorQuerySource;
+  if (range.end > range.begin && range.end <= compiled->source.text().size()) {
+    auto context = compiled->names;
+    context.environment = SemanticEnvironment::Sql;
+    context.localPolicy = LocalNamePolicy::PreferColumns;
+    auto rowOptions = compiled->options;
+    rowOptions.describeQueryOutput = true;
+    auto row = compile(dialect, std::string(compiled->source.slice(range)), rowOptions, catalog, std::move(context));
+    const auto &path = probe.oracleIteratorRecordPath;
+    if (row->queryOutput)
+      probe.oracleIteratorRecord = path.empty() ? row->queryOutput :
+          findProceduralRecordField(row->queryOutput, path.begin(), path.end()).nested;
+  }
+  return compiled;
 }
 void checkStop(Compilation &c) {
   if (c.options.shouldStop && c.options.shouldStop()) {

@@ -270,6 +270,8 @@ struct NameCompletionProbe {
   std::vector<std::string> duckDbLambdaLocals = {};
   std::vector<std::string> oracleIteratorLocals;
   std::shared_ptr<const TableDefinition> oracleIteratorRecord = {};
+  SourceRange oracleIteratorQuerySource;
+  std::vector<std::string> oracleIteratorRecordPath = {};
   bool duckDbColumnLambdaBody = false;
   std::optional<DuckDbLambdaFunction> duckDbLambdaArgument;
   std::optional<TiDbRecoveryAction> tiDbHistoricalName = {};
@@ -410,6 +412,7 @@ protected:
   struct OracleIteratorScope {
     const OracleAssociativeIteration::Iterand *binding;
     std::shared_ptr<const TableDefinition> record;
+    SourceRange query;
   };
   std::vector<OracleIteratorScope> oracleIteratorScopes_;
   std::uint32_t nextOracleIteratorSymbol_ = 0;

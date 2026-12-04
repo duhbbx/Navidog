@@ -6,6 +6,7 @@
 #include "local_scope.hpp"
 #include "mariadb_sequences.hpp"
 #include "oracle_collection.hpp"
+#include "oracle_qualified_iterator.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "postgres_temporal_constraints.hpp"
 #include "sql_literal.hpp"
@@ -554,6 +555,7 @@ class Inference {
     ExprId expression = 0;
     bool index = false;
     std::optional<SqlType> declared;
+    std::shared_ptr<const TableDefinition> declaredRecord;
   };
   std::unordered_map<std::uint32_t, OracleIteratorTypeSource> oracleIteratorTypes;
   std::map<std::pair<QueryId, std::size_t>, SqlType> valuesTypes;
@@ -1724,14 +1726,17 @@ class Inference {
     else if (e.oracleIteratorSymbol) {
       if (const auto entry = oracleIteratorTypes.find(e.oracleIteratorSymbol); entry != oracleIteratorTypes.end()) {
         const auto &source = entry->second;
-        std::shared_ptr<const TableDefinition> record;
+        auto record = source.declaredRecord;
         if (source.expression) {
           expression(source.query, source.expression, depth + 1);
           const auto &iterationSource = c.model.queries.at(source.query - 1).expressions.at(source.expression);
-          if (const auto &collection = iterationSource.oracleCollectionValue) {
+          if (iterationSource.kind == ExprKind::OracleIteratorQuery) {
+            if (source.index) type = oracleCollectionIntegerIndex();
+            else if (!record && !source.declared) record = iterationSource.oracleIteratorRow;
+          } else if (const auto &collection = iterationSource.oracleCollectionValue) {
             type = source.index ? collection->index : collection->element;
             if (!source.index) {
-              record = collection->elementRecord;
+              if (!record) record = collection->elementRecord;
               e.oracleCollectionValue = collection->elementCollection;
             }
           }
@@ -1739,6 +1744,7 @@ class Inference {
           type = oracleCollectionIntegerIndex();
         }
         if (source.declared) type = *source.declared;
+        e.oracleIteratorRow = record;
         if (e.name.size() > 1) {
           const auto field = findProceduralRecordField(record, std::next(e.name.begin()), e.name.end());
           e.oracleCollectionValue = field.column ? field.column->oracleCollection : nullptr;
@@ -1747,7 +1753,8 @@ class Inference {
                      "field not found in Oracle iterator record: " + e.name.back());
           else if (!record && type.family != TypeFamily::Unknown)
             c.report(DiagnosticCode::InvalidQueryShape, e.origin, "the Oracle iterand does not have record fields");
-          type = field.column && field.column->sqlType ? *field.column->sqlType : SqlType{};
+          e.oracleIteratorRow = field.nested;
+          type = field.column ? (field.column->sqlType ? *field.column->sqlType : categoryType(field.column->type)) : SqlType{};
         }
       }
     }
@@ -2684,6 +2691,22 @@ class Inference {
     case ExprKind::NamedArgument: type = child(0); break;
     case ExprKind::OracleAssociativeChoice: type = child(1); break;
     case ExprKind::OracleAssociativeIterator: type = operands.back(); break;
+    case ExprKind::OracleIteratorQuery: {
+      if (!e.oracleIteratorRow || !e.oracleIteratorRow->arityKnown || !e.query) break;
+      const auto &input = c.model.at(e.query - 1);
+      if (input.setOperation || input.projections.size() != e.oracleIteratorRow->columns.size()) break;
+      auto row = *e.oracleIteratorRow;
+      for (std::size_t column = 0; column < row.columns.size(); ++column) {
+        tick(depth);
+        auto field = projected(e.query, column, depth + 1);
+        if (field.family != TypeFamily::Unknown) {
+          row.columns[column].type = valueCategory(field);
+          row.columns[column].sqlType = std::make_shared<const SqlType>(std::move(field));
+        }
+      }
+      e.oracleIteratorRow = std::make_shared<const TableDefinition>(std::move(row));
+      break;
+    }
     case ExprKind::DuckDbLambda:
       type = child(0);
       break;
@@ -3739,10 +3762,13 @@ public:
             OracleIteratorTypeSource source;
             source.query = q.id;
             source.index = index;
-            if (first.source != OracleIteratorSource::Scalar)
+            if (first.source != OracleIteratorSource::Scalar ||
+                q.expressions.at(choice.operands.at(first.first)).kind == ExprKind::OracleIteratorQuery)
               source.expression = choice.operands.at(first.first);
-            if (binding.declaredType)
+            if (binding.declaredType) {
               source.declared = resolveDeclaredType(*binding.declaredType, Dialect::Oracle).type;
+              source.declaredRecord = oracleIteratorDeclaredRecord(q.context, *binding.declaredType);
+            }
             oracleIteratorTypes.emplace(binding.symbol, std::move(source));
           };
           add(iteration.iterand, first.source == OracleIteratorSource::Indices || first.source == OracleIteratorSource::Pairs);

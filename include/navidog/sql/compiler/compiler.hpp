@@ -301,7 +301,8 @@ enum class ExprKind {
   OracleNestedCollectionElement, // A collection-valued expression and one parenthesized index.
   OracleReturningColumn, // One SQL column with an explicit OLD or NEW row version.
   MariaDbTriggerPredicate, // Native INSERTING, UPDATING or DELETING in a trigger body.
-  OracleAssociativeIterator
+  OracleAssociativeIterator,
+  OracleIteratorQuery
 };
 // Subscript.value stores one kind per bracket pair. Operands start with the
 // base expression, followed by the indices and written slice bounds in order.
@@ -3636,6 +3637,7 @@ struct RoutineDefinition {
   std::uint32_t oracleAssociativeType = 0;
   std::shared_ptr<const SqlType> oracleAssociativeIndex = {};
   std::shared_ptr<const OracleCollectionBinding> oracleResultCollection = {};
+  std::shared_ptr<const TableDefinition> oracleResultRecord = {};
   std::string proceduralLabel = {};
   bool proceduralUnqualified = true;
   std::optional<OracleSqlMacroKind> oracleSqlMacro;
@@ -3876,6 +3878,7 @@ struct ModelExpression {
   bool oracleCollectionSubscript = false;
   std::shared_ptr<const OracleCollectionBinding> oracleSubscriptReceiver = {};
   std::shared_ptr<const OracleCollectionBinding> oracleCollectionValue = {};
+  std::shared_ptr<const TableDefinition> oracleIteratorRow = {};
   bool oracleProceduralIndex = false; // A name resolved inside a PL/SQL collection subscript.
   std::optional<OracleCollectionMethod> oracleCollectionMethod;
   bool oracleRecordOthers = false;
