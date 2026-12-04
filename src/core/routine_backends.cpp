@@ -276,16 +276,20 @@ SourceDefinition readRoutineDefinition(Database& db,const ConnectionProfile& p,c
             } catch(const std::exception&) { continue; }
         }
         if(d.sql.isEmpty())fail("未能完整读取 H2 ALIAS 定义");
-        const auto info=run(db,"SELECT DISTINCT REMARKS FROM INFORMATION_SCHEMA.ROUTINES WHERE ROUTINE_SCHEMA="+lit(n.schema)+" AND ROUTINE_NAME="+lit(n.object),c,2);
+        const auto info=run(db,"SELECT REMARKS,COUNT(*) FROM INFORMATION_SCHEMA.ROUTINES WHERE ROUTINE_SCHEMA="+lit(n.schema)+" AND ROUTINE_NAME="+lit(n.object)+" GROUP BY REMARKS",c,2);
         if(info.rows.size()!=1)fail("H2 ALIAS 已发生变化，请刷新目录");
         d.creationContext["comment"]=info.rows[0][0].toString();
-        const auto rows2=run(db,"SELECT PARAMETER_NAME,PARAMETER_MODE,DATA_TYPE,CHARACTER_MAXIMUM_LENGTH,NUMERIC_PRECISION,NUMERIC_SCALE "
+        d.creationContext["overloads"]=info.rows[0][1].toInt();
+        const auto rows2=run(db,"SELECT SPECIFIC_NAME,PARAMETER_NAME,PARAMETER_MODE,DATA_TYPE,CHARACTER_MAXIMUM_LENGTH,NUMERIC_PRECISION,NUMERIC_SCALE "
             "FROM INFORMATION_SCHEMA.PARAMETERS WHERE SPECIFIC_SCHEMA="+lit(n.schema)+" AND SPECIFIC_NAME IN "
             "(SELECT SPECIFIC_NAME FROM INFORMATION_SCHEMA.ROUTINES WHERE ROUTINE_SCHEMA="+lit(n.schema)+
             " AND ROUTINE_NAME="+lit(n.object)+") ORDER BY SPECIFIC_NAME,ORDINAL_POSITION",c);
-        for(const auto& row:rows2.rows)
-            parameter(d,row.value(0).toString().isEmpty()?"RETURN":row.value(0).toString(),
-                row.value(1).toString().isEmpty()?"RETURN":row.value(1).toString(),row.value(2).toString());
+        for(const auto& row:rows2.rows) {
+            auto name=row.value(1).toString().isEmpty()?QString("RETURN"):row.value(1).toString();
+            if(info.rows[0][1].toInt()>1)name=row[0].toString()+" · "+name;
+            parameter(d,name,row.value(2).toString().isEmpty()?"RETURN":row.value(2).toString(),row.value(3).toString());
+            d.parameters.last().tableProperties["routineSpecificName"]=row[0].toString();
+        }
     } else if(p.driver==K::Db2) {
         const auto rows=run(db,"SELECT TEXT,LANGUAGE,QUALIFIER,FUNC_PATH,VALID,CREATE_TIME,ALTER_TIME "
             "FROM SYSCAT.ROUTINES WHERE"+db2Predicate(n,true),c,2);
@@ -294,6 +298,7 @@ SourceDefinition readRoutineDefinition(Database& db,const ConnectionProfile& p,c
         d.creationContext={{"language",row.value(1).toString().trimmed()},{"qualifier",row.value(2).toString()},
             {"path",row.value(3).toString()},{"status",row.value(4).toString()},{"created",row.value(5).toString()},
             {"altered",row.value(6).toString()}};
+        if(row.value(1).toString().trimmed()!="SQL")d.creationContext["readOnlyDefinition"]=true;
         const auto args=run(db,"SELECT PARMNAME,ROWTYPE,TYPENAME,LENGTH,SCALE FROM SYSCAT.ROUTINEPARMS "
             "WHERE ROUTINESCHEMA="+lit(n.schema)+" AND SPECIFICNAME="+lit(n.key)+" ORDER BY ORDINAL",c);
         for(const auto& arg:args.rows) {
@@ -354,6 +359,7 @@ SourceDesignResult applyRoutineChanges(const ConnectionProfile& p,const SourceDe
     SourceDesignResult out;out.definition=before;
     std::unique_ptr<Database> db;
     bool transaction=false,committing=false,attempted=false,dropped=false,created=false;
+    QVector<CatalogNode> originalParameters;
     auto n=requested;
     try {
         if(!supportsRoutineDesign(p.driver,n.kind))fail("此数据库不支持这个例程类型");
@@ -366,6 +372,7 @@ SourceDesignResult applyRoutineChanges(const ConnectionProfile& p,const SourceDe
         if(before.exists) {
             const auto fresh=readRoutineDefinition(*db,p,before.node,c);
             if(fresh.sql!=before.sql || fresh.creationContext!=before.creationContext)fail("例程已被其他会话修改，请重新读取后核对");
+            originalParameters=fresh.parameters;
             if(p.driver==K::Db2 && !remove) {
                 if(before.creationContext["language"].toString()!="SQL")fail("外部例程请使用对应语言的专用发布流程");
                 statement=preserveDb2SpecificName(statement,before.node);
@@ -387,6 +394,11 @@ SourceDesignResult applyRoutineChanges(const ConnectionProfile& p,const SourceDe
             if(p.driver==K::Db2) {
                 const auto current=db2Identities(*db,n,c);
                 if(before.exists && current!=prior)fail("例程参数或 SPECIFIC NAME 已变化；请新建重载，本次修改已回滚");
+                if(before.exists) {
+                    const auto updated=readRoutineDefinition(*db,p,before.node,c);
+                    if(routineInputTypeSignature(updated.parameters)!=routineInputTypeSignature(originalParameters))
+                        fail("已有例程的输入参数签名发生变化；请新建重载，本次修改已回滚");
+                }
                 if(!before.exists) {
                     const auto added=current-prior;
                     if(added.size()!=1)fail("无法唯一确认新建例程，已回滚");
@@ -403,8 +415,8 @@ SourceDesignResult applyRoutineChanges(const ConnectionProfile& p,const SourceDe
     } catch(const std::exception& e) {
         out.error=QString::fromUtf8(e.what());out.cancelled=c->load();
         if(transaction && db) {
-            try{tx(*db,TransactionAction::Rollback,cancellation());out.rolledBack=true;}
-            catch(...){out.partial=committing;}
+            try{tx(*db,TransactionAction::Rollback,cancellation());out.rolledBack=!committing;out.partial=committing;}
+            catch(...){out.partial=true;db.reset();}
         }
         if(h2(p.driver) && dropped && before.exists && !remove) {
             try {

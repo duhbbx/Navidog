@@ -2462,7 +2462,7 @@ QTreeWidgetItem *cachedPathChild(QTreeWidgetItem *parent, const navidog::Catalog
             auto kind = node.kind;
             if (kind == "builtin") {
                 kind = "function";
-                identity = node.name + ':' + node.detail.mid(QString("args=").size());
+                identity = node.name + ':' + (node.tableProperties.contains("argumentCount") ? node.tableProperties.value("argumentCount").toString() : node.detail.mid(QString("args=").size()).section(" · ",0,0));
             }
             if (!identity.isEmpty() &&
                 navidog::metadataObjectFingerprint(kind, node.schema, identity) == target.key)

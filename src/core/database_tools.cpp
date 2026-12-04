@@ -148,7 +148,7 @@ bool isSystemCatalogNode(DatabaseKind driver, const CatalogNode &node) {
     if (driver == K::SQLite) {
         return node.object.startsWith("sqlite_", Qt::CaseInsensitive) ||
             (node.kind == "index" && node.name.startsWith("sqlite_", Qt::CaseInsensitive)) ||
-            (node.kind == "builtin" && node.key == "1");
+            (node.kind == "builtin" && node.tableProperties.value("builtin",node.key=="1").toBool());
     }
     if (isMongoFamily(driver))
         return node.kind == "mongoCollection" && node.name.startsWith("system.");

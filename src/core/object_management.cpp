@@ -292,12 +292,12 @@ QString catalogObjectTypeName(const QString& kind) {
         {"table", "表"}, {"view", "视图"}, {"materializedView", "物化视图"}, {"function", "函数"},
         {"procedure", "存储过程"}, {"column", "字段"}, {"trigger", "触发器"}, {"index", "索引"},
         {"primaryKey", "主键"}, {"foreignKey", "外键"}, {"check", "检查约束"}, {"schema", "Schema"},
-        {"database", "数据库"}, {"sequence", "序列"},
+        {"database", "数据库"}, {"sequence", "序列"}, {"builtin","函数"},
     };
     return names.value(kind, kind);
 }
 bool supportsObjectProperties(K driver, const QString& kind) {
-    return supportsSourceDesign(driver, kind) || (routine(kind) && usesJdbcDriver(driver)) ||
+    return (driver==K::SQLite && kind=="builtin") || supportsSourceDesign(driver, kind) || (routine(kind) && usesJdbcDriver(driver)) ||
            (isTrinoFamily(driver) && kind == "materializedView") ||
            (tableMetadataSupported(driver) && (kind == "table" || tableChild(kind))) ||
            (!isCommandDatabase(driver) && driver != K::Unknown && (kind == "database" || kind == "schema"));
@@ -399,6 +399,15 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
     if (tableChild(node.kind)) add(props, "所属表", node.kind=="trigger" && supportsSourceDesign(profile.driver,"trigger")?node.key:node.object);
     if (routine(node.kind) && usesNativePostgres(profile.driver)) add(props, "参数签名", "(" + node.detail + ")");
     try {
+        if(profile.driver==K::SQLite && node.kind=="builtin") {
+            const auto values=node.tableProperties;
+            if(!values.contains("argumentCount") || !values.contains("functionType") || !values.contains("encoding") || !values.contains("builtin"))fail("请刷新函数目录后查看具体签名");
+            const auto rows=read(db,"SELECT name AS \"名称\",narg AS \"参数数量\",builtin AS \"内置\",type AS \"种类\",enc AS \"编码\",flags AS \"标志\" FROM pragma_function_list WHERE name="+
+                literal(node.object,profile.driver)+" AND narg="+QString::number(values["argumentCount"].toInt())+" AND builtin="+QString::number(values["builtin"].toInt())+
+                " AND type="+literal(values["functionType"].toString(),profile.driver)+" AND enc="+literal(values["encoding"].toString(),profile.driver),cancel,2);
+            if(rows.rows.size()!=1)fail("函数注册信息已变化，请刷新目录");addRow(details,rows);
+            details.warning="此函数由 SQLite 或当前连接的扩展注册，仅提供属性。SQLite 不提供持久化 CREATE FUNCTION、存储过程或独立编译。";return details;
+        }
         if(routine(node.kind) && usesJdbcDriver(profile.driver) && !supportsSourceDesign(profile.driver,node.kind)) {
             const auto rows=db.jdbcMetadata(node.kind=="function"?JdbcMetadata::Functions:JdbcMetadata::Procedures,
                 node.schema,node.object,{1000,4*1024*1024,32768},cancel);

@@ -18,6 +18,9 @@
 #include <stdexcept>
 namespace navidog {
 QString catalogNodeLabel(const CatalogNode& n) {
+    if(n.kind=="builtin" && n.tableProperties.contains("argumentCount")) {
+        const auto count=n.tableProperties.value("argumentCount").toInt();return n.name+"("+(count<0?QString("..."):QString::number(count))+")";
+    }
     if(n.kind!="function" && n.kind!="procedure")return n.name;
     const auto specific=n.tableProperties.value("routineSpecificName",n.tableProperties.value("jdbcSpecificName")).toString();
     if(!specific.isEmpty())return n.name+" · "+specific;
@@ -1174,7 +1177,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     if (mysql(p) || p.driver == navidog::DatabaseKind::SQLite) {
       folder("tables", "表");
       folder("views", "视图");
-      if(p.driver!=DatabaseKind::TiDB)folder("functions", "函数");
+      if(p.driver==DatabaseKind::SQLite || supportsRoutineDesign(p.driver,"function"))folder("functions", "函数");
       if(p.driver==DatabaseKind::SQLite)folder("triggers","触发器");
       if (mysql(p)) {
         if(supportsSourceDesign(p.driver,"procedure"))folder("procedures", "存储过程");
@@ -1261,10 +1264,16 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
             "pragma_index_list(" +
                 obj + ")",
             "index", false);
-    else if (n.kind == "functions")
-      query("SELECT name, 'args=' || narg, builtin FROM pragma_function_list ORDER BY "
-            "name, narg",
-            "builtin", false);
+    else if (n.kind == "functions") {
+      const auto rows=db.execute("SELECT name,narg,builtin,type,enc,flags FROM pragma_function_list ORDER BY name,narg,type,enc",{1000,4*1024*1024,8192},cancel);
+      if(!rows.error.isEmpty())throw std::runtime_error(rows.error.toStdString());
+      out.cancelled=rows.cancelled;out.truncated=rows.truncated || rows.cellTruncated;
+      for(const auto& row:rows.rows) {
+        auto entry=child(n,"builtin",row[0].toString(),false,"args="+row[1].toString()+" · "+row[3].toString());
+        entry.object=entry.name;entry.key=row[1].toString()+":"+row[2].toString()+":"+row[3].toString()+":"+row[4].toString();
+        entry.tableProperties={{"argumentCount",row[1]},{"builtin",row[2]},{"functionType",row[3]},{"encoding",row[4]},{"flags",row[5]}};out.nodes<<entry;
+      }
+    }
   } else if (mysql(p)) {
     auto filter = " WHERE table_schema = " + database;
     if (n.kind == "tables") {

@@ -122,9 +122,11 @@ QString driverPackageDirectory(DriverPackage package) {
     const auto root = driverPackagesDirectory();
     if (root.isEmpty()) return {};
     QString key = packageKey(package);
-    // These runtime ABIs are unchanged in 0.54.24. Keep otherwise identical
-    // components installed by 0.54.23 usable without downloading again.
-    if (package == DriverPackage::Java || package == DriverPackage::Redis)
+    // Java's module set now includes the compiler, RMI and extended sockets.
+    // An older managed image must not shadow the expanded runtime.
+    if (package == DriverPackage::Java)
+        key += '/' + packagePlatform() + "/0.57.13";
+    if (package == DriverPackage::Redis)
         key += '/' + packagePlatform() + "/0.54.23";
     return QDir(root).filePath(key);
 }

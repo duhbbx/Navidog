@@ -683,7 +683,9 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                     !result.refreshError.isEmpty()
                         ? "定义已提交，但刷新失败：" + result.refreshError
                     : !result.warning.isEmpty()
-                        ? "定义已保存，服务器编译信息：\n" + result.warning
+                        ? "定义已保存，操作提示：\n" + result.warning
+                    : result.definition.creationContext.value("sourceFormat").toString().startsWith("iris-")
+                        ? (saved ? "当前成员源码已保存，并已编译所属类。" : "已读取当前类成员的源码体；参数与成员属性由所属类维护。")
                     : saved ? "对象定义已保存"
                             : "完整定义已读取");
                 pane->setBusy(false);
@@ -945,7 +947,7 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
     auto id = item->data(0, Qt::UserRole).toString();
     for (const auto &p : profiles_)
         if (p.id == id) {
-            if(navidog::isRoutineObject(node.kind) && !navidog::supportsSourceDesign(p.driver,node.kind) && navidog::supportsObjectProperties(p.driver,node.kind)) {
+            if((p.driver==navidog::DatabaseKind::SQLite && node.kind=="builtin") || (navidog::isRoutineObject(node.kind) && !navidog::supportsSourceDesign(p.driver,node.kind) && navidog::supportsObjectProperties(p.driver,node.kind))) {
                 showObjectProperties(id,node);return;
             }
             if(node.kind=="sequence") {

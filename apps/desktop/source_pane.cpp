@@ -46,7 +46,7 @@ SourcePane::SourcePane(const navidog::ConnectionProfile& p,const navidog::Catalo
     tabs->addTab(editorArea_, "定义");
     connect(outlineToggle, &QToolButton::toggled, tabs, [tabs, area = editorArea_](bool open) {
         if (open) tabs->setCurrentWidget(area);
-    });auto* parameterPage=new QWidget(tabs);auto* parameterLayout=new QVBoxLayout(parameterPage);parameterLayout->setContentsMargins(0,0,0,0);auto* table=new QTableView;parameters=new QStandardItemModel(table);parameters->setHorizontalHeaderLabels({"参数","类型 / 模式"});table->setModel(parameters);table->setSelectionBehavior(QAbstractItemView::SelectItems);table->setEditTriggers(QAbstractItemView::NoEditTriggers);table->setAlternatingRowColors(true);table->horizontalHeader()->setStretchLastSection(true);table->horizontalHeader()->setDefaultSectionSize(220);parameterLayout->addWidget(table);auto* help=new QLabel("在完整定义中修改参数，保存后重新读取。例程内部变量可在定义中查看和编辑。");help->setContentsMargins(12,8,12,8);parameterLayout->addWidget(help);if(navidog::isRoutineObject(n.kind))tabs->addTab(parameterPage,"参数");else parameterPage->hide();
+    });auto* parameterPage=new QWidget(tabs);auto* parameterLayout=new QVBoxLayout(parameterPage);parameterLayout->setContentsMargins(0,0,0,0);auto* table=new QTableView;parameters=new QStandardItemModel(table);parameters->setHorizontalHeaderLabels({"参数","类型 / 模式"});table->setModel(parameters);table->setSelectionBehavior(QAbstractItemView::SelectItems);table->setEditTriggers(QAbstractItemView::NoEditTriggers);table->setAlternatingRowColors(true);table->horizontalHeader()->setStretchLastSection(true);table->horizontalHeader()->setDefaultSectionSize(220);parameterLayout->addWidget(table);auto* help=new QLabel(p.driver==navidog::DatabaseKind::Iris && existing ? "参数和成员属性由所属类维护；此页显示当前签名，定义页编辑成员源码体。" : "在完整定义中修改参数，保存后重新读取。例程内部变量可在定义中查看和编辑。");help->setContentsMargins(12,8,12,8);parameterLayout->addWidget(help);if(navidog::isRoutineObject(n.kind))tabs->addTab(parameterPage,"参数");else parameterPage->hide();
     if(navidog::isRoutineObject(n.kind) && (navidog::debugCapabilities(p.driver,p.serverVersion).backend!=navidog::DebugBackend::None || (p.driver==navidog::DatabaseKind::MySQL && n.kind=="procedure"))){debugger=new DebugPane(editor,this);tabs->addTab(debugger,navidog::debugCapabilities(p.driver,p.serverVersion).backend==navidog::DebugBackend::None?"辅助调试":"调试");editor->setDebugAssistanceEnabled(true);
     connect(debugger,&DebugPane::activated,this,[this]{sections_->setCurrentWidget(debugger);});
     connect(debugger,&DebugPane::changed,this,&SourcePane::draftChanged);
@@ -84,7 +84,9 @@ void SourcePane::setBusy(bool busy){serviceBusy_=busy;
     debug->setVisible(debugSupported);debug->setEnabled(debugSupported && ready && parameterMetadataLoaded_ && baseline.exists && !dirty());
     save->setEnabled(writable && ready && dirty());reload->setEnabled(!activeDebug && !busy && baseline.exists);
     stop->setEnabled(busy && (loading || saving));
-    run->setEnabled(ready && (!navidog::isRoutineObject(node.kind) || parameterMetadataLoaded_) && baseline.exists && !dirty());
+    const bool overloadChoice=(profile.driver==navidog::DatabaseKind::H2 || profile.driver==navidog::DatabaseKind::H2Legacy || profile.driver==navidog::DatabaseKind::DuckDb) && baseline.creationContext.value("overloads").toInt()>1;
+    run->setEnabled(!overloadChoice && ready && (!navidog::isRoutineObject(node.kind) || parameterMetadataLoaded_) && baseline.exists && !dirty());
+    run->setToolTip(overloadChoice?"此对象包含多个重载，请按完整定义选择参数后编写调用 SQL":"生成当前对象的调用 SQL");
     copy->setEnabled(!editor->toPlainText().isEmpty());
     editor->setReadOnly(readOnly || !editableSequence || !navidog::supportsSourceDesign(profile.driver,node.kind) ||
         activeDebug || busy || (baseline.exists && !loaded));name->setEnabled(!busy);

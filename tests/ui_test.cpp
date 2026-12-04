@@ -142,6 +142,23 @@ class UiTest : public QObject {
     }
 
 private slots:
+    void sqliteFunctionBrowserOffersReadOnlyProperties() {
+        using namespace navidog;
+        ConnectionProfile p;p.driver=DatabaseKind::SQLite;p.id="owned-function-browser";
+        CatalogNode folder;folder.kind="functions";folder.database="owned.sqlite";
+        CatalogNode n=folder;n.kind="builtin";n.name="abs(1)";n.object="abs";n.key="1:1:s:utf8";
+        n.tableProperties["argumentCount"]=1;
+        ObjectsPane pane;pane.setContext(p,folder);pane.setNodes({n},true);
+        auto* list=pane.findChild<QTableView*>("objectList");
+        list->setCurrentIndex(list->model()->index(0,0));
+        auto* properties=pane.findChild<QToolButton*>("designBrowserObject");
+        QVERIFY(properties->isEnabled());QCOMPARE(properties->text(),QString("属性"));
+        QVERIFY(pane.findChild<QToolButton*>("openBrowserObject")->isEnabled());
+        QVERIFY(!pane.findChild<QToolButton*>("newBrowserObject")->isEnabled());
+        QVERIFY(!pane.findChild<QToolButton*>("deleteBrowserObject")->isEnabled());
+        QSignalSpy action(&pane,&ObjectsPane::actionRequested);properties->click();
+        QCOMPARE(action.size(),1);QCOMPARE(action[0][1].value<CatalogNode>().key,n.key);
+    }
     void routineEditorPropertiesAndCompileRespectDraftAndConnectionState() {
         using namespace navidog;
         for(auto k:{DatabaseKind::Oracle,DatabaseKind::OceanBaseOracle,DatabaseKind::Dameng,
@@ -5467,7 +5484,7 @@ private slots:
         functions->setExpanded(true);
         QTRY_VERIFY(functions->childCount() > 0);
         auto *builtin = navigation->findCatalogItem(profile.id, [](const CatalogNode &n) {
-            return n.kind == "builtin" && n.key == "1";
+            return n.kind == "builtin" && n.tableProperties.value("builtin").toBool();
         });
         QVERIFY(builtin && !builtin->isHidden());
 

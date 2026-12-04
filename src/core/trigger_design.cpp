@@ -292,6 +292,7 @@ bool supportsTriggerState(K k) {
            k == K::SQLServer || k==K::Firebird;
 }
 QString triggerDesignHint(K k) {
+    if(k==K::YugabyteDb)return "YugabyteDB 默认自动提交 DDL。触发器编辑使用删除重建，失败时尝试恢复原定义和激活状态；新建失败会清理本次创建的辅助函数。删除触发器保留函数。";
     if(k==K::Iris)return "IRIS 触发器属于表的类。新建使用 SQL 和 ObjectScript；已有触发器编辑原代码，保留触发时机、事件、顺序和类属性，保存时编译所属类。";
     if(k==K::CockroachDb)return "CockroachDB 触发器关联独立触发函数。此版本的触发器 DDL 使用自动提交；编辑会删除重建，失败时尝试恢复原定义。新建失败会清理本次创建的辅助函数；删除触发器保留函数。";
     if(k==K::Firebird)return "Firebird DML 触发器使用 PSQL 和 NEW / OLD。保存使用 CREATE OR ALTER 原位更新，保留权限、执行顺序及激活状态；启用和禁用使用 ACTIVE / INACTIVE。";
@@ -764,10 +765,11 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
             sql.back() = mode(sql.back(), k, replace);
         }
         db = connectDatabase(p);
-        // CockroachDB 25.x requires autocommit for the declarative trigger DDL.
+        // CockroachDB trigger DDL requires autocommit; YugabyteDB DDL is
+        // independently committed unless its optional server feature is enabled.
         // Failed rebuilds restore the old trigger below instead of claiming rollback.
         const bool transactional =
-            k == K::SQLite || (usesPostgresTriggers(k) && k!=K::CockroachDb) || k == K::SQLServer || k == K::Db2 || k==K::Firebird;
+            k == K::SQLite || (usesPostgresTriggers(k) && k!=K::CockroachDb && k!=K::YugabyteDb) || k == K::SQLServer || k == K::Db2 || k==K::Firebird;
         if (transactional) {
             if(k==K::Firebird)db->setAutoCommit(false);
             transaction(*db, TransactionAction::Begin, c);
@@ -806,7 +808,7 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
         if (!remove) {
             for (const auto &statement : sql) {
                 run(*db, statement, c);
-                if(k==K::CockroachDb && sql.size()==2 && statement==sql.front()) {
+                if((k==K::CockroachDb || k==K::YugabyteDb) && sql.size()==2 && statement==sql.front()) {
                     const auto f=header(statement,k,"FUNCTION");
                     createdHelper=qualified(n.schema,f.name.name,k)+"()";
                 }
@@ -856,12 +858,12 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
                 db.reset();
                 out.partial = true;
             }
-        } else if (attempted && !remove && db && (usesOracleTriggers(k) || k == K::H2 || k==K::CockroachDb)) {
+        } else if (attempted && !remove && db && (usesOracleTriggers(k) || k == K::H2 || k==K::CockroachDb || k==K::YugabyteDb)) {
             try {
                 if (!db->healthy())
                     db = connectDatabase(p);
                 if (before.exists) {
-                    if ((k == K::H2 || k==K::CockroachDb) && changed)
+                    if ((k == K::H2 || k==K::CockroachDb || k==K::YugabyteDb) && changed)
                         try {
                             run(*db, triggerDropSql(p, n), cancellation());
                         } catch (...) {
@@ -869,7 +871,7 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
                     run(*db, mode(before.sql, k, usesOracleTriggers(k)), cancellation());
                     restoreState(*db, p, before, before.node, cancellation());
                     out.restored = true;
-                } else if (changed && (k!=K::CockroachDb || triggerCreated)) {
+                } else if (changed && ((k!=K::CockroachDb && k!=K::YugabyteDb) || triggerCreated)) {
                     run(*db, triggerDropSql(p, n), cancellation());
                 }
             } catch (const std::exception &recovery) {
@@ -885,6 +887,8 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
     }
     if(out.applied && k==K::CockroachDb && before.exists && !remove)
         out.warning="此版本 CockroachDB 的触发器编辑使用自动提交的删除重建；失败时会尝试恢复原触发器。";
+    if(out.applied && k==K::YugabyteDb && before.exists && !remove)
+        out.warning="YugabyteDB 触发器编辑使用自动提交的删除重建；失败时会尝试恢复原触发器。";
     return out;
 }
 } // namespace navidog

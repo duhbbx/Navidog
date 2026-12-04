@@ -33,7 +33,7 @@ QString kindTitle(const QString &kind) {
     return "物化视图";
   if (kind == "view")
     return "视图";
-  if (kind == "function")
+  if (kind == "function" || kind == "builtin")
     return "函数";
   if (kind == "trigger") return "触发器";
   if (kind == "sequence") return "序列";
@@ -440,12 +440,12 @@ void ObjectsPane::setBusy(bool value) {
 void ObjectsPane::updateSelection() {
   const auto node = selectedNode();
   const bool selected =
-      QStringList{"table", "view", "materializedView", "function", "procedure", "trigger", "sequence", "mongoCollection", "redisKey"}.contains(node.kind);
+      QStringList{"table", "view", "materializedView", "function", "procedure", "trigger", "sequence", "builtin", "mongoCollection", "redisKey"}.contains(node.kind);
   open_->setEnabled(!busy_ && selected);
-  const bool metadataOnly=navidog::isRoutineObject(node.kind) && !navidog::supportsSourceDesign(driver_,node.kind) && navidog::supportsObjectProperties(driver_,node.kind);
+  const bool metadataOnly=(driver_==navidog::DatabaseKind::SQLite && node.kind=="builtin") || (navidog::isRoutineObject(node.kind) && !navidog::supportsSourceDesign(driver_,node.kind) && navidog::supportsObjectProperties(driver_,node.kind));
   design_->setText(node.kind == "materializedView" || metadataOnly ? "属性" : definitionOnly_ ? "定义" : "设计");
-  design_->setEnabled(!busy_ && selected && (writable_ || definitionOnly_ || node.kind == "materializedView"));
-  remove_->setEnabled(!busy_ && writable_ && selected);
+  design_->setEnabled(!busy_ && selected && (writable_ || definitionOnly_ || metadataOnly || node.kind == "materializedView"));
+  remove_->setEnabled(!busy_ && writable_ && selected && !metadataOnly);
   create_->setEnabled(!busy_ && writable_ && contextAvailable_);
   connection_->setEnabled(!busy_ && connection_->count() > 0);
   scope_->setEnabled(!busy_ && scope_->count() > 0 &&
