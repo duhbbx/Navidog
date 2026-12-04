@@ -4863,8 +4863,21 @@ END;
     cancelled.language.shouldStop = [] { return true; };
     bad(my, pg, fn, cancelled);
     ConversionOptions limited;
-    limited.generation.maxBytes = 20;
+    limited.generation.maxBytes = 19;
     bad(my, pg, "SELECT 1; SELECT 2;", limited);
+    ConversionOptions smallReport;
+    smallReport.maxModelBytes = 128;
+    const auto withoutReport = good(my, pg, "SELECT 1; SELECT 2;", smallReport);
+    require(withoutReport.modelReportTruncated && withoutReport.modelJson.empty() &&
+            checkSqlScript(pg, withoutReport.sql).ok(),
+            "a model byte limit must not discard validated SQL");
+    const auto routineWithoutReport = good(my, pg, fn, smallReport);
+    require(routineWithoutReport.modelReportTruncated && !routineWithoutReport.sql.empty(),
+            "a routine model byte limit must not discard validated SQL");
+    smallReport.maxModelBytes = 0;
+    const auto skipReport = good(my, pg, "SELECT 1;", smallReport);
+    require(!skipReport.modelReportTruncated && skipReport.modelJson.empty(),
+            "conversion without a model must skip serialization");
     auto async =
         std::async(std::launch::async, [&] { return good(my, pg, fn).sql; });
     require(async.get() == converted.sql,

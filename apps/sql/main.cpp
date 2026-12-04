@@ -496,7 +496,12 @@ int main(int argc, char **argv) {
       conversion.targetLanguage->extension = convertDialect->extension;
     }
     conversion.allowDdlTransactionChange = ddlReview;
+    if (!ast) conversion.maxModelBytes = 0;
     auto result = convertSql(*dialect, convertDialect->dialect, source, conversion);
+    if (result.ok() && ast && result.modelReportTruncated) {
+      std::cerr << "Converted SQL model report exceeds its size limit\n";
+      return 1;
+    }
     if (result.ok())
       std::cout << (ast ? result.modelJson : result.sql) << '\n';
     SourceBuffer original(source, path.empty() ? "<stdin>" : path);

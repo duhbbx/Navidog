@@ -1,3 +1,4 @@
+#include "bounded_output.hpp"
 #include "conversion_internal.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "navidog/sql/firebird_terminator.hpp"
@@ -14,7 +15,7 @@
 #include <algorithm>
 #include <limits>
 #include <set>
-#include <sstream>
+#include <ostream>
 #include <type_traits>
 
 namespace navidog::sql::compiler {
@@ -3475,10 +3476,31 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
     ScriptContext context(source, &catalog, options.names);
     ScriptLexicalHazards lexicalHazards;
     std::size_t cursor = 0, count = 0;
-    std::ostringstream report;
-    report << "{\"source\":\"" << dialectName(source) << "\",\"target\":\""
-           << dialectName(target) << "\",\"statements\":[";
+    BoundedOutputBuffer reportBuffer(options.maxModelBytes, options.language.shouldStop);
+    std::ostream report(&reportBuffer);
+    report.exceptions(std::ios::badbit | std::ios::failbit);
+    const auto reportModel = [&](const auto &write) {
+      if (!options.maxModelBytes || result.modelReportTruncated) return;
+      try {
+        write();
+      } catch (const std::length_error &) {
+        result.modelReportTruncated = true;
+        reportBuffer.value.clear();
+      }
+    };
+    reportModel([&] {
+      report << "{\"source\":\"" << dialectName(source) << "\",\"target\":\""
+             << dialectName(target) << "\",\"statements\":[";
+    });
     bool comma = false;
+    const auto reportStatement = [&](std::size_t begin, std::size_t end, const auto &dump) {
+      reportModel([&] {
+        if (comma) report << ',';
+        report << "{\"sourceRange\":{\"begin\":" << begin << ",\"end\":" << end
+               << "},\"model\":" << dump(reportBuffer.remaining()) << "}";
+        comma = true;
+      });
+    };
     std::string generated;
     bool sqlServerBatchClosed=false,insertedSqlServerBatch=false;
     auto batch = separators.begin();
@@ -3501,7 +3523,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
           ++batch;
         }
       std::size_t end = begin;
-      std::string sql, model;
+      std::string sql;
       bool needsSqlServerBatch=false,closesSqlServerBatch=false;
       const auto checkLexicalMode = [&](bool routine) {
         if (const auto range = lexicalHazards.firstSensitiveToken(stream, cursor, end, normalized, routine)) {
@@ -3535,8 +3557,6 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
           shift(result.diagnostics, begin);
           break;
         }
-        model = dumpRoutineModel(routine, options.generation.maxBytes,
-                                 options.language.shouldStop);
         auto emitted = emitRoutine(routine.model, target, options);
         if (!emitted.ok()) {
           result.diagnostics = emitted.diagnostics;
@@ -3584,6 +3604,9 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
           closesSqlServerBatch=true;
         } else if (target == Dialect::Oracle)
           sql += "\n/";
+        reportStatement(begin, end, [&](std::size_t remaining) {
+          return dumpRoutineModel(routine, remaining, options.language.shouldStop);
+        });
       } else {
         end = scriptStatementEnd(source, stream, cursor, normalized.size(),
                                  batch == separators.end() ? std::nullopt : std::optional<std::size_t>{*batch});
@@ -3616,7 +3639,6 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
           shift(result.diagnostics, begin);
           break;
         }
-        model = dumpModel(*c);
         auto program = c->model;
         const ConversionChanges change{&result,statementNumber,begin,end,&c->statements};
         if (!lowerTarget(program, target, options, result.diagnostics,change)) {
@@ -3660,6 +3682,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
           const auto &package=program.queries.at(program.roots.front()-1).package;
           if(package && !package->drop)sql+="\n/";
         }
+        reportStatement(begin, end, [&](std::size_t remaining) { return dumpModel(*c, remaining); });
       }
       if (end <= begin) {
         issue(result.diagnostics, {begin, begin},
@@ -3677,18 +3700,6 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
           insertedSqlServerBatch=true;
         }
       }
-      if (comma)
-        report << ',';
-      comma = true;
-      if (model.size() > options.generation.maxBytes ||
-          static_cast<std::size_t>(report.tellp()) >
-              options.generation.maxBytes - model.size()) {
-        issue(result.diagnostics, {begin, end},
-              "conversion report byte limit exceeded");
-        break;
-      }
-      report << "{\"sourceRange\":{\"begin\":" << begin << ",\"end\":" << end
-             << "},\"model\":" << model << "}";
       const bool newTargetBatch = needsSqlServerBatch || (sourceBatch && target == Dialect::SQLServer);
       const std::string separator=generated.empty()?"":
           newTargetBatch && !sqlServerBatchClosed?"\nGO\n\n":"\n\n";
@@ -3704,7 +3715,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
       generated += sql;
       sqlServerBatchClosed=closesSqlServerBatch;
     }
-    report << "]}";
+    reportModel([&] { report << "]}"; });
     if (!count && result.diagnostics.empty())
       issue(result.diagnostics, {}, "no SQL statements to convert");
     if (result.diagnostics.empty()) {
@@ -3717,7 +3728,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
                    left.before==right.before && left.after==right.after;
           }),result.changes.end());
       result.sql = std::move(generated);
-      result.modelJson = report.str();
+      result.modelJson = std::move(reportBuffer.value);
       result.targetValidated = true;
       if (insertedSqlServerBatch)
         result.notes.push_back("SQL Server definition batches use GO client separators; execute with a batch-aware client.");
@@ -3748,6 +3759,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
     result.modelJson.clear();
     result.changes.clear();
     result.changesTruncated=false;
+    result.modelReportTruncated = false;
     result.targetValidated = false;
   }
   return result;

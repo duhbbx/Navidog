@@ -489,6 +489,9 @@ struct ConversionOptions {
   // Omit this for the existing shared version settings. Supplying it selects
   // an independent target version and session grammar for revalidation.
   std::optional<LanguageOptions> targetLanguage;
+  // The model report is optional and has a separate limit from generated SQL.
+  // Set zero when only the converted SQL and change list are needed.
+  std::size_t maxModelBytes = 2 * 1024 * 1024;
 };
 enum class ConversionChangeKind {
   Qualifier, Type, NullOrdering, Pagination, TableShorthand, DerivedValues,
@@ -512,6 +515,7 @@ struct ConversionResult {
   std::vector<std::string> notes;
   std::vector<ConversionChange> changes;
   bool changesTruncated = false;
+  bool modelReportTruncated = false;
   bool targetValidated = false;
   bool ok() const { return targetValidated && diagnostics.empty(); }
 };

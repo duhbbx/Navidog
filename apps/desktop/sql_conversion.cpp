@@ -313,12 +313,13 @@ class ConversionDialog final : public navidog::ui::Dialog {
             return;
           }
           output->setSourceSql(QString::fromStdString(result.sql));
-          auto json = QJsonDocument::fromJson(
-              QByteArray::fromStdString(result.modelJson));
-          model->setPlainText(
-              json.isNull()
-                  ? QString::fromStdString(result.modelJson)
-                  : QString::fromUtf8(json.toJson(QJsonDocument::Indented)));
+          if (result.modelReportTruncated) {
+            model->setPlainText("统一模型超过显示上限。转换后的 SQL 已生成并通过语法校验。");
+          } else {
+            auto json = QJsonDocument::fromJson(QByteArray::fromStdString(result.modelJson));
+            model->setPlainText(json.isNull() ? QString::fromStdString(result.modelJson)
+                                             : QString::fromUtf8(json.toJson(QJsonDocument::Indented)));
+          }
           copy->setEnabled(true);
           save->setEnabled(true);
           status->setText("目标语法验证通过；未执行。执行前仍须核对目标版本、字"

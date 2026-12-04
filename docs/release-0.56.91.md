@@ -8,6 +8,8 @@
 - **执行计划** Firebird 使用原生预编译计划，达梦读取服务器计划，Trino 与 PrestoSQL 分别验证分布式 JSON 和文本计划。带参数的达梦和 Firebird 估算保留占位符，并在界面标明通用估算。OceanBase MySQL 和 Oracle 模式各自识别原生 `EXPLAIN` 语法。OceanBase CE 返回的多行 JSON 会合并成计划树。OceanBase Oracle 实例的认证、目录与执行计划仍待企业租户验收。 [驱动验收](native-driver-validation.md)
 - **跨方言转换** 使用统一 IR 处理有明确对应关系的语法。Firebird 带排序的常量 `ROWS … TO` 范围可转换为 PostgreSQL 的 `LIMIT … OFFSET`，并记录端点换算。Firebird 可查询过程和达梦自增会话规则依赖源数据库行为，缺少目标等价映射时会在转换窗口给出诊断。
 
+- **大型脚本转换** 统一模型报告达到显示上限时，仍可复制和保存已通过目标语法校验的 SQL。命令行只输出 SQL 时跳过模型报告序列化。
+
 ## English
 
 - **Firebird 5** has dedicated SQL and PSQL parsing for pagination, locks, `UPDATE OR INSERT`, `SET TERM`, anonymous blocks, routines, triggers, exceptions and scrollable cursors. The editor understands routine scope, trigger rows and selectable-procedure result columns. PSQL dynamic statements support positional and named bindings, result loops, and SQL completion inside literal commands. Array declarations retain explicit bounds, and the result grid can preview bounded numeric and boolean slices.
@@ -15,3 +17,4 @@
 - **Trino and PrestoSQL** support catalog and schema browsing, typed `UNNEST`, inspection statements, named prepared statements and session paths. Trino also supports immediate SQL, time zone settings and materialized-view operations. The feature gates follow the selected server version. The managed 484 JDBC driver preserves parametric interval precision, with fallback to an existing 480 installation.
 - **Server plans** use Firebird prepare-time plans, Dameng estimates, Trino distributed JSON and PrestoSQL distributed text. Parameterized estimates identify generic placeholders. OceanBase uses tenant-specific EXPLAIN syntax and reconstructs multi-row CE JSON responses as a plan tree. Oracle-mode live validation requires an Enterprise tenant. [Driver validation](native-driver-validation.md)
 - **SQL conversion** maps ordered Firebird SELECT ranges with positive integer bounds to PostgreSQL LIMIT and OFFSET. It reports the source construct when the selected target has no verified equivalent.
+- **Large conversions** keep validated SQL available when the model report exceeds its display limit. The command-line tool skips model serialization unless requested.
