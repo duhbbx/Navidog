@@ -47,20 +47,28 @@ qint64 affectedRows(isc_stmt_handle &statement) {
 }
 
 bool executesProcedure(const QByteArray &text) {
-    auto prefix = QByteArrayView(text).trimmed();
-    if (prefix.startsWith("\xef\xbb\xbf")) prefix = prefix.sliced(3).trimmed();
-    if (prefix.size() < 7 || (!prefix.startsWith("/*") && !prefix.startsWith("--") &&
-        prefix.first(7).compare("EXECUTE", Qt::CaseInsensitive) != 0)) return false;
-    const std::string_view sqlText(prefix.data(), std::size_t(prefix.size()));
-    const auto tokens = sql::lex(sqlText, sql::Dialect::Firebird).tokens;
-    unsigned word = 0;
+    constexpr std::string_view execute = "EXECUTE";
+    constexpr std::string_view procedure = "PROCEDURE";
+    const auto equalWord = [](std::string_view text, std::string_view uppercase) {
+        return text.size() == uppercase.size() &&
+            std::equal(text.begin(), text.end(), uppercase.begin(), [](char ch, char keyword) {
+                return (ch >= 'a' && ch <= 'z' ? ch - 'a' + 'A' : ch) == keyword;
+            });
+    };
+    auto view = std::string_view(text.constData(), std::size_t(text.size()));
+    if (view.substr(0, 3) == "\xef\xbb\xbf") view.remove_prefix(3);
+    view.remove_prefix(std::min(view.find_first_not_of(" \t\n\r\f\v"), view.size()));
+    if (view.substr(0, 2) != "/*" && view.substr(0, 2) != "--" &&
+        !equalWord(view.substr(0, execute.size()), execute)) return false;
+    const auto tokens = sql::lex(view, sql::Dialect::Firebird).tokens;
+    bool first = true;
     for (const auto &token : tokens) {
         if (token.kind == sql::TokenKind::Comment) continue;
         if (token.kind != sql::TokenKind::Word) return false;
-        const QByteArrayView spelling(prefix.data() + token.begin, qsizetype(token.end - token.begin));
-        if (word++ == 0) {
-            if (spelling.compare("EXECUTE", Qt::CaseInsensitive) != 0) return false;
-        } else return spelling.compare("PROCEDURE", Qt::CaseInsensitive) == 0;
+        const auto spelling = view.substr(token.begin, token.end - token.begin);
+        if (!first) return equalWord(spelling, procedure);
+        if (!equalWord(spelling, execute)) return false;
+        first = false;
     }
     return false;
 }
