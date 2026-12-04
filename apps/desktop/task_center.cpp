@@ -8,8 +8,10 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QLocale>
+#include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QSignalBlocker>
+#include <QSplitter>
 #include <QStatusBar>
 #include <QUrl>
 
@@ -17,6 +19,20 @@
 
 namespace navidog::ui {
 namespace {
+using Icon = QuickActionIcon;
+
+Icon stateIcon(TaskState state) {
+    switch (state) {
+    case TaskState::Queued: return Icon::Events;
+    case TaskState::Running: return Icon::Run;
+    case TaskState::Cancelling: return Icon::Pause;
+    case TaskState::Succeeded: return Icon::Check;
+    case TaskState::Failed: return Icon::Info;
+    case TaskState::Cancelled: return Icon::Stop;
+    }
+    return Icon::Tasks;
+}
+
 QString stateText(TaskState state) {
     switch (state) {
     case TaskState::Queued: return "排队中";
@@ -79,8 +95,13 @@ public:
         return QStringList{"任务", "状态", "进度", "提交时间"}.value(section);
     }
     QVariant data(const QModelIndex& index, int role) const override {
-        if (!index.isValid() || role != Qt::DisplayRole) return {};
+        if (!index.isValid()) return {};
         const auto& task = rows_.at(index.row());
+        if (role == Qt::DecorationRole && index.column() == 0) return quickActionIcon(Icon::Tasks, false);
+        if (role == Qt::DecorationRole && index.column() == 1) return quickActionIcon(stateIcon(task.state), false);
+        if (role == Qt::ToolTipRole && index.column() == 0 && !task.spec.scope.isEmpty())
+            return "<qt>" + task.spec.scope.toHtmlEscaped() + "</qt>";
+        if (role != Qt::DisplayRole) return {};
         switch (index.column()) {
         case 0: return task.spec.title;
         case 1: return stateText(task.state);
@@ -122,33 +143,84 @@ TaskCenter::TaskCenter(BackgroundTasks& tasks, QStatusBar& status, QWidget& wind
     dialog_->setObjectName("taskCenter");
     dialog_->setWindowTitle("后台任务");
     dialog_->setWindowModality(Qt::NonModal);
-    dialog_->resize(730, 425);
+    dialog_->resize(1050, 600);
+    dialog_->setMinimumSize(810, 470);
+    dialog_->setStyleSheet(R"(
+        QDialog#taskCenter { background: #f4f7fa; }
+        QLabel#taskCenterHeading { font-size: 21px; font-weight: 650; color: #172d46; }
+        QLabel#taskCenterCount { color: #536a7e; }
+        QFrame#taskCenterDetails { background: #ffffff; border: 1px solid #d6e1eb; border-radius: 8px; }
+        QLabel#taskCenterDetailTitle { color: #213b52; font-size: 15px; font-weight: 600; }
+        QPlainTextEdit#backgroundTaskDetail { background: #fff; border: 0; color: #35516a; }
+        QProgressBar#backgroundTaskProgress { border: 1px solid #c9dbea; border-radius: 6px; background: #edf3f8;
+            text-align: center; min-height: 16px; color: #173d5b; }
+        QProgressBar#backgroundTaskProgress::chunk { background: #8cc5e9; border-radius: 5px; }
+        QPushButton:hover { background: #e7f0f8; }
+        QPushButton#restoreTaskWindow:enabled { color: #0d4a73; background: #e1eff9; border: 1px solid #b6d6ec; }
+    )");
     auto* layout = new QVBoxLayout(dialog_);
-    grid_ = new ObjectGrid(dialog_);
+    layout->setContentsMargins(20, 18, 20, 16);
+    layout->setSpacing(13);
+    auto* heading = new QHBoxLayout;
+    auto* glyph = new QLabel(dialog_);
+    glyph->setPixmap(quickActionIcon(Icon::Tasks, false).pixmap(22, 22));
+    heading->addWidget(glyph);
+    auto* title = new QLabel("后台任务", dialog_);
+    title->setObjectName("taskCenterHeading");
+    heading->addWidget(title);
+    heading->addStretch();
+    count_ = new QLabel(dialog_);
+    count_->setObjectName("taskCenterCount");
+    heading->addWidget(count_);
+    layout->addLayout(heading);
+
+    auto* splitter = new QSplitter(dialog_);
+    splitter->setChildrenCollapsible(false);
+    grid_ = new ObjectGrid(splitter);
     grid_->setObjectName("backgroundTaskList");
     model_ = new TaskListModel(grid_);
     grid_->setModel(model_);
     grid_->setSelectionMode(QAbstractItemView::SingleSelection);
     grid_->setSelectionBehavior(QAbstractItemView::SelectRows);
     grid_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    grid_->verticalHeader()->hide();
+    grid_->verticalHeader()->setDefaultSectionSize(34);
+    grid_->setIconSize(QSize(15, 15));
+    grid_->setAlternatingRowColors(true);
     grid_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-    for (int column = 1; column < 4; ++column)
-        grid_->horizontalHeader()->setSectionResizeMode(column, QHeaderView::ResizeToContents);
-    layout->addWidget(grid_, 1);
+    grid_->setColumnWidth(1, 96);
+    grid_->setColumnWidth(2, 132);
+    grid_->setColumnWidth(3, 86);
+    splitter->addWidget(grid_);
 
-    detail_ = new QLabel(dialog_);
+    auto* panel = new QFrame(splitter);
+    panel->setObjectName("taskCenterDetails");
+    panel->setMinimumWidth(250);
+    auto* side = new QVBoxLayout(panel);
+    side->setContentsMargins(12, 11, 12, 12);
+    side->setSpacing(8);
+    detailTitle_ = new QLabel(panel);
+    detailTitle_->setObjectName("taskCenterDetailTitle");
+    detailTitle_->setTextFormat(Qt::PlainText);
+    detailTitle_->setWordWrap(true);
+    side->addWidget(detailTitle_);
+    detail_ = new QPlainTextEdit(panel);
     detail_->setObjectName("backgroundTaskDetail");
-    detail_->setTextFormat(Qt::PlainText);
-    detail_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    detail_->setWordWrap(true);
-    layout->addWidget(detail_);
-    progress_ = new QProgressBar(dialog_);
+    detail_->setReadOnly(true);
+    detail_->setFrameShape(QFrame::NoFrame);
+    side->addWidget(detail_, 1);
+    progress_ = new QProgressBar(panel);
     progress_->setObjectName("backgroundTaskProgress");
-    layout->addWidget(progress_);
-    artifacts_ = new Select(dialog_);
+    side->addWidget(progress_);
+    artifacts_ = new Select(panel);
     artifacts_->setObjectName("backgroundTaskFiles");
     artifacts_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    layout->addWidget(artifacts_);
+    side->addWidget(artifacts_);
+    splitter->addWidget(panel);
+    splitter->setStretchFactor(0, 2);
+    splitter->setStretchFactor(1, 1);
+    splitter->setSizes({665, 325});
+    layout->addWidget(splitter, 1);
 
     auto* actions = new QHBoxLayout;
     reopen_ = new PushButton("恢复任务窗口", dialog_);
@@ -161,6 +233,11 @@ TaskCenter::TaskCenter(BackgroundTasks& tasks, QStatusBar& status, QWidget& wind
     openFolder_->setObjectName("openTaskFolder");
     clear_ = new PushButton("清除已结束任务", dialog_);
     clear_->setObjectName("clearFinishedTasks");
+    reopen_->setIcon(quickActionIcon(Icon::Unfold, false));
+    stop_->setIcon(quickActionIcon(Icon::Stop, false));
+    openFile_->setIcon(quickActionIcon(Icon::Document, false));
+    openFolder_->setIcon(quickActionIcon(Icon::Open, false));
+    clear_->setIcon(quickActionIcon(Icon::Erase, false));
     for (auto* button : {reopen_, stop_, openFile_, openFolder_}) actions->addWidget(button);
     actions->addStretch();
     actions->addWidget(clear_);
@@ -188,8 +265,8 @@ void TaskCenter::show() {
     dialog_->activateWindow();
 }
 
-void TaskCenter::rememberDialog(const QString& id, QDialog& details) {
-    dialogs_.insert(id, &details);
+void TaskCenter::rememberDialog(const QString& id, QDialog& details, bool keepFinished) {
+    dialogs_.insert(id, {&details, keepFinished});
     refreshSelection();
 }
 
@@ -198,14 +275,15 @@ QString TaskCenter::selectedId() const { return model_->idAt(grid_->currentIndex
 void TaskCenter::refresh(const QString& id) {
     const int active = tasks_.activeCount();
     entry_->setText(active ? QString("任务 · %1").arg(active) : QString("任务"));
-    entry_->setToolTip(active ? QString("%1 项后台任务正在处理").arg(active) : QString("查看后台任务和导出文件"));
+    entry_->setToolTip(active ? QString("%1 项后台任务正在处理").arg(active) : QString("查看后台任务"));
 
     const auto selected = selectedId();
     const auto* task = tasks_.info(id);
     const int row = model_->indexOf(id);
     if (task && row >= 0) {
         model_->update(row, *task);
-        if (!task->active()) dialogs_.remove(id);
+        if (!task->active() && !dialogs_.value(id).keepFinished) dialogs_.remove(id);
+        count_->setText(QString("%1 项进行中 / %2 项任务").arg(active).arg(model_->rowCount()));
         if (id == selected) refreshSelection();
         clear_->setEnabled(model_->rowCount() > active);
         return;
@@ -214,12 +292,14 @@ void TaskCenter::refresh(const QString& id) {
     const QSignalBlocker hold(grid_->selectionModel());
     model_->replace(tasks_.history());
     for (auto it = dialogs_.begin(); it != dialogs_.end();) {
-        if (!it.value() || !tasks_.info(it.key())) it = dialogs_.erase(it);
-        else ++it;
+        if (it->dialog && tasks_.info(it.key())) { ++it; continue; }
+        if (it->dialog && it->keepFinished) it->dialog->deleteLater();
+        it = dialogs_.erase(it);
     }
     const int selectedRow = model_->indexOf(selected);
     if (model_->rowCount()) grid_->setCurrentIndex(model_->index(std::max(0, selectedRow), 0));
     clear_->setEnabled(model_->rowCount() > active);
+    count_->setText(QString("%1 项进行中 / %2 项任务").arg(active).arg(model_->rowCount()));
     refreshSelection();
 }
 
@@ -238,13 +318,16 @@ void TaskCenter::refreshSelection() {
     openFile_->setEnabled(artifacts_->count() > 0);
     openFolder_->setEnabled(artifacts_->count() > 0);
     stop_->setEnabled(running && item->state != TaskState::Cancelling);
-    reopen_->setEnabled(running && dialogs_.value(id));
+    const auto window = dialogs_.value(id);
+    reopen_->setEnabled(window.dialog && (running || window.keepFinished));
 
     progress_->setVisible(item != nullptr);
     if (!item) {
-        detail_->setText("暂无后台任务");
+        detailTitle_->setText("暂无后台任务");
+        detail_->clear();
         return;
     }
+    detailTitle_->setText(item->spec.title);
     const bool indeterminate = item->state == TaskState::Running && !item->progress.total;
     progress_->setRange(0, indeterminate ? 0 : 100);
     if (!indeterminate) progress_->setValue(percentage(*item));
@@ -254,7 +337,8 @@ void TaskCenter::refreshSelection() {
     if (item->active() && !item->progress.phase.isEmpty()) lines << item->progress.phase;
     if (!item->detail.isEmpty()) lines << item->detail.left(2048);
     if (!item->error.isEmpty()) lines << item->error.left(4096);
-    detail_->setText(lines.join('\n'));
+    const auto details = lines.join('\n');
+    if (details != detail_->toPlainText()) detail_->setPlainText(details);
 }
 
 void TaskCenter::openArtifact(bool directory) {
@@ -263,11 +347,11 @@ void TaskCenter::openArtifact(bool directory) {
     const QFileInfo info(path);
     const QString target = directory && !info.isDir() ? info.absolutePath() : info.absoluteFilePath();
     if (!QFileInfo::exists(target) || !QDesktopServices::openUrl(QUrl::fromLocalFile(target)))
-        detail_->setText("无法打开结果位置：" + QDir::toNativeSeparators(target));
+        detail_->setPlainText("无法打开结果位置：" + QDir::toNativeSeparators(target));
 }
 
 void TaskCenter::reopen() {
-    if (const auto window = dialogs_.value(selectedId())) {
+    if (const auto window = dialogs_.value(selectedId()).dialog) {
         window->showNormal();
         window->raise();
         window->activateWindow();

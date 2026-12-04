@@ -295,7 +295,7 @@ void MainWindow::populateNavigationMenu(QMenu *contextMenu, QTreeWidgetItem *ite
         break;
       case A::RunDatabaseSqlFile:
         handler = &MainWindow::runDatabaseSqlFile;
-        title = "运行 SQL 文件…"; objectName = "contextRunDatabaseSqlFile";
+        title = "执行 SQL 文件…"; objectName = "contextRunDatabaseSqlFile";
         break;
       case A::DatabaseDictionary:
         handler = &MainWindow::showDatabaseDictionary;
@@ -312,7 +312,7 @@ void MainWindow::populateNavigationMenu(QMenu *contextMenu, QTreeWidgetItem *ite
         QTimer::singleShot(0, this, [this, id, node, handler] { (this->*handler)(id, node); });
       });
       added->setObjectName(objectName);
-      if (action == A::RunDatabaseSqlFile || action == A::EditDatabase)
+      if (action == A::EditDatabase)
         added->setEnabled(idle);
       break;
     }

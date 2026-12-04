@@ -11,7 +11,6 @@
 #include "workspace_pane.hpp"
 #include "navidog/database_tools.hpp"
 #include "navidog/local_store.hpp"
-#include "navidog/script_document.hpp"
 
 #include <QClipboard>
 #include <QContextMenuEvent>
@@ -697,24 +696,6 @@ void MainWindow::openDatabaseSearch(const QString& id, const navidog::CatalogNod
     addWorkspaceTab(pane, "在数据库或 Schema 中查找",
                     navidog::ui::quickActionIcon(navidog::ui::QuickActionIcon::Search, false));
     tabs_->setCurrentWidget(pane);
-}
-
-void MainWindow::runDatabaseSqlFile(const QString& id, const navidog::CatalogNode& node) {
-    const auto path = QFileDialog::getOpenFileName(this, "选择要运行的 SQL 文件", {}, "SQL 文件 (*.sql);;所有文件 (*)");
-    if (path.isEmpty()) return;
-    try {
-        const auto document = navidog::readScriptDocument(path);
-        if (document.text.trimmed().isEmpty()) { status_->setText("SQL 文件没有内容"); return; }
-        newQuery(document.text, id, node.database, navidog::WorkspaceTabKind::Query, node.schema);
-        currentPane()->setScriptDocument(document);
-        if (navidog::ui::MessageDialog::question(this, "运行 SQL 文件",
-                QString("将在 %1 执行 %2。继续执行？").arg(node.name, QFileInfo(path).fileName()),
-                QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) == QMessageBox::Yes)
-            runCurrent();
-        else status_->setText("SQL 文件已加载，等待执行");
-    } catch (const std::exception& e) {
-        showError("读取 SQL 文件失败", QString::fromUtf8(e.what()));
-    }
 }
 
 void MainWindow::showDatabaseDictionary(const QString& id, const navidog::CatalogNode& node) {

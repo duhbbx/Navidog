@@ -7,6 +7,7 @@
 #include "source_design.hpp"
 #include "object_management.hpp"
 #include "server_accounts.hpp"
+#include "sql_file_task.hpp"
 namespace navidog {
 enum class NodeAction { GenerateSql, Separator, NewConnection, DuplicateConnection, NewGroup, ServerAccounts, Connect, Disconnect, EditConnection, RenameConnection, MoveConnection, DeleteConnection, RenameGroup, DeleteGroup, OpenDatabase, CloseDatabase, NewDatabase, NewSchema, DropNamespace, NamespaceProperties, EditDatabase, DatabaseConsole, RunDatabaseSqlFile, DumpDatabaseSql, DatabaseDictionary, SearchDatabase, NewQuery, NewTable, AlterTable, Refresh, CopyName, Preview, Definition, FastOpen, RenameTable, DropTable, DeleteRows, TruncateTable, CopyTable, ImportTable, ExportTable, DumpTable, Dictionary, MaintainTable, CopyTableReference, PasteTable, TablePermissions, GenerateTableData, TableModel, TableBI, ShareTable, ManageTableGroup, TableViews, RenameTableGroup, DeleteTableGroup, NewTableChild, EditTableChild, DeleteTableChild, EnableTableChild, DisableTableChild, NewSource, NewSourceList, EditSource, DropSource, DropCascade, CompileObject, RenameObject, ObjectProperties, DebugSource, CallSource, MongoCreateCollection, MongoInsertDocument, MongoCreateIndex, MongoDropIndex, MongoDropCollection, ImportConnections, ExportConnection, EnableTrigger, DisableTrigger, TriggerFunction, OpenQueryLibrary, NewSnippet, NewSnippetGroup, RenameSnippetGroup, RemoveSnippetGroup, EditSnippet, OpenSnippet, ReferenceSnippet, ArchiveSnippet, ArchivedSnippets, ExportSnippet, ClearAllTables, DropAllTables };
 inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false,DatabaseKind driver=DatabaseKind::Unknown) {
@@ -201,7 +202,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if(driver==DatabaseKind::Dameng) {
         if(kind=="schema")
             return {opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,
-                    A::Separator,A::NewQuery,A::DatabaseConsole,A::RunDatabaseSqlFile,
+                    A::Separator,A::NewQuery,A::DatabaseConsole,
                     A::SearchDatabase,A::Separator,A::Refresh,A::CopyName};
         if(kind=="table" || kind=="view")
             return {A::Preview,A::Definition,A::Separator,A::Refresh,A::CopyName};
@@ -228,7 +229,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
             a<<A::NewTable;
             if(supportsSourceDesign(driver,"view"))a<<A::NewSourceList;
         }
-        a<<A::Separator<<A::DatabaseConsole<<A::RunDatabaseSqlFile;
+        a<<A::Separator<<A::DatabaseConsole;
         if(supportsDatabaseSqlDump(driver,kind=="schema"))a<<A::DumpDatabaseSql;
         return a<<A::DatabaseDictionary<<A::TableModel<<A::SearchDatabase<<A::Separator<<A::Refresh<<A::CopyName;
     }
@@ -277,6 +278,11 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
 inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,DatabaseKind driver=DatabaseKind::Unknown) {
     using A=NodeAction;
     auto actions=baseNodeActions(kind,opened,driver);
+    if ((kind == "connection" || kind == "database" || kind == "schema") && supportsSqlFileTasks(driver)) {
+        auto after = actions.indexOf(A::DatabaseConsole);
+        if (after < 0) after = actions.indexOf(A::NewQuery);
+        actions.insert(after >= 0 ? after + 1 : actions.size(), A::RunDatabaseSqlFile);
+    }
     if (!supportsBulkTables(driver,kind)) return actions;
     const bool single=kind=="table" || kind=="mongoCollection" || kind=="cassandraTable";
     actions.removeAll(A::TruncateTable);

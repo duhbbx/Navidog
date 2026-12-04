@@ -6858,16 +6858,16 @@ a
             QTimer::singleShot(20,&window,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;QStringList labels;for(auto* a:menu->actions())labels<< (a->isSeparator()?"---":a->text());const auto* create=menu->findChild<QAction*>("contextNewSchema");const auto* drop=menu->findChild<QAction*>("contextDropNamespace");const auto screenshot=qEnvironmentVariable("NAVIDOG_MENU_SCREENSHOT");const bool captured=item!=root || screenshot.isEmpty() || menu->grab().save(screenshot);checked=true;menu->close();QCOMPARE(labels,expected);if(create)QCOMPARE(create->isEnabled(),enabled);if(drop)QCOMPARE(drop->isEnabled(),enabled);QVERIFY(captured);});
             tree->setCurrentItem(item);QTest::keyClick(tree,Qt::Key_F10,Qt::ShiftModifier);QVERIFY(checked);
         };
-        inspect(root,{"打开连接","---","编辑连接…","新建连接…","删除连接…","复制连接…","重命名…","导出连接…","---","新建数据库…","新建查询","用户与权限","在连接中查找…","---","管理组","---","刷新"},true);
+        inspect(root,{"打开连接","---","编辑连接…","新建连接…","删除连接…","复制连接…","重命名…","导出连接…","---","新建数据库…","新建查询","执行 SQL 文件…","用户与权限","在连接中查找…","---","管理组","---","刷新"},true);
         // Catalog fixtures only; never connect these profiles to any server.
         navidog::ProfileStore store(directory.filePath("navidog.sqlite"));auto profiles=store.load();navidog::ConnectionProfile pg;pg.id="pg-menu-fixture";pg.name="PG fixture";pg.driver=navidog::DatabaseKind::PostgreSQL;pg.database="owned";pg.readOnly=true;profiles<<pg;store.save(profiles);
         MainWindow pgWindow(directory.path());pgWindow.show();tree=pgWindow.findChild<QTreeWidget*>("connectionTree");auto* parent=tree->topLevelItem(1);
         navidog::CatalogNode node;node.kind="database";node.name=node.database="owned";auto* database=new QTreeWidgetItem(parent,{node.name});database->setData(0,Qt::UserRole,pg.id);database->setData(0,Qt::UserRole+2,QVariant::fromValue(node));
         // Mark the parent loaded before expanding to avoid fixture network access.
         parent->setData(0,Qt::UserRole+3,true);parent->setExpanded(true);
-        inspect(database,{"打开数据库","---","编辑数据库…","新建数据库…","新建 Schema…","删除数据库…","数据库属性","---","新建查询","---","命令列","运行 SQL 文件…","转储 SQL 文件","数据库字典…","逆向到 ER 图…","在数据库中查找…","---","清空所有表数据…","删除所有表…","---","刷新","复制名称"},false);
+        inspect(database,{"打开数据库","---","编辑数据库…","新建数据库…","新建 Schema…","删除数据库…","数据库属性","---","新建查询","---","命令列","执行 SQL 文件…","转储 SQL 文件","数据库字典…","逆向到 ER 图…","在数据库中查找…","---","清空所有表数据…","删除所有表…","---","刷新","复制名称"},false);
         node.kind="schema";node.name=node.schema="draft";database->setData(0,Qt::UserRole+2,QVariant::fromValue(node));
-        inspect(database,{"打开 Schema","---","新建数据库…","新建 Schema…","删除 Schema…","级联删除Schema…","Schema 属性","---","新建查询","新建表…","新建对象","---","命令列","运行 SQL 文件…","转储 SQL 文件","数据库字典…","逆向到 ER 图…","在 Schema 中查找…","---","清空所有表数据…","删除所有表…","---","刷新","复制名称"},false);
+        inspect(database,{"打开 Schema","---","新建数据库…","新建 Schema…","删除 Schema…","级联删除Schema…","Schema 属性","---","新建查询","新建表…","新建对象","---","命令列","执行 SQL 文件…","转储 SQL 文件","数据库字典…","逆向到 ER 图…","在 Schema 中查找…","---","清空所有表数据…","删除所有表…","---","刷新","复制名称"},false);
     }
     void bulkTableMenusRequireExactConfirmation() {
         QTemporaryDir directory;
@@ -7202,6 +7202,7 @@ a
     }
 
     void databaseMenuRunsAndDumpsSqlFiles() {
+        using namespace navidog;
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         navidog::ConnectionProfile profile;
@@ -7249,11 +7250,49 @@ a
         confirmScript = true;
         respond.start(25);
         auto *run = menu.findChild<QAction *>("contextRunDatabaseSqlFile");
-        QVERIFY(run && run->isEnabled());
-        QSignalSpy finished(&window, &MainWindow::queryFinished);
+        QVERIFY(run && run->isEnabled() && !run->icon().isNull());
+        auto* tasks = window.findChild<BackgroundTasks*>("backgroundTasks");
+        QVERIFY(tasks);
+        const auto gate = cancellation();
+        const auto blocker = tasks->submit({"Hold test", {}, QFileInfo(profile.database).canonicalFilePath(), {}},
+            [gate](const TaskContext& context) {
+                while (!gate->load() && !context.cancel->load()) QThread::msleep(4);
+                return TaskResult{};
+            });
+        QVERIFY(!blocker.isEmpty());
         run->trigger();
-        QTRY_COMPARE(finished.count(), 1);
+        QTRY_VERIFY(window.findChild<QDialog*>("sqlFileTaskDialog"));
+        auto* runner = window.findChild<QDialog*>("sqlFileTaskDialog");
+        QVERIFY(runner->isVisible());
+        QVERIFY(!runner->isModal());
+        runner->findChild<QPushButton*>("browseSqlTaskFiles")->click();
+        auto* start = runner->findChild<QPushButton*>("executeSqlFiles");
+        QVERIFY(start && start->isEnabled());
+        if (!qEnvironmentVariableIsEmpty("NAVIDOG_SQL_FILE_SCREENSHOT"))
+            QVERIFY(runner->grab().save(qEnvironmentVariable("NAVIDOG_SQL_FILE_SCREENSHOT")));
+        start->click();
         QVERIFY(!confirmScript);
+        const auto taskId = tasks->history().value(0).id;
+        QVERIFY(!taskId.isEmpty() && taskId != blocker);
+        QCOMPARE(tasks->info(taskId)->state, TaskState::Queued);
+        runner->findChild<QPushButton*>("hideSqlFileTask")->click();
+        QVERIFY(!runner->isVisible());
+        window.findChild<QPushButton*>("taskCenterButton")->click();
+        auto* taskList = window.findChild<QTableView*>("backgroundTaskList");
+        QVERIFY(taskList && taskList->isVisible());
+        taskList->selectRow(0);
+        auto* restoreTask = window.findChild<QPushButton*>("restoreTaskWindow");
+        QVERIFY(restoreTask->isEnabled());
+        restoreTask->click();
+        QVERIFY(runner->isVisible());
+        runner->close();
+        gate->store(true);
+        QTRY_COMPARE(tasks->info(taskId)->state, TaskState::Succeeded);
+        QVERIFY(!runner->isVisible());
+        QVERIFY(restoreTask->isEnabled());
+        if (!qEnvironmentVariableIsEmpty("NAVIDOG_SQL_TASK_CENTER_SCREENSHOT"))
+            QVERIFY(taskList->window()->grab().save(qEnvironmentVariable("NAVIDOG_SQL_TASK_CENTER_SCREENSHOT")));
+        taskList->window()->hide();
         auto db = navidog::connectDatabase(profile);
         const auto rows = db->execute("SELECT value FROM menu_fixture", {}, navidog::cancellation()).rows;
         QCOMPARE(rows.value(0).value(0).toString(), QString("owned-marker"));

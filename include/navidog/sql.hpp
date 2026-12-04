@@ -1,5 +1,6 @@
 #pragma once
 #include <string>
+#include <cstddef>
 #include <string_view>
 #include <vector>
 
@@ -19,7 +20,8 @@ struct StatementSpan { std::size_t begin,end; bool compound; };
 // (required by MERGE). Never invents a missing terminator or rewrites SQL.
 std::string_view statementSource(std::string_view,StatementSpan,Dialect);
 // Splits client scripts, preserving quoted bodies; the server validates syntax.
-std::vector<StatementSpan> splitStatements(std::string_view,Dialect);
+struct ScriptLimits { std::size_t bytes = 4 * 1024 * 1024, statements = 200; };
+std::vector<StatementSpan> splitStatements(std::string_view,Dialect,ScriptLimits = {});
 bool isSingleStatement(std::string_view, Dialect, std::string& error);
 // Whitespace-only lexical formatter; token spelling and comments are preserved.
 std::string format(std::string_view, Dialect);
