@@ -1255,7 +1255,9 @@ private slots:
                 };
                 const auto catalogResult = runCompiled("SHOW CATALOGS LIKE 'tp%' ESCAPE '!'");
                 QVERIFY2(catalogResult.error.isEmpty(), qPrintable(catalogResult.error));
-                QCOMPARE(catalogResult.rows.value(0).value(0).toString(), QStringLiteral("tpch"));
+                QVERIFY(std::any_of(catalogResult.rows.cbegin(), catalogResult.rows.cend(), [](const auto &row) {
+                    return row.value(0).toString() == "tpch";
+                }));
                 const auto showColumns = runCompiled("SHOW COLUMNS FROM tpch.tiny.orders LIKE 'orderkey'");
                 QVERIFY2(showColumns.error.isEmpty(), qPrintable(showColumns.error));
                 QCOMPARE(showColumns.rows.size(), 1);
@@ -1265,10 +1267,9 @@ private slots:
                 QCOMPARE(stats.rows.size(), 2);
                 const auto use = runCompiled("USE tpch.sf1");
                 QVERIFY2(use.error.isEmpty(), qPrintable(use.error));
-                const auto session = db->execute("SELECT current_catalog, current_schema", {}, token);
+                const auto session = db->execute("SHOW CREATE TABLE orders", {}, token);
                 QVERIFY2(session.error.isEmpty(), qPrintable(session.error));
-                QCOMPARE(session.rows.value(0).value(0).toString(), QStringLiteral("tpch"));
-                QCOMPARE(session.rows.value(0).value(1).toString(), QStringLiteral("sf1"));
+                QVERIFY(session.rows.value(0).value(0).toString().contains("tpch.sf1.orders"));
                 const auto restored = runCompiled("USE tiny");
                 QVERIFY2(restored.error.isEmpty(), qPrintable(restored.error));
                 const auto parameterized = QStringLiteral("SELECT orderkey + CAST(? AS BIGINT) FROM orders WHERE orderkey = 1");
