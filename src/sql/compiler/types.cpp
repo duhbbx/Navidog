@@ -84,7 +84,7 @@ TypeId TypeContext::intern(SqlType type,std::size_t limit) {
      static_cast<unsigned>(type.intervalLeading)>static_cast<unsigned>(IntervalField::Second) ||
      static_cast<unsigned>(type.intervalTrailing)>static_cast<unsigned>(IntervalField::Second) ||
      static_cast<unsigned>(type.intervalUnit)>static_cast<unsigned>(IntervalUnit::SecondMicrosecond) ||
-     (type.intervalLeadingPrecision && (*type.intervalLeadingPrecision<0 || *type.intervalLeadingPrecision>9)) ||
+     (type.intervalLeadingPrecision && (*type.intervalLeadingPrecision<0 || *type.intervalLeadingPrecision>18)) ||
      (type.bits && (*type.bits<1 || *type.bits>128)))throw std::invalid_argument("invalid SQL type descriptor");
   const auto bytes = typeBytes(type);
   if(bytes>65536)throw std::length_error("SQL type descriptor payload limit exceeded");

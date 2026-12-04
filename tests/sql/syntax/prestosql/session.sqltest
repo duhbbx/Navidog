@@ -1,0 +1,14 @@
+case legacy-path-role-and-interval valid <<SQL
+SET PATH tiny, tpch.sf1;
+SET ROLE ALL;
+SET ROLE "catalog_reader";
+SELECT CURRENT_PATH, CAST(INTERVAL '1' DAY AS INTERVAL DAY TO SECOND);
+SQL
+
+case catalog-role-qualifier-is-modern syntax-error UnsupportedVersion <<SQL
+SET ROLE ALL IN tpch;
+SQL
+
+case set-time-zone-is-modern syntax-error UnsupportedVersion <<SQL
+SET TIME ZONE LOCAL;
+SQL

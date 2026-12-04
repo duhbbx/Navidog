@@ -101,6 +101,9 @@ enum class SqlFeature {
   TrinoMaterializedViewGracePeriod,
   TrinoMaterializedViewStaleness,
   TrinoCurrentNamespace,
+  TrinoSetTimeZone,
+  TrinoRoleCatalog,
+  TrinoIntervalPrecision,
   Count
 };
 

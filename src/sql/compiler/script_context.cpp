@@ -703,6 +703,7 @@ void ScriptContext::invalidate() {
   d->oracleSessionSchema.reset();
   d->trinoCatalog.reset();
   d->trinoSchema.reset();
+  d->names.trinoRoutinePath.reset();
   d->oracleGroupByPosition.reset();
   d->oracleTablespaces.clear();
   d->names.tiDbReadContext = TiDbReadContext::Current;
@@ -736,6 +737,7 @@ NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext resu
   if (d->oracleSessionSchema) result.schema = *d->oracleSessionSchema;
   if (d->trinoCatalog) result.database = *d->trinoCatalog;
   if (d->trinoSchema) result.schema = *d->trinoSchema;
+  if (d->dialect == Dialect::Trino) result.trinoRoutinePath = d->names.trinoRoutinePath;
   if (d->oracleGroupByPosition) result.oracleGroupByPositionEnabled = *d->oracleGroupByPosition;
   if (d->dialect == Dialect::TiDB) result.tiDbReadContext = d->names.tiDbReadContext;
   if (d->dialect == Dialect::PostgreSQL) {
@@ -2184,6 +2186,10 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     if (setting.action == TrinoSessionAction::Use && !setting.name.empty()) {
       if (setting.name.size() == 2) d->trinoCatalog = setting.name.front();
       d->trinoSchema = setting.name.back();
+    } else if (setting.action == TrinoSessionAction::SetPath) {
+      d->names.trinoRoutinePath = std::make_shared<const std::vector<std::vector<std::string>>>(setting.path);
+    } else if (setting.action == TrinoSessionAction::SetRole) {
+      d->inherited = false;
     }
     return {};
   }

@@ -2462,11 +2462,25 @@ void oracleRoutineAlterJson(std::ostream &out, const std::optional<BasicOracleRo
 template<class QName, class WriteName>
 void trinoSessionJson(std::ostream &out, const std::optional<BasicTrinoSession<QName>> &spec, WriteName writeName) {
   if (!spec) return;
-  using Action = TrinoSessionAction;
-  out << ",\"trinoSession\":{\"action\":" << json(spec->action == Action::Use ? "USE" :
-      spec->action == Action::SetProperty ? "SET SESSION" : "RESET SESSION") << ",\"name\":";
+  out << ",\"trinoSession\":{\"action\":" << json(trinoSessionActionName(spec->action)) << ",\"name\":";
   writeName(spec->name);
   if (spec->value) out << ",\"value\":" << spec->value;
+  if (!spec->path.empty()) {
+    out << ",\"path\":[";
+    for (std::size_t index = 0; index < spec->path.size(); ++index) {
+      if (index) out << ',';
+      writeName(spec->path[index]);
+    }
+    out << ']';
+  }
+  if (spec->action == TrinoSessionAction::SetRole) {
+    out << ",\"role\":" << json(spec->role == TrinoRoleSelection::All ? "ALL" :
+        spec->role == TrinoRoleSelection::None ? "NONE" : "NAMED");
+    if (!spec->roleCatalog.empty()) {
+      out << ",\"roleCatalog\":";
+      writeName(spec->roleCatalog);
+    }
+  }
   out << ",\"origin\":";
   range(out, spec->origin);
   out << '}';
@@ -3983,6 +3997,14 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     if (m.context.db2RoutinePath) {
       out << ",\"db2RoutinePath\":";
       strings(out, *m.context.db2RoutinePath);
+    }
+    if (m.context.trinoRoutinePath) {
+      out << ",\"trinoRoutinePath\":[";
+      for (std::size_t i = 0; i < m.context.trinoRoutinePath->size(); ++i) {
+        if (i) out << ',';
+        strings(out, m.context.trinoRoutinePath->at(i));
+      }
+      out << ']';
     }
     sqlServerOutputJson(out, m.sqlServerOutput);
     hierarchyJson(out, m.hierarchy);

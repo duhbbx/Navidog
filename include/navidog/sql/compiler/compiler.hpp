@@ -1561,12 +1561,17 @@ template<class Name, class QName> struct BasicInspection {
 using InspectionSyntax = BasicInspection<NamePart, QualifiedName>;
 using ModelInspection = BasicInspection<std::string, std::vector<std::string>>;
 
-enum class TrinoSessionAction { Use, SetProperty, ResetProperty };
+enum class TrinoSessionAction { Use, SetProperty, ResetProperty, SetPath, SetRole, SetTimeZone };
+enum class TrinoRoleSelection { Named, All, None };
+std::string_view trinoSessionActionName(TrinoSessionAction);
 template<class QName> struct BasicTrinoSession {
   TrinoSessionAction action = TrinoSessionAction::Use;
   QName name;
   ExprId value = 0;
   SourceRange origin;
+  std::vector<QName> path;
+  QName roleCatalog;
+  TrinoRoleSelection role = TrinoRoleSelection::Named;
 };
 
 // SQLite's optional PRAGMA argument is a signed number or a name/string.
@@ -3446,6 +3451,7 @@ struct NameResolutionContext {
   std::shared_ptr<const LocalBindingScope> localScope = {};
   bool firebirdPsql = false;
   bool firebirdDmlTrigger = false;
+  std::shared_ptr<const std::vector<std::vector<std::string>>> trinoRoutinePath = {};
   const std::vector<ExternalSymbol> &localSymbols() const;
   void clearLocalSymbols();
 };

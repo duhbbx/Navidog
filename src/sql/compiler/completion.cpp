@@ -9735,7 +9735,7 @@ class Completer {
         words.insert(words.end(), {"GRANT", "REVOKE"});
       if (dialect == Dialect::Trino) {
         words = {"SELECT", "WITH", "VALUES", "TABLE", "INSERT INTO", "DELETE FROM", "CREATE TABLE", "CREATE VIEW",
-                 "ALTER TABLE", "DROP", "EXPLAIN", "SHOW", "DESCRIBE", "USE", "SET SESSION", "RESET SESSION",
+                 "ALTER TABLE", "DROP", "EXPLAIN", "SHOW", "DESCRIBE", "USE", "SET SESSION", "RESET SESSION", "SET PATH", "SET ROLE",
                  "PREPARE", "EXECUTE", "DEALLOCATE PREPARE", "CREATE MATERIALIZED VIEW",
                  "REFRESH MATERIALIZED VIEW", "DROP MATERIALIZED VIEW"};
         if (options.language.extension != SqlExtension::PrestoSql) words.insert(words.end(), {"UPDATE", "MERGE INTO"});
@@ -9743,6 +9743,8 @@ class Completer {
           words.push_back("ALTER MATERIALIZED VIEW");
         if (featureStatus(dialect, options.language, SqlFeature::TrinoExecuteImmediate) == FeatureStatus::Available)
           words.push_back("EXECUTE IMMEDIATE");
+        if (featureStatus(dialect, options.language, SqlFeature::TrinoSetTimeZone) == FeatureStatus::Available)
+          words.push_back("SET TIME ZONE");
       }
       if (dialect == Dialect::Firebird) {
         words = {"SELECT", "WITH", "INSERT INTO", "UPDATE", "UPDATE OR INSERT INTO", "DELETE FROM",

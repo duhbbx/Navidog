@@ -763,6 +763,9 @@ class Printer {
           fail("invalid interval expression",DiagnosticCode::InvalidQueryShape);
         const auto &s=*e.interval;
         if(const auto error=validateIntervalSpec(s,dialect);!error.empty())fail(error,DiagnosticCode::InvalidQueryShape);
+        if (trino() && (s.leadingPrecision || s.fractionalPrecision) &&
+            !hasFeatureGrammar({dialect, targetExtension}, SqlFeature::TrinoIntervalPrecision))
+          fail("Trino interval precision requires release 484 or newer", DiagnosticCode::UnsupportedVersion);
         put("INTERVAL ");
         if(mysql()) {
           if(e.operands.size()!=1 || s.mysqlUnit==IntervalUnit::None || !*intervalUnitName(s.mysqlUnit))fail("invalid MySQL interval shape");
@@ -773,13 +776,13 @@ class Printer {
           literal(e.value,false);
           if(s.leading!=IntervalField::None) {
             put(std::string(" ")+intervalFieldName(s.leading));
-            if((oracle() || h2()) && s.leadingPrecision) {
+            if((oracle() || h2() || trino()) && s.leadingPrecision) {
               put("("+std::to_string(*s.leadingPrecision));
               if(s.leading==IntervalField::Second && s.fractionalPrecision)put(","+std::to_string(*s.fractionalPrecision));
               put(")");
             }
             if(s.trailing!=IntervalField::None)put(std::string(" TO ")+intervalFieldName(s.trailing));
-            if(s.fractionalPrecision && !s.prefixPrecision && (!(oracle() || h2()) || s.leading!=IntervalField::Second))
+            if(s.fractionalPrecision && !s.prefixPrecision && (!(oracle() || h2() || trino()) || s.leading!=IntervalField::Second))
               put("("+std::to_string(*s.fractionalPrecision)+")");
           }
         }
@@ -5509,12 +5512,39 @@ public:
         fail("Trino session statements require the native catalog and session semantics");
       const auto &command = *q.trinoSession;
       using Action = TrinoSessionAction;
-      put(command.action == Action::Use ? "USE " :
-          command.action == Action::SetProperty ? "SET SESSION " : "RESET SESSION ");
-      name(command.name);
-      if (command.action == Action::SetProperty) {
+      put(trinoSessionActionName(command.action));
+      put(" ");
+      switch (command.action) {
+      case Action::Use:
+      case Action::ResetProperty:
+        name(command.name);
+        break;
+      case Action::SetProperty:
+        name(command.name);
         put(" = ");
         expr(q, command.value);
+        break;
+      case Action::SetPath:
+        if (command.path.empty()) fail("SET PATH requires at least one entry", DiagnosticCode::InvalidQueryShape);
+        separated(command.path, [&](const auto &entry) { name(entry); });
+        break;
+      case Action::SetRole:
+        if (program.sourceExtension != targetExtension)
+          fail("Trino and legacy PrestoSQL use different implicit role scopes");
+        if (command.role == TrinoRoleSelection::All) put("ALL");
+        else if (command.role == TrinoRoleSelection::None) put("NONE");
+        else name(command.name);
+        if (!command.roleCatalog.empty()) {
+          put(" IN ");
+          name(command.roleCatalog);
+        }
+        break;
+      case Action::SetTimeZone:
+        if (!hasFeatureGrammar({dialect, targetExtension}, SqlFeature::TrinoSetTimeZone))
+          fail("SET TIME ZONE requires Trino 359 or newer", DiagnosticCode::UnsupportedVersion);
+        if (command.value) expr(q, command.value);
+        else put("LOCAL");
+        break;
       }
       break;
     }
@@ -6715,11 +6745,16 @@ void Printer::type(const BasicTypeSpec<std::vector<std::string>> &t, std::size_t
     const auto &s=*t.intervalType;
     if(upper(t.name.back())!="INTERVAL" || t.name.size()!=1 || (!t.nameQuoted.empty() && t.nameQuoted[0]) || !t.arguments.empty())fail("invalid structured interval type");
     if(const auto error=validateIntervalSpec(s,dialect);!error.empty())fail(error,DiagnosticCode::InvalidQueryShape);
+    if ((trino() || program.sourceDialect == Dialect::Trino) && program.sourceDialect != dialect)
+      fail("Trino interval types require native field range and precision semantics");
+    if (trino() && (s.leadingPrecision || s.fractionalPrecision) &&
+        !hasFeatureGrammar({dialect, targetExtension}, SqlFeature::TrinoIntervalPrecision))
+      fail("Trino interval precision requires release 484 or newer", DiagnosticCode::UnsupportedVersion);
     if(oracle() && !((s.leading==IntervalField::Year && s.trailing==IntervalField::Month) || (s.leading==IntervalField::Day && s.trailing==IntervalField::Second)))fail("invalid Oracle interval type range");
     if(s.prefixPrecision)put("("+std::to_string(*s.fractionalPrecision)+")");
     if(s.leading!=IntervalField::None) {
       put(std::string(" ")+intervalFieldName(s.leading));
-      const bool combined = h2() && s.leading == IntervalField::Second && s.leadingPrecision && s.fractionalPrecision;
+      const bool combined = (h2() || trino()) && s.leading == IntervalField::Second && s.leadingPrecision && s.fractionalPrecision;
       if(s.leadingPrecision) {
         put("("+std::to_string(*s.leadingPrecision));
         if(combined)put(","+std::to_string(*s.fractionalPrecision));

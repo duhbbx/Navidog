@@ -3636,6 +3636,20 @@ public:
 }
 void inferSqlTypes(Compilation &compilation, const std::vector<QueryId> &bindingOrder) {
   Inference(compilation).run(bindingOrder);
+  if (compilation.dialect != Dialect::Trino) return;
+  for (const auto &query : compilation.model.queries) {
+    checkStop(compilation);
+    if (!query.trinoSession || query.trinoSession->action != TrinoSessionAction::SetTimeZone ||
+        !query.trinoSession->value) continue;
+    const auto &value = query.expressions.at(query.trinoSession->value);
+    const auto &type = compilation.model.types.get(value.sqlType);
+    const bool dayTime = type.family == TypeFamily::Interval && type.intervalLeading != IntervalField::Year &&
+                         type.intervalLeading != IntervalField::Month;
+    const bool text = type.family == TypeFamily::VarCharacter || type.family == TypeFamily::String;
+    if (type.family != TypeFamily::Unknown && ((!dayTime && !text) || type.arrayDimensions))
+      compilation.report(DiagnosticCode::InvalidQueryShape, value.origin,
+                         "SET TIME ZONE requires a VARCHAR value or a day-time interval");
+  }
 }
 SqlType postgresCycleMarkType(Compilation &c, const ModelExpression &mark, const ModelExpression &normal) {
   const auto typeOf = [&](const ModelExpression &entry) {

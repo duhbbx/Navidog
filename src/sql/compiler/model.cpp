@@ -2743,8 +2743,16 @@ public:
       m.transactionEffect = TransactionEffect::Dynamic;
     if (s.trinoSession) {
       const auto &syntax = *s.trinoSession;
-      m.trinoSession = BasicTrinoSession<std::vector<std::string>>{
-          syntax.action, qualified(c, syntax.name), ids.at(syntax.value), syntax.origin};
+      auto &command = m.trinoSession.emplace();
+      command.action = syntax.action;
+      command.name = qualified(c, syntax.name);
+      command.value = ids.at(syntax.value);
+      command.origin = syntax.origin;
+      command.role = syntax.role;
+      command.roleCatalog = qualified(c, syntax.roleCatalog);
+      for (const auto &entry : syntax.path) command.path.push_back(qualified(c, entry));
+      if (const auto range = trinoColumnOrQuery(c, syntax.value))
+        c.report(DiagnosticCode::InvalidQueryShape, *range, "Trino session values cannot reference columns or subqueries");
       m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
     }
     if (s.inspection) {

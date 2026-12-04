@@ -1289,6 +1289,21 @@ private slots:
                     QCOMPARE(namespaceValues.rows[0][2].toString(), QStringLiteral("tiny"));
                 }
                 QCOMPARE(namespaceValues.rows[0].back().toString(), QStringLiteral("2026-01-01"));
+                const auto path = runCompiled("SET PATH tiny, tpch.sf1");
+                QVERIFY2(path.error.isEmpty(), qPrintable(path.error));
+                const auto pathValue = runCompiled("SELECT CURRENT_PATH");
+                QVERIFY2(pathValue.error.isEmpty(), qPrintable(pathValue.error));
+                QVERIFY(pathValue.rows.value(0).value(0).toString().contains("tiny"));
+                QVERIFY(pathValue.rows.value(0).value(0).toString().contains("sf1"));
+                const auto role = runCompiled("SET ROLE ALL");
+                QVERIFY2(role.error.isEmpty(), qPrintable(role.error));
+                if (trino) {
+                    const auto zone = runCompiled("SET TIME ZONE INTERVAL -'08:30' HOUR TO MINUTE");
+                    QVERIFY2(zone.error.isEmpty(), qPrintable(zone.error));
+                    QCOMPARE(runCompiled("SELECT current_timezone()").rows.value(0).value(0).toString(), QStringLiteral("-08:30"));
+                    const auto restoredZone = runCompiled("SET TIME ZONE LOCAL");
+                    QVERIFY2(restoredZone.error.isEmpty(), qPrintable(restoredZone.error));
+                }
                 const auto parameterized = QStringLiteral("SELECT orderkey + CAST(? AS BIGINT) FROM orders WHERE orderkey = 1");
                 const auto inspected = inspectQueryParameters(profile.driver, parameterized, profile.database, "tiny", snapshot);
                 const auto bound = bindQueryParameters(inspected, {41});

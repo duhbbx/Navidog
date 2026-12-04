@@ -373,6 +373,7 @@ protected:
   ExprId typedLiteral();
   bool intervalAhead() const;
   ExprId intervalExpression();
+  IntervalSpec trinoIntervalQualifier();
   IntervalUnit mySqlIntervalUnit();
   ExprId extractExpression();
   void intervalTypeTail(BasicTypeSpec<QualifiedName> &);

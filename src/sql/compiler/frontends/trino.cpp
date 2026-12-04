@@ -329,7 +329,10 @@ Statement TrinoParser::dialectPrepared() {
 }
 
 bool TrinoParser::sessionStatementAhead() const {
-  return at("USE") || ((at("SET") || at("RESET")) && at("SESSION", 1));
+  return at("USE") || (at("RESET") && at("SESSION", 1)) ||
+      (at("SET") && (at("SESSION", 1) || at("PATH", 1) || at("ROLE", 1) || at("TIME", 1) ||
+        (nameCompletionProbe_ && tokens_.at(std::min(cursor_ + 1, tokens_.size() - 1)).range.begin ==
+                                 nameCompletionProbe_->offset)));
 }
 
 ExprId TrinoParser::specializedValue() {
@@ -343,28 +346,87 @@ ExprId TrinoParser::specializedValue() {
 }
 
 Statement TrinoParser::sessionStatement() {
+  using Action = TrinoSessionAction;
   Statement s;
   s.kind = StatementKind::TrinoSession;
   auto &command = s.trinoSession.emplace();
   command.origin.begin = current().range.begin;
+  const auto offer = [&](std::initializer_list<const char *> words) {
+    if (completionNameAhead()) nameCompletionProbe_->keywords.assign(words.begin(), words.end());
+  };
   if (eat("USE")) {
     command.name = referencedName(NameCompletionKind::Schema);
   } else {
-    command.action = eat("SET") ? TrinoSessionAction::SetProperty : TrinoSessionAction::ResetProperty;
-    if (command.action == TrinoSessionAction::ResetProperty) expect("RESET");
-    expect("SESSION");
-    if (at("AUTHORIZATION") && !at("=", 1))
-      fail("session authorization commands need a dedicated principal parser", DiagnosticCode::UnsupportedSyntax);
-    command.name = qualifiedName();
-    if (command.action == TrinoSessionAction::SetProperty) {
-      expect("=");
-      command.value = expression();
+    const bool set = eat("SET");
+    if (!set) expect("RESET");
+    const auto zone = featureStatus(context_.dialect, context_.options, SqlFeature::TrinoSetTimeZone);
+    if (set) {
+      offer({"SESSION", "PATH", "ROLE"});
+      if (zone == FeatureStatus::Available && completionNameAhead())
+        nameCompletionProbe_->keywords.emplace_back("TIME ZONE");
+    }
+    if (set && eat("PATH")) {
+      command.action = Action::SetPath;
+      do {
+        syntaxNode();
+        if (command.path.size() >= 128) fail("Trino SQL path has too many entries", DiagnosticCode::ResourceLimit);
+        auto path = referencedName(NameCompletionKind::Schema);
+        if (path.size() > 2) fail("Trino SQL path entries use schema or catalog.schema");
+        command.path.push_back(std::move(path));
+      } while (eat(","));
+    } else if (set && eat("ROLE")) {
+      command.action = Action::SetRole;
+      offer({"ALL", "NONE"});
+      if (eat("ALL")) command.role = TrinoRoleSelection::All;
+      else if (eat("NONE")) command.role = TrinoRoleSelection::None;
+      else command.name.push_back(namePart());
+      const auto hasCatalog = featureStatus(context_.dialect, context_.options, SqlFeature::TrinoRoleCatalog) == FeatureStatus::Available;
+      if (hasCatalog) offer({"IN"});
+      if (eat("IN")) {
+        if (!hasCatalog) fail("SET ROLE IN requires Trino 362 or newer", DiagnosticCode::UnsupportedVersion);
+        command.roleCatalog = referencedName(NameCompletionKind::Database);
+        if (command.roleCatalog.size() != 1) fail("Trino SET ROLE IN expects a single catalog name");
+      }
+    } else if (set && eat("TIME")) {
+      if (zone != FeatureStatus::Available)
+        fail("SET TIME ZONE requires Trino 359 or newer", DiagnosticCode::UnsupportedVersion);
+      command.action = Action::SetTimeZone;
+      offer({"ZONE"});
+      expect("ZONE");
+      offer({"LOCAL", "INTERVAL"});
+      if (!eat("LOCAL")) {
+        command.value = expression();
+        requireScalar(command.value);
+      }
+    } else {
+      command.action = set ? Action::SetProperty : Action::ResetProperty;
+      expect("SESSION");
+      if (at("AUTHORIZATION") && !at("=", 1))
+        fail("session authorization commands need a dedicated principal parser", DiagnosticCode::UnsupportedSyntax);
+      command.name = qualifiedName();
+      if (set) {
+        expect("=");
+        command.value = expression();
+        requireScalar(command.value);
+      }
     }
   }
   if (command.name.size() > 2)
     fail("Trino session commands accept at most a catalog and an unqualified name", DiagnosticCode::InvalidQueryShape);
   command.origin.end = previous().range.end;
   return s;
+}
+
+std::string_view trinoSessionActionName(TrinoSessionAction action) {
+  switch (action) {
+  case TrinoSessionAction::Use: return "USE";
+  case TrinoSessionAction::SetProperty: return "SET SESSION";
+  case TrinoSessionAction::ResetProperty: return "RESET SESSION";
+  case TrinoSessionAction::SetPath: return "SET PATH";
+  case TrinoSessionAction::SetRole: return "SET ROLE";
+  case TrinoSessionAction::SetTimeZone: return "SET TIME ZONE";
+  }
+  return {};
 }
 
 Statement TrinoParser::dialectExplain() {
