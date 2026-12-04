@@ -253,7 +253,7 @@ private slots:
             if(kind==DatabaseKind::MariaDB){d.sql.replace("CREATE PACKAGE","CREATE DEFINER=\"fixture\"@\"localhost\" PACKAGE");d.sqlMode="ORACLE";}
             pane.acceptDefinition(d);
             auto* outline=pane.findChild<QTreeWidget*>("sqlOutlineTree");QVERIFY(outline);
-            QTRY_VERIFY_WITH_TIMEOUT(outline->isEnabled() && outline->topLevelItemCount()==1,4500);
+            QTRY_VERIFY2_WITH_TIMEOUT(outline->isEnabled() && outline->topLevelItemCount()==1,qPrintable(databaseKindKey(kind)+": "+pane.findChild<QLabel*>("sqlOutlineStatus")->text()+" / roots="+QString::number(outline->topLevelItemCount())),4500);
             QStringList labels;QTreeWidgetItemIterator it(outline);while(*it){labels<<(*it)->text(0);++it;}
             QVERIFY2(std::any_of(labels.cbegin(),labels.cend(),[](const auto& label){return label.contains("run",Qt::CaseInsensitive);}),qPrintable(databaseKindKey(kind)+": "+labels.join(" / ")));
         }
