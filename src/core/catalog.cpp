@@ -944,7 +944,8 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
          " ORDER BY ordinal_position;";
 }
 static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
-                          const CatalogNode &n, const Cancellation &cancel) {
+                                      const CatalogNode &n, const Cancellation &cancel,
+                                      std::optional<TableDefinition> &definition) {
   if(n.kind=="triggers" && supportsCrossDatabaseTriggers(p.driver))return loadTriggerCatalog(db,p,n,cancel);
   if (p.driver == DatabaseKind::RabbitMq) return loadRabbitMqCatalog(db, n, cancel);
   if (isEtcd(p.driver)) return loadEtcdCatalog(db, p, n, cancel);
@@ -1151,15 +1152,16 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
         trigger.object=trigger.name;trigger.key=row[1].toString();out.nodes<<trigger;}
   } else if (QStringList{"indexes", "foreignKeys", "checks", "triggers"}
                  .contains(n.kind)) {
-    auto definition = readTableDefinition(db, p, n, cancel);
+    if (!definition)
+      definition = readTableDefinition(db, p, n, cancel);
     auto type = n.kind == "indexes"       ? TableObjectKind::Index
                 : n.kind == "foreignKeys" ? TableObjectKind::ForeignKey
                 : n.kind == "checks"      ? TableObjectKind::Check
                                           : TableObjectKind::Trigger;
-    if (type == TableObjectKind::Index && !definition.primaryKeyName.isEmpty())
-      out.nodes << child(n, "primaryKey", definition.primaryKeyName, false,
+    if (type == TableObjectKind::Index && !definition->primaryKeyName.isEmpty())
+      out.nodes << child(n, "primaryKey", definition->primaryKeyName, false,
                          "PRIMARY KEY");
-    for (const auto &o : definition.objects)
+    for (const auto &o : definition->objects)
       if (o.kind == type) {
         auto detail = type == TableObjectKind::ForeignKey
                           ? formatIdentifierList(o.columns, p.driver) + " → " +
@@ -1383,11 +1385,12 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
   }
   return out;
 }
-CatalogResult loadCatalog(Database& db, const ConnectionProfile& p,
-                          const CatalogNode& n, const Cancellation& cancel) {
+static CatalogResult loadCatalogNodes(Database& db, const ConnectionProfile& p,
+                                      const CatalogNode& n, const Cancellation& cancel,
+                                      std::optional<TableDefinition>& definition) {
   if (n.kind == "sequences") return loadSequenceCatalog(db,p,n,cancel);
   if (n.kind == "sequence") return {};
-  auto result = loadBaseCatalog(db,p,n,cancel);
+  auto result = loadBaseCatalog(db,p,n,cancel,definition);
   if (cancel->load() || result.cancelled || !result.error.isEmpty() || !supportsSequences(p.driver)) return result;
   // Protocol presets formerly exposed only service information. Add namespaces
   // for sequence browsing without pretending every preset supports PG tables.
@@ -1406,5 +1409,39 @@ CatalogResult loadCatalog(Database& db, const ConnectionProfile& p,
   if(sequenceFolderParent(p,n) && std::none_of(result.nodes.cbegin(),result.nodes.cend(),[](const auto& item){return item.kind=="sequences";}))
     result.nodes<<child(n,"sequences","序列");
   return result;
+}
+
+CatalogResult loadCatalog(Database &db, const ConnectionProfile &profile,
+                          const CatalogNode &node, const Cancellation &cancel) {
+  std::optional<TableDefinition> definition;
+  return loadCatalogNodes(db, profile, node, cancel, definition);
+}
+
+QVector<CatalogChildCount> countCatalogChildren(Database &db, const ConnectionProfile &profile,
+                                               const QVector<CatalogNode> &folders,
+                                               bool showSystemObjects, const Cancellation &cancel) {
+  QVector<CatalogChildCount> counts(folders.size());
+  std::optional<TableDefinition> definition;
+  // The caller may stop between folders without interrupting the existing session.
+  const auto readToken = cancellation();
+  for (int i = 0; i < folders.size() && !cancel->load(); ++i) {
+    const auto &folder = folders.at(i);
+    const auto &first = folders.first();
+    const bool sameObject = folder.database == first.database && folder.schema == first.schema &&
+                            folder.object == first.object;
+    try {
+      const auto result = sameObject ? loadCatalogNodes(db, profile, folder, readToken, definition)
+                                    : loadCatalog(db, profile, folder, readToken);
+      if (result.cancelled || !result.error.isEmpty())
+        continue;
+      const auto count = std::count_if(result.nodes.cbegin(), result.nodes.cend(), [&](const CatalogNode &node) {
+        return node.kind != "note" && (showSystemObjects || !isSystemCatalogNode(profile.driver, node));
+      });
+      counts[i] = {int(count), result.truncated};
+    } catch (const std::exception &) {
+      // Optional counts can be unavailable even when the parent directory loads.
+    }
+  }
+  return counts;
 }
 } // namespace navidog

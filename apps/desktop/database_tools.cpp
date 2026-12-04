@@ -35,7 +35,7 @@
 #include <QScrollArea>
 #include <QStandardItemModel>
 #include <QStringListModel>
-#include <QTextLayout>
+#include "search_highlights.hpp"
 #include <QTextEdit>
 #include <QScrollBar>
 #include <QTimer>
@@ -772,58 +772,20 @@ QStringList searchKinds(K driver, SearchNamespaces scope) {
     return kinds;
 }
 
-constexpr int searchHighlightRole = Qt::UserRole + 1;
-
 class SearchResultDelegate final : public QStyledItemDelegate {
 public:
     using QStyledItemDelegate::QStyledItemDelegate;
 
     void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override {
-        const auto highlights = index.data(searchHighlightRole).toList();
-        if (highlights.isEmpty()) {
-            QStyledItemDelegate::paint(painter, option, index);
-            return;
+        const auto highlights = index.data(ui::searchHighlightRole).toList();
+        if (!highlights.isEmpty()) {
+            QStyleOptionViewItem item(option);
+            initStyleOption(&item, index);
+            const auto* style = item.widget ? item.widget->style() : QApplication::style();
+            if (ui::paintSearchHighlights(painter, *style, item, highlights))
+                return;
         }
-
-        QStyleOptionViewItem item(option);
-        initStyleOption(&item, index);
-        const auto* style = item.widget ? item.widget->style() : QApplication::style();
-        const auto textRect = style->subElementRect(QStyle::SE_ItemViewItemText, &item, item.widget)
-                              .adjusted(3, 0, -3, 0);
-        if (textRect.isEmpty()) {
-            QStyledItemDelegate::paint(painter, option, index);
-            return;
-        }
-        const auto text = item.fontMetrics.elidedText(item.text, Qt::ElideRight, textRect.width());
-        const int visibleLength = int(text.size()) - (text != item.text && text.endsWith(QChar(0x2026)) ? 1 : 0);
-        item.text.clear();
-        style->drawControl(QStyle::CE_ItemViewItem, &item, painter, item.widget);
-
-        QVector<QTextLayout::FormatRange> formats;
-        QTextCharFormat highlight;
-        highlight.setBackground(QColor("#ffe2a7"));
-        highlight.setForeground(QColor("#543508"));
-        for (const auto& value : highlights) {
-            const auto range = value.toPoint();
-            if (range.x() < visibleLength)
-                formats.append({range.x(), qMin(range.y(), visibleLength - range.x()), highlight});
-        }
-        QTextLayout line(text, item.font);
-        line.setFormats(formats);
-        line.beginLayout();
-        auto row = line.createLine();
-        if (row.isValid()) row.setLineWidth(textRect.width());
-        line.endLayout();
-        if (!row.isValid()) return;
-
-        painter->save();
-        painter->setClipRect(textRect, Qt::IntersectClip);
-        const auto group = !item.state.testFlag(QStyle::State_Enabled) ? QPalette::Disabled
-            : item.state.testFlag(QStyle::State_Active) ? QPalette::Active : QPalette::Inactive;
-        const auto role = item.state.testFlag(QStyle::State_Selected) ? QPalette::HighlightedText : QPalette::Text;
-        painter->setPen(item.palette.color(group, role));
-        line.draw(painter, QPointF(textRect.left(), textRect.top() + (textRect.height() - row.height()) / 2));
-        painter->restore();
+        QStyledItemDelegate::paint(painter, option, index);
     }
 };
 
@@ -834,7 +796,7 @@ void applySearchHighlights(QStandardItem& item, const SearchHighlightRanges& hig
     for (const auto& [begin, length] : highlights)
         if (length > 0) ranges.append(QPoint(begin + offset, length));
     if (ranges.isEmpty()) return;
-    item.setData(ranges, searchHighlightRole);
+    item.setData(ranges, ui::searchHighlightRole);
     item.setToolTip(item.text().toHtmlEscaped());
 }
 

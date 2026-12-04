@@ -27,6 +27,13 @@ struct CatalogResult {
 };
 CatalogResult loadCatalog(Database &, const ConnectionProfile &,
                           const CatalogNode &, const Cancellation &);
+struct CatalogChildCount {
+  int count = -1; // Unavailable.
+  bool truncated = false;
+};
+QVector<CatalogChildCount> countCatalogChildren(Database &, const ConnectionProfile &,
+                                               const QVector<CatalogNode> &, bool showSystemObjects,
+                                               const Cancellation &);
 bool isSystemCatalogNode(DatabaseKind, const CatalogNode &);
 QString quoteIdentifier(QString, navidog::DatabaseKind driver);
 QString previewSql(const ConnectionProfile &, const CatalogNode &);
@@ -34,3 +41,4 @@ QString definitionSql(const ConnectionProfile &, const CatalogNode &);
 } // namespace navidog
 Q_DECLARE_METATYPE(navidog::CatalogNode)
 Q_DECLARE_METATYPE(navidog::CatalogResult)
+Q_DECLARE_METATYPE(navidog::CatalogChildCount)

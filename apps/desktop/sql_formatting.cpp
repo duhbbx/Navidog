@@ -834,6 +834,10 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
                                          navigationSettings.showColumns);
   auto *showCounts = navigationSwitch("显示对象数量", "settingsNavigationShowCounts",
                                         navigationSettings.showCounts);
+  auto *prefetchCounts = navigationSwitch("展开父节点时提前读取子目录数量",
+                                         "settingsNavigationPrefetchCounts", navigationSettings.prefetchCounts);
+  prefetchCounts->setEnabled(showCounts->isChecked());
+  QObject::connect(showCounts, &QCheckBox::toggled, prefetchCounts, &QWidget::setEnabled);
   auto *showComments = navigationSwitch("显示对象注释", "settingsNavigationShowComments",
                                           navigationSettings.showComments);
 
@@ -1198,7 +1202,7 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
       settings.sshCursorStyle = SshCursorStyle(sshCursor->currentData().toInt());
       settings.sshCursorBlink = sshBlink->isChecked();
       settings.objectNavigation = {showSystemObjects->isChecked(), showColumns->isChecked(),
-                                   showCounts->isChecked(), showComments->isChecked()};
+                                   showCounts->isChecked(), showComments->isChecked(), prefetchCounts->isChecked()};
       settings.databaseConsole = {consoleInputFont->value(), consoleOutputFont->value(),
                                   consoleInputLines->value(), consoleResultRows->value(),
                                   consoleRetainedLines->value()};

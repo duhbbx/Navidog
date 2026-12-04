@@ -31,6 +31,8 @@ public:
     void invalidateMetadata(const QString& profileId,const QString& database={}, bool dataChanged=true);
     void removeMetadata(const QString& profileId);
     bool catalog(const ConnectionProfile&, const CatalogNode&, QString requestId,bool isolated=false);
+    bool catalogCounts(const ConnectionProfile &, const QVector<CatalogNode> &, bool showSystemObjects,
+                       QString requestId, const Cancellation &);
     bool tableDefinition(const ConnectionProfile&,const CatalogNode&,QString requestId);
     bool saveTable(const ConnectionProfile&,const TableDefinition&,const TableDefinition&,QString requestId);
     bool dataPage(const ConnectionProfile&,const DataPageRequest&,QString requestId);
@@ -67,6 +69,7 @@ signals:
     void metadataCompleted(QString requestId,navidog::MetadataResult result);
     void metadataInvalidated(QString profileId,QString database);
     void catalogCompleted(QString requestId, navidog::CatalogResult result);
+    void catalogCountsCompleted(const QString &requestId, const QVector<navidog::CatalogChildCount> &counts);
     void sessionCountChanged(int count);
     void connectionStatesChanged(QStringList profileIds);
     void connectionTestCompleted(QString requestId, navidog::QueryOutcome result);
@@ -103,6 +106,7 @@ private:
     DataReadLane *beginRead(const ConnectionProfile &, const QString &id, Cancellation &);
     void invalidateDataReaders(const QString &profileId, const QString &database, bool disconnect);
     Cancellation cancellation_;
+    Cancellation catalogCountCancellation_;
     bool busy_ = false;
     bool catalogBusy_ = false;
     bool metadataRefreshing_=false;
