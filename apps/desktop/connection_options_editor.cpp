@@ -7,6 +7,7 @@
 #include "navidog/ssh_tunnel.hpp"
 #include "navidog/secret_store.hpp"
 #include "navidog/credentials.hpp"
+#include "ssh_key_dialog.hpp"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QScrollArea>
@@ -215,6 +216,15 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
     input(auth, "sshPassword", "密码", true);
     check(auth, "saveSshPassword", "保存密码");
     file(auth, "sshKey", "私钥");
+    auto *keys = new Button("SSH 密钥管理…", "connection_sshKeyManager", QuickActionIcon::Key);
+    rows_["sshKey"]->layout()->addWidget(keys);
+    connect(keys, &Button::clicked, this, [this] {
+        const auto path = chooseSshKey(rows_["sshKey"], text_["sshKey"]->text());
+        if (path.isEmpty() || path == text_["sshKey"]->text()) return;
+        text_["sshPassphrase"]->clear();
+        check_["saveSshPassphrase"]->setChecked(false);
+        text_["sshKey"]->setText(path);
+    });
     input(auth, "sshPassphrase", "密钥密码", true);
     check(auth, "saveSshPassphrase", "保存密钥密码");
     file(auth, "knownHosts", "known_hosts 文件")->setPlaceholderText("默认 ~/.ssh/known_hosts");

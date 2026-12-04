@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(Navidog VERSION 0.56.82 LANGUAGES C CXX)
+project(Navidog VERSION 0.56.85 LANGUAGES C CXX)
 if(PROJECT_VERSION_PATCH GREATER_EQUAL 100)
     math(EXPR navidog_next_minor "${PROJECT_VERSION_MINOR} + ${PROJECT_VERSION_PATCH} / 100")
     math(EXPR navidog_next_patch "${PROJECT_VERSION_PATCH} % 100")
@@ -305,7 +305,7 @@ set(navidog_icon_resources
     resources/navigation-icons/navigation_icons.qrc
     resources/action-icons/action_icons.qrc)
 target_sources(navidog PRIVATE resources/branding/navidog.qrc ${navidog_icon_resources})
-target_sources(navidog PRIVATE apps/desktop/select.cpp apps/desktop/hover_details.cpp apps/desktop/message_dialog.cpp apps/desktop/ssh_pane.cpp apps/desktop/ssh_terminal.cpp)
+target_sources(navidog PRIVATE apps/desktop/select.cpp apps/desktop/hover_details.cpp apps/desktop/message_dialog.cpp apps/desktop/ssh_pane.cpp apps/desktop/ssh_terminal.cpp apps/desktop/ssh_key_dialog.cpp)
 set_property(TARGET navidog PROPERTY AUTORCC ON)
 if(CMAKE_CROSSCOMPILING AND NAVIDOG_HOST_MOC)
     set_property(TARGET navidog PROPERTY AUTORCC_EXECUTABLE "${NAVIDOG_HOST_QT_BIN}/rcc")
@@ -375,7 +375,7 @@ if(BUILD_TESTING AND NAVIDOG_BUILD_TESTS)
     target_include_directories(navidog-ui-tests PRIVATE apps/desktop)
     target_link_libraries(navidog-ui-tests PRIVATE navidog_core ${NAVIDOG_QT}::Widgets ${NAVIDOG_QT}::Test)
     target_link_libraries(navidog-ui-tests PRIVATE navidog_vterm)
-    target_sources(navidog-ui-tests PRIVATE resources/branding/navidog.qrc apps/desktop/select.cpp apps/desktop/hover_details.cpp apps/desktop/message_dialog.cpp apps/desktop/ssh_pane.cpp apps/desktop/ssh_terminal.cpp
+    target_sources(navidog-ui-tests PRIVATE resources/branding/navidog.qrc apps/desktop/select.cpp apps/desktop/hover_details.cpp apps/desktop/message_dialog.cpp apps/desktop/ssh_pane.cpp apps/desktop/ssh_terminal.cpp apps/desktop/ssh_key_dialog.cpp
         ${navidog_er_sources} ${navidog_quick_entry_sources} ${navidog_icon_resources})
     set_property(TARGET navidog-ui-tests PROPERTY AUTORCC ON)
     if(CMAKE_CROSSCOMPILING AND NAVIDOG_HOST_MOC)

@@ -1099,17 +1099,18 @@ QString sshSettingsPrefix(const QString &directory) {
 }
 }
 
-SshPane *MainWindow::createSshPane(const QString &id, bool split) {
+SshPane *MainWindow::createSshPane(const QString &id, bool split, bool connectNow) {
     const auto entry = std::find_if(profiles_.cbegin(), profiles_.cend(),
                                     [&](const auto &p) { return p.id == id; });
     if (entry == profiles_.cend() || entry->driver != navidog::DatabaseKind::Ssh) return nullptr;
     if (!navidog::sshAvailable()) {
-        showError("无法打开 SSH 连接", "此构建未包含 SSH 支持。");
+        if (connectNow) showError("无法打开 SSH 连接", "此构建未包含 SSH 支持。");
         return nullptr;
     }
-    auto profile = connectionController_->authenticatedProfile(id);
+    auto profile = connectNow ? connectionController_->authenticatedProfile(id) : std::optional{*entry};
     if (!profile) return nullptr;
-    if (profile->ssh.runStartupCommand && !profile->ssh.startupCommand.trimmed().isEmpty() &&
+    if (!connectNow) profile->ssh.environment = connectionController_->sshEnvironment(*profile);
+    if (connectNow && profile->ssh.runStartupCommand && !profile->ssh.startupCommand.trimmed().isEmpty() &&
         profile->ssh.environment == navidog::SshEnvironment::Production) {
         QMessageBox confirm(QMessageBox::Warning, "生产环境登录命令",
             QString("在 %1@%2:%3 执行以下登录命令？\n\n%4")
@@ -1159,8 +1160,9 @@ SshPane *MainWindow::createSshPane(const QString &id, bool split) {
             if (anchor) anchor->addSplit(child, orientation);
             else child->deleteLater();
         }
-    }, split);
+    }, split, nullptr, connectNow, [this, id] { return connectionController_->authenticatedProfile(id); });
     pane->setCursorAppearance(preferences_.sshCursorStyle, preferences_.sshCursorBlink);
+    if (!connectNow) return pane;
     QSettings settings;
     const auto key = sshSettingsPrefix(dataDirectory_) + "/recent";
     auto recent = settings.value(key).toStringList();
@@ -2464,7 +2466,23 @@ void MainWindow::restoreSession() {
             std::none_of(profiles_.begin(), profiles_.end(),
                          [&](auto &p) { return p.id == id; }))
             continue;
-        if (kind == "erModel") {
+        if (kind == "ssh") {
+            auto *pane = createSshPane(id, false, false);
+            if (!pane) continue;
+            const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                                              [&](const auto &p) { return p.id == id; });
+            addWorkspaceTab(pane, pane->tabTitle(profile->name));
+            const auto orientation = q["orientation"].toInt() == Qt::Vertical ? Qt::Vertical : Qt::Horizontal;
+            const auto children = q["children"].toArray();
+            for (int index = 0; index < qMin(3, int(children.size())); ++index) {
+                const auto state = children.at(index).toObject();
+                if (auto *child = createSshPane(state["profileId"].toString(), true, false)) {
+                    pane->addSplit(child, orientation);
+                    child->restoreView(state);
+                }
+            }
+            pane->restoreView(q);
+        } else if (kind == "erModel") {
             createErPane()->restore(q);
         } else if (kind == "querySnippet") {
             snippets_->restorePane(q);

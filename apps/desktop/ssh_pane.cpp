@@ -1,13 +1,20 @@
 #include "ssh_pane.hpp"
 #include "ssh_terminal.hpp"
+#include "ssh_key_dialog.hpp"
 #include "components.hpp"
 #include "navidog/ssh_session.hpp"
+#include "navidog/local_store.hpp"
 #include <algorithm>
+#include <QClipboard>
+#include <QCompleter>
+#include <QCryptographicHash>
+#include <QDesktopServices>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QDrag>
 #include <QDragEnterEvent>
 #include <QFileSystemModel>
+#include <QFileSystemWatcher>
 #include <QMimeData>
 #include <QTreeView>
 #include <QUrl>
@@ -16,16 +23,25 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QFontDatabase>
 #include <QHeaderView>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QListWidget>
 #include <QInputDialog>
 #include <QLocale>
 #include <QMessageBox>
 #include <QSet>
+#include <QSaveFile>
+#include <QSettings>
 #include <QSignalBlocker>
 #include <QShortcut>
 #include <QSplitter>
+#include <QStandardPaths>
+#include <QStringListModel>
 #include <QThread>
 #include <QTimer>
+#include <QTemporaryDir>
 #include <QTreeWidget>
 #include <map>
 #include <limits>
@@ -348,16 +364,32 @@ public:
         QObject::connect(tabs_, &QTabWidget::currentChanged, pane_, [this](int tab) {
             if (tab != 1) return;
             if (localModel_->rootPath().isEmpty()) showLocalDirectory(localDirectory_);
-            if (online_ && directory_.isEmpty() && !busy_) list(".");
+            if (online_ && !busy_ && !followDirectory() && directory_.isEmpty()) list(".");
         });
         terminal_->resized = [this](int columns, int rows) {
             call(shell_, [size = QSize(columns, rows)](Worker* worker) { worker->resize(size); });
         };
+        terminal_->directoryReported = [this](const QString &host, const QString &path) {
+            if (!online_ || (!host.isEmpty() && host.compare(profile_.ssh.host, Qt::CaseInsensitive))) return;
+            terminalDirectory_ = path;
+            followDirectory();
+        };
+        editWatcher_ = new QFileSystemWatcher(pane_);
+        for (auto signal : {&QFileSystemWatcher::fileChanged, &QFileSystemWatcher::directoryChanged})
+            QObject::connect(editWatcher_, signal, pane_, [this] { if (autoSave_->isChecked()) editTimer_->start(400); });
+        editTimer_ = new QTimer(pane_);
+        editTimer_->setSingleShot(true);
+        QObject::connect(editTimer_, &QTimer::timeout, pane_, [this] {
+            if (edit_ && !editConflict_ && autoSave_->isChecked() && online_) {
+                if (busy_) editTimer_->start(400);
+                else saveRemoteEdit(false);
+            }
+        });
     }
 
     ~State() { release(); }
 
-    void start(Profile profile, bool allowStartup = true) {
+    void start(Profile profile, bool allowStartup = true, bool connectNow = true) {
         stop({});
         profile_ = std::move(profile);
         const auto environment = navidog::sshEnvironmentLabel(profile_.ssh.environment);
@@ -365,6 +397,11 @@ public:
         if (profile_.ssh.environment == navidog::SshEnvironment::Production) {
             const auto dark = host_->palette().window().color().lightness() < 128;
             host_->setStyleSheet(dark ? "color:#ff9a92" : "color:#a0352d");
+        } else host_->setStyleSheet({});
+        {
+            const QSignalBlocker block(autoSave_);
+            autoSave_->setChecked(profile_.ssh.environment != navidog::SshEnvironment::Production &&
+                                 QSettings().value(autoSaveKey(), false).toBool());
         }
         QStringList hops{QStringLiteral("本机")};
         for (const auto &hop : std::as_const(profile_.sshJumps)) hops << endpoint(hop);
@@ -373,6 +410,11 @@ public:
         route_->setVisible(!profile_.sshJumps.isEmpty());
         terminal_->reset();
         notice_->clear();
+        if (!connectNow) {
+            status_->setText("布局已恢复 · 点击重连以连接");
+            updateActions();
+            return;
+        }
         status_->setText("正在连接…");
         waiting_ = true;
         updateActions();
@@ -387,11 +429,12 @@ public:
             if (generation != generation_) return;
             waiting_ = false;
             online_ = true;
+            authenticated_ = true;
             status_->setText(banner.isEmpty() ? QStringLiteral("已连接") : QString("已连接 · %1").arg(banner));
             statusChanged_();
             wireFiles();
             updateActions();
-            if (tabs_->currentIndex() == 1) list(".");
+            if (tabs_->currentIndex() == 1 && !followDirectory()) list(".");
         });
         QObject::connect(worker, &Worker::untrusted, pane_, [this, generation, allowStartup](const QString &key, const QString &fingerprint, bool mismatch, int hop) {
             if (generation != generation_) return;
@@ -452,6 +495,8 @@ public:
         terminal_->setSender({});
         status_->setText(status);
         directory_.clear();
+        terminalDirectory_.clear();
+        followedDirectory_.clear();
         remotePath_->clear();
         filesTree_->clear();
         {
@@ -465,7 +510,30 @@ public:
 
     bool active() const { return online_ || waiting_; }
     bool connected() const { return online_; }
-    void reconnect() { start(profile_, false); }
+    void reconnect(bool startup = false) {
+        auto profile = resolveProfile && !authenticated_ ? resolveProfile() : std::optional{profile_};
+        if (!profile) return;
+        if (startup) {
+            if (profile->ssh.startupCommand.trimmed().isEmpty()) {
+                notice_->setText("这个连接尚未保存登录命令。");
+                return;
+            }
+            const auto scope = navidog::sshEnvironmentLabel(profile->ssh.environment);
+            if (!confirmTransfer("重连并执行登录命令",
+                    QString("%1  %2\n将重新打开 SSH 会话并执行以下命令。\n\n%3")
+                        .arg(scope, endpoint(profile->ssh), profile->ssh.startupCommand))) return;
+            profile->ssh.runStartupCommand = true;
+        }
+        start(std::move(*profile), startup);
+    }
+    ResolveProfile resolveProfile;
+    QJsonObject view() const {
+        return {{"profileId", profile_.id}, {"view", tabs_->currentIndex()}, {"followTerminal", follow_->isChecked()}};
+    }
+    void restoreView(const QJsonObject &state) {
+        follow_->setChecked(state["followTerminal"].toBool());
+        tabs_->setCurrentIndex(qBound(0, state["view"].toInt(), tabs_->count() - 1));
+    }
     bool usesProfile(const QString &id) const { return profile_.id == id || profile_.ssh.jumpIds.contains(id); }
     navidog::SshEnvironment profileEnvironment() const { return profile_.ssh.environment; }
     void focusTerminal() { tabs_->setCurrentIndex(0); terminal_->setFocus(Qt::ShortcutFocusReason); }
@@ -476,10 +544,198 @@ private:
         return QString("%1@%2:%3").arg(options.user, options.host).arg(options.port);
     }
 
+    void showKeys() {
+        const bool deploy = online_;
+        const auto path = chooseSshKey(pane_, profile_.ssh.keyFile, deploy ? QStringLiteral("部署到当前主机…")
+                                                                         : QStringLiteral("复制私钥路径"));
+        if (path.isEmpty()) return;
+        if (!deploy) { QApplication::clipboard()->setText(path); return; }
+        if (!online_) { notice_->setText("请重新连接后再部署公钥。"); return; }
+        if (busy_) { notice_->setText("请等当前 SFTP 操作完成后再部署公钥。"); return; }
+        QFile publicKey(path + ".pub");
+        if (!publicKey.open(QIODevice::ReadOnly) || publicKey.size() > 16384) {
+            notice_->setText("无法读取所选密钥的配对公钥。");
+            return;
+        }
+        const auto key = publicKey.read(16385);
+        const auto fingerprint = navidog::sshPublicKeyFingerprint(key);
+        if (fingerprint.isEmpty()) { notice_->setText("所选公钥无效。"); return; }
+        if (!confirmTransfer("部署 SSH 公钥", QString("向 %1 的 ~/.ssh/authorized_keys 追加以下公钥，并尝试以此密钥登录。\n\n%2")
+                .arg(host_->text(), fingerprint))) return;
+        auto verification = profile_;
+        verification.ssh.authentication = navidog::SshAuthentication::PublicKey;
+        verification.ssh.password.clear();
+        verification.ssh.passphrase = profile_.ssh.keyFile == path ? profile_.ssh.passphrase : QString{};
+        verification.ssh.keyFile = path;
+        if (verification.ssh.passphrase.isEmpty() && !navidog::hasSshKeychainPassphrase(path)) {
+            bool accepted = false;
+            verification.ssh.passphrase = QInputDialog::getText(pane_, "验证新密钥",
+                "请输入私钥密码。未加密的私钥可留空。", QLineEdit::Password, {}, &accepted);
+            if (!accepted) return;
+        }
+        const auto result = std::make_shared<QString>();
+        fileJob(directory_, [result, key, verification](Session &session, const auto &) {
+            const bool deployed = session.authorizePublicKey(key);
+            const auto status = deployed ? QStringLiteral("公钥已写入") : QStringLiteral("服务端已存在此公钥");
+            try {
+                navidog::openSshSession(verification);
+                *result = status + " · 公钥登录验证成功";
+            } catch (const std::exception &e) {
+                *result = status + " · 登录验证失败：" + QString::fromUtf8(e.what());
+            }
+        }, false, [this, result](const QString &error) {
+            if (error.isEmpty()) notice_->setText(*result);
+        });
+    }
+
+    void showCommands() {
+        navidog::ui::Dialog dialog(pane_);
+        dialog.setWindowTitle("SSH 命令");
+        dialog.resize(590, 410);
+        auto *layout = new QVBoxLayout(&dialog);
+        auto *scope = label("sshCommandTarget");
+        scope->setText(host_->text());
+        layout->addWidget(scope);
+        auto *lists = new QTabWidget;
+        auto *snippets = new QListWidget;
+        snippets->setObjectName("sshCommandSnippets");
+        auto *history = new QListWidget;
+        lists->addTab(snippets, "命令片段");
+        lists->addTab(history, "本地历史");
+        layout->addWidget(lists, 1);
+        auto *input = new TextInput;
+        input->setObjectName("sshCommandInput");
+        input->setAccessibleName("SSH 命令内容");
+        input->setPlaceholderText("输入一行 Shell 命令");
+        input->setMaxLength(4096);
+        input->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+        layout->addWidget(input);
+        auto *remember = new navidog::ui::CheckBox("记录通过此窗口执行的命令");
+        remember->setToolTip("请勿在命令中保存密码、令牌等凭据。终端输入和输出不会进入历史。");
+        layout->addWidget(remember);
+        auto *error = label("sshCommandFeedback");
+        error->setWordWrap(true);
+        layout->addWidget(error);
+        const auto storageKey = "ssh-commands/" + profile_.id;
+        const auto storagePath = profile_.credentialStorePath;
+        try {
+            if (!storagePath.isEmpty()) {
+                const auto json = QJsonDocument::fromJson(navidog::LocalStore(storagePath).document(storageKey)
+                                                              .value_or(QByteArray{})).object();
+                remember->setChecked(json["remember"].toBool());
+                for (const auto &value : json["snippets"].toArray()) snippets->addItem(value.toString());
+                for (const auto &value : json["history"].toArray()) history->addItem(value.toString());
+            }
+        } catch (const std::exception &e) {
+            error->setText(QString::fromUtf8(e.what()));
+            dialog.exec();
+            return;
+        }
+        auto *suggestions = new QStringListModel(input);
+        auto *completer = new QCompleter(suggestions, input);
+        completer->setCompletionMode(QCompleter::PopupCompletion);
+        completer->setCaseSensitivity(Qt::CaseInsensitive);
+        input->setCompleter(completer);
+        const auto suggest = [&] {
+            QStringList commands;
+            for (const auto *list : {snippets, history})
+                for (int row = 0; row < list->count(); ++row) commands << list->item(row)->text();
+            commands.removeDuplicates();
+            suggestions->setStringList(commands);
+        };
+        suggest();
+        const auto save = [&] {
+            suggest();
+            if (storagePath.isEmpty()) return;
+            const auto entries = [](QListWidget *list) {
+                QJsonArray result;
+                for (int row = 0; row < list->count(); ++row) result.append(list->item(row)->text());
+                return result;
+            };
+            try {
+                const QJsonObject json{{"remember", remember->isChecked()}, {"snippets", entries(snippets)},
+                                       {"history", entries(history)}};
+                navidog::LocalStore(storagePath).putDocument(storageKey, QJsonDocument(json).toJson(QJsonDocument::Compact));
+            } catch (const std::exception &e) {
+                error->setText(QString::fromUtf8(e.what()));
+            }
+        };
+        for (auto *list : {snippets, history})
+            QObject::connect(list, &QListWidget::currentTextChanged, input, &QLineEdit::setText);
+        QObject::connect(remember, &QCheckBox::toggled, &dialog, save);
+        auto *manage = new QHBoxLayout;
+        const auto action = [&](QHBoxLayout *row, const QString &text, const QString &name, Icon icon, auto run) {
+            auto *control = new Button(text, name, icon);
+            row->addWidget(control);
+            QObject::connect(control, &Button::clicked, &dialog, run);
+            return control;
+        };
+        action(manage, "保存片段", "sshSaveCommand", Icon::Document, [&] {
+            const auto command = input->text().trimmed();
+            if (command.isEmpty() || !snippets->findItems(command, Qt::MatchExactly).isEmpty()) return;
+            if (snippets->count() >= 100) { error->setText("最多保存 100 个命令片段。"); return; }
+            snippets->addItem(command);
+            save();
+        })->setEnabled(!storagePath.isEmpty());
+        action(manage, "删除所选", "sshDeleteCommand", Icon::Remove, [&] {
+            auto *list = lists->currentIndex() == 0 ? snippets : history;
+            delete list->takeItem(list->currentRow());
+            save();
+        });
+        action(manage, "清空历史", "sshClearHistory", Icon::Remove, [&] {
+            if (QMessageBox::question(&dialog, "清空命令历史", "清除此连接的所有本地命令历史？",
+                    QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
+            history->clear();
+            save();
+        });
+        manage->addStretch();
+        bool startupRequested = false;
+        if (!profile_.ssh.startupCommand.isEmpty())
+            action(manage, "重连并执行登录命令…", "sshRunStartup", Icon::Refresh, [&] {
+                startupRequested = true;
+                dialog.accept();
+            })->setEnabled(!busy_ && !waiting_);
+        layout->addLayout(manage);
+        auto *footer = new QHBoxLayout;
+        footer->addStretch();
+        const auto send = [&](bool execute) {
+            const auto command = input->text();
+            if (execute && !confirmTransfer("执行 SSH 命令",
+                    QString("将命令发送到 %1 的当前终端。请确认 Shell 已就绪。\n\n%2").arg(host_->text(), command))) return;
+            if (!terminal_->insertCommand(command, execute)) {
+                error->setText("请连接终端并输入一行有效的命令。");
+                return;
+            }
+            if (execute && remember->isChecked()) {
+                for (auto *previous : history->findItems(command, Qt::MatchExactly))
+                    delete history->takeItem(history->row(previous));
+                history->insertItem(0, command);
+                while (history->count() > 100) delete history->takeItem(history->count() - 1);
+                save();
+            }
+            dialog.accept();
+            QTimer::singleShot(0, pane_, [this] { focusTerminal(); });
+        };
+        action(footer, "插入终端", "sshInsertCommand", Icon::Terminal, [&] { send(false); })->setEnabled(online_);
+        action(footer, "执行…", "sshRunCommand", Icon::Terminal, [&] { send(true); })->setEnabled(online_);
+        action(footer, "关闭", "sshCloseCommands", Icon::Close, [&] { dialog.reject(); });
+        layout->addLayout(footer);
+        dialog.exec();
+        if (startupRequested) reconnect(true);
+    }
+
     void buildTerminal() {
         auto *page = new QWidget;
         auto *layout = new QVBoxLayout(page);
         layout->setContentsMargins(0, 5, 0, 0);
+        auto *actions = new QHBoxLayout;
+        button(actions, "命令…", "sshCommands", Icon::Terminal, [this] { showCommands(); });
+        button(actions, "密钥…", "sshKeys", Icon::Key, [this] { showKeys(); });
+        actions->addStretch();
+        button(actions, "查找", "sshSearchTerminal", Icon::Search, [this] {
+            if (terminal_->searchRequested) terminal_->searchRequested();
+        });
+        layout->addLayout(actions);
         auto *searchBar = new QWidget(page);
         auto *row = new QHBoxLayout(searchBar);
         row->setContentsMargins(0, 0, 0, 0);
@@ -576,6 +832,27 @@ private:
         refresh_ = button(location, "刷新", "sftpRefresh", Icon::Refresh, [this] { list(remotePath_->text()); });
         QObject::connect(remotePath_, &QLineEdit::returnPressed, pane_, [this] { list(remotePath_->text()); });
         remoteLayout->addLayout(location);
+        follow_ = new navidog::ui::CheckBox("跟随终端目录");
+        follow_->setObjectName("sftpFollowTerminal");
+        follow_->setToolTip("接收当前 SSH 终端的 OSC 7 目录通知。可在帮助中查看 Bash 和 Zsh 设置。");
+        QObject::connect(follow_, &QCheckBox::toggled, pane_, [this] {
+            followedDirectory_.clear();
+            followDirectory();
+        });
+        auto *integration = new QHBoxLayout;
+        integration->addWidget(follow_);
+        autoSave_ = new navidog::ui::CheckBox("自动上传编辑");
+        autoSave_->setObjectName("sftpAutoSaveEdits");
+        autoSave_->setToolTip("本地编辑器保存后自动上传。发现远端变化时暂停并保留本地文件。");
+        integration->addWidget(autoSave_);
+        QObject::connect(autoSave_, &QCheckBox::toggled, pane_, [this](bool enabled) {
+            QSettings().setValue(autoSaveKey(), enabled);
+            if (enabled && edit_) editTimer_->start(400);
+        });
+        integration->addStretch();
+        editButton_ = button(integration, "远程编辑…", "sftpRemoteEdit", Icon::Edit, [this] { showEditMenu(); });
+        button(integration, "Shell 集成…", "sftpShellIntegration", Icon::Terminal, [this] { showShellIntegration(); });
+        remoteLayout->addLayout(integration);
         auto* tools = new QHBoxLayout;
         upload_ = button(tools, "上传…", "sftpUpload", Icon::Import, [this]{ upload(); });
         download_ = button(tools, "下载…", "sftpDownload", Icon::Export, [this]{ download(); });
@@ -598,7 +875,8 @@ private:
         rename_ = button(tools, "重命名…", "sftpRename", Icon::Edit, [this]{ rename(); });
         remove_ = button(tools, "删除…", "sftpRemove", Icon::Remove, [this]{ remove(); });
         tools->addStretch();
-        cancel_ = button(tools, "取消传输", "sftpCancel", Icon::Stop, [this] { if (transfer_) transfer_->store(true); });
+        cancel_ = button(tools, "暂停传输", "sftpCancel", Icon::Stop, [this] { if (transfer_) transfer_->store(true); });
+        retry_ = button(tools, "继续传输…", "sftpResume", Icon::Refresh, [this] { resumeTransfer(); });
         remoteLayout->addLayout(tools);
         auto* remoteSplit = new QSplitter(Qt::Horizontal);
         remoteSplit->setChildrenCollapsible(false);
@@ -650,6 +928,7 @@ private:
         QObject::connect(filesTree_, &QTreeWidget::itemActivated, pane_, [this](QTreeWidgetItem* item){
             if (item->data(0, Qt::UserRole + 1).toBool() || item->data(0, Qt::UserRole + 2).toBool())
                 list(childPath(directory_, item->data(0, Qt::UserRole).toString()));
+            else openRemoteEdit();
         });
         filesTree_->setContextMenuPolicy(Qt::CustomContextMenu);
         QObject::connect(filesTree_, &QWidget::customContextMenuRequested, pane_, [this](const QPoint &point) {
@@ -660,6 +939,10 @@ private:
             menu.addAction("下载到本地目录…", download_, &QToolButton::click)->setEnabled(download_->isEnabled());
             menu.addAction("另存为…", pane_, [this] { downloadAs(); })
                 ->setEnabled(download_->isEnabled() && filesTree_->selectedItems().size() == 1);
+            menu.addAction("用本地编辑器打开…", pane_, [this] { openRemoteEdit(); })->setEnabled(canEditRemote());
+            menu.addAction("权限…", pane_, [this] { changePermissions(); })
+                ->setEnabled(filesTree_->canTransfer() && filesTree_->selectedItems().size() == 1 &&
+                             !item->data(0, Qt::UserRole + 2).toBool() && item->data(0, Qt::UserRole + 4).toInt() >= 0);
             menu.addAction("重命名…", rename_, &QToolButton::click)->setEnabled(rename_->isEnabled());
             menu.addAction("删除…", remove_, &QToolButton::click)->setEnabled(remove_->isEnabled());
             menu.execAt(filesTree_->viewport()->mapToGlobal(point), filesTree_);
@@ -873,14 +1156,16 @@ private:
                 item->setData(0, Qt::UserRole + 1, entry.directory);
                 item->setData(0, Qt::UserRole + 2, entry.symlink);
                 item->setData(0, Qt::UserRole + 3, entry.size);
+                item->setData(0, Qt::UserRole + 4, entry.permissions);
                 item->setTextAlignment(1, Qt::AlignVCenter | Qt::AlignRight);
             }
             if (result.truncated) notice_->setText("此目录只显示前 10,000 项。");
         });
         QObject::connect(worker, &Worker::jobDone, pane_, [this, generation](const QString &message) {
             if (generation != generation_) return;
+            const bool paused = transfer_ && transfer_->load() && !message.isEmpty();
             if (!message.isEmpty()) {
-                notice_->setText(message);
+                notice_->setText(paused ? QStringLiteral("传输已暂停，可继续传输。") : message);
                 if (!directory_.isEmpty()) {
                     const QSignalBlocker block(folders_);
                     folders_->setCurrentItem(directoryItem(directory_));
@@ -889,12 +1174,19 @@ private:
             else if (transfer_) notice_->setText("传输完成");
             transfer_.reset();
             setBusy(false);
+            if (auto finished = std::exchange(fileCompleted_, {})) finished(message);
+            followDirectory();
         });
         QObject::connect(worker, &Worker::progress, pane_, [this, generation](qint64 bytes) {
             if (generation != generation_) return;
             const auto transferred = QLocale().formattedDataSize(bytes);
-            notice_->setText(transferTotal_ > 0 ? QString("已传输 %1 / %2").arg(transferred, QLocale().formattedDataSize(transferTotal_))
-                                                : "已传输 " + transferred);
+            const auto interval = transferClock_.restart();
+            const auto rate = interval > 0 && previousTransferBytes_ >= 0 && bytes > previousTransferBytes_
+                ? QString(" · %1/s").arg(QLocale().formattedDataSize(qint64((bytes - previousTransferBytes_) * (1000.0 / interval))))
+                : QString{};
+            previousTransferBytes_ = bytes;
+            notice_->setText((transferTotal_ > 0 ? QString("已传输 %1 / %2").arg(transferred, QLocale().formattedDataSize(transferTotal_))
+                                                 : "已传输 " + transferred) + rate);
         });
         QObject::connect(worker, &Worker::forwardOpened, pane_, [this, generation](int local, const QString &host, int port) {
             if (generation != generation_) return;
@@ -923,8 +1215,10 @@ private:
         }, Qt::QueuedConnection);
     }
 
-    void fileJob(const QString &directory, Worker::FileOperation operation, bool listAfterward) {
+    void fileJob(const QString &directory, Worker::FileOperation operation, bool listAfterward,
+                 std::function<void(const QString &)> finished = {}) {
         if (!online_ || busy_) return;
+        fileCompleted_ = std::move(finished);
         setBusy(true);
         call(files_, [directory, operation = std::move(operation), listAfterward](Worker* worker) {
             worker->files(directory, operation, listAfterward);
@@ -932,6 +1226,266 @@ private:
     }
 
     void list(const QString &path) { fileJob(path.isEmpty() ? QStringLiteral(".") : path, {}, true); }
+
+    bool followDirectory() {
+        if (!online_ || busy_ || tabs_->currentIndex() != 1 || !follow_->isChecked() ||
+            terminalDirectory_.isEmpty() || terminalDirectory_ == followedDirectory_) return false;
+        followedDirectory_ = terminalDirectory_;
+        if (directory_ != followedDirectory_) list(followedDirectory_);
+        return true;
+    }
+
+    void showShellIntegration() {
+        navidog::ui::Dialog dialog(pane_);
+        dialog.setWindowTitle("SFTP 跟随终端");
+        dialog.resize(660, 340);
+        auto *layout = new QVBoxLayout(&dialog);
+        auto *description = label("sftpShellIntegrationHelp");
+        description->setText("启用「跟随终端目录」。如果远程 Shell 未发送 OSC 7，可在当前 Bash 或 Zsh 中运行以下脚本。脚本需要 Python 3，只对本次会话生效。");
+        description->setWordWrap(true);
+        layout->addWidget(description);
+        auto *script = new navidog::ui::MultiLineInput;
+        script->setReadOnly(true);
+        script->setPlainText(QString::fromLatin1(R"OSC7(navidog_cwd() {
+    python3 -c 'import os, urllib.parse; print("\\033]7;file://" + urllib.parse.quote(os.getcwd()) + "\\007", end="")'
+}
+if [ -n "${ZSH_VERSION-}" ]; then
+    autoload -Uz add-zsh-hook
+    add-zsh-hook chpwd navidog_cwd
+elif [ -n "${BASH_VERSION-}" ]; then
+    PROMPT_COMMAND+=(navidog_cwd)
+fi
+navidog_cwd)OSC7"));
+        layout->addWidget(script, 1);
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close);
+        auto *copy = buttons->addButton("复制脚本", QDialogButtonBox::ActionRole);
+        QObject::connect(copy, &QPushButton::clicked, script, [script] {
+            QApplication::clipboard()->setText(script->toPlainText());
+        });
+        QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        layout->addWidget(buttons);
+        dialog.exec();
+    }
+
+    QString autoSaveKey() const {
+        return "ssh/autoSave/" + QString::fromLatin1(QCryptographicHash::hash(
+            (profile_.credentialStorePath + '\n' + profile_.id).toUtf8(), QCryptographicHash::Sha256).toHex());
+    }
+
+    struct RemoteEdit {
+        QString remote, local, endpoint, hostKey;
+        navidog::SftpFileSnapshot base;
+    };
+
+    bool canEditRemote() const {
+        const auto items = filesTree_->selectedItems();
+        if (!filesTree_->canTransfer() || items.size() != 1) return false;
+        const auto *item = items.first();
+        const auto size = item->data(0, Qt::UserRole + 3).toLongLong();
+        return !item->data(0, Qt::UserRole + 1).toBool() && !item->data(0, Qt::UserRole + 2).toBool() &&
+               size >= 0 && size <= 2 * 1024 * 1024;
+    }
+
+    static bool readableText(const QByteArray &data) {
+        return !data.contains('\0') && QString::fromUtf8(data).toUtf8() == data;
+    }
+
+    void openRemoteEdit() {
+        if (!canEditRemote()) return;
+        const auto name = filesTree_->selectedItems().first()->data(0, Qt::UserRole).toString();
+        if (name.isEmpty() || name == "." || name == ".." || name.contains('/') ||
+            name.contains('\\') || name.contains(':')) {
+            notice_->setText("此文件名无法安全保存到本机。");
+            return;
+        }
+        const auto remote = childPath(directory_, name);
+        if (edit_ && edit_->remote == remote && edit_->endpoint == endpoint(profile_.ssh) &&
+            edit_->hostKey == profile_.ssh.hostKey) {
+            openLocalDraft();
+            return;
+        }
+        if (edit_ && !confirmTransfer("打开另一个远程文件",
+                "当前编辑文件保留在本机，接下来将跟踪新文件。\n" + edit_->local)) return;
+        const auto result = std::make_shared<navidog::SftpFileSnapshot>();
+        fileJob(directory_, [result, remote](Session &session, const auto&) {
+            *result = session.readFile(remote);
+        }, false, [this, result, remote, name](const QString &error) {
+            if (!error.isEmpty()) return;
+            if (!readableText(result->content)) { notice_->setText("请选择 UTF-8 文本文件。"); return; }
+            QTemporaryDir draft(QDir::temp().filePath("navidog-sftp-edit-XXXXXX"));
+            const auto path = draft.filePath(name);
+            QSaveFile file(path);
+            if (!draft.isValid() || !file.open(QIODevice::WriteOnly) ||
+                !file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner) ||
+                file.write(result->content) != result->content.size() || !file.commit()) {
+                notice_->setText("无法创建私有编辑文件：" + file.errorString());
+                return;
+            }
+            draft.setAutoRemove(false);
+            edit_ = RemoteEdit{remote, path, endpoint(profile_.ssh), profile_.ssh.hostKey, std::move(*result)};
+            editConflict_.reset();
+            const auto oldPaths = editWatcher_->files() + editWatcher_->directories();
+            if (!oldPaths.isEmpty()) editWatcher_->removePaths(oldPaths);
+            editWatcher_->addPaths({draft.path(), path});
+            updateActions();
+            openLocalDraft();
+        });
+    }
+
+    void openLocalDraft() {
+        if (!edit_) return;
+        const bool opened = QDesktopServices::openUrl(QUrl::fromLocalFile(edit_->local));
+        notice_->setText((opened ? QStringLiteral("本地编辑文件 · ") : QStringLiteral("无法打开默认编辑器 · ")) + edit_->local);
+    }
+
+    void showEditMenu() {
+        QMenu menu(pane_);
+        menu.addAction("打开所选文件…", pane_, [this] { openRemoteEdit(); })->setEnabled(canEditRemote());
+        if (edit_) {
+            menu.addSeparator();
+            menu.addAction("重新打开本地编辑文件", pane_, [this] { openLocalDraft(); });
+            menu.addAction("复制本地编辑路径", pane_, [this] { QApplication::clipboard()->setText(edit_->local); });
+            menu.addAction("上传编辑…", pane_, [this] { saveRemoteEdit(true); })->setEnabled(online_ && !busy_);
+            menu.addAction("另存远程副本…", pane_, [this] { saveRemoteEdit(true, true); })->setEnabled(online_ && !busy_);
+            if (editConflict_)
+                menu.addAction("查看版本差异…", pane_, [this] { showEditConflict(); });
+        }
+        menu.exec(editButton_->mapToGlobal(QPoint(0, editButton_->height())));
+    }
+
+    void saveRemoteEdit(bool manual, bool saveAs = false) {
+        if (!edit_ || !online_ || busy_) return;
+        if (edit_->endpoint != endpoint(profile_.ssh) || edit_->hostKey != profile_.ssh.hostKey) {
+            notice_->setText("SSH 目标或主机密钥已变化。编辑文件保留在本机。");
+            return;
+        }
+        QFile draft(edit_->local);
+        if (QFileInfo(draft).isSymLink() || !draft.open(QIODevice::ReadOnly) || draft.size() > 2 * 1024 * 1024) {
+            notice_->setText("无法读取编辑文件，或文件超过 2 MiB。");
+            return;
+        }
+        if (!editWatcher_->files().contains(edit_->local)) editWatcher_->addPath(edit_->local);
+        const auto data = draft.read(2 * 1024 * 1024 + 1);
+        if (data.size() > 2 * 1024 * 1024 || draft.error() != QFileDevice::NoError || !readableText(data)) {
+            notice_->setText("编辑文件必须是 2 MiB 以内的 UTF-8 文本。");
+            return;
+        }
+        if (!saveAs && data == edit_->base.content) {
+            if (manual) notice_->setText("本地文件没有修改。");
+            return;
+        }
+        auto remote = edit_->remote;
+        auto expected = std::optional{edit_->base};
+        if (saveAs) {
+            const auto name = readName(pane_, "另存远程副本");
+            if (name.isEmpty()) return;
+            remote = childPath(remote.left(remote.lastIndexOf('/') + 1), name);
+            expected.reset();
+        }
+        const bool production = profile_.ssh.environment == navidog::SshEnvironment::Production;
+        if (manual || production) {
+            if (!confirmTransfer("上传编辑文件", QString("将本地文件写入 %1\n%2").arg(host_->text(), remote))) return;
+        }
+        struct Result { std::optional<navidog::SftpFileSnapshot> conflict; navidog::SftpFileSnapshot saved; };
+        const auto result = std::make_shared<Result>();
+        fileJob(directory_, [result, remote, data, expected](Session &session, const auto&) {
+            result->conflict = session.saveFile(remote, data, expected, &result->saved);
+        }, !directory_.isEmpty(), [this, result, saveAs, manual](const QString &error) {
+            if (!error.isEmpty() || !edit_) return;
+            if (result->conflict) {
+                editConflict_ = std::move(*result->conflict);
+                notice_->setText("远程文件已变化，已保留本地编辑。可在「远程编辑」查看差异或另存。");
+                if (manual) showEditConflict();
+                return;
+            }
+            if (!saveAs) {
+                edit_->base = std::move(result->saved);
+                editConflict_.reset();
+            }
+            notice_->setText(saveAs ? "已另存远程副本" : "已上传编辑");
+        });
+    }
+
+    void showEditConflict() {
+        if (!edit_ || !editConflict_) return;
+        navidog::ui::Dialog dialog(pane_);
+        dialog.setWindowTitle("远程文件版本冲突");
+        dialog.resize(850, 510);
+        auto *layout = new QVBoxLayout(&dialog);
+        auto *path = label("sftpEditConflictPath");
+        path->setText(host_->text() + " · " + edit_->remote);
+        path->setWordWrap(true);
+        layout->addWidget(path);
+        auto *versions = new QSplitter(Qt::Horizontal);
+        QFile draft(edit_->local);
+        const auto local = draft.open(QIODevice::ReadOnly) ? draft.read(2 * 1024 * 1024) : QByteArray{};
+        const QList<QPair<QString, QByteArray>> content{{"编辑前", edit_->base.content}, {"远程当前", editConflict_->content},
+                                                       {"本地编辑", local}};
+        for (const auto &version : content) {
+            auto *column = new QWidget(versions);
+            auto *body = new QVBoxLayout(column);
+            body->addWidget(new QLabel(version.first));
+            auto *preview = new navidog::ui::MultiLineInput;
+            preview->setReadOnly(true);
+            preview->setPlainText(readableText(version.second) ? QString::fromUtf8(version.second) : QStringLiteral("该版本不是 UTF-8 文本"));
+            body->addWidget(preview, 1);
+        }
+        layout->addWidget(versions, 1);
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close);
+        auto *saveAs = buttons->addButton("另存远程副本…", QDialogButtonBox::ActionRole);
+        QObject::connect(saveAs, &QPushButton::clicked, &dialog, &QDialog::accept);
+        QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        layout->addWidget(buttons);
+        if (dialog.exec() == QDialog::Accepted) saveRemoteEdit(true, true);
+    }
+
+    void changePermissions() {
+        const auto items = filesTree_->selectedItems();
+        if (!filesTree_->canTransfer() || items.size() != 1) return;
+        const auto *item = items.first();
+        const auto current = item->data(0, Qt::UserRole + 4).toInt();
+        if (current < 0 || item->data(0, Qt::UserRole + 2).toBool()) return;
+        const auto remote = childPath(directory_, item->data(0, Qt::UserRole).toString());
+        navidog::ui::Dialog dialog(pane_);
+        dialog.setWindowTitle("远程文件权限");
+        auto *layout = new QVBoxLayout(&dialog);
+        auto *path = label("sftpPermissionsPath");
+        path->setText(host_->text() + '\n' + remote);
+        path->setWordWrap(true);
+        layout->addWidget(path);
+        auto *grid = new QGridLayout;
+        layout->addLayout(grid);
+        const QStringList roles{"属主", "组", "其他用户"};
+        const QStringList access{"读取", "写入", "执行"};
+        int permissions = current;
+        auto *preview = label("sftpPermissionPreview");
+        const auto refresh = [&] { preview->setText("权限预览  " + QString::number(permissions, 8).rightJustified(4, '0')); };
+        for (int column = 0; column < 3; ++column) grid->addWidget(new QLabel(access[column]), 0, column + 1);
+        for (int row = 0; row < 3; ++row) {
+            grid->addWidget(new QLabel(roles[row]), row + 1, 0);
+            for (int column = 0; column < 3; ++column) {
+                const int bit = 1 << (8 - row * 3 - column);
+                auto *box = new navidog::ui::CheckBox;
+                box->setAccessibleName(roles[row] + " " + access[column]);
+                box->setChecked(current & bit);
+                grid->addWidget(box, row + 1, column + 1);
+                QObject::connect(box, &QCheckBox::toggled, &dialog, [&, bit](bool checked) {
+                    permissions = checked ? permissions | bit : permissions & ~bit;
+                    refresh();
+                });
+            }
+        }
+        refresh();
+        layout->addWidget(preview);
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
+        QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        layout->addWidget(buttons);
+        if (dialog.exec() != QDialog::Accepted || permissions == current) return;
+        fileJob(directory_, [remote, current, permissions](Session &session, const auto&) {
+            session.setPermissions(remote, current, permissions);
+        }, true);
+    }
 
     void upload() {
         QStringList paths;
@@ -1006,28 +1560,65 @@ private:
         runTransfer(std::move(files), false);
     }
 
-    void runTransfer(QVector<TransferFile> files, bool upload) {
-        if (!filesTree_->canTransfer()) return;
+    void resumeTransfer() {
+        if (!online_ || busy_ || pendingTransfer_.isEmpty()) return;
+        if (pendingEndpoint_ != endpoint(profile_.ssh) || pendingHostKey_ != profile_.ssh.hostKey) {
+            notice_->setText("连接目标已变化。请切回原连接后继续传输。");
+            return;
+        }
+        const int completed = completedTransfers_ ? completedTransfers_->load() : 0;
+        if (completed) pendingTransfer_.remove(0, completed);
+        completedTransfers_.reset();
+        if (pendingTransfer_.isEmpty()) { updateActions(); return; }
+        QMenu menu(pane_);
+        auto *resume = menu.addAction("校验暂存数据并继续");
+        auto *restart = menu.addAction("从头重新传输…");
+        const auto *selected = menu.exec(retry_->mapToGlobal(QPoint(0, retry_->height())));
+        if (!selected) return;
+        if (selected == restart && !confirmTransfer("重新传输", "检查源和目标后，丢弃这些任务已有的暂存数据并从头传输。")) return;
+        if (selected == resume || selected == restart) runTransfer(pendingTransfer_, pendingUpload_, selected == restart);
+    }
+
+    void runTransfer(QVector<TransferFile> files, bool upload, bool restart = false) {
+        if (!online_ || busy_ || files.isEmpty()) return;
+        pendingTransfer_ = files;
+        pendingUpload_ = upload;
+        pendingEndpoint_ = endpoint(profile_.ssh);
+        pendingHostKey_ = profile_.ssh.hostKey;
         transferTotal_ = 0;
         for (const auto &file : std::as_const(files)) {
             if (file.size < 0 || file.size > std::numeric_limits<qint64>::max() - transferTotal_) { transferTotal_ = -1; break; }
             transferTotal_ += file.size;
         }
         transfer_ = navidog::cancellation();
-        fileJob(directory_, [files = std::move(files), upload, cancel = transfer_](Session &session, const auto &progress) {
+        transferClock_.start();
+        previousTransferBytes_ = -1;
+        completedTransfers_ = std::make_shared<std::atomic<int>>(0);
+        const auto base = profile_.credentialStorePath.isEmpty() ?
+            QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) :
+            QFileInfo(profile_.credentialStorePath).absolutePath();
+        const auto checkpoints = QDir(base).filePath("sftp-transfers");
+        fileJob(directory_, [files = std::move(files), upload, restart, checkpoints, cancel = transfer_,
+                             completedTransfers = completedTransfers_](Session &session, const auto &progress) {
             qint64 completed = 0;
             for (const auto &file : files) {
                 qint64 transferred = 0;
                 auto update = [&](qint64 bytes) { transferred = bytes; progress(completed + bytes); };
                 try {
-                    if (upload) session.upload(file.source, file.destination, cancel, update);
-                    else session.download(file.source, file.destination, cancel, update, file.overwrite);
+                    session.transferFile(upload, upload ? file.source : file.destination,
+                                         upload ? file.destination : file.source, file.overwrite,
+                                         checkpoints, restart, cancel, update);
                 } catch (const std::exception &error) {
                     throw std::runtime_error(QString("%1：%2").arg(file.destination, QString::fromUtf8(error.what())).toStdString());
                 }
-                completed += file.size >= 0 ? file.size : transferred;
+                completed += transferred;
+                ++*completedTransfers;
             }
-        }, upload);
+        }, upload && !directory_.isEmpty(), [this](const QString &) {
+            pendingTransfer_.remove(0, completedTransfers_->load());
+            completedTransfers_.reset();
+            updateActions();
+        });
     }
 
     void rename() {
@@ -1085,6 +1676,10 @@ private:
         rename_->setEnabled(listing && item && files.size() == 1);
         remove_->setEnabled(listing && item && files.size() == 1);
         cancel_->setVisible(bool(transfer_));
+        retry_->setVisible(!pendingTransfer_.isEmpty() && !transfer_);
+        retry_->setEnabled(ready);
+        editButton_->setEnabled(canEditRemote() || bool(edit_));
+        autoSave_->setEnabled(profile_.ssh.environment != navidog::SshEnvironment::Production);
         addForward_->setEnabled(ready);
         stopForward_->setEnabled(ready && forwardsTree_->currentItem());
     }
@@ -1094,6 +1689,7 @@ private:
         if (connectionCancel_) connectionCancel_->store(true);
         if (transfer_) transfer_->store(true);
         transfer_.reset();
+        fileCompleted_ = {};
         shell_.stop(pane_);
         files_.stop(pane_);
     }
@@ -1104,11 +1700,23 @@ private:
     Profile profile_;
     WorkerThread shell_, files_;
     int generation_ = 0;
-    bool online_ = false, waiting_ = false, busy_ = false;
+    bool online_ = false, waiting_ = false, busy_ = false, authenticated_ = false;
     navidog::Cancellation transfer_, connectionCancel_;
     qint64 transferTotal_ = 0;
+    qint64 previousTransferBytes_ = -1;
+    QElapsedTimer transferClock_;
     QString directory_;
     QString localDirectory_;
+    QString terminalDirectory_, followedDirectory_;
+    std::function<void(const QString &)> fileCompleted_;
+    std::optional<RemoteEdit> edit_;
+    std::optional<navidog::SftpFileSnapshot> editConflict_;
+    QFileSystemWatcher *editWatcher_;
+    QTimer *editTimer_;
+    QVector<TransferFile> pendingTransfer_;
+    std::shared_ptr<std::atomic<int>> completedTransfers_;
+    bool pendingUpload_ = false;
+    QString pendingEndpoint_, pendingHostKey_;
     QTabWidget* tabs_;
     SshTerminal* terminal_;
     QLabel *host_, *status_, *notice_, *route_;
@@ -1117,12 +1725,14 @@ private:
     QFileSystemModel *localModel_;
     RemoteFilesView *filesTree_;
     QTreeWidget *folders_, *forwardsTree_;
+    navidog::ui::CheckBox *follow_, *autoSave_;
     Button *reconnect_, *disconnect_, *up_, *refresh_, *upload_, *download_, *mkdir_, *rename_, *remove_,
-           *cancel_, *addForward_, *stopForward_;
+           *cancel_, *retry_, *editButton_, *addForward_, *stopForward_;
 };
 
 SshPane::SshPane(Profile profile, int sessionNumber, TrustHostKey trust,
-                 std::function<void()> onStatus, RequestSplit split, bool child, QWidget* parent)
+                 std::function<void()> onStatus, RequestSplit split, bool child, QWidget* parent,
+                 bool connectNow, ResolveProfile resolveProfile)
     : WorkspacePane(parent), sessionNumber_(sessionNumber), splitter_(new QSplitter(this)), split_(child) {
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -1147,10 +1757,33 @@ SshPane::SshPane(Profile profile, int sessionNumber, TrustHostKey trust,
     setObjectName("sshWorkspace");
     kind = navidog::WorkspaceTabKind::Ssh;
     profileId = profile.id;
-    state_->start(std::move(profile));
+    state_->resolveProfile = std::move(resolveProfile);
+    state_->start(std::move(profile), connectNow, connectNow);
 }
 
 SshPane::~SshPane() = default;
+QJsonObject SshPane::sessionState() const {
+    auto state = state_->view();
+    state["kind"] = "ssh";
+    state["orientation"] = int(splitter_->orientation());
+    QJsonArray sizes, children;
+    for (int size : splitter_->sizes()) sizes.append(size);
+    for (int index = 1; index < splitter_->count(); ++index)
+        if (auto *child = dynamic_cast<SshPane*>(splitter_->widget(index)))
+            children.append(child->state_->view());
+    state["children"] = children;
+    state["sizes"] = sizes;
+    return state;
+}
+
+void SshPane::restoreView(const QJsonObject &state) {
+    state_->restoreView(state);
+    const auto sizes = state["sizes"].toArray();
+    if (sizes.size() != splitter_->count()) return;
+    QList<int> widths;
+    for (const auto &size : sizes) widths << qBound(1, size.toInt(1), 16384);
+    splitter_->setSizes(widths);
+}
 void SshPane::disconnectHost() { for (auto *session : sessions()) session->disconnectSession(); }
 void SshPane::disconnectSession() { state_->stop("已断开"); }
 void SshPane::reconnectHost() { state_->reconnect(); }

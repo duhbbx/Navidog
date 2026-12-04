@@ -224,7 +224,7 @@ class MainWindow final : public QMainWindow {
     void syncConnections();
     void closeConnection(QTreeWidgetItem *);
     void openSshWorkspace(const QString &id);
-    SshPane *createSshPane(const QString &id, bool split);
+    SshPane *createSshPane(const QString &id, bool split, bool connectNow = true);
     QList<SshPane*> sshPanes() const;
     QString chooseSshConnection(const QString &current = {});
     void refreshConnectionStates();

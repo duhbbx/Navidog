@@ -1,6 +1,7 @@
 #include "task_center.hpp"
 #include "ssh_terminal.hpp"
 #include "ssh_pane.hpp"
+#include "workspace_session_store.hpp"
 #include "navidog/ssh_tunnel.hpp"
 #include <QInputDialog>
 #include "components.hpp"
@@ -280,6 +281,106 @@ private slots:
         QCOMPARE(input, QByteArray(1, '\x7f'));
         terminal.output("\r\x1b[2Knew");
         QVERIFY(terminal.toPlainText().endsWith("\nnew"));
+    }
+
+    void sshTerminalReportsOnlyValidDirectoryHints() {
+        SshTerminal terminal(nullptr);
+        QList<QPair<QString, QString>> observed;
+        terminal.directoryReported = [&](const QString &host, const QString &path) { observed.append({host, path}); };
+        terminal.output("\x1b]7;file://example.test/spaced%20");
+        terminal.output("dir/%E4%B8%AD%E6%96%87\x1b\\");
+        QCOMPARE(observed.size(), 1);
+        QCOMPARE(observed.first().first, QString("example.test"));
+        QCOMPARE(observed.first().second, QString("/spaced dir/中文"));
+        terminal.output("\x1b]7;https://example.test/ignored\a\x1b]7;file:///bad%00name\a");
+        terminal.output("\x1b]7;file:///ignored?query\a\x1b]7;file://user@example.test/ignored\a");
+        terminal.output(QByteArray("\x1b]7;file:///") + QByteArray(9000, 'x') + "\a");
+        QCOMPARE(observed.size(), 1);
+        terminal.output("\x1b]7;file:///tmp\a");
+        QCOMPARE(observed.size(), 2);
+        QCOMPARE(observed.last().second, QString("/tmp"));
+        QByteArray input;
+        terminal.setSender([&](QByteArray text) { input += text; });
+        QVERIFY(!terminal.insertCommand("echo one\necho two", false));
+        QVERIFY(input.isEmpty());
+        QVERIFY(terminal.insertCommand("printf 你好", false));
+        QCOMPARE(input, QString("printf 你好").toUtf8());
+    }
+
+    void sshP1RestoresTwoHostsWithoutAutomaticLogin() {
+        using namespace navidog;
+        if (!sshAvailable()) QSKIP("此构建未包含 SSH");
+        QTemporaryDir workspace;
+        QVERIFY(workspace.isValid());
+        ConnectionProfile first, second;
+        first.id = "ssh-p1-alpha";
+        first.name = "首个主机";
+        first.driver = DatabaseKind::Ssh;
+        first.ssh.enabled = true;
+        first.ssh.host = "127.0.0.1";
+        first.ssh.port = 1;
+        first.ssh.user = "p1";
+        first.ssh.runStartupCommand = true;
+        first.ssh.startupCommand = "printf should-not-run";
+        first.ssh.password = "local-fixture-only";
+        first.credentialStorePath = localStorePath(workspace.path());
+        second = first;
+        second.id = "ssh-p1-beta";
+        second.name = "第二个主机";
+        second.ssh.host = "127.0.0.2";
+        ProfileStore(first.credentialStorePath).save({first, second});
+        {
+            QMainWindow original;
+            QTabWidget tabs;
+            auto *pane = new SshPane(first, 1, {}, [] {}, {}, false, nullptr, false);
+            tabs.addTab(pane, pane->tabTitle(first.name));
+            auto *child = new SshPane(second, 1, {}, [] {}, {}, true, nullptr, false);
+            pane->addSplit(child, Qt::Vertical);
+            child->findChild<QTabWidget *>("sshWorkspaceTabs")->setCurrentIndex(1);
+            child->findChild<QCheckBox *>("sftpFollowTerminal")->setChecked(true);
+            WorkspaceSessionStore store(workspace.path());
+            store.save(original, tabs, true);
+            const auto state = store.load();
+            QVERIFY(state && state->tabs);
+            const auto serialized = QJsonDocument(*state->tabs).toJson();
+            QVERIFY(!serialized.contains("local-fixture-only"));
+            QVERIFY(!serialized.contains("should-not-run"));
+        }
+        MainWindow restored(workspace.path());
+        auto *tabs = restored.findChild<QTabWidget *>("queryTabs");
+        auto *pane = dynamic_cast<SshPane *>(tabs->currentWidget());
+        QVERIFY(pane);
+        QCOMPARE(pane->sessions().size(), 2);
+        auto *splitter = pane->findChild<QSplitter *>("sshSessionSplitter");
+        QCOMPARE(splitter->orientation(), Qt::Vertical);
+        auto *child = pane->sessions().last();
+        QCOMPARE(child->profileId, second.id);
+        QCOMPARE(child->findChild<QTabWidget *>("sshWorkspaceTabs")->currentIndex(), 1);
+        QVERIFY(child->findChild<QCheckBox *>("sftpFollowTerminal")->isChecked());
+        QVERIFY(!child->active() && !pane->active());
+        QVERIFY(pane->findChild<QLabel *>("sshStatus")->text().contains("布局已恢复"));
+        QString commandTarget, feedback;
+        int savedSnippets = -1;
+        QTimer::singleShot(0, &restored, [&] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            QVERIFY(dialog);
+            const auto close = qScopeGuard([&] { dialog->accept(); });
+            auto *input = dialog->findChild<QLineEdit *>("sshCommandInput");
+            QVERIFY(input);
+            commandTarget = dialog->findChild<QLabel *>("sshCommandTarget")->text();
+            auto *save = dialog->findChild<QToolButton *>("sshSaveCommand");
+            QVERIFY(save && save->isEnabled());
+            input->setText("ls -lah");
+            save->click();
+            feedback = dialog->findChild<QLabel *>("sshCommandFeedback")->text();
+            savedSnippets = dialog->findChild<QListWidget *>("sshCommandSnippets")->count();
+        });
+        splitter->widget(0)->findChild<QToolButton *>("sshCommands")->click();
+        QVERIFY2(commandTarget.contains(first.ssh.host), qPrintable(commandTarget));
+        QVERIFY2(feedback.isEmpty(), qPrintable(feedback));
+        QCOMPARE(savedSnippets, 1);
+        const auto stored = LocalStore(first.credentialStorePath).document("ssh-commands/" + first.id);
+        QVERIFY(stored && stored->contains("ls -lah"));
     }
 
     void sshWorkspaceOpensFromSavedConnection() {
@@ -575,6 +676,17 @@ private slots:
         auto *localPath = pane->findChild<QLineEdit*>("sftpLocalPath");
         auto *files = pane->findChild<QTreeWidget*>("sftpFiles");
         QVERIFY(remotePath && localPath && files);
+        QTRY_COMPARE_WITH_TIMEOUT(remotePath->text(), QString("/home/navidog"), 6000);
+        pane->findChild<QCheckBox *>("sftpFollowTerminal")->setChecked(true);
+        auto *emulator = static_cast<SshTerminal *>(term);
+        emulator->output("\x1b]7;file://unrelated.test/tmp\a");
+        QCOMPARE(remotePath->text(), QString("/home/navidog"));
+        tabs->setCurrentIndex(0);
+        emulator->output("\x1b]7;file:///home/navidog/samples\a");
+        QCOMPARE(remotePath->text(), QString("/home/navidog"));
+        tabs->setCurrentIndex(1);
+        QTRY_COMPARE_WITH_TIMEOUT(remotePath->text(), QString("/home/navidog/samples"), 6000);
+        emulator->output("\x1b]7;file:///home/navidog\a");
         QTRY_COMPARE_WITH_TIMEOUT(remotePath->text(), QString("/home/navidog"), 6000);
         const auto filename = QUuid::createUuid().toString(QUuid::Id128) + ".txt";
         QFile source(upload.filePath(filename));
