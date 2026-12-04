@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 已验证 `tests/sql/syntax` 下的 **6,191 条用例全部通过**，包含合法语句、预期诊断、版本边界和带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体生产式、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 已验证 `tests/sql/syntax` 下的 **6,209 条用例全部通过**，包含合法语句、预期诊断、版本边界和带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体生产式、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -10,7 +10,7 @@
 | --- | --- | --- | --- |
 | 1 | OceanBase Oracle 模式 | 本地阶段通过。59 条独立用例，覆盖表组成员、多列 DDL、序列选项及过程作用域。已验证表组、列 DDL 和序列的同方言 SQL 生成 | 待企业租户验证目录、执行、计划和结果类型。开发可继续下一项。 |
 | 2 | 达梦 DM8 与 Db2 LUW | 达梦已验证 `IN` 参数赋值、`OUT IN`、计算函数、过程结果集和行级 DML 触发器。Db2 本地已覆盖查询、表锁、会话锁超时、`EXPLAIN` 以及带条件和 `SIGNAL` 的 `MERGE`。 | 待 Db2 LUW 实库验证。后续补时态表的 `MERGE`、可更新游标、SQL PL 和原生计划表读取。达梦继续补事件谓词、触发器顺序和 MPP 触发器。 |
-| 3 | MySQL、PostgreSQL、Oracle、SQL Server 的过程语言验收 | Oracle 21c 扩展迭代器、多层集合与记录读写、静态和动态 FORALL、批量返回、`SELECT` 和 `FETCH BULK COLLECT`、状态读取及 23ai 行版本返回，PostgreSQL PL/pgSQL 过程及会话级名称绑定，MySQL `DO`、存储函数结果集限制、`SELECT … INTO`、用户变量表达式赋值、复合触发器和复合查询锁定，SQL Server `EXEC … WITH RESULT SETS` 、`sp_executesql` 参数绑定和静态批次结果列已接入。 | 后续补 MariaDB 复合触发器、MySQL 双层排序分页、Oracle 查询迭代源，以及 T-SQL 动态控制流结果合并和表值参数目录。 |
+| 3 | MySQL、PostgreSQL、Oracle、SQL Server 的过程语言验收 | Oracle 21c 扩展迭代器、多层集合与记录读写、静态和动态 FORALL、批量返回、`SELECT` 和 `FETCH BULK COLLECT`、状态读取及 23ai 行版本返回，PostgreSQL PL/pgSQL 过程及会话级名称绑定，MySQL `DO`、存储函数结果集限制、`SELECT … INTO`、用户变量表达式赋值、复合触发器和复合查询锁定，MariaDB 单事件复合触发器，SQL Server `EXEC … WITH RESULT SETS` 、`sp_executesql` 参数绑定和静态批次结果列已接入。 | 后续补 MariaDB 多事件触发器、MySQL 双层排序分页、Oracle 查询迭代源，以及 T-SQL 动态控制流结果合并和表值参数目录。 |
 | 4 | Firebird、Trino 与 PrestoSQL 的跨方言转换 | 已验收 Firebird 有序分页到 PostgreSQL、跨版本数值类型、`DECFLOAT` 和时区会话设置，以及时区表达式，以及 Trino / PrestoSQL 的一维布尔、有符号整数、二进制数组及由这些字面量组成的 `ROW` 数组 `UNNEST` 到 PostgreSQL。 | Firebird 后续补科学计数法的类型提升和时区系统目录。Trino / PrestoSQL 待补目录限定名、数组字段的实际维数证明、嵌套复合字段及字符类型。 |
 | 5 | KingbaseES、GaussDB、UXDB、PolarDB | PolarDB PostgreSQL 17.12.1.0 已实测分区挂载、会话开关、`ALTER SYSTEM` 的集群与重载选项。其他产品继续使用现有兼容前端。 | 补 PolarDB 15 的实库回归和多节点配置传播验证。其他产品按各自版本和兼容模式验证语法差异。 |
 
@@ -26,7 +26,7 @@
 | Oracle | 818 | `MERGE`、23ai 行版本返回、层次查询、分区维护、包与包体、记录、游标、局部集合类型、多层下标与记录字段、方法和键值构造、静态和动态 `FORALL`、批量返回、`SELECT` 和 `FETCH BULK COLLECT`、批量行数与异常状态、21c 数值范围、单表达式与集合迭代 |
 | SQL Server | 760 | `OUTPUT`、分页、表提示、DDL、JSON/XML、游标、存储过程、`EXEC … WITH RESULT SETS` 、动态参数绑定与静态结果列 |
 | SQLite | 259 | UPSERT、分页、维护语句、JSON 表值函数、JOIN 及优先级 |
-| MariaDB | 415 | `RETURNING`、序列、锚定类型、记录类型、事件和处理器、`DO` 与函数结果集约束 |
+| MariaDB | 433 | `RETURNING`、序列、锚定类型、记录类型、事件和处理器、复合触发器、`DO` 与函数结果集约束 |
 | TiDB | 453 | MySQL 兼容查询、分布式 DDL、恢复、历史读、递归 CTE 限制、`DO` 及 `EXPLAIN` |
 | OceanBase MySQL | 279 | MySQL 兼容查询、索引提示、锁定读、分布式语法及 `EXPLAIN` |
 | OceanBase Oracle | 59 | `EXPLAIN`、表组成员、多列 DDL、序列排序与重启、参数及局部变量、游标与动态 SQL |
@@ -62,6 +62,8 @@ ctest --test-dir build/compiler --output-on-failure
 
 ## 最近完成
 
+- 2026-12-05 · MariaDB 复合触发器接入过程语法树和 IR，支持 `OR REPLACE`、`IF NOT EXISTS`、`CURRENT_ROLE` 定义者及触发顺序。绑定和补全 `OLD`、`NEW` 字段，校验时机和可写性。新增 18 条用例。MariaDB 11.4.12 与 12.3.4 的原文、格式化和回写结果一致，覆盖库存写入、异常处理和角色执行环境。 [MariaDB CREATE TRIGGER](https://mariadb.com/docs/server/server-usage/triggers-events/triggers/create-trigger)
+
 - 2026-12-05 · Oracle PL/SQL 支持显式游标、强类型和弱类型 REF CURSOR 的 `FETCH BULK COLLECT INTO … LIMIT`。批量目标复用集合与记录绑定，检查已知输出列数、可写性和数字批量上限。新增 22 条用例，补全目标和关键字，语句导航可定位批量目标和上限。Oracle Free 23.26.1 的原文、格式化和 IR 回写结果一致，覆盖带参游标、多批读取、空批次、动态游标及小数上限的原生舍入。游标开关和非正上限的运行时异常由 Oracle 判定。 [Oracle FETCH](https://docs.oracle.com/en/database/oracle/oracle-database/19/lnpls/FETCH-statement.html)
 
 - 2026-12-05 · Oracle PL/SQL 的 `SELECT … BULK COLLECT INTO` 保留查询和写入集合的绑定，支持标量集合、记录集合、由集合字段组成的记录和多层目标。检查可写性、集合索引和已知输出列数，补全批量关键字和目标。新增 16 条用例。Oracle Free 23.26.1 的原文、格式化和 IR 回写结果一致，验证了 CTE、集合操作、多层目标及空结果清空目标集合。 [Oracle SELECT INTO](https://docs.oracle.com/en/database/oracle/oracle-database/21/lnpls/SELECT-INTO-statement.html)
@@ -78,7 +80,7 @@ ctest --test-dir build/compiler --output-on-failure
 
 - 2026-12-05 · MySQL 的 `UNION`、`INTERSECT` 和 `EXCEPT` 保留结果级 `INTO` 与尾部行锁的顺序。锁定目标在最后一个查询分支内绑定和补全，IR 区分分支内部锁与复合查询尾部锁，支持变量、`OUTFILE`、`DUMPFILE` 及 `TABLE`、`VALUES` 分支。MySQL 8.0.36 与 8.4.11 对照执行了原文、格式化及 IR 回写的 10 组语句，变量值、导出字节和 InnoDB 锁记录一致。 [MySQL SELECT INTO](https://dev.mysql.com/doc/refman/8.4/en/select-into.html) · [括号查询表达式](https://dev.mysql.com/doc/refman/8.4/en/parenthesized-query-expressions.html)
 
-- 2026-12-05 · MySQL 复合触发器接入存储程序语法树和 IR，支持局部变量、标签、分支、处理器和嵌入 DML。按事件和时机校验和补全 `OLD`、`NEW` 字段，保留触发顺序、定义者以及 8.0.29 起的 `IF NOT EXISTS`。MySQL 8.0.36 与 8.4.11 对照执行原文、格式化及 IR 回写，库存改写、异常处理和审计顺序一致。MariaDB 复合触发器及生成列的写入限制仍待验收。 [MySQL CREATE TRIGGER](https://dev.mysql.com/doc/refman/8.4/en/create-trigger.html) · [MySQL 存储程序限制](https://dev.mysql.com/doc/refman/8.4/en/stored-program-restrictions.html)
+- 2026-12-05 · MySQL 复合触发器接入存储程序语法树和 IR，支持局部变量、标签、分支、处理器和嵌入 DML。按事件和时机校验和补全 `OLD`、`NEW` 字段，保留触发顺序、定义者以及 8.0.29 起的 `IF NOT EXISTS`。MySQL 8.0.36 与 8.4.11 对照执行原文、格式化及 IR 回写，库存改写、异常处理和审计顺序一致。生成列的写入限制仍待验收。 [MySQL CREATE TRIGGER](https://dev.mysql.com/doc/refman/8.4/en/create-trigger.html) · [MySQL 存储程序限制](https://dev.mysql.com/doc/refman/8.4/en/stored-program-restrictions.html)
 
 - 2026-12-05 · Oracle 动态 `FORALL … EXECUTE IMMEDIATE` 复用原生动态 SQL 的调用模型，在 IR 标记由迭代索引驱动的数组入绑定。校验索引位置和直接引用，保留普通标量入绑定与参数顺序；`RETURNING BULK COLLECT INTO` 支持集合、记录的集合字段及由集合组成的记录。Oracle Free 23.26.1 对照了原文、格式化和 IR 回写，覆盖重复占位符、普通及批量绑定混用、返回集合和逐次行数。记录字段输入与静态批量返回仍待补。 [Oracle FORALL](https://docs.oracle.com/en/database/oracle/oracle-database/19/lnpls/FORALL-statement.html) · [Oracle EXECUTE IMMEDIATE](https://docs.oracle.com/en/database/oracle/oracle-database/19/lnpls/EXECUTE-IMMEDIATE-statement.html)
 

@@ -450,6 +450,7 @@ struct MySqlEvent {
 struct MySqlRoutineTrigger {
   ModelTrigger header;
   ProceduralSymbolId oldRow = 0, newRow = 0;
+  bool currentRole = false;
 };
 enum class FirebirdDatabaseEvent { Connect, Disconnect, TransactionStart, TransactionCommit, TransactionRollback };
 const char *firebirdDatabaseEventName(FirebirdDatabaseEvent);

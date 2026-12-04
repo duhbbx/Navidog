@@ -1125,6 +1125,25 @@ int main() {
     }
     oracleReverseWindowPosition();
     {
+      constexpr auto maria = Dialect::MariaDB;
+      const std::string sql = "CREATE OR REPLACE DEFINER=CURRENT_ROLE TRIGGER normalize_stock "
+          "BEFORE UPDATE ON stock FOR EACH ROW FOLLOWS annotate_source "
+          "BEGIN DECLARE increment_by INT DEFAULT 2; "
+          "IF OLD.quantity < 0 THEN SET NEW.quantity=0; "
+          "ELSE SET NEW.quantity=NEW.quantity+increment_by; END IF; END;";
+      LanguageOptions language;
+      language.mariaDbVersion = std::pair{11, 4};
+      const auto compiled = compileRoutine(maria, sql, language);
+      require(compiled.ok() && compiled.ast.mySqlTrigger && compiled.ast.mySqlTrigger->currentRole &&
+                  compiled.ast.mySqlTrigger->oldRow && compiled.ast.mySqlTrigger->newRow,
+              "MariaDB did not bind the trigger's deployment and transition row context");
+      const auto result = good(maria, maria, sql);
+      require(result.sql.find("CREATE OR REPLACE DEFINER = CURRENT_ROLE TRIGGER") != std::string::npos &&
+                  result.sql.find("FOLLOWS") != std::string::npos,
+              "MariaDB trigger generation removed replacement, role or order semantics");
+      bad(maria, Dialect::MySQL, sql);
+    }
+    {
       constexpr auto server = Dialect::SQLServer;
       const std::string constructors = "SELECT 1; SELECT JSON_ARRAY(42 NULL ON NULL RETURNING JSON);";
       ConversionOptions versions;

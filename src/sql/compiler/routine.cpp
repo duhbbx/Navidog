@@ -4961,9 +4961,10 @@ class RoutineParser {
     need("ENCRYPTION");
     out.ast.damengEncryption = SourceRange{start, tokens[at - 1].range.end};
   }
-  void mySqlTriggerDefinition() {
-    if (out.ast.action != RoutineDefinitionAction::Create)
-      fail("MySQL trigger definitions require CREATE TRIGGER", DiagnosticCode::InvalidQueryShape);
+  void mySqlTriggerDefinition(bool currentRole) {
+    if (out.ast.action != RoutineDefinitionAction::Create &&
+        !(lexed.dialect == Dialect::MariaDB && out.ast.action == RoutineDefinitionAction::CreateOrReplace))
+      fail("trigger definitions require CREATE TRIGGER", DiagnosticCode::InvalidQueryShape);
     if (!typeParser) typeParser = createParser(lexed);
     NameCompletionProbe probe{completionSite ? completionSite->offset : std::string::npos};
     if (completionSite) typeParser->setNameCompletionProbe(&probe);
@@ -4985,11 +4986,15 @@ class RoutineParser {
       throw Failure{};
     }
     collectCompletion();
+    if (out.ast.action == RoutineDefinitionAction::CreateOrReplace && syntax.ifGuard)
+      failAt(syntax.name.front().range, "OR REPLACE and IF NOT EXISTS cannot be combined",
+             DiagnosticCode::InvalidQueryShape);
     while (token().range.begin < bodyAt) take();
     const auto part = [&](const NamePart &name) {
       return canonicalIdentifier(lexed.dialect, lexed.ast.identifier(name.identifier), name.quoted);
     };
     auto &trigger = out.ast.mySqlTrigger.emplace();
+    trigger.currentRole = currentRole;
     auto &header = trigger.header;
     for (const auto &name : syntax.name) header.name.push_back(part(name));
     for (const auto &name : syntax.target) header.target.push_back(part(name));
@@ -5279,14 +5284,14 @@ public:
         out.model.syntax = out.ast;
         return out;
       }
-      bool eventCurrentRole = false;
+      bool definerCurrentRole = false;
       if (mysql(lexed.dialect) && eat("DEFINER")) {
         need("=");
         auto &owner=out.ast.definer.emplace();
-        if (lexed.dialect == Dialect::MariaDB && is("CURRENT_ROLE") && is("EVENT", 1)) {
+        if (lexed.dialect == Dialect::MariaDB && is("CURRENT_ROLE") && (is("EVENT", 1) || is("TRIGGER", 1))) {
           take();
           out.ast.definer.reset();
-          eventCurrentRole = true;
+          definerCurrentRole = true;
         } else if (eat("CURRENT_USER")) {
           owner.currentUser=true;
           if (eat("(")) need(")");
@@ -5301,15 +5306,15 @@ public:
           };
           owner.user=accountPart();
           if (eat("@")) owner.host = accountPart();
-          else if (lexed.dialect != Dialect::MariaDB || !is("EVENT")) owner.host = "%";
+          else if (lexed.dialect != Dialect::MariaDB || (!is("EVENT") && !is("TRIGGER"))) owner.host = "%";
         }
       }
       if (mysqlEventDialect(lexed.dialect) && eat("EVENT")) {
-        mysqlEventDefinition(eventCurrentRole);
+        mysqlEventDefinition(definerCurrentRole);
         return out;
       }
-      if (lexed.dialect == Dialect::MySQL && lexed.options.extension == SqlExtension::None && is("TRIGGER")) {
-        mySqlTriggerDefinition();
+      if (mysqlEventDialect(lexed.dialect) && lexed.options.extension == SqlExtension::None && is("TRIGGER")) {
+        mySqlTriggerDefinition(definerCurrentRole);
         return out;
       }
       if (mysqlEventDialect(lexed.dialect) && out.ast.action == RoutineDefinitionAction::Alter)
@@ -7946,7 +7951,7 @@ bool isRoutineStart(DialectProfile profile, const std::vector<Token> &tokens, st
   }
   if (mysqlEventDialect(dialect) && keyword(index, "EVENT")) return true;
   if (alteringEvent) return false;
-  if (dialect == Dialect::MySQL && profile.extension == SqlExtension::None && keyword(index, "TRIGGER")) return true;
+  if (mysqlEventDialect(dialect) && profile.extension == SqlExtension::None && keyword(index, "TRIGGER")) return true;
   return keyword(index, "FUNCTION") || keyword(index, "PROCEDURE") ||
          ((firebird || profile.extension == SqlExtension::Dameng) && keyword(index, "TRIGGER")) ||
          (tsql && keyword(index, "PROC"));
@@ -8334,6 +8339,7 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     quoted(triggerEventName(header.event));
     out << ",\"timing\":";
     quoted(triggerTimingName(header.timing));
+    if (trigger->currentRole) out << ",\"currentRole\":true";
     out << ",\"oldRow\":" << trigger->oldRow << ",\"newRow\":" << trigger->newRow
         << ",\"target\":[";
     for (std::size_t i = 0; i < header.target.size(); ++i) {

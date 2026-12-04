@@ -307,9 +307,10 @@ class RoutineEmitter {
     if (ast().mysqlEvent && (target != ast().dialect || !options.qualifiers.empty()))
       fail(ast().origin, "scheduled events require an explicit target scheduling and schema policy");
     if (const auto &trigger = ast().mySqlTrigger) {
-      if (target != Dialect::MySQL || targetProfile().extension != SqlExtension::None || !options.qualifiers.empty())
-        fail(trigger->header.targetOrigin, "MySQL triggers require the source row, ordering, and schema semantics");
-      if (trigger->header.ifGuard && !options.targetLanguage.value_or(options.language).mySqlAtLeast(8, 0, 29))
+      if (target != ast().dialect || targetProfile().extension != SqlExtension::None || !options.qualifiers.empty())
+        fail(trigger->header.targetOrigin, "triggers require the source row, ordering, and schema semantics");
+      if (target == Dialect::MySQL && trigger->header.ifGuard &&
+          !options.targetLanguage.value_or(options.language).mySqlAtLeast(8, 0, 29))
         fail(ast().origin, "target CREATE TRIGGER IF NOT EXISTS requires MySQL 8.0.29",
              DiagnosticCode::UnsupportedVersion);
     }
@@ -2114,8 +2115,11 @@ class RoutineEmitter {
     return clause + " ";
   }
   void mySqlTrigger() {
-    const auto &trigger = ast().mySqlTrigger->header;
-    auto header = "CREATE " + mySqlDefiner() + "TRIGGER ";
+    const auto &definition = *ast().mySqlTrigger;
+    const auto &trigger = definition.header;
+    std::string header = ast().action == RoutineDefinitionAction::CreateOrReplace ? "CREATE OR REPLACE " : "CREATE ";
+    header += definition.currentRole ? "DEFINER = CURRENT_ROLE " : mySqlDefiner();
+    header += "TRIGGER ";
     if (trigger.ifGuard) header += "IF NOT EXISTS ";
     header += qualified(trigger.name) + " " + triggerTimingName(trigger.timing) + " " +
         triggerEventName(trigger.event) + " ON " + qualified(trigger.target) + " FOR EACH ROW";

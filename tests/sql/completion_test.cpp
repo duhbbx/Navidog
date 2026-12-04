@@ -138,6 +138,19 @@ int main() {
             "trigger suggested a write to its read-only OLD row");
     }
     {
+      constexpr auto maria = Dialect::MariaDB;
+      MemoryCatalog catalog;
+      catalog.tables.push_back({"app", "app", "stock", {{"id", ValueType::Integer}, {"quantity", ValueType::Integer}}});
+      const auto inTrigger = [&](const std::string &timing, const std::string &body) {
+        return complete(maria, "CREATE OR REPLACE DEFINER = CURRENT_ROLE TRIGGER update_stock " + timing +
+                               " UPDATE ON stock FOR EACH ROW BEGIN " + body, &catalog, "app");
+      };
+      expect(inTrigger("BEFORE", "SET NEW.qu| = OLD.quantity; END;"), "quantity", CompletionKind::Column);
+      expect(inTrigger("AFTER", "DO OLD.qu|; END;"), "quantity", CompletionKind::Column);
+      check(!find(inTrigger("AFTER", "SET NEW.qu| = 3; END;"), "quantity", CompletionKind::Column),
+            "MariaDB AFTER trigger offered a writable NEW field");
+    }
+    {
       constexpr auto oracle = Dialect::Oracle;
       const std::string heading = "DECLARE TYPE nums IS TABLE OF NUMBER INDEX BY PLS_INTEGER; "
           "TYPE collected_t IS RECORD (values_out nums, scalar_out NUMBER); "

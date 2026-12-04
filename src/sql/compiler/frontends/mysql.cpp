@@ -366,7 +366,8 @@ TriggerSyntax Parser::mySqlTriggerHeader(bool drop) {
   TriggerSyntax trigger;
   trigger.drop = drop;
   expect("TRIGGER");
-  if (!drop && context_.dialect == Dialect::MySQL && context_.options.mySqlAtLeast(8, 0, 29) &&
+  if (!drop && (context_.dialect == Dialect::MariaDB ||
+                (context_.dialect == Dialect::MySQL && context_.options.mySqlAtLeast(8, 0, 29))) &&
       completionNameAhead())
     nameCompletionProbe_->keywords.emplace_back("IF NOT EXISTS");
   if (eat("IF")) {

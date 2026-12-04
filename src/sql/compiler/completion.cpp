@@ -313,6 +313,7 @@ class Completer {
         !wordAt(list,start,"CREATE")) return {};
     auto i=start+1;
     if (dialect==Dialect::SQLite && (wordAt(list,i,"TEMP") || wordAt(list,i,"TEMPORARY"))) ++i;
+    if (dialect==Dialect::MariaDB && wordAt(list,i,"OR") && wordAt(list,i+1,"REPLACE")) i+=2;
     if (mysql(dialect) && wordAt(list,i,"DEFINER")) {
       // The ordinary parser validates the account specification. Here we
       // only locate the trigger introducer inside its bounded header.
