@@ -28,6 +28,18 @@ bool postgresAtomicStart(std::string_view source, const std::vector<Token> &toke
     return eat("FUNCTION") || eat("PROCEDURE");
 }
 bool white(std::string_view text){return std::all_of(text.begin(),text.end(),[](unsigned char c){return std::isspace(c);});}
+template<class Word> bool firebirdModulePrefix(Word word) {
+    const auto verb = word(0);
+    if (verb == "EXECUTE") return word(1) == "BLOCK";
+    if (verb != "CREATE" && verb != "ALTER" && verb != "RECREATE") return false;
+    std::size_t object = 1;
+    if (verb == "CREATE" && word(object) == "OR") {
+        if (word(++object) != "ALTER") return false;
+        ++object;
+    }
+    const auto kind = word(object);
+    return kind == "FUNCTION" || kind == "PROCEDURE" || kind == "TRIGGER" || kind == "PACKAGE";
+}
 std::vector<std::string> prefix(std::string_view source,Dialect dialect){auto parsed=lex(source,dialect);std::vector<std::string> words;for(auto token:parsed.tokens){if(token.kind==TokenKind::Comment)continue;words.push_back(upper(source.substr(token.begin,token.end-token.begin)));if(words.size()==12)break;}return words;}
 }
 bool isCompoundDefinition(std::string_view source,Dialect dialect) {
@@ -35,8 +47,8 @@ bool isCompoundDefinition(std::string_view source,Dialect dialect) {
     if (words.empty()) return false;
     const auto& operation = words.front();
     if (dialect == Dialect::PostgreSQL && operation == "DO") return true;
-    if (dialect == Dialect::Firebird && operation == "EXECUTE" && words.size() > 1 && words[1] == "BLOCK")
-        return true;
+    if (dialect == Dialect::Firebird)
+        return firebirdModulePrefix([&](std::size_t i) -> std::string_view { return i < words.size() ? words[i] : std::string_view{}; });
     if (dialect == Dialect::Oracle) {
         if (operation == "BEGIN" || operation == "DECLARE") return true;
         if (words.size() > 5 && words[0] == "<" && words[1] == "<" &&
@@ -44,17 +56,15 @@ bool isCompoundDefinition(std::string_view source,Dialect dialect) {
             (words[5] == "BEGIN" || words[5] == "DECLARE")) return true;
     }
     const bool alterMySqlEvent = dialect == Dialect::MySQL && operation == "ALTER";
-    const bool firebirdDefinition = dialect == Dialect::Firebird && (operation == "ALTER" || operation == "RECREATE");
     if (operation != "CREATE" && !(dialect == Dialect::SQLServer && operation == "ALTER") &&
-        !alterMySqlEvent && !firebirdDefinition)
+        !alterMySqlEvent)
         return false;
     for (std::size_t i = 1; i < words.size(); ++i) {
         const auto& kind = words[i];
         if (dialect == Dialect::MySQL && kind == "EVENT") return true;
         if (kind == "PROCEDURE" || (dialect == Dialect::SQLServer && kind == "PROC") ||
             kind == "FUNCTION" || kind == "TRIGGER" ||
-            ((dialect == Dialect::Oracle || dialect == Dialect::Firebird) && kind == "PACKAGE") ||
-            (dialect == Dialect::Oracle && kind == "TYPE")) return !alterMySqlEvent;
+            (dialect == Dialect::Oracle && (kind == "PACKAGE" || kind == "TYPE"))) return !alterMySqlEvent;
         if (kind == "TABLE" || kind == "VIEW" || kind == "INDEX" || kind == "DATABASE" || kind == "SCHEMA")
             return false;
     }
@@ -80,7 +90,7 @@ std::vector<StatementSpan> splitStatements(std::string_view source,Dialect diale
     std::vector<StatementSpan> result;std::size_t start=0,index=0;std::string delimiter=";";bool leading=true;int triggerDepth=0;bool triggerBody=false,sqliteTrigger=false;
     std::size_t postgresAtomicDepth = 0;
     bool firebirdAtStatementStart = dialect == Dialect::Firebird;
-    bool firebirdModuleBody = false, firebirdModuleEnded = false, firebirdLocalRoutine = false;
+    bool firebirdModule = false, firebirdModuleBody = false, firebirdModuleEnded = false, firebirdLocalRoutine = false;
     std::size_t firebirdBlocks = 0;
     auto content=[&](std::size_t a,std::size_t b){auto part=lex(source.substr(a,b-a),dialect);return std::any_of(part.tokens.begin(),part.tokens.end(),[](auto token){return token.kind!=TokenKind::Comment;});};
     auto append=[&](std::size_t end){if(content(start,end)){if(result.size()>=200)throw std::runtime_error("每次最多运行 200 条 SQL");result.push_back({start,end,isCompoundDefinition(source.substr(start,end-start),dialect)});}triggerDepth=0;triggerBody=false;sqliteTrigger=false;};
@@ -105,6 +115,18 @@ std::vector<StatementSpan> splitStatements(std::string_view source,Dialect diale
                 continue;
             }
         }
+        if (firebirdAtStatementStart && index < parsed.tokens.size() && parsed.tokens[index].begin == i) {
+            firebirdModule = firebirdModulePrefix([&](std::size_t count) {
+                auto next = index;
+                while (next < parsed.tokens.size()) {
+                    const auto &token = parsed.tokens[next++];
+                    if (token.kind == TokenKind::Comment) continue;
+                    if (!count--) return token.kind == TokenKind::Word
+                        ? upper(source.substr(token.begin, token.end - token.begin)) : std::string{};
+                }
+                return std::string{};
+            });
+        }
         if(atLine && (source[i]=='/' || source[i]=='D' || source[i]=='d' || source[i]=='G' || source[i]=='g')){auto lineEnd=source.find('\n',i);if(lineEnd==std::string_view::npos)lineEnd=source.size();auto line=source.substr(i,lineEnd-i);auto word=upper(line);
             if(dialect==Dialect::MySQL && word.rfind("DELIMITER",0)==0 && line.size()>9 && std::isspace(static_cast<unsigned char>(line[9]))){if(content(start,i))throw std::runtime_error("DELIMITER 前的 SQL 缺少结束符");auto value=line.substr(10);while(!value.empty() && std::isspace(static_cast<unsigned char>(value.front())))value.remove_prefix(1);while(!value.empty() && std::isspace(static_cast<unsigned char>(value.back())))value.remove_suffix(1);if(value.empty() || value.size()>16 || value.find_first_of(" \t\r\n'\"`")!=std::string_view::npos)throw std::runtime_error("DELIMITER 结束符无效");delimiter=std::string(value);start=lineEnd;i=lineEnd;continue;}
             bool slash=dialect==Dialect::Oracle && !line.empty() && line[0]=='/' && white(line.substr(1));bool go=dialect==Dialect::SQLServer && word.size()>=2 && word.substr(0,2)=="GO" && white(line.substr(2));if(slash || go){append(i);start=lineEnd;i=lineEnd;continue;}
@@ -123,12 +145,11 @@ std::vector<StatementSpan> splitStatements(std::string_view source,Dialect diale
                 postgresAtomicDepth = 1;
             }
         }
-        if (dialect == Dialect::Firebird && delimiter == ";" && index < parsed.tokens.size() &&
+        if (firebirdModule && delimiter == ";" && index < parsed.tokens.size() &&
             parsed.tokens[index].begin == i && parsed.tokens[index].kind == TokenKind::Word) {
             const auto &token = parsed.tokens[index];
             const auto word = upper(source.substr(token.begin, token.end - token.begin));
-            if (!firebirdModuleBody && word == "AS")
-                firebirdModuleBody = isCompoundDefinition(source.substr(start, i - start), dialect);
+            if (!firebirdModuleBody && word == "AS") firebirdModuleBody = true;
             if (firebirdModuleBody && !firebirdModuleEnded) {
                 if (!firebirdBlocks && word == "DECLARE" && index + 1 < parsed.tokens.size() &&
                     parsed.tokens[index + 1].kind == TokenKind::Word) {
@@ -153,7 +174,7 @@ std::vector<StatementSpan> splitStatements(std::string_view source,Dialect diale
             if(sqliteTrigger && triggerDepth>0){i+=delimiter.size();continue;}
             if(dialect==Dialect::MySQL && delimiter==";" && compound){auto prefixWords=lex(part,dialect).tokens;bool begin=false;for(auto token:prefixWords)if(token.kind==TokenKind::Word && upper(part.substr(token.begin,token.end-token.begin))=="BEGIN")begin=true;if(begin)throw std::runtime_error("MySQL 复合定义请使用 DELIMITER，例如 DELIMITER $$ … END$$ 再恢复 DELIMITER ;");}
             append(i);i+=delimiter.size();start=i;firebirdAtStatementStart=dialect==Dialect::Firebird;
-            firebirdModuleBody=firebirdModuleEnded=firebirdLocalRoutine=false;
+            firebirdModule=firebirdModuleBody=firebirdModuleEnded=firebirdLocalRoutine=false;
             firebirdBlocks=0;
             continue;
         }
