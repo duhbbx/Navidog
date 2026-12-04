@@ -38,7 +38,7 @@ bool controlKey(const QKeyEvent &event) {
 }
 }
 
-SshTerminal::SshTerminal(QWidget* parent) : QPlainTextEdit(parent) {
+SshTerminal::SshTerminal(QWidget* parent) : QPlainTextEdit(parent), blink_(this) {
     setObjectName("sshTerminal");
     setAccessibleName("SSH 终端");
     setReadOnly(true);
@@ -213,7 +213,8 @@ void SshTerminal::controlSequence(QChar command, QTextCursor &cursor) {
     }
     case '@': {
         const int position = cursor.position();
-        cursor.insertText(QString(qMin(count, maxColumn - column), ' '), format());
+        const int remaining = qMax(0, maxColumn + 1 - cursor.block().length());
+        cursor.insertText(QString(qMin(count, remaining), ' '), format());
         cursor.setPosition(position);
         break;
     }

@@ -185,8 +185,16 @@ private slots:
         SshTerminal terminal(nullptr);
         terminal.resize(630, 360);
         terminal.show();
+        terminal.activateWindow();
+        terminal.setFocus();
         QByteArray input;
         terminal.setSender([&](QByteArray bytes) { input += bytes; });
+        auto* cursorBlink = terminal.findChild<QTimer*>("sshCursorBlink");
+        QVERIFY(cursorBlink);
+        if (QApplication::cursorFlashTime() > 0) {
+            QSignalSpy tick(cursorBlink, &QTimer::timeout);
+            QTRY_VERIFY_WITH_TIMEOUT(!tick.isEmpty(), 2500);
+        }
         terminal.output("\x1b[");
         terminal.output("1;32mGreen\x1b[0m plain\r\n");
         const auto green = terminal.document()->find("Green");
