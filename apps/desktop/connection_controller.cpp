@@ -71,6 +71,7 @@ void ConnectionController::prepareDuplicate(navidog::ConnectionProfile &profile)
     profile.ssl.saveDamengKeystorePassword = false;
     profile.ssh.savePassword = false;
     profile.ssh.savePassphrase = false;
+    profile.ssh.runStartupCommand = false;
     profile.http.savePassword = false;
     profile.serverVersion.clear();
     profile.detectedVersion = navidog::DatabaseVersion::Unknown;
@@ -118,6 +119,7 @@ void ConnectionController::open(Mode mode, const QString &id, const QString &gro
 
     dialog_ = new ConnectionDialog(original, editing, workspace_.groups(), service_,
                                    owner_, mode == Mode::Create);
+    dialog_->setSshDefaults(sshDefaults_);
     dialog_->configureSshRoutes(profiles_, original.id,
         [this](auto &profile, bool credentials) { return resolveSshRoute(profile, credentials); },
         [this](const auto &id, const auto &key) { return trustSshHop(id, key); });
@@ -227,6 +229,7 @@ navidog::SshEnvironment ConnectionController::sshEnvironment(const navidog::Conn
 
 bool ConnectionController::resolveSshRoute(navidog::ConnectionProfile &target, bool credentials) {
     target.sshJumps.clear();
+    if (credentials && !target.ssh.sessionOptions) target.ssh.sessionOptions = sshDefaults_;
     if (target.ssh.jumpIds.isEmpty()) return true;
     const auto endpoint = [](const auto &ssh) { return ssh.host.toCaseFolded() + '\n' + QString::number(ssh.port); };
     QSet<QString> seen{endpoint(target.ssh)};
@@ -252,6 +255,7 @@ bool ConnectionController::resolveSshRoute(navidog::ConnectionProfile &target, b
         if (credentials && !promptPassword(hop)) return false;
         auto ssh = hop.ssh;
         ssh.jumpIds.clear();
+        if (credentials && !ssh.sessionOptions) ssh.sessionOptions = sshDefaults_;
         if (!credentials) { ssh.password.clear(); ssh.passphrase.clear(); }
         target.sshJumps.append(std::move(ssh));
     }

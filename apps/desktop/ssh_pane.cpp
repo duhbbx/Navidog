@@ -46,7 +46,7 @@ public:
     using FileOperation = std::function<void(Session&, const navidog::SftpProgress&)>;
     explicit Worker(Profile profile) : profile_(std::move(profile)) {}
 
-    void connectShell(const QSize &size, const navidog::Cancellation &cancel) {
+    void connectShell(const QSize &size, const navidog::Cancellation &cancel, const QString &startupCommand) {
         try {
             session_ = navidog::openSshSession(profile_, cancel, [this](int index) { emit connecting(index); });
         } catch (const navidog::SshHostKeyError &error) {
@@ -58,7 +58,7 @@ public:
         }
         emit connected(session_->serverBanner());
         try {
-            session_->openShell(size.width(), size.height());
+            session_->openShell(size.width(), size.height(), startupCommand);
             auto* timer = new QTimer(this);
             connect(timer, &QTimer::timeout, this, [this, timer]{ pollShell(timer); });
             timer->start(18);
@@ -85,6 +85,15 @@ public:
     void files(const QString &directory, const FileOperation &operation, bool listAfterward) {
         try {
             if (!session_) session_ = navidog::openSshSession(profile_);
+            if (!fileKeepAlive_ && navidog::effectiveSshSessionOptions(profile_).keepAliveSeconds>0) {
+                fileKeepAlive_ = new QTimer(this);
+                connect(fileKeepAlive_, &QTimer::timeout, this, [this] {
+                    if (!session_) return;
+                    try { session_->keepAlive(); }
+                    catch (const std::exception &) { session_.reset(); }
+                });
+                fileKeepAlive_->start(1000);
+            }
             QElapsedTimer timer;
             timer.start();
             if (operation) operation(*session_, [this, &timer](qint64 transferred) {
@@ -174,7 +183,7 @@ private:
     Profile profile_;
     std::unique_ptr<Session> session_;
     std::map<int, std::unique_ptr<navidog::SshTunnel>> forwards_;
-    QTimer *forwardTimer_ = nullptr;
+    QTimer *forwardTimer_ = nullptr, *fileKeepAlive_ = nullptr;
     bool outputPending_ = false;
 };
 
@@ -348,7 +357,7 @@ public:
 
     ~State() { release(); }
 
-    void start(Profile profile) {
+    void start(Profile profile, bool allowStartup = true) {
         stop({});
         profile_ = std::move(profile);
         const auto environment = navidog::sshEnvironmentLabel(profile_.ssh.environment);
@@ -384,7 +393,7 @@ public:
             updateActions();
             if (tabs_->currentIndex() == 1) list(".");
         });
-        QObject::connect(worker, &Worker::untrusted, pane_, [this, generation](const QString &key, const QString &fingerprint, bool mismatch, int hop) {
+        QObject::connect(worker, &Worker::untrusted, pane_, [this, generation, allowStartup](const QString &key, const QString &fingerprint, bool mismatch, int hop) {
             if (generation != generation_) return;
             const auto &options = hop >= 0 ? profile_.sshJumps.at(hop) : profile_.ssh;
             const auto stage = hop >= 0 ? QString("第 %1 跳").arg(hop + 1) : QStringLiteral("目标主机");
@@ -401,7 +410,7 @@ public:
                 auto trusted = profile_;
                 if (hop >= 0) trusted.sshJumps[hop].hostKey = key;
                 else trusted.ssh.hostKey = key;
-                start(std::move(trusted));
+                start(std::move(trusted), allowStartup);
             }
         });
         QObject::connect(worker, &Worker::connectFailed, pane_, [this, generation](const QString &error) {
@@ -430,7 +439,10 @@ public:
             notice_->setText(message);
         });
         connectionCancel_ = navidog::cancellation();
-        call(shell_, [size = terminal_->cells(), cancel = connectionCancel_](Worker* worker) { worker->connectShell(size, cancel); });
+        const auto startup = allowStartup && profile_.ssh.runStartupCommand ? profile_.ssh.startupCommand : QString{};
+        call(shell_, [size = terminal_->cells(), cancel = connectionCancel_, startup](Worker* worker) {
+            worker->connectShell(size, cancel, startup);
+        });
     }
 
     void stop(const QString &status) {
@@ -453,7 +465,7 @@ public:
 
     bool active() const { return online_ || waiting_; }
     bool connected() const { return online_; }
-    void reconnect() { start(profile_); }
+    void reconnect() { start(profile_, false); }
     bool usesProfile(const QString &id) const { return profile_.id == id || profile_.ssh.jumpIds.contains(id); }
     navidog::SshEnvironment profileEnvironment() const { return profile_.ssh.environment; }
     void focusTerminal() { tabs_->setCurrentIndex(0); terminal_->setFocus(Qt::ShortcutFocusReason); }

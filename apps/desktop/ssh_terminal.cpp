@@ -6,6 +6,7 @@
 #include <QFontDatabase>
 #include <QFontInfo>
 #include <QInputMethodEvent>
+#include <QInputMethod>
 #include <QKeyEvent>
 #include <QMenu>
 #include <QPainter>
@@ -207,7 +208,6 @@ SshTerminal::SshTerminal(QWidget* parent) : QPlainTextEdit(parent), blink_(this)
     setObjectName("sshTerminal");
     setAccessibleName("SSH 终端");
     setReadOnly(true);
-    setAttribute(Qt::WA_InputMethodEnabled, true);
     setTabChangesFocus(false);
     setLineWrapMode(QPlainTextEdit::NoWrap);
     const auto fixed = QFontDatabase::systemFont(QFontDatabase::FixedFont);
@@ -238,7 +238,26 @@ QSize SshTerminal::cells() const {
 
 void SshTerminal::setSender(std::function<void(QByteArray)> send) {
     send_ = std::move(send);
+    setAttribute(Qt::WA_InputMethodEnabled, bool(send_));
+    if (!send_) preedit_.clear();
+    if (hasFocus()) QGuiApplication::inputMethod()->update(Qt::ImEnabled | Qt::ImCursorRectangle);
     restartBlink();
+}
+
+QVariant SshTerminal::inputMethodQuery(Qt::InputMethodQuery query) const {
+    switch (query) {
+    case Qt::ImEnabled: return bool(send_);
+    case Qt::ImCursorRectangle: {
+        auto rect = cursorRect(position_);
+        rect.setWidth(qMax(2, rect.width()));
+        rect.translate(viewport()->mapTo(this, QPoint{}));
+        rect.translate(fontMetrics().horizontalAdvance(preedit_.left(preeditCursor_)), 0);
+        return rect;
+    }
+    case Qt::ImSurroundingText: case Qt::ImCurrentSelection: return QString{};
+    case Qt::ImCursorPosition: case Qt::ImAnchorPosition: case Qt::ImAbsolutePosition: return 0;
+    default: return QPlainTextEdit::inputMethodQuery(query);
+    }
 }
 
 void SshTerminal::restartBlink() {
@@ -329,6 +348,7 @@ void SshTerminal::render() {
         ensureCursorVisible();
     } else verticalScrollBar()->setValue(vertical);
     if (!searchText_.isEmpty() && !highlightTimer_.isActive()) highlightTimer_.start();
+    if (send_ && hasFocus()) QGuiApplication::inputMethod()->update(Qt::ImCursorRectangle);
     restartBlink();
 }
 
@@ -421,11 +441,27 @@ bool SshTerminal::event(QEvent* event) {
 
 void SshTerminal::paintEvent(QPaintEvent* event) {
     QPlainTextEdit::paintEvent(event);
-    if (!send_ || !hasFocus() || !cursorOn_ || !emulator_->cursorVisible || textCursor().hasSelection()) return;
+    if (!send_ || !hasFocus()) return;
     auto caret = cursorRect(position_);
     caret.setWidth(2);
     if (!viewport()->rect().intersects(caret)) return;
     QPainter painter(viewport());
+    if (!preedit_.isEmpty()) {
+        const auto metrics = fontMetrics();
+        auto area = caret;
+        area.setWidth(metrics.horizontalAdvance(preedit_) + 2);
+        painter.fillRect(area, palette().base());
+        auto composingFont = font();
+        composingFont.setUnderline(true);
+        painter.setFont(composingFont);
+        painter.setPen(palette().text().color());
+        painter.drawText(area, Qt::AlignLeft | Qt::AlignVCenter, preedit_);
+        area.setLeft(caret.x() + metrics.horizontalAdvance(preedit_.left(preeditCursor_)));
+        area.setWidth(2);
+        painter.fillRect(area, palette().text());
+        return;
+    }
+    if (!cursorOn_ || !emulator_->cursorVisible || textCursor().hasSelection()) return;
     const int width = fontMetrics().horizontalAdvance('M');
     switch (emulator_->cursorShape) {
     case VTERM_PROP_CURSORSHAPE_BLOCK:
@@ -464,6 +500,7 @@ void SshTerminal::focusOutEvent(QFocusEvent* event) {
     QPlainTextEdit::focusOutEvent(event);
     if (emulator_) vterm_state_focus_out(emulator_->state);
     blink_.stop();
+    preedit_.clear();
     viewport()->update();
 }
 
@@ -489,10 +526,16 @@ void SshTerminal::keyPressEvent(QKeyEvent* event) {
 }
 
 void SshTerminal::inputMethodEvent(QInputMethodEvent* event) {
-    if (send_ && !event->commitString().isEmpty()) {
-        send_(event->commitString().toUtf8());
-        event->accept();
-    } else QPlainTextEdit::inputMethodEvent(event);
+    if (!send_) { event->ignore(); return; }
+    preedit_ = event->preeditString();
+    preeditCursor_ = preedit_.size();
+    for (const auto &attribute : event->attributes())
+        if (attribute.type == QInputMethodEvent::Cursor)
+            preeditCursor_ = qBound(0, attribute.start, int(preedit_.size()));
+    if (!event->commitString().isEmpty()) send_(event->commitString().toUtf8());
+    QGuiApplication::inputMethod()->update(Qt::ImCursorRectangle);
+    event->accept();
+    restartBlink();
 }
 
 void SshTerminal::contextMenuEvent(QContextMenuEvent* event) {

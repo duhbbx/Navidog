@@ -18,6 +18,7 @@ public:
     void resumeAfterDriverManagement(const QString& jar);
     ConnectionDialog(const navidog::ConnectionProfile&,bool editing,const QVector<navidog::ConnectionGroup>&,navidog::QueryService&,QWidget* parent=nullptr,bool chooseTypeFirst=false);
     navidog::ConnectionProfile profile() const;
+    void setSshDefaults(const navidog::SshSessionOptions &);
     void configureSshRoutes(const QVector<navidog::ConnectionProfile> &, const QString &id,
         std::function<bool(navidog::ConnectionProfile &, bool)>,
         std::function<bool(const QString &, const QString &)>);
@@ -41,7 +42,8 @@ private:
     QLabel *badge_,*title_,*driverNote_,*databaseLabel_;
     ConnectionStatusLabel* result_;
     QWidget *generalPage_,*advancedPage_,*databasePage_,*sslPage_,*path_,*endpoint_;
-    ConnectionOptionsEditor* extra_;
+    ConnectionOptionsEditor* extra_=nullptr;
+    navidog::SshSessionOptions sshDefaults_;
     QWidget* oracleIdentity_;
     QStackedWidget* pages_;
     QWidget *picker_=nullptr,*settings_=nullptr;

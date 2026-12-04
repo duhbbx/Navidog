@@ -157,14 +157,18 @@ void ensureSshInitialized() {
 void startSsh(const ConnectionProfile &p,Socket &socket,LIBSSH2_SESSION *&session, Socket routed = invalid) {
     socket=routed;
     ensureSshInitialized();
-    if (socket==invalid) socket=connectSocket(p.ssh.host,p.ssh.port,p.advanced.connectTimeout);
+    const auto options=effectiveSshSessionOptions(p);
+    if (socket==invalid) socket=connectSocket(p.ssh.host,p.ssh.port,options.connectTimeout);
     session=libssh2_session_init();
     if (!session) fail("无法创建 SSH 会话");
-    libssh2_session_set_timeout(session,p.advanced.connectTimeout*1000L);
+    if (options.compression && libssh2_session_flag(session,LIBSSH2_FLAG_COMPRESS,1)) fail("SSH 无法启用传输压缩");
+    libssh2_session_set_timeout(session,options.connectTimeout*1000L);
     libssh2_session_set_blocking(session,1);
     if (libssh2_session_handshake(session,socket)) fail("SSH 握手失败："+lastError(session));
     verifyHostKey(session,p);
     authenticate(session,p);
+    libssh2_keepalive_config(session,1,options.keepAliveSeconds);
+    libssh2_session_set_timeout(session,options.operationTimeout*1000L);
 }
 
 class JumpRoute {
@@ -185,7 +189,6 @@ class Session final : public SshSession {
     int writeOffset_ = 0;
     int columns_ = 0, rows_ = 0;
     bool shellFinished_ = false;
-    const int operationTimeout_;
 
     static QByteArray pathBytes(const QString &path) {
         if (path.isEmpty() || path.contains(QChar(0))) fail("请输入有效的远程路径");
@@ -229,13 +232,9 @@ class Session final : public SshSession {
 
 public:
     explicit Session(const ConnectionProfile &profile, const Cancellation &cancel,
-                     const std::function<void(int)> &connecting)
-        : operationTimeout_(qBound(1, profile.advanced.readTimeout > 0 ? profile.advanced.readTimeout : 30, 300) * 1000) {
+                     const std::function<void(int)> &connecting) {
         try {
             route_.connect(profile, socket_.value, session_, cancel, connecting);
-            libssh2_session_set_timeout(session_, operationTimeout_);
-            libssh2_keepalive_config(session_, 1, profile.advanced.keepAlive ?
-                qBound(1, profile.advanced.keepAliveSeconds, 3600) : 30);
         } catch (...) {
             release();
             throw;
@@ -249,7 +248,7 @@ public:
         return banner ? QString::fromLatin1(banner).trimmed() : QString{};
     }
 
-    void openShell(int columns, int rows) override {
+    void openShell(int columns, int rows, const QString &startupCommand) override {
         if (shell_) fail("SSH 终端已打开");
         shell_ = libssh2_channel_open_session(session_);
         if (!shell_) fail("无法打开 SSH 终端：" + lastError(session_));
@@ -261,8 +260,21 @@ public:
         checked(libssh2_channel_request_pty_ex(shell_, terminal, sizeof(terminal) - 1,
                 modes, sizeof(modes), qMax(1, columns), qMax(1, rows), 0, 0),
                 "服务器未分配 SSH 伪终端");
-        checked(libssh2_channel_shell(shell_), "无法启动远程 Shell");
+        if (startupCommand.trimmed().isEmpty()) checked(libssh2_channel_shell(shell_), "无法启动远程 Shell");
+        else {
+            if (startupCommand.size()>maxSshStartupCommand || startupCommand.contains(QChar(0)))
+                fail("SSH 登录后命令无效或超过 4096 字符");
+            const auto command = startupCommand.toUtf8() + "\nexec \"${SHELL:-/bin/sh}\" -i";
+            checked(libssh2_channel_process_startup(shell_, "exec", 4, command.constData(), command.size()),
+                    "无法执行 SSH 登录后命令");
+        }
         libssh2_session_set_blocking(session_, 0);
+    }
+
+    void keepAlive() override {
+        int next=0;
+        const auto result=libssh2_keepalive_send(session_, &next);
+        if (result!=LIBSSH2_ERROR_EAGAIN) checked(result,"SSH 会话已断开");
     }
 
     void resizeShell(int columns, int rows) override {
@@ -284,9 +296,7 @@ public:
             output.finished = true;
             return output;
         }
-        int nextKeepAlive = 0;
-        const auto keepalive = libssh2_keepalive_send(session_, &nextKeepAlive);
-        if (keepalive != LIBSSH2_ERROR_EAGAIN) checked(keepalive, "SSH 会话已断开");
+        keepAlive();
         if (columns_ > 0) {
             const auto result = libssh2_channel_request_pty_size(shell_, columns_, rows_);
             if (result != LIBSSH2_ERROR_EAGAIN) columns_ = 0;
@@ -572,7 +582,6 @@ public:
     explicit Tunnel(const ConnectionProfile& p, int localPort):remote_(p.host.toUtf8()),remotePort_(p.port) {
         try {
             route_.connect(p,socket_,session_);
-            libssh2_keepalive_config(session_,1,p.advanced.keepAlive?p.advanced.keepAliveSeconds:30);
             libssh2_session_set_blocking(session_,0);
             listener_=::socket(AF_INET,SOCK_STREAM,0);if(!selectable(listener_))fail("无法创建本地隧道监听");sockaddr_in address{};address.sin_family=AF_INET;address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);address.sin_port=htons(localPort);if(::bind(listener_,reinterpret_cast<sockaddr*>(&address),sizeof(address)) || ::listen(listener_,4))fail("无法打开本地隧道端口");
 #ifdef Q_OS_WIN
@@ -589,7 +598,6 @@ public:
             startSsh(hop, socket_, session_, upstream.release());
             auto *channel=libssh2_channel_direct_tcpip_ex(session_, remote_.constData(), remotePort_, "127.0.0.1", 0);
             if (!channel) fail("跳板无法转发到 " + target.host + "：" + lastError(session_));
-            libssh2_keepalive_config(session_,1,30);
             libssh2_session_set_blocking(session_,0);
             Stream stream;
             stream.socket=relay.value;

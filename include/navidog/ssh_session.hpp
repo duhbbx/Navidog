@@ -32,7 +32,8 @@ class SshSession {
 public:
     virtual ~SshSession() = default;
     virtual QString serverBanner() const = 0;
-    virtual void openShell(int columns, int rows) = 0;
+    virtual void openShell(int columns, int rows, const QString &startupCommand = {}) = 0;
+    virtual void keepAlive() = 0;
     virtual void resizeShell(int columns, int rows) = 0;
     virtual void sendShell(QByteArray bytes) = 0;
     virtual SshShellOutput pollShell() = 0;

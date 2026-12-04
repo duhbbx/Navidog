@@ -179,8 +179,71 @@ private slots:
         QVERIFY(actions.contains(NodeAction::Connect));
         QVERIFY(!actions.contains(NodeAction::NewQuery));
         QVERIFY(!actions.contains(NodeAction::SearchDatabase));
+        const SshSessionOptions defaults{73, 12, 45, true};
+        dialog.setSshDefaults(defaults);
+        auto *keepAlive = dialog.findChild<QSpinBox*>("connection_sshKeepAlive");
+        auto *overrides = dialog.findChild<QCheckBox*>("connection_sshOverrideDefaults");
+        auto *startup = dialog.findChild<QPlainTextEdit*>("connection_sshStartupCommand");
+        auto *runStartup = dialog.findChild<QCheckBox*>("connection_sshRunStartupCommand");
+        QVERIFY(keepAlive && overrides && startup && runStartup);
+        QCOMPARE(keepAlive->value(), 73);
+        QVERIFY(!keepAlive->isEnabled());
+        QVERIFY(!dialog.profile().ssh.sessionOptions.has_value());
+        overrides->setChecked(true);
+        QVERIFY(keepAlive->isEnabled());
+        keepAlive->setValue(0);
+        startup->setPlainText("cd /var/log");
+        runStartup->setChecked(true);
+        const auto saved = dialog.profile();
+        QVERIFY(saved.ssh.sessionOptions.has_value());
+        QCOMPARE(saved.ssh.sessionOptions->keepAliveSeconds, 0);
+        QCOMPARE(saved.ssh.sessionOptions->connectTimeout, 12);
+        QCOMPARE(saved.ssh.startupCommand, QString("cd /var/log"));
+        QVERIFY(saved.ssh.runStartupCommand);
+        ConnectionProfile restored;
+        restored.driver = DatabaseKind::Ssh;
+        readConnectionOptions(restored, connectionOptionsJson(saved));
+        QVERIFY(restored.ssh == saved.ssh);
+        overrides->setChecked(false);
+        QCOMPARE(keepAlive->value(), 73);
+        QVERIFY(!dialog.profile().ssh.sessionOptions.has_value());
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        auto preferences = loadApplicationSettings(dir.filePath("settings.json"));
+        preferences.sshDefaults = defaults;
+        saveApplicationSettings(dir.filePath("settings.json"), preferences);
+        QVERIFY(loadApplicationSettings(dir.filePath("settings.json")).sshDefaults == defaults);
         if (!qEnvironmentVariableIsEmpty("NAVIDOG_SSH_FORM_SCREENSHOT"))
             QVERIFY(dialog.grab().save(qEnvironmentVariable("NAVIDOG_SSH_FORM_SCREENSHOT")));
+    }
+
+    void sshTerminalComposesChineseWithoutEditingScrollback() {
+        SshTerminal terminal(nullptr);
+        terminal.resize(660, 360);
+        terminal.show();
+        QByteArray input;
+        terminal.setSender([&](QByteArray bytes) { input += bytes; });
+        QVERIFY(terminal.isReadOnly());
+        QVERIFY(terminal.testAttribute(Qt::WA_InputMethodEnabled));
+        QVERIFY(terminal.inputMethodQuery(Qt::ImEnabled).toBool());
+        terminal.output("fixture$ ");
+        const auto before = terminal.toPlainText();
+        const auto cursor = terminal.inputMethodQuery(Qt::ImCursorRectangle).toRect();
+        QInputMethodEvent compose("zhongwen", {{QInputMethodEvent::Cursor, 8, 1, {}}});
+        QCoreApplication::sendEvent(&terminal, &compose);
+        QVERIFY(input.isEmpty());
+        QCOMPARE(terminal.toPlainText(), before);
+        QVERIFY(terminal.inputMethodQuery(Qt::ImCursorRectangle).toRect().x() > cursor.x());
+        const auto chinese = QStringLiteral("中文输入");
+        QInputMethodEvent commit;
+        commit.setCommitString(chinese);
+        QCoreApplication::sendEvent(&terminal, &commit);
+        QCOMPARE(input, chinese.toUtf8());
+        QCOMPARE(terminal.toPlainText(), before);
+        terminal.output(input);
+        QVERIFY(terminal.toPlainText().endsWith(chinese));
+        terminal.setSender({});
+        QVERIFY(!terminal.inputMethodQuery(Qt::ImEnabled).toBool());
     }
 
     void sshTerminalRendersAnsiAndHandlesBackspace() {

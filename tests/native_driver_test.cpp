@@ -333,6 +333,28 @@ private slots:
         QVERIFY2(finished, received.constData());
         QVERIFY(received.contains("shell-verified"));
 
+        auto startup = openSshSession(profile);
+        startup->openShell(80, 26, "cd /tmp\nprintf '%s\\n' 'startup-ran'");
+        received.clear();
+        timeout.restart();
+        while (!received.contains("startup-ran") && timeout.elapsed() < 5000) {
+            received += startup->pollShell().bytes;
+            QTest::qWait(20);
+        }
+        QVERIFY2(received.contains("startup-ran"), received.constData());
+        startup->sendShell(QStringLiteral("pwd\rprintf '%s\\n' '中文输入'\rexit 0\r").toUtf8());
+        finished = false;
+        timeout.restart();
+        while (!finished && timeout.elapsed() < 5000) {
+            const auto result = startup->pollShell();
+            received += result.bytes;
+            finished = result.finished;
+            if (!finished) QTest::qWait(20);
+        }
+        QVERIFY2(finished, received.constData());
+        QVERIFY(received.contains("\r\n/tmp\r\n"));
+        QVERIFY(received.contains(QStringLiteral("\r\n中文输入\r\n").toUtf8()));
+
         const auto home = session->list(".");
         const auto directory = home.path + "/navidog-" + QUuid::createUuid().toString(QUuid::Id128);
         session->mkdir(directory);

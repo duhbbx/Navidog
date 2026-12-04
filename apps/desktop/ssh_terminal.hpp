@@ -18,6 +18,7 @@ public:
     void setSender(std::function<void(QByteArray)> send);
     void setSearch(QString text, bool regularExpression, bool caseSensitive);
     int findNext(bool backwards = false);
+    QVariant inputMethodQuery(Qt::InputMethodQuery) const override;
 
 protected:
     bool event(QEvent*) override;
@@ -45,6 +46,8 @@ private:
     QTextCursor position_;
     bool cursorOn_ = true, searchRegex_ = false, searchCase_ = false;
     QString searchText_;
+    QString preedit_;
+    int preeditCursor_ = 0;
     QList<QTextEdit::ExtraSelection> matches_;
     QTimer blink_, highlightTimer_;
     std::function<void(QByteArray)> send_;

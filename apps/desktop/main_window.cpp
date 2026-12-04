@@ -252,6 +252,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
              openDriverManager(driver, std::move(resume));
          }},
         this);
+    connectionController_->setSshDefaults(preferences_.sshDefaults);
     connect(connectionController_, &ConnectionController::connectionSaved, this,
             &MainWindow::handleConnectionSaved);
     connect(connectionController_, &ConnectionController::connectionsImported, this,
@@ -1106,8 +1107,22 @@ SshPane *MainWindow::createSshPane(const QString &id, bool split) {
         showError("无法打开 SSH 连接", "此构建未包含 SSH 支持。");
         return nullptr;
     }
-    const auto profile = connectionController_->authenticatedProfile(id);
+    auto profile = connectionController_->authenticatedProfile(id);
     if (!profile) return nullptr;
+    if (profile->ssh.runStartupCommand && !profile->ssh.startupCommand.trimmed().isEmpty() &&
+        profile->ssh.environment == navidog::SshEnvironment::Production) {
+        QMessageBox confirm(QMessageBox::Warning, "生产环境登录命令",
+            QString("在 %1@%2:%3 执行以下登录命令？\n\n%4")
+                .arg(profile->ssh.user, profile->ssh.host).arg(profile->ssh.port).arg(profile->ssh.startupCommand),
+            QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel, this);
+        confirm.setTextFormat(Qt::PlainText);
+        confirm.button(QMessageBox::Yes)->setText("执行并打开");
+        confirm.button(QMessageBox::No)->setText("仅打开终端");
+        confirm.setDefaultButton(QMessageBox::No);
+        const auto decision = confirm.exec();
+        if (decision != QMessageBox::Yes && decision != QMessageBox::No) return nullptr;
+        profile->ssh.runStartupCommand = decision == QMessageBox::Yes;
+    }
     QSet<int> usedNumbers;
     for (auto *pane : sshPanes())
         if (pane->profileId == id)
@@ -1823,6 +1838,7 @@ void MainWindow::showSettings(int category) {
                                 dialect, sample, category)) {
         preferences_ =
             loadApplicationSettings(navidog::localStorePath(dataDirectory_));
+        connectionController_->setSshDefaults(preferences_.sshDefaults);
         navidog::ui::setExportDirectory(*this, preferences_.exportDirectory);
         applyEditorSettings();
         metadata_->setAutoRefreshEnabled(preferences_.autoMetadata);

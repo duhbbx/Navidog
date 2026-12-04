@@ -230,6 +230,7 @@ WorkspaceProfiles mergeConnectionArchive(WorkspaceProfiles current, WorkspacePro
         connection.groupId = groupIds.value(connection.groupId);
         connection.credentialStorePath = storePath;
         connection.advanced.autoConnect = false;
+        connection.ssh.runStartupCommand = false;
         current.connections.push_back(std::move(connection));
     }
     return current;

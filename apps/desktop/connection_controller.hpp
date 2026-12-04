@@ -38,6 +38,7 @@ public:
     bool promptPassword(navidog::ConnectionProfile &);
     std::optional<navidog::ConnectionProfile> authenticatedProfile(const QString &id);
     navidog::SshEnvironment sshEnvironment(const navidog::ConnectionProfile &) const;
+    void setSshDefaults(const navidog::SshSessionOptions &defaults) { sshDefaults_ = defaults; }
 
 signals:
     void connectionSaved(const QString &id, bool edited, bool endpointChanged);
@@ -59,4 +60,5 @@ private:
     WorkspaceAccess workspace_;
     QWidget *owner_;
     QPointer<ConnectionDialog> dialog_;
+    navidog::SshSessionOptions sshDefaults_;
 };

@@ -593,6 +593,7 @@ void ConnectionDialog::buildSettings() {
     databaseLabel_->setBuddy(database_);
 
     extra_ = new ConnectionOptionsEditor(this);
+    extra_->setSshDefaults(sshDefaults_);
     sshEnvironment_ = new navidog::ui::Select(extra_->sshPage);
     sshEnvironment_->setObjectName("sshEnvironmentSelect");
     sshEnvironment_->addItems({"按连接分组", "开发", "测试", "生产"});
@@ -748,6 +749,7 @@ void ConnectionDialog::buildSettings() {
     connect(test_, &QPushButton::clicked, this, [this] {
         if (testing_ || !validate(false)) return;
         auto candidate = profile();
+        const auto overrides = candidate.ssh.sessionOptions;
         if (candidate.driver == K::Ssh && resolveSshRoute_ && !resolveSshRoute_(candidate, true)) return;
         const auto id = QUuid::createUuid().toString();
         if (!service_.testConnection(candidate, id)) {
@@ -755,6 +757,7 @@ void ConnectionDialog::buildSettings() {
             return;
         }
         testId_ = id;
+        candidate.ssh.sessionOptions = overrides;
         testedProfile_ = std::move(candidate);
         setTesting(true);
         setResult("正在测试连接…");
@@ -1053,6 +1056,11 @@ void ConnectionDialog::configureSshRoutes(const QVector<navidog::ConnectionProfi
             sshRouteChoices_.insert(candidate.id, QString("%1  (%2@%3:%4)")
                 .arg(candidate.name, candidate.ssh.user, candidate.ssh.host).arg(candidate.ssh.port));
     updateSshRouteLabel();
+}
+
+void ConnectionDialog::setSshDefaults(const navidog::SshSessionOptions &options) {
+    sshDefaults_ = options;
+    if (extra_) extra_->setSshDefaults(options);
 }
 
 void ConnectionDialog::updateSshRouteLabel() {
