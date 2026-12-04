@@ -142,6 +142,40 @@ class UiTest : public QObject {
     }
 
 private slots:
+    void packageEditorsKeepSeparateIdentityAndRestorableDrafts() {
+        using namespace navidog;
+        for(auto kind:{DatabaseKind::Oracle,DatabaseKind::Dameng,DatabaseKind::MariaDB,DatabaseKind::Firebird,DatabaseKind::OpenGauss,DatabaseKind::Kingbase}) {
+            ConnectionProfile p;p.id="owned-package-ui";p.driver=kind;p.database="app";
+            CatalogNode n;n.kind="packageBody";n.object=n.name="API";n.schema="APP";n.database="app";
+            SourcePane draft(p,n,false);draft.resize(1100,700);draft.show();
+            QCOMPARE(draft.name->text(),QString("API"));QVERIFY(draft.name->isReadOnly());
+            QVERIFY(draft.editor->toPlainText().contains("PACKAGE BODY"));QVERIFY(draft.save->isEnabled());
+            QVERIFY(draft.run->isHidden());QVERIFY(draft.debug->isHidden());
+            QVERIFY(draft.findChild<QTabWidget*>("sourceSections")->count()==1);
+            const auto source=draft.editor->toPlainText()+"\n-- owned body draft";
+            draft.editor->setPlainText(source);
+            SourcePane restored(p,n,false);restored.restoreState(draft.sessionState());
+            QCOMPARE(restored.desiredNode().kind,QString("packageBody"));QCOMPARE(restored.desiredNode().object,QString("API"));
+            QCOMPARE(restored.editor->toPlainText(),source);QVERIFY(restored.name->isReadOnly());QVERIFY(restored.dirty());
+            SourceDefinition d;d.node=n;d.exists=true;d.sql=source;
+            draft.acceptDefinition(d);QVERIFY(!draft.dirty());QVERIFY(!draft.save->isEnabled());
+            draft.editor->appendPlainText("-- changed body");QVERIFY(draft.save->isEnabled());
+            p.readOnly=true;SourcePane readonly(p,n,true);readonly.acceptDefinition(d);readonly.editor->appendPlainText("-- local notes");QVERIFY(!readonly.save->isEnabled());
+        }
+    }
+    void packageObjectListsExposeCreationAndDefinitions() {
+        using namespace navidog;
+        for(auto kind:{DatabaseKind::Oracle,DatabaseKind::Dameng,DatabaseKind::Firebird,DatabaseKind::OpenGauss}) {
+            ConnectionProfile p;p.id="owned-package-list";p.driver=kind;
+            CatalogNode f;f.kind="packages";f.schema="APP";f.name="包";
+            CatalogNode n=f;n.kind="package";n.name=n.object="API";
+            ObjectsPane pane;pane.setContext(p,f);pane.setNodes({n},true);pane.show();
+            auto* create=pane.findChild<QToolButton*>("newBrowserObject");QVERIFY(create);QVERIFY(create->isEnabled());QCOMPARE(create->text(),QString("新建包"));
+            auto* grid=pane.findChild<QTableView*>();QVERIFY(grid);grid->selectRow(0);
+            auto* remove=pane.findChild<QToolButton*>("deleteBrowserObject");QVERIFY(remove);QVERIFY(remove->isEnabled());
+            QVERIFY(!pane.definitionOnly());p.readOnly=true;pane.setContext(p,f);QVERIFY(!create->isEnabled());QVERIFY(!remove->isEnabled());
+        }
+    }
     void sequenceEditorPreservesAlterDraftAndCreateDefinition() {
         using namespace navidog;
         ConnectionProfile profile;profile.driver=DatabaseKind::PostgreSQL;profile.id="owned-sequence-ui";

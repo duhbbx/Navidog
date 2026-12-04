@@ -224,6 +224,7 @@ inline QIcon objectIcon(const QString& kind, bool expandable = false) {
         {"foreignKey", Icon::Link}, {"foreignKeys", Icon::Link}, {"check", Icon::Check}, {"checks", Icon::Check},
         {"trigger", Icon::Automation}, {"triggers", Icon::Automation},
         {"columns", Icon::Columns}, {"parameter", Icon::Settings}, {"parameters", Icon::Settings},
+        {"package", Icon::Functions}, {"packages", Icon::Functions}, {"packageSpec", Icon::Functions}, {"packageBody", Icon::Procedures},
         {"sequence", Icon::Sequence}, {"sequences", Icon::Sequence},
         {"querySnippets", Icon::Query}, {"querySnippet", Icon::Document}, {"snippetGroup", Icon::Folder},
         {"tableGroup", Icon::Folder}, {"users", Icon::Users}, {"events", Icon::Events}, {"event", Icon::Events},

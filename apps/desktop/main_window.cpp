@@ -1,3 +1,4 @@
+#include "navidog/package_design.hpp"
 #include "navidog/database_sql.hpp"
 #include "navidog/sequence_design.hpp"
 #include "main_window.hpp"
@@ -689,7 +690,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                 QTimer::singleShot(0, this, [this, profileId, node] {
                     if (!service_.busy())
                         navigation_->refreshFolder(profileId, node,
-                                                   node.kind + "s");
+                                                   navidog::isPackageObject(node.kind)?QString("packages"):node.kind + "s");
                 });
             }
             if (tabs_->count() == 0)
@@ -937,6 +938,7 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
     auto id = item->data(0, Qt::UserRole).toString();
     for (const auto &p : profiles_)
         if (p.id == id) {
+            if(navidog::isPackageObject(node.kind)){openSource(item,true);return;}
             if(node.kind=="sequence") {
                 if(definition || !navidog::supportsSequenceAlter(p.driver))showObjectProperties(id,node);
                 else openSource(item,true);

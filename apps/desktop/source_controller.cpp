@@ -1,3 +1,4 @@
+#include "navidog/package_design.hpp"
 #include "database_job.hpp"
 #include <QRegularExpression>
 #include "navidog/trigger_design.hpp"
@@ -24,7 +25,7 @@
 #include <QPushButton>
 #include <QTimer>
 #include <algorithm>
-SourcePane* MainWindow::createSourcePane(const navidog::ConnectionProfile& p,const navidog::CatalogNode& node,bool existing){auto* pane=new SourcePane(p,node,existing);pane->setSqlTools(*editorSqlTools_);auto index=addWorkspaceTab(pane,(existing?"设计 · ":"新建 · ")+node.object+(pane->dirty()?" *":""),navidog::ui::objectIcon(node.kind));tabs_->setCurrentIndex(index);connect(pane,&SourcePane::formatRequested,this,&MainWindow::formatCurrent);connect(pane,&SourcePane::saveRequested,this,[this,pane]{saveSource(pane);});connect(pane, &SourcePane::reloadRequested, this, [this, pane] {
+SourcePane* MainWindow::createSourcePane(const navidog::ConnectionProfile& p,const navidog::CatalogNode& node,bool existing){auto* pane=new SourcePane(p,node,existing);pane->setSqlTools(*editorSqlTools_);auto index=addWorkspaceTab(pane,(existing?"设计 · ":"新建 · ")+(navidog::isPackageObject(node.kind)?navidog::catalogObjectTypeName(node.kind)+" · ":QString{})+node.object+(pane->dirty()?" *":""),navidog::ui::objectIcon(node.kind));tabs_->setCurrentIndex(index);connect(pane,&SourcePane::formatRequested,this,&MainWindow::formatCurrent);connect(pane,&SourcePane::saveRequested,this,[this,pane]{saveSource(pane);});connect(pane, &SourcePane::reloadRequested, this, [this, pane] {
         if (pane->dirty()) {
             navidog::ui::MessageDialog dialog(QMessageBox::Question, "重新读取定义",
                 "重新读取会丢弃尚未保存的本地修改。", QMessageBox::Discard | QMessageBox::Cancel, this);
@@ -32,7 +33,7 @@ SourcePane* MainWindow::createSourcePane(const navidog::ConnectionProfile& p,con
             if (dialog.exec() != QMessageBox::Discard) return;
         }
         loadSource(pane);
-    });connect(pane,&SourcePane::stopRequested,this,[this]{service_.cancel();});connect(pane,&SourcePane::callRequested,this,[this,pane]{callSource(pane);});connect(pane,&SourcePane::debugRequested,this,[this,pane]{if(pane->debugging())return;auto target=databaseToolProfile(pane->profileId,pane->baseline.node);if(target)pane->startDebugger(*target);});connect(pane,&SourcePane::debugQueryRequested,this,[this,pane](const QString& sql){newQuery(sql,pane->profileId,pane->database);});connect(pane,&SourcePane::draftChanged,this,[this,pane]{auto index=tabs_->indexOf(pane);if(index>=0)tabs_->setTabText(index,(pane->baseline.exists?"设计 · ":"新建 · ")+pane->name->text()+(pane->dirty()?" *":""));});connect(pane,&SourcePane::mysqlTestCopyRequested,this,[this,pane]{chooseMySqlDebugCopy(pane);});pane->setBusy(service_.busy());metadata_->updateContext(*pane);return pane;}
+    });connect(pane,&SourcePane::stopRequested,this,[this]{service_.cancel();});connect(pane,&SourcePane::callRequested,this,[this,pane]{callSource(pane);});connect(pane,&SourcePane::debugRequested,this,[this,pane]{if(pane->debugging())return;auto target=databaseToolProfile(pane->profileId,pane->baseline.node);if(target)pane->startDebugger(*target);});connect(pane,&SourcePane::debugQueryRequested,this,[this,pane](const QString& sql){newQuery(sql,pane->profileId,pane->database);});connect(pane,&SourcePane::draftChanged,this,[this,pane]{auto index=tabs_->indexOf(pane);if(index>=0)tabs_->setTabText(index,(pane->baseline.exists?"设计 · ":"新建 · ")+(navidog::isPackageObject(pane->node.kind)?navidog::catalogObjectTypeName(pane->node.kind)+" · ":QString{})+pane->name->text()+(pane->dirty()?" *":""));});connect(pane,&SourcePane::mysqlTestCopyRequested,this,[this,pane]{chooseMySqlDebugCopy(pane);});pane->setBusy(service_.busy());metadata_->updateContext(*pane);return pane;}
 void MainWindow::chooseMySqlDebugCopy(SourcePane *pane) {
     if (!pane || !pane->debugger || pane->debugging() || !pane->loaded || pane->dirty())
         return;
@@ -95,13 +96,14 @@ void MainWindow::openSource(QTreeWidgetItem* item, bool existing) {
     if (!item) return;
     auto node = item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>();
     if (!existing && (node.kind == "views" || node.kind == "materializedViews" ||
-                      node.kind == "functions" || node.kind == "procedures" || node.kind == "triggers" || node.kind == "sequences"))
+                      node.kind == "functions" || node.kind == "procedures" || node.kind == "triggers" || node.kind == "sequences" || node.kind=="packages"))
         node.kind.chop(1);
     openSource(item->data(0, Qt::UserRole).toString(), std::move(node), existing);
 }
 
 void MainWindow::openSource(const QString& id, navidog::CatalogNode node, bool existing) {
     if (service_.busy() || workspaceCloseFlow_) return;
+    if(node.kind=="package")node.kind="packageSpec";
     const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
                                       [&](const auto& entry) { return entry.id == id; });
     if (profile == profiles_.cend() || (!navidog::supportsSourceDesign(profile->driver, node.kind) &&
@@ -122,7 +124,7 @@ void MainWindow::openSource(const QString& id, navidog::CatalogNode node, bool e
     } else {
         if (profile->readOnly || profile->http.enabled) return;
         if(node.kind=="trigger" && node.object!=node.name)node.key=node.object;
-        node.object = node.kind=="sequence" ? "new_sequence" : node.kind=="trigger" ? "new_trigger" : node.kind == "view" ? "new_view" : node.kind == "materializedView" ? "new_materialized_view" :
+        if(node.kind!="packageBody")node.object = navidog::isPackageObject(node.kind)?"new_package":node.kind=="sequence" ? "new_sequence" : node.kind=="trigger" ? "new_trigger" : node.kind == "view" ? "new_view" : node.kind == "materializedView" ? "new_materialized_view" :
                       node.kind == "function" ? "new_function" : "new_procedure";
         if (navidog::usesOracleSql(profile->driver) || profile->driver==navidog::DatabaseKind::Dameng || profile->driver==navidog::DatabaseKind::Db2 || profile->driver==navidog::DatabaseKind::H2) node.object = node.object.toUpper();
         node.name = node.object;
@@ -209,7 +211,7 @@ void MainWindow::changeObject(const QString& id, const navidog::CatalogNode& nod
     const auto previewProfile = navidog::scopeDatabase(*saved, node);
     const auto matches = [id, node, driver = previewProfile.driver](const SourcePane& pane) {
         const auto& stable = pane.baseline.node;
-        return pane.baseline.exists && pane.profileId == id && stable.kind == node.kind &&
+        return (pane.baseline.exists || (navidog::isPackageObject(stable.kind) && navidog::isPackageObject(node.kind))) && pane.profileId == id && (stable.kind == node.kind || (navidog::isPackageObject(stable.kind) && navidog::isPackageObject(node.kind) && (node.kind!="packageBody" || stable.kind=="packageBody"))) &&
             stable.database == node.database && stable.schema == node.schema && stable.object == node.object &&
             (!navidog::usesNativePostgres(driver) || !navidog::isRoutineObject(node.kind) ||
              stable.key == node.key);
@@ -313,4 +315,23 @@ void MainWindow::openTriggerFunction(const QString& id,const navidog::CatalogNod
         if(!sql){showError("读取触发函数失败",error);return;}
         newQuery(*sql,id,node.database,navidog::WorkspaceTabKind::Definition,node.schema);
     });
+}
+
+void MainWindow::openPackageBody(const QString& id,const navidog::CatalogNode& body) {
+    if(service_.busy())return;
+    const auto target=databaseToolProfile(id,body);if(!target)return;
+    for(int i=0;i<tabs_->count();++i)if(auto* pane=qobject_cast<SourcePane*>(tabs_->widget(i));pane && pane->profileId==id && pane->node.kind=="packageBody" && pane->node.database==body.database && pane->node.schema==body.schema && pane->node.object==body.object){tabs_->setCurrentWidget(pane);return;}
+    auto parent=body;parent.kind="package";
+    const auto request=QUuid::createUuid().toString(QUuid::Id128);
+    auto connection=std::make_shared<QMetaObject::Connection>();
+    *connection=connect(&service_,&navidog::QueryService::catalogCompleted,this,
+        [this,id,body,request,connection](const QString& done,const navidog::CatalogResult& result){
+            if(done!=request)return;disconnect(*connection);
+            if(result.cancelled)return;
+            if(!result.error.isEmpty()){showError("无法读取包体目录",result.error);return;}
+            const auto exists=std::any_of(result.nodes.cbegin(),result.nodes.cend(),[](const auto& n){return n.kind=="packageBody";});
+            openSource(id,body,exists);
+        });
+    if(!service_.catalog(*target,parent,request))disconnect(*connection);
+    refreshWorkspaceActivity();
 }

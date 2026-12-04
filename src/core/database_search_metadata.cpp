@@ -1,3 +1,4 @@
+#include "navidog/package_design.hpp"
 #include "database_search_internal.hpp"
 #include "table_design_internal.hpp"
 #include <QHash>
@@ -100,6 +101,16 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
         extraObjects("SELECT TRIGSCHEMA,TRIGNAME,'trigger',TEXT,REMARKS,TABNAME FROM SYSCAT.TRIGGERS");
     } else if(p.driver==K::Dameng) {
         extraObjects("SELECT owner,object_name,LOWER(object_type),'','','' FROM all_objects WHERE object_type IN('INDEX','SEQUENCE','TRIGGER','TYPE','SYNONYM','PACKAGE')");
+    }
+    if(p.driver==K::MariaDB) {
+        extraObjects("SELECT h.routine_schema,h.routine_name,'package',CONCAT(COALESCE(h.routine_definition,''),CHAR(10),COALESCE(b.routine_definition,'')),h.routine_comment,'' FROM information_schema.routines h LEFT JOIN information_schema.routines b ON b.routine_schema=h.routine_schema AND b.routine_name=h.routine_name AND b.routine_type='PACKAGE BODY' WHERE h.routine_schema="+lit(p.database,p.driver)+" AND h.routine_type='PACKAGE'");
+    } else if(p.driver==K::Firebird) {
+        extraObjects("SELECT '',TRIM(RDB$PACKAGE_NAME),'package',COALESCE(RDB$PACKAGE_HEADER_SOURCE,'') || ASCII_CHAR(10) || COALESCE(RDB$PACKAGE_BODY_SOURCE,''),RDB$DESCRIPTION,'' FROM RDB$PACKAGES WHERE COALESCE(RDB$SYSTEM_FLAG,0)=0");
+    } else if(p.driver==K::OpenGauss || p.driver==K::GaussDb || p.driver==K::Kingbase) {
+        const bool kingbase=p.driver==K::Kingbase;
+        extraObjects("SELECT n.nspname,p.pkgname,'package',COALESCE(p.pkgspecsrc,'') || chr(10) || COALESCE(p."+QString(kingbase?"pkgbodysrc":"pkgbodydeclsrc")+",'') || chr(10) || COALESCE(p."+QString(kingbase?"pkginitsrc":"pkgbodyinitsrc")+",''),'','' FROM "+QString(kingbase?"sys_catalog.sys_package":"pg_catalog.gs_package")+" p JOIN "+QString(kingbase?"sys_catalog.sys_namespace":"pg_catalog.pg_namespace")+" n ON n.oid=p.pkgnamespace WHERE n.nspname NOT IN('pg_catalog','information_schema','sys_catalog')"+(schema.isEmpty()?QString{}:" AND n.nspname="+lit(schema,p.driver)));
+    } else if(p.driver==K::YashanDb) {
+        extraObjects("SELECT owner,object_name,'package','','','' FROM all_objects WHERE object_type='PACKAGE'"+(schema.isEmpty()?QString{}:" AND owner="+lit(schema,p.driver)));
     }
     QHash<QPair<QString,QString>, QVector<int>> byName;
     for (int i = 0; i < out.objects.size(); ++i) {
@@ -208,7 +219,7 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
             enrich("SELECT n.nspname,p.proname,'',pg_get_functiondef(p.oid) FROM pg_proc p "
                 "JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname NOT IN('pg_catalog','information_schema')"+filter, true, false, {"function","procedure"});
         }
-    } else if (usesOracleSql(p.driver) || p.driver == K::Dameng) {
+    } else if (usesOraclePackages(p.driver)) {
         const auto filter = owner.isEmpty() ? QString{} : " WHERE owner="+lit(owner,p.driver);
         relationComments("SELECT owner,table_name,'',comments FROM all_tab_comments"+filter);
         relationComments("SELECT owner,table_name,column_name,comments FROM all_col_comments"+filter);

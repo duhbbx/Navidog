@@ -1,3 +1,4 @@
+#include "navidog/package_design.hpp"
 #include "navidog/sequence_design.hpp"
 #include "navidog/trigger_design.hpp"
 #include "navidog/object_management.hpp"
@@ -50,7 +51,7 @@ QueryResult read(Database& db, const QString& sql, const Cancellation& token, in
 }
 
 QString keyword(const QString& kind) {
-    return kind == "materializedView" ? "MATERIALIZED VIEW" : kind.toUpper();
+    return isPackageObject(kind) ? packageKeyword(kind) : kind == "materializedView" ? "MATERIALIZED VIEW" : kind.toUpper();
 }
 
 void add(QVector<QPair<QString, QString>>& properties, const QString& name, const QString& value) {
@@ -71,6 +72,7 @@ QString oraclePredicate(const ConnectionProfile& profile, const CatalogNode& nod
 }
 QString compileMessages(Database& db, const ConnectionProfile& profile, const CatalogNode& node,
                         const Cancellation& cancel) {
+    if(profile.driver==K::Dameng)return {};
     const auto result = read(db, "SELECT attribute,line,position,text FROM all_errors WHERE" +
         oraclePredicate(profile, node, "name", "type") + " ORDER BY sequence", cancel);
     QStringList messages;
@@ -247,7 +249,7 @@ QString catalogObjectTypeName(const QString& kind) {
         {"table", "表"}, {"view", "视图"}, {"materializedView", "物化视图"}, {"function", "函数"},
         {"procedure", "存储过程"}, {"column", "字段"}, {"trigger", "触发器"}, {"index", "索引"},
         {"primaryKey", "主键"}, {"foreignKey", "外键"}, {"check", "检查约束"}, {"schema", "Schema"},
-        {"database", "数据库"}, {"sequence", "序列"},
+        {"database", "数据库"}, {"sequence", "序列"}, {"package", "包"}, {"packageSpec", "包头"}, {"packageBody", "包体"},
     };
     return names.value(kind, kind);
 }
@@ -264,6 +266,7 @@ bool supportsObjectCascade(K driver, const QString& kind) {
         (kind == "materializedView" && supportsSourceDesign(driver, kind)) || kind == "schema");
 }
 bool supportsObjectCompile(K driver, const QString& kind) {
+    if(isPackageObject(kind))return usesOraclePackages(driver);
     if(kind=="trigger" && usesOracleTriggers(driver))return true;
     return driver == K::Oracle && (routine(kind) || kind == "view" || kind == "materializedView" || kind == "trigger");
 }
@@ -310,6 +313,7 @@ QString catalogObjectChangeSql(const ConnectionProfile& profile, const CatalogNo
     if (change == Change::Rename) return renameSql(profile,node,newName);
     if (change == Change::Compile) {
         if (!supportsObjectCompile(kind, node.kind) || node.schema.isEmpty()) fail("此对象不支持独立编译");
+        if(isPackageObject(node.kind))return packageCompileSql(profile,node);
         auto target = node;
         target.object = name;
         return "ALTER " + keyword(node.kind) + " " + tableQualifiedName(profile, target) + " COMPILE" +
@@ -340,6 +344,20 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
     if (tableChild(node.kind)) add(props, "所属表", node.kind=="trigger" && supportsSourceDesign(profile.driver,"trigger")?node.key:node.object);
     if (routine(node.kind) && usesNativePostgres(profile.driver)) add(props, "参数签名", "(" + node.detail + ")");
     try {
+        if(isPackageObject(node.kind)) {
+            const auto d=readPackageDefinition(db,profile,node,cancel);
+            details.sql=packageScript(db,profile,node,cancel);
+            if(d.creationContext.contains("validBody"))add(props,"包体有效",d.creationContext["validBody"].toString()=="1"?"是":"否");
+            if(usesOraclePackages(profile.driver)){
+                try {
+                    addRow(details,read(db,"SELECT status AS \"状态\", created AS \"创建时间\", last_ddl_time AS \"最近 DDL\" FROM all_objects WHERE"+oraclePredicate(profile,node,"object_name","object_type")+" AND subobject_name IS NULL",cancel,2));
+                    details.warning=compileMessages(db,profile,node,cancel);
+                    if(node.kind=="package"){auto body=node;body.kind="packageBody";const auto messages=compileMessages(db,profile,body,cancel);if(!messages.isEmpty())details.warning+='\n'+messages;}
+                }catch(const std::exception& e){if(cancel->load())throw;details.warning=QString::fromUtf8(e.what());}
+            }
+            add(props,"SQL 模式",d.sqlMode);
+            return details;
+        }
         if(node.kind=="sequence") {
             const auto d=readSequenceDefinition(db,profile,node,cancel);details.sql=d.sql;
             for(const auto& value:d.creationContext["properties"].toArray()){const auto prop=value.toObject();add(props,prop["name"].toString(),prop["value"].toString());}
@@ -412,7 +430,7 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
                 literal(node.schema, profile.driver) + " AND c.relname=" + literal(node.object, profile.driver), cancel, 2));
         }
         const auto definition = readSourceDefinition(db, profile, node, cancel);
-        details.sql = definition.sql;
+        details.sql = isPackageObject(node.kind)?packageScript(db,profile,node,cancel):definition.sql;
         if (node.kind == "materializedView" &&
             (usesNativePostgres(profile.driver) || definition.sql.startsWith("-- 从 Oracle 目录")))
             add(props, "SQL 来源", "根据目录中的查询定义生成");
@@ -451,6 +469,15 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         }else read(*db, sql, cancel);
         result.applied = true;
         if (change == Change::Compile) {
+            if(node.kind=="package" || (isPackageObject(node.kind) && profile.driver==K::Dameng)) {
+                auto spec=node;spec.kind="packageSpec";auto body=node;body.kind="packageBody";
+                result.diagnostics=compileMessages(*db,profile,spec,cancel);
+                const auto bodyMessages=compileMessages(*db,profile,body,cancel);
+                if(!bodyMessages.isEmpty())result.diagnostics+="\n"+bodyMessages;
+                const auto invalid=read(*db,"SELECT object_type FROM all_objects WHERE owner="+literal(node.schema,profile.driver)+" AND object_name="+literal(node.object,profile.driver)+" AND object_type IN('PACKAGE','PACKAGE BODY') AND status<>'VALID'",cancel,2);
+                if(!invalid.rows.isEmpty())result.error="服务器编译后包头或包体仍处于无效状态";
+                return result;
+            }
             result.diagnostics = compileMessages(*db, profile, node, cancel);
             const auto status = read(*db, "SELECT status FROM all_objects WHERE" +
                 oraclePredicate(profile, node, "object_name", "object_type") + " AND subobject_name IS NULL", cancel, 2);
@@ -555,7 +582,9 @@ void writeCatalogBatchSql(const ConnectionProfile& profile, const QVector<Catalo
             sql = details.sql.trimmed();
         }
         sql = sql.trimmed();
-        if (!statement && isMySqlFamily(profile.driver) && routine(node.kind)) {
+        if(!statement && isPackageObject(node.kind)) {
+            // Package details already contain the engine-specific script delimiters.
+        } else if (!statement && isMySqlFamily(profile.driver) && routine(node.kind)) {
             QString delimiter;
             for (const auto* candidate : {"$$","//","%%","//NAVIDOG//"})
                 if (!sql.contains(candidate)) {delimiter=candidate;break;}

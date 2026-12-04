@@ -1,0 +1,62 @@
+# 程序包、包头与包体
+
+Navidog 在支持程序包的连接下提供“包”目录。包头与包体使用独立的编辑标签和独立的服务器定义，标签标题会标明正在编辑的部分。
+
+## 操作入口
+
+1. 展开数据库或 Schema 下的“包”目录，选择“新建包”。
+2. 编辑并保存包头中的声明。
+3. 右键包对象，选择“新建 / 打开包体”。Navidog 会先检查服务器是否已有包体；读取错误不会被当作不存在。
+4. 在包体中实现包头声明的函数和过程，保存后查看服务器返回的诊断信息。
+5. 展开包对象，可以分别打开包头和已有的包体。
+
+已有包不能通过修改编辑器的名称字段重命名。新建包体沿用所属包的名称。包头和包体的草稿可随工作区恢复。
+
+每次修改已有定义前，Navidog 都会重新读取服务器定义。若其他会话已修改该部分，本次保存会停止，避免覆盖其他修改。保存时只提交当前包头或包体的一个完整定义。
+
+## 数据库差异
+
+| 数据库 | 目录及完整源码来源 | 独立编译 |
+| --- | --- | --- |
+| Oracle Database | `ALL_OBJECTS`、`ALL_SOURCE`；读取 `ALL_ERRORS` 的行列诊断 | 可编译整个包、包头或包体，保留编译设置 |
+| OceanBase Oracle 租户 | Oracle 兼容目录；需要可用的 Oracle 租户驱动 | 按 Oracle 兼容命令编译 |
+| 达梦 DM8 | `ALL_OBJECTS`、`ALL_SOURCE`；编译错误由驱动返回 | 编译整个包；不查询默认安装中不存在的 `ALL_ERRORS` |
+| MariaDB | `SHOW PACKAGE STATUS`、`SHOW PACKAGE BODY STATUS`、`SHOW CREATE` | 保存定义时编译 |
+| Firebird 3 / 5 | `RDB$PACKAGES`；保留支持版本中的 `SQL SECURITY` | 保存定义时编译 |
+| openGauss / GaussDB | `GS_PACKAGE`；合并声明与实例初始化块，并保留调用者权限 | 保存定义时编译 |
+| KingbaseES | `SYS_PACKAGE` 中的包头、包体与初始化代码 | 保存定义时编译 |
+| YashanDB | Oracle 兼容对象及源码目录 | 可编译整个包、包头或包体 |
+
+MariaDB 新建包使用专用会话的 Oracle 模式；修改已有包时恢复该对象记录的 SQL 模式、字符集和连接排序规则。不会更改查询标签的会话设置。
+
+Firebird 修改包头使用 `ALTER PACKAGE`，修改包体使用事务中的 `RECREATE PACKAGE BODY`。如果其他连接仍使用包中函数或过程，服务器可能拒绝修改元数据。此时操作会回滚；结束相关调用并断开持有该包的连接后可以重试。
+
+openGauss / GaussDB 的 `PACKAGE DECLARE` 和 `INSTANTIATION` 是系统目录内部格式。编辑器将其还原为可执行的包定义，不将内部标记直接提交给服务器。
+
+## 删除、搜索和导出
+
+- 删除包头或包对象时，服务器同时删除包体及包内子程序。确认窗口会展示此影响及实际 SQL。
+- 删除包体只删除实现，保留包头。存在相关未保存草稿时，删除会被拦截；批量删除也遵循此规则。
+- 数据库搜索可以查找包名及包头、包体内的代码。搜索结果可定位到包目录。
+- 包的属性窗口提供完整 SQL。包对象的 SQL 包含包头和已有包体；包头或包体节点的 SQL 只包含所选部分。
+- 同一目录多选包后，可以批量生成或导出对象定义。脚本使用各数据库所需的结束符；MariaDB 脚本保存并恢复原来的会话 SQL 模式。
+
+定义必须完整读取后才能编辑。单个定义上限为 4 MiB，单个结果单元格上限为 1 MiB；超过行数、字节数或单元格上限时不会载入截断内容。Firebird 原生驱动目前对提交的单条 SQL 另有 64 KiB 上限。
+
+只读连接可查看定义和复制 SQL。保存、创建、编译和删除需要可写的直连或 SSH 连接。
+
+## 开发验证
+
+```sh
+cmake --build build --target navidog-package-tests navidog-ui-tests
+ctest --test-dir build -R 'navidog-packages|navidog-ui' --output-on-failure
+python3 scripts/test-package-objects.py mariadb firebird firebird3 opengauss oracle \
+  --opengauss-jar /path/to/official-opengauss-jdbc.jar
+python3 scripts/test-package-objects.py dameng --dameng-jar /path/to/DmJdbcDriver18.jar
+```
+
+集成脚本仅新建带测试标签的临时容器。凭据在内存中生成，不读取现有连接配置或现有数据库，结束时删除自己的容器。
+
+已在本地临时实例完成 Oracle、MariaDB、达梦、openGauss、Firebird 3 和 Firebird 5 的生命周期验证，包括调用返回值、并发修改拦截、搜索、DDL 导出与回放。OceanBase Oracle、KingbaseES 和 YashanDB 的适配另有目录与命令回归，尚未在这次开发中运行相应服务器实例。
+
+相关厂商参考：[Oracle 编译设置](https://docs.oracle.com/en/database/oracle/oracle-database/19/lnpls/COMPILE-clause.html)、[达梦包语法](https://eco.dameng.com/document/dm/zh-cn/pm/package.html)、[MariaDB 程序包](https://mariadb.com/docs/server/reference/sql-statements/data-definition/create/create-package)、[Firebird 包目录](https://www.firebirdsql.org/file/documentation/chunk/en/refdocs/fblangref50/fblangref-appx04-packages.html)、[openGauss 包目录](https://docs.opengauss.org/en/docs/latest/database_reference/gs_package.html)、[KingbaseES 包目录](https://docs.kingbase.com.cn/cn/KES-V9R4C16/reference/database/系统视图/kes_views/metadata_views/sys_package/)、[YashanDB 编译](https://doc.yashandb.com/yashandb/23.5/zh/All-Manuals/Development-Guide/SQL-Reference-Manual/SQL-Statements/ALTER-PACKAGE.html)。

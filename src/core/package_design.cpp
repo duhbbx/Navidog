@@ -1,0 +1,887 @@
+#include "navidog/package_design.hpp"
+#include "navidog/sql.hpp"
+#include <QRegularExpression>
+#include <algorithm>
+#include <stdexcept>
+
+namespace navidog {
+namespace {
+using K = DatabaseKind;
+[[noreturn]] void fail(const QString &s) {
+    throw std::runtime_error(s.toStdString());
+}
+bool oracle(K k) {
+    return usesOracleSql(k) || k == K::Dameng || k == K::YashanDb;
+}
+bool gauss(K k) { return k == K::OpenGauss || k == K::GaussDb; }
+QString lit(QString s, K k) {
+    if (k == K::MariaDB)
+        return s.isEmpty()
+                   ? QString("''")
+                   : "CONVERT(X'" + QString::fromLatin1(s.toUtf8().toHex()) +
+                         "' USING utf8mb4)";
+    if (usesPostgresCompatibleSql(k))
+        s.replace("\\", "\\\\");
+    s.replace("'", "''");
+    return (usesPostgresCompatibleSql(k) ? "E'" : "'") + s + "'";
+}
+QString scope(const ConnectionProfile &p, const CatalogNode &n) {
+    return p.driver == K::MariaDB
+               ? (n.database.isEmpty() ? p.database : n.database)
+               : n.schema;
+}
+QString qualified(const ConnectionProfile &p, const CatalogNode &n) {
+    if (p.driver == K::Firebird)
+        return quoteIdentifier(n.object, p.driver);
+    const auto schema = scope(p, n);
+    return (schema.isEmpty() ? QString{}
+                             : quoteIdentifier(schema, p.driver) + ".") +
+           quoteIdentifier(n.object, p.driver);
+}
+void identity(const ConnectionProfile &p, const CatalogNode &n) {
+    if (!supportsPackages(p.driver) || !isPackageObject(n.kind))
+        fail("此数据库不支持程序包");
+    if (n.object.trimmed().isEmpty() || n.object.contains(QChar(0)) ||
+        scope(p, n).contains(QChar(0)) ||
+        (p.driver != K::Firebird && scope(p, n).isEmpty()))
+        fail("请重新选择带有数据库 / Schema 的程序包");
+}
+QueryResult read(Database &db, const QString &sql, const Cancellation &cancel,
+                 QueryLimits limits = {50000, 8 * 1024 * 1024, 1024 * 1024}) {
+    if (cancel->load())
+        fail("操作已停止");
+    auto r = db.execute(sql, limits, cancel);
+    if (r.cancelled || cancel->load())
+        fail("操作已停止");
+    if (!r.error.isEmpty())
+        fail(r.error);
+    if (r.truncated || r.cellTruncated)
+        fail("包定义或目录超过完整读取上限，请缩小范围");
+    return r;
+}
+void transactionAction(Database &db, TransactionAction action,
+                       const Cancellation &cancel) {
+    const auto r = db.transaction(action, cancel);
+    if (r.cancelled || cancel->load())
+        fail("操作已停止");
+    if (!r.error.isEmpty())
+        fail(r.error);
+}
+void execute(Database &db, const QString &sql, const Cancellation &cancel) {
+    if (cancel->load())
+        fail("操作已停止");
+    const auto r = db.executeDefinition(sql, {}, cancel);
+    if (r.cancelled || cancel->load())
+        fail("操作已停止");
+    if (!r.error.isEmpty())
+        fail(r.error);
+}
+int column(const QueryResult &r, const QString &key) {
+    for (int i = 0; i < r.columns.size(); ++i)
+        if (r.columns[i].compare(key, Qt::CaseInsensitive) == 0)
+            return i;
+    return -1;
+}
+QString value(const QueryResult &r, const QVector<QVariant> &row,
+              const QString &key) {
+    return row.value(column(r, key)).toString();
+}
+sql::Dialect dialect(K k) {
+    return k == K::MariaDB    ? sql::Dialect::MySQL
+           : k == K::Firebird ? sql::Dialect::Firebird
+                              : sql::Dialect::Oracle;
+}
+struct Header {
+    QByteArray bytes;
+    QVector<sql::Token> tokens;
+    int begin = 0, verbEnd = 0, nameBegin = 0, nameEnd = 0, afterName = 0;
+    QString name, schema;
+    bool body = false;
+};
+Header header(const QString &source, K kind) {
+    Header h;
+    h.bytes = source.toUtf8();
+    if (h.bytes.size() > 4 * 1024 * 1024 || source.contains(QChar(0)))
+        fail("包定义超过 4 MB 或包含空字符");
+    if (kind == K::MariaDB || kind == K::Firebird) {
+        const auto trimmed = source.trimmed();
+        if (trimmed.startsWith("DELIMITER", Qt::CaseInsensitive) ||
+            trimmed.startsWith("SET TERM", Qt::CaseInsensitive)) {
+            const auto spans = sql::splitStatements(
+                std::string_view(h.bytes.constData(), h.bytes.size()),
+                dialect(kind));
+            if (spans.size() != 1)
+                fail("包编辑器一次只能保存一个包定义");
+            h.bytes =
+                h.bytes.mid(spans[0].begin, spans[0].end - spans[0].begin);
+        }
+    }
+    const auto parsed = sql::lex(
+        std::string_view(h.bytes.constData(), h.bytes.size()), dialect(kind));
+    if (!parsed.diagnostics.empty())
+        fail(QString::fromStdString(parsed.diagnostics.front().message));
+    for (const auto &t : parsed.tokens)
+        if (t.kind != sql::TokenKind::Comment)
+            h.tokens << t;
+    auto raw = [&](int i) {
+        return i < h.tokens.size() ? QString::fromUtf8(h.bytes.mid(
+                                         h.tokens[i].begin,
+                                         h.tokens[i].end - h.tokens[i].begin))
+                                   : QString{};
+    };
+    auto word = [&](int i) {
+        return i < h.tokens.size() && h.tokens[i].kind == sql::TokenKind::Word
+                   ? raw(i).toUpper()
+                   : QString{};
+    };
+    if (word(0) != "CREATE" &&
+        !(kind == K::Firebird && (word(0) == "ALTER" || word(0) == "RECREATE")))
+        fail("请输入完整的 CREATE PACKAGE / CREATE PACKAGE BODY 定义");
+    int i = 1;
+    h.begin = h.tokens[0].begin;
+    h.verbEnd = h.tokens[0].end;
+    if (word(i) == "OR") {
+        if (word(i + 1) != "REPLACE" &&
+            !(kind == K::Firebird && word(i + 1) == "ALTER"))
+            fail("无效的包定义");
+        h.verbEnd = h.tokens[i + 1].end;
+        i += 2;
+    }
+    if (word(i) == "EDITIONABLE" || word(i) == "NONEDITIONABLE")
+        ++i;
+    // MariaDB SHOW CREATE may include a DEFINER before PACKAGE.
+    if (kind == K::MariaDB && word(i) == "DEFINER") {
+        while (i < h.tokens.size() && word(i) != "PACKAGE")
+            ++i;
+    }
+    if (word(i++) != "PACKAGE")
+        fail("当前对象需要 PACKAGE 定义");
+    if (word(i) == "BODY") {
+        h.body = true;
+        ++i;
+    }
+    if (word(i) == "IF" && word(i + 1) == "NOT" && word(i + 2) == "EXISTS")
+        fail("对象设计器不接受 IF NOT EXISTS，请移除此选项");
+    auto identifier = [&](int at) {
+        if (at >= h.tokens.size())
+            fail("包名不完整");
+        auto s = raw(at);
+        const auto t = h.tokens[at];
+        if (t.kind == sql::TokenKind::Identifier ||
+            (kind == K::MariaDB && t.kind == sql::TokenKind::String &&
+             s.startsWith('"'))) {
+            auto q = s.left(1);
+            s = s.mid(1, s.size() - 2);
+            s.replace(q + q, q);
+            return s;
+        }
+        if (t.kind != sql::TokenKind::Word)
+            fail("包名无效");
+        return kind == K::MariaDB                ? s
+               : usesPostgresCompatibleSql(kind) ? s.toLower()
+                                                 : s.toUpper();
+    };
+    h.nameBegin = h.tokens.value(i).begin;
+    h.name = identifier(i);
+    h.nameEnd = h.tokens[i++].end;
+    if (raw(i) == ".") {
+        ++i;
+        h.schema = h.name;
+        h.name = identifier(i);
+        h.nameEnd = h.tokens[i++].end;
+    }
+    if (raw(i) == ".")
+        fail("包名只能使用 Schema / 数据库和对象两部分");
+    h.afterName = i;
+    return h;
+}
+QString normalized(const QString &source, const ConnectionProfile &p,
+                   const CatalogNode &n) {
+    auto h = header(source, p.driver);
+    if (h.body != (n.kind == "packageBody") || h.name != n.object ||
+        (!h.schema.isEmpty() && h.schema != scope(p, n)))
+        fail("定义中的包名、Schema 或包头 / 包体类型与当前对象不一致");
+    auto raw = [&](int i) {
+        const auto &t = h.tokens[i];
+        return QString::fromUtf8(h.bytes.mid(t.begin, t.end - t.begin));
+    };
+    auto word = [&](int i) {
+        return i < h.tokens.size() && h.tokens[i].kind == sql::TokenKind::Word
+                   ? raw(i).toUpper()
+                   : QString{};
+    };
+    // Find the outer END without treating strings, comments, nested routines or
+    // END IF/LOOP/CASE as the end of this package. Only one definition is sent.
+    QVector<QString> blocks;
+    bool routineHeader = false, started = p.driver == K::MariaDB;
+    int terminal = -1;
+    for (int i = h.afterName; i < h.tokens.size(); ++i) {
+        const auto w = word(i);
+        if (!started) {
+            if (w == "AS" || w == "IS")
+                started = true;
+            continue;
+        }
+        if (blocks.isEmpty() && (w == "CREATE" || w == "ALTER" || w == "DROP" ||
+                                 w == "GRANT" || w == "REVOKE"))
+            fail("包编辑器一次只能保存一个包定义");
+        if (w == "PROCEDURE" || w == "FUNCTION")
+            routineHeader = true;
+        else if (routineHeader && (w == "AS" || w == "IS")) {
+            blocks << "ROUTINE";
+            routineHeader = false;
+        } else if (raw(i) == ";")
+            routineHeader = false;
+        else if (w == "BEGIN") {
+            if (routineHeader) {
+                blocks << "ROUTINE";
+                routineHeader = false;
+            }
+            blocks << (blocks.isEmpty() ? QString("PACKAGE")
+                                        : QString("BEGIN"));
+        } else if (w == "IF" || w == "LOOP" || w == "CASE")
+            blocks << w;
+        else if (w == "END") {
+            if (blocks.isEmpty()) {
+                terminal = i;
+                break;
+            }
+            const auto closed = blocks.takeLast();
+            if (closed == "PACKAGE") {
+                terminal = i;
+                break;
+            }
+            if (!blocks.isEmpty() && blocks.last() == "ROUTINE" &&
+                closed == "BEGIN")
+                blocks.removeLast();
+            if (word(i + 1) == "IF" || word(i + 1) == "LOOP" ||
+                word(i + 1) == "CASE")
+                ++i;
+        }
+    }
+    if (terminal < 0)
+        fail("包定义缺少完整的 END");
+    int tail = terminal + 1;
+    bool closingName = false;
+    if (tail < h.tokens.size() &&
+        (h.tokens[tail].kind == sql::TokenKind::Word ||
+         h.tokens[tail].kind == sql::TokenKind::Identifier ||
+         (p.driver == K::MariaDB &&
+          h.tokens[tail].kind == sql::TokenKind::String &&
+          raw(tail).startsWith('"')))) {
+        // An optional closing package name must match the opening name.
+        auto endName = raw(tail);
+        if (h.tokens[tail].kind == sql::TokenKind::Identifier ||
+            (p.driver == K::MariaDB && endName.startsWith('"'))) {
+            auto q = endName.left(1);
+            endName = endName.mid(1, endName.size() - 2);
+            endName.replace(q + q, q);
+        } else if (p.driver != K::MariaDB)
+            endName = usesPostgresCompatibleSql(p.driver) ? endName.toLower()
+                                                          : endName.toUpper();
+        if (endName != n.object)
+            fail("END 后的包名不一致");
+        closingName = true;
+        ++tail;
+    }
+    if (tail < h.tokens.size() && raw(tail) == ";")
+        ++tail;
+    int end = h.bytes.size();
+    if (tail < h.tokens.size() && raw(tail) == "/") {
+        end = h.tokens[tail].begin;
+        ++tail;
+    }
+    if (tail != h.tokens.size())
+        fail("包定义结束后包含其他 SQL，请移除后保存");
+    h.bytes.truncate(end);
+    if ((gauss(p.driver) || p.driver == K::Kingbase) && !closingName)
+        h.bytes.insert(h.tokens[terminal].end,
+                       (" " + quoteIdentifier(n.object, p.driver)).toUtf8());
+    h.bytes.replace(h.nameBegin, h.nameEnd - h.nameBegin,
+                    qualified(p, n).toUtf8());
+    return QString::fromUtf8(h.bytes).trimmed();
+}
+CatalogNode part(const CatalogNode &n, bool body) {
+    auto out = n;
+    out.kind = body ? "packageBody" : "packageSpec";
+    out.name = body ? "包体" : "包头";
+    out.expandable = false;
+    out.key.clear();
+    return out;
+}
+QString sourceText(const QString &text, const ConnectionProfile &p,
+                   const CatalogNode &n) {
+    const auto trimmed = text.trimmed();
+    if (trimmed.isEmpty())
+        fail("包定义不可见、已加密或不存在");
+    if (QRegularExpression("^CREATE\\b",
+                           QRegularExpression::CaseInsensitiveOption)
+            .match(trimmed)
+            .hasMatch())
+        return text;
+    if (QRegularExpression("^PACKAGE\\b",
+                           QRegularExpression::CaseInsensitiveOption)
+            .match(trimmed)
+            .hasMatch())
+        return "CREATE OR REPLACE " + text;
+    return "CREATE OR REPLACE " + packageKeyword(n.kind) + " " +
+           qualified(p, n) + " AS\n" + text;
+}
+QString stripInternalEnd(const QString &text) {
+    const auto bytes = text.toUtf8();
+    const auto lexed =
+        sql::lex(std::string_view(bytes.constData(), bytes.size()),
+                 sql::Dialect::Oracle);
+    QVector<sql::Token> tokens;
+    for (const auto &t : lexed.tokens)
+        if (t.kind != sql::TokenKind::Comment)
+            tokens << t;
+    if (tokens.isEmpty())
+        fail("服务器返回了不完整的包目录源码");
+    auto raw = [&](int i) {
+        const auto t = tokens[i];
+        return QString::fromUtf8(bytes.mid(t.begin, t.end - t.begin));
+    };
+    int last = tokens.size() - 1;
+    if (raw(last) == ";")
+        --last;
+    if (last < 0 || raw(last).compare("END", Qt::CaseInsensitive) != 0)
+        fail("服务器返回了未知的包目录格式，未生成可能丢失代码的定义");
+    return QString::fromUtf8(bytes.left(tokens[last].begin)).trimmed();
+}
+QString postgresPackageSource(const QueryResult &r, const ConnectionProfile &p,
+                              const CatalogNode &n) {
+    const auto &row = r.rows[0];
+    const bool body = n.kind == "packageBody";
+    QString text =
+        value(r, row,
+              body ? (p.driver == K::Kingbase ? "pkgbodysrc" : "pkgbodydeclsrc")
+                   : "pkgspecsrc");
+    const auto init =
+        body ? value(r, row,
+                     p.driver == K::Kingbase ? "pkginitsrc" : "pkgbodyinitsrc")
+             : QString{};
+    if (text.trimmed().isEmpty() && init.trimmed().isEmpty())
+        fail("包头 / 包体不存在或源码不可见");
+    const QRegularExpression wrapper("^\\s*PACKAGE\\s+DECLARE\\b",
+                                     QRegularExpression::CaseInsensitiveOption);
+    const auto match = wrapper.match(text);
+    if (!match.hasMatch()) {
+        // Some versions retain the complete original CREATE statement.
+        if (!init.trimmed().isEmpty())
+            fail("服务器返回的包源码格式无法完整合并初始化块，已取消读取");
+        return sourceText(text, p, n);
+    }
+    text = stripInternalEnd(text.mid(match.capturedEnd()));
+    if (!init.trimmed().isEmpty()) {
+        auto block = init;
+        const QRegularExpression marker(
+            "^\\s*INSTANTIATION\\b", QRegularExpression::CaseInsensitiveOption);
+        const auto start = marker.match(block);
+        if (start.hasMatch())
+            block = block.mid(start.capturedEnd());
+        text += '\n' + stripInternalEnd(block);
+    }
+    QString security;
+    if (!body && column(r, "pkgsecdef") >= 0) {
+        const auto flag = value(r, row, "pkgsecdef").toLower();
+        security = (flag == "t" || flag == "true" || flag == "1")
+                       ? " AUTHID DEFINER"
+                       : " AUTHID CURRENT_USER";
+    }
+    return "CREATE OR REPLACE " + packageKeyword(n.kind) + " " +
+           qualified(p, n) + security + " AS\n" + text + "\nEND " +
+           quoteIdentifier(n.object, p.driver) + ";";
+}
+
+} // namespace
+
+bool usesOraclePackages(K k) { return oracle(k); }
+bool supportsPackages(K k) {
+    return oracle(k) || k == K::MariaDB || k == K::Firebird || gauss(k) ||
+           k == K::Kingbase;
+}
+bool packageFolderParent(const ConnectionProfile &p, const CatalogNode &n) {
+    return supportsPackages(p.driver) &&
+           (p.driver == K::MariaDB || p.driver == K::Firebird
+                ? n.kind == "database"
+                : n.kind == "schema");
+}
+QString packageKeyword(const QString &kind) {
+    return kind == "packageBody" ? "PACKAGE BODY" : "PACKAGE";
+}
+QString packageTemplate(const ConnectionProfile &p, const CatalogNode &n) {
+    identity(p, n);
+    const auto name = qualified(p, n);
+    if (p.driver == K::Firebird)
+        return "CREATE " + packageKeyword(n.kind) + " " + name +
+               "\nAS\nBEGIN\n    " +
+               (n.kind == "packageBody"
+                    ? QString("PROCEDURE run AS\n    BEGIN\n    END")
+                    : QString("PROCEDURE run;")) +
+               "\nEND";
+    const auto type =
+        p.driver == K::MariaDB ? QString("INT") : QString("NUMBER");
+    const auto finish = "END" +
+                        ((gauss(p.driver) || p.driver == K::Kingbase)
+                             ? " " + quoteIdentifier(n.object, p.driver)
+                             : QString{}) +
+                        ";";
+    if (n.kind == "packageBody")
+        return "CREATE PACKAGE BODY " + name +
+               " AS\n    PROCEDURE run(p_value IN " + type +
+               ") AS\n    BEGIN\n        NULL;\n    END run;\n" + finish;
+    return "CREATE PACKAGE " + name + " AS\n    PROCEDURE run(p_value IN " +
+           type + ");\n" + finish;
+}
+QString packageDefinitionSql(const ConnectionProfile &p, const CatalogNode &n) {
+    identity(p, n);
+    const auto body = n.kind == "packageBody";
+    if (p.driver == K::MariaDB)
+        return "SHOW CREATE " + packageKeyword(n.kind) + " " + qualified(p, n);
+    if (p.driver == K::Firebird)
+        return "SELECT "
+               "RDB$PACKAGE_HEADER_SOURCE,RDB$PACKAGE_BODY_SOURCE,RDB$VALID_"
+               "BODY_FLAG FROM RDB$PACKAGES WHERE RDB$PACKAGE_NAME=" +
+               lit(n.object, p.driver);
+    if (gauss(p.driver) || p.driver == K::Kingbase)
+        return "SELECT p.* FROM " +
+               QString(p.driver == K::Kingbase ? "sys_catalog.sys_package"
+                                               : "pg_catalog.gs_package") +
+               " p JOIN " +
+               QString(p.driver == K::Kingbase ? "sys_catalog.sys_namespace"
+                                               : "pg_catalog.pg_namespace") +
+               " n ON n.oid=p.pkgnamespace WHERE n.nspname=" +
+               lit(n.schema, p.driver) +
+               " AND p.pkgname=" + lit(n.object, p.driver);
+    return "SELECT text FROM all_source WHERE owner=" +
+           lit(n.schema, p.driver) + " AND name=" + lit(n.object, p.driver) +
+           " AND type=" + lit(body ? "PACKAGE BODY" : "PACKAGE", p.driver) +
+           " ORDER BY line";
+}
+QString packageDropSql(const ConnectionProfile &p, const CatalogNode &n) {
+    identity(p, n);
+    return "DROP " + packageKeyword(n.kind) + " " + qualified(p, n);
+}
+QString packageCompileSql(const ConnectionProfile &p, const CatalogNode &n) {
+    identity(p, n);
+    if (!oracle(p.driver))
+        fail("此数据库通过保存定义编译包，不提供独立编译命令");
+    return "ALTER PACKAGE " + qualified(p, n) + " COMPILE" +
+           (p.driver == K::Dameng     ? QString{}
+            : n.kind == "packageBody" ? " BODY"
+            : n.kind == "packageSpec" ? " SPECIFICATION"
+                                      : " PACKAGE") +
+           (p.driver == K::Dameng ? QString{} : QString(" REUSE SETTINGS"));
+}
+QString rewritePackageTarget(const QString &sql, const ConnectionProfile &p,
+                             const CatalogNode &n) {
+    auto h = header(sql, p.driver);
+    auto raw = [&](int i) {
+        const auto t = h.tokens[i];
+        return QString::fromUtf8(h.bytes.mid(t.begin, t.end - t.begin));
+    };
+    int last = h.tokens.size() - 1;
+    if (last >= 0 && raw(last) == "/")
+        --last;
+    if (last >= 0 && raw(last) == ";")
+        --last;
+    if (last > 0 && raw(last - 1).compare("END", Qt::CaseInsensitive) == 0) {
+        auto endName = raw(last);
+        if (h.tokens[last].kind == sql::TokenKind::Identifier ||
+            (p.driver == K::MariaDB && endName.startsWith('"'))) {
+            const auto quote = endName.left(1);
+            endName = endName.mid(1, endName.size() - 2);
+            endName.replace(quote + quote, quote);
+        } else if (p.driver != K::MariaDB)
+            endName = usesPostgresCompatibleSql(p.driver) ? endName.toLower()
+                                                          : endName.toUpper();
+        if (endName == h.name)
+            h.bytes.replace(h.tokens[last].begin,
+                            h.tokens[last].end - h.tokens[last].begin,
+                            quoteIdentifier(n.object, p.driver).toUtf8());
+    }
+    h.bytes.replace(h.nameBegin, h.nameEnd - h.nameBegin,
+                    qualified(p, n).toUtf8());
+    return QString::fromUtf8(h.bytes);
+}
+QString preparePackageSql(const QString &sql, const ConnectionProfile &p,
+                          const CatalogNode &n, bool replace) {
+    identity(p, n);
+    auto statement = normalized(sql, p, n);
+    auto h = header(statement, p.driver);
+    const auto verb =
+        p.driver == K::Firebird
+            ? (replace ? (n.kind == "packageBody" ? "RECREATE" : "ALTER")
+                       : "CREATE")
+            : (replace ? "CREATE OR REPLACE" : "CREATE");
+    h.bytes.replace(h.begin, h.verbEnd - h.begin, verb);
+    return QString::fromUtf8(h.bytes);
+}
+CatalogResult loadPackageCatalog(Database &db, const ConnectionProfile &p,
+                                 const CatalogNode &n,
+                                 const Cancellation &cancel) {
+    CatalogResult out;
+    if (n.kind == "package") {
+        identity(p, n);
+        out.nodes << part(n, false);
+        auto b = part(n, true);
+        QString sql;
+        if (oracle(p.driver))
+            sql = "SELECT object_name FROM all_objects WHERE owner=" +
+                  lit(n.schema, p.driver) +
+                  " AND object_name=" + lit(n.object, p.driver) +
+                  " AND object_type='PACKAGE BODY'";
+        else if (p.driver == K::MariaDB)
+            sql = "SHOW PACKAGE BODY STATUS WHERE Db=" +
+                  lit(scope(p, n), p.driver) +
+                  " AND Name=" + lit(n.object, p.driver);
+        else
+            sql = packageDefinitionSql(p, b);
+        const auto r = read(db, sql, cancel, {2, 8 * 1024 * 1024, 1024 * 1024});
+        bool exists = !r.rows.isEmpty();
+        if (exists && p.driver == K::Firebird)
+            exists =
+                !r.rows[0].value(column(r, "RDB$PACKAGE_BODY_SOURCE")).isNull();
+        if (exists && (gauss(p.driver) || p.driver == K::Kingbase)) {
+            exists = false;
+            for (const auto &c : r.columns)
+                if (c.startsWith("pkgbody", Qt::CaseInsensitive) &&
+                    c.endsWith("src", Qt::CaseInsensitive) &&
+                    !value(r, r.rows[0], c).trimmed().isEmpty())
+                    exists = true;
+        }
+        if (exists)
+            out.nodes << b;
+        return out;
+    }
+    if (n.kind != "packages" || !supportsPackages(p.driver))
+        return out;
+    QString sql;
+    if (oracle(p.driver))
+        sql = "SELECT object_name,status FROM all_objects WHERE owner=" +
+              lit(n.schema, p.driver) +
+              " AND object_type='PACKAGE' ORDER BY object_name";
+    else if (p.driver == K::MariaDB)
+        sql = "SHOW PACKAGE STATUS WHERE Db=" + lit(scope(p, n), p.driver);
+    else if (p.driver == K::Firebird)
+        sql = "SELECT TRIM(RDB$PACKAGE_NAME),RDB$VALID_BODY_FLAG FROM "
+              "RDB$PACKAGES WHERE COALESCE(RDB$SYSTEM_FLAG,0)=0 ORDER BY "
+              "RDB$PACKAGE_NAME";
+    else
+        sql = "SELECT p.pkgname,p.oid FROM " +
+              QString(p.driver == K::Kingbase ? "sys_catalog.sys_package"
+                                              : "pg_catalog.gs_package") +
+              " p JOIN " +
+              QString(p.driver == K::Kingbase ? "sys_catalog.sys_namespace"
+                                              : "pg_catalog.pg_namespace") +
+              " n ON n.oid=p.pkgnamespace WHERE n.nspname=" +
+              lit(n.schema, p.driver) + " ORDER BY p.pkgname";
+    const auto r = read(db, sql, cancel, {1000, 4 * 1024 * 1024, 65536});
+    for (const auto &row : r.rows) {
+        auto node = n;
+        node.kind = "package";
+        node.name = node.object =
+            (p.driver == K::MariaDB ? value(r, row, "Name")
+                                    : row.value(0).toString());
+        node.key.clear();
+        node.detail = oracle(p.driver) ? row.value(1).toString() : QString{};
+        node.expandable = true;
+        out.nodes << node;
+    }
+    return out;
+}
+SourceDefinition readPackageDefinition(Database &db, const ConnectionProfile &p,
+                                       const CatalogNode &n,
+                                       const Cancellation &cancel) {
+    identity(p, n);
+    SourceDefinition d;
+    d.node = n;
+    const auto r = read(db, packageDefinitionSql(p, n), cancel);
+    if (r.rows.isEmpty())
+        fail("包头 / 包体不存在，或当前账号无权读取完整定义");
+    const bool body = n.kind == "packageBody";
+    if (oracle(p.driver)) {
+        for (const auto &row : r.rows)
+            d.sql += row.value(0).toString();
+        d.sql = sourceText(d.sql, p, n);
+    } else if (p.driver == K::MariaDB) {
+        if (r.rows.size() != 1)
+            fail("未能唯一定位程序包");
+        d.sql = value(r, r.rows[0],
+                      body ? "Create Package Body" : "Create Package");
+        d.sqlMode = value(r, r.rows[0], "sql_mode");
+        d.creationContext["charset"] =
+            value(r, r.rows[0], "character_set_client");
+        d.creationContext["collation"] =
+            value(r, r.rows[0], "collation_connection");
+        d.creationContext["databaseCollation"] =
+            value(r, r.rows[0], "Database Collation");
+    } else if (p.driver == K::Firebird) {
+        const auto text = value(r, r.rows[0],
+                                body ? "RDB$PACKAGE_BODY_SOURCE"
+                                     : "RDB$PACKAGE_HEADER_SOURCE");
+        if (text.trimmed().isEmpty())
+            fail("包定义不可见或不存在");
+        QString security;
+        if (!body) {
+            const auto fields =
+                read(db,
+                     "SELECT RDB$FIELD_NAME FROM RDB$RELATION_FIELDS WHERE "
+                     "RDB$RELATION_NAME='RDB$PACKAGES' AND "
+                     "RDB$FIELD_NAME='RDB$SQL_SECURITY'",
+                     cancel, {1, 8192, 4096});
+            if (!fields.rows.isEmpty() &&
+                fields.rows[0].value(0).toString().trimmed() ==
+                    "RDB$SQL_SECURITY") {
+                const auto mode = read(db,
+                                       "SELECT RDB$SQL_SECURITY FROM "
+                                       "RDB$PACKAGES WHERE RDB$PACKAGE_NAME=" +
+                                           lit(n.object, p.driver),
+                                       cancel, {1, 8192, 4096});
+                if (mode.rows.size() != 1)
+                    fail("包头在读取过程中发生变化，请刷新后重试");
+                if (!mode.rows[0].value(0).isNull()) {
+                    const auto flag =
+                        mode.rows[0].value(0).toString().toLower();
+                    security = (flag == "1" || flag == "true" || flag == "t")
+                                   ? " SQL SECURITY DEFINER"
+                                   : " SQL SECURITY INVOKER";
+                }
+            }
+        }
+        d.sql = "CREATE " + packageKeyword(n.kind) + " " + qualified(p, n) +
+                security + "\n" +
+                (text.trimmed().startsWith("AS", Qt::CaseInsensitive)
+                     ? QString{}
+                     : QString("AS\n")) +
+                text;
+        d.creationContext["validBody"] =
+            value(r, r.rows[0], "RDB$VALID_BODY_FLAG");
+    } else {
+        d.sql = postgresPackageSource(r, p, n);
+    }
+    if (d.sql.trimmed().isEmpty())
+        fail("服务器未返回完整的包定义");
+    if (d.sql.toUtf8().size() > 4 * 1024 * 1024)
+        fail("包定义超过 4 MB 完整读取上限");
+    d.exists = true;
+    return d;
+}
+QString packageScript(Database &db, const ConnectionProfile &p,
+                      const CatalogNode &n, const Cancellation &cancel) {
+    const auto first = readPackageDefinition(db, p, n, cancel);
+    QVector<SourceDefinition> definitions{first};
+    if (n.kind == "package") {
+        const auto children = loadPackageCatalog(db, p, n, cancel);
+        const auto body = std::find_if(
+            children.nodes.cbegin(), children.nodes.cend(),
+            [](const auto &child) { return child.kind == "packageBody"; });
+        if (body != children.nodes.cend())
+            definitions << readPackageDefinition(db, p, *body, cancel);
+    }
+    for (auto &d : definitions)
+        d.sql = rewritePackageTarget(d.sql, p, d.node);
+    QStringList sql;
+    if (p.driver == K::MariaDB) {
+        QString delimiter;
+        for (const auto *candidate : {"$$", "//", "%%", "//NAVIDOG//"}) {
+            if (std::none_of(
+                    definitions.cbegin(), definitions.cend(),
+                    [&](const auto &d) { return d.sql.contains(candidate); })) {
+                delimiter = candidate;
+                break;
+            }
+        }
+        if (delimiter.isEmpty())
+            fail("无法为包定义选择脚本结束符");
+        sql << "SET @navidog_package_sql_mode = @@SESSION.sql_mode;"
+            << "DELIMITER " + delimiter;
+        for (const auto &d : definitions)
+            sql << "SET SESSION sql_mode=" + lit(d.sqlMode, p.driver) +
+                       delimiter
+                << d.sql.trimmed() + delimiter;
+        sql << "SET SESSION sql_mode=@navidog_package_sql_mode" + delimiter
+            << "DELIMITER ;";
+    } else if (p.driver == K::Firebird) {
+        QString delimiter;
+        for (const auto *candidate : {"^", "!!", "~NDG~"})
+            if (std::none_of(
+                    definitions.cbegin(), definitions.cend(),
+                    [&](const auto &d) { return d.sql.contains(candidate); })) {
+                delimiter = candidate;
+                break;
+            }
+        if (delimiter.isEmpty())
+            fail("无法为包定义选择脚本结束符");
+        sql << "SET TERM " + delimiter + " ;";
+        for (const auto &d : definitions) {
+            auto text = d.sql.trimmed();
+            if (text.endsWith(';'))
+                text.chop(1);
+            sql << text + delimiter;
+        }
+        sql << "SET TERM ; " + delimiter;
+    } else {
+        for (const auto &d : definitions) {
+            auto text = d.sql.trimmed();
+            if (!text.endsWith(';'))
+                text += ';';
+            sql << text << "/";
+        }
+    }
+    return sql.join('\n') + '\n';
+}
+
+SourceDesignResult applyPackageChanges(Database &db, const ConnectionProfile &p,
+                                       const SourceDefinition &before,
+                                       const CatalogNode &n,
+                                       const QString &source, bool remove,
+                                       const Cancellation &cancel) {
+    SourceDesignResult out;
+    out.definition = before;
+    bool attempted = false, transaction = false, commitAttempted = false;
+    try {
+        identity(p, n);
+        if (p.readOnly || p.http.enabled)
+            fail("保存程序包需要可写的直连或 SSH 连接");
+        if (remove && !before.exists)
+            fail("包尚未创建");
+        if (before.exists &&
+            (before.node.object != n.object || before.node.schema != n.schema ||
+             before.node.database != n.database ||
+             (before.node.kind == "packageBody") != (n.kind == "packageBody")))
+            fail("已有包的名称或类型不能更改，请新建对象");
+        const auto statement =
+            remove ? packageDropSql(p, n)
+                   : preparePackageSql(source, p, n, before.exists);
+        if (p.driver == K::Firebird || gauss(p.driver) ||
+            p.driver == K::Kingbase) {
+            transactionAction(db, TransactionAction::Begin, cancel);
+            transaction = true;
+        }
+        if (before.exists) {
+            const auto fresh =
+                readPackageDefinition(db, p, before.node, cancel);
+            if (fresh.sql != before.sql || fresh.sqlMode != before.sqlMode ||
+                (p.driver == K::MariaDB &&
+                 fresh.creationContext != before.creationContext))
+                fail("包已被其他会话修改，请重新读取后核对");
+        }
+        if (p.driver == K::MariaDB) {
+            // Use a private session, preserving the mode recorded with this
+            // object.
+            if (before.exists) {
+                execute(db,
+                        "SET SESSION sql_mode=" + lit(before.sqlMode, p.driver),
+                        cancel);
+                const auto collation =
+                    before.creationContext["collation"].toString();
+                if (!collation.isEmpty())
+                    execute(db,
+                            "SET SESSION collation_connection=" +
+                                lit(collation, p.driver),
+                            cancel);
+            } else {
+                const auto mode =
+                    read(db, "SELECT @@sql_mode", cancel, {1, 8192, 8192});
+                auto m = mode.rows.value(0).value(0).toString();
+                if (!m.split(',').contains("ORACLE", Qt::CaseInsensitive))
+                    m += (m.isEmpty() ? QString{} : QString(",")) + "ORACLE";
+                execute(db, "SET SESSION sql_mode=" + lit(m, p.driver), cancel);
+            }
+        }
+        attempted = true;
+        execute(db, statement, cancel);
+        if (transaction) {
+            commitAttempted = true;
+            transactionAction(db, TransactionAction::Commit, cancel);
+            transaction = false;
+        }
+        out.applied = true;
+        out.deleted = remove;
+        out.definition.node = n;
+        out.definition.exists = !remove;
+        if (!remove) {
+            try {
+                out.definition = readPackageDefinition(db, p, n, cancel);
+            } catch (const std::exception &e) {
+                out.refreshError = QString::fromUtf8(e.what());
+                out.definition.sql = statement;
+            }
+            if (out.refreshError.isEmpty() && oracle(p.driver) &&
+                p.driver != K::Dameng) {
+                try {
+                    const auto errors =
+                        read(db,
+                             "SELECT line,position,text FROM all_errors WHERE "
+                             "owner=" +
+                                 lit(n.schema, p.driver) + " AND name=" +
+                                 lit(n.object, p.driver) + " AND type=" +
+                                 lit(packageKeyword(n.kind), p.driver) +
+                                 " ORDER BY sequence",
+                             cancel);
+                    for (const auto &row : errors.rows)
+                        out.warning += QString("%1:%2 %3\n")
+                                           .arg(row.value(0).toString(),
+                                                row.value(1).toString(),
+                                                row.value(2).toString());
+                } catch (const std::exception &e) {
+                    out.warning = "定义已保存，编译诊断暂不可读：" +
+                                  QString::fromUtf8(e.what());
+                }
+            }
+            if (n.kind != "packageBody")
+                out.warning +=
+                    (out.warning.isEmpty() ? QString{} : QString("\n")) +
+                    "包头已保存；若包体依赖的声明发生变化，请检查并保存 / "
+                    "编译包体。";
+        }
+    } catch (const std::exception &e) {
+        out.error = QString::fromUtf8(e.what());
+        out.cancelled = cancel->load();
+        if (p.driver == K::Firebird &&
+            out.error.contains("in use", Qt::CaseInsensitive))
+            out.error += "\n其他连接仍在使用此包。请结束相关调用并断开使用该包"
+                         "的连接，再重试保存。";
+        if (transaction) {
+            try {
+                transactionAction(db, TransactionAction::Rollback,
+                                  cancellation());
+                out.rolledBack = !commitAttempted;
+                out.partial = commitAttempted && attempted;
+            } catch (...) {
+                out.partial = attempted;
+            }
+        } else
+            out.partial = attempted;
+    }
+    return out;
+}
+SourceDesignResult applyPackageChanges(const ConnectionProfile &p,
+                                       const SourceDefinition &before,
+                                       const CatalogNode &n, const QString &sql,
+                                       bool remove,
+                                       const Cancellation &cancel) {
+    try {
+        if (p.readOnly || p.http.enabled)
+            fail("保存程序包需要可写的直连或 SSH 连接");
+        identity(p, n);
+        if (!remove)
+            preparePackageSql(sql, p, n, before.exists);
+        auto connection = p;
+        if (p.driver == K::MariaDB && before.exists &&
+            !before.creationContext["charset"].toString().isEmpty())
+            connection.advanced.charset =
+                before.creationContext["charset"].toString();
+        auto db = connectDatabase(connection);
+        return applyPackageChanges(*db, p, before, n, sql, remove, cancel);
+    } catch (const std::exception &e) {
+        SourceDesignResult r;
+        r.definition = before;
+        r.error = QString::fromUtf8(e.what());
+        r.cancelled = cancel->load();
+        return r;
+    }
+}
+} // namespace navidog

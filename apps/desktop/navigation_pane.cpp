@@ -60,7 +60,7 @@ bool expandedCatalogPath(const QTreeWidgetItem *item) {
 bool isCountableCatalogFolder(const QString &kind) {
     static const QSet<QString> folders{
         "tables", "views", "materializedViews", "functions", "procedures", "columns",
-        "indexes", "foreignKeys", "checks", "constraints", "triggers", "parameters", "sequences",
+        "indexes", "foreignKeys", "checks", "constraints", "triggers", "parameters", "sequences", "packages",
         "tdStables", "tdChildren", "iotdbDevices", "iotdbMeasurements", "hivePartitions",
         "timescaleHypertables", "timescaleAggregates", "streamTables", "streamViews",
         "streamSources", "streamSinks", "neoLabels", "neoTypes", "nebulaTags", "nebulaEdges",
@@ -808,7 +808,7 @@ void NavigationPane::activate(QTreeWidgetItem *item) {
         emit tableChildRequested(item);
     else if (node.kind == "sequence")
         emit previewRequested(item);
-    else if (node.kind == "function" || node.kind == "procedure")
+    else if (node.kind == "function" || node.kind == "procedure" || node.kind=="packageSpec" || node.kind=="packageBody")
         emit sourceRequested(item);
     else if (node.expandable) {
         const bool expanding = !item->isExpanded();
@@ -1335,6 +1335,17 @@ void NavigationPane::invalidateTable(const QString &id,
 void NavigationPane::refreshFolder(const QString &id,
                                    const navidog::CatalogNode &context,
                                    const QString &kind, bool onlyExpanded) {
+    if(kind=="packages") {
+        for(QTreeWidgetItemIterator it(tree_);*it;++it){
+            auto* item=*it;const auto node=item->data(0,CatalogRole).value<navidog::CatalogNode>();
+            if(item->data(0,ProfileRole).toString()!=id || node.database!=context.database || node.schema!=context.schema ||
+               (node.kind!="packages" && !(node.kind=="package" && node.object==context.object)) ||
+               (onlyExpanded && !item->isExpanded()))continue;
+            const QPersistentModelIndex index(tree_->indexFromItem(item));
+            if(!refreshItems_.contains(index))refreshItems_<<index;
+        }
+        scheduleRefresh();return;
+    }
     if(kind=="triggers" && context.kind=="trigger") {
         // A trigger is visible in both its database folder and its table folder.
         // Queue both views through the existing catalog worker.
@@ -1730,7 +1741,7 @@ void NavigationPane::queueRefresh(const QString &profileId) {
         profile->driver == navidog::DatabaseKind::MongoDb;
     const QStringList folders{
         "tables",  "views", "materializedViews", "functions", "procedures", "columns",
-        "indexes", "foreignKeys", "checks", "constraints", "triggers", "parameters", "mongoCollection",
+        "indexes", "foreignKeys", "checks", "constraints", "triggers", "parameters", "packages", "package", "mongoCollection",
         "rabbitVhosts", "rabbitVhost", "rabbitQueues", "rabbitExchanges", "etcdKeys", "etcdDirectory", "kafkaTopics", "kafkaTopic", "kafkaGroups", "rocketTopics", "rocketTopic", "rocketGroups", "zooNode", "tdStables", "tdChildren", "hivePartitions", "iotdbDevices", "iotdbDevice", "iotdbMeasurements", "neoLabels", "neoTypes", "nebulaSpace", "nebulaTags", "nebulaEdges"};
     for (QTreeWidgetItemIterator it(tree_); *it; ++it) {
         auto *item = *it;
@@ -2407,6 +2418,7 @@ QVector<navidog::CatalogNode> cachedObjectPath(const navidog::ConnectionProfile 
         {"materializedView", {"materializedViews", "物化视图"}},
         {"function", {"functions", "函数"}}, {"procedure", {"procedures", "存储过程"}},
         {"index", {"indexes", "索引"}}, {"trigger", {"triggers", "触发器"}},
+        {"package", {"packages", "包"}},
         {"sequence", {"sequences", "序列"}}, {"column", {"columns", "字段"}},
         {"event", {"events", "事件"}}, {"type", {"types", "类型"}},
         {"synonym", {"synonyms", "同义词"}}, {"statistic", {"statistics", "统计信息"}}
@@ -2433,7 +2445,7 @@ QVector<navidog::CatalogNode> cachedObjectPath(const navidog::ConnectionProfile 
     addFolder(match.kind);
     addTableGroup(match.kind, match.name);
     add(driver == DatabaseKind::SQLite && match.kind == "function" ? QString("builtin") : match.kind,
-        match.name, false);
+        match.name, match.kind=="package");
     path.last().key = match.fingerprint;
     return path;
 }

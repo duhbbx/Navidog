@@ -1,3 +1,4 @@
+#include "navidog/package_design.hpp"
 #include "navidog/trigger_design.hpp"
 #include "main_window.hpp"
 #include "query_snippet_controller.hpp"
@@ -82,6 +83,7 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::MongoCreateCollection:
   case A::MongoCreateIndex:
   case A::NewSource:
+  case A::NewPackageBody:
   case A::NewSourceList: return Icon::Add;
   case A::NamespaceProperties:
   case A::ObjectProperties: return Icon::Info;
@@ -452,6 +454,16 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         addIconAction(*objects, Icon::Add, navidog::catalogObjectTypeName(object) + "…", this,
                            [this, id, target] { openSource(id, target, false); });
       }
+      break;
+    }
+    case A::NewPackageBody: {
+      added=menu.addAction("新建 / 打开包体…",this,[this,id,node]{
+        auto body=node;body.kind="packageBody";body.name="包体";body.expandable=false;
+        // Resolve existence in the worker before choosing creation or editing.
+        openPackageBody(id,body);
+      });
+      added->setEnabled(idle && sourceWritable);
+      added=nullptr;
       break;
     }
     case A::NewSource: {

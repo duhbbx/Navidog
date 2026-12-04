@@ -1,3 +1,4 @@
+#include "navidog/package_design.hpp"
 #include "main_window.hpp"
 #include "connection_controller.hpp"
 #include "components.hpp"
@@ -767,7 +768,7 @@ QStringList searchKinds(K driver, SearchNamespaces scope) {
     if (driver == K::MariaDB) kinds << "sequence";
     if (driver == K::DuckDb || driver == K::Firebird || driver == K::SQLServer) kinds << "constraint";
     if (usesOracleSql(driver)) kinds << "synonym";
-    if (usesOracleSql(driver) || driver == K::Dameng) kinds << "package";
+    if (supportsPackages(driver)) kinds << "package";
     if (isMySqlFamily(driver) && supportsMysqlEvents(driver)) kinds << "event";
     return kinds;
 }

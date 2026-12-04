@@ -1,3 +1,4 @@
+#include "navidog/package_design.hpp"
 #include "main_window.hpp"
 #include "components.hpp"
 #include "data_pane.hpp"
@@ -26,8 +27,10 @@ const TemplateChoice choices[] = {{"对象定义", {}}, {"SELECT", StatementTemp
 
 bool matchesSource(const SourcePane& pane, const QString& profileId, const CatalogNode& node) {
     const auto& saved = pane.baseline.node;
-    return pane.baseline.exists && pane.profileId==profileId && saved.database==node.database &&
-        saved.schema==node.schema && saved.kind==node.kind && saved.object==node.object &&
+    const bool package=isPackageObject(saved.kind) && isPackageObject(node.kind);
+    const bool sameKind=saved.kind==node.kind || (package && (node.kind!="packageBody" || saved.kind=="packageBody"));
+    return (pane.baseline.exists || package) && pane.profileId==profileId && saved.database==node.database &&
+        saved.schema==node.schema && sameKind && saved.object==node.object &&
         (!isRoutineObject(node.kind) || saved.key==node.key);
 }
 

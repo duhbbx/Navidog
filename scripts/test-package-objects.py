@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""Exercise package editors against newly created, disposable local databases.
+
+Credentials are generated in RAM and passed over stdin / process environment.
+No existing container, database, connection profile or user data is selected.
+"""
+import argparse
+import os
+from pathlib import Path
+import secrets
+import shlex
+import subprocess
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("engines", nargs="*", choices=["mariadb", "firebird", "firebird3", "oracle", "opengauss", "dameng"], default=["mariadb", "firebird", "opengauss", "oracle"])
+    parser.add_argument("--dameng-jar", type=Path)
+    parser.add_argument("--build", type=Path, default=ROOT / "build")
+    parser.add_argument("--opengauss-jar", type=Path, default=Path("/tmp/navidog-opengauss-jdbc.jar"))
+    args = parser.parse_args()
+    binary = args.build.resolve() / "navidog-package-tests"
+    if not binary.is_file():
+        parser.error("Build navidog-package-tests first")
+    failures = []
+    for engine in args.engines:
+        name = "navidog-packages-owned-" + secrets.token_hex(6)
+        password = "Nd9@" + secrets.token_hex(12)
+        server = None
+        image, private_port = {
+            "mariadb": ("mariadb:11.4", 3306),
+            "firebird": ("firebirdsql/firebird:5.0.4", 3050),
+            "firebird3": ("firebirdsql/firebird:3.0.13", 3050),
+            "oracle": ("gvenzl/oracle-free:slim-faststart", 1521),
+            "opengauss": ("enmotech/opengauss-lite:latest", 5432),
+            "dameng": ("dm8_single:dm8_20240715_rev232765_x86_rh6_64", 5236),
+        }[engine]
+        env = dict(os.environ, NAVIDOG_PACKAGE_TEST_OWNED="1", NAVIDOG_PACKAGE_TEST_KIND="firebird" if engine == "firebird3" else engine,
+                   NAVIDOG_PACKAGE_TEST_PASSWORD=password)
+        if engine == "mariadb":
+            startup = 'IFS= read -r MARIADB_ROOT_PASSWORD; export MARIADB_ROOT_PASSWORD; export MARIADB_DATABASE=navidog_packages; exec docker-entrypoint.sh mariadbd'
+            env.update(NAVIDOG_PACKAGE_TEST_USER="root", NAVIDOG_PACKAGE_TEST_DATABASE="navidog_packages")
+        elif engine.startswith("firebird"):
+            startup = 'IFS= read -r FIREBIRD_ROOT_PASSWORD; export FIREBIRD_ROOT_PASSWORD; export FIREBIRD_DATABASE=navidog_packages.fdb FIREBIRD_DATABASE_DEFAULT_CHARSET=UTF8; exec entrypoint.sh firebird'
+            env.update(NAVIDOG_PACKAGE_TEST_USER="SYSDBA", NAVIDOG_PACKAGE_TEST_DATABASE="/var/lib/firebird/data/navidog_packages.fdb")
+        elif engine == "oracle":
+            startup = 'IFS= read -r ORACLE_PASSWORD; export ORACLE_PASSWORD; export APP_USER=NAVIDOG_PACKAGE_OWNER APP_USER_PASSWORD="$ORACLE_PASSWORD"; exec container-entrypoint.sh'
+            env.update(NAVIDOG_PACKAGE_TEST_USER="NAVIDOG_PACKAGE_OWNER", NAVIDOG_PACKAGE_TEST_DATABASE="FREEPDB1")
+        elif engine == "dameng":
+            if not args.dameng_jar or not args.dameng_jar.is_file():
+                parser.error("Pass --dameng-jar with an official Dameng JDBC JAR")
+            startup = 'IFS= read -r SYSDBA_PWD; export SYSDBA_PWD; export ADMIN_PWD="$SYSDBA_PWD" DM_USER_PWD="$SYSDBA_PWD" BUFFER=128; exec /opt/startup.sh'
+            env.update(NAVIDOG_PACKAGE_TEST_USER="SYSDBA", NAVIDOG_PACKAGE_TEST_DATABASE="DAMENG", NAVIDOG_PACKAGE_TEST_JAR=str(args.dameng_jar.resolve()))
+        else:
+            if not args.opengauss_jar.is_file():
+                parser.error("Pass --opengauss-jar with an official openGauss JDBC JAR")
+            startup = 'IFS= read -r GS_PASSWORD; export GS_PASSWORD; exec entrypoint.sh gaussdb -c max_process_memory=2GB -c shared_buffers=32MB -c cstore_buffers=16MB -c wal_buffers=8MB -c max_connections=40'
+            env.update(NAVIDOG_PACKAGE_TEST_USER="navidog_package_owner", NAVIDOG_PACKAGE_TEST_DATABASE="navidog_packages", NAVIDOG_PACKAGE_TEST_JAR=str(args.opengauss_jar.resolve()))
+
+        def docker(*arguments, timeout=20):
+            return subprocess.run(["docker", *arguments], text=True, capture_output=True, timeout=timeout)
+
+        def service_sql(statement="SELECT 1", database=None):
+            if engine == "mariadb":
+                command = 'IFS= read -r MYSQL_PWD; export MYSQL_PWD; exec mariadb -uroot -h127.0.0.1 --batch -e ' + shlex.quote(statement)
+            elif engine.startswith("firebird"):
+                command = 'IFS= read -r ISC_PASSWORD; export ISC_PASSWORD; exec isql -b -q -user SYSDBA /var/lib/firebird/data/navidog_packages.fdb'
+                statement = ("SELECT 1 FROM RDB$DATABASE;" if statement == "SELECT 1" else statement)
+            elif engine == "oracle":
+                command = 'exec sqlplus -s / as sysdba'
+                statement = "WHENEVER SQLERROR EXIT FAILURE\nALTER SESSION SET CONTAINER=FREEPDB1;\n" + statement + ";\nEXIT;\n"
+            elif engine == "dameng":
+                command = 'export LD_LIBRARY_PATH=/opt/dmdbms/bin; exec /opt/dmdbms/bin/disql -S /nolog'
+                statement = 'CONNECT SYSDBA/"' + password + '"@127.0.0.1:5236;\n' + statement + ';\nEXIT;\n'
+            else:
+                command = 'IFS= read -r PGPASSWORD; export PGPASSWORD; exec gsql -h /tmp -X -v ON_ERROR_STOP=1 -d ' + shlex.quote(database or "postgres") + ' -c ' + shlex.quote(statement)
+            command_args = ["su", "-", "omm", "-c", command] if engine == "opengauss" else ["/bin/bash", "-c", command]
+            payload = statement if engine in ("oracle", "dameng") else password + "\n" + (statement if engine.startswith("firebird") else "")
+            return subprocess.run(["docker", "exec", "-i", name, *command_args], input=payload, text=True, capture_output=True, timeout=30)
+
+        print(f"Provisioning disposable {engine} package fixture", flush=True)
+        try:
+            server = subprocess.Popen(["docker", "run", "--rm", "-i", "--name", name, "--label", "app.navidog.test=package-objects",
+                                       "--memory=4g", "--cpus=2", "--shm-size=512m", "--publish", f"127.0.0.1::{private_port}",
+                                       "--entrypoint", "/bin/bash", image, "-c", startup],
+                                      stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            server.stdin.write((password + "\n").encode())
+            server.stdin.close()
+            deadline = time.monotonic() + 300
+            while time.monotonic() < deadline:
+                if server.poll() is not None:
+                    raise RuntimeError("Owned fixture exited during startup")
+                boot = docker("logs", name)
+                ready_marker = "DATABASE IS READY TO USE!" if engine == "oracle" else "init process complete" if engine == "opengauss" else None
+                if ready_marker and ready_marker not in boot.stdout + boot.stderr:
+                    time.sleep(1)
+                    continue
+                try:
+                    result=service_sql()
+                    if result.returncode == 0 and (engine!="dameng" or ("1" in result.stdout and not any(marker in result.stdout for marker in ("错误", "失败", "[-")))):
+                        break
+                except subprocess.TimeoutExpired:
+                    pass
+                time.sleep(1)
+            else:
+                raise RuntimeError("Owned fixture startup timed out")
+            port_result = docker("port", name, f"{private_port}/tcp")
+            port_result.check_returncode()
+            env["NAVIDOG_PACKAGE_TEST_PORT"] = port_result.stdout.strip().rsplit(":", 1)[1]
+            if engine == "dameng":
+                result=service_sql('CREATE USER NAVIDOG_PACKAGE_OWNER IDENTIFIED BY "'+password+'";\nGRANT RESOURCE TO NAVIDOG_PACKAGE_OWNER;\nGRANT CREATE PACKAGE, DROP PACKAGE, EXECUTE PACKAGE TO NAVIDOG_PACKAGE_OWNER')
+                if result.returncode or any(marker in result.stdout for marker in ("错误", "失败", "[-")):
+                    raise RuntimeError("Owned Dameng user setup failed: "+(result.stdout+result.stderr).replace(password,"[redacted]"))
+                env["NAVIDOG_PACKAGE_TEST_USER"]="NAVIDOG_PACKAGE_OWNER"
+            if engine == "opengauss":
+                for statement in ["CREATE USER navidog_package_owner WITH SYSADMIN PASSWORD '" + password + "'", "CREATE DATABASE navidog_packages OWNER navidog_package_owner DBCOMPATIBILITY='A'"]:
+                    result = service_sql(statement)
+                    if result.returncode:
+                        raise RuntimeError("Owned openGauss setup failed: " + (result.stdout + result.stderr).replace(password, "[redacted]"))
+            result = subprocess.run([str(binary), "ownedNetworkLifecycle"], env=env, capture_output=True, text=True, timeout=180)
+            print((result.stdout + result.stderr).replace(password, "[redacted]"), flush=True)
+            if result.returncode:
+                failures.append(engine)
+        except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as error:
+            print(f"{engine}: {type(error).__name__}: " + str(error).replace(password, "[redacted]"), flush=True)
+            logs = docker("logs", "--tail", "20", name)
+            for line in (logs.stdout + logs.stderr).replace(password, "[redacted]").splitlines():
+                if not any(word in line.lower() for word in ("password", "identified by", "pwd", "authentication")):
+                    print(line, flush=True)
+            failures.append(engine)
+        finally:
+            docker("rm", "-f", name)
+            if server is not None:
+                try:
+                    server.wait(timeout=20)
+                except subprocess.TimeoutExpired:
+                    server.terminate()
+                    server.wait(timeout=10)
+    print("Package integration failures: " + (", ".join(failures) if failures else "none"), flush=True)
+    return bool(failures)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,3 +1,4 @@
+#include "navidog/package_design.hpp"
 #include "navidog/sequence_design.hpp"
 #include "navidog/trigger_design.hpp"
 #include "navidog/catalog.hpp"
@@ -831,6 +832,7 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   return "SELECT * FROM " + name + " LIMIT 100;";
 }
 QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
+  if(isPackageObject(n.kind))return packageDefinitionSql(p,n);
   if(n.kind=="sequence")return sequenceDetailsSql(p,n);
   if (isSearchService(p.driver) && (n.kind == "searchIndex" || n.kind == "searchAlias"))
     return QString::fromUtf8(QJsonDocument(QJsonObject{{"operation","mapping"},{"index",n.object}}).toJson(QJsonDocument::Compact));
@@ -1388,10 +1390,13 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
 static CatalogResult loadCatalogNodes(Database& db, const ConnectionProfile& p,
                                       const CatalogNode& n, const Cancellation& cancel,
                                       std::optional<TableDefinition>& definition) {
+  if (n.kind == "packages" || isPackageObject(n.kind)) return loadPackageCatalog(db,p,n,cancel);
   if (n.kind == "sequences") return loadSequenceCatalog(db,p,n,cancel);
   if (n.kind == "sequence") return {};
   auto result = loadBaseCatalog(db,p,n,cancel,definition);
-  if (cancel->load() || result.cancelled || !result.error.isEmpty() || !supportsSequences(p.driver)) return result;
+  if (cancel->load() || result.cancelled || !result.error.isEmpty()) return result;
+  if(packageFolderParent(p,n)){auto folder=child(n,"packages","包");folder.object.clear();folder.key.clear();result.nodes<<folder;}
+  if(!supportsSequences(p.driver))return result;
   // Protocol presets formerly exposed only service information. Add namespaces
   // for sequence browsing without pretending every preset supports PG tables.
   if (nativeWireProfile(p.driver) && p.driver != DatabaseKind::TimescaleDb && n.kind == "connection") {

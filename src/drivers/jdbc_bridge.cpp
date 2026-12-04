@@ -379,7 +379,7 @@ private:
         const auto bytes = query.toUtf8();
         const std::string_view source(bytes.constData(), size_t(bytes.size()));
         std::string error;
-        if (!cypher_ && !(definitionMode_ && sql::isCompoundDefinition(source, dialect_)) &&
+        if (!cypher_ && !(definitionMode_ && (sql::isCompoundDefinition(source, dialect_) || sql::isPackageDefinition(source, sql::Dialect::Oracle))) &&
             !sql::isSingleStatement(source, dialect_, error))
             fail(QString::fromStdString(error));
         if (accessReadOnly_) {

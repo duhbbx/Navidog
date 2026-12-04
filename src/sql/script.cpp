@@ -64,11 +64,21 @@ bool isCompoundDefinition(std::string_view source,Dialect dialect) {
         if (dialect == Dialect::MySQL && kind == "EVENT") return true;
         if (kind == "PROCEDURE" || (dialect == Dialect::SQLServer && kind == "PROC") ||
             kind == "FUNCTION" || kind == "TRIGGER" ||
-            (dialect == Dialect::Oracle && (kind == "PACKAGE" || kind == "TYPE"))) return !alterMySqlEvent;
+            ((dialect == Dialect::Oracle || dialect == Dialect::MySQL || dialect == Dialect::PostgreSQL) && kind == "PACKAGE") ||
+            (dialect == Dialect::Oracle && kind == "TYPE")) return !alterMySqlEvent;
         if (kind == "TABLE" || kind == "VIEW" || kind == "INDEX" || kind == "DATABASE" || kind == "SCHEMA")
             return false;
     }
     return false;
+}
+bool isPackageDefinition(std::string_view source,Dialect dialect) {
+    if(dialect!=Dialect::Oracle)return false;
+    const auto words=prefix(source,dialect);
+    if(words.size()<3 || words.front()!="CREATE")return false;
+    std::size_t next=1;
+    if(words.size()>3 && words[1]=="OR" && words[2]=="REPLACE")next+=2;
+    if(next<words.size() && (words[next]=="EDITIONABLE" || words[next]=="NONEDITIONABLE"))++next;
+    return words.size()>next+1 && words[next]=="PACKAGE";
 }
 bool isPackageSpecification(std::string_view source,Dialect dialect) {
     if(dialect!=Dialect::Oracle)return false;
@@ -129,7 +139,7 @@ std::vector<StatementSpan> splitStatements(std::string_view source,Dialect diale
         }
         if(atLine && (source[i]=='/' || source[i]=='D' || source[i]=='d' || source[i]=='G' || source[i]=='g')){auto lineEnd=source.find('\n',i);if(lineEnd==std::string_view::npos)lineEnd=source.size();auto line=source.substr(i,lineEnd-i);auto word=upper(line);
             if(dialect==Dialect::MySQL && word.rfind("DELIMITER",0)==0 && line.size()>9 && std::isspace(static_cast<unsigned char>(line[9]))){if(content(start,i))throw std::runtime_error("DELIMITER 前的 SQL 缺少结束符");auto value=line.substr(10);while(!value.empty() && std::isspace(static_cast<unsigned char>(value.front())))value.remove_prefix(1);while(!value.empty() && std::isspace(static_cast<unsigned char>(value.back())))value.remove_suffix(1);if(value.empty() || value.size()>16 || value.find_first_of(" \t\r\n'\"`")!=std::string_view::npos)throw std::runtime_error("DELIMITER 结束符无效");delimiter=std::string(value);start=lineEnd;i=lineEnd;continue;}
-            bool slash=dialect==Dialect::Oracle && !line.empty() && line[0]=='/' && white(line.substr(1));bool go=dialect==Dialect::SQLServer && word.size()>=2 && word.substr(0,2)=="GO" && white(line.substr(2));if(slash || go){append(i);start=lineEnd;i=lineEnd;continue;}
+            bool slash=(dialect==Dialect::Oracle || (dialect==Dialect::PostgreSQL && isPackageDefinition(source.substr(start,i-start),Dialect::Oracle))) && !line.empty() && line[0]=='/' && white(line.substr(1));bool go=dialect==Dialect::SQLServer && word.size()>=2 && word.substr(0,2)=="GO" && white(line.substr(2));if(slash || go){append(i);start=lineEnd;i=lineEnd;continue;}
         }
         auto part=source.substr(start,i-start+1);
         if(dialect==Dialect::SQLite && !sqliteTrigger && index<parsed.tokens.size() && parsed.tokens[index].begin==i && parsed.tokens[index].kind==TokenKind::Word){auto token=parsed.tokens[index];if(upper(source.substr(token.begin,token.end-token.begin))=="TRIGGER")sqliteTrigger=isCompoundDefinition(source.substr(start,token.end-start),dialect);}
@@ -170,7 +180,7 @@ std::vector<StatementSpan> splitStatements(std::string_view source,Dialect diale
                 continue;
             }
             bool compound=isCompoundDefinition(part,dialect);
-            if((dialect==Dialect::Oracle || dialect==Dialect::SQLServer) && compound){i+=delimiter.size();continue;}
+            if((dialect==Dialect::Oracle || dialect==Dialect::SQLServer || (dialect==Dialect::PostgreSQL && isPackageDefinition(part,Dialect::Oracle))) && compound){i+=delimiter.size();continue;}
             if(sqliteTrigger && triggerDepth>0){i+=delimiter.size();continue;}
             if(dialect==Dialect::MySQL && delimiter==";" && compound){auto prefixWords=lex(part,dialect).tokens;bool begin=false;for(auto token:prefixWords)if(token.kind==TokenKind::Word && upper(part.substr(token.begin,token.end-token.begin))=="BEGIN")begin=true;if(begin)throw std::runtime_error("MySQL 复合定义请使用 DELIMITER，例如 DELIMITER $$ … END$$ 再恢复 DELIMITER ;");}
             append(i);i+=delimiter.size();start=i;firebirdAtStatementStart=dialect==Dialect::Firebird;

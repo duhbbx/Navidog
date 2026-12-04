@@ -35,6 +35,9 @@ QString kindTitle(const QString &kind) {
   if (kind == "function")
     return "函数";
   if (kind == "trigger") return "触发器";
+  if (kind == "package") return "包";
+  if (kind == "packageSpec") return "包头";
+  if (kind == "packageBody") return "包体";
   if (kind == "sequence") return "序列";
   if (kind == "procedure")
     return "存储过程";
@@ -277,6 +280,7 @@ void ObjectsPane::setContext(const navidog::ConnectionProfile &p,
   }
   definitionOnly_ = p.driver == navidog::DatabaseKind::Dameng || navidog::usesExtendedCatalog(p.driver);
   writable_ = !p.readOnly && !p.http.enabled && !definitionOnly_ && !navidog::usesExtendedCatalog(p.driver) && !navidog::isCommandDatabase(p.driver);
+  if(node.kind=="packages"){definitionOnly_=false;writable_=!p.readOnly && !p.http.enabled;}
   if(node.kind=="sequences"){definitionOnly_=!navidog::supportsSequenceAlter(p.driver);writable_=!p.readOnly && !p.http.enabled;}
   design_->setText(definitionOnly_ ? "定义" : "设计");
   create_->setText(node.kind == "tables" || node.kind == "tableGroup" ? "新建表"
@@ -284,6 +288,7 @@ void ObjectsPane::setContext(const navidog::ConnectionProfile &p,
                    : node.kind == "materializedViews" ? "新建物化视图"
                    : node.kind == "functions" ? "新建函数"
                    : node.kind == "triggers" ? "新建触发器"
+                   : node.kind == "packages" ? "新建包"
                    : node.kind == "sequences" ? "新建序列"
                                               : "新建存储过程");
   updateSelection();
@@ -368,7 +373,7 @@ void ObjectsPane::setBusy(bool value) {
 void ObjectsPane::updateSelection() {
   const auto node = selectedNode();
   const bool selected =
-      QStringList{"table", "view", "materializedView", "function", "procedure", "trigger", "sequence", "mongoCollection", "redisKey"}.contains(node.kind);
+      QStringList{"table", "view", "materializedView", "function", "procedure", "trigger", "sequence", "package", "mongoCollection", "redisKey"}.contains(node.kind);
   open_->setEnabled(!busy_ && selected);
   design_->setText(node.kind == "materializedView" ? "属性" : definitionOnly_ ? "定义" : "设计");
   design_->setEnabled(!busy_ && selected && (writable_ || definitionOnly_ || node.kind == "materializedView"));

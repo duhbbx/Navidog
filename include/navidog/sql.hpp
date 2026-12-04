@@ -13,6 +13,7 @@ struct LexResult { std::vector<Token> tokens; std::vector<Diagnostic> diagnostic
 LexResult lex(std::string_view, Dialect);
 // Lexical statement guard, not a syntax validator. Database engine validates syntax.
 bool isCreateTrigger(std::string_view,Dialect);
+bool isPackageDefinition(std::string_view,Dialect);
 bool isPackageSpecification(std::string_view,Dialect);
 bool isCompoundDefinition(std::string_view,Dialect);
 struct StatementSpan { std::size_t begin,end; bool compound; };
