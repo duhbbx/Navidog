@@ -32,6 +32,7 @@
 #include "message_dialog.hpp"
 #include <QScrollArea>
 #include <QStandardItemModel>
+#include <QStringListModel>
 #include <QTextLayout>
 #include <QTextEdit>
 #include <QScrollBar>
@@ -871,11 +872,13 @@ public:
         connection_->setCurrentIndex(connection_->findData(id));
         database_ = new ui::Select;
         database_->setEditable(true);
+        database_->setModel(new QStringListModel(database_));
         database_->setObjectName("databaseSearchDatabase");
         database_->setInsertPolicy(QComboBox::NoInsert);
-        database_->lineEdit()->setPlaceholderText("留空查找所有数据库");
+        database_->lineEdit()->setPlaceholderText("留空查找连接下所有数据库");
         schema_ = new ui::Select;
         schema_->setEditable(true);
+        schema_->setModel(new QStringListModel(schema_));
         schema_->setObjectName("databaseSearchSchema");
         schema_->setInsertPolicy(QComboBox::NoInsert);
         schema_->lineEdit()->setPlaceholderText("留空查找所有 Schema");
@@ -945,8 +948,8 @@ public:
         namespaceStatus_ = new QLabel;
         namespaceStatus_->setObjectName("databaseSearchNamespaceStatus");
         namespaceStatus_->setTextFormat(Qt::PlainText);
-        namespaceStatus_->setWordWrap(true);
-        namespaceStatus_->hide();
+        namespaceStatus_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        namespaceStatus_->setFixedHeight(namespaceStatus_->fontMetrics().lineSpacing() + 2);
         form->addRow(namespaceStatus_);
 
         auto *resultsCard = new QFrame;
@@ -1080,7 +1083,7 @@ public:
         namespaceNeedsCredentials_ = false;
         const auto cancel = namespaceCancel_ = cancellation();
         setNamespaceStatus("正在读取目录…");
-        updateControls();
+        refreshNamespaces_->setEnabled(false);
         runDatabaseJob(this, [profile = *profile, controls, key, authenticate, cancel] {
             return readSearchNamespaces(profile, controls, key.second, authenticate, cancel);
         }, [this, key, cancel](std::optional<SearchNamespaceResult> result, const QString& error) {
@@ -1104,7 +1107,7 @@ public:
                 else
                     setNamespaceStatus({});
             }
-            updateControls();
+            refreshNamespaces_->setEnabled(!cancel_);
             if (std::exchange(namespaceReloadPending_, false)) {
                 requestedNamespace_ = {};
                 refreshNamespaceChoices();
@@ -1146,34 +1149,50 @@ private:
     void setNamespaceStatus(const QString& text, const QString& details = {}) {
         namespaceStatus_->setText(text);
         namespaceStatus_->setToolTip(details.toHtmlEscaped());
-        namespaceStatus_->setVisible(!text.isEmpty());
+    }
+
+    static void updateNamespaceChoices(ui::Select* field, const QStringList& choices, const QString& selected) {
+        auto* model = static_cast<QStringListModel*>(field->model());
+        const bool choicesChanged = model->stringList() != choices;
+        auto* editor = field->lineEdit();
+        const bool keepSelection = editor->text() == selected;
+        if (!choicesChanged && keepSelection) return;
+        const int cursor = editor->cursorPosition();
+        const int selection = editor->selectionStart();
+        const int selectionLength = editor->selectedText().size();
+        const QSignalBlocker blockField(field);
+        const QSignalBlocker blockEditor(editor);
+        if (choicesChanged) model->setStringList(choices);
+        field->setCurrentIndex(choices.indexOf(selected));
+        if (editor->text() != selected) editor->setText(selected);
+        if (keepSelection) {
+            if (selection < 0) editor->setCursorPosition(cursor);
+            else if (cursor == selection) editor->setSelection(selection + selectionLength, -selectionLength);
+            else editor->setSelection(selection, selectionLength);
+        }
     }
 
     void updateDatabases(QString selected) {
-        const QSignalBlocker blocked(database_);
-        database_->clear();
-        database_->addItem(QString{});
+        QStringList choices{QString{}};
         const auto nodes = liveDatabases_ ? *liveDatabases_ : namespaces_(profileId);
         for (const auto& node : nodes)
-            if (node.kind == "database" && !node.database.isEmpty() && database_->findText(node.database) < 0)
-                database_->addItem(node.database);
+            if (node.kind == "database" && !choices.contains(node.database))
+                choices.append(node.database);
         const auto initial = initialDatabases_.value(profileId);
-        if (!initial.isEmpty() && database_->findText(initial) < 0) database_->addItem(initial);
-        database_->setEditText(selected);
+        if (!choices.contains(initial)) choices.append(initial);
+        updateNamespaceChoices(database_, choices, selected);
     }
 
-    void updateSchemas(const QString& selected) {
+    void updateSchemas(QString selected) {
         const auto kind = drivers_.value(profileId);
-        const QSignalBlocker blocked(schema_);
-        schema_->clear();
-        schema_->addItem(QString{});
+        QStringList choices{QString{}};
         const bool live = liveSchemas_ && liveSchemaDatabase_ == namespaceDatabase();
         const auto nodes = live ? *liveSchemas_ : namespaces_(profileId);
         for (const auto& node : nodes)
             if (node.kind == "schema" && (live || usesSchemaAtConnection(kind) || database_->currentText().isEmpty() ||
-                node.database == database_->currentText()) && schema_->findText(node.schema) < 0)
-                schema_->addItem(node.schema);
-        schema_->setEditText(selected);
+                node.database == database_->currentText()) && !choices.contains(node.schema))
+                choices.append(node.schema);
+        updateNamespaceChoices(schema_, choices, selected);
         database = database_->currentText();
     }
 
@@ -1235,13 +1254,13 @@ private:
         const auto [hasDatabase, hasSchema] = namespaceControls_.value(profileId);
         refreshNamespaces_->setVisible(hasDatabase || hasSchema);
         refreshNamespaces_->setEnabled(!active && !namespaceCancel_);
+        namespaceStatus_->setVisible(hasDatabase || hasSchema);
         database_->setVisible(hasDatabase);
         databaseLabel_->setVisible(hasDatabase);
         schema_->setVisible(hasSchema);
         schemaLabel_->setVisible(hasSchema);
         database_->setEnabled(!active && hasDatabase);
         schema_->setEnabled(!active && hasSchema);
-        database_->lineEdit()->setPlaceholderText("留空查找连接下所有数据库");
         search_->setEnabled(!active && !profileId.isEmpty() && !term_->text().isEmpty() &&
                             !scope_->selected().isEmpty() && !kinds_->selected().isEmpty());
         stop_->setEnabled(active);
