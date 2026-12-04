@@ -224,9 +224,15 @@ MetadataSnapshot collectTrinoMetadata(Database& db, const ConnectionProfile& pro
         if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
         return result;
     };
-    const auto scope = execute("SELECT CURRENT_CATALOG, CURRENT_SCHEMA", 1);
-    const auto actualCatalog = profile.database.isEmpty() ? scope.rows.value(0).value(0).toString() : profile.database;
-    const auto active = schema.isEmpty() ? scope.rows.value(0).value(1).toString() : schema;
+    const auto sessionNamespace = [&](JdbcMetadata kind) {
+        const auto result = db.jdbcMetadata(kind, {}, {}, {1, 2048, 512}, cancel);
+        if (result.cancelled || cancel->load()) throw std::runtime_error("Trino metadata refresh cancelled");
+        if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+        if (result.truncated || result.cellTruncated) throw std::runtime_error("Trino session namespace was truncated");
+        return result.rows.value(0).value(0).toString();
+    };
+    const auto actualCatalog = profile.database.isEmpty() ? sessionNamespace(JdbcMetadata::CurrentCatalog) : profile.database;
+    const auto active = schema.isEmpty() ? sessionNamespace(JdbcMetadata::CurrentSchema) : schema;
     if (actualCatalog.isEmpty() || (!allSchemas && active.isEmpty())) return out;
     if (!active.isEmpty()) out.searchPath << active;
 

@@ -276,13 +276,14 @@ public final class Bridge {
         if (maxRows < 1 || maxRows > 100000 || maxBytes < 128 || maxBytes > 48 * 1024 * 1024 ||
             maxCell < 1 || maxCell > 1048576)
             throw new IOException("JDBC 元数据结果限制无效");
-        if (kind == 6) {
+        if (kind == 6 || kind == 7) {
             request.checkCancelled();
-            String current = connection.getSchema();
+            boolean catalog = kind == 7;
+            String current = catalog ? connection.getCatalog() : connection.getSchema();
             String name = cap(current, Math.min(maxCell / 2, Math.max(0, (maxBytes - 210) / 2)));
             response.data.writeInt(1);
             response.data.writeInt(1);
-            writeText(response.data, "TABLE_SCHEM");
+            writeText(response.data, catalog ? "TABLE_CAT" : "TABLE_SCHEM");
             writeText(response.data, "VARCHAR");
             response.data.writeInt(name.isEmpty() ? 0 : 1);
             if (!name.isEmpty()) new Cell(name, null, false).write(response.data);

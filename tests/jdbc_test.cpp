@@ -1270,6 +1270,12 @@ private slots:
                 const auto session = db->execute("SHOW CREATE TABLE orders", {}, token);
                 QVERIFY2(session.error.isEmpty(), qPrintable(session.error));
                 QVERIFY(session.rows.value(0).value(0).toString().contains("tpch.sf1.orders"));
+                const auto currentCatalog = db->jdbcMetadata(JdbcMetadata::CurrentCatalog, {}, {}, {}, token);
+                const auto currentSchema = db->jdbcMetadata(JdbcMetadata::CurrentSchema, {}, {}, {}, token);
+                QVERIFY2(currentCatalog.error.isEmpty(), qPrintable(currentCatalog.error));
+                QVERIFY2(currentSchema.error.isEmpty(), qPrintable(currentSchema.error));
+                QCOMPARE(currentCatalog.rows.value(0).value(0).toString(), QStringLiteral("tpch"));
+                QCOMPARE(currentSchema.rows.value(0).value(0).toString(), QStringLiteral("sf1"));
                 const auto restored = runCompiled("USE tiny");
                 QVERIFY2(restored.error.isEmpty(), qPrintable(restored.error));
                 const auto parameterized = QStringLiteral("SELECT orderkey + CAST(? AS BIGINT) FROM orders WHERE orderkey = 1");
