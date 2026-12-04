@@ -6,7 +6,7 @@
 
 Navidog is a native database workbench built with C++ and Qt Widgets. Manage connections, edit and run SQL, inspect execution plans, and design relational schemas in one desktop app.
 
-[0.57.11 Workspace tabs](docs/release-0.57.11.md) · [0.57.10 Release notes](docs/release-0.57.10.md)
+[0.57.12 Dameng table designer](docs/release-0.57.12.md) · [0.57.11 Workspace tabs](docs/release-0.57.11.md) · [0.57.10 Release notes](docs/release-0.57.10.md)
 [Navigation search highlights in 0.57.9](docs/release-0.57.9.md) · [Navigation count prefetch in 0.57.8](docs/release-0.57.8.md)
 [0.57.7 GreatSQL / PolarDB-X / DoltgreSQL](docs/release-0.57.7.md) · [0.57.6 Sequence objects](docs/release-0.57.6.md) · [Sequence guide](docs/sequence-objects.md)
 

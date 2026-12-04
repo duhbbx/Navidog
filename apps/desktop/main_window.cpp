@@ -461,9 +461,15 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                 const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
                     [&](const auto &entry) { return entry.id == id; });
                 if (profile == profiles_.cend()) return;
-                if (navidog::usesExtendedCatalog(profile->driver) ||
-                    profile->driver == navidog::DatabaseKind::OpenGauss ||
-                    navidog::isMongoFamily(profile->driver)) {
+                const bool duckDbChild = profile->driver == navidog::DatabaseKind::DuckDb &&
+                    (node.kind == "column" || node.kind == "index");
+                const bool gaussChild = profile->driver == navidog::DatabaseKind::OpenGauss &&
+                    QStringList{"column","index","primaryKey","foreignKey","check"}.contains(node.kind);
+                if (duckDbChild || gaussChild) {
+                    editTableChild(item);
+                } else if (navidog::usesExtendedCatalog(profile->driver) ||
+                           profile->driver == navidog::DatabaseKind::OpenGauss ||
+                           navidog::isMongoFamily(profile->driver)) {
                     if (node.kind != "column") openObject(item, true);
                 } else {
                     editTableChild(item);
@@ -847,8 +853,10 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
         profile != profiles_.end() && (navidog::usesOracleSql(profile->driver) || profile->driver==navidog::DatabaseKind::Dameng)
             ? "SELECT 1 FROM dual" : "SELECT 1;";
     pane->editor->setPlainText(sql.isEmpty() ? defaultSql : sql);
-    auto label = database.isEmpty() ? QString("查询 %1").arg(tabs_->count() + 1)
-                                    : database + " · 查询";
+    const auto namespaceName = profile != profiles_.end() && profile->driver == navidog::DatabaseKind::Dameng
+        ? pane->schema : database;
+    auto label = namespaceName.isEmpty() ? QString("查询 %1").arg(tabs_->count() + 1)
+                                        : namespaceName + " · 查询";
     if (profile != profiles_.end() && navidog::isRedisFamily(profile->driver)) {
         const auto selected = database.isEmpty() ? profile->database : database;
         label = QString("db%1 · 查询").arg(selected.isEmpty() ? QStringLiteral("0") : selected);
@@ -1039,11 +1047,18 @@ void MainWindow::syncConnections() {
             pane->connection->setCurrentIndex(
                 pane->connection->findData(pane->profileId));
         }
+    refreshObjectsPanes();
 }
 TablePane *MainWindow::createTablePane(const navidog::ConnectionProfile &profile,
                                        const navidog::CatalogNode &node,
                                        bool existing) {
     auto *pane = new TablePane(profile, node, existing);
+    if (profile.driver==navidog::DatabaseKind::Dameng && !existing) {
+        QStringList schemas;
+        for (const auto &scope : navigation_->namespaces(profile.id))
+            if (scope.kind == "schema") schemas << scope.schema;
+        pane->setSchemaChoices(schemas);
+    }
     auto *controller = new TableDesignController(
         *pane, service_,
         [this, pane] { return databaseToolProfile(pane->profileId, pane->tableNode()); },
@@ -1101,7 +1116,7 @@ void MainWindow::openTableDesigner(QTreeWidgetItem *item, bool existing) {
         return;
     auto it = std::find_if(profiles_.begin(), profiles_.end(),
                            [&](auto p) { return p.id == id; });
-    if (it == profiles_.end() || navidog::usesExtendedCatalog(it->driver) || navidog::isCommandDatabase(it->driver))
+    if (it == profiles_.end() || (navidog::usesExtendedCatalog(it->driver) && it->driver != navidog::DatabaseKind::DuckDb) || navidog::isCommandDatabase(it->driver))
         return;
     if (existing)
         for (int i = 0; i < tabs_->count(); ++i)
@@ -2083,8 +2098,7 @@ void MainWindow::updateNodeActions() {
                  node.kind == "tableGroup" || node.kind == "table" ||
                  node.kind == "database");
     const bool writable = idle && p != profiles_.cend() && !p->readOnly &&
-                          p->driver != navidog::DatabaseKind::Dameng &&
-                          !navidog::usesExtendedCatalog(p->driver);
+                          (!navidog::usesExtendedCatalog(p->driver) || p->driver == navidog::DatabaseKind::DuckDb);
     if (newTableAction_)
         newTableAction_->setEnabled(create && writable);
     if (alterTableAction_)
@@ -2649,7 +2663,6 @@ void MainWindow::restoreSession() {
             folder.key = q["key"].toString();
             auto *restoredObjects = createObjectsPane(p, folder);
             tabs_->setCurrentWidget(restoredObjects);
-            restoredObjects->setNodes({}, false);
         } else if (kind == "data") {
             auto p = *std::find_if(profiles_.begin(), profiles_.end(),
                                    [&](auto p) { return p.id == id; });

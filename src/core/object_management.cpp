@@ -25,7 +25,7 @@ bool tableChild(const QString& kind) {
 }
 bool tableMetadataSupported(K kind) {
     return kind == K::SQLite || kind == K::SQLServer || kind == K::Oracle ||
-           isMySqlFamily(kind) || usesNativePostgres(kind) || kind == K::OpenGauss || usesJdbcCatalog(kind);
+           isMySqlFamily(kind) || usesNativePostgres(kind) || kind == K::OpenGauss || kind == K::Dameng || kind == K::DuckDb || usesJdbcCatalog(kind);
 }
 
 QString literal(QString value, K driver) {
@@ -210,9 +210,14 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
         return;
     }
     if (node.kind == "primaryKey") {
-        QStringList names;
+        QVector<const TableColumn*> columns;
         for (const auto& column : definition.columns)
-            if (column.primaryKey) names << column.name;
+            if (column.primaryKey) columns << &column;
+        std::stable_sort(columns.begin(), columns.end(), [](const auto* a, const auto* b) {
+            return a->primaryKey < b->primaryKey;
+        });
+        QStringList names;
+        for (const auto* column : columns) names << column->name;
         add(fields, "字段", names.join(", "));
         return;
     }
@@ -225,8 +230,13 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
     add(fields, "表达式", object->expression);
     add(fields, "筛选条件", object->predicate);
     add(fields, "注释", object->comment);
-    if (object->kind == TableObjectKind::Index) add(fields, "唯一", object->unique ? "是" : "否");
-    if (object->kind == TableObjectKind::Trigger) add(fields, "启用", object->enabled ? "是" : "否");
+    if (object->kind == TableObjectKind::Index) {
+        add(fields, "唯一", object->unique ? "是" : "否");
+        if (object->constraint) add(fields, "类型", "唯一约束");
+    }
+    if (object->kind == TableObjectKind::Trigger || object->kind == TableObjectKind::Check ||
+        object->kind == TableObjectKind::ForeignKey)
+        add(fields, "启用", object->enabled ? "是" : "否");
     if (object->kind == TableObjectKind::ForeignKey) {
         add(fields, "引用表", object->referenceSchema.isEmpty() ? object->referenceTable :
             object->referenceSchema + "." + object->referenceTable);
@@ -239,7 +249,20 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
         TableDefinition target;
         target.node = table;
         target.objects << *object;
-        details.sql = tableObjectCreates(profile, {}, target).join(";\n");
+        const bool constraint = object->constraint || object->kind == TableObjectKind::ForeignKey ||
+                                object->kind == TableObjectKind::Check;
+        if (constraint && profile.driver == K::Dameng) {
+            const auto result = read(db, "SELECT SYS.DBMS_METADATA.GET_DDL('CONSTRAINT'," +
+                literal(object->name, profile.driver) + "," + literal(table.schema, profile.driver) +
+                ") FROM SYS.SYSDUAL", cancel, 1);
+            details.sql = result.rows.value(0).value(0).toString();
+        } else if (constraint && profile.driver == K::SQLite) {
+            details.sql = tableConstraints(profile, target).join(";\n");
+        } else {
+            TableDefinition existing;
+            existing.exists = true;
+            details.sql = tableObjectCreates(profile, existing, target).join(";\n");
+        }
     }
 }
 }
@@ -283,7 +306,7 @@ bool supportsObjectRename(K driver, const QString& kind) {
 bool supportsObjectBatchDrop(K driver, const QString& kind) {
     if(kind=="packageBody" && !supportsPackageBodyDrop(driver))return false;
     return supportsSourceDesign(driver,kind) || (kind=="table" &&
-        (tableMetadataSupported(driver) || isAnalyticalMySql(driver) || driver==K::Dameng || driver==K::DuckDb));
+        (tableMetadataSupported(driver) || isAnalyticalMySql(driver)));
 }
 bool supportsObjectBatchSql(K driver, const QString& kind, std::optional<StatementTemplate> statement) {
     if (!statement) return supportsSourceDesign(driver,kind) || (kind=="table" && tableMetadataSupported(driver));

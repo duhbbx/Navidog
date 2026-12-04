@@ -5,6 +5,7 @@
 #include <QTimer>
 namespace navidog::ui {
 class ObjectGrid;
+class ContextSelect;
 }
 class QStandardItemModel;
 class QSortFilterProxyModel;
@@ -23,6 +24,7 @@ class ObjectsPane final : public WorkspacePane {
   QTabWidget *inspector_;
   SqlReadOnlyView *definition_;
   QToolButton *reloadDefinition_;
+  navidog::ui::ContextSelect *connection_, *scope_;
   QToolButton *create_, *open_, *design_, *remove_, *refresh_;
   QString connectionName_;
   navidog::DatabaseKind driver_ = navidog::DatabaseKind::Unknown;
@@ -31,7 +33,7 @@ class ObjectsPane final : public WorkspacePane {
   QString detailsRequest_;
   QTimer detailsTimer_;
   bool showTableStatistics_ = false, detailsLoaded_ = false;
-  bool definitionOnly_ = false;
+  bool definitionOnly_ = false, contextAvailable_ = false;
   bool busy_ = false, writable_ = true, loaded_ = false, truncated_ = false;
   int total_ = 0;
   void updateCount();
@@ -47,10 +49,13 @@ protected:
 
 public:
   navidog::CatalogNode folder;
+  bool waitingForFolder = false;
   explicit ObjectsPane(QWidget *parent = nullptr);
   bool definitionOnly() const { return definitionOnly_; }
   void setContext(const navidog::ConnectionProfile &,
                   const navidog::CatalogNode &);
+  void setContextChoices(const QVector<navidog::ConnectionProfile>&,
+                         const QVector<navidog::CatalogNode>&, bool available);
   void setNodes(const QVector<navidog::CatalogNode> &, bool loaded,
                 bool truncated = false);
   void setBusy(bool) override;
@@ -58,6 +63,8 @@ public:
   navidog::CatalogNode selectedNode() const;
   QJsonObject sessionState() const override;
 signals:
+  void connectionRequested(const QString &id);
+  void scopeRequested(const navidog::CatalogNode &);
   void actionRequested(const QString &, const navidog::CatalogNode &);
   void contextRequested(const navidog::CatalogNode &, const QPoint &);
   void detailsRequested(const navidog::CatalogNode &, const QString &request);
