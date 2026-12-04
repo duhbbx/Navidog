@@ -12,6 +12,8 @@ public:
     ObjectDetailsDialog(const ConnectionProfile&, const CatalogNode&, QWidget* parent);
     void showDetails(const CatalogObjectDetails&);
 private:
+    bool namespaceDetails_;
+    QString objectName_;
     QStandardItemModel* properties_;
     SqlReadOnlyView* sql_;
     QLabel* status_;
