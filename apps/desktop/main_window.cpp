@@ -1028,7 +1028,7 @@ void MainWindow::openTableDesigner(QTreeWidgetItem *item, bool existing) {
         return;
     auto it = std::find_if(profiles_.begin(), profiles_.end(),
                            [&](auto p) { return p.id == id; });
-    if (it == profiles_.end() || it->driver == navidog::DatabaseKind::Dameng || navidog::usesExtendedCatalog(it->driver) || navidog::isCommandDatabase(it->driver))
+    if (it == profiles_.end() || navidog::usesExtendedCatalog(it->driver) || navidog::isCommandDatabase(it->driver))
         return;
     if (existing)
         for (int i = 0; i < tabs_->count(); ++i)
