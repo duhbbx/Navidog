@@ -11,9 +11,12 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QListWidget>
+#include <QLocale>
 #include <QProgressBar>
 #include <QRegularExpression>
+#include <QSet>
 #include <QSignalBlocker>
+#include <QTextCursor>
 
 #include <algorithm>
 
@@ -40,7 +43,12 @@ void fillNames(Select& combo, const QString& placeholder, QStringList names, con
     combo.setCurrentIndex(qMax(0, combo.findData(selected)));
 }
 
-bool canSetSchema(const ConnectionProfile& profile) {
+bool canSelectDatabase(DatabaseKind driver) {
+    return !isFileDatabase(driver) && !usesSchemaAtConnection(driver) && !isManualJdbc(driver) &&
+           driver != DatabaseKind::Firebird && driver != DatabaseKind::IoTDb;
+}
+
+bool canSelectSchema(const ConnectionProfile& profile) {
     const auto driver = profile.driver;
     return !profile.http.enabled && !isInterSystems(driver) && !isSpanner(driver) && driver != DatabaseKind::BigQuery &&
         (usesPostgresCompatibleSql(driver) || usesSchemaAtConnection(driver) || isTrinoFamily(driver) || driver == DatabaseKind::DuckDb);
@@ -52,6 +60,85 @@ PushButton* iconButton(const QString& label, const char* name, Icon icon, QWidge
     button->setIcon(quickActionIcon(icon, false));
     return button;
 }
+
+class SqlFileProgressDialog final : public Dialog {
+public:
+    SqlFileProgressDialog(QWidget* owner, const QString& scope, const QStringList& files)
+        : Dialog(owner) {
+        namespace appearance = databaseActionForm;
+        setObjectName("sqlFileProgressDialog");
+        setWindowTitle("执行 SQL 文件");
+        setWindowModality(Qt::NonModal);
+        setProperty("databaseAction", true);
+        auto* layout = appearance::layout(*this, "执行进度", scope, "terminal");
+        auto* result = appearance::panel(layout, "databaseActionPanel", 1);
+        progress_ = new QProgressBar(this);
+        progress_->setObjectName("sqlFileTaskProgress");
+        result->addWidget(progress_);
+        detail_ = new QPlainTextEdit(this);
+        detail_->setObjectName("sqlFileTaskDetails");
+        detail_->setReadOnly(true);
+        detail_->setPlainText(files.join('\n'));
+        result->addWidget(detail_, 1);
+
+        auto* footer = new QHBoxLayout;
+        back = iconButton("上一步", "backToSqlTaskFiles", Icon::Previous, this);
+        back->setToolTip("返回文件选择，已提交的任务继续执行");
+        footer->addWidget(back);
+        status_ = appearance::message({});
+        footer->addWidget(status_, 1);
+        error_ = appearance::message({}, "databaseActionWarningText");
+        error_->hide();
+        footer->addWidget(error_, 1);
+        stop = iconButton("停止执行", "stopSqlFileTask", Icon::Stop, this);
+        close_ = iconButton("后台运行", "hideSqlFileTask", Icon::Close, this);
+        footer->addWidget(stop);
+        footer->addWidget(close_);
+        layout->addLayout(footer);
+        connect(close_, &QPushButton::clicked, this, &QDialog::close);
+    }
+
+    void update(const TaskInfo& task) {
+        const auto& current = task.progress;
+        const bool active = task.active();
+        const bool known = current.total > 0;
+        progress_->setRange(0, !known && active ? 0 : 100);
+        if (!active || known)
+            progress_->setValue(task.state == TaskState::Succeeded ? 100 :
+                known ? int(std::clamp(qint64(100) * current.done / current.total, qint64(0), qint64(100))) : 0);
+        stop->setEnabled(active && task.state != TaskState::Cancelling);
+        if (active) {
+            status_->setText(task.state == TaskState::Cancelling ? "正在停止…" : current.phase.isEmpty() ? "等待执行" : current.phase);
+            return;
+        }
+        stop->hide();
+        close_->setText("关闭");
+        status_->setText(task.state == TaskState::Succeeded ? "执行完成" : "已停止");
+        status_->setVisible(task.state != TaskState::Failed);
+        error_->setText("执行失败");
+        error_->setVisible(task.state == TaskState::Failed);
+        detail_->setPlainText(task.detail);
+        if (!task.error.isEmpty()) {
+            QTextCursor error(detail_->document());
+            error.movePosition(QTextCursor::End);
+            if (!task.detail.isEmpty()) error.insertText("\n\n");
+            QTextCharFormat format;
+            format.setForeground(QColor("#8d3331"));
+            error.insertText(task.error, format);
+        }
+        detail_->moveCursor(QTextCursor::Start);
+    }
+
+    PushButton* back;
+    PushButton* stop;
+
+private:
+    QProgressBar* progress_;
+    QPlainTextEdit* detail_;
+    QLabel* status_;
+    QLabel* error_;
+    PushButton* close_;
+};
 }
 
 void MainWindow::runDatabaseSqlFile(const QString& id, const navidog::CatalogNode& node) {
@@ -64,13 +151,8 @@ void MainWindow::runDatabaseSqlFile(const QString& id, const navidog::CatalogNod
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->resize(790, 635);
     auto* layout = appearance::layout(*dialog, "执行 SQL 文件", {}, "file-code");
-    auto* config = new QWidget(dialog);
-    auto* form = new QVBoxLayout(config);
-    form->setContentsMargins(0, 0, 0, 0);
-    form->setSpacing(11);
-    layout->addWidget(config);
 
-    auto* filePanel = appearance::panel(form);
+    auto* filePanel = appearance::panel(layout, "databaseActionPanel", 1);
     auto* fileHeader = new QHBoxLayout;
     fileHeader->addWidget(connectionForm::iconHeading("folder-open", "SQL 文件", "databaseActionSection"), 1);
     auto* browse = iconButton("添加文件…", "browseSqlTaskFiles", Icon::Open, dialog);
@@ -85,7 +167,6 @@ void MainWindow::runDatabaseSqlFile(const QString& id, const navidog::CatalogNod
     files->setDragDropMode(QAbstractItemView::InternalMove);
     files->setTextElideMode(Qt::ElideMiddle);
     files->setMinimumHeight(76);
-    files->setMaximumHeight(110);
     filePanel->addWidget(files);
     auto* encodingRow = new QHBoxLayout;
     encodingRow->addWidget(new QLabel("文件编码", dialog));
@@ -102,36 +183,40 @@ void MainWindow::runDatabaseSqlFile(const QString& id, const navidog::CatalogNod
     encodingRow->addWidget(fileCaption, 1);
     filePanel->addLayout(encodingRow);
 
-    auto* targetPanel = appearance::panel(form);
+    auto* targetPanel = appearance::panel(layout);
     targetPanel->addWidget(connectionForm::iconHeading("database", "执行目标", "databaseActionSection"));
-    auto* targetGrid = new QGridLayout;
-    targetGrid->setHorizontalSpacing(12);
-    const auto selector = [&](int index, const char* caption, const char* name) {
-        auto* combo = new Select(dialog);
+    auto* targets = new QHBoxLayout;
+    targets->setSpacing(12);
+    const auto selector = [&](const char* caption, const char* name) {
+        auto* field = new QWidget(dialog);
+        auto* column = new QVBoxLayout(field);
+        column->setContentsMargins(0, 0, 0, 0);
+        column->setSpacing(4);
+        auto* combo = new Select(field);
         combo->setObjectName(name);
         combo->setAccessibleName(caption);
         combo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-        targetGrid->addWidget(new QLabel(caption, dialog), 0, index);
-        targetGrid->addWidget(combo, 1, index);
-        targetGrid->setColumnStretch(index, 1);
+        column->addWidget(new QLabel(caption, field));
+        column->addWidget(combo);
+        targets->addWidget(field, 1);
         return combo;
     };
-    auto* connection = selector(0, "连接", "sqlTaskConnection");
-    auto* database = selector(1, "数据库", "sqlTaskDatabase");
-    auto* schema = selector(2, "Schema", "sqlTaskSchema");
+    auto* connection = selector("连接", "sqlTaskConnection");
+    auto* database = selector("数据库", "sqlTaskDatabase");
+    auto* schema = selector("Schema", "sqlTaskSchema");
     for (auto* combo : {database, schema}) {
         combo->setEditable(true);
         combo->setInsertPolicy(QComboBox::NoInsert);
     }
-    targetPanel->addLayout(targetGrid);
+    targetPanel->addLayout(targets);
     auto* schemaHint = appearance::message({});
     targetPanel->addWidget(schemaHint);
     for (const auto& profile : profiles_)
         if (supportsSqlFileTasks(profile.driver))
             connection->addItem(connectionListIcon(profile.driver), profile.name, profile.id);
 
-    auto* options = appearance::panel(form);
+    auto* options = appearance::panel(layout);
     options->addWidget(connectionForm::iconHeading("sliders-horizontal", "执行选项", "databaseActionSection"));
     auto* optionGrid = new QGridLayout;
     const auto option = [&](const char* caption, const char* name, int index) {
@@ -150,34 +235,15 @@ void MainWindow::runDatabaseSqlFile(const QString& id, const navidog::CatalogNod
     auto* autoClose = option("成功后收起窗口", "sqlTaskAutoClose", 4);
     options->addLayout(optionGrid);
 
-    auto* execution = new QFrame(dialog);
-    execution->setObjectName("databaseActionPanel");
-    auto* resultPanel = new QVBoxLayout(execution);
-    resultPanel->setContentsMargins(14, 12, 14, 12);
-    resultPanel->addWidget(connectionForm::iconHeading("terminal", "执行进度", "databaseActionSection"));
-    auto* targetLabel = appearance::message({});
-    resultPanel->addWidget(targetLabel);
-    auto* progress = new QProgressBar(execution);
-    progress->setObjectName("sqlFileTaskProgress");
-    resultPanel->addWidget(progress);
-    auto* detail = new QPlainTextEdit(execution);
-    detail->setObjectName("sqlFileTaskDetails");
-    detail->setReadOnly(true);
-    resultPanel->addWidget(detail, 1);
-    layout->addWidget(execution, 1);
-    execution->hide();
-
     auto* footer = new QHBoxLayout;
-    auto* status = appearance::message({});
-    status->setObjectName("sqlFileTaskStatus");
+    auto* status = appearance::message({}, "databaseActionWarningText");
     footer->addWidget(status, 1);
-    auto* stop = iconButton("停止执行", "stopSqlFileTask", Icon::Stop, dialog);
-    auto* close = iconButton("关闭", "hideSqlFileTask", Icon::Close, dialog);
+    auto* close = iconButton("关闭", "closeSqlFileSetup", Icon::Close, dialog);
     auto* run = iconButton("执行", "executeSqlFiles", Icon::Run, dialog);
     run->setIcon(quickActionIcon(Icon::Run, false, Qt::white));
     run->setDefault(true);
-    for (auto* button : {stop, close, run}) footer->addWidget(button);
-    stop->hide();
+    footer->addWidget(close);
+    footer->addWidget(run);
     layout->addLayout(footer);
 
     const auto selectedProfile = [this, connection]() -> std::optional<ConnectionProfile> {
@@ -199,15 +265,18 @@ void MainWindow::runDatabaseSqlFile(const QString& id, const navidog::CatalogNod
     const auto loadSchemas = [this, selectedProfile, database, schema, schemaHint](const QString& preferred) {
         const auto profile = selectedProfile();
         if (!profile) return;
-        const auto targetDb = selectedName(*database);
-        const bool schemasBelongToConnection = usesSchemaAtConnection(profile->driver) || profile->driver == DatabaseKind::DuckDb;
-        QStringList names;
-        for (const auto& catalog : navigation_->namespaces(profile->id))
-            if (catalog.kind == "schema" && (catalog.database == targetDb || schemasBelongToConnection))
-                names << catalog.schema;
-        fillNames(*schema, "默认 Schema", names, preferred);
-        const bool enabled = canSetSchema(*profile);
-        schema->setEnabled(enabled);
+        const bool enabled = canSelectSchema(*profile);
+        schema->parentWidget()->setVisible(enabled);
+        if (enabled) {
+            const auto selected = canSelectDatabase(profile->driver) ? selectedName(*database) : QString{};
+            const auto targetDb = selected.isEmpty() ? profile->database : selected;
+            const bool schemasBelongToConnection = usesSchemaAtConnection(profile->driver) || profile->driver == DatabaseKind::DuckDb;
+            QStringList names;
+            for (const auto& catalog : navigation_->namespaces(profile->id))
+                if (catalog.kind == "schema" && (catalog.database == targetDb || schemasBelongToConnection))
+                    names << catalog.schema;
+            fillNames(*schema, "默认 Schema", names, preferred);
+        }
         const bool needsQualifier = !enabled && !preferred.isEmpty() && profile->driver != DatabaseKind::SQLite &&
                                     !isMySqlFamily(profile->driver);
         schemaHint->setText(needsQualifier ? QString("此连接使用默认 Schema，访问 %1 请在 SQL 中限定对象名。")
@@ -217,35 +286,55 @@ void MainWindow::runDatabaseSqlFile(const QString& id, const navidog::CatalogNod
     const auto loadTarget = [this, selectedProfile, database, loadSchemas, updateOptions](const CatalogNode& initial) {
         const auto profile = selectedProfile();
         if (!profile) return;
-        const bool fileBased = isFileDatabase(profile->driver);
-        const bool useDefaultDatabase = fileBased || usesSchemaAtConnection(profile->driver) || isManualJdbc(profile->driver);
-        QStringList names;
-        if (!useDefaultDatabase) {
+        const bool chooseDatabase = canSelectDatabase(profile->driver);
+        database->parentWidget()->setVisible(chooseDatabase);
+        if (chooseDatabase) {
+            auto names = queryDatabases_.value(profile->id);
             names << profile->database;
             for (const auto& catalog : navigation_->namespaces(profile->id))
                 if (catalog.kind == "database") names << catalog.database;
+            const auto suggested = initial.database.isEmpty() ? profile->database : initial.database;
+            fillNames(*database, "连接默认数据库", names, suggested);
         }
-        const auto suggested = useDefaultDatabase ? QString{} : initial.database.isEmpty() ? profile->database : initial.database;
-        fillNames(*database, fileBased ? QFileInfo(profile->database).fileName() : QString("连接默认数据库"), names, suggested);
-        database->setEnabled(!useDefaultDatabase);
         const auto preferredSchema = isMySqlFamily(profile->driver) || profile->driver == DatabaseKind::SQLite ? QString{} : initial.schema;
         loadSchemas(preferredSchema);
         updateOptions();
     };
 
     connect(browse, &QPushButton::clicked, dialog, [=] {
-        const auto paths = QFileDialog::getOpenFileNames(dialog, "选择 SQL 文件", {}, "SQL 文件 (*.sql);;所有文件 (*)");
-        for (const auto& path : paths) {
-            if (!files->findItems(path, Qt::MatchExactly).isEmpty()) continue;
-            if (files->count() == maxSqlTaskFiles) {
-                status->setText(QString("一次最多执行 %1 个文件").arg(maxSqlTaskFiles));
-                break;
+        auto* picker = new QFileDialog(dialog, "选择 SQL 文件");
+        picker->setObjectName("sqlTaskFilePicker");
+        picker->setAttribute(Qt::WA_DeleteOnClose);
+        picker->setFileMode(QFileDialog::ExistingFiles);
+        picker->setNameFilters({"SQL 文件 (*.sql)", "所有文件 (*)"});
+        browse->setEnabled(false);
+        connect(picker, &QFileDialog::finished, browse, [browse] { browse->setEnabled(true); });
+        connect(picker, &QFileDialog::filesSelected, dialog, [=](const QStringList& paths) {
+            status->clear();
+            QSet<QString> present;
+            for (int index = 0; index < files->count(); ++index)
+                present.insert(files->item(index)->data(Qt::UserRole).toString());
+            for (const auto& path : paths) {
+                if (present.contains(path)) continue;
+                if (files->count() == maxSqlTaskFiles) {
+                    status->setText(QString("一次最多执行 %1 个文件").arg(maxSqlTaskFiles));
+                    break;
+                }
+                const QFileInfo file(path);
+                const auto size = QLocale().formattedDataSize(file.size());
+                auto* item = new QListWidgetItem(quickActionIcon(Icon::Query, false), QString("%1 · %2").arg(file.fileName(), size));
+                item->setData(Qt::UserRole, path);
+                item->setToolTip("<qt>" + path.toHtmlEscaped() + "<br>" + size.toHtmlEscaped() + "</qt>");
+                files->addItem(item);
+                present.insert(path);
             }
-            auto* item = new QListWidgetItem(quickActionIcon(Icon::Query, false), path, files);
-            item->setToolTip("<qt>" + path.toHtmlEscaped() + "</qt>");
-        }
+        });
+        picker->QDialog::open();
     });
-    connect(remove, &QPushButton::clicked, dialog, [=] { qDeleteAll(files->selectedItems()); });
+    connect(remove, &QPushButton::clicked, dialog, [=] {
+        qDeleteAll(files->selectedItems());
+        status->clear();
+    });
     connect(files, &QListWidget::itemSelectionChanged, dialog, updateOptions);
     connect(files->model(), &QAbstractItemModel::rowsInserted, dialog, updateOptions);
     connect(files->model(), &QAbstractItemModel::rowsRemoved, dialog, updateOptions);
@@ -260,16 +349,15 @@ void MainWindow::runDatabaseSqlFile(const QString& id, const navidog::CatalogNod
     loadTarget(node);
     updateOptions();
 
-    auto taskId = std::make_shared<QString>();
-    connect(stop, &QPushButton::clicked, dialog, [this, taskId] { tasks_->cancel(*taskId); });
+    const auto openProgressWindows = std::make_shared<int>(0);
     auto* owner = this;
     connect(run, &QPushButton::clicked, dialog, [=] {
-        CatalogNode target;
-        target.database = selectedName(*database);
-        target.schema = schema->isEnabled() ? selectedName(*schema) : QString{};
-        const auto key = connection->currentData().toString();
         const auto selected = selectedProfile();
         if (!selected || !files->count()) return;
+        CatalogNode target;
+        if (canSelectDatabase(selected->driver)) target.database = selectedName(*database);
+        if (canSelectSchema(*selected)) target.schema = selectedName(*schema);
+        const auto key = selected->id;
         const auto databaseName = target.database.isEmpty() ? selected->database : target.database;
         const auto databaseLabel = isFileDatabase(selected->driver) ? QFileInfo(databaseName).fileName() : databaseName;
         const auto scope = QStringList{selected->name, databaseLabel, target.schema}.filter(QRegularExpression(".+")).join(" / ");
@@ -279,7 +367,8 @@ void MainWindow::runDatabaseSqlFile(const QString& id, const navidog::CatalogNod
         const auto profile = owner->databaseToolProfile(key, target);
         if (!profile) return;
         SqlFileTask request;
-        for (int index = 0; index < files->count(); ++index) request.files << files->item(index)->text();
+        for (int index = 0; index < files->count(); ++index)
+            request.files << files->item(index)->data(Qt::UserRole).toString();
         request.schema = target.schema;
         if (encoding->currentData().isValid()) request.encoding = ScriptEncoding(encoding->currentData().toInt());
         request.transaction = transaction->isEnabled() && transaction->isChecked();
@@ -299,49 +388,46 @@ void MainWindow::runDatabaseSqlFile(const QString& id, const navidog::CatalogNod
             resource = canonicalPath.isEmpty() ? file.absoluteFilePath() : canonicalPath;
         }
         QString rejection;
-        *taskId = owner->tasks_->submit({"执行 SQL 文件", scope, resource, {}}, [profile = *profile, request](const TaskContext& task) {
+        const auto taskId = owner->tasks_->submit({"执行 SQL 文件", scope, resource, {}}, [profile = *profile, request](const TaskContext& task) {
             return executeSqlFileTask(profile, request, task);
         }, &rejection);
-        if (taskId->isEmpty()) { status->setText(rejection); return; }
+        if (taskId.isEmpty()) { status->setText(rejection); return; }
 
+        auto* progress = new SqlFileProgressDialog(owner, scope, request.files);
+        progress->setGeometry(dialog->geometry());
+        const bool autoHide = autoClose->isChecked();
+        ++*openProgressWindows;
         dialog->setAttribute(Qt::WA_DeleteOnClose, false);
-        owner->taskCenter_->rememberDialog(*taskId, *dialog, true);
-        config->hide();
-        execution->show();
-        targetLabel->setText(QString("%1\n%2 个文件").arg(scope).arg(request.files.size()));
-        detail->setPlainText(request.files.join('\n'));
-        run->hide();
-        stop->show();
-        close->setText("后台运行");
-        const auto updateProgress = [=] {
-            const auto* task = owner->tasks_->info(*taskId);
-            if (!task) return;
-            const auto& current = task->progress;
-            const bool active = task->active();
-            const bool known = current.total > 0;
-            progress->setRange(0, !known && active ? 0 : 100);
-            if (!active || known)
-                progress->setValue(task->state == TaskState::Succeeded ? 100 :
-                    known ? int(std::clamp(qint64(100) * current.done / current.total, qint64(0), qint64(100))) : 0);
-            stop->setEnabled(active && task->state != TaskState::Cancelling);
-            if (active) {
-                status->setText(task->state == TaskState::Cancelling ? "正在停止…" : current.phase.isEmpty() ? "等待执行" : current.phase);
-                return;
+        connect(progress, &QObject::destroyed, dialog, [dialog, openProgressWindows] {
+            if (--*openProgressWindows) return;
+            if (dialog->isVisible()) dialog->setAttribute(Qt::WA_DeleteOnClose);
+            else dialog->deleteLater();
+        });
+        connect(progress->back, &QPushButton::clicked, dialog, [dialog, progress, browse] {
+            dialog->move(progress->pos());
+            progress->hide();
+            dialog->show();
+            dialog->raise();
+            dialog->activateWindow();
+            browse->setFocus();
+        });
+        connect(progress->stop, &QPushButton::clicked, progress, [owner, taskId] { owner->tasks_->cancel(taskId); });
+        connect(owner->tasks_, &BackgroundTasks::changed, progress, [owner, progress, taskId, autoHide](const QString& changed) {
+            if (changed != taskId) return;
+            if (const auto* task = owner->tasks_->info(taskId)) {
+                progress->update(*task);
+                if (autoHide && task->state == TaskState::Succeeded) progress->hide();
             }
-            stop->hide();
-            close->setText("关闭");
-            status->setText(task->state == TaskState::Succeeded ? "执行完成" : task->state == TaskState::Cancelled ? "已停止" : "执行失败");
-            detail->setPlainText(QStringList{task->detail, task->error}.filter(QRegularExpression(".+")).join("\n\n"));
-            if (autoClose->isChecked() && task->state == TaskState::Succeeded) dialog->hide();
-        };
-        connect(owner->tasks_, &BackgroundTasks::changed, dialog, [=](const QString& changed) {
-            if (changed == *taskId) updateProgress();
         });
-        connect(owner->tasks_, &BackgroundTasks::finished, dialog,
+        connect(owner->tasks_, &BackgroundTasks::finished, progress,
                 [owner, taskId, key, databaseName = profile->database](const QString& finished, const TaskResult& result) {
-            if (finished == *taskId && result.payload.toBool()) owner->metadata_->invalidate(key, databaseName);
+            if (finished == taskId && result.payload.toBool()) owner->metadata_->invalidate(key, databaseName);
         });
-        updateProgress();
+        progress->update(*owner->tasks_->info(taskId));
+        owner->taskCenter_->rememberDialog(taskId, *progress, true);
+        status->clear();
+        dialog->hide();
+        progress->show();
     });
     dialog->show();
     browse->setFocus();
