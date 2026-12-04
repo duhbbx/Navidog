@@ -76,7 +76,6 @@ class RoutineParser {
   std::vector<std::map<std::string, ProceduralSymbolId>> symbolsByScope{1};
   std::map<std::pair<ProceduralScopeId, std::string>, ExceptionCondition> mysqlConditions;
   std::map<std::pair<ProceduralScopeId, std::string>, ProceduralCursorId> cursors;
-  std::set<std::string> firebirdCursorNames;
   enum class OracleTypeKind { RefCursor, Record };
   struct OracleTypeReference {
     OracleTypeKind kind;
@@ -965,14 +964,14 @@ class RoutineParser {
     return node(std::move(handler));
   }
   std::vector<std::uint32_t> pendingDeclarations;
-  void requireUnusedMySqlLabel(const std::string &label,std::size_t begin) {
+  void requireUnusedLoopLabel(const std::string &label,std::size_t begin) {
     if (!label.empty() && std::any_of(jumpTargets.begin(),jumpTargets.end(),[&](const auto &target) {
           return target.label==label;
         }))
-      failAt({begin,token().range.begin},"duplicate active MySQL label: "+label,DiagnosticCode::DuplicateAlias);
+      failAt({begin,token().range.begin},"duplicate active label: "+label,DiagnosticCode::DuplicateAlias);
   }
   void beginLoop(ProceduralAstNode &node) {
-    if (mysql(lexed.dialect)) requireUnusedMySqlLabel(node.loopLabel,node.origin.begin);
+    if (mysql(lexed.dialect) || firebird()) requireUnusedLoopLabel(node.loopLabel, node.origin.begin);
     node.loop=++lastLoop;
     jumpTargets.push_back({node.loop,node.scope,node.loopLabel});
   }
@@ -1014,10 +1013,10 @@ class RoutineParser {
   }
   std::string loopLabel(bool my, bool pl) {
     auto loopAt = [&](std::size_t n) {
-      return is("LOOP", n) || is("WHILE", n) || (my && is("REPEAT", n)) || (pl && is("FOR", n)) ||
+      return is("LOOP", n) || is("WHILE", n) || (my && is("REPEAT", n)) || ((pl || firebird()) && is("FOR", n)) ||
              (lexed.dialect == Dialect::PostgreSQL && is("FOREACH", n));
     };
-    if (my && is(":", 1) && loopAt(2)) {
+    if ((my || firebird()) && is(":", 1) && loopAt(2)) {
       auto label = name();
       need(":");
       return label;
@@ -1036,19 +1035,20 @@ class RoutineParser {
     node.kind = jump == "CONTINUE" || jump == "ITERATE" ? ProceduralKind::Continue : ProceduralKind::Exit;
     const auto labelRange = token().range;
     const bool iterate=node.kind==ProceduralKind::Continue;
-    if (completionSite && labelRange.begin == completionSite->offset) {
+    const bool breaks = firebird() && jump == "BREAK";
+    if (!breaks && completionSite && labelRange.begin == completionSite->offset) {
       completionSite->labelTarget = true;
-      if (!my) completionSite->keywords = {"WHEN"};
+      if (!my && !firebird()) completionSite->keywords = {"WHEN"};
       for (auto it=jumpTargets.rbegin();it!=jumpTargets.rend();++it)
         if (!it->label.empty() && (!iterate || it->id))
           completionSite->labels.emplace_back(it->label,it->id!=0);
     }
     std::string label;
-    if (my || (!is("WHEN") && !is(";"))) label=name();
+    if (my || (!breaks && !is(";") && (firebird() || !is("WHEN")))) label=name();
     const auto target=std::find_if(jumpTargets.rbegin(),jumpTargets.rend(),[&](const auto &candidate) {
       return (!iterate || candidate.id) && (label.empty() || candidate.label==label);
     });
-    if (!label.empty() && !my) {
+    if (!label.empty() && !my && !firebird()) {
       const auto stop=target==jumpTargets.rend()?0:target->scope;
       for (auto visible = scope; visible && visible != stop; visible = out.ast.scopes[visible].parent) {
         if (out.ast.scopes[visible].label != label) continue;
@@ -1066,7 +1066,7 @@ class RoutineParser {
     if (target->id) node.loop=target->id;
     else node.blockTarget=target->scope;
     node.loopLabel = std::move(label);
-    if (!my && eat("WHEN")) node.expression = expressionUntil({";"});
+    if (!my && !firebird() && eat("WHEN")) node.expression = expressionUntil({";"});
     need(";");
   }
   std::vector<std::uint32_t> list(const std::set<std::string> &ends,
@@ -1365,7 +1365,7 @@ class RoutineParser {
     if (mysqlBlockLabelAhead()) {
       label=name();
       need(":");
-      requireUnusedMySqlLabel(label,begin);
+      requireUnusedLoopLabel(label,begin);
     } else if (hasLabel()) label=readLabel();
     const auto id=enter();
     if (my && !label.empty()) jumpTargets.push_back({0,id,label});
@@ -2097,8 +2097,8 @@ class RoutineParser {
     if (oracleTypes.count({scope, cursor.name}))
       failAt(cursor.origin, "a PL/SQL cursor cannot share a name with a local type",
              DiagnosticCode::DuplicateAlias);
-    if (firebird() && !firebirdCursorNames.insert(cursor.name).second)
-      failAt(cursor.origin, "duplicate Firebird cursor: " + cursor.name, DiagnosticCode::DuplicateAlias);
+    if (firebird() && findCursor(cursor.name))
+      failAt(cursor.origin, "duplicate active Firebird cursor: " + cursor.name, DiagnosticCode::DuplicateAlias);
     if (!cursors.emplace(std::make_pair(scope, cursor.name), id).second)
       failAt(cursor.origin, "duplicate cursor: " + cursor.name, DiagnosticCode::DuplicateAlias);
     cursor.id = id;
@@ -2804,7 +2804,18 @@ class RoutineParser {
     n.scope = scope;
     n.origin.begin = begin;
     if (firebird()) {
+      n.loopLabel = loopLabel(false, false);
       if (is("BEGIN")) return block();
+      if (eat("IN")) {
+        need("AUTONOMOUS");
+        need("TRANSACTION");
+        completionKeywords({"DO"});
+        need("DO");
+        n.kind = ProceduralKind::FirebirdAutonomousTransaction;
+        n.children.push_back(statement());
+        n.origin.end = tokens[at - 1].range.end;
+        return node(std::move(n));
+      }
       if (eat("EXCEPTION")) {
         firebirdRaise(n);
         n.origin.end = tokens[at - 1].range.end;
@@ -2822,11 +2833,7 @@ class RoutineParser {
         return node(std::move(n));
       }
       if (is("LEAVE") || is("BREAK") || is("CONTINUE")) {
-        const auto jump = structuralSpelling(take());
-        if (jumpTargets.empty()) fail("Firebird loop jump requires an enclosing loop", DiagnosticCode::InvalidQueryShape);
-        n.kind = jump == "CONTINUE" ? ProceduralKind::Continue : ProceduralKind::Exit;
-        n.loop = jumpTargets.back().id;
-        need(";");
+        loopJump(n, false);
         n.origin.end = tokens[at - 1].range.end;
         return node(std::move(n));
       }

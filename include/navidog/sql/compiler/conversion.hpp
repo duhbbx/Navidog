@@ -71,7 +71,8 @@ enum class ProceduralKind {
   FirebirdSuspend,
   FirebirdExit,
   FirebirdParameterDefault,
-  FirebirdRaise
+  FirebirdRaise,
+  FirebirdAutonomousTransaction
 };
 struct ProceduralScope {
   ProceduralScopeId id = 0, parent = 0;

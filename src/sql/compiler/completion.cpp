@@ -9742,7 +9742,7 @@ class Completer {
         if (routineHeader) {
           words = {"SELECT", "WITH", "INSERT INTO", "UPDATE", "UPDATE OR INSERT INTO", "DELETE FROM",
                    "MERGE INTO", "BEGIN", "EXIT", "FOR SELECT", "FOR WITH", "WHILE", "IF", "OPEN", "FETCH", "CLOSE",
-                   "EXCEPTION", "WHEN"};
+                   "EXCEPTION", "WHEN", "IN AUTONOMOUS TRANSACTION DO"};
           if (routine.ast.firebirdModule && !routine.ast.firebirdModule->outputs.empty()) words.push_back("SUSPEND");
         }
       }

@@ -430,6 +430,7 @@ void routineNodes(OutlineBuilder &out, std::vector<Node> &nodes, const RoutineAs
   switch (entry.kind) {
   case Kind::Block: label = "BEGIN … END"; break;
   case Kind::TsqlTryCatch: label = "TRY … CATCH"; break;
+  case Kind::FirebirdAutonomousTransaction: label = "IN AUTONOMOUS TRANSACTION DO"; break;
   case Kind::OracleLocalSubprogram:
     label = out.excerpt(shifted(ast.oracleSubprograms.at(entry.oracleSubprogram).declaration.header, offset));
     break;

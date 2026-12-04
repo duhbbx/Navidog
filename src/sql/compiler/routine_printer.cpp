@@ -921,6 +921,9 @@ class RoutineEmitter {
   }
   void firebirdNode(const ProceduralModelNode &node) {
     const auto &statement = node.syntax;
+    const auto label = [&](std::string_view prefix, std::string_view suffix) {
+      return statement.loopLabel.empty() ? std::string{} : std::string(prefix) + quote(statement.loopLabel) + std::string(suffix);
+    };
     switch (statement.kind) {
     case ProceduralKind::Block: {
       const auto declaration = [&](std::uint32_t id) {
@@ -960,7 +963,7 @@ class RoutineEmitter {
       }
       break;
     case ProceduralKind::While:
-      line("WHILE (" + scalar(node) + ") DO");
+      line(label("", ": ") + "WHILE (" + scalar(node) + ") DO");
       ++indent;
       children(statement.children);
       --indent;
@@ -977,12 +980,18 @@ class RoutineEmitter {
         separator = ", ";
       }
       if (loop.cursor) query.sql += " AS CURSOR " + quote(ast().cursors.at(loop.cursor).name);
-      line("FOR " + query.sql + " DO");
+      line(label("", ": ") + "FOR " + query.sql + " DO");
       ++indent;
       children(statement.children);
       --indent;
       break;
     }
+    case ProceduralKind::FirebirdAutonomousTransaction:
+      line("IN AUTONOMOUS TRANSACTION DO");
+      ++indent;
+      children(statement.children);
+      --indent;
+      break;
     case ProceduralKind::ExceptionHandler: {
       std::string heading = "WHEN ";
       const char *separator = "";
@@ -1053,10 +1062,10 @@ class RoutineEmitter {
       break;
     }
     case ProceduralKind::Exit:
-      line("LEAVE;");
+      line("LEAVE" + label(" ", "") + ";");
       break;
     case ProceduralKind::Continue:
-      line("CONTINUE;");
+      line("CONTINUE" + label(" ", "") + ";");
       break;
     case ProceduralKind::FirebirdExit:
       line("EXIT;");

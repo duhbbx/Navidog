@@ -107,6 +107,8 @@ int main() {
       expect(complete(firebird, "EXECUTE BLOCK RETURNS (msg VARCHAR(1024)) AS BEGIN "
              "EXCEPTION; WHEN ANY DO msg = RDB$ERROR(MESS|); END"),
              "MESSAGE", CompletionKind::Keyword);
+      expect(complete(firebird, "EXECUTE BLOCK AS BEGIN loop_rows: WHILE (TRUE) DO LEAVE loo|; END"),
+             "LOOP_ROWS", CompletionKind::Label);
       expect(complete(firebird, "EXECUTE BLOCK RETURNS (v INTEGER) AS BEGIN v = ROW_C|; END"),
              "ROW_COUNT", CompletionKind::Keyword);
     }

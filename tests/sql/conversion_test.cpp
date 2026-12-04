@@ -81,6 +81,12 @@ void firebirdRoutineEmission() {
           checkSqlScript(firebird, handledFormat.sql).ok() &&
           formatSql(firebird, handledFormat.sql).sql == handledFormat.sql,
           "Firebird exception formatting is invalid or unstable");
+  const auto autonomous = good(firebird, firebird,
+      "EXECUTE BLOCK AS BEGIN pass_by: WHILE (FALSE) DO BEGIN "
+      "IN AUTONOMOUS TRANSACTION DO INSERT INTO error_log VALUES (1); LEAVE pass_by; END END");
+  require(autonomous.sql.find("IN AUTONOMOUS TRANSACTION DO") != std::string::npos &&
+          autonomous.sql.find("LEAVE \"PASS_BY\"") != std::string::npos &&
+          checkSqlScript(firebird, autonomous.sql).ok(), "Firebird loop label or autonomous transaction changed");
   bad(firebird, Dialect::PostgreSQL, input);
 }
 void trinoPreparedEmission() {

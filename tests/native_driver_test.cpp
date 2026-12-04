@@ -2039,6 +2039,25 @@ private slots:
         QVERIFY2(handled.error.isEmpty(), qPrintable(handled.error));
         QVERIFY(handled.rows.value(0).value(0).toString().contains("failed test with amount 42"));
         QVERIFY(handled.rows.value(0).value(1).toInt() != 0);
+        const auto labelled = executeRoutine("EXECUTE BLOCK RETURNS (n INTEGER) AS DECLARE i INTEGER = 0; "
+            "BEGIN loop_pass: WHILE (i < 5) DO BEGIN i = i + 1; WHILE (TRUE) DO BEGIN "
+            "IF (i = 2) THEN CONTINUE loop_pass; IF (i = 4) THEN LEAVE loop_pass; n = i; SUSPEND; BREAK; END END END");
+        QVERIFY2(labelled.error.isEmpty(), qPrintable(labelled.error));
+        QCOMPARE(labelled.rows.size(), 2);
+        QCOMPARE(labelled.rows[0][0].toInt(), 1);
+        QCOMPARE(labelled.rows[1][0].toInt(), 3);
+        const auto logTable = name + "_LOG";
+        execute("CREATE TABLE " + logTable + " (marker INTEGER)");
+        const auto dropLog = qScopeGuard([&] { db->execute("DROP TABLE " + logTable, {}, token); });
+        const auto autonomous = executeRoutine(QStringLiteral("EXECUTE BLOCK AS BEGIN "
+            "IN AUTONOMOUS TRANSACTION DO INSERT INTO %1 VALUES (11); "
+            "INSERT INTO %1 VALUES (22); EXCEPTION %2; END").arg(logTable, exceptionName));
+        QVERIFY(!autonomous.error.isEmpty());
+        QVERIFY2(autonomous.error.contains(exceptionName), qPrintable(autonomous.error));
+        const auto logRows = execute("SELECT marker FROM " + logTable + " ORDER BY marker");
+        QCOMPARE(logRows.rows.size(), 1);
+        QCOMPARE(logRows.rows[0][0].toInt(), 11);
+
 
         CatalogNode scope;
         scope.kind = "tables";

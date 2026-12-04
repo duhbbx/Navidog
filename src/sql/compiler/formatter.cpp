@@ -442,7 +442,7 @@ class Layout {
   std::size_t visits = 0;
   bool routine = false, routineHeader = false, routinePackage = false,
        statementStart = true, branch = false, beginTail = false,
-       endTail = false, firebirdHandlerHeader = false, trinoPrepareHeader = false;
+       endTail = false, firebirdCompoundHeader = false, trinoPrepareHeader = false;
   unsigned routineBase = 0;
   bool supported;
   void tick() {
@@ -1185,17 +1185,30 @@ public:
           blocks.back().kind == "BEGIN" && t.is("WHEN") && statementStart) {
         newLine(blockIndent());
         emit(i);
-        firebirdHandlerHeader = true;
+        firebirdCompoundHeader = true;
         statementStart = false;
         continue;
       }
-      if (firebirdHandlerHeader && t.is("DO")) {
+      if (dialect == Dialect::Firebird && routine && statementStart && t.is("IN") && next(i, "AUTONOMOUS")) {
+        newLine(blockIndent());
+        emit(i);
+        firebirdCompoundHeader = true;
+        statementStart = false;
+        continue;
+      }
+      if (dialect == Dialect::Firebird && routine && t.symbol(":") && (next(i, "FOR") || next(i, "WHILE"))) {
+        emit(i);
+        out.space();
+        statementStart = true;
+        continue;
+      }
+      if (firebirdCompoundHeader && t.is("DO")) {
         emit(i);
         newLine(blockIndent() + style.indentWidth);
         state = {};
         state.base = indent;
         state.depth = parens.size();
-        firebirdHandlerHeader = false;
+        firebirdCompoundHeader = false;
         statementStart = true;
         continue;
       }
