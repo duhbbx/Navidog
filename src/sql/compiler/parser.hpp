@@ -116,7 +116,7 @@ std::optional<std::size_t> postgresParameterOrdinal(std::string_view);
 
 enum class NameCompletionKind {
   None, Relation, RowSource, RowFunction, TableQuery, Table, View, MaterializedView, Procedure,
-  Schema, Sequence,
+  Schema, Sequence, Database,
   TableColumn, TriggerFunction, FunctionObject, ProcedureObject, RoutineObject, QualifiedRelationColumn,
   LockRelation, Package, IndexRelation, MySqlHandlerName, MySqlHandlerIndex,
   SqlServerAlterIndexName, SqlServerAlterIndexRelation, SqlServerStatisticsName, SqlServerDropStatisticsName,

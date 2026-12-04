@@ -947,7 +947,7 @@ enum class StatementKind {
   SqlServerAssignScalar,
   PostgresRole,
   OracleSynonym, MySqlAccount, MySqlReplication, OracleStorage, PostgresReindex, PostgresPublication, PostgresSubscription,
-  OracleDatabaseLink, PostgresForeignData, PostgresEventTrigger
+  OracleDatabaseLink, PostgresForeignData, PostgresEventTrigger, TrinoSession
 };
 
 enum class SqlServerSetOption {
@@ -1532,8 +1532,11 @@ template <class Name, class Qualified> struct BasicMySqlPrivilegeChange {
 enum class InspectionKind { Databases, Tables, Columns, Indexes, TableStatus,
                             Variables, Status, ProcessList, CreateDefinition, Describe,
                             TableGroups, DdlStatus, DdlJobs, ReplicaStatus, Replicas,
-                            BinaryLogStatus, BinaryLogs, Warnings, Errors };
-enum class InspectionObject { Table, View, Database, Function, Procedure, Trigger, Event, TableGroup, Sequence };
+                            BinaryLogStatus, BinaryLogs, Warnings, Errors,
+                            Catalogs, Schemas, Functions, SessionProperties, TableStatistics,
+                            Roles, CurrentRoles, RoleGrants, Grants };
+enum class InspectionObject { Table, View, Database, Function, Procedure, Trigger, Event, TableGroup, Sequence,
+                              Schema, MaterializedView };
 enum class InspectionScope { Default, Session, Global };
 struct DiagnosticInspectionOptions {
   bool countOnly = false;
@@ -1548,7 +1551,7 @@ template<class Name, class QName> struct BasicInspection {
   InspectionScope scope = InspectionScope::Default;
   QName target;
   std::optional<Name> database, column;
-  ExprId pattern = 0;
+  ExprId pattern = 0, escape = 0;
   std::optional<std::uint64_t> jobCount;
   std::optional<DiagnosticInspectionOptions> diagnosticOptions = {};
   bool full = false, extended = false, ifNotExists = false;
@@ -1557,6 +1560,14 @@ template<class Name, class QName> struct BasicInspection {
 };
 using InspectionSyntax = BasicInspection<NamePart, QualifiedName>;
 using ModelInspection = BasicInspection<std::string, std::vector<std::string>>;
+
+enum class TrinoSessionAction { Use, SetProperty, ResetProperty };
+template<class QName> struct BasicTrinoSession {
+  TrinoSessionAction action = TrinoSessionAction::Use;
+  QName name;
+  ExprId value = 0;
+  SourceRange origin;
+};
 
 // SQLite's optional PRAGMA argument is a signed number or a name/string.
 // Argument spelling alone does not establish whether the command is read-only.
@@ -3130,6 +3141,7 @@ struct Statement {
   std::optional<TransactionSyntax> transaction;
   std::shared_ptr<const std::vector<OracleSessionSetting>> oracleSession;
   std::shared_ptr<const Db2SchemaSetting> db2Schema;
+  std::optional<BasicTrinoSession<QualifiedName>> trinoSession;
   std::shared_ptr<const PgSearchPath> postgresSearchPath = {};
   std::shared_ptr<const PgRuntimeSetting> postgresRuntimeSetting = {};
   std::shared_ptr<const BasicPgNotification<NamePart>> postgresNotification = {};
@@ -3772,6 +3784,7 @@ struct ModelStatement {
   std::optional<ModelTransaction> transaction;
   std::shared_ptr<const std::vector<OracleSessionSetting>> oracleSession;
   std::shared_ptr<const Db2SchemaSetting> db2Schema;
+  std::optional<BasicTrinoSession<std::vector<std::string>>> trinoSession;
   std::shared_ptr<const PgSearchPath> postgresSearchPath = {};
   std::shared_ptr<const PgRuntimeSetting> postgresRuntimeSetting = {};
   std::shared_ptr<const BasicPgNotification<std::string>> postgresNotification = {};

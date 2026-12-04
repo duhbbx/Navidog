@@ -43,6 +43,156 @@ std::string_view trinoExplainError(const TrinoExplain &explain) {
   return {};
 }
 
+Statement TrinoParser::inspectionStatement() {
+  using Kind = InspectionKind;
+  using Object = InspectionObject;
+  using Completion = NameCompletionKind;
+  Statement s;
+  s.kind = StatementKind::Inspect;
+  auto &command = s.inspection.emplace();
+  const auto offer = [&](std::initializer_list<const char *> words) {
+    if (completionNameAhead()) nameCompletionProbe_->keywords.assign(words.begin(), words.end());
+  };
+  const auto readTarget = [&](Completion kind, std::size_t limit) {
+    command.target = referencedName(kind);
+    if (command.target.size() > limit)
+      fail("too many qualifiers in Trino inspection target", DiagnosticCode::InvalidQueryShape);
+  };
+  const auto nameScope = [&](Completion kind, std::size_t limit) {
+    offer({"FROM", "IN", "LIKE"});
+    if (eat("FROM") || eat("IN")) readTarget(kind, limit);
+  };
+  const auto likeFilter = [&] {
+    const auto readLiteral = [&] {
+      if (current().kind != TokenKind::String) fail("Trino inspection filter requires a string literal");
+      auto token = take();
+      return node({ExprKind::String, token.range, std::move(token.value), {}, {}});
+    };
+    if (!eat("LIKE")) return;
+    command.pattern = readLiteral();
+    offer({"ESCAPE"});
+    if (eat("ESCAPE")) command.escape = readLiteral();
+  };
+  if (eat("DESCRIBE") || eat("DESC")) {
+    command.kind = Kind::Describe;
+    readTarget(Completion::Relation, 3);
+    return s;
+  }
+  expect("SHOW");
+  offer({"CATALOGS", "SCHEMAS", "TABLES", "COLUMNS", "FUNCTIONS", "CREATE", "STATS", "SESSION",
+         "ROLES", "CURRENT ROLES", "ROLE GRANTS", "GRANTS"});
+  if (eat("CATALOGS")) {
+    command.kind = Kind::Catalogs;
+    if (at("FROM") || at("IN")) fail("SHOW CATALOGS does not take a namespace");
+  } else if (eat("SCHEMAS")) {
+    command.kind = Kind::Schemas;
+    nameScope(Completion::Database, 1);
+  } else if (eat("TABLES") || eat("FUNCTIONS")) {
+    command.kind = asciiUpper(previous().value) == "TABLES" ? Kind::Tables : Kind::Functions;
+    nameScope(Completion::Schema, 2);
+  } else if (eat("COLUMNS")) {
+    command.kind = Kind::Columns;
+    offer({"FROM", "IN"});
+    if (!eat("IN")) expect("FROM");
+    readTarget(Completion::Relation, 3);
+  } else if (eat("SESSION")) {
+    command.kind = Kind::SessionProperties;
+  } else if (eat("STATS")) {
+    command.kind = Kind::TableStatistics;
+    offer({"FOR"});
+    expect("FOR");
+    if (eat("(")) {
+      auto query = statement(true);
+      if (query.kind != StatementKind::Select) fail("SHOW STATS FOR requires a query");
+      s.source = storeQuery(std::move(query));
+      expect(")");
+    } else readTarget(Completion::Relation, 3);
+    return s;
+  } else if (eat("CREATE")) {
+    command.kind = Kind::CreateDefinition;
+    offer({"TABLE", "SCHEMA", "VIEW", "MATERIALIZED VIEW", "FUNCTION"});
+    if (eat("TABLE")) readTarget(Completion::Table, 3);
+    else if (eat("SCHEMA")) {
+      command.object = Object::Schema;
+      readTarget(Completion::Schema, 2);
+    } else if (eat("VIEW")) {
+      command.object = Object::View;
+      readTarget(Completion::View, 3);
+    } else if (eat("MATERIALIZED")) {
+      offer({"VIEW"});
+      expect("VIEW");
+      command.object = Object::MaterializedView;
+      readTarget(Completion::MaterializedView, 3);
+    } else {
+      expect("FUNCTION");
+      command.object = Object::Function;
+      readTarget(Completion::FunctionObject, 3);
+    }
+    return s;
+  } else if (eat("GRANTS")) {
+    command.kind = Kind::Grants;
+    offer({"ON"});
+    if (eat("ON")) {
+      offer({"TABLE", "SCHEMA"});
+      if (eat("SCHEMA")) {
+        command.object = Object::Schema;
+        readTarget(Completion::Schema, 2);
+      } else {
+        eat("TABLE");
+        readTarget(Completion::Relation, 3);
+      }
+    }
+    return s;
+  } else {
+    if (eat("CURRENT")) {
+      offer({"ROLES"});
+      expect("ROLES");
+      command.kind = Kind::CurrentRoles;
+    } else if (eat("ROLE")) {
+      offer({"GRANTS"});
+      expect("GRANTS");
+      command.kind = Kind::RoleGrants;
+    } else {
+      expect("ROLES");
+      command.kind = Kind::Roles;
+    }
+    offer({"FROM", "IN"});
+    if (eat("FROM") || eat("IN")) readTarget(Completion::Database, 1);
+    return s;
+  }
+  likeFilter();
+  return s;
+}
+
+bool TrinoParser::sessionStatementAhead() const {
+  return at("USE") || ((at("SET") || at("RESET")) && at("SESSION", 1));
+}
+
+Statement TrinoParser::sessionStatement() {
+  Statement s;
+  s.kind = StatementKind::TrinoSession;
+  auto &command = s.trinoSession.emplace();
+  command.origin.begin = current().range.begin;
+  if (eat("USE")) {
+    command.name = referencedName(NameCompletionKind::Schema);
+  } else {
+    command.action = eat("SET") ? TrinoSessionAction::SetProperty : TrinoSessionAction::ResetProperty;
+    if (command.action == TrinoSessionAction::ResetProperty) expect("RESET");
+    expect("SESSION");
+    if (at("AUTHORIZATION") && !at("=", 1))
+      fail("session authorization commands need a dedicated principal parser", DiagnosticCode::UnsupportedSyntax);
+    command.name = qualifiedName();
+    if (command.action == TrinoSessionAction::SetProperty) {
+      expect("=");
+      command.value = expression();
+    }
+  }
+  if (command.name.size() > 2)
+    fail("Trino session commands accept at most a catalog and an unqualified name", DiagnosticCode::InvalidQueryShape);
+  command.origin.end = previous().range.end;
+  return s;
+}
+
 Statement TrinoParser::dialectExplain() {
   const auto begin = take().range.begin;
   if (depth_ >= std::min<std::size_t>(32, context_.options.limits.nesting))

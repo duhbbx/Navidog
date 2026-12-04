@@ -238,6 +238,8 @@ const char *statementKindName(StatementKind k) {
     return "SET PATH";
   case StatementKind::Db2SetSchema:
     return "SET SCHEMA";
+  case StatementKind::TrinoSession:
+    return "TRINO SESSION";
   case StatementKind::Db2SetIsolation:
     return "SET CURRENT ISOLATION";
   case StatementKind::OracleSession:

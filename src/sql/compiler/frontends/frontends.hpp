@@ -133,6 +133,9 @@ public:
   using Parser::Parser;
 
 private:
+  Statement inspectionStatement() override;
+  bool sessionStatementAhead() const override;
+  Statement sessionStatement() override;
   DmlGrammar dmlGrammar() const override;
   DdlGrammar ddlGrammar() const override { return {}; }
   bool nullOrdering() const override { return true; }

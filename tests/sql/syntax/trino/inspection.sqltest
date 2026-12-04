@@ -1,0 +1,76 @@
+catalog warehouse <<SQL
+CREATE TABLE warehouse.tiny.orders (orderkey BIGINT, totalprice DECIMAL(22,2));
+CREATE TABLE warehouse.stage.pending_orders (orderkey BIGINT);
+SQL
+
+case catalog-schema-and-table-filters valid <<SQL
+SHOW CATALOGS LIKE 'warehouse%';
+SHOW SCHEMAS IN warehouse LIKE 't%';
+SHOW TABLES FROM warehouse.tiny LIKE 'orders!_%' ESCAPE '!';
+SHOW FUNCTIONS FROM warehouse.tiny LIKE '%rank%';
+SHOW SESSION LIKE 'query_max_%';
+SQL
+
+case relation-and-definition-inspection valid catalog=warehouse <<SQL
+SHOW COLUMNS FROM warehouse.tiny.orders LIKE 'order%';
+DESC warehouse.tiny.orders;
+SHOW CREATE TABLE warehouse.tiny.orders;
+SHOW CREATE SCHEMA warehouse.tiny;
+SQL
+
+case other-definition-inspection valid <<SQL
+SHOW CREATE VIEW warehouse.tiny.summary;
+SHOW CREATE MATERIALIZED VIEW warehouse.tiny.snapshot;
+SHOW CREATE FUNCTION warehouse.tiny.calculate;
+SQL
+
+case stats-relation-and-query valid catalog=warehouse <<SQL
+SHOW STATS FOR warehouse.tiny.orders;
+SHOW STATS FOR (SELECT orderkey FROM warehouse.tiny.orders WHERE orderkey > 10);
+SQL
+
+case stats-query-gets-catalog-diagnostics semantic-error UnknownColumn catalog=warehouse <<SQL
+SHOW STATS FOR (SELECT missing FROM warehouse.tiny.orders);
+SQL
+
+case missing-table-for-show-columns semantic-error UnknownTable catalog=warehouse <<SQL
+SHOW COLUMNS IN warehouse.tiny.unknown;
+SQL
+
+case role-and-privilege-inspection valid catalog=warehouse <<SQL
+SHOW ROLES;
+SHOW CURRENT ROLES FROM warehouse;
+SHOW ROLE GRANTS IN warehouse;
+SHOW GRANTS ON TABLE warehouse.tiny.orders;
+SHOW GRANTS;
+SQL
+
+case use-updates-current-catalog-and-schema valid catalog=warehouse <<SQL
+USE warehouse.tiny;
+SELECT orderkey FROM orders;
+USE stage;
+SELECT orderkey FROM pending_orders;
+SET SESSION query_max_run_time = '5m';
+RESET SESSION query_max_run_time;
+SQL
+
+case use-rebinds-unqualified-relations semantic-error UnknownTable catalog=warehouse <<SQL
+USE warehouse.stage;
+SELECT orderkey FROM orders;
+SQL
+
+case invalid-use-component-count syntax-error InvalidQueryShape <<SQL
+USE warehouse.tiny.orders;
+SQL
+
+case show-stats-requires-a-select syntax-error <<SQL
+SHOW STATS FOR (DELETE FROM warehouse.tiny.orders);
+SQL
+
+case inspection-pattern-must-be-literal syntax-error <<SQL
+SHOW TABLES LIKE orderkey;
+SQL
+
+case catalogs-does-not-accept-an-owner syntax-error <<SQL
+SHOW CATALOGS FROM warehouse;
+SQL

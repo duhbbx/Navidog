@@ -98,6 +98,7 @@ struct ScriptContext::Impl {
   enum class OracleTransaction { Current, Active, ReadOnly };
   OracleTransaction oracleTransaction = OracleTransaction::Current;
   std::optional<std::string> oracleSessionSchema;
+  std::optional<std::string> trinoCatalog, trinoSchema;
   std::optional<bool> oracleGroupByPosition;
   struct OracleTablespace {
     OracleStorageKind kind;
@@ -700,6 +701,8 @@ void ScriptContext::invalidate() {
   d->names.sqlServerScalarsComplete = false;
   d->oracleTransaction = Impl::OracleTransaction::Current;
   d->oracleSessionSchema.reset();
+  d->trinoCatalog.reset();
+  d->trinoSchema.reset();
   d->oracleGroupByPosition.reset();
   d->oracleTablespaces.clear();
   d->names.tiDbReadContext = TiDbReadContext::Current;
@@ -731,6 +734,8 @@ std::vector<std::string> ScriptContext::sqlServerCursorNames(bool globalOnly, st
 }
 NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext result) const {
   if (d->oracleSessionSchema) result.schema = *d->oracleSessionSchema;
+  if (d->trinoCatalog) result.database = *d->trinoCatalog;
+  if (d->trinoSchema) result.schema = *d->trinoSchema;
   if (d->oracleGroupByPosition) result.oracleGroupByPositionEnabled = *d->oracleGroupByPosition;
   if (d->dialect == Dialect::TiDB) result.tiDbReadContext = d->names.tiDbReadContext;
   if (d->dialect == Dialect::PostgreSQL) {
@@ -2174,6 +2179,14 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     return {};
   }
   if (q.db2SetPath) return observeDb2Path(d->names, *q.db2SetPath);
+  if (q.trinoSession) {
+    const auto &setting = *q.trinoSession;
+    if (setting.action == TrinoSessionAction::Use && !setting.name.empty()) {
+      if (setting.name.size() == 2) d->trinoCatalog = setting.name.front();
+      d->trinoSchema = setting.name.back();
+    }
+    return {};
+  }
   if (q.db2SetIsolation) {
     d->names.db2SessionIsolation = q.db2SetIsolation->level;
     return {};

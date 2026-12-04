@@ -21,6 +21,15 @@ const char *inspectionKindName(InspectionKind kind) {
   case InspectionKind::Errors: return "ERRORS";
   case InspectionKind::CreateDefinition: return "CREATE";
   case InspectionKind::Describe: return "DESCRIBE";
+  case InspectionKind::Catalogs: return "CATALOGS";
+  case InspectionKind::Schemas: return "SCHEMAS";
+  case InspectionKind::Functions: return "FUNCTIONS";
+  case InspectionKind::SessionProperties: return "SESSION";
+  case InspectionKind::TableStatistics: return "STATS";
+  case InspectionKind::Roles: return "ROLES";
+  case InspectionKind::CurrentRoles: return "CURRENT ROLES";
+  case InspectionKind::RoleGrants: return "ROLE GRANTS";
+  case InspectionKind::Grants: return "GRANTS";
   case InspectionKind::ReplicaStatus: case InspectionKind::Replicas:
   case InspectionKind::BinaryLogStatus: case InspectionKind::BinaryLogs:
     return mysqlReplicationInspectionName(kind, false);
@@ -47,6 +56,8 @@ const char *inspectionObjectName(InspectionObject object) {
   case InspectionObject::Event: return "EVENT";
   case InspectionObject::TableGroup: return "TABLEGROUP";
   case InspectionObject::Sequence: return "SEQUENCE";
+  case InspectionObject::Schema: return "SCHEMA";
+  case InspectionObject::MaterializedView: return "MATERIALIZED VIEW";
   }
   return "UNKNOWN";
 }
@@ -356,9 +367,53 @@ TableDefinition inspectionOutput(const ModelInspection &inspection,
                                  const LanguageOptions &options) {
   TableDefinition output;
   output.name = "__inspection_output";
-  auto add = [&](const char *name, ValueType type = ValueType::String) {
-    output.columns.push_back({name, type});
+  auto add = [&](std::string name, ValueType type = ValueType::String) {
+    output.columns.push_back({std::move(name), type});
   };
+  if (context.dialect == Dialect::Trino) {
+    switch (inspection.kind) {
+    case InspectionKind::Catalogs: add("Catalog"); break;
+    case InspectionKind::Schemas: add("Schema"); break;
+    case InspectionKind::Tables: add("Table"); break;
+    case InspectionKind::Columns:
+    case InspectionKind::Describe:
+      add("Column"); add("Type"); add("Extra"); add("Comment");
+      break;
+    case InspectionKind::CreateDefinition:
+      switch (inspection.object) {
+      case InspectionObject::Table: add("Create Table"); break;
+      case InspectionObject::Schema: add("Create Schema"); break;
+      case InspectionObject::View: add("Create View"); break;
+      case InspectionObject::MaterializedView: add("Create Materialized View"); break;
+      case InspectionObject::Function: add("Create Function"); break;
+      default: output.complete = output.arityKnown = false; break;
+      }
+      break;
+    case InspectionKind::Functions:
+      add("Function"); add("Return Type"); add("Argument Types"); add("Function Type");
+      add("Deterministic", ValueType::Boolean); add("Description");
+      break;
+    case InspectionKind::SessionProperties:
+      add("Name"); add("Value"); add("Default"); add("Type"); add("Description");
+      break;
+    case InspectionKind::TableStatistics:
+      add("column_name");
+      for (auto metric : {"data_size", "distinct_values_count", "nulls_fraction", "row_count"})
+        add(metric, ValueType::Decimal);
+      add("low_value"); add("high_value");
+      break;
+    case InspectionKind::Roles:
+    case InspectionKind::CurrentRoles: add("Role"); break;
+    case InspectionKind::RoleGrants: add("Role Grants"); break;
+    case InspectionKind::Grants:
+      for (auto column : {"Grantor", "Grantor Type", "Grantee", "Grantee Type", "Catalog", "Schema", "Table",
+                          "Privilege", "Grantable", "With Hierarchy"}) add(column);
+      break;
+    default:
+      output.complete = output.arityKnown = false;
+    }
+    return output;
+  }
   switch (inspection.kind) {
   case InspectionKind::Databases: add("Database"); break;
   case InspectionKind::Tables: {
@@ -438,6 +493,11 @@ TableDefinition inspectionOutput(const ModelInspection &inspection,
       add("Table");
       add("Create Table");
     }
+    break;
+  case InspectionKind::Catalogs: case InspectionKind::Schemas: case InspectionKind::Functions:
+  case InspectionKind::SessionProperties: case InspectionKind::TableStatistics: case InspectionKind::Roles:
+  case InspectionKind::CurrentRoles: case InspectionKind::RoleGrants: case InspectionKind::Grants:
+    output.complete = output.arityKnown = false;
     break;
   }
   return output;

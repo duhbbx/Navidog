@@ -5456,6 +5456,20 @@ public:
       }
       break;
     }
+    case StatementKind::TrinoSession: {
+      if (!trino() || program.sourceDialect != dialect || !q.trinoSession)
+        fail("Trino session statements require the native catalog and session semantics");
+      const auto &command = *q.trinoSession;
+      using Action = TrinoSessionAction;
+      put(command.action == Action::Use ? "USE " :
+          command.action == Action::SetProperty ? "SET SESSION " : "RESET SESSION ");
+      name(command.name);
+      if (command.action == Action::SetProperty) {
+        put(" = ");
+        expr(q, command.value);
+      }
+      break;
+    }
     case StatementKind::OracleSession: {
       if (!oracle() || program.sourceDialect != dialect || !q.oracleSession || q.oracleSession->empty())
         fail("ALTER SESSION SET requires Oracle session settings");
@@ -6177,9 +6191,33 @@ public:
       break;
     }
     case StatementKind::Inspect: {
-      if (!mysql() || program.sourceDialect != dialect || !q.inspection)
-        fail("inspection statements require the original MySQL-family dialect");
+      if ((!mysql() && !trino()) || program.sourceDialect != dialect || !q.inspection)
+        fail("inspection statements require the source database's metadata semantics");
       const auto &inspection = *q.inspection;
+      if (trino()) {
+        if (inspection.kind == InspectionKind::Describe) {
+          put("DESCRIBE "); name(inspection.target);
+          break;
+        }
+        put("SHOW ");
+        put(inspectionKindName(inspection.kind));
+        if (inspection.kind == InspectionKind::CreateDefinition) {
+          put(" "); put(inspectionObjectName(inspection.object));
+          put(" "); name(inspection.target);
+        } else if (inspection.kind == InspectionKind::TableStatistics) {
+          put(" FOR ");
+          if (q.source) { put("("); statement(q.source); put(")"); }
+          else name(inspection.target);
+        } else if (inspection.kind == InspectionKind::Grants && !inspection.target.empty()) {
+          put(" ON "); put(inspectionObjectName(inspection.object));
+          put(" "); name(inspection.target);
+        } else if (!inspection.target.empty()) {
+          put(" FROM "); name(inspection.target);
+        }
+        if (inspection.pattern) { put(" LIKE "); expr(q, inspection.pattern); }
+        if (inspection.escape) { put(" ESCAPE "); expr(q, inspection.escape); }
+        break;
+      }
       if (inspection.kind == InspectionKind::DdlStatus ||
           inspection.kind == InspectionKind::DdlJobs) {
         if (dialect != Dialect::TiDB) fail("ADMIN SHOW DDL requires TiDB");

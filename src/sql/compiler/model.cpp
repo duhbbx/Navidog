@@ -689,7 +689,7 @@ public:
     }
     for (const auto &target : s.deleteTargets)
       m.deleteTargets.push_back(qualified(c, target));
-    if ((c.dialect == Dialect::Oracle || c.dialect == Dialect::TiDB || c.dialect == Dialect::Db2 ||
+    if ((c.dialect == Dialect::Oracle || c.dialect == Dialect::TiDB || c.dialect == Dialect::Db2 || c.dialect == Dialect::Trino ||
          c.dialect == Dialect::PostgreSQL) &&
         loweringDepth == 1)
       if (const auto *script = dynamic_cast<const ScriptContext *>(catalog))
@@ -2684,6 +2684,12 @@ public:
     }
     if (s.kind == StatementKind::UnlockTables)
       m.transactionEffect = TransactionEffect::Dynamic;
+    if (s.trinoSession) {
+      const auto &syntax = *s.trinoSession;
+      m.trinoSession = BasicTrinoSession<std::vector<std::string>>{
+          syntax.action, qualified(c, syntax.name), ids.at(syntax.value), syntax.origin};
+      m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
+    }
     if (s.inspection) {
       const auto &in = *s.inspection;
       ModelInspection inspection;
@@ -2694,14 +2700,18 @@ public:
       if (in.database) inspection.database = identifier(c, *in.database);
       if (in.column) inspection.column = identifier(c, *in.column);
       inspection.pattern = ids.at(in.pattern);
+      inspection.escape = ids.at(in.escape);
       inspection.jobCount = in.jobCount;
       inspection.diagnosticOptions = in.diagnosticOptions;
       inspection.legacyReplicationTerminology = in.legacyReplicationTerminology;
       inspection.replicationChannel = in.replicationChannel;
       const bool relation = in.kind == InspectionKind::Columns || in.kind == InspectionKind::Describe ||
+          in.kind == InspectionKind::TableStatistics ||
+          (in.kind == InspectionKind::Grants && in.object == InspectionObject::Table) ||
           in.kind == InspectionKind::Indexes || (in.kind == InspectionKind::CreateDefinition &&
-          (in.object == InspectionObject::Table || in.object == InspectionObject::View));
-      if (relation && catalog) {
+          (in.object == InspectionObject::Table || in.object == InspectionObject::View ||
+           in.object == InspectionObject::MaterializedView));
+      if (relation && catalog && !inspection.target.empty()) {
         auto targetName = inspection.target;
         if (inspection.database && targetName.size() == 1)
           targetName.insert(targetName.begin(), *inspection.database);
@@ -4449,7 +4459,11 @@ private:
       if (t.unpivot) for (const auto &input:t.unpivot->inputs)
         work.insert(work.end(),input.labels.begin(),input.labels.end());
     }
-    if (s.inspection) work.push_back(s.inspection->pattern);
+    if (s.inspection) {
+      work.push_back(s.inspection->pattern);
+      work.push_back(s.inspection->escape);
+    }
+    if (s.trinoSession) work.push_back(s.trinoSession->value);
     if (s.pragma) work.push_back(s.pragma->argument);
     if (s.sqliteMaintenance) work.push_back(s.sqliteMaintenance->filename);
     if (s.trigger) work.push_back(s.trigger->when);

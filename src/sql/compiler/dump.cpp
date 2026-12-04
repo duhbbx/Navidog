@@ -2459,6 +2459,18 @@ void oracleRoutineAlterJson(std::ostream &out, const std::optional<BasicOracleRo
   oracleSettingsJson(out, alter->settings);
   out << '}';
 }
+template<class QName, class WriteName>
+void trinoSessionJson(std::ostream &out, const std::optional<BasicTrinoSession<QName>> &spec, WriteName writeName) {
+  if (!spec) return;
+  using Action = TrinoSessionAction;
+  out << ",\"trinoSession\":{\"action\":" << json(spec->action == Action::Use ? "USE" :
+      spec->action == Action::SetProperty ? "SET SESSION" : "RESET SESSION") << ",\"name\":";
+  writeName(spec->name);
+  if (spec->value) out << ",\"value\":" << spec->value;
+  out << ",\"origin\":";
+  range(out, spec->origin);
+  out << '}';
+}
 template<class Spec, class WriteName, class WriteTarget>
 void inspectionJson(std::ostream &out, const std::optional<Spec> &inspection,
                     WriteName writeName, WriteTarget writeTarget) {
@@ -2478,6 +2490,7 @@ void inspectionJson(std::ostream &out, const std::optional<Spec> &inspection,
   if (value.database) writeName(*value.database); else out << "null";
   out << ",\"column\":";
   if (value.column) writeName(*value.column); else out << "null";
+  if (value.escape) out << ",\"escape\":" << value.escape;
   if (value.jobCount) out << ",\"jobCount\":" << *value.jobCount;
   if (const auto &diagnostics = value.diagnosticOptions) {
     out << ",\"diagnosticOptions\":{\"countOnly\":" << (diagnostics->countOnly ? "true" : "false");
@@ -3290,6 +3303,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   transactionJson(out, s.transaction, [&](const auto &n) { names(out, c, {n}); });
   oracleSessionJson(out, s.oracleSession);
   db2SchemaJson(out, s.db2Schema);
+  trinoSessionJson(out, s.trinoSession, [&](const auto &q) { names(out, c, q); });
   postgresSearchPathJson(out, s.postgresSearchPath.get());
   postgresRuntimeSettingJson(out, s.postgresRuntimeSetting.get());
   postgresRoleJson(out, s.postgresRole, [&](const auto &part) { namePartJson(out, c, part); });
@@ -3633,6 +3647,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     transactionJson(out, m.transaction, [&](const auto &n) { out << json(n); });
     oracleSessionJson(out, m.oracleSession);
     db2SchemaJson(out, m.db2Schema);
+    trinoSessionJson(out, m.trinoSession, [&](const auto &q) { strings(out, q); });
     postgresSearchPathJson(out, m.postgresSearchPath.get());
     postgresRuntimeSettingJson(out, m.postgresRuntimeSetting.get());
     postgresRoleJson(out, m.postgresRole, [&](const auto &name) { out << json(name); });

@@ -8176,6 +8176,10 @@ class Completer {
       objectKind = CatalogObjectKind::Schema;
       expect = Expect::CatalogObject;
       return;
+    case NameCompletionKind::Database:
+      objectKind = CatalogObjectKind::Database;
+      expect = Expect::CatalogObject;
+      return;
     case NameCompletionKind::Sequence:
       objectKind = CatalogObjectKind::Sequence;
       expect = Expect::CatalogObject;
@@ -8946,14 +8950,17 @@ class Completer {
   }
   bool catalogQualifierMatches(const std::string &database,const std::string &schema) const {
     if (qualifier.empty()) return true;
-    if (dialect == Dialect::SQLServer && qualifier.size() == 2)
+    if ((dialect == Dialect::SQLServer || dialect == Dialect::Trino) && qualifier.size() == 2)
       return key(qualifier.front()) == key(database) && key(qualifier.back()) == key(schema);
+    if (dialect == Dialect::Trino && nameSite.kind == NameCompletionKind::Schema)
+      return qualifier.size() == 1 && key(qualifier.front()) == key(database);
     return qualifier.size() == 1 && key(qualifier.front()) == key(mysql(dialect) ? database : schema);
   }
   NameResolutionContext qualifiedCatalogContext() const {
     auto lookup = names;
     if ((mysql(dialect) && qualifier.size() == 1) ||
-        (dialect == Dialect::SQLServer && qualifier.size() == 2))
+        ((dialect == Dialect::SQLServer || dialect == Dialect::Trino) && qualifier.size() == 2) ||
+        (dialect == Dialect::Trino && nameSite.kind == NameCompletionKind::Schema && qualifier.size() == 1))
       lookup.database = qualifier.front();
     return lookup;
   }
@@ -9067,6 +9074,7 @@ class Completer {
             name.size() + (opened ? 0 : 1));
       }
     }
+    if (dialect == Dialect::Trino && qualifier.empty() && !onlyFunctions) trinoCatalogPrefixes();
     if (dialect == Dialect::Trino && kind == NameCompletionKind::RowSource &&
         !quotedPrefix && qualifier.empty()) {
       const auto next = skipHorizontal(result.replacement.end);
@@ -9125,11 +9133,25 @@ class Completer {
       }
     }
   }
+  void trinoCatalogPrefixes() {
+    if (!catalog) return;
+    auto lookup = names;
+    lookup.database.clear();
+    const auto catalogs = catalog->listObjects(lookup, CatalogObjectKind::Database, options.maxCatalogEntries + 1);
+    result.truncated |= catalogs.size() > options.maxCatalogEntries;
+    for (std::size_t i = 0; i < std::min(catalogs.size(), options.maxCatalogEntries); ++i) {
+      stop();
+      const auto &name = catalogs[i].name;
+      add(name, spelling(name, quotedPrefix) + ".", "Trino catalog", CompletionKind::Database, 65);
+    }
+  }
   void objects(CatalogObjectKind kind, std::optional<bool> tableValued = {}) {
     if(!catalog)return;
     const auto publicSynonym = kind == CatalogObjectKind::Synonym &&
         nameSite.kind == NameCompletionKind::OracleSynonym ? nameSite.oraclePublicSynonym : std::optional<bool>{};
     const bool tenantObject = kind == CatalogObjectKind::TableGroup;
+    if (dialect == Dialect::Trino && qualifier.empty() && kind != CatalogObjectKind::Database)
+      trinoCatalogPrefixes();
     if (tenantObject && !qualifier.empty()) return;
     if(qualifier.empty() && kind!=CatalogObjectKind::Schema && kind!=CatalogObjectKind::Database &&
        !tenantObject && !publicSynonym.value_or(false)) {
@@ -9191,7 +9213,9 @@ class Completer {
       {CatalogObjectKind::TableGroup,CompletionKind::TableGroup},
       {CatalogObjectKind::Publication,CompletionKind::Keyword},{CatalogObjectKind::Subscription,CompletionKind::Keyword}};
     auto found=kinds.find(kind);if(found==kinds.end())return;
-    auto list=catalog->listObjects(qualifiedCatalogContext(),kind,options.maxCatalogEntries+1);
+    auto lookup = qualifiedCatalogContext();
+    if (dialect == Dialect::Trino && kind == CatalogObjectKind::Database) lookup.database.clear();
+    auto list=catalog->listObjects(lookup,kind,options.maxCatalogEntries+1);
     result.truncated|=list.size()>options.maxCatalogEntries;
     for(std::size_t i=0;i<std::min(list.size(),options.maxCatalogEntries);++i)emit(list[i],found->second);
   }
@@ -9689,13 +9713,15 @@ class Completer {
         words.insert(words.end(), {"GRANT", "REVOKE"});
       if (dialect == Dialect::Trino)
         words = {"SELECT", "WITH", "VALUES", "TABLE", "INSERT INTO", "UPDATE", "DELETE FROM", "MERGE INTO",
-                 "CREATE TABLE", "CREATE VIEW", "ALTER TABLE", "DROP", "EXPLAIN"};
+                 "CREATE TABLE", "CREATE VIEW", "ALTER TABLE", "DROP", "EXPLAIN", "SHOW", "DESCRIBE", "USE",
+                 "SET SESSION", "RESET SESSION"};
       if (dialect == Dialect::Firebird) {
         words = {"SELECT", "WITH", "INSERT INTO", "UPDATE", "UPDATE OR INSERT INTO", "DELETE FROM",
                  "CREATE TABLE", "CREATE VIEW", "CREATE INDEX", "CREATE SEQUENCE", "ALTER TABLE",
                  "DROP", "COMMIT", "ROLLBACK", "CREATE FUNCTION", "CREATE PROCEDURE", "EXECUTE BLOCK"};
         if (routineHeader) words = {"SELECT", "WITH", "INSERT INTO", "UPDATE", "UPDATE OR INSERT INTO",
-                                    "DELETE FROM", "MERGE INTO", "BEGIN", "EXIT"};
+                                    "DELETE FROM", "MERGE INTO", "BEGIN", "EXIT", "FOR SELECT", "FOR WITH",
+                                    "WHILE", "IF", "SUSPEND", "OPEN", "FETCH", "CLOSE"};
       }
       if (dialect == Dialect::SQLServer) words.push_back("DENY");
       if (!routineHeader && (dialect == Dialect::MySQL || dialect == Dialect::MariaDB))
