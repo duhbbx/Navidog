@@ -54,10 +54,10 @@ QIcon navigationObjectIcon(const QString& kind, bool expandable = false) {
             const QIcon icon(":/navigation-icons/" + asset + ".png");
             for (const auto* value : kinds) result.insert(QString::fromLatin1(value), icon);
         };
-        add("database", {"database"});
+        add("database", {"database", "redisDatabase"});
         add("database-inactive", {"inactiveDatabase"});
         add("schema", {"schema"});
-        add("folder", {"connectionGroup", "tableGroup", "queryLibrary", "querySnippets", "snippetGroup", "etcdDirectory"});
+        add("folder", {"redisQuery", "connectionGroup", "tableGroup", "queryLibrary", "querySnippets", "snippetGroup", "etcdDirectory"});
         add("table", {"table", "tables", "mongoCollection", "mongoCollections", "tdChildren", "tdStables"});
         add("view", {"view", "views"});
         add("materialized-view", {"materializedView", "materializedViews"});
@@ -677,7 +677,15 @@ void NavigationPane::activate(QTreeWidgetItem *item) {
         openConnection(item);
         return;
     }
-    if (node.kind == "redisKeys") { emit objectsRequested(item); return; }
+    if (node.kind == "redisKeys" || node.kind == "redisQuery") {
+        emit objectsRequested(item);
+        return;
+    }
+    if (node.kind == "redisDatabase") {
+        item->setExpanded(true);
+        emit objectsRequested(item);
+        return;
+    }
     if (node.kind == "querySnippet") { emit snippetRequested(node.key); return; }
     if (node.kind == "querySnippets" || node.kind == "queryLibrary" || node.kind == "snippetGroup") {
         emit queryLibraryRequested(item->data(0, ProfileRole).toString(), node.database, node.schema, node.key);
@@ -1388,6 +1396,7 @@ NavigationPane::addCatalogItem(QTreeWidgetItem *parent, const QString &id,
     auto *item = node.kind == "connection"
                      ? (parent ? new NavigationOrderItem(parent, {node.name})
                                : new NavigationOrderItem(tree_, {node.name}))
+                     : node.kind == "redisDatabase" ? new NavigationOrderItem({node.name})
                      : (parent ? new QTreeWidgetItem({node.name})
                                : new QTreeWidgetItem(tree_, {node.name}));
     if (parent && node.kind != "connection")
@@ -1410,6 +1419,16 @@ NavigationPane::addCatalogItem(QTreeWidgetItem *parent, const QString &id,
     if (node.kind == "column")
         return item;
     item->setIcon(0, navigationObjectIcon(node.kind, node.expandable));
+    if (node.kind == "redisDatabase") {
+        item->setData(0, NavigationOrderRole, node.database.toInt());
+        item->setData(0, LoadedRole, true);
+        navidog::CatalogNode query;
+        query.kind = "redisQuery";
+        query.name = "查询";
+        query.database = node.database;
+        query.expandable = false;
+        addCatalogItem(item, id, query);
+    }
     if (node.kind == "querySnippets" || node.kind == "snippetGroup") {
         item->setData(0,LoadedRole,true);
         renderSnippetChildren(item,node.kind == "snippetGroup" ? node.key : QString{});
@@ -1933,6 +1952,8 @@ void NavigationPane::applyCatalogResult(const QString &request,
             renderTableFolder(item, result.nodes, result.truncated);
         else
             reconcileCatalogChildren(item, result.nodes, result.truncated);
+        if (!result.nodes.isEmpty() && result.nodes.first().kind == "redisDatabase")
+            item->sortChildren(0, Qt::AscendingOrder);
         if (result.truncated) {
             auto *more =
                 new QTreeWidgetItem({"已达到对象读取上限，列表可能不完整"});
@@ -2049,7 +2070,7 @@ void NavigationPane::applyFilter(const QString &text, bool revealMatches) {
                 item->text(0).contains(text, Qt::CaseInsensitive);
             bool visible = match, childVisible = false;
             const bool connectionGroup = item->data(0, GroupRole).isValid();
-            const bool countChildren = objectNavigation_.showCounts &&
+            const bool countChildren = objectNavigation_.showCounts && node.kind != "redisDatabase" &&
                 (connectionGroup || item->data(0, LoadedRole).toBool());
             int count = 0;
             for (int i = 0; i < item->childCount(); ++i) {
@@ -2076,6 +2097,10 @@ void NavigationPane::applyFilter(const QString &text, bool revealMatches) {
                 }
             }
             QString suffix;
+            if (objectNavigation_.showCounts && node.kind == "redisDatabase") {
+                const auto keys = node.tableProperties.value("REDIS_KEY_COUNT").toLongLong();
+                if (keys > 0) suffix = QString(" (%1)").arg(keys);
+            }
             if (countChildren)
                 suffix = QString("  (%1%2)").arg(count).arg(
                     item->data(0, CatalogTruncatedRole).toBool() ? "+" : "");

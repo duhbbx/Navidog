@@ -392,6 +392,11 @@ bool QuerySessionController::runWithInlineErrors(const navidog::ConnectionProfil
 }
 
 void QuerySessionController::complete(const navidog::QueryOutcome &outcome) {
+    if (!pending_.contains(outcome.sessionId) && !inlineErrorSessions_.contains(outcome.sessionId)) {
+        if (!outcome.serverVersion.isEmpty())
+            emit serverInfoReceived(outcome.profileId, outcome.serverVersion, outcome.detectedVersion);
+        return;
+    }
     const navidog::OperationTimer timing(navidog::TimedOperation::ApplyQueryResults);
     const auto request = pending_.take(outcome.sessionId);
     const bool inlineError = inlineErrorSessions_.remove(outcome.sessionId);

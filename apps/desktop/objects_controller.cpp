@@ -91,8 +91,12 @@ void MainWindow::openObjects(QTreeWidgetItem *item, bool activate) {
   if (!item)
     return;
   auto node = item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>();
-  if (node.kind == "redisKeys") {
-    if (activate) openRedisBrowser(item->data(0, Qt::UserRole).toString(), node.database);
+  if (node.kind == "redisKeys" || node.kind == "redisDatabase" || node.kind == "redisQuery") {
+    if (activate) {
+      const auto id = item->data(0, Qt::UserRole).toString();
+      if (node.kind == "redisQuery") newQuery({}, id, node.database);
+      else openRedisBrowser(id, node.database);
+    }
     return;
   }
   if (!QStringList{"tables", "tableGroup", "views", "materializedViews", "functions", "procedures", "triggers"}

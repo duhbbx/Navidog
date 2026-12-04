@@ -1,4 +1,4 @@
-#include "navidog/database.hpp"
+#include "navidog/catalog.hpp"
 #include "navidog/redis_commands.hpp"
 #include "navidog/driver_packages.hpp"
 #include "navidog/ssh_tunnel.hpp"
@@ -133,6 +133,7 @@ class RedisWire {
     std::unique_ptr<QTcpSocket> socket_;
     std::unique_ptr<redisReader, decltype(&redisReaderFree)> reader_{nullptr, api_.redisReaderFree};
     int readTimeoutMs_ = 5000, writeTimeoutMs_ = 5000;
+    qint64 unparsedBytes_ = 0;
 
     [[noreturn]] void ioError(const QString &message) {
         const auto reason = socket_->errorString();
@@ -160,7 +161,7 @@ public:
         return socket_ && socket_->state() == QAbstractSocket::ConnectedState && !reader_->err;
     }
 
-    Reply command(const QVector<QByteArray>& arguments) {
+    void send(const QVector<QByteArray>& arguments) {
         QByteArray wire = '*' + QByteArray::number(arguments.size()) + "\r\n";
         for (const auto& argument : arguments) {
             if (argument.size() + 32 > wireLimit - wire.size()) fail("Redis 请求超过大小限制");
@@ -172,18 +173,24 @@ public:
             if (writeDeadline.hasExpired() || !socket_->waitForBytesWritten(int(writeDeadline.remainingTime())))
                 ioError("Redis 写入超时或连接已关闭");
         }
+    }
+
+    Reply command(const QVector<QByteArray>& arguments) {
+        send(arguments);
         return readReply(QDeadlineTimer(readTimeoutMs_));
     }
 
     Reply readReply(QDeadlineTimer readDeadline, const Cancellation &cancel = {}) {
-        qint64 received = 0;
         for (;;) {
             void *parsed = nullptr;
             if (api_.redisReaderGetReply(reader_.get(), &parsed) != REDIS_OK) {
                 socket_->abort();
                 fail("Redis 响应格式无效：" + QString::fromUtf8(reader_->errstr));
             }
-            if (parsed) return Reply(static_cast<redisReply*>(parsed), api_.freeReplyObject);
+            if (parsed) {
+                unparsedBytes_ = 0;
+                return Reply(static_cast<redisReply*>(parsed), api_.freeReplyObject);
+            }
             if (cancel && (cancel->load() || readDeadline.hasExpired()))
                 return Reply(nullptr, api_.freeReplyObject);
             if (readDeadline.hasExpired()) ioError("Redis 读取超时");
@@ -195,8 +202,8 @@ public:
                 }
             }
             const auto bytes = socket_->read(65536);
-            received += bytes.size();
-            if (received > wireLimit) {
+            unparsedBytes_ += bytes.size();
+            if (unparsedBytes_ > wireLimit) {
                 socket_->abort();
                 fail("Redis 单次响应超过 16 MiB，请缩小读取范围");
             }
@@ -254,7 +261,7 @@ class RedisDatabase final : public Database {
 
     ConnectionProfile profile_;
     QVector<RedisEndpoint> seeds_;
-    std::unique_ptr<RedisWire> primary_;
+    std::unique_ptr<RedisWire> primary_, subscription_;
     RedisEndpoint primaryEndpoint_, bootstrap_;
     std::map<RedisEndpoint, std::unique_ptr<RedisWire>> nodes_;
     QVector<SlotRange> slots_;
@@ -264,6 +271,7 @@ class RedisDatabase final : public Database {
     int database_ = 0;
     bool readOnly_ = false;
     bool inMulti_ = false;
+    qlonglong subscriptionCount_ = 0;
     QElapsedTimer primaryCheck_;
 
     ConnectionProfile at(const RedisEndpoint &endpoint) const {
@@ -409,6 +417,57 @@ class RedisDatabase final : public Database {
             }
         }
         fail("Redis Cluster 无可用种子节点 · " + last);
+    }
+
+    static constexpr int databaseListLimit = 1000;
+
+    int databaseCount(const Cancellation &cancel) {
+        const auto config = command({"CONFIG", "GET", "databases"});
+        if (config->type == REDIS_REPLY_ARRAY && config->elements == 2 &&
+            replyBytes(*config->element[0]) == "databases") {
+            bool ok = false;
+            const auto count = replyBytes(*config->element[1]).toInt(&ok);
+            if (ok && count > 0) return count;
+        }
+        if (cancel->load()) return 0;
+
+        // ACLs and proxies may hide CONFIG. Probe only on a separate connection
+        // so the catalog session keeps its selected database.
+        try {
+            RedisWire probe(at(primaryEndpoint_));
+            int firstOutOfRange = databaseListLimit, firstUntested = 0;
+            while (firstUntested <= firstOutOfRange && !cancel->load()) {
+                const int index = firstUntested + (firstOutOfRange - firstUntested) / 2;
+                const auto selected = probe.command({"SELECT", QByteArray::number(index)});
+                if (selected->type == REDIS_REPLY_STATUS && replyBytes(*selected) == "OK")
+                    firstUntested = index + 1;
+                else if (selected->type == REDIS_REPLY_ERROR &&
+                         replyBytes(*selected).endsWith("DB index is out of range"))
+                    firstOutOfRange = index - 1;
+                else
+                    return 0;
+            }
+            return firstUntested;
+        } catch (const std::exception &) {
+            return 0;
+        }
+    }
+
+    QHash<int, qint64> databaseKeyCounts() {
+        QHash<int, qint64> counts;
+        const auto reply = command({"INFO", "KEYSPACE"});
+        if (reply->type != REDIS_REPLY_STRING) return counts;
+        for (const auto &line : replyBytes(*reply).split('\n')) {
+            if (!line.startsWith("db")) continue;
+            const int separator = line.indexOf(":keys=");
+            const int comma = line.indexOf(',', separator + 6);
+            if (separator <= 2 || comma <= separator + 6) continue;
+            bool indexOk = false, countOk = false;
+            const int index = line.mid(2, separator - 2).toInt(&indexOk);
+            const auto count = line.mid(separator + 6, comma - separator - 6).toLongLong(&countOk);
+            if (indexOk && index >= 0 && countOk && count > 0) counts.insert(index, count);
+        }
+        return counts;
     }
 
     static bool keyed(const QByteArray &verb) {
@@ -676,6 +735,37 @@ public:
         return result;
     }
 
+    CatalogResult nativeCatalog(const CatalogNode &node, const Cancellation &cancel) override {
+        CatalogResult result;
+        if (node.kind != "connection") return result;
+        if (cancel->load()) { result.cancelled = true; return result; }
+
+        const bool cluster = profile_.redis.mode == RedisMode::Cluster;
+        const int total = cluster ? 1 : databaseCount(cancel);
+        if (cancel->load()) { result.cancelled = true; return result; }
+        const auto counts = cluster ? QHash<int, qint64>{} : databaseKeyCounts();
+        if (cancel->load()) { result.cancelled = true; return result; }
+
+        const auto appendDatabase = [&](int index) {
+            CatalogNode database;
+            database.kind = "redisDatabase";
+            database.database = QString::number(index);
+            database.name = "db" + database.database;
+            if (total == 0) database.detail = "当前连接无法枚举其他 Redis 逻辑库";
+            if (const auto count = counts.value(index); count > 0)
+                database.tableProperties.insert("REDIS_KEY_COUNT", count);
+            result.nodes.append(std::move(database));
+        };
+        if (total == 0) {
+            appendDatabase(database_);
+        } else {
+            for (int index = 0; index < qMin(total, databaseListLimit); ++index)
+                appendDatabase(index);
+            result.truncated = total > databaseListLimit;
+        }
+        return result;
+    }
+
     QueryResult redisKeys(QueryLimits limits, const Cancellation& cancel) override {
         QueryResult result;
         RedisScanRequest cursor;
@@ -898,6 +988,10 @@ public:
         if (request.operation == Op::Analyze)
             return inspectKeys(request, limits, cancel);
         if (request.operation == Op::Monitor) return monitor(request, limits, cancel, preview);
+        if (request.operation == Op::SlowLog) return slowLog(request, limits, cancel);
+        if (request.operation == Op::PubSubOpen || request.operation == Op::PubSubSubscribe ||
+            request.operation == Op::PubSubRead || request.operation == Op::PubSubPublish)
+            return pubSub(request, limits, cancel);
         if (request.operation == Op::Snapshot) return snapshot(request, limits, cancel);
         if (readOnly_) { result.error = "Redis 只读连接不能修改数据"; return result; }
         return applyChanges(request, limits, cancel);
@@ -1193,6 +1287,113 @@ private:
         result.affectedRows = seen.size();
         result.truncated |= cursor.cursor != "0" || seen.size() >= budget || result.cellTruncated;
         result.cancelled = cancel->load();
+        return result;
+    }
+
+    QueryResult slowLog(const RedisOperationRequest &request, QueryLimits limits, const Cancellation &cancel) {
+        QueryResult result;
+        result.columns = QStringList{"ID", "时间", "耗时（μs）", "命令", "来源", "客户端"};
+        const auto count = qBound(qint64(1), request.number, qint64(500));
+        const auto reply = command({"SLOWLOG", "GET", QByteArray::number(count)});
+        if (reply->type != REDIS_REPLY_ARRAY) {
+            result.error = "无法读取 Redis 慢日志：" + QString::fromUtf8(replyBytes(*reply));
+            return result;
+        }
+        for (size_t i = 0; i < reply->elements && !cancel->load(); ++i) {
+            const auto &entry = *reply->element[i];
+            if (entry.type != REDIS_REPLY_ARRAY || entry.elements < 4) continue;
+            const auto &args = *entry.element[3];
+            if (args.type != REDIS_REPLY_ARRAY || entry.element[0]->type != REDIS_REPLY_INTEGER ||
+                entry.element[1]->type != REDIS_REPLY_INTEGER || entry.element[2]->type != REDIS_REPLY_INTEGER)
+                continue;
+            QStringList commandText;
+            for (size_t j = 0; j < qMin(size_t(32), args.elements); ++j) {
+                const auto argument = replyBytes(*args.element[j]);
+                const auto bounded = argument.left(256);
+                commandText << (bounded.contains(' ') ? quoteRedisArgument(bounded) : displayKey(bounded));
+                if (argument.size() > bounded.size()) commandText << "…";
+            }
+            if (args.elements > 32) commandText << "…";
+            const auto extra = [&entry](size_t index) {
+                return index < entry.elements ? displayKey(replyBytes(*entry.element[index]).left(256)) : QString{};
+            };
+            if (!addRow(result, limits, {qlonglong(entry.element[0]->integer),
+                    QDateTime::fromSecsSinceEpoch(entry.element[1]->integer).toString("yyyy-MM-dd HH:mm:ss"),
+                    qlonglong(entry.element[2]->integer), commandText.join(' '), extra(4), extra(5)}))
+                break;
+        }
+        result.cancelled = cancel->load();
+        return result;
+    }
+
+    QueryResult pubSub(const RedisOperationRequest &request, QueryLimits limits, const Cancellation &cancel) {
+        using Op = RedisOperation;
+        QueryResult result;
+        const auto operation = request.operation;
+        if (operation == Op::PubSubOpen) {
+            ensureSentinelPrimary();
+            const auto endpoint = profile_.redis.mode == RedisMode::Cluster ? bootstrap_ : primaryEndpoint_;
+            subscription_ = std::make_unique<RedisWire>(at(endpoint));
+            subscriptionCount_ = 0;
+            return result;
+        }
+        if (operation == Op::PubSubPublish) {
+            if (readOnly_) { result.error = "Redis 只读连接不能发布消息"; return result; }
+            if (request.field.isEmpty() || request.field.size() > 1024 || request.value.size() > 65536) {
+                result.error = "频道或消息超过发布限制";
+                return result;
+            }
+            const auto reply = command({"PUBLISH", request.field, request.value});
+            if (reply->type == REDIS_REPLY_INTEGER) result.affectedRows = qint64(reply->integer);
+            else result.error = "Redis 发布失败：" + QString::fromUtf8(replyBytes(*reply));
+            return result;
+        }
+        result.columns = QStringList{"接收时间", "频道", "模式", "消息"};
+        if (!subscription_) { result.error = "请先连接发布／订阅"; return result; }
+        const bool subscribe = operation == Op::PubSubSubscribe;
+        const QByteArray subscribeVerb = request.number == 1 ? QByteArray("psubscribe") : QByteArray("subscribe");
+        if (subscribe) {
+            if (request.field.isEmpty() || request.field.size() > 1024) {
+                result.error = "频道或模式长度无效";
+                return result;
+            }
+            if (subscriptionCount_ >= 128) {
+                result.error = "已达到 128 个订阅的上限";
+                return result;
+            }
+            subscription_->send({subscribeVerb.toUpper(), request.field});
+        }
+        QDeadlineTimer deadline(subscribe ? 3000 : 80);
+        bool acknowledged = !subscribe;
+        for (int frame = 0; frame < 128 && !cancel->load() && !deadline.hasExpired(); ++frame) {
+            const auto reply = subscription_->readReply(deadline, cancel);
+            if (!reply) break;
+            if (reply->type == REDIS_REPLY_ERROR) {
+                result.error = "Redis 订阅请求失败：" + QString::fromUtf8(replyBytes(*reply));
+                return result;
+            }
+            if (reply->type != REDIS_REPLY_ARRAY || reply->elements < 3) continue;
+            const auto verb = replyBytes(*reply->element[0]);
+            if (subscribe && verb == subscribeVerb && replyBytes(*reply->element[1]) == request.field) {
+                acknowledged = true;
+                if (reply->element[2]->type == REDIS_REPLY_INTEGER)
+                    subscriptionCount_ = reply->element[2]->integer;
+                break;
+            }
+            const bool pattern = verb == "pmessage" && reply->elements == 4;
+            if (!pattern && !(verb == "message" && reply->elements == 3)) continue;
+            const auto value = [&reply](size_t index) {
+                const auto bytes = replyBytes(*reply->element[index]);
+                const auto display = displayKey(bytes.left(4096));
+                return bytes.size() > 4096 ? display + "…" : display;
+            };
+            if (!addRow(result, limits, {QDateTime::currentDateTime().toString("HH:mm:ss.zzz"),
+                        value(pattern ? 2 : 1), pattern ? value(1) : QString{}, value(pattern ? 3 : 2)}) &&
+                acknowledged) break;
+        }
+        result.cancelled = cancel->load();
+        if (!acknowledged && !result.cancelled) result.error = "Redis 未确认订阅，已断开此订阅会话";
+        if (!acknowledged || result.cancelled) subscription_.reset();
         return result;
     }
 

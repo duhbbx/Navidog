@@ -209,15 +209,6 @@ std::optional<navidog::ConnectionProfile> ConnectionController::authenticatedPro
     if (profile == profiles_.end()) return {};
     if (profile->driver != navidog::DatabaseKind::Ssh) {
         if (!promptPassword(*profile)) return {};
-        if (profile->driver == navidog::DatabaseKind::Redis &&
-            profile->redis.mode == navidog::RedisMode::Sentinel && profile->redis.sentinelAuthentication &&
-            profile->redis.sentinelPassword.isEmpty()) {
-            bool accepted = false;
-            const auto password = QInputDialog::getText(owner_, "Redis Sentinel 密码",
-                profile->name, QLineEdit::Password, {}, &accepted);
-            if (!accepted || password.isEmpty()) return {};
-            profile->redis.sentinelPassword = password;
-        }
         auto authenticated = *profile;
         if (navidog::isRedisFamily(authenticated.driver) &&
             sshEnvironment(authenticated) == navidog::SshEnvironment::Production)
@@ -340,6 +331,14 @@ bool ConnectionController::promptPassword(navidog::ConnectionProfile &p) {
         if (!ok)
             return false;
         p.ssl.damengKeystorePassword = password.isEmpty() ? QStringLiteral("changeit") : password;
+    }
+    if (p.driver == navidog::DatabaseKind::Redis && p.redis.mode == navidog::RedisMode::Sentinel &&
+        p.redis.sentinelAuthentication && p.redis.sentinelPassword.isEmpty()) {
+        bool accepted = false;
+        const auto password = QInputDialog::getText(owner_, "Redis Sentinel 密码",
+            p.name, QLineEdit::Password, {}, &accepted);
+        if (!accepted || password.isEmpty()) return false;
+        p.redis.sentinelPassword = password;
     }
     if (p.driver == navidog::DatabaseKind::Ssh || p.driver == navidog::DatabaseKind::SQLite ||
         p.credentialSource == navidog::CredentialSource::Passwordless ||

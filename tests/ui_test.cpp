@@ -138,6 +138,167 @@ class UiTest : public QObject {
     }
 
 private slots:
+    void redisNavigationOpensIndependentLogicalDatabases() {
+        using namespace navidog;
+        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_REDIS_LOGICAL_DB_PORT");
+        if (!port || !availableDrivers().contains(DatabaseKind::Redis)) QSKIP("需要临时 Redis 多库实例");
+
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        ConnectionProfile profile;
+        profile.id = "redis-logical-databases";
+        profile.name = "Redis 测试连接";
+        profile.driver = DatabaseKind::Redis;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.database = "8";
+        profile.tls = false;
+        profile.credentialSource = CredentialSource::Passwordless;
+        {
+            auto seed = profile;
+            seed.database = "0";
+            auto zero = connectDatabase(seed);
+            QVERIFY(zero->execute("SET nav:zero one", {}, cancellation()).error.isEmpty());
+            auto eight = connectDatabase(profile);
+            QVERIFY(eight->execute("SET nav:eight '{\"ready\":true}'", {}, cancellation()).error.isEmpty());
+            QVERIFY(eight->execute("SET nav:second second", {}, cancellation()).error.isEmpty());
+            QVERIFY(eight->execute("SET nav:third third", {}, cancellation()).error.isEmpty());
+        }
+        ProfileStore(localStorePath(directory.path())).saveWorkspace({{profile}, {}});
+        MainWindow window(directory.path());
+        window.show();
+        auto *navigation = window.findChild<NavigationPane *>();
+        auto *tree = window.findChild<QTreeWidget *>("connectionTree");
+        auto *tabs = window.findChild<QTabWidget *>("queryTabs");
+        QVERIFY(navigation && tree && tabs);
+        auto *root = navigation->connectionItem(profile.id);
+        QVERIFY(root);
+        navigation->openConnection(root);
+        QTRY_COMPARE(root->childCount(), 20);
+        QCOMPARE(root->child(0)->text(0), QString("db0"));
+        QCOMPARE(root->child(2)->text(0), QString("db2"));
+        QCOMPARE(root->child(10)->text(0), QString("db10"));
+        QCOMPARE(root->child(19)->text(0), QString("db19"));
+        QCOMPARE(root->child(0)->data(0, Qt::AccessibleDescriptionRole).toString().trimmed(), QString("(1)"));
+        QVERIFY(root->child(1)->data(0, Qt::AccessibleDescriptionRole).toString().isEmpty());
+
+        auto *zero = root->child(0);
+        tree->itemDoubleClicked(zero, 0);
+        auto *zeroBrowser = dynamic_cast<RedisBrowserPane *>(tabs->currentWidget());
+        QVERIFY(zeroBrowser);
+        QCOMPARE(zeroBrowser->database, QString("0"));
+        QVERIFY(zero->isExpanded());
+        QCOMPARE(zero->childCount(), 1);
+        QCOMPARE(zero->child(0)->text(0), QString("查询"));
+
+        auto *eight = root->child(8);
+        tree->itemDoubleClicked(eight, 0);
+        auto *eightBrowser = dynamic_cast<RedisBrowserPane *>(tabs->currentWidget());
+        QVERIFY(eightBrowser && eightBrowser != zeroBrowser);
+        QCOMPARE(eightBrowser->database, QString("8"));
+        auto *zeroKeys = zeroBrowser->findChild<QTreeWidget *>("redisKeyResults");
+        auto *eightKeys = eightBrowser->findChild<QTreeWidget *>("redisKeyResults");
+        QVERIFY(zeroKeys && eightKeys);
+        QTRY_COMPARE(zeroKeys->findItems("nav:zero", Qt::MatchExactly | Qt::MatchRecursive).size(), 1);
+        QTRY_COMPARE(eightKeys->findItems("nav:eight", Qt::MatchExactly | Qt::MatchRecursive).size(), 1);
+        QVERIFY(zeroKeys->findItems("nav:eight", Qt::MatchExactly | Qt::MatchRecursive).isEmpty());
+
+        auto *json = eightBrowser->findChild<QToolButton *>("redisFormatJson");
+        QVERIFY(json);
+        eightKeys->setCurrentItem(eightKeys->findItems("nav:eight", Qt::MatchExactly | Qt::MatchRecursive).first());
+        QTRY_VERIFY(json->isVisible());
+        json->click();
+        if (!qEnvironmentVariableIsEmpty("NAVIDOG_REDIS_NAVIGATION_SCREENSHOT"))
+            QVERIFY(window.grab().save(qEnvironmentVariable("NAVIDOG_REDIS_NAVIGATION_SCREENSHOT")));
+        tree->itemDoubleClicked(eight->child(0), 0);
+        auto *query = qobject_cast<QueryPane *>(tabs->currentWidget());
+        QVERIFY(query);
+        QCOMPARE(query->database, QString("8"));
+        QCOMPARE(tabs->tabText(tabs->currentIndex()), QString("db8 · 查询"));
+        tabs->setCurrentWidget(eightBrowser);
+        auto *detail = eightBrowser->findChild<QTableView *>("redisKeyDetails");
+        QVERIFY(detail);
+        QSignalSpy resets(detail->model(), &QAbstractItemModel::modelReset);
+        const auto keyItem = [eightKeys](const QString &name) {
+            return eightKeys->findItems(name, Qt::MatchExactly | Qt::MatchRecursive).value(0);
+        };
+        QVERIFY(keyItem("nav:second") && keyItem("nav:third"));
+        eightKeys->setCurrentItem(keyItem("nav:second"));
+        eightKeys->setCurrentItem(keyItem("nav:third"));
+        QCOMPARE(resets.size(), 0);
+        QCOMPARE(detail->model()->index(0, 0).data().toString(), QString("{\"ready\":true}"));
+        QTRY_COMPARE(detail->model()->index(0, 0).data().toString(), QString("third"));
+        QCOMPARE(resets.size(), 1);
+
+        auto *work = eightBrowser->findChild<QTabWidget *>("redisWorkspaceTools");
+        QVERIFY(work);
+        QCOMPARE(work->count(), 4);
+        work->setCurrentIndex(1);
+        auto *input = work->findChild<QLineEdit *>("redisInlineInput");
+        auto *output = work->findChild<QPlainTextEdit *>("redisInlineConsole");
+        auto *prompt = work->findChild<QLabel *>("redisInlinePrompt");
+        auto *hint = work->findChild<QLabel *>("redisInlineHint");
+        auto *popup = work->findChild<QListWidget *>("redisInlineSuggestions");
+        QVERIFY(input);
+        QVERIFY(output);
+        QVERIFY(prompt);
+        QVERIFY(hint);
+        QVERIFY(popup);
+        window.activateWindow();
+        input->setFocus();
+        QTRY_VERIFY_WITH_TIMEOUT(input->hasFocus(), 3000);
+        auto *completion = input->findChild<SqlCompletionController *>();
+        QVERIFY(completion);
+        QSignalSpy ready(completion, &SqlCompletionController::ready);
+        QTest::keyClicks(input, "GET nav:e");
+        QTRY_VERIFY_WITH_TIMEOUT(!ready.isEmpty(), 4000);
+        const auto offered = qvariant_cast<EditorCompletionResult>(ready.last().first());
+        QCOMPARE(offered.status, QString("GET key"));
+        QCOMPARE(offered.items.size(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(popup->isVisible(), 4000);
+        QTRY_COMPARE(hint->text(), QString("GET key"));
+        QTest::keyClick(input, Qt::Key_Return);
+        QCOMPARE(input->text().trimmed(), QString("GET \"nav:eight\""));
+        auto *run = work->findChild<QAbstractButton *>("redisInlineRun");
+        QVERIFY(run);
+        run->click();
+        QTRY_VERIFY(output->toPlainText().contains("{\"ready\":true}"));
+        input->setText("SELECT 0");
+        run->click();
+        QTRY_COMPARE(prompt->text(), QString("db0>"));
+        QCOMPARE(eightBrowser->database, QString("8"));
+
+        work->setCurrentIndex(2);
+        auto *pubConnect = work->findChild<QAbstractButton *>("redisPubConnect");
+        auto *pubStatus = work->findChild<QLabel *>("redisPubStatus");
+        auto *pubChannel = work->findChild<QLineEdit *>("redisPubChannel");
+        auto *subscribe = work->findChild<QAbstractButton *>("redisSubscribe");
+        auto *publishChannel = work->findChild<QLineEdit *>("redisPublishChannel");
+        auto *publishMessage = work->findChild<QLineEdit *>("redisPublishMessage");
+        auto *publish = work->findChild<QAbstractButton *>("redisPublish");
+        auto *messages = work->findChild<QTableView *>("redisMessageResults");
+        QVERIFY(pubConnect && pubStatus && pubChannel && subscribe && publishChannel && publishMessage && publish && messages);
+        pubConnect->click();
+        QTRY_COMPARE(pubStatus->text(), QString("已连接"));
+        pubChannel->setText("nav:workspace-test");
+        subscribe->click();
+        QTRY_COMPARE(pubStatus->text(), QString("已订阅"));
+        publishChannel->setText(pubChannel->text());
+        publishMessage->setText("owned-message");
+        publish->click();
+        QTRY_COMPARE(messages->model()->index(0, 3).data().toString(), QString("owned-message"));
+        pubConnect->click();
+        QCOMPARE(pubStatus->text(), QString("未连接"));
+
+        work->setCurrentIndex(3);
+        auto *slow = work->findChild<QAbstractButton *>("redisLoadSlowLog");
+        auto *slowRows = work->findChild<QTableView *>("redisSlowLogResults");
+        QVERIFY(slow && slowRows);
+        slow->click();
+        QTRY_COMPARE(slowRows->model()->columnCount(), 6);
+        QVERIFY(slowRows->model()->rowCount() > 0);
+    }
+
     void redisP0BrowserScansAndPreviewsOwnedKeys() {
         using namespace navidog;
         const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_REDIS_P0_PORT");

@@ -12,6 +12,7 @@ class QTreeWidgetItem;
 class ResultModel;
 class QStackedWidget;
 class QPlainTextEdit;
+class RedisWorkspaceTools;
 namespace navidog { class QueryService; }
 namespace navidog::ui { class Button; class CheckBox; class TextInput; }
 
@@ -37,6 +38,7 @@ private:
     void addKey(const QByteArray &);
     void showKey(QTreeWidgetItem *);
     bool readKey(navidog::RedisValuePage);
+    bool readKeyFor(const QByteArray &, navidog::RedisValuePage);
     void showDetails(navidog::QueryResult);
     void updateControls();
 
@@ -48,14 +50,15 @@ private:
     QVector<QByteArray> keys_;
     QSet<QByteArray> seen_;
     QHash<QByteArray, QTreeWidgetItem *> groups_;
-    std::optional<QByteArray> selected_;
-    navidog::RedisValuePage valuePage_;
+    std::optional<QByteArray> selected_, requestedKey_, queuedKey_;
+    navidog::RedisValuePage valuePage_, requestedPage_;
     QByteArray valueCursor_;
     QString jsonText_, decodedText_, selectedType_, targetTitle_;
     navidog::RedisOperationRequest change_;
     bool readOnly_ = false;
     qint64 keyBytes_ = 0;
     int emptyPages_ = 0;
+    quint64 previewGeneration_ = 0;
     bool scanned_ = false, oversized_ = false, limited_ = false;
     navidog::ui::TextInput *patternInput_;
     navidog::ui::CheckBox *treeMode_;
@@ -63,9 +66,10 @@ private:
     QWidget *scoreFilters_;
     navidog::ui::TextInput *minimumScore_, *maximumScore_;
     navidog::ui::CheckBox *descending_;
-    QLabel *status_, *keyInfo_;
+    QLabel *status_, *keyInfo_, *detailStatus_;
     QTreeWidget *tree_;
     ResultModel *model_;
     QPlainTextEdit *formatted_;
     QStackedWidget *details_;
+    RedisWorkspaceTools *workspaceTools_;
 };

@@ -69,7 +69,10 @@ struct RedisValuePage {
     bool descending = false;
     bool streamGroups = false;
 };
-enum class RedisOperation { Snapshot, Edit, Expire, Remove, Restore, Info, Topology, Analyze, Monitor };
+enum class RedisOperation {
+    Snapshot, Edit, Expire, Remove, Restore, Info, Topology, Analyze, Monitor,
+    SlowLog, PubSubOpen, PubSubSubscribe, PubSubRead, PubSubPublish
+};
 enum class RedisEditKind { String, HashField, ListItem, SetMember, SortedMember, StreamEntry };
 struct RedisKeySnapshot {
     QByteArray key, dump;

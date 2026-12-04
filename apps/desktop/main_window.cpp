@@ -790,6 +790,10 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
     pane->editor->setPlainText(sql.isEmpty() ? defaultSql : sql);
     auto label = database.isEmpty() ? QString("查询 %1").arg(tabs_->count() + 1)
                                     : database + " · 查询";
+    if (profile != profiles_.end() && navidog::isRedisFamily(profile->driver)) {
+        const auto selected = database.isEmpty() ? profile->database : database;
+        label = QString("db%1 · 查询").arg(selected.isEmpty() ? QStringLiteral("0") : selected);
+    }
     auto index = addWorkspaceTab(pane, label);
     pane->setProperty("queryBaseTitle", label);
     connect(pane, &QueryPane::openSqlRequested, this, &MainWindow::openSqlFile);

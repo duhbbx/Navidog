@@ -991,7 +991,7 @@ CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
   if (isTrinoFamily(p.driver) || p.driver==DatabaseKind::Databend || p.driver==DatabaseKind::CnosDb) return loadAnalyticalCatalog(db,p,n,cancel);
   if (isRedisFamily(p.driver)) {
     CatalogResult out;
-    if (n.kind == "connection") out.nodes << child(n, "redisKeys", "键");
+    if (n.kind == "connection") return db.nativeCatalog(n, cancel);
     else if (n.kind == "redisKeys") {
       QueryLimits limits;
       limits.maxCellBytes = 1024;

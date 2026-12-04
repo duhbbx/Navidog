@@ -552,6 +552,10 @@ bool QueryService::catalog(const ConnectionProfile& original, const CatalogNode&
         const OperationTimer timing(node.kind == "connection" ? TimedOperation::OpenConnection : TimedOperation::LoadCatalog);
         CatalogResult result; auto profile = original;
         if (!node.database.isEmpty() && !isFileDatabase(profile.driver) && !usesSchemaAtConnection(profile.driver)) profile.database = node.database;
+        if (isRedisFamily(profile.driver)) {
+            profile.advanced.initialSql.clear();
+            if (node.kind == "connection") profile.database = "0";
+        }
         try {
             if (token->load()) result.cancelled = true;
             else {

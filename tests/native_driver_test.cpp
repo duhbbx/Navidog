@@ -97,6 +97,91 @@ void writeFirebirdArrayFixture(const ConnectionProfile &profile, const QByteArra
 class NativeDriverTest final : public QObject {
     Q_OBJECT
 private slots:
+    void redisLogicalDatabasesOwned() {
+        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_REDIS_LOGICAL_DB_PORT");
+        if (!port || !availableDrivers().contains(DatabaseKind::Redis)) QSKIP("需要临时 Redis 多库实例");
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Redis;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.database = "8";
+        profile.tls = false;
+        profile.credentialSource = CredentialSource::Passwordless;
+        const auto token = cancellation();
+        auto admin = connectDatabase(profile);
+        const auto seed = admin->execute("SET catalog:db8 marker", {}, token);
+        QVERIFY2(seed.error.isEmpty(), qPrintable(seed.error));
+
+        const auto check = [&](Database &db, const ConnectionProfile &connection) {
+            const auto catalog = loadCatalog(db, connection, CatalogNode{}, token);
+            QVERIFY2(catalog.error.isEmpty(), qPrintable(catalog.error));
+            QCOMPARE(catalog.nodes.size(), 20);
+            for (int index = 0; index < catalog.nodes.size(); ++index) {
+                const auto &node = catalog.nodes.at(index);
+                QCOMPARE(node.kind, QString("redisDatabase"));
+                QCOMPARE(node.name, QString("db%1").arg(index));
+                QCOMPARE(node.database, QString::number(index));
+            }
+            QVERIFY(catalog.nodes[8].tableProperties.value("REDIS_KEY_COUNT").toLongLong() >= 1);
+            QCOMPARE(catalog.nodes[1].tableProperties.value("REDIS_KEY_COUNT").toLongLong(), 0);
+            const auto key = db.execute("GET catalog:db8", {}, token);
+            QCOMPARE(key.rows.value(0).value(1).toString(), QString("marker"));
+        };
+
+        check(*admin, profile);
+        auto readonly = profile;
+        readonly.user = "catalog-" + QUuid::createUuid().toString(QUuid::Id128);
+        readonly.password = QUuid::createUuid().toString(QUuid::Id128);
+        readonly.credentialSource = CredentialSource::Prompt;
+        readonly.readOnly = true;
+        const auto acl = admin->execute("ACL SETUSER " + readonly.user + " on >" + readonly.password
+                                        + " ~catalog:* +select +info +get", {}, token);
+        QVERIFY2(acl.error.isEmpty(), qPrintable(acl.error));
+        const auto cleanup = qScopeGuard([&] { admin->execute("ACL DELUSER " + readonly.user, {}, token); });
+        auto restricted = connectDatabase(readonly);
+        check(*restricted, readonly);
+    }
+
+    void redisWorkspacePubSubAndSlowLogOwned() {
+        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_REDIS_LOGICAL_DB_PORT");
+        if (!port || !availableDrivers().contains(DatabaseKind::Redis)) QSKIP("需要临时 Redis 工作区实例");
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Redis;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.tls = false;
+        profile.credentialSource = CredentialSource::Passwordless;
+        auto db = connectDatabase(profile);
+        const auto token = cancellation();
+        RedisOperationRequest request;
+        request.operation = RedisOperation::PubSubOpen;
+        QVERIFY(db->redisOperation(request, {}, token).error.isEmpty());
+        request.operation = RedisOperation::PubSubSubscribe;
+        request.number = 1;
+        request.field = "nav:pub:*";
+        QVERIFY(db->redisOperation(request, {}, token).error.isEmpty());
+        request.operation = RedisOperation::PubSubPublish;
+        request.field = "nav:pub:fixture";
+        request.value = "publish-fixture";
+        QCOMPARE(db->redisOperation(request, {}, token).affectedRows, 1);
+        auto readonly = profile;
+        readonly.readOnly = true;
+        QVERIFY(!connectDatabase(readonly)->redisOperation(request, {}, token).error.isEmpty());
+        request.operation = RedisOperation::PubSubRead;
+        const auto messages = db->redisOperation(request, {}, token);
+        QCOMPARE(messages.rows.size(), 1);
+        QCOMPARE(messages.rows.first().value(2).toString(), QString("nav:pub:*"));
+        QCOMPARE(messages.rows.first().value(3).toString(), QString("publish-fixture"));
+        request.operation = RedisOperation::SlowLog;
+        request.number = 100;
+        const auto log = db->redisOperation(request, {}, token);
+        QVERIFY2(log.error.isEmpty(), qPrintable(log.error));
+        QCOMPARE(log.columns.size(), 6);
+        QVERIFY(std::any_of(log.rows.cbegin(), log.rows.cend(), [](const auto &row) {
+            return row.value(3).toString().startsWith("PUBLISH nav:pub:fixture");
+        }));
+    }
+
     void redisP123OwnedEditsBackupAndDiagnostics() {
         const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_REDIS_P123_PORT");
         if (!port || !availableDrivers().contains(DatabaseKind::Redis)) QSKIP("需要临时 Redis P1–P3 实例");
@@ -222,6 +307,9 @@ private slots:
         request.operation = RedisOperation::Topology;
         const auto topology = db->redisOperation(request, {}, token);
         QCOMPARE(topology.rows.size(), 3);
+        const auto catalog = loadCatalog(*db, profile, CatalogNode{}, token);
+        QCOMPARE(catalog.nodes.size(), 1);
+        QCOMPARE(catalog.nodes.first().name, QString("db0"));
         RedisScanRequest scan{"0", "p123:cluster:*"};
         QSet<QByteArray> seen;
         for (int page = 0; page < 16; ++page) {
