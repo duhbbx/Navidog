@@ -231,6 +231,65 @@ private slots:
         QCOMPARE(databaseKindFromKey("scylladb"), DatabaseKind::ScyllaDb);
     }
 
+    void sshTwoJumpRoute() {
+        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_STANDALONE_SSH_PORT");
+        const auto secondKey = qEnvironmentVariable("NAVIDOG_TEST_SSH_SECOND_KEY");
+        const auto targetKey = qEnvironmentVariable("NAVIDOG_TEST_SSH_TARGET_KEY");
+        if (!port || secondKey.isEmpty() || targetKey.isEmpty() || !sshAvailable())
+            QSKIP("需要隔离的两级 OpenSSH 跳板环境");
+        SshConnectionOptions first;
+        first.enabled = true;
+        first.host = "127.0.0.1";
+        first.port = port;
+        first.user = "navidog";
+        first.hostKey = qEnvironmentVariable("NAVIDOG_TEST_STANDALONE_SSH_HOST_KEY");
+        first.authentication = SshAuthentication::PublicKey;
+        first.keyFile = qEnvironmentVariable("NAVIDOG_TEST_STANDALONE_SSH_PRIVATE_KEY");
+        auto second = first;
+        second.host = "second";
+        second.port = 2222;
+        second.hostKey = secondKey;
+        second.authentication = SshAuthentication::Password;
+        second.password = qEnvironmentVariable("NAVIDOG_TEST_STANDALONE_SSH_PASSWORD");
+        ConnectionProfile target;
+        target.driver = DatabaseKind::Ssh;
+        target.ssh = second;
+        target.ssh.host = "target";
+        target.ssh.hostKey = targetKey;
+        target.ssh.jumpIds = QStringList{"first", "second"};
+        target.sshJumps = {first, second};
+        QVector<int> progress;
+        const auto session = openSshSession(target, {}, [&](int index) { progress.append(index); });
+        QCOMPARE(progress, QVector<int>({0, 1, 2}));
+        QCOMPARE(session->list(".").path, QString("/home/navidog"));
+        target.sshJumps[1].hostKey = "ssh-ed25519 invalid";
+        try {
+            openSshSession(target);
+            QFAIL("第二跳的指纹变化必须终止连接");
+        } catch (const SshHostKeyError &error) {
+            QCOMPARE(error.hop, 1);
+            QVERIFY(error.mismatch);
+        }
+        target.sshJumps[1].hostKey = secondKey;
+        target.sshJumps[1].password += "wrong";
+        try {
+            openSshSession(target);
+            QFAIL("第二跳的错误密码必须终止连接");
+        } catch (const std::runtime_error &error) {
+            QVERIFY(QString::fromUtf8(error.what()).contains("第 2 跳"));
+        }
+        const auto cancel = cancellation();
+        progress.clear();
+        target.sshJumps[1].password = second.password;
+        try {
+            openSshSession(target, cancel, [&](int index) { progress.append(index); if (!index) cancel->store(true); });
+            QFAIL("取消必须阻止后续跳板的连接");
+        } catch (const std::runtime_error &error) {
+            QVERIFY(QString::fromUtf8(error.what()).contains("已取消"));
+            QCOMPARE(progress, QVector<int>({0}));
+        }
+    }
+
     void sshStandaloneOwnedServer() {
         const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_STANDALONE_SSH_PORT");
         if (!port || !sshAvailable()) QSKIP("需要临时 OpenSSH 服务器");

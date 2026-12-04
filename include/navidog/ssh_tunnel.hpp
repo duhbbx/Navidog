@@ -6,6 +6,7 @@ class SshHostKeyError final:public std::runtime_error {
 public:
     QString publicKey,fingerprint;
     bool mismatch;
+    int hop=-1;
     SshHostKeyError(QString key,QString fingerprint,bool mismatch);
 };
 class SshTunnel {

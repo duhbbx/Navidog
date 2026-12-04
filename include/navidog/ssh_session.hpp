@@ -41,11 +41,12 @@ public:
     virtual void rename(const QString &path, const QString &destination) = 0;
     virtual void remove(const QString &path, bool directory) = 0;
     virtual void download(const QString &remote, const QString &local, const Cancellation &,
-                          const SftpProgress & = {}) = 0;
+                          const SftpProgress & = {}, bool overwrite = true) = 0;
     virtual void upload(const QString &local, const QString &remote, const Cancellation &,
                         const SftpProgress & = {}) = 0;
 };
 
-std::unique_ptr<SshSession> openSshSession(const ConnectionProfile &);
+std::unique_ptr<SshSession> openSshSession(const ConnectionProfile &, const Cancellation &cancel = {},
+                                          const std::function<void(int)> &connecting = {});
 
 }

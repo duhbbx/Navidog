@@ -1,10 +1,14 @@
 #pragma once
 #include <QString>
+#include <QStringList>
 #include <QJsonObject>
 #include <tuple>
 namespace navidog {
 enum class SslVerification { Encryption, CertificateAuthority, Identity };
 enum class SshAuthentication { Password, PublicKey, PasswordAndKey, Agent };
+enum class SshEnvironment { Inherit, Development, Test, Production };
+constexpr int maxSshJumpHosts = 8;
+QString sshEnvironmentLabel(SshEnvironment environment);
 enum class OracleAddressKind { ServiceName, SID, TNS };
 enum class OracleRole { Normal, SysDBA, SysOPER };
 enum class SqlServerOdbcDriver { Automatic, Driver18, Driver17 };
@@ -27,7 +31,9 @@ struct SshConnectionOptions {
     QString host,user,password,keyFile,passphrase,knownHostsFile,hostKey;
     int port=22;
     SshAuthentication authentication=SshAuthentication::Password;
-    bool operator==(const SshConnectionOptions& p)const{return std::tie(enabled,savePassword,savePassphrase,host,user,password,keyFile,passphrase,knownHostsFile,hostKey,port,authentication)==std::tie(p.enabled,p.savePassword,p.savePassphrase,p.host,p.user,p.password,p.keyFile,p.passphrase,p.knownHostsFile,p.hostKey,p.port,p.authentication);}
+    QStringList jumpIds;
+    SshEnvironment environment=SshEnvironment::Inherit;
+    bool operator==(const SshConnectionOptions& p)const{return std::tie(enabled,savePassword,savePassphrase,host,user,password,keyFile,passphrase,knownHostsFile,hostKey,port,authentication,jumpIds,environment)==std::tie(p.enabled,p.savePassword,p.savePassphrase,p.host,p.user,p.password,p.keyFile,p.passphrase,p.knownHostsFile,p.hostKey,p.port,p.authentication,p.jumpIds,p.environment);}
 };
 struct HttpConnectionOptions {
     bool enabled=false,authentication=false,savePassword=false,base64=false,proxyEnabled=false;

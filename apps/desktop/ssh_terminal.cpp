@@ -1,4 +1,5 @@
 #include "ssh_terminal.hpp"
+
 #include <QApplication>
 #include <QClipboard>
 #include <QContextMenuEvent>
@@ -7,63 +8,229 @@
 #include <QKeyEvent>
 #include <QMenu>
 #include <QPainter>
+#include <QRegularExpression>
+#include <QScrollBar>
 #include <QTextBlock>
+#include <QWheelEvent>
+#include <vterm.h>
+#include <deque>
+#include <limits>
 #include <utility>
 
 namespace {
-constexpr int maxColumn = 16383;
+constexpr int maxColumns = 300;
+constexpr int maxRows = 120;
+constexpr int maxHistoryCharacters = 1024 * 1024;
+constexpr int maxMatches = 1000;
+const QRgb ansiPalette[] = {
+    0x202833, 0xb53f49, 0x277a47, 0x98631d, 0x246bb0, 0x804e9a, 0x16807d, 0xc4cdd6,
+    0x667789, 0xe16269, 0x52a86a, 0xc48d3e, 0x518bd1, 0xa772c5, 0x39a6a7, 0xf1f4f8,
+};
 
-QColor terminalColor(int index) {
-    const QRgb basic[] = {
-        0x202833, 0xb53f49, 0x277a47, 0x98631d, 0x246bb0, 0x804e9a, 0x16807d, 0xc4cdd6,
-        0x667789, 0xe16269, 0x52a86a, 0xc48d3e, 0x518bd1, 0xa772c5, 0x39a6a7, 0xf1f4f8,
-    };
-    if (index < 0 || index > 255) return {};
-    if (index < 16) return QColor::fromRgb(basic[index]);
-    if (index >= 232) {
-        const int shade = 8 + (index - 232) * 10;
-        return QColor(shade, shade, shade);
-    }
-    const int levels[] = {0, 95, 135, 175, 215, 255};
-    const int cube = index - 16;
-    return QColor(levels[cube / 36], levels[cube / 6 % 6], levels[cube % 6]);
-}
-
-bool controlKey(const QKeyEvent &event) {
+VTermModifier modifiers(Qt::KeyboardModifiers keys) {
 #ifdef Q_OS_MAC
-    return event.modifiers().testFlag(Qt::MetaModifier);
+    const bool control = keys.testFlag(Qt::MetaModifier);
 #else
-    return event.modifiers().testFlag(Qt::ControlModifier);
+    const bool control = keys.testFlag(Qt::ControlModifier);
 #endif
+    return VTermModifier((control ? VTERM_MOD_CTRL : 0) |
+        (keys.testFlag(Qt::ShiftModifier) ? VTERM_MOD_SHIFT : 0) |
+        (keys.testFlag(Qt::AltModifier) ? VTERM_MOD_ALT : 0));
+}
+
+VTermKey terminalKey(int key) {
+    if (Qt::Key_F1 <= key && key <= Qt::Key_F35) return VTermKey(VTERM_KEY_FUNCTION(key - Qt::Key_F1 + 1));
+    switch (key) {
+    case Qt::Key_Return: case Qt::Key_Enter: return VTERM_KEY_ENTER;
+    case Qt::Key_Tab: case Qt::Key_Backtab: return VTERM_KEY_TAB;
+    case Qt::Key_Backspace: return VTERM_KEY_BACKSPACE;
+    case Qt::Key_Escape: return VTERM_KEY_ESCAPE;
+    case Qt::Key_Up: return VTERM_KEY_UP;
+    case Qt::Key_Down: return VTERM_KEY_DOWN;
+    case Qt::Key_Left: return VTERM_KEY_LEFT;
+    case Qt::Key_Right: return VTERM_KEY_RIGHT;
+    case Qt::Key_Insert: return VTERM_KEY_INS;
+    case Qt::Key_Delete: return VTERM_KEY_DEL;
+    case Qt::Key_Home: return VTERM_KEY_HOME;
+    case Qt::Key_End: return VTERM_KEY_END;
+    case Qt::Key_PageUp: return VTERM_KEY_PAGEUP;
+    case Qt::Key_PageDown: return VTERM_KEY_PAGEDOWN;
+    default: return VTERM_KEY_NONE;
+    }
+}
+
+void appendCodepoint(QString &text, uint32_t value) {
+    if (value <= 0xffff) text.append(QChar(ushort(value)));
+    else if (value <= 0x10ffff) {
+        text.append(QChar(QChar::highSurrogate(value)));
+        text.append(QChar(QChar::lowSurrogate(value)));
+    }
 }
 }
 
-SshTerminal::SshTerminal(QWidget* parent) : QPlainTextEdit(parent), blink_(this) {
+class SshTerminal::Emulator {
+public:
+    struct Run { QString text; QTextCharFormat format; };
+    using Line = QVector<Run>;
+    struct Buffer { QTextDocument *document; int rows = 0; };
+
+    explicit Emulator(SshTerminal *terminal)
+        : normal{makeDocument(terminal)}, alternate{makeDocument(terminal)}, terminal_(terminal) {
+        reset(terminal->cells());
+    }
+    ~Emulator() { vterm_free(term); }
+
+    void reset(const QSize &size) {
+        if (term) vterm_free(term);
+        term = vterm_new(size.height(), size.width());
+        vterm_set_utf8(term, 1);
+        state = vterm_obtain_state(term);
+        screen = vterm_obtain_screen(term);
+        cursorVisible = cursorBlink = true;
+        alternateActive = false;
+        mouseMode = VTERM_PROP_MOUSE_NONE;
+        cursorShape = VTERM_PROP_CURSORSHAPE_BAR_LEFT;
+        normal.document->clear();
+        alternate.document->clear();
+        normal.rows = alternate.rows = 0;
+        pending.clear();
+        clearHistory = false;
+        dirtyRow = 0;
+        vterm_output_set_callback(term, [](const char *bytes, size_t size, void *context) {
+            auto *self = static_cast<Emulator *>(context);
+            if (auto &send = self->terminal_->send_) send(QByteArray(bytes, int(size)));
+        }, this);
+        static const VTermScreenCallbacks callbacks = {
+            [](VTermRect rect, void *context) {
+                auto *self = static_cast<Emulator *>(context);
+                self->dirtyRow = qMin(self->dirtyRow, rect.start_row);
+                return 1;
+            }, nullptr, nullptr,
+            [](VTermProp prop, VTermValue *value, void *context) {
+                auto *self = static_cast<Emulator *>(context);
+                switch (prop) {
+                case VTERM_PROP_CURSORVISIBLE: self->cursorVisible = value->boolean; break;
+                case VTERM_PROP_CURSORBLINK: self->cursorBlink = value->boolean; break;
+                case VTERM_PROP_CURSORSHAPE: self->cursorShape = value->number; break;
+                case VTERM_PROP_ALTSCREEN: self->alternateActive = value->boolean; self->dirtyRow = 0; break;
+                case VTERM_PROP_MOUSE: self->mouseMode = value->number; break;
+                default: break;
+                }
+                return 1;
+            }, nullptr, nullptr,
+            [](int cols, const VTermScreenCell *cells, void *context) {
+                auto *self = static_cast<Emulator *>(context);
+                if (self->pending.size() >= 6000) self->pending.pop_front();
+                self->pending.push_back(self->formatLine(cells, cols, 0));
+                self->dirtyRow = 0;
+                return 1;
+            }, nullptr,
+            [](void *context) {
+                auto *self = static_cast<Emulator *>(context);
+                self->pending.clear();
+                self->clearHistory = true;
+                self->dirtyRow = 0;
+                return 1;
+            }
+        };
+        vterm_screen_set_callbacks(screen, &callbacks, this);
+        vterm_screen_enable_altscreen(screen, 1);
+        vterm_screen_set_damage_merge(screen, VTERM_DAMAGE_ROW);
+        vterm_screen_reset(screen, 1);
+        for (int index = 0; index < int(sizeof(ansiPalette) / sizeof(*ansiPalette)); ++index) {
+            const auto color = ansiPalette[index];
+            VTermColor value;
+            vterm_color_rgb(&value, qRed(color), qGreen(color), qBlue(color));
+            vterm_state_set_palette_color(state, index, &value);
+        }
+    }
+
+    Line formatLine(const VTermScreenCell *cells, int columns, int minimum) const {
+        while (columns > minimum) {
+            const auto &cell = cells[columns - 1];
+            if (cell.chars[0] || !VTERM_COLOR_IS_DEFAULT_BG(&cell.bg) || cell.attrs.reverse) break;
+            --columns;
+        }
+        Line line;
+        for (int col = 0; col < columns; ++col) {
+            const auto &cell = cells[col];
+            if (cell.chars[0] == std::numeric_limits<uint32_t>::max()) continue;
+            QTextCharFormat format;
+            const auto color = [this](VTermColor value) {
+                vterm_screen_convert_color_to_rgb(screen, &value);
+                return QColor(value.rgb.red, value.rgb.green, value.rgb.blue);
+            };
+            const bool defaultFg = VTERM_COLOR_IS_DEFAULT_FG(&cell.fg);
+            const bool defaultBg = VTERM_COLOR_IS_DEFAULT_BG(&cell.bg);
+            if (cell.attrs.reverse) {
+                format.setForeground(defaultBg ? terminal_->palette().base() : QBrush(color(cell.bg)));
+                format.setBackground(defaultFg ? terminal_->palette().text() : QBrush(color(cell.fg)));
+            } else {
+                if (!defaultFg) format.setForeground(color(cell.fg));
+                if (!defaultBg) format.setBackground(color(cell.bg));
+            }
+            if (cell.attrs.bold) format.setFontWeight(QFont::Bold);
+            if (cell.attrs.italic) format.setFontItalic(true);
+            if (cell.attrs.underline) format.setFontUnderline(true);
+            if (cell.attrs.strike) format.setFontStrikeOut(true);
+            if (line.isEmpty() || line.last().format != format) line.append({{}, format});
+            auto &text = line.last().text;
+            if (cell.attrs.conceal || !cell.chars[0]) text += cell.width > 1 ? QString(cell.width, ' ') : QStringLiteral(" ");
+            else for (const auto value : cell.chars) {
+                if (!value) break;
+                appendCodepoint(text, value);
+            }
+        }
+        return line;
+    }
+
+    Buffer normal, alternate;
+    VTerm *term = nullptr;
+    VTermState *state = nullptr;
+    VTermScreen *screen = nullptr;
+    std::deque<Line> pending;
+    bool alternateActive = false, clearHistory = false, cursorVisible = true, cursorBlink = true;
+    int dirtyRow = 0, mouseMode = 0, cursorShape = 0;
+private:
+    static QTextDocument *makeDocument(SshTerminal *parent) {
+        auto *document = new QTextDocument(parent);
+        document->setDocumentLayout(new QPlainTextDocumentLayout(document));
+        document->setDefaultFont(parent->font());
+        document->setUndoRedoEnabled(false);
+        return document;
+    }
+    SshTerminal *terminal_;
+};
+
+SshTerminal::SshTerminal(QWidget* parent) : QPlainTextEdit(parent), blink_(this), highlightTimer_(this) {
     setObjectName("sshTerminal");
     setAccessibleName("SSH 终端");
     setReadOnly(true);
     setAttribute(Qt::WA_InputMethodEnabled, true);
     setTabChangesFocus(false);
-    setUndoRedoEnabled(false);
-    const auto fixed = QFontDatabase::systemFont(QFontDatabase::FixedFont);
-    setFont(fixed);
-    setStyleSheet(QString("QPlainTextEdit#sshTerminal { font-family: \"%1\"; padding: 6px; }")
-                  .arg(fixed.family()));
-    setMaximumBlockCount(6000);
     setLineWrapMode(QPlainTextEdit::NoWrap);
-    position_ = QTextCursor(document());
+    setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    setMouseTracking(true);
+    setCursorWidth(0);
     blink_.setObjectName("sshCursorBlink");
     connect(&blink_, &QTimer::timeout, this, [this] {
         cursorOn_ = !cursorOn_;
-        viewport()->update(cursorRect(position_).adjusted(0, 0, 3, 0));
+        viewport()->update(cursorRect(position_).adjusted(0, 0, 12, 0));
     });
+    highlightTimer_.setSingleShot(true);
+    highlightTimer_.setInterval(130);
+    connect(&highlightTimer_, &QTimer::timeout, this, [this] { updateHighlights(); });
+    emulator_ = std::make_unique<Emulator>(this);
+    render();
 }
+
+SshTerminal::~SshTerminal() = default;
 
 QSize SshTerminal::cells() const {
     const auto metrics = fontMetrics();
-    const int cellWidth = qMax(1, metrics.horizontalAdvance('M'));
-    const int lineHeight = qMax(1, metrics.lineSpacing());
-    return {qMax(1, viewport()->width() / cellWidth), qMax(1, viewport()->height() / lineHeight)};
+    const auto margin = int(document()->documentMargin() * 2);
+    return {qBound(1, (viewport()->width() - margin) / qMax(1, metrics.horizontalAdvance('M')), maxColumns),
+            qBound(1, (viewport()->height() - margin) / qMax(1, metrics.height()), maxRows)};
 }
 
 void SshTerminal::setSender(std::function<void(QByteArray)> send) {
@@ -74,278 +241,174 @@ void SshTerminal::setSender(std::function<void(QByteArray)> send) {
 void SshTerminal::restartBlink() {
     cursorOn_ = true;
     const int period = QApplication::cursorFlashTime();
-    if (send_ && hasFocus() && cursorVisible_ && blinking_ && period > 0)
+    if (send_ && hasFocus() && emulator_->cursorVisible && emulator_->cursorBlink && period > 0)
         blink_.start(qMax(120, period / 2));
     else
         blink_.stop();
     viewport()->update();
 }
 
-QTextCharFormat SshTerminal::format() const {
-    auto format = style_;
-    if (reverse_) {
-        const auto text = format.hasProperty(QTextFormat::ForegroundBrush) ? format.foreground() : palette().text();
-        const auto background = format.hasProperty(QTextFormat::BackgroundBrush) ? format.background() : palette().base();
-        format.setForeground(background);
-        format.setBackground(text);
-    }
-    return format;
-}
-
-void SshTerminal::graphicRendition(const QVector<int>& values) {
-    for (int i = 0; i < values.size(); ++i) {
-        const int value = values.at(i);
-        if (value == 0) {
-            style_ = {};
-            reverse_ = false;
-        } else if (value == 1 || value == 22) style_.setFontWeight(value == 1 ? QFont::Bold : QFont::Normal);
-        else if (value == 3 || value == 23) style_.setFontItalic(value == 3);
-        else if (value == 4 || value == 24) style_.setFontUnderline(value == 4);
-        else if (value == 7 || value == 27) reverse_ = value == 7;
-        else if (value == 9 || value == 29) style_.setFontStrikeOut(value == 9);
-        else if (value == 39) style_.clearForeground();
-        else if (value == 49) style_.clearBackground();
-        else if (value >= 30 && value <= 37) style_.setForeground(terminalColor(value - 30));
-        else if (value >= 40 && value <= 47) style_.setBackground(terminalColor(value - 40));
-        else if (value >= 90 && value <= 97) style_.setForeground(terminalColor(value - 82));
-        else if (value >= 100 && value <= 107) style_.setBackground(terminalColor(value - 92));
-        else if ((value == 38 || value == 48) && i + 1 < values.size()) {
-            const int type = values.at(++i);
-            QColor color;
-            if (type == 5 && i + 1 < values.size())
-                color = terminalColor(values.at(++i));
-            else if (type == 2 && i + 3 < values.size()) {
-                const int r = values.at(i + 1), g = values.at(i + 2), b = values.at(i + 3);
-                color = QColor(qBound(0, r, 255), qBound(0, g, 255), qBound(0, b, 255));
-                i += 3;
-            }
-            if (color.isValid()) {
-                if (value == 38) style_.setForeground(color);
-                else style_.setBackground(color);
-            }
-        }
-    }
-}
-
-void SshTerminal::setColumn(QTextCursor &cursor, int column) const {
-    column = qBound(0, column, maxColumn);
-    const auto block = cursor.block();
-    const int length = block.length() - 1;
-    cursor.setPosition(block.position() + qMin(length, column));
-    if (column > length) cursor.insertText(QString(column - length, ' '), format());
-}
-
-void SshTerminal::controlSequence(QChar command, QTextCursor &cursor) {
-    const bool privateMode = parameters_.startsWith('?');
-    QVector<int> values;
-    const auto fields = (privateMode ? parameters_.mid(1) : parameters_).split(';');
-    for (const auto &field : fields) {
-        bool valid = false;
-        const int value = field.toInt(&valid);
-        if (!valid && !field.isEmpty()) return;
-        values << qBound(0, value, maxColumn);
-    }
-    const int count = qMax(1, values.value(0));
-    const int column = cursor.positionInBlock();
-    const int endOfLine = cursor.block().position() + cursor.block().length() - 1;
-
-    if (privateMode) {
-        if (command != 'h' && command != 'l') return;
-        const bool enabled = command == 'h';
-        for (const int value : values) {
-            if (value == 1) applicationCursor_ = enabled;
-            else if (value == 12) blinking_ = enabled;
-            else if (value == 25) cursorVisible_ = enabled;
-            else if (value == 2004) bracketedPaste_ = enabled;
-        }
-        return;
-    }
-
-    switch (command.unicode()) {
-    case 'm': graphicRendition(values); break;
-    case 'A': case 'B': {
-        const int last = document()->blockCount() - 1;
-        const int first = qMax(0, last - cells().height() + 1);
-        const auto row = qBound(first, cursor.blockNumber() + (command == 'A' ? -count : count), last);
-        cursor.setPosition(document()->findBlockByNumber(row).position());
-        setColumn(cursor, column);
-        break;
-    }
-    case 'C': setColumn(cursor, column + count); break;
-    case 'D': setColumn(cursor, column - count); break;
-    case 'G': setColumn(cursor, count - 1); break;
-    case 'H': case 'f': {
-        const int first = qMax(0, document()->blockCount() - cells().height());
-        const int row = qMin(document()->blockCount() - 1, first + count - 1);
-        cursor.setPosition(document()->findBlockByNumber(row).position());
-        setColumn(cursor, qMax(1, values.value(1)) - 1);
-        break;
-    }
-    case 'K':
-        if (values.value(0) == 0) {
-            cursor.setPosition(endOfLine, QTextCursor::KeepAnchor);
-            cursor.removeSelectedText();
-        } else {
-            cursor.movePosition(QTextCursor::StartOfBlock, QTextCursor::KeepAnchor);
-            if (values.value(0) == 2) {
-                cursor.setPosition(cursor.block().position());
-                cursor.setPosition(endOfLine, QTextCursor::KeepAnchor);
-                cursor.removeSelectedText();
-                setColumn(cursor, column);
-            } else if (values.value(0) == 1) {
-                cursor.insertText(QString(column, ' '), format());
-            }
-        }
-        break;
-    case 'J':
-        if (values.value(0) == 2 || values.value(0) == 3) cursor.select(QTextCursor::Document);
-        else if (values.value(0) == 0) cursor.movePosition(QTextCursor::End, QTextCursor::KeepAnchor);
-        if (cursor.hasSelection()) cursor.removeSelectedText();
-        break;
-    case 'P': case 'X': {
-        const int position = cursor.position();
-        const int amount = qMin(count, endOfLine - position);
-        cursor.setPosition(position + amount, QTextCursor::KeepAnchor);
-        if (command == 'P') cursor.removeSelectedText();
-        else cursor.insertText(QString(amount, ' '), format());
-        cursor.setPosition(position);
-        break;
-    }
-    case '@': {
-        const int position = cursor.position();
-        const int remaining = qMax(0, maxColumn + 1 - cursor.block().length());
-        cursor.insertText(QString(qMin(count, remaining), ' '), format());
-        cursor.setPosition(position);
-        break;
-    }
-    case 's': savedPosition_ = cursor; break;
-    case 'u': if (!savedPosition_.isNull()) cursor = savedPosition_; break;
-    default: break;
-    }
-}
-
-void SshTerminal::output(const QByteArray &bytes) {
-#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-    const QString decoded = decoder_(bytes);
-#else
-    const QString decoded = decoder_->toUnicode(bytes);
-#endif
-    QTextCursor cursor(position_);
-    cursor.beginEditBlock();
-    QString text;
-    int pendingColumn = cursor.positionInBlock();
-    auto flush = [&] {
-        if (text.isEmpty()) return;
-        if (cursor.positionInBlock() < cursor.block().length() - 1) {
-            const int count = qMin(int(text.size()), cursor.block().length() - 1 - cursor.positionInBlock());
-            int end = cursor.position() + count;
-            if (document()->characterAt(end).isLowSurrogate()) ++end;
-            cursor.setPosition(end, QTextCursor::KeepAnchor);
-        }
-        cursor.insertText(text, format());
-        text.clear();
-        pendingColumn = cursor.positionInBlock();
+void SshTerminal::render() {
+    auto &engine = *emulator_;
+    auto &buffer = engine.alternateActive ? engine.alternate : engine.normal;
+    const bool changedScreen = document() != buffer.document;
+    if (changedScreen) setDocument(buffer.document);
+    auto *doc = buffer.document;
+    const auto vertical = verticalScrollBar()->value();
+    const bool follow = changedScreen || (!textCursor().hasSelection() && vertical == verticalScrollBar()->maximum());
+    int rows = 0, cols = 0;
+    vterm_get_size(engine.term, &rows, &cols);
+    VTermPos caret;
+    vterm_state_get_cursorpos(engine.state, &caret);
+    const bool appendHistory = !engine.alternateActive && (!engine.pending.empty() || engine.clearHistory);
+    VTermScreenCell cells[maxColumns]{};
+    auto readRow = [&](int row) {
+        for (int col = 0; col < cols; ++col)
+            vterm_screen_get_cell(engine.screen, {row,col}, &cells[col]);
     };
-    for (const auto ch : decoded) {
-        if (escape_ == Escape::Start) {
-            if (ch == '[') {
-                parameters_.clear();
-                discardedParameters_ = false;
-                escape_ = Escape::Csi;
-            } else if (ch == ']' || ch == 'P' || ch == '_' || ch == '^' || ch == 'X') {
-                escape_ = Escape::String;
-            } else {
-                if (ch == '7') savedPosition_ = cursor;
-                if (ch == '8' && !savedPosition_.isNull()) cursor = savedPosition_;
-                escape_ = ch.unicode() >= 0x20 && ch.unicode() <= 0x2f ? Escape::Intermediate : Escape::None;
-            }
-            continue;
-        }
-        if (escape_ == Escape::String || escape_ == Escape::StringEnd) {
-            if (ch == QChar(7) || (escape_ == Escape::StringEnd && ch == '\\')) escape_ = Escape::None;
-            else escape_ = ch == QChar(27) ? Escape::StringEnd : Escape::String;
-            continue;
-        }
-        if (escape_ == Escape::Csi || escape_ == Escape::Intermediate) {
-            const auto value = ch.unicode();
-            if (value >= (escape_ == Escape::Csi ? 0x40 : 0x30) && value <= 0x7e) {
-                if (escape_ == Escape::Csi && !discardedParameters_) controlSequence(ch, cursor);
-                escape_ = Escape::None;
-                pendingColumn = cursor.positionInBlock();
-            } else if (ch == QChar(27)) escape_ = Escape::Start;
-            else if (parameters_.size() < 96) parameters_ += ch;
-            else discardedParameters_ = true;
-            continue;
-        }
-        if (ch.unicode() >= 0x20 && ch.unicode() != 0x7f) {
-            text += ch;
-            if (++pendingColumn >= maxColumn && !ch.isHighSurrogate()) {
-                flush();
-                cursor.movePosition(QTextCursor::EndOfBlock);
-                cursor.insertBlock();
-                pendingColumn = 0;
-            }
-            continue;
-        }
-        flush();
-        if (ch == '\n') {
-            if (cursor.block().next().isValid()) cursor.movePosition(QTextCursor::NextBlock);
-            else {
-                cursor.movePosition(QTextCursor::EndOfBlock);
-                cursor.insertBlock();
-            }
-        } else if (ch == '\r') cursor.movePosition(QTextCursor::StartOfBlock);
-        else if (ch == '\b' && cursor.positionInBlock() > 0) cursor.movePosition(QTextCursor::PreviousCharacter);
-        else if (ch == '\t') setColumn(cursor, (cursor.positionInBlock() / 8 + 1) * 8);
-        else if (ch == QChar(27)) escape_ = Escape::Start;
-        pendingColumn = cursor.positionInBlock();
+    int visibleRows = rows;
+    // Shell scrollback excludes unused trailing rows. Alternate screens keep their full grid.
+    if (!engine.alternateActive) while (visibleRows > caret.row + 1) {
+        readRow(visibleRows - 1);
+        const auto line = engine.formatLine(cells, cols, 0);
+        if (!line.isEmpty()) break;
+        --visibleRows;
     }
-    flush();
-    cursor.endEditBlock();
-    position_ = cursor;
-    constexpr int maximumCharacters = 1024 * 1024;
-    if (document()->characterCount() > maximumCharacters) {
-        QTextCursor trim(document());
-        trim.setPosition(document()->characterCount() - maximumCharacters);
+    const int historyRows = buffer.rows ? doc->blockCount() - buffer.rows : 0;
+    const int first = changedScreen || appendHistory || !buffer.rows ? 0 :
+        qMin(engine.dirtyRow, qMin(visibleRows, buffer.rows) - 1);
+    QTextCursor edit(doc);
+    edit.beginEditBlock();
+    if (engine.clearHistory && !engine.alternateActive) {
+        edit.select(QTextCursor::Document);
+        edit.removeSelectedText();
+        engine.clearHistory = false;
+    } else if (auto block = doc->findBlockByNumber(historyRows + first); block.isValid()) {
+        edit.setPosition(block.position());
+        edit.movePosition(QTextCursor::End, QTextCursor::KeepAnchor);
+        edit.removeSelectedText();
+    }
+    const auto appendLine = [&edit](const Emulator::Line &line) {
+        for (const auto &run : line) edit.insertText(run.text, run.format);
+    };
+    if (!engine.alternateActive) {
+        for (const auto &line : engine.pending) {
+            appendLine(line);
+            edit.insertBlock();
+        }
+        engine.pending.clear();
+    }
+    for (int row = first; row < visibleRows; ++row) {
+        if (row != first) edit.insertBlock();
+        readRow(row);
+        appendLine(engine.formatLine(cells, cols, row == caret.row ? caret.col : 0));
+    }
+    buffer.rows = visibleRows;
+    const int excess = doc->characterCount() - maxHistoryCharacters;
+    if (excess > 0) {
+        QTextCursor trim(doc);
+        trim.setPosition(doc->findBlock(excess).position());
         trim.movePosition(QTextCursor::Start, QTextCursor::KeepAnchor);
         trim.removeSelectedText();
     }
-    if (!textCursor().hasSelection()) {
+    engine.dirtyRow = rows;
+    edit.endEditBlock();
+    const int screenStart = doc->blockCount() - buffer.rows;
+    const auto cursorBlock = doc->findBlockByNumber(screenStart + qBound(0, caret.row, visibleRows - 1));
+    readRow(caret.row);
+    int offset = 0;
+    const auto prefix = engine.formatLine(cells, qBound(0, caret.col, cols), qBound(0, caret.col, cols));
+    for (const auto &run : prefix) offset += run.text.size();
+    position_ = QTextCursor(cursorBlock);
+    position_.setPosition(cursorBlock.position() + qMin(offset, cursorBlock.length() - 1));
+    if (follow) {
         setTextCursor(position_);
         ensureCursorVisible();
-    }
+    } else verticalScrollBar()->setValue(vertical);
+    if (!searchText_.isEmpty() && !highlightTimer_.isActive()) highlightTimer_.start();
     restartBlink();
+}
+
+void SshTerminal::output(const QByteArray &bytes) {
+    vterm_input_write(emulator_->term, bytes.constData(), size_t(bytes.size()));
+    vterm_screen_flush_damage(emulator_->screen);
+    render();
 }
 
 void SshTerminal::reset() {
-    clear();
-    position_ = QTextCursor(document());
-    savedPosition_ = {};
-    escape_ = Escape::None;
-    parameters_.clear();
-    style_ = {};
-    reverse_ = applicationCursor_ = bracketedPaste_ = false;
-    cursorVisible_ = blinking_ = true;
-#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-    decoder_.resetState();
-#else
-    decoder_.reset(QTextCodec::codecForName("UTF-8")->makeDecoder());
-#endif
-    restartBlink();
+    emulator_->reset(cells());
+    render();
+}
+
+void SshTerminal::setSearch(QString text, bool regularExpression, bool caseSensitive) {
+    searchText_ = std::move(text);
+    searchRegex_ = regularExpression;
+    searchCase_ = caseSensitive;
+    updateHighlights();
+}
+
+void SshTerminal::updateHighlights() {
+    matches_.clear();
+    if (!searchText_.isEmpty()) {
+        const auto pattern = searchRegex_ ? "(*LIMIT_MATCH=10000)(*LIMIT_DEPTH=1000)" + searchText_
+                                         : QRegularExpression::escape(searchText_);
+        const QRegularExpression regex(pattern, searchCase_ ? QRegularExpression::NoPatternOption :
+                                       QRegularExpression::CaseInsensitiveOption);
+        if (regex.isValid()) {
+            QTextCursor current(document());
+            QColor tint = palette().highlight().color();
+            tint.setAlpha(90);
+            while (matches_.size() < maxMatches) {
+                auto match = document()->find(regex, current);
+                if (match.isNull()) break;
+                if (!match.hasSelection()) {
+                    current = match;
+                    if (!current.movePosition(QTextCursor::NextCharacter)) break;
+                    continue;
+                }
+                QTextEdit::ExtraSelection selection;
+                selection.cursor = match;
+                selection.format.setBackground(tint);
+                matches_.append(selection);
+                current = match;
+            }
+        }
+    }
+    setExtraSelections(matches_);
+}
+
+int SshTerminal::findNext(bool backwards) {
+    updateHighlights();
+    if (matches_.isEmpty()) return 0;
+    const int position = backwards ? textCursor().selectionStart() : textCursor().selectionEnd();
+    auto cursor = backwards ? matches_.last().cursor : matches_.first().cursor;
+    if (backwards) {
+        for (auto entry = matches_.crbegin(); entry != matches_.crend(); ++entry)
+            if (entry->cursor.selectionEnd() <= position) { cursor = entry->cursor; break; }
+    } else {
+        for (const auto &entry : std::as_const(matches_))
+            if (entry.cursor.selectionStart() >= position) { cursor = entry.cursor; break; }
+    }
+    setTextCursor(cursor);
+    ensureCursorVisible();
+    return matches_.size();
 }
 
 bool SshTerminal::event(QEvent* event) {
-    if (send_ && event->type() == QEvent::KeyPress &&
-        static_cast<QKeyEvent*>(event)->key() == Qt::Key_Tab) {
-        keyPressEvent(static_cast<QKeyEvent*>(event));
-        return true;
-    }
-    if (send_ && event->type() == QEvent::ShortcutOverride) {
-        auto* key = static_cast<QKeyEvent*>(event);
-        if (key->key() == Qt::Key_Backspace || key->key() == Qt::Key_Delete ||
-            key->key() == Qt::Key_Tab || key->matches(QKeySequence::Copy) ||
-            key->matches(QKeySequence::Paste) || key->matches(QKeySequence::SelectAll) ||
-            (controlKey(*key) && key->key() >= Qt::Key_A && key->key() <= Qt::Key_Z)) {
+    if (event->type() == QEvent::KeyPress) {
+        auto *key = static_cast<QKeyEvent*>(event);
+        if (key->matches(QKeySequence::Find) && searchRequested) { searchRequested(); return true; }
+        if (send_ && (key->key() == Qt::Key_Tab || key->key() == Qt::Key_Backtab)) {
+            keyPressEvent(key);
+            return true;
+        }
+    } else if (event->type() == QEvent::ShortcutOverride) {
+        auto *key = static_cast<QKeyEvent*>(event);
+        if (key->modifiers() == (Qt::ControlModifier | Qt::ShiftModifier) &&
+            (key->key() == Qt::Key_K || key->key() == Qt::Key_L)) return QPlainTextEdit::event(event);
+        if ((searchRequested && key->matches(QKeySequence::Find)) || (send_ &&
+            (terminalKey(key->key()) != VTERM_KEY_NONE || (modifiers(key->modifiers()) & VTERM_MOD_CTRL) ||
+             key->matches(QKeySequence::Copy) || key->matches(QKeySequence::Paste)))) {
             event->accept();
             return true;
         }
@@ -355,26 +418,48 @@ bool SshTerminal::event(QEvent* event) {
 
 void SshTerminal::paintEvent(QPaintEvent* event) {
     QPlainTextEdit::paintEvent(event);
-    if (!send_ || !hasFocus() || !cursorOn_ || !cursorVisible_ || textCursor().hasSelection()) return;
-    const auto caret = cursorRect(position_);
+    if (!send_ || !hasFocus() || !cursorOn_ || !emulator_->cursorVisible || textCursor().hasSelection()) return;
+    auto caret = cursorRect(position_);
+    caret.setWidth(2);
     if (!viewport()->rect().intersects(caret)) return;
     QPainter painter(viewport());
-    painter.fillRect(QRect(caret.x(), caret.y(), 2, caret.height()), palette().text());
+    const int width = fontMetrics().horizontalAdvance('M');
+    switch (emulator_->cursorShape) {
+    case VTERM_PROP_CURSORSHAPE_BLOCK:
+        caret.setWidth(width);
+        painter.fillRect(caret, QColor(palette().text().color().red(), palette().text().color().green(), palette().text().color().blue(), 100));
+        break;
+    case VTERM_PROP_CURSORSHAPE_UNDERLINE:
+        painter.fillRect(QRect(caret.x(), caret.bottom() - 1, width, 2), palette().text());
+        break;
+    default: painter.fillRect(QRect(caret.x(), caret.y(), 2, caret.height()), palette().text()); break;
+    }
 }
 
 void SshTerminal::resizeEvent(QResizeEvent* event) {
     QPlainTextEdit::resizeEvent(event);
+    if (!emulator_) return;
     const auto size = cells();
+    int rows = 0, cols = 0;
+    vterm_get_size(emulator_->term, &rows, &cols);
+    if (rows == size.height() && cols == size.width()) return;
+    vterm_set_size(emulator_->term, size.height(), size.width());
+    vterm_screen_flush_damage(emulator_->screen);
     if (resized) resized(size.width(), size.height());
+    render();
 }
 
 void SshTerminal::focusInEvent(QFocusEvent* event) {
     QPlainTextEdit::focusInEvent(event);
-    restartBlink();
+    if (emulator_) {
+        vterm_state_focus_in(emulator_->state);
+        restartBlink();
+    }
 }
 
 void SshTerminal::focusOutEvent(QFocusEvent* event) {
     QPlainTextEdit::focusOutEvent(event);
+    if (emulator_) vterm_state_focus_out(emulator_->state);
     blink_.stop();
     viewport()->update();
 }
@@ -383,51 +468,40 @@ void SshTerminal::keyPressEvent(QKeyEvent* event) {
     if (!send_) { QPlainTextEdit::keyPressEvent(event); return; }
     if (event->matches(QKeySequence::Copy) && textCursor().hasSelection()) { copy(); return; }
     if (event->matches(QKeySequence::Paste)) { pasteText(); return; }
+#ifdef Q_OS_MAC
     if (event->matches(QKeySequence::SelectAll)) { selectAll(); return; }
-
-    QByteArray data;
-    const bool control = controlKey(*event);
-    if (control && event->key() >= Qt::Key_A && event->key() <= Qt::Key_Z)
-        data += char(event->key() - Qt::Key_A + 1);
-    else {
-        const auto arrow = applicationCursor_ ? QByteArray("\x1bO") : QByteArray("\x1b[");
-        switch (event->key()) {
-        case Qt::Key_Return: case Qt::Key_Enter: data = "\r"; break;
-        case Qt::Key_Backspace: data = "\x7f"; break;
-        case Qt::Key_Tab: data = "\t"; break;
-        case Qt::Key_Escape: data = "\x1b"; break;
-        case Qt::Key_Up: data = arrow + 'A'; break;
-        case Qt::Key_Down: data = arrow + 'B'; break;
-        case Qt::Key_Right: data = arrow + 'C'; break;
-        case Qt::Key_Left: data = arrow + 'D'; break;
-        case Qt::Key_Home: data = arrow + 'H'; break;
-        case Qt::Key_End: data = arrow + 'F'; break;
-        case Qt::Key_Delete: data = "\x1b[3~"; break;
-        default:
-            if (!control && !(event->modifiers() & Qt::ControlModifier)) data = event->text().toUtf8();
-            break;
-        }
-    }
-    if (!data.isEmpty()) {
-        send_(std::move(data));
-        restartBlink();
-    }
+    if (event->modifiers().testFlag(Qt::ControlModifier)) { event->ignore(); return; }
+#endif
+    const auto mod = modifiers(event->modifiers());
+    const auto key = terminalKey(event->key());
+    if (key != VTERM_KEY_NONE) vterm_keyboard_key(emulator_->term, key, mod);
+    else if ((mod & VTERM_MOD_CTRL) && event->key() >= Qt::Key_A && event->key() <= Qt::Key_Z)
+        vterm_keyboard_unichar(emulator_->term, uint32_t('a' + event->key() - Qt::Key_A), mod);
+    else for (const auto codepoint : event->text().toUcs4())
+        vterm_keyboard_unichar(emulator_->term, codepoint, mod);
+    setTextCursor(position_);
+    ensureCursorVisible();
+    restartBlink();
     event->accept();
 }
 
 void SshTerminal::inputMethodEvent(QInputMethodEvent* event) {
-    if (send_ && !event->commitString().isEmpty()) send_(event->commitString().toUtf8());
-    else QPlainTextEdit::inputMethodEvent(event);
+    if (send_ && !event->commitString().isEmpty()) {
+        send_(event->commitString().toUtf8());
+        event->accept();
+    } else QPlainTextEdit::inputMethodEvent(event);
 }
 
 void SshTerminal::contextMenuEvent(QContextMenuEvent* event) {
     QMenu menu;
-    auto* copyAction = menu.addAction("复制");
+    auto *copyAction = menu.addAction("复制");
     copyAction->setEnabled(textCursor().hasSelection());
     connect(copyAction, &QAction::triggered, this, &QPlainTextEdit::copy);
-    auto* pasteAction = menu.addAction("粘贴到终端");
+    auto *pasteAction = menu.addAction("粘贴到终端");
     pasteAction->setEnabled(bool(send_));
     connect(pasteAction, &QAction::triggered, this, [this] { pasteText(); });
+    auto *findAction = menu.addAction("查找…");
+    connect(findAction, &QAction::triggered, this, [this] { if (searchRequested) searchRequested(); });
     menu.exec(event->globalPos());
 }
 
@@ -436,8 +510,49 @@ void SshTerminal::pasteText() {
     auto text = QApplication::clipboard()->text();
     text.replace("\r\n", "\n");
     text.replace('\n', '\r');
-    auto bytes = text.toUtf8();
-    if (bracketedPaste_) bytes = "\x1b[200~" + bytes + "\x1b[201~";
-    send_(std::move(bytes));
+    text.remove(QChar(27));
+    const auto bytes = text.left(128 * 1024).toUtf8();
+    vterm_keyboard_start_paste(emulator_->term);
+    send_(bytes);
+    vterm_keyboard_end_paste(emulator_->term);
     restartBlink();
+}
+
+bool SshTerminal::sendMouse(QMouseEvent* event, bool pressed) {
+    if (!send_ || !emulator_->mouseMode || event->modifiers().testFlag(Qt::ShiftModifier)) return false;
+    const auto point = event->pos();
+    const auto mod = modifiers(event->modifiers());
+    const auto line = cursorForPosition(point).block().blockNumber();
+    const int row = line - (document()->blockCount() - (emulator_->alternateActive ? emulator_->alternate.rows : emulator_->normal.rows));
+    if (row < 0) return false;
+    const int col = qBound(0, (point.x() - int(document()->documentMargin()) + horizontalScrollBar()->value()) /
+                           qMax(1, fontMetrics().horizontalAdvance('M')), cells().width() - 1);
+    vterm_mouse_move(emulator_->term, row, col, mod);
+    const int button = event->button() == Qt::LeftButton ? 1 : event->button() == Qt::MiddleButton ? 2 :
+                       event->button() == Qt::RightButton ? 3 : 0;
+    if (button) vterm_mouse_button(emulator_->term, button, pressed, mod);
+    event->accept();
+    return true;
+}
+
+void SshTerminal::mousePressEvent(QMouseEvent* event) {
+    if (!sendMouse(event, true)) QPlainTextEdit::mousePressEvent(event);
+}
+void SshTerminal::mouseReleaseEvent(QMouseEvent* event) {
+    if (!sendMouse(event, false)) QPlainTextEdit::mouseReleaseEvent(event);
+}
+void SshTerminal::mouseMoveEvent(QMouseEvent* event) {
+    if (!sendMouse(event, false)) QPlainTextEdit::mouseMoveEvent(event);
+}
+void SshTerminal::wheelEvent(QWheelEvent* event) {
+    if (!send_ || !emulator_->mouseMode || event->modifiers().testFlag(Qt::ShiftModifier)) {
+        QPlainTextEdit::wheelEvent(event);
+        return;
+    }
+    const int direction = event->angleDelta().y();
+    const int count = qBound(1, qAbs(direction) / 120, 12);
+    const auto mod = modifiers(event->modifiers());
+    for (int i = 0; direction && i < count; ++i)
+        vterm_mouse_button(emulator_->term, direction > 0 ? 4 : 5, true, mod);
+    event->accept();
 }

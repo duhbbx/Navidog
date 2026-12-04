@@ -18,6 +18,9 @@ public:
     void resumeAfterDriverManagement(const QString& jar);
     ConnectionDialog(const navidog::ConnectionProfile&,bool editing,const QVector<navidog::ConnectionGroup>&,navidog::QueryService&,QWidget* parent=nullptr,bool chooseTypeFirst=false);
     navidog::ConnectionProfile profile() const;
+    void configureSshRoutes(const QVector<navidog::ConnectionProfile> &, const QString &id,
+        std::function<bool(navidog::ConnectionProfile &, bool)>,
+        std::function<bool(const QString &, const QString &)>);
     void reject() override;
 private:
     QLineEdit* mongoAuthDatabase_ = nullptr;
@@ -44,6 +47,14 @@ private:
     QWidget *picker_=nullptr,*settings_=nullptr;
     QTabWidget* tabs_;
     QFormLayout *general_, *credentials_;
+    navidog::ui::Select *sshEnvironment_=nullptr;
+    navidog::ui::PushButton *editSshRoute_=nullptr;
+    QStringList sshJumpIds_;
+    QMap<QString, QString> sshRouteChoices_;
+    std::function<bool(navidog::ConnectionProfile &, bool)> resolveSshRoute_;
+    std::function<bool(const QString &, const QString &)> trustSshHop_;
+    void editSshRoute();
+    void updateSshRouteLabel();
     void buildPicker();
     void buildSettings();
     void chooseDriver(navidog::DatabaseKind);

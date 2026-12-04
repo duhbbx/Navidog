@@ -5,6 +5,13 @@
 #include <algorithm>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QDrag>
+#include <QDragEnterEvent>
+#include <QFileSystemModel>
+#include <QMimeData>
+#include <QTreeView>
+#include <QUrl>
+#include <QMenu>
 #include <QElapsedTimer>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -15,11 +22,13 @@
 #include <QMessageBox>
 #include <QSet>
 #include <QSignalBlocker>
+#include <QShortcut>
 #include <QSplitter>
 #include <QThread>
 #include <QTimer>
 #include <QTreeWidget>
 #include <map>
+#include <limits>
 
 Q_DECLARE_METATYPE(navidog::SftpDirectory)
 
@@ -37,11 +46,11 @@ public:
     using FileOperation = std::function<void(Session&, const navidog::SftpProgress&)>;
     explicit Worker(Profile profile) : profile_(std::move(profile)) {}
 
-    void connectShell(const QSize &size) {
+    void connectShell(const QSize &size, const navidog::Cancellation &cancel) {
         try {
-            session_ = navidog::openSshSession(profile_);
+            session_ = navidog::openSshSession(profile_, cancel, [this](int index) { emit connecting(index); });
         } catch (const navidog::SshHostKeyError &error) {
-            emit untrusted(error.publicKey, error.fingerprint, error.mismatch);
+            emit untrusted(error.publicKey, error.fingerprint, error.mismatch, error.hop);
             return;
         } catch (const std::exception &error) {
             emit connectFailed(QString::fromUtf8(error.what()));
@@ -127,9 +136,10 @@ public:
     }
 
 signals:
+    void connecting(int index);
     void connected(const QString &banner);
     void connectFailed(const QString &error);
-    void untrusted(const QString &key, const QString &fingerprint, bool mismatch);
+    void untrusted(const QString &key, const QString &fingerprint, bool mismatch, int hop);
     void shellReady();
     void shellOutput(const QByteArray &bytes);
     void shellEnded(const QString &message);
@@ -205,14 +215,74 @@ QString readName(QWidget* owner, const QString &title, const QString &initial = 
     }
     return name;
 }
+
+class LocalFilesView final : public QTreeView {
+public:
+    std::function<bool(QObject*)> acceptsRemote;
+    std::function<void(const QModelIndex&)> downloadHere;
+protected:
+    void dragEnterEvent(QDragEnterEvent *event) override { acceptRemote(event); }
+    void dragMoveEvent(QDragMoveEvent *event) override { acceptRemote(event); }
+    void dropEvent(QDropEvent *event) override {
+        if (!acceptRemote(event)) return;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+        downloadHere(indexAt(event->position().toPoint()));
+#else
+        downloadHere(indexAt(event->pos()));
+#endif
+    }
+private:
+    bool acceptRemote(QDropEvent *event) {
+        const bool accepted = acceptsRemote && acceptsRemote(event->source());
+        if (accepted) event->acceptProposedAction();
+        else event->ignore();
+        return accepted;
+    }
+};
+
+class RemoteFilesView final : public QTreeWidget {
+public:
+    std::function<bool()> canTransfer;
+    std::function<void(const QList<QUrl>&, QTreeWidgetItem*)> uploadHere;
+protected:
+    void startDrag(Qt::DropActions) override {
+        if (!canTransfer || !canTransfer()) return;
+        const auto items = selectedItems();
+        if (items.isEmpty() || std::any_of(items.cbegin(), items.cend(), [](const auto *item) {
+                return item->data(0, Qt::UserRole + 1).toBool() || item->data(0, Qt::UserRole + 2).toBool();
+            })) return;
+        QDrag drag(this);
+        auto *mime = new QMimeData;
+        mime->setData("application/x-navidog-sftp-file", "file");
+        drag.setMimeData(mime);
+        drag.exec(Qt::CopyAction);
+    }
+    void dragEnterEvent(QDragEnterEvent *event) override { acceptFiles(event); }
+    void dragMoveEvent(QDragMoveEvent *event) override { acceptFiles(event); }
+    void dropEvent(QDropEvent *event) override {
+        if (!acceptFiles(event)) return;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+        uploadHere(event->mimeData()->urls(), itemAt(event->position().toPoint()));
+#else
+        uploadHere(event->mimeData()->urls(), itemAt(event->pos()));
+#endif
+    }
+private:
+    bool acceptFiles(QDropEvent *event) {
+        const bool accepted = canTransfer && canTransfer() && event->mimeData()->hasUrls();
+        if (accepted) { event->setDropAction(Qt::CopyAction); event->accept(); }
+        else event->ignore();
+        return accepted;
+    }
+};
 }
 
 class SshPane::State {
 public:
-    State(SshPane* pane, TrustHostKey trust, std::function<void()> status)
+    State(SshPane* pane, QWidget* content, TrustHostKey trust, std::function<void()> status, RequestSplit split)
         : pane_(pane), trust_(std::move(trust)), statusChanged_(std::move(status)) {
         qRegisterMetaType<navidog::SftpDirectory>();
-        auto* root = new QVBoxLayout(pane_);
+        auto* root = new QVBoxLayout(content);
         root->setContentsMargins(12, 10, 12, 10);
         root->setSpacing(8);
         auto* header = new QHBoxLayout;
@@ -227,25 +297,37 @@ public:
         titleFont.setBold(true);
         host_->setFont(titleFont);
         titles->addWidget(host_);
+        route_ = label("sshRoute");
+        route_->setWordWrap(true);
+        titles->addWidget(route_);
         titles->addWidget(status_);
         header->addLayout(titles, 1);
         reconnect_ = button(header, "重连", "sshReconnect", Icon::Refresh, [this] { reconnect(); });
         disconnect_ = button(header, "断开", "sshDisconnect", Icon::Disconnect, [this] { stop("已断开"); });
+        if (split && !pane_->split_)
+            button(header, "分屏", "sshSplit", Icon::Columns, [this, split] {
+                QMenu menu(pane_);
+                menu.addAction("左右分屏…", pane_, [this, split] { split(pane_, Qt::Horizontal); });
+                menu.addAction("上下分屏…", pane_, [this, split] { split(pane_, Qt::Vertical); });
+                menu.exec(QCursor::pos());
+            });
+        if (pane_->split_) button(header, "关闭分屏", "sshCloseSplit", Icon::Close, [this] { pane_->closeSplit(); });
         root->addLayout(header);
 
         tabs_ = new QTabWidget;
         tabs_->setObjectName("sshWorkspaceTabs");
         tabs_->setDocumentMode(true);
-        terminal_ = new SshTerminal(tabs_);
-        tabs_->addTab(terminal_, navidog::ui::quickActionIcon(Icon::Terminal, false), "终端");
+        notice_ = label("sshNotice");
+        buildTerminal();
         buildFiles();
         buildForwards();
         root->addWidget(tabs_, 1);
-        notice_ = label("sshNotice");
         notice_->setWordWrap(true);
         root->addWidget(notice_);
         QObject::connect(tabs_, &QTabWidget::currentChanged, pane_, [this](int tab) {
-            if (tab == 1 && online_ && directory_.isEmpty() && !busy_) list(".");
+            if (tab != 1) return;
+            if (localModel_->rootPath().isEmpty()) showLocalDirectory(localDirectory_);
+            if (online_ && directory_.isEmpty() && !busy_) list(".");
         });
         terminal_->resized = [this](int columns, int rows) {
             call(shell_, [size = QSize(columns, rows)](Worker* worker) { worker->resize(size); });
@@ -257,8 +339,17 @@ public:
     void start(Profile profile) {
         stop({});
         profile_ = std::move(profile);
-        host_->setText(QString("%1@%2 · %3").arg(profile_.ssh.user, profile_.ssh.host)
-                       .arg(profile_.ssh.port));
+        const auto environment = navidog::sshEnvironmentLabel(profile_.ssh.environment);
+        host_->setText(endpoint(profile_.ssh) + (environment.isEmpty() ? QString{} : QString("  [%1]").arg(environment)));
+        if (profile_.ssh.environment == navidog::SshEnvironment::Production) {
+            const auto dark = host_->palette().window().color().lightness() < 128;
+            host_->setStyleSheet(dark ? "color:#ff9a92" : "color:#a0352d");
+        }
+        QStringList hops{QStringLiteral("本机")};
+        for (const auto &hop : std::as_const(profile_.sshJumps)) hops << endpoint(hop);
+        hops << endpoint(profile_.ssh);
+        route_->setText(hops.join("  →  "));
+        route_->setVisible(!profile_.sshJumps.isEmpty());
         terminal_->reset();
         notice_->clear();
         status_->setText("正在连接…");
@@ -266,6 +357,11 @@ public:
         updateActions();
         auto* worker = shell_.start(profile_);
         const auto generation = generation_;
+        QObject::connect(worker, &Worker::connecting, pane_, [this, generation](int index) {
+            if (generation != generation_ || profile_.sshJumps.isEmpty()) return;
+            status_->setText(index < profile_.sshJumps.size() ? QString("正在验证第 %1 跳 · %2")
+                .arg(index + 1).arg(endpoint(profile_.sshJumps.at(index))) : QStringLiteral("正在验证目标主机…"));
+        });
         QObject::connect(worker, &Worker::connected, pane_, [this, generation](const QString &banner) {
             if (generation != generation_) return;
             waiting_ = false;
@@ -276,9 +372,11 @@ public:
             updateActions();
             if (tabs_->currentIndex() == 1) list(".");
         });
-        QObject::connect(worker, &Worker::untrusted, pane_, [this, generation](const QString &key, const QString &fingerprint, bool mismatch) {
+        QObject::connect(worker, &Worker::untrusted, pane_, [this, generation](const QString &key, const QString &fingerprint, bool mismatch, int hop) {
             if (generation != generation_) return;
-            const auto details = QString("%1:%2\n%3").arg(profile_.ssh.host).arg(profile_.ssh.port).arg(fingerprint);
+            const auto &options = hop >= 0 ? profile_.sshJumps.at(hop) : profile_.ssh;
+            const auto stage = hop >= 0 ? QString("第 %1 跳").arg(hop + 1) : QStringLiteral("目标主机");
+            const auto details = QString("%1 · %2\n%3").arg(stage, endpoint(options), fingerprint);
             stop("尚未连接");
             if (mismatch) {
                 notice_->setText("SSH 主机密钥发生变化。请核实指纹后，在连接设置中重新测试。\n" + details);
@@ -287,9 +385,10 @@ public:
             if (QMessageBox::question(pane_, "核对 SSH 主机密钥", details +
                     "\n\n请通过可信渠道核对指纹。是否信任此主机并继续连接？",
                     QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
-            if (trust_(key)) {
+            if (trust_(hop >= 0 ? profile_.ssh.jumpIds.at(hop) : profile_.id, key)) {
                 auto trusted = profile_;
-                trusted.ssh.hostKey = key;
+                if (hop >= 0) trusted.sshJumps[hop].hostKey = key;
+                else trusted.ssh.hostKey = key;
                 start(std::move(trusted));
             }
         });
@@ -318,7 +417,8 @@ public:
             terminal_->setSender({});
             notice_->setText(message);
         });
-        call(shell_, [size = terminal_->cells()](Worker* worker) { worker->connectShell(size); });
+        connectionCancel_ = navidog::cancellation();
+        call(shell_, [size = terminal_->cells(), cancel = connectionCancel_](Worker* worker) { worker->connectShell(size, cancel); });
     }
 
     void stop(const QString &status) {
@@ -342,8 +442,59 @@ public:
     bool active() const { return online_ || waiting_; }
     bool connected() const { return online_; }
     void reconnect() { start(profile_); }
+    bool usesProfile(const QString &id) const { return profile_.id == id || profile_.ssh.jumpIds.contains(id); }
+    navidog::SshEnvironment profileEnvironment() const { return profile_.ssh.environment; }
+    void focusTerminal() { tabs_->setCurrentIndex(0); terminal_->setFocus(Qt::ShortcutFocusReason); }
 
 private:
+    static QString endpoint(const navidog::SshConnectionOptions &options) {
+        return QString("%1@%2:%3").arg(options.user, options.host).arg(options.port);
+    }
+
+    void buildTerminal() {
+        auto *page = new QWidget;
+        auto *layout = new QVBoxLayout(page);
+        layout->setContentsMargins(0, 5, 0, 0);
+        auto *searchBar = new QWidget(page);
+        auto *row = new QHBoxLayout(searchBar);
+        row->setContentsMargins(0, 0, 0, 0);
+        auto *query = new TextInput;
+        query->setObjectName("sshTerminalSearch");
+        query->setPlaceholderText("查找终端输出");
+        query->setMaxLength(256);
+        row->addWidget(query, 1);
+        auto *regex = new navidog::ui::CheckBox("正则");
+        auto *matchCase = new navidog::ui::CheckBox("区分大小写");
+        row->addWidget(regex);
+        row->addWidget(matchCase);
+        auto *count = label("sshSearchCount");
+        row->addWidget(count);
+        terminal_ = new SshTerminal(page);
+        auto find = [this, count](bool previous) {
+            const auto matches = terminal_->findNext(previous);
+            count->setText(matches >= 1000 ? QStringLiteral("1000+ 项") : QString("%1 项").arg(matches));
+        };
+        auto update = [this, query, regex, matchCase, find] {
+            terminal_->setSearch(query->text(), regex->isChecked(), matchCase->isChecked());
+            find(false);
+        };
+        button(row, "上一个", "sshFindPrevious", Icon::Up, [find] { find(true); });
+        button(row, "下一个", "sshFindNext", Icon::Search, [find] { find(false); });
+        button(row, "关闭查找", "sshCloseSearch", Icon::Close, [this, searchBar] {
+            searchBar->hide(); terminal_->setSearch({}, false, false); terminal_->setFocus();
+        });
+        terminal_->searchRequested = [searchBar, query, update] {
+            searchBar->show(); query->setFocus(); query->selectAll(); update();
+        };
+        QObject::connect(query, &QLineEdit::textChanged, pane_, update);
+        QObject::connect(query, &QLineEdit::returnPressed, pane_, [find] { find(false); });
+        QObject::connect(regex, &QCheckBox::toggled, pane_, update);
+        QObject::connect(matchCase, &QCheckBox::toggled, pane_, update);
+        searchBar->hide();
+        layout->addWidget(searchBar);
+        layout->addWidget(terminal_, 1);
+        tabs_->addTab(page, navidog::ui::quickActionIcon(Icon::Terminal, false), "终端");
+    }
     static QLabel* label(const QString &name) {
         auto* result = new QLabel;
         result->setObjectName(name);
@@ -361,6 +512,11 @@ private:
 
     static QTreeWidget* tree(const QString &name, const QStringList &headers) {
         auto* result = new QTreeWidget;
+        configureTree(result, name, headers);
+        return result;
+    }
+
+    static void configureTree(QTreeWidget *result, const QString &name, const QStringList &headers) {
         result->setObjectName(name);
         result->setHeaderLabels(headers);
         result->setUniformRowHeights(true);
@@ -371,12 +527,20 @@ private:
         result->header()->setSectionResizeMode(0, QHeaderView::Stretch);
         for (int i = 1; i < headers.size(); ++i)
             result->header()->setSectionResizeMode(i, QHeaderView::ResizeToContents);
-        return result;
     }
 
     void buildFiles() {
         auto* page = new QWidget;
         auto* layout = new QVBoxLayout(page);
+        layout->setContentsMargins(0, 6, 0, 0);
+        auto* split = new QSplitter(Qt::Horizontal);
+        split->setObjectName("sftpDualPane");
+        split->setChildrenCollapsible(false);
+        buildLocalFiles(split);
+        auto* remotePane = new QWidget(split);
+        auto* remoteLayout = new QVBoxLayout(remotePane);
+        remoteLayout->setContentsMargins(4, 0, 0, 0);
+        remoteLayout->addWidget(new QLabel("远程文件", remotePane));
         auto* location = new QHBoxLayout;
         up_ = button(location, "上一级", "sftpParent", Icon::Up, [this] { list(childPath(directory_, "..")); });
         remotePath_ = new TextInput;
@@ -386,7 +550,7 @@ private:
         location->addWidget(remotePath_, 1);
         refresh_ = button(location, "刷新", "sftpRefresh", Icon::Refresh, [this] { list(remotePath_->text()); });
         QObject::connect(remotePath_, &QLineEdit::returnPressed, pane_, [this] { list(remotePath_->text()); });
-        layout->addLayout(location);
+        remoteLayout->addLayout(location);
         auto* tools = new QHBoxLayout;
         upload_ = button(tools, "上传…", "sftpUpload", Icon::Import, [this]{ upload(); });
         download_ = button(tools, "下载…", "sftpDownload", Icon::Export, [this]{ download(); });
@@ -401,18 +565,42 @@ private:
         remove_ = button(tools, "删除…", "sftpRemove", Icon::Remove, [this]{ remove(); });
         tools->addStretch();
         cancel_ = button(tools, "取消传输", "sftpCancel", Icon::Stop, [this] { if (transfer_) transfer_->store(true); });
-        layout->addLayout(tools);
-        auto* split = new QSplitter(Qt::Horizontal);
-        split->setChildrenCollapsible(false);
+        remoteLayout->addLayout(tools);
+        auto* remoteSplit = new QSplitter(Qt::Horizontal);
+        remoteSplit->setChildrenCollapsible(false);
         folders_ = tree("sftpDirectoryTree", {"远程目录"});
         folders_->setAccessibleName("SFTP 远程目录树");
         folders_->setRootIsDecorated(true);
         folders_->setMinimumWidth(140);
-        filesTree_ = tree("sftpFiles", {"名称", "大小", "修改时间"});
-        split->addWidget(folders_);
-        split->addWidget(filesTree_);
+        filesTree_ = new RemoteFilesView;
+        configureTree(filesTree_, "sftpFiles", {"名称", "大小", "修改时间"});
+        filesTree_->setSelectionMode(QAbstractItemView::ExtendedSelection);
+        filesTree_->setDragEnabled(true);
+        filesTree_->setAcceptDrops(true);
+        filesTree_->setDragDropMode(QAbstractItemView::DragDrop);
+        filesTree_->setDefaultDropAction(Qt::CopyAction);
+        filesTree_->canTransfer = [this] { return online_ && !busy_ && !directory_.isEmpty(); };
+        filesTree_->uploadHere = [this](const QList<QUrl> &urls, QTreeWidgetItem *item) {
+            QStringList paths;
+            for (const auto &url : urls) {
+                if (!url.isLocalFile()) { notice_->setText("请拖入本地文件。"); return; }
+                paths << url.toLocalFile();
+            }
+            const auto target = item && item->data(0, Qt::UserRole + 1).toBool()
+                ? childPath(directory_, item->data(0, Qt::UserRole).toString()) : directory_;
+            uploadFiles(paths, target);
+        };
+        localFiles_->acceptsRemote = [this](QObject *source) { return source == filesTree_ && filesTree_->canTransfer(); };
+        localFiles_->downloadHere = [this](const QModelIndex &index) {
+            downloadFiles(index.isValid() && localModel_->isDir(index) ? localModel_->filePath(index) : localDirectory_);
+        };
+        remoteSplit->addWidget(folders_);
+        remoteSplit->addWidget(filesTree_);
+        remoteSplit->setStretchFactor(1, 1);
+        remoteSplit->setSizes({145, 375});
+        remoteLayout->addWidget(remoteSplit, 1);
         split->setStretchFactor(1, 1);
-        split->setSizes({210, 720});
+        split->setSizes({300, 680});
         layout->addWidget(split, 1);
         QObject::connect(folders_, &QTreeWidget::currentItemChanged, pane_, [this](QTreeWidgetItem* item) {
             if (!item) return;
@@ -429,6 +617,65 @@ private:
                 list(childPath(directory_, item->data(0, Qt::UserRole).toString()));
         });
         tabs_->addTab(page, navidog::ui::quickActionIcon(Icon::Folder, false), "SFTP 文件");
+    }
+
+    void buildLocalFiles(QSplitter *split) {
+        auto *panel = new QWidget(split);
+        auto *layout = new QVBoxLayout(panel);
+        layout->setContentsMargins(0, 0, 4, 0);
+        layout->addWidget(new QLabel("本地文件", panel));
+        auto *row = new QHBoxLayout;
+        button(row, "上一级", "sftpLocalParent", Icon::Up, [this] {
+            QDir directory(localDirectory_);
+            if (directory.cdUp()) showLocalDirectory(directory.absolutePath());
+        });
+        localPath_ = new TextInput;
+        localPath_->setObjectName("sftpLocalPath");
+        localPath_->setAccessibleName("本地目录");
+        row->addWidget(localPath_, 1);
+        button(row, "选择目录…", "sftpChooseLocalDirectory", Icon::Folder, [this] {
+            const auto path = QFileDialog::getExistingDirectory(pane_, "选择本地目录", localDirectory_);
+            if (!path.isEmpty()) showLocalDirectory(path);
+        });
+        layout->addLayout(row);
+        localFiles_ = new LocalFilesView;
+        localFiles_->setObjectName("sftpLocalFiles");
+        localFiles_->setAccessibleName("SFTP 本地文件列表");
+        localFiles_->setSelectionMode(QAbstractItemView::ExtendedSelection);
+        localFiles_->setRootIsDecorated(false);
+        localFiles_->setUniformRowHeights(true);
+        localFiles_->setAlternatingRowColors(true);
+        localFiles_->setDragEnabled(true);
+        localFiles_->setAcceptDrops(true);
+        localFiles_->setDragDropMode(QAbstractItemView::DragDrop);
+        localFiles_->setDefaultDropAction(Qt::CopyAction);
+        localModel_ = new QFileSystemModel(localFiles_);
+        localModel_->setReadOnly(true);
+        localModel_->setFilter(QDir::AllDirs | QDir::Files | QDir::NoDotAndDotDot);
+        localFiles_->setModel(localModel_);
+        localFiles_->hideColumn(2);
+        localFiles_->hideColumn(3);
+        localFiles_->header()->setStretchLastSection(false);
+        localFiles_->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+        localFiles_->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+        layout->addWidget(localFiles_, 1);
+        QObject::connect(localPath_, &QLineEdit::returnPressed, pane_, [this] { showLocalDirectory(localPath_->text()); });
+        QObject::connect(localFiles_, &QTreeView::activated, pane_, [this](const QModelIndex &item) {
+            if (localModel_->isDir(item)) showLocalDirectory(localModel_->filePath(item));
+        });
+        localDirectory_ = QDir::homePath();
+        localPath_->setText(localDirectory_);
+    }
+
+    void showLocalDirectory(const QString &path) {
+        const QFileInfo directory(path);
+        if (!directory.isDir()) {
+            notice_->setText("请选择可用的本地目录。");
+            return;
+        }
+        localDirectory_ = directory.absoluteFilePath();
+        localFiles_->setRootIndex(localModel_->setRootPath(localDirectory_));
+        localPath_->setText(localDirectory_);
     }
 
     static QTreeWidgetItem* newDirectory(const QString &name, const QString &path) {
@@ -566,6 +813,7 @@ private:
                 item->setData(0, Qt::UserRole, entry.name);
                 item->setData(0, Qt::UserRole + 1, entry.directory);
                 item->setData(0, Qt::UserRole + 2, entry.symlink);
+                item->setData(0, Qt::UserRole + 3, entry.size);
                 item->setTextAlignment(1, Qt::AlignVCenter | Qt::AlignRight);
             }
             if (result.truncated) notice_->setText("此目录只显示前 10,000 项。");
@@ -584,7 +832,10 @@ private:
             setBusy(false);
         });
         QObject::connect(worker, &Worker::progress, pane_, [this, generation](qint64 bytes) {
-            if (generation == generation_) notice_->setText("已传输 " + QLocale().formattedDataSize(bytes));
+            if (generation != generation_) return;
+            const auto transferred = QLocale().formattedDataSize(bytes);
+            notice_->setText(transferTotal_ > 0 ? QString("已传输 %1 / %2").arg(transferred, QLocale().formattedDataSize(transferTotal_))
+                                                : "已传输 " + transferred);
         });
         QObject::connect(worker, &Worker::forwardOpened, pane_, [this, generation](int local, const QString &host, int port) {
             if (generation != generation_) return;
@@ -624,26 +875,90 @@ private:
     void list(const QString &path) { fileJob(path.isEmpty() ? QStringLiteral(".") : path, {}, true); }
 
     void upload() {
-        const auto local = QFileDialog::getOpenFileName(pane_, "选择要上传的文件");
-        if (local.isEmpty() || !online_ || busy_ || directory_.isEmpty()) return;
-        const auto remote = childPath(directory_, QFileInfo(local).fileName());
-        transfer_ = navidog::cancellation();
-        fileJob(directory_, [local, remote, cancel = transfer_](Session &session, const auto &progress){
-            session.upload(local, remote, cancel, progress);
-        }, true);
+        QStringList paths;
+        for (const auto &item : localFiles_->selectionModel()->selectedRows()) paths << localModel_->filePath(item);
+        if (paths.isEmpty()) paths = QFileDialog::getOpenFileNames(pane_, "选择要上传的文件", localDirectory_);
+        uploadFiles(paths, directory_);
     }
 
-    void download() {
-        auto* item = filesTree_->currentItem();
-        if (!item) return;
-        const auto name = item->data(0, Qt::UserRole).toString();
-        const auto remote = childPath(directory_, name);
-        const auto local = QFileDialog::getSaveFileName(pane_, "保存下载文件", QDir::home().filePath(name));
-        if (local.isEmpty() || !online_ || busy_) return;
+    bool confirmTransfer(const QString &title, const QString &details) {
+        QMessageBox confirmation(QMessageBox::Question, title, details,
+                                 QMessageBox::Ok | QMessageBox::Cancel, pane_);
+        confirmation.setTextFormat(Qt::PlainText);
+        confirmation.setDefaultButton(QMessageBox::Cancel);
+        return confirmation.exec() == QMessageBox::Ok;
+    }
+
+    struct TransferFile { QString source, destination; qint64 size; bool overwrite = false; };
+
+    void uploadFiles(const QStringList &paths, const QString &directory) {
+        if (paths.isEmpty() || !filesTree_->canTransfer() || directory.isEmpty()) return;
+        if (paths.size() > 200) { notice_->setText("单批最多传输 200 个文件。"); return; }
+        QVector<TransferFile> files;
+        QSet<QString> names;
+        for (const auto &path : paths) {
+            const QFileInfo file(path);
+            if (!file.isFile() || file.isSymLink() || names.contains(file.fileName())) {
+                notice_->setText("请选择名称各异的普通本地文件。"); return;
+            }
+            names.insert(file.fileName());
+            files.append({file.absoluteFilePath(), childPath(directory, file.fileName()), file.size()});
+        }
+        if (!confirmTransfer("上传文件", QString("将 %1 个文件上传到\n%2\n%3\n\n遇到同名文件时停止。")
+                .arg(files.size()).arg(host_->text(), directory))) return;
+        runTransfer(std::move(files), true);
+    }
+
+    void download() { downloadFiles(localDirectory_); }
+
+    void downloadFiles(const QString &directory) {
+        if (!filesTree_->canTransfer() || !QFileInfo(directory).isDir()) return;
+        QVector<TransferFile> files;
+        const auto items = filesTree_->selectedItems();
+        if (items.size() > 200) { notice_->setText("单批最多传输 200 个文件。"); return; }
+        bool overwrite = false;
+        for (const auto *item : items) {
+            const auto name = item->data(0, Qt::UserRole).toString();
+            if (item->data(0, Qt::UserRole + 1).toBool() || item->data(0, Qt::UserRole + 2).toBool() ||
+                name.isEmpty() || name == "." || name == ".." || name.contains('/') || name.contains('\\') || name.contains(':')) {
+                notice_->setText("请选择可保存到本机的普通文件。"); return;
+            }
+            const auto target = QDir(directory).filePath(name);
+            const QFileInfo existing(target);
+            if (existing.isSymLink() || (existing.exists() && !existing.isFile())) {
+                notice_->setText("本地目标已被目录或链接占用。"); return;
+            }
+            overwrite |= existing.exists();
+            files.append({childPath(directory_, name), target, item->data(0, Qt::UserRole + 3).toLongLong(), existing.exists()});
+        }
+        if (files.isEmpty() || !confirmTransfer("下载文件", QString("从 %1 下载 %2 个文件到\n%3%4")
+                .arg(host_->text()).arg(files.size()).arg(directory,
+                    overwrite ? QStringLiteral("\n\n现有同名文件将被覆盖。") : QString{}))) return;
+        runTransfer(std::move(files), false);
+    }
+
+    void runTransfer(QVector<TransferFile> files, bool upload) {
+        if (!filesTree_->canTransfer()) return;
+        transferTotal_ = 0;
+        for (const auto &file : std::as_const(files)) {
+            if (file.size < 0 || file.size > std::numeric_limits<qint64>::max() - transferTotal_) { transferTotal_ = -1; break; }
+            transferTotal_ += file.size;
+        }
         transfer_ = navidog::cancellation();
-        fileJob(directory_, [remote, local, cancel = transfer_](Session &session, const auto &progress){
-            session.download(remote, local, cancel, progress);
-        }, false);
+        fileJob(directory_, [files = std::move(files), upload, cancel = transfer_](Session &session, const auto &progress) {
+            qint64 completed = 0;
+            for (const auto &file : files) {
+                qint64 transferred = 0;
+                auto update = [&](qint64 bytes) { transferred = bytes; progress(completed + bytes); };
+                try {
+                    if (upload) session.upload(file.source, file.destination, cancel, update);
+                    else session.download(file.source, file.destination, cancel, update, file.overwrite);
+                } catch (const std::exception &error) {
+                    throw std::runtime_error(QString("%1：%2").arg(file.destination, QString::fromUtf8(error.what())).toStdString());
+                }
+                completed += file.size >= 0 ? file.size : transferred;
+            }
+        }, upload);
     }
 
     void rename() {
@@ -686,6 +1001,7 @@ private:
         const bool ready = online_ && !busy_;
         const bool listing = ready && !directory_.isEmpty();
         const auto* item = filesTree_->currentItem();
+        const auto files = filesTree_->selectedItems();
         reconnect_->setEnabled(!waiting_);
         disconnect_->setEnabled(waiting_ || online_);
         remotePath_->setEnabled(ready);
@@ -693,10 +1009,12 @@ private:
         refresh_->setEnabled(ready);
         up_->setEnabled(listing && directory_ != "/");
         upload_->setEnabled(listing);
-        download_->setEnabled(listing && item && !item->data(0, Qt::UserRole + 1).toBool());
+        download_->setEnabled(listing && !files.isEmpty() && std::all_of(files.cbegin(), files.cend(), [](const auto *file) {
+            return !file->data(0, Qt::UserRole + 1).toBool() && !file->data(0, Qt::UserRole + 2).toBool();
+        }));
         mkdir_->setEnabled(listing);
-        rename_->setEnabled(listing && item);
-        remove_->setEnabled(listing && item);
+        rename_->setEnabled(listing && item && files.size() == 1);
+        remove_->setEnabled(listing && item && files.size() == 1);
         cancel_->setVisible(bool(transfer_));
         addForward_->setEnabled(ready);
         stopForward_->setEnabled(ready && forwardsTree_->currentItem());
@@ -704,6 +1022,7 @@ private:
 
     void release() {
         ++generation_;
+        if (connectionCancel_) connectionCancel_->store(true);
         if (transfer_) transfer_->store(true);
         transfer_.reset();
         shell_.stop(pane_);
@@ -717,21 +1036,45 @@ private:
     WorkerThread shell_, files_;
     int generation_ = 0;
     bool online_ = false, waiting_ = false, busy_ = false;
-    navidog::Cancellation transfer_;
+    navidog::Cancellation transfer_, connectionCancel_;
+    qint64 transferTotal_ = 0;
     QString directory_;
+    QString localDirectory_;
     QTabWidget* tabs_;
     SshTerminal* terminal_;
-    QLabel *host_, *status_, *notice_;
-    TextInput* remotePath_;
-    QTreeWidget *folders_, *filesTree_, *forwardsTree_;
+    QLabel *host_, *status_, *notice_, *route_;
+    TextInput *remotePath_, *localPath_;
+    LocalFilesView *localFiles_;
+    QFileSystemModel *localModel_;
+    RemoteFilesView *filesTree_;
+    QTreeWidget *folders_, *forwardsTree_;
     Button *reconnect_, *disconnect_, *up_, *refresh_, *upload_, *download_, *mkdir_, *rename_, *remove_,
            *cancel_, *addForward_, *stopForward_;
 };
 
 SshPane::SshPane(Profile profile, int sessionNumber, TrustHostKey trust,
-                 std::function<void()> onStatus, QWidget* parent)
-    : WorkspacePane(parent), sessionNumber_(sessionNumber),
-      state_(std::make_unique<State>(this, std::move(trust), std::move(onStatus))) {
+                 std::function<void()> onStatus, RequestSplit split, bool child, QWidget* parent)
+    : WorkspacePane(parent), sessionNumber_(sessionNumber), splitter_(new QSplitter(this)), split_(child) {
+    auto *layout = new QVBoxLayout(this);
+    layout->setContentsMargins(0, 0, 0, 0);
+    splitter_->setObjectName("sshSessionSplitter");
+    splitter_->setChildrenCollapsible(false);
+    layout->addWidget(splitter_);
+    if (!split_) {
+        auto *switchPane = new QShortcut(QKeySequence("Ctrl+Shift+L"), this);
+        switchPane->setContext(Qt::WidgetWithChildrenShortcut);
+        QObject::connect(switchPane, &QShortcut::activated, this, [this] {
+            const auto group = sessions();
+            if (group.size() < 2) return;
+            auto *focused = QApplication::focusWidget();
+            int current = 0;
+            for (int index = 1; index < group.size(); ++index)
+                if (group.at(index)->isAncestorOf(focused)) { current = index; break; }
+            group.at((current + 1) % group.size())->state_->focusTerminal();
+        });
+    }
+    auto *content = new QWidget(splitter_);
+    state_ = std::make_unique<State>(this, content, std::move(trust), std::move(onStatus), std::move(split));
     setObjectName("sshWorkspace");
     kind = navidog::WorkspaceTabKind::Ssh;
     profileId = profile.id;
@@ -739,12 +1082,36 @@ SshPane::SshPane(Profile profile, int sessionNumber, TrustHostKey trust,
 }
 
 SshPane::~SshPane() = default;
-void SshPane::disconnectHost() { state_->stop("已断开"); }
+void SshPane::disconnectHost() { for (auto *session : sessions()) session->disconnectSession(); }
+void SshPane::disconnectSession() { state_->stop("已断开"); }
 void SshPane::reconnectHost() { state_->reconnect(); }
 bool SshPane::connected() const { return state_->connected(); }
 bool SshPane::active() const { return state_->active(); }
+bool SshPane::usesProfile(const QString &id) const { return state_->usesProfile(id); }
+QList<SshPane*> SshPane::sessions() {
+    QList<SshPane*> result{this};
+    for (int index = 1; index < splitter_->count(); ++index)
+        if (auto *child = dynamic_cast<SshPane*>(splitter_->widget(index))) result.append(child);
+    return result;
+}
+void SshPane::addSplit(SshPane *pane, Qt::Orientation orientation) {
+    splitter_->setOrientation(orientation);
+    splitter_->addWidget(pane);
+    QList<int> sizes;
+    for (int index = 0; index < splitter_->count(); ++index) sizes << 1;
+    splitter_->setSizes(sizes);
+}
+void SshPane::closeSplit() {
+    if (!split_) return;
+    disconnectHost();
+    hide();
+    setParent(nullptr);
+    deleteLater();
+}
 QString SshPane::tabTitle(const QString &profileName) const {
-    return sessionNumber_ == 1 ? profileName : QString("%1 (%2)").arg(profileName).arg(sessionNumber_);
+    const auto title = sessionNumber_ == 1 ? profileName : QString("%1 (%2)").arg(profileName).arg(sessionNumber_);
+    const auto environment = navidog::sshEnvironmentLabel(state_->profileEnvironment());
+    return environment.isEmpty() ? title : QString("[%1] %2").arg(environment, title);
 }
 
 #include "ssh_pane.moc"

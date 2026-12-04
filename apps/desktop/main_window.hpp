@@ -30,6 +30,7 @@ class QMenu;
 class QCloseEvent;
 class QPaintEvent;
 class QueryPane;
+class SshPane;
 enum class QueryContextPart;
 class TablePane;
 class DataPane;
@@ -223,6 +224,9 @@ class MainWindow final : public QMainWindow {
     void syncConnections();
     void closeConnection(QTreeWidgetItem *);
     void openSshWorkspace(const QString &id);
+    SshPane *createSshPane(const QString &id, bool split);
+    QList<SshPane*> sshPanes() const;
+    QString chooseSshConnection(const QString &current = {});
     void refreshConnectionStates();
     bool hasConnectionDrafts(const QString &) const;
     void addConnection();

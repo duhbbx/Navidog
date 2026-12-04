@@ -12,6 +12,7 @@
 #include <QNetworkInterface>
 #include <QElapsedTimer>
 #include <QSaveFile>
+#include <QTemporaryFile>
 #include <QUuid>
 #include <mutex>
 #include <thread>
@@ -142,7 +143,7 @@ void authenticate(LIBSSH2_SESSION *session,const ConnectionProfile &p) {
     if (!libssh2_userauth_authenticated(session)) fail("SSH 身份验证没有完成");
 }
 
-void startSsh(const ConnectionProfile &p,Socket &socket,LIBSSH2_SESSION *&session) {
+void ensureSshInitialized() {
     static std::once_flag init;
     std::call_once(init,[] {
 #ifdef Q_OS_WIN
@@ -151,7 +152,12 @@ void startSsh(const ConnectionProfile &p,Socket &socket,LIBSSH2_SESSION *&sessio
 #endif
         if (libssh2_init(0)) fail("无法初始化 libssh2");
     });
-    socket=connectSocket(p.ssh.host,p.ssh.port,p.advanced.connectTimeout);
+}
+
+void startSsh(const ConnectionProfile &p,Socket &socket,LIBSSH2_SESSION *&session, Socket routed = invalid) {
+    socket=routed;
+    ensureSshInitialized();
+    if (socket==invalid) socket=connectSocket(p.ssh.host,p.ssh.port,p.advanced.connectTimeout);
     session=libssh2_session_init();
     if (!session) fail("无法创建 SSH 会话");
     libssh2_session_set_timeout(session,p.advanced.connectTimeout*1000L);
@@ -161,7 +167,16 @@ void startSsh(const ConnectionProfile &p,Socket &socket,LIBSSH2_SESSION *&sessio
     authenticate(session,p);
 }
 
+class JumpRoute {
+    std::vector<std::unique_ptr<SshTunnel>> hops_;
+public:
+    ~JumpRoute() { while (!hops_.empty()) hops_.pop_back(); }
+    void connect(const ConnectionProfile &, Socket &, LIBSSH2_SESSION *&, const Cancellation & = {},
+                 const std::function<void(int)> & = {});
+};
+
 class Session final : public SshSession {
+    JumpRoute route_;
     OwnedSocket socket_;
     LIBSSH2_SESSION *session_ = nullptr;
     LIBSSH2_CHANNEL *shell_ = nullptr;
@@ -213,10 +228,11 @@ class Session final : public SshSession {
     }
 
 public:
-    explicit Session(const ConnectionProfile &profile)
+    explicit Session(const ConnectionProfile &profile, const Cancellation &cancel,
+                     const std::function<void(int)> &connecting)
         : operationTimeout_(qBound(1, profile.advanced.readTimeout > 0 ? profile.advanced.readTimeout : 30, 300) * 1000) {
         try {
-            startSsh(profile, socket_.value, session_);
+            route_.connect(profile, socket_.value, session_, cancel, connecting);
             libssh2_session_set_timeout(session_, operationTimeout_);
             libssh2_keepalive_config(session_, 1, profile.advanced.keepAlive ?
                 qBound(1, profile.advanced.keepAliveSeconds, 3600) : 30);
@@ -365,14 +381,18 @@ public:
             unlink(remote);
     }
     void download(const QString &remote, const QString &local, const Cancellation &cancel,
-                  const SftpProgress &progress) override {
+                  const SftpProgress &progress, bool overwrite) override {
         auto source = openFile(pathBytes(remote), LIBSSH2_FXF_READ);
         LIBSSH2_SFTP_ATTRIBUTES attrs{};
         checked(libssh2_sftp_fstat(source.get(), &attrs), "无法读取远程文件属性");
         if ((attrs.flags & LIBSSH2_SFTP_ATTR_PERMISSIONS) && !LIBSSH2_SFTP_S_ISREG(attrs.permissions))
             fail("请选择常规文件下载");
-        QSaveFile target(local);
-        if (!target.open(QIODevice::WriteOnly)) fail(target.errorString());
+        if (QFileInfo(local).isSymLink()) fail("下载目标是符号链接");
+        QTemporaryFile temporary(QFileInfo(local).absoluteDir().filePath(".navidog-download-XXXXXX"));
+        QSaveFile replacement(local);
+        QFileDevice &target = overwrite ? static_cast<QFileDevice&>(replacement) : static_cast<QFileDevice&>(temporary);
+        const bool opened = overwrite ? replacement.open(QIODevice::WriteOnly) : temporary.open();
+        if (!opened) fail(target.errorString());
         char buffer[65536];
         qint64 bytes = 0;
         for (;;) {
@@ -385,7 +405,14 @@ public:
             if (progress) progress(bytes);
         }
         checkCancelled(cancel);
-        if (!target.commit()) fail(target.errorString());
+        if (overwrite) {
+            if (QFileInfo(local).isSymLink() || !replacement.commit()) fail("无法替换本地文件：" + target.errorString());
+        } else {
+            if (!temporary.flush()) fail(temporary.errorString());
+            temporary.close();
+            if (!temporary.rename(local)) fail("无法保存下载文件：" + temporary.errorString());
+            temporary.setAutoRemove(false);
+        }
     }
     void upload(const QString &local, const QString &remote, const Cancellation &cancel,
                 const SftpProgress &progress) override {
@@ -515,13 +542,15 @@ public:
 };
 
 class Tunnel final:public SshTunnel {
+    JumpRoute route_;
     Socket socket_=invalid,listener_=invalid;LIBSSH2_SESSION* session_=nullptr;std::thread io_;std::atomic_bool stop_{false}, active_{false};int port_=0;QByteArray remote_;int remotePort_;
     struct Stream {Socket socket=invalid;LIBSSH2_CHANNEL* channel=nullptr;QByteArray incoming,outgoing,writing;int written=0;bool clientEOF=false,remoteEOF=false,eofSent=false;};
-    void loop(){std::vector<Stream> streams;std::vector<LIBSSH2_CHANNEL*> closing;QElapsedTimer keepTimer;keepTimer.start();QByteArray scratch(64*1024,Qt::Uninitialized);
-        while(!stop_){if(keepTimer.elapsed()>1000){int next=0;libssh2_keepalive_send(session_,&next);keepTimer.restart();}for(auto it=closing.begin();it!=closing.end();){if(libssh2_channel_free(*it)!=LIBSSH2_ERROR_EAGAIN)it=closing.erase(it);else ++it;}fd_set readable,writable;FD_ZERO(&readable);FD_ZERO(&writable);FD_SET(listener_,&readable);FD_SET(socket_,&readable);int maxfd=int(qMax(listener_,socket_));bool pending=false;
+    void loop(Stream initial){std::vector<Stream> streams;std::vector<LIBSSH2_CHANNEL*> closing;QElapsedTimer keepTimer;keepTimer.start();QByteArray scratch(64*1024,Qt::Uninitialized);
+        if (initial.socket!=invalid) streams.push_back(std::move(initial));
+        while(!stop_){if(keepTimer.elapsed()>1000){int next=0;libssh2_keepalive_send(session_,&next);keepTimer.restart();}for(auto it=closing.begin();it!=closing.end();){if(libssh2_channel_free(*it)!=LIBSSH2_ERROR_EAGAIN)it=closing.erase(it);else ++it;}fd_set readable,writable;FD_ZERO(&readable);FD_ZERO(&writable);if(listener_!=invalid) FD_SET(listener_,&readable);FD_SET(socket_,&readable);int maxfd=listener_==invalid?int(socket_):int(qMax(listener_,socket_));bool pending=false;
             for(const auto& s:streams){if(!s.clientEOF && s.incoming.size()+s.writing.size()<1024*1024)FD_SET(s.socket,&readable);if(!s.outgoing.isEmpty())FD_SET(s.socket,&writable);maxfd=qMax(maxfd,int(s.socket));pending|=!s.incoming.isEmpty() || !s.writing.isEmpty() || !s.channel;}
             timeval timeout{0,pending?2000:20000};int ready=select(maxfd+1,&readable,&writable,nullptr,&timeout);if(ready<0){if(stop_)break;continue;}
-            if(FD_ISSET(listener_,&readable)){auto client=::accept(listener_,nullptr,nullptr);if(client!=invalid){if(streams.size()>=4 || !selectable(client))closeSocket(client);else{nonblocking(client);Stream s;s.socket=client;streams.push_back(std::move(s));}}}
+            if(listener_!=invalid && FD_ISSET(listener_,&readable)){auto client=::accept(listener_,nullptr,nullptr);if(client!=invalid){if(streams.size()>=4 || !selectable(client))closeSocket(client);else{nonblocking(client);Stream s;s.socket=client;streams.push_back(std::move(s));}}}
             bool opening=false;for(auto& s:streams){if(!s.channel && !opening){s.channel=libssh2_channel_direct_tcpip_ex(session_,remote_.constData(),remotePort_,"127.0.0.1",0);if(!s.channel){if(libssh2_session_last_errno(session_)!=LIBSSH2_ERROR_EAGAIN){s.clientEOF=s.remoteEOF=true;}else opening=true;}}
                 if(!s.channel)continue;
                 if(!s.clientEOF && s.incoming.size()+s.writing.size()<1024*1024 && FD_ISSET(s.socket,&readable)){int n=::recv(s.socket,scratch.data(),scratch.size(),0);if(n>0)s.incoming.append(scratch.constData(),n);else if(n==0 || !again(socketError()))s.clientEOF=true;}
@@ -534,7 +563,7 @@ class Tunnel final:public SshTunnel {
                 if(s.remoteEOF && s.outgoing.isEmpty())s.clientEOF=true;
             }
             for(auto it=streams.begin();it!=streams.end();){if(it->clientEOF && it->remoteEOF && it->incoming.isEmpty() && it->writing.isEmpty() && it->outgoing.isEmpty()){if(it->channel && libssh2_channel_free(it->channel)==LIBSSH2_ERROR_EAGAIN)closing.push_back(it->channel);closeSocket(it->socket);it=streams.erase(it);}else ++it;}
-            if(libssh2_session_last_errno(session_)==LIBSSH2_ERROR_SOCKET_DISCONNECT)break;
+            if((listener_==invalid && streams.empty()) || libssh2_session_last_errno(session_)==LIBSSH2_ERROR_SOCKET_DISCONNECT)break;
         }
         for(auto* channel:closing)libssh2_channel_free(channel);
         for(auto& s:streams){if(s.channel)libssh2_channel_free(s.channel);shutdownSocket(s.socket);closeSocket(s.socket);}
@@ -542,7 +571,7 @@ class Tunnel final:public SshTunnel {
 public:
     explicit Tunnel(const ConnectionProfile& p, int localPort):remote_(p.host.toUtf8()),remotePort_(p.port) {
         try {
-            startSsh(p,socket_,session_);
+            route_.connect(p,socket_,session_);
             libssh2_keepalive_config(session_,1,p.advanced.keepAlive?p.advanced.keepAliveSeconds:30);
             libssh2_session_set_blocking(session_,0);
             listener_=::socket(AF_INET,SOCK_STREAM,0);if(!selectable(listener_))fail("无法创建本地隧道监听");sockaddr_in address{};address.sin_family=AF_INET;address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);address.sin_port=htons(localPort);if(::bind(listener_,reinterpret_cast<sockaddr*>(&address),sizeof(address)) || ::listen(listener_,4))fail("无法打开本地隧道端口");
@@ -551,13 +580,116 @@ public:
 #else
             socklen_t length=sizeof(address);
 #endif
-            if(getsockname(listener_,reinterpret_cast<sockaddr*>(&address),&length))fail("无法获取本地隧道端口");port_=ntohs(address.sin_port);nonblocking(listener_);active_=true;io_=std::thread([this]{try{loop();}catch(...){shutdownSocket(socket_);}active_=false;});
+            if(getsockname(listener_,reinterpret_cast<sockaddr*>(&address),&length))fail("无法获取本地隧道端口");port_=ntohs(address.sin_port);nonblocking(listener_);startRelay({});
         }catch(...){if(session_)libssh2_session_free(session_);closeSocket(listener_);closeSocket(socket_);throw;}
+    }
+    Tunnel(const ConnectionProfile &hop, OwnedSocket &upstream, OwnedSocket &relay,
+           const SshConnectionOptions &target):remote_(target.host.toUtf8()),remotePort_(target.port) {
+        try {
+            startSsh(hop, socket_, session_, upstream.release());
+            auto *channel=libssh2_channel_direct_tcpip_ex(session_, remote_.constData(), remotePort_, "127.0.0.1", 0);
+            if (!channel) fail("跳板无法转发到 " + target.host + "：" + lastError(session_));
+            libssh2_keepalive_config(session_,1,30);
+            libssh2_session_set_blocking(session_,0);
+            Stream stream;
+            stream.socket=relay.value;
+            stream.channel=channel;
+            startRelay(std::move(stream));
+            relay.release();
+        } catch (...) {
+            shutdownSocket(socket_);
+            if (session_) libssh2_session_free(session_);
+            closeSocket(socket_);
+            throw;
+        }
     }
     ~Tunnel()override{stop_=true;shutdownSocket(socket_);if(io_.joinable())io_.join();if(session_)libssh2_session_free(session_);closeSocket(listener_);closeSocket(socket_);}
     int port()const override{return port_;}
     bool active() const override { return active_; }
+private:
+    void startRelay(Stream stream) {
+        active_=true;
+        io_=std::thread([this, stream=std::move(stream)]() mutable {
+            try { loop(std::move(stream)); } catch (...) { shutdownSocket(socket_); }
+            active_=false;
+        });
+    }
 };
+
+void connectPrivateRelay(OwnedSocket &client, OwnedSocket &relay) {
+#ifdef Q_OS_WIN
+    OwnedSocket listener(::socket(AF_INET,SOCK_STREAM,0));
+    if (!selectable(listener.value)) fail("无法创建 SSH 跳板转发");
+    int exclusive=1;
+    setsockopt(listener.value,SOL_SOCKET,SO_EXCLUSIVEADDRUSE,reinterpret_cast<const char*>(&exclusive),sizeof(exclusive));
+    sockaddr_in address{};
+    address.sin_family=AF_INET;
+    address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    int length=sizeof(address);
+    if (::bind(listener.value,reinterpret_cast<sockaddr*>(&address),length) || ::listen(listener.value,1) ||
+        getsockname(listener.value,reinterpret_cast<sockaddr*>(&address),&length)) fail("无法创建 SSH 跳板转发");
+    client.value=connectSocket("127.0.0.1",ntohs(address.sin_port),3);
+    sockaddr_in clientAddress{}, peer{};
+    length=sizeof(clientAddress);
+    if (getsockname(client.value,reinterpret_cast<sockaddr*>(&clientAddress),&length)) fail("无法验证 SSH 跳板转发");
+    length=sizeof(peer);
+    relay.value=::accept(listener.value,reinterpret_cast<sockaddr*>(&peer),&length);
+    if (peer.sin_port!=clientAddress.sin_port || peer.sin_addr.s_addr!=clientAddress.sin_addr.s_addr)
+        fail("SSH 跳板转发连接校验失败");
+#else
+    Socket sockets[2];
+    if (::socketpair(AF_UNIX,SOCK_STREAM,0,sockets)) fail("无法创建 SSH 跳板转发");
+    client.value=sockets[0];
+    relay.value=sockets[1];
+#endif
+    if (!selectable(client.value) || !selectable(relay.value)) fail("SSH 跳板连接达到系统上限");
+    nonblocking(client.value);
+    nonblocking(relay.value);
+}
+
+QString endpoint(const SshConnectionOptions &ssh) {
+    return QString("%1@%2:%3").arg(ssh.user,ssh.host).arg(ssh.port);
+}
+
+void JumpRoute::connect(const ConnectionProfile &profile, Socket &socket, LIBSSH2_SESSION *&session,
+                        const Cancellation &cancel, const std::function<void(int)> &connecting) {
+    const auto &jumps=profile.sshJumps;
+    if (jumps.size()!=profile.ssh.jumpIds.size() || jumps.size()>maxSshJumpHosts) fail("SSH 跳板配置尚未解析");
+    auto check=[&] { if (cancel && cancel->load()) fail("SSH 连接已取消"); };
+    OwnedSocket upstream;
+    for (int index=0;index<=jumps.size();++index) {
+        check();
+        const bool target=index==jumps.size();
+        const auto &options=target?profile.ssh:jumps.at(index);
+        if (connecting) connecting(index);
+        try {
+            if (target) startSsh(profile,socket,session,upstream.release());
+            else {
+                ConnectionProfile hop;
+                hop.driver=DatabaseKind::Ssh;
+                hop.ssh=options;
+                hop.ssh.jumpIds.clear();
+                hop.advanced=profile.advanced;
+                validateConnectionOptions(hop);
+                OwnedSocket client,relay;
+                // The first hop initializes Winsock before the private relay is created.
+                if (!index) ensureSshInitialized();
+                connectPrivateRelay(client,relay);
+                hops_.push_back(std::make_unique<Tunnel>(hop,upstream,relay,
+                    index+1==jumps.size()?profile.ssh:jumps.at(index+1)));
+                upstream.value=client.release();
+            }
+        } catch (SshHostKeyError &error) {
+            error.hop=target?-1:index;
+            throw;
+        } catch (const std::exception &error) {
+            if (jumps.isEmpty()) throw;
+            const auto stage=target?QStringLiteral("目标"):QString("第 %1 跳").arg(index+1);
+            fail(QString("%1 %2：%3").arg(stage,endpoint(options),QString::fromUtf8(error.what())));
+        }
+    }
+    check();
+}
 #endif
 }
 bool sshAvailable(){
@@ -576,12 +708,13 @@ std::unique_ptr<SshTunnel> openSshTunnel(const ConnectionProfile& p, int localPo
     Q_UNUSED(p);Q_UNUSED(localPort);fail("此构建未包含 libssh2 隧道支持");
 #endif
 }
-std::unique_ptr<SshSession> openSshSession(const ConnectionProfile &profile) {
+std::unique_ptr<SshSession> openSshSession(const ConnectionProfile &profile, const Cancellation &cancel,
+                                           const std::function<void(int)> &connecting) {
 #ifdef NAVIDOG_HAS_SSH
     validateConnectionOptions(profile);
-    return std::make_unique<Session>(profile);
+    return std::make_unique<Session>(profile,cancel,connecting);
 #else
-    Q_UNUSED(profile);
+    Q_UNUSED(profile);Q_UNUSED(cancel);Q_UNUSED(connecting);
     fail("此构建未包含 SSH 支持");
 #endif
 }

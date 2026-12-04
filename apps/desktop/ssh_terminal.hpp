@@ -1,26 +1,23 @@
 #pragma once
 
 #include <QPlainTextEdit>
-#include <QTextCharFormat>
 #include <QTimer>
 #include <functional>
 #include <memory>
 
-#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-#include <QStringDecoder>
-#else
-#include <QTextCodec>
-#endif
-
 class SshTerminal final : public QPlainTextEdit {
 public:
     explicit SshTerminal(QWidget* parent);
+    ~SshTerminal() override;
     std::function<void(int, int)> resized;
+    std::function<void()> searchRequested;
 
     QSize cells() const;
     void output(const QByteArray &bytes);
     void reset();
     void setSender(std::function<void(QByteArray)> send);
+    void setSearch(QString text, bool regularExpression, bool caseSensitive);
+    int findNext(bool backwards = false);
 
 protected:
     bool event(QEvent*) override;
@@ -31,28 +28,24 @@ protected:
     void keyPressEvent(QKeyEvent*) override;
     void inputMethodEvent(QInputMethodEvent*) override;
     void contextMenuEvent(QContextMenuEvent*) override;
+    void mousePressEvent(QMouseEvent*) override;
+    void mouseReleaseEvent(QMouseEvent*) override;
+    void mouseMoveEvent(QMouseEvent*) override;
+    void wheelEvent(QWheelEvent*) override;
 
 private:
+    class Emulator;
+    std::unique_ptr<Emulator> emulator_;
     void pasteText();
     void restartBlink();
-    void controlSequence(QChar command, QTextCursor &cursor);
-    void graphicRendition(const QVector<int>& values);
-    QTextCharFormat format() const;
-    void setColumn(QTextCursor &cursor, int column) const;
+    void updateHighlights();
+    void render();
+    bool sendMouse(QMouseEvent*, bool pressed);
 
-    enum class Escape { None, Start, Csi, Intermediate, String, StringEnd };
-    Escape escape_ = Escape::None;
-    QString parameters_;
-    bool discardedParameters_ = false;
-    QTextCursor position_, savedPosition_;
-    QTextCharFormat style_;
-    bool reverse_ = false, cursorVisible_ = true, blinking_ = true, cursorOn_ = true;
-    bool applicationCursor_ = false, bracketedPaste_ = false;
-    QTimer blink_;
+    QTextCursor position_;
+    bool cursorOn_ = true, searchRegex_ = false, searchCase_ = false;
+    QString searchText_;
+    QList<QTextEdit::ExtraSelection> matches_;
+    QTimer blink_, highlightTimer_;
     std::function<void(QByteArray)> send_;
-#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-    QStringDecoder decoder_{QStringDecoder::Utf8};
-#else
-    std::unique_ptr<QTextDecoder> decoder_{QTextCodec::codecForName("UTF-8")->makeDecoder()};
-#endif
 };

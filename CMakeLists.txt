@@ -273,6 +273,21 @@ else()
     add_executable(navidog MACOSX_BUNDLE ${navidog_desktop_sources})
 endif()
 target_link_libraries(navidog PRIVATE navidog_core ${NAVIDOG_QT}::Widgets)
+include(FetchContent)
+FetchContent_Declare(navidog_vterm
+    URL https://www.leonerd.org.uk/code/libvterm/libvterm-0.3.3.tar.gz
+    URL_HASH SHA256=09156f43dd2128bd347cbeebe50d9a571d32c64e0cf18d211197946aff7226e0
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+FetchContent_MakeAvailable(navidog_vterm)
+set(vterm_src "${navidog_vterm_SOURCE_DIR}/src")
+add_library(navidog_vterm STATIC
+    "${vterm_src}/encoding.c" "${vterm_src}/keyboard.c" "${vterm_src}/mouse.c"
+    "${vterm_src}/parser.c" "${vterm_src}/pen.c" "${vterm_src}/screen.c"
+    "${vterm_src}/state.c" "${vterm_src}/unicode.c" "${vterm_src}/vterm.c")
+target_include_directories(navidog_vterm PUBLIC "${navidog_vterm_SOURCE_DIR}/include")
+set_target_properties(navidog_vterm PROPERTIES C_STANDARD 99 POSITION_INDEPENDENT_CODE ON
+    AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+target_link_libraries(navidog PRIVATE navidog_vterm)
 if(TARGET navidog_hiredis)
     add_dependencies(navidog navidog_hiredis)
 endif()
@@ -359,6 +374,7 @@ if(BUILD_TESTING AND NAVIDOG_BUILD_TESTS)
         apps/desktop/main_window.cpp apps/desktop/navigation_pane.cpp apps/desktop/navigation_actions.cpp apps/desktop/query_snippet_controller.cpp apps/desktop/database_tools.cpp apps/desktop/workspace_lifecycle.cpp apps/desktop/workspace_session_store.cpp apps/desktop/query_session_controller.cpp apps/desktop/query_safety_controller.cpp apps/desktop/query_parameter_dialog.cpp apps/desktop/editor_sql_tools.cpp apps/desktop/query_context_controller.cpp apps/desktop/context_select.cpp apps/desktop/quick_action_icons.cpp apps/desktop/metadata_controller.cpp apps/desktop/sql_formatting.cpp apps/desktop/sql_conversion.cpp apps/desktop/sql_optimization.cpp apps/desktop/application_settings.cpp apps/desktop/export_paths.cpp apps/desktop/application_help.cpp apps/desktop/driver_manager_pane.cpp apps/desktop/operation_monitor.cpp apps/desktop/query_pane.cpp apps/desktop/neo4j_graph_view.cpp apps/desktop/query_messages.cpp apps/desktop/sql_ast_view.cpp apps/desktop/sql_outline.cpp apps/desktop/estimated_plan_view.cpp apps/desktop/objects_pane.cpp apps/desktop/objects_controller.cpp apps/desktop/statement_controller.cpp apps/desktop/source_pane.cpp apps/desktop/debug_controller.cpp apps/desktop/debug_pane.cpp apps/desktop/source_controller.cpp apps/desktop/object_dialogs.cpp apps/desktop/batch_object_controller.cpp apps/desktop/connection_controller.cpp apps/desktop/connection_transfer.cpp apps/desktop/connection_dialog.cpp apps/desktop/connection_options_editor.cpp apps/desktop/namespace_dialog.cpp apps/desktop/table_task_dialog.cpp apps/desktop/task_center.cpp apps/desktop/table_report_dialog.cpp apps/desktop/table_design_controller.cpp apps/desktop/table_pane.cpp apps/desktop/table_object_model.cpp apps/desktop/data_pane.cpp apps/desktop/editor.cpp apps/desktop/sql_text_view.cpp apps/desktop/editor_completion.cpp apps/desktop/editor_diagnostics.cpp apps/desktop/editor_search.cpp apps/desktop/editor_commands.cpp apps/desktop/result_model.cpp apps/desktop/result_grid.cpp)
     target_include_directories(navidog-ui-tests PRIVATE apps/desktop)
     target_link_libraries(navidog-ui-tests PRIVATE navidog_core ${NAVIDOG_QT}::Widgets ${NAVIDOG_QT}::Test)
+    target_link_libraries(navidog-ui-tests PRIVATE navidog_vterm)
     target_sources(navidog-ui-tests PRIVATE resources/branding/navidog.qrc apps/desktop/select.cpp apps/desktop/hover_details.cpp apps/desktop/message_dialog.cpp apps/desktop/ssh_pane.cpp apps/desktop/ssh_terminal.cpp
         ${navidog_er_sources} ${navidog_quick_entry_sources} ${navidog_icon_resources})
     set_property(TARGET navidog-ui-tests PROPERTY AUTORCC ON)

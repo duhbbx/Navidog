@@ -8,6 +8,7 @@
 #include <QInputDialog>
 #include "message_dialog.hpp"
 #include <QScopeGuard>
+#include <QSet>
 #include <QTimer>
 #include <QUuid>
 #include <algorithm>
@@ -117,6 +118,9 @@ void ConnectionController::open(Mode mode, const QString &id, const QString &gro
 
     dialog_ = new ConnectionDialog(original, editing, workspace_.groups(), service_,
                                    owner_, mode == Mode::Create);
+    dialog_->configureSshRoutes(profiles_, original.id,
+        [this](auto &profile, bool credentials) { return resolveSshRoute(profile, credentials); },
+        [this](const auto &id, const auto &key) { return trustSshHop(id, key); });
     runDialog(original, editing, id);
 }
 
@@ -149,6 +153,8 @@ void ConnectionController::runDialog(const navidog::ConnectionProfile &original,
         auto profile = dialog->profile();
         profile.id = editing ? id : QUuid::createUuid().toString(QUuid::Id128);
         profile.credentialStorePath = storePath_;
+        if (profile.driver == navidog::DatabaseKind::Ssh && !resolveSshRoute(profile, false)) continue;
+        profile.sshJumps.clear();
         if (editing && (profile.driver != original.driver || profile.host != original.host ||
                         profile.port != original.port || profile.database != original.database ||
                         profile.user != original.user)) {
@@ -197,9 +203,76 @@ void ConnectionController::runDialog(const navidog::ConnectionProfile &original,
 std::optional<navidog::ConnectionProfile> ConnectionController::authenticatedProfile(const QString &id) {
     const auto profile = std::find_if(profiles_.begin(), profiles_.end(),
         [&](const auto &entry) { return entry.id == id; });
-    if (profile == profiles_.end() || !promptPassword(*profile))
-        return {};
-    return *profile;
+    if (profile == profiles_.end()) return {};
+    if (profile->driver != navidog::DatabaseKind::Ssh)
+        return promptPassword(*profile) ? std::optional<navidog::ConnectionProfile>(*profile) : std::nullopt;
+    auto ssh = *profile;
+    if (!resolveSshRoute(ssh, true) || !promptPassword(ssh)) return {};
+    ssh.ssh.environment = sshEnvironment(ssh);
+    return ssh;
+}
+
+navidog::SshEnvironment ConnectionController::sshEnvironment(const navidog::ConnectionProfile &profile) const {
+    using Environment = navidog::SshEnvironment;
+    if (profile.ssh.environment != Environment::Inherit) return profile.ssh.environment;
+    for (const auto &group : workspace_.groups()) {
+        if (group.id != profile.groupId) continue;
+        const auto name = group.name.trimmed().toLower();
+        if (QStringList{"prod", "production", "生产", "生产环境", "正式环境"}.contains(name)) return Environment::Production;
+        if (QStringList{"test", "qa", "staging", "测试", "测试环境", "预发", "预发环境"}.contains(name)) return Environment::Test;
+        if (QStringList{"dev", "development", "开发", "开发环境"}.contains(name)) return Environment::Development;
+    }
+    return Environment::Inherit;
+}
+
+bool ConnectionController::resolveSshRoute(navidog::ConnectionProfile &target, bool credentials) {
+    target.sshJumps.clear();
+    if (target.ssh.jumpIds.isEmpty()) return true;
+    const auto endpoint = [](const auto &ssh) { return ssh.host.toCaseFolded() + '\n' + QString::number(ssh.port); };
+    QSet<QString> seen{endpoint(target.ssh)};
+    QVector<navidog::ConnectionProfile> hops;
+    for (const auto &id : target.ssh.jumpIds) {
+        const auto entry = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &p) {
+            return p.id == id && p.driver == navidog::DatabaseKind::Ssh;
+        });
+        const int hop = hops.size() + 1;
+        QString error;
+        if (entry == profiles_.cend()) error = QString("第 %1 跳连接已移除，请重新选择跳板。").arg(hop);
+        else if (target.id == id || seen.contains(endpoint(entry->ssh)))
+            error = QString("第 %1 跳 %2 与链路中的主机重复。").arg(hop).arg(entry->name);
+        if (!error.isEmpty()) {
+            navidog::ui::MessageDialog::warning(dialog_ && dialog_->isVisible() ? dialog_.data() : owner_,
+                                                "SSH 跳板配置", error);
+            return false;
+        }
+        seen.insert(endpoint(entry->ssh));
+        hops.append(*entry);
+    }
+    for (auto &hop : hops) {
+        if (credentials && !promptPassword(hop)) return false;
+        auto ssh = hop.ssh;
+        ssh.jumpIds.clear();
+        if (!credentials) { ssh.password.clear(); ssh.passphrase.clear(); }
+        target.sshJumps.append(std::move(ssh));
+    }
+    return true;
+}
+
+bool ConnectionController::trustSshHop(const QString &id, const QString &key) {
+    auto updated = navidog::WorkspaceProfiles{profiles_, workspace_.groups()};
+    const auto entry = std::find_if(updated.connections.begin(), updated.connections.end(), [&](const auto &p) {
+        return p.id == id && p.driver == navidog::DatabaseKind::Ssh;
+    });
+    if (entry == updated.connections.end()) return false;
+    entry->ssh.hostKey = key;
+    try {
+        store_.saveWorkspace(updated);
+    } catch (const std::exception &error) {
+        navidog::ui::MessageDialog::warning(owner_, "无法保存 SSH 指纹", QString::fromUtf8(error.what()));
+        return false;
+    }
+    profiles_ = std::move(updated.connections);
+    return true;
 }
 
 bool ConnectionController::promptPassword(navidog::ConnectionProfile &p) {

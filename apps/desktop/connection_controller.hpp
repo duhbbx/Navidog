@@ -33,9 +33,11 @@ public:
     void edit(const QString &id);
     void duplicate(const QString &id);
     void importConnections();
+    void importOpenSshConfig();
     void exportConnections(const QString& preferredId = {});
     bool promptPassword(navidog::ConnectionProfile &);
     std::optional<navidog::ConnectionProfile> authenticatedProfile(const QString &id);
+    navidog::SshEnvironment sshEnvironment(const navidog::ConnectionProfile &) const;
 
 signals:
     void connectionSaved(const QString &id, bool edited, bool endpointChanged);
@@ -47,6 +49,8 @@ private:
     void open(Mode, const QString &id, const QString &groupId = {});
     void runDialog(const navidog::ConnectionProfile &original, bool editing, const QString &id);
     void prepareDuplicate(navidog::ConnectionProfile &) const;
+    bool resolveSshRoute(navidog::ConnectionProfile &, bool credentials);
+    bool trustSshHop(const QString &id, const QString &key);
 
     navidog::QueryService &service_;
     const navidog::ProfileStore &store_;
