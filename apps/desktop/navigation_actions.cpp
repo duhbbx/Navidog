@@ -91,6 +91,7 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::Definition:
   case A::Dictionary: return Icon::Document;
   case A::SearchDatabase: return Icon::Search;
+  case A::OpenQueryLibrary: return Icon::Folder;
   case A::NewQuery:
   case A::NewSnippet: return Icon::NewQuery;
   case A::NewTable: return Icon::NewTable;
@@ -153,6 +154,12 @@ void MainWindow::populateNavigationMenu(QMenu *contextMenu, QTreeWidgetItem *ite
   for (auto action : navidog::nodeActions(kind, opened, driver)) {
     QAction *added = nullptr;
     switch (action) {
+    case A::OpenQueryLibrary:
+      added = menu.addAction("打开查询库", this, [this, id, node] {
+          openQueryLibrary(id, node.database, node.schema, node.key);
+      });
+      added->setObjectName("contextOpenQueryLibrary");
+      break;
     case A::NewSnippet: case A::NewSnippetGroup: case A::RenameSnippetGroup:
     case A::RemoveSnippetGroup: case A::EditSnippet: case A::OpenSnippet:
     case A::ReferenceSnippet: case A::ArchiveSnippet: case A::ArchivedSnippets: case A::ExportSnippet:

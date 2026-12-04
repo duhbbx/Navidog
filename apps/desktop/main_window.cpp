@@ -431,6 +431,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
             &MainWindow::browseServerObjects);
     connect(quickEntries_, &QuickEntryBar::queryLibraryRequested, this,
             [this] { openQueryLibrary(); });
+    connect(navigation_, &NavigationPane::queryLibraryRequested, this, &MainWindow::openQueryLibrary);
     connect(quickEntries_, &QuickEntryBar::backupRequested, this,
             &MainWindow::showQuickBackup);
     connect(quickEntries_, &QuickEntryBar::automationRequested, this,
@@ -2264,7 +2265,7 @@ void MainWindow::restoreSession() {
             openDriverManager(navidog::DatabaseKind::Unknown, {}, q["section"].toInt(-1));
         } else if (kind == "queryLibrary") {
             openQueryLibrary(id, q["database"].toString(),
-                             q["schema"].toString());
+                             q["schema"].toString(), q["group"].toString());
         } else if (kind == "databaseSearch" || kind == "databaseConsole") {
             navidog::CatalogNode scope;
             scope.database = q["database"].toString();

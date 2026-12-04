@@ -101,6 +101,8 @@ class NavigationPane final : public QWidget {
     void selectionChanged();
     void sshRequested(const QString &id);
     void snippetRequested(const QString &id);
+    void queryLibraryRequested(const QString &profile, const QString &database,
+                               const QString &schema, const QString &group);
     void treeRebuilt();
     void connectionRenamed(const QString &id, const QString &name);
     void objectsRequested(QTreeWidgetItem *item);

@@ -2,6 +2,7 @@
 #include "mysql_accounts_pane.hpp"
 #include "server_accounts_pane.hpp"
 #include "query_session_controller.hpp"
+#include "query_snippet_controller.hpp"
 #include "export_paths.hpp"
 #include "navigation_pane.hpp"
 #include "data_pane.hpp"
@@ -11,32 +12,27 @@
 #include "scheduled_jobs_dialog.hpp"
 #include "navidog/database_tools.hpp"
 
-#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QInputDialog>
-#include <QJsonArray>
-#include <QJsonDocument>
+#include <QHash>
+#include <QJsonValue>
 #include "message_dialog.hpp"
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QSet>
 #include <QSignalBlocker>
 #include <QStandardItemModel>
 #include <QTemporaryDir>
+#include <algorithm>
 #include <cmath>
 #include <functional>
 
 namespace {
 using navidog::DatabaseKind;
 using Icon = navidog::ui::QuickActionIcon;
-
-QDir queryDirectory(const QString& workspace, const QString& id, const QString& database, const QString& schema) {
-    const auto scope = QJsonDocument(QJsonArray{id, database, schema}).toJson(QJsonDocument::Compact);
-    const auto key = QCryptographicHash::hash(scope, QCryptographicHash::Sha256).toHex();
-    return QDir(QDir(workspace).filePath("queries/" + QString::fromLatin1(key)));
-}
 
 QString queryFileName(QString name) {
     name = name.trimmed();
@@ -59,43 +55,160 @@ QString askQueryName(QWidget* parent, const QString& initial = {}) {
 
 class QueryLibrary final : public WorkspacePane {
 public:
-    QueryLibrary(const QString& id, const QString& db, const QString& schemaName, QDir directory)
-        : schema(schemaName), folder(std::move(directory)) {
+    enum class EntryKind { All, File, Snippet };
+    struct Selection {
+        QString key;
+        EntryKind kind = EntryKind::File;
+    };
+
+    QueryLibrary(const QString& id, const QString& db, const QString& schemaName, QDir directory,
+                 QuerySnippetController& controller, bool canUseSnippets)
+        : schema(schemaName), folder(std::move(directory)), controller(controller), canUseSnippets(canUseSnippets) {
         profileId = id;
         database = db;
         setObjectName("queryLibrary");
     }
     QJsonObject sessionState() const override {
-        return {{"kind", "queryLibrary"}, {"profileId", profileId}, {"database", database}, {"schema", schema}};
+        return {{"kind", "queryLibrary"}, {"profileId", profileId}, {"database", database},
+                {"schema", schema}, {"group", groups->currentIndex() > 0
+                    ? QJsonValue(groups->currentData().toString()) : QJsonValue{}}};
     }
-    void refresh(const QString& preferred = {}) {
+    bool scoped(const navidog::QueryFileGroup& file) const {
+        return file.profileId == profileId && file.database == database && file.schema == schema;
+    }
+    void populateGroups(navidog::ui::ContextSelect& picker, bool filter) const {
+        if (filter) picker.addItem("全部分组");
+        picker.addItem("未分组", QString{});
+        const auto& library = controller.library();
+        const auto icon = navidog::ui::quickActionIcon(Icon::Folder, false);
+        for (const auto& group : library.groups)
+            if (group.profileId == profileId && group.database == database)
+                picker.addTreeItem(icon, group.name, library.groupPath(group.id), group.id, group.parentId);
+    }
+    void assignFileGroup(const QString& name, const QString& group, navidog::QuerySnippetLibrary& library) const {
+        library.files.erase(std::remove_if(library.files.begin(), library.files.end(),
+            [&](const auto& entry) { return scoped(entry) && entry.fileName == name; }), library.files.end());
+        if (!group.isEmpty()) library.files.push_back({profileId, database, schema, name, group});
+    }
+    void refreshGroups() {
+        const auto current = groups->currentData();
+        const QSignalBlocker blocker(groups);
+        groups->clear();
+        populateGroups(*groups, true);
+        groups->setCurrentIndex(qMax(0, groups->findData(current)));
+    }
+    void refresh(Selection preferred) {
+        const auto& library = controller.library();
+        const auto text = filter->text().trimmed();
+        const auto type = static_cast<EntryKind>(types->currentData().toInt());
+        QSet<QString> visibleGroups;
+        if (groups->currentIndex() > 0) {
+            const auto selected = groups->currentData().toString();
+            visibleGroups.insert(selected);
+            if (!selected.isEmpty()) {
+                for (int depth = 1; depth < 3; ++depth)
+                    for (const auto& group : library.groups)
+                        if (visibleGroups.contains(group.parentId)) visibleGroups.insert(group.id);
+            }
+        }
+        const auto matchesGroup = [&](const QString& group) {
+            return visibleGroups.isEmpty() || visibleGroups.contains(group);
+        };
+
         model->removeRows(0, model->rowCount());
         int selected = 0;
-        for (const auto& file : folder.entryInfoList({"*.sql"}, QDir::Files | QDir::NoSymLinks, QDir::Name | QDir::IgnoreCase)) {
-            if (!file.fileName().contains(filter->text().trimmed(), Qt::CaseInsensitive)) continue;
-            if (file.fileName() == preferred) selected = model->rowCount();
-            auto* name = new QStandardItem(file.completeBaseName());
-            name->setData(file.fileName(), Qt::UserRole);
-            model->appendRow({name, new QStandardItem(file.lastModified().toString("yyyy-MM-dd HH:mm"))});
+        const auto append = [&](Selection entry, const QString& name, const QString& group,
+                                const QString& detail, const QString& modified) {
+            if (entry.key == preferred.key && entry.kind == preferred.kind) selected = model->rowCount();
+            const bool snippet = entry.kind == EntryKind::Snippet;
+            auto* item = new QStandardItem(navidog::ui::quickActionIcon(snippet ? Icon::Outline : Icon::Query, false), name);
+            item->setData(entry.key, Qt::UserRole);
+            item->setData(static_cast<int>(entry.kind), Qt::UserRole + 1);
+            item->setData(group, Qt::UserRole + 2);
+            item->setToolTip(Qt::convertFromPlainText(detail));
+            model->appendRow({item, new QStandardItem(snippet ? "查询片段" : "SQL 文件"),
+                              new QStandardItem(group.isEmpty() ? QString("未分组") : library.groupPath(group)),
+                              new QStandardItem(modified)});
+        };
+        if (type != EntryKind::Snippet) {
+            QHash<QString, QString> fileGroups;
+            for (const auto& file : library.files)
+                if (scoped(file)) fileGroups.insert(file.fileName, file.groupId);
+            for (const auto& file : folder.entryInfoList({"*.sql"}, QDir::Files | QDir::NoSymLinks,
+                                                          QDir::Name | QDir::IgnoreCase)) {
+                const auto group = fileGroups.value(file.fileName());
+                if (file.fileName().contains(text, Qt::CaseInsensitive) && matchesGroup(group))
+                    append({file.fileName(), EntryKind::File}, file.completeBaseName(), group,
+                           file.absoluteFilePath(), file.lastModified().toString("yyyy-MM-dd HH:mm"));
+            }
+        }
+        if (type != EntryKind::File && canUseSnippets) {
+            for (const auto& snippet : library.snippets)
+                if (!snippet.archived && snippet.profileId == profileId && snippet.database == database &&
+                    matchesGroup(snippet.groupId) && (snippet.name.contains(text, Qt::CaseInsensitive) ||
+                    snippet.description.contains(text, Qt::CaseInsensitive)))
+                    append({snippet.id, EntryKind::Snippet}, snippet.name, snippet.groupId, snippet.description, {});
         }
         if (model->rowCount()) {
             grid->selectRow(selected);
-            if (!preferred.isEmpty()) grid->scrollTo(model->index(selected, 0));
+            if (!preferred.key.isEmpty()) grid->scrollTo(model->index(selected, 0));
         }
         hint->setText(model->rowCount() ? QString("%1 条查询").arg(model->rowCount())
-                                       : "没有匹配的查询。可以新建查询语句或导入 SQL 文件。");
+                                       : "没有匹配的查询");
     }
-    QString selectedName() const { return grid->currentIndex().siblingAtColumn(0).data(Qt::UserRole).toString(); }
+    void refresh() { refresh(selection()); }
+    void showFile(const QString& name) {
+        refresh({name, EntryKind::File});
+        if (selection().kind == EntryKind::File && selection().key == name) return;
+        const QSignalBlocker typeBlock(types), groupBlock(groups), filterBlock(filter);
+        types->setCurrentIndex(0);
+        groups->setCurrentIndex(0);
+        if (!name.contains(filter->text().trimmed(), Qt::CaseInsensitive)) filter->clear();
+        refresh({name, EntryKind::File});
+    }
+    QModelIndex selectedIndex() const { return grid->currentIndex().siblingAtColumn(0); }
+    Selection selection() const {
+        const auto index = selectedIndex();
+        if (!index.isValid()) return {};
+        return {index.data(Qt::UserRole).toString(), static_cast<EntryKind>(index.data(Qt::UserRole + 1).toInt())};
+    }
+
     QString schema;
     QDir folder;
+    QuerySnippetController& controller;
+    bool canUseSnippets;
     QStandardItemModel* model = nullptr;
     navidog::ui::ObjectGrid* grid = nullptr;
     navidog::ui::TextInput* filter = nullptr;
+    navidog::ui::Select* types = nullptr;
+    navidog::ui::ContextSelect* groups = nullptr;
     QLabel* hint = nullptr;
 };
 
+QString selectedGroup(QWidget& parent, const QueryLibrary& library) {
+    navidog::ui::Dialog dialog(&parent);
+    dialog.setWindowTitle("移动到查询分组");
+    auto* layout = new QVBoxLayout(&dialog);
+    auto* picker = new navidog::ui::ContextSelect(&dialog, navidog::ui::ContextSelect::View::Tree);
+    picker->setObjectName("moveQueryGroup");
+    picker->setSearchPlaceholder("搜索分组…");
+    library.populateGroups(*picker, false);
+    picker->setCurrentIndex(qMax(0, picker->findData(library.selectedIndex().data(Qt::UserRole + 2))));
+    layout->addWidget(picker);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    buttons->button(QDialogButtonBox::Ok)->setText("移动");
+    buttons->button(QDialogButtonBox::Cancel)->setText("取消");
+    layout->addWidget(buttons);
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    if (dialog.exec() != QDialog::Accepted) return {};
+    const auto group = picker->currentData().toString();
+    return group.isEmpty() ? QStringLiteral("") : group;
+}
+
 void createLibraryQuery(QueryLibrary& library, const ApplicationSettings& settings,
-                        const navidog::ConnectionProfile* profile, navidog::MetadataSnapshotPtr metadata) {
+                        const navidog::ConnectionProfile* profile, navidog::MetadataSnapshotPtr metadata,
+                        const QString& storePath) {
     navidog::ui::Dialog dialog(&library);
     dialog.setObjectName("newLibraryQueryDialog");
     dialog.setWindowTitle("新建查询语句");
@@ -137,6 +250,7 @@ void createLibraryQuery(QueryLibrary& library, const ApplicationSettings& settin
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
 
     QString savedName;
+    bool grouped = false;
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
         const auto filename = queryFileName(name->text());
         try {
@@ -157,6 +271,18 @@ void createLibraryQuery(QueryLibrary& library, const ApplicationSettings& settin
                 if (info.exists() || info.isSymLink()) throw std::runtime_error("查询库中已有同名文件");
                 throw std::runtime_error(file.errorString().toStdString());
             }
+            const auto group = library.groups->currentData().toString();
+            if (!group.isEmpty()) {
+                try {
+                    navidog::updateQuerySnippets(storePath,
+                        [&](auto& data) { library.assignFileGroup(filename, group, data); });
+                    grouped = true;
+                } catch (...) {
+                    if (!file.rename(staging.filePath("statement.sql")))
+                        throw std::runtime_error("分组未保存，SQL 文件已保存在查询库的未分组列表中。");
+                    throw;
+                }
+            }
             savedName = filename;
             dialog.accept();
         } catch (const std::exception& e) {
@@ -166,11 +292,14 @@ void createLibraryQuery(QueryLibrary& library, const ApplicationSettings& settin
     });
     name->setFocus();
     if (dialog.exec() != QDialog::Accepted) return;
-    if (!savedName.contains(library.filter->text().trimmed(), Qt::CaseInsensitive)) {
-        const QSignalBlocker blocker(library.filter);
-        library.filter->clear();
+    if (grouped) {
+        try {
+            library.controller.reload();
+        } catch (const std::exception& e) {
+            navidog::ui::MessageDialog::warning(&library, "刷新查询库失败", QString::fromUtf8(e.what()));
+        }
     }
-    library.refresh(savedName);
+    library.showFile(savedName);
 }
 
 class ResultChart final : public QWidget {
@@ -260,7 +389,8 @@ navidog::CatalogNode MainWindow::quickEntryContext(QString& profileId) const {
     return context;
 }
 
-void MainWindow::openQueryLibrary(const QString& requestedId, const QString& requestedDb, const QString& requestedSchema) {
+void MainWindow::openQueryLibrary(const QString& requestedId, const QString& requestedDb,
+                                  const QString& requestedSchema, const QString& requestedGroup) {
     auto id = requestedId;
     auto db = requestedDb;
     auto schema = requestedSchema;
@@ -270,48 +400,102 @@ void MainWindow::openQueryLibrary(const QString& requestedId, const QString& req
         schema = context.schema;
     }
     if (id.isEmpty()) { status_->setText("请先选择数据库连接"); return; }
+    const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                                      [&id](const auto& entry) { return entry.id == id; });
+    if (profile != profiles_.cend() && profile->driver == DatabaseKind::SQLite) {
+        db.clear();
+        schema.clear();
+    }
+    const auto selectGroup = [&requestedGroup](QueryLibrary* pane) {
+        if (!requestedGroup.isNull())
+            pane->groups->setCurrentIndex(qMax(0, pane->groups->findData(requestedGroup)));
+    };
     for (int i = 0; i < tabs_->count(); ++i) {
         if (auto* pane = dynamic_cast<QueryLibrary*>(tabs_->widget(i));
             pane && pane->profileId == id && pane->database == db && pane->schema == schema) {
+            selectGroup(pane);
             pane->refresh();
             tabs_->setCurrentIndex(i);
             return;
         }
     }
-    auto* pane = new QueryLibrary(id, db, schema, queryDirectory(dataDirectory_, id, db, schema));
+    const bool supportsSnippets = profile != profiles_.cend() && navidog::isMySqlFamily(profile->driver) && !db.isEmpty();
+    const auto storePath = navidog::localStorePath(dataDirectory_);
+    auto* pane = new QueryLibrary(id, db, schema, QDir(navidog::queryLibraryDirectory(dataDirectory_, id, db, schema)),
+                                  *snippets_, supportsSnippets);
     auto* layout = new QVBoxLayout(pane);
-    auto* tools = new QHBoxLayout;
+    auto* tools = new navidog::ui::OverflowStrip;
+    auto* row = tools->row();
+    row->setContentsMargins(0, 0, 0, 0);
+    row->setSpacing(3);
     auto* open = new navidog::ui::Button("打开", "openSavedQuery", Icon::Open);
+    auto* create = new navidog::ui::Button("新建查询语句…", "newLibraryQuery", Icon::NewQuery);
+    auto* createSnippet = new navidog::ui::Button("新建片段…", "newLibrarySnippet", Icon::Outline);
     auto* import = new navidog::ui::Button("导入 SQL…", "importSavedQuery", Icon::Import);
     auto* rename = new navidog::ui::Button("重命名…", "renameSavedQuery", Icon::Edit);
+    auto* move = new navidog::ui::Button("移动到分组…", "moveSavedQuery", Icon::Folder);
     auto* remove = new navidog::ui::Button("移到废纸篓", "removeSavedQuery", Icon::Remove);
-    auto* create = new navidog::ui::Button("新建查询语句…", "newLibraryQuery", Icon::NewQuery);
-    for (auto* button : {open, create, import, rename, remove}) tools->addWidget(button);
-    tools->addStretch();
+    auto* createGroup = new navidog::ui::Button("新建分组…", "newLibraryGroup", Icon::NewFolder);
+    auto* renameGroup = new navidog::ui::Button("重命名分组…", "renameLibraryGroup", Icon::Edit);
+    auto* removeGroup = new navidog::ui::Button("删除空分组", "removeLibraryGroup", Icon::Remove);
+    auto* archived = new navidog::ui::Button("已归档片段…", "archivedLibrarySnippets", Icon::Backup);
+    for (auto* snippetAction : {createSnippet, archived})
+        snippetAction->setProperty("overflowExcluded", !supportsSnippets);
+    const QList<QToolButton*> actions{open, create, createSnippet, import, rename, move, remove, createGroup,
+                                      renameGroup, removeGroup, archived};
+    for (auto* button : actions) row->addWidget(button);
+    row->addStretch();
+    tools->complete(actions);
+    layout->addWidget(tools);
+
+    auto* filters = new QHBoxLayout;
     pane->filter = new navidog::ui::TextInput;
-    pane->filter->setPlaceholderText("搜索查询名称");
+    pane->filter->setObjectName("queryLibrarySearch");
+    pane->filter->setPlaceholderText(supportsSnippets ? "搜索查询名称或片段描述" : "搜索查询名称");
     pane->filter->addAction(navidog::ui::quickActionIcon(Icon::Search, false), QLineEdit::LeadingPosition);
-    tools->addWidget(pane->filter);
-    layout->addLayout(tools);
+    filters->addWidget(pane->filter, 1);
+    pane->types = new navidog::ui::Select;
+    pane->types->setObjectName("queryLibraryType");
+    pane->types->addItem("全部类型", static_cast<int>(QueryLibrary::EntryKind::All));
+    pane->types->addItem("SQL 文件", static_cast<int>(QueryLibrary::EntryKind::File));
+    if (supportsSnippets)
+        pane->types->addItem("查询片段", static_cast<int>(QueryLibrary::EntryKind::Snippet));
+    filters->addWidget(pane->types);
+    pane->types->setVisible(supportsSnippets);
+    pane->groups = new navidog::ui::ContextSelect(nullptr, navidog::ui::ContextSelect::View::Tree);
+    pane->groups->setObjectName("queryLibraryGroup");
+    pane->groups->setSearchPlaceholder("搜索查询分组…");
+    pane->groups->setMinimumWidth(120);
+    pane->groups->setMaximumWidth(300);
+    pane->populateGroups(*pane->groups, true);
+    selectGroup(pane);
+    filters->addWidget(pane->groups);
+    layout->addLayout(filters);
     pane->grid = new navidog::ui::ObjectGrid;
     pane->grid->setObjectName("savedQueriesGrid");
     pane->grid->setSelectionBehavior(QAbstractItemView::SelectRows);
     pane->grid->setSelectionMode(QAbstractItemView::SingleSelection);
     pane->grid->setEditTriggers(QAbstractItemView::NoEditTriggers);
     pane->model = new QStandardItemModel(pane->grid);
-    pane->model->setHorizontalHeaderLabels({"名称", "修改时间"});
+    pane->model->setHorizontalHeaderLabels({"名称", "类型", "分组", "修改时间"});
     pane->grid->setModel(pane->model);
     pane->grid->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-    pane->grid->setColumnWidth(1, 168);
+    pane->grid->setColumnWidth(1, 98);
+    pane->grid->setColumnWidth(2, 158);
+    pane->grid->setColumnWidth(3, 156);
     layout->addWidget(pane->grid);
     pane->hint = new QLabel;
     pane->hint->setObjectName("muted");
     layout->addWidget(pane->hint);
     const auto openSelected = [this, pane, id, db, schema] {
-        const auto name = pane->selectedName();
-        if (name.isEmpty()) return;
+        const auto selected = pane->selection();
+        if (selected.key.isEmpty()) return;
+        if (selected.kind == QueryLibrary::EntryKind::Snippet) {
+            snippets_->edit(id, db, {}, {}, selected.key);
+            return;
+        }
         try {
-            const auto path = pane->folder.filePath(name);
+            const auto path = pane->folder.filePath(selected.key);
             const auto canonical = QFileInfo(path).canonicalFilePath();
             for (int i = 0; i < tabs_->count(); ++i)
                 if (auto* query = dynamic_cast<QueryPane*>(tabs_->widget(i)); query && !canonical.isEmpty() && query->script.path == canonical) {
@@ -322,29 +506,88 @@ void MainWindow::openQueryLibrary(const QString& requestedId, const QString& req
         } catch (const std::exception& e) { showError("打开查询失败", QString::fromUtf8(e.what())); }
     };
     const auto editableSelection = [this, pane] {
-        const auto name = pane->selectedName();
-        if (name.isEmpty()) return QString{};
-        const auto path = QFileInfo(pane->folder.filePath(name)).canonicalFilePath();
+        const auto selected = pane->selection();
+        if (selected.key.isEmpty() || selected.kind != QueryLibrary::EntryKind::File) return QString{};
+        const auto path = QFileInfo(pane->folder.filePath(selected.key)).canonicalFilePath();
         for (int i = 0; i < tabs_->count(); ++i)
             if (auto* query = dynamic_cast<QueryPane*>(tabs_->widget(i)); query && !path.isEmpty() && query->script.path == path) {
                 status_->setText("请先关闭正在编辑该查询的标签页");
                 return QString{};
             }
-        return name;
+        return selected.key;
     };
+    const auto updateActions = [=] {
+        const auto selected = pane->selection();
+        const bool hasEntry = !selected.key.isEmpty();
+        const bool snippet = selected.kind == QueryLibrary::EntryKind::Snippet;
+        open->setEnabled(hasEntry);
+        rename->setEnabled(hasEntry && !snippet);
+        move->setEnabled(hasEntry && pane->groups->count() > 2);
+        remove->setEnabled(hasEntry);
+        remove->setText(snippet ? "归档片段" : "移到废纸篓");
+        remove->setIcon(navidog::ui::quickActionIcon(snippet ? Icon::Backup : Icon::Remove, false));
+        const bool hasGroup = !pane->groups->currentData().toString().isEmpty();
+        renameGroup->setEnabled(hasGroup);
+        removeGroup->setEnabled(hasGroup);
+    };
+    connect(pane->grid->selectionModel(), &QItemSelectionModel::currentChanged, pane, updateActions);
     connect(open, &QToolButton::clicked, pane, openSelected);
     connect(pane->grid, &QTableView::doubleClicked, pane, [pane, openSelected](const QModelIndex& index) {
         pane->grid->afterDoubleClick(index, [openSelected](const QModelIndex&) { openSelected(); });
     });
-    connect(create, &QToolButton::clicked, pane, [this, pane] {
+    connect(create, &QToolButton::clicked, pane, [this, pane, storePath] {
         const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
             [pane](const auto& item) { return item.id == pane->profileId; });
         auto metadata = profile == profiles_.cend() ? navidog::MetadataSnapshotPtr{}
             : metadata_->snapshot(*profile, pane->database, pane->schema);
         createLibraryQuery(*pane, preferences_, profile == profiles_.cend() ? nullptr : &*profile,
-                           std::move(metadata));
+                           std::move(metadata), storePath);
     });
-    connect(pane->filter, &QLineEdit::textChanged, pane, [pane] { pane->refresh(); });
+    connect(createSnippet, &QToolButton::clicked, pane, [this, pane] {
+        snippets_->edit(pane->profileId, pane->database, pane->groups->currentData().toString());
+    });
+    connect(createGroup, &QToolButton::clicked, pane, [this, pane] {
+        const auto group = snippets_->createGroup(pane->profileId, pane->database, pane->groups->currentData().toString());
+        if (!group.isEmpty()) pane->groups->setCurrentIndex(pane->groups->findData(group));
+    });
+    connect(renameGroup, &QToolButton::clicked, pane, [this, pane] {
+        snippets_->renameGroup(pane->groups->currentData().toString());
+    });
+    connect(removeGroup, &QToolButton::clicked, pane, [this, pane] {
+        snippets_->removeGroup(pane->groups->currentData().toString());
+    });
+    connect(archived, &QToolButton::clicked, pane, [this, pane] {
+        snippets_->archived(pane->profileId, pane->database);
+    });
+    const auto refresh = [pane, updateActions] { pane->refresh(); updateActions(); };
+    connect(pane->filter, &QLineEdit::textChanged, pane, refresh);
+    connect(pane->groups, QOverload<int>::of(&QComboBox::currentIndexChanged), pane, refresh);
+    connect(pane->types, QOverload<int>::of(&QComboBox::currentIndexChanged), pane, refresh);
+    connect(snippets_, &QuerySnippetController::libraryChanged, pane, [pane, refresh] {
+        pane->refreshGroups();
+        refresh();
+    });
+    connect(move, &QToolButton::clicked, pane, [this, pane, storePath] {
+        const auto selected = pane->selection();
+        if (selected.key.isEmpty()) return;
+        const auto target = selectedGroup(*pane, *pane);
+        if (target.isNull()) return;
+        try {
+            navidog::updateQuerySnippets(storePath, [&](auto& library) {
+                if (selected.kind == QueryLibrary::EntryKind::Snippet) {
+                    const auto item = std::find_if(library.snippets.begin(), library.snippets.end(),
+                        [&](const auto& entry) { return entry.id == selected.key && !entry.archived; });
+                    if (item == library.snippets.end()) throw std::runtime_error("查询片段已不可用");
+                    item->groupId = target;
+                } else {
+                    const QFileInfo file(pane->folder.filePath(selected.key));
+                    if (!file.isFile() || file.isSymLink()) throw std::runtime_error("查询文件已不可用");
+                    pane->assignFileGroup(selected.key, target, library);
+                }
+            });
+            snippets_->reload();
+        } catch (const std::exception& e) { showError("移动查询失败", QString::fromUtf8(e.what())); }
+    });
     connect(import, &QToolButton::clicked, pane, [this, pane] {
         const auto path = QFileDialog::getOpenFileName(this, "导入 SQL 到查询库", {}, "SQL 文件 (*.sql)");
         if (path.isEmpty()) return;
@@ -356,29 +599,79 @@ void MainWindow::openQueryLibrary(const QString& requestedId, const QString& req
             const auto target = pane->folder.filePath(name);
             if (QFileInfo::exists(target)) throw std::runtime_error("查询库中已有同名文件");
             navidog::writeScriptDocument(document, target, document.text, false);
-            pane->refresh();
+            pane->showFile(name);
         } catch (const std::exception& e) { showError("导入查询失败", QString::fromUtf8(e.what())); }
     });
-    connect(rename, &QToolButton::clicked, pane, [this, pane, editableSelection] {
+    connect(rename, &QToolButton::clicked, pane, [this, pane, editableSelection, storePath] {
         const auto old = editableSelection();
         if (old.isEmpty()) return;
         const auto name = askQueryName(this, QFileInfo(old).completeBaseName());
         if (name.isEmpty() || name == old) return;
-        if (!pane->folder.rename(old, name)) showError("重命名失败", "同名查询已存在或查询库不可写。");
-        pane->refresh();
+        if (!pane->folder.rename(old, name)) {
+            showError("重命名失败", "同名查询已存在或查询库不可写。");
+            return;
+        }
+        try {
+            if (std::any_of(snippets_->library().files.cbegin(), snippets_->library().files.cend(),
+                [&](const auto& file) { return pane->scoped(file) && (file.fileName == old || file.fileName == name); })) {
+                navidog::updateQuerySnippets(storePath, [&](auto& library) {
+                    library.files.erase(std::remove_if(library.files.begin(), library.files.end(),
+                        [&](const auto& file) { return pane->scoped(file) && file.fileName == name; }),
+                        library.files.end());
+                    for (auto& file : library.files)
+                        if (pane->scoped(file) && file.fileName == old) file.fileName = name;
+                });
+
+            }
+        } catch (const std::exception& e) {
+            const bool restored = pane->folder.rename(name, old);
+            showError("重命名失败", QString::fromUtf8(e.what()) +
+                (restored ? QString{} : QString("\n文件现名为 %1，请在查询库中重新设置分组。").arg(name)));
+            pane->refresh();
+            return;
+        }
+        try {
+            snippets_->reload();
+        } catch (const std::exception& e) {
+            showError("刷新查询库失败", QString::fromUtf8(e.what()));
+        }
+        pane->showFile(name);
     });
-    connect(remove, &QToolButton::clicked, pane, [this, pane, editableSelection] {
+    connect(remove, &QToolButton::clicked, pane, [this, pane, editableSelection, storePath] {
+        const auto selected = pane->selection();
+        if (selected.key.isEmpty()) return;
+        if (selected.kind == QueryLibrary::EntryKind::Snippet) {
+            snippets_->archive(selected.key, true);
+            return;
+        }
         const auto name = editableSelection();
         if (name.isEmpty()) return;
 #if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0)
         if (navidog::ui::MessageDialog::question(this, "移除查询", QString("将 %1 移到废纸篓？").arg(name),
                 QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
-        QFile file(pane->folder.filePath(name));
-        if (!file.moveToTrash()) showError("移除失败", file.errorString());
+        const auto original = pane->folder.filePath(name);
+        QString trashedPath;
+        if (!QFile::moveToTrash(original, &trashedPath)) {
+            showError("移除失败", "无法把查询文件移到废纸篓。");
+            return;
+        }
+        try {
+            if (std::any_of(snippets_->library().files.cbegin(), snippets_->library().files.cend(),
+                [&](const auto& entry) { return pane->scoped(entry) && entry.fileName == name; })) {
+                navidog::updateQuerySnippets(storePath, [&](auto& library) {
+                    pane->assignFileGroup(name, {}, library);
+                });
+                snippets_->reload();
+            }
+        } catch (const std::exception& e) {
+            const bool restored = !trashedPath.isEmpty() && QFile::rename(trashedPath, original);
+            showError("清理查询分组失败", QString::fromUtf8(e.what()) +
+                (restored ? QString{} : QString("\n查询文件已移到废纸篓。")));
+        }
 #endif
         pane->refresh();
     });
-    pane->refresh();
+    refresh();
     QStringList scope{connection_->itemText(connection_->findData(id))};
     if (!db.isEmpty()) scope << db;
     if (!schema.isEmpty() && schema != db) scope << schema;
@@ -396,8 +689,9 @@ void MainWindow::saveQueryInLibrary(QueryPane* query) {
     }
     const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(), [query](const auto& p) { return p.id == query->profileId; });
     const bool sqlite = profile != profiles_.cend() && profile->driver == DatabaseKind::SQLite;
-    const auto folder = queryDirectory(dataDirectory_, query->profileId, sqlite ? QString{} : query->database,
-                                       sqlite ? QString{} : query->schema);
+    const auto database = sqlite ? QString{} : query->database;
+    const auto schema = sqlite ? QString{} : query->schema;
+    const QDir folder(navidog::queryLibraryDirectory(dataDirectory_, query->profileId, database, schema));
     const auto name = askQueryName(this, QFileInfo(query->script.path).completeBaseName());
     if (name.isEmpty()) return;
     try {
@@ -407,6 +701,10 @@ void MainWindow::saveQueryInLibrary(QueryPane* query) {
         query->script = document;
         query->editor->document()->setModified(false);
         emit query->documentChanged();
+        for (int i = 0; i < tabs_->count(); ++i)
+            if (auto* library = dynamic_cast<QueryLibrary*>(tabs_->widget(i));
+                library && library->profileId == query->profileId && library->database == database &&
+                library->schema == schema) library->refresh();
         status_->setText("已保存到查询库");
     } catch (const std::exception& e) { showError("保存到查询库失败", QString::fromUtf8(e.what())); }
 }
