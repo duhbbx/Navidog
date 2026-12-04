@@ -1424,7 +1424,8 @@ class RoutineEmitter {
       else if (definition.element.anchor == TypeAnchor::None && definition.elementCollection)
         declaration += scopedOracleType(ast().oracleCollectionTypes.at(definition.elementCollection),
                                         definition.element.name.size() > 1);
-      else declaration += type(definition.element, definition.elementSource, definition.elementSourceFields);
+      else declaration += type(definition.element, definition.elementSource,
+                               definition.elementSourceFields, definition.elementCursor);
       if (definition.elementNotNull) declaration += " NOT NULL";
       if (definition.index)
         declaration += " INDEX BY " + type(*definition.index, definition.indexSource, definition.indexSourceFields);

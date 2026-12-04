@@ -644,24 +644,26 @@ class RoutineParser {
     if (!symbol.typeSourceFields.empty()) {
       const auto &source = out.ast.symbols[symbol.typeSource];
       auto id = source.oracleRecordType;
+      bool anchoredRow = false;
       if (!id && source.oracleCursorRowType) {
         const auto shape = out.ast.oracleRefCursorTypes[source.oracleCursorRowType].shape;
         id = out.ast.oracleRefCursorTypes[shape].resultRecord;
       }
-      for (const auto &part : symbol.typeSourceFields) {
+      for (std::size_t i = 0; i < symbol.typeSourceFields.size(); ++i) {
         if (!id) break;
         const auto &fields = out.ast.oracleRecordTypes[id].fields;
         const auto field = std::find_if(fields.begin(), fields.end(),
-            [&](const auto &candidate) { return candidate.name == part; });
+            [&](const auto &candidate) { return candidate.name == symbol.typeSourceFields[i]; });
         if (field == fields.end()) {
           id = 0;
           break;
         }
         id = field->recordType;
+        anchoredRow = i + 1 == symbol.typeSourceFields.size() && field->type.anchor == TypeAnchor::RowType;
         symbol.oracleCollectionType = field->collectionType;
       }
       symbol.oracleRecordType = id;
-      symbol.record = id != 0;
+      symbol.record = id != 0 || anchoredRow;
       return;
     }
     symbol.oracleRefCursorType = cursorVariableType(symbol.type, symbol.typeSource);
@@ -857,7 +859,7 @@ class RoutineParser {
     } else need("TABLE");
     oracleTypeKeywords({"OF"});
     need("OF");
-    collection.element = type(collection.elementSource, TypeUse::Declaration, nullptr,
+    collection.element = type(collection.elementSource, TypeUse::Declaration, &collection.elementCursor,
                               &collection.elementSourceFields);
     ProceduralSymbol element;
     element.type = collection.element;
@@ -5851,7 +5853,9 @@ void lower(RoutineCompilation &out, const std::string &source,
     return true;
   };
   std::vector<std::shared_ptr<const SqlType>> symbolTypes(out.ast.symbols.size());
+  std::map<ProceduralCursorId, std::shared_ptr<const TableDefinition>> cursorOutputs;
   std::map<std::vector<std::string>, std::shared_ptr<const TableDefinition>> anchorTables;
+  std::set<std::size_t> reportedAnchorErrors;
   const auto anchorTable = [&](const std::vector<std::string> &owner, SourceRange origin) {
     auto [entry, inserted] = anchorTables.try_emplace(owner);
     if (inserted && anchorCatalog) {
@@ -5881,7 +5885,7 @@ void lower(RoutineCompilation &out, const std::string &source,
         const auto field = findProceduralRecordField(record, sourceFields.begin(), sourceFields.end());
         result = field.column && field.column->sqlType ? *field.column->sqlType : SqlType{};
         record = field.nested;
-        if (field.missing && !completionAt)
+        if (field.missing && !completionAt && reportedAnchorErrors.insert(syntax.origin.begin).second)
           report({DiagnosticCode::UnknownColumn, syntax.origin,
                   "record field not found in %TYPE reference: " + sourceFields.back()});
       }
@@ -5957,8 +5961,10 @@ void lower(RoutineCompilation &out, const std::string &source,
       }
       if (field.recordType)
         nested[field.name] = self(self, field.recordType, depth + 1);
-      else if (field.typeCursor)
-        nested.emplace(field.name, nullptr);
+      else if (field.typeCursor) {
+        const auto result = cursorOutputs.find(field.typeCursor);
+        nested.emplace(field.name, result == cursorOutputs.end() ? nullptr : result->second);
+      }
       type.nullability = field.notNull ? Nullability::NotNull : Nullability::Nullable;
       const auto category = valueCategory(type);
       bytes += field.name.size() + typeSyntaxBytes(field.type);
@@ -5972,6 +5978,20 @@ void lower(RoutineCompilation &out, const std::string &source,
       shape.nestedRecords = std::make_shared<const TableDefinition::NestedRecords>(std::move(nested));
     existing = std::make_shared<const TableDefinition>(std::move(shape));
     return existing;
+  };
+  const auto oracleRefShape = [&](OracleRefCursorTypeId id) -> const OracleRefCursorType & {
+    return out.ast.oracleRefCursorTypes[out.ast.oracleRefCursorTypes[id].shape];
+  };
+  const auto refRowShape = [&](OracleRefCursorTypeId id) -> std::shared_ptr<const TableDefinition> {
+    const auto &shape = oracleRefShape(id);
+    if (!shape.result) return {};
+    if (shape.resultCursor) {
+      const auto result = cursorOutputs.find(shape.resultCursor);
+      return result == cursorOutputs.end() ? nullptr : result->second;
+    }
+    if (shape.resultRecord) return recordShape(recordShape, shape.resultRecord);
+    if (shape.result->anchor != TypeAnchor::None) return anchoredType(*shape.result, shape.resultSymbol).second;
+    return {};
   };
   const bool postgresTypes = catalog &&
       hasFeatureGrammar({out.ast.dialect, opts.extension}, SqlFeature::PostgresUserTypes);
@@ -6100,12 +6120,13 @@ void lower(RoutineCompilation &out, const std::string &source,
     if ((i & 127u) == 0 && opts.shouldStop && opts.shouldStop()) throw CompilationAborted{};
     bindType(out.ast.symbols[i]);
   }
-  for (OracleCollectionTypeId id = 1; id < out.ast.oracleCollectionTypes.size(); ++id) {
+  const auto bindCollection = [&](OracleCollectionTypeId id) {
     const auto &syntax = out.ast.oracleCollectionTypes.at(id);
     const auto &owner = collectionTypes[id];
     auto &bound = *owner;
     bound.kind = syntax.index ? OracleCollectionKind::AssociativeArray :
         syntax.varrayLimit ? OracleCollectionKind::Varray : OracleCollectionKind::NestedTable;
+    bound.elementRecord.reset();
     const auto binding = [&](const auto &type, auto source, const auto &fields) {
       return type.anchor == TypeAnchor::None ? resolveDeclaredType(type, Dialect::Oracle).type :
                                               anchoredType(type, source, fields).first;
@@ -6118,6 +6139,13 @@ void lower(RoutineCompilation &out, const std::string &source,
       bound.elementRecord = std::move(record);
     }
     if (syntax.elementRecord) bound.elementRecord = recordShape(recordShape, syntax.elementRecord);
+    if (syntax.elementCursor) {
+      const auto row = cursorOutputs.find(syntax.elementCursor);
+      if (row != cursorOutputs.end()) bound.elementRecord = row->second;
+    } else if (syntax.element.anchor == TypeAnchor::RowType && syntax.elementSource) {
+      const auto rowType = out.ast.symbols[syntax.elementSource].oracleRefCursorType;
+      if (rowType) bound.elementRecord = refRowShape(rowType);
+    }
     bound.elementCollection = syntax.elementCollection ? collectionTypes.at(syntax.elementCollection)
                                                        : oracleSystemCollection(bound.element.opaqueName);
     bound.index = syntax.index ? binding(*syntax.index, syntax.indexSource, syntax.indexSourceFields) :
@@ -6130,15 +6158,17 @@ void lower(RoutineCompilation &out, const std::string &source,
       const bool supportedString = bound.index.family == TypeFamily::VarCharacter &&
           !bound.index.nationalCharacter.value_or(false) && bound.index.flavor.empty();
       const bool supportedInteger = bound.index.family == TypeFamily::Integer && bound.index.bits == 32;
-      if (syntax.index->anchor != TypeAnchor::Type ||
-          (bound.index.family != TypeFamily::Unknown && !supportedString && !supportedInteger))
+      if ((syntax.index->anchor != TypeAnchor::Type ||
+           (bound.index.family != TypeFamily::Unknown && !supportedString && !supportedInteger)) &&
+          reportedAnchorErrors.insert(syntax.index->origin.begin).second)
         report({DiagnosticCode::InvalidQueryShape, syntax.index->origin,
                 "INDEX BY %TYPE must resolve to a supported string type or PL/SQL integer"});
     }
     if (syntax.index)
       collectionSignatures.at(id).oracleAssociativeIndex = std::shared_ptr<const SqlType>(owner, &bound.index);
     collectionSignatures.at(id).oracleResultCollection = owner;
-  }
+  };
+  for (OracleCollectionTypeId id = 1; id < out.ast.oracleCollectionTypes.size(); ++id) bindCollection(id);
   const auto collectionBinding = [&](const ProceduralSymbol &symbol) -> std::shared_ptr<const OracleCollectionBinding> {
     if (symbol.oracleCollectionType) return collectionTypes.at(symbol.oracleCollectionType);
     if (out.ast.dialect != Dialect::Oracle || out.ast.extension != SqlExtension::None) return {};
@@ -6535,17 +6565,6 @@ void lower(RoutineCompilation &out, const std::string &source,
     const auto &body = out.ast.scopes.at(loopScope).origin;
     return offset >= body.begin && (body.end <= body.begin || offset <= body.end);
   };
-  const auto oracleRefShape = [&](OracleRefCursorTypeId id) -> const OracleRefCursorType & {
-    return out.ast.oracleRefCursorTypes[out.ast.oracleRefCursorTypes[id].shape];
-  };
-  const auto initialRefShape = [&](OracleRefCursorTypeId id) -> std::shared_ptr<const TableDefinition> {
-    const auto &shape = oracleRefShape(id);
-    if (!shape.result || shape.resultCursor) return {};
-    if (shape.resultRecord) return recordShape(recordShape, shape.resultRecord);
-    if (shape.result->anchor != TypeAnchor::None)
-      return anchoredType(*shape.result, shape.resultSymbol).second;
-    return {};
-  };
   const bool oracleIteratorCursorSupport = out.ast.dialect == Dialect::Oracle &&
       out.ast.extension == SqlExtension::None && opts.oracleAtLeast(21) &&
       (out.ast.cursors.size() > 1 || std::any_of(out.ast.symbols.begin(), out.ast.symbols.end(), oracleRefcursor));
@@ -6561,35 +6580,15 @@ void lower(RoutineCompilation &out, const std::string &source,
                 "table or view not found in REF CURSOR return row: " + type.name.back()});
     }
   std::map<ProceduralCursorId, std::vector<ProceduralSymbolId>> cursorRecords;
-  std::map<ProceduralCursorId, std::vector<ProceduralSymbolId>> cursorAnchors;
-  std::vector<ProceduralCursorId> symbolCursor;
-  std::vector<bool> resolvedRefRows;
-  if (out.ast.dialect == Dialect::Oracle) {
-    symbolCursor.resize(out.ast.symbols.size());
-    resolvedRefRows.resize(out.ast.symbols.size());
-  }
+  std::vector<std::size_t> knownRefRows;
   std::set<ProceduralCursorId> neededCursors;
-  for (auto &symbol : out.ast.symbols) {
+  for (const auto &symbol : out.ast.symbols) {
     auto cursor = symbol.typeCursor;
     if (symbol.oracleCursorRowType) {
       cursor = oracleRefShape(symbol.oracleCursorRowType).resultCursor;
       if (!cursor) {
-        out.records[symbol.id] = initialRefShape(symbol.oracleCursorRowType);
-        resolvedRefRows[symbol.id] = true;
-      }
-    }
-    if (!symbolCursor.empty()) {
-      if (cursor) {
-        symbolCursor[symbol.id] = cursor;
-      } else if (symbol.typeSource && !symbol.oracleCursorRowType) {
-        const auto source = symbol.typeSource;
-        if (const auto dependency = symbolCursor[source]) {
-          symbolCursor[symbol.id] = dependency;
-          cursorAnchors[dependency].push_back(symbol.id);
-        } else if (resolvedRefRows[source]) {
-          bindType(symbol);
-          resolvedRefRows[symbol.id] = true;
-        }
+        out.records[symbol.id] = refRowShape(symbol.oracleCursorRowType);
+        knownRefRows.push_back(symbol.id);
       }
     }
     if (!cursor) continue;
@@ -6600,6 +6599,104 @@ void lower(RoutineCompilation &out, const std::string &source,
         neededCursors.insert(cursor);
     }
   }
+  // SQL describes cursor rows during node lowering. Record and collection
+  // declarations may depend on that row directly, or through earlier anchors.
+  // Index those dependencies once and refresh only declarations that use it.
+  const auto firstRecord = out.ast.symbols.size();
+  const auto firstCollection = firstRecord + out.ast.oracleRecordTypes.size();
+  const auto bindings = firstCollection + out.ast.oracleCollectionTypes.size();
+  std::vector<std::vector<std::size_t>> anchorUsers;
+  std::vector<bool> scheduled;
+  std::map<ProceduralCursorId, std::vector<std::size_t>> cursorTypeUsers;
+  if (out.ast.dialect == Dialect::Oracle && (out.ast.cursors.size() > 1 || !knownRefRows.empty())) {
+    if (!charge(bindings * (sizeof(std::vector<std::size_t>) + sizeof(std::size_t) + 1), out.ast.origin)) return;
+    anchorUsers.resize(bindings);
+    scheduled.resize(bindings);
+    const auto dependsOn = [&](std::size_t owner, std::size_t source) {
+      if (source && charge(sizeof(source), out.ast.origin))
+        anchorUsers[source].push_back(owner);
+    };
+    const auto dependsOnCursor = [&](std::size_t owner, ProceduralCursorId cursor, SourceRange origin) {
+      if (!cursor || !charge(sizeof(owner), origin)) return;
+      cursorTypeUsers[cursor].push_back(owner);
+      if (completionAt) neededCursors.insert(cursor);
+    };
+    for (const auto &symbol : out.ast.symbols) {
+      dependsOn(symbol.id, symbol.typeSource);
+      if (symbol.oracleRecordType) dependsOn(symbol.id, firstRecord + symbol.oracleRecordType);
+      if (symbol.oracleCursorRowType) {
+        const auto &result = oracleRefShape(symbol.oracleCursorRowType);
+        if (result.resultRecord) dependsOn(symbol.id, firstRecord + result.resultRecord);
+        if (!result.resultCursor) dependsOn(symbol.id, result.resultSymbol);
+      }
+    }
+    for (OracleRecordTypeId id = 1; id < out.ast.oracleRecordTypes.size(); ++id) {
+      for (const auto &field : out.ast.oracleRecordTypes[id].fields) {
+        dependsOn(firstRecord + id, field.typeSource);
+        if (field.recordType) dependsOn(firstRecord + id, firstRecord + field.recordType);
+        dependsOnCursor(firstRecord + id, field.typeCursor, field.origin);
+      }
+    }
+    for (OracleCollectionTypeId id = 1; id < out.ast.oracleCollectionTypes.size(); ++id) {
+      const auto &collection = out.ast.oracleCollectionTypes[id];
+      dependsOn(firstCollection + id, collection.elementSource);
+      dependsOn(firstCollection + id, collection.indexSource);
+      if (collection.elementRecord) dependsOn(firstCollection + id, firstRecord + collection.elementRecord);
+      dependsOnCursor(firstCollection + id, collection.elementCursor, collection.element.origin);
+      if (collection.element.anchor == TypeAnchor::RowType && collection.elementSource) {
+        const auto rowType = out.ast.symbols[collection.elementSource].oracleRefCursorType;
+        if (!rowType) continue;
+        const auto &result = oracleRefShape(rowType);
+        dependsOnCursor(firstCollection + id, result.resultCursor, collection.element.origin);
+        if (result.resultRecord) dependsOn(firstCollection + id, firstRecord + result.resultRecord);
+        if (!result.resultCursor) dependsOn(firstCollection + id, result.resultSymbol);
+      }
+    }
+  }
+  const auto anchorOrigin = [&](std::size_t id) {
+    if (id < firstRecord) return out.ast.symbols[id].origin;
+    if (id < firstCollection) return out.ast.oracleRecordTypes[id - firstRecord].origin;
+    return out.ast.oracleCollectionTypes[id - firstCollection].origin;
+  };
+  const auto refreshAnchors = [&](const std::vector<std::size_t> &roots,
+                                  const std::vector<ProceduralSymbolId> &rows) {
+    if (anchorUsers.empty()) return;
+    std::vector<std::size_t> pending;
+    const auto enqueue = [&](std::size_t id) {
+      if (!scheduled[id]) {
+        scheduled[id] = true;
+        pending.push_back(id);
+      }
+    };
+    for (auto id : roots) enqueue(id);
+    for (auto id : rows) enqueue(id);
+    for (std::size_t i = 0; i < pending.size(); ++i) {
+      if ((i & 127u) == 0 && opts.shouldStop && opts.shouldStop()) throw CompilationAborted{};
+      for (auto user : anchorUsers[pending[i]]) enqueue(user);
+    }
+    std::sort(pending.begin(), pending.end(), [&](auto a, auto b) {
+      return std::make_pair(anchorOrigin(a).begin, a) < std::make_pair(anchorOrigin(b).begin, b);
+    });
+    for (auto id : pending) {
+      scheduled[id] = false;
+      if (id >= firstCollection) {
+        bindCollection(static_cast<OracleCollectionTypeId>(id - firstCollection));
+      } else if (id >= firstRecord) {
+        const auto record = static_cast<OracleRecordTypeId>(id - firstRecord);
+        oracleRecordShapes[record].reset();
+        recordShape(recordShape, record);
+      } else {
+        auto &symbol = out.ast.symbols[id];
+        if (symbol.oracleCursorRowType) {
+          if (!oracleRefShape(symbol.oracleCursorRowType).resultCursor)
+            out.records[symbol.id] = refRowShape(symbol.oracleCursorRowType);
+        } else if (!symbol.typeCursor) {
+          bindType(symbol);
+        }
+      }
+    }
+  };
+  if (!knownRefRows.empty()) refreshAnchors(knownRefRows, {});
   bool completingAssociativeCursor = false;
   if (completionAt && (out.ast.dialect == Dialect::Oracle || out.ast.dialect == Dialect::PostgreSQL)) {
     for (const auto &node : out.ast.nodes) {
@@ -6691,7 +6788,6 @@ void lower(RoutineCompilation &out, const std::string &source,
     }
     out.sqlServerLocalTables = locals.sqlServerTables;
   }
-  std::map<ProceduralCursorId, std::shared_ptr<const TableDefinition>> cursorOutputs;
   std::map<ProceduralCursorId, std::size_t> cursorWidths;
   const auto oracleRefWidth = [&](ProceduralSymbolId symbol) -> std::optional<std::size_t> {
     if (!symbol) return {};
@@ -6701,7 +6797,7 @@ void lower(RoutineCompilation &out, const std::string &source,
     if (shape.resultCursor) {
       const auto found = cursorWidths.find(shape.resultCursor);
       if (found != cursorWidths.end()) return found->second;
-    } else if (const auto record = initialRefShape(id); record && record->complete) {
+    } else if (const auto record = refRowShape(id); record && record->complete) {
       return record->columns.size();
     }
     return {};
@@ -6756,7 +6852,7 @@ void lower(RoutineCompilation &out, const std::string &source,
           const auto &shape = oracleRefShape(type);
           weak = !shape.result;
           recordType = shape.resultRecord;
-          row = initialRefShape(type);
+          row = refRowShape(type);
           if (shape.resultCursor) {
             const auto result = cursorOutputs.find(shape.resultCursor);
             if (result != cursorOutputs.end()) row = result->second;
@@ -6832,7 +6928,7 @@ void lower(RoutineCompilation &out, const std::string &source,
   };
   // Cursor-derived and loop-derived shapes become available while lowering
   // statements. Declared records already have their final field definitions.
-  if (!completionAt && cursorRecords.empty() && collectionSources.empty() &&
+  if (!completionAt && cursorRecords.empty() && cursorTypeUsers.empty() && collectionSources.empty() &&
       std::none_of(out.ast.nodes.begin(), out.ast.nodes.end(), definesLoopRecord)) {
     if (!charge(out.ast.scopes.size() * sizeof(StableScope), out.ast.origin)) return;
     stableScopes.resize(out.ast.scopes.size());
@@ -7024,7 +7120,7 @@ void lower(RoutineCompilation &out, const std::string &source,
     if (queryLoopSource && node.cursor && node.oracleCursorIteration && node.cursor->variable) {
       const auto type = out.ast.symbols.at(node.cursor->variable).oracleRefCursorType;
       if (type) {
-        auto output = initialRefShape(type);
+        auto output = refRowShape(type);
         if (const auto cursor = oracleRefShape(type).resultCursor) {
           const auto found = cursorOutputs.find(cursor);
           if (found != cursorOutputs.end()) output = found->second;
@@ -7650,12 +7746,15 @@ void lower(RoutineCompilation &out, const std::string &source,
           if (!charge(bytes, node.origin)) return;
           cursorOutputs.emplace(node.cursor->cursor, c->queryOutput);
           if (c->selectArity) cursorWidths.emplace(node.cursor->cursor, *c->selectArity);
-          if (const auto related = cursorRecords.find(node.cursor->cursor); related != cursorRecords.end())
+          const auto related = cursorRecords.find(node.cursor->cursor);
+          if (related != cursorRecords.end())
             for (auto symbol : related->second)
               out.records[symbol] = c->queryOutput;
-          if (const auto related = cursorAnchors.find(node.cursor->cursor); related != cursorAnchors.end())
-            for (auto symbol : related->second)
-              bindType(out.ast.symbols.at(symbol));
+          const auto types = cursorTypeUsers.find(node.cursor->cursor);
+          const std::vector<std::size_t> noTypes;
+          const std::vector<ProceduralSymbolId> noRecords;
+          refreshAnchors(types == cursorTypeUsers.end() ? noTypes : types->second,
+                         related == cursorRecords.end() ? noRecords : related->second);
         }
       }
       if (!completionAt && (out.ast.function || mySqlTrigger) && node.kind == ProceduralKind::Sql &&
@@ -9089,6 +9188,7 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
       if (definition.elementNotNull) out << ",\"elementNotNull\":true";
       if (definition.elementRecord) out << ",\"elementRecord\":" << definition.elementRecord;
       if (definition.elementCollection) out << ",\"elementCollection\":" << definition.elementCollection;
+      if (definition.elementCursor) out << ",\"elementCursor\":" << definition.elementCursor;
       if (definition.indexSource) out << ",\"indexTypeSource\":" << definition.indexSource;
       if (definition.elementSource) out << ",\"elementTypeSource\":" << definition.elementSource;
       out << '}';

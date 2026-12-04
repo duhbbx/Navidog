@@ -151,6 +151,7 @@ struct OracleCollectionType {
   std::optional<BasicTypeSpec<std::vector<std::string>>> index;
   ProceduralSymbolId elementSource = 0, indexSource = 0;
   std::vector<std::string> elementSourceFields, indexSourceFields;
+  ProceduralCursorId elementCursor = 0;
   OracleRecordTypeId elementRecord = 0;
   OracleCollectionTypeId elementCollection = 0;
   std::optional<std::uint32_t> varrayLimit;

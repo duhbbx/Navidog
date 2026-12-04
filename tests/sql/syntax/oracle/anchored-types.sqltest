@@ -104,3 +104,82 @@ BEGIN
   BEGIN NULL; END;
 END;
 SQL
+
+case collection-elements-can-use-a-cursor-rowtype routine-valid <<SQL
+DECLARE
+  CURSOR source_rows IS SELECT CAST(1 AS NUMBER(4)) AS id FROM DUAL;
+  TYPE row_list IS TABLE OF source_rows%ROWTYPE INDEX BY PLS_INTEGER;
+  items row_list;
+BEGIN
+  OPEN source_rows;
+  FETCH source_rows BULK COLLECT INTO items;
+  CLOSE source_rows;
+  DBMS_OUTPUT.PUT_LINE(items(1).id);
+END;
+SQL
+
+case collection-with-missing-cursor-row-field routine-error UnknownColumn <<SQL
+DECLARE
+  CURSOR source_rows IS SELECT 1 AS id FROM DUAL;
+  TYPE row_list IS TABLE OF source_rows%ROWTYPE INDEX BY PLS_INTEGER;
+  items row_list;
+BEGIN
+  DBMS_OUTPUT.PUT_LINE(items(1).missing_id);
+END;
+SQL
+
+case collection-element-and-index-types-depend-on-cursor-fields routine-valid <<SQL
+DECLARE
+  CURSOR cur IS SELECT CAST(1 AS NUMBER(4)) AS qty, CAST('x' AS VARCHAR2(8)) AS label FROM DUAL;
+  source_row cur%ROWTYPE;
+  TYPE amounts IS TABLE OF source_row.qty%TYPE INDEX BY source_row.label%TYPE;
+  value_map amounts;
+BEGIN
+  value_map('one') := 4;
+  DBMS_OUTPUT.PUT_LINE(value_map('one'));
+END;
+SQL
+
+case collection-index-rejects-number-derived-from-cursor routine-error InvalidQueryShape <<SQL
+DECLARE
+  CURSOR cur IS SELECT CAST(1 AS NUMBER(4)) AS qty FROM DUAL;
+  source_row cur%ROWTYPE;
+  TYPE amounts IS TABLE OF NUMBER INDEX BY source_row.qty%TYPE;
+BEGIN NULL; END;
+SQL
+
+case nested-records-described-by-several-cursors routine-valid <<SQL
+DECLARE
+  CURSOR int_rows IS SELECT CAST(1 AS NUMBER(4)) AS quantity FROM DUAL;
+  CURSOR text_rows IS SELECT CAST('x' AS VARCHAR2(8)) AS label FROM DUAL;
+  TYPE nested_state IS RECORD (amounts int_rows%ROWTYPE);
+  TYPE combined_state IS RECORD (n nested_state, names text_rows%ROWTYPE);
+  var_state combined_state;
+  number_copy var_state.n.amounts.quantity%TYPE := 7;
+  text_copy var_state.names.label%TYPE := 'abc';
+BEGIN
+  var_state.n.amounts.quantity := number_copy;
+  var_state.names.label := text_copy;
+END;
+SQL
+
+case missing-field-in-cursor-derived-nested-record routine-error UnknownColumn <<SQL
+DECLARE
+  CURSOR cur IS SELECT 1 AS qty FROM DUAL;
+  TYPE row_holder IS RECORD (snapshot cur%ROWTYPE);
+  var_state row_holder;
+  missing_copy var_state.snapshot.bad_qty%TYPE;
+BEGIN NULL; END;
+SQL
+
+case whole-cursor-row-field-can-be-a-type-anchor routine-valid <<SQL
+DECLARE
+  CURSOR cur IS SELECT 1 AS qty FROM DUAL;
+  TYPE row_holder IS RECORD (snapshot cur%ROWTYPE);
+  var_state row_holder;
+  copied var_state.snapshot%TYPE;
+BEGIN
+  copied.qty := 11;
+  var_state.snapshot.qty := copied.qty;
+END;
+SQL

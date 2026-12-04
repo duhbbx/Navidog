@@ -2645,6 +2645,20 @@ int main() {
       require(rebound.ok() && rebound.ast.symbols[1].typeCursor == 1 &&
                   rebound.records.at(1)->columns.front().name == "ITEM_ID",
               "the alpha-renamed anchor did not round-trip to the same cursor");
+      const std::string cursorCollection = "<<scope_rows>> DECLARE "
+          "CURSOR input_rows IS SELECT CAST(1 AS NUMBER(4)) AS item_id FROM SYS.DUAL; BEGIN DECLARE "
+          "TYPE snapshot_row IS RECORD (payload scope_rows.input_rows%ROWTYPE); snapshot snapshot_row; "
+          "TYPE item_list IS TABLE OF scope_rows.input_rows%ROWTYPE INDEX BY PLS_INTEGER; items item_list; "
+          "copied snapshot.payload.item_id%TYPE := 4; BEGIN snapshot.payload.item_id := copied; "
+          "items(1).item_id := snapshot.payload.item_id; END; END;";
+      const auto collection = compileRoutine(oracle, cursorCollection);
+      require(collection.ok() && collection.ast.oracleCollectionTypes[1].elementCursor == 1 &&
+                  collection.records.at(1)->nestedRecords->at("PAYLOAD")->columns.front().name == "ITEM_ID",
+              "the declared cursor did not bind both its nested and collection row descriptors");
+      const auto collectionSql = good(oracle, oracle, cursorCollection);
+      const auto collectionAgain = compileRoutine(oracle, collectionSql.sql);
+      require(collectionAgain.ok() && collectionAgain.ast.oracleCollectionTypes[1].elementCursor == 1,
+              "round-trip lost the cursor identity for a collection element");
       const std::string record = "DECLARE TYPE entry_data IS RECORD (quantity NUMBER NOT NULL := 4,"
           " item_id NUMBER); row_value entry_data; saved row_value.quantity%TYPE := 9; "
           "BEGIN row_value.quantity := saved + row_value.quantity; END;";

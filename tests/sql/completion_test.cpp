@@ -2444,6 +2444,13 @@ int main() {
       expect(fields, "OUTER_KEY", CompletionKind::Column);
       check(!find(fields, "SHADOW_KEY", CompletionKind::Column),
             "qualified Oracle cursor row completion used the shadowing cursor");
+      const std::string cursorRows = "DECLARE CURSOR source_rows IS SELECT id AS item_key FROM inventory; ";
+      expect(oracleAt(cursorRows + "TYPE batch_rows IS TABLE OF source_rows%ROWTYPE INDEX BY PLS_INTEGER; "
+                      "batch batch_rows; BEGIN log_qty(batch(1).item_k|); END;"),
+             "ITEM_KEY", CompletionKind::Column);
+      expect(oracleAt(cursorRows + "TYPE stock_snapshot IS RECORD (payload source_rows%ROWTYPE); "
+                      "snapshot stock_snapshot; copied snapshot.payload.item_k|%TYPE; BEGIN NULL; END;"),
+             "ITEM_KEY", CompletionKind::Column);
       const auto weakReturn = oracleAt("DECLARE TYPE ref_t IS REF CURSOR; weak_c ref_t; "
           "TYPE another_t IS REF CURSOR RETURN weak_|; BEGIN NULL; END;");
       check(!find(weakReturn, "WEAK_C", CompletionKind::Cursor), "weak cursors do not have a return row");
