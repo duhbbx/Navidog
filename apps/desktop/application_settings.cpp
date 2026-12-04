@@ -86,6 +86,15 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     navigation.showComments = flag("navigationShowComments", navigation.showComments);
     navigation.prefetchCounts = flag("navigationPrefetchCounts", navigation.prefetchCounts);
     s.restoreWorkspace = flag("restoreWorkspace", true);
+    auto &workspaceTabs = s.workspaceTabs;
+    using Insertion = WorkspaceTabSettings::Insertion;
+    workspaceTabs.insertion = Insertion(number("workspaceTabInsertion", int(Insertion::End),
+                                                int(Insertion::End), int(Insertion::Start)));
+    workspaceTabs.newButtonOnLeft = flag("workspaceNewTabButtonOnLeft", workspaceTabs.newButtonOnLeft);
+    workspaceTabs.compact = flag("workspaceCompactTabs", workspaceTabs.compact);
+    workspaceTabs.foldInactive = flag("workspaceFoldInactiveTabs", workspaceTabs.foldInactive);
+    workspaceTabs.keepEditedVisible = flag("workspacePreferEditedTabs", workspaceTabs.keepEditedVisible);
+    workspaceTabs.hoverClose = flag("workspaceHoverTabClose", workspaceTabs.hoverClose);
     s.automaticUpdateCheck = flag("automaticUpdateCheck", true);
     s.editorWordWrap = flag("editorWordWrap", false);
     s.resultsBeside = flag("resultsBeside", false);
@@ -211,6 +220,12 @@ void saveApplicationSettings(const QString &path,
                      {"optimizerHep", s.optimizerHep},
                      {"version", 1},
                      {"restoreWorkspace", s.restoreWorkspace},
+                     {"workspaceTabInsertion", int(s.workspaceTabs.insertion)},
+                     {"workspaceNewTabButtonOnLeft", s.workspaceTabs.newButtonOnLeft},
+                     {"workspaceCompactTabs", s.workspaceTabs.compact},
+                     {"workspaceFoldInactiveTabs", s.workspaceTabs.foldInactive},
+                     {"workspacePreferEditedTabs", s.workspaceTabs.keepEditedVisible},
+                     {"workspaceHoverTabClose", s.workspaceTabs.hoverClose},
                      {"navigationShowSystemObjects", s.objectNavigation.showSystemObjects},
                      {"navigationShowColumns", s.objectNavigation.showColumns},
                      {"navigationShowCounts", s.objectNavigation.showCounts},

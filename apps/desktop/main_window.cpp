@@ -168,6 +168,10 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     connection_->hide();
     tabs_ = new navidog::ui::WorkspaceTabs;
     tabs_->setObjectName("queryTabs");
+    tabs_->applyPreferences(preferences_.workspaceTabs);
+    connect(tabs_, &navidog::ui::WorkspaceTabs::newQueryRequested, this, [this] { newQuery(); });
+    auto *findTab = new QShortcut(QKeySequence("Ctrl+P"), this);
+    connect(findTab, &QShortcut::activated, tabs_, [this] { tabs_->showTabPicker(); });
     metadata_ = std::make_unique<MetadataController>(
         service_, *tabs_, profiles_, navidog::localStorePath(dataDirectory_),
         preferences_.autoMetadata);
@@ -181,7 +185,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
             if (!pane) return {};
 
             HoverDetails::Content content{tabBar->tabRect(index), tabBar->tabIcon(index),
-                                          tabBar->tabText(index), {}};
+                                          tabs_->tabText(index), {}};
             const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
                 [pane](const auto& entry) { return entry.id == pane->profileId; });
             auto& rows = content.rows;
@@ -197,29 +201,65 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     connect(tabBar, &QTabBar::tabMoved, tabDetails, &QWidget::hide);
     tabBar->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(tabBar, &QTabBar::customContextMenuRequested, this, [this, tabBar, tabDetails](const QPoint &point) {
-        QPointer<SshPane> pane(dynamic_cast<SshPane*>(tabs_->widget(tabBar->tabAt(point))));
-        if (!pane) return;
+        const int index = tabBar->tabAt(point);
+        QPointer<WorkspacePane> target(dynamic_cast<WorkspacePane*>(tabs_->widget(index)));
+        if (!target)
+            return;
         tabDetails->hide();
         using Icon = navidog::ui::QuickActionIcon;
         QMenu menu(tabBar);
-        menu.setObjectName("sshWorkspaceTabMenu");
-        navidog::ui::addIconAction(menu, Icon::Copy, "复制会话", this, [this, id = pane->profileId] {
-            openSshWorkspace(id);
-        })->setObjectName("sshDuplicateSession");
-        auto* reconnect = navidog::ui::addIconAction(menu, Icon::Refresh, "重连", this, [pane] {
-            if (pane) pane->reconnectHost();
-        });
-        reconnect->setEnabled(!pane->active());
-        auto* disconnect = navidog::ui::addIconAction(menu, Icon::Disconnect, "断开连接", this, [pane] {
-            if (pane) pane->disconnectHost();
-        });
-        disconnect->setObjectName("sshDisconnectSession");
-        const auto sessions = pane->sessions();
-        disconnect->setEnabled(std::any_of(sessions.cbegin(), sessions.cend(), [](const auto *session) { return session->active(); }));
+        if (QPointer<SshPane> pane(dynamic_cast<SshPane*>(target.data())); pane) {
+            menu.setObjectName("sshWorkspaceTabMenu");
+            navidog::ui::addIconAction(menu, Icon::Copy, "复制会话", this, [this, id = pane->profileId] {
+                openSshWorkspace(id);
+            })->setObjectName("sshDuplicateSession");
+            auto* reconnect = navidog::ui::addIconAction(menu, Icon::Refresh, "重连", this, [pane] {
+                if (pane) pane->reconnectHost();
+            });
+            reconnect->setEnabled(!pane->active());
+            auto* disconnect = navidog::ui::addIconAction(menu, Icon::Disconnect, "断开连接", this, [pane] {
+                if (pane) pane->disconnectHost();
+            });
+            disconnect->setObjectName("sshDisconnectSession");
+            const auto sessions = pane->sessions();
+            disconnect->setEnabled(std::any_of(sessions.cbegin(), sessions.cend(), [](const auto* session) {
+                return session->active();
+            }));
+            menu.addSeparator();
+        } else {
+            menu.setObjectName("workspaceTabMenu");
+        }
+        const bool pinned = tabs_->isPinned(index);
+        navidog::ui::addIconAction(menu, Icon::Protection, pinned ? "取消固定" : "固定标签页", this,
+            [this, target, pinned] {
+                if (target) tabs_->setPinned(tabs_->indexOf(target), !pinned);
+            })->setObjectName("pinWorkspaceTab");
         menu.addSeparator();
-        navidog::ui::addIconAction(menu, Icon::Close, "关闭标签页", this, [this, pane] {
-            if (pane) requestCloseWorkspaceTab(pane);
-        })->setObjectName("sshCloseSessionTab");
+        auto* close = navidog::ui::addIconAction(menu, Icon::Close, "关闭标签页", this, [this, target] {
+            if (target) requestCloseWorkspaceTab(target);
+        });
+        close->setObjectName(dynamic_cast<SshPane*>(target.data()) ? "sshCloseSessionTab" : "closeCurrentWorkspaceTab");
+        close->setEnabled(!pinned);
+        QVector<QPointer<WorkspacePane>> others, toRight, all;
+        for (int i = 0; i < tabs_->count(); ++i) {
+            auto* pane = dynamic_cast<WorkspacePane*>(tabs_->widget(i));
+            if (!pane || tabs_->isPinned(i))
+                continue;
+            all.append(pane);
+            if (i != index) others.append(pane);
+            if (i > index) toRight.append(pane);
+        }
+        const auto addBatch = [this, &menu](const QString& label, const char* name,
+                                          const QVector<QPointer<WorkspacePane>>& panes) {
+            auto* action = navidog::ui::addIconAction(menu, Icon::Close, label, this, [this, panes] {
+                closeWorkspacePanes(panes);
+            });
+            action->setObjectName(name);
+            action->setEnabled(!panes.isEmpty());
+        };
+        addBatch("关闭其他标签页", "closeOtherWorkspaceTabs", others);
+        addBatch("关闭右侧标签页", "closeRightWorkspaceTabs", toRight);
+        addBatch("关闭全部未固定标签页", "closeAllWorkspaceTabs", all);
         menu.exec(tabBar->mapToGlobal(point));
     });
 
@@ -489,6 +529,8 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
         updateWorkspaceActions();
     });
     connect(tabs_, &QTabWidget::tabCloseRequested, this, [this](int index) {
+        if (tabs_->isPinned(index))
+            return;
         QPointer<WorkspacePane> pane =
             dynamic_cast<WorkspacePane *>(tabs_->widget(index));
         QTimer::singleShot(0, this, [this, pane] {
@@ -717,14 +759,9 @@ int MainWindow::addWorkspaceTab(WorkspacePane *pane, const QString &title, const
         }
         return Icon::Document;
     };
-    const auto index = tabs_->addTab(pane, icon.isNull() ? navidog::ui::quickActionIcon(defaultIcon(), false) : icon,
+    const auto index = tabs_->insertWorkspace(pane, icon.isNull() ? navidog::ui::quickActionIcon(defaultIcon(), false) : icon,
                                      title);
     refreshSqlTextAppearances(*pane);
-    if (auto *close = tabs_->tabBar()->tabButton(index, QTabBar::RightSide)) {
-        close->setObjectName("closeWorkspaceTab");
-        close->setAccessibleName("关闭标签页");
-        close->setToolTip("关闭此标签页");
-    }
     return index;
 }
 void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
@@ -1903,6 +1940,7 @@ void MainWindow::showSettings(int category) {
                                 dialect, sample, category)) {
         preferences_ =
             loadApplicationSettings(navidog::localStorePath(dataDirectory_));
+        tabs_->applyPreferences(preferences_.workspaceTabs);
         navigation_->setObjectNavigationSettings(preferences_.objectNavigation);
         connectionController_->setSshDefaults(preferences_.sshDefaults);
         for (auto *ssh : sshPanes()) ssh->setCursorAppearance(preferences_.sshCursorStyle, preferences_.sshCursorBlink);
@@ -2521,8 +2559,16 @@ void MainWindow::restoreSession() {
         restoredSession_ = true;
         return;
     }
+    tabs_->setRestoring(true);
+    const auto restoreTabLayout = qScopeGuard([this] { tabs_->setRestoring(false); });
     for (auto item : queries) {
         auto q = item.toObject();
+        const int previousCount = tabs_->count();
+        const auto restoreTabPreferences = qScopeGuard([this, previousCount, &q] {
+            if (tabs_->count() > previousCount)
+                tabs_->restoreTabState(previousCount, q["tabPinned"].toBool(),
+                                       q["tabLastUsed"].toString().toULongLong());
+        });
         auto id = q["profileId"].toString();
         auto kind = q["kind"].toString("query");
         if (kind != "erModel" && kind != "queryLibrary" && kind != "driverManager" &&
@@ -2647,7 +2693,8 @@ void MainWindow::restoreSession() {
                 pane->autoCommit->setChecked(q["autoCommit"].toBool(true));
             }
         }
-        tabs_->setTabText(tabs_->currentIndex(), q["title"].toString("查询"));
+        if (tabs_->count() > previousCount)
+            tabs_->setTabText(previousCount, q["title"].toString("查询"));
     }
     if (tabs_->count()) {
         tabs_->setCurrentIndex(

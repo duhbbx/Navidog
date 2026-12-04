@@ -518,6 +518,33 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   updates->setObjectName("settingsAutomaticUpdateCheck");
   updates->setChecked(settings.automaticUpdateCheck);
   general->addRow(updates);
+  general->section("工作区标签页");
+  const auto tabSwitch = [&](const QString& title, const char* name, bool checked) {
+    auto* control = new PreferenceSwitch(title);
+    control->setObjectName(name);
+    control->setChecked(checked);
+    general->addRow(control);
+    return control;
+  };
+  auto* compactTabs = tabSwitch("紧凑显示标签页", "settingsCompactWorkspaceTabs", settings.workspaceTabs.compact);
+  auto* foldTabs = tabSwitch("空间不足时自动收起标签页", "settingsFoldWorkspaceTabs", settings.workspaceTabs.foldInactive);
+  auto* editedTabs = tabSwitch("优先显示未保存的标签页", "settingsPreferEditedWorkspaceTabs", settings.workspaceTabs.keepEditedVisible);
+  editedTabs->setEnabled(foldTabs->isChecked());
+  QObject::connect(foldTabs, &QAbstractButton::toggled, editedTabs, &QWidget::setEnabled);
+  auto* hoverClose = tabSwitch("悬停时显示非当前标签页的关闭按钮", "settingsHoverCloseWorkspaceTabs", settings.workspaceTabs.hoverClose);
+  using Insertion = WorkspaceTabSettings::Insertion;
+  auto* insertion = new navidog::ui::Select;
+  insertion->setObjectName("settingsWorkspaceTabInsertion");
+  insertion->addItem("放在末尾", int(Insertion::End));
+  insertion->addItem("放在当前标签页右侧", int(Insertion::AfterCurrent));
+  insertion->addItem("放在首位（固定标签页之后）", int(Insertion::Start));
+  insertion->setCurrentIndex(insertion->findData(int(settings.workspaceTabs.insertion)));
+  general->addRow("新标签页位置", insertion);
+  auto* newButtonPosition = new navidog::ui::Select;
+  newButtonPosition->setObjectName("settingsWorkspaceNewTabButtonPosition");
+  newButtonPosition->addItems({"右侧", "左侧"});
+  newButtonPosition->setCurrentIndex(settings.workspaceTabs.newButtonOnLeft ? 1 : 0);
+  general->addRow("新建查询按钮位置", newButtonPosition);
   auto *directoryRow = new QWidget;
   auto *directoryLayout = new QHBoxLayout(directoryRow);
   directoryLayout->setContentsMargins(0, 0, 0, 0);
@@ -1186,6 +1213,9 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
       }
       settings.exportDirectory = directory;
       settings.restoreWorkspace = restore->isChecked();
+      settings.workspaceTabs = {Insertion(insertion->currentData().toInt()),
+                                newButtonPosition->currentIndex() == 1, compactTabs->isChecked(),
+                                foldTabs->isChecked(), editedTabs->isChecked(), hoverClose->isChecked()};
       settings.automaticUpdateCheck = updates->isChecked();
       settings.editorFontFamily = family->currentData().toString();
       settings.editorFontSize = font->value();

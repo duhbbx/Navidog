@@ -1,5 +1,6 @@
 #pragma once
 #include "application_settings.hpp"
+#include "workspace_tabs.hpp"
 #include "navidog/profile_store.hpp"
 #include "navidog/query_service.hpp"
 #include "navidog/statement_templates.hpp"
@@ -21,7 +22,6 @@ class QuerySessionController;
 class NavigationPane;
 class QuerySnippetController;
 class QTreeWidgetItem;
-class QTabWidget;
 class QComboBox;
 class QToolButton;
 class QLabel;
@@ -77,7 +77,7 @@ class MainWindow final : public QMainWindow {
     QuerySessionController *querySessions_;
     NavigationPane *navigation_;
     QuerySnippetController *snippets_;
-    QTabWidget *tabs_;
+    navidog::ui::WorkspaceTabs *tabs_;
     QComboBox *connection_;
     QLabel *status_, *connectionCount_;
     QPointer<SourcePane> sourcePane_;

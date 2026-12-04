@@ -1,4 +1,5 @@
 #pragma once
+#include "workspace_tab_settings.hpp"
 #include "navidog/query_safety.hpp"
 #include "navidog/connection_options.hpp"
 #include "navidog/sql/compiler/formatter.hpp"
@@ -33,6 +34,7 @@ struct ApplicationSettings {
   navidog::QuerySafetyPolicy querySafety;
   DatabaseConsoleSettings databaseConsole;
   ObjectNavigationSettings objectNavigation;
+  WorkspaceTabSettings workspaceTabs;
   navidog::SshSessionOptions sshDefaults;
   SshCursorStyle sshCursorStyle = SshCursorStyle::Remote;
   bool sshCursorBlink = true;
