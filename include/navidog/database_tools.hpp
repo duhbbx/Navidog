@@ -8,7 +8,7 @@ namespace navidog {
 enum class DatabaseSearchScope { Data = 1, ObjectNames = 2, ObjectDefinitions = 4, Comments = 8, All = 15 };
 Q_DECLARE_FLAGS(DatabaseSearchScopes, DatabaseSearchScope)
 Q_DECLARE_OPERATORS_FOR_FLAGS(DatabaseSearchScopes)
-enum class DatabaseSearchMode { Contains, StartsWith, Exact, WholeWord };
+enum class DatabaseSearchMode { Contains, StartsWith, Exact, WholeWord, Regex };
 struct DatabaseSearchRequest {
     QString schema, text;
     DatabaseSearchScopes scope = DatabaseSearchScope::All;
@@ -68,6 +68,7 @@ ConnectionProfile scopeDatabase(ConnectionProfile, const CatalogNode&);
 DatabaseProperties loadDatabaseProperties(const ConnectionProfile&, const CatalogNode&, const Cancellation&);
 QString alterDatabaseSql(const ConnectionProfile&, const CatalogNode&, const DatabaseProperties&);
 void applyDatabaseProperties(const ConnectionProfile&, const CatalogNode&, const DatabaseProperties&, const Cancellation&);
+QString databaseSearchRegexError(const QString& pattern);
 DatabaseSearchResult searchDatabase(const ConnectionProfile&, const DatabaseSearchRequest&,
                                     const Cancellation&, const DatabaseProgress& = {});
 DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile&, const QString& database,

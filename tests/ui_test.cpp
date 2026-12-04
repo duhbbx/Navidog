@@ -7497,6 +7497,15 @@ a
         selectConnection(navidog::databaseKindKey(navidog::DatabaseKind::Redis));
         QVERIFY(databaseControl->isVisible() && schemaControl->isHidden());
         QVERIFY(!scope->findChild<QCheckBox*>("databaseSearchScope_definitions"));
+        QVERIFY(!scope->findChild<QCheckBox*>("databaseSearchScope_comments"));
+        auto* redisData = scope->findChild<QCheckBox*>("databaseSearchScope_data");
+        QTRY_VERIFY(redisData && redisData->isVisible() && !redisData->isChecked());
+        auto* namespaceHint = window.findChild<QLabel*>("databaseSearchCriteriaHint");
+        QVERIFY(namespaceHint && namespaceHint->text().contains("连接下的数据库"));
+        const auto hintHeight = namespaceHint->height();
+        databaseControl->setCurrentText("5");
+        QVERIFY(namespaceHint->text().isEmpty());
+        QCOMPARE(namespaceHint->height(), hintHeight);
         QVERIFY(kindChooser->findChild<QCheckBox*>("databaseSearchKinds_redisKey"));
         selectConnection(demo.id);
         QVERIFY(databaseControl->isHidden() && schemaControl->isHidden());
@@ -7504,13 +7513,16 @@ a
         auto* table = kindChooser->findChild<QCheckBox*>("databaseSearchKinds_table");
         auto* trigger = kindChooser->findChild<QCheckBox*>("databaseSearchKinds_trigger");
         auto* field = kindChooser->findChild<QCheckBox*>("databaseSearchKinds_column");
-        QVERIFY(allKinds && table && trigger && field);
+        auto* fieldWarning = kindChooser->findChild<QLabel*>("databaseSearchKinds_column_warning");
+        QVERIFY(allKinds && table && trigger && field && fieldWarning);
         QTRY_VERIFY(allKinds->isVisible() && table->isVisible() && trigger->isVisible());
         QVERIFY(!allKinds->isChecked() && table->isChecked() && trigger->isChecked() && !field->isChecked());
         allKinds->click();
         QVERIFY(field->isChecked());
+        QVERIFY(fieldWarning->isVisible() && fieldWarning->toolTip().contains("可能较慢"));
         allKinds->click();
         QVERIFY(!table->isChecked() && !trigger->isChecked() && !field->isChecked());
+        QVERIFY(fieldWarning->isHidden());
         table->click();
         QVERIFY(table->isChecked() && !trigger->isChecked());
 
@@ -7899,20 +7911,27 @@ a
         QVERIFY(searchConnection && databaseControl && schemaControl && scope && kindChooser);
         auto* names = scope->findChild<QCheckBox*>("databaseSearchScope_names");
         auto* comments = scope->findChild<QCheckBox*>("databaseSearchScope_comments");
+        auto* definitions = scope->findChild<QCheckBox*>("databaseSearchScope_definitions");
+        auto* data = scope->findChild<QCheckBox*>("databaseSearchScope_data");
         auto* field = kindChooser->findChild<QCheckBox*>("databaseSearchKinds_column");
         auto* excludeSystem = window.findChild<QCheckBox*>("databaseSearchExcludeSystemObjects");
-        QVERIFY(names && comments && field && excludeSystem);
+        QVERIFY(names && comments && definitions && data && field && excludeSystem);
         QVERIFY(excludeSystem->isVisible() && excludeSystem->isChecked());
-        QVERIFY(names->isChecked() && comments->isChecked() && !field->isChecked());
-        QCOMPARE(scope->findChildren<QCheckBox*>().size(), 2);
+        QVERIFY(names->isChecked() && comments->isChecked());
+        QVERIFY(!definitions->isChecked() && !data->isChecked() && !field->isChecked());
+        QCOMPARE(scope->findChildren<QCheckBox*>().size(), 4);
 
         auto* runSearch = window.findChild<QToolButton*>("runDatabaseSearch");
         auto* grid = window.findChild<QTableView*>("databaseSearchResults");
         const auto* searchStatus = window.findChild<QLabel*>("databaseSearchStatus");
         auto* wholeWord = window.findChild<QRadioButton*>("databaseSearchMatch_wholeWord");
         auto* contains = window.findChild<QRadioButton*>("databaseSearchMatch_contains");
-        QVERIFY(runSearch && grid && searchStatus && wholeWord && contains);
-        QVERIFY(names->isVisible() && comments->isVisible() && field->isVisible());
+        auto* regex = window.findChild<QRadioButton*>("databaseSearchMatch_regex");
+        auto* criteriaHint = window.findChild<QLabel*>("databaseSearchCriteriaHint");
+        auto* dataWarning = scope->findChild<QLabel*>("databaseSearchScope_data_warning");
+        QVERIFY(runSearch && grid && searchStatus && wholeWord && contains && regex && criteriaHint && dataWarning);
+        QVERIFY(names->isVisible() && comments->isVisible() && definitions->isVisible() && data->isVisible());
+        QVERIFY(field->isVisible());
         QVERIFY(wholeWord->isVisible() && contains->isVisible());
         QVERIFY(grid->isColumnHidden(3) && grid->isColumnHidden(4));
         wholeWord->click();
@@ -7952,6 +7971,46 @@ a
         runSearch->click();
         QTRY_VERIFY(runSearch->isEnabled());
         QCOMPARE(grid->model()->rowCount(), 0);
+
+        names->setChecked(false);
+        comments->setChecked(false);
+        QVERIFY(!runSearch->isEnabled());
+        QVERIFY(criteriaHint->text().isEmpty() && dataWarning->isHidden());
+        const auto hintGeometry = criteriaHint->geometry();
+        data->setChecked(true);
+        QVERIFY(dataWarning->isVisible() && dataWarning->toolTip().contains("可能较慢"));
+        QVERIFY(criteriaHint->text().contains("可能较慢"));
+        QCOMPARE(criteriaHint->geometry(), hintGeometry);
+        regex->click();
+        term->setText("[");
+        QVERIFY(!runSearch->isEnabled());
+        QCOMPARE(criteriaHint->text(), QString("正则表达式无效"));
+        QCOMPARE(criteriaHint->geometry(), hintGeometry);
+        term->setText("^p[ai]{2}d$");
+        runSearch->click();
+        QTRY_VERIFY(runSearch->isEnabled());
+        const auto ordersData = grid->model()->match(grid->model()->index(0, 0),
+            Qt::DisplayRole, QString("orders"), 1, Qt::MatchExactly);
+        QCOMPARE(ordersData.size(), 1);
+        QCOMPARE(ordersData.front().siblingAtColumn(5).data().toString(), QString("数据"));
+        QVERIFY(ordersData.front().siblingAtColumn(6).data().toString().contains("paid"));
+        QVERIFY(!ordersData.front().siblingAtColumn(6).data(Qt::UserRole + 1).toList().isEmpty());
+        data->setChecked(false);
+        QVERIFY(dataWarning->isHidden() && criteriaHint->text().isEmpty());
+
+        term->setText("customer_id");
+        definitions->setChecked(true);
+        wholeWord->click();
+        runSearch->click();
+        QTRY_VERIFY(runSearch->isEnabled());
+        const auto ordersDefinition = grid->model()->match(grid->model()->index(0, 0),
+            Qt::DisplayRole, QString("orders"), 1, Qt::MatchExactly);
+        QCOMPARE(ordersDefinition.size(), 1);
+        QCOMPARE(ordersDefinition.front().siblingAtColumn(5).data().toString(), QString("定义"));
+        definitions->setChecked(false);
+        names->setChecked(true);
+        comments->setChecked(true);
+
         term->setText("customer_id");
         runSearch->click();
         QTRY_VERIFY(runSearch->isEnabled());

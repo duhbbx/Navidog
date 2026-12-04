@@ -989,6 +989,20 @@ private slots:
             search.scope=DatabaseSearchScope::ObjectNames;search.text="owned_search";
             const auto names=searchDatabaseObjects(profile,"5",search,{},true,token);
             QCOMPARE(names.hits.size(),1);QCOMPARE(names.hits.front().node.database,QString("5"));
+            search.scope = DatabaseSearchScope::Data;
+            search.mode = DatabaseSearchMode::Regex;
+            search.text = "^h[eE]l{2}o$";
+            const auto values = searchDatabaseObjects(profile, "5", search, {}, true, token);
+            QCOMPARE(values.hits.size(), 1);
+            QCOMPARE(values.hits.front().node.name, QString("owned_search"));
+            for (const auto& command : {"RPUSH owned_list fixture_payload", "HSET owned_hash field fixture_payload",
+                                        "SADD owned_set fixture_payload", "ZADD owned_zset 5 fixture_payload"})
+                QVERIFY(other->execute(command, {}, token).error.isEmpty());
+            search.text = "^fixture_.*$";
+            const auto collections = searchDatabaseObjects(profile, "5", search, {}, true, token);
+            QSet<QString> matchedKeys;
+            for (const auto& hit : collections.hits) matchedKeys.insert(hit.node.name);
+            QCOMPARE(matchedKeys, QSet<QString>({"owned_list", "owned_hash", "owned_set", "owned_zset"}));
         } catch (const std::exception& error) {
             QFAIL(error.what());
         }
@@ -1135,6 +1149,20 @@ private slots:
         QCOMPARE(result.hits.size(),1); QCOMPARE(result.hits.front().node.kind,QString("trigger"));
         request.scope=DatabaseSearchScope::Data;
         result=searchDatabase(profile,request,token); QVERIFY(result.hits.isEmpty());
+        request.scope=DatabaseSearchScope::ObjectNames;
+        request.mode=DatabaseSearchMode::Regex;
+        request.text="^item_(view|trigger)$";
+        result=searchDatabase(profile,request,token);
+        QCOMPARE(result.hits.size(),2);
+        for (const auto& hit : result.hits)
+            QCOMPARE(hit.nameHighlights, SearchHighlightRanges({{0, int(hit.node.name.size())}}));
+        request.text="(?=view$)";
+        result=searchDatabase(profile,request,token);
+        QCOMPARE(result.hits.size(),1);
+        QCOMPARE(result.hits.front().node.name,QString("item_view"));
+        request.text="[";
+        QVERIFY(!databaseSearchRegexError(request.text).isEmpty());
+        QVERIFY_EXCEPTION_THROWN(searchDatabase(profile,request,token), std::exception);
         token->store(true);
         QVERIFY(searchDatabaseObjects(profile,{},request,{},true,token).hits.isEmpty());
     }

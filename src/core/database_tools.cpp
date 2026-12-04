@@ -15,6 +15,12 @@ namespace {
 using K = DatabaseKind;
 constexpr int maxRelations = 20000;
 
+QRegularExpression searchRegex(const QString& pattern) {
+    // Bound the work per value during a scan, including on engines with JIT support.
+    return QRegularExpression("(*NO_JIT)(*LIMIT_MATCH=10000)(*LIMIT_DEPTH=1000)" + pattern,
+        QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
+}
+
 void require(bool condition, const QString& message) {
     if (!condition) design::fail(message);
 }
@@ -169,8 +175,10 @@ bool isSystemDatabase(K driver, const QString& database) {
 TextMatcher::TextMatcher(const DatabaseSearchRequest& request) : request_(request) {
     if (request_.mode == DatabaseSearchMode::WholeWord) {
         const auto word = QStringLiteral(R"([\p{L}\p{M}\p{N}_])");
-        words_.setPattern("(?<!" + word + ")" + QRegularExpression::escape(request_.text) + "(?!" + word + ")");
-        words_.setPatternOptions(QRegularExpression::CaseInsensitiveOption);
+        expression_ = QRegularExpression("(?<!" + word + ")" + QRegularExpression::escape(request_.text) +
+                                        "(?!" + word + ")", QRegularExpression::CaseInsensitiveOption);
+    } else if (request_.mode == DatabaseSearchMode::Regex) {
+        expression_ = searchRegex(request_.text);
     }
 }
 
@@ -184,8 +192,9 @@ QPair<int, int> TextMatcher::next(const QString& value, int from) const {
         return {from == 0 && value.startsWith(request_.text, Qt::CaseInsensitive) ? 0 : -1, length};
     case DatabaseSearchMode::Contains:
         return {int(value.indexOf(request_.text, from, Qt::CaseInsensitive)), length};
-    case DatabaseSearchMode::WholeWord: {
-        const auto match = words_.match(value, from);
+    case DatabaseSearchMode::WholeWord:
+    case DatabaseSearchMode::Regex: {
+        const auto match = expression_.match(value, from);
         return {int(match.capturedStart()), int(match.capturedLength())};
     }
     }
@@ -194,9 +203,17 @@ QPair<int, int> TextMatcher::next(const QString& value, int from) const {
 
 bool TextMatcher::matches(const QString& value) const { return next(value, 0).first >= 0; }
 
-SearchHighlightRanges TextMatcher::ranges(const QString& value) const {
+SearchHighlightRanges TextMatcher::ranges(const QString& value, int from) const {
     SearchHighlightRanges hits;
-    for (int from = 0; from < value.size() && hits.size() < 32;) {
+    if (request_.mode == DatabaseSearchMode::WholeWord || request_.mode == DatabaseSearchMode::Regex) {
+        auto matches = expression_.globalMatch(value, from);
+        while (hits.size() < 32 && matches.hasNext()) {
+            const auto match = matches.next();
+            hits.append({int(match.capturedStart()), int(match.capturedLength())});
+        }
+        return hits;
+    }
+    while (from < value.size() && hits.size() < 32) {
         const auto hit = next(value, from);
         if (hit.first < 0) break;
         hits.append(hit);
@@ -218,11 +235,9 @@ DatabaseSearchSnippet TextMatcher::snippet(const QString& value, const QString& 
     text.replace('\n', ' ').replace('\r', ' ').replace('\t', ' ');
     DatabaseSearchSnippet snippet{prefix + text, {}};
     if (end < value.size()) snippet.text += "…";
-    for (int from = position; from < end && snippet.highlights.size() < 32;) {
-        const auto [start, size] = next(value, from);
-        if (start < 0 || start >= end) break;
-        snippet.highlights.append({int(prefix.size()) + start - begin, qMin(size, end - start)});
-        from = start + size;
+    for (const auto& [start, size] : ranges(value, position)) {
+        if (start >= end) break;
+        if (size > 0) snippet.highlights.append({int(prefix.size()) + start - begin, qMin(size, end - start)});
     }
     return snippet;
 }
@@ -320,6 +335,11 @@ DatabaseSearchResult searchDatabase(const ConnectionProfile& profile, const Data
     return result;
 }
 
+QString databaseSearchRegexError(const QString& pattern) {
+    const auto expression = searchRegex(pattern);
+    return expression.isValid() ? QString{} : expression.errorString();
+}
+
 DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, const QString& database,
                                            const DatabaseSearchRequest& request, const QString& cachePath,
                                            bool canRefresh, const Cancellation& cancel,
@@ -328,6 +348,10 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     require(!request.text.isEmpty() && request.text.size() <= 512 &&
             !request.text.contains(QChar::Null), "请输入长度不超过 512 的对象查找内容");
     if (cancel->load() || !request.scope) return {};
+    if (request.mode == DatabaseSearchMode::Regex) {
+        const auto error = databaseSearchRegexError(request.text);
+        require(error.isEmpty(), "正则表达式无效：" + error);
+    }
     if (isCommandDatabase(profile.driver)) {
         if (!isRedisFamily(profile.driver) && !isMongoFamily(profile.driver)) {
             DatabaseSearchResult unavailable;
@@ -439,7 +463,8 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
         if (onHit) onHit(out.hits.back());
         return true;
     };
-    const auto matchComment = [&](const QString& comments) {
+    const auto matchComment = [&](const QString& comments) -> DatabaseSearchSnippet {
+        if (comments.isEmpty()) return {};
         auto snippet = matcher.snippet(comments, "注释");
         if (snippet.text.isEmpty() && comments.contains('\n')) {
             for (const auto& line : comments.split('\n')) {
@@ -568,7 +593,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                 }
                 if (names) { matches += names; matched << (request.separateFields ? "名称" : "名称 / 字段"); }
             }
-            if (definitionsSearch && matcher.matches(object.definition)) {
+            if (definitionsSearch && !object.definition.isEmpty() && matcher.matches(object.definition)) {
                 ++matches; matched << "定义";
                 if (matchPreview.text.isEmpty()) matchPreview = matcher.snippet(object.definition, "定义");
             }
@@ -593,10 +618,11 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                 try {
                     if (!dataDb) dataDb = connectDatabase(target);
                     QStringList predicates, fields;
-                    const bool wholeWords = request.mode == DatabaseSearchMode::WholeWord;
+                    const bool matchLocally = request.mode == DatabaseSearchMode::WholeWord ||
+                                              request.mode == DatabaseSearchMode::Regex;
                     for (const auto& column : object.columns) {
                         if (!searchable(column.type, target.driver)) continue;
-                        if (wholeWords) {
+                        if (matchLocally) {
                             fields << quoteIdentifier(column.name, target.driver);
                         } else {
                             TableColumn field;
@@ -610,7 +636,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                             qualified(node, target.driver), {10000, 8 * 1024 * 1024, 65536}, cancel);
                         if (!rows.error.isEmpty()) warn(name + " / " + object.name + " · " + rows.error);
                         if (rows.truncated || rows.cellTruncated)
-                            warn(name + " / " + object.name + " · 全词数据搜索达到读取上限，请缩小范围");
+                            warn(name + " / " + object.name + " · 数据搜索达到读取上限，请缩小范围");
                         qint64 records = 0;
                         for (const auto& row : rows.rows) {
                             if (cancel->load()) break;

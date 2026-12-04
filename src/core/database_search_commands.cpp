@@ -103,16 +103,25 @@ DatabaseSearchResult commands(const ConnectionProfile& profile,const QString& se
                     if (!nameHighlights.isEmpty()) { ++count; matched << "键名称"; }
                     if(data) {
                         const auto values=db->redisPreview(key,{100,1024*1024,65536},cancel);
-                        if(!values.error.isEmpty()){warn(database+" · "+values.error);continue;}
-                        if(values.truncated||values.cellTruncated)warn(database+" · Redis 值读取达到上限");
-                        qint64 hits=0;
-                        for (const auto& value : values.rows) {
-                            const auto text = value.value(1).toString();
-                            if (!matcher.matches(text)) continue;
-                            ++hits;
-                            if (matchPreview.text.isEmpty()) matchPreview = matcher.snippet(text, "键值");
+                        if (!values.error.isEmpty()) {
+                            warn(database + " · " + values.error);
+                        } else {
+                            if (values.truncated || values.cellTruncated) warn(database + " · Redis 值读取达到上限");
+                            const int valueColumn = values.redisType == "string" || values.redisType == "set" ||
+                                                    values.redisType == "zset" ? 0 : 1;
+                            qint64 hits = 0;
+                            for (const auto& row : values.rows) {
+                                if (row.size() <= valueColumn || row[valueColumn].isNull()) continue;
+                                const auto text = row[valueColumn].toString();
+                                if (!matcher.matches(text)) continue;
+                                ++hits;
+                                if (matchPreview.text.isEmpty()) matchPreview = matcher.snippet(text, "键值");
+                            }
+                            if (hits) {
+                                count += hits;
+                                matched << "数据";
+                            }
                         }
-                        if(hits){count+=hits;matched<<"数据";}
                     }
                     if(!count)continue;
                     CatalogNode node;node.kind="redisKey";node.database=database;
