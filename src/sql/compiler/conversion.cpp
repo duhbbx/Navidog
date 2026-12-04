@@ -303,6 +303,10 @@ void mapType(BasicTypeSpec<std::vector<std::string>> &type, Dialect source,
             "integer range enforcement requires explicit Oracle constraints");
     type.name = {n};
   } else if (n == "DECIMAL" || n == "NUMERIC" || n == "NUMBER") {
+    if (source == Dialect::Firebird || target == Dialect::Firebird) {
+      issue(errors, type.origin, "Firebird fixed-point types use physical integer ranges; an explicit target domain is required");
+      return;
+    }
     if (type.arguments.size() != 2) {
       issue(errors, type.origin,
             "decimal precision and scale must both be explicit for exact "

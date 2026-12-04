@@ -322,6 +322,10 @@ public:
     value(t.lengthSemantics);
     key("arrayDimensions");
     out << t.arrayDimensions;
+    if (t.firebirdLegacyFloatPrecision) {
+      key("firebirdLegacyFloatPrecision");
+      value(true);
+    }
     if (t.structured) {
       key("structured");
       out << "{\"kind\":";

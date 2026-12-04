@@ -10015,6 +10015,11 @@ class Completer {
           words.push_back(w);
       if (dialect == Dialect::Db2)
         words.insert(words.end(), {"DECFLOAT", "REAL", "DOUBLE", "BOOLEAN", "TIME", "CLOB", "BLOB", "XML"});
+      if (dialect == Dialect::Firebird) {
+        words.insert(words.end(), {"FLOAT", "DOUBLE PRECISION", "BOOLEAN", "TIME", "BLOB"});
+        if (featureStatus(dialect, options.language, SqlFeature::FirebirdExtendedTypes) == FeatureStatus::Available)
+          words.insert(words.end(), {"INT128", "DECFLOAT", "TIME WITH TIME ZONE", "TIMESTAMP WITH TIME ZONE"});
+      }
       if (dialect == Dialect::Oracle)
         words = {"NUMBER",      "VARCHAR2",  "NVARCHAR2", "CHAR",
                  "DATE",        "TIMESTAMP", "CLOB",      "BLOB",

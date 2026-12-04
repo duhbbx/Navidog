@@ -107,6 +107,8 @@ enum class SqlFeature {
   TrinoSetTimeZone,
   TrinoRoleCatalog,
   TrinoIntervalPrecision,
+  FirebirdExtendedTypes,
+  FirebirdWideHexLiteral,
   Count
 };
 

@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-04 已验证 `tests/sql/syntax` 下的 **5,567 条用例全部通过**，包含合法语句、预期诊断、版本边界和带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体生产式、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-04 已验证 `tests/sql/syntax` 下的 **5,598 条用例全部通过**，包含合法语句、预期诊断、版本边界和带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体生产式、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -11,7 +11,7 @@
 | 1 | OceanBase Oracle 模式 | 本地阶段通过。59 条独立用例，覆盖表组成员、多列 DDL、序列选项及过程作用域。已验证表组、列 DDL 和序列的同方言 SQL 生成 | 待企业租户验证目录、执行、计划和结果类型。开发可继续下一项。 |
 | 2 | 达梦 DM8 与 Db2 LUW | 达梦已验证 `IN` 参数赋值、`OUT IN`、计算函数、过程结果集和行级 DML 触发器。Db2 本地已覆盖查询、表锁、会话锁超时和 `EXPLAIN` 的计划选项。 | 待 Db2 LUW 实库验证。后续补可更新游标、SQL PL、原生计划表读取。达梦继续补事件谓词、触发器顺序和 MPP 触发器。 |
 | 3 | MySQL、PostgreSQL、Oracle、SQL Server 的过程语言验收 | Oracle 21c 数值迭代器、PostgreSQL PL/pgSQL 过程及会话级名称绑定、MySQL 存储函数结果集限制与 `DO`、SQL Server `EXEC … WITH RESULT SETS` 已接入。 | 本阶段回归通过。后续补 MySQL 混合局部及会话变量赋值和过程触发器，以及可静态确定的 T-SQL 动态语句结果形状。 |
-| 4 | Firebird、Trino 与 PrestoSQL 的跨方言转换 | 已验收 Firebird 有序分页，以及 Trino / PrestoSQL 的一维布尔和有符号整数数组 `UNNEST` 到 PostgreSQL。 | 下一步验证 Firebird 的高精度数值和时区类型。Trino / PrestoSQL 后续补目录限定名、数组字段的实际维数证明、复合元素及字符类型。 |
+| 4 | Firebird、Trino 与 PrestoSQL 的跨方言转换 | 已验收 Firebird 有序分页到 PostgreSQL、Firebird 3 与 5 的高精度数值和类型回写，以及 Trino / PrestoSQL 的一维标量数组 `UNNEST` 到 PostgreSQL。 | 下一步补 Firebird 的 `SET DECFLOAT` 会话选项与跨版本数值检查。Trino / PrestoSQL 后续补目录限定名、数组字段的实际维数证明、复合元素及字符类型。 |
 | 5 | KingbaseES、GaussDB、UXDB、PolarDB | 目前可与已有兼容前端共享基础语法 | 每次固定一个产品、模式及版本。先编写能区分兼容基线与厂商扩展的用例，再决定是否新增独立 profile 或专属生产式。 |
 
 ## 当前覆盖
@@ -29,7 +29,7 @@
 | TiDB | 453 | MySQL 兼容查询、分布式 DDL、恢复、历史读、递归 CTE 限制、`DO` 及 `EXPLAIN` |
 | OceanBase MySQL | 279 | MySQL 兼容查询、索引提示、锁定读、分布式语法及 `EXPLAIN` |
 | OceanBase Oracle | 59 | `EXPLAIN`、表组成员、多列 DDL、序列排序与重启、参数及局部变量、游标与动态 SQL |
-| Firebird | 144 | 分页、`UPDATE OR INSERT`、PSQL、游标、触发器、异常、动态 SQL、数组 |
+| Firebird | 175 | 分页、`UPDATE OR INSERT`、PSQL、游标、触发器、异常、动态 SQL、数组、数值和时区类型 |
 | 达梦 DM8 | 116 | `IDENTITY`、`AUTO_INCREMENT`、分页、`EXPLAIN`、DMSQL 计算函数、过程结果集、行级和语句级 DML 触发器 |
 | Trino | 141 | Catalog/Schema、`UNNEST`、有符号整数与数组类型、DDL、物化视图、预编译与会话语句 |
 | PrestoSQL | 30 | 旧版查询、`UNNEST`、DDL、预编译、会话语句和物化视图差异 |
@@ -61,6 +61,7 @@ ctest --test-dir build/compiler --output-on-failure
 
 ## 最近完成
 
+- 2026-12-04 · Firebird 接入 `INT128`、`DECFLOAT`、定点数存储宽度、有符号十六进制字面量及时区类型。`FLOAT(p)` 根据服务端版本解析精度单位，生成 SQL 时保留原存储宽度。Firebird 5.0.4 对照验证了数值、聚合及时间类型的原文、格式化和 IR 回写。Firebird 3.0.13 与 5.0.4 对照验证了 `FLOAT(p)` 和常用十六进制值。带时区字面量的值校验与时区会话选项待补。 [Firebird 4 类型文档](https://firebirdsql.org/file/documentation/chunk/en/refdocs/fblangref40/fblangref40-datatypes-floattypes.html) · [Firebird 5 语言参考](https://firebirdsql.org/file/documentation/html/en/refdocs/fblangref50/firebird-50-language-reference.html)
 - 2026-12-04 · Trino 484、PrestoSQL 350 和 PostgreSQL 18.7 对照验证一维布尔、16/32/64 位有符号整数 `UNNEST` 转换。多数组按位置补 `NULL`，并保留从 1 开始的序号及关联行源。转换报告记录行源改写。当前需要显式输出列名及可证明维度的数组构造或类型化空值，复合元素和数组字段暂保留原位置诊断。 [Trino UNNEST](https://trino.io/docs/current/sql/select.html#unnest) · [PrestoSQL 350 UNNEST](https://trinodb.github.io/docs.trino.io/350/sql/select.html#unnest) · [PostgreSQL 表函数](https://www.postgresql.org/docs/18/queries-table-expressions.html#QUERIES-TABLEFUNCTIONS)
 - 2026-12-04 · SQL Server 2012 及更高版本的 `WITH RESULT SETS` 支持多结果集、列名、类型、可空性、排序规则，以及 `AS OBJECT`、`AS TYPE`、`AS FOR XML`。SQL Server 2022 16.0.4325.4 只读验收确认了多结果集列形状、对象引用和 XML，原文、格式化与 IR 回写的结果一致。表类型引用通过本地与 ScriptDOM 语法验证，实库待验证。 [Microsoft EXECUTE](https://learn.microsoft.com/en-us/sql/t-sql/language-elements/execute-transact-sql?view=sql-server-ver16)
 - 2026-12-04 · MySQL、MariaDB 和 TiDB 接入 `DO` 表达式执行；MySQL、MariaDB 本地校验存储函数直接返回结果集及部分禁用语句。MySQL 8.4.11 在独立实例执行了原文、格式化和 IR 生成的脚本，验证了普通 `DO`、存储函数与触发器各自的副作用。嵌入表达式的用户变量赋值待补。 [MySQL DO](https://dev.mysql.com/doc/refman/8.4/en/do.html) · [存储程序限制](https://dev.mysql.com/doc/refman/8.4/en/stored-program-restrictions.html)

@@ -169,6 +169,7 @@ public:
   using Parser::Parser;
 
 private:
+  void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) override;
   bool dialectRowSourceAhead() const override;
   TableSource dialectRowSource() override;
   bool callAhead() const override { return at("CALL") || (at("EXECUTE") && at("PROCEDURE", 1)); }

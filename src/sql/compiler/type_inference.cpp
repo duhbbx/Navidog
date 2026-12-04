@@ -1,6 +1,7 @@
 #include "parser.hpp"
 #include "db2_registers.hpp"
 #include "firebird_context.hpp"
+#include "firebird_numeric.hpp"
 #include "local_scope.hpp"
 #include "mariadb_sequences.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
@@ -120,6 +121,44 @@ SqlType pgNumericLiteral(std::string_view spelling, bool negative = false) {
     type.unsignedInteger = false;
   }
   return type;
+}
+std::optional<SqlType> firebirdNumericArithmetic(std::string_view op, const SqlType &a, const SqlType &b,
+                                                bool extended) {
+  if (op != "+" && op != "-" && op != "*" && op != "/") return {};
+  // Native arithmetic assigns an untyped NULL the other operand's descriptor.
+  const auto &left = a.family == TypeFamily::Null ? b : a;
+  const auto &right = b.family == TypeFamily::Null ? a : b;
+  const auto binaryFloat = [](const SqlType &type) {
+    return !type.arrayDimensions && type.opaqueName.empty() && type.flavor.empty() &&
+        type.family == TypeFamily::Floating && (type.bits == 32 || type.bits == 64);
+  };
+  const auto decimalFloat = [](const SqlType &type) {
+    return type.flavor == "firebird-decfloat" && !type.arrayDimensions;
+  };
+  const bool leftExact = isFirebirdExactNumeric(left), rightExact = isFirebirdExactNumeric(right);
+  const bool leftBinary = binaryFloat(left), rightBinary = binaryFloat(right);
+  const bool leftDecimal = decimalFloat(left), rightDecimal = decimalFloat(right);
+  if ((!leftExact && !leftBinary && !leftDecimal) || (!rightExact && !rightBinary && !rightDecimal)) return {};
+  if (leftDecimal || rightDecimal)
+    return firebirdDecimalFloat(leftDecimal && rightDecimal && left.precision == 16 && right.precision == 16 ? 16 : 34);
+  if (leftBinary || rightBinary) {
+    SqlType result;
+    result.family = TypeFamily::Floating;
+    result.bits = 64;
+    return result;
+  }
+  const auto widest = std::max(*left.bits, *right.bits);
+  const auto leftScale = left.scale.value_or(0), rightScale = right.scale.value_or(0);
+  const bool multiplyOrDivide = op == "*" || op == "/";
+  const auto scale = multiplyOrDivide ? leftScale + rightScale : std::max(leftScale, rightScale);
+  if (scale > 127) return SqlType{};
+  const bool wide = extended && (widest == 128 || (widest == 64 && multiplyOrDivide));
+  auto result = firebirdExactNumeric(wide ? 128 : 64, scale);
+  if (left.family == TypeFamily::Decimal || right.family == TypeFamily::Decimal) {
+    result.family = TypeFamily::Decimal;
+    result.scale = scale;
+  }
+  return result;
 }
 int tsqlNumericRank(const SqlType &type) {
   if (type.arrayDimensions || type.sqliteAffinity || !type.opaqueName.empty() || !type.flavor.empty()) return 0;
@@ -1828,7 +1867,11 @@ class Inference {
       }
       break;
     case ExprKind::Number:
-      if (c.dialect == Dialect::PostgreSQL ||
+      if (c.dialect == Dialect::Firebird) {
+        type = firebirdNumericLiteral(e.value, false,
+            featureStatus(c.dialect, c.options, SqlFeature::FirebirdExtendedTypes) == FeatureStatus::Available);
+        e.type = valueCategory(type);
+      } else if (c.dialect == Dialect::PostgreSQL ||
           (c.dialect == Dialect::H2 && e.value.find_first_not_of("0123456789") == std::string::npos)) {
         type = pgNumericLiteral(e.value);
         if (type.family == TypeFamily::Decimal) e.type = ValueType::Decimal;
@@ -2040,6 +2083,14 @@ class Inference {
         if (inner.kind == ExprKind::Number && inner.value.find_first_not_of("0123456789") == std::string::npos)
           type = trinoIntegerLiteralType(inner.value, e.value == "-");
       }
+      if (c.dialect == Dialect::Firebird && e.value == "-" && e.operands.size() == 1) {
+        const auto &inner = q.expressions.at(e.operands.front());
+        if (inner.kind == ExprKind::Number) {
+          type = firebirdNumericLiteral(inner.value, true,
+              featureStatus(c.dialect, c.options, SqlFeature::FirebirdExtendedTypes) == FeatureStatus::Available);
+          e.type = valueCategory(type);
+        }
+      }
       break;
     case ExprKind::LikeEscape: {
       type=categoryType(ValueType::Boolean);
@@ -2215,6 +2266,14 @@ class Inference {
       type.nullability=combined(operands);
       if(e.value=="NULL_SAFE_EQUAL" || e.value=="IS DISTINCT FROM" || e.value=="IS NOT DISTINCT FROM")type.nullability=Nullability::NotNull;
       else if(!pg && (e.value=="/" || e.value=="%" || e.value=="DIV"))type.nullability=Nullability::Nullable;
+      if (c.dialect == Dialect::Firebird) {
+        const bool extended = featureStatus(c.dialect, c.options, SqlFeature::FirebirdExtendedTypes) == FeatureStatus::Available;
+        if (auto numeric = firebirdNumericArithmetic(e.value, a, b, extended)) {
+          type = *numeric;
+          type.nullability = combined(operands);
+          e.type = valueCategory(type);
+        }
+      }
       break;
     }
     case ExprKind::In:
@@ -2985,7 +3044,11 @@ class Inference {
         else if(h2 && precisionFunction)type.precision=type.family==TypeFamily::Time?0:6;
       }
       if(op->kind==RoutineKind::Aggregate) {
-        const auto resolved=resolveAggregateType(c.dialect,name,child(0),c.options.db2Aggregates);
+        const auto resolved = c.dialect == Dialect::Firebird &&
+            (name == "SUM" || name == "AVG" || name == "MIN" || name == "MAX")
+            ? firebirdAggregateType(name, child(0),
+                featureStatus(c.dialect, c.options, SqlFeature::FirebirdExtendedTypes) == FeatureStatus::Available)
+            : resolveAggregateType(c.dialect, name, child(0), c.options.db2Aggregates);
         if(!resolved.error.empty())c.report(DiagnosticCode::InvalidQueryShape,e.operands.empty()?e.origin:q.expressions.at(e.operands[0]).origin,resolved.error);
         if(resolved.type.family!=TypeFamily::Unknown || !resolved.type.opaqueName.empty())type=resolved.type;
         if (c.dialect == Dialect::MySQL && type.family == TypeFamily::Decimal &&

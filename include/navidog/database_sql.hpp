@@ -152,7 +152,7 @@ inline std::optional<sql::compiler::EngineVersion> compilerDistributedMySqlVersi
     return sql::compiler::EngineVersion{major, {}, {}, {}};
 }
 inline std::optional<sql::compiler::EngineVersion> compilerProductVersion(DatabaseKind kind, const QString &raw) {
-    if (kind == DatabaseKind::H2 || kind == DatabaseKind::Trino)
+    if (kind == DatabaseKind::H2 || kind == DatabaseKind::Trino || kind == DatabaseKind::Firebird)
         return sql::compiler::parseEngineVersion(raw.trimmed().section(' ', 0, 0).toStdString());
     if (kind == DatabaseKind::OpenGauss)
         return sql::compiler::parseEngineVersion(openGaussVersionNumber(raw).toStdString());
@@ -205,6 +205,13 @@ inline sql::compiler::ServerVersionOptions compilerServerVersions(
     }
     if (kind == DatabaseKind::Trino)
         result.nativeProductVersion = compilerProductVersion(kind, raw);
+    if (kind == DatabaseKind::Firebird) {
+        const auto exact = compilerProductVersion(kind, raw);
+        const bool automatic = selected == DatabaseVersion::Auto || selected == DatabaseVersion::Unknown;
+        if (exact && (automatic || exact->major == 5)) result.nativeProductVersion = exact;
+        else if (selected == DatabaseVersion::Firebird5 || (automatic && detected == DatabaseVersion::Firebird5))
+            result.nativeProductVersion = sql::compiler::EngineVersion{5, {}, {}, {}};
+    }
     if (kind == DatabaseKind::YugabyteDb) {
         using V = DatabaseVersion;
         const auto exact = compilerProductVersion(kind, raw);

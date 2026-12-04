@@ -2065,6 +2065,8 @@ template <class Qualified> struct BasicTypeSpec {
     std::vector<BasicTypeSpec<Qualified>> fields;
   };
   std::shared_ptr<const Structured> structured = {};
+  // Firebird 3 measures FLOAT(p) in decimal digits, Firebird 4 in binary digits.
+  bool firebirdLegacyFloatPrecision = false;
 };
 struct SqlServerLocalScalar {
   SqlServerScalarName variable;

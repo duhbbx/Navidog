@@ -224,7 +224,8 @@ constexpr auto featureTable = [] {
   registerFeatures({D::Oracle, E::OceanBaseOracle}, {{F::RoutineSqlBody}, {F::OceanBaseExplainNative}});
   registerFeatures({D::Oracle, E::Dameng}, {{F::RoutineSqlBody}, {F::NativeRoutineEmission},
                                            {F::StandardTrim}, {F::DamengIdentity}});
-  registerFeatures({D::Firebird, E::None}, {{F::RoutineSqlBody}});
+  registerFeatures({D::Firebird, E::None}, {{F::RoutineSqlBody}, {F::FirebirdExtendedTypes, nativeProductVersion<4, 0>},
+                                          {F::FirebirdWideHexLiteral, nativeProductVersion<4, 0, 1>}});
   registerFeatures({D::PostgreSQL, E::CockroachDb}, {
     {F::AtTimeZone},
     {F::RoutineSqlBody}, {F::CockroachUpsert}, {F::CockroachReturningNothing}, {F::CockroachHistoricalRead},

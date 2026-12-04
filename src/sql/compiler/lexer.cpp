@@ -1,5 +1,7 @@
 #include "parser.hpp"
+#include "firebird_numeric.hpp"
 #include "mysql_variables.hpp"
+#include "navidog/sql/compiler/dialect_features.hpp"
 #include "sql_literal.hpp"
 #include "sqlserver_local_scalar.hpp"
 #include <cctype>
@@ -312,6 +314,20 @@ public:
         i += 2;
         while (i < s.size() && word(s[i])) ++i;
         emit(TokenKind::BinaryLiteral, start);
+        continue;
+      }
+      if (c.dialect == Dialect::Firebird && (s.compare(i, 2, "0x") == 0 || s.compare(i, 2, "0X") == 0)) {
+        i += 2;
+        while (i < s.size() && word(s[i])) ++i;
+        if (!firebirdHexInteger(s.substr(start, i - start))) {
+          error(start, "Firebird hexadecimal integers require 1 to 32 hexadecimal digits");
+          continue;
+        }
+        if (i - start > 18 && featureStatus(c.dialect, c.options, SqlFeature::FirebirdWideHexLiteral) != FeatureStatus::Available) {
+          c.report(DiagnosticCode::UnsupportedVersion, {start, i}, "hexadecimal integers above 64 bits require Firebird 4.0.1 or later");
+          continue;
+        }
+        emit(TokenKind::Number, start);
         continue;
       }
       if (digit(s[i]) || (s[i] == '.' && i + 1 < s.size() && digit(s[i + 1]) && !mysqlBinaryName(i + 1))) {

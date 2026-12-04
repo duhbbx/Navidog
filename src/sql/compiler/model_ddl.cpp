@@ -29,6 +29,7 @@ BasicTypeSpec<std::vector<std::string>> lowerTypeSpec(const Compilation &c,const
   out.arguments=t.arguments;out.modifiers=t.modifiers;out.lengthSemantics=t.lengthSemantics;
   out.intervalType=t.intervalType;out.arrayDimensions=t.arrayDimensions;out.h2ArrayCardinalities=t.h2ArrayCardinalities;out.origin=t.origin;out.anchor=t.anchor;
   out.firebirdArrayBounds = t.firebirdArrayBounds;
+  out.firebirdLegacyFloatPrecision = t.firebirdLegacyFloatPrecision;
   if (t.sqlServerXml) {
     auto xml = std::make_shared<BasicSqlServerXmlType<std::vector<std::string>>>();
     xml->mode = t.sqlServerXml->mode;

@@ -100,6 +100,15 @@ int main() {
     }
     {
       constexpr auto firebird = Dialect::Firebird;
+      expect(complete(firebird, "CREATE TABLE metrics (sample IN|)"), "INT128", CompletionKind::Type);
+      expect(complete(firebird, "SELECT CAST(1 AS DECF|) FROM RDB$DATABASE"), "DECFLOAT", CompletionKind::Type);
+      expect(complete(firebird, "CREATE TABLE metrics (last_seen TIME|)"),
+             "TIME WITH TIME ZONE", CompletionKind::Type);
+      CompletionOptions legacy;
+      legacy.language.nativeProductVersion = parseEngineVersion("3.0.13");
+      const std::string legacyType = "CREATE TABLE metrics (sample IN)";
+      check(!find(completeSql(firebird, legacyType, legacyType.size() - 1, nullptr, {}, legacy),
+                  "INT128", CompletionKind::Type), "Firebird 3 suggested the Firebird 4 INT128 type");
       const std::string function = "CREATE FUNCTION f(customer_id INTEGER) RETURNS INTEGER AS "
           "DECLARE VARIABLE total_value INTEGER DEFAULT 0; BEGIN RETURN total_v|; END";
       expect(complete(firebird, function), "TOTAL_VALUE", CompletionKind::Variable);

@@ -11,6 +11,7 @@
 #include "navidog/sql/compiler/compiler.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include "parser.hpp"
+#include "firebird_numeric.hpp"
 #include "sqlserver_syntax.hpp"
 #include "sqlserver_permissions.hpp"
 #include "sqlserver_session.hpp"
@@ -742,7 +743,7 @@ class Printer {
         put("*");
         break;
       case ExprKind::Number:
-        if (!numeric(e.value))
+        if (!numeric(e.value) && !(firebird() && firebirdHexInteger(e.value)))
           fail("invalid numeric literal", DiagnosticCode::InvalidQueryShape);
         put(e.value);
         break;
@@ -6895,8 +6896,15 @@ void Printer::type(const BasicTypeSpec<std::vector<std::string>> &t, std::size_t
   static const std::unordered_set<std::string> tidbNames{
       "MIDDLEINT","INT1","INT3","FIXED","FLOAT4","FLOAT8","VARCHARACTER","VECTOR","SQL_TSI_YEAR"};
   const auto spelling=t.name.size()==1?upper(t.name.front()):std::string{};
-  if (t.name.size() == 1 && (t.nameQuoted.empty() || !t.nameQuoted[0]) &&
+  const bool plainName = t.name.size() == 1 && (t.nameQuoted.empty() || !t.nameQuoted.front());
+  const bool nativeFloatPrecision = firebird() && plainName && spelling == "FLOAT" && !t.arguments.empty();
+  if (nativeFloatPrecision) {
+    const auto resolved = resolveDeclaredType(t, dialect);
+    if (!resolved.error.empty() || !resolved.type.bits) fail("invalid Firebird FLOAT precision", DiagnosticCode::InvalidQueryShape);
+    put(resolved.type.bits == 32 ? "FLOAT" : "DOUBLE PRECISION");
+  } else if (plainName &&
       (builtins.count(spelling) || (dialect==Dialect::PostgreSQL && (spelling=="FLOAT4" || spelling=="FLOAT8")) ||
+       (firebird() && (spelling == "INT128" || spelling == "DECFLOAT")) ||
        (dialect==Dialect::TiDB && tidbNames.count(spelling))))
     put(spelling);
   else {
@@ -6942,7 +6950,7 @@ void Printer::type(const BasicTypeSpec<std::vector<std::string>> &t, std::size_t
       put(" ");
       put(modifier);
     }
-  if (!t.arguments.empty()) {
+  if (!nativeFloatPrecision && !t.arguments.empty()) {
     put("(");
     separated(t.arguments, [&](const auto &a) {
       if (a.kind == TokenKind::String)

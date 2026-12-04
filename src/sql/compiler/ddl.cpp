@@ -224,7 +224,10 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
     type.modifiers.push_back(modifier + " TIME ZONE");
     if (context_.dialect == Dialect::Trino && modifier != "WITH")
       fail("Trino time zone types use WITH TIME ZONE");
-    if (!ddlGrammar().postgres && !ddlGrammar().oracle && !ddlGrammar().h2 && context_.dialect != Dialect::Trino)
+    if (context_.dialect == Dialect::Firebird && modifier != "WITH" && modifier != "WITHOUT")
+      fail("Firebird time zone types use WITH or WITHOUT TIME ZONE");
+    if (!ddlGrammar().postgres && !ddlGrammar().oracle && !ddlGrammar().h2 &&
+        context_.dialect != Dialect::Trino && context_.dialect != Dialect::Firebird)
       fail("time zone type modifier is unavailable in this dialect",
            DiagnosticCode::UnsupportedSyntax);
   }
@@ -276,6 +279,7 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
     }
   }
   type.origin.end = previous().range.end;
+  applyDialectTypeRules(type);
   return type;
 }
 std::optional<BasicMySqlSpecialIndex<NamePart>> Parser::mysqlSpecialIndex() {

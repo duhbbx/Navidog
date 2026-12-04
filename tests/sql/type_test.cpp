@@ -19,6 +19,83 @@ SqlType declared(Dialect d,const std::string &text) {
 const SqlType &projected(const Compilation &c,std::size_t column=0) {
   const auto &q=c.model.front();return c.model.types.get(q.expressions.at(q.projections.at(column).expression).sqlType);
 }
+void firebirdExtendedTypes() {
+  constexpr auto fb = Dialect::Firebird;
+  const auto wide = declared(fb, "INT128");
+  check(wide.family == TypeFamily::Integer && wide.bits == 128 && wide.unsignedInteger == false,
+        "Firebird INT128 lost its signed range");
+  const auto decimal = declared(fb, "DECIMAL");
+  const auto numeric = declared(fb, "NUMERIC(4,2)");
+  check(decimal.precision == 9 && decimal.bits == 32 && numeric.bits == 16 && numeric.scale == 2,
+        "Firebird fixed-point declarations use different physical domains");
+  const auto decfloat = catalogTypeFromText(fb, "decfloat(16)");
+  const auto zoned = catalogTypeFromText(fb, "timestamp with time zone");
+  check(decfloat && decfloat->precision == 16 && decfloat->flavor == "firebird-decfloat",
+        "Firebird decimal floating-point catalog type was confused with binary FLOAT");
+  check(zoned && zoned->family == TypeFamily::Timestamp && zoned->timeZone == TimeZoneKind::With &&
+        zoned->precision == 4, "Firebird zoned time lost its fractional precision or zone");
+
+  const std::string source = "SELECT 2147483648, -2147483648, 9223372036854775808, -9223372036854775808, "
+      "170141183460469231731687303715884105727, -170141183460469231731687303715884105728, "
+      "170141183460469231731687303715884105728, 92233720368547758.08, "
+      "CAST(1 AS INT128) * 3.14, CAST(1 AS BIGINT) / 2, "
+      "CAST(1 AS DECFLOAT(16)) + CAST(2 AS DECFLOAT(16)), CAST(1 AS DECFLOAT(16)) * 2, "
+      "CAST(1 AS FLOAT(24)), CAST(1 AS FLOAT(25)) FROM RDB$DATABASE;";
+  const auto values = parse(fb, source);
+  check(projected(*values, 0).bits == 64 && projected(*values, 1).bits == 32 &&
+        projected(*values, 2).bits == 128 && projected(*values, 3).bits == 64,
+        "Firebird integer literals lost asymmetric signed boundaries");
+  check(projected(*values, 4).bits == 128 && projected(*values, 5).bits == 128 &&
+        projected(*values, 6).family == TypeFamily::Floating && projected(*values, 6).precision == 34,
+        "Firebird literal overflow must promote only past the signed 128-bit boundary");
+  check(projected(*values, 7).bits == 128 && projected(*values, 7).scale == 2 &&
+        projected(*values, 8).family == TypeFamily::Decimal && projected(*values, 8).scale == 2 &&
+        projected(*values, 9).family == TypeFamily::Integer && projected(*values, 9).bits == 128,
+        "Firebird exact numeric arithmetic changed width or scale");
+  check(projected(*values, 10).precision == 16 && projected(*values, 11).precision == 34 &&
+        projected(*values, 12).bits == 32 && projected(*values, 13).bits == 64,
+        "Firebird arithmetic or FLOAT precision lost the decimal and binary distinction");
+  const auto generated = generateSql(values->model, fb);
+  check(generated.ok() && generated.sql.find("AS INT128") != std::string::npos &&
+        generated.sql.find("AS DECFLOAT(16)") != std::string::npos, "Firebird built-in type names were quoted as domains");
+  const auto replay = parse(fb, generated.sql);
+  for (std::size_t i = 0; i < 14; ++i)
+    check(projected(*replay, i) == projected(*values, i), "Firebird generated SQL changed a result type");
+  const auto aggregates = parse(fb, "SELECT SUM(CAST(1 AS BIGINT)), AVG(CAST(1 AS BIGINT)), "
+      "SUM(CAST(1 AS DECFLOAT(16))), AVG(CAST(1 AS DECFLOAT(16))), "
+      "MIN(CAST(1 AS NUMERIC(10,3))) FROM RDB$DATABASE;");
+  check(projected(*aggregates, 0).bits == 128 && projected(*aggregates, 1).bits == 64 &&
+        projected(*aggregates, 2).precision == 34 && projected(*aggregates, 3).precision == 16 &&
+        projected(*aggregates, 4).scale == 3 && projected(*aggregates, 0).nullability == Nullability::Nullable,
+        "Firebird aggregate promotions or NULL handling do not match the native result");
+  const auto ddl = convertSql(fb, Dialect::PostgreSQL, "CREATE TABLE t (x DECIMAL(19,0));");
+  check(!ddl.ok() && ddl.sql.empty(), "Firebird physical decimal range was silently narrowed");
+
+  const auto nullArithmetic = parse(fb, "SELECT CAST(1 AS REAL)+NULL, CAST(1 AS NUMERIC(9,2))*NULL, "
+      "NULL / CAST(1 AS BIGINT), CAST(1 AS DECFLOAT(16))/NULL FROM RDB$DATABASE;");
+  check(projected(*nullArithmetic, 0).bits == 64 && projected(*nullArithmetic, 1).scale == 4 &&
+        projected(*nullArithmetic, 2).bits == 128 && projected(*nullArithmetic, 3).precision == 16 &&
+        projected(*nullArithmetic, 2).nullability == Nullability::Nullable,
+        "Firebird untyped NULL did not participate in native arithmetic promotion");
+  const auto hex = parse(fb, "SELECT 0xffffffff, 0x000000001, 0x80000000000000000000000000000000 FROM RDB$DATABASE;");
+  check(projected(*hex, 0).bits == 32 && projected(*hex, 1).bits == 64 && projected(*hex, 2).bits == 128 &&
+        projected(*hex, 2).unsignedInteger == false, "Firebird hexadecimal literal lost its signed width");
+  const auto hexReplay = generateSql(hex->model, fb);
+  check(hexReplay.ok() && hexReplay.sql.find("0x80000000000000000000000000000000") != std::string::npos,
+        "Firebird hexadecimal literal failed to round trip");
+
+  LanguageOptions legacy;
+  legacy.nativeProductVersion = parseEngineVersion("3.0.13");
+  const std::string legacySql = "SELECT CAST(1 AS FLOAT(7)), CAST(1 AS FLOAT(8)), CAST(5 AS BIGINT)/2 FROM RDB$DATABASE;";
+  const auto old = compile(fb, legacySql, legacy);
+  check(old->ok() && projected(*old, 0).bits == 32 && projected(*old, 1).bits == 64 && projected(*old, 2).bits == 64,
+        "Firebird 3 used Firebird 4 floating-point precision or integer arithmetic");
+  const auto converted = generateSql(old->model, fb);
+  check(converted.ok() && converted.sql.find("DOUBLE PRECISION") != std::string::npos,
+        "Firebird FLOAT regeneration lost precision across server versions");
+  check(projected(*parse(fb, converted.sql), 1).bits == 64,
+        "regenerated Firebird 3 FLOAT changed storage width on Firebird 4 or newer");
+}
 void duckDbNumericDomains() {
   constexpr auto pg = Dialect::PostgreSQL;
   const DialectProfile duck{pg, SqlExtension::DuckDb};
@@ -806,6 +883,7 @@ void mysqlNumericArithmetic() {
 
 }
 int main(){try{
+  firebirdExtendedTypes();
   duckDbNumericDomains();
   damengNumericDomains();
   trinoStructuredTypes();

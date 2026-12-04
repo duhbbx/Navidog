@@ -1,7 +1,43 @@
 #include "frontends.hpp"
 #include "../firebird_context.hpp"
+#include "navidog/sql/compiler/dialect_features.hpp"
+#include <algorithm>
+#include <charconv>
 
 namespace navidog::sql::compiler {
+
+void FirebirdParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
+  if (type.name.size() != 1 || type.name.front().quoted ||
+      featureStatus(context_.dialect, context_.options, SqlFeature::FirebirdExtendedTypes) == FeatureStatus::Available)
+    return;
+  const auto name = asciiUpper(context_.ast.identifier(type.name.front().identifier));
+  const auto unavailable = [&](std::string message) {
+    context_.report(DiagnosticCode::UnsupportedVersion, type.origin, std::move(message));
+    throw ParseFailure{};
+  };
+  if (name == "FLOAT" && !type.arguments.empty()) {
+    type.firebirdLegacyFloatPrecision = true;
+    return;
+  }
+  if (name == "INT128" || name == "DECFLOAT") {
+    unavailable(name + " requires Firebird 4 or later");
+    return;
+  }
+  if (name == "TIME" || name == "TIMESTAMP") {
+    if (!type.modifiers.empty()) unavailable("explicit time zone type modifiers require Firebird 4 or later");
+    return;
+  }
+  if ((name == "DECIMAL" || name == "NUMERIC" || name == "DEC") && !type.arguments.empty()) {
+    auto value = std::string_view(type.arguments.front().value);
+    if (!value.empty() && value.front() == '+') value.remove_prefix(1);
+    int precision = 0;
+    const auto *end = value.data() + value.size();
+    const auto parsed = std::from_chars(value.data(), end, precision);
+    if (type.arguments.front().kind == TokenKind::Number && parsed.ec == std::errc{} && parsed.ptr == end &&
+        precision > 18 && precision <= 38)
+      unavailable("precision above 18 requires Firebird 4 or later");
+  }
+}
 
 bool FirebirdParser::dialectRowSourceAhead() const {
   if (!nameToken()) return false;

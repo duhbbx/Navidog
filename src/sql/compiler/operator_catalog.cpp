@@ -1,5 +1,6 @@
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
+#include "firebird_numeric.hpp"
 #include "parser.hpp"
 #include <limits>
 #include <stdexcept>
@@ -508,6 +509,8 @@ TypeResolution resolveAggregateType(Dialect dialect, std::string_view function, 
                                     const Db2AggregateOptions &db2) {
   const auto name = asciiUpper(function);
   if (dialect == Dialect::Db2) return db2AggregateType(name, input, db2);
+  if (dialect == Dialect::Firebird && (name == "SUM" || name == "AVG" || name == "MIN" || name == "MAX"))
+    return firebirdAggregateType(name, input, true);
   TypeResolution out;auto &type=out.type;type.nullability=Nullability::Nullable;
   auto integer=[&](int bits){type.family=TypeFamily::Integer;type.bits=bits;type.unsignedInteger=false;};
   auto decimal=[&]{type.family=TypeFamily::Decimal;};
