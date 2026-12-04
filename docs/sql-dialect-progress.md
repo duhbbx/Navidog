@@ -1,0 +1,63 @@
+# SQL 方言接入进度
+
+基线为 2026-12-04 的 `0.56.92` 开发分支。`tests/sql/syntax` 下的 **5,283 条用例全部通过**，包含合法语句、预期诊断、版本边界和带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体生产式、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+
+## 下次从这里开始
+
+按表中顺序推进。每完成一项，就在此处记录已验收的范围，并写清下一段尚待处理的工作。
+
+| 顺序 | 待做项 | 本轮结束时的进度 | 下一步与验收条件 |
+| --- | --- | --- | --- |
+| 1 | OceanBase Oracle 模式 | 16 条独立用例，已有 `EXPLAIN` 和 `TABLEGROUP`，MySQL 租户误选会被拒绝 | 对照可用的 Oracle 模式版本补齐表及列 DDL、序列、函数与过程的模式专属样例。先做本地正反例与补全，拿到企业租户后再核验目录、执行、计划和结果类型。 |
+| 2 | 达梦 DM8 与 Db2 LUW | 达梦已有自增、分页和计划用例。Db2 已有独立前端及 C++ 的分页、隔离级别和会话路径测试 | 先为达梦函数、过程及触发器建立专属用例，覆盖参数、局部变量、嵌套作用域和光标补全。然后为 Db2 建立独立 `.sqltest` 目录，从已有 C++ 用例中的分页、隔离级别和版本相关边界开始。 |
+| 3 | MySQL、PostgreSQL、Oracle、SQL Server 的过程语言验收 | 已有过程、触发器、游标或异常方面的覆盖，各方言用例分布见下表 | 按方言各补一组嵌套作用域、游标或动态 SQL 的完整链路。用同一输入验证解析、名称绑定、补全、格式化后再解析，以及统一 IR 或可定位的转换诊断。 |
+| 4 | Firebird、Trino 与 PrestoSQL 的跨方言转换 | 已验收 Firebird 有序分页到 PostgreSQL，以及这些方言的若干同方言 SQL 生成与服务端计划 | 从可执行对照的查询结构逐项扩展。先补类型、分页和空值顺序的版本边界，再补 Trino 与 PrestoSQL 的目录限定名和 `UNNEST` 差异；目标库缺少等价结构时报告原语句位置。 |
+| 5 | KingbaseES、GaussDB、UXDB、PolarDB | 目前可与已有兼容前端共享基础语法 | 每次固定一个产品、模式及版本。先编写能区分兼容基线与厂商扩展的用例，再决定是否新增独立 profile 或专属生产式。 |
+
+## 当前覆盖
+
+前端和兼容 profile 以 [注册表](../src/sql/compiler/frontends/registry.cpp) 为准。每组列出已有代表用例，其他回归可在 [语法用例目录](../tests/sql/syntax) 和 [编译器专项测试](../tests/sql/compiler_test.cpp) 中查找。
+
+| 方言或模式 | `.sqltest` 用例 | 已有代表性覆盖 |
+| --- | ---: | --- |
+| MySQL | 770 | DML、窗口函数、锁定读、JSON、分区、触发器、事件、过程处理器 |
+| PostgreSQL | 1,078 | `RETURNING`、冲突处理、数组、分区、物化视图刷新、触发器、PL/pgSQL 游标与动态执行 |
+| Oracle | 525 | `MERGE`、层次查询、分区维护、包与包体、记录、显式及引用游标 |
+| SQL Server | 700 | `OUTPUT`、分页、表提示、DDL、JSON/XML、游标与存储过程 |
+| SQLite | 259 | UPSERT、分页、维护语句、JSON 表值函数、JOIN 及优先级 |
+| MariaDB | 411 | `RETURNING`、序列、锚定类型、记录类型、事件和处理器 |
+| TiDB | 451 | MySQL 兼容查询、分布式 DDL、恢复、历史读、递归 CTE 限制及 `EXPLAIN` |
+| OceanBase MySQL | 279 | MySQL 兼容查询、索引提示、锁定读、分布式语法及 `EXPLAIN` |
+| OceanBase Oracle | 16 | 模式专属 `TABLEGROUP` 和 `EXPLAIN` 用例，复用 Oracle 基础语法 |
+| Firebird | 144 | 分页、`UPDATE OR INSERT`、PSQL、游标、触发器、异常、动态 SQL、数组 |
+| 达梦 DM8 | 75 | `IDENTITY`、`AUTO_INCREMENT`、分页与 `EXPLAIN` |
+| Trino | 138 | Catalog/Schema、`UNNEST`、类型、DDL、物化视图、预编译与会话语句 |
+| PrestoSQL | 29 | 旧版查询、DDL、预编译、会话语句和物化视图差异 |
+| H2 | 84 | 查询、行函数、类型化表、`MERGE` |
+| Db2 | 0 | C++ 专项覆盖分页、特有寄存器、会话路径与隔离级别 |
+| DuckDB | 98 | 列选择器、Lambda、宏、`FROM` 优先与通配符修饰 |
+| ClickHouse | 43 | 查询修饰、采样、通配符排除、`WITH FILL` |
+| CockroachDB | 22 | 历史读、索引列、时区与 `EXPLAIN` 指纹 |
+| YugabyteDB | 90 | Tablet 布局、行锁、类型变更、系统函数与 `EXPLAIN` |
+| openGauss | 12 | 数据库兼容模式与时区表达式 |
+| Doris | 33 | OLAP 表布局、通配符排除与替换 |
+| StarRocks | 26 | OLAP 表布局、`QUALIFY`、通配符排除 |
+
+## 如何更新
+
+1. 在对应方言的 `.sqltest` 中补正例、反例和有差异的版本或模式。名称绑定问题可用同文件的 `catalog` 块，SQL 内的普通注释可照常书写。
+2. 涉及 AST、IR、补全或格式化时，补对应的 C++ 回归。需要验证同方言生成时，检查重新解析后的类型、作用域和关键属性；跨方言转换则记录等价条件与拒绝条件。
+3. 跑下面的回归，再更新表中用例数和「下次从这里开始」。有真库结果时记录数据库版本及验证范围；只有本地测试时，实库验收仍保留为待做。
+
+```sh
+cmake -S . -B build/compiler -DNAVIDOG_COMPILER_ONLY=ON -DNAVIDOG_BUILD_TESTS=ON
+cmake --build build/compiler
+ctest --test-dir build/compiler --output-on-failure
+```
+
+已有 [ANTLR 差异审计](../scripts/audit-sql-antlr.py) 及 [PostgreSQL](../scripts/sql-grammar/postgresql-native/README.md)、[SQL Server](../scripts/sql-grammar/sqlserver-native/README.md)、[TiDB](../scripts/sql-grammar/tidb-native/README.md) 原生验证流程，可用于定位候选缺口。每条差异仍按目标产品与版本确认。
+
+## 最近完成
+
+- 2026-12-04 · MySQL `ALTER TABLE … CHANGE/MODIFY COLUMN` 的长度和精度参数保持同行。回归覆盖已拆行的 `varchar(256)`、窄列宽下的 `decimal(18, 4)`、三个格式预设，以及 PostgreSQL、Oracle、SQL Server 的类型写法。
+- 2026-12-04 · Firebird 5 增加过程作用域、动态 SQL、数组及分页转换。达梦区分两类自增列。Trino、PrestoSQL 和 OceanBase MySQL 模式通过本轮服务端计划验收。详见 [0.56.92 更新说明](release-0.56.92.md)。

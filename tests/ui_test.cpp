@@ -4063,6 +4063,14 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(format->isEnabled(), 3000);
         QCOMPARE(preview->toPlainText(), replacement);
 
+        preview->setDialect(Dialect::MySQL);
+        preview->setSourceSql("ALTER TABLE t CHANGE COLUMN a label varchar(\n256\n) NULL, "
+                              "MODIFY COLUMN amount decimal(18,4) NOT NULL;");
+        format->click();
+        QTRY_VERIFY_WITH_TIMEOUT(format->isEnabled(), 3000);
+        QVERIFY(preview->toPlainText().contains("varchar(256) null,\n"));
+        QVERIFY(preview->toPlainText().contains("decimal(18, 4)"));
+
         QueryPane definition({}, navidog::WorkspaceTabKind::Definition);
         definition.setConnectionCapabilities(navidog::DatabaseKind::SQLite, true);
         navidog::QueryOutcome outcome;

@@ -70,6 +70,7 @@ struct FToken {
   bool identifier = false, changedBody = false, contextualKeyword = false, tableHint = false, wildcardModifier = false;
   bool clickHouseFillBound = false, clickHouseInterpolation = false;
   bool adjacentStringIntroducer = false;
+  bool inlineTypeModifier = false;
   bool is(std::string_view value) const {
     return opaque == 0 && !identifier && kind == TokenKind::Word && up == value;
   }
@@ -391,6 +392,7 @@ enum class Clause {
 enum class ParenKind {
   Expression,
   Arguments,
+  TypeModifier,
   Ddl,
   InsertColumns,
   RoutineParameters,
@@ -680,6 +682,7 @@ class Layout {
       return style.spaceAfterComma;
     if (b.wildcardModifier || a.clickHouseInterpolation) return true;
     if (b.symbol("(")) {
+      if (b.inlineTypeModifier) return false;
       if (a.wildcardModifier || a.is("EXPLAIN")) return true;
       if ((a.is("ANALYZE") || a.is("ANALYSE")) && is(previousCodeToken(i - 1), "EXPLAIN"))
         return true;
@@ -798,7 +801,10 @@ class Layout {
     ParenKind kind = ParenKind::Expression;
     ListLayout layout = style.functionArguments;
     const bool query = next(i, "SELECT") || next(i, "WITH");
-    if (query)
+    if (tokens[i].inlineTypeModifier) {
+      kind = ParenKind::TypeModifier;
+      layout = ListLayout::Inline;
+    } else if (query)
       kind = ParenKind::Query;
     else if (routineHeader && state.ddl != "TABLE" && state.ddl != "INDEX") {
       kind = ParenKind::RoutineParameters;
@@ -1465,6 +1471,7 @@ public:
         newLine(top() ? state.base + style.continuationIndentWidth
                       : currentBodyIndent());
       if (style.columnLimit &&
+          (parens.empty() || parens.back().kind != ParenKind::TypeModifier) &&
           out.column + width(t.raw, style.tabWidth) + 1 > style.columnLimit &&
           i && (tokens[i - 1].symbol(",") || t.is("AND") || t.is("OR")))
         newLine(state.base + style.continuationIndentWidth);
@@ -1536,6 +1543,30 @@ FormatResult runFormat(Dialect dialect, std::string source,
           error.code == DiagnosticCode::Stopped)
         throw Failure{error.code, error.message, error.range};
     const bool moduleArguments = dialect == Dialect::SQLite && preserveModuleArguments(tokens, *ast);
+    const auto markTypeModifier = [&](const BasicTypeSpec<QualifiedName> &type) {
+      // Length and precision stay with their type, even in a vertical DDL list.
+      // String-valued lists such as ENUM and SET can still use ordinary wrapping.
+      if (type.arguments.empty() || type.arguments.size() > 2 ||
+          std::any_of(type.arguments.begin(), type.arguments.end(),
+                      [](const TypeArgument &argument) { return argument.kind == TokenKind::String; }))
+        return;
+      auto token = std::lower_bound(tokens.begin(), tokens.end(), type.origin.begin,
+          [](const auto &entry, std::size_t offset) { return entry.range.begin < offset; });
+      for (; token != tokens.end() && token->range.begin < type.origin.end; ++token) {
+        if (token->symbol("(")) {
+          token->inlineTypeModifier = true;
+          break;
+        }
+      }
+    };
+    for (const auto &statement : ast->statements) {
+      if (!statement.ddl) continue;
+      for (const auto &column : statement.ddl->definitions) markTypeModifier(column.type);
+      for (const auto &action : statement.ddl->actions) {
+        if (action.column) markTypeModifier(action.column->type);
+        if (action.type) markTypeModifier(*action.type);
+      }
+    }
     std::unordered_set<std::size_t> names;
     for (auto range : ast->identifierRanges)
       names.insert(range.begin);
