@@ -184,11 +184,15 @@ public:
         const auto state = item.state & QStyle::State_Open ? QIcon::On : QIcon::Off;
         painter->save();
         painter->setClipRect(clip, Qt::IntersectClip);
-        artwork.paint(painter, decoration.adjusted(-2, -2, 2, 2), Qt::AlignCenter, mode, state);
+        artwork.paint(painter, artworkRect(decoration), Qt::AlignCenter, mode, state);
         painter->restore();
     }
 
 protected:
+    virtual QRect artworkRect(const QRect& decoration) const {
+        return decoration.adjusted(-2, -2, 2, 2);
+    }
+
     virtual QIcon artworkForPainting(const QStyleOptionViewItem& item, const QModelIndex&) const {
         return item.icon;
     }

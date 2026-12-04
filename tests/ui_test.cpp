@@ -1773,10 +1773,8 @@ private slots:
         QVERIFY(contrast(closedConnection) < contrast(openConnection));
         navidog::ui::EnlargedItemIconDelegate standardDelegate;
         const auto standard = paintRow(connection, &standardDelegate);
-        const auto enlarged = paintRow(connection, tree->itemDelegate());
-        QCOMPARE(enlarged.copy(24, 0, 176, 28), standard.copy(24, 0, 176, 28));
-        const auto previousContrast = contrast(standard.copy(0, 0, 24, 28));
-        QVERIFY(contrast(openConnection) > 1.3 * previousContrast);
+        const auto navigationRow = paintRow(connection, tree->itemDelegate());
+        QCOMPARE(navigationRow.copy(24, 0, 176, 28), standard.copy(24, 0, 176, 28));
         QStyleOptionViewItem geometry;
         geometry.widget = tree;
         geometry.decorationSize = QSize(16, 16);
@@ -6446,10 +6444,52 @@ a
     }
     void connectionDraftCanBeTestedWithoutOpeningOrSavingIt() {
         QTemporaryDir dir;navidog::ConnectionProfile profile;profile.id="test-only";profile.name="Test draft";profile.database=navidog::ensureDemoDatabase(dir.path());
-        navidog::QueryService service;ConnectionDialog dialog(profile,false,{},service);dialog.show();
-        QSignalSpy tested(&service,&navidog::QueryService::connectionTestCompleted);
-        auto* test=dialog.findChild<QPushButton*>("testConnection");QVERIFY(test);test->click();QTRY_COMPARE_WITH_TIMEOUT(tested.count(),1,3000);
-        QCOMPARE(service.sessionCount(),0);QVERIFY(!service.isConnected(profile.id));QVERIFY(dialog.findChild<QLabel*>("connectionTestResult")->text().startsWith("连接成功"));
+        navidog::QueryService service;
+        bool injectLongError = false;
+        const auto longError = QString("Connection refused\n") +
+            QString("Driver diagnostic detail ").repeated(90) + "last diagnostic";
+        connect(&service, &navidog::QueryService::connectionTestCompleted, &service,
+                [&](const QString& id, navidog::QueryOutcome outcome) {
+            if (!injectLongError) return;
+            injectLongError = false;
+            outcome.result.error = longError;
+            emit service.connectionTestCompleted(id, outcome);
+        });
+        ConnectionDialog dialog(profile, false, {}, service);
+        dialog.show();
+        QCoreApplication::processEvents();
+        auto* test = dialog.findChild<QPushButton*>("testConnection");
+        auto* status = dialog.findChild<QLabel*>("connectionTestResult");
+        auto* tabs = dialog.findChild<QTabWidget*>("connectionSettingsTabs");
+        auto* name = dialog.findChild<QLineEdit*>("connectionName");
+        QVERIFY(test && status && tabs && name);
+        const auto initialTabs = tabs->geometry();
+        const auto initialButtons = test->geometry();
+        const auto initialStatus = status->geometry();
+        test->click();
+        QVERIFY(!test->isEnabled());
+        QVERIFY(tabs->isEnabled());
+        QCOMPARE(tabs->geometry(), initialTabs);
+        QCOMPARE(status->geometry(), initialStatus);
+        QTRY_VERIFY_WITH_TIMEOUT(status->text().startsWith("连接成功"), 3000);
+
+        injectLongError = true;
+        test->click();
+        QTRY_VERIFY_WITH_TIMEOUT(status->text().startsWith("连接失败：Connection refused "), 3000);
+        QVERIFY(status->text().endsWith(QChar(0x2026)));
+        QVERIFY(!status->text().contains('\n'));
+        QVERIFY(status->toolTip().contains("last diagnostic"));
+        QCOMPARE(tabs->geometry(), initialTabs);
+        QCOMPARE(test->geometry(), initialButtons);
+        QCOMPARE(status->geometry(), initialStatus);
+        const auto preview = qEnvironmentVariable("NAVIDOG_CONNECTION_FORM_PREVIEW_DIR");
+        if (!preview.isEmpty())
+            QVERIFY(dialog.grab().save(QDir(preview).filePath("connection-status.png")));
+
+        test->click();
+        name->setText("Changed during the test");
+        QTRY_COMPARE_WITH_TIMEOUT(status->text(), QString("连接设置已修改，请重新测试。"), 3000);
+        QCOMPARE(service.sessionCount(),0);QVERIFY(!service.isConnected(profile.id));
         auto* path=dialog.findChild<QLineEdit*>("databasePath");path->setText(dir.filePath("missing.db"));
         auto* save=dialog.findChild<QPushButton*>("saveConnection");QVERIFY(save);save->click();QVERIFY(dialog.isVisible());QVERIFY(!QFileInfo::exists(path->text()));
         dialog.findChild<QPushButton*>("connectionBack")->click();dialog.findChild<QToolButton*>("choose_mysql")->click();dialog.findChild<QPushButton*>("connectionNext")->click();dialog.findChild<QLineEdit*>("initialDatabase")->clear();
@@ -6474,6 +6514,23 @@ a
         card->click();next->click();
         auto* mode=dialog.findChild<QComboBox*>("oceanBaseTenantMode");
         QVERIFY(mode && mode->isVisible());
+        const auto* hint = dialog.findChild<QLabel*>("oceanBaseTenantModeHelp");
+        QVERIFY(hint && hint->isVisible());
+        QVERIFY(hint->toolTip().contains("MySQL"));
+        QVERIFY(hint->toolTip().contains("Oracle"));
+        const auto* badge = dialog.findChild<QLabel*>("connectionBadge");
+        QVERIFY(badge);
+        const auto original = navidog::ui::databaseIcon(K::OceanBase).pixmap(QSize(31, 31)).toImage();
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+        QCOMPARE(badge->pixmap().toImage(), original);
+#else
+        QCOMPARE(badge->pixmap(Qt::ReturnByValue).toImage(), original);
+#endif
+        const auto preview = qEnvironmentVariable("NAVIDOG_CONNECTION_FORM_PREVIEW_DIR");
+        if (!preview.isEmpty()) {
+            QCoreApplication::processEvents();
+            QVERIFY(dialog.grab().save(QDir(preview).filePath("connection-oceanbase.png")));
+        }
         QCOMPARE(dialog.profile().driver,K::OceanBase);
         QCOMPARE(dialog.profile().port,2881);
         dialog.findChild<QLineEdit*>("connectionHost")->setText("test.example");

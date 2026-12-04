@@ -9,12 +9,45 @@
 #include <QGridLayout>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QResizeEvent>
+#include <QTextDocument>
 #include <QTextLayout>
 #include <QUuid>
 #include <QMessageBox>
 #include "navidog/secret_store.hpp"
 #include <QVBoxLayout>
 #include <utility>
+
+class ConnectionStatusLabel final : public QLabel {
+public:
+    explicit ConnectionStatusLabel(QWidget* parent) : QLabel(parent) {
+        setObjectName("connectionTestResult");
+        setTextFormat(Qt::PlainText);
+        setTextInteractionFlags(Qt::TextSelectableByMouse);
+        setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        setFixedHeight(20);
+    }
+
+    void setMessage(const QString& message) {
+        message_ = message.simplified();
+        setAccessibleDescription(message);
+        setToolTip(message.isEmpty() ? QString{} : Qt::convertFromPlainText(message, Qt::WhiteSpaceNormal));
+        updateText();
+    }
+
+protected:
+    void resizeEvent(QResizeEvent* event) override {
+        QLabel::resizeEvent(event);
+        updateText();
+    }
+
+private:
+    void updateText() {
+        setText(fontMetrics().elidedText(message_, Qt::ElideRight, contentsRect().width()));
+    }
+
+    QString message_;
+};
 
 namespace {
 using K=navidog::DatabaseKind;
@@ -557,7 +590,25 @@ void ConnectionDialog::buildSettings() {
     h2Mode_->setObjectName("h2ConnectionMode");
     h2Mode_->addItems({"TCP 服务", "本地文件"});
     general_->addRow("名称", name_);
-    general_->addRow("租户模式", oceanBaseMode_);
+    const QString tenantHelp = "选择目标 OceanBase 租户的兼容模式。MySQL 兼容租户请选择 MySQL 模式，"
+                               "Oracle 兼容租户请选择 Oracle 模式。此选项决定客户端使用的连接方式与 SQL 方言。";
+    auto* tenantLabel = new QWidget;
+    auto* tenantLabelLayout = inlineRow(tenantLabel);
+    tenantLabelLayout->setSpacing(5);
+    auto* tenantName = new QLabel("租户模式");
+    tenantName->setBuddy(oceanBaseMode_);
+    auto* tenantHint = new QLabel;
+    tenantHint->setObjectName("oceanBaseTenantModeHelp");
+    tenantHint->setPixmap(quickActionIcon(QuickActionIcon::Help, false).pixmap(QSize(15, 15)));
+    tenantHint->setToolTip(Qt::convertFromPlainText(tenantHelp, Qt::WhiteSpaceNormal));
+    tenantHint->setAccessibleName("租户模式说明");
+    tenantHint->setAccessibleDescription(tenantHelp);
+    oceanBaseMode_->setAccessibleName("租户模式");
+    oceanBaseMode_->setAccessibleDescription(tenantHelp);
+    tenantLabelLayout->addWidget(tenantName);
+    tenantLabelLayout->addWidget(tenantHint);
+    tenantLabelLayout->addStretch();
+    general_->addRow(tenantLabel, oceanBaseMode_);
     general_->addRow("连接方式", h2Mode_);
     general_->addRow("连接类型", extra_->oracleAddress);
     auto* endpointLabel = new QLabel("主机与端口");
@@ -614,14 +665,8 @@ void ConnectionDialog::buildSettings() {
     actionsLayout->setContentsMargins(22, 11, 22, 11);
     actionsLayout->setSpacing(6);
     settingsLayout->addWidget(actions);
-    result_ = new QLabel;
-    result_->setObjectName("connectionTestResult");
-    result_->setWordWrap(true);
-    result_->setTextFormat(Qt::PlainText);
-    result_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    result_->setMaximumHeight(85);
+    result_ = new ConnectionStatusLabel(actions);
     actionsLayout->addWidget(result_);
-    result_->hide();
     auto* footer = new QHBoxLayout;
     footer->setSpacing(8);
     actionsLayout->addLayout(footer);
@@ -631,10 +676,10 @@ void ConnectionDialog::buildSettings() {
     buttonIcon(back_, "arrow-left");
     if (editing_) back_->hide();
     footer->addWidget(back_);
-    auto* drivers = new PushButton("驱动与运行时", actions);
-    drivers->setObjectName("manageConnectionDriver");
-    buttonIcon(drivers, "settings-2");
-    footer->addWidget(drivers);
+    drivers_ = new PushButton("驱动与运行时", actions);
+    drivers_->setObjectName("manageConnectionDriver");
+    buttonIcon(drivers_, "settings-2");
+    footer->addWidget(drivers_);
     footer->addStretch();
     auto* settingsCancel = new PushButton("取消", actions);
     settingsCancel->setObjectName("cancelConnection");
@@ -649,14 +694,14 @@ void ConnectionDialog::buildSettings() {
     save_->setProperty("primary", true);
     buttonIcon(save_, "check");
     footer->addWidget(save_);
-    for (auto* button : {back_, drivers, settingsCancel, test_, save_}) {
+    for (auto* button : {back_, drivers_, settingsCancel, test_, save_}) {
         button->setAutoDefault(button == save_);
         // Use the painted widget bounds instead of macOS style layout insets.
         button->setAttribute(Qt::WA_LayoutUsesWidgetRect);
         button->setFixedHeight(34);
         footer->setAlignment(button, Qt::AlignVCenter);
     }
-    connect(drivers, &QPushButton::clicked, this, [this] {
+    connect(drivers_, &QPushButton::clicked, this, [this] {
         if (!testing_) done(ManageDrivers);
     });
     connect(back_,&QPushButton::clicked,this,&ConnectionDialog::showPicker);connect(passwordless_,&QCheckBox::toggled,this,[this](bool checked){password_->setEnabled(!checked && kind_!=K::SQLite && !(kind_==K::Oracle && extra_->externalAuthentication->isChecked()));if(checked)extra_->savePassword->setChecked(false);extra_->savePassword->setEnabled(!checked && kind_!=K::SQLite && navidog::localSecretStoreAvailable());});
@@ -664,8 +709,51 @@ void ConnectionDialog::buildSettings() {
     connect(save_, &QPushButton::clicked, this, [this] {
         if (validate()) accept();
     });
-    connect(test_,&QPushButton::clicked,this,[this]{if(!validate(false))return;testId_=QUuid::createUuid().toString();if(service_.testConnection(profile(),testId_)){setTesting(true);result_->setStyleSheet({});setResult("正在测试连接…");}else setResult("正在处理其他数据库操作，请稍后重试。");});
-    connect(&service_,&navidog::QueryService::connectionTestCompleted,this,[this](const QString& id,const navidog::QueryOutcome& outcome){if(id!=testId_)return;setTesting(false);if(!outcome.sshHostKey.isEmpty()){auto p=profile();auto warning=QString("SSH 服务器：%1:%2\n指纹：%3\n\n请通过可信渠道核对指纹。%4").arg(p.ssh.host).arg(p.ssh.port).arg(outcome.sshFingerprint,outcome.sshHostKeyMismatch?"已保存的密钥发生变化。是否替换并重新测试？":"是否信任此密钥并重新测试？");if(QMessageBox::warning(this,"核对 SSH 主机密钥",warning,QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)==QMessageBox::Yes){extra_->hostKey=outcome.sshHostKey;test_->click();}return;}if(outcome.result.cancelled){setResult("测试已停止");return;}const bool ok=outcome.result.error.isEmpty();result_->setStyleSheet(ok?"color:#24734b":"color:#a63d32");setResult(ok?QString("连接成功 · %1 · %2 ms").arg(outcome.serverVersion).arg(outcome.result.elapsedMs):"连接失败：\n"+outcome.result.error);});
+    connect(test_, &QPushButton::clicked, this, [this] {
+        if (testing_ || !validate(false)) return;
+        auto candidate = profile();
+        const auto id = QUuid::createUuid().toString();
+        if (!service_.testConnection(candidate, id)) {
+            setResult("正在处理其他数据库操作，请稍后重试。");
+            return;
+        }
+        testId_ = id;
+        testedProfile_ = std::move(candidate);
+        setTesting(true);
+        setResult("正在测试连接…");
+    });
+    connect(&service_, &navidog::QueryService::connectionTestCompleted, this,
+            [this](const QString& id, const navidog::QueryOutcome& outcome) {
+        if (id != testId_ || !testedProfile_) return;
+        testId_.clear();
+        const auto tested = std::exchange(testedProfile_, std::nullopt);
+        setTesting(false);
+        if (*tested != profile()) {
+            setResult("连接设置已修改，请重新测试。");
+            return;
+        }
+        if (outcome.result.cancelled) {
+            setResult("测试已停止");
+            return;
+        }
+        if (!outcome.sshHostKey.isEmpty()) {
+            const auto warning = QString("SSH 服务器：%1:%2\n指纹：%3\n\n请通过可信渠道核对指纹。%4")
+                .arg(tested->ssh.host).arg(tested->ssh.port).arg(outcome.sshFingerprint,
+                     outcome.sshHostKeyMismatch ? "已保存的密钥发生变化。是否替换并重新测试？"
+                                                : "是否信任此密钥并重新测试？");
+            if (QMessageBox::warning(this, "核对 SSH 主机密钥", warning,
+                                     QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) == QMessageBox::Yes) {
+                extra_->hostKey = outcome.sshHostKey;
+                test_->click();
+                return;
+            }
+        }
+        if (outcome.result.error.isEmpty())
+            setResult(QString("连接成功 · %1 · %2 ms").arg(outcome.serverVersion)
+                      .arg(outcome.result.elapsedMs), "#24734b");
+        else
+            setResult("连接失败：" + outcome.result.error, "#a63d32");
+    });
     extra_->changed=[this]{if(!testing_)setResult({});
         if (kind_==K::SQLite) {
             const bool remote=extra_->sshEnabled();
@@ -682,7 +770,8 @@ void ConnectionDialog::resumeAfterDriverManagement(const QString& jar) {
     if (!jar.isEmpty()) extra_->setJdbcDriverJar(jar);
     for (const auto& entry : navidog::driverRegistry()) if (entry.id == kind_) {
         driverNote_->setText(entry.provider + "\n" + entry.status);
-        test_->setEnabled(entry.ready);
+        driverReady_ = entry.ready;
+        test_->setEnabled(driverReady_ && !testing_);
         break;
     }
 }
@@ -760,13 +849,12 @@ void ConnectionDialog::updateDriver() {
     {
         QSignalBlocker block(oceanBaseMode_);
         oceanBaseMode_->setCurrentIndex(kind_==K::OceanBaseOracle?1:0);
-        oceanBaseMode_->setVisible(navidog::isOceanBase(kind_));
-        general_->labelForField(oceanBaseMode_)->setVisible(navidog::isOceanBase(kind_));
+        showRow(general_, oceanBaseMode_, navidog::isOceanBase(kind_));
     }
     h2Mode_->setVisible(h2);
     general_->labelForField(h2Mode_)->setVisible(h2);
     user_->setPlaceholderText(navidog::isOceanBase(kind_)?"用户@租户 或 用户@租户#集群":QString{});
-    badge_->setPixmap(navidog::ui::connectionListIcon(kind_).pixmap(QSize(29, 29)));
+    badge_->setPixmap(navidog::ui::databaseIcon(kind_).pixmap(QSize(31, 31)));
     title_->setText(QString(editing_?"编辑连接（%1）":"新建连接（%1）").arg(navidog::databaseKindName(kind_)));
     while (tabs_->count()) tabs_->removeTab(0);
     tabs_->addTab(generalPage_, icon("server"), "常规");
@@ -806,8 +894,18 @@ void ConnectionDialog::updateDriver() {
     showRow(credentials_, extra_->externalAuthentication, oracle);
     extra_->savePassword->setVisible(hasCredentials);
 
-    for(const auto& d:navidog::driverRegistry())if(d.id==kind_){driverNote_->setText(d.provider+"\n"+d.status);test_->setEnabled(d.ready);}
-    database_->setReadOnly(original_.id=="harbor-demo");browse_->setEnabled(original_.id!="harbor-demo");back_->setEnabled(original_.id!="harbor-demo");setResult({});
+    driverReady_ = false;
+    for (const auto& driver : navidog::driverRegistry()) {
+        if (driver.id != kind_) continue;
+        driverNote_->setText(driver.provider + "\n" + driver.status);
+        driverReady_ = driver.ready;
+        break;
+    }
+    database_->setReadOnly(original_.id == "harbor-demo");
+    browse_->setEnabled(original_.id != "harbor-demo");
+    back_->setEnabled(!testing_ && original_.id != "harbor-demo");
+    test_->setEnabled(!testing_ && driverReady_);
+    if (!testing_) setResult({});
 }
 void ConnectionDialog::showSettings() {
     if (picker_ && pages_->currentWidget() == picker_) {
@@ -845,11 +943,19 @@ navidog::ConnectionProfile ConnectionDialog::profile() const {
 bool ConnectionDialog::validate(bool requireName) {
     auto p=profile();QString error;QWidget* focus=nullptr;
     if(requireName && p.name.isEmpty()){error="请填写连接名称。";focus=name_;}else if(kind_==K::Unknown){showPicker();return false;}else if(p.driver==K::SQLite && !p.http.enabled && !p.ssh.enabled && (database_->text().trimmed().isEmpty() || !QFileInfo(p.database).isFile())){error="请选择已存在的 SQLite 数据库文件。";focus=database_;}else if(!navidog::isFileDatabase(p.driver) && !p.h2File && p.host.isEmpty() && !navidog::isManualJdbc(p.driver) && !(p.driver==K::Oracle && p.oracle.addressKind==navidog::OracleAddressKind::TNS)){error="请填写主机。";focus=host_;}else if(p.driver==K::Oracle && p.database.isEmpty()){error="请填写 Oracle 服务名称。";focus=database_;}
-    if(error.isEmpty()){try{navidog::validateConnectionOptions(p);return true;}catch(const std::exception& e){error=QString::fromUtf8(e.what());}}tabs_->setCurrentWidget(p.driver==K::Dameng && error.contains(".keystore")?sslPage_:navidog::usesJdbcDriver(p.driver) && (navidog::isManualJdbc(p.driver) || error.contains("JDBC JAR"))?advancedPage_:generalPage_);result_->setStyleSheet("color:#a63d32");setResult(error);if(focus)focus->setFocus();return false;
+    if(error.isEmpty()){try{navidog::validateConnectionOptions(p);return true;}catch(const std::exception& e){error=QString::fromUtf8(e.what());}}tabs_->setCurrentWidget(p.driver==K::Dameng && error.contains(".keystore")?sslPage_:navidog::usesJdbcDriver(p.driver) && (navidog::isManualJdbc(p.driver) || error.contains("JDBC JAR"))?advancedPage_:generalPage_);setResult(error, "#a63d32");if(focus)focus->setFocus();return false;
 }
-void ConnectionDialog::setResult(const QString& text) {
-    result_->setText(text);
-    result_->setVisible(!text.isEmpty());
+void ConnectionDialog::setResult(const QString& text, const QString& color) {
+    const auto style = color.isEmpty() ? QString{} : QString("color:%1").arg(color);
+    if (result_->styleSheet() != style) result_->setStyleSheet(style);
+    result_->setMessage(text);
 }
-void ConnectionDialog::setTesting(bool value){testing_=value;tabs_->setEnabled(!value);back_->setEnabled(!value && original_.id!="harbor-demo");save_->setEnabled(!value);test_->setEnabled(!value);}
+
+void ConnectionDialog::setTesting(bool value) {
+    testing_ = value;
+    back_->setEnabled(!value && original_.id != "harbor-demo");
+    drivers_->setEnabled(!value);
+    save_->setEnabled(!value);
+    test_->setEnabled(!value && driverReady_);
+}
 void ConnectionDialog::reject(){if(testing_)service_.cancel();Dialog::reject();}
