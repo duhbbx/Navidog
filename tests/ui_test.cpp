@@ -42,6 +42,7 @@
 #include <QMenu>
 #include <QAction>
 #include <QComboBox>
+#include <QCompleter>
 #include <QInputDialog>
 #include <QInputMethodEvent>
 #include "message_dialog.hpp"
@@ -6372,7 +6373,9 @@ a
                 auto* dialog=window.findChild<NamespaceDialog*>("namespaceDialog");if(!dialog)return;
                 dialog->findChild<QLineEdit*>("namespaceName")->setText("Owned database");dialog->findChild<QLineEdit*>("namespaceFile")->setText(directory.filePath("created.db"));
                 auto* preview=dialog->findChild<QPlainTextEdit*>("namespaceSqlPreview");QVERIFY(preview->toPlainText().contains("created.db"));
-                if(!qEnvironmentVariableIsEmpty("NAVIDOG_NAMESPACE_SCREENSHOT")){dialog->findChild<QTabWidget*>("namespaceTabs")->setCurrentIndex(0);QVERIFY(dialog->grab().save(qEnvironmentVariable("NAVIDOG_NAMESPACE_SCREENSHOT")));}
+                QVERIFY(preview->isVisible());
+                if (!qEnvironmentVariableIsEmpty("NAVIDOG_NAMESPACE_SCREENSHOT"))
+                    QVERIFY(dialog->grab().save(qEnvironmentVariable("NAVIDOG_NAMESPACE_SCREENSHOT")));
                 auto* ok=dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok);QVERIFY(ok->isEnabled());ok->click();created=true;
             });
             create->trigger();menu->close();
@@ -6382,6 +6385,68 @@ a
         navidog::QueryService service;navidog::ConnectionProfile p;NamespaceDialog failure(p,navidog::NamespaceKind::Database,service,&window);failure.findChild<QLineEdit*>("namespaceName")->setText("Existing");failure.findChild<QLineEdit*>("namespaceFile")->setText(found->database);failure.show();
         QTimer dismiss;connect(&dismiss,&QTimer::timeout,&failure,[]{if(auto* box=qobject_cast<navidog::ui::MessageDialog*>(QApplication::activeModalWidget()))box->accept();});dismiss.start(20);
         failure.accept();QTRY_VERIFY_WITH_TIMEOUT(!service.busy(),3000);QVERIFY(failure.isVisible());QCOMPARE(failure.findChild<QLineEdit*>("namespaceName")->text(),QString("Existing"));QVERIFY(failure.findChild<QLabel*>("namespaceMessage")->text().contains("已存在"));
+    }
+    void namespaceDialogFiltersMySqlOptionsAndPreviewsSqlBelowForm() {
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_MYSQL_UI_PORT");
+        if (port <= 0 || port > 65535)
+            QSKIP("Set NAVIDOG_TEST_MYSQL_UI_PORT to a disposable loopback MySQL instance");
+        navidog::ConnectionProfile profile;
+        profile.name = "本机 MySQL 测试";
+        profile.driver = navidog::DatabaseKind::MySQL;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.user = "root";
+        profile.tls = false;
+        profile.credentialSource = navidog::CredentialSource::Passwordless;
+        navidog::QueryService service;
+        NamespaceDialog dialog(profile, navidog::NamespaceKind::Database, service);
+        auto* name = dialog.findChild<QLineEdit*>("namespaceName");
+        auto* charset = dialog.findChild<QComboBox*>("namespaceCharset");
+        auto* collation = dialog.findChild<QComboBox*>("namespaceCollation");
+        auto* preview = dialog.findChild<QPlainTextEdit*>("namespaceSqlPreview");
+        auto* create = dialog.findChild<QPushButton*>("executeNamespaceCreate");
+        dialog.show();
+        QVERIFY(preview->isVisible() && preview->isReadOnly());
+        QVERIFY(preview->mapTo(&dialog, QPoint{}).y() >
+                collation->mapTo(&dialog, QPoint{}).y() + collation->height());
+        QVERIFY(!create->isEnabled());
+        QTRY_VERIFY_WITH_TIMEOUT(charset->findText("utf8mb4") > 0, 5000);
+        name->setText("workbench_dev");
+
+        auto selectMatch = [](QComboBox* combo, const QString& query, const QString& expected) {
+            auto* input = combo->lineEdit();
+            auto* popup = combo->completer()->popup();
+            input->setFocus();
+            QTest::keyClicks(input, query);
+            QTRY_VERIFY(popup->isVisible());
+            QCOMPARE(popup->model()->rowCount(), 1);
+            const auto match = popup->model()->index(0, 0);
+            QCOMPARE(match.data().toString(), expected);
+            QTest::mouseClick(popup->viewport(), Qt::LeftButton, Qt::NoModifier,
+                              popup->visualRect(match).center());
+            QCOMPARE(combo->currentText(), expected);
+        };
+        selectMatch(charset, "8MB4", "utf8mb4");
+        QCOMPARE(collation->findText("latin1_swedish_ci"), -1);
+        selectMatch(collation, "UNICODE_CI", "utf8mb4_unicode_ci");
+        QCOMPARE(preview->toPlainText(),
+                 QString("CREATE DATABASE `workbench_dev` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"));
+        QVERIFY(create->isEnabled());
+        if (!qEnvironmentVariableIsEmpty("NAVIDOG_MYSQL_NAMESPACE_SCREENSHOT"))
+            QVERIFY(dialog.grab().save(qEnvironmentVariable("NAVIDOG_MYSQL_NAMESPACE_SCREENSHOT")));
+
+        charset->setEditText("LAT");
+        QCOMPARE(collation->currentText(), QString("utf8mb4_unicode_ci"));
+        charset->setEditText("LATIN1");
+        QCOMPARE(collation->currentText(), QString("utf8mb4_unicode_ci"));
+        QVERIFY(QMetaObject::invokeMethod(charset->lineEdit(), "editingFinished"));
+        QVERIFY(collation->currentText().isEmpty());
+        QVERIFY(collation->findText("latin1_swedish_ci") > 0);
+        QCOMPARE(collation->findText("utf8mb4_unicode_ci"), -1);
+        QVERIFY(!preview->toPlainText().contains("COLLATE"));
+        charset->setCurrentIndex(0);
+        QVERIFY(collation->findText("utf8mb4_unicode_ci") > 0);
+        QCOMPARE(preview->toPlainText(), QString("CREATE DATABASE `workbench_dev`;"));
     }
     void namespaceMenusFollowDriverAndSeparateGroups() {
         QTemporaryDir directory;MainWindow window(directory.path());window.show();auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* root=tree->topLevelItem(0);
@@ -6840,6 +6905,48 @@ a
         QVERIFY(!tabs->tabIcon(tabs->currentIndex()).isNull());
         QVERIFY(!tabs->currentWidget()->findChild<QToolButton*>("runQuery")->icon().isNull());
         auto* table=restored.findChild<QTableView*>("resultTable");QCOMPARE(table->model()->rowCount(),0);
+    }
+    void tableDesignerOptionsShowIconsAndDistinguishWarningsFromStatus() {
+        navidog::ConnectionProfile profile;
+        profile.name = "本机 MySQL 测试";
+        profile.driver = navidog::DatabaseKind::MySQL;
+        navidog::CatalogNode node;
+        node.database = "workbench_dev";
+        TablePane pane(profile, node, false);
+        pane.resize(1000, 540);
+        pane.show();
+        auto* options = pane.findChild<QWidget*>("tableOptionsPage");
+        QVERIFY(options);
+        pane.sections->setCurrentWidget(options);
+        for (int index = 0; index < pane.sections->count(); ++index)
+            QVERIFY(!pane.sections->tabIcon(index).isNull());
+        auto* engine = pane.findChild<QLineEdit*>("tableOption_engine");
+        auto* charset = pane.findChild<QLineEdit*>("tableOption_charset");
+        QVERIFY(engine && charset && engine->isVisible() && charset->isVisible());
+        QVERIFY(engine->mapTo(options, QPoint{}).y() < charset->mapTo(options, QPoint{}).y());
+        QCOMPARE(pane.message->text(), QString("请填写表名"));
+        QVERIFY(pane.message->property("alert").toBool());
+        QVERIFY(pane.findChild<QLabel*>("tableDesignFeedbackIcon")->isVisible());
+        if (!qEnvironmentVariableIsEmpty("NAVIDOG_TABLE_OPTIONS_SCREENSHOT"))
+            QVERIFY(pane.grab().save(qEnvironmentVariable("NAVIDOG_TABLE_OPTIONS_SCREENSHOT")));
+
+        pane.name->setText("owned_table");
+        engine->setText("InnoDB");
+        charset->setText("utf8mb4");
+        QVERIFY(pane.canSave());
+        QVERIFY(pane.sql->toPlainText().contains("utf8mb4"));
+        QVERIFY(pane.message->text().contains("DDL 会自动提交"));
+        QVERIFY(pane.message->property("alert").toBool());
+
+        pane.setDesignInProgress(true, "正在保存表结构…");
+        QCOMPARE(pane.message->text(), QString("正在保存表结构…"));
+        QVERIFY(!pane.message->property("alert").toBool());
+        pane.setDesignInProgress(false);
+        navidog::TableDesignResult result;
+        result.error = "服务器拒绝了本次操作。";
+        pane.applyDesignResult(result, true);
+        QCOMPARE(pane.message->text(), result.error);
+        QVERIFY(pane.message->property("alert").toBool());
     }
     void tableDesignerCreatesChangesAndRestoresDrafts() {
         QTemporaryDir directory;
