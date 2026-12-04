@@ -3980,23 +3980,26 @@ class Printer {
   int setPriority(SetKind kind) const {
     return kind == SetKind::Intersect && intersectBindsTighter(dialect) ? 20 : 10;
   }
+  void mySqlTrailingLocks(const ModelStatement &q, std::size_t outerLocks) {
+    const auto count = mySqlRowLockSuffixCount(q);
+    if (!count) return;
+    if (dialect != Dialect::MySQL || program.sourceDialect != dialect || targetExtension != SqlExtension::None)
+      fail("query tail locks require their native MySQL scope");
+    const auto *leaf = &q;
+    std::size_t depth = 0;
+    while (const auto input = mySqlRowLockInput(*leaf)) {
+      tick();
+      if (++depth >= options.maxNesting) fail("excessive query nesting for row locks", DiagnosticCode::ResourceLimit);
+      leaf = &query(input);
+    }
+    if (outerLocks > leaf->rowLocks.size() || count > leaf->rowLocks.size() - outerLocks)
+      fail("invalid MySQL locking suffix", DiagnosticCode::InvalidQueryShape);
+    const auto end = leaf->rowLocks.size() - outerLocks;
+    emitRowLocks(leaf->rowLocks, end - count, end);
+  }
   void setQuery(const ModelStatement &q, std::size_t outerLocks) {
     const auto &set = *q.setOperation;
     const auto tailLocks = set.mySqlTrailingRowLocks;
-    const std::vector<ModelRowLock> *suffix = nullptr;
-    if (tailLocks) {
-      if (dialect != Dialect::MySQL || program.sourceDialect != dialect || targetExtension != SqlExtension::None)
-        fail("compound locking reads require their native MySQL query semantics");
-      const auto *leaf = &query(set.right);
-      for (std::size_t depth = 1; leaf->setOperation; ++depth) {
-        tick();
-        if (depth >= options.maxNesting) fail("excessive set-query nesting", DiagnosticCode::ResourceLimit);
-        leaf = &query(leaf->setOperation->right);
-      }
-      if (outerLocks > leaf->rowLocks.size() || tailLocks > leaf->rowLocks.size() - outerLocks)
-        fail("invalid MySQL set locking suffix", DiagnosticCode::InvalidQueryShape);
-      suffix = &leaf->rowLocks;
-    }
     if (set.recursive && (q.limit || q.offset) && dialect != program.sourceDialect &&
         hasFeatureGrammar(program.sourceProfile(), SqlFeature::BoundedRecursiveUnion))
       fail("recursive CTE LIMIT needs the source engine's bounded recursion semantics");
@@ -4009,9 +4012,9 @@ class Printer {
       const bool prefixLimit = firebird() && child.limitSyntax == LimitSyntax::FirebirdFirstSkip;
       bool grouped = !child.ctes.empty() || !child.orderBy.empty() ||
                      child.rowNumberRange || (!prefixLimit && (child.offset || (child.limit && !mssql()))) ||
-                     child.rowLocks.size() > skippedLocks || child.damengReadOnly || child.sqlServerOutput.has_value();
+                     child.rowLocks.size() > skippedLocks || child.damengReadOnly || child.sqlServerOutput.has_value() ||
+                     mySqlRowLockSuffixCount(child) != 0;
       if (child.setOperation) {
-        grouped |= child.setOperation->mySqlTrailingRowLocks != 0;
         const auto priority = setPriority(child.setOperation->kind),
                    parent = setPriority(set.kind);
         grouped |= right ? priority <= parent : priority < parent;
@@ -4041,10 +4044,7 @@ class Printer {
     mySqlFileOutput(q, MySqlFileOutputPlacement::BeforeLock);
     mySqlVariableDestination(q, MySqlIntoPlacement::BeforeLock);
     lockingRead(q);
-    if (suffix) {
-      const auto end = suffix->size() - outerLocks;
-      emitRowLocks(*suffix, end - tailLocks, end);
-    }
+    mySqlTrailingLocks(q, outerLocks);
     mySqlFileOutput(q, MySqlFileOutputPlacement::Trailing);
     mySqlVariableDestination(q, MySqlIntoPlacement::Trailing);
     sqlServerOutput(q);
@@ -4178,13 +4178,16 @@ class Printer {
     if (q.mySqlQueryGroup) {
       if (dialect != Dialect::MySQL || program.sourceDialect != dialect || targetExtension != SqlExtension::None)
         fail("layered query tails require native MySQL output semantics");
-      if (q.tables.size() != 1 || !q.tables.front().query || outerLocks)
+      if (q.tables.size() != 1 || !q.tables.front().query || !q.rowLocks.empty())
         fail("invalid parenthesized query input or locking placement", DiagnosticCode::InvalidQueryShape);
       put("(");
-      statement(q.tables.front().query);
+      statement(q.tables.front().query, outerLocks + q.mySqlQueryGroup->trailingRowLocks);
       put(")");
       order(q);
       pagination(q);
+      mySqlFileOutput(q, MySqlFileOutputPlacement::BeforeLock);
+      mySqlVariableDestination(q, MySqlIntoPlacement::BeforeLock);
+      mySqlTrailingLocks(q, outerLocks);
       mySqlFileOutput(q, MySqlFileOutputPlacement::Trailing);
       mySqlVariableDestination(q, MySqlIntoPlacement::Trailing);
       return;
@@ -5092,7 +5095,7 @@ public:
          (!mysql() && !pg() && !oracle() && !h2()) || (q.setOperation && !h2() && (!mysql() || dialect == Dialect::MySQL)) ||
          (q.valuesQuery && dialect != Dialect::MySQL) || q.kind != StatementKind::Select))
       fail("cannot generate row locking for the target dialect or statement");
-    const auto emittedLocks = q.setOperation ? q.setOperation->mySqlTrailingRowLocks : q.rowLocks.size();
+    const auto emittedLocks = q.setOperation || q.mySqlQueryGroup ? mySqlRowLockSuffixCount(q) : q.rowLocks.size();
     if (!q.distinctOn.empty() && (!q.distinct || q.kind != StatementKind::Select ||
                                  q.setOperation || q.valuesQuery))
       fail("invalid DISTINCT ON query shape", DiagnosticCode::InvalidQueryShape);

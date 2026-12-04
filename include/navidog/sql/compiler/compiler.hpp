@@ -564,6 +564,19 @@ struct SetOperation {
   // that operand's rowLocks owned by this set expression.
   std::size_t mySqlTrailingRowLocks = 0;
 };
+struct MySqlQueryGroup {
+  SourceRange origin;
+  std::size_t trailingRowLocks = 0;
+};
+template<class Query> QueryId mySqlRowLockInput(const Query &query) {
+  if (query.setOperation) return query.setOperation->right;
+  if (query.mySqlQueryGroup && query.tables.size() == 1) return query.tables.front().query;
+  return 0;
+}
+template<class Query> std::size_t mySqlRowLockSuffixCount(const Query &query) {
+  if (query.setOperation) return query.setOperation->mySqlTrailingRowLocks;
+  return query.mySqlQueryGroup ? query.mySqlQueryGroup->trailingRowLocks : 0;
+}
 enum class TableInheritance { Default, Only, IncludeDescendants };
 template<class Name, class Qualified> struct BasicJsonTable;
 using JsonTableSyntax = BasicJsonTable<NamePart, QualifiedName>;
@@ -3432,7 +3445,7 @@ struct Statement {
   std::vector<NamedWindowDefinition> namedWindows;
   std::optional<SetOperation> setOperation;
   // A separate query tail over the first (derived) table's output.
-  std::optional<SourceRange> mySqlQueryGroup = {};
+  std::optional<MySqlQueryGroup> mySqlQueryGroup = {};
 };
 
 using SelectStatement =
@@ -4165,7 +4178,7 @@ struct ModelStatement {
   struct NamedWindow { std::string name; WindowSpec specification; std::vector<ExprId> keys; SourceRange origin; std::optional<WindowSource> source = {}; };
   std::vector<NamedWindow> namedWindows;
   std::optional<SetOperation> setOperation;
-  std::optional<SourceRange> mySqlQueryGroup = {};
+  std::optional<MySqlQueryGroup> mySqlQueryGroup = {};
   bool sqlServerAssignsFromSelect() const {
     // The parser requires every item in this SELECT list to be an assignment.
     return kind == StatementKind::Select && !projections.empty() && projections.front().sqlServerAssignment;

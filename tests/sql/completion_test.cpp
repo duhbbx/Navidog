@@ -3781,6 +3781,11 @@ int main() {
           "(SELECT id FROM claims c) LIMIT 1 INTO @chosen FOR SHARE OF |");
       expect(afterInto, "c", CompletionKind::Alias);
       check(!find(afterInto, "j", CompletionKind::Alias), "an INTO destination changed the lock scope");
+      const auto layeredLock = complete(mysql, "SELECT 9 AS id UNION ALL "
+          "((SELECT c.id FROM claims c LIMIT 3) LIMIT 2) LIMIT 1 FOR UPDATE OF |");
+      expect(layeredLock, "c", CompletionKind::Alias);
+      check(!find(layeredLock, "__navidog_query_result", CompletionKind::Alias),
+            "a layered lock offered an internal output relation instead of an operand alias");
       expect(complete(mysql, "INSERT INTO sales VALUES R|"), "ROW", CompletionKind::Keyword);
       expect(complete(mysql, "INSERT INTO sales VALUES ROW(1), R|"), "ROW", CompletionKind::Keyword);
       check(!find(complete(mysql, "INSERT INTO sales VALUE R|"), "ROW", CompletionKind::Keyword),

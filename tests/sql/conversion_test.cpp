@@ -916,6 +916,32 @@ int main() {
     }
     {
       constexpr auto mysql = Dialect::MySQL;
+      const std::string sql = "(SELECT i.id, w.qty FROM inventory i JOIN warehouse w ON i.id=w.id "
+          "ORDER BY i.id LIMIT 3 FOR UPDATE OF i) ORDER BY qty LIMIT 1 INTO @chosen, @quantity FOR SHARE OF w NOWAIT;";
+      const auto replay = good(mysql, mysql, sql);
+      require(replay.sql.find("FOR UPDATE OF `i`)") != std::string::npos &&
+                  replay.sql.find("LIMIT 1 INTO @chosen, @quantity FOR SHARE OF `w` NOWAIT") != std::string::npos,
+              "MySQL layered generation moved a lock across its query tail or destination");
+      const auto parsed = compile(mysql, replay.sql);
+      require(parsed->ok() && parsed->model.front().mySqlQueryGroup &&
+                  parsed->model.front().mySqlQueryGroup->trailingRowLocks == 1,
+              "the grouped lock was not associated with the correct query tail");
+      const auto &query = parsed->model.at(parsed->model.front().tables.front().query - 1);
+      require(query.rowLocks.size() == 2, "both locks must bind to the original tables");
+      const auto outline = outlineSql(mysql, sql);
+      require(outline.roots.size() == 1 && !outline.partial, "the layered lock lost its outline");
+      const auto &nodes = outline.roots.front().children;
+      const auto group = std::find_if(nodes.begin(), nodes.end(), [](const auto &n) {
+        return n.label == "Parenthesized query";
+      });
+      require(group != nodes.end() && std::any_of(group->children.begin(), group->children.end(), [](const auto &n) {
+                return n.label == "FOR UPDATE";
+              }) && std::any_of(nodes.begin(), nodes.end(), [](const auto &n) {
+                return n.label == "FOR SHARE";
+              }), "the inner and outer locks were listed at the same outline level");
+    }
+    {
+      constexpr auto mysql = Dialect::MySQL;
       const std::string trigger =
           "CREATE DEFINER = CURRENT_USER TRIGGER IF NOT EXISTS clamp "
           "BEFORE UPDATE ON inventory FOR EACH ROW FOLLOWS validate_quantity "

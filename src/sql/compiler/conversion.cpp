@@ -2131,9 +2131,9 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     }
     if (q.mySqlQueryGroup) {
       if (source != target || targetLanguage.extension != SqlExtension::None)
-        issue(errors, *q.mySqlQueryGroup, "parenthesized query tails require an exact target ordering and limit policy");
+        issue(errors, q.mySqlQueryGroup->origin, "parenthesized query tails require an exact target ordering and limit policy");
       else if (featureStatus(target, targetLanguage, SqlFeature::MySqlLayeredQueryTail) != FeatureStatus::Available)
-        errors.push_back({DiagnosticCode::UnsupportedVersion, *q.mySqlQueryGroup,
+        errors.push_back({DiagnosticCode::UnsupportedVersion, q.mySqlQueryGroup->origin,
                           "defined semantics for layered query tails require MySQL 8.0.31"});
     }
     if (q.setOperation && q.setOperation->kind != SetKind::Union) {

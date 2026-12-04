@@ -241,13 +241,15 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
     child(lock.legacyShare ? "LOCK IN SHARE MODE" : "FOR " + std::string(rowLockStrengthName(lock.strength)),
           lock.origin);
   };
-  const auto tailLocks = sql.setOperation ? sql.setOperation->mySqlTrailingRowLocks : 0;
+  const auto tailLocks = mySqlRowLockSuffixCount(sql);
   if (tailLocks) {
-    const auto *last = &ast.query(sql.setOperation->right);
-    while (last->setOperation) last = &ast.query(last->setOperation->right);
-    const auto end = last->rowLocks.size() - outerLocks;
-    for (auto i = end - tailLocks; i < end; ++i) addLock(last->rowLocks[i]);
-  } else if (!sql.setOperation) {
+    const auto *last = &sql;
+    while (const auto input = mySqlRowLockInput(*last)) last = &ast.query(input);
+    if (outerLocks <= last->rowLocks.size() && tailLocks <= last->rowLocks.size() - outerLocks) {
+      const auto end = last->rowLocks.size() - outerLocks;
+      for (auto i = end - tailLocks; i < end; ++i) addLock(last->rowLocks[i]);
+    }
+  } else if (!sql.setOperation && !sql.mySqlQueryGroup) {
     for (std::size_t i = 0; i + outerLocks < sql.rowLocks.size(); ++i)
       addLock(sql.rowLocks[i]);
   }
@@ -317,7 +319,7 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
     if (sql.mySqlQueryGroup) {
       if (auto *entry = child("Parenthesized query", table.range)) {
         included.insert(table.query);
-        query(*entry, table.query);
+        query(*entry, table.query, outerLocks + tailLocks);
       }
       continue;
     }

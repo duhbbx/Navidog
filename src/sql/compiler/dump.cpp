@@ -3785,7 +3785,11 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
     numbers(out, s.distinctOn);
   }
   setJson(out, s.setOperation);
-  if (s.mySqlQueryGroup) out << ",\"mySqlQueryGroup\":" << s.tables.front().query;
+  if (s.mySqlQueryGroup) {
+    out << ",\"mySqlQueryGroup\":" << s.tables.front().query;
+    if (s.mySqlQueryGroup->trailingRowLocks)
+      out << ",\"mySqlGroupedTrailingRowLocks\":" << s.mySqlQueryGroup->trailingRowLocks;
+  }
   out << '}';
 }
 } // namespace
@@ -3964,7 +3968,11 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     if (m.prepared && m.prepared->parameterCount)
       out << ",\"preparedParameterCount\":" << *m.prepared->parameterCount;
     setJson(out, m.setOperation);
-    if (m.mySqlQueryGroup) out << ",\"mySqlQueryGroup\":" << m.tables.front().query;
+    if (m.mySqlQueryGroup) {
+      out << ",\"mySqlQueryGroup\":" << m.tables.front().query;
+      if (m.mySqlQueryGroup->trailingRowLocks)
+        out << ",\"mySqlGroupedTrailingRowLocks\":" << m.mySqlQueryGroup->trailingRowLocks;
+    }
     out << ",\"sourceFile\":" << json(m.sourceFile) << ",\"transactionEffect\":"
         << json(transactionEffectName(m.transactionEffect)) << ",\"ddl\":";
     if (m.ddl)

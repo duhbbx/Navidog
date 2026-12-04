@@ -2318,6 +2318,8 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
   bool recursive = false;
   CompletionCteScope completionCtes(completionCtes_);
   auto outerCtes = withClause(recursive);
+  const bool supportsLayeredTail = nativeMysql &&
+      featureStatus(context_.dialect, context_.options, SqlFeature::MySqlLayeredQueryTail) == FeatureStatus::Available;
   const bool parenthesized = eat("(");
   if (parenthesized) {
     const auto open = previous().range.begin;
@@ -2325,11 +2327,12 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
     expect(")");
     const bool layeredTail = (at("ORDER") && (!s.orderBy.empty() || s.limit.count || s.limit.offset || s.mySqlQueryGroup)) ||
         (at("LIMIT") && (s.limit.count || s.limit.offset || !s.rowLocks.empty() || s.mySqlQueryGroup));
-    if (nativeMysql && layeredTail) {
+    const bool outsideLock = at("FOR") || at("LOCK");
+    if (nativeMysql && (layeredTail || outsideLock || (supportsLayeredTail && mySqlSelectIntoAhead()))) {
       if (!outerCtes.empty() && !s.ctes.empty())
         fail("nested WITH clauses on one MySQL query expression require a verified scope mapping",
              DiagnosticCode::UnsupportedSyntax);
-      if (featureStatus(context_.dialect, context_.options, SqlFeature::MySqlLayeredQueryTail) != FeatureStatus::Available)
+      if (!supportsLayeredTail)
         fail("defined semantics for layered query tails require MySQL 8.0.31", DiagnosticCode::UnsupportedVersion);
       const auto into = s.mysqlSelectInto;
       const auto file = s.mysqlFileOutput;
@@ -2346,7 +2349,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
       input.range = group;
       input.alias = NamePart{context_.ast.intern("__navidog_query_result"), false, {}};
       s = {};
-      s.mySqlQueryGroup = group;
+      s.mySqlQueryGroup = MySqlQueryGroup{group};
       s.mysqlSelectInto = into;
       s.mysqlFileOutput = file;
       s.ctes = std::move(queryCtes);
@@ -2499,6 +2502,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
     fail("outer clauses on an already limited parenthesized query require a "
          "wrapper",
          DiagnosticCode::UnsupportedSyntax);
+  const bool writtenOuterPage = at("ORDER") || at("LIMIT");
   beforeSelectOrder(s);
   orderBy(s);
   if (context_.dialect == Dialect::Firebird && s.setOperation)
@@ -2515,18 +2519,20 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
     fail("outer locking on an already locked query requires a separate query block");
   if (nativeMysql) {
     pagination(s);
-    if (s.mySqlQueryGroup && (at("FOR") || at("LOCK")))
-      fail("a row lock after layered query clauses requires native lock placement", DiagnosticCode::UnsupportedSyntax);
     // MySQL binds a compound query's trailing lock to its last SELECT,
     // including when the final operand was parenthesized.
     auto *last = &s;
-    while (last->setOperation) last = &context_.ast.queries_.at(last->setOperation->right - 1);
+    while (const auto input = mySqlRowLockInput(*last)) last = &context_.ast.queries_.at(input - 1);
     if (mySqlSelectIntoAhead()) mySqlSelectDestination(s, MySqlIntoPlacement::Trailing);
+    if (parenthesized && !compound && !writtenOuterPage && !supportsLayeredTail && (at("FOR") || at("LOCK")))
+      fail("an external locking suffix on a parenthesized query requires MySQL 8.0.31", DiagnosticCode::UnsupportedVersion);
     const auto previousLocks = last->rowLocks.size();
     lockingRead(*last);
-    if (s.setOperation) s.setOperation->mySqlTrailingRowLocks += last->rowLocks.size() - previousLocks;
+    const auto newLocks = last->rowLocks.size() - previousLocks;
+    if (s.setOperation) s.setOperation->mySqlTrailingRowLocks += newLocks;
+    if (s.mySqlQueryGroup) s.mySqlQueryGroup->trailingRowLocks += newLocks;
     if (mySqlSelectIntoAhead()) {
-      const auto trailingLocks = s.setOperation ? s.setOperation->mySqlTrailingRowLocks : s.rowLocks.size();
+      const auto trailingLocks = last == &s ? s.rowLocks.size() : mySqlRowLockSuffixCount(s);
       if (trailingLocks && !context_.options.mySqlAtLeast(8, 0, 20))
         fail("INTO after a row lock requires MySQL 8.0.20 or later", DiagnosticCode::UnsupportedVersion);
       mySqlSelectDestination(s, MySqlIntoPlacement::Trailing);

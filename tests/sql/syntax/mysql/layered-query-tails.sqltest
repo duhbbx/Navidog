@@ -136,3 +136,77 @@ SQL
 case layered-into-width-check semantic-error InvalidQueryShape version=8.4 catalog=ordered_sample <<SQL
 (SELECT id, v FROM sample ORDER BY id LIMIT 2) LIMIT 1 INTO @chosen;
 SQL
+
+case grouped-select-with-external-lock valid version=8.0.31 catalog=ordered_sample <<SQL
+(SELECT id FROM sample s) FOR UPDATE OF s;
+SQL
+
+case grouped-select-external-lock-version syntax-error UnsupportedVersion version=8.0.30 catalog=ordered_sample <<SQL
+(SELECT id FROM sample s) FOR UPDATE OF s;
+SQL
+
+case grouped-inner-limit-with-external-lock valid version=8.4 catalog=ordered_sample <<SQL
+(SELECT id FROM sample s ORDER BY id LIMIT 3) FOR UPDATE OF s;
+SQL
+
+case layered-select-before-lock-variable-destination valid version=8.4 catalog=ordered_sample <<SQL
+(SELECT id FROM sample s ORDER BY id LIMIT 3) LIMIT 1 INTO @chosen FOR UPDATE OF s;
+SQL
+
+case grouped-select-before-lock-without-written-outer-pagination valid version=8.4 catalog=ordered_sample <<SQL
+(SELECT id FROM sample s ORDER BY id LIMIT 1) INTO @chosen FOR UPDATE OF s;
+SQL
+
+case layered-select-after-lock-variable-destination valid version=8.4 catalog=ordered_sample <<SQL
+(SELECT id FROM sample s ORDER BY id LIMIT 3) LIMIT 1 OFFSET 1 FOR SHARE OF s INTO @chosen;
+SQL
+
+case layered-select-before-lock-dumpfile valid version=8.4 catalog=ordered_sample <<SQL
+(SELECT id FROM sample s ORDER BY id LIMIT 3) LIMIT 1 INTO DUMPFILE '/tmp/query.bin' FOR SHARE OF s;
+SQL
+
+case layered-two-level-locks-with-different-table-targets valid version=8.4 catalog=ordered_sample <<SQL
+(SELECT s.id,c.id AS collected_id FROM sample s JOIN collected c ON s.id=c.id
+ ORDER BY s.id LIMIT 3 FOR UPDATE OF s)
+ORDER BY collected_id DESC LIMIT 1 FOR SHARE OF c NOWAIT;
+SQL
+
+case layered-query-rejects-repeated-explicit-lock-target semantic-error InvalidQueryShape version=8.4 catalog=ordered_sample <<SQL
+(SELECT s.id FROM sample s ORDER BY s.id LIMIT 3 FOR UPDATE OF s)
+ORDER BY id DESC LIMIT 1 FOR SHARE OF s;
+SQL
+
+case layered-query-rejects-nonexistent-lock-target semantic-error InvalidQueryShape version=8.4 catalog=ordered_sample <<SQL
+(SELECT s.id FROM sample s ORDER BY s.id LIMIT 3)
+ORDER BY id DESC LIMIT 1 FOR SHARE OF other_alias;
+SQL
+
+case set-final-group-locks-bind-right-leaf valid version=8.4 catalog=ordered_sample <<SQL
+SELECT 9 AS id UNION ALL ((SELECT s.id FROM sample s LIMIT 3) LIMIT 2) LIMIT 1 FOR UPDATE OF s;
+SQL
+
+case grouped-union-lock-targets-final-relation valid version=8.4 catalog=ordered_sample <<SQL
+(SELECT s.id FROM sample s UNION ALL SELECT c.id FROM collected c ORDER BY id LIMIT 3)
+ORDER BY id DESC LIMIT 1 FOR SHARE OF c SKIP LOCKED;
+SQL
+
+case grouped-union-lock-rejects-left-relation semantic-error InvalidQueryShape version=8.4 catalog=ordered_sample <<SQL
+(SELECT s.id FROM sample s UNION ALL SELECT c.id FROM collected c ORDER BY id LIMIT 3)
+ORDER BY id DESC LIMIT 1 FOR SHARE OF s;
+SQL
+
+case grouped-table-query-lock valid version=8.4 catalog=ordered_sample <<SQL
+(TABLE sample LIMIT 3) LIMIT 1 FOR UPDATE;
+SQL
+
+case grouped-values-query-legacy-lock valid version=8.4 <<SQL
+(VALUES ROW(1), ROW(2) LIMIT 2) LIMIT 1 LOCK IN SHARE MODE;
+SQL
+
+case grouped-values-query-enhanced-lock valid version=8.4 <<SQL
+(VALUES ROW(1), ROW(2) LIMIT 2) LIMIT 1 FOR UPDATE;
+SQL
+
+case grouped-cte-lock-target valid version=8.4 catalog=ordered_sample <<SQL
+(WITH subset AS (SELECT id FROM sample) SELECT id FROM subset LIMIT 2) FOR SHARE OF subset;
+SQL
