@@ -4112,6 +4112,14 @@ class Printer {
     pagination(q);
   }
   void selectAssignment(const ModelStatement &q) {
+    if (!q.oracleBulkSelectInto.empty()) {
+      if (!oracle() || program.sourceDialect != dialect || targetExtension != SqlExtension::None ||
+          program.sourceExtension != SqlExtension::None || q.selectInto)
+        fail("SELECT BULK COLLECT INTO requires native Oracle PL/SQL");
+      put(" BULK COLLECT INTO ");
+      separated(q.oracleBulkSelectInto, [&](auto id) { expr(q, id); });
+      return;
+    }
     if (!q.selectInto) return;
     const auto &assignment = *q.selectInto;
     put(pg() && assignment.mode == SelectIntoMode::ExactlyOne ? " INTO STRICT " : " INTO ");

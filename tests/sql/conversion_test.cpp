@@ -1052,6 +1052,23 @@ int main() {
     oraclePostgresWindowTransfers();
     {
       constexpr auto oracle = Dialect::Oracle;
+      const std::string sql = "DECLARE TYPE quantities_t IS TABLE OF NUMBER; chosen quantities_t; BEGIN "
+          "SELECT qty bulk collect into chosen FROM items WHERE qty>10 "
+          "UNION ALL SELECT qty FROM delayed_items ORDER BY qty; END;\n/";
+      const auto compiled = compileRoutine(oracle, sql);
+      require(compiled.ok() && dumpRoutineModel(compiled).find("oracleBulkSelectInto") != std::string::npos,
+              "Oracle SELECT BULK COLLECT did not retain typed destinations");
+      const auto rendered = good(oracle, oracle, sql);
+      require(rendered.sql.find("BULK COLLECT INTO") != std::string::npos &&
+                  compileRoutine(oracle, rendered.sql).ok(),
+              "Oracle generation lost the bulk destination of a set query");
+      const auto formatted = formatSql(oracle, sql);
+      require(formatted.ok() && formatted.sql.find("BULK COLLECT INTO") != std::string::npos,
+              "Oracle formatting did not identify contextual BULK COLLECT keywords");
+      bad(oracle, Dialect::PostgreSQL, sql);
+    }
+    {
+      constexpr auto oracle = Dialect::Oracle;
       LanguageOptions language;
       language.oracleMajor = 23;
       MemoryCatalog catalog;

@@ -176,6 +176,20 @@ int main() {
     }
     {
       constexpr auto oracle = Dialect::Oracle;
+      const std::string declaration =
+          "DECLARE TYPE ids_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; "
+          "picked_ids ids_t; picked_id NUMBER; BEGIN ";
+      expect(complete(oracle, declaration + "SELECT id BU| FROM inventory; END;"),
+             "BULK COLLECT INTO", CompletionKind::Keyword);
+      expect(complete(oracle, declaration + "SELECT id BULK CO| FROM inventory; END;"),
+             "COLLECT INTO", CompletionKind::Keyword);
+      const auto targets = complete(oracle, declaration + "SELECT id BULK COLLECT INTO picked_| FROM inventory; END;");
+      expect(targets, "PICKED_IDS", CompletionKind::Variable);
+      check(!find(targets, "PICKED_ID", CompletionKind::Variable),
+            "Oracle SELECT BULK COLLECT suggested a scalar destination");
+    }
+    {
+      constexpr auto oracle = Dialect::Oracle;
       MemoryCatalog catalog;
       catalog.tables.push_back({"app", "PUBLIC", "ITEMS", {{"ID", ValueType::Integer}, {"QTY", ValueType::Integer}}});
       catalog.tables.push_back({"app", "PUBLIC", "SHIPPING",

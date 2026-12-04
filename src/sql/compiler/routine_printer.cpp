@@ -540,6 +540,7 @@ class RoutineEmitter {
             // RETURNING INTO destinations also bind outside the row scope.
             proceduralScope.resize(q.expressions.size());
             auto pending = q.returningInto;
+            pending.insert(pending.end(), q.oracleBulkSelectInto.begin(), q.oracleBulkSelectInto.end());
             if (q.kind == StatementKind::Insert && q.insertSource == InsertSource::Values)
               for (const auto &row : q.rows) pending.insert(pending.end(), row.begin(), row.end());
             while (!pending.empty()) {
@@ -564,6 +565,7 @@ class RoutineEmitter {
       if (node.syntax.discardRows && !pg())
         fail(node.syntax.origin, "PERFORM needs a target mapping for discarded rows and FOUND status");
       if (!postgresSql && node.syntax.kind == ProceduralKind::Sql && !node.syntax.selectInto &&
+          !node.syntax.oracleBulkSelect &&
           !node.syntax.discardRows && !node.code.roots.empty() &&
           node.code.queries.at(node.code.roots.front() - 1).kind ==
               StatementKind::Select &&

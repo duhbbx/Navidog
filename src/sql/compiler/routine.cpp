@@ -3097,6 +3097,12 @@ class RoutineParser {
       if (firebird()) fail("Firebird PSQL SELECT requires INTO destinations");
       return;
     }
+    if (lexed.dialect == Dialect::Oracle && lexed.options.extension == SqlExtension::None &&
+        into > select + 2 && structuralSpelling(tokens[into - 2]) == "BULK" &&
+        structuralSpelling(tokens[into - 1]) == "COLLECT") {
+      n.oracleBulkSelect = true;
+      return;
+    }
     at = into + 1;
     if (lexed.dialect == Dialect::MySQL && (is("OUTFILE") || is("DUMPFILE"))) return;
     auto &assignment = n.selectInto.emplace();
@@ -5985,10 +5991,15 @@ void lower(RoutineCompilation &out, const std::string &source,
       check(std::move(collection), type);
     }
   };
-  const auto checkStaticOracleReturning = [&](const ModelProgram &program, const ModelStatement &query,
-                                               const ProceduralAstNode &node, const auto &shift) {
-    std::optional<std::size_t> width = query.returningInto.size();
-    for (const auto id : query.returningInto) {
+  const auto checkOracleOutput = [&](const ModelProgram &program, const ModelStatement &query,
+                                     const ProceduralAstNode &node, std::optional<std::size_t> selectWidth,
+                                     const auto &shift) {
+    const bool bulkSelect = !query.oracleBulkSelectInto.empty();
+    const auto &destinations = bulkSelect ? query.oracleBulkSelectInto : query.returningInto;
+    const bool bulk = bulkSelect || query.oracleBulkReturning;
+    const std::string clause = bulkSelect ? "SELECT BULK COLLECT INTO" : "RETURNING INTO";
+    std::optional<std::size_t> width = destinations.size();
+    for (const auto id : destinations) {
       if (opts.shouldStop && opts.shouldStop()) throw CompilationAborted{};
       const auto &value = query.expressions.at(id);
       if (value.kind == ExprKind::Parameter && !value.localSymbol && !value.value.empty() && value.value.front() == ':')
@@ -5996,12 +6007,12 @@ void lower(RoutineCompilation &out, const std::string &source,
       const auto origin = shift(value.origin);
       if (!value.localSymbol || (value.kind != ExprKind::Name && value.kind != ExprKind::OracleRecordField &&
                                  !value.oracleCollectionSubscript)) {
-        report({DiagnosticCode::InvalidQueryShape, origin, "RETURNING INTO requires a writable PL/SQL destination"});
+        report({DiagnosticCode::InvalidQueryShape, origin, clause + " requires a writable PL/SQL destination"});
         return;
       }
       const auto &symbol = out.ast.symbols.at(value.localSymbol);
       if (!routineSymbolWritable({out.ast.dialect, out.ast.extension}, symbol)) {
-        report({DiagnosticCode::InvalidQueryShape, origin, "RETURNING INTO destination is read-only"});
+        report({DiagnosticCode::InvalidQueryShape, origin, clause + " destination is read-only"});
         return;
       }
 
@@ -6026,7 +6037,7 @@ void lower(RoutineCompilation &out, const std::string &source,
         record = value.oracleSubscriptReceiver->elementRecord;
         collection = value.oracleSubscriptReceiver->elementCollection;
       }
-      if (query.oracleBulkReturning) {
+      if (bulk) {
         if ((postfixField || value.oracleCollectionSubscript) && !collection && !record) {
           report({DiagnosticCode::InvalidQueryShape, origin, "BULK COLLECT INTO requires a collection destination"});
           return;
@@ -6046,16 +6057,17 @@ void lower(RoutineCompilation &out, const std::string &source,
         if (collection) record = collection->elementRecord;
       }
       if (record) {
-        if (query.returningInto.size() != 1) {
-          report({DiagnosticCode::InvalidQueryShape, origin, "a record must be the sole RETURNING INTO destination"});
+        if (destinations.size() != 1) {
+          report({DiagnosticCode::InvalidQueryShape, origin, "a record must be the sole " + clause + " destination"});
           return;
         }
         width = record->complete ? std::optional<std::size_t>{record->columns.size()} : std::nullopt;
       }
     }
-    if (width && *width != query.returning.size())
-      report({DiagnosticCode::InvalidQueryShape, shift(query.expressions.at(query.returningInto.front()).origin),
-              "RETURNING output count does not match the destination"});
+    const auto expected = bulkSelect ? selectWidth : std::optional<std::size_t>{query.returning.size()};
+    if (width && expected && *width != *expected)
+      report({DiagnosticCode::InvalidQueryShape, shift(query.expressions.at(destinations.front()).origin),
+              clause + " output count does not match the destination"});
   };
   const auto checkBulkInputCollection = [&](const ModelExpression &value) {
     const auto &receiver = value.oracleSubscriptReceiver;
@@ -6593,6 +6605,7 @@ void lower(RoutineCompilation &out, const std::string &source,
       context.firebirdPsql = bool(out.ast.firebirdModule);
       context.firebirdDmlTrigger = firebirdTrigger && !firebirdTrigger->databaseEvent;
       context.oraclePlSql = out.ast.dialect == Dialect::Oracle && out.ast.extension == SqlExtension::None;
+      context.oracleBulkSelect = context.oraclePlSql && node.kind == ProceduralKind::Sql;
       context.mySqlTriggerRows = mySqlTriggerRows;
       context.damengTrigger = damengTrigger ? triggerCondition ? DamengTriggerContext::Condition
                                                              : DamengTriggerContext::Body
@@ -6713,7 +6726,7 @@ void lower(RoutineCompilation &out, const std::string &source,
       auto queryOptions = opts;
       const bool checkRecordWidth = (out.ast.dialect == Dialect::Oracle || mariaDb) &&
           selectIntoRecordShape && selectIntoRecordShape->complete;
-      queryOptions.describeSelectArity = cursorQuery || cursorOpenQuery || checkRecordWidth ||
+      queryOptions.describeSelectArity = cursorQuery || cursorOpenQuery || checkRecordWidth || node.oracleBulkSelect ||
           (node.firebirdForSelect && !node.firebirdForSelect->targets.empty()) || (postgresScalar && !completionAt);
       queryOptions.describeQueryOutput = (queryLoopSource && !dynamicLoop) || cursorOpenQuery ||
           (cursorQuery && (out.ast.dialect == Dialect::Oracle || out.ast.dialect == Dialect::PostgreSQL || out.ast.firebirdModule ||
@@ -6729,7 +6742,7 @@ void lower(RoutineCompilation &out, const std::string &source,
                                       queryCatalog, context, expressionProbe);
         if (expressionProbe.kind != NameCompletionKind::None || expressionProbe.expression ||
             expressionProbe.callArgument || expressionProbe.sqlServerExecValue ||
-            expressionProbe.sqlServerDynamicLiteral || expressionProbe.oracleReturningDestination ||
+            expressionProbe.sqlServerDynamicLiteral || expressionProbe.oracleOutputDestination ||
             expressionProbe.oracleCursorForAttribute ||
             !expressionProbe.oracleBulkAttributeMembers.empty() ||
             expressionProbe.cursorName || expressionProbe.collationName || expressionProbe.collationSuffix ||
@@ -6738,7 +6751,8 @@ void lower(RoutineCompilation &out, const std::string &source,
             expressionProbe.sqlServerCursorDestination || expressionProbe.postgresReindexTarget ||
             expressionProbe.sqlServerStaticMethod || expressionProbe.sqlServerMethodReceiver ||
             expressionProbe.sqlServerXmlWriteMethod ||
-            !expressionProbe.keywords.empty() || !expressionProbe.sqlServerExecKeywords.empty()) {
+            !expressionProbe.keywords.empty() || !expressionProbe.expressionKeywords.empty() ||
+            !expressionProbe.sqlServerExecKeywords.empty()) {
           if (auto &receiver = expressionProbe.sqlServerMethodReceiver) {
             receiver->begin = node.expression.begin + (receiver->begin - prefix.size());
             receiver->end = node.expression.begin + (receiver->end - prefix.size());
@@ -7262,6 +7276,7 @@ void lower(RoutineCompilation &out, const std::string &source,
                   "RETURN QUERY requires a row-producing statement"});
       }
       if (!completionAt && node.kind == ProceduralKind::Sql && !postgresSql && !node.selectInto &&
+          !node.oracleBulkSelect &&
           (out.ast.dialect == Dialect::PostgreSQL || out.ast.dialect == Dialect::Oracle)) {
         const auto &query = lowered.code.at(lowered.code.roots.front() - 1);
         const bool damengResultSet = dameng && damengResultSetScopes.at(node.scope).value() &&
@@ -7333,8 +7348,8 @@ void lower(RoutineCompilation &out, const std::string &source,
           };
           return SourceRange{absolute(range.begin), absolute(range.end)};
         };
-        if (!completionAt && q.context.oraclePlSql && !q.returningInto.empty())
-          checkStaticOracleReturning(lowered.code, q, node, shiftRange);
+        if (!completionAt && q.context.oraclePlSql && (!q.returningInto.empty() || !q.oracleBulkSelectInto.empty()))
+          checkOracleOutput(lowered.code, q, node, c->selectArity, shiftRange);
         if (q.sqlServerScalarAssignment && !q.sqlServerScalarAssignment->localSymbol && !completionAt) {
           const auto &target = q.sqlServerScalarAssignment->variable;
           report({DiagnosticCode::UnknownColumn, shiftRange(target.origin),

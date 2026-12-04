@@ -510,7 +510,11 @@ void Parser::projections(std::vector<Projection> &out, bool selectList) {
       const auto literal = take();
       projection.alias = NamePart{context_.ast.intern(literal.value), true, literal.range};
     } else {
-      if (!oracleReturning) projection.alias = assignedAlias ? assignedAlias : alias(false);
+      if (selectList && context_.names.oracleBulkSelect && completionNameAhead() &&
+          current().range.begin == nameCompletionProbe_->offset && context_.ast.expression(e).range.end < current().range.begin)
+        nameCompletionProbe_->expressionKeywords.emplace_back("BULK COLLECT INTO");
+      if (!oracleReturning && !oracleBulkSelectAhead())
+        projection.alias = assignedAlias ? assignedAlias : alias(false);
     }
     if (projection.alias && star) fail("wildcard cannot have an alias");
     if (projection.sqlServerAssignment && (projection.alias || star))
@@ -518,6 +522,27 @@ void Parser::projections(std::vector<Projection> &out, bool selectList) {
     if (!out.empty() && bool(projection.sqlServerAssignment) != bool(out.front().sqlServerAssignment))
       fail("SQL Server SELECT variable assignments cannot be combined with a result projection");
     out.push_back(std::move(projection));
+  } while (eat(","));
+}
+bool Parser::oracleBulkSelectAhead() const {
+  return context_.dialect == Dialect::Oracle && context_.options.extension == SqlExtension::None &&
+      context_.names.oracleBulkSelect && at("BULK") &&
+      (at("COLLECT", 1) ||
+       (nameCompletionProbe_ && tokens_.at(std::min(cursor_ + 1, tokens_.size() - 1)).range.begin ==
+                                    nameCompletionProbe_->offset));
+}
+void Parser::oracleOutputTargets(std::vector<ExprId> &targets, bool collect) {
+  if (collect) {
+    if (completionNameAhead()) nameCompletionProbe_->keywords = {"COLLECT INTO"};
+    expect("COLLECT");
+    if (completionNameAhead()) nameCompletionProbe_->keywords = {"INTO"};
+  }
+  expect("INTO");
+  do {
+    if (targets.size() >= context_.options.limits.columnsPerQuery)
+      fail("PL/SQL output target count exceeds the column limit", DiagnosticCode::ResourceLimit);
+    if (completionNameAhead()) nameCompletionProbe_->oracleOutputDestination = collect;
+    targets.push_back(expression());
   } while (eat(","));
 }
 ExprId Parser::assignmentValue() {
@@ -760,25 +785,19 @@ void Parser::returning(Statement &s) {
       if (plSql && completionNameAhead())
         nameCompletionProbe_->keywords = {"INTO", "BULK COLLECT INTO"};
       s.oracleBulkReturning = plSql && eat("BULK");
-      if (s.oracleBulkReturning) {
-        if (completionNameAhead()) nameCompletionProbe_->keywords = {"COLLECT INTO"};
-        expect("COLLECT");
-        if (completionNameAhead()) nameCompletionProbe_->keywords = {"INTO"};
-      }
-      expect("INTO");
-      do {
-        if (s.returningInto.size() >= context_.options.limits.columnsPerQuery)
-          fail("RETURNING INTO target count exceeds the column limit", DiagnosticCode::ResourceLimit);
-        if (plSql) {
-          if (completionNameAhead()) nameCompletionProbe_->oracleReturningDestination = s.oracleBulkReturning;
-          s.returningInto.push_back(expression());
-        } else {
+      if (plSql) {
+        oracleOutputTargets(s.returningInto, s.oracleBulkReturning);
+      } else {
+        expect("INTO");
+        do {
+          if (s.returningInto.size() >= context_.options.limits.columnsPerQuery)
+            fail("RETURNING INTO target count exceeds the column limit", DiagnosticCode::ResourceLimit);
           if (current().kind != TokenKind::Parameter) fail("RETURNING INTO requires bind variables");
           s.returningInto.push_back(primary());
-        }
-      } while (eat(","));
-      if (!plSql && s.returningInto.size() != s.returning.size())
-        fail("RETURNING/INTO counts differ");
+        } while (eat(","));
+        if (s.returningInto.size() != s.returning.size())
+          fail("RETURNING/INTO counts differ");
+      }
     }
   }
 }

@@ -202,7 +202,7 @@ struct NameCompletionProbe {
   bool tiDbPartialIndexColumn = false;
   std::optional<std::vector<std::string>> tiDbTtlColumns = {};
   bool sqlServerExecValue = false, sqlServerIndexPartitionExpression = false;
-  std::optional<bool> oracleReturningDestination = {}; // Whether the destination needs a collection.
+  std::optional<bool> oracleOutputDestination = {}; // Whether the destination needs a collection.
   bool oracleReturningColumn = false;
   bool sqlServerExecResultType = false;
   bool sqlServerSchemaBoundView = false;
@@ -760,6 +760,8 @@ private:
   void clickHouseOrderFill(OrderItem &);
   void clickHouseInterpolate(Statement &);
   void projections(std::vector<Projection> &, bool selectList = false);
+  bool oracleBulkSelectAhead() const;
+  void oracleOutputTargets(std::vector<ExprId> &, bool collect);
   void duckDbWildcardModifiers(Projection &, bool nested = false);
   ExprId duckDbColumnSelector();
   void fromClause(Statement &);

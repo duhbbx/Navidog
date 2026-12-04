@@ -3061,6 +3061,8 @@ public:
     }
     for (auto e : s.returningInto)
       m.returningInto.push_back(ids[e]);
+    for (auto e : s.oracleBulkSelectInto)
+      m.oracleBulkSelectInto.push_back(ids[e]);
     m.oracleBulkReturning = s.oracleBulkReturning;
     if (s.outputInto) {
       const auto &syntax=*s.outputInto;
@@ -3761,6 +3763,9 @@ public:
     for (auto e : m.returningInto)
       bind(m, e, {}, false, ctes, outer, pendingQueries,
            std::make_shared<const Shape>(), 1, false, false, false, false, false, m.context.oraclePlSql);
+    for (auto e : m.oracleBulkSelectInto)
+      bind(m, e, {}, false, ctes, outer, pendingQueries,
+           std::make_shared<const Shape>(), 1, false, false, false, false, false, true);
     const Frames noPaginationOuter;
     const auto &paginationOuter = c.dialect == Dialect::SQLite || c.dialect == Dialect::Oracle
         ? noPaginationOuter : outer;
@@ -4788,6 +4793,7 @@ private:
       for (const auto &p:s.outputInto->projections) work.push_back(p.expression);
     for (auto e : s.returningInto)
       work.push_back(e);
+    work.insert(work.end(), s.oracleBulkSelectInto.begin(), s.oracleBulkSelectInto.end());
     for (const auto &r : s.relations)
       if (!lowerLateralAsApply(s, r)) work.push_back(r.condition);
     if (s.ddl)
@@ -8694,7 +8700,7 @@ private:
             std::shared_ptr<const Shape> shape, std::size_t expectedColumns = 1,
             bool inputFirst = false, bool nestedAliases = false,
             bool groupInputOnly = false, bool postgresGeneration = false,
-            bool rowSourceCall = false, bool oracleReturningDestination = false) {
+            bool rowSourceCall = false, bool oracleOutputDestination = false) {
     if (!root)
       return;
     checkStop(c);
@@ -8734,7 +8740,7 @@ private:
         e.type = ValueType::Unknown;
       }
       const bool collectionSubscript = e.kind == ExprKind::Call && !e.oracleListAgg &&
-          bindOracleCollectionSubscript(m, e, proceduralIndex || oracleReturningDestination);
+          bindOracleCollectionSubscript(m, e, proceduralIndex || oracleOutputDestination);
       if (!collectionSubscript) bindOracleExceptionStatus(m, e);
       const auto boundReceiver = e.kind == ExprKind::SqlServerTypeMethod && e.value == "column" ? 1 : 0;
       const bool nestedIndex = e.kind == ExprKind::OracleNestedCollectionElement;

@@ -354,6 +354,7 @@ struct ProceduralAstNode {
   std::string loopLabel;  // Source label when explicitly declared or referenced.
   ProceduralScopeId blockTarget = 0; // Target of a MySQL LEAVE from BEGIN ... END.
   std::optional<SelectIntoAssignment> selectInto;
+  bool oracleBulkSelect = false;
   std::vector<ForIterationControl> iterationControls;
   std::optional<SecondaryIterand> secondaryIterand;
   std::optional<OracleForall> oracleForall;

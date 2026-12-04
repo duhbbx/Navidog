@@ -727,7 +727,7 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
       if (!cte.query || cte.query>model.queries.size() ||
           model.queries[cte.query-1].kind!=compiler::StatementKind::Select)
         context.fail(q.origin,"local planning requires read-only, bound CTEs");
-    if (q.selectInto)
+    if (q.selectInto || !q.oracleBulkSelectInto.empty())
       context.fail(q.origin, "procedural SELECT INTO changes local state and requires a routine plan");
     if (q.sqlServerAssignsFromSelect())
       context.fail(q.origin, "SQL Server SELECT assignments change local variables and require a native batch");

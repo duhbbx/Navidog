@@ -2371,6 +2371,12 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
          at("INTERSECT") || at("EXCEPT") || at(";") || (nested && at(")")) ||
          current().kind==TokenKind::End);
       if (!emptyPostgresTarget) projections(s.projections,true);
+      if (oracleBulkSelectAhead()) {
+        if (nested || embedded || setOperand)
+          fail("SELECT BULK COLLECT INTO requires the outer PL/SQL query", DiagnosticCode::InvalidQueryShape);
+        expect("BULK");
+        oracleOutputTargets(s.oracleBulkSelectInto, true);
+      }
       if (mySqlSelectIntoAhead()) mySqlSelectDestination(s, MySqlIntoPlacement::Projection);
     }
     if (fromFirst && at("FROM")) fail("FROM-first query cannot declare a second FROM");

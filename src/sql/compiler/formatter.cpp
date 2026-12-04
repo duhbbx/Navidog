@@ -1614,6 +1614,23 @@ FormatResult runFormat(Dialect dialect, std::string source,
           token->oracleForallDmlStart = true;
       }
     }
+    if (dialect == Dialect::Oracle && options.language.extension == SqlExtension::None) {
+      auto nextCode = [&](std::size_t i) {
+        while (i < tokens.size() && tokens[i].kind == TokenKind::Comment) ++i;
+        return i;
+      };
+      for (std::size_t i = 0; i < tokens.size(); ++i) {
+        if ((i & 255u) == 0) stop(options);
+        if (!tokens[i].is("BULK")) continue;
+        const auto collect = nextCode(i + 1);
+        if (collect == tokens.size() || !tokens[collect].is("COLLECT")) continue;
+        const auto into = nextCode(collect + 1);
+        if (into < tokens.size() && tokens[into].is("INTO")) {
+          tokens[i].contextualKeyword = true;
+          tokens[collect].contextualKeyword = true;
+        }
+      }
+    }
     for (const auto &error : ast->diagnostics)
       if (error.code == DiagnosticCode::ResourceLimit ||
           error.code == DiagnosticCode::Stopped)

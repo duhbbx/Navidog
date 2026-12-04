@@ -1575,9 +1575,9 @@ class Completer {
         names.schema.clear();
       }
       nameSite = std::move(probe);
-      if (nameSite.oracleReturningDestination) {
+      if (nameSite.oracleOutputDestination) {
         routineSite.variableTarget = true;
-        routineSite.oracleBulkDestination = *nameSite.oracleReturningDestination;
+        routineSite.oracleBulkDestination = *nameSite.oracleOutputDestination;
       }
       for (const auto &n : routine.model.nodes)
         if (!n.code.empty())
@@ -1715,7 +1715,9 @@ class Completer {
         auto shape = input.oracleSubscriptReceiver ? input.oracleSubscriptReceiver->elementRecord
             : findProceduralRecordField(input.localRecord, input.name.begin(), input.name.end()).nested;
         const auto at = program == ordinary ? localBegin : result.replacement.begin;
-        const bool returningDestination = std::any_of(chosen->returningInto.begin(), chosen->returningInto.end(),
+        const bool bulkSelect = !chosen->oracleBulkSelectInto.empty();
+        const auto &targets = bulkSelect ? chosen->oracleBulkSelectInto : chosen->returningInto;
+        const bool returningDestination = std::any_of(targets.begin(), targets.end(),
             [&](ExprId id) {
               const auto span = chosen->expressions.at(id).origin;
               return span.begin <= at && at < span.end;
@@ -1732,7 +1734,8 @@ class Completer {
           for (std::size_t i = 0; writable && i < std::min(shape->columns.size(), options.maxCatalogEntries); ++i) {
             const auto &column = shape->columns[i];
             if (column.hidden) continue;
-            if (returningDestination && chosen->oracleBulkReturning && !bulkCollection(column.oracleCollection)) {
+            if (returningDestination && (bulkSelect || chosen->oracleBulkReturning) &&
+                !bulkCollection(column.oracleCollection)) {
               if (!shape->nestedRecords) continue;
               const auto record = shape->nestedRecords->find(column.name);
               if (record == shape->nestedRecords->end() || !record->second ||

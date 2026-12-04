@@ -3020,6 +3020,10 @@ void syntaxDml(std::ostream &out, const Compilation &c, const Statement &s) {
   out << "],\"returningInto\":";
   numbers(out, s.returningInto);
   if (s.oracleBulkReturning) out << ",\"oracleBulkReturning\":true";
+  if (!s.oracleBulkSelectInto.empty()) {
+    out << ",\"oracleBulkSelectInto\":";
+    numbers(out, s.oracleBulkSelectInto);
+  }
   postgresReturningJson(out, s.postgresReturning, [&](const NamePart &part) { names(out, c, {part}); });
   if (s.outputInto) {
     const auto &sink=*s.outputInto;
@@ -3165,6 +3169,10 @@ void modelDml(std::ostream &out, const Compilation &c, const ModelStatement &m) 
   out << "],\"returningInto\":";
   numbers(out, m.returningInto);
   if (m.oracleBulkReturning) out << ",\"oracleBulkReturning\":true";
+  if (!m.oracleBulkSelectInto.empty()) {
+    out << ",\"oracleBulkSelectInto\":";
+    numbers(out, m.oracleBulkSelectInto);
+  }
   postgresReturningJson(out, m.postgresReturning, [&](const std::string &name) { out << json(name); });
   if (m.outputInto) {
     const auto &sink=*m.outputInto;

@@ -1,0 +1,174 @@
+catalog bulk <<DDL
+CREATE TABLE inventory (id NUMBER PRIMARY KEY, qty NUMBER, caption VARCHAR2(30));
+CREATE TABLE DUAL (dummy VARCHAR2(1));
+DDL
+
+case oracle-select-bulk-collect-scalar-collections routine-valid version=19 catalog=bulk <<SQL
+DECLARE
+  TYPE ids_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+  TYPE labels_t IS TABLE OF VARCHAR2(30);
+  selected ids_t;
+  captions labels_t;
+BEGIN
+  SELECT id,caption BULK COLLECT INTO selected,captions FROM inventory ORDER BY id;
+END;
+/
+SQL
+
+case oracle-select-bulk-collect-one-record-collection routine-valid version=19 catalog=bulk <<SQL
+DECLARE
+  TYPE item_t IS RECORD (id NUMBER, caption VARCHAR2(30));
+  TYPE items_t IS TABLE OF item_t;
+  selected items_t;
+BEGIN
+  SELECT id,caption BULK COLLECT INTO selected FROM inventory;
+  DBMS_OUTPUT.PUT_LINE(selected(1).caption);
+END;
+/
+SQL
+
+case oracle-select-bulk-collect-rowtype-wildcard routine-valid version=19 catalog=bulk <<SQL
+DECLARE
+  TYPE items_t IS TABLE OF inventory%ROWTYPE;
+  selected items_t;
+BEGIN
+  SELECT * BULK COLLECT INTO selected FROM inventory;
+END;
+/
+SQL
+
+case oracle-select-bulk-collect-record-of-collections routine-valid version=19 catalog=bulk <<SQL
+DECLARE
+  TYPE ids_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+  TYPE labels_t IS TABLE OF VARCHAR2(30);
+  TYPE output_t IS RECORD (ids ids_t, captions labels_t);
+  selected output_t;
+BEGIN
+  SELECT id,caption BULK COLLECT INTO selected FROM inventory;
+END;
+/
+SQL
+
+case oracle-select-bulk-collect-indexed-record-field routine-valid version=19 catalog=bulk <<SQL
+DECLARE
+  TYPE ids_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+  TYPE output_t IS RECORD (ids ids_t);
+  TYPE outputs_t IS TABLE OF output_t INDEX BY PLS_INTEGER;
+  selected outputs_t;
+BEGIN
+  SELECT id BULK COLLECT INTO selected(2).ids FROM inventory FETCH FIRST 10 ROWS ONLY;
+END;
+/
+SQL
+
+case oracle-select-bulk-collect-with-cte routine-valid version=19 catalog=bulk <<SQL
+DECLARE
+  TYPE ids_t IS TABLE OF NUMBER;
+  selected ids_t;
+BEGIN
+  WITH pending AS (SELECT id FROM inventory WHERE qty=0)
+  SELECT id BULK COLLECT INTO selected FROM pending ORDER BY id;
+END;
+/
+SQL
+
+case oracle-select-bulk-collect-with-set-operation routine-valid version=19 catalog=bulk <<SQL
+DECLARE
+  TYPE ids_t IS TABLE OF NUMBER;
+  selected ids_t;
+BEGIN
+  SELECT id BULK COLLECT INTO selected FROM inventory WHERE qty<10
+  UNION ALL SELECT id FROM inventory WHERE qty>10 ORDER BY id;
+END;
+/
+SQL
+
+case oracle-select-bulk-collect-keeps-column-and-local-scope-distinct routine-valid version=19 catalog=bulk <<SQL
+DECLARE
+  TYPE quantities_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+  qty quantities_t;
+BEGIN
+  SELECT qty BULK COLLECT INTO qty FROM inventory WHERE qty>0;
+END;
+/
+SQL
+
+case oracle-select-bulk-collect-scalar-destination routine-error InvalidQueryShape version=19 catalog=bulk <<SQL
+DECLARE
+  selected NUMBER;
+BEGIN
+  SELECT id BULK COLLECT INTO selected FROM inventory;
+END;
+/
+SQL
+
+case oracle-select-bulk-collect-string-index-destination routine-error InvalidQueryShape version=19 catalog=bulk <<SQL
+DECLARE
+  TYPE ids_t IS TABLE OF NUMBER INDEX BY VARCHAR2(20);
+  selected ids_t;
+BEGIN
+  SELECT id BULK COLLECT INTO selected FROM inventory;
+END;
+/
+SQL
+
+case oracle-select-bulk-collect-wrong-width routine-error InvalidQueryShape version=19 catalog=bulk <<SQL
+DECLARE
+  TYPE ids_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+  selected ids_t;
+BEGIN
+  SELECT id,qty BULK COLLECT INTO selected FROM inventory;
+END;
+/
+SQL
+
+case oracle-select-bulk-collect-wrong-record-width routine-error InvalidQueryShape version=19 catalog=bulk <<SQL
+DECLARE
+  TYPE items_t IS TABLE OF inventory%ROWTYPE;
+  selected items_t;
+BEGIN
+  SELECT id,qty BULK COLLECT INTO selected FROM inventory;
+END;
+/
+SQL
+
+case oracle-select-bulk-collect-record-collection-must-be-sole-target routine-error InvalidQueryShape version=19 catalog=bulk <<SQL
+DECLARE
+  TYPE ids_t IS TABLE OF NUMBER;
+  TYPE item_t IS RECORD (id NUMBER, qty NUMBER);
+  TYPE items_t IS TABLE OF item_t;
+  selected items_t;
+  ids ids_t;
+BEGIN
+  SELECT id,qty,id BULK COLLECT INTO selected,ids FROM inventory;
+END;
+/
+SQL
+
+case oracle-select-bulk-collect-readonly-destination routine-error InvalidQueryShape version=19 catalog=bulk <<SQL
+DECLARE
+  TYPE ids_t IS TABLE OF NUMBER;
+  PROCEDURE read_items(selected IN ids_t) IS
+  BEGIN
+    SELECT id BULK COLLECT INTO selected FROM inventory;
+  END;
+BEGIN
+  NULL;
+END;
+/
+SQL
+
+case oracle-select-bulk-collect-requires-procedural-scope syntax-error version=19 catalog=bulk <<SQL
+SELECT id BULK COLLECT INTO :destination FROM inventory;
+SQL
+
+case oracle-select-bulk-collect-does-not-appear-in-cursor-query routine-error version=19 catalog=bulk <<SQL
+DECLARE
+  TYPE ids_t IS TABLE OF NUMBER;
+  selected ids_t;
+  CURSOR c IS SELECT id BULK COLLECT INTO selected FROM inventory;
+BEGIN
+  NULL;
+END;
+/
+SQL
