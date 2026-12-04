@@ -821,6 +821,11 @@ struct Db2IsolationSetting {
   std::optional<Db2Isolation> level;
   SourceRange origin;
 };
+struct Db2LockTimeoutSetting {
+  std::optional<int> seconds; // -1 waits indefinitely, 0 returns immediately.
+  std::string hostVariable; // An empty value with no seconds uses the database default.
+  SourceRange origin;
+};
 
 struct Db2ReadOptions {
   SourceRange origin;
@@ -932,6 +937,7 @@ enum class StatementKind {
   Db2SetSchema,
   Db2SetIsolation,
   Db2SetPath,
+  Db2SetLockTimeout,
   PostgresSearchPath,
   MySqlSetVariables,
   MySqlSignal,
@@ -1295,6 +1301,16 @@ using OracleMultiInsert = BasicOracleMultiInsert<NamePart, QualifiedName>;
 using ModelOracleMultiInsert = BasicOracleMultiInsert<std::string, std::vector<std::string>>;
 
 enum class H2ExplainMode { Plain, PlanFor, Analyze };
+enum class Db2ExplainPlan { Selection, All, Plan };
+enum class Db2ExplainSnapshot { None, Include, Only };
+struct Db2Explain {
+  Db2ExplainPlan plan = Db2ExplainPlan::Selection;
+  Db2ExplainSnapshot snapshot = Db2ExplainSnapshot::None;
+  bool reoptOnce = false;
+  std::optional<std::uint32_t> queryNumber;
+  std::optional<std::string> queryTag;
+  SourceRange origin;
+};
 enum class MySqlExplainFormat { Traditional, Json, Tree };
 std::string_view mySqlExplainFormatName(MySqlExplainFormat);
 struct MySqlExplain {
@@ -3175,6 +3191,7 @@ struct Statement {
   std::shared_ptr<const MySqlHandlerSyntax> mysqlHandler;
   std::shared_ptr<const RowPolicySyntax> rowPolicy;
   std::optional<H2ExplainMode> h2Explain = {};
+  std::optional<Db2Explain> db2Explain;
   std::optional<MySqlExplain> mysqlExplain = {};
   std::optional<TiDbExplain> tiDbExplain;
   std::optional<BasicOceanBaseExplain<QualifiedName>> oceanBaseExplain;
@@ -3279,6 +3296,7 @@ struct Statement {
   std::optional<Db2ReadOptions> db2Read;
   std::optional<Db2IsolationSetting> db2WriteIsolation;
   std::optional<Db2IsolationSetting> db2SetIsolation;
+  std::optional<Db2LockTimeoutSetting> db2SetLockTimeout;
   std::optional<SqlServerOutput> sqlServerOutput;
   std::optional<OracleHierarchy> hierarchy;
   std::vector<CommonTableExpression> ctes;
@@ -3460,6 +3478,7 @@ struct NameResolutionContext {
   bool oracleGroupByPositionEnabled = false;
   bool db2SchemaUnknown = false;
   std::optional<Db2Isolation> db2SessionIsolation;
+  std::optional<int> db2LockTimeoutSeconds; // Disengaged when effective seconds depend on server settings or a variable.
   // Written CURRENT PATH entries. SYSIBM is implicit during routine lookup.
   std::shared_ptr<const std::vector<std::string>> db2RoutinePath = {};
   // The written names, excluding PostgreSQL's implicit temporary and system schemas.
@@ -3835,6 +3854,7 @@ struct ModelStatement {
   std::shared_ptr<const ModelMySqlHandler> mysqlHandler;
   std::shared_ptr<const ModelRowPolicy> rowPolicy;
   std::optional<H2ExplainMode> h2Explain = {};
+  std::optional<Db2Explain> db2Explain;
   std::optional<MySqlExplain> mysqlExplain = {};
   std::optional<TiDbExplain> tiDbExplain;
   std::optional<BasicOceanBaseExplain<std::vector<std::string>>> oceanBaseExplain;
@@ -3950,6 +3970,7 @@ struct ModelStatement {
   std::optional<Db2ReadOptions> db2Read;
   std::optional<Db2IsolationSetting> db2WriteIsolation;
   std::optional<Db2IsolationSetting> db2SetIsolation;
+  std::optional<Db2LockTimeoutSetting> db2SetLockTimeout;
   std::optional<SqlServerOutput> sqlServerOutput;
   std::optional<OracleHierarchy> hierarchy;
   std::optional<SelectIntoAssignment> selectInto; // Bound routine symbols, never table creation.

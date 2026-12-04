@@ -43,6 +43,10 @@ case read-uncommitted valid catalog=commerce <<SQL_END
 SELECT id FROM sales.orders WITH UR;
 SQL_END
 
+case positional-parameters valid catalog=commerce <<SQL_END
+SELECT total FROM sales.orders WHERE id = ? AND total > CAST(? AS DECIMAL(12, 2));
+SQL_END
+
 case unknown-column-with-read-options semantic-error UnknownColumn catalog=commerce <<SQL_END
 SELECT missing FROM sales.orders FOR READ ONLY WITH UR;
 SQL_END

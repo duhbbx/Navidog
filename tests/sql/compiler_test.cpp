@@ -9102,6 +9102,50 @@ void db2Frontend() {
   CHECK(formatSql(d, lockText).syntaxSupported);
   CHECK(convertSql(d, d, lockText).ok());
   CHECK(!convertSql(d, Dialect::PostgreSQL, lockText).ok());
+  const auto session = parse("SET CURRENT LOCK TIMEOUT = WAIT 60; "
+      "LOCK TABLE sales.orders IN SHARE MODE; ROLLBACK; VALUES CURRENT LOCK TIMEOUT; "
+      "SET LOCK TIMEOUT NOT WAIT; VALUES CURRENT LOCK TIMEOUT; "
+      "SET LOCK TIMEOUT NULL; VALUES CURRENT LOCK TIMEOUT; "
+      "SET LOCK TIMEOUT = :timeout; VALUES CURRENT LOCK TIMEOUT;");
+  success(*session);
+  const auto root = [&](std::size_t index) -> const ModelStatement & {
+    return session->model.at(session->model.roots.at(index) - 1);
+  };
+  CHECK(root(0).db2SetLockTimeout->seconds == 60 &&
+        root(0).transactionEffect == TransactionEffect::NonTransactionalWithoutCommit);
+  CHECK(root(1).context.db2LockTimeoutSeconds == 60);
+  CHECK(root(3).context.db2LockTimeoutSeconds == 60);
+  CHECK(root(5).context.db2LockTimeoutSeconds == 0);
+  CHECK(!root(7).context.db2LockTimeoutSeconds && !root(9).context.db2LockTimeoutSeconds &&
+        root(8).db2SetLockTimeout->hostVariable == ":timeout");
+  const auto &reg = root(3).expressions.at(root(3).rows.front().front());
+  CHECK(reg.kind == ExprKind::Db2SpecialRegister && reg.value == "CURRENT LOCK TIMEOUT");
+  CHECK(session->model.types.get(reg.sqlType).bits == 32);
+  const auto sessionSql = generateSql(session->model, d);
+  CHECK(sessionSql.ok() && sessionSql.sql.find("LOCK TIMEOUT = WAIT 60") != std::string::npos);
+  success(*parse(sessionSql.sql));
+  CHECK(!convertSql(d, Dialect::PostgreSQL, "SET LOCK TIMEOUT WAIT 30;").ok());
+  const std::string explainText = "explain all with snapshot with reopt once set queryno = 12 "
+      "set querytag = 'owner''s plan' for update sales.orders set id = 2 where id = 1 with rs;";
+  const auto explained = parse(explainText);
+  success(*explained);
+  const auto &plan = explained->model.front();
+  CHECK(plan.kind == StatementKind::Explain && plan.db2Explain->plan == Db2ExplainPlan::All);
+  CHECK(plan.db2Explain->snapshot == Db2ExplainSnapshot::Include && plan.db2Explain->reoptOnce &&
+        plan.db2Explain->queryNumber == 12 && plan.db2Explain->queryTag == "owner's plan");
+  CHECK(explained->model.at(plan.source - 1).kind == StatementKind::Update);
+  CHECK(dumpAST(*explained).find("\"queryNumber\":12") != std::string::npos);
+  CHECK(dumpModel(*explained).find("\"reoptOnce\":true") != std::string::npos);
+  const auto planSql = generateSql(explained->model, d);
+  CHECK(planSql.ok() && planSql.sql.find("'owner''s plan'") != std::string::npos);
+  success(*parse(planSql.sql));
+  const auto prettyExplain = formatSql(d, explainText);
+  CHECK(prettyExplain.ok() && prettyExplain.syntaxSupported &&
+        prettyExplain.sql.find("WITH SNAPSHOT WITH REOPT ONCE SET QUERYNO") != std::string::npos);
+  success(*parse(prettyExplain.sql));
+  CHECK(formatSql(d, prettyExplain.sql).sql == prettyExplain.sql);
+  CHECK(convertSql(d, d, explainText).ok());
+  CHECK(!convertSql(d, Dialect::PostgreSQL, explainText).ok());
   const std::string input = R"(select id, "Mixed" from orders order by id
 offset 3 rows fetch next 4 rows only for fetch only optimize for 1 row
 with rs use and keep share locks;)";

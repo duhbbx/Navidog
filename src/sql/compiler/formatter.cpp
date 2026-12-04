@@ -71,6 +71,7 @@ struct FToken {
   bool clickHouseFillBound = false, clickHouseInterpolation = false;
   bool adjacentStringIntroducer = false;
   bool inlineTypeModifier = false;
+  bool wrappedStatementStart = false;
   bool is(std::string_view value) const {
     return opaque == 0 && !identifier && kind == TokenKind::Word && up == value;
   }
@@ -958,6 +959,11 @@ public:
                                tokens[i - 1].range.end,
                                t.range.begin - tokens[i - 1].range.end)
                          : std::string_view{};
+      if (t.wrappedStatementStart) {
+        newLine(state.base);
+        state = {};
+        statementStart = true;
+      }
       if (t.opaque == 1) {
         newLine(0);
         out.raw(t.raw);
@@ -1713,6 +1719,11 @@ FormatResult runFormat(Dialect dialect, std::string source,
       };
       for (ExprId id = 1; id <= ast->ast.size(); ++id) {
         const auto &expression = ast->ast.expression(id);
+        if (expression.kind == ExprKind::Db2SpecialRegister && expression.value == "CURRENT LOCK TIMEOUT") {
+          for (auto token = tokenAt(expression.range.begin);
+               token != tokens.end() && token->range.begin < expression.range.end; ++token)
+            token->contextualKeyword |= token->kind == TokenKind::Word && !token->identifier;
+        }
         if (expression.kind != ExprKind::SqlTrim) continue;
         auto token = tokenAt(expression.range.begin);
         if (token == tokens.end()) continue;
@@ -1831,6 +1842,12 @@ FormatResult runFormat(Dialect dialect, std::string source,
         };
         if (statement.tiDbRecovery) markTraversal(statement.tiDbRecovery->origin);
         if (statement.db2SetPath) markTraversal(statement.range);
+        if (statement.db2SetLockTimeout) markTraversal(statement.range);
+        if (statement.db2Explain && statement.source) {
+          markTraversal(statement.db2Explain->origin);
+          auto child = tokenAt(ast->ast.query(statement.source).range.begin);
+          if (child != tokens.end()) child->wrappedStatementStart = true;
+        }
         if (const auto &setting = statement.damengIdentityInsert; setting && !setting->table.empty()) {
           markTraversal({setting->origin.begin, setting->table.front().range.begin});
           markTraversal({setting->table.back().range.end, setting->origin.end});

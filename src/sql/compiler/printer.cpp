@@ -4984,6 +4984,37 @@ public:
       break;
     }
     case StatementKind::Explain: {
+      if (q.db2Explain) {
+        const auto &explain = *q.db2Explain;
+        if (!db2() || program.sourceDialect != dialect || !q.source || !db2ExplainStatementKind(query(q.source).kind))
+          fail("Db2 EXPLAIN requires its native planner and a supported SQL statement");
+        put("EXPLAIN ");
+        switch (explain.plan) {
+        case Db2ExplainPlan::Selection: put("PLAN SELECTION"); break;
+        case Db2ExplainPlan::All: put("ALL"); break;
+        case Db2ExplainPlan::Plan: put("PLAN"); break;
+        }
+        switch (explain.snapshot) {
+        case Db2ExplainSnapshot::None: break;
+        case Db2ExplainSnapshot::Include: put(" WITH SNAPSHOT"); break;
+        case Db2ExplainSnapshot::Only: put(" FOR SNAPSHOT"); break;
+        }
+        if (explain.reoptOnce) put(" WITH REOPT ONCE");
+        if (explain.queryNumber) {
+          if (!*explain.queryNumber || *explain.queryNumber > 2147483647u)
+            fail("invalid Db2 EXPLAIN query number", DiagnosticCode::InvalidQueryShape);
+          put(" SET QUERYNO = " + std::to_string(*explain.queryNumber));
+        }
+        if (explain.queryTag) {
+          if (explain.queryTag->size() > 20 || explain.queryTag->find('\0') != std::string::npos)
+            fail("invalid Db2 EXPLAIN query tag", DiagnosticCode::InvalidQueryShape);
+          put(" SET QUERYTAG = ");
+          literal(*explain.queryTag);
+        }
+        put(" FOR ");
+        statement(q.source);
+        break;
+      }
       if (q.trinoExplain) {
         if (!trino() || program.sourceDialect != Dialect::Trino || !q.source)
           fail("Trino EXPLAIN requires the native planner and a source statement");
@@ -5263,6 +5294,28 @@ public:
       if (value.empty()) fail("invalid Db2 session isolation level", DiagnosticCode::InvalidQueryShape);
       put("SET CURRENT ISOLATION = ");
       put(value);
+      break;
+    }
+    case StatementKind::Db2SetLockTimeout: {
+      if (!db2() || program.sourceDialect != dialect || !q.db2SetLockTimeout)
+        fail("Db2 SET CURRENT LOCK TIMEOUT requires native session semantics");
+      const auto &setting = *q.db2SetLockTimeout;
+      put("SET CURRENT LOCK TIMEOUT = ");
+      if (!setting.hostVariable.empty()) {
+        if (setting.seconds || !db2SchemaHostVariable(setting.hostVariable))
+          fail("invalid Db2 timeout host variable", DiagnosticCode::InvalidQueryShape);
+        put(setting.hostVariable);
+      } else if (!setting.seconds) {
+        put("NULL");
+      } else if (*setting.seconds == -1) {
+        put("WAIT");
+      } else if (*setting.seconds == 0) {
+        put("NOT WAIT");
+      } else {
+        if (*setting.seconds < 1 || *setting.seconds > 32767)
+          fail("invalid Db2 lock timeout", DiagnosticCode::InvalidQueryShape);
+        put("WAIT " + std::to_string(*setting.seconds));
+      }
       break;
     }
     case StatementKind::Db2SetPath: {

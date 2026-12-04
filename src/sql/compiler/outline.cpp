@@ -317,6 +317,8 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
   if (sql.db2SetIsolation)
     child(sql.db2SetIsolation->level ? std::string(db2IsolationName(*sql.db2SetIsolation->level)) : "RESET",
           sql.db2SetIsolation->origin);
+  if (sql.db2SetLockTimeout)
+    child(excerpt(shifted(sql.db2SetLockTimeout->origin, shift)), sql.db2SetLockTimeout->origin);
   if (sql.db2WriteIsolation && sql.db2WriteIsolation->level)
     child("WITH " + std::string(db2IsolationName(*sql.db2WriteIsolation->level)), sql.db2WriteIsolation->origin);
   if (sql.transaction && sql.transaction->action == TransactionAction::OracleSet)
@@ -333,7 +335,7 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
     child(withName(cursor.kind == CursorReferenceKind::Global ? "CURRENT OF GLOBAL" : "CURRENT OF", name),
           cursor.origin);
   }
-  if (sql.source && (sql.h2Explain || sql.postgresExplain || sql.mysqlExplain || sql.tiDbExplain ||
+  if (sql.source && (sql.h2Explain || sql.db2Explain || sql.postgresExplain || sql.mysqlExplain || sql.tiDbExplain ||
                      sql.cockroachExplain || sql.postgresCursor || sql.sqlServerCursor ||
                      (sql.prepared && sql.prepared->action == PreparedAction::Prepare))) {
     const auto &nested = ast.query(sql.source);

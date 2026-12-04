@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-04 已验证 `tests/sql/syntax` 下的 **5,412 条用例全部通过**，包含合法语句、预期诊断、版本边界和带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体生产式、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-04 已验证 `tests/sql/syntax` 下的 **5,441 条用例全部通过**，包含合法语句、预期诊断、版本边界和带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体生产式、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -9,7 +9,7 @@
 | 顺序 | 待做项 | 本轮结束时的进度 | 下一步与验收条件 |
 | --- | --- | --- | --- |
 | 1 | OceanBase Oracle 模式 | 本地阶段通过。59 条独立用例，覆盖表组成员、多列 DDL、序列选项及过程作用域。已验证表组、列 DDL 和序列的同方言 SQL 生成 | 待企业租户验证目录、执行、计划和结果类型。开发可继续下一项。 |
-| 2 | 达梦 DM8 与 Db2 LUW | 达梦已验证 `IN` 参数赋值、`OUT IN`、计算函数、过程结果集和行级 DML 触发器。Db2 建立独立用例目录，覆盖查询、会话状态和显式表锁。 | 继续 Db2 锁等待配置、`EXPLAIN` 语法及会话上下文，再做实库验收。达梦后续补事件谓词、触发器顺序和 MPP 触发器。 |
+| 2 | 达梦 DM8 与 Db2 LUW | 达梦已验证 `IN` 参数赋值、`OUT IN`、计算函数、过程结果集和行级 DML 触发器。Db2 本地已覆盖查询、表锁、会话锁超时和 `EXPLAIN` 的计划选项。 | 待 Db2 LUW 实库验证。后续补可更新游标、SQL PL、原生计划表读取。达梦继续补事件谓词、触发器顺序和 MPP 触发器。 |
 | 3 | MySQL、PostgreSQL、Oracle、SQL Server 的过程语言验收 | 已有过程、触发器、游标或异常方面的覆盖，各方言用例分布见下表 | 按方言各补一组嵌套作用域、游标或动态 SQL 的完整链路。用同一输入验证解析、名称绑定、补全、格式化后再解析，以及统一 IR 或可定位的转换诊断。 |
 | 4 | Firebird、Trino 与 PrestoSQL 的跨方言转换 | 已验收 Firebird 有序分页到 PostgreSQL，以及这些方言的若干同方言 SQL 生成与服务端计划 | 从可执行对照的查询结构逐项扩展。先补类型、分页和空值顺序的版本边界，再补 Trino 与 PrestoSQL 的目录限定名和 `UNNEST` 差异；目标库缺少等价结构时报告原语句位置。 |
 | 5 | KingbaseES、GaussDB、UXDB、PolarDB | 目前可与已有兼容前端共享基础语法 | 每次固定一个产品、模式及版本。先编写能区分兼容基线与厂商扩展的用例，再决定是否新增独立 profile 或专属生产式。 |
@@ -34,7 +34,7 @@
 | Trino | 138 | Catalog/Schema、`UNNEST`、类型、DDL、物化视图、预编译与会话语句 |
 | PrestoSQL | 29 | 旧版查询、DDL、预编译、会话语句和物化视图差异 |
 | H2 | 84 | 查询、行函数、类型化表、`MERGE` |
-| Db2 LUW | 45 | 分页、读写隔离级别、会话路径与模式、特有寄存器、`LOCK TABLE` |
+| Db2 LUW | 74 | 分页、读写隔离级别、会话路径与锁超时、显式表锁、参数占位符、`EXPLAIN` 计划选项 |
 | DuckDB | 98 | 列选择器、Lambda、宏、`FROM` 优先与通配符修饰 |
 | ClickHouse | 43 | 查询修饰、采样、通配符排除、`WITH FILL` |
 | CockroachDB | 22 | 历史读、索引列、时区与 `EXPLAIN` 指纹 |
@@ -59,6 +59,7 @@ ctest --test-dir build/compiler --output-on-failure
 
 ## 最近完成
 
+- 2026-12-04 · Db2 LUW 的锁超时会话状态跨提交及回滚保留，支持读取寄存器及参数。原生 `EXPLAIN` 支持快照、重优化、查询编号和标签，内部 SQL 经过语义检查。计划表读取和服务端验证待补。 [IBM 锁超时文档](https://www.ibm.com/docs/en/db2/11.5.x?topic=statements-set-current-lock-timeout) · [IBM EXPLAIN 文档](https://www.ibm.com/docs/en/db2/11.5.x?topic=statements-explain)
 - 2026-12-04 · Db2 LUW 增加 45 条独立回归用例。显式表锁支持 `SHARE`、`EXCLUSIVE`、目标表补全及校验、同方言生成。Db2 服务端执行待验证。 [IBM Db2 LUW 表锁文档](https://www.ibm.com/docs/en/db2/11.5.x?topic=statements-lock-table)
 - 2026-12-04 · 达梦 DML 触发器接入行记录作用域、`UPDATE OF`、`REFERENCING`、`WHEN`、字段诊断和补全。加密触发器在独立 DM8 8.1.3.162 执行通过，分别验证了条件成立和跳过触发时的更新结果。 [达梦触发器手册](https://eco.dameng.com/document/dm/zh-cn/pm/trigger)
 - 2026-12-04 · 达梦支持 `FOR CALCULATE`、过程结果集与 `DUAL.DUMMY` 的语义绑定。独立 DM8 8.1.3.162 执行了两种由 IR 生成的定义，计算函数返回 5，过程返回结果集中的值 12。 [达梦 DMSQL SQL 语句](https://eco.dameng.com/document/dm/zh-cn/pm/dm8_sql-sql-statement.html)

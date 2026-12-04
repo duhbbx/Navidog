@@ -715,6 +715,7 @@ void ScriptContext::invalidate() {
     d->names.schema.clear();
     d->names.db2SchemaUnknown = true;
     d->names.db2SessionIsolation.reset();
+    d->names.db2LockTimeoutSeconds.reset();
     d->names.db2RoutinePath.reset();
   }
 }
@@ -770,6 +771,7 @@ NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext resu
     result.schema = d->names.schema;
     result.db2SchemaUnknown = d->names.db2SchemaUnknown;
     result.db2SessionIsolation = d->names.db2SessionIsolation;
+    result.db2LockTimeoutSeconds = d->names.db2LockTimeoutSeconds;
     result.db2RoutinePath = d->names.db2RoutinePath;
   }
   if (d->dialect == Dialect::SQLServer) {
@@ -2210,6 +2212,10 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
   }
   if (q.db2SetIsolation) {
     d->names.db2SessionIsolation = q.db2SetIsolation->level;
+    return {};
+  }
+  if (q.db2SetLockTimeout) {
+    d->names.db2LockTimeoutSeconds = q.db2SetLockTimeout->seconds;
     return {};
   }
   if (q.db2Schema) {

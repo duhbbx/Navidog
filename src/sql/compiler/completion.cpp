@@ -1594,7 +1594,8 @@ class Completer {
             q.mysqlFileOutput || q.oracleSession ||
             q.sqlServerSet || q.postgresSearchPath || q.postgresRuntimeSetting || q.postgresNotification ||
             q.postgresRepack || q.postgresReindex || q.postgresPublication || q.postgresSubscription || q.postgresWalWait ||
-            q.db2Schema || q.db2SetPath || q.db2SetIsolation || q.kind == StatementKind::Call) {
+            q.db2Schema || q.db2SetPath || q.db2SetIsolation || q.db2SetLockTimeout ||
+            q.kind == StatementKind::Call) {
           if (auto error = context->observe(parsed->model, root)) {
             result.diagnostics.push_back(*error);
             break;
@@ -7481,8 +7482,16 @@ class Completer {
       expect = Expect::FixedKeywords;
       punctuationCompletion = true;
       keywordChoices = before.size() == 1 ? std::vector<std::string>{"SCHEMA", "CURRENT SCHEMA", "ISOLATION",
-                                                                    "CURRENT ISOLATION", "PATH", "CURRENT PATH", "CURRENT_PATH"}
-                                         : std::vector<std::string>{"SCHEMA", "SQLID", "ISOLATION", "PATH"};
+          "CURRENT ISOLATION", "PATH", "CURRENT PATH", "CURRENT_PATH", "LOCK TIMEOUT", "CURRENT LOCK TIMEOUT"}
+          : std::vector<std::string>{"SCHEMA", "SQLID", "ISOLATION", "PATH", "LOCK TIMEOUT"};
+      return;
+    }
+    if (dialect == Dialect::Db2 && wordAt(before, 0, "SET") && qualifier.empty() &&
+        !quotedPrefix && !parameterPrefix &&
+        ((before.size() == 2 && wordAt(before, 1, "LOCK")) ||
+         (before.size() == 3 && wordAt(before, 1, "CURRENT") && wordAt(before, 2, "LOCK")))) {
+      expect = Expect::FixedKeywords;
+      keywordChoices = {"TIMEOUT"};
       return;
     }
     if (nameSite.db2PathValue) {
@@ -9797,7 +9806,8 @@ class Completer {
       words={"SELECT","INSERT INTO","UPDATE","DELETE FROM","CREATE","ALTER","DROP",
              "WITH","BEGIN","COMMIT","ROLLBACK","TRUNCATE","SET"};
       if (dialect == Dialect::Db2)
-        words.insert(words.end(), {"VALUES", "SET SCHEMA", "SET PATH", "SET CURRENT ISOLATION", "LOCK TABLE"});
+        words.insert(words.end(), {"VALUES", "SET SCHEMA", "SET PATH", "SET CURRENT ISOLATION",
+                                  "LOCK TABLE", "SET CURRENT LOCK TIMEOUT", "EXPLAIN"});
       if (dialect == Dialect::PostgreSQL || dialect == Dialect::Oracle || dialect == Dialect::SQLServer ||
           dialect == Dialect::MySQL || dialect == Dialect::MariaDB)
         words.insert(words.end(), {"GRANT", "REVOKE"});

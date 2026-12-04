@@ -255,7 +255,8 @@ public:
         continue;
       }
       if (s[i] == '?' && (mysql || sqlite || c.dialect == Dialect::Firebird ||
-                           c.dialect == Dialect::Trino || c.options.extension == SqlExtension::Dameng)) {
+                           c.dialect == Dialect::Trino || c.dialect == Dialect::Db2 ||
+                           c.options.extension == SqlExtension::Dameng)) {
         ++i;
         if (sqlite)
           while (i < s.size() && digit(s[i]))

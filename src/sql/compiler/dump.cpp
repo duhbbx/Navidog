@@ -600,6 +600,16 @@ void db2IsolationJson(std::ostream &out, std::string_view key,
   range(out, setting->origin);
   out << '}';
 }
+void db2LockTimeoutJson(std::ostream &out, const std::optional<Db2LockTimeoutSetting> &setting) {
+  if (!setting) return;
+  out << ",\"db2SetLockTimeout\":{";
+  if (setting->seconds) out << "\"seconds\":" << *setting->seconds;
+  else if (!setting->hostVariable.empty()) out << "\"hostVariable\":" << json(setting->hostVariable);
+  else out << "\"databaseDefault\":true";
+  out << ",\"range\":";
+  range(out, setting->origin);
+  out << '}';
+}
 
 template<class Name, class WriteName>
 void rowLocksJson(std::ostream &out, const std::vector<BasicRowLock<Name>> &locks, WriteName write) {
@@ -3203,6 +3213,20 @@ void h2ExplainJson(std::ostream &out, const std::optional<H2ExplainMode> &mode, 
       << ",\"analyze\":" << (*mode == H2ExplainMode::Analyze ? "true" : "false")
       << ",\"planFor\":" << (*mode == H2ExplainMode::PlanFor ? "true" : "false") << '}';
 }
+void db2ExplainJson(std::ostream &out, const std::optional<Db2Explain> &explain, QueryId query) {
+  if (!explain) return;
+  out << ",\"explain\":{\"query\":" << query << ",\"plan\":"
+      << json(explain->plan == Db2ExplainPlan::All ? "ALL"
+              : explain->plan == Db2ExplainPlan::Plan ? "PLAN" : "PLAN SELECTION");
+  if (explain->snapshot != Db2ExplainSnapshot::None)
+    out << ",\"snapshot\":" << json(explain->snapshot == Db2ExplainSnapshot::Only ? "only" : "include");
+  if (explain->reoptOnce) out << ",\"reoptOnce\":true";
+  if (explain->queryNumber) out << ",\"queryNumber\":" << *explain->queryNumber;
+  if (explain->queryTag) out << ",\"queryTag\":" << json(*explain->queryTag);
+  out << ",\"range\":";
+  range(out, explain->origin);
+  out << '}';
+}
 void mySqlExplainJson(std::ostream &out, const std::optional<MySqlExplain> &mode, QueryId query) {
   if (!mode) return;
   out << ",\"explain\":{\"query\":" << query
@@ -3318,6 +3342,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   multiInsertJson(out, s.oracleMultiInsert, s.source,
       [&](const auto &n) { names(out, c, n); }, [&](const auto &columns) { names(out, c, columns); });
   h2ExplainJson(out, s.h2Explain, s.source);
+  db2ExplainJson(out, s.db2Explain, s.source);
   mySqlExplainJson(out, s.mysqlExplain, s.source);
   tiDbExplainJson(out, s.tiDbExplain, s.source);
   oceanBaseExplainJson(out, s.oceanBaseExplain, s.source, [&](const auto &name) { names(out, c, name); });
@@ -3535,6 +3560,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   rowLocksJson(out, s.rowLocks, [&](const auto &target) { names(out, c, target); });
   db2ReadJson(out, s.db2Read);
   db2IsolationJson(out, "db2SetIsolation", s.db2SetIsolation);
+  db2LockTimeoutJson(out, s.db2SetLockTimeout);
   db2IsolationJson(out, "db2WriteIsolation", s.db2WriteIsolation);
   sqlServerOutputJson(out, s.sqlServerOutput);
   hierarchyJson(out, s.hierarchy);
@@ -3662,6 +3688,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     multiInsertJson(out, m.oracleMultiInsert, m.source,
         [&](const auto &n) { strings(out, n); }, [&](const auto &columns) { strings(out, columns); });
     h2ExplainJson(out, m.h2Explain, m.source);
+    db2ExplainJson(out, m.db2Explain, m.source);
     mySqlExplainJson(out, m.mysqlExplain, m.source);
     tiDbExplainJson(out, m.tiDbExplain, m.source);
     oceanBaseExplainJson(out, m.oceanBaseExplain, m.source, [&](const auto &name) { strings(out, name); });
@@ -4017,9 +4044,12 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     rowLocksJson(out, m.rowLocks, [&](const auto &target) { strings(out, target); });
     db2ReadJson(out, m.db2Read);
     db2IsolationJson(out, "db2SetIsolation", m.db2SetIsolation);
+    db2LockTimeoutJson(out, m.db2SetLockTimeout);
     db2IsolationJson(out, "db2WriteIsolation", m.db2WriteIsolation);
     if (m.context.db2SessionIsolation)
       out << ",\"db2SessionIsolation\":" << json(db2IsolationName(*m.context.db2SessionIsolation));
+    if (m.context.db2LockTimeoutSeconds)
+      out << ",\"db2LockTimeoutSeconds\":" << *m.context.db2LockTimeoutSeconds;
     if (m.context.sqlServerAnsiNulls)
       out << ",\"sqlServerAnsiNulls\":" << (*m.context.sqlServerAnsiNulls ? "true" : "false");
     if (m.context.db2RoutinePath) {

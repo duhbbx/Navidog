@@ -42,6 +42,10 @@ std::optional<ExprId> Parser::readDb2Register() {
       if (completionNameAhead()) nameCompletionProbe_->keywords = {"PATH"};
       expect("PATH");
       reg = db2SpecialRegister("CURRENT PACKAGE PATH");
+    } else if (eat("LOCK")) {
+      if (completionNameAhead()) nameCompletionProbe_->keywords = {"TIMEOUT"};
+      expect("TIMEOUT");
+      reg = db2SpecialRegister("CURRENT LOCK TIMEOUT");
     } else {
       if (current().kind == TokenKind::Word)
         reg = db2SpecialRegister("CURRENT " + asciiUpper(current().value));
@@ -88,6 +92,7 @@ bool Db2Parser::sessionStatementAhead() const {
   if (!at("SET")) return false;
   const auto keyword = at("CURRENT", 1) ? 2u : 1u;
   return at("SCHEMA", keyword) || at("ISOLATION", keyword) || at("PATH", keyword) ||
+      (at("LOCK", keyword) && (at("TIMEOUT", keyword + 1) || at("MODE", keyword + 1))) ||
       (keyword == 1 && at("CURRENT_PATH", keyword)) || (keyword == 2 && at("SQLID", keyword));
 }
 
@@ -97,6 +102,7 @@ Statement Db2Parser::sessionStatement() {
   eat("CURRENT");
   if (eat("PATH")) return setPath();
   if (eat("ISOLATION")) return setIsolation();
+  if (eat("LOCK")) return setLockTimeout();
   if (!eat("SCHEMA")) expect("SQLID");
   eat("=");
   if (completionNameAhead()) nameCompletionProbe_->db2SchemaValue = true;
@@ -219,6 +225,128 @@ Statement Db2Parser::setIsolation() {
   Statement result;
   result.kind = StatementKind::Db2SetIsolation;
   result.db2SetIsolation = Db2IsolationSetting{level, {begin, previous().range.end}};
+  return result;
+}
+
+Statement Db2Parser::setLockTimeout() {
+  if (!eat("TIMEOUT")) expect("MODE");
+  if (!eat("=")) eat("TO");
+  const auto offer = [&](std::initializer_list<const char *> words) {
+    if (completionNameAhead()) nameCompletionProbe_->keywords.assign(words.begin(), words.end());
+  };
+  offer({"WAIT", "NOT WAIT", "NULL"});
+  Db2LockTimeoutSetting setting;
+  setting.origin.begin = current().range.begin;
+  if (eat("NOT")) {
+    offer({"WAIT"});
+    expect("WAIT");
+    setting.seconds = 0;
+  } else if (!eat("NULL")) {
+    const bool wait = eat("WAIT");
+    if (current().kind == TokenKind::Number || at("+") || at("-")) {
+      const bool negative = eat("-");
+      if (!negative) eat("+");
+      const auto &token = current();
+      int seconds = 0;
+      const auto last = token.value.data() + token.value.size();
+      const auto number = std::from_chars(token.value.data(), last, seconds);
+      if (token.kind != TokenKind::Number || number.ec != std::errc{} || number.ptr != last ||
+          seconds > (negative ? 1 : 32767))
+        fail("Db2 lock timeout must be an integer from -1 through 32767", DiagnosticCode::InvalidQueryShape);
+      take();
+      setting.seconds = negative ? -seconds : seconds;
+    } else if (wait) {
+      setting.seconds = -1;
+    } else if (current().kind == TokenKind::Parameter && db2SchemaHostVariable(current().value)) {
+      setting.hostVariable = take().value;
+    } else {
+      fail("expected WAIT, NOT WAIT, NULL, a timeout in seconds, or a Db2 host variable");
+    }
+  }
+  setting.origin.end = previous().range.end;
+  Statement result;
+  result.kind = StatementKind::Db2SetLockTimeout;
+  result.db2SetLockTimeout = std::move(setting);
+  return result;
+}
+
+Statement Db2Parser::dialectExplain() {
+  const auto offer = [&](std::initializer_list<const char *> words) {
+    if (completionNameAhead())
+      for (const auto *word : words) nameCompletionProbe_->keywords.emplace_back(word);
+  };
+  Db2Explain explain;
+  explain.origin.begin = current().range.begin;
+  expect("EXPLAIN");
+  offer({"ALL", "PLAN", "PLAN SELECTION"});
+  if (eat("ALL")) explain.plan = Db2ExplainPlan::All;
+  else {
+    expect("PLAN");
+    offer({"SELECTION"});
+    explain.plan = eat("SELECTION") ? Db2ExplainPlan::Selection : Db2ExplainPlan::Plan;
+  }
+  offer({"FOR", "FOR SNAPSHOT", "WITH SNAPSHOT", "WITH REOPT ONCE", "SET QUERYNO", "SET QUERYTAG"});
+  if (at("FOR") && at("SNAPSHOT", 1)) {
+    take();
+    take();
+    explain.snapshot = Db2ExplainSnapshot::Only;
+  } else if (at("WITH") && at("SNAPSHOT", 1)) {
+    take();
+    take();
+    explain.snapshot = Db2ExplainSnapshot::Include;
+  }
+  if (eat("WITH")) {
+    if (explain.snapshot == Db2ExplainSnapshot::None) offer({"SNAPSHOT"});
+    offer({"REOPT ONCE"});
+    expect("REOPT");
+    offer({"ONCE"});
+    expect("ONCE");
+    explain.reoptOnce = true;
+  }
+  offer({"SET QUERYNO", "SET QUERYTAG", "FOR"});
+  if (at("SET") && at("QUERYNO", 1)) {
+    take();
+    take();
+    expect("=");
+    eat("+");
+    const auto &token = current();
+    std::int32_t number = 0;
+    const auto last = token.value.data() + token.value.size();
+    const auto parsed = std::from_chars(token.value.data(), last, number);
+    if (token.kind != TokenKind::Number || parsed.ec != std::errc{} || parsed.ptr != last || number <= 0)
+      fail("Db2 EXPLAIN QUERYNO requires a positive 32-bit integer", DiagnosticCode::InvalidQueryShape);
+    take();
+    explain.queryNumber = static_cast<std::uint32_t>(number);
+  }
+  offer({"SET QUERYTAG", "FOR"});
+  if (eat("SET")) {
+    if (!explain.queryNumber) offer({"QUERYNO"});
+    offer({"QUERYTAG"});
+    expect("QUERYTAG");
+    expect("=");
+    if (current().kind != TokenKind::String) fail("Db2 EXPLAIN QUERYTAG requires a character string");
+    if (current().value.size() > 20 || current().value.find('\0') != std::string::npos)
+      fail("Db2 EXPLAIN QUERYTAG accepts at most 20 bytes", DiagnosticCode::InvalidQueryShape);
+    explain.queryTag = take().value;
+    offer({"FOR"});
+  }
+  expect("FOR");
+  explain.origin.end = previous().range.end;
+  if (explain.snapshot == Db2ExplainSnapshot::None && !explain.reoptOnce &&
+      !explain.queryNumber && !explain.queryTag)
+    offer({"SNAPSHOT"});
+  offer({"SELECT", "WITH", "VALUES", "INSERT", "UPDATE", "DELETE", "MERGE INTO", "CALL"});
+  if (at("XQUERY") || at("REFRESH") || at("BEGIN") || at("SET"))
+    fail("Db2 EXPLAIN currently requires a supported SQL query, DML statement or CALL",
+         DiagnosticCode::UnsupportedSyntax);
+  if (!queryAhead() && !at("INSERT") && !at("UPDATE") && !at("DELETE") && !at("MERGE") && !at("CALL"))
+    fail("expected a Db2 SQL statement after EXPLAIN FOR");
+  auto child = statement();
+  if (!db2ExplainStatementKind(child.kind)) fail("invalid Db2 EXPLAIN statement");
+  Statement result;
+  result.kind = StatementKind::Explain;
+  result.db2Explain = std::move(explain);
+  result.source = storeQuery(std::move(child));
   return result;
 }
 

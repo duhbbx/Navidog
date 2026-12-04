@@ -244,6 +244,8 @@ const char *statementKindName(StatementKind k) {
     return "TRINO SESSION";
   case StatementKind::Db2SetIsolation:
     return "SET CURRENT ISOLATION";
+  case StatementKind::Db2SetLockTimeout:
+    return "SET CURRENT LOCK TIMEOUT";
   case StatementKind::OracleSession:
     return "ALTER SESSION";
   case StatementKind::PostgresSearchPath:

@@ -384,6 +384,7 @@ public:
                                     // retain arena references.
     m.kind = s.kind;
     m.h2Explain = s.h2Explain;
+    m.db2Explain = s.db2Explain;
     m.mysqlExplain = s.mysqlExplain;
     m.tiDbExplain = s.tiDbExplain;
     m.trinoExplain = s.trinoExplain;
@@ -622,7 +623,8 @@ public:
     }
     m.db2SetPath = s.db2SetPath;
     m.db2SetIsolation = s.db2SetIsolation;
-    if (m.db2Schema || m.db2SetPath || m.db2SetIsolation)
+    m.db2SetLockTimeout = s.db2SetLockTimeout;
+    if (m.db2Schema || m.db2SetPath || m.db2SetIsolation || m.db2SetLockTimeout)
       m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
     if (s.oracleRoutineAlter) {
       const auto &syntax = *s.oracleRoutineAlter;
@@ -3099,7 +3101,7 @@ public:
         if (s.cockroachExplain && s.cockroachExplain->mode == CockroachExplainMode::Fingerprint)
           catalog = nullptr;
         m.source = run(c.ast.query(s.source), ctes, outer, nullptr,
-                       s.h2Explain || s.postgresExplain || s.mysqlExplain || s.tiDbExplain ||
+                       s.h2Explain || s.db2Explain || s.postgresExplain || s.mysqlExplain || s.tiDbExplain ||
                            s.cockroachExplain || s.oceanBaseExplain || s.damengExplain || s.trinoExplain ||
                            createAs || prepared || (c.dialect == Dialect::Trino && m.prepared), oracleSequenceSource);
       }

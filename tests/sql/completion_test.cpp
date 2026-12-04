@@ -753,6 +753,19 @@ int main() {
       expect(complete(d, "LOCK TABLE orders IN SHARE M|", &catalog, "SALES"), "MODE", CompletionKind::Keyword);
       check(!find(complete(d, "LOCK TABLE orders IN |", &catalog, "SALES"), "ROW SHARE", CompletionKind::Keyword),
             "Db2 table lock completion offered an Oracle row lock mode");
+      expect(complete(d, "SET CURRENT LOC|"), "LOCK TIMEOUT", CompletionKind::Keyword);
+      expect(complete(d, "SET CURRENT LOCK TIM|"), "TIMEOUT", CompletionKind::Keyword);
+      expect(complete(d, "SET CURRENT LOCK TIMEOUT = N|"), "NOT WAIT", CompletionKind::Keyword);
+      expect(complete(d, "SET LOCK TIMEOUT NOT W|"), "WAIT", CompletionKind::Keyword);
+      expect(complete(d, "VALUES CURRENT LOCK T|"), "TIMEOUT", CompletionKind::Keyword);
+      expect(complete(d, "EXPLA|"), "EXPLAIN", CompletionKind::Keyword);
+      expect(complete(d, "EXPLAIN PL|"), "PLAN SELECTION", CompletionKind::Keyword);
+      expect(complete(d, "EXPLAIN ALL FOR SN|"), "SNAPSHOT", CompletionKind::Keyword);
+      expect(complete(d, "EXPLAIN ALL WITH R|"), "REOPT ONCE", CompletionKind::Keyword);
+      expect(complete(d, "EXPLAIN ALL SET QUERYNO = 13 SET QUERYT|"), "QUERYTAG", CompletionKind::Keyword);
+      expect(complete(d, "EXPLAIN PLAN SET QUERYTAG = 'monthly' FOR SE|"), "SELECT", CompletionKind::Keyword);
+      expect(complete(d, "EXPLAIN PLAN FOR SELECT o.or| FROM orders o", &catalog, "SALES"),
+             "ORDER_ID", CompletionKind::Column);
       expect(complete(d, "SET CURRENT_PATH = SY|", &catalog), "SYSTEM PATH", CompletionKind::Keyword);
       expect(complete(d, "SET PATH = SALES, CURRENT PACKAGE P|", &catalog), "PATH", CompletionKind::Keyword);
       catalog.objects.push_back({CatalogObjectKind::Schema, "app", "SALES", "SALES"});

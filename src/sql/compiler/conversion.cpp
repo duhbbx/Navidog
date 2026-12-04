@@ -1474,6 +1474,10 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       issue(errors, q.db2WriteIsolation->origin, "target has no proven equivalent for Db2 write isolation");
     if (q.db2SetIsolation && source != target)
       issue(errors, q.db2SetIsolation->origin, "target has no proven equivalent for Db2 session isolation or RESET");
+    if (q.db2SetLockTimeout && source != target)
+      issue(errors, q.db2SetLockTimeout->origin, "Db2 lock timeouts require the native session and lock-wait semantics");
+    if (q.db2Explain && source != target)
+      issue(errors, q.db2Explain->origin, "Db2 EXPLAIN requires the native explain tables and planner semantics");
     if (q.sqlServerSet && source != target)
       issue(errors, q.origin, "SQL Server SET options need native session semantics");
     if ((q.sqlServerScalarDeclarations || q.sqlServerScalarAssignment) && source != target)
