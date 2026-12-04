@@ -12,6 +12,12 @@ std::size_t typeSyntaxBytes(const BasicTypeSpec<std::vector<std::string>> &synta
     bytes += sizeof(*syntax.sqlServerXml);
     for (const auto &part : syntax.sqlServerXml->collection) bytes += sizeof(part) + part.size();
   }
+  if (syntax.structured) {
+    bytes += sizeof(*syntax.structured);
+    for (const auto &field : syntax.structured->fields) bytes += typeSyntaxBytes(field);
+    for (const auto &name : syntax.structured->names)
+      for (const auto &part : name) bytes += sizeof(part) + part.size();
+  }
   return bytes;
 }
 BasicTypeSpec<std::vector<std::string>> lowerTypeSpec(const Compilation &c,const BasicTypeSpec<QualifiedName> &t) {
@@ -28,6 +34,19 @@ BasicTypeSpec<std::vector<std::string>> lowerTypeSpec(const Compilation &c,const
     for (const auto &part : t.sqlServerXml->collection)
       xml->collection.push_back(canonicalIdentifier(c.dialect, c.ast.identifier(part.identifier), part.quoted));
     out.sqlServerXml = std::move(xml);
+  }
+  if (t.structured) {
+    using Structured = BasicTypeSpec<std::vector<std::string>>::Structured;
+    auto structure = std::make_shared<Structured>();
+    structure->kind = t.structured->kind;
+    for (const auto &field : t.structured->fields)
+      structure->fields.push_back(lowerTypeSpec(c, field));
+    for (const auto &name : t.structured->names) {
+      auto &parts = structure->names.emplace_back();
+      for (const auto &part : name)
+        parts.push_back(canonicalIdentifier(c.dialect, c.ast.identifier(part.identifier), part.quoted));
+    }
+    out.structured = std::move(structure);
   }
   return out;
 }

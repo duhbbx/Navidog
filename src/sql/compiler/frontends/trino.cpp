@@ -1,4 +1,5 @@
 #include "frontends.hpp"
+#include <algorithm>
 
 namespace navidog::sql::compiler {
 
@@ -40,14 +41,49 @@ void TrinoParser::pagination(SelectStatement &query) {
 }
 
 bool TrinoParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
-  if (type.name.size() != 1 || type.name.front().quoted ||
-      asciiUpper(context_.ast.identifier(type.name.front().identifier)) != "ARRAY")
+  if (type.name.size() != 1 || type.name.front().quoted)
     return false;
+  const auto name = asciiUpper(context_.ast.identifier(type.name.front().identifier));
+  if (name != "ARRAY" && name != "MAP" && name != "ROW") return false;
+  if (depth_ >= std::min<std::size_t>(32, context_.options.limits.nesting))
+    fail("Trino structured type nesting limit exceeded", DiagnosticCode::ResourceLimit);
+  struct Nesting {
+    std::size_t &depth;
+    explicit Nesting(std::size_t &value) : depth(value) { ++depth; }
+    ~Nesting() { --depth; }
+  } nesting(depth_);
   const auto begin = type.origin.begin;
   expect("(");
+  if (name != "ARRAY") {
+    using Structured = BasicTypeSpec<QualifiedName>::Structured;
+    auto structure = std::make_shared<Structured>();
+    if (name == "MAP") {
+      structure->kind = StructuredTypeKind::Map;
+      structure->fields.push_back(typeSpec());
+      expect(",");
+      structure->fields.push_back(typeSpec());
+    } else {
+      structure->kind = StructuredTypeKind::Row;
+      do {
+        if (structure->fields.size() >= context_.options.limits.columnsPerQuery)
+          fail("Trino ROW field limit exceeded", DiagnosticCode::ResourceLimit);
+        auto &field = structure->names.emplace_back();
+        const auto next = cursor_ + 1 < tokens_.size() ? tokens_[cursor_ + 1].kind : TokenKind::End;
+        const bool typeModifier = (at("DOUBLE") && at("PRECISION", 1)) ||
+            ((at("TIME") || at("TIMESTAMP")) && (at("WITH", 1) || at("WITHOUT", 1))) ||
+            ((at("CHAR") || at("CHARACTER")) && at("VARYING", 1));
+        if (nameToken() && !typeModifier && (next == TokenKind::Word || next == TokenKind::Identifier))
+          field.push_back(namePart());
+        structure->fields.push_back(typeSpec());
+      } while (eat(","));
+    }
+    expect(")");
+    type.structured = std::move(structure);
+    return true;
+  }
   std::size_t dimensions = 1;
   while (at("ARRAY") && at("(", 1)) {
-    if (++dimensions > 32 || dimensions > context_.options.limits.nesting)
+    if (++dimensions + depth_ > 33 || dimensions + depth_ - 1 > context_.options.limits.nesting)
       fail("Trino ARRAY type nesting limit exceeded", DiagnosticCode::ResourceLimit);
     take();
     take();
@@ -55,6 +91,8 @@ bool TrinoParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
   auto element = typeSpec();
   for (std::size_t i = 0; i < dimensions; ++i) expect(")");
   element.arrayDimensions += static_cast<int>(dimensions);
+  if (element.arrayDimensions > 32)
+    fail("Trino ARRAY type nesting limit exceeded", DiagnosticCode::ResourceLimit);
   element.origin.begin = begin;
   type = std::move(element);
   return true;

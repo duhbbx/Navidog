@@ -13,10 +13,20 @@ std::string upper(std::string value) {
   for(auto &c:value)if(c>='a' && c<='z')c-=32;
   return value;
 }
-std::size_t typeBytes(const SqlType &type) {
+std::size_t typeBytes(const SqlType &type, std::size_t depth = 0) {
+  constexpr std::size_t byteLimit = 65536;
+  if (depth > 32) throw std::length_error("SQL structured type nesting limit exceeded");
   std::size_t bytes=sizeof(type)+type.flavor.size();
   for(const auto *parts:{&type.opaqueName,&type.opaqueArguments,&type.opaqueModifiers,&type.characterSet,&type.collation})
     for(const auto &part:*parts)bytes+=sizeof(part)+part.size();
+  if (type.structured) {
+    bytes += sizeof(*type.structured);
+    for (const auto &name : type.structured->names) bytes += sizeof(name) + name.size();
+    for (const auto &field : type.structured->fields) {
+      bytes += typeBytes(field, depth + 1);
+      if (bytes > byteLimit) break;
+    }
+  }
   return bytes;
 }
 bool mysql(Dialect d) { return isMySqlDialect(d); }
@@ -76,15 +86,16 @@ TypeId TypeContext::intern(SqlType type,std::size_t limit) {
      static_cast<unsigned>(type.intervalUnit)>static_cast<unsigned>(IntervalUnit::SecondMicrosecond) ||
      (type.intervalLeadingPrecision && (*type.intervalLeadingPrecision<0 || *type.intervalLeadingPrecision>9)) ||
      (type.bits && (*type.bits<1 || *type.bits>128)))throw std::invalid_argument("invalid SQL type descriptor");
-  if(typeBytes(type)>65536)throw std::length_error("SQL type descriptor payload limit exceeded");
+  const auto bytes = typeBytes(type);
+  if(bytes>65536)throw std::length_error("SQL type descriptor payload limit exceeded");
   if(auto found=ids_.find(type);found!=ids_.end())return found->second;
   if(types_.size()>=std::min<std::size_t>(65536,std::max<std::size_t>(1,limit)))
     throw std::length_error("SQL type context limit exceeded");
-  if(type.arrayDimensions<0 || type.arrayDimensions>32 || typeBytes(type)>65536)
+  if(type.arrayDimensions<0 || type.arrayDimensions>32)
     throw std::length_error("SQL type descriptor payload limit exceeded");
   if(type.precision && (*type.precision < -1000000 || *type.precision > 1000000))throw std::invalid_argument("invalid type precision");
   if(type.scale && (*type.scale < -1000000 || *type.scale > 1000000))throw std::invalid_argument("invalid type scale");
-  const auto charge=2*(typeBytes(type)+sizeof(TypeId)+64);
+  const auto charge=2*(bytes+sizeof(TypeId)+64);
   if(charge>8*1024*1024-bytes_)throw std::length_error("SQL type context byte limit exceeded");
   const auto id=TypeId(types_.size());
   // Store both copies before exposing the ID; a failed allocation leaves no dangling handle.
@@ -137,7 +148,7 @@ SqlType categoryType(ValueType value,Nullability nullable) {
   return type;
 }
 ValueType valueCategory(const SqlType &type) {
-  if(type.arrayDimensions)return ValueType::Unknown;
+  if(type.arrayDimensions || type.structured)return ValueType::Unknown;
   switch(type.family) {
   case TypeFamily::Null:return ValueType::Null;
   case TypeFamily::Boolean:return ValueType::Boolean;
@@ -153,6 +164,26 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
   TypeResolution result;auto &type=result.type;
   type.arrayDimensions=dialect==Dialect::PostgreSQL && syntax.arrayDimensions>0?1:syntax.arrayDimensions;
   if(syntax.name.empty())return result;
+  if (syntax.structured) {
+    const auto &input = *syntax.structured;
+    const bool map = input.kind == StructuredTypeKind::Map;
+    if (dialect != Dialect::Trino || (map && (input.fields.size() != 2 || !input.names.empty())) ||
+        (!map && (input.fields.empty() || input.fields.size() != input.names.size()))) {
+      result.error = "invalid Trino MAP or ROW type";
+      return result;
+    }
+    auto fields = std::make_shared<StructuredSqlType>();
+    fields->kind = input.kind;
+    for (const auto &item : input.fields) {
+      auto field = resolveDeclaredType(item, dialect, use);
+      if (!field.error.empty()) return field;
+      fields->fields.push_back(std::move(field.type));
+    }
+    for (const auto &name : input.names)
+      fields->names.push_back(name.empty() ? std::string{} : name.front());
+    type.structured = std::move(fields);
+    return result;
+  }
   if (syntax.sqlServerXml && (dialect != Dialect::SQLServer ||
       sqlServerMethodOwner(syntax.name) != SqlServerMethodOwner::Xml)) {
     result.error = "XML schema collection facets require the SQL Server XML type";

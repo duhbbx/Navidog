@@ -512,7 +512,19 @@ void sqlTypeJson(std::ostream &out,const SqlType &type) {
   boolean("unsigned",type.unsignedInteger);boolean("nationalCharacter",type.nationalCharacter);
   out<<",\"characterSet\":";strings(out,type.characterSet);out<<",\"collation\":";strings(out,type.collation);
   out<<",\"opaqueName\":";strings(out,type.opaqueName);out<<",\"opaqueArguments\":";strings(out,type.opaqueArguments);
-  out<<",\"opaqueModifiers\":";strings(out,type.opaqueModifiers);out<<",\"flavor\":"<<json(type.flavor)<<'}';
+  out<<",\"opaqueModifiers\":";strings(out,type.opaqueModifiers);out<<",\"flavor\":"<<json(type.flavor);
+  if (type.structured) {
+    out << ",\"structured\":{\"kind\":" << json(type.structured->kind == StructuredTypeKind::Map ? "map" : "row")
+        << ",\"names\":";
+    strings(out, type.structured->names);
+    out << ",\"fields\":[";
+    for (std::size_t i = 0; i < type.structured->fields.size(); ++i) {
+      if (i) out << ',';
+      sqlTypeJson(out, type.structured->fields[i]);
+    }
+    out << "]}";
+  }
+  out << '}';
 }
 void namePartJson(std::ostream &out, const Compilation &c, const NamePart &part) {
   out << "{\"text\":" << json(c.ast.identifier(part.identifier))

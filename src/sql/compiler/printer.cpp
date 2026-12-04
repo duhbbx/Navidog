@@ -6341,7 +6341,7 @@ public:
     return result;
   }
   void postgresIndexOptions(const std::vector<ConflictTarget<std::vector<std::string>>::Option> &, bool storage);
-  void type(const BasicTypeSpec<std::vector<std::string>> &);
+  void type(const BasicTypeSpec<std::vector<std::string>> &, std::size_t depth = 0);
   void duckDbMacro(const ModelStatement &, const ModelDdl &);
   void column(const ModelStatement &,
               const BasicColumnSpec<std::string, std::vector<std::string>> &,
@@ -6382,7 +6382,7 @@ void Printer::postgresIndexOptions(
   });
   put(")");
 }
-void Printer::type(const BasicTypeSpec<std::vector<std::string>> &t) {
+void Printer::type(const BasicTypeSpec<std::vector<std::string>> &t, std::size_t depth) {
   if (t.arrayDimensions < 0 || t.arrayDimensions > 128)
     fail("invalid array dimensions", DiagnosticCode::ResourceLimit);
   if (trino())
@@ -6391,6 +6391,30 @@ void Printer::type(const BasicTypeSpec<std::vector<std::string>> &t) {
     if (sqlite())
       return;
     fail("column type is missing", DiagnosticCode::InvalidQueryShape);
+  }
+  if (t.structured) {
+    if (!trino() || program.sourceDialect != Dialect::Trino)
+      fail("structured MAP and ROW types require Trino emission");
+    if (depth >= std::min<std::size_t>(32, options.maxNesting))
+      fail("structured type generation nesting limit exceeded", DiagnosticCode::ResourceLimit);
+    const auto &shape = *t.structured;
+    const bool map = shape.kind == StructuredTypeKind::Map;
+    if ((map && (shape.fields.size() != 2 || !shape.names.empty())) ||
+        (!map && (shape.fields.empty() || shape.fields.size() != shape.names.size())))
+      fail("invalid Trino structured type", DiagnosticCode::InvalidQueryShape);
+    put(map ? "MAP(" : "ROW(");
+    for (std::size_t index = 0; index < shape.fields.size(); ++index) {
+      tick();
+      if (index) put(", ");
+      if (!map && !shape.names[index].empty()) {
+        identifier(shape.names[index].front());
+        put(" ");
+      }
+      type(shape.fields[index], depth + 1);
+    }
+    put(")");
+    for (int i = 0; i < t.arrayDimensions; ++i) put(")");
+    return;
   }
   static const std::unordered_set<std::string> builtins = {"INT",
                                                            "INTEGER",

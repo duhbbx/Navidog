@@ -112,6 +112,33 @@ void damengNumericDomains() {
   check(!catalogTypeFromText(dm, "INTEGER(3)"), "DM8 integer does not take precision");
 }
 
+void trinoStructuredTypes() {
+  const auto text = "ARRAY(ROW(uid BIGINT, attrs MAP(VARCHAR, ARRAY(INTEGER)), \"Detail Name\" VARCHAR))";
+  const auto type = catalogTypeFromText(Dialect::Trino, text);
+  check(type && type->arrayDimensions == 1 && type->structured, "Trino array of rows lost its shape");
+  const auto &row = *type->structured;
+  check(row.kind == StructuredTypeKind::Row &&
+        row.names == std::vector<std::string>{"uid", "attrs", "Detail Name"},
+        "Trino row field names were not preserved");
+  check(row.fields.size() == 3 && row.fields[0].bits == 64 && row.fields[1].structured,
+        "Trino row field types were not preserved");
+  const auto &map = *row.fields[1].structured;
+  check(map.kind == StructuredTypeKind::Map && map.fields.size() == 2 &&
+        map.fields[0].family == TypeFamily::VarCharacter &&
+        map.fields[1].arrayDimensions == 1 && map.fields[1].bits == 32,
+        "Trino map key or array-valued map type was lost");
+  TypeContext arena;
+  const auto first = arena.intern(*type);
+  check(first == arena.intern(*catalogTypeFromText(Dialect::Trino, text)), "Trino type interning used object identity");
+  const auto source = parse(Dialect::Trino, std::string("SELECT CAST(NULL AS ") + text + ");");
+  const auto generated = generateSql(source->model, Dialect::Trino);
+  check(generated.ok(), "Trino structured cast did not generate");
+  const auto replay = parse(Dialect::Trino, generated.sql);
+  check(projected(*replay) == projected(*source), "Trino structured cast changed type on replay");
+  check(dumpAST(*source).find("\"kind\":\"map\"") != std::string::npos,
+        "Trino AST left structured types untyped");
+}
+
 void catalogTypeParsing() {
   auto decimal=catalogTypeFromText(Dialect::SQLServer,"decimal");check(decimal && !decimal->precision && !decimal->scale,"catalog type invented declaration defaults");
   auto varchar=catalogTypeFromText(Dialect::SQLServer,"nvarchar");check(varchar && !varchar->length,"catalog type invented column length");
@@ -781,6 +808,7 @@ void mysqlNumericArithmetic() {
 int main(){try{
   duckDbNumericDomains();
   damengNumericDomains();
+  trinoStructuredTypes();
   canonicalArena();declaredDomains();catalogTypeParsing();typedCastsAndOwnership();qualifiedNativeTypes();aggregateResultDomains();db2AggregateDomains();postgresNumericResolution();postgresParameterTypes();sqlServerNumericArithmetic();mysqlNumericArithmetic();castDialectContracts();typedLiterals();intervalAndExtractContexts();intervalDeclarationContexts();storedNullabilityConstraints();nullableScopes();routineTypeContexts();scriptTypesAndLimits();
   std::cout<<"PASS canonical type contexts, declarations, casts, scopes, script updates and budgets\n";return 0;
 }catch(const std::exception &e){std::cerr<<"FAIL SQL types: "<<e.what()<<'\n';return 1;}}

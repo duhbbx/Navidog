@@ -1977,6 +1977,12 @@ template <class Qualified> struct BasicTypeSpec {
   SourceRange origin;
   TypeAnchor anchor = TypeAnchor::None;
   std::shared_ptr<const BasicSqlServerXmlType<Qualified>> sqlServerXml = {};
+  struct Structured {
+    StructuredTypeKind kind;
+    std::vector<Qualified> names;
+    std::vector<BasicTypeSpec<Qualified>> fields;
+  };
+  std::shared_ptr<const Structured> structured = {};
 };
 struct SqlServerLocalScalar {
   SqlServerScalarName variable;

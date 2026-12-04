@@ -322,6 +322,25 @@ public:
     value(t.lengthSemantics);
     key("arrayDimensions");
     out << t.arrayDimensions;
+    if (t.structured) {
+      key("structured");
+      out << "{\"kind\":";
+      value(std::string(t.structured->kind == StructuredTypeKind::Map ? "map" : "row"));
+      key("names");
+      out << '[';
+      for (std::size_t i = 0; i < t.structured->names.size(); ++i) {
+        if (i) out << ',';
+        list(t.structured->names[i]);
+      }
+      out << ']';
+      key("fields");
+      out << '[';
+      for (std::size_t i = 0; i < t.structured->fields.size(); ++i) {
+        if (i) out << ',';
+        type(t.structured->fields[i]);
+      }
+      out << "]}";
+    }
     if (!t.h2ArrayCardinalities.empty()) {
       key("h2ArrayCardinalities");
       out << '[';
