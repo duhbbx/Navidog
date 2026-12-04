@@ -34,7 +34,9 @@ enum class Family {
     Xugu,
     OceanMySql,
     TdSql,
-    Golden
+    Golden,
+    Great,
+    PolarX
 };
 
 [[noreturn]] void fail(const QString &s) {
@@ -58,6 +60,7 @@ Family family(K k) {
     case K::KwDb:
     case K::HighGo:
     case K::Vastbase:
+    case K::Doltgres:
         return Family::Postgres;
     case K::Oracle:
     case K::OceanBaseOracle:
@@ -109,6 +112,10 @@ Family family(K k) {
         return Family::TdSql;
     case K::GoldenDb:
         return Family::Golden;
+    case K::GreatSql:
+        return Family::Great;
+    case K::PolarDbX:
+        return Family::PolarX;
     default:
         return Family::None;
     }
@@ -116,7 +123,8 @@ Family family(K k) {
 bool databaseScope(K k) {
     const auto f = family(k);
     return f == Family::Maria || f == Family::TiDB || f == Family::OceanMySql ||
-           f == Family::TdSql || f == Family::Golden || f == Family::Transwarp;
+           f == Family::TdSql || f == Family::Golden ||
+           f == Family::Transwarp || f == Family::Great || f == Family::PolarX;
 }
 bool globalScope(K k) { return k == K::Databend || k == K::Firebird; }
 QString scope(const ConnectionProfile &p, const CatalogNode &n) {
@@ -181,6 +189,15 @@ QueryResult read(Database &db, const QString &statement,
 CatalogNode resolvedSequenceNode(Database &db, const ConnectionProfile &p,
                                  const CatalogNode &n,
                                  const Cancellation &cancel) {
+    if (p.driver == K::PolarDbX) {
+        const auto result =
+            read(db, "SELECT DATABASE() AS database_name", cancel, 1);
+        const auto current = result.rows.size() == 1
+                                 ? result.rows[0].value(0).toString()
+                                 : QString{};
+        if (current.isEmpty() || current != scope(p, n))
+            fail("序列所属数据库与当前会话不一致，请重新选择目标数据库");
+    }
     if (p.driver != K::XuguDb)
         return n;
     if (cancel->load())
@@ -261,6 +278,7 @@ struct Target {
     int begin = 0, end = 0;
     QString verb;
     QStringList names;
+    QString sequenceType;
 };
 Target target(const QString &text, K k) {
     const auto bytes = text.toUtf8();
@@ -282,10 +300,19 @@ Target target(const QString &text, K k) {
     out.verb = word(0).toUpper();
     if (out.verb != "CREATE" && out.verb != "ALTER")
         fail("序列编辑器只保存 CREATE SEQUENCE 或 ALTER SEQUENCE");
-    if (word(1).compare(k == K::TdSql ? "TDSQL_SEQUENCE" : "SEQUENCE",
+    int i = 1;
+    if (k == K::PolarDbX && out.verb == "CREATE" &&
+        QStringList{"NEW", "SIMPLE", "GROUP", "TIME"}.contains(
+            word(i).toUpper())) {
+        out.sequenceType = word(i).toUpper();
+        ++i;
+    }
+    if (word(i).compare(k == K::TdSql ? "TDSQL_SEQUENCE" : "SEQUENCE",
                         Qt::CaseInsensitive) != 0)
         fail("序列编辑器只保存序列；不允许替换或重建已有序列");
-    int i = 2;
+    ++i;
+    if (i >= tokens.size())
+        fail("序列名称不完整");
     out.begin = int(tokens[i].begin);
     for (;;) {
         if (i >= tokens.size())
@@ -332,7 +359,7 @@ Target target(const QString &text, K k) {
             continue;
         const auto w = word(i).toUpper();
         if (QStringList{"RENAME", "OWNER", "OWNED", "SCHEMA", "CREATE", "DROP",
-                        "GRANT", "REVOKE"}
+                        "GRANT", "REVOKE", "CHANGE"}
                 .contains(w))
             fail("序列编辑器只修改序列参数；重命名和依赖管理请使用相应操作");
     }
@@ -352,22 +379,42 @@ QJsonObject parameters(const ConnectionProfile &p, const QueryResult &r,
          {"minimum_value", "min_value", "min_val", "minvalue", "minimum"}},
         {"max",
          {"maximum_value", "max_value", "max_val", "maxvalue", "maximum"}},
-        {"cache", {"cache_size", "cache_value", "cache_val", "cache"}},
+        {"cache",
+         {"cache_size", "cache_value", "cache_val", "cache", "cache_num"}},
     };
     for (const auto &item : numeric) {
+        // GreatSQL START_WITH is the next cache allocation boundary, and can
+        // advance on NEXTVAL. It is not an immutable initial-start parameter.
+        if (p.driver == K::GreatSql && item.first == "start")
+            continue;
         const auto value = field(r, row, item.second);
-        if (!value.isEmpty())
+        if (!value.isEmpty() && !(p.driver == K::PolarDbX && value == "N/A"))
             out[item.first] = number(value);
     }
-    const auto cycle = boolean(field(r, row,
-                                     {"cycle_option", "cycle_flag", "is_cycled",
-                                      "cycle", "is_cycling", "is_cycle"}));
+    auto cycleValue = field(r, row,
+                            {"cycle_option", "cycle_flag", "is_cycled", "cycle",
+                             "is_cycling", "is_cycle"});
+    if (p.driver == K::PolarDbX && cycleValue == "N/A")
+        cycleValue.clear();
+    const auto cycle = boolean(cycleValue);
     if (!cycle.isEmpty())
         out["cycle"] = cycle;
     const auto order = boolean(field(
         r, row, {"order_flag", "is_ordered", "ordered", "is_order", "order"}));
     if (!order.isEmpty())
         out["order"] = order;
+    if (p.driver == K::PolarDbX) {
+        const auto type = field(r, row, {"type"}).toUpper();
+        if (!QStringList{"NEW", "SIMPLE", "GROUP", "TIME"}.contains(type))
+            fail("无法识别此序列的类型，请核对服务器版本");
+        out["sequenceType"] = type;
+        for (const auto &key :
+             QStringList{"unit_count", "unit_index", "inner_step"}) {
+            const auto value = field(r, row, {key});
+            if (!value.isEmpty() && value != "N/A")
+                out[key] = number(value);
+        }
+    }
     if (p.driver == K::SQLServer &&
         boolean(field(r, row, {"is_cached"})) == "false")
         out["cache"] = "0";
@@ -384,6 +431,12 @@ QJsonObject parameters(const ConnectionProfile &p, const QueryResult &r,
         }
     }
     auto type = field(r, row, {"data_type"}).toUpper();
+    if (type == "INT2")
+        type = "SMALLINT";
+    else if (type == "INT4")
+        type = "INTEGER";
+    else if (type == "INT8")
+        type = "BIGINT";
     if (type == "NUMERIC" || type == "DECIMAL") {
         const auto precision =
             field(r, row, {"numeric_precision", "precision"});
@@ -406,6 +459,25 @@ QString options(const ConnectionProfile &p, const QJsonObject &params,
         if (!value.isEmpty())
             out << QString::fromLatin1(clause) + number(value);
     };
+    if (f == Family::PolarX) {
+        const auto type = params["sequenceType"].toString("SIMPLE");
+        if (type == "TIME")
+            return {};
+        if (!alter)
+            add("start", "START WITH ");
+        if (type == "GROUP") {
+            if (!alter && params.contains("unit_count") &&
+                params.contains("unit_index"))
+                out << "UNIT COUNT " + number(params["unit_count"].toString()) +
+                           " INDEX " + number(params["unit_index"].toString());
+        } else {
+            add("increment", "INCREMENT BY ");
+            add("max", "MAXVALUE ");
+            if (params.contains("cycle"))
+                out << (params["cycle"] == "true" ? "CYCLE" : "NOCYCLE");
+        }
+        return out.isEmpty() ? QString{} : "\n  " + out.join("\n  ");
+    }
     if (!alter && params.contains("type") &&
         (f == Family::Postgres || f == Family::H2 || f == Family::SqlServer ||
          f == Family::Db2) &&
@@ -418,7 +490,7 @@ QString options(const ConnectionProfile &p, const QJsonObject &params,
     // Oracle can reject even an unchanged MINVALUE before the first NEXTVAL
     // (the internal current value is below MINVALUE). Repeating special flags
     // is also edition-dependent. ALTER leaves all omitted parameters intact.
-    if (alter && p.driver == K::Oracle)
+    if (alter && (p.driver == K::Oracle || p.driver == K::GreatSql))
         return out.isEmpty() ? QString{} : "\n  " + out.join("\n  ");
     if (f != Family::Firebird && f != Family::Databend &&
         f != Family::Snowflake) {
@@ -432,7 +504,8 @@ QString options(const ConnectionProfile &p, const QJsonObject &params,
             if (cache == "0")
                 out << (f == Family::Oracle || f == Family::Maria ||
                                 f == Family::TiDB || f == Family::OceanMySql ||
-                                f == Family::Informix || f == Family::Transwarp
+                                f == Family::Informix ||
+                                f == Family::Transwarp || f == Family::Great
                             ? "NOCACHE"
                             : "NO CACHE");
             else
@@ -444,13 +517,13 @@ QString options(const ConnectionProfile &p, const QJsonObject &params,
         const bool compact = f == Family::Oracle || f == Family::Maria ||
                              f == Family::TiDB || f == Family::OceanMySql ||
                              f == Family::Informix || f == Family::Transwarp ||
-                             f == Family::Xugu;
+                             f == Family::Xugu || f == Family::Great;
         out << (params["cycle"] == "true" ? "CYCLE"
                 : compact                 ? "NOCYCLE"
                                           : "NO CYCLE");
     }
     if ((f == Family::Oracle || f == Family::Snowflake || f == Family::Db2 ||
-         f == Family::Informix) &&
+         f == Family::Informix || f == Family::Great) &&
         params.contains("order"))
         out << (params["order"] == "true" ? "ORDER"
                 : f == Family::Db2        ? "NO ORDER"
@@ -487,6 +560,12 @@ QString options(const ConnectionProfile &p, const QJsonObject &params,
 } // namespace
 
 bool supportsSequences(K k) { return family(k) != Family::None; }
+void verifySequenceSessionScope(Database &db, const ConnectionProfile &p,
+                                const CatalogNode &n,
+                                const Cancellation &cancel) {
+    if (p.driver == K::PolarDbX)
+        resolvedSequenceNode(db, p, n, cancel);
+}
 bool supportsSequences(const ConnectionProfile &p) {
     return supportsSequences(p.driver) &&
            !(p.driver == K::SQLServer &&
@@ -497,10 +576,11 @@ bool supportsSequences(const ConnectionProfile &p) {
 }
 bool supportsSequenceAlter(K k) {
     return supportsSequences(k) && k != K::DuckDb && k != K::Databend &&
-           k != K::Phoenix && k != K::TdSql;
+           k != K::Phoenix && k != K::TdSql && k != K::Doltgres;
 }
 bool supportsSequenceRename(K k) {
-    if (k == K::OpenGauss || k == K::GaussDb || k == K::GBase8c)
+    if (k == K::OpenGauss || k == K::GaussDb || k == K::GBase8c ||
+        k == K::Doltgres)
         return false;
     const auto f = family(k);
     return f == Family::Postgres || k == K::Oracle || k == K::SQLServer ||
@@ -526,7 +606,8 @@ bool sequenceFolderParent(const ConnectionProfile &p, const CatalogNode &n) {
 QString sequenceQualifiedName(const ConnectionProfile &p,
                               const CatalogNode &n) {
     QStringList parts;
-    if (!globalScope(p.driver) && !scope(p, n).isEmpty())
+    if (!globalScope(p.driver) && p.driver != K::PolarDbX &&
+        !scope(p, n).isEmpty())
         parts << quote(scope(p, n), p.driver);
     if (p.driver == K::Snowflake && !n.database.isEmpty())
         parts.prepend(quote(n.database, p.driver));
@@ -535,7 +616,18 @@ QString sequenceQualifiedName(const ConnectionProfile &p,
 }
 QString sequenceListSql(const ConnectionProfile &p, const CatalogNode &n) {
     const auto s = literal(scope(p, n), p.driver);
+    if (p.driver == K::Doltgres)
+        return "SELECT c.relname AS sequence_name FROM pg_class c JOIN "
+               "pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind='S' AND "
+               "n.nspname=" +
+               s + " ORDER BY c.relname";
     switch (family(p.driver)) {
+    case Family::Great:
+        return "SELECT name AS sequence_name FROM information_schema.sequences "
+               "WHERE db=" +
+               s + " ORDER BY name";
+    case Family::PolarX:
+        return "SHOW SEQUENCES";
     case Family::Postgres:
     case Family::H2:
     case Family::Standard:
@@ -623,7 +715,21 @@ QString sequenceDetailsSql(const ConnectionProfile &p, const CatalogNode &n) {
     validateNode(p, n);
     const auto s = literal(scope(p, n), p.driver),
                name = literal(n.object, p.driver);
+    if (p.driver == K::Doltgres)
+        return "SELECT q.seqstart AS start_value,q.seqincrement AS "
+               "increment,q.seqmin AS minimum_value,q.seqmax AS "
+               "maximum_value,q.seqcache AS cache_size,q.seqcycle AS "
+               "cycle_option,t.typname AS data_type FROM pg_sequence q JOIN "
+               "pg_class c ON c.oid=q.seqrelid JOIN pg_namespace n ON "
+               "n.oid=c.relnamespace JOIN pg_type t ON t.oid=q.seqtypid WHERE "
+               "n.nspname=" +
+               s + " AND c.relname=" + name;
     switch (family(p.driver)) {
+    case Family::Great:
+        return "SELECT * FROM information_schema.sequences WHERE db=" + s +
+               " AND name=" + name;
+    case Family::PolarX:
+        return "SHOW SEQUENCES";
     case Family::Postgres:
     case Family::H2:
     case Family::Standard:
@@ -733,6 +839,8 @@ CatalogResult loadSequenceCatalog(Database &db, const ConnectionProfile &p,
             auto node = parent;
             node.kind = "sequence";
             node.name = node.object = name;
+            if (p.driver == K::PolarDbX)
+                node.detail = field(rows, row, {"type"});
             node.key.clear();
             node.detail.clear();
             node.comment.clear();
@@ -751,15 +859,17 @@ SourceDefinition readSequenceDefinition(Database &db,
                                         const CatalogNode &requested,
                                         const Cancellation &cancel) {
     const auto n = resolvedSequenceNode(db, p, requested, cancel);
-    auto r = read(
-        db, sequenceDetailsSql(p, n), cancel,
-        (p.driver == K::TdSql || family(p.driver) == Family::Transwarp) ? 10000
-                                                                        : 2);
-    if (p.driver == K::TdSql || family(p.driver) == Family::Transwarp) {
+    auto r = read(db, sequenceDetailsSql(p, n), cancel,
+                  (p.driver == K::TdSql || p.driver == K::PolarDbX ||
+                   family(p.driver) == Family::Transwarp)
+                      ? 10000
+                      : 2);
+    if (p.driver == K::TdSql || p.driver == K::PolarDbX ||
+        family(p.driver) == Family::Transwarp) {
         QVector<QVector<QVariant>> matches;
         for (const auto &row : r.rows) {
             const auto name =
-                field(r, row, {"sequence_name", "seq_name", "name"});
+                field(r, row, {"sequence_name", "seq_name", "name"}, false);
             const auto schema = field(
                 r, row, {"sequence_schema", "database_name", "database", "db"});
             if ((name == n.object || name == scope(p, n) + "." + n.object) &&
@@ -774,7 +884,7 @@ SourceDefinition readSequenceDefinition(Database &db,
     out.exists = true;
     out.node = n;
     auto params = parameters(p, r, r.rows.front());
-    if (family(p.driver) == Family::Postgres) {
+    if (family(p.driver) == Family::Postgres && !params.contains("cache")) {
         try {
             const auto cache =
                 read(db,
@@ -852,13 +962,22 @@ SourceDefinition readSequenceDefinition(Database &db,
     }
     if (ddl.isEmpty()) {
         auto createParams = params;
+        if (p.driver == K::GreatSql) {
+            const auto allocated = field(r, r.rows.front(), {"start_with"});
+            if (!allocated.isEmpty())
+                createParams["start"] = number(allocated);
+        }
         if (family(p.driver) == Family::Oracle ||
             family(p.driver) == Family::OceanMySql) {
             const auto allocated = field(r, r.rows.front(), {"last_number"});
             if (!allocated.isEmpty() && params["session"] != "true")
                 createParams["start"] = number(allocated);
         }
-        ddl = command(p, "CREATE") + sequenceQualifiedName(p, n) +
+        const auto create =
+            p.driver == K::PolarDbX
+                ? "CREATE " + params["sequenceType"].toString() + " SEQUENCE "
+                : command(p, "CREATE");
+        ddl = create + sequenceQualifiedName(p, n) +
               options(p, createParams, false) + ";";
     }
     out.sql = ddl;
@@ -868,9 +987,11 @@ SourceDefinition readSequenceDefinition(Database &db,
         // JDBC may report the PostgreSQL compatibility version (9.2.4),
         // rather than the openGauss version that controls ALTER support.
         try {
-            const auto actual = read(db, "SELECT version() AS version", cancel, 1);
+            const auto actual =
+                read(db, "SELECT version() AS version", cancel, 1);
             if (actual.rows.size() == 1)
-                version = detectVersion(p.driver, actual.rows[0].value(0).toString());
+                version =
+                    detectVersion(p.driver, actual.rows[0].value(0).toString());
         } catch (const std::exception &) {
             if (cancel->load())
                 throw;
@@ -895,10 +1016,13 @@ SourceDefinition readSequenceDefinition(Database &db,
     // not infer an increment or reset a sequence from a current value.
     if (options(p, editParams, true).isEmpty() && !isSpanner(p.driver))
         edit += "\n  -- 在此填写要修改的序列参数";
-    out.creationContext = {{"parameters", params},
-                           {"properties", props},
-                           {"editSql", edit + ";"},
-                           {"maxValueOnly", maxValueOnly}};
+    out.creationContext = {
+        {"parameters", params},
+        {"properties", props},
+        {"editSql", edit + ";"},
+        {"maxValueOnly", maxValueOnly},
+        {"alterSupported",
+         p.driver != K::PolarDbX || params["sequenceType"] != "TIME"}};
     return out;
 }
 QString sequenceTemplate(const ConnectionProfile &p, const CatalogNode &n) {
@@ -909,7 +1033,9 @@ QString sequenceTemplate(const ConnectionProfile &p, const CatalogNode &n) {
     if (p.driver == K::SpannerPostgres)
         return "CREATE SEQUENCE " + sequenceQualifiedName(p, n) +
                " BIT_REVERSED_POSITIVE;";
-    return command(p, "CREATE") + sequenceQualifiedName(p, n) +
+    return (p.driver == K::PolarDbX ? QString("CREATE SIMPLE SEQUENCE ")
+                                    : command(p, "CREATE")) +
+           sequenceQualifiedName(p, n) +
            options(p, {{"start", "1"}, {"increment", "1"}}, false) + ";";
 }
 QString sequenceEditSql(const SourceDefinition &d) {
@@ -968,6 +1094,10 @@ QString sequenceChangeSql(const ConnectionProfile &p,
     }
     if (before.exists && !supportsSequenceAlter(p.driver))
         fail("此数据库不支持 ALTER SEQUENCE；可查看属性、导出定义或删除序列");
+    if (before.exists && p.driver == K::PolarDbX &&
+        before.creationContext["parameters"].toObject()["sequenceType"] ==
+            "TIME")
+        fail("TIME 序列不支持修改参数；可查看定义或删除序列");
     if (sql.contains(QChar(0)) || sql.toUtf8().size() > 1024 * 1024)
         fail("序列定义包含空字符或超过 1 MB");
     const auto t = target(sql, p.driver);
@@ -997,7 +1127,7 @@ SourceDesignResult applySequenceChanges(Database &db,
     bool attempted = false;
     try {
         const auto statement = sequenceChangeSql(p, before, n, sql, remove);
-        if (p.driver == K::XuguDb)
+        if (p.driver == K::XuguDb || p.driver == K::PolarDbX)
             resolvedSequenceNode(db, p, n, cancel);
         if (cancel->load())
             fail("操作已停止");

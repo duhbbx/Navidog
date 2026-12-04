@@ -23,6 +23,9 @@ An existing sequence is never dropped and recreated during editing. Saving rejec
 | Oracle-style | Oracle, OceanBase Oracle mode, DM8, YashanDB, SUNDB | ALL_SEQUENCES |
 | OceanBase MySQL | OceanBase MySQL mode | oceanbase.DBA_SEQUENCES |
 | MySQL extensions | MariaDB, TiDB | MariaDB TABLE_TYPE=SEQUENCE and non-consuming sequence metadata SELECT; TiDB INFORMATION_SCHEMA.SEQUENCES |
+| GreatSQL | GreatSQL | information_schema.SEQUENCES with DB/NAME/CACHE_NUM fields |
+| PolarDB-X | Distributed CN / DRDS | SHOW SEQUENCES; SIMPLE/NEW/GROUP/TIME metadata |
+| DoltgreSQL | DoltgreSQL | pg_sequence / pg_class / pg_namespace / pg_type |
 | Microsoft SQL Server | 2012 and later | sys.sequences and sys.schemas |
 | IBM | Db2 LUW, Informix, GBase 8s | SYSCAT.SEQUENCES or syssequences joined to systables |
 | Local SQL | H2 including Legacy, DuckDB, Firebird | INFORMATION_SCHEMA.SEQUENCES, duckdb_sequences(), RDB$GENERATORS |
@@ -32,14 +35,32 @@ An existing sequence is never dropped and recreated during editing. Saving rejec
 | Distributed variants | TDSQL MySQL, GoldenDB | Vendor SHOW sequence commands |
 | Google Cloud | Spanner GoogleSQL and PostgreSQL | INFORMATION_SCHEMA.SEQUENCES and SEQUENCE_OPTIONS; bit-reversed positive sequences |
 
-DuckDB, Databend, Phoenix, and TDSQL do not expose ALTER through this designer. H2 does not expose sequence rename. openGauss, GaussDB and GBase 8c do not expose rename through this designer. For older or unrecognized Gauss-family server versions, generated ALTER drafts contain only MAXVALUE; openGauss 7 uses the newer parameter syntax when `SELECT version()` confirms its version. JDBC's PostgreSQL compatibility version alone is not sufficient. Unsupported manually entered options remain subject to server validation. SQL Server 2008 has no sequence folder. Other unsupported products do not receive a sequence folder. GBase 8a remains excluded pending authoritative version-specific catalog verification.
+DuckDB, Databend, Phoenix, TDSQL, and DoltgreSQL do not expose ALTER through this designer. H2 and DoltgreSQL do not expose sequence rename. openGauss, GaussDB and GBase 8c do not expose rename through this designer. For older or unrecognized Gauss-family server versions, generated ALTER drafts contain only MAXVALUE; openGauss 7 uses the newer parameter syntax when `SELECT version()` confirms its version. JDBC's PostgreSQL compatibility version alone is not sufficient. Unsupported manually entered options remain subject to server validation. SQL Server 2008 has no sequence folder. Other unsupported products do not receive a sequence folder. GBase 8a remains excluded pending authoritative version-specific catalog verification.
 
 Drivers, vendor JARs, runtime components and database permissions remain prerequisites. A registered adapter does not establish compatibility with every server version. Catalog failures are shown as errors rather than empty successful lists. Vendor database versions and licensed services without a test instance require service-side validation before claiming production compatibility.
 
 Oracle generated CREATE DDL retains available SCALE/EXTEND, SHARD, SESSION and KEEP flags. False flags do not cause edition-specific NO clauses to be emitted. Session sequences ignore LAST_NUMBER. Default Oracle ALTER drafts contain only INCREMENT BY: omitted settings remain on the server, and repeating an unchanged MINVALUE can fail before the first NEXTVAL. Numeric start behavior for Firebird 3 follows that server's pre-4.0 semantics.
 
+## Added connection presets
+
+**PolarDB-X / DRDS** and **DoltgreSQL** are distinct connection types, using the existing native MySQL and PostgreSQL clients. Their keys are `polardbx` and `doltgres`; they do not change saved PolarDB MySQL or Dolt connections. Select the target database when connecting. SQL editor dialects and existing SSH/session options follow the corresponding protocol.
+
+GreatSQL sequences use a dedicated dictionary layout rather than the MariaDB or generic MySQL catalog. Its START_WITH field is a cache allocation boundary and can advance during normal use, so it is excluded from edit-conflict checks and used only for generated recreation DDL. Default ALTER drafts omit START and unchanged bound clauses; reading metadata does not fetch a new value.
+
+PolarDB-X's default new-object template explicitly creates a SIMPLE sequence, avoiding the database mode's implicit choice of GROUP or NEW. Users may choose CREATE GROUP, CREATE TIME or, in AUTO-mode databases, CREATE NEW in the definition editor. Generated DDL preserves the reported type and available GROUP unit settings. TYPE=TIME definitions are read-only; GROUP has no default ALTER parameters because changing its start must be intentional. VALUE and other allocation progress are excluded from edit-conflict checks. Type conversion with CHANGE TO is rejected by the definition editor.
+
+PolarDB-X metadata and DDL operate in the selected database. Before reading or writing, the adapter verifies SELECT DATABASE() against the requested scope, preventing an identically named sequence in another database from being used accidentally. The dedicated preset targets distributed CN/DRDS endpoints; the Standard Edition storage-engine sequence interface is not enabled through this preset.
+
+DoltgreSQL 1.4 supports sequence creation and deletion, with CACHE limited to 1. Its parameter ALTER and sequence rename paths are unsupported in the upstream implementation; these actions are disabled in the designer. The adapter does not replace an existing sequence to emulate a parameter edit.
+
 ## References
 
+- [GreatSQL sequence syntax and dictionary](https://greatsql.cn/docs/8.0.32-25/5-enhance/sql-compat/5-3-easyuse-ora-syntax-sequence.html)
+- [PolarDB-X sequence types](https://doc.polardbx.com/en/dev-guide/topics/create-sequence.html)
+- [PolarDB-X sequence metadata](https://doc.polardbx.com/en/dev-guide/topics/query-sequence.html)
+- [DoltgreSQL 1.4 ALTER implementation](https://github.com/dolthub/doltgresql/blob/v1.4.0/server/ast/alter_sequence.go)
+- [DoltgreSQL 1.4 rename implementation](https://github.com/dolthub/doltgresql/blob/v1.4.0/server/ast/rename_table.go)
+- [DoltgreSQL sequence support](https://www.dolthub.com/blog/2024-06-04-announcing-sequences-support/)
 - [PostgreSQL CREATE SEQUENCE](https://www.postgresql.org/docs/current/sql-createsequence.html)
 - [MariaDB CREATE SEQUENCE](https://mariadb.com/docs/server/reference/sql-structure/sequences/create-sequence)
 - [TiDB CREATE SEQUENCE](https://docs.pingcap.com/tidb/stable/sql-statement-create-sequence/)
@@ -54,6 +75,19 @@ Oracle generated CREATE DDL retains available SCALE/EXTEND, SHARD, SESSION and K
 - [XuguDB sequence dictionary](https://help.xugudb.com/content/reference/system-dictionary/system-heap-table/schema-objects/sys_sequences)
 
 ## Validation
+
+### 0.57.7 additions
+
+- All 23 CTest targets passed on the final revision (70.66 seconds), including native connection registration, sequence contracts and restored TIME read-only workspaces.
+- GreatSQL 8.4.4-5 passed create, list, properties/DDL, ALTER, progress preservation and deletion against a newly created disposable container. A real cache-allocation change exposed START_WITH volatility; the conflict signature now excludes it. This brings real sequence-service coverage to 14 database products across the baseline and this update.
+- The DoltgreSQL native preset and pg_sequence catalog queries passed a protocol lifecycle test against owned PostgreSQL 18. This checks Navidog's protocol routing and query contract; it is not a live DoltgreSQL server test.
+- PolarDB-X and DoltgreSQL vendor service tests remain pending. Primary image downloads failed with TLS/timeouts, and a mirror returned an invalid layer. No unverified image was executed. Typed PolarDB-X metadata, namespace mismatches, volatile allocation fields and TIME editing restrictions are covered by contract tests. DoltgreSQL 1.4 CREATE/ALTER/rename capabilities were checked against upstream source.
+- The 0.57.7 standalone macOS bundle passed version, embedded-icon and code-signature checks, launched in an isolated demo workspace, ran its demo query and exited successfully. A newer 0.57.8 app was installed concurrently by other work; it was not replaced. The review bundle remains in `build/sequence-preview-0577/Navidog.app`.
+- All temporary service containers from this update were removed immediately after testing. Stalled task-owned image downloads and incomplete host-side image archives were cleaned up.
+
+Run the smaller new-adapter checks with `python3 scripts/test-sequence-objects.py --engines greatsql doltgres-protocol`. To run the actual vendor fixtures, pre-download the official images and select `--engines doltgres polardbx`. The owned PolarDB-X all-in-one fixture also requires its initial image password through the `NAVIDOG_SEQUENCE_POLARDBX_BOOTSTRAP_PASSWORD` environment variable; it creates a temporary account with a separate random password. No password belongs in source or a checked-in fixture.
+
+### Baseline 0.57.6 coverage
 
 Validated on macOS arm64 with Qt 6.10.2, based on main 53ca0f37:
 
@@ -73,4 +107,4 @@ python3 scripts/test-sequence-objects.py --opengauss-jar /path/to/opengauss-jdbc
 
 The script runs one service at a time, binds its random published port to loopback, and removes each temporary container and its owned volumes immediately after use, including failure paths. Test passwords are generated in memory and never written to fixtures or reports. Historical test containers may be stopped separately while preserving their data for later restart.
 
-Owned temporary databases are used throughout; no saved user connection is read or contacted by these tests. The remaining licensed/vendor services still need server-version validation before production use. These include OceanBase Oracle mode, DM8, KingbaseES, UXDB, GaussDB, GBase variants, YashanDB, SUNDB, OSCAR, XuguDB, Db2, Informix, HANA, Vertica, Snowflake, Phoenix, Spanner, Transwarp, TDSQL and GoldenDB. Compatible protocol presets are not separate live-tested products.
+Owned temporary databases are used throughout; no saved user connection is read or contacted by these tests. The remaining licensed/vendor services still need server-version validation before production use. These include PolarDB-X CN, DoltgreSQL, OceanBase Oracle mode, DM8, KingbaseES, UXDB, GaussDB, GBase variants, YashanDB, SUNDB, OSCAR, XuguDB, Db2, Informix, HANA, Vertica, Snowflake, Phoenix, Spanner, Transwarp, TDSQL and GoldenDB. Compatible protocol presets are not separate live-tested products.

@@ -437,6 +437,7 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         const auto sql = catalogObjectChangeSql(profile, node, change, newName);
         if (cancel->load()) { result.cancelled = true; return result; }
         auto db = connectDatabase(profile);
+        if (node.kind=="sequence") verifySequenceSessionScope(*db,profile,node,cancel);
         if (change != Change::Compile) verifyRoutineIdentity(*db, profile, node, cancel);
         if (change==Change::Rename && profile.driver==K::Oracle && (node.kind=="view" || node.kind=="sequence")) {
             const auto scope = read(*db, "SELECT SYS_CONTEXT('USERENV','SESSION_USER'),"
@@ -492,6 +493,7 @@ CatalogBatchDropResult dropCatalogBatch(const ConnectionProfile& profile, const 
         const auto commands = catalogBatchDropSql(profile,nodes,cascade);
         if (context.cancel->load()) { result.cancelled=true; return result; }
         db = connectDatabase(profile);
+        if (nodes.front().kind=="sequence") verifySequenceSessionScope(*db,profile,nodes.front(),context.cancel);
         if (driver==K::SQLite || driver==K::SQLServer) {
             read(*db, driver==K::SQLite ? "BEGIN IMMEDIATE" : "BEGIN TRANSACTION", context.cancel);
             transaction = true;

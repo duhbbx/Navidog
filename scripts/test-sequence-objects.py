@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shutil
 import socket
 import subprocess
 import time
@@ -25,7 +26,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, default=Path("build"))
     engines = ["postgres", "mariadb", "tidb", "cockroach", "databend", "firebird", "firebird3",
-               "oracle", "sqlserver", "opengauss", "yugabyte", "oceanbase"]
+               "oracle", "sqlserver", "opengauss", "yugabyte", "oceanbase", "greatsql", "doltgres", "polardbx", "doltgres-protocol"]
     parser.add_argument("--engines", nargs="+", default=engines, choices=engines)
     parser.add_argument("--opengauss-jar", type=Path,
                         help="Official openGauss JDBC JAR; required when testing openGauss")
@@ -58,6 +59,12 @@ def main():
                      ["bin/yugabyted", "start", "--base_dir=/tmp/navidog-sequences", "--background=false"]),
         "oceanbase": ("oceanbase/oceanbase-ce:latest", 2881, "NAVIDOG_SEQUENCE_OCEANBASE_PORT",
                       ["-e", "MODE=slim", "--memory=6g"], []),
+        "greatsql": ("greatsql/greatsql:8.4.4-5", 3306, "NAVIDOG_SEQUENCE_GREATSQL_PORT", ["--memory=2g"], []),
+        "doltgres": ("dolthub/doltgresql:1.4.0", 5432, "NAVIDOG_SEQUENCE_DOLTGRES_PORT", ["--memory=1g"], []),
+        "doltgres-protocol": ("postgres:18", 5432, "NAVIDOG_SEQUENCE_DOLTGRES_PROTOCOL_PORT",
+                              ["-e", "POSTGRES_HOST_AUTH_METHOD=trust", "-e", "POSTGRES_DB=navidog_sequences", "-e", "POSTGRES_USER=navidog_sequence_owner"], []),
+        "polardbx": ("polardbx/polardb-x:v2.4.2_5.4.19-20250825", 8527, "NAVIDOG_SEQUENCE_POLARDBX_PORT",
+                     ["-e", "mem_size=1024", "--memory=6g"], []),
     }
     failures = []
     for engine in args.engines:
@@ -73,7 +80,7 @@ def main():
             for key in list(env):
                 if key.startswith("NAVIDOG_SEQUENCE_TEST_"):
                     env.pop(key)
-            sensitive = engine in ("databend", "firebird", "firebird3", "oracle", "sqlserver", "opengauss")
+            sensitive = engine in ("databend", "firebird", "firebird3", "oracle", "sqlserver", "opengauss", "greatsql", "doltgres", "polardbx")
             if sensitive:
                 env["NAVIDOG_SEQUENCE_TEST_PASSWORD"] = password
             options = list(options)
@@ -109,6 +116,19 @@ def main():
                 env.update(NAVIDOG_SEQUENCE_TEST_USER="yugabyte", NAVIDOG_SEQUENCE_TEST_DATABASE="yugabyte")
             elif engine == "oceanbase":
                 env.update(NAVIDOG_SEQUENCE_TEST_USER="root", NAVIDOG_SEQUENCE_TEST_DATABASE="test")
+            elif engine == "greatsql":
+                options += ["-e", "MYSQL_ROOT_PASSWORD=" + password, "-e", "MYSQL_ROOT_HOST=%", "-e", "MYSQL_DATABASE=navidog_sequences"]
+                env.update(NAVIDOG_SEQUENCE_TEST_USER="root", NAVIDOG_SEQUENCE_TEST_DATABASE="navidog_sequences")
+            elif engine == "doltgres":
+                options += ["-e", "DOLTGRES_USER=postgres", "-e", "DOLTGRES_PASSWORD=" + password]
+                env.update(NAVIDOG_SEQUENCE_TEST_USER="postgres", NAVIDOG_SEQUENCE_TEST_DATABASE="postgres")
+            elif engine == "doltgres-protocol":
+                env.update(NAVIDOG_SEQUENCE_TEST_USER="navidog_sequence_owner", NAVIDOG_SEQUENCE_TEST_DATABASE="navidog_sequences")
+            elif engine == "polardbx":
+                bootstrap_password = os.environ.get("NAVIDOG_SEQUENCE_POLARDBX_BOOTSTRAP_PASSWORD", "")
+                if not bootstrap_password:
+                    raise RuntimeError("Set the disposable image's initial password in NAVIDOG_SEQUENCE_POLARDBX_BOOTSTRAP_PASSWORD")
+                env.update(NAVIDOG_SEQUENCE_TEST_USER="navidog_sequence_owner", NAVIDOG_SEQUENCE_TEST_DATABASE="navidog_sequences")
 
             def service_sql(sql="SELECT 1;"):
                 if engine == "oracle":
@@ -125,6 +145,9 @@ def main():
                 elif engine == "oceanbase":
                     cmd = ["obclient", "-h127.0.0.1", "-P2881", "-uroot", "-Dtest", "-e", sql]
                     sql = ""
+                elif engine in ("greatsql", "polardbx"):
+                    cmd = ["/bin/bash", "-c", 'IFS= read -r MYSQL_PWD; export MYSQL_PWD; exec mysql -h127.0.0.1 -P' + str(private_port) + ' -u' + ("root" if engine == "greatsql" else "polardbx_root") + ' --batch']
+                    sql = (password if engine == "greatsql" else bootstrap_password) + "\n" + sql
                 else:
                     cmd = ["/bin/bash", "-c", 'IFS= read -r ISC_PASSWORD; export ISC_PASSWORD; exec isql -b -q -user SYSDBA /var/lib/firebird/data/navidog_sequences.fdb']
                     sql = password + "\n" + sql.replace("SELECT 1;", "SELECT 1 FROM RDB$DATABASE;")
@@ -139,7 +162,7 @@ def main():
                 if not sensitive:
                     print(docker("logs", "--tail", "30", name), flush=True)
                 raise
-            deadline = time.monotonic() + (240 if engine in ("oracle", "oceanbase", "sqlserver") else 120)
+            deadline = time.monotonic() + (300 if engine == "polardbx" else 240 if engine in ("oracle", "oceanbase", "sqlserver", "greatsql") else 120)
             while True:
                 if docker("inspect", "--format", "{{.State.Running}}", name) != "true":
                     if not sensitive:
@@ -151,11 +174,16 @@ def main():
                         if engine in ("mariadb", "tidb"):
                             greeting = connection.recv(5)
                             ready = len(greeting) == 5 and greeting[4] == 10
-                        elif engine == "postgres":
+                        elif engine in ("postgres", "doltgres-protocol"):
                             ready = subprocess.run(["docker", "exec", name, "pg_isready", "-h", "127.0.0.1", "-U", "navidog_sequence_owner", "-d", "navidog_sequences"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+                        elif engine == "doltgres":
+                            client = shutil.which("psql")
+                            if not client: raise RuntimeError("Install psql to check readiness of the owned DoltgreSQL fixture")
+                            client_env = dict(os.environ, PGPASSWORD=password, PGCONNECT_TIMEOUT="2")
+                            ready = subprocess.run([client, "-h", "127.0.0.1", "-p", str(port), "-U", "postgres", "-d", "postgres", "-c", "SELECT 1"], env=client_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5).returncode == 0
                         elif engine == "cockroach":
                             ready = subprocess.run(["docker", "exec", name, "/cockroach/cockroach", "sql", "--insecure", "--host=127.0.0.1", "--execute=SELECT 1"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
-                        elif engine in ("firebird", "firebird3", "oracle", "sqlserver", "opengauss", "yugabyte", "oceanbase"):
+                        elif engine in ("firebird", "firebird3", "oracle", "sqlserver", "opengauss", "yugabyte", "oceanbase", "greatsql", "polardbx"):
                             ready = service_sql()
                             if engine == "oracle":
                                 ready = ready and "DATABASE IS READY TO USE!" in docker("logs", name)
@@ -180,6 +208,8 @@ def main():
                     time.sleep(0.3)
             if engine == "opengauss" and not service_sql("CREATE USER navidog_sequence_owner WITH SYSADMIN PASSWORD '" + password + "';\n"):
                 raise RuntimeError("Owned openGauss user setup failed")
+            if engine == "polardbx" and not service_sql("CREATE DATABASE navidog_sequences MODE=DRDS;\nCREATE USER 'navidog_sequence_owner'@'%' IDENTIFIED BY '" + password + "';\nGRANT ALL PRIVILEGES ON navidog_sequences.* TO 'navidog_sequence_owner'@'%';\n"):
+                raise RuntimeError("Owned PolarDB-X user setup failed")
             env[variable] = str(port)
             log = build / f"sequence-{engine}.txt"
             result = subprocess.run([str(binary), f"ownedNetworkLifecycle:{engine}", "-o", f"{log},txt"],
@@ -195,12 +225,16 @@ def main():
         except (subprocess.SubprocessError, OSError, RuntimeError, ValueError) as error:
             print(f"{engine}: {type(error).__name__}; inspect its test report for details", flush=True)
             detail = error.output if isinstance(error, subprocess.CalledProcessError) else str(error)
-            print(str(detail).replace(password, "[redacted]"), flush=True)
+            detail = str(detail).replace(password, "[redacted]")
+            if engine == "polardbx" and 'bootstrap_password' in locals() and bootstrap_password: detail = detail.replace(bootstrap_password, "[redacted]")
+            print(detail, flush=True)
             if sensitive and started:
                 logs = subprocess.run(["docker", "logs", "--tail", "20", name], capture_output=True, text=True)
                 # Startup diagnostics can contain generated authentication data.
                 # Redact our secret and omit credential-related lines entirely.
-                lines = (logs.stdout + logs.stderr).replace(password, "[redacted]").splitlines()
+                diagnostics = (logs.stdout + logs.stderr).replace(password, "[redacted]")
+                if engine == "polardbx" and 'bootstrap_password' in locals() and bootstrap_password: diagnostics = diagnostics.replace(bootstrap_password, "[redacted]")
+                lines = diagnostics.splitlines()
                 print("\n".join(line for line in lines if not any(word in line.lower() for word in
                       ("password", "identified by", "auth_string"))), flush=True)
             failures.append(engine)

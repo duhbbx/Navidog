@@ -164,6 +164,12 @@ private slots:
         profile.driver=DatabaseKind::SQLServer;profile.version=DatabaseVersion::SQLServer2008;
         SourcePane unavailable(profile,n,false);unavailable.restoreState(pane.sessionState());
         QCOMPARE(unavailable.editor->toPlainText(),pane.editor->toPlainText());QVERIFY(unavailable.editor->isReadOnly());QVERIFY(!unavailable.save->isEnabled());
+        profile.driver=DatabaseKind::PolarDbX;profile.version=DatabaseVersion::Auto;
+        definition.creationContext["alterSupported"]=false;
+        SourcePane timed(profile,n,true);timed.acceptDefinition(definition);
+        QVERIFY(timed.editor->isReadOnly());QVERIFY(!timed.save->isEnabled());
+        SourcePane timedRestored(profile,n,true);timedRestored.restoreState(timed.sessionState());
+        QVERIFY(timedRestored.editor->isReadOnly());QVERIFY(!timedRestored.save->isEnabled());
     }
     void sequenceObjectListSupportsCreateDeleteAndReadOnlyEngines() {
         using namespace navidog;

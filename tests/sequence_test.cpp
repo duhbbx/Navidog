@@ -1,3 +1,5 @@
+#include "navidog/database_sql.hpp"
+#include "navidog/native_wire_profiles.hpp"
 #include "navidog/node_actions.hpp"
 #include "navidog/object_management.hpp"
 #include "navidog/sequence_design.hpp"
@@ -18,6 +20,7 @@ class CatalogDatabase final : public Database {
     QString increment = "1", current = "10", sequenceName = "order.id",
             version = "test";
     QueryResult sequenceMetadata;
+    QString currentDatabase = "app";
     bool denied = false, truncate = false, unhealthy = false;
     QueryResult execute(const QString &sql, QueryLimits,
                         const Cancellation &) override {
@@ -36,6 +39,11 @@ class CatalogDatabase final : public Database {
         if (sql.startsWith("SELECT version()")) {
             r.columns = {"version"};
             r.rows = {{version}};
+            return r;
+        }
+        if (sql.startsWith("SELECT DATABASE()")) {
+            r.columns = {"database_name"};
+            r.rows = {{currentDatabase}};
             return r;
         }
         if (sql.startsWith("SELECT sequence_name")) {
@@ -88,6 +96,103 @@ CatalogNode node() {
 class SequenceTest final : public QObject {
     Q_OBJECT
   private slots:
+    void addedNativeProfilesHaveDistinctKindsAndDialects() {
+        for (auto kind : {DatabaseKind::PolarDbX, DatabaseKind::Doltgres}) {
+            QCOMPARE(databaseKindFromKey(databaseKindKey(kind)), kind);
+            QVERIFY(nativeWireProfile(kind));
+            QVERIFY(compilerProfileFor(kind).has_value());
+            QVERIFY(supportsSequences(kind));
+        }
+        QCOMPARE(nativeWireProfile(DatabaseKind::PolarDbX)->protocol,
+                 DatabaseKind::MySQL);
+        QCOMPARE(nativeWireProfile(DatabaseKind::Doltgres)->protocol,
+                 DatabaseKind::PostgreSQL);
+        QCOMPARE(scriptDialect(DatabaseKind::PolarDbX), sql::Dialect::MySQL);
+        QCOMPARE(scriptDialect(DatabaseKind::Doltgres),
+                 sql::Dialect::PostgreSQL);
+        QVERIFY(databaseKindKey(DatabaseKind::Doltgres) !=
+                databaseKindKey(DatabaseKind::Dolt));
+        QVERIFY(!supportsSequenceAlter(DatabaseKind::Doltgres));
+        QVERIFY(!supportsSequenceRename(DatabaseKind::Doltgres));
+        CatalogDatabase db;
+        db.sequenceMetadata.columns = {
+            "start_value", "increment",    "minimum_value", "maximum_value",
+            "cache_size",  "cycle_option", "data_type"};
+        db.sequenceMetadata.rows = {
+            {"1", "1", "1", "32767", "1", false, "int2"}};
+        const auto d = readSequenceDefinition(
+            db, profile(DatabaseKind::Doltgres), node(), cancellation());
+        QVERIFY(d.sql.contains("AS SMALLINT"));
+        QVERIFY(d.sql.contains("CACHE 1"));
+    }
+    void greatSqlAndPolarSequenceKindsPreserveIdentityAndProgress() {
+        CatalogDatabase db;
+        auto p = profile(DatabaseKind::GreatSql);
+        auto n = node();
+        db.sequenceMetadata.columns = {"DB",         "NAME",      "START_WITH",
+                                       "MINVALUE",   "MAXVALUE",  "INCREMENT",
+                                       "CYCLE_FLAG", "CACHE_NUM", "ORDER_FLAG"};
+        db.sequenceMetadata.rows = {{"app", "order.id", "1", "1",
+                                     "9999999999999999999999999999", "1", 0,
+                                     "20", 0}};
+        auto d = readSequenceDefinition(db, p, n, cancellation());
+        QVERIFY(d.sql.contains("CACHE 20"));
+        QVERIFY(d.sql.contains("NOORDER"));
+        QVERIFY(d.sql.contains("NOCYCLE"));
+        QVERIFY(!sequenceEditSql(d).contains("START WITH"));
+        QVERIFY(!sequenceEditSql(d).contains("MINVALUE"));
+        const auto greatParams = d.creationContext["parameters"];
+        db.sequenceMetadata.rows[0][2] = "1001";
+        d = readSequenceDefinition(db, p, n, cancellation());
+        QCOMPARE(d.creationContext["parameters"], greatParams);
+        QVERIFY(d.sql.contains("START WITH 1001"));
+        p.driver = DatabaseKind::PolarDbX;
+        db.sequenceMetadata.columns = {
+            "NAME",       "VALUE",        "UNIT_COUNT", "UNIT_INDEX",
+            "INNER_STEP", "INCREMENT_BY", "START_WITH", "MAX_VALUE",
+            "CYCLE",      "TYPE"};
+        db.sequenceMetadata.rows = {{"order.id", "100000", "3", "1", "100000",
+                                     "N/A", "N/A", "N/A", "N/A", "GROUP"},
+                                    {"other", "N/A", "N/A", "N/A", "N/A", "N/A",
+                                     "N/A", "N/A", "N/A", "TIME"}};
+        d = readSequenceDefinition(db, p, n, cancellation());
+        QVERIFY(d.sql.startsWith("CREATE GROUP SEQUENCE `order.id`"));
+        QVERIFY(d.sql.contains("UNIT COUNT 3 INDEX 1"));
+        QVERIFY(!sequenceEditSql(d).contains("START WITH"));
+        QVERIFY(!sequenceEditSql(d).contains("INCREMENT"));
+        db.sequenceMetadata.rows[0][1] = "900000";
+        QCOMPARE(readSequenceDefinition(db, p, n, cancellation())
+                     .creationContext["parameters"],
+                 d.creationContext["parameters"]);
+        auto before = SourceDefinition{};
+        QVERIFY(
+            sequenceChangeSql(p, before, n,
+                              "CREATE NEW SEQUENCE `order.id` START WITH 1;")
+                .startsWith("CREATE NEW"));
+        QVERIFY_EXCEPTION_THROWN(
+            sequenceChangeSql(p, d, n,
+                              "ALTER SEQUENCE `order.id` CHANGE TO SIMPLE;"),
+            std::runtime_error);
+        n.object = n.name = "other";
+        d = readSequenceDefinition(db, p, n, cancellation());
+        QCOMPARE(d.sql, "CREATE TIME SEQUENCE `other`;");
+        QVERIFY(!d.creationContext["alterSupported"].toBool());
+        QVERIFY_EXCEPTION_THROWN(
+            sequenceChangeSql(p, d, n, "ALTER SEQUENCE `other` START WITH 1;"),
+            std::runtime_error);
+        QVERIFY(sequenceDropSql(p, n).startsWith("DROP SEQUENCE"));
+        n.database = "unrelated";
+        QVERIFY_EXCEPTION_THROWN(
+            verifySequenceSessionScope(db, p, n, cancellation()),
+            std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(
+            readSequenceDefinition(db, p, n, cancellation()),
+            std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(
+            sequenceChangeSql(p, before, n,
+                              "CREATE SIMPLE SEQUENCE unrelated.x;"),
+            std::runtime_error);
+    }
     void capabilityMenusDoNotTreatProtocolsOrCountersAsSequences() {
         for (auto k : {DatabaseKind::MySQL, DatabaseKind::SQLite,
                        DatabaseKind::Redis, DatabaseKind::MongoDb,
@@ -410,6 +515,15 @@ class SequenceTest final : public QObject {
         QTest::newRow("oceanbase")
             << QString("oceanbase")
             << QString("NAVIDOG_SEQUENCE_OCEANBASE_PORT");
+        QTest::newRow("greatsql")
+            << QString("greatsql") << QString("NAVIDOG_SEQUENCE_GREATSQL_PORT");
+        QTest::newRow("doltgres")
+            << QString("doltgres") << QString("NAVIDOG_SEQUENCE_DOLTGRES_PORT");
+        QTest::newRow("doltgres-protocol")
+            << QString("doltgres")
+            << QString("NAVIDOG_SEQUENCE_DOLTGRES_PROTOCOL_PORT");
+        QTest::newRow("polardbx")
+            << QString("polardbx") << QString("NAVIDOG_SEQUENCE_POLARDBX_PORT");
     }
     void ownedNetworkLifecycle() {
         QFETCH(QString, key);
@@ -466,7 +580,7 @@ class SequenceTest final : public QObject {
                 n.schema = "dbo";
             if (key == "firebird")
                 n.schema.clear();
-            if (key == "tidb" || key == "oceanbase")
+            if (key == "tidb" || key == "oceanbase" || key == "polardbx")
                 n.name = n.object = "owned_sequence";
             phase = "create";
             auto created = applySequenceChanges(
@@ -488,9 +602,11 @@ class SequenceTest final : public QObject {
                     ? "SELECT nextval(" + sequenceQualifiedName(p, n) + ")"
                     : "SELECT NEXT VALUE FOR " + sequenceQualifiedName(p, n);
             const auto pgNext = "SELECT nextval('public.\"order.id\"')";
-            const auto sql = usesNativePostgres(p.driver) || key == "opengauss"
+            const auto sql = usesNativePostgres(p.driver) ||
+                                     key == "opengauss" || key == "doltgres"
                                  ? pgNext
-                             : key == "oracle" || key == "oceanbase"
+                             : key == "oracle" || key == "oceanbase" ||
+                                     key == "greatsql" || key == "polardbx"
                                  ? "SELECT " + sequenceQualifiedName(p, n) +
                                        ".NEXTVAL FROM dual"
                              : key == "firebird" ? next + " FROM RDB$DATABASE"
