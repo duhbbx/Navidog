@@ -650,6 +650,8 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                 // an object even when the first outcome was uncertain.
                 pane->needsReload |= result.partial &&
                     (pane->baseline.exists || !navidog::isPackageObject(pane->node.kind));
+                if(saved && result.partial && !pane->baseline.exists)
+                    pane->markPackageCreationUncertain();
                 auto message =
                     result.cancelled ? QString("定义操作已停止") : result.error;
                 if (result.rolledBack)

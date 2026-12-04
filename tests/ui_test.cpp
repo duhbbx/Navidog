@@ -276,6 +276,26 @@ private slots:
         QCOMPARE(restored.editor->toPlainText(),local);QVERIFY(restored.baseline.creationContext["packageRecovery"].toBool());QVERIFY(!restored.baseline.exists);
         SourcePane newlyOpened(p,n,false);newlyOpened.recoverPackageDraft(d,false);QCOMPARE(newlyOpened.editor->toPlainText(),d.sql);QVERIFY(newlyOpened.save->isEnabled());
     }
+    void uncertainPackageCreationCanReloadWithoutLosingRetryDraft() {
+        using namespace navidog;
+        ConnectionProfile p;p.id="owned-package-uncertain";p.driver=DatabaseKind::Oracle;p.database="owned";
+        CatalogNode n;n.kind="packageSpec";n.object=n.name="API";n.schema="APP";n.database="owned";
+        SourcePane pane(p,n,false);
+        pane.name->setText("RENAMED_API");
+        const auto local=pane.editor->toPlainText();
+        QVERIFY(!pane.reload->isEnabled());
+        pane.markPackageCreationUncertain();
+        QVERIFY(pane.reload->isEnabled());QVERIFY(pane.save->isEnabled());
+        QCOMPARE(pane.baseline.node.object,QString("RENAMED_API"));
+        QCOMPARE(pane.editor->toPlainText(),local);QVERIFY(!pane.baseline.exists);
+        SourcePane restored(p,n,false);restored.restoreState(pane.sessionState());
+        QVERIFY(restored.reload->isEnabled());QVERIFY(restored.save->isEnabled());
+        QCOMPARE(restored.editor->toPlainText(),local);
+        SourceDefinition loaded;loaded.node=pane.baseline.node;loaded.sql=local;loaded.exists=true;
+        restored.acceptDefinition(loaded);
+        QVERIFY(restored.reload->isEnabled());QVERIFY(!restored.save->isEnabled());
+        QVERIFY(!restored.baseline.creationContext.contains("packageCreateOutcomeUncertain"));
+    }
     void sequenceEditorPreservesAlterDraftAndCreateDefinition() {
         using namespace navidog;
         ConnectionProfile profile;profile.driver=DatabaseKind::PostgreSQL;profile.id="owned-sequence-ui";
