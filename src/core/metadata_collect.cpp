@@ -1100,8 +1100,9 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
       }
     }
   if (p.driver == DatabaseKind::Dameng && !searchOnly && !cancel->load() && elapsed.elapsed() < 12000) {
-    // SYSOBJECTS.INFO6 encodes IDENTITY and AUTO_INCREMENT separately.
-    // A partition's root stores its identity column ordinal directly.
+    // VSYSOBJTABLES.INFO6 distinguishes IDENTITY from AUTO_INCREMENT.
+    // The partition root stores the generated column ordinal. The VSYS views
+    // limit both joins to objects visible to the current account.
     try {
       const auto identities = query(
           "SELECT DISTINCT owner,object_name,field_name,"
@@ -1111,8 +1112,8 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
           "SUBSTR(RAWTOHEX(s.info6),49,4) ordinary_kind,"
           "SUBSTR(RAWTOHEX(s.info6),81,8) partition_identity,"
           "RAWTOHEX(CAST(c.colid AS BINARY(2))) column_hex "
-          "FROM all_objects o JOIN sys.sysobjects s ON s.id=o.object_id "
-          "JOIN sys.syscolumns c ON c.id=s.id WHERE o.object_type='TABLE' AND o.owner=" + sch + ") dm_fields "
+          "FROM all_objects o JOIN sys.vsysobjtables s ON s.id=o.object_id "
+          "JOIN sys.vsyscolumns c ON c.id=s.id WHERE o.object_type='TABLE' AND o.owner=" + sch + ") dm_fields "
           "WHERE (ordinary_kind IN ('0100','0200') AND identity_bit=1) OR "
           "(SUBSTR(partition_identity,1,4) IN ('0100','0200') AND "
           "SUBSTR(partition_identity,5,4)=SUBSTR(column_hex,3,2)||SUBSTR(column_hex,1,2))",

@@ -223,7 +223,7 @@ struct Decoder {
         ancestors.clear();
         continue;
       }
-      if (fragment.isEmpty() || !line.startsWith(QLatin1StringView("    "))) continue;
+      if (fragment.isEmpty() || !line.startsWith(QLatin1String("    "))) continue;
       const auto branch = child.match(line);
       const auto content = line.mid(4);
       QString description;

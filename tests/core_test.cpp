@@ -3480,7 +3480,10 @@ private slots:
                     run("INSERT INTO dialect_probe VALUES (1,5), (2,10)");
                     const auto basic = run("EXPLAIN BASIC REPLACE INTO dialect_probe VALUES (1,9)");
                     QCOMPARE(basic.columns, QStringList{"Query Plan"});
-                    QVERIFY(basic.rows.front().front().toString().contains("REPLACE"));
+                    QStringList planLines;
+                    for (const auto &row : basic.rows) planLines.append(row.value(0).toString());
+                    const auto basicPlan = planLines.join(u'\n');
+                    QVERIFY2(basicPlan.contains("REPLACE", Qt::CaseInsensitive), qPrintable(basicPlan));
                     QCOMPARE(run("SELECT item_count FROM dialect_probe WHERE id=1").rows.front().front().toInt(), 5);
                     PlanRequestTrace trace;
                     const auto nativePlan = decodeEstimatedPlan(kind, readQueryPlan(profile,

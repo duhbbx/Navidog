@@ -1348,10 +1348,14 @@ private slots:
             QVERIFY2(parsed->ok(), parsed->diagnostics.empty() ? "" : parsed->diagnostics.front().message.c_str());
             const auto emitted = sql::compiler::generateSql(parsed->model, *frontend);
             QVERIFY(emitted.ok());
-            const auto result = db->execute(QString::fromStdString(emitted.sql), {}, cancellation());
-            QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
-            QCOMPARE(result.rows.size(), 1);
-            QCOMPARE(result.rows.front().front().toString(), QStringLiteral("0 00:00:01.123456789012"));
+            QueryService service;
+            QSignalSpy completed(&service, &QueryService::completed);
+            QVERIFY(service.run(profile, QString::fromStdString(emitted.sql)));
+            QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 1, 10000);
+            const auto outcome = qvariant_cast<QueryOutcome>(completed.first().first());
+            QVERIFY2(outcome.result.error.isEmpty(), qPrintable(outcome.result.error));
+            QCOMPARE(outcome.result.rows.size(), 1);
+            QCOMPARE(outcome.result.rows.front().front().toString(), QStringLiteral("0 00:00:01.123456789012"));
         } catch (const std::exception &error) {
             QFAIL(error.what());
         }
