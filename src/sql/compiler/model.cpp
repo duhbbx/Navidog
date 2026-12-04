@@ -4098,6 +4098,7 @@ public:
       for (const auto &opt : ddl.sequenceOptions)
         bindDdl(opt.second, false);
       validatePostgresConstraints(c, m, catalog);
+      if (c.dialect == Dialect::SQLServer) validateSqlServerLocalIndexes(c, m);
       if (c.dialect == Dialect::MariaDB && ddl.object == ObjectKind::Table) {
         std::unordered_set<std::string> primaryColumns;
         for (const auto &key : ddl.constraints)

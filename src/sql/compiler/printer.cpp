@@ -7092,13 +7092,8 @@ public:
         fail("a table variable declaration requires Transact-SQL batch semantics");
       put("DECLARE ");
       parameter(q.ddl->name.front());
-      put(" TABLE (");
-      separated(q.ddl->definitions, [&](const auto &spec) { column(q, spec); });
-      for (const auto &key : q.ddl->constraints) {
-        put(", ");
-        constraint(q, key);
-      }
-      put(")");
+      put(" TABLE ");
+      sqlServerLocalTableDefinition(q, *q.ddl);
       break;
     }
     default:
@@ -7171,6 +7166,7 @@ public:
   void postgresIndexOptions(const std::vector<ConflictTarget<std::vector<std::string>>::Option> &, bool storage);
   void type(const BasicTypeSpec<std::vector<std::string>> &, std::size_t depth = 0);
   void duckDbMacro(const ModelStatement &, const ModelDdl &);
+  void sqlServerLocalTableDefinition(const ModelStatement &, const ModelDdl &);
   void column(const ModelStatement &,
               const BasicColumnSpec<std::string, std::vector<std::string>> &,
               bool allowMissingType = false);
@@ -9366,6 +9362,56 @@ void Printer::trinoDdl(const ModelStatement &q, const ModelDdl &ddl) {
   }
 }
 
+void Printer::sqlServerLocalTableDefinition(const ModelStatement &query, const ModelDdl &table) {
+  std::vector<const BasicSqlServerLocalIndex<std::string> *> inlineIndexes(table.definitions.size(), nullptr);
+  for (const auto &index : table.sqlServerLocalIndexes) {
+    if (!index.inlineColumn) continue;
+    auto &slot = inlineIndexes.at(*index.inlineColumn);
+    if (slot) fail("more than one inline index on a local table column", DiagnosticCode::InvalidQueryShape);
+    slot = &index;
+  }
+  const auto indexDefinition = [&](const auto &index) {
+    if (index.keys.empty()) fail("SQL Server inline index has no key columns", DiagnosticCode::InvalidQueryShape);
+    put("INDEX ");
+    identifier(index.name);
+    if (index.unique) put(" UNIQUE");
+    if (index.clustering != PrimaryKeyClustering::Unspecified)
+      put(index.clustering == PrimaryKeyClustering::Clustered ? " CLUSTERED" : " NONCLUSTERED");
+    if (index.explicitKeys) {
+      put(" (");
+      separated(index.keys, [&](const auto &key) {
+        identifier(key.name);
+        if (key.descending) put(*key.descending ? " DESC" : " ASC");
+      });
+      put(")");
+    }
+    if (!index.included.empty()) {
+      put(" INCLUDE (");
+      separated(index.included, [&](const auto &column) { identifier(column.name); });
+      put(")");
+    }
+  };
+  put("(");
+  for (std::size_t i = 0; i < table.definitions.size(); ++i) {
+    if (i) put(", ");
+    column(query, table.definitions[i]);
+    if (const auto *index = inlineIndexes[i]) {
+      put(" ");
+      indexDefinition(*index);
+    }
+  }
+  for (const auto &key : table.constraints) {
+    put(", ");
+    constraint(query, key);
+  }
+  for (const auto &index : table.sqlServerLocalIndexes)
+    if (!index.inlineColumn) {
+      put(", ");
+      indexDefinition(index);
+    }
+  put(")");
+}
+
 void Printer::ddl(const ModelStatement &q) {
   if (q.ddl && (q.ddl->trino ||
       (program.sourceDialect == Dialect::Trino && q.ddl->object == ObjectKind::MaterializedView))) {
@@ -9418,6 +9464,8 @@ void Printer::ddl(const ModelStatement &q) {
     fail("DDL statement has no typed definition",
          DiagnosticCode::InvalidQueryShape);
   const auto &d = *q.ddl;
+  if (!d.sqlServerLocalIndexes.empty() && (!mssql() || program.sourceDialect != Dialect::SQLServer))
+    fail("inline indexes on table types require native Transact-SQL");
   if (d.postgresNamespace) {
     postgresNamespace(q, d);
     return;
@@ -9967,13 +10015,8 @@ void Printer::ddl(const ModelStatement &q) {
       if (mssql()) {
         if (d.definitions.empty())
           fail("Transact-SQL table types require column definitions", DiagnosticCode::InvalidQueryShape);
-        put(" AS TABLE (");
-        separated(d.definitions, [&](const auto &spec) { column(q, spec); });
-        for (const auto &key : d.constraints) {
-          put(", ");
-          constraint(q, key);
-        }
-        put(")");
+        put(" AS TABLE ");
+        sqlServerLocalTableDefinition(q, d);
         break;
       }
       if (d.postgresEnumLabels) {

@@ -3161,6 +3161,19 @@ template <class Qualified> struct BasicTableGroupMember {
   Qualified table;
   SourceRange origin;
 };
+template <class Name> struct BasicSqlServerLocalIndex {
+  struct Column {
+    Name name;
+    std::optional<bool> descending;
+    SourceRange origin;
+  };
+  Name name;
+  PrimaryKeyClustering clustering = PrimaryKeyClustering::Unspecified;
+  bool unique = false, explicitKeys = true;
+  std::optional<std::size_t> inlineColumn; // Ordinal in the owning table definition.
+  std::vector<Column> keys, included;
+  SourceRange origin, nameOrigin;
+};
 template <class Name, class Qualified> struct BasicDdl {
   ObjectKind object = ObjectKind::Table;
   Qualified name, indexedTable, likeTable, indexMethod;
@@ -3183,6 +3196,7 @@ template <class Name, class Qualified> struct BasicDdl {
   TableIndexMethod mysqlIndexMethod = TableIndexMethod::Default;
   std::optional<std::string> mysqlIndexComment;
   std::vector<BasicTableIndex<Name>> tableIndexes;
+  std::vector<BasicSqlServerLocalIndex<Name>> sqlServerLocalIndexes;
   std::vector<BasicTruncateTarget<Qualified>> truncateTargets;
   ExprId predicate = 0, commentValue = 0;
   std::optional<Name> commentColumn;

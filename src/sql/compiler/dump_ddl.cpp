@@ -1062,6 +1062,41 @@ public:
       tableIndex(index);
     }
     out << ']';
+    if (!d.sqlServerLocalIndexes.empty()) {
+      key("sqlServerLocalIndexes");
+      out << '[';
+      bool separator = false;
+      for (const auto &index : d.sqlServerLocalIndexes) {
+        if (separator) out << ',';
+        separator = true;
+        out << "{\"name\":"; value(index.name);
+        key("range"); range(index.origin);
+        key("unique"); value(index.unique);
+        key("explicitKeys"); value(index.explicitKeys);
+        if (index.clustering != PrimaryKeyClustering::Unspecified) {
+          key("clustering"); value(std::string(index.clustering == PrimaryKeyClustering::Clustered ? "clustered" : "nonclustered"));
+        }
+        if (index.inlineColumn) { key("inlineColumn"); out << *index.inlineColumn; }
+        const auto columns = [&](const char *field, const auto &items) {
+          key(field);
+          out << '[';
+          bool comma = false;
+          for (const auto &column : items) {
+            if (comma) out << ',';
+            comma = true;
+            out << "{\"column\":"; value(column.name);
+            key("range"); range(column.origin);
+            if (column.descending) { key("descending"); value(*column.descending); }
+            out << '}';
+          }
+          out << ']';
+        };
+        columns("keys", index.keys);
+        if (!index.included.empty()) columns("included", index.included);
+        out << '}';
+      }
+      out << ']';
+    }
     key("truncateTargets");
     out << '[';
     comma = false;

@@ -7200,7 +7200,7 @@ void lower(RoutineCompilation &out, const std::string &source,
             expressionProbe.sqlServerXmlWriteMethod ||
             !expressionProbe.keywords.empty() || !expressionProbe.expressionKeywords.empty() ||
             !expressionProbe.sqlServerExecKeywords.empty() || !expressionProbe.oracleIteratorLocals.empty() ||
-            expressionProbe.oracleIteratorRecord || expressionProbe.oracleIteratorCursors ||
+            expressionProbe.sqlServerLocalIndexColumns || expressionProbe.oracleIteratorRecord || expressionProbe.oracleIteratorCursors ||
             !expressionProbe.oracleIteratorCursorParameters.empty()) {
           if (auto &receiver = expressionProbe.sqlServerMethodReceiver) {
             receiver->begin = node.expression.begin + (receiver->begin - prefix.size());

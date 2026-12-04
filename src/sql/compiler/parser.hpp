@@ -200,6 +200,7 @@ struct NameCompletionProbe {
   bool mysqlIndexExpression = false;
   bool mySqlSelectIntoTarget = false;
   std::vector<std::string> mysqlInlineIndexColumns = {};
+  std::optional<std::vector<std::string>> sqlServerLocalIndexColumns = {};
   std::optional<std::vector<std::string>> partitionKeyColumns = {};
   bool tiDbPartialIndexColumn = false;
   std::optional<std::vector<std::string>> tiDbTtlColumns = {};
@@ -296,6 +297,7 @@ std::shared_ptr<const TableDefinition> sqlServerLocalTable(const NameResolutionC
 const NameResolutionContext::LocalTable *sqlServerLocalTableBinding(const NameResolutionContext &, std::string_view);
 bool sqlServerSameTableType(const CatalogSnapshot *, const TableDefinition &, const TableDefinition &);
 TableDefinition sqlServerTableShape(const ModelStatement &);
+void validateSqlServerLocalIndexes(Compilation &, const ModelStatement &);
 std::optional<Diagnostic> declareSqlServerLocalTable(NameResolutionContext &, NameResolutionContext::LocalTable);
 std::optional<Diagnostic> declareSqlServerLocalTable(NameResolutionContext &, const ModelStatement &);
 
@@ -558,6 +560,7 @@ protected:
   bool sqlServerTableVariableName(TableSource &, NameCompletionKind);
   Statement sqlServerTableDeclaration();
   void sqlServerTableDefinition(DdlSyntax &, bool userDefinedType);
+  BasicSqlServerLocalIndex<NamePart> sqlServerLocalIndex(const DdlSyntax &, std::optional<std::size_t> column = {});
   Statement oracleMultiInsert();
   virtual Statement pragmaStatement();
   Statement sqliteMaintenanceStatement();

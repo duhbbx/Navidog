@@ -1,5 +1,6 @@
 #include "parser.hpp"
 #include <algorithm>
+#include <unordered_set>
 
 namespace navidog::sql::compiler {
 std::optional<CatalogObjectDefinition> CatalogSnapshot::findSqlServerType(
@@ -73,6 +74,47 @@ TableDefinition sqlServerTableShape(const ModelStatement &statement) {
   }
   return table;
 }
+void validateSqlServerLocalIndexes(Compilation &compiled, const ModelStatement &statement) {
+  const auto &ddl = *statement.ddl;
+  if (ddl.sqlServerLocalIndexes.empty()) return;
+  const auto caseSensitive = statement.context.sqlServerScalarCaseSensitive;
+  const auto key = [&](const std::string &name) { return caseSensitive == false ? asciiUpper(name) : name; };
+  std::unordered_set<std::string> fields, foldedFields, names;
+  std::size_t clustered = 0;
+  const auto constraint = [&](const auto &value) {
+    if (value.name) names.emplace(key(*value.name));
+    if (value.clustering == PrimaryKeyClustering::Clustered) ++clustered;
+  };
+  for (const auto &column : ddl.definitions) {
+    checkStop(compiled);
+    fields.emplace(key(column.name));
+    if (!caseSensitive.has_value()) foldedFields.emplace(asciiUpper(column.name));
+    for (const auto &value : column.constraints) constraint(value);
+  }
+  for (const auto &value : ddl.constraints) constraint(value);
+  for (const auto &index : ddl.sqlServerLocalIndexes) {
+    checkStop(compiled);
+    if (!names.insert(key(index.name)).second)
+      compiled.report(DiagnosticCode::DuplicateAlias, index.nameOrigin, "duplicate SQL Server index name: " + index.name);
+    if (index.clustering == PrimaryKeyClustering::Clustered) {
+      if (++clustered > 1)
+        compiled.report(DiagnosticCode::InvalidQueryShape, index.origin, "a SQL Server table can have only one clustered index");
+      if (!index.included.empty())
+        compiled.report(DiagnosticCode::InvalidQueryShape, index.included.front().origin,
+                        "a SQL Server clustered index cannot use INCLUDE");
+    }
+    std::unordered_set<std::string> used;
+    const auto validate = [&](const auto &column) {
+      const auto name = key(column.name);
+      if (!fields.count(name) && (caseSensitive.has_value() || !foldedFields.count(asciiUpper(column.name))))
+        compiled.report(DiagnosticCode::UnknownColumn, column.origin, "index column is not declared: " + column.name);
+      if (!used.insert(name).second)
+        compiled.report(DiagnosticCode::DuplicateAlias, column.origin, "duplicate index column: " + column.name);
+    };
+    for (const auto &column : index.keys) validate(column);
+    for (const auto &column : index.included) validate(column);
+  }
+}
 std::optional<Diagnostic> declareSqlServerLocalTable(NameResolutionContext &context,
                                                       NameResolutionContext::LocalTable entry) {
   if (sqlServerLocalTableBinding(context, entry.name()))
@@ -139,9 +181,14 @@ void Parser::sqlServerTableDefinition(DdlSyntax &table, bool userDefinedType) {
       fail("a SQL Server table type cannot name constraints", DiagnosticCode::InvalidQueryShape);
   };
   do {
-    if (table.constraints.size() + table.definitions.size() >= context_.options.limits.columnsPerQuery)
+    if (table.constraints.size() + table.definitions.size() + table.sqlServerLocalIndexes.size() >=
+        context_.options.limits.columnsPerQuery)
       fail("local table definition budget exceeded", DiagnosticCode::ResourceLimit);
-    if (constraintStart()) {
+    if (context_.options.sqlServerAtLeast(12) && completionNameAhead())
+      nameCompletionProbe_->keywords.push_back("INDEX");
+    if (at("INDEX")) {
+      table.sqlServerLocalIndexes.push_back(sqlServerLocalIndex(table));
+    } else if (constraintStart()) {
       auto item = constraintSpec();
       constraint(item);
       table.constraints.push_back(std::move(item));
@@ -149,10 +196,85 @@ void Parser::sqlServerTableDefinition(DdlSyntax &table, bool userDefinedType) {
       auto item = columnSpec();
       for (const auto &spec : item.constraints) constraint(spec);
       table.definitions.push_back(std::move(item));
+      if (context_.options.sqlServerAtLeast(12) && completionNameAhead())
+        nameCompletionProbe_->keywords.push_back("INDEX");
+      if (at("INDEX")) table.sqlServerLocalIndexes.push_back(sqlServerLocalIndex(table, table.definitions.size() - 1));
+      if (at("INDEX"))
+        fail("only one inline index clause can be attached to a SQL Server column", DiagnosticCode::InvalidQueryShape);
     }
   } while (eat(","));
   expect(")");
   if (table.definitions.empty())
     fail("a SQL Server table definition requires at least one column");
+}
+
+BasicSqlServerLocalIndex<NamePart> Parser::sqlServerLocalIndex(const DdlSyntax &table, std::optional<std::size_t> column) {
+  syntaxNode();
+  if (!context_.options.sqlServerAtLeast(12))
+    fail("inline indexes require SQL Server 2014 or later", DiagnosticCode::UnsupportedVersion);
+  BasicSqlServerLocalIndex<NamePart> index;
+  index.origin.begin = current().range.begin;
+  index.inlineColumn = column;
+  expect("INDEX");
+  index.name = namePart();
+  index.nameOrigin = index.name.range;
+  const auto offer = [&](std::initializer_list<const char *> candidates) {
+    if (completionNameAhead())
+      nameCompletionProbe_->keywords.insert(nameCompletionProbe_->keywords.end(), candidates.begin(), candidates.end());
+  };
+  if (context_.options.sqlServerAtLeast(13)) offer({"UNIQUE"});
+  if (at("UNIQUE") && !context_.options.sqlServerAtLeast(13))
+    fail("unique inline indexes require SQL Server 2016 or later", DiagnosticCode::UnsupportedVersion);
+  index.unique = eat("UNIQUE");
+  offer({"CLUSTERED", "NONCLUSTERED"});
+  if (eat("CLUSTERED")) index.clustering = PrimaryKeyClustering::Clustered;
+  else if (eat("NONCLUSTERED")) index.clustering = PrimaryKeyClustering::Nonclustered;
+  const auto columns = [&](auto &list, bool ordered) {
+    expect("(");
+    do {
+      if (list.size() >= context_.options.limits.columnsPerQuery)
+        fail("SQL Server inline index column limit exceeded", DiagnosticCode::ResourceLimit);
+      syntaxNode();
+      if (completionNameAhead()) {
+        std::unordered_set<std::string_view> used;
+        for (const auto &item : index.keys) used.emplace(context_.ast.identifier(item.name.identifier));
+        for (const auto &item : index.included) used.emplace(context_.ast.identifier(item.name.identifier));
+        auto &available = nameCompletionProbe_->sqlServerLocalIndexColumns.emplace();
+        for (const auto &field : table.definitions) {
+          checkStop(context_);
+          const auto &name = context_.ast.identifier(field.name.identifier);
+          if (!used.count(name)) available.push_back(name);
+        }
+      }
+      const auto name = namePart();
+      auto &key = list.emplace_back(BasicSqlServerLocalIndex<NamePart>::Column{name, {}, name.range});
+      if (ordered) {
+        offer({"ASC", "DESC"});
+        if (eat("ASC")) key.descending = false;
+        else if (eat("DESC")) key.descending = true;
+      }
+    } while (eat(","));
+    expect(")");
+  };
+  index.explicitKeys = !column || at("(");
+  if (index.explicitKeys) {
+    columns(index.keys, true);
+  } else {
+    const auto &name = table.definitions.at(*column).name;
+    index.keys.push_back({name, {}, name.range});
+  }
+  if (!column && context_.options.sqlServerAtLeast(15) && index.clustering != PrimaryKeyClustering::Clustered)
+    offer({"INCLUDE"});
+  if (at("INCLUDE")) {
+    if (!context_.options.sqlServerAtLeast(15))
+      fail("INCLUDE on an inline index requires SQL Server 2019 or later", DiagnosticCode::UnsupportedVersion);
+    if (column) fail("INCLUDE requires a table-level inline index", DiagnosticCode::InvalidQueryShape);
+    expect("INCLUDE");
+    columns(index.included, false);
+  }
+  if (at("WHERE"))
+    fail("SQL Server table types and variables do not support filtered inline indexes", DiagnosticCode::InvalidQueryShape);
+  index.origin.end = previous().range.end;
+  return index;
 }
 } // namespace navidog::sql::compiler

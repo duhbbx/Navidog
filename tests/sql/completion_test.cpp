@@ -6085,6 +6085,14 @@ int main() {
              "N'@lines dbo.LineList READONLY';"), "@lines", CompletionKind::Table);
       expect(complete(ms, tableType + "EXEC (N'SELECT 1') WITH RESULT SETS (AS TYPE dbo.LineL|"),
              "LineList", CompletionKind::Type);
+      expect(complete(ms, "CREATE TYPE dbo.Indexed AS TABLE (id int, label nvarchar(30), INDEX ix NONC|"),
+             "NONCLUSTERED", CompletionKind::Keyword);
+      expect(complete(ms, "CREATE TYPE dbo.Indexed AS TABLE (id int, category int, label nvarchar(30), INDEX ix (cat|"),
+             "category", CompletionKind::Column);
+      expect(complete(ms, "DECLARE @t TABLE (id int, label nvarchar(30), INDEX ix (id DESC) INCLUDE (lab|"),
+             "label", CompletionKind::Column);
+      check(!find(complete(ms, "DECLARE @t TABLE (id int, label nvarchar(30), INDEX ix (id) INCLUDE (i|"),
+                  "id", CompletionKind::Column), "SQL Server INCLUDE offered a key column a second time");
       const std::string localTables = tableType +
           "CREATE TYPE dbo.Unrelated AS TABLE (line_id int); "
           "DECLARE @correct dbo.LineList; DECLARE @incorrect dbo.Unrelated; DECLARE @scalar int; ";

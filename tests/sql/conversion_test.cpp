@@ -1026,6 +1026,17 @@ int main() {
       constexpr auto engine = Dialect::SQLServer;
       LanguageOptions language;
       language.sqlServerResultAnalysis = SqlServerResultAnalysis::EmbeddedBatches;
+      const std::string indexed = "CREATE TYPE dbo.Indexed AS TABLE (id int INDEX ix_id, "
+          "seq int, label nvarchar(30), INDEX ix_cover UNIQUE NONCLUSTERED (seq DESC, id ASC) INCLUDE (label));";
+      const auto generatedIndex = good(engine, engine, indexed);
+      const auto compiledIndex = compile(engine, generatedIndex.sql);
+      require(compiledIndex->ok() && compiledIndex->model.front().ddl.has_value(),
+              "SQL Server could not parse the re-emitted indexed table type");
+      const auto &indexes = compiledIndex->model.front().ddl->sqlServerLocalIndexes;
+      require(indexes.size() == 2 && indexes[0].inlineColumn == 0 &&
+                  indexes[1].unique && indexes[1].keys.at(0).descending == true &&
+                  indexes[1].keys.at(1).descending == false && indexes[1].included.at(0).name == "label",
+              "SQL Server inline index re-emission changed key order, uniqueness or INCLUDE");
       const std::string table = "CREATE TYPE dbo.LineList AS TABLE (id int NOT NULL, "
           "quantity decimal(12, 3), PRIMARY KEY NONCLUSTERED (id DESC)); ";
       const std::string source = table + "DECLARE @lines dbo.LineList; "

@@ -3420,6 +3420,15 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     }
     if (q.ddl) {
       auto &d = *q.ddl;
+      for (const auto &index : d.sqlServerLocalIndexes) {
+        if (target != Dialect::SQLServer)
+          issue(errors, index.origin, "SQL Server local table indexes require native index storage");
+        else if (!targetLanguage.sqlServerAtLeast(12) ||
+                 (index.unique && !targetLanguage.sqlServerAtLeast(13)) ||
+                 (!index.included.empty() && !targetLanguage.sqlServerAtLeast(15)))
+          errors.push_back({DiagnosticCode::UnsupportedVersion, index.origin,
+                            "the target SQL Server version does not support this inline index"});
+      }
       if (d.trino && target != Dialect::Trino)
         issue(errors, q.origin, "Trino table properties, LIKE options, and object security require a native target mapping");
       if (d.object == ObjectKind::Sequence && (source == Dialect::MariaDB || target == Dialect::MariaDB)) {

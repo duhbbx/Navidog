@@ -466,6 +466,18 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
   out.mysqlIndexVisibility = in.mysqlIndexVisibility;
   for (const auto &index : in.tableIndexes)
     out.tableIndexes.push_back(lowerTableIndex(index));
+  for (const auto &source : in.sqlServerLocalIndexes) {
+    auto &index = out.sqlServerLocalIndexes.emplace_back();
+    index.name = name(source.name);
+    index.clustering = source.clustering;
+    index.unique = source.unique;
+    index.explicitKeys = source.explicitKeys;
+    index.inlineColumn = source.inlineColumn;
+    index.origin = source.origin;
+    index.nameOrigin = source.nameOrigin;
+    for (const auto &key : source.keys) index.keys.push_back({name(key.name), key.descending, key.origin});
+    for (const auto &column : source.included) index.included.push_back({name(column.name), {}, column.origin});
+  }
   for (const auto &opt : in.sequenceOptions)
     out.sequenceOptions.push_back({opt.first, id(opt.second)});
   if (in.mariaDbSequenceType)
