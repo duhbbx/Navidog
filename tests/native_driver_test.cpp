@@ -1884,11 +1884,11 @@ private slots:
         QVERIFY(trace.issued && trace.received);
         QVERIFY(std::any_of(plan.nodes.cbegin(), plan.nodes.cend(), [&](const auto &node) { return node.object == name; }));
         QCOMPARE(execute("SELECT PAYLOAD FROM " + name).rows.value(0).value(0).toString(), QStringLiteral("abcde"));
+        execute("INSERT INTO " + name + " VALUES (2, NULL, 'left')");
+        execute("INSERT INTO " + name + " VALUES (3, NULL, 'right')");
         {
             QVERIFY(db->transaction(TransactionAction::Begin, token).error.isEmpty());
             const auto rollback = qScopeGuard([&] { db->transaction(TransactionAction::Rollback, token); });
-            execute("INSERT INTO " + name + " VALUES (2, NULL, 'left')");
-            execute("INSERT INTO " + name + " VALUES (3, NULL, 'right')");
             const auto upsert = compile("UPDATE OR INSERT INTO " + name +
                 " (AMOUNT, PAYLOAD) VALUES (NULL, 'matched') MATCHING (AMOUNT) ORDER BY ID "
                 "RETURNING OLD.ID, OLD.PAYLOAD, NEW.PAYLOAD");
@@ -1902,6 +1902,7 @@ private slots:
             QCOMPARE(changed.rows[0][1].toString(), QString("left"));
             QCOMPARE(changed.rows[1][2].toString(), QString("matched"));
         }
+        execute("DELETE FROM " + name + " WHERE ID IN (2,3)");
         const auto stop = cancellation();
         auto interrupt = std::async(std::launch::async, [stop] {
             std::this_thread::sleep_for(std::chrono::milliseconds(90));
