@@ -380,9 +380,12 @@ class RoutineEmitter {
     }
     if (ast().oracleSubprograms.size() > 1 && (target != Dialect::Oracle || !options.qualifiers.empty()))
       fail(ast().origin, "local PL/SQL subprograms require their original declaration scope");
-    if ((ast().oracleRefCursorTypes.size() > 1 || ast().oracleRecordTypes.size() > 1) &&
+    if ((ast().oracleRefCursorTypes.size() > 1 || ast().oracleRecordTypes.size() > 1 ||
+         ast().oracleCollectionTypes.size() > 1) &&
         (target != Dialect::Oracle || !options.qualifiers.empty()))
-      fail(ast().origin, "Oracle local types require a native cursor and record type mapping");
+      fail(ast().origin, "Oracle local types require preserving their native declarations and scope");
+    if (ast().oracleCollectionTypes.size() > 1 && targetProfile().extension != SqlExtension::None)
+      fail(ast().origin, "local collection types require the native Oracle procedural type system");
     std::vector<bool> nestedSubprogram(ast().scopes.size());
     for (std::size_t i = 1; i < ast().oracleSubprograms.size(); ++i)
       nestedSubprogram.at(ast().oracleSubprograms[i].declaration.scope) = true;
@@ -593,7 +596,8 @@ class RoutineEmitter {
         fail(ast().origin, "SQL Server scalar function requires a final "
                            "RETURN; refusing to invent a return value");
     }
-    if (oracle() && (ast().oracleSubprograms.size() > 1 || ast().oracleRecordTypes.size() > 1)) {
+    if (oracle() && (ast().oracleSubprograms.size() > 1 || ast().oracleRecordTypes.size() > 1 ||
+                     ast().oracleCollectionTypes.size() > 1)) {
       std::set<std::string> labels;
       for (const auto &scope : ast().scopes)
         if (!scope.label.empty()) labels.insert(scope.label);
@@ -691,6 +695,8 @@ class RoutineEmitter {
         return scopedOracleType(ast().oracleRefCursorTypes.at(symbol.oracleRefCursorType), symbol.type.name.size() > 1);
       if (symbol.oracleRecordType)
         return scopedOracleType(ast().oracleRecordTypes.at(symbol.oracleRecordType), symbol.type.name.size() > 1);
+      if (symbol.oracleCollectionType)
+        return scopedOracleType(ast().oracleCollectionTypes.at(symbol.oracleCollectionType), symbol.type.name.size() > 1);
     }
     return type(symbol.type, symbol.typeSource, symbol.typeSourceFields);
   }
@@ -731,6 +737,7 @@ class RoutineEmitter {
           ((pg() || oracle()) && kind == ProceduralKind::CursorDeclare) ||
           (oracle() && (kind == ProceduralKind::OracleRefCursorDeclaration ||
                         kind == ProceduralKind::OracleRecordDeclaration ||
+                        kind == ProceduralKind::OracleCollectionDeclaration ||
                         kind == ProceduralKind::OracleLocalSubprogram));
     };
     std::vector<std::uint32_t> declarations;
@@ -752,6 +759,7 @@ class RoutineEmitter {
           if (node.syntax.kind == ProceduralKind::CursorDeclare ||
               node.syntax.kind == ProceduralKind::OracleRefCursorDeclaration ||
               node.syntax.kind == ProceduralKind::OracleRecordDeclaration ||
+              node.syntax.kind == ProceduralKind::OracleCollectionDeclaration ||
               node.syntax.kind == ProceduralKind::OracleLocalSubprogram)
             emit(child);
           else declaration(ast().symbols[node.syntax.target], &node);
@@ -1301,6 +1309,26 @@ class RoutineEmitter {
       }
       --indent;
       line(");");
+      break;
+    }
+    case ProceduralKind::OracleCollectionDeclaration: {
+      const auto &definition = ast().oracleCollectionTypes.at(n.oracleCollection);
+      auto declaration = "TYPE " + quote(definition.name) + " IS ";
+      if (definition.varrayLimit)
+        declaration += "VARRAY(" + std::to_string(*definition.varrayLimit) + ")";
+      else declaration += "TABLE";
+      declaration += " OF ";
+      if (definition.element.anchor == TypeAnchor::None && definition.elementRecord)
+        declaration += scopedOracleType(ast().oracleRecordTypes.at(definition.elementRecord),
+                                        definition.element.name.size() > 1);
+      else if (definition.element.anchor == TypeAnchor::None && definition.elementCollection)
+        declaration += scopedOracleType(ast().oracleCollectionTypes.at(definition.elementCollection),
+                                        definition.element.name.size() > 1);
+      else declaration += type(definition.element, definition.elementSource, definition.elementSourceFields);
+      if (definition.elementNotNull) declaration += " NOT NULL";
+      if (definition.index)
+        declaration += " INDEX BY " + type(*definition.index, definition.indexSource, definition.indexSourceFields);
+      line(declaration + ";");
       break;
     }
     case ProceduralKind::OracleLocalSubprogram: {
@@ -1953,7 +1981,8 @@ class RoutineEmitter {
         const auto &node = model.nodes.at(*id);
         if (node.syntax.kind == ProceduralKind::CursorDeclare ||
             node.syntax.kind == ProceduralKind::OracleRefCursorDeclaration ||
-            node.syntax.kind == ProceduralKind::OracleRecordDeclaration)
+            node.syntax.kind == ProceduralKind::OracleRecordDeclaration ||
+            node.syntax.kind == ProceduralKind::OracleCollectionDeclaration)
           emit(*id);
         else declaration(ast().symbols.at(node.syntax.target), &node);
       } else {

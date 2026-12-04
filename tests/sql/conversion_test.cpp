@@ -4343,6 +4343,23 @@ END;
       require(pairNative.ok() && pairNative.targetValidated &&
                   pairNative.sql.find("REVERSE PAIRS OF") != std::string::npos,
               "Oracle collection iteration did not round-trip through SQL generation");
+
+      const std::string localCollection = "CREATE FUNCTION local_counts RETURN NUMBER AS "
+          "TYPE counts_type IS VARRAY(5) OF NUMBER(8,2) NOT NULL; "
+          "values_to_add counts_type := counts_type(10, 20); total NUMBER := 0; "
+          "BEGIN FOR k, v IN PAIRS OF values_to_add LOOP total := total + k*v; END LOOP; "
+          "RETURN total; END;";
+      const auto local = compileRoutine(ora, localCollection, modern.language);
+      require(local.ok() && local.ast.oracleCollectionTypes.size() == 2 &&
+                  local.ast.oracleCollectionTypes.at(1).varrayLimit == 5 &&
+                  local.ast.oracleCollectionTypes.at(1).elementNotNull &&
+                  dumpRoutineModel(local).find(R"("oracleCollectionTypes":)") != std::string::npos,
+              "Oracle local VARRAY declaration was lost from the model");
+      const auto localNative = convertSql(ora, ora, localCollection, modern);
+      require(localNative.ok() && localNative.targetValidated &&
+                  localNative.sql.find("VARRAY(5) OF NUMBER(8, 2) NOT NULL") != std::string::npos &&
+                  !convertSql(ora, pg, localCollection, modern).ok(),
+              "Oracle local collection constraints changed during generation");
     }
     require(!compileRoutine(pg,"CREATE FUNCTION f() RETURNS INTEGER LANGUAGE plpgsql AS $$ "
                                "BEGIN FOR i IN 1..3 LOOP NULL; END LOOP; RETURN i; END; $$;").ok(),

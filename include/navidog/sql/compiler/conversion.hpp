@@ -10,6 +10,7 @@ using ProceduralSymbolId = std::uint32_t;
 using ProceduralCursorId = std::uint32_t;
 using OracleRefCursorTypeId = std::uint32_t;
 using OracleRecordTypeId = std::uint32_t;
+using OracleCollectionTypeId = std::uint32_t;
 enum class SymbolKind { Parameter, Variable, Implicit, LoopIndex, ExceptionStatus, OutputParameter, LoopRecord, CursorParameter };
 enum class ProceduralKind {
   Block,
@@ -77,7 +78,8 @@ enum class ProceduralKind {
   RangeStep,
   RangePredicate,
   IterationValue,
-  IterationCollection
+  IterationCollection,
+  OracleCollectionDeclaration
 };
 struct ProceduralScope {
   ProceduralScopeId id = 0, parent = 0;
@@ -87,6 +89,7 @@ struct ProceduralScope {
   std::vector<ProceduralCursorId> cursors;
   std::vector<OracleRefCursorTypeId> oracleRefCursorTypes;
   std::vector<OracleRecordTypeId> oracleRecordTypes;
+  std::vector<OracleCollectionTypeId> oracleCollectionTypes;
   std::vector<std::uint32_t> oracleSubprograms;
 };
 struct ProceduralCursorParameter {
@@ -135,6 +138,19 @@ struct OracleRecordType {
   SourceRange origin;
   std::vector<OracleRecordField> fields;
 };
+struct OracleCollectionType {
+  ProceduralScopeId scope = 0;
+  std::string name;
+  SourceRange origin;
+  BasicTypeSpec<std::vector<std::string>> element;
+  std::optional<BasicTypeSpec<std::vector<std::string>>> index;
+  ProceduralSymbolId elementSource = 0, indexSource = 0;
+  std::vector<std::string> elementSourceFields, indexSourceFields;
+  OracleRecordTypeId elementRecord = 0;
+  OracleCollectionTypeId elementCollection = 0;
+  std::optional<std::uint32_t> varrayLimit;
+  bool elementNotNull = false;
+};
 struct ProceduralWriteTarget {
   ProceduralSymbolId symbol = 0;
   std::optional<std::string> field;
@@ -182,6 +198,7 @@ struct ProceduralSymbol {
   bool inheritedOracleCursor = false;
   bool nocopy = false;
   OracleRecordTypeId oracleRecordType = 0;
+  OracleCollectionTypeId oracleCollectionType = 0;
   std::vector<std::string> typeSourceFields;
   std::shared_ptr<const MariaDbRowType> mariaDbRowType;
   bool firebirdNotNull = false;
@@ -340,6 +357,7 @@ struct ProceduralAstNode {
   std::optional<CursorUse> cursor;
   OracleRefCursorTypeId oracleRefCursor = 0;
   OracleRecordTypeId oracleRecord = 0;
+  OracleCollectionTypeId oracleCollection = 0;
   std::uint32_t oracleSubprogram = 0;
   std::optional<OracleProcedureInvocation> oracleProcedureInvocation;
   bool discardRows = false; // PL/pgSQL PERFORM executes a query without returning its rows.
@@ -482,6 +500,7 @@ struct RoutineAst {
   std::vector<ProceduralCursor> cursors; // ID 0 reserved, separate from scalar names.
   std::vector<OracleRefCursorType> oracleRefCursorTypes; // ID 0 reserved.
   std::vector<OracleRecordType> oracleRecordTypes; // ID 0 reserved.
+  std::vector<OracleCollectionType> oracleCollectionTypes; // ID 0 reserved.
   std::vector<OracleLocalSubprogram> oracleSubprograms; // ID 0 reserved.
   std::vector<ProceduralAstNode> nodes;
   std::vector<ProceduralSymbolId> parameters;

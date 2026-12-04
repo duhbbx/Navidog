@@ -92,9 +92,10 @@ inline const MySqlDiagnosticFieldInfo *mysqlDiagnosticInfo(MySqlDiagnosticField 
     if (field.id==id) return &field;
   return nullptr;
 }
-enum class OracleLocalCallable { Subprogram, RecordConstructor };
+enum class OracleLocalCallable { Subprogram, RecordConstructor, CollectionConstructor };
 RoutineDefinition oracleLocalSignature(const RoutineAst &, const OracleLocalSubprogram &);
 RoutineDefinition oracleRecordSignature(const RoutineAst &, OracleRecordTypeId);
+RoutineDefinition oracleCollectionSignature(const RoutineAst &, OracleCollectionTypeId);
 template<class Visit>
 void forEachOracleLocalCallable(const RoutineAst &ast, ProceduralScopeId scope, std::size_t offset, Visit visit) {
   std::set<std::string> inner;
@@ -112,6 +113,12 @@ void forEachOracleLocalCallable(const RoutineAst &ast, ProceduralScopeId scope, 
       if (record.origin.end > offset) continue;
       visit(OracleLocalCallable::RecordConstructor, id, !inner.count(record.name));
       here.insert(record.name);
+    }
+    for (const auto id : block.oracleCollectionTypes) {
+      const auto &collection = ast.oracleCollectionTypes.at(id);
+      if (collection.origin.end > offset) continue;
+      visit(OracleLocalCallable::CollectionConstructor, id, !inner.count(collection.name));
+      here.insert(collection.name);
     }
     inner.merge(here);
   }
@@ -223,6 +230,7 @@ struct RoutineCompletionSite {
   std::size_t offset = std::string::npos;
   bool statement = false;
   bool oracleProcedureName = false;
+  bool oracleScalarInitializer = false;
   bool oraclePackageName = false;
   bool returnQueryStart = false;
   bool queryForStart = false;

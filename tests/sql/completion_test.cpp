@@ -4670,6 +4670,11 @@ int main() {
       expect(completeOracle("BEGIN FOR k, v IN PA", 23), "PAIRS OF", CompletionKind::Keyword);
       expect(completeOracle("DECLARE numbers SYS.ODCINUMBERLIST; BEGIN FOR n IN VALUES OF num", 23),
              "NUMBERS", CompletionKind::Variable);
+      expect(completeOracle("DECLARE TYPE amounts_type IS VAR", 23), "VARRAY", CompletionKind::Keyword);
+      expect(completeOracle("DECLARE TYPE amounts_type IS TABLE OF NUMBER; amounts amounts_ty", 23),
+             "AMOUNTS_TYPE", CompletionKind::Type);
+      expect(completeOracle("DECLARE TYPE amounts_type IS TABLE OF NUMBER; amounts amounts_type := amounts_ty", 23),
+             "AMOUNTS_TYPE", CompletionKind::Function);
       check(!find(completeOracle("BEGIN FOR counter IN 1..9 B", 19), "BY", CompletionKind::Keyword),
             "Oracle 19c offered the 21c range clause");
       check(!find(completeOracle("DECLARE counter INT := 3; BEGIN FOR counter IN 1..cou", 19),

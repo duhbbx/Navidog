@@ -8840,6 +8840,14 @@ class Completer {
           continue;
         add(type.name, spelling(type.name, quotedPrefix), "PL/SQL record type", CompletionKind::Type, 151);
       }
+      for (auto id : block.oracleCollectionTypes) {
+        stop();
+        const auto &type = routine.ast.oracleCollectionTypes.at(id);
+        if (type.origin.end > result.replacement.begin || !shadowed.insert(key(type.name)).second)
+          continue;
+        if (!routineSite.oracleRefCursorReturn)
+          add(type.name, spelling(type.name, quotedPrefix), "PL/SQL collection type", CompletionKind::Type, 151);
+      }
       for (auto id : block.symbols) {
         stop();
         const auto &symbol = routine.ast.symbols[id];
@@ -9560,7 +9568,7 @@ class Completer {
                  result.replacement.begin < node.expression.end;
         });
     const bool oracleProceduralCall = dialect == Dialect::Oracle && routineHeader &&
-        (routineSite.oracleProcedureName ||
+        (routineSite.oracleProcedureName || routineSite.oracleScalarInitializer ||
          (routineQueryContext && routineQueryContext->environment != SemanticEnvironment::Sql));
     if (!eventSchedule && !handlerRead && routineQueryContext)
       for (const auto &r : routineQueryContext->routines)
@@ -9571,7 +9579,8 @@ class Completer {
         stop();
         auto signature = kind == OracleLocalCallable::Subprogram
             ? oracleLocalSignature(routine.ast, routine.ast.oracleSubprograms[id])
-            : oracleRecordSignature(routine.ast, id);
+            : kind == OracleLocalCallable::RecordConstructor ? oracleRecordSignature(routine.ast, id)
+                                                             : oracleCollectionSignature(routine.ast, id);
         signature.proceduralUnqualified = unqualified;
         emit(signature, {});
       });
