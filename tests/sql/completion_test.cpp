@@ -746,6 +746,13 @@ int main() {
       MemoryCatalog catalog;
       catalog.tables.push_back({"app", "SALES", "ORDERS", {{"ORDER_ID", ValueType::Integer}}});
       expect(complete(d, "SET CURRENT PA|", &catalog), "PATH", CompletionKind::Keyword);
+      expect(complete(d, "LOC|"), "LOCK TABLE", CompletionKind::Keyword);
+      expect(complete(d, "LOCK TABLE sales.or|", &catalog, "SALES"), "ORDERS", CompletionKind::Table);
+      expect(complete(d, "LOCK TABLE orders I|", &catalog, "SALES"), "IN", CompletionKind::Keyword);
+      expect(complete(d, "LOCK TABLE orders IN EX|", &catalog, "SALES"), "EXCLUSIVE", CompletionKind::Keyword);
+      expect(complete(d, "LOCK TABLE orders IN SHARE M|", &catalog, "SALES"), "MODE", CompletionKind::Keyword);
+      check(!find(complete(d, "LOCK TABLE orders IN |", &catalog, "SALES"), "ROW SHARE", CompletionKind::Keyword),
+            "Db2 table lock completion offered an Oracle row lock mode");
       expect(complete(d, "SET CURRENT_PATH = SY|", &catalog), "SYSTEM PATH", CompletionKind::Keyword);
       expect(complete(d, "SET PATH = SALES, CURRENT PACKAGE P|", &catalog), "PATH", CompletionKind::Keyword);
       catalog.objects.push_back({CatalogObjectKind::Schema, "app", "SALES", "SALES"});

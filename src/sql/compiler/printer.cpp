@@ -6076,7 +6076,12 @@ public:
         }
         break;
       }
-      if (!pg() && !oracle()) fail("LOCK TABLE requires a supported native dialect");
+      if (!pg() && !oracle() && !db2()) fail("LOCK TABLE requires a supported native dialect");
+      if (db2() && (lock.targets.size() != 1 ||
+          (lock.mode != TableLockMode::Share && lock.mode != TableLockMode::Exclusive) ||
+          lock.nowait || lock.waitSeconds || lock.targets.front().partition ||
+          lock.targets.front().inheritance != TableInheritance::Default))
+        fail("invalid Db2 LUW LOCK TABLE model", DiagnosticCode::InvalidQueryShape);
       if (lock.targets.empty() || (oracle() && !lock.mode) ||
           lock.decimalWaitSeconds || (lock.waitSeconds && (pg() || lock.nowait)) ||
           std::any_of(lock.targets.begin(), lock.targets.end(),

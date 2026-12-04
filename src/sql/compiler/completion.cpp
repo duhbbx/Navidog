@@ -9052,6 +9052,8 @@ class Completer {
         return false;
       if (nameSite.kind == NameCompletionKind::LockRelation &&
           dialect == Dialect::PostgreSQL && kind == ObjectKind::MaterializedView) return false;
+      if (nameSite.kind == NameCompletionKind::LockRelation &&
+          dialect == Dialect::Db2 && (kind != ObjectKind::Table || schema == "SYSIBM")) return false;
       if (nameSite.kind == NameCompletionKind::SqlServerAlterIndexRelation &&
           kind != ObjectKind::Table && kind != ObjectKind::View) return false;
       return (!required || kind == *required) && catalogQualifierMatches(database, schema);
@@ -9780,8 +9782,6 @@ class Completer {
     }
     if (dialect == Dialect::H2)
       words.insert(words.end(), {"TOP", "FETCH FIRST", "MINUS", "ILIKE"});
-    if (dialect == Dialect::Db2 && expect == Expect::Statement)
-      words.insert(words.end(), {"VALUES", "SET SCHEMA", "SET PATH", "SET CURRENT ISOLATION"});
     if (dialect == Dialect::SQLServer)
       for (auto w : {"TOP", "OUTPUT", "GO", "MERGE", "CROSS APPLY",
                      "OUTER APPLY", "TRY", "CATCH", "EXEC"})
@@ -9796,6 +9796,8 @@ class Completer {
     if (expect == Expect::Statement) {
       words={"SELECT","INSERT INTO","UPDATE","DELETE FROM","CREATE","ALTER","DROP",
              "WITH","BEGIN","COMMIT","ROLLBACK","TRUNCATE","SET"};
+      if (dialect == Dialect::Db2)
+        words.insert(words.end(), {"VALUES", "SET SCHEMA", "SET PATH", "SET CURRENT ISOLATION", "LOCK TABLE"});
       if (dialect == Dialect::PostgreSQL || dialect == Dialect::Oracle || dialect == Dialect::SQLServer ||
           dialect == Dialect::MySQL || dialect == Dialect::MariaDB)
         words.insert(words.end(), {"GRANT", "REVOKE"});

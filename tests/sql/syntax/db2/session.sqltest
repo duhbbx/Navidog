@@ -1,0 +1,58 @@
+catalog commerce <<CATALOG
+CREATE TABLE sales.orders (id BIGINT NOT NULL);
+CREATE TABLE "West".orders (id BIGINT NOT NULL);
+CATALOG
+
+case session-schema-resolves-table-names valid catalog=commerce <<SQL_END
+SET CURRENT SCHEMA = sales;
+SELECT id FROM orders;
+SQL_END
+
+case case-sensitive-session-schema valid catalog=commerce <<SQL_END
+SET SCHEMA 'West';
+SELECT id FROM orders;
+SQL_END
+
+case path-does-not-replace-current-schema valid catalog=commerce <<SQL_END
+SET SCHEMA sales;
+SET CURRENT PATH = SYSTEM PATH, "West";
+SELECT id FROM orders;
+SQL_END
+
+case invalid-schema-name-in-selected-namespace semantic-error UnknownTable catalog=commerce <<SQL_END
+SET SCHEMA WEST;
+SELECT id FROM orders;
+SQL_END
+
+case isolation-session-reset-after-rollback valid catalog=commerce <<SQL_END
+SET CURRENT ISOLATION TO READ COMMITTED;
+SELECT id FROM sales.orders;
+ROLLBACK WORK;
+SET ISOLATION RESET;
+SELECT id FROM sales.orders WITH RR;
+SQL_END
+
+case special-register-types-valid valid <<SQL_END
+VALUES CURRENT SCHEMA, CURRENT SQLID, CURRENT SERVER, CURRENT MEMBER,
+  CURRENT ISOLATION, CURRENT PATH, SESSION_USER, CURRENT DATE, CURRENT TIMESTAMP(12);
+SQL_END
+
+case timestamp-minimum-precision valid <<SQL_END
+VALUES CURRENT TIMESTAMP(0);
+SQL_END
+
+case timestamp-precision-above-range syntax-error <<SQL_END
+VALUES CURRENT TIMESTAMP(13);
+SQL_END
+
+case timestamp-precision-cannot-be-parameterized syntax-error <<SQL_END
+VALUES CURRENT TIMESTAMP(?);
+SQL_END
+
+case timestamp-precision-is-integer syntax-error <<SQL_END
+VALUES CURRENT TIMESTAMP(2.5);
+SQL_END
+
+case current-date-is-not-a-function syntax-error <<SQL_END
+VALUES CURRENT DATE();
+SQL_END

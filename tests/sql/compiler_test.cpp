@@ -9088,6 +9088,20 @@ void db2Frontend() {
   const auto parse = [&](std::string sql) {
     return compile(d, std::move(sql), {}, &catalog, {"APP", "SALES", d});
   };
+  const std::string lockText = "lock table sales.orders in exclusive mode;";
+  const auto locked = parse(lockText);
+  success(*locked);
+  const auto &lock = locked->model.front();
+  CHECK(lock.kind == StatementKind::LockTable && lock.tableLock->mode == TableLockMode::Exclusive);
+  CHECK(lock.tableLock->targets.size() == 1 &&
+        (lock.tableLock->targets.front().name == std::vector<std::string>{"SALES", "ORDERS"}));
+  CHECK(lock.transactionEffect == TransactionEffect::PreservesTransaction);
+  const auto regeneratedLock = generateSql(locked->model, d);
+  CHECK(regeneratedLock.ok() && regeneratedLock.sql == "LOCK TABLE \"SALES\".\"ORDERS\" IN EXCLUSIVE MODE;");
+  success(*parse(regeneratedLock.sql));
+  CHECK(formatSql(d, lockText).syntaxSupported);
+  CHECK(convertSql(d, d, lockText).ok());
+  CHECK(!convertSql(d, Dialect::PostgreSQL, lockText).ok());
   const std::string input = R"(select id, "Mixed" from orders order by id
 offset 3 rows fetch next 4 rows only for fetch only optimize for 1 row
 with rs use and keep share locks;)";

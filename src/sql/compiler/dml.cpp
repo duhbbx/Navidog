@@ -201,7 +201,7 @@ Statement Parser::statement(bool nested) {
                context_.options.extension == SqlExtension::None) {
       if (!ctes.empty() || nested) fail("HANDLER is a standalone session command");
       s = mysqlHandler();
-    } else if (at("LOCK") && (context_.dialect == Dialect::Oracle ||
+    } else if (at("LOCK") && (context_.dialect == Dialect::Oracle || context_.dialect == Dialect::Db2 ||
                             (context_.dialect == Dialect::PostgreSQL &&
                              context_.options.extension == SqlExtension::None))) {
       if (!ctes.empty()) fail("WITH cannot precede a table lock statement");

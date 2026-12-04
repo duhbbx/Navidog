@@ -2767,6 +2767,10 @@ public:
             c.report(DiagnosticCode::UnknownTable, range, "lock target not found in supplied catalog snapshot");
           if (object && c.dialect == Dialect::PostgreSQL && object->kind == ObjectKind::MaterializedView)
             c.report(DiagnosticCode::InvalidQueryShape, range, "PostgreSQL cannot lock a materialized view with LOCK TABLE");
+          if (object && c.dialect == Dialect::Db2 &&
+              (object->kind != ObjectKind::Table || object->sessionTemporary || object->schema == "SYSIBM"))
+            c.report(DiagnosticCode::InvalidQueryShape, range,
+                     "Db2 LUW LOCK TABLE requires a persistent user table or a federated nickname");
           if (object && target.partition && object->kind == ObjectKind::View)
             c.report(DiagnosticCode::InvalidQueryShape, range, "an Oracle partition lock requires a table");
         }
