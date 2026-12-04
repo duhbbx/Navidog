@@ -671,7 +671,8 @@ class Printer {
       if (e.oracleMacroExpansion && (!oracle() || program.sourceExtension != targetExtension))
         fail("Oracle SQL macro expansion requires its native dialect");
       if ((e.oracleAssociativeConstructor || e.kind == ExprKind::OracleAssociativeChoice ||
-           e.oracleAssociativeIteration || e.kind == ExprKind::OracleIteratorQuery || e.oracleIteratorSymbol) &&
+           e.oracleAssociativeIteration || e.kind == ExprKind::OracleIteratorQuery ||
+           e.kind == ExprKind::OracleIteratorDynamicQuery || e.oracleIteratorSymbol) &&
           (!oracle() || program.sourceDialect != Dialect::Oracle ||
            program.sourceExtension != SqlExtension::None || targetExtension != SqlExtension::None))
         fail("associative-array qualified expressions require native Oracle PL/SQL");
@@ -1943,6 +1944,16 @@ class Printer {
         put("(");
         expressionQuery(e.query);
         put(")");
+        break;
+      case ExprKind::OracleIteratorDynamicQuery:
+        if (e.operands.empty()) fail("missing Oracle iterator SQL text", DiagnosticCode::InvalidQueryShape);
+        put("(EXECUTE IMMEDIATE ");
+        text(")");
+        for (std::size_t i = e.operands.size(); i > 1; --i) {
+          child(e.operands[i - 1]);
+          text(i == 2 ? " USING IN " : ", IN ");
+        }
+        child(e.operands.front());
         break;
       case ExprKind::Quantified: {
         if (sqlite() || (e.query?e.operands.size()!=1:!pg() || e.operands.size()!=2))

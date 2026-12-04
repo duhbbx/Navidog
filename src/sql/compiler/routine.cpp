@@ -7534,15 +7534,18 @@ void lower(RoutineCompilation &out, const std::string &source,
               query.expressions.at(query.projections.front().expression), *node.firebirdDynamicSql, opts))
             report({DiagnosticCode::InvalidQueryShape, node.expression, std::move(*error)});
       }
-      if (!completionAt && opts.checkEmbeddedSql && c->ok()) {
+      if (!completionAt && c->ok() && (opts.checkEmbeddedSql || context.oraclePlSql)) {
         std::vector<Diagnostic> warnings;
-        checkStatementSqlLiterals(*c, warnings, queryCatalog);
-        if ((node.dynamicSqlArguments || node.oracleDynamicSql || node.firebirdDynamicSql) &&
-            c->model.roots.size() == 1) {
-          const auto &query = c->model.at(c->model.roots.front() - 1);
-          if (query.projections.size() == 1)
-            checkSqlLiteral(out.ast.dialect, opts, c->source.text(),
-                            query.expressions.at(query.projections.front().expression), warnings);
+        if (context.oraclePlSql) warnings = oracleAssociativeIteratorLiteralDiagnostics(*c, queryCatalog);
+        if (opts.checkEmbeddedSql) {
+          checkStatementSqlLiterals(*c, warnings, queryCatalog);
+          if ((node.dynamicSqlArguments || node.oracleDynamicSql || node.firebirdDynamicSql) &&
+              c->model.roots.size() == 1) {
+            const auto &query = c->model.at(c->model.roots.front() - 1);
+            if (query.projections.size() == 1)
+              checkSqlLiteral(out.ast.dialect, opts, c->source.text(),
+                              query.expressions.at(query.projections.front().expression), warnings);
+          }
         }
         const auto originalOffset = [&](std::size_t offset) {
           return node.expression.begin + std::min(
@@ -7564,31 +7567,14 @@ void lower(RoutineCompilation &out, const std::string &source,
             if (value.type != ValueType::String && value.type != ValueType::Unknown && value.type != ValueType::Null)
               report({DiagnosticCode::InvalidQueryShape, node.expression, "dynamic Oracle iterator requires a character SQL value"});
             if (value.kind == ExprKind::String && !completionAt) {
-              auto payload = names;
-              payload.environment = SemanticEnvironment::Sql;
-              payload.clearLocalSymbols();
-              auto payloadOptions = opts;
-              payloadOptions.describeQueryOutput = true;
-              const auto analysis = compile(Dialect::Oracle, value.value, payloadOptions, catalog, std::move(payload));
-              if (analysis->ok() && analysis->model.roots.size() == 1 &&
-                  analysis->model.front().kind == StatementKind::Select && analysis->queryOutput) {
-                const auto placeholders = static_cast<std::size_t>(std::count_if(analysis->tokens.begin(), analysis->tokens.end(),
-                    [](const auto &token) { return token.kind == TokenKind::Parameter; }));
-                if (placeholders != node.oracleDynamicSql->binds.size())
-                  dynamicIteratorDiagnostic(DiagnosticCode::RoutineArgumentCount, node.expression,
-                      "dynamic iterator USING count differs from positional SQL placeholders");
-                const auto &iterand = out.ast.symbols.at(node.target);
-                const auto shape = iterand.record ? proceduralRecordType(out, node.scope, node.target) : nullptr;
-                if (analysis->queryOutput->arityKnown &&
-                    ((!iterand.record && analysis->queryOutput->columns.size() != 1) ||
-                     (shape && shape->arityKnown && analysis->queryOutput->columns.size() != shape->columns.size())))
-                  dynamicIteratorDiagnostic(DiagnosticCode::InvalidQueryShape, node.expression,
-                      "dynamic query output width differs from the iterator target width");
-              } else if (analysis->syntaxValid && analysis->model.roots.size() == 1 &&
-                         analysis->model.front().kind != StatementKind::Select) {
-                dynamicIteratorDiagnostic(DiagnosticCode::InvalidQueryShape, node.expression,
-                    "dynamic iterator SQL must return a row set");
-              }
+              const auto &iterand = out.ast.symbols.at(node.target);
+              const auto shape = iterand.record ? proceduralRecordType(out, node.scope, node.target) : nullptr;
+              std::optional<std::size_t> width;
+              if (shape && shape->arityKnown) width = shape->columns.size();
+              else if (!iterand.record) width = 1;
+              for (auto &diagnostic : oracleIteratorLiteralDiagnostics(value, node.oracleDynamicSql->binds.size(),
+                       width, opts, catalog, names))
+                dynamicIteratorDiagnostic(diagnostic.code, node.expression, std::move(diagnostic.message));
             }
           }
           output.reset();

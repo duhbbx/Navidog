@@ -1730,7 +1730,7 @@ class Inference {
         if (source.expression) {
           expression(source.query, source.expression, depth + 1);
           const auto &iterationSource = c.model.queries.at(source.query - 1).expressions.at(source.expression);
-          if (iterationSource.kind == ExprKind::OracleIteratorQuery) {
+          if (iterationSource.kind == ExprKind::OracleIteratorQuery || iterationSource.kind == ExprKind::OracleIteratorDynamicQuery) {
             if (source.index) type = oracleCollectionIntegerIndex();
             else if (!record && !source.declared) record = iterationSource.oracleIteratorRow;
           } else if (const auto &collection = iterationSource.oracleCollectionValue) {
@@ -3762,9 +3762,11 @@ public:
             OracleIteratorTypeSource source;
             source.query = q.id;
             source.index = index;
-            if (first.source != OracleIteratorSource::Scalar ||
-                q.expressions.at(choice.operands.at(first.first)).kind == ExprKind::OracleIteratorQuery)
-              source.expression = choice.operands.at(first.first);
+            const auto input = choice.operands.at(first.first);
+            const auto kind = q.expressions.at(input).kind;
+            if (first.source != OracleIteratorSource::Scalar || kind == ExprKind::OracleIteratorQuery ||
+                kind == ExprKind::OracleIteratorDynamicQuery)
+              source.expression = input;
             if (binding.declaredType) {
               source.declared = resolveDeclaredType(*binding.declaredType, Dialect::Oracle).type;
               source.declaredRecord = oracleIteratorDeclaredRecord(q.context, *binding.declaredType);

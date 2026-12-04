@@ -302,7 +302,8 @@ enum class ExprKind {
   OracleReturningColumn, // One SQL column with an explicit OLD or NEW row version.
   MariaDbTriggerPredicate, // Native INSERTING, UPDATING or DELETING in a trigger body.
   OracleAssociativeIterator,
-  OracleIteratorQuery
+  OracleIteratorQuery,
+  OracleIteratorDynamicQuery // SQL text followed by positional input binds.
 };
 // Subscript.value stores one kind per bracket pair. Operands start with the
 // base expression, followed by the indices and written slice bounds in order.

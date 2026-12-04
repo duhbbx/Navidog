@@ -411,6 +411,8 @@ const char *kind(ExprKind k) {
     return "oracleAssociativeIterator";
   case ExprKind::OracleIteratorQuery:
     return "oracleIteratorQuery";
+  case ExprKind::OracleIteratorDynamicQuery:
+    return "oracleIteratorDynamicQuery";
   case ExprKind::OutputArgument:
     return "outputArgument";
   case ExprKind::BinaryLiteral:
