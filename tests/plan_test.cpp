@@ -192,6 +192,17 @@ void PlanTest::vendorJsonVariantsAndOceanBaseUnits() {
   QCOMPARE(*ocean.nodes[0].estimatedTimeUs, 8.);
   QVERIFY(!ocean.nodes[1].totalCost);
   QVERIFY(estimatedPlanJson(ocean).contains("estimatedTimeUs"));
+  QueryResult splitOcean;
+  splitOcean.columns = {"Query Plan"};
+  splitOcean.rows = {{"{"}, {R"(  "ID":0, "OPERATOR":"MERGE JOIN ",)"},
+      {R"(  "CHILD_1":{"ID":1,"OPERATOR":"TABLE FULL SCAN","NAME":"orders"},)"},
+      {R"(  "CHILD_2":{"ID":2,"OPERATOR":"TABLE FULL SCAN","NAME":"products"})"}, {"}"}};
+  const auto splitPlan = decodeEstimatedPlan(DatabaseKind::OceanBase, splitOcean);
+  QVERIFY2(splitPlan.complete, qPrintable(splitPlan.warning));
+  QCOMPARE(splitPlan.nodes[0].children, QVector<int>({1, 2}));
+  QCOMPARE(splitPlan.nodes[2].object, QString("products"));
+  splitOcean.rows.append({R"({"OPERATOR":"SCAN"})"});
+  QVERIFY(!decodeEstimatedPlan(DatabaseKind::OceanBase, splitOcean).complete);
   QVERIFY(!decodeEstimatedPlan(DatabaseKind::OceanBase, document(
       R"({"ID":0,"OPERATOR":"HASH JOIN","CHILD_1":{"ID":0,"OPERATOR":"SCAN"}})")).complete);
   QVERIFY(!decodeEstimatedPlan(DatabaseKind::OceanBase, document(

@@ -743,8 +743,14 @@ EstimatedPlan decodeEstimatedPlan(DatabaseKind kind, const QueryResult &result,
       throw std::runtime_error("未取得执行计划");
     // Preserve a bounded original response even when decoding later fails.
     // A truncated response is inspectable, but never marked as a complete plan.
-    if (textPlan) {
+    const bool oceanbase = isOceanBase(kind);
+    if (textPlan || oceanbase) {
+      if (oceanbase && result.columns.size() != 1)
+        throw std::runtime_error("OceanBase 执行计划应包含一列 JSON 文本");
+      // OceanBase CE emits the JSON document as one row per line.
       for (const auto &row : result.rows) {
+        if (oceanbase && (row.size() != 1 || row.front().isNull()))
+          throw std::runtime_error("OceanBase 执行计划包含无效 JSON 行");
         const auto encoded = row.value(0).toString().toUtf8();
         if (encoded.size() + plan.raw.size() + 1 > limits.maxBytes)
           throw std::runtime_error("执行计划原始文本超过限额");
@@ -831,7 +837,13 @@ EstimatedPlan decodeEstimatedPlan(DatabaseKind kind, const QueryResult &result,
         decoder.dameng(result);
     } else if (kind == DatabaseKind::TiDB) {
       decoder.tidb(result);
-    } else if (postgresJson || isMySqlFamily(kind) || isOceanBase(kind) ||
+    } else if (oceanbase) {
+      QJsonParseError error;
+      const auto document = QJsonDocument::fromJson(plan.raw, &error);
+      if (error.error != QJsonParseError::NoError || !document.isObject())
+        throw std::runtime_error("OceanBase 执行计划应包含一个 JSON 对象");
+      decoder.oceanbase(document.object(), -1, 0);
+    } else if (postgresJson || isMySqlFamily(kind) ||
                kind == DatabaseKind::SQLServer) {
       if (result.rows.size() != 1 || result.rows[0].isEmpty())
         throw std::runtime_error("执行计划不符合单个 JSON / XML 文档格式");
@@ -853,15 +865,10 @@ EstimatedPlan decodeEstimatedPlan(DatabaseKind kind, const QueryResult &result,
           decoder.postgres(document.array()[0].toObject()["Plan"].toObject(),
                            -1, 0);
         } else {
-          plan.format = "mysql-json";
           if (!document.isObject())
             throw std::runtime_error("MySQL 计划不是 JSON 对象");
-          if(isOceanBase(kind)) {
-            plan.format="oceanbase-json";decoder.oceanbase(document.object(),-1,0);
-          } else {
-            plan.format=kind==DatabaseKind::MariaDB?"mariadb-json":"mysql-json";
-            decoder.mysql(document.object(), -1, 0, {});
-          }
+          plan.format = kind == DatabaseKind::MariaDB ? "mariadb-json" : "mysql-json";
+          decoder.mysql(document.object(), -1, 0, {});
         }
       }
     } else if (kind == DatabaseKind::SQLite || kind==DatabaseKind::Oracle) {
