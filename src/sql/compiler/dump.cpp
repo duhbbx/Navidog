@@ -713,6 +713,17 @@ void trinoUnnestJson(std::ostream &out, const TrinoUnnest &unnest) {
   out << "]}";
 }
 
+void firebirdProcedureSourceJson(std::ostream &out, const FirebirdProcedureSource &procedure) {
+  out << ",\"firebirdProcedure\":{\"origin\":";
+  range(out, procedure.origin);
+  out << ",\"arguments\":[";
+  for (std::size_t i = 0; i < procedure.arguments.size(); ++i) {
+    if (i) out << ',';
+    out << procedure.arguments[i];
+  }
+  out << "]}";
+}
+
 void sqliteJsonWalkJson(std::ostream &out, const std::optional<SqliteJsonWalk> &walk) {
   if (!walk) return;
   out << ",\"sqliteJsonWalk\":{\"function\":" << json(sqliteJsonWalkName(walk->kind))
@@ -3490,6 +3501,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
     sqliteJsonWalkJson(out, t.sqliteJsonWalk);
     if (t.oracleRowSource) oracleRowSourceJson(out, *t.oracleRowSource);
     if (t.trinoUnnest) trinoUnnestJson(out, *t.trinoUnnest);
+    if (t.firebirdProcedure) firebirdProcedureSourceJson(out, *t.firebirdProcedure);
     oracleFlashbackJson(out, t.oracleFlashback);
     tiDbSnapshotJson(out, t.tiDbSnapshot);
     postgresTableFunctionJson(out, c, t.postgresTableFunction, [&](const auto &n) { names(out, c, {n}); });
@@ -3949,6 +3961,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       sqliteJsonWalkJson(out, t.sqliteJsonWalk);
       if (t.oracleRowSource) oracleRowSourceJson(out, t.oracleRowSource->syntax);
       if (t.trinoUnnest) trinoUnnestJson(out, t.trinoUnnest->syntax);
+      if (t.firebirdProcedure) firebirdProcedureSourceJson(out, *t.firebirdProcedure);
       oracleFlashbackJson(out, t.oracleFlashback);
       tiDbSnapshotJson(out, t.tiDbSnapshot);
       postgresTableFunctionJson(out, c, t.postgresTableFunction, [&](const auto &n) { out << json(n); });

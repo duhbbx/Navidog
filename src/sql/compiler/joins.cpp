@@ -261,7 +261,7 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding) {
       : table(JoinKind::First, false, false, SqlServerHintSite::From, true);
   source.sourceLateralKeyword = lateralKeyword;
   if (lateralDerived) source.range.begin = lateralBegin;
-  if (postgresFunction || pgJson || lateralDerived || source.oracleRowSource || source.trinoUnnest)
+  if (postgresFunction || pgJson || lateralDerived || source.oracleRowSource || source.trinoUnnest || source.firebirdProcedure)
     source.lateralOuter = preceding;
   Relation r;
   r.table = s.tables.size();
@@ -403,7 +403,8 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding) {
     r.range = {begin, previous().range.end};
     if (s.relations[r.right - 1].left == 0) {
       auto &leaf = s.tables[s.relations[r.right - 1].table];
-      if (r.lateral || leaf.trinoUnnest || (leaf.oracleRowSource && kind != JoinKind::Right && kind != JoinKind::Full))
+      if (r.lateral || leaf.trinoUnnest || leaf.firebirdProcedure ||
+          (leaf.oracleRowSource && kind != JoinKind::Right && kind != JoinKind::Full))
         leaf.lateralLeft = left;
       leaf.join = r.join;
       leaf.condition = r.condition;

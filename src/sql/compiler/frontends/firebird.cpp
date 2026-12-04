@@ -3,6 +3,38 @@
 
 namespace navidog::sql::compiler {
 
+bool FirebirdParser::dialectRowSourceAhead() const {
+  if (!nameToken()) return false;
+  std::size_t end = 1;
+  while (at(".", end) && cursor_ + end + 1 < tokens_.size()) {
+    const auto &part = tokens_[cursor_ + end + 1];
+    if (part.kind != TokenKind::Word && part.kind != TokenKind::Identifier) break;
+    end += 2;
+  }
+  return at("(", end);
+}
+
+TableSource FirebirdParser::dialectRowSource() {
+  TableSource source;
+  auto &procedure = source.firebirdProcedure.emplace();
+  procedure.origin.begin = current().range.begin;
+  source.name = referencedName(NameCompletionKind::RowFunction);
+  if (source.name.size() > 2) fail("Firebird FROM procedure uses procedure or package.procedure");
+  expect("(");
+  do {
+    if (procedure.arguments.size() >= context_.options.limits.columnsPerQuery)
+      fail("Firebird procedure argument count exceeds the list limit", DiagnosticCode::ResourceLimit);
+    const auto argument = expression();
+    requireScalar(argument);
+    procedure.arguments.push_back(argument);
+  } while (eat(","));
+  expect(")");
+  procedure.origin.end = previous().range.end;
+  source.alias = alias(true);
+  source.range = {procedure.origin.begin, previous().range.end};
+  return source;
+}
+
 ExprId FirebirdParser::specializedValue() {
   if (current().kind != TokenKind::Word || at(".", 1)) return 0;
   const auto spelling = asciiUpper(current().value);

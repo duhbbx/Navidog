@@ -6204,6 +6204,9 @@ RoutineDefinition routineSignature(const RoutineAst &ast) {
     result.resultType = ast.result.arrayDimensions ? ValueType::Unknown : typeCategory(ast.result.name, ast.dialect);
   }
   if (ast.firebirdModule && result.procedure && !ast.firebirdModule->trigger) {
+    if (std::any_of(ast.nodes.begin(), ast.nodes.end(), [](const auto &node) {
+          return node.kind == ProceduralKind::FirebirdSuspend;
+        })) result.kind = RoutineKind::TableFunction;
     auto shape = std::make_shared<TableDefinition>();
     shape->name = result.name;
     for (const auto id : ast.firebirdModule->outputs) {

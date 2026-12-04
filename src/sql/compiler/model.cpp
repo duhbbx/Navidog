@@ -1668,7 +1668,7 @@ public:
       if (t.ordinalityColumn)
         out.ordinalityColumn=identifier(c,*t.ordinalityColumn);
       const bool explicitLateral = t.lateralLeft && !t.jsonTable && !t.postgresTableFunction &&
-                                   !t.postgresJsonTable && !t.oracleRowSource && !t.trinoUnnest;
+                                   !t.postgresJsonTable && !t.oracleRowSource && !t.trinoUnnest && !t.firebirdProcedure;
       out.join = explicitLateral && t.join == JoinKind::Inner ? JoinKind::Cross : t.join;
       out.condition = explicitLateral ? 0 : ids[t.condition];
       const auto *cte = out.name.size() == 1 && !out.oracleDatabaseLink
@@ -1683,6 +1683,21 @@ public:
         auto output = sqliteJsonWalkOutput(out.alias.empty() ? out.name.back() : out.alias);
         chargeColumns(output.columns.size());
         out.definition = std::make_shared<const TableDefinition>(std::move(output));
+      } else if (t.firebirdProcedure) {
+        out.firebirdProcedure = t.firebirdProcedure;
+        auto visible = lateralTableInputs(s, t, m.tables.size() - tableOffset);
+        for (auto &index : visible) index += tableOffset;
+        const auto scope = shapeForTables(m, visible);
+        for (auto &argument : out.firebirdProcedure->arguments) {
+          argument = ids.at(argument);
+          bind(m, argument, visible, false, ctes, outer, pendingQueries, scope);
+        }
+        const auto &procedure = *out.firebirdProcedure;
+        auto shape = firebirdProcedureOutput(out.name, procedure.arguments.size(), procedure.origin, true);
+        if (shape) {
+          chargeColumns(shape->columns.size());
+          out.definition = std::make_shared<const TableDefinition>(std::move(*shape));
+        }
       } else if (t.trinoUnnest) {
         auto function = std::make_shared<ModelTrinoUnnest>();
         function->syntax = *t.trinoUnnest;
@@ -2001,6 +2016,10 @@ public:
           // System column availability varies by server version.
           definition->complete = false;
           definition->arityKnown = false;
+        }
+        if (!definition && c.dialect == Dialect::Firebird && s.kind == StatementKind::Select) {
+          definition = firebirdProcedureOutput(out.name, 0, out.sourceNameOrigin, false);
+          if (definition) out.firebirdProcedure = FirebirdProcedureSource{{}, out.sourceNameOrigin};
         }
         if (!definition && c.dialect == Dialect::SQLite) {
           const auto kind = sqliteJsonWalkRelation(out.name);
@@ -4484,7 +4503,8 @@ private:
       for (const auto &replacement : p.replacements) work.push_back(replacement.expression);
     }
     for (const auto &t : s.tables) {
-      if (!t.lateralLeft || t.jsonTable || t.postgresTableFunction || t.postgresJsonTable || t.oracleRowSource || t.trinoUnnest)
+      if (!t.lateralLeft || t.jsonTable || t.postgresTableFunction || t.postgresJsonTable || t.oracleRowSource ||
+          t.trinoUnnest || t.firebirdProcedure)
         work.push_back(t.condition);
       if (t.jsonTable) work.push_back(t.jsonTable->document);
       if (t.postgresJsonTable) {
@@ -4504,6 +4524,8 @@ private:
         work.insert(work.end(), t.sqliteJsonWalk->arguments.begin(), t.sqliteJsonWalk->arguments.end());
       if (t.trinoUnnest)
         work.insert(work.end(), t.trinoUnnest->arguments.begin(), t.trinoUnnest->arguments.end());
+      if (t.firebirdProcedure)
+        work.insert(work.end(), t.firebirdProcedure->arguments.begin(), t.firebirdProcedure->arguments.end());
       if (t.tiDbSnapshot) work.push_back(t.tiDbSnapshot->timestamp);
       if (t.oracleFlashback) {
         if (t.oracleFlashback->asOf) work.push_back(t.oracleFlashback->asOf->value);
@@ -4776,6 +4798,34 @@ private:
     default: return categoryType(value.type);
     }
   }
+  std::optional<TableDefinition> firebirdProcedureOutput(const std::vector<std::string> &name,
+                                                         std::size_t arguments, SourceRange origin, bool explicitCall) {
+    if (name.empty() || name.size() > 2) return {};
+    const auto package = name.size() == 2 ? name.front() : std::string{};
+    const auto declared = std::find_if(names.routines.rbegin(), names.routines.rend(), [&](const auto &routine) {
+      return routine.procedure && routine.name == name.back() && routine.packageName == package;
+    });
+    const auto available = declared != names.routines.rend() || !catalog
+        ? std::vector<RoutineDefinition>{} : catalog->findRoutines(names, name, true);
+    const auto *signature = declared != names.routines.rend() ? &*declared :
+        available.size() == 1 ? &available.front() : nullptr;
+    if (!signature && !explicitCall) return {};
+    if (signature) {
+      if (signature->kind == RoutineKind::Procedure)
+        c.report(DiagnosticCode::InvalidQueryShape, origin,
+                 "Firebird FROM requires a selectable stored procedure with SUSPEND");
+      else if (arguments < signature->minArguments || arguments > signature->maxArguments)
+        c.report(DiagnosticCode::RoutineArgumentCount, origin, "argument count does not match the Firebird procedure signature");
+      if (signature->tableResult) return *signature->tableResult;
+    } else if (catalog && catalog->routineLookupComplete(names, name, true)) {
+      c.report(DiagnosticCode::UnknownRoutine, origin, "Firebird procedure not found in the current catalog");
+    }
+    TableDefinition shape;
+    shape.name = name.back();
+    shape.complete = shape.arityKnown = false;
+    return shape;
+  }
+
   TableDefinition postgresFunctionOutput(const ModelSelect &query, const ModelTable &table,
                                          ModelPostgresTableFunction &function) {
     TableDefinition result;

@@ -169,6 +169,8 @@ public:
   using Parser::Parser;
 
 private:
+  bool dialectRowSourceAhead() const override;
+  TableSource dialectRowSource() override;
   bool callAhead() const override { return at("CALL") || (at("EXECUTE") && at("PROCEDURE", 1)); }
   Statement callStatement() override;
   DmlGrammar dmlGrammar() const override;

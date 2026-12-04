@@ -8,6 +8,7 @@
 #include "navidog/query_parameters.hpp"
 #include "navidog/query_service.hpp"
 #include "navidog/query_plan.hpp"
+#include "navidog/sql/compiler/completion.hpp"
 #include "navidog/sql/compiler/conversion.hpp"
 #include "navidog/node_actions.hpp"
 #include "navidog/ssh_session.hpp"
@@ -2129,6 +2130,45 @@ private slots:
             "EXECUTE BLOCK AS DECLARE n INTEGER; BEGIN "
             "EXECUTE PROCEDURE %1 RETURNING_VALUES (:n); END").arg(procedureName).toStdString(), {}, &catalog, names);
         QVERIFY(!wrongOutputWidth.ok());
+        const auto selectableName = name + "_REPORT";
+        const auto selectable = executeRoutine(QStringLiteral(
+            "CREATE OR ALTER PROCEDURE %1 (start_no INTEGER DEFAULT 5) RETURNS (n INTEGER) AS "
+            "BEGIN n = start_no; SUSPEND; n = start_no + 2; SUSPEND; END").arg(selectableName));
+        QVERIFY2(selectable.error.isEmpty(), qPrintable(selectable.error));
+        const auto dropSelectable = qScopeGuard([&] {
+            db->execute("DROP PROCEDURE " + selectableName, {}, token);
+        });
+        const auto selectableSnapshot = std::make_shared<const MetadataSnapshot>(collectMetadata(*db, profile, {}, token));
+        const MetadataCatalog selectableCatalog(selectableSnapshot);
+        const auto compileSelect = [&](const QString &text) {
+            return sql::compiler::compile(language, text.toStdString(), {}, &selectableCatalog, names);
+        };
+        const auto defaultInputs = compileSelect("SELECT r.n FROM " + selectableName + " r ORDER BY r.n");
+        QVERIFY(defaultInputs->ok());
+        const auto defaultQuery = sql::compiler::generateSql(defaultInputs->model, language);
+        QVERIFY(defaultQuery.ok());
+        const auto reports = execute(QString::fromStdString(defaultQuery.sql));
+        QCOMPARE(reports.rows.size(), 2);
+        QCOMPARE(reports.rows[0][0].toInt(), 5);
+        QCOMPARE(reports.rows[1][0].toInt(), 7);
+        const auto correlated = compileSelect("SELECT r.n FROM " + name + " t CROSS JOIN " + selectableName +
+                                              "(t.id) r WHERE t.id = 1 ORDER BY r.n");
+        QVERIFY(correlated->ok());
+        const auto correlatedQuery = sql::compiler::generateSql(correlated->model, language);
+        QVERIFY(correlatedQuery.ok());
+        const auto correlatedRows = execute(QString::fromStdString(correlatedQuery.sql));
+        QCOMPARE(correlatedRows.rows.size(), 2);
+        QCOMPARE(correlatedRows.rows[0][0].toInt(), 1);
+        QCOMPARE(correlatedRows.rows[1][0].toInt(), 3);
+        QVERIFY(!compileSelect("SELECT missing_column FROM " + selectableName + "(7)")->ok());
+        QVERIFY(!compileSelect("SELECT n FROM " + selectableName + "(1, 2)")->ok());
+        QVERIFY(!compileSelect("SELECT answer FROM " + procedureName)->ok());
+        QVERIFY(!sql::compiler::generateSql(defaultInputs->model, sql::compiler::Dialect::PostgreSQL).ok());
+        const auto suggestionText = "SELECT * FROM " + selectableName.left(selectableName.size() - 2).toStdString();
+        const auto suggestions = sql::compiler::completeSql(language, suggestionText, suggestionText.size(), &selectableCatalog, names);
+        QVERIFY(std::any_of(suggestions.items.cbegin(), suggestions.items.cend(), [&](const auto &item) {
+            return item.label == selectableName.toStdString() && item.insertText.find('(') == std::string::npos;
+        }));
         const auto paged = "SELECT FIRST 1 DISTINCT ID, AMOUNT FROM " + name + " ORDER BY ID";
         const auto compiled = compile(paged);
         QVERIFY(compiled->ok());

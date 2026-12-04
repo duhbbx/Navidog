@@ -712,6 +712,10 @@ struct TrinoUnnest {
   bool withOrdinality = false;
   SourceRange origin;
 };
+struct FirebirdProcedureSource {
+  std::vector<ExprId> arguments;
+  SourceRange origin;
+};
 struct TableSource {
   QualifiedName name;
   bool sqlServerTableVariable = false;
@@ -750,6 +754,7 @@ struct TableSource {
   std::optional<OracleDatabaseLinkReference> oracleDatabaseLink = {};
   std::optional<OracleRowSource> oracleRowSource = {};
   std::optional<TrinoUnnest> trinoUnnest = {};
+  std::optional<FirebirdProcedureSource> firebirdProcedure = {};
 };
 struct ClickHouseOrderFill {
   ExprId from = 0, to = 0, step = 0, staleness = 0;
@@ -3750,6 +3755,7 @@ struct ModelTable {
   std::optional<OracleDatabaseLinkReference> oracleDatabaseLink = {};
   std::shared_ptr<const ModelOracleRowSource> oracleRowSource = {};
   std::shared_ptr<const ModelTrinoUnnest> trinoUnnest = {};
+  std::optional<FirebirdProcedureSource> firebirdProcedure = {};
 };
 struct ScopeSymbol {
   std::string name;

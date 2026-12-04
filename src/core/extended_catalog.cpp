@@ -113,7 +113,8 @@ QueryResult checked(Database& db, const QString& sql, int rows, const Cancellati
 }
 QString firebirdRoutinesSql(bool procedure, bool includePackages) {
     const QString source = procedure ? "PROCEDURE" : "FUNCTION";
-    return "SELECT TRIM(RDB$" + source + "_NAME), TRIM(RDB$PACKAGE_NAME) FROM RDB$" + source +
+    return "SELECT TRIM(RDB$" + source + "_NAME), TRIM(RDB$PACKAGE_NAME), " +
+           QString(procedure ? "RDB$PROCEDURE_TYPE" : "NULL") + " FROM RDB$" + source +
            "S WHERE RDB$SYSTEM_FLAG=0 AND COALESCE(RDB$PRIVATE_FLAG,0)=0" +
            (includePackages ? QString{} : " AND RDB$PACKAGE_NAME IS NULL") + " ORDER BY 2,1";
 }
@@ -158,7 +159,13 @@ void appendFirebirdRoutines(MetadataSnapshot &snapshot, Database &db, const Canc
             object.name = row.value(0).toString();
             object.key = QStringLiteral("%1:%2:%3:%4").arg(object.kind,
                 QString::number(object.packageName.size()), object.packageName, object.name);
-            object.routineKind = procedure ? RoutineKind::Procedure : RoutineKind::Scalar;
+            if (procedure) {
+                const auto kind = row.value(2).toInt();
+                object.routineKind = kind == 1 ? RoutineKind::TableFunction :
+                                     kind == 2 ? RoutineKind::Procedure : RoutineKind::Unknown;
+            } else {
+                object.routineKind = RoutineKind::Scalar;
+            }
             indexes.insert({object.packageName, object.name}, definitions.size());
             definitions.push_back(std::move(object));
         }

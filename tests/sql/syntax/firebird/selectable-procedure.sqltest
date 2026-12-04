@@ -1,0 +1,15 @@
+case calls-a-procedure-row-source valid <<SQL
+SELECT report.n FROM daily_sales(7) AS report;
+SQL
+
+case calls-a-packaged-procedure-row-source valid <<SQL
+SELECT report.n FROM sales_tools.daily_sales(7) report;
+SQL
+
+case correlates-a-procedure-with-an-earlier-row-source valid <<SQL
+SELECT report.n FROM orders o LEFT JOIN daily_sales(o.id) report ON report.n > 0;
+SQL
+
+case rejects-empty-parenthesized-procedure-input syntax-error ExpectedToken <<SQL
+SELECT * FROM daily_sales();
+SQL

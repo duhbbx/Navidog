@@ -9050,7 +9050,7 @@ class Completer {
       for (const auto &cte : nameSite.ctes)
         add(cte, spelling(cte, quotedPrefix), "CTE", CompletionKind::Table, 130);
     }
-    if ((dialect == Dialect::PostgreSQL || dialect == Dialect::Oracle) &&
+    if ((dialect == Dialect::PostgreSQL || dialect == Dialect::Oracle || dialect == Dialect::Firebird) &&
         (kind == NameCompletionKind::RowSource || onlyFunctions))
       functions(Invocation::RowSource);
     if (dialect==Dialect::PostgreSQL && kind != NameCompletionKind::Relation && !physicalRelation &&
@@ -9279,8 +9279,8 @@ class Completer {
   }
   enum class Invocation { Expression, Procedure, RowSource, ExecuteScalar, TriggerFunction, EventTriggerFunction };
   void functions(Invocation site = Invocation::Expression) {
-    const bool procedure = site == Invocation::Procedure;
     const bool tableValued = site == Invocation::RowSource;
+    const bool procedure = site == Invocation::Procedure || (tableValued && dialect == Dialect::Firebird);
     const bool trigger = site == Invocation::TriggerFunction;
     const bool eventTrigger = site == Invocation::EventTriggerFunction;
     const bool bareCall = (procedure && dialect == Dialect::SQLServer) || site == Invocation::ExecuteScalar;
@@ -9363,6 +9363,11 @@ class Completer {
             !mysql(dialect);
         return qualify ? std::vector<std::string>{schema} : std::vector<std::string>{};
       }
+      if (dialect == Dialect::Firebird && database == names.database) {
+        if (qualifier.empty()) return std::vector<std::string>{package};
+        if (qualifier.size() == 1 && key(qualifier.front()) == key(package)) return std::vector<std::string>{};
+        return {};
+      }
       if (dialect != Dialect::Oracle || database != names.database) return {};
       if (qualifier.empty()) {
         if (!schema.empty() && key(schema) != key(names.schema)) return std::vector<std::string>{schema, package};
@@ -9385,6 +9390,7 @@ class Completer {
     const auto emit = [&](const RoutineDefinition &r, std::string_view category) {
       if (r.procedure != procedure || trigger != (r.kind == RoutineKind::TriggerFunction) ||
           eventTrigger != (r.kind == RoutineKind::EventTriggerFunction)) return;
+      if (tableValued && dialect == Dialect::Firebird && r.kind != RoutineKind::TableFunction) return;
       if (r.proceduralScope) {
         const bool scoped = qualifier.size() == 1 && r.proceduralLabel == qualifier.front();
         if (r.oracleRecordType && !options.language.oracleAtLeast(18)) return;
@@ -9428,14 +9434,18 @@ class Completer {
         insertion += spelling(part) + ".";
       }
       if (!r.packageName.empty() && !scope->empty())
-        add(label.substr(0, label.size() - 1), insertion, "Oracle package",
+        add(label.substr(0, label.size() - 1), insertion, dialect == Dialect::Firebird ? "Firebird package" : "Oracle package",
             CompletionKind::Package, 115);
       const bool onDb2Path = dialect == Dialect::Db2 && names.db2RoutinePath &&
           db2PathContains(*names.db2RoutinePath, r.schema);
-      call(label + r.name, insertion + spelling(r.name, quotedPrefix),
-           std::to_string(r.minArguments) + ".." + (r.variadic ? "*" : std::to_string(r.maxArguments)) +
-               " args" + std::string(category) + (onDb2Path ? " · SQL path" : ""),
-           procedure ? CompletionKind::Procedure : CompletionKind::Function, onDb2Path ? 125 : 100);
+      const auto name = insertion + spelling(r.name, quotedPrefix);
+      const auto detail = std::to_string(r.minArguments) + ".." + (r.variadic ? "*" : std::to_string(r.maxArguments)) +
+          " args" + std::string(category) + (onDb2Path ? " · SQL path" : "");
+      if (dialect == Dialect::Firebird && procedure && r.minArguments == 0)
+        add(label + r.name, name, detail, CompletionKind::Procedure, 100);
+      else
+        call(label + r.name, name, detail, procedure ? CompletionKind::Procedure : CompletionKind::Function,
+             onDb2Path ? 125 : 100);
     };
     const bool handlerRead = nameSite.mysqlHandlerExpression ||
         (cursorQuery && cursorQuery->mysqlHandler &&

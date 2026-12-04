@@ -2621,6 +2621,21 @@ class Printer {
       postgresUnpivot(q,t);
       return;
     }
+    if (t.firebirdProcedure) {
+      if (!firebird() || program.sourceDialect != Dialect::Firebird)
+        fail("Firebird selectable procedures require native row-source semantics");
+      name(t.name);
+      if (!t.firebirdProcedure->arguments.empty()) {
+        put("(");
+        separated(t.firebirdProcedure->arguments, [&](auto id) { expr(q, id, ExpressionRoot::Delimited); });
+        put(")");
+      }
+      if (!t.alias.empty()) {
+        put(" AS ");
+        identifier(t.alias);
+      }
+      return;
+    }
     if (t.trinoUnnest) {
       const auto &unnest = t.trinoUnnest->syntax;
       if (!trino() || program.sourceDialect != Dialect::Trino)
