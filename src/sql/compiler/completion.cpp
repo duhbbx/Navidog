@@ -7437,8 +7437,11 @@ class Completer {
     if (dialect == Dialect::Oracle && before.size() == 1 && wordAt(before, 0, "SET") &&
         qualifier.empty() && !quotedPrefix && !parameterPrefix) {
       add("TRANSACTION", "TRANSACTION ", "configure the current transaction", CompletionKind::Keyword, 148);
-      if (options.language.extension == SqlExtension::Dameng)
+      if (options.language.extension == SqlExtension::Dameng) {
         add("IDENTITY_INSERT", "IDENTITY_INSERT ", "configure explicit identity values", CompletionKind::Keyword, 149);
+        expect = Expect::FixedKeywords;
+        return;
+      }
     }
     if (dialect == Dialect::Oracle && before.size() == 1 && wordAt(before, 0, "ALTER") &&
         qualifier.empty() && !quotedPrefix && !parameterPrefix) {
