@@ -178,7 +178,7 @@ struct Decoder {
     const QChar horizontal(0x2500);
     for (const auto &row : result.rows) {
       for (const auto &line : row.value(0).toString().split('\n')) {
-        qsizetype cursor = 0;
+        decltype(line.size()) cursor = 0;
         while (cursor < line.size() && (line[cursor] == u' ' || line[cursor] == vertical ||
                line[cursor] == branch || line[cursor] == corner || line[cursor] == horizontal))
           ++cursor;
