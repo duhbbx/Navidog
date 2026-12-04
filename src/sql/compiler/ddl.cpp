@@ -236,6 +236,28 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
         fail("MySQL numeric type modifier in another dialect");
       type.modifiers.push_back(word);
     }
+  if (context_.dialect == Dialect::Firebird && eat("[")) {
+    const auto bound = [&]() -> std::int32_t {
+      const bool negative = eat("-");
+      if (!negative) eat("+");
+      const auto magnitude = ddlUnsignedInteger();
+      if (magnitude > (negative ? 2147483648ULL : 2147483647ULL))
+        fail("Firebird array bound exceeds the signed 32-bit range", DiagnosticCode::InvalidQueryShape);
+      return static_cast<std::int32_t>(negative ? -std::int64_t(magnitude) : std::int64_t(magnitude));
+    };
+    do {
+      if (type.firebirdArrayBounds.size() == 16)
+        fail("Firebird arrays support at most 16 dimensions", DiagnosticCode::InvalidQueryShape);
+      const auto first = bound();
+      const bool explicitRange = eat(":");
+      const auto lower = explicitRange ? first : std::min(first, std::int32_t{1});
+      const auto upper = explicitRange ? bound() : std::max(first, std::int32_t{1});
+      type.firebirdArrayBounds.emplace_back(lower, upper);
+    } while (eat(","));
+    expect("]");
+    type.arrayDimensions = static_cast<int>(type.firebirdArrayBounds.size());
+    if (at("[")) fail("Firebird array dimensions use one comma-separated bracket list");
+  }
   while (eat("[")) {
     if (!ddlGrammar().postgres)
       fail("array types are PostgreSQL-specific in this frontend");

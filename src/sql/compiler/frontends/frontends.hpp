@@ -176,6 +176,7 @@ private:
   DmlGrammar dmlGrammar() const override;
   DdlGrammar ddlGrammar() const override { return {}; }
   ExprId specializedValue() override;
+  ExprId postfix(ExprId base) override;
   bool nameToken() const override;
   void selectBeforeQuantifier(SelectStatement &) override;
   void selectPrefix(SelectStatement &) override;

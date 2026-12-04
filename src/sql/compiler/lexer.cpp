@@ -411,7 +411,8 @@ public:
       }
       if (combined)
         continue;
-      if ((oracle && s[i] == '@') || ((pg || c.dialect == Dialect::H2 || c.dialect == Dialect::Trino) && (s[i] == '[' || s[i] == ']')) ||
+      if ((oracle && s[i] == '@') || ((pg || c.dialect == Dialect::H2 || c.dialect == Dialect::Trino || c.dialect == Dialect::Firebird) &&
+          (s[i] == '[' || s[i] == ']')) ||
           std::string_view("+-*/%=<>!(),.;:").find(s[i]) !=
               std::string_view::npos) {
         ++i;

@@ -2031,6 +2031,7 @@ template <class Qualified> struct BasicTypeSpec {
   std::shared_ptr<const IntervalSpec> intervalType = {};
   int arrayDimensions = 0;
   std::vector<std::optional<std::uint64_t>> h2ArrayCardinalities = {};
+  std::vector<std::pair<std::int32_t, std::int32_t>> firebirdArrayBounds = {};
   SourceRange origin;
   TypeAnchor anchor = TypeAnchor::None;
   std::shared_ptr<const BasicSqlServerXmlType<Qualified>> sqlServerXml = {};

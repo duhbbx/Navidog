@@ -25,8 +25,74 @@
 #ifdef NAVIDOG_TEST_HAS_DUCKDB
 #include <duckdb.h>
 #endif
+#ifdef NAVIDOG_TEST_HAS_FIREBIRD
+#include <ibase.h>
+#include <array>
+#endif
 
 using namespace navidog;
+#ifdef NAVIDOG_TEST_HAS_FIREBIRD
+namespace {
+void writeFirebirdArrayFixture(const ConnectionProfile &profile, const QByteArray &table) {
+    ISC_STATUS_ARRAY status{};
+    isc_db_handle database = 0;
+    isc_tr_handle transaction = 0;
+    const auto check = [&](ISC_STATUS code) {
+        if (!code) return;
+        const ISC_STATUS *cursor = status;
+        char error[512]{};
+        fb_interpret(error, sizeof(error), &cursor);
+        throw std::runtime_error(error);
+    };
+    const auto detach = qScopeGuard([&] {
+        if (transaction) isc_rollback_transaction(status, &transaction);
+        if (database) isc_detach_database(status, &database);
+    });
+    QByteArray parameters(1, char(isc_dpb_version1));
+    const auto add = [&](char tag, const QByteArray &value) {
+        if (value.size() > 255) throw std::runtime_error("Firebird test connection option is too long");
+        parameters += tag;
+        parameters += char(value.size());
+        parameters += value;
+    };
+    add(isc_dpb_user_name, profile.user.toUtf8());
+    add(isc_dpb_password, profile.password.toUtf8());
+    add(isc_dpb_lc_ctype, "UTF8");
+    const auto address = QString("inet://127.0.0.1:%1/%2").arg(profile.port).arg(profile.database).toUtf8();
+    const auto connected = isc_attach_database(status, short(address.size()), address.constData(),
+                                               &database, short(parameters.size()), parameters.constData());
+    parameters.fill('\0');
+    check(connected);
+    check(isc_start_transaction(status, &transaction, 1, &database, 0, nullptr));
+    std::array<ISC_QUAD, 3> ids{};
+    const auto write = [&](std::size_t index, const char *column, auto &elements) {
+        ISC_ARRAY_DESC shape{};
+        check(isc_array_lookup_bounds(status, &database, &transaction, table.constData(), column, &shape));
+        ISC_LONG size = sizeof(elements);
+        check(isc_array_put_slice(status, &database, &transaction, &ids[index], &shape, elements.data(), &size));
+    };
+    std::array<ISC_LONG, 9> items{1, 2, 3, 4, 5, 6, 7, 8, 9};
+    std::array<ISC_INT64, 4> prices{123456789012345678LL, -125, 0, -123456789012345678LL};
+    std::array<unsigned char, 3> flags{1, 0, 1};
+    write(0, "ITEMS", items);
+    write(1, "PRICES", prices);
+    write(2, "FLAGS", flags);
+    alignas(XSQLDA) char storage[XSQLDA_LENGTH(3)]{};
+    auto *input = reinterpret_cast<XSQLDA *>(storage);
+    input->version = SQLDA_VERSION1;
+    input->sqln = input->sqld = 3;
+    for (int i = 0; i < input->sqld; ++i) {
+        auto &field = input->sqlvar[i];
+        field.sqltype = SQL_ARRAY;
+        field.sqllen = sizeof(ISC_QUAD);
+        field.sqldata = reinterpret_cast<char *>(&ids[i]);
+    }
+    const auto sql = "INSERT INTO " + table + " (id, items, prices, flags) VALUES (1, ?, ?, ?)";
+    check(isc_dsql_execute_immediate(status, &database, &transaction, 0, sql.constData(), SQL_DIALECT_V6, input));
+    check(isc_commit_transaction(status, &transaction));
+}
+}
+#endif
 class NativeDriverTest final : public QObject {
     Q_OBJECT
 private slots:
@@ -2109,6 +2175,50 @@ private slots:
         QVERIFY_THROWS_EXCEPTION(std::runtime_error, connectDatabase(invalid));
     }
 
+    void firebirdArraysRespectResultLimits() {
+#ifndef NAVIDOG_TEST_HAS_FIREBIRD
+        QSKIP("Firebird C client required");
+#else
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_FIREBIRD_PORT");
+        const auto database = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_DATABASE");
+        if (!port || database.isEmpty()) QSKIP("Set a disposable Firebird localhost fixture");
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Firebird;
+        profile.host = QStringLiteral("127.0.0.1");
+        profile.port = port;
+        profile.database = database;
+        profile.user = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_USER", "SYSDBA");
+        profile.password = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_PASSWORD");
+        profile.tls = false;
+        const auto table = "NDG_ARY_" + QUuid::createUuid().toString(QUuid::Id128).left(12).toUpper();
+        const auto token = cancellation();
+        const auto db = connectDatabase(profile);
+        const auto created = db->execute("CREATE TABLE " + table +
+            " (id INT, items INT[-2:0,3:5], prices DECIMAL(18,3)[4], flags BOOLEAN[3])", {}, token);
+        QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
+        const auto drop = qScopeGuard([&] { db->execute("DROP TABLE " + table, {}, token); });
+        try {
+            writeFirebirdArrayFixture(profile, table.toUtf8());
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+        const auto inserted = db->execute("INSERT INTO " + table + " (id) VALUES (2)", {}, token);
+        QVERIFY2(inserted.error.isEmpty(), qPrintable(inserted.error));
+        const auto rows = db->execute("SELECT id, items AS sample, prices, flags FROM " + table + " ORDER BY id", {}, token);
+        QVERIFY2(rows.error.isEmpty(), qPrintable(rows.error));
+        QCOMPARE(rows.rows.size(), 2);
+        QCOMPARE(rows.columnTypes.value(1), QStringLiteral("ARRAY"));
+        QCOMPARE(rows.rows[0][1].toString(), QStringLiteral("[[1,2,3],[4,5,6],[7,8,9]]"));
+        QCOMPARE(rows.rows[0][2].toString(), QStringLiteral("[123456789012345.678,-0.125,0.000,-123456789012345.678]"));
+        QCOMPARE(rows.rows[0][3].toString(), QStringLiteral("[true,false,true]"));
+        QVERIFY(rows.rows[1][1].isNull());
+        QVERIFY(!rows.cellTruncated);
+        const auto partial = db->execute("SELECT items FROM " + table + " WHERE id=1", {1, 4096, 12}, token);
+        QVERIFY2(partial.error.isEmpty(), qPrintable(partial.error));
+        QCOMPARE(partial.rows.value(0).value(0).toString(), QStringLiteral("[[1,2,3]]"));
+        QVERIFY(partial.cellTruncated);
+#endif
+    }
     void firebirdRemoteCatalogAndTransactions() {
         bool set = false;
         const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_FIREBIRD_PORT", &set);

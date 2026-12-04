@@ -341,6 +341,16 @@ public:
       }
       out << "]}";
     }
+    if (!t.firebirdArrayBounds.empty()) {
+      key("firebirdArrayBounds");
+      out << '[';
+      for (std::size_t i = 0; i < t.firebirdArrayBounds.size(); ++i) {
+        if (i) out << ',';
+        const auto &bounds = t.firebirdArrayBounds[i];
+        out << '[' << bounds.first << ',' << bounds.second << ']';
+      }
+      out << ']';
+    }
     if (!t.h2ArrayCardinalities.empty()) {
       key("h2ArrayCardinalities");
       out << '[';

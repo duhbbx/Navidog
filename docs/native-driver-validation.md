@@ -50,7 +50,7 @@
 
 - 将官方客户端 SDK 路径传给 CMake，例如 `-DNAVIDOG_FIREBIRD_ROOT=/path/to/Firebird.framework`。在 macOS 上也可以展开官方安装包并使用 `Firebird.pkg/Payload`。兼容的 CPU 架构由所选 SDK 决定。 [Firebird 5.0.4 官方发布](https://github.com/FirebirdSQL/firebird/releases/tag/v5.0.4)
 - 连接页填写主机、端口、服务端别名或路径及凭据。默认端口为 3050。服务端需提供支持 WireCrypt 的认证与加密插件。 [Firebird 配置参考](https://firebirdsql.org/file/documentation/html/en/refdocs/fbconf/firebird-configuration-reference.html)
-- macOS 打包只携带远程客户端、SRP 和 ChaCha 插件及相关许可。通过远程连接验证了过程定义、字符和整数参数、输出参数及返回行。Firebird ARRAY 结果仍待适配。
+- macOS 打包只携带远程客户端、SRP 和 ChaCha 插件及相关许可。通过远程连接验证了过程定义、字符和整数参数、输出参数及返回行。Firebird ARRAY 支持带边界和多维下标的 SQL。结果预览验证了整数、精确 DECIMAL、布尔、NULL 和截断状态。字符数组、较新的元素类型以及超过原生客户端描述范围的数组仍可在 SQL 中按下标读取。
 
 ## RabbitMQ 使用
 

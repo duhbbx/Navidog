@@ -104,6 +104,20 @@ void firebirdRoutineEmission() {
           "Firebird dynamic SQL formatting is invalid or unstable");
   bad(firebird, Dialect::PostgreSQL, input);
   bad(firebird, Dialect::PostgreSQL, dynamic);
+  const std::string arrayDefinition =
+      "CREATE TABLE shipment (id INT, bins INT[-2:0,3:5], amounts DECIMAL(18,3)[4]);";
+  const auto generatedArray = good(firebird, firebird, arrayDefinition);
+  require(generatedArray.sql.find("[-2:0, 3:5]") != std::string::npos &&
+          generatedArray.sql.find("[1:4]") != std::string::npos &&
+          checkSqlScript(firebird, generatedArray.sql).ok(),
+          "Firebird array declarations must preserve explicit and implicit bounds");
+  const std::string arrayElement = "SELECT s.bins[-2,3] FROM shipment s;";
+  const auto generatedElement = good(firebird, firebird, arrayElement);
+  require(generatedElement.sql.find(", 3]") != std::string::npos &&
+          checkSqlScript(firebird, generatedElement.sql).ok(),
+          "Firebird multidimensional subscripts must share one bracket pair");
+  bad(firebird, Dialect::PostgreSQL, arrayDefinition);
+  bad(firebird, Dialect::PostgreSQL, arrayElement);
 }
 void trinoPreparedEmission() {
   constexpr auto trino = Dialect::Trino;

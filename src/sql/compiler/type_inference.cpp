@@ -2307,6 +2307,19 @@ class Inference {
           if (axis == char(SubscriptKind::Index) && type.arrayDimensions) --type.arrayDimensions;
         break;
       }
+      if (c.dialect == Dialect::Firebird) {
+        if (type.arrayDimensions) {
+          if (static_cast<std::size_t>(type.arrayDimensions) != e.value.size())
+            c.report(DiagnosticCode::InvalidQueryShape, e.origin,
+                     "Firebird subscripts must address every array dimension");
+          type.arrayDimensions = 0;
+        } else {
+          if (type.opaqueName.empty() && type.family != TypeFamily::Unknown && type.family != TypeFamily::Null)
+            c.report(DiagnosticCode::InvalidQueryShape, e.origin, "Firebird subscripting requires an array value");
+          type = {};
+        }
+        break;
+      }
       if (c.dialect == Dialect::H2 || c.dialect == Dialect::Trino) {
         if (type.arrayDimensions) --type.arrayDimensions;
         else type = {};

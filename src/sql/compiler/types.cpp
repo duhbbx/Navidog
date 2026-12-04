@@ -164,6 +164,18 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
   TypeResolution result;auto &type=result.type;
   type.arrayDimensions=dialect==Dialect::PostgreSQL && syntax.arrayDimensions>0?1:syntax.arrayDimensions;
   if(syntax.name.empty())return result;
+  if (dialect == Dialect::Firebird && !syntax.firebirdArrayBounds.empty()) {
+    if (syntax.name.size() == 1 && (syntax.nameQuoted.empty() || !syntax.nameQuoted.front()) &&
+        upper(syntax.name.front()) == "BLOB") {
+      result.error = "Firebird arrays cannot contain BLOB elements";
+      return result;
+    }
+    for (const auto &bounds : syntax.firebirdArrayBounds)
+      if (bounds.first >= bounds.second) {
+        result.error = "Firebird array lower bound must be smaller than the upper bound";
+        return result;
+      }
+  }
   if (syntax.structured) {
     const auto &input = *syntax.structured;
     const bool map = input.kind == StructuredTypeKind::Map;

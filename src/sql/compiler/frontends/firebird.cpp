@@ -63,6 +63,26 @@ ExprId FirebirdParser::specializedValue() {
                {{context_.ast.intern(spelling), false, token.range}}, {}});
 }
 
+ExprId FirebirdParser::postfix(ExprId base) {
+  if (!at("[")) return base;
+  const auto &source = context_.ast.expression(base);
+  if (source.kind != ExprKind::Name || previous().value == ")")
+    fail("Firebird subscripting requires an array column or variable", DiagnosticCode::InvalidQueryShape);
+  take();
+  const auto begin = source.range.begin;
+  std::vector<ExprId> operands{base};
+  do {
+    if (operands.size() == 17)
+      fail("Firebird arrays support at most 16 subscripts", DiagnosticCode::InvalidQueryShape);
+    const auto index = expression();
+    requireScalar(index);
+    operands.push_back(index);
+  } while (eat(","));
+  expect("]");
+  auto axes = std::string(operands.size() - 1, static_cast<char>(SubscriptKind::Index));
+  return node({ExprKind::Subscript, {begin, previous().range.end}, std::move(axes), {}, std::move(operands)});
+}
+
 Statement FirebirdParser::callStatement() {
   if (at("CALL")) fail("Firebird uses EXECUTE PROCEDURE", DiagnosticCode::UnsupportedSyntax);
   Statement invocation;

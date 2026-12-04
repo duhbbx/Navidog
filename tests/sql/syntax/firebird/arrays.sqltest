@@ -1,0 +1,51 @@
+case multidimensional-bounds-and-element-access valid <<SQL
+CREATE TABLE shipment (id INT, bins INT[-2:0,3:5], amounts DECIMAL(18,3)[4], flags BOOLEAN[3]);
+SELECT s.bins[-2,3], s.amounts[1], s.flags[2] FROM shipment s;
+SQL
+
+case negative-implicit-lower-bound valid <<SQL
+CREATE TABLE shipment (id INT, bins INT[-2]);
+SELECT bins['-2'] FROM shipment;
+SQL
+
+case bounds-beyond-legacy-driver-range-are-valid-in-sql valid <<SQL
+CREATE TABLE shipment (id INT, bins INT[-32769:1]);
+SQL
+
+case reject-equal-array-bounds semantic-error InvalidQueryShape <<SQL
+CREATE TABLE shipment (id INT, bins INT[1:1]);
+SQL
+
+case reject-reversed-array-bounds semantic-error InvalidQueryShape <<SQL
+CREATE TABLE shipment (id INT, bins INT[9:1]);
+SQL
+
+case reject-bound-outside-signed-integer syntax-error InvalidQueryShape <<SQL
+CREATE TABLE shipment (id INT, bins INT[0:2147483648]);
+SQL
+
+case reject-blob-array semantic-error InvalidQueryShape <<SQL
+CREATE TABLE shipment (id INT, bins BLOB[3]);
+SQL
+
+case reject-range-access syntax-error ExpectedToken <<SQL
+SELECT bins[1:2] FROM shipment;
+SQL
+
+case reject-postgres-style-chained-brackets syntax-error <<SQL
+SELECT bins[1][2] FROM shipment;
+SQL
+
+case reject-subscripted-parenthesized-expressions syntax-error InvalidQueryShape <<SQL
+SELECT (bins)[1] FROM shipment;
+SQL
+
+case reject-subscripting-a-known-scalar semantic-error InvalidQueryShape <<SQL
+CREATE TABLE shipment (id INT, bins INT[3]);
+SELECT id[1] FROM shipment;
+SQL
+
+case reject-missing-subscript-for-known-shape semantic-error InvalidQueryShape <<SQL
+CREATE TABLE shipment (id INT, bins INT[1:3,1:3]);
+SELECT bins[2] FROM shipment;
+SQL

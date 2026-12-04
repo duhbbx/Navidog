@@ -1810,7 +1810,10 @@ class Printer {
         }
         break;
       case ExprKind::Subscript: {
-        if (!pg() && ((dialect != Dialect::H2 && !trino()) || program.sourceDialect != dialect))
+        const bool firebird = dialect == Dialect::Firebird;
+        if ((firebird || program.sourceDialect == Dialect::Firebird) && program.sourceDialect != dialect)
+          fail("Firebird subscripting requires the source array bounds and dimensionality");
+        if (!pg() && !firebird && ((dialect != Dialect::H2 && !trino()) || program.sourceDialect != dialect))
           fail("subscripting requires a target array or document mapping");
         if (e.operands.empty() || e.value.empty())
           fail("invalid subscript expression",DiagnosticCode::InvalidQueryShape);
@@ -1826,8 +1829,13 @@ class Printer {
             fail("missing subscript bound",DiagnosticCode::InvalidQueryShape);
           sequence.push_back({e.operands[part++],{}});
         };
+        if (firebird) sequence.push_back({0, "["});
         for (const auto syntax:e.value) {
-          sequence.push_back({0,"["});
+          if (!firebird) sequence.push_back({0, "["});
+          if (firebird && part > 1) sequence.push_back({0, ", "});
+          if (firebird && syntax != static_cast<char>(SubscriptKind::Index))
+            fail("Firebird subscripts address individual elements");
+
           switch (static_cast<SubscriptKind>(syntax)) {
           case SubscriptKind::Index: bound(); break;
           case SubscriptKind::Range: bound(); sequence.push_back({0,":"}); bound(); break;
@@ -1836,8 +1844,9 @@ class Printer {
           case SubscriptKind::Full: sequence.push_back({0,":"}); break;
           default: fail("invalid subscript dimension",DiagnosticCode::InvalidQueryShape);
           }
-          sequence.push_back({0,"]"});
+          if (!firebird) sequence.push_back({0, "]"});
         }
+        if (firebird) sequence.push_back({0, "]"});
         if (part!=e.operands.size())
           fail("extra subscript bound",DiagnosticCode::InvalidQueryShape);
         work.insert(work.end(),sequence.rbegin(),sequence.rend());
@@ -6648,6 +6657,9 @@ void Printer::postgresIndexOptions(
 void Printer::type(const BasicTypeSpec<std::vector<std::string>> &t, std::size_t depth) {
   if (t.arrayDimensions < 0 || t.arrayDimensions > 128)
     fail("invalid array dimensions", DiagnosticCode::ResourceLimit);
+  if ((!t.firebirdArrayBounds.empty() && dialect != Dialect::Firebird) ||
+      (t.arrayDimensions && dialect == Dialect::Firebird && t.firebirdArrayBounds.empty()))
+    fail("Firebird array declarations require native lower and upper bounds");
   if (trino())
     for (int i = 0; i < t.arrayDimensions; ++i) put("ARRAY(");
   if (t.name.empty()) {
@@ -6829,6 +6841,16 @@ void Printer::type(const BasicTypeSpec<std::vector<std::string>> &t, std::size_t
     }
   if (!t.h2ArrayCardinalities.empty() && dialect != Dialect::H2)
     fail("H2 array declarations require native cardinality and element semantics");
+  if (!t.firebirdArrayBounds.empty()) {
+    const char *separator = "[";
+    for (const auto &bounds : t.firebirdArrayBounds) {
+      put(separator);
+      put(std::to_string(bounds.first) + ":" + std::to_string(bounds.second));
+      separator = ", ";
+    }
+    put("]");
+    return;
+  }
   for (int i = 0; i < t.arrayDimensions; ++i) {
     if (trino()) {
       put(")");
