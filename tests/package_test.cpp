@@ -99,6 +99,9 @@ class PackageTest : public QObject {
             QSKIP("This build does not include the selected package driver");
         const bool fb = p.driver == DatabaseKind::Firebird,
                    maria = p.driver == DatabaseKind::MariaDB;
+        if (maria)
+            p.advanced.initialSql =
+                "SET SESSION collation_connection='utf8mb4_bin'";
         auto n = node("packageSpec");
         n.object = n.name =
             "NDG_PACKAGE_" +
@@ -116,14 +119,27 @@ class PackageTest : public QObject {
             fb ? "CREATE PACKAGE " + name +
                      " AS BEGIN FUNCTION score(p INTEGER) RETURNS INTEGER; END"
                : "CREATE PACKAGE " + name +
-                     " AS FUNCTION score(p INT) RETURN INT; END;";
+                     " AS FUNCTION score(p INT) RETURN INT; " +
+                     (maria ? QString(
+                                  "FUNCTION literal_match RETURN INT; FUNCTION "
+                                  "unicode_text RETURN VARCHAR(32); ")
+                            : QString{}) +
+                     "END;";
         const auto bodySql =
             fb ? "CREATE PACKAGE BODY " + name +
                      " AS BEGIN FUNCTION score(p INTEGER) RETURNS INTEGER AS "
                      "BEGIN RETURN p+1; END END"
                : "CREATE PACKAGE BODY " + name +
                      " AS FUNCTION score(p INT) RETURN INT AS BEGIN RETURN "
-                     "p+1; END; END;";
+                     "p+1; END; " +
+                     (maria
+                          ? QString(
+                                "FUNCTION literal_match RETURN INT AS BEGIN "
+                                "RETURN CASE WHEN 'a'='A' THEN 1 ELSE 0 END; "
+                                "END; FUNCTION unicode_text RETURN VARCHAR(32) "
+                                "AS BEGIN RETURN '包体中文'; END; ")
+                          : QString{}) +
+                     "END;";
         auto result =
             applySourceChanges(p, {}, n, specSql, false, cancellation());
         QVERIFY2(result.applied, qPrintable(result.error));
@@ -265,7 +281,17 @@ class PackageTest : public QObject {
         // Exported scripts must recreate both parts, including engine
         // delimiters.
         db.reset();
-        db = connectDatabase(p);
+        auto replayProfile = p;
+        if (maria)
+            replayProfile.advanced.initialSql.clear();
+        db = connectDatabase(replayProfile);
+        const auto originalCollation =
+            maria ? db->execute("SELECT @@SESSION.collation_connection", {},
+                                cancellation())
+                        .rows.value(0)
+                        .value(0)
+                        .toString()
+                  : QString{};
         const auto bytes = exported.toUtf8();
         for (const auto span : statements) {
             const auto part = sql::statementSource(
@@ -281,6 +307,23 @@ class PackageTest : public QObject {
         }
         const auto replayed = readSourceDefinition(*db, p, b, cancellation());
         QVERIFY(replayed.exists);
+        if (maria) {
+            const auto match = db->execute(
+                "SELECT " + name + ".`literal_match`()", {}, cancellation());
+            QVERIFY2(match.error.isEmpty(), qPrintable(match.error));
+            QCOMPARE(match.rows.value(0).value(0).toInt(), 0);
+            const auto unicode = db->execute(
+                "SELECT " + name + ".`unicode_text`()", {}, cancellation());
+            QVERIFY2(unicode.error.isEmpty(), qPrintable(unicode.error));
+            QCOMPARE(unicode.rows.value(0).value(0).toString(),
+                     QString("包体中文"));
+            QCOMPARE(db->execute("SELECT @@SESSION.collation_connection", {},
+                                 cancellation())
+                         .rows.value(0)
+                         .value(0)
+                         .toString(),
+                     originalCollation);
+        }
         db.reset();
         db = connectDatabase(p);
         const auto replayBaseline =
@@ -580,6 +623,51 @@ class PackageTest : public QObject {
             sql::splitStatements(script.toStdString(), scriptDialect(p.driver));
         QCOMPARE(spans.size(), size_t(2));
         QVERIFY(spans[0].compound && spans[1].compound);
+    }
+    void scriptTerminatorsSurviveTrailingComments() {
+        for (const auto kind : {DatabaseKind::Oracle, DatabaseKind::MariaDB,
+                                DatabaseKind::Firebird, DatabaseKind::HighGo}) {
+            const auto p = profile(kind);
+            Fixture db;
+            const auto text =
+                kind == DatabaseKind::Firebird
+                    ? QString(
+                          "BEGIN PROCEDURE run; END; -- trailing annotation")
+                    : QString("CREATE PACKAGE \"APP\".\"API\" AS PROCEDURE "
+                              "run; END -- trailing annotation");
+            db.reader = [kind, text](const QString &) {
+                if (kind == DatabaseKind::Firebird)
+                    return rows({"RDB$PACKAGE_HEADER_SOURCE",
+                                 "RDB$PACKAGE_BODY_SOURCE",
+                                 "RDB$VALID_BODY_FLAG"},
+                                {{text, QVariant{}, 1}});
+                if (kind == DatabaseKind::MariaDB)
+                    return rows(
+                        {"Create Package", "sql_mode", "collation_connection"},
+                        {{QString(text).replace("\"APP\"", "\"app\""), "ORACLE",
+                          "utf8mb4_bin"}});
+                return rows({"TEXT"}, {{text}});
+            };
+            auto n = node("packageSpec");
+            const auto script = packageScript(db, p, n, cancellation());
+            const auto spans =
+                sql::splitStatements(script.toStdString(), scriptDialect(kind));
+            QCOMPARE(std::count_if(spans.cbegin(), spans.cend(),
+                                   [](const auto &s) { return s.compound; }),
+                     1);
+            QVERIFY(script.contains("trailing annotation\n"));
+            if (kind != DatabaseKind::Firebird)
+                QVERIFY(script.contains("END; -- trailing annotation"));
+            else
+                QVERIFY(script.contains("END -- trailing annotation"));
+            if (kind == DatabaseKind::MariaDB) {
+                QVERIFY(script.contains("SET @navidog_package_collation = "
+                                        "@@SESSION.collation_connection;"));
+                QVERIFY(script.contains(
+                    "SET SESSION "
+                    "collation_connection=@navidog_package_collation"));
+            }
+        }
     }
     void commentedCatalogSourcePreservesText() {
         Fixture db;

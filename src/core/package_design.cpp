@@ -754,8 +754,19 @@ QString packageScript(Database &db, const ConnectionProfile &p,
         if (body != children.nodes.cend())
             definitions << readPackageDefinition(db, p, *body, cancel);
     }
-    for (auto &d : definitions)
-        d.sql = rewritePackageTarget(d.sql, p, d.node);
+    for (auto &d : definitions) {
+        d.sql = normalized(rewritePackageTarget(d.sql, p, d.node), p, d.node);
+        auto h = header(d.sql, p.driver);
+        if (h.tokens.isEmpty())
+            fail("包源码不完整");
+        const auto last = h.tokens.last();
+        const bool semicolon = tokenText(h, h.tokens.size() - 1) == ";";
+        if (p.driver == K::Firebird && semicolon)
+            h.bytes.remove(last.begin, last.end - last.begin);
+        else if (p.driver != K::Firebird && !semicolon)
+            h.bytes.insert(last.end, ";");
+        d.sql = QString::fromUtf8(h.bytes).trimmed();
+    }
     QStringList sql;
     if (p.driver == K::MariaDB) {
         QString delimiter;
@@ -770,11 +781,20 @@ QString packageScript(Database &db, const ConnectionProfile &p,
         if (delimiter.isEmpty())
             fail("无法为包定义选择脚本结束符");
         sql << "SET @navidog_package_sql_mode = @@SESSION.sql_mode;"
+            << "SET @navidog_package_collation = "
+               "@@SESSION.collation_connection;"
             << "DELIMITER " + delimiter;
-        for (const auto &d : definitions)
+        for (const auto &d : definitions) {
             sql << "SET SESSION sql_mode=" + lit(d.sqlMode, p.driver) +
-                       delimiter
-                << d.sql.trimmed() + delimiter;
+                       delimiter;
+            const auto collation = d.creationContext["collation"].toString();
+            if (!collation.isEmpty())
+                sql << "SET SESSION collation_connection=" +
+                           lit(collation, p.driver) + delimiter;
+            sql << d.sql + '\n' + delimiter;
+        }
+        sql << "SET SESSION collation_connection=@navidog_package_collation" +
+                   delimiter;
         sql << "SET SESSION sql_mode=@navidog_package_sql_mode" + delimiter
             << "DELIMITER ;";
     } else if (p.driver == K::Firebird) {
@@ -790,18 +810,12 @@ QString packageScript(Database &db, const ConnectionProfile &p,
             fail("无法为包定义选择脚本结束符");
         sql << "SET TERM " + delimiter + " ;";
         for (const auto &d : definitions) {
-            auto text = d.sql.trimmed();
-            if (text.endsWith(';'))
-                text.chop(1);
-            sql << text + delimiter;
+            sql << d.sql + '\n' + delimiter;
         }
         sql << "SET TERM ; " + delimiter;
     } else {
         for (const auto &d : definitions) {
-            auto text = d.sql.trimmed();
-            if (!text.endsWith(';'))
-                text += ';';
-            sql << text << "/";
+            sql << d.sql << "/";
         }
     }
     return sql.join('\n') + '\n';
