@@ -613,7 +613,24 @@ public:
     m.mysqlLoadData = s.mysqlLoadData;
     if (m.mysqlLoadData) m.transactionEffect = TransactionEffect::Dynamic;
     m.mysqlFileOutput = s.mysqlFileOutput;
-    if (m.mysqlFileOutput) m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
+    if (m.mysqlFileOutput || s.mysqlSelectInto)
+      m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
+    if (s.mysqlSelectInto) {
+      auto into = std::make_shared<MySqlSelectInto>(*s.mysqlSelectInto);
+      for (auto &target : into->targets) {
+        checkStop(c);
+        if (target.userVariable) continue;
+        const auto *symbol = localBinding(canonicalLocalName({target.name}, c.model.sourceProfile()));
+        if (!symbol || !symbol->symbol)
+          c.report(DiagnosticCode::UnknownColumn, target.origin,
+                   "undeclared procedural variable: " + target.name);
+        else if (!symbol->writable || symbol->record)
+          c.report(DiagnosticCode::InvalidQueryShape, target.origin,
+                   "SELECT INTO requires a writable scalar variable: " + target.name);
+        else target.localSymbol = symbol->symbol;
+      }
+      m.mysqlSelectInto = std::move(into);
+    }
     if (m.mysqlSetTargets) {
       m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
       for (const auto &target : *m.mysqlSetTargets)
@@ -4021,6 +4038,12 @@ public:
     if (c.options.extension == SqlExtension::DuckDb)
       prepareDuckDbColumns(m);
     if (m.valuesQuery) finishValuesOutput(m);
+    if (m.mysqlSelectInto && (!m.setOperation || m.tables.front().definition->arityKnown)) {
+      const auto shape = output(m);
+      if (shape.arityKnown && shape.columns.size() != m.mysqlSelectInto->targets.size())
+        c.report(DiagnosticCode::InvalidQueryShape, m.mysqlSelectInto->origin,
+                 "SELECT INTO variable count does not match the output columns");
+    }
     if (std::any_of(m.projections.begin(), m.projections.end(), [&](const auto &p) {
           return p.duckDbExpanded || !p.excludedColumns.empty() || !p.replacements.empty() || !p.renames.empty() ||
               (c.options.extension == SqlExtension::DuckDb && m.expressions.at(p.expression).kind == ExprKind::Star);
@@ -4034,7 +4057,8 @@ public:
 
   std::shared_ptr<const TableDefinition> queryOutput(QueryId id) {
     const auto &statement = c.model.queries.at(id - 1);
-    if (statement.sqlServerAssignsFromSelect()) return {};
+    if (statement.sqlServerAssignsFromSelect() || statement.mysqlSelectInto || statement.mysqlFileOutput)
+      return {};
     if (statement.postgresSearchPath && statement.postgresSearchPath->action == PgSearchPathAction::Show) {
       auto definition = std::make_shared<TableDefinition>();
       definition->columns.push_back({"search_path", ValueType::String});

@@ -1,4 +1,5 @@
 #include "mysql_file_transfer.hpp"
+#include "mysql_variables.hpp"
 #include "parser.hpp"
 #include <charconv>
 
@@ -65,6 +66,44 @@ MySqlFileFormat Parser::mysqlFileFormat() {
 bool Parser::mysqlFileOutputAhead() const {
   return context_.dialect == Dialect::MySQL && context_.options.extension == SqlExtension::None &&
       at("INTO") && (at("OUTFILE", 1) || at("DUMPFILE", 1));
+}
+bool Parser::mySqlSelectIntoAhead() const {
+  return context_.dialect == Dialect::MySQL && context_.options.extension == SqlExtension::None && at("INTO");
+}
+MySqlIntoPlacement Parser::mySqlSelectDestination(SelectStatement &query, MySqlIntoPlacement placement) {
+  if (query.mysqlSelectInto || query.mysqlFileOutput)
+    fail("a result can have only one INTO destination", DiagnosticCode::InvalidQueryShape);
+  if ((query.valuesQuery || query.tableQuery != TableQuerySyntax::None) &&
+      !context_.options.mySqlAtLeast(8, 0, 19))
+    fail("MySQL TABLE and VALUES require MySQL 8.0.19 or later", DiagnosticCode::UnsupportedVersion);
+  if (mysqlFileOutputAhead()) {
+    mysqlSelectFileOutput(query, placement);
+    return query.mysqlFileOutput->placement;
+  }
+  auto into = std::make_shared<MySqlSelectInto>();
+  into->origin.begin = take().range.begin;
+  do {
+    if (into->targets.size() >= context_.options.limits.columnsPerQuery)
+      fail("SELECT INTO target count exceeds the column limit", DiagnosticCode::ResourceLimit);
+    if (completionNameAhead()) nameCompletionProbe_->mySqlSelectIntoTarget = true;
+    syntaxNode();
+    MySqlSelectInto::Target target;
+    target.origin = current().range;
+    if (current().kind == TokenKind::Variable && isCanonicalMySqlUserVariable(current().value)) {
+      target.userVariable = true;
+      target.name = take().value;
+    } else {
+      const auto name = namePart();
+      target.name = canonicalIdentifier(context_.dialect, context_.ast.identifier(name.identifier), name.quoted);
+    }
+    into->targets.push_back(std::move(target));
+  } while (eat(","));
+  if (placement == MySqlIntoPlacement::Trailing && (at("FOR") || at("LOCK")))
+    placement = MySqlIntoPlacement::BeforeLock;
+  into->placement = placement;
+  into->origin.end = previous().range.end;
+  query.mysqlSelectInto = std::move(into);
+  return placement;
 }
 void Parser::mysqlSelectFileOutput(SelectStatement &query, MySqlFileOutputPlacement placement) {
   if (query.mysqlFileOutput) fail("SELECT accepts only one file output clause");

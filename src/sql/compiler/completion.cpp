@@ -1592,7 +1592,7 @@ class Completer {
         if (q.origin.end > localBegin)
           continue;
         if (q.ddl || q.package || q.transaction || q.role || q.mysqlHandler || q.mysqlSetTargets || q.mysqlLoadData ||
-            q.mysqlFileOutput || q.oracleSession ||
+            q.mysqlFileOutput || q.mysqlSelectInto || q.oracleSession ||
             q.sqlServerSet || q.postgresSearchPath || q.postgresRuntimeSetting || q.postgresNotification ||
             q.postgresRepack || q.postgresReindex || q.postgresPublication || q.postgresSubscription || q.postgresWalWait ||
             q.db2Schema || q.db2SetPath || q.db2SetIsolation || q.db2SetLockTimeout || q.firebirdSession ||
@@ -6957,9 +6957,6 @@ class Completer {
     const auto last = before.size() - 1;
     if (wordAt(before, last - 1, "INTO") && (wordAt(before, last, "DUMPFILE") || wordAt(before, last, "OUTFILE"))) {
       if (options.snippets) add("''", "''", "server output file path", CompletionKind::Snippet, 150, 1);
-    } else if (wordAt(before, last, "INTO") && !routineHeader &&
-               (wordAt(before, 0, "SELECT") || wordAt(before, 0, "TABLE"))) {
-      keywordChoices = {"OUTFILE", "DUMPFILE"};
     } else if (last >= 2 && before[last].kind == TokenKind::String &&
                wordAt(before, last - 1, "OUTFILE") && wordAt(before, last - 2, "INTO")) {
       keywordChoices = {"CHARACTER SET", "FIELDS", "LINES"};
@@ -7621,6 +7618,12 @@ class Completer {
       if (qualifier.empty() && !parameterPrefix)
         for (const auto &name : nameSite.duckDbLambdaLocals)
           add(name, spelling(name, quotedPrefix), "DuckDB lambda parameter", CompletionKind::Variable, 185);
+      return;
+    }
+    if (nameSite.mySqlSelectIntoTarget) {
+      expect = Expect::VariableTarget;
+      if (!before.empty() && wordAt(before, before.size() - 1, "INTO") && !quotedPrefix && !parameterPrefix)
+        keywordChoices = {"OUTFILE", "DUMPFILE"};
       return;
     }
     if (mySqlLoadGrammar() || mySqlFileOutputGrammar() || postgresNotificationGrammar() || sqlServerSetGrammar() || tiDbAdvisorGrammar() || tiDbExplainGrammar() || tiDbSnapshotGrammar() || oracleFlashbackGrammar() || oraclePaginationGrammar() || mySqlJsonValueGrammar() ||
@@ -8931,7 +8934,8 @@ class Completer {
         }
     }
     if (!cursorOnly && declarations && mysql(dialect) && qualifier.empty() &&
-        !prefix.empty() && prefix.front() == '@' && prefix.rfind("@@", 0) != 0) {
+        ((prefix.empty() && nameSite.mySqlSelectIntoTarget) ||
+         (!prefix.empty() && prefix.front() == '@' && prefix.rfind("@@", 0) != 0))) {
       for (const auto &spelling : declarations->mysqlUserVariables(options.maxCatalogEntries)) {
         const auto name = "@" + mySqlUserVariableName(spelling);
         add(spelling, spelling, "MySQL session variable declared in this script", CompletionKind::Variable, 150,

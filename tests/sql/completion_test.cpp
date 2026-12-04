@@ -2658,6 +2658,13 @@ int main() {
       expect(complete(Dialect::MySQL, "LOAD DATA LOCAL INFILE |"), "''", CompletionKind::Snippet);
       expect(complete(Dialect::MySQL, "SELECT id FROM orders INTO OUT|"), "OUTFILE", CompletionKind::Keyword);
       expect(complete(Dialect::MySQL, "SELECT id INTO DUMPFILE |"), "''", CompletionKind::Snippet);
+      expect(complete(Dialect::MySQL, "SELECT 1 INTO @previous_value; SELECT 2 INTO @pre|"),
+          "@previous_value", CompletionKind::Variable);
+      expect(complete(Dialect::MySQL, "SELECT 1 INTO @saved_value; SELECT 2 INTO |"),
+          "@saved_value", CompletionKind::Variable);
+      expect(complete(Dialect::MySQL,
+          "CREATE PROCEDURE remember() BEGIN DECLARE chosen_value INT; SELECT 1, 2 INTO @seen, chosen_|; END;"),
+          "chosen_value", CompletionKind::Variable);
       expect(complete(Dialect::MySQL, "LOAD DATA INFILE 'fixture.csv' INTO TABLE orders FIELDS ESC|"),
           "ESCAPED BY", CompletionKind::Keyword);
       expect(complete(Dialect::SQLServer, "SET QUOTED_I|"), "QUOTED_IDENTIFIER", CompletionKind::Keyword);

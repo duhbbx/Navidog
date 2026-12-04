@@ -935,7 +935,7 @@ int Parser::setPrecedence() const {
     return 10;
   return 0;
 }
-Statement Parser::setTail(Statement left, int minimum) {
+Statement Parser::setTail(Statement left, int minimum, bool mysqlOuterResult) {
   while (setPrecedence() && setPrecedence() >= minimum) {
     const auto precedence = setPrecedence();
     const auto token = take();
@@ -947,8 +947,8 @@ Statement Parser::setTail(Statement left, int minimum) {
       context_.report(code, token.range, std::move(message));
       throw ParseFailure{};
     };
-    if (left.mysqlFileOutput)
-      indicate("file output belongs to the final operand or end of a set query", DiagnosticCode::InvalidQueryShape);
+    if (left.mysqlFileOutput || left.mysqlSelectInto)
+      indicate("INTO belongs to the final operand or end of a set query", DiagnosticCode::InvalidQueryShape);
     if (dialect == Dialect::Firebird && op != "UNION")
       indicate("Firebird set queries support UNION only", DiagnosticCode::ExpectedToken);
     if (op == "MINUS" && dialect != Dialect::Oracle && dialect != Dialect::H2 && dialect != Dialect::OceanBase)
@@ -1004,20 +1004,21 @@ Statement Parser::setTail(Statement left, int minimum) {
         fail("SQLite set operands require a SELECT/derived-query wrapper, not "
              "direct parentheses",
              DiagnosticCode::UnsupportedSyntax);
-      right = select(true);
+      right = select(true, false, false, mysqlOuterResult);
       expect(")");
     } else {
       if (!at("SELECT") && !tableQueryAhead() && !valuesQueryAhead())
         fail("expected query operand after set operator");
       right = select(false, true, true);
     }
-    if (right.mysqlFileOutput && setPrecedence())
-      fail("file output belongs to the final operand or end of a set query", DiagnosticCode::InvalidQueryShape);
+    if ((right.mysqlFileOutput || right.mysqlSelectInto) && setPrecedence())
+      fail("INTO belongs to the final operand or end of a set query", DiagnosticCode::InvalidQueryShape);
     if (setPrecedence() > precedence)
-      right = setTail(std::move(right), precedence + 1);
+      right = setTail(std::move(right), precedence + 1, mysqlOuterResult);
     Statement parent;
     parent.kind = StatementKind::Select;
     parent.range = {left.range.begin, right.range.end};
+    parent.mysqlSelectInto = std::move(right.mysqlSelectInto);
     SetOperation set;
     set.kind = kind;
     set.all = all;

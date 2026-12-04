@@ -2107,7 +2107,7 @@ QueryId Parser::nestedCteBody() {
          DiagnosticCode::UnsupportedSyntax);
   return storeQuery(std::move(body));
 }
-SelectStatement Parser::select(bool nested, bool embedded, bool setOperand) {
+SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool mysqlParenthesizedResult) {
   if (depth_ >= context_.options.limits.nesting)
     fail("query nesting limit exceeded", DiagnosticCode::ResourceLimit);
   DepthGuard guard(depth_);
@@ -2117,13 +2117,14 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand) {
     ~LeaveScope() { scopes.pop_back(); }
   } leave{windowScopes_};
   const auto begin = current().range.begin;
+  const bool mysqlOuterResult = (!nested && !embedded) || mysqlParenthesizedResult;
   SelectStatement s;
   bool recursive = false;
   CompletionCteScope completionCtes(completionCtes_);
   auto outerCtes = withClause(recursive);
   const bool parenthesized = eat("(");
   if (parenthesized) {
-    s = select(true);
+    s = select(true, false, false, mysqlOuterResult);
     expect(")");
     auto *scope = windowScopes_.back().get();
     for (const auto &w : s.namedWindows) {
@@ -2176,7 +2177,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand) {
          at("INTERSECT") || at("EXCEPT") || at(";") || (nested && at(")")) ||
          current().kind==TokenKind::End);
       if (!emptyPostgresTarget) projections(s.projections,true);
-      if (mysqlFileOutputAhead()) mysqlSelectFileOutput(s, MySqlFileOutputPlacement::Projection);
+      if (mySqlSelectIntoAhead()) mySqlSelectDestination(s, MySqlIntoPlacement::Projection);
     }
     if (fromFirst && at("FROM")) fail("FROM-first query cannot declare a second FROM");
     if (!fromFirst && eat("FROM"))
@@ -2239,7 +2240,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand) {
     fail("TOP WITH TIES in a set operand requires its own ORDER BY");
   if (compound) {
     resolveWindows(s);
-    s = setTail(std::move(s), 0);
+    s = setTail(std::move(s), 0, mysqlOuterResult);
   }
   if (!outerCtes.empty()) {
     if (!s.ctes.empty())
@@ -2281,24 +2282,29 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand) {
     // including when the final operand was parenthesized.
     auto *last = &s;
     while (last->setOperation) last = &context_.ast.queries_.at(last->setOperation->right - 1);
-    if (mysqlFileOutputAhead()) {
-      mysqlSelectFileOutput(s, MySqlFileOutputPlacement::Trailing);
-      if (s.setOperation && s.mysqlFileOutput->placement == MySqlFileOutputPlacement::BeforeLock)
-        fail("file output before a compound query's lock requires a query-block placement model",
+    if (mySqlSelectIntoAhead()) {
+      if (mySqlSelectDestination(s, MySqlIntoPlacement::Trailing) == MySqlIntoPlacement::BeforeLock &&
+          s.setOperation)
+        fail("INTO before a compound query's lock requires preserving the outer limit and lock order",
              DiagnosticCode::UnsupportedSyntax);
     }
     lockingRead(*last);
-    if (mysqlFileOutputAhead()) {
+    if (mySqlSelectIntoAhead()) {
       if (!last->rowLocks.empty() && !context_.options.mySqlAtLeast(8, 0, 20))
-        fail("file output after a row lock requires MySQL 8.0.20 or later", DiagnosticCode::UnsupportedVersion);
-      mysqlSelectFileOutput(s, MySqlFileOutputPlacement::Trailing);
+        fail("INTO after a row lock requires MySQL 8.0.20 or later", DiagnosticCode::UnsupportedVersion);
+      mySqlSelectDestination(s, MySqlIntoPlacement::Trailing);
     }
-    if (last != &s && s.mysqlFileOutput && last->mysqlFileOutput)
-      fail("a compound SELECT accepts only one file output clause");
+    if (last != &s && (s.mysqlFileOutput || s.mysqlSelectInto) && last->mysqlFileOutput)
+      fail("a compound SELECT accepts only one INTO destination", DiagnosticCode::InvalidQueryShape);
     const auto &output = s.mysqlFileOutput ? s.mysqlFileOutput : last->mysqlFileOutput;
     if (output && (nested || embedded)) {
       context_.report(DiagnosticCode::InvalidQueryShape, output->origin,
                       "file output belongs to the outer SELECT result");
+      throw ParseFailure{};
+    }
+    if (s.mysqlSelectInto && !mysqlOuterResult) {
+      context_.report(DiagnosticCode::InvalidQueryShape, s.mysqlSelectInto->origin,
+                      "variable assignment belongs to the outer SELECT result");
       throw ParseFailure{};
     }
   } else if (context_.dialect == Dialect::Db2 && embedded) {

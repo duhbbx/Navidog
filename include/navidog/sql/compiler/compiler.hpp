@@ -1100,12 +1100,24 @@ struct MySqlFileFormat {
   std::optional<std::string> characterSet;
   std::vector<MySqlFileDelimiter> delimiters;
 };
-enum class MySqlFileOutputPlacement { Projection, BeforeLock, Trailing };
+enum class MySqlIntoPlacement { Projection, BeforeLock, Trailing };
+using MySqlFileOutputPlacement = MySqlIntoPlacement;
 struct MySqlFileOutput {
   MySqlFileOutputPlacement placement = MySqlFileOutputPlacement::Trailing;
   bool dumpFile = false;
   std::string filePath;
   MySqlFileFormat format;
+  SourceRange origin;
+};
+struct MySqlSelectInto {
+  struct Target {
+    std::string name; // Canonical local name or a quoted or unquoted @variable.
+    SourceRange origin;
+    bool userVariable = false;
+    std::uint32_t localSymbol = 0; // Bound by lowering in the enclosing routine.
+  };
+  MySqlIntoPlacement placement = MySqlIntoPlacement::Trailing;
+  std::vector<Target> targets;
   SourceRange origin;
 };
 enum class MySqlLoadPriority { Default, Low, Concurrent };
@@ -3293,6 +3305,7 @@ struct Statement {
   std::shared_ptr<const std::vector<MySqlSetTarget>> mysqlSetTargets = {}; // Values are in arguments. Zero means DEFAULT.
   std::shared_ptr<const MySqlLoadData> mysqlLoadData = {};
   std::shared_ptr<const MySqlFileOutput> mysqlFileOutput = {};
+  std::shared_ptr<const MySqlSelectInto> mysqlSelectInto = {};
   std::shared_ptr<const Db2PathSetting> db2SetPath = {};
   std::optional<OracleRoutineAlterSyntax> oracleRoutineAlter;
   std::optional<PreparedSyntax> prepared;
@@ -3470,6 +3483,7 @@ struct ExternalSymbol {
   bool record = false;
   std::shared_ptr<const TableDefinition> recordDefinition = {};
   bool preserveUnresolvedSpelling = false;
+  bool writable = true;
 };
 enum class RoutineKind { Unknown, Scalar, Aggregate, Window, Procedure, TableFunction, TriggerFunction, EventTriggerFunction };
 enum class OracleMacroOperandKind { Scalar, Relation, ColumnNames };
@@ -3960,6 +3974,7 @@ struct ModelStatement {
   std::shared_ptr<const std::vector<MySqlSetTarget>> mysqlSetTargets = {};
   std::shared_ptr<const MySqlLoadData> mysqlLoadData = {};
   std::shared_ptr<const MySqlFileOutput> mysqlFileOutput = {};
+  std::shared_ptr<const MySqlSelectInto> mysqlSelectInto = {};
   std::shared_ptr<const Db2PathSetting> db2SetPath = {};
   std::optional<ModelOracleRoutineAlter> oracleRoutineAlter;
   std::optional<ModelPrepared> prepared;

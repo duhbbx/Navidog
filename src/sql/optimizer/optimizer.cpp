@@ -733,6 +733,8 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
       context.fail(q.origin, "SQL Server SELECT assignments change local variables and require a native batch");
     if (q.mysqlFileOutput)
       context.fail(q.mysqlFileOutput->origin, "MySQL file output has external effects and requires the native server");
+    if (q.mysqlSelectInto)
+      context.fail(q.mysqlSelectInto->origin, "MySQL SELECT INTO writes variables and requires the native server");
     if (q.rowNumberRange)
       context.fail(q.rowNumberRange->origin, "inclusive ROWS TO bounds require the database optimizer");
     if (q.limitUnit == compiler::RowLimitUnit::Percent)

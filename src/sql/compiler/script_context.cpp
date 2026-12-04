@@ -2175,13 +2175,16 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       d->postgresNotificationChannels.insert(*channel);
     return {};
   }
+  const auto rememberUserVariable = [&](const std::string &spelling) {
+    if (d->mysqlUserVariables.size() >= 2048 || spelling.size() > 4 * 64 + 3) return;
+    const auto name = mySqlUserVariableName(spelling);
+    if (!name.empty()) d->mysqlUserVariables.try_emplace(asciiUpper(name), spelling);
+  };
   if (const auto &targets = q.mysqlSetTargets) {
     for (const auto &target : *targets) {
       if (d->mysqlUserVariables.size() >= 2048) break;
-      if (target.kind != MySqlSetTargetKind::UserVariable || target.name.size() != 1 ||
-          target.name.front().size() > 4 * 64 + 3) continue;
-      const auto name = mySqlUserVariableName(target.name.front());
-      if (!name.empty()) d->mysqlUserVariables.try_emplace(asciiUpper(name), target.name.front());
+      if (target.kind == MySqlSetTargetKind::UserVariable && target.name.size() == 1)
+        rememberUserVariable(target.name.front());
     }
     return {};
   }
@@ -2189,9 +2192,15 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     if (load->inputFields)
       for (const auto &field : *load->inputFields) {
         if (d->mysqlUserVariables.size() >= 2048) break;
-        const auto name = mySqlUserVariableName(field.userVariable);
-        if (!name.empty()) d->mysqlUserVariables.try_emplace(asciiUpper(name), field.userVariable);
+        rememberUserVariable(field.userVariable);
       }
+    return {};
+  }
+  if (const auto &into = q.mysqlSelectInto) {
+    for (const auto &target : into->targets) {
+      if (d->mysqlUserVariables.size() >= 2048) break;
+      if (target.userVariable) rememberUserVariable(target.name);
+    }
     return {};
   }
   if (const auto &setting = q.postgresSearchPath) {

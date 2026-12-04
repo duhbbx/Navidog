@@ -183,6 +183,7 @@ struct NameCompletionProbe {
   std::vector<std::string> duckDbMacroParameters = {};
   bool duckDbDropTableMacro = false;
   bool mysqlIndexExpression = false;
+  bool mySqlSelectIntoTarget = false;
   std::vector<std::string> mysqlInlineIndexColumns = {};
   std::optional<std::vector<std::string>> partitionKeyColumns = {};
   bool tiDbPartialIndexColumn = false;
@@ -448,6 +449,8 @@ protected:
   MySqlFileFormat mysqlFileFormat();
   bool mysqlFileOutputAhead() const;
   void mysqlSelectFileOutput(SelectStatement &, MySqlFileOutputPlacement);
+  bool mySqlSelectIntoAhead() const;
+  MySqlIntoPlacement mySqlSelectDestination(SelectStatement &, MySqlIntoPlacement);
   Statement mysqlSignalStatement();
   Statement mysqlExplain();
   bool oceanBaseExplainAhead() const;
@@ -553,7 +556,7 @@ protected:
   void returning(Statement &);
   IdentityOverride identityOverrideClause();
   Statement select(bool nested = false, bool embedded = false,
-                   bool setOperand = false);
+                   bool setOperand = false, bool mysqlParenthesizedResult = false);
   QueryId storeQuery(Statement);
   bool queryAhead(std::size_t ahead = 0) const;
   std::optional<NamePart> alias(bool table);
@@ -623,7 +626,7 @@ private:
   bool valuesQueryAhead(std::size_t ahead = 0) const;
   void valueRows(Statement &);
   int setPrecedence() const;
-  Statement setTail(Statement, int);
+  Statement setTail(Statement, int, bool mysqlOuterResult);
   Statement ddl();
   void duckDbCreateMacro(Statement &, DdlSyntax &);
   void duckDbDropMacro(DdlSyntax &);

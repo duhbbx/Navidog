@@ -235,12 +235,27 @@ class RoutineEmitter {
     }
   }
   void lowerSelectInto(ProceduralModelNode &node) {
-    if (!node.syntax.selectInto || target == ast().dialect) return;
-    if (node.syntax.selectInto->recordTarget || !node.syntax.selectInto->fields.empty())
-      fail(node.syntax.origin, "record SELECT INTO requires an explicit target record mapping");
+    if (node.code.empty() || target == ast().dialect) return;
     const bool sourceMySql = isMySqlDialect(ast().dialect);
-    if (sourceMySql && mysql()) return;
     auto &q = node.code.queries.at(node.code.roots.at(0) - 1);
+    if (q.mysqlSelectInto) {
+      const auto &into = *q.mysqlSelectInto;
+      if (q.setOperation || q.valuesQuery || q.tableQuery != TableQuerySyntax::None ||
+          !q.rowLocks.empty() || into.targets.size() != q.projections.size() ||
+          std::any_of(into.targets.begin(), into.targets.end(),
+                      [](const auto &destination) { return destination.userVariable; }))
+        fail(into.origin, "SELECT INTO requires preserving MySQL variable scope and row-count behavior");
+      SelectIntoAssignment assignment;
+      assignment.mode = SelectIntoMode::SingleRowOrUnchanged;
+      assignment.origin = into.origin;
+      for (const auto &destination : into.targets)
+        assignment.targets.push_back(destination.localSymbol);
+      q.selectInto = std::move(assignment);
+      q.mysqlSelectInto.reset();
+    }
+    if (!q.selectInto || (sourceMySql && mysql())) return;
+    if (q.selectInto->recordTarget || !q.selectInto->fields.empty())
+      fail(node.syntax.origin, "record SELECT INTO requires an explicit target record mapping");
     if (!(sourceMySql && pg()) && !(ast().dialect == Dialect::PostgreSQL && mysql()))
       fail(node.syntax.origin, "SELECT INTO target requires an explicit assignment and row-count policy");
     if (!q.tables.empty() || !q.ctes.empty() || q.where || q.having || !q.groupBy.empty() ||
@@ -521,6 +536,7 @@ class RoutineEmitter {
           !node.syntax.discardRows && !node.code.roots.empty() &&
           node.code.queries.at(node.code.roots.front() - 1).kind ==
               StatementKind::Select &&
+          !node.code.queries.at(node.code.roots.front() - 1).mysqlSelectInto &&
           !(ast().extension == SqlExtension::Dameng && targetProfile().extension == SqlExtension::Dameng) &&
           (pg() || oracle()))
         fail(node.syntax.origin,

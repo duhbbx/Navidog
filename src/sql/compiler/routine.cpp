@@ -2802,6 +2802,7 @@ class RoutineParser {
   }
   void selectTargets(ProceduralAstNode &n, std::size_t begin, std::size_t end) {
     if (lexed.dialect == Dialect::SQLServer || (!is("SELECT") && !is("WITH"))) return;
+    if (lexed.dialect == Dialect::MySQL && lexed.options.extension == SqlExtension::None) return;
     const auto [select, into] = selectIntoTokens(begin, end);
     if (into == end) {
       if (firebird()) fail("Firebird PSQL SELECT requires INTO destinations");
@@ -3136,6 +3137,13 @@ class RoutineParser {
       fail("LOCK TABLES and UNLOCK TABLES are unavailable in MySQL-family stored programs",
            DiagnosticCode::InvalidQueryShape);
     const bool nativeMySql = lexed.dialect == Dialect::MySQL || lexed.dialect == Dialect::MariaDB;
+    const bool mysqlStandaloneQuery = [&] {
+      if (lexed.dialect != Dialect::MySQL || lexed.options.extension != SqlExtension::None) return false;
+      std::size_t lead = 0;
+      while (lead < lexed.options.limits.nesting && is("(", lead)) ++lead;
+      return is("TABLE", lead) || (is("VALUES", lead) && is("ROW", lead + 1)) ||
+             (lead && (is("SELECT", lead) || is("WITH", lead)));
+    }();
     if (nativeMySql && (is("USE") || (is("ALTER") && is("VIEW", 1)) ||
                         (is("LOAD") && (is("DATA", 1) || is("XML", 1)))))
       fail(token().value + " is unavailable in MySQL-family stored programs", DiagnosticCode::InvalidQueryShape);
@@ -3366,6 +3374,7 @@ class RoutineParser {
     } else if (is("SELECT") || is("INSERT") || is("UPDATE") || is("DELETE") ||
                (mysql(lexed.dialect) && is("REPLACE")) ||
                ((out.ast.mysqlEvent || nativeMySql) && is("TRUNCATE")) || mysqlDo || mysqlInspection ||
+               mysqlStandaloneQuery ||
                is("WITH") || is("CALL") || is("MERGE") || firebirdExecuteProcedure || firebirdSession ||
                (lexed.dialect == Dialect::PostgreSQL &&
                 ((is("WAIT") && is("FOR", 1)) ||
@@ -5710,7 +5719,8 @@ void lower(RoutineCompilation &out, const std::string &source,
             const auto recordDefinition = record ? proceduralRecordType(out, node.scope, id) : nullptr;
             if (!spelling.empty() && visible.insert(spelling).second)
               context.locals.push_back({{spelling}, id, valueType, typed, record, recordDefinition,
-                                        cursorQuery && symbol.kind == SymbolKind::CursorParameter});
+                                        cursorQuery && symbol.kind == SymbolKind::CursorParameter,
+                                        routineSymbolWritable({out.ast.dialect, out.ast.extension}, symbol)});
             if (triggerCondition && damengRow(id) && (spelling == ":OLD" || spelling == ":NEW"))
               context.locals.push_back({{spelling.substr(1)}, id, valueType, typed, record, recordDefinition});
             if (!symbol.name.empty() && !label.empty() && visibleQualified.emplace(label, symbol.name).second)
@@ -6020,7 +6030,7 @@ void lower(RoutineCompilation &out, const std::string &source,
         const bool postgres = out.ast.dialect == Dialect::PostgreSQL;
         const bool rows = root.kind == StatementKind::Select ? !root.target && !root.selectInto &&
             std::none_of(c->model.queries.begin(), c->model.queries.end(),
-                         [](const auto &query) { return bool(query.mysqlFileOutput); })
+                         [](const auto &query) { return query.mysqlFileOutput || query.mysqlSelectInto; })
                             : postgres && (root.postgresExplain || !root.returning.empty());
         if (c->statements.size() != 1 || !rows) {
           report({DiagnosticCode::InvalidQueryShape, node.expression,
@@ -6058,10 +6068,10 @@ void lower(RoutineCompilation &out, const std::string &source,
       if (!completionAt && out.ast.function && node.kind == ProceduralKind::Sql &&
           (out.ast.dialect == Dialect::MySQL || out.ast.dialect == Dialect::MariaDB)) {
         const auto &root = c->model.at(c->model.roots.front() - 1);
-        const bool hasFileDestination = std::any_of(c->model.queries.begin(), c->model.queries.end(),
-            [](const auto &query) { return bool(query.mysqlFileOutput); });
+        const bool redirectsRows = std::any_of(c->model.queries.begin(), c->model.queries.end(),
+            [](const auto &query) { return query.mysqlFileOutput || query.mysqlSelectInto; });
         const bool producesRows = (root.kind == StatementKind::Select && !root.target && !node.selectInto &&
-                                   !hasFileDestination) || root.kind == StatementKind::Inspect ||
+                                   !redirectsRows) || root.kind == StatementKind::Inspect ||
             root.kind == StatementKind::Explain || !root.returning.empty();
         if (producesRows)
           report({DiagnosticCode::InvalidQueryShape, node.expression,

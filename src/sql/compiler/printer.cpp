@@ -3780,6 +3780,25 @@ class Printer {
     literal(output.filePath);
     if (!output.dumpFile) mySqlFileFormat(output.format);
   }
+  void mySqlVariableDestination(const ModelStatement &q, MySqlIntoPlacement placement) {
+    if (!q.mysqlSelectInto) return;
+    const auto &into = *q.mysqlSelectInto;
+    const auto destination = q.setOperation ? MySqlIntoPlacement::Trailing : into.placement;
+    if (destination != placement) return;
+    put(" INTO ");
+    separated(into.targets, [&](const auto &target) {
+      if (target.userVariable) {
+        if (target.localSymbol || !isCanonicalMySqlUserVariable(target.name))
+          fail("invalid MySQL user variable destination", DiagnosticCode::InvalidQueryShape);
+        put(target.name);
+        return;
+      }
+      if (!target.localSymbol || target.localSymbol >= options.localNames.size() ||
+          options.localNames[target.localSymbol].name.empty())
+        fail("unbound MySQL local destination", DiagnosticCode::InvalidQueryShape);
+      identifier(options.localNames[target.localSymbol].name);
+    });
+  }
   void mySqlLoadData(const ModelStatement &q) {
     if (dialect != Dialect::MySQL || program.sourceDialect != dialect || !q.mysqlLoadData)
       fail("LOAD DATA requires native MySQL file and row handling");
@@ -3876,6 +3895,7 @@ class Printer {
     pagination(q);
     lockingRead(q);
     mySqlFileOutput(q, MySqlFileOutputPlacement::Trailing);
+    mySqlVariableDestination(q, MySqlIntoPlacement::Trailing);
     sqlServerOutput(q);
     db2ReadOptions(q);
   }
@@ -4010,6 +4030,7 @@ class Printer {
       order(q);
       pagination(q);
       mySqlFileOutput(q, MySqlFileOutputPlacement::Trailing);
+      mySqlVariableDestination(q, MySqlIntoPlacement::Trailing);
       db2ReadOptions(q);
       return;
     }
@@ -4024,8 +4045,10 @@ class Printer {
       order(q);
       pagination(q);
       mySqlFileOutput(q, MySqlFileOutputPlacement::BeforeLock);
+      mySqlVariableDestination(q, MySqlIntoPlacement::BeforeLock);
       lockingRead(q);
       mySqlFileOutput(q, MySqlFileOutputPlacement::Trailing);
+      mySqlVariableDestination(q, MySqlIntoPlacement::Trailing);
       return;
     }
     put("SELECT ");
@@ -4048,6 +4071,7 @@ class Printer {
     if (!q.projections.empty() || !pg() || q.distinct)
       projections(q, q.projections);
     mySqlFileOutput(q, MySqlFileOutputPlacement::Projection);
+    mySqlVariableDestination(q, MySqlIntoPlacement::Projection);
     if (!firebird()) selectAssignment(q);
     if (q.from) {
       put(" FROM ");
@@ -4112,8 +4136,10 @@ class Printer {
     order(q);
     pagination(q);
     mySqlFileOutput(q, MySqlFileOutputPlacement::BeforeLock);
+    mySqlVariableDestination(q, MySqlIntoPlacement::BeforeLock);
     lockingRead(q);
     mySqlFileOutput(q, MySqlFileOutputPlacement::Trailing);
+    mySqlVariableDestination(q, MySqlIntoPlacement::Trailing);
     sqlServerOutput(q);
     db2ReadOptions(q);
     if (firebird()) selectAssignment(q);
@@ -4870,6 +4896,16 @@ public:
           (output.placement == MySqlFileOutputPlacement::BeforeLock && q.rowLocks.empty()) ||
           (output.dumpFile && (!output.format.delimiters.empty() || output.format.characterSet)))
         fail("invalid MySQL file output shape", DiagnosticCode::InvalidQueryShape);
+    }
+    if (q.mysqlSelectInto) {
+      const auto &into = *q.mysqlSelectInto;
+      if (dialect != Dialect::MySQL || program.sourceDialect != dialect)
+        fail("SELECT INTO variables require native MySQL assignment semantics");
+      if (q.kind != StatementKind::Select || q.selectInto || q.mysqlFileOutput || into.targets.empty() ||
+          (!q.setOperation && into.placement == MySqlIntoPlacement::Projection &&
+           (q.valuesQuery || q.tableQuery != TableQuerySyntax::None)) ||
+          (into.placement == MySqlIntoPlacement::BeforeLock && (q.setOperation || q.rowLocks.empty())))
+        fail("invalid MySQL SELECT INTO variable destination", DiagnosticCode::InvalidQueryShape);
     }
     if (q.hierarchy && (!oracle() || program.sourceDialect != dialect || !q.hierarchy->connectBy ||
                         q.kind != StatementKind::Select || q.setOperation || !q.from))

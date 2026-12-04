@@ -1,0 +1,133 @@
+catalog into_probes <<DDL
+CREATE TABLE probes (id int, label varchar(20));
+DDL
+
+case session-variables-before-from valid catalog=into_probes <<SQL
+SELECT id, label INTO @identifier, @'quoted.name' FROM probes WHERE id = 1;
+SQL
+
+case session-variable-at-end valid catalog=into_probes <<SQL
+SELECT label FROM probes WHERE id = 1 LIMIT 1 INTO @label;
+SQL
+
+case session-variable-before-row-lock valid catalog=into_probes version=8.0.19 <<SQL
+SELECT id FROM probes LIMIT 1 INTO @wanted FOR UPDATE;
+SQL
+
+case session-variable-after-row-lock valid catalog=into_probes version=8.0.20 <<SQL
+SELECT id FROM probes LIMIT 1 FOR UPDATE INTO @wanted;
+SQL
+
+case older-locking-read-cannot-have-trailing-into syntax-error UnsupportedVersion version=8.0.19 <<SQL
+SELECT id FROM probes LIMIT 1 FOR UPDATE INTO @wanted;
+SQL
+
+case into-after-set-order-and-limit valid <<SQL
+SELECT 1 AS id UNION ALL SELECT 2 ORDER BY id DESC LIMIT 1 INTO @chosen;
+SQL
+
+case into-from-final-set-operand valid <<SQL
+SELECT 1 UNION ALL SELECT 2 INTO @chosen LIMIT 1;
+SQL
+
+case into-in-wrapped-outer-select valid <<SQL
+(SELECT 1 INTO @chosen);
+SQL
+
+case into-after-wrapped-outer-select valid <<SQL
+(SELECT 1) INTO @chosen;
+SQL
+
+case table-output-assigned valid catalog=into_probes <<SQL
+TABLE probes ORDER BY id LIMIT 1 INTO @identifier, @label;
+SQL
+
+case row-constructor-output-assigned valid <<SQL
+VALUES ROW(1,2) INTO @first, @second;
+SQL
+
+case older-version-cannot-assign-table-results syntax-error UnsupportedVersion version=8.0.18 <<SQL
+TABLE probes LIMIT 1 INTO @identifier, @label;
+SQL
+
+case scope-diagnostic-for-bare-name semantic-error UnknownColumn <<SQL
+SELECT 1 INTO undeclared_local;
+SQL
+
+case duplicate-into-destinations syntax-error InvalidQueryShape <<SQL
+SELECT 1 INTO @chosen FROM DUAL INTO DUMPFILE '/tmp/duplicate';
+SQL
+
+case scalar-subquery-cannot-assign-into syntax-error InvalidQueryShape <<SQL
+SELECT (SELECT 1 INTO @chosen);
+SQL
+
+case derived-table-cannot-assign-into syntax-error InvalidQueryShape <<SQL
+SELECT * FROM (SELECT 1 INTO @chosen) AS source;
+SQL
+
+case insert-source-cannot-assign-into syntax-error InvalidQueryShape <<SQL
+INSERT INTO probes (id) SELECT 1 INTO @chosen;
+SQL
+
+case earlier-set-operand-cannot-assign-into syntax-error InvalidQueryShape <<SQL
+SELECT 1 INTO @chosen UNION ALL SELECT 2;
+SQL
+
+case variable-list-needs-one-value-per-destination semantic-error InvalidQueryShape <<SQL
+SELECT 1, 2 INTO @chosen;
+SQL
+
+case expands-known-table-columns semantic-error InvalidQueryShape catalog=into_probes <<SQL
+SELECT * INTO @chosen FROM probes WHERE id = 1;
+SQL
+
+case wildcard-width-can-be-deferred-without-catalog valid <<SQL
+SELECT * FROM unresolved_source LIMIT 1 INTO @first, @second;
+SQL
+
+case routine-local-and-user-variable routine-valid catalog=into_probes <<SQL
+CREATE PROCEDURE remember_probes(IN wanted INT, OUT output_identifier INT)
+BEGIN
+  SELECT id, label INTO output_identifier, @label FROM probes WHERE id = wanted;
+END;
+SQL
+
+case routine-quoted-variable-case routine-valid <<SQL
+CREATE FUNCTION remember_probe() RETURNS INT DETERMINISTIC
+BEGIN
+  DECLARE `local_name` INT DEFAULT 42;
+  SELECT 1, 2 INTO @first, `LOCAL_NAME` FROM DUAL;
+  RETURN local_name;
+END;
+SQL
+
+case routine-variable-shadow-remains-local routine-valid <<SQL
+CREATE FUNCTION remember_probe() RETURNS INT DETERMINISTIC
+BEGIN
+  DECLARE target_value INT DEFAULT 42;
+  BEGIN
+    DECLARE target_value INT;
+    SELECT 1, 2 INTO target_value, @target_value;
+  END;
+  RETURN target_value;
+END;
+SQL
+
+case routine-query-constructors-bind-variables routine-valid catalog=into_probes <<SQL
+CREATE FUNCTION remember_probe() RETURNS INT DETERMINISTIC
+BEGIN
+  DECLARE local_name INT;
+  VALUES ROW(1,2) INTO local_name, @first;
+  (SELECT 3 INTO @second);
+  TABLE probes ORDER BY id LIMIT 1 INTO local_name, @label;
+  RETURN local_name;
+END;
+SQL
+
+case routine-assignment-does-not-bind-a-column-as-destination routine-error UnknownColumn catalog=into_probes <<SQL
+CREATE PROCEDURE remember_probe()
+BEGIN
+  SELECT id INTO label FROM probes WHERE id = 1;
+END;
+SQL

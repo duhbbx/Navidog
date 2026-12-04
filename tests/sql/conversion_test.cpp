@@ -2549,6 +2549,45 @@ int main() {
           "BEGIN SELECT 1 INTO DUMPFILE 'one.bin'; RETURN 1; END;");
       require(routineExport.ok() && routineExport.sql.find("INTO DUMPFILE 'one.bin'") != std::string::npos,
               "MySQL routine file output was confused with a local variable destination");
+
+      const auto assignments = "SELECT 1, 'note' INTO @test, @'quoted.destination'; "
+          "SELECT 1 UNION ALL SELECT 2 INTO @test LIMIT 1; "
+          "VALUES ROW(3, 4) INTO @test, @second;";
+      const auto assigned = compile(mysql, assignments);
+      require(assigned->ok() && assigned->model.front().mysqlSelectInto &&
+                  assigned->model.front().mysqlSelectInto->targets.at(1).name == "@`quoted.destination`" &&
+                  dumpAST(*assigned).find("mysqlSelectInto") != std::string::npos &&
+                  dumpModel(*assigned).find("userVariable") != std::string::npos,
+              "MySQL result variable destinations were lost in the AST or IR");
+      const auto assignmentNative = convertSql(mysql, mysql, assignments);
+      require(assignmentNative.ok() && assignmentNative.sql.find("LIMIT 1 INTO @test") != std::string::npos &&
+                  compile(mysql, assignmentNative.sql)->ok(),
+              "MySQL final operand assignment did not become an outer result destination");
+      LanguageOptions describeInto;
+      describeInto.describeQueryOutput = true;
+      const auto assignedOutput = compile(mysql, "SELECT 1 INTO @test;", describeInto);
+      require(assignedOutput->ok() && !assignedOutput->queryOutput,
+              "MySQL SELECT INTO incorrectly exposed result columns to clients");
+      const auto crossSession = convertSql(mysql, Dialect::PostgreSQL, "SELECT 1 INTO @test;");
+      require(!crossSession.ok() && !crossSession.diagnostics.empty() && crossSession.diagnostics.front().range.begin == 9,
+              "cross-dialect conversion must not erase MySQL variable writes");
+
+      const std::string mix =
+          "CREATE FUNCTION sample() RETURNS INT DETERMINISTIC "
+          "BEGIN DECLARE local_value INT; SELECT 1, 'note' INTO local_value, @seen; RETURN local_value; END;";
+      const auto mixed = compileRoutine(mysql, mix);
+      const auto assignmentNode = std::find_if(mixed.model.nodes.begin(), mixed.model.nodes.end(), [](const auto &node) {
+        return !node.code.empty() && bool(node.code.front().mysqlSelectInto);
+      });
+      require(mixed.ok() && assignmentNode != mixed.model.nodes.end() &&
+                  assignmentNode->code.front().mysqlSelectInto->targets.at(0).localSymbol == 1 &&
+                  assignmentNode->code.front().mysqlSelectInto->targets.at(1).userVariable,
+              "MySQL mixed INTO did not bind its local destination");
+      const auto mixedNative = convertSql(mysql, mysql, mix);
+      require(mixedNative.ok() && mixedNative.sql.find(", @seen") != std::string::npos &&
+                  compileRoutine(mysql, mixedNative.sql).ok() &&
+                  !convertSql(mysql, Dialect::PostgreSQL, mix).ok(),
+              "mixed local/session assignment changed meaning during conversion");
     }
     {
       constexpr auto tsql = Dialect::SQLServer;

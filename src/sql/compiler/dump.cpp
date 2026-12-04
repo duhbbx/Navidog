@@ -2431,6 +2431,22 @@ void mySqlFileOutputJson(std::ostream &out, const std::shared_ptr<const MySqlFil
   mySqlFileFormatJson(out, output->format);
   out << '}';
 }
+void mySqlSelectIntoJson(std::ostream &out, const std::shared_ptr<const MySqlSelectInto> &into) {
+  if (!into) return;
+  out << ",\"mysqlSelectInto\":{\"placement\":" << int(into->placement) << ",\"range\":";
+  range(out, into->origin);
+  out << ",\"targets\":[";
+  for (std::size_t i = 0; i < into->targets.size(); ++i) {
+    if (i) out << ',';
+    const auto &target = into->targets[i];
+    out << (target.userVariable ? "{\"userVariable\":" : "{\"localName\":") << json(target.name);
+    if (target.localSymbol) out << ",\"localSymbol\":" << target.localSymbol;
+    out << ",\"range\":";
+    range(out, target.origin);
+    out << '}';
+  }
+  out << "]}";
+}
 void mySqlLoadDataJson(std::ostream &out, const std::shared_ptr<const MySqlLoadData> &load) {
   if (!load) return;
   out << ",\"mysqlLoadData\":{\"local\":" << (load->local ? "true" : "false")
@@ -3463,6 +3479,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   mysqlSetVariablesJson(out, s.mysqlSetTargets, s.arguments);
   mySqlLoadDataJson(out, s.mysqlLoadData);
   mySqlFileOutputJson(out, s.mysqlFileOutput);
+  mySqlSelectIntoJson(out, s.mysqlSelectInto);
   db2PathJson(out, s.db2SetPath);
   oracleRoutineAlterJson(out, s.oracleRoutineAlter, [&](const auto &n) { names(out, c, n); });
   preparedJson(out, c, s.prepared, s.source, [&](const auto &n) { names(out, c, {n}); });
@@ -3810,6 +3827,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     mysqlSetVariablesJson(out, m.mysqlSetTargets, m.arguments);
     mySqlLoadDataJson(out, m.mysqlLoadData);
     mySqlFileOutputJson(out, m.mysqlFileOutput);
+    mySqlSelectIntoJson(out, m.mysqlSelectInto);
     db2PathJson(out, m.db2SetPath);
     oracleRoutineAlterJson(out, m.oracleRoutineAlter, [&](const auto &n) { strings(out, n); });
     preparedJson(out, c, m.prepared, m.source, [&](const auto &n) { out << json(n); });
