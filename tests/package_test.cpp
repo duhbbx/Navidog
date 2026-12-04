@@ -411,8 +411,12 @@ class PackageTest : public QObject {
                        DatabaseKind::MariaDB, DatabaseKind::Firebird,
                        DatabaseKind::Kingbase, DatabaseKind::GaussDb,
                        DatabaseKind::OpenGauss, DatabaseKind::HighGo,
-                       DatabaseKind::XuguDb}) {
+                       DatabaseKind::XuguDb, DatabaseKind::Vastbase}) {
             QVERIFY(supportsPackages(k));
+            const auto definition =
+                packageTemplate(profile(k), node("packageBody"));
+            QVERIFY(sql::isCompoundDefinition(definition.toStdString(),
+                                              scriptDialect(k)));
             for (const auto &kind : {"package", "packageSpec", "packageBody"}) {
                 QVERIFY(supportsSourceDesign(k, kind));
                 const auto actions = nodeActions(kind, false, k);
@@ -449,7 +453,7 @@ class PackageTest : public QObject {
                        DatabaseKind::MariaDB, DatabaseKind::Firebird,
                        DatabaseKind::Kingbase, DatabaseKind::GaussDb,
                        DatabaseKind::OpenGauss, DatabaseKind::HighGo,
-                       DatabaseKind::XuguDb}) {
+                       DatabaseKind::XuguDb, DatabaseKind::Vastbase}) {
             auto p = profile(k);
             auto parent = node();
             parent.kind =
@@ -580,6 +584,86 @@ class PackageTest : public QObject {
             preparePackageSql(
                 QString(implementation).replace("END APP.API", "END WRONG.API"),
                 p, node("packageBody"), true),
+            std::runtime_error);
+    }
+    void vastbaseOriginalSourcePreservesSettingsAndInitialization() {
+        auto p = profile(DatabaseKind::Vastbase);
+        const auto original =
+            QString("-- retained settings\nCREATE PACKAGE \"APP\".\"API\" SET "
+                    "work_mem TO '64MB' AS PROCEDURE run(p INT); END \"API\";");
+        const auto implementation = QString(
+            "CREATE PACKAGE BODY \"APP\".\"API\" AS marker INT:=1; PROCEDURE "
+            "run(p INT) AS BEGIN NULL; END; BEGIN marker:=42; END \"API\";");
+        Fixture db;
+        db.reader = [original, implementation](const QString &s) {
+            if (s.contains("pg_class"))
+                return rows({"oid"}, {{7}});
+            if (s.startsWith("SELECT source"))
+                return rows({"source"}, {{original}, {implementation}});
+            return rows({"oid", "pkgspecsrc", "pkgbodydeclsrc",
+                         "pkgbodyinitsrc", "pkgsecdef", "pkgconfig"},
+                        {{1234, "PACKAGE DECLARE PROCEDURE run(p INT); END",
+                          "PACKAGE DECLARE marker INT:=1; PROCEDURE run(p INT) "
+                          "AS BEGIN NULL; END; END",
+                          "INSTANTIATION BEGIN marker:=42; END", false,
+                          "{work_mem=64MB}"}});
+        };
+        const auto spec =
+            readPackageDefinition(db, p, node("packageSpec"), cancellation());
+        QVERIFY(
+            spec.sql.contains("AUTHID CURRENT_USER SET work_mem TO '64MB'"));
+        const auto body =
+            readPackageDefinition(db, p, node("packageBody"), cancellation());
+        QCOMPARE(body.sql, implementation);
+        QCOMPARE(body.sql.count("marker:=42"), 1);
+        QVERIFY(!preparePackageSql(spec.sql, p, spec.node, true).isEmpty());
+        const auto script = packageScript(db, p, node(), cancellation());
+        QVERIFY(script.contains("SET work_mem TO '64MB'"));
+        const auto spans =
+            sql::splitStatements(script.toStdString(), scriptDialect(p.driver));
+        QCOMPARE(spans.size(), size_t(2));
+        QVERIFY(spans[0].compound && spans[1].compound);
+        QCOMPARE(packageCompileSql(p, node("packageBody")),
+                 QString("ALTER PACKAGE \"APP\".\"API\" COMPILE BODY"));
+        QCOMPARE(
+            packageCompileSql(p, node("packageSpec")),
+            QString("ALTER PACKAGE \"APP\".\"API\" COMPILE SPECIFICATION"));
+        QCOMPARE(packageCompileSql(p, node()),
+                 QString("ALTER PACKAGE \"APP\".\"API\" COMPILE PACKAGE"));
+        db.reader = [](const QString &s) {
+            if (s.contains("pg_class"))
+                return QueryResult{};
+            return rows({"oid", "pkgspecsrc", "pkgbodydeclsrc",
+                         "pkgbodyinitsrc", "pkgsecdef", "pkgconfig"},
+                        {{1234, "PACKAGE DECLARE PROCEDURE run(p INT); END",
+                          "PACKAGE DECLARE PROCEDURE run(p INT) AS BEGIN NULL; "
+                          "END; END",
+                          "INSTANTIATION BEGIN NULL; END", true, "{}"}});
+        };
+        const auto fallback =
+            readPackageDefinition(db, p, node("packageSpec"), cancellation());
+        QVERIFY(fallback.sql.contains("AUTHID DEFINER"));
+        db.reader = [](const QString &s) {
+            if (s.contains("pg_class"))
+                return QueryResult{};
+            return rows({"oid", "pkgspecsrc", "pkgconfig"},
+                        {{1234, "PACKAGE DECLARE END", "{work_mem=64MB}"}});
+        };
+        QVERIFY_EXCEPTION_THROWN(
+            readPackageDefinition(db, p, node("packageSpec"), cancellation()),
+            std::runtime_error);
+        db.reader = [](const QString &s) {
+            if (s.contains("pg_class"))
+                return rows({"oid"}, {{7}});
+            if (s.startsWith("SELECT source")) {
+                auto r = rows({"source"}, {{"CREATE PACKAGE API AS END API;"}});
+                r.cellTruncated = true;
+                return r;
+            }
+            return rows({"oid", "pkgspecsrc"}, {{1234, "PACKAGE DECLARE END"}});
+        };
+        QVERIFY_EXCEPTION_THROWN(
+            readPackageDefinition(db, p, node("packageSpec"), cancellation()),
             std::runtime_error);
     }
     void highGoOracleCatalogAndScriptReplay() {

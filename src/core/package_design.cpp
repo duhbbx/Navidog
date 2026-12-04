@@ -14,17 +14,20 @@ bool oracle(K k) {
     return usesOracleSql(k) || k == K::Dameng || k == K::YashanDb ||
            k == K::HighGo;
 }
-bool gauss(K k) { return k == K::OpenGauss || k == K::GaussDb; }
+bool gauss(K k) {
+    return k == K::OpenGauss || k == K::GaussDb || k == K::Vastbase;
+}
+bool postgres(K k) { return usesPostgresCompatibleSql(k) || gauss(k); }
 QString lit(QString s, K k) {
     if (k == K::MariaDB)
         return s.isEmpty()
                    ? QString("''")
                    : "CONVERT(X'" + QString::fromLatin1(s.toUtf8().toHex()) +
                          "' USING utf8mb4)";
-    if (usesPostgresCompatibleSql(k))
+    if (postgres(k))
         s.replace("\\", "\\\\");
     s.replace("'", "''");
-    return (usesPostgresCompatibleSql(k) ? "E'" : "'") + s + "'";
+    return (postgres(k) ? "E'" : "'") + s + "'";
 }
 QString scope(const ConnectionProfile &p, const CatalogNode &n) {
     return p.driver == K::MariaDB
@@ -51,6 +54,7 @@ QueryResult read(Database &db, const QString &sql, const Cancellation &cancel,
                  QueryLimits limits = {50000, 8 * 1024 * 1024, 1024 * 1024}) {
     if (cancel->load())
         fail("操作已停止");
+    limits.rejectInvalidTextEncoding = true;
     auto r = db.execute(sql, limits, cancel);
     if (r.cancelled || cancel->load())
         fail("操作已停止");
@@ -120,9 +124,7 @@ QString identifierAt(const Header &h, int i, K kind) {
     }
     if (t.kind != sql::TokenKind::Word)
         fail("包名无效");
-    return kind == K::MariaDB                ? s
-           : usesPostgresCompatibleSql(kind) ? s.toLower()
-                                             : s.toUpper();
+    return kind == K::MariaDB ? s : postgres(kind) ? s.toLower() : s.toUpper();
 }
 QString xuguCatalog(const CatalogNode &n) {
     return " FROM ALL_PACKAGES p JOIN ALL_SCHEMAS s ON s.DB_ID=p.DB_ID AND "
@@ -410,7 +412,24 @@ QString postgresPackageSource(const QueryResult &r, const ConnectionProfile &p,
         // Some versions retain the complete original CREATE statement.
         if (!init.trimmed().isEmpty())
             fail("服务器返回的包源码格式无法完整合并初始化块，已取消读取");
-        return sourceText(text, p, n);
+        auto source = sourceText(text, p, n);
+        if (!body && column(r, "pkgsecdef") >= 0) {
+            auto h = header(source, p.driver);
+            bool hasAuthid = false;
+            for (int i = h.afterName; i < h.tokens.size(); ++i) {
+                const auto word = tokenText(h, i).toUpper();
+                if (word == "AS" || word == "IS")
+                    break;
+                hasAuthid |= word == "AUTHID";
+            }
+            if (!hasAuthid) {
+                h.bytes.insert(h.nameEnd, truth(value(r, row, "pkgsecdef"))
+                                              ? " AUTHID DEFINER"
+                                              : " AUTHID CURRENT_USER");
+                source = QString::fromUtf8(h.bytes);
+            }
+        }
+        return source;
     }
     text = stripInternalEnd(text.mid(match.capturedEnd()));
     if (!init.trimmed().isEmpty()) {
@@ -437,7 +456,9 @@ QString postgresPackageSource(const QueryResult &r, const ConnectionProfile &p,
 } // namespace
 
 bool usesOraclePackages(K k) { return oracle(k); }
-bool supportsPackageCompile(K k) { return oracle(k) || k == K::XuguDb; }
+bool supportsPackageCompile(K k) {
+    return oracle(k) || k == K::XuguDb || k == K::Vastbase;
+}
 bool supportsPackageBodyDrop(K k) {
     return supportsPackages(k) && k != K::XuguDb;
 }
@@ -493,7 +514,8 @@ QString packageDefinitionSql(const ConnectionProfile &p, const CatalogNode &n) {
                "BODY,p.VALID,p.ALL_OK,p.CREATE_TIME,p.COMMENTS" +
                xuguCatalog(n) + " AND p.PACK_NAME=" + lit(n.object, p.driver);
     if (gauss(p.driver) || p.driver == K::Kingbase)
-        return "SELECT p.* FROM " +
+        return QString(p.driver == K::Vastbase ? "SELECT p.oid,p.* FROM "
+                                               : "SELECT p.* FROM ") +
                QString(p.driver == K::Kingbase ? "sys_catalog.sys_package"
                                                : "pg_catalog.gs_package") +
                " p JOIN " +
@@ -517,6 +539,11 @@ QString packageCompileSql(const ConnectionProfile &p, const CatalogNode &n) {
     identity(p, n);
     if (p.driver == K::XuguDb)
         return "ALTER PACKAGE " + qualified(p, n) + " RECOMPILE";
+    if (p.driver == K::Vastbase)
+        return "ALTER PACKAGE " + qualified(p, n) + " COMPILE " +
+               (n.kind == "packageBody"   ? "BODY"
+                : n.kind == "packageSpec" ? "SPECIFICATION"
+                                          : "PACKAGE");
     if (!oracle(p.driver))
         fail("此数据库通过保存定义编译包，不提供独立编译命令");
     return "ALTER PACKAGE " + qualified(p, n) + " COMPILE" +
@@ -733,7 +760,60 @@ SourceDefinition readPackageDefinition(Database &db, const ConnectionProfile &p,
         d.creationContext["created"] = value(r, r.rows[0], "CREATE_TIME");
         d.creationContext["comments"] = value(r, r.rows[0], "COMMENTS");
     } else {
-        d.sql = postgresPackageSource(r, p, n);
+        auto source = r;
+        if (p.driver == K::Vastbase) {
+            // dbe_pldeveloper.gs_source also retains failed CREATE attempts.
+            // Resolve the live catalog's original statement by package OID.
+            const auto oid = value(r, r.rows[0], "oid");
+            if (!QRegularExpression("^[0-9]+$").match(oid).hasMatch())
+                fail("无法确认包目录 OID，请刷新后重试");
+            QueryResult original;
+            const auto table = read(
+                db,
+                "SELECT c.oid FROM pg_catalog.pg_class c JOIN "
+                "pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE "
+                "n.nspname='pg_catalog' AND c.relname='pg_vastbase_source'",
+                cancel, {1, 8192, 1024});
+            if (!table.rows.isEmpty())
+                original = read(db,
+                                "SELECT source FROM "
+                                "pg_catalog.pg_vastbase_source WHERE id=" +
+                                    oid,
+                                cancel, {4, 8 * 1024 * 1024, 1024 * 1024});
+            QString full;
+            for (const auto &row : original.rows) {
+                const auto text = row.value(0).toString();
+                if (!sql::isPackageDefinition(text.toStdString(),
+                                              sql::Dialect::Oracle))
+                    continue;
+                const auto h = header(text, p.driver);
+                if (h.name != n.object ||
+                    (!h.schema.isEmpty() && h.schema != n.schema) ||
+                    h.body != body)
+                    continue;
+                if (!full.isEmpty())
+                    fail("包目录原始源码不唯一，已取消读取");
+                full = text;
+            }
+            if (!full.isEmpty()) {
+                const auto target =
+                    column(source, body ? "pkgbodydeclsrc" : "pkgspecsrc");
+                if (target < 0)
+                    fail("包目录缺少源码字段");
+                source.rows[0][target] = full;
+                if (body) {
+                    const auto init = column(source, "pkgbodyinitsrc");
+                    if (init >= 0)
+                        source.rows[0][init] = QString{};
+                }
+            } else if (!body) {
+                const auto config = value(r, r.rows[0], "pkgconfig").trimmed();
+                if (!config.isEmpty() && config != "{}")
+                    fail("此包带有独立运行设置，但完整创建语句不可读；已停止生"
+                         "成可能丢失设置的定义");
+            }
+        }
+        d.sql = postgresPackageSource(source, p, n);
     }
     if (d.sql.trimmed().isEmpty())
         fail("服务器未返回完整的包定义");

@@ -28,6 +28,7 @@ Navidog 在支持程序包的连接下提供“包”目录。包头与包体使
 | YashanDB | Oracle 兼容对象及源码目录 | 可编译整个包、包头或包体 |
 | 瀚高 HighGo V9.0.5+ Oracle 模式 | `ALL_OBJECTS`、`ALL_SOURCE` | 可编译整个包、包头或包体，保留编译设置 |
 | 虚谷 XuguDB V11 / V12 | `ALL_PACKAGES` 的完整 `SPEC`、`BODY`，按当前数据库及 Schema 关联 `ALL_SCHEMAS` | `RECOMPILE` 重新编译整个包，检查包与全部成员有效状态 |
+| 海量 Vastbase G100 Oracle 兼容模式 | `GS_PACKAGE`；按包 OID 优先读取 `PG_VASTBASE_SOURCE` 的完整原始定义 | 使用 `COMPILE PACKAGE / SPECIFICATION / BODY`，按 V3.0.8 文档适配 |
 
 MariaDB 新建包使用专用会话的 Oracle 模式；修改已有包时恢复该对象记录的 SQL 模式、字符集和连接排序规则。不会更改查询标签的会话设置。
 
@@ -36,6 +37,8 @@ MariaDB 的 `CREATE OR REPLACE PACKAGE` 会删除已有包体。Navidog 在替�
 Firebird 修改包头使用 `ALTER PACKAGE`，修改包体使用事务中的 `RECREATE PACKAGE BODY`。如果其他连接仍使用包中函数或过程，服务器可能拒绝修改元数据。此时操作会回滚；结束相关调用并断开持有该包的连接后可以重试。
 
 openGauss / GaussDB 的 `PACKAGE DECLARE` 和 `INSTANTIATION` 是系统目录内部格式。编辑器将其还原为可执行的包定义，不将内部标记直接提交给服务器。
+
+Vastbase 的包头可能带有独立运行设置。优先读取完整原始语句以保留这些设置；完整语句不可读且目录记录了非空设置时，停止生成定义，避免在保存或导出时丢失设置。不会采用可能包含失败创建记录的 `DBE_PLDEVELOPER.gs_source` 代替当前有效对象。此次本地 Vastbase 镜像的试用许可已过期，未执行服务器生命周期验证，适配采用厂商目录、命令及源码格式回归测试。
 
 ## 删除、搜索和导出
 
@@ -63,7 +66,9 @@ python3 scripts/test-package-objects.py mariadb --mariadb-image mariadb:13.0
 
 集成脚本仅新建带测试标签的临时容器。凭据在内存中生成，不读取现有连接配置或现有数据库，结束时删除自己的容器。
 
-已在本地临时实例完成 Oracle、MariaDB、达梦、openGauss、Firebird 3 和 Firebird 5 的生命周期验证，包括调用返回值、并发修改拦截、搜索、DDL 导出与回放。OceanBase Oracle、KingbaseES、YashanDB、瀚高和虚谷的适配另有目录与命令回归，尚未在这次开发中运行相应服务器实例。瀚高需要 V9.0.5 及以后版本的 Oracle 兼容目录，不查询未在其文档中提供的 `ALL_ERRORS`，编译失败信息由驱动返回。
+已在本地临时实例完成 Oracle、MariaDB 10.6 / 11.4 / 13.0、达梦、openGauss、Firebird 3 和 Firebird 5 的生命周期验证，包括调用返回值、并发修改拦截、搜索、DDL 导出与回放；MariaDB 另验证包头替换后的包体恢复、中文文本与排序规则。OceanBase Oracle、KingbaseES、YashanDB、瀚高、虚谷和 Vastbase 的适配另有目录与命令回归，尚未在这次开发中运行相应服务器实例。瀚高需要 V9.0.5 及以后版本的 Oracle 兼容目录，不查询未在其文档中提供的 `ALL_ERRORS`，编译失败信息由驱动返回。
+
+Vastbase 厂商参考：[包目录](https://docs.vastdata.com.cn/zh_CN/VastbaseG100/V3.0.8/1/464754e597774067a7e779ae6b451259)、[原始源码目录](https://docs.vastdata.com.cn/zh_CN/VastbaseG100/V3.0.8/1/db497a798a6f4773a8b4994460c438a3)、[创建包](https://docs.vastdata.com.cn/zh_CN/VastbaseG100/V3.0.8/1/a56185989b9845f383b57f8525a31a6d)、[编译包](https://docs.vastdata.com.cn/zh_CN/VastbaseG100/V3.0.8/1/7c7a47b2ab334d038f6e7ed6df26abc2)。
 
 虚谷厂商参考：[包操作](https://help.xugudb.com/content/reference/object/package)、[包目录及完整源码](https://docs.xugudb.com/content/reference/system-view/all/all_packages)、[Schema 目录](https://help.xugudb.com/content/reference/system-view/all/all_schemas)。源码中的 `FORCE` 和 `END schema.package` 会保留，编辑前会核对 JDBC 当前数据库，防止跨库同名对象误操作。
 

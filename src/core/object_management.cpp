@@ -463,6 +463,11 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         const auto sql = catalogObjectChangeSql(profile, node, change, newName);
         if (cancel->load()) { result.cancelled = true; return result; }
         auto db = connectDatabase(profile);
+        if(isPackageObject(node.kind) && profile.driver==K::Vastbase && change==Change::Compile){
+            readPackageDefinition(*db,profile,node,cancel);
+            read(*db,sql,cancel);result.applied=true;
+            return result;
+        }
         if(isPackageObject(node.kind) && profile.driver==K::XuguDb){
             readPackageDefinition(*db,profile,node,cancel);
             if(change==Change::Compile){

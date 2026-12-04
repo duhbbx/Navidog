@@ -10,7 +10,7 @@ void configureSqliteCompiler(sql::compiler::LanguageOptions &);
 inline sql::Dialect scriptDialect(DatabaseKind kind) {
     if (kind == DatabaseKind::GreatSql || kind == DatabaseKind::PolarDbX)
         return sql::Dialect::MySQL;
-    if (kind == DatabaseKind::Doltgres || kind == DatabaseKind::HighGo)
+    if (kind == DatabaseKind::Doltgres || kind == DatabaseKind::HighGo || kind == DatabaseKind::Vastbase)
         return sql::Dialect::PostgreSQL;
     if (kind == DatabaseKind::Firebird)
         return sql::Dialect::Firebird;
@@ -20,7 +20,7 @@ inline sql::Dialect scriptDialect(DatabaseKind kind) {
         return sql::Dialect::MySQL;
     if (usesPostgresCompatibleSql(kind) || isStreamingSql(kind) || kind == DatabaseKind::SpannerPostgres || isCqlFamily(kind) || kind == DatabaseKind::CnosDb || kind == DatabaseKind::Ignite2 || kind == DatabaseKind::Ignite3 || kind == DatabaseKind::H2 || kind == DatabaseKind::DuckDb)
         return sql::Dialect::PostgreSQL;
-    if (usesOracleSql(kind) || kind == DatabaseKind::Dameng || kind == DatabaseKind::Db2 || kind == DatabaseKind::XuguDb)
+    if (usesOracleSql(kind) || kind == DatabaseKind::Dameng || kind == DatabaseKind::Db2 || kind == DatabaseKind::XuguDb || kind == DatabaseKind::YashanDb)
         return sql::Dialect::Oracle;
     if (kind == DatabaseKind::SQLServer)
         return sql::Dialect::SQLServer;
