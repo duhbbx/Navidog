@@ -1,12 +1,21 @@
 #include "components.hpp"
+#include <QHash>
 #include <QSignalBlocker>
 #include <QSortFilterProxyModel>
+#include <QStandardItemModel>
 
 namespace navidog::ui {
 namespace {
 constexpr int rowHeight = 32;
 constexpr int maximumRows = 10;
 constexpr int copyWidth = 28;
+enum { TreeLabelRole = Qt::UserRole + 100, TreeParentRole, ComboRowRole, TreePathRole };
+
+int comboRow(const QModelIndex& index) {
+    const auto row = index.data(ComboRowRole);
+    const auto* proxy = static_cast<const QSortFilterProxyModel*>(index.model());
+    return row.isValid() ? row.toInt() : proxy->mapToSource(index).row();
+}
 
 QRect copyButtonRect(const QRect& row) {
     return {row.right() - copyWidth + 1, row.top(), copyWidth, row.height()};
@@ -36,9 +45,8 @@ public:
                const QModelIndex& index) const override {
         QStyleOptionViewItem item(option);
         initStyleOption(&item, index);
-        const auto* proxy = static_cast<const QSortFilterProxyModel*>(index.model());
-        const bool current = combo_->currentIndex() == proxy->mapToSource(index).row() &&
-                             combo_->currentText() == item.text;
+        const bool current = combo_->currentIndex() == comboRow(index) &&
+                             (index.data(ComboRowRole).isValid() || combo_->currentText() == item.text);
         const bool enabled = item.state & QStyle::State_Enabled;
         const bool highlighted = item.state & (QStyle::State_MouseOver | QStyle::State_Selected);
         const QRect row = item.rect.adjusted(0, 1, 0, -1);
@@ -88,10 +96,14 @@ private:
 
 } // namespace
 
-ContextSelect::ContextSelect(QWidget* parent)
+ContextSelect::ContextSelect(QWidget* parent, View view)
     : Select(parent), popup_(new QFrame(this, Qt::Popup | Qt::FramelessWindowHint)),
-      search_(new TextInput(popup_)), list_(new QListView(popup_)),
+      search_(new TextInput(popup_)),
+      tree_(view == View::Tree ? new QTreeView(popup_) : nullptr),
+      treeModel_(tree_ ? new QStandardItemModel(popup_) : nullptr),
       empty_(new QLabel("没有匹配的选项", popup_)), filter_(new QSortFilterProxyModel(popup_)) {
+    auto* list = tree_ ? nullptr : new QListView(popup_);
+    options_ = tree_ ? static_cast<QAbstractItemView*>(tree_) : list;
     setStyleSheet("QComboBox { border-radius:6px; }"
                   "QComboBox[connectionPicker=true]:enabled { background:#e8f2fc; border-color:#b6d0ea; }"
                   "QComboBox QLineEdit { border:0; padding:0; min-height:0; background:transparent; }");
@@ -101,7 +113,7 @@ ContextSelect::ContextSelect(QWidget* parent)
         "QFrame#contextPickerPopup { background:white; border:1px solid #ccd7e3; border-radius:9px; }"
         "QLineEdit#contextPickerSearch { background:#f7f9fc; border:1px solid #d6e0ea; border-radius:6px; padding:4px 7px; }"
         "QLineEdit#contextPickerSearch:focus { border-color:#78a5d0; }"
-        "QListView#contextPickerList { border:0; outline:0; background:white; }"
+        "QListView#contextPickerList, QTreeView#contextPickerTree { border:0; outline:0; background:white; }"
         "QLabel#contextPickerEmpty { color:#52677d; }");
     auto* layout = new QVBoxLayout(popup_);
     layout->setContentsMargins(8, 8, 8, 8);
@@ -113,17 +125,27 @@ ContextSelect::ContextSelect(QWidget* parent)
     layout->addWidget(search_);
 
     filter_->setFilterCaseSensitivity(Qt::CaseInsensitive);
-    list_->setObjectName("contextPickerList");
-    list_->setModel(filter_);
-    list_->setItemDelegate(new ContextRowDelegate(this));
-    list_->setMouseTracking(true);
-    list_->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    list_->setUniformItemSizes(true);
-    list_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    list_->setVerticalScrollMode(QAbstractItemView::ScrollPerItem);
-    list_->installEventFilter(this);
-    list_->viewport()->installEventFilter(this);
-    layout->addWidget(list_);
+    if (tree_) {
+        tree_->setObjectName("contextPickerTree");
+        tree_->setHeaderHidden(true);
+        tree_->setIndentation(17);
+        tree_->setUniformRowHeights(true);
+        tree_->setExpandsOnDoubleClick(false);
+        filter_->setRecursiveFilteringEnabled(true);
+        filter_->setFilterRole(TreePathRole);
+    } else {
+        list->setObjectName("contextPickerList");
+        list->setUniformItemSizes(true);
+    }
+    options_->setModel(filter_);
+    options_->setItemDelegate(new ContextRowDelegate(this));
+    options_->setMouseTracking(true);
+    options_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    options_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    options_->setVerticalScrollMode(QAbstractItemView::ScrollPerItem);
+    options_->installEventFilter(this);
+    options_->viewport()->installEventFilter(this);
+    layout->addWidget(options_);
     empty_->setObjectName("contextPickerEmpty");
     empty_->setAlignment(Qt::AlignCenter);
     empty_->setMinimumHeight(rowHeight);
@@ -131,14 +153,62 @@ ContextSelect::ContextSelect(QWidget* parent)
 
     connect(search_, &QLineEdit::textChanged, this, [this](const QString& text) {
         filter_->setFilterFixedString(text.trimmed());
+        if (tree_) tree_->expandAll();
         layoutPopup(false);
-        list_->setCurrentIndex(filter_->index(0, modelColumn(), list_->rootIndex()));
+        const auto first = filter_->index(0, modelColumn(), options_->rootIndex());
+        auto current = first;
+        if (tree_ && !text.trimmed().isEmpty() && first.isValid()) {
+            const auto matches = filter_->match(first, TreePathRole, text.trimmed(), 1,
+                                                Qt::MatchContains | Qt::MatchRecursive);
+            if (!matches.isEmpty()) current = matches.front();
+        }
+        options_->setCurrentIndex(current);
+        options_->scrollTo(current);
     });
-    connect(list_, &QListView::clicked, this, &ContextSelect::selectRow);
+    connect(options_, &QAbstractItemView::clicked, this, &ContextSelect::selectRow);
     connect(this, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this] {
         refreshLabel();
-        list_->viewport()->update();
+        options_->viewport()->update();
     });
+}
+
+void ContextSelect::addTreeItem(const QIcon& icon, const QString& label, const QString& path,
+                                const QString& id, const QString& parentId) {
+    addItem(icon, path, id);
+    setItemData(count() - 1, label, TreeLabelRole);
+    setItemData(count() - 1, parentId, TreeParentRole);
+}
+
+void ContextSelect::updatePopupModel() {
+    if (!tree_) {
+        filter_->setSourceModel(model());
+        filter_->setFilterKeyColumn(modelColumn());
+        static_cast<QListView*>(options_)->setModelColumn(modelColumn());
+        options_->setRootIndex(filter_->mapFromSource(rootModelIndex()));
+        return;
+    }
+
+    treeModel_->clear();
+    filter_->setSourceModel(treeModel_);
+    QHash<QString, QVector<int>> children;
+    for (int row = 0; row < count(); ++row)
+        children[itemData(row, TreeParentRole).toString()].append(row);
+
+    const auto appendChildren = [&](auto&& self, QStandardItem* parent, const QString& parentId) -> void {
+        for (const int row : children.value(parentId)) {
+            const auto label = itemData(row, TreeLabelRole);
+            auto* item = new QStandardItem(itemIcon(row), label.isValid() ? label.toString() : itemText(row));
+            item->setData(itemData(row), Qt::UserRole);
+            item->setData(row, ComboRowRole);
+            item->setData(itemText(row), TreePathRole);
+            item->setToolTip(itemText(row));
+            parent->appendRow(item);
+            const auto id = itemData(row).toString();
+            if (!id.isEmpty()) self(self, item, id);
+        }
+    };
+    appendChildren(appendChildren, treeModel_->invisibleRootItem(), {});
+    tree_->expandAll();
 }
 
 void ContextSelect::setSearchPlaceholder(const QString& text) {
@@ -148,7 +218,7 @@ void ContextSelect::setSearchPlaceholder(const QString& text) {
 
 void ContextSelect::setNamesCopyable(bool copyable) {
     setProperty("copyContextNames", copyable);
-    if (copyable) list_->setAccessibleDescription("选中一行后可按复制快捷键复制名称。");
+    if (copyable) options_->setAccessibleDescription("选中一行后可按复制快捷键复制名称。");
 }
 
 QSize ContextSelect::sizeHint() const {
@@ -177,30 +247,36 @@ void ContextSelect::refreshLabel() {
 void ContextSelect::refreshDisplay() {
     refreshLabel();
     if (!popup_->isVisible()) return;
+    if (tree_) updatePopupModel();
     layoutPopup();
-    if (!list_->currentIndex().isValid())
-        list_->setCurrentIndex(filter_->index(0, modelColumn(), list_->rootIndex()));
-    list_->viewport()->update();
+    if (!options_->currentIndex().isValid())
+        options_->setCurrentIndex(filter_->index(0, modelColumn(), options_->rootIndex()));
+    options_->viewport()->update();
 }
 
 void ContextSelect::showPopup() {
     if (!isEnabled() || popup_->isVisible()) return;
     if (opening) opening();
-    filter_->setSourceModel(model());
-    filter_->setFilterKeyColumn(modelColumn());
-    list_->setModelColumn(modelColumn());
-    list_->setRootIndex(filter_->mapFromSource(rootModelIndex()));
     {
         const QSignalBlocker blocker(search_);
         search_->clear();
     }
     filter_->setFilterFixedString({});
+    updatePopupModel();
     layoutPopup();
-    const auto current = filter_->mapFromSource(model()->index(currentIndex(), modelColumn(), rootModelIndex()));
-    list_->setCurrentIndex(current.isValid() ? current : filter_->index(0, modelColumn(), list_->rootIndex()));
+    const auto first = filter_->index(0, modelColumn(), options_->rootIndex());
+    QModelIndex current;
+    if (tree_) {
+        const auto matches = filter_->match(first, ComboRowRole, currentIndex(), 1,
+                                            Qt::MatchExactly | Qt::MatchRecursive);
+        if (!matches.isEmpty()) current = matches.front();
+    } else {
+        current = filter_->mapFromSource(model()->index(currentIndex(), modelColumn(), rootModelIndex()));
+    }
+    options_->setCurrentIndex(current.isValid() ? current : first);
     popup_->show();
     search_->setFocus(Qt::PopupFocusReason);
-    if (current.isValid()) list_->scrollTo(current, QAbstractItemView::EnsureVisible);
+    if (current.isValid()) options_->scrollTo(current, QAbstractItemView::EnsureVisible);
 }
 
 void ContextSelect::hidePopup() {
@@ -211,7 +287,7 @@ void ContextSelect::hidePopup() {
 void ContextSelect::selectRow(const QModelIndex& index) {
     if (!index.isValid() || !(index.flags() & Qt::ItemIsEnabled) || !(index.flags() & Qt::ItemIsSelectable))
         return;
-    const int row = filter_->mapToSource(index).row();
+    const int row = comboRow(index);
     hidePopup();
     if (row == currentIndex() && isEditable())
         setEditText(itemText(row));
@@ -220,21 +296,21 @@ void ContextSelect::selectRow(const QModelIndex& index) {
 }
 
 bool ContextSelect::eventFilter(QObject* watched, QEvent* event) {
-    if (watched == list_->viewport() && property("copyContextNames").toBool() &&
+    if (watched == options_->viewport() && property("copyContextNames").toBool() &&
         (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonRelease)) {
         const auto* mouse = static_cast<QMouseEvent*>(event);
-        const auto index = list_->indexAt(mouse->pos());
+        const auto index = options_->indexAt(mouse->pos());
         if (mouse->button() == Qt::LeftButton && canCopy(index) &&
-            copyButtonRect(list_->visualRect(index)).contains(mouse->pos())) {
+            copyButtonRect(options_->visualRect(index)).contains(mouse->pos())) {
             if (event->type() == QEvent::MouseButtonRelease) copyName(index);
             return true;
         }
     }
-    if (event->type() == QEvent::KeyPress && (watched == search_ || watched == list_)) {
+    if (event->type() == QEvent::KeyPress && (watched == search_ || watched == options_)) {
         const auto* key = static_cast<QKeyEvent*>(event);
         if (property("copyContextNames").toBool() && key->matches(QKeySequence::Copy) &&
-            (watched == list_ || !search_->hasSelectedText()) && canCopy(list_->currentIndex())) {
-            copyName(list_->currentIndex());
+            (watched == options_ || !search_->hasSelectedText()) && canCopy(options_->currentIndex())) {
+            copyName(options_->currentIndex());
             return true;
         }
         switch (key->key()) {
@@ -243,15 +319,22 @@ bool ContextSelect::eventFilter(QObject* watched, QEvent* event) {
             return true;
         case Qt::Key_Return:
         case Qt::Key_Enter:
-            selectRow(list_->currentIndex());
+            selectRow(options_->currentIndex());
             return true;
         case Qt::Key_Up:
         case Qt::Key_Down:
-            if (watched == search_ && filter_->rowCount(list_->rootIndex())) {
+            if (watched == search_ && filter_->rowCount(options_->rootIndex())) {
                 const int step = key->key() == Qt::Key_Down ? 1 : -1;
-                const int row = qBound(0, list_->currentIndex().row() + step, filter_->rowCount(list_->rootIndex()) - 1);
-                list_->setCurrentIndex(filter_->index(row, modelColumn(), list_->rootIndex()));
-                list_->scrollTo(list_->currentIndex());
+                const auto current = options_->currentIndex();
+                QModelIndex next;
+                if (tree_) {
+                    next = step > 0 ? tree_->indexBelow(current) : tree_->indexAbove(current);
+                } else {
+                    const int row = qBound(0, current.row() + step, filter_->rowCount(options_->rootIndex()) - 1);
+                    next = filter_->index(row, modelColumn(), options_->rootIndex());
+                }
+                if (next.isValid()) options_->setCurrentIndex(next);
+                options_->scrollTo(options_->currentIndex());
                 return true;
             }
             break;
@@ -271,22 +354,35 @@ void ContextSelect::layoutPopup(bool fitWidth) {
     const int aboveY = mapToGlobal(QPoint(0, -4)).y();
     const int belowSpace = available.bottom() - below.y() + 1;
     const int aboveSpace = aboveY - available.top();
-    const bool hasRows = filter_->rowCount(list_->rootIndex()) > 0;
-    const int itemHeight = qMax(rowHeight, list_->fontMetrics().height() + 12);
-    const int contentHeight = itemHeight * qMin(maximumRows, qMax(1, filter_->rowCount(list_->rootIndex())));
+    int rows = filter_->rowCount(options_->rootIndex());
+    if (tree_ && rows < maximumRows) {
+        const auto countChildren = [&](auto&& self, const QModelIndex& parent) -> void {
+            for (int row = 0; row < filter_->rowCount(parent) && rows < maximumRows; ++row) {
+                const auto index = filter_->index(row, 0, parent);
+                if (!tree_->isExpanded(index)) continue;
+                rows += filter_->rowCount(index);
+                self(self, index);
+            }
+        };
+        countChildren(countChildren, {});
+    }
+    const bool hasRows = rows > 0;
+    const int itemHeight = qMax(rowHeight, options_->fontMetrics().height() + 12);
+    const int contentHeight = itemHeight * qBound(1, rows, maximumRows);
     const int chromeHeight = search_->sizeHint().height() + 23;
     const bool placeAbove = belowSpace < contentHeight + chromeHeight && aboveSpace > belowSpace;
     const int listHeight = qBound(0, (placeAbove ? aboveSpace : belowSpace) - chromeHeight, contentHeight);
-    list_->setVisible(hasRows);
+    options_->setVisible(hasRows);
     empty_->setVisible(!hasRows);
-    list_->setFixedHeight(listHeight);
+    options_->setFixedHeight(listHeight);
     int popupWidth = popup_->width();
     if (fitWidth) {
         popupWidth = qMax(width(), 250);
-        QFont labelFont = list_->font();
+        QFont labelFont = options_->font();
         labelFont.setWeight(QFont::DemiBold);
         const QFontMetrics metrics(labelFont);
-        const int chromeWidth = 95 + (property("copyContextNames").toBool() ? copyWidth : 0);
+        const int chromeWidth = 95 + (tree_ ? tree_->indentation() : 0) +
+                                (property("copyContextNames").toBool() ? copyWidth : 0);
         for (int row = 0; row < count() && popupWidth < available.width(); ++row)
             popupWidth = qMax(popupWidth, metrics.horizontalAdvance(itemText(row)) + chromeWidth);
     }

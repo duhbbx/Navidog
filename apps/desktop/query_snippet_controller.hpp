@@ -24,6 +24,7 @@ public:
     QJsonObject sessionState() const override;
     QString tabTitle() const;
     bool dirty() const;
+    SqlEditor *sqlEditor() const { return editor_; }
     const navidog::QuerySnippet &baseline() const { return baseline_; }
     navidog::QuerySnippet draft() const;
     void updateGroups(const navidog::QuerySnippetLibrary &);

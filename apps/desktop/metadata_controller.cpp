@@ -1,6 +1,7 @@
 #include "metadata_controller.hpp"
 #include "navidog/query_service.hpp"
 #include "query_pane.hpp"
+#include "query_snippet_controller.hpp"
 #include "source_pane.hpp"
 #include "table_pane.hpp"
 #include <QTabWidget>
@@ -90,6 +91,8 @@ MetadataController::Context MetadataController::contextFor(const WorkspacePane &
   } else if (auto *table = dynamic_cast<const TablePane *>(&pane); table && table->triggerSql) {
     context.editor = table->triggerSql;
     context.schema = table->tableNode().schema;
+  } else if (auto *snippet = dynamic_cast<const QuerySnippetPane *>(&pane)) {
+    context.editor = snippet->sqlEditor();
   } else {
     return context;
   }
@@ -163,7 +166,7 @@ void MetadataController::updateContext(WorkspacePane &pane) {
   const auto context = contextFor(pane);
   if (!context.editor || pane.property("closingWorkspace").toBool())
     return;
-  if (dynamic_cast<QueryPane *>(&pane))
+  if (dynamic_cast<QueryPane *>(&pane) || dynamic_cast<QuerySnippetPane *>(&pane))
     connect(context.editor, &QPlainTextEdit::textChanged, this,
             &MetadataController::editorChanged, Qt::UniqueConnection);
   if (pane.property("metadataKey").toString() != context.key)
@@ -303,8 +306,8 @@ void MetadataController::publish(const QString &key, const QString &profileId,
 }
 
 void MetadataController::editorChanged() {
-  const auto *pane = dynamic_cast<const QueryPane *>(tabs_.currentWidget());
-  if (pane && pane->editor == sender())
+  const auto *pane = currentPane();
+  if (pane && contextFor(*pane).editor == sender())
     scheduleRefresh();
 }
 

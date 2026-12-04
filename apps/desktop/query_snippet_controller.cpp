@@ -134,7 +134,8 @@ QWidget *snippetField(const QString &title, QWidget *control, QWidget *buddy = n
 QuerySnippetPane::QuerySnippetPane(navidog::QuerySnippet baseline, const navidog::QuerySnippet &draft,
                                    const navidog::QuerySnippetLibrary &library, bool outlineOpen)
     : baseline_(std::move(baseline)), name_(new navidog::ui::TextInput(this)),
-      description_(new navidog::ui::TextInput(this)), groups_(new navidog::ui::ContextSelect(this)),
+      description_(new navidog::ui::TextInput(this)),
+      groups_(new navidog::ui::ContextSelect(this, navidog::ui::ContextSelect::View::Tree)),
       editor_(new SqlEditor(this)), feedback_(new QLabel(this)) {
     using Icon = navidog::ui::QuickActionIcon;
     profileId = baseline_.profileId;
@@ -297,7 +298,7 @@ void QuerySnippetPane::updateGroups(const navidog::QuerySnippetLibrary &library)
     const auto icon = navidog::ui::quickActionIcon(navidog::ui::QuickActionIcon::Folder, false);
     for (const auto &group : library.groups)
         if (group.profileId == profileId && group.database == database)
-            groups_->addItem(icon, library.groupPath(group.id), group.id);
+            groups_->addTreeItem(icon, group.name, library.groupPath(group.id), group.id, group.parentId);
     if (!selected.isEmpty() && groups_->findData(selected) < 0)
         groups_->addItem("分组已移除，请重新选择", selected);
     groups_->setCurrentIndex(qMax(0, groups_->findData(selected)));
@@ -423,7 +424,7 @@ QString QuerySnippetController::createGroup(const QString &profile, const QStrin
         name->setObjectName("newSnippetGroupName");
         name->setMaxLength(140);
         fields->addRow("分组名称", name);
-        auto *parents = new navidog::ui::ContextSelect;
+        auto *parents = new navidog::ui::ContextSelect(nullptr, navidog::ui::ContextSelect::View::Tree);
         parents->setObjectName("newSnippetGroupParent");
         parents->setSearchPlaceholder("搜索上级分组…");
         parents->addItem("顶级分组", QString{});
@@ -431,7 +432,8 @@ QString QuerySnippetController::createGroup(const QString &profile, const QStrin
         for (const auto &candidate : library_.groups)
             if (candidate.profileId == profile && candidate.database == database &&
                 library_.groupDepth(candidate.id) < 3)
-                parents->addItem(folderIcon, library_.groupPath(candidate.id), candidate.id);
+                parents->addTreeItem(folderIcon, candidate.name, library_.groupPath(candidate.id), candidate.id,
+                                     candidate.parentId);
         parents->setCurrentIndex(qMax(0, parents->findData(parent)));
         fields->addRow("上级分组", parents);
         layout->addLayout(fields);

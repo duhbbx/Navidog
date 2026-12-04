@@ -159,8 +159,24 @@ private slots:
         profile.driver=DatabaseKind::MySQL; profile.host="127.0.0.1";profile.port=9;profile.database="demo";
         ProfileStore(path).save({profile});
         ApplicationSettings settings; settings.autoMetadata=false; saveApplicationSettings(path,settings);
+        MetadataSnapshot snapshot;
+        snapshot.profileId = profile.id;
+        snapshot.identity = metadataIdentity(profile);
+        snapshot.database = profile.database;
+        snapshot.driver = profile.driver;
+        snapshot.key = metadataKey(profile, profile.database, {});
+        snapshot.refreshedMs = QDateTime::currentMSecsSinceEpoch();
+        for (const auto &[name, kind] : {std::pair{"available_accounts", "table"},
+                                        std::pair{"available_users", "view"}}) {
+            MetadataObject object;
+            object.key = object.name = QString::fromLatin1(name);
+            object.kind = QString::fromLatin1(kind);
+            object.database = profile.database;
+            snapshot.objects.append(object);
+        }
+        { MetadataStore cache(path); cache.replace(snapshot); }
         updateQuerySnippets(path,[](auto &l){
-            l.groups={{"g1","snippet-ui","demo",{},"业务分析"},{"g2","snippet-ui","demo","g1","用户"},{"g3","snippet-ui","demo","g2","活跃用户"}};
+            l.groups={{"g3","snippet-ui","demo","g2","活跃用户"},{"g1","snippet-ui","demo",{},"业务分析"},{"g2","snippet-ui","demo","g1","用户"}};
             l.snippets << QuerySnippet{"filter","snippet-ui","demo","g3","active_filter","仅保留活跃用户","WHERE active = {{active}}",false};
             l.snippets << QuerySnippet{"archived","snippet-ui","demo",{},"old_filter",{},"WHERE active=0",true};
         });
@@ -215,6 +231,27 @@ private slots:
         auto *save = snippet->findChild<QPushButton *>("saveSnippetPane");
         auto *feedback = snippet->findChild<QLabel *>("snippetSaveError");
         QVERIFY(name && groups && save && feedback);
+        groups->showPopup();
+        auto *groupTree = groups->findChild<QTreeView *>("contextPickerTree");
+        auto *groupSearch = groups->findChild<QLineEdit *>("contextPickerSearch");
+        QVERIFY(groupTree && groupTree->isVisible() && groupSearch);
+        auto *model = groupTree->model();
+        QCOMPARE(model->rowCount(), 2);
+        const auto root = model->index(1, 0);
+        const auto child = model->index(0, 0, root);
+        const auto leaf = model->index(0, 0, child);
+        QCOMPARE(root.data().toString(), QString("业务分析"));
+        QCOMPARE(child.data().toString(), QString("用户"));
+        QCOMPARE(leaf.data().toString(), QString("活跃用户"));
+        groupTree->collapse(root);
+        QVERIFY(!groupTree->isExpanded(root));
+        groupSearch->setText("活跃");
+        QCOMPARE(model->rowCount(), 1);
+        QCOMPARE(groupTree->currentIndex().data().toString(), QString("活跃用户"));
+        QVERIFY(groupTree->isExpanded(groupTree->currentIndex().parent()));
+        QTest::keyClick(groupSearch, Qt::Key_Return);
+        QCOMPARE(groups->currentData().toString(), QString("g3"));
+        QVERIFY(!groupTree->isVisible());
         name->setText("active_filter");
         save->click();
         QVERIFY(feedback->text().contains("唯一"));
@@ -303,6 +340,25 @@ private slots:
         QVERIFY(draft->draft().sql.isEmpty());
         draft->findChild<QLineEdit *>("snippetName")->setText("unfinished_filter");
         auto *draftEditor = draft->findChild<SqlEditor *>("snippetSql");
+        QVERIFY(draftEditor);
+        window.activateWindow();
+        draftEditor->setFocus();
+        QTRY_VERIFY(draftEditor->hasFocus());
+        auto *draftCompletion = draftEditor->findChild<SqlCompletionController *>();
+        QVERIFY(draftCompletion);
+        QSignalSpy draftReady(draftCompletion, &SqlCompletionController::ready);
+        draftEditor->setPlainText("select * FROM ");
+        draftEditor->moveCursor(QTextCursor::End);
+        QTest::keyClicks(draftEditor, "ava");
+        QTRY_VERIFY(!draftReady.isEmpty());
+        QStringList draftCandidates;
+        for (const auto &item : qvariant_cast<EditorCompletionResult>(draftReady.last().at(0)).items)
+            draftCandidates << item.label;
+        QCOMPARE(draftCandidates, QStringList({"available_accounts", "available_users"}));
+        QTRY_VERIFY(draftEditor->findChild<QTreeView *>("sqlCompletionPopup")->isVisible());
+        QTest::keyClick(draftEditor, Qt::Key_Tab);
+        QCOMPARE(draftEditor->toPlainText(), QString("select * FROM available_accounts"));
+        QCOMPARE(service->sessionCount(), 0);
         auto *outline = draft->findChild<QToolButton *>("toggleSnippetOutline");
         auto *outlineTree = draft->findChild<QTreeWidget *>("sqlOutlineTree");
         QVERIFY(outline && outlineTree && outline->isChecked() && !outline->icon().isNull());

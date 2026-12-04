@@ -44,6 +44,7 @@
 #include "navidog/database_types.hpp"
 #include "quick_action_icons.hpp"
 class QSortFilterProxyModel;
+class QStandardItemModel;
 
 // Native Qt controls, central theme and consistent defaults. No browser runtime.
 namespace navidog::ui {
@@ -432,11 +433,14 @@ protected:
 };
 class ContextSelect : public Select {
 public:
-    explicit ContextSelect(QWidget* parent = nullptr);
+    enum class View { List, Tree };
+    explicit ContextSelect(QWidget* parent = nullptr, View view = View::List);
 
     std::function<void()> opening;
     void setSearchPlaceholder(const QString& text);
     void setNamesCopyable(bool copyable);
+    void addTreeItem(const QIcon&, const QString& label, const QString& path,
+                     const QString& id, const QString& parentId);
     QSize sizeHint() const override;
     void refreshDisplay();
     void showPopup() override;
@@ -446,13 +450,16 @@ protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
+    void updatePopupModel();
     void refreshLabel();
     void layoutPopup(bool fitWidth = true);
     void selectRow(const QModelIndex& index);
 
     QFrame* popup_;
     QLineEdit* search_;
-    QListView* list_;
+    QAbstractItemView* options_;
+    QTreeView* tree_;
+    QStandardItemModel* treeModel_;
     QLabel* empty_;
     QSortFilterProxyModel* filter_;
 };

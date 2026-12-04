@@ -220,7 +220,16 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     connect(snippets_,&QuerySnippetController::errorOccurred,this,&MainWindow::showError);
     connect(snippets_, &QuerySnippetController::paneRequested, this, [this](QuerySnippetPane *pane) {
         if (tabs_->indexOf(pane) < 0) {
+            const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                [pane](const auto &profile) { return profile.id == pane->profileId; });
+            if (profile != profiles_.cend() && navidog::isMySqlFamily(profile->driver)) {
+                const auto driver = profile->driver;
+                pane->sqlEditor()->setDiagnosticContext(driver, navidog::metadataDatabase(*profile, pane->database),
+                    {}, false, navidog::compilerServerVersions(driver, profile->version, profile->detectedVersion,
+                                                              profile->serverVersion));
+            }
             addWorkspaceTab(pane, pane->tabTitle(), navidog::ui::objectIcon("querySnippet"));
+            metadata_->updateContext(*pane);
             connect(pane, &QuerySnippetPane::changed, this, [this, pane] {
                 const auto index = tabs_->indexOf(pane);
                 if (index >= 0) tabs_->setTabText(index, pane->tabTitle());
