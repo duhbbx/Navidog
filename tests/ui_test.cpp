@@ -50,6 +50,7 @@
 #include <QPainter>
 #include <QStyleOptionViewItem>
 #include <QClipboard>
+#include <QTextLayout>
 #include "main_window.hpp"
 #include "export_paths.hpp"
 #include "metadata_controller.hpp"
@@ -6486,16 +6487,56 @@ a
             return true;
         };
         QVERIFY(invoke("contextDatabaseConsole"));
-        QTRY_VERIFY(window.findChild<QLineEdit *>("databaseConsoleInput"));
-        auto *command = window.findChild<QLineEdit *>("databaseConsoleInput");
+        QTRY_VERIFY(window.findChild<QPlainTextEdit *>("databaseConsoleInput"));
+        auto *command = window.findChild<QPlainTextEdit *>("databaseConsoleInput");
         QSignalSpy consoleFinished(&window, &MainWindow::queryFinished);
-        command->setText("SELECT 'session_marker' AS command_result");
+        const auto sql = QString("SELECT 'session_marker' AS command_result\n-- ") + QString(3000, 'x');
+        command->setPlainText(sql);
+        QTRY_VERIFY(!command->document()->firstBlock().layout()->formats().isEmpty());
         QTest::keyClick(command, Qt::Key_Return);
         auto *output = window.findChild<QPlainTextEdit *>("databaseConsoleOutput");
         QTRY_COMPARE(consoleFinished.count(), 1);
         QTRY_VERIFY(command->isEnabled());
         QVERIFY2(output->toPlainText().contains("\ncommand_result\nsession_marker\n"),
                  qPrintable(output->toPlainText()));
+        QVERIFY(output->height() > command->height());
+        QCOMPARE(logCopyTextAt(output->document()->firstBlock()), sql);
+        window.findChild<QToolButton *>("copyDatabaseConsoleSql")->click();
+        QCOMPARE(QApplication::clipboard()->text(), sql);
+        QTest::keyClick(command, Qt::Key_Up);
+        QCOMPARE(command->toPlainText(), sql);
+        QTest::keyClick(command, Qt::Key_Down);
+        QVERIFY(command->toPlainText().isEmpty());
+
+        bool errorDialogShown = false;
+        QTimer dismissErrorDialog;
+        connect(&dismissErrorDialog, &QTimer::timeout, &window, [&] {
+            if (auto* dialog = qobject_cast<navidog::ui::MessageDialog*>(QApplication::activeModalWidget())) {
+                errorDialogShown = true;
+                dialog->reject();
+            }
+        });
+        dismissErrorDialog.start(20);
+        command->setPlainText("SELECT * FROM console_table_does_not_exist");
+        QTest::keyClick(command, Qt::Key_Return);
+        QTRY_COMPARE(consoleFinished.count(), 2);
+        QTRY_VERIFY(command->isEnabled());
+        dismissErrorDialog.stop();
+        QVERIFY(!errorDialogShown);
+        const auto errorLine = output->document()->lastBlock();
+        const auto error = logCopyTextAt(errorLine);
+        QVERIFY(error.contains("console_table_does_not_exist"));
+        const auto errorFormats = errorLine.layout()->formats();
+        QVERIFY(!errorFormats.isEmpty());
+        QCOMPARE(errorFormats.first().format.foreground().color(), QColor("#a33231"));
+        window.findChild<QToolButton *>("copyDatabaseConsoleError")->click();
+        QCOMPARE(QApplication::clipboard()->text(), error);
+        const auto consoleScreenshot = qEnvironmentVariable("NAVIDOG_CONSOLE_SCREENSHOT");
+        if (!consoleScreenshot.isEmpty())
+            QVERIFY(window.findChild<QWidget *>("databaseConsole")->grab().save(consoleScreenshot));
+        window.findChild<QToolButton *>("clearDatabaseConsoleOutput")->click();
+        QVERIFY(output->toPlainText().isEmpty());
+        QVERIFY(!window.findChild<QToolButton *>("copyDatabaseConsoleError")->isEnabled());
 
         QVERIFY(invoke("contextDatabaseSearch"));
         QTRY_VERIFY(window.findChild<QLineEdit *>("databaseSearchTerm"));

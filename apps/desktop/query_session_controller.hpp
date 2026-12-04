@@ -8,6 +8,7 @@
 #include <QHash>
 #include <QObject>
 #include <QPointer>
+#include <QSet>
 #include <QThreadPool>
 #include <QTimer>
 #include <functional>
@@ -34,6 +35,8 @@ public:
     ~QuerySessionController() override;
     void bind(QueryPane &);
     void run(QueryPane &, const QString &sql, int documentStart = -1);
+    bool runWithInlineErrors(const navidog::ConnectionProfile&, const QString&, navidog::QueryLimits,
+                             const navidog::QueryExecutionOptions&);
     void runEditor(QueryPane &);
     void analyzeEditor(QueryPane &);
     void cancel(QueryPane &);
@@ -85,5 +88,6 @@ private:
     QPointer<QueryPane> liveSafetyPane_;
     QHash<QueryPane*, navidog::Cancellation> safetyReviews_;
     QHash<QString, Request> pending_;
+    QSet<QString> inlineErrorSessions_;
     QThreadPool parameterChecks_;
 };
