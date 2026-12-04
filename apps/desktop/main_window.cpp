@@ -945,6 +945,9 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
     auto id = item->data(0, Qt::UserRole).toString();
     for (const auto &p : profiles_)
         if (p.id == id) {
+            if(navidog::isRoutineObject(node.kind) && !navidog::supportsSourceDesign(p.driver,node.kind) && navidog::supportsObjectProperties(p.driver,node.kind)) {
+                showObjectProperties(id,node);return;
+            }
             if(node.kind=="sequence") {
                 if(definition || !navidog::supportsSequenceAlter(p.driver))showObjectProperties(id,node);
                 else openSource(item,true);
@@ -1892,6 +1895,7 @@ void MainWindow::formatCurrent() {
         return;
     if (source && (source->loading || source->saving || !source->loaded))
         return;
+    if(source && source->profile.driver==navidog::DatabaseKind::Iris && source->baseline.creationContext.value("sourceFormat").toString()!="iris-query")return;
     const auto id = workspace->profileId;
     auto p = std::find_if(profiles_.begin(), profiles_.end(),
                           [&](const auto &p) { return p.id == id; });

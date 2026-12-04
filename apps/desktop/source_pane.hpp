@@ -25,7 +25,7 @@ public:
     void startDebugger(const navidog::ConnectionProfile&);
     bool debugging()const;
     QLineEdit* name;
-    QToolButton *save,*reload,*stop,*copy,*run;
+    QToolButton *save,*reload,*stop,*copy,*run,*compile,*properties;
     QStandardItemModel* parameters;
     QLabel* message;
     SourcePane(const navidog::ConnectionProfile&,const navidog::CatalogNode&,bool existing,QWidget* parent=nullptr);
@@ -40,6 +40,8 @@ public:
 signals:
     void saveRequested();
     void reloadRequested();
+    void compileRequested();
+    void propertiesRequested();
     void stopRequested();
     void callRequested();
     void debugRequested();
@@ -50,6 +52,6 @@ signals:
 private:
     SqlEditorArea *editorArea_;
     QTabWidget* sections_;
-    bool serviceBusy_=false;
+    bool serviceBusy_=false, parameterMetadataLoaded_=false;
     const EditorSqlTools *sqlTools_ = nullptr;
 };

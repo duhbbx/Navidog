@@ -370,7 +370,7 @@ void ObjectsPane::setNodes(const QVector<navidog::CatalogNode> &nodes,
   model_->removeRows(0, model_->rowCount());
   int selected = -1;
   for (const auto &node : nodes) {
-    auto *name = textItem(node.name);
+    auto *name = textItem(navidog::catalogNodeLabel(node));
     name->setIcon(navidog::ui::objectIcon(node.kind));
     name->setData(QVariant::fromValue(node), Qt::UserRole);
     QList<QStandardItem *> row{name};
@@ -442,7 +442,8 @@ void ObjectsPane::updateSelection() {
   const bool selected =
       QStringList{"table", "view", "materializedView", "function", "procedure", "trigger", "sequence", "mongoCollection", "redisKey"}.contains(node.kind);
   open_->setEnabled(!busy_ && selected);
-  design_->setText(node.kind == "materializedView" ? "属性" : definitionOnly_ ? "定义" : "设计");
+  const bool metadataOnly=navidog::isRoutineObject(node.kind) && !navidog::supportsSourceDesign(driver_,node.kind) && navidog::supportsObjectProperties(driver_,node.kind);
+  design_->setText(node.kind == "materializedView" || metadataOnly ? "属性" : definitionOnly_ ? "定义" : "设计");
   design_->setEnabled(!busy_ && selected && (writable_ || definitionOnly_ || node.kind == "materializedView"));
   remove_->setEnabled(!busy_ && writable_ && selected);
   create_->setEnabled(!busy_ && writable_ && contextAvailable_);

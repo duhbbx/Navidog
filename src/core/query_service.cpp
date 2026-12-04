@@ -53,6 +53,19 @@ public:
             if (it->second.profile.id == id || it->first.startsWith(id + QChar(0x1f))) it = sessions.erase(it); else ++it;
         }
     }
+    QString prepareFirebirdDefinitionChange(const ConnectionProfile& profile) {
+        if(profile.driver!=DatabaseKind::Firebird)return {};
+        const auto matches=[&](const Session& s){return s.db && s.profile.id==profile.id && s.profile.database==profile.database;};
+        for(const auto& entry:sessions)
+            if(matches(entry.second) && entry.second.db->transactionState()!=TransactionState::Idle)
+                return "Firebird 查询会话仍有未结束的事务；请先提交或回滚，再修改例程或触发器。";
+        // Firebird retains compiled routine dependencies until the attachment closes,
+        // even after a result statement is freed. Release only idle attachments.
+        for(auto it=sessions.begin();it!=sessions.end();) {
+            if(matches(it->second))it=sessions.erase(it);else ++it;
+        }
+        return {};
+    }
     QueryOutcome execute(const ConnectionProfile& profile,const QString& script,QueryLimits limits,const Cancellation& cancel,const QueryExecutionOptions& options,const std::function<void()>& connected={},const std::function<void()>& structureChanged={},
                          const std::function<void(const QueryResult &)> &preview={}) {
         const OperationTimer timing(options.analyzeOnly ? TimedOperation::SqlAnalyze
@@ -385,6 +398,42 @@ struct DataReadLane {
         return *reader;
     }
 };
+// Collect idle attachments on their owning threads before Firebird DDL.
+// Named query tabs use separate workers; none of their transactions may be lost.
+void QueryService::prepareDefinitionSessions(const ConnectionProfile& p,std::function<void(QString)> operation) {
+    if(p.driver!=DatabaseKind::Firebird) {
+        QMetaObject::invokeMethod(worker_,[operation=std::move(operation)]{operation({});},Qt::QueuedConnection);return;
+    }
+    struct Preparation {int pending=0;QString error;std::function<void(QString)> operation;};
+    auto state=std::make_shared<Preparation>();state->operation=std::move(operation);
+    QVector<QPair<QString,QueryWorker*>> workers{{QString{},worker_}};
+    for(const auto& entry:queryLanes_)
+        if(entry.second->profileId==p.id && entry.second->database==p.database && !entry.second->closing)
+            workers<<qMakePair(entry.first,entry.second->worker);
+    state->pending=workers.size();
+    for(const auto& lane:dataReadLanes_)if(lane)++state->pending;
+    const auto finish=[this,state](const QString& error) {
+        if(state->error.isEmpty())state->error=error;
+        if(--state->pending==0)QMetaObject::invokeMethod(worker_,[state]{state->operation(state->error);},Qt::QueuedConnection);
+    };
+    for(const auto& entry:workers) {
+        auto* worker=entry.second;const auto key=entry.first;
+        QMetaObject::invokeMethod(worker,[this,worker,p,key,finish] {
+            QString error;try{error=worker->prepareFirebirdDefinitionChange(p);}catch(const std::exception& e){error=QString::fromUtf8(e.what());}
+            const auto count=int(worker->sessions.size());const auto ids=worker->connectedProfiles();
+            QMetaObject::invokeMethod(this,[this,key,count,ids,error,finish] {
+                if(key.isEmpty())updateSessions(count,ids);
+                else {const auto found=queryLanes_.find(key);if(found!=queryLanes_.end()){if(count)found->second->count=count;else queryLanes_.erase(found);}publishSessions();}
+                finish(error);
+            },Qt::QueuedConnection);
+        },Qt::QueuedConnection);
+    }
+    for(const auto& entry:dataReadLanes_)if(auto* lane=entry.get())
+        QMetaObject::invokeMethod(lane->worker,[this,lane,p,finish] {
+            QString error;try{if(lane->reader)lane->reader->invalidate(p.id,p.database,true);}catch(const std::exception& e){error=QString::fromUtf8(e.what());}
+            QMetaObject::invokeMethod(this,[finish,error]{finish(error);},Qt::QueuedConnection);
+        },Qt::QueuedConnection);
+}
 bool QueryService::busy()const{if(busy_ || !dataReads_.isEmpty())return true;for(const auto& entry:queryLanes_)if(entry.second->busy || entry.second->closing)return true;return false;}
 bool QueryService::runQuery(const ConnectionProfile& profile,const QString& sql,QueryLimits limits,QueryExecutionOptions options){
     if(operationBusy())return false;int active=0;for(const auto& entry:queryLanes_)if(entry.second->busy)++active;if(active>=4)return false;
@@ -779,15 +828,17 @@ bool QueryService::changeObject(const ConnectionProfile& profile, const CatalogN
     if (busy()) return false;
     busy_ = true;
     const auto token = cancellation_ = cancellation();
-    QMetaObject::invokeMethod(worker_, [this, profile, node, change, id, token, newName] {
+    prepareDefinitionSessions(profile, [this, profile, node, change, id, token, newName](QString sessionError) {
         const OperationTimer timing(TimedOperation::SaveSourceDefinition);
-        const auto result = changeCatalogObject(profile, node, change, token, newName);
+        CatalogObjectChangeResult result;
+        result.error=sessionError;
+        if(result.error.isEmpty())result=changeCatalogObject(profile,node,change,token,newName);
         QMetaObject::invokeMethod(this, [this, id, profile, result] {
             busy_ = false;
             if (result.applied || result.cancelled) invalidateMetadata(profile.id, profile.database);
             emit objectChangeCompleted(id, result);
         }, Qt::QueuedConnection);
-    }, Qt::QueuedConnection);
+    });
     return true;
 }
 
@@ -796,16 +847,18 @@ bool QueryService::dropObjects(const ConnectionProfile& profile, const QVector<C
     if (busy()) return false;
     busy_ = true;
     const auto token = cancellation_ = cancellation();
-    QMetaObject::invokeMethod(worker_, [this, profile, nodes, cascade, id, token] {
+    prepareDefinitionSessions(profile, [this, profile, nodes, cascade, id, token](QString sessionError) {
         const OperationTimer timing(TimedOperation::SaveSourceDefinition);
-        const auto result = dropCatalogBatch(profile, nodes, cascade, {token, {}});
+        CatalogBatchDropResult result;
+        result.error=sessionError;
+        if(result.error.isEmpty())result=dropCatalogBatch(profile,nodes,cascade,{token,{}});
         QMetaObject::invokeMethod(this, [this, id, profile, result] {
             busy_ = false;
             if (!result.removed.isEmpty() || result.cancelled || !result.error.isEmpty())
                 invalidateMetadata(profile.id, profile.database);
             emit objectBatchDropCompleted(id, result);
         }, Qt::QueuedConnection);
-    }, Qt::QueuedConnection);
+    });
     return true;
 }
 
@@ -815,9 +868,10 @@ bool QueryService::sourceDefinition(const ConnectionProfile& p,const CatalogNode
         SourceDesignResult result;try{auto db=connectDatabase(p);result.definition=readSourceDefinition(*db,p,node,token);}catch(const std::exception& e){result.error=QString::fromUtf8(e.what());}result.cancelled=token->load();QMetaObject::invokeMethod(this,[this,id,result]{busy_=false;emit sourceDesignCompleted(id,result);},Qt::QueuedConnection);},Qt::QueuedConnection);return true;
 }
 bool QueryService::saveSource(const ConnectionProfile& p,const SourceDefinition& before,const CatalogNode& node,const QString& sql,bool remove,QString id){
-    if(busy())return false;invalidateMetadata(p.id,p.database);busy_=true;cancellation_=cancellation();auto token=cancellation_;QMetaObject::invokeMethod(worker_,[this,p,before,node,sql,remove,id,token]{
+    if(busy())return false;invalidateMetadata(p.id,p.database);busy_=true;cancellation_=cancellation();auto token=cancellation_;prepareDefinitionSessions(p,[this,p,before,node,sql,remove,id,token](QString sessionError){
         const OperationTimer timing(TimedOperation::SaveSourceDefinition);
-        auto result=applySourceChanges(p,before,node,sql,remove,token);QMetaObject::invokeMethod(this,[this,id,result]{busy_=false;emit sourceDesignCompleted(id,result);},Qt::QueuedConnection);},Qt::QueuedConnection);return true;
+        SourceDesignResult result;result.definition=before;result.error=sessionError;
+        if(result.error.isEmpty())result=applySourceChanges(p,before,node,sql,remove,token);QMetaObject::invokeMethod(this,[this,id,result]{busy_=false;emit sourceDesignCompleted(id,result);},Qt::QueuedConnection);});return true;
 }
 bool QueryService::submitMysqlEvent(const ConnectionProfile &profile, const QString &requestId, bool writing,
                                     std::function<MysqlEventDefinition(Database &, const Cancellation &)> operation) {

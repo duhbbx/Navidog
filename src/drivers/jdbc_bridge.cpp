@@ -20,7 +20,7 @@ namespace navidog {
 namespace {
 constexpr quint32 maxFrame = 64 * 1024 * 1024;
 constexpr int maxColumns = 4096;
-enum class Operation : quint8 { Cancel, Open, Close, Query, AutoCommit, Commit, Rollback, Tables, Metadata, DamengPlanText };
+enum class Operation : quint8 { Cancel, Open, Close, Query, AutoCommit, Commit, Rollback, Tables, Metadata, DamengPlanText, IrisSource };
 
 [[noreturn]] void fail(const QString& message) {
     throw std::runtime_error(message.toStdString());
@@ -463,6 +463,18 @@ private:
     }
 
 public:
+    QueryResult irisSource(const IrisSourceRequest& request,const Cancellation& token) override {
+        if(request.className.isEmpty() || request.className.size()>1024 || request.memberName.isEmpty() ||
+           request.memberName.size()>1024 || request.body.contains(QChar(0)) || request.expectedBody.contains(QChar(0)) ||
+           request.body.toUtf8().size()>1048576 || request.expectedBody.toUtf8().size()>1048576)
+            fail("IRIS 源码请求超出限制");
+        QByteArray data;QDataStream out(&data,QIODevice::WriteOnly);configure(out);
+        out<<quint8(request.action)<<request.className<<request.memberName<<request.expectedBody<<request.body;
+        QueryResult result;
+        result.cancelled=!exchange(Operation::IrisSource,data,readTimeout_>0?(readTimeout_+4)*1000:0,token,
+            [&](QDataStream& in){readResult(in,result,1);});
+        return result;
+    }
     QueryResult jdbcMetadata(JdbcMetadata kind, const QString& schema, const QString& object,
                              QueryLimits limits, const Cancellation& token) override {
         if (limits.maxRows < 1 || limits.maxRows > 100000 || limits.maxBytes < 128 ||

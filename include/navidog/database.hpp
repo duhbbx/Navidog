@@ -8,7 +8,12 @@ struct CatalogNode;
 struct CatalogResult;
 enum class JdbcMetadata : quint8 {
     Schemas, Tables, Columns, PrimaryKeys, Functions, Procedures,
-    CurrentSchema = 6, ExportedKeys = 7, CurrentCatalog = 8
+    CurrentSchema = 6, ExportedKeys = 7, CurrentCatalog = 8, FunctionColumns = 9, ProcedureColumns = 10, SpannerDatabaseDdl = 11
+};
+enum class IrisSourceAction : quint8 { ReadMethod, SaveMethod, CompileMethod, ReadTrigger, SaveTrigger, CompileTrigger, ReadQuery, SaveQuery, CompileQuery };
+struct IrisSourceRequest {
+    IrisSourceAction action=IrisSourceAction::ReadMethod;
+    QString className,memberName,expectedBody,body;
 };
 
 class Database {
@@ -40,6 +45,9 @@ public:
     virtual CatalogResult nativeCatalog(const CatalogNode&,const Cancellation&);
     virtual QueryResult jdbcMetadata(JdbcMetadata, const QString&, const QString&, QueryLimits, const Cancellation&) {
         throw std::runtime_error("此驱动未提供 JDBC 元数据");
+    }
+    virtual QueryResult irisSource(const IrisSourceRequest&,const Cancellation&) {
+        throw std::runtime_error("此驱动未提供 IRIS 源码访问");
     }
     virtual QueryResult redisKeys(QueryLimits, const Cancellation&) {
         throw std::runtime_error("此驱动未提供 Redis 键列表");

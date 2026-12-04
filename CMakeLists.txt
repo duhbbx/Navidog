@@ -92,7 +92,7 @@ add_library(navidog_core
     src/core/server_accounts.cpp src/core/server_account_catalog.cpp src/core/server_account_changes.cpp src/core/server_account_commands.cpp
     src/core/debugger.cpp src/core/mysql_routine_debugger.cpp
     src/core/jdbc_catalog.cpp src/core/metadata_store.cpp src/core/metadata_collect.cpp src/core/metadata_catalog.cpp
-    src/core/database.cpp src/drivers/rabbitmq.cpp src/drivers/http_json.cpp src/drivers/http_services.cpp src/drivers/mqtt.cpp src/drivers/etcd.cpp src/drivers/databend.cpp src/drivers/cnosdb.cpp src/drivers/bigquery.cpp src/drivers/nebula.cpp src/core/query_plan.cpp src/core/estimated_plan.cpp src/core/planner_statistics.cpp src/core/query_context.cpp src/core/script_document.cpp src/core/sql_file_task.cpp src/core/statement_templates.cpp src/core/source_design.cpp src/core/mysql_trigger_design.cpp src/core/trigger_design.cpp src/core/mysql_event_design.cpp src/core/scheduled_jobs.cpp src/core/scheduled_jobs_vendor.cpp src/core/result_export.cpp src/core/http_tunnel.cpp resources/tunnel/tunnel.qrc src/core/connection_options.cpp src/core/manual_jdbc_profiles.cpp src/core/native_wire_profiles.cpp src/core/secret_store.cpp src/core/local_store.cpp src/core/ssh_tunnel.cpp src/drivers/sqlite_ssh.cpp src/core/database_types.cpp src/core/credentials.cpp src/core/catalog.cpp src/core/profile_store.cpp src/core/query_service.cpp src/core/operation_timing.cpp src/core/database_tools.cpp src/core/database_search_metadata.cpp src/core/database_search_commands.cpp
+    src/core/database.cpp src/drivers/rabbitmq.cpp src/drivers/http_json.cpp src/drivers/http_services.cpp src/drivers/mqtt.cpp src/drivers/etcd.cpp src/drivers/databend.cpp src/drivers/cnosdb.cpp src/drivers/bigquery.cpp src/drivers/nebula.cpp src/core/query_plan.cpp src/core/estimated_plan.cpp src/core/planner_statistics.cpp src/core/query_context.cpp src/core/script_document.cpp src/core/sql_file_task.cpp src/core/statement_templates.cpp src/core/source_design.cpp src/core/routine_design.cpp src/core/routine_backends.cpp src/core/expression_routines.cpp src/core/vendor_routines.cpp src/core/redshift_routines.cpp src/core/mysql_trigger_design.cpp src/core/trigger_design.cpp src/core/mysql_event_design.cpp src/core/scheduled_jobs.cpp src/core/scheduled_jobs_vendor.cpp src/core/result_export.cpp src/core/http_tunnel.cpp resources/tunnel/tunnel.qrc src/core/connection_options.cpp src/core/manual_jdbc_profiles.cpp src/core/native_wire_profiles.cpp src/core/secret_store.cpp src/core/local_store.cpp src/core/ssh_tunnel.cpp src/drivers/sqlite_ssh.cpp src/core/database_types.cpp src/core/credentials.cpp src/core/catalog.cpp src/core/profile_store.cpp src/core/query_service.cpp src/core/operation_timing.cpp src/core/database_tools.cpp src/core/database_search_metadata.cpp src/core/database_search_commands.cpp
     include/navidog/background_tasks.hpp src/core/background_tasks.cpp
     src/core/table_actions.cpp src/core/bulk_tables.cpp src/core/data_generation.cpp src/core/generation_rules.cpp src/core/generation_regex.cpp src/core/namespace_design.cpp src/core/demo.cpp src/core/table_design.cpp src/core/table_objects.cpp src/core/table_metadata.cpp src/core/sqlite_table_rebuild.cpp src/core/data_edit.cpp src/sql/lexer.cpp src/sql/script.cpp
     include/navidog/query_service.hpp)
@@ -104,6 +104,7 @@ endif()
 target_include_directories(navidog_core PUBLIC include)
 target_compile_definitions(navidog_core PUBLIC NAVIDOG_VERSION="${PROJECT_VERSION}")
 target_link_libraries(navidog_core PUBLIC ${NAVIDOG_QT}::Core ${NAVIDOG_QT}::Network SQLite::SQLite3 PRIVATE navidog_sql_frontend)
+target_sources(navidog_core PRIVATE src/core/iris_sources.cpp)
 target_sources(navidog_core PRIVATE src/core/query_analysis.cpp src/core/query_parameters.cpp src/core/query_snippets.cpp src/core/query_safety.cpp src/core/object_management.cpp src/core/sequence_design.cpp src/core/redis_commands.cpp src/core/driver_packages.cpp src/core/document_commands.cpp src/core/extended_catalog.cpp)
 include(cmake/NavidogRedis.cmake)
 include(cmake/NavidogExtendedDrivers.cmake)
@@ -371,6 +372,19 @@ if(BUILD_TESTING AND NAVIDOG_BUILD_TESTS)
     add_executable(navidog-plan-tests tests/plan_test.cpp)
     target_link_libraries(navidog-plan-tests PRIVATE navidog_core ${NAVIDOG_QT}::Test)
     add_test(NAME navidog-estimated-plan COMMAND navidog-plan-tests)
+    add_executable(navidog-routine-tests tests/routine_test.cpp)
+    target_include_directories(navidog-routine-tests PRIVATE src/drivers)
+    target_link_libraries(navidog-routine-tests PRIVATE navidog_core ${NAVIDOG_QT}::Test)
+    if(NAVIDOG_WITH_JDBC)
+        target_compile_definitions(navidog-routine-tests PRIVATE NAVIDOG_ROUTINE_JDBC=1)
+        add_dependencies(navidog-routine-tests navidog-jdbc)
+    endif()
+    if(NAVIDOG_DUCKDB_INCLUDE AND NAVIDOG_DUCKDB_LIBRARY)
+        target_include_directories(navidog-routine-tests PRIVATE "${NAVIDOG_DUCKDB_INCLUDE}")
+        target_link_libraries(navidog-routine-tests PRIVATE "${NAVIDOG_DUCKDB_LIBRARY}")
+        target_compile_definitions(navidog-routine-tests PRIVATE NAVIDOG_ROUTINE_DUCKDB=1)
+    endif()
+    add_test(NAME navidog-routines COMMAND navidog-routine-tests)
     add_executable(navidog-sequence-tests tests/sequence_test.cpp)
     target_link_libraries(navidog-sequence-tests PRIVATE navidog_core ${NAVIDOG_QT}::Test)
     add_test(NAME navidog-sequences COMMAND navidog-sequence-tests)
