@@ -54,6 +54,20 @@ void firebirdRoutineEmission() {
   require(block.sql.find("SET TERM ^nvd0^;") == 0 && block.sql.find(" = ?") != std::string::npos,
           "Firebird block changed the quoting or input marker");
   require(compileRoutine(firebird, block.sql).ok(), "generated Firebird anonymous block did not reparse");
+  const std::string script = "-- report\nset term ^;\nexecute block (p int = ?) returns (v int) as "
+      "declare probe int = 1; begin "
+      "for select 5 as x from rdb$database into :v do begin "
+      "if (p > 0) then v = v + probe; else v = 0; suspend; end "
+      "end^\nset term ;^\nselect q'{set term ^; -- text}' from rdb$database;";
+  const auto formatted = formatSql(firebird, script);
+  require(formatted.sql != script && formatted.ok() && formatted.syntaxSupported,
+          "Firebird formatter did not accept SET TERM and PSQL");
+  require(formatted.sql.find("set term ^;") != std::string::npos &&
+          formatted.sql.find("q'{set term ^; -- text}'") != std::string::npos &&
+          formatted.sql.find(":v") != std::string::npos && formatted.sql.find("-- report") != std::string::npos,
+          "Firebird formatter changed a directive, comment, quoted text, or local binding");
+  require(checkSqlScript(firebird, formatted.sql).ok() && formatSql(firebird, formatted.sql).sql == formatted.sql,
+          "formatted Firebird script is invalid or unstable");
   bad(firebird, Dialect::PostgreSQL, input);
 }
 void duckDbMacroEmission() {

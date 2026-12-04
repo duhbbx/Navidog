@@ -569,7 +569,8 @@ std::string firebirdClientDefinition(std::string sql) {
 
 std::string normalizeFirebirdScript(Compilation &c, const std::string &source,
                                     std::vector<Diagnostic> &errors,
-                                    std::vector<std::size_t> *separators) {
+                                    std::vector<std::size_t> *separators,
+                                    std::vector<FirebirdClientToken> *clientTokens) {
   std::string result = source;
   std::string_view delimiter = ";";
   bool boundary = true;
@@ -608,6 +609,7 @@ std::string normalizeFirebirdScript(Compilation &c, const std::string &source,
           return {};
         }
         mask(i, directive.end);
+        if (clientTokens) clientTokens->push_back({{i, directive.end}, true});
         i = directive.end;
         delimiter = directive.next;
         continue;
@@ -618,6 +620,7 @@ std::string normalizeFirebirdScript(Compilation &c, const std::string &source,
         mask(i, i + delimiter.size());
         result[i] = ';';
         if (separators) separators->push_back(i);
+        if (clientTokens) clientTokens->push_back({{i, i + delimiter.size()}, false});
       }
       i += delimiter.size();
       boundary = true;
@@ -633,7 +636,8 @@ std::string normalizeConversionScript(Dialect dialect,
                                       const std::string &source,
                                       LanguageOptions options,
                                       std::vector<Diagnostic> &errors,
-                                      std::vector<std::size_t> *clientSeparators) {
+                                      std::vector<std::size_t> *clientSeparators,
+                                      std::vector<FirebirdClientToken> *firebirdTokens) {
   if (source.size() > options.limits.sourceBytes) {
     issue(errors, {}, "source byte limit exceeded");
     return {};
@@ -650,7 +654,7 @@ std::string normalizeConversionScript(Dialect dialect,
     return {};
   }
   if (dialect == Dialect::Firebird)
-    return normalizeFirebirdScript(c, source, errors, clientSeparators);
+    return normalizeFirebirdScript(c, source, errors, clientSeparators, firebirdTokens);
   std::vector<SourceRange> opaque;
   for (const auto &t : c.tokens)
     if (t.kind == TokenKind::String || t.kind == TokenKind::Identifier ||

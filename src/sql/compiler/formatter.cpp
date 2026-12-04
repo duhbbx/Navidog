@@ -66,7 +66,7 @@ struct FToken {
   TokenKind kind = TokenKind::Symbol;
   SourceRange range;
   std::string raw, up;
-  int opaque = 0; // 1 = DELIMITER directive, 2 = custom statement separator, 3 = module argument
+  int opaque = 0; // 1 = client directive, 2 = custom statement separator, 3 = module argument
   bool identifier = false, changedBody = false, contextualKeyword = false, tableHint = false, wildcardModifier = false;
   bool clickHouseFillBound = false, clickHouseInterpolation = false;
   bool adjacentStringIntroducer = false;
@@ -101,6 +101,21 @@ std::vector<FToken> tokenize(Dialect d, const std::string &source,
       throw Failure{error.code, error.message, error.range};
   std::vector<FToken> opaque;
   std::string masked = source;
+  if (d == Dialect::Firebird) {
+    std::vector<FirebirdClientToken> clientTokens;
+    std::vector<Diagnostic> diagnostics;
+    masked = normalizeConversionScript(d, source, options.language, diagnostics, nullptr, &clientTokens);
+    if (!diagnostics.empty()) {
+      const auto &error = diagnostics.front();
+      throw Failure{error.code, error.message, error.range};
+    }
+    for (const auto &token : clientTokens) {
+      const auto [begin, end] = token.range;
+      opaque.push_back({token.directive ? TokenKind::Word : TokenKind::Symbol, token.range,
+                        source.substr(begin, end - begin), {}, token.directive ? 1 : 2});
+      if (!token.directive) masked[begin] = ' ';
+    }
+  }
   auto protectedAt = [&](std::size_t pos) {
     auto it = std::upper_bound(first.tokens.begin(), first.tokens.end(), pos,
                                [](auto offset, const Token &token) {
@@ -658,6 +673,7 @@ class Layout {
       return false;
     if (dialect==Dialect::PostgreSQL && (a.symbol(":") || b.symbol(":")))
       return false;
+    if (dialect == Dialect::Firebird && a.symbol(":")) return false;
     if (a.symbol(","))
       return style.spaceAfterComma;
     if (b.wildcardModifier || a.clickHouseInterpolation) return true;
@@ -1036,7 +1052,7 @@ public:
       }
       if (t.symbol(";")) {
         emit(i);
-        if (!blocks.empty() || !declarations.empty()) {
+        if (!blocks.empty() || !declarations.empty() || (dialect == Dialect::Firebird && routineHeader)) {
           newLine(blockIndent());
           state = {};
           state.base = indent;
@@ -1120,6 +1136,7 @@ public:
                           : !declarations.empty() && blocks.empty() ? declarations.back().base : indent;
         newLine(base);
         emit(i);
+        if (dialect == Dialect::Firebird) routineHeader = false;
         blocks.push_back({"BEGIN", base, !declarations.empty()});
         if (next(i, "TRY") || next(i, "CATCH"))
           beginTail = true;
@@ -1199,6 +1216,15 @@ public:
       if (t.is("THEN") && (blocks.empty() || blocks.back().kind != "CASE" ||
                            blocks.back().proceduralCase)) {
         emit(i);
+        if (dialect == Dialect::Firebird && routine && state.kind != Kind::Merge) {
+          if (!next(i, "BEGIN")) {
+            state = {};
+            state.base = indent;
+            state.depth = parens.size();
+            statementStart = true;
+          }
+          continue;
+        }
         if (!blocks.empty() && blocks.back().proceduralCase) {
           newLine(blockIndent());
         } else if (!blocks.empty() && blocks.back().handler) {
@@ -1221,7 +1247,7 @@ public:
         statementStart = true;
         continue;
       }
-      if (t.is("LOOP") || (t.is("DO") && !statementStart && !blocks.empty()) ||
+      if (t.is("LOOP") || (t.is("DO") && dialect != Dialect::Firebird && !statementStart && !blocks.empty()) ||
           (t.is("REPEAT") && statementStart)) {
         emit(i);
         blocks.push_back({t.up, indent});
@@ -1251,7 +1277,7 @@ public:
           state.kind = Kind::Update;
         else if (t.is("DELETE"))
           state.kind = Kind::Delete;
-        else if (t.is("CREATE"))
+        else if (t.is("CREATE") || (dialect == Dialect::Firebird && t.is("RECREATE")))
           state.kind = Kind::Create;
         else if (t.is("ALTER"))
           state.kind = Kind::Alter;
@@ -1259,8 +1285,14 @@ public:
           state.kind = Kind::Merge;
         else
           state.kind = Kind::Other;
+        if (dialect == Dialect::Firebird && t.is("EXECUTE") && next(i, "BLOCK")) {
+          routine = routineHeader = true;
+          routineBase = indent;
+        }
         statementStart = false;
       }
+      if (dialect == Dialect::Firebird && routineHeader && t.is("DECLARE") && blocks.empty() && top())
+        newLine(routineBase);
       if ((state.kind == Kind::Create || state.kind == Kind::Alter) &&
           (t.is("TABLE") || t.is("INDEX") || t.is("VIEW") || t.is("FUNCTION") ||
            t.is("PROCEDURE") || t.is("PROC") || t.is("PACKAGE") ||
@@ -1448,9 +1480,9 @@ FormatResult runFormat(Dialect dialect, std::string source,
         for (const auto &member : package->declarations)
           if (member.oracleSqlMacro) markMacro(member.oracleSqlMacro->origin);
     const bool routineHeader = !depth && !result.syntaxSupported &&
-        std::any_of(tokens.begin(), tokens.end(), [](const auto &token) {
+        std::any_of(tokens.begin(), tokens.end(), [dialect](const auto &token) {
           return token.is("FUNCTION") || token.is("PROCEDURE") || token.is("PROC") ||
-                 token.is("PACKAGE") || token.is("EVENT");
+                 token.is("PACKAGE") || token.is("EVENT") || (dialect == Dialect::Firebird && token.is("BLOCK"));
         });
     if (routineHeader) {
       const auto script = checkSqlScript(dialect, source, language);
