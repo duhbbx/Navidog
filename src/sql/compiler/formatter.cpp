@@ -1,5 +1,6 @@
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "db2_registers.hpp"
+#include "firebird_session.hpp"
 #include "navidog/sql/compiler/formatter.hpp"
 #include "conversion_internal.hpp"
 #include "parser.hpp"
@@ -600,6 +601,11 @@ class Layout {
         "OPTIMIZE", "UR", "CS", "RS", "RR", "USE", "KEEP", "LOCKS", "SQLID", "RESET", "DIRTY", "STABILITY"};
     const bool db2Keyword = dialect == Dialect::Db2 && (db2Keywords.count(token.up) ||
         db2SpecialRegister(token.up) || db2SpecialRegister("CURRENT " + token.up));
+    const bool firebirdKeyword = dialect == Dialect::Firebird &&
+        (token.up == "DECFLOAT" || token.up == "INT128" || token.up == "ROUND" || token.up == "TRAPS" ||
+         token.up == "RESET" ||
+         std::find(firebirdDecFloatRoundingNames.begin(), firebirdDecFloatRoundingNames.end(), token.up) != firebirdDecFloatRoundingNames.end() ||
+         std::find(firebirdDecFloatTrapNames.begin(), firebirdDecFloatTrapNames.end(), token.up) != firebirdDecFloatTrapNames.end());
     const bool mysqlFullTextKeyword =
         (dialect == Dialect::MySQL || dialect == Dialect::MariaDB) &&
         options.language.extension == SqlExtension::None &&
@@ -638,7 +644,7 @@ class Layout {
         sqlServerStatisticsKeywords.count(token.up);
     if (style.keywordCase == KeywordCase::Preserve || !keywordAllowed(token) ||
         (!token.contextualKeyword && !arithmeticKeyword && !distributedKeyword && !hierarchyKeyword &&
-         !identityOverrideKeyword && !damengAutoIncrementKeyword && !postgresStatisticsKeyword && !h2Keyword && !db2Keyword &&
+         !identityOverrideKeyword && !damengAutoIncrementKeyword && !postgresStatisticsKeyword && !h2Keyword && !db2Keyword && !firebirdKeyword &&
          !oracleTypeKeyword && !oracleCompileKeyword && !oracleWaitKeyword && !mysqlFullTextKeyword && !mysqlIndexVisibilityKeyword && !cockroachIndexKeyword &&
          !yugabyteLayoutKeyword && !sqlServerStatisticsKeyword && !windowNullKeyword && !keywords.count(token.up)))
       return token.raw;
@@ -1886,7 +1892,7 @@ FormatResult runFormat(Dialect dialect, std::string source,
         };
         if (statement.tiDbRecovery) markTraversal(statement.tiDbRecovery->origin);
         if (statement.db2SetPath) markTraversal(statement.range);
-        if (statement.db2SetLockTimeout) markTraversal(statement.range);
+        if (statement.db2SetLockTimeout || statement.firebirdSession) markTraversal(statement.range);
         if (statement.db2Explain && statement.source) {
           markTraversal(statement.db2Explain->origin);
           auto child = tokenAt(ast->ast.query(statement.source).range.begin);

@@ -319,6 +319,8 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
           sql.db2SetIsolation->origin);
   if (sql.db2SetLockTimeout)
     child(excerpt(shifted(sql.db2SetLockTimeout->origin, shift)), sql.db2SetLockTimeout->origin);
+  if (sql.firebirdSession)
+    child(excerpt(shifted(sql.firebirdSession->origin, shift)), sql.firebirdSession->origin);
   if (sql.db2WriteIsolation && sql.db2WriteIsolation->level)
     child("WITH " + std::string(db2IsolationName(*sql.db2WriteIsolation->level)), sql.db2WriteIsolation->origin);
   if (sql.transaction && sql.transaction->action == TransactionAction::OracleSet)

@@ -1,10 +1,68 @@
 #include "frontends.hpp"
 #include "../firebird_context.hpp"
+#include "../firebird_session.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include <algorithm>
 #include <charconv>
 
 namespace navidog::sql::compiler {
+
+bool FirebirdParser::sessionStatementAhead() const {
+  return (at("SET") && at("DECFLOAT", 1)) || (at("ALTER") && at("SESSION", 1));
+}
+
+Statement FirebirdParser::sessionStatement() {
+  if (featureStatus(context_.dialect, context_.options, SqlFeature::FirebirdSessionManagement) != FeatureStatus::Available)
+    fail("Firebird session management requires Firebird 4 or later", DiagnosticCode::UnsupportedVersion);
+  Statement statement;
+  statement.kind = StatementKind::FirebirdSession;
+  auto &setting = statement.firebirdSession.emplace();
+  setting.origin.begin = current().range.begin;
+  if (eat("ALTER")) {
+    expect("SESSION");
+    if (completionNameAhead()) nameCompletionProbe_->keywords = {"RESET"};
+    expect("RESET");
+  } else {
+    expect("SET");
+    expect("DECFLOAT");
+    if (completionNameAhead()) nameCompletionProbe_->keywords = {"ROUND", "TRAPS TO"};
+    if (eat("ROUND")) {
+      if (completionNameAhead())
+        nameCompletionProbe_->keywords.assign(firebirdDecFloatRoundingNames.begin(), firebirdDecFloatRoundingNames.end());
+      const auto word = asciiUpper(current().value);
+      const auto next = std::find(firebirdDecFloatRoundingNames.begin(), firebirdDecFloatRoundingNames.end(), word);
+      if (current().kind != TokenKind::Word || next == firebirdDecFloatRoundingNames.end())
+        fail("expected a Firebird DECFLOAT rounding mode");
+      setting.action = static_cast<FirebirdDecFloatRounding>(next - firebirdDecFloatRoundingNames.begin());
+      take();
+    } else {
+      expect("TRAPS");
+      if (completionNameAhead()) nameCompletionProbe_->keywords = {"TO"};
+      expect("TO");
+      auto &traps = setting.action.emplace<FirebirdDecFloatTraps>();
+      if (completionNameAhead())
+        nameCompletionProbe_->keywords.assign(firebirdDecFloatTrapNames.begin(), firebirdDecFloatTrapNames.end());
+      if (current().kind != TokenKind::End && !at(";")) {
+        do {
+          if (completionNameAhead()) {
+            nameCompletionProbe_->keywords.clear();
+            for (std::size_t i = 0; i < firebirdDecFloatTrapNames.size(); ++i)
+              if (!(traps.mask & firebirdDecFloatTrapBit(i)))
+                nameCompletionProbe_->keywords.emplace_back(firebirdDecFloatTrapNames[i]);
+          }
+          const auto word = asciiUpper(current().value);
+          const auto next = std::find(firebirdDecFloatTrapNames.begin(), firebirdDecFloatTrapNames.end(), word);
+          if (current().kind != TokenKind::Word || next == firebirdDecFloatTrapNames.end())
+            fail("expected a Firebird DECFLOAT trap name");
+          traps.mask |= firebirdDecFloatTrapBit(static_cast<std::size_t>(next - firebirdDecFloatTrapNames.begin()));
+          take();
+        } while (eat(","));
+      }
+    }
+  }
+  setting.origin.end = previous().range.end;
+  return statement;
+}
 
 void FirebirdParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
   if (type.name.size() != 1 || type.name.front().quoted ||

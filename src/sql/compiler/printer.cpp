@@ -12,6 +12,7 @@
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include "parser.hpp"
 #include "firebird_numeric.hpp"
+#include "firebird_session.hpp"
 #include "sqlserver_syntax.hpp"
 #include "sqlserver_permissions.hpp"
 #include "sqlserver_session.hpp"
@@ -5342,6 +5343,31 @@ public:
         if (*setting.seconds < 1 || *setting.seconds > 32767)
           fail("invalid Db2 lock timeout", DiagnosticCode::InvalidQueryShape);
         put("WAIT " + std::to_string(*setting.seconds));
+      }
+      break;
+    }
+    case StatementKind::FirebirdSession: {
+      if (!firebird() || program.sourceDialect != dialect || !q.firebirdSession)
+        fail("Firebird session management requires native session semantics");
+      const auto &action = q.firebirdSession->action;
+      if (const auto *rounding = std::get_if<FirebirdDecFloatRounding>(&action)) {
+        const auto mode = firebirdDecFloatRoundingName(*rounding);
+        if (mode.empty()) fail("invalid Firebird DECFLOAT rounding mode", DiagnosticCode::InvalidQueryShape);
+        put("SET DECFLOAT ROUND ");
+        put(mode);
+      } else if (const auto *traps = std::get_if<FirebirdDecFloatTraps>(&action)) {
+        if (traps->mask & ~allFirebirdDecFloatTraps)
+          fail("invalid Firebird DECFLOAT trap mask", DiagnosticCode::InvalidQueryShape);
+        put("SET DECFLOAT TRAPS TO");
+        const char *separator = " ";
+        for (std::size_t i = 0; i < firebirdDecFloatTrapNames.size(); ++i) {
+          if (!(traps->mask & firebirdDecFloatTrapBit(i))) continue;
+          put(separator);
+          put(firebirdDecFloatTrapNames[i]);
+          separator = ", ";
+        }
+      } else {
+        put("ALTER SESSION RESET");
       }
       break;
     }

@@ -109,6 +109,9 @@ int main() {
       const std::string legacyType = "CREATE TABLE metrics (sample IN)";
       check(!find(completeSql(firebird, legacyType, legacyType.size() - 1, nullptr, {}, legacy),
                   "INT128", CompletionKind::Type), "Firebird 3 suggested the Firebird 4 INT128 type");
+      expect(complete(firebird, "SET DECFLOAT ROUND HALF_E|"), "HALF_EVEN", CompletionKind::Keyword);
+      expect(complete(firebird, "SET DECFLOAT TRAPS TO OVERFLOW, DIV|"), "DIVISION_BY_ZERO", CompletionKind::Keyword);
+      expect(complete(firebird, "ALTER SESSION RE|"), "RESET", CompletionKind::Keyword);
       const std::string function = "CREATE FUNCTION f(customer_id INTEGER) RETURNS INTEGER AS "
           "DECLARE VARIABLE total_value INTEGER DEFAULT 0; BEGIN RETURN total_v|; END";
       expect(complete(firebird, function), "TOTAL_VALUE", CompletionKind::Variable);

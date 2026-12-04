@@ -827,6 +827,20 @@ struct Db2LockTimeoutSetting {
   SourceRange origin;
 };
 
+enum class FirebirdDecFloatRounding { Ceiling, Up, HalfUp, HalfEven, HalfDown, Down, Floor, Reround };
+struct FirebirdDecFloatTraps {
+  std::uint8_t mask = 0;
+};
+struct FirebirdSessionReset {};
+struct FirebirdSessionSyntax {
+  std::variant<FirebirdSessionReset, FirebirdDecFloatRounding, FirebirdDecFloatTraps> action;
+  SourceRange origin;
+};
+struct FirebirdDecFloatContext {
+  std::optional<FirebirdDecFloatRounding> rounding;
+  std::optional<FirebirdDecFloatTraps> traps;
+};
+
 struct Db2ReadOptions {
   SourceRange origin;
   std::optional<Db2Isolation> isolation;
@@ -938,6 +952,7 @@ enum class StatementKind {
   Db2SetIsolation,
   Db2SetPath,
   Db2SetLockTimeout,
+  FirebirdSession,
   PostgresSearchPath,
   MySqlSetVariables,
   MySqlSignal,
@@ -3325,6 +3340,7 @@ struct Statement {
   std::optional<Db2IsolationSetting> db2WriteIsolation;
   std::optional<Db2IsolationSetting> db2SetIsolation;
   std::optional<Db2LockTimeoutSetting> db2SetLockTimeout;
+  std::optional<FirebirdSessionSyntax> firebirdSession;
   std::optional<SqlServerOutput> sqlServerOutput;
   std::optional<OracleHierarchy> hierarchy;
   std::vector<CommonTableExpression> ctes;
@@ -3506,6 +3522,7 @@ struct NameResolutionContext {
   bool db2SchemaUnknown = false;
   std::optional<Db2Isolation> db2SessionIsolation;
   std::optional<int> db2LockTimeoutSeconds; // Disengaged when effective seconds depend on server settings or a variable.
+  FirebirdDecFloatContext firebirdDecFloat;
   // Written CURRENT PATH entries. SYSIBM is implicit during routine lookup.
   std::shared_ptr<const std::vector<std::string>> db2RoutinePath = {};
   // The written names, excluding PostgreSQL's implicit temporary and system schemas.
@@ -4000,6 +4017,7 @@ struct ModelStatement {
   std::optional<Db2IsolationSetting> db2WriteIsolation;
   std::optional<Db2IsolationSetting> db2SetIsolation;
   std::optional<Db2LockTimeoutSetting> db2SetLockTimeout;
+  std::optional<FirebirdSessionSyntax> firebirdSession;
   std::optional<SqlServerOutput> sqlServerOutput;
   std::optional<OracleHierarchy> hierarchy;
   std::optional<SelectIntoAssignment> selectInto; // Bound routine symbols, never table creation.

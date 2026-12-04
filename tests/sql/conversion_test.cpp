@@ -120,6 +120,34 @@ void firebirdRoutineEmission() {
   bad(firebird, Dialect::PostgreSQL, arrayElement);
   bad(Dialect::PostgreSQL, firebird, "SELECT bins[2][3] FROM shipment;");
 }
+
+void firebirdSessionEmission() {
+  constexpr auto fb = Dialect::Firebird;
+  const std::string input = "set decfloat round half_even; set decfloat traps to overflow, division_by_zero, overflow; "
+      "set decfloat traps to; alter session reset;";
+  const auto converted = good(fb, fb, input);
+  require(converted.sql.find("SET DECFLOAT TRAPS TO DIVISION_BY_ZERO, OVERFLOW;") != std::string::npos &&
+          converted.sql.find("SET DECFLOAT TRAPS TO;") != std::string::npos &&
+          converted.sql.find("ALTER SESSION RESET;") != std::string::npos, "Firebird session SQL changed an effective setting");
+  const auto pretty = formatSql(fb, input);
+  require(pretty.ok() && pretty.syntaxSupported && pretty.sql.find("ROUND HALF_EVEN") != std::string::npos &&
+          checkSqlScript(fb, pretty.sql).ok(), "Firebird session SQL failed formatting or recheck");
+  const auto block = good(fb, fb, "EXECUTE BLOCK RETURNS (mode_name VARCHAR(20)) AS BEGIN "
+      "SET DECFLOAT ROUND FLOOR; mode_name = RDB$GET_CONTEXT('SYSTEM','DECFLOAT_ROUND'); SUSPEND; END");
+  require(block.sql.find("SET DECFLOAT ROUND FLOOR;") != std::string::npos && compileRoutine(fb, block.sql).ok(),
+          "Firebird session statement was lost inside a generated anonymous block");
+  bad(fb, Dialect::PostgreSQL, input);
+  bad(fb, Dialect::PostgreSQL, "SELECT 0xFFFFFFFF FROM RDB$DATABASE;");
+  ConversionOptions older;
+  older.targetLanguage.emplace().nativeProductVersion = parseEngineVersion("3.0.13");
+  bad(fb, fb, input, older);
+  ConversionOptions newer;
+  newer.language.nativeProductVersion = parseEngineVersion("3.0.13");
+  newer.targetLanguage.emplace().nativeProductVersion = parseEngineVersion("5.0.4");
+  good(fb, fb, "SELECT CAST(1 AS FLOAT(8)) FROM RDB$DATABASE;", newer);
+  bad(fb, fb, "SELECT CAST(1 AS BIGINT) / 2 FROM RDB$DATABASE;", newer);
+  bad(fb, fb, "SELECT SUM(CAST(1 AS BIGINT)) FROM RDB$DATABASE;", newer);
+}
 void trinoPreparedEmission() {
   constexpr auto trino = Dialect::Trino;
   const auto immediate = good(trino, trino,
@@ -677,6 +705,7 @@ void trinoScalarArrayUnnestConversion() {
 int main() {
   try {
     firebirdRoutineEmission();
+    firebirdSessionEmission();
     postgresRoutineCompilationDirectives();
     mysqlDoEmission();
     sqlServerExecuteResultDefinitions();

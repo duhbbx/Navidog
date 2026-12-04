@@ -1594,7 +1594,7 @@ class Completer {
             q.mysqlFileOutput || q.oracleSession ||
             q.sqlServerSet || q.postgresSearchPath || q.postgresRuntimeSetting || q.postgresNotification ||
             q.postgresRepack || q.postgresReindex || q.postgresPublication || q.postgresSubscription || q.postgresWalWait ||
-            q.db2Schema || q.db2SetPath || q.db2SetIsolation || q.db2SetLockTimeout ||
+            q.db2Schema || q.db2SetPath || q.db2SetIsolation || q.db2SetLockTimeout || q.firebirdSession ||
             q.kind == StatementKind::Call) {
           if (auto error = context->observe(parsed->model, root)) {
             result.diagnostics.push_back(*error);
@@ -9846,6 +9846,8 @@ class Completer {
                    "EXECUTE STATEMENT", "FOR EXECUTE STATEMENT"};
           if (routine.ast.firebirdModule && !routine.ast.firebirdModule->outputs.empty()) words.push_back("SUSPEND");
         }
+        if (featureStatus(dialect, options.language, SqlFeature::FirebirdSessionManagement) == FeatureStatus::Available)
+          words.insert(words.end(), {"SET DECFLOAT ROUND", "SET DECFLOAT TRAPS TO", "ALTER SESSION RESET"});
       }
       if (dialect == Dialect::SQLServer) words.push_back("DENY");
       if (!routineHeader && (dialect == Dialect::MySQL || dialect == Dialect::MariaDB))

@@ -1,5 +1,6 @@
 #include "bounded_output.hpp"
 #include "conversion_internal.hpp"
+#include "firebird_numeric.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "navidog/sql/firebird_terminator.hpp"
 #include "mysql_online_ddl.hpp"
@@ -1371,6 +1372,9 @@ bool lowerTarget(ModelProgram &model, Dialect target,
   const bool family = sameFamily(source, target);
   const bool oracleSource = source == Dialect::Oracle;
   const auto targetLanguage = conversionTargetLanguage(options);
+  const bool firebirdPrecisionEpochChange = source == Dialect::Firebird && target == source &&
+      featureStatus(source, options.language, SqlFeature::FirebirdExtendedTypes) !=
+          featureStatus(target, targetLanguage, SqlFeature::FirebirdExtendedTypes);
   const bool explicitGrouping =
       featureStatus(target, targetLanguage, SqlFeature::PostgresGroupingQuantifier) == FeatureStatus::Available;
   const bool nativeOracleGroupingAll =
@@ -1530,6 +1534,13 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       issue(errors, q.db2SetIsolation->origin, "target has no proven equivalent for Db2 session isolation or RESET");
     if (q.db2SetLockTimeout && source != target)
       issue(errors, q.db2SetLockTimeout->origin, "Db2 lock timeouts require the native session and lock-wait semantics");
+    if (q.firebirdSession) {
+      if (target != Dialect::Firebird)
+        issue(errors, q.firebirdSession->origin, "Firebird session management requires native connection and DECFLOAT semantics");
+      else if (featureStatus(target, targetLanguage, SqlFeature::FirebirdSessionManagement) != FeatureStatus::Available)
+        errors.push_back({DiagnosticCode::UnsupportedVersion, q.firebirdSession->origin,
+                          "Firebird session management requires Firebird 4 or later"});
+    }
     if (q.db2Explain && source != target)
       issue(errors, q.db2Explain->origin, "Db2 EXPLAIN requires the native explain tables and planner semantics");
     if (q.sqlServerSet && source != target)
@@ -2486,6 +2497,22 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         ((source == Dialect::SQLServer && q.context.sqlServerAnsiNulls != true) ||
          (target == Dialect::SQLServer && targetLanguage.sqlServerAnsiNulls != true));
     for (auto &e : q.expressions) {
+      if (source == Dialect::Firebird && source != target &&
+          ((e.kind == ExprKind::Number && firebirdHexInteger(e.value)) ||
+           model.types.get(e.sqlType).flavor == "firebird-decfloat")) {
+        issue(errors, e.origin, "Firebird hexadecimal sign and DECFLOAT precision require an explicit target mapping");
+        continue;
+      }
+      if (firebirdPrecisionEpochChange &&
+          ((e.kind == ExprKind::Binary && (e.value == "*" || e.value == "/")) ||
+           (e.kind == ExprKind::Call && e.name.size() == 1 && asciiUpper(e.name.front()) == "SUM")) &&
+          std::any_of(e.operands.begin(), e.operands.end(), [&](ExprId operand) {
+            const auto &type = model.types.get(q.expressions.at(operand).sqlType);
+            return isFirebirdExactNumeric(type) && *type.bits >= 64;
+          })) {
+        issue(errors, e.origin, "Firebird 4 changed wide exact arithmetic and SUM result widths; this expression requires explicit version mapping");
+        continue;
+      }
       if (e.kind == ExprKind::Subscript && source != target &&
           (source == Dialect::Firebird || target == Dialect::Firebird))
         issue(errors, e.origin, "Firebird subscripting requires the source array bounds and dimensionality");

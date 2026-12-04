@@ -1,6 +1,7 @@
 #include "cockroach_explain.hpp"
 #include "bounded_output.hpp"
 #include "conversion_internal.hpp"
+#include "firebird_session.hpp"
 #include "navidog/sql/compiler/compiler.hpp"
 #include "postgres_explain.hpp"
 #include "postgres_privileges.hpp"
@@ -606,6 +607,31 @@ void db2LockTimeoutJson(std::ostream &out, const std::optional<Db2LockTimeoutSet
   if (setting->seconds) out << "\"seconds\":" << *setting->seconds;
   else if (!setting->hostVariable.empty()) out << "\"hostVariable\":" << json(setting->hostVariable);
   else out << "\"databaseDefault\":true";
+  out << ",\"range\":";
+  range(out, setting->origin);
+  out << '}';
+}
+
+void firebirdTrapsJson(std::ostream &out, FirebirdDecFloatTraps traps) {
+  out << '[';
+  bool comma = false;
+  for (std::size_t i = 0; i < firebirdDecFloatTrapNames.size(); ++i) {
+    if (!(traps.mask & firebirdDecFloatTrapBit(i))) continue;
+    if (comma) out << ',';
+    out << json(firebirdDecFloatTrapNames[i]);
+    comma = true;
+  }
+  out << ']';
+}
+void firebirdSessionJson(std::ostream &out, const std::optional<FirebirdSessionSyntax> &setting) {
+  if (!setting) return;
+  out << ",\"firebirdSession\":{";
+  if (const auto *rounding = std::get_if<FirebirdDecFloatRounding>(&setting->action)) {
+    out << "\"rounding\":" << json(firebirdDecFloatRoundingName(*rounding));
+  } else if (const auto *traps = std::get_if<FirebirdDecFloatTraps>(&setting->action)) {
+    out << "\"traps\":";
+    firebirdTrapsJson(out, *traps);
+  } else out << "\"reset\":true";
   out << ",\"range\":";
   range(out, setting->origin);
   out << '}';
@@ -3591,6 +3617,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   db2ReadJson(out, s.db2Read);
   db2IsolationJson(out, "db2SetIsolation", s.db2SetIsolation);
   db2LockTimeoutJson(out, s.db2SetLockTimeout);
+  firebirdSessionJson(out, s.firebirdSession);
   db2IsolationJson(out, "db2WriteIsolation", s.db2WriteIsolation);
   sqlServerOutputJson(out, s.sqlServerOutput);
   hierarchyJson(out, s.hierarchy);
@@ -4075,6 +4102,13 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     db2ReadJson(out, m.db2Read);
     db2IsolationJson(out, "db2SetIsolation", m.db2SetIsolation);
     db2LockTimeoutJson(out, m.db2SetLockTimeout);
+    firebirdSessionJson(out, m.firebirdSession);
+    if (m.context.firebirdDecFloat.rounding)
+      out << ",\"firebirdDecFloatRounding\":" << json(firebirdDecFloatRoundingName(*m.context.firebirdDecFloat.rounding));
+    if (m.context.firebirdDecFloat.traps) {
+      out << ",\"firebirdDecFloatTraps\":";
+      firebirdTrapsJson(out, *m.context.firebirdDecFloat.traps);
+    }
     db2IsolationJson(out, "db2WriteIsolation", m.db2WriteIsolation);
     if (m.context.db2SessionIsolation)
       out << ",\"db2SessionIsolation\":" << json(db2IsolationName(*m.context.db2SessionIsolation));

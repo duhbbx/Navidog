@@ -96,6 +96,28 @@ void firebirdExtendedTypes() {
   check(projected(*parse(fb, converted.sql), 1).bits == 64,
         "regenerated Firebird 3 FLOAT changed storage width on Firebird 4 or newer");
 }
+void firebirdDecimalSessionContext() {
+  constexpr auto fb = Dialect::Firebird;
+  const auto session = parse(fb, "SET DECFLOAT ROUND HALF_EVEN; SET DECFLOAT TRAPS TO OVERFLOW; "
+      "SAVEPOINT checkpoint; SET DECFLOAT ROUND FLOOR; SET DECFLOAT TRAPS TO; "
+      "ROLLBACK TO SAVEPOINT checkpoint; SELECT 1 FROM RDB$DATABASE; COMMIT; "
+      "ALTER SESSION RESET; SELECT 2 FROM RDB$DATABASE;");
+  const auto root = [&](std::size_t index) -> const ModelStatement & {
+    return session->model.at(session->model.roots.at(index) - 1);
+  };
+  check(root(0).firebirdSession && root(0).transactionEffect == TransactionEffect::NonTransactionalWithoutCommit,
+        "Firebird DECFLOAT setting was treated as transactional");
+  check(root(3).context.firebirdDecFloat.rounding == FirebirdDecFloatRounding::HalfEven &&
+        root(6).context.firebirdDecFloat.rounding == FirebirdDecFloatRounding::Floor &&
+        root(6).context.firebirdDecFloat.traps && root(6).context.firebirdDecFloat.traps->mask == 0,
+        "Firebird rollback restored the DECFLOAT session settings or lost explicit empty traps");
+  check(root(8).transactionEffect == TransactionEffect::Dynamic &&
+        !root(9).context.firebirdDecFloat.rounding && !root(9).context.firebirdDecFloat.traps,
+        "Firebird reset guessed the connection's initial DECFLOAT settings");
+  check(dumpAST(*session).find("\"traps\":[\"OVERFLOW\"]") != std::string::npos &&
+        dumpModel(*session).find("\"firebirdDecFloatRounding\":\"FLOOR\"") != std::string::npos,
+        "Firebird session settings or their effective context were omitted from the compiler output");
+}
 void duckDbNumericDomains() {
   constexpr auto pg = Dialect::PostgreSQL;
   const DialectProfile duck{pg, SqlExtension::DuckDb};
@@ -884,6 +906,7 @@ void mysqlNumericArithmetic() {
 }
 int main(){try{
   firebirdExtendedTypes();
+  firebirdDecimalSessionContext();
   duckDbNumericDomains();
   damengNumericDomains();
   trinoStructuredTypes();

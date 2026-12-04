@@ -109,6 +109,7 @@ enum class SqlFeature {
   TrinoIntervalPrecision,
   FirebirdExtendedTypes,
   FirebirdWideHexLiteral,
+  FirebirdSessionManagement,
   Count
 };
 

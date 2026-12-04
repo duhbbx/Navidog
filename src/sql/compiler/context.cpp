@@ -246,6 +246,8 @@ const char *statementKindName(StatementKind k) {
     return "SET CURRENT ISOLATION";
   case StatementKind::Db2SetLockTimeout:
     return "SET CURRENT LOCK TIMEOUT";
+  case StatementKind::FirebirdSession:
+    return "FIREBIRD SESSION";
   case StatementKind::OracleSession:
     return "ALTER SESSION";
   case StatementKind::PostgresSearchPath:

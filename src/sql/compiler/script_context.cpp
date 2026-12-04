@@ -717,6 +717,7 @@ void ScriptContext::invalidate() {
   d->trinoSchema.reset();
   d->names.trinoRoutinePath.reset();
   d->names.damengIdentityInsert.reset();
+  d->names.firebirdDecFloat = {};
   d->oracleGroupByPosition.reset();
   d->oracleTablespaces.clear();
   d->names.tiDbReadContext = TiDbReadContext::Current;
@@ -787,6 +788,7 @@ NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext resu
     result.db2LockTimeoutSeconds = d->names.db2LockTimeoutSeconds;
     result.db2RoutinePath = d->names.db2RoutinePath;
   }
+  if (d->dialect == Dialect::Firebird) result.firebirdDecFloat = d->names.firebirdDecFloat;
   if (d->dialect == Dialect::SQLServer) {
     result.sqlServerTables = d->names.sqlServerTables;
     result.sqlServerTablesComplete = d->names.sqlServerTablesComplete;
@@ -2116,10 +2118,16 @@ std::optional<Diagnostic> ScriptContext::observe(const RoutineCompilation &routi
   for (const auto &node : routine.model.nodes) {
     if (node.syntax.dynamicSqlArguments || node.syntax.oracleDynamicSql || node.syntax.firebirdDynamicSql ||
         std::any_of(node.code.queries.begin(), node.code.queries.end(),
-                    [](const auto &query) { return query.kind == StatementKind::Call; })) {
+                    [](const auto &query) {
+                      return query.kind == StatementKind::Call ||
+                          (query.firebirdSession && std::holds_alternative<FirebirdSessionReset>(query.firebirdSession->action));
+                    })) {
       invalidate();
       return {};
     }
+    if (std::any_of(node.code.queries.begin(), node.code.queries.end(),
+                    [](const auto &query) { return query.firebirdSession.has_value(); }))
+      d->names.firebirdDecFloat = {}; // Runtime control flow can select a different setting.
   }
   return {};
 }
@@ -2235,6 +2243,16 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
   }
   if (q.db2SetLockTimeout) {
     d->names.db2LockTimeoutSeconds = q.db2SetLockTimeout->seconds;
+    return {};
+  }
+  if (q.firebirdSession) {
+    const auto &action = q.firebirdSession->action;
+    if (const auto *rounding = std::get_if<FirebirdDecFloatRounding>(&action))
+      d->names.firebirdDecFloat.rounding = *rounding;
+    else if (const auto *traps = std::get_if<FirebirdDecFloatTraps>(&action))
+      d->names.firebirdDecFloat.traps = *traps;
+    else
+      invalidate(); // The reset rolls back active work, runs attachment triggers, and reloads connection defaults.
     return {};
   }
   if (q.db2Schema) {
