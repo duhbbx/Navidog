@@ -550,6 +550,135 @@ private slots:
         dialog->close();
     }
 
+    void redisRowDeleteTargetsClickedKeyAndPrefix() {
+        using namespace navidog;
+        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_REDIS_P0_PORT");
+        if (!port || !availableDrivers().contains(DatabaseKind::Redis)) QSKIP("需要临时 Redis 删除测试实例");
+        ConnectionProfile profile;
+        profile.id = "owned-redis-row-delete";
+        profile.name = "Redis 删除测试";
+        profile.driver = DatabaseKind::Redis;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.database = "5";
+        profile.tls = false;
+        profile.credentialSource = CredentialSource::Passwordless;
+        auto db = connectDatabase(profile);
+        const auto token = cancellation();
+        for (const auto &key : QStringList{"delete:group:a", "delete:group:b", "delete:keep:x"})
+            QVERIFY(db->execute("SET " + key + " owned", {}, token).error.isEmpty());
+
+        QueryService service;
+        RedisBrowserPane pane(profile, service, [profile] { return std::optional{profile}; }, [](QVector<QByteArray>) {}, nullptr);
+        pane.resize(1050, 620);
+        pane.show();
+        auto *tree = pane.findChild<QTreeWidget *>("redisKeyResults");
+        auto *pattern = pane.findChild<QLineEdit *>("redisKeyPattern");
+        auto *treeMode = pane.findChild<QCheckBox *>("redisPrefixTree");
+        auto *status = pane.findChild<QLabel *>("redisBrowserStatus");
+        QVERIFY(tree && pattern && treeMode && status);
+        pattern->setText("delete:*");
+        pane.startScan();
+        QTRY_COMPARE(tree->topLevelItemCount(), 3);
+        const auto item = [&](const QString &label) {
+            return tree->findItems(label, Qt::MatchExactly | Qt::MatchRecursive).value(0);
+        };
+        const auto exists = [&](const QString &key) {
+            return db->execute("EXISTS " + key, {}, token).rows.value(0).value(1).toInt();
+        };
+
+        QTimer answer;
+        QString scope;
+        bool accept = false;
+        qsizetype confirmations = 0;
+        connect(&answer, &QTimer::timeout, &pane, [&] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!dialog || dialog->windowTitle() != "确认删除 Redis 键") return;
+            ++confirmations;
+            for (auto *label : dialog->findChildren<QLabel *>())
+                if (label->text().startsWith("删除范围为")) scope = label->text();
+            auto *buttons = dialog->findChild<QDialogButtonBox *>();
+            buttons->button(accept ? QDialogButtonBox::Apply : QDialogButtonBox::Cancel)->click();
+        });
+        answer.start(15);
+        const auto clickAction = [&](const QModelIndex &index) {
+            QTest::mouseClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, tree->visualRect(index).center());
+        };
+        auto *first = item("delete:group:a");
+        auto *survivor = item("delete:keep:x");
+        QVERIFY(first && survivor && !first->icon(5).isNull());
+        tree->setCurrentItem(survivor);
+        auto *details = pane.findChild<QTableView *>("redisKeyDetails");
+        QVERIFY(details);
+        QTRY_COMPARE(details->model()->index(0, 0).data().toString(), QString("owned"));
+        clickAction(tree->model()->index(tree->indexOfTopLevelItem(first), 5));
+        QTRY_COMPARE(confirmations, 1);
+        QVERIFY(scope.contains("键 delete:group:a"));
+        QCOMPARE(exists("delete:group:a"), 1);
+        QCOMPARE(tree->currentItem(), survivor);
+
+        accept = true;
+        clickAction(tree->model()->index(tree->indexOfTopLevelItem(first), 5));
+        QTRY_COMPARE(confirmations, 2);
+        QTRY_VERIFY(status->text().contains("已删除 1 个 Redis 键"));
+        QVERIFY(!item("delete:group:a") && item("delete:group:b") && item("delete:keep:x"));
+        QCOMPARE(exists("delete:group:a"), 0);
+        QCOMPARE(exists("delete:keep:x"), 1);
+
+        treeMode->setChecked(true);
+        auto *root = item("delete:");
+        auto *folder = item("group:");
+        QVERIFY(root && folder && !folder->icon(5).isNull());
+        root->setExpanded(true);
+        folder->setExpanded(true);
+        const auto rootIndex = tree->model()->index(tree->indexOfTopLevelItem(root), 0);
+        const auto folderRow = root->indexOfChild(folder);
+        const auto folderIndex = tree->model()->index(folderRow, 0, rootIndex);
+        const auto searchAction = tree->model()->index(folderRow, 3, rootIndex);
+        const auto refreshAction = tree->model()->index(folderRow, 4, rootIndex);
+        const auto deleteAction = tree->model()->index(folderRow, 5, rootIndex);
+        const auto hasGlyph = [&](const QModelIndex &index) {
+            const auto region = tree->visualRect(index).adjusted(2, 2, -2, -2);
+            const auto image = tree->viewport()->grab(region).toImage();
+            if (image.isNull()) return false;
+            const auto background = image.pixel(0, 0);
+            for (int y = 0; y < image.height(); ++y) {
+                for (int x = 0; x < image.width(); ++x) {
+                    const auto pixel = image.pixel(x, y);
+                    if (qAbs(qRed(pixel) - qRed(background)) > 48 ||
+                        qAbs(qGreen(pixel) - qGreen(background)) > 48 ||
+                        qAbs(qBlue(pixel) - qBlue(background)) > 48) return true;
+                }
+            }
+            return false;
+        };
+        const QPoint blank(8, tree->viewport()->height() - 5);
+        QTest::mouseMove(tree->viewport(), blank);
+        QTRY_VERIFY(hasGlyph(searchAction) && !hasGlyph(refreshAction) && !hasGlyph(deleteAction));
+        QTest::mouseMove(tree->viewport(), tree->visualRect(folderIndex).center());
+        QTRY_VERIFY(hasGlyph(refreshAction) && hasGlyph(deleteAction));
+        QTest::mouseMove(tree->viewport(), blank);
+        QTRY_VERIFY(!hasGlyph(refreshAction) && !hasGlyph(deleteAction));
+        QTest::mouseMove(tree->viewport(), tree->visualRect(folderIndex).center());
+        if (!qEnvironmentVariableIsEmpty("NAVIDOG_REDIS_ROW_DELETE_SCREENSHOT"))
+            QVERIFY(pane.grab().save(qEnvironmentVariable("NAVIDOG_REDIS_ROW_DELETE_SCREENSHOT")));
+        clickAction(deleteAction);
+        QTRY_COMPARE(confirmations, 3);
+        QVERIFY(scope.contains("前缀 delete:group: 下已加载的 1 个键"));
+        QTRY_VERIFY(!item("group:") && item("keep:"));
+        QCOMPARE(exists("delete:group:b"), 0);
+        QCOMPARE(exists("delete:keep:x"), 1);
+        answer.stop();
+
+        auto readOnly = profile;
+        readOnly.id += "-readonly";
+        readOnly.readOnly = true;
+        RedisBrowserPane readOnlyPane(readOnly, service, [readOnly] { return std::optional{readOnly}; },
+                                       [](QVector<QByteArray>) {}, nullptr);
+        auto *readOnlyTree = readOnlyPane.findChild<QTreeWidget *>("redisKeyResults");
+        QVERIFY(readOnlyTree && readOnlyTree->isColumnHidden(5));
+    }
+
     void sshConnectionUsesDedicatedSettings() {
         using namespace navidog;
         QueryService service;

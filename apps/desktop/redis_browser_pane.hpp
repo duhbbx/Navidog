@@ -29,7 +29,7 @@ public:
     void disconnect();
 
 private:
-    enum class Request { None, Scan, PrefixRefresh, Preview, ChangePreview, Apply, MemberApply };
+    enum class Request { None, Scan, PrefixRefresh, Preview, ChangePreview, Apply, RowRemove, MemberApply };
     struct PrefixRefresh {
         QByteArray prefix, cursor = "0";
         QHash<QByteArray, QPair<QString, QVariant>> metadata;
@@ -41,10 +41,12 @@ private:
     void createKey();
     void configureGrouping();
     QVector<QByteArray> selectedKeys() const;
+    void deleteRow(QTreeWidgetItem *);
+    void finishRowRemoval(navidog::QueryResult);
     void showMemberMenu(const QPoint &);
     void submitMember(bool remove, QByteArray member, QByteArray score = {});
     void applyPreparedChange(const navidog::QueryResult &);
-    void previewChange(navidog::RedisOperation, QVector<QByteArray>);
+    void previewChange(navidog::RedisOperation, QVector<QByteArray>, QString rowScope = {});
     void confirmChange(const navidog::QueryResult &);
     void showChangeResult(navidog::QueryResult);
     bool run(navidog::QueryExecutionOptions, Request);
@@ -81,6 +83,8 @@ private:
     QByteArray valueCursor_;
     QString selectedType_, targetTitle_;
     navidog::RedisOperationRequest change_;
+    QString rowRemovalScope_;
+    QVector<QByteArray> rowRemovalKeys_;
     bool preparedChange_ = false;
     std::optional<qint64> totalKeys_;
     bool readOnly_ = false;

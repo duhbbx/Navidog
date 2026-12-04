@@ -19,11 +19,14 @@
 #include <QHeaderView>
 #include <QJsonDocument>
 #include <QLabel>
+#include <QMouseEvent>
+#include <QPersistentModelIndex>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSignalBlocker>
 #include <QSplitter>
 #include <QStackedWidget>
+#include <QStyledItemDelegate>
 #include <QSyntaxHighlighter>
 #include <QTableView>
 #include <QTimer>
@@ -41,6 +44,91 @@ constexpr int keyRole = Qt::UserRole;
 constexpr int prefixRole = Qt::UserRole + 1;
 constexpr int prefixSearchColumn = 3;
 constexpr int prefixRefreshColumn = 4;
+constexpr int deleteColumn = 5;
+constexpr int mutationKeyLimit = 200;
+
+class RedisRowActionDelegate final : public QStyledItemDelegate {
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+
+protected:
+    void initStyleOption(QStyleOptionViewItem *option, const QModelIndex &index) const override {
+        QStyledItemDelegate::initStyleOption(option, index);
+        if (!option->state.testFlag(QStyle::State_MouseOver)) {
+            option->icon = QIcon{};
+            option->features &= ~QStyleOptionViewItem::HasDecoration;
+        }
+    }
+};
+
+class RedisKeyTree final : public navidog::ui::ObjectTree {
+public:
+    using ObjectTree::ObjectTree;
+    std::function<void(QTreeWidgetItem *)> deleteRow;
+
+protected:
+    void mousePressEvent(QMouseEvent *event) override {
+        const auto index = indexAt(event->pos());
+        if (event->button() == Qt::LeftButton && index.column() == deleteColumn) {
+            deletePressed_ = true;
+            pressedIndex_ = index;
+            event->accept();
+            return;
+        }
+        ObjectTree::mousePressEvent(event);
+    }
+
+    void mouseDoubleClickEvent(QMouseEvent *event) override {
+        if (event->button() == Qt::LeftButton && indexAt(event->pos()).column() == deleteColumn) {
+            event->accept();
+            return;
+        }
+        ObjectTree::mouseDoubleClickEvent(event);
+    }
+
+    void mouseReleaseEvent(QMouseEvent *event) override {
+        if (event->button() == Qt::LeftButton && std::exchange(deletePressed_, false)) {
+            const auto pressed = std::exchange(pressedIndex_, QPersistentModelIndex{});
+            if (pressed.isValid() && pressed == indexAt(event->pos()) && deleteRow) {
+                QTimer::singleShot(0, this, [this, pressed] {
+                    if (pressed.isValid()) deleteRow(itemFromIndex(pressed));
+                });
+            }
+            event->accept();
+            return;
+        }
+        ObjectTree::mouseReleaseEvent(event);
+    }
+
+private:
+    bool deletePressed_ = false;
+    QPersistentModelIndex pressedIndex_;
+};
+
+QVector<QByteArray> keysInRows(QList<QTreeWidgetItem *> rows) {
+    QVector<QByteArray> keys;
+    QSet<QByteArray> seen;
+    while (!rows.isEmpty()) {
+        auto *item = rows.takeLast();
+        const auto data = item->data(0, keyRole);
+        if (data.isValid()) {
+            const auto key = data.toByteArray();
+            if (seen.contains(key)) continue;
+            seen.insert(key);
+            keys << key;
+        } else {
+            for (int i = 0; i < item->childCount(); ++i) rows << item->child(i);
+        }
+    }
+    return keys;
+}
+
+void addDeleteIcon(QTreeWidgetItem *item, const QPalette &palette, const QString &label) {
+    const QColor color(palette.base().color().lightness() < 128 ? "#ff929d" : "#ad3039");
+    item->setIcon(deleteColumn, navidog::ui::quickActionIcon(Icon::Remove, false, color));
+    item->setToolTip(deleteColumn, label);
+    item->setData(deleteColumn, Qt::AccessibleTextRole, label);
+}
 
 QString keyLabel(const QByteArray &key) {
     const auto text = QString::fromUtf8(key);
@@ -214,9 +302,16 @@ RedisBrowserPane::RedisBrowserPane(const navidog::ConnectionProfile &profile,
     connect(newKey_, &Button::clicked, this, &RedisBrowserPane::createKey);
     connect(selectAll, &Button::clicked, this, [this] { tree_->selectAll(); });
 
-    tree_ = new QTreeWidget(keyPanel);
+    auto *keyTree = new RedisKeyTree(keyPanel);
+    tree_ = keyTree;
+    keyTree->deleteRow = [this](QTreeWidgetItem *item) { deleteRow(item); };
     tree_->setObjectName("redisKeyResults");
-    tree_->setHeaderLabels({"键", "类型", "TTL", QString{}, QString{}});
+    tree_->setHeaderLabels({"键", "类型", "TTL", QString{}, QString{}, QString{}});
+    tree_->setMouseTracking(true);
+    tree_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    auto *rowActions = new RedisRowActionDelegate(tree_);
+    tree_->setItemDelegateForColumn(prefixRefreshColumn, rowActions);
+    tree_->setItemDelegateForColumn(deleteColumn, rowActions);
     tree_->setSelectionMode(QAbstractItemView::ExtendedSelection);
     tree_->header()->setStretchLastSection(false);
     tree_->header()->setSectionResizeMode(0, QHeaderView::Stretch);
@@ -227,6 +322,9 @@ RedisBrowserPane::RedisBrowserPane(const navidog::ConnectionProfile &profile,
         tree_->header()->resizeSection(column, 26);
         tree_->setColumnHidden(column, !treeMode_->isChecked());
     }
+    tree_->header()->setSectionResizeMode(deleteColumn, QHeaderView::Fixed);
+    tree_->header()->resizeSection(deleteColumn, 26);
+    tree_->setColumnHidden(deleteColumn, readOnly_);
     tree_->setUniformRowHeights(true);
     tree_->setAlternatingRowColors(true);
     tree_->setMinimumWidth(175);
@@ -469,6 +567,7 @@ RedisBrowserPane::RedisBrowserPane(const navidog::ConnectionProfile &profile,
         if (column == prefixRefreshColumn) refreshPrefix(prefix.toByteArray());
     });
     connect(tree_, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem *item, int column) {
+        if (column == deleteColumn) { deleteRow(item); return; }
         if (item->data(0, keyRole).isValid()) {
             if (pending_ == Request::None && selected_ && *selected_ == item->data(0, keyRole).toByteArray())
                 readKey({});
@@ -561,6 +660,11 @@ RedisBrowserPane::RedisBrowserPane(const navidog::ConnectionProfile &profile,
             updateControls();
             return;
         }
+        if (request == Request::RowRemove) {
+            finishRowRemoval(std::move(result));
+            updateControls();
+            return;
+        }
         if (request == Request::MemberApply) {
             if (result.affectedRows > 0) {
                 memberEntryValue_->clear();
@@ -633,9 +737,9 @@ bool RedisBrowserPane::run(navidog::QueryExecutionOptions options, Request reque
     profile->advanced.initialSql.clear(); // The browser uses its own explicitly selected database.
     options.sessionId = sessionId_;
     navidog::QueryLimits limits;
-    const bool change = request == Request::ChangePreview || request == Request::Apply;
+    const bool change = request == Request::ChangePreview || request == Request::Apply || request == Request::RowRemove;
     const bool scan = request == Request::Scan || request == Request::PrefixRefresh;
-    limits.maxRows = scan ? 1024 : change ? 200 : 100;
+    limits.maxRows = scan ? 1024 : change ? mutationKeyLimit : 100;
     limits.maxCellBytes = scan ? 4096 : 65536;
     limits.maxBytes = change ? 16 * 1024 * 1024 : keyByteLimit;
     if (!service_.run(*profile, {}, limits, options)) {
@@ -652,7 +756,7 @@ bool RedisBrowserPane::run(navidog::QueryExecutionOptions options, Request reque
         });
     } else {
         status_->setText(request == Request::PrefixRefresh ? "正在刷新前缀…" : request == Request::Scan ? "正在扫描…" :
-                         request == Request::Apply ? "正在应用 Redis 变更…" : "正在读取键…");
+                         request == Request::Apply || request == Request::RowRemove ? "正在应用 Redis 变更…" : "正在读取键…");
     }
     updateControls();
     return true;
@@ -832,6 +936,7 @@ void RedisBrowserPane::addKey(const QByteArray &key) {
                 group->setToolTip(prefixRefreshColumn, "刷新此前缀");
                 group->setData(prefixSearchColumn, Qt::AccessibleTextRole, "搜索此前缀");
                 group->setData(prefixRefreshColumn, Qt::AccessibleTextRole, "刷新此前缀");
+                if (!readOnly_) addDeleteIcon(group, tree_->palette(), "删除此前缀下已加载的键");
                 group->setData(0, prefixRole, prefix);
                 groups_.insert(prefix, group);
             }
@@ -848,6 +953,7 @@ void RedisBrowserPane::addKey(const QByteArray &key) {
     item->setToolTip(0, keyLabel(key));
     item->setData(0, keyRole, key);
     item->setIcon(0, navidog::ui::quickActionIcon(Icon::Key, false));
+    if (!readOnly_) addDeleteIcon(item, tree_->palette(), "删除此键");
     const auto metadata = keyMetadata_.value(key);
     showKeyMetadata(item, metadata.first, metadata.second);
     if (selected_ && *selected_ == key) tree_->setCurrentItem(item);
@@ -959,22 +1065,51 @@ void RedisBrowserPane::renderValue() {
 }
 
 QVector<QByteArray> RedisBrowserPane::selectedKeys() const {
-    QVector<QByteArray> keys;
-    QSet<QByteArray> seen;
-    QList<QTreeWidgetItem *> items = tree_->selectedItems();
-    while (!items.isEmpty()) {
-        auto *item = items.takeLast();
-        const auto data = item->data(0, keyRole);
-        if (data.isValid()) {
-            const auto key = data.toByteArray();
-            if (seen.contains(key)) continue;
-            seen.insert(key);
-            keys << key;
-        } else {
-            for (int i = 0; i < item->childCount(); ++i) items << item->child(i);
-        }
+    return keysInRows(tree_->selectedItems());
+}
+
+void RedisBrowserPane::deleteRow(QTreeWidgetItem *item) {
+    if (!item || readOnly_ || pending_ != Request::None) return;
+    auto keys = keysInRows({item});
+    if (keys.isEmpty()) return;
+    if (keys.size() > mutationKeyLimit) {
+        status_->setText(QString("一次最多预览 %1 个键，请缩小匹配范围。").arg(mutationKeyLimit));
+        return;
     }
-    return keys;
+    const auto prefix = item->data(0, prefixRole);
+    const auto scope = prefix.isValid()
+        ? QString("前缀 %1 下已加载的 %2 个键").arg(keyLabel(prefix.toByteArray())).arg(keys.size())
+        : QString("键 %1").arg(keyLabel(keys.first()));
+    previewChange(navidog::RedisOperation::Remove, std::move(keys), scope);
+}
+
+void RedisBrowserPane::finishRowRemoval(navidog::QueryResult result) {
+    const auto removed = std::exchange(rowRemovalKeys_, {});
+    if (result.cancelled && result.rows.isEmpty()) {
+        status_->setText("已停止删除");
+        return;
+    }
+    if (!result.error.isEmpty() || result.cancelled || result.affectedRows != removed.size()) {
+        showChangeResult(std::move(result));
+        return;
+    }
+    const QSet<QByteArray> deleted(removed.cbegin(), removed.cend());
+    keys_.erase(std::remove_if(keys_.begin(), keys_.end(), [&](const QByteArray &key) {
+        if (!deleted.contains(key)) return false;
+        seen_.remove(key);
+        keyMetadata_.remove(key);
+        keyBytes_ -= key.size();
+        return true;
+    }), keys_.end());
+    if (totalKeys_) *totalKeys_ = qMax(qint64(0), *totalKeys_ - result.affectedRows);
+    if (selected_ && deleted.contains(*selected_)) {
+        selected_.reset();
+        clearDetails();
+    }
+    rebuildTree();
+    tree_->headerItem()->setText(0, QString("键 (%1)").arg(keys_.size()));
+    workspaceTools_->setKeys(keys_.mid(0, 500));
+    status_->setText(QString("已删除 %1 个 Redis 键").arg(result.affectedRows));
 }
 
 void RedisBrowserPane::configureGrouping() {
@@ -1145,7 +1280,7 @@ void RedisBrowserPane::showMaintenance() {
         ->setEnabled(!selected.isEmpty());
 
     const auto marked = selectedKeys();
-    if (marked.size() > 1 && marked.size() <= 200) {
+    if (marked.size() > 1 && marked.size() <= mutationKeyLimit) {
         menu.addSeparator();
         menu.addAction("批量修改所选 TTL…", this, [this, marked] { previewChange(Op::Expire, marked); });
         menu.addAction("删除所选键…", this, [this, marked] { previewChange(Op::Remove, marked); });
@@ -1154,7 +1289,7 @@ void RedisBrowserPane::showMaintenance() {
     const bool completePrefix = scanOptions_.scope == navidog::RedisScanRequest::Scope::Key &&
         scanOptions_.pattern == pattern_ && scanOptions_.type.isEmpty() && !scanOptions_.persistentOnly &&
         scope_->currentIndex() == 0 && !fuzzy_->isChecked() && keyType_->currentIndex() == 0 && !persistentOnly_->isChecked() && scanned_ && cursor_ == "0" && !limited_ && !oversized_ &&
-        !keys_.isEmpty() && keys_.size() <= 200 && pattern_ == patternInput_->text().toUtf8() &&
+        !keys_.isEmpty() && keys_.size() <= mutationKeyLimit && pattern_ == patternInput_->text().toUtf8() &&
         !prefix.isEmpty() && !prefix.contains('*') && !prefix.contains('?') && !prefix.contains('[') && !prefix.contains(char(0x5c));
     if (completePrefix) {
         const auto frozen = keys_;
@@ -1165,9 +1300,10 @@ void RedisBrowserPane::showMaintenance() {
     menu.exec(maintenance_->mapToGlobal(QPoint(0, maintenance_->height())));
 }
 
-void RedisBrowserPane::previewChange(navidog::RedisOperation operation, QVector<QByteArray> keys) {
+void RedisBrowserPane::previewChange(navidog::RedisOperation operation, QVector<QByteArray> keys, QString rowScope) {
     if (readOnly_ || keys.isEmpty() || pending_ != Request::None) return;
     preparedChange_ = false;
+    rowRemovalScope_ = std::move(rowScope);
     change_ = {};
     change_.operation = operation;
     change_.keys = std::move(keys);
@@ -1181,6 +1317,7 @@ void RedisBrowserPane::previewChange(navidog::RedisOperation operation, QVector<
 void RedisBrowserPane::confirmChange(const navidog::QueryResult &result) {
     using Op = navidog::RedisOperation;
     using Kind = navidog::RedisEditKind;
+    const auto rowScope = std::exchange(rowRemovalScope_, {});
     if (result.truncated || result.redisSnapshots.isEmpty()) {
         status_->setText("键快照不完整。请缩小操作范围或刷新后重试。");
         return;
@@ -1194,6 +1331,11 @@ void RedisBrowserPane::confirmChange(const navidog::QueryResult &result) {
                                                                   .arg(result.redisSnapshots.size()));
     header->setWordWrap(true);
     layout->addWidget(header);
+    if (!rowScope.isEmpty()) {
+        auto *scope = plainLabel(QString("删除范围为%1。").arg(rowScope));
+        scope->setWordWrap(true);
+        layout->addWidget(scope);
+    }
     if (result.redisSnapshots.size() != change_.keys.size())
         layout->addWidget(plainLabel("已过期或消失的键将跳过。"));
     auto *table = new QTableView;
@@ -1235,6 +1377,10 @@ void RedisBrowserPane::confirmChange(const navidog::QueryResult &result) {
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Apply | QDialogButtonBox::Cancel);
     auto *apply = buttons->button(QDialogButtonBox::Apply);
     apply->setText(change_.operation == Op::Remove ? "删除预览的键" : "应用变更");
+    if (change_.operation == Op::Remove) {
+        apply->setAutoDefault(false);
+        buttons->button(QDialogButtonBox::Cancel)->setDefault(true);
+    }
     if (change_.operation == Op::Edit) {
         apply->setEnabled(false);
         connect(value, &QPlainTextEdit::textChanged, &dialog, [apply] { apply->setEnabled(true); });
@@ -1255,7 +1401,14 @@ void RedisBrowserPane::confirmChange(const navidog::QueryResult &result) {
     change_.number = ttl->value() == 0 ? -1 : qint64(ttl->value()) * 1000;
     navidog::QueryExecutionOptions options;
     options.redisOperation = std::exchange(change_, {});
-    run(std::move(options), Request::Apply);
+    if (rowScope.isEmpty()) {
+        run(std::move(options), Request::Apply);
+    } else {
+        rowRemovalKeys_.clear();
+        rowRemovalKeys_.reserve(result.redisSnapshots.size());
+        for (const auto &snapshot : result.redisSnapshots) rowRemovalKeys_ << snapshot.key;
+        if (!run(std::move(options), Request::RowRemove)) rowRemovalKeys_.clear();
+    }
 }
 
 void RedisBrowserPane::showChangeResult(navidog::QueryResult result) {
